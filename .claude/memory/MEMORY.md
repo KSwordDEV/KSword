@@ -53,6 +53,7 @@
 - [Claude 把 VBS 三层机制混成一堵墙](claude-conflated-vbs-mechanisms.md) — "HVCI 页表只读"是统称错误；讨论 PTE/PFN/translation 方案前先查 HVPT 是否在跑
 - [驱动候选地址安全读取](ksword-driver-safe-read.md) — 不可信内核地址统一使用 `KswordARKRuntimeReadMemory`，以及 Release 同构函数符号归因注意事项
 - [KSecDD 驱动加载引导方案](ksword-ksecdd-dse-bootstrap.md) — KExecDD/LSASS 与 KexecDDPlus/Server Silo 的前置条件、许可证与运行风险边界
+- [KSecDD 跨进程 Patch 原语静态研究](ksword-ksecdd-cross-process-patch.md) — 精确 26100.9711 的 CopyVm 有效范围门禁、SET_FUNCTION_RETURN 参数来源与尚未验证的通用 VA 写入边界
 - [已卸载驱动来源布局](ksword-unloaded-driver-layout.md) — NtosActive 与单项可用性的区别、精确全局 RVA 的局部运行时布局补全、离线回归与实机边界
 - [驱动 OS build 上限策略](ksword-driver-os-build-gate.md) — 2026-10-03 按用户要求注释 R0/Launcher 上限拦截与 runtime fallback build 防护，保留最低版本及逐功能校验；附历史 fail-closed 策略
 - [蓝屏 BGP、截图基线与崩溃前解析缓存](ksword-bugcheck-bgp.md) — `BPP=1` 延迟探测、24/32 BPP 预生成、四区截图布局、进程/模块缓存、Stop Code 白名单归因与 fail-closed 边界
