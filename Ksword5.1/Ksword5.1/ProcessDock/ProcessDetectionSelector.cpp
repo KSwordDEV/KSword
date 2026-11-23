@@ -17,7 +17,8 @@
 #include <QTabWidget>
 #include <QHeaderView>
 #include <QVBoxLayout>
-#include <bit>
+#include <QCheckBox>
+#include <QComboBox>
 
 namespace ksword::detection
 {
@@ -33,7 +34,7 @@ namespace ksword::detection
 
     void ProcessDetectionSelector::updateCaption()
     {
-        setText(sourceText(QStringLiteral("检测方法（%1）…")).arg(m_selected.research.count() + std::popcount(m_selected.sources)));
+        setText(sourceText(QStringLiteral("枚举方案")));
     }
 
     void ProcessDetectionSelector::edit()
@@ -41,12 +42,23 @@ namespace ksword::detection
         auto* dialog = new QDialog(window());
         dialog->setWindowModality(Qt::WindowModal);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setWindowTitle(sourceText(QStringLiteral("选择检测方法")));
+        dialog->setWindowTitle(sourceText(QStringLiteral("枚举方案")));
         ks::ui::StyleSecondaryManagerWindow(dialog);
         ks::ui::applyResponsiveWindowGeometry(dialog, this, {830, 660}, {360, 320});
         auto* outer = new QVBoxLayout(dialog);
         auto* tabs = new QTabWidget(dialog);
         ks::ui::StyleSecondaryTabs(tabs);
+        auto* base = new QWidget(dialog);
+        auto* baseForm = new QFormLayout(base);
+        ks::ui::StyleSecondaryForm(baseForm);
+        auto* strategy = new QComboBox(base);
+        strategy->addItems({ks::i18n::text(QStringLiteral("process.strategy.toolhelp"), QStringLiteral("Toolhelp Snapshot / Process32First / Process32Next")), QStringLiteral("NtQuerySystemInformation")});
+        strategy->setCurrentIndex(m_strategyIndex);
+        baseForm->addRow(sourceText(QStringLiteral("遍历策略")), strategy);
+        auto* kernel = new QCheckBox(sourceText(QStringLiteral("刷新时对比内核进程（查隐藏）")), base);
+        kernel->setChecked(m_compareKernel);
+        baseForm->addRow(kernel);
+        outer->addWidget(base);
         outer->addWidget(tabs, 1);
         auto makeList = [&](const QString& title, bool showSource) {
             auto* page = new QWidget(tabs);
@@ -108,12 +120,16 @@ namespace ksword::detection
             table->setItem(row, 1, new QTableWidgetItem(sourceText(duration)));
             if (table->columnCount() == 3) table->setItem(row, 2, new QTableWidgetItem(sourceText(origin)));
         };
-        auto* research = makeList(sourceText(QStringLiteral("研究点（1–66）")), true);
+        auto* research = makeList(sourceText(QStringLiteral("检测方法")), true);
+        QVector<ResearchPoint> points;
         for (const auto& point : ResearchCatalog())
+            if (m_deep || point.cost == Cost::Fast) points.append(point);
+        for (const auto& point : points)
             addMethod(research, QStringLiteral("%1. %2").arg(point.id).arg(sourceText(point.name)), point.cost,
                 m_selected.research.test(point.id-1), ResearchSource(point));
         auto* sourcesTable = makeList(sourceText(QStringLiteral("按采集来源选择")), false);
-        const auto methods = Methods();
+        auto methods = Methods();
+        if (!m_deep) methods.removeIf([](const auto& method) { return method.cost != Cost::Fast; });
         for (const auto& method : methods)
             addMethod(sourcesTable, sourceText(method.name), method.cost, (m_selected.sources & method.bit) != 0);
 
@@ -156,14 +172,17 @@ namespace ksword::detection
         auto* savedState = addPath(sourceText(QStringLiteral("Hyper-V 已保存状态（.vmrs）")), m_inputs.hypervSavedState, false, QStringLiteral("*.vmrs"));
         auto* vmx = new QLineEdit(m_inputs.vmwareProcessId, sources);
         paths->addRow(sourceText(QStringLiteral("VMI 目标（VMware PID / Hyper-V 名称或 GUID）")), vmx);
-        tabs->addTab(ks::ui::CreateSecondaryFormScroll(sources, tabs), sourceText(QStringLiteral("采集输入")));
+        if (m_deep) tabs->addTab(ks::ui::CreateSecondaryFormScroll(sources, tabs), sourceText(QStringLiteral("采集输入")));
+        else sources->hide();
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults, dialog);
         ks::ui::StyleSecondaryButtonBox(buttons);
         outer->addWidget(buttons);
-        connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this, [this, research, sourcesTable, methods]() {
+        connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this, [=, this]() {
             const auto defaults = DetectionDefaults(m_deep);
-            for (const auto& p : ResearchCatalog())
-                research->item(p.id-1,0)->setCheckState(defaults.research.test(p.id-1) ? Qt::Checked : Qt::Unchecked);
+            strategy->setCurrentIndex(1);
+            kernel->setChecked(true);
+            for (int i = 0; i < points.size(); ++i)
+                research->item(i,0)->setCheckState(defaults.research.test(points[i].id-1) ? Qt::Checked : Qt::Unchecked);
             for (int i=0; i<methods.size(); ++i)
                 sourcesTable->item(i,0)->setCheckState((defaults.sources & methods[i].bit) ? Qt::Checked : Qt::Unchecked);
         });
@@ -171,8 +190,10 @@ namespace ksword::detection
         connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
         connect(dialog, &QDialog::accepted, this, [=, this]() {
             m_selected = {};
-            for (const auto& p : ResearchCatalog())
-                m_selected.research.set(p.id-1, research->item(p.id-1,0)->checkState() == Qt::Checked);
+            m_strategyIndex = strategy->currentIndex();
+            m_compareKernel = kernel->isChecked();
+            for (int i = 0; i < points.size(); ++i)
+                m_selected.research.set(points[i].id-1, research->item(i,0)->checkState() == Qt::Checked);
             for (int i=0; i<methods.size(); ++i)
                 if (sourcesTable->item(i,0)->checkState() == Qt::Checked) m_selected.sources |= methods[i].bit;
             m_inputs.memProcFsRoot = mount->text().trimmed();

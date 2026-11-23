@@ -626,6 +626,7 @@ private:
     void initializeUi();
     void initializeTopControls();
     void initializeProcessActivityPanel();
+    QTableView* createProcessTable(QWidget* parent, ProcessTableModel*& model, QSortFilterProxyModel*& proxy);
     void initializeProcessTable();
     void updateProcessRenderingStatus(); // 显示实际绘制后端，GPU 失败时不把偏好当作运行状态。
     void initializeCreateProcessPage();
@@ -660,13 +661,14 @@ private:
     // showProcessSettingsDialog：打开进程列表的集中设置窗口；窗口复用已有控件，设置即时生效。
     void showProcessSettingsDialog();
     void ensureDetectionPane();
-    void mergeDetectionRows(std::vector<ProcessTableRow>& rows, bool addObservedRows = true) const;
+    void mergeDetectionRows(std::vector<ProcessTableRow>& rows, bool addObservedRows = true,
+        const ksword::detection::ProcessObservations* snapshot = nullptr) const;
     void focusProcessSearchBox(bool selectAllText);
     QString currentProcessSearchText() const;
     bool processRecordMatchesSearch(const ks::process::ProcessRecord& processRecord) const;
 
     // ======== 刷新与渲染 ========
-    void requestAsyncRefresh(bool forceRefresh, bool includeFastDetection = true);
+    void requestAsyncRefresh(bool forceRefresh);
     void applyRefreshResult(RefreshResult refreshResult, bool forceUiRefresh);
     // restorePersistedAffinityForNewProcesses 作用：
     // - 为本轮新发现或上次恢复失败的进程实例恢复用户保存的 CPU 亲和性规则；
@@ -1213,6 +1215,11 @@ private:
         std::uint32_t rootPid);
 
     // ======== 后台线程核心函数（静态） ========
+    static std::vector<ks::process::ProcessRecord> enumerateProcessSnapshot(
+        int strategyIndex, bool queryKernelProcessList, std::uint32_t detailDemandFlags, RefreshResult& refreshResult,
+        std::uint64_t& sampleTick, std::unordered_set<std::uint32_t>& kernelOnlyPidSet,
+        std::unordered_map<std::uint32_t, ksword::ark::ProcessEntry>& kernelProcessByPid,
+        const std::unordered_map<std::string, ksword::ark::ProcessEntry>& previousExitObservations);
     static RefreshResult buildRefreshResult(
         int strategyIndex,
         bool detailModeEnabled,
@@ -1261,7 +1268,6 @@ private:
 
     // ======== 控制栏 ========
     ks::ui::FlowLayout* m_controlLayout = nullptr;
-    QComboBox* m_strategyCombo = nullptr;     // 进程遍历方案下拉框。
     QDialog* m_processSettingsDialog = nullptr; // 进程列表设置窗口，非模态复用已有设置控件。
     QVBoxLayout* m_processSettingsLayout = nullptr; // 设置窗口单列布局。
     QCheckBox* m_processGpuEnabledCheck = nullptr; // 显式、持久化的进程列表 GPU 加速偏好。
@@ -1270,7 +1276,6 @@ private:
     QPushButton* m_startButton = nullptr;     // 开始监视按钮。
     QPushButton* m_pauseButton = nullptr;     // 暂停监视按钮。
     QCheckBox* m_friendlyViewCheck = nullptr; // 进程友好视图：应用/后台进程/系统分类，默认开启。
-    QCheckBox* m_kernelCompareCheck = nullptr;// 刷新时是否额外请求内核进程列表并做差异对比。
     QCheckBox* m_showKswordHiddenProcessCheck = nullptr; // 是否显示被 Ksword R0 摘链隐藏的进程。
     QLineEdit* m_processSearchLineEdit = nullptr; // 进程搜索框；用于按名称/PID/路径等关键词过滤当前列表。
     QLabel* m_refreshLabel = nullptr;         // 列表刷新间隔标签。
@@ -1281,13 +1286,11 @@ private:
     QPointer<QDialog> m_columnChooserDialog; // 首次打开时构造；同一语言下复用列控件和连接。
     QPushButton* m_processSettingsButton = nullptr; // 齿轮按钮：打开进程列表设置窗口。
     ksword::detection::ProcessDetectionSelector* m_listMethods = nullptr;
-    QLabel* m_detectionStatus = nullptr;
     quint64 m_detectionRevision = 0;
-    QCheckBox* m_autoDetection = nullptr;
     QPushButton* m_listDetectionRefreshButton = nullptr;
     QWidget* m_deepDetectionShell = nullptr;
     QPointer<ksword::detection::ProcessDetectionPane> m_detectionPane;
-    ksword::detection::ProcessObservations m_fastDetection, m_explicitDetection;
+    ksword::detection::ProcessObservations m_fastDetection;
 
     // ======== 进程活动记录面板 ========
     QWidget* m_activityPanelWidget = nullptr;       // m_activityPanelWidget：进程活动图表面板。

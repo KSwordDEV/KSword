@@ -99,11 +99,11 @@ public:
     };
     struct Cache { Record record; bool isExitedInLatestRound = false; };
     std::map<int,Cache> m_cacheByIdentity;
-    ksword::detection::ProcessObservations m_fastDetection, m_explicitDetection;
+    ksword::detection::ProcessObservations m_fastDetection;
     QString searchDraft;
     QString currentProcessSearchText() const { return searchDraft; }
     static quint64 r0ActionExpectedCreationTime(const Record& record) { return record.creationTime100ns; }
-    void mergeDetectionRows(std::vector<ProcessTableRow>& rows, bool addObservedRows = true) const;
+    void mergeDetectionRows(std::vector<ProcessTableRow>& rows, bool addObservedRows = true, const ksword::detection::ProcessObservations* snapshot = nullptr) const;
 __NAVIGATION_DECLARATIONS__
 };
 __ACTUAL_METHODS__
@@ -123,7 +123,7 @@ static void checkProcessResults()
     fast.startFileTime = created + 20000;
     fast.sampled = QStringLiteral("2025-01-01 10:20:30");
     fast.rows[{{},50,created,ObservationOrigin::Live,{}}].methods << QStringLiteral("fast");
-    auto& deep = dock.m_explicitDetection;
+    ksword::detection::ProcessObservations deep;
     deep.startFileTime = fast.startFileTime;
     deep.sampled = fast.sampled;
     auto& local = deep.rows[{{},50,created,ObservationOrigin::Live,{}}];
@@ -135,18 +135,22 @@ static void checkProcessResults()
     deep.rows[{QStringLiteral("other.raw"),50,created,ObservationOrigin::Live,{}}].methods << QStringLiteral("image");
     std::vector<ProcessDock::ProcessTableRow> rows{live};
     dock.mergeDetectionRows(rows);
+    check(rows.size()==1 && rows.front().detectionMethods==QStringLiteral("fast"));
+    dock.searchDraft=QStringLiteral("51");
+    rows = {live};
+    dock.mergeDetectionRows(rows, true, &deep);
     check(rows.size()==4);
     check(rows.front().record.pid==51 && rows.front().detectionDifference);
     check(rows.front().rowKind==ProcessDock::ProcessTableRowKind::DetectionOnly);
     const auto found=std::find_if(rows.begin(),rows.end(),[](const auto& r){return r.rowKind==ProcessDock::ProcessTableRowKind::Process;});
-    check(found!=rows.end() && found->detectionMethods==QStringLiteral("fast · deep"));
+    check(found!=rows.end() && found->detectionMethods==QStringLiteral("deep"));
     check(std::count_if(rows.begin(),rows.end(),[](const auto& r){return r.rowKind==ProcessDock::ProcessTableRowKind::DetectionOnly;})==3);
     const auto image=std::find_if(rows.begin(),rows.end(),[](const auto& r){return r.detectionMethods==QStringLiteral("image");});
     check(image!=rows.end() && image->detectionSample.contains(QStringLiteral("other.raw")) && image->record.startTimeText.find(':')!=std::string::npos);
     dock.searchDraft=QStringLiteral("51");
     rows.clear();
     dock.mergeDetectionRows(rows);
-    check(rows.size()==1 && rows.front().record.pid==51);
+    check(rows.empty());
 }
 
 

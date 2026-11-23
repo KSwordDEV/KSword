@@ -9,7 +9,12 @@
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlatTableModel.h"
 #include "../UI/PageControlStyle.h"
-#include "../UI/ParameterWorkspace.h"
+#include "../UI/FlowLayout.h"
+#include "../UI/PrimaryPageStyle.h"
+#include "../UI/ToolbarMetrics.h"
+#include <QMenu>
+#include <QLineEdit>
+#include <QSortFilterProxyModel>
 #include "../UI/ResultTableHost.h"
 #include "../UI/StructuredFieldView.h"
 #include "../theme.h"
@@ -57,6 +62,7 @@ namespace ksword::detection
             QString started;
             std::vector<QStringList> reports;
             std::vector<QStringList> evidence;
+            ProcessEnumeration base;
             ProcessObservations observations;
             int usable = 0;
             int complete = 0;
@@ -226,18 +232,15 @@ namespace ksword::detection
         ResultTable findings{};
         ResultTable receipts{};
         ks::ui::StructuredFieldView* details = nullptr;
-        QPushButton* showProcesses = nullptr;
-        std::function<void(ProcessObservations)> reportChanged;
-        std::function<void(const QString&)> statusChanged;
-        void setStatus(const QString& message)
-        {
-            status->setText(message);
-            if (statusChanged) statusChanged(message);
-        }
+        QTableView* processes = nullptr;
+        EnumerateProcesses enumerate;
+        std::function<void(ProcessEnumeration, ProcessObservations)> reportChanged;
+        void setStatus(const QString& message) { status->setText(message); }
         bool cancelRequested = false;
 
         void showDetail()
         {
+            if (tabs->currentWidget() == processes) return;
             const auto& table = tabs->currentWidget() == findings.view ? findings : receipts;
             const QModelIndex current = table.view->currentIndex();
             ks::ui::FieldDocument doc;
@@ -253,32 +256,56 @@ namespace ksword::detection
         }
     };
 
-    ProcessDetectionPane::ProcessDetectionPane(bool deep, QWidget* parent) : QWidget(parent), m_state(std::make_unique<State>())
+    ProcessDetectionPane::ProcessDetectionPane(QTableView* processes, const QList<int>& snapshotColumns, EnumerateProcesses enumerate, QWidget* parent) : QWidget(parent), m_state(std::make_unique<State>())
     {
         auto& s = *m_state;
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(0, 0, 0, 0);
-        auto* workspace = new ks::ui::ParameterWorkspace(this);
-        workspace->useStackedLayout();
-        root->addWidget(workspace);
+        s.processes = processes;
+        s.enumerate = std::move(enumerate);
+        auto* toolbarWidget = new QWidget(this);
+        ks::ui::StylePrimaryToolbar(toolbarWidget);
+        auto* toolbar = new ks::ui::FlowLayout(toolbarWidget, 4, 8, 4);
+        root->addWidget(toolbarWidget);
         s.operation = new ks::ui::AsyncOperation(this);
-        s.selector = new ProcessDetectionSelector(deep, this);
-        auto* scope = new QHBoxLayout;
-        scope->addWidget(s.selector);
-        scope->addStretch();
-        workspace->parameters()->addLayout(scope);
-        s.run = new QPushButton(QStringLiteral("检测并更新进程列表"), this);
+        s.selector = new ProcessDetectionSelector(true, this);
+        s.run = new QPushButton(QStringLiteral("开始扫描"), this);
         ks::ui::ApplyFlatButtonTheme(s.run, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
         s.cancel = new QPushButton(QStringLiteral("取消"), this);
         s.cancel->setEnabled(false);
-        workspace->actions()->addWidget(s.run);
-        workspace->actions()->addWidget(s.cancel);
-        workspace->actions()->addStretch();
+        toolbar->addWidget(s.run);
+        toolbar->addWidget(s.cancel);
+        toolbar->addWidget(s.selector);
+        auto* settings = new QPushButton(QIcon(QStringLiteral(":/Icon/process_settings.svg")), QString(), this);
+        KswordTheme::ApplyCompactIconButtonMetrics(settings);
+        settings->setToolTip(QStringLiteral("选择列"));
+        auto* columns = new QMenu(settings);
+        settings->setMenu(columns);
+        connect(columns, &QMenu::aboutToShow, this, [columns, processes, snapshotColumns] {
+            columns->clear();
+            auto* model = processes->model();
+            for (int i : snapshotColumns) {
+                auto* action = columns->addAction(model->headerData(i, Qt::Horizontal).toString());
+                action->setCheckable(true);
+                action->setChecked(!processes->isColumnHidden(i));
+                connect(action, &QAction::toggled, processes, [processes, i](bool visible) { processes->setColumnHidden(i, !visible); });
+            }
+        });
+        toolbar->addWidget(settings);
+        auto* search = new QLineEdit(this);
+        search->setClearButtonEnabled(true);
+        search->setPlaceholderText(QStringLiteral("搜索进程"));
+        toolbar->addExpandingWidget(search, 140);
+        auto* proxy = qobject_cast<QSortFilterProxyModel*>(processes->model());
+        proxy->setFilterCaseSensitivity(Qt::CaseInsensitive);
+        proxy->setDynamicSortFilter(true);
+        connect(search, &QLineEdit::textChanged, proxy, &QSortFilterProxyModel::setFilterFixedString);
+        ks::ui::NormalizeToolbarLayout(toolbar);
         s.status = new QLabel(QStringLiteral("等待检测"), this);
         s.status->setWordWrap(true);
         s.status->setTextFormat(Qt::PlainText);
         s.status->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        workspace->results()->addWidget(s.status);
+        root->addWidget(s.status);
         auto* splitter = new QSplitter(Qt::Vertical, this);
         s.tabs = new QTabWidget(splitter);
         ks::ui::StylePageTabs(s.tabs);
@@ -288,6 +315,7 @@ namespace ksword::detection
             {"kind", "scope", "pid", "tid", "image", "object", "creation", "methods", "detail", "filetime"});
         s.receipts = makeTable(s.tabs, {QStringLiteral("检测方法"), QStringLiteral("状态"), QStringLiteral("耗时 (ms)"),
             QStringLiteral("记录数"), QStringLiteral("说明")}, {"method", "status", "elapsed", "count", "detail"});
+        s.tabs->addTab(processes, QStringLiteral("进程列表"));
         s.tabs->addTab(s.receipts.view, QStringLiteral("各方法运行情况"));
         s.tabs->addTab(s.findings.view, QStringLiteral("原始检测记录"));
         auto* header = s.findings.view->horizontalHeader();
@@ -299,8 +327,6 @@ namespace ksword::detection
         for (auto pair : {qMakePair(4, 180), qMakePair(2, 75), qMakePair(0, 185), qMakePair(6, 165), qMakePair(7, 260)})
             s.findings.view->setColumnWidth(pair.first, pair.second);
         s.receipts.view->setColumnWidth(0, 250);
-        s.showProcesses = new QPushButton(QStringLiteral("查看进程列表"), this);
-        workspace->actions()->insertWidget(0, s.showProcesses);
         s.details = new ks::ui::StructuredFieldView(splitter);
         splitter->addWidget(s.tabs);
         splitter->addWidget(s.details);
@@ -309,18 +335,22 @@ namespace ksword::detection
         auto* host = ks::ui::DetailLayoutRegistry::registerStructuredHost(
             s.findings.view, s.details, this, splitter, s.tabs, s.details);
         if (host) host->setTableView(s.receipts.view);
-        workspace->results()->addWidget(splitter, 1);
+        root->addWidget(splitter, 1);
         s.evidenceCaption = new QLabel(this);
         s.evidenceCaption->hide();
         s.evidenceCaption->setWordWrap(true);
         s.evidenceCaption->setTextFormat(Qt::PlainText);
         s.evidenceCaption->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        workspace->results()->addWidget(s.evidenceCaption);
-        workspace->finish();
-        connect(s.tabs, &QTabWidget::currentChanged, this, [this, host = QPointer<ks::ui::DetailLayoutHost>(host)] {
+        root->addWidget(s.evidenceCaption);
+        s.details->hide();
+        connect(s.tabs, &QTabWidget::currentChanged, this, [this, search, settings, host = QPointer<ks::ui::DetailLayoutHost>(host)] {
             auto& state = *m_state;
             const bool evidence = state.tabs->currentWidget() == state.findings.view;
-            if (host) host->setTableView(evidence ? state.findings.view : state.receipts.view);
+            const bool showDetail = state.tabs->currentWidget() != state.processes;
+            if (host && showDetail) host->setTableView(evidence ? state.findings.view : state.receipts.view);
+            state.details->setVisible(showDetail);
+            search->setVisible(!showDetail);
+            settings->setVisible(!showDetail);
             state.evidenceCaption->setVisible(evidence);
             state.showDetail();
         });
@@ -349,31 +379,37 @@ namespace ksword::detection
 
     void ProcessDetectionPane::runSelected()
     {
-        runSelection(m_state->selector->selectedMethods(), m_state->selector->scanInputs());
-    }
-
-    void ProcessDetectionPane::runSelection(const DetectionSelection& selected, const ScanInputs& inputs)
-    {
         auto& s = *m_state;
         if (s.operation->isInFlight()) return;
-        if (selected.empty())
-        {
-            s.setStatus(QStringLiteral("请先选择检测方法。"));
-            return;
-        }
-        struct Request { DetectionSelection methods; ScanInputs inputs; ks::i18n::SourceTextSnapshot language; };
+        struct Request {
+            DetectionSelection methods;
+            ScanInputs inputs;
+            ks::i18n::SourceTextSnapshot language;
+            EnumerateProcesses enumerate;
+            int strategy;
+            bool kernel;
+        };
         s.cancelRequested = false;
-        s.setStatus(QStringLiteral("正在采集所选方法的证据…"));
-        const bool showListOnSuccess = isVisible();
+        s.setStatus(QStringLiteral("正在扫描进程…"));
         s.operation->submit<Request, std::shared_ptr<DisplaySnapshot>>(
-            {selected, inputs, ks::i18n::LanguageManager::instance().sourceTextSnapshot()},
+            {s.selector->selectedMethods(), s.selector->scanInputs(), ks::i18n::LanguageManager::instance().sourceTextSnapshot(),
+                s.enumerate, s.selector->strategyIndex(), s.selector->compareKernel()},
             [](const Request& request, const ks::ui::AsyncOperationToken& token) {
+                const auto started = QDateTime::currentDateTimeUtc();
+                auto base = request.enumerate(request.strategy, request.kernel);
                 auto scan = RunSelected(request.methods, [&token] { return token.isCanceled(); }, request.inputs);
-                return std::make_shared<DisplaySnapshot>(present(scan, request.language, token));
+                scan.startedUtc = started;
+                auto result = std::make_shared<DisplaySnapshot>(present(scan, request.language, token));
+                result->complete += base.complete;
+                result->usable += base.complete + base.partial;
+                result->failed += base.failed;
+                result->reports.insert(result->reports.begin(), base.reports.begin(), base.reports.end());
+                result->base = std::move(base);
+                return result;
             },
-            [this, showListOnSuccess](const std::shared_ptr<DisplaySnapshot>& result, std::uint64_t generation) {
+            [this](const std::shared_ptr<DisplaySnapshot>& result, std::uint64_t generation) {
                 const QPointer<ProcessDetectionPane> guard(this);
-                const auto apply = [guard, result, generation, showListOnSuccess] {
+                const auto apply = [guard, result, generation] {
                     if (!guard || !guard->m_state->operation->isCurrent(generation)) return;
                     auto& state = *guard->m_state;
                     ks::ui::DetailLayoutRegistry::prepareDataRebuild(state.details);
@@ -391,12 +427,11 @@ namespace ksword::detection
                         .arg(result->started).arg(result->complete).arg(result->usable - result->complete).arg(result->unavailable).arg(result->failed).arg(result->cancelled));
                     if (result->usable == 0) state.tabs->setCurrentWidget(state.receipts.view);
                     state.showDetail();
-                    const bool hasProcesses = !result->observations.rows.isEmpty();
-                    if (state.reportChanged && result->usable) state.reportChanged(std::move(result->observations));
-                    if (hasProcesses && showListOnSuccess && guard && guard->isVisible()) state.showProcesses->click();
+                    if (state.reportChanged && result->usable)
+                        state.reportChanged(std::move(result->base), std::move(result->observations));
                 };
                 if (ks::ui::ResultTableHost::deferGroupIfBlocked(this, QStringLiteral("process-detection-apply"),
-                    {m_state->findings.host, m_state->receipts.host}, [guard, generation, apply] {
+                    {ks::ui::ResultTableHost::ensure(m_state->processes), m_state->findings.host, m_state->receipts.host}, [guard, generation, apply] {
                         apply();
                         if (guard) guard->m_state->operation->completeDeferred(generation);
                     })) return false;
@@ -406,17 +441,7 @@ namespace ksword::detection
             [this](std::exception_ptr) { m_state->setStatus(QStringLiteral("检测中断，请重试。")); });
     }
 
-    void ProcessDetectionPane::setStatusChanged(std::function<void(const QString&)> callback)
-    {
-        m_state->statusChanged = std::move(callback);
-    }
-
-    void ProcessDetectionPane::setShowProcesses(std::function<void()> callback)
-    {
-        connect(m_state->showProcesses, &QPushButton::clicked, this, std::move(callback));
-    }
-
-    void ProcessDetectionPane::setReportChanged(std::function<void(ProcessObservations)> callback)
+    void ProcessDetectionPane::setReportChanged(std::function<void(ProcessEnumeration, ProcessObservations)> callback)
     {
         m_state->reportChanged = std::move(callback);
     }

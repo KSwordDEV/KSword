@@ -1,6 +1,10 @@
 #pragma once
 
 #include <QWidget>
+#include "../ksword/process/process.h"
+#include <unordered_set>
+
+class QTableView;
 #include "ProcessDetectionSummary.h"
 
 #include <functional>
@@ -8,18 +12,23 @@
 
 namespace ksword::detection
 {
-    struct ScanInputs;
+    struct ProcessEnumeration
+    {
+        std::vector<ks::process::ProcessRecord> records;
+        std::unordered_set<std::uint32_t> kernelOnly;
+        std::vector<QStringList> reports;
+        QString userMethod;
+        int complete = 0, partial = 0, failed = 0;
+    };
+    using EnumerateProcesses = std::function<ProcessEnumeration(int, bool)>;
     class ProcessDetectionPane final : public QWidget
     {
     public:
-        explicit ProcessDetectionPane(bool deep, QWidget* parent);
+        explicit ProcessDetectionPane(QTableView* processes, const QList<int>& snapshotColumns, EnumerateProcesses enumerate, QWidget* parent);
         ~ProcessDetectionPane() override;
 
         void runSelected();
-        void runSelection(const DetectionSelection&, const ScanInputs&);
-        void setStatusChanged(std::function<void(const QString&)> callback);
-        void setShowProcesses(std::function<void()> callback);
-        void setReportChanged(std::function<void(ProcessObservations)> callback);
+        void setReportChanged(std::function<void(ProcessEnumeration, ProcessObservations)> callback);
 
     private:
         struct State;

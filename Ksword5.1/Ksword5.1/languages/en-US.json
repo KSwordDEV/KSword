@@ -7945,6 +7945,11 @@
     "notification.copy.log_template": "%1\n%2\n%3\nFile: %4\nFunction: %5\nGUID: %6"
   },
   "source_translations": {
+    "枚举方案": "Enumeration methods",
+    "进程枚举未返回记录": "Process enumeration returned no records",
+    "内核进程枚举": "Kernel process enumeration",
+    "搜索进程": "Search processes",
+    "正在扫描进程…": "Scanning processes…",
     "%1 的检测记录，共 %2 条。": "%2 records from the scan at %1.",
     "%1　完成 %2，部分完成 %3，不可用 %4，失败 %5，取消 %6": "%1   Completed %2, partial %3, unavailable %4, failed %5, cancelled %6",
     "两次进程快照均无此 PID": "PID missing from both process snapshots",

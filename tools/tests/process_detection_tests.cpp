@@ -293,6 +293,11 @@ int main(int argc, char** argv)
         check(match.methods.size() == 2 && match.listed, "same process across methods must occupy one summary row");
         const auto listPreset = DetectionDefaults(false);
         const auto deepPreset = DetectionDefaults(true);
+        check(deepPreset.research.all(), "all 66 research methods enabled for manual scans");
+        for (const auto& method : Methods()) {
+            check((deepPreset.sources & method.bit) != 0, "deep enables each source");
+            check(bool(listPreset.sources & method.bit) == (method.cost == Cost::Fast), "live enables only quick sources");
+        }
         check(listPreset.research.any() && deepPreset.research != listPreset.research, "numbered presets differ");
         DetectionSelection every;
         every.research.set();

@@ -115,14 +115,10 @@ namespace ksword::detection
     DetectionSelection DetectionDefaults(bool deep)
     {
         DetectionSelection selection;
-        selection.sources = ProcessBaseline | ThreadOwners | DesktopWindows;
-        selection.research.set(41 - 1);  // Local endpoint table.
-        if (deep)
-        {
-            // Share each live kernel walk and each callback-ring read across the selected points.
-            for (int id : {1, 4, 7, 9, 31, 32, 33, 34, 35, 42, 66}) selection.research.set(id - 1);
-            selection.sources |= ProcessCrossView | ThreadCrossView | CidThreads;
-        }
+        for (const auto& method : Methods())
+            if (deep || method.cost == Cost::Fast) selection.sources |= method.bit;
+        for (const auto& point : ResearchCatalog())
+            if (deep || point.cost == Cost::Fast) selection.research.set(point.id - 1);
         return selection;
     }
 
