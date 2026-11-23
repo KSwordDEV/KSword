@@ -192,6 +192,7 @@ namespace ksword::detection
             m_inputs.hypervSavedState = savedState->text().trimmed();
             m_inputs.vmwareProcessId = vmx->text().trimmed();
             updateCaption();
+            if (m_applied) m_applied();
         });
         dialog->open();
     }

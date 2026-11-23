@@ -1,3 +1,4 @@
+#include "../../Ksword5.1/Ksword5.1/ProcessDock/ProcessDetectionSummary.h"
 #include <WinSock2.h>
 #include "../../Ksword5.1/Ksword5.1/ProcessDock/ProcessDetectionForensics.h"
 #include "../../Ksword5.1/Ksword5.1/ProcessDock/ProcessResearchCatalog.h"
@@ -262,6 +263,34 @@ int main(int argc, char** argv)
         }
         check(Defaults(false) && (Defaults(true) & ~Defaults(false)), "independent defaults");
         check(!((Defaults(false) | Defaults(true)) & ~all), "defaults contain unknown bits");
+        DetectionSelection allChecks;
+        allChecks.research.set();
+        allChecks.sources = all;
+        const auto automatic = fastMethods(allChecks);
+        for (const auto& point : ResearchCatalog())
+            check(automatic.research.test(point.id-1) == (point.cost == Cost::Fast), "refresh only runs fast research points");
+        for (const auto& method : Methods())
+            check(bool(automatic.sources & method.bit) == (method.cost == Cost::Fast), "refresh only runs fast sources");
+        ScanResult observed;
+        observed.startedUtc = QDateTime::currentDateTimeUtc();
+        observed.reports.emplaceBack().status = Status::Complete;
+        Evidence process;
+        process.pid = 76; process.creationTime100ns = 100; process.methods = ProcessBaseline;
+        observed.evidence.append(process);
+        process.methods = ThreadOwners;
+        observed.evidence.append(process);
+        process.creationTime100ns = 200;
+        observed.evidence.append(process);
+        process.scope = QStringLiteral("other.raw");
+        observed.evidence.append(process);
+        process.scope.clear(); process.historical = true;
+        observed.evidence.append(process);
+        process.pid = 0; process.methods = 0;
+        observed.evidence.append(process);
+        const auto summary = summarizeProcesses(observed);
+        check(summary.rows.size() == 4 && summary.usable, "separate reused PID, image and history; skip unowned activity");
+        const auto match = summary.rows.value({{}, 76, 100, ObservationOrigin::Live, {}});
+        check(match.methods.size() == 2 && match.listed, "same process across methods must occupy one summary row");
         const auto listPreset = DetectionDefaults(false);
         const auto deepPreset = DetectionDefaults(true);
         check(listPreset.research.any() && deepPreset.research != listPreset.research, "numbered presets differ");

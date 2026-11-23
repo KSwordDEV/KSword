@@ -13,8 +13,12 @@
 #include "../UI/ResultTableHost.h"
 #include "../UI/StructuredFieldView.h"
 #include "../theme.h"
+#include "../ksword/string/string.h"
+#include <QDateTime>
+#include <algorithm>
 
 #include <QHash>
+#include <QSet>
 #include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QLabel>
@@ -28,7 +32,7 @@ namespace ksword::detection
     namespace
     {
         using TableModel = ks::ui::FlatTableModel<QStringList>;
-        using Identity = QPair<quint32, quint64>;
+
 
         QString statusName(Status status)
         {
@@ -53,9 +57,12 @@ namespace ksword::detection
             QString started;
             std::vector<QStringList> reports;
             std::vector<QStringList> evidence;
-            QHash<Identity, QStringList> processMethods;
+            ProcessObservations observations;
             int usable = 0;
             int complete = 0;
+            int unavailable = 0;
+            int failed = 0;
+            int cancelled = 0;
         };
 
         // Build rows and the process tooltip index on the same worker as acquisition.
@@ -64,7 +71,8 @@ namespace ksword::detection
             const ks::i18n::SourceTextSnapshot& language, const ks::ui::AsyncOperationToken& token)
         {
             DisplaySnapshot result;
-            result.started = scan.startedUtc.toLocalTime().toString(Qt::ISODateWithMs);
+            result.observations = summarizeProcesses(scan);
+            result.started = result.observations.sampled;
             const auto catalog = Methods();
             QHash<MethodMask, QString> names;
             std::array<QString, ResearchCount> researchNames;
@@ -83,12 +91,18 @@ namespace ksword::detection
             {
                 result.usable += report.status == Status::Complete || report.status == Status::Partial;
                 result.complete += report.status == Status::Complete;
+                result.unavailable += report.status == Status::Unavailable;
+                result.failed += report.status == Status::Failed;
+                result.cancelled += report.status == Status::Cancelled;
                 const QString label = report.researchId ? researchNames.at(report.researchId-1) : methodNames(report.method);
                 result.reports.push_back({label, statusName(report.status),
                     QString::number(report.elapsedMs), QString::number(report.count), report.detail});
             }
             result.evidence.reserve(static_cast<size_t>(scan.evidence.size()));
             std::vector<QStringList> ordinary;
+            QSet<quint32> listedPids;
+            for (const auto& e : scan.evidence)
+                if (e.methods & ProcessBaseline) listedPids.insert(e.pid);
             for (const auto& entry : scan.evidence)
             {
                 if (token.isCanceled()) return result;
@@ -101,23 +115,20 @@ namespace ksword::detection
                 const auto sources = methodNames(entry.methods);
                 if (!sources.isEmpty()) matched.append(sources);
                 const QString methods = matched.join(QStringLiteral(", "));
-                QString category = QStringLiteral("进程线索");
-                if (!entry.category.isEmpty()) category = entry.category;
+                QString category = QStringLiteral("此方法报告的记录");
+                if (entry.absentFromBaseline) category = QStringLiteral("两次进程快照均无此 PID");
+                else if (!entry.category.isEmpty()) category = entry.category;
                 else if (entry.historical) category = QStringLiteral("历史记录");
                 else if (entry.lifetimeUnknown) category = QStringLiteral("生命周期未核实");
-                else if (!entry.scope.isEmpty()) category = QStringLiteral("离线证据");
-                else if (entry.absentFromBaseline) category = QStringLiteral("未在基线中观察到");
+                else if (!entry.scope.isEmpty()) category = QStringLiteral("来自外部数据源");
+                else if (listedPids.contains(entry.pid)) category = QStringLiteral("进程快照中可见");
                 auto& rows = entry.absentFromBaseline ? result.evidence : ordinary;
                 rows.push_back({category, entry.scope.isEmpty() ? QStringLiteral("本机") : entry.scope,
                     entry.pid || (entry.methods & ProcessBaseline) ? QString::number(entry.pid) : QString(),
                     QString(), entry.image, objectText(entry.objectAddress),
-                    entry.creationTime100ns ? QString::number(entry.creationTime100ns) : QString(),
-                    methods, entry.detail});
-                if (entry.scope.isEmpty() && !entry.historical && !entry.lifetimeUnknown && entry.pid && entry.creationTime100ns)
-                {
-                    auto& sources = result.processMethods[{entry.pid, entry.creationTime100ns}];
-                    if (!sources.contains(methods)) sources.append(methods);
-                }
+                    entry.creationTime100ns ? QString::fromStdString(ks::str::FileTime100nsToLocalText(entry.creationTime100ns)) : QString(),
+                    methods, entry.detail, entry.creationTime100ns ? QString::number(entry.creationTime100ns) : QString()});
+
             }
             const auto addNative = [&](const auto& row, QString tid, MethodMask group)
             {
@@ -126,7 +137,7 @@ namespace ksword::detection
                     .arg(objectText(row.sourceMask), objectText(row.anomalyFlags), QString::fromStdString(row.detail));
                 result.evidence.push_back({QStringLiteral("内核结构差异"), QStringLiteral("本机"),
                     QString::number(row.processId), std::move(tid), QString::fromStdString(row.imageName),
-                    objectText(row.objectAddress), QString(), methodNames(scan.selected & group), detail});
+                    objectText(row.objectAddress), QString(), methodNames(scan.selected & group), detail, QString()});
             };
             if (scan.processCrossView)
                 for (const auto& row : scan.processCrossView->entries)
@@ -140,6 +151,12 @@ namespace ksword::detection
                     if (token.isCanceled()) return result;
                     addNative(row, QString::number(row.threadId), ThreadKernelMethods);
                 }
+            const auto byProcess = [](const QStringList& left, const QStringList& right) {
+                if (left[1] != right[1]) return left[1] < right[1];
+                return left[2].toUInt() < right[2].toUInt();
+            };
+            std::stable_sort(result.evidence.begin(), result.evidence.end(), byProcess);
+            std::stable_sort(ordinary.begin(), ordinary.end(), byProcess);
             // Surface discrepancies before ordinary baseline rows on large hosts.
             result.evidence.insert(result.evidence.end(), std::make_move_iterator(ordinary.begin()),
                 std::make_move_iterator(ordinary.end()));
@@ -184,7 +201,7 @@ namespace ksword::detection
                         return lines.join(QChar::LineFeed);
                     }
                     if (role == Qt::ForegroundRole && column == 0 &&
-                        (row.front() == QStringLiteral("未在基线中观察到") || row.front() == QStringLiteral("内核结构差异")))
+                        (row.front() == QStringLiteral("两次进程快照均无此 PID") || row.front() == QStringLiteral("内核结构差异")))
                         return KswordTheme::WarningColor();
                     return {};
                 }, view);
@@ -209,9 +226,14 @@ namespace ksword::detection
         ResultTable findings{};
         ResultTable receipts{};
         ks::ui::StructuredFieldView* details = nullptr;
-        QString evidenceStarted;
-        QHash<Identity, QStringList> processMethods;
-        std::function<void()> reportChanged;
+        QPushButton* showProcesses = nullptr;
+        std::function<void(ProcessObservations)> reportChanged;
+        std::function<void(const QString&)> statusChanged;
+        void setStatus(const QString& message)
+        {
+            status->setText(message);
+            if (statusChanged) statusChanged(message);
+        }
         bool cancelRequested = false;
 
         void showDetail()
@@ -245,7 +267,7 @@ namespace ksword::detection
         scope->addWidget(s.selector);
         scope->addStretch();
         workspace->parameters()->addLayout(scope);
-        s.run = new QPushButton(QStringLiteral("开始检测"), this);
+        s.run = new QPushButton(QStringLiteral("检测并更新进程列表"), this);
         ks::ui::ApplyFlatButtonTheme(s.run, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
         s.cancel = new QPushButton(QStringLiteral("取消"), this);
         s.cancel->setEnabled(false);
@@ -260,14 +282,25 @@ namespace ksword::detection
         auto* splitter = new QSplitter(Qt::Vertical, this);
         s.tabs = new QTabWidget(splitter);
         ks::ui::StylePageTabs(s.tabs);
-        s.findings = makeTable(s.tabs, {QStringLiteral("类别"), QStringLiteral("采集范围"), QStringLiteral("PID"),
-            QStringLiteral("TID"), QStringLiteral("映像"), QStringLiteral("对象地址"), QStringLiteral("创建时间 (FILETIME)"),
-            QStringLiteral("检测方法"), QStringLiteral("说明")},
-            {"kind", "scope", "pid", "tid", "image", "object", "creation", "methods", "detail"});
+        s.findings = makeTable(s.tabs, {QStringLiteral("检查结果"), QStringLiteral("数据来源"), QStringLiteral("PID"),
+            QStringLiteral("TID"), QStringLiteral("映像"), QStringLiteral("对象地址"), QStringLiteral("创建时间（本地）"),
+            QStringLiteral("发现方式"), QStringLiteral("说明"), QStringLiteral("原始创建时间（FILETIME）")},
+            {"kind", "scope", "pid", "tid", "image", "object", "creation", "methods", "detail", "filetime"});
         s.receipts = makeTable(s.tabs, {QStringLiteral("检测方法"), QStringLiteral("状态"), QStringLiteral("耗时 (ms)"),
             QStringLiteral("记录数"), QStringLiteral("说明")}, {"method", "status", "elapsed", "count", "detail"});
-        s.tabs->addTab(s.findings.view, QStringLiteral("证据线索"));
-        s.tabs->addTab(s.receipts.view, QStringLiteral("方法回执"));
+        s.tabs->addTab(s.receipts.view, QStringLiteral("各方法运行情况"));
+        s.tabs->addTab(s.findings.view, QStringLiteral("原始检测记录"));
+        auto* header = s.findings.view->horizontalHeader();
+        header->setStretchLastSection(false);
+        int visual = 0;
+        for (int column : {4, 2, 0, 6, 7})
+            header->moveSection(header->visualIndex(column), visual++);
+        for (int column : {1, 3, 5, 8, 9}) s.findings.view->setColumnHidden(column, true);
+        for (auto pair : {qMakePair(4, 180), qMakePair(2, 75), qMakePair(0, 185), qMakePair(6, 165), qMakePair(7, 260)})
+            s.findings.view->setColumnWidth(pair.first, pair.second);
+        s.receipts.view->setColumnWidth(0, 250);
+        s.showProcesses = new QPushButton(QStringLiteral("查看进程列表"), this);
+        workspace->actions()->insertWidget(0, s.showProcesses);
         s.details = new ks::ui::StructuredFieldView(splitter);
         splitter->addWidget(s.tabs);
         splitter->addWidget(s.details);
@@ -275,8 +308,10 @@ namespace ksword::detection
         splitter->setStretchFactor(1, 1);
         auto* host = ks::ui::DetailLayoutRegistry::registerStructuredHost(
             s.findings.view, s.details, this, splitter, s.tabs, s.details);
+        if (host) host->setTableView(s.receipts.view);
         workspace->results()->addWidget(splitter, 1);
         s.evidenceCaption = new QLabel(this);
+        s.evidenceCaption->hide();
         s.evidenceCaption->setWordWrap(true);
         s.evidenceCaption->setTextFormat(Qt::PlainText);
         s.evidenceCaption->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -303,7 +338,7 @@ namespace ksword::detection
             state.run->setEnabled(!running);
             state.cancel->setEnabled(running && !state.cancelRequested);
             if (state.cancelRequested)
-                state.status->setText(running ? QStringLiteral("正在取消检测…") : QStringLiteral("检测已取消"));
+                state.setStatus(running ? QStringLiteral("正在取消检测…") : QStringLiteral("检测已取消"));
         });
     }
 
@@ -312,52 +347,53 @@ namespace ksword::detection
         m_state->operation->close();
     }
 
-    void ProcessDetectionPane::chooseMethods()
+    void ProcessDetectionPane::runSelected()
     {
-        m_state->selector->click();
+        runSelection(m_state->selector->selectedMethods(), m_state->selector->scanInputs());
     }
 
-    void ProcessDetectionPane::runSelected()
+    void ProcessDetectionPane::runSelection(const DetectionSelection& selected, const ScanInputs& inputs)
     {
         auto& s = *m_state;
         if (s.operation->isInFlight()) return;
-        const auto selected = s.selector->selectedMethods();
         if (selected.empty())
         {
-            s.status->setText(QStringLiteral("请先选择检测方法。"));
+            s.setStatus(QStringLiteral("请先选择检测方法。"));
             return;
         }
         struct Request { DetectionSelection methods; ScanInputs inputs; ks::i18n::SourceTextSnapshot language; };
         s.cancelRequested = false;
-        s.status->setText(QStringLiteral("正在采集所选方法的证据…"));
+        s.setStatus(QStringLiteral("正在采集所选方法的证据…"));
+        const bool showListOnSuccess = isVisible();
         s.operation->submit<Request, std::shared_ptr<DisplaySnapshot>>(
-            {selected, s.selector->scanInputs(), ks::i18n::LanguageManager::instance().sourceTextSnapshot()},
+            {selected, inputs, ks::i18n::LanguageManager::instance().sourceTextSnapshot()},
             [](const Request& request, const ks::ui::AsyncOperationToken& token) {
                 auto scan = RunSelected(request.methods, [&token] { return token.isCanceled(); }, request.inputs);
                 return std::make_shared<DisplaySnapshot>(present(scan, request.language, token));
             },
-            [this](const std::shared_ptr<DisplaySnapshot>& result, std::uint64_t generation) {
+            [this, showListOnSuccess](const std::shared_ptr<DisplaySnapshot>& result, std::uint64_t generation) {
                 const QPointer<ProcessDetectionPane> guard(this);
-                const auto apply = [guard, result, generation] {
+                const auto apply = [guard, result, generation, showListOnSuccess] {
                     if (!guard || !guard->m_state->operation->isCurrent(generation)) return;
                     auto& state = *guard->m_state;
                     ks::ui::DetailLayoutRegistry::prepareDataRebuild(state.details);
-                    const int count = static_cast<int>(result->reports.size());
+
                     state.receipts.model->setRows(std::move(result->reports));
                     if (result->usable > 0)
                     {
                         const auto evidenceCount = result->evidence.size();
                         state.findings.model->setRows(std::move(result->evidence));
-                        state.evidenceStarted = result->started;
-                        state.processMethods = std::move(result->processMethods);
-                        state.evidenceCaption->setText(ks::i18n::sourceText(QStringLiteral("证据采样时间 %1，线索 %2 条。"))
+
+                        state.evidenceCaption->setText(ks::i18n::sourceText(QStringLiteral("%1 的检测记录，共 %2 条。"))
                             .arg(result->started).arg(evidenceCount));
                     }
-                    state.status->setText(ks::i18n::sourceText(QStringLiteral("%1　完整返回 %2/%3 项方法，逐项耗时及诊断见方法回执。"))
-                        .arg(result->started).arg(result->complete).arg(count));
+                    state.setStatus(ks::i18n::sourceText(QStringLiteral("%1　完成 %2，部分完成 %3，不可用 %4，失败 %5，取消 %6"))
+                        .arg(result->started).arg(result->complete).arg(result->usable - result->complete).arg(result->unavailable).arg(result->failed).arg(result->cancelled));
                     if (result->usable == 0) state.tabs->setCurrentWidget(state.receipts.view);
                     state.showDetail();
-                    if (state.reportChanged && result->usable) state.reportChanged();
+                    const bool hasProcesses = !result->observations.rows.isEmpty();
+                    if (state.reportChanged && result->usable) state.reportChanged(std::move(result->observations));
+                    if (hasProcesses && showListOnSuccess && guard && guard->isVisible()) state.showProcesses->click();
                 };
                 if (ks::ui::ResultTableHost::deferGroupIfBlocked(this, QStringLiteral("process-detection-apply"),
                     {m_state->findings.host, m_state->receipts.host}, [guard, generation, apply] {
@@ -367,18 +403,20 @@ namespace ksword::detection
                 apply();
                 return true;
             },
-            [this](std::exception_ptr) { m_state->status->setText(QStringLiteral("检测中断，请重试。")); });
+            [this](std::exception_ptr) { m_state->setStatus(QStringLiteral("检测中断，请重试。")); });
     }
 
-    QString ProcessDetectionPane::evidenceForProcess(quint32 pid, quint64 creationTime100ns) const
+    void ProcessDetectionPane::setStatusChanged(std::function<void(const QString&)> callback)
     {
-        const auto found = m_state->processMethods.constFind({pid, creationTime100ns});
-        if (found == m_state->processMethods.constEnd()) return {};
-        return ks::i18n::sourceText(QStringLiteral("检测证据（%1）：%2"))
-            .arg(m_state->evidenceStarted, found->join(QStringLiteral(", ")));
+        m_state->statusChanged = std::move(callback);
     }
 
-    void ProcessDetectionPane::setReportChanged(std::function<void()> callback)
+    void ProcessDetectionPane::setShowProcesses(std::function<void()> callback)
+    {
+        connect(m_state->showProcesses, &QPushButton::clicked, this, std::move(callback));
+    }
+
+    void ProcessDetectionPane::setReportChanged(std::function<void(ProcessObservations)> callback)
     {
         m_state->reportChanged = std::move(callback);
     }

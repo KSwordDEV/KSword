@@ -105,6 +105,7 @@
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessResearchObjects.cpp" />
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessResearchExternal.cpp" />
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessResearchActivity.cpp" />
+    <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessDetectionSummary.cpp" />
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessResearchScan.cpp" />
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessDetectionMethods.cpp" />
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessDetectionExtra.cpp" />

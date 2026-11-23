@@ -1,12 +1,14 @@
 #pragma once
 
 #include <QWidget>
+#include "ProcessDetectionSummary.h"
 
 #include <functional>
 #include <memory>
 
 namespace ksword::detection
 {
+    struct ScanInputs;
     class ProcessDetectionPane final : public QWidget
     {
     public:
@@ -14,9 +16,10 @@ namespace ksword::detection
         ~ProcessDetectionPane() override;
 
         void runSelected();
-        void chooseMethods();
-        QString evidenceForProcess(quint32 pid, quint64 creationTime100ns) const;
-        void setReportChanged(std::function<void()> callback);
+        void runSelection(const DetectionSelection&, const ScanInputs&);
+        void setStatusChanged(std::function<void(const QString&)> callback);
+        void setShowProcesses(std::function<void()> callback);
+        void setReportChanged(std::function<void(ProcessObservations)> callback);
 
     private:
         struct State;

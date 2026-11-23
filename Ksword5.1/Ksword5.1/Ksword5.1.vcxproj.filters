@@ -1250,6 +1250,9 @@
     <ClInclude Include="ProcessDock\ProcessResearchActivity.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClCompile Include="ProcessDock\ProcessDetectionSummary.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="ProcessDock\ProcessDetectionPane.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1280,6 +1283,9 @@
     <ClCompile Include="ProcessDock\ProcessDetectionNativeMemory.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClInclude Include="ProcessDock\ProcessDetectionSummary.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="ProcessDock\ProcessDetectionPane.h">
       <Filter>Header Files</Filter>
     </ClInclude>

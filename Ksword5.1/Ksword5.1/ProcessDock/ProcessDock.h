@@ -1,4 +1,5 @@
 #pragma once
+#include "ProcessDetectionSummary.h"
 #include "../UI/TableCompleteExport.h"
 #include "../UI/FlatTableModel.h"
 
@@ -71,7 +72,7 @@ class QTabWidget;
 class QTimer;
 class QTreeView;
 namespace ks::ui { class FlowLayout; class MetricAreaWindow; }
-namespace ksword::detection { class ProcessDetectionPane; }
+namespace ksword::detection { class ProcessDetectionSelector; class ProcessDetectionPane; }
 class QTreeWidget;
 class QTreeWidgetItem;
 class QVBoxLayout;
@@ -255,6 +256,8 @@ private:
         // 它是**计数不是结论**：实测 310 个可打开进程里 284 个都有动态代码，
         // “有/无”没有区分度，能看的是数量的离群程度。
         InjectionSurface,        // 注入面：动态代码区域数 / 其中可写可执行。
+        DetectionResult,
+        DetectionMethods,
         Count                    // 列总数。
     };
 
@@ -361,7 +364,8 @@ private:
     {
         Process = 0,
         GroupHeader,
-        ApplicationAggregate
+        ApplicationAggregate,
+        DetectionOnly
     };
 
     // FriendlyProcessGroupType：进程友好视图的三级分类，顺序贴近任务管理器/HUD。
@@ -395,6 +399,8 @@ private:
     struct ProcessTableRow
     {
         ks::process::ProcessRecord record;            // record：表格行持有的进程快照，避免后台刷新替换缓存后悬空。
+        QString detectionResult, detectionMethods, detectionSample;
+        bool detectionDifference = false;
         std::string identityKey;                      // identityKey：PID+创建时间，用于选择恢复和动作绑定。
         ProcessTableRowKind rowKind = ProcessTableRowKind::Process; // rowKind：控制展示和动作是否允许。
         FriendlyProcessGroupType friendlyGroupType = FriendlyProcessGroupType::Background; // friendlyGroupType：合成行所属分类。
@@ -464,6 +470,8 @@ private:
     // RefreshResult：后台线程刷新结果对象。
     struct RefreshResult
     {
+        ksword::detection::ProcessObservations fastDetection;
+        quint64 detectionRevision = 0;
         std::unordered_map<std::string, ksword::ark::ProcessEntry> nextExitObservations; // Includes excluded residue, preventing alternating visibility.
         std::unordered_map<std::string, CacheEntry> nextCache;                    // 下一轮缓存。
         std::unordered_map<std::string, ks::process::CounterSample> nextCounters; // 下一轮计数器样本。
@@ -598,7 +606,7 @@ public:
     };
 
 private:
-    enum class NavigationPage : std::size_t { List, Threads, CrossView, CrossViewProcess, CrossViewThread, Create, DeepDetection, ListProcesses, ListDetection, Count };
+    enum class NavigationPage : std::size_t { List, Threads, CrossView, CrossViewProcess, CrossViewThread, Create, DeepDetection, Count };
     struct NavigationDefinition
     {
         const char* id;
@@ -651,13 +659,14 @@ private:
     void initializeCreateProcessConnections();
     // showProcessSettingsDialog：打开进程列表的集中设置窗口；窗口复用已有控件，设置即时生效。
     void showProcessSettingsDialog();
-    void ensureListDetectionPane();
+    void ensureDetectionPane();
+    void mergeDetectionRows(std::vector<ProcessTableRow>& rows, bool addObservedRows = true) const;
     void focusProcessSearchBox(bool selectAllText);
     QString currentProcessSearchText() const;
     bool processRecordMatchesSearch(const ks::process::ProcessRecord& processRecord) const;
 
     // ======== 刷新与渲染 ========
-    void requestAsyncRefresh(bool forceRefresh);
+    void requestAsyncRefresh(bool forceRefresh, bool includeFastDetection = true);
     void applyRefreshResult(RefreshResult refreshResult, bool forceUiRefresh);
     // restorePersistedAffinityForNewProcesses 作用：
     // - 为本轮新发现或上次恢复失败的进程实例恢复用户保存的 CPU 亲和性规则；
@@ -1271,12 +1280,14 @@ private:
     QPushButton* m_columnChooserButton = nullptr; // “选择列”按钮：打开添加/减少列对话框。
     QPointer<QDialog> m_columnChooserDialog; // 首次打开时构造；同一语言下复用列控件和连接。
     QPushButton* m_processSettingsButton = nullptr; // 齿轮按钮：打开进程列表设置窗口。
-    QPushButton* m_listDetectionMethodsButton = nullptr;
+    ksword::detection::ProcessDetectionSelector* m_listMethods = nullptr;
+    QLabel* m_detectionStatus = nullptr;
+    quint64 m_detectionRevision = 0;
+    QCheckBox* m_autoDetection = nullptr;
     QPushButton* m_listDetectionRefreshButton = nullptr;
-    QTabWidget* m_listResultTabs = nullptr;
-    QWidget* m_processLivePage = nullptr;
-    QWidget* m_listDetectionPage = nullptr;
-    QPointer<ksword::detection::ProcessDetectionPane> m_listDetectionPane;
+    QWidget* m_deepDetectionShell = nullptr;
+    QPointer<ksword::detection::ProcessDetectionPane> m_detectionPane;
+    ksword::detection::ProcessObservations m_fastDetection, m_explicitDetection;
 
     // ======== 进程活动记录面板 ========
     QWidget* m_activityPanelWidget = nullptr;       // m_activityPanelWidget：进程活动图表面板。

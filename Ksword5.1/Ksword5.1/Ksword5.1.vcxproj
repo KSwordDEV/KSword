@@ -525,6 +525,7 @@
     <ClInclude Include="ProcessDock\ProcessResearchExternal.h" />
     <ClInclude Include="ProcessDock\ProcessResearchSavedState.h" />
     <ClInclude Include="ProcessDock\ProcessResearchActivity.h" />
+    <ClCompile Include="ProcessDock\ProcessDetectionSummary.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionPane.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionProfile.cpp" />
     <ClInclude Include="ProcessDock\ProcessDetectionProfile.h" />
@@ -537,6 +538,7 @@
     <ClCompile Include="ProcessDock\ProcessDetectionEventHistory.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionMountedMemory.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionNativeMemory.cpp" />
+    <ClInclude Include="ProcessDock\ProcessDetectionSummary.h" />
     <ClInclude Include="ProcessDock\ProcessDetectionPane.h" />
     <ClInclude Include="ProcessDock\ProcessDetectionMethods.h" />
     <ClInclude Include="ProcessDock\ProcessDetectionSelector.h" />
