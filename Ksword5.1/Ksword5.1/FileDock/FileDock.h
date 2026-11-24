@@ -238,6 +238,7 @@ private:
     void initializeStorageControllerPage();
     void initializeNtfsIndexPage();
     void initializeDiskSpacePage();
+    void initializeExplorerRecallPage();
     void locateIndexedPath(const QString& path);
 
     // initializeRecoveryPage：
@@ -635,6 +636,7 @@ private:
     QWidget* m_fileManagerPage = nullptr;      // 文件管理页容器。
     QWidget* m_ntfsIndexPage = nullptr;        // MFT/USN quick search.
     QWidget* m_diskSpacePage = nullptr;        // Independent folder/volume space analysis.
+    QWidget* m_explorerRecallPage = nullptr;
     QWidget* m_storageControllerPage = nullptr; // 直接从文件侧边栏打开的控制器页。
     QWidget* m_fileRecoveryPage = nullptr;     // 文件恢复页容器。
     QWidget* m_irpBuilderPage = nullptr;       // IRP 构造页容器。

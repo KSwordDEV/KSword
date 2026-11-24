@@ -86,6 +86,11 @@
     <LibraryPath>$(MSBuildProjectDirectory)\lib;$(VC_LibraryPath_x64);$(WindowsSDK_LibraryPath_x64)</LibraryPath>
   </PropertyGroup>
   <Import Project="$(MSBuildProjectDirectory)\..\..\Ksword.ReleaseOutput.props" />
+  <ItemDefinitionGroup>
+    <Link>
+      <DelayLoadDLLs>winsqlite3.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+    </Link>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <LanguageStandard>stdcpp23</LanguageStandard>
@@ -173,6 +178,12 @@
     <ClCompile Include="FileDock\NtfsIndexRecord.cpp" />
     <ClCompile Include="FileDock\NtfsSearchPage.cpp" />
     <ClCompile Include="FileDock\DiskSpacePage.cpp" />
+    <ClCompile Include="FileDock\ExplorerRecallApps.cpp" />
+    <ClCompile Include="FileDock\ExplorerRecallPage.cpp" />
+    <ClCompile Include="FileDock\ExplorerRecallProbe.cpp" />
+    <ClCompile Include="FileDock\ExplorerRecallSessions.cpp" />
+    <ClInclude Include="FileDock\ExplorerRecallPage.h" />
+    <ClInclude Include="FileDock\ExplorerRecallProbe.h" />
     <ClCompile Include="FileDock\DirectorySpaceScanner.cpp" />
     <ClCompile Include="FileDock\DirectoryScopePicker.cpp" />
     <ClCompile Include="FileDock\NtfsSpaceMapWidget.cpp" />

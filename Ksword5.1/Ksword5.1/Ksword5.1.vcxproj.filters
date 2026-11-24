@@ -32,6 +32,14 @@
     <ClCompile Include="FileDock\DiskSpacePage.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClInclude Include="FileDock\ExplorerRecallPage.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="FileDock\ExplorerRecallProbe.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="FileDock\ExplorerRecallApps.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="FileDock\ExplorerRecallPage.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="FileDock\ExplorerRecallProbe.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="FileDock\ExplorerRecallSessions.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="FileDock\DirectorySpaceScanner.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
