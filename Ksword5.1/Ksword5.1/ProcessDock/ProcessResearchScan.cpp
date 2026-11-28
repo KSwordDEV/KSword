@@ -7,6 +7,7 @@
 #include "ProcessResearchObjects.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include <QElapsedTimer>
+#include <bit>
 
 namespace ksword::detection
 {
@@ -174,8 +175,27 @@ namespace ksword::detection
         }
     }
 
+    ScanResult SelectedPreview(const ScanResult& partial, const DetectionSelection& selection, const ScanInputs& inputs)
+    {
+        ScanResult preview;
+        preview.startedUtc = partial.startedUtc;
+        for (const auto& entry : partial.evidence) {
+            if (!entry.pid && !(entry.methods & ProcessBaseline)) continue;
+            auto matches = entry.researchPoints & selection.research;
+            if (!(selection.sources & entry.methods)) {
+                for (const auto& point : ResearchCatalog())
+                    if (selection.research.test(point.id - 1) && (entry.methods & sourcesFor(point, inputs)) &&
+                        relevant(entry, point.id)) matches.set(point.id - 1);
+                if (matches.none()) continue;
+            }
+            preview.evidence.append(entry);
+            preview.evidence.back().researchPoints = matches;
+        }
+        return preview;
+    }
+
     ScanResult RunSelected(const DetectionSelection& selection, const std::function<bool()>& cancelled,
-        const ScanInputs& inputs)
+        const ScanInputs& inputs, const ScanProgress& progress, const ScanFeedback& feedback)
     {
         const CancelCheck stop = [&] { return cancelled && cancelled(); };
         const auto& catalog = ResearchCatalog();
@@ -191,10 +211,27 @@ namespace ksword::detection
         MethodMask sources = selection.sources;
         for (const auto& point : catalog)
             if (selection.research.test(point.id-1)) sources |= sourcesFor(point, inputs);
-        auto scan = Run(sources, stop, inputs);
+        const int total = std::popcount(sources) + static_cast<int>(selection.research.count());
+        SourceProgress currentSource;
+        if (progress)
+        {
+            currentSource = [&, methods = Methods()](int done, MethodMask group) {
+                if (stop()) return;
+                // A single kernel query can provide several selected sources.
+                for (const auto& method : methods)
+                    if (group & method.bit) {
+                        progress(done, total, method.name);
+                        break;
+                    }
+            };
+        }
+        auto scan = Run(sources, stop, inputs, currentSource, feedback);
+        scan.feedback = feedback;
         scan.startedUtc = started;
         auto base = std::move(scan.reports);
         scan.reports.clear();
+        const int collected = static_cast<int>(base.size());
+        if (progress && !stop()) progress(collected, total, QStringLiteral("比对进程记录"));
         appendKernelRows(scan, selection);
         std::array<quint64, ResearchCount> counts{};
         for (auto& row : scan.evidence)
@@ -217,6 +254,8 @@ namespace ksword::detection
         for (const auto& point : catalog)
         {
             if (!selection.research.test(point.id-1)) continue;
+            scan.checkpoint();
+            if (progress && !stop()) progress(collected + static_cast<int>(scan.reports.size()), total, point.name);
             if (point.backend == ResearchBackend::Shared)
             {
                 auto report = receipt(point, sourcesFor(point, inputs), base, counts[point.id-1]);
@@ -269,7 +308,10 @@ namespace ksword::detection
         }
         for (const auto& source : base)
             if (selection.sources & source.method) scan.reports.append(source);
+        scan.checkpoint();
+        scan.feedback = {};
         scan.cancelled = stop();
+        if (progress && !scan.cancelled) progress(total, total, QStringLiteral("整理扫描结果"));
         scan.researchVmrsProcessFiles.reset(); // Acquisition-only cache shared by 44/49 in this run.
         return scan;
     }

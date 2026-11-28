@@ -1,6 +1,7 @@
 #include "ProcessResearchCatalog.h"
 #include "ProcessDetectionForensics.h"
 #include "ProcessDetectionNativeMemory.h"
+#include <bit>
 
 namespace ksword::detection
 {
@@ -83,6 +84,30 @@ namespace ksword::detection
         return catalog;
     }
 
+    LiveDumpNeeds RequiredLiveDump(const DetectionSelection& selection, const ScanInputs& inputs)
+    {
+        MethodMask imageMethods = 0;
+        for (const auto& method : VolatilityMethods()) imageMethods |= method.bit;
+        constexpr MethodMask userAddressSpace = vol(5) | vol(6) | vol(7) | vol(8) | vol(9);
+        LiveDumpNeeds result;
+        result.methodCount = std::popcount(selection.sources & imageMethods);
+        result.needsVolatility = result.methodCount > 0;
+        const bool rawSource = (selection.sources & RawPageRoots) != 0;
+        result.methodCount += rawSource;
+        result.includeUserPages = rawSource || (selection.sources & userAddressSpace) != 0;
+        for (const auto& point : ResearchCatalog())
+        {
+            if (!selection.research.test(point.id - 1)) continue;
+            // #64 has a live callback inventory when no dump was requested.
+            const bool volatility = point.backend == ResearchBackend::Objects || (point.id != 64 && (point.sources & imageMethods));
+            const bool raw = (point.sources & RawPageRoots) && (point.id != 19 || inputs.memProcFsRoot.isEmpty());
+            result.methodCount += volatility || raw;
+            result.needsVolatility |= volatility;
+            result.includeUserPages |= raw || (point.sources & userAddressSpace) != 0;
+        }
+        return result;
+    }
+
     QString ResearchSource(const ResearchPoint& point)
     {
         if (point.id == 29 || (point.id >= 62 && point.id <= 65)) return QStringLiteral("R0 / Volatility 3");
@@ -94,8 +119,8 @@ namespace ksword::detection
         {
         case 9: case 41: return QStringLiteral("Windows");
         case 10: return QStringLiteral("Windows / Volatility 3");
-        case 19: return QStringLiteral("MemProcFS / RAW");
-        case 20: return QStringLiteral("RAW");
+        case 19: return QStringLiteral("MemProcFS / 本机转储");
+        case 20: return QStringLiteral("本机转储");
         case 22: case 46: case 47: case 48: return QStringLiteral("HVM / EPT");
         case 26: return QStringLiteral("Windows / MemProcFS");
         case 38: case 39: return QStringLiteral("Windows 事件日志");
@@ -115,14 +140,10 @@ namespace ksword::detection
     DetectionSelection DetectionDefaults(bool deep)
     {
         DetectionSelection selection;
-        selection.sources = ProcessBaseline | ThreadOwners | DesktopWindows;
-        selection.research.set(41 - 1);  // Local endpoint table.
-        if (deep)
-        {
-            // Share each live kernel walk and each callback-ring read across the selected points.
-            for (int id : {1, 4, 7, 9, 31, 32, 33, 34, 35, 42, 66}) selection.research.set(id - 1);
-            selection.sources |= ProcessCrossView | ThreadCrossView | CidThreads;
-        }
+        for (const auto& method : Methods())
+            if (deep || method.cost == Cost::Fast) selection.sources |= method.bit;
+        for (const auto& point : ResearchCatalog())
+            if (deep || point.cost == Cost::Fast) selection.research.set(point.id - 1);
         return selection;
     }
 

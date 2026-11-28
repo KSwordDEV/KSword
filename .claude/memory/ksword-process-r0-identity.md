@@ -132,5 +132,5 @@ metadata:
 - 全机各 20 轮：Win10 normal2460/residual260、Win11 normal1960/residual120，未解释候选均 0。62 项实际生产引用/CID 观测/局部否决回归、28 项共享策略、IOCTL 计划门禁通过。Release/x64 MSVC/WDK /WX、Universal、INF/CAT 零错误警告；主程序 HostX64 Build 与语言/主题门禁通过。
 - 主程序 SHA256 08CC6B8E9E06B713F96BE8988CB91025353940E7A7A4366BEB16C419945A1C4A（33312256 bytes）；未签名驱动 044AE19C69EDA266CEAFBD038DCAE45B162C8E2153D8B6FEA6748FB3CA75C177；VM 签名副本 CDD1F993B40CE39A1D4F82F0BA781457BC5CE542658944AFA56994ED87BE6AB5。
 - 两机桌面原目录 exe/sys 成对部署，存在的 KswordARKDriver 子目录 sys 也同步；旧版各在 backups/cid-simple-20261117，客体哈希均读回一致。CodexCidSimple 服务已删除、测试子进程 0；Win10 原 KswordARK 服务恢复运行，Win11 原无运行驱动，未自动启动 GUI。前置快照 Codex-Cid-Simple-Before-20261117 均保留，未回滚撤销部署/SSH。
-- Win11 原未开启 testsigning，新签名驱动被 577 拒绝；已在该测试 VM 开启并重启，lab 证书仅加两机 Root/TrustedPublisher，保留以支持桌面测试副本。未改宿主信任库或加载宿主新驱动。用户继续禁止 CUA/窗口/离屏 GUI 自动化。
+- Win11 原未开启 testsigning，新签名驱动被 577 拒绝；已在该测试 VM 开启并重启，lab 证书仅加两机 Root/TrustedPublisher，保留以支持桌面测试副本。未改宿主信任库或加载宿主新驱动。该轮按用户当次要求未操作窗口。后续任务按当次指示和仓库验收规范执行。
 - 结构化逐轮结果、原始路径、哈希、早期失败和验证范围见 docs/validation/process-cid-simple-20261117.json。用户新偏好：结论/原因/数据在前，防御性语言与验证范围集中末尾。后续所有项目构建默认 BelowNormal，已写 AGENTS.md、构建脚本及构建记忆，并实际验证子进程继承。

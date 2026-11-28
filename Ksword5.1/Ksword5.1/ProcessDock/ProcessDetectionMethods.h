@@ -57,6 +57,9 @@ namespace ksword::detection
         QString dmaMountRoot;
         QString hypervSavedState;
         QString vmwareProcessId;
+        QString memoryImageScope;
+        QString dumpUnavailableReason;
+        bool fetchMissingWindowsSymbols = false;
     };
     constexpr int ResearchCount = 66;
     using ResearchSet = std::bitset<ResearchCount>;
@@ -93,8 +96,15 @@ namespace ksword::detection
         int researchId = 0; // Typed evidence subtype supplied by the originating collector.
         ResearchSet researchPoints;
     };
+    struct ScanResult;
+    using ScanFeedback = std::function<void(const ScanResult&, quint64 done, quint64 total, const QString& unit)>;
     struct ScanResult
     {
+        // Worker-only observer. Cleared before returning or transferring the completed result.
+        ScanFeedback feedback;
+        void checkpoint(quint64 done = 0, quint64 total = 0, const QString& unit = {}) const {
+            if (feedback) feedback(*this, done, total, unit);
+        }
         QDateTime startedUtc;
         MethodMask selected = 0;
         bool cancelled = false;
@@ -110,6 +120,8 @@ namespace ksword::detection
     MethodMask Defaults(bool deep);
     quint32 ComparableAnomalies(const ScanResult& result, const ark::ProcessCrossViewEntry& entry);
     quint32 ComparableAnomalies(const ScanResult& result, const ark::ThreadCrossViewEntry& entry);
+    // Invoked before acquisition. Shared kernel walks announce their source bits together.
+    using SourceProgress = std::function<void(int completed, MethodMask next)>;
     ScanResult Run(MethodMask selected, const std::function<bool()>& cancelled = {},
-        const ScanInputs& inputs = {});
+        const ScanInputs& inputs = {}, const SourceProgress& progress = {}, const ScanFeedback& feedback = {});
 }

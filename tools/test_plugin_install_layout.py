@@ -14,7 +14,7 @@ from xml.sax.saxutils import escape
 
 
 def definition(source: str, kind: str, name: str) -> str:
-    start = source.index(f"    {kind} {name}" + ("(" if kind == "bool" else "\n"))
+    start = source.index(f"    {kind} {name}" + ("\n" if kind == "struct" else "("))
     opening = source.index("{", start)
     depth = 0
     tokens = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*.*?\*/|[{}]', re.S)
@@ -36,7 +36,7 @@ def main() -> None:
     parser.add_argument("--source-ref", help="Read PluginHost.cpp from a Git revision to check the regression")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    generated = root / ".codex-build-logs/plugin-install-layout"
+    generated = root / "tools/tests/x64/Release/PluginInstallLayout"
     generated.mkdir(parents=True, exist_ok=True)
     qt = Path(args.qt_dir).resolve() if args.qt_dir else root / ".deps/Qt/6.9.3/msvc2022_64"
     assert (qt / "lib/Qt6Core.lib").is_file()
@@ -51,6 +51,10 @@ def main() -> None:
         "isValidPluginId", "isSafeRelativePath", "isSafeCommandToken", "readRequiredString",
         "isValidProtocolName", "isAllowedVisualizationFormat", "isAllowedVisualizationTone",
         "parseVisualizationField", "parseVisualization", "parseTabPresentation",
+    ] if f"    bool {name}(" in source]
+    if "    QString volatilityExecutable(" in source:
+        units.append(definition(source, "QString", "volatilityExecutable"))
+    units += [definition(source, "bool", name) for name in [
         "loadPluginManifestDirectory", "loadPluginManifest", "promoteExtractedPlugin",
     ] if f"    bool {name}(" in source]
     constants = "\n".join(re.search(r"    constexpr[^;]+\b" + name + r"\b[^;]+;", source).group() for name in [
@@ -58,6 +62,7 @@ def main() -> None:
     ])
     harness = r'''
 #include <QtCore/QtCore>
+#include <QtCore/QtEndian>
 #include <Windows.h>
 #include "GhidraRuntimePlugin/RuntimeProfile.h"
 // 抽取的 MarketplacePlugin 持有 UpstreamPlan；包含其真实声明，不能让夹具依赖传递包含。
@@ -88,8 +93,9 @@ static QJsonObject manifest(const QString& id) {
 }
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
-    const QString base = QDir::current().filePath(
-        ".codex-build-logs/plugin-install-layout/cases-" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    QTemporaryDir cases(QDir(QCoreApplication::applicationDirPath()).filePath("cases-XXXXXX"));
+    check(cases.isValid(), "create fixture directory");
+    const QString base = cases.path();
     const MarketplacePlugin plugin{.id="x96dbg", .installDirectory="x96dbg"};
     for (const bool wrapped : {false, true}) {
         for (const bool update : {false, true}) {
@@ -146,10 +152,13 @@ int main(int argc, char** argv) {
     check(ghidraError.startsWith("runtime_payload_missing:"), "Ghidra production validator reports missing payload");
     check(bytes(ghidraRoot + "/ghidra/old.txt") == "previous-installed",
         "Ghidra rejection preserves installed plugin");
+    check(cases.remove(), "remove fixture directory");
     std::cout << "PLUGIN_INSTALL_LAYOUT_PASS cases=10" << std::endl;
 }
 '''
     (generated / "PluginInstallLayoutTests.cpp").write_text(harness, encoding="utf-8")
+    runtime_sources = ("GhidraRuntimePlugin/RuntimeProfile.cpp", "Ksword5.1/Ksword5.1/PluginHost.Distribution.cpp")
+    compile_items = ''.join(f'<ClCompile Include="{escape(str(root / path))}" />' for path in runtime_sources)
     project = f'''<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
 <ItemGroup Label="ProjectConfigurations"><ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration></ItemGroup>
 <PropertyGroup Label="Globals"><ProjectGuid>{{7B58E4D9-FD5E-45C4-AD1B-078640D013DA}}</ProjectGuid><WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion></PropertyGroup>
@@ -158,7 +167,7 @@ int main(int argc, char** argv) {
 <Import Project="$(VCTargetsPath)\\Microsoft.Cpp.props" />
 <PropertyGroup><OutDir>$(ProjectDir)x64\\Release\\</OutDir><IntDir>$(ProjectDir)x64\\obj\\</IntDir></PropertyGroup>
 <ItemDefinitionGroup><ClCompile><LanguageStandard>stdcpp20</LanguageStandard><RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary><PreprocessorDefinitions>NOMINMAX;UNICODE;_UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions><AdditionalIncludeDirectories>{escape(str(root))};{escape(str(qt / 'include'))};{escape(str(qt / 'include/QtCore'))};%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><AdditionalOptions>/utf-8 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions></ClCompile><Link><AdditionalLibraryDirectories>{escape(str(qt / 'lib'))};%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories><AdditionalDependencies>Qt6Core.lib;%(AdditionalDependencies)</AdditionalDependencies><SubSystem>Console</SubSystem></Link></ItemDefinitionGroup>
-<ItemGroup><ClCompile Include="PluginInstallLayoutTests.cpp" /><ClCompile Include="{escape(str(root / 'GhidraRuntimePlugin/RuntimeProfile.cpp'))}" /></ItemGroup>
+<ItemGroup><ClCompile Include="PluginInstallLayoutTests.cpp" />{compile_items}</ItemGroup>
 <Import Project="$(VCTargetsPath)\\Microsoft.Cpp.targets" />
 </Project>'''
     project_path = generated / "PluginInstallLayoutTests.vcxproj"
@@ -167,7 +176,7 @@ int main(int argc, char** argv) {
     (generated / "PluginInstallLayoutTests.vcxproj.filters").write_text(
         '<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><ItemGroup>'
         '<ClCompile Include="PluginInstallLayoutTests.cpp" />'
-        f'<ClCompile Include="{escape(str(root / "GhidraRuntimePlugin/RuntimeProfile.cpp"))}" />'
+        f'{compile_items}'
         '</ItemGroup></Project>\n', encoding="utf-8")
     subprocess.run([str(msbuild), str(project_path), "/t:Build", "/p:Configuration=Release", "/p:Platform=x64",
         "/p:PreferredToolArchitecture=x64", "/p:PROCESSOR_ARCHITECTURE=AMD64",

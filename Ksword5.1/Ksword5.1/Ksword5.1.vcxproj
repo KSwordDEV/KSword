@@ -86,6 +86,11 @@
     <LibraryPath>$(MSBuildProjectDirectory)\lib;$(VC_LibraryPath_x64);$(WindowsSDK_LibraryPath_x64)</LibraryPath>
   </PropertyGroup>
   <Import Project="$(MSBuildProjectDirectory)\..\..\Ksword.ReleaseOutput.props" />
+  <ItemDefinitionGroup>
+    <Link>
+      <DelayLoadDLLs>winsqlite3.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+    </Link>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <LanguageStandard>stdcpp23</LanguageStandard>
@@ -173,6 +178,12 @@
     <ClCompile Include="FileDock\NtfsIndexRecord.cpp" />
     <ClCompile Include="FileDock\NtfsSearchPage.cpp" />
     <ClCompile Include="FileDock\DiskSpacePage.cpp" />
+    <ClCompile Include="FileDock\ExplorerRecallApps.cpp" />
+    <ClCompile Include="FileDock\ExplorerRecallPage.cpp" />
+    <ClCompile Include="FileDock\ExplorerRecallProbe.cpp" />
+    <ClCompile Include="FileDock\ExplorerRecallSessions.cpp" />
+    <ClInclude Include="FileDock\ExplorerRecallPage.h" />
+    <ClInclude Include="FileDock\ExplorerRecallProbe.h" />
     <ClCompile Include="FileDock\DirectorySpaceScanner.cpp" />
     <ClCompile Include="FileDock\DirectoryScopePicker.cpp" />
     <ClCompile Include="FileDock\NtfsSpaceMapWidget.cpp" />
@@ -525,6 +536,7 @@
     <ClInclude Include="ProcessDock\ProcessResearchExternal.h" />
     <ClInclude Include="ProcessDock\ProcessResearchSavedState.h" />
     <ClInclude Include="ProcessDock\ProcessResearchActivity.h" />
+    <ClCompile Include="ProcessDock\ProcessDetectionSummary.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionPane.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionProfile.cpp" />
     <ClInclude Include="ProcessDock\ProcessDetectionProfile.h" />
@@ -532,11 +544,14 @@
     <ClCompile Include="ProcessDock\ProcessDetectionSelector.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionExtra.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionVolatility.cpp" />
+    <ClCompile Include="ProcessDock\ProcessLiveDump.cpp" />
+    <ClInclude Include="ProcessDock\ProcessLiveDump.h" />
     <ClCompile Include="ProcessDock\ProcessDetectionEtl.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionRawRoots.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionEventHistory.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionMountedMemory.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionNativeMemory.cpp" />
+    <ClInclude Include="ProcessDock\ProcessDetectionSummary.h" />
     <ClInclude Include="ProcessDock\ProcessDetectionPane.h" />
     <ClInclude Include="ProcessDock\ProcessDetectionMethods.h" />
     <ClInclude Include="ProcessDock\ProcessDetectionSelector.h" />

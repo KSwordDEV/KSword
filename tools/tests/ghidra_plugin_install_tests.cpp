@@ -2,6 +2,7 @@
 // tree under test. Runtime profile and native ZIP installer are linked normally.
 // ZIPs contain inert dummy runtime files; no Java/Ghidra/sample is executed.
 #include <QtCore/QtCore>
+#include <QtEndian>
 #include <Windows.h>
 #include "GhidraRuntimePlugin/RuntimeProfile.h"
 #include "Ksword5.1/Ksword5.1/PluginHost.Upstream.h"
@@ -172,7 +173,7 @@ namespace
         int caseIndex = 0;
         // 每次解包独占空目录；失败前任何预检写入都会使下面的空目录断言失败。
         const auto run = [&](const QString& mode, const bool wrapped, const bool upstream,
-            const bool accepted, const ArchiveLimits& limits = ArchiveLimits{})
+            const bool accepted, const ArchiveLimits& limits = ArchiveLimits{}, const bool flatArchive = false)
         {
             const auto name = QString::number(caseIndex++);
             const auto zip = archiveRoot + u'/' + name + QStringLiteral(".zip");
@@ -183,7 +184,8 @@ namespace
             if (wrapped) arguments.append(QStringLiteral("--wrapped"));
             fixtures.start(python.isEmpty() ? QStandardPaths::findExecutable(QStringLiteral("python")) : python, arguments);
             check(fixtures.waitForFinished(10000) && fixtures.exitCode() == 0, "generate inert ZIP entries");
-            const QString command = buildArchiveExtractionScript(zip, stage, ArchiveLayout{QStringLiteral("fixture"), !upstream}, limits);
+            const auto wrapper = flatArchive ? QString() : QStringLiteral("fixture");
+            const QString command = buildArchiveExtractionScript(zip, stage, ArchiveLayout{wrapper, !upstream, flatArchive}, limits);
             check(!command.isEmpty(), "shared archive command accepts valid owned paths and budgets");
             QProcess extractor;
             extractor.start(powerShell, {QStringLiteral("-NoLogo"), QStringLiteral("-NoProfile"),
@@ -208,6 +210,11 @@ namespace
         run(QStringLiteral("valid"), true, false, true);
         run(QStringLiteral("valid"), true, true, true);
         run(QStringLiteral("valid"), false, true, false);
+        run(QStringLiteral("valid"), false, true, true, {}, true);
+        run(QStringLiteral("valid"), true, true, false, {}, true);
+        run(QStringLiteral("traversal"), false, true, false, {}, true);
+        run(QStringLiteral("link"), false, true, false, {}, true);
+        run(QStringLiteral("case-duplicate"), false, true, false, {}, true);
         for (const auto& fault : {QStringLiteral("traversal"), QStringLiteral("absolute"), QStringLiteral("ads"),
             QStringLiteral("device"), QStringLiteral("superscript-device"), QStringLiteral("dot-alias"),
             QStringLiteral("empty-component"), QStringLiteral("duplicate"), QStringLiteral("case-duplicate"),
@@ -236,13 +243,21 @@ namespace
     }
 
     // 从实际发布元数据解析计划，测试不另写一套协议定义。
-    Plan catalogPlan()
+    Plan catalogPlan(const QString& id = QStringLiteral("ghidra"))
     {
         const auto catalog = QJsonDocument::fromJson(get(QStringLiteral("PluginMarketplace/catalog.json"))).object();
-        const auto entry = catalog.value(QStringLiteral("plugins")).toArray().first().toObject();
+        QJsonObject entry;
+        for (const auto& value : catalog.value(QStringLiteral("plugins")).toArray())
+        {
+            if (value.toObject().value(QStringLiteral("id")).toString() == id)
+            {
+                entry = value.toObject();
+                break;
+            }
+        }
         MarketplacePlugin plugin;
         QString error;
-        check(parseMarketplacePlugin(entry, &plugin, &error) && plugin.upstreamAssets,
+        check(!entry.isEmpty() && parseMarketplacePlugin(entry, &plugin, &error) && plugin.upstreamAssets,
             "production marketplace parser accepts the published upstream entry");
         return plugin.upstreamPlan;
     }
@@ -383,6 +398,70 @@ namespace
     {
         return QDir(root).entryList({QStringLiteral(".ksword-plugin-stage-ghidra-*")},
             QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty();
+    }
+    void volatilityInstaller()
+    {
+        using namespace ks::plugin_host;
+        auto plan = catalogPlan(QStringLiteral("volatility3"));
+        check(plan.assets.size() == 1 && plan.assets.first().flatArchive &&
+            plan.assets.first().rootDirectory.isEmpty(), "Volatility distribution consumes the official flat ZIP");
+        auto invalidPlan = plan.description;
+        auto conflictingAsset = invalidPlan.value(QStringLiteral("assets")).toArray().first().toObject();
+        conflictingAsset.insert(QStringLiteral("root_directory"), QStringLiteral("runtime"));
+        invalidPlan.insert(QStringLiteral("assets"), QJsonArray{conflictingAsset});
+        Plan rejected;
+        QString error;
+        check(!parseUpstreamDistribution(invalidPlan, plan.id, &rejected, &error),
+            "a flat asset cannot also declare a ZIP wrapper");
+
+        const auto source = caseRoot + QStringLiteral("/volatility-source");
+        const auto archive = caseRoot + QStringLiteral("/volatility-fixture.zip");
+        const auto root = caseRoot + QStringLiteral("/volatility-plugins");
+        put(source + QStringLiteral("/vol.exe"), inertPe());
+        QProcess generator;
+        const auto python = qEnvironmentVariable("KSWORD_PLUGIN_TEST_PYTHON");
+        generator.start(python.isEmpty() ? QStandardPaths::findExecutable(QStringLiteral("python")) : python, {
+            QDir::current().filePath(QStringLiteral("tools/tests/create_ghidra_plugin_fixtures.py")),
+            QStringLiteral("--source"), source, QStringLiteral("--output"), archive, QStringLiteral("--flat")});
+        check(generator.waitForFinished(10000) && generator.exitCode() == 0, "generate an inert flat ZIP");
+        plan.assets.first().url = QUrl::fromLocalFile(archive);
+        plan.assets.first().sha256 = QString::fromLatin1(QCryptographicHash::hash(get(archive), QCryptographicHash::Sha256).toHex());
+        for (auto& metadata : plan.metadata)
+        {
+            const auto path = caseRoot + QStringLiteral("/volatility-metadata/") + metadata.path;
+            const auto contents = metadata.path.toUtf8();
+            put(path, contents);
+            metadata.url = QUrl::fromLocalFile(path);
+            metadata.sha256 = QString::fromLatin1(QCryptographicHash::hash(contents, QCryptographicHash::Sha256).toHex());
+        }
+        const auto result = install(root, plan);
+        const MarketplacePlugin plugin{.id=plan.id, .installDirectory=plan.id};
+        check(result.success && promoteExtractedPlugin(plugin, root, result.stage, &error),
+            "flat Volatility bundle passes shared installation and promotion");
+        const auto package = QDir(root).filePath(plan.id);
+        const auto manifest = package + QStringLiteral("/plugin.json");
+        const auto exe = package + QStringLiteral("/runtime/vol.exe");
+        PluginDescriptor descriptor;
+        check(loadPluginManifestDirectory(package, plan.id, &descriptor, &error) &&
+            descriptor.targets == QStringList{QStringLiteral("memory-forensics")} && descriptor.defaultCommand.isEmpty(),
+            "installed Volatility backend resolves through the existing plugin host");
+        for (const auto& bad : {QPair{QStringLiteral("plugin_type"), QStringLiteral("command")},
+            QPair{QStringLiteral("entrypoint"), QStringLiteral("../vol.exe")},
+            QPair{QStringLiteral("license"), QStringLiteral("missing.txt")}})
+        {
+            auto changed = plan.manifest;
+            changed.insert(bad.first, bad.second);
+            put(manifest, QJsonDocument(changed).toJson());
+            check(!loadPluginManifestDirectory(package, plan.id, &descriptor, &error),
+                "Volatility backend rejects incorrect type, escaped executable or missing license");
+        }
+        put(manifest, QJsonDocument(plan.manifest).toJson());
+        auto x86 = inertPe();
+        const auto peOffset = qFromLittleEndian<quint32>(x86.constData() + 0x3c);
+        qToLittleEndian<quint16>(0x014c, x86.data() + peOffset + 4);
+        put(exe, x86);
+        check(!loadPluginManifestDirectory(package, plan.id, &descriptor, &error), "Volatility backend rejects x86 PE");
+        std::puts("Volatility upstream backend installer checks completed");
     }
     void nativeInstaller()
     {
@@ -586,5 +665,6 @@ int main(int argc, char** argv)
     metadataAndParser();
     promotion();
     nativeInstaller();
+    volatilityInstaller();
     std::printf("GHIDRA_PLUGIN_PORTABLE_RESULT=PASS CHECKS=%u\n", checks);
 }

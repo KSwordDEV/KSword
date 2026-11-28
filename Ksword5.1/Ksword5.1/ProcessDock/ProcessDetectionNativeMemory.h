@@ -10,5 +10,5 @@ namespace ksword::detection
     inline constexpr MethodMask TimerRoutines = 1ULL << 17;
     inline constexpr MethodMask ResidentMappings = 1ULL << 18;
     QVector<Method> NativeMemoryMethods();
-    void CollectNativeMemory(ScanResult& result, const std::function<bool()>& cancelled);
+    void CollectNativeMemory(ScanResult& result, const std::function<bool()>& cancelled, const SourceProgress& progress);
 }

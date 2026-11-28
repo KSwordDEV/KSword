@@ -17,6 +17,11 @@ def main():
     start=source.index('namespace\n{\n    [[maybe_unused]] const bool kProcessNavigationRegistered')
     registration=source[start:source.index('\n}',start)+2]
     fixture=Path(__file__).with_suffix('.cpp').read_text(encoding='utf-8-sig').replace('__CATALOG_HEADER__',catalog.resolve().as_posix()).replace('__NAVIGATION_DECLARATIONS__',declarations).replace('__ACTUAL_METHODS__',methods).replace('__ACTUAL_REGISTRATION__',registration)
+    merge_start=source.index('void ProcessDock::mergeDetectionRows(')
+    merge=source[merge_start:source.index('void ProcessDock::updateProcessRenderingStatus()',merge_start)]
+    fixture=(fixture.replace('__MERGE_DETECTION_ROWS__',merge)
+             .replace('__SUMMARY_HEADER__',(root/'Ksword5.1/Ksword5.1/ProcessDock/ProcessDetectionSummary.h').as_posix())
+             .replace('__PROCESS_STRING_SOURCE__',(root/'Ksword5.1/Ksword5.1/ksword/string/string.cpp').as_posix()))
     cpp=output/'fixture.cpp';cpp.write_text(fixture,encoding='utf-8')
     developer=next(p for p in [Path('D:/Software/VS/Common7/Tools/VsDevCmd.bat'),Path('C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/Common7/Tools/VsDevCmd.bat')] if p.exists())
     command=['cl.exe','/nologo','/Zc:__cplusplus','/std:c++20','/utf-8','/EHsc','/MD','/O2','/W4','/WX','/I'+str(args.qt/'include'),'/I'+str(args.qt/'include/QtCore'),str(cpp.resolve()),'/Fo'+str((output/'fixture.obj').resolve()),'/Fe'+str((output/'fixture.exe').resolve()),'/link','/LIBPATH:'+str(args.qt/'lib'),'Qt6Core.lib']
@@ -30,10 +35,10 @@ def main():
     # All actual main-Dock factories must consume each shared row once.
     files=[source_path,source_path.with_name('ProcessDock.ThreadTab.cpp'),source_path.with_name('ProcessDock.CrossView.cpp')]
     combined='\n'.join(p.read_text(encoding='utf-8-sig') for p in files)
-    for page in ['List','Threads','CrossView','CrossViewProcess','CrossViewThread','Create','DeepDetection','ListProcesses','ListDetection']:
+    for page in ['List','Threads','CrossView','CrossViewProcess','CrossViewThread','Create','DeepDetection']:
         assert combined.count('registerNavigationTab(NavigationPage::'+page+',')==1,page
     assert 'widget->isEnabled()' not in methods
     assert 'ProcessDetailWindow' not in methods and 'requestProcessEtwCapture' not in methods
-    print('PASS: nine actual factory sites each consume one shared definition; content busy state is not a navigation gate')
+    print('PASS: seven actual factory sites each consume one shared definition; content busy state is not a navigation gate')
 
 if __name__=='__main__':main()

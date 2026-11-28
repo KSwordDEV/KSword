@@ -1,3 +1,8 @@
+#include "__SUMMARY_HEADER__"
+#include "__PROCESS_STRING_SOURCE__"
+#include <QFileInfo>
+#include <QSet>
+#include <map>
 #include <QCoreApplication>
 #include <QHash>
 #include <QObject>
@@ -55,6 +60,7 @@ public:
 };
 namespace ks::i18n
 {
+    QString sourceText(const QString& text) { return text; }
     class LanguageManager
     {
         struct Binding {QPointer<QTabWidget> tabs;QPointer<QWidget> page;QString key,fallback;};
@@ -83,50 +89,108 @@ class ProcessDock final : public QWidget
 public:
     static ks::ui::PageNavigationCatalog navigationCatalog(const ProcessDock* existing=nullptr);
     QWidget* activateNavigationDescriptor(const QString& id);
+    struct Record { quint32 pid = 0; quint64 creationTime100ns = 0; std::string startTimeText; };
+    enum class ProcessTableRowKind { Process, GroupHeader, DetectionOnly };
+    struct ProcessTableRow {
+        Record record;
+        ProcessTableRowKind rowKind = ProcessTableRowKind::Process;
+        bool isExited = false, isKernelOnly = false, detectionDifference = false, suspectedHidden = false;
+        QString syntheticTitle, expansionKey, detectionResult, detectionMethods, detectionSample;
+    };
+    struct Cache { Record record; bool isExitedInLatestRound = false; };
+    std::map<int,Cache> m_cacheByIdentity;
+    ksword::detection::ProcessObservations m_fastDetection;
+    QString searchDraft;
+    QString currentProcessSearchText() const { return searchDraft; }
+    static quint64 r0ActionExpectedCreationTime(const Record& record) { return record.creationTime100ns; }
+    void mergeDetectionRows(std::vector<ProcessTableRow>& rows, bool addObservedRows = true, const ksword::detection::ProcessObservations* snapshot = nullptr) const;
 __NAVIGATION_DECLARATIONS__
 };
 __ACTUAL_METHODS__
 __ACTUAL_REGISTRATION__
+__MERGE_DETECTION_ROWS__
+
+static void checkProcessResults()
+{
+    using ksword::detection::ObservationOrigin;
+    ProcessDock dock;
+    const quint64 created = 133800000000000000ULL;
+    ProcessDock::ProcessTableRow live;
+    live.record.pid = 50;
+    live.record.creationTime100ns = created;
+    dock.m_cacheByIdentity[0].record = live.record;
+    auto& fast = dock.m_fastDetection;
+    fast.startFileTime = created + 20000;
+    fast.sampled = QStringLiteral("2025-01-01 10:20:30");
+    fast.rows[{{},50,created,ObservationOrigin::Live,{}}].methods << QStringLiteral("fast");
+    ksword::detection::ProcessObservations deep;
+    deep.startFileTime = fast.startFileTime;
+    deep.sampled = fast.sampled;
+    auto& local = deep.rows[{{},50,created,ObservationOrigin::Live,{}}];
+    local.methods << QStringLiteral("deep");
+    auto& missing = deep.rows[{{},51,0,ObservationOrigin::Live,{}}];
+    missing.methods << QStringLiteral("thread");
+    missing.missing = true;
+    deep.rows[{{},50,created-1,ObservationOrigin::Live,{}}].methods << QStringLiteral("old PID");
+    deep.rows[{QStringLiteral("other.raw"),50,created,ObservationOrigin::Live,{}}].methods << QStringLiteral("image");
+    std::vector<ProcessDock::ProcessTableRow> rows{live};
+    dock.mergeDetectionRows(rows);
+    check(rows.size()==1 && rows.front().detectionMethods==QStringLiteral("fast"));
+    dock.searchDraft=QStringLiteral("51");
+    rows = {live};
+    dock.mergeDetectionRows(rows, true, &deep);
+    check(rows.size()==4);
+    check(rows.front().record.pid==51 && rows.front().detectionDifference && rows.front().suspectedHidden);
+    check(rows.front().rowKind==ProcessDock::ProcessTableRowKind::DetectionOnly);
+    const auto found=std::find_if(rows.begin(),rows.end(),[](const auto& r){return r.rowKind==ProcessDock::ProcessTableRowKind::Process;});
+    check(found!=rows.end() && found->detectionMethods==QStringLiteral("deep"));
+    check(std::count_if(rows.begin(),rows.end(),[](const auto& r){return r.rowKind==ProcessDock::ProcessTableRowKind::DetectionOnly;})==3);
+    const auto image=std::find_if(rows.begin(),rows.end(),[](const auto& r){return r.detectionMethods==QStringLiteral("image");});
+    check(image!=rows.end() && image->detectionSample.contains(QStringLiteral("other.raw")) && image->record.startTimeText.find(':')!=std::string::npos);
+    dock.searchDraft=QStringLiteral("51");
+    rows.clear();
+    dock.mergeDetectionRows(rows);
+    check(rows.empty());
+}
+
 
 struct Fixture
 {
     std::unique_ptr<ProcessDock> dock=std::make_unique<ProcessDock>();
-    QTabWidget top,inner,list;
-    std::array<std::unique_ptr<QWidget>,9> pages;
+    QTabWidget top,inner;
+    std::array<std::unique_ptr<QWidget>,7> pages;
     Fixture()
     {
         for(auto& page:pages)page=std::make_unique<QWidget>();
-        const std::array<int,9> order{7,8,0,1,3,4,2,5,6};
+        const std::array<int,7> order{0,1,3,4,2,5,6};
         for(const int row:order) dock->registerNavigationTab(static_cast<ProcessDock::NavigationPage>(row),
-            row>=7?&list:row==3||row==4?&inner:&top,pages[static_cast<std::size_t>(row)].get());
+            row==3||row==4?&inner:&top,pages[static_cast<std::size_t>(row)].get());
     }
     QStringList trace;
     void observe()
     {
         top.onSelect=[this](QWidget* page){trace.append(QStringLiteral("top:")+QString::number(top.indexOf(page)));};
         inner.onSelect=[this](QWidget* page){trace.append(QStringLiteral("inner:")+QString::number(inner.indexOf(page)));};
-        list.onSelect=[this](QWidget* page){trace.append(QStringLiteral("list:")+QString::number(list.indexOf(page)));};
     }
 };
 int main(int argc,char** argv)
 {
     QCoreApplication app(argc,argv);
+    checkProcessResults();
     const unsigned coldBefore=widgetConstructions;
-    const auto cold=ProcessDock::navigationCatalog();check(cold.size()==9&&widgetConstructions==coldBefore);
+    const auto cold=ProcessDock::navigationCatalog();check(cold.size()==7&&widgetConstructions==coldBefore);
     const QStringList ids{QStringLiteral("list"),QStringLiteral("threads"),QStringLiteral("cross_view"),
-        QStringLiteral("cross_view.process"),QStringLiteral("cross_view.thread"),QStringLiteral("create"),QStringLiteral("deep_detection"),
-        QStringLiteral("list.processes"),QStringLiteral("list.detection")};
+        QStringLiteral("cross_view.process"),QStringLiteral("cross_view.thread"),QStringLiteral("create"),QStringLiteral("deep_detection")};
     for(int i=0;i<cold.size();++i)
     {
         check(cold[i].id==ids[i]&&cold[i].visible&&cold[i].enabled&&!cold[i].title.isEmpty());
         check(cold[i].searchTexts.contains(cold[i].title));
-        check(cold[i].parentId==(i>=7?QStringLiteral("list"):i==3||i==4?QStringLiteral("cross_view"):QString()));
+        check(cold[i].parentId==(i==3||i==4?QStringLiteral("cross_view"):QString()));
     }
-    const auto resolved=ks::ui::ResolvePageNavigationCatalog(cold,QStringLiteral("Process"));check(resolved&&resolved->size()==9);
-    check((*resolved)[7].page.current&&!(*resolved)[8].page.current&&(*resolved)[8].depth==2);
+    const auto resolved=ks::ui::ResolvePageNavigationCatalog(cold,QStringLiteral("Process"));check(resolved&&resolved->size()==7);
     check((*resolved)[0].page.current&&!(*resolved)[3].page.current&&(*resolved)[3].depth==2);
     const auto registryCold=ks::ui::RegisteredPageNavigationCatalog(QStringLiteral("process"),nullptr);
-    check(registryCold&&registryCold->size()==9&&widgetConstructions==coldBefore);
+    check(registryCold&&registryCold->size()==7&&widgetConstructions==coldBefore);
     check(!ks::ui::RegisteredPageNavigationCatalog(QStringLiteral("not-process"),nullptr));
     check(ks::ui::NavigateRegisteredPageNavigationCatalog(QStringLiteral("process"),nullptr,ids[0])==nullptr);
     {
@@ -139,8 +203,6 @@ int main(int argc,char** argv)
         check(fixture.top.items.size()==5&&fixture.top.iconUpdates==1);
         check(fixture.dock->activateNavigationDescriptor(ids[6])==fixture.pages[6].get());
         fixture.trace.clear();
-        check(fixture.dock->activateNavigationDescriptor(ids[8])==fixture.pages[8].get());
-        check(fixture.trace==QStringList({QStringLiteral("top:0"),QStringLiteral("list:1")}));
         fixture.trace.clear();
         check(fixture.dock->activateNavigationDescriptor(QStringLiteral("unknown"))==nullptr&&fixture.trace.isEmpty());
         check(fixture.dock->activateNavigationDescriptor(ids[4])==fixture.pages[4].get());
@@ -199,6 +261,6 @@ int main(int argc,char** argv)
         check(fixture.dock->activateNavigationDescriptor(ids[4])==nullptr);
     }
     ks::i18n::LanguageManager::instance().retranslate(QStringLiteral("zh-CN"));
-    const auto chinese=ProcessDock::navigationCatalog();check(chinese.size()==9&&chinese[0].title.startsWith(QStringLiteral("zh-CN:")));
+    const auto chinese=ProcessDock::navigationCatalog();check(chinese.size()==7&&chinese[0].title.startsWith(QStringLiteral("zh-CN:")));
     std::cout<<"{\"result\":\"passed\",\"checks\":"<<checks<<",\"cold_widget_constructions\":0,\"scope\":\"actual catalog/factory/navigation methods + actual central header; QtCore QObject fakes only\"}\n";
 }

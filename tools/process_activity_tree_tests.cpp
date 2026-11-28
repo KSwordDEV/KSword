@@ -21,6 +21,11 @@ QString processContextText(const char*, const QString& fallback) { return fallba
 struct CheckBox { bool isChecked() const { return false; } };
 struct ProcessDock {
     __TYPES__
+    // These tree fixtures never sort a live friendly group by detection text.
+    void mergeDetectionRows(std::vector<ProcessTableRow>&, bool) const { assert(false); }
+    static quint64 r0ActionExpectedCreationTime(const ks::process::ProcessRecord& record) {
+        return record.creationTime100ns >= KernelOnlyCreationTimeSeed ? 0 : record.creationTime100ns;
+    }
     bool active = true, tree = true, friendly = false;
     QString search;
     bool m_activityTableSnapshotProjectionValid = false;

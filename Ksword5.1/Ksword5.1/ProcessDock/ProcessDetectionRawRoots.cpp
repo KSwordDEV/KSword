@@ -1,8 +1,9 @@
 #include "ProcessDetectionForensics.h"
+#include "../MinidumpDock/DumpPhysicalMemory.h"
 #include <QFile>
+#include <QScopeGuard>
 #include <QFileInfo>
 #include <QtEndian>
-#include <array>
 
 namespace ksword::detection
 {
@@ -17,67 +18,111 @@ namespace ksword::detection
             return qFromLittleEndian<quint64>(page + sizeof(quint64) * index);
         }
 
-        // Follow a bounded user-mode path. Only table pages inside this flat capture
-        // can validate a candidate. A missing page leaves the candidate unconfirmed.
-        bool userMapping(QFile& file, quint64 offset, quint64 size, int level, int& budget, bool& ioFailure)
+        // Resolve only pages present in the capture. Bitmap holes leave the candidate unconfirmed.
+        struct PageView
         {
-            if (offset >= size || budget <= 0) return false;
+            ks::minidump::DumpFileView file;
+            const ks::minidump::PhysicalMemoryMap* physicalMap = nullptr;
+            const unsigned char* page(quint64 address) const
+            {
+                std::uint64_t offset = address;
+                if (physicalMap && !physicalMap->translate(address, &offset)) return nullptr;
+                return file.at(offset, pageSize);
+            }
+        };
+
+        bool userMapping(const PageView& view, quint64 address, int level, int& budget)
+        {
+            if (budget <= 0) return false;
             --budget;
-            std::array<char, pageSize> page;
-            constexpr qint64 bytes = static_cast<qint64>(pageSize);
-            if (!file.seek(static_cast<qint64>(offset)) || file.read(page.data(), bytes) != bytes)
-            { ioFailure = true; return false; }
+            const auto* page = reinterpret_cast<const char*>(view.page(address));
+            if (!page) return false;
             for (int i = 0; i < 512; ++i)
             {
-                const auto value = entry(page.data(), i);
+                const auto value = entry(page, i);
                 if ((value & userPresent) != userPresent) continue;
                 const auto pa = value & pfnMask;
-                if (level == 1 && pa < size) return true;
+                if (level == 1 && view.page(pa)) return true;
                 if (level > 1 && (value & large))
                 {
                     const quint64 leafSize = level == 3 ? (1ULL << 30) : (1ULL << 21);
                     // Bit 12 is PAT for a large leaf. Other low physical bits are reserved.
-                    if (!(pa & (leafSize - 1) & ~quint64(0x1000)) && (pa & ~(leafSize - 1)) < size) return true;
+                    if (!(pa & (leafSize - 1) & ~quint64(0x1000)) && view.page(pa & ~(leafSize - 1))) return true;
                 }
-                else if (level > 1 && userMapping(file, pa, size, level - 1, budget, ioFailure)) return true;
-                if (budget <= 0 || ioFailure) break;
+                else if (level > 1 && userMapping(view, pa, level - 1, budget)) return true;
+                if (budget <= 0) break;
             }
             return false;
         }
     }
 
-    void ScanRawPageRoots(ScanResult& result, MethodReport& report, const QString& path, const CancelCheck& stop)
+    void ScanRawPageRoots(ScanResult& result, MethodReport& report, const QString& path, const CancelCheck& stop, const QString& scope)
     {
-        QFile file(path), tables(path);
-        if (!QFileInfo(path).isAbsolute() || !QFileInfo(path).isFile() ||
-            !file.open(QIODevice::ReadOnly) || !tables.open(QIODevice::ReadOnly))
+        QFile file(path);
+        if (!QFileInfo(path).isAbsolute() || !QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly))
         {
             report.status = Status::Unavailable;
-            report.detail = QStringLiteral("请选择偏移从物理地址零开始、保留物理空洞的原始镜像。");
+            report.detail = QStringLiteral("此方法需要可读的物理内存转储。");
             return;
         }
         const auto prefix = file.peek(8);
-        const auto size = static_cast<quint64>(file.size());
-        if (!size || size % pageSize || prefix.startsWith("PAGEDUMP") || prefix.startsWith("PAGEDU64") ||
+        const auto size = file.size();
+        const bool kernelDump = prefix.startsWith("PAGEDU64");
+        if (size <= 0 || (!kernelDump && (size % pageSize || prefix.startsWith("PAGEDUMP") ||
             prefix.startsWith("MDMP") || prefix.startsWith("\x7f" "ELF") || prefix.startsWith("EVF") ||
-            prefix.startsWith("QFI\xfb") || prefix.startsWith("vhdxfile"))
+            prefix.startsWith("QFI\xfb") || prefix.startsWith("vhdxfile"))))
         {
             report.status = Status::Failed;
             report.detail = QStringLiteral("该输入不符合平坦物理镜像的格式。");
             return;
         }
-        quint64 scanned = 0, unresolved = 0;
-        bool ioFailure = false;
-        while (scanned < size / pageSize && !ioFailure)
+        auto* mapped = file.map(0, size);
+        if (!mapped)
         {
-            if (stop()) { report.status = Status::Cancelled; break; }
-            const QByteArray block = file.read(1024 * 1024);
-            if (block.isEmpty() || block.size() % pageSize) { ioFailure = true; break; }
-            for (qsizetype cursor = 0; cursor < block.size(); cursor += pageSize)
+            report.status = Status::Failed;
+            report.detail = file.errorString();
+            return;
+        }
+        const auto unmap = qScopeGuard([&] { file.unmap(mapped); });
+        PageView view{{mapped, static_cast<quint64>(size)}};
+        ks::minidump::PhysicalMemoryMap physical;
+        ks::minidump::DumpParseResult ranges;
+        quint64 totalPages = static_cast<quint64>(size) / pageSize;
+        if (kernelDump)
+        {
+            quint32 type = 0;
+            const bool hasType = view.file.readStruct(0xf98, &type);
+            const bool indexed = hasType && ((type == 5 || type == 6)
+                ? physical.buildBitmap(view.file, 0x2000)
+                : (type == 1 || type == 2 || type == 7) && physical.buildClassic(view.file, 0x88, 0x2000));
+            if (!indexed)
             {
-                const auto* page = block.constData() + cursor;
-                const auto phys = scanned++ * pageSize;
-                if (phys == 0) continue;
+                report.status = Status::Failed;
+                report.detail = QStringLiteral("此转储的物理页布局无法用于页表根扫描。");
+                return;
+            }
+            physical.appendRegions(ranges);
+            totalPages = physical.pageCount();
+            view.physicalMap = &physical;
+        }
+        else
+        {
+            auto& region = ranges.memoryRegions.emplace_back();
+            region.size = size;
+        }
+
+        quint64 scanned = 0, unresolved = 0;
+        for (const auto& region : ranges.memoryRegions)
+        {
+            for (quint64 offset = 0; offset < region.size && report.count < 8192; offset += pageSize)
+            {
+                if (stop()) { report.status = Status::Cancelled; break; }
+                if (scanned % 256 == 0) result.checkpoint(scanned, totalPages, QStringLiteral("物理页"));
+                ++scanned;
+                const auto phys = region.base + offset;
+                if (!phys) continue;
+                const auto* page = reinterpret_cast<const char*>(view.page(phys));
+                if (!page) { report.status = Status::Partial; continue; }
                 int self = 256;
                 for (; self < 512; ++self)
                 {
@@ -87,27 +132,26 @@ namespace ksword::detection
                 if (self == 512) continue;
                 int budget = 32;
                 bool valid = false;
-                for (int i = 0; i < 256 && budget && !ioFailure; ++i)
+                for (int i = 0; i < 256 && budget; ++i)
                 {
                     const auto val = entry(page, i);
                     if ((val & (userPresent | large)) == userPresent &&
-                        userMapping(tables, val & pfnMask, size, 3, budget, ioFailure)) { valid = true; break; }
+                        userMapping(view, val & pfnMask, 3, budget)) { valid = true; break; }
                 }
-                if (ioFailure) break;
                 if (!valid) { ++unresolved; continue; }
                 Evidence evidence;
                 evidence.methods = report.method;
                 evidence.category = QStringLiteral("自引用页表根候选");
-                evidence.scope = path;
+                evidence.scope = scope.isEmpty() ? path : scope;
                 evidence.detail = QStringLiteral("PML4=0x%1 | self[%2] | user mapping").arg(phys, 0, 16).arg(self);
                 result.evidence.append(std::move(evidence));
-                if (++report.count == 8192) break;
+                ++report.count;
             }
-            if (report.count == 8192) break;
+            if (report.status == Status::Cancelled || report.count >= 8192) break;
         }
-        if (report.status != Status::Cancelled && (scanned < size / pageSize || ioFailure))
-            report.status = scanned ? Status::Partial : Status::Failed;
+        if (report.status != Status::Cancelled && (scanned < totalPages || kernelDump))
+            report.status = Status::Partial;
         report.detail = QStringLiteral("已检查 %1/%2 页，自引用但未验证用户映射 %3 页。")
-            .arg(scanned).arg(size / pageSize).arg(unresolved);
+            .arg(scanned).arg(totalPages).arg(unresolved);
     }
 }

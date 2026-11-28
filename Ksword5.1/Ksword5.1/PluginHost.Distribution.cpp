@@ -123,8 +123,11 @@ namespace ks::plugin_host
         // 运行协议沿用现有清单；完整文件结构将在下载完成后由宿主验证。
         const auto runtime = parsed.manifest.value(QStringLiteral("runtime")).toString();
         const auto pluginType = parsed.manifest.value(QStringLiteral("plugin_type")).toString(QStringLiteral("command"));
+        const bool volatilityBackend = id == QStringLiteral("volatility3") &&
+            runtime == QStringLiteral("volatility3") && pluginType == QStringLiteral("backend");
         if (runtime != QStringLiteral("executable") && runtime != QStringLiteral("python") &&
-            !(id == QStringLiteral("ghidra") && runtime == QStringLiteral("ghidra") && pluginType == QStringLiteral("backend")))
+            !(id == QStringLiteral("ghidra") && runtime == QStringLiteral("ghidra") && pluginType == QStringLiteral("backend")) &&
+            !volatilityBackend)
             return reject(error, "upstream_runtime_invalid");
         // 声明的仓库作为维护者审核后的发布者身份；每个 URL 必须绑定该仓库。
         const auto assets = object.value(QStringLiteral("assets")).toArray();
@@ -141,8 +144,13 @@ namespace ks::plugin_host
             asset.repository = assetObject.value(QStringLiteral("repository")).toString();
             asset.rootDirectory = assetObject.value(QStringLiteral("root_directory")).toString();
             asset.destinationDirectory = assetObject.value(QStringLiteral("destination_directory")).toString();
+            const auto archiveLayout = assetObject.value(QStringLiteral("archive_layout"));
+            asset.flatArchive = archiveLayout.toString() == QStringLiteral("flat");
+            if ((!archiveLayout.isUndefined() && !asset.flatArchive) ||
+                (asset.flatArchive && assetObject.contains(QStringLiteral("root_directory"))))
+                return reject(error, "upstream_asset_invalid");
             if (asset.name.isEmpty() || !releaseUrl(asset.url, asset.repository) || !validUpstreamSha256(asset.sha256) ||
-                !safeUpstreamPath(asset.rootDirectory) || asset.rootDirectory.contains(u'/') ||
+                (!asset.flatArchive && (!safeUpstreamPath(asset.rootDirectory) || asset.rootDirectory.contains(u'/'))) ||
                 !safeUpstreamPath(asset.destinationDirectory) ||
                 !byteBudget(assetObject.value(QStringLiteral("max_archive_bytes")), 1024LL * 1024 * 1024, &asset.maxArchiveBytes))
                 return reject(error, "upstream_asset_invalid");
@@ -158,12 +166,13 @@ namespace ks::plugin_host
             if (!safeUpstreamPath(path)) return false;
             for (const auto& asset : parsed.assets)
             {
-                const auto root = asset.destinationDirectory + u'/' + asset.rootDirectory;
+                const auto root = asset.flatArchive ? asset.destinationDirectory :
+                    asset.destinationDirectory + u'/' + asset.rootDirectory;
                 if (path == root || path.startsWith(root + u'/')) return true;
             }
             return false;
         };
-        if (pluginType == QStringLiteral("backend"))
+        if (pluginType == QStringLiteral("backend") && !volatilityBackend)
         {
             if (!inAsset(parsed.manifest.value(QStringLiteral("runtime_root")).toString()) ||
                 !inAsset(parsed.manifest.value(QStringLiteral("java_executable")).toString()))

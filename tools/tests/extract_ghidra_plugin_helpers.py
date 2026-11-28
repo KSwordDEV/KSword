@@ -51,6 +51,9 @@ def main() -> None:
         "isValidProtocolName", "isAllowedVisualizationFormat", "isAllowedVisualizationTone",
         "parseVisualizationField", "parseVisualization", "parseTabPresentation",
         "isApprovedMarketplaceUrl", "parseMarketplacePlugin",
+    )]
+    units.append(definition(source, "QString", "volatilityExecutable"))
+    units += [definition(source, "bool", name) for name in (
         "loadPluginManifestDirectory", "loadPluginManifest", "promoteExtractedPlugin",
     )]
     arguments.output.parent.mkdir(parents=True, exist_ok=True)

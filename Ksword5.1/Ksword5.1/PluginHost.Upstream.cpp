@@ -289,7 +289,7 @@ namespace ks::plugin_host
         if (!QDir().mkpath(destination)) { finish(false, text(QStringLiteral("无法创建运行环境解压目录。"))); return; }
         if (!report(text(QStringLiteral("正在安全解压 %1")).arg(m_assets[m_assetIndex].name), (m_assetIndex * 90 + 76) / m_assets.size())) return;
         const auto command = buildArchiveExtractionScript(m_archivePath, destination,
-            ArchiveLayout{m_assets[m_assetIndex].rootDirectory, false},
+            ArchiveLayout{m_assets[m_assetIndex].rootDirectory, false, m_assets[m_assetIndex].flatArchive},
             ArchiveLimits{1024LL * 1024 * 1024,
                 std::min<qint64>(4LL * 1024 * 1024 * 1024, m_assets[m_assetIndex].maxArchiveBytes * 4), 100000, 64});
         if (command.isEmpty())

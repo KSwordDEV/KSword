@@ -80,6 +80,62 @@
           }
         ]
       }
+    },
+    {
+      "id": "volatility3",
+      "name": "Volatility 3",
+      "version": "2.28.2",
+      "description": "Volatility Foundation Windows runtime for memory image analysis in the deep process scanner.",
+      "targets": [
+        "memory-forensics"
+      ],
+      "install_directory": "volatility3",
+      "license_name": "Volatility Software License 1.0",
+      "license_url": "https://raw.githubusercontent.com/volatilityfoundation/volatility3/881e970121c16f0932fb9d16fbd5fb258cbcbf75/LICENSE.txt",
+      "distribution": {
+        "type": "upstream-assets",
+        "platform": "windows-x64",
+        "manifest": {
+          "ksword_plugin_api": "1",
+          "id": "volatility3",
+          "name": "Volatility 3",
+          "version": "2.28.2",
+          "description": "Volatility Foundation Windows runtime for memory image analysis in the deep process scanner.",
+          "plugin_type": "backend",
+          "runtime": "volatility3",
+          "targets": [
+            "memory-forensics"
+          ],
+          "entrypoint": "runtime/vol.exe",
+          "license": "LICENSE.txt",
+          "notice": "NOTICE.md"
+        },
+        "assets": [
+          {
+            "name": "Volatility 3 2.28.2 Windows binaries",
+            "repository": "volatilityfoundation/volatility3",
+            "url": "https://github.com/volatilityfoundation/volatility3/releases/download/v2.28.2/volatility3-win-exes-2.28.2.zip",
+            "sha256": "7ccd2394589bf15d88fb20b242157b93771bce26c0b3aafbba8f2c168a337fa5",
+            "archive_layout": "flat",
+            "destination_directory": "runtime",
+            "max_archive_bytes": 67108864
+          }
+        ],
+        "metadata": [
+          {
+            "path": "LICENSE.txt",
+            "url": "https://raw.githubusercontent.com/volatilityfoundation/volatility3/881e970121c16f0932fb9d16fbd5fb258cbcbf75/LICENSE.txt",
+            "sha256": "6e905a859f6d5ebf23d4b7cdfb8ac425c4ec5dd02b3b274901a967f3e452eb37",
+            "max_bytes": 65536
+          },
+          {
+            "path": "NOTICE.md",
+            "url": "https://raw.githubusercontent.com/volatilityfoundation/volatility3/881e970121c16f0932fb9d16fbd5fb258cbcbf75/README.md",
+            "sha256": "04560ea9cc45d4366232eaf46124103aaad5ae45587fd81e2b5108ec53d02600",
+            "max_bytes": 65536
+          }
+        ]
+      }
     }
   ]
 }

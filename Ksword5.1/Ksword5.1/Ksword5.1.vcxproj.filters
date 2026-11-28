@@ -32,6 +32,14 @@
     <ClCompile Include="FileDock\DiskSpacePage.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClInclude Include="FileDock\ExplorerRecallPage.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="FileDock\ExplorerRecallProbe.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="FileDock\ExplorerRecallApps.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="FileDock\ExplorerRecallPage.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="FileDock\ExplorerRecallProbe.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="FileDock\ExplorerRecallSessions.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="FileDock\DirectorySpaceScanner.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1250,6 +1258,9 @@
     <ClInclude Include="ProcessDock\ProcessResearchActivity.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClCompile Include="ProcessDock\ProcessDetectionSummary.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="ProcessDock\ProcessDetectionPane.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1265,6 +1276,12 @@
     <ClCompile Include="ProcessDock\ProcessDetectionVolatility.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="ProcessDock\ProcessLiveDump.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClInclude Include="ProcessDock\ProcessLiveDump.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClCompile Include="ProcessDock\ProcessDetectionEtl.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1280,6 +1297,9 @@
     <ClCompile Include="ProcessDock\ProcessDetectionNativeMemory.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClInclude Include="ProcessDock\ProcessDetectionSummary.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="ProcessDock\ProcessDetectionPane.h">
       <Filter>Header Files</Filter>
     </ClInclude>

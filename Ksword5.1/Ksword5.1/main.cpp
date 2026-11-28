@@ -1,4 +1,5 @@
 #include "UI/FlatButtonTheme.h"
+#include "FileDock/ExplorerRecallProbe.h"
 #include "UI/PerfTrace.h"
 #include "UI/FloatingScrollbars.h"
 #include "MainWindow.h"
@@ -1411,6 +1412,7 @@ namespace
 
 int main(int argc, char* argv[])
 {
+    if (const auto result = ks::recall::runProbeIfRequested(argc, argv)) return *result;
     // 监护入口在 Qt、普通实例互斥和启动设置初始化之前独立运行。
     if (const auto rescueHostResult = ks::rescue::RunRescueDesktopHostIfRequested())
     {

@@ -17,7 +17,8 @@ namespace ks::plugin_host
     {
         // 调用方预算必须为正且有全局硬上限，普通与上游入口无法另走无界解包路径。
         if (!QDir::isAbsolutePath(archive) || !QDir::isAbsolutePath(destination) ||
-            layout.expectedWrapper.isEmpty() || layout.expectedWrapper.contains(QLatin1Char('/')) ||
+            (layout.flatArchive && (!layout.expectedWrapper.isEmpty() || layout.allowRootPluginManifest)) ||
+            (!layout.flatArchive && layout.expectedWrapper.isEmpty()) || layout.expectedWrapper.contains(QLatin1Char('/')) ||
             layout.expectedWrapper.contains(QLatin1Char('\\')) ||
             limits.maximumFileBytes <= 0 || limits.maximumFileBytes > 1024LL * 1024 * 1024 ||
             limits.maximumExpandedBytes <= 0 || limits.maximumExpandedBytes > 4LL * 1024 * 1024 * 1024 ||
@@ -35,6 +36,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $destination=%1
 $wrapper=%2
 $allowRoot=%3
+$flat=%9
 function Native-Path([string]$path){
   $path=$path.Replace('/','\')
   if($path.StartsWith('\\?\')){return $path}
@@ -55,7 +57,7 @@ function Assert-Directory([string]$path){
 }
 $zip=[System.IO.Compression.ZipFile]::OpenRead((Native-Path %4))
 try {
-  if($zip.Entries.Count -gt %5){throw 'ZIP entry limit exceeded'}
+  if($zip.Entries.Count -eq 0 -or $zip.Entries.Count -gt %5){throw 'ZIP entry limit exceeded'}
   [long]$total=0
   $names=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
   $files=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -71,6 +73,7 @@ try {
     $relative=$name.TrimEnd('/')
     $parts=$relative.Split('/')
     if(!$relative -or $parts.Length -gt %6){throw 'ZIP path depth limit exceeded'}
+    if($flat -and ($isDirectory -or $parts.Length -ne 1)){throw 'Flat ZIP must contain only top-level files'}
     foreach($part in $parts){
       if(!$part -or $part.Length -gt 255 -or $part -eq '.' -or $part -eq '..' -or $part.EndsWith('.') -or $part.EndsWith(' ') -or $part.IndexOfAny([char[]]'<>"|?*') -ge 0){throw 'Unsafe ZIP component'}
       if($part -match '^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³])(\..*)?$'){throw 'Windows device alias in ZIP'}
@@ -97,7 +100,7 @@ try {
     if($rootManifest -and $wrappedManifest){throw 'Ambiguous ZIP plugin layout'}
     if(!$rootManifest -and !$wrappedManifest){throw 'ZIP plugin manifest is missing'}
   }
-  if(!$allowRoot -or !$rootManifest){
+  if(!$flat -and (!$allowRoot -or !$rootManifest)){
     foreach($row in $rows){
       $first=($row.Relative.Split('/'))[0]
       if((!$allowRoot -and $first -cne $wrapper) -or ($allowRoot -and $first -ine $wrapper)){throw 'Unexpected ZIP wrapper'}
@@ -130,6 +133,7 @@ try {
 )PS").arg(literal(destination), literal(layout.expectedWrapper),
             layout.allowRootPluginManifest ? QStringLiteral("$true") : QStringLiteral("$false"), literal(archive),
             QString::number(limits.maximumEntries), QString::number(limits.maximumDepth),
-            QString::number(limits.maximumFileBytes), QString::number(limits.maximumExpandedBytes));
+            QString::number(limits.maximumFileBytes), QString::number(limits.maximumExpandedBytes),
+            layout.flatArchive ? QStringLiteral("$true") : QStringLiteral("$false"));
     }
 }

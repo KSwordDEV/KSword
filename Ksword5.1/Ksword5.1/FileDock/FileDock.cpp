@@ -4,6 +4,7 @@
 #include "FilePropertyTableModel.h"
 #include "NtfsSearchPage.h"
 #include "DiskSpacePage.h"
+#include "ExplorerRecallPage.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/ThemeBinding.h"
@@ -14918,7 +14919,11 @@ const std::vector<FileDock::NavigationPageDefinition>& FileDock::navigationPageD
               QStringLiteral("分发入口"),
               QStringLiteral("目标 StackSize"),
               QStringLiteral("目标 DeviceFlags"),
-              QStringLiteral("%1：协议=%2；目标请求=%3；Information=%4；输出 %5 字节") }, &FileDock::m_irpBuilderPage, &FileDock::initializeIrpBuilderPage }
+              QStringLiteral("%1：协议=%2；目标请求=%3；Information=%4；输出 %5 字节") }, &FileDock::m_irpBuilderPage, &FileDock::initializeIrpBuilderPage },
+        { QStringLiteral("file.tab.explorer_recall"), QString(), QStringLiteral("file.tab.explorer_recall"), QStringLiteral("资源管理器记录"),
+          { QStringLiteral("ExplorerRecall"), QStringLiteral("ShellBags"), QStringLiteral("UserAssist"),
+            QStringLiteral("文件夹历史"), QStringLiteral("任务栏程序"), QStringLiteral("已保存的会话"), QStringLiteral("最近项目") },
+          &FileDock::m_explorerRecallPage, &FileDock::initializeExplorerRecallPage }
     };
     return definitions;
 }
@@ -15218,6 +15223,11 @@ void FileDock::initializeDiskSpacePage()
     auto* page = new DiskSpacePage(m_rootTabWidget);
     m_diskSpacePage = page;
     connect(page, &DiskSpacePage::locatePathRequested, this, &FileDock::locateIndexedPath);
+}
+
+void FileDock::initializeExplorerRecallPage()
+{
+    m_explorerRecallPage = ks::recall::createPage(m_rootTabWidget);
 }
 
 void FileDock::locateIndexedPath(const QString& path)

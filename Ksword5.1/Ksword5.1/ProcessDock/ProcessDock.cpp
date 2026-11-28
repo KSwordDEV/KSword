@@ -1,6 +1,7 @@
 #include "../Framework/BackgroundTaskRegistry.h"
 #include "../UI/KeyboardItemActivation.h"
 #include "ProcessDock.h"
+#include <QRegularExpression>
 #include "../UI/ShortcutRegistry.h"
 #include <map>
 #include <stdexcept>
@@ -13,7 +14,9 @@
 #include "ProcessAffinityPersistence.h"
 #include "ProcessCpuCapacityCell.h"
 #include "ProcessDetectionPane.h"
-#include "../UI/LazyPageContent.h"
+#include "ProcessDetectionSelector.h"
+#include "../ksword/string/string.h"
+#include "ProcessResearchCatalog.h"
 #include "./ProcessGpuTableView.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PageControlStyle.h"
@@ -585,7 +588,7 @@ namespace
         "共享 GPU 内存",
         "类型",
         "CPU核心",
-        "注入面"
+        "注入面", QStringLiteral("检测结果"), QStringLiteral("发现方式")
     };
 
     const char* const ProcessTableHeaderKeys[] = {
@@ -653,7 +656,7 @@ namespace
         "process.table.header.gpu_shared_memory",
         "process.table.header.process_type",
         "process.table.header.cpu_core",
-        "process.table.header.injection_surface"
+        "process.table.header.injection_surface", "process.table.header.detection_result", "process.table.header.detection_methods"
     };
 
     // ProcessTableHeaderKeyCount：
@@ -1503,6 +1506,16 @@ namespace
         }
 
     protected:
+        bool filterAcceptsRow(int sourceRow, const QModelIndex& parent) const override
+        {
+            const auto filter = filterRegularExpression();
+            if (filter.pattern().isEmpty()) return true;
+            // Name and PID are the first two columns of both process tables.
+            for (int column : {0, 1})
+                if (sourceModel()->index(sourceRow, column, parent).data().toString().contains(filter)) return true;
+            return false;
+        }
+
         // lessThan 作用：
         // - 优先读取 ProcessNumericSortRole 的原始数值排序键；
         // - 数值相等或列没有数值键时，回退到展示文本的本地化比较；
@@ -5086,7 +5099,7 @@ bool ProcessDock::eventFilter(QObject* watched, QEvent* event)
 
     if (m_processTable == nullptr ||
         m_sideTabWidget == nullptr ||
-        m_sideTabWidget->currentWidget() != m_processListPage || !m_processLivePage->isVisible() ||
+        m_sideTabWidget->currentWidget() != m_processListPage ||
         m_contextMenuVisible ||
         !isVisible())
     {
@@ -5105,8 +5118,7 @@ bool ProcessDock::eventFilter(QObject* watched, QEvent* event)
         return QWidget::eventFilter(watched, event);
     }
     // 修改列表设置不属于点击业务空白区，尤其后端切换必须保留原选区。
-    if (watchedWidget == m_listResultTabs->tabBar() || m_listResultTabs->tabBar()->isAncestorOf(watchedWidget) ||
-        watchedWidget == m_listDetectionMethodsButton || watchedWidget == m_listDetectionRefreshButton ||
+    if (watchedWidget == m_listMethods || watchedWidget == m_listDetectionRefreshButton ||
         watchedWidget == m_processSettingsButton || (m_processSettingsDialog != nullptr
         && (watchedWidget == m_processSettingsDialog || m_processSettingsDialog->isAncestorOf(watchedWidget))))
     {
@@ -5319,7 +5331,6 @@ namespace
 void ProcessDock::refreshThemeVisuals()
 {
     // 主表颜色由 processTableData 实时求值；主题只请求绘制，不重建/排序或清空线程选区。
-    applyBlueComboBoxRuntimeStyle(m_strategyCombo);
     applyBlueComboBoxRuntimeStyle(m_viewModeCombo);
     updateThreadColumnPresetButtons();
     for (QAbstractItemView* view : {static_cast<QAbstractItemView*>(m_processTable),
@@ -5349,11 +5360,7 @@ const ProcessDock::NavigationDefinitions& ProcessDock::navigationDefinitions()
         {"create", "", "process.tab.create", "创建进程",
             {QStringLiteral("CreateProcessW"), QStringLiteral("Token"), QStringLiteral("lpApplicationName"), QStringLiteral("lpCommandLine")}, false},
         {"deep_detection", "", "process.tab.deep_detection", "深度隐藏进程检测",
-            {QStringLiteral("DKOM"), QStringLiteral("EPROCESS"), QStringLiteral("Hidden Process")}, false},
-        {"list.processes", "list", "process.list.processes", "进程",
-            {QStringLiteral("PID"), QStringLiteral("CPU")}, true},
-        {"list.detection", "list", "process.list.detection", "检测线索",
-            {QStringLiteral("PID"), QStringLiteral("DKOM")}, false}
+            {QStringLiteral("DKOM"), QStringLiteral("EPROCESS"), QStringLiteral("Hidden Process")}, false}
     }};
     return definitions;
 }
@@ -5488,16 +5495,7 @@ void ProcessDock::initializeUi()
 
     // “进程列表”页是本模块核心页面。
     m_processListPage = new QWidget(this);
-    auto* listLayout = new QVBoxLayout(m_processListPage);
-    listLayout->setContentsMargins(0, 0, 0, 0);
-    m_listResultTabs = new QTabWidget(m_processListPage);
-    ks::ui::StylePageTabs(m_listResultTabs);
-    listLayout->addWidget(m_listResultTabs);
-    m_processLivePage = new QWidget(m_listResultTabs);
-    m_listDetectionPage = new QWidget(m_listResultTabs);
-    registerNavigationTab(NavigationPage::ListProcesses, m_listResultTabs, m_processLivePage);
-    registerNavigationTab(NavigationPage::ListDetection, m_listResultTabs, m_listDetectionPage);
-    m_processPageLayout = new QVBoxLayout(m_processLivePage);
+    m_processPageLayout = new QVBoxLayout(m_processListPage);
     // 四边6px留白由Tab框架统一提供；页内不再叠加第二层外围间距。
     m_processPageLayout->setContentsMargins(0, 0, 0, 0);
     m_processPageLayout->setSpacing(6);
@@ -5512,10 +5510,11 @@ void ProcessDock::initializeUi()
     m_threadTable->setItemDelegate(new ThreadRowThemeDelegate(m_threadTable));
     initializeCrossViewPage();
     initializeCreateProcessPage();
-    registerNavigationTab(NavigationPage::DeepDetection, m_sideTabWidget,
-        new ks::ui::LazyPageContent(m_sideTabWidget, [](QWidget* shell) {
-            return new ksword::detection::ProcessDetectionPane(true, shell);
-        }), blueTintedIcon(IconProcessMain));
+    m_deepDetectionShell = new QWidget(m_sideTabWidget);
+    registerNavigationTab(NavigationPage::DeepDetection, m_sideTabWidget, m_deepDetectionShell, blueTintedIcon(IconProcessMain));
+    connect(m_sideTabWidget, &QTabWidget::currentChanged, this, [this] {
+        if (m_sideTabWidget->currentWidget() == m_deepDetectionShell) ensureDetectionPane();
+    });
 
     m_rootLayout->addWidget(m_sideTabWidget);
 }
@@ -5543,35 +5542,10 @@ void ProcessDock::initializeTopControls()
         QStringLiteral("进程列表设置"));
     m_processSettingsLayout = new QVBoxLayout(m_processSettingsDialog);
     ks::ui::StyleSecondaryContentLayout(m_processSettingsLayout);
-
-    // 遍历策略下拉框：
-    // 1) Toolhelp（CreateToolhelp32Snapshot + Process32First/Next）
-    // 2) NtQuerySystemInformation
-    // 说明：不再默认 Auto，直接明确展示当前使用的方法。
-    m_strategyCombo = new QComboBox(m_processSettingsDialog);
-    m_strategyCombo->setObjectName(QStringLiteral("ProcessDockStrategyCombo"));
-    m_strategyCombo->addItem(QIcon(IconRefresh), "Toolhelp Snapshot / Process32First / Process32Next");
-    m_strategyCombo->addItem(QIcon(IconRefresh), "NtQuerySystemInformation");
-    languageManager.bindComboBoxItem(
-        m_strategyCombo,
-        0,
-        QStringLiteral("process.strategy.toolhelp"),
-        QStringLiteral("Toolhelp Snapshot / Process32First / Process32Next"));
-    languageManager.bindComboBoxItem(
-        m_strategyCombo,
-        1,
-        QStringLiteral("process.strategy.ntquery"),
-        QStringLiteral("NtQuerySystemInformation"));
-    m_strategyCombo->setCurrentIndex(1);
-    m_strategyCombo->setToolTip("指定进程遍历方案");
-    languageManager.bindToolTip(
-        m_strategyCombo,
-        QStringLiteral("process.tooltip.strategy"),
-        QStringLiteral("指定进程遍历方案"));
-    // 自适应宽度策略：避免长文本把 Dock 顶出横向滚动条。
-    m_strategyCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_strategyCombo->setMinimumContentsLength(18);
-    m_strategyCombo->setMinimumWidth(320);
+    auto* settingsBody = new QWidget(m_processSettingsDialog);
+    auto* bodyLayout = new QVBoxLayout(settingsBody);
+    bodyLayout->setContentsMargins(0, 0, 0, 0);
+    m_processSettingsLayout->addWidget(ks::ui::CreateSecondaryFormScroll(settingsBody, m_processSettingsDialog), 1);
 
     // 进程友好视图：
     // - 唯一复选框同时承担两种互斥视图的切换；
@@ -5603,7 +5577,6 @@ void ProcessDock::initializeTopControls()
     m_viewModeCombo->setMinimumContentsLength(8);
     m_viewModeCombo->setMaximumWidth(180);
 
-    applyBlueComboBoxRuntimeStyle(m_strategyCombo);
     applyBlueComboBoxRuntimeStyle(m_viewModeCombo);
 
     // 开始/暂停按钮：按需求仅显示图标。
@@ -5696,18 +5669,6 @@ void ProcessDock::initializeTopControls()
     //   驱动未加载时 enumerateProcessesByR0Driver 走 openSilently 静默跳过，
     //   不会每轮触发 R0 权限提示；已退出进程的 CID 残骸也已在驱动侧过滤。
     //   开关保留，用户仍可关掉以省下每轮一次枚举 IOCTL。
-    m_kernelCompareCheck = new QCheckBox("刷新时对比内核进程（查隐藏）", m_processSettingsDialog);
-    m_kernelCompareCheck->setChecked(true);
-    m_kernelCompareCheck->setToolTip("勾选后刷新会额外请求驱动进程列表，并显示仅内核可见的进程。");
-    languageManager.bindText(
-        m_kernelCompareCheck,
-        QStringLiteral("process.toolbar.kernel_compare"),
-        QStringLiteral("刷新时对比内核进程（查隐藏）"));
-    languageManager.bindToolTip(
-        m_kernelCompareCheck,
-        QStringLiteral("process.tooltip.kernel_compare"),
-        QStringLiteral("勾选后刷新会额外请求驱动进程列表，并显示仅内核可见的进程。"));
-
     // Ksword 可恢复隐藏显示开关：
     // - 默认不显示 R0 标记隐藏的进程；
     // - 勾选后仍展示这些行，便于右键“取消隐藏”。
@@ -5738,19 +5699,24 @@ void ProcessDock::initializeTopControls()
     auto* samplingSection = new QGroupBox(QStringLiteral("刷新与采样"), m_processSettingsDialog);
     ks::ui::StyleSecondarySection(samplingSection);
     auto* samplingForm = new QFormLayout(samplingSection);
-    samplingForm->addRow(QStringLiteral("遍历策略"), m_strategyCombo);
     samplingForm->addRow(m_refreshLabel, m_tableRefreshIntervalSpin);
     samplingForm->addRow(m_sampleIntervalLabel, m_refreshIntervalSpin);
     samplingForm->addRow(QString(), m_activityBackgroundRecordCheck);
+    m_listMethods = new ksword::detection::ProcessDetectionSelector(false, this);
+    m_listMethods->onSelectionApplied([this] {
+        ++m_detectionRevision;
+        m_fastDetection = {};
+        requestAsyncRefresh(true);
+        rebuildTable();
+    });
     ks::ui::StyleSecondaryForm(samplingForm, 120);
-    m_processSettingsLayout->addWidget(samplingSection);
+    bodyLayout->addWidget(samplingSection);
 
     // 渲染和可见性单独分区；控件实例与即时保存连接继续复用。
     auto* displaySection = new QGroupBox(QStringLiteral("显示与渲染"), m_processSettingsDialog);
     ks::ui::StyleSecondarySection(displaySection);
     auto* displayLayout = new QVBoxLayout(displaySection);
     displayLayout->setSpacing(12);
-    displayLayout->addWidget(m_kernelCompareCheck);
     displayLayout->addWidget(m_showKswordHiddenProcessCheck);
     m_processGpuEnabledCheck = new QCheckBox(m_processSettingsDialog);
     languageManager.bindText(m_processGpuEnabledCheck, QStringLiteral("process.settings.gpu_enabled"),
@@ -5767,8 +5733,8 @@ void ProcessDock::initializeTopControls()
     m_processGpuStatusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     displayLayout->addWidget(m_processGpuEnabledCheck);
     displayLayout->addWidget(m_processGpuStatusLabel);
-    m_processSettingsLayout->addWidget(displaySection);
-    m_processSettingsLayout->addStretch(1);
+    bodyLayout->addWidget(displaySection);
+    bodyLayout->addStretch(1);
 
     // 即时设置只有关闭入口，底部分隔线与内容区保持独立。
     auto* settingsFooter = new QWidget(m_processSettingsDialog);
@@ -5809,18 +5775,6 @@ void ProcessDock::initializeTopControls()
         QStringLiteral("process.tooltip.settings"),
         QStringLiteral("打开进程列表设置"));
 
-    m_listDetectionMethodsButton = new QPushButton(controlContainer);
-    m_listDetectionMethodsButton->setObjectName(QStringLiteral("processListDetectionMethods"));
-    languageManager.bindText(m_listDetectionMethodsButton, QStringLiteral("process.detection.list.methods"),
-        QStringLiteral("检测方法…"));
-    languageManager.bindToolTip(m_listDetectionMethodsButton, QStringLiteral("process.detection.list.methods_tip"),
-        QStringLiteral("选择手动刷新时运行的检测方法，或恢复进程列表的默认选择。"));
-    connect(m_listDetectionMethodsButton, &QPushButton::clicked, this, [this]() {
-        ensureListDetectionPane();
-        m_listResultTabs->setCurrentWidget(m_listDetectionPage);
-        m_listDetectionPane->chooseMethods();
-    });
-
     m_listDetectionRefreshButton = new QPushButton(QIcon(IconRefresh), QString(), controlContainer);
     m_listDetectionRefreshButton->setObjectName(QStringLiteral("processListDetectionRefresh"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_listDetectionRefreshButton);
@@ -5828,9 +5782,6 @@ void ProcessDock::initializeTopControls()
         m_listDetectionRefreshButton, QStringLiteral("刷新进程列表，并运行所选隐藏进程检测方法。"));
     connect(m_listDetectionRefreshButton, &QPushButton::clicked, this, [this]() {
         requestAsyncRefresh(true);
-        ensureListDetectionPane();
-        m_listResultTabs->setCurrentWidget(m_listDetectionPage);
-        m_listDetectionPane->runSelected();
     });
 
     // 显式独立图标动作共用实底和状态前景，避免悬停与主题切换后退回局部旧色。
@@ -5851,7 +5802,6 @@ void ProcessDock::initializeTopControls()
     m_controlLayout->addWidget(m_startButton);
     m_controlLayout->addWidget(m_pauseButton);
     m_controlLayout->addWidget(m_listDetectionRefreshButton);
-    m_controlLayout->addWidget(m_listDetectionMethodsButton);
     m_controlLayout->addWidget(m_columnChooserButton);
     m_controlLayout->addWidget(m_processSearchLineEdit);
     controlContainerLayout->addLayout(m_controlLayout);
@@ -5999,6 +5949,7 @@ void ProcessDock::initializeProcessActivityPanel()
     {
         m_controlLayout->addWidget(activityControlWidget);
     }
+    m_controlLayout->addWidget(m_listMethods);
     m_controlLayout->addWidget(m_processSettingsButton);
     // 所有活动控件插入后按整行对齐，不依赖各类型不同的默认 sizeHint。
     ks::ui::NormalizeToolbarLayout(m_controlLayout);
@@ -6130,7 +6081,7 @@ void ProcessDock::handleProcessWindowPicked(quintptr hwndValue)
     openProcessDetailWindowByPid(static_cast<std::uint32_t>(targetPid));
 }
 
-void ProcessDock::initializeProcessTable()
+QTableView* ProcessDock::createProcessTable(QWidget* parent, ProcessTableModel*& model, QSortFilterProxyModel*& proxy)
 {
     // 进程列表迁移到 QTableView + FlatTableModel：
     // - 行数据只保存在模型的轻量 ProcessTableRow 中；
@@ -6149,18 +6100,13 @@ void ProcessDock::initializeProcessTable()
             << eol;
     }
 
-    auto* renderingTable = new ks::process_ui::ProcessGpuTableView(this, m_processGpuEnabledCheck->isChecked());
-    m_processTable = renderingTable;
+    auto* renderingTable = new ks::process_ui::ProcessGpuTableView(parent, m_processGpuEnabledCheck->isChecked());
     // 主进程列表需要冻结列、快照及对比，保持完整操作栏。
-    ks::ui::SetTableActionBarMode(m_processTable, ks::ui::TableActionBarMode::Full);
-    connect(m_processGpuEnabledCheck, &QCheckBox::toggled, renderingTable, [this, renderingTable](bool enabled)
+    ks::ui::SetTableActionBarMode(renderingTable, ks::ui::TableActionBarMode::Full);
+    connect(m_processGpuEnabledCheck, &QCheckBox::toggled, renderingTable, [renderingTable](bool enabled)
     {
-        QSettings settings; // 保存明确选择，后续启动不再被环境变量反向覆盖。
-        settings.setValue(QStringLiteral("ProcessList/GpuAccelerationEnabled"), enabled);
         renderingTable->setGpuAccelerationEnabled(enabled);
-        updateProcessRenderingStatus();
     });
-    updateProcessRenderingStatus();
     // 进程列表跟随全局平滑滚动设置，GPU 与回退视口不单独禁用缓动。
 
     std::vector<ProcessTableModel::ColumnSpec> columnSpecs;
@@ -6174,13 +6120,13 @@ void ProcessDock::initializeProcessTable()
             : (Qt::AlignLeft | Qt::AlignVCenter);
         columnSpecs.push_back(std::move(columnSpec));
     }
-    m_processTableModel = new ProcessTableModel(
+    model = new ProcessTableModel(
         std::move(columnSpecs),
         [this](const ProcessTableRow& tableRow, const int column, const int role) -> QVariant
         {
             return processTableData(tableRow, column, role);
         },
-        this,
+        renderingTable,
         [](const ProcessTableRow& tableRow, const int) -> Qt::ItemFlags
         {
             // Inputs: one ProcessTableRow and the requested column.
@@ -6201,69 +6147,82 @@ void ProcessDock::initializeProcessTable()
                 + ":"
                 + tableRow.expansionKey.toUtf8().toStdString();
         });
-    m_processSortProxy = new ProcessTableSortProxy(this);
-    m_processSortProxy->setSourceModel(m_processTableModel);
-    static_cast<ProcessTableSortProxy*>(m_processSortProxy)->setHeaderTexts(ProcessTableHeaders);
-    m_processTable->setModel(m_processSortProxy);
+    proxy = new ProcessTableSortProxy(renderingTable);
+    proxy->setSourceModel(model);
+    static_cast<ProcessTableSortProxy*>(proxy)->setHeaderTexts(ProcessTableHeaders);
+    renderingTable->setModel(proxy);
     // FlatTableModel already translates DisplayRole/headers on demand; its
     // readonly cells must not be walked by runtime compatibility translation.
-    m_processTableModel->setProperty("ks_i18n_preserve_model_data", true);
-    m_processTable->setProperty("ks_i18n_preserve_model_data", true);
-    ks::ui::RegisterCompleteExportTableProducer(m_processTable, [guard = QPointer<ProcessDock>(this)]()
-    { return guard ? guard->makeProcessCompleteExportTable() : ks::ui::CompleteExportPublishedTable{}; });
-
-    m_processTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    model->setProperty("ks_i18n_preserve_model_data", true);
+    renderingTable->setProperty("ks_i18n_preserve_model_data", true);
+    renderingTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     // 选择模式：
     // - 普通左键仍保持单行焦点；
     // - 按住 Ctrl 左键点击时由 Qt 进入复选式多选/取消选择；
     // - 右键菜单会读取所有已选行并批量执行动作。
-    m_processTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    m_processTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    renderingTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    renderingTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     // “CPU 核心”列会按真实逻辑处理器数量保留完整内容宽度：
     // - 表格水平方向忽略内容 sizeHint，避免列宽经页面布局反向撑大 ProcessDock；
     // - 超出 viewport 的列统一交给表格底部横向滚动条，不压缩逐核心扇形。
-    m_processTable->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);
-    m_processTable->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
-    m_processTable->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    m_processTable->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    renderingTable->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);
+    renderingTable->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    renderingTable->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    renderingTable->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     // 按像素滚动可让滚轮和触控板事件在到达时立刻推进 viewport，
     // 避免固定行高表格把输入聚合为较大的逐项跳动。
-    m_processTable->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    m_processTable->setSortingEnabled(true);
-    m_processTable->setContextMenuPolicy(Qt::CustomContextMenu);
-    m_processTable->setAlternatingRowColors(true);
-    m_processTable->setItemDelegate(new ProcessRowHighlightDelegate(
-        m_processTable,
+    renderingTable->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    renderingTable->setSortingEnabled(true);
+    renderingTable->setAlternatingRowColors(true);
+    renderingTable->setItemDelegate(new ProcessRowHighlightDelegate(
+        renderingTable,
         toColumnIndex(TableColumn::CpuCore)));
-    m_processTable->setProperty("ksword_preserve_custom_table_delegate", true);
-    m_processTable->setShowGrid(false);
-    m_processTable->setWordWrap(false);
-    m_processTable->setCornerButtonEnabled(false);
+    renderingTable->setProperty("ksword_preserve_custom_table_delegate", true);
+    renderingTable->setShowGrid(false);
+    renderingTable->setWordWrap(false);
+    renderingTable->setCornerButtonEnabled(false);
     // 全局 TableColumnAutoFit 会在首次显示/尺寸变化时尽量把普通列压入 viewport；
     // 逐核心列或用户手动拖宽后的溢出宽度由上面的按需横向滚动承接。
-    if (QScrollBar* verticalScrollBar = m_processTable->verticalScrollBar())
+    if (QScrollBar* verticalScrollBar = renderingTable->verticalScrollBar())
     {
         verticalScrollBar->setSingleStep(12);
     }
 
     // 表头支持拖动、右键显示/隐藏列。
-    if (QHeaderView* verticalHeader = m_processTable->verticalHeader())
+    if (QHeaderView* verticalHeader = renderingTable->verticalHeader())
     {
         verticalHeader->setVisible(false);
         verticalHeader->setSectionResizeMode(QHeaderView::Fixed);
         verticalHeader->setDefaultSectionSize(24);
     }
-    QHeaderView* headerView = m_processTable->horizontalHeader();
+    QHeaderView* headerView = renderingTable->horizontalHeader();
     headerView->setSectionsMovable(true);
+    headerView->moveSection(headerView->visualIndex(toColumnIndex(TableColumn::DetectionResult)), 2);
+    headerView->moveSection(headerView->visualIndex(toColumnIndex(TableColumn::DetectionMethods)), 3);
     // 复用工作集/提交大小列，放在旧 RAM 的位置；保留逻辑索引以兼容保存的列配置。
     headerView->moveSection(headerView->visualIndex(toColumnIndex(TableColumn::WorkingSet)),
         toColumnIndex(TableColumn::Ram));
     headerView->moveSection(headerView->visualIndex(toColumnIndex(TableColumn::CommitSize)),
         toColumnIndex(TableColumn::Ram) + 1);
     headerView->setStretchLastSection(false);
-    headerView->setContextMenuPolicy(Qt::CustomContextMenu);
     // 表头底色和圆角由共享外壳负责，保留原列尺寸、菜单和排序行为。
-    ks::ui::ApplyTablePresentation(m_processTable);
+    ks::ui::ApplyTablePresentation(renderingTable);
+
+    return renderingTable;
+}
+
+void ProcessDock::initializeProcessTable()
+{
+    m_processTable = createProcessTable(this, m_processTableModel, m_processSortProxy);
+    m_processTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_processTable->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_processGpuEnabledCheck, &QCheckBox::toggled, this, [this](bool enabled) {
+        QSettings().setValue(QStringLiteral("ProcessList/GpuAccelerationEnabled"), enabled);
+        updateProcessRenderingStatus();
+    });
+    updateProcessRenderingStatus();
+    ks::ui::RegisterCompleteExportTableProducer(m_processTable, [guard = QPointer<ProcessDock>(this)]()
+    { return guard ? guard->makeProcessCompleteExportTable() : ks::ui::CompleteExportPublishedTable{}; });
 
     // 列布局配置必须在首次套用视图预设之前读入：
     // applyViewMode 会在铺完预设后叠加用户覆盖，顺序反了会让自定义列在启动时被冲掉。
@@ -6758,21 +6717,254 @@ void ProcessDock::showProcessSettingsDialog()
     m_processSettingsDialog->activateWindow();
 }
 
-void ProcessDock::ensureListDetectionPane()
+void ProcessDock::ensureDetectionPane()
 {
-    if (m_listDetectionPane) return;
-    auto* layout = new QVBoxLayout(m_listDetectionPage);
+    if (m_detectionPane) return;
+    auto* layout = new QVBoxLayout(m_deepDetectionShell);
     layout->setContentsMargins(0, 0, 0, 0);
-    m_listDetectionPane = new ksword::detection::ProcessDetectionPane(false, m_listDetectionPage);
-    layout->addWidget(m_listDetectionPane);
-    m_listDetectionPane->setReportChanged([this]() {
-        // A separate detection sample only affects live name tooltips.
-        if (isProcessActivityTableSnapshotActive() || !m_processTableModel) return;
-        const int rows = m_processTableModel->rowCount();
-        if (rows == 0) return;
-        const int name = toColumnIndex(TableColumn::Name);
-        emit m_processTableModel->dataChanged(m_processTableModel->index(0, name),
-            m_processTableModel->index(rows - 1, name), {Qt::ToolTipRole});
+    ProcessTableModel* model = nullptr;
+    QSortFilterProxyModel* proxy = nullptr;
+    auto* table = createProcessTable(m_deepDetectionShell, model, proxy);
+    for (int i = 0; i < toColumnIndex(TableColumn::Count); ++i) table->setColumnHidden(i, true);
+    for (auto column : {TableColumn::Name, TableColumn::Pid, TableColumn::DetectionResult,
+            TableColumn::DetectionMethods, TableColumn::StartTime, TableColumn::ParentPid})
+        table->setColumnHidden(toColumnIndex(column), false);
+    QList<int> snapshotColumns;
+    for (auto column : {TableColumn::Name, TableColumn::Pid, TableColumn::ParentPid, TableColumn::DetectionResult,
+            TableColumn::DetectionMethods, TableColumn::StartTime, TableColumn::ThreadCount, TableColumn::SessionId})
+        snapshotColumns.append(toColumnIndex(column));
+    ks::ui::SetTableColumnAutoFitEnabled(table, false);
+    auto* header = table->horizontalHeader();
+    header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    const int unit = table->fontMetrics().horizontalAdvance(QLatin1Char('0'));
+    int visual = 0;
+    for (const auto& [column, characters] : {
+            std::pair{TableColumn::Name, 25}, {TableColumn::Pid, 9}, {TableColumn::ParentPid, 10},
+            {TableColumn::StartTime, 23}, {TableColumn::DetectionResult, 30}, {TableColumn::DetectionMethods, 42}})
+    {
+        const int logical = toColumnIndex(column);
+        header->moveSection(header->visualIndex(logical), visual++);
+        table->setColumnWidth(logical, unit * characters + 16);
+    }
+    header->setStretchLastSection(true);
+    table->sortByColumn(toColumnIndex(TableColumn::Name), Qt::AscendingOrder);
+    auto enumerate = [](int strategy, bool compareKernel, const ksword::detection::EnumerationReady& ready) {
+        ksword::detection::ProcessEnumeration result;
+        RefreshResult stats{};
+        std::uint64_t userEnd = 0;
+        std::unordered_map<std::uint32_t, KernelProcessSnapshotEntry> kernel;
+        const auto start = steadyNow100ns();
+        result.records = enumerateProcessSnapshot(strategy, compareKernel, 0, stats, userEnd, result.kernelOnly, kernel, {},
+            [&](const auto& records) {
+                if (!compareKernel || records.empty()) return;
+                auto early = std::make_shared<ksword::detection::ProcessEnumeration>();
+                early->records = records;
+                early->userMethod = QString::fromLatin1(strategyToText(stats.actualStrategy));
+                ready(std::move(early));
+            });
+        const auto userCount = result.records.size() - stats.kernelOnlyCount;
+        result.userMethod = QString::fromLatin1(strategyToText(stats.actualStrategy));
+        const auto report = [&](const QString& method, bool ok, bool complete, quint64 count, quint64 elapsed, const QString& detail) {
+            const auto state = !ok ? QStringLiteral("失败") : complete ? QStringLiteral("完成") : QStringLiteral("部分完成");
+            result.reports.push_back({method, state, QString::number(elapsed / 10000), QString::number(count), detail});
+            if (!ok) ++result.failed;
+            else if (complete) ++result.complete;
+            else ++result.partial;
+        };
+        report(result.userMethod, userCount > 0, true, userCount, userEnd - start,
+            userCount ? QString() : QStringLiteral("进程枚举未返回记录"));
+        if (compareKernel)
+            report(QStringLiteral("刷新时对比内核进程（查隐藏）"), stats.kernelQuerySucceeded, stats.kernelEnumerationComplete,
+                stats.kernelEnumeratedCount, steadyNow100ns() - userEnd, QString::fromStdString(stats.kernelQueryDetailText));
+        return result;
+    };
+    auto* tree = new QCheckBox(ks::i18n::sourceText(QStringLiteral("树形视图")), m_deepDetectionShell);
+    tree->setChecked(true);
+    struct SnapshotView {
+        std::vector<ProcessTableRow> rows;
+        std::unordered_set<std::string> collapsed;
+    };
+    auto snapshot = std::make_shared<SnapshotView>();
+    auto render = [table, model, proxy, tree, snapshot] {
+        const bool grouped = tree->isChecked() && proxy->filterRegularExpression().pattern().isEmpty();
+        if (grouped == table->isSortingEnabled()) {
+            table->setSortingEnabled(!grouped);
+            if (grouped) proxy->sort(-1);
+        }
+        if (!grouped) {
+            model->setRows(snapshot->rows);
+            return;
+        }
+        std::vector<DisplayRow> processes;
+        std::unordered_map<const ks::process::ProcessRecord*, size_t> indices;
+        for (size_t i = 0; i < snapshot->rows.size(); ++i) {
+            auto& row = snapshot->rows[i];
+            if (row.rowKind != ProcessTableRowKind::Process) continue;
+            processes.emplace_back().record = &row.record;
+            indices.emplace(&row.record, i);
+        }
+        const auto ordered = buildProcessTreeDisplayOrder(std::move(processes), true);
+        std::vector<ProcessTableRow> visible;
+        visible.reserve(snapshot->rows.size());
+        int collapsedDepth = -1;
+        for (const auto& node : ordered) {
+            if (collapsedDepth >= 0 && node.depth > collapsedDepth) continue;
+            auto& row = visible.emplace_back(snapshot->rows[indices.at(node.record)]);
+            row.depth = node.depth;
+            row.hasChildren = node.hasChildren;
+            row.expanded = !snapshot->collapsed.contains(row.identityKey);
+            collapsedDepth = row.hasChildren && !row.expanded ? row.depth : -1;
+        }
+        // Observations with no verified local parent stay at the root.
+        for (const auto& row : snapshot->rows)
+            if (row.rowKind != ProcessTableRowKind::Process) visible.push_back(row);
+        model->setRows(std::move(visible));
+    };
+    connect(tree, &QCheckBox::toggled, table, render);
+    connect(table, &QTableView::clicked, table, [snapshot, render, model, proxy](const QModelIndex& index) {
+        if (index.column() != toColumnIndex(TableColumn::Name)) return;
+        const auto* row = model->rowAt(proxy->mapToSource(index).row());
+        if (!row || !row->hasChildren) return;
+        if (!snapshot->collapsed.erase(row->identityKey)) snapshot->collapsed.insert(row->identityKey);
+        render();
+    });
+    m_detectionPane = new ksword::detection::ProcessDetectionPane(table, tree, render, snapshotColumns, enumerate, m_deepDetectionShell);
+    layout->addWidget(m_detectionPane);
+    m_detectionPane->setReportChanged([this, snapshot, render](const ksword::detection::ProcessEnumeration& base, const ksword::detection::ProcessObservations& sample) {
+        std::vector<ProcessTableRow> rows;
+        rows.reserve(base.records.size());
+        std::unordered_map<quint32, quint64> creationByPid;
+        for (const auto& record : base.records)
+            creationByPid[record.pid] = r0ActionExpectedCreationTime(record);
+        for (const auto& record : base.records)
+        {
+            auto& row = rows.emplace_back();
+            row.identityKey = ks::process::BuildProcessIdentityKey(record.pid, record.creationTime100ns);
+            row.record = record;
+            const auto parent = creationByPid.find(record.parentPid);
+            if (parent != creationByPid.end() && parent->second <= r0ActionExpectedCreationTime(record))
+                row.record.parentCreationTime100ns = parent->second;
+            row.isKernelOnly = base.kernelOnly.contains(row.record.pid);
+            row.suspectedHidden = row.isKernelOnly && base.records.size() > base.kernelOnly.size();
+            if (const auto created = r0ActionExpectedCreationTime(row.record))
+                row.record.startTimeText = ks::str::FileTime100nsToLocalText(created);
+            row.activitySnapshotActive = true;
+            row.detectionMethods = row.isKernelOnly ? ks::i18n::sourceText(QStringLiteral("内核进程枚举")) : base.userMethod;
+            row.detectionSample = sample.sampled;
+        }
+        mergeDetectionRows(rows, true, &sample);
+        snapshot->rows = std::move(rows);
+        render();
+    });
+}
+
+// Merge display records only. The live cache remains the sole source of process action targets.
+void ProcessDock::mergeDetectionRows(std::vector<ProcessTableRow>& rows, bool addObservedRows,
+    const ksword::detection::ProcessObservations* snapshot) const
+{
+    using namespace ksword::detection;
+    QMap<QPair<quint32, quint64>, size_t> live;
+    QHash<quint32, size_t> livePids;
+    QSet<QPair<quint32, quint64>> cachedIdentities;
+    QSet<quint32> cachedPids;
+    if (!snapshot)
+    {
+        for (const auto& pair : m_cacheByIdentity)
+        {
+            if (pair.second.isExitedInLatestRound) continue;
+            cachedPids.insert(pair.second.record.pid);
+            cachedIdentities.insert({pair.second.record.pid, r0ActionExpectedCreationTime(pair.second.record)});
+        }
+    }
+    for (size_t i = 0; i < rows.size(); ++i)
+    {
+        auto& row = rows[i];
+        if (row.rowKind != ProcessTableRowKind::Process || row.isExited) continue;
+        const auto created = r0ActionExpectedCreationTime(row.record);
+        live.insert({row.record.pid, created}, i);
+        livePids.insert(row.record.pid, i);
+        if (row.isKernelOnly) {
+            if (!snapshot) row.suspectedHidden = true;
+            row.detectionResult = ks::i18n::sourceText(row.suspectedHidden ? QStringLiteral("疑似隐藏 · 仅内核枚举发现") : QStringLiteral("仅内核枚举发现"));
+        }
+    }
+    QMap<ObservationKey, size_t> additional;
+    const auto search = snapshot ? QString() : currentProcessSearchText();
+    const auto* sample = snapshot ? snapshot : &m_fastDetection;
+    for (auto it = sample->rows.cbegin(); it != sample->rows.cend(); ++it)
+    {
+        const auto& [scope, pid, created, origin, imageKey] = it.key();
+        const bool historical = origin != ObservationOrigin::Live;
+        const auto& hit = it.value();
+        const auto exact = live.constFind({pid, created});
+        ProcessTableRow* target = nullptr;
+        if (scope.isEmpty() && !historical && created && exact != live.cend())
+            target = &rows[exact.value()];
+        bool pidOnly = false;
+        if (scope.isEmpty() && !historical && !created && livePids.contains(pid) &&
+            r0ActionExpectedCreationTime(rows[livePids.value(pid)].record) <= sample->startFileTime)
+        {
+            target = &rows[livePids.value(pid)];
+            pidOnly = true;
+        }
+        if (!target)
+        {
+            if (!addObservedRows) continue;
+            // A filtered or collapsed live process must stay filtered/collapsed.
+            // PID-only observations remain separately identified when they show a discrepancy.
+            if (scope.isEmpty() && !historical && (created ? cachedIdentities.contains({pid, created}) : (cachedPids.contains(pid) && !livePids.contains(pid))))
+                continue;
+            const QString title = hit.image.isEmpty() ? ks::i18n::sourceText(QStringLiteral("进程名未知")) : hit.image;
+            if (!search.isEmpty() && !title.contains(search, Qt::CaseInsensitive) && !QString::number(pid).contains(search)) continue;
+            auto existing = additional.constFind(it.key());
+            if (existing == additional.cend())
+            {
+                additional.insert(it.key(), rows.size());
+                auto& extra = rows.emplace_back();
+                extra.rowKind = ProcessTableRowKind::DetectionOnly;
+                extra.record.pid = pid;
+                extra.record.creationTime100ns = created;
+                if (created) extra.record.startTimeText = ks::str::FileTime100nsToLocalText(created);
+                extra.syntheticTitle = title;
+                extra.expansionKey = QStringLiteral("%1/%2/%3/%4:%5%6").arg(pid).arg(created).arg(int(origin)).arg(scope.size()).arg(scope, imageKey);
+                target = &extra;
+            }
+            else target = &rows[existing.value()];
+        }
+        target->suspectedHidden |= scope.isEmpty() && !historical && (hit.missing || hit.missingFromKernelList);
+        target->detectionDifference |= hit.missing || hit.findings.contains(QStringLiteral("内核记录不一致"));
+        QStringList labels;
+        if (target->suspectedHidden && !target->isKernelOnly) labels << ks::i18n::sourceText(QStringLiteral("疑似隐藏"));
+        if (hit.missing) labels << ks::i18n::sourceText(QStringLiteral("两次进程快照均无此 PID"));
+        for (const auto& finding : hit.findings) labels << ks::i18n::sourceText(finding);
+        if (labels.isEmpty())
+        {
+            if (historical) labels << ks::i18n::sourceText(QStringLiteral("历史或存续未核实"));
+            else if (!scope.isEmpty()) labels << ks::i18n::sourceText(QStringLiteral("外部来源记录"));
+            else if (hit.listed) labels << ks::i18n::sourceText(QStringLiteral("进程快照中可见"));
+            else labels << ks::i18n::sourceText(QStringLiteral("其他方法报告此 PID"));
+        }
+        const auto append = [](QString& field, const QStringList& additions) {
+            QStringList values = field.split(QStringLiteral(" · "), Qt::SkipEmptyParts);
+            for (const auto& value : additions) if (!values.contains(value)) values.append(value);
+            field = values.join(QStringLiteral(" · "));
+        };
+        QStringList methods;
+        for (const auto& method : hit.methods) methods.append(ks::i18n::sourceText(method));
+        if (!scope.isEmpty())
+        {
+            const auto file = QFileInfo(scope);
+            labels << (file.isAbsolute() && !file.fileName().isEmpty() ? file.fileName() : scope);
+        }
+        if (pidOnly) labels << ks::i18n::sourceText(QStringLiteral("仅按 PID 对照"));
+        append(target->detectionResult, labels);
+        append(target->detectionMethods, methods);
+        if (!target->detectionSample.isEmpty()) target->detectionSample += QChar::LineFeed;
+        target->detectionSample += QStringLiteral("%1  %2  %3").arg(sample->sampled,
+            scope.isEmpty() ? ks::i18n::sourceText(QStringLiteral("本机")) : scope, methods.join(QStringLiteral(", ")));
+    }
+    std::stable_partition(rows.begin(), rows.end(), [](const ProcessTableRow& row) {
+        return row.rowKind == ProcessTableRowKind::DetectionOnly && row.detectionDifference;
     });
 }
 
@@ -6810,36 +7002,6 @@ void ProcessDock::updateProcessRenderingStatus()
 
 void ProcessDock::initializeConnections()
 {
-    connect(m_listResultTabs, &QTabWidget::currentChanged, this, [this]() {
-        if (m_listResultTabs->currentWidget() == m_listDetectionPage) ensureListDetectionPane();
-        else if (m_processTableProjectionPending) rebuildTable();
-        syncProcessEtwCaptureDemand();
-        updateProcessActivityStatusLabel();
-    });
-    // 策略切换后立即强制刷新。
-    connect(m_strategyCombo, &QComboBox::currentIndexChanged, this, [this]() {
-        kLogEvent logEvent;
-        info << logEvent
-            << "[ProcessDock] 进程枚举策略切换为: "
-            << strategyToText(toStrategy(m_strategyCombo->currentIndex()))
-            << eol;
-        requestAsyncRefresh(true);
-    });
-
-    // 内核对比勾选变更后立即刷新，确保列表高亮状态与开关一致。
-    connect(m_kernelCompareCheck, &QCheckBox::toggled, this, [this](const bool checked) {
-        m_activityTableSnapshotActive = false;
-        m_activityTableSnapshotIndex = -1;
-        m_activityTableSnapshotRecords.clear();
-        m_activityTableSnapshotProjectionValid = false;
-        kLogEvent logEvent;
-        info << logEvent
-            << "[ProcessDock] 内核进程对比开关变更, enabled="
-            << (checked ? "true" : "false")
-            << eol;
-        requestAsyncRefresh(true);
-    });
-
     // 显示隐藏项开关只影响本地过滤；若需要重新拉 R0 标记，用户可手动刷新。
     connect(m_showKswordHiddenProcessCheck, &QCheckBox::toggled, this, [this](const bool checked) {
         kLogEvent logEvent;
@@ -7596,6 +7758,8 @@ void ProcessDock::applyDefaultColumnWidths()
 {
     m_processTable->setColumnWidth(toColumnIndex(TableColumn::Name), 280);
     m_processTable->setColumnWidth(toColumnIndex(TableColumn::Pid), 80);
+    m_processTable->setColumnWidth(toColumnIndex(TableColumn::DetectionResult), 155);
+    m_processTable->setColumnWidth(toColumnIndex(TableColumn::DetectionMethods), 220);
     m_processTable->setColumnWidth(toColumnIndex(TableColumn::Cpu), 80);
     m_processTable->setColumnWidth(
         toColumnIndex(TableColumn::CpuCore),
@@ -7674,7 +7838,9 @@ std::vector<int> ProcessDock::defaultVisibleColumnsForViewMode(const ViewMode vi
     // 返回：列逻辑索引集合，是 applyViewMode 与“恢复默认”共用的唯一事实来源。
     std::vector<int> visibleColumns{
         toColumnIndex(TableColumn::Name),
-        toColumnIndex(TableColumn::Pid)
+        toColumnIndex(TableColumn::Pid),
+        toColumnIndex(TableColumn::DetectionResult),
+        toColumnIndex(TableColumn::DetectionMethods)
     };
 
     const auto appendColumns = [&visibleColumns](const std::initializer_list<TableColumn> columns) -> void
@@ -7982,14 +8148,11 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
     m_refreshInProgress = true;
 
     // 复制当前缓存快照给后台线程，避免跨线程读写冲突。
-    const int strategyIndex = m_strategyCombo->currentIndex();
+    const int strategyIndex = m_listMethods->strategyIndex();
     // 静态详情预算按“当前是否真的显示了需要打开进程才能补齐的列”判定，
     // 而不是绑定在某个具体视图上：用户在任意视图手动加上命令行/描述列时同样需要补齐。
     const bool detailModeEnabled = isStaticDetailIntensiveViewActive();
-    const bool queryKernelProcessList =
-        (m_kernelCompareCheck != nullptr && m_kernelCompareCheck->isChecked()) ||
-        (m_showKswordHiddenProcessCheck != nullptr && m_showKswordHiddenProcessCheck->isChecked()) ||
-        !m_hiddenProcessPidSet.empty();
+    const bool queryKernelProcessList = m_listMethods->compareKernel();
     const bool isFirstRefresh = m_cacheByIdentity.empty();
     const int staticDetailFillBudget =
         detailModeEnabled
@@ -8053,9 +8216,11 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
     // 注意：forceUiRefresh 必须在进入后台 lambda 前保存成局部值；
     // 否则内层 QueuedConnection lambda 在工作线程里无法再引用 requestAsyncRefresh 的参数。
     const bool forceUiRefresh = forceRefresh;
+    const auto fast = ksword::detection::fastMethods(m_listMethods->selectedMethods());
     QRunnable* backgroundTask = QRunnable::create([
         cpu = ks::ui::TaskCpuScope::capture(),
         guard,
+        fast, detectionRevision = m_detectionRevision,
         localTicket,
         strategyIndex,
         detailModeEnabled,
@@ -8131,6 +8296,9 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
             previousCounters,
             networkTrafficSnapshot,
             cpuCount, networkSnapshotValid, networkSnapshotTick, previousExitObservations);
+        refreshResult.detectionRevision = detectionRevision;
+        if (!fast.empty())
+            refreshResult.fastDetection = ksword::detection::summarizeProcesses(ksword::detection::RunSelected(fast));
         refreshResult.cpuCoreUsageSnapshot = std::move(cpuCoreUsageSnapshot);
         refreshResult.cpuCoreCaptureGeneration = cpuCoreCaptureGeneration;
         refreshResult.networkCaptureGeneration = networkCaptureGeneration;
@@ -8196,6 +8364,9 @@ void ProcessDock::applyRefreshResult(RefreshResult refreshResult, const bool for
         }
         refreshResult = std::move(*deferredResult);
     }
+
+    if (refreshResult.detectionRevision == m_detectionRevision && refreshResult.fastDetection.usable)
+        m_fastDetection = std::move(refreshResult.fastDetection);
 
     // 计算主线程观测耗时，用于“刷新状态标签”和日志输出。
     const auto nowTime = std::chrono::steady_clock::now();
@@ -8508,38 +8679,20 @@ bool ProcessDock::shouldRebuildProcessTableForRefresh(const bool forceUiRefresh)
     return elapsedMs >= intervalMs;
 }
 
-ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
-    const int strategyIndex,
-    const bool detailModeEnabled,
-    const bool queryKernelProcessList,
-    const int staticDetailFillBudget,
-    const std::uint32_t detailDemandFlags,
-    const std::uint64_t refreshTicket,
-    const std::unordered_map<std::string, CacheEntry>& previousCache,
-    const std::unordered_map<std::string, ks::process::CounterSample>& previousCounters,
-    const std::unordered_map<std::uint32_t, ProcessDock::NetworkTrafficCounters>& networkTrafficSnapshot,
-    const std::uint32_t logicalCpuCount, const bool networkSnapshotAvailable, const std::uint64_t networkSnapshotTick100ns,
-    const std::unordered_map<std::string, ksword::ark::ProcessEntry>& previousExitObservations)
+std::vector<ks::process::ProcessRecord> ProcessDock::enumerateProcessSnapshot(
+    int strategyIndex, bool queryKernelProcessList, std::uint32_t detailDemandFlags, RefreshResult& refreshResult,
+    std::uint64_t& sampleTick, std::unordered_set<std::uint32_t>& kernelOnlyPidSet,
+    std::unordered_map<std::uint32_t, KernelProcessSnapshotEntry>& kernelProcessByPid,
+    const std::unordered_map<std::string, ksword::ark::ProcessEntry>& previousExitObservations,
+    const std::function<void(const std::vector<ks::process::ProcessRecord>&)>& userListReady)
 {
-    const auto workerStartTime = std::chrono::steady_clock::now();
-
-    RefreshResult refreshResult;
-    refreshResult.nextCache.clear();
-    refreshResult.nextCounters.clear();
-    refreshResult.selectedStrategyIndex = strategyIndex;
-    refreshResult.selectedStrategy = toStrategy(strategyIndex);
-    refreshResult.actualStrategy = refreshResult.selectedStrategy;
-    refreshResult.detailModeEnabled = detailModeEnabled;
-    refreshResult.kernelCompareEnabled = queryKernelProcessList;
-
     const ks::process::ProcessEnumStrategy strategy = toStrategy(strategyIndex);
     std::vector<ks::process::ProcessRecord> latestProcessList = ks::process::EnumerateProcesses(
         strategy,
         &refreshResult.actualStrategy,
         detailDemandFlags & ks::process::ProcessDetailDemand::GpuMask);
-    const std::uint64_t sampleTick = steadyNow100ns();
-    std::unordered_set<std::uint32_t> kernelOnlyPidSet;
-    std::unordered_map<std::uint32_t, KernelProcessSnapshotEntry> kernelProcessByPid;
+    sampleTick = steadyNow100ns();
+    if (userListReady) userListReady(latestProcessList);
 
     // 可选阶段：向 R0 请求内核进程列表，并追加“仅内核可见”的记录。
     if (queryKernelProcessList)
@@ -8674,6 +8827,38 @@ ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
         }
     }
 
+    return latestProcessList;
+}
+
+ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
+    const int strategyIndex,
+    const bool detailModeEnabled,
+    const bool queryKernelProcessList,
+    const int staticDetailFillBudget,
+    const std::uint32_t detailDemandFlags,
+    const std::uint64_t refreshTicket,
+    const std::unordered_map<std::string, CacheEntry>& previousCache,
+    const std::unordered_map<std::string, ks::process::CounterSample>& previousCounters,
+    const std::unordered_map<std::uint32_t, ProcessDock::NetworkTrafficCounters>& networkTrafficSnapshot,
+    const std::uint32_t logicalCpuCount, const bool networkSnapshotAvailable, const std::uint64_t networkSnapshotTick100ns,
+    const std::unordered_map<std::string, ksword::ark::ProcessEntry>& previousExitObservations)
+{
+    const auto workerStartTime = std::chrono::steady_clock::now();
+
+    RefreshResult refreshResult;
+    refreshResult.nextCache.clear();
+    refreshResult.nextCounters.clear();
+    refreshResult.selectedStrategyIndex = strategyIndex;
+    refreshResult.selectedStrategy = toStrategy(strategyIndex);
+    refreshResult.actualStrategy = refreshResult.selectedStrategy;
+    refreshResult.detailModeEnabled = detailModeEnabled;
+    refreshResult.kernelCompareEnabled = queryKernelProcessList;
+
+    std::uint64_t sampleTick = 0;
+    std::unordered_set<std::uint32_t> kernelOnlyPidSet;
+    std::unordered_map<std::uint32_t, KernelProcessSnapshotEntry> kernelProcessByPid;
+    auto latestProcessList = enumerateProcessSnapshot(strategyIndex, queryKernelProcessList, detailDemandFlags,
+        refreshResult, sampleTick, kernelOnlyPidSet, kernelProcessByPid, previousExitObservations);
     refreshResult.enumeratedCount = latestProcessList.size();
 
     // 静态详情预算控制：
@@ -9448,6 +9633,8 @@ void ProcessDock::rebuildTable()
         tableRows.push_back(std::move(tableRow));
     }
 
+    if (!activitySnapshotActive) mergeDetectionRows(tableRows);
+
     // 排序键快照作用：
     // - 仅比较当前用户排序列的数值键和展示键；
     // - 键未变化时保留 QSortFilterProxyModel 已有顺序，跳过一次完整排序；
@@ -9958,7 +10145,7 @@ bool ProcessDock::isProcessListPageVisibleForRecording() const
     return m_sideTabWidget != nullptr &&
         m_processListPage != nullptr &&
         m_sideTabWidget->currentWidget() == m_processListPage &&
-        m_processLivePage != nullptr && m_processLivePage->isVisible() && !window()->isMinimized();
+        m_processListPage->isVisible() && !window()->isMinimized();
 }
 
 bool ProcessDock::isProcessActivityRefreshAllowedNow() const
@@ -11016,6 +11203,11 @@ std::vector<ProcessDock::ProcessTableModel::ColumnChange> ProcessDock::processTa
     using Change = ProcessTableModel::ColumnChange;
     std::vector<Change> result;
     const int last = static_cast<int>(TableColumn::Count) - 1;
+    if (before.suspectedHidden != after.suspectedHidden) return {{0, last, {}}};
+    if (before.rowKind == ProcessTableRowKind::DetectionOnly &&
+        (before.syntheticTitle != after.syntheticTitle || before.detectionResult != after.detectionResult ||
+         before.detectionMethods != after.detectionMethods || before.detectionSample != after.detectionSample))
+        return {{0, last, {}}};
     if (before.rowKind != after.rowKind) return {{0, last, {}}}; // includes flags/font/row semantics
     const auto& a = before.record;
     const auto& b = after.record;
@@ -11303,6 +11495,16 @@ std::vector<ProcessDock::ProcessTableModel::ColumnChange> ProcessDock::processTa
             displayDirty = false;
             numericDirty = a.cpuCorePercent != b.cpuCorePercent;
             break;
+        case TableColumn::DetectionResult:
+            if (before.detectionResult != after.detectionResult) add(column, Qt::DisplayRole);
+            if (before.detectionSample != after.detectionSample || before.detectionResult != after.detectionResult) add(column, Qt::ToolTipRole);
+            if (before.detectionDifference != after.detectionDifference) add(column, Qt::ForegroundRole);
+            continue;
+        case TableColumn::DetectionMethods:
+            if (before.detectionMethods != after.detectionMethods) add(column, Qt::DisplayRole);
+            if (before.detectionSample != after.detectionSample) add(column, Qt::ToolTipRole);
+            if (before.detectionDifference != after.detectionDifference) add(column, Qt::ForegroundRole);
+            continue;
         case TableColumn::InjectionSurface:
             displayDirty = a.injectionDynamicRegions != b.injectionDynamicRegions || a.injectionSurfaceState != b.injectionSurfaceState || a.injectionWritableExecRegions != b.injectionWritableExecRegions;
             numericDirty = a.injectionDynamicRegions != b.injectionDynamicRegions || a.injectionSurfaceState != b.injectionSurfaceState;
@@ -11360,6 +11562,29 @@ QVariant ProcessDock::processTableData(const ProcessTableRow& tableRow, const in
 
     const ks::process::ProcessRecord& processRecord = tableRow.record;
     const TableColumn tableColumn = static_cast<TableColumn>(column);
+    if (role == Qt::ForegroundRole && tableRow.suspectedHidden) return KswordTheme::ErrorColor();
+    if (tableColumn == TableColumn::DetectionResult || tableColumn == TableColumn::DetectionMethods)
+    {
+        if (role == Qt::ForegroundRole && tableRow.detectionDifference) return KswordTheme::WarningColor();
+        if (role == Qt::ToolTipRole && tableColumn == TableColumn::DetectionResult && !tableRow.detectionResult.isEmpty())
+            return (tableRow.detectionResult + QChar::LineFeed + tableRow.detectionSample).trimmed();
+        if (role == Qt::ToolTipRole) return tableRow.detectionSample;
+        if (role == Qt::DisplayRole) return tableColumn == TableColumn::DetectionResult
+            ? tableRow.detectionResult : tableRow.detectionMethods;
+        return {};
+    }
+    if (tableRow.rowKind == ProcessTableRowKind::DetectionOnly)
+    {
+        if (role == Qt::ToolTipRole) return tableRow.detectionSample;
+        if (role == ProcessNumericSortRole && tableColumn == TableColumn::Pid) return processRecord.pid;
+        if (role == ProcessNumericSortRole && tableColumn == TableColumn::StartTime)
+            return QVariant::fromValue<qulonglong>(processRecord.creationTime100ns);
+        if (role == Qt::DisplayRole && tableColumn == TableColumn::Name) return tableRow.syntheticTitle;
+        if (role == Qt::DisplayRole && tableColumn == TableColumn::Pid) return QString::number(processRecord.pid);
+        if (role == Qt::DisplayRole && tableColumn == TableColumn::StartTime) return QString::fromStdString(processRecord.startTimeText);
+        if (role == Qt::ForegroundRole && tableRow.detectionDifference) return KswordTheme::WarningColor();
+        return {};
+    }
     if (tableColumn == TableColumn::Net && role == Qt::ToolTipRole && !processRecord.networkUsageKnown)
         return tableRow.activitySnapshotActive
             ? ks::i18n::sourceText(QStringLiteral("此快照没有有效的网络速率样本。")) : m_networkCaptureStatus;
@@ -11581,12 +11806,7 @@ QVariant ProcessDock::processTableData(const ProcessTableRow& tableRow, const in
         {
             tooltip = QStringLiteral("%1\n效率模式已启用").arg(tooltip);
         }
-        const auto creationTime = r0ActionExpectedCreationTime(processRecord);
-        if (m_listDetectionPane && !tableRow.isExited && creationTime != 0)
-        {
-            const QString evidence = m_listDetectionPane->evidenceForProcess(processRecord.pid, creationTime);
-            if (!evidence.isEmpty()) tooltip += QLatin1Char('\n') + evidence;
-        }
+        if (!tableRow.detectionSample.isEmpty()) tooltip += QChar::LineFeed + tableRow.detectionSample;
         return tooltip;
     }
     if (role == ProcessEfficiencyModeKnownRole && tableColumn == TableColumn::Name)
@@ -11690,6 +11910,7 @@ ks::ui::CompleteExportPublishedTable ProcessDock::makeProcessCompleteExportTable
         ProcessTableRowKind kind;
         FriendlyProcessGroupType group;
         QString title;
+        QString detectionResult, detectionMethods;
         int depth = 0;
     };
     struct Values
@@ -11719,7 +11940,7 @@ ks::ui::CompleteExportPublishedTable ProcessDock::makeProcessCompleteExportTable
         const auto* source = guard->processTableRowForViewIndex(viewIndex);
         if (!source) throw std::runtime_error("process export source version changed");
         writable->rows.emplace(row, ExportRow{ source->record, source->rowKind,
-            source->friendlyGroupType, source->syntheticTitle, source->depth });
+            source->friendlyGroupType, source->syntheticTitle, source->detectionResult, source->detectionMethods, source->depth });
     };
     result.cell = [](const void* value, int row, int column) -> QString
     {
@@ -11728,7 +11949,15 @@ ks::ui::CompleteExportPublishedTable ProcessDock::makeProcessCompleteExportTable
         const auto tableColumn = static_cast<TableColumn>(column);
         ScopedProcessExportText frozen(values.translator, values.locale);
         QString display;
-        if (source.kind == ProcessTableRowKind::GroupHeader)
+        if (tableColumn == TableColumn::DetectionResult) display = source.detectionResult;
+        else if (tableColumn == TableColumn::DetectionMethods) display = source.detectionMethods;
+        else if (source.kind == ProcessTableRowKind::DetectionOnly)
+        {
+            if (tableColumn == TableColumn::Name) display = source.title;
+            else if (tableColumn == TableColumn::Pid) display = QString::number(source.record.pid);
+            else if (tableColumn == TableColumn::StartTime) display = QString::fromStdString(source.record.startTimeText);
+        }
+        else if (source.kind == ProcessTableRowKind::GroupHeader)
             display = tableColumn == TableColumn::Name ? source.title : QString();
         else if (tableColumn == TableColumn::ProcessType)
             display = friendlyGroupTypeName(source.group);
@@ -12246,8 +12475,26 @@ std::vector<ProcessDock::DisplayRow> ProcessDock::buildFriendlyDisplayOrder() co
         0,
         static_cast<int>(TableColumn::Count) - 1);
     const Qt::SortOrder friendlySortOrder = m_friendlySortOrder;
+    QHash<QPair<quint32, quint64>, QString> detectionSortText;
+    const auto sortField = static_cast<TableColumn>(friendlySortColumn);
+    if (!isProcessActivityTableSnapshotActive() && (sortField == TableColumn::DetectionResult || sortField == TableColumn::DetectionMethods))
+    {
+        std::vector<ProcessTableRow> sortRows;
+        sortRows.reserve(nodes.size());
+        for (const auto& node : nodes)
+        {
+            auto& row = sortRows.emplace_back();
+            row.record = node.cacheEntry->record;
+            row.isExited = node.cacheEntry->isExitedInLatestRound;
+            row.isKernelOnly = node.cacheEntry->isKernelOnlyInLatestRound;
+        }
+        mergeDetectionRows(sortRows, false);
+        for (const auto& row : sortRows)
+            detectionSortText.insert({row.record.pid, row.record.creationTime100ns},
+                sortField == TableColumn::DetectionResult ? row.detectionResult : row.detectionMethods);
+    }
     const auto compareRecordByFriendlySort =
-        [this, friendlySortColumn, friendlySortOrder](
+        [this, friendlySortColumn, friendlySortOrder, &detectionSortText](
             const ks::process::ProcessRecord& leftRecord,
             const ks::process::ProcessRecord& rightRecord) -> bool
         {
@@ -12271,6 +12518,11 @@ std::vector<ProcessDock::DisplayRow> ProcessDock::buildFriendlyDisplayOrder() co
             if (leftNumericOk && rightNumericOk && leftNumericValue != rightNumericValue)
             {
                 primaryResult = leftNumericValue < rightNumericValue ? -1 : 1;
+            }
+            else if (tableColumn == TableColumn::DetectionResult || tableColumn == TableColumn::DetectionMethods)
+            {
+                primaryResult = compareText(detectionSortText.value({leftRecord.pid, leftRecord.creationTime100ns}),
+                    detectionSortText.value({rightRecord.pid, rightRecord.creationTime100ns}));
             }
             else
             {
@@ -12574,7 +12826,7 @@ void ProcessDock::showTableContextMenu(const QPoint& localPosition)
     }
 
     const ProcessTableRow* clickedTableRow = processTableRowForViewIndex(clickedIndex);
-    if (clickedTableRow == nullptr || clickedTableRow->rowKind == ProcessTableRowKind::GroupHeader)
+    if (clickedTableRow == nullptr || clickedTableRow->rowKind == ProcessTableRowKind::DetectionOnly || clickedTableRow->rowKind == ProcessTableRowKind::GroupHeader)
     {
         clearContextActionBinding();
         return;
@@ -17442,9 +17694,9 @@ void ProcessDock::executeR0SetProcessHiddenAction(
         << ", failure=" << failureCount
         << eol;
     showActionResultMessage(titleText, failureCount == 0U, summaryText.toStdString(), logEvent);
-    if (hidden && successCount > 0U && m_kernelCompareCheck != nullptr && !m_kernelCompareCheck->isChecked())
+    if (hidden && successCount > 0U && !m_listMethods->compareKernel())
     {
-        m_kernelCompareCheck->setChecked(true);
+        m_listMethods->enableKernelComparison();
     }
     if (hidden && successCount > 0U &&
         m_showKswordHiddenProcessCheck != nullptr &&
