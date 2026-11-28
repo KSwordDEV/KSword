@@ -5,6 +5,7 @@
 #include <unordered_set>
 
 class QTableView;
+class QCheckBox;
 #include "ProcessDetectionSummary.h"
 
 #include <functional>
@@ -20,15 +21,16 @@ namespace ksword::detection
         QString userMethod;
         int complete = 0, partial = 0, failed = 0;
     };
-    using EnumerateProcesses = std::function<ProcessEnumeration(int, bool)>;
+    using EnumerationReady = std::function<void(std::shared_ptr<const ProcessEnumeration>)>;
+    using EnumerateProcesses = std::function<ProcessEnumeration(int, bool, const EnumerationReady&)>;
     class ProcessDetectionPane final : public QWidget
     {
     public:
-        explicit ProcessDetectionPane(QTableView* processes, const QList<int>& snapshotColumns, EnumerateProcesses enumerate, QWidget* parent);
+        explicit ProcessDetectionPane(QTableView* processes, QCheckBox* tree, std::function<void()> refreshTree, const QList<int>& snapshotColumns, EnumerateProcesses enumerate, QWidget* parent);
         ~ProcessDetectionPane() override;
 
         void runSelected();
-        void setReportChanged(std::function<void(ProcessEnumeration, ProcessObservations)> callback);
+        void setReportChanged(std::function<void(const ProcessEnumeration&, const ProcessObservations&)> callback);
 
     private:
         struct State;

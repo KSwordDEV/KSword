@@ -299,6 +299,52 @@ int main(int argc, char** argv)
             check(bool(listPreset.sources & method.bit) == (method.cost == Cost::Fast), "live enables only quick sources");
         }
         check(listPreset.research.any() && deepPreset.research != listPreset.research, "numbered presets differ");
+        DetectionSelection progressSelection;
+        progressSelection.sources = ProcessBaseline | NetworkEndpoints;
+        progressSelection.research.set(41 - 1); // Shares the selected network source.
+        QVector<int> steps;
+        RunSelected(progressSelection, {}, {}, [&](int done, int total, const QString& name) {
+            check(total == 3 && !name.isEmpty(), "two unique sources and one research point");
+            steps.append(done);
+        });
+        check(steps == QVector<int>({0, 1, 2, 2, 3}), "progress follows actual source and research boundaries");
+        bool stopProgress = false;
+        int updates = 0;
+        const auto interrupted = RunSelected(progressSelection, [&] { return stopProgress; }, {},
+            [&](int done, int, const QString&) { ++updates; stopProgress = done == 1; });
+        check(interrupted.cancelled && updates == 2, "cancel does not publish further progress or completion");
+        bool streamedPid = false;
+        RunSelected(progressSelection, {}, {}, {}, [&](const ScanResult& partial, quint64, quint64, const QString&) {
+            const auto projected = SelectedPreview(partial, progressSelection, {});
+            for (const auto& item : projected.evidence)
+                if (item.pid == GetCurrentProcessId()) streamedPid = true;
+        });
+        check(streamedPid, "selected process rows published before scan returns");
+        DetectionSelection noMethods;
+        check(SelectedPreview(observed, noMethods, {}).evidence.isEmpty(), "unselected intermediate records stay out");
+        check(RequiredLiveDump(listPreset).methodCount == 0, "native fast methods require no dump");
+        DetectionSelection dumpSelection;
+        dumpSelection.research.set(2 - 1);
+        check(RequiredLiveDump(dumpSelection).methodCount == 1 && !RequiredLiveDump(dumpSelection).includeUserPages,
+            "EPROCESS pool scan requests a kernel capture");
+        dumpSelection.research.set(54 - 1);
+        check(RequiredLiveDump(dumpSelection).methodCount == 2 && RequiredLiveDump(dumpSelection).includeUserPages,
+            "process hollowing requests user pages in the same capture");
+        dumpSelection = {};
+        dumpSelection.research.set(64 - 1);
+        check(RequiredLiveDump(dumpSelection).methodCount == 0, "callback inventory has a live path");
+        dumpSelection = {};
+        dumpSelection.sources = VolatilityMethods().at(8).bit;
+        check(RequiredLiveDump(dumpSelection).methodCount == 1 && RequiredLiveDump(dumpSelection).includeUserPages,
+            "direct source selection also requests a dump");
+        dumpSelection = {};
+        dumpSelection.research.set(19 - 1);
+        check(RequiredLiveDump(dumpSelection).methodCount == 1 && !RequiredLiveDump(dumpSelection).needsVolatility,
+            "page-table roots use the native dump reader");
+        ScanInputs mountedInput;
+        mountedInput.memProcFsRoot = QStringLiteral("mounted");
+        check(RequiredLiveDump(dumpSelection, mountedInput).methodCount == 0,
+            "existing mount satisfies the page-table-root source");
         DetectionSelection every;
         every.research.set();
         const auto canceled = RunSelected(every, [] { return true; });
@@ -461,7 +507,7 @@ int main(int argc, char** argv)
         QFile image(inputs.flatPhysicalImage);
         check(image.open(QIODevice::NewOnly | QIODevice::WriteOnly), "test image path already occupied");
         const auto cleanImage = qScopeGuard([&] { image.close(); image.remove(); });
-        QByteArray bytes(6 * 4096, '\0');
+        QByteArray bytes(257 * 4096, '\0');
         const auto setEntry = [&](int offset, quint64 value) { qToLittleEndian(value, bytes.data() + offset); };
         setEntry(0x1000 + 510 * 8, 0x1003);
         setEntry(0x1000, 0x2007);
@@ -473,7 +519,15 @@ int main(int argc, char** argv)
             image.close();
         };
         writeImage();
-        const auto roots = Run(RawPageRoots, {}, inputs);
+        QVector<quint64> pageOffsets;
+        const auto roots = Run(RawPageRoots, {}, inputs, {},
+            [&](const ScanResult&, quint64 done, quint64 total, const QString& unit) {
+                if (unit != QStringLiteral("物理页")) return;
+                check(total == 257, "page progress uses the actual number of pages");
+                pageOffsets.append(done);
+            });
+        check(pageOffsets == QVector<quint64>({0, 256}), "page progress advances inside one source");
+        check(!roots.feedback, "completed results release the worker observer");
         DetectionSelection sharedRoots;
         sharedRoots.research.set(18);
         sharedRoots.research.set(19);
@@ -485,6 +539,30 @@ int main(int argc, char** argv)
         check(roots.reports.size() == 1 && roots.reports.front().status == Status::Complete &&
             roots.evidence.size() == 1 && roots.evidence.front().detail.contains(QStringLiteral("PML4=0x1000"))
             && roots.evidence.front().scope == inputs.flatPhysicalImage, "known flat page root");
+        {
+            const auto bitmapPath = QDir(app.applicationDirPath()).absoluteFilePath(QStringLiteral("process_detection_fixture.dmp"));
+            QFile bitmapFile(bitmapPath);
+            check(bitmapFile.open(QIODevice::WriteOnly | QIODevice::NewOnly), "bitmap dump fixture path already occupied");
+            const auto cleanBitmap = qScopeGuard([&] { bitmapFile.close(); bitmapFile.remove(); });
+            QByteArray bitmap(0x3000, '\0');
+            bitmap.replace(0, 8, "PAGEDU64");
+            bitmap.replace(0x2000, 8, "SDMPDUMP");
+            qToLittleEndian<quint32>(6, bitmap.data() + 0xf98);
+            qToLittleEndian<quint64>(0x3000, bitmap.data() + 0x2020);
+            qToLittleEndian<quint64>(5, bitmap.data() + 0x2028);
+            qToLittleEndian<quint64>(8, bitmap.data() + 0x2030);
+            bitmap[0x2038] = char(0x3e);
+            bitmap.append(bytes.sliced(4096, 5 * 4096));
+            check(bitmapFile.write(bitmap) == bitmap.size(), "write bitmap dump");
+            bitmapFile.close();
+            ScanInputs captured;
+            captured.memoryImage = bitmapPath;
+            captured.memoryImageScope = QStringLiteral("local capture");
+            const auto bitmapScan = Run(RawPageRoots, {}, captured);
+            check(bitmapScan.reports.size() == 1 && bitmapScan.reports.front().status == Status::Partial &&
+                bitmapScan.evidence.size() == 1 && bitmapScan.evidence.front().scope == captured.memoryImageScope,
+                "page-root scan uses the bitmap's mapped PFNs and retains capture identity");
+        }
         inputs.volatilityProgram = app.applicationFilePath();
         inputs.memoryImage = inputs.flatPhysicalImage;
         DetectionSelection csrssImage;
@@ -523,7 +601,7 @@ int main(int argc, char** argv)
         writeImage();
         const auto dump = Run(RawPageRoots, {}, inputs);
         check(dump.reports.size() == 1 && dump.reports.front().status == Status::Failed &&
-            dump.evidence.isEmpty(), "crash dump header must be rejected");
+            dump.evidence.isEmpty(), "malformed kernel dump header must be rejected");
         std::cout << "PASS checks=" << checks << " methods=" << Methods().size()
             << " live_processes=" << live.reports[0].count << " live_threads=" << live.reports[1].count << '\n';
         return 0;

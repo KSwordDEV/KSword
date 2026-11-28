@@ -81,6 +81,7 @@
 #include <QUuid>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QtEndian>
 
 #include <functional>
 #include <algorithm>
@@ -201,6 +202,7 @@ namespace
         QString pluginType = QStringLiteral("command");
         QString runtime;
         QString entrypointPath;
+        QString backendExecutablePath;
         QString defaultCommand;
         QString pluginDirectory;
         QStringList targets;
@@ -759,7 +761,9 @@ namespace
             const QString target = value.toString().trimmed().toLower();
             if ((target == QStringLiteral("file") || target == QStringLiteral("process") ||
                 target == QStringLiteral("network") || target == QStringLiteral("tab") ||
-                (plugin.upstreamAssets && target == QStringLiteral("decompiler"))) &&
+                (plugin.upstreamAssets && target == QStringLiteral("decompiler")) ||
+                (plugin.upstreamAssets && plugin.id == QStringLiteral("volatility3") &&
+                    target == QStringLiteral("memory-forensics"))) &&
                 !plugin.targets.contains(target))
             {
                 plugin.targets.push_back(target);
@@ -772,6 +776,50 @@ namespace
         }
         *pluginOut = plugin;
         return true;
+    }
+
+    QString volatilityExecutable(const QString& pluginDirectory, const QJsonObject& manifest)
+    {
+        if (manifest.value(QStringLiteral("runtime")).toString() != QStringLiteral("volatility3") ||
+            manifest.value(QStringLiteral("targets")).toArray() != QJsonArray{QStringLiteral("memory-forensics")} ||
+            manifest.contains(QStringLiteral("default_command")) || manifest.contains(QStringLiteral("commands")) ||
+            manifest.contains(QStringLiteral("tab")) || manifest.contains(QStringLiteral("visualization"))) return {};
+
+        const QFileInfo directoryInfo(pluginDirectory);
+        const QString root = directoryInfo.canonicalFilePath();
+        if (root.isEmpty() || !directoryInfo.isDir() || directoryInfo.isSymLink() || directoryInfo.isJunction()) return {};
+        const auto packageFile = [&root](const QString& relative) -> QString {
+            if (!ks::plugin_host::safeUpstreamPath(relative)) return {};
+            QString path = root;
+            for (const auto& component : relative.split(u'/'))
+            {
+                path += u'/';
+                path += component;
+                const QFileInfo member(path);
+                if (member.isSymLink() || member.isJunction()) return {};
+            }
+            const QFileInfo file(path);
+            const QString canonical = file.canonicalFilePath();
+            return file.isFile() && file.isReadable() && file.size() > 0 &&
+                canonical.startsWith(root + u'/', Qt::CaseInsensitive) ? canonical : QString();
+        };
+        const QString entry = packageFile(manifest.value(QStringLiteral("entrypoint")).toString());
+        if (QFileInfo(entry).fileName().compare(QStringLiteral("vol.exe"), Qt::CaseInsensitive) != 0 ||
+            packageFile(QStringLiteral("plugin.json")).isEmpty() ||
+            packageFile(manifest.value(QStringLiteral("license")).toString()).isEmpty() ||
+            packageFile(manifest.value(QStringLiteral("notice")).toString()).isEmpty()) return {};
+
+        QFile file(entry);
+        if (!file.open(QIODevice::ReadOnly) || file.size() < 90) return {};
+        const auto dos = file.read(64);
+        if (dos.size() != 64 || qFromLittleEndian<quint16>(dos.constData()) != 0x5a4d) return {};
+        const auto offset = qFromLittleEndian<quint32>(dos.constData() + 0x3c);
+        if (offset < 64 || offset > 1024 * 1024 || offset > file.size() - 26 || !file.seek(offset)) return {};
+        const auto pe = file.read(26);
+        return pe.size() == 26 && qFromLittleEndian<quint32>(pe.constData()) == 0x4550 &&
+            qFromLittleEndian<quint16>(pe.constData() + 4) == 0x8664 &&
+            (qFromLittleEndian<quint16>(pe.constData() + 22) & 0x2002) == 0x0002 &&
+            qFromLittleEndian<quint16>(pe.constData() + 24) == 0x020b ? entry : QString();
     }
 
     bool loadPluginManifestDirectory(
@@ -832,6 +880,23 @@ namespace
         {
             *errorOut = QStringLiteral("Ghidra 插件只能声明 backend 类型。");
             return false;
+        }
+        if (descriptor.id == QStringLiteral("volatility3") && descriptor.pluginType != QStringLiteral("backend"))
+        {
+            *errorOut = QStringLiteral("Volatility 3 插件只能声明 backend 类型。");
+            return false;
+        }
+        if (descriptor.pluginType == QStringLiteral("backend") && descriptor.id == QStringLiteral("volatility3"))
+        {
+            if (descriptor.id != pluginId || (descriptor.backendExecutablePath = volatilityExecutable(pluginDirectory, object)).isEmpty())
+            {
+                *errorOut = QStringLiteral("Volatility 3 后端清单或运行环境无效。");
+                return false;
+            }
+            descriptor.pluginDirectory = QDir(pluginDirectory).absolutePath();
+            descriptor.targets = QStringList{QStringLiteral("memory-forensics")};
+            *descriptorOut = descriptor;
+            return true;
         }
         if (descriptor.pluginType == QStringLiteral("backend"))
         {
@@ -3245,7 +3310,7 @@ namespace
                 .arg(descriptor.version)
                 .arg(descriptor.pluginType)
                 .arg(descriptor.runtime)
-                .arg(descriptor.entrypointPath)
+                .arg(descriptor.backendExecutablePath.isEmpty() ? descriptor.entrypointPath : descriptor.backendExecutablePath)
                 .arg(descriptor.defaultCommand)
                 .arg(descriptor.targets.join(QStringLiteral(", ")))
                 .arg(descriptor.visualization.enabled ? descriptor.visualization.type : QStringLiteral("none"))
@@ -4375,6 +4440,15 @@ void ks::plugin_host::showPluginManager(QWidget* owner, const QString& preselect
     dialog->show();
     dialog->raise();
     dialog->activateWindow();
+}
+
+QString ks::plugin_host::installedVolatilityExecutable()
+{
+    const QString root = findPluginRoot();
+    PluginDescriptor descriptor;
+    QString error;
+    if (root.isEmpty() || !loadPluginManifest(root, QStringLiteral("volatility3"), &descriptor, &error)) return {};
+    return descriptor.backendExecutablePath;
 }
 
 ks::ui::PageNavigationCatalog ks::plugin_host::tabNavigationCatalog(QWidget* existing)

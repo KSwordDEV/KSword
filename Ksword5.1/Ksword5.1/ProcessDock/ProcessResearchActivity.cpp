@@ -131,6 +131,7 @@ namespace ksword::detection
             const QString scope = QStringLiteral("WMI ROOT\\CIMV2");
             while (clock.elapsed() < 5000 && report.count < 1024)
             {
+                scan.checkpoint(clock.elapsed(), 5000, QStringLiteral("毫秒"));
                 if (canceled(stop)) { report.status = Status::Cancelled; return; }
                 ULONG returned = 0;
                 CComPtr<IWbemClassObject> event;

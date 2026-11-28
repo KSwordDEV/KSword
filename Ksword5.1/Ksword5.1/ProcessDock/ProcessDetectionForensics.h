@@ -26,5 +26,5 @@ namespace ksword::detection
     bool DecodeProcessHistoryEvent(const QString& document, Evidence& evidence);
     void ReadServiceInstallHistory(ScanResult& result, MethodReport& report, const CancelCheck& stop);
     void ReadEtl(ScanResult& result, MethodReport& report, const QString& path, const CancelCheck& stop);
-    void ScanRawPageRoots(ScanResult& result, MethodReport& report, const QString& path, const CancelCheck& stop);
+    void ScanRawPageRoots(ScanResult& result, MethodReport& report, const QString& path, const CancelCheck& stop, const QString& scope = {});
 }

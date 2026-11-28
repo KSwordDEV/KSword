@@ -20,13 +20,13 @@ def main():
     parser.add_argument("--qt", type=Path, default=Path("D:/Software/Qt/6.9.3/msvc2022_64"))
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    output = root / ".codex-build-logs/process-activity-tree-tests"
+    output = root / "tools/tests/x64/Release/ProcessTree"
     output.mkdir(parents=True, exist_ok=True)
     source = (root / "Ksword5.1/Ksword5.1/ProcessDock/ProcessDock.cpp").read_text(encoding="utf-8-sig")
     header = (root / "Ksword5.1/Ksword5.1/ProcessDock/ProcessDock.h").read_text(encoding="utf-8-sig")
     types = "\n".join(declaration(header, signature) + ";" for signature in (
         "    enum class TableColumn", "    enum class ProcessTableRowKind", "    enum class FriendlyProcessGroupType",
-        "    struct DisplayRow", "    struct CacheEntry", "    struct ProcessActivityProcessPoint", "    struct ProcessActivitySample"))
+        "    struct DisplayRow", "    struct ProcessTableRow", "    struct CacheEntry", "    struct ProcessActivityProcessPoint", "    struct ProcessActivitySample"))
     methods = "\n".join(declaration(source, signature).replace("ProcessDock::", "") for signature in (
         "template <typename Destination, typename Source>\nvoid ProcessDock::copyProcessActivityDynamicFields",
         "void ProcessDock::captureProcessActivityParentIdentities",

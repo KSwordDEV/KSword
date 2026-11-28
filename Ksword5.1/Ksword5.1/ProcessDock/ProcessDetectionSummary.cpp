@@ -57,10 +57,13 @@ namespace ksword::detection
                     if ((method.key() & entry.methods) && !row.methods.contains(method.value())) row.methods.append(method.value());
             if (!entry.category.isEmpty() && !row.findings.contains(entry.category)) row.findings.append(entry.category);
         }
-        const auto addMismatch = [&](const auto& entries) {
+        const auto addMismatch = [&](const auto& entries, bool processList) {
             for (const auto& row : entries) {
-                if (!row.processId || !ComparableAnomalies(scan, row)) continue;
+                const auto flags = ComparableAnomalies(scan, row);
+                if (!row.processId || !flags) continue;
                 auto& hit = summary.rows[{QString(), row.processId, 0, ObservationOrigin::Live, QString()}];
+                if (processList && (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_MISSING_FROM_ACTIVE_LIST))
+                    hit.missingFromKernelList = true;
                 if (hit.image.isEmpty()) hit.image = QString::fromStdString(row.imageName);
                 const auto description = QStringLiteral("内核记录不一致");
                 if (!hit.findings.contains(description)) hit.findings.append(description);
@@ -68,8 +71,8 @@ namespace ksword::detection
                 if (!hit.methods.contains(method)) hit.methods.append(method);
             }
         };
-        if (scan.processCrossView) addMismatch(scan.processCrossView->entries);
-        if (scan.threadCrossView) addMismatch(scan.threadCrossView->entries);
+        if (scan.processCrossView) addMismatch(scan.processCrossView->entries, true);
+        if (scan.threadCrossView) addMismatch(scan.threadCrossView->entries, false);
         return summary;
     }
 

@@ -14,6 +14,7 @@ namespace ksword::detection
         QStringList findings;
         bool missing = false;
         bool listed = false;
+        bool missingFromKernelList = false;
     };
     enum class ObservationOrigin { Live, Historical, LifetimeUnknown };
     // Without a creation time, differing image names must not collapse into one identity.

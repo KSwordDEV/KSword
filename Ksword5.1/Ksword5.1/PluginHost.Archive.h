@@ -18,6 +18,7 @@ namespace ks::plugin_host
     {
         QString expectedWrapper;             // 官方包唯一根目录，或普通包 installDirectory。
         bool allowRootPluginManifest = false; // 普通包兼容根目录 plugin.json；官方包不允许。
+        bool flatArchive = false;             // 官方包只含根目录文件，安装器另行生成清单。
     };
     // archive/destination 是调用方拥有的绝对路径；目的目录由调用方创建并在失败时清理。
     // 所有 ZIP 条目先完成预检才写第一个文件，失败由进程非零退出通知原安装流程。

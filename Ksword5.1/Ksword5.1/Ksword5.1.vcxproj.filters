@@ -1276,6 +1276,12 @@
     <ClCompile Include="ProcessDock\ProcessDetectionVolatility.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="ProcessDock\ProcessLiveDump.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClInclude Include="ProcessDock\ProcessLiveDump.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClCompile Include="ProcessDock\ProcessDetectionEtl.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

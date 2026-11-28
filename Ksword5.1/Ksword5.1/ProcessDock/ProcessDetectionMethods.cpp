@@ -284,9 +284,12 @@ namespace ksword::detection
             std::unordered_map<DWORD, Handle> ownerHandles;
             QHash<QPair<quint32, quint64>, qsizetype> evidenceRows;
             quint64 unreadable = 0, candidates = 0, lifetimeUnknown = 0;
+            quint64 processed = 0;
             for (const auto& source : snapshot.rows)
             {
                 if (stopped(stop)) return;
+                if ((processed++ % 256) == 0)
+                    result.checkpoint(processed - 1, snapshot.rows.size(), QStringLiteral("句柄"));
                 if (csrssOnly && !csrss.contains(source.processId)) continue;
                 ++candidates;
                 const auto [it, inserted] = ownerHandles.try_emplace(source.processId);
@@ -383,6 +386,7 @@ namespace ksword::detection
             while (cursor < end)
             {
                 if (stopped(stop)) return;
+                result.checkpoint(cursor - (end - qMin<quint64>(end, state.queuedCount)), qMin<quint64>(end, state.queuedCount), QStringLiteral("回调记录"));
                 const auto batch = client.readCallbackMonitor(cursor, KSWORD_ARK_CALLBACK_MONITOR_MAX_READ_RECORDS);
                 if (!batch.io.ok)
                 {
@@ -501,6 +505,7 @@ namespace ksword::detection
                     }
                 }
                 result.reports.push_back(std::move(report));
+                result.checkpoint();
             }
         }
 
@@ -576,9 +581,10 @@ namespace ksword::detection
             KSWORD_ARK_CROSSVIEW_SOURCE_THREAD_LIST, KSWORD_ARK_CROSSVIEW_ANOMALY_THREAD_NOT_IN_PROCESS_LIST);
     }
 
-    ScanResult Run(MethodMask selected, const Stop& stop, const ScanInputs& inputs)
+    ScanResult Run(MethodMask selected, const Stop& stop, const ScanInputs& inputs, const SourceProgress& progress, const ScanFeedback& feedback)
     {
         ScanResult result;
+        result.feedback = feedback;
         result.startedUtc = QDateTime::currentDateTimeUtc();
         FILETIME started{};
         GetSystemTimePreciseAsFileTime(&started);
@@ -588,6 +594,7 @@ namespace ksword::detection
         const auto collect = [&](MethodMask bit, auto operation)
         {
             if (!(selected & bit)) return;
+            if (progress) progress(static_cast<int>(result.reports.size()), bit);
             MethodReport report;
             report.method = bit;
             QElapsedTimer timer;
@@ -596,6 +603,7 @@ namespace ksword::detection
             if (stopped(stop)) report.status = Status::Cancelled;
             report.elapsedMs = timer.elapsed();
             result.reports.push_back(std::move(report));
+            result.checkpoint();
         };
         collect(ProcessBaseline, [&](MethodReport& report) {
             baseline = processSnapshot(stop);
@@ -613,8 +621,12 @@ namespace ksword::detection
         collect(NetworkEndpoints, [&](MethodReport& report) { enumerateNetwork(result, report, stop); });
         corroborateLiveIdentities(result, filetime(started), stop);
         const ark::DriverClient client;
+        if (progress && (selected & ProcessKernelMethods))
+            progress(static_cast<int>(result.reports.size()), selected & ProcessKernelMethods);
         kernelScan(result, processSources, stop,
             [&](ULONG flags) { return client.queryProcessCrossView(flags); }, result.processCrossView);
+        if (progress && (selected & ThreadKernelMethods))
+            progress(static_cast<int>(result.reports.size()), selected & ThreadKernelMethods);
         kernelScan(result, threadSources, stop, [&](ULONG flags) {
             return client.queryThreadCrossView(flags | KSWORD_ARK_THREAD_CROSSVIEW_FLAG_VALIDATE_START);
         }, result.threadCrossView);
@@ -640,7 +652,7 @@ namespace ksword::detection
             });
         }
         collect(CallbackHistory, [&](MethodReport& report) { callbackHistory(result, report, stop); });
-        CollectNativeMemory(result, stop);
+        CollectNativeMemory(result, stop, progress);
         if (baseline && !baseline->error && !stopped(stop))
         {
             // Bracket local comparisons with a second snapshot. A PID that appeared during
@@ -693,8 +705,10 @@ namespace ksword::detection
             }
         }
         result.cancelled = stopped(stop);
-        CollectExtraMethods(result, inputs, stop);
+        CollectExtraMethods(result, inputs, stop, progress);
         result.cancelled |= stopped(stop);
+        result.checkpoint();
+        result.feedback = {};
         return result;
     }
 }

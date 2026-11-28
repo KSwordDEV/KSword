@@ -94,18 +94,19 @@ namespace ksword::detection
             {CpuIntegrity, QStringLiteral("R0 CPU 与 IDT 完整性"), Cost::Slow},
             {EtlProcesses, QStringLiteral("ETL 进程生命周期"), Cost::Slow},
             {EtlThreads, QStringLiteral("ETL 线程与上下文切换"), Cost::Slow},
-            {RawPageRoots, QStringLiteral("平坦物理镜像自引用 PML4 扫描"), Cost::Slow}
+            {RawPageRoots, QStringLiteral("物理转储自引用 PML4 扫描"), Cost::Slow}
         };
         catalog += VolatilityMethods();
         return catalog;
     }
 
-    void CollectExtraMethods(ScanResult& scan, const ScanInputs& inputs, const std::function<bool()>& cancelled)
+    void CollectExtraMethods(ScanResult& scan, const ScanInputs& inputs, const std::function<bool()>& cancelled, const SourceProgress& progress)
     {
         const CancelCheck stop = [&] { return cancelled && cancelled(); };
         for (const auto& method : ExtraMethods())
         {
             if (!(method.bit & scan.selected)) continue;
+            if (progress) progress(static_cast<int>(scan.reports.size()), method.bit);
             MethodReport report;
             report.method = method.bit;
             QElapsedTimer time;
@@ -114,13 +115,23 @@ namespace ksword::detection
             else if (method.bit == SecurityHistory || method.bit == SysmonHistory) ReadEventHistory(scan, report, stop);
             else if (method.bit == MountedDtb || method.bit == MountedPfn) ReadMountedMemory(scan, report, inputs.memProcFsRoot, stop);
             else if (method.bit == HvmWatchHistory) readWatchHistory(scan, report, stop);
-            else if (method.bit == RawPageRoots) ScanRawPageRoots(scan, report, inputs.flatPhysicalImage, stop);
+            else if (method.bit == RawPageRoots)
+            {
+                if (inputs.flatPhysicalImage.isEmpty() && inputs.memoryImage.isEmpty() && !inputs.dumpUnavailableReason.isEmpty())
+                {
+                    report.status = Status::Unavailable;
+                    report.detail = inputs.dumpUnavailableReason;
+                }
+                else ScanRawPageRoots(scan, report, inputs.flatPhysicalImage.isEmpty() ? inputs.memoryImage : inputs.flatPhysicalImage,
+                    stop, inputs.memoryImageScope);
+            }
             else if (method.bit == EtlProcesses || method.bit == EtlThreads) ReadEtl(scan, report, inputs.eventTraceFile, stop);
             else if (method.bit == CpuIntegrity || method.bit == KernelIntegrity) readIntegrity(scan, report);
             else ReadVolatility(scan, report, inputs, stop);
             report.elapsedMs = time.elapsed();
             if (report.status == Status::Cancelled) scan.cancelled = true;
             scan.reports.append(std::move(report));
+            scan.checkpoint();
         }
     }
 }

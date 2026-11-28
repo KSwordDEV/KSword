@@ -401,6 +401,7 @@ private:
         ks::process::ProcessRecord record;            // record：表格行持有的进程快照，避免后台刷新替换缓存后悬空。
         QString detectionResult, detectionMethods, detectionSample;
         bool detectionDifference = false;
+        bool suspectedHidden = false;
         std::string identityKey;                      // identityKey：PID+创建时间，用于选择恢复和动作绑定。
         ProcessTableRowKind rowKind = ProcessTableRowKind::Process; // rowKind：控制展示和动作是否允许。
         FriendlyProcessGroupType friendlyGroupType = FriendlyProcessGroupType::Background; // friendlyGroupType：合成行所属分类。
@@ -1219,7 +1220,8 @@ private:
         int strategyIndex, bool queryKernelProcessList, std::uint32_t detailDemandFlags, RefreshResult& refreshResult,
         std::uint64_t& sampleTick, std::unordered_set<std::uint32_t>& kernelOnlyPidSet,
         std::unordered_map<std::uint32_t, ksword::ark::ProcessEntry>& kernelProcessByPid,
-        const std::unordered_map<std::string, ksword::ark::ProcessEntry>& previousExitObservations);
+        const std::unordered_map<std::string, ksword::ark::ProcessEntry>& previousExitObservations,
+        const std::function<void(const std::vector<ks::process::ProcessRecord>&)>& userListReady = {});
     static RefreshResult buildRefreshResult(
         int strategyIndex,
         bool detailModeEnabled,

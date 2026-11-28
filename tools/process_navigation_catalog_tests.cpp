@@ -94,7 +94,7 @@ public:
     struct ProcessTableRow {
         Record record;
         ProcessTableRowKind rowKind = ProcessTableRowKind::Process;
-        bool isExited = false, isKernelOnly = false, detectionDifference = false;
+        bool isExited = false, isKernelOnly = false, detectionDifference = false, suspectedHidden = false;
         QString syntheticTitle, expansionKey, detectionResult, detectionMethods, detectionSample;
     };
     struct Cache { Record record; bool isExitedInLatestRound = false; };
@@ -140,7 +140,7 @@ static void checkProcessResults()
     rows = {live};
     dock.mergeDetectionRows(rows, true, &deep);
     check(rows.size()==4);
-    check(rows.front().record.pid==51 && rows.front().detectionDifference);
+    check(rows.front().record.pid==51 && rows.front().detectionDifference && rows.front().suspectedHidden);
     check(rows.front().rowKind==ProcessDock::ProcessTableRowKind::DetectionOnly);
     const auto found=std::find_if(rows.begin(),rows.end(),[](const auto& r){return r.rowKind==ProcessDock::ProcessTableRowKind::Process;});
     check(found!=rows.end() && found->detectionMethods==QStringLiteral("deep"));

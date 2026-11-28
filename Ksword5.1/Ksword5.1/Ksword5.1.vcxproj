@@ -544,6 +544,8 @@
     <ClCompile Include="ProcessDock\ProcessDetectionSelector.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionExtra.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionVolatility.cpp" />
+    <ClCompile Include="ProcessDock\ProcessLiveDump.cpp" />
+    <ClInclude Include="ProcessDock\ProcessLiveDump.h" />
     <ClCompile Include="ProcessDock\ProcessDetectionEtl.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionRawRoots.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionEventHistory.cpp" />

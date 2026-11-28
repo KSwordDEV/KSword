@@ -7,7 +7,9 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QProcess>
+#include <QElapsedTimer>
 #include <QProcessEnvironment>
+#include <QStandardPaths>
 
 namespace ksword::detection
 {
@@ -173,9 +175,12 @@ namespace ksword::detection
             !memory.isAbsolute() || !memory.isFile() || !memory.isReadable())
         {
             report.status = Status::Unavailable;
-            report.detail = QStringLiteral("请在检测方法中选择 Volatility 3 可执行文件和可读内存镜像。");
+            report.detail = inputs.dumpUnavailableReason.isEmpty()
+                ? QStringLiteral("此方法需要 Volatility 3 和内存转储。") : inputs.dumpUnavailableReason;
             return;
         }
+        const QString scope = inputs.memoryImageScope.isEmpty()
+            ? memory.absoluteFilePath() : inputs.memoryImageScope;
         QProcess process;
         auto env = QProcessEnvironment::systemEnvironment();
         env.insert(QStringLiteral("PYTHONIOENCODING"), QStringLiteral("utf-8"));
@@ -194,7 +199,20 @@ namespace ksword::detection
         }
         process.setProcessEnvironment(env);
         process.setWorkingDirectory(program.absolutePath());
-        QStringList arguments{QStringLiteral("--offline"), QStringLiteral("-q")};
+        QStringList arguments{QStringLiteral("-q")};
+        if (inputs.fetchMissingWindowsSymbols)
+        {
+            const auto cacheRoot = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+            const auto symbols = QDir(cacheRoot).filePath(QStringLiteral("volatility3/symbols"));
+            if (cacheRoot.isEmpty() || !QDir().mkpath(symbols))
+            {
+                report.status = Status::Failed;
+                report.detail = QStringLiteral("无法创建 Volatility 3 符号缓存目录。");
+                return;
+            }
+            arguments << QStringLiteral("-s") << symbols;
+        }
+        else arguments.prepend(QStringLiteral("--offline"));
         const auto shipped = QCoreApplication::applicationDirPath() + QStringLiteral("/forensics");
         if (!directory.isEmpty()) arguments << QStringLiteral("-p") << directory;
         else if (QFileInfo::exists(shipped + QStringLiteral("/kswordbitmap.py"))) arguments << QStringLiteral("-p") << shipped;
@@ -207,9 +225,12 @@ namespace ksword::detection
             report.detail = process.errorString();
             return;
         }
+        QElapsedTimer waiting;
+        waiting.start();
         QByteArray output, errors;
         do
         {
+            result.checkpoint(waiting.elapsed() / 1000, 0, QStringLiteral("秒"));
             process.waitForFinished(100);
             output += process.readAllStandardOutput();
             errors = (errors + process.readAllStandardError()).right(2048);
@@ -221,7 +242,7 @@ namespace ksword::detection
                 if (report.status == Status::Partial)
                 {
                     // Only parse through full CSV records from the bounded prefix.
-                    parseRows(output.first(maxBytes), kind, memory.absoluteFilePath(), result, report, stop, true);
+                    parseRows(output.first(maxBytes), kind, scope, result, report, stop, true);
                     report.status = Status::Partial;
                     report.detail = QStringLiteral("取证输出达到读取上限。");
                 }
@@ -236,8 +257,8 @@ namespace ksword::detection
                 .arg(process.exitCode()).arg(QString::fromUtf8(diagnostic).trimmed());
             return;
         }
-        report.detail = plugin + QLatin1String(" | ") + memory.absoluteFilePath();
-        parseRows(output, kind, memory.absoluteFilePath(), result, report, stop);
+        report.detail = plugin + QLatin1String(" | ") + scope;
+        parseRows(output, kind, scope, result, report, stop);
         if ((kind == RecordKind::ExecutionFinding || kind == RecordKind::LoaderLists) && report.status == Status::Complete)
         {
             QFile capture(memory.absoluteFilePath());

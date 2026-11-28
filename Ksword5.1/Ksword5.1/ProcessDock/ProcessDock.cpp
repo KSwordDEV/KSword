@@ -6733,18 +6733,35 @@ void ProcessDock::ensureDetectionPane()
     for (auto column : {TableColumn::Name, TableColumn::Pid, TableColumn::ParentPid, TableColumn::DetectionResult,
             TableColumn::DetectionMethods, TableColumn::StartTime, TableColumn::ThreadCount, TableColumn::SessionId})
         snapshotColumns.append(toColumnIndex(column));
-    table->setColumnWidth(toColumnIndex(TableColumn::Name), 200);
-    table->setColumnWidth(toColumnIndex(TableColumn::DetectionResult), 220);
-    table->setColumnWidth(toColumnIndex(TableColumn::DetectionMethods), 280);
-    table->setColumnWidth(toColumnIndex(TableColumn::StartTime), 165);
+    ks::ui::SetTableColumnAutoFitEnabled(table, false);
+    auto* header = table->horizontalHeader();
+    header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    const int unit = table->fontMetrics().horizontalAdvance(QLatin1Char('0'));
+    int visual = 0;
+    for (const auto& [column, characters] : {
+            std::pair{TableColumn::Name, 25}, {TableColumn::Pid, 9}, {TableColumn::ParentPid, 10},
+            {TableColumn::StartTime, 23}, {TableColumn::DetectionResult, 30}, {TableColumn::DetectionMethods, 42}})
+    {
+        const int logical = toColumnIndex(column);
+        header->moveSection(header->visualIndex(logical), visual++);
+        table->setColumnWidth(logical, unit * characters + 16);
+    }
+    header->setStretchLastSection(true);
     table->sortByColumn(toColumnIndex(TableColumn::Name), Qt::AscendingOrder);
-    auto enumerate = [](int strategy, bool compareKernel) {
+    auto enumerate = [](int strategy, bool compareKernel, const ksword::detection::EnumerationReady& ready) {
         ksword::detection::ProcessEnumeration result;
         RefreshResult stats{};
         std::uint64_t userEnd = 0;
         std::unordered_map<std::uint32_t, KernelProcessSnapshotEntry> kernel;
         const auto start = steadyNow100ns();
-        result.records = enumerateProcessSnapshot(strategy, compareKernel, 0, stats, userEnd, result.kernelOnly, kernel, {});
+        result.records = enumerateProcessSnapshot(strategy, compareKernel, 0, stats, userEnd, result.kernelOnly, kernel, {},
+            [&](const auto& records) {
+                if (!compareKernel || records.empty()) return;
+                auto early = std::make_shared<ksword::detection::ProcessEnumeration>();
+                early->records = records;
+                early->userMethod = QString::fromLatin1(strategyToText(stats.actualStrategy));
+                ready(std::move(early));
+            });
         const auto userCount = result.records.size() - stats.kernelOnlyCount;
         result.userMethod = QString::fromLatin1(strategyToText(stats.actualStrategy));
         const auto report = [&](const QString& method, bool ok, bool complete, quint64 count, quint64 elapsed, const QString& detail) {
@@ -6761,17 +6778,74 @@ void ProcessDock::ensureDetectionPane()
                 stats.kernelEnumeratedCount, steadyNow100ns() - userEnd, QString::fromStdString(stats.kernelQueryDetailText));
         return result;
     };
-    m_detectionPane = new ksword::detection::ProcessDetectionPane(table, snapshotColumns, enumerate, m_deepDetectionShell);
+    auto* tree = new QCheckBox(ks::i18n::sourceText(QStringLiteral("树形视图")), m_deepDetectionShell);
+    tree->setChecked(true);
+    struct SnapshotView {
+        std::vector<ProcessTableRow> rows;
+        std::unordered_set<std::string> collapsed;
+    };
+    auto snapshot = std::make_shared<SnapshotView>();
+    auto render = [table, model, proxy, tree, snapshot] {
+        const bool grouped = tree->isChecked() && proxy->filterRegularExpression().pattern().isEmpty();
+        if (grouped == table->isSortingEnabled()) {
+            table->setSortingEnabled(!grouped);
+            if (grouped) proxy->sort(-1);
+        }
+        if (!grouped) {
+            model->setRows(snapshot->rows);
+            return;
+        }
+        std::vector<DisplayRow> processes;
+        std::unordered_map<const ks::process::ProcessRecord*, size_t> indices;
+        for (size_t i = 0; i < snapshot->rows.size(); ++i) {
+            auto& row = snapshot->rows[i];
+            if (row.rowKind != ProcessTableRowKind::Process) continue;
+            processes.emplace_back().record = &row.record;
+            indices.emplace(&row.record, i);
+        }
+        const auto ordered = buildProcessTreeDisplayOrder(std::move(processes), true);
+        std::vector<ProcessTableRow> visible;
+        visible.reserve(snapshot->rows.size());
+        int collapsedDepth = -1;
+        for (const auto& node : ordered) {
+            if (collapsedDepth >= 0 && node.depth > collapsedDepth) continue;
+            auto& row = visible.emplace_back(snapshot->rows[indices.at(node.record)]);
+            row.depth = node.depth;
+            row.hasChildren = node.hasChildren;
+            row.expanded = !snapshot->collapsed.contains(row.identityKey);
+            collapsedDepth = row.hasChildren && !row.expanded ? row.depth : -1;
+        }
+        // Observations with no verified local parent stay at the root.
+        for (const auto& row : snapshot->rows)
+            if (row.rowKind != ProcessTableRowKind::Process) visible.push_back(row);
+        model->setRows(std::move(visible));
+    };
+    connect(tree, &QCheckBox::toggled, table, render);
+    connect(table, &QTableView::clicked, table, [snapshot, render, model, proxy](const QModelIndex& index) {
+        if (index.column() != toColumnIndex(TableColumn::Name)) return;
+        const auto* row = model->rowAt(proxy->mapToSource(index).row());
+        if (!row || !row->hasChildren) return;
+        if (!snapshot->collapsed.erase(row->identityKey)) snapshot->collapsed.insert(row->identityKey);
+        render();
+    });
+    m_detectionPane = new ksword::detection::ProcessDetectionPane(table, tree, render, snapshotColumns, enumerate, m_deepDetectionShell);
     layout->addWidget(m_detectionPane);
-    m_detectionPane->setReportChanged([this, model](ksword::detection::ProcessEnumeration base, ksword::detection::ProcessObservations sample) {
+    m_detectionPane->setReportChanged([this, snapshot, render](const ksword::detection::ProcessEnumeration& base, const ksword::detection::ProcessObservations& sample) {
         std::vector<ProcessTableRow> rows;
         rows.reserve(base.records.size());
-        for (auto& record : base.records)
+        std::unordered_map<quint32, quint64> creationByPid;
+        for (const auto& record : base.records)
+            creationByPid[record.pid] = r0ActionExpectedCreationTime(record);
+        for (const auto& record : base.records)
         {
             auto& row = rows.emplace_back();
             row.identityKey = ks::process::BuildProcessIdentityKey(record.pid, record.creationTime100ns);
-            row.record = std::move(record);
+            row.record = record;
+            const auto parent = creationByPid.find(record.parentPid);
+            if (parent != creationByPid.end() && parent->second <= r0ActionExpectedCreationTime(record))
+                row.record.parentCreationTime100ns = parent->second;
             row.isKernelOnly = base.kernelOnly.contains(row.record.pid);
+            row.suspectedHidden = row.isKernelOnly && base.records.size() > base.kernelOnly.size();
             if (const auto created = r0ActionExpectedCreationTime(row.record))
                 row.record.startTimeText = ks::str::FileTime100nsToLocalText(created);
             row.activitySnapshotActive = true;
@@ -6779,7 +6853,8 @@ void ProcessDock::ensureDetectionPane()
             row.detectionSample = sample.sampled;
         }
         mergeDetectionRows(rows, true, &sample);
-        model->setRows(std::move(rows));
+        snapshot->rows = std::move(rows);
+        render();
     });
 }
 
@@ -6808,7 +6883,10 @@ void ProcessDock::mergeDetectionRows(std::vector<ProcessTableRow>& rows, bool ad
         const auto created = r0ActionExpectedCreationTime(row.record);
         live.insert({row.record.pid, created}, i);
         livePids.insert(row.record.pid, i);
-        if (row.isKernelOnly) row.detectionResult = ks::i18n::sourceText(QStringLiteral("仅内核枚举发现"));
+        if (row.isKernelOnly) {
+            if (!snapshot) row.suspectedHidden = true;
+            row.detectionResult = ks::i18n::sourceText(row.suspectedHidden ? QStringLiteral("疑似隐藏 · 仅内核枚举发现") : QStringLiteral("仅内核枚举发现"));
+        }
     }
     QMap<ObservationKey, size_t> additional;
     const auto search = snapshot ? QString() : currentProcessSearchText();
@@ -6853,8 +6931,10 @@ void ProcessDock::mergeDetectionRows(std::vector<ProcessTableRow>& rows, bool ad
             }
             else target = &rows[existing.value()];
         }
+        target->suspectedHidden |= scope.isEmpty() && !historical && (hit.missing || hit.missingFromKernelList);
         target->detectionDifference |= hit.missing || hit.findings.contains(QStringLiteral("内核记录不一致"));
         QStringList labels;
+        if (target->suspectedHidden && !target->isKernelOnly) labels << ks::i18n::sourceText(QStringLiteral("疑似隐藏"));
         if (hit.missing) labels << ks::i18n::sourceText(QStringLiteral("两次进程快照均无此 PID"));
         for (const auto& finding : hit.findings) labels << ks::i18n::sourceText(finding);
         if (labels.isEmpty())
@@ -8603,7 +8683,8 @@ std::vector<ks::process::ProcessRecord> ProcessDock::enumerateProcessSnapshot(
     int strategyIndex, bool queryKernelProcessList, std::uint32_t detailDemandFlags, RefreshResult& refreshResult,
     std::uint64_t& sampleTick, std::unordered_set<std::uint32_t>& kernelOnlyPidSet,
     std::unordered_map<std::uint32_t, KernelProcessSnapshotEntry>& kernelProcessByPid,
-    const std::unordered_map<std::string, ksword::ark::ProcessEntry>& previousExitObservations)
+    const std::unordered_map<std::string, ksword::ark::ProcessEntry>& previousExitObservations,
+    const std::function<void(const std::vector<ks::process::ProcessRecord>&)>& userListReady)
 {
     const ks::process::ProcessEnumStrategy strategy = toStrategy(strategyIndex);
     std::vector<ks::process::ProcessRecord> latestProcessList = ks::process::EnumerateProcesses(
@@ -8611,6 +8692,7 @@ std::vector<ks::process::ProcessRecord> ProcessDock::enumerateProcessSnapshot(
         &refreshResult.actualStrategy,
         detailDemandFlags & ks::process::ProcessDetailDemand::GpuMask);
     sampleTick = steadyNow100ns();
+    if (userListReady) userListReady(latestProcessList);
 
     // 可选阶段：向 R0 请求内核进程列表，并追加“仅内核可见”的记录。
     if (queryKernelProcessList)
@@ -11121,6 +11203,7 @@ std::vector<ProcessDock::ProcessTableModel::ColumnChange> ProcessDock::processTa
     using Change = ProcessTableModel::ColumnChange;
     std::vector<Change> result;
     const int last = static_cast<int>(TableColumn::Count) - 1;
+    if (before.suspectedHidden != after.suspectedHidden) return {{0, last, {}}};
     if (before.rowKind == ProcessTableRowKind::DetectionOnly &&
         (before.syntheticTitle != after.syntheticTitle || before.detectionResult != after.detectionResult ||
          before.detectionMethods != after.detectionMethods || before.detectionSample != after.detectionSample))
@@ -11479,6 +11562,7 @@ QVariant ProcessDock::processTableData(const ProcessTableRow& tableRow, const in
 
     const ks::process::ProcessRecord& processRecord = tableRow.record;
     const TableColumn tableColumn = static_cast<TableColumn>(column);
+    if (role == Qt::ForegroundRole && tableRow.suspectedHidden) return KswordTheme::ErrorColor();
     if (tableColumn == TableColumn::DetectionResult || tableColumn == TableColumn::DetectionMethods)
     {
         if (role == Qt::ForegroundRole && tableRow.detectionDifference) return KswordTheme::WarningColor();

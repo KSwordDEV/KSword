@@ -17,7 +17,10 @@ namespace ksword::detection
         void residentMappings(ScanResult& out, MethodReport& report, const Stop& stop)
         {
             auto job = std::make_shared<pfn::MappingJob>();
-            job->externalCancel = stop;
+            job->externalCancel = [&] {
+                out.checkpoint(job->tested.load(), 0, QStringLiteral("映射"));
+                return stopped(stop);
+            };
             pfn::collectPhysicalMappings(job, 30);
             const auto& scan = job->result;
             if (!scan || !scan->driverAvailable)
@@ -85,7 +88,10 @@ namespace ksword::detection
         void physicalOwners(ScanResult& out, MethodReport& report, const Stop& stop)
         {
             auto job = std::make_shared<pfn::ScanJob>();
-            job->externalCancel = stop;
+            job->externalCancel = [&] {
+                out.checkpoint(job->visited.load(), job->total.load(), QStringLiteral("物理页"));
+                return stopped(stop);
+            };
             pfn::collectPhysicalPages(job);
             const auto& scan = job->result;
             if (!scan)
@@ -150,9 +156,11 @@ namespace ksword::detection
             // includes executable PTEs, VADs, memory images and thread starts, without stack capture.
             ks::process::InjectionTraceOptions options;
             options.cancelled = stop;
+            quint64 processed = 0;
             for (const auto& process : processes)
             {
                 if (stopped(stop)) break;
+                out.checkpoint(processed++, processes.size(), QStringLiteral("进程"));
                 if (!process.pid) continue;
                 if (!process.creationTime100ns) { ++denied; continue; }
                 const auto scan = ks::process::ScanProcessInjectionTrace(process.pid, process.creationTime100ns,
@@ -358,11 +366,12 @@ namespace ksword::detection
             {TimerRoutines, QStringLiteral("内核定时器 DPC 与模块归属"), Cost::Moderate},
         };
     }
-    void CollectNativeMemory(ScanResult& result, const Stop& stop)
+    void CollectNativeMemory(ScanResult& result, const Stop& stop, const SourceProgress& progress)
     {
         for (const auto& method : NativeMemoryMethods())
         {
             if (!(method.bit & result.selected)) continue;
+            if (progress) progress(static_cast<int>(result.reports.size()), method.bit);
             MethodReport report;
             report.method = method.bit;
             QElapsedTimer timer;
@@ -379,6 +388,7 @@ namespace ksword::detection
             if (stopped(stop)) report.status = Status::Cancelled;
             report.elapsedMs = timer.elapsed();
             result.reports.push_back(std::move(report));
+            result.checkpoint();
         }
     }
 }

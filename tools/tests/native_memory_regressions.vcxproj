@@ -115,6 +115,7 @@
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessDetectionEventHistory.cpp" />
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessDetectionVolatility.cpp" />
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessDetectionRawRoots.cpp" />
+    <ClCompile Include="..\..\Ksword5.1\Ksword5.1\MinidumpDock\DumpPhysicalMemory.cpp" />
   </ItemGroup>
   <Target Name="DeployProcessDetectionPlugins" AfterTargets="Build" Condition="'$(Fixture)' == 'ProcessDetection'">
     <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\Ksword5.1\Ksword5.1\forensics\kswordobjects.py;$(MSBuildThisFileDirectory)..\..\Ksword5.1\Ksword5.1\forensics\kswordbitmap.py" DestinationFolder="$(OutDir)forensics\" SkipUnchangedFiles="true" />

@@ -2,6 +2,11 @@
 #include "ProcessDetectionMethods.h"
 #include "ProcessResearchCatalog.h"
 #include "ProcessDetectionSelector.h"
+#include "ProcessLiveDump.h"
+#include "../PluginHost.h"
+#include <QDir>
+#include <QMessageBox>
+#include <QTemporaryDir>
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/DetailLayoutHost.h"
@@ -13,6 +18,10 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ToolbarMetrics.h"
 #include <QMenu>
+#include <QProgressBar>
+#include <QElapsedTimer>
+#include <QCheckBox>
+#include <QRegularExpression>
 #include <QLineEdit>
 #include <QSortFilterProxyModel>
 #include "../UI/ResultTableHost.h"
@@ -60,9 +69,10 @@ namespace ksword::detection
         struct DisplaySnapshot
         {
             QString started;
+            QString dumpNotice;
             std::vector<QStringList> reports;
             std::vector<QStringList> evidence;
-            ProcessEnumeration base;
+            std::shared_ptr<const ProcessEnumeration> base;
             ProcessObservations observations;
             int usable = 0;
             int complete = 0;
@@ -227,6 +237,10 @@ namespace ksword::detection
         QPushButton* run = nullptr;
         QPushButton* cancel = nullptr;
         QLabel* status = nullptr;
+        QProgressBar* progress = nullptr;
+        quint64 previewGeneration = 0;
+        QLabel* progressCount = nullptr;
+        std::shared_ptr<ks::ui::AsyncUiDispatcher> progressDispatcher;
         QLabel* evidenceCaption = nullptr;
         QTabWidget* tabs = nullptr;
         ResultTable findings{};
@@ -234,7 +248,7 @@ namespace ksword::detection
         ks::ui::StructuredFieldView* details = nullptr;
         QTableView* processes = nullptr;
         EnumerateProcesses enumerate;
-        std::function<void(ProcessEnumeration, ProcessObservations)> reportChanged;
+        std::function<void(const ProcessEnumeration&, const ProcessObservations&)> reportChanged;
         void setStatus(const QString& message) { status->setText(message); }
         bool cancelRequested = false;
 
@@ -256,18 +270,24 @@ namespace ksword::detection
         }
     };
 
-    ProcessDetectionPane::ProcessDetectionPane(QTableView* processes, const QList<int>& snapshotColumns, EnumerateProcesses enumerate, QWidget* parent) : QWidget(parent), m_state(std::make_unique<State>())
+    ProcessDetectionPane::ProcessDetectionPane(QTableView* processes, QCheckBox* tree, std::function<void()> refreshTree, const QList<int>& snapshotColumns, EnumerateProcesses enumerate, QWidget* parent) : QWidget(parent), m_state(std::make_unique<State>())
     {
         auto& s = *m_state;
         auto* root = new QVBoxLayout(this);
-        root->setContentsMargins(0, 0, 0, 0);
+        ks::ui::StyleWorkspaceContentFrame(this);
+        root->setSpacing(0);
         s.processes = processes;
         s.enumerate = std::move(enumerate);
         auto* toolbarWidget = new QWidget(this);
         ks::ui::StylePrimaryToolbar(toolbarWidget);
-        auto* toolbar = new ks::ui::FlowLayout(toolbarWidget, 4, 8, 4);
+        auto* headerLayout = new QVBoxLayout(toolbarWidget);
+        headerLayout->setContentsMargins(8, 4, 8, 4);
+        headerLayout->setSpacing(4);
+        auto* toolbar = new ks::ui::FlowLayout(nullptr, 0, 8, 4);
+        headerLayout->addLayout(toolbar);
         root->addWidget(toolbarWidget);
         s.operation = new ks::ui::AsyncOperation(this);
+        s.progressDispatcher = std::make_shared<ks::ui::AsyncUiDispatcher>(this);
         s.selector = new ProcessDetectionSelector(true, this);
         s.run = new QPushButton(QStringLiteral("开始扫描"), this);
         ks::ui::ApplyFlatButtonTheme(s.run, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
@@ -292,23 +312,41 @@ namespace ksword::detection
             }
         });
         toolbar->addWidget(settings);
+        toolbar->addWidget(tree);
         auto* search = new QLineEdit(this);
         search->setClearButtonEnabled(true);
         search->setPlaceholderText(QStringLiteral("搜索进程"));
-        toolbar->addExpandingWidget(search, 140);
+        search->setMinimumWidth(search->fontMetrics().horizontalAdvance(QLatin1Char('M')) * 15);
+        toolbar->addWidget(search);
         auto* proxy = qobject_cast<QSortFilterProxyModel*>(processes->model());
         proxy->setFilterCaseSensitivity(Qt::CaseInsensitive);
         proxy->setDynamicSortFilter(true);
-        connect(search, &QLineEdit::textChanged, proxy, &QSortFilterProxyModel::setFilterFixedString);
+        connect(search, &QLineEdit::textChanged, proxy, [proxy, refreshTree](const QString& searchText) {
+            const bool wasFiltered = !proxy->filterRegularExpression().pattern().isEmpty();
+            proxy->setFilterFixedString(searchText);
+            if (wasFiltered != !searchText.isEmpty()) refreshTree();
+        });
         ks::ui::NormalizeToolbarLayout(toolbar);
         s.status = new QLabel(QStringLiteral("等待检测"), this);
         s.status->setWordWrap(true);
         s.status->setTextFormat(Qt::PlainText);
         s.status->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        root->addWidget(s.status);
+        auto* progressRow = new QHBoxLayout;
+        progressRow->setSpacing(8);
+        s.progress = new QProgressBar(toolbarWidget);
+        s.progress->setTextVisible(false);
+        s.progress->setMaximumWidth(200);
+        s.progress->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        s.progressCount = new QLabel(toolbarWidget);
+        progressRow->addWidget(s.progress);
+        progressRow->addWidget(s.progressCount);
+        progressRow->addWidget(s.status, 1);
+        headerLayout->addLayout(progressRow);
+        s.progress->hide();
+        s.progressCount->hide();
         auto* splitter = new QSplitter(Qt::Vertical, this);
         s.tabs = new QTabWidget(splitter);
-        ks::ui::StylePageTabs(s.tabs);
+        ks::ui::StyleJoinedResultTabs(s.tabs, toolbarWidget);
         s.findings = makeTable(s.tabs, {QStringLiteral("检查结果"), QStringLiteral("数据来源"), QStringLiteral("PID"),
             QStringLiteral("TID"), QStringLiteral("映像"), QStringLiteral("对象地址"), QStringLiteral("创建时间（本地）"),
             QStringLiteral("发现方式"), QStringLiteral("说明"), QStringLiteral("原始创建时间（FILETIME）")},
@@ -343,12 +381,13 @@ namespace ksword::detection
         s.evidenceCaption->setTextInteractionFlags(Qt::TextSelectableByMouse);
         root->addWidget(s.evidenceCaption);
         s.details->hide();
-        connect(s.tabs, &QTabWidget::currentChanged, this, [this, search, settings, host = QPointer<ks::ui::DetailLayoutHost>(host)] {
+        connect(s.tabs, &QTabWidget::currentChanged, this, [this, search, settings, tree, host = QPointer<ks::ui::DetailLayoutHost>(host)] {
             auto& state = *m_state;
             const bool evidence = state.tabs->currentWidget() == state.findings.view;
             const bool showDetail = state.tabs->currentWidget() != state.processes;
             if (host && showDetail) host->setTableView(evidence ? state.findings.view : state.receipts.view);
             state.details->setVisible(showDetail);
+            tree->setVisible(!showDetail);
             search->setVisible(!showDetail);
             settings->setVisible(!showDetail);
             state.evidenceCaption->setVisible(evidence);
@@ -365,15 +404,18 @@ namespace ksword::detection
         s.operation->setStateChangedCallback([this] {
             auto& state = *m_state;
             const bool running = state.operation->isInFlight();
+            state.progress->setVisible(running);
+            state.progressCount->setVisible(running && state.progress->maximum() > 0);
             state.run->setEnabled(!running);
             state.cancel->setEnabled(running && !state.cancelRequested);
             if (state.cancelRequested)
-                state.setStatus(running ? QStringLiteral("正在取消检测…") : QStringLiteral("检测已取消"));
+                state.setStatus(running ? QStringLiteral("正在取消检测…") : (state.previewGeneration != 0 ? QStringLiteral("扫描被取消，结果不完整。") : QStringLiteral("检测已取消")));
         });
     }
 
     ProcessDetectionPane::~ProcessDetectionPane()
     {
+        m_state->progressDispatcher->close();
         m_state->operation->close();
     }
 
@@ -381,6 +423,55 @@ namespace ksword::detection
     {
         auto& s = *m_state;
         if (s.operation->isInFlight()) return;
+        const auto methods = s.selector->selectedMethods();
+        auto inputs = s.selector->scanInputs();
+        const auto dumpNeeds = RequiredLiveDump(methods, inputs);
+        bool captureDump = false;
+        if (dumpNeeds.methodCount > 0)
+        {
+            if (dumpNeeds.needsVolatility)
+                inputs.volatilityProgram = ks::plugin_host::installedVolatilityExecutable();
+            const bool installed = !dumpNeeds.needsVolatility || !inputs.volatilityProgram.isEmpty();
+            using ks::i18n::sourceText;
+            QMessageBox confirm(QMessageBox::Question, sourceText(QStringLiteral("深度扫描需要内存转储")),
+                installed
+                    ? sourceText(QStringLiteral("所选方法中有 %1 项需要内存转储。是否生成本机的临时转储并继续扫描？扫描结束后将删除转储。"))
+                        .arg(dumpNeeds.methodCount)
+                    : sourceText(QStringLiteral("所选方法中有 %1 项需要 Volatility 3。请在插件管理中安装，或继续运行无需转储的方法。"))
+                        .arg(dumpNeeds.methodCount),
+                QMessageBox::NoButton, this);
+            if (installed)
+            {
+                QString info;
+                if (dumpNeeds.needsVolatility)
+                    info = sourceText(QStringLiteral("分析时可能下载与本机 Windows 匹配的符号。"));
+                if (dumpNeeds.includeUserPages)
+                    info.prepend(sourceText(QStringLiteral("此次转储会请求采集活动的用户进程内存页。")) +
+                        (info.isEmpty() ? QString() : QString(QLatin1Char('\n'))));
+                confirm.setInformativeText(info);
+            }
+            auto* proceed = confirm.addButton(installed ? sourceText(QStringLiteral("生成转储并扫描"))
+                : sourceText(QStringLiteral("打开插件管理")), QMessageBox::AcceptRole);
+            auto* liveOnly = confirm.addButton(sourceText(QStringLiteral("扫描无需转储的方法")), QMessageBox::ActionRole);
+            confirm.addButton(sourceText(QStringLiteral("取消")), QMessageBox::RejectRole);
+            confirm.setDefaultButton(proceed);
+            confirm.exec();
+            if (confirm.clickedButton() == liveOnly)
+                inputs.dumpUnavailableReason = installed
+                    ? QStringLiteral("本次选择了只运行无需转储的方法。")
+                    : QStringLiteral("Volatility 3 插件尚未安装或安装校验失败。");
+            else if (confirm.clickedButton() == proceed)
+            {
+                if (!installed)
+                {
+                    ks::plugin_host::showPluginManager(this, QStringLiteral("volatility3"));
+                    return;
+                }
+                captureDump = true;
+                inputs.fetchMissingWindowsSymbols = dumpNeeds.needsVolatility;
+            }
+            else return;
+        }
         struct Request {
             DetectionSelection methods;
             ScanInputs inputs;
@@ -388,22 +479,128 @@ namespace ksword::detection
             EnumerateProcesses enumerate;
             int strategy;
             bool kernel;
+            bool captureDump;
+            bool includeUserPages;
         };
         s.cancelRequested = false;
-        s.setStatus(QStringLiteral("正在扫描进程…"));
+        s.previewGeneration = 0;
+        s.progress->setRange(0, 0);
+        s.progressCount->clear();
+        s.setStatus(ks::i18n::sourceText(QStringLiteral("正在枚举进程")));
+        const auto publish = [this, dispatcher = s.progressDispatcher](const ks::ui::AsyncOperationToken& token,
+                int done, int total, QString step, quint64 part = 0, quint64 parts = 0, QString unit = {}) {
+            if (token.isCanceled()) return;
+            dispatcher->post([this, token, done, total, step = std::move(step), part, parts, unit = std::move(unit)] {
+                auto& state = *m_state;
+                if (token.isCanceled() || !state.operation->isCurrent(token.generation()) || state.cancelRequested) return;
+                state.progress->setRange(0, total * 1000);
+                const int fraction = parts ? static_cast<int>(qMin(1.0, double(part) / double(parts)) * 999) : 0;
+                state.progress->setValue(done * 1000 + fraction);
+                state.progressCount->setText(QStringLiteral("%1/%2").arg(done).arg(total));
+                state.progressCount->setVisible(total > 0);
+                auto label = ks::i18n::sourceText(step);
+                if (!unit.isEmpty()) {
+                    const QString count = parts ? QStringLiteral("%1/%2").arg(part).arg(parts) : QString::number(part);
+                    label += QStringLiteral("   %1 %2").arg(count, ks::i18n::sourceText(unit));
+                }
+                state.setStatus(label);
+            });
+        };
+        auto previewQueued = std::make_shared<std::atomic_bool>(false);
+        const auto preview = [this, dispatcher = s.progressDispatcher, previewQueued](const ks::ui::AsyncOperationToken& token,
+                std::shared_ptr<const ProcessEnumeration> base, ProcessObservations sample) {
+            dispatcher->post([this, token, previewQueued, base = std::move(base), sample = std::move(sample)] {
+                previewQueued->store(false);
+                auto& state = *m_state;
+                if (!state.operation->isCurrent(token.generation()) || state.cancelRequested || !state.reportChanged) return;
+                if (ks::ui::ResultTableHost::isGroupCommitBlocked({ks::ui::ResultTableHost::ensure(state.processes),
+                        state.findings.host, state.receipts.host})) return;
+                if (state.previewGeneration != token.generation()) {
+                    state.receipts.model->setRows({});
+                    state.findings.model->setRows({});
+                    state.evidenceCaption->clear();
+                    state.showDetail();
+                    state.previewGeneration = token.generation();
+                }
+                state.reportChanged(*base, sample);
+            });
+        };
         s.operation->submit<Request, std::shared_ptr<DisplaySnapshot>>(
-            {s.selector->selectedMethods(), s.selector->scanInputs(), ks::i18n::LanguageManager::instance().sourceTextSnapshot(),
-                s.enumerate, s.selector->strategyIndex(), s.selector->compareKernel()},
-            [](const Request& request, const ks::ui::AsyncOperationToken& token) {
+            {methods, std::move(inputs), ks::i18n::LanguageManager::instance().sourceTextSnapshot(),
+                s.enumerate, s.selector->strategyIndex(), s.selector->compareKernel(),
+                captureDump, dumpNeeds.includeUserPages},
+            [publish, preview, previewQueued](const Request& request, const ks::ui::AsyncOperationToken& token) {
                 const auto started = QDateTime::currentDateTimeUtc();
-                auto base = request.enumerate(request.strategy, request.kernel);
-                auto scan = RunSelected(request.methods, [&token] { return token.isCanceled(); }, request.inputs);
+                ScanResult initial;
+                initial.startedUtc = started;
+                const auto initialSample = summarizeProcesses(initial);
+                const auto ready = [&](std::shared_ptr<const ProcessEnumeration> batch) {
+                    preview(token, std::move(batch), initialSample);
+                };
+                auto base = std::make_shared<ProcessEnumeration>(request.enumerate(request.strategy, request.kernel, ready));
+                if (!base->records.empty()) ready(base);
+                auto inputs = request.inputs;
+                std::unique_ptr<QTemporaryDir> dumpDirectory;
+                QString dumpNotice = inputs.dumpUnavailableReason;
+                if (request.captureDump && !token.isCanceled())
+                {
+                    publish(token, 0, 0, QStringLiteral("正在生成本机内存转储…"));
+                    dumpDirectory = std::make_unique<QTemporaryDir>(
+                        QDir::temp().absoluteFilePath(QStringLiteral("ksword-process-scan-XXXXXX")));
+                    if (dumpDirectory->isValid())
+                    {
+                        const auto dump = CaptureProcessLiveDump(dumpDirectory->filePath(QStringLiteral("memory.dmp")),
+                            request.includeUserPages, [&token] { return token.isCanceled(); });
+                        inputs.memoryImage = dump.path;
+                        inputs.memoryImageScope = request.language.sourceText(QStringLiteral("本次本机转储"));
+                        if (inputs.memoryImage.isEmpty())
+                            inputs.dumpUnavailableReason = dump.cancelled
+                                ? QStringLiteral("Windows 中止了本次转储。") : dump.detail;
+                    }
+                    else inputs.dumpUnavailableReason = dumpDirectory->errorString();
+                    if (inputs.memoryImage.isEmpty() && !token.isCanceled())
+                        dumpNotice = request.language.sourceText(QStringLiteral("生成内存转储失败，已继续扫描无需转储的方法。%1"))
+                            .arg(inputs.dumpUnavailableReason);
+                }
+                publish(token, 0, 0, QStringLiteral("准备检测方法"));
+                int completed = 0, planned = 0;
+                QString currentMethod;
+                QElapsedTimer detailClock, previewClock;
+                qsizetype lastEvidence = 0;
+                auto scan = RunSelected(request.methods, [&token] { return token.isCanceled(); }, inputs,
+                    [&](int done, int total, const QString& step) {
+                        completed = done + 1;
+                        planned = total + 2;
+                        currentMethod = step;
+                        detailClock.invalidate();
+                        publish(token, completed, planned, step);
+                    },
+                    [&](const ScanResult& partial, quint64 done, quint64 total, const QString& unit) {
+                        if (token.isCanceled()) return;
+                        if (!unit.isEmpty() && (!detailClock.isValid() || detailClock.elapsed() >= 150)) {
+                            publish(token, completed, planned, currentMethod, done, total, unit);
+                            detailClock.start();
+                        }
+                        if (partial.evidence.size() != lastEvidence && (!previewClock.isValid() || previewClock.elapsed() >= 500) &&
+                            !previewQueued->exchange(true)) {
+                            auto sample = summarizeProcesses(SelectedPreview(partial, request.methods, inputs));
+                            sample.startFileTime = initialSample.startFileTime;
+                            sample.sampled = initialSample.sampled;
+                            preview(token, base, std::move(sample));
+                            lastEvidence = partial.evidence.size();
+                            previewClock.start();
+                        }
+                    });
                 scan.startedUtc = started;
                 auto result = std::make_shared<DisplaySnapshot>(present(scan, request.language, token));
-                result->complete += base.complete;
-                result->usable += base.complete + base.partial;
-                result->failed += base.failed;
-                result->reports.insert(result->reports.begin(), base.reports.begin(), base.reports.end());
+                result->complete += base->complete;
+                result->usable += base->complete + base->partial;
+                result->failed += base->failed;
+                result->reports.insert(result->reports.begin(), base->reports.begin(), base->reports.end());
+                if (dumpDirectory && dumpDirectory->isValid() && !dumpDirectory->remove())
+                    dumpNotice += QLatin1Char('\n') +
+                        request.language.sourceText(QStringLiteral("临时转储目录清理失败：%1")).arg(dumpDirectory->path());
+                result->dumpNotice = std::move(dumpNotice);
                 result->base = std::move(base);
                 return result;
             },
@@ -423,12 +620,17 @@ namespace ksword::detection
                         state.evidenceCaption->setText(ks::i18n::sourceText(QStringLiteral("%1 的检测记录，共 %2 条。"))
                             .arg(result->started).arg(evidenceCount));
                     }
-                    state.setStatus(ks::i18n::sourceText(QStringLiteral("%1　完成 %2，部分完成 %3，不可用 %4，失败 %5，取消 %6"))
-                        .arg(result->started).arg(result->complete).arg(result->usable - result->complete).arg(result->unavailable).arg(result->failed).arg(result->cancelled));
+                    auto status = ks::i18n::sourceText(QStringLiteral("%1　完成 %2，部分完成 %3，不可用 %4，失败 %5，取消 %6"))
+                        .arg(result->started).arg(result->complete).arg(result->usable - result->complete).arg(result->unavailable)
+                        .arg(result->failed).arg(result->cancelled);
+                    if (!result->dumpNotice.isEmpty())
+                        status += QLatin1Char('\n') + ks::i18n::sourceText(result->dumpNotice);
+                    state.setStatus(status);
                     if (result->usable == 0) state.tabs->setCurrentWidget(state.receipts.view);
                     state.showDetail();
                     if (state.reportChanged && result->usable)
-                        state.reportChanged(std::move(result->base), std::move(result->observations));
+                        state.reportChanged(*result->base, result->observations);
+                    state.progress->setValue(state.progress->maximum());
                 };
                 if (ks::ui::ResultTableHost::deferGroupIfBlocked(this, QStringLiteral("process-detection-apply"),
                     {ks::ui::ResultTableHost::ensure(m_state->processes), m_state->findings.host, m_state->receipts.host}, [guard, generation, apply] {
@@ -441,7 +643,7 @@ namespace ksword::detection
             [this](std::exception_ptr) { m_state->setStatus(QStringLiteral("检测中断，请重试。")); });
     }
 
-    void ProcessDetectionPane::setReportChanged(std::function<void(ProcessEnumeration, ProcessObservations)> callback)
+    void ProcessDetectionPane::setReportChanged(std::function<void(const ProcessEnumeration&, const ProcessObservations&)> callback)
     {
         m_state->reportChanged = std::move(callback);
     }

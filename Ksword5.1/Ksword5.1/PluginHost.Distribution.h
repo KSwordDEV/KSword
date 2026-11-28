@@ -13,10 +13,11 @@ namespace ks::plugin_host
         QString name;                 // 下载进度中展示的组件名。
         QUrl url;                     // 指定仓库、标签、文件的 GitHub Release URL。
         QString sha256;               // 整个 ZIP 文件的 SHA-256。
-        QString rootDirectory;        // ZIP 中唯一的顶层目录。
+        QString rootDirectory;        // ZIP 中唯一的顶层目录；平铺包留空。
         QString destinationDirectory; // 在插件目录内保留完整 ZIP 的落点。
         qint64 maxArchiveBytes = 0;    // 最大压缩文件大小。
         QString repository;           // 发布者仓库 owner/name，必须与 URL 一致。
+        bool flatArchive = false;     // 官方发布的 ZIP 只含根目录文件。
     };
 
     // 许可证和说明等小型文本也固定哈希，不参与程序执行。
