@@ -119,7 +119,14 @@ struct Simulation {
     unsigned targetOpens = 0;
     bool replacedTarget = false;
     bool changedForensicBase = false;
+    bool changedDirectoryParent = false;
+    unsigned directoryRecordReads = 0;
+    std::vector<std::uint64_t> indexReadOffsets;
+    bool changeJournalAfterRead = false;
+    std::int64_t firstUsn = 0, lowestValidUsn = 0;
     std::int64_t nextUsn = 100;
+    unsigned journalReads = 0;
+    std::optional<Bytes> journalPacket;
     std::vector<std::uint64_t> dirty;
     void seed(bool external = false) {
         info.VolumeSerialNumber.QuadPart = 11; info.TotalClusters.QuadPart = 128;
@@ -185,6 +192,7 @@ static int ReadFile(HANDLE, void* output, DWORD size, DWORD* returned, void*) {
         state.error = ERROR_INVALID_DATA; return FALSE;
     }
     if (state.offset == 40 * 4096) ++state.listReads;
+    if (state.offset >= 50 * 4096) state.indexReadOffsets.push_back(state.offset);
     *returned = state.shortRead ? size - 1 : size;
     std::memcpy(output, state.storage.data() + state.offset, *returned); return 1;
 }
@@ -209,6 +217,10 @@ static int DeviceIoControl(HANDLE, DWORD code, void* input, DWORD, void* output,
         if (found == state.records.end()) { state.error = ERROR_FILE_NOT_FOUND; return FALSE; }
         Bytes bytes = fsctlRecord(found->second);
         if (index == 6 && state.changedForensicBase && state.recoveryReads > 2) put(bytes, 8, 654, 8);
+        if (index == 5) {
+            ++state.directoryRecordReads;
+            if (state.changedDirectoryParent && state.directoryRecordReads > 1) put(bytes, 8, 756, 8);
+        }
         if (index == 6 && state.malformedRecoveryRecord) put(bytes, 56 + 4, 0xfffffff8U, 4);
         if (index == 6 && state.cachedTailChanges) put(bytes, 510, u'新', 2);
         if (index == 0) {
@@ -228,9 +240,22 @@ static int DeviceIoControl(HANDLE, DWORD code, void* input, DWORD, void* output,
             state.error = state.journalError ? state.journalError : ERROR_JOURNAL_NOT_ACTIVE; return FALSE;
         }
         USN_JOURNAL_DATA_V0 journal; journal.NextUsn = state.nextUsn;
+        journal.FirstUsn = state.firstUsn;
+        journal.LowestValidUsn = state.lowestValidUsn;
+        if (state.changeJournalAfterRead && state.journalReads > 0) ++journal.UsnJournalID;
         std::memcpy(output, &journal, sizeof(journal)); *returned = sizeof(journal); return 1;
     }
     if (code == FSCTL_READ_USN_JOURNAL) {
+        ++state.journalReads;
+        if (state.journalPacket) {
+            const auto& request = *static_cast<READ_USN_JOURNAL_DATA_V0*>(input);
+            if (request.StartUsn != 64 || request.UsnJournalID != 7 || request.ReasonMask != 0xffffffffU
+                || request.ReturnOnlyOnClose || size > 64 * 1024 || state.journalPacket->size() > size)
+                throw std::runtime_error("expected one bounded USN read at the exact SI anchor");
+            std::memcpy(output, state.journalPacket->data(), state.journalPacket->size());
+            *returned = static_cast<DWORD>(state.journalPacket->size());
+            return 1;
+        }
         Bytes data(8 + state.dirty.size() * 64);
         put(data, 0, std::uint64_t(state.nextUsn), 8);
         std::size_t at = 8;
@@ -255,12 +280,130 @@ static ks::files::NtfsFastIndex::Snapshot build(Simulation& state, const ks::fil
     const auto result = ks::files::NtfsFastIndex::build(QStringLiteral("C:\\"), cancel);
     check(state.opens == state.closes, "volume handle leaked"); return result;
 }
+#ifdef KSWORD_TEST_I30_EVIDENCE
+static void checkDirectoryEvidence()
+{
+    using Index = ks::files::NtfsFastIndex;
+    using Status = ks::files::NtfsDirectoryEvidenceStatus;
+    using Kind = ks::files::NtfsForensicFindingKind;
+    constexpr quint64 parent = (quint64{1} << 48) | 5;
+    constexpr quint64 target = (quint64{2} << 48) | 6;
+    constexpr quint64 time = 132000000000000015ULL;
+    constexpr char16_t name[] = u"alpha.txt";
+    constexpr std::size_t nameLength = std::size(name) - 1;
+    Bytes key(66 + nameLength * 2);
+    put(key, 0, parent, 8); put(key, 8, time, 8); put(key, 56, 0x21, 4);
+    put(key, 64, nameLength, 1); put(key, 65, 1, 1);
+    for (std::size_t i = 0; i < nameLength; ++i) put(key, 66 + i * 2, name[i], 2);
+    const auto entryBytes = (16 + key.size() + 7) & ~std::size_t{7};
+    const auto putEntry = [&](Bytes& data, std::size_t at, quint64 reference) {
+        put(data, at, reference, 8);
+        put(data, at + 8, entryBytes, 2); put(data, at + 10, key.size(), 2);
+        std::copy(key.cbegin(), key.cend(), data.begin() + at + 16);
+        const auto sentinel = at + entryBytes;
+        put(data, sentinel + 8, 16, 2); put(data, sentinel + 12, 2, 2);
+    };
+    const auto asRoot = [](const Bytes& value) {
+        Bytes result((32 + value.size() + 7) & ~std::size_t{7});
+        put(result, 0, 0x90, 4); put(result, 4, result.size(), 4);
+        put(result, 9, 4, 1); put(result, 10, 24, 2);
+        put(result, 16, value.size(), 4); put(result, 20, 32, 2);
+        for (std::size_t i = 0; i < 4; ++i) put(result, 24 + i * 2, u"$I30"[i], 2);
+        std::copy(value.cbegin(), value.cend(), result.begin() + 32);
+        return result;
+    };
+    Bytes root(32 + entryBytes + 16);
+    put(root, 0, 0x30, 4); put(root, 4, 1, 4); put(root, 8, 4096, 4); put(root, 12, 1, 1);
+    put(root, 16, 16, 4); put(root, 20, root.size() - 16, 4); put(root, 24, root.size() - 16, 4);
+    putEntry(root, 32, target);
+    Simulation capture; capture.seed();
+    const auto inspect = [&capture](bool correlate = true) {
+        simulation = &capture;
+        capture.targetOpens = capture.directoryRecordReads = 0;
+        capture.indexReadOffsets.clear();
+        auto result = Index::inspectFile(QStringLiteral("C:\\alpha.txt"), correlate);
+        check(result.ok && capture.opens == capture.closes, "$I30 correlation lost the target or leaked handles");
+        return result;
+    };
+    capture.records[5] = record({asRoot(root)}, 3);
+    check(inspect(false).directoryIndex.empty() && capture.directoryRecordReads == 0,
+        "ordinary inspection acquired directory evidence without correlation");
+    const auto residentResult = inspect();
+    check(residentResult.directoryIndex.size() == 1, "$I30 result did not correspond to the file name");
+    const auto& residentName = residentResult.directoryIndex.first();
+    check(residentName.status == Status::Captured && residentName.entry && !residentName.indexBlockVcn
+        && residentName.entry->times[0] == time && residentName.entry->attributes == 0x21
+        && residentName.entry->recordReference == target && residentName.entry->parentReference == parent
+        && capture.indexReadOffsets.empty(), "resident $I30 evidence was not captured exactly");
+    const auto findings = summarizeNtfsForensicFindings(residentResult);
+    check(std::any_of(findings.cbegin(), findings.cend(), [](const auto& finding) {
+        return finding.kind == Kind::DirectoryIndexTimeDifferences && finding.count == 1;
+    }) && std::any_of(findings.cbegin(), findings.cend(), [](const auto& finding) {
+        return finding.kind == Kind::DirectoryIndexFlagDifferences && finding.count == 1;
+    }), "resident evidence did not produce its own time and flag comparisons");
+    putEntry(root, 32, target + (quint64{1} << 48));
+    capture.records[5] = record({asRoot(root)}, 3);
+    check(inspect().directoryIndex.first().status == Status::NotFound,
+        "same child record number with a different sequence was accepted");
+    putEntry(root, 32, target);
+    capture.records[5] = record({asRoot(root)}, 3, 2);
+    check(inspect().directoryIndex.first().status == Status::Unavailable,
+        "same parent record number with a different sequence was accepted");
+
+    root.resize(56);
+    std::fill(root.begin() + 16, root.end(), std::byte{});
+    put(root, 8, 8192, 4); put(root, 12, 2, 1);
+    put(root, 16, 16, 4); put(root, 20, 40, 4); put(root, 24, 40, 4); put(root, 28, 1, 1);
+    put(root, 40, 24, 2); put(root, 44, 3, 2); put(root, 48, 2, 8);
+    Bytes allocation(88);
+    put(allocation, 0, 0xa0, 4); put(allocation, 4, allocation.size(), 4);
+    put(allocation, 8, 1, 1); put(allocation, 9, 4, 1); put(allocation, 10, 64, 2);
+    put(allocation, 24, 3, 8); put(allocation, 32, 72, 2);
+    for (std::size_t off : {40U, 48U, 56U}) put(allocation, off, 16384, 8);
+    for (std::size_t i = 0; i < 4; ++i) put(allocation, 64 + i * 2, u"$I30"[i], 2);
+    // Allocation VCN 2 is LCN 52, while VCN 3 is in the separate run at LCN 70.
+    put(allocation, 72, 0x11, 1); put(allocation, 73, 3, 1); put(allocation, 74, 50, 1);
+    put(allocation, 75, 0x11, 1); put(allocation, 76, 1, 1); put(allocation, 77, 20, 1);
+    capture.records[5] = record({asRoot(root), allocation}, 3);
+    Bytes block(8192);
+    put(block, 0, 0x58444e49, 4);
+    put(block, 4, 40, 2); put(block, 6, 17, 2); put(block, 16, 2, 8);
+    put(block, 24, 56, 4); put(block, 28, 56 + entryBytes + 16, 4); put(block, 32, block.size() - 24, 4);
+    putEntry(block, 80, target);
+    put(block, 40, 0x91b6, 2);
+    for (std::size_t sector = 1; sector <= 16; ++sector) {
+        const auto tail = sector * 512 - 2;
+        block[40 + sector * 2] = block[tail]; block[41 + sector * 2] = block[tail + 1];
+        put(block, tail, 0x91b6, 2);
+    }
+    std::copy_n(block.cbegin(), 4096, capture.storage.begin() + 52 * 4096);
+    std::copy_n(block.cbegin() + 4096, 4096, capture.storage.begin() + 70 * 4096);
+    const auto allocatedResult = inspect();
+    const auto& allocatedName = allocatedResult.directoryIndex.first();
+    check(allocatedName.status == Status::Captured && allocatedName.entry && allocatedName.indexBlockVcn == 2
+        && allocatedName.entry->times[0] == time && capture.directoryRecordReads == 2
+        && capture.indexReadOffsets == std::vector<std::uint64_t>{52 * 4096, 70 * 4096},
+        "fragmented index block was not acquired and the parent was not revalidated");
+    capture.changedDirectoryParent = true;
+    const auto changed = inspect().directoryIndex.first();
+    check(changed.status == Status::Incomplete && !changed.entry,
+        "a changed parent FILE record did not invalidate the allocated evidence");
+    capture.changedDirectoryParent = false;
+    put(capture.storage, 70 * 4096 + 510, 0, 2);
+    const auto torn = inspect().directoryIndex.first();
+    check(torn.status == Status::Incomplete && !torn.entry,
+        "a torn INDX block was published or a partial read was treated as absence");
+}
+#endif
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     using Index = ks::files::NtfsFastIndex;
     constexpr std::uint64_t fileReference = (std::uint64_t{2} << 48) | 6;
     try {
         const QString scenario = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("all");
+#ifdef KSWORD_TEST_I30_EVIDENCE
+        if (scenario == QStringLiteral("all")) checkDirectoryEvidence();
+#endif
 #ifdef KSWORD_TEST_MFT_INSPECTION
         if (scenario == QStringLiteral("all")) {
             const auto extensionReference = (std::uint64_t{4} << 48) | 7;
@@ -322,6 +465,67 @@ int main(int argc, char** argv) {
                 "reused extension record was not rejected");
             capture.replacedTarget = true;
             check(!inspect().ok, "replacement of original path was not detected");
+        }
+#endif
+#ifdef KSWORD_TEST_USN_EVIDENCE
+        if (scenario == QStringLiteral("all")) {
+            using Status = ks::files::NtfsJournalStatus;
+            constexpr quint64 parentReference = (std::uint64_t{1} << 48) | 5;
+            constexpr quint64 eventTime = 132000000000000055ULL;
+            Simulation capture; capture.seed();
+            Bytes standard(72);
+            put(standard, 64, 64, 8);
+            capture.records[6] = record({resident(0x10, standard)}, 1, 2);
+            capture.journal = true;
+            capture.firstUsn = 16;
+            capture.lowestValidUsn = 32;
+            Bytes packet(72);
+            put(packet, 0, 128, 8); put(packet, 8, 64, 4); put(packet, 12, 2, 2);
+            put(packet, 16, fileReference, 8); put(packet, 24, parentReference, 8);
+            put(packet, 32, 64, 8); put(packet, 40, eventTime, 8);
+            put(packet, 48, 0x80008000U, 4); put(packet, 52, 1, 4);
+            put(packet, 56, 785, 4); put(packet, 60, 0x20, 4);
+            put(packet, 64, 2, 2); put(packet, 66, 60, 2); put(packet, 68, u'源', 2);
+            capture.nextUsn = 128;
+            capture.journalPacket = packet;
+            const auto inspect = [&capture](bool correlate = true) {
+                simulation = &capture;
+                capture.targetOpens = capture.journalReads = 0;
+                const auto observation = Index::inspectFile(QStringLiteral("C:\\alpha.txt"), correlate);
+                check(observation.ok && capture.opens == capture.closes, "journal correlation changed MFT availability or leaked a handle");
+                return observation.journal;
+            };
+            check(inspect(false).status == Status::NotRequested && capture.journalReads == 0,
+                "ordinary outer-list inspection read the USN journal");
+            const auto evidence = inspect();
+            check(evidence.status == Status::Captured && evidence.event && evidence.anchorUsn == 64
+                && evidence.journalId == 7 && evidence.firstRetainedUsn == 32 && evidence.nextUsn == 128
+                && capture.journalReads == 1, "retained journal event was not acquired");
+            const auto& event = *evidence.event;
+            check(event.usn == 64 && event.timestamp == eventTime && event.fileReference == fileReference
+                && event.parentReference == parentReference && event.reason == 0x80008000U
+                && event.sourceInfo == 1 && event.securityId == 785 && event.attributes == 0x20
+                && event.name == QStringLiteral("源"), "journal event payload was not retained exactly");
+            capture.firstUsn = 65;
+            check(inspect().status == Status::AnchorOutsideRetention && capture.journalReads == 0,
+                "retention gap was read as evidence");
+            capture.firstUsn = 16;
+            put(*capture.journalPacket, 16, fileReference + (std::uint64_t{1} << 48), 8);
+            check(inspect().status == Status::IdentityMismatch, "stale sequence was acquired as a journal event");
+            capture.journalPacket = packet;
+            put(*capture.journalPacket, 32, 72, 8);
+            check(inspect().status == Status::AnchorNotFound, "a later event was mistaken for the exact anchor");
+            capture.journalPacket = packet;
+            put(*capture.journalPacket, 64, 6, 2);
+            check(inspect().status == Status::MalformedRecord, "out-of-range journal name was accepted");
+            capture.journalPacket = packet;
+            put(*capture.journalPacket, 12, 4, 2);
+            check(inspect().status == Status::UnsupportedRecord, "unknown journal layout was parsed as V2");
+            capture.journalPacket = packet;
+            capture.changeJournalAfterRead = true;
+            const auto resetJournal = inspect();
+            check(resetJournal.status == Status::JournalChanged && !resetJournal.event,
+                "a journal identity change did not discard collected evidence");
         }
 #endif
         if (scenario == QStringLiteral("all") || scenario == QStringLiteral("continuation")) {

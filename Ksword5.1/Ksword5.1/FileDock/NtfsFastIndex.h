@@ -11,6 +11,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace ks::files {
 
@@ -58,6 +59,50 @@ struct NtfsIndexSnapshot {
     QString status;
 };
 
+enum class NtfsJournalStatus {
+    NotRequested,
+    AnchorMissing,
+    JournalUnavailable,
+    AnchorOutsideRetention,
+    ReadFailed,
+    UnsupportedRecord,
+    MalformedRecord,
+    AnchorNotFound,
+    IdentityMismatch,
+    JournalChanged,
+    Captured
+};
+
+struct NtfsJournalEvent {
+    qint64 usn = 0;
+    quint64 timestamp = 0; // UTC FILETIME of the journal event.
+    quint64 fileReference = 0; // Includes the MFT sequence number.
+    quint64 parentReference = 0;
+    quint32 reason = 0;
+    quint32 sourceInfo = 0;
+    quint32 securityId = 0;
+    quint32 attributes = 0;
+    QString name;
+};
+
+struct NtfsJournalEvidence {
+    NtfsJournalStatus status = NtfsJournalStatus::NotRequested;
+    quint32 win32Error = 0;
+    quint64 anchorUsn = 0;
+    quint64 journalId = 0;
+    qint64 firstRetainedUsn = 0;
+    qint64 nextUsn = 0;
+    std::optional<NtfsJournalEvent> event;
+};
+
+enum class NtfsDirectoryEvidenceStatus { Unavailable, NotFound, Incomplete, Captured };
+
+struct NtfsDirectoryEvidence {
+    NtfsDirectoryEvidenceStatus status = NtfsDirectoryEvidenceStatus::Unavailable;
+    std::optional<ntfs::ParsedFileName> entry; // Exact target FRN, parent FRN, name and namespace.
+    std::optional<quint64> indexBlockVcn; // Empty for a resident INDEX_ROOT entry.
+};
+
 struct NtfsFileInspection {
     bool ok = false;
     QString error;
@@ -68,9 +113,13 @@ struct NtfsFileInspection {
     quint64 fileReference = 0;
     bool extensionsComplete = false;
     QString extensionWarning;
+    NtfsJournalEvidence journal;
     // Base logical FILE record, exactly as returned by FSCTL.
     QByteArray recordBytes;
     ntfs::ParsedRecord record;
+    // Populated only for correlated inspection. Same order as record.fileNames.
+    QVector<NtfsDirectoryEvidence> directoryIndex;
+    QString witnessWarning;
 };
 
 enum class NtfsForensicFindingKind {
@@ -83,7 +132,11 @@ enum class NtfsForensicFindingKind {
     NameTimeDifferences,
     NameFlagDifferences,
     NameParentIdentityMissing,
-    AttributeListIncomplete
+    AttributeListIncomplete,
+    DirectoryIndexNameMissing,
+    DirectoryIndexTimeDifferences,
+    DirectoryIndexFlagDifferences,
+    JournalIdentityMismatch
 };
 
 struct NtfsForensicFinding {
@@ -110,7 +163,7 @@ public:
     static QString fullPath(const NtfsIndexSnapshot& snapshot, quint64 reference);
     // Reads the selected live file's logical FILE record without scanning the
     // whole MFT. Identity is checked on the same handle before publication.
-    static NtfsFileInspection inspectFile(const QString& path);
+    static NtfsFileInspection inspectFile(const QString& path, bool correlateSources = false);
 };
 
 } // namespace ks::files

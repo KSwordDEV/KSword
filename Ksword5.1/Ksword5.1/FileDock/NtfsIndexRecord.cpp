@@ -129,6 +129,86 @@ namespace ks::files::ntfs
             }
             return false; // A terminator is mandatory, even at exact attribute end.
         }
+
+        void RestoreSectorTails(std::vector<std::byte>& bytes, const std::size_t usa)
+        {
+            for (std::size_t sector = 1; sector <= bytes.size() / kUsaStride; ++sector)
+            {
+                const auto tail = sector * kUsaStride - 2;
+                bytes[tail] = bytes[usa + sector * 2];
+                bytes[tail + 1] = bytes[usa + sector * 2 + 1];
+            }
+        }
+
+        bool ParseDirectoryNode(const std::vector<std::byte>& bytes, const std::size_t header,
+            const std::size_t end, const std::size_t minFirstEntry,
+            const std::uint64_t parentReference, DirectoryIndexNode& node)
+        {
+            if (!Within(header, 16, end)) return false;
+            const auto first = static_cast<std::size_t>(Load(bytes, header, 4));
+            const auto used = static_cast<std::size_t>(Load(bytes, header + 4, 4));
+            const auto allocated = static_cast<std::size_t>(Load(bytes, header + 8, 4));
+            const auto flags = Load(bytes, header + 12, 1);
+            if (first < 16 || (first & 7U) || (used & 7U) || !Within(header, allocated, end)
+                || flags > 1 || used > allocated || !Within(first, 16, used)
+                || header + first < minFirstEntry)
+                return false;
+            const std::size_t entriesEnd = header + used;
+            auto pos = header + first;
+            while (Within(pos, 16, entriesEnd))
+            {
+                const auto entryBytes = static_cast<std::size_t>(Load(bytes, pos + 8, 2));
+                const auto keyBytes = static_cast<std::size_t>(Load(bytes, pos + 10, 2));
+                const auto entryFlags = Load(bytes, pos + 12, 2);
+                const bool hasChild = (entryFlags & 1U) != 0;
+                const bool last = (entryFlags & 2U) != 0;
+                const std::size_t fixedBytes = hasChild ? 24 : 16;
+                if (entryFlags > 3 || hasChild != (flags == 1) || entryBytes < fixedBytes
+                    || (entryBytes & 7U) || !Within(pos, entryBytes, entriesEnd)
+                    || keyBytes > entryBytes - fixedBytes)
+                    return false;
+                if (hasChild)
+                {
+                    const auto childVcn = Load(bytes, pos + entryBytes - 8, 8);
+                    // A flagged entry can encode an absent child as VCN -1.
+                    if (childVcn != std::numeric_limits<std::uint64_t>::max())
+                    {
+                        if (!ValidSize(childVcn)) return false;
+                        node.childVcns.push_back(childVcn);
+                    }
+                }
+                if (last)
+                    return keyBytes == 0 && entryBytes == fixedBytes && pos + entryBytes == entriesEnd;
+
+                const auto key = pos + 16;
+                if (keyBytes < 66) return false;
+                const auto count = static_cast<std::size_t>(Load(bytes, key + 64, 1));
+                const auto nameSpace = Load(bytes, key + 65, 1);
+                if (count == 0 || nameSpace > 3 || keyBytes != 66 + count * 2)
+                    return false;
+                ParsedFileName name;
+                name.recordReference = Load(bytes, pos, 8);
+                name.parentReference = Load(bytes, key, 8);
+                if (name.parentReference != parentReference) return false;
+                name.nameSpace = static_cast<std::uint8_t>(nameSpace);
+                for (std::size_t i = 0; i < name.times.size(); ++i)
+                    name.times[i] = Load(bytes, key + 8 + i * 8, 8);
+                name.allocatedSize = Load(bytes, key + 40, 8);
+                name.logicalSize = Load(bytes, key + 48, 8);
+                name.attributes = static_cast<std::uint32_t>(Load(bytes, key + 56, 4));
+                name.eaOrReparse = static_cast<std::uint32_t>(Load(bytes, key + 60, 4));
+                name.name.reserve(count);
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    const auto character = static_cast<char16_t>(Load(bytes, key + 66 + i * 2, 2));
+                    if (character == 0 || character == u'/' || character == u'\\') return false;
+                    name.name.push_back(character);
+                }
+                node.names.push_back(std::move(name));
+                pos += entryBytes;
+            }
+            return false; // An active node always terminates in an explicit sentinel.
+        }
     }
 
     bool ParseRecord(const std::byte* const input, const std::size_t length,
@@ -583,6 +663,93 @@ namespace ks::files::ntfs
         std::vector<std::uint64_t> foundReferences;
         if (!ParseAttributeList(bytes, 0, length, true, foundReferences)) return false;
         extensionReferences = std::move(foundReferences);
+        return true;
+    }
+
+    bool ParseDirectoryIndex(const std::byte* const input, const std::size_t length,
+        const std::uint32_t bytesPerSector, const std::uint64_t parentReference,
+        DirectoryIndex& output, const RecordFormat format)
+    {
+        output = {};
+        constexpr std::uint64_t indexMask = 0x0000ffffffffffffULL;
+        ParsedRecord parent;
+        if (!ParseRecord(input, length, bytesPerSector, parentReference & indexMask, parent, format, true)
+            || parent.reference != parentReference || !parent.inUse || !parent.baseRecord || !parent.directory)
+            return false;
+        std::vector<std::byte> bytes(input, input + length);
+        if (format == RecordFormat::RawDisk)
+            RestoreSectorTails(bytes, static_cast<std::size_t>(Load(bytes, 4, 2)));
+        DirectoryIndex index;
+        index.hasAttributeList = parent.hasAttributeList;
+        for (const auto& attribute : parent.attributeDirectory)
+        {
+            if (attribute.name != u"$I30") continue;
+            const std::size_t value = attribute.valueOffset;
+            if (attribute.type == 0x90)
+            {
+                if (index.blockBytes || attribute.nonresident || attribute.flags != 0
+                    || attribute.valueBytes < 32 || Load(bytes, value, 4) != 0x30
+                    || Load(bytes, value + 4, 4) != 1)
+                    return false;
+                const auto blockBytes = Load(bytes, value + 8, 4);
+                if (blockBytes < 512 || blockBytes > 65536 || (blockBytes & (blockBytes - 1)) != 0)
+                    return false;
+                index.blockBytes = static_cast<std::uint32_t>(blockBytes);
+                index.vcnsPerBlock = static_cast<std::uint8_t>(Load(bytes, value + 12, 1));
+                if (!ParseDirectoryNode(bytes, value + 16, value + static_cast<std::size_t>(attribute.valueBytes),
+                        value + 32, parentReference, index.root))
+                    return false;
+            }
+            else if (attribute.type == 0xa0)
+            {
+                if (!attribute.nonresident || attribute.flags != 0 || attribute.compressionUnit != 0
+                    || !ValidSize(attribute.lowestVcn) || !ValidSize(attribute.highestVcn)
+                    || attribute.highestVcn < attribute.lowestVcn)
+                    return false;
+                if (attribute.lowestVcn == 0)
+                {
+                    if (index.initializedBytes != 0 || !ValidSize(attribute.valueBytes)
+                        || attribute.initializedBytes == 0 || attribute.initializedBytes > attribute.valueBytes
+                        || attribute.valueBytes > attribute.allocatedBytes || !ValidSize(attribute.allocatedBytes))
+                        return false;
+                    index.initializedBytes = attribute.initializedBytes;
+                }
+                MftStreamPart part{attribute.lowestVcn, attribute.highestVcn, attribute.valueBytes, {}};
+                if (!ParseMappingPairs(bytes, value, static_cast<std::size_t>(attribute.recordOffset) + attribute.recordLength, part)
+                    || std::any_of(part.extents.begin(), part.extents.end(),
+                        [](const DataExtent& extent) { return extent.sparse; }))
+                    return false;
+                index.allocations.push_back(std::move(part));
+            }
+        }
+        if (!index.blockBytes) return false;
+        output = std::move(index);
+        return true;
+    }
+
+    bool ParseDirectoryIndexBlock(const std::byte* const input, const std::size_t length,
+        const std::uint64_t vcn, const std::uint64_t parentReference, DirectoryIndexNode& output)
+    {
+        output = {};
+        if (!input || length < kUsaStride || length > 65536 || (length & (length - 1)) != 0
+            || !ValidSize(vcn))
+            return false;
+        std::vector<std::byte> bytes(input, input + length);
+        if (Load(bytes, 0, 4) != 0x58444e49U || Load(bytes, 16, 8) != vcn) // INDX
+            return false;
+        const auto usa = static_cast<std::size_t>(Load(bytes, 4, 2));
+        const auto count = static_cast<std::size_t>(Load(bytes, 6, 2));
+        if (count != length / kUsaStride + 1 || usa < 40 || (usa & 1U)
+            || !Within(usa, count * 2, kUsaStride - 2))
+            return false;
+        const auto signature = Load(bytes, usa, 2);
+        for (std::size_t sector = 1; sector < count; ++sector)
+            if (Load(bytes, sector * kUsaStride - 2, 2) != signature) return false;
+        RestoreSectorTails(bytes, usa);
+        DirectoryIndexNode node;
+        if (!ParseDirectoryNode(bytes, 24, length, usa + count * 2, parentReference, node))
+            return false;
+        output = std::move(node);
         return true;
     }
 }

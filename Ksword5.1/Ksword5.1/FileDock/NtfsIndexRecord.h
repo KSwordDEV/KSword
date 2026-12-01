@@ -149,6 +149,35 @@ namespace ks::files::ntfs
         std::vector<DataExtent> extents;
     };
 
+    struct DirectoryIndexNode
+    {
+        // Each name carries the indexed file's complete FRN in recordReference.
+        // parentReference is the FRN stored in the key, not a synthesized value.
+        std::vector<ParsedFileName> names;
+        std::vector<std::uint64_t> childVcns;
+    };
+
+    struct DirectoryIndex
+    {
+        std::uint32_t blockBytes = 0;
+        std::uint8_t vcnsPerBlock = 0;
+        DirectoryIndexNode root;
+        std::vector<MftStreamPart> allocations;
+        std::uint64_t initializedBytes = 0;
+        bool hasAttributeList = false;
+    };
+
+    // Parse the parent's resident $I30 root and any $I30 allocation mapping
+    // in the base FILE record. hasAttributeList flags possible external parts.
+    bool ParseDirectoryIndex(const std::byte* bytes, std::size_t length,
+        std::uint32_t bytesPerSector, std::uint64_t parentReference, DirectoryIndex& output,
+        RecordFormat format = RecordFormat::FileSystemControl);
+
+    // Validate and fix up a raw INDX block before decoding active entries.
+    // Do not pass bytes from an already fixed-up logical data source.
+    bool ParseDirectoryIndexBlock(const std::byte* bytes, std::size_t length,
+        std::uint64_t vcn, std::uint64_t parentReference, DirectoryIndexNode& output);
+
     // Extracts $MFT's unnamed stream mapping pairs and extension-record refs.
     // Nonresident attribute lists require an external stream reader. When
     // attributeListParts is supplied their mapping is returned separately;

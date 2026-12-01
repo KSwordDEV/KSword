@@ -109,6 +109,131 @@ static Bytes FsctlRecord(Bytes bytes)
     return bytes;
 }
 
+static Bytes IndexEntry(std::uint64_t reference, const Bytes& key, std::optional<std::uint64_t> child = {})
+{
+    const auto fixed = child.has_value() ? 24U : 16U;
+    Bytes result((fixed + key.size() + 7U) & ~std::size_t{7});
+    Put(result, 0, reference, 8);
+    Put(result, 8, result.size(), 2);
+    Put(result, 10, key.size(), 2);
+    Put(result, 12, (child.has_value() ? 1U : 0U) | (key.empty() ? 2U : 0U), 2);
+    std::copy(key.begin(), key.end(), result.begin() + 16);
+    if (child.has_value()) Put(result, result.size() - 8, *child, 8);
+    return result;
+}
+
+static void WriteIndexNode(Bytes& bytes, std::size_t header, std::size_t first,
+    const std::vector<Bytes>& entries, bool hasChildren)
+{
+    Put(bytes, header, first, 4);
+    Put(bytes, header + 8, bytes.size() - header, 4);
+    Put(bytes, header + 12, hasChildren ? 1 : 0, 1);
+    auto position = header + first;
+    for (const auto& entry : entries)
+    {
+        assert(position + entry.size() <= bytes.size());
+        std::copy(entry.begin(), entry.end(), bytes.begin() + position);
+        position += entry.size();
+    }
+    Put(bytes, header + 4, position - header, 4);
+}
+
+static void TestDirectoryIndex()
+{
+    constexpr std::uint64_t parentReference = (std::uint64_t{7} << 48) | 5;
+    constexpr std::uint64_t targetReference = (std::uint64_t{3} << 48) | 81;
+    auto key = Name(parentReference, u"现场.txt", 3);
+    Put(key, 8, 133000000000000017ULL, 8);
+    Put(key, 32, 133000000000000019ULL, 8);
+    Put(key, 56, 0x20, 4);
+    const auto entry = IndexEntry(targetReference, key);
+    const auto last = IndexEntry(0, {});
+    Bytes root(32 + entry.size() + last.size());
+    Put(root, 0, 0x30, 4);
+    Put(root, 4, 1, 4);
+    Put(root, 8, 4096, 4);
+    Put(root, 12, 1, 1);
+    WriteIndexNode(root, 16, 16, {entry, last}, false);
+    const auto rootAttribute = [](const Bytes& value)
+    {
+        auto attribute = Resident(0x90, value, true);
+        Put(attribute, 9, 4, 1);
+        for (std::size_t i = 0; i < 4; ++i) Put(attribute, 24 + i * 2, u"$I30"[i], 2);
+        return attribute;
+    };
+
+    DirectoryIndex parsed;
+    auto record = FsctlRecord(Record({rootAttribute(root)}, 3));
+    assert(ParseDirectoryIndex(record.data(), record.size(), 512, parentReference, parsed));
+    assert(parsed.blockBytes == 4096 && parsed.vcnsPerBlock == 1);
+    assert(parsed.root.names.size() == 1 && parsed.root.childVcns.empty());
+    const auto& residentName = parsed.root.names.front();
+    assert(residentName.times[0] == 133000000000000017ULL && residentName.times[3] == 133000000000000019ULL);
+    assert(residentName.recordReference == targetReference && residentName.parentReference == parentReference);
+    assert(residentName.name == u"现场.txt" && residentName.nameSpace == 3 && residentName.attributes == 0x20);
+    assert(!ParseDirectoryIndex(record.data(), record.size(), 512, parentReference + (1ULL << 48), parsed));
+    assert(parsed.root.names.empty());
+    auto malformed = root;
+    Put(malformed, 16, 0xfffffff8, 4); // Broken first-entry offset.
+    record = FsctlRecord(Record({rootAttribute(malformed)}, 3));
+    assert(!ParseDirectoryIndex(record.data(), record.size(), 512, parentReference, parsed));
+    malformed = root;
+    Put(malformed, 32 + 10, 66, 2); // Name length in the key no longer fits.
+    record = FsctlRecord(Record({rootAttribute(malformed)}, 3));
+    assert(!ParseDirectoryIndex(record.data(), record.size(), 512, parentReference, parsed));
+
+    auto splitRoot = root;
+    splitRoot.resize(56);
+    WriteIndexNode(splitRoot, 16, 16, {IndexEntry(0, {}, 1)}, true);
+    auto allocation = Nonresident();
+    allocation.resize(88);
+    Put(allocation, 0, 0xa0, 4);
+    Put(allocation, 4, allocation.size(), 4);
+    Put(allocation, 9, 4, 1);
+    Put(allocation, 10, 64, 2);
+    Put(allocation, 24, 1, 8);
+    Put(allocation, 32, 72, 2);
+    Put(allocation, 40, 8192, 8);
+    Put(allocation, 48, 8192, 8);
+    Put(allocation, 56, 8192, 8);
+    for (std::size_t i = 0; i < 4; ++i) Put(allocation, 64 + i * 2, u"$I30"[i], 2);
+    // Two single-cluster runs, the second with a relative +37 LCN delta.
+    Put(allocation, 72, 0x11, 1); Put(allocation, 73, 1, 1); Put(allocation, 74, 20, 1);
+    Put(allocation, 75, 0x11, 1); Put(allocation, 76, 1, 1); Put(allocation, 77, 37, 1);
+    record = FsctlRecord(Record({rootAttribute(splitRoot), allocation}, 3));
+    assert(ParseDirectoryIndex(record.data(), record.size(), 512, parentReference, parsed));
+    assert(parsed.root.childVcns == std::vector<std::uint64_t>{1});
+    assert(parsed.initializedBytes == 8192 && parsed.allocations.size() == 1);
+    assert(parsed.allocations[0].extents[1].startLcn == 57);
+
+    auto longName = std::u16string(210, u'中');
+    longName[182] = u'测'; // This UTF-16 unit occupies the first protected sector tail.
+    Bytes indexBlock(4096);
+    Put(indexBlock, 0, 0x58444e49, 4);
+    Put(indexBlock, 4, 40, 2);
+    Put(indexBlock, 6, 9, 2);
+    Put(indexBlock, 16, 1, 8);
+    WriteIndexNode(indexBlock, 24, 40, {IndexEntry(targetReference, Name(parentReference, longName)), last}, false);
+    Put(indexBlock, 40, 0x6ade, 2);
+    for (std::size_t sector = 1; sector <= 8; ++sector)
+    {
+        const auto tail = sector * 512 - 2;
+        indexBlock[40 + sector * 2] = indexBlock[tail];
+        indexBlock[41 + sector * 2] = indexBlock[tail + 1];
+        Put(indexBlock, tail, 0x6ade, 2);
+    }
+    DirectoryIndexNode leaf;
+    assert(ParseDirectoryIndexBlock(indexBlock.data(), indexBlock.size(), 1, parentReference, leaf));
+    assert(leaf.names.size() == 1 && leaf.names.front().name == longName);
+    assert(!ParseDirectoryIndexBlock(indexBlock.data(), indexBlock.size(), 2, parentReference, leaf));
+    assert(!ParseDirectoryIndexBlock(indexBlock.data(), indexBlock.size(), 1, parentReference + 1, leaf));
+    auto torn = indexBlock;
+    Put(torn, 510, 0, 2);
+    assert(!ParseDirectoryIndexBlock(torn.data(), torn.size(), 1, parentReference, leaf) && leaf.names.empty());
+    Put(indexBlock, 24, 24, 4); // Entries must start beyond the whole USA.
+    assert(!ParseDirectoryIndexBlock(indexBlock.data(), indexBlock.size(), 1, parentReference, leaf));
+}
+
 static void TestNonresidentContinuations()
 {
     ParsedRecord parsed;
@@ -273,6 +398,7 @@ static void Test4Kn()
 
 int main()
 {
+    TestDirectoryIndex();
     TestNonresidentContinuations();
     ParsedRecord parsed;
     const auto data = Resident(0x80, Bytes(17));

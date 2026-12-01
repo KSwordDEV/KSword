@@ -131,6 +131,139 @@ bool queryJournal(Volume& volume, USN_JOURNAL_DATA_V0& journal, DWORD& code)
     return ok;
 }
 
+// Correlate the SI anchor to one retained event. The event timestamp is the
+// journal's UTC change time, not another copy of the file's four timestamps.
+NtfsJournalEvidence inspectJournal(Volume& volume, quint64 reference,
+    const std::optional<std::uint64_t>& anchor)
+{
+    using Status = NtfsJournalStatus;
+    NtfsJournalEvidence evidence;
+    if (!anchor || *anchor == 0) {
+        evidence.status = Status::AnchorMissing;
+        return evidence;
+    }
+    evidence.anchorUsn = *anchor;
+    USN_JOURNAL_DATA_V0 journal{};
+    DWORD queryError = ERROR_SUCCESS;
+    if (!queryJournal(volume, journal, queryError) || journal.LowestValidUsn > journal.NextUsn) {
+        evidence.status = Status::JournalUnavailable;
+        evidence.win32Error = queryError == ERROR_SUCCESS ? ERROR_INVALID_DATA : queryError;
+        return evidence;
+    }
+    evidence.journalId = journal.UsnJournalID;
+    evidence.firstRetainedUsn = std::max(journal.FirstUsn, journal.LowestValidUsn);
+    evidence.nextUsn = journal.NextUsn;
+    if (*anchor < static_cast<quint64>(evidence.firstRetainedUsn)
+        || *anchor >= static_cast<quint64>(evidence.nextUsn)) {
+        evidence.status = Status::AnchorOutsideRetention;
+        return evidence;
+    }
+
+    // A bounded, non-waiting read at the exact anchor. Avoid walking journal
+    // history or using the zero timestamp from FSCTL_READ_FILE_USN_DATA.
+    READ_USN_JOURNAL_DATA_V0 request{};
+    request.StartUsn = static_cast<qint64>(*anchor);
+    request.ReasonMask = 0xffffffffU;
+    request.UsnJournalID = evidence.journalId;
+    std::vector<std::byte> output(64U * 1024U);
+    DWORD returned = 0;
+    if (!::DeviceIoControl(volume.handle, FSCTL_READ_USN_JOURNAL, &request, sizeof(request),
+            output.data(), static_cast<DWORD>(output.size()), &returned, nullptr)) {
+        evidence.status = Status::ReadFailed;
+        evidence.win32Error = ::GetLastError();
+        return evidence;
+    }
+    USN_JOURNAL_DATA_V0 after{};
+    if (!queryJournal(volume, after, queryError) || after.UsnJournalID != evidence.journalId
+        || std::max(after.FirstUsn, after.LowestValidUsn) > request.StartUsn
+        || after.NextUsn < journal.NextUsn) {
+        evidence.status = Status::JournalChanged;
+        evidence.win32Error = queryError;
+        return evidence;
+    }
+
+    // The packet prefix is the next read cursor. The first record must be
+    // the anchor or a later retained event. We publish only the exact anchor.
+    constexpr std::size_t cursorBytes = sizeof(qint64);
+    constexpr std::size_t commonHeaderBytes = 8;
+    constexpr std::size_t v2HeaderBytes = 60;
+    if (returned < cursorBytes || returned > output.size()) {
+        evidence.status = Status::MalformedRecord;
+        return evidence;
+    }
+    const auto load = [](const std::byte* bytes, std::size_t offset, auto& field) {
+        std::memcpy(&field, bytes + offset, sizeof(field));
+    };
+    qint64 next = 0;
+    load(output.data(), 0, next);
+    if (next < request.StartUsn || (returned != cursorBytes && next == request.StartUsn)) {
+        evidence.status = Status::MalformedRecord;
+        return evidence;
+    }
+    if (returned == cursorBytes) {
+        evidence.status = Status::AnchorNotFound;
+        return evidence;
+    }
+    const std::size_t payload = returned - cursorBytes;
+    if (payload < commonHeaderBytes) {
+        evidence.status = Status::MalformedRecord;
+        return evidence;
+    }
+    const std::byte* record = output.data() + cursorBytes;
+    quint32 length = 0;
+    quint16 major = 0;
+    load(record, 0, length);
+    load(record, 4, major);
+    if (length < commonHeaderBytes || length % 8 != 0 || length > payload) {
+        evidence.status = Status::MalformedRecord;
+        return evidence;
+    }
+    if (major != 2) {
+        evidence.status = Status::UnsupportedRecord;
+        return evidence;
+    }
+    if (length < v2HeaderBytes) {
+        evidence.status = Status::MalformedRecord;
+        return evidence;
+    }
+    NtfsJournalEvent event;
+    load(record, 24, event.usn);
+    if (event.usn < request.StartUsn || event.usn >= next) {
+        evidence.status = Status::MalformedRecord;
+        return evidence;
+    }
+    if (event.usn != request.StartUsn) {
+        evidence.status = Status::AnchorNotFound;
+        return evidence;
+    }
+    load(record, 8, event.fileReference);
+    if (event.fileReference != reference) {
+        evidence.status = Status::IdentityMismatch;
+        return evidence;
+    }
+    quint16 nameBytes = 0;
+    quint16 nameOffset = 0;
+    load(record, 56, nameBytes);
+    load(record, 58, nameOffset);
+    if (nameBytes == 0 || nameBytes % 2 != 0 || nameOffset < v2HeaderBytes
+        || nameOffset % 2 != 0 || nameOffset > length || nameBytes > length - nameOffset) {
+        evidence.status = Status::MalformedRecord;
+        return evidence;
+    }
+    load(record, 16, event.parentReference);
+    load(record, 32, event.timestamp);
+    load(record, 40, event.reason);
+    load(record, 44, event.sourceInfo);
+    load(record, 48, event.securityId);
+    load(record, 52, event.attributes);
+    std::u16string name(nameBytes / 2, u'\0');
+    std::memcpy(name.data(), record + nameOffset, nameBytes);
+    event.name = QString::fromStdU16String(name);
+    evidence.status = Status::Captured;
+    evidence.event = std::move(event);
+    return evidence;
+}
+
 enum class RecordResult { Present, Missing, Failed };
 RecordResult readRecord(Volume& volume, quint64 index, std::vector<std::byte>& record, QString& error)
 {
@@ -210,6 +343,148 @@ void inspectRecordExtensions(Volume& volume, const std::vector<std::byte>& baseB
             base.fileNames.push_back(std::move(name));
     }
     inspection.extensionsComplete = inspection.extensionWarning.isEmpty();
+}
+
+bool readDirectoryIndexBlock(Volume& volume, const ntfs::DirectoryIndex& index,
+    quint64 blockVcn, std::vector<std::byte>& bytes, SectorBuffer& diskBuffer)
+{
+    const quint64 sectorBytes = volume.info.BytesPerSector;
+    const quint64 clusterBytes = volume.info.BytesPerCluster;
+    const quint64 blockBytes = index.blockBytes;
+    const quint64 vcnUnit = blockBytes < clusterBytes ? 512U : clusterBytes;
+    const quint64 volumeClusters = static_cast<quint64>(volume.info.TotalClusters.QuadPart);
+    const auto first = std::find_if(index.allocations.cbegin(), index.allocations.cend(),
+        [](const auto& part) { return part.lowestVcn == 0; });
+    if (first == index.allocations.cend() || blockBytes % vcnUnit != 0
+        || index.vcnsPerBlock != blockBytes / vcnUnit
+        || blockVcn > std::numeric_limits<quint64>::max() / vcnUnit)
+        return false;
+    quint64 offset = blockVcn * vcnUnit;
+    if (offset % blockBytes != 0 || offset > index.initializedBytes
+        || blockBytes > index.initializedBytes - offset)
+        return false;
+
+    bytes.resize(static_cast<std::size_t>(blockBytes));
+    std::size_t filled = 0;
+    QString ignored;
+    while (filled < bytes.size()) {
+        const quint64 vcn = offset / clusterBytes;
+        const quint64 inCluster = offset % clusterBytes;
+        const ntfs::DataExtent* mapped = nullptr;
+        for (const auto& part : index.allocations) {
+            for (const auto& extent : part.extents) {
+                if (vcn < extent.startVcn || vcn - extent.startVcn >= extent.clusterCount) continue;
+                if (mapped) return false; // Overlapping extents cannot identify a physical block.
+                mapped = &extent;
+            }
+        }
+        if (!mapped || mapped->sparse || mapped->startLcn >= volumeClusters
+            || mapped->clusterCount > volumeClusters - mapped->startLcn)
+            return false;
+        const quint64 delta = vcn - mapped->startVcn;
+        const quint64 remainingExtent = (mapped->clusterCount - delta) * clusterBytes - inCluster;
+        const quint64 take = std::min<quint64>(bytes.size() - filled, remainingExtent);
+        const quint64 physical = (mapped->startLcn + delta) * clusterBytes + inCluster;
+        const quint64 skip = physical % sectorBytes;
+        const quint64 alignedRead = ((skip + take + sectorBytes - 1) / sectorBytes) * sectorBytes;
+        if (take == 0 || alignedRead > diskBuffer.size()
+            || !readRawVolume(volume, physical - skip, static_cast<DWORD>(alignedRead),
+                diskBuffer.data(), diskBuffer, ignored))
+            return false;
+        std::memcpy(bytes.data() + filled, diskBuffer.data() + skip, static_cast<std::size_t>(take));
+        offset += take;
+        filled += static_cast<std::size_t>(take);
+    }
+    return true;
+}
+
+void inspectDirectoryEvidence(Volume& volume, const ntfs::ParsedRecord& file, NtfsFileInspection& result)
+{
+    using State = NtfsDirectoryEvidenceStatus;
+    constexpr int parentLimit = 16;
+    constexpr int blockLimit = 512; // Across this inspection, never a whole-volume scan.
+    constexpr quint32 maxBlockBytes = 65536;
+    QHash<quint64, QVector<qsizetype>> namesByParent;
+    result.directoryIndex.resize(static_cast<qsizetype>(file.fileNames.size()));
+    for (qsizetype i = 0; i < result.directoryIndex.size(); ++i) {
+        const auto parent = file.fileNames[static_cast<std::size_t>(i)].parentReference;
+        if (parent && parent != file.reference) namesByParent[parent].append(i);
+    }
+    auto parents = namesByParent.keys();
+    std::sort(parents.begin(), parents.end());
+    int blocksRead = 0;
+    for (qsizetype parentNumber = 0; parentNumber < parents.size(); ++parentNumber) {
+        const quint64 parent = parents.at(parentNumber);
+        const auto& linkedNames = namesByParent[parent];
+        if (parentNumber >= parentLimit) {
+            for (const auto row : linkedNames) result.directoryIndex[row].status = State::Incomplete;
+            continue;
+        }
+        std::vector<std::byte> parentBytes;
+        QString ignored;
+        ntfs::DirectoryIndex index;
+        if (readRecord(volume, parent & kRecordMask, parentBytes, ignored) != RecordResult::Present
+            || !ntfs::ParseDirectoryIndex(parentBytes.data(), parentBytes.size(), volume.info.BytesPerSector,
+                parent, index, ntfs::RecordFormat::FileSystemControl)
+            || index.blockBytes < 512 || index.blockBytes > maxBlockBytes)
+            continue;
+
+        auto remaining = linkedNames;
+        const auto matchNode = [&](const ntfs::DirectoryIndexNode& node, std::optional<quint64> vcn) {
+            for (const auto& key : node.names) {
+                if (key.recordReference != file.reference || key.parentReference != parent) continue;
+                for (auto it = remaining.begin(); it != remaining.end();) {
+                    const auto& name = file.fileNames[static_cast<std::size_t>(*it)];
+                    if (key.nameSpace == name.nameSpace && key.name == name.name) {
+                        result.directoryIndex[*it] = {State::Captured, key, vcn};
+                        it = remaining.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+            }
+        };
+        matchNode(index.root, std::nullopt);
+        bool complete = !index.hasAttributeList;
+        if (!remaining.isEmpty() && !index.root.childVcns.empty()) {
+            SectorBuffer diskBuffer(index.blockBytes + 2U * volume.info.BytesPerSector);
+            std::vector<std::byte> blockBytes;
+            auto pending = index.root.childVcns;
+            QSet<quint64> visited;
+            while (!remaining.isEmpty() && !pending.empty()) {
+                if (blocksRead == blockLimit || pending.size() > static_cast<std::size_t>(blockLimit)) {
+                    complete = false;
+                    break;
+                }
+                const quint64 vcn = pending.back();
+                pending.pop_back();
+                if (visited.contains(vcn)) {
+                    complete = false;
+                    continue;
+                }
+                visited.insert(vcn);
+                ++blocksRead;
+                ntfs::DirectoryIndexNode node;
+                if (!readDirectoryIndexBlock(volume, index, vcn, blockBytes, diskBuffer)
+                    || !ntfs::ParseDirectoryIndexBlock(blockBytes.data(), blockBytes.size(), vcn, parent, node)) {
+                    complete = false;
+                    continue;
+                }
+                matchNode(node, vcn);
+                pending.insert(pending.end(), node.childVcns.begin(), node.childVcns.end());
+            }
+            // The active directory can change while reading its allocated index.
+            // Keep no result from a traversal if its root and mappings moved.
+            std::vector<std::byte> after;
+            if (readRecord(volume, parent & kRecordMask, after, ignored) != RecordResult::Present
+                || after != parentBytes) {
+                for (const auto row : linkedNames) result.directoryIndex[row] = {State::Incomplete, {}, {}};
+                continue;
+            }
+        }
+        for (const auto row : remaining)
+            result.directoryIndex[row].status = complete ? State::NotFound : State::Incomplete;
+    }
 }
 
 // Only the stream identity and run mapping govern a raw MFT scan. FILE headers,
@@ -818,7 +1093,7 @@ QString NtfsFastIndex::fullPath(const NtfsIndexSnapshot& snapshot, quint64 refer
     return {};
 }
 
-NtfsFileInspection NtfsFastIndex::inspectFile(const QString& path)
+NtfsFileInspection NtfsFastIndex::inspectFile(const QString& path, bool correlateSources)
 {
     NtfsFileInspection result;
     result.path = path;
@@ -875,6 +1150,18 @@ NtfsFileInspection NtfsFastIndex::inspectFile(const QString& path)
     }
     result.capturedUtc = QDateTime::currentDateTimeUtc();
     inspectRecordExtensions(volume, bytes, parsed, result);
+    if (correlateSources) {
+        inspectDirectoryEvidence(volume, parsed, result);
+        result.journal = inspectJournal(volume, reference, parsed.standardInfo.usn);
+        std::vector<std::byte> checked;
+        QString ignored;
+        if (readRecord(volume, reference & kRecordMask, checked, ignored) != RecordResult::Present
+            || checked != bytes) {
+            result.witnessWarning = QStringLiteral("补充采样期间目标 MFT 记录发生变化或无法复读。请重新读取后再对照。");
+            result.directoryIndex.clear();
+            result.journal = {};
+        }
+    }
     const FileHandle current = openTarget();
     BY_HANDLE_FILE_INFORMATION after{};
     if (current.value == INVALID_HANDLE_VALUE || !::GetFileInformationByHandle(current.value, &after)
@@ -941,6 +1228,22 @@ QVector<NtfsForensicFinding> summarizeNtfsForensicFindings(const NtfsFileInspect
     append(Kind::NameFlagDifferences, flagDifferences);
     append(Kind::NameParentIdentityMissing, missingParentReferences);
     append(Kind::AttributeListIncomplete, !inspection.extensionsComplete ? 1 : 0);
+    qsizetype missingIndexNames = 0;
+    qsizetype indexTimeDifferences = 0;
+    qsizetype indexFlagDifferences = 0;
+    for (qsizetype i = 0; i < inspection.directoryIndex.size(); ++i) {
+        const auto& evidence = inspection.directoryIndex.at(i);
+        if (evidence.status == NtfsDirectoryEvidenceStatus::NotFound) ++missingIndexNames;
+        if (!evidence.entry || static_cast<std::size_t>(i) >= record.fileNames.size()) continue;
+        const auto& name = record.fileNames[static_cast<std::size_t>(i)];
+        for (std::size_t j = 0; j < name.times.size(); ++j)
+            if (evidence.entry->times[j] != name.times[j]) ++indexTimeDifferences;
+        if (((evidence.entry->attributes ^ name.attributes) & comparableFlags) != 0) ++indexFlagDifferences;
+    }
+    append(Kind::DirectoryIndexNameMissing, missingIndexNames);
+    append(Kind::DirectoryIndexTimeDifferences, indexTimeDifferences);
+    append(Kind::DirectoryIndexFlagDifferences, indexFlagDifferences);
+    append(Kind::JournalIdentityMismatch, inspection.journal.status == NtfsJournalStatus::IdentityMismatch ? 1 : 0);
     return findings;
 }
 } // namespace ks::files
