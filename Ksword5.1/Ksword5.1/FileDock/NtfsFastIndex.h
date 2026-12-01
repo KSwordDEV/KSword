@@ -136,7 +136,8 @@ enum class NtfsForensicFindingKind {
     DirectoryIndexNameMissing,
     DirectoryIndexTimeDifferences,
     DirectoryIndexFlagDifferences,
-    JournalIdentityMismatch
+    JournalIdentityMismatch,
+    AttributeValueInvalid
 };
 
 struct NtfsForensicFinding {

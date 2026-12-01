@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QtEndian>
 #include <QTimeZone>
 
 #include <Aclapi.h>
@@ -161,6 +162,9 @@ namespace
     constexpr UCHAR kFileNeedEa = 0x80U;
     constexpr int kReparseHeaderSize = 8;
     constexpr int kReparseGuidHeaderSize = 24;
+    constexpr qsizetype kMountPointPathFields = 8;
+    constexpr qsizetype kSymlinkPathFields = 12;
+    constexpr quint32 kRelativeSymlinkFlag = 1U;
 
     struct FileFullEaInformation
     {
@@ -187,6 +191,115 @@ namespace
         GUID reparseGuid;
         UCHAR dataBuffer[1];
     };
+
+    [[nodiscard]] bool validLinkPathComponents(const QString& tail, const bool allowDotComponents)
+    {
+        const QStringList components = tail.split(QLatin1Char('\\'));
+        for (qsizetype i = 0; i < components.size(); ++i)
+        {
+            const QString& component = components.at(i);
+            if (component.isEmpty())
+            {
+                if (i + 1 != components.size()) return false;
+                continue;
+            }
+            if (component == QStringLiteral(".") || component == QStringLiteral(".."))
+            {
+                if (!allowDotComponents) return false;
+                continue;
+            }
+            if (component.endsWith(QLatin1Char('.')) || component.endsWith(QLatin1Char(' ')))
+                return false;
+            for (const QChar ch : component)
+            {
+                if (ch.unicode() < 32U || QStringLiteral("<>:\"|?*").contains(ch))
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    // Lexical validation only. Resolving relative dot components or checking
+    // existence would change dangling-link behavior or open the referent.
+    [[nodiscard]] bool normalizeLinkTarget(
+        const ks::file::metadata::ReparsePathKind kind,
+        QString target,
+        QString& normalized)
+    {
+        using ks::file::metadata::ReparsePathKind;
+        if (target.isEmpty() || target.size() > MAXIMUM_REPARSE_DATA_BUFFER_SIZE / 2 ||
+            !target.isValidUtf16())
+            return false;
+        target.replace(QLatin1Char('/'), QLatin1Char('\\'));
+        if (kind == ReparsePathKind::RelativeSymlink)
+        {
+            if (target.startsWith(QLatin1Char('\\')) || !validLinkPathComponents(target, true))
+                return false;
+            normalized = std::move(target);
+            return true;
+        }
+
+        if (target.startsWith(QStringLiteral("\\\\?\\UNC\\"), Qt::CaseInsensitive))
+            target = QStringLiteral("\\\\") + target.mid(8);
+        else if (target.startsWith(QStringLiteral("\\\\?\\")))
+            target.remove(0, 4);
+
+        if (target.startsWith(QStringLiteral("\\\\")))
+        {
+            if (kind != ReparsePathKind::AbsoluteSymlink) return false;
+            const QString tail = target.mid(2);
+            const QStringList components = tail.split(QLatin1Char('\\'));
+            if (components.size() < 2 || components.at(0).isEmpty() || components.at(1).isEmpty() ||
+                components.at(0) == QStringLiteral(".") || components.at(0) == QStringLiteral("..") ||
+                components.at(1) == QStringLiteral(".") || components.at(1) == QStringLiteral("..") ||
+                !validLinkPathComponents(tail, true))
+                return false;
+        }
+        else
+        {
+            if (target.size() < 3 || target.at(1) != QLatin1Char(':') || target.at(2) != QLatin1Char('\\'))
+                return false;
+            const QChar drive = target.at(0).toUpper();
+            if (drive < QLatin1Char('A') || drive > QLatin1Char('Z') ||
+                !validLinkPathComponents(target.mid(3), kind == ReparsePathKind::AbsoluteSymlink))
+                return false;
+            target[0] = drive;
+        }
+        normalized = std::move(target);
+        return true;
+    }
+
+    [[nodiscard]] QString displayLinkTarget(const QString& substituteName)
+    {
+        if (substituteName.startsWith(QStringLiteral("\\??\\UNC\\"), Qt::CaseInsensitive))
+            return QStringLiteral("\\\\") + substituteName.mid(8);
+        if (substituteName.startsWith(QStringLiteral("\\??\\")))
+            return QStringLiteral("\\\\?\\") + substituteName.mid(4);
+        return substituteName;
+    }
+
+    [[nodiscard]] bool readLinkName(
+        const char* bytes, const qsizetype size, const quint16 offset, const quint16 length, QString& name)
+    {
+        if ((offset & 1U) != 0U || (length & 1U) != 0U || offset > size || length > size - offset)
+            return false;
+        QString text(length / 2, Qt::Uninitialized);
+        for (qsizetype i = 0; i < text.size(); ++i)
+        {
+            const auto value = qFromLittleEndian<quint16>(bytes + offset + i * 2);
+            if (value == 0U) return false;
+            text[i] = QChar(value);
+        }
+        if (!text.isValidUtf16()) return false;
+        name = std::move(text);
+        return true;
+    }
+
+    void writeLinkName(char* bytes, const QString& name)
+    {
+        for (qsizetype i = 0; i < name.size(); ++i)
+            qToLittleEndian<quint16>(name.at(i).unicode(), bytes + i * 2);
+    }
 
     [[nodiscard]] std::wstring nativePath(const QString& path)
     {
@@ -616,71 +729,224 @@ namespace
         return ERROR_SUCCESS;
     }
 
+    [[nodiscard]] DWORD queryObjectId(HANDLE handle, FILE_OBJECTID_BUFFER& buffer)
+    {
+        DWORD returned = 0U;
+        if (!::DeviceIoControl(handle, FSCTL_GET_OBJECT_ID, nullptr, 0U, &buffer,
+                sizeof(buffer), &returned, nullptr))
+            return ::GetLastError();
+        return returned == sizeof(buffer) ? ERROR_SUCCESS : ERROR_INVALID_DATA;
+    }
+
+    [[nodiscard]] DWORD writeObjectIdControl(HANDLE handle, DWORD code, void* buffer = nullptr, DWORD size = 0U)
+    {
+        DWORD returned = 0U;
+        return ::DeviceIoControl(handle, code, buffer, size, nullptr, 0U, &returned, nullptr)
+            ? ERROR_SUCCESS : ::GetLastError();
+    }
+
+    [[nodiscard]] bool sameObjectIdBuffer(const FILE_OBJECTID_BUFFER& first, const FILE_OBJECTID_BUFFER& second)
+    {
+        return std::memcmp(&first, &second, sizeof(first)) == 0;
+    }
+
+    [[nodiscard]] DWORD verifyObjectId(HANDLE handle, const FILE_OBJECTID_BUFFER* expected)
+    {
+        FILE_OBJECTID_BUFFER actual{};
+        const DWORD error = queryObjectId(handle, actual);
+        if (expected == nullptr && error == ERROR_FILE_NOT_FOUND) return ERROR_SUCCESS;
+        if (error != ERROR_SUCCESS) return error;
+        return expected != nullptr && sameObjectIdBuffer(actual, *expected) ? ERROR_SUCCESS : ERROR_INVALID_DATA;
+    }
+
+    [[nodiscard]] DWORD checkAvailableObjectId(HANDLE volumeHint, const FILE_OBJECTID_BUFFER& requested)
+    {
+        FILE_ID_DESCRIPTOR id{};
+        id.dwSize = sizeof(id);
+        id.Type = ObjectIdType;
+        static_assert(sizeof(id.ObjectId) == sizeof(requested.ObjectId));
+        std::memcpy(&id.ObjectId, requested.ObjectId, sizeof(id.ObjectId));
+        Handle found(::OpenFileById(volumeHint, &id, 0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, kMetadataOpenFlags));
+        if (found.valid()) return ERROR_DUP_NAME;
+        const DWORD error = ::GetLastError();
+        return error == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : error;
+    }
+
+    // The assignment control requires restore access. Enable the existing
+    // privilege only on a duplicate of this worker's effective token.
+    class ObjectIdRestoreScope final
+    {
+    public:
+        ObjectIdRestoreScope() = default;
+        ObjectIdRestoreScope(const ObjectIdRestoreScope&) = delete;
+        ObjectIdRestoreScope& operator=(const ObjectIdRestoreScope&) = delete;
+
+        ~ObjectIdRestoreScope()
+        {
+            if (m_installed) ::SetThreadToken(nullptr, m_previous.valid() ? m_previous.get() : nullptr);
+        }
+
+        [[nodiscard]] DWORD enable()
+        {
+            HANDLE original = nullptr;
+            if (::OpenThreadToken(::GetCurrentThread(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, TRUE, &original))
+                m_previous.reset(original);
+            else if (::GetLastError() != ERROR_NO_TOKEN) return ::GetLastError();
+
+            Handle processToken;
+            if (!m_previous.valid())
+            {
+                if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &original))
+                    return ::GetLastError();
+                processToken.reset(original);
+            }
+            HANDLE duplicate = nullptr;
+            const HANDLE source = m_previous.valid() ? m_previous.get() : processToken.get();
+            if (!::DuplicateTokenEx(source, TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES | TOKEN_IMPERSONATE,
+                    nullptr, SecurityImpersonation, TokenImpersonation, &duplicate))
+                return ::GetLastError();
+            Handle token(duplicate);
+            TOKEN_PRIVILEGES privileges{};
+            privileges.PrivilegeCount = 1;
+            privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            if (!::LookupPrivilegeValueW(nullptr, SE_RESTORE_NAME, &privileges.Privileges[0].Luid))
+                return ::GetLastError();
+            if (!::AdjustTokenPrivileges(token.get(), FALSE, &privileges, 0U, nullptr, nullptr))
+                return ::GetLastError();
+            const DWORD privilegeError = ::GetLastError();
+            if (privilegeError != ERROR_SUCCESS) return privilegeError;
+            if (!::SetThreadToken(nullptr, token.get())) return ::GetLastError();
+            m_installed = true;
+            return ERROR_SUCCESS;
+        }
+
+    private:
+        Handle m_previous;
+        bool m_installed = false;
+    };
+
     [[nodiscard]] DWORD setObjectId(
         const QString& filePath,
         const bool remove,
-        const QByteArray& objectId)
+        const QByteArray& objectId,
+        const FileIdentity& expectedIdentity,
+        bool* changed = nullptr)
     {
-        DWORD openError = ERROR_SUCCESS;
-        Handle handle = openPath(filePath, GENERIC_READ | GENERIC_WRITE, &openError);
-        if (!handle.valid()) return openError;
-        DWORD returned = 0U;
-        if (remove)
-        {
-            if (::DeviceIoControl(
-                handle.get(), FSCTL_DELETE_OBJECT_ID,
-                nullptr, 0U, nullptr, 0U, &returned, nullptr) == FALSE)
-            {
-                return ::GetLastError();
-            }
-            return ERROR_SUCCESS;
-        }
-        if (objectId.size() != 16 && objectId.size() != static_cast<int>(sizeof(FILE_OBJECTID_BUFFER)))
-        {
+        if (changed) *changed = false;
+        FILE_OBJECTID_BUFFER desired{};
+        if (!remove && objectId.size() != static_cast<qsizetype>(sizeof(desired.ObjectId))
+            && objectId.size() != static_cast<qsizetype>(sizeof(desired)))
             return ERROR_INVALID_DATA;
-        }
-        FILE_OBJECTID_BUFFER buffer{};
-        std::memcpy(
-            buffer.ObjectId,
-            objectId.constData(),
-            static_cast<std::size_t>(std::min<qsizetype>(objectId.size(), 16)));
-        if (objectId.size() == static_cast<int>(sizeof(FILE_OBJECTID_BUFFER)))
+
+        DWORD error = ERROR_SUCCESS;
+        const Handle initial = openPath(filePath, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, &error);
+        if (!initial.valid()) return error;
+        const FileIdentity identity = queryIdentity(initial.get());
+        if (!identity.available || !identityMatches(expectedIdentity, identity)) return ERROR_FILE_INVALID;
+
+        FILE_OBJECTID_BUFFER before{};
+        error = queryObjectId(initial.get(), before);
+        const bool hadId = error == ERROR_SUCCESS;
+        if (!hadId && error != ERROR_FILE_NOT_FOUND) return error;
+        if (remove && !hadId) return ERROR_SUCCESS;
+
+        desired = before; // A 16-byte edit preserves the existing extended fields.
+        if (!remove) std::memcpy(&desired, objectId.constData(), static_cast<std::size_t>(objectId.size()));
+        if (!remove && hadId && std::memcmp(before.ObjectId, desired.ObjectId, sizeof(desired.ObjectId)) == 0)
         {
-            std::memcpy(&buffer, objectId.constData(), sizeof(buffer));
+            if (sameObjectIdBuffer(before, desired)) return ERROR_SUCCESS;
+            error = writeObjectIdControl(initial.get(), FSCTL_SET_OBJECT_ID_EXTENDED,
+                desired.ExtendedInfo, sizeof(desired.ExtendedInfo));
+            if (error != ERROR_SUCCESS) return error;
+            if (changed) *changed = true;
+            return verifyObjectId(initial.get(), &desired);
         }
+
+        if (!remove && hadId)
+        {
+            error = checkAvailableObjectId(initial.get(), desired);
+            if (error != ERROR_SUCCESS) return error;
+        }
+        ObjectIdRestoreScope restoreAccess;
+        error = restoreAccess.enable();
+        if (error != ERROR_SUCCESS) return error;
+
+        const Handle writable = openPath(filePath, GENERIC_READ | GENERIC_WRITE, &error);
+        if (!writable.valid()) return error;
+        if (!identityMatches(identity, queryIdentity(writable.get()))) return ERROR_FILE_INVALID;
+        error = verifyObjectId(writable.get(), hadId ? &before : nullptr);
+        if (error != ERROR_SUCCESS) return error;
+        if (hadId)
+        {
+            if (!remove)
+            {
+                error = checkAvailableObjectId(writable.get(), desired);
+                if (error != ERROR_SUCCESS) return error;
+            }
+            error = writeObjectIdControl(writable.get(), FSCTL_DELETE_OBJECT_ID);
+            if (error != ERROR_SUCCESS) return error;
+            if (changed) *changed = true;
+        }
+        if (remove) return verifyObjectId(writable.get(), nullptr);
+        error = writeObjectIdControl(writable.get(), FSCTL_SET_OBJECT_ID, &desired, sizeof(desired));
+        if (error != ERROR_SUCCESS)
+        {
+            // A volume-wide collision can race the preflight. Restore only if
+            // the slot is still empty; never delete an ID assigned by another writer.
+            if (hadId && verifyObjectId(writable.get(), nullptr) == ERROR_SUCCESS
+                && writeObjectIdControl(writable.get(), FSCTL_SET_OBJECT_ID, &before, sizeof(before)) == ERROR_SUCCESS
+                && verifyObjectId(writable.get(), &before) == ERROR_SUCCESS && changed)
+                *changed = false;
+            return error;
+        }
+        if (changed) *changed = true;
+        return verifyObjectId(writable.get(), &desired);
+    }
+
+    [[nodiscard]] QByteArray readRawReparseDataOnHandle(const HANDLE handle, DWORD* errorOut)
+    {
+        QByteArray buffer(MAXIMUM_REPARSE_DATA_BUFFER_SIZE, '\0');
+        DWORD returned = 0U;
         if (::DeviceIoControl(
-            handle.get(), FSCTL_SET_OBJECT_ID,
-            &buffer, sizeof(buffer), nullptr, 0U, &returned, nullptr) == FALSE)
+            handle, FSCTL_GET_REPARSE_POINT,
+            nullptr, 0U, buffer.data(), static_cast<DWORD>(buffer.size()), &returned, nullptr) == FALSE)
         {
-            const DWORD setError = ::GetLastError();
-            if (setError != ERROR_OBJECT_ALREADY_EXISTS)
-            {
-                return setError;
-            }
-            if (::DeviceIoControl(
-                handle.get(), FSCTL_DELETE_OBJECT_ID,
-                nullptr, 0U, nullptr, 0U, &returned, nullptr) == FALSE)
-            {
-                return ::GetLastError();
-            }
-            if (::DeviceIoControl(
-                handle.get(), FSCTL_SET_OBJECT_ID,
-                &buffer, sizeof(buffer), nullptr, 0U, &returned, nullptr) == FALSE)
-            {
-                return ::GetLastError();
-            }
+            if (errorOut != nullptr) *errorOut = ::GetLastError();
+            return {};
         }
-        return ERROR_SUCCESS;
+        if (returned < static_cast<DWORD>(kReparseHeaderSize) || returned > static_cast<DWORD>(buffer.size()))
+        {
+            if (errorOut != nullptr) *errorOut = ERROR_INVALID_REPARSE_DATA;
+            return {};
+        }
+        buffer.resize(static_cast<qsizetype>(returned));
+        if (errorOut != nullptr) *errorOut = ERROR_SUCCESS;
+        return buffer;
     }
 
     [[nodiscard]] DWORD setRawReparseData(
         const QString& filePath,
         const bool remove,
-        const QByteArray& rawBuffer)
+        const QByteArray& rawBuffer,
+        const FileIdentity* expectedIdentity = nullptr,
+        const QByteArray* expectedPrevious = nullptr,
+        bool* wroteOut = nullptr)
     {
+        if (wroteOut != nullptr) *wroteOut = false;
         DWORD openError = ERROR_SUCCESS;
         Handle handle = openPath(filePath, GENERIC_READ | GENERIC_WRITE, &openError);
         if (!handle.valid()) return openError;
+        if (expectedIdentity != nullptr &&
+            (!expectedIdentity->available || !identityMatches(*expectedIdentity, queryIdentity(handle.get()))))
+            return ERROR_FILE_INVALID;
+        if (expectedPrevious != nullptr)
+        {
+            DWORD readError = ERROR_SUCCESS;
+            const QByteArray current = readRawReparseDataOnHandle(handle.get(), &readError);
+            if (readError != ERROR_SUCCESS) return readError;
+            if (current != *expectedPrevious) return ERROR_REVISION_MISMATCH;
+        }
         DWORD returned = 0U;
         if (remove)
         {
@@ -733,6 +999,14 @@ namespace
             nullptr, 0U, &returned, nullptr) == FALSE)
         {
             return ::GetLastError();
+        }
+        if (wroteOut != nullptr) *wroteOut = true;
+        if (expectedPrevious != nullptr)
+        {
+            DWORD readError = ERROR_SUCCESS;
+            const QByteArray actual = readRawReparseDataOnHandle(handle.get(), &readError);
+            if (readError != ERROR_SUCCESS) return readError;
+            if (actual != rawBuffer) return ERROR_WRITE_FAULT;
         }
         return ERROR_SUCCESS;
     }
@@ -1344,11 +1618,11 @@ namespace
         const QString& originalPath,
         const int index,
         const BackupState& state,
-        QString* backupPathOut)
+        QString* backupPathOut,
+        const bool linkMetadataOnly)
     {
-        const QFileInfo info(originalPath);
         const QString baseName = safeBackupName(originalPath, index);
-        if (info.isFile())
+        if (!linkMetadataOnly && QFileInfo(originalPath).isFile())
         {
             const QString backupPath = QDir(backupRoot).filePath(
                 baseName + QStringLiteral(".file-backup"));
@@ -1389,7 +1663,8 @@ namespace
         const QString& currentPath,
         const QString& backupPath,
         const BackupState& state,
-        const QStringList& createdHardLinks)
+        const QStringList& createdHardLinks,
+        const bool restoreReparse)
     {
         for (const QString& hardLinkPath : createdHardLinks)
         {
@@ -1470,18 +1745,21 @@ namespace
             return false;
         }
 
-        DWORD currentReparseError = ERROR_SUCCESS;
-        const QByteArray currentReparse =
-            ks::file::metadata::readRawReparseData(restorePath, &currentReparseError);
-        if (!state.rawReparse.isEmpty())
+        if (restoreReparse)
         {
-            if (setRawReparseData(restorePath, false, state.rawReparse) != ERROR_SUCCESS)
-                return false;
-        }
-        else if (currentReparseError == ERROR_SUCCESS && !currentReparse.isEmpty())
-        {
-            if (setRawReparseData(restorePath, true, currentReparse) != ERROR_SUCCESS)
-                return false;
+            DWORD currentReparseError = ERROR_SUCCESS;
+            const QByteArray currentReparse =
+                ks::file::metadata::readRawReparseData(restorePath, &currentReparseError);
+            if (!state.rawReparse.isEmpty())
+            {
+                if (setRawReparseData(restorePath, false, state.rawReparse) != ERROR_SUCCESS)
+                    return false;
+            }
+            else if (currentReparseError == ERROR_SUCCESS && !currentReparse.isEmpty())
+            {
+                if (setRawReparseData(restorePath, true, currentReparse) != ERROR_SUCCESS)
+                    return false;
+            }
         }
 
         DWORD currentObjectIdError = ERROR_SUCCESS;
@@ -1489,12 +1767,12 @@ namespace
             ks::file::metadata::readObjectId(restorePath, &currentObjectIdError);
         if (!state.objectId.isEmpty())
         {
-            if (setObjectId(restorePath, false, state.objectId) != ERROR_SUCCESS)
+            if (setObjectId(restorePath, false, state.objectId, restorePatch.snapshot.identity) != ERROR_SUCCESS)
                 return false;
         }
         else if (currentObjectIdError == ERROR_SUCCESS && !currentObjectId.isEmpty())
         {
-            if (setObjectId(restorePath, true, {}) != ERROR_SUCCESS)
+            if (setObjectId(restorePath, true, {}, restorePatch.snapshot.identity) != ERROR_SUCCESS)
                 return false;
         }
 
@@ -1689,7 +1967,8 @@ FileSnapshot ks::file::metadata::readFileSnapshot(const QString& filePath)
     snapshot.win32Error = ERROR_SUCCESS;
     snapshot.identity = queryIdentity(handle.get());
     snapshot.directory = (snapshot.basicInfo.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U;
-    snapshot.embeddedSignature = !snapshot.directory && hasEmbeddedCertificate(filePath);
+    snapshot.embeddedSignature = !snapshot.directory &&
+        (snapshot.basicInfo.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0U && hasEmbeddedCertificate(filePath);
     return snapshot;
 }
 
@@ -1966,19 +2245,101 @@ QByteArray ks::file::metadata::readRawReparseData(const QString& filePath, DWORD
         if (errorOut != nullptr) *errorOut = openError;
         return {};
     }
-    QByteArray buffer(MAXIMUM_REPARSE_DATA_BUFFER_SIZE, '\0');
-    DWORD returned = 0U;
-    if (::DeviceIoControl(
-        handle.get(), FSCTL_GET_REPARSE_POINT,
-        nullptr, 0U, buffer.data(), static_cast<DWORD>(buffer.size()),
-        &returned, nullptr) == FALSE)
+    return readRawReparseDataOnHandle(handle.get(), errorOut);
+}
+
+DWORD ks::file::metadata::parseReparsePath(const QByteArray& rawBuffer, ReparsePathInfo& out)
+{
+    out = {};
+    if (rawBuffer.size() < kReparseHeaderSize || rawBuffer.size() > MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
+        return ERROR_INVALID_REPARSE_DATA;
+
+    const char* bytes = rawBuffer.constData();
+    const quint32 tag = qFromLittleEndian<quint32>(bytes);
+    const bool symlink = tag == IO_REPARSE_TAG_SYMLINK;
+    if (!symlink && tag != IO_REPARSE_TAG_MOUNT_POINT) return ERROR_NOT_SUPPORTED;
+
+    const qsizetype pathFields = symlink ? kSymlinkPathFields : kMountPointPathFields;
+    const qsizetype dataSize = qFromLittleEndian<quint16>(bytes + 4);
+    if (dataSize < pathFields || dataSize != rawBuffer.size() - kReparseHeaderSize)
+        return ERROR_INVALID_REPARSE_DATA;
+
+    const char* fields = bytes + kReparseHeaderSize;
+    ReparsePathInfo parsed;
+    if (symlink)
     {
-        if (errorOut != nullptr) *errorOut = ::GetLastError();
-        return {};
+        const quint32 flags = qFromLittleEndian<quint32>(fields + 8);
+        if (flags != 0U && flags != kRelativeSymlinkFlag) return ERROR_INVALID_REPARSE_DATA;
+        parsed.kind = flags == kRelativeSymlinkFlag ? ReparsePathKind::RelativeSymlink : ReparsePathKind::AbsoluteSymlink;
     }
-    buffer.resize(static_cast<int>(returned));
-    if (errorOut != nullptr) *errorOut = ERROR_SUCCESS;
-    return buffer;
+    const char* paths = fields + pathFields;
+    const qsizetype pathBytes = dataSize - pathFields;
+    if ((pathBytes & 1) != 0 ||
+        !readLinkName(paths, pathBytes, qFromLittleEndian<quint16>(fields),
+            qFromLittleEndian<quint16>(fields + 2), parsed.substituteName) || parsed.substituteName.isEmpty() ||
+        !readLinkName(paths, pathBytes, qFromLittleEndian<quint16>(fields + 4),
+            qFromLittleEndian<quint16>(fields + 6), parsed.printName))
+        return ERROR_INVALID_REPARSE_DATA;
+
+    parsed.target = displayLinkTarget(parsed.substituteName);
+    QString normalized;
+    if (normalizeLinkTarget(parsed.kind, parsed.target, normalized))
+    {
+        parsed.target = std::move(normalized);
+        parsed.editable = true;
+    }
+    out = std::move(parsed);
+    return ERROR_SUCCESS;
+}
+
+DWORD ks::file::metadata::buildReparsePathPatch(
+    const QByteArray& existingRaw, const QString& target, ReparsePatch& out)
+{
+    out = {};
+    ReparsePathInfo existing;
+    const DWORD parseError = parseReparsePath(existingRaw, existing);
+    if (parseError != ERROR_SUCCESS) return parseError;
+    if (!existing.editable) return ERROR_NOT_SUPPORTED;
+
+    QString printName;
+    if (!normalizeLinkTarget(existing.kind, target, printName)) return ERROR_INVALID_NAME;
+    if (printName == existing.target) return ERROR_SUCCESS;
+
+    const bool symlink = existing.kind != ReparsePathKind::Junction;
+    const bool relative = existing.kind == ReparsePathKind::RelativeSymlink;
+    QString substituteName = printName;
+    if (!relative)
+    {
+        if (printName.startsWith(QStringLiteral("\\\\")))
+            substituteName = QStringLiteral("\\??\\UNC\\") + printName.mid(2);
+        else
+            substituteName.prepend(QStringLiteral("\\??\\"));
+    }
+
+    const qsizetype fieldsSize = symlink ? kSymlinkPathFields : kMountPointPathFields;
+    const qsizetype substituteBytes = substituteName.size() * 2;
+    const qsizetype printBytes = printName.size() * 2;
+    const qsizetype printOffset = substituteBytes + 2; // Each UTF-16 name has a trailing NUL.
+    const qsizetype dataSize = fieldsSize + printOffset + printBytes + 2;
+    if (dataSize > MAXIMUM_REPARSE_DATA_BUFFER_SIZE - kReparseHeaderSize)
+        return ERROR_FILENAME_EXCED_RANGE;
+
+    QByteArray generated(kReparseHeaderSize + dataSize, '\0');
+    char* bytes = generated.data();
+    qToLittleEndian<quint32>(symlink ? IO_REPARSE_TAG_SYMLINK : IO_REPARSE_TAG_MOUNT_POINT, bytes);
+    qToLittleEndian<quint16>(static_cast<quint16>(dataSize), bytes + 4);
+    char* fields = bytes + kReparseHeaderSize;
+    qToLittleEndian<quint16>(static_cast<quint16>(substituteBytes), fields + 2);
+    qToLittleEndian<quint16>(static_cast<quint16>(printOffset), fields + 4);
+    qToLittleEndian<quint16>(static_cast<quint16>(printBytes), fields + 6);
+    if (symlink) qToLittleEndian<quint32>(relative ? kRelativeSymlinkFlag : 0U, fields + 8);
+    writeLinkName(fields + fieldsSize, substituteName);
+    writeLinkName(fields + fieldsSize + printOffset, printName);
+
+    out.update = true;
+    out.rawBuffer = std::move(generated);
+    out.expectedPreviousRaw = existingRaw;
+    return ERROR_SUCCESS;
 }
 
 QByteArray ks::file::metadata::readObjectId(const QString& filePath, DWORD* errorOut)
@@ -1991,12 +2352,10 @@ QByteArray ks::file::metadata::readObjectId(const QString& filePath, DWORD* erro
         return {};
     }
     FILE_OBJECTID_BUFFER buffer{};
-    DWORD returned = 0U;
-    if (::DeviceIoControl(
-        handle.get(), FSCTL_GET_OBJECT_ID,
-        nullptr, 0U, &buffer, sizeof(buffer), &returned, nullptr) == FALSE)
+    const DWORD status = queryObjectId(handle.get(), buffer);
+    if (status != ERROR_SUCCESS)
     {
-        if (errorOut != nullptr) *errorOut = ::GetLastError();
+        if (errorOut != nullptr) *errorOut = status;
         return {};
     }
     if (errorOut != nullptr) *errorOut = ERROR_SUCCESS;
@@ -2182,6 +2541,22 @@ ks::file::metadata::TransactionResult ks::file::metadata::executeTransaction(
         TargetResult target;
         target.originalPath = patch.originalPath;
         target.finalPath = patch.originalPath;
+        const bool typedReparse = patch.reparse.update && !patch.reparse.expectedPreviousRaw.isEmpty();
+        bool typedReparseOnly = false;
+        if (typedReparse)
+        {
+            // A link manifest can restore link metadata, not PE bytes at a referent.
+            if (!patch.peResources.isEmpty() || patch.signatureDisposition == SignatureDisposition::RemoveEmbedded)
+            {
+                appendOperation(&target, QStringLiteral("reparse"), ERROR_NOT_SUPPORTED, false);
+                transaction.targets.push_back(target);
+                allSucceeded = false;
+                continue;
+            }
+            TargetPatch otherChanges = patch;
+            otherChanges.reparse = {};
+            typedReparseOnly = otherChanges.empty();
+        }
 
         BackupState backupState;
         backupState.snapshot = readFileSnapshot(patch.originalPath);
@@ -2205,27 +2580,56 @@ ks::file::metadata::TransactionResult ks::file::metadata::executeTransaction(
 
         DWORD reparseError = ERROR_SUCCESS;
         backupState.rawReparse = readRawReparseData(patch.originalPath, &reparseError);
-        DWORD objectIdError = ERROR_SUCCESS;
-        backupState.objectId = readObjectId(patch.originalPath, &objectIdError);
-        backupState.securitySddl = readSecuritySddl(
-            patch.originalPath,
-            &backupState.securityInformation);
-        DWORD backupStreamError = ERROR_SUCCESS;
-        const QList<StreamEntry> backupStreams =
-            enumerateStreams(patch.originalPath, &backupStreamError);
-        if (backupStreamError == ERROR_SUCCESS)
+        if (typedReparse)
         {
-            for (const StreamEntry& stream : backupStreams)
+            DWORD validationError = reparseError;
+            if (validationError == ERROR_SUCCESS && backupState.rawReparse != patch.reparse.expectedPreviousRaw)
+                validationError = ERROR_REVISION_MISMATCH;
+            if (validationError == ERROR_SUCCESS)
             {
-                DWORD readError = ERROR_SUCCESS;
-                const QByteArray data = readStream(patch.originalPath, stream.name, &readError);
-                if (readError == ERROR_SUCCESS)
-                    backupState.streams.push_back(qMakePair(stream.name, data));
+                ReparsePathInfo oldLink;
+                ReparsePathInfo newLink;
+                if (patch.reparse.remove || !backupState.snapshot.identity.available ||
+                    parseReparsePath(backupState.rawReparse, oldLink) != ERROR_SUCCESS || !oldLink.editable ||
+                    parseReparsePath(patch.reparse.rawBuffer, newLink) != ERROR_SUCCESS || !newLink.editable ||
+                    oldLink.kind != newLink.kind)
+                    validationError = ERROR_INVALID_REPARSE_DATA;
+            }
+            if (validationError != ERROR_SUCCESS)
+            {
+                appendOperation(&target, QStringLiteral("reparse"), validationError, false);
+                transaction.targets.push_back(target);
+                allSucceeded = false;
+                continue;
             }
         }
-        DWORD backupEaError = ERROR_SUCCESS;
-        backupState.extendedAttributes =
-            enumerateExtendedAttributes(patch.originalPath, &backupEaError);
+        if (!typedReparseOnly)
+        {
+            DWORD objectIdError = ERROR_SUCCESS;
+            backupState.objectId = readObjectId(patch.originalPath, &objectIdError);
+            if (patch.objectId.update && objectIdError != ERROR_SUCCESS && objectIdError != ERROR_FILE_NOT_FOUND)
+            {
+                appendOperation(&target, QStringLiteral("object-id"), objectIdError, false);
+                transaction.targets.push_back(target);
+                allSucceeded = false;
+                continue;
+            }
+            backupState.securitySddl = readSecuritySddl(patch.originalPath, &backupState.securityInformation);
+            DWORD backupStreamError = ERROR_SUCCESS;
+            const QList<StreamEntry> backupStreams = enumerateStreams(patch.originalPath, &backupStreamError);
+            if (backupStreamError == ERROR_SUCCESS)
+            {
+                for (const StreamEntry& stream : backupStreams)
+                {
+                    DWORD readError = ERROR_SUCCESS;
+                    const QByteArray data = readStream(patch.originalPath, stream.name, &readError);
+                    if (readError == ERROR_SUCCESS)
+                        backupState.streams.push_back(qMakePair(stream.name, data));
+                }
+            }
+            DWORD backupEaError = ERROR_SUCCESS;
+            backupState.extendedAttributes = enumerateExtendedAttributes(patch.originalPath, &backupEaError);
+        }
 
         if (patch.highRisk() && !options.createBackup)
         {
@@ -2242,7 +2646,8 @@ ks::file::metadata::TransactionResult ks::file::metadata::executeTransaction(
                 patch.originalPath,
                 static_cast<int>(patchIndex),
                 backupState,
-                &target.backupPath);
+                &target.backupPath,
+                typedReparse);
             appendOperation(&target, QStringLiteral("backup"), backupError, backupError == ERROR_SUCCESS);
             if (backupError != ERROR_SUCCESS)
             {
@@ -2254,6 +2659,8 @@ ks::file::metadata::TransactionResult ks::file::metadata::executeTransaction(
         }
 
         DWORD firstError = ERROR_SUCCESS;
+        bool objectIdUnchangedOnFailure = false;
+        bool typedReparseWritten = false;
         QStringList createdHardLinks;
         const auto execute = [&target, &firstError](
             const QString& operation,
@@ -2362,12 +2769,13 @@ ks::file::metadata::TransactionResult ks::file::metadata::executeTransaction(
                     return setIntegrityStream(target.finalPath, patch.integrityStream == ChangeState::Enabled);
                 });
         }
-        if (patch.objectId.update)
+        if (patch.objectId.update && firstError == ERROR_SUCCESS)
         {
-            execute(QStringLiteral("object-id"), [&]()
-                {
-                    return setObjectId(target.finalPath, patch.objectId.remove, patch.objectId.objectId);
-                });
+            bool changed = false;
+            firstError = setObjectId(target.finalPath, patch.objectId.remove, patch.objectId.objectId,
+                backupState.snapshot.identity, &changed);
+            objectIdUnchangedOnFailure = firstError != ERROR_SUCCESS && !changed;
+            appendOperation(&target, QStringLiteral("object-id"), firstError, firstError == ERROR_SUCCESS);
         }
         for (const QString& hardLinkPath : patch.hardLinkPaths)
         {
@@ -2378,13 +2786,18 @@ ks::file::metadata::TransactionResult ks::file::metadata::executeTransaction(
                     return error;
                 });
         }
-        if (patch.reparse.update)
+        if (patch.reparse.update && firstError == ERROR_SUCCESS)
         {
             const QByteArray rawData = patch.reparse.remove
                 ? backupState.rawReparse
                 : patch.reparse.rawBuffer;
             execute(QStringLiteral("reparse"), [&]()
                 {
+                    if (typedReparse)
+                    {
+                        return setRawReparseData(target.finalPath, false, rawData, &backupState.snapshot.identity,
+                            &patch.reparse.expectedPreviousRaw, &typedReparseWritten);
+                    }
                     return setRawReparseData(target.finalPath, patch.reparse.remove, rawData);
                 });
         }
@@ -2403,15 +2816,38 @@ ks::file::metadata::TransactionResult ks::file::metadata::executeTransaction(
                 });
         }
 
+        const auto tryRollback = [&]()
+        {
+            if (typedReparse)
+            {
+                // Link replacement or another writer must not turn rollback into
+                // an overwrite of data which this transaction did not write.
+                const FileSnapshot current = readFileSnapshot(target.finalPath);
+                if (!current.ok || !identityMatches(backupState.snapshot.identity, current.identity)) return false;
+                if (typedReparseWritten && setRawReparseData(target.finalPath, false, backupState.rawReparse,
+                    &backupState.snapshot.identity, &patch.reparse.rawBuffer) != ERROR_SUCCESS) return false;
+                if (typedReparseOnly) return typedReparseWritten;
+            }
+            return rollbackTarget(target.originalPath, target.finalPath, target.backupPath, backupState,
+                createdHardLinks, !typedReparse);
+        };
         if (firstError != ERROR_SUCCESS)
         {
+            const bool previousMutation = std::any_of(target.operations.cbegin(), target.operations.cend(),
+                [](const OperationResult& result)
+                {
+                    return result.ok && result.operation != QStringLiteral("identity")
+                        && result.operation != QStringLiteral("backup");
+                });
+            if ((objectIdUnchangedOnFailure || (typedReparseOnly && !typedReparseWritten)) && !previousMutation)
+            {
+                target.ok = false;
+                allSucceeded = false;
+                transaction.targets.push_back(target);
+                continue;
+            }
             target.rollbackAttempted = options.createBackup;
-            target.rollbackOk = options.createBackup && rollbackTarget(
-                target.originalPath,
-                target.finalPath,
-                target.backupPath,
-                backupState,
-                createdHardLinks);
+            target.rollbackOk = options.createBackup && tryRollback();
             appendOperation(
                 &target,
                 QStringLiteral("rollback"),
@@ -2440,12 +2876,7 @@ ks::file::metadata::TransactionResult ks::file::metadata::executeTransaction(
             if (!target.ok)
             {
                 target.rollbackAttempted = options.createBackup;
-                target.rollbackOk = options.createBackup && rollbackTarget(
-                    target.originalPath,
-                    target.finalPath,
-                    target.backupPath,
-                    backupState,
-                    createdHardLinks);
+                target.rollbackOk = options.createBackup && tryRollback();
                 appendOperation(
                     &target,
                     QStringLiteral("rollback"),

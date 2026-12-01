@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace ks::files::ntfs
@@ -49,6 +50,77 @@ namespace ks::files::ntfs
         std::optional<std::uint64_t> usn;
     };
 
+    enum class AttributeValueDecodeStatus { NotApplicable, Nonresident, Decoded, Invalid, Limited };
+
+    struct ParsedObjectId
+    {
+        std::array<std::byte, 16> objectId{};
+        // The on-record value can contain only the ID. Preserve optional data
+        // as bytes since Windows permits user-defined extended information.
+        std::optional<std::array<std::byte, 48>> extendedData;
+    };
+
+    struct ParsedEaInformation
+    {
+        std::uint16_t packedBytes = 0;
+        std::uint16_t requiredCount = 0;
+        std::uint32_t unpackedBytes = 0;
+    };
+
+    struct ParsedEaEntry
+    {
+        std::string name; // Exact EA name bytes; no locale-dependent conversion.
+        std::uint8_t flags = 0;
+        std::uint16_t valueBytes = 0;
+        std::vector<std::byte> valuePreview;
+    };
+
+    struct ParsedEaList
+    {
+        std::vector<ParsedEaEntry> entries;
+        std::size_t totalEntries = 0; // Verified entries, including those beyond preview limit.
+    };
+
+    struct ParsedReparsePoint
+    {
+        std::uint32_t tag = 0;
+        std::uint16_t dataBytes = 0;
+        std::uint16_t reserved = 0;
+        std::optional<std::array<std::byte, 16>> guid;
+        std::optional<std::uint32_t> flags; // Present for a Windows symbolic link.
+        std::optional<std::u16string> substituteName;
+        std::optional<std::u16string> printName;
+    };
+
+    struct ParsedVolumeName
+    {
+        std::u16string name;
+    };
+
+    struct ParsedVolumeInformation
+    {
+        std::uint8_t majorVersion = 0;
+        std::uint8_t minorVersion = 0;
+        std::uint16_t flags = 0;
+    };
+
+    struct DataExtent
+    {
+        std::uint64_t startVcn = 0;
+        std::uint64_t startLcn = 0;
+        std::uint64_t clusterCount = 0;
+        bool sparse = false;
+    };
+
+    struct ParsedMappingPairs
+    {
+        std::size_t totalExtents = 0;
+        std::vector<DataExtent> preview;
+    };
+
+    using DecodedAttributeValue = std::variant<std::monostate, ParsedObjectId, ParsedEaInformation,
+        ParsedEaList, ParsedReparsePoint, ParsedVolumeName, ParsedVolumeInformation, ParsedMappingPairs>;
+
     struct ParsedAttribute
     {
         std::uint64_t recordReference = 0;
@@ -72,6 +144,8 @@ namespace ks::files::ntfs
         std::u16string name;
         // First 64 bytes of the value of a resident attribute.
         std::vector<std::byte> residentPreview;
+        AttributeValueDecodeStatus valueDecodeStatus = AttributeValueDecodeStatus::NotApplicable;
+        DecodedAttributeValue decodedValue;
     };
 
     struct ParsedAttributeListEntry
@@ -132,14 +206,6 @@ namespace ks::files::ntfs
     // Requires forensic details on both logical records. The extension's full
     // reference, back-reference and attribute directory must match the base list.
     bool MatchesAttributeListRecord(const ParsedRecord& base, const ParsedRecord& extension);
-
-    struct DataExtent
-    {
-        std::uint64_t startVcn = 0;
-        std::uint64_t startLcn = 0;
-        std::uint64_t clusterCount = 0;
-        bool sparse = false;
-    };
 
     struct MftStreamPart
     {

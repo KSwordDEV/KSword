@@ -396,9 +396,121 @@ static void Test4Kn()
     assert(parts[0].extents[0].startLcn == 0xa55a);
 }
 
+static Bytes ResidentEa(const std::string& name, const Bytes& value, unsigned flags, bool withSpan)
+{
+    Bytes out((8 + name.size() + 1 + value.size() + 3U) & ~std::size_t{3});
+    Put(out, 0, withSpan ? out.size() : 0, 4);
+    Put(out, 4, flags, 1);
+    Put(out, 5, name.size(), 1);
+    Put(out, 6, value.size(), 2);
+    for (std::size_t i = 0; i < name.size(); ++i) out[8 + i] = static_cast<std::byte>(name[i]);
+    std::copy(value.begin(), value.end(), out.begin() + 8 + name.size() + 1);
+    return out;
+}
+
+static void TestAdditionalAttributeValues()
+{
+    using Status = AttributeValueDecodeStatus;
+    ParsedRecord parsed;
+    const auto decode = [&parsed](const Bytes& record) {
+        assert(ParseRecord(record.data(), record.size(), 512, 5, parsed, RecordFormat::RawDisk, true));
+    };
+    Bytes objectId(64);
+    for (std::size_t i = 0; i < objectId.size(); ++i) Put(objectId, i, i, 1);
+    Bytes eaInfo(8);
+    Put(eaInfo, 0, 166, 2);
+    Put(eaInfo, 2, 1, 2);
+    Put(eaInfo, 4, 172, 4);
+    const auto firstEa = ResidentEa("AUTH", Bytes(145, std::byte{0x5A}), 0x80U, true);
+    const auto secondEa = ResidentEa("X", Bytes{std::byte{0x22}, std::byte{0xFE}}, 0, false);
+    auto list = firstEa;
+    list.insert(list.end(), secondEa.begin(), secondEa.end());
+    Bytes link(28);
+    Put(link, 0, 0xA000000CU, 4);
+    Put(link, 4, 20, 2);
+    Put(link, 10, 4, 2);
+    Put(link, 12, 4, 2);
+    Put(link, 14, 4, 2);
+    Put(link, 16, 1, 4);
+    Put(link, 20, u'目', 2);
+    Put(link, 22, u'标', 2);
+    Put(link, 24, u'别', 2);
+    Put(link, 26, u'名', 2);
+    Bytes volumeName(4);
+    Put(volumeName, 0, u'卷', 2);
+    Put(volumeName, 2, u'名', 2);
+    Bytes volumeInfo(12);
+    Put(volumeInfo, 8, 3, 1);
+    Put(volumeInfo, 9, 1, 1);
+    Put(volumeInfo, 10, 0x8001U, 2);
+    decode(Record({Resident(0x40, objectId), Resident(0x60, volumeName), Resident(0x70, volumeInfo),
+        Resident(0xC0, link), Resident(0xD0, eaInfo), Resident(0xE0, list)}));
+    for (const auto& attr : parsed.attributeDirectory) assert(attr.valueDecodeStatus == Status::Decoded);
+    const auto& object = std::get<ParsedObjectId>(parsed.attributeDirectory.at(0).decodedValue);
+    assert(object.objectId[15] == std::byte{15} && object.extendedData->back() == std::byte{63});
+    assert(std::get<ParsedVolumeName>(parsed.attributeDirectory.at(1).decodedValue).name == u"卷名");
+    const auto& vi = std::get<ParsedVolumeInformation>(parsed.attributeDirectory.at(2).decodedValue);
+    assert(vi.majorVersion == 3 && vi.minorVersion == 1 && vi.flags == 0x8001U);
+    const auto& reparse = std::get<ParsedReparsePoint>(parsed.attributeDirectory.at(3).decodedValue);
+    assert(reparse.flags == 1 && reparse.substituteName == u"目标" && reparse.printName == u"别名");
+    const auto& sizes = std::get<ParsedEaInformation>(parsed.attributeDirectory.at(4).decodedValue);
+    assert(sizes.packedBytes == 166 && sizes.requiredCount == 1 && sizes.unpackedBytes == 172);
+    const auto& eas = std::get<ParsedEaList>(parsed.attributeDirectory.at(5).decodedValue);
+    assert(eas.totalEntries == 2 && eas.entries.size() == 2);
+    assert(eas.entries[0].name == "AUTH" && eas.entries[0].flags == 0x80U && eas.entries[0].valueBytes == 145);
+    assert(eas.entries[0].valuePreview.size() == 128 && eas.entries[0].valuePreview.back() == std::byte{0x5A});
+    assert(eas.entries[1].name == "X" && eas.entries[1].valuePreview.back() == std::byte{0xFE});
+
+    Bytes guidReparse(27);
+    Put(guidReparse, 0, 0x00001234U, 4);
+    Put(guidReparse, 4, 3, 2);
+    Put(guidReparse, 23, 0xF1, 1);
+    auto nonresidentEa = Nonresident();
+    Put(nonresidentEa, 0, 0xE0, 4);
+    const auto noOptIn = Record({Resident(0x40, Bytes(16)), Resident(0xC0, guidReparse), nonresidentEa});
+    assert(ParseRecord(noOptIn.data(), noOptIn.size(), 512, 5, parsed));
+    assert(parsed.attributeDirectory.empty());
+    decode(noOptIn);
+    assert(!std::get<ParsedObjectId>(parsed.attributeDirectory.at(0).decodedValue).extendedData);
+    assert(std::get<ParsedReparsePoint>(parsed.attributeDirectory.at(1).decodedValue).guid->back() == std::byte{0xF1});
+    assert(parsed.attributeDirectory.at(2).valueDecodeStatus == Status::Nonresident);
+
+    Put(link, 12, 7, 2); // Odd offset cannot identify a UTF-16 path.
+    list.at(firstEa.size() + 9) = std::byte{0x66}; // Lose the second EA's required name terminator.
+    decode(Record({Resident(0x10, Bytes(72)), Resident(0x40, Bytes(17)), Resident(0xC0, link),
+        Resident(0xD0, Bytes(7)), Resident(0xE0, list)}));
+    assert(parsed.standardTimesKnown);
+    for (std::size_t i = 1; i < parsed.attributeDirectory.size(); ++i)
+        assert(parsed.attributeDirectory.at(i).valueDecodeStatus == Status::Invalid);
+    assert(std::get<ParsedEaList>(parsed.attributeDirectory.at(4).decodedValue).totalEntries == 1);
+    assert(parsed.attributeDirectory.at(4).residentPreview.size() == 64);
+
+    auto repeatEa = ResidentEa("A", Bytes{std::byte{1}}, 0, true);
+    Bytes manyEas;
+    for (int i = 0; i < 129; ++i) manyEas.insert(manyEas.end(), repeatEa.begin(), repeatEa.end());
+    decode(Record4Kn({Resident(0xE0, manyEas)}));
+    assert(parsed.attributeDirectory[0].valueDecodeStatus == Status::Limited);
+    const auto& limited = std::get<ParsedEaList>(parsed.attributeDirectory[0].decodedValue);
+    assert(limited.totalEntries == 129 && limited.entries.size() == 128);
+
+    auto indexAllocation = Nonresident();
+    Put(indexAllocation, 0, 0xA0, 4);
+    Put(indexAllocation, 64, 0x01, 1); // Sparse run, 4 clusters.
+    Put(indexAllocation, 66, 0, 1);
+    auto brokenMapping = Nonresident();
+    Put(brokenMapping, 65, 5, 1); // Run exceeds the advertised VCN interval.
+    decode(Record({brokenMapping, indexAllocation}));
+    assert(parsed.attributeDirectory.at(0).valueDecodeStatus == Status::Invalid);
+    assert(parsed.attributeDirectory.at(1).valueDecodeStatus == Status::Decoded);
+    const auto& mapping = std::get<ParsedMappingPairs>(parsed.attributeDirectory.at(1).decodedValue);
+    assert(mapping.totalExtents == 1 && mapping.preview.size() == 1);
+    assert(mapping.preview[0].sparse && mapping.preview[0].clusterCount == 4 && mapping.preview[0].startVcn == 0);
+}
+
 int main()
 {
     TestDirectoryIndex();
+    TestAdditionalAttributeValues();
     TestNonresidentContinuations();
     ParsedRecord parsed;
     const auto data = Resident(0x80, Bytes(17));

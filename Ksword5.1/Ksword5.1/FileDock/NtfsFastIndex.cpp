@@ -1244,6 +1244,10 @@ QVector<NtfsForensicFinding> summarizeNtfsForensicFindings(const NtfsFileInspect
     append(Kind::DirectoryIndexTimeDifferences, indexTimeDifferences);
     append(Kind::DirectoryIndexFlagDifferences, indexFlagDifferences);
     append(Kind::JournalIdentityMismatch, inspection.journal.status == NtfsJournalStatus::IdentityMismatch ? 1 : 0);
+    append(Kind::AttributeValueInvalid, static_cast<qsizetype>(std::count_if(
+        record.attributeDirectory.cbegin(), record.attributeDirectory.cend(), [](const auto& item) {
+            return item.valueDecodeStatus == ntfs::AttributeValueDecodeStatus::Invalid;
+        })));
     return findings;
 }
 } // namespace ks::files

@@ -243,6 +243,7 @@ namespace
         case Kind::DirectoryIndexTimeDifferences: source = QStringLiteral("$I30 与 0x30 有 %1 处时间差异"); break;
         case Kind::DirectoryIndexFlagDifferences: source = QStringLiteral("%1 个 $I30 名称项的可比属性位与 0x30 不同"); break;
         case Kind::JournalIdentityMismatch: source = QStringLiteral("USN 事件的文件身份不匹配"); break;
+        case Kind::AttributeValueInvalid: source = QStringLiteral("%1 个 MFT 属性值结构无效"); break;
         }
         QString text = ks::i18n::sourceText(source);
         if (text.contains(QStringLiteral("%1"))) text = text.arg(finding.count);
@@ -9522,6 +9523,7 @@ namespace
             QString name;
             int format = -1;
             bool needEa = false;
+            ks::file::metadata::FileIdentity identity;
         };
 
         class MetadataReadState final : public QObject
@@ -9702,6 +9704,7 @@ namespace
                             {
                                 const auto after = metadataReadSnapshot(path, followTarget);
                                 if (!sameMetadataReadIdentity(before, after)) result->error = ERROR_FILE_INVALID;
+                                else result->identity = before.identity;
                             }
                         }
                     }
@@ -10743,6 +10746,7 @@ namespace
 
                     ks::ui::ScopedWidgetThemePreparation prepareTheme(tabGuard.data());
                     const QString titleText = tabGuard->tabText(tabIndex);
+                    realPage->setProperty("ks_file_detail_page_key", lazyKey);
                     // 编辑表单由共享详情框架按页面内部用途适配；禁止在整个 Tab 外再套滚动区。
                     tabGuard->removeTab(tabIndex);
                     tabGuard->insertTab(tabIndex, realPage, titleText);
@@ -11075,6 +11079,54 @@ namespace
                 }));
         }
 
+        static std::array<QString, 4> objectIdFieldNames()
+        {
+            return {QStringLiteral("对象 GUID"), QStringLiteral("原始卷 GUID"),
+                QStringLiteral("原始对象 GUID"), QStringLiteral("域 GUID")};
+        }
+
+        static void reorderNtfsGuid(QByteArray& bytes)
+        {
+            // Windows stores the first three GUID fields little endian and the
+            // final eight bytes in their original order.
+            std::reverse(bytes.begin(), bytes.begin() + 4);
+            std::reverse(bytes.begin() + 4, bytes.begin() + 6);
+            std::reverse(bytes.begin() + 6, bytes.begin() + 8);
+        }
+
+        static QString ntfsGuidText(QByteArray bytes)
+        {
+            Q_ASSERT(bytes.size() == 16);
+            reorderNtfsGuid(bytes);
+            return QUuid::fromRfc4122(bytes).toString(QUuid::WithoutBraces);
+        }
+
+        static QByteArray ntfsGuidBytes(QString text)
+        {
+            text = text.trimmed();
+            if (text.startsWith(QLatin1Char('{')) && text.endsWith(QLatin1Char('}'))) text = text.mid(1, text.size() - 2);
+            static const QRegularExpression guid(QStringLiteral(
+                "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"));
+            if (!guid.match(text).hasMatch()) return {};
+            QByteArray bytes = QUuid(text).toRfc4122();
+            reorderNtfsGuid(bytes);
+            return bytes;
+        }
+
+        static void rememberMetadataDraftIdentity(QWidget* field, const ks::file::metadata::FileIdentity& identity)
+        {
+            if (!identity.available) return;
+            field->setProperty("ks_metadata_draft_file", QVariant::fromValue<qulonglong>(identity.fileIndex));
+            field->setProperty("ks_metadata_draft_volume", QVariant::fromValue<quint32>(identity.volumeSerialNumber));
+        }
+
+        static bool matchesMetadataDraftIdentity(const QWidget* field, const ks::file::metadata::FileIdentity& identity)
+        {
+            const QVariant reference = field->property("ks_metadata_draft_file");
+            return !reference.isValid() || (identity.available && identity.fileIndex == reference.toULongLong()
+                && identity.volumeSerialNumber == field->property("ks_metadata_draft_volume").toUInt());
+        }
+
         QWidget* buildMetadataNameAndFilesystemPage(QWidget* parent)
         {
             QWidget* page = new QWidget(parent);
@@ -11113,18 +11165,45 @@ namespace
             QComboBox* integrityCombo = buildChangeStateCombo(page);
             form->addRow(QStringLiteral("Integrity Stream"), integrityCombo);
 
-            QComboBox* objectIdAction = new QComboBox(page);
+            auto* objectIdGroup = new QGroupBox(QStringLiteral("Object ID"), page);
+            auto* objectIdForm = new QFormLayout(objectIdGroup);
+            QComboBox* objectIdAction = new QComboBox(objectIdGroup);
             objectIdAction->addItems(QStringList{
                 QStringLiteral("不修改"),
-                QStringLiteral("设置 Object ID"),
-                QStringLiteral("删除 Object ID") });
-            QLineEdit* objectIdEdit = new QLineEdit(page);
+                QStringLiteral("设置 Object ID（GUID）"),
+                QStringLiteral("删除 Object ID"),
+                QStringLiteral("设置 Object ID（十六进制）") });
+            objectIdForm->addRow(QStringLiteral("操作"), objectIdAction);
+            auto* objectIdEdit = new QLineEdit(objectIdGroup);
             objectIdEdit->setPlaceholderText(QStringLiteral("16 字节或完整 64 字节十六进制"));
-            QHBoxLayout* objectIdLayout = new QHBoxLayout();
-            objectIdLayout->addWidget(objectIdAction);
-            objectIdLayout->addWidget(objectIdEdit, 1);
-            ks::ui::NormalizeToolbarRow(objectIdLayout);
-            form->addRow(QStringLiteral("Object ID"), objectIdLayout);
+            objectIdForm->addRow(QStringLiteral("十六进制"), objectIdEdit);
+            std::array<QLineEdit*, 4> objectGuids{};
+            const auto guidNames = objectIdFieldNames();
+            auto* editExtendedId = new QCheckBox(ks::i18n::sourceText(QStringLiteral("同时修改扩展 GUID")), objectIdGroup);
+            for (std::size_t i = 0; i < objectGuids.size(); ++i)
+            {
+                if (i == 1) objectIdForm->addRow(editExtendedId);
+                objectGuids[i] = new QLineEdit(objectIdGroup);
+                objectGuids[i]->setMaxLength(38);
+                objectIdForm->addRow(guidNames[i], objectGuids[i]);
+            }
+            auto* objectIdHint = new QLabel(ks::i18n::sourceText(QStringLiteral(
+                "若修改扩展数据，请填写全部三个扩展 GUID。")), objectIdGroup);
+            objectIdHint->setWordWrap(true);
+            objectIdForm->addRow(objectIdHint);
+            const auto updateObjectMode = [objectIdForm, objectIdEdit, objectGuids, objectIdHint, editExtendedId](int mode)
+            {
+                objectIdForm->setRowVisible(objectIdEdit, mode == 3);
+                objectIdForm->setRowVisible(objectGuids[0], mode == 1);
+                objectIdForm->setRowVisible(editExtendedId, mode == 1);
+                const bool extended = mode == 1 && editExtendedId->isChecked();
+                for (std::size_t i = 1; i < objectGuids.size(); ++i) objectIdForm->setRowVisible(objectGuids[i], extended);
+                objectIdForm->setRowVisible(objectIdHint, extended);
+            };
+            connect(objectIdAction, &QComboBox::currentIndexChanged, page, updateObjectMode);
+            connect(editExtendedId, &QCheckBox::toggled, page,
+                [objectIdAction, updateObjectMode](bool) { updateObjectMode(objectIdAction->currentIndex()); });
+            updateObjectMode(objectIdAction->currentIndex());
 
             auto* hardLinksEdit = new CodeTextEdit(page);
             hardLinksEdit->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
@@ -11135,6 +11214,7 @@ namespace
             hardLinksEdit->setEnabled(!m_batchMode);
             form->addRow(QStringLiteral("新增硬链接"), hardLinksEdit);
             layout->addLayout(form);
+            layout->addWidget(objectIdGroup);
 
             QHBoxLayout* hardLinkQueryLayout = new QHBoxLayout();
             QPushButton* queryHardLinksButton = new QPushButton(QStringLiteral("枚举现有硬链接"), page);
@@ -11146,6 +11226,14 @@ namespace
             hardLinkQueryLayout->addWidget(hardLinkQueryResult, 1);
             ks::ui::NormalizeToolbarRow(hardLinkQueryLayout);
             workspace->results()->addLayout(hardLinkQueryLayout);
+            auto* loadObjectId = new QPushButton(ks::i18n::sourceText(QStringLiteral("读取当前 Object ID")), page);
+            loadObjectId->setEnabled(!m_batchMode);
+            auto* objectIdResult = new QLabel(page);
+            objectIdResult->setTextFormat(Qt::PlainText);
+            objectIdResult->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            objectIdResult->setWordWrap(true);
+            workspace->results()->addWidget(loadObjectId, 0, Qt::AlignLeft);
+            workspace->results()->addWidget(objectIdResult);
             workspace->results()->addStretch(1);
 
             QLabel* hint = new QLabel(QStringLiteral(
@@ -11157,6 +11245,41 @@ namespace
             ks::ui::NormalizeToolbarControl(stageButton);
             workspace->actions()->addStretch(1);
             workspace->actions()->addWidget(stageButton);
+
+            connect(loadObjectId, &QPushButton::clicked, this,
+                [this, loadObjectId, objectIdResult, objectIdAction, objectGuids, objectIdEdit, guidNames]()
+                {
+                    const QString path = m_filePath;
+                    runMetadataRead(objectIdResult, loadObjectId, path,
+                        [path](const auto&)
+                        {
+                            MetadataReadValue result;
+                            result.bytes = ks::file::metadata::readObjectId(path, &result.error);
+                            return result;
+                        },
+                        [objectIdResult, objectIdAction, objectGuids, objectIdEdit, guidNames](const MetadataReadValue& result, MetadataReadState*)
+                        {
+                            if (result.error != ERROR_SUCCESS || (result.bytes.size() != 16 && result.bytes.size() != 64))
+                            {
+                                objectIdResult->setText(ks::i18n::sourceText(QStringLiteral("未取得当前 Object ID。Win32 错误 %1")).arg(result.error));
+                                return false;
+                            }
+                            const bool draftEmpty = objectIdEdit->text().isEmpty()
+                                && std::all_of(objectGuids.cbegin(), objectGuids.cend(), [](const auto* item) { return item->text().isEmpty(); });
+                            QStringList lines;
+                            for (qsizetype offset = 0; offset < result.bytes.size(); offset += 16)
+                            {
+                                const auto i = static_cast<std::size_t>(offset / 16);
+                                const QString value = ntfsGuidText(result.bytes.mid(offset, 16));
+                                lines << ks::i18n::sourceText(guidNames[i]) + QStringLiteral("  ") + value;
+                                if (draftEmpty && (objectIdAction->currentIndex() == 0 || objectIdAction->currentIndex() == 1))
+                                    objectGuids[i]->setText(value);
+                            }
+                            if (draftEmpty) rememberMetadataDraftIdentity(objectGuids[0], result.identity);
+                            objectIdResult->setText(lines.join(QLatin1Char('\n')));
+                            return false;
+                        });
+                });
 
             connect(queryHardLinksButton, &QPushButton::clicked, this,
                 [this, queryHardLinksButton, hardLinkQueryResult]()
@@ -11181,18 +11304,48 @@ namespace
             connect(stageButton, &QPushButton::clicked, this,
                 [this, renameCheck, renameEdit, shortNameCheck, shortNameEdit,
                  caseSensitiveCombo, compressionCombo, sparseCombo, encryptionCombo,
-                 integrityCombo, objectIdAction, objectIdEdit, hardLinksEdit]()
+                 integrityCombo, objectIdAction, objectIdEdit, objectGuids, editExtendedId, hardLinksEdit]()
                 {
                     if (!ensurePendingPatchesForStaging()) return;
                     QByteArray objectIdBytes;
-                    if (objectIdAction->currentIndex() == 1)
+                    const int objectMode = objectIdAction->currentIndex();
+                    if (objectMode == 1 || objectMode == 3)
                     {
-                        bool objectIdOk = false;
-                        objectIdBytes = parseMetadataHexText(objectIdEdit->text(), &objectIdOk);
-                        if (!objectIdOk || (objectIdBytes.size() != 16 && objectIdBytes.size() != 64))
+                        if (m_batchMode)
                         {
-                            QMessageBox::warning(this, QStringLiteral("Object ID"),
-                                QStringLiteral("Object ID 必须是 16 字节或完整 64 字节十六进制。"));
+                            QMessageBox::warning(this, QStringLiteral("Object ID"), ks::i18n::sourceText(
+                                QStringLiteral("对象 ID 在卷内必须唯一。请对单个文件设置。")));
+                            return;
+                        }
+                        if (objectMode == 1)
+                        {
+                            if (m_pendingPatches.size() != 1
+                                || !matchesMetadataDraftIdentity(objectGuids[0], m_pendingPatches.front().snapshot.identity))
+                            {
+                                QMessageBox::warning(this, QStringLiteral("Object ID"),
+                                    ks::i18n::sourceText(QStringLiteral("草稿对应的文件身份已变化，请重新打开属性窗口。")));
+                                return;
+                            }
+                            const std::size_t count = editExtendedId->isChecked() ? objectGuids.size() : 1;
+                            for (std::size_t i = 0; i < count; ++i)
+                            {
+                                const QByteArray bytes = ntfsGuidBytes(objectGuids[i]->text());
+                                if (bytes.isEmpty()) break;
+                                objectIdBytes += bytes;
+                            }
+                            if (objectIdBytes.size() != static_cast<qsizetype>(16 * count)) objectIdBytes.clear();
+                        }
+                        else
+                        {
+                            QString hex = objectIdEdit->text();
+                            hex.remove(QRegularExpression(QStringLiteral("[\\s:_-]")));
+                            static const QRegularExpression validHex(QStringLiteral("^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{128})$"));
+                            if (validHex.match(hex).hasMatch()) objectIdBytes = QByteArray::fromHex(hex.toLatin1());
+                        }
+                        if (objectIdBytes.isEmpty() || objectIdBytes.first(16) == QByteArray(16, '\0'))
+                        {
+                            QMessageBox::warning(this, QStringLiteral("Object ID"), ks::i18n::sourceText(
+                                QStringLiteral("请输入有效的非零对象 GUID，或 16 / 64 字节十六进制。扩展 GUID 须一并填写。")));
                             return;
                         }
                     }
@@ -11213,9 +11366,12 @@ namespace
                             : changeStateFromCombo(sparseCombo);
                         patch.encryption = changeStateFromCombo(encryptionCombo);
                         patch.integrityStream = changeStateFromCombo(integrityCombo);
-                        patch.objectId.update = objectIdAction->currentIndex() != 0;
-                        patch.objectId.remove = objectIdAction->currentIndex() == 2;
-                        patch.objectId.objectId = objectIdBytes;
+                        if (objectMode != 0)
+                        {
+                            patch.objectId.update = true;
+                            patch.objectId.remove = objectMode == 2;
+                            patch.objectId.objectId = objectIdBytes;
+                        }
                         patch.hardLinkPaths = m_batchMode ? QStringList() : hardLinkPaths;
                     }
                     updatePendingSaveUi();
@@ -11811,14 +11967,15 @@ namespace
             auto* workspace = new ks::ui::ParameterWorkspace(page, 500);
             pageLayout->addWidget(workspace, 1);
             QVBoxLayout* layout = workspace->parameters();
-            QGroupBox* reparseGroup = new QGroupBox(QStringLiteral("重解析点原始缓冲"), page);
+            QGroupBox* reparseGroup = new QGroupBox(QStringLiteral("重解析点"), page);
             QVBoxLayout* reparseLayout = new QVBoxLayout(reparseGroup);
             QHBoxLayout* reparseActions = new QHBoxLayout();
             QComboBox* reparseAction = new QComboBox(reparseGroup);
             reparseAction->addItems(QStringList{
                 QStringLiteral("不修改"),
                 QStringLiteral("写入原始缓冲"),
-                QStringLiteral("删除重解析点") });
+                QStringLiteral("删除重解析点"),
+                QStringLiteral("修改链接目标") });
             QPushButton* loadReparseButton = new QPushButton(QStringLiteral("读取当前原始缓冲"), reparseGroup);
             reparseActions->addWidget(reparseAction);
             reparseActions->addWidget(loadReparseButton);
@@ -11830,6 +11987,33 @@ namespace
             reparseEdit->setMaximumHeight(100);
             reparseLayout->addLayout(reparseActions);
             reparseLayout->addWidget(reparseEdit);
+            auto* linkForm = new QFormLayout;
+            auto* linkTarget = new QLineEdit(reparseGroup);
+            linkTarget->setEnabled(false);
+            linkForm->addRow(QStringLiteral("新链接目标"), linkTarget);
+            auto* loadLinkTarget = new QPushButton(ks::i18n::sourceText(QStringLiteral("读取当前链接目标")), reparseGroup);
+            auto* linkStatus = new QLabel(reparseGroup);
+            linkStatus->setTextFormat(Qt::PlainText);
+            linkStatus->setWordWrap(true);
+            linkStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            linkForm->addRow(loadLinkTarget);
+            linkForm->addRow(linkStatus);
+            reparseLayout->addLayout(linkForm);
+            const auto updateReparseMode = [linkForm, linkTarget, linkStatus, loadLinkTarget, loadReparseButton, reparseEdit](int mode)
+            {
+                linkForm->setRowVisible(linkTarget, mode == 3);
+                linkForm->setRowVisible(loadLinkTarget, mode == 3);
+                linkForm->setRowVisible(linkStatus, mode == 3);
+                loadReparseButton->setVisible(mode != 3);
+                reparseEdit->setVisible(mode != 3);
+            };
+            connect(reparseAction, &QComboBox::currentIndexChanged, page, updateReparseMode);
+            updateReparseMode(reparseAction->currentIndex());
+            if (m_batchMode)
+            {
+                loadLinkTarget->setEnabled(false);
+                linkStatus->setText(ks::i18n::sourceText(QStringLiteral("链接路径编辑需要单个目标。")));
+            }
             layout->addWidget(reparseGroup);
 
             QGroupBox* resourceGroup = new QGroupBox(QStringLiteral("PE 资源编辑"), page);
@@ -11922,6 +12106,54 @@ namespace
                             return true;
                         });
                 });
+            connect(loadLinkTarget, &QPushButton::clicked, this, [this, loadLinkTarget, linkTarget, linkStatus]()
+                {
+                    const QString path = m_filePath;
+                    runMetadataRead(linkStatus, loadLinkTarget, path,
+                        [path](const auto&)
+                        {
+                            MetadataReadValue result;
+                            result.bytes = ks::file::metadata::readRawReparseData(path, &result.error);
+                            return result;
+                        },
+                        [path, linkTarget, linkStatus](const MetadataReadValue& result, MetadataReadState*)
+                        {
+                            using namespace ks::file::metadata;
+                            ReparsePathInfo current;
+                            const auto error = result.error == ERROR_SUCCESS ? parseReparsePath(result.bytes, current) : result.error;
+                            const QByteArray draftBase = linkTarget->property("ks_file_reparse_baseline").toByteArray();
+                            if (error == ERROR_SUCCESS && linkTarget->isModified() && !draftBase.isEmpty()
+                                && (draftBase != result.bytes || !matchesMetadataDraftIdentity(linkTarget, result.identity)))
+                            {
+                                linkTarget->setEnabled(false);
+                                linkStatus->setText(ks::i18n::sourceText(QStringLiteral(
+                                    "链接状态在起草后已变化。草稿已保留，请重新打开属性窗口后核对。")));
+                                return false;
+                            }
+                            linkTarget->setProperty("ks_file_reparse_baseline", QVariant());
+                            linkTarget->setEnabled(error == ERROR_SUCCESS && current.editable);
+                            if (error != ERROR_SUCCESS)
+                            {
+                                linkStatus->setText(ks::i18n::sourceText(QStringLiteral("无法解码链接目标。Win32 错误 %1")).arg(error));
+                                return false;
+                            }
+                            const QString kind = current.kind == ReparsePathKind::Junction ? QStringLiteral("目录联接")
+                                : current.kind == ReparsePathKind::RelativeSymlink ? QStringLiteral("相对符号链接")
+                                : QStringLiteral("绝对符号链接");
+                            linkStatus->setText(ks::i18n::sourceText(QStringLiteral("当前类型：%1\n当前目标：%2"))
+                                .arg(ks::i18n::sourceText(kind), current.target.isEmpty() ? current.substituteName : current.target));
+                            if (current.editable)
+                            {
+                                linkTarget->setProperty("ks_file_reparse_baseline", result.bytes);
+                                linkTarget->setProperty("ks_file_reparse_baseline_path", path);
+                                rememberMetadataDraftIdentity(linkTarget, result.identity);
+                                if (!linkTarget->isModified()) linkTarget->setText(current.target);
+                            }
+                            else linkStatus->setText(linkStatus->text() + QLatin1Char('\n')
+                                + ks::i18n::sourceText(QStringLiteral("该目标不支持路径形式编辑。")));
+                            return false;
+                        });
+                });
             connect(loadResourceButton, &QPushButton::clicked, this,
                 [this, loadResourceButton, resourceTypeEdit, resourceNameEdit, resourceLanguageSpin, resourceFormatCombo, resourceDataEdit]()
                 {
@@ -11956,21 +12188,46 @@ namespace
                         }, true);
                 });
             connect(stageButton, &QPushButton::clicked, this,
-                [this, reparseAction, reparseEdit, resourceTypeEdit, resourceNameEdit,
+                [this, reparseAction, reparseEdit, linkTarget, linkStatus, resourceTypeEdit, resourceNameEdit,
                  resourceLanguageSpin, resourceFormatCombo, removeResourceCheck,
                  resourceDataEdit, clearSignatureCheck]()
                 {
                     if (!ensurePendingPatchesForStaging()) return;
-                    QByteArray reparseBytes;
-                    if (reparseAction->currentIndex() == 1)
+                    ks::file::metadata::ReparsePatch reparsePatch;
+                    const int reparseMode = reparseAction->currentIndex();
+                    if (reparseMode == 1)
                     {
                         bool reparseOk = false;
-                        reparseBytes = parseMetadataHexText(reparseEdit->toPlainText(), &reparseOk);
-                        if (!reparseOk || reparseBytes.size() < 8 ||
-                            reparseBytes.size() > MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
+                        reparsePatch.rawBuffer = parseMetadataHexText(reparseEdit->toPlainText(), &reparseOk);
+                        if (!reparseOk || reparsePatch.rawBuffer.size() < 8 ||
+                            reparsePatch.rawBuffer.size() > MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
                         {
                             QMessageBox::warning(this, QStringLiteral("重解析点"),
                                 QStringLiteral("原始重解析缓冲必须是 8 到 16384 字节的有效十六进制。"));
+                            return;
+                        }
+                        reparsePatch.update = true;
+                    }
+                    else if (reparseMode == 2)
+                    {
+                        reparsePatch.update = true;
+                        reparsePatch.remove = true;
+                    }
+                    else if (reparseMode == 3)
+                    {
+                        if (m_batchMode || !linkTarget->isEnabled()
+                            || linkTarget->property("ks_file_reparse_baseline_path").toString() != m_filePath
+                            || m_pendingPatches.size() != 1
+                            || !matchesMetadataDraftIdentity(linkTarget, m_pendingPatches.front().snapshot.identity))
+                        {
+                            linkStatus->setText(ks::i18n::sourceText(QStringLiteral("暂存前请读取可编辑的当前链接目标。")));
+                            return;
+                        }
+                        const auto error = ks::file::metadata::buildReparsePathPatch(
+                            linkTarget->property("ks_file_reparse_baseline").toByteArray(), linkTarget->text(), reparsePatch);
+                        if (error != ERROR_SUCCESS)
+                        {
+                            linkStatus->setText(ks::i18n::sourceText(QStringLiteral("新路径不符合当前链接类型。Win32 错误 %1")).arg(error));
                             return;
                         }
                     }
@@ -11993,9 +12250,7 @@ namespace
                     }
                     for (ks::file::metadata::TargetPatch& patch : m_pendingPatches)
                     {
-                        patch.reparse.update = reparseAction->currentIndex() != 0;
-                        patch.reparse.remove = reparseAction->currentIndex() == 2;
-                        patch.reparse.rawBuffer = reparseBytes;
+                        if (reparsePatch.update) patch.reparse = reparsePatch;
                         patch.signatureDisposition = clearSignatureCheck->isChecked()
                             ? ks::file::metadata::SignatureDisposition::RemoveEmbedded
                             : ks::file::metadata::SignatureDisposition::Preserve;
@@ -12012,6 +12267,10 @@ namespace
                             patch.peResources.push_back(resource);
                         }
                     }
+                    if (reparseMode == 3)
+                        linkStatus->setText(ks::i18n::sourceText(reparsePatch.update
+                            ? QStringLiteral("链接目标已暂存。请通过窗口底部保存。")
+                            : QStringLiteral("新路径与读取的链接目标相同。")));
                     updatePendingSaveUi();
                 });
             // 参数、结果与固定动作栏由共享工作区统一完成底色、行高与圆角。
@@ -12097,6 +12356,88 @@ namespace
             case 0xE0: return QStringLiteral("$EA");
             case 0x100: return QStringLiteral("$LOGGED_UTILITY_STREAM");
             default: return QStringLiteral("0x%1").arg(type, 0, 16);
+            }
+        }
+
+        static void appendNtfsAttributeValue(ks::ui::FieldDocument& document, const ks::files::ntfs::ParsedAttribute& attribute)
+        {
+            using namespace ks::files::ntfs;
+            switch (attribute.valueDecodeStatus)
+            {
+            case AttributeValueDecodeStatus::Invalid:
+                document.note(QStringLiteral("属性值结构无效，保留记录头与原始预览。"));
+                break;
+            case AttributeValueDecodeStatus::Nonresident:
+                document.note(QStringLiteral("属性内容位于独立数据流，本次只读取记录头。"));
+                break;
+            case AttributeValueDecodeStatus::Limited:
+                document.note(QStringLiteral("属性已校验，详细预览按上限截取。"));
+                break;
+            default:
+                break;
+            }
+            const auto byteArray = [](const auto& bytes)
+            {
+                return QByteArray(reinterpret_cast<const char*>(bytes.data()), static_cast<qsizetype>(bytes.size()));
+            };
+            if (const auto* id = std::get_if<ParsedObjectId>(&attribute.decodedValue))
+            {
+                const auto labels = objectIdFieldNames();
+                document.field(labels[0], ntfsGuidText(byteArray(id->objectId)));
+                if (id->extendedData)
+                {
+                    const QByteArray extended = byteArray(*id->extendedData);
+                    document.field(QStringLiteral("扩展数据（原始）"), QString::fromLatin1(extended.toHex(' ')));
+                    for (qsizetype i = 0; i < 3; ++i)
+                        document.field(labels[static_cast<std::size_t>(i + 1)], ntfsGuidText(extended.mid(i * 16, 16)));
+                }
+            }
+            else if (const auto* info = std::get_if<ParsedEaInformation>(&attribute.decodedValue))
+            {
+                document.field(QStringLiteral("EA 打包字节数"), QString::number(info->packedBytes));
+                document.field(QStringLiteral("必需 EA 数"), QString::number(info->requiredCount));
+                document.field(QStringLiteral("EA 解包字节数"), QString::number(info->unpackedBytes));
+            }
+            else if (const auto* eas = std::get_if<ParsedEaList>(&attribute.decodedValue))
+            {
+                document.field(QStringLiteral("EA 条目数"), QString::number(eas->totalEntries));
+                for (const auto& entry : eas->entries)
+                {
+                    const QByteArray rawName(entry.name.data(), static_cast<qsizetype>(entry.name.size()));
+                    const bool printable = std::all_of(rawName.cbegin(), rawName.cend(),
+                        [](unsigned char byte) { return byte >= 0x20 && byte < 0x7f; });
+                    const QString name = printable ? QString::fromLatin1(rawName) : QString::fromLatin1(rawName.toHex(' '));
+                    document.field(QStringLiteral("EA · %1").arg(name), ks::i18n::sourceText(
+                        QStringLiteral("%1 字节，标志 %2，值 %3")).arg(entry.valueBytes)
+                            .arg(ntfsHex(entry.flags, 2), QString::fromLatin1(byteArray(entry.valuePreview).toHex(' '))));
+                }
+            }
+            else if (const auto* reparse = std::get_if<ParsedReparsePoint>(&attribute.decodedValue))
+            {
+                document.field(QStringLiteral("重解析标记"), ntfsHex(reparse->tag, 8));
+                document.field(QStringLiteral("重解析数据字节数"), QString::number(reparse->dataBytes));
+                if (reparse->guid) document.field(QStringLiteral("重解析 GUID"), ntfsGuidText(byteArray(*reparse->guid)));
+                if (reparse->flags) document.field(QStringLiteral("链接标志"), ntfsHex(*reparse->flags, 8));
+                if (reparse->substituteName)
+                    document.field(QStringLiteral("实际替代路径"), QString::fromStdU16String(*reparse->substituteName));
+                if (reparse->printName)
+                    document.field(QStringLiteral("显示路径"), QString::fromStdU16String(*reparse->printName));
+            }
+            else if (const auto* volumeName = std::get_if<ParsedVolumeName>(&attribute.decodedValue))
+                document.field(QStringLiteral("卷标"), QString::fromStdU16String(volumeName->name));
+            else if (const auto* version = std::get_if<ParsedVolumeInformation>(&attribute.decodedValue))
+            {
+                document.field(QStringLiteral("NTFS 版本"), QStringLiteral("%1.%2").arg(version->majorVersion).arg(version->minorVersion));
+                document.field(QStringLiteral("卷标志"), ntfsHex(version->flags, 4));
+            }
+            else if (const auto* mapping = std::get_if<ParsedMappingPairs>(&attribute.decodedValue))
+            {
+                document.field(QStringLiteral("映射区段数"), QString::number(mapping->totalExtents));
+                for (const auto& extent : mapping->preview)
+                    document.field(QStringLiteral("VCN %1").arg(extent.startVcn),
+                        ks::i18n::sourceText(QStringLiteral("%1 簇 · %2")).arg(extent.clusterCount)
+                            .arg(extent.sparse ? ks::i18n::sourceText(QStringLiteral("稀疏区间"))
+                                : QStringLiteral("LCN %1").arg(extent.startLcn)));
             }
         }
 
@@ -12268,6 +12609,7 @@ namespace
                         static_cast<qsizetype>(attribute.residentPreview.size()));
                     document.field(QStringLiteral("驻留值预览（最多 64 字节）"), QString::fromLatin1(preview.toHex(' ')));
                 }
+                appendNtfsAttributeValue(document, attribute);
             }
             if (!record.attributeListEntries.empty())
             {
@@ -12356,9 +12698,35 @@ namespace
             comparisonLayout->addWidget(meaning);
             tabs->addTab(comparison, ks::i18n::sourceText(QStringLiteral("时间对照")));
 
-            auto* details = new ks::ui::StructuredFieldView(tabs);
+            auto* detailsPage = new QWidget(tabs);
+            auto* detailsLayout = new QVBoxLayout(detailsPage);
+            detailsLayout->setContentsMargins(0, 6, 0, 0);
+            detailsLayout->setSpacing(6);
+            auto* editorRow = new QHBoxLayout;
+            auto* attributeEditor = new QComboBox(detailsPage);
+            attributeEditor->setAccessibleName(ks::i18n::sourceText(QStringLiteral("选择属性编辑器")));
+            attributeEditor->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            attributeEditor->setMinimumContentsLength(14);
+            const auto addEditor = [attributeEditor](const QString& text, const QString& key)
+            {
+                attributeEditor->addItem(ks::i18n::sourceText(text), key);
+            };
+            addEditor(QStringLiteral("0x10 时间和属性位"), QStringLiteral("metadata_basic"));
+            addEditor(QStringLiteral("0x30 名称及硬链接"), QStringLiteral("metadata_name"));
+            addEditor(QStringLiteral("0x40 对象 ID"), QStringLiteral("metadata_name"));
+            addEditor(QStringLiteral("0x50 安全描述符"), QStringLiteral("metadata_security"));
+            addEditor(QStringLiteral("0x80 命名数据流"), QStringLiteral("metadata_ads"));
+            addEditor(QStringLiteral("0xC0 重解析点"), QStringLiteral("metadata_pe"));
+            addEditor(QStringLiteral("0xD0 / 0xE0 扩展属性"), QStringLiteral("metadata_ea"));
+            auto* openAttributeEditor = new QPushButton(ks::i18n::sourceText(QStringLiteral("打开编辑器")), detailsPage);
+            editorRow->addWidget(attributeEditor, 1);
+            editorRow->addWidget(openAttributeEditor);
+            ks::ui::NormalizeToolbarRow(editorRow);
+            detailsLayout->addLayout(editorRow);
+            auto* details = new ks::ui::StructuredFieldView(detailsPage);
             details->setValueModelProjection();
-            tabs->addTab(details, ks::i18n::sourceText(QStringLiteral("记录与属性")));
+            detailsLayout->addWidget(details, 1);
+            tabs->addTab(detailsPage, ks::i18n::sourceText(QStringLiteral("记录与属性")));
 
             auto* journal = new ks::ui::StructuredFieldView(tabs);
             journal->setValueModelProjection();
@@ -12372,6 +12740,28 @@ namespace
             workspace->useStackedLayout();
             editorLayout->addWidget(workspace, 1);
             tabs->addTab(editorPage, ks::i18n::sourceText(QStringLiteral("编辑 0x10")));
+            const QPointer<QTabWidget> metadataTabs(qobject_cast<QTabWidget*>(parent));
+            connect(openAttributeEditor, &QPushButton::clicked, detailsPage,
+                [attributeEditor, metadataTabs, tabs, editorPage]()
+                {
+                    const QString key = attributeEditor->currentData().toString();
+                    if (key == QStringLiteral("metadata_basic"))
+                    {
+                        tabs->setCurrentWidget(editorPage);
+                        return;
+                    }
+                    if (!metadataTabs) return;
+                    for (int i = 0; i < metadataTabs->count(); ++i)
+                    {
+                        QWidget* target = metadataTabs->widget(i);
+                        if (target->property("ks_file_detail_page_key").toString() == key
+                            || target->property("ks_file_detail_lazy_key").toString() == key)
+                        {
+                            metadataTabs->setCurrentIndex(i);
+                            return;
+                        }
+                    }
+                });
             const auto names = ntfsTimeNames();
             auto* timeGroup = new QGroupBox(QStringLiteral("文件时间"), editorPage);
             auto* timeForm = new QFormLayout(timeGroup);

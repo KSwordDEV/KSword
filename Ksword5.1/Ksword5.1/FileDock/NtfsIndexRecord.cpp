@@ -29,6 +29,178 @@ namespace ks::files::ntfs
             return offset <= limit && size <= limit - offset;
         }
 
+        bool HasValueDecoder(const std::uint32_t type)
+        {
+            return type == 0x40U || type == 0x60U || type == 0x70U
+                || type == 0xC0U || type == 0xD0U || type == 0xE0U;
+        }
+
+        std::u16string ReadUtf16(const std::vector<std::byte>& bytes,
+            const std::size_t offset, const std::size_t length)
+        {
+            std::u16string text;
+            text.reserve(length / 2);
+            for (std::size_t i = 0; i < length; i += 2)
+                text.push_back(static_cast<char16_t>(Load(bytes, offset + i, 2)));
+            return text;
+        }
+
+        AttributeValueDecodeStatus DecodeEaList(const std::vector<std::byte>& bytes,
+            const std::size_t offset, const std::size_t length, ParsedEaList& output)
+        {
+            using Status = AttributeValueDecodeStatus;
+            constexpr std::size_t entryLimit = 128;
+            constexpr std::size_t valuePreviewLimit = 128;
+            const auto end = offset + length;
+            for (auto position = offset; position < end;)
+            {
+                constexpr std::size_t header = 8;
+                if (!Within(position, header, end)) return Status::Invalid;
+                const auto stored = static_cast<std::size_t>(Load(bytes, position, 4));
+                const auto nameBytes = static_cast<std::size_t>(Load(bytes, position + 5, 1));
+                const auto valueBytes = static_cast<std::size_t>(Load(bytes, position + 6, 2));
+                const auto minimum = header + nameBytes + 1 + valueBytes;
+                const auto aligned = (minimum + 3U) & ~std::size_t{3};
+                // On disk the first word is the unpacked span. A missing span
+                // can be derived from the bounded entry data and its padding.
+                const auto span = stored != 0 ? stored
+                    : end - position == minimum ? minimum : aligned;
+                if (nameBytes == 0 || span < minimum || (stored != 0 && (span & 3U) != 0)
+                    || !Within(position, span, end))
+                    return Status::Invalid;
+                const auto name = position + header;
+                if (Load(bytes, name + nameBytes, 1) != 0
+                    || std::find(bytes.begin() + name, bytes.begin() + name + nameBytes, std::byte{})
+                        != bytes.begin() + name + nameBytes)
+                    return Status::Invalid;
+                ++output.totalEntries;
+                if (output.entries.size() < entryLimit)
+                {
+                    ParsedEaEntry entry;
+                    entry.name.assign(reinterpret_cast<const char*>(bytes.data() + name), nameBytes);
+                    entry.flags = static_cast<std::uint8_t>(Load(bytes, position + 4, 1));
+                    entry.valueBytes = static_cast<std::uint16_t>(valueBytes);
+                    const auto value = bytes.begin() + name + nameBytes + 1;
+                    entry.valuePreview.assign(value, value + std::min(valueBytes, valuePreviewLimit));
+                    output.entries.push_back(std::move(entry));
+                }
+                position += span;
+            }
+            return output.totalEntries > entryLimit ? Status::Limited : Status::Decoded;
+        }
+
+        AttributeValueDecodeStatus DecodeReparsePoint(const std::vector<std::byte>& bytes,
+            const std::size_t offset, const std::size_t length, ParsedReparsePoint& output)
+        {
+            using Status = AttributeValueDecodeStatus;
+            constexpr std::uint32_t mountPoint = 0xA0000003U;
+            constexpr std::uint32_t symlink = 0xA000000CU;
+            constexpr std::size_t commonHeader = 8;
+            if (length < commonHeader) return Status::Invalid;
+            output.tag = static_cast<std::uint32_t>(Load(bytes, offset, 4));
+            output.dataBytes = static_cast<std::uint16_t>(Load(bytes, offset + 4, 2));
+            output.reserved = static_cast<std::uint16_t>(Load(bytes, offset + 6, 2));
+            const bool microsoft = (output.tag & 0x80000000U) != 0;
+            const std::size_t payloadOffset = microsoft ? commonHeader : commonHeader + 16;
+            if (!Within(payloadOffset, output.dataBytes, length)
+                || payloadOffset + output.dataBytes != length)
+                return Status::Invalid;
+            if (!microsoft)
+            {
+                auto& guid = output.guid.emplace();
+                std::copy_n(bytes.begin() + offset + commonHeader, guid.size(), guid.begin());
+            }
+            if (output.tag != mountPoint && output.tag != symlink) return Status::Decoded;
+            const std::size_t fields = output.tag == symlink ? 12 : 8;
+            if (output.dataBytes < fields) return Status::Invalid;
+            const auto paths = offset + payloadOffset + fields;
+            const auto pathBytes = static_cast<std::size_t>(output.dataBytes) - fields;
+            const auto substituteOffset = static_cast<std::size_t>(Load(bytes, offset + payloadOffset, 2));
+            const auto substituteBytes = static_cast<std::size_t>(Load(bytes, offset + payloadOffset + 2, 2));
+            const auto printOffset = static_cast<std::size_t>(Load(bytes, offset + payloadOffset + 4, 2));
+            const auto printBytes = static_cast<std::size_t>(Load(bytes, offset + payloadOffset + 6, 2));
+            if (((substituteOffset | substituteBytes | printOffset | printBytes) & 1U)
+                || !Within(substituteOffset, substituteBytes, pathBytes)
+                || !Within(printOffset, printBytes, pathBytes))
+                return Status::Invalid;
+            if (output.tag == symlink)
+                output.flags = static_cast<std::uint32_t>(Load(bytes, offset + payloadOffset + 8, 4));
+            output.substituteName = ReadUtf16(bytes, paths + substituteOffset, substituteBytes);
+            output.printName = ReadUtf16(bytes, paths + printOffset, printBytes);
+            return Status::Decoded;
+        }
+
+        void DecodeAttributeValue(const std::vector<std::byte>& bytes,
+            const std::size_t offset, const std::size_t length, ParsedAttribute& output)
+        {
+            using Status = AttributeValueDecodeStatus;
+            if (!HasValueDecoder(output.type)) return;
+            if (output.nonresident)
+            {
+                output.valueDecodeStatus = Status::Nonresident;
+                return;
+            }
+            constexpr std::size_t maximumValue = 65536;
+            if (length > maximumValue)
+            {
+                output.valueDecodeStatus = Status::Limited;
+                return;
+            }
+
+            output.valueDecodeStatus = Status::Invalid;
+            switch (output.type)
+            {
+            case 0x40U: // $OBJECT_ID
+                if (length == 16 || length == 64)
+                {
+                    auto& value = output.decodedValue.emplace<ParsedObjectId>();
+                    std::copy_n(bytes.begin() + offset, value.objectId.size(), value.objectId.begin());
+                    if (length == 64)
+                    {
+                        auto& extended = value.extendedData.emplace();
+                        std::copy_n(bytes.begin() + offset + 16, extended.size(), extended.begin());
+                    }
+                    output.valueDecodeStatus = Status::Decoded;
+                }
+                break;
+            case 0x60U: // $VOLUME_NAME
+                if ((length & 1U) == 0)
+                {
+                    output.decodedValue = ParsedVolumeName{ ReadUtf16(bytes, offset, length) };
+                    output.valueDecodeStatus = Status::Decoded;
+                }
+                break;
+            case 0x70U: // $VOLUME_INFORMATION
+                if (length == 12)
+                {
+                    output.decodedValue = ParsedVolumeInformation{
+                        static_cast<std::uint8_t>(Load(bytes, offset + 8, 1)),
+                        static_cast<std::uint8_t>(Load(bytes, offset + 9, 1)),
+                        static_cast<std::uint16_t>(Load(bytes, offset + 10, 2)) };
+                    output.valueDecodeStatus = Status::Decoded;
+                }
+                break;
+            case 0xC0U: // $REPARSE_POINT
+                output.valueDecodeStatus = DecodeReparsePoint(bytes, offset, length,
+                    output.decodedValue.emplace<ParsedReparsePoint>());
+                break;
+            case 0xD0U: // $EA_INFORMATION
+                if (length == 8)
+                {
+                    output.decodedValue = ParsedEaInformation{
+                        static_cast<std::uint16_t>(Load(bytes, offset, 2)),
+                        static_cast<std::uint16_t>(Load(bytes, offset + 2, 2)),
+                        static_cast<std::uint32_t>(Load(bytes, offset + 4, 4)) };
+                    output.valueDecodeStatus = Status::Decoded;
+                }
+                break;
+            case 0xE0U: // $EA
+                output.valueDecodeStatus = DecodeEaList(bytes, offset, length,
+                    output.decodedValue.emplace<ParsedEaList>());
+                break;
+            }
+        }
+
         bool ValidSize(const std::uint64_t value)
         {
             // NTFS size fields are signed LARGE_INTEGER values.
@@ -128,6 +300,39 @@ namespace ks::files::ntfs
                 part.extents.push_back(extent);
             }
             return false; // A terminator is mandatory, even at exact attribute end.
+        }
+
+        void DecodeStreamMapping(const std::vector<std::byte>& bytes, ParsedAttribute& output)
+        {
+            if (!output.nonresident || (output.type != 0x80U && output.type != 0xA0U)) return;
+            using Status = AttributeValueDecodeStatus;
+            const auto end = static_cast<std::size_t>(output.recordOffset) + output.recordLength;
+            constexpr std::size_t mappingLimit = 65536;
+            constexpr std::size_t extentPreviewLimit = 16;
+            if (end - output.valueOffset > mappingLimit)
+            {
+                output.valueDecodeStatus = Status::Limited;
+                return;
+            }
+            output.valueDecodeStatus = Status::Invalid;
+            if (output.lowestVcn == 0 && output.highestVcn == std::numeric_limits<std::uint64_t>::max()
+                && output.valueBytes == 0 && output.allocatedBytes == 0 && output.initializedBytes == 0)
+            {
+                if (Load(bytes, output.valueOffset, 1) != 0 || output.diskAllocatedBytes.value_or(0) != 0) return;
+                output.decodedValue.emplace<ParsedMappingPairs>();
+                output.valueDecodeStatus = Status::Decoded;
+                return;
+            }
+            if (!ValidSize(output.lowestVcn) || !ValidSize(output.highestVcn)
+                || output.highestVcn < output.lowestVcn)
+                return;
+            MftStreamPart part{output.lowestVcn, output.highestVcn, output.valueBytes, {}};
+            if (!ParseMappingPairs(bytes, output.valueOffset, end, part)) return;
+            auto& mapping = output.decodedValue.emplace<ParsedMappingPairs>();
+            mapping.totalExtents = part.extents.size();
+            mapping.preview.assign(part.extents.begin(),
+                part.extents.begin() + std::min(part.extents.size(), extentPreviewLimit));
+            output.valueDecodeStatus = mapping.totalExtents > mapping.preview.size() ? Status::Limited : Status::Decoded;
         }
 
         void RestoreSectorTails(std::vector<std::byte>& bytes, const std::size_t usa)
@@ -369,6 +574,8 @@ namespace ks::files::ntfs
                 descriptor.name.reserve(nameLength);
                 for (std::size_t i = 0; i < nameLength; ++i)
                     descriptor.name.push_back(static_cast<char16_t>(Load(bytes, position + nameOffset + i * 2, 2)));
+                DecodeAttributeValue(bytes, descriptor.valueOffset, valueLength, descriptor);
+                DecodeStreamMapping(bytes, descriptor);
                 parsed.attributeDirectory.push_back(std::move(descriptor));
             }
 
