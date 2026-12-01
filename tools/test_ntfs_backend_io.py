@@ -38,6 +38,8 @@ def main() -> None:
         if production.count(marker) != 1:
             raise SystemExit('Expected one Windows I/O include: ' + marker)
         production = production.replace(marker, '')
+    if 'void inspectRecordExtensions(' in production:
+        production = '#define KSWORD_TEST_MFT_INSPECTION 1\n' + production
     fixture = (ROOT / 'tools/ntfs_backend_io_test.cpp').read_text(encoding='utf-8')
     marker = '// KSWORD_WHOLE_PRODUCTION_BACKEND'
     if fixture.count(marker) != 1:

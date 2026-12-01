@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -26,6 +27,7 @@ struct NTFS_FILE_RECORD_OUTPUT_BUFFER {
     DWORD FileRecordLength;
     unsigned char FileRecordBuffer[1];
 };
+struct BY_HANDLE_FILE_INFORMATION { DWORD dwVolumeSerialNumber, nFileIndexHigh, nFileIndexLow; };
 struct USN_JOURNAL_DATA_V0 {
     std::uint64_t UsnJournalID = 7;
     LONGLONG FirstUsn = 0, NextUsn = 100, LowestValidUsn = 0;
@@ -38,11 +40,14 @@ struct READ_USN_JOURNAL_DATA_V0 {
 static const HANDLE INVALID_HANDLE_VALUE = reinterpret_cast<HANDLE>(std::intptr_t{-1});
 constexpr DWORD ERROR_SUCCESS = 0, ERROR_ACCESS_DENIED = 5, ERROR_INVALID_DATA = 13;
 constexpr DWORD ERROR_FILE_NOT_FOUND = 2, ERROR_HANDLE_EOF = 38;
+[[maybe_unused]] constexpr DWORD ERROR_INSUFFICIENT_BUFFER = 122;
 constexpr DWORD ERROR_JOURNAL_NOT_ACTIVE = 1179, ERROR_JOURNAL_DELETE_IN_PROGRESS = 1178;
 constexpr DWORD FSCTL_GET_NTFS_VOLUME_DATA = 1, FSCTL_GET_NTFS_FILE_RECORD = 2;
 constexpr DWORD FSCTL_QUERY_USN_JOURNAL = 3, FSCTL_READ_USN_JOURNAL = 4;
 constexpr DWORD GENERIC_READ = 1, FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_DELETE = 4;
 constexpr DWORD OPEN_EXISTING = 3, FILE_BEGIN = 0, FILE_ATTRIBUTE_DIRECTORY = 16;
+constexpr DWORD FILE_READ_ATTRIBUTES = 0x80, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+constexpr DWORD FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, FILE_NAME_OPENED = 8, VOLUME_NAME_GUID = 1;
 constexpr int FALSE = 0;
 static void put(Bytes& bytes, std::size_t at, std::uint64_t value, std::size_t width) {
     for (std::size_t i = 0; i < width; ++i) bytes.at(at + i) = std::byte((value >> (i * 8)) & 255);
@@ -111,6 +116,9 @@ struct Simulation {
     unsigned recoveryReads = 0;
     std::shared_ptr<std::atomic_bool> cancelDuringRecovery;
     unsigned opens = 0, closes = 0, mappingReads = 0, listReads = 0;
+    unsigned targetOpens = 0;
+    bool replacedTarget = false;
+    bool changedForensicBase = false;
     std::int64_t nextUsn = 100;
     std::vector<std::uint64_t> dirty;
     void seed(bool external = false) {
@@ -133,14 +141,37 @@ struct Simulation {
 };
 static Simulation* simulation = nullptr;
 static DWORD GetLastError() { return simulation->error; }
-static HANDLE CreateFileW(const wchar_t*, DWORD access, DWORD sharing, void*, DWORD mode, DWORD, void*) {
-    if (access != GENERIC_READ || sharing != (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE) || mode != OPEN_EXISTING)
+static HANDLE CreateFileW(const wchar_t*, DWORD access, DWORD sharing, void*, DWORD mode, DWORD flags, void*) {
+    if (sharing != (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE) || mode != OPEN_EXISTING)
         throw std::runtime_error("backend did not use a shared read-only volume handle");
+    if (access == FILE_READ_ATTRIBUTES && flags == (FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)) {
+        ++simulation->targetOpens;
+        ++simulation->opens;
+        return &simulation->targetOpens;
+    }
+    if (access != GENERIC_READ || flags != 0)
+        throw std::runtime_error("backend opened an unexpected access mode");
     ++simulation->opens; return simulation;
 }
 static int CloseHandle(HANDLE handle) {
-    if (handle != simulation) throw std::runtime_error("wrong handle closed");
+    if (handle != simulation && handle != &simulation->targetOpens)
+        throw std::runtime_error("wrong handle closed");
     ++simulation->closes; return 1;
+}
+[[maybe_unused]] static int GetFileInformationByHandle(HANDLE handle, BY_HANDLE_FILE_INFORMATION* output) {
+    if (handle != &simulation->targetOpens) throw std::runtime_error("not a target handle");
+    output->dwVolumeSerialNumber = static_cast<DWORD>(simulation->info.VolumeSerialNumber.QuadPart);
+    output->nFileIndexHigh = 2U << 16;
+    output->nFileIndexLow = simulation->replacedTarget && simulation->targetOpens > 1 ? 7U : 6U;
+    return 1;
+}
+[[maybe_unused]] static DWORD GetFinalPathNameByHandleW(HANDLE handle, wchar_t* output, DWORD capacity, DWORD flags) {
+    if (handle != &simulation->targetOpens || flags != (FILE_NAME_OPENED | VOLUME_NAME_GUID))
+        throw std::runtime_error("expected the volume identity of the held file object");
+    constexpr wchar_t targetPath[] = L"\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\alpha.txt";
+    if (capacity < sizeof(targetPath) / sizeof(wchar_t)) return static_cast<DWORD>(sizeof(targetPath) / sizeof(wchar_t));
+    std::wmemcpy(output, targetPath, sizeof(targetPath) / sizeof(wchar_t));
+    return static_cast<DWORD>(sizeof(targetPath) / sizeof(wchar_t) - 1);
 }
 static int SetFilePointerEx(HANDLE, LARGE_INTEGER offset, void*, DWORD mode) {
     if (offset.QuadPart < 0 || mode != FILE_BEGIN) return FALSE;
@@ -177,6 +208,7 @@ static int DeviceIoControl(HANDLE, DWORD code, void* input, DWORD, void* output,
         }
         if (found == state.records.end()) { state.error = ERROR_FILE_NOT_FOUND; return FALSE; }
         Bytes bytes = fsctlRecord(found->second);
+        if (index == 6 && state.changedForensicBase && state.recoveryReads > 2) put(bytes, 8, 654, 8);
         if (index == 6 && state.malformedRecoveryRecord) put(bytes, 56 + 4, 0xfffffff8U, 4);
         if (index == 6 && state.cachedTailChanges) put(bytes, 510, u'新', 2);
         if (index == 0) {
@@ -229,6 +261,69 @@ int main(int argc, char** argv) {
     constexpr std::uint64_t fileReference = (std::uint64_t{2} << 48) | 6;
     try {
         const QString scenario = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("all");
+#ifdef KSWORD_TEST_MFT_INSPECTION
+        if (scenario == QStringLiteral("all")) {
+            const auto extensionReference = (std::uint64_t{4} << 48) | 7;
+            Bytes list(32);
+            put(list, 0, 0x30, 4); put(list, 4, 32, 2);
+            put(list, 16, extensionReference, 8); put(list, 24, 3, 2);
+            Bytes standard(72);
+            put(standard, 0, 132000000000000000ULL, 8);
+            put(standard, 8, 132000000000000010ULL, 8);
+            put(standard, 16, 132000000000000020ULL, 8);
+            put(standard, 24, 132000000000000030ULL, 8);
+            put(standard, 32, 0x20, 4);
+            Bytes filename(68);
+            put(filename, 8, 132000000000000000ULL, 8);
+            put(filename, 16, 132000000000000050ULL, 8);
+            put(filename, 24, UINT64_MAX, 8);
+            put(filename, 56, 0x21, 4);
+            put(filename, 64, 1, 1); put(filename, 65, 1, 1); put(filename, 66, u'x', 2);
+            auto name = resident(0x30, filename);
+            put(name, 14, 3, 2);
+            Simulation capture; capture.seed();
+            capture.records[6] = record({resident(0x10, standard), resident(0x20, list)}, 1, 2);
+            capture.records[7] = record({name}, 1, 4, fileReference);
+            const auto inspect = [&capture]() {
+                simulation = &capture;
+                capture.recoveryReads = capture.targetOpens = 0;
+                auto observation = Index::inspectFile(QStringLiteral("C:\\alpha.txt"));
+                check(capture.opens == capture.closes, "forensic handles leaked");
+                return observation;
+            };
+            const auto snapshot = inspect();
+            check(snapshot.ok && snapshot.extensionsComplete && snapshot.path == QStringLiteral("C:\\alpha.txt")
+                && snapshot.capturedUtc.isValid() && snapshot.fileReference == fileReference,
+                "verified FILE record capture failed");
+            check(snapshot.record.fileNames.size() == 1 && snapshot.record.fileNames[0].recordReference == extensionReference
+                && snapshot.record.attributeDirectory.size() == 3, "verified extension was not included");
+            check(snapshot.recordBytes.size() == 1024 && snapshot.recordBytes.startsWith("FILE"),
+                "export bytes are not the captured logical FILE record");
+
+            using Kind = ks::files::NtfsForensicFindingKind;
+            const auto findings = summarizeNtfsForensicFindings(snapshot);
+            const auto count = [&findings](Kind kind) {
+                const auto it = std::find_if(findings.begin(), findings.end(), [kind](const auto& finding) { return finding.kind == kind; });
+                return it == findings.end() ? 0 : it->count;
+            };
+            check(count(Kind::NameTimeDifferences) == 3 && count(Kind::NameOutOfRangeTimes) == 1
+                && count(Kind::NameZeroTimes) == 1 && count(Kind::NameFlagDifferences) == 1
+                && count(Kind::NameParentIdentityMissing) == 1 && count(Kind::AttributeListIncomplete) == 0,
+                "forensic finding groups/counts did not reflect the file name item");
+
+            capture.changedForensicBase = true;
+            const auto changed = inspect();
+            check(changed.ok && !changed.extensionsComplete && !changed.extensionWarning.isEmpty()
+                && changed.record.fileNames.empty(), "changed base record did not exclude extension capture");
+            capture.changedForensicBase = false;
+            capture.records[7] = record({name}, 1, 5, fileReference);
+            const auto reused = inspect();
+            check(reused.ok && !reused.extensionsComplete && reused.record.fileNames.empty(),
+                "reused extension record was not rejected");
+            capture.replacedTarget = true;
+            check(!inspect().ok, "replacement of original path was not detected");
+        }
+#endif
         if (scenario == QStringLiteral("all") || scenario == QStringLiteral("continuation")) {
             // A continuation's 64-byte nonresident header does not contain the
             // compressed/sparse TotalAllocated field. Its size fields are also

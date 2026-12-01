@@ -38,7 +38,8 @@ namespace ks::files::ntfs
 
         bool ParseAttributeList(const std::vector<std::byte>& bytes,
             const std::size_t start, const std::size_t end,
-            const bool unnamedDataOnly, std::vector<std::uint64_t>& references)
+            const bool unnamedDataOnly, std::vector<std::uint64_t>& references,
+            std::vector<ParsedAttributeListEntry>* const forensicEntries = nullptr)
         {
             std::unordered_set<std::uint64_t> seen(references.begin(), references.end());
             auto entry = start;
@@ -53,11 +54,23 @@ namespace ks::files::ntfs
                     || (entryNameLength && (entryNameOffset < 26
                         || !Within(entryNameOffset, entryNameLength * 2, entryLength))))
                     return false;
-                if (!unnamedDataOnly || (Load(bytes, entry, 4) == 0x80U && entryNameLength == 0))
+                const auto type = static_cast<std::uint32_t>(Load(bytes, entry, 4));
+                const auto reference = Load(bytes, entry + 16, 8);
+                if (!unnamedDataOnly || (type == 0x80U && entryNameLength == 0))
                 {
-                    const auto reference = Load(bytes, entry + 16, 8);
                     if (seen.insert(reference).second)
                         references.push_back(reference);
+                }
+                if (forensicEntries)
+                {
+                    ParsedAttributeListEntry row;
+                    row.type = type;
+                    row.recordReference = reference;
+                    row.lowestVcn = Load(bytes, entry + 8, 8);
+                    row.id = static_cast<std::uint16_t>(Load(bytes, entry + 24, 2));
+                    for (std::size_t i = 0; i < entryNameLength; ++i)
+                        row.name.push_back(static_cast<char16_t>(Load(bytes, entry + entryNameOffset + i * 2, 2)));
+                    forensicEntries->push_back(std::move(row));
                 }
                 entry += entryLength;
             }
@@ -120,7 +133,7 @@ namespace ks::files::ntfs
 
     bool ParseRecord(const std::byte* const input, const std::size_t length,
         const std::uint32_t bytesPerSector, const std::uint64_t recordIndex,
-        ParsedRecord& output, const RecordFormat format)
+        ParsedRecord& output, const RecordFormat format, const bool includeForensicDetails)
     {
         output = {};
         constexpr std::uint64_t indexMask = 0x0000ffffffffffffULL;
@@ -159,9 +172,10 @@ namespace ks::files::ntfs
         ParsedRecord parsed;
         parsed.reference = (Load(bytes, 16, 2) << 48) | recordIndex;
         const auto recordFlags = Load(bytes, 22, 2);
+        parsed.baseReference = Load(bytes, 32, 8);
         parsed.inUse = (recordFlags & 1U) != 0;
         parsed.directory = (recordFlags & 2U) != 0;
-        parsed.baseRecord = Load(bytes, 32, 8) == 0;
+        parsed.baseRecord = parsed.baseReference == 0;
         // An unused record can contain stale/partially replaced attributes.
         if (!parsed.inUse)
         {
@@ -176,6 +190,19 @@ namespace ks::files::ntfs
             || position < 48 || (position & 7U) != 0 || position > used
             || position < usaOffset + usaCount * 2)
             return false;
+        if (includeForensicDetails)
+        {
+            parsed.logSequenceNumber = Load(bytes, 8, 8);
+            parsed.sequenceNumber = static_cast<std::uint16_t>(Load(bytes, 16, 2));
+            parsed.hardLinkCount = static_cast<std::uint16_t>(Load(bytes, 18, 2));
+            parsed.recordFlags = static_cast<std::uint16_t>(recordFlags);
+            parsed.usedBytes = static_cast<std::uint32_t>(used);
+            parsed.allocatedRecordBytes = static_cast<std::uint32_t>(allocated);
+            parsed.nextAttributeId = static_cast<std::uint16_t>(Load(bytes, 40, 2));
+            parsed.firstAttributeOffset = static_cast<std::uint16_t>(position);
+            parsed.updateSequenceOffset = static_cast<std::uint16_t>(usaOffset);
+            parsed.updateSequenceCount = static_cast<std::uint16_t>(usaCount);
+        }
 
         bool hasStandardInformation = false;
         bool hasData = false;
@@ -218,10 +245,51 @@ namespace ks::files::ntfs
             }
             else
             {
-                const auto mappingOffset = static_cast<std::size_t>(Load(bytes, position + 32, 2));
-                if (mappingOffset < headerLength || mappingOffset >= attributeLength
-                    || (nameLength && mappingOffset < nameOffset + nameLength * 2))
+                valueOffset = static_cast<std::size_t>(Load(bytes, position + 32, 2));
+                if (valueOffset < headerLength || valueOffset >= attributeLength
+                    || (nameLength && valueOffset < nameOffset + nameLength * 2))
                     return false;
+            }
+
+            if (includeForensicDetails)
+            {
+                ParsedAttribute descriptor;
+                descriptor.recordReference = parsed.reference;
+                descriptor.type = static_cast<std::uint32_t>(type);
+                descriptor.id = static_cast<std::uint16_t>(Load(bytes, position + 14, 2));
+                descriptor.flags = static_cast<std::uint16_t>(flags);
+                descriptor.nonresident = nonresident != 0;
+                descriptor.recordOffset = static_cast<std::uint32_t>(position);
+                descriptor.recordLength = static_cast<std::uint32_t>(attributeLength);
+                descriptor.valueOffset = static_cast<std::uint32_t>(position + valueOffset);
+                if (nonresident)
+                {
+                    descriptor.lowestVcn = Load(bytes, position + 16, 8);
+                    descriptor.highestVcn = Load(bytes, position + 24, 8);
+                    descriptor.compressionUnit = static_cast<std::uint8_t>(Load(bytes, position + 34, 1));
+                    if (descriptor.lowestVcn == 0)
+                    {
+                        descriptor.valueSizeKnown = true;
+                        descriptor.allocatedBytes = Load(bytes, position + 40, 8);
+                        descriptor.valueBytes = Load(bytes, position + 48, 8);
+                        descriptor.initializedBytes = Load(bytes, position + 56, 8);
+                        if ((flags & 0x8001U) != 0 && valueOffset >= 72)
+                            descriptor.diskAllocatedBytes = Load(bytes, position + 64, 8);
+                    }
+                }
+                else
+                {
+                    descriptor.residentFlags = static_cast<std::uint8_t>(Load(bytes, position + 22, 1));
+                    descriptor.valueSizeKnown = true;
+                    descriptor.valueBytes = valueLength;
+                    constexpr std::size_t previewLimit = 64;
+                    const auto begin = bytes.begin() + descriptor.valueOffset;
+                    descriptor.residentPreview.assign(begin, begin + std::min(valueLength, previewLimit));
+                }
+                descriptor.name.reserve(nameLength);
+                for (std::size_t i = 0; i < nameLength; ++i)
+                    descriptor.name.push_back(static_cast<char16_t>(Load(bytes, position + nameOffset + i * 2, 2)));
+                parsed.attributeDirectory.push_back(std::move(descriptor));
             }
 
             if (type == 0x10U) // $STANDARD_INFORMATION
@@ -230,6 +298,25 @@ namespace ks::files::ntfs
                     return false;
                 parsed.attributes = static_cast<std::uint32_t>(Load(bytes,
                     position + valueOffset + 32, 4));
+                if (includeForensicDetails)
+                {
+                    const auto value = position + valueOffset;
+                    for (std::size_t i = 0; i < parsed.standardTimes.size(); ++i)
+                        parsed.standardTimes[i] = Load(bytes, value + i * 8, 8);
+                    parsed.standardTimesKnown = true;
+                    auto& info = parsed.standardInfo;
+                    info.attributes = parsed.attributes;
+                    if (valueLength >= 40) info.maximumVersions = static_cast<std::uint32_t>(Load(bytes, value + 36, 4));
+                    if (valueLength >= 44) info.versionNumber = static_cast<std::uint32_t>(Load(bytes, value + 40, 4));
+                    if (valueLength >= 48) info.classId = static_cast<std::uint32_t>(Load(bytes, value + 44, 4));
+                    if (valueLength >= 72)
+                    {
+                        info.ownerId = static_cast<std::uint32_t>(Load(bytes, value + 48, 4));
+                        info.securityId = static_cast<std::uint32_t>(Load(bytes, value + 52, 4));
+                        info.quotaCharged = Load(bytes, value + 56, 8);
+                        info.usn = Load(bytes, value + 64, 8);
+                    }
+                }
                 hasStandardInformation = true;
             }
             else if (type == 0x20U) // $ATTRIBUTE_LIST
@@ -238,7 +325,8 @@ namespace ks::files::ntfs
                 if (nonresident)
                     parsed.attributeListResident = false;
                 else if (!ParseAttributeList(bytes, position + valueOffset,
-                    position + valueOffset + valueLength, false, parsed.attributeReferences))
+                    position + valueOffset + valueLength, false, parsed.attributeReferences,
+                    includeForensicDetails ? &parsed.attributeListEntries : nullptr))
                     return false;
             }
             else if (type == 0x30U) // $FILE_NAME
@@ -271,6 +359,24 @@ namespace ks::files::ntfs
                         });
                     if (duplicate == parsed.names.end())
                         parsed.names.push_back(std::move(name));
+                }
+                if (includeForensicDetails)
+                {
+                    ParsedFileName fileName;
+                    fileName.recordReference = parsed.reference;
+                    fileName.parentReference = Load(bytes, value, 8);
+                    fileName.attributeId = static_cast<std::uint16_t>(Load(bytes, position + 14, 2));
+                    fileName.nameSpace = static_cast<std::uint8_t>(nameSpace);
+                    fileName.name.reserve(characters);
+                    for (std::size_t i = 0; i < characters; ++i)
+                        fileName.name.push_back(static_cast<char16_t>(Load(bytes, value + 66 + i * 2, 2)));
+                    for (std::size_t i = 0; i < fileName.times.size(); ++i)
+                        fileName.times[i] = Load(bytes, value + 8 + i * 8, 8);
+                    fileName.allocatedSize = Load(bytes, value + 40, 8);
+                    fileName.logicalSize = Load(bytes, value + 48, 8);
+                    fileName.attributes = static_cast<std::uint32_t>(Load(bytes, value + 56, 4));
+                    fileName.eaOrReparse = static_cast<std::uint32_t>(Load(bytes, value + 60, 4));
+                    parsed.fileNames.push_back(std::move(fileName));
                 }
                 filenameAttributes = static_cast<std::uint32_t>(Load(bytes, value + 56, 4));
             }
@@ -338,6 +444,38 @@ namespace ks::files::ntfs
             parsed.sizeKnown = false;
         output = std::move(parsed);
         return true;
+    }
+
+    bool MatchesAttributeListRecord(const ParsedRecord& base, const ParsedRecord& extension)
+    {
+        if (!base.inUse || !base.baseRecord || !extension.inUse || extension.baseRecord
+            || extension.baseReference != base.reference || extension.reference == base.reference
+            || extension.attributeDirectory.empty())
+            return false;
+
+        const auto matches = [](const ParsedAttributeListEntry& entry, const ParsedAttribute& attribute)
+        {
+            // Continuation entries identify the extent by the lowest VCN.
+            // Their list instance field need not carry the actual record ID.
+            return entry.type == attribute.type && entry.name == attribute.name
+                && entry.lowestVcn == attribute.lowestVcn
+                && (entry.lowestVcn != 0 || entry.id == attribute.id);
+        };
+        std::vector<bool> covered(extension.attributeDirectory.size());
+        for (const auto& entry : base.attributeListEntries)
+        {
+            if (entry.recordReference != extension.reference) continue;
+            std::size_t matched = extension.attributeDirectory.size();
+            for (std::size_t i = 0; i < extension.attributeDirectory.size(); ++i)
+            {
+                if (!matches(entry, extension.attributeDirectory[i])) continue;
+                if (matched != extension.attributeDirectory.size() || covered[i]) return false;
+                matched = i;
+            }
+            if (matched == extension.attributeDirectory.size()) return false;
+            covered[matched] = true;
+        }
+        return std::all_of(covered.begin(), covered.end(), [](const bool value) { return value; });
     }
 
     bool ParseMftStreamParts(const std::byte* const input, const std::size_t length,

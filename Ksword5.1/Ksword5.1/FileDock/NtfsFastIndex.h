@@ -1,5 +1,8 @@
 #pragma once
+#include "NtfsIndexRecord.h"
 
+#include <QByteArray>
+#include <QDateTime>
 #include <QHash>
 #include <QString>
 #include <QVector>
@@ -55,6 +58,42 @@ struct NtfsIndexSnapshot {
     QString status;
 };
 
+struct NtfsFileInspection {
+    bool ok = false;
+    QString error;
+    QString path;
+    QString volumeRoot;
+    QDateTime capturedUtc;
+    quint32 volumeSerial = 0;
+    quint64 fileReference = 0;
+    bool extensionsComplete = false;
+    QString extensionWarning;
+    // Base logical FILE record, exactly as returned by FSCTL.
+    QByteArray recordBytes;
+    ntfs::ParsedRecord record;
+};
+
+enum class NtfsForensicFindingKind {
+    StandardInformationMissing,
+    FileNameMissing,
+    StandardZeroTimes,
+    NameZeroTimes,
+    StandardOutOfRangeTimes,
+    NameOutOfRangeTimes,
+    NameTimeDifferences,
+    NameFlagDifferences,
+    NameParentIdentityMissing,
+    AttributeListIncomplete
+};
+
+struct NtfsForensicFinding {
+    NtfsForensicFindingKind kind;
+    qsizetype count;
+};
+
+// Evidence clues only. No assumptions about timestamp order or frequency.
+QVector<NtfsForensicFinding> summarizeNtfsForensicFindings(const NtfsFileInspection& inspection);
+
 class NtfsFastIndex final {
 public:
     using Cancel = std::shared_ptr<std::atomic_bool>;
@@ -69,6 +108,9 @@ public:
                             const Progress& progress = {});
     // Resolves cached references only, with cycle/stale-parent detection; no file-system I/O.
     static QString fullPath(const NtfsIndexSnapshot& snapshot, quint64 reference);
+    // Reads the selected live file's logical FILE record without scanning the
+    // whole MFT. Identity is checked on the same handle before publication.
+    static NtfsFileInspection inspectFile(const QString& path);
 };
 
 } // namespace ks::files

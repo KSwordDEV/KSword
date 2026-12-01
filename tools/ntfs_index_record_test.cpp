@@ -546,10 +546,78 @@ int main()
     assert(!ParseMftStreamParts(b.data(), b.size(), 512, parts, refs));
     assert(ParseMftStreamParts(b.data(), b.size(), 512, parts, refs, RecordFormat::FileSystemControl));
     assert(parts.size() == 1 && parts[0].extents[0].startLcn == 20);
-    Bytes standard(48);
+    Bytes standard(72);
+    for (unsigned i = 0; i < 4; ++i) Put(standard, i * 8, 132000000000000000ULL + i * 10000000ULL, 8);
     Put(standard, 32, 0x2020, 4);
-    b = Record({Resident(0x10, standard), Resident(0x30, Name(5, u"flags")), data});
+    Put(standard, 36, 9, 4);
+    Put(standard, 40, 12, 4);
+    Put(standard, 44, 15, 4);
+    Put(standard, 48, 0x1111, 4);
+    Put(standard, 52, 0x2222, 4);
+    Put(standard, 56, 0x1234567887654321ULL, 8);
+    Put(standard, 64, 0x56789abcULL, 8);
+    auto forensicName = Name(5, u"flags");
+    auto forensicShortName = Name(5, u"FLAGS~1", 2);
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        Put(forensicName, 8 + i * 8, 132000000000000000ULL + i * 10000000ULL, 8);
+        Put(forensicShortName, 8 + i * 8, 132000000000000000ULL + i * 10000000ULL + 100ULL, 8);
+    }
+    b = Record({Resident(0x10, standard), Resident(0x30, forensicName), Resident(0x30, forensicShortName), data});
     assert(ParseRecord(b.data(), b.size(), 512, 1, parsed) && parsed.attributes == 0x2020);
+    assert(parsed.fileNames.empty() && parsed.attributeDirectory.empty()); // Index scans stay lean.
+    assert(ParseRecord(b.data(), b.size(), 512, 1, parsed, RecordFormat::RawDisk, true));
+    assert(parsed.standardTimesKnown && parsed.standardTimes[2] == 132000000020000000ULL);
+    assert(parsed.sequenceNumber == 7 && parsed.recordFlags == 1
+        && parsed.firstAttributeOffset == 56 && parsed.updateSequenceOffset == 48
+        && parsed.updateSequenceCount == 3 && parsed.allocatedRecordBytes == 1024);
+    assert(parsed.standardInfo.attributes == 0x2020
+        && parsed.standardInfo.maximumVersions == 9 && parsed.standardInfo.versionNumber == 12
+        && parsed.standardInfo.classId == 15 && parsed.standardInfo.ownerId == 0x1111
+        && parsed.standardInfo.securityId == 0x2222
+        && parsed.standardInfo.quotaCharged == 0x1234567887654321ULL
+        && parsed.standardInfo.usn == 0x56789abc);
+    assert(parsed.fileNames.size() == 2 && parsed.fileNames[0].name == u"flags"
+        && parsed.fileNames[1].nameSpace == 2 && parsed.fileNames[1].times[0] == 132000000000000100ULL);
+    assert(parsed.attributeDirectory.size() == 4 && parsed.attributeDirectory[0].type == 0x10
+        && parsed.attributeDirectory[1].type == 0x30 && parsed.attributeDirectory[3].type == 0x80);
+    const auto& standardAttribute = parsed.attributeDirectory.front();
+    assert(standardAttribute.recordOffset == 56 && standardAttribute.valueOffset == 80
+        && standardAttribute.recordLength == 96 && standardAttribute.valueBytes == 72
+        && standardAttribute.valueSizeKnown && standardAttribute.residentPreview.size() == 64);
+    assert(std::equal(standardAttribute.residentPreview.begin(), standardAttribute.residentPreview.end(), standard.begin()));
+
+    const auto continuationRef = (std::uint64_t{7} << 48) | 2;
+    Bytes forensicList(64);
+    Put(forensicList, 0, 0x30, 4); Put(forensicList, 4, 32, 2);
+    Put(forensicList, 16, continuationRef, 8); Put(forensicList, 24, 3, 2);
+    Put(forensicList, 32, 0x80, 4); Put(forensicList, 36, 32, 2); Put(forensicList, 40, 4, 8);
+    Put(forensicList, 48, continuationRef, 8);
+    const auto base = Record({Resident(0x10, Bytes(48)), Resident(0x20, forensicList)});
+    assert(ParseRecord(base.data(), base.size(), 512, 1, parsed, RecordFormat::RawDisk, true));
+    assert(!parsed.standardInfo.ownerId.has_value() && parsed.attributeListEntries.size() == 2);
+    assert(parsed.attributeListEntries[0].recordReference == continuationRef
+        && parsed.attributeListEntries[0].id == 3 && parsed.attributeListEntries[1].lowestVcn == 4);
+    auto nameAttribute = Resident(0x30, forensicName);
+    Put(nameAttribute, 14, 3, 2);
+    auto dataAttribute = Nonresident(0, 4);
+    Put(dataAttribute, 14, 4, 2); // Continuation is located by VCN, not list instance.
+    auto extension = Record({nameAttribute, dataAttribute});
+    Put(extension, 32, parsed.reference, 8);
+    ParsedRecord extensionParsed;
+    assert(ParseRecord(extension.data(), extension.size(), 512, 2, extensionParsed, RecordFormat::RawDisk, true));
+    assert(MatchesAttributeListRecord(parsed, extensionParsed));
+    assert(extensionParsed.fileNames[0].recordReference == continuationRef
+        && extensionParsed.fileNames[0].attributeId == 3
+        && !extensionParsed.attributeDirectory[1].valueSizeKnown);
+    extensionParsed.attributeDirectory[0].id = 2;
+    assert(!MatchesAttributeListRecord(parsed, extensionParsed));
+    extensionParsed.attributeDirectory[0].id = 3;
+    extensionParsed.reference ^= std::uint64_t{1} << 48;
+    assert(!MatchesAttributeListRecord(parsed, extensionParsed));
+    extensionParsed.reference = continuationRef;
+    extensionParsed.baseReference ^= 1;
+    assert(!MatchesAttributeListRecord(parsed, extensionParsed));
     Test4Kn();
     std::mt19937 generator(0x1234);
     for (unsigned i = 0; i < 5000; ++i)

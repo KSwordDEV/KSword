@@ -39,6 +39,7 @@
 namespace
 {
     using ks::file::metadata::BinaryPatchAction;
+    using ks::file::metadata::BasicPatch;
     using ks::file::metadata::ChangeState;
     using ks::file::metadata::ExtendedAttributeEntry;
     using ks::file::metadata::FileIdentity;
@@ -414,10 +415,29 @@ namespace
         return status >= 0 ? ERROR_SUCCESS : ntStatusToWin32(status);
     }
 
+    [[nodiscard]] DWORD basicAttributeMask(const BasicPatch& basic)
+    {
+        if (!basic.updateAttributes) return 0U;
+        const DWORD editable = ks::file::metadata::editableFileAttributeMask();
+        return basic.attributeMask == 0U ? editable : basic.attributeMask & editable;
+    }
+
+    [[nodiscard]] bool basicValuesMatch(const BasicPatch& basic, const FILE_BASIC_INFO& actual)
+    {
+        const std::array<LARGE_INTEGER, 4> actualTimes{
+            actual.CreationTime, actual.LastAccessTime, actual.LastWriteTime, actual.ChangeTime };
+        for (std::size_t index = 0; index < actualTimes.size(); ++index)
+        {
+            if (basic.updateTime[index] && actualTimes[index].QuadPart != basic.timeValue[index].QuadPart)
+                return false;
+        }
+        return ((actual.FileAttributes ^ basic.editableAttributes) & basicAttributeMask(basic)) == 0U;
+    }
+
     [[nodiscard]] DWORD setBasicInformation(
         const QString& filePath,
         const TargetPatch& patch,
-        FileSnapshot* snapshotOut)
+        bool* verifiedOut)
     {
         DWORD openError = ERROR_SUCCESS;
         Handle handle = openPath(
@@ -443,13 +463,11 @@ namespace
         if (patch.basic.updateTime[1]) updateInfo.LastAccessTime = patch.basic.timeValue[1];
         if (patch.basic.updateTime[2]) updateInfo.LastWriteTime = patch.basic.timeValue[2];
         if (patch.basic.updateTime[3]) updateInfo.ChangeTime = patch.basic.timeValue[3];
-        if (patch.basic.updateAttributes)
+        const DWORD attributeMask = basicAttributeMask(patch.basic);
+        if (attributeMask != 0U)
         {
-            updateInfo.FileAttributes = currentInfo.FileAttributes;
-            updateInfo.FileAttributes &= ~ks::file::metadata::editableFileAttributeMask();
-            updateInfo.FileAttributes &= ~FILE_ATTRIBUTE_NORMAL;
-            updateInfo.FileAttributes |=
-                patch.basic.editableAttributes & ks::file::metadata::editableFileAttributeMask();
+            updateInfo.FileAttributes = (currentInfo.FileAttributes & ~(attributeMask | FILE_ATTRIBUTE_NORMAL))
+                | (patch.basic.editableAttributes & attributeMask);
             if (updateInfo.FileAttributes == 0U)
             {
                 updateInfo.FileAttributes = FILE_ATTRIBUTE_NORMAL;
@@ -461,9 +479,12 @@ namespace
         {
             return ::GetLastError();
         }
-        if (snapshotOut != nullptr)
+        if (verifiedOut != nullptr)
         {
-            *snapshotOut = ks::file::metadata::readFileSnapshot(filePath);
+            FILE_BASIC_INFO actual{};
+            *verifiedOut = ::GetFileInformationByHandleEx(
+                handle.get(), FileBasicInfo, &actual, sizeof(actual)) != FALSE
+                && basicValuesMatch(patch.basic, actual);
         }
         return ERROR_SUCCESS;
     }
@@ -1576,7 +1597,7 @@ namespace
 
     [[nodiscard]] bool hasBasicChanges(const TargetPatch& patch)
     {
-        return patch.basic.updateAttributes ||
+        return basicAttributeMask(patch.basic) != 0U ||
             std::any_of(
                 patch.basic.updateTime.cbegin(),
                 patch.basic.updateTime.cend(),
@@ -1637,6 +1658,15 @@ DWORD ks::file::metadata::editableFileAttributeMask()
     DWORD mask = 0U;
     for (const DWORD value : editableFileAttributeMasks()) mask |= value;
     return mask;
+}
+
+void ks::file::metadata::BasicPatch::mergeAttributes(const DWORD touchedMask, const DWORD desiredFlags)
+{
+    const DWORD mask = touchedMask & editableFileAttributeMask();
+    if (mask == 0U) return;
+    attributeMask = basicAttributeMask(*this) | mask;
+    editableAttributes = (editableAttributes & ~mask) | (desiredFlags & mask);
+    updateAttributes = true;
 }
 
 FileSnapshot ks::file::metadata::readFileSnapshot(const QString& filePath)
@@ -2236,12 +2266,13 @@ ks::file::metadata::TransactionResult ks::file::metadata::executeTransaction(
                 if (error != ERROR_SUCCESS) firstError = error;
             };
 
+        qsizetype basicOperationIndex = -1;
         if (hasBasicChanges(patch))
         {
-            execute(QStringLiteral("basic"), [&]()
-                {
-                    return setBasicInformation(target.finalPath, patch, &target.finalSnapshot);
-                });
+            basicOperationIndex = target.operations.size();
+            bool verified = false;
+            firstError = setBasicInformation(target.finalPath, patch, &verified);
+            appendOperation(&target, QStringLiteral("basic"), firstError, verified);
         }
         if (patch.rename)
         {
@@ -2394,6 +2425,12 @@ ks::file::metadata::TransactionResult ks::file::metadata::executeTransaction(
             target.finalSnapshot = readFileSnapshot(target.finalPath);
             const bool identityVerified = target.finalSnapshot.ok &&
                 identityMatches(backupState.snapshot.identity, target.finalSnapshot.identity);
+            if (basicOperationIndex >= 0)
+            {
+                auto& basicOperation = target.operations[basicOperationIndex];
+                basicOperation.verified = basicOperation.verified && identityVerified
+                    && basicValuesMatch(patch.basic, target.finalSnapshot.basicInfo);
+            }
             appendOperation(
                 &target,
                 QStringLiteral("readback"),

@@ -79,17 +79,9 @@ bool readRawVolume(Volume& volume, quint64 absolute, DWORD count, std::byte* tar
     return true;
 }
 
-bool openVolume(const QString& requested, Volume& volume, QString& root, QString& error)
+bool openVolumeDevice(const QString& devicePath, Volume& volume, QString& error)
 {
-    root = QDir::toNativeSeparators(requested.trimmed());
-    if (root.size() == 2 && root.at(1) == QLatin1Char(':')) root += QLatin1Char('\\');
-    if (root.size() != 3 || !root.at(0).isLetter() || root.at(1) != QLatin1Char(':')
-        || root.at(2) != QLatin1Char('\\')) {
-        error = QStringLiteral("请选择本地 NTFS 盘符根目录，例如 C:\\。");
-        return false;
-    }
-    root[0] = root.at(0).toUpper();
-    const std::wstring device = (QStringLiteral("\\\\.\\") + root.left(2)).toStdWString();
+    const std::wstring device = devicePath.toStdWString();
     volume.handle = ::CreateFileW(device.c_str(), GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (volume.handle == INVALID_HANDLE_VALUE) { error = failure(QStringLiteral("打开卷")); return false; }
@@ -111,6 +103,19 @@ bool openVolume(const QString& requested, Volume& volume, QString& root, QString
         error = QStringLiteral("NTFS 卷几何或 MFT 长度无效。"); return false;
     }
     return true;
+}
+
+bool openVolume(const QString& requested, Volume& volume, QString& root, QString& error)
+{
+    root = QDir::toNativeSeparators(requested.trimmed());
+    if (root.size() == 2 && root.at(1) == QLatin1Char(':')) root += QLatin1Char('\\');
+    if (root.size() != 3 || !root.at(0).isLetter() || root.at(1) != QLatin1Char(':')
+        || root.at(2) != QLatin1Char('\\')) {
+        error = QStringLiteral("请选择本地 NTFS 盘符根目录，例如 C:\\。");
+        return false;
+    }
+    root[0] = root.at(0).toUpper();
+    return openVolumeDevice(QStringLiteral("\\\\.\\") + root.left(2), volume, error);
 }
 
 bool queryJournal(Volume& volume, USN_JOURNAL_DATA_V0& journal, DWORD& code)
@@ -151,6 +156,60 @@ RecordResult readRecord(Volume& volume, quint64 index, std::vector<std::byte>& r
     }
     record.assign(buffer.begin() + header, buffer.begin() + header + output.FileRecordLength);
     return RecordResult::Present;
+}
+
+void inspectRecordExtensions(Volume& volume, const std::vector<std::byte>& baseBytes,
+    ntfs::ParsedRecord& base, NtfsFileInspection& inspection)
+{
+    if (!base.hasAttributeList) {
+        inspection.extensionsComplete = true;
+        return;
+    }
+    if (!base.attributeListResident) {
+        inspection.extensionWarning = QStringLiteral("属性列表为非驻留。当前只显示基础记录。");
+        return;
+    }
+    if (base.attributeListEntries.empty()) {
+        inspection.extensionWarning = QStringLiteral("属性列表为空，无法验证扩展记录。");
+        return;
+    }
+    constexpr std::size_t limit = 64;
+    std::vector<ntfs::ParsedRecord> verified;
+    QString ignoredError;
+    std::size_t requested = 0;
+    for (const auto reference : base.attributeReferences) {
+        if (reference == base.reference) continue;
+        if (requested == limit) {
+            inspection.extensionWarning = QStringLiteral("扩展记录超过 64 条读取上限，结果不完整。");
+            break;
+        }
+        ++requested;
+        std::vector<std::byte> bytes;
+        ntfs::ParsedRecord extension;
+        if (readRecord(volume, reference & kRecordMask, bytes, ignoredError) != RecordResult::Present
+            || !ntfs::ParseRecord(bytes.data(), bytes.size(), volume.info.BytesPerSector,
+                reference & kRecordMask, extension, ntfs::RecordFormat::FileSystemControl, true)
+            || extension.reference != reference || !ntfs::MatchesAttributeListRecord(base, extension)) {
+            inspection.extensionWarning = QStringLiteral("部分扩展记录读取失败或身份校验不通过，结果不完整。");
+            continue;
+        }
+        verified.push_back(std::move(extension));
+    }
+    if (requested != 0) {
+        std::vector<std::byte> checked;
+        if (readRecord(volume, base.reference & kRecordMask, checked, ignoredError) != RecordResult::Present
+            || checked != baseBytes) {
+            inspection.extensionWarning = QStringLiteral("核对扩展记录时基础记录发生变化或无法复读。当前只显示首次读取的基础记录。");
+            return;
+        }
+    }
+    for (auto& extension : verified) {
+        for (auto& entry : extension.attributeDirectory)
+            base.attributeDirectory.push_back(std::move(entry));
+        for (auto& name : extension.fileNames)
+            base.fileNames.push_back(std::move(name));
+    }
+    inspection.extensionsComplete = inspection.extensionWarning.isEmpty();
 }
 
 // Only the stream identity and run mapping govern a raw MFT scan. FILE headers,
@@ -757,5 +816,131 @@ QString NtfsFastIndex::fullPath(const NtfsIndexSnapshot& snapshot, quint64 refer
         reference = it->parentReference;
     }
     return {};
+}
+
+NtfsFileInspection NtfsFastIndex::inspectFile(const QString& path)
+{
+    NtfsFileInspection result;
+    result.path = path;
+    const std::wstring nativePath = QDir::toNativeSeparators(path).toStdWString();
+    struct FileHandle final {
+        HANDLE value = INVALID_HANDLE_VALUE;
+        ~FileHandle() { if (value != INVALID_HANDLE_VALUE) ::CloseHandle(value); }
+    };
+    const auto openTarget = [&nativePath]() {
+        return FileHandle{::CreateFileW(nativePath.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr)};
+    };
+    const FileHandle target = openTarget();
+    if (target.value == INVALID_HANDLE_VALUE) {
+        result.error = failure(QStringLiteral("打开取证目标")); return result;
+    }
+    BY_HANDLE_FILE_INFORMATION before{};
+    if (!::GetFileInformationByHandle(target.value, &before)) {
+        result.error = failure(QStringLiteral("读取文件身份")); return result;
+    }
+    // Resolve the volume through the held file object. A drive letter extracted
+    // from the input could lead to a different volume through a mounted folder.
+    std::wstring handlePath(32768, L'\0');
+    const DWORD length = ::GetFinalPathNameByHandleW(target.value, handlePath.data(),
+        static_cast<DWORD>(handlePath.size()), FILE_NAME_OPENED | VOLUME_NAME_GUID);
+    if (length == 0 || length >= handlePath.size()) {
+        result.error = failure(QStringLiteral("查询文件所在卷"),
+            length == 0 ? ::GetLastError() : ERROR_INSUFFICIENT_BUFFER);
+        return result;
+    }
+    const QString resolvedPath = QString::fromWCharArray(handlePath.data(), length);
+    const qsizetype rootEnd = resolvedPath.indexOf(QStringLiteral("}\\"));
+    if (!resolvedPath.startsWith(QStringLiteral("\\\\?\\Volume{"), Qt::CaseInsensitive) || rootEnd != 47) {
+        result.error = QStringLiteral("无法从文件句柄确认本地卷 GUID。"); return result;
+    }
+    const QString devicePath = resolvedPath.left(rootEnd + 1);
+    Volume volume;
+    if (!openVolumeDevice(devicePath, volume, result.error)) return result;
+    if (before.dwVolumeSerialNumber != static_cast<DWORD>(volume.info.VolumeSerialNumber.QuadPart)) {
+        result.error = QStringLiteral("文件与卷身份不一致，已停止解析。"); return result;
+    }
+    const quint64 reference = (static_cast<quint64>(before.nFileIndexHigh) << 32) | before.nFileIndexLow;
+    std::vector<std::byte> bytes;
+    if (readRecord(volume, reference & kRecordMask, bytes, result.error) != RecordResult::Present) {
+        if (result.error.isEmpty()) result.error = QStringLiteral("所选文件的 MFT 记录不可用。");
+        return result;
+    }
+    ntfs::ParsedRecord parsed;
+    if (!ntfs::ParseRecord(bytes.data(), bytes.size(), volume.info.BytesPerSector,
+            reference & kRecordMask, parsed, ntfs::RecordFormat::FileSystemControl, true)
+        || !parsed.inUse || !parsed.baseRecord || parsed.reference != reference) {
+        result.error = QStringLiteral("MFT 记录身份不匹配、已重用或结构无效。"); return result;
+    }
+    result.capturedUtc = QDateTime::currentDateTimeUtc();
+    inspectRecordExtensions(volume, bytes, parsed, result);
+    const FileHandle current = openTarget();
+    BY_HANDLE_FILE_INFORMATION after{};
+    if (current.value == INVALID_HANDLE_VALUE || !::GetFileInformationByHandle(current.value, &after)
+        || after.dwVolumeSerialNumber != before.dwVolumeSerialNumber
+        || after.nFileIndexHigh != before.nFileIndexHigh
+        || after.nFileIndexLow != before.nFileIndexLow) {
+        result.error = QStringLiteral("读取期间文件身份已变化，已丢弃结果。"); return result;
+    }
+    result.ok = true;
+    result.volumeRoot = devicePath + QLatin1Char('\\');
+    result.volumeSerial = before.dwVolumeSerialNumber;
+    result.fileReference = reference;
+    result.recordBytes = QByteArray(reinterpret_cast<const char*>(bytes.data()), static_cast<qsizetype>(bytes.size()));
+    result.record = std::move(parsed);
+    return result;
+}
+
+QVector<NtfsForensicFinding> summarizeNtfsForensicFindings(const NtfsFileInspection& inspection)
+{
+    if (!inspection.ok) return {};
+    using Kind = NtfsForensicFindingKind;
+    QVector<NtfsForensicFinding> findings;
+    const auto append = [&findings](Kind kind, qsizetype count) {
+        if (count != 0) findings.append(NtfsForensicFinding{kind, count});
+    };
+
+    const auto zero = [](std::uint64_t ticks) { return ticks == 0; };
+    // NTFS timestamps are signed on disk. Preserve the invalid raw values in
+    // the evidence, but do not format timestamps with the high bit set as dates.
+    const auto outOfRange = [](std::uint64_t ticks) {
+        return ticks > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    };
+    const auto countWhere = [](const auto& times, const auto& predicate) {
+        return static_cast<qsizetype>(std::count_if(times.cbegin(), times.cend(), predicate));
+    };
+    const auto& record = inspection.record;
+    if (record.standardTimesKnown) {
+        append(Kind::StandardZeroTimes, countWhere(record.standardTimes, zero));
+        append(Kind::StandardOutOfRangeTimes, countWhere(record.standardTimes, outOfRange));
+    } else {
+        append(Kind::StandardInformationMissing, 1);
+    }
+    if (record.fileNames.empty()) append(Kind::FileNameMissing, 1);
+
+    // Common basic bits that retain the same meaning in SI and FN. Exclude
+    // creation-only, internal and NTFS/Win32 overlapping flags from comparison.
+    constexpr std::uint32_t comparableFlags = 0x00000001U | 0x00000002U | 0x00000004U
+        | 0x00000020U | 0x00000800U | 0x00004000U;
+    qsizetype nameZeroTimes = 0, nameOutOfRangeTimes = 0, timeDifferences = 0;
+    qsizetype flagDifferences = 0, missingParentReferences = 0;
+    for (const auto& name : record.fileNames) {
+        nameZeroTimes += countWhere(name.times, zero);
+        nameOutOfRangeTimes += countWhere(name.times, outOfRange);
+        if (name.parentReference == 0) ++missingParentReferences;
+        if (!record.standardTimesKnown) continue;
+        for (std::size_t i = 0; i < name.times.size(); ++i)
+            if (name.times[i] != record.standardTimes[i]) ++timeDifferences;
+        if (((name.attributes ^ record.standardInfo.attributes) & comparableFlags) != 0)
+            ++flagDifferences;
+    }
+    append(Kind::NameZeroTimes, nameZeroTimes);
+    append(Kind::NameOutOfRangeTimes, nameOutOfRangeTimes);
+    append(Kind::NameTimeDifferences, timeDifferences);
+    append(Kind::NameFlagDifferences, flagDifferences);
+    append(Kind::NameParentIdentityMissing, missingParentReferences);
+    append(Kind::AttributeListIncomplete, !inspection.extensionsComplete ? 1 : 0);
+    return findings;
 }
 } // namespace ks::files

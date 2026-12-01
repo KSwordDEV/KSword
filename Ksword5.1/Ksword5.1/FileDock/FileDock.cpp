@@ -3,6 +3,7 @@
 #include "../UI/ShortcutRegistry.h"
 #include "FilePropertyTableModel.h"
 #include "NtfsSearchPage.h"
+#include "NtfsFastIndex.h"
 #include "DiskSpacePage.h"
 #include "ExplorerRecallPage.h"
 #include "../UI/TableContextMenu.h"
@@ -222,6 +223,27 @@ struct FileRecoverySnapshot
 
 namespace
 {
+    QString ntfsForensicFindingText(const ks::files::NtfsForensicFinding& finding)
+    {
+        using Kind = ks::files::NtfsForensicFindingKind;
+        QString source;
+        switch (finding.kind)
+        {
+        case Kind::StandardInformationMissing: source = QStringLiteral("缺少 0x10 标准信息"); break;
+        case Kind::FileNameMissing: source = QStringLiteral("未找到 0x30 名称项"); break;
+        case Kind::StandardZeroTimes: source = QStringLiteral("0x10 有 %1 个零值时间"); break;
+        case Kind::NameZeroTimes: source = QStringLiteral("0x30 有 %1 个零值时间"); break;
+        case Kind::StandardOutOfRangeTimes: source = QStringLiteral("0x10 有 %1 个超出 FILETIME 范围的值"); break;
+        case Kind::NameOutOfRangeTimes: source = QStringLiteral("0x30 有 %1 个超出 FILETIME 范围的值"); break;
+        case Kind::NameTimeDifferences: source = QStringLiteral("0x10 与 0x30 有 %1 处时间差异"); break;
+        case Kind::NameFlagDifferences: source = QStringLiteral("%1 个 0x30 名称项的可比属性位与 0x10 不同"); break;
+        case Kind::NameParentIdentityMissing: source = QStringLiteral("%1 个 0x30 名称项缺少父目录身份"); break;
+        case Kind::AttributeListIncomplete: source = QStringLiteral("属性列表覆盖不完整"); break;
+        }
+        QString text = ks::i18n::sourceText(source);
+        if (text.contains(QStringLiteral("%1"))) text = text.arg(finding.count);
+        return text;
+    }
     // isDeletedFileSafelyRecoverable 作用：
     // - 统一判断扫描结果是否可进入恢复流程；
     // - 非驻留数据只有完整度与 runlist 均通过扫描校验时才返回 true。
@@ -2268,6 +2290,286 @@ namespace
         }
     }
 
+    constexpr int FileSystemMftColumn = 4;
+    constexpr int ManualFileMftColumn = 6;
+    constexpr int FileAnomalyColumnWidth = 144;
+    constexpr int FileMftSortRole = Qt::UserRole + 40;
+    constexpr qsizetype FileMftBatchLimit = 256;
+    constexpr qsizetype FileMftObservationLimit = 1024;
+
+    QString ntfsForensicFindingText(const ks::files::NtfsForensicFinding& finding);
+
+    enum class FileMftState { Unchecked, Checking, Match, Different, Partial, PartialDifferent, Unavailable };
+
+    struct FileMftObservation
+    {
+        FileMftState state = FileMftState::Unchecked;
+        QDateTime sampledAt;
+        quint64 reference = 0;
+        QVector<ks::files::NtfsForensicFinding> findings;
+        QString error;
+    };
+
+    QString fileMftStateText(FileMftState state)
+    {
+        switch (state)
+        {
+        case FileMftState::Unchecked: return ks::i18n::displayText(QStringLiteral("未检查"));
+        case FileMftState::Checking: return ks::i18n::displayText(QStringLiteral("检查中…"));
+        case FileMftState::Match: return ks::i18n::displayText(QStringLiteral("未发现异常"));
+        case FileMftState::Different: return ks::i18n::displayText(QStringLiteral("发现线索"));
+        case FileMftState::Partial: return ks::i18n::displayText(QStringLiteral("覆盖不全"));
+        case FileMftState::PartialDifferent: return ks::i18n::displayText(QStringLiteral("线索（部分）"));
+        case FileMftState::Unavailable: return ks::i18n::displayText(QStringLiteral("无法读取"));
+        }
+        return {};
+    }
+
+    class FileMftColumn final : public QObject
+    {
+    public:
+        FileMftColumn(QAbstractItemModel* model, int column)
+            : QObject(model), m_model(model), m_column(column)
+        {
+            connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this]() { reset(false); });
+            connect(model, &QAbstractItemModel::rowsAboutToBeRemoved, this,
+                [this](const QModelIndex& parent, int first, int last)
+                {
+                    const auto isInSubtree = [&](QModelIndex index)
+                    {
+                        while (index.isValid())
+                        {
+                            if (index.parent() == parent && index.row() >= first && index.row() <= last) return true;
+                            index = index.parent();
+                        }
+                        return false;
+                    };
+                    for (auto it = m_values.begin(); it != m_values.end();)
+                    {
+                        if (isInSubtree(it->index)) it = m_values.erase(it);
+                        else ++it;
+                    }
+                });
+        }
+
+        ~FileMftColumn() override { if (m_operation) m_operation->close(); }
+
+        bool busy() const { return m_operation && m_operation->isInFlight(); }
+        bool empty() const { return m_values.isEmpty(); }
+        static bool usesRole(int role)
+        {
+            return role == Qt::DisplayRole || role == Qt::ToolTipRole || role == FileMftSortRole;
+        }
+
+        QVariant value(const QModelIndex& row, const QString& path, int role, const QString& existingFinding = {}) const
+        {
+            if (!usesRole(role)) return {};
+            const auto found = m_values.constFind(path);
+            const FileMftObservation* observation = found != m_values.cend() && found->index == row
+                ? &found->observation : nullptr;
+            const auto state = observation ? observation->state : FileMftState::Unchecked;
+            const qsizetype count = (observation ? findingCount(*observation) : 0) + (existingFinding.isEmpty() ? 0 : 1);
+            if (role == Qt::DisplayRole)
+            {
+                if (count == 0 || state == FileMftState::Checking) return fileMftStateText(state);
+                if (state == FileMftState::Partial || state == FileMftState::PartialDifferent || state == FileMftState::Unavailable)
+                    return ks::i18n::displayText(QStringLiteral("%1 项线索（部分）")).arg(count);
+                return ks::i18n::displayText(QStringLiteral("%1 项线索")).arg(count);
+            }
+            if (role == FileMftSortRole)
+                return static_cast<int>(count ? FileMftState::Different : state);
+            const QString existingText = existingFinding.isEmpty() ? QString() : existingFinding + QLatin1Char('\n');
+            if (state == FileMftState::Unchecked)
+                return existingText + ks::i18n::displayText(QStringLiteral("右键选择“检查文件异常”。"));
+            if (state == FileMftState::Checking) return existingText + fileMftStateText(state);
+
+            const auto sampled = ks::i18n::displayText(QStringLiteral("采样时间：%1"))
+                .arg(observation->sampledAt.toLocalTime().toString(Qt::ISODateWithMs));
+            if (state == FileMftState::Unavailable)
+                return existingText + sampled + QLatin1Char('\n') + ks::i18n::displayText(observation->error);
+            QStringList tooltip{sampled, QStringLiteral("FRN: 0x%1").arg(observation->reference, 0, 16),
+                fileMftStateText(state)};
+            if (!existingFinding.isEmpty()) tooltip.push_back(existingFinding);
+            for (const auto& finding : observation->findings) tooltip.push_back(ntfsForensicFindingText(finding));
+            return tooltip.join(QLatin1Char('\n'));
+        }
+
+        void reset(bool notify = true)
+        {
+            if (m_operation) m_operation->cancel();
+            QVector<QModelIndex> changed;
+            if (notify)
+                for (const auto& entry : std::as_const(m_values))
+                    if (entry.index.isValid()) changed.push_back(entry.index);
+            m_values.clear();
+            publishRows(changed);
+        }
+
+        void invalidateRows(const QModelIndex& first, const QModelIndex& last)
+        {
+            QVector<QModelIndex> changed;
+            for (auto it = m_values.begin(); it != m_values.end();)
+            {
+                const auto& index = it->index;
+                if (index.parent() != first.parent() || index.row() < first.row() || index.row() > last.row())
+                {
+                    ++it;
+                    continue;
+                }
+                if (index.isValid()) changed.push_back(index);
+                it = m_values.erase(it);
+            }
+            publishRows(changed);
+        }
+
+        void cancel()
+        {
+            if (m_operation) m_operation->cancel();
+            QVector<QModelIndex> changed;
+            for (auto it = m_values.begin(); it != m_values.end();)
+            {
+                if (it->observation.state != FileMftState::Checking) { ++it; continue; }
+                if (it->index.isValid()) changed.push_back(it->index);
+                it = m_values.erase(it);
+            }
+            publishRows(changed);
+        }
+
+        void start(const QVector<FileVisualDemand>& frozenRows, QStatusBar* status)
+        {
+            if (busy()) return;
+            const QPointer<QStatusBar> statusGuard(status);
+            if (frozenRows.size() > FileMftBatchLimit)
+            {
+                if (statusGuard) statusGuard->showMessage(ks::i18n::displayText(
+                    QStringLiteral("一次最多检查 %1 个文件，请缩小选区。")).arg(FileMftBatchLimit), 6000);
+                return;
+            }
+
+            QVector<QModelIndex> changed;
+            QVector<FileVisualDemand> targets;
+            QStringList paths;
+            if (m_values.size() + frozenRows.size() > FileMftObservationLimit)
+            {
+                const QPointer<FileMftColumn> lifetime(this);
+                reset();
+                if (!lifetime) return;
+            }
+            for (const auto& row : frozenRows)
+            {
+                if (!matches(row)) continue;
+                FileMftObservation observation;
+                observation.state = FileMftState::Checking;
+                m_values.insert(row.path, {row.index, observation});
+                targets.push_back(row);
+                paths.push_back(row.path);
+                changed.push_back(row.index);
+            }
+            if (paths.isEmpty()) return;
+            if (!m_operation) m_operation = new ks::ui::AsyncOperation(this);
+            const auto apply = [this, targets, statusGuard](const QVector<FileMftObservation>& observations)
+            {
+                QVector<QModelIndex> updated;
+                qsizetype withFindings = 0, incomplete = 0, unavailable = 0;
+                for (qsizetype i = 0; i < targets.size(); ++i)
+                {
+                    const auto& target = targets[i];
+                    if (!matches(target)) continue;
+                    auto it = m_values.find(target.path);
+                    if (it == m_values.end() || it->index != target.index
+                        || it->observation.state != FileMftState::Checking) continue;
+                    it->observation = observations[i];
+                    const auto state = it->observation.state;
+                    if (state == FileMftState::Different || state == FileMftState::PartialDifferent) ++withFindings;
+                    if (state == FileMftState::Partial || state == FileMftState::PartialDifferent) ++incomplete;
+                    if (state == FileMftState::Unavailable) ++unavailable;
+                    updated.push_back(target.index);
+                }
+                if (!updated.isEmpty() && statusGuard)
+                    statusGuard->showMessage(ks::i18n::displayText(QStringLiteral(
+                        "文件异常检查：完成 %1 / %2 项，发现线索 %3 项，覆盖不全 %4 项，无法读取 %5 项。"))
+                        .arg(updated.size()).arg(targets.size()).arg(withFindings).arg(incomplete).arg(unavailable), 7000);
+                publishRows(updated);
+            };
+            m_operation->submit<QStringList, QVector<FileMftObservation>>(std::move(paths),
+                [](const QStringList& paths, const ks::ui::AsyncOperationToken& token)
+                {
+                    QVector<FileMftObservation> results;
+                    results.reserve(paths.size());
+                    for (const auto& path : paths)
+                    {
+                        if (token.isCanceled()) break;
+                        const auto inspection = ks::files::NtfsFastIndex::inspectFile(path);
+                        FileMftObservation observation;
+                        observation.sampledAt = QDateTime::currentDateTimeUtc();
+                        if (!inspection.ok)
+                        {
+                            observation.state = FileMftState::Unavailable;
+                            observation.error = inspection.error;
+                        }
+                        else
+                        {
+                            observation.reference = inspection.fileReference;
+                            observation.findings = ks::files::summarizeNtfsForensicFindings(inspection);
+                            const bool complete = inspection.extensionsComplete && inspection.record.standardTimesKnown
+                                && !inspection.record.fileNames.empty();
+                            if (findingCount(observation) != 0)
+                                observation.state = complete ? FileMftState::Different : FileMftState::PartialDifferent;
+                            else
+                                observation.state = complete ? FileMftState::Match : FileMftState::Partial;
+                        }
+                        results.push_back(std::move(observation));
+                    }
+                    return results;
+                },
+                [apply, count = targets.size()](const QVector<FileMftObservation>& results, std::uint64_t)
+                { if (results.size() == count) apply(results); return true; },
+                [apply, count = targets.size()](std::exception_ptr)
+                {
+                    FileMftObservation error;
+                    error.state = FileMftState::Unavailable;
+                    error.sampledAt = QDateTime::currentDateTimeUtc();
+                    error.error = QStringLiteral("文件异常检查失败。");
+                    apply(QVector<FileMftObservation>(count, error));
+                });
+            if (statusGuard) statusGuard->showMessage(ks::i18n::displayText(QStringLiteral("正在检查所选文件的异常…")), 3000);
+            publishRows(changed);
+        }
+
+    private:
+        static qsizetype findingCount(const FileMftObservation& observation)
+        {
+            return static_cast<qsizetype>(std::count_if(observation.findings.cbegin(), observation.findings.cend(),
+                [](const ks::files::NtfsForensicFinding& finding)
+                {
+                    return finding.kind != ks::files::NtfsForensicFindingKind::AttributeListIncomplete;
+                }));
+        }
+
+        struct Value
+        {
+            QPersistentModelIndex index;
+            FileMftObservation observation;
+        };
+
+        bool matches(const FileVisualDemand& target) const
+        {
+            return target.index.isValid() && target.index.model() == m_model
+                && target.index.data(target.pathRole).toString() == target.path;
+        }
+
+        void publishRows(const QVector<QModelIndex>& rows)
+        {
+            notifyFileVisualRows(m_model, rows, m_column, m_column,
+                {Qt::DisplayRole, Qt::ToolTipRole, FileMftSortRole});
+        }
+
+        QAbstractItemModel* const m_model;
+        const int m_column;
+        QHash<QString, Value> m_values;
+        ks::ui::AsyncOperation* m_operation = nullptr;
+    };
+
     template<class Result, class Cached = Result>
     class AsyncFileVisualCache final : public QObject
     {
@@ -2575,7 +2877,7 @@ namespace
         explicit ReparseAwareFileSystemModel(QObject* parent = nullptr)
             : QFileSystemModel(parent), m_presentation(this), m_markers(this, [this](const QVector<QModelIndex>& changed) {
                 notifyFileVisualRows(this, changed, 0, 2, { Qt::DisplayRole, Qt::ToolTipRole });
-            })
+            }), m_mftColumn(this, FileSystemMftColumn)
         {
             setIconProvider(&m_iconProvider);
             connect(this, &QFileSystemModel::directoryLoaded, this,
@@ -2583,7 +2885,39 @@ namespace
             connect(this, &QAbstractItemModel::modelReset, this,
                 [this]() { m_markers.reset(); m_presentation.reset(); });
             connect(this, &QFileSystemModel::fileRenamed, this,
-                [this](const QString&, const QString&, const QString&) { m_markers.reset(); m_presentation.reset(); });
+                [this](const QString&, const QString&, const QString&) {
+                    m_markers.reset(); m_presentation.reset(); m_mftColumn.reset();
+                });
+            connect(this, &QFileSystemModel::rootPathChanged, this, [this]() { m_mftColumn.reset(); });
+            connect(this, &QAbstractItemModel::dataChanged, this,
+                [this](const QModelIndex& first, const QModelIndex& last, const QList<int>& roles)
+                {
+                    // The directory gatherer changes the native data, while our asynchronous
+                    // icon, reparse and MFT projections announce explicit derived roles.
+                    if (roles.isEmpty() && !m_mftColumn.empty()) m_mftColumn.invalidateRows(first, last);
+                });
+        }
+
+        FileMftColumn& mftColumn() { return m_mftColumn; }
+
+        using QFileSystemModel::index;
+        QModelIndex index(int row, int column, const QModelIndex& parent = {}) const override
+        {
+            if (column != FileSystemMftColumn) return QFileSystemModel::index(row, column, parent);
+            const QModelIndex name = QFileSystemModel::index(row, 0, parent);
+            return name.isValid() ? createIndex(row, column, name.internalPointer()) : QModelIndex();
+        }
+
+        QModelIndex sibling(int row, int column, const QModelIndex& item) const override
+        {
+            return column == FileSystemMftColumn && item.isValid()
+                ? index(row, column, item.parent()) : QFileSystemModel::sibling(row, column, item);
+        }
+
+        int columnCount(const QModelIndex& parent = {}) const override
+        {
+            const int count = QFileSystemModel::columnCount(parent);
+            return count > 0 ? count + 1 : count;
         }
 
         void setVisualDemand(const QVector<FileVisualDemand>& demand)
@@ -2594,6 +2928,13 @@ namespace
 
         QVariant data(const QModelIndex& index, const int role = Qt::DisplayRole) const override
         {
+            if (index.isValid() && index.column() == FileSystemMftColumn)
+            {
+                if (!FileMftColumn::usesRole(role)) return {};
+                const auto row = index.siblingAtColumn(0);
+                return row.isValid() && !isDir(row)
+                    ? m_mftColumn.value(row, m_mftColumn.empty() ? QString() : filePath(row), role) : QVariant();
+            }
             QVariant baseValue = QFileSystemModel::data(index, role);
             if (!index.isValid())
             {
@@ -2665,6 +3006,8 @@ namespace
             const Qt::Orientation orientation,
             const int role = Qt::DisplayRole) const override
         {
+            if (orientation == Qt::Horizontal && section == FileSystemMftColumn && role == Qt::DisplayRole)
+                return ks::i18n::displayText(QStringLiteral("文件异常"));
             const QVariant baseValue = QFileSystemModel::headerData(section, orientation, role);
             if (orientation == Qt::Horizontal
                 && role == Qt::DisplayRole
@@ -2679,6 +3022,7 @@ namespace
         FastFileIconProvider m_iconProvider;
         AsyncFilePresentationCache m_presentation;
         AsyncReparseMarkerCache m_markers;
+        FileMftColumn m_mftColumn;
     };
 
     // ExplorerFileSortProxyModel：
@@ -2717,6 +3061,11 @@ namespace
                 return leftIsDirectory;
             }
 
+            const auto* fileSystem = qobject_cast<QFileSystemModel*>(sourceModel());
+            const int anomalyColumn = fileSystem ? FileSystemMftColumn : ManualFileMftColumn;
+            if (left.column() == anomalyColumn)
+                return left.data(FileMftSortRole).toInt() < right.data(FileMftSortRole).toInt();
+
             if (left.column() == 0)
             {
                 const QString leftName = displayName(left);
@@ -2737,7 +3086,7 @@ namespace
                 }
             }
 
-            if (const auto* fs = qobject_cast<QFileSystemModel*>(sourceModel()))
+            if (const auto* fs = fileSystem)
             {
                 // 直接读 QFileSystemModel 的元数据缓存，不经过 DisplayRole/重解析标记。
                 if (left.column() == 1)
@@ -4497,7 +4846,7 @@ namespace
         return stats;
     }
 
-    // 手动解析模型列定义：名称/大小/类型/修改时间/完整路径/是否目录。
+    // 手动解析模型保留隐藏的完整路径和目录标记作为内部列。
     enum class ManualModelColumn : int
     {
         Name = 0,
@@ -4506,7 +4855,8 @@ namespace
         ModifiedTime = 3,
         FullPath = 4,
         IsDirectory = 5,
-        Count = 6
+        MftTimes = ManualFileMftColumn,
+        Count = 7
     };
 
     // manualFsTypeToText 作用：手动解析结果类型转可读文本。
@@ -4557,7 +4907,7 @@ namespace
               m_fileIcon(QApplication::style()->standardIcon(QStyle::SP_FileIcon)),
               m_markers(this, [this](const QVector<QModelIndex>& changed) {
                   notifyFileVisualRows(this, changed, 2, 2, { Qt::DisplayRole, Qt::ToolTipRole });
-              })
+              }), m_mftColumn(this, static_cast<int>(ManualModelColumn::MftTimes))
         {
         }
 
@@ -4582,6 +4932,7 @@ namespace
         }
 
         void setVisualDemand(const QVector<FileVisualDemand>& demand) { m_markers.setDemand(demand); }
+        FileMftColumn& mftColumn() { return m_mftColumn; }
 
         int rowCount(const QModelIndex& parent = {}) const override
         {
@@ -4601,7 +4952,7 @@ namespace
             {
                 static const QStringList headers{ QStringLiteral("名称"), QStringLiteral("大小"),
                     QStringLiteral("类型"), QStringLiteral("修改时间"),
-                    QStringLiteral("完整路径"), QStringLiteral("目录标记") };
+                    QStringLiteral("完整路径"), QStringLiteral("目录标记"), QStringLiteral("文件异常") };
                 return section >= 0 && section < headers.size()
                     ? QVariant(ks::i18n::displayText(headers[section])) : QVariant();
             }
@@ -4616,6 +4967,15 @@ namespace
             }
             const auto& entry = (*m_entries)[static_cast<std::size_t>(index.row())];
             const auto column = static_cast<ManualModelColumn>(index.column());
+            if (column == ManualModelColumn::MftTimes)
+            {
+                if (!FileMftColumn::usesRole(role)) return {};
+                const QString existingFinding = m_suspiciousNames.contains(entry.name.toCaseFolded())
+                    ? ks::i18n::displayText(QStringLiteral("该条目只有绕过过滤层或直读 $MFT 才能看到，常规目录枚举视图中不存在。"))
+                    : QString();
+                if (entry.isDirectory && existingFinding.isEmpty()) return {};
+                return m_mftColumn.value(index.siblingAtColumn(0), entry.absolutePath, role, existingFinding);
+            }
             if (role == Qt::UserRole + 1 && column == ManualModelColumn::Name)
                 return entry.isDirectory;
             if (role == Qt::UserRole)
@@ -4673,6 +5033,7 @@ namespace
         QIcon m_directoryIcon;
         QIcon m_fileIcon;
         AsyncReparseMarkerCache m_markers;
+        FileMftColumn m_mftColumn;
     };
 
     // 原委托继续拥有绘制、编辑、提示和尺寸语义；观察器只接收 Qt 已选择的可见索引。
@@ -9087,11 +9448,15 @@ namespace
             }
 
             const auto& attributeMasks = editableFileAttributeMasks();
-            const bool hasAttributeChange = std::any_of(
-                m_metadataAttributeTouched.cbegin(),
-                m_metadataAttributeTouched.cend(),
-                [](const bool touched) { return touched; });
-            if (!hasTimeChange && !hasAttributeChange)
+            DWORD touchedAttributes = 0;
+            DWORD desiredAttributes = 0;
+            for (std::size_t i = 0; i < attributeMasks.size(); ++i)
+            {
+                if (!m_metadataAttributeTouched[i] || !m_metadataAttributeChecks[i]) continue;
+                touchedAttributes |= attributeMasks[i];
+                if (m_metadataAttributeChecks[i]->isChecked()) desiredAttributes |= attributeMasks[i];
+            }
+            if (!hasTimeChange && touchedAttributes == 0)
             {
                 QMessageBox::information(
                     this,
@@ -9102,30 +9467,13 @@ namespace
 
             for (ks::file::metadata::TargetPatch& patch : m_pendingPatches)
             {
-                patch.basic.updateTime = updateTime;
-                patch.basic.timeValue = timeValues;
-                patch.basic.updateAttributes = hasAttributeChange;
-                DWORD editableAttributes =
-                    patch.snapshot.basicInfo.FileAttributes & editableFileAttributeMask();
-                for (std::size_t attributeIndex = 0;
-                     attributeIndex < attributeMasks.size();
-                     ++attributeIndex)
+                for (std::size_t i = 0; i < updateTime.size(); ++i)
                 {
-                    if (!m_metadataAttributeTouched[attributeIndex] ||
-                        m_metadataAttributeChecks[attributeIndex] == nullptr)
-                    {
-                        continue;
-                    }
-                    if (m_metadataAttributeChecks[attributeIndex]->checkState() == Qt::Checked)
-                    {
-                        editableAttributes |= attributeMasks[attributeIndex];
-                    }
-                    else
-                    {
-                        editableAttributes &= ~attributeMasks[attributeIndex];
-                    }
+                    if (!updateTime[i]) continue;
+                    patch.basic.updateTime[i] = true;
+                    patch.basic.timeValue[i] = timeValues[i];
                 }
-                patch.basic.editableAttributes = editableAttributes;
+                patch.basic.mergeAttributes(touchedAttributes, desiredAttributes);
             }
 
             if (m_metadataStatusLabel != nullptr)
@@ -10213,6 +10561,7 @@ namespace
                                 if (!guardThis->m_batchMode)
                                 {
                                     guardThis->startGeneralFileSnapshotLoad();
+                                    if (guardThis->m_mftRefresh) guardThis->m_mftRefresh();
                                 }
                             }
                         },
@@ -10290,6 +10639,10 @@ namespace
                     else if (lazyKey == QStringLiteral("metadata_name"))
                     {
                         realPage = buildMetadataNameAndFilesystemPage(tabGuard.data());
+                    }
+                    else if (lazyKey == QStringLiteral("metadata_ntfs"))
+                    {
+                        realPage = buildMetadataNtfsForensicsPage(tabGuard.data());
                     }
                     else if (lazyKey == QStringLiteral("metadata_shell"))
                     {
@@ -11648,6 +12001,517 @@ namespace
             return page;
         }
 
+        static QString formatNtfsTime(const std::uint64_t ticks)
+        {
+            constexpr qint64 epochSeconds = 11644473600LL;
+            const qint64 seconds = static_cast<qint64>(ticks / 10000000ULL) - epochSeconds;
+            const QDateTime dateTime = QDateTime::fromSecsSinceEpoch(seconds, QTimeZone::UTC);
+            if (!dateTime.isValid()) return QStringLiteral("0x%1").arg(ticks, 16, 16, QLatin1Char('0'));
+            return QStringLiteral("%1.%2 UTC")
+                .arg(dateTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")))
+                .arg(ticks % 10000000ULL * 100ULL, 9, 10, QLatin1Char('0'));
+        }
+
+        static QString ntfsBinaryTime(const std::uint64_t ticks)
+        {
+            return QString::number(ticks, 2).rightJustified(64, QLatin1Char('0'));
+        }
+
+        static bool parseNtfsTime(const QString& text, std::uint64_t& ticks)
+        {
+            static const QRegularExpression expression(QStringLiteral(
+                "^(\\d{4})-(\\d{2})-(\\d{2}) (\\d{2}):(\\d{2}):(\\d{2})\\.(\\d{9})(?: UTC)?$"));
+            const auto match = expression.match(text.trimmed());
+            if (!match.hasMatch()) return false;
+            const QDateTime time(QDate(match.captured(1).toInt(), match.captured(2).toInt(), match.captured(3).toInt()),
+                QTime(match.captured(4).toInt(), match.captured(5).toInt(), match.captured(6).toInt()), QTimeZone::UTC);
+            const QString fraction = match.captured(7);
+            if (!time.isValid() || time.date().year() < 1601 || !fraction.endsWith(QStringLiteral("00"))) return false;
+            const qint64 wholeSeconds = time.toSecsSinceEpoch() + 11644473600LL;
+            if (wholeSeconds < 0 || wholeSeconds > std::numeric_limits<qint64>::max() / 10000000LL) return false;
+            ticks = static_cast<std::uint64_t>(wholeSeconds) * 10000000ULL
+                + static_cast<std::uint64_t>(fraction.left(7).toUInt());
+            return ticks != 0;
+        }
+
+        static bool parseNtfsBinaryTime(QString text, std::uint64_t& ticks)
+        {
+            text.remove(QRegularExpression(QStringLiteral("[\\s_]")));
+            if (text.startsWith(QStringLiteral("0b"), Qt::CaseInsensitive)) text.remove(0, 2);
+            if (text.size() == 64 && QRegularExpression(QStringLiteral("^[01]{64}$")).match(text).hasMatch())
+            {
+                ticks = 0;
+                for (const QChar bit : text) ticks = (ticks << 1) | (bit == QLatin1Char('1') ? 1ULL : 0ULL);
+                const auto time = QDateTime::fromSecsSinceEpoch(
+                    static_cast<qint64>(ticks / 10000000ULL) - 11644473600LL, QTimeZone::UTC);
+                return ticks != 0 && ticks <= static_cast<std::uint64_t>(std::numeric_limits<LONGLONG>::max())
+                    && time.isValid() && time.date().year() >= 1601 && time.date().year() <= 9999;
+            }
+            if (text.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive)) text.remove(0, 2);
+            if (text.size() != 16 || !QRegularExpression(QStringLiteral("^[0-9a-fA-F]{16}$")).match(text).hasMatch()) return false;
+            bool ok = false;
+            ticks = text.toULongLong(&ok, 16);
+            const auto time = QDateTime::fromSecsSinceEpoch(
+                static_cast<qint64>(ticks / 10000000ULL) - 11644473600LL, QTimeZone::UTC);
+            return ok && ticks != 0 && ticks <= static_cast<std::uint64_t>(std::numeric_limits<LONGLONG>::max())
+                && time.isValid() && time.date().year() >= 1601 && time.date().year() <= 9999;
+        }
+
+        static QString ntfsAttributeName(const std::uint32_t type)
+        {
+            switch (type)
+            {
+            case 0x10: return QStringLiteral("$STANDARD_INFORMATION");
+            case 0x20: return QStringLiteral("$ATTRIBUTE_LIST");
+            case 0x30: return QStringLiteral("$FILE_NAME");
+            case 0x40: return QStringLiteral("$OBJECT_ID");
+            case 0x50: return QStringLiteral("$SECURITY_DESCRIPTOR");
+            case 0x60: return QStringLiteral("$VOLUME_NAME");
+            case 0x70: return QStringLiteral("$VOLUME_INFORMATION");
+            case 0x80: return QStringLiteral("$DATA");
+            case 0x90: return QStringLiteral("$INDEX_ROOT");
+            case 0xA0: return QStringLiteral("$INDEX_ALLOCATION");
+            case 0xB0: return QStringLiteral("$BITMAP");
+            case 0xC0: return QStringLiteral("$REPARSE_POINT");
+            case 0xD0: return QStringLiteral("$EA_INFORMATION");
+            case 0xE0: return QStringLiteral("$EA");
+            case 0x100: return QStringLiteral("$LOGGED_UTILITY_STREAM");
+            default: return QStringLiteral("0x%1").arg(type, 0, 16);
+            }
+        }
+
+        static std::array<QString, 4> ntfsTimeNames()
+        {
+            return {QStringLiteral("创建时间"), QStringLiteral("最后写入时间"),
+                QStringLiteral("MFT 变更"), QStringLiteral("最后访问时间")};
+        }
+
+        static QString ntfsHex(quint64 value, int digits = 0)
+        {
+            return QStringLiteral("0x%1").arg(value, digits, 16, QLatin1Char('0'));
+        }
+
+        static QString ntfsNameIdentity(const ks::files::ntfs::ParsedFileName& name)
+        {
+            constexpr auto namespaces = std::to_array({"POSIX", "Win32", "DOS", "Win32 + DOS"});
+            return QStringLiteral("%1 · %2 · %3")
+                .arg(QString::fromStdU16String(name.name),
+                    QString::fromLatin1(namespaces.at(name.nameSpace)), ntfsHex(name.parentReference, 16));
+        }
+
+        static ks::ui::FieldDocument ntfsForensicDocument(const ks::files::NtfsFileInspection& inspection)
+        {
+            ks::ui::FieldDocument document;
+            const auto& record = inspection.record;
+            const auto names = ntfsTimeNames();
+            document.title = QStringLiteral("MFT 属性与时间戳取证");
+            document.section(QStringLiteral("记录身份"));
+            document.field(QStringLiteral("目标"), QDir::toNativeSeparators(inspection.path));
+            document.field(QStringLiteral("采样时间"), inspection.capturedUtc.toString(Qt::ISODateWithMs));
+            document.field(QStringLiteral("卷"), inspection.volumeRoot);
+            document.field(QStringLiteral("卷序列号"), ntfsHex(inspection.volumeSerial, 8));
+            document.field(QStringLiteral("FRN"), ntfsHex(inspection.fileReference, 16));
+            document.field(QStringLiteral("记录序列号"), QString::number(record.sequenceNumber));
+            document.field(QStringLiteral("硬链接计数"), QString::number(record.hardLinkCount));
+            document.field(QStringLiteral("记录标志"), ntfsHex(record.recordFlags, 4));
+            document.field(QStringLiteral("日志序列号（LSN）"), ntfsHex(record.logSequenceNumber, 16));
+            document.field(QStringLiteral("已用 / 分配字节"), QStringLiteral("%1 / %2")
+                .arg(record.usedBytes).arg(record.allocatedRecordBytes));
+            document.field(QStringLiteral("首个属性偏移"), ntfsHex(record.firstAttributeOffset));
+            document.field(QStringLiteral("下一个属性 ID"), QString::number(record.nextAttributeId));
+            document.field(QStringLiteral("USA 偏移 / 项数"), QStringLiteral("%1 / %2")
+                .arg(ntfsHex(record.updateSequenceOffset)).arg(record.updateSequenceCount));
+            if (!inspection.recordBytes.isEmpty())
+                document.field(QStringLiteral("逻辑记录 SHA-256"),
+                    QString::fromLatin1(QCryptographicHash::hash(inspection.recordBytes, QCryptographicHash::Sha256).toHex()));
+            document.note(QStringLiteral("来源为 FSCTL_GET_NTFS_FILE_RECORD 返回的逻辑记录。活动卷采样不是原子快照。"));
+            if (!inspection.extensionWarning.isEmpty()) document.note(inspection.extensionWarning);
+            document.section(QStringLiteral("$STANDARD_INFORMATION (0x10)"));
+            if (record.standardTimesKnown)
+                for (std::size_t i = 0; i < names.size(); ++i)
+                    document.field(names[i], formatNtfsTime(record.standardTimes[i])
+                        + QStringLiteral("  (%1)").arg(ntfsHex(record.standardTimes[i], 16)));
+            const auto& standard = record.standardInfo;
+            document.field(QStringLiteral("属性位"), ntfsHex(standard.attributes, 8));
+            if (standard.maximumVersions) document.field(QStringLiteral("最大版本数"), QString::number(*standard.maximumVersions));
+            if (standard.versionNumber) document.field(QStringLiteral("版本号"), QString::number(*standard.versionNumber));
+            if (standard.classId) document.field(QStringLiteral("类 ID"), ntfsHex(*standard.classId));
+            if (standard.ownerId) document.field(QStringLiteral("所有者 ID"), ntfsHex(*standard.ownerId));
+            if (standard.securityId) document.field(QStringLiteral("安全 ID"), ntfsHex(*standard.securityId));
+            if (standard.quotaCharged) document.field(QStringLiteral("配额计费字节"), QString::number(*standard.quotaCharged));
+            if (standard.usn) document.field(QStringLiteral("USN"), ntfsHex(*standard.usn, 16));
+            if (record.fileNames.empty())
+                document.note(QStringLiteral("已读取的记录中没有可对照的 0x30 名称项。"));
+            for (const auto& fileName : record.fileNames)
+            {
+                document.section(QStringLiteral("$FILE_NAME (0x30) · %1").arg(ntfsNameIdentity(fileName)));
+                document.field(QStringLiteral("来源记录 FRN"), ntfsHex(fileName.recordReference, 16));
+                document.field(QStringLiteral("属性 ID"), QString::number(fileName.attributeId));
+                document.field(QStringLiteral("属性位"), ntfsHex(fileName.attributes, 8));
+                document.field(QStringLiteral("逻辑 / 分配字节"), QStringLiteral("%1 / %2")
+                    .arg(fileName.logicalSize).arg(fileName.allocatedSize));
+                document.field(QStringLiteral("EA 大小或重解析标记"), ntfsHex(fileName.eaOrReparse, 8));
+                for (std::size_t i = 0; i < names.size(); ++i)
+                    document.field(names[i], formatNtfsTime(fileName.times[i])
+                        + QStringLiteral("  (%1)").arg(ntfsHex(fileName.times[i], 16)));
+            }
+            for (const auto& attribute : record.attributeDirectory)
+            {
+                document.section(QStringLiteral("%1 · id=%2").arg(ntfsAttributeName(attribute.type)).arg(attribute.id));
+                if (!attribute.name.empty())
+                    document.field(QStringLiteral("名称"), QString::fromStdU16String(attribute.name));
+                document.field(QStringLiteral("来源记录 FRN"), ntfsHex(attribute.recordReference, 16));
+                document.field(QStringLiteral("类型"), ntfsHex(attribute.type, 2));
+                document.field(QStringLiteral("存储形式"), attribute.nonresident ? QStringLiteral("非驻留") : QStringLiteral("驻留"), true);
+                document.field(QStringLiteral("属性位"), ntfsHex(attribute.flags, 4));
+                document.field(QStringLiteral("属性偏移 / 长度"), QStringLiteral("%1 / %2")
+                    .arg(ntfsHex(attribute.recordOffset)).arg(attribute.recordLength));
+                document.field(QStringLiteral("值或映射对的记录内偏移"), ntfsHex(attribute.valueOffset));
+                if (attribute.valueSizeKnown) document.field(QStringLiteral("值字节数"), QString::number(attribute.valueBytes));
+                if (attribute.nonresident)
+                {
+                    document.field(QStringLiteral("起始 / 结束 VCN"), QStringLiteral("%1 / %2")
+                        .arg(attribute.lowestVcn).arg(attribute.highestVcn));
+                    if (attribute.valueSizeKnown)
+                        document.field(QStringLiteral("已初始化 / 分配字节"), QStringLiteral("%1 / %2")
+                            .arg(attribute.initializedBytes).arg(attribute.allocatedBytes));
+                }
+                else if (!attribute.residentPreview.empty())
+                {
+                    const QByteArray preview(reinterpret_cast<const char*>(attribute.residentPreview.data()),
+                        static_cast<qsizetype>(attribute.residentPreview.size()));
+                    document.field(QStringLiteral("驻留值预览（最多 64 字节）"), QString::fromLatin1(preview.toHex(' ')));
+                }
+            }
+            if (!record.attributeListEntries.empty())
+            {
+                document.section(QStringLiteral("$ATTRIBUTE_LIST (0x20)"));
+                for (const auto& entry : record.attributeListEntries)
+                    document.field(QStringLiteral("%1 · id=%2").arg(ntfsAttributeName(entry.type)).arg(entry.id),
+                        QStringLiteral("%1 · VCN %2 · %3").arg(ntfsHex(entry.recordReference, 16))
+                            .arg(entry.lowestVcn).arg(QString::fromStdU16String(entry.name)));
+            }
+            return document;
+        }
+
+        QWidget* buildMetadataNtfsForensicsPage(QWidget* parent)
+        {
+            auto* page = new QWidget(parent);
+            auto* layout = new QVBoxLayout(page);
+            layout->setContentsMargins(6, 6, 6, 6);
+            layout->setSpacing(6);
+
+            auto* readRow = new QHBoxLayout;
+            auto* refresh = new QPushButton(ks::i18n::sourceText(QStringLiteral("读取 MFT 记录")), page);
+            ks::ui::ApplyFlatButtonTheme(refresh, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
+            readRow->addWidget(refresh);
+            readRow->addStretch(1);
+            ks::ui::NormalizeToolbarRow(readRow);
+            layout->addLayout(readRow);
+            auto* status = new QLabel(ks::i18n::sourceText(QStringLiteral("尚未读取 MFT 记录。")), page);
+            status->setTextFormat(Qt::PlainText);
+            status->setWordWrap(true);
+            status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            layout->addWidget(status);
+
+            auto* tabs = new QTabWidget(page);
+            ks::ui::StylePageTabs(tabs);
+            ks::ui::StylePageTabsContentFrame(tabs, 0);
+            ks::ui::IsolateMinimumSize(tabs);
+            layout->addWidget(tabs, 1);
+
+            auto* comparison = new QWidget(tabs);
+            auto* comparisonLayout = new QVBoxLayout(comparison);
+            comparisonLayout->setContentsMargins(0, 6, 0, 0);
+            auto* nameChoice = new QComboBox(comparison);
+            nameChoice->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            nameChoice->setMinimumContentsLength(12);
+            nameChoice->setAccessibleName(ks::i18n::sourceText(QStringLiteral("选择 0x30 名称项")));
+            nameChoice->setEnabled(false);
+            comparisonLayout->addWidget(nameChoice);
+            auto* timeTable = createPropertyTable(comparison,
+                {QStringLiteral("时间字段"), QStringLiteral("0x10 · UTC"), QStringLiteral("0x30 · UTC"), QStringLiteral("对照结果")},
+                QStringLiteral("file-detail-mft-time-comparison"));
+            timeTable->setSortingEnabled(false);
+            ks::ui::SetTableColumnAutoFitEnabled(timeTable, false);
+            auto* header = timeTable->horizontalHeader();
+            header->setStretchLastSection(true);
+            for (int column = 0; column < 4; ++column)
+                header->setSectionResizeMode(column, QHeaderView::ResizeToContents);
+            installValueTableCopyMenu(timeTable);
+            comparisonLayout->addWidget(timeTable, 1);
+            auto* findings = new QLabel(comparison);
+            findings->setTextFormat(Qt::PlainText);
+            findings->setWordWrap(true);
+            findings->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            comparisonLayout->addWidget(findings);
+            auto* meaning = new QLabel(ks::i18n::sourceText(QStringLiteral(
+                "0x10 与 0x30 的差异只是调查线索；重命名、硬链接及文件系统更新策略也可能造成差异，不能单独证明篡改。")), comparison);
+            meaning->setWordWrap(true);
+            comparisonLayout->addWidget(meaning);
+            tabs->addTab(comparison, ks::i18n::sourceText(QStringLiteral("时间对照")));
+
+            auto* details = new ks::ui::StructuredFieldView(tabs);
+            details->setValueModelProjection();
+            tabs->addTab(details, ks::i18n::sourceText(QStringLiteral("记录与属性")));
+
+            auto* editorPage = new QWidget(tabs);
+            auto* editorLayout = new QVBoxLayout(editorPage);
+            editorLayout->setContentsMargins(0, 6, 0, 0);
+            auto* workspace = new ks::ui::ParameterWorkspace(editorPage, 470);
+            workspace->useStackedLayout();
+            editorLayout->addWidget(workspace, 1);
+            tabs->addTab(editorPage, ks::i18n::sourceText(QStringLiteral("编辑 0x10")));
+            const auto names = ntfsTimeNames();
+            auto* timeGroup = new QGroupBox(QStringLiteral("文件时间"), editorPage);
+            auto* timeForm = new QFormLayout(timeGroup);
+            std::array<QCheckBox*, 4> checks{};
+            std::array<QLineEdit*, 4> inputs{};
+            for (std::size_t i = 0; i < names.size(); ++i)
+            {
+                checks[i] = new QCheckBox(names[i], timeGroup);
+                inputs[i] = new QLineEdit(timeGroup);
+                inputs[i]->setEnabled(false);
+                inputs[i]->setAccessibleName(ks::i18n::sourceText(names[i]));
+                timeForm->addRow(checks[i], inputs[i]);
+                connect(checks[i], &QCheckBox::toggled, inputs[i], &QWidget::setEnabled);
+            }
+            workspace->parameters()->addWidget(timeGroup);
+            auto* flagsGroup = new QGroupBox(QStringLiteral("可编辑文件属性"), editorPage);
+            auto* flagsForm = new QFormLayout(flagsGroup);
+            std::array<QComboBox*, 6> flags{};
+            const std::array<QString, 6> flagNames{
+                QStringLiteral("只读（READONLY）"), QStringLiteral("隐藏（HIDDEN）"),
+                QStringLiteral("系统（SYSTEM）"), QStringLiteral("存档（ARCHIVE）"),
+                QStringLiteral("临时（TEMPORARY）"), QStringLiteral("不建内容索引（NOT_CONTENT_INDEXED）")};
+            for (std::size_t i = 0; i < flags.size(); ++i)
+            {
+                flags[i] = buildChangeStateCombo(flagsGroup);
+                flagsForm->addRow(flagNames[i], flags[i]);
+            }
+            workspace->parameters()->addWidget(flagsGroup);
+            auto* stage = new QPushButton(ks::i18n::sourceText(QStringLiteral("暂存 0x10 修改")), editorPage);
+            ks::ui::ApplyFlatButtonTheme(stage, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
+            workspace->actions()->addStretch(1);
+            workspace->actions()->addWidget(stage);
+            auto* editStatus = new QLabel(editorPage);
+            editStatus->setTextFormat(Qt::PlainText);
+            editStatus->setWordWrap(true);
+            workspace->results()->addWidget(editStatus);
+            auto* hint = new QLabel(ks::i18n::sourceText(QStringLiteral(
+                "每个时间框可输入 UTC 日期时间、64 位二进制或 16 位十六进制 FILETIME。UTC 小数为 9 位，最后两位须为 00（NTFS 精度 100 ns）。暂存后通过窗口底部保存。")), editorPage);
+            hint->setWordWrap(true);
+            workspace->results()->addWidget(hint);
+            workspace->results()->addStretch(1);
+            workspace->finish();
+            editorPage->setEnabled(false);
+
+            struct State
+            {
+                std::shared_ptr<const ks::files::NtfsFileInspection> evidence;
+                bool reading = false;
+                bool current = false;
+                quint64 draftReference = 0;
+                quint32 draftVolume = 0;
+            };
+            const auto state = std::make_shared<State>();
+            const auto updateComparison = [state, nameChoice, timeTable, names]()
+            {
+                auto rows = ks::fileui::makePropertyTableSnapshot();
+                if (state->evidence)
+                {
+                    const auto& record = state->evidence->record;
+                    const int selected = nameChoice->currentIndex();
+                    const auto* entry = selected >= 0 && static_cast<std::size_t>(selected) < record.fileNames.size()
+                        ? &record.fileNames[static_cast<std::size_t>(selected)] : nullptr;
+                    for (std::size_t i = 0; i < names.size(); ++i)
+                    {
+                        QString standard = record.standardTimesKnown ? formatNtfsTime(record.standardTimes[i]) : QStringLiteral("—");
+                        QString linked = entry ? formatNtfsTime(entry->times[i]) : QStringLiteral("—");
+                        if (standard.endsWith(QStringLiteral(" UTC"))) standard.chop(4);
+                        if (entry && linked.endsWith(QStringLiteral(" UTC"))) linked.chop(4);
+                        const QString result = !entry || !record.standardTimesKnown ? QStringLiteral("未取得")
+                            : record.standardTimes[i] == entry->times[i] ? QStringLiteral("一致") : QStringLiteral("有差异");
+                        rows->append({QString::number(i), {names[i], standard, linked, result}, {}, {0, 3}});
+                    }
+                }
+                propertyTableModel(timeTable)->setSnapshot(rows);
+            };
+            connect(nameChoice, &QComboBox::currentIndexChanged, page, [updateComparison](int) { updateComparison(); });
+
+            const QPointer<QWidget> pageGuard(page);
+            const QPointer<FileDetailDialog> owner(this);
+            const auto read = [owner, pageGuard, state, refresh, status, details, nameChoice, editorPage,
+                    inputs, checks, flags, editStatus, findings, updateComparison]()
+            {
+                if (!owner || !pageGuard || state->reading || owner->m_transactionBusy) return;
+                const QString path = owner->m_filePath;
+                state->reading = true;
+                state->current = false;
+                refresh->setEnabled(false);
+                editorPage->setEnabled(false);
+                status->setText(ks::i18n::sourceText(QStringLiteral("正在读取 MFT 记录…")));
+                metadataReadPool().start(QRunnable::create([owner, pageGuard, state, refresh, status, details,
+                        nameChoice, editorPage, inputs, checks, flags, editStatus, findings, updateComparison, path]()
+                {
+                    auto result = std::make_shared<const ks::files::NtfsFileInspection>(ks::files::NtfsFastIndex::inspectFile(path));
+                    QMetaObject::invokeMethod(qApp, [owner, pageGuard, state, refresh, status, details, nameChoice,
+                            editorPage, inputs, checks, flags, editStatus, findings, updateComparison, path, result]()
+                    {
+                        if (!owner || !pageGuard) return;
+                        state->reading = false;
+                        refresh->setEnabled(true);
+                        if (owner->m_filePath != path) return;
+                        if (!result->ok)
+                        {
+                            const QString error = ks::i18n::displayText(result->error);
+                            status->setText(state->evidence
+                                ? ks::i18n::sourceText(QStringLiteral("重新读取失败，保留上次证据。%1")).arg(error) : error);
+                            return;
+                        }
+
+                        state->evidence = result;
+                        state->current = true;
+                        QStringList report;
+                        for (const auto& finding : ks::files::summarizeNtfsForensicFindings(*result))
+                            report.push_back(ntfsForensicFindingText(finding));
+                        findings->setText(report.isEmpty()
+                            ? ks::i18n::sourceText(QStringLiteral("未发现已检查的异常"))
+                            : ks::i18n::sourceText(QStringLiteral("发现 %1 类线索，详见“记录与属性”。")).arg(report.size()));
+                        findings->setToolTip(report.join(QLatin1Char('\n')));
+                        auto document = ntfsForensicDocument(*result);
+                        if (!report.isEmpty())
+                        {
+                            document.section(QStringLiteral("文件异常"));
+                            for (const QString& finding : report) document.note(finding);
+                        }
+                        details->setDocument(document);
+                        const auto& record = result->record;
+                        const QString previousName = nameChoice->currentText();
+                        const QString targetName = QFileInfo(path).fileName();
+                        int nameIndex = 0;
+                        bool foundPrevious = false;
+                        nameChoice->blockSignals(true);
+                        nameChoice->clear();
+                        for (std::size_t i = 0; i < record.fileNames.size(); ++i)
+                        {
+                            const auto& name = record.fileNames[i];
+                            const QString identity = ntfsNameIdentity(name);
+                            nameChoice->addItem(identity);
+                            if (identity == previousName)
+                            {
+                                nameIndex = static_cast<int>(i);
+                                foundPrevious = true;
+                            }
+                            else if (!foundPrevious && QString::fromStdU16String(name.name) == targetName)
+                                nameIndex = static_cast<int>(i);
+                        }
+                        nameChoice->setCurrentIndex(record.fileNames.empty() ? -1 : nameIndex);
+                        nameChoice->setEnabled(!record.fileNames.empty());
+                        nameChoice->blockSignals(false);
+                        updateComparison();
+
+                        const bool hasDraft = std::any_of(checks.begin(), checks.end(), [](const auto* check) { return check->isChecked(); })
+                            || std::any_of(flags.begin(), flags.end(), [](const auto* flag) { return flag->currentIndex() != 0; });
+                        if (!hasDraft)
+                        {
+                            state->draftReference = result->fileReference;
+                            state->draftVolume = result->volumeSerial;
+                        }
+                        for (std::size_t i = 0; i < inputs.size(); ++i)
+                            if (!checks[i]->isChecked())
+                                inputs[i]->setText(formatNtfsTime(record.standardTimes[i]));
+                        const auto& masks = editableFileAttributeMasks();
+                        for (std::size_t i = 0; i < flags.size(); ++i)
+                            flags[i]->setToolTip(ks::i18n::sourceText(QStringLiteral("采样值：%1"))
+                                .arg(ks::i18n::sourceText((record.standardInfo.attributes & masks[i])
+                                    ? QStringLiteral("启用") : QStringLiteral("禁用"))));
+                        editorPage->setEnabled(record.standardTimesKnown);
+                        if (hasDraft && (state->draftReference != result->fileReference || state->draftVolume != result->volumeSerial))
+                            editStatus->setText(ks::i18n::sourceText(QStringLiteral("原草稿属于另一文件身份。请取消勾选并清除属性选择后重新读取。")));
+                        status->setText(ks::i18n::sourceText(QStringLiteral("采样 %1 UTC · FRN %2 · %3"))
+                            .arg(result->capturedUtc.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")),
+                                ntfsHex(result->fileReference, 16), ks::i18n::sourceText(result->extensionsComplete
+                                    ? QStringLiteral("记录已读取") : QStringLiteral("记录覆盖不完整"))));
+                    }, Qt::QueuedConnection);
+                }));
+            };
+            connect(refresh, &QPushButton::clicked, page, read);
+            connect(stage, &QPushButton::clicked, page, [this, state, checks, inputs, flags, editStatus, names]()
+            {
+                if (!state->current || !state->evidence) return;
+                const auto& evidence = *state->evidence;
+                if (state->draftReference != evidence.fileReference || state->draftVolume != evidence.volumeSerial)
+                {
+                    editStatus->setText(ks::i18n::sourceText(QStringLiteral("原草稿属于另一文件身份。请取消勾选并清除属性选择后重新读取。")));
+                    return;
+                }
+                std::array<bool, 4> selected{};
+                std::array<std::uint64_t, 4> values{};
+                for (std::size_t i = 0; i < checks.size(); ++i)
+                {
+                    if (!checks[i]->isChecked()) continue;
+                    selected[i] = true;
+                    const QString text = inputs[i]->text();
+                    if (!parseNtfsTime(text, values[i]) && !parseNtfsBinaryTime(text, values[i]))
+                    {
+                        editStatus->setText(ks::i18n::sourceText(QStringLiteral("%1不是有效的日期时间。"))
+                            .arg(ks::i18n::sourceText(names[i])));
+                        inputs[i]->setFocus();
+                        return;
+                    }
+                }
+                const auto& masks = editableFileAttributeMasks();
+                DWORD touchedMask = 0;
+                DWORD desiredFlags = 0;
+                for (std::size_t i = 0; i < flags.size(); ++i)
+                {
+                    const auto action = changeStateFromCombo(flags[i]);
+                    if (action == ks::file::metadata::ChangeState::Unchanged) continue;
+                    touchedMask |= masks[i];
+                    if (action == ks::file::metadata::ChangeState::Enabled) desiredFlags |= masks[i];
+                }
+                if (touchedMask == 0 && std::none_of(selected.begin(), selected.end(), [](bool value) { return value; }))
+                {
+                    editStatus->setText(ks::i18n::sourceText(QStringLiteral("没有需要暂存的基础元数据改动。")));
+                    return;
+                }
+                if (!ensurePendingPatchesForStaging()) return;
+                if (m_pendingPatches.size() != 1
+                    || !m_pendingPatches.front().snapshot.identity.available
+                    || m_pendingPatches.front().snapshot.identity.fileIndex != evidence.fileReference
+                    || m_pendingPatches.front().snapshot.identity.volumeSerialNumber != evidence.volumeSerial)
+                {
+                    editStatus->setText(ks::i18n::sourceText(QStringLiteral("目标身份已变化，请重新读取 MFT 记录。")));
+                    return;
+                }
+                const std::array<std::size_t, 4> basicIndex{0, 2, 3, 1};
+                auto& patch = m_pendingPatches.front().basic;
+                for (std::size_t i = 0; i < selected.size(); ++i)
+                    if (selected[i])
+                    {
+                        patch.updateTime[basicIndex[i]] = true;
+                        patch.timeValue[basicIndex[i]].QuadPart = static_cast<LONGLONG>(values[i]);
+                        checks[i]->setChecked(false);
+                    }
+                patch.mergeAttributes(touchedMask, desiredFlags);
+                for (auto* flag : flags) flag->setCurrentIndex(0);
+                editStatus->setText(ks::i18n::sourceText(QStringLiteral("0x10 修改已暂存。点击窗口底部“保存全部修改”后写入并回读。")));
+                updatePendingSaveUi();
+            });
+            if (m_batchMode)
+            {
+                refresh->setEnabled(false);
+                status->setText(ks::i18n::sourceText(QStringLiteral("MFT 单记录取证仅支持单文件目标。")));
+            }
+            else
+            {
+                m_mftRefresh = read;
+                QMetaObject::invokeMethod(page, read, Qt::QueuedConnection);
+            }
+            return page;
+        }
+
         QWidget* buildMetadataBasicPropertiesPage(QWidget* parent)
         {
             QWidget* page = new QWidget(parent);
@@ -11773,6 +12637,8 @@ namespace
             tabs->addTab(
                 buildMetadataBasicPropertiesPage(tabs),
                 ks::i18n::sourceText(QStringLiteral("基础属性")));
+            tabs->addTab(buildDeferredTab(QStringLiteral("metadata_ntfs")),
+                ks::i18n::sourceText(QStringLiteral("MFT 取证")));
             tabs->addTab(buildDeferredTab(QStringLiteral("metadata_name")), QStringLiteral("名称与文件系统"));
             tabs->addTab(buildDeferredTab(QStringLiteral("metadata_shell")), QStringLiteral("Shell 属性"));
             tabs->addTab(buildDeferredTab(QStringLiteral("metadata_ads")), QStringLiteral("ADS"));
@@ -11790,8 +12656,12 @@ namespace
         {
             QWidget* page = new QWidget(this);
             QVBoxLayout* layout = new QVBoxLayout(page);
-            layout->addWidget(buildMetadataEditorTabs(page), 1);
+            auto* tabs = buildMetadataEditorTabs(page);
+            layout->addWidget(tabs, 1);
 
+            auto* basicFooter = new QWidget(page);
+            auto* footerLayout = new QVBoxLayout(basicFooter);
+            footerLayout->setContentsMargins(0, 0, 0, 0);
             QHBoxLayout* actionLayout = new QHBoxLayout();
             m_metadataRefreshButton = new QPushButton(QStringLiteral("重新读取"), page);
             m_metadataApplyButton = new QPushButton(QStringLiteral("暂存基础修改"), page);
@@ -11799,11 +12669,14 @@ namespace
             actionLayout->addWidget(m_metadataRefreshButton);
             actionLayout->addWidget(m_metadataApplyButton);
             ks::ui::NormalizeToolbarRow(actionLayout);
-            layout->addLayout(actionLayout);
+            footerLayout->addLayout(actionLayout);
 
             m_metadataStatusLabel = new QLabel(QStringLiteral("● 等待读取文件元数据。"), page);
             m_metadataStatusLabel->setWordWrap(true);
-            layout->addWidget(m_metadataStatusLabel);
+            footerLayout->addWidget(m_metadataStatusLabel);
+            layout->addWidget(basicFooter);
+            connect(tabs, &QTabWidget::currentChanged, basicFooter,
+                [basicFooter](int index) { basicFooter->setVisible(index == 0); });
 
             connect(m_metadataRefreshButton, &QPushButton::clicked, this,
                 [this]() { refreshMetadataEditor(); });
@@ -13829,6 +14702,7 @@ namespace
         QVector<QToolButton*> m_tabNavigationButtons; // 与 Tab 索引一一对应，供切页时同步选中态。
         ks::ui::StructuredFieldView* m_generalPropertyView = nullptr; // 直接呈现字段快照，不依赖文本编辑器。
         std::function<void()> m_signatureLanguageRefresh; // UI 快照重译不重新验证文件。
+        std::function<void()> m_mftRefresh; // Read back the same inspection page after a metadata transaction.
         QTableView* m_generalBatchTable = nullptr;
         QLabel* m_generalBatchSummary = nullptr;
         FileDetailRowsModel* m_generalBatchRowsModel = nullptr;
@@ -15042,6 +15916,7 @@ void FileDock::changeEvent(QEvent* event)
                 // ReparseAwareFileSystemModel::data() 按当前语言即时生成大小和类型；
                 // 主动刷新 viewport，避免等待目录变化或重新启动后才重新取数。
                 panel.fileView->viewport()->update();
+                panel.fileView->header()->viewport()->update();
             }
             if (panel.compactFileView != nullptr && panel.compactFileView->viewport() != nullptr)
             {
@@ -15474,6 +16349,7 @@ void FileDock::initializePanel(FilePanelWidgets& panel, const QString& titleText
     panel.fileView->setDragDropOverwriteMode(false);
     panel.fileView->header()->setStretchLastSection(false);
     panel.fileView->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    panel.fileView->setColumnWidth(FileSystemMftColumn, FileAnomalyColumnWidth);
     // 文件列名回到统一表头角色，不再和选中项争用高饱和强调色。
     panel.fileView->header()->setStyleSheet(QString());
     // 两种控件共享同一个选择模型，切换视图后多选、当前项和右键动作保持一致。
@@ -16078,6 +16954,7 @@ void FileDock::refreshPanel(FilePanelWidgets& panel)
     // 复用导航逻辑触发模型重载，不写历史避免污染。
     if (currentModeIsManual(panel))
     {
+        static_cast<ManualDirectoryModel*>(panel.manualModel)->mftColumn().reset();
         scrollState->waitForModel(panel.manualModel);
         panel.manualLoadedPath.clear();
     }
@@ -16618,6 +17495,7 @@ void FileDock::applyPanelFilterAndSort(FilePanelWidgets& panel)
         panel.fileView->setColumnHidden(static_cast<int>(ManualModelColumn::ModifiedTime), !showDetailColumns);
         panel.fileView->setColumnHidden(static_cast<int>(ManualModelColumn::FullPath), true);
         panel.fileView->setColumnHidden(static_cast<int>(ManualModelColumn::IsDirectory), true);
+        panel.fileView->setColumnHidden(static_cast<int>(ManualModelColumn::MftTimes), !showDetailColumns);
     }
     else
     {
@@ -16760,7 +17638,8 @@ void FileDock::applyReadModeToPanel(FilePanelWidgets& panel)
         return;
     }
 
-    if (currentModeIsManual(panel))
+    const bool manualMode = currentModeIsManual(panel);
+    if (manualMode)
     {
         panel.fileView->setModel(panel.manualProxyModel);
         panel.fileView->setRootIndex(QModelIndex());
@@ -16817,6 +17696,8 @@ void FileDock::applyReadModeToPanel(FilePanelWidgets& panel)
     configureFileViewSelection(panel);
     panel.fileView->header()->setStretchLastSection(false);
     panel.fileView->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    const int anomalyColumn = manualMode ? static_cast<int>(ManualModelColumn::MftTimes) : FileSystemMftColumn;
+    panel.fileView->setColumnWidth(anomalyColumn, FileAnomalyColumnWidth);
     QItemSelectionModel* selectionModel = panel.fileView->selectionModel();
     QItemSelectionModel* compactSelectionModel = panel.compactFileView->selectionModel();
     panel.compactFileView->setSelectionModel(panel.fileView->selectionModel());
@@ -16859,6 +17740,7 @@ void FileDock::recreateFileSystemModel(FilePanelWidgets& panel)
     // QFileSystemModel 对目录项元数据有缓存；同一路径 setRootPath() 往往不会重新读取文件大小。
     // 手动刷新时重建模型，保证 size/mtime 等列从磁盘重新枚举，同时代理模型和视图仍沿用原对象。
     QFileSystemModel* const oldModel = panel.fsModel;
+    if (oldModel) static_cast<ReparseAwareFileSystemModel*>(oldModel)->mftColumn().reset(false);
     panel.fsModel = new ReparseAwareFileSystemModel(panel.rootWidget);
     panel.fsModel->setReadOnly(false);
     panel.fsModel->setResolveSymlinks(true);
@@ -18562,6 +19444,11 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
     bool hasAnyFile = false;
     std::vector<QString> menuFilePaths;
     QSet<QString> selectedFileKeys;
+    const bool manualMftRows = currentModeIsManual(panel);
+    QPointer<FileMftColumn> fileMftColumn = manualMftRows
+        ? &static_cast<ManualDirectoryModel*>(panel.manualModel)->mftColumn()
+        : &static_cast<ReparseAwareFileSystemModel*>(panel.fsModel)->mftColumn();
+    QVector<FileVisualDemand> mftRows;
     if (selectionModel)
     {
         QModelIndexList fileRows = selectionModel->selectedRows(0);
@@ -18577,6 +19464,9 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
             {
                 const QString path = manual ? source.data(Qt::UserRole).toString() : panel.fsModel->filePath(source);
                 selectedFileKeys.insert(path.toCaseFolded());
+                if (!path.isEmpty() && mftRows.size() <= FileMftBatchLimit)
+                    mftRows.push_back({path, QPersistentModelIndex(source),
+                        manual ? static_cast<int>(Qt::UserRole) : static_cast<int>(QFileSystemModel::FilePathRole)});
             }
         }
     }
@@ -18693,6 +19583,10 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
     QAction* hashAction = menu.addAction(QIcon(":/Icon/log_track.svg"), QStringLiteral("计算哈希值"));
     QAction* signAction = menu.addAction(QIcon(":/Icon/process_critical.svg"), QStringLiteral("检查数字签名"));
     QAction* entropyAction = menu.addAction(QIcon(":/Icon/disk_analyze.svg"), QStringLiteral("计算熵值"));
+    QAction* fileMftCheckAction = menu.addAction(QIcon(":/Icon/disk_analyze.svg"),
+        ks::i18n::displayText(QStringLiteral("检查文件异常")));
+    QAction* fileMftCancelAction = menu.addAction(
+        ks::i18n::displayText(QStringLiteral("取消文件异常检查")));
     QAction* hexAction = menu.addAction(QIcon(":/Icon/process_details.svg"), QStringLiteral("十六进制查看"));
     QAction* peAction = menu.addAction(QIcon(":/Icon/process_list.svg"), QStringLiteral("在PE查看器中打开"));
     menu.addSeparator();
@@ -18775,6 +19669,8 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
     hashAction->setEnabled(hasAnyFile && (m_fileAnalysisOperation == nullptr || !m_fileAnalysisOperation->isInFlight()));
     signAction->setEnabled(hasAnyFile);
     entropyAction->setEnabled(hasAnyFile && (m_fileAnalysisOperation == nullptr || !m_fileAnalysisOperation->isInFlight()));
+    fileMftCheckAction->setEnabled(hasAnyFile && fileMftColumn && !fileMftColumn->busy());
+    fileMftCancelAction->setEnabled(fileMftColumn && fileMftColumn->busy());
     hexAction->setEnabled(singleFileOnly);
     peAction->setEnabled(singleFileOnly);
     mappedProcessScanAction->setEnabled(hasAnyFile);
@@ -19107,6 +20003,22 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
             << ", selectedCount="
             << menuPaths.size()
             << eol;
+        return;
+    }
+    if (selectedAction == fileMftCheckAction)
+    {
+        if (fileMftColumn && manualMftRows == currentModeIsManual(panel) && fileResultActionsReady(panel))
+            fileMftColumn->start(mftRows, panel.statusBar);
+        return;
+    }
+    if (selectedAction == fileMftCancelAction)
+    {
+        if (fileMftColumn)
+        {
+            fileMftColumn->cancel();
+            if (panel.statusBar) panel.statusBar->showMessage(
+                ks::i18n::displayText(QStringLiteral("文件异常检查已取消。")), 5000);
+        }
         return;
     }
     if (selectedAction == hashAction || selectedAction == entropyAction)

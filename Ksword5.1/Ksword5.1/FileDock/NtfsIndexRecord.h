@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,10 +21,89 @@ namespace ks::files::ntfs
         std::u16string name;
     };
 
+    // NTFS order: created, written, MFT changed, accessed. Values are UTC
+    // FILETIME ticks (100 ns since 1601), not nanosecond storage values.
+    struct ParsedFileName
+    {
+        std::uint64_t recordReference = 0;
+        std::uint64_t parentReference = 0;
+        std::u16string name;
+        std::uint16_t attributeId = 0;
+        std::uint8_t nameSpace = 0;
+        std::array<std::uint64_t, 4> times{};
+        std::uint64_t allocatedSize = 0;
+        std::uint64_t logicalSize = 0;
+        std::uint32_t attributes = 0;
+        std::uint32_t eaOrReparse = 0;
+    };
+
+    struct ParsedStandardInformation
+    {
+        std::uint32_t attributes = 0;
+        std::optional<std::uint32_t> maximumVersions;
+        std::optional<std::uint32_t> versionNumber;
+        std::optional<std::uint32_t> classId;
+        std::optional<std::uint32_t> ownerId;
+        std::optional<std::uint32_t> securityId;
+        std::optional<std::uint64_t> quotaCharged;
+        std::optional<std::uint64_t> usn;
+    };
+
+    struct ParsedAttribute
+    {
+        std::uint64_t recordReference = 0;
+        std::uint32_t type = 0;
+        std::uint16_t id = 0;
+        std::uint16_t flags = 0;
+        bool nonresident = false;
+        std::uint32_t recordOffset = 0;
+        std::uint32_t recordLength = 0;
+        // Record-relative byte offset, to the resident value or mapping pairs.
+        std::uint32_t valueOffset = 0;
+        std::uint8_t residentFlags = 0;
+        std::uint8_t compressionUnit = 0;
+        std::uint64_t lowestVcn = 0;
+        std::uint64_t highestVcn = 0;
+        bool valueSizeKnown = false;
+        std::uint64_t valueBytes = 0;
+        std::uint64_t allocatedBytes = 0;
+        std::uint64_t initializedBytes = 0;
+        std::optional<std::uint64_t> diskAllocatedBytes;
+        std::u16string name;
+        // First 64 bytes of the value of a resident attribute.
+        std::vector<std::byte> residentPreview;
+    };
+
+    struct ParsedAttributeListEntry
+    {
+        std::uint64_t recordReference = 0;
+        std::uint64_t lowestVcn = 0;
+        std::uint32_t type = 0;
+        std::uint16_t id = 0;
+        std::u16string name;
+    };
+
     struct ParsedRecord
     {
         std::uint64_t reference = 0;
+        std::uint64_t baseReference = 0;
+        std::uint64_t logSequenceNumber = 0;
+        std::uint32_t usedBytes = 0;
+        std::uint32_t allocatedRecordBytes = 0;
+        std::uint16_t sequenceNumber = 0;
+        std::uint16_t hardLinkCount = 0;
+        std::uint16_t recordFlags = 0;
+        std::uint16_t nextAttributeId = 0;
+        std::uint16_t firstAttributeOffset = 0;
+        std::uint16_t updateSequenceOffset = 0;
+        std::uint16_t updateSequenceCount = 0;
         std::vector<ParsedName> names;
+        std::vector<ParsedFileName> fileNames;
+        std::vector<ParsedAttribute> attributeDirectory;
+        std::vector<ParsedAttributeListEntry> attributeListEntries;
+        ParsedStandardInformation standardInfo;
+        std::array<std::uint64_t, 4> standardTimes{};
+        bool standardTimesKnown = false;
         std::vector<std::uint64_t> attributeReferences;
         std::uint32_t attributes = 0;
         std::uint64_t logicalBytes = 0;
@@ -45,7 +126,12 @@ namespace ks::files::ntfs
     // clusters; attribute-list files have unknown sizes until extents are resolved.
     bool ParseRecord(const std::byte* bytes, std::size_t length,
         std::uint32_t bytesPerSector, std::uint64_t recordIndex,
-        ParsedRecord& output, RecordFormat format = RecordFormat::RawDisk);
+        ParsedRecord& output, RecordFormat format = RecordFormat::RawDisk,
+        bool includeForensicDetails = false);
+
+    // Requires forensic details on both logical records. The extension's full
+    // reference, back-reference and attribute directory must match the base list.
+    bool MatchesAttributeListRecord(const ParsedRecord& base, const ParsedRecord& extension);
 
     struct DataExtent
     {

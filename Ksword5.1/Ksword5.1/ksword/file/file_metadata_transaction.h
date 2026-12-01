@@ -55,6 +55,11 @@ namespace ks::file::metadata
         std::array<LARGE_INTEGER, 4> timeValue{};
         bool updateAttributes = false;
         DWORD editableAttributes = 0U;
+        // Limits an attribute edit to explicitly selected bits. A legacy
+        // complete update has updateAttributes set and leaves this mask zero.
+        DWORD attributeMask = 0U;
+
+        void mergeAttributes(DWORD touchedMask, DWORD desiredFlags);
     };
 
     struct ShellPropertyPatch
