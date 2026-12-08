@@ -12,6 +12,7 @@
 #include <QScrollArea>
 #include <QTabBar>
 #include <QCompleter>
+#include <QStringListModel>
 #include "Framework/PrivilegeElevationPrompt.h"
 #include "UI/TableInteractionSupport.h"
 #include "UI/VisibleTableWidget.h"
@@ -1002,10 +1003,20 @@ void RegistryDock::navigateToPath(const QString& path, bool recordHistory)
     m_navigationIndex = std::min(m_navigationIndex, static_cast<int>(m_navigationHistory.size()) - 1);
     QStringList completions = m_favoritePaths;
     for (const auto& item : m_navigationHistory) if (!completions.contains(item)) completions.append(item);
-    if (m_pathEdit->completer()) delete m_pathEdit->completer();
-    auto* completer = new QCompleter(completions, m_pathEdit);
-    completer->setCaseSensitivity(Qt::CaseInsensitive);
-    m_pathEdit->setCompleter(completer);
+    // 回车导航可能仍在 QCompleter::eventFilter 内，必须保留补全器及其弹窗。
+    auto* completer = m_pathEdit->completer(); // 路径栏持有并复用的补全器。
+    if (completer == nullptr)
+    {
+        completer = new QCompleter(completions, m_pathEdit);
+        completer->setCaseSensitivity(Qt::CaseInsensitive);
+        m_pathEdit->setCompleter(completer);
+    }
+    else
+    {
+        // QStringList 构造函数创建的模型由补全器持有，导航只刷新候选数据。
+        auto* completionModel = qobject_cast<QStringListModel*>(completer->model());
+        completionModel->setStringList(completions);
+    }
     m_backButton->setEnabled(m_navigationIndex > 0);
     m_forwardButton->setEnabled(m_navigationIndex >= 0 && (m_navigationIndex + 1) < static_cast<int>(m_navigationHistory.size()));
     refreshRegistryDriverModeIndicator();
