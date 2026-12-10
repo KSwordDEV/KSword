@@ -51,6 +51,7 @@ KswordCLI.exe network connections help
 `network policy` 提供按各自后端实现的 R0 托管策略与 R3 防火墙策略操作；`network qos` 提供 R3 QoS 操作，详见 [网络命令](cli/network.md)。
 `network firewall rule` 提供单项详情与规则增改、启停和删除，按名称和指纹重验；详见 [网络命令](cli/network.md)。
 `file metadata` 提供文件属性、时间、命名流、扩展属性和安全描述符的 R3 查询与操作，详见 [文件元数据命令](cli/file-metadata.md)。
+`file powershell scan` 对 PowerShell 样本做只读静态分析（编码识别、常量求值、编码层展开、29 条行为规则与 IOC），不启动 PowerShell、不执行脚本、不联网；`file powershell rules` 输出稳定规则目录，详见 [PowerShell 样本分析](PowerShell样本分析.md)。
 `service config set`、`service recovery set`、`service delete` 提供服务配置及删除操作，详见 [服务命令](cli/service.md)。
 `startup location query --id` 直接返回对应单项的详细字段，详见 [启动项命令](cli/startup.md)。
 `r0 traffic-start`、`r0 traffic-stop` 和事件记录读取的行为与清理语义见 [R0 事件命令](cli/r0-events.md)；PiDDB 单项详情与删除见 [PiDDB 命令](cli/piddb.md)。

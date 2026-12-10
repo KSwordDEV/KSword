@@ -121,3 +121,27 @@ fallbackReason 区分 none／unsupported-path／read-failure／size-limit／inva
 非 PE 或无效深度布局返回 4。Light 为展示而生成的 fallback 文本不能替代有效结构化证据。
 header query 只读取 DOS／NT／COFF／OptionalHeader 魔数，包含 machine、sectionCount、timestamp、characteristics、optionalMagic、win32Error；
 适用于超过完整快照上限的文件，不验证所有数据目录与区段内容。pe query 的 header 字段仅用于回退证据。
+
+
+## PowerShell 样本静态分析
+
+```powershell
+KswordCLI.exe file powershell scan --path PATH [--max-bytes N] [--backend r3] [--json]
+KswordCLI.exe file powershell rules [--backend r3] [--json]
+```
+
+scan 读取脚本文件并做纯静态分析：识别 UTF-8/UTF-16/ANSI 编码，展开 `-EncodedCommand`、Base64、字符码、拼接、格式字符串和变量替换等解码层，
+按 29 条稳定规则输出执行、下载、持久化、防御规避、凭据访问、横向移动、发现、载荷、外传和混淆发现，并提取 URL、IPv4、域名、注册表、文件路径和哈希 IOC。
+不启动 PowerShell 宿主、不执行脚本、不访问网络；所有偏移和长度均为所在层文本的 UTF-16 码元。
+
+输出 path、ruleSetVersion、conclusion、collection、source、coverage、layers、findings、indicators、iocs。
+source 含 encoding、sizeBytes、textUnits、truncated、hadBom、replacementUnits、oddTrailingByte；
+coverage 含 complete、textComplete、tokenLimited、decodeLimited、findingsLimited、indicatorsLimited、iocsLimited、tokenCount、unterminatedConstructs、decodeFailures、layers；
+每条 finding 含 ruleId、title、category、class、basis、layer、offset、length、evidence。
+`--max-bytes` 默认 4194304，范围 1..67108864；超过上限的内容按截断记账，不当作完整覆盖。
+
+结论沿用四态：无文本为 NoEvidence，有发现为 DifferenceObserved，无发现且覆盖完整为 NoDifferenceObserved，截断或预算不足为 Indeterminate。
+发现的分档只是规则元数据，不是评分；NoDifferenceObserved 不代表脚本安全。完整覆盖返回 0，读取失败返回 3，覆盖不完整返回 6。
+rules 输出 ruleSetVersion 和 id/category/class/title/explanation 列表；规则 ID 与 scan 输出一致。
+
+详细规则、编码和预算说明见 [PowerShell 样本分析](../PowerShell样本分析.md)。

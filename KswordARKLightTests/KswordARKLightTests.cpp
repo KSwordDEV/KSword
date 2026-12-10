@@ -579,6 +579,7 @@ int wmain() {
     failures += RunImageIntegrityTests();
     failures += RunMemoryEvidenceTests();
     failures += RunInjectionSurveyTests();
+    failures += RunPowerShellScriptAnalysisTests();
     failures += RunHvmEptSwitchTests();
     failures += RunHvmWatchTests();
     failures += RunDdmaPlanTests();

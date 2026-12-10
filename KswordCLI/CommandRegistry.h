@@ -108,6 +108,7 @@ void registerProcessLayouts();
 void registerR0StructureSamples(); // 注册身份限定的进程/线程现场结构采样，不修改离线布局查询。
 void registerR0LiveThreadStack(); // 在线目标 APC 时态诊断；不把部分帧当成完整回溯。
 void registerFileMetadata();
+void registerFilePowerShell(); // 只读 PowerShell 样本静态分析；不执行脚本。
 void registerNetworkPolicy();
 void registerHandleClose();
 void registerWindowAdvanced();

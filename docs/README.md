@@ -20,6 +20,7 @@
 | 系统内存与物理页归因 | [系统内存审计](系统内存审计.md) · [PFN 物理内存归因](PFN物理内存归因.md) |
 | 进程注入痕迹 | [功能技术文档第 4 章](功能技术文档.md#4-进程模块)，区分现场异常、采集缺口与历史注入归因 |
 | ETW、Syscall 与 WinAPI 监控 | [功能技术文档第 10 章](功能技术文档.md#10-监控模块) · [API Monitor x64](../APIMonitor_x64/README.md) · [API Monitor x86](../APIMonitor_x86/README.md) · [Syscall 工具](../tools/syscall_monitor/README.md) |
+| PowerShell 样本行为分析 | [PowerShell 样本分析](PowerShell样本分析.md)，编码识别、解码层、29 条规则、IOC、CLI 与覆盖边界 |
 | 文件结构扫描、元数据、删除与恢复 | [功能技术文档第 7 章](功能技术文档.md#7-文件模块)，写入与删除结果以回读/复核为准 |
 | 内核知识与现场证据 | [内核知识中心](内核知识中心.md)，71 个双语专题及只读业务页路由 |
 | 窗口、输入与 DWM 排序 | [窗口输入控制](窗口输入控制.md) · [DWM 窗口序列注入](DWM窗口序列注入.md) · [独立 DWM 工具](../DwmZOrderStandalone/README.md) |

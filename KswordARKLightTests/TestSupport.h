@@ -60,6 +60,7 @@ int RunTimelineTests();
 int RunImageIntegrityTests();    
 int RunMemoryEvidenceTests();    
 int RunInjectionSurveyTests();    // J：进程内存植入与完整性检查
+int RunPowerShellScriptAnalysisTests(); // PS：PowerShell 样本静态分析
 int RunHvmEptSwitchTests();       // EPTP 切换后端（shared/driver，纯算术 + 状态机）
 int RunHvmWatchTests();           // 首次访问监视（shared/driver，纯算术 + 状态机）
 int RunDdmaPlanTests();           // DDMA 磁盘 DMA（shared/driver，ATA 寄存器编码 + 切片 + 门禁）

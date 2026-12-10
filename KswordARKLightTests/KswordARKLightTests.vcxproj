@@ -77,7 +77,9 @@
     <ClCompile Include="..\shared\evidence\ImageDiff.cpp" />
     <ClCompile Include="MemoryEvidenceTests.cpp" />
     <ClCompile Include="InjectionSurveyTests.cpp" />
+    <ClCompile Include="PowerShellScriptAnalysisTests.cpp" />
     <ClCompile Include="..\shared\evidence\InjectionSurvey.cpp" />
+    <ClCompile Include="..\shared\evidence\PowerShellScriptAnalysis.cpp" />
     <ClCompile Include="HvmEptSwitchTests.cpp" />
     <ClCompile Include="HvmWatchTests.cpp" />
     <ClCompile Include="DdmaPlanTests.cpp" />
@@ -218,6 +220,7 @@
     <ClInclude Include="..\shared\evidence\PageTableWalk.h" />
     <ClInclude Include="..\shared\evidence\MemoryRegionEvidence.h" />
     <ClInclude Include="..\shared\evidence\InjectionSurvey.h" />
+    <ClInclude Include="..\shared\evidence\PowerShellScriptAnalysis.h" />
     <ClInclude Include="..\shared\evidence\EvidenceEnvelope.h" />
     <ClInclude Include="..\shared\evidence\EvidenceJson.h" />
     <ClInclude Include="..\shared\evidence\LiveNavigation.h" />

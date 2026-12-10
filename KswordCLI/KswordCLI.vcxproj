@@ -388,6 +388,7 @@
     <ClInclude Include="..\shared\usermode\LiveKernelThreadStack.h" />
     <ClInclude Include="..\shared\driver\KswordArkStructureSampleIoctl.h" />
     <ClCompile Include="R3FileMetadata.cpp" />
+    <ClCompile Include="R3FilePowerShell.cpp" />
     <ClCompile Include="PiDdbCommands.cpp" />
     <ClCompile Include="NetworkPolicyCommand.cpp" />
     <ClCompile Include="HandleCloseCommand.cpp" />
@@ -638,6 +639,10 @@
     <ClInclude Include="..\shared\evidence\EvidenceJson.h" />
     <ClCompile Include="..\shared\evidence\LosslessValue.cpp" />
     <ClInclude Include="..\shared\evidence\LosslessValue.h" />
+    <ClCompile Include="..\shared\evidence\EvidenceEnvelope.cpp" />
+    <ClInclude Include="..\shared\evidence\EvidenceEnvelope.h" />
+    <ClCompile Include="..\shared\evidence\PowerShellScriptAnalysis.cpp" />
+    <ClInclude Include="..\shared\evidence\PowerShellScriptAnalysis.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="R3SecurityVbs.cpp" />

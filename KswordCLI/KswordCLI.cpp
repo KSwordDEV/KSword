@@ -639,6 +639,7 @@ namespace ks::cli::legacy
             ks::cli::registerR0StructureSamples(); // 独立登记真实 R0 对象正文采样与内置帮助。
             ks::cli::registerR0LiveThreadStack(); // 在线诊断单独命名，与旧 R0 线索/R3/离线来源分开。
             ks::cli::registerFileMetadata();
+            ks::cli::registerFilePowerShell(); // 静态分析 PowerShell 样本，不调用 PowerShell 宿主。
             ks::cli::registerNetworkPolicy();
             ks::cli::registerHandleClose();
             ks::cli::registerWindowAdvanced();
