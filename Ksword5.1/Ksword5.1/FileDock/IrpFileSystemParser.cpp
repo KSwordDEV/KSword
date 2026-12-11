@@ -10,6 +10,7 @@
 // ============================================================
 
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../Internationalization/LanguageManager.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -436,21 +437,34 @@ bool ks::file::IrpFileSystemParser::enumerateDirectory(
     {
         *partialOut = partialResult;
     }
+    const QString fsName = bypassResult.fileSystemName.empty()
+        ? QStringLiteral("未知")
+        : QString::fromStdWString(bypassResult.fileSystemName);
+    const QString driverText = bypassResult.driverName.empty()
+        ? QStringLiteral("未知驱动")
+        : QString::fromStdWString(bypassResult.driverName);
+    const QString sourceTemplate =
+        QStringLiteral("R0 IRP 解析%1；目标层=%2；接收驱动=%3；文件系统=%4；条目=%5");
+    const QStringList sourceArgs{
+        partialResult ? QStringLiteral("（部分结果）") : QString(),
+        layerDisplayText(bypassResult.resolvedLayer),
+        driverText,
+        fsName,
+        QString::number(static_cast<qulonglong>(entriesOut.size()))};
+    if (diagnosticsOut != nullptr)
+    {
+        diagnosticsOut->sourceDetailTemplate = sourceTemplate;
+        diagnosticsOut->sourceDetailArgs = sourceArgs;
+    }
     if (sourceDetailOut != nullptr)
     {
-        const QString fsName = bypassResult.fileSystemName.empty()
-            ? QStringLiteral("未知")
-            : QString::fromStdWString(bypassResult.fileSystemName);
-        const QString driverText = bypassResult.driverName.empty()
-            ? QStringLiteral("未知驱动")
-            : QString::fromStdWString(bypassResult.driverName);
-        QString detailText =
-            QStringLiteral("R0 IRP 解析%1；目标层=%2；接收驱动=%3；文件系统=%4；条目=%5")
-                .arg(partialResult ? QStringLiteral("（部分结果）") : QString())
-                .arg(layerDisplayText(bypassResult.resolvedLayer))
-                .arg(driverText)
-                .arg(fsName)
-                .arg(entriesOut.size());
+        // sourceDetail 是日志/旧调用点的完整展示串；IRP UI 另用模板与参数重译，
+        // 但这里也保持当前语言，避免完整串再次落入 displayText 的中文残留。
+        QString detailText = ks::i18n::sourceText(sourceTemplate);
+        for (const QString& arg : sourceArgs)
+        {
+            detailText = detailText.arg(ks::i18n::displayText(arg));
+        }
         *sourceDetailOut = detailText;
     }
     return true;

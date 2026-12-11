@@ -16295,8 +16295,21 @@ bool FileDock::fileResultActionsReady(const FilePanelWidgets& panel) const
 
 QString FileDock::manualSourceDetailDisplayText(const FilePanelWidgets& panel) const
 {
-    QString text = ks::i18n::displayText(panel.manualSourceDetail);
     const ks::file::IrpScanDiagnostics& diagnostics = panel.manualIrpDiagnostics;
+    QString text;
+    if (panel.manualIrpComparisonMode && !diagnostics.sourceDetailTemplate.isEmpty())
+    {
+        // 先翻译来源模板，再逐个填入参数；不能把已格式化中文串交给 displayText。
+        text = ks::i18n::sourceText(diagnostics.sourceDetailTemplate);
+        for (const QString& argument : diagnostics.sourceDetailArgs)
+        {
+            text = text.arg(ks::i18n::displayText(argument));
+        }
+    }
+    else
+    {
+        text = ks::i18n::displayText(panel.manualSourceDetail);
+    }
     switch (ks::file::irpComparisonOutcome(
         panel.manualIrpComparisonMode,
         diagnostics.layerBypassed,
@@ -16364,11 +16377,15 @@ void FileDock::updateManualResultStatus(FilePanelWidgets& panel)
     panel.parserStatusLabel->setToolTip(detail);
     // Keep the status bar compact; the path label shows the immutable source
     // and the tooltip preserves the complete request and failure receipt.
+    const bool showIrpComparisonDetail = panel.manualIrpComparisonMode &&
+        (!panel.manualIrpDiagnostics.layerBypassed ||
+         !panel.manualIrpDiagnostics.comparisonComplete);
     panel.parserStatusLabel->setText(!panel.manualLastError.isEmpty()
         ? translated("读取失败；点击刷新重试")
         : loading ? translated("正在读取；旧结果操作已暂停")
         : !fileResultActionsReady(panel) ? translated("结果与当前请求不一致")
-        : panel.manualResultPartial ? translated("结果不完整")
+        : (panel.manualResultPartial && !showIrpComparisonDetail)
+            ? translated("结果不完整")
         : translated("解析器: %1").arg(manualSourceDetailDisplayText(panel)));
     if (hasSnapshot)
         panel.pathStatusLabel->setText(translated("结果路径：%1；请求路径：%2")
@@ -17263,7 +17280,8 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
                         if (commitPanel.parserStatusLabel != nullptr)
                         {
                             commitPanel.parserStatusLabel->setText(
-                                QStringLiteral("解析器: %1失败").arg(backendText));
+                                ks::i18n::sourceText(QStringLiteral("解析器: %1失败"))
+                                    .arg(backendText));
                         }
 
                         // 原始文件系统枚举需要直接读取卷设备；普通令牌会返回 ERROR_ACCESS_DENIED。
@@ -17321,20 +17339,21 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
                             if (!sourceDetail.isEmpty())
                             {
                                 commitPanel.parserStatusLabel->setText(
-                                    QStringLiteral("解析器: %1")
+                                    ks::i18n::sourceText(QStringLiteral("解析器: %1"))
                                         .arg(safeThis->manualSourceDetailDisplayText(commitPanel)));
                             }
                             else if (usedWinApiFallback)
                             {
                                 commitPanel.parserStatusLabel->setText(
-                                    QStringLiteral("解析器: Windows API 回退 (%1)")
-                                    .arg(manualFsTypeToText(parsedFsType)));
+                                    ks::i18n::sourceText(
+                                        QStringLiteral("解析器: Windows API 回退 (%1)"))
+                                        .arg(manualFsTypeToText(parsedFsType)));
                             }
                             else
                             {
                                 commitPanel.parserStatusLabel->setText(
-                                    QStringLiteral("解析器: %1 (手动)")
-                                    .arg(manualFsTypeToText(parsedFsType)));
+                                    ks::i18n::sourceText(QStringLiteral("解析器: %1 (手动)"))
+                                        .arg(manualFsTypeToText(parsedFsType)));
                             }
                         }
                         commitPanel.manualLoadedPath = requestPath;
