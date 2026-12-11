@@ -1,4 +1,5 @@
 #include "IrpFileSystemParser.h"
+#include "IrpDirectoryComparison.h"
 
 // ============================================================
 // IrpFileSystemParser.cpp
@@ -314,37 +315,80 @@ bool ks::file::IrpFileSystemParser::enumerateDirectory(
                 diagnosticsOut->topLayerDriverName =
                     QString::fromStdWString(topResult.driverName);
 
-                QSet<QString> bypassNameSet;
-                bypassNameSet.reserve(static_cast<int>(entriesOut.size()) + 16);
-                for (const ManualDirectoryEntry& itemValue : entriesOut)
+                /*
+                 * 差集只有在两侧都是完整快照时才成立。任一侧 capped、queryStatus
+                 * 为 PARTIAL 或出现名称截断，都可能让同一目录在两次查询中返回
+                 * 不同子集；此时名称差集会把普通条目误报成"疑似隐藏"。
+                 */
+                const IrpDirectoryViewState bypassView{
+                    bypassResult.queryStatus == KSWORD_ARK_DIRECTORY_ENUM_STATUS_OK,
+                    bypassResult.capped,
+                    partialResult};
+                const IrpDirectoryViewState topView{
+                    topResult.queryStatus == KSWORD_ARK_DIRECTORY_ENUM_STATUS_OK,
+                    topResult.capped,
+                    topPartial};
+                const bool bypassComplete = bypassView.complete();
+                const bool topComplete = topView.complete();
+                diagnosticsOut->comparisonComplete =
+                    canCompareIrpDirectoryViews(bypassView, topView);
+                if (!diagnosticsOut->comparisonComplete)
                 {
-                    if (canceled && canceled()) return false;
-                    bypassNameSet.insert(itemValue.name.toCaseFolded());
+                    if (!bypassComplete && !topComplete)
+                    {
+                        diagnosticsOut->comparisonIncompleteReason =
+                            QStringLiteral("绕过层与栈顶结果均不完整");
+                    }
+                    else if (!bypassComplete)
+                    {
+                        diagnosticsOut->comparisonIncompleteReason =
+                            QStringLiteral("绕过层结果不完整");
+                    }
+                    else
+                    {
+                        diagnosticsOut->comparisonIncompleteReason =
+                            QStringLiteral("栈顶结果不完整");
+                    }
                 }
-                QSet<QString> topNameSet;
-                topNameSet.reserve(static_cast<int>(topEntries.size()) + 16);
-                for (const ManualDirectoryEntry& itemValue : topEntries)
+                else
                 {
-                    if (canceled && canceled()) return false;
-                    topNameSet.insert(itemValue.name.toCaseFolded());
-                }
+                    QSet<QString> bypassNameSet;
+                    bypassNameSet.reserve(static_cast<int>(entriesOut.size()) + 16);
+                    for (const ManualDirectoryEntry& itemValue : entriesOut)
+                    {
+                        if (canceled && canceled()) return false;
+                        bypassNameSet.insert(itemValue.name.toCaseFolded());
+                    }
+                    QSet<QString> topNameSet;
+                    topNameSet.reserve(static_cast<int>(topEntries.size()) + 16);
+                    for (const ManualDirectoryEntry& itemValue : topEntries)
+                    {
+                        if (canceled && canceled()) return false;
+                        topNameSet.insert(itemValue.name.toCaseFolded());
+                    }
 
-                for (const ManualDirectoryEntry& itemValue : entriesOut)
-                {
-                    if (canceled && canceled()) return false;
-                    if (!topNameSet.contains(itemValue.name.toCaseFolded()))
+                    for (const ManualDirectoryEntry& itemValue : entriesOut)
                     {
-                        diagnosticsOut->bypassOnlyNames.append(itemValue.name);
+                        if (canceled && canceled()) return false;
+                        if (!topNameSet.contains(itemValue.name.toCaseFolded()))
+                        {
+                            diagnosticsOut->bypassOnlyNames.append(itemValue.name);
+                        }
+                    }
+                    for (const ManualDirectoryEntry& itemValue : topEntries)
+                    {
+                        if (canceled && canceled()) return false;
+                        if (!bypassNameSet.contains(itemValue.name.toCaseFolded()))
+                        {
+                            diagnosticsOut->topLayerOnlyNames.append(itemValue.name);
+                        }
                     }
                 }
-                for (const ManualDirectoryEntry& itemValue : topEntries)
-                {
-                    if (canceled && canceled()) return false;
-                    if (!bypassNameSet.contains(itemValue.name.toCaseFolded()))
-                    {
-                        diagnosticsOut->topLayerOnlyNames.append(itemValue.name);
-                    }
-                }
+            }
+            else
+            {
+                diagnosticsOut->comparisonIncompleteReason =
+                    QStringLiteral("queryStatus=%1").arg(topResult.queryStatus);
             }
         }
     }
@@ -373,12 +417,29 @@ bool ks::file::IrpFileSystemParser::enumerateDirectory(
         {
             detailText += QStringLiteral("；已回退到栈顶，本次未绕过过滤层");
         }
-        else if (diagnosticsOut != nullptr &&
-            diagnosticsOut->comparisonAvailable &&
-            !diagnosticsOut->bypassOnlyNames.isEmpty())
+        else if (diagnosticsOut != nullptr)
         {
-            detailText += QStringLiteral("；栈顶不可见条目=%1")
-                .arg(diagnosticsOut->bypassOnlyNames.size());
+            if (!diagnosticsOut->comparisonComplete)
+            {
+                if (diagnosticsOut->comparisonIncompleteReason.isEmpty())
+                {
+                    detailText += QStringLiteral("；栈顶对照不完整，未计算疑似隐藏条目");
+                }
+                else
+                {
+                    detailText += QStringLiteral("；栈顶对照不完整（%1），未计算疑似隐藏条目")
+                        .arg(diagnosticsOut->comparisonIncompleteReason);
+                }
+            }
+            else if (!diagnosticsOut->bypassOnlyNames.isEmpty())
+            {
+                detailText += QStringLiteral("；栈顶不可见条目=%1")
+                    .arg(diagnosticsOut->bypassOnlyNames.size());
+            }
+            else
+            {
+                detailText += QStringLiteral("；栈顶对照完整，未发现栈顶不可见条目");
+            }
         }
         *sourceDetailOut = detailText;
     }

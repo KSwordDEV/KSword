@@ -17490,8 +17490,10 @@ bool FileDock::runManualParseBackend(
             &sourceDetailOut,
             &diagnostics,
             canceled);
-        if (parseOk)
+        if (parseOk && diagnostics.comparisonComplete)
         {
+            // 解析器已保证只有双侧完整时才填差集；消费端再校验一次，
+            // 避免后续改动把不完整枚举的名称差集重新发布到界面。
             suspiciousNamesOut = diagnostics.bypassOnlyNames;
         }
         return parseOk;

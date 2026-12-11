@@ -9,6 +9,7 @@
 // ============================================================
 
 #include "../Ksword5.1/Ksword5.1/FileDock/NtfsRunListDecode.h"
+#include "../Ksword5.1/Ksword5.1/FileDock/IrpDirectoryComparison.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -180,6 +181,29 @@ void TestRunListRejects()
     Expect(runs.empty(), "reject: output cleared on failure");
 }
 
+// TestIrpDirectoryComparison 作用：钉死差集门禁，任一侧不完整都不得比较。
+void TestIrpDirectoryComparison()
+{
+    using ks::file::canCompareIrpDirectoryViews;
+    using ks::file::IrpDirectoryViewState;
+
+    const IrpDirectoryViewState complete{true, false, false};
+    const IrpDirectoryViewState partialStatus{false, false, false};
+    const IrpDirectoryViewState capped{true, true, false};
+    const IrpDirectoryViewState nameTruncated{true, false, true};
+
+    Expect(complete.complete(), "irp compare: complete view accepted");
+    Expect(!partialStatus.complete(), "irp compare: PARTIAL status rejected");
+    Expect(!capped.complete(), "irp compare: capped view rejected");
+    Expect(!nameTruncated.complete(), "irp compare: truncated name rejected");
+    Expect(canCompareIrpDirectoryViews(complete, complete),
+           "irp compare: two complete views compare");
+    Expect(!canCompareIrpDirectoryViews(complete, capped),
+           "irp compare: capped top view blocks difference");
+    Expect(!canCompareIrpDirectoryViews(nameTruncated, complete),
+           "irp compare: truncated bypass view blocks difference");
+}
+
 } // namespace
 
 int main()
@@ -188,6 +212,7 @@ int main()
     TestRunListHappyPath();
     TestRunListSparse();
     TestRunListRejects();
+    TestIrpDirectoryComparison();
 
     if (failures != 0) {
         std::cerr << "KswordFsDecodeTests: " << failures << " assertion(s) failed\n";
