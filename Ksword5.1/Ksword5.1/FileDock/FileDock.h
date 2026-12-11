@@ -10,6 +10,7 @@
 
 #include "../Framework.h"
 #include "ManualFileSystemParser.h"
+#include "IrpFileSystemParser.h"
 #include "../UI/AsyncUiDispatcher.h"
 #include "../UI/PageNavigationCatalog.h"
 
@@ -196,6 +197,8 @@ private:
         bool manualResultPartial = false;       // R0 分页/名称边界导致结果不完整时为 true。
         QString manualSourceDetail;             // 当前平铺模型的真实解析来源摘要。
         QStringList manualSuspiciousNames;      // 只有绕过路径可见的条目名（疑似被隐藏）。
+        bool manualIrpComparisonMode = false;   // 当前结果是否来自 R0 IRP 双视图对照。
+        ks::file::IrpScanDiagnostics manualIrpDiagnostics; // 对照状态、原因与计数。
         std::shared_ptr<std::atomic_bool> manualParseCanceled; // Worker reads only this frozen cancellation token.
         bool manualParseResultPending = false; // Parser lane is idle while a menu holds its immutable result.
         bool manualParseInProgress = false;    // 手动解析后台任务是否正在运行。
@@ -378,7 +381,7 @@ private:
 
     // runManualParseBackend：
     // - 输入：后端类型、目标路径与强制文件系统类型；
-    // - 处理：调用对应解析器，把差异诊断折叠进 sourceDetailOut 供状态栏展示；
+    // - 处理：调用对应解析器，把差异诊断经 irpDiagnosticsOut 交给 UI 合并展示；
     // - 返回：解析成功返回 true，失败时 errorTextOut 含原因。
     // - 说明：本函数只读文件系统与驱动，不触碰任何 UI 对象，可在后台线程调用。
     static bool runManualParseBackend(
@@ -392,6 +395,7 @@ private:
         bool& partialOut,
         QString& sourceDetailOut,
         QStringList& suspiciousNamesOut,
+        ks::file::IrpScanDiagnostics& irpDiagnosticsOut,
         const ks::file::DirectoryCancellationCallback& canceled = {});
 
     // ======================= 文件操作 =========================
@@ -580,6 +584,8 @@ private:
     // - 作用：获取面板当前多选路径列表。
     std::vector<QString> selectedPaths(const FilePanelWidgets& panel) const;
     bool fileResultActionsReady(const FilePanelWidgets& panel) const;
+    // manualSourceDetailDisplayText：把来源摘要与 IRP 对照结论在 UI 线程翻译后合并。
+    QString manualSourceDetailDisplayText(const FilePanelWidgets& panel) const;
     void updateManualResultStatus(FilePanelWidgets& panel);
 
     // formatSizeText：

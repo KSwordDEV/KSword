@@ -1,4 +1,5 @@
 #include "IrpFileSystemParser.h"
+#include "IrpDirectoryComparison.h"
 
 // ============================================================
 // IrpFileSystemParser.cpp
@@ -9,6 +10,7 @@
 // ============================================================
 
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../Internationalization/LanguageManager.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -267,11 +269,16 @@ bool ks::file::IrpFileSystemParser::enumerateDirectory(
     }
 
     fsTypeOut = manualFsTypeFromDriverName(bypassResult.fileSystemName);
-    bool partialResult = bypassResult.capped ||
+    const bool bypassQueryPartial =
         bypassResult.queryStatus == KSWORD_ARK_DIRECTORY_ENUM_STATUS_PARTIAL;
+    const bool bypassCapped = bypassResult.capped;
+    bool bypassConversionPartial = false;
+    bool partialResult = bypassQueryPartial || bypassCapped;
     const QString currentPath =
         QDir::toNativeSeparators(QDir::cleanPath(pathText));
-    if (!convertRows(bypassResult.entries, currentPath, entriesOut, partialResult, canceled)) return false;
+    if (!convertRows(bypassResult.entries, currentPath, entriesOut,
+        bypassConversionPartial, canceled)) return false;
+    partialResult = partialResult || bypassConversionPartial;
     if (canceled && canceled()) return false;
     sortEntries(entriesOut);
     if (canceled && canceled()) return false;
@@ -305,8 +312,9 @@ bool ks::file::IrpFileSystemParser::enumerateDirectory(
             if (topSemanticOk)
             {
                 std::vector<ManualDirectoryEntry> topEntries;
-                bool topPartial = false;
-                if (!convertRows(topResult.entries, currentPath, topEntries, topPartial, canceled)) return false;
+                bool topConversionPartial = false;
+                if (!convertRows(topResult.entries, currentPath, topEntries,
+                    topConversionPartial, canceled)) return false;
 
                 diagnosticsOut->comparisonAvailable = true;
                 diagnosticsOut->topLayerEntryCount =
@@ -314,36 +322,111 @@ bool ks::file::IrpFileSystemParser::enumerateDirectory(
                 diagnosticsOut->topLayerDriverName =
                     QString::fromStdWString(topResult.driverName);
 
-                QSet<QString> bypassNameSet;
-                bypassNameSet.reserve(static_cast<int>(entriesOut.size()) + 16);
-                for (const ManualDirectoryEntry& itemValue : entriesOut)
+                /*
+                 * 差集只有在两侧都是完整快照时才成立。任一侧 capped、queryStatus
+                 * 为 PARTIAL 或出现名称截断，都可能让同一目录在两次查询中返回
+                 * 不同子集；此时名称差集会把普通条目误报成"疑似隐藏"。
+                 */
+                const bool topQueryPartial =
+                    topResult.queryStatus == KSWORD_ARK_DIRECTORY_ENUM_STATUS_PARTIAL;
+                const bool topCapped = topResult.capped;
+                const IrpDirectoryViewState bypassView{
+                    !bypassQueryPartial,
+                    bypassCapped,
+                    bypassConversionPartial};
+                const IrpDirectoryViewState topView{
+                    !topQueryPartial,
+                    topCapped,
+                    topConversionPartial};
+                diagnosticsOut->comparisonComplete =
+                    canCompareIrpDirectoryViews(bypassView, topView);
+                if (!diagnosticsOut->comparisonComplete)
                 {
-                    if (canceled && canceled()) return false;
-                    bypassNameSet.insert(itemValue.name.toCaseFolded());
+                    const auto appendIssues = [&](const IrpDirectoryViewState& view,
+                        const char* partialSource,
+                        const char* cappedSource,
+                        const char* truncatedSource)
+                    {
+                        for (const IrpViewIssue issue : irpViewIssues(view))
+                        {
+                            switch (issue)
+                            {
+                            case IrpViewIssue::QueryStatusPartial:
+                                diagnosticsOut->comparisonIncompleteReasons.append(
+                                    QString::fromUtf8(partialSource));
+                                break;
+                            case IrpViewIssue::Capped:
+                                diagnosticsOut->comparisonIncompleteReasons.append(
+                                    QString::fromUtf8(cappedSource));
+                                break;
+                            case IrpViewIssue::NameTruncated:
+                                diagnosticsOut->comparisonIncompleteReasons.append(
+                                    QString::fromUtf8(truncatedSource));
+                                break;
+                            }
+                        }
+                    };
+                    appendIssues(bypassView,
+                        "绕过层返回 PARTIAL",
+                        "绕过层达到总行预算",
+                        "绕过层名称被截断");
+                    appendIssues(topView,
+                        "栈顶返回 PARTIAL",
+                        "栈顶达到总行预算",
+                        "栈顶名称被截断");
                 }
-                QSet<QString> topNameSet;
-                topNameSet.reserve(static_cast<int>(topEntries.size()) + 16);
-                for (const ManualDirectoryEntry& itemValue : topEntries)
+                else
                 {
-                    if (canceled && canceled()) return false;
-                    topNameSet.insert(itemValue.name.toCaseFolded());
-                }
+                    QSet<QString> bypassNameSet;
+                    bypassNameSet.reserve(static_cast<int>(entriesOut.size()) + 16);
+                    for (const ManualDirectoryEntry& itemValue : entriesOut)
+                    {
+                        if (canceled && canceled()) return false;
+                        bypassNameSet.insert(itemValue.name.toCaseFolded());
+                    }
+                    QSet<QString> topNameSet;
+                    topNameSet.reserve(static_cast<int>(topEntries.size()) + 16);
+                    for (const ManualDirectoryEntry& itemValue : topEntries)
+                    {
+                        if (canceled && canceled()) return false;
+                        topNameSet.insert(itemValue.name.toCaseFolded());
+                    }
 
-                for (const ManualDirectoryEntry& itemValue : entriesOut)
-                {
-                    if (canceled && canceled()) return false;
-                    if (!topNameSet.contains(itemValue.name.toCaseFolded()))
+                    for (const ManualDirectoryEntry& itemValue : entriesOut)
                     {
-                        diagnosticsOut->bypassOnlyNames.append(itemValue.name);
+                        if (canceled && canceled()) return false;
+                        if (!topNameSet.contains(itemValue.name.toCaseFolded()))
+                        {
+                            diagnosticsOut->bypassOnlyNames.append(itemValue.name);
+                        }
+                    }
+                    for (const ManualDirectoryEntry& itemValue : topEntries)
+                    {
+                        if (canceled && canceled()) return false;
+                        if (!bypassNameSet.contains(itemValue.name.toCaseFolded()))
+                        {
+                            diagnosticsOut->topLayerOnlyNames.append(itemValue.name);
+                        }
                     }
                 }
-                for (const ManualDirectoryEntry& itemValue : topEntries)
+            }
+            else
+            {
+                if (!topResult.io.ok)
                 {
-                    if (canceled && canceled()) return false;
-                    if (!bypassNameSet.contains(itemValue.name.toCaseFolded()))
-                    {
-                        diagnosticsOut->topLayerOnlyNames.append(itemValue.name);
-                    }
+                    diagnosticsOut->comparisonFailureTemplate =
+                        topResult.unsupported
+                        ? QStringLiteral("栈顶对照不受驱动支持（Win32=%1）")
+                        : QStringLiteral("栈顶对照通信失败（Win32=%1）");
+                    diagnosticsOut->comparisonFailureDetail =
+                        QString::number(static_cast<qulonglong>(topResult.io.win32Error));
+                }
+                else
+                {
+                    diagnosticsOut->comparisonFailureTemplate =
+                        QStringLiteral("栈顶对照查询失败（queryStatus=%1）");
+                    diagnosticsOut->comparisonFailureDetail =
+                        QString::number(static_cast<qulonglong>(topResult.queryStatus));
                 }
             }
         }
@@ -354,31 +437,33 @@ bool ks::file::IrpFileSystemParser::enumerateDirectory(
     {
         *partialOut = partialResult;
     }
+    const QString fsName = bypassResult.fileSystemName.empty()
+        ? QStringLiteral("未知")
+        : QString::fromStdWString(bypassResult.fileSystemName);
+    const QString driverText = bypassResult.driverName.empty()
+        ? QStringLiteral("未知驱动")
+        : QString::fromStdWString(bypassResult.driverName);
+    const QString sourceTemplate =
+        QStringLiteral("R0 IRP 解析%1；目标层=%2；接收驱动=%3；文件系统=%4；条目=%5");
+    const QStringList sourceArgs{
+        partialResult ? QStringLiteral("（部分结果）") : QString(),
+        layerDisplayText(bypassResult.resolvedLayer),
+        driverText,
+        fsName,
+        QString::number(static_cast<qulonglong>(entriesOut.size()))};
+    if (diagnosticsOut != nullptr)
+    {
+        diagnosticsOut->sourceDetailTemplate = sourceTemplate;
+        diagnosticsOut->sourceDetailArgs = sourceArgs;
+    }
     if (sourceDetailOut != nullptr)
     {
-        const QString fsName = bypassResult.fileSystemName.empty()
-            ? QStringLiteral("未知")
-            : QString::fromStdWString(bypassResult.fileSystemName);
-        const QString driverText = bypassResult.driverName.empty()
-            ? QStringLiteral("未知驱动")
-            : QString::fromStdWString(bypassResult.driverName);
-        QString detailText =
-            QStringLiteral("R0 IRP 解析%1；目标层=%2；接收驱动=%3；文件系统=%4；条目=%5")
-                .arg(partialResult ? QStringLiteral("（部分结果）") : QString())
-                .arg(layerDisplayText(bypassResult.resolvedLayer))
-                .arg(driverText)
-                .arg(fsName)
-                .arg(entriesOut.size());
-        if (!layerBypassed)
+        // sourceDetail 是日志/旧调用点的完整展示串；IRP UI 另用模板与参数重译，
+        // 但这里也保持当前语言，避免完整串再次落入 displayText 的中文残留。
+        QString detailText = ks::i18n::sourceText(sourceTemplate);
+        for (const QString& arg : sourceArgs)
         {
-            detailText += QStringLiteral("；已回退到栈顶，本次未绕过过滤层");
-        }
-        else if (diagnosticsOut != nullptr &&
-            diagnosticsOut->comparisonAvailable &&
-            !diagnosticsOut->bypassOnlyNames.isEmpty())
-        {
-            detailText += QStringLiteral("；栈顶不可见条目=%1")
-                .arg(diagnosticsOut->bypassOnlyNames.size());
+            detailText = detailText.arg(ks::i18n::displayText(arg));
         }
         *sourceDetailOut = detailText;
     }

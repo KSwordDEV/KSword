@@ -4,7 +4,7 @@
 // IrpFileSystemParser.h
 // 作用：
 // 1) 为 FileDock 提供"R0 自建 IRP 直发文件系统栈"的目录解析入口；
-// 2) 同时取"绕过层"和"栈顶"两份视图，把差集作为疑似隐藏条目上报；
+// 2) 同时取"绕过层"和"栈顶"两份视图，仅在两侧都完整时把差集作为疑似隐藏条目上报；
 // 3) 只消费 ArkDriverClient 的结构化结果，不让 Dock UI 直接构造 IRP 协议包。
 // ============================================================
 
@@ -15,18 +15,27 @@ namespace ks::file
     // IrpScanDiagnostics 作用：
     // - 记录同一目录在两个栈层上的枚举差异；
     // - bypassOnlyNames 是核心产出：绕过过滤层才能看到的条目；
+    // - comparisonComplete 为 false 时，任一侧枚举被截断或只返回 PARTIAL，
+    //   bypassOnlyNames/topLayerOnlyNames 必须为空，UI 不得把"无差集"解释为
+    //   "确认没有隐藏项"；不完整原因以结构化片段交给 UI 翻译后展示；
     // - layerBypassed 为 false 表示 R0 把请求回退到了栈顶，此时两份视图同源，
-    //   差集恒为空，UI 不得把"无差异"解释为"确认没有隐藏项"。
+    //   差集同样不能作为隐藏项结论。
     struct IrpScanDiagnostics
     {
         bool comparisonAvailable = false;   // 栈顶对照是否成功执行。
+        bool comparisonComplete = false;    // 两侧枚举都完整，差集才有意义。
         bool layerBypassed = false;         // 本次是否真的投递到了更深的层。
         unsigned long requestedLayer = 0;   // 请求的栈层。
         unsigned long resolvedLayer = 0;    // R0 实际生效的栈层。
         int bypassEntryCount = 0;           // 绕过层视图条目数。
         int topLayerEntryCount = 0;         // 栈顶视图条目数。
-        QStringList bypassOnlyNames;        // 只有绕过层能看到的条目。
-        QStringList topLayerOnlyNames;      // 只有栈顶能看到的条目。
+        QStringList bypassOnlyNames;        // 只有绕过层能看到的条目；仅完整对照时有效。
+        QStringList topLayerOnlyNames;      // 只有栈顶能看到的条目；仅完整对照时有效。
+        QStringList comparisonIncompleteReasons; // 固定原因片段，由 UI 翻译后拼接。
+        QString comparisonFailureTemplate; // 对照失败模板（含 %1），为空表示非通信/语义失败。
+        QString comparisonFailureDetail;   // comparisonFailureTemplate 的 %1 参数。
+        QString sourceDetailTemplate;      // 来源摘要模板，由 UI 翻译后填入参数。
+        QStringList sourceDetailArgs;      // sourceDetailTemplate 的 %1..%N 参数（源语言）。
         QString bypassDriverName;           // 接收绕过层请求的驱动名。
         QString topLayerDriverName;         // 接收栈顶请求的驱动名。
     };
