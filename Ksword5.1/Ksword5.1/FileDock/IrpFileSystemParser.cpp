@@ -268,11 +268,16 @@ bool ks::file::IrpFileSystemParser::enumerateDirectory(
     }
 
     fsTypeOut = manualFsTypeFromDriverName(bypassResult.fileSystemName);
-    bool partialResult = bypassResult.capped ||
+    const bool bypassQueryPartial =
         bypassResult.queryStatus == KSWORD_ARK_DIRECTORY_ENUM_STATUS_PARTIAL;
+    const bool bypassCapped = bypassResult.capped;
+    bool bypassConversionPartial = false;
+    bool partialResult = bypassQueryPartial || bypassCapped;
     const QString currentPath =
         QDir::toNativeSeparators(QDir::cleanPath(pathText));
-    if (!convertRows(bypassResult.entries, currentPath, entriesOut, partialResult, canceled)) return false;
+    if (!convertRows(bypassResult.entries, currentPath, entriesOut,
+        bypassConversionPartial, canceled)) return false;
+    partialResult = partialResult || bypassConversionPartial;
     if (canceled && canceled()) return false;
     sortEntries(entriesOut);
     if (canceled && canceled()) return false;
@@ -306,8 +311,9 @@ bool ks::file::IrpFileSystemParser::enumerateDirectory(
             if (topSemanticOk)
             {
                 std::vector<ManualDirectoryEntry> topEntries;
-                bool topPartial = false;
-                if (!convertRows(topResult.entries, currentPath, topEntries, topPartial, canceled)) return false;
+                bool topConversionPartial = false;
+                if (!convertRows(topResult.entries, currentPath, topEntries,
+                    topConversionPartial, canceled)) return false;
 
                 diagnosticsOut->comparisonAvailable = true;
                 diagnosticsOut->topLayerEntryCount =
@@ -320,35 +326,53 @@ bool ks::file::IrpFileSystemParser::enumerateDirectory(
                  * 为 PARTIAL 或出现名称截断，都可能让同一目录在两次查询中返回
                  * 不同子集；此时名称差集会把普通条目误报成"疑似隐藏"。
                  */
+                const bool topQueryPartial =
+                    topResult.queryStatus == KSWORD_ARK_DIRECTORY_ENUM_STATUS_PARTIAL;
+                const bool topCapped = topResult.capped;
                 const IrpDirectoryViewState bypassView{
-                    bypassResult.queryStatus == KSWORD_ARK_DIRECTORY_ENUM_STATUS_OK,
-                    bypassResult.capped,
-                    partialResult};
+                    !bypassQueryPartial,
+                    bypassCapped,
+                    bypassConversionPartial};
                 const IrpDirectoryViewState topView{
-                    topResult.queryStatus == KSWORD_ARK_DIRECTORY_ENUM_STATUS_OK,
-                    topResult.capped,
-                    topPartial};
-                const bool bypassComplete = bypassView.complete();
-                const bool topComplete = topView.complete();
+                    !topQueryPartial,
+                    topCapped,
+                    topConversionPartial};
                 diagnosticsOut->comparisonComplete =
                     canCompareIrpDirectoryViews(bypassView, topView);
                 if (!diagnosticsOut->comparisonComplete)
                 {
-                    if (!bypassComplete && !topComplete)
+                    const auto appendIssues = [&](const IrpDirectoryViewState& view,
+                        const char* partialSource,
+                        const char* cappedSource,
+                        const char* truncatedSource)
                     {
-                        diagnosticsOut->comparisonIncompleteReason =
-                            QStringLiteral("绕过层与栈顶结果均不完整");
-                    }
-                    else if (!bypassComplete)
-                    {
-                        diagnosticsOut->comparisonIncompleteReason =
-                            QStringLiteral("绕过层结果不完整");
-                    }
-                    else
-                    {
-                        diagnosticsOut->comparisonIncompleteReason =
-                            QStringLiteral("栈顶结果不完整");
-                    }
+                        for (const IrpViewIssue issue : irpViewIssues(view))
+                        {
+                            switch (issue)
+                            {
+                            case IrpViewIssue::QueryStatusPartial:
+                                diagnosticsOut->comparisonIncompleteReasons.append(
+                                    QString::fromUtf8(partialSource));
+                                break;
+                            case IrpViewIssue::Capped:
+                                diagnosticsOut->comparisonIncompleteReasons.append(
+                                    QString::fromUtf8(cappedSource));
+                                break;
+                            case IrpViewIssue::NameTruncated:
+                                diagnosticsOut->comparisonIncompleteReasons.append(
+                                    QString::fromUtf8(truncatedSource));
+                                break;
+                            }
+                        }
+                    };
+                    appendIssues(bypassView,
+                        "绕过层返回 PARTIAL",
+                        "绕过层达到总行预算",
+                        "绕过层名称被截断");
+                    appendIssues(topView,
+                        "栈顶返回 PARTIAL",
+                        "栈顶达到总行预算",
+                        "栈顶名称被截断");
                 }
                 else
                 {
@@ -387,8 +411,22 @@ bool ks::file::IrpFileSystemParser::enumerateDirectory(
             }
             else
             {
-                diagnosticsOut->comparisonIncompleteReason =
-                    QStringLiteral("queryStatus=%1").arg(topResult.queryStatus);
+                if (!topResult.io.ok)
+                {
+                    diagnosticsOut->comparisonFailureTemplate =
+                        topResult.unsupported
+                        ? QStringLiteral("栈顶对照不受驱动支持（Win32=%1）")
+                        : QStringLiteral("栈顶对照通信失败（Win32=%1）");
+                    diagnosticsOut->comparisonFailureDetail =
+                        QString::number(static_cast<qulonglong>(topResult.io.win32Error));
+                }
+                else
+                {
+                    diagnosticsOut->comparisonFailureTemplate =
+                        QStringLiteral("栈顶对照查询失败（queryStatus=%1）");
+                    diagnosticsOut->comparisonFailureDetail =
+                        QString::number(static_cast<qulonglong>(topResult.queryStatus));
+                }
             }
         }
     }
@@ -413,34 +451,6 @@ bool ks::file::IrpFileSystemParser::enumerateDirectory(
                 .arg(driverText)
                 .arg(fsName)
                 .arg(entriesOut.size());
-        if (!layerBypassed)
-        {
-            detailText += QStringLiteral("；已回退到栈顶，本次未绕过过滤层");
-        }
-        else if (diagnosticsOut != nullptr)
-        {
-            if (!diagnosticsOut->comparisonComplete)
-            {
-                if (diagnosticsOut->comparisonIncompleteReason.isEmpty())
-                {
-                    detailText += QStringLiteral("；栈顶对照不完整，未计算疑似隐藏条目");
-                }
-                else
-                {
-                    detailText += QStringLiteral("；栈顶对照不完整（%1），未计算疑似隐藏条目")
-                        .arg(diagnosticsOut->comparisonIncompleteReason);
-                }
-            }
-            else if (!diagnosticsOut->bypassOnlyNames.isEmpty())
-            {
-                detailText += QStringLiteral("；栈顶不可见条目=%1")
-                    .arg(diagnosticsOut->bypassOnlyNames.size());
-            }
-            else
-            {
-                detailText += QStringLiteral("；栈顶对照完整，未发现栈顶不可见条目");
-            }
-        }
         *sourceDetailOut = detailText;
     }
     return true;

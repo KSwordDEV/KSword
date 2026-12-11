@@ -185,7 +185,11 @@ void TestRunListRejects()
 void TestIrpDirectoryComparison()
 {
     using ks::file::canCompareIrpDirectoryViews;
+    using ks::file::irpComparisonOutcome;
+    using ks::file::irpViewIssues;
     using ks::file::IrpDirectoryViewState;
+    using ks::file::IrpComparisonOutcome;
+    using ks::file::IrpViewIssue;
 
     const IrpDirectoryViewState complete{true, false, false};
     const IrpDirectoryViewState partialStatus{false, false, false};
@@ -202,6 +206,42 @@ void TestIrpDirectoryComparison()
            "irp compare: capped top view blocks difference");
     Expect(!canCompareIrpDirectoryViews(nameTruncated, complete),
            "irp compare: truncated bypass view blocks difference");
+
+    const auto partialIssues = irpViewIssues(partialStatus);
+    Expect(partialIssues.size() == 1 &&
+               partialIssues.front() == IrpViewIssue::QueryStatusPartial,
+           "irp compare: PARTIAL issue reported");
+    const auto cappedIssues = irpViewIssues(capped);
+    Expect(cappedIssues.size() == 1 &&
+               cappedIssues.front() == IrpViewIssue::Capped,
+           "irp compare: capped issue reported");
+    const auto truncatedIssues = irpViewIssues(nameTruncated);
+    Expect(truncatedIssues.size() == 1 &&
+               truncatedIssues.front() == IrpViewIssue::NameTruncated,
+           "irp compare: truncated issue reported");
+    Expect(irpViewIssues(complete).empty(),
+           "irp compare: complete view has no issues");
+    const auto allIssues = irpViewIssues(IrpDirectoryViewState{false, true, true});
+    Expect(allIssues.size() == 3 &&
+               allIssues[0] == IrpViewIssue::QueryStatusPartial &&
+               allIssues[1] == IrpViewIssue::Capped &&
+               allIssues[2] == IrpViewIssue::NameTruncated,
+           "irp compare: all issues reported in stable order");
+    Expect(irpComparisonOutcome(false, true, true, false) ==
+               IrpComparisonOutcome::NotApplicable,
+           "irp compare: non-IRP result has no comparison suffix");
+    Expect(irpComparisonOutcome(true, false, true, false) ==
+               IrpComparisonOutcome::Fallback,
+           "irp compare: fallback suppresses hidden-entry conclusion");
+    Expect(irpComparisonOutcome(true, true, false, false) ==
+               IrpComparisonOutcome::Incomplete,
+           "irp compare: incomplete result reports reasons");
+    Expect(irpComparisonOutcome(true, true, true, true) ==
+               IrpComparisonOutcome::HiddenEntries,
+           "irp compare: complete result reports hidden entries");
+    Expect(irpComparisonOutcome(true, true, true, false) ==
+               IrpComparisonOutcome::Complete,
+           "irp compare: complete result without differences");
 }
 
 } // namespace

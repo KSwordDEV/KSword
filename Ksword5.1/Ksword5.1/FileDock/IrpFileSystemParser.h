@@ -17,7 +17,7 @@ namespace ks::file
     // - bypassOnlyNames 是核心产出：绕过过滤层才能看到的条目；
     // - comparisonComplete 为 false 时，任一侧枚举被截断或只返回 PARTIAL，
     //   bypassOnlyNames/topLayerOnlyNames 必须为空，UI 不得把"无差集"解释为
-    //   "确认没有隐藏项"；comparisonIncompleteReason 保留具体缺口；
+    //   "确认没有隐藏项"；不完整原因以结构化片段交给 UI 翻译后展示；
     // - layerBypassed 为 false 表示 R0 把请求回退到了栈顶，此时两份视图同源，
     //   差集同样不能作为隐藏项结论。
     struct IrpScanDiagnostics
@@ -31,7 +31,9 @@ namespace ks::file
         int topLayerEntryCount = 0;         // 栈顶视图条目数。
         QStringList bypassOnlyNames;        // 只有绕过层能看到的条目；仅完整对照时有效。
         QStringList topLayerOnlyNames;      // 只有栈顶能看到的条目；仅完整对照时有效。
-        QString comparisonIncompleteReason; // 对照不完整的原因，供状态栏与日志披露。
+        QStringList comparisonIncompleteReasons; // 固定原因片段，由 UI 翻译后拼接。
+        QString comparisonFailureTemplate; // 对照失败模板（含 %1），为空表示非通信/语义失败。
+        QString comparisonFailureDetail;   // comparisonFailureTemplate 的 %1 参数。
         QString bypassDriverName;           // 接收绕过层请求的驱动名。
         QString topLayerDriverName;         // 接收栈顶请求的驱动名。
     };
