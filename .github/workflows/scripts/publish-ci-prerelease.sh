@@ -300,45 +300,84 @@ for artifact_name in "${expected_artifacts[@]}"; do
   module_archives+=("$artifact_archive")
 done
 
-# BEGIN manual template selector: the offline regression executes this function.
-# 输入为发行时间、tag、asset id、名称组成的 TSV；输出一条模板记录，空输出由调用方拒绝。
-select_manual_release_template_record() {
-  # 同一发行中的 PDB/Symbols 附件可能更晚上传；只按资源 id 排序会误选符号包。
-  LC_ALL=C sort -r | awk -F '\t' '
-    !selected && NF >= 4 && $4 != "" && tolower($4) !~ /(^|[-_. ])(pdb|symbols?)\.7z$/ {
+# BEGIN manual template selector: the offline regression executes these functions.
+# A release can contain partial archives as well as the full application.
+manual_release_template_records() {
+  LC_ALL=C sort -t $'\t' -k1,1r -k3,3nr | awk -F '\t' '
+    NF == 4 && $3 ~ /^[0-9]+$/ && tolower($4) ~ /\.7z$/ &&
+      tolower($4) !~ /(^|[-_. ])(exe([_-]?only)?|pdb|symbols?)\.7z$/ {
       print
-      selected = 1
     }
   '
-  # awk 消费全部输入，避免在 pipefail 下让 sort 因提前关闭管道而失败。
+}
+
+# Reviewed complete release used by successful CI runs. Pin the exact asset and
+# checksum; a replaced or missing asset must not produce an incomplete release.
+readonly stable_template_record=$'2026-11-24T03:10:53Z\t5.2.1.0\t785492802\tKswordARK-5.2.1.0.7z'
+readonly stable_template_digest='1cf607d3ea70511583fe2e204d8685d2022151b190a4a486cf0389f6e382c0e9'
+
+stage_manual_release_template() {
+  local record="$1" trial archive
+  local published_at tag asset_id asset_name
+  IFS=$'\t' read -r published_at tag asset_id asset_name <<< "$record"
+  trial="$(mktemp -d "$RUNNER_TEMP/ksword-manual-template.XXXXXXXX")" || return 1
+  archive="$trial/template.7z"
+
+  if ! download_binary_body "manual release template $asset_name (asset $asset_id, tag $tag)" \
+    "/repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" \
+    'application/octet-stream' "$archive" '377abcaf271c'; then
+    echo "Skipping unavailable manual template: $asset_name" >&2
+  elif [[ "$asset_id" == 785492802 ]] &&
+    ! printf '%s  %s\n' "$stable_template_digest" "$archive" | sha256sum --check --status; then
+    echo "Skipping pinned template with unexpected SHA-256: $asset_name" >&2
+  elif ! "$seven_zip" x -y "-o$trial/extracted" "$archive"; then
+    echo "Skipping unreadable manual template: $asset_name" >&2
+  elif [[ ! -d "$trial/extracted/Release" || -L "$trial/extracted/Release" ]]; then
+    echo "Skipping template without a real Release/ root: $asset_name" >&2
+  elif [[ -n "$(find "$trial/extracted/Release" -type l -print -quit)" ]]; then
+    echo "Skipping manual template containing a symbolic link: $asset_name" >&2
+  elif [[ ! -s "$trial/extracted/Release/profiles/ark_dyndata_pack_v4.json.qz" ||
+          ! -s "$trial/extracted/Release/profiles/launcher_support_manifest.json" ]]; then
+    echo "Skipping manual template without the required release profiles: $asset_name" >&2
+  elif [[ ! -e "$release_stage_root/Release" && ! -L "$release_stage_root/Release" ]] &&
+    mv "$trial/extracted/Release" "$release_stage_root/Release"; then
+    rm -rf -- "$trial"
+    return 0
+  fi
+
+  rm -rf -- "$trial"
+  return 1
+}
+
+choose_manual_release_template() {
+  local records="$1" record
+  while IFS= read -r record; do
+    [[ -n "$record" ]] || continue
+    if stage_manual_release_template "$record" >&2; then
+      printf '%s\n' "$record"
+      return 0
+    fi
+  done <<< "$records"
+  echo 'No eligible manual release passed validation; trying the pinned stable template.' >&2
+  if stage_manual_release_template "$stable_template_record" >&2; then
+    printf '%s\n' "$stable_template_record"
+    return 0
+  fi
+  echo 'No valid full manual release or pinned template is available; refusing to publish an incomplete package.' >&2
+  return 1
 }
 # END manual template selector.
 
-# Use the newest non-automatic manual application 7z as the dependency/profile
-# template. CI then overlays every current core binary and unsigned driver while
-# preserving the same single Release/ directory layout users already receive.
+# Overlay fresh CI modules only after a reviewed layout was staged.
 manual_release_candidates="$(
   gh_api_read_with_retry 'manual release template' --paginate \
     -H 'Accept: application/vnd.github+json' \
     "/repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-    --jq '.[] | select(.draft == false and ((.tag_name | startswith("ci-build-")) | not) and (((.name // "") | startswith("[CI Build] ")) | not)) as $release | $release.assets[] | select(.name | endswith(".7z")) | [$release.published_at, $release.tag_name, .id, .name] | @tsv'
+    --jq '.[] | select(.draft == false and ((.tag_name | startswith("ci-build-")) | not) and (((.name // "") | startswith("[CI Build] ")) | not)) as $release | $release.assets[] | select(.name | ascii_downcase | endswith(".7z")) | [$release.published_at, $release.tag_name, .id, .name] | @tsv'
 )" || {
-  exit 1
+  echo 'Unable to enumerate manual releases; trying only the pinned stable template.' >&2
+  manual_release_candidates=''
 }
-manual_release_record="$(printf '%s\n' "$manual_release_candidates" | select_manual_release_template_record)"
-IFS=$'\t' read -r manual_published_at manual_tag manual_asset_id manual_asset_name <<< "$manual_release_record"
-if [[ -z "$manual_asset_id" || -z "$manual_asset_name" ]]; then
-  echo 'No non-automatic manual application .7z release is available as a packaging template.' >&2
-  exit 1
-fi
-
-manual_archive="$RUNNER_TEMP/manual-release-template.7z"
-download_binary_body \
-  "manual release template $manual_asset_name (asset $manual_asset_id, tag $manual_tag)" \
-  "/repos/$GITHUB_REPOSITORY/releases/assets/$manual_asset_id" \
-  'application/octet-stream' \
-  "$manual_archive" \
-  '377abcaf271c' || exit 1
 
 seven_zip="$(command -v 7z || command -v 7zz || true)"
 if [[ -z "$seven_zip" ]]; then
@@ -351,16 +390,10 @@ if [[ -z "$seven_zip" ]]; then
   exit 1
 fi
 
-"$seven_zip" x -y "-o$release_stage_root" "$manual_archive"
+manual_release_records="$(printf '%s\n' "$manual_release_candidates" | manual_release_template_records)"
+manual_release_record="$(choose_manual_release_template "$manual_release_records")" || exit 1
+IFS=$'\t' read -r manual_published_at manual_tag manual_asset_id manual_asset_name <<< "$manual_release_record"
 release_root="$release_stage_root/Release"
-if [[ ! -d "$release_root" ]]; then
-  echo "Manual release template does not contain the required Release/ root: $manual_asset_name" >&2
-  exit 1
-fi
-if [[ -n "$(find "$release_root" -type l -print -quit)" ]]; then
-  echo "Manual release template contains a symbolic link and cannot be overlaid safely: $manual_asset_name" >&2
-  exit 1
-fi
 if [[ -n "$(find "$artifact_download_root" -type l -print -quit)" ]]; then
   echo 'A downloaded module artifact contains a symbolic link and cannot be overlaid safely.' >&2
   exit 1
