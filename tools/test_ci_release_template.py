@@ -163,13 +163,13 @@ python3() {
 class ReleaseTemplateTests(unittest.TestCase):
     def select(self, records):
         """只把候选数据送入 stdin；Bash 代码来自生产文件，不拼接资产名称。"""
-        command = production_selector() + "\nselect_manual_release_template_record\n"
+        command = production_selector() + "\nmanual_release_template_records\n"
         completed = subprocess.run(
             [bash_path(), "-c", "set -euo pipefail\n" + command],
             input="\n".join(records) + "\n", encoding="utf-8",
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
         )
-        return completed.stdout.strip()
+        return next(iter(completed.stdout.splitlines()), "")
 
     def test_newer_pdb_asset_does_not_replace_full_package(self):
         """实际故障：同一手工发行的 PDB asset id 比完整包大。"""
@@ -197,11 +197,97 @@ class ReleaseTemplateTests(unittest.TestCase):
         full = "2026-10-13T00:00:00Z\tpreview\t10\tKsword-PDB-增强.7z"
         self.assertEqual(self.select([full]), full)
 
+    def test_exe_only_hotfix_does_not_replace_full_package(self):
+        hotfix = "2026-12-08T01:02:00Z\t5.2.1.0-hotfix238\t900000000\tKswordARK-5.2.1.0-hotfix238-EXE.7z"
+        full = "2026-11-24T03:10:53Z\t5.2.1.0\t785492802\tKswordARK-5.2.1.0.7z"
+        self.assertEqual(self.select([full, hotfix]), full)
+
     def test_large_candidate_list_is_consumed_without_pipe_failure(self):
         """提前停止读取会使 pipefail 下的 sort 被 SIGPIPE 中断。"""
         full = "2026-10-13T00:00:00Z\tpreview\t9\tKsword.7z"
         records = [full] + [f"2026-10-12T00:00:00Z\told\t{number}\tKsword-PDB.7z" for number in range(5000)]
         self.assertEqual(self.select(records), full)
+
+
+MOCK_TEMPLATE_TOOLS = r"""
+download_binary_body() {
+    local id="${2##*/}"
+    printf '%s' "$id" > "$4"
+    printf '%s\n' "$id" >> "$RUNNER_TEMP/attempts"
+}
+mock_7z() {
+    local output="${3#-o}" id
+    id="$(cat "$4")"
+    if [[ "$id" == 90 ]]; then
+        mkdir -p "$output"
+        printf 'exe-only' > "$output/partial.exe"
+        return 0
+    fi
+    mkdir -p "$output/Release/profiles"
+    if [[ "$id" != 80 ]]; then
+        printf 'real-profile-fixture' > "$output/Release/profiles/ark_dyndata_pack_v4.json.qz"
+        printf 'real-manifest-fixture' > "$output/Release/profiles/launcher_support_manifest.json"
+    fi
+    printf '%s' "$id" > "$output/Release/selected"
+}
+sha256sum() {
+    local digest archive
+    read -r digest archive
+    [[ "$digest" == 1cf607d3ea70511583fe2e204d8685d2022151b190a4a486cf0389f6e382c0e9 ]] &&
+        [[ "$(cat "$archive")" == 785492802 ]] && [[ "$TEST_BAD_DIGEST" == 0 ]]
+}
+seven_zip=mock_7z
+release_stage_root="$RUNNER_TEMP/stage"
+mkdir "$release_stage_root"
+"""
+
+class TemplateFallbackTests(unittest.TestCase):
+    invalid = "2026-12-13T01:00:00Z\tunknown\t90\tUnknownPartial.7z"
+    no_profiles = "2026-12-12T01:00:00Z\tmissing-profiles\t80\tIncomplete.7z"
+    valid = "2026-12-11T01:00:00Z\tolder\t70\tFull.7z"
+
+    def run_selection(self, records, bad_digest=False):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = dict(os.environ, RUNNER_TEMP=root.as_posix(), GITHUB_REPOSITORY="test/repo",
+                       TEST_BAD_DIGEST=str(int(bad_digest)))
+            command = (
+                "set -euo pipefail\n" + MOCK_TEMPLATE_TOOLS + production_selector()
+                + '\nrecords="$(manual_release_template_records)"\nchoose_manual_release_template "$records"\n'
+            )
+            result = subprocess.run([bash_path(), "--noprofile", "--norc", "-c", command],
+                                    input="\n".join(records), env=env, text=True,
+                                    capture_output=True, timeout=30)
+            attempts = (root / "attempts").read_text().splitlines()
+            selected = root / "stage/Release/selected"
+            return result, attempts, selected.read_text() if selected.is_file() else None
+
+    def test_bad_layout_and_missing_profiles_do_not_contaminate_next_candidate(self):
+        result, attempts, selected = self.run_selection([self.valid, self.invalid, self.no_profiles])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), self.valid)
+        self.assertEqual(attempts, ["90", "80", "70"])
+        self.assertEqual(selected, "70")
+
+    def test_falls_back_to_pinned_asset_after_all_candidates_are_invalid(self):
+        result, attempts, selected = self.run_selection([self.invalid, self.no_profiles])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("5.2.1.0\t785492802\tKswordARK-5.2.1.0.7z", result.stdout)
+        self.assertEqual(attempts, ["90", "80", "785492802"])
+        self.assertEqual(selected, "785492802")
+
+    def test_empty_catalog_uses_only_pinned_template(self):
+        result, attempts, selected = self.run_selection([])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(attempts, ["785492802"])
+        self.assertEqual(selected, "785492802")
+
+    def test_rejects_changed_pinned_template_without_staging_release(self):
+        result, attempts, selected = self.run_selection([], bad_digest=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(attempts, ["785492802"])
+        self.assertIsNone(selected)
+        self.assertIn("refusing to publish an incomplete package", result.stderr)
 
 
 if __name__ == "__main__":
