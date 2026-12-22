@@ -4541,6 +4541,7 @@ namespace
         QStringList suspiciousNames;
         QSet<QString> suspiciousNameSet;
         QStringList retiredPanelNames;
+        ks::file::IrpScanDiagnostics irpDiagnostics;
     };
 
     // 直接发布后台枚举快照，避免在 UI 上为 N 行创建 6N 个 QStandardItem。
@@ -15707,6 +15708,8 @@ void FileDock::initializeConnections(FilePanelWidgets& panel)
         panel.manualLastError.clear();
         panel.manualSourceDetail.clear();
         panel.manualResultPartial = false;
+        panel.manualIrpComparisonMode = false;
+        panel.manualIrpDiagnostics = {};
         if (panel.manualModel != nullptr)
         {
             static_cast<ManualDirectoryModel*>(panel.manualModel)->setSnapshot({});
@@ -16290,6 +16293,67 @@ bool FileDock::fileResultActionsReady(const FilePanelWidgets& panel) const
             && panel.manualLastError.isEmpty());
 }
 
+QString FileDock::manualSourceDetailDisplayText(const FilePanelWidgets& panel) const
+{
+    const ks::file::IrpScanDiagnostics& diagnostics = panel.manualIrpDiagnostics;
+    QString text;
+    if (panel.manualIrpComparisonMode && !diagnostics.sourceDetailTemplate.isEmpty())
+    {
+        // 先翻译来源模板，再逐个填入参数；不能把已格式化中文串交给 displayText。
+        text = ks::i18n::sourceText(diagnostics.sourceDetailTemplate);
+        for (const QString& argument : diagnostics.sourceDetailArgs)
+        {
+            text = text.arg(ks::i18n::displayText(argument));
+        }
+    }
+    else
+    {
+        text = ks::i18n::displayText(panel.manualSourceDetail);
+    }
+    switch (ks::file::irpComparisonOutcome(
+        panel.manualIrpComparisonMode,
+        diagnostics.layerBypassed,
+        diagnostics.comparisonComplete,
+        !panel.manualSuspiciousNames.isEmpty()))
+    {
+    case ks::file::IrpComparisonOutcome::NotApplicable:
+        return text;
+    case ks::file::IrpComparisonOutcome::Fallback:
+        text += ks::i18n::displayText(
+            QStringLiteral("；已回退到栈顶，本次未绕过过滤层"));
+        return text;
+    case ks::file::IrpComparisonOutcome::Incomplete:
+    {
+        QStringList reasons;
+        for (const QString& reason : diagnostics.comparisonIncompleteReasons)
+        {
+            reasons.append(ks::i18n::displayText(reason));
+        }
+        if (!diagnostics.comparisonFailureTemplate.isEmpty())
+        {
+            reasons.append(
+                ks::i18n::displayText(diagnostics.comparisonFailureTemplate)
+                    .arg(diagnostics.comparisonFailureDetail));
+        }
+        const QString reasonText = reasons.join(QStringLiteral(" / "));
+        text += reasonText.isEmpty()
+            ? ks::i18n::displayText(QStringLiteral("；栈顶对照不完整，未计算疑似隐藏条目"))
+            : ks::i18n::displayText(QStringLiteral("；栈顶对照不完整（%1），未计算疑似隐藏条目"))
+                .arg(reasonText);
+        return text;
+    }
+    case ks::file::IrpComparisonOutcome::HiddenEntries:
+        text += ks::i18n::displayText(QStringLiteral("；栈顶不可见条目=%1"))
+            .arg(panel.manualSuspiciousNames.size());
+        return text;
+    case ks::file::IrpComparisonOutcome::Complete:
+        text += ks::i18n::displayText(
+            QStringLiteral("；栈顶对照完整，未发现栈顶不可见条目"));
+        return text;
+    }
+    return text;
+}
+
 void FileDock::updateManualResultStatus(FilePanelWidgets& panel)
 {
     if (!currentModeIsManual(panel) || !panel.parserStatusLabel) return;
@@ -16302,7 +16366,7 @@ void FileDock::updateManualResultStatus(FilePanelWidgets& panel)
     if (hasSnapshot)
         detail += QLatin1Char('\n') + translated("显示结果：%1；来源：%2；采集于 %3。")
             .arg(QDir::toNativeSeparators(panel.manualDisplayedPath),
-                ks::i18n::displayText(panel.manualSourceDetail), panel.manualSampledAt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+                manualSourceDetailDisplayText(panel), panel.manualSampledAt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
     if (!panel.manualLastError.isEmpty())
         detail += QLatin1Char('\n') + translated("读取失败：%1。点击刷新重试，也可切换读取方式或导航到其他目录。")
             .arg(ks::i18n::displayText(panel.manualLastError));
@@ -16313,12 +16377,16 @@ void FileDock::updateManualResultStatus(FilePanelWidgets& panel)
     panel.parserStatusLabel->setToolTip(detail);
     // Keep the status bar compact; the path label shows the immutable source
     // and the tooltip preserves the complete request and failure receipt.
+    const bool showIrpComparisonDetail = panel.manualIrpComparisonMode &&
+        (!panel.manualIrpDiagnostics.layerBypassed ||
+         !panel.manualIrpDiagnostics.comparisonComplete);
     panel.parserStatusLabel->setText(!panel.manualLastError.isEmpty()
         ? translated("读取失败；点击刷新重试")
         : loading ? translated("正在读取；旧结果操作已暂停")
         : !fileResultActionsReady(panel) ? translated("结果与当前请求不一致")
-        : panel.manualResultPartial ? translated("结果不完整")
-        : translated("解析器: %1").arg(ks::i18n::displayText(panel.manualSourceDetail)));
+        : (panel.manualResultPartial && !showIrpComparisonDetail)
+            ? translated("结果不完整")
+        : translated("解析器: %1").arg(manualSourceDetailDisplayText(panel)));
     if (hasSnapshot)
         panel.pathStatusLabel->setText(translated("结果路径：%1；请求路径：%2")
             .arg(QDir::toNativeSeparators(panel.manualDisplayedPath), requested));
@@ -17028,6 +17096,7 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
         bool usedWinApiFallback = false;
         bool partialResult = false;
         QString sourceDetail;
+        ks::file::IrpScanDiagnostics irpDiagnostics;
         auto& suspiciousNames = payload->suspiciousNames;
         const bool parseOk = runManualParseBackend(
             parseBackend,
@@ -17040,7 +17109,9 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
             partialResult,
             sourceDetail,
             suspiciousNames,
+            irpDiagnostics,
             [canceled]() { return canceled->load(); });
+        payload->irpDiagnostics = irpDiagnostics;
         payload->sampledAt = QDateTime::currentDateTime();
 
         kPro.set(progressPid, parseOk ? "生成目录列表中" : "解析失败，整理错误信息", 0, 78.0f);
@@ -17204,10 +17275,13 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
                             ? QStringLiteral("读取失败，未取得错误详情。") : parseErrorText;
                         // 失败时也记住路径，避免过滤/排序触发连续重试。
                         commitPanel.manualLoadedPath = requestPath;
+                        commitPanel.manualIrpComparisonMode = false;
+                        commitPanel.manualIrpDiagnostics = {};
                         if (commitPanel.parserStatusLabel != nullptr)
                         {
                             commitPanel.parserStatusLabel->setText(
-                                QStringLiteral("解析器: %1失败").arg(backendText));
+                                ks::i18n::sourceText(QStringLiteral("解析器: %1失败"))
+                                    .arg(backendText));
                         }
 
                         // 原始文件系统枚举需要直接读取卷设备；普通令牌会返回 ERROR_ACCESS_DENIED。
@@ -17249,6 +17323,9 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
                         commitPanel.manualLastError.clear();
                         commitPanel.manualResultPartial = partialResult;
                         commitPanel.manualSourceDetail = sourceDetail.isEmpty() ? backendText : sourceDetail;
+                        commitPanel.manualIrpComparisonMode =
+                            parseBackend == ManualParseBackend::R0Irp;
+                        commitPanel.manualIrpDiagnostics = payload->irpDiagnostics;
                         payload->retiredPanelNames = std::move(commitPanel.manualSuspiciousNames);
                         commitPanel.manualSuspiciousNames = payload->suspiciousNames;
                         static_cast<ManualDirectoryModel*>(commitPanel.manualModel)->setSnapshot(
@@ -17261,26 +17338,22 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
                             // 异步路径与同步路径保持同一展示规则，并明确标示真实数据来源。
                             if (!sourceDetail.isEmpty())
                             {
-                                QString statusText =
-                                    QStringLiteral("解析器: %1").arg(sourceDetail);
-                                if (!payload->suspiciousNames.isEmpty())
-                                {
-                                    statusText += QStringLiteral("；疑似隐藏项 %1 个")
-                                        .arg(payload->suspiciousNames.size());
-                                }
-                                commitPanel.parserStatusLabel->setText(statusText);
+                                commitPanel.parserStatusLabel->setText(
+                                    ks::i18n::sourceText(QStringLiteral("解析器: %1"))
+                                        .arg(safeThis->manualSourceDetailDisplayText(commitPanel)));
                             }
                             else if (usedWinApiFallback)
                             {
                                 commitPanel.parserStatusLabel->setText(
-                                    QStringLiteral("解析器: Windows API 回退 (%1)")
-                                    .arg(manualFsTypeToText(parsedFsType)));
+                                    ks::i18n::sourceText(
+                                        QStringLiteral("解析器: Windows API 回退 (%1)"))
+                                        .arg(manualFsTypeToText(parsedFsType)));
                             }
                             else
                             {
                                 commitPanel.parserStatusLabel->setText(
-                                    QStringLiteral("解析器: %1 (手动)")
-                                    .arg(manualFsTypeToText(parsedFsType)));
+                                    ks::i18n::sourceText(QStringLiteral("解析器: %1 (手动)"))
+                                        .arg(manualFsTypeToText(parsedFsType)));
                             }
                         }
                         commitPanel.manualLoadedPath = requestPath;
@@ -17458,6 +17531,7 @@ bool FileDock::runManualParseBackend(
     bool& partialOut,
     QString& sourceDetailOut,
     QStringList& suspiciousNamesOut,
+    ks::file::IrpScanDiagnostics& irpDiagnosticsOut,
     const ks::file::DirectoryCancellationCallback& canceled)
 {
     if (canceled && canceled()) return false;
@@ -17465,6 +17539,7 @@ bool FileDock::runManualParseBackend(
     partialOut = false;
     sourceDetailOut.clear();
     suspiciousNamesOut.clear();
+    irpDiagnosticsOut = {};
 
     switch (backend)
     {
@@ -17490,10 +17565,13 @@ bool FileDock::runManualParseBackend(
             &sourceDetailOut,
             &diagnostics,
             canceled);
-        if (parseOk)
+        if (parseOk && diagnostics.comparisonComplete)
         {
+            // 解析器已保证只有双侧完整时才填差集；消费端再校验一次，
+            // 避免后续改动把不完整枚举的名称差集重新发布到界面。
             suspiciousNamesOut = diagnostics.bypassOnlyNames;
         }
+        irpDiagnosticsOut = diagnostics;
         return parseOk;
     }
 

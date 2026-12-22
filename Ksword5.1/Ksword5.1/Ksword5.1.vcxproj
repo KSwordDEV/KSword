@@ -1007,6 +1007,7 @@
     <ClInclude Include="FileDock\NtfsRunListDecode.h" />
     <ClInclude Include="FileDock\DriverFileSystemParser.h" />
     <ClInclude Include="FileDock\IrpFileSystemParser.h" />
+    <ClInclude Include="FileDock\IrpDirectoryComparison.h" />
     <ClInclude Include="FileDock\FileHandleUsageScanner.h" />
     <ClInclude Include="FileDock\FileMappedProcessWindow.h" />
     <ClInclude Include="FileDock\FilePropertyTableModel.h" />

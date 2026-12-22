@@ -3980,6 +3980,9 @@
     <ClInclude Include="FileDock\IrpFileSystemParser.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="FileDock\IrpDirectoryComparison.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="FileDock\FileHandleUsageScanner.h">
       <Filter>Header Files</Filter>
     </ClInclude>
