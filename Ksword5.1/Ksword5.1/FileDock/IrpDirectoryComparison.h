@@ -79,6 +79,16 @@ namespace ks::file
             : IrpComparisonOutcome::Complete;
     }
 
+    // shouldClearIrpComparisonOnFailure 作用：
+    // - 刷新失败时 FileDock 会保留上一份快照的条目与来源摘要；
+    // - 对照状态、原因和疑似条目都属于同一份快照，只有没有可保留的
+    //   显示快照时才清空，不能在失败分支无条件丢弃。
+    inline bool shouldClearIrpComparisonOnFailure(
+        const bool hasRetainedSnapshot) noexcept
+    {
+        return !hasRetainedSnapshot;
+    }
+
     // canCompareIrpDirectoryViews 作用：
     // - 只有绕过层与栈顶两侧都是完整快照时，才允许发布名称差集。
     inline bool canCompareIrpDirectoryViews(
