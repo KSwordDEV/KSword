@@ -4962,6 +4962,50 @@ void OtherDock::showWindowContextMenu(const QPoint& localPos)
         return;
     }
 
+    if (action == terminate)
+    {
+        // 结束进程前确认：按 PID 去重后列出“进程名（PID）”，最多显示前 10 个。
+        constexpr int kMaxListedProcesses = 10; // 确认框最多逐个列出的进程数。
+        QStringList processLines;               // 已格式化的“进程名（PID）”行。
+        QSet<quint32> listedPids;               // 已计入的 PID，多窗口同进程只算一次。
+        int processCount = 0;                   // 去重后的进程总数。
+        for (const auto& window : windows)
+        {
+            if (listedPids.contains(window.processId))
+            {
+                continue;
+            }
+            listedPids.insert(window.processId);
+            ++processCount;
+            if (processLines.size() < kMaxListedProcesses)
+            {
+                const QString processName = window.processNameText.trimmed().isEmpty()
+                    ? ks::i18n::sourceText(QStringLiteral("<未知进程>"))
+                    : window.processNameText.trimmed();
+                processLines.push_back(ks::i18n::sourceText(QStringLiteral("%1（PID %2）"))
+                    .arg(processName, QString::number(window.processId)));
+            }
+        }
+        QString targetText;
+        if (processCount > 1)
+        {
+            targetText = ks::i18n::sourceText(QStringLiteral("%1 个进程：")).arg(processCount);
+            targetText += QChar('\n');
+        }
+        targetText += processLines.join(QChar('\n'));
+        if (processCount > kMaxListedProcesses)
+        {
+            targetText += QChar('\n');
+            targetText += ks::i18n::sourceText(QStringLiteral("……等共 %1 个进程")).arg(processCount);
+        }
+        if (!ks::ui::confirmDestructiveAction(this, QStringLiteral("window-list-terminate-process"),
+                ks::i18n::sourceText(QStringLiteral("结束进程")), targetText,
+                ks::i18n::sourceText(QStringLiteral("结束进程不可逆，目标程序中未保存的数据会丢失。"))))
+        {
+            return;
+        }
+    }
+
     int succeeded = 0;
     QStringList failures;
     QSet<quint32> processedPids;

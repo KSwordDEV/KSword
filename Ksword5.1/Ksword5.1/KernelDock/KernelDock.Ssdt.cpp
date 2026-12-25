@@ -283,6 +283,8 @@ void KernelDock::initializeSsdtTab()
         const int currentRow = m_ssdtTable->currentRow();
         QMenu contextMenu(m_ssdtTable);
         contextMenu.setStyleSheet(ssdtContextMenuStyle());
+        // QMenu 默认不显示 QAction 的 tooltip；本菜单部分动作的说明或不可用原因写在 tooltip 里。
+        contextMenu.setToolTipsVisible(true);
 
         QAction* copyRowAction = contextMenu.addAction(
             QIcon(QStringLiteral(":/Icon/process_copy_row.svg")),

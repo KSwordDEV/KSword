@@ -1,5 +1,7 @@
 #include "OtherDock.h"
 #include "../theme.h"
+#include "../Internationalization/LanguageManager.h"
+#include "../Framework/DestructiveActionConfirmation.h"
 
 // ============================================================
 // OtherDock.DesktopSwitch.cpp
@@ -134,6 +136,32 @@ namespace
         }
         return nullptr;
     }
+
+    // isCurrentThreadDesktop：
+    // - 作用：判断目标桌面是否就是本程序 GUI 线程所在的桌面；
+    // - 调用：切换确认前使用，切换到自身所在桌面不会让本程序窗口消失；
+    // - 返回：桌面名一致且窗口站一致（或无法读取窗口站名）时返回 true。
+    bool isCurrentThreadDesktop(const QString& windowStationName, const QString& desktopName)
+    {
+        const auto readObjectName = [](HANDLE objectHandle) -> QString {
+            if (objectHandle == nullptr)
+            {
+                return QString();
+            }
+            wchar_t nameBuffer[256] = {};
+            DWORD neededBytes = 0;
+            if (::GetUserObjectInformationW(objectHandle, UOI_NAME, nameBuffer, sizeof(nameBuffer) - sizeof(wchar_t), &neededBytes) == FALSE)
+            {
+                return QString();
+            }
+            return QString::fromWCharArray(nameBuffer);
+        };
+        const QString ownDesktopName = readObjectName(::GetThreadDesktop(::GetCurrentThreadId()));
+        const QString ownStationName = readObjectName(::GetProcessWindowStation());
+        return !ownDesktopName.isEmpty()
+            && ownDesktopName.compare(desktopName, Qt::CaseInsensitive) == 0
+            && (ownStationName.isEmpty() || ownStationName.compare(windowStationName, Qt::CaseInsensitive) == 0);
+    }
 }
 
 void OtherDock::switchToSelectedDesktop()
@@ -187,6 +215,26 @@ void OtherDock::switchToSelectedDesktop()
             << desktopName.toStdString()
             << eol;
         m_desktopStatusLabel->setText(QStringLiteral("切换失败：当前行是状态占位项，不是真实桌面。"));
+        return;
+    }
+
+    // 切换前确认：目标就是本程序所在桌面时切换不会隐藏任何窗口，不弹确认。
+    if (!isCurrentThreadDesktop(windowStationName, desktopName)
+        && !ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("desktop-switch"),
+            ks::i18n::sourceText(QStringLiteral("切换桌面")),
+            QStringLiteral("%1\\%2").arg(windowStationName, desktopName),
+            ks::i18n::sourceText(QStringLiteral(
+                "切换后，当前桌面上的所有窗口（包括本程序）会暂时看不到。"
+                "若目标是新建的空桌面，上面没有任何窗口，也不会自动启动任何程序。"))))
+    {
+        info << actionEvent
+            << "[OtherDock] 用户取消切换桌面, station="
+            << windowStationName.toStdString()
+            << ", desktop="
+            << desktopName.toStdString()
+            << eol;
         return;
     }
 

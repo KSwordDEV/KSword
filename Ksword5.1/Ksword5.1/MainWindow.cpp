@@ -11018,6 +11018,22 @@ void MainWindow::handleR0StatusButtonClicked()
     m_r0DriverServiceRunning = runningNow;
     if (runningChanged) { invalidateMemoryHvmAvailability(); }
 
+    // 停止方向会停止并删除 KswordARK 驱动服务，且 stopR0DriverService 一进来就收敛 R0 消费者，
+    // 所以确认必须放在派发之前；取消时与派发失败走同一条按钮状态刷新路径。
+    if (runningNow &&
+        !ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("r0-driver-service-stop"),
+            ks::i18n::sourceText(QStringLiteral("停止 R0 驱动")),
+            ks::i18n::sourceText(QStringLiteral("KswordARK 驱动服务")),
+            ks::i18n::sourceText(QStringLiteral(
+                "将停止并删除 KswordARK 驱动服务。停止前会关闭 R0 日志接收、取消所有等待决策的回调拦截提示，"
+                "并停止且清空文件监控记录。停止后内核相关页面和其他 R0 功能将不可用，直到再次点击此按钮启动。"))))
+    {
+        refreshPrivilegeStatusButtons();
+        return;
+    }
+
     const bool dispatchOk = runningNow
         ? stopR0DriverService()
         : startR0DriverService();

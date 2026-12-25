@@ -1,4 +1,5 @@
 #include "NetworkQosPage.h"
+#include "../Framework/DestructiveActionConfirmation.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/FlatButtonTheme.h"
@@ -704,6 +705,20 @@ void NetworkQosPage::remove()
     const auto* selected = selectedPolicy();
     if (!selected || !selected->managed) return;
     const auto id = selected->policyId;
+    // 删除后带宽上限/DSCP 标记立即失效且无法撤销，执行前确认。
+    const QString policyName = QString::fromStdWString(id);
+    const QString applicationText = selected->applicationPath.empty()
+        ? L("未指定程序")
+        : QDir::toNativeSeparators(QString::fromStdWString(selected->applicationPath));
+    if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("network-qos-policy-delete"),
+            L("删除 QoS 策略"),
+            L("策略：%1\n程序：%2").arg(policyName, applicationText),
+            L("删除后，这条策略的带宽上限和优先级标记会立即失效，操作无法撤销；需要时只能重新创建。")))
+    {
+        return;
+    }
     mutate([id] { return RemoveQosPolicy(id); });
 }
 void NetworkQosPage::toggle()

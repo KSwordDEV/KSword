@@ -246,6 +246,12 @@ private:
     // 返回：无。
     void startApiAnalysis(VtApiKind apiKind);
 
+    // ensureSampleUploadConsent 作用：
+    // - “普通分析”会把完整文件上传到 VirusTotal，上传前征求用户同意；
+    // - 同一扫描对象内同意过就不再重复询问；拒绝不记忆，下次手动点击仍会询问。
+    // 返回：true=允许上传；false=用户取消。
+    bool ensureSampleUploadConsent();
+
     // startAllApis 作用：
     // - 串行启动全部 API；
     // - 避免 Public API 场景下并发请求过多。
@@ -658,6 +664,7 @@ private:
     int m_progressPid = 0;                             // kPro 任务 PID，0 表示当前无进度任务。
     int m_pollAttempt = 0;                             // 当前轮询次数，用于超时控制。
     bool m_scanInProgress = false;                     // 当前对象是否已有扫描流程在运行。
+    bool m_sampleUploadConsentGranted = false;         // 本次扫描中用户是否已同意上传完整样本。
     bool m_allApisMode = false;                         // 当前是否由“传入所有API”驱动串行流程。
     bool m_dispatchingQueuedApi = false;                // 当前是否正在由内部串行队列启动 API，避免再次排队。
     bool m_autoDeleteWhenFinished = false;             // 扫描结束后是否自动 deleteLater。

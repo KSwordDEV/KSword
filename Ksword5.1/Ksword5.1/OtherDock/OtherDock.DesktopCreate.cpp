@@ -3,6 +3,8 @@
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../theme.h"
+#include "../Internationalization/LanguageManager.h"
+#include "../Framework/DestructiveActionConfirmation.h"
 
 // ============================================================
 // OtherDock.DesktopCreate.cpp
@@ -555,6 +557,26 @@ void OtherDock::showCreateDesktopDialog()
         {
             QMessageBox::warning(&dialog, QStringLiteral("新建桌面"), QStringLiteral("桌面名称不能为空，也不能包含路径分隔符。"));
             return;
+        }
+
+        // 勾选“创建成功后立即切换”时，在创建前确认；取消则不创建，保留对话框供用户调整。
+        if (switchAfterCreateCheck->isChecked())
+        {
+            const QString stationName = windowStationEdit->text().trimmed();
+            const QString targetText = stationName.isEmpty()
+                ? desktopName
+                : QStringLiteral("%1\\%2").arg(stationName, desktopName);
+            if (!ks::ui::confirmDestructiveAction(
+                    &dialog,
+                    QStringLiteral("desktop-switch-after-create"),
+                    ks::i18n::sourceText(QStringLiteral("新建并切换到桌面")),
+                    targetText,
+                    ks::i18n::sourceText(QStringLiteral(
+                        "切换后，当前桌面上的所有窗口（包括本程序）会暂时看不到。"
+                        "新建的桌面是空的，上面不会自动启动任何程序。"))))
+            {
+                return;
+            }
         }
 
         SecurityDescriptorHolder securityHolder;

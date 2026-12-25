@@ -1010,6 +1010,21 @@ void ProcessDetailWindow::terminateModuleThread(const ks::process::ProcessModule
         return;
     }
 
+    // 结束的是模块的“代表线程”，用户未必意识到目标是哪条线程，因此在描述里写明 TID 与模块。
+    if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("module-thread-termination-r3"),
+            ks::i18n::sourceText(QStringLiteral("结束线程")),
+            ks::i18n::sourceText(QStringLiteral("模块 %1 的代表线程 TID %2；所属进程 PID %3"))
+                .arg(QString::fromStdString(moduleRecord->moduleName),
+                     QString::number(moduleRecord->representativeThreadId),
+                     QString::number(processId)),
+            ks::i18n::sourceText(QStringLiteral(
+                "强制结束线程不可逆：线程持有的锁和资源不会被释放，所属进程可能卡死、崩溃或丢失未保存的数据。"))))
+    {
+        return;
+    }
+
     std::string detailText;
     const bool actionOk = ks::process::TerminateThreadIfProcessAndThreadIdentityMatches(
         moduleRecord->representativeThreadId,

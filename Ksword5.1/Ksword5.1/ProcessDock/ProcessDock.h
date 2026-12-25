@@ -1144,6 +1144,12 @@ private:
     const ks::process::SystemThreadRecord* selectedThreadRecord() const;
     void bindContextActionToIndex(const QModelIndex& clickedIndex);
     void clearContextActionBinding();
+    // buildProcessActionTargetDescription：
+    // - 输入：即将执行高危动作的进程目标（已按聚合行/进程树展开）；
+    // - 返回：确认框里的目标描述（进程名 + PID，最多列 10 个，并提示聚合行展开的实际进程数）。
+    QString buildProcessActionTargetDescription(const std::vector<ProcessActionTarget>& actionTargets) const;
+    // actionSelectionIncludesApplicationAggregate：当前动作目标是否来自应用聚合行展开。
+    bool actionSelectionIncludesApplicationAggregate() const;
     void bindThreadContextActionToIndex(const QModelIndex& clickedIndex);
     void clearThreadContextActionBinding();
     bool threadRecordMatchesSearch(const ks::process::SystemThreadRecord& threadRecord) const;
@@ -1523,6 +1529,7 @@ private:
     std::string m_contextActionIdentityKey;      // 当前菜单动作绑定的 identityKey。
     ks::process::ProcessRecord m_contextActionRecord{}; // identity 在刷新中失效时的兜底副本。
     std::vector<ProcessActionTarget> m_contextActionRecords; // 右键菜单绑定的多选进程副本。
+    bool m_contextActionIncludesAggregateRow = false; // 右键绑定是否由应用聚合行展开而来（仅用于确认框说明）。
     bool m_hasContextActionRecord = false;
     bool m_contextMenuVisible = false;           // 菜单弹出期间用于冻结周期刷新。
     std::uint32_t m_threadContextActionTid = 0;  // 线程右键菜单绑定的 TID。

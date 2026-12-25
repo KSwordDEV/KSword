@@ -3230,6 +3230,8 @@ void KernelDock::showShadowSsdtContextMenu(const QPoint& localPosition)
 
     QMenu menu(this);
     menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    // QMenu 默认不显示 QAction 的 tooltip；本菜单部分动作的说明或不可用原因写在 tooltip 里。
+    menu.setToolTipsVisible(true);
     QAction* refreshAction = menu.addAction(QIcon(":/Icon/process_refresh.svg"), kernelText("kernel.hooks.shadow.menu.refresh", QStringLiteral("刷新 SSSDT")));
     QAction* restoreAction = menu.addAction(
         QIcon(QStringLiteral(":/Icon/process_terminate.svg")),
