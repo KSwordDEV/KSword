@@ -291,10 +291,10 @@ namespace ksword::hvm
                 reason = ks::i18n::sourceText(QStringLiteral("请求本身不合法：多半是同时请求了互斥的能力，或带了这条命令不接受的标志"));
                 break;
             case KSWORD_ARK_HVM_CONTROL_STATUS_CONFIRMATION_REQUIRED:
-                reason = ks::i18n::sourceText(QStringLiteral("缺少显式确认位。这与安全策略无关，是协议要求调用方明确表态"));
+                reason = ks::i18n::sourceText(QStringLiteral("缺少确认标志。这是协议要求，与安全策略无关"));
                 break;
             case KSWORD_ARK_HVM_CONTROL_STATUS_ALREADY_PREPARED:
-                reason = ks::i18n::sourceText(QStringLiteral("资源已经准备过了。重复准备会把状态打成 FAULTED，所以驱动直接拒绝；要换配置请先「释放资源」"));
+                reason = ks::i18n::sourceText(QStringLiteral("资源已准备过，驱动拒绝重复准备。要更换配置，请先「释放资源」"));
                 break;
             case KSWORD_ARK_HVM_CONTROL_STATUS_RESOURCE_FAILED:
                 reason = ks::i18n::sourceText(QStringLiteral("分配每处理器资源失败（多半是非分页内存不足）"));
@@ -303,7 +303,7 @@ namespace ksword::hvm
                 reason = ks::i18n::sourceText(QStringLiteral("一次性受控来宾没能启动：VMCS 构造或 VMLAUNCH 被拒"));
                 break;
             case KSWORD_ARK_HVM_CONTROL_STATUS_UNEXPECTED_VMEXIT:
-                reason = ks::i18n::sourceText(QStringLiteral("来宾产生了未预期的 VM 退出，已按 fail-closed 处理"));
+                reason = ks::i18n::sourceText(QStringLiteral("来宾产生了未预期的 VM 退出，驱动已停止本次操作"));
                 break;
             case KSWORD_ARK_HVM_CONTROL_STATUS_PARTIAL_IMPLEMENTATION:
                 reason = ks::i18n::sourceText(QStringLiteral("这条路径只有部分实现，驱动拒绝在半成品上继续"));
