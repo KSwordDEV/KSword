@@ -1269,7 +1269,7 @@ KernelDescriptorTableTab::buildWatchPlan(const std::size_t sourceIndex) const
             .arg(whereText);
         plan.entryTip = kernelText(
             "kernel.descriptor.menu.hvm_watch_entry.interrupt_tip",
-            QStringLiteral("盯中断对象**基址所在的那一页**。协议没有回报被改的那个函数指针槽位自己的地址，所以只能到页粒度：同页任何写入都会先把这条一次性监视吃掉，命中后不能直接说成「有人改了 ServiceRoutine」。"));
+            QStringLiteral("监视中断对象基址所在的整页。同页任何写入都会触发这条一次性监视，命中时不一定是 ServiceRoutine 被改。"));
     }
     else
     {

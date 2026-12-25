@@ -1202,8 +1202,7 @@ namespace
     QString win32kPrivateLayoutLimitationText()
     {
         return QStringLiteral(
-            "当前 public win32k PDB 只提供公共符号/部分类型，缺少 tagWND、tagTHREADINFO、tagQ、tagHOOK、tagHOTKEY、tagDESKTOP 等私有 GUI layout；"
-            "因此 R0 单窗口详情只能报告模块/profile/capability readiness，不能安全读取 tagWND 字段。");
+            "公开 win32k PDB 缺少 tagWND、tagTHREADINFO 等私有 GUI 结构布局，R0 单窗口详情只能报告模块、配置与能力就绪状态，无法安全读取 tagWND 字段。");
     }
 
     // readableDriverDetailText 作用：
@@ -1478,7 +1477,7 @@ namespace
             {
                 rows.push_back(QStringList{
                     QStringLiteral("TextPreview"),
-                    QStringLiteral("<已隐藏：当前剪贴板内容疑似本工具复制的表格行>") });
+                    QStringLiteral("<已隐藏：当前剪贴板内容疑似 KSword 复制的表格行>") });
             }
             else
             {
@@ -1498,7 +1497,7 @@ namespace
         }
 
         rows.push_back(QStringList{ QStringLiteral("MessageOnly窗口"), QStringLiteral("建议在“窗口管理”窗口列表中 cross-view 标注") });
-        rows.push_back(QStringList{ QStringLiteral("说明"), QStringLiteral("只读显示剪贴板 MIME 摘要；不抓取消息，疑似本工具复制的表格行已隐藏。") });
+        rows.push_back(QStringList{ QStringLiteral("说明"), QStringLiteral("只读显示剪贴板 MIME 摘要；不抓取消息，疑似 KSword 复制的表格行已隐藏。") });
         return rows;
     }
 

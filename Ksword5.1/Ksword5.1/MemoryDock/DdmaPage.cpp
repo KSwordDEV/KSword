@@ -358,7 +358,7 @@ QGroupBox* DdmaPage::buildIntroGroup()
         "因此不受 SLAT / EPT 约束，能读到被上层虚拟化重定向或隐藏的物理页——"
         "标准通道在这些页上只会读到全 FF 或被替换过的内容。\n"
         "代价有三条，都无法绕开：\n"
-        "一、必须借用一块磁盘扇区当中转站。本工具不提供默认扇区，必须由你显式指定 LBA 并确认；"
+        "一、必须借用一块磁盘扇区当中转站。KSword 不提供默认扇区，必须由你显式指定 LBA 并确认；"
         "每次读写都在同一次请求内完成“备份→使用→还原”，但还原失败时磁盘上会留下脏扇区。\n"
         "二、开启内核调试的机器上会命中 MiShowBadMapper 直接蓝屏，此时整条通道被禁用。\n"
         "三、需要磁盘驱动栈接受直通命令。优先试 ATA 直通，不通再试 SCSI 直通"
@@ -385,7 +385,7 @@ QGroupBox* DdmaPage::buildChannelGroup()
     m_scratchLbaEdit->setPlaceholderText("必填，例如 0x100000 或 1048576");
     m_scratchLbaEdit->setClearButtonEnabled(true);
     m_scratchLbaEdit->setToolTip(
-        "暂存扇区起始 LBA。DDMA 必须借磁盘扇区中转，本工具不提供默认值，"
+        "暂存扇区起始 LBA。DDMA 必须借磁盘扇区中转，KSword 不提供默认值，"
         "留空则整条通道不可用。注意 LBA 0 起的前几个扇区是 MBR / GPT 保护扇区。");
 
     m_scratchImpactLabel = new QLabel(group);
@@ -1392,7 +1392,7 @@ DdmaPage::ScratchDetection DdmaPage::detectScratchCandidatesByGap(
     else
     {
         summary += QStringLiteral(
-            " 警告：已读回复核发现该区间**不是全零**。分区表说它未分配，但那里确实有数据——"
+            " 警告：已读回复核发现该区间不是全零。分区表说它未分配，但那里确实有数据——"
             "可能是没有分区表项的引导器或厂商保留数据。除非你清楚那是什么，否则不要用它。");
     }
     detection.summaryText = summary;

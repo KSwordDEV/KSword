@@ -637,8 +637,7 @@ namespace ks::minidump::detail
         else if (IsManagedException(code))
         {
             result.exceptionInfo.push_back({ QStringLiteral("性质"),
-                QStringLiteral("这是 .NET 托管异常：本工具只能解析原生层信息，"
-                    "托管调用栈与异常类型需要用 SOS/dotnet-dump 分析同一份转储。") });
+                QStringLiteral("这是 .NET 托管异常：KSword 只能解析原生层信息，托管调用栈与异常类型请用 SOS/dotnet-dump 分析同一份转储。") });
             for (std::uint32_t index = 0; index < parameterCount; ++index)
             {
                 result.exceptionInfo.push_back({

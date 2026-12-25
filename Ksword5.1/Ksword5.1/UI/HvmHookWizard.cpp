@@ -280,13 +280,13 @@ namespace ks::ui
             title = ks::i18n::sourceText(
                 QStringLiteral("第 1 步 / 共 5 步：指定目标页"));
             hint = ks::i18n::sourceText(
-                QStringLiteral("四个入口最终都收敛到同一条归一化管线：先算出虚拟地址，再翻译成物理地址，最后拆成页基址与页内偏移。以前这三步在用户脑子里，算错了驱动也不会报错。"));
+                QStringLiteral("四种入口都按同样的步骤处理：先算出虚拟地址，再换算成物理地址，最后拆成页基址与页内偏移。"));
             break;
         case Step::Patch:
             title = ks::i18n::sourceText(
                 QStringLiteral("第 2 步 / 共 5 步：编补丁"));
             hint = ks::i18n::sourceText(
-                QStringLiteral("HOOK 的影子页才是被执行的那一份，所以它必须是「原页 4096 字节 + 你的改动」，补丁区间以外每个字节都要与原页逐位相同。"));
+                QStringLiteral("HOOK 的影子页会被执行，必须是「原页 4096 字节 + 你的改动」，补丁以外的字节须与原页完全相同。"));
             break;
         case Step::Preflight:
             title = ks::i18n::sourceText(
@@ -414,7 +414,7 @@ namespace ks::ui
             if (hasBlockingPreflightFailure())
             {
                 return refuse(ks::i18n::sourceText(
-                    QStringLiteral("预检里还有拦截性的判据没有通过：「不知道」同样挡住下一步，因为它不等于「可以装」。")));
+                    QStringLiteral("预检中还有必须通过的检查项未通过或无读数，暂时不能进入下一步。")));
             }
             return true;
         case Step::Install:
@@ -642,7 +642,7 @@ namespace ks::ui
         moduleLayout->addWidget(m_moduleRangeLabel);
 
         QLabel* const moduleNoteLabel = new QLabel(
-            ks::i18n::sourceText(QStringLiteral("模块表走 R3 的 NtQuerySystemInformation，不依赖驱动，因此被摘链的驱动不会出现在这个下拉里 —— 这里选不到某个模块，不等于系统里没有它。")),
+            ks::i18n::sourceText(QStringLiteral("模块列表来自 R3 查询，不经过驱动；从系统链表中摘除的驱动不会出现在这里。")),
             modulePage);
         moduleNoteLabel->setWordWrap(true);
         ApplyStatusRole(moduleNoteLabel, StatusRole::Info);
@@ -694,7 +694,7 @@ namespace ks::ui
         ApplyStatusRole(rawPaWarningLabel, StatusRole::Error);
         rawPaLayout->addWidget(rawPaWarningLabel);
         QLabel* const rawPaJumpLabel = new QLabel(
-            ks::i18n::sourceText(QStringLiteral("这条入口拿不到虚拟地址，所以第 2 步的近跳与绝对跳模板在这里没有可信的源地址，会被停用。")),
+            ks::i18n::sourceText(QStringLiteral("此入口没有虚拟地址，第 2 步的近跳与绝对跳模板将停用。")),
             rawPaPage);
         rawPaJumpLabel->setWordWrap(true);
         ApplyStatusRole(rawPaJumpLabel, StatusRole::Info);
@@ -1279,7 +1279,7 @@ namespace ks::ui
                                 QStringLiteral("已枚举 %1 个内核模块。"))
                                 .arg(choices.size())
                             : ks::i18n::sourceText(
-                                QStringLiteral("内核模块枚举失败：这一屏拿不到模块表，不代表系统里没有模块。")));
+                                QStringLiteral("内核模块枚举失败，暂时无法列出模块。")));
                         ApplyStatusRole(
                             safeThis->m_moduleRangeLabel,
                             ok ? StatusRole::Info : StatusRole::Error);
@@ -1442,7 +1442,7 @@ namespace ks::ui
         pageLayout->addWidget(m_installSummaryView, 1);
 
         QLabel* const riskLabel = new QLabel(
-            ks::i18n::sourceText(QStringLiteral("HOOK 不是安全边界。稳态下对这一页的读写走真实页且被显式授予，不会触发任何事件。能把 hypervisor 打退的是：落进单指令翻转窗口内的访问、与已有翻转重叠、以及同一条指令取指跨两张视图页。")),
+            ks::i18n::sourceText(QStringLiteral("HOOK 不能当作安全防护：对这一页的读写访问真页，不会触发事件。翻转瞬间的访问、与已有翻转重叠、指令跨页，都可能导致退出虚拟化。")),
             page);
         riskLabel->setWordWrap(true);
         ApplyStatusRole(riskLabel, StatusRole::Error);
@@ -1499,8 +1499,8 @@ namespace ks::ui
         document.field(QStringLiteral("补丁几何"), m_plan.classifyPatchGeometry()
             == Ksword::Evidence::CrossPageClassification::InPage
             ? QStringLiteral("完全落在这一页内") : QStringLiteral("越过了页尾，必须拒绝"), true);
-        document.section(QStringLiteral("执行语义"));
-        document.note(QStringLiteral("稳态叶权限：真页 | 读 | 写，不给执行 —— 所以稳态下对这一页的读写不产生任何 violation。"));
+        document.section(QStringLiteral("执行方式"));
+        document.note(QStringLiteral("稳态叶权限：真页 | 读 | 写，不可执行；对这一页的读写不产生 violation。"));
         document.note(QStringLiteral("翻转态叶权限：影子页 | 执行；处理器缺 execute-only 能力时驱动会静默补上读权限。"));
         document.note(QStringLiteral("HOOK 不是安全边界，失败即放行：翻转窗口里指令长度为 0 时处理器会重执行并读到真页。"));
         return document;
@@ -1562,7 +1562,7 @@ namespace ks::ui
             .arg(m_plan.patchLength())
             .arg(hexText(m_plan.pageOffset));
         const QString riskDescription = ks::i18n::sourceText(
-            QStringLiteral("这是 UI 上补的一道要人来点的门，它不是协议确认：客户端仍然无条件替你置上 UI_CONFIRMED 与确认令牌，驱动侧那道协议门在这条路径上本来就是自动满足的。HOOK 也不是安全边界 —— 稳态下对这一页的读写走真实页并被显式授予，不产生任何事件。"));
+            QStringLiteral("这一页的执行将改用影子页（含补丁），读写仍访问真页且不产生事件。可在视图面板移除这条视图撤销。HOOK 不能当作安全防护。"));
         if (!ks::ui::confirmDestructiveAction(
                 this,
                 QStringLiteral("HvmHookInstall"),
@@ -1764,12 +1764,12 @@ namespace ks::ui
         }
 
         const QString summary = ks::i18n::sourceText(
-            QStringLiteral("已安装视图 %1：目标物理页 %2，影子物理页 %3。注意这只说明驱动接受了请求，那张叶到底改了没有要看第 5 步的读数。"))
+            QStringLiteral("已安装视图 %1：目标物理页 %2，影子物理页 %3。这只说明驱动接受了请求，是否生效请看第 5 步的读数。"))
             .arg(m_plan.installedViewId)
             .arg(hexText(m_plan.pageBasePhysical))
             .arg(m_plan.shadowPhysicalAddress != 0
                 ? hexText(m_plan.shadowPhysicalAddress)
-                : ks::i18n::sourceText(QStringLiteral("回读没拿到")));
+                : ks::i18n::sourceText(QStringLiteral("未读到")));
         if (m_installStatusLabel != nullptr)
         {
             m_installStatusLabel->setText(summary);

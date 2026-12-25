@@ -246,7 +246,7 @@ namespace ks::ui
         case Ksword::Evidence::PatchComposeStatus::PatchMissing:
             return fail(ks::i18n::sourceText(QStringLiteral("影子页构造被拒绝：声明了补丁长度却没有补丁字节。")));
         case Ksword::Evidence::PatchComposeStatus::CrossesPageBoundary:
-            return fail(ks::i18n::sourceText(QStringLiteral("影子页构造被拒绝：补丁从页内偏移 0x%1 起共 %2 字节，越过了页尾。一条视图恰好覆盖一页，协议里没有 PageCount，同一条指令的取指跨两张视图页在两种后端下都是 fail-closed，拆成两条视图也救不了。"))
+            return fail(ks::i18n::sourceText(QStringLiteral("影子页构造被拒绝：补丁从页内偏移 0x%1 起共 %2 字节，越过了页尾。一条视图只覆盖一页，跨页补丁无法安装。"))
                 .arg(composed.patchOffset, 0, 16)
                 .arg(composed.patchLength));
         case Ksword::Evidence::PatchComposeStatus::EmptyPatch:
@@ -288,7 +288,7 @@ namespace ks::ui
         rootLayout->setSizeConstraint(QLayout::SetNoConstraint);
 
         QLabel* const hintLabel = new QLabel(
-            ks::i18n::sourceText(QStringLiteral("影子页是被执行的那一份：翻转态下处理器取指走影子页，所以它必须是「目标页原字节 + 你的补丁」完整的一页。下面的编辑器已经装入目标页当前的 4096 字节，默认与目标页逐字节相同——你只改关心的那几个字节即可。")),
+            ks::i18n::sourceText(QStringLiteral("影子页会被执行，必须是「目标页原字节 + 补丁」的完整一页。下面的编辑器已载入目标页当前的 4096 字节，只改需要的字节即可。")),
             page);
         hintLabel->setWordWrap(true);
         rootLayout->addWidget(hintLabel);
@@ -821,7 +821,7 @@ namespace ks::ui
 
         if (m_plan.patchIsEmpty())
         {
-            lines << ks::i18n::sourceText(QStringLiteral("当前补丁为空：编辑器内容与基线页逐字节相同。空补丁产出的影子页与原页一模一样，那样一条 HOOK 视图什么都不改变，所以第 4 步会拒绝安装。"));
+            lines << ks::i18n::sourceText(QStringLiteral("当前补丁为空：编辑器内容与基线页完全相同，装上后不会有任何效果，第 4 步会拒绝安装。"));
         }
         else
         {
@@ -839,7 +839,7 @@ namespace ks::ui
         }
         else
         {
-            lines << ks::i18n::sourceText(QStringLiteral("几何判定：补丁越过了页尾，第 4 步会直接拒绝。一条视图恰好覆盖一页，协议里没有 PageCount，装两条也救不了——同一条指令的取指跨两张视图页在两种后端下都是 fail-closed。"));
+            lines << ks::i18n::sourceText(QStringLiteral("补丁越过了页尾，第 4 步会拒绝安装。一条视图只覆盖一页，跨页补丁无法安装。"));
         }
 
         QString composeFailure;
@@ -965,7 +965,7 @@ namespace ks::ui
         {
             // 跨页直接拒绝，不提供「自动装两条」：两页的翻转彼此独立，
             // 中间任何一次退出都可能让 guest 执行到半条指令。
-            reject(ks::i18n::sourceText(QStringLiteral("模板写入被拒绝：从页内偏移 0x%1 起写 %2 字节会越过页尾。一条视图恰好覆盖一页，协议里没有 PageCount，拆成两条视图在两种后端下都是 fail-closed，所以这里不提供那个选项。"))
+            reject(ks::i18n::sourceText(QStringLiteral("模板写入被拒绝：从页内偏移 0x%1 起写 %2 字节会越过页尾。一条视图只覆盖一页，跨页写入无法安装。"))
                 .arg(writeOffset, 0, 16)
                 .arg(encoded.size()));
             return;

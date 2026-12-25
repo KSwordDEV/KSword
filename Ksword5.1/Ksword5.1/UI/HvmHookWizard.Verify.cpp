@@ -175,7 +175,7 @@ namespace ks::ui
 
         m_preflightTable = new QTableWidget(0, 4, page);
         m_preflightTable->setHorizontalHeaderLabels(QStringList()
-            << ks::i18n::sourceText(QStringLiteral("判据"))
+            << ks::i18n::sourceText(QStringLiteral("检查项"))
             << ks::i18n::sourceText(QStringLiteral("当前读数"))
             << ks::i18n::sourceText(QStringLiteral("结论"))
             << ks::i18n::sourceText(QStringLiteral("修复")));
@@ -299,7 +299,7 @@ namespace ks::ui
         {
             const bool blocked = hasBlockingPreflightFailure();
             m_preflightStatusLabel->setText(
-                ks::i18n::sourceText(QStringLiteral("共 %1 条判据：未通过 %2 条，无读数 %3 条。%4"))
+                ks::i18n::sourceText(QStringLiteral("共 %1 项检查：未通过 %2 项，无读数 %3 项。%4"))
                     .arg(m_preflightRows.size())
                     .arg(failCount)
                     .arg(noReadingCount)
@@ -373,7 +373,7 @@ namespace ks::ui
                 ? ks::i18n::sourceText(QStringLiteral("资源在位。现在正是安装分离视图的窗口期——启动常驻之后视图表就不可变了。"))
                 : (driverRunning
                     ? ks::i18n::sourceText(QStringLiteral("资源未准备，驱动会直接拒绝安装。准备资源要在标题栏 HVM 菜单里做，本向导不自己发 PREPARE。"))
-                    : ks::i18n::sourceText(QStringLiteral("KswordARK 驱动未运行，先点 R0 启动驱动服务，其余判据在此之前都读不到真值。"))),
+                    : ks::i18n::sourceText(QStringLiteral("KswordARK 驱动未运行。请先点 R0 启动驱动服务，否则其余检查项都读不到数据。"))),
             state.resourcesReady ? HvmCheckRemedy::None : HvmCheckRemedy::PrepareResources,
             ks::i18n::sourceText(QStringLiteral("去 HVM 菜单准备资源")),
             true));
@@ -389,7 +389,7 @@ namespace ks::ui
                 .arg(flagText(state.nestedResident)),
             state.residentActive ? HvmCheckVerdict::Fail : HvmCheckVerdict::Pass,
             state.residentActive
-                ? ks::i18n::sourceText(QStringLiteral("常驻中的 VM exit 不取 PASSIVE_LEVEL 锁就读视图表，所以驱动在还有处理器处于 non-root 时把整张表连同每张叶和每页影子都锁成不可变（hvm_ept_view.c:948-966）。停止常驻要在标题栏 HVM 菜单或内核 Dock 的 HVM 页里做。"))
+                ? ks::i18n::sourceText(QStringLiteral("常驻运行时驱动会锁定视图表，不能安装视图。请先在标题栏 HVM 菜单或内核 Dock 的 HVM 页停止常驻。"))
                 : ks::i18n::sourceText(QStringLiteral("没有处理器处于 non-root，视图表此刻可改。")),
             state.residentActive ? HvmCheckRemedy::StopResident : HvmCheckRemedy::None,
             ks::i18n::sourceText(QStringLiteral("去 HVM 菜单停止常驻")),
@@ -406,8 +406,8 @@ namespace ks::ui
                 .arg(state.eptRuleCount),
             state.eptReady ? HvmCheckVerdict::Pass : HvmCheckVerdict::Fail,
             state.eptReady
-                ? ks::i18n::sourceText(QStringLiteral("层次在位，驱动这一道检查会过（hvm_ept_view.c:614-622）。"))
-                : ks::i18n::sourceText(QStringLiteral("缺 STATE_EPT_READY 时驱动回 NOT_PREPARED / STATUS_DEVICE_NOT_READY（hvm_ept_view.c:614-622）。层次由 PREPARE 建，去 HVM 菜单准备资源。")),
+                ? ks::i18n::sourceText(QStringLiteral("EPT 层次已建好，这一项检查会通过。"))
+                : ks::i18n::sourceText(QStringLiteral("EPT 层次未建好，驱动会拒绝安装（NOT_PREPARED）。请在 HVM 菜单准备资源。")),
             state.eptReady ? HvmCheckRemedy::None : HvmCheckRemedy::PrepareResources,
             ks::i18n::sourceText(QStringLiteral("去 HVM 菜单准备资源")),
             true));
@@ -422,19 +422,19 @@ namespace ks::ui
         {
             topologyConclusion = state.localEptArmed
                 ? ks::i18n::sourceText(QStringLiteral("私有 EPT 已武装：翻转只落在取到 exit 的那个处理器上，多核也能安装。"))
-                : ks::i18n::sourceText(QStringLiteral("单处理器拓扑：翻转窗口不会被别的处理器看到，驱动这一条会过（hvm_ept_view.c:687-695）。"));
+                : ks::i18n::sourceText(QStringLiteral("单处理器：翻转只发生在这一个处理器上，这一项检查会通过。"));
             if (localEptRequested && !state.localEptArmed)
             {
                 // 单核也会被这条链路打死：startResident 把 isLocalEptEnabled()
                 // 原样传进 START_RESIDENT（HvmControl.cpp:523），
                 // 而 LocalEptArmed 恒假会让驱动以「处理器不支持」拒绝启动。
                 topologyConclusion += QStringLiteral(" ");
-                topologyConclusion += ks::i18n::sourceText(QStringLiteral("注意：私有 EPT 持久化开关是打开的但没有武装，而启动常驻会把这个请求原样发给驱动（HvmControl.cpp:523），于是常驻会以「处理器不支持」被拒——在单核机上也一样。第 5 步 B 段要观察翻转的话，先在 HVM 菜单里把这个开关关掉。"));
+                topologyConclusion += ks::i18n::sourceText(QStringLiteral("注意：私有 EPT 开关已打开但未武装，启动常驻时驱动会以“处理器不支持”拒绝，单核机也一样。第 5 步 B 段要观察翻转，请先在 HVM 菜单关闭此开关。"));
             }
         }
         else
         {
-            topologyConclusion = ks::i18n::sourceText(QStringLiteral("多核且私有 EPT 未武装：驱动回 MULTIPROCESSOR_UNSAFE / STATUS_NOT_SUPPORTED（hvm_ept_view.c:687-695）。而武装它需要 PREPARE 带 ENABLE_LOCAL_EPT——那个标志确实会被 PREPARE 读取并置位（hvm_runtime.c:1573-1582），却不在 PREPARE 的 allowedFlags 白名单里（hvm_runtime.c:2682-2685），驱动自己的注释把这件事称为 standing defect（hvm_runtime.c:2674-2681）。所以这一条在多核机上通过协议不可达，本向导不提供任何假装是出路的按钮。"));
+            topologyConclusion = ks::i18n::sourceText(QStringLiteral("多核且私有 EPT 未武装，驱动会拒绝安装（MULTIPROCESSOR_UNSAFE）。当前版本驱动无法通过准备资源武装私有 EPT，多核机上这一项暂时无法通过。"));
         }
         rows.append(makeRow(
             static_cast<int>(HvmHookPreflightCriterion::Topology),
@@ -475,7 +475,7 @@ namespace ks::ui
         HvmCheckRemedy backendRemedy = HvmCheckRemedy::None;
         if (state.eptpSwitchArmed)
         {
-            backendConclusion = ks::i18n::sourceText(QStringLiteral("已武装 EPTP 切换后端：它不需要 Monitor Trap Flag，只需要 execute-only EPT 叶。而 execute-only 这一位由驱动在安装时判定，客户端没有对应的状态位可读——所以本行只证明后端选择这一关过了，不代表安装一定成功。"));
+            backendConclusion = ks::i18n::sourceText(QStringLiteral("已武装 EPTP 切换后端，不需要 Monitor Trap Flag。该后端还要求处理器支持 execute-only EPT，这一项要到安装时由驱动检查。"));
         }
         else if (state.monitorTrapFlagReady)
         {
@@ -486,12 +486,12 @@ namespace ks::ui
             backendVerdict = HvmCheckVerdict::Fail;
             if (state.eptpSwitchingAvailable)
             {
-                backendConclusion = ks::i18n::sourceText(QStringLiteral("默认后端要 Monitor Trap Flag，这台机器没有（嵌套 Hyper-V 客户机就拿不到它）。处理器提供 VM function 0，所以改用 EPTP 切换后端是可行的：这一位只随 PREPARE 发出，要先在 HVM 菜单里打开开关，再释放资源并重新准备才会生效。"));
+                backendConclusion = ks::i18n::sourceText(QStringLiteral("这台机器没有 Monitor Trap Flag（嵌套 Hyper-V 客户机常见），默认后端不可用。处理器支持 VM function 0，可改用 EPTP 切换后端：在 HVM 菜单打开开关后，释放资源并重新准备。"));
                 backendRemedy = HvmCheckRemedy::SwitchToEptpBackend;
             }
             else
             {
-                backendConclusion = ks::i18n::sourceText(QStringLiteral("默认后端要 Monitor Trap Flag，这台机器没有；而处理器也不提供 VM function 0，所以换成 EPTP 切换后端同样走不通。这是硬件能力，客户端修不了。"));
+                backendConclusion = ks::i18n::sourceText(QStringLiteral("这台机器既没有 Monitor Trap Flag，也不支持 VM function 0，两种后端都不可用。这是硬件限制。"));
             }
         }
         rows.append(makeRow(
@@ -519,7 +519,7 @@ namespace ks::ui
         if (!snapshot.viewsOk)
         {
             capacityVerdict = HvmCheckVerdict::NoReading;
-            capacityConclusion = ks::i18n::sourceText(QStringLiteral("读不到视图表，因此不知道还有没有位置。「不知道」不是「可以装」，所以这一条同样挡住下一步。"));
+            capacityConclusion = ks::i18n::sourceText(QStringLiteral("读不到视图表，无法确认是否还有空位。确认前不能进入下一步。"));
         }
         else if (snapshot.viewCount >= KSWORD_ARK_HVM_MAX_VIEWS)
         {
@@ -529,7 +529,7 @@ namespace ks::ui
         }
         else
         {
-            capacityConclusion = ks::i18n::sourceText(QStringLiteral("表里还有位置。注意这一条只数了条数：目标页是否已被某条已装视图占用、或被某条 EPT 规则区间覆盖，本预检都看不到——那两种冲突会在安装时以 LEAF_CONFLICT 暴露。"));
+            capacityConclusion = ks::i18n::sourceText(QStringLiteral("视图表还有空位。目标页是否已被其他视图或 EPT 规则占用，要到安装时才能发现（LEAF_CONFLICT）。"));
         }
         rows.append(makeRow(
             static_cast<int>(HvmHookPreflightCriterion::ViewTableCapacity),
@@ -558,16 +558,16 @@ namespace ks::ui
         else if (!plan.pageIsAligned())
         {
             geometryVerdict = HvmCheckVerdict::Fail;
-            geometryConclusion = ks::i18n::sourceText(QStringLiteral("目标物理页没有页对齐，驱动会回 INVALID_REQUEST（hvm_ept_view.c:288-295）。"));
+            geometryConclusion = ks::i18n::sourceText(QStringLiteral("目标物理页未按页对齐，驱动会拒绝（INVALID_REQUEST）。"));
         }
         else if (plan.pageBasePhysical >= kMaxMappedPhysical)
         {
             geometryVerdict = HvmCheckVerdict::Fail;
-            geometryConclusion = ks::i18n::sourceText(QStringLiteral("目标物理页超出 EPT 后端接受的 64 TiB 窗口，驱动会回 INVALID_REQUEST（hvm_ept_view.c:288-295）。"));
+            geometryConclusion = ks::i18n::sourceText(QStringLiteral("目标物理页超出 EPT 后端支持的 64 TiB 范围，驱动会拒绝（INVALID_REQUEST）。"));
         }
         else
         {
-            geometryConclusion = ks::i18n::sourceText(QStringLiteral("页对齐且在 64 TiB 窗口内。请注意驱动**只**查这两条：它不查目标页是不是 RAM，也不查这一页归谁——地址算错的后果是给一页无关内存挂上 HOOK，而且全程不会有人报错。"));
+            geometryConclusion = ks::i18n::sourceText(QStringLiteral("页对齐且在 64 TiB 范围内。驱动只检查这两项，不检查目标页是否为 RAM、属于谁；地址算错会把 HOOK 装到无关内存上，且不会报错。"));
         }
         rows.append(makeRow(
             static_cast<int>(HvmHookPreflightCriterion::TargetPageGeometry),
@@ -596,12 +596,12 @@ namespace ks::ui
         if (plan.patchIsEmpty())
         {
             patchVerdict = HvmCheckVerdict::Fail;
-            patchConclusion = ks::i18n::sourceText(QStringLiteral("补丁是空的。空补丁拼出来的影子页与原页逐位相同，装上去什么都不改变，却会让人以为补丁生效了。"));
+            patchConclusion = ks::i18n::sourceText(QStringLiteral("补丁为空。装上后影子页与原页完全相同，不会产生任何效果。"));
         }
         else if (crossesPage)
         {
             patchVerdict = HvmCheckVerdict::Fail;
-            patchConclusion = ks::i18n::sourceText(QStringLiteral("补丁越过了页尾。一条视图恰好覆盖一页，协议里没有 PageCount；把跨页补丁拆成两条视图会让两页的翻转彼此独立，中间任何一次退出都可能让 guest 执行到半条指令。所以两种后端下这都是 fail-closed，直接拒绝，不拆。"));
+            patchConclusion = ks::i18n::sourceText(QStringLiteral("补丁越过了页尾。一条视图只覆盖一页，跨页补丁会被拒绝。请缩短补丁，或换一个完整落在页内的位置。"));
         }
         else
         {
@@ -636,7 +636,7 @@ namespace ks::ui
             baselineOk ? HvmCheckVerdict::Pass : HvmCheckVerdict::Fail,
             baselineOk
                 ? ks::i18n::sourceText(QStringLiteral("整页都在。影子页的底稿与第 4 步的 TOCTOU 比对用的都是它。"))
-                : ks::i18n::sourceText(QStringLiteral("基线不是完整一页。分片读少一片，拼出来的影子页里就会有一段零字节——而影子页正是被执行的那一份。")),
+                : ks::i18n::sourceText(QStringLiteral("基线不足一整页。缺失部分会在影子页中变成零字节，而影子页会被执行。请重新抓取基线。")),
             baselineOk ? HvmCheckRemedy::None : HvmCheckRemedy::RecaptureBaseline,
             ks::i18n::sourceText(QStringLiteral("重新抓基线")),
             true));
@@ -664,7 +664,7 @@ namespace ks::ui
             QMessageBox::information(
                 this,
                 ks::i18n::sourceText(QStringLiteral("准备 HVM 资源")),
-                ks::i18n::sourceText(QStringLiteral("请在标题栏 HVM 按钮的右键菜单里执行「准备资源」。本向导不自己发 PREPARE：主窗口用一把操作互斥串行化全部 HVM 控制命令，对话框绕过它会让两处同时对驱动状态锁发命令。准备完回到这一页点「重新预检」。")));
+                ks::i18n::sourceText(QStringLiteral("请在标题栏 HVM 按钮的右键菜单中执行「准备资源」，完成后回到此页点「重新预检」。")));
             schedulePreflightRefresh();
             return;
 
@@ -672,7 +672,7 @@ namespace ks::ui
             QMessageBox::information(
                 this,
                 ks::i18n::sourceText(QStringLiteral("停止 HVM 常驻")),
-                ks::i18n::sourceText(QStringLiteral("请在标题栏 HVM 按钮或内核 Dock 的 HVM 页里停止常驻。理由与准备资源相同：控制命令统一走主窗口的操作互斥。停止之后回到这一页点「重新预检」。")));
+                ks::i18n::sourceText(QStringLiteral("请在标题栏 HVM 按钮或内核 Dock 的 HVM 页停止常驻，完成后回到此页点「重新预检」。")));
             schedulePreflightRefresh();
             return;
 
@@ -680,7 +680,7 @@ namespace ks::ui
             QMessageBox::information(
                 this,
                 ks::i18n::sourceText(QStringLiteral("改用 EPTP 切换后端")),
-                ks::i18n::sourceText(QStringLiteral("后端只在 PREPARE 时选定，所以要三步：先在标题栏 HVM 菜单里打开「EPTP 切换后端」，再执行「释放资源」，最后重新执行「准备资源」。只改开关而不重新准备资源不会生效，状态里的 eptpSwitchArmed 会一直是 false。")));
+                ks::i18n::sourceText(QStringLiteral("后端在准备资源时选定，需要三步：在标题栏 HVM 菜单打开「EPTP 切换后端」，执行「释放资源」，再执行「准备资源」。只改开关不重新准备不会生效。")));
             schedulePreflightRefresh();
             return;
 
@@ -713,14 +713,14 @@ namespace ks::ui
             QMessageBox::information(
                 this,
                 ks::i18n::sourceText(QStringLiteral("多核上为什么装不了分离视图")),
-                ks::i18n::sourceText(QStringLiteral("驱动要求 ProcessorCount == 1 或 LocalEptArmed（hvm_ept_view.c:687-695），因为在共享层次上翻转一张叶的窗口对每个处理器都可见。而 LocalEptArmed 通过协议不可达：ENABLE_LOCAL_EPT 确实会被 PREPARE 读取并置位（hvm_runtime.c:1573-1582），但它不在 PREPARE 的 allowedFlags 白名单里（hvm_runtime.c:2682-2685），带上它的请求在进入那段代码之前就被判成非法；驱动自己在 hvm_runtime.c:2674-2681 的注释里把这件事称为 standing defect。所以这台机器上没有出路，本向导不给你一个假装能修好它的按钮。要走完流程可以改用排练目标，并在单处理器拓扑下验证。")));
+                ks::i18n::sourceText(QStringLiteral("驱动要求单处理器，或已武装每处理器私有 EPT。当前版本驱动的准备资源请求不接受武装私有 EPT 的标志，多核机上无法满足这一条。要走完流程，可改用排练目标，在单处理器环境验证。")));
             return;
 
         case HvmCheckRemedy::ExplainNotMeasured:
             QMessageBox::information(
                 this,
                 ks::i18n::sourceText(QStringLiteral("这一条为什么恒为「无读数」")),
-                ks::i18n::sourceText(QStringLiteral("路线图原文：只验了 CLOAK（读被重定向）。HOOK 方向（执行被重定向到影子）未实测。而且当时未对已知函数下 hook，用的是探针自己分配的一页匿名内存。所以「执行真的落到影子页上」这件事本项目没有实测过，这一行只能是无读数——把它标成通过就是在说一句没有证据的话。另外提醒一句：CLOAK/HOOK 不是安全边界，失败即放行（InstructionLength = 0 时处理器会重执行并读到真页）。")));
+                ks::i18n::sourceText(QStringLiteral("「执行被重定向到影子页」尚未经过实测验证，这一项只能显示无读数。另请注意：CLOAK/HOOK 不能当作安全防护，出错时处理器会读到真页。")));
             return;
         }
     }
@@ -754,14 +754,14 @@ namespace ks::ui
         QVBoxLayout* const layout = new QVBoxLayout(page);
 
         QLabel* const hintLabel = new QLabel(
-            ks::i18n::sourceText(QStringLiteral("A 段这四条读数在未常驻时就能拿到。其中只有基座叶回读那一条能在 EPT 层面把「没生效」证伪，其余三条是记账性读数——它们证明驱动接受并记住了这条视图，不证明处理器看到的翻译变了。")),
+            ks::i18n::sourceText(QStringLiteral("A 段四项无需常驻即可读取。只有「基座 EPT 叶」一项能确认 EPT 层面已生效，其余三项只说明驱动已接受并记录这条视图。")),
             page);
         hintLabel->setWordWrap(true);
         layout->addWidget(hintLabel);
 
         m_verifyStaticTable = new QTableWidget(0, 4, page);
         m_verifyStaticTable->setHorizontalHeaderLabels(QStringList()
-            << ks::i18n::sourceText(QStringLiteral("判据"))
+            << ks::i18n::sourceText(QStringLiteral("检查项"))
             << ks::i18n::sourceText(QStringLiteral("当前读数"))
             << ks::i18n::sourceText(QStringLiteral("结论"))
             << ks::i18n::sourceText(QStringLiteral("修复")));
@@ -797,21 +797,21 @@ namespace ks::ui
         bodyLayout->setContentsMargins(0, 0, 0, 0);
 
         QLabel* const residentWarningLabel = new QLabel(
-            ks::i18n::sourceText(QStringLiteral("常驻期间请不要在别的面板里读这一页。内核基线比对、反汇编、内存 Dock 去读它都会落进翻转窗口，并可能触发 fail-closed 退虚拟化，本向导管不住那些面板。")),
+            ks::i18n::sourceText(QStringLiteral("常驻期间不要在其他面板读取这一页（内核基线比对、反汇编、内存 Dock 等），否则可能触发保护性退出虚拟化。")),
             residentBody);
         residentWarningLabel->setWordWrap(true);
         ApplyStatusRole(residentWarningLabel, StatusRole::Warning);
         bodyLayout->addWidget(residentWarningLabel);
 
         QLabel* const residentHintLabel = new QLabel(
-            ks::i18n::sourceText(QStringLiteral("常驻请在标题栏 HVM 按钮里自己启动，然后由你自己去触发目标函数，本页每秒读一次计数与事件环。本向导刻意不提供「自动触发目标函数」的动作：从用户态触发已知会带着 ring 3 的 RSP/RIP 在 ring 0 返回并蓝屏。")),
+            ks::i18n::sourceText(QStringLiteral("请在标题栏 HVM 按钮启动常驻，再自行触发目标函数，此页每秒读取一次计数与事件环。向导不提供自动触发：从用户态触发会导致蓝屏。")),
             residentBody);
         residentHintLabel->setWordWrap(true);
         bodyLayout->addWidget(residentHintLabel);
 
         m_verifyResidentTable = new QTableWidget(0, 4, residentBody);
         m_verifyResidentTable->setHorizontalHeaderLabels(QStringList()
-            << ks::i18n::sourceText(QStringLiteral("判据"))
+            << ks::i18n::sourceText(QStringLiteral("检查项"))
             << ks::i18n::sourceText(QStringLiteral("当前读数"))
             << ks::i18n::sourceText(QStringLiteral("结论"))
             << ks::i18n::sourceText(QStringLiteral("修复")));
@@ -968,7 +968,7 @@ namespace ks::ui
         if (m_verifyStatusLabel != nullptr)
         {
             m_verifyStatusLabel->setText(
-                ks::i18n::sourceText(QStringLiteral("A 段 %1 条：未通过 %2 条，无读数 %3 条。这四条都不能证明「执行真的被重定向到影子页」——那件事本项目未实测。"))
+                ks::i18n::sourceText(QStringLiteral("A 段 %1 项：未通过 %2 项，无读数 %3 项。这些读数不能证明执行已重定向到影子页。"))
                     .arg(m_verifyStaticRows.size())
                     .arg(failCount)
                     .arg(noReadingCount));
@@ -1011,7 +1011,7 @@ namespace ks::ui
         if (!snapshot.views.ok)
         {
             presentVerdict = HvmCheckVerdict::NoReading;
-            presentConclusion = ks::i18n::sourceText(QStringLiteral("视图表读不回来，所以不知道这条视图还在不在。"));
+            presentConclusion = ks::i18n::sourceText(QStringLiteral("读不到视图表，无法确认这条视图是否还在。"));
         }
         else if (entry == nullptr)
         {
@@ -1022,11 +1022,11 @@ namespace ks::ui
             || entry->physicalAddress != plan.pageBasePhysical)
         {
             presentVerdict = HvmCheckVerdict::Fail;
-            presentConclusion = ks::i18n::sourceText(QStringLiteral("编号对上了，但类型或目标物理页与本次安装的不一致——这个编号现在指的不是我们装的那条视图。"));
+            presentConclusion = ks::i18n::sourceText(QStringLiteral("编号相同，但类型或目标物理页与本次安装不一致，这个编号已对应另一条视图。"));
         }
         else
         {
-            presentConclusion = ks::i18n::sourceText(QStringLiteral("驱动接受了这条视图并把它记在表里。请注意这**只**证明记账：它不证明 EPT 层面生效，那要靠下面的叶回读。"));
+            presentConclusion = ks::i18n::sourceText(QStringLiteral("驱动已接受并记录这条视图。这只说明安装请求成功，EPT 层面是否生效要看下面的「基座 EPT 叶」一项。"));
         }
         rows.append(makeRow(
             static_cast<int>(HvmHookVerifyCriterion::ViewPresent),
@@ -1067,7 +1067,7 @@ namespace ks::ui
         }
         else
         {
-            shadowConclusion = ks::i18n::sourceText(QStringLiteral("驱动为这条视图分配了一个独立的帧。注意本行只比地址：影子页里的 4096 字节是不是我们提交的那一份，这一段快照没有带回来，所以那件事在这里**没有被验证**。"));
+            shadowConclusion = ks::i18n::sourceText(QStringLiteral("驱动为这条视图分配了独立的物理帧。此项只核对地址，影子页内容是否与提交的补丁一致未经验证。"));
         }
         rows.append(makeRow(
             static_cast<int>(HvmHookVerifyCriterion::ShadowDistinct),
@@ -1092,7 +1092,7 @@ namespace ks::ui
             realReadingDetail = snapshot.rereadFailure.isEmpty()
                 ? ks::i18n::sourceText(QStringLiteral("（重读没有返回任何字节）"))
                 : snapshot.rereadFailure;
-            realConclusion = ks::i18n::sourceText(QStringLiteral("目标页这次读不回来，所以不知道它有没有被改过。"));
+            realConclusion = ks::i18n::sourceText(QStringLiteral("这次读不到目标页，无法确认它是否被改过。"));
         }
         else if (!plan.baselineIsComplete())
         {
@@ -1107,14 +1107,14 @@ namespace ks::ui
             if (difference < 0)
             {
                 realReadingDetail = ks::i18n::sourceText(QStringLiteral("与基线逐字节相同"));
-                realConclusion = ks::i18n::sourceText(QStringLiteral("真页没有被改动。这是一条**记账性读数，不是 EPT 事实**：addView 全程只写影子（hvm_ept_view.c:360-418），本来就不该碰真页。它的价值在于给「移除视图之后真页能复原」留下前半段证据。"));
+                realConclusion = ks::i18n::sourceText(QStringLiteral("真页没有被改动，符合预期（HOOK 只写影子页）。这一项为移除视图后核对真页能否复原提供依据。"));
             }
             else
             {
                 realVerdict = HvmCheckVerdict::Fail;
                 realReadingDetail = ks::i18n::sourceText(QStringLiteral("第一处不同在页内偏移 %1"))
                     .arg(hex64(static_cast<quint64>(difference)));
-                realConclusion = ks::i18n::sourceText(QStringLiteral("真页与基线不同。HOOK 不改真页，所以是**别的东西**动过它——在弄清是什么之前不要继续，我们拼进影子页的原字节可能已经过期。"));
+                realConclusion = ks::i18n::sourceText(QStringLiteral("真页与基线不一致，可能被其他程序修改过。影子页中的原字节可能已过期，查明原因前不要继续。"));
             }
         }
         rows.append(makeRow(
@@ -1180,7 +1180,7 @@ namespace ks::ui
         {
             // 盲区必须随读数一起呈现，否则这条判据会变成又一条假判据。
             leafVerdict = HvmCheckVerdict::NoReading;
-            leafConclusion = ks::i18n::sourceText(QStringLiteral("每处理器私有 EPT 已武装：每个处理器各有一棵从基座分叉出去的树，正在装载的不是基座，而本探针只读得到基座。所以这里既不能算通过也不能算失败。"));
+            leafConclusion = ks::i18n::sourceText(QStringLiteral("已武装每处理器私有 EPT：各处理器使用各自的 EPT 层次，此探针只能读到基座，无法判断通过与否。"));
         }
         else if (!leaf.ok)
         {
@@ -1192,7 +1192,7 @@ namespace ks::ui
         else if (leaf.unmapped || !leaf.reachedLeaf)
         {
             leafVerdict = HvmCheckVerdict::Fail;
-            leafConclusion = ks::i18n::sourceText(QStringLiteral("基座里这一页没有映射到叶。装了 HOOK 的页必须有一张能被翻转的叶项，走表被截断说明这一页不是我们以为的那一页。"));
+            leafConclusion = ks::i18n::sourceText(QStringLiteral("基座中这一页没有映射到叶项。已装 HOOK 的页必须有可翻转的叶项，走表中断说明目标地址可能有误。"));
         }
         else if (leaf.executable || !leaf.readable || !leaf.writable)
         {
@@ -1203,7 +1203,7 @@ namespace ks::ui
             // 三位是一个整体：primary 值是 真页|READ|WRITE 这**一个**常量，
             // 任何一位对不上都说明落在叶上的不是它。
             leafVerdict = HvmCheckVerdict::Fail;
-            leafConclusion = ks::i18n::sourceText(QStringLiteral("叶项的权限三位与 HOOK 稳态的 primary 值对不上。primary 是真页 | READ | WRITE 且不给 X（hvm_ept_view.c:178-180），期望 R=1 W=1 X=0；上面「当前读数」里的实际三位就是证据。"));
+            leafConclusion = ks::i18n::sourceText(QStringLiteral("叶项权限与 HOOK 稳态不符：期望 R=1 W=1 X=0（真页可读写、不可执行），实际值见「当前读数」。"));
         }
         else if (leaf.leafFrameAddress != plan.pageBasePhysical)
         {
@@ -1214,11 +1214,11 @@ namespace ks::ui
             // 不等于说明这张叶已经被翻到别处，或者我们走表走到了另一页 ——
             // 两种都会让上面那三位变成一个关于错误对象的正确读数。
             leafVerdict = HvmCheckVerdict::Fail;
-            leafConclusion = ks::i18n::sourceText(QStringLiteral("叶项的权限三位对得上，但它指向的物理帧不是目标页。HOOK 的 primary 值指向真页本身，安装过程从不改写真页，所以帧地址应当仍等于目标页基址；对不上意味着这张叶描述的不是我们以为的那一页。"));
+            leafConclusion = ks::i18n::sourceText(QStringLiteral("叶项权限正确，但指向的物理帧不是目标页。安装过程不会改写真页，帧地址应等于目标页基址；不一致说明这张叶对应的不是目标页。"));
         }
         else
         {
-            leafConclusion = ks::i18n::sourceText(QStringLiteral("叶项是真页 | R | W 且不可执行，帧地址也仍是目标页基址，与 HOOK 稳态的 primary 值一致（hvm_ept_view.c:178-180）。这是四条里唯一一条能被 EPT 层面的错误证伪的读数。它仍然不证明执行会落到影子页上——那件事本项目未实测。"));
+            leafConclusion = ks::i18n::sourceText(QStringLiteral("叶项为真页、可读写、不可执行，帧地址仍是目标页基址，与 HOOK 稳态一致。执行是否会落到影子页上尚未经过实测验证。"));
         }
         // EPTP 切换后端下补一句边界：本判据读的是基座，而基座按设计承载每一叶的
         // 主值，所以它对稳态是有效判据；它不描述索引 k 那份放宽后的叶（翻转态）。
@@ -1226,7 +1226,7 @@ namespace ks::ui
             && (leaf.eptpSwitchArmed || snapshot.state.eptpSwitchArmed))
         {
             leafConclusion += QStringLiteral(" ");
-            leafConclusion += ks::i18n::sourceText(QStringLiteral("后端是 EPTP 切换：本读数取自基座层次，而基座按设计让每一叶都取主值，所以它正是稳态的有效判据。它不描述翻转时切过去的那套层次（索引 k 只放宽第 k-1 号叶），那属于翻转态。"));
+            leafConclusion += ks::i18n::sourceText(QStringLiteral("后端为 EPTP 切换：此读数取自基座层次，可反映稳态；翻转时切换到的层次不在此读数范围内。"));
         }
         if (leaf.largePage && leafVerdict != HvmCheckVerdict::NoReading)
         {
@@ -1235,7 +1235,7 @@ namespace ks::ui
         }
         rows.append(makeRow(
             static_cast<int>(HvmHookVerifyCriterion::BaseEptLeafNotExecutable),
-            ks::i18n::sourceText(QStringLiteral("基座 EPT 叶回读：R=1 W=1 X=0")),
+            ks::i18n::sourceText(QStringLiteral("基座 EPT 叶：R=1 W=1 X=0")),
             leafReading,
             leafVerdict,
             leafConclusion,
@@ -1311,7 +1311,7 @@ namespace ks::ui
             // 这一轮读不到它并不代表它没发生过——保留上一轮的结论，
             // 否则一条真实的读数会在下一秒被自己抹掉。
             HvmCheckRow sticky = m_verifyResidentRows.at(eventIndex);
-            const QString suffix = ks::i18n::sourceText(QStringLiteral("（本行来自本次观察中较早的一次轮询：事件环是消费型的，游标推进之后旧事件读不回来。）"));
+            const QString suffix = ks::i18n::sourceText(QStringLiteral("（来自本次观察中较早的一次读取，之后的读取不会再返回这条事件。）"));
             if (!sticky.conclusion.endsWith(suffix)) sticky.conclusion += QStringLiteral(" ") + suffix;
             rows[eventIndex] = sticky;
         }
@@ -1344,7 +1344,7 @@ namespace ks::ui
             {
                 role = StatusRole::Warning;
                 text += QStringLiteral(" ");
-                text += ks::i18n::sourceText(QStringLiteral("如果刚才还在常驻，那么发生过 fail-closed 退虚拟化。按代码最可能的三种成因：上一次翻转还没恢复就又来一次（hvm_ept_view.c:832-838）、取到的访问方向与视图不符（:843-858）、或者这条视图在切换后端里不可表示（hvm_ept_switch.c:519-526）。本向导不会自动重装——重装会把现场盖掉。"));
+                text += ks::i18n::sourceText(QStringLiteral("如果刚才还在常驻，说明已发生保护性退出虚拟化。常见原因：上次翻转尚未恢复又触发翻转、访问方向与视图不符，或切换后端不支持这条视图。向导不会自动重装，以免覆盖现场。"));
             }
             if (m_verifyStatusLabel->text() != text) m_verifyStatusLabel->setText(text);
             ApplyStatusRole(m_verifyStatusLabel, role);
@@ -1387,7 +1387,7 @@ namespace ks::ui
             flipReading =
                 ks::i18n::sourceText(QStringLiteral("eptpSwitchArmed=true（EPTP 切换后端）；flipCount=%1（本后端不产生此计数）"))
                     .arg(flipCount);
-            flipConclusion = ks::i18n::sourceText(QStringLiteral("本后端不产生这个计数：唯一的递增点在 hvm_ept_view.c:903，而切换后端在 :821 就提前返回了。所以这里恒为 0，**既不是失败也不代表没生效**——这一条在本后端下换成下面的事件环来看。"));
+            flipConclusion = ks::i18n::sourceText(QStringLiteral("此后端不产生翻转计数，这里恒为 0，与成功或失败无关。请看下面的事件环一项。"));
         }
         else if (entry == nullptr)
         {
@@ -1400,12 +1400,12 @@ namespace ks::ui
             flipVerdict = HvmCheckVerdict::Pass;
             flipReading = ks::i18n::sourceText(QStringLiteral("eptpSwitchArmed=false（默认后端）；flipCount=%1"))
                 .arg(flipCount);
-            flipConclusion = ks::i18n::sourceText(QStringLiteral("这一页至少被翻转过一次：处理器为它取过 EPT 违例，驱动装上了影子叶并单步了一条指令。它证明翻转机制在跑，仍然不证明执行落到了影子页上。"));
+            flipConclusion = ks::i18n::sourceText(QStringLiteral("这一页至少翻转过一次，说明翻转机制在运行；执行是否落到影子页上仍未验证。"));
         }
         else
         {
             flipReading = ks::i18n::sourceText(QStringLiteral("eptpSwitchArmed=false（默认后端）；flipCount=0"));
-            flipConclusion = ks::i18n::sourceText(QStringLiteral("观察窗口内这一页没有被碰过。这是**无读数**，不是失败：目标函数还没被执行，或者常驻还没起来。"));
+            flipConclusion = ks::i18n::sourceText(QStringLiteral("观察期间这一页没有被访问，记为无读数：目标函数尚未执行，或常驻尚未启动。"));
         }
         rows.append(makeRow(
             static_cast<int>(HvmHookResidentCriterion::FlipCount),
@@ -1434,7 +1434,7 @@ namespace ks::ui
         if (!snapshot.events.ok)
         {
             eventConclusion = snapshot.events.message.isEmpty()
-                ? ks::i18n::sourceText(QStringLiteral("事件环读不回来。"))
+                ? ks::i18n::sourceText(QStringLiteral("读不到事件环。"))
                 : snapshot.events.message;
         }
         else if (matchedEvents > 0)
@@ -1444,7 +1444,7 @@ namespace ks::ui
         }
         else
         {
-            eventConclusion = ks::i18n::sourceText(QStringLiteral("事件环里没有这条视图的翻转事件。这是**无读数**：目标函数在观察窗口内没有被执行过，既不是成功也不是失败。"));
+            eventConclusion = ks::i18n::sourceText(QStringLiteral("事件环中没有这条视图的翻转事件，记为无读数：观察期间目标函数没有执行。"));
         }
         rows.append(makeRow(
             static_cast<int>(HvmHookResidentCriterion::FlipEventObserved),
@@ -1469,9 +1469,9 @@ namespace ks::ui
         rows.append(makeRow(
             static_cast<int>(HvmHookResidentCriterion::ExecutionRedirected),
             ks::i18n::sourceText(QStringLiteral("执行被重定向到影子页")),
-            ks::i18n::sourceText(QStringLiteral("本项目未实测：没有任何一条读数能回答这个问题")),
+            ks::i18n::sourceText(QStringLiteral("尚未实测验证，没有读数可以回答这个问题")),
             HvmCheckVerdict::NoReading,
-            ks::i18n::sourceText(QStringLiteral("路线图原文：只验了 CLOAK（读被重定向）。HOOK 方向（执行被重定向到影子）未实测。上面两条只能说明这一页被访问过并触发了翻转，说不出被重定向过去执行的是哪一份字节。")),
+            ks::i18n::sourceText(QStringLiteral("目前只验证过 CLOAK（读取被重定向），HOOK（执行被重定向到影子页）尚未实测。上面两项只能说明这一页被访问并触发了翻转。")),
             HvmCheckRemedy::ExplainNotMeasured,
             ks::i18n::sourceText(QStringLiteral("为什么没有读数")),
             false));

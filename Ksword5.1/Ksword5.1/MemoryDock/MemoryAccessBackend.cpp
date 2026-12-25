@@ -766,7 +766,7 @@ namespace ksword::memory_backend
             break;
         case KSWORD_ARK_DDMA_GATE_SCRATCH_LBA_MISSING:
             reason = QStringLiteral(
-                "尚未指定暂存扇区 LBA。DDMA 必须借用磁盘扇区中转，本工具不提供默认值。");
+                "尚未指定暂存扇区 LBA。DDMA 必须借用磁盘扇区中转，KSword 不提供默认值。");
             break;
         case KSWORD_ARK_DDMA_GATE_SCRATCH_NOT_ACKNOWLEDGED:
         default:

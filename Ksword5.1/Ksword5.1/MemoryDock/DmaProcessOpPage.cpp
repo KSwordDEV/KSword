@@ -772,7 +772,7 @@ namespace ksword::memory_dock
         QLabel* intro = new QLabel(this);
         intro->setWordWrap(true);
         intro->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        intro->setText(QStringLiteral("通过 DDMA 直接往目标进程的物理页里写字节。与“R-1 注入”不是同一件事：R-1 把载荷放在影子页里、真页从头到尾没被改过，还有一个武装好的触发点；DMA 一样都没有。这里改的是**真页**，任何读取路径都看得见（包括本工具自己的 R3/R0/HVM）；而且**没有触发**，载荷写完就躺在那里等目标自己执行到，写进一个永远不会被执行的位置等于什么都没做。每一次写入都强制先备份、写完立刻读回校验——DDMA 写入没有任何自证，驱动报成功只说明命令被接受，不说明物理页真的变了。"));
+        intro->setText(QStringLiteral("通过 DDMA 直接往目标进程的物理页里写字节。与“R-1 注入”不是同一件事：R-1 把载荷放在影子页里、真页从头到尾没被改过，还有一个武装好的触发点；DMA 一样都没有。这里改的是真页，任何读取路径都看得见（包括 KSword 自己的 R3/R0/HVM）；而且没有触发，载荷写完就躺在那里等目标自己执行到，写进一个永远不会被执行的位置等于什么都没做。每一次写入都强制先备份、写完立刻读回校验——DDMA 写入没有任何自证，驱动报成功只说明命令被接受，不说明物理页真的变了。"));
         workspace->parameters()->addWidget(intro);
 
         m_targetLabel = new QLabel(QStringLiteral("未附加进程。"), this);

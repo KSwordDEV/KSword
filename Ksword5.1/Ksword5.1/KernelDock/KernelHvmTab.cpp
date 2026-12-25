@@ -263,7 +263,7 @@ void KernelHvmTab::initializeUi()
         m_featureActionButton->setToolTip(
             kernelText(
                 "kernel.hvm.nested.validate.tooltip",
-                QStringLiteral("探测并报告嵌套 VMX 分派能力。分派本身已完整：vmcs12/vmcs02 合并、L2 退出反射与影子 EPT 都已实现并在硬件上验证过。这个按钮只做探测，不会让常驻带上嵌套派发——那一位在虚拟化菜单的「允许来宾嵌套（我们作为宿主）」。")));
+                QStringLiteral("只探测并报告嵌套 VMX 分派能力，不开启嵌套。开关在虚拟化菜单「允许来宾嵌套（作为宿主）」。")));
         connect(
             m_featureActionButton,
             &QPushButton::clicked,
@@ -533,7 +533,7 @@ void KernelHvmTab::applyStatus(ksword::ark::HvmStatusResult result)
                   .arg(logicalProcessorCount)
             : kernelText(
                   "kernel.hvm.summary.phys_window_short",
-                  QStringLiteral("\n退出安全物理窗口：%1 / %2 个处理器已就绪 —— **不足**。缺窗口的处理器上，嵌套 L2 进入与影子 EPT 合成会被拒绝，而报出来的理由会指向那些功能，不会指向窗口。"))
+                  QStringLiteral("\n退出安全物理窗口：%1 / %2 个处理器已就绪（不足）。缺少窗口的处理器会拒绝嵌套 L2 进入与影子 EPT 合成，错误提示可能不会指出此原因。"))
                   .arg(m_snapshot.physWindowReadyCount)
                   .arg(logicalProcessorCount)));
     /*
@@ -756,10 +756,7 @@ void KernelHvmTab::applyControl(
             kernelText(
                 "kernel.hvm.operation.partial",
                 QStringLiteral(
-                    "能力检查已完成，但实现成熟度为 partial，未进入 active。"
-                    "\nResident / EPT / Nested / eVMCS：%1 / %2 / %3 / %4"
-                    "\nNTSTATUS：%5"
-                    "\nNested 不会运行 L2；eVMCS 未接管 VP-assist/clean fields。"))
+                    "能力检查已完成，实现为 partial，未进入 active。\nResident / EPT / Nested / eVMCS：%1 / %2 / %3 / %4\nNTSTATUS：%5\neVMCS 仅做能力探测。"))
                 .arg(control.response.residentImplementation)
                 .arg(control.response.eptImplementation)
                 .arg(control.response.nestedImplementation)
@@ -864,10 +861,7 @@ void KernelHvmTab::launchControlledGuest()
     const QString warning = kernelText(
         "kernel.hvm.launch.warning",
         QStringLiteral(
-            "这是实际的高风险 VM-entry：驱动会在一个已自检 CPU 上进入 VMX root，装载完整 VMCS，真实执行 VMLAUNCH。"
-            "一次性来宾只执行 VMCALL；VM-exit 入口会采集退出原因、qualification、RIP/RSP 和 VM-instruction error，随后 VMCLEAR、VMXOFF 并恢复 CR4。"
-            "任何 VMCS、EPT、固件、Hyper-V/VBS、嵌套虚拟化或处理器实现异常都可能导致系统不稳定、蓝屏或必须重启。"
-            "请先保存全部工作；外层已有 Hypervisor 时，请求必须带上嵌套允许位，也就是虚拟化菜单里的「允许嵌套运行（作为 L1）」，并且外层确实把 VMX 暴露进来。"));
+            "驱动将在已自检的 CPU 上真实执行 VMLAUNCH，来宾 VMCALL 后退出。固件、Hyper-V/VBS 或处理器异常可能导致蓝屏或需重启，请先保存工作。有外层 Hypervisor 时需先打开「允许嵌套运行（作为 L1）」。"));
     if (confirmTyped(warning, kernelText("kernel.hvm.launch", QStringLiteral("启动一次性来宾"))))
     {
         runControlAsync(

@@ -74,7 +74,7 @@ void HvmWatchPanel::buildUi()
     rootLayout->setSpacing(6);
 
     m_hintLabel = new QLabel(
-        text(QStringLiteral("监视一个目标页的下一次访问，命中时记下访问者的现场，然后自动解除并让原访问正常继续 —— 常驻不会因此退出。这是观察与归因，不是保护：命中不阻止访问，监视单位是 4 KiB 页而不是你选的字节数，DMA 改写不经过 CPU 的 EPT，目标把自己那一页换个物理页就不在被监视的页上了。")),
+        text(QStringLiteral("监视目标页的下一次访问，命中时记录访问者现场后自动解除，原访问照常继续，常驻不受影响。仅用于观察：不阻止访问，按 4 KiB 页监视，DMA 写入和换页后的访问无法捕获。")),
         this);
     m_hintLabel->setWordWrap(true);
     rootLayout->addWidget(m_hintLabel);
@@ -123,7 +123,7 @@ void HvmWatchPanel::buildUi()
     m_eventButton = new QPushButton(
         text(QStringLiteral("查看命中事件")), this);
     // 说清楚它与详情框的区别，否则看起来像是同一份东西换个窗口。
-    m_eventButton->setToolTip(text(QStringLiteral("去事件环里取回这一次命中写进去的那一行。它比下方详情多一个字段：处理器给出的退出限定符（qualification）——那是“这次访问究竟是读、是写还是取指，页当时还剩哪些权限”的原始读数，监视记录里没有它。环会回绕，取不回来时会明说是丢了证据而不是没命中过。")));
+    m_eventButton->setToolTip(text(QStringLiteral("从事件环取回本次命中的记录，含详情里没有的退出限定符（读/写/取指及剩余权限）。环已覆盖时会提示记录丢失。")));
     m_disassembleButton = new QPushButton(
         text(QStringLiteral("查看写入者反汇编")), this);
     m_disassembleButton->setToolTip(text(QStringLiteral("从命中 RIP 往前退 0x40 开始反汇编。往前退是因为 RIP 指的是尚未完成的那条指令，只从它开始看不到前面几条在算什么地址。")));
@@ -136,7 +136,7 @@ void HvmWatchPanel::buildUi()
     m_writerPageButton->setToolTip(text(QStringLiteral("把命中 RIP 所在的整页拿去反汇编。要判断一段不属于任何模块的代码是什么东西，一小段看不出来，整页才能看出它有没有函数序言、是不是被回收的池块。")));
     m_memoryButton = new QPushButton(
         text(QStringLiteral("查看目标内存")), this);
-    m_memoryButton->setToolTip(text(QStringLiteral("按被监视的那一页读一段内存。这是**命中之后**的采样，不是命中那一刻的值——EPT violation 发生在写指令退休之前，所以这里读到的可能已经包含那次写入，也可能还包含之后的更多次修改。")));
+    m_memoryButton->setToolTip(text(QStringLiteral("读取被监视页的一段内存。这是命中后的采样，可能已包含那次写入及之后的修改。")));
     m_moduleButton = new QPushButton(
         text(QStringLiteral("查看模块")), this);
     m_moduleButton->setToolTip(text(QStringLiteral("在资源管理器里定位命中 RIP 所属的内核模块文件。RIP 不落在任何已加载模块里时这个按钮不可用。")));
@@ -604,7 +604,7 @@ ks::ui::FieldDocument HvmWatchPanel::buildDetailDocument(const WatchEvidence& ev
                 current.physicalAddress & ~0xFFFULL;
             document.note((currentPage == entry.physicalPage
                 ? text(QStringLiteral("映射核对        当前虚拟地址仍然落在被监视的那一页上。"))
-                : text(QStringLiteral("映射核对        **当前虚拟地址已经指向 %1，与武装时的 %2 不是同一页。这条监视仍然盯着武装时那一页，不再对应该虚拟地址。**"))
+                : text(QStringLiteral("映射核对        当前虚拟地址已指向 %1，与武装时的 %2 不在同一页。此监视仍监视武装时的页，已与该虚拟地址无关。"))
                     .arg(hex64(currentPage))
                     .arg(hex64(entry.physicalPage))));
         }
@@ -751,7 +751,7 @@ ks::ui::FieldDocument HvmWatchPanel::buildDetailDocument(const WatchEvidence& ev
     if (entry.hitCount != 0UL &&
         entry.state == KSWORD_ARK_HVM_EPT_WATCH_STATE_ARMED)
     {
-        document.field(QStringLiteral("现场归属"), QStringLiteral("这条监视已经重新武装过；上面那份命中现场属于**之前**某一轮，不是当前这一轮（当前这一轮还没有命中）。"));
+        document.field(QStringLiteral("现场归属"), QStringLiteral("此监视已重新武装；上面的命中现场来自之前的轮次，当前轮次尚未命中。"));
     }
     return document;
 }
