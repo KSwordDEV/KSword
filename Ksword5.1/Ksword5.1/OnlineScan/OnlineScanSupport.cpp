@@ -3,12 +3,15 @@
 #include "../UI/UI_All.h"
 
 #include "../UI/CodeEditorWidget.h"
+#include "../Internationalization/LanguageManager.h"
 #include "../theme.h"
 
+#include <QCheckBox>
 #include <QCryptographicHash>
 #include <QClipboard>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -18,6 +21,7 @@
 #include <QMessageBox>
 #include <QNetworkReply>
 #include <QPushButton>
+#include <QSettings>
 #include <QVBoxLayout>
 
 namespace
@@ -211,6 +215,61 @@ void ks::online_scan::showMissingApiKeyDialog(QWidget* parentWidget, const QStri
         parentWidget,
         QStringLiteral("在线扫描 API Key 未配置"),
         QStringLiteral("%1 API Key 为空。\n\n请在“设置 -> 在线扫描”中填写 API Key，保存后重新上传文件。").arg(serviceName));
+}
+
+bool ks::online_scan::confirmSampleUpload(
+    QWidget* parentWidget,
+    const QString& serviceName,
+    const QString& filePath,
+    const QString& sharingNotice)
+{
+    // settingKey 作用：按服务分别记住“不再询问”，换一个服务仍会重新征求同意。
+    QSettings settings;
+    const QString settingKey =
+        QStringLiteral("Privacy/OnlineScanUploadConsent/%1/Granted").arg(serviceName);
+    if (settings.value(settingKey, false).toBool())
+    {
+        return true;
+    }
+
+    const QFileInfo fileInfo(filePath);
+    QMessageBox dialog(parentWidget);
+    dialog.setIcon(QMessageBox::Question);
+    dialog.setWindowTitle(
+        ks::i18n::sourceText(QStringLiteral("上传文件到 %1")).arg(serviceName));
+    dialog.setText(
+        ks::i18n::sourceText(QStringLiteral("即将把完整文件上传到 %1。")).arg(serviceName));
+    dialog.setInformativeText(
+        ks::i18n::sourceText(QStringLiteral(
+            "文件：%1\n大小：%2\n路径：%3\n\n%4\n\n请不要上传含有个人信息、密码、密钥或公司机密的文件。"))
+            .arg(
+                fileInfo.fileName(),
+                formatByteCount(fileInfo.size()),
+                QDir::toNativeSeparators(fileInfo.absoluteFilePath()),
+                sharingNotice));
+
+    // uploadButton/cancelButton 作用：默认落在“取消”，回车或 Esc 都不会误上传。
+    QPushButton* const uploadButton = dialog.addButton(
+        ks::i18n::sourceText(QStringLiteral("上传")),
+        QMessageBox::AcceptRole);
+    QPushButton* const cancelButton = dialog.addButton(
+        ks::i18n::sourceText(QStringLiteral("取消")),
+        QMessageBox::RejectRole);
+    dialog.setDefaultButton(cancelButton);
+    dialog.setEscapeButton(cancelButton);
+
+    auto* const rememberCheck = new QCheckBox(
+        ks::i18n::sourceText(QStringLiteral("以后上传到 %1 时不再询问")).arg(serviceName),
+        &dialog);
+    dialog.setCheckBox(rememberCheck);
+
+    dialog.exec();
+    const bool accepted = dialog.clickedButton() == uploadButton;
+    if (accepted && rememberCheck->isChecked())
+    {
+        settings.setValue(settingKey, true);
+    }
+    return accepted;
 }
 
 void ks::online_scan::showErrorDialog(

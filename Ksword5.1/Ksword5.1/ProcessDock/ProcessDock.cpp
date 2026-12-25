@@ -14688,6 +14688,11 @@ void ProcessDock::bindContextActionToIndex(const QModelIndex& clickedIndex)
         {
             continue;
         }
+        if (tableRow->rowKind == ProcessTableRowKind::ApplicationAggregate)
+        {
+            // 仅供高危动作确认框说明“聚合行已展开为多个进程”，不影响目标收集。
+            m_contextActionIncludesAggregateRow = true;
+        }
         appendProcessActionTargetsFromTableRow(*tableRow, m_contextActionRecords, visitedIdentitySet);
     }
 
@@ -14705,8 +14710,65 @@ void ProcessDock::clearContextActionBinding()
 {
     m_contextActionIdentityKey.clear();
     m_contextActionRecords.clear();
+    m_contextActionIncludesAggregateRow = false;
     m_hasContextActionRecord = false;
     m_contextMenuVisible = false;
+}
+
+bool ProcessDock::actionSelectionIncludesApplicationAggregate() const
+{
+    // 右键菜单期间以冻结的绑定为准；快捷键等无绑定路径按当前表格选择判断。
+    if (!m_contextActionRecords.empty())
+    {
+        return m_contextActionIncludesAggregateRow;
+    }
+    if (m_processTable == nullptr)
+    {
+        return false;
+    }
+
+    const std::vector<QModelIndex> selectedRows = selectedProcessTableRowIndexes(true);
+    for (const QModelIndex& rowIndex : selectedRows)
+    {
+        const ProcessTableRow* tableRow = processTableRowForViewIndex(rowIndex);
+        if (tableRow != nullptr && tableRow->rowKind == ProcessTableRowKind::ApplicationAggregate)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+QString ProcessDock::buildProcessActionTargetDescription(
+    const std::vector<ProcessActionTarget>& actionTargets) const
+{
+    // kMaxListedTargets：确认框最多逐个列出的进程数，其余以“等共 N 个”概括。
+    constexpr std::size_t kMaxListedTargets = 10U;
+    QStringList targetTextList;
+    for (std::size_t targetIndex = 0;
+         targetIndex < actionTargets.size() && targetIndex < kMaxListedTargets;
+         ++targetIndex)
+    {
+        const ks::process::ProcessRecord& record = actionTargets[targetIndex].record;
+        const QString processName = QString::fromStdString(record.processName).trimmed();
+        targetTextList.push_back(processName.isEmpty()
+            ? QStringLiteral("PID %1").arg(record.pid)
+            : QStringLiteral("%1 (PID %2)").arg(processName, QString::number(record.pid)));
+    }
+
+    // 多参数 arg 一次替换，避免进程名里的 “%N” 被后续 arg 误替换。
+    const QString targetCountText = QString::number(static_cast<qulonglong>(actionTargets.size()));
+    const QString joinedTargetText = targetTextList.join(QStringLiteral(", "));
+    QString description = actionTargets.size() > kMaxListedTargets
+        ? ks::i18n::sourceText(QStringLiteral("%1 等共 %2 个进程")).arg(joinedTargetText, targetCountText)
+        : ks::i18n::sourceText(QStringLiteral("%1 个进程：%2")).arg(targetCountText, joinedTargetText);
+    if (actionSelectionIncludesApplicationAggregate())
+    {
+        description += QLatin1Char('\n');
+        description += ks::i18n::sourceText(QStringLiteral(
+            "选中项包含应用聚合行，操作会作用于其展开后的全部 %1 个进程。")).arg(targetCountText);
+    }
+    return description;
 }
 
 std::string ProcessDock::selectedIdentityKey() const
@@ -18141,8 +18203,23 @@ void ProcessDock::executeTerminateProcessAction()
         return;
     }
 
+    const QString actionTitle =
+        processContextText("process.menu.r3_terminate", QStringLiteral("R3 结束进程"));
+    // Alt+E 与右键菜单都汇聚到这里，确认只弹一次且在派发到后台之前。
+    if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("process-termination-r3"),
+            actionTitle,
+            buildProcessActionTargetDescription(actionTargets),
+            ks::i18n::sourceText(QStringLiteral(
+                "结束进程不可逆：目标进程中未保存的数据会丢失。结束系统关键进程可能导致系统不稳定或蓝屏。"))))
+    {
+        clearContextActionBinding();
+        return;
+    }
+
     executeTerminateProcessActions(
-        processContextText("process.menu.r3_terminate", QStringLiteral("R3 结束进程")),
+        actionTitle,
         actionTargets,
         false,
         false);
@@ -18165,10 +18242,27 @@ void ProcessDock::executeTerminateAndDeleteImageAction()
         return;
     }
 
+    const QString actionTitle = processContextText(
+        "process.menu.terminate_delete_image",
+        QStringLiteral("结束进程并删除映像文件"));
+    const QString targetDescription = buildProcessActionTargetDescription(actionTargets)
+        + QLatin1Char('\n')
+        + ks::i18n::sourceText(QStringLiteral("映像文件：%1"))
+            .arg(QString::fromStdString(actionTargets.front().record.imagePath));
+    if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("process-terminate-delete-image"),
+            actionTitle,
+            targetDescription,
+            ks::i18n::sourceText(QStringLiteral(
+                "进程会被结束（不可逆，未保存的数据会丢失）；进程退出后其映像文件会被永久删除，不进入回收站，无法恢复。"))))
+    {
+        clearContextActionBinding();
+        return;
+    }
+
     executeTerminateProcessActions(
-        processContextText(
-            "process.menu.terminate_delete_image",
-            QStringLiteral("结束进程并删除映像文件")),
+        actionTitle,
         actionTargets,
         true);
 }
@@ -18185,8 +18279,22 @@ void ProcessDock::executeTerminateProcessTreeAction()
         return;
     }
 
+    const QString actionTitle =
+        processContextText("process.menu.r3_terminate_tree", QStringLiteral("R3 结束进程树"));
+    if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("process-tree-termination-r3"),
+            actionTitle,
+            buildProcessActionTargetDescription(actionTargets),
+            ks::i18n::sourceText(QStringLiteral(
+                "将结束选中进程及其全部子进程，操作不可逆，这些进程中未保存的数据都会丢失。结束系统关键进程可能导致系统不稳定或蓝屏。"))))
+    {
+        clearContextActionBinding();
+        return;
+    }
+
     executeTerminateProcessActions(
-        processContextText("process.menu.r3_terminate_tree", QStringLiteral("R3 结束进程树")),
+        actionTitle,
         actionTargets,
         false,
         false);
@@ -18222,6 +18330,17 @@ void ProcessDock::executeSingleTerminateMethodAction(const std::size_t methodInd
 
     const TerminateMethodEntry& entry = terminateMethodTable()[methodIndex];
     const QString methodTitle = QString::fromUtf8(entry.methodName);
+    if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("process-termination-single-method"),
+            methodTitle,
+            buildProcessActionTargetDescription(actionTargets),
+            ks::i18n::sourceText(QStringLiteral(
+                "结束进程不可逆：目标进程中未保存的数据会丢失。此项只执行所选的一种方法一次，失败时不会自动尝试其他方法。"))))
+    {
+        clearContextActionBinding();
+        return;
+    }
     dispatchProcessActionTargetsInParallel(
         methodTitle,
         actionTargets,
@@ -18815,6 +18934,20 @@ void ProcessDock::executeSetCriticalAction(const bool enableCritical)
         return;
     }
 
+    // 只有“设为关键进程”需要确认；取消关键标记是降低风险的方向，保持一键执行。
+    if (enableCritical &&
+        !ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("process-set-critical-r3"),
+            processContextText("process.menu.r3_critical", QStringLiteral("R3设为关键进程")),
+            buildProcessActionTargetDescription(actionTargets),
+            ks::i18n::sourceText(QStringLiteral(
+                "设为关键进程后，该进程一旦退出（包括被结束或自身崩溃），系统会立即蓝屏（CRITICAL_PROCESS_DIED），所有未保存的数据都会丢失。取消关键标记前请勿结束或关闭该进程。"))))
+    {
+        clearContextActionBinding();
+        return;
+    }
+
     dispatchProcessActionTargetsInParallel(
         enableCritical ? QStringLiteral("设为关键进程") : QStringLiteral("取消关键进程"),
         actionTargets,
@@ -18847,6 +18980,20 @@ void ProcessDock::executeSetPriorityAction(const int priorityActionId)
     case 4: priorityLevel = ks::process::ProcessPriorityLevel::High; break;
     case 5: priorityLevel = ks::process::ProcessPriorityLevel::Realtime; break;
     default: break;
+    }
+
+    // 只有 Realtime 需要确认：它会压过系统输入与 I/O 线程，其余档位可随时改回。
+    if (priorityLevel == ks::process::ProcessPriorityLevel::Realtime &&
+        !ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("process-priority-realtime"),
+            ks::i18n::sourceText(QStringLiteral("设为实时（Realtime）优先级")),
+            buildProcessActionTargetDescription(actionTargets),
+            ks::i18n::sourceText(QStringLiteral(
+                "实时优先级会抢占鼠标、键盘输入和磁盘 I/O 等系统线程。目标进程一旦持续占满 CPU，系统可能失去响应，只能强制重启，未保存的数据会丢失。"))))
+    {
+        clearContextActionBinding();
+        return;
     }
 
     dispatchProcessActionTargetsInParallel(

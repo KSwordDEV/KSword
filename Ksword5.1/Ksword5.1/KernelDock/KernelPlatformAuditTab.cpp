@@ -867,6 +867,8 @@ void KernelPlatformAuditTab::showContextMenu(
         });
 
     QMenu menu(table);
+    // QMenu 默认不显示 QAction 的 tooltip；本菜单部分动作的说明或不可用原因写在 tooltip 里。
+    menu.setToolTipsVisible(true);
     QAction* editAction = menu.addAction(kernelText(
         "kernel.platform.slot.edit.action",
         QStringLiteral("编辑 %1 函数槽..."))

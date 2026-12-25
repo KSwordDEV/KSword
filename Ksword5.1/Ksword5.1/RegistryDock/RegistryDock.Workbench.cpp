@@ -1,5 +1,6 @@
 ﻿#include "../Internationalization/LanguageManager.h"
 #include "../UI/AdaptivePageScroll.h"
+#include "../Framework/DestructiveActionConfirmation.h"
 #include "../UI/ThemeBinding.h"
 #include <QResizeEvent>
 #include <QStyle>
@@ -369,6 +370,19 @@ void RegistryDock::initializeWorkbenchControls()
     connect(m_applyChangesButton, &QPushButton::clicked, this, &RegistryDock::applyPendingChanges);
     connect(clearChanges, &QPushButton::clicked, this, [this]() {
         if (m_applyingChanges) return;
+        // 清空会丢弃所有尚未应用的修改且无法找回：队列非空时先确认。
+        if (!m_pendingChanges.empty()
+            && !ks::ui::confirmDestructiveAction(
+                this,
+                QStringLiteral("registry-pending-clear"),
+                ks::i18n::sourceText(QStringLiteral("清空待应用修改")),
+                ks::i18n::sourceText(QStringLiteral("%1 项尚未应用的注册表修改"))
+                    .arg(static_cast<qulonglong>(m_pendingChanges.size())),
+                ks::i18n::sourceText(QStringLiteral(
+                    "这些修改还没有写入注册表，清空后无法找回。注册表本身不会被改动。"))))
+        {
+            return;
+        }
         m_pendingChanges.clear();
         discardEditorValue();
         updatePendingChanges();

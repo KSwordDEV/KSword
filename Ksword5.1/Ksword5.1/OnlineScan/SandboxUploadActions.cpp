@@ -260,11 +260,12 @@ QAction* ks::online_scan::addVirusTotalSandboxMenu(
             return action;
         };
 
-    QAction* shallowAction = addVirusTotalAction(QStringLiteral("VT-浅分析"), VirusTotalOnlineScan::VtApiKind::ShallowAnalysis);
+    // 只有浅分析（以及包含它的全部 API）会上传完整文件，菜单名直接标出来；其余三项只发送哈希。
+    QAction* shallowAction = addVirusTotalAction(QStringLiteral("VT-浅分析（上传文件）"), VirusTotalOnlineScan::VtApiKind::ShallowAnalysis);
     addVirusTotalAction(QStringLiteral("VT-文件画像"), VirusTotalOnlineScan::VtApiKind::FileProfile);
     addVirusTotalAction(QStringLiteral("VT-IOC"), VirusTotalOnlineScan::VtApiKind::Ioc);
     addVirusTotalAction(QStringLiteral("VT-沙箱"), VirusTotalOnlineScan::VtApiKind::Sandbox);
-    addVirusTotalAction(QStringLiteral("VT-全部API"), VirusTotalOnlineScan::VtApiKind::AllApis);
+    addVirusTotalAction(QStringLiteral("VT-全部API（含上传）"), VirusTotalOnlineScan::VtApiKind::AllApis);
     return shallowAction;
 }
 

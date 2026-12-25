@@ -342,7 +342,8 @@ namespace ks::misc
         controlLayout->addWidget(m_acknowledgeCheck);
 
         m_tryIgnoreErrorCheck = new QCheckBox(controlGroup);
-        m_tryIgnoreErrorCheck->setChecked(true);
+        // 该选项文案标注“极危险”，默认不勾选，需用户主动开启。
+        m_tryIgnoreErrorCheck->setChecked(false);
         bindBody(m_tryIgnoreErrorCheck, BugcheckBody::TryIgnore);
         m_tryIgnoreErrorCheck->setToolTip(
             ks::i18n::text(

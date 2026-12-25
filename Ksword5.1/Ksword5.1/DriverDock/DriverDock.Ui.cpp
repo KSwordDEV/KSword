@@ -848,7 +848,8 @@ void DriverDock::initializeOperateTab()
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
 
     m_deleteServiceButton = new QPushButton(m_operatePage);
-    m_deleteServiceButton->setIcon(QIcon(":/Icon/log_clear.svg"));
+    // 与“清空调试输出”按钮区分；沿用项目中删除类操作（注册表值、引导项等）通用的图标。
+    m_deleteServiceButton->setIcon(QIcon(":/Icon/process_terminate.svg"));
     m_deleteServiceButton->setToolTip(
         driverText("driver.form.delete.tooltip", QStringLiteral("删除驱动服务注册")));
     KswordTheme::ApplyCompactIconButtonMetrics(m_deleteServiceButton);
@@ -1189,6 +1190,8 @@ void DriverDock::initializeObjectInfoTab()
 
             QMenu menu(table);
             menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+            // QMenu 默认不显示 QAction 的 tooltip；监视项的不可用原因写在 tooltip 里。
+            menu.setToolTipsVisible(true);
             /*
              * 槽位监视排在最前面。
              *
@@ -1348,6 +1351,8 @@ void DriverDock::initializeObjectInfoTab()
 
             QMenu menu(table);
             menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+            // QMenu 默认不显示 QAction 的 tooltip；监视项的说明写在 tooltip 里。
+            menu.setToolTipsVisible(true);
             QAction* const watchSlot = menu.addAction(driverText(
                 "driver.object.fast_io.menu.hvm_watch_slot",
                 QStringLiteral("HVM 监视：下一次写入这个 FastIo 槽位")));

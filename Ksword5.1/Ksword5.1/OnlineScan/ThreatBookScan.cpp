@@ -2,6 +2,7 @@
 
 #include "OnlineScanSupport.h"
 #include "../Framework.h"
+#include "../Internationalization/LanguageManager.h"
 #include "../SettingsDock/AppearanceSettings.h"
 
 #include <QFile>
@@ -178,6 +179,17 @@ void ThreatBookScan::scanFile(const QString& filePath, QWidget* dialogParent)
     if (m_sha256Text.isEmpty())
     {
         ks::online_scan::showErrorDialog(dialogParent, QStringLiteral("ThreatBook 在线扫描"), hashErrorText);
+        return;
+    }
+
+    // ThreatBook 会上传完整文件：联网前征求用户同意，取消则不发起任何请求。
+    if (!ks::online_scan::confirmSampleUpload(
+            dialogParent,
+            QStringLiteral("ThreatBook"),
+            m_filePath,
+            ks::i18n::sourceText(QStringLiteral(
+                "文件将发送到 ThreatBook（微步在线）的服务器进行分析，上传后无法撤回。"))))
+    {
         return;
     }
 

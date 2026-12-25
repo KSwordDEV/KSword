@@ -1569,6 +1569,39 @@ void VirusTotalOnlineScan::selectApiTab(const VtApiKind apiKind)
     m_resultTabWidget->setCurrentIndex(apiIndex(apiKind));
 }
 
+namespace
+{
+    // sampleUploadDeclinedText 作用：
+    // - 用户拒绝上传完整样本后，在“普通分析”页说明原因和仍可使用的哈希类查询。
+    // 返回：提示文本。
+    QString sampleUploadDeclinedText()
+    {
+        return ks::i18n::sourceText(QStringLiteral(
+            "已取消上传。普通分析需要把完整文件上传到 VirusTotal；文件画像、IOC、沙箱只发送文件哈希，可以直接使用。"));
+    }
+}
+
+bool VirusTotalOnlineScan::ensureSampleUploadConsent()
+{
+    if (m_sampleUploadConsentGranted)
+    {
+        return true;
+    }
+
+    // parentWidget 作用：结果窗口已显示时挂在它上面，否则挂在发起上传的页面上。
+    QWidget* const parentWidget = !m_resultDialog.isNull()
+        ? static_cast<QWidget*>(m_resultDialog.data())
+        : m_dialogParent.data();
+    m_sampleUploadConsentGranted = ks::online_scan::confirmSampleUpload(
+        parentWidget,
+        QStringLiteral("VirusTotal"),
+        m_filePath,
+        ks::i18n::sourceText(QStringLiteral(
+            "VirusTotal 会保存上传的文件并与安全社区共享，付费用户可以下载这些文件；上传后无法撤回。\n"
+            "只有“普通分析”（右键菜单中的“VT-浅分析”）会上传文件；文件画像、IOC、沙箱只发送文件哈希。")));
+    return m_sampleUploadConsentGranted;
+}
+
 void VirusTotalOnlineScan::startApiAnalysis(const VtApiKind apiKind)
 {
     ensureResultDialog();
@@ -1580,6 +1613,25 @@ void VirusTotalOnlineScan::startApiAnalysis(const VtApiKind apiKind)
     {
         return;
     }
+
+    // 普通分析会上传完整文件：在排队或开始之前征求同意，避免排队很久之后才弹窗。
+    if (apiKind == VtApiKind::ShallowAnalysis && !ensureSampleUploadConsent())
+    {
+        refreshApiPlaceholder(apiKind, sampleUploadDeclinedText());
+        if (m_dispatchingQueuedApi)
+        {
+            // 由内部队列调度到这里时，跳过本项继续后面的排队项，避免整个队列停住。
+            QMetaObject::invokeMethod(
+                this,
+                [this]()
+                {
+                    startNextQueuedAllApi();
+                },
+                Qt::QueuedConnection);
+        }
+        return;
+    }
+
     if (!m_dispatchingQueuedApi && hasActiveApiOperation())
     {
         if (!m_deferredApiQueue.contains(apiKind))
@@ -1621,7 +1673,16 @@ void VirusTotalOnlineScan::startAllApis()
     ensureResultDialog();
     m_allApisMode = true;
     m_allApiQueue.clear();
-    m_allApiQueue << VtApiKind::ShallowAnalysis
+    // 全部 API 中只有普通分析会上传完整文件：先征求同意，拒绝时只执行基于哈希的三项。
+    if (ensureSampleUploadConsent())
+    {
+        m_allApiQueue << VtApiKind::ShallowAnalysis;
+    }
+    else
+    {
+        refreshApiPlaceholder(VtApiKind::ShallowAnalysis, sampleUploadDeclinedText());
+    }
+    m_allApiQueue
         << VtApiKind::FileProfile
         << VtApiKind::Ioc
         << VtApiKind::Sandbox;
@@ -2800,6 +2861,7 @@ void VirusTotalOnlineScan::finishWithResult(const QJsonObject& analysisObject)
 
 void VirusTotalOnlineScan::resetRuntimeState()
 {
+    m_sampleUploadConsentGranted = false;
     m_dialogParent.clear();
     m_resultDialog.clear();
     m_resultSummaryLabel.clear();

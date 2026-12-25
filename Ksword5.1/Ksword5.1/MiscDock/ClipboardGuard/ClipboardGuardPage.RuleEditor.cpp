@@ -5,8 +5,11 @@
 #include "../../UI/CodeEditorWidget.h"
 #include "../../UI/StructuredFieldView.h"
 #include "../../MonitorDock/WinApiMonitorProtocol.h"
+#include "../../Internationalization/LanguageManager.h"
+#include "../../Framework/DestructiveActionConfirmation.h"
 
 #include <QAction>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -17,6 +20,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QRadioButton>
+#include <QSignalBlocker>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTabWidget>
@@ -310,6 +314,25 @@ namespace ks::misc
             {
                 // 规则表里已经有一条启用的全局规则（例如从驱动回读时就带着），
                 // 不重复添加第二条。
+                return;
+            }
+            // 打开前确认：全局监控会把监控模块注入到系统上几乎所有进程。
+            // 用户取消时把开关恢复为关闭，并屏蔽信号避免再次进入本函数。
+            const bool confirmed = ks::ui::confirmDestructiveAction(
+                this,
+                QStringLiteral("clipboard-guard-enable-global-monitor"),
+                ks::i18n::sourceText(QStringLiteral("开启剪贴板全局监控")),
+                ks::i18n::sourceText(QStringLiteral("系统上几乎所有进程")),
+                ks::i18n::sourceText(QStringLiteral(
+                    "监控模块会被注入到系统上几乎所有进程（数量可能达到一两百个），会有一定性能开销。"
+                    "默认只记录不拦截；关闭全局监控后会移除这条全局规则。")));
+            if (!confirmed)
+            {
+                if (m_globalMonitorCheck != nullptr)
+                {
+                    const QSignalBlocker blocker(m_globalMonitorCheck);
+                    m_globalMonitorCheck->setChecked(false);
+                }
                 return;
             }
             ClipboardGuardRule globalRule;
