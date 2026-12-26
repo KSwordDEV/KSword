@@ -522,6 +522,7 @@
     <ClCompile Include="ProcessDock\ProcessCpuCapacityCell.cpp" />
     <ClCompile Include="ProcessDock\ProcessGpuTableView.cpp" />
     <ClCompile Include="ProcessDock\ProcessDock.cpp" />
+    <ClCompile Include="ProcessDock\ProcessDock.Verdict.cpp" />
     <ClCompile Include="ProcessDock\ProcessDock.Icon.cpp" />
     <ClCompile Include="ProcessDock\ProcessDock.ColumnChooser.cpp" />
     <ClCompile Include="ProcessDock\ProcessDock.CrossView.cpp" />

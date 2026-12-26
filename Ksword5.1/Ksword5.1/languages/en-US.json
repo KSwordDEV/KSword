@@ -7948,6 +7948,13 @@
     "notification.copy.log_template": "%1\n%2\n%3\nFile: %4\nFunction: %5\nGUID: %6"
   },
   "source_translations": {
+    "%1 个进程的签名尚未校验": "Signatures of %1 processes not yet verified",
+    "刷新后显示进程判定。": "Process verdicts appear after a refresh.",
+    "在资源管理器中定位进程映像": "Show the process image in File Explorer",
+    "打开该进程的详情窗口": "Open the details window for this process",
+    "无签名 %1": "Unsigned %1",
+    "无签名或只在内核枚举中出现的进程": "Unsigned processes, or processes seen only by kernel enumeration",
+    "本轮只在内核枚举中出现的进程": "Processes seen only by kernel enumeration in this round",
     "%1 个模块尚未检查": "%1 modules not checked yet",
     "刷新模块证据后显示判定。": "Verdicts appear after module evidence is refreshed.",
     "在资源管理器中定位驱动文件": "Show the driver file in File Explorer",

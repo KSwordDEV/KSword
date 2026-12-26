@@ -1197,6 +1197,9 @@
     <ClCompile Include="ProcessDock\ProcessDock.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="ProcessDock\ProcessDock.Verdict.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="ProcessDock\ProcessDock.Icon.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
