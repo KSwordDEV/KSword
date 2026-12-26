@@ -128,6 +128,7 @@
 #include "UI/StandardWidgetTheme.h"
 #include "UI/ThemedSlider.h"
 #include "UI/GlobalUiSearch.h"
+#include "UI/TermGlossary.h"
 #include "UI/MouselessNavigation.h"
 #include "UI/CommandExecutionPopup.h"
 #include "UI/WindowChrome.h"
@@ -7663,6 +7664,8 @@ void MainWindow::initGlobalUiSearchController()
     m_globalUiSearchController->setPageCatalog([readCatalog](ads::CDockWidget* dock) {
         return readCatalog(dock, true);
     }, catalogNavigator, searchCompleteness);
+    // 全局搜索额外收录标题栏菜单项、状态按钮、术语与功能目录别名（它们不在任何 Dock 控件树里）。
+    m_globalUiSearchController->setCommandProvider([this]() { return collectGlobalSearchCommands(); });
     m_pageNavigationBridge->setPageCatalog([readCatalog](ads::CDockWidget* dock) {
         return readCatalog(dock, false);
     }, catalogNavigator);
@@ -8481,10 +8484,52 @@ void MainWindow::initMenus()
     m_windowMenu->setObjectName(QStringLiteral("ksWindowMenu"));
     configureTitleMenuButton(m_windowMenuButton, m_windowMenu);
 
+    // 菜单项稳定名称：功能目录与全局搜索按名称定位这些菜单项（只展开并高亮，不直接执行）。
+    settingsAction->setObjectName(QStringLiteral("ksMenuSettingsAction"));
+    pluginAction->setObjectName(QStringLiteral("ksMenuPluginManagerAction"));
+    kernelHookWizardAction->setObjectName(QStringLiteral("ksMenuKernelHookWizardAction"));
+    rescueAction->setObjectName(QStringLiteral("ksMenuRescueAction"));
+    secureDeskAction->setObjectName(QStringLiteral("ksMenuSecureDeskAction"));
+    shortcutManagerAction->setObjectName(QStringLiteral("ksMenuShortcutManagerAction"));
+    backgroundAction->setObjectName(QStringLiteral("ksMenuBackgroundTasksAction"));
+
+    // ======== 功能目录 ========
+    // 与其它顶级项同一形态的文字按钮；点开弹出分组平铺的全部功能，平时不占任何空间。
+    m_featureCatalogButton = new QToolButton(titleActionContainer);
+    m_featureCatalogButton->setObjectName(QStringLiteral("ksFeatureCatalogButton"));
+    m_featureCatalogButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_featureCatalogButton->setAutoRaise(true);
+    m_featureCatalogButton->setFixedHeight(22);
+    m_featureCatalogButton->setFocusPolicy(Qt::NoFocus);
+    languageManager.bindText(m_featureCatalogButton, QStringLiteral("menu.feature_catalog"), QStringLiteral("目录"));
+    languageManager.bindToolTip(m_featureCatalogButton, QStringLiteral("menu.feature_catalog.tooltip"),
+        QStringLiteral("按用途分组列出全部功能，选中即跳转"));
+    m_featureCatalogPopup = new ks::ui::FeatureCatalogPopup(this);
+    m_featureCatalogPopup->setPageProvider([this]() { return collectFeatureCatalogPages(); });
+    connect(m_featureCatalogButton, &QToolButton::clicked, this, [this]() {
+        m_featureCatalogPopup->toggleAt(m_featureCatalogButton);
+    });
+    connect(m_featureCatalogPopup, &ks::ui::FeatureCatalogPopup::pageRequested, this,
+        [this](const QString& dockKey, const QString& pageId) {
+            navigateToPageTarget(dockKey, pageId, QString());
+        });
+    connect(m_featureCatalogPopup, &ks::ui::FeatureCatalogPopup::menuActionRequested, this,
+        [this](const QString& actionName) { revealMenuAction(actionName); });
+    // 快捷键登记为可在快捷键管理里绑定的应用级动作；默认不占用任何按键，避免与页面快捷键冲突。
+    QAction* const featureCatalogAction = new QAction(ks::i18n::sourceText(QStringLiteral("打开功能目录")), this);
+    featureCatalogAction->setShortcutContext(Qt::ApplicationShortcut);
+    addAction(featureCatalogAction);
+    connect(featureCatalogAction, &QAction::triggered, this, [this]() {
+        m_featureCatalogPopup->toggleAt(m_featureCatalogButton);
+    });
+    shortcuts.bindAction(QStringLiteral("app.feature_catalog"), QStringLiteral("打开功能目录"),
+        QStringLiteral("application"), featureCatalogAction);
+
     titleActionLayout->addWidget(m_optionsMenuButton);
     titleActionLayout->addWidget(m_toolsMenuButton);
     titleActionLayout->addWidget(m_windowMenuButton);
     titleActionLayout->addWidget(m_githubMenuButton);
+    titleActionLayout->addWidget(m_featureCatalogButton);
     QWidget::setTabOrder(m_optionsMenuButton, m_toolsMenuButton);
     QWidget::setTabOrder(m_toolsMenuButton, m_windowMenuButton);
     QWidget::setTabOrder(m_windowMenuButton, m_githubMenuButton);
@@ -8544,6 +8589,7 @@ void MainWindow::initializeWindowDockMenuActions()
     resetLayoutAction->setToolTip(
         ks::i18n::sourceText(QStringLiteral("丢弃自己排的标签顺序与浮动窗口位置，下次启动回到默认布局。")));
     connect(resetLayoutAction, &QAction::triggered, this, &MainWindow::resetDockLayoutToDefault);
+    resetLayoutAction->setObjectName(QStringLiteral("ksMenuResetLayoutAction"));
 }
 
 void MainWindow::resetDockLayoutToDefault()
@@ -8600,7 +8646,8 @@ void MainWindow::refreshTitleActionButtonStyles()
         m_optionsMenuButton,
         m_toolsMenuButton,
         m_githubMenuButton,
-        m_windowMenuButton
+        m_windowMenuButton,
+        m_featureCatalogButton
     };
     for (QToolButton* button : topActionButtonList)
     {
@@ -9746,9 +9793,17 @@ void MainWindow::refreshPrivilegeStatusButtons()
     }
     if (m_r0StatusButton != nullptr)
     {
-        m_r0StatusButton->setToolTip(r0Enabled
-            ? "R0 已启用：KswordARK 驱动服务正在运行（点击卸载）"
-            : "R0 未启用：点击创建并启动 KswordARK 驱动服务");
+        // 悬停提示先给出“R0 是什么”的术语释义，再说当前状态与点击后果；拼接后按当前语言分别翻译。
+        QString r0StateText = ks::i18n::sourceText(QStringLiteral("R0 未启用：点击创建并启动 KswordARK 驱动服务"));
+        if (r0Enabled)
+        {
+            r0StateText = ks::i18n::sourceText(QStringLiteral("R0 已启用：KswordARK 驱动服务正在运行（点击卸载）"));
+        }
+        const QString r0ToolTip = ks::ui::TermDefinition(QStringLiteral("r0")) + QStringLiteral("\n") + r0StateText;
+        if (m_r0StatusButton->toolTip() != r0ToolTip)
+        {
+            m_r0StatusButton->setToolTip(r0ToolTip);
+        }
     }
 
     // 救援实例不能用权限切换重启丢掉私有桌面句柄；只禁用会重启进程的三个按钮。

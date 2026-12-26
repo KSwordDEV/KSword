@@ -50,6 +50,7 @@
 #include <QVariantAnimation>
 
 #include <algorithm>
+#include <limits>
 #include <cmath>
 
 namespace
@@ -842,6 +843,11 @@ namespace ks::ui
         m_pageCatalogSearchCompleteness = std::move(searchCompleteness);
     }
 
+    void GlobalUiSearchController::setCommandProvider(CommandProvider commandProvider)
+    {
+        m_commandProvider = std::move(commandProvider);
+    }
+
     void GlobalUiSearchController::setDockPreparer(DockPreparer dockPreparer)
     {
         m_dockPreparer = std::move(dockPreparer);
@@ -1462,6 +1468,38 @@ namespace ks::ui
                 }
             }
         }
+        // 全局范围先收集命令条目（菜单项、状态按钮、术语、功能目录）：它们不在任何 Dock 控件树里。
+        if (m_activeSearchScope == UiSearchScope::Global && m_commandProvider)
+        {
+            const QVector<UiSearchCommand> commands = m_commandProvider();
+            for (const UiSearchCommand& command : commands)
+            {
+                // 在标题与全部附加文本里找最佳匹配，排序权重取最好的一处。
+                int bestRank = std::numeric_limits<int>::max();
+                QStringList texts = command.searchTexts;
+                texts.prepend(command.title);
+                for (const QString& rawText : texts)
+                {
+                    const QString text = normalizeUiText(rawText);
+                    const int matchIndex = text.indexOf(queryText, 0, Qt::CaseInsensitive);
+                    if (!text.isEmpty() && matchIndex >= 0)
+                    {
+                        bestRank = std::min(bestRank, resolveMatchRank(text, queryText, matchIndex));
+                    }
+                }
+                if (bestRank == std::numeric_limits<int>::max() || !command.activate)
+                {
+                    continue;
+                }
+                UiSearchHit hit;
+                hit.matchedText = normalizeUiText(command.title);
+                hit.pagePathText = normalizeUiText(command.pathText);
+                hit.matchRank = bestRank;
+                hit.commandActivator = command.activate;
+                m_currentHitList.append(std::move(hit));
+            }
+        }
+
         m_nextSearchDockIndex = 0;
         m_searchInProgress = true;
 
@@ -1687,6 +1725,7 @@ namespace ks::ui
     {
         m_currentHitList.erase(std::remove_if(m_currentHitList.begin(), m_currentHitList.end(),
             [](const UiSearchHit& hit) {
+                if (hit.commandActivator) return false; // 命令条目不依赖 Dock 或控件，始终保留。
                 if (hit.navigationRoot || !hit.navigationDescriptorId.isEmpty()) return hit.pageDockWidget.isNull();
                 if (hit.targetWidget.isNull()) return true;
                 if (!hit.targetTableView) return false;
@@ -1961,6 +2000,14 @@ namespace ks::ui
 
         const UiSearchHit hitEntry = m_currentHitList.at(rowIndex);
         if (!hitEntry.navigationEnabled) return;
+        if (hitEntry.commandActivator)
+        {
+            // 命令条目：先收起结果弹层，再交给提供方（菜单项只展开并高亮，不直接执行）。
+            const std::function<void()> activator = hitEntry.commandActivator;
+            dismissPopup();
+            activator();
+            return;
+        }
         const QPointer<GlobalUiSearchController> lifetime(this);
         if (hitEntry.targetTableView) {
             const QPointer<QTableView> table(hitEntry.targetTableView);

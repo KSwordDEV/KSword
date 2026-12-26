@@ -13,6 +13,7 @@
 #include "../UI/StructuredFieldView.h"
 #include "../UI/ImmutableValueTable.h"
 #include "../ProcessDock/HotkeyClearController.h"
+#include "../UI/PageNavigationCatalog.h"
 
 #include <QWidget>
 #include <QStringList>
@@ -53,6 +54,13 @@ public:
     ~WindowDock() override;
 
     void focusWindowsByPids(const QVector<quint32>& processIds);
+
+    // navigationCatalog 作用：返回“窗口”Dock 的页面目录（8 个一级页签，窗口列表下挂内嵌的两页）。
+    // 入参 existing：已创建的 WindowDock，为空时返回冷目录（只含标题与 id）。
+    static ks::ui::PageNavigationCatalog navigationCatalog(const WindowDock* existing = nullptr);
+
+    // activateNavigationDescriptor 作用：按目录 id 切到对应页签，返回实际页面；id 无效或页签不可用时返回空。
+    QWidget* activateNavigationDescriptor(const QString& id);
 
     // 从杂项等入口进入唯一的热键管理页；仅切页，不启动第二份扫描。
     QWidget* activateHotkeyManagement();

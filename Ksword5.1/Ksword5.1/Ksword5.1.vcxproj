@@ -840,6 +840,11 @@
     <ClCompile Include="Framework\WindowsDriverPolicy.cpp" />
     <ClCompile Include="UI\UIBaseFunction.cpp" />
     <ClCompile Include="WelcomeDock\WelcomeDock.cpp" />
+    <ClCompile Include="UI\FeatureCatalog.cpp" />
+    <ClCompile Include="UI\FeatureCatalogPopup.cpp" />
+    <ClCompile Include="UI\TermGlossary.cpp" />
+    <ClCompile Include="MainWindow.FeatureCatalog.cpp" />
+    <ClCompile Include="WindowDock\WindowDockNavigation.cpp" />
     <ClCompile Include="WelcomeDock\WelcomeDock.SystemInfo.cpp" />
     <ClCompile Include="WelcomeDock\HomeHealthLightChecks.cpp" />
     <ClCompile Include="WelcomeDock\HomeHealthDeepChecks.cpp" />
@@ -1545,6 +1550,8 @@
     <ClInclude Include="UI\ThemePreviewWidget.h" />
     <ClInclude Include="UI\StartupSplashPreview.h" />
     <ClInclude Include="UI\ThemeStatusRole.h" />
+    <ClInclude Include="UI\FeatureCatalog.h" />
+    <ClInclude Include="UI\TermGlossary.h" />
     <ClInclude Include="UI\VerdictPresentation.h" />
     <ClInclude Include="UI\CollectionSummaryLine.h" />
     <ClInclude Include="WelcomeDock\HomeHealthTypes.h" />
@@ -1585,6 +1592,7 @@
     <ClInclude Include="WindowDock\WindowGuiHandleTab.h" />
     <ClInclude Include="WindowDock\WindowTimerTab.h" />
     <QtMoc Include="WelcomeDock\WelcomeDock.h" />
+    <QtMoc Include="UI\FeatureCatalogPopup.h" />
     <QtMoc Include="WelcomeDock\HomeHealthPanel.h" />
     <QtMoc Include="UI\VerdictSummaryCard.h" />
     <ClInclude Include="ArkDriverClient\ArkDriverClient.h" />

@@ -27,6 +27,7 @@
 #include <QPixmap>
 #include <QColor>
 #include <QToolButton>
+#include "UI/FeatureCatalogPopup.h" // 功能目录弹层：PageRecord 作为成员函数返回类型需要完整定义。
 
 #include <functional>
 #include <atomic>
@@ -79,6 +80,7 @@ namespace ks::ui
     class PageNavigationBridge; // Taskbar 页面目录与跨进程导航服务。
     class McpLocalBridge; // 显式启动的本地 MCP Qt 对象桥。
     class CommandExecutionPopup; // 前置声明：标题栏 CMD 命令选项弹层。
+    struct UiSearchCommand; // 前置声明：全局搜索的命令条目（菜单项、状态按钮、术语、目录）。
     struct CommandExecutionOptions; // 前置声明：CMD 命令启动选项快照。
     class NotificationCardManager;
     class ShortcutManagerDialog;
@@ -588,6 +590,22 @@ private:
     // - 入参 dockWidget：主功能 Dock；返回内容控件，未创建或不认识时为 nullptr。
     QWidget* navigationContentForDock(ads::CDockWidget* dockWidget) const;
 
+    // collectFeatureCatalogPages 作用：
+    // - 汇总各主功能 Dock 已登记的页面目录（只读目录值，不创建页面），供功能目录校验与“全部页面”使用；
+    // - 返回：每个 Dock 一条根记录 + 每个已登记页面一条记录。
+    QVector<ks::ui::FeatureCatalogPopup::PageRecord> collectFeatureCatalogPages() const;
+
+    // revealMenuAction 作用：
+    // - 按 objectName 找到标题栏菜单里的动作，展开其所在菜单并高亮该项，由用户确认执行；
+    // - 入参 actionObjectName：菜单动作的 objectName；找不到时不做任何事。
+    void revealMenuAction(const QString& actionObjectName);
+
+    // collectGlobalSearchCommands 作用：
+    // - 生成全局搜索的命令条目：标题栏菜单项、右侧状态按钮、术语释义与功能目录短名；
+    // - 调用方式：GlobalUiSearchController 每次全局搜索开始时调用；
+    // - 返回：命令条目列表（激活时菜单项只展开并高亮，不直接执行）。
+    QVector<ks::ui::UiSearchCommand> collectGlobalSearchCommands();
+
     // syncCustomTitleBarMaximizedState 作用：
     // - 统一计算主窗口“是否处于最大化态”并刷新标题栏第二按钮图标；
     // - 兼容 Qt 状态与 Win32 Zoomed 状态，避免切换瞬间图标不一致。
@@ -843,6 +861,8 @@ private:
     QMenu* m_githubMenu = nullptr;               // m_githubMenu：项目主页/发行版/问题反馈。
     QToolButton* m_windowMenuButton = nullptr;   // m_windowMenuButton：标题栏“窗口”顶级菜单。
     QMenu* m_windowMenu = nullptr;               // m_windowMenu：辅助 Dock 显示/隐藏复选菜单与日志输出窗口。
+    QToolButton* m_featureCatalogButton = nullptr;            // m_featureCatalogButton：标题栏“目录”入口。
+    ks::ui::FeatureCatalogPopup* m_featureCatalogPopup = nullptr; // m_featureCatalogPopup：功能目录弹层。
     QToolButton* m_toolsMenuButton = nullptr;    // m_toolsMenuButton：标题栏"工具"顶级菜单。
     QMenu* m_toolsMenu = nullptr;                // m_toolsMenu：内核 Hook 向导等高级实验工具的入口。
     QPushButton* m_uiAccessStatusButton = nullptr; // m_uiAccessStatusButton：触发 UIAccess fallback 或降级回普通实例的入口。

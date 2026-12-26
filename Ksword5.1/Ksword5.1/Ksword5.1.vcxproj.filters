@@ -1393,6 +1393,21 @@
     <ClCompile Include="WelcomeDock\WelcomeDock.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="UI\FeatureCatalog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\FeatureCatalogPopup.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\TermGlossary.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="MainWindow.FeatureCatalog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="WindowDock\WindowDockNavigation.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="WelcomeDock\WelcomeDock.SystemInfo.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -3432,6 +3447,9 @@
     <QtMoc Include="WelcomeDock\WelcomeDock.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <QtMoc Include="UI\FeatureCatalogPopup.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
     <QtMoc Include="WelcomeDock\HomeHealthPanel.h">
       <Filter>Header Files</Filter>
     </QtMoc>
@@ -4257,6 +4275,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UI\ThemeStatusRole.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\FeatureCatalog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\TermGlossary.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UI\VerdictPresentation.h">
