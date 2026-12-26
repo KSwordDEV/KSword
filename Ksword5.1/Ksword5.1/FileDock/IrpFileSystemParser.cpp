@@ -10,7 +10,6 @@
 // ============================================================
 
 #include "../ArkDriverClient/ArkDriverClient.h"
-#include "../Internationalization/LanguageManager.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -458,12 +457,13 @@ bool ks::file::IrpFileSystemParser::enumerateDirectory(
     }
     if (sourceDetailOut != nullptr)
     {
-        // sourceDetail 是日志/旧调用点的完整展示串；IRP UI 另用模板与参数重译，
-        // 但这里也保持当前语言，避免完整串再次落入 displayText 的中文残留。
-        QString detailText = ks::i18n::sourceText(sourceTemplate);
+        // 解析在后台线程执行，禁止在这里读 LanguageManager 的实时语言状态；
+        // 这里只产出源语言完整串供日志/兼容调用，界面展示一律用模板与参数
+        // 在 GUI 线程重新翻译后组合。
+        QString detailText = sourceTemplate;
         for (const QString& arg : sourceArgs)
         {
-            detailText = detailText.arg(ks::i18n::displayText(arg));
+            detailText = detailText.arg(arg);
         }
         *sourceDetailOut = detailText;
     }

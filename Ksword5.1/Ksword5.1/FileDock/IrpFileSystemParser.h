@@ -34,8 +34,8 @@ namespace ks::file
         QStringList comparisonIncompleteReasons; // 固定原因片段，由 UI 翻译后拼接。
         QString comparisonFailureTemplate; // 对照失败模板（含 %1），为空表示非通信/语义失败。
         QString comparisonFailureDetail;   // comparisonFailureTemplate 的 %1 参数。
-        QString sourceDetailTemplate;      // 来源摘要模板，由 UI 翻译后填入参数。
-        QStringList sourceDetailArgs;      // sourceDetailTemplate 的 %1..%N 参数（源语言）。
+        QString sourceDetailTemplate;      // 来源摘要模板（源语言），只由 GUI 线程翻译后填入参数。
+        QStringList sourceDetailArgs;      // sourceDetailTemplate 的 %1..%N 参数（源语言，后台线程不翻译）。
         QString bypassDriverName;           // 接收绕过层请求的驱动名。
         QString topLayerDriverName;         // 接收栈顶请求的驱动名。
     };
