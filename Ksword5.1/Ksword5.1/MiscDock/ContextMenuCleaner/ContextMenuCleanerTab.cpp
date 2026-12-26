@@ -833,16 +833,24 @@ void ContextMenuCleanerTab::deleteSelectedEntries(const MenuArea area)
         ? QStringLiteral("\n\n高风险警告：其中 %1 项位于 HKLM，修改会影响所有用户，错误删除可能使协议、应用入口或系统功能失效。KSword 不限制此操作，但只应在确认目标属于第三方软件时继续；恢复 HKLM 备份需要管理员权限。")
             .arg(machineScopeTargetCount)
         : QString();
+    QString nonUrlPreviewText = previewText;
+    if (machineScopeTargetCount > 0)
+    {
+        nonUrlPreviewText = ks::i18n::sourceText(QStringLiteral(
+            "高风险警告：其中 %1 项位于 HKLM，修改会影响所有用户，错误删除可能使协议、应用入口或系统功能失效。KSword 不限制此操作，但只应在确认目标属于第三方软件时继续。"))
+            .arg(machineScopeTargetCount);
+        nonUrlPreviewText += QStringLiteral("\n\n");
+        nonUrlPreviewText += previewText;
+    }
     const QString confirmationText = area == MenuArea::UrlBinding
         ? QStringLiteral("将删除 %1 个 URL 绑定注册表子树。删除前会自动备份，可通过“恢复上次删除”还原。%2\n\n%3%4")
             .arg(targetPaths.size())
             .arg(machineScopeWarning)
             .arg(previewText)
             .arg(moreText)
-        : QStringLiteral("将删除 %1 个注册表子树或值。此操作不会自动备份，删除后通常需要重启 Explorer 或相关程序才会完全生效。\n\n%2%3")
-            .arg(targetPaths.size())
-            .arg(previewText)
-            .arg(moreText);
+        // 非 URL 绑定分支同样提示 HKLM 影响所有用户；此分支不做备份，因此警告里不提“恢复备份”。
+        : ks::i18n::sourceText(QStringLiteral("将删除 %1 个注册表子树或值。此操作不会自动备份，删除后通常需要重启 Explorer 或相关程序才会完全生效。\n\n%2%3"))
+            .arg(QString::number(targetPaths.size()), nonUrlPreviewText, moreText);
     if (!beginShellAction()) return;
     const auto confirmButton = QMessageBox::warning(this,
         QStringLiteral("确认删除注册表项目"), confirmationText,

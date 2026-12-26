@@ -10,6 +10,7 @@
 #include "../UI/DriverLoadFailureDialog.h"
 #include "../MemoryDock/MemoryAccessBackend.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
+#include "../Framework/DestructiveActionConfirmation.h"
 #include "../OnlineScan/SandboxUploadActions.h"
 #include "../UI/IntegrityRiskPresentation.h"
 #include "../UI/TableInteractionSupport.h"
@@ -2142,6 +2143,8 @@ void DriverDock::showServiceTableContextMenu(const QPoint& localPosition)
 
     QMenu contextMenu(this);
     contextMenu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    // QMenu 默认不显示 QAction 的 tooltip；下列卸载项的风险说明与禁用原因都写在 tooltip 里。
+    contextMenu.setToolTipsVisible(true);
     QAction* fillObjectNameAction = contextMenu.addAction(
         QIcon(":/Icon/process_details.svg"),
         driverText("driver.menu.fill_driver_object", QStringLiteral("填充 DriverObject 名称")));
@@ -2260,8 +2263,52 @@ void DriverDock::showServiceTableContextMenu(const QPoint& localPosition)
             selectedCleanupServicePath);
         return;
     }
+    // 目标 DriverObject 名称与 forceUnloadDriverFromServiceRow 的推导规则一致：\Driver\<服务短名>。
+    const QString selectedDriverObjectTargetText =
+        QStringLiteral("\\Driver\\%1").arg(selectedCleanupServiceName);
+    // serviceRowStillMatches 用途：
+    // - 确认框是模态的，期间服务列表可能被异步刷新重排；
+    // - 强制卸载按行号重新读取服务名，执行前核对该行仍是确认框里显示的服务；
+    // - 不一致时提示并返回 false，避免把内核卸载打到另一个驱动上。
+    const auto serviceRowStillMatches = [this, selectedServiceRowIndex, selectedCleanupServiceName]() -> bool
+    {
+        // currentNameItem 用途：确认结束后该行当前的服务名单元格。
+        const QTableWidgetItem* currentNameItem =
+            (m_serviceTable != nullptr && selectedServiceRowIndex < m_serviceTable->rowCount())
+            ? m_serviceTable->item(selectedServiceRowIndex, 0)
+            : nullptr;
+        const bool rowMatched = currentNameItem != nullptr
+            && currentNameItem->data(Qt::UserRole).toString().trimmed() == selectedCleanupServiceName;
+        if (!rowMatched)
+        {
+            QMessageBox::warning(
+                this,
+                ks::i18n::sourceText(QStringLiteral("目标已变化")),
+                ks::i18n::sourceText(QStringLiteral(
+                    "确认期间驱动列表已刷新，选中行对应的驱动已经变化。本次操作已取消，请重新选择目标后再试。")));
+        }
+        return rowMatched;
+    };
     if (selectedAction == forceUnloadAction)
     {
+        // 直接调用第三方 DriverUnload 会绕过 SCM/PnP 生命周期，执行前必须确认目标。
+        if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("driver-direct-unload-call"),
+            ks::i18n::sourceText(QStringLiteral("直接调用 DriverUnload")),
+            ks::i18n::sourceText(QStringLiteral("服务 %1（DriverObject：%2）"))
+                .arg(selectedSearchServiceName, selectedDriverObjectTargetText),
+            ks::i18n::sourceText(QStringLiteral(
+                "将跳过 SCM/ZwUnloadDriver，在内核中直接调用该驱动的 DriverUnload。"
+                "目标驱动若仍有 IRP 在处理、线程在运行或回调未注销，可能立即或延迟蓝屏。"
+                "此操作不可撤销，请确认目标无误后再继续。"))))
+        {
+            return;
+        }
+        if (!serviceRowStillMatches())
+        {
+            return;
+        }
         forceUnloadDriverFromServiceRow(selectedRows.front().row(), false);
         return;
     }
@@ -2270,12 +2317,15 @@ void DriverDock::showServiceTableContextMenu(const QPoint& localPosition)
         const QMessageBox::StandardButton confirmResult = QMessageBox::warning(
             this,
             driverText("driver.confirm.destructive_unload.title", QStringLiteral("DriverObject 强拆")),
+            ks::i18n::sourceText(QStringLiteral("目标驱动：服务 %1（DriverObject：%2）"))
+                .arg(selectedSearchServiceName, selectedDriverObjectTargetText) +
+            QStringLiteral("\n\n") +
             driverText(
                 "driver.confirm.destructive_unload.body",
                 QStringLiteral("该操作会绕过 SCM/PnP 生命周期，并严格按以下顺序执行：\n\n1. 将 MajorFunction/FastIo 改为拒绝入口\n2. 强制终止并等待该驱动镜像内的所有系统线程退出\n3. 调用 DriverObject->DriverUnload（若存在）\n4. 解除上下层设备关联并删除全部 DeviceObject，直至 DriverObject->DeviceObject 为空\n\n任一线程无法确认退出时不会继续调用 DriverUnload。该操作可能立即导致蓝屏，仅用于恶意驱动处置。\n\n是否继续？")),
             QMessageBox::Yes | QMessageBox::No,
             QMessageBox::No);
-        if (confirmResult == QMessageBox::Yes)
+        if (confirmResult == QMessageBox::Yes && serviceRowStillMatches())
         {
             forceUnloadDriverFromServiceRow(selectedRows.front().row(), true);
         }
@@ -2753,6 +2803,8 @@ void DriverDock::showModuleTableContextMenu(const QPoint& localPosition)
 
     QMenu contextMenu(this);
     contextMenu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    // QMenu 默认不显示 QAction 的 tooltip；下列 Dump/卸载/致盲项的风险说明与禁用原因都写在 tooltip 里。
+    contextMenu.setToolTipsVisible(true);
     QAction* refreshEvidenceAction = contextMenu.addAction(
         QIcon(":/Icon/process_refresh.svg"),
         driverText("driver.menu.refresh_module_evidence", QStringLiteral("刷新模块证据聚合")));
@@ -3078,9 +3130,54 @@ void DriverDock::showModuleTableContextMenu(const QPoint& localPosition)
             true);
         return;
     }
+    // 模块基址类卸载的目标描述：模块名、基址与镜像路径均取自菜单弹出前的快照。
+    const QString selectedModuleTargetText =
+        ks::i18n::sourceText(QStringLiteral("模块 %1（基址 %2）\n路径：%3"))
+            .arg(selectedModuleName,
+                formatCompactAddress(selectedModuleBase),
+                selectedModulePath);
+    // moduleRowStillMatches 用途：
+    // - 确认框是模态的，期间模块列表可能被异步刷新重排；
+    // - 按基址卸载会按行号重新读取基址，执行前核对该行仍是确认框里显示的模块；
+    // - 不一致时提示并返回 false，避免把内核卸载打到另一个模块上。
+    const auto moduleRowStillMatches = [this, selectedRowIndex, selectedModuleBase]() -> bool
+    {
+        // currentBaseItem 用途：确认结束后该行当前的基址单元格（UserRole 存放数值基址）。
+        const QTableWidgetItem* currentBaseItem =
+            (m_moduleTable != nullptr && selectedRowIndex < m_moduleTable->rowCount())
+            ? m_moduleTable->item(selectedRowIndex, 1)
+            : nullptr;
+        const bool rowMatched = currentBaseItem != nullptr
+            && currentBaseItem->data(Qt::UserRole).toULongLong() == selectedModuleBase;
+        if (!rowMatched)
+        {
+            QMessageBox::warning(
+                this,
+                ks::i18n::sourceText(QStringLiteral("目标已变化")),
+                ks::i18n::sourceText(QStringLiteral(
+                    "确认期间驱动列表已刷新，选中行对应的驱动已经变化。本次操作已取消，请重新选择目标后再试。")));
+        }
+        return rowMatched;
+    };
     if (selectedAction == forceCleanupByBaseAction)
     {
-        // 普通模块基址清理不需要二次确认，直接复用当前选中行。
+        // 按基址反查后直接调用第三方 DriverUnload，同样绕过 SCM/PnP 生命周期，执行前确认目标。
+        if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("driver-direct-unload-call-by-base"),
+            ks::i18n::sourceText(QStringLiteral("按模块基址直接调用 DriverUnload")),
+            selectedModuleTargetText,
+            ks::i18n::sourceText(QStringLiteral(
+                "将按模块基址反查 DriverObject，跳过系统卸载路径，在内核中直接调用该驱动的 DriverUnload。"
+                "目标驱动若仍有 IRP 在处理、线程在运行或回调未注销，可能立即或延迟蓝屏。"
+                "此操作不可撤销，请确认目标无误后再继续。"))))
+        {
+            return;
+        }
+        if (!moduleRowStillMatches())
+        {
+            return;
+        }
         forceUnloadDriverFromModuleRow(selectedRows.front().row(), false, false);
         return;
     }
@@ -3092,12 +3189,15 @@ void DriverDock::showModuleTableContextMenu(const QPoint& localPosition)
         const QMessageBox::StandardButton confirmResult = QMessageBox::warning(
             this,
             driverText("driver.confirm.deep_cleanup.title", QStringLiteral("R0 强力清理")),
+            ks::i18n::sourceText(QStringLiteral("目标驱动：%1"))
+                .arg(selectedModuleTargetText) +
+            QStringLiteral("\n\n") +
             driverText(
                 "driver.confirm.deep_cleanup.body",
                 QStringLiteral("该操作会按模块基址反查 DriverObject，并执行完整强拆：封 MajorFunction、终止并等待目标驱动线程、清理可验证回调、调用 DriverUnload、解除并删除全部设备对象。\n\n不会摘 PsLoadedModuleList，但可能立即导致系统崩溃。\n\n是否继续？")),
             QMessageBox::Yes | QMessageBox::No,
             QMessageBox::No);
-        if (confirmResult == QMessageBox::Yes)
+        if (confirmResult == QMessageBox::Yes && moduleRowStillMatches())
         {
             forceUnloadDriverFromModuleRow(selectedRows.front().row(), true, true);
         }
@@ -4934,6 +5034,20 @@ void DriverDock::deleteSelectedDriverService()
         warn << operationEvent
             << driverText("driver.log.delete.empty_name", QStringLiteral("[DriverDock] 删除失败：服务名为空。"))
             << eol;
+        return;
+    }
+
+    // 删除服务注册不可撤销：在置忙标记、禁用按钮和派发后台任务之前确认，取消时无需任何回滚。
+    if (!ks::ui::confirmDestructiveAction(
+        this,
+        QStringLiteral("driver-service-delete"),
+        ks::i18n::sourceText(QStringLiteral("删除驱动服务注册")),
+        ks::i18n::sourceText(QStringLiteral("驱动服务 %1")).arg(serviceNameText),
+        ks::i18n::sourceText(QStringLiteral(
+            "将先向该服务发送停止请求（最长等待 4 秒），随后删除它在服务控制管理器中的注册，"
+            "注册表中的对应服务项会被删除。此操作不可撤销，之后需要重新注册才能再次加载该驱动；"
+            "驱动 .sys 文件不会被删除。若驱动未能停止，服务会被标记为待删除，可能需要重启后才会真正移除。"))))
+    {
         return;
     }
 

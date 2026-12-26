@@ -1033,6 +1033,8 @@ void KernelDescriptorTableTab::showCopyMenu(const QPoint& position)
     const QModelIndex index = m_table->indexAt(position);
     const int row = index.isValid() ? index.row() : m_table->currentRow();
     QMenu menu(this);
+    // QMenu 默认不显示 QAction 的 tooltip；本菜单部分动作的说明或不可用原因写在 tooltip 里。
+    menu.setToolTipsVisible(true);
     QAction* copyCell = menu.addAction(kernelText("kernel.descriptor.copy.cell", QStringLiteral("复制单元格")));
     // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
     ks::ui::SetTableContextActionRole(copyCell, ks::ui::TableContextActionRole::CopyCell);

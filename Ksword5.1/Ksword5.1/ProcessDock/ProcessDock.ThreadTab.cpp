@@ -13,6 +13,7 @@
 #include "../Internationalization/LanguageManager.h"
 
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../Framework/DestructiveActionConfirmation.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../theme.h"
 
@@ -2445,6 +2446,22 @@ void ProcessDock::executeTerminateDriverThreadAction(const unsigned long termina
         return;
     }
 
+    // 取消时直接返回：线程右键菜单在动作返回后统一 clearThreadContextActionBinding()。
+    if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("thread-termination-driver"),
+            ks::i18n::contextText(
+                QStringLiteral("process.thread.driver_terminate.result.title"),
+                QStringLiteral("强制结束驱动线程")),
+            ks::i18n::sourceText(QStringLiteral("System (PID 4) 的驱动线程 TID %1；起始地址 0x%2"))
+                .arg(threadRecord.threadId)
+                .arg(startAddress, 0, 16),
+            ks::i18n::sourceText(QStringLiteral(
+                "强制结束内核驱动线程不可逆且极其危险：可能使磁盘、网络或安全组件失效，导致系统死锁或立即蓝屏，所有未保存的数据都会丢失。仅在已保存工作且可强制重启时继续。"))))
+    {
+        return;
+    }
+
     kLogEvent actionEvent;
     const ksword::ark::DriverClient driverClient;
     const ksword::ark::IoResult result = driverClient.controlDriverThread(
@@ -2523,8 +2540,27 @@ void ProcessDock::executeExperimentalFirmwareRebootAction()
 
 void ProcessDock::executeTerminateThreadAction()
 {
-    const ks::process::SystemThreadRecord* threadRecord = selectedThreadRecord();
-    if (threadRecord == nullptr)
+    const ks::process::SystemThreadRecord* selectedThread = selectedThreadRecord();
+    if (selectedThread == nullptr)
+    {
+        return;
+    }
+    // 确认框是模态的，期间线程列表可能刷新并重建缓存；先复制记录，避免确认后访问失效指针。
+    const ks::process::SystemThreadRecord threadRecordCopy = *selectedThread;
+    const ks::process::SystemThreadRecord* const threadRecord = &threadRecordCopy;
+
+    // 取消时直接返回：线程右键菜单在动作返回后统一 clearThreadContextActionBinding()。
+    const QString ownerProcessName = QString::fromStdString(threadRecord->ownerProcessName).trimmed();
+    if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("thread-termination-r3"),
+            ks::i18n::sourceText(QStringLiteral("结束线程")),
+            ks::i18n::sourceText(QStringLiteral("线程 TID %1；所属进程 %2（PID %3）"))
+                .arg(QString::number(threadRecord->threadId),
+                     ownerProcessName.isEmpty() ? QStringLiteral("-") : ownerProcessName,
+                     QString::number(threadRecord->ownerPid)),
+            ks::i18n::sourceText(QStringLiteral(
+                "强制结束线程不可逆：线程持有的锁和资源不会被释放，所属进程可能卡死、崩溃或丢失未保存的数据。"))))
     {
         return;
     }
@@ -2553,6 +2589,24 @@ void ProcessDock::executeR0TerminateThreadAction()
         return;
     }
     const ks::process::SystemThreadRecord threadRecord = *selectedThread;
+
+    // 取消时直接返回：线程右键菜单在动作返回后统一 clearThreadContextActionBinding()。
+    const QString ownerProcessName = QString::fromStdString(threadRecord.ownerProcessName).trimmed();
+    if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("thread-termination-r0"),
+            ks::i18n::contextText(
+                QStringLiteral("process.thread.r0_terminate.result.title"),
+                QStringLiteral("R0结束线程")),
+            ks::i18n::sourceText(QStringLiteral("线程 TID %1；所属进程 %2（PID %3）"))
+                .arg(QString::number(threadRecord.threadId),
+                     ownerProcessName.isEmpty() ? QStringLiteral("-") : ownerProcessName,
+                     QString::number(threadRecord.ownerPid)),
+            ks::i18n::sourceText(QStringLiteral(
+                "通过 R0 驱动强制结束线程，操作不可逆且可绕过进程保护：线程持有的锁和资源不会被释放，所属进程可能卡死、崩溃或丢失未保存的数据；选错目标还可能导致系统不稳定或蓝屏。"))))
+    {
+        return;
+    }
 
     kLogEvent actionEvent;
     const ksword::ark::DriverClient driverClient;

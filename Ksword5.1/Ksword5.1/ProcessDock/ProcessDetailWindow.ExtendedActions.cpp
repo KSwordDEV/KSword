@@ -190,6 +190,20 @@ void ProcessDetailWindow::executeTerminateProcessComboAction()
 {
     const auto targetPid = m_baseRecord.pid;
     const auto creationTime = m_baseRecord.creationTime100ns;
+    // 与进程列表“R3 结束进程”同为组合方法链，共用同一抑制键。
+    const QString detailProcessName = QString::fromStdString(m_baseRecord.processName).trimmed();
+    if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("process-termination-r3"),
+            ks::i18n::sourceText(QStringLiteral("结束进程(组合方法链)")),
+            ks::i18n::sourceText(QStringLiteral("进程 %1（PID %2）"))
+                .arg(detailProcessName.isEmpty() ? QStringLiteral("-") : detailProcessName,
+                     QString::number(targetPid)),
+            ks::i18n::sourceText(QStringLiteral(
+                "结束进程不可逆：目标进程中未保存的数据会丢失。结束系统关键进程可能导致系统不稳定或蓝屏。"))))
+    {
+        return;
+    }
     const kLogEvent actionEvent;
     submitDetailAction(QStringLiteral("结束进程(组合方法链)"), actionEvent,
         [targetPid, creationTime, actionEvent]() -> DetailActionResult
@@ -381,6 +395,22 @@ void ProcessDetailWindow::executeR0TerminateProcessAction()
     // R0 结束进程：
     // - 通过 ArkDriverClient 封装控制设备访问；
     // - exitStatus 固定为 1，与列表右键入口保持一致。
+    // - “R0结束进程”按钮与结束方案下拉框的 R0 项都走这里；确认文案与抑制键沿用列表页 R0 入口。
+    const QString detailProcessName = QString::fromStdString(m_baseRecord.processName).trimmed();
+    if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("process-termination-r0"),
+            ks::i18n::contextText(
+                QStringLiteral("process.menu.r0_terminate"),
+                QStringLiteral("R0结束进程")),
+            ks::i18n::sourceText(QStringLiteral("进程 %1（PID %2）"))
+                .arg(detailProcessName.isEmpty() ? QStringLiteral("-") : detailProcessName,
+                     QString::number(m_baseRecord.pid)),
+            ks::i18n::sourceText(QStringLiteral(
+                "R0 结束操作不可逆，可能造成数据丢失、系统不稳定或蓝屏。请确认目标无误后再继续。"))))
+    {
+        return;
+    }
     kLogEvent actionEvent;
     warn << actionEvent
         << "[ProcessDetailWindow] executeR0TerminateProcessAction: pid="

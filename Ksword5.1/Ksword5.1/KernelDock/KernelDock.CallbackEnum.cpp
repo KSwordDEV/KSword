@@ -2933,6 +2933,8 @@ void KernelDock::showCallbackEnumContextMenu(const QPoint& localPosition)
 
     QMenu contextMenu(this);
     contextMenu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    // QMenu 默认不显示 QAction 的 tooltip；本菜单部分动作的说明或不可用原因写在 tooltip 里。
+    contextMenu.setToolTipsVisible(true);
 
     QAction* refreshAction = contextMenu.addAction(
         QIcon(":/Icon/process_refresh.svg"),
@@ -3006,6 +3008,8 @@ void KernelDock::showCallbackEnumContextMenu(const QPoint& localPosition)
         kernelText("kernel.callback.enum.menu.hvm_watch",
                    QStringLiteral("HVM 监视：下一次访问")));
     watchMenu->setStyleSheet(KswordTheme::ContextMenuStyle());
+    // QMenu 默认不显示 QAction 的 tooltip；本菜单部分动作的说明或不可用原因写在 tooltip 里。
+    watchMenu->setToolTipsVisible(true);
     QAction* watchRoutineWriteAction = watchMenu->addAction(
         kernelText("kernel.callback.enum.menu.hvm_watch.routine_write",
                    QStringLiteral("写入这个回调例程（改代码）")));

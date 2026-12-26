@@ -7,6 +7,7 @@
 #include "../UI/TableContextMenu.h"
 #include "MonitorDock.h"
 #include "../Framework/BackgroundTaskRegistry.h"
+#include "../Framework/DestructiveActionConfirmation.h"
 #include "../UI/CompleteExport.h"
 #include "MonitorNavigationSchema.h"
 #include "../../../shared/ui/KsPainterChart.h"
@@ -11211,6 +11212,28 @@ void MonitorDock::stopSelectedEtwSessions()
     {
         return;
     }
+
+    // 结束 ETW 会话会让依赖它的系统组件（事件日志、安全软件、诊断等）停止接收事件，执行前确认。
+    QStringList previewNameList = sessionNameList.mid(0, 10);
+    QString targetDescription = previewNameList.join(QStringLiteral("、"));
+    if (sessionNameList.size() > previewNameList.size())
+    {
+        targetDescription = ks::i18n::sourceText(QStringLiteral("%1 等共 %2 个会话"))
+            .arg(targetDescription)
+            .arg(sessionNameList.size());
+    }
+    if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("etw-session-stop"),
+            ks::i18n::sourceText(QStringLiteral("结束 ETW 会话")),
+            targetDescription,
+            ks::i18n::sourceText(QStringLiteral(
+                "会话结束后，依赖它的程序或系统组件（如事件日志、安全软件、诊断服务）将停止接收这些事件，"
+                "直到对应程序或服务重新创建会话。部分系统会话要重启相关服务或重启电脑才会恢复。"))))
+    {
+        return;
+    }
+
     // 会话名称在活动会话中唯一；按名称从本轮枚举快照补齐 ControlTrace 的 GUID。
     QHash<QString, GUID> sessionGuidByName;
     for (const EtwSessionEntry& entry : m_etwSessions)

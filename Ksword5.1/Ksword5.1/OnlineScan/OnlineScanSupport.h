@@ -87,6 +87,21 @@ namespace ks::online_scan
     // 返回：无。
     void showMissingApiKeyDialog(QWidget* parentWidget, const QString& serviceName);
 
+    // confirmSampleUpload 作用：
+    // - 把完整样本文件上传到第三方在线扫描服务之前征求用户同意；
+    // - 默认按钮是“取消”；用户同意并勾选“不再询问”后按服务名持久保存，之后直接放行；
+    // - 只弹窗，不发起任何网络请求。
+    // 入参 parentWidget：弹窗父窗口，可为空。
+    // 入参 serviceName：服务名称，如 VirusTotal；同时作为持久化键的一部分。
+    // 入参 filePath：将要上传的文件路径。
+    // 入参 sharingNotice：该服务如何保存、共享上传样本的说明。
+    // 返回：true=用户同意上传；false=用户取消。
+    bool confirmSampleUpload(
+        QWidget* parentWidget,
+        const QString& serviceName,
+        const QString& filePath,
+        const QString& sharingNotice);
+
     // showErrorDialog 作用：
     // - 用统一主题弹出在线扫描错误；
     // - 适用于本地校验、上传失败、轮询超时等场景。

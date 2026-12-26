@@ -171,6 +171,19 @@ void ProcessDetailWindow::executeSingleTerminateMethodAction(const std::size_t m
     const auto targetPid = m_baseRecord.pid;
     const auto creationTime = m_baseRecord.creationTime100ns;
     const QString title = QString::fromUtf8(methods[methodIndex].methodName);
+    const QString detailProcessName = QString::fromStdString(m_baseRecord.processName).trimmed();
+    if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("process-termination-single-method"),
+            title,
+            ks::i18n::sourceText(QStringLiteral("进程 %1（PID %2）"))
+                .arg(detailProcessName.isEmpty() ? QStringLiteral("-") : detailProcessName,
+                     QString::number(targetPid)),
+            ks::i18n::sourceText(QStringLiteral(
+                "结束进程不可逆：目标进程中未保存的数据会丢失。此项只执行所选的一种方法一次，失败时不会自动尝试其他方法。"))))
+    {
+        return;
+    }
     const kLogEvent actionEvent;
     submitDetailAction(title, actionEvent, [targetPid, creationTime, methodIndex]
     {
@@ -384,6 +397,18 @@ void ProcessDetailWindow::executeDriverThreadAction(
         resultTitle = ks::i18n::contextText(
             QStringLiteral("process.thread.driver_terminate.result.title"),
             QStringLiteral("强制结束驱动线程"));
+        if (!ks::ui::confirmDestructiveAction(
+                this,
+                QStringLiteral("thread-termination-driver"),
+                resultTitle,
+                ks::i18n::sourceText(QStringLiteral("System (PID 4) 的驱动线程 TID %1；起始地址 0x%2"))
+                    .arg(selectedThread.threadId)
+                    .arg(startAddress, 0, 16),
+                ks::i18n::sourceText(QStringLiteral(
+                    "强制结束内核驱动线程不可逆且极其危险：可能使磁盘、网络或安全组件失效，导致系统死锁或立即蓝屏，所有未保存的数据都会丢失。仅在已保存工作且可强制重启时继续。"))))
+        {
+            return;
+        }
     }
     else
     {
@@ -492,6 +517,25 @@ void ProcessDetailWindow::executeR0TerminateSelectedThreadAction()
         return;
     }
 
+    const QString ownerProcessName = processId == m_baseRecord.pid
+        ? QString::fromStdString(m_baseRecord.processName).trimmed()
+        : QString();
+    if (!ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("thread-termination-r0"),
+            ks::i18n::contextText(
+                QStringLiteral("process.thread.r0_terminate.result.title"),
+                QStringLiteral("R0结束线程")),
+            ks::i18n::sourceText(QStringLiteral("线程 TID %1；所属进程 %2（PID %3）"))
+                .arg(QString::number(selectedThread.threadId),
+                     ownerProcessName.isEmpty() ? QStringLiteral("-") : ownerProcessName,
+                     QString::number(processId)),
+            ks::i18n::sourceText(QStringLiteral(
+                "通过 R0 驱动强制结束线程，操作不可逆且可绕过进程保护：线程持有的锁和资源不会被释放，所属进程可能卡死、崩溃或丢失未保存的数据；选错目标还可能导致系统不稳定或蓝屏。"))))
+    {
+        return;
+    }
+
     kLogEvent actionEvent;
     const ksword::ark::DriverClient driverClient;
     const ksword::ark::IoResult result = driverClient.terminateThread(
@@ -594,6 +638,26 @@ void ProcessDetailWindow::executeResumeProcessAction()
 
 void ProcessDetailWindow::executeSetCriticalAction(const bool enableCritical)
 {
+    // 只有“设为关键进程”需要确认；取消关键标记是降低风险的方向，保持一键执行。
+    if (enableCritical)
+    {
+        const QString detailProcessName = QString::fromStdString(m_baseRecord.processName).trimmed();
+        if (!ks::ui::confirmDestructiveAction(
+                this,
+                QStringLiteral("process-set-critical-r3"),
+                ks::i18n::contextText(
+                    QStringLiteral("process.menu.r3_critical"),
+                    QStringLiteral("R3设为关键进程")),
+                ks::i18n::sourceText(QStringLiteral("进程 %1（PID %2）"))
+                    .arg(detailProcessName.isEmpty() ? QStringLiteral("-") : detailProcessName,
+                         QString::number(m_baseRecord.pid)),
+                ks::i18n::sourceText(QStringLiteral(
+                    "设为关键进程后，该进程一旦退出（包括被结束或自身崩溃），系统会立即蓝屏（CRITICAL_PROCESS_DIED），所有未保存的数据都会丢失。取消关键标记前请勿结束或关闭该进程。"))))
+        {
+            return;
+        }
+    }
+
     // 关键进程标记变更日志：同一动作只使用一个 kLogEvent，保证调用链可追踪。
     kLogEvent actionEvent;
     warn << actionEvent
@@ -644,6 +708,24 @@ void ProcessDetailWindow::executeSetPriorityAction()
     case 4: priorityLevel = ks::process::ProcessPriorityLevel::High; break;
     case 5: priorityLevel = ks::process::ProcessPriorityLevel::Realtime; break;
     default: priorityLevel = ks::process::ProcessPriorityLevel::Normal; break;
+    }
+
+    // 只有 Realtime 需要确认：它会压过系统输入与 I/O 线程，其余档位可随时改回。
+    if (priorityLevel == ks::process::ProcessPriorityLevel::Realtime)
+    {
+        const QString detailProcessName = QString::fromStdString(m_baseRecord.processName).trimmed();
+        if (!ks::ui::confirmDestructiveAction(
+                this,
+                QStringLiteral("process-priority-realtime"),
+                ks::i18n::sourceText(QStringLiteral("设为实时（Realtime）优先级")),
+                ks::i18n::sourceText(QStringLiteral("进程 %1（PID %2）"))
+                    .arg(detailProcessName.isEmpty() ? QStringLiteral("-") : detailProcessName,
+                         QString::number(m_baseRecord.pid)),
+                ks::i18n::sourceText(QStringLiteral(
+                    "实时优先级会抢占鼠标、键盘输入和磁盘 I/O 等系统线程。目标进程一旦持续占满 CPU，系统可能失去响应，只能强制重启，未保存的数据会丢失。"))))
+        {
+            return;
+        }
     }
 
     // 优先级设置日志：同一动作只使用一个 kLogEvent，保证调用链可追踪。

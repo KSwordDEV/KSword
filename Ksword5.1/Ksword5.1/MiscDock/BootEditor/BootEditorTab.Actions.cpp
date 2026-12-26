@@ -2,6 +2,7 @@
 #include "../../UI/AsyncOperation.h"
 #include "../../Internationalization/LanguageManager.h"
 #include "../../Framework/PrivilegeElevationPrompt.h"
+#include "../../Framework/DestructiveActionConfirmation.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -241,6 +242,109 @@ void BootEditorTab::applySelectedEntryChanges()
         appendSet(QStringLiteral("safeboot"), QStringLiteral("minimal"), QStringLiteral("写入 safeboot=minimal"));
         appendSet(QStringLiteral("safebootalternateshell"), QStringLiteral("yes"), QStringLiteral("写入 safebootalternateshell=yes"));
     }
+
+    // 写入前确认：
+    // - 逐项列出本次写入的启动设置及其值；
+    // - 与该条目上次枚举读取到的值比较（缺省值与页面加载时的回退规则一致），标出变更项。
+    {
+        const QString entryDescription = readElementValue(*entry, {QStringLiteral("description"), QStringLiteral("描述")}).trimmed();
+        const QString entryTargetText = entryDescription.isEmpty()
+            ? identifier
+            : QStringLiteral("%1 (%2)").arg(entryDescription, identifier);
+
+        QStringList settingLines;
+        int changedCount = 0;
+        const auto appendSettingLine = [&settingLines, &changedCount](const QString& name, const QString& currentValue, const QString& newValue) {
+            if (currentValue.compare(newValue, Qt::CaseInsensitive) != 0)
+            {
+                ++changedCount;
+                settingLines.push_back(QStringLiteral("• ")
+                    + ks::i18n::sourceText(QStringLiteral("%1：%2 → %3（变更）")).arg(name, currentValue, newValue));
+            }
+            else
+            {
+                settingLines.push_back(QStringLiteral("• ")
+                    + ks::i18n::sourceText(QStringLiteral("%1：%2（不变）")).arg(name, newValue));
+            }
+        };
+        const auto currentOnOff = [this, entry](const QString& key, const bool defaultValue) {
+            return boolToBcdOnOff(readElementBool(*entry, QStringList{ key }, defaultValue));
+        };
+        const auto currentYesNo = [this, entry](const QString& key, const bool defaultValue) {
+            return boolToBcdYesNo(readElementBool(*entry, QStringList{ key }, defaultValue));
+        };
+        appendSettingLine(QStringLiteral("testsigning"), currentOnOff(QStringLiteral("testsigning"), false), boolToBcdOnOff(m_testSigningCheck->isChecked()));
+        appendSettingLine(QStringLiteral("nointegritychecks"), currentOnOff(QStringLiteral("nointegritychecks"), false), boolToBcdOnOff(m_noIntegrityCheck->isChecked()));
+        appendSettingLine(QStringLiteral("debug"), currentOnOff(QStringLiteral("debug"), false), boolToBcdOnOff(m_debugCheck->isChecked()));
+        appendSettingLine(QStringLiteral("bootlog"), currentYesNo(QStringLiteral("bootlog"), false), boolToBcdYesNo(m_bootLogCheck->isChecked()));
+        appendSettingLine(QStringLiteral("basevideo"), currentYesNo(QStringLiteral("basevideo"), false), boolToBcdYesNo(m_baseVideoCheck->isChecked()));
+        appendSettingLine(QStringLiteral("recoveryenabled"), currentYesNo(QStringLiteral("recoveryenabled"), true), boolToBcdYesNo(m_recoveryEnabledCheck->isChecked()));
+
+        // 当前安全模式：与条目加载时的判定规则保持一致（minimal + alternateshell 视为命令行安全模式）。
+        const QString currentSafeBoot = readElementValue(*entry, {QStringLiteral("safeboot")}).trimmed().toLower();
+        const bool currentAlternateShell = readElementBool(*entry, {QStringLiteral("safebootalternateshell")}, false);
+        // currentMode 用途：条目当前的安全模式取值，与下拉框 data 使用同一套标识。
+        QString currentMode = QStringLiteral("off");
+        if (currentSafeBoot == QStringLiteral("minimal") && currentAlternateShell)
+        {
+            currentMode = QStringLiteral("alternateshell");
+        }
+        else if (currentSafeBoot == QStringLiteral("minimal"))
+        {
+            currentMode = QStringLiteral("minimal");
+        }
+        else if (currentSafeBoot == QStringLiteral("network"))
+        {
+            currentMode = QStringLiteral("network");
+        }
+        const auto safeBootModeText = [this](const QString& modeValue) {
+            const int comboIndex = m_safeBootCombo->findData(modeValue);
+            return comboIndex >= 0 ? m_safeBootCombo->itemText(comboIndex) : modeValue;
+        };
+        appendSettingLine(ks::i18n::sourceText(QStringLiteral("安全模式")), safeBootModeText(currentMode), safeBootModeText(mode));
+
+        // 其余按输入框内容写入的字段只列出字段名。
+        QStringList otherKeys;
+        for (const auto& command : plan.commands)
+        {
+            // key 用途：bcdedit /set 的设置名（参数顺序为 /set 标识符 设置名 值）。
+            const QString key = command.args.value(2);
+            if (command.args.value(0) != QStringLiteral("/set"))
+            {
+                continue;
+            }
+            if (key == QStringLiteral("testsigning") || key == QStringLiteral("nointegritychecks") || key == QStringLiteral("debug")
+                || key == QStringLiteral("bootlog") || key == QStringLiteral("basevideo") || key == QStringLiteral("recoveryenabled")
+                || key.startsWith(QStringLiteral("safeboot")))
+            {
+                continue;
+            }
+            otherKeys.push_back(key);
+        }
+
+        QString riskText = ks::i18n::sourceText(QStringLiteral("本次将写入以下设置（与上次读取的条目值比较，共 %1 项变更）："))
+            .arg(changedCount)
+            + QStringLiteral("\n") + settingLines.join(QStringLiteral("\n"));
+        if (!otherKeys.isEmpty())
+        {
+            riskText += QStringLiteral("\n") + ks::i18n::sourceText(QStringLiteral("其他写入字段：%1")).arg(otherKeys.join(QStringLiteral(", ")));
+        }
+        riskText += QStringLiteral("\n\n") + ks::i18n::sourceText(QStringLiteral(
+            "此操作会修改系统启动配置（BCD），重启后生效。配置错误可能导致系统无法正常启动。"));
+
+        const QPointer<BootEditorTab> alive(this);
+        const bool confirmed = ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("boot-editor-apply-entry"),
+            ks::i18n::sourceText(QStringLiteral("应用当前条目")),
+            entryTargetText,
+            riskText);
+        if (!alive || !confirmed)
+        {
+            return;
+        }
+    }
+
     plan.successTitle = QStringLiteral("引导编辑器");
     plan.successText = QStringLiteral("当前条目已写入完成。");
     queueBcdPlan(std::move(plan));
@@ -358,6 +462,32 @@ void BootEditorTab::executeCustomCommand()
     QStringList args = QProcess::splitCommand(raw);
     if (!args.isEmpty() && args.front().compare(QStringLiteral("bcdedit"), Qt::CaseInsensitive) == 0) args.removeFirst();
     if (args.isEmpty()) { QMessageBox::information(this, QStringLiteral("自定义命令"), QStringLiteral("未解析到有效参数。")); return; }
+    // 执行前确认并显示完整命令；只读枚举（与 queueBcdPlan 的只读判定一致）不弹确认。
+    const QString firstVerb = args.front().trimmed().toLower();
+    const bool readOnlyCommand = firstVerb == QStringLiteral("/enum")
+        || firstVerb == QStringLiteral("/enumall")
+        || firstVerb == QStringLiteral("/v");
+    if (!readOnlyCommand)
+    {
+        QStringList displayArgs;
+        for (const QString& arg : args)
+        {
+            displayArgs.push_back(arg.isEmpty() || arg.contains(QChar(' ')) ? QStringLiteral("\"%1\"").arg(arg) : arg);
+        }
+        const QString commandText = QStringLiteral("bcdedit %1").arg(displayArgs.join(QChar(' ')));
+        const QPointer<BootEditorTab> alive(this);
+        const bool confirmed = ks::ui::confirmDestructiveAction(
+            this,
+            QStringLiteral("boot-editor-custom-command"),
+            ks::i18n::sourceText(QStringLiteral("执行自定义 bcdedit 命令")),
+            commandText,
+            ks::i18n::sourceText(QStringLiteral(
+                "该命令会原样交给 bcdedit 执行，可能修改系统启动配置（BCD），修改在重启后生效。配置错误可能导致系统无法正常启动。")));
+        if (!alive || !confirmed)
+        {
+            return;
+        }
+    }
     BcdCommandPlan plan;
     plan.commands.push_back({args, QStringLiteral("执行自定义 bcdedit"), false});
     plan.errorStyle = BcdErrorStyle::Custom;
