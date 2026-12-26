@@ -178,6 +178,14 @@ public slots:
     // 入参 filePath：目标文件或目录路径。
     void openFileUnlockerDockByPath(const QString& filePath);
 
+    // navigateToPageTarget 作用：
+    // - 按 Dock 布局键找到 Dock，激活后切到页面目录登记的页 id，再尽量应用筛选；
+    // - 调用方式：首页体检卡片/“需要关注”行、功能目录等入口调用；
+    // - 入参 dockKey：Dock 布局键（如 process、startup）；pageId：页面目录 id，可为空（只激活 Dock）；
+    // - 入参 filterId：目标页筛选 id，目标页不支持时忽略，只完成跳转；
+    // - 返回：无；找不到 Dock 时不做任何事。
+    void navigateToPageTarget(const QString& dockKey, const QString& pageId, const QString& filterId);
+
 signals:
     // r0DriverServiceStarted：R0 服务确认启动后通知等待中的功能重试其只读查询。
     void r0DriverServiceStarted();
@@ -574,6 +582,11 @@ private:
     //   关闭态 Dock 先恢复显示，再在置顶保护下 raise 为当前页签。
     // 入参 dockWidget：目标 Dock，空指针直接忽略。
     void activateDockForSearchNavigation(ads::CDockWidget* dockWidget);
+
+    // navigationContentForDock 作用：
+    // - 返回 Dock 已创建的真实内容控件（不触发惰性构造），供页面目录跳转与筛选使用；
+    // - 入参 dockWidget：主功能 Dock；返回内容控件，未创建或不认识时为 nullptr。
+    QWidget* navigationContentForDock(ads::CDockWidget* dockWidget) const;
 
     // syncCustomTitleBarMaximizedState 作用：
     // - 统一计算主窗口“是否处于最大化态”并刷新标题栏第二按钮图标；

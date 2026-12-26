@@ -665,6 +665,32 @@ DriverDock::LoadedModuleSignatureEvidence DriverDock::verifyLoadedModuleSignatur
     return evidence;
 }
 
+DriverDock::ModuleSignatureVerdict DriverDock::verifyKernelModuleSignatureForSummary(
+    const QString& rawImagePath,
+    const ks::ui::AsyncOperationToken& token)
+{
+    // 直接复用页面的签名校验，只把内部状态折叠成首页需要的四种结论。
+    const LoadedModuleSignatureEvidence evidence = verifyLoadedModuleSignature(rawImagePath, token);
+    if (token.isCanceled())
+    {
+        return ModuleSignatureVerdict::Canceled;
+    }
+    switch (evidence.state)
+    {
+    case LoadedModuleSignatureState::TrustedEmbedded:
+    case LoadedModuleSignatureState::TrustedCatalog:
+        return ModuleSignatureVerdict::Trusted;
+    case LoadedModuleSignatureState::InvalidTrust:
+        return ModuleSignatureVerdict::Invalid;
+    case LoadedModuleSignatureState::PathUnavailable:
+        return ModuleSignatureVerdict::PathUnavailable;
+    case LoadedModuleSignatureState::Pending:
+    default:
+        // Pending 只会在校验前被取消时出现，按取消处理。
+        return ModuleSignatureVerdict::Canceled;
+    }
+}
+
 DriverDock::LoadedModuleEvidenceRecord DriverDock::buildPendingModuleEvidenceRecord(
     const LoadedKernelModuleRecord& moduleRecord)
 {

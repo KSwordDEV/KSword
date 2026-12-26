@@ -86,6 +86,28 @@ public:
     static ks::ui::PageNavigationCatalog navigationCatalog(const DriverDock* existing = nullptr);
     QWidget* activateNavigationDescriptor(const QString& id);
 
+    // ModuleSignatureVerdict：
+    // - 作用：供首页体检复用的驱动签名结论，不暴露页面内部的证据结构；
+    // - Trusted：嵌入签名或系统目录签名可信；Invalid：签名无效；
+    //   PathUnavailable：映像路径无法解析或文件不存在；Canceled：校验途中被取消。
+    enum class ModuleSignatureVerdict : int
+    {
+        Trusted = 0,
+        Invalid,
+        PathUnavailable,
+        Canceled
+    };
+
+    // verifyKernelModuleSignatureForSummary：
+    // - 作用：对一个已加载内核模块的原始映像路径做与“内核模块”页相同的签名校验；
+    // - 调用方式：后台线程调用（WinVerifyTrust + 系统目录查找可能较慢）；
+    // - 入参 rawImagePath：EnumDeviceDrivers 得到的内核可见路径（如 \SystemRoot\...）；
+    // - 入参 token：取消令牌，取消后尽快返回 Canceled；
+    // - 返回：签名结论。
+    static ModuleSignatureVerdict verifyKernelModuleSignatureForSummary(
+        const QString& rawImagePath,
+        const ks::ui::AsyncOperationToken& token);
+
 protected:
     // showEvent：
     // - 首次显示时再执行驱动服务/模块枚举；

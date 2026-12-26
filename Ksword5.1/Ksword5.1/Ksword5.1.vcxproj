@@ -840,6 +840,15 @@
     <ClCompile Include="Framework\WindowsDriverPolicy.cpp" />
     <ClCompile Include="UI\UIBaseFunction.cpp" />
     <ClCompile Include="WelcomeDock\WelcomeDock.cpp" />
+    <ClCompile Include="WelcomeDock\WelcomeDock.SystemInfo.cpp" />
+    <ClCompile Include="WelcomeDock\HomeHealthLightChecks.cpp" />
+    <ClCompile Include="WelcomeDock\HomeHealthDeepChecks.cpp" />
+    <ClCompile Include="WelcomeDock\HomeHealthText.cpp" />
+    <ClCompile Include="WelcomeDock\HomeFindingsModel.cpp" />
+    <ClCompile Include="WelcomeDock\HomeHealthPanel.cpp" />
+    <ClCompile Include="UI\VerdictPresentation.cpp" />
+    <ClCompile Include="UI\CollectionSummaryLine.cpp" />
+    <ClCompile Include="UI\VerdictSummaryCard.cpp" />
     <ClCompile Include="MonitorDock\WinAPIDock.cpp" />
     <ClCompile Include="MonitorDock\WinAPIDock.Actions.cpp" />
     <ClCompile Include="MonitorDock\WinAPIDock.Pipe.cpp" />
@@ -1536,6 +1545,12 @@
     <ClInclude Include="UI\ThemePreviewWidget.h" />
     <ClInclude Include="UI\StartupSplashPreview.h" />
     <ClInclude Include="UI\ThemeStatusRole.h" />
+    <ClInclude Include="UI\VerdictPresentation.h" />
+    <ClInclude Include="UI\CollectionSummaryLine.h" />
+    <ClInclude Include="WelcomeDock\HomeHealthTypes.h" />
+    <ClInclude Include="WelcomeDock\HomeHealthChecks.h" />
+    <ClInclude Include="WelcomeDock\HomeHealthText.h" />
+    <ClInclude Include="WelcomeDock\HomeFindingsModel.h" />
     <ClInclude Include="UI\ThemedMessageBox.h" />
     <ClInclude Include="UI\DriverLoadFailureDialog.h" />
     <ClInclude Include="Framework\WindowsDriverPolicy.h" />
@@ -1570,6 +1585,8 @@
     <ClInclude Include="WindowDock\WindowGuiHandleTab.h" />
     <ClInclude Include="WindowDock\WindowTimerTab.h" />
     <QtMoc Include="WelcomeDock\WelcomeDock.h" />
+    <QtMoc Include="WelcomeDock\HomeHealthPanel.h" />
+    <QtMoc Include="UI\VerdictSummaryCard.h" />
     <ClInclude Include="ArkDriverClient\ArkDriverClient.h" />
     <ClInclude Include="ArkDriverClient\ArkDriverTypes.h" />
     <ClInclude Include="ArkDriverClient\ArkRuntimeDynData.h" />

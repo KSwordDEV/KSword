@@ -7732,6 +7732,71 @@ void MainWindow::activateDockForSearchNavigation(ads::CDockWidget* dockWidget)
         });
 }
 
+QWidget* MainWindow::navigationContentForDock(ads::CDockWidget* dockWidget) const
+{
+    // 与全局搜索目录使用同一映射：只返回已创建的真实控件，不触发惰性构造。
+    if (dockWidget == nullptr) return nullptr;
+    if (dockWidget == m_dockWelcome) return m_welcomeWidget;
+    if (dockWidget == m_dockProcess) return m_processWidget;
+    if (dockWidget == m_dockNetwork) return m_networkWidget;
+    if (dockWidget == m_dockMemory) return m_memoryWidget;
+    if (dockWidget == m_dockFile) return m_fileWidget;
+    if (dockWidget == m_dockDriver) return m_driverWidget;
+    if (dockWidget == m_dockKernel) return m_kernelWidget;
+    if (dockWidget == m_dockHvm) return m_hvmWidget;
+    if (dockWidget == m_dockMonitorTab) return m_monitorWidget;
+    if (dockWidget == m_dockHardware) return m_hardwareWidget;
+    if (dockWidget == m_dockPrivilege) return m_privilegeWidget;
+    if (dockWidget == m_dockWindow) return m_windowWidget;
+    if (dockWidget == m_dockRegistry) return m_registryWidget;
+    if (dockWidget == m_dockHandle) return m_handleWidget;
+    if (dockWidget == m_dockStartup) return m_startupWidget;
+    if (dockWidget == m_dockService) return m_serviceWidget;
+    if (dockWidget == m_dockMisc) return m_miscWidget;
+    return nullptr;
+}
+
+void MainWindow::navigateToPageTarget(const QString& dockKey, const QString& pageId, const QString& filterId)
+{
+    // 输入：Dock 布局键、页面目录 id、筛选 id。
+    // 处理：沿用搜索结果的激活路径（补齐惰性内容并置前），再按目录 id 切页，最后尽量应用筛选。
+    // 返回：无；找不到 Dock 或页面时只停在能到达的那一层。
+    if (dockKey.isEmpty())
+    {
+        return;
+    }
+    ads::CDockWidget* targetDock = nullptr;
+    for (ads::CDockWidget* dock : collectSearchableDockWidgets())
+    {
+        if (dock != nullptr && dock->property("ks_dock_layout_key").toString() == dockKey)
+        {
+            targetDock = dock;
+            break;
+        }
+    }
+    if (targetDock == nullptr)
+    {
+        return;
+    }
+    const QPointer<MainWindow> guard(this);
+    activateDockForSearchNavigation(targetDock);
+    if (!guard || pageId.isEmpty())
+    {
+        return;
+    }
+    QWidget* content = navigationContentForDock(targetDock);
+    if (content == nullptr)
+    {
+        return;
+    }
+    ks::ui::NavigateRegisteredPageNavigationCatalog(dockKey, content, pageId);
+    if (!guard || filterId.isEmpty())
+    {
+        return;
+    }
+    ks::ui::ApplyRegisteredPageNavigationFilter(dockKey, navigationContentForDock(targetDock), pageId, filterId);
+}
+
 void MainWindow::setPinnedWindowState(const bool pinnedState, const bool emitLog)
 {
     if (QApplication* appInstance = qobject_cast<QApplication*>(QCoreApplication::instance()))
@@ -12083,6 +12148,19 @@ void MainWindow::initDockWidgets()
         [this]() {
             showSettingsPanelFromMenu(true);
         });
+    // 首页体检：卡片/需要关注行跳到深层页；“加载驱动”走现有驱动启用流程；驱动启动后更新首页横幅。
+    connect(m_welcomeWidget, &WelcomeDock::navigationRequested, this,
+        [this](const QString& dockKey, const QString& pageId, const QString& filterId) {
+            navigateToPageTarget(dockKey, pageId, filterId);
+        });
+    connect(m_welcomeWidget, &WelcomeDock::driverEnableRequested, this, [this]() {
+        enableR0ForUserRequest();
+    });
+    // 以管理员重启复用标题栏 Admin 按钮的同一协调退出路径，等待已接受的清理完成后再重启。
+    connect(m_welcomeWidget, &WelcomeDock::adminRestartRequested, this, [this]() {
+        requestAdminElevationRestart();
+    });
+    connect(this, &MainWindow::r0DriverServiceStarted, m_welcomeWidget, &WelcomeDock::notifyDriverStarted);
     if (shouldEagerLoad(QStringLiteral("process")))
     {
         m_processWidget = new ProcessDock(this);
