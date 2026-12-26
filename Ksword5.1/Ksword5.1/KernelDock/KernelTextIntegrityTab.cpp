@@ -601,7 +601,7 @@ void KernelTextIntegrityTab::updateVerdict()
         notes.push_back(
             kernelText(
                 "kernel.text_integrity.note.unparsed",
-                QStringLiteral("%1 个模块含本工具未解析的动态重定位符号，其「无法解释」计数偏保守"))
+                QStringLiteral("%1 个模块含未解析的动态重定位符号，其「无法解释」计数偏保守"))
                 .arg(unparsedModules));
     }
     if (untrustedModules != 0U)

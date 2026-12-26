@@ -223,7 +223,7 @@ namespace ks::ui
         hvmDetailStatus_->setText(HvmText("PID %1 · TID %2 · 会话 %3 · 停点 %4\n%5")
             .arg(hvmResponse_.processId ? hvmResponse_.processId : pid_).arg(hvmResponse_.threadId).arg(hvmDialogSession_)
             .arg(stopped_ ? stopId_ : 0).arg(same ? status_->text() : hvmDialogSession_ == 0
-                ? HvmText("尚未打开执行会话；参数草稿仅在本窗口保留。启动后重新打开本工具页。")
+                ? HvmText("尚未打开执行会话；参数草稿仅在本窗口保留。启动后重新打开此页。")
                 : HvmText("原调试会话已关闭；重新打开工具页后才能操作新会话。")));
         const auto count = hvmResponse_.breakpointCount;
         if (count == hvmDisplayedCount_ && std::memcmp(hvmDisplayedRows_.data(), hvmResponse_.breakpoints,

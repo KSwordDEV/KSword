@@ -682,7 +682,7 @@ namespace
         {
             return injectionText(
                 "process.detail.injection.meaning.image_diff",
-                QStringLiteral("模块的代码和磁盘上的原文件不一样，并且已经排除了重定位这类系统自己做的正常改写。这是本工具能给出的最硬的一类证据。"));
+                QStringLiteral("模块的代码和磁盘上的原文件不一样，并且已经排除了重定位这类系统自己做的正常改写。这是 KSword 能给出的最可靠的一类证据。"));
         }
         if (ruleId == ev::kRuleIdImageReferenceUncertain)
         {

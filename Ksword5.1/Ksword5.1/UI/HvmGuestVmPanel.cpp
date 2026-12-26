@@ -118,7 +118,7 @@ HvmGuestVmPanel::HvmGuestVmPanel(QWidget* parent)
 
     m_stepHostGuests = addStep(layout, 2,
         ks::i18n::sourceText(QStringLiteral("允许别的虚拟机运行在 KSwordVM 下面")),
-        ks::i18n::sourceText(QStringLiteral("这一项和上一项方向相反：上一项是让 KSwordVM 跑在别人下面，这一项是让别人跑在 KSwordVM 下面。不打开的话，VMware 一按「开启此虚拟机」就会失败。它有两个前提：需要先打开「允许 R-1 写操作」，并且关掉「每处理器私有 EPT」，后者和这一项不能同时开，同时开会被整条拒绝。")),
+        ks::i18n::sourceText(QStringLiteral("与上一项相反：让别的虚拟机运行在 KSwordVM 下面。不打开时 VMware 无法开启虚拟机。需先打开「允许 R-1 写操作」并关闭「每处理器私有 EPT」，否则会被拒绝。")),
         ks::i18n::sourceText(QStringLiteral("打开")),
         [this]() {
             if (!confirmActivation()) { return; }
@@ -160,7 +160,7 @@ HvmGuestVmPanel::HvmGuestVmPanel(QWidget* parent)
 
     m_stepRestartVmware = addStep(layout, 5,
         ks::i18n::sourceText(QStringLiteral("让 VMware 重新识别 CPU 能力")),
-        ks::i18n::sourceText(QStringLiteral("VMware 的驱动只在它自己启动的时候问一次 CPU 支持哪些虚拟化能力，问完就记住了。前面几步改完之后它手里还是旧答案，所以必须让它重启一次重新问。这一步动的是 VMware 自己的服务，不是 KSwordVM；重启前请先关掉所有正在运行的虚拟机。")),
+        ks::i18n::sourceText(QStringLiteral("VMware 驱动只在启动时读取 CPU 虚拟化能力，前几步改动后需重启它重新读取。此步骤会重启 VMware 服务，请先关闭所有运行中的虚拟机。")),
         ks::i18n::sourceText(QStringLiteral("重启 VMware 驱动服务")),
         [this]() {
             runInBackground([completion = m_vmwareDriverRestarted]() -> QString {

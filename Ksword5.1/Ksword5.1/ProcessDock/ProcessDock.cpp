@@ -12981,7 +12981,7 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
             .arg(hvmName));
     hvmTerminateAction->setToolTip(processContextText(
         "process.menu.hvm_terminate.tooltip",
-        QStringLiteral("靠 EPT 拒绝执行并注入 #UD，RIP 不动。我们不杀进程，是客户机自己把这个未处理异常变成了进程终止。")));
+        QStringLiteral("靠 EPT 拒绝执行并注入 #UD，RIP 不动。KSword 不直接结束进程，进程由客户机系统处理这个未处理异常时终止。")));
     QAction* hvmReleaseAction = ringMinusOneSubMenu->addAction(
         buildR0ActionIcon(":/Icon/process_refresh.svg"),
         processContextText("process.menu.hvm_release", QStringLiteral("%1 解除（冻结/结束）"))
@@ -14132,7 +14132,7 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
                                 processContextText(
                                     "process.affinity.risk.apply",
                                     QStringLiteral(
-                                        "跨组/CPU Set 亲和性可能显著降低性能，并与线程或 Job 约束冲突；极端配置可能使进程无法调度、冻结并造成数据丢失。是否继续？")),
+                                        "即将应用跨处理器组/CPU Set 亲和性。可能显著降低性能，或与线程亲和性、Job 约束冲突；极端配置可能使进程无法调度或冻结，并丢失未保存数据。是否继续？")),
                                 QMessageBox::Yes | QMessageBox::No,
                                 QMessageBox::No);
                         if (confirmation != QMessageBox::Yes)

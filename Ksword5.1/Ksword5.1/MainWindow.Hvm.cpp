@@ -779,7 +779,7 @@ void MainWindow::showHvmMenu(const QPoint& globalPosition)
      * 不去那一页就必然不开。一项已经端到端验证过的能力，在主界面上不存在。
      */
     QAction* const nestedDispatchAction = menu.addAction(
-        ks::i18n::sourceText(QStringLiteral("允许来宾嵌套（我们作为宿主）")));
+        ks::i18n::sourceText(QStringLiteral("允许来宾嵌套（作为宿主）")));
     nestedDispatchAction->setEnabled(!m_hvmOperationRunning && !m_hvmResidentActive && m_hvmNestedSupported);
     nestedDispatchAction->setCheckable(true);
     nestedDispatchAction->setChecked(ksword::hvm::isNestedDispatchEnabled());
@@ -790,7 +790,7 @@ void MainWindow::showHvmMenu(const QPoint& globalPosition)
     }
     else
     {
-    nestedDispatchAction->setToolTip(ks::i18n::sourceText(QStringLiteral("与上一项方向相反：上一项是让我们跑在别人底下，这一项是让别人跑在我们底下。打开后，来宾里的 ring 0 代码可以真的 VMXON、维护自己的 vmcs12、把 L2 跑起来；退出先落到我们手上，L1 要 EPT 时由影子层次按需合成。关着时 VMX 指令被注 #UD——对已经在跑的 VMware / VirtualBox / WSL2 来说就是「虚拟机打不开了」。与每处理器私有 EPT 互斥。本开关不持久化。")));
+    nestedDispatchAction->setToolTip(ks::i18n::sourceText(QStringLiteral("允许 VMware、WSL2 等在 KSword 之下运行虚拟机；关闭时它们无法启动虚拟机。与每处理器私有 EPT 互斥，此设置不保存。")));
     }
     connect(nestedDispatchAction, &QAction::triggered, this,
             [this, nestedDispatchAction](const bool checked) {
@@ -810,7 +810,7 @@ void MainWindow::showHvmMenu(const QPoint& globalPosition)
             QMessageBox::warning(
                 this,
                 ks::i18n::sourceText(QStringLiteral("嵌套派发与私有 EPT 互斥")),
-                ks::i18n::sourceText(QStringLiteral("嵌套要把来宾的 EPT 层次和我们的合成成一个 EPT 指针，而私有 EPT 要给每个处理器各自一份层次，那会让这个合成变成处理器相关的。驱动会拒绝同时请求。请先关掉「每处理器私有 EPT」。")));
+                ks::i18n::sourceText(QStringLiteral("嵌套派发与每处理器私有 EPT 不能同时开启，驱动会拒绝。请先关闭「每处理器私有 EPT」。")));
             return;
         }
         // 写权限前置：放开一个来宾可见的、能改变它自己执行环境的能力，
@@ -831,7 +831,7 @@ void MainWindow::showHvmMenu(const QPoint& globalPosition)
             ks::i18n::sourceText(QStringLiteral("本机全部 ring 0 代码")),
             m_hvmBackend == KSWORD_ARK_HVM_BACKEND_SVM
                 ? ks::i18n::sourceText(QStringLiteral("AMD 来宾将获得实验性嵌套 SVM 能力，通过 VMCB 反射与 NPT 合成运行内层代码。每核需要额外资源；完整内层系统兼容性及性能尚未验收。"))
-                : ks::i18n::sourceText(QStringLiteral("打开后，这台机器上任何 ring 0 代码都能在我们底下起一台虚拟机，而我们只看得到它产生的退出，看不到它在里面跑什么。影子 EPT 层次按需合成，MSR 与 I/O 位图按 L1 自己的那份合并，每核要额外占用若干页。位图在每次进入 L2 时重算一遍、不缓存，所以来宾越频繁地进出 L2 越贵。")));
+                : ks::i18n::sourceText(QStringLiteral("开启后，本机任何 ring 0 代码都能在 KSword 之下启动虚拟机，KSword 只能看到其退出事件，看不到内部运行内容。每核需额外占用若干内存页，来宾频繁进出 L2 时开销较大。")));
         if (!confirmed)
         {
             nestedDispatchAction->setChecked(false);
@@ -904,7 +904,7 @@ void MainWindow::showHvmMenu(const QPoint& globalPosition)
             QMessageBox::warning(
                 this,
                 ks::i18n::sourceText(QStringLiteral("私有 EPT 与嵌套派发互斥")),
-                ks::i18n::sourceText(QStringLiteral("嵌套要把来宾的 EPT 层次和我们的合成成一个 EPT 指针，而私有 EPT 要给每个处理器各自一份层次，那会让这个合成变成处理器相关的。驱动会拒绝同时请求。请先关掉「允许来宾嵌套（我们作为宿主）」。")));
+                ks::i18n::sourceText(QStringLiteral("嵌套派发与每处理器私有 EPT 不能同时开启，驱动会拒绝。请先关闭「允许来宾嵌套（作为宿主）」。")));
             return;
         }
         ksword::hvm::setLocalEptEnabled(checked);
@@ -919,7 +919,7 @@ void MainWindow::showHvmMenu(const QPoint& globalPosition)
         ks::i18n::sourceText(QStringLiteral("EPT 分离视图用 EPTP 切换后端")));
     eptpSwitchAction->setCheckable(true);
     eptpSwitchAction->setChecked(ksword::hvm::isEptpSwitchEnabled());
-    eptpSwitchAction->setToolTip(ks::i18n::sourceText(QStringLiteral("默认后端是「写 EPT 叶 + 用 Monitor Trap Flag 单步一条指令 + 写回去」，它要求处理器提供 Monitor Trap Flag。EPTP 切换后端换成在两份层次之间切 EPTP，只要 execute-only EPT 叶，既不要 MTF 也不要 VMFUNC。差别不是性能而是能力：嵌套 Hyper-V 客户机拿不到 MTF，那种机器上只有这套后端能装上视图。与私有 EPT、VMFUNC 互斥。这一位只随准备资源发出，改完要重新准备才生效。")));
+    eptpSwitchAction->setToolTip(ks::i18n::sourceText(QStringLiteral("改用 EPTP 切换安装 EPT 视图，不需要 MTF 和 VMFUNC，适合拿不到 MTF 的嵌套 Hyper-V 来宾。与私有 EPT、VMFUNC 互斥；修改后需重新准备资源。")));
     connect(eptpSwitchAction, &QAction::triggered, this, [this, eptpSwitchAction](const bool checked) {
         if (!checked)
         {
@@ -934,7 +934,7 @@ void MainWindow::showHvmMenu(const QPoint& globalPosition)
             QMessageBox::warning(
                 this,
                 ks::i18n::sourceText(QStringLiteral("EPTP 切换后端与私有 EPT、VMFUNC 互斥")),
-                ks::i18n::sourceText(QStringLiteral("EPTP 切换后端要在多份 EPT 层次之间换 EPTP：私有 EPT 要给每个处理器各自一份层次，VMFUNC 又要所有处理器共享同一份 EPTP list，两者都与它冲突。驱动会在分配任何资源之前拒绝同时请求。请先关掉「每处理器私有 EPT」与「武装 VMFUNC 视图切换」。")));
+                ks::i18n::sourceText(QStringLiteral("EPTP 切换后端不能与每处理器私有 EPT 或 VMFUNC 同时开启，驱动会在分配资源前拒绝。请先关闭「每处理器私有 EPT」和「武装 VMFUNC 视图切换」。")));
             return;
         }
         ksword::hvm::setEptpSwitchEnabled(true);
@@ -971,7 +971,7 @@ void MainWindow::showHvmMenu(const QPoint& globalPosition)
         ks::i18n::sourceText(QStringLiteral("武装 #VE 反射（危险）")));
     veAction->setCheckable(true);
     veAction->setChecked(ksword::hvm::isVeEnabled());
-    veAction->setToolTip(ks::i18n::sourceText(QStringLiteral("把 EPT violation 反射成 guest 的 #VE（向量 20）。驱动侧有两道独立保险：所有 EPT 叶项都带 suppress-#VE，每 CPU 的信息区分配时即锁 busy。两道都在时，控制位开着也投递不出 #VE。本开关不持久化，重启客户端即回到关闭。")));
+    veAction->setToolTip(ks::i18n::sourceText(QStringLiteral("把 EPT violation 反射为来宾的 #VE（向量 20）。驱动另有两道保护阻止实际投递。此设置不保存，重启 KSword 后恢复关闭。")));
     connect(veAction, &QAction::triggered, this, [this, veAction](const bool checked) {
         if (!checked)
         {
@@ -1007,7 +1007,7 @@ void MainWindow::showHvmMenu(const QPoint& globalPosition)
             QStringLiteral("HvmEnableVe"),
             ks::i18n::sourceText(QStringLiteral("武装 #VE 反射")),
             ks::i18n::sourceText(QStringLiteral("当前虚拟机的运行中内核")),
-            ks::i18n::sourceText(QStringLiteral("#VE 把 EPT violation 变成 guest 内部的 20 号异常。这里的 guest 就是正在跑的这个 Windows，它没有 #VE 处理程序，真投递一次就是 #GP 转 #DF 转 triple fault，虚拟机当场重启且不会留下崩溃转储。")));
+            ks::i18n::sourceText(QStringLiteral("#VE 会把 EPT violation 变成来宾内的 20 号异常。当前 Windows 没有 #VE 处理程序，一旦投递，虚拟机会立即三重故障重启，且不留崩溃转储。")));
         if (!confirmed)
         {
             veAction->setChecked(false);
@@ -1017,7 +1017,7 @@ void MainWindow::showHvmMenu(const QPoint& globalPosition)
         const auto answer = QMessageBox::warning(
             this,
             ks::i18n::sourceText(QStringLiteral("确认武装 #VE")),
-            ks::i18n::sourceText(QStringLiteral("武装后驱动仍有两道保险挡着实际投递：所有 EPT 叶项都带 suppress-#VE，每 CPU 的信息区出厂即锁 busy。因此这一步得到的是「控制位已武装」，不是「#VE 已生效」。要真的收到 #VE，还需要在 guest 里装好处理程序、清掉 busy、再把目标页显式设为可转换——那三步本客户端不提供。确定要武装吗？")),
+            ks::i18n::sourceText(QStringLiteral("武装后只是打开控制位，驱动仍有两道保护阻止实际投递 #VE。要真正收到 #VE，需在来宾内安装处理程序并解除保护，KSword 不提供这些步骤。确定要武装吗？")),
             QMessageBox::Yes | QMessageBox::Cancel,
             QMessageBox::Cancel);
         const bool armed = answer == QMessageBox::Yes;
@@ -1032,7 +1032,7 @@ void MainWindow::showHvmMenu(const QPoint& globalPosition)
         ks::i18n::sourceText(QStringLiteral("武装 VMFUNC 视图切换")));
     vmFuncAction->setCheckable(true);
     vmFuncAction->setChecked(ksword::hvm::isVmFuncEnabled());
-    vmFuncAction->setToolTip(ks::i18n::sourceText(QStringLiteral("武装后 guest 用一条 VMFUNC 就能在 EPTP list 的域之间切换，不产生 VM exit，驱动也收不到通知。VMFUNC 不做 CPL 检查，所以任意进程的任意 ring 3 线程都能切。这不是提权路径（域只能被拿掉权限），但确实是驱动观测不到的状态切换。本开关不持久化。")));
+    vmFuncAction->setToolTip(ks::i18n::sourceText(QStringLiteral("武装后，来宾内任意 ring 3 线程都能用 VMFUNC 切换 EPT 视图（只能收紧权限），不产生 VM exit，驱动无法察觉。此设置不保存。")));
     connect(vmFuncAction, &QAction::triggered, this, [this, vmFuncAction](const bool checked) {
         if (!checked)
         {

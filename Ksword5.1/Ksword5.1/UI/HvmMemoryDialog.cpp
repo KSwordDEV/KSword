@@ -463,7 +463,7 @@ void HvmMemoryDialog::startWrite()
                   .arg(address, 0, 16).arg(directoryBase, 0, 16)
             : ks::i18n::sourceText(QStringLiteral("PID %1 的虚拟地址 0x%2（自动获取 CR3）"))
                   .arg(processId).arg(address, 0, 16))
-        : ks::i18n::sourceText(QStringLiteral("**物理**地址 0x%1"))
+        : ks::i18n::sourceText(QStringLiteral("物理地址 0x%1"))
               .arg(address, 0, 16);
     if (!ks::ui::confirmDestructiveAction(
             this, QStringLiteral("HvmMemoryWrite"),

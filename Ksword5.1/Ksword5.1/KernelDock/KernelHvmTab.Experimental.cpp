@@ -89,13 +89,13 @@ void KernelHvmTab::startResident()
                 QStringLiteral("嵌套派发与私有 EPT 互斥")),
             kernelText(
                 "kernel.hvm.resident.start.nested_local_ept_body",
-                QStringLiteral("嵌套要把来宾的 EPT 层次和我们的合成成一个 EPT 指针，而私有 EPT 要给每个处理器各自一份层次，那会让这个合成变成处理器相关的。驱动会拒绝同时请求。请在虚拟化菜单里关掉其中一个。")));
+                QStringLiteral("嵌套派发与每处理器私有 EPT 不能同时开启，驱动会拒绝。请在虚拟化菜单关闭其中一项。")));
         return;
     }
     QString warning = kernelText(
         "kernel.hvm.resident.start.warning",
         QStringLiteral(
-            "全 CPU 自检和生命周期保护通过后，驱动尝试让全部 CPU 进入常驻；任一核失败会回滚已进入的核。AMD SVM/NPT 与嵌套 SVM 仍为实验性，内层系统启动尚未验收。常驻期间驱动不可卸载；无法证明退出完整时保留资源和卸载保护。硬件异常仍可能需要重启。"));
+            "全 CPU 自检和生命周期保护通过后，驱动会让全部 CPU 进入常驻，任一核失败即回滚。常驻期间驱动不可卸载；AMD SVM 与嵌套 SVM 仍为实验性。硬件异常可能需要重启。"));
     if (nestedDispatch && !ksword::hvm::isWriteAccessEnabled())
     {
         QMessageBox::warning(this, QStringLiteral("HVM"), ks::i18n::sourceText(QStringLiteral("请先开启允许 R-1 写操作，再启用来宾嵌套。")));
@@ -117,7 +117,7 @@ void KernelHvmTab::startResident()
          */
         warning += kernelText(
             "kernel.hvm.resident.start.nested_enabled",
-            QStringLiteral("\n\n本次还会打开 Nested VMX 指令分派。它不再是失败桩：来宾里的驱动可以真的 VMXON、维护自己的 vmcs12、并把 L2 跑起来——退出会先落到我们手上，按所有权决定自己处理还是投递给它；L1 要 EPT 时由影子层次（EPT01 ∘ EPT12）按需合成。也就是说，勾上它之后，这台机器上任何 ring 0 代码都能在你底下起一台虚拟机。关掉它时 VMX 指令会被注 #UD——在 CPUID 不报 VMX 的前提下那是架构正确的行为。L2 的 MSR 与 I/O 拦截按 L1 自己的位图路由：L1 要的退出投递给它，只有我们要的就地服务掉。EPT 的 accessed/dirty 位传播尚未实现；L1 若在 EPT12 指针里请求它，会被**明确拒绝**（VMfailValid，Intel 错误 7），而不是静默降级。"));
+            QStringLiteral("\n\n本次还会开启来宾嵌套：本机任何 ring 0 代码都能在 KSword 之下启动虚拟机，其内部运行内容不可见。L1 请求 EPT A/D 位会被拒绝（Intel 错误 7）。"));
     }
     else if (onNestedPage)
     {
@@ -128,7 +128,7 @@ void KernelHvmTab::startResident()
          */
         warning += kernelText(
             "kernel.hvm.resident.start.nested_disabled",
-            QStringLiteral("\n\n注意：本次不会暴露 Nested VMX 指令分派，来宾执行 VMX 指令仍会被注 #UD。这一页的名字是嵌套，但开关不在这里——在虚拟化菜单的「允许来宾嵌套（我们作为宿主）」。"));
+            QStringLiteral("\n\n注意：本次不开启来宾嵌套，来宾执行 VMX 指令会收到 #UD。开关在虚拟化菜单的「允许来宾嵌套（作为宿主）」。"));
     }
     if (confirmTyped(
             warning,
@@ -172,7 +172,7 @@ void KernelHvmTab::validateNested()
      */
     const QString warning = kernelText(
         "kernel.hvm.nested.validate.warning",
-        QStringLiteral("该检查探测并报告 Nested VMX 分派能力。分派本身已经不是失败桩：VMXON、VMPTRLD、VMREAD/VMWRITE 都能成功，VMLAUNCH 会真的把 L2 跑起来，退出反射与影子 EPT（EPT01 ∘ EPT12）都已实现。但这条命令只做探测，不会让常驻带上嵌套派发——那一位由虚拟化菜单的「允许来宾嵌套（我们作为宿主）」决定。L2 的 MSR 与 I/O 拦截也已按 L1 自己的位图路由。EPT 的 accessed/dirty 位传播尚未实现；L1 若在 EPT12 指针里请求它，会被**明确拒绝**（VMfailValid，Intel 错误 7），而不是静默降级。"));
+        QStringLiteral("该检查只探测并报告嵌套 VMX 分派能力，不会让常驻开启嵌套。要开启嵌套，请在虚拟化菜单勾选「允许来宾嵌套（作为宿主）」。L1 请求 EPT A/D 位会被拒绝（Intel 错误 7）。"));
     if (confirmTyped(warning, kernelText("kernel.hvm.nested.validate", QStringLiteral("验证 Nested VMX 分派能力"))))
     {
         runControlAsync(
@@ -189,10 +189,7 @@ void KernelHvmTab::validateEvmcs()
     const QString warning = kernelText(
         "kernel.hvm.evmcs.validate.warning",
         QStringLiteral(
-            "该检查依据 Hyper-V TLFS 的 CPUID 叶 0x4000000A 和 VP-assist MSR "
-            "判断 eVMCS v1、根/来宾分区及所有权冲突。当前实现不会替换 "
-            "VP-assist 页面、不会维护 clean fields，也不会启动 eVMCS；"
-            "结果只能是 unsupported、capability-only 或 partial。"));
+            "该检查读取 Hyper-V CPUID 与 VP-assist MSR，判断 eVMCS v1 支持情况与所有权冲突，不会启用 eVMCS。结果为 unsupported、capability-only 或 partial。"));
     if (confirmTyped(warning, kernelText("kernel.hvm.evmcs.validate", QStringLiteral("验证 Hyper-V eVMCS（partial）"))))
     {
         runControlAsync(
@@ -359,12 +356,7 @@ void KernelHvmTab::addEptRule()
         .arg(pageCount) + kernelText(
         "kernel.hvm.ept.add.warning",
         QStringLiteral(
-            "该操作会把指定物理页对应的 2 MiB EPT 大页拆成 4 KiB 叶并移除"
-            "权限。它是取证 tripwire，不是可靠访问控制：严格命中只记录事件并"
-            "去虚拟化，不注入异常；CPU 会从同一 RIP 返回原生执行，因此原访问"
-            "仍可能重试并成功。读权限不能单独移除而保留写；不支持 execute-only "
-            "EPT 时还会同时移除执行。重叠范围中任一严格规则都会覆盖临时放行。"
-            "临时放行只允许单 VCPU，并依赖 MTF 与 single-context INVEPT；多 CPU 驻留只能使用严格 tripwire 规则。"));
+            "将把目标物理页所在的 2 MiB EPT 大页拆成 4 KiB 页并移除所选权限。此规则仅用于取证：命中后记录事件并退出虚拟化，原访问仍可能成功。不能只移除读而保留写；临时放行仅限单 CPU 常驻。"));
     if (confirmTyped(warning, kernelText("kernel.hvm.ept.add", QStringLiteral("添加物理页规则..."))))
     {
         runEptRuleAsync(
@@ -584,11 +576,7 @@ void KernelHvmTab::applyEptRule(
         const QString detail = kernelText(
             "kernel.hvm.ept.operation.result",
             QStringLiteral(
-                "操作：%1\n结果：%2\n实现：%3\n规则 ID：%4\n"
-                "规则总数：%5\n代次：%6\n物理地址：0x%7\n页数：%8\n"
-                "有效 tripwire 权限掩码：0x%9\n行为标志：0x%10\n"
-                "NTSTATUS：%11\n"
-                "严格命中仅记录并去虚拟化；原访问可能在原生模式重试/成功。"))
+                "操作：%1\n结果：%2\n实现：%3\n规则 ID：%4\n规则总数：%5\n代次：%6\n物理地址：0x%7\n页数：%8\n有效权限掩码：0x%9\n行为标志：0x%10\nNTSTATUS：%11\n命中只记录并退出虚拟化，原访问仍可能成功。"))
             .arg(operation)
             .arg(result.response.status ==
                     KSWORD_ARK_HVM_EPT_RULE_STATUS_PARTIAL

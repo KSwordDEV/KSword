@@ -13,6 +13,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
+# 文案规范检查拆在同目录模块里；以 importlib 按路径加载本脚本时 sys.path 不含 tools/，先补上。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from i18n_copy_lint import (  # noqa: E402  （必须在补 sys.path 之后导入）
+    COPY_BASELINE_DEFAULT,
+    OccurrenceContext,
+    audit_copy,
+    collect_copy_items,
+    copy_occurrence_context,
+    copy_report_lines,
+    load_copy_baseline,
+    prune_copy_baseline,
+)
+
 
 HAN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 LATIN_RE = re.compile(r"[A-Za-z]")
@@ -444,7 +458,13 @@ def extract_collector_section_labels(tokens: Iterable[CppStringToken]) -> Iterab
 def extract_source_strings(
     source_root: Path,
     semantic_references_out: dict[str, list[Occurrence]] | None = None,
+    occurrence_context_out: dict[tuple[str, int], OccurrenceContext] | None = None,
 ) -> dict[str, ExtractedString]:
+    """抽取源码中的可翻译文本。
+
+    occurrence_context_out 非空时，额外为每个含汉字文本的出现位置记录
+    OccurrenceContext（是否日志、copy-lint 标记），供界面文案规范检查使用。
+    """
     extracted: dict[str, ExtractedString] = {}
     for source_path in sorted(source_root.rglob("*")):
         relative_parts = source_path.relative_to(source_root).parts[:-1]
@@ -474,6 +494,12 @@ def extract_source_strings(
                 continue
             entry = extracted.setdefault(text, ExtractedString(text=text))
             entry.occurrences.append(Occurrence(relative_path, line))
+            # 只有含汉字的文本参与文案规范检查，其余文本不必计算上下文。
+            if occurrence_context_out is not None and HAN_RE.search(text):
+                occurrence_context_out[(relative_path, line)] = copy_occurrence_context(
+                    source_lines,
+                    line,
+                )
         if semantic_references_out is not None and cpp_tokens:
             for key, line in extract_semantic_key_references(source_text, cpp_tokens):
                 semantic_references_out.setdefault(key, []).append(Occurrence(relative_path, line))
@@ -640,20 +666,38 @@ def audit(
 
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("report", "sync", "translate", "audit"))
+    parser.add_argument(
+        "command",
+        choices=("report", "sync", "translate", "audit", "copy-report", "copy-baseline-prune"),
+    )
     parser.add_argument("--source-root", type=Path, required=True)
     parser.add_argument("--zh-pack", type=Path, required=True)
     parser.add_argument("--en-pack", type=Path, required=True)
     parser.add_argument("--report", type=Path)
+    # --copy-baseline：界面文案软规则基线，默认 tools/i18n_copy_baseline.txt。
+    parser.add_argument("--copy-baseline", type=Path, default=COPY_BASELINE_DEFAULT)
     return parser.parse_args()
 
 
 def main() -> int:
     arguments = parse_arguments()
     semantic_references: dict[str, list[Occurrence]] = {}
-    extracted = extract_source_strings(arguments.source_root, semantic_references)
+    # occurrence_context：每个中文文本出现位置的日志/豁免标记上下文，供文案检查使用。
+    occurrence_context: dict[tuple[str, int], OccurrenceContext] = {}
+    extracted = extract_source_strings(arguments.source_root, semantic_references, occurrence_context)
     zh_pack = load_pack(arguments.zh_pack)
     en_pack = load_pack(arguments.en_pack)
+    copy_items = collect_copy_items(extracted, occurrence_context, zh_pack, en_pack, semantic_references)
+
+    if arguments.command == "copy-report":
+        for line in copy_report_lines(copy_items, load_copy_baseline(arguments.copy_baseline)):
+            print(line)
+        return 0
+
+    if arguments.command == "copy-baseline-prune":
+        removed = prune_copy_baseline(copy_items, arguments.copy_baseline)
+        print(f"removed {removed} stale copy baseline entr{'y' if removed == 1 else 'ies'}")
+        return 0
     if arguments.report is not None:
         arguments.report.parent.mkdir(parents=True, exist_ok=True)
         arguments.report.write_text(
@@ -680,6 +724,8 @@ def main() -> int:
         return 0
 
     errors = audit(extracted, zh_pack, en_pack, semantic_references)
+    # 界面文案规范：硬规则直接报错，软规则对照基线只拦新增。
+    errors.extend(audit_copy(copy_items, load_copy_baseline(arguments.copy_baseline)))
     if errors:
         print(f"i18n audit failed with {len(errors)} issue(s):", file=sys.stderr)
         for error in errors[:500]:

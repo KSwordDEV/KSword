@@ -1217,7 +1217,7 @@ void DriverDock::initializeObjectInfoTab()
             watchObject->setEnabled(objectAddress != 0ULL);
             watchObject->setToolTip(driverText(
                 "driver.object.major_function.menu.hvm_watch_object.tip",
-                QStringLiteral("监视 DriverObject 基址所在的那一页。注意它**不等于**监视了每一项：DRIVER_OBJECT 是池分配的，基址靠近页尾时 MajorFunction 表的后几项会落到下一页，而一条监视只覆盖一页。要确保盯住某一项，用上面那条。")));
+                QStringLiteral("只监视 DriverObject 基址所在页，落在下一页的 MajorFunction 表项不受监视。要盯住某一项，请用上一条。")));
             QAction* const watchDispatch = menu.addAction(driverText(
                 "driver.object.major_function.menu.hvm_watch_dispatch",
                 QStringLiteral("HVM 监视：下一次执行这条 dispatch 例程")));
