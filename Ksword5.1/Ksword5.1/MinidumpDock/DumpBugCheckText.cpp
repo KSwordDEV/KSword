@@ -730,7 +730,7 @@ namespace ks::minidump
             { 0x00000007ull,
               "引导错误。" },
             { 0x00000008ull,
-              "SCI 通用错误。注：微软两处文档对 SCI 的展开不一致——0x124 页写作 scalable coherent interface（可伸缩一致性接口），ntddk.h 枚举页写作 service control interrupt。" },
+              "SCI 通用错误。注：微软两处文档对 SCI 的展开不一致——0x124 页写作 scalable coherent interface（可伸缩一致性接口），WDK 枚举文档写作 service control interrupt。" },
             { 0x00000009ull,
               "不可纠正的 Itanium 机器检查中止。参数 3 为 SAL 日志长度（字节），参数 4 为 SAL 地址。" },
             { 0x0000000Aull,

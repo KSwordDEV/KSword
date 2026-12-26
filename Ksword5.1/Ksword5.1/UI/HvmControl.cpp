@@ -144,7 +144,7 @@ namespace ksword::hvm
             }
             else if (isLocalEptEnabled())
             {
-                lines << ks::i18n::sourceText(QStringLiteral("每处理器私有 EPT：**已请求但未武装** —— 驱动没有确认它需要的能力（INVEPT single 与 Monitor Trap Flag），或者资源是在打开这个开关之前准备的。多核上安装分离视图会被拒"));
+                lines << ks::i18n::sourceText(QStringLiteral("每处理器私有 EPT：已请求但未武装。驱动未确认所需能力（INVEPT single 与 MTF），或资源在打开开关前已准备。多核上安装分离视图会被拒绝"));
             }
             else if (state.processorCount > 1UL)
             {
@@ -178,7 +178,7 @@ namespace ksword::hvm
             // 驱动侧那个瞬时状态位在 VMXOFF 就被清掉，所以这里读的是只增不减的计数。
             if (state.nestedL2LaunchRefusedCount > 0UL)
             {
-                lines << ks::i18n::sourceText(QStringLiteral("已拒绝 %1 次「在我们之下启动虚拟机」的请求：本机另一个 hypervisor（VMware / VirtualBox / WSL2 / Docker 等）尝试过 VMLAUNCH 并被拒。我们不提供嵌套 VMX，所以它的虚拟机在我们常驻期间起不来 —— 用户那边看到的现象是「虚拟机突然起不来了」，而线索不会指向这里。"))
+                lines << ks::i18n::sourceText(QStringLiteral("已拒绝 %1 次其他虚拟化软件（VMware / VirtualBox / WSL2 / Docker 等）启动虚拟机的请求。KSword 常驻期间，这些虚拟机无法启动。"))
                     .arg(state.nestedL2LaunchRefusedCount);
             }
             lines << (isWriteAccessEnabled()
@@ -291,10 +291,10 @@ namespace ksword::hvm
                 reason = ks::i18n::sourceText(QStringLiteral("请求本身不合法：多半是同时请求了互斥的能力，或带了这条命令不接受的标志"));
                 break;
             case KSWORD_ARK_HVM_CONTROL_STATUS_CONFIRMATION_REQUIRED:
-                reason = ks::i18n::sourceText(QStringLiteral("缺少显式确认位。这与安全策略无关，是协议要求调用方明确表态"));
+                reason = ks::i18n::sourceText(QStringLiteral("缺少确认标志。这是协议要求，与安全策略无关"));
                 break;
             case KSWORD_ARK_HVM_CONTROL_STATUS_ALREADY_PREPARED:
-                reason = ks::i18n::sourceText(QStringLiteral("资源已经准备过了。重复准备会把状态打成 FAULTED，所以驱动直接拒绝；要换配置请先「释放资源」"));
+                reason = ks::i18n::sourceText(QStringLiteral("资源已准备过，驱动拒绝重复准备。要更换配置，请先「释放资源」"));
                 break;
             case KSWORD_ARK_HVM_CONTROL_STATUS_RESOURCE_FAILED:
                 reason = ks::i18n::sourceText(QStringLiteral("分配每处理器资源失败（多半是非分页内存不足）"));
@@ -303,7 +303,7 @@ namespace ksword::hvm
                 reason = ks::i18n::sourceText(QStringLiteral("一次性受控来宾没能启动：VMCS 构造或 VMLAUNCH 被拒"));
                 break;
             case KSWORD_ARK_HVM_CONTROL_STATUS_UNEXPECTED_VMEXIT:
-                reason = ks::i18n::sourceText(QStringLiteral("来宾产生了未预期的 VM 退出，已按 fail-closed 处理"));
+                reason = ks::i18n::sourceText(QStringLiteral("来宾产生了未预期的 VM 退出，驱动已停止本次操作"));
                 break;
             case KSWORD_ARK_HVM_CONTROL_STATUS_PARTIAL_IMPLEMENTATION:
                 reason = ks::i18n::sourceText(QStringLiteral("这条路径只有部分实现，驱动拒绝在半成品上继续"));
@@ -318,7 +318,7 @@ namespace ksword::hvm
                 reason = ks::i18n::sourceText(QStringLiteral("生命周期守卫拒绝：常驻已在跑，或电源/拓扑/卸载守卫没有全部就位"));
                 break;
             case KSWORD_ARK_HVM_CONTROL_STATUS_LOCAL_EPT_NOT_ARMED:
-                reason = ks::i18n::sourceText(QStringLiteral("请求了每处理器私有 EPT，但它没有被武装。武装发生在**准备资源**那一步，所以打开开关之后必须先「释放资源」再重新准备"));
+                reason = ks::i18n::sourceText(QStringLiteral("请求了每处理器私有 EPT，但未武装。武装在准备资源时完成，打开开关后需先「释放资源」再重新准备"));
                 break;
             case KSWORD_ARK_HVM_CONTROL_STATUS_LOCAL_EPT_LEAF_SET_TOO_LARGE:
                 reason = ks::i18n::sourceText(QStringLiteral("要镜像的可翻转叶太多，超出每处理器私有层次的上限。先移除一些视图或规则"));
@@ -367,7 +367,7 @@ namespace ksword::hvm
                     const unsigned long needEntries = static_cast<unsigned long>(
                         (needBytes + kBytesPerPml4Entry - 1ULL) / kBytesPerPml4Entry);
                     reason = ks::i18n::sourceText(QStringLiteral(
-                        "本机的客户物理地址空间比这一版驱动能建的 EPT 恒等映射窗口大：CPUID 报告 %1 位物理地址（%2 TiB），需要 %3 个 512 GiB 的 PML4 项，而这个驱动的窗口是 %4。**这不是处理器不支持** —— 它每一项能力都齐备，换一个窗口更大的驱动版本即可。"))
+                        "本机物理地址空间超出此版本驱动的 EPT 映射窗口：CPUID 报告 %1 位物理地址（%2 TiB），需要 %3 个 512 GiB 的 PML4 项，驱动窗口为 %4。处理器能力齐备，请换用窗口更大的驱动版本。"))
                         .arg(bits)
                         .arg(needBytes / (1024ULL * 1024ULL * 1024ULL * 1024ULL))
                         .arg(needEntries)
@@ -376,7 +376,7 @@ namespace ksword::hvm
                 else
                 {
                     reason = ks::i18n::sourceText(QStringLiteral(
-                        "本机的客户物理地址空间比这一版驱动能建的 EPT 恒等映射窗口大（这个驱动的窗口是 %1；本机需要多少问不出来，CPUID 没有提供物理地址宽度叶）。**这不是处理器不支持。**"))
+                        "本机物理地址空间超出此版本驱动的 EPT 映射窗口（驱动窗口为 %1；CPUID 未提供物理地址宽度，无法确定所需大小）。问题不在处理器，请换用窗口更大的驱动版本。"))
                         .arg(budgetText);
                 }
                 break;
@@ -703,7 +703,7 @@ namespace ksword::hvm
         {
             HvmCommandResult conflict;
             conflict.ok = false;
-            conflict.message = ks::i18n::sourceText(QStringLiteral("「每处理器私有 EPT」与「嵌套派发」不能同时开启。嵌套要把来宾的 EPT 层次和我们的合成成一个指针，而私有根会让这个合成变成处理器相关的。请先关掉其中一个。"));
+            conflict.message = ks::i18n::sourceText(QStringLiteral("「每处理器私有 EPT」与「嵌套派发」不能同时开启，请先关闭其中一个。"));
             return conflict;
         }
         // 常驻启动前必须先准备并自检，否则驱动会直接拒绝。

@@ -611,7 +611,7 @@ namespace
                 KSWORD_ARK_BUGCHECK_VERDICT_CLASS_UNKNOWN
             };
             const std::array<QString, 4> chineseTexts{
-                QStringLiteral("这是KswordARK的问题，我们非常抱歉。请您尽快将MiniDump发送给开发者以取得修复。"),
+                QStringLiteral("这是KswordARK的问题，非常抱歉。请尽快将MiniDump发送给开发者以便修复。"),
                 QStringLiteral("这不是KswordARK的问题，而是微软的屎山代码发力了。向技术人员发送MiniDump或此页面的照片。"),
                 QStringLiteral("这不是KswordARK的问题，也不是微软的问题，而是第三方驱动程序的问题。向技术人员发送MiniDump或此页面的照片。"),
                 QStringLiteral("这不是任何人的问题，你电脑就是炸了。重启、重装、重买。")

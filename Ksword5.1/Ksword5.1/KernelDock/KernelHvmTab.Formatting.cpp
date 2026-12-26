@@ -84,16 +84,11 @@ ks::ui::FieldDocument KernelHvmTab::buildDetail(
     detail.field(QStringLiteral("最近启动使用嵌套 VMX"), QStringLiteral("%1").arg(response.lastLaunchWasNested != 0U
                 ? kernelText("kernel.hvm.yes.simple", QStringLiteral("是"))
                 : kernelText("kernel.hvm.no.simple", QStringLiteral("否"))));
-    detail.field(QStringLiteral("边界"), QStringLiteral("一次性来宾仍会在 VMCALL 后 VMCLEAR/VMXOFF。驻留 VMM 仅在 GenuineIntel、完整 VT-x/EPT/INVEPT、无现有 Hypervisor、全 CPU 自检以及电源/处理器拓扑/驱动卸载保护全部通过后开放；离开 S0 前会同步全核 VMXOFF，驻留期间 DriverUnload 被临时移除。AMD 与其它非 Intel CPU 会在驱动端拒绝；未知退出、EPT misconfiguration 和未实现强制退出会 fail-closed 去虚拟化。EPT 恒等映射覆盖 [0, min(CPUID MAXPHYADDR, 本驱动窗口))；实际覆盖到哪里看上面的「最高映射物理地址」，窗口随驱动版本变，这里不写死数字。含已装 RAM 的 1 GiB 窗口按 MTRR 定型并保持 2 MiB 粒度（规则、视图与内存监视都从 2 MiB 叶往下拆）；不含 RAM 的窗口是固件/PCI/ReBAR 一类，统一 UC 并用单个 1 GiB 叶发布——所以「2MiB 叶」这个数不覆盖整个窗口，别拿它乘 2 MiB 对账。MAXPHYADDR 超出窗口时标记 EPT 截断并禁止驻留，报的是「映射窗口不够」而不是「处理器不支持」。严格 EPT 规则只是取证 tripwire：命中后记录并去虚拟化，不注入异常，原访问可能从同一 RIP 在原生模式重试并成功。"), true);
+    detail.field(QStringLiteral("边界"), QStringLiteral("驻留 VMM 仅支持 Intel VT-x/EPT，需无其他 Hypervisor 且全 CPU 自检与保护均通过。遇未知退出或 EPT 错误即退出虚拟化；物理地址超出映射窗口时禁止驻留。严格 EPT 规则仅用于取证，原访问仍可能成功。"), true);
     detail.note(kernelText(
         "kernel.hvm.detail.experimental",
-        QStringLiteral(
-            "\n\nResident 实现：%1（CPU %2）"
-            "\nEPT 实现：%3；规则 %4；事件 %5；丢失 %6；环回 %14；累计 %15"
-            "\nNested 实现：%7；状态 %8"
-            "\neVMCS 实现：%9；状态 %10；版本 %11；标志 0x%12"
-            "\nVP-assist MSR：0x%13"
-            "\n\n实验边界：Nested 的 VMXON/VMCS 操作数解码、vmcs02 合并、L2 exit reflection 与 shadow EPT 都已实现并在硬件上验证过；L2 的 MSR 与 I/O 位图按 L1 自己的那份合并并路由，每次进入 L2 重算一遍、不缓存。EPT 的 accessed/dirty 位传播尚未实现；L1 若在 EPT12 指针里请求它，会被**明确拒绝**（VMfailValid，Intel 错误 7），而不是静默降级。eVMCS 仍只按 TLFS 探测来宾分区能力与所有权，未接管 VP-assist 页面或 clean fields，因此不得解释为 active。Resident 的 capability-only 表示生命周期保护已就绪；只有全 CPU rendezvous 成功后才报告 active。"))
+        // copy-lint: long-form（15 个状态字段的数据模板，字段本身已超过长度上限）
+        QStringLiteral("\n\nResident 实现：%1（CPU %2）\nEPT 实现：%3；规则 %4；事件 %5；丢失 %6；环回 %14；累计 %15\nNested 实现：%7；状态 %8\neVMCS 实现：%9；状态 %10；版本 %11；标志 0x%12\nVP-assist MSR：0x%13\n\nL1 请求 EPT A/D 位会被拒绝（Intel 错误 7）。eVMCS 仅做能力探测。Resident 在全部 CPU 进入后才显示 active。"))
         .arg(implementationText(
             response.residentImplementation))
         .arg(response.residentProcessorCount)

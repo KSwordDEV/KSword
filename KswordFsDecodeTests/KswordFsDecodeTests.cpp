@@ -186,6 +186,7 @@ void TestIrpDirectoryComparison()
 {
     using ks::file::canCompareIrpDirectoryViews;
     using ks::file::irpComparisonOutcome;
+    using ks::file::shouldClearIrpComparisonOnFailure;
     using ks::file::irpViewIssues;
     using ks::file::IrpDirectoryViewState;
     using ks::file::IrpComparisonOutcome;
@@ -242,6 +243,10 @@ void TestIrpDirectoryComparison()
     Expect(irpComparisonOutcome(true, true, true, false) ==
                IrpComparisonOutcome::Complete,
            "irp compare: complete result without differences");
+    Expect(!shouldClearIrpComparisonOnFailure(true),
+           "irp compare: failed reload keeps retained snapshot diagnostics");
+    Expect(shouldClearIrpComparisonOnFailure(false),
+           "irp compare: failed reload without snapshot clears diagnostics");
 }
 
 } // namespace
