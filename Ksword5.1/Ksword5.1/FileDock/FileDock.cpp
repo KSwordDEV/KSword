@@ -26,6 +26,7 @@
 #include "../UI/DetailPresentation.h"
 #include "DriverFileSystemParser.h"
 #include "IrpFileSystemParser.h"
+#include "IrpDirectoryComparison.h"
 #include "FileHandleUsageScanner.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../MainWindow.h"
@@ -17275,8 +17276,14 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
                             ? QStringLiteral("读取失败，未取得错误详情。") : parseErrorText;
                         // 失败时也记住路径，避免过滤/排序触发连续重试。
                         commitPanel.manualLoadedPath = requestPath;
-                        commitPanel.manualIrpComparisonMode = false;
-                        commitPanel.manualIrpDiagnostics = {};
+                        // 旧快照仍保留在模型和来源详情中，对照状态必须随之保留；
+                        // 仅在没有任何可保留快照时才清空。
+                        if (ks::file::shouldClearIrpComparisonOnFailure(
+                            !commitPanel.manualDisplayedPath.isEmpty()))
+                        {
+                            commitPanel.manualIrpComparisonMode = false;
+                            commitPanel.manualIrpDiagnostics = {};
+                        }
                         if (commitPanel.parserStatusLabel != nullptr)
                         {
                             commitPanel.parserStatusLabel->setText(
