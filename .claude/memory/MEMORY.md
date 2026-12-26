@@ -95,3 +95,4 @@
 - [多 agent 并行推 VM staging race](ksword-parallel-agent-vm-staging-race.md) — Restart-VM 跨 agent 竞争会让 ks-stage 的 .sys 被 zero-filled (前 64 字节全 0), sc start error 193; 推 VM 前先 git log 核并行 commit, 发现并行就停止 VM 推送只 land 代码
 - [Hyper-V Gen2 console autologon 在 PSDirect-only 不触发](ksword-hyperv-gen2-console-autologon-blocker.md) — 四种方法 (registry/vmconnect/Msvm_Keyboard CAD/LsaStorePrivateData) 全部失败, session 1 无 interactive user; CE autorun lua 可以 bypass (不依赖 window station), x64dbg GUI UIAutomation 不可用; backend 可用性验证优先用 CE 代理, 不用 x64dbg sweep
 - [Backend 3 IDT 写被 PTE RO 挡死](ksword-backend3-idt-ro-pte-blocks-poc.md) — HVCI off 下写 IDT 就 BugCheck 0xBE（PTE bit1=0）；SEH 挡不住；推翻 workflow #3 的 "PatchGuard 是唯一 blocker" 预期；原地改 IDT 结构性死，CR0.WP/PFN remap 各有坑
+- [首页体检与列表骨架](ksword-home-triage-and-list-skeleton.md) — 判定/摘要/筛选/下一步共享组件、applyNavigationFilter 带筛选跳转协议、只叠加不挪页签；整条分支未编译
