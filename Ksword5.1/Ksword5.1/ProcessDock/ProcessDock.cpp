@@ -6233,6 +6233,8 @@ void ProcessDock::initializeProcessTable()
     m_lastProcessDetailDemandFlags = currentProcessDetailDemandFlags();
     applyAdaptiveColumnWidths();
     m_processPageLayout->addWidget(m_processTable, 1);
+    // 统一列表骨架：判定筛选标签（进工具行）、下一步动作栏与页底摘要行（在表格下方）。
+    initializeProcessVerdictUi();
 
     // 满足需求 3.1：侧边栏 Tab 中包含“进程列表”页签。
     registerNavigationTab(NavigationPage::List, m_sideTabWidget, m_processListPage, blueTintedIcon(IconProcessMain));
@@ -9892,6 +9894,10 @@ void ProcessDock::rebuildTable()
     const auto tableRebuildElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - tableRebuildStartTime).count();
 
+    // 每次重建后同步判定计数、页底摘要与动作栏（周期刷新不登记任务卡片）。
+    refreshProcessVerdictSummary(static_cast<int>(displayRows.size()));
+    refreshProcessActionFooter();
+
     // 重建完成后输出一条细粒度日志，便于分析 UI 刷新开销与排序状态。
     kLogEvent logEvent;
     dbg << logEvent
@@ -12150,6 +12156,12 @@ std::vector<ProcessDock::DisplayRow> ProcessDock::buildDisplayOrder() const
         return buildListDisplayOrder();
     }
 
+    // 判定筛选标签（需关注/无签名/隐藏）激活时同样返回扁平结果，与搜索一致。
+    if (isProcessVerdictFilterActive())
+    {
+        return buildListDisplayOrder();
+    }
+
     if (isFriendlyViewEnabled())
     {
         return buildFriendlyDisplayOrder();
@@ -12209,6 +12221,10 @@ std::vector<ProcessDock::DisplayRow> ProcessDock::buildListDisplayOrder() const
             continue;
         }
         if (!processRecordMatchesSearch(cachePair.second.record))
+        {
+            continue;
+        }
+        if (!processEntryMatchesVerdictFilter(cachePair.second))
         {
             continue;
         }

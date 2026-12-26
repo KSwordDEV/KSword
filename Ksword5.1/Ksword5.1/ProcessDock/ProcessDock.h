@@ -72,6 +72,7 @@ class QTabWidget;
 class QTimer;
 class QTreeView;
 namespace ks::ui { class FlowLayout; class MetricAreaWindow; }
+namespace ks::ui { class ResultFilterBar; class DetailActionFooter; class CollectionSummaryLine; }
 namespace ksword::detection { class ProcessDetectionSelector; class ProcessDetectionPane; }
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -133,6 +134,10 @@ public:
 
     static ks::ui::PageNavigationCatalog navigationCatalog(const ProcessDock* existing = nullptr);
     QWidget* activateNavigationDescriptor(const QString& id);
+
+    // applyNavigationFilter 作用：首页体检跳到“进程列表”后切换判定筛选标签（如 unsigned）；
+    // 入参 pageId：目标页 id，只有 "list" 有判定筛选；filterId：筛选 id；返回是否应用。
+    bool applyNavigationFilter(const QString& pageId, const QString& filterId);
 
     // requestOpenProcessDetailByPid 作用：
     // - 外部模块按 PID 打开进程详情窗口；
@@ -1089,6 +1094,18 @@ private:
     ks::process::ProcessRecord* selectedRecord();
     std::vector<ProcessActionTarget> selectedActionTargets() const;
     std::vector<ProcessActionTarget> processTreeActionTargets() const;
+
+    // ======== 统一列表骨架（判定筛选 / 下一步 / 摘要）========
+    // initializeProcessVerdictUi 作用：创建判定筛选标签、动作栏与摘要行（建表后调用一次）。
+    void initializeProcessVerdictUi();
+    // isProcessVerdictFilterActive 作用：当前是否选中了“全部”以外的判定筛选。
+    bool isProcessVerdictFilterActive() const;
+    // processEntryMatchesVerdictFilter 作用：判断缓存条目是否满足当前判定筛选（无签名/隐藏/需关注）。
+    bool processEntryMatchesVerdictFilter(const CacheEntry& entry) const;
+    // refreshProcessVerdictSummary 作用：重算判定计数、筛选标签文字与页底摘要；shownRows 为本次显示行数。
+    void refreshProcessVerdictSummary(int shownRows);
+    // refreshProcessActionFooter 作用：按当前选中进程刷新“下一步”动作栏。
+    void refreshProcessActionFooter();
     void clearProcessTableSelection();
     void syncTrackedSelectionFromTable();
     // processNumericSortValue 作用：
@@ -1277,6 +1294,9 @@ private:
 
     // ======== 控制栏 ========
     ks::ui::FlowLayout* m_controlLayout = nullptr;
+    ks::ui::ResultFilterBar* m_processVerdictFilterBar = nullptr;   // 进程判定筛选标签（带计数）。
+    ks::ui::DetailActionFooter* m_processActionFooter = nullptr;    // 当前选中进程的“下一步”动作栏。
+    ks::ui::CollectionSummaryLine* m_processSummaryLine = nullptr;  // 进程列表页底摘要行。
     QDialog* m_processSettingsDialog = nullptr; // 进程列表设置窗口，非模态复用已有设置控件。
     QVBoxLayout* m_processSettingsLayout = nullptr; // 设置窗口单列布局。
     QCheckBox* m_processGpuEnabledCheck = nullptr; // 显式、持久化的进程列表 GPU 加速偏好。

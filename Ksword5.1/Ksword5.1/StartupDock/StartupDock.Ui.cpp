@@ -1,4 +1,6 @@
 #include "StartupDock.Internal.h"
+#include "StartupVerdict.h"
+#include "../UI/VerdictPresentation.h"
 
 #include <QElapsedTimer>
 #include <QThreadPool>
@@ -48,7 +50,8 @@ namespace startup_dock_detail
             startupText("startup.header.user", QStringLiteral("用户")),
             startupText("startup.header.status", QStringLiteral("状态")),
             startupText("startup.header.type", QStringLiteral("类型")),
-            startupText("startup.header.detail", QStringLiteral("详情"))
+            startupText("startup.header.detail", QStringLiteral("详情")),
+            ks::i18n::sourceText(QStringLiteral("判定"))
         };
     }
 }
@@ -96,6 +99,11 @@ namespace
         tableWidget->horizontalHeader()->setSectionResizeMode(
             StartupDock::toStartupColumn(StartupDock::StartupColumn::Detail),
             QHeaderView::Stretch);
+        // 判定列：逻辑列在最后（不打乱既有索引），显示时移到名称右侧，并用统一判定徽章绘制。
+        const int verdictColumn = StartupDock::toStartupColumn(StartupDock::StartupColumn::Verdict);
+        tableWidget->setItemDelegateForColumn(verdictColumn, new ks::ui::VerdictBadgeDelegate(tableWidget));
+        tableWidget->horizontalHeader()->moveSection(tableWidget->horizontalHeader()->visualIndex(verdictColumn), 1);
+        tableWidget->setColumnWidth(verdictColumn, 96);
         tableWidget->setColumnWidth(StartupDock::toStartupColumn(StartupDock::StartupColumn::Name), 180);
         tableWidget->setColumnWidth(StartupDock::toStartupColumn(StartupDock::StartupColumn::Publisher), 170);
         tableWidget->setColumnWidth(StartupDock::toStartupColumn(StartupDock::StartupColumn::ImagePath), 260);
@@ -200,6 +208,8 @@ void StartupDock::initializeUi()
 
     m_rootLayout->addWidget(m_toolbarWidget, 0);
     m_rootLayout->addWidget(m_sideTabWidget, 1);
+    // 统一列表骨架：判定筛选标签（进工具行）、下一步动作栏与页底摘要行（在分类表格下方）。
+    initializeVerdictUi();
     // 工具条和分类Tab共同组成整页，外角放在页根并沿用原四边4px。
     ks::ui::StyleWorkspaceContentFrame(this, 4);
 }
@@ -867,6 +877,9 @@ void StartupDock::finishIncrementalTableRebuild()
     {
         m_statusLabel->setText(refreshSummaryText());
     }
+    // 投影完成后同步判定计数、页底摘要与动作栏（筛选、换分类、新数据都会走到这里）。
+    refreshVerdictSummary();
+    refreshActionFooter();
 }
 
 void StartupDock::appendEntryRow(
@@ -906,17 +919,29 @@ void StartupDock::appendEntryRow(
         toStartupColumn(StartupColumn::Detail),
         createReadOnlyItem(startupLocalizedDetailText(entry.detailText)));
 
+    // 判定列：徽章文字走 DisplayRole，等级与排序键走统一判定角色，原因放悬停提示。
+    const ks::startup_ui::StartupVerdictKind verdictKind = ks::startup_ui::ClassifyStartupEntry(entry.backendEntry);
+    const ks::ui::VerdictLevel verdictLevel = ks::startup_ui::StartupVerdictLevel(verdictKind);
+    QTableWidgetItem* verdictItem = createReadOnlyItem(ks::startup_ui::StartupVerdictText(verdictKind));
+    verdictItem->setData(ks::ui::kVerdictLevelRole, static_cast<int>(verdictLevel));
+    verdictItem->setData(ks::ui::kVerdictSortRole, ks::ui::VerdictSeverityRank(verdictLevel));
+    verdictItem->setToolTip(ks::startup_ui::StartupVerdictReason(verdictKind));
+    tableWidget->setItem(rowIndex, toStartupColumn(StartupColumn::Verdict), verdictItem);
+
     // shouldHighlightUntrusted 用途：记录当前条目是否命中不受信任高亮条件。
     const bool shouldHighlightUntrusted = isUntrustedStartupEntry(entry);
     if (shouldHighlightUntrusted)
     {
+        // 行底色取当前主题的错误色淡化值，替代原来写死的红色，深浅主题都可读。
+        QColor rowHighlightColor = KswordTheme::ErrorColor();
+        rowHighlightColor.setAlpha(kUntrustedRowHighlightColor.alpha());
         for (int columnIndex = 0; columnIndex < toStartupColumn(StartupColumn::Count); ++columnIndex)
         {
-            // currentItem 用途：定位当前行每一列单元格并统一套用半透明红底。
+            // currentItem 用途：定位当前行每一列单元格并统一套用半透明风险底色。
             QTableWidgetItem* currentItem = tableWidget->item(rowIndex, columnIndex);
             if (currentItem != nullptr)
             {
-                currentItem->setBackground(kUntrustedRowHighlightColor);
+                currentItem->setBackground(rowHighlightColor);
             }
         }
     }
@@ -947,6 +972,8 @@ void StartupDock::appendRegistryTreeLeaf(
         buildStatusText(entry.backendEntry));
     entryItem->setText(toStartupColumn(StartupColumn::Type), ks::i18n::sourceText(entry.sourceTypeText));
     entryItem->setText(toStartupColumn(StartupColumn::Detail), startupLocalizedDetailText(entry.detailText));
+    entryItem->setText(toStartupColumn(StartupColumn::Verdict),
+        ks::startup_ui::StartupVerdictText(ks::startup_ui::ClassifyStartupEntry(entry.backendEntry)));
     entryItem->setIcon(toStartupColumn(StartupColumn::Name), resolveEntryIcon(entry));
     trackEntryIcon(entry, m_registryTree->indexFromItem(entryItem, toStartupColumn(StartupColumn::Name)));
 

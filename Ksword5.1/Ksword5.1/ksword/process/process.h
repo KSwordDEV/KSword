@@ -701,6 +701,25 @@ namespace ks::process
     // QueryProcessPathByPid 作用：按 PID 读取可执行路径（失败返回空串）。
     std::string QueryProcessPathByPid(std::uint32_t pid);
 
+    // ImageSignatureSummary：
+    // - 作用：单个映像文件的签名校验精简结果，供首页体检等只读汇总复用；
+    // - 与进程列表“签名”列使用同一套 WinVerifyTrust 校验，结论一致。
+    struct ImageSignatureSummary
+    {
+        bool evaluated = false;    // evaluated：是否真正完成了信任校验（路径无效时为 false）。
+        bool hasSignature = false; // hasSignature：是否检测到签名。
+        bool trusted = false;      // trusted：是否被 Windows 信任链接受。
+        std::string publisher;     // publisher：发布者名称（UTF-8），可能为空。
+        std::string displayText;   // displayText：与进程列表签名列一致的显示文本（UTF-8）。
+    };
+
+    // QueryImageSignatureSummary 作用：
+    // - 对一个映像路径执行签名校验，返回精简结果；
+    // - 调用方式：后台线程调用，耗时与文件大小和签名目录查找有关，勿在界面线程调用；
+    // - 入参 utf8Path：映像完整路径（UTF-8）；
+    // - 返回：校验结果，路径为空时 evaluated=false。
+    ImageSignatureSummary QueryImageSignatureSummary(const std::string& utf8Path);
+
     // ExecuteTaskKill 作用：执行 taskkill 结束进程（可选 /F）。
     bool ExecuteTaskKill(std::uint32_t pid, bool forceKill, std::string* errorMessage);
 

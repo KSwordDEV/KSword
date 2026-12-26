@@ -18,6 +18,7 @@ class QShowEvent;
 class QToolButton;
 class HardwareDock;
 class PerformanceNavCard;
+namespace ks::home { class HomeHealthPanel; }
 
 class WelcomeDock : public QWidget
 {
@@ -58,6 +59,14 @@ public:
     QWidget* m_donorsBody = nullptr;
     QVector<PerformanceNavCard*> m_performanceCards;
 
+    // 首页排查入口：体检区域在最上方；硬件信息与项目信息退到下方折叠区。
+    ks::home::HomeHealthPanel* m_healthPanel = nullptr; // m_healthPanel：本机体检区域。
+    QLabel* m_performanceTitle = nullptr;               // m_performanceTitle：“实时性能”分区标题。
+    QToolButton* m_systemInfoToggle = nullptr;          // m_systemInfoToggle：“本机信息”折叠开关。
+    QWidget* m_systemInfoSection = nullptr;             // m_systemInfoSection：本机信息内容区（默认折叠）。
+    QToolButton* m_aboutToggle = nullptr;               // m_aboutToggle：“项目与社区”折叠开关。
+    QWidget* m_aboutSection = nullptr;                  // m_aboutSection：项目与社区内容区（默认折叠）。
+
     // WelcomeDock 复用 HardwareDock 的实时采样结果；硬件 Dock 即使尚未打开也会被主窗口启动采样。
     HardwareDock* m_hardwareDock = nullptr;
     double m_diskDisplayScale = 1024.0 * 1024.0;
@@ -67,6 +76,16 @@ signals:
     // languageSettingsRequested 作用：通知主窗口打开设置对话框并定位到语言页签。
     void languageSettingsRequested();
     void mouselessTutorialRequested();
+    // navigationRequested 作用：首页体检请求跳转到某个 Dock 的某页，并尽量应用筛选。
+    void navigationRequested(const QString& dockKey, const QString& pageId, const QString& filterId);
+    // driverEnableRequested 作用：首页体检请求加载 KswordARK 驱动（主窗口走现有启用流程）。
+    void driverEnableRequested();
+    // adminRestartRequested 作用：首页体检请求以管理员重启（主窗口走协调退出后的提权重启）。
+    void adminRestartRequested();
+
+public:
+    // notifyDriverStarted 作用：主窗口确认驱动服务已启动后调用，首页横幅随之更新。
+    void notifyDriverStarted();
 
 protected:
     void changeEvent(QEvent* event) override;
@@ -81,6 +100,9 @@ private:
     void scheduleThemeRefresh();
     void initializePerformanceCards();
     void initializeContributorCollapse();
+    // createSectionToggle 作用：创建一个整行可点的折叠开关，控制 body 的显隐。
+    // 入参 body：被控制的内容区；expanded：初始是否展开；返回新建的开关按钮。
+    QToolButton* createSectionToggle(QWidget* body, bool expanded);
     void updateCollapseState(bool contributorsExpanded);
     void updatePerformanceSnapshot(
         double cpuUsagePercent,

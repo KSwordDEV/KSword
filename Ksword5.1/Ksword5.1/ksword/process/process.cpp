@@ -4901,6 +4901,23 @@ namespace ks::process
         return processPath;
     }
 
+    ImageSignatureSummary QueryImageSignatureSummary(const std::string& utf8Path)
+    {
+        // 复用进程列表签名列的同一个校验函数，只把结果转成公开的精简结构。
+        ImageSignatureSummary summary;
+        if (utf8Path.empty())
+        {
+            return summary;
+        }
+        const FileSignatureInfo signatureInfo = QueryFileSignatureInfo(utf8Path);
+        summary.evaluated = signatureInfo.evaluated;
+        summary.hasSignature = signatureInfo.hasSignature;
+        summary.trusted = signatureInfo.trustedByWindows;
+        summary.publisher = signatureInfo.publisher;
+        summary.displayText = signatureInfo.displayText;
+        return summary;
+    }
+
     std::string GetProcessNameByPID(const std::uint32_t pid)
     {
         // 优先路径提取文件名，失败再回退快照枚举。
