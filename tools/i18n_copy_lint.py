@@ -398,4 +398,3 @@ def copy_report_lines(items: list[CopyItem], baseline: list[tuple[str, str]]) ->
         lines.append(f"{kind} {rule.name}: {len(texts)}{suffix}")
     lines.append(f"baseline entries: {len(set(baseline))}")
     return lines
-
