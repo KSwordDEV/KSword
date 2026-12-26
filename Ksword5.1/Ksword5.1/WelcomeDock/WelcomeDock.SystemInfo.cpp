@@ -248,4 +248,3 @@ void WelcomeDock::updateSystemInfoFromHardwareFields(const ks::ui::FieldDocument
         m_systemInfoPanel->updateGeometry();
     }
 }
-
