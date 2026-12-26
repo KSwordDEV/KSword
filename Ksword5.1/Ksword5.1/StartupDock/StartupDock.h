@@ -12,6 +12,7 @@
 #include "../UI/PageNavigationTabCatalog.h"
 #include "../ksword/startup/startup.h"
 
+#include <QDateTime>
 #include <QHash>
 #include <QIcon>
 #include <QPersistentModelIndex>
@@ -47,6 +48,7 @@ class QTreeWidgetItem;
 class QVBoxLayout;
 
 namespace ks::ui { class AsyncOperation; }
+namespace ks::ui { class ResultFilterBar; class DetailActionFooter; class CollectionSummaryLine; }
 
 class StartupDock final : public QWidget
 {
@@ -129,12 +131,19 @@ public:
         Enabled,        // 启用状态。
         Type,           // 来源类型。
         Detail,         // 补充说明。
+        Verdict,        // 判定（徽章）：逻辑列放在最后，显示时移到名称右侧，不打乱既有列索引。
         Count           // 列总数。
     };
 
     // toStartupColumn：
     // - 作用：把列枚举转换为 int 索引，供多实现文件共用。
     static int toStartupColumn(StartupColumn column);
+
+    // applyNavigationFilter 作用：
+    // - 首页体检或功能目录跳转到启动项页后，切换判定筛选标签；
+    // - 入参 pageId：目标页目录 id（分类切换已由导航完成，这里不再处理）；filterId：筛选 id；
+    // - 返回：识别并应用了筛选为 true。
+    bool applyNavigationFilter(const QString& pageId, const QString& filterId);
 
 private:
     ks::ui::PageNavigationTabCatalog m_navigationTabs;
@@ -277,6 +286,19 @@ private:
     QCheckBox* m_hideMicrosoftCheck = nullptr; // m_hideMicrosoftCheck：隐藏微软项开关。
     QCheckBox* m_hideEmptyPathCheck = nullptr; // m_hideEmptyPathCheck：隐藏无条目注册表路径开关。
     QLabel* m_statusLabel = nullptr;          // m_statusLabel：摘要状态文本。
+    ks::ui::ResultFilterBar* m_verdictFilterBar = nullptr; // m_verdictFilterBar：判定筛选标签（带计数）。
+    ks::ui::DetailActionFooter* m_actionFooter = nullptr;  // m_actionFooter：当前选中启动项的“下一步”动作栏。
+    ks::ui::CollectionSummaryLine* m_summaryLine = nullptr; // m_summaryLine：页底采集摘要行。
+    QDateTime m_lastRefreshFinishedAt;                      // m_lastRefreshFinishedAt：最近一次采集完成时间。
+
+    // entryMatchesVerdictFilter 作用：判断条目是否满足当前判定筛选标签。
+    bool entryMatchesVerdictFilter(const StartupEntry& entry) const;
+    // refreshVerdictSummary 作用：重算当前分类的判定计数、筛选标签文字与页底摘要行。
+    void refreshVerdictSummary();
+    // refreshActionFooter 作用：按当前分类表格的选中行刷新“下一步”动作栏。
+    void refreshActionFooter();
+    // initializeVerdictUi 作用：创建筛选标签、动作栏与摘要行并接好信号（initializeUi 调用一次）。
+    void initializeVerdictUi();
 
     // ===================== 分类页表格 =====================
     QWidget* m_allPage = nullptr;             // m_allPage：总览页。

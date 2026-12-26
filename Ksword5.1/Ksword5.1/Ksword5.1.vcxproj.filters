@@ -1393,6 +1393,18 @@
     <ClCompile Include="WelcomeDock\WelcomeDock.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="UI\ResultFilterBar.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\DetailActionFooter.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="StartupDock\StartupVerdict.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="StartupDock\StartupDock.Verdict.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="UI\FeatureCatalog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -3447,6 +3459,9 @@
     <QtMoc Include="WelcomeDock\WelcomeDock.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <QtMoc Include="UI\ResultFilterBar.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
     <QtMoc Include="UI\FeatureCatalogPopup.h">
       <Filter>Header Files</Filter>
     </QtMoc>
@@ -4275,6 +4290,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UI\ThemeStatusRole.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\DetailActionFooter.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="StartupDock\StartupVerdict.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UI\FeatureCatalog.h">
