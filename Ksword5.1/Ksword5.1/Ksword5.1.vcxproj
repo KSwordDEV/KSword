@@ -840,6 +840,7 @@
     <ClCompile Include="Framework\WindowsDriverPolicy.cpp" />
     <ClCompile Include="UI\UIBaseFunction.cpp" />
     <ClCompile Include="WelcomeDock\WelcomeDock.cpp" />
+    <ClCompile Include="DriverDock\DriverDock.ModuleVerdict.cpp" />
     <ClCompile Include="UI\ResultFilterBar.cpp" />
     <ClCompile Include="UI\DetailActionFooter.cpp" />
     <ClCompile Include="StartupDock\StartupVerdict.cpp" />

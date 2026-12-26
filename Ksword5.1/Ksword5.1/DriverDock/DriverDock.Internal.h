@@ -125,7 +125,10 @@ namespace ksword::driver_dock_internal
     constexpr int ModuleEvidenceFirstColumn = 3; // ModuleEvidenceFirstColumn：DriverObject 起始证据列。
     constexpr int ModuleEvidenceLastColumn = 8; // ModuleEvidenceLastColumn：Callback 末尾证据列。
     constexpr int ModuleImagePathColumn = 9;  // ModuleImagePathColumn：模块磁盘映像路径列。
-    constexpr int ModuleTableColumnCount = 10; // ModuleTableColumnCount：已加载模块表总列数。
+    constexpr int ModuleVerdictColumn = 10;   // ModuleVerdictColumn：判定徽章列（逻辑列在最后，显示时移到模块名右侧）。
+    constexpr int ModuleTableColumnCount = 11; // ModuleTableColumnCount：已加载模块表总列数。
+    // ModuleVerdictKindRole：判定列单元格上保存的判定类别（int），筛选标签据此过滤，不重算证据。
+    constexpr int ModuleVerdictKindRole = Qt::UserRole + 43;
 
     // DriverDock 内部工具：输入 UI/Win32 数据，返回格式化文本或操作状态。
     std::wstring toWideString(const QString& textValue);

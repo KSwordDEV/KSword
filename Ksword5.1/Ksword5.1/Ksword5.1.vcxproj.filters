@@ -1393,6 +1393,9 @@
     <ClCompile Include="WelcomeDock\WelcomeDock.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="DriverDock\DriverDock.ModuleVerdict.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="UI\ResultFilterBar.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

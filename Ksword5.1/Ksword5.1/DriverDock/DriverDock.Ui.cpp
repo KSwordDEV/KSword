@@ -73,7 +73,8 @@ namespace ksword::driver_dock_internal
             driverText("driver.header.iat_eat", QStringLiteral("IAT/EAT")),
             driverText("driver.header.inline_hook", QStringLiteral("Inline Hook")),
             driverText("driver.header.callback", QStringLiteral("Callback")),
-            driverText("driver.header.module_image_path", QStringLiteral("映像路径"))
+            driverText("driver.header.module_image_path", QStringLiteral("映像路径")),
+            ks::i18n::sourceText(QStringLiteral("判定"))
         };
     }
 
@@ -710,6 +711,8 @@ void DriverDock::initializeKernelModuleTab()
     m_kernelModuleLayout->addWidget(m_moduleEvidenceDetailEditor, 2);
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_moduleTable, m_moduleEvidenceDetailEditor, m_kernelModulePage);
+    // 统一列表骨架：判定徽章列、带计数筛选标签、下一步动作栏与页底摘要行。
+    initializeModuleVerdictUi();
     addNavigationPage(m_tabWidget,m_kernelModulePage,"kernel_modules",QIcon(":/Icon/process_list.svg"));
 }
 

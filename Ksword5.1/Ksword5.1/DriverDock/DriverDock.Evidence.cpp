@@ -1749,9 +1749,14 @@ void DriverDock::rebuildLoadedModuleEvidenceViews()
             // 最长 4000 字符的悬停文本，避免 tooltip 遮挡整个主窗口。
             cellItem->setToolTip(QString());
         }
+        // 判定徽章：签名与证据合成一个结论，供判定列与筛选标签使用。
+        applyModuleVerdictItem(rowIndex, evidence);
     }
 
     showSelectedModuleEvidenceDetail();
+    // 证据刷新后同步判定计数、页底摘要与动作栏。
+    refreshModuleVerdictSummary();
+    refreshModuleActionFooter();
 }
 
 void DriverDock::showSelectedModuleEvidenceDetail()

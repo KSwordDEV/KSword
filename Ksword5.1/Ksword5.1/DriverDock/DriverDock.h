@@ -36,6 +36,7 @@ namespace ks::ui { class AsyncOperation; }
 #include <vector>   // std::vector：驱动服务与模块快照容器。
 
 namespace ks::ui { class AsyncOperation; class AsyncOperationToken; }
+namespace ks::ui { class ResultFilterBar; class DetailActionFooter; class CollectionSummaryLine; }
 
 // Qt 前置声明：减少头文件编译耦合。
 class QCheckBox;
@@ -107,6 +108,9 @@ public:
     static ModuleSignatureVerdict verifyKernelModuleSignatureForSummary(
         const QString& rawImagePath,
         const ks::ui::AsyncOperationToken& token);
+
+    // applyNavigationFilter 作用：首页体检跳到“内核模块”后切换判定筛选标签；不认识的 id 只跳转不筛选。
+    bool applyNavigationFilter(const QString& pageId, const QString& filterId);
 
 protected:
     // showEvent：
@@ -333,6 +337,18 @@ private:
     // - 处理逻辑：逐行按源索引更新证据列，并刷新当前选中模块详情；
     // - 返回：无。
     void rebuildLoadedModuleEvidenceViews();
+
+    // ===================== 内核模块统一列表骨架 =====================
+    // initializeModuleVerdictUi 作用：创建判定列委托、筛选标签、下一步动作栏与摘要行（建表后调用一次）。
+    void initializeModuleVerdictUi();
+    // applyModuleVerdictItem 作用：按证据给某一行写入判定徽章与判定类别。
+    void applyModuleVerdictItem(int rowIndex, const LoadedModuleEvidenceRecord& evidence);
+    // moduleRowMatchesVerdictFilter 作用：判断某行是否满足当前判定筛选标签。
+    bool moduleRowMatchesVerdictFilter(int rowIndex) const;
+    // refreshModuleVerdictSummary 作用：重算判定计数、筛选标签文字与页底摘要行。
+    void refreshModuleVerdictSummary();
+    // refreshModuleActionFooter 作用：按当前选中模块刷新“下一步”动作栏。
+    void refreshModuleActionFooter();
 
     // updateLoadedModuleEvidenceStatusText：
     // - 按缓存语义重新生成聚合摘要；
@@ -725,6 +741,9 @@ private:
     QTableWidget* m_moduleTable = nullptr;            // 已加载模块表格。
     ks::ui::StructuredFieldView* m_moduleEvidenceDetailEditor = nullptr; // 模块证据详情编辑器。
     QLabel* m_moduleEvidenceStatusLabel = nullptr;   // 模块证据聚合状态标签。
+    ks::ui::ResultFilterBar* m_moduleVerdictFilterBar = nullptr;   // 内核模块判定筛选标签（带计数）。
+    ks::ui::DetailActionFooter* m_moduleActionFooter = nullptr;    // 当前选中模块的“下一步”动作栏。
+    ks::ui::CollectionSummaryLine* m_moduleSummaryLine = nullptr;  // 内核模块页底采集摘要行。
     std::unique_ptr<ks::ui::AsyncOperation> m_moduleEvidenceOperation; // 单个活动采集和最新待处理快照。
     bool m_moduleEvidenceQuerying = false;           // 仅为 UI 状态；实际单飞由控制器拥有。
     std::uint64_t m_moduleEvidenceQueryTicket = 0;   // 模块证据查询序号。

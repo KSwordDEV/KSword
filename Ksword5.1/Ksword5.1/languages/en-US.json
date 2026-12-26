@@ -7948,6 +7948,17 @@
     "notification.copy.log_template": "%1\n%2\n%3\nFile: %4\nFunction: %5\nGUID: %6"
   },
   "source_translations": {
+    "%1 个模块尚未检查": "%1 modules not checked yet",
+    "刷新模块证据后显示判定。": "Verdicts appear after module evidence is refreshed.",
+    "在资源管理器中定位驱动文件": "Show the driver file in File Explorer",
+    "复制驱动文件的完整路径": "Copy the full path of the driver file",
+    "存在外跳、IAT/EAT 或 Inline Hook 可疑项": "Has external jumps, IAT/EAT or Inline Hook findings",
+    "待检查": "Not checked",
+    "无法检查": "Cannot check",
+    "签名无效 %1": "Invalid signature %1",
+    "签名无效或证据可疑的模块": "Modules with an invalid signature or suspicious evidence",
+    "证据可疑": "Suspicious evidence",
+    "证据可疑 %1": "Suspicious evidence %1",
     "(Trusted)": "(Trusted)",
     "ksDetailActionFooter": "ksDetailActionFooter",
     "下一步：": "Next step:",
