@@ -131,6 +131,12 @@ namespace ks::home
                 }
                 ++result.total;
 
+                // 冻结进程身份：先取创建时间，再读路径，读完立刻复查创建时间。
+                // 前后一致才说明路径属于同一个进程实例；否则 PID 在读取期间被复用，本条记为无法检查，
+                // 避免把旧进程的名字/路径和新进程的身份拼在一起，导致“查看”打开无关进程。
+                std::uint64_t createTimeBefore = 0;
+                const bool createTimeKnown =
+                    ks::process::QueryProcessCreationTimeByPid(process.pid, &createTimeBefore) && createTimeBefore != 0;
                 const std::string utf8Path = ks::process::QueryProcessPathByPid(process.pid);
                 if (utf8Path.empty())
                 {
@@ -138,6 +144,19 @@ namespace ks::home
                     ++result.unverifiable;
                     ++result.checked;
                     continue;
+                }
+                if (createTimeKnown)
+                {
+                    std::uint64_t createTimeAfter = 0;
+                    const bool stillSameProcess =
+                        ks::process::QueryProcessCreationTimeByPid(process.pid, &createTimeAfter)
+                        && createTimeAfter == createTimeBefore;
+                    if (!stillSameProcess)
+                    {
+                        ++result.unverifiable;
+                        ++result.checked;
+                        continue;
+                    }
                 }
                 const QString path = QString::fromUtf8(utf8Path.c_str());
                 const QString cacheKey = path.toLower();
@@ -177,10 +196,11 @@ namespace ks::home
                 finding.target.pageId = kPageProcessList;
                 finding.target.filterId = kFilterUnsigned;
                 finding.target.processId = process.pid;
-                std::uint64_t createTime = 0;
-                if (ks::process::QueryProcessCreationTimeByPid(process.pid, &createTime) && createTime != 0)
+                // 使用读路径之前冻结的创建时间；签名校验期间进程即使退出、PID 被复用，
+                // “查看”时身份校验也会拒绝新进程，而不是打开它。
+                if (createTimeKnown)
                 {
-                    finding.target.processCreateTime100ns = createTime;
+                    finding.target.processCreateTime100ns = createTimeBefore;
                     finding.target.processCreateTimeKnown = true;
                 }
                 report.findings.push_back(finding);
