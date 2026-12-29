@@ -173,6 +173,7 @@
     <ClCompile Include="DriverDock\DriverDock.DebugAndUtils.cpp" />
     <ClCompile Include="DriverDock\DriverDock.Evidence.cpp" />
     <ClCompile Include="DriverDock\DriverDock.Integrity.cpp" />
+    <ClCompile Include="DriverDock\DriverDock.TargetEntry.cpp" />
     <ClCompile Include="DriverDock\DriverDock.Unloaded.cpp" />
     <ClCompile Include="FileDock\NtfsFastIndex.cpp" />
     <ClCompile Include="FileDock\NtfsIndexRecord.cpp" />
@@ -281,8 +282,10 @@
     <ClCompile Include="KernelDock\KernelVbsPostureTab.cpp" />
     <ClCompile Include="KernelDock\KernelPlatformAuditTab.cpp" />
     <ClCompile Include="KernelDock\KernelHvmTab.Experimental.cpp" />
+    <ClCompile Include="KernelDock\KernelHvmTab.EptRuleInput.cpp" />
     <ClCompile Include="KernelDock\KernelHvmTab.Formatting.cpp" />
     <ClCompile Include="HvmDock\HvmDock.cpp" />
+    <ClCompile Include="HvmDock\HvmPrepareOptions.cpp" />
     <ClCompile Include="KernelDock\KernelIoctlDecoderTab.cpp" />
     <ClCompile Include="KernelDock\KernelDockIpcTab.cpp" />
     <ClCompile Include="KernelDock\KernelBaseNamedObjectsTab.cpp" />
@@ -443,6 +446,7 @@
     <ClCompile Include="MonitorDock\MonitorPanelWidget.cpp" />
     <ClCompile Include="MonitorDock\MonitorTextViewer.cpp" />
     <ClCompile Include="MonitorDock\DirectKernelCallMonitorWidget.cpp" />
+    <ClCompile Include="MonitorDock\MonitorProcessSelector.cpp" />
     <ClCompile Include="MonitorDock\KernelCallbackMonitorWidget.cpp" />
     <ClCompile Include="MonitorDock\ProcessTraceMonitorWidget.cpp" />
     <ClCompile Include="MonitorDock\ProcessTraceMonitorWidget.Ui.cpp" />
@@ -1073,6 +1077,7 @@
     <ClInclude Include="KernelDock\KernelDescriptorTableTab.h" />
     <ClInclude Include="KernelDock\KernelHvmTab.h" />
     <ClInclude Include="HvmDock\HvmDock.h" />
+    <ClInclude Include="HvmDock\HvmPrepareOptions.h" />
     <ClInclude Include="KernelDock\KernelSlatIommuAuditTab.h" />
     <ClInclude Include="KernelDock\KernelPatchHookAuditTab.h" />
     <ClInclude Include="KernelDock\KernelShadowComparisonTab.h" />
@@ -1343,6 +1348,7 @@
     <ClInclude Include="MonitorDock\EtwArchiveCompression.h" />
     <QtMoc Include="MonitorDock\MonitorDock.h" />
     <ClInclude Include="MonitorDock\DirectKernelCallMonitorWidget.h" />
+    <ClInclude Include="MonitorDock\MonitorProcessSelector.h" />
     <ClInclude Include="MonitorDock\KernelCallbackMonitorWidget.h" />
     <ClInclude Include="..\..\shared\ui\KsPainterChart.h" />
     <ClInclude Include="..\..\shared\ui\MetricHistory.h" />

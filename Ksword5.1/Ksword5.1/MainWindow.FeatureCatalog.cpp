@@ -76,18 +76,7 @@ QVector<ks::ui::FeatureCatalogPopup::PageRecord> MainWindow::collectFeatureCatal
         {
             continue;
         }
-        // 蓝屏诊断页默认隐藏：与全局搜索目录使用同一条件。
-        if (!existing && key == QStringLiteral("misc"))
-        {
-            for (auto& page : *catalog)
-            {
-                if (page.id == QStringLiteral("misc.bugcheck"))
-                {
-                    page.visible = m_currentAppearanceSettings.bugcheckDiagnosticsAutoInstallEnabled
-                        || m_bugcheckDiagnosticsInstalledForSession || m_bugcheckDiagnosticsEntryRequestedForSession;
-                }
-            }
-        }
+        // 蓝屏诊断页签现在始终可见（未安装时显示说明页和“打开设置”），目录不再按安装状态隐藏它。
         const auto resolved = ks::ui::ResolvePageNavigationCatalog(*catalog, dockTitle);
         if (!resolved)
         {

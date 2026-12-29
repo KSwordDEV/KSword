@@ -31,6 +31,7 @@ class QEvent;
 class QLabel;
 class QLineEdit;
 class CodeEditorWidget;
+class QPoint;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
@@ -270,6 +271,9 @@ private:
     void updateDetails();
     void updateStatus();
     void loadPoolTagMetadata();
+    // showPoolTagContextMenu：Pool 标签表的右键菜单，提供“分析此标记的分配”；复制/导出由共享表格菜单补齐。
+    // 调用：m_poolTagTable 的 customContextMenuRequested；输入视口坐标；选中动作后跳到 Pool 分配分析并按该标记筛选。
+    void showPoolTagContextMenu(const QPoint& position);
 
     // runDdmaCrossCheck：
     // - 作用：对用户给定的物理页，分别用标准通道和 DDMA 各读一页并逐字节比对；

@@ -42,7 +42,10 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QEvent>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QGuiApplication>
@@ -1029,9 +1032,30 @@ namespace
             profileLayout->addWidget(m_profilePublicCheck);
             profileLayout->addStretch(1);
 
+            // applicationRow：程序路径输入 + 浏览按钮；路径仍可手填或留空。
+            QWidget* applicationRow = new QWidget(this);
+            QHBoxLayout* applicationLayout = new QHBoxLayout(applicationRow);
+            applicationLayout->setContentsMargins(0, 0, 0, 0);
+            // browseApplicationButton：纯图标浏览按钮，打开系统文件选择器挑选 .exe。
+            QPushButton* browseApplicationButton = new QPushButton(applicationRow);
+            KswordTheme::ApplyStandardIconButtonMetrics(browseApplicationButton);
+            ks::ui::ApplyFlatButtonTheme(browseApplicationButton, ks::ui::FlatButtonTone::Neutral,
+                ks::ui::FlatButtonAppearance::Solid);
+            browseApplicationButton->setIcon(QIcon(QStringLiteral(":/Icon/settings_background_browse.svg")));
+            browseApplicationButton->setToolTip(ks::i18n::sourceText(QStringLiteral("选择程序文件")));
+            browseApplicationButton->setAccessibleName(ks::i18n::sourceText(QStringLiteral("选择程序文件")));
+            applicationLayout->addWidget(m_applicationEdit, 1);
+            applicationLayout->addWidget(browseApplicationButton);
+            // 输入框与浏览按钮等高对齐，间距沿用共享工具行的 8px。
+            ks::ui::NormalizeToolbarRow(applicationLayout);
+            connect(browseApplicationButton, &QPushButton::clicked, this, [this]()
+            {
+                browseApplicationPath();
+            });
+
             formLayout->addRow(QStringLiteral("名称"), m_nameEdit);
             formLayout->addRow(QStringLiteral("描述"), m_descriptionEdit);
-            formLayout->addRow(QStringLiteral("程序"), m_applicationEdit);
+            formLayout->addRow(QStringLiteral("程序"), applicationRow);
             formLayout->addRow(QStringLiteral("服务"), m_serviceEdit);
             formLayout->addRow(QStringLiteral("方向"), m_directionCombo);
             formLayout->addRow(QStringLiteral("动作"), m_actionCombo);
@@ -1080,6 +1104,40 @@ namespace
         }
 
     private:
+        // browseApplicationPath：
+        // - 作用：“程序”行浏览按钮的处理函数，用系统文件选择器挑选可执行文件；
+        // - 处理：起始目录取当前输入所在目录（存在时），选中后以本地路径格式写回输入框；
+        // - 返回：无；用户取消时输入框保持原值。
+        void browseApplicationPath()
+        {
+            // startDirectory：当前输入指向的文件所在目录，不存在时交给系统默认位置。
+            QString startDirectory;
+            const QString currentText = m_applicationEdit->text().trimmed();
+            if (!currentText.isEmpty())
+            {
+                const QFileInfo currentInfo(currentText);
+                const QString parentDirectory = currentInfo.isDir()
+                    ? currentInfo.absoluteFilePath()
+                    : currentInfo.absolutePath();
+                if (QFileInfo::exists(parentDirectory))
+                {
+                    startDirectory = parentDirectory;
+                }
+            }
+
+            // selectedPath：用户选中的程序完整路径；取消时为空。
+            const QString selectedPath = QFileDialog::getOpenFileName(
+                this,
+                ks::i18n::sourceText(QStringLiteral("选择程序")),
+                startDirectory,
+                ks::i18n::sourceText(QStringLiteral("可执行文件 (*.exe);;所有文件 (*.*)")));
+            if (selectedPath.isEmpty())
+            {
+                return;
+            }
+            m_applicationEdit->setText(QDir::toNativeSeparators(selectedPath));
+        }
+
         void loadRuleEntry(const NetworkFirewallPage::FirewallRuleEntry& ruleEntry)
         {
             m_ruleEntry = ruleEntry;

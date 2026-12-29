@@ -2,6 +2,8 @@
 #include "MonitorTableExport.h"
 #include "MonitorEventFilterProjection.h"
 #include "DirectKernelCallMonitorWidget.h"
+#include "MonitorProcessSelector.h"
+#include "../Internationalization/LanguageManager.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/ToolbarMetrics.h"
@@ -32,6 +34,7 @@
 #include <QByteArray>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QComboBox>
 #include <QFile>
 #include <QDir>
 #include <QFileDialog>
@@ -356,12 +359,21 @@ void DirectKernelCallMonitorWidget::initializeUi()
     controlLayout->setHorizontalSpacing(6);
     controlLayout->setVerticalSpacing(6);
 
-    controlLayout->addWidget(new QLabel(QStringLiteral("目标 PID"), m_controlPanel), 0, 0);
-    m_targetPidEdit = new QLineEdit(m_controlPanel);
-    m_targetPidEdit->setPlaceholderText(QStringLiteral("多个 PID 用逗号/空格分隔；留空需勾选全局采集"));
-    ks::ui::StyleStandaloneInput(m_targetPidEdit);
-    ks::ui::NormalizeToolbarControl(m_targetPidEdit);
-    controlLayout->addWidget(m_targetPidEdit, 0, 1, 1, 3);
+    // 目标进程：与 WinAPI 页同款候选下拉（名称/PID/路径可搜），首次显示时后台载入候选；
+    // 仍可直接输入一个或多个 PID，解释规则见 selectedTargetPidSet。
+    controlLayout->addWidget(new QLabel(QStringLiteral("目标进程"), m_controlPanel), 0, 0);
+    m_targetProcessSelector = new ks::monitor::MonitorProcessSelector(m_controlPanel);
+    if (QComboBox* const targetCombo = m_targetProcessSelector->comboBox())
+    {
+        targetCombo->setToolTip(ks::i18n::sourceText(
+            QStringLiteral("从候选中选择进程，或直接输入一个或多个 PID；留空时需勾选“全局采集”")));
+        if (targetCombo->lineEdit() != nullptr)
+        {
+            targetCombo->lineEdit()->setPlaceholderText(ks::i18n::sourceText(
+                QStringLiteral("选择进程或输入 PID，多个用逗号分隔")));
+        }
+    }
+    controlLayout->addWidget(m_targetProcessSelector, 0, 1, 1, 3);
 
     m_globalCaptureCheck = new QCheckBox(QStringLiteral("全局采集"), m_controlPanel);
     m_globalCaptureCheck->setToolTip(QStringLiteral("采集全系统 syscall 事件，事件量可能很大"));
@@ -663,7 +675,7 @@ void DirectKernelCallMonitorWidget::startCapture()
         return;
     }
 
-    const std::set<std::uint32_t> pidSet = parsePidSet(m_targetPidEdit != nullptr ? m_targetPidEdit->text() : QString());
+    const std::set<std::uint32_t> pidSet = selectedTargetPidSet();
     const bool captureAll = m_globalCaptureCheck != nullptr && m_globalCaptureCheck->isChecked();
     if (pidSet.empty() && !captureAll)
     {
@@ -1048,9 +1060,9 @@ void DirectKernelCallMonitorWidget::updateActionState()
     const bool paused = m_capturePaused.load();
     const bool hasRows = m_eventTable != nullptr && m_eventTable->rowCount() > 0;
 
-    if (m_targetPidEdit != nullptr)
+    if (m_targetProcessSelector != nullptr)
     {
-        m_targetPidEdit->setEnabled(!running);
+        m_targetProcessSelector->setEnabled(!running);
     }
     if (m_globalCaptureCheck != nullptr)
     {
@@ -1879,6 +1891,35 @@ std::set<std::uint32_t> DirectKernelCallMonitorWidget::parsePidSet(const QString
         {
             pidSet.insert(pid);
         }
+    }
+    return pidSet;
+}
+
+std::set<std::uint32_t> DirectKernelCallMonitorWidget::selectedTargetPidSet() const
+{
+    std::set<std::uint32_t> pidSet;
+    if (m_targetProcessSelector == nullptr)
+    {
+        return pidSet;
+    }
+    // 1) 选中了候选行（输入框文字就是该行）：只采集这一个进程。
+    const std::uint32_t candidatePid = m_targetProcessSelector->chosenCandidatePid();
+    if (candidatePid != 0U)
+    {
+        pidSet.insert(candidatePid);
+        return pidSet;
+    }
+    // 2) 手动输入：沿用原有规则，逗号/分号/空白分隔，0x 前缀按十六进制。
+    pidSet = parsePidSet(m_targetProcessSelector->inputText());
+    if (!pidSet.empty())
+    {
+        return pidSet;
+    }
+    // 3) 输入的是进程名：只有唯一同名进程时才采用，同名多个时留空让用户从候选里选。
+    const std::uint32_t namedPid = m_targetProcessSelector->uniquePidForName();
+    if (namedPid != 0U)
+    {
+        pidSet.insert(namedPid);
     }
     return pidSet;
 }

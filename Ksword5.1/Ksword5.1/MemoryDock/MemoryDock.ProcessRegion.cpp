@@ -1332,6 +1332,8 @@ bool MemoryDock::attachToProcessAfterLeave(const std::uint32_t pid, const QStrin
 
     // 句柄、PID、名称与读写标志都已就位：通知内存工作台目标已附加（视图未创建时是空操作）。
     workbenchOnAttached();
+    // “内存调试”页空闲时在其选择器里预选同一进程；正在调试的会话不受影响。
+    syncMemoryDebugPageTarget();
 
     // 附加后立即刷新模块与区域，减少下一步等待。两者都在后台执行，
     // 附加按钮点下去之后界面立刻可用，不会因为目标进程地址空间庞大而白屏。

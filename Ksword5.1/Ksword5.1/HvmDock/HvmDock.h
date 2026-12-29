@@ -14,19 +14,25 @@
 //
 // 因此这一页做三件事：
 // - 把两半的入口收进同一屏（右键菜单原样保留，老用户的肌肉记忆不动）；
-// - 把生命周期顺序画出来：准备资源 → 装视图 / 策略 / 域 → 启动常驻；
+// - 把生命周期顺序画出来：准备前选项 → 准备资源 → 装视图 / 策略 / 域 → 启动常驻；
 // - 每个按钮灰掉时说明它在等哪一步，而不是只给一个灰按钮。
+//   不属于当前后端的入口也只置灰并写明原因，不隐藏。
 //
 // 业务逻辑一行都不在这里：控制命令原样落到 MainWindow.Hvm.cpp 里右键菜单
-// 用的同一批实现（含 confirmDestructiveAction 高危确认），状态读取走
-// ksword::hvm 门面。这一页只负责把顺序和前置条件画出来。
+// 用的同一批实现（含 confirmDestructiveAction 高危确认），准备前选项落到
+// HvmPrepareOptions 里菜单同样在用的那份检查，状态读取走 ksword::hvm 门面。
+// 这一页只负责把顺序和前置条件画出来。
 
 #include <QString>
 #include <QWidget>
 #include "../UI/PageNavigationTabCatalog.h"
+// HvmPrepareOption：准备前选项的枚举，复选框与 MainWindow 之间按它传递请求。
+#include "HvmPrepareOptions.h"
 
 #include <functional>
+#include <vector>
 
+class QCheckBox;
 class QHideEvent;
 class QLabel;
 class QPushButton;
@@ -79,11 +85,19 @@ public:
     // 同样形状的既有做法。
     using ActionHandler = std::function<void(Action)>;
 
+    // PrepareOptionHandler：「准备前选项」复选框的唯一出口。
+    // - 调用方式：MainWindow 在创建本页时设置，回调里调用 ks::ui::requestHvmPrepareOption；
+    // - 传入 option：用户点的是哪一项；checked：用户想要的新值；
+    // - 回调返回后本页按真实设置重画勾选，所以被拦下或取消时勾选会自动退回。
+    using PrepareOptionHandler = std::function<void(ks::ui::HvmPrepareOption, bool)>;
+
     explicit HvmDock(QWidget* parent = nullptr);
     ~HvmDock() override = default;
 
     void setActionHandler(ActionHandler handler);
     void setCommandOperationHandler(std::function<void(bool)> handler);
+    // setPrepareOptionHandler：设置准备前选项的请求出口，传入空函数表示不处理。
+    void setPrepareOptionHandler(PrepareOptionHandler handler);
 
     // setOperationRunning：控制命令执行期间禁用本页全部入口。
     //
@@ -107,9 +121,22 @@ private:
     void applyState(const ksword::hvm::HvmState& state);
     void updateLifecycleView();
     void requestAction(Action action);
+    // createPrepareOptionsGroup：建「准备前选项」分组和其中的复选框，返回分组控件。
+    // - 调用方式：initializeUi 内调用一次；传入 parent：分组的父控件。
+    QWidget* createPrepareOptionsGroup(QWidget* parent);
+    // requestPrepareOption：复选框被点击后把请求交给 m_prepareOptionHandler，再重画勾选与可用性。
+    void requestPrepareOption(ks::ui::HvmPrepareOption option, bool checked);
+    // updatePrepareOptionView：按真实设置与当前状态刷新每个复选框的文字、勾选、可用性和原因提示。
+    // - 调用方式：updateLifecycleView 末尾调用；传入的四段文字是该函数已经算好的通用灰显原因。
+    void updatePrepareOptionView(
+        const QString& busyGate,
+        const QString& driverGate,
+        const QString& residentGate,
+        const QString& backendGate);
 
     ActionHandler m_actionHandler;
     std::function<void(bool)> m_commandOperationHandler;
+    PrepareOptionHandler m_prepareOptionHandler; // 准备前选项的请求出口，由 MainWindow 设置。
     QTabWidget* m_tabs = nullptr;
     HvmGuestVmPanel* m_guestVmPanel = nullptr;
     HvmWatchPanel* m_watchPanel = nullptr;
@@ -128,6 +155,9 @@ private:
     // 当前后端决定适用的页面和动作；查询前控制入口保持关闭。
     bool m_backendKnown = false;
     bool m_amdBackend = false;
+    // 驱动回报的后端原值（KSWORD_ARK_HVM_BACKEND_*，0 为未知），准备前选项的文字随它变化。
+    unsigned long m_backendValue = 0;
+    bool m_nestedSupported = false;    // 当前后端支持来宾嵌套，决定「允许来宾嵌套」能否勾选。
     QString m_availabilityText;        // 不可用时的原因，直接来自门面。
     QString m_detailText;              // 快照详情，与标题栏按钮 tooltip 同源。
 
@@ -153,6 +183,15 @@ private:
     QPushButton* m_residentButton = nullptr;
     QPushButton* m_soakButton = nullptr;
     QPushButton* m_resetFaultButton = nullptr;
+
+    // PrepareOptionBox：一项准备前选项与它的复选框。
+    struct PrepareOptionBox
+    {
+        ks::ui::HvmPrepareOption option; // 这个复选框对应的选项。
+        QCheckBox* box = nullptr;        // 控制页上的复选框，由 Qt 父子关系管理生命周期。
+    };
+    // m_prepareOptionBoxes：按显示顺序保存全部准备前选项复选框，刷新时逐个同步。
+    std::vector<PrepareOptionBox> m_prepareOptionBoxes;
 
     KernelHvmTab* m_hvmTab = nullptr;
 };

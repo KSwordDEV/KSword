@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <vector>
 
 class QLabel;
 class QPushButton;
@@ -31,6 +32,12 @@ public:
     ~KernelHvmTab() override = default;
     void testPreparedBackend() { selfTestBackend(); }
     std::function<void(bool)> onBusyChanged;
+
+    // showFeatureDialog：打开某个功能区的独立窗口（EPT / Nested VMX / Hyper-V eVMCS）。
+    // - 调用方式：内核页对象命名空间右键菜单「更多操作 › 虚拟化」与本页的两个按钮共用；
+    // - 传入 parent：窗口父控件；featureArea：要打开的功能区；
+    // - 无返回值。窗口非模态、关闭即释放。
+    static void showFeatureDialog(QWidget* parent, FeatureArea featureArea);
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -58,12 +65,32 @@ private:
     void stopResident();
     void validateNested();
     void validateEvmcs();
+    // createFeatureDialogButtons：在 EPT 页上建「Nested VMX 验证...」「Hyper-V eVMCS 验证...」两个按钮。
+    // - 调用方式：initializeUi 内调用一次；其它功能区不建，两个成员保持空指针。
+    void createFeatureDialogButtons();
     void addEptRule();
     void queryEptRule();
     void removeEptRule();
     void clearEptRules();
     void queryEvents();
     void clearEvents();
+    // pickEptRuleId：查询/移除共用的规则选择窗口。列出此页记录过的规则，也可以直接输入 ID。
+    // - 传入 title：窗口标题；idLabel：ID 输入框的标签；minimumId/defaultId：输入范围下限与初值；
+    //   acceptText：确认按钮文字；ruleIdOut：输出，用户确认时写入选定的 ID；
+    // - 返回：true 表示用户确认，false 表示取消。
+    bool pickEptRuleId(
+        const QString& title,
+        const QString& idLabel,
+        int minimumId,
+        int defaultId,
+        const QString& acceptText,
+        int& ruleIdOut);
+    // rememberEptRule：按一次成功的规则操作更新 m_knownEptRules。
+    // - 传入 operation：KSWORD_ARK_HVM_EPT_RULE_*；requestedRuleId：请求里的规则 ID；response：驱动回报。
+    void rememberEptRule(
+        unsigned long operation,
+        unsigned long requestedRuleId,
+        const KSWORD_ARK_HVM_EPT_RULE_RESPONSE& response);
     void runEptRuleAsync(
         unsigned long operation,
         unsigned long ruleId,
@@ -72,8 +99,10 @@ private:
         std::uint64_t pageCount,
         bool log,
         bool allowOnce);
+    // applyEptRule：在 UI 线程呈现规则操作结果；requestedRuleId 用于移除成功后从已知列表删掉对应项。
     void applyEptRule(
         unsigned long operation,
+        unsigned long requestedRuleId,
         ksword::ark::HvmEptRuleResult result,
         ksword::ark::HvmStatusResult status);
     void runEventQueryAsync(bool clear);
@@ -104,10 +133,23 @@ private:
     QPushButton* m_startResidentButton = nullptr;
     QPushButton* m_stopResidentButton = nullptr;
     QPushButton* m_featureActionButton = nullptr;
+    // m_nestedDialogButton / m_evmcsDialogButton：打开 Nested VMX、Hyper-V eVMCS 窗口，只在 EPT 页存在。
+    QPushButton* m_nestedDialogButton = nullptr;
+    QPushButton* m_evmcsDialogButton = nullptr;
     QTableWidget* m_cpuTable = nullptr;
     ks::ui::StructuredFieldView* m_detailEdit = nullptr;
     FeatureArea m_featureArea = FeatureArea::Ept;
     KSWORD_ARK_QUERY_HVM_RESPONSE m_snapshot{};
+    // KnownEptRule：此页通过添加或查询拿到过的一条 EPT 规则，只用于查询/移除窗口里的选择列表。
+    struct KnownEptRule
+    {
+        unsigned long ruleId = 0;          // 驱动分配的规则 ID。
+        std::uint64_t physicalAddress = 0; // 规则覆盖的起始物理页。
+        std::uint64_t pageCount = 0;       // 覆盖的 4 KiB 页数。
+        unsigned long deniedAccess = 0;    // 驱动回报的实际移除权限掩码。
+    };
+    // m_knownEptRules：此页记录的规则；清空成功或驱动报告规则数为 0 时一并清空。
+    std::vector<KnownEptRule> m_knownEptRules;
     bool m_firstRefreshStarted = false;
     bool m_operationRunning = false;
     bool m_supported = false;

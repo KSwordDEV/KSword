@@ -7,6 +7,7 @@
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/ThemeAccentIcon.h"
 #include "NetworkFirewallPage.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/TableInteractionSupport.h"
@@ -405,6 +406,21 @@ void NetworkDock::initializeNidsTab()
     KswordTheme::ApplyCompactIconButtonMetrics(m_nidsClearButton);
     m_nidsClearButton->setToolTip(QStringLiteral("清空 NIDS 告警和检测窗口"));
 
+    // NIDS 只分析流量监控抓到的报文；未抓包时用这个按钮直达流量监控页并开始抓包。
+    // 显示/隐藏由 updateNidsStatusLabel() 按 m_monitorRunning 统一刷新。
+    m_nidsStartCaptureButton = new QPushButton(m_nidsPage);
+    ks::ui::ApplyFlatButtonTheme(m_nidsStartCaptureButton, ks::ui::FlatButtonTone::Accent,
+        ks::ui::FlatButtonAppearance::Solid);
+    // 与流量监控页“开始监控”相同的主题图标入口，强调底色上的图标保持可读。
+    ks::ui::SetThemeButtonIcon(m_nidsStartCaptureButton, QIcon(QStringLiteral(":/Icon/process_start.svg")));
+    m_nidsStartCaptureButton->setText(ks::i18n::sourceText(QStringLiteral("开始流量监控")));
+    m_nidsStartCaptureButton->setToolTip(ks::i18n::sourceText(QStringLiteral("切换到流量监控页并开始抓包")));
+    // 首帧即按当前抓包状态决定是否显示：已在抓包时先隐藏，避免页面首次显示时按钮闪一下。
+    if (m_monitorRunning)
+    {
+        m_nidsStartCaptureButton->hide();
+    }
+
     m_nidsStatusLabel = new QLabel(m_nidsPage);
     m_nidsStatusLabel->setWordWrap(true);
     m_nidsStatusLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -413,6 +429,7 @@ void NetworkDock::initializeNidsTab()
     m_nidsControlLayout->addWidget(severityFilterLabel);
     m_nidsControlLayout->addWidget(m_nidsSeverityFilterCombo);
     m_nidsControlLayout->addWidget(m_nidsClearButton);
+    m_nidsControlLayout->addWidget(m_nidsStartCaptureButton);
     m_nidsControlLayout->addWidget(m_nidsStatusLabel, 1);
     m_nidsLayout->addWidget(alertToolbar);
     ks::ui::NormalizeToolbarRow(m_nidsControlLayout);
@@ -814,9 +831,29 @@ void NetworkDock::updateNidsStatusLabel()
     const auto criticalCount = m_nidsRetainedSeverityCounts[3];
 
     const bool enabled = (m_nidsEnableCheck == nullptr || m_nidsEnableCheck->isChecked());
+    // capturing：流量监控是否在抓包；NIDS 只收到抓包线程送来的报文，未抓包时不会有新数据。
+    const bool capturing = m_monitorRunning;
+    // stateText：状态词，优先级为 检测失败 > 已暂停 > 未抓包 > 实时检测中。
+    QString stateText = QStringLiteral("实时检测中");
+    if (m_nidsAnalysisFailed)
+    {
+        stateText = QStringLiteral("检测失败，请清空后重试");
+    }
+    else if (!enabled)
+    {
+        stateText = QStringLiteral("已暂停");
+    }
+    else if (!capturing)
+    {
+        stateText = QStringLiteral("未抓包");
+    }
+    if (m_nidsStartCaptureButton != nullptr)
+    {
+        // 抓包运行中不需要入口；停止或从未启动时露出按钮。
+        m_nidsStartCaptureButton->setVisible(!capturing);
+    }
     m_nidsStatusLabel->setText(QStringLiteral("状态：%1 | 已分析 %2 包 | 告警 %3（低 %4 / 中 %5 / 高 %6 / 严重 %7）")
-        .arg(m_nidsAnalysisFailed ? QStringLiteral("检测失败，请清空后重试")
-             : (enabled ? QStringLiteral("实时检测中") : QStringLiteral("已暂停")))
+        .arg(stateText)
         .arg(static_cast<qulonglong>(m_nidsAnalyzedPacketCount))
         .arg(static_cast<qulonglong>(m_nidsAlertList.size()))
         .arg(static_cast<qulonglong>(lowCount))
@@ -826,6 +863,30 @@ void NetworkDock::updateNidsStatusLabel()
     const auto pending = m_nidsAnalysisSession ? m_nidsAnalysisSession->pendingPacketCount() : 0;
     if (pending > 0) m_nidsStatusLabel->setText(m_nidsStatusLabel->text()
         + QStringLiteral(" | 等待分析 %1 包").arg(static_cast<qulonglong>(pending)));
+}
+
+void NetworkDock::openTrafficMonitorForNids()
+{
+    // 流量监控页在完整网络页里随 Dock 一起构造；缺页时（嵌入式宿主）直接返回。
+    if (m_sideTabWidget == nullptr || m_trafficMonitorPage == nullptr)
+    {
+        return;
+    }
+    m_sideTabWidget->setCurrentWidget(m_trafficMonitorPage);
+
+    // 与 focusTrafficByPid 相同：只在未抓包时调用“开始监控”按钮使用的同一入口。
+    // 停止过程中由 startTrafficMonitor() 自己在流量页状态栏提示“停止中，请稍候”。
+    const bool wasRunning = m_monitorRunning;
+    if (!wasRunning)
+    {
+        startTrafficMonitor();
+    }
+
+    kLogEvent openTrafficEvent;
+    info << openTrafficEvent
+        << "[NetworkDock] NIDS 页跳转流量监控, 已在抓包="
+        << (wasRunning ? "true" : "false")
+        << eol;
 }
 
 QIcon NetworkDock::resolveNidsProcessIcon(const ks::network::NidsAlert& alert)

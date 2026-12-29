@@ -63,44 +63,8 @@ namespace
         }
     }
 
-    void showHvmFeatureDialog(
-        QWidget* parent,
-        const KernelHvmTab::FeatureArea featureArea)
-    {
-        auto* dialog = new QDialog(parent);
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setModal(false);
-        dialog->resize(1180, 760);
-        switch (featureArea)
-        {
-        case KernelHvmTab::FeatureArea::Ept:
-            dialog->setWindowTitle(
-                kernelText(
-                    "kernel.hvm.dialog.ept",
-                    QStringLiteral("内核虚拟化 - EPT")));
-            break;
-        case KernelHvmTab::FeatureArea::NestedVmx:
-            dialog->setWindowTitle(
-                kernelText(
-                    "kernel.hvm.dialog.nested",
-                    QStringLiteral("内核虚拟化 - Nested VMX")));
-            break;
-        case KernelHvmTab::FeatureArea::Evmcs:
-            dialog->setWindowTitle(
-                kernelText(
-                    "kernel.hvm.dialog.evmcs",
-                    QStringLiteral("内核虚拟化 - Hyper-V eVMCS（partial）")));
-            break;
-        }
-        auto* layout = new QVBoxLayout(dialog);
-        layout->setContentsMargins(6, 6, 6, 6);
-        layout->addWidget(
-            new KernelHvmTab(featureArea, dialog),
-            1);
-        dialog->show();
-        dialog->raise();
-        dialog->activateWindow();
-    }
+    // 虚拟化功能窗口的创建已移到 KernelHvmTab::showFeatureDialog：
+    // 「虚拟化」页的硬件虚拟化证据页也要打开同样的 Nested VMX / eVMCS 窗口。
 
     // treeItemAsTsv：
     // - 作用：把树节点当前行序列化为 TSV。
@@ -269,21 +233,21 @@ void KernelDock::showObjectNamespaceContextMenu(const QPoint& localPosition)
 
     if (selectedAction == eptAction)
     {
-        showHvmFeatureDialog(
+        KernelHvmTab::showFeatureDialog(
             this,
             KernelHvmTab::FeatureArea::Ept);
         return;
     }
     if (selectedAction == nestedVmxAction)
     {
-        showHvmFeatureDialog(
+        KernelHvmTab::showFeatureDialog(
             this,
             KernelHvmTab::FeatureArea::NestedVmx);
         return;
     }
     if (selectedAction == evmcsAction)
     {
-        showHvmFeatureDialog(
+        KernelHvmTab::showFeatureDialog(
             this,
             KernelHvmTab::FeatureArea::Evmcs);
         return;

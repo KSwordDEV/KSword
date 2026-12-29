@@ -239,17 +239,23 @@ namespace
 
     bool parseAddressText(const QString& text, std::uint64_t& valueOut)
     {
-        // 输入：用户输入的十六进制或十进制地址。
-        // 处理：支持 0x 前缀；空文本解析为 0。
+        // 输入：用户输入的模块基址。
+        // 处理：一律按十六进制解析，0x 前缀可写可不写，与模块表显示的基址进制一致；
+        //       空文本解析为 0（表示不限定模块）。
         // 返回：true 表示解析成功。
-        const QString trimmed = text.trimmed();
-        if (trimmed.isEmpty())
+        // hexText：去掉首尾空白和可选 0x 前缀后的十六进制数字。
+        QString hexText = text.trimmed();
+        if (hexText.isEmpty())
         {
             valueOut = 0;
             return true;
         }
+        if (hexText.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive))
+        {
+            hexText = hexText.mid(2);
+        }
         bool ok = false;
-        valueOut = trimmed.toULongLong(&ok, trimmed.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive) ? 16 : 10);
+        valueOut = hexText.toULongLong(&ok, 16);
         return ok;
     }
 
@@ -342,7 +348,12 @@ void DriverDock::initializeIntegrityTab()
         driverText("driver.integrity.form.driver_name.placeholder", QStringLiteral("\\Driver\\Name（可选）")));
     m_integrityModuleBaseEdit = new QLineEdit(m_integrityPage);
     m_integrityModuleBaseEdit->setPlaceholderText(
-        driverText("driver.integrity.form.module_base.placeholder", QStringLiteral("模块基址（可选）")));
+        driverText("driver.integrity.form.module_base.placeholder", QStringLiteral("十六进制基址（可选）")));
+    // 基址按十六进制解析；占位文字较短，完整规则放在悬停说明里。
+    m_integrityModuleBaseEdit->setToolTip(
+        driverText(
+            "driver.integrity.form.module_base.tooltip",
+            QStringLiteral("模块基址，按十六进制解析，可以不写 0x。")));
     m_integrityModuleBaseEdit->setMaximumWidth(150);
     // 名称与基址是独立参数输入，不能继承透明工具带而失去边界。
     ks::ui::StyleStandaloneInput(m_integrityDriverNameEdit);
@@ -354,7 +365,9 @@ void DriverDock::initializeIntegrityTab()
     ks::ui::ApplyFlatButtonTheme(m_integrityFillFromSelectionButton,
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
     m_integrityFillFromSelectionButton->setToolTip(
-        driverText("driver.integrity.form.fill.tooltip", QStringLiteral("从当前服务选择填充 DriverObject 名称")));
+        driverText(
+            "driver.integrity.form.fill.tooltip",
+            QStringLiteral("按最近选中的驱动服务或内核模块填入名称和基址")));
 
     m_integrityRefreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QString(), m_integrityPage);
     KswordTheme::ApplyCompactIconButtonMetrics(m_integrityRefreshButton);

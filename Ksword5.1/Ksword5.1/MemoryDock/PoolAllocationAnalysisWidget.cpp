@@ -401,6 +401,17 @@ PoolAllocationAnalysisWidget::~PoolAllocationAnalysisWidget() {
 void PoolAllocationAnalysisWidget::setOpenModuleDetails(std::function<void(const QString&)> callback) {
     m_openModuleDetails = std::move(callback); updateControls();
 }
+
+// focusPoolTag：按池标记聚焦分析结果。
+// 处理：分组切到“按池标记”（第 0 项），筛选框写入 tagText 生成的同一段文字（含十六进制值，
+// 只命中这一个标记）；两处改动各自请求一次投影，投影自带防抖并在后台完成。
+// 调用：Pool 标签表右键菜单跳转后调用；输入 4 字节标记；无返回值。
+void PoolAllocationAnalysisWidget::focusPoolTag(const std::uint32_t tag)
+{
+    m_grouping->setCurrentIndex(0);
+    m_filter->setText(tagText(tag));
+    m_filter->setFocus(Qt::OtherFocusReason);
+}
 void PoolAllocationAnalysisWidget::setProvidersForTesting(ReadProvider reader, ResolveProvider resolver) {
     if (reader) m_reader = std::move(reader);
     if (resolver) m_resolver = std::move(resolver);

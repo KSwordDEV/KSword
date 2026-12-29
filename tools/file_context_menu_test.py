@@ -94,7 +94,7 @@ public:
         const auto all = menu.actions();
         require(all.indexOf(unlockByDriverAction) == all.indexOf(mappedProcessScanAction) + 1,
             "mapping scan and unlocker must be adjacent");
-        if (hasSelection) require(all.back() == detailAction && detailAction->isVisible(), "properties must be last");
+        if (hasSelection) require(all.indexOf(detailAction) == all.indexOf(openAction) + 1 && detailAction->isVisible(), "properties must follow open");
         require(pluginMenu->menuAction()->isVisible() == (ks::plugin_host::plugins && singleFileOnly), "empty plugin menu");
         require(showOplockRecordsAction->isVisible() == (singleFileOnly && oplock), "Oplock record visibility");
         require(!copyLinkTargetAction->isVisible() && !openLinkTargetAction->isVisible(), "non-link actions hidden");

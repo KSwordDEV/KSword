@@ -32,6 +32,7 @@ namespace ks::monitor { class MonitorCanonicalExport; }
 
 class QPoint;
 namespace ks::monitor { class EventFilterProjection; }
+namespace ks::monitor { class MonitorProcessSelector; }
 class QCheckBox;
 class QComboBox;
 class QLabel;
@@ -167,12 +168,17 @@ private:
     QString moduleNameForAddress(std::uint32_t pid, std::uint64_t addressValue);
     void refreshModuleRangesForPid(std::uint32_t pid);
     std::set<std::uint32_t> parsePidSet(const QString& text) const;
+    // selectedTargetPidSet 作用：
+    // - 读取“目标进程”选择器：选中候选时取该行 PID；否则按逗号/空格解析一个或多个 PID；
+    //   都解析不出时，若文字与唯一一个进程名相同则取其 PID；
+    // - 调用：startCapture 开始采集前调用一次；返回待采集 PID 集合，可能为空。
+    std::set<std::uint32_t> selectedTargetPidSet() const;
     bool shouldCapturePid(std::uint32_t pid) const;
 
 private:
     QVBoxLayout* m_rootLayout = nullptr;
     QWidget* m_controlPanel = nullptr;
-    QLineEdit* m_targetPidEdit = nullptr;
+    ks::monitor::MonitorProcessSelector* m_targetProcessSelector = nullptr; // 目标进程选择器：候选下拉 + 刷新，也可直接输入多个 PID。
     QCheckBox* m_globalCaptureCheck = nullptr;
     QCheckBox* m_resolveAddressCheck = nullptr;
     QSpinBox* m_maxRowsSpin = nullptr;

@@ -659,6 +659,8 @@ void KernelDeviceDriverObjectsTab::showTableContextMenu(const QPoint& localPosit
     const auto sourceIndex = sourceIndexForTableRow(row);
     QMenu menu(this);
     menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    // QMenu 默认不显示 QAction 的 tooltip；编辑器项灰显时的原因写在 tooltip 里。
+    menu.setToolTipsVisible(true);
     QAction* copyCellAction = menu.addAction(kernelText("kernel.device_driver.menu.copy_cell", QStringLiteral("复制单元格")));
     // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
     ks::ui::SetTableContextActionRole(copyCellAction, ks::ui::TableContextActionRole::CopyCell);
@@ -694,6 +696,15 @@ void KernelDeviceDriverObjectsTab::showTableContextMenu(const QPoint& localPosit
     exportAction->setEnabled(!m_visibleIndexes.empty());
     dispatchEditorAction->setEnabled(editableDriverObject);
     imageEditorAction->setEnabled(editableDriverObject);
+    if (!editableDriverObject)
+    {
+        // notDriverObjectTip：设备、目录、范围说明行或空白处灰显编辑器项时的原因说明。
+        const QString notDriverObjectTip = kernelText(
+            "kernel.device_driver.menu.editor_requires_driver_object",
+            QStringLiteral("只能打开 \\Driver\\ 或 \\FileSystem\\ 下的驱动对象"));
+        dispatchEditorAction->setToolTip(notDriverObjectTip);
+        imageEditorAction->setToolTip(notDriverObjectTip);
+    }
 
     QAction* selectedAction = menu.exec(m_tableWidget->viewport()->mapToGlobal(localPosition));
     if (ownerGuard.isNull()) return;
@@ -715,14 +726,48 @@ void KernelDeviceDriverObjectsTab::showTableContextMenu(const QPoint& localPosit
     }
     else if (selectedAction == dispatchEditorAction && editableDriverObject && clickedIndex.isValid())
     {
-        KernelDriverDispatchEditorDialog dialog(editorTarget, this);
-        dialog.exec();
+        openDriverObjectEditor(DriverObjectEditorKind::DispatchTable, editorTarget, this);
     }
     else if (selectedAction == imageEditorAction && editableDriverObject && clickedIndex.isValid())
     {
-        KernelDriverImageEditorDialog dialog(editorTarget, this);
-        dialog.exec();
+        openDriverObjectEditor(DriverObjectEditorKind::ImageMetadata, editorTarget, this);
     }
+}
+
+// openDriverObjectEditor：
+// - 输入 kind：要打开的编辑器；driverObjectName：驱动对象完整名；parentWidget：对话框父控件；
+// - 处理：记录日志后以模态方式打开已有对话框；本页与驱动 Dock 的右键菜单共用；
+// - 返回：无，对话框关闭后返回。
+void KernelDeviceDriverObjectsTab::openDriverObjectEditor(
+    const DriverObjectEditorKind kind,
+    const QString& driverObjectName,
+    QWidget* const parentWidget)
+{
+    // targetName：去掉首尾空白后的驱动对象名；为空时不打开编辑器。
+    const QString targetName = driverObjectName.trimmed();
+    if (targetName.isEmpty())
+    {
+        return;
+    }
+
+    // 一次打开动作只用一个事件 GUID，便于和编辑器内的后续日志对照。
+    kLogEvent editorEvent;
+    info << editorEvent
+        << "[KernelDeviceDriverObjectsTab] 打开驱动对象编辑器, kind="
+        << (kind == DriverObjectEditorKind::DispatchTable ? "MajorFunction" : "DriverObject/KLDR")
+        << ", target="
+        << targetName.toStdString()
+        << eol;
+
+    // 两个编辑器都是已有对话框，这里只负责按种类创建并模态运行。
+    if (kind == DriverObjectEditorKind::DispatchTable)
+    {
+        KernelDriverDispatchEditorDialog dialog(targetName, parentWidget);
+        dialog.exec();
+        return;
+    }
+    KernelDriverImageEditorDialog dialog(targetName, parentWidget);
+    dialog.exec();
 }
 
 // copyCellAt：

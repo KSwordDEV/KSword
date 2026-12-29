@@ -168,6 +168,11 @@ void NetworkDock::initializeNidsConnections()
         {
             clearNidsAlerts();
         });
+    // 未抓包时的“开始流量监控”入口：切到流量监控页并按需启动抓包。
+    connect(m_nidsStartCaptureButton, &QPushButton::clicked, this, [this]()
+        {
+            openTrafficMonitorForNids();
+        });
     const auto nidsAlertSequenceForRow = [this](const int row, std::uint64_t& sequenceIdOut) -> bool
         {
             if (m_nidsAlertTable == nullptr || row < 0 || row >= m_nidsAlertTable->model()->rowCount())
@@ -1378,6 +1383,8 @@ void NetworkDock::updateMonitorButtonState()
     {
         m_stopMonitorButton->setEnabled(m_monitorRunning && !stopping);
     }
+    // 抓包启停后同步 NIDS 页的“未抓包”状态与入口按钮；NIDS 页未显示时函数直接返回。
+    updateNidsStatusLabel();
 }
 
 

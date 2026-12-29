@@ -71,9 +71,10 @@ public:
     // 快捷键管理只在窗口 Dock 中保留一个真实页面；导航完成后更新本入口的恢复状态。
     void finishHotkeyManagementNavigation(bool opened);
 
-    // setBugcheckDiagnosticsVisible 作用：按配置或本次安装会话状态显示/隐藏蓝屏诊断入口。
+    // setBugcheckDiagnosticsVisible 作用：按配置或本次安装会话状态切换蓝屏诊断页签的正文。
     // 调用方式：MainWindow 在加载配置、修改自动安装选项或手动安装完成后调用。
-    // 入参 visible：true=显示并允许懒加载页面；false=隐藏且不执行页面初始化；返回：无。
+    // 入参 visible：true=显示并允许懒加载真实页面；false=页签仍可见，但只显示说明页
+    // （一句用途说明 + “打开设置”按钮），不构造真实页面；返回：无。
     void setBugcheckDiagnosticsVisible(bool visible);
 
     // prepareNavigationPages：按需构造可见的嵌套页，供全局搜索/Taskbar 目录建立真实路由。
@@ -86,6 +87,10 @@ public:
 
 signals:
     void hotkeyManagementRequested();
+
+    // bugcheckSettingsRequested：蓝屏诊断说明页的“打开设置”按钮被点击。
+    // MainWindow 接收后打开设置窗口并定位到“功能”页的蓝屏诊断分组。
+    void bugcheckSettingsRequested();
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -118,6 +123,24 @@ private:
     void initializeSystemTimePage();
     void initializeVirtualLocationPage();
     void initializeBugcheckGuardPage();
+
+    // initializeBugcheckPlaceholder：
+    // - 作用：构造蓝屏诊断未安装时的说明页（用途说明 + “打开设置”按钮），重复调用是空操作；
+    // - 调用：ensureTabInitialized / setBugcheckDiagnosticsVisible 在需要说明页时调用；
+    // - 入参/返回：无；按钮点击发出 bugcheckSettingsRequested()。
+    void initializeBugcheckPlaceholder();
+
+    // bugcheckHostLayout：
+    // - 作用：取得蓝屏诊断页签占位控件的承载布局，不存在时按统一规则创建；
+    // - 返回：占位控件上唯一的垂直布局；占位控件为空时返回 nullptr。
+    QVBoxLayout* bugcheckHostLayout();
+
+    // showBugcheckHostContent：
+    // - 作用：让占位控件只承载 content 一个正文（说明页或真实页面），另一个移出布局并隐藏；
+    // - 入参 content：要显示的正文，必须是占位控件的子控件；为空时不做任何事；
+    // - 返回：无。首次挂载的控件交给 ensureTabInitialized 的首帧准备显示。
+    void showBugcheckHostContent(QWidget* content);
+
     void initializeDisableDsePage();
     void initializeCksPage();
     void initializeContextMenuCleanerTab();
@@ -206,6 +229,7 @@ private:
     ks::misc::SystemTimePage* m_systemTimePage = nullptr; // m_systemTimePage：系统全局变速控制页。
     ks::misc::VirtualLocationPage* m_virtualLocationPage = nullptr; // m_virtualLocationPage：系统默认位置伪装页。
     ks::misc::BugcheckGuardPage* m_bugcheckGuardPage = nullptr; // m_bugcheckGuardPage：实验性持续拦截与蓝屏缓冲控制页。
+    QWidget* m_bugcheckPlaceholderWidget = nullptr; // m_bugcheckPlaceholderWidget：蓝屏诊断未安装时代替真实页面显示的说明页。
     bool m_bugcheckDiagnosticsVisible = false; // m_bugcheckDiagnosticsVisible：蓝屏诊断入口是否由配置或本次安装授权显示。
     ks::misc::DisableDsePage* m_disableDsePage = nullptr; // m_disableDsePage：驱动签名强制（DSE）开关页。
     ks::misc::CksPage* m_cksPage = nullptr; // m_cksPage：自定义内核签名者管理页。
