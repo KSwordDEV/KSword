@@ -3,18 +3,17 @@
 
 // ============================================================
 // StartupDock.Verdict.cpp
-// 作用：启动项页接入统一列表骨架——判定筛选标签（带计数）、“下一步”动作栏、
+// 作用：启动项页接入统一列表骨架——判定筛选标签（带计数）、被标出条目的“原因 / 建议”说明条、
 //      页底采集摘要行，以及首页体检跳转时的筛选。
 // 约定：判定口径来自 StartupVerdict（与首页体检一致）；计数按当前分类的全部条目统计，
-//      不受文字搜索影响；动作栏按钮只调用页面原有实现，确认与校验照旧。
+//      不受文字搜索影响；处置动作只走原右键菜单，说明条不放按钮。
 // ============================================================
 
 #include "../UI/CollectionSummaryLine.h"
-#include "../UI/DetailActionFooter.h"
 #include "../UI/ResultFilterBar.h"
+#include "../UI/VerdictGuidanceStrip.h"
 
 #include <QHash>
-#include <QIcon>
 #include <QTableWidget>
 
 namespace
@@ -42,42 +41,12 @@ void StartupDock::initializeVerdictUi()
     const int filterEditIndex = m_toolbarLayout->indexOf(m_filterEdit);
     m_toolbarLayout->insertWidget(filterEditIndex + 1, m_verdictFilterBar);
 
-    // 动作栏与摘要行放在分类表格下方，与页面工具带同一套共享外观。
-    m_actionFooter = new ks::ui::DetailActionFooter(this);
+    // 说明条与摘要行放在分类表格下方；说明条默认隐藏，只在选中被标出的条目时出现。
+    m_verdictGuidanceStrip = new ks::ui::VerdictGuidanceStrip(this);
     m_summaryLine = new ks::ui::CollectionSummaryLine(this);
     m_summaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("打开该页时加载启动项。")));
-    m_rootLayout->addWidget(m_actionFooter, 0);
+    m_rootLayout->addWidget(m_verdictGuidanceStrip, 0);
     m_rootLayout->addWidget(m_summaryLine, 0);
-
-    // “下一步”：详细信息 / 打开文件位置 / 打开注册表位置；“更多…”打开该行完整右键菜单。
-    m_actionFooter->setActions({
-        {ks::i18n::sourceText(QStringLiteral("详细信息")),
-            ks::i18n::sourceText(QStringLiteral("查看该启动项的完整字段")),
-            QIcon(QStringLiteral(":/Icon/process_details.svg")), false,
-            [this]() { showSelectedEntryDetails(currentCategory(), currentCategoryTable()); }},
-        {ks::i18n::sourceText(QStringLiteral("打开文件位置")),
-            ks::i18n::sourceText(QStringLiteral("在资源管理器中定位映像文件")),
-            QIcon(QStringLiteral(":/Icon/process_open_folder.svg")), false,
-            [this]() { openSelectedFileLocation(currentCategory(), currentCategoryTable()); }},
-        {ks::i18n::sourceText(QStringLiteral("打开注册表位置")),
-            ks::i18n::sourceText(QStringLiteral("在注册表页定位该启动项的来源键")),
-            QIcon(), false,
-            [this]() { openSelectedRegistryLocation(currentCategory(), currentCategoryTable()); }}
-    });
-    m_actionFooter->setMoreHandler([this](const QPoint&) {
-        // 菜单按当前行的位置弹出，沿用右键菜单的选中行判定。
-        QTableWidget* table = currentCategoryTable();
-        if (table == nullptr || table->currentRow() < 0)
-        {
-            return;
-        }
-        QTableWidgetItem* anchorItem = table->item(table->currentRow(), toStartupColumn(StartupColumn::Name));
-        if (anchorItem == nullptr)
-        {
-            return;
-        }
-        showEntryContextMenu(currentCategory(), table, table->visualItemRect(anchorItem).center());
-    });
 
     // 筛选变化：沿用原有的延迟重投影；计数与摘要在投影完成时一起刷新。
     connect(m_verdictFilterBar, &ks::ui::ResultFilterBar::currentFilterChanged, this, [this]() {
@@ -91,7 +60,7 @@ void StartupDock::initializeVerdictUi()
         refreshVerdictSummary();
         refreshActionFooter();
     });
-    // 每张分类表格的选中变化都刷新动作栏。
+    // 每张分类表格的选中变化都刷新说明条。
     for (QTableWidget* table : {m_allTable, m_logonTable, m_servicesTable, m_driversTable,
              m_tasksTable, m_imageHijackTable, m_wmiTable, m_hiddenTable})
     {
@@ -194,22 +163,18 @@ void StartupDock::refreshVerdictSummary()
 
 void StartupDock::refreshActionFooter()
 {
-    if (m_actionFooter == nullptr)
+    // 函数名沿用旧“动作栏”的名字：投影完成、换分类与选中变化都调用它，现在只刷新说明条。
+    if (m_verdictGuidanceStrip == nullptr)
     {
         return;
     }
-    // 只有表格分类有动作栏目标；高级注册表树沿用其原有右键菜单。
+    // 只有表格分类有说明对象；高级注册表树没有判定，说明条保持隐藏。
     QTableWidget* table = currentCategoryTable();
-    QString targetText;
-    // guidanceLevel/guidance：选中行的判定与页内说明；正常行说明为空，说明区隐藏。
+    // guidanceLevel/guidance：选中行的判定与页内说明；正常行说明为空，说明条整条隐藏。
     ks::ui::VerdictLevel guidanceLevel = ks::ui::VerdictLevel::NotChecked;
     ks::startup_ui::StartupVerdictGuidance guidance;
     if (table != nullptr && table->currentRow() >= 0 && !table->selectedItems().isEmpty())
     {
-        if (QTableWidgetItem* nameItem = table->item(table->currentRow(), toStartupColumn(StartupColumn::Name)))
-        {
-            targetText = nameItem->text();
-        }
         const int entryIndex = findEntryIndexByTableRow(currentCategory(), table->currentRow());
         if (entryIndex >= 0 && entryIndex < static_cast<int>(m_entryList.size()))
         {
@@ -220,8 +185,8 @@ void StartupDock::refreshActionFooter()
             guidance = ks::startup_ui::BuildStartupVerdictGuidance(kind, entry.backendEntry);
         }
     }
-    m_actionFooter->setTargetText(targetText);
-    m_actionFooter->setGuidance(guidanceLevel, guidance.why, guidance.advice);
+    // 传入当前分类表格：说明条出现或消失改变表格高度时，原本可见的当前行会被滚回可见区。
+    m_verdictGuidanceStrip->setGuidance(guidanceLevel, guidance.why, guidance.advice, table);
 }
 
 bool StartupDock::applyNavigationFilter(const QString& pageId, const QString& filterId)

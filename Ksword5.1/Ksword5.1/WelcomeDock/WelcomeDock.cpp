@@ -324,14 +324,14 @@ WelcomeDock::WelcomeDock(QWidget* parent)
     m_contributorsScroll->setMinimumHeight(220);
     m_donorsScroll->setMinimumHeight(160);
 
-    // 第四屏：项目与社区默认折叠，包含原 Logo、版本、语言、无鼠标模式说明与社区入口。
+    // 第四屏：项目与社区默认展开，包含原 Logo、版本、语言、无鼠标模式说明与社区入口。
     m_aboutSection = new QWidget(scrollContent);
     QVBoxLayout* aboutLayout = new QVBoxLayout(m_aboutSection);
     aboutLayout->setContentsMargins(0, 0, 0, 0);
     aboutLayout->setSpacing(16);
     aboutLayout->addLayout(m_mainLayout);
     aboutLayout->addWidget(communityGroup);
-    m_aboutToggle = createSectionToggle(m_aboutSection, false);
+    m_aboutToggle = createSectionToggle(m_aboutSection, true);
     ks::i18n::LanguageManager::instance().bindText(m_aboutToggle,
         QStringLiteral("welcome.community.group"), QStringLiteral("项目与社区"));
     contentLayout->addWidget(m_aboutToggle);
@@ -389,16 +389,17 @@ void WelcomeDock::initializePerformanceCards()
 
 void WelcomeDock::initializeContributorCollapse()
 {
-    // 折叠标题常态不描边，只在 hover/展开时才亮出边框，避免首页一上来就是两个蓝框。
+    // 折叠标题常态不描边，只在悬停时显示中性底色，避免首页一上来就是两个蓝框。
     const QString headerStyle = welcomeCollapseButtonStyle();
 
+    // 不设为可勾选按钮：共享按钮样式的“已勾选”态是整条强调色底，展开后会变成一条亮色色块。
     m_contributorsCollapse = new QToolButton(this);
-    m_contributorsCollapse->setCheckable(true);
+    m_contributorsCollapse->setCheckable(false);
     m_contributorsCollapse->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_contributorsCollapse->setStyleSheet(headerStyle);
     m_contributorsCollapse->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_donorsCollapse = new QToolButton(this);
-    m_donorsCollapse->setCheckable(true);
+    m_donorsCollapse->setCheckable(false);
     m_donorsCollapse->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_donorsCollapse->setStyleSheet(headerStyle);
     m_donorsCollapse->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -564,8 +565,7 @@ void WelcomeDock::updateCollapseState(const bool contributorsExpanded)
     {
         return;
     }
-    m_contributorsCollapse->setChecked(contributorsExpanded);
-    m_donorsCollapse->setChecked(!contributorsExpanded);
+    // 展开状态只由箭头和内容显隐表达，不使用勾选态。
     m_contributorsCollapse->setArrowType(contributorsExpanded ? Qt::DownArrow : Qt::RightArrow);
     m_donorsCollapse->setArrowType(contributorsExpanded ? Qt::RightArrow : Qt::DownArrow);
     if (m_contributorsScroll != nullptr)

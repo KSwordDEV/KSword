@@ -849,11 +849,9 @@
     <ClCompile Include="WelcomeDock\WelcomeDock.cpp" />
     <ClCompile Include="DriverDock\DriverDock.ModuleVerdict.cpp" />
     <ClCompile Include="UI\ResultFilterBar.cpp" />
-    <ClCompile Include="UI\DetailActionFooter.cpp" />
     <ClCompile Include="StartupDock\StartupVerdict.cpp" />
     <ClCompile Include="StartupDock\StartupDock.Verdict.cpp" />
     <ClCompile Include="UI\FeatureCatalog.cpp" />
-    <ClCompile Include="UI\FeatureCatalogPopup.cpp" />
     <ClCompile Include="UI\TermGlossary.cpp" />
     <ClCompile Include="MainWindow.FeatureCatalog.cpp" />
     <ClCompile Include="WindowDock\WindowDockNavigation.cpp" />
@@ -1564,7 +1562,6 @@
     <ClInclude Include="UI\ThemePreviewWidget.h" />
     <ClInclude Include="UI\StartupSplashPreview.h" />
     <ClInclude Include="UI\ThemeStatusRole.h" />
-    <ClInclude Include="UI\DetailActionFooter.h" />
     <ClInclude Include="StartupDock\StartupVerdict.h" />
     <ClInclude Include="UI\FeatureCatalog.h" />
     <ClInclude Include="UI\TermGlossary.h" />
@@ -1608,7 +1605,6 @@
     <ClInclude Include="WindowDock\WindowTimerTab.h" />
     <QtMoc Include="WelcomeDock\WelcomeDock.h" />
     <QtMoc Include="UI\ResultFilterBar.h" />
-    <QtMoc Include="UI\FeatureCatalogPopup.h" />
     <QtMoc Include="WelcomeDock\HomeHealthPanel.h" />
     <QtMoc Include="WelcomeDock\HomeCheckRow.h" />
     <ClInclude Include="ArkDriverClient\ArkDriverClient.h" />
@@ -2105,6 +2101,15 @@
     </ClCompile>
     <QtMoc Include="UI\MemoryWorkbench\SnapshotWorkbenchWidget.h" />
     <QtMoc Include="UI\MemoryWorkbench\WorkbenchPseudocodeView.h" />
+    <QtMoc Include="UI\InlineProgressStrip.h" />
+    <QtMoc Include="UI\FlagMaskEditor.h" />
+    <QtMoc Include="UI\EnumValueCombo.h" />
+    <QtMoc Include="UI\NumericValueEdit.h" />
+    <QtMoc Include="UI\SpotlightTour.h" />
+    <QtMoc Include="UI\SpotlightBubble.h" />
+    <QtMoc Include="UI\FeatureNavigator.h" />
+    <QtMoc Include="UI\FeatureNavigatorContent.h" />
+    <QtMoc Include="UI\VerdictGuidanceStrip.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="UI\MemoryWorkbench\AssemblyPreviewDialog.cpp" />
@@ -2125,10 +2130,33 @@
     <ClInclude Include="RegistryDock\RegistryValueTransactions.h" />
     <ClInclude Include="RegistryDock\RegistryOptimizationTransactions.h" />
     <ClInclude Include="PluginHost.Archive.h" />
+    <ClInclude Include="UI\ParameterForm.h" />
+    <ClInclude Include="UI\SpotlightGeometry.h" />
+    <ClInclude Include="UI\GuideProgress.h" />
+    <ClInclude Include="UI\NavigationReveal.h" />
+    <ClInclude Include="UI\FeatureNavigatorEntryButton.h" />
+    <ClInclude Include="UI\FeatureNavigatorSurface.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp" />
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedWrite.cpp" />
+    <ClCompile Include="UI\InlineProgressStrip.cpp" />
+    <ClCompile Include="UI\ParameterWorkspace.Sections.cpp" />
+    <ClCompile Include="UI\ParameterWorkspace.Results.cpp" />
+    <ClCompile Include="UI\ParameterForm.cpp" />
+    <ClCompile Include="UI\FlagMaskEditor.cpp" />
+    <ClCompile Include="UI\EnumValueCombo.cpp" />
+    <ClCompile Include="UI\NumericValueEdit.cpp" />
+    <ClCompile Include="UI\SpotlightTour.cpp" />
+    <ClCompile Include="UI\SpotlightBubble.cpp" />
+    <ClCompile Include="UI\SpotlightGeometry.cpp" />
+    <ClCompile Include="UI\GuideProgress.cpp" />
+    <ClCompile Include="UI\NavigationReveal.cpp" />
+    <ClCompile Include="UI\FeatureNavigator.cpp" />
+    <ClCompile Include="UI\FeatureNavigatorContent.cpp" />
+    <ClCompile Include="UI\FeatureNavigatorEntryButton.cpp" />
+    <ClCompile Include="UI\FeatureNavigatorSurface.cpp" />
+    <ClCompile Include="UI\VerdictGuidanceStrip.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>

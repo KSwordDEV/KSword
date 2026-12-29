@@ -129,6 +129,7 @@
 #include "UI/ThemedSlider.h"
 #include "UI/GlobalUiSearch.h"
 #include "UI/TermGlossary.h"
+#include "UI/FeatureNavigator.h"
 #include "UI/MouselessNavigation.h"
 #include "UI/CommandExecutionPopup.h"
 #include "UI/WindowChrome.h"
@@ -5486,7 +5487,7 @@ MainWindow::MainWindow(
 
     // 创建主窗口根容器：
     // - 第 0 行放自绘标题栏；
-    // - 第 1 行放 ADS Dock 管理器；
+    // - 第 1 行放工作区行：左侧常驻功能目录侧栏（非 ADS 控件），右侧 ADS Dock 管理器；
     // - 统一规避 setMenuWidget 在无边框场景下的可见性不稳定问题。
     m_mainRootContainer = new MainWindowBackgroundWidget(this);
     m_mainRootContainer->setObjectName(QStringLiteral("ksMainRootContainer"));
@@ -5495,7 +5496,9 @@ MainWindow::MainWindow(
     m_mainRootLayout->setContentsMargins(0, 0, 0, 0);
     m_mainRootLayout->setSpacing(0);
 
-    m_pDockManager = new ads::CDockManager(m_mainRootContainer);
+    // 侧栏在恢复 ADS 布局之前创建：首次使用判定要看布局文件是否已存在。
+    QWidget* const mainWorkspaceRow = initFeatureNavigator();
+    m_pDockManager = new ads::CDockManager(mainWorkspaceRow);
     // 先注册主题图标提供器，再创建业务标签；新增/浮动/恢复布局后补齐已缓存按钮。
     ks::ui::RefreshDockThemeIcons(m_pDockManager);
     const auto scheduleDockThemeIcons = [this]()
@@ -5519,7 +5522,12 @@ MainWindow::MainWindow(
     connect(m_pDockManager, &ads::CDockManager::dockAreaCreated, this, scheduleDockThemeIcons);
     connect(m_pDockManager, &ads::CDockManager::floatingWidgetCreated, this, scheduleDockThemeIcons);
     connect(m_pDockManager, &ads::CDockManager::stateRestored, this, scheduleDockThemeIcons);
-    m_mainRootLayout->addWidget(m_pDockManager, 1);
+    // Dock 管理器占工作区行的剩余宽度；最大化时只改根布局边距，工作区行不另设边距。
+    if (auto* const workspaceRowLayout = qobject_cast<QHBoxLayout*>(mainWorkspaceRow->layout()))
+    {
+        workspaceRowLayout->addWidget(m_pDockManager, 1);
+    }
+    m_mainRootLayout->addWidget(mainWorkspaceRow, 1);
     setCentralWidget(m_mainRootContainer);
     initResizeBorderOverlays();
 
@@ -5609,6 +5617,8 @@ MainWindow::MainWindow(
         QStringLiteral("main.startup.progress.dock_layout"),
         QStringLiteral("正在恢复界面布局..."));
     setupDockLayout();
+    // 布局（含已保存布局）就绪后，再把 Dock 切换接到功能目录侧栏的合并刷新。
+    connectFeatureNavigatorRefreshTriggers();
 
     // 给顶部停靠标签补上横向滚轮滚动。
     //
@@ -5922,6 +5932,11 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
     // 退出时优先保存 ADS 布局，确保用户拖拽/浮动/激活 Tab 状态下次启动可恢复。
     saveDockLayoutToConfig();
+    // 功能目录侧栏状态单独写入默认设置（不进 ADS 布局文件）；首次使用决定的呈现也在此落盘。
+    if (m_featureNavigator != nullptr)
+    {
+        m_featureNavigator->saveState();
+    }
     persistLogOutputWindowGeometry();
     if (m_notificationCardManager != nullptr)
     {
@@ -8490,45 +8505,64 @@ void MainWindow::initMenus()
     backgroundAction->setObjectName(QStringLiteral("ksMenuBackgroundTasksAction"));
 
     // ======== 功能目录 ========
-    // 与其它顶级项同一形态的文字按钮；点开弹出分组平铺的全部功能，平时不占任何空间。
+    // 标题栏首位入口：图标 + “功能目录”，强调色调；选中态与左侧功能目录是否展开保持一致。
+    // 点击展开或收起侧栏（未固定时以浮层展开），侧栏本身是工作区行里的普通控件，不改变任何 Dock 位置。
     m_featureCatalogButton = new QToolButton(titleActionContainer);
     m_featureCatalogButton->setObjectName(QStringLiteral("ksFeatureCatalogButton"));
-    m_featureCatalogButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_featureCatalogButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_featureCatalogButton->setAutoRaise(true);
+    m_featureCatalogButton->setCheckable(true);
     m_featureCatalogButton->setFixedHeight(22);
     m_featureCatalogButton->setFocusPolicy(Qt::NoFocus);
-    languageManager.bindText(m_featureCatalogButton, QStringLiteral("menu.feature_catalog"), QStringLiteral("目录"));
-    m_featureCatalogPopup = new ks::ui::FeatureCatalogPopup(this);
-    m_featureCatalogPopup->setPageProvider([this]() { return collectFeatureCatalogPages(); });
+    m_featureCatalogButton->setIconSize(KswordTheme::CompactIconSize());
+    languageManager.bindText(m_featureCatalogButton, QStringLiteral("menu.feature_navigator"), QStringLiteral("功能目录"));
+    // 几何沿用标题栏按钮；颜色由共享强调色主题接管（常态强调色图标，展开时强调色底）。
+    m_featureCatalogButton->setStyleSheet(QStringLiteral(
+        "QToolButton{border-radius:4px;margin:0;padding:1px 6px;font-weight:600;}"));
+    ks::ui::ApplyFlatButtonTheme(m_featureCatalogButton, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Flat);
+    ks::ui::SetThemeButtonIcon(m_featureCatalogButton, QIcon(QStringLiteral(":/Icon/process_list.svg")));
+    if (m_featureNavigator != nullptr)
+    {
+        // 点击入口本身不算“点击浮层外部”；展开状态变化时同步选中态。
+        m_featureNavigator->setAnchorWidget(m_featureCatalogButton);
+        m_featureCatalogButton->setChecked(m_featureNavigator->isContentExpanded());
+        connect(m_featureNavigator, &ks::ui::FeatureNavigator::expandedChanged,
+            m_featureCatalogButton, &QToolButton::setChecked);
+    }
     connect(m_featureCatalogButton, &QToolButton::clicked, this, [this]() {
-        m_featureCatalogPopup->toggleAt(m_featureCatalogButton);
+        if (m_featureNavigator == nullptr)
+        {
+            return;
+        }
+        m_featureNavigator->toggleExpanded();
+        // Qt 已在点击时翻转选中态，这里以侧栏真实状态为准。
+        m_featureCatalogButton->setChecked(m_featureNavigator->isContentExpanded());
     });
-    connect(m_featureCatalogPopup, &ks::ui::FeatureCatalogPopup::pageRequested, this,
-        [this](const QString& dockKey, const QString& pageId) {
-            navigateToPageTarget(dockKey, pageId, QString());
-        });
-    connect(m_featureCatalogPopup, &ks::ui::FeatureCatalogPopup::menuActionRequested, this,
-        [this](const QString& actionName) { revealMenuAction(actionName); });
     // 快捷键登记为可在快捷键管理里改绑或清除的动作；默认 Ctrl+K（全工程未占用，Windows 下文本控件也不处理它）。
-    // 作用域限定主窗口：详情窗、浮动窗或对话框获得焦点时不会在背后弹出目录。
+    // 作用域限定主窗口：详情窗、浮动窗或对话框获得焦点时不会在背后展开目录。
+    // 行为：展开（收起状态下以浮层打开）并聚焦筛选框；Esc 收起浮层并归还焦点。
     QAction* const featureCatalogAction = new QAction(ks::i18n::sourceText(QStringLiteral("打开功能目录")), this);
     featureCatalogAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
     featureCatalogAction->setShortcutContext(Qt::WindowShortcut);
     addAction(featureCatalogAction);
     connect(featureCatalogAction, &QAction::triggered, this, [this]() {
-        m_featureCatalogPopup->toggleAt(m_featureCatalogButton);
+        if (m_featureNavigator != nullptr)
+        {
+            m_featureNavigator->activateFromShortcut();
+        }
     });
     shortcuts.bindAction(QStringLiteral("app.feature_catalog"), QStringLiteral("打开功能目录"),
         QStringLiteral("application"), featureCatalogAction);
-    // 目录按钮的悬停提示由快捷键登记统一拥有：释义 + 当前绑定，改绑、清除或切换语言后自动同步。
+    // 入口按钮的悬停提示由快捷键登记统一拥有：释义 + 当前绑定，改绑、清除或切换语言后自动同步。
     shortcuts.setShortcutHint(QStringLiteral("app.feature_catalog"), m_featureCatalogButton,
         QStringLiteral("按用途分组列出全部功能，选中即跳转"));
 
+    // 功能目录放在首位，其余顶级菜单顺序不变。
+    titleActionLayout->addWidget(m_featureCatalogButton);
     titleActionLayout->addWidget(m_optionsMenuButton);
     titleActionLayout->addWidget(m_toolsMenuButton);
     titleActionLayout->addWidget(m_windowMenuButton);
     titleActionLayout->addWidget(m_githubMenuButton);
-    titleActionLayout->addWidget(m_featureCatalogButton);
     QWidget::setTabOrder(m_optionsMenuButton, m_toolsMenuButton);
     QWidget::setTabOrder(m_toolsMenuButton, m_windowMenuButton);
     QWidget::setTabOrder(m_windowMenuButton, m_githubMenuButton);
@@ -8568,6 +8602,33 @@ void MainWindow::initializeWindowDockMenuActions()
     m_windowMenu->addAction(logDockAction);
     m_windowMenu->addAction(monitorPanelAction);
     m_windowMenu->addAction(currentTasksAction);
+    m_windowMenu->addSeparator();
+
+    // 功能目录侧栏整列显示/隐藏：隐藏后标题栏“功能目录”与 Ctrl+K 仍可临时以浮层打开。
+    // 勾选状态以侧栏真实状态为准，侧栏变化时同步回来（不触发 triggered）。
+    m_featureNavigatorAction = m_windowMenu->addAction(ks::i18n::sourceText(QStringLiteral("显示功能目录")));
+    m_featureNavigatorAction->setObjectName(QStringLiteral("ksMenuFeatureNavigatorAction"));
+    m_featureNavigatorAction->setCheckable(true);
+    m_featureNavigatorAction->setToolTip(ks::i18n::sourceText(QStringLiteral("在主窗口左侧显示功能目录或图标栏")));
+    m_featureNavigatorAction->setChecked(m_featureNavigator == nullptr || m_featureNavigator->isNavigatorShown());
+    connect(m_featureNavigatorAction, &QAction::triggered, this, [this](const bool checked) {
+        if (m_featureNavigator != nullptr)
+        {
+            m_featureNavigator->setNavigatorShown(checked);
+        }
+    });
+    if (m_featureNavigator != nullptr)
+    {
+        const QPointer<QAction> navigatorActionGuard(m_featureNavigatorAction);
+        connect(m_featureNavigator, &ks::ui::FeatureNavigator::shownChanged, m_featureNavigatorAction,
+            [navigatorActionGuard](const bool shown) {
+                if (navigatorActionGuard && navigatorActionGuard->isChecked() != shown)
+                {
+                    const QSignalBlocker blocker(navigatorActionGuard.data());
+                    navigatorActionGuard->setChecked(shown);
+                }
+            });
+    }
     m_windowMenu->addSeparator();
 
     // 非模态日志输出窗口不是 Dock，没有 toggleViewAction，单独挂一条。
@@ -8639,14 +8700,14 @@ QString MainWindow::buildTitleActionButtonStyle() const
 
 void MainWindow::refreshTitleActionButtonStyles()
 {
-    // 标题栏功能按钮刷新：主题切换后所有按钮都重新套用同一份 QSS。
+    // 标题栏功能按钮刷新：主题切换后所有菜单按钮都重新套用同一份 QSS。
+    // “功能目录”入口使用强调色共享主题，由 ApplyFlatButtonTheme 的热主题绑定单独维护，不在此列。
     const QString topActionButtonStyle = buildTitleActionButtonStyle();
     const QList<QToolButton*> topActionButtonList{
         m_optionsMenuButton,
         m_toolsMenuButton,
         m_githubMenuButton,
-        m_windowMenuButton,
-        m_featureCatalogButton
+        m_windowMenuButton
     };
     for (QToolButton* button : topActionButtonList)
     {

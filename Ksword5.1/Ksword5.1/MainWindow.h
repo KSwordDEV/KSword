@@ -27,7 +27,7 @@
 #include <QPixmap>
 #include <QColor>
 #include <QToolButton>
-#include "UI/FeatureCatalogPopup.h" // 功能目录弹层：PageRecord 作为成员函数返回类型需要完整定义。
+#include "UI/FeatureCatalog.h" // 功能目录数据：FeatureCatalogPageRecord 作为成员函数返回类型需要完整定义。
 
 #include <functional>
 #include <atomic>
@@ -80,6 +80,7 @@ namespace ks::ui
     class PageNavigationBridge; // Taskbar 页面目录与跨进程导航服务。
     class McpLocalBridge; // 显式启动的本地 MCP Qt 对象桥。
     class CommandExecutionPopup; // 前置声明：标题栏 CMD 命令选项弹层。
+    class FeatureNavigator; // 前置声明：主窗口左侧常驻功能目录侧栏。
     struct UiSearchCommand; // 前置声明：全局搜索的命令条目（菜单项、状态按钮、术语、目录）。
     struct CommandExecutionOptions; // 前置声明：CMD 命令启动选项快照。
     class NotificationCardManager;
@@ -617,9 +618,26 @@ private:
     QWidget* navigationContentForDock(ads::CDockWidget* dockWidget) const;
 
     // collectFeatureCatalogPages 作用：
-    // - 汇总各主功能 Dock 已登记的页面目录（只读目录值，不创建页面），供功能目录校验与“全部页面”使用；
-    // - 返回：每个 Dock 一条根记录 + 每个已登记页面一条记录。
-    QVector<ks::ui::FeatureCatalogPopup::PageRecord> collectFeatureCatalogPages() const;
+    // - 汇总各主功能 Dock 已登记的页面目录（只读目录值，不创建页面），供功能目录校验、当前页高亮与“全部页面”使用；
+    // - 返回：每个 Dock 一条根记录 + 每个已登记页面一条记录；current 只在 Dock 为当前页签时成立。
+    QVector<ks::ui::FeatureCatalogPageRecord> collectFeatureCatalogPages() const;
+
+    // initFeatureNavigator 作用：
+    // - 创建工作区行（左侧功能目录侧栏 + 右侧 Dock 管理器），侧栏不进入 ADS 布局；
+    // - 在恢复 ADS 布局之前判定首次使用（无布局文件且无侧栏设置）并恢复侧栏状态；
+    // 调用方式：构造函数在创建 m_pDockManager 之前调用一次；
+    // 返回：工作区行（Dock 管理器的父控件），调用方把 Dock 管理器加入其布局后放入根布局第 1 行。
+    QWidget* initFeatureNavigator();
+
+    // connectFeatureNavigatorRefreshTriggers 作用：
+    // - 把 Dock 区当前页签切换、布局恢复接到侧栏的合并刷新（不轮询）；
+    // 调用方式：setupDockLayout 完成后调用一次；之后新建的 Dock 区由 dockAreaCreated 接上。
+    void connectFeatureNavigatorRefreshTriggers();
+
+    // navigateFromFeatureNavigator 作用：
+    // - 侧栏条目选中后的统一跳转入口：沿用 navigateToPageTarget，再请求侧栏刷新当前页高亮；
+    // - 入参 dockKey/pageId：目标 Dock 键与页 id。
+    void navigateFromFeatureNavigator(const QString& dockKey, const QString& pageId);
 
     // revealMenuAction 作用：
     // - 按 objectName 找到标题栏菜单里的动作，展开其所在菜单并高亮该项，由用户确认执行；
@@ -804,8 +822,11 @@ private:
         bool enableDockContentTransparency) const;
 
     // ADS Dock Manager
-    QWidget* m_mainRootContainer = nullptr; // m_mainRootContainer：主窗口根容器（承载标题栏+Dock 管理器）。
+    QWidget* m_mainRootContainer = nullptr; // m_mainRootContainer：主窗口根容器（承载标题栏+工作区行）。
     QVBoxLayout* m_mainRootLayout = nullptr; // m_mainRootLayout：主窗口根容器纵向布局。
+    QWidget* m_mainWorkspaceRow = nullptr; // m_mainWorkspaceRow：根布局第 1 行，左侧功能目录侧栏 + 右侧 Dock 管理器。
+    ks::ui::FeatureNavigator* m_featureNavigator = nullptr; // m_featureNavigator：常驻功能目录侧栏（非 ADS 控件）。
+    QAction* m_featureNavigatorAction = nullptr; // m_featureNavigatorAction：“窗口”菜单里显示/隐藏侧栏的勾选项。
     ads::CDockManager* m_pDockManager = nullptr; // m_pDockManager：ADS Dock 管理器主对象。
     QWidget* m_resizeBorderTop = nullptr; // 顶部 3px 缩放命中层，置顶才显示蓝色。
     QWidget* m_resizeBorderBottom = nullptr; // 底部 3px 缩放命中层，置顶才显示蓝色。
@@ -887,8 +908,7 @@ private:
     QMenu* m_githubMenu = nullptr;               // m_githubMenu：项目主页/发行版/问题反馈。
     QToolButton* m_windowMenuButton = nullptr;   // m_windowMenuButton：标题栏“窗口”顶级菜单。
     QMenu* m_windowMenu = nullptr;               // m_windowMenu：辅助 Dock 显示/隐藏复选菜单与日志输出窗口。
-    QToolButton* m_featureCatalogButton = nullptr;            // m_featureCatalogButton：标题栏“目录”入口。
-    ks::ui::FeatureCatalogPopup* m_featureCatalogPopup = nullptr; // m_featureCatalogPopup：功能目录弹层。
+    QToolButton* m_featureCatalogButton = nullptr;            // m_featureCatalogButton：标题栏首位“功能目录”入口，选中态与侧栏展开一致。
     QToolButton* m_toolsMenuButton = nullptr;    // m_toolsMenuButton：标题栏"工具"顶级菜单。
     QMenu* m_toolsMenu = nullptr;                // m_toolsMenu：内核 Hook 向导等高级实验工具的入口。
     QPushButton* m_uiAccessStatusButton = nullptr; // m_uiAccessStatusButton：触发 UIAccess fallback 或降级回普通实例的入口。

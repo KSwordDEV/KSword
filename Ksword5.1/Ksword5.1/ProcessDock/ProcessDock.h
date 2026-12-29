@@ -72,7 +72,7 @@ class QTabWidget;
 class QTimer;
 class QTreeView;
 namespace ks::ui { class FlowLayout; class MetricAreaWindow; }
-namespace ks::ui { class ResultFilterBar; class DetailActionFooter; class CollectionSummaryLine; }
+namespace ks::ui { class ResultFilterBar; class VerdictGuidanceStrip; class CollectionSummaryLine; }
 namespace ksword::detection { class ProcessDetectionSelector; class ProcessDetectionPane; }
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -1095,8 +1095,8 @@ private:
     std::vector<ProcessActionTarget> selectedActionTargets() const;
     std::vector<ProcessActionTarget> processTreeActionTargets() const;
 
-    // ======== 统一列表骨架（判定筛选 / 下一步 / 摘要）========
-    // initializeProcessVerdictUi 作用：创建判定筛选标签、动作栏与摘要行（建表后调用一次）。
+    // ======== 统一列表骨架（判定筛选 / 说明条 / 摘要）========
+    // initializeProcessVerdictUi 作用：创建判定筛选标签、“原因 / 建议”说明条与摘要行（建表后调用一次）。
     void initializeProcessVerdictUi();
     // isProcessVerdictFilterActive 作用：当前是否选中了“全部”以外的判定筛选。
     bool isProcessVerdictFilterActive() const;
@@ -1104,7 +1104,8 @@ private:
     bool processEntryMatchesVerdictFilter(const CacheEntry& entry) const;
     // refreshProcessVerdictSummary 作用：重算判定计数、筛选标签文字与页底摘要；shownRows 为本次显示行数。
     void refreshProcessVerdictSummary(int shownRows);
-    // refreshProcessActionFooter 作用：按当前选中进程刷新“下一步”动作栏。
+    // refreshProcessActionFooter 作用：按当前选中进程刷新“原因 / 建议”说明条；
+    // 被标出的进程显示说明，其余情况整条隐藏（名字沿用旧动作栏，表格重建末尾也调用它）。
     void refreshProcessActionFooter();
     void clearProcessTableSelection();
     void syncTrackedSelectionFromTable();
@@ -1295,7 +1296,7 @@ private:
     // ======== 控制栏 ========
     ks::ui::FlowLayout* m_controlLayout = nullptr;
     ks::ui::ResultFilterBar* m_processVerdictFilterBar = nullptr;   // 进程判定筛选标签（带计数）。
-    ks::ui::DetailActionFooter* m_processActionFooter = nullptr;    // 当前选中进程的“下一步”动作栏。
+    ks::ui::VerdictGuidanceStrip* m_processGuidanceStrip = nullptr; // 选中被标出进程时显示的“原因 / 建议”说明条。
     ks::ui::CollectionSummaryLine* m_processSummaryLine = nullptr;  // 进程列表页底摘要行。
     QDialog* m_processSettingsDialog = nullptr; // 进程列表设置窗口，非模态复用已有设置控件。
     QVBoxLayout* m_processSettingsLayout = nullptr; // 设置窗口单列布局。

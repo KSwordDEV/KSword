@@ -48,7 +48,7 @@ class QTreeWidgetItem;
 class QVBoxLayout;
 
 namespace ks::ui { class AsyncOperation; }
-namespace ks::ui { class ResultFilterBar; class DetailActionFooter; class CollectionSummaryLine; }
+namespace ks::ui { class ResultFilterBar; class VerdictGuidanceStrip; class CollectionSummaryLine; }
 
 class StartupDock final : public QWidget
 {
@@ -287,7 +287,7 @@ private:
     QCheckBox* m_hideEmptyPathCheck = nullptr; // m_hideEmptyPathCheck：隐藏无条目注册表路径开关。
     QLabel* m_statusLabel = nullptr;          // m_statusLabel：摘要状态文本。
     ks::ui::ResultFilterBar* m_verdictFilterBar = nullptr; // m_verdictFilterBar：判定筛选标签（带计数）。
-    ks::ui::DetailActionFooter* m_actionFooter = nullptr;  // m_actionFooter：当前选中启动项的“下一步”动作栏。
+    ks::ui::VerdictGuidanceStrip* m_verdictGuidanceStrip = nullptr; // m_verdictGuidanceStrip：选中被标出条目时显示的“原因 / 建议”说明条。
     ks::ui::CollectionSummaryLine* m_summaryLine = nullptr; // m_summaryLine：页底采集摘要行。
     QDateTime m_lastRefreshFinishedAt;                      // m_lastRefreshFinishedAt：最近一次采集完成时间。
 
@@ -295,9 +295,10 @@ private:
     bool entryMatchesVerdictFilter(const StartupEntry& entry) const;
     // refreshVerdictSummary 作用：重算当前分类的判定计数、筛选标签文字与页底摘要行。
     void refreshVerdictSummary();
-    // refreshActionFooter 作用：按当前分类表格的选中行刷新“下一步”动作栏。
+    // refreshActionFooter 作用：按当前分类表格的选中行刷新“原因 / 建议”说明条；
+    // 被标出的条目显示说明，其余情况整条隐藏（名字沿用旧动作栏，投影完成时也调用它）。
     void refreshActionFooter();
-    // initializeVerdictUi 作用：创建筛选标签、动作栏与摘要行并接好信号（initializeUi 调用一次）。
+    // initializeVerdictUi 作用：创建筛选标签、说明条与摘要行并接好信号（initializeUi 调用一次）。
     void initializeVerdictUi();
 
     // ===================== 分类页表格 =====================
