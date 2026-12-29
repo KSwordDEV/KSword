@@ -354,10 +354,10 @@ namespace ks::ui
         stopQueue.Retain(*runner->state_, runner);
         // beginShutdown can invoke the weak callback as soon as acquire returns.
         // Publish the installed lease before permitting its cleanup phase.
-        runner->state_->ready.store(true, std::memory_order_release);
+        runner->state_->ready.store(true, std::memory_order_seq_cst);
         const auto& authorization = runner->state_->capture.authorization;
-        if (authorization->cancelled.load(std::memory_order_acquire)
-            || !authorization->ownerAlive.load(std::memory_order_acquire)) runner->RequestStop();
+        if (authorization->cancelled.load(std::memory_order_seq_cst)
+            || !authorization->ownerAlive.load(std::memory_order_seq_cst)) runner->RequestStop();
         return runner;
     }
 
@@ -507,10 +507,10 @@ namespace ks::ui
         const auto& authorization = state_->capture.authorization;
         if (authorization)
         {
-            authorization->cancelled.store(true, std::memory_order_release);
-            if (ownerGone) authorization->ownerAlive.store(false, std::memory_order_release);
+            authorization->cancelled.store(true, std::memory_order_seq_cst);
+            if (ownerGone) authorization->ownerAlive.store(false, std::memory_order_seq_cst);
         }
-        if (!state_->ready.load(std::memory_order_acquire)
+        if (!state_->ready.load(std::memory_order_seq_cst)
             || state_->terminal.load(std::memory_order_acquire)) return;
         // The service and intrusive node were prepared before acceptance, so
         // this wakeup never depends on QThreadPool allocation during shutdown.
