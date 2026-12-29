@@ -123,6 +123,8 @@ namespace ks::home
         std::array<int, kHealthCategoryCount> failedSources{};
         std::array<int, kHealthCategoryCount> unsupportedSources{};
         std::array<int, kHealthCategoryCount> deviceMissingSources{};
+        // partialSources：查询成功但覆盖不完整的来源数（交叉视图状态非 OK、被截断或缺少采集能力）。
+        std::array<int, kHealthCategoryCount> partialSources{};
         for (const MonitorDock::ArkRiskSourceStatus& source : collection.sources)
         {
             const HealthCategory category = categoryForSource(source.sourceName);
@@ -130,6 +132,10 @@ namespace ks::home
             if (source.ok)
             {
                 ++okSources[CategoryIndex(category)];
+                if (source.partial)
+                {
+                    ++partialSources[CategoryIndex(category)];
+                }
             }
             else
             {
@@ -173,8 +179,9 @@ namespace ks::home
                     result.state = HealthState::Failed;
                 }
             }
-            else if (failedSources[index] > 0)
+            else if (failedSources[index] > 0 || partialSources[index] > 0)
             {
+                // 有来源失败，或成功的来源覆盖不完整：结果不完整，不能显示成干净的完整扫描。
                 result.state = HealthState::Partial;
             }
             else

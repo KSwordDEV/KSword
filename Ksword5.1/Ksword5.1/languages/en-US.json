@@ -7948,6 +7948,7 @@
     "notification.copy.log_template": "%1\n%2\n%3\nFile: %4\nFunction: %5\nGUID: %6"
   },
   "source_translations": {
+    "部分来源失败或结果不完整": "Some sources failed or returned incomplete results",
     "%1 个进程签名校验失败": "%1 processes failed signature verification",
     "%1 处位置无法检查": "%1 locations could not be checked",
     "另有 %1 个没有签名": "%1 more unsigned",

@@ -1651,6 +1651,21 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
         status.win32Error = io.win32Error;
         collection.sources.push_back(status);
     };
+    // markPartialCrossView：交叉视图查询成功但结果不完整时，把最近一条来源状态标为“不完整”。
+    // 不完整时 ComparableAnomalies 会去掉无法比较的缺失位，可能一行都不剩；
+    // 标记后首页与风险中心才不会把这种结果当成完整的干净扫描。
+    const auto markPartialCrossView = [&collection](const std::uint32_t status, const std::uint32_t returnedCount,
+        const std::uint32_t totalCount, const std::uint64_t missingCapabilityMask)
+    {
+        if (collection.sources.empty())
+        {
+            return;
+        }
+        const bool partial = status != KSWORD_ARK_CROSSVIEW_STATUS_OK
+            || returnedCount != totalCount
+            || missingCapabilityMask != 0;
+        collection.sources.back().partial = partial;
+    };
     // stopRequested：来源之间检查一次取消，已进入的 IOCTL 照常返回。
     const auto stopRequested = [&canceled, &collection]()
     {
@@ -1678,6 +1693,7 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
         recordSource(QStringLiteral("Process Cross-View"), QStringLiteral("Process"), process.io.ok, process.unsupported, process.io);
         if (process.io.ok)
         {
+            markPartialCrossView(process.status, process.returnedCount, process.totalCount, process.missingCapabilityMask);
             // 可比较范围：只声明本次真正查询过的三路进程内核来源。
             ksword::detection::ScanResult processScope;
             processScope.selected = ksword::detection::ProcessKernelMethods;
@@ -1690,6 +1706,7 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
         recordSource(QStringLiteral("Thread Cross-View"), QStringLiteral("Thread"), thread.io.ok, thread.unsupported, thread.io);
         if (thread.io.ok)
         {
+            markPartialCrossView(thread.status, thread.returnedCount, thread.totalCount, thread.missingCapabilityMask);
             // 可比较范围：只声明本次真正查询过的三路线程内核来源。
             ksword::detection::ScanResult threadScope;
             threadScope.selected = ksword::detection::ThreadKernelMethods;

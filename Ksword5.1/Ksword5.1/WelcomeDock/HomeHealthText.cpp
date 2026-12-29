@@ -152,6 +152,12 @@ namespace ks::home
                 presentation.level = maxFindingLevel;
                 presentation.headline = tr(QStringLiteral("%1 项高风险")).arg(result.attention);
             }
+            else if (result.state == HealthState::Partial)
+            {
+                // 没有高风险项但覆盖不完整：用次要色写“检查不完整”，不显示绿色的干净结论。
+                presentation.level = ks::ui::VerdictLevel::Unverifiable;
+                presentation.headline = tr(QStringLiteral("检查不完整"));
+            }
             else
             {
                 presentation.level = ks::ui::VerdictLevel::Trusted;
@@ -161,7 +167,7 @@ namespace ks::home
             details << tr(QStringLiteral("共 %1 条记录，低风险 %2 条")).arg(result.total).arg(result.counters[0]);
             if (result.state == HealthState::Partial)
             {
-                details << tr(QStringLiteral("部分来源查询失败"));
+                details << tr(QStringLiteral("部分来源失败或结果不完整"));
             }
             presentation.detail = details.join(QStringLiteral(" · "));
             return presentation;
