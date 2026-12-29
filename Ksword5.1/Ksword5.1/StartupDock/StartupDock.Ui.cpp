@@ -74,7 +74,8 @@ namespace
     // - 返回值 true：需要按风险项做红色高亮，false：保持普通样式。
     bool isUntrustedStartupEntry(const StartupDock::StartupEntry& entry)
     {
-        return entry.publisherText.contains(QStringLiteral("(Untrusted)"), Qt::CaseInsensitive)
+        // 签名结论读后端结构化字段：只有“有签名但校验失败”才高亮，无签名文件不算不受信任。
+        return entry.backendEntry.signatureState == ks::startup::StartupSignatureState::Untrusted
             || (entry.category == StartupDock::StartupCategory::ImageHijack
                 && entry.backendEntry.riskLevel == ks::startup::StartupRiskLevel::Critical);
     }

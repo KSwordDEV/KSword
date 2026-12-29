@@ -18,19 +18,20 @@ namespace ks::startup_ui
         {
             return StartupVerdictKind::ImageHijack;
         }
-        if (entry.publisherText.find("(Untrusted)") != std::string::npos)
+        // 签名结论读后端结构化字段 signatureState；没有签名的文件只算“无签名”提示，
+        // 有签名但校验失败（损坏、证书不受信任）才算“签名不可信”。
+        switch (entry.signatureState)
         {
+        case ks::startup::StartupSignatureState::Untrusted:
             return StartupVerdictKind::Untrusted;
-        }
-        if (entry.publisherText.find("(Trusted)") != std::string::npos)
-        {
+        case ks::startup::StartupSignatureState::Trusted:
             return StartupVerdictKind::Trusted;
-        }
-        if (!entry.imagePathText.empty() && entry.imagePathExists)
-        {
+        case ks::startup::StartupSignatureState::Unsigned:
             return StartupVerdictKind::Unsigned;
+        case ks::startup::StartupSignatureState::NotChecked:
+        default:
+            return StartupVerdictKind::Unknown;
         }
-        return StartupVerdictKind::Unknown;
     }
 
     ks::ui::VerdictLevel StartupVerdictLevel(const StartupVerdictKind kind)

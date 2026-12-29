@@ -417,7 +417,7 @@ namespace
         // unsigned binary in a hidden slot is visible without opening the detail dialog.
         if (!ks::str::TrimCopy(entry.imagePathText).empty())
         {
-            entry.publisherText = ks::startup::QueryPublisherTextByPath(entry.imagePathText);
+            ks::startup::ApplyPublisherInfoByPath(entry, entry.imagePathText);
             entry.imagePathExists = FileExists(entry.imagePathText);
             entry.canOpenFileLocation = entry.imagePathExists;
         }

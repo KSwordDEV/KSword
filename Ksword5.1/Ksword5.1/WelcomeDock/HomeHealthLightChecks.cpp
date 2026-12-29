@@ -313,7 +313,7 @@ namespace ks::home
                     pageId = kPageStartupImageHijack;
                     ++result.counters[1];
                 }
-                else if (entry.publisherText.find("(Untrusted)") != std::string::npos)
+                else if (entry.signatureState == ks::startup::StartupSignatureState::Untrusted)
                 {
                     reason = HealthReason::StartupUntrustedSignature;
                     level = ks::ui::VerdictLevel::Suspicious;
