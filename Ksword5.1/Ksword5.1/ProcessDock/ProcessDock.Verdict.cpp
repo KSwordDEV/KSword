@@ -226,13 +226,49 @@ void ProcessDock::refreshProcessActionFooter()
         return;
     }
     QString targetText;
+    // guidanceLevel/why/advice：选中进程的页内说明；正常进程不显示说明。
+    ks::ui::VerdictLevel guidanceLevel = ks::ui::VerdictLevel::NotChecked;
+    QString why;
+    QString advice;
     if (const ks::process::ProcessRecord* record = selectedRecord())
     {
         targetText = QStringLiteral("%1 (PID %2)")
             .arg(QString::fromStdString(record->processName))
             .arg(record->pid);
+        const QString imagePath = QString::fromStdString(record->imagePath);
+        // 视图来源取缓存条目：本轮只在内核枚举中出现的进程优先说明。
+        const auto& cache = displayProcessCache();
+        const auto cacheIt = cache.find(selectedIdentityKey());
+        const bool kernelOnly = cacheIt != cache.end() && cacheIt->second.isKernelOnlyInLatestRound;
+        if (kernelOnly)
+        {
+            guidanceLevel = ks::ui::VerdictLevel::Suspicious;
+            why = ks::i18n::sourceText(QStringLiteral("常规进程枚举看不到这个进程，只在内核枚举中出现。"));
+            advice = ks::i18n::sourceText(QStringLiteral(
+                "可能是刚退出或受保护的进程，也可能被刻意隐藏。在“深度隐藏进程检测”中复核后再处理。"));
+        }
+        else if (isUnsignedRecord(*record))
+        {
+            // signatureState 为 "Unsigned" 表示没有任何签名；其它值表示有签名但校验失败。
+            const bool noSignature = record->signatureState == "Unsigned";
+            guidanceLevel = noSignature ? ks::ui::VerdictLevel::Notice : ks::ui::VerdictLevel::Suspicious;
+            if (noSignature)
+            {
+                why = ks::i18n::sourceText(QStringLiteral("映像没有签名，也不在系统签名目录中：%1")).arg(imagePath);
+                advice = ks::i18n::sourceText(QStringLiteral(
+                    "很多小工具没有签名。认识这个程序就不用处理；不认识时上传沙箱或打开文件位置查看。"));
+            }
+            else
+            {
+                why = ks::i18n::sourceText(QStringLiteral("文件有签名，但签名损坏、证书不受信任或已吊销：%1"))
+                    .arg(imagePath);
+                advice = ks::i18n::sourceText(QStringLiteral(
+                    "核对文件来源和发布者；不认识时先上传沙箱，再决定是否结束进程。"));
+            }
+        }
     }
     m_processActionFooter->setTargetText(targetText);
+    m_processActionFooter->setGuidance(guidanceLevel, why, advice);
 }
 
 bool ProcessDock::applyNavigationFilter(const QString& pageId, const QString& filterId)

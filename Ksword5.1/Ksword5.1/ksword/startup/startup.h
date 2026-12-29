@@ -92,6 +92,19 @@ namespace ks::startup
         Critical
     };
 
+    // StartupSignatureState：启动项映像的签名校验结论（WinVerifyTrust，不联网吊销检查）。
+    // - NotChecked：没有校验（映像路径为空或文件不存在）；
+    // - Trusted：签名有效且受 Windows 信任；
+    // - Unsigned：文件没有签名（TRUST_E_NOSIGNATURE 等“无签名”类结果）；
+    // - Untrusted：有签名但校验失败（签名损坏、证书不受信任、被显式吊销等）。
+    enum class StartupSignatureState : int
+    {
+        NotChecked = 0,
+        Trusted,
+        Unsigned,
+        Untrusted
+    };
+
     // StartupActionLocator contains machine-readable action coordinates.
     // Only fields relevant to actionKind are populated.
     struct StartupActionLocator
@@ -162,7 +175,9 @@ namespace ks::startup
         bool canDelete = false;            // Whether the caller can delete this source entry.
         bool deleteRegistryTree = false;   // True when deletion should remove the whole subkey.
         bool imagePathExists = false;      // Existence placeholder for UI filtering/future checks.
-        bool signatureTrusted = false;     // Signature trust placeholder; publisherText is display text.
+        bool signatureTrusted = false;     // signatureTrusted：签名有效且受信任（等价于 signatureState == Trusted）。
+        // signatureState：签名校验结论；界面判定只读这个字段，不再解析 publisherText 里的 "(Untrusted)" 文字。
+        StartupSignatureState signatureState = StartupSignatureState::NotChecked;
         std::uint32_t lastErrorCode = 0;   // Optional Win32 error for synthetic/error records.
     };
 
@@ -211,6 +226,22 @@ namespace ks::startup
 
     // QueryPublisherTextByPath returns a publisher/signature display string, or empty on failure.
     std::string QueryPublisherTextByPath(const std::string& filePathText);
+
+    // StartupPublisherInfo：一次发布者与签名查询的结果。
+    struct StartupPublisherInfo
+    {
+        std::string publisherText;   // publisherText：显示文字（与 QueryPublisherTextByPath 返回值相同）。
+        StartupSignatureState signatureState = StartupSignatureState::NotChecked; // signatureState：签名结论。
+    };
+
+    // QueryPublisherInfoByPath 作用：读取文件公司名并校验签名，同时返回显示文字和结构化签名结论。
+    // - 入参 filePathText：映像路径；为空或文件不存在时返回空文字与 NotChecked；
+    // - 调用方式：只在后台枚举线程调用（WinVerifyTrust 可能较慢）。
+    StartupPublisherInfo QueryPublisherInfoByPath(const std::string& filePathText);
+
+    // ApplyPublisherInfoByPath 作用：把 QueryPublisherInfoByPath 的结果写入启动项的
+    // publisherText、signatureState 与 signatureTrusted 三个字段；各枚举器统一用它填充签名信息。
+    void ApplyPublisherInfoByPath(StartupEntry& entry, const std::string& filePathText);
 
     // NormalizeRegistryLocationLine fixes one raw Autoruns-style registry catalog line.
     std::string NormalizeRegistryLocationLine(const std::string& rawLineText);

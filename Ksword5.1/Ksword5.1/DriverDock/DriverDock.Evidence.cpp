@@ -1588,25 +1588,7 @@ void DriverDock::rebuildLoadedModuleEvidenceViews()
         }
 
         const LoadedModuleEvidenceRecord& evidence = m_loadedModuleEvidenceCache[sourceIndex];
-        // invalidSignature 用途：只有后台确实完成校验且信任链失败时才整行标红。
-        const bool invalidSignature =
-            moduleSignatureCheckAttempted(evidence) &&
-            !moduleSignatureTrusted(evidence);
-        QColor invalidSignatureBackgroundColor = KswordTheme::ErrorColor();
-        invalidSignatureBackgroundColor.setAlpha(48);
-        for (int columnIndex = 0;
-            columnIndex < m_moduleTable->columnCount();
-            ++columnIndex)
-        {
-            QTableWidgetItem* rowItem = m_moduleTable->item(rowIndex, columnIndex);
-            if (rowItem != nullptr)
-            {
-                rowItem->setBackground(
-                    invalidSignature
-                    ? QBrush(invalidSignatureBackgroundColor)
-                    : QBrush());
-            }
-        }
+        // 整行底色由本行末尾的 applyModuleVerdictItem 按判定等级统一设置（签名无效、证据可疑都会着色）。
 
         QTableWidgetItem* signatureItem =
             m_moduleTable->item(rowIndex, ModuleSignatureColumn);

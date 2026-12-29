@@ -8498,8 +8498,6 @@ void MainWindow::initMenus()
     m_featureCatalogButton->setFixedHeight(22);
     m_featureCatalogButton->setFocusPolicy(Qt::NoFocus);
     languageManager.bindText(m_featureCatalogButton, QStringLiteral("menu.feature_catalog"), QStringLiteral("目录"));
-    languageManager.bindToolTip(m_featureCatalogButton, QStringLiteral("menu.feature_catalog.tooltip"),
-        QStringLiteral("按用途分组列出全部功能，选中即跳转"));
     m_featureCatalogPopup = new ks::ui::FeatureCatalogPopup(this);
     m_featureCatalogPopup->setPageProvider([this]() { return collectFeatureCatalogPages(); });
     connect(m_featureCatalogButton, &QToolButton::clicked, this, [this]() {
@@ -8511,15 +8509,20 @@ void MainWindow::initMenus()
         });
     connect(m_featureCatalogPopup, &ks::ui::FeatureCatalogPopup::menuActionRequested, this,
         [this](const QString& actionName) { revealMenuAction(actionName); });
-    // 快捷键登记为可在快捷键管理里绑定的应用级动作；默认不占用任何按键，避免与页面快捷键冲突。
+    // 快捷键登记为可在快捷键管理里改绑或清除的动作；默认 Ctrl+K（全工程未占用，Windows 下文本控件也不处理它）。
+    // 作用域限定主窗口：详情窗、浮动窗或对话框获得焦点时不会在背后弹出目录。
     QAction* const featureCatalogAction = new QAction(ks::i18n::sourceText(QStringLiteral("打开功能目录")), this);
-    featureCatalogAction->setShortcutContext(Qt::ApplicationShortcut);
+    featureCatalogAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
+    featureCatalogAction->setShortcutContext(Qt::WindowShortcut);
     addAction(featureCatalogAction);
     connect(featureCatalogAction, &QAction::triggered, this, [this]() {
         m_featureCatalogPopup->toggleAt(m_featureCatalogButton);
     });
     shortcuts.bindAction(QStringLiteral("app.feature_catalog"), QStringLiteral("打开功能目录"),
         QStringLiteral("application"), featureCatalogAction);
+    // 目录按钮的悬停提示由快捷键登记统一拥有：释义 + 当前绑定，改绑、清除或切换语言后自动同步。
+    shortcuts.setShortcutHint(QStringLiteral("app.feature_catalog"), m_featureCatalogButton,
+        QStringLiteral("按用途分组列出全部功能，选中即跳转"));
 
     titleActionLayout->addWidget(m_optionsMenuButton);
     titleActionLayout->addWidget(m_toolsMenuButton);
@@ -9615,7 +9618,9 @@ void MainWindow::applyDdmaButtonState()
     }
     if (resident)
     {
+        // 状态提示前面先给 DDMA 的术语释义，再说当前登记状态。
         m_ddmaStatusButton->setToolTip(
+            ks::ui::TermDefinition(QStringLiteral("ddma")) + QStringLiteral("\n") +
             ks::i18n::sourceText(QStringLiteral(
                 "DDMA：常驻虚扇区已登记（磁盘 #%1，暂存 LBA %2）。该扇区会在每次 DMA 读写时被临时覆盖并立即还原。点击打开内存页的 DDMA 子页。"))
                 .arg(session.diskIndex)
@@ -9623,6 +9628,7 @@ void MainWindow::applyDdmaButtonState()
         return;
     }
     m_ddmaStatusButton->setToolTip(
+        ks::ui::TermDefinition(QStringLiteral("ddma")) + QStringLiteral("\n") +
         ks::i18n::sourceText(QStringLiteral("DDMA：未常驻虚扇区。%1点击打开内存页的 DDMA 子页进行配置。"))
             .arg(reason.isEmpty() ? QString() : (reason + QStringLiteral(" "))));
 }

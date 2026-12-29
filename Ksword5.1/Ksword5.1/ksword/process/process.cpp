@@ -13,6 +13,7 @@
 #include <TlHelp32.h>
 #include <WinTrust.h>
 #include <Softpub.h>
+#include <mscat.h>     // CryptCATAdmin*：按系统签名目录（catalog）校验没有嵌入签名的系统文件。
 #include <wincrypt.h>
 #include <Shellapi.h>
 #include <winternl.h>
@@ -2143,6 +2144,122 @@ namespace
         }
     }
 
+    // VerifyFileByTrustedCatalog 作用：
+    // - 检查文件是否登记在系统签名目录（catalog）中，且该目录的签名受 Windows 信任；
+    // - 许多 System32 下的系统文件没有嵌入签名，只靠目录签名，只看嵌入签名会把它们误判成“无签名”；
+    // - 入参 utf16Path：文件完整路径；
+    // - 返回：找到受信任的目录记录时为 true，文件打不开、没有目录记录或目录签名无效时为 false；
+    // - 先用 SHA256 目录查找，找不到再用默认（SHA1）查找，兼容旧格式目录。
+    bool VerifyFileByTrustedCatalog(const std::wstring& utf16Path)
+    {
+        // fileHandle：只读打开目标文件，哈希计算与目录成员校验共用同一个句柄。
+        const HANDLE fileHandle = ::CreateFileW(
+            utf16Path.c_str(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr);
+        if (fileHandle == INVALID_HANDLE_VALUE)
+        {
+            return false;
+        }
+
+        // hashAlgorithms：依次尝试的目录哈希算法；nullptr 表示系统默认（SHA1）。
+        const wchar_t* const hashAlgorithms[] = { L"SHA256", nullptr };
+        bool trusted = false;
+        for (const wchar_t* hashAlgorithm : hashAlgorithms)
+        {
+            HCATADMIN catalogAdmin = nullptr;
+            if (::CryptCATAdminAcquireContext2(&catalogAdmin, nullptr, hashAlgorithm, nullptr, 0) == FALSE)
+            {
+                continue;
+            }
+
+            // 先取哈希长度再取哈希值；每次计算前把文件指针放回开头。
+            LARGE_INTEGER fileStart{};
+            DWORD hashSize = 0;
+            ::SetFilePointerEx(fileHandle, fileStart, nullptr, FILE_BEGIN);
+            std::vector<BYTE> fileHash;
+            bool hashReady = false;
+            if (::CryptCATAdminCalcHashFromFileHandle2(catalogAdmin, fileHandle, &hashSize, nullptr, 0) != FALSE
+                && hashSize != 0)
+            {
+                fileHash.resize(hashSize);
+                ::SetFilePointerEx(fileHandle, fileStart, nullptr, FILE_BEGIN);
+                hashReady = ::CryptCATAdminCalcHashFromFileHandle2(
+                    catalogAdmin, fileHandle, &hashSize, fileHash.data(), 0) != FALSE;
+            }
+
+            // memberTag：目录成员标记，是文件哈希的大写十六进制文本。
+            std::wstring memberTag;
+            if (hashReady)
+            {
+                static const wchar_t kHexDigits[] = L"0123456789ABCDEF";
+                memberTag.reserve(static_cast<std::size_t>(hashSize) * 2);
+                for (DWORD index = 0; index < hashSize; ++index)
+                {
+                    memberTag.push_back(kHexDigits[(fileHash[index] >> 4) & 0x0F]);
+                    memberTag.push_back(kHexDigits[fileHash[index] & 0x0F]);
+                }
+            }
+
+            // 逐个目录校验：把上一个目录句柄传给下一次枚举时，API 会负责释放它。
+            HCATINFO catalogInfoHandle = hashReady
+                ? ::CryptCATAdminEnumCatalogFromHash(catalogAdmin, fileHash.data(), hashSize, 0, nullptr)
+                : nullptr;
+            while (catalogInfoHandle != nullptr)
+            {
+                CATALOG_INFO catalogInfo{};
+                catalogInfo.cbStruct = sizeof(catalogInfo);
+                if (::CryptCATCatalogInfoFromContext(catalogInfoHandle, &catalogInfo, 0) != FALSE)
+                {
+                    WINTRUST_CATALOG_INFO trustCatalog{};
+                    trustCatalog.cbStruct = sizeof(trustCatalog);
+                    trustCatalog.pcwszCatalogFilePath = catalogInfo.wszCatalogFile;
+                    trustCatalog.pcwszMemberTag = memberTag.c_str();
+                    trustCatalog.pcwszMemberFilePath = utf16Path.c_str();
+                    trustCatalog.hMemberFile = fileHandle;
+                    trustCatalog.pbCalculatedFileHash = fileHash.data();
+                    trustCatalog.cbCalculatedFileHash = hashSize;
+                    trustCatalog.hCatAdmin = catalogAdmin;
+
+                    WINTRUST_DATA catalogTrust{};
+                    catalogTrust.cbStruct = sizeof(catalogTrust);
+                    catalogTrust.dwUIChoice = WTD_UI_NONE;
+                    catalogTrust.fdwRevocationChecks = WTD_REVOKE_NONE;
+                    catalogTrust.dwUnionChoice = WTD_CHOICE_CATALOG;
+                    catalogTrust.pCatalog = &trustCatalog;
+                    catalogTrust.dwStateAction = WTD_STATEACTION_VERIFY;
+                    catalogTrust.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+                    GUID policyGuid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+                    ::SetFilePointerEx(fileHandle, fileStart, nullptr, FILE_BEGIN);
+                    const LONG catalogResult = ::WinVerifyTrust(nullptr, &policyGuid, &catalogTrust);
+                    catalogTrust.dwStateAction = WTD_STATEACTION_CLOSE;
+                    ::WinVerifyTrust(nullptr, &policyGuid, &catalogTrust);
+                    trusted = catalogResult == ERROR_SUCCESS;
+                }
+                if (trusted)
+                {
+                    // 提前结束枚举时，最后一个目录句柄要自己释放。
+                    ::CryptCATAdminReleaseCatalogContext(catalogAdmin, catalogInfoHandle, 0);
+                    break;
+                }
+                HCATINFO previousCatalog = catalogInfoHandle;
+                catalogInfoHandle = ::CryptCATAdminEnumCatalogFromHash(
+                    catalogAdmin, fileHash.data(), hashSize, 0, &previousCatalog);
+            }
+            ::CryptCATAdminReleaseContext(catalogAdmin, 0);
+            if (trusted)
+            {
+                break;
+            }
+        }
+        ::CloseHandle(fileHandle);
+        return trusted;
+    }
+
     // QueryFileSignatureInfo 作用：
     // - 用 WinVerifyTrust 判断文件是否“Windows 信任”；
     // - 解析签名链获取发布者（厂家）；
@@ -2235,6 +2352,18 @@ namespace
 
         if (verifyResult == TRUST_E_NOSIGNATURE || verifyResult == TRUST_E_SUBJECT_FORM_UNKNOWN)
         {
+            // 没有嵌入签名时再查系统签名目录：目录签名受信任的系统文件按“受信任”显示。
+            if (VerifyFileByTrustedCatalog(utf16Path))
+            {
+                signatureInfo.hasSignature = true;
+                signatureInfo.trustedByWindows = true;
+                if (signatureInfo.publisher.empty())
+                {
+                    signatureInfo.publisher = "Unknown Publisher";
+                }
+                signatureInfo.displayText = signatureInfo.publisher + " (Trusted)";
+                return signatureInfo;
+            }
             signatureInfo.hasSignature = false;
             signatureInfo.trustedByWindows = false;
             signatureInfo.displayText = "Unsigned";
@@ -4899,6 +5028,21 @@ namespace ks::process
         std::string processPath = QueryProcessPathByHandle(processHandle);
         ::CloseHandle(processHandle);
         return processPath;
+    }
+
+    bool IsFileSignedByTrustedCatalog(const std::string& utf8Path)
+    {
+        // 公开包装：把 UTF-8 路径转成 UTF-16 后复用内部的目录签名校验。
+        if (utf8Path.empty())
+        {
+            return false;
+        }
+        const std::wstring utf16Path = ks::str::Utf8ToUtf16(utf8Path);
+        if (utf16Path.empty())
+        {
+            return false;
+        }
+        return VerifyFileByTrustedCatalog(utf16Path);
     }
 
     ImageSignatureSummary QueryImageSignatureSummary(const std::string& utf8Path)

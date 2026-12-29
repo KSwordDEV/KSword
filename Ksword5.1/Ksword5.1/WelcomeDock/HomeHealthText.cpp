@@ -75,6 +75,11 @@ namespace ks::home
                 presentation.level = ks::ui::VerdictLevel::NotChecked;
                 presentation.headline = tr(QStringLiteral("已取消"));
                 return true;
+            case HealthState::Unsupported:
+                presentation.level = ks::ui::VerdictLevel::Unverifiable;
+                presentation.headline = tr(QStringLiteral("驱动不支持"));
+                presentation.detail = tr(QStringLiteral("当前驱动版本无法检查此项"));
+                return true;
             case HealthState::Running:
                 presentation.level = ks::ui::VerdictLevel::NotChecked;
                 presentation.headline = tr(QStringLiteral("正在检查…"));
@@ -147,6 +152,12 @@ namespace ks::home
                 presentation.level = maxFindingLevel;
                 presentation.headline = tr(QStringLiteral("%1 项高风险")).arg(result.attention);
             }
+            else if (result.state == HealthState::Partial)
+            {
+                // 没有高风险项但覆盖不完整：用次要色写“检查不完整”，不显示绿色的干净结论。
+                presentation.level = ks::ui::VerdictLevel::Unverifiable;
+                presentation.headline = tr(QStringLiteral("检查不完整"));
+            }
             else
             {
                 presentation.level = ks::ui::VerdictLevel::Trusted;
@@ -156,7 +167,7 @@ namespace ks::home
             details << tr(QStringLiteral("共 %1 条记录，低风险 %2 条")).arg(result.total).arg(result.counters[0]);
             if (result.state == HealthState::Partial)
             {
-                details << tr(QStringLiteral("部分来源查询失败"));
+                details << tr(QStringLiteral("部分来源失败或结果不完整"));
             }
             presentation.detail = details.join(QStringLiteral(" · "));
             return presentation;
@@ -209,10 +220,16 @@ namespace ks::home
         switch (result.category)
         {
         case HealthCategory::ProcessSignature:
-            if (result.attention > 0)
+            // 签名校验失败（counters[1]）是可疑，排在前面；没有签名（counters[0]）只是提示。
+            if (result.counters[1] > 0)
+            {
+                presentation.level = ks::ui::VerdictLevel::Suspicious;
+                presentation.headline = tr(QStringLiteral("%1 个进程签名校验失败")).arg(result.counters[1]);
+            }
+            else if (result.counters[0] > 0)
             {
                 presentation.level = ks::ui::VerdictLevel::Notice;
-                presentation.headline = tr(QStringLiteral("%1 个进程无有效签名")).arg(result.attention);
+                presentation.headline = tr(QStringLiteral("%1 个进程无有效签名")).arg(result.counters[0]);
             }
             else
             {
@@ -220,6 +237,10 @@ namespace ks::home
                 presentation.headline = tr(QStringLiteral("未发现无签名进程"));
             }
             presentation.detail = checkedRangeText(result, tr(QStringLiteral("已检查 %1/%2 个进程")));
+            if (result.counters[1] > 0 && result.counters[0] > 0)
+            {
+                presentation.detail += QStringLiteral(" · ") + tr(QStringLiteral("另有 %1 个没有签名")).arg(result.counters[0]);
+            }
             break;
         case HealthCategory::HiddenProcessFast:
             if (result.attention > 0)
@@ -239,7 +260,7 @@ namespace ks::home
             if (result.attention > 0)
             {
                 presentation.level = maxFindingLevel;
-                presentation.headline = tr(QStringLiteral("%1 项需要关注")).arg(result.attention);
+                presentation.headline = tr(QStringLiteral("%1 项可疑")).arg(result.attention);
                 presentation.detail = tr(QStringLiteral("隐藏 %1，映像劫持 %2，签名不可信 %3 · 共 %4 项"))
                     .arg(result.counters[0]).arg(result.counters[1]).arg(result.counters[2]).arg(result.total);
             }
@@ -248,6 +269,21 @@ namespace ks::home
                 presentation.level = ks::ui::VerdictLevel::Trusted;
                 presentation.headline = tr(QStringLiteral("未发现可疑启动项"));
                 presentation.detail = tr(QStringLiteral("共 %1 项")).arg(result.total);
+            }
+            // 计划任务残留只作提示，附在说明末尾。
+            if (result.counters[3] > 0)
+            {
+                presentation.detail += QStringLiteral(" · ") + tr(QStringLiteral("计划任务残留 %1")).arg(result.counters[3]);
+            }
+            // 有扫描器无法进行或被截断的位置：结论不能显示成干净的完整结果，改为次要色并写明未检查的位置数。
+            if (result.unverifiable > 0)
+            {
+                if (result.attention == 0)
+                {
+                    presentation.level = ks::ui::VerdictLevel::Unverifiable;
+                    presentation.headline = tr(QStringLiteral("检查不完整"));
+                }
+                presentation.detail += QStringLiteral(" · ") + tr(QStringLiteral("%1 处位置无法检查")).arg(result.unverifiable);
             }
             break;
         case HealthCategory::DriverSignature:
@@ -278,10 +314,14 @@ namespace ks::home
         {
         case HealthReason::UnsignedProcessImage:
             return tr(QStringLiteral("无签名"));
+        case HealthReason::ProcessUntrustedSignature:
+            return tr(QStringLiteral("签名不可信"));
         case HealthReason::HiddenFromProcessViews:
             return tr(QStringLiteral("视图差异"));
         case HealthReason::StartupHidden:
             return tr(QStringLiteral("隐藏"));
+        case HealthReason::StartupHiddenSuspect:
+            return tr(QStringLiteral("疑似隐藏"));
         case HealthReason::StartupImageHijack:
             return tr(QStringLiteral("映像劫持"));
         case HealthReason::StartupUntrustedSignature:
@@ -305,10 +345,14 @@ namespace ks::home
         {
         case HealthReason::UnsignedProcessImage:
             return tr(QStringLiteral("映像没有有效签名"));
+        case HealthReason::ProcessUntrustedSignature:
+            return tr(QStringLiteral("有签名但校验失败"));
         case HealthReason::HiddenFromProcessViews:
             return tr(QStringLiteral("只在部分进程视图中出现"));
         case HealthReason::StartupHidden:
-            return tr(QStringLiteral("只在一种系统视图中可见"));
+            return tr(QStringLiteral("常规系统接口看不到这一项，但它仍会生效"));
+        case HealthReason::StartupHiddenSuspect:
+            return tr(QStringLiteral("部分系统视图看不到或被重定向"));
         case HealthReason::StartupImageHijack:
             return tr(QStringLiteral("映像劫持类启动项"));
         case HealthReason::StartupUntrustedSignature:

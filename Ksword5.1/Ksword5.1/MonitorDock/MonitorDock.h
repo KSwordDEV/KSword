@@ -623,6 +623,7 @@ public:
         bool ok = false;             // ok：本来源查询成功。
         bool unsupported = false;    // unsupported：驱动不支持或版本过旧。
         bool deviceMissing = false;  // deviceMissing：驱动设备打不开（通常是驱动未加载）。
+        bool partial = false;        // partial：查询成功但覆盖不完整（状态非 OK、返回数少于总数或缺少采集能力）。
         unsigned long win32Error = 0;// win32Error：失败时的原始 Win32 错误码。
     };
 

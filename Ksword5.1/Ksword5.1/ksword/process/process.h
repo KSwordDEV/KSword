@@ -701,6 +701,13 @@ namespace ks::process
     // QueryProcessPathByPid 作用：按 PID 读取可执行路径（失败返回空串）。
     std::string QueryProcessPathByPid(std::uint32_t pid);
 
+    // IsFileSignedByTrustedCatalog 作用：
+    // - 判断文件是否登记在受信任的系统签名目录（catalog）中；
+    // - 用于没有嵌入签名的系统文件（System32 下很多文件只有目录签名）；
+    // - 调用方式：后台线程调用，需要对整个文件计算哈希；
+    // - 入参 utf8Path：文件完整路径（UTF-8）；返回：目录签名受信任为 true。
+    bool IsFileSignedByTrustedCatalog(const std::string& utf8Path);
+
     // ImageSignatureSummary：
     // - 作用：单个映像文件的签名校验精简结果，供首页体检等只读汇总复用；
     // - 与进程列表“签名”列使用同一套 WinVerifyTrust 校验，结论一致。

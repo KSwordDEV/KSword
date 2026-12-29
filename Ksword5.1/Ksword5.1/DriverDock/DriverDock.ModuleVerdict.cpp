@@ -23,6 +23,7 @@
 #include <QHeaderView>
 #include <QIcon>
 #include <QProcess>
+#include <QStringList>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -209,6 +210,17 @@ void DriverDock::applyModuleVerdictItem(const int rowIndex, const LoadedModuleEv
     item->setData(ks::ui::kVerdictLevelRole, static_cast<int>(level));
     item->setData(ks::ui::kVerdictSortRole, ks::ui::VerdictSeverityRank(level));
     item->setData(ModuleVerdictKindRole, static_cast<int>(kind));
+
+    // 高危/可疑行加整行淡底色，其余行清除底色；颜色取当前主题判定色。
+    const QColor rowTint = ks::ui::VerdictRowTint(level);
+    for (int columnIndex = 0; columnIndex < m_moduleTable->columnCount(); ++columnIndex)
+    {
+        QTableWidgetItem* rowItem = m_moduleTable->item(rowIndex, columnIndex);
+        if (rowItem != nullptr)
+        {
+            rowItem->setBackground(rowTint.isValid() ? QBrush(rowTint) : QBrush());
+        }
+    }
 }
 
 bool DriverDock::moduleRowMatchesVerdictFilter(const int rowIndex) const
@@ -299,14 +311,69 @@ void DriverDock::refreshModuleActionFooter()
         return;
     }
     QString targetText;
-    if (m_moduleTable->currentRow() >= 0 && !m_moduleTable->selectedItems().isEmpty())
+    // guidanceLevel/why/advice：选中行的判定与页内说明；可信或待检查的行不显示说明。
+    ks::ui::VerdictLevel guidanceLevel = ks::ui::VerdictLevel::NotChecked;
+    QString why;
+    QString advice;
+    const int rowIndex = m_moduleTable->currentRow();
+    if (rowIndex >= 0 && !m_moduleTable->selectedItems().isEmpty())
     {
-        if (const QTableWidgetItem* nameItem = m_moduleTable->item(m_moduleTable->currentRow(), ModuleNameColumn))
+        if (const QTableWidgetItem* nameItem = m_moduleTable->item(rowIndex, ModuleNameColumn))
         {
             targetText = nameItem->text();
         }
+        const QTableWidgetItem* recordItem = m_moduleTable->item(rowIndex, 0);
+        const QTableWidgetItem* verdictItem = m_moduleTable->item(rowIndex, ModuleVerdictColumn);
+        const std::size_t sourceIndex = recordItem != nullptr
+            ? static_cast<std::size_t>(recordItem->data(ModuleRecordIndexRole).toULongLong())
+            : m_loadedModuleEvidenceCache.size();
+        if (verdictItem != nullptr && sourceIndex < m_loadedModuleEvidenceCache.size())
+        {
+            // 说明直接引用已采集的证据：派遣函数外跳、导入/导出表、内联钩子摘要与签名校验结论。
+            const LoadedModuleEvidenceRecord& evidence = m_loadedModuleEvidenceCache[sourceIndex];
+            const ModuleVerdictKind kind = static_cast<ModuleVerdictKind>(verdictItem->data(ModuleVerdictKindRole).toInt());
+            const QString imagePath = evidence.signatureEvidence.verificationPath;
+            guidanceLevel = moduleVerdictLevel(kind);
+            if (kind == ModuleVerdictKind::SuspiciousEvidence)
+            {
+                QStringList evidenceParts;
+                const bool unexplainedExternalJump = evidence.hasMajorFunctionExternalJump
+                    && evidence.majorFunctionExternalCount > evidence.majorFunctionIntentionalBlindCount;
+                if (unexplainedExternalJump)
+                {
+                    evidenceParts << ks::i18n::sourceText(QStringLiteral("派遣函数：%1"))
+                        .arg(localizedModuleEvidenceText(evidence.majorFunctionStatusText));
+                }
+                if (evidence.hasIatEatSuspicious)
+                {
+                    evidenceParts << ks::i18n::sourceText(QStringLiteral("导入/导出表：%1"))
+                        .arg(localizedModuleEvidenceText(evidence.iatEatStatusText));
+                }
+                if (evidence.hasInlineHookSuspicious)
+                {
+                    evidenceParts << ks::i18n::sourceText(QStringLiteral("内联钩子：%1"))
+                        .arg(localizedModuleEvidenceText(evidence.inlineHookStatusText));
+                }
+                why = evidenceParts.join(QStringLiteral("\n"));
+                advice = ks::i18n::sourceText(QStringLiteral(
+                    "安全软件、虚拟化和反作弊驱动常有这类改动。先看签名与发布者；不认识时读取签名证据并上传沙箱，不要直接卸载系统驱动。"));
+            }
+            else if (kind == ModuleVerdictKind::InvalidSignature)
+            {
+                why = ks::i18n::sourceText(QStringLiteral("%1：%2")).arg(moduleSignatureStatusText(evidence), imagePath);
+                advice = ks::i18n::sourceText(QStringLiteral(
+                    "正常系统里已加载的驱动都应有有效签名。核对文件来源和发布者；卸载驱动可能导致系统不稳定，先确认它的用途。"));
+            }
+            else if (kind == ModuleVerdictKind::Unverifiable)
+            {
+                why = ks::i18n::sourceText(QStringLiteral("找不到驱动文件，签名没有检查：%1")).arg(imagePath);
+                advice = ks::i18n::sourceText(QStringLiteral(
+                    "驱动文件可能已被删除或路径被改写。文件不存在却仍在内存中运行的驱动值得进一步检查。"));
+            }
+        }
     }
     m_moduleActionFooter->setTargetText(targetText);
+    m_moduleActionFooter->setGuidance(guidanceLevel, why, advice);
 }
 
 bool DriverDock::applyNavigationFilter(const QString& pageId, const QString& filterId)

@@ -3,6 +3,7 @@
 #include "startup_internal.h"
 
 #include "../string/string.h"
+#include "../process/process.h" // IsFileSignedByTrustedCatalog：无嵌入签名时按系统签名目录复核。
 #include "../../../../shared/usermode/KswordArkServiceMode.h"
 #include "../../../../shared/usermode/ServiceDeleteAccess.h"
 
@@ -426,13 +427,15 @@ namespace ks::startup::detail
         return FromWide(TrimWide(companyName));
     }
 
-    // WinVerifyTrust is used in cache-only mode to avoid UI/network prompts from the backend thread.
-    bool IsFileTrustedByWindows(const std::string& filePathText)
+    // QueryFileSignatureStateByWindows 作用：用 WinVerifyTrust（只用缓存、不联网）校验文件签名并分成三类结论。
+    // - 入参 filePathText：文件路径（UTF-8）；为空时返回 NotChecked；
+    // - 返回：ERROR_SUCCESS → Trusted；“无签名/文件格式不支持签名”类结果 → Unsigned；其它失败 → Untrusted。
+    ks::startup::StartupSignatureState QueryFileSignatureStateByWindows(const std::string& filePathText)
     {
         const std::wstring pathWide = ToWide(filePathText);
         if (pathWide.empty())
         {
-            return false;
+            return ks::startup::StartupSignatureState::NotChecked;
         }
         WINTRUST_FILE_INFO fileInfo{};
         fileInfo.cbStruct = sizeof(fileInfo);
@@ -449,7 +452,27 @@ namespace ks::startup::detail
         const LONG result = ::WinVerifyTrust(nullptr, &policyGuid, &trustData);
         trustData.dwStateAction = WTD_STATEACTION_CLOSE;
         ::WinVerifyTrust(nullptr, &policyGuid, &trustData);
-        return result == ERROR_SUCCESS;
+        if (result == ERROR_SUCCESS)
+        {
+            return ks::startup::StartupSignatureState::Trusted;
+        }
+        // 与进程列表签名列同一分类：这两类结果表示文件本身没有可校验的嵌入签名。
+        // 此时再查系统签名目录，只靠目录签名的系统文件按“受信任”处理。
+        if (result == TRUST_E_NOSIGNATURE || result == TRUST_E_SUBJECT_FORM_UNKNOWN)
+        {
+            if (ks::process::IsFileSignedByTrustedCatalog(filePathText))
+            {
+                return ks::startup::StartupSignatureState::Trusted;
+            }
+            return ks::startup::StartupSignatureState::Unsigned;
+        }
+        return ks::startup::StartupSignatureState::Untrusted;
+    }
+
+    // IsFileTrustedByWindows 作用：签名有效且受信任时返回 true（QueryFileSignatureStateByWindows 的布尔包装）。
+    bool IsFileTrustedByWindows(const std::string& filePathText)
+    {
+        return QueryFileSignatureStateByWindows(filePathText) == ks::startup::StartupSignatureState::Trusted;
     }
 }
 
@@ -895,7 +918,7 @@ namespace ks::startup::detail
         entry.imagePathText = ks::str::TrimCopy(resolvedImagePath).empty()
             ? ks::startup::NormalizeFilePathText(entry.commandText)
             : resolvedImagePath;
-        entry.publisherText = ks::startup::QueryPublisherTextByPath(entry.imagePathText);
+        ks::startup::ApplyPublisherInfoByPath(entry, entry.imagePathText);
         entry.canOpenFileLocation = !ks::str::TrimCopy(entry.imagePathText).empty();
         entry.imagePathExists = FileExists(entry.imagePathText);
         entry.enabled = true;
@@ -2120,7 +2143,7 @@ namespace
                 entry.itemNameText = FromWide(fileEntry.path().filename().wstring());
                 entry.commandText = filePathText;
                 entry.imagePathText = filePathText;
-                entry.publisherText = ks::startup::QueryPublisherTextByPath(entry.imagePathText);
+                ks::startup::ApplyPublisherInfoByPath(entry, entry.imagePathText);
                 entry.locationText = ToNativeSeparators(FromWide(folder.first));
                 entry.userText = FromWide(folder.second);
                 entry.sourceTypeText = "StartupFolder";
@@ -2251,7 +2274,7 @@ namespace
         entry.itemNameText = FromWide(filePath.filename().wstring());
         entry.commandText = filePathText;
         entry.imagePathText = filePathText;
-        entry.publisherText = ks::startup::QueryPublisherTextByPath(entry.imagePathText);
+        ks::startup::ApplyPublisherInfoByPath(entry, entry.imagePathText);
         entry.locationText = ToNativeSeparators(FromWide(groupPathText));
         entry.userText = FromWide(spec.userText);
         entry.sourceTypeText = spec.sourceTypeText;
@@ -3025,7 +3048,7 @@ namespace
             entry.itemNameText = displayName.empty() ? serviceName : displayName;
             entry.imagePathText = ks::startup::NormalizeFilePathText(commandText);
             entry.commandText = commandText;
-            entry.publisherText = ks::startup::QueryPublisherTextByPath(entry.imagePathText);
+            ks::startup::ApplyPublisherInfoByPath(entry, entry.imagePathText);
             entry.locationText = std::string(drivers ? "SCM\\Driver\\" : "SCM\\Service\\") + serviceName;
             entry.userText = drivers ? FromWide(L"内核") : (config->lpServiceStartName == nullptr ? "N/A" : FromWide(config->lpServiceStartName));
             entry.enabled = startMode != ks::startup::StartupScmStartMode::Disabled;
@@ -3139,7 +3162,7 @@ namespace
         entry.itemNameText = taskNameText;
         entry.commandText = actionText;
         entry.imagePathText = ks::startup::NormalizeFilePathText(actionText);
-        entry.publisherText = ks::startup::QueryPublisherTextByPath(entry.imagePathText);
+        ks::startup::ApplyPublisherInfoByPath(entry, entry.imagePathText);
         entry.locationText = taskPathText + taskNameText;
         entry.userText = GetJsonField(taskObject, "UserId");
         const std::string enabledText = LowerAsciiCopy(GetJsonField(taskObject, "Enabled"));
@@ -3197,7 +3220,7 @@ namespace
         entry.category = ks::startup::StartupCategory::Wmi;
         entry.categoryText = ks::startup::CategoryToText(entry.category);
         entry.itemNameText = ks::str::TrimCopy(nameText).empty() ? FromWide(L"(\u672a\u547d\u540dWMI\u9879)") : nameText;
-        entry.publisherText = ks::startup::QueryPublisherTextByPath(imagePathText);
+        ks::startup::ApplyPublisherInfoByPath(entry, imagePathText);
         entry.imagePathText = imagePathText;
         entry.commandText = commandText;
         entry.locationText = locationText;
@@ -5302,9 +5325,11 @@ namespace
                 : FromWide(record.itemName);
             entry.commandText = ToNativeSeparators(FromWide(record.originalPath));
             entry.imagePathText = ToNativeSeparators(FromWide(record.parkedPath));
-            entry.publisherText = parkedExists
-                ? ks::startup::QueryPublisherTextByPath(entry.imagePathText)
-                : std::string();
+            if (parkedExists)
+            {
+                // 暂存文件仍在时才校验签名；不在时保持空发布者与 NotChecked。
+                ks::startup::ApplyPublisherInfoByPath(entry, entry.imagePathText);
+            }
             entry.locationText = ToNativeSeparators(FromWide(std::filesystem::path(record.originalPath).parent_path().wstring()));
             entry.userText = machineWide ? FromWide(L"\u672c\u673a") : FromWide(L"\u5f53\u524d\u7528\u6237");
             entry.sourceTypeText = "StartupFolder";
@@ -6825,18 +6850,39 @@ namespace ks::startup
 
     std::string QueryPublisherTextByPath(const std::string& filePathText)
     {
+        return QueryPublisherInfoByPath(filePathText).publisherText;
+    }
+
+    StartupPublisherInfo QueryPublisherInfoByPath(const std::string& filePathText)
+    {
+        // info：返回值；路径为空或文件不存在时保持空文字与 NotChecked。
+        StartupPublisherInfo info;
         const std::string trimmedPath = ks::str::TrimCopy(filePathText);
         if (trimmedPath.empty() || !FileExists(trimmedPath))
         {
-            return std::string();
+            return info;
         }
         const std::string companyName = QueryCompanyNameByVersion(trimmedPath);
-        const bool trusted = IsFileTrustedByWindows(trimmedPath);
+        info.signatureState = QueryFileSignatureStateByWindows(trimmedPath);
+        const bool trusted = info.signatureState == StartupSignatureState::Trusted;
+        // 显示文字保持原格式（公司名 + Trusted/Untrusted 后缀），判定改读 signatureState。
         if (!companyName.empty())
         {
-            return companyName + (trusted ? " (Trusted)" : " (Untrusted)");
+            info.publisherText = companyName + (trusted ? " (Trusted)" : " (Untrusted)");
         }
-        return trusted ? "Signed (Trusted)" : std::string();
+        else if (trusted)
+        {
+            info.publisherText = "Signed (Trusted)";
+        }
+        return info;
+    }
+
+    void ApplyPublisherInfoByPath(StartupEntry& entry, const std::string& filePathText)
+    {
+        const StartupPublisherInfo info = QueryPublisherInfoByPath(filePathText);
+        entry.publisherText = info.publisherText;
+        entry.signatureState = info.signatureState;
+        entry.signatureTrusted = info.signatureState == StartupSignatureState::Trusted;
     }
 
     std::string NormalizeRegistryLocationLine(const std::string& rawLineText)

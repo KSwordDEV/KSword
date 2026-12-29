@@ -1,36 +1,26 @@
 #include "HomeHealthPanel.h"
 
-#include "HomeFindingsModel.h"
+#include "HomeCheckRow.h"
 #include "HomeHealthChecks.h"
 #include "HomeHealthText.h"
 
 #include "../Framework.h"
-#include "../Framework/PrivilegeElevationPrompt.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../MonitorDock/MonitorDock.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/CollectionSummaryLine.h"
 #include "../UI/FlatButtonTheme.h"
-#include "../UI/FlowLayout.h"
 #include "../UI/PrimaryPageStyle.h"
-#include "../UI/TableHeaderSortingSupport.h"
-#include "../UI/TableInteractionSupport.h"
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/ToolbarMetrics.h"
-#include "../UI/VerdictSummaryCard.h"
-#include "../UI/VisibleTableWidget.h"
-#include "../ksword/process/process.h"
 #include "../theme.h"
 
 #include <QEvent>
+#include <QFrame>
 #include <QHBoxLayout>
-#include <QHeaderView>
 #include <QIcon>
-#include <QItemSelectionModel>
 #include <QLabel>
-#include <QMessageBox>
 #include <QPushButton>
-#include <QTableView>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -47,7 +37,7 @@ namespace ks::home
             return ks::i18n::sourceText(sourceText);
         }
 
-        // CategoryTarget：卡片点击时的默认去向。
+        // CategoryTarget：行被点击时的去向。
         struct CategoryTarget
         {
             const char* dockKey;  // dockKey：Dock 布局键。
@@ -55,12 +45,12 @@ namespace ks::home
             const char* filterId; // filterId：筛选 id，空串表示不筛选。
         };
 
-        // kCategoryTargets：按 HealthCategory 顺序排列的默认去向表。
+        // kCategoryTargets：按 HealthCategory 顺序排列的去向表；列表页内有逐行说明与处置按钮。
         constexpr CategoryTarget kCategoryTargets[kHealthCategoryCount] = {
-            {"process", "list", "unsigned"},
+            {"process", "list", "attention"},
             {"process", "deep_detection", ""},
             {"startup", "startup.tab.overview", "attention"},
-            {"driver", "kernel_modules", "invalid_signature"},
+            {"driver", "kernel_modules", "attention"},
             {"kernel", "misc.vbs", ""},
             {"process", "cross_view", ""},
             {"kernel", "audit.inline", ""},
@@ -75,9 +65,17 @@ namespace ks::home
             return index < CategoryIndex(HealthCategory::KernelCrossView);
         }
 
-        // findingsTableMinimumHeight：表格的最小高度，保证空态与几行结果都可读。
-        constexpr int kFindingsTableMinimumHeight = 180;
-        constexpr int kFindingsTableMaximumHeight = 360;
+        // createListPanel 作用：创建一块列表内容面（共享无描边面板），返回其纵向布局。
+        QVBoxLayout* createListPanel(QWidget* parent, QWidget** panelOut)
+        {
+            auto* panel = new QFrame(parent);
+            ks::ui::StylePrimaryContentPanel(panel, false);
+            auto* layout = new QVBoxLayout(panel);
+            layout->setContentsMargins(4, 2, 4, 2);
+            layout->setSpacing(0);
+            *panelOut = panel;
+            return layout;
+        }
     }
 
     HomeHealthPanel::HomeHealthPanel(QWidget* parent)
@@ -119,7 +117,7 @@ namespace ks::home
     {
         QVBoxLayout* rootLayout = new QVBoxLayout(this);
         rootLayout->setContentsMargins(0, 0, 0, 0);
-        rootLayout->setSpacing(12);
+        rootLayout->setSpacing(8);
 
         // ---- 标题行：标题 + 重新检查 / 深度体检 / 取消 ----
         QHBoxLayout* headerLayout = new QHBoxLayout();
@@ -131,7 +129,7 @@ namespace ks::home
         KswordTheme::ApplyStandardIconButtonMetrics(m_rerunButton);
         ks::ui::ApplyFlatButtonTheme(m_rerunButton, ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
         m_deepButton = new QPushButton(QIcon(QStringLiteral(":/Icon/disk_analyze.svg")), QString(), this);
-        ks::ui::ApplyFlatButtonTheme(m_deepButton, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
+        ks::ui::ApplyFlatButtonTheme(m_deepButton, ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
         m_cancelButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_stop.svg")), QString(), this);
         KswordTheme::ApplyStandardIconButtonMetrics(m_cancelButton);
         ks::ui::ApplyFlatButtonTheme(m_cancelButton, ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
@@ -144,38 +142,12 @@ namespace ks::home
         ks::ui::NormalizeToolbarRow(headerLayout);
         rootLayout->addLayout(headerLayout);
 
-        // ---- 结论行：语义色由全局状态色规则决定 ----
+        // ---- 结论行：一行结论 + 覆盖范围，颜色走全局语义状态色 ----
         m_conclusionLabel = new QLabel(this);
         m_conclusionLabel->setWordWrap(true);
-        // 结论字号比正文大一档；应用字体可能用像素字号，两种单位分别处理，避免取到 -1。
-        QFont conclusionFont = m_conclusionLabel->font();
-        if (conclusionFont.pointSizeF() > 0.0)
-        {
-            conclusionFont.setPointSizeF(conclusionFont.pointSizeF() + 2.0);
-        }
-        else if (conclusionFont.pixelSize() > 0)
-        {
-            conclusionFont.setPixelSize(conclusionFont.pixelSize() + 3);
-        }
-        m_conclusionLabel->setFont(conclusionFont);
         rootLayout->addWidget(m_conclusionLabel);
 
-        // ---- 驱动横幅：说明深度体检缺什么，并给出“加载驱动” ----
-        m_driverBanner = new QWidget(this);
-        QHBoxLayout* driverLayout = new QHBoxLayout(m_driverBanner);
-        driverLayout->setContentsMargins(0, 0, 0, 0);
-        driverLayout->setSpacing(8);
-        m_driverBannerLabel = new QLabel(m_driverBanner);
-        m_driverBannerLabel->setWordWrap(true);
-        ks::ui::ApplyStatusRole(m_driverBannerLabel, ks::ui::StatusRole::Info);
-        m_driverEnableButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_critical.svg")), QString(), m_driverBanner);
-        ks::ui::ApplyFlatButtonTheme(m_driverEnableButton, ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
-        driverLayout->addWidget(m_driverBannerLabel, 1);
-        driverLayout->addWidget(m_driverEnableButton);
-        ks::ui::NormalizeToolbarRow(driverLayout);
-        rootLayout->addWidget(m_driverBanner);
-
-        // ---- 管理员横幅：未提权时说明哪些检查受限 ----
+        // ---- 管理员提示：未提权时说明哪些检查受限 ----
         m_adminBanner = new QWidget(this);
         QHBoxLayout* adminLayout = new QHBoxLayout(m_adminBanner);
         adminLayout->setContentsMargins(0, 0, 0, 0);
@@ -185,85 +157,65 @@ namespace ks::home
         ks::ui::ApplyStatusRole(m_adminBannerLabel, ks::ui::StatusRole::Warning);
         m_adminRestartButton = new QPushButton(m_adminBanner);
         ks::ui::ApplyFlatButtonTheme(m_adminRestartButton, ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
-        adminLayout->addWidget(m_adminBannerLabel, 1);
+        adminLayout->addWidget(m_adminBannerLabel);
         adminLayout->addWidget(m_adminRestartButton);
+        adminLayout->addStretch(1);
         ks::ui::NormalizeToolbarRow(adminLayout);
         rootLayout->addWidget(m_adminBanner);
         m_adminBanner->setVisible(false);
 
-        // ---- 两排卡片：常规检查 / 内核检查（需要驱动）；FlowLayout 让窄窗自动换行 ----
-        const auto createCard = [this](const int index, QLayout* layout) {
-            auto* card = new ks::ui::VerdictSummaryCard(this);
-            m_cards[static_cast<std::size_t>(index)] = card;
-            layout->addWidget(card);
+        // createRow 作用：创建一行检查行并接好点击跳转。
+        const auto createRow = [this](const int index, QWidget* parentWidget, QVBoxLayout* layout) {
+            auto* row = new HomeCheckRow(parentWidget);
+            m_rows[static_cast<std::size_t>(index)] = row;
+            layout->addWidget(row);
             const HealthCategory category = static_cast<HealthCategory>(index);
-            connect(card, &ks::ui::VerdictSummaryCard::activated, this, [this, category]() {
+            connect(row, &HomeCheckRow::activated, this, [this, category]() {
                 activateCategory(category);
             });
         };
+
+        // ---- 常规检查：五行 ----
         m_lightSectionLabel = new QLabel(this);
         ks::ui::ApplyStatusRole(m_lightSectionLabel, ks::ui::StatusRole::Idle);
         rootLayout->addWidget(m_lightSectionLabel);
-        QWidget* lightCards = new QWidget(this);
-        auto* lightFlow = new ks::ui::FlowLayout(lightCards, 0, 10, 10);
+        QWidget* lightPanel = nullptr;
+        QVBoxLayout* lightLayout = createListPanel(this, &lightPanel);
         for (int index = 0; index < CategoryIndex(HealthCategory::KernelCrossView); ++index)
         {
-            createCard(index, lightFlow);
+            createRow(index, lightPanel, lightLayout);
         }
-        rootLayout->addWidget(lightCards);
+        m_rows[static_cast<std::size_t>(CategoryIndex(HealthCategory::KernelCrossView) - 1)]->setSeparatorVisible(false);
+        rootLayout->addWidget(lightPanel);
 
-        QHBoxLayout* deepHeaderLayout = new QHBoxLayout();
-        deepHeaderLayout->setContentsMargins(0, 0, 0, 0);
-        deepHeaderLayout->setSpacing(8);
+        // ---- 内核检查：没有驱动时一行“需要驱动”，否则五行；末尾一行跳到 ARK 风险中心 ----
         m_deepSectionLabel = new QLabel(this);
         ks::ui::ApplyStatusRole(m_deepSectionLabel, ks::ui::StatusRole::Idle);
-        m_riskCenterButton = new QPushButton(this);
-        ks::ui::ApplyFlatButtonTheme(m_riskCenterButton, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Flat);
-        deepHeaderLayout->addWidget(m_deepSectionLabel, 1);
-        deepHeaderLayout->addWidget(m_riskCenterButton);
-        ks::ui::NormalizeToolbarRow(deepHeaderLayout);
-        rootLayout->addLayout(deepHeaderLayout);
-        QWidget* deepCards = new QWidget(this);
-        auto* deepFlow = new ks::ui::FlowLayout(deepCards, 0, 10, 10);
+        rootLayout->addWidget(m_deepSectionLabel);
+        QWidget* deepPanel = nullptr;
+        QVBoxLayout* deepLayout = createListPanel(this, &deepPanel);
+        m_driverRow = new HomeCheckRow(deepPanel);
+        m_driverRow->setActionable(false);
+        m_driverEnableButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_critical.svg")), QString(), m_driverRow);
+        ks::ui::ApplyFlatButtonTheme(m_driverEnableButton, ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
+        ks::ui::NormalizeToolbarControl(m_driverEnableButton);
+        m_driverRow->addTrailingWidget(m_driverEnableButton);
+        deepLayout->addWidget(m_driverRow);
+        m_deepRowsContainer = new QWidget(deepPanel);
+        QVBoxLayout* deepRowsLayout = new QVBoxLayout(m_deepRowsContainer);
+        deepRowsLayout->setContentsMargins(0, 0, 0, 0);
+        deepRowsLayout->setSpacing(0);
         for (int index = CategoryIndex(HealthCategory::KernelCrossView); index < kHealthCategoryCount; ++index)
         {
-            createCard(index, deepFlow);
+            createRow(index, m_deepRowsContainer, deepRowsLayout);
         }
-        rootLayout->addWidget(deepCards);
+        deepLayout->addWidget(m_deepRowsContainer);
+        m_riskCenterRow = new HomeCheckRow(deepPanel);
+        m_riskCenterRow->setSeparatorVisible(false);
+        deepLayout->addWidget(m_riskCenterRow);
+        rootLayout->addWidget(deepPanel);
 
-        // ---- 需要关注：标题 + 查看所选；表格只读、行序按严重度固定 ----
-        QHBoxLayout* findingsHeaderLayout = new QHBoxLayout();
-        findingsHeaderLayout->setContentsMargins(0, 0, 0, 0);
-        findingsHeaderLayout->setSpacing(8);
-        m_findingsTitleLabel = new QLabel(this);
-        ks::ui::StylePrimarySectionTitle(m_findingsTitleLabel);
-        m_openFindingButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_details.svg")), QString(), this);
-        ks::ui::ApplyFlatButtonTheme(m_openFindingButton, ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
-        m_openFindingButton->setEnabled(false);
-        findingsHeaderLayout->addWidget(m_findingsTitleLabel, 1);
-        findingsHeaderLayout->addWidget(m_openFindingButton);
-        ks::ui::NormalizeToolbarRow(findingsHeaderLayout);
-        rootLayout->addLayout(findingsHeaderLayout);
-
-        auto* table = new ks::ui::TableActionTableView(this);
-        m_findingsTable = table;
-        m_findingsModel = new HomeFindingsModel(table);
-        table->setModel(m_findingsModel);
-        // 只读结果：保留复制/导出，不需要快照比对。
-        ks::ui::SetTableActionBarMode(table, ks::ui::TableActionBarMode::Compact);
-        ks::ui::SetTableHeaderClickSortingEnabled(table, false);
-        table->setSelectionBehavior(QAbstractItemView::SelectRows);
-        table->setSelectionMode(QAbstractItemView::SingleSelection);
-        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        table->setAlternatingRowColors(true);
-        table->verticalHeader()->setVisible(false);
-        table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-        table->horizontalHeader()->setSectionResizeMode(HomeFindingsModel::ColumnLocation, QHeaderView::Stretch);
-        table->setItemDelegateForColumn(HomeFindingsModel::ColumnVerdict, new ks::ui::VerdictBadgeDelegate(table));
-        table->setMinimumHeight(kFindingsTableMinimumHeight);
-        table->setMaximumHeight(kFindingsTableMaximumHeight);
-        rootLayout->addWidget(table);
-
+        // ---- 页底采集摘要 ----
         m_summaryLine = new ks::ui::CollectionSummaryLine(this);
         rootLayout->addWidget(m_summaryLine);
 
@@ -276,21 +228,9 @@ namespace ks::home
         connect(m_driverEnableButton, &QPushButton::clicked, this, [this]() { emit driverEnableRequested(); });
         // 提权重启必须走主窗口的协调退出（等已接受的清理与驱动收尾），这里只发信号。
         connect(m_adminRestartButton, &QPushButton::clicked, this, [this]() { emit adminRestartRequested(); });
-        connect(m_riskCenterButton, &QPushButton::clicked, this, [this]() {
+        connect(m_riskCenterRow, &HomeCheckRow::activated, this, [this]() {
             emit navigationRequested(QStringLiteral("monitor"), QStringLiteral("ark-risk"), QString());
         });
-        connect(m_openFindingButton, &QPushButton::clicked, this, [this]() {
-            const QModelIndex current = m_findingsTable->currentIndex();
-            if (current.isValid()) activateFinding(current.row());
-        });
-        // activated 已覆盖双击与 Enter（Windows 下双击触发 activated），不再另接 doubleClicked，避免重复打开。
-        connect(table, &QTableView::activated, this, [this](const QModelIndex& index) {
-            if (index.isValid()) activateFinding(index.row());
-        });
-        connect(table->selectionModel(), &QItemSelectionModel::currentChanged, this,
-            [this](const QModelIndex& current, const QModelIndex&) {
-                m_openFindingButton->setEnabled(current.isValid());
-            });
     }
 
     void HomeHealthPanel::refreshStaticTexts()
@@ -307,17 +247,18 @@ namespace ks::home
         m_adminRestartButton->setToolTip(panelText(QStringLiteral("以管理员身份重新启动 KSword，当前窗口会关闭")));
         m_adminBannerLabel->setText(panelText(QStringLiteral("未以管理员运行：部分进程和启动项无法检查。")));
         m_lightSectionLabel->setText(panelText(QStringLiteral("常规检查")));
-        m_deepSectionLabel->setText(panelText(QStringLiteral("内核检查（需要驱动）")));
-        m_riskCenterButton->setText(panelText(QStringLiteral("在 ARK 风险中心查看全部")));
-        m_riskCenterButton->setToolTip(panelText(QStringLiteral("打开监控 › ARK 风险中心")));
-        m_openFindingButton->setText(panelText(QStringLiteral("查看")));
-        m_openFindingButton->setToolTip(panelText(QStringLiteral("打开所选对象所在的页面")));
+        m_deepSectionLabel->setText(panelText(QStringLiteral("内核检查")));
+        m_driverRow->setTitle(panelText(QStringLiteral("内核检查")));
+        m_riskCenterRow->setTitle(panelText(QStringLiteral("ARK 风险中心")));
+        m_riskCenterRow->setContent(ks::ui::VerdictLevel::NotChecked, QString(),
+            panelText(QStringLiteral("按评分查看全部内核风险条目")));
+        m_riskCenterRow->setToolTip(panelText(QStringLiteral("打开监控 › ARK 风险中心")));
         for (int index = 0; index < kHealthCategoryCount; ++index)
         {
-            ks::ui::VerdictSummaryCard* card = m_cards[static_cast<std::size_t>(index)];
-            if (card == nullptr) continue;
-            card->setTitle(HealthCategoryTitle(static_cast<HealthCategory>(index)));
-            card->setToolTip(panelText(QStringLiteral("打开对应页面")));
+            HomeCheckRow* row = m_rows[static_cast<std::size_t>(index)];
+            if (row == nullptr) continue;
+            row->setTitle(HealthCategoryTitle(static_cast<HealthCategory>(index)));
+            row->setToolTip(panelText(QStringLiteral("打开对应列表，选中一行可查看原因和处理建议")));
         }
     }
 
@@ -334,7 +275,7 @@ namespace ks::home
 
     void HomeHealthPanel::notifyDriverStarted()
     {
-        // 驱动已启动：横幅改为提示可以开始深度体检，深度卡片仍等用户点击才运行。
+        // 驱动已启动：内核检查展开为五行，仍等用户点“深度体检”才运行。
         m_driverKnownAvailable = true;
         m_driverProbed = true;
         refreshPresentation();
@@ -441,14 +382,13 @@ namespace ks::home
         m_report.canceled = report.canceled;
         m_report.finishedAt = report.finishedAt;
         m_report.elapsedMs = report.elapsedMs;
-        // 每份报告都带有本次静默探测的驱动状态，横幅以最近一次为准。
+        // 每份报告都带有本次静默探测的驱动状态，内核检查行以最近一次为准。
         m_driverKnownAvailable = report.driverAvailable;
         m_driverProbed = true;
 
         m_runningLight = false;
         m_runningDeep = false;
         m_hasReport = true;
-        m_findingsModel->setFindings(m_report.findings);
         finishProgressTask(!report.canceled, report.canceled);
         refreshPresentation();
     }
@@ -494,19 +434,40 @@ namespace ks::home
         m_progressTaskId = 0;
     }
 
+    bool HomeHealthPanel::deepRowsShouldShow() const
+    {
+        // 驱动可用、正在跑深度检查，或任何一个深度类别已有结果（含失败/不支持）时展开五行。
+        if (m_driverKnownAvailable || m_runningDeep)
+        {
+            return true;
+        }
+        for (int index = CategoryIndex(HealthCategory::KernelCrossView); index < kHealthCategoryCount; ++index)
+        {
+            const HealthState state = m_report.categories[static_cast<std::size_t>(index)].state;
+            if (state != HealthState::NotChecked && state != HealthState::NeedsDriver && state != HealthState::Canceled)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void HomeHealthPanel::refreshPresentation()
     {
-        // ---- 卡片：每张卡片取本类别结果，结论颜色取该类别发现中的最高等级 ----
+        // ---- 各行：每行取本类别结果，结论颜色取该类别发现中的最高等级 ----
         std::array<ks::ui::VerdictLevel, kHealthCategoryCount> maxLevels{};
         maxLevels.fill(ks::ui::VerdictLevel::Trusted);
         int dangerFindings = 0;
+        int suspiciousFindings = 0;
         for (const HealthFinding& finding : m_report.findings)
         {
             auto& level = maxLevels[static_cast<std::size_t>(CategoryIndex(finding.category))];
             if (ks::ui::VerdictSeverityRank(finding.level) > ks::ui::VerdictSeverityRank(level)) level = finding.level;
             if (finding.level == ks::ui::VerdictLevel::Danger) ++dangerFindings;
+            if (finding.level == ks::ui::VerdictLevel::Suspicious) ++suspiciousFindings;
         }
         int attentionTotal = 0;
+        int noticeTotal = 0;
         int checkedCategories = 0;
         int uncheckedDeepCategories = 0;
         int objectTotal = 0;
@@ -517,15 +478,16 @@ namespace ks::home
             const bool running = isLightCategoryIndex(index) ? m_runningLight : m_runningDeep;
             const CategoryPresentation presentation =
                 PresentHealthCategory(result, maxLevels[static_cast<std::size_t>(index)], running);
-            ks::ui::VerdictSummaryCard* card = m_cards[static_cast<std::size_t>(index)];
-            if (card != nullptr)
+            HomeCheckRow* row = m_rows[static_cast<std::size_t>(index)];
+            if (row != nullptr)
             {
-                card->setContent(presentation.level, presentation.headline, presentation.detail);
+                row->setContent(presentation.level, presentation.headline, presentation.detail);
             }
             if (result.state == HealthState::Done || result.state == HealthState::Partial)
             {
                 ++checkedCategories;
                 attentionTotal += result.attention;
+                noticeTotal += result.notice;
                 objectTotal += result.total;
             }
             if (result.state == HealthState::Partial || result.state == HealthState::Failed
@@ -540,7 +502,7 @@ namespace ks::home
             }
         }
 
-        // ---- 结论行：结论在前，再写覆盖范围；不写“系统安全”类结论 ----
+        // ---- 结论行：可疑与高危在前，提示单独写；不写“系统安全”类结论 ----
         const bool running = m_runningLight || m_runningDeep;
         QString conclusion;
         ks::ui::StatusRole conclusionRole = ks::ui::StatusRole::Idle;
@@ -555,16 +517,20 @@ namespace ks::home
         }
         else if (attentionTotal > 0)
         {
-            conclusion = panelText(QStringLiteral("发现 %1 项需要关注")).arg(attentionTotal);
+            conclusion = panelText(QStringLiteral("发现 %1 项可疑")).arg(attentionTotal);
             conclusionRole = dangerFindings > 0 ? ks::ui::StatusRole::Error : ks::ui::StatusRole::Warning;
         }
         else
         {
-            conclusion = panelText(QStringLiteral("未发现异常"));
+            conclusion = panelText(QStringLiteral("未发现可疑项"));
             conclusionRole = ks::ui::StatusRole::Success;
         }
         if (!running && checkedCategories > 0)
         {
+            if (noticeTotal > 0)
+            {
+                conclusion += QStringLiteral(" · ") + panelText(QStringLiteral("另有 %1 项提示")).arg(noticeTotal);
+            }
             conclusion += QStringLiteral(" · ") + panelText(QStringLiteral("已检查 %1 类")).arg(checkedCategories);
             if (uncheckedDeepCategories > 0)
             {
@@ -574,22 +540,13 @@ namespace ks::home
         m_conclusionLabel->setText(conclusion);
         ks::ui::ApplyStatusRole(m_conclusionLabel, conclusionRole);
 
-        // ---- 驱动横幅：未加载时说明怎么开启；已加载时提示可以开始深度体检 ----
-        if (!m_driverProbed)
-        {
-            m_driverBannerLabel->setText(panelText(QStringLiteral("深度体检需要 KswordARK 驱动。")));
-            m_driverEnableButton->setVisible(true);
-        }
-        else if (m_driverKnownAvailable)
-        {
-            m_driverBannerLabel->setText(panelText(QStringLiteral("驱动已加载，可以开始深度体检。")));
-            m_driverEnableButton->setVisible(false);
-        }
-        else
-        {
-            m_driverBannerLabel->setText(panelText(QStringLiteral("驱动未加载，内核检查无法进行。")));
-            m_driverEnableButton->setVisible(true);
-        }
+        // ---- 内核检查：没有驱动时收成一行“需要驱动”，否则展开五行 ----
+        const bool showDeepRows = deepRowsShouldShow();
+        m_deepRowsContainer->setVisible(showDeepRows);
+        m_driverRow->setVisible(!showDeepRows);
+        m_driverRow->setContent(ks::ui::VerdictLevel::Unverifiable,
+            panelText(QStringLiteral("需要驱动")),
+            panelText(QStringLiteral("隐藏进程/线程、内核钩子、内核回调、驱动完整性、可疑内核内存")));
         m_adminBanner->setVisible(m_hasReport && m_report.ranLight && !m_report.elevated);
 
         // ---- 按钮可用性：运行中禁用两个检查按钮，只允许取消 ----
@@ -597,8 +554,7 @@ namespace ks::home
         m_deepButton->setEnabled(!running);
         m_cancelButton->setEnabled(running);
 
-        // ---- 需要关注标题与摘要行 ----
-        m_findingsTitleLabel->setText(panelText(QStringLiteral("需要关注（%1）")).arg(m_report.findings.size()));
+        // ---- 采集摘要行 ----
         if (running)
         {
             m_summaryLine->setCollecting();
@@ -609,21 +565,12 @@ namespace ks::home
         }
         else
         {
-            int dangerCount = 0;
-            int suspiciousCount = 0;
-            int noticeCount = 0;
-            for (const HealthFinding& finding : m_report.findings)
-            {
-                if (finding.level == ks::ui::VerdictLevel::Danger) ++dangerCount;
-                else if (finding.level == ks::ui::VerdictLevel::Suspicious) ++suspiciousCount;
-                else if (finding.level == ks::ui::VerdictLevel::Notice) ++noticeCount;
-            }
             ks::ui::CollectionSummary summary;
             summary.total = objectTotal;
             summary.attention = attentionTotal;
-            if (dangerCount > 0) summary.breakdown << panelText(QStringLiteral("高危 %1")).arg(dangerCount);
-            if (suspiciousCount > 0) summary.breakdown << panelText(QStringLiteral("可疑 %1")).arg(suspiciousCount);
-            if (noticeCount > 0) summary.breakdown << panelText(QStringLiteral("提示 %1")).arg(noticeCount);
+            if (dangerFindings > 0) summary.breakdown << panelText(QStringLiteral("高危 %1")).arg(dangerFindings);
+            if (suspiciousFindings > 0) summary.breakdown << panelText(QStringLiteral("可疑 %1")).arg(suspiciousFindings);
+            if (noticeTotal > 0) summary.breakdown << panelText(QStringLiteral("提示 %1")).arg(noticeTotal);
             summary.sampledAt = m_report.finishedAt;
             summary.elapsedMs = m_report.elapsedMs;
             summary.partial = incomplete;
@@ -637,10 +584,18 @@ namespace ks::home
 
     void HomeHealthPanel::activateCategory(const HealthCategory category)
     {
-        // 卡片去向来自固定表；目标页不支持筛选时只跳转。
+        // 去向来自固定表：带筛选打开列表页，选中一行即可看到原因、建议与处置按钮。
         const int index = CategoryIndex(category);
         if (index < 0 || index >= kHealthCategoryCount)
         {
+            return;
+        }
+        // 启动项检查不完整且没有可疑项时，改去“隐藏”分类页并显示全部：
+        // “无法检查”的扫描状态行在那里，选中后说明条会写明是哪一类位置没查完、怎么重新扫描。
+        const HealthCategoryResult& result = m_report.categories[static_cast<std::size_t>(index)];
+        if (category == HealthCategory::Startup && result.attention == 0 && result.unverifiable > 0)
+        {
+            emit navigationRequested(QStringLiteral("startup"), QStringLiteral("startup.tab.hidden"), QStringLiteral("all"));
             return;
         }
         const CategoryTarget& target = kCategoryTargets[index];
@@ -648,41 +603,14 @@ namespace ks::home
             QString::fromLatin1(target.filterId));
     }
 
-    void HomeHealthPanel::activateFinding(const int row)
-    {
-        const HealthFinding* finding = m_findingsModel != nullptr ? m_findingsModel->findingAt(row) : nullptr;
-        if (finding == nullptr)
-        {
-            return;
-        }
-        const HealthNavigationTarget target = finding->target;
-
-        // 进程对象：先确认 PID 仍是采集时那个进程（创建时间一致），再打开进程详情。
-        if (target.processId != 0 && target.processCreateTimeKnown)
-        {
-            std::uint64_t currentCreateTime = 0;
-            const bool alive = ks::process::QueryProcessCreationTimeByPid(target.processId, &currentCreateTime);
-            if (alive && currentCreateTime == target.processCreateTime100ns)
-            {
-                ks::ui::OpenProcessDetailByIdentity(target.processId, target.processCreateTime100ns);
-                return;
-            }
-            // 身份不符：不交给 PID 复用后的新进程，改为打开进程列表并说明原因。
-            QMessageBox::information(this, panelText(QStringLiteral("进程已变化")),
-                panelText(QStringLiteral("该进程已退出或 PID 已被其它进程使用。将打开进程列表。")));
-        }
-        emit navigationRequested(target.dockKey, target.pageId, target.filterId);
-    }
-
     void HomeHealthPanel::changeEvent(QEvent* event)
     {
         QWidget::changeEvent(event);
         if (event != nullptr && event->type() == QEvent::LanguageChange)
         {
-            // 语言切换：静态文字与动态结论都按新语言重新生成，表格只刷新文字。
+            // 语言切换：静态文字与动态结论都按新语言重新生成。
             refreshStaticTexts();
             refreshPresentation();
-            if (m_findingsModel != nullptr) m_findingsModel->retranslate();
         }
     }
 }

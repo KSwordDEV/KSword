@@ -20,15 +20,10 @@ namespace ks::ui
 {
     namespace
     {
-        // 徽章几何常量：水平内边距、最小高度与圆角半径，所有页面一致。
-        constexpr int kBadgeHorizontalPadding = 8;
-        constexpr int kBadgeVerticalMargin = 3;
-        constexpr int kBadgeMinimumHeight = 18;
-        constexpr qreal kBadgeRadius = 9.0;
-        // 无文本时绘制的小圆点直径。
-        constexpr int kBadgeDotDiameter = 8;
-        // 徽章底色透明度：只做淡色衬底，文字仍按判定色绘制，保证对比度。
-        constexpr int kBadgeFillAlpha = 38;
+        // 判定文字的水平内边距：与普通单元格文本对齐。
+        constexpr int kVerdictTextPadding = 4;
+        // 高危/可疑整行淡底色的透明度：只做区分，不影响文字对比度。
+        constexpr int kVerdictRowTintAlpha = 30;
     }
 
     bool IsAttentionVerdict(const VerdictLevel level)
@@ -86,6 +81,32 @@ namespace ks::ui
         }
     }
 
+    QColor VerdictTextColor(const VerdictLevel level)
+    {
+        // 只有高危与可疑用醒目色；提示、可信、未检查都用次要文字色，避免整列花花绿绿。
+        switch (level)
+        {
+        case VerdictLevel::Danger:
+            return KswordTheme::ErrorColor();
+        case VerdictLevel::Suspicious:
+            return KswordTheme::WarningColor();
+        default:
+            return KswordTheme::TextSecondaryColor();
+        }
+    }
+
+    QColor VerdictRowTint(const VerdictLevel level)
+    {
+        // 高危/可疑返回半透明判定色作整行底色；其它等级返回无效颜色，调用方据此清除底色。
+        if (level != VerdictLevel::Danger && level != VerdictLevel::Suspicious)
+        {
+            return QColor();
+        }
+        QColor tint = VerdictColor(level);
+        tint.setAlpha(kVerdictRowTintAlpha);
+        return tint;
+    }
+
     VerdictLevel VerdictLevelFromVariant(const QVariant& value)
     {
         // 模型未提供或给了越界整数时，统一视为“未检查”。
@@ -102,11 +123,10 @@ namespace ks::ui
 
     QSize VerdictBadgeSizeHint(const QString& text, const QFont& font)
     {
-        // 宽度 = 文本宽度 + 两侧内边距；高度至少 18px，并随字体放大。
+        // 宽度 = 文本宽度 + 两侧内边距；高度与普通文本行一致。
         const QFontMetrics metrics(font);
-        const int textWidth = text.isEmpty() ? kBadgeDotDiameter : metrics.horizontalAdvance(text);
-        const int width = textWidth + kBadgeHorizontalPadding * 2;
-        const int height = std::max(kBadgeMinimumHeight, metrics.height() + 2) + kBadgeVerticalMargin * 2;
+        const int width = metrics.horizontalAdvance(text) + kVerdictTextPadding * 2;
+        const int height = metrics.height() + 4;
         return QSize(width, height);
     }
 
@@ -118,48 +138,19 @@ namespace ks::ui
             return;
         }
 
-        // accent：本次判定的主色；fill：淡色衬底，只作区分不承担对比度。
-        const QColor accent = VerdictColor(level);
-        QColor fill = accent;
-        fill.setAlpha(kBadgeFillAlpha);
-
-        painter->save();
-        painter->setRenderHint(QPainter::Antialiasing, true);
-        painter->setFont(font);
-
-        const QFontMetrics metrics(font);
         if (text.isEmpty())
         {
-            // 没有文本时只画一个居左的小圆点，仍能一眼看出等级。
-            const int diameter = kBadgeDotDiameter;
-            const QRect dotRect(cellRect.left() + kBadgeHorizontalPadding,
-                cellRect.center().y() - diameter / 2, diameter, diameter);
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(accent);
-            painter->drawEllipse(dotRect);
-            painter->restore();
             return;
         }
 
-        // 徽章按文本宽度收紧，超出单元格时截断并加省略号。
-        const int availableWidth = std::max(0, cellRect.width() - 4);
-        const int maximumTextWidth = std::max(0, availableWidth - kBadgeHorizontalPadding * 2);
-        const QString shownText = metrics.elidedText(text, Qt::ElideRight, maximumTextWidth);
-        const int badgeWidth = std::min(availableWidth,
-            metrics.horizontalAdvance(shownText) + kBadgeHorizontalPadding * 2);
-        const int badgeHeight = std::min(cellRect.height() - 2,
-            std::max(kBadgeMinimumHeight, metrics.height() + 2));
-        const QRect badgeRect(cellRect.left() + 2,
-            cellRect.center().y() - badgeHeight / 2 + 1, badgeWidth, badgeHeight);
-
-        QPainterPath path;
-        path.addRoundedRect(QRectF(badgeRect).adjusted(0.5, 0.5, -0.5, -0.5), kBadgeRadius, kBadgeRadius);
-        painter->setPen(QPen(accent, 1.0));
-        painter->setBrush(fill);
-        painter->drawPath(path);
-
-        painter->setPen(accent);
-        painter->drawText(badgeRect, Qt::AlignCenter, shownText);
+        // 朴素写法：只画着色文字，不画边框和底块；超出单元格时截断加省略号。
+        painter->save();
+        painter->setFont(font);
+        const QFontMetrics metrics(font);
+        const QRect textRect = cellRect.adjusted(kVerdictTextPadding, 0, -kVerdictTextPadding, 0);
+        const QString shownText = metrics.elidedText(text, Qt::ElideRight, std::max(0, textRect.width()));
+        painter->setPen(VerdictTextColor(level));
+        painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, shownText);
         painter->restore();
     }
 
@@ -192,8 +183,8 @@ namespace ks::ui
         QStyle* style = widget != nullptr ? widget->style() : QApplication::style();
         style->drawControl(QStyle::CE_ItemViewItem, &itemOption, painter, widget);
 
-        // 徽章画在单元格内容区，左右各留 4px 与其他列文本对齐。
-        const QRect contentRect = option.rect.adjusted(4, 0, -4, 0);
+        // 判定文字画在单元格内容区，与其他列文本对齐。
+        const QRect contentRect = option.rect;
         PaintVerdictBadge(painter, contentRect, VerdictLevelFromVariant(levelData),
             index.data(Qt::DisplayRole).toString(), option.font);
 

@@ -11,6 +11,7 @@
 #include "../Internationalization/LanguageManager.h"
 
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../ProcessDock/ProcessDetectionMethods.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/TableColumnAutoFit.h"
 #include "../UI/TableInteractionSupport.h"
@@ -1439,14 +1440,25 @@ namespace
         }
     }
 
-    void appendProcessCrossView(std::vector<MonitorDock::ArkRiskCenterEntry>& entries, const ksword::ark::ProcessCrossViewResult& result)
+    // appendProcessCrossView 作用：把进程交叉视图里可比较的异常行加入风险条目。
+    // - 入参 comparableScope：只含本次进程交叉视图结果的检测范围，用于 ComparableAnomalies；
+    // - “缺失”类异常位只有在两侧来源都真实查询成功时才成立（与进程页深度检测同一规则），
+    //   采集不完整、来源能力缺失或行带降噪标记时去掉这些位，避免把采集缺口当成隐藏进程；
+    // - 打分与标题用可比较位，payload 同时保留驱动给出的原始位 anomalyFlags。
+    void appendProcessCrossView(
+        std::vector<MonitorDock::ArkRiskCenterEntry>& entries,
+        const ksword::ark::ProcessCrossViewResult& result,
+        const ksword::detection::ScanResult& comparableScope)
     {
-        // Input: process cross-view result. Processing: append anomalous process rows. Return: no value.
         for (const auto& row : result.entries)
         {
-            if (row.anomalyFlags == 0U) continue;
-            const double risk = crossViewScore(row.anomalyFlags, row.confidence);
-            const QString title = QStringLiteral("PID %1 %2").arg(row.processId).arg(crossViewText(row.anomalyFlags));
+            const std::uint32_t comparableFlags = ksword::detection::ComparableAnomalies(comparableScope, row);
+            if (comparableFlags == 0U)
+            {
+                continue;
+            }
+            const double risk = crossViewScore(comparableFlags, row.confidence);
+            const QString title = QStringLiteral("PID %1 %2").arg(row.processId).arg(crossViewText(comparableFlags));
             const QString detail = QStringLiteral("image=%1 object=%2 source=%3 %4")
                 .arg(narrowText(row.imageName), hex64(row.objectAddress), hex32(row.sourceMask), narrowText(row.detail));
             QJsonObject payload = payloadBase(QStringLiteral("Process Cross-View"), QStringLiteral("Process"), title, detail, risk);
@@ -1454,19 +1466,27 @@ namespace
             payload.insert(QStringLiteral("imageName"), narrowText(row.imageName));
             payload.insert(QStringLiteral("objectAddress"), hex64(row.objectAddress));
             payload.insert(QStringLiteral("anomalyFlags"), hex32(row.anomalyFlags));
+            payload.insert(QStringLiteral("comparableFlags"), hex32(comparableFlags));
             payload.insert(QStringLiteral("sourceMask"), hex32(row.sourceMask));
             entries.push_back(makeEntry(QStringLiteral("Process Cross-View"), QStringLiteral("Process"), title, detail, risk, payload));
         }
     }
 
-    void appendThreadCrossView(std::vector<MonitorDock::ArkRiskCenterEntry>& entries, const ksword::ark::ThreadCrossViewResult& result)
+    // appendThreadCrossView 作用：把线程交叉视图里可比较的异常行加入风险条目（规则同 appendProcessCrossView）。
+    void appendThreadCrossView(
+        std::vector<MonitorDock::ArkRiskCenterEntry>& entries,
+        const ksword::ark::ThreadCrossViewResult& result,
+        const ksword::detection::ScanResult& comparableScope)
     {
-        // Input: thread cross-view result. Processing: append anomalous thread rows. Return: no value.
         for (const auto& row : result.entries)
         {
-            if (row.anomalyFlags == 0U) continue;
-            const double risk = crossViewScore(row.anomalyFlags, row.confidence);
-            const QString title = QStringLiteral("TID %1/PID %2 %3").arg(row.threadId).arg(row.processId).arg(crossViewText(row.anomalyFlags));
+            const std::uint32_t comparableFlags = ksword::detection::ComparableAnomalies(comparableScope, row);
+            if (comparableFlags == 0U)
+            {
+                continue;
+            }
+            const double risk = crossViewScore(comparableFlags, row.confidence);
+            const QString title = QStringLiteral("TID %1/PID %2 %3").arg(row.threadId).arg(row.processId).arg(crossViewText(comparableFlags));
             const QString detail = QStringLiteral("thread=%1 process=%2 start=%3 %4")
                 .arg(hex64(row.objectAddress), hex64(row.processObjectAddress), hex64(row.startAddress), narrowText(row.detail));
             QJsonObject payload = payloadBase(QStringLiteral("Thread Cross-View"), QStringLiteral("Thread"), title, detail, risk);
@@ -1474,6 +1494,7 @@ namespace
             payload.insert(QStringLiteral("processId"), static_cast<int>(row.processId));
             payload.insert(QStringLiteral("objectAddress"), hex64(row.objectAddress));
             payload.insert(QStringLiteral("anomalyFlags"), hex32(row.anomalyFlags));
+            payload.insert(QStringLiteral("comparableFlags"), hex32(comparableFlags));
             payload.insert(QStringLiteral("sourceMask"), hex32(row.sourceMask));
             entries.push_back(makeEntry(QStringLiteral("Thread Cross-View"), QStringLiteral("Thread"), title, detail, risk, payload));
         }
@@ -1630,6 +1651,21 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
         status.win32Error = io.win32Error;
         collection.sources.push_back(status);
     };
+    // markPartialCrossView：交叉视图查询成功但结果不完整时，把最近一条来源状态标为“不完整”。
+    // 不完整时 ComparableAnomalies 会去掉无法比较的缺失位，可能一行都不剩；
+    // 标记后首页与风险中心才不会把这种结果当成完整的干净扫描。
+    const auto markPartialCrossView = [&collection](const std::uint32_t status, const std::uint32_t returnedCount,
+        const std::uint32_t totalCount, const std::uint64_t missingCapabilityMask)
+    {
+        if (collection.sources.empty())
+        {
+            return;
+        }
+        const bool partial = status != KSWORD_ARK_CROSSVIEW_STATUS_OK
+            || returnedCount != totalCount
+            || missingCapabilityMask != 0;
+        collection.sources.back().partial = partial;
+    };
     // stopRequested：来源之间检查一次取消，已进入的 IOCTL 照常返回。
     const auto stopRequested = [&canceled, &collection]()
     {
@@ -1655,12 +1691,28 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
 
         const auto process = client.queryProcessCrossView();
         recordSource(QStringLiteral("Process Cross-View"), QStringLiteral("Process"), process.io.ok, process.unsupported, process.io);
-        if (process.io.ok) appendProcessCrossView(collection.entries, process);
+        if (process.io.ok)
+        {
+            markPartialCrossView(process.status, process.returnedCount, process.totalCount, process.missingCapabilityMask);
+            // 可比较范围：只声明本次真正查询过的三路进程内核来源。
+            ksword::detection::ScanResult processScope;
+            processScope.selected = ksword::detection::ProcessKernelMethods;
+            processScope.processCrossView = process;
+            appendProcessCrossView(collection.entries, process, processScope);
+        }
         if (stopRequested()) break;
 
         const auto thread = client.queryThreadCrossView();
         recordSource(QStringLiteral("Thread Cross-View"), QStringLiteral("Thread"), thread.io.ok, thread.unsupported, thread.io);
-        if (thread.io.ok) appendThreadCrossView(collection.entries, thread);
+        if (thread.io.ok)
+        {
+            markPartialCrossView(thread.status, thread.returnedCount, thread.totalCount, thread.missingCapabilityMask);
+            // 可比较范围：只声明本次真正查询过的三路线程内核来源。
+            ksword::detection::ScanResult threadScope;
+            threadScope.selected = ksword::detection::ThreadKernelMethods;
+            threadScope.threadCrossView = thread;
+            appendThreadCrossView(collection.entries, thread, threadScope);
+        }
         if (stopRequested()) break;
 
         const auto driver = client.queryDriverIntegrity();

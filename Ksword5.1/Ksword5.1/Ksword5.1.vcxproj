@@ -861,11 +861,10 @@
     <ClCompile Include="WelcomeDock\HomeHealthLightChecks.cpp" />
     <ClCompile Include="WelcomeDock\HomeHealthDeepChecks.cpp" />
     <ClCompile Include="WelcomeDock\HomeHealthText.cpp" />
-    <ClCompile Include="WelcomeDock\HomeFindingsModel.cpp" />
     <ClCompile Include="WelcomeDock\HomeHealthPanel.cpp" />
     <ClCompile Include="UI\VerdictPresentation.cpp" />
     <ClCompile Include="UI\CollectionSummaryLine.cpp" />
-    <ClCompile Include="UI\VerdictSummaryCard.cpp" />
+    <ClCompile Include="WelcomeDock\HomeCheckRow.cpp" />
     <ClCompile Include="MonitorDock\WinAPIDock.cpp" />
     <ClCompile Include="MonitorDock\WinAPIDock.Actions.cpp" />
     <ClCompile Include="MonitorDock\WinAPIDock.Pipe.cpp" />
@@ -1574,7 +1573,6 @@
     <ClInclude Include="WelcomeDock\HomeHealthTypes.h" />
     <ClInclude Include="WelcomeDock\HomeHealthChecks.h" />
     <ClInclude Include="WelcomeDock\HomeHealthText.h" />
-    <ClInclude Include="WelcomeDock\HomeFindingsModel.h" />
     <ClInclude Include="UI\ThemedMessageBox.h" />
     <ClInclude Include="UI\DriverLoadFailureDialog.h" />
     <ClInclude Include="Framework\WindowsDriverPolicy.h" />
@@ -1612,7 +1610,7 @@
     <QtMoc Include="UI\ResultFilterBar.h" />
     <QtMoc Include="UI\FeatureCatalogPopup.h" />
     <QtMoc Include="WelcomeDock\HomeHealthPanel.h" />
-    <QtMoc Include="UI\VerdictSummaryCard.h" />
+    <QtMoc Include="WelcomeDock\HomeCheckRow.h" />
     <ClInclude Include="ArkDriverClient\ArkDriverClient.h" />
     <ClInclude Include="ArkDriverClient\ArkDriverTypes.h" />
     <ClInclude Include="ArkDriverClient\ArkRuntimeDynData.h" />

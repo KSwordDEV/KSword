@@ -3,6 +3,7 @@
 #include "../UI/AsyncOperation.h"
 #include "../ksword/process/process.h"
 #include "../ksword/startup/startup.h"
+#include "../StartupDock/StartupVerdict.h"
 #include "../ProcessDock/ProcessDetectionMethods.h"
 #include "../ProcessDock/ProcessResearchCatalog.h"
 #include "../ProcessDock/ProcessDetectionSummary.h"
@@ -99,7 +100,7 @@ namespace ks::home
         }
 
         // runProcessSignatureCheck 作用：逐个进程读取映像路径并按路径去重做签名校验。
-        // counters[0]：无有效签名的进程数；unverifiable：路径读不到或校验未完成。
+        // counters[0]：没有签名的进程数（提示）；counters[1]：签名校验失败的进程数（可疑）；unverifiable：路径读不到或校验未完成。
         void runProcessSignatureCheck(HealthCheckReport& report, const ks::ui::AsyncOperationToken& token)
         {
             HealthCategoryResult& result = report.categories[CategoryIndex(HealthCategory::ProcessSignature)];
@@ -183,13 +184,27 @@ namespace ks::home
                     continue;
                 }
 
-                // 无有效签名：计入需要关注，并记下进程身份供“查看”打开进程详情。
-                ++result.attention;
-                ++result.counters[0];
+                // 两种情况分开计：
+                // - 没有签名（hasSignature=false）：提示，counters[0]，不计入需要关注；
+                // - 有签名但校验失败（损坏、证书不受信任、已吊销）：可疑，counters[1]，计入需要关注。
+                // 与进程页说明条的分级一致。
+                const bool signatureFailed = signature.hasSignature;
                 HealthFinding finding;
                 finding.category = HealthCategory::ProcessSignature;
-                finding.level = ks::ui::VerdictLevel::Notice;
-                finding.reason = HealthReason::UnsignedProcessImage;
+                if (signatureFailed)
+                {
+                    ++result.attention;
+                    ++result.counters[1];
+                    finding.level = ks::ui::VerdictLevel::Suspicious;
+                    finding.reason = HealthReason::ProcessUntrustedSignature;
+                }
+                else
+                {
+                    ++result.notice;
+                    ++result.counters[0];
+                    finding.level = ks::ui::VerdictLevel::Notice;
+                    finding.reason = HealthReason::UnsignedProcessImage;
+                }
                 finding.objectText = processObjectText(process.name, process.pid);
                 finding.locationText = path;
                 finding.target.dockKey = kDockProcess;
@@ -267,8 +282,9 @@ namespace ks::home
             result.state = HealthState::Done;
         }
 
-        // runStartupCheck 作用：枚举全部启动项，统计隐藏项、映像劫持与签名不可信。
-        // counters[0]：隐藏项；counters[1]：映像劫持（高危）；counters[2]：签名不可信。
+        // runStartupCheck 作用：枚举全部启动项，按启动项页同一套判定（StartupVerdict）分级统计。
+        // counters[0]：隐藏与疑似隐藏；counters[1]：映像劫持；counters[2]：签名不可信；counters[3]：计划任务残留。
+        // 只有可疑与高危计入 attention；残留计入 notice；扫描状态行计入 unverifiable 并标记不完整。
         void runStartupCheck(HealthCheckReport& report, const ks::ui::AsyncOperationToken& token)
         {
             HealthCategoryResult& result = report.categories[CategoryIndex(HealthCategory::Startup)];
@@ -292,43 +308,54 @@ namespace ks::home
             {
                 ++result.total;
                 ++result.checked;
-                // 每条只按最高严重度计一次：隐藏 > 映像劫持 > 签名不可信。
+                // 与启动项页共用判定：每条只取一个类别，按类别决定原因、去向与是否计入需关注。
+                const ks::startup_ui::StartupVerdictKind kind = ks::startup_ui::ClassifyStartupEntry(entry);
                 HealthReason reason = HealthReason::StartupUntrustedSignature;
-                ks::ui::VerdictLevel level = ks::ui::VerdictLevel::Trusted;
                 QString pageId = kPageStartupOverview;
                 QString filterId;
-                if (entry.category == ks::startup::StartupCategory::Hidden)
+                switch (kind)
                 {
+                case ks::startup_ui::StartupVerdictKind::Hidden:
                     reason = HealthReason::StartupHidden;
-                    level = ks::ui::VerdictLevel::Danger;
                     pageId = kPageStartupHidden;
                     filterId = kFilterHidden;
                     ++result.counters[0];
-                }
-                else if (entry.category == ks::startup::StartupCategory::ImageHijack
-                    && entry.riskLevel == ks::startup::StartupRiskLevel::Critical)
-                {
+                    break;
+                case ks::startup_ui::StartupVerdictKind::HiddenSuspect:
+                    reason = HealthReason::StartupHiddenSuspect;
+                    pageId = kPageStartupHidden;
+                    filterId = kFilterHidden;
+                    ++result.counters[0];
+                    break;
+                case ks::startup_ui::StartupVerdictKind::ImageHijack:
                     reason = HealthReason::StartupImageHijack;
-                    level = ks::ui::VerdictLevel::Suspicious;
                     pageId = kPageStartupImageHijack;
                     ++result.counters[1];
-                }
-                else if (entry.publisherText.find("(Untrusted)") != std::string::npos)
-                {
+                    break;
+                case ks::startup_ui::StartupVerdictKind::Untrusted:
                     reason = HealthReason::StartupUntrustedSignature;
-                    level = ks::ui::VerdictLevel::Suspicious;
                     filterId = kFilterUntrusted;
                     ++result.counters[2];
-                }
-                else
-                {
+                    break;
+                case ks::startup_ui::StartupVerdictKind::Residue:
+                    // 残留只计数，不列入需关注。
+                    ++result.counters[3];
+                    ++result.notice;
+                    continue;
+                case ks::startup_ui::StartupVerdictKind::ScanStatus:
+                    // 扫描状态行不是启动项：从总数里扣除，记为无法检查。
+                    --result.total;
+                    --result.checked;
+                    ++result.unverifiable;
+                    continue;
+                default:
                     continue;
                 }
 
                 ++result.attention;
                 HealthFinding finding;
                 finding.category = HealthCategory::Startup;
-                finding.level = level;
+                finding.level = ks::startup_ui::StartupVerdictLevel(kind);
                 finding.reason = reason;
                 finding.objectText = QString::fromUtf8(entry.itemNameText.c_str());
                 finding.locationText = QString::fromUtf8(
@@ -338,7 +365,7 @@ namespace ks::home
                 finding.target.filterId = filterId;
                 report.findings.push_back(finding);
             }
-            result.state = HealthState::Done;
+            result.state = result.unverifiable > 0 ? HealthState::Partial : HealthState::Done;
         }
 
         // runDriverSignatureCheck 作用：枚举已加载内核模块，按“内核模块”页的同一规则校验签名。
