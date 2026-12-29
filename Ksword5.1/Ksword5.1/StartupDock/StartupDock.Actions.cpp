@@ -1640,6 +1640,11 @@ int StartupDock::findEntryIndexByTableRow(const StartupCategory category, const 
 
 bool StartupDock::entryMatchesCurrentFilter(const StartupEntry& entry) const
 {
+    // 先过判定筛选标签（需关注/签名不可信/隐藏/映像劫持），再过原有的文字与微软项筛选。
+    if (!entryMatchesVerdictFilter(entry))
+    {
+        return false;
+    }
     const QString keywordText = (m_filterEdit != nullptr) ? m_filterEdit->text().trimmed() : QString();
     const bool hideMicrosoft = (m_hideMicrosoftCheck != nullptr) && m_hideMicrosoftCheck->isChecked();
 

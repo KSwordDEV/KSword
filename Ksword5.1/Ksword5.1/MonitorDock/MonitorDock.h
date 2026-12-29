@@ -613,6 +613,45 @@ public:
         Ksword::Evidence::CollectionOutcome processIdentityOutcome;
     };
 
+    // ArkRiskSourceStatus：
+    // - 作用：风险中心单个只读来源本次查询的结构化状态，不含界面文案；
+    // - 供首页体检区分“驱动未加载 / 不支持 / 查询失败 / 成功”。
+    struct ArkRiskSourceStatus
+    {
+        QString sourceName;          // sourceName：来源名，与条目的 sourceName 一致。
+        QString category;            // category：来源分类。
+        bool ok = false;             // ok：本来源查询成功。
+        bool unsupported = false;    // unsupported：驱动不支持或版本过旧。
+        bool deviceMissing = false;  // deviceMissing：驱动设备打不开（通常是驱动未加载）。
+        unsigned long win32Error = 0;// win32Error：失败时的原始 Win32 错误码。
+    };
+
+    // ArkRiskCollection：
+    // - 作用：风险中心九路只读来源的一次完整采集结果；
+    // - entries 已按 riskScore 降序排列并固定了导航身份，含失败来源的状态行。
+    struct ArkRiskCollection
+    {
+        std::vector<ArkRiskCenterEntry> entries;  // entries：风险条目。
+        QStringList statusLines;                  // statusLines：每个来源一行的状态原文。
+        std::vector<ArkRiskSourceStatus> sources; // sources：每个来源的结构化状态。
+        bool canceled = false;                    // canceled：采集途中被取消，结果不完整。
+    };
+
+    // collectArkRiskEntries 作用：
+    // - 执行风险中心九路只读来源查询、打分、排序并固定导航身份；
+    // - 调用方式：只能在后台线程调用（会串行发起多次 IOCTL）；风险中心页与首页深度体检共用；
+    // - 入参 sessionBootId：界面线程预先取得的会话标识（arkRiskCollectionSessionBootId）；
+    // - 入参 ticket：本次采集代次，写入证据编号；
+    // - 入参 canceled：可为空；返回 true 时在来源之间提前结束；
+    // - 返回：完整采集结果。
+    static ArkRiskCollection collectArkRiskEntries(
+        const QString& sessionBootId,
+        std::uint64_t ticket,
+        const std::function<bool()>& canceled);
+
+    // arkRiskCollectionSessionBootId 作用：返回本次运行的会话标识，须在界面线程首次调用。
+    static QString arkRiskCollectionSessionBootId();
+
     // navigateToProcessDetailFromArkRiskRow 作用：
     // - 输入：风险中心表格的显示行号（由该表右键菜单传入）；
     // - 处理：F-12 先用 Ksword::Evidence::DecideNavigation 判定这条导航请求是否成立

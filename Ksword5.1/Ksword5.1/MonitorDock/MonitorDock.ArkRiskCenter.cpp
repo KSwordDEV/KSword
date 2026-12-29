@@ -1328,6 +1328,113 @@ namespace
     }
 }
 
+QString MonitorDock::arkRiskCollectionSessionBootId()
+{
+    // 直接复用页面原有的会话标识，保证首页与风险中心同一运行内身份一致。
+    return arkRiskSessionBootId();
+}
+
+MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
+    const QString& sessionBootId,
+    const std::uint64_t ticket,
+    const std::function<bool()>& canceled)
+{
+    // 输入：会话标识、采集代次、可选取消回调。
+    // 处理：按原有顺序串行查询九路只读来源，逐路记录状态行与结构化状态，
+    //       打分、排序后固定导航身份并准备搜索字段；评分逻辑与原页面完全一致。
+    // 返回：完整采集结果；取消时 canceled=true，已查询的来源照常保留。
+    ArkRiskCollection collection;
+    const ksword::ark::DriverClient client;
+
+    // recordSource：保留原有状态行与失败行，同时追加结构化来源状态。
+    const auto recordSource = [&collection](const QString& source, const QString& category,
+        const bool ok, const bool unsupported, const ksword::ark::IoResult& io)
+    {
+        addStatusEntry(collection.entries, collection.statusLines, source, category, ok, unsupported, io);
+        ArkRiskSourceStatus status;
+        status.sourceName = source;
+        status.category = category;
+        status.ok = ok;
+        status.unsupported = unsupported;
+        status.deviceMissing = !ok && io.deviceOpenFailed;
+        status.win32Error = io.win32Error;
+        collection.sources.push_back(status);
+    };
+    // stopRequested：来源之间检查一次取消，已进入的 IOCTL 照常返回。
+    const auto stopRequested = [&canceled, &collection]()
+    {
+        if (canceled && canceled())
+        {
+            collection.canceled = true;
+            return true;
+        }
+        return false;
+    };
+
+    const unsigned long memoryFlags =
+        KSWORD_ARK_MEMORY_EVIDENCE_FLAG_INCLUDE_LOADED_MODULE_EXECUTABLE |
+        KSWORD_ARK_MEMORY_EVIDENCE_FLAG_INCLUDE_BIGPOOL |
+        KSWORD_ARK_MEMORY_EVIDENCE_FLAG_INCLUDE_TEXT_SECTION_SAMPLES |
+        KSWORD_ARK_MEMORY_EVIDENCE_FLAG_INCLUDE_SUSPECTED_BIGPOOL;
+    do
+    {
+        const auto memory = client.queryKernelMemoryEvidence(memoryFlags);
+        recordSource(QStringLiteral("Memory Evidence"), QStringLiteral("Memory"), memory.io.ok, memory.unsupported, memory.io);
+        if (memory.io.ok) appendMemory(collection.entries, memory);
+        if (stopRequested()) break;
+
+        const auto process = client.queryProcessCrossView();
+        recordSource(QStringLiteral("Process Cross-View"), QStringLiteral("Process"), process.io.ok, process.unsupported, process.io);
+        if (process.io.ok) appendProcessCrossView(collection.entries, process);
+        if (stopRequested()) break;
+
+        const auto thread = client.queryThreadCrossView();
+        recordSource(QStringLiteral("Thread Cross-View"), QStringLiteral("Thread"), thread.io.ok, thread.unsupported, thread.io);
+        if (thread.io.ok) appendThreadCrossView(collection.entries, thread);
+        if (stopRequested()) break;
+
+        const auto driver = client.queryDriverIntegrity();
+        recordSource(QStringLiteral("Driver Integrity"), QStringLiteral("Driver"), driver.io.ok, driver.unsupported, driver.io);
+        if (driver.io.ok) appendDriverIntegrity(collection.entries, QStringLiteral("Driver Integrity"), driver);
+        if (stopRequested()) break;
+
+        const auto cpu = client.queryKernelCpuIntegrity();
+        recordSource(QStringLiteral("CPU Integrity"), QStringLiteral("Driver"), cpu.io.ok, cpu.unsupported, cpu.io);
+        if (cpu.io.ok) appendDriverIntegrity(collection.entries, QStringLiteral("CPU Integrity"), cpu);
+        if (stopRequested()) break;
+
+        const auto inlineHooks = client.scanInlineHooks();
+        recordSource(QStringLiteral("Inline Hook"), QStringLiteral("Hook"), inlineHooks.io.ok, false, inlineHooks.io);
+        if (inlineHooks.io.ok) appendInlineHooks(collection.entries, inlineHooks);
+        if (stopRequested()) break;
+
+        const auto iatEatHooks = client.enumerateIatEatHooks();
+        recordSource(QStringLiteral("IAT/EAT Hook"), QStringLiteral("Hook"), iatEatHooks.io.ok, false, iatEatHooks.io);
+        if (iatEatHooks.io.ok) appendIatEatHooks(collection.entries, iatEatHooks);
+        if (stopRequested()) break;
+
+        const auto callbacks = client.enumerateCallbacks();
+        recordSource(QStringLiteral("Callback"), QStringLiteral("Callback"), callbacks.io.ok, false, callbacks.io);
+        if (callbacks.io.ok) appendCallbacks(collection.entries, callbacks);
+        if (stopRequested()) break;
+
+        const auto mutation = client.queryMutationAudit();
+        recordSource(QStringLiteral("Mutation Audit"), QStringLiteral("Mutation"), mutation.io.ok, mutation.unsupported, mutation.io);
+        if (mutation.io.ok) appendMutationAudit(collection.entries, mutation);
+    } while (false);
+
+    std::sort(collection.entries.begin(), collection.entries.end(), [](const auto& left, const auto& right) {
+        return left.riskScore > right.riskScore;
+    });
+
+    // F-09/F-12：排序定稿后再发证据 id 并固定进程身份，让 id 与最终顺序一一对应。
+    attachArkRiskNavigationIdentity(collection.entries, sessionBootId, ticket);
+    for (auto& entry : collection.entries)
+        entry.searchFields = {entry.sourceName, entry.category, entry.title, entry.detail, entry.riskScoreText,
+            QString::fromUtf8(QJsonDocument(entry.payload).toJson(QJsonDocument::Compact))};
+    return collection;
+}
+
 void MonitorDock::initializeArkRiskCenterTab()
 {
     // 输入：无，由 initializeUi 调用。
@@ -1444,60 +1551,11 @@ void MonitorDock::refreshArkRiskCenterAsync()
     // 免得静态初始化和采集在不同线程上竞争。
     const QString sessionBootId = arkRiskSessionBootId();
     QRunnable* task = QRunnable::create([guardThis, dispatcher, ticket, sessionBootId]() {
-        std::vector<MonitorDock::ArkRiskCenterEntry> entries;
-        QStringList statusLines;
-        const ksword::ark::DriverClient client;
-
-        const unsigned long memoryFlags =
-            KSWORD_ARK_MEMORY_EVIDENCE_FLAG_INCLUDE_LOADED_MODULE_EXECUTABLE |
-            KSWORD_ARK_MEMORY_EVIDENCE_FLAG_INCLUDE_BIGPOOL |
-            KSWORD_ARK_MEMORY_EVIDENCE_FLAG_INCLUDE_TEXT_SECTION_SAMPLES |
-            KSWORD_ARK_MEMORY_EVIDENCE_FLAG_INCLUDE_SUSPECTED_BIGPOOL;
-        const auto memory = client.queryKernelMemoryEvidence(memoryFlags);
-        addStatusEntry(entries, statusLines, QStringLiteral("Memory Evidence"), QStringLiteral("Memory"), memory.io.ok, memory.unsupported, memory.io);
-        if (memory.io.ok) appendMemory(entries, memory);
-
-        const auto process = client.queryProcessCrossView();
-        addStatusEntry(entries, statusLines, QStringLiteral("Process Cross-View"), QStringLiteral("Process"), process.io.ok, process.unsupported, process.io);
-        if (process.io.ok) appendProcessCrossView(entries, process);
-
-        const auto thread = client.queryThreadCrossView();
-        addStatusEntry(entries, statusLines, QStringLiteral("Thread Cross-View"), QStringLiteral("Thread"), thread.io.ok, thread.unsupported, thread.io);
-        if (thread.io.ok) appendThreadCrossView(entries, thread);
-
-        const auto driver = client.queryDriverIntegrity();
-        addStatusEntry(entries, statusLines, QStringLiteral("Driver Integrity"), QStringLiteral("Driver"), driver.io.ok, driver.unsupported, driver.io);
-        if (driver.io.ok) appendDriverIntegrity(entries, QStringLiteral("Driver Integrity"), driver);
-
-        const auto cpu = client.queryKernelCpuIntegrity();
-        addStatusEntry(entries, statusLines, QStringLiteral("CPU Integrity"), QStringLiteral("Driver"), cpu.io.ok, cpu.unsupported, cpu.io);
-        if (cpu.io.ok) appendDriverIntegrity(entries, QStringLiteral("CPU Integrity"), cpu);
-
-        const auto inlineHooks = client.scanInlineHooks();
-        addStatusEntry(entries, statusLines, QStringLiteral("Inline Hook"), QStringLiteral("Hook"), inlineHooks.io.ok, false, inlineHooks.io);
-        if (inlineHooks.io.ok) appendInlineHooks(entries, inlineHooks);
-
-        const auto iatEatHooks = client.enumerateIatEatHooks();
-        addStatusEntry(entries, statusLines, QStringLiteral("IAT/EAT Hook"), QStringLiteral("Hook"), iatEatHooks.io.ok, false, iatEatHooks.io);
-        if (iatEatHooks.io.ok) appendIatEatHooks(entries, iatEatHooks);
-
-        const auto callbacks = client.enumerateCallbacks();
-        addStatusEntry(entries, statusLines, QStringLiteral("Callback"), QStringLiteral("Callback"), callbacks.io.ok, false, callbacks.io);
-        if (callbacks.io.ok) appendCallbacks(entries, callbacks);
-
-        const auto mutation = client.queryMutationAudit();
-        addStatusEntry(entries, statusLines, QStringLiteral("Mutation Audit"), QStringLiteral("Mutation"), mutation.io.ok, mutation.unsupported, mutation.io);
-        if (mutation.io.ok) appendMutationAudit(entries, mutation);
-
-        std::sort(entries.begin(), entries.end(), [](const auto& left, const auto& right) {
-            return left.riskScore > right.riskScore;
-        });
-
-        // F-09/F-12：排序定稿后再发证据 id 并固定进程身份，让 id 与最终顺序一一对应。
-        attachArkRiskNavigationIdentity(entries, sessionBootId, ticket);
-        for (auto& entry : entries)
-            entry.searchFields = {entry.sourceName, entry.category, entry.title, entry.detail, entry.riskScoreText,
-                QString::fromUtf8(QJsonDocument(entry.payload).toJson(QJsonDocument::Compact))};
+        // 采集、打分、排序与身份固定统一由 collectArkRiskEntries 完成，首页深度体检共用同一实现。
+        MonitorDock::ArkRiskCollection collection =
+            MonitorDock::collectArkRiskEntries(sessionBootId, ticket, std::function<bool()>());
+        std::vector<MonitorDock::ArkRiskCenterEntry> entries = std::move(collection.entries);
+        QStringList statusLines = std::move(collection.statusLines);
 
         // Create the retirement owner on this value worker before queuing a
         // callback. A closed page or rejected ticket can release only aliases.

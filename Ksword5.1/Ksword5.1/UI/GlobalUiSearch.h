@@ -20,6 +20,7 @@
 #include <QPersistentModelIndex>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include <functional>
@@ -73,6 +74,21 @@ namespace ks::ui
         bool navigationEnabled = true;
         bool navigationRoot = false;
         int matchRank = 2;                         // matchRank：排序权重（0=整串相等，1=前缀，2=包含）。
+        std::function<void()> commandActivator;    // commandActivator：命令条目（菜单项、状态按钮、术语、目录）的激活回调。
+    };
+
+    // ============================================================
+    // UiSearchCommand
+    // 说明：
+    // - 不在 Dock 控件树里的可搜索条目：标题栏菜单项、状态按钮、术语、功能目录短名；
+    // - 只参与“全局”范围；activate 由提供方决定，菜单项只展开并高亮，不直接执行。
+    // ============================================================
+    struct UiSearchCommand
+    {
+        QString title;             // title：结果第一行显示的文字。
+        QString pathText;          // pathText：结果第二行，如“菜单 › 工具 › 救援模式”或术语释义。
+        QStringList searchTexts;   // searchTexts：参与匹配的文本（标题之外的别名、释义）。
+        std::function<void()> activate; // activate：用户选中该结果时执行。
     };
 
     // ============================================================
@@ -128,6 +144,11 @@ namespace ks::ui
 
         void setPageCatalog(PageNavigationCatalogProvider provider, PageNavigationCatalogNavigator navigator,
             PageNavigationCatalogSearchCompleteness searchCompleteness = {});
+
+        // CommandProvider：返回当前可搜索的命令条目（每次全局搜索开始时调用一次）。
+        using CommandProvider = std::function<QVector<UiSearchCommand>()>;
+        // setCommandProvider 作用：注入命令条目来源；调用：MainWindow 接线时调用一次。
+        void setCommandProvider(CommandProvider commandProvider);
 
         // setDockPreparer：
         // - 作用：注入 Dock 懒加载初始化回调（搜索前逐个调用）；
@@ -293,6 +314,7 @@ namespace ks::ui
         PageNavigationCatalogProvider m_pageCatalogProvider;
         PageNavigationCatalogSearchCompleteness m_pageCatalogSearchCompleteness;
         PageNavigationCatalogNavigator m_pageCatalogNavigator;
+        CommandProvider m_commandProvider; // m_commandProvider：菜单项、状态按钮、术语、目录条目的来源。
         DockActivator m_dockActivator;            // m_dockActivator：Dock 置前激活回调。
 
         QFrame* m_popupPanel = nullptr;           // m_popupPanel：结果弹层容器（宿主窗口子控件）。

@@ -738,6 +738,9 @@ void StartupDock::completeRefreshAfterUiCommit()
     }
 
     m_refreshInProgress = false;
+    // 记录本轮采集完成时间，页底摘要行据此说明结果来自哪一次采集，并立即刷新计数与摘要。
+    m_lastRefreshFinishedAt = QDateTime::currentDateTime();
+    refreshVerdictSummary();
 
     kLogEvent refreshEvent;
     if (m_refreshTerminalState == RefreshTerminalState::None)

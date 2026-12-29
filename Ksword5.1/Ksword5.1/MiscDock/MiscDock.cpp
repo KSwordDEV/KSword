@@ -45,7 +45,7 @@
 
 namespace {
 const ks::ui::PageNavigationTabDefinition kMiscNavigation[] = {
-    {"misc.boot", "", "", "引导", true},
+    {"misc.boot", "", "", "引导", false},
     {"misc.sound", "", "", "声音来源", false},
     {"misc.time", "", "", "系统变速", false},
     {"misc.location", "", "misc.virtual_location.tab", "虚拟定位", false},
@@ -61,7 +61,7 @@ const ks::ui::PageNavigationTabDefinition kMiscNavigation[] = {
     {"misc.injection", "", "misc.window_injection.tab", "DWM / Win32k 注入", false},
     {"misc.hvci", "", "misc.hvci_bypass.tab", "HVCI 绕过", false},
     {"misc.rxpf", "", "misc.rxpf.tab", "RXPF 模拟", false},
-    {"misc.scanner", "", "misc.scanner.tab", "扫描器", false},
+    {"misc.scanner", "", "misc.scanner.tab", "扫描器", true},
     {"misc.minidump", "", "misc.minidump.tab", "转储分析", false},
     {"misc.plugin", "", "misc.plugin.tab", "插件", false},
     {"misc.theme", "", "misc.theme_check.tab", "主题检查", false},
@@ -298,6 +298,14 @@ void MiscDock::initializeUi(const bool initializeCurrentPage)
                  m_lastNonHotkeyTabIndex = tabIndex;
             ensureTabInitialized(tabIndex);
         });
+
+    // 默认选中“扫描器”：未选文件时不做任何操作。“引导”等高危页保持原顺序与位置，由用户主动打开。
+    if (m_scannerTabIndex >= 0)
+    {
+        const QSignalBlocker blocker(m_mainTabWidget);
+        m_mainTabWidget->setCurrentIndex(m_scannerTabIndex);
+        m_lastNonHotkeyTabIndex = m_scannerTabIndex;
+    }
 
     // 首屏页必须同步初始化：
     // - ADS 可能直接把“杂项”恢复为当前 Dock，此时不会再触发一次 currentChanged；
