@@ -9619,7 +9619,9 @@ void MainWindow::applyDdmaButtonState()
     }
     if (resident)
     {
+        // 状态提示前面先给 DDMA 的术语释义，再说当前登记状态。
         m_ddmaStatusButton->setToolTip(
+            ks::ui::TermDefinition(QStringLiteral("ddma")) + QStringLiteral("\n") +
             ks::i18n::sourceText(QStringLiteral(
                 "DDMA：常驻虚扇区已登记（磁盘 #%1，暂存 LBA %2）。该扇区会在每次 DMA 读写时被临时覆盖并立即还原。点击打开内存页的 DDMA 子页。"))
                 .arg(session.diskIndex)
@@ -9627,6 +9629,7 @@ void MainWindow::applyDdmaButtonState()
         return;
     }
     m_ddmaStatusButton->setToolTip(
+        ks::ui::TermDefinition(QStringLiteral("ddma")) + QStringLiteral("\n") +
         ks::i18n::sourceText(QStringLiteral("DDMA：未常驻虚扇区。%1点击打开内存页的 DDMA 子页进行配置。"))
             .arg(reason.isEmpty() ? QString() : (reason + QStringLiteral(" "))));
 }

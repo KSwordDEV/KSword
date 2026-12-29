@@ -17,6 +17,7 @@
 #include "Internationalization/LanguageManager.h"
 #include "MemoryDock/MemoryAccessBackend.h"
 #include "UI/HvmControl.h"
+#include "UI/TermGlossary.h"
 #include "UI/HvmCrPolicyDialog.h"
 #include "UI/HvmEventDialog.h"
 #include "UI/HvmMemoryDialog.h"
@@ -274,9 +275,14 @@ void MainWindow::applyHvmButtonState()
             ks::i18n::sourceText(QStringLiteral("%1 操作进行中...")).arg(hvmName));
         return;
     }
-    m_hvmStatusButton->setToolTip(m_hvmTooltip.isEmpty()
-        ? ks::i18n::sourceText(QStringLiteral("%1：KSwordVM 硬件虚拟化（R-1）常驻状态。左键启动或停止常驻，右键打开 R-1 能力菜单。")).arg(hvmName)
-        : m_hvmTooltip);
+    // 默认提示自带释义；驱动回报的状态详情前面补一行术语释义，悬停时先知道这个按钮是什么。
+    if (m_hvmTooltip.isEmpty())
+    {
+        m_hvmStatusButton->setToolTip(
+            ks::i18n::sourceText(QStringLiteral("%1：KSwordVM 硬件虚拟化（R-1）常驻状态。左键启动或停止常驻，右键打开 R-1 能力菜单。")).arg(hvmName));
+        return;
+    }
+    m_hvmStatusButton->setToolTip(ks::ui::TermDefinition(QStringLiteral("hvm")) + QStringLiteral("\n") + m_hvmTooltip);
 }
 
 void MainWindow::bindMemoryHvmAvailabilityConsumer()
