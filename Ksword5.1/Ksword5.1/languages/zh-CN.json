@@ -1989,7 +1989,6 @@
     "menu.options": "选项",
     "menu.options.tooltip": "界面、插件与许可证",
     "menu.feature_catalog": "目录",
-    "menu.feature_catalog.tooltip": "按用途分组列出全部功能，选中即跳转",
     "menu.settings": "设置",
     "menu.settings.tooltip": "打开界面、语言与启动设置",
     "menu.tools": "工具",
@@ -7948,6 +7947,7 @@
     "notification.copy.log_template": "%1\n%2\n%3\n文件：%4\n函数：%5\nGUID：%6"
   },
   "source_translations": {
+    "Ctrl+K": "Ctrl+K",
     "comparableFlags": "comparableFlags",
     "当前驱动版本无法检查此项": "当前驱动版本无法检查此项",
     "%1 个进程的签名尚未校验": "%1 个进程的签名尚未校验",

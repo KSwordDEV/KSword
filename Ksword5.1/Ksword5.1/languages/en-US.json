@@ -1989,7 +1989,6 @@
     "menu.options": "Options",
     "menu.options.tooltip": "Appearance, plugins and license",
     "menu.feature_catalog": "Catalog",
-    "menu.feature_catalog.tooltip": "All features grouped by task. Pick one to open it",
     "menu.settings": "Settings",
     "menu.settings.tooltip": "Open appearance, language, and startup settings",
     "menu.tools": "Tools",
@@ -7948,6 +7947,7 @@
     "notification.copy.log_template": "%1\n%2\n%3\nFile: %4\nFunction: %5\nGUID: %6"
   },
   "source_translations": {
+    "Ctrl+K": "Ctrl+K",
     "comparableFlags": "comparableFlags",
     "当前驱动版本无法检查此项": "The current driver version cannot check this",
     "%1 个进程的签名尚未校验": "Signatures of %1 processes not yet verified",
