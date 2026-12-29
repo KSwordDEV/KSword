@@ -106,9 +106,11 @@ namespace ks::file::irp
         switch (field)
         {
         case IrpField::MinorFunction:
-            // 只有这些请求定义了 IRP_MN_*；其它请求的子操作按 0 发送。
+            // 这些请求定义了 IRP_MN_*，或由目标驱动自行解释子操作：设备控制与内部设备控制
+            // （如存储类驱动发往端口驱动的 IRP_MN_SCSI_CLASS）沿用原页面，允许手工指定。
+            // 其它请求的子操作按 0 发送。R0 对所有请求都原样写入 IO_STACK_LOCATION.MinorFunction。
             return isReadWrite || major == kMajorFlushBuffers || isDirectory ||
-                major == kMajorFileSystemControl || isLock || major == kMajorPower ||
+                isControlCode || isLock || major == kMajorPower ||
                 major == kMajorSystemControl || major == kMajorPnp;
         case IrpField::CreateOnly:
             // 打开类请求本身只执行打开阶段，“只执行打开”对它们没有意义。
@@ -341,6 +343,20 @@ namespace ks::file::irp
                 option(0x02, QStringLiteral("校验卷 · IRP_MN_VERIFY_VOLUME"), riskyMinorDescription(), true),
                 option(0x03, QStringLiteral("加载文件系统 · IRP_MN_LOAD_FILE_SYSTEM"), riskyMinorDescription(), true),
                 option(0x04, QStringLiteral("内核调用 · IRP_MN_KERNEL_CALL")) };
+        case kMajorDeviceControl:
+            // 设备控制：WDK 没有为它定义 IRP_MN_*，动作由控制码决定；
+            // 子操作原样交给目标驱动，个别驱动会自行解释，也可直接输入 0..255 的数值。
+            return {
+                option(0x00, QStringLiteral("不指定"),
+                    QStringLiteral("按控制码区分动作；子操作由目标驱动自行解释，通常为 0")) };
+        case kMajorInternalDeviceControl:
+            // 内部设备控制（与 IRP_MJ_SCSI 同值）：存储类驱动发往端口驱动的 SCSI 请求带 IRP_MN_SCSI_CLASS，
+            // 端口驱动此时把参数区当作 SRB 指针读取；R0 只填写控制码参数，该指针无效，选项标记为风险。
+            return {
+                option(0x00, QStringLiteral("不指定"),
+                    QStringLiteral("按控制码区分动作；子操作由目标驱动自行解释，通常为 0")),
+                option(0x01, QStringLiteral("SCSI 请求 · IRP_MN_SCSI_CLASS"),
+                    QStringLiteral("标记发往存储端口驱动的 SCSI 请求；参数会被当作 SRB 指针，可能蓝屏"), true) };
         case kMajorLockControl:
             return {
                 option(0x01, QStringLiteral("加锁 · IRP_MN_LOCK"), QStringLiteral("锁定指定的字节范围")),

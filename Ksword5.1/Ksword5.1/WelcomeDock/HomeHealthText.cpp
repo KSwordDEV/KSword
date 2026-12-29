@@ -348,7 +348,7 @@ namespace ks::home
             break;
         case HealthCategory::Startup:
             // 结论计数仍是需关注总数（隐藏 + 疑似隐藏 + 映像劫持 + 签名不可信）；
-            // 说明里把隐藏与疑似隐藏分开写，无权读取的计划任务计入“无法检查”。
+            // 说明里把隐藏与疑似隐藏分开写；无权读取的计划任务计入“无法检查”，注册表异常只作提示。
             if (result.attention > 0)
             {
                 presentation.level = maxFindingLevel;
@@ -366,13 +366,19 @@ namespace ks::home
                 presentation.headline = tr(QStringLiteral("未发现可疑启动项"));
                 presentation.detail = tr(QStringLiteral("共 %1 项")).arg(result.total);
             }
-            // 计划任务残留只作提示，附在说明末尾。
+            // 计划任务残留与注册表异常只作提示（计入结论行“另有 N 项提示”），附在说明末尾。
             if (result.counters[StartupCounterResidue] > 0)
             {
                 presentation.detail += QStringLiteral(" · ")
                     + tr(QStringLiteral("计划任务残留 %1")).arg(result.counters[StartupCounterResidue]);
             }
-            // 有扫描器无法进行或被截断的位置：结论不能显示成干净的完整结果，改为次要色并写明未检查的位置数。
+            if (result.counters[StartupCounterAnomaly] > 0)
+            {
+                presentation.detail += QStringLiteral(" · ")
+                    + tr(QStringLiteral("注册表异常 %1")).arg(result.counters[StartupCounterAnomaly]);
+            }
+            // 无法检查：扫描器无法进行或被截断的位置，加上当前账户无权读取的计划任务。
+            // 结论不能显示成干净的完整结果，改为次要色并写明无法检查的条数。
             if (result.unverifiable > 0)
             {
                 if (result.attention == 0)
@@ -380,7 +386,7 @@ namespace ks::home
                     presentation.level = ks::ui::VerdictLevel::Unverifiable;
                     presentation.headline = tr(QStringLiteral("检查不完整"));
                 }
-                presentation.detail += QStringLiteral(" · ") + tr(QStringLiteral("%1 处位置无法检查")).arg(result.unverifiable);
+                presentation.detail += QStringLiteral(" · ") + tr(QStringLiteral("%1 项无法检查")).arg(result.unverifiable);
             }
             break;
         case HealthCategory::DriverSignature:

@@ -71,7 +71,7 @@ namespace ks::file::irp
     // 不在此列；这里只登记“只有部分请求才会读取”的字段。
     enum class IrpField
     {
-        MinorFunction,       // 子操作（只有带 IRP_MN_* 的请求才显示）。
+        MinorFunction,       // 子操作（带 IRP_MN_* 的请求，以及 FSCTL/IOCTL/内部 IOCTL 控制类请求才显示）。
         CreateOnly,          // 只执行打开阶段（打开类请求本身就只有打开阶段）。
         FileAttributes,      // 新建文件属性（只在新建/覆盖时生效）。
         QueryFileClass,      // QUERY_INFORMATION 的 FILE_INFORMATION_CLASS。

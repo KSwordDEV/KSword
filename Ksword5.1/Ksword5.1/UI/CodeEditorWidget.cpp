@@ -384,6 +384,21 @@ namespace
     constexpr int kOpenStageCount = 3;
     // kEditorOpenProgressSlot：底部状态栏进度行的槽位标识（首次后台打开时创建）。
     constexpr char kEditorOpenProgressSlot[] = "code_editor_open";
+    // kSlicedRawTextThresholdChars：setRawTextInSlices 改为分段载入的最小字符数；更短的文本同步写入。
+    constexpr qsizetype kSlicedRawTextThresholdChars = 64 * 1024;
+
+    // normalizeRawTextForDocument：
+    // - 作用：把原文的换行写法换成 QPlainTextEdit 文档中的样子（CRLF、CR、段落分隔符统一为 LF）；
+    // - 调用方式：写入正文后与 m_editor->toPlainText() 比较，判断文档是否完整保留了原文；
+    // - 传入：rawText 原文；传出：规范化后的文本。
+    QString normalizeRawTextForDocument(const QString& rawText)
+    {
+        QString normalized = rawText;
+        normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+        normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+        normalized.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+        return normalized;
+    }
 
     // readFileBytesWithProgress：
     // - 作用：在后台线程分块读取整个文件，逐块报告已读字节数并检查取消；
@@ -598,20 +613,162 @@ void CodeEditorWidget::setText(const QString& plainText)
 void CodeEditorWidget::setRawText(const QString& plainText)
 {
     if (m_editor == nullptr) return;
+    // 上一轮分段原文载入尚未结束时先停止，避免它在后续轮次继续往新内容后面插入旧文本。
+    cancelRawTextTransfer();
     const QPointer<CodeEditorWidget> self(this);
     m_originalRawText = plainText;
     m_settingRawText = true;
     m_editor->setPlainText(plainText);
     if (!self) return;
     m_settingRawText = false;
-    QString normalized = plainText;
-    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-    normalized.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    const QString normalized = normalizeRawTextForDocument(plainText);
     m_originalRawTextActive = normalized == m_editor->toPlainText();
     if (!m_originalRawTextActive) m_originalRawText.clear(); // A bounded log may clip blocks.
     resetFileSessionMetadata();
     updateStatusText();
+}
+
+void CodeEditorWidget::setRawTextInSlices(const QString& plainText)
+{
+    // 1) 新内容总是替换旧内容：先停止上一轮尚未完成的原文载入。
+    cancelRawTextTransfer();
+    if (m_editor == nullptr || m_destroying)
+    {
+        return;
+    }
+
+    // 2) 短文本、带行数上限的日志（分段载入器不接受）、文件后台打开占用载入器时，沿用同步写入。
+    const bool fileOpenBusy = (m_initialFileRead != nullptr && m_initialFileRead->isBusy())
+        || (m_initialFileTransfer != nullptr && m_initialFileTransfer->isBusy());
+    if (plainText.size() < kSlicedRawTextThresholdChars
+        || m_editor->maximumBlockCount() != 0
+        || fileOpenBusy)
+    {
+        setRawText(plainText);
+        return;
+    }
+
+    // 3) 载入器要求从空文档开始：清空旧正文；清空产生的文本变化不丢弃即将写入的原文缓存。
+    if (m_initialFileTransfer == nullptr)
+    {
+        m_initialFileTransfer = new ks::ui::BudgetedPlainTextTransfer(m_editor);
+    }
+    const QPointer<CodeEditorWidget> self(this);
+    m_settingRawText = true;
+    m_editor->clear();
+    if (!self)
+    {
+        return;
+    }
+
+    // 4) 原文缓存立即指向完整文本：载入期间 text() 已得到完整内容；文件会话与 setRawText 一样重置。
+    m_originalRawText = plainText;
+    m_originalRawTextActive = true;
+    resetFileSessionMetadata();
+
+    // 5) 交给共享载入器按时间片写入；完成回调只处理本轮（轮次号一致）。
+    const quint64 generation = ++m_rawTextTransferGeneration;
+    m_rawTextTransferActive = true;
+    const bool accepted = m_initialFileTransfer->load(plainText,
+        [self, generation](const bool success, QStringList)
+        {
+            if (!self || self->m_destroying || generation != self->m_rawTextTransferGeneration)
+            {
+                return;
+            }
+            self->m_rawTextTransferActive = false;
+            self->m_settingRawText = false;
+
+            // 5.1) 与 setRawText 相同：正文与规范化原文一致时才保留原文缓存；中途失败则放弃缓存。
+            if (success)
+            {
+                const QString normalized = normalizeRawTextForDocument(self->m_originalRawText);
+                self->m_originalRawTextActive = normalized == self->m_editor->toPlainText();
+            }
+            else
+            {
+                self->m_originalRawTextActive = false;
+            }
+            if (!self->m_originalRawTextActive)
+            {
+                self->m_originalRawText.clear();
+            }
+
+            // 5.2) 载入器按开始时的状态恢复只读；期间若调用方改过只读设置，这里按外壳当前设置重新同步。
+            self->m_editor->setReadOnly(self->m_readOnlyMode);
+            if (!self)
+            {
+                return;
+            }
+            self->updateStatusText();
+            if (!self)
+            {
+                return;
+            }
+
+            // 5.3) 载入期间内容变化通知被暂停，结束后合并补发一次。
+            self->queueContentNotification();
+        });
+    if (!self)
+    {
+        return;
+    }
+
+    // 6) 载入器没有接受（文档状态不符）：作废本轮并改用同步写入，结果与 setRawText 一致。
+    if (!accepted)
+    {
+        m_rawTextTransferActive = false;
+        ++m_rawTextTransferGeneration;
+        m_settingRawText = false;
+        setRawText(plainText);
+        return;
+    }
+    updateStatusText();
+}
+
+void CodeEditorWidget::cancelRawTextTransfer()
+{
+    // 1) 没有进行中的原文载入时不做任何事，文件后台打开由它自己的入口管理。
+    if (!m_rawTextTransferActive)
+    {
+        return;
+    }
+
+    // 2) 先作废本轮完成回调，再静默停止载入器（不触发完成回调）。
+    m_rawTextTransferActive = false;
+    ++m_rawTextTransferGeneration;
+    m_settingRawText = false;
+    m_originalRawTextActive = false;
+    m_originalRawText.clear();
+    if (m_initialFileTransfer != nullptr && m_initialFileTransfer->isBusy())
+    {
+        m_initialFileTransfer->cancel(false);
+    }
+
+    // 3) 载入器按开始时的状态恢复只读，这里再按外壳当前的只读设置同步一次。
+    if (m_editor != nullptr && !m_destroying)
+    {
+        m_editor->setReadOnly(m_readOnlyMode);
+    }
+}
+
+void CodeEditorWidget::queueContentNotification()
+{
+    // 同一轮事件循环内的多次变化合并为一次通知。
+    if (m_contentNotificationPending)
+    {
+        return;
+    }
+    m_contentNotificationPending = true;
+    QTimer::singleShot(0, this, [this]() {
+        m_contentNotificationPending = false;
+        if (m_initialFileTransfer && m_initialFileTransfer->isBusy()) return;
+        // Logs normally have no detail mirror. Keep the queued
+        // lifetime boundary, but only serialize for live consumers.
+        if (!isSignalConnected(QMetaMethod::fromSignal(&CodeEditorWidget::contentChanged))) return;
+        const QString contents = text();
+        emit contentChanged(contents);
+    });
 }
 
 void CodeEditorWidget::setPlaceholderText(const QString& placeholder)
@@ -624,6 +781,8 @@ void CodeEditorWidget::setPlaceholderText(const QString& placeholder)
 void CodeEditorWidget::appendRawText(const QString& rawText, const bool autoScroll)
 {
     // 增量追加文档，避免逐行 setPlainText 丢失选择和撤销历史。
+    // 分段原文载入尚未结束时先停止，追加内容接在已载入部分之后，原文缓存随之失效。
+    cancelRawTextTransfer();
 
     const int vertical = m_editor->verticalScrollBar()->value();
     const int horizontal = m_editor->horizontalScrollBar()->value();
@@ -1216,19 +1375,7 @@ void CodeEditorWidget::initializeConnections()
             updateFindHighlights();
             // A consumer may close the owner. Notify after Qt's native document
             // update has returned, coalescing bursts into the latest contents.
-            if (!m_contentNotificationPending)
-            {
-                m_contentNotificationPending = true;
-                QTimer::singleShot(0, this, [this]() {
-                    m_contentNotificationPending = false;
-                    if (m_initialFileTransfer && m_initialFileTransfer->isBusy()) return;
-                    // Logs normally have no detail mirror. Keep the queued
-                    // lifetime boundary, but only serialize for live consumers.
-                    if (!isSignalConnected(QMetaMethod::fromSignal(&CodeEditorWidget::contentChanged))) return;
-                    const QString contents = text();
-                    emit contentChanged(contents);
-                });
-            }
+            queueContentNotification();
         });
 
     connect(m_editor, &QPlainTextEdit::undoAvailable, this, [this](bool) { refreshActionButtonState(); });
@@ -2102,6 +2249,8 @@ bool CodeEditorWidget::loadLocalFile(
 
     const QString displayText = decodeResult.text;
 
+    // 文件内容即将整体替换正文：停止尚未完成的分段原文载入，避免它继续插入旧文本。
+    cancelRawTextTransfer();
     const QPointer<CodeEditorWidget> self(this);
     m_editor->setPlainText(displayText);
     if (!self) return false;

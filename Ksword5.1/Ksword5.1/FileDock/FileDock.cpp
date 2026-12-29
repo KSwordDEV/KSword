@@ -14594,8 +14594,12 @@ FileDock::FileDock(QWidget* parent)
     initializeUi();
 }
 
+// ~FileDock：析构第一步关闭投递门禁（AsyncUiDispatcher 约定）。此后后台线程与各控制器收尾的投递
+// 一律被拒绝，只执行各自的取消收尾（如结束进度任务），不会再排队访问正在析构的页面；
+// 随后关闭各后台控制器、释放 Oplock 并等待解锁器线程退出。
 FileDock::~FileDock()
 {
+    m_uiDispatcher->close();
     if (m_leftPanel.navigationOperation) m_leftPanel.navigationOperation->close();
     if (m_rightPanel.navigationOperation) m_rightPanel.navigationOperation->close();
     if (m_fileMenuOperation) m_fileMenuOperation->close();
@@ -14608,7 +14612,6 @@ FileDock::~FileDock()
     if (m_fileAnalysisOperation != nullptr) m_fileAnalysisOperation->close();
     if (m_leftPanel.manualParseCanceled) m_leftPanel.manualParseCanceled->store(true);
     if (m_rightPanel.manualParseCanceled) m_rightPanel.manualParseCanceled->store(true);
-    m_uiDispatcher->close();
     // 析构阶段先释放持有型 Oplock，再停止解锁器后台线程。
     releaseAllActiveOplocks(false);
     m_unlockerWorkerStopRequested.store(true);
@@ -18064,6 +18067,9 @@ void FileDock::scanDeletedFilesForRecoveryAsync()
     {
         recoveryStrip->start(QStringLiteral("准备误删扫描"), 100);
     }
+    // dispatcher：页面投递门禁。收尾回调可能在线程池或 Qt 丢弃队列的线程执行，
+    // 需要收起进度行时只能经它回到界面线程；页面析构关闭门禁后投递被直接丢弃。
+    const auto dispatcher = m_uiDispatcher;
     m_recoveryScanOperation->submit<Request, Result>(request,
         [](const Request& value, const ks::ui::AsyncOperationToken& token)
         {
@@ -18149,15 +18155,23 @@ void FileDock::scanDeletedFilesForRecoveryAsync()
             m_recoveryStatusLabel->setText(QStringLiteral("扫描失败"));
             kPro.set(progressPid, "扫描失败", 0, 100.0f);
         },
-        [progressPid, recoveryStrip](ks::ui::AsyncOperationOutcome outcome)
+        [progressPid, dispatcher, recoveryStrip](ks::ui::AsyncOperationOutcome outcome)
         {
+            // 收尾只持值资源：结果已应用或失败时，界面线程的回调已经收起进度行。
             if (outcome != ks::ui::AsyncOperationOutcome::Applied && outcome != ks::ui::AsyncOperationOutcome::Failed)
             {
                 kPro.set(progressPid, "界面已关闭", 0, 100.0f);
-                // 被取代或页面关闭：本次扫描不会再有结果，收起进度行。
-                if (!recoveryStrip.isNull())
+                // 被取代、取消或页面关闭：本次扫描不会再有结果。这里不碰任何控件，
+                // 收起进度行投递回界面线程执行；页面已销毁时投递门直接丢弃，进度行随页面一起释放。
+                if (dispatcher)
                 {
-                    recoveryStrip->finish();
+                    dispatcher->post([recoveryStrip]()
+                    {
+                        if (!recoveryStrip.isNull())
+                        {
+                            recoveryStrip->finish();
+                        }
+                    });
                 }
             }
         });

@@ -35,7 +35,8 @@ namespace ks::ui
         m_rawEdit = new NumericValueEdit(this, 16);
         m_rawEdit->setHexDigits(m_hexDigits);
         m_rawEdit->setRange(0, m_maximum);
-        m_rawEdit->setToolTip(QStringLiteral("可粘贴 WDK 常量值，勾选项会同步更新"));
+        // 原始框始终有值，占位提示不会出现；进制规则写进悬停提示（默认进制固定为 16，0x 可省略）。
+        m_rawEdit->setToolTip(QStringLiteral("十六进制，0x 可省略；可粘贴 WDK 常量值，勾选项同步更新"));
         m_rawLabel->setBuddy(m_rawEdit);
         rawRow->addWidget(m_rawLabel);
         rawRow->addWidget(m_rawEdit);

@@ -516,10 +516,12 @@ namespace ks::home
         {
             return;
         }
-        // 启动项检查不完整且没有可疑项时，改去“隐藏”分类页并显示全部：
-        // “无法检查”的扫描状态行在那里，选中后说明条会写明是哪一类位置没查完、怎么重新扫描。
+        // 启动项没有可疑项、但有无法检查或提示时，改去“隐藏”分类页并显示全部：
+        // “无法检查”的扫描状态行、权限受限的计划任务，以及提示类的计划任务残留与注册表异常都在那里，
+        // 选中后说明条会写明原因与处理方法；“需关注”筛选下这些条目一条也看不到。
         const HealthCategoryResult& result = m_report.categories[static_cast<std::size_t>(index)];
-        if (category == HealthCategory::Startup && result.attention == 0 && result.unverifiable > 0)
+        if (category == HealthCategory::Startup && result.attention == 0
+            && (result.unverifiable > 0 || result.notice > 0))
         {
             emit navigationRequested(QStringLiteral("startup"), QStringLiteral("startup.tab.hidden"), QStringLiteral("all"));
             return;

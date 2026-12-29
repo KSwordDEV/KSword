@@ -38,7 +38,8 @@ namespace ks::startup::detail
 
     // AppendHiddenFinding：
     // - 作用：把一条隐藏项发现转换成统一后端记录并追加到 entries；
-    // - 调用方式：各隐藏项扫描在后台枚举线程里调用；记录只报告不可操作，风险等级固定为 Critical；
+    // - 调用方式：各隐藏项扫描在后台枚举线程里调用；记录只报告不可操作；风险等级按 sourceTypeText 分级：
+    //   确认隐藏为 Critical，疑似隐藏为 Elevated，注册表异常、权限受限、残留与扫描状态行为 Normal；
     // - 传入：entries 为输出列表；finding 为待转换的发现（按值传入后被移动）；
     // - 传出：无返回值，结果追加到 entries 末尾。
     void AppendHiddenFinding(std::vector<StartupEntry>& entries, HiddenFinding finding);

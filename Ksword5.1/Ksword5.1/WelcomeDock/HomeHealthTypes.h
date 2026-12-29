@@ -108,11 +108,12 @@ namespace ks::home
         int total = 0;        // 检查到的对象总数。
         int checked = 0;      // 实际完成检查的对象数（不完整时小于 total）。
         int attention = 0;    // 需要关注的数量（只含可疑与高危，计入首页结论）。
-        int notice = 0;       // 提示数量（无签名进程、计划任务残留等），单独显示，不计入需要关注。
+        int notice = 0;       // 提示数量（无签名进程、计划任务残留、注册表异常等），单独显示，不计入需要关注。
         int unverifiable = 0; // 无法检查的数量（权限受限、路径缺失）。
         // counters：类别专用计数，含义见各类别注释。
-        // 启动项：[0] 隐藏、[1] 映像劫持、[2] 签名不可信、[3] 计划任务残留、[4] 疑似隐藏、[5] 无权读取的计划任务。
-        std::array<int, 6> counters{};
+        // 启动项：[0] 隐藏、[1] 映像劫持、[2] 签名不可信、[3] 计划任务残留、[4] 疑似隐藏、[5] 无权读取的计划任务、
+        //        [6] 计划任务注册表异常。
+        std::array<int, 7> counters{};
         // flags：类别专用状态位（如系统防护：测试签名、调试模式、内核调试器、安全启动关闭）。
         std::uint32_t flags = 0;
         bool timedOut = false;          // 是否因时间预算用尽而提前停止。
@@ -128,7 +129,8 @@ namespace ks::home
         StartupCounterUntrusted = 2,    // 签名不可信。
         StartupCounterResidue = 3,      // 计划任务残留（提示）。
         StartupCounterHiddenSuspect = 4,// 疑似隐藏。
-        StartupCounterRestricted = 5    // 计划任务存在但当前账户无权读取（同时计入 unverifiable）。
+        StartupCounterRestricted = 5,   // 计划任务存在但当前账户无权读取（同时计入 unverifiable）。
+        StartupCounterAnomaly = 6       // 计划任务缓存缺 SD 但接口仍列出：注册表异常（提示，同时计入 notice）。
     };
 
     // HealthCategoryProgress 作用：后台线程报告的单个类别进度，只含数字。

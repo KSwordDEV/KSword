@@ -69,6 +69,15 @@ namespace ks::ui
             }
         }
 
+        // fieldProgressActive 作用：判断字段准备进度行是否已创建且仍在运行（显示提示与用时）。
+        // 调用方式：首份字段准备时决定居中加载标签是否需要显示文字；只在 UI 线程调用。
+        // 传入：view 为字段视图。传出：进度行处于运行状态时返回 true，未创建或已收起返回 false。
+        bool fieldProgressActive(const QWidget* view)
+        {
+            const InlineProgressStrip* const strip = FindProgressStripSlot(view, kFieldProgressSlot);
+            return strip != nullptr && strip->isActive();
+        }
+
         void retireFieldProjection(std::shared_ptr<const FieldTreeProjection> snapshot,
             QHash<QString, bool> expansion = {}, std::function<QString(const QString&)> translate = {})
         {
@@ -566,7 +575,10 @@ namespace ks::ui
             if (!current()) return;
             m_valueTree->hide();
             if (!current()) return;
-            m_valueLoading->setText(ks::i18n::text(QStringLiteral("shared.fields.loading"), QStringLiteral("正在准备字段...")));
+            // 进度行已在显示同一句提示和用时时，居中标签只保留占位，不重复显示文字。
+            m_valueLoading->setText(fieldProgressActive(this)
+                ? QString()
+                : ks::i18n::text(QStringLiteral("shared.fields.loading"), QStringLiteral("正在准备字段...")));
             m_valueLoading->show();
             if (!current()) return;
         }
@@ -684,6 +696,13 @@ namespace ks::ui
             // 已经等待了延迟时长，进度行立即显示。
             strip->setShowDelay(0);
             strip->start(QStringLiteral("正在准备字段..."), 0);
+            // 首份字段仍在准备时，提示文字与用时改由进度行显示；居中标签清空文字，
+            // 只保留占位让布局高度不变，避免同一句提示出现两次。
+            // 标签已隐藏时清空也无影响：下次显示前 scheduleValueProjection 会重新写入文字。
+            if (m_valueLoading != nullptr)
+            {
+                m_valueLoading->clear();
+            }
         });
     }
 

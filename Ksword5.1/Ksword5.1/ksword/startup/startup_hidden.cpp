@@ -379,9 +379,47 @@ namespace
 
     // HiddenFinding 结构已移到 startup_hidden_internal.h（ks::startup::detail），计划任务扫描模块共用。
 
+    // HiddenFindingRiskLevel：
+    // - 作用：按隐藏项发现的稳定子类型给出风险等级，分组与界面判定
+    //   （StartupDock/StartupVerdict.cpp 的 ClassifyHiddenEntry）一致：
+    //     * 确认隐藏（原生注册表名称被遮蔽、计划任务删 SD 且接口确认不列出）：Critical；
+    //     * 注册表异常、权限受限、计划任务缓存残留与扫描状态行：Normal（无法确认隐藏，不显示高风险）；
+    //     * 其余疑似隐藏（计划任务疑似隐藏、COM 劫持、启动文件夹重定向、未登记服务、拒绝 ACE）：Elevated；
+    // - 调用方式：AppendHiddenEntry 构造记录时调用；纯计算，可在任何线程调用；
+    // - 传入：sourceTypeText 为 HiddenFinding::sourceTypeText（例如 Hidden-RestrictedScheduledTask）；
+    // - 传出：对应的 StartupRiskLevel；未登记的子类型按疑似隐藏处理（Elevated）。
+    // 说明：增删隐藏项子类型时，这里与 ClassifyHiddenEntry 必须一起修改。
+    ks::startup::StartupRiskLevel HiddenFindingRiskLevel(const std::string& sourceTypeText)
+    {
+        // 1) 确认隐藏：两种视图对不上且有直接证据。
+        if (sourceTypeText == "Hidden-MaskedRegistryValue"
+            || sourceTypeText == "Hidden-MaskedRegistryKey"
+            || sourceTypeText == "Hidden-GhostScheduledTask")
+        {
+            return ks::startup::StartupRiskLevel::Critical;
+        }
+
+        // 2) 不能下隐藏结论的记录：接口仍列出的注册表异常、当前账户读不到的任务、
+        //    不会执行的缓存残留，以及扫描能力缺失或覆盖不全的诊断行，都取最低等级。
+        if (sourceTypeText == "Hidden-ScheduledTaskSdAnomaly"
+            || sourceTypeText == "Hidden-RestrictedScheduledTask"
+            || sourceTypeText == "Hidden-OrphanTaskCacheEntry"
+            || sourceTypeText == "Hidden-DanglingTaskTreeLeaf"
+            || sourceTypeText == "Hidden-ScannerUnavailable"
+            || sourceTypeText == "Hidden-ScannerTruncated"
+            || sourceTypeText == "Hidden-AclBlockedKey")
+        {
+            return ks::startup::StartupRiskLevel::Normal;
+        }
+
+        // 3) 其余子类型都是疑似隐藏：值得核对，但不显示成最高等级。
+        return ks::startup::StartupRiskLevel::Elevated;
+    }
+
     // AppendHiddenEntry converts one finding into the unified backend record.
     // Hidden rows are report-only: the object is by definition not addressable through the normal
-    // locators, so every action stays disabled and the risk level is always Critical.
+    // locators, so every action stays disabled. 风险等级按发现的子类型分级（见 HiddenFindingRiskLevel），
+    // 只有确认的隐藏手法才是 Critical。
     void AppendHiddenEntry(std::vector<ks::startup::StartupEntry>& entries, HiddenFinding finding)
     {
         ks::startup::StartupEntry entry;
@@ -407,9 +445,11 @@ namespace
             entry.imagePathExists = FileExists(entry.imagePathText);
             entry.canOpenFileLocation = entry.imagePathExists;
         }
+        // riskLevel：按已写入记录的稳定子类型分级，与界面判定保持一致。
+        const ks::startup::StartupRiskLevel riskLevel = HiddenFindingRiskLevel(entry.sourceTypeText);
         MarkEntryActionUnavailable(
             entry,
-            ks::startup::StartupRiskLevel::Critical,
+            riskLevel,
             std::move(finding.riskReasonCode),
             std::move(finding.riskReasonText));
         entry.canOpenRegistryLocation = finding.canOpenRegistryLocation;

@@ -119,6 +119,8 @@ void StartupDock::refreshVerdictSummary()
     int hiddenConfirmed = 0;   // hiddenConfirmed：确认隐藏条数，页底摘要单独列出。
     int hiddenSuspect = 0;     // hiddenSuspect：疑似隐藏条数，页底摘要单独列出。
     int unverifiable = 0;      // unverifiable：权限受限与扫描状态行条数，页底摘要记为“无法检查”。
+    int residue = 0;           // residue：计划任务缓存残留条数（提示），页底摘要与首页启动项行一致地单独列出。
+    int anomaly = 0;           // anomaly：计划任务注册表异常条数（提示），不计入隐藏与需关注。
     int imageHijack = 0;
     int shown = 0;
     for (const StartupEntry& entry : m_entryList)
@@ -139,6 +141,15 @@ void StartupDock::refreshVerdictSummary()
             || kind == ks::startup_ui::StartupVerdictKind::ScanStatus)
         {
             ++unverifiable;
+        }
+        // 残留与注册表异常只作提示，单独计数。
+        if (kind == ks::startup_ui::StartupVerdictKind::Residue)
+        {
+            ++residue;
+        }
+        if (kind == ks::startup_ui::StartupVerdictKind::Anomaly)
+        {
+            ++anomaly;
         }
         if (kind == ks::startup_ui::StartupVerdictKind::ImageHijack) ++imageHijack;
         if (entryMatchesCurrentFilter(entry)) ++shown;
@@ -171,6 +182,15 @@ void StartupDock::refreshVerdictSummary()
     if (hiddenSuspect > 0) summary.breakdown << ks::i18n::sourceText(QStringLiteral("疑似隐藏 %1")).arg(hiddenSuspect);
     if (imageHijack > 0) summary.breakdown << ks::i18n::sourceText(QStringLiteral("映像劫持 %1")).arg(imageHijack);
     if (unverifiable > 0) summary.breakdown << ks::i18n::sourceText(QStringLiteral("无法检查 %1")).arg(unverifiable);
+    // 提示类放在最后，文字与首页启动项行相同。
+    if (residue > 0)
+    {
+        summary.breakdown << ks::i18n::sourceText(QStringLiteral("计划任务残留 %1")).arg(residue);
+    }
+    if (anomaly > 0)
+    {
+        summary.breakdown << ks::i18n::sourceText(QStringLiteral("注册表异常 %1")).arg(anomaly);
+    }
     summary.shown = shown;
     summary.sampledAt = m_lastRefreshFinishedAt;
     m_summaryLine->setSummary(summary);

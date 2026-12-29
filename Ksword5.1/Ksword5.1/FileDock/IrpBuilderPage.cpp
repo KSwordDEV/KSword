@@ -248,7 +248,7 @@ namespace ks::file
 
     QWidget* IrpBuilderPage::buildRequestTypeSection()
     {
-        // 请求类型：主功能码分组显示；子操作只在该请求定义了 IRP_MN_* 时出现。
+        // 请求类型：主功能码分组显示；子操作只在该请求定义了 IRP_MN_* 或属于控制类请求时出现。
         ks::ui::ParameterForm* form = nullptr;
         m_requestGroup = createSection(QStringLiteral("请求类型"),
             QStringLiteral("选择要发送的请求及其子操作"), form);

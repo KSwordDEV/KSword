@@ -489,6 +489,7 @@ namespace ks::file
             appendResultRow(QStringLiteral("Win32 错误"), QString::number(result.io.win32Error));
             appendResultRow(QStringLiteral("诊断"), QString::fromStdString(result.io.message));
             m_resultTable->resizeColumnToContents(0);
+            // setRawText 会先停止上一次尚未载入完的大段转储，旧输出不会接在提示文字后面。
             m_outputEditor->setRawText(emptyOutputText);
             m_workspace->setResultsReady(true);
             return;
@@ -537,8 +538,9 @@ namespace ks::file
             QStringLiteral("0x%1").arg(result.targetDeviceFlags, 8, 16, QChar('0')).toUpper());
         m_resultTable->resizeColumnToContents(0);
 
-        // 6) 输出数据转储与一行摘要。
-        m_outputEditor->setRawText(outputDump.isEmpty() ? emptyOutputText : outputDump);
+        // 6) 输出数据转储与一行摘要。输出最多 256 KiB，转储约 1.3 MB 文本：
+        //    大段转储由编辑器按时间片分段载入，界面不因一次性写入而卡顿；短文本仍同步写入。
+        m_outputEditor->setRawTextInSlices(outputDump.isEmpty() ? emptyOutputText : outputDump);
         m_statusLabel->setText(
             ks::i18n::sourceText(QStringLiteral("%1：协议=%2；目标请求=%3；Information=%4；输出 %5 字节"))
                 .arg(irp::majorDisplayText(static_cast<int>(result.majorFunction)))

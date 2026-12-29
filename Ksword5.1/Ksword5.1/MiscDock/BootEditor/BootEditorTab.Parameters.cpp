@@ -308,6 +308,9 @@ void BootEditorTab::initializeParameterSections(ks::ui::ParameterWorkspace* work
     QWidget* flagSection = ks::ui::FoldParameterSection(flagGroup, true); // 常用开关默认可见。
     if (QToolButton* flagButton = findFoldButton(flagSection))
     {
+        // 搜索目标只留给折叠按钮：分组框清掉 createSection 写入的同名 objectName，
+        // 避免 findChild 按名字查找时落到分组框而不是按钮上（与改版前一致）。
+        flagGroup->setObjectName(QString());
         flagButton->setObjectName(bootSearchTarget(BootSearchText::FlagsSection));
     }
     parameterLayout->addWidget(flagSection);

@@ -145,20 +145,23 @@ namespace ks::fileui
             QStringLiteral("删除后链接或挂载点失效"), true);
         reparseAction->setValue(kReparseKeep);
         reparseSection.form->addField(QStringLiteral("操作"), reparseAction);
-        // reparseEdit：完整 REPARSE_DATA_BUFFER 的十六进制，仅“写入原始缓冲”时显示。
+        // reparseEdit：完整 REPARSE_DATA_BUFFER 的十六进制；各操作下都显示，便于先查看现有数据。
+        //             只有“写入原始缓冲”时可编辑，其它操作下只读，暂存时也只在写入操作下读取它。
         auto* reparseEdit = new CodeTextEdit(reparseSection.form);
         reparseEdit->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
         reparseEdit->setPlaceholderText(QStringLiteral("完整 REPARSE_DATA_BUFFER 十六进制，包含 Tag/Length/Reserved"));
         reparseEdit->setMinimumHeight(80);
         reparseEdit->setMaximumHeight(140);
+        // reparseDataRow：原始缓冲字段行；说明行随操作切换为“只读查看”或“写入要求”，
+        //                只读与说明行的初始状态由下方 refreshRows() 按默认操作“不修改”设置。
         ks::ui::ParameterFieldRow* reparseDataRow = reparseSection.form->addField(
             QStringLiteral("原始缓冲"), reparseEdit,
-            QStringLiteral("8 至 16384 字节，含标记、长度与保留字段"));
-        // loadReparseButton：读取当前原始缓冲填入编辑器，仅“写入原始缓冲”时显示。
+            QStringLiteral("当前只读；选择“写入原始缓冲”后可编辑"));
+        // loadReparseButton：读取当前原始缓冲填入编辑器；只读取不写入，任何操作下都可用。
         QPushButton* loadReparseButton = new QPushButton(QStringLiteral("读取当前原始缓冲"), reparseSection.form);
         loadReparseButton->setToolTip(QStringLiteral("读取文件现有的重解析数据作为修改起点"));
         ks::ui::NormalizeToolbarControl(loadReparseButton);
-        ks::ui::ParameterFieldRow* reparseLoadRow = reparseSection.form->addWideField(
+        reparseSection.form->addWideField(
             ks::ui::ParameterForm::combineFields({ loadReparseButton }, -1, reparseSection.form));
 
         // ---------------- 分区 2：PE 资源 ----------------
@@ -238,13 +241,16 @@ namespace ks::fileui
             { reparseSection.group, signatureSection.group }, { resourceSection.group }, 300);
 
         // ---------------- 字段显隐 ----------------
-        // refreshRows：写入原始缓冲时才显示缓冲编辑；按名称指定时显示名称；删除资源时隐藏数据。
-        const auto refreshRows = [reparseAction, typeCombo, removeResourceCheck, reparseDataRow,
-            reparseLoadRow, typeNameRow, formatRow, dataRow]()
+        // refreshRows：原始缓冲始终可查看，只有写入原始缓冲时可编辑；按名称指定时显示名称；删除资源时隐藏数据。
+        const auto refreshRows = [reparseAction, reparseEdit, typeCombo, removeResourceCheck, reparseDataRow,
+            typeNameRow, formatRow, dataRow]()
             {
+                // writeReparse：当前操作是否为“写入原始缓冲”；其它操作下缓冲只读，暂存也不会读取它。
                 const bool writeReparse = reparseAction->value() == kReparseWrite;
-                reparseDataRow->setVisible(writeReparse);
-                reparseLoadRow->setVisible(writeReparse);
+                reparseEdit->setReadOnly(!writeReparse);
+                reparseDataRow->setHelpText(writeReparse
+                    ? QStringLiteral("8 至 16384 字节，含标记、长度与保留字段")
+                    : QStringLiteral("当前只读；选择“写入原始缓冲”后可编辑"));
                 bool typeValid = false;
                 const bool namedType = typeCombo->value(&typeValid) == kNamedResourceType && typeValid;
                 typeNameRow->setVisible(namedType);

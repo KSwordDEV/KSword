@@ -38,6 +38,8 @@ namespace ks::startup_ui
         // - 其余（COM/启动文件夹重定向、未登记服务、拒绝访问 ACE）：疑似隐藏。
         // 调用方式：ClassifyStartupEntry 对 Hidden 分类条目调用；纯计算，可在任何线程调用。
         // 传入：entry 为后端记录；传出：判定类别。
+        // 说明：后端 ksword/startup/startup_hidden.cpp 的 HiddenFindingRiskLevel 按同一分组写 riskLevel
+        //      （确认隐藏 Critical、疑似隐藏 Elevated、其余 Normal），详情窗“风险等级”据此显示；增删子类型时两处一起改。
         StartupVerdictKind ClassifyHiddenEntry(const ks::startup::StartupEntry& entry)
         {
             const std::string& sourceType = entry.sourceTypeText;
