@@ -32,6 +32,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMetaObject>
 #include <QPointer>
 #include <QPushButton>
@@ -572,6 +573,24 @@ bool OpenThreadCodeAddress(
             << "[ThreadStackWindow] 用户态地址缺少所属进程 PID，未打开内存工作台, address=0x"
             << QString::number(static_cast<qulonglong>(address), 16).toUpper().toStdString()
             << eol;
+        return false;
+    }
+
+    // 用户态地址还必须有进程创建时间：只有 PID 时无法确认还是同一个进程实例，
+    // PID 被复用后会附加到别的进程上。缺少时不跳转，并告诉用户刷新后重试，避免点了没反应。
+    if (processCreationTime100ns == 0U)
+    {
+        kLogEvent identityEvent; // identityEvent：缺少进程创建时间时的日志事件。
+        warn << identityEvent
+            << "[ThreadStackWindow] 用户态地址缺少进程创建时间，未打开内存工作台, pid="
+            << processId
+            << ", address=0x"
+            << QString::number(static_cast<qulonglong>(address), 16).toUpper().toStdString()
+            << eol;
+        QMessageBox::information(
+            parent,
+            ks::i18n::sourceText(QStringLiteral("未打开内存工作台")),
+            ks::i18n::sourceText(QStringLiteral("无法确认线程所属的进程实例，进程可能已退出或列表尚未刷新。刷新进程列表后重试。")));
         return false;
     }
 

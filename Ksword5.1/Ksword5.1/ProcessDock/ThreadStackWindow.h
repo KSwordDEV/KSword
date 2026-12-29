@@ -51,7 +51,7 @@ struct ThreadStackTarget
 // 调用方式：调用栈窗口、线程列表、进程详情线程页的右键菜单或双击处理直接调用。
 // 参数 parent：内核反汇编窗口的父控件。
 // 参数 processId：用户态地址所属进程 PID；内核地址不使用该值。
-// 参数 processCreationTime100ns：进程创建时间，用于防止 PID 复用；未知时传 0，由主窗口按 PID 现查。
+// 参数 processCreationTime100ns：进程创建时间，用于防止 PID 复用；为 0 时用户态地址不跳转，并提示用户刷新后重试。
 // 参数 address：要反汇编的地址；为 0 时不打开任何窗口。
 // 参数 sourceDescription：显示在内核反汇编窗口里的来源说明。
 // 返回：true 表示已打开内核反汇编窗口或已排队内存工作台跳转；false 表示地址无效或没有可接收的主窗口。

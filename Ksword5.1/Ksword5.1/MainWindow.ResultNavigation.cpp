@@ -80,24 +80,16 @@ void MainWindow::openProcessAddressInWorkbench(
         return;
     }
 
-    // effectiveCreationTime：用于核对进程实例的创建时间；调用方不知道时按 PID 现查，
-    // 内存页会拒绝创建时间不一致的进程，避免 PID 复用后附加到别的进程上。
-    std::uint64_t effectiveCreationTime = creationTime100ns;
-    if (effectiveCreationTime == 0U)
+    // 进程身份必须由调用方在采集结果时一并冻结（PID + 创建时间）。
+    // 这里不再按 PID 现查创建时间：点击时现查拿到的是“此刻占用该 PID 的进程”，
+    // PID 被复用时会附加到另一个进程上，等于没有核对。缺少创建时间就拒绝跳转。
+    if (creationTime100ns == 0U)
     {
-        // queryDetail：现查失败时的诊断文字，只写入日志。
-        std::string queryDetail;
-        if (!ks::process::QueryProcessCreationTimeByPid(pid, &effectiveCreationTime, &queryDetail)
-            || effectiveCreationTime == 0U)
-        {
-            warn << navigationEvent
-                << "[MainWindow] openProcessAddressInWorkbench: 读取进程创建时间失败, pid="
-                << pid
-                << ", detail="
-                << queryDetail
-                << eol;
-            return;
-        }
+        warn << navigationEvent
+            << "[MainWindow] openProcessAddressInWorkbench: 缺少进程创建时间，拒绝跳转, pid="
+            << pid
+            << eol;
+        return;
     }
 
     // 内存页惰性创建：先确保内容控件存在并置顶，再交给内存页附加进程并定位工作台。
@@ -107,7 +99,7 @@ void MainWindow::openProcessAddressInWorkbench(
     {
         m_memoryWidget->openProcessMemoryRange(
             pid,
-            effectiveCreationTime,
+            static_cast<std::uint64_t>(creationTime100ns),
             address,
             1U,
             MemoryDock::ProcessMemoryDestination::Workbench);

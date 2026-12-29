@@ -18493,8 +18493,17 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
     QMenu menu(this);
     menu.setStyleSheet(buildContextMenuStyle());
     QAction* openAction = menu.addAction(QIcon(":/Icon/process_start.svg"), QStringLiteral("打开/运行"));
-    // 属性是最常用的查看入口，紧跟“打开/运行”放在第二位；Alt+Enter 与资源管理器一致。
-    QAction* detailAction = menu.addAction(QIcon(":/Icon/process_details.svg"), QStringLiteral("属性(Alt+Enter)"));
+    // 属性是最常用的查看入口，紧跟“打开/运行”放在第二位。
+    QAction* detailAction = menu.addAction(QIcon(":/Icon/process_details.svg"), QStringLiteral("属性"));
+    // propertiesBinding：快捷键管理里 file.properties 的当前绑定；用户改键后菜单同步显示新键，
+    // 不在文字里写死键名。没有绑定时不显示快捷键。
+    const QKeySequence propertiesBinding =
+        ks::ui::ShortcutRegistry::instance().binding(QStringLiteral("file.properties"));
+    if (!propertiesBinding.isEmpty())
+    {
+        detailAction->setShortcut(propertiesBinding);
+        detailAction->setShortcutVisibleInContextMenu(true);
+    }
     QMenu* runAsMenu = menu.addMenu(QIcon(":/Icon/process_start.svg"),
         ks::i18n::displayText(QStringLiteral("以特殊权限运行")));
     QAction* runAsSystemAction = runAsMenu->addAction(QStringLiteral("System"));
