@@ -42,6 +42,7 @@
 #include <QStringList>
 #include <QTabWidget>
 #include <QThreadPool>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -623,13 +624,28 @@ void HandleDock::initializeHandleListTab()
     m_nameBudgetSpinBox->setStyleSheet(buildComboAndSpinStyle());
     ks::ui::BindSpinBoxTheme(m_nameBudgetSpinBox);
 
+    // 句柄结果搜索框：只在当前快照与规则命中里过滤显示，不重新枚举，也不改动已保存规则。
+    // 外观与对象类型页过滤框一致，走共享搜索框入口；占据动作区与采集设置之间的伸缩空间。
+    m_handleSearchEdit = new QLineEdit(m_handleListPage);
+    ks::ui::StyleSearchField(m_handleSearchEdit);
+    m_handleSearchEdit->setPlaceholderText(QStringLiteral("搜索对象名、类型、进程名或 PID"));
+    m_handleSearchEdit->setClearButtonEnabled(true);
+    // 最小宽度只保证能看清输入内容；工具行本身不换行，避免把整页最小宽度再撑大太多。
+    m_handleSearchEdit->setMinimumWidth(160);
+    m_handleSearchEdit->setToolTip(QStringLiteral("只在当前结果中查找，不重新枚举，不改动已保存规则。句柄值请以 0x 开头。"));
+
+    // 搜索输入停顿 200ms 后再提交一次，连续按键只触发最后一次后台过滤。
+    m_handleSearchDebounceTimer = new QTimer(this);
+    m_handleSearchDebounceTimer->setSingleShot(true);
+    m_handleSearchDebounceTimer->setInterval(200);
+
     m_toolbarLayout->addWidget(m_refreshButton);
     m_toolbarLayout->addWidget(m_manageFilterButton);
     m_toolbarLayout->addWidget(m_importFilterButton);
     m_toolbarLayout->addWidget(m_exportFilterButton);
     m_toolbarLayout->addWidget(m_exportResultsButton);
     m_toolbarLayout->addWidget(m_returnSavedFilterButton);
-    m_toolbarLayout->addStretch(1);
+    m_toolbarLayout->addWidget(m_handleSearchEdit, 1);
     m_toolbarLayout->addWidget(new QLabel(QStringLiteral("枚举来源"), m_handleListPage));
     m_toolbarLayout->addWidget(m_enumModeCombo);
     m_toolbarLayout->addWidget(m_resolveNameCheckBox);
@@ -850,6 +866,25 @@ void HandleDock::initializeConnections()
     connect(m_returnSavedFilterButton, &QPushButton::clicked, this, [this]()
         {
             returnToSavedFilters();
+        });
+
+    // 搜索框每次输入只重启单次定时器；停顿后统一提交，避免逐键触发后台过滤和重建树。
+    connect(m_handleSearchEdit, &QLineEdit::textChanged, this, [this](const QString&)
+        {
+            m_handleSearchDebounceTimer->start();
+        });
+
+    // 回车立即提交当前关键字，不再等待定时器。
+    connect(m_handleSearchEdit, &QLineEdit::returnPressed, this, [this]()
+        {
+            m_handleSearchDebounceTimer->stop();
+            applyHandleSearchText();
+        });
+
+    // 定时器到期后按当前关键字刷新显示结果。
+    connect(m_handleSearchDebounceTimer, &QTimer::timeout, this, [this]()
+        {
+            applyHandleSearchText();
         });
 
     connect(m_enumModeCombo, &QComboBox::currentTextChanged, this, [this](const QString&)

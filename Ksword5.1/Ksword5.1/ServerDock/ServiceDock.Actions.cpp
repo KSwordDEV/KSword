@@ -3,6 +3,7 @@
 #include "ServiceDock.Internal.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
 #include "../UI/MainWindowNavigation.h"
+#include "../OnlineScan/SandboxUploadActions.h" // ks::online_scan::addVirusTotalSandboxMenu：右键“上传到沙箱”
 #include "../theme.h"
 
 #include <chrono>
@@ -135,6 +136,39 @@ void ServiceDock::showServiceContextMenu(const QPoint& localPos)
     QAction* openBinaryPropertiesAction = contextMenu.addAction(createBlueIcon(":/Icon/process_details.svg"), QStringLiteral("查看 BinaryPath 文件属性"));
     QAction* jumpFileDockBinaryAction = contextMenu.addAction(createBlueIcon(":/Icon/file_find.svg"), QStringLiteral("转到 FileDock 分析 BinaryPath"));
     QAction* jumpFileDockServiceDllAction = contextMenu.addAction(createBlueIcon(":/Icon/file_find.svg"), QStringLiteral("转到 FileDock 分析 ServiceDll"));
+
+    // uploadServiceNameText / uploadImagePathText：弹菜单前冻结的服务名和映像路径，
+    // 供“上传到沙箱”使用；点击时 resolver 只读这两个值，不再读取当前选中行。
+    const QString uploadServiceNameText = selectedServiceName();
+    // uploadServiceIndex：冻结服务在 m_serviceList 中的下标，越界时视为没有映像路径。
+    const int uploadServiceIndex = findServiceIndexByName(uploadServiceNameText);
+    const QString uploadImagePathText =
+        (uploadServiceIndex >= 0 && uploadServiceIndex < static_cast<int>(m_serviceList.size()))
+        ? m_serviceList[static_cast<std::size_t>(uploadServiceIndex)].imagePathText.trimmed()
+        : QString();
+
+    // 上传到沙箱：复用各页共用的 VirusTotal 入口（上传前的同意确认在入口内部）。
+    ks::online_scan::addVirusTotalSandboxMenu(
+        &contextMenu,
+        this,
+        [uploadServiceNameText, uploadImagePathText]() -> ks::online_scan::SandboxUploadTarget
+        {
+            // 输入：弹菜单前冻结的服务名和映像路径。
+            // 处理：没有映像路径时给出原因；有路径时原样交给统一入口，
+            //       入口会去掉引号和命令行参数，并核对文件存在、可读和大小。
+            // 返回：待上传路径和结果窗口顶部的来源说明。
+            ks::online_scan::SandboxUploadTarget uploadTarget;
+            if (uploadImagePathText.isEmpty())
+            {
+                uploadTarget.errorText = ks::i18n::sourceText(QStringLiteral(
+                    "这个服务没有找到程序文件，无法上传。\n可以打开服务注册表位置查看它的程序路径。"));
+                return uploadTarget;
+            }
+            uploadTarget.filePath = uploadImagePathText;
+            uploadTarget.sourceText = ks::i18n::sourceText(QStringLiteral("服务 %1"))
+                .arg(uploadServiceNameText);
+            return uploadTarget;
+        });
     contextMenu.addSeparator();
     QAction* exportListAction = contextMenu.addAction(createBlueIcon(":/Icon/log_export.svg"), QStringLiteral("导出当前列表 TSV"));
     QAction* exportServiceJsonAction = contextMenu.addAction(createBlueIcon(":/Icon/log_export.svg"), QStringLiteral("导出当前服务 JSON"));

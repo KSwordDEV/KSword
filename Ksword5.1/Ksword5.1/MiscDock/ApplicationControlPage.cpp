@@ -38,6 +38,7 @@
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QItemSelectionModel>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -57,6 +58,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QUuid>
@@ -695,6 +697,147 @@ namespace
         const QVariant raw = index.data(Qt::EditRole);
         return (raw.isValid() ? raw : index.data(Qt::DisplayRole)).toString().trimmed();
     }
+
+    // singleSelectedRow：
+    // - 作用：判断表格是否“恰好选中一行，且这一行就是当前行”；
+    // - 调用：动作行按钮在点击时和刷新可用状态时调用，传入目标表格；
+    // - 返回：满足条件时返回该行在视图模型中的行号，否则返回 -1。
+    // 编辑、删除处理函数读取的是当前行，多选时只会作用于其中一行，因此按钮只在单选时可用。
+    int singleSelectedRow(const QTableView* table)
+    {
+        if (table == nullptr || table->model() == nullptr || table->selectionModel() == nullptr)
+        {
+            return -1;
+        }
+
+        // selectedRows：整行被选中的行列表；ExtendedSelection 下可能有多行。
+        const QModelIndexList selectedRows = table->selectionModel()->selectedRows();
+        // currentIndex：处理函数实际读取的当前行。
+        const QModelIndex currentIndex = table->selectionModel()->currentIndex();
+        if (selectedRows.size() != 1 || !currentIndex.isValid())
+        {
+            return -1;
+        }
+
+        // 唯一选中行必须与当前行一致，避免按钮作用到一个没有高亮的行。
+        const int selectedRow = selectedRows.first().row();
+        return currentIndex.row() == selectedRow ? selectedRow : -1;
+    }
+
+    // createTableActionIconButton：
+    // - 作用：创建表格动作行里的纯图标按钮，统一使用 theme.h 的紧凑图标尺寸并写入悬停释义；
+    // - 调用：createTableActionIconButton(父控件, ":/Icon/xxx.svg", 释义文本)；
+    // - 传入：parent 为父控件，iconPath 为 qrc 图标路径，toolTipText 为悬停释义；
+    // - 返回：以 parent 为父对象的新按钮；配色由 initializeUi 统一登记。
+    QPushButton* createTableActionIconButton(QWidget* parent, const QString& iconPath, const QString& toolTipText)
+    {
+        auto* button = new QPushButton(QIcon(iconPath), QString(), parent);
+        button->setToolTip(toolTipText);
+        // 纯图标按钮只使用共享的 28/16 紧凑尺寸，工具行归一化会据此保持方形。
+        KswordTheme::ApplyCompactIconButtonMetrics(button);
+        return button;
+    }
+
+    // AsrRuleCatalogEntry：ASR 规则目录中的一项。
+    struct AsrRuleCatalogEntry
+    {
+        const char* guidText;          // guidText：规则 GUID，小写、不带花括号。
+        const char16_t* chineseName;   // chineseName：中文规则名（语言包源文本），显示前经 ks::i18n::sourceText 翻译。
+    };
+
+    // kAsrRuleCatalog：攻击面减少（ASR）规则 GUID 与名称对照表，共 19 条。
+    // 来源：https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-reference
+    // 日期：2026-12-14 版；只收录该页列出的 GUID，不得凭记忆增删改。
+    // 每行上方注释为官方英文原名，即语言包 en-US 中对应中文名的值。
+    // 官方备注：LSASS 凭据窃取规则与 Office 代码注入规则不支持警告（Warn）模式。
+    constexpr AsrRuleCatalogEntry kAsrRuleCatalog[] = {
+        // Block abuse of exploited vulnerable signed drivers (Device)
+        { "56a863a9-875e-4185-98a7-b882c64b5ce5", u"阻止滥用被利用的有漏洞签名驱动（设备）" },
+        // Block credential stealing from the Windows local security authority subsystem
+        { "9e6c4e1f-7d60-472f-ba1a-a39ef669e4b2", u"阻止从 Windows 本地安全机构子系统窃取凭据" },
+        // Block persistence through WMI event subscription
+        { "e6db77e5-3df2-4cf1-b95a-636979351e5b", u"阻止通过 WMI 事件订阅实现持久化" },
+        // Block Adobe Reader from creating child processes
+        { "7674ba52-37eb-4a4f-a9a1-f0f9a1619a2c", u"阻止 Adobe Reader 创建子进程" },
+        // Block all Office applications from creating child processes
+        { "d4f940ab-401b-4efc-aadc-ad5f3c50688a", u"阻止所有 Office 应用创建子进程" },
+        // Block executable content from email client and webmail
+        { "be9ba2d9-53ea-4cdc-84e5-9b1eeee46550", u"阻止来自邮件客户端和网页邮箱的可执行内容" },
+        // Block executable files from running unless they meet a prevalence, age, or trusted list criterion
+        { "01443614-cd74-433a-b99e-2ecdc07bfc25", u"阻止运行不满足普及度、存在时长或受信任列表条件的可执行文件" },
+        // Block execution of potentially obfuscated scripts
+        { "5beb7efe-fd9a-4556-801d-275e5ffc04cc", u"阻止执行可能经过混淆的脚本" },
+        // Block JavaScript or VBScript from launching downloaded executable content
+        { "d3e037e1-3eb8-44c8-a917-57927947596d", u"阻止 JavaScript 或 VBScript 启动已下载的可执行内容" },
+        // Block Office applications from creating executable content
+        { "3b576869-a4ec-4529-8536-b80a7769e899", u"阻止 Office 应用创建可执行内容" },
+        // Block Office applications from injecting code into other processes
+        { "75668c1f-73b5-4cf0-bb93-3ecf5cb7cc84", u"阻止 Office 应用向其他进程注入代码" },
+        // Block Office communication application from creating child processes
+        { "26190899-1602-49e8-8b27-eb1d0a1ce869", u"阻止 Office 通信应用创建子进程" },
+        // Block process creations originating from PSExec and WMI commands
+        { "d1e49aac-8f56-4280-b9ba-993a6d77406c", u"阻止源自 PSExec 和 WMI 命令的进程创建" },
+        // Block rebooting machine in Safe Mode
+        { "33ddedf1-c6e0-47cb-833e-de6133960387", u"阻止将计算机重启到安全模式" },
+        // Block untrusted and unsigned processes that run from USB
+        { "b2b3f03d-6a65-4f7b-a9c7-1c7ef74a9ba4", u"阻止从 USB 运行的不受信任和未签名进程" },
+        // Block use of copied or impersonated system tools
+        { "c0033c00-d16d-4114-a5a0-dc9b3a7d2ceb", u"阻止使用复制或仿冒的系统工具" },
+        // Block Webshell creation for Servers
+        { "a8f5898e-1dc8-49a9-9878-85004b8a61e6", u"阻止在服务器上创建 Webshell" },
+        // Block Win32 API calls from Office macros
+        { "92e97fa1-2edf-4476-bdd6-9dd0b4dddc7b", u"阻止 Office 宏调用 Win32 API" },
+        // Use advanced protection against ransomware
+        { "c1db55ab-c21a-4637-bb3f-a12568109d35", u"使用高级勒索软件防护" }
+    };
+
+    // asrRuleChineseName：
+    // - 作用：按 GUID 在 kAsrRuleCatalog 中查找中文规则名；
+    // - 传入：guidText 为规则 GUID，大小写不限，可带花括号和首尾空白；
+    // - 返回：找到时返回中文名源文本（调用方显示前再翻译），找不到返回空串。
+    QString asrRuleChineseName(const QString& guidText)
+    {
+        // normalizedGuid：去掉花括号和空白并转小写，便于与目录逐项比较。
+        QString normalizedGuid = guidText.trimmed().toLower();
+        normalizedGuid.remove(QLatin1Char('{'));
+        normalizedGuid.remove(QLatin1Char('}'));
+        for (const AsrRuleCatalogEntry& entry : kAsrRuleCatalog)
+        {
+            if (normalizedGuid == QLatin1String(entry.guidText))
+            {
+                return QString::fromUtf16(entry.chineseName);
+            }
+        }
+        return QString();
+    }
+
+    // asrRuleIdFromSettingName：
+    // - 作用：从 Defender 表“字段”列的 “ASR <GUID>” 文本中取出 GUID；
+    // - 传入：settingName 为字段列原文；
+    // - 返回：匹配时返回 GUID 原文，不是 ASR 行时返回空串。
+    QString asrRuleIdFromSettingName(const QString& settingName)
+    {
+        // asrPattern：与 editDefenderSetting / deleteDefenderSetting 使用的格式一致。
+        static const QRegularExpression asrPattern(QStringLiteral("^ASR\\s+([0-9A-Fa-f-]{36})$"));
+        const QRegularExpressionMatch asrMatch = asrPattern.match(settingName.trimmed());
+        return asrMatch.hasMatch() ? asrMatch.captured(1) : QString();
+    }
+
+    // defenderDetailDisplayText：
+    // - 作用：生成 Defender 表“说明”列的展示文本；已收录的 ASR 规则显示中文规则名；
+    // - 传入：nameText 为字段列原文（含 GUID），detailText 为采集到的原始说明；
+    // - 返回：已收录的 ASR 规则返回中文名源文本，表格模型显示时经语言包翻译；其余行返回原说明。
+    // 字段列仍保留 “ASR <GUID>”，复制和导出的数据里 GUID 不会丢失。
+    QString defenderDetailDisplayText(const QString& nameText, const QString& detailText)
+    {
+        const QString ruleId = asrRuleIdFromSettingName(nameText);
+        if (ruleId.isEmpty())
+        {
+            return detailText;
+        }
+        const QString ruleName = asrRuleChineseName(ruleId);
+        return ruleName.isEmpty() ? detailText : ruleName;
+    }
 }
 
 namespace ks::misc
@@ -749,6 +892,24 @@ namespace ks::misc
         if (m_appLockerXmlPrepare) m_appLockerXmlPrepare->close();
         if (m_wdacXmlRead) m_wdacXmlRead->close();
         if (m_wdacXmlSave) m_wdacXmlSave->close();
+
+        // 子控件随后由 QWidget 析构逐个删除，动作行按钮可能先于表格被删除；
+        // 先断开表格选中/模型信号到本页的连接，避免析构途中再回调按钮状态计算。
+        for (QTableView* table : { m_appLockerTable, m_defenderTable })
+        {
+            if (table == nullptr)
+            {
+                continue;
+            }
+            if (table->selectionModel() != nullptr)
+            {
+                QObject::disconnect(table->selectionModel(), nullptr, this, nullptr);
+            }
+            if (table->model() != nullptr)
+            {
+                QObject::disconnect(table->model(), nullptr, this, nullptr);
+            }
+        }
     }
 
     void ApplicationControlPage::finishWdacLoadingDialog()
@@ -776,7 +937,63 @@ namespace ks::misc
         if (!guard) return;
         if (m_wdacEditButton) m_wdacEditButton->setEnabled(idle);
         if (!guard) return;
-        if (m_defenderEditButton) m_defenderEditButton->setEnabled(idle);
+        // Defender 编辑按钮与三张表的新增/编辑/删除按钮还取决于选中行，统一由该函数计算。
+        updateTableActionButtons();
+    }
+
+    void ApplicationControlPage::updateTableActionButtons()
+    {
+        // idle：没有配置写入或策略编辑流程在进行；各处理函数入口也会做同样的检查。
+        const bool idle = m_pendingMutationCount == 0;
+        // canModifyAppLocker：与 AppLocker 右键菜单的 canModify 条件相同。
+        const bool canModifyAppLocker = m_appLockerModuleAvailable && idle;
+        // appLockerRowSelected / defenderRowSelected：对应右键菜单“命中一行”的条件，按钮要求恰好选中一行。
+        const bool appLockerRowSelected = singleSelectedRow(m_appLockerTable) >= 0;
+        const bool defenderRowSelected = singleSelectedRow(m_defenderTable) >= 0;
+
+        // buttonStates：每个按钮与它应有的可用状态；按钮尚未创建时跳过。
+        const std::pair<QPushButton*, bool> buttonStates[] = {
+            { m_appLockerAddRuleButton, canModifyAppLocker },
+            { m_appLockerEditRuleButton, canModifyAppLocker && appLockerRowSelected },
+            { m_appLockerDeleteRuleButton, canModifyAppLocker && appLockerRowSelected },
+            { m_wdacAddPolicyButton, idle },
+            { m_wdacDeletePolicyButton, idle },
+            { m_defenderAddAsrButton, idle },
+            { m_defenderEditButton, idle && defenderRowSelected },
+            { m_defenderDeleteButton, idle && defenderRowSelected }
+        };
+
+        // 逐个写入可用状态；与本文件其他状态更新一样，每步后确认页面仍然存在。
+        const QPointer<ApplicationControlPage> guard(this);
+        for (const auto& [button, enabled] : buttonStates)
+        {
+            if (button != nullptr && button->isEnabled() != enabled)
+            {
+                button->setEnabled(enabled);
+            }
+            if (!guard) return;
+        }
+    }
+
+    void ApplicationControlPage::bindTableActionState(QTableView* table)
+    {
+        if (table == nullptr || table->model() == nullptr || table->selectionModel() == nullptr)
+        {
+            return;
+        }
+
+        // 选中集合或当前行变化时重新计算按钮状态，保证按钮与右键菜单看到的选中行一致。
+        connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this]() {
+            updateTableActionButtons();
+        });
+        connect(table->selectionModel(), &QItemSelectionModel::currentChanged, this, [this]() {
+            updateTableActionButtons();
+        });
+
+        // 刷新结果整表替换时 Qt 会静默清空选中，不发 selectionChanged，这里补一次计算。
+        connect(table->model(), &QAbstractItemModel::modelReset, this, [this]() {
+            updateTableActionButtons();
+        });
     }
 
     void ApplicationControlPage::initializeUi()
@@ -839,11 +1056,22 @@ namespace ks::misc
 
         // 明确登记本页的普通操作，不改策略权限、启用状态与写入确认。
         for (QPushButton* button : { m_refreshButton, m_exportButton, m_appLockerEditButton,
-            m_wdacEditButton, m_defenderEditButton, m_fileBrowseButton, m_fileDiagnoseButton })
+            m_wdacEditButton, m_defenderEditButton, m_fileBrowseButton, m_fileDiagnoseButton,
+            m_appLockerAddRuleButton, m_appLockerEditRuleButton, m_wdacAddPolicyButton, m_defenderAddAsrButton })
         {
             ks::ui::ApplyFlatButtonTheme(button, ks::ui::FlatButtonTone::Neutral,
                 ks::ui::FlatButtonAppearance::Solid);
         }
+
+        // 删除类动作使用共享危险语义，与普通动作在外观上区分。
+        for (QPushButton* button : { m_appLockerDeleteRuleButton, m_wdacDeletePolicyButton, m_defenderDeleteButton })
+        {
+            ks::ui::ApplyFlatButtonTheme(button, ks::ui::FlatButtonTone::Danger,
+                ks::ui::FlatButtonAppearance::Solid);
+        }
+
+        // 首次按当前状态计算动作行按钮：AppLocker 模块状态未知前保持禁用，单行动作等待选中。
+        updateTableActionButtons();
 
         connect(m_tabWidget, &QTabWidget::currentChanged, this, [this]() { presentVisibleSnapshot(); });
         connect(m_refreshButton, &QPushButton::clicked, this, [this]() { refreshAsync(); });
@@ -870,7 +1098,20 @@ namespace ks::misc
         m_appLockerEditButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_details.svg")), QStringLiteral("编辑策略…"), actionRow);
         m_appLockerEditButton->setToolTip(QStringLiteral("读取本地 AppLocker XML 策略并在确认后写回。需要管理员权限。"));
         m_appLockerEditButton->setEnabled(false);
+        // 规则级动作与表格右键菜单一一对应，避免用户只能靠右键发现新增、编辑、删除。
+        m_appLockerAddRuleButton = createTableActionIconButton(actionRow,
+            QStringLiteral(":/Icon/plus.svg"),
+            QStringLiteral("新增一条本地 AppLocker 路径规则，需要管理员权限"));
+        m_appLockerEditRuleButton = createTableActionIconButton(actionRow,
+            QStringLiteral(":/Icon/rxpf_write.svg"),
+            QStringLiteral("编辑表格中选中的一条规则，需先选中一行"));
+        m_appLockerDeleteRuleButton = createTableActionIconButton(actionRow,
+            QStringLiteral(":/Icon/log_clear.svg"),
+            QStringLiteral("从本地策略删除选中的一条规则，删除前会确认"));
         actionLayout->addWidget(m_appLockerEditButton);
+        actionLayout->addWidget(m_appLockerAddRuleButton);
+        actionLayout->addWidget(m_appLockerEditRuleButton);
+        actionLayout->addWidget(m_appLockerDeleteRuleButton);
         actionLayout->addStretch(1);
         ks::ui::NormalizeToolbarRow(actionLayout);
 
@@ -880,11 +1121,30 @@ namespace ks::misc
         ks::ui::SetTableActionBarMode(m_appLockerTable, ks::ui::TableActionBarMode::Full);
         initializeTable(m_appLockerTable, true);
         m_appLockerTable->setContextMenuPolicy(Qt::CustomContextMenu);
+        // 选中行变化时同步编辑、删除按钮的可用状态。
+        bindTableActionState(m_appLockerTable);
 
         layout->addWidget(m_appLockerSummary, 0);
         layout->addWidget(actionRow, 0);
         layout->addWidget(m_appLockerTable, 1);
         connect(m_appLockerEditButton, &QPushButton::clicked, this, [this]() { editAppLockerPolicy(); });
+        // 三个规则按钮直接调用右键菜单使用的同一组处理函数。
+        connect(m_appLockerAddRuleButton, &QPushButton::clicked, this, [this]() { addAppLockerRule(); });
+        connect(m_appLockerEditRuleButton, &QPushButton::clicked, this, [this]() {
+            // row：点击时冻结的唯一选中行，传给编辑函数作为目标规则。
+            const int row = singleSelectedRow(m_appLockerTable);
+            if (row >= 0)
+            {
+                editAppLockerRule(row);
+            }
+        });
+        connect(m_appLockerDeleteRuleButton, &QPushButton::clicked, this, [this]() {
+            // 删除函数读取当前行；这里先确认当前行就是唯一选中行。
+            if (singleSelectedRow(m_appLockerTable) >= 0)
+            {
+                deleteAppLockerRule();
+            }
+        });
         connect(m_appLockerTable, &QTableView::customContextMenuRequested, this, [this](const QPoint& localPosition) {
             showAppLockerContextMenu(localPosition);
         });
@@ -909,7 +1169,16 @@ namespace ks::misc
         actionLayout->setContentsMargins(0, 0, 0, 0);
         m_wdacEditButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_details.svg")), QStringLiteral("编辑策略 XML…"), actionRow);
         m_wdacEditButton->setToolTip(QStringLiteral("编辑 WDAC 源 XML；可选择编译并通过 CiTool 部署。部署前请确认策略经过验证。"));
+        // 新增、删除与表格右键菜单对应；编辑沿用左侧已有的“编辑策略 XML…”。
+        m_wdacAddPolicyButton = createTableActionIconButton(actionRow,
+            QStringLiteral(":/Icon/plus.svg"),
+            QStringLiteral("新建一个 WDAC 源策略 XML 草稿并打开编辑"));
+        m_wdacDeletePolicyButton = createTableActionIconButton(actionRow,
+            QStringLiteral(":/Icon/log_clear.svg"),
+            QStringLiteral("选择并删除一个 WDAC 源策略 XML，已部署的策略不会随之卸载"));
         actionLayout->addWidget(m_wdacEditButton);
+        actionLayout->addWidget(m_wdacAddPolicyButton);
+        actionLayout->addWidget(m_wdacDeletePolicyButton);
         actionLayout->addStretch(1);
         ks::ui::NormalizeToolbarRow(actionLayout);
 
@@ -931,6 +1200,9 @@ namespace ks::misc
         layout->addWidget(m_policyFileTable, 1);
         layout->addWidget(m_codeIntegrityEventTable, 1);
         connect(m_wdacEditButton, &QPushButton::clicked, this, [this]() { editWdacPolicy(); });
+        // 新增、删除按钮直接调用右键菜单使用的同一处理函数；两者都通过文件对话框选择目标，与选中行无关。
+        connect(m_wdacAddPolicyButton, &QPushButton::clicked, this, [this]() { addWdacPolicy(); });
+        connect(m_wdacDeletePolicyButton, &QPushButton::clicked, this, [this]() { deleteWdacPolicy(); });
         connect(m_policyFileTable, &QTableView::customContextMenuRequested, this, [this](const QPoint& localPosition) {
             showWdacContextMenu(localPosition);
         });
@@ -955,7 +1227,16 @@ namespace ks::misc
         actionLayout->setContentsMargins(0, 0, 0, 0);
         m_defenderEditButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_details.svg")), QStringLiteral("编辑选中项…"), actionRow);
         m_defenderEditButton->setToolTip(QStringLiteral("编辑表格当前选中的 Defender / ASR 配置。需要管理员权限，受篡改防护限制时系统会拒绝写入。"));
+        // 新增、删除与表格右键菜单对应；编辑沿用左侧已有的“编辑选中项…”。
+        m_defenderAddAsrButton = createTableActionIconButton(actionRow,
+            QStringLiteral(":/Icon/plus.svg"),
+            QStringLiteral("新增一条 ASR 规则，需要管理员权限"));
+        m_defenderDeleteButton = createTableActionIconButton(actionRow,
+            QStringLiteral(":/Icon/log_clear.svg"),
+            QStringLiteral("删除选中的 ASR 规则，或重置选中的配置项，执行前会确认"));
         actionLayout->addWidget(m_defenderEditButton);
+        actionLayout->addWidget(m_defenderAddAsrButton);
+        actionLayout->addWidget(m_defenderDeleteButton);
         actionLayout->addStretch(1);
         ks::ui::NormalizeToolbarRow(actionLayout);
 
@@ -965,11 +1246,22 @@ namespace ks::misc
         ks::ui::SetTableActionBarMode(m_defenderTable, ks::ui::TableActionBarMode::Compact);
         initializeTable(m_defenderTable, true);
         m_defenderTable->setContextMenuPolicy(Qt::CustomContextMenu);
+        // 选中行变化时同步编辑、删除按钮的可用状态。
+        bindTableActionState(m_defenderTable);
 
         layout->addWidget(m_defenderSummary, 0);
         layout->addWidget(actionRow, 0);
         layout->addWidget(m_defenderTable, 1);
         connect(m_defenderEditButton, &QPushButton::clicked, this, [this]() { editDefenderSetting(); });
+        // 新增、删除按钮直接调用右键菜单使用的同一处理函数。
+        connect(m_defenderAddAsrButton, &QPushButton::clicked, this, [this]() { addDefenderAsrRule(); });
+        connect(m_defenderDeleteButton, &QPushButton::clicked, this, [this]() {
+            // 删除函数读取当前行；这里先确认当前行就是唯一选中行。
+            if (singleSelectedRow(m_defenderTable) >= 0)
+            {
+                deleteDefenderSetting();
+            }
+        });
         connect(m_defenderTable, &QTableView::customContextMenuRequested, this, [this](const QPoint& localPosition) {
             showDefenderContextMenu(localPosition);
         });
@@ -1263,7 +1555,8 @@ namespace ks::misc
         if (m_exportButton != nullptr) m_exportButton->setEnabled(false);
         if (m_appLockerEditButton != nullptr) m_appLockerEditButton->setEnabled(false);
         if (m_wdacEditButton != nullptr) m_wdacEditButton->setEnabled(false);
-        if (m_defenderEditButton != nullptr) m_defenderEditButton->setEnabled(false);
+        // 写入计数已加一，动作行按钮（含 Defender 编辑）在这里统一禁用。
+        updateTableActionButtons();
         if (m_statusLabel != nullptr)
         {
             m_statusLabel->setText(QStringLiteral("状态: 正在%1…").arg(operationName));
@@ -1297,7 +1590,12 @@ namespace ks::misc
                 if (guardThis->m_exportButton != nullptr) guardThis->m_exportButton->setEnabled(!hasPendingMutation);
                 if (guardThis->m_appLockerEditButton != nullptr) guardThis->m_appLockerEditButton->setEnabled(!hasPendingMutation && guardThis->m_appLockerModuleAvailable);
                 if (guardThis->m_wdacEditButton != nullptr) guardThis->m_wdacEditButton->setEnabled(!hasPendingMutation);
-                if (guardThis->m_defenderEditButton != nullptr) guardThis->m_defenderEditButton->setEnabled(!hasPendingMutation);
+                // 动作行按钮（含 Defender 编辑）按写入计数和当前选中行恢复。
+                guardThis->updateTableActionButtons();
+                if (guardThis.isNull())
+                {
+                    return;
+                }
 
                 if (!succeeded)
                 {
@@ -1539,7 +1837,7 @@ namespace ks::misc
                 QMessageBox::information(
                     this,
                     QStringLiteral("编辑 AppLocker 规则"),
-                    QStringLiteral("右键表单只编辑路径规则。发布者和哈希规则请使用“编辑策略…”中的 XML 编辑器。"));
+                    QStringLiteral("这里只能编辑路径规则。发布者和哈希规则请使用“编辑策略…”中的 XML 编辑器。"));
                 editAppLockerPolicy();
                 return;
             }
@@ -2193,26 +2491,76 @@ namespace ks::misc
             return;
         }
 
+        // configuredAsrIds：打开弹窗时 Defender 表里已配置的 ASR 规则 GUID（小写），用于在下拉里标注“已配置”。
+        QSet<QString> configuredAsrIds;
+        if (m_snapshot)
+        {
+            for (const KeyValueRecord& record : m_snapshot->defenderRows)
+            {
+                const QString configuredId = asrRuleIdFromSettingName(record.nameText);
+                if (!configuredId.isEmpty())
+                {
+                    configuredAsrIds.insert(configuredId.toLower());
+                }
+            }
+        }
+
         QDialog dialog(this);
         dialog.setWindowTitle(QStringLiteral("新增 ASR 规则"));
         ks::ui::StyleSecondaryWindow(&dialog);
-        dialog.resize(620, 260);
+        dialog.resize(720, 260);
         // 左侧标签固定对齐；解释与提交操作不再挤在最后一行表单中。
         auto* rootLayout = new QVBoxLayout(&dialog);
         ks::ui::StyleSecondaryContentLayout(rootLayout);
         auto* formLayout = new QFormLayout();
         rootLayout->addLayout(formLayout);
-        auto* ruleIdEdit = new QLineEdit(&dialog);
-        ruleIdEdit->setPlaceholderText(QStringLiteral("输入 ASR 规则 GUID，例如 D4F..."));
+
+        // ruleIdCombo：可编辑下拉；列表项显示“中文规则名 · GUID”，选中后输入框只保留 GUID，也可手输未收录的 GUID。
+        auto* ruleIdCombo = new QComboBox(&dialog);
+        ruleIdCombo->setEditable(true);
+        // 手输内容按回车时不追加为新列表项，列表只保留官方规则。
+        ruleIdCombo->setInsertPolicy(QComboBox::NoInsert);
+        // 规则名较长：最小宽度按一个 GUID 的字符数计算，避免最长一项把弹窗撑宽；实际宽度随表单伸展。
+        ruleIdCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        ruleIdCombo->setMinimumContentsLength(36);
+        for (const AsrRuleCatalogEntry& entry : kAsrRuleCatalog)
+        {
+            // guidText：列表项携带的 GUID，选中后写入输入框。
+            const QString guidText = QString::fromLatin1(entry.guidText);
+            // itemText：先翻译规则名，再拼接 GUID；已配置的规则追加标注。
+            QString itemText = QStringLiteral("%1 · %2")
+                .arg(ks::i18n::sourceText(QString::fromUtf16(entry.chineseName)), guidText);
+            if (configuredAsrIds.contains(guidText))
+            {
+                itemText = ks::i18n::sourceText(QStringLiteral("%1（已配置）")).arg(itemText);
+            }
+            ruleIdCombo->addItem(itemText, guidText);
+            // 规则名较长时列表会截断，悬停显示完整文本。
+            ruleIdCombo->setItemData(ruleIdCombo->count() - 1, itemText, Qt::ToolTipRole);
+        }
+        // 初始不预选任何规则，输入框显示占位提示。
+        ruleIdCombo->setCurrentIndex(-1);
+        if (ruleIdCombo->lineEdit() != nullptr)
+        {
+            ruleIdCombo->lineEdit()->setPlaceholderText(QStringLiteral("从列表选择规则，或输入规则 GUID"));
+        }
+        // 用户从列表选中（点击、方向键、滚轮）后，把输入框内容换成该项的纯 GUID。
+        connect(ruleIdCombo, &QComboBox::activated, &dialog, [ruleIdCombo](const int index) {
+            if (index >= 0)
+            {
+                ruleIdCombo->setEditText(ruleIdCombo->itemData(index).toString());
+            }
+        });
+
         auto* actionCombo = new QComboBox(&dialog);
         actionCombo->addItem(QStringLiteral("禁用 (0)"), 0);
         actionCombo->addItem(QStringLiteral("阻止 (1)"), 1);
         actionCombo->addItem(QStringLiteral("审核 (2)"), 2);
         actionCombo->addItem(QStringLiteral("警告 (6)"), 6);
-        formLayout->addRow(QStringLiteral("ASR 规则 GUID"), ruleIdEdit);
+        formLayout->addRow(QStringLiteral("ASR 规则"), ruleIdCombo);
         formLayout->addRow(QStringLiteral("操作"), actionCombo);
         auto* hintLabel = new QLabel(
-            QStringLiteral("请输入 Microsoft 支持的 ASR 规则 GUID。程序会保留现有 ASR 规则并添加新项，需要管理员权限。"),
+            QStringLiteral("从列表选择规则，也可以输入列表里没有的规则 GUID。已有的 ASR 规则会保留。需要管理员权限。"),
             &dialog);
         hintLabel->setWordWrap(true);
         hintLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -2232,16 +2580,30 @@ namespace ks::misc
             return;
         }
 
-        const QUuid ruleUuid(ruleIdEdit->text().trimmed());
+        // ruleIdText：用户确认时输入框里的内容；从列表选中时已是纯 GUID，手输时原样保留。
+        const QString ruleIdText = ruleIdCombo->currentText().trimmed();
+        // guidPattern：从输入中取出标准 GUID；输入框残留“规则名 · GUID”整行文本时也能取到 GUID。
+        static const QRegularExpression guidPattern(
+            QStringLiteral("[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"));
+        const QRegularExpressionMatch guidMatch = guidPattern.match(ruleIdText);
+        const QUuid ruleUuid(guidMatch.hasMatch() ? guidMatch.captured(0) : ruleIdText);
         if (ruleUuid.isNull())
         {
-            QMessageBox::warning(this, QStringLiteral("新增 ASR 规则"), QStringLiteral("ASR 规则 GUID 格式无效。"));
+            QMessageBox::warning(this, QStringLiteral("新增 ASR 规则"),
+                QStringLiteral("无法识别输入的规则 GUID。请从列表选择规则，或检查 GUID 是否完整。"));
             return;
         }
+        // ruleGuidText：最终写入策略的 GUID 文本；ruleNameText：已收录时的中文规则名，用于确认框。
+        const QString ruleGuidText = ruleUuid.toString(QUuid::WithoutBraces);
+        const QString ruleNameText = asrRuleChineseName(ruleGuidText);
+        // ruleDisplayText：确认框里的规则描述，已收录时显示“规则名 (GUID)”。
+        const QString ruleDisplayText = ruleNameText.isEmpty()
+            ? ruleGuidText
+            : QStringLiteral("%1 (%2)").arg(ks::i18n::sourceText(ruleNameText), ruleGuidText);
         if (QMessageBox::warning(
             this,
             QStringLiteral("确认新增 ASR 规则"),
-            QStringLiteral("将新增 ASR 规则 %1。是否继续？").arg(ruleUuid.toString(QUuid::WithoutBraces)),
+            QStringLiteral("将新增 ASR 规则 %1。是否继续？").arg(ruleDisplayText),
             QMessageBox::Yes | QMessageBox::Cancel,
             QMessageBox::Cancel) != QMessageBox::Yes)
         {
@@ -3452,6 +3814,9 @@ namespace ks::misc
         if (!guard) return;
         if (m_exportButton) m_exportButton->setEnabled(m_pendingMutationCount == 0);
         if (!guard) return;
+        // AppLocker 模块可用状态可能刚更新，动作行按钮随之重新计算。
+        updateTableActionButtons();
+        if (!guard) return;
         presentVisibleSnapshot();
     }
 
@@ -3545,10 +3910,17 @@ namespace ks::misc
         {
             const bool defender = branch == 2;
             const auto rows = defender ? snapshot->defenderRows : snapshot->platformRows;
+            // detailTexts：说明列的展示文本；Defender 页把已收录 ASR 规则的说明换成规则名，字段列仍保留 GUID。
+            QStringList detailTexts;
+            detailTexts.reserve(rows.size());
+            for (const KeyValueRecord& item : rows)
+            {
+                detailTexts.push_back(defender ? defenderDetailDisplayText(item.nameText, item.detailText) : item.detailText);
+            }
             static_cast<ControlValueTableModel*>(defender ? m_defenderModel : m_platformModel)->replaceSnapshot(static_cast<int>(rows.size()),
-                [rows](int row, int column) {
+                [rows, detailTexts](int row, int column) {
                     const auto& item = rows.at(row);
-                    return column == 0 ? item.nameText : column == 1 ? item.valueText : item.detailText;
+                    return column == 0 ? item.nameText : column == 1 ? item.valueText : detailTexts.at(row);
                 });
             if (!current()) { finish(); return; }
             (defender ? m_defenderSummary : m_platformSummary)->setDocument(defender ? snapshot->defenderSummary : snapshot->platformSummary);

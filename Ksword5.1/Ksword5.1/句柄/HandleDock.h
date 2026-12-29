@@ -38,6 +38,7 @@ class QPushButton;
 class QShowEvent;
 class QSpinBox;
 class QTabWidget;
+class QTimer;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QVBoxLayout;
@@ -267,6 +268,9 @@ private:
         QString ruleName;
         bool enabled = true;
         QVector<std::size_t> rowIndices;
+        // visibleRowIndices：经搜索框过滤后仍显示的行下标；搜索为空时与 rowIndices 共享同一份数据。
+        // 树形摘要与分批加载只读这一份，导出仍使用完整的 rowIndices。
+        QVector<std::size_t> visibleRowIndices;
         std::size_t loadedCount = 0;
         QTreeWidgetItem* summaryItem = nullptr;
     };
@@ -279,6 +283,12 @@ private:
         std::unordered_map<std::uint16_t, std::string> typeNames;
         quint64 revision = 0;
         bool rebuild = true;
+        // searchKeyword：搜索框关键字（已去掉首尾空白），为空表示不按搜索过滤。
+        QString searchKeyword;
+        // searchOnly：true 时只重算搜索，直接复用 baseStates 中的规则命中，不重映射类型名、不重跑规则。
+        bool searchOnly = false;
+        // baseStates：searchOnly 时携带的当前规则命中快照；摘要项指针已清空，后台不会访问界面对象。
+        std::vector<HandleRuleMatchState> baseStates;
     };
     struct HandleFilterResult
     {
@@ -286,6 +296,12 @@ private:
         std::vector<HandleRuleMatchState> states;
         std::vector<QString> availableTypes;
         std::size_t totalMatches = 0;
+        // totalVisibleMatches：启用规则经搜索过滤后仍显示的结果总数。
+        std::size_t totalVisibleMatches = 0;
+        // searchKeyword：本轮结果实际使用的搜索关键字，应用后写回页面作为当前显示状态。
+        QString searchKeyword;
+        // searchOnly：本轮是否只重算搜索；为 true 时 availableTypes 未计算，应用时保留原类型列表。
+        bool searchOnly = false;
         quint64 revision = 0;
         bool rebuild = true;
     };
@@ -293,6 +309,51 @@ private:
         const ks::ui::AsyncOperationToken& token);
     bool applyHandleFilterResult(const HandleFilterResult& result, std::uint64_t ticket);
     void ensureHandleFilterProjection();
+
+    // submitHandleFilterRequest 作用：
+    // - 把当前完整快照、规则与搜索关键字打包后交给后台筛选控制器；
+    // - 规则筛选和搜索框共用同一个控制器与 revision，保证后提交的请求覆盖先提交的请求。
+    // 调用方法：applyLocalHandleFilters(bool) 与 applyHandleSearchText 调用。
+    // 传入 rebuildTable：结果到达后是否重建树；searchOnly：是否只重算搜索并复用现有规则命中。
+    // 传出：无（结果通过 applyHandleFilterResult 回填）。
+    void submitHandleFilterRequest(bool rebuildTable, bool searchOnly);
+
+    // applyHandleSearchText 作用：
+    // - 搜索框输入停顿后由单次定时器调用，按当前关键字刷新显示结果；
+    // - 规则结果已就绪时只重算搜索；规则结果仍在准备时改为整轮重算并带上新关键字。
+    // 调用方法：m_handleSearchDebounceTimer 超时、搜索框回车时调用。
+    // 传入/传出：无。
+    void applyHandleSearchText();
+
+    // currentHandleSearchKeyword 作用：读取搜索框当前文本并去掉首尾空白。
+    // 调用方法：提交筛选请求、判断是否需要重新搜索时调用。
+    // 传入：无。
+    // 传出：QString 关键字；搜索框不存在或为空时返回空字符串。
+    QString currentHandleSearchKeyword() const;
+
+    // filterRowIndicesBySearch 作用：
+    // - 在后台线程中把一组规则命中行下标按搜索关键字再过滤一次；
+    // - 关键字为空时直接返回原数组（隐式共享，不复制）。
+    // 调用方法：prepareHandleFilter 内部调用。
+    // 传入 rows：完整快照；rowIndices：规则命中下标；keyword：搜索关键字；token：取消令牌。
+    // 传出：仍匹配搜索的行下标；取消时返回已处理的部分结果，由调用方丢弃。
+    static QVector<std::size_t> filterRowIndicesBySearch(
+        const QVector<HandleRow>& rows,
+        const QVector<std::size_t>& rowIndices,
+        const QString& keyword,
+        const ks::ui::AsyncOperationToken& token);
+
+    // handleRowMatchesSearch 作用：
+    // - 判断单行句柄是否匹配搜索关键字（大小写不敏感）；
+    // - 匹配对象名/路径、对象类型、进程名；纯数字关键字额外匹配 PID，0x 开头关键字额外匹配句柄值。
+    // 调用方法：filterRowIndicesBySearch 在后台线程逐行调用。
+    // 传入 row：句柄行；keyword：关键字；keywordIsDecimal：是否纯数字；keywordHasHexPrefix：是否 0x 开头。
+    // 传出：true 表示匹配。
+    static bool handleRowMatchesSearch(
+        const HandleRow& row,
+        const QString& keyword,
+        bool keywordIsDecimal,
+        bool keywordHasHexPrefix);
     // initializeUi 作用：
     // - 创建页面布局与多 Tab 容器；
     // - 构建 Handle Table / Object Header / Object Type 三个页签。
@@ -518,7 +579,8 @@ private:
 
     // showHandleTableContextMenu 作用：
     // - 在句柄表上弹出右键菜单；
-    // - 只提供复制、跳转和刷新等只读动作。
+    // - 提供复制、跳转、刷新、逐行关闭，以及“只看此进程 / 返回已保存筛选器”临时筛选入口；
+    // - “只看此进程”在弹菜单前冻结本行 PID 与创建时间，点击后复用 focusProcessId 的临时 PID 筛选。
     // 调用方法：QTreeWidget::customContextMenuRequested 回调。
     // 传入 localPosition：表格局部坐标。
     // 传出：无。
@@ -721,6 +783,8 @@ private:
     QComboBox* m_enumModeCombo = nullptr;        // m_enumModeCombo：枚举模式下拉。
     QCheckBox* m_resolveNameCheckBox = nullptr;  // m_resolveNameCheckBox：是否开启对象名解析。
     QSpinBox* m_nameBudgetSpinBox = nullptr;     // m_nameBudgetSpinBox：对象名解析预算。
+    QLineEdit* m_handleSearchEdit = nullptr;     // m_handleSearchEdit：句柄结果搜索框，只过滤显示，不重新枚举、不改规则。
+    QTimer* m_handleSearchDebounceTimer = nullptr; // m_handleSearchDebounceTimer：搜索输入停顿后再提交的单次定时器。
     QLabel* m_statusLabel = nullptr;             // m_statusLabel：句柄刷新状态文本。
     QTreeWidget* m_tableWidget = nullptr;        // m_tableWidget：句柄列表表格。
     QWidget* m_objectHeaderPage = nullptr;       // m_objectHeaderPage：Object Header 页容器。
@@ -769,6 +833,9 @@ private:
     std::vector<HandleRuleMatchState> m_ruleMatchStates;
     std::vector<QString> m_availableHandleTypeList;
     std::size_t m_totalRuleMatchCount = 0;
+    std::size_t m_totalSearchVisibleCount = 0;   // m_totalSearchVisibleCount：启用规则经搜索过滤后仍显示的结果数。
+    QString m_handleSearchKeyword;               // m_handleSearchKeyword：当前树中结果实际对应的搜索关键字。
+    QString m_requestedHandleSearchKeyword;      // m_requestedHandleSearchKeyword：最近一次提交给后台的搜索关键字，用于跳过重复提交。
     std::size_t m_lastEnumeratedHandleCount = 0;
     std::size_t m_lastResolvedNameCount = 0;
     std::size_t m_lastObjectTypeMappedCount = 0;
