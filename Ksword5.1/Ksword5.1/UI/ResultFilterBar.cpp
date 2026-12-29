@@ -51,12 +51,9 @@ namespace ks::ui
                 segmentButtons.append(button);
                 const QString id = m_filters.at(index).id;
                 connect(button, &QPushButton::clicked, this, [this, id]() {
-                    if (m_currentId == id)
-                    {
-                        return;
-                    }
-                    m_currentId = id;
-                    emit currentFilterChanged(id);
+                    // 点击统一走 setCurrentFilter：分段控件绘制时优先读 ksword_segmented_selected 属性，
+                    // 只改 m_currentId 会让高亮停在旧标签上；setCurrentFilter 同步全部按钮的选中属性后再发信号。
+                    setCurrentFilter(id);
                 });
             }
             if (segmentButtons.size() >= 2)
