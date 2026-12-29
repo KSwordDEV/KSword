@@ -214,10 +214,16 @@ namespace ks::home
         switch (result.category)
         {
         case HealthCategory::ProcessSignature:
-            if (result.notice > 0)
+            // 签名校验失败（counters[1]）是可疑，排在前面；没有签名（counters[0]）只是提示。
+            if (result.counters[1] > 0)
+            {
+                presentation.level = ks::ui::VerdictLevel::Suspicious;
+                presentation.headline = tr(QStringLiteral("%1 个进程签名校验失败")).arg(result.counters[1]);
+            }
+            else if (result.counters[0] > 0)
             {
                 presentation.level = ks::ui::VerdictLevel::Notice;
-                presentation.headline = tr(QStringLiteral("%1 个进程无有效签名")).arg(result.notice);
+                presentation.headline = tr(QStringLiteral("%1 个进程无有效签名")).arg(result.counters[0]);
             }
             else
             {
@@ -225,6 +231,10 @@ namespace ks::home
                 presentation.headline = tr(QStringLiteral("未发现无签名进程"));
             }
             presentation.detail = checkedRangeText(result, tr(QStringLiteral("已检查 %1/%2 个进程")));
+            if (result.counters[1] > 0 && result.counters[0] > 0)
+            {
+                presentation.detail += QStringLiteral(" · ") + tr(QStringLiteral("另有 %1 个没有签名")).arg(result.counters[0]);
+            }
             break;
         case HealthCategory::HiddenProcessFast:
             if (result.attention > 0)
@@ -259,6 +269,16 @@ namespace ks::home
             {
                 presentation.detail += QStringLiteral(" · ") + tr(QStringLiteral("计划任务残留 %1")).arg(result.counters[3]);
             }
+            // 有扫描器无法进行或被截断的位置：结论不能显示成干净的完整结果，改为次要色并写明未检查的位置数。
+            if (result.unverifiable > 0)
+            {
+                if (result.attention == 0)
+                {
+                    presentation.level = ks::ui::VerdictLevel::Unverifiable;
+                    presentation.headline = tr(QStringLiteral("检查不完整"));
+                }
+                presentation.detail += QStringLiteral(" · ") + tr(QStringLiteral("%1 处位置无法检查")).arg(result.unverifiable);
+            }
             break;
         case HealthCategory::DriverSignature:
             if (result.attention > 0)
@@ -288,6 +308,8 @@ namespace ks::home
         {
         case HealthReason::UnsignedProcessImage:
             return tr(QStringLiteral("无签名"));
+        case HealthReason::ProcessUntrustedSignature:
+            return tr(QStringLiteral("签名不可信"));
         case HealthReason::HiddenFromProcessViews:
             return tr(QStringLiteral("视图差异"));
         case HealthReason::StartupHidden:
@@ -317,6 +339,8 @@ namespace ks::home
         {
         case HealthReason::UnsignedProcessImage:
             return tr(QStringLiteral("映像没有有效签名"));
+        case HealthReason::ProcessUntrustedSignature:
+            return tr(QStringLiteral("有签名但校验失败"));
         case HealthReason::HiddenFromProcessViews:
             return tr(QStringLiteral("只在部分进程视图中出现"));
         case HealthReason::StartupHidden:

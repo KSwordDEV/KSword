@@ -7948,6 +7948,10 @@
     "notification.copy.log_template": "%1\n%2\n%3\nFile: %4\nFunction: %5\nGUID: %6"
   },
   "source_translations": {
+    "%1 个进程签名校验失败": "%1 processes failed signature verification",
+    "%1 处位置无法检查": "%1 locations could not be checked",
+    "另有 %1 个没有签名": "%1 more unsigned",
+    "检查不完整": "Check incomplete",
     "%1 项可疑": "%1 suspicious",
     "以管理员身份重新扫描；仍无法检查时，这一类位置的结果不完整。": "Rescan as administrator. If it still cannot be checked, results for this location are incomplete.",
     "位置：%1": "Location: %1",

@@ -100,7 +100,7 @@ namespace ks::home
         }
 
         // runProcessSignatureCheck 作用：逐个进程读取映像路径并按路径去重做签名校验。
-        // counters[0]：无有效签名的进程数；unverifiable：路径读不到或校验未完成。
+        // counters[0]：没有签名的进程数（提示）；counters[1]：签名校验失败的进程数（可疑）；unverifiable：路径读不到或校验未完成。
         void runProcessSignatureCheck(HealthCheckReport& report, const ks::ui::AsyncOperationToken& token)
         {
             HealthCategoryResult& result = report.categories[CategoryIndex(HealthCategory::ProcessSignature)];
@@ -184,13 +184,27 @@ namespace ks::home
                     continue;
                 }
 
-                // 无有效签名：记为提示，并记下进程身份供“查看”打开进程详情。
-                ++result.notice; // 无签名进程是提示：单独计数，不计入需要关注。
-                ++result.counters[0];
+                // 两种情况分开计：
+                // - 没有签名（hasSignature=false）：提示，counters[0]，不计入需要关注；
+                // - 有签名但校验失败（损坏、证书不受信任、已吊销）：可疑，counters[1]，计入需要关注。
+                // 与进程页说明条的分级一致。
+                const bool signatureFailed = signature.hasSignature;
                 HealthFinding finding;
                 finding.category = HealthCategory::ProcessSignature;
-                finding.level = ks::ui::VerdictLevel::Notice;
-                finding.reason = HealthReason::UnsignedProcessImage;
+                if (signatureFailed)
+                {
+                    ++result.attention;
+                    ++result.counters[1];
+                    finding.level = ks::ui::VerdictLevel::Suspicious;
+                    finding.reason = HealthReason::ProcessUntrustedSignature;
+                }
+                else
+                {
+                    ++result.notice;
+                    ++result.counters[0];
+                    finding.level = ks::ui::VerdictLevel::Notice;
+                    finding.reason = HealthReason::UnsignedProcessImage;
+                }
                 finding.objectText = processObjectText(process.name, process.pid);
                 finding.locationText = path;
                 finding.target.dockKey = kDockProcess;

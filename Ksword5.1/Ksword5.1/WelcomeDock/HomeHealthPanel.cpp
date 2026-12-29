@@ -590,6 +590,14 @@ namespace ks::home
         {
             return;
         }
+        // 启动项检查不完整且没有可疑项时，改去“隐藏”分类页并显示全部：
+        // “无法检查”的扫描状态行在那里，选中后说明条会写明是哪一类位置没查完、怎么重新扫描。
+        const HealthCategoryResult& result = m_report.categories[static_cast<std::size_t>(index)];
+        if (category == HealthCategory::Startup && result.attention == 0 && result.unverifiable > 0)
+        {
+            emit navigationRequested(QStringLiteral("startup"), QStringLiteral("startup.tab.hidden"), QStringLiteral("all"));
+            return;
+        }
         const CategoryTarget& target = kCategoryTargets[index];
         emit navigationRequested(QString::fromLatin1(target.dockKey), QString::fromLatin1(target.pageId),
             QString::fromLatin1(target.filterId));

@@ -69,7 +69,8 @@ namespace ks::home
         StartupUntrustedSignature,// 启动项签名不可信。
         DriverInvalidSignature,   // 已加载驱动签名无效。
         KernelRiskEntry,          // 内核深度检查发现的风险条目（原因文本取自来源）。
-        StartupHiddenSuspect      // 启动项疑似隐藏（任务 API 不返回、重定向、未登记服务等）。
+        StartupHiddenSuspect,     // 启动项疑似隐藏（任务 API 不返回、重定向、未登记服务等）。
+        ProcessUntrustedSignature // 进程映像有签名但校验失败（损坏、证书不受信任、已吊销）。
     };
 
     // HealthNavigationTarget 作用：点“查看”时的去向。
