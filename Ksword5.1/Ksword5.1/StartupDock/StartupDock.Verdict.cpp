@@ -35,7 +35,8 @@ void StartupDock::initializeVerdictUi()
         {kFilterAttention, ks::i18n::sourceText(QStringLiteral("需关注")),
             ks::i18n::sourceText(QStringLiteral("签名不可信、映像劫持与隐藏项"))},
         {kFilterUntrusted, ks::i18n::sourceText(QStringLiteral("签名不可信")), QString()},
-        {kFilterHidden, ks::i18n::sourceText(QStringLiteral("隐藏")), QString()},
+        {kFilterHidden, ks::i18n::sourceText(QStringLiteral("隐藏")),
+            ks::i18n::sourceText(QStringLiteral("确认隐藏与疑似隐藏；无权读取的项不计入"))},
         {kFilterImageHijack, ks::i18n::sourceText(QStringLiteral("映像劫持")), QString()}
     });
     const int filterEditIndex = m_toolbarLayout->indexOf(m_filterEdit);
@@ -114,7 +115,10 @@ void StartupDock::refreshVerdictSummary()
     int total = 0;
     int attention = 0;
     int untrusted = 0;
-    int hidden = 0;
+    int hidden = 0;            // hidden：“隐藏”筛选标签计数（确认隐藏 + 疑似隐藏，不含权限受限）。
+    int hiddenConfirmed = 0;   // hiddenConfirmed：确认隐藏条数，页底摘要单独列出。
+    int hiddenSuspect = 0;     // hiddenSuspect：疑似隐藏条数，页底摘要单独列出。
+    int unverifiable = 0;      // unverifiable：权限受限与扫描状态行条数，页底摘要记为“无法检查”。
     int imageHijack = 0;
     int shown = 0;
     for (const StartupEntry& entry : m_entryList)
@@ -128,6 +132,14 @@ void StartupDock::refreshVerdictSummary()
         if (ks::startup_ui::StartupVerdictNeedsAttention(kind)) ++attention;
         if (kind == ks::startup_ui::StartupVerdictKind::Untrusted) ++untrusted;
         if (ks::startup_ui::StartupVerdictIsHidden(kind)) ++hidden;
+        if (kind == ks::startup_ui::StartupVerdictKind::Hidden) ++hiddenConfirmed;
+        if (kind == ks::startup_ui::StartupVerdictKind::HiddenSuspect) ++hiddenSuspect;
+        // 权限受限的条目照常列在隐藏项页，只是不计入“隐藏”。
+        if (kind == ks::startup_ui::StartupVerdictKind::Restricted
+            || kind == ks::startup_ui::StartupVerdictKind::ScanStatus)
+        {
+            ++unverifiable;
+        }
         if (kind == ks::startup_ui::StartupVerdictKind::ImageHijack) ++imageHijack;
         if (entryMatchesCurrentFilter(entry)) ++shown;
     }
@@ -154,8 +166,11 @@ void StartupDock::refreshVerdictSummary()
     summary.total = total;
     summary.attention = attention;
     if (untrusted > 0) summary.breakdown << ks::i18n::sourceText(QStringLiteral("签名不可信 %1")).arg(untrusted);
-    if (hidden > 0) summary.breakdown << ks::i18n::sourceText(QStringLiteral("隐藏 %1")).arg(hidden);
+    // 确认隐藏与疑似隐藏分开列出，避免把疑似项说成已确认；无法检查的条目单独计数。
+    if (hiddenConfirmed > 0) summary.breakdown << ks::i18n::sourceText(QStringLiteral("隐藏 %1")).arg(hiddenConfirmed);
+    if (hiddenSuspect > 0) summary.breakdown << ks::i18n::sourceText(QStringLiteral("疑似隐藏 %1")).arg(hiddenSuspect);
     if (imageHijack > 0) summary.breakdown << ks::i18n::sourceText(QStringLiteral("映像劫持 %1")).arg(imageHijack);
+    if (unverifiable > 0) summary.breakdown << ks::i18n::sourceText(QStringLiteral("无法检查 %1")).arg(unverifiable);
     summary.shown = shown;
     summary.sampledAt = m_lastRefreshFinishedAt;
     m_summaryLine->setSummary(summary);

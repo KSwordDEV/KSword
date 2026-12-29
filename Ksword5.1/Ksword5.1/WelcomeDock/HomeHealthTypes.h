@@ -14,6 +14,7 @@
 #include <QDateTime>
 #include <QString>
 #include <QVector>
+#include <QtGlobal>
 
 #include <array>
 #include <cstdint>
@@ -109,12 +110,39 @@ namespace ks::home
         int attention = 0;    // 需要关注的数量（只含可疑与高危，计入首页结论）。
         int notice = 0;       // 提示数量（无签名进程、计划任务残留等），单独显示，不计入需要关注。
         int unverifiable = 0; // 无法检查的数量（权限受限、路径缺失）。
-        // counters：类别专用计数，含义见各类别注释（如启动项：隐藏、映像劫持、签名不可信）。
-        std::array<int, 4> counters{};
+        // counters：类别专用计数，含义见各类别注释。
+        // 启动项：[0] 隐藏、[1] 映像劫持、[2] 签名不可信、[3] 计划任务残留、[4] 疑似隐藏、[5] 无权读取的计划任务。
+        std::array<int, 6> counters{};
         // flags：类别专用状态位（如系统防护：测试签名、调试模式、内核调试器、安全启动关闭）。
         std::uint32_t flags = 0;
         bool timedOut = false;          // 是否因时间预算用尽而提前停止。
         std::uint32_t win32Error = 0;   // 失败时的原始错误码（放在文案末尾）。
+        qint64 elapsedMs = 0;           // 本类别检查耗时毫秒，只用于日志与后续调优。
+    };
+
+    // StartupCounterSlot 作用：启动项类别 counters 的下标含义，生产端与呈现端共用，避免魔法数字。
+    enum StartupCounterSlot : int
+    {
+        StartupCounterHidden = 0,       // 确认隐藏。
+        StartupCounterImageHijack = 1,  // 映像劫持。
+        StartupCounterUntrusted = 2,    // 签名不可信。
+        StartupCounterResidue = 3,      // 计划任务残留（提示）。
+        StartupCounterHiddenSuspect = 4,// 疑似隐藏。
+        StartupCounterRestricted = 5    // 计划任务存在但当前账户无权读取（同时计入 unverifiable）。
+    };
+
+    // HealthCategoryProgress 作用：后台线程报告的单个类别进度，只含数字。
+    // - done/total：已完成量与总量，total <= 0 表示总量未知；
+    // - stageIndex/stageCount：分阶段类别（启动项）当前正在执行的阶段（从 0 开始）与阶段总数，-1 表示无；
+    // - stageId：类别自定义的阶段标识（启动项为 StartupEnumerationStage 的整数值），界面据此取阶段文字。
+    struct HealthCategoryProgress
+    {
+        HealthCategory category = HealthCategory::ProcessSignature; // 所属类别。
+        qint64 done = 0;      // 已完成量。
+        qint64 total = 0;     // 总量；<= 0 表示未知。
+        int stageIndex = -1;  // 正在执行的阶段序号（从 0 开始），-1 表示无阶段信息。
+        int stageCount = -1;  // 阶段总数，-1 表示无阶段信息。
+        int stageId = -1;     // 类别自定义阶段标识，-1 表示无。
     };
 
     // SystemProtectionFlags 作用：系统防护类别 flags 的位含义。

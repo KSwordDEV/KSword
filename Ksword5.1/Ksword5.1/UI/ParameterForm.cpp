@@ -783,7 +783,9 @@ namespace ks::ui
                 m_lastNaturalLabelWidth = natural;
                 for (const QPointer<ParameterForm>& peer : *m_labelGroup)
                 {
-                    if (!peer.isNull() && peer.data() != this)
+                    // 同组表单正在析构时，QWidget 先删除布局、后清空 QPointer；layout() 为空即跳过，
+                    // 避免经 m_layout 访问已释放的布局。
+                    if (!peer.isNull() && peer.data() != this && peer->layout() != nullptr)
                     {
                         peer->m_layout->invalidate();
                     }
@@ -802,7 +804,8 @@ namespace ks::ui
         int natural = 0;
         for (const QPointer<ParameterForm>& peer : *m_labelGroup)
         {
-            if (!peer.isNull())
+            // 析构中的同组表单布局已删除（layout() 为空），不再读取其标签宽度。
+            if (!peer.isNull() && peer->layout() != nullptr)
             {
                 natural = qMax(natural, peer->m_layout->ownNaturalLabelWidth());
             }

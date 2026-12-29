@@ -5647,6 +5647,9 @@ MainWindow::MainWindow(
         });
     m_mouselessNavigation->setEnabled(m_currentAppearanceSettings.startupMouselessEnabled);
 
+    // 新手引导：Dock 与标题栏都已创建，此时创建引导对象并安装首次显示/激活钩子（实现见 MainWindow.FirstRunTour.cpp）。
+    initFeatureTours();
+
     // 记录初始化完成日志，方便用户在“日志输出”面板直接看到结果。
     // 注意：使用 kLogEvent，避免与 QObject::event 命名冲突。
     kLogEvent readyEvent;
@@ -8293,6 +8296,18 @@ void MainWindow::initMenus()
     languageManager.bindText(pluginAction, QStringLiteral("menu.plugins"), QStringLiteral("插件管理"));
     connect(pluginAction, &QAction::triggered, this, [this]() { ks::plugin_host::showPluginManager(this); });
 
+    // 新手引导：重播首次运行的聚光灯引导（忽略已记录版本）；实现见 MainWindow.FirstRunTour.cpp。
+    // 排到下一轮事件循环再开始，等菜单完全收起、焦点归还后再把焦点移入引导气泡。
+    QAction* const featureTourAction = m_optionsMenu->addAction(QStringLiteral("新手引导"));
+    languageManager.bindText(featureTourAction, QStringLiteral("menu.feature_tour"), QStringLiteral("新手引导"));
+    connect(featureTourAction, &QAction::triggered, this, [this]()
+        {
+            QTimer::singleShot(0, this, [this]()
+                {
+                    startFirstRunTour(true);
+                });
+        });
+
     m_optionsMenu->addSeparator();
 
     QAction* const licenseAction = m_optionsMenu->addAction(QStringLiteral("许可证"));
@@ -8498,6 +8513,7 @@ void MainWindow::initMenus()
     // 菜单项稳定名称：功能目录与全局搜索按名称定位这些菜单项（只展开并高亮，不直接执行）。
     settingsAction->setObjectName(QStringLiteral("ksMenuSettingsAction"));
     pluginAction->setObjectName(QStringLiteral("ksMenuPluginManagerAction"));
+    featureTourAction->setObjectName(QStringLiteral("ksMenuFeatureTourAction"));
     kernelHookWizardAction->setObjectName(QStringLiteral("ksMenuKernelHookWizardAction"));
     rescueAction->setObjectName(QStringLiteral("ksMenuRescueAction"));
     secureDeskAction->setObjectName(QStringLiteral("ksMenuSecureDeskAction"));
@@ -9107,6 +9123,8 @@ void MainWindow::initPrivilegeStatusButtons()
 
     // 权限状态组在 Dock 布局恢复后挂到主功能 Tab 栏右侧；初始化期先由主窗口托管。
     m_privilegeButtonContainer = new QWidget(this);
+    // 稳定名称：新手引导按名称定位这一排权限与驱动状态按钮。
+    m_privilegeButtonContainer->setObjectName(QStringLiteral("ksPrivilegeStatusRow"));
     m_privilegeButtonContainer->setProperty("ksword_keyboard_region", true);
     m_privilegeButtonContainer->setProperty("ksword_keyboard_region_name", QStringLiteral("权限状态"));
     m_privilegeButtonContainer->setProperty("ksword_keyboard_region_order", 50);
@@ -10872,12 +10890,21 @@ bool MainWindow::stopR0DriverService(const bool suppressErrorDialog)
         m_r0StatusButton->setEnabled(false);
     }
 
+    // r0StopProgressPid 用途：停驱在线程池里可能等待数十秒，登记一张不定进度的任务卡片，
+    // 让用户看到仍在进行；卡片归主窗口所有（主窗口销毁时自动移除），结束时按真实结论提交成功或失败。
+    const int r0StopProgressPid = kPro.add(this, "停止 R0 驱动", "正在停止驱动服务");
+    kPro.set(r0StopProgressPid, "正在停止驱动服务", 0, kProgress::kIndeterminateProgress);
+
     // guardedSelf 用途：后台任务可能晚于主窗口销毁，回投前必须验证生命周期。
     const QPointer<MainWindow> guardedSelf(this);
     dispatchR0ServiceStopToWorker(
-        [guardedSelf, suppressErrorDialog](const R0ServiceOperationOutcome& operationOutcome)
+        [guardedSelf, suppressErrorDialog, r0StopProgressPid](const R0ServiceOperationOutcome& operationOutcome)
         {
             g_r0ServiceOperationInFlight.store(false);
+            // 先结束任务卡片：主窗口已销毁时任务早已随 owner 移除，finish 只会返回 false。
+            kPro.finish(r0StopProgressPid,
+                operationOutcome.succeeded ? kProgressState::Success : kProgressState::Failure,
+                operationOutcome.succeeded ? "已完成" : "失败");
             if (guardedSelf == nullptr)
             {
                 return;
@@ -11147,13 +11174,22 @@ bool MainWindow::startR0DriverService(const bool suppressPrivilegeElevationPromp
         m_r0StatusButton->setEnabled(false);
     }
 
+    // r0StartProgressPid 用途：SCM 创建、配置、启动并等待运行态可能持续数十秒，登记一张不定进度的任务卡片，
+    // 让用户看到仍在进行；卡片归主窗口所有（主窗口销毁时自动移除），结束时按真实结论提交成功或失败。
+    const int r0StartProgressPid = kPro.add(this, "启用 R0", "正在启动驱动服务");
+    kPro.set(r0StartProgressPid, "正在启动驱动服务", 0, kProgress::kIndeterminateProgress);
+
     // guardedSelf 用途：后台任务可能晚于主窗口销毁，回投前必须验证生命周期。
     const QPointer<MainWindow> guardedSelf(this);
     dispatchR0ServiceStartToWorker(
         nativeDriverPath,
-        [guardedSelf, suppressPrivilegeElevationPrompt](const R0ServiceOperationOutcome& operationOutcome)
+        [guardedSelf, suppressPrivilegeElevationPrompt, r0StartProgressPid](const R0ServiceOperationOutcome& operationOutcome)
         {
             g_r0ServiceOperationInFlight.store(false);
+            // 先结束任务卡片：主窗口已销毁时任务早已随 owner 移除，finish 只会返回 false。
+            kPro.finish(r0StartProgressPid,
+                operationOutcome.succeeded ? kProgressState::Success : kProgressState::Failure,
+                operationOutcome.succeeded ? "已完成" : "失败");
             if (guardedSelf == nullptr)
             {
                 return;

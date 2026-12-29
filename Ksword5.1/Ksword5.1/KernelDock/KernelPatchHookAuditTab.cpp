@@ -3,8 +3,10 @@
 
 #include "KernelPatchHookAuditTab.h"
 #include "KernelDock.h"
+#include "KernelScanProgress.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/KernelDisassemblyDialog.h"
 #include "../UI/MainWindowNavigation.h"
 #include "../UI/PageControlStyle.h"
@@ -38,6 +40,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <array>
 #include <thread>
 
 using ksword::kernel_dock_internal::kernelText;
@@ -70,7 +73,80 @@ namespace
         return item;
     }
 
+    // kAuditStageCount：统一审计依次执行的子扫描阶段数（Inline、IAT/EAT、SSDT、ObjectType、驱动完整性）。
+    constexpr int kAuditStageCount = 5;
 
+    // auditStageSource 作用：返回某个子扫描阶段的中文源文，供进度行在 UI 线程翻译。
+    // 调用方式：工作线程报告阶段时调用；只构造固定字面量，不访问语言管理器。
+    // 传入：stageIndex 为从 0 开始的阶段序号。
+    // 返回：阶段说明源文。
+    QString auditStageSource(const int stageIndex)
+    {
+        switch (stageIndex)
+        {
+        case 0:
+            return QStringLiteral("正在扫描 Inline Hook");
+        case 1:
+            return QStringLiteral("正在扫描 IAT/EAT");
+        case 2:
+            return QStringLiteral("正在扫描 SSDT 与 ShadowSSDT");
+        case 3:
+            return QStringLiteral("正在扫描 ObjectType 方法");
+        default:
+            return QStringLiteral("正在检查驱动完整性");
+        }
+    }
+
+    // auditStageName 作用：返回阶段短名，复用审计类别名称，只在 UI 线程调用。
+    // 传入：stageIndex 为从 0 开始的阶段序号。
+    // 返回：当前语言下的阶段短名。
+    QString auditStageName(const int stageIndex)
+    {
+        switch (stageIndex)
+        {
+        case 0:
+            return audit::CategoryText(audit::Category::Inline);
+        case 1:
+            return audit::CategoryText(audit::Category::Iat)
+                + QLatin1Char('/')
+                + audit::CategoryText(audit::Category::Eat);
+        case 2:
+            return audit::CategoryText(audit::Category::Ssdt)
+                + QLatin1Char('/')
+                + audit::CategoryText(audit::Category::ShadowSsdt);
+        case 3:
+            return audit::CategoryText(audit::Category::ObjectType);
+        default:
+            return audit::CategoryText(audit::Category::Integrity);
+        }
+    }
+
+    // stageFindingSummary 作用：把已完成阶段的可疑项数量拼成扫描中的状态文字。
+    // 调用方式：UI 线程收到某阶段完成通知后调用。
+    // 传入：counts 为按阶段序号保存的数量，-1 表示该阶段尚未跑完。
+    // 返回：例如“已完成：Inline Hook 发现 3 项  IAT/EAT 发现 0 项”；没有完成的阶段时返回空串。
+    QString stageFindingSummary(const std::vector<int>& counts)
+    {
+        // 逐个阶段拼接短语，未跑完的阶段跳过。
+        QStringList parts;
+        for (int stageIndex = 0; stageIndex < static_cast<int>(counts.size()); ++stageIndex)
+        {
+            if (counts[static_cast<std::size_t>(stageIndex)] < 0)
+            {
+                continue;
+            }
+            parts << ks::i18n::sourceText(QStringLiteral("%1 发现 %2 项"))
+                .arg(auditStageName(stageIndex))
+                .arg(counts[static_cast<std::size_t>(stageIndex)]);
+        }
+
+        // 没有已完成阶段时让调用方保留原状态文字。
+        if (parts.isEmpty())
+        {
+            return QString();
+        }
+        return ks::i18n::sourceText(QStringLiteral("已完成：%1")).arg(parts.join(QStringLiteral("  ")));
+    }
 }
 
 // ----------------------------------------------------------------
@@ -204,6 +280,10 @@ void KernelPatchHookAuditTab::initializeUi()
     statusRow->addWidget(m_statusLabel, 1);
     rootLayout->addLayout(statusRow);
 
+    // 阶段进度行：放在状态行下方，默认隐藏不占位；取消沿用工具栏的取消按钮，不再重复一个。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    rootLayout->addWidget(m_progressStrip);
+
     // --- 结果表格 ---
     m_resultTable = new ks::ui::VisibleTableWidget(this);
     ks::ui::SetTableRowFilterBusinessOwnership(m_resultTable, ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
@@ -306,35 +386,78 @@ void KernelPatchHookAuditTab::startFullAudit()
             "kernel.patch_hook_audit.status.scanning",
             QStringLiteral("正在扫描……")));
 
+    // 阶段进度：清空上一轮的分阶段计数，进度行从第一阶段开始；总量未知时按已完成阶段比例显示。
+    m_stageFindingCounts.assign(static_cast<std::size_t>(kAuditStageCount), -1);
+    const std::uint64_t progressGeneration =
+        ksword::kernel_progress::beginStripRun(m_progressStrip, auditStageSource(0), 0);
+    ksword::kernel_progress::ThrottledProgressRelay progressRelay(
+        m_progressStrip,
+        progressGeneration,
+        kAuditStageCount);
+
     // QPointer 防止 widget 被提前销毁。
     const QPointer<KernelPatchHookAuditTab> safeThis(this);
     auto cancelFlag = m_cancelFlag;
 
-    std::thread([safeThis, cancelFlag]()
+    std::thread([safeThis, cancelFlag, progressRelay, progressGeneration]() mutable
     {
         std::vector<AuditEntry> results;
         std::vector<audit::QueryIssue> issues; // 保留子查询失败和覆盖缺口。
 
-        // 依次执行各子扫描——中途检查取消标志。
-        if (!cancelFlag->load())
+        // SubScanFunction：子扫描函数的统一签名（static 成员，不访问页面对象）。
+        using SubScanFunction = void (*)(
+            std::vector<AuditEntry>&,
+            const std::shared_ptr<std::atomic_bool>&,
+            std::vector<audit::QueryIssue>&);
+        // subScans：按原有顺序排列的子扫描，下标与 auditStageSource 的阶段序号一致。
+        const std::array<SubScanFunction, kAuditStageCount> subScans{
+            &KernelPatchHookAuditTab::scanInlineHooks,
+            &KernelPatchHookAuditTab::scanIatEatHooks,
+            &KernelPatchHookAuditTab::scanSsdtEntries,
+            &KernelPatchHookAuditTab::scanObjectTypeProcedures,
+            &KernelPatchHookAuditTab::scanDriverIntegrity
+        };
+
+        // 依次执行各子扫描——中途检查取消标志；每阶段开始前报告阶段，结束后送回本阶段发现数量。
+        for (int stageIndex = 0; stageIndex < kAuditStageCount; ++stageIndex)
         {
-            scanInlineHooks(results, cancelFlag, issues);
-        }
-        if (!cancelFlag->load())
-        {
-            scanIatEatHooks(results, cancelFlag, issues);
-        }
-        if (!cancelFlag->load())
-        {
-            scanSsdtEntries(results, cancelFlag, issues);
-        }
-        if (!cancelFlag->load())
-        {
-            scanObjectTypeProcedures(results, cancelFlag, issues);
-        }
-        if (!cancelFlag->load())
-        {
-            scanDriverIntegrity(results, cancelFlag, issues);
+            if (cancelFlag->load())
+            {
+                continue;
+            }
+            progressRelay.report(0, 0, auditStageSource(stageIndex), stageIndex);
+            const std::size_t countBefore = results.size();
+            subScans[static_cast<std::size_t>(stageIndex)](results, cancelFlag, issues);
+
+            // 被取消打断的阶段不报告数量，避免把不完整的计数当作该阶段结果。
+            if (cancelFlag->load())
+            {
+                continue;
+            }
+            const int stageFindings = static_cast<int>(results.size() - countBefore);
+            QMetaObject::invokeMethod(qApp,
+                [safeThis, progressGeneration, stageIndex, stageFindings]()
+                {
+                    // 页面已销毁或本轮已被取代时丢弃这次阶段通知。
+                    if (safeThis == nullptr
+                        || !safeThis->m_scanning
+                        || !ksword::kernel_progress::isStripRunCurrent(safeThis->m_progressStrip, progressGeneration))
+                    {
+                        return;
+                    }
+                    if (stageIndex < static_cast<int>(safeThis->m_stageFindingCounts.size()))
+                    {
+                        safeThis->m_stageFindingCounts[static_cast<std::size_t>(stageIndex)] = stageFindings;
+                    }
+
+                    // 扫描中的状态行显示已完成阶段各自的发现数量。
+                    const QString summary = stageFindingSummary(safeThis->m_stageFindingCounts);
+                    if (!summary.isEmpty())
+                    {
+                        safeThis->m_statusLabel->setText(summary);
+                    }
+                },
+                Qt::QueuedConnection);
         }
 
         // 按风险等级排序：Critical 在前。
@@ -348,12 +471,14 @@ void KernelPatchHookAuditTab::startFullAudit()
 
         // 回到 UI 线程提交结果。
         QMetaObject::invokeMethod(qApp,
-            [safeThis, data = std::move(results), issues = std::move(issues), wasCancelled]()
+            [safeThis, data = std::move(results), issues = std::move(issues), wasCancelled, progressGeneration]()
             {
                 if (safeThis == nullptr)
                 {
                     return;
                 }
+                // 完成、取消或部分失败都先结束本轮阶段进度行。
+                ksword::kernel_progress::finishStripRun(safeThis->m_progressStrip, progressGeneration);
                 safeThis->m_allEntries = std::move(data);
                 safeThis->m_scanning = false;
                 safeThis->m_scanButton->setEnabled(true);
@@ -422,6 +547,12 @@ void KernelPatchHookAuditTab::cancelAudit()
     if (m_cancelFlag != nullptr)
     {
         m_cancelFlag->store(true);
+    }
+
+    // 正在进行的单次查询无法中断：进度行提示会在当前查询结束后停止。
+    if (m_scanning && m_progressStrip != nullptr && m_progressStrip->isActive())
+    {
+        m_progressStrip->setStage(QStringLiteral("正在取消，等待当前查询结束"));
     }
 }
 

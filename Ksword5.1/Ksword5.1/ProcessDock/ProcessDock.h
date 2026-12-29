@@ -84,6 +84,8 @@ class CodeEditorWidget;
 class ProcessDetailWindow;
 class ProcessActivityChartWidget;
 class ProcessActivityTimelineSlider;
+class ProcessCreatePage;          // “创建进程”参数页（ProcessCreatePage.h）。
+class ProcessBatchActionProgress; // 批量进程动作页内进度（ProcessBatchActionProgress.h）。
 
 namespace ks::process
 {
@@ -663,7 +665,6 @@ private:
     void applyRefreshIntervalInput();
     int tableRefreshIntervalMillisecondsFromInput() const;
     void applyTableRefreshIntervalInput();
-    void initializeCreateProcessConnections();
     // showProcessSettingsDialog：打开进程列表的集中设置窗口；窗口复用已有控件，设置即时生效。
     void showProcessSettingsDialog();
     void ensureDetectionPane();
@@ -1199,21 +1200,11 @@ private:
     bool invokeMainWindowPidSlot(const char* methodName, std::uint32_t pid) const;
     bool invokeMainWindowPidListSlot(const char* methodName, const QString& pidListText) const;
     void connectDetailWindowNavigation(ProcessDetailWindow* detailWindow);
-    ks::process::CreateProcessRequest buildCreateProcessRequestFromUi(bool* buildOk, QString* errorTextOut) const;
-    // buildTokenPrivilegeEditRequestFromUi 作用：
-    // - 只读取 Token 模式和特权表字段，不解析 CreateProcessW 其它输入；
-    // - 用于“仅应用令牌调整”按钮，避免无关创建参数阻断调权操作；
-    // - 返回值：true 表示 requestOut 已填充 Token 相关字段，false 表示 errorTextOut 保存失败原因。
-    bool buildTokenPrivilegeEditRequestFromUi(ks::process::CreateProcessRequest* requestOut, QString* errorTextOut) const;
+    // executeCreateProcessRequest：读取创建进程页参数，令牌模式先校验来源进程身份，再在线程池调用 LaunchProcess。
+    // executeApplyTokenPrivilegeEditsOnly：只按令牌来源与特权表调整令牌，不创建进程。
+    // 两者的表单读取、结果日志与进度显示都在 ProcessCreatePage 中完成。
     void executeCreateProcessRequest();
     void executeApplyTokenPrivilegeEditsOnly();
-    void appendCreateResultLine(const QString& lineText);
-    void browseCreateProcessApplicationPath();
-    void browseCreateProcessCurrentDirectory();
-    void resetCreateProcessForm();
-    void bindBitmaskEditor(QLineEdit* valueEdit, std::vector<QCheckBox*>* checkBoxList, const QString& fieldDisplayName);
-    void syncEditValueFromBitmaskChecks(QLineEdit* valueEdit, const std::vector<QCheckBox*>* checkBoxList);
-    void syncBitmaskChecksFromEditValue(QLineEdit* valueEdit, const std::vector<QCheckBox*>* checkBoxList, const QString& fieldDisplayName);
     static std::string buildRulerPrefix(int depth);
     static int toColumnIndex(TableColumn column);
     static int toThreadColumnIndex(ThreadTableColumn column);
@@ -1286,8 +1277,9 @@ private:
     QWidget* m_processListPage = nullptr;     // “进程列表”页容器。
     QVBoxLayout* m_processPageLayout = nullptr; // 进程页主布局。
     bool m_createProcessInProgress = false; // GUI-owned accepted launch gate; completion only clears on GUI.
-    QWidget* m_createProcessPage = nullptr;   // “创建进程”页容器。
-    QVBoxLayout* m_createProcessPageLayout = nullptr; // 创建页主布局。
+    QWidget* m_createProcessPage = nullptr;   // “创建进程”页容器（即 m_createProcessForm，供导航登记使用）。
+    ProcessCreatePage* m_createProcessForm = nullptr; // “创建进程”参数页：字段、结果日志与进度行。
+    ProcessBatchActionProgress* m_processBatchActionProgress = nullptr; // 批量进程动作的页内进度（归进程列表页所有）。
     QWidget* m_threadPage = nullptr;          // “线程列表”页容器。
     QVBoxLayout* m_threadPageLayout = nullptr; // 线程页主布局。
     QWidget* m_crossViewPage = nullptr;       // “Cross-View”页容器。
@@ -1409,76 +1401,7 @@ private:
     QTableWidget* m_threadCrossViewTable = nullptr; // 线程来源矩阵表。
     ks::ui::StructuredFieldView* m_crossViewDetailEdit = nullptr; // Cross-View 原生结构详情，只读。
 
-    // ======== 创建进程页 - 通用参数 ========
-    QComboBox* m_createMethodCombo = nullptr; // CreateProcessW / Token 路径。
-    QLineEdit* m_applicationNameEdit = nullptr;
-    QPushButton* m_applicationBrowseButton = nullptr;
-    QCheckBox* m_useApplicationNameCheck = nullptr;
-    QLineEdit* m_commandLineEdit = nullptr;
-    QCheckBox* m_useCommandLineCheck = nullptr;
-    QLineEdit* m_currentDirectoryEdit = nullptr;
-    QPushButton* m_currentDirectoryBrowseButton = nullptr;
-    QCheckBox* m_useCurrentDirectoryCheck = nullptr;
-    QPlainTextEdit* m_environmentEditor = nullptr;
-    QCheckBox* m_useEnvironmentCheck = nullptr;
-    QCheckBox* m_environmentUnicodeCheck = nullptr;
-    QCheckBox* m_inheritHandleCheck = nullptr;
-    QLineEdit* m_creationFlagsEdit = nullptr;
-    std::vector<QCheckBox*> m_creationFlagChecks; // dwCreationFlags 勾选集合。
-
-    // ======== 创建进程页 - SECURITY_ATTRIBUTES ========
-    QCheckBox* m_useProcessSecurityCheck = nullptr;
-    QLineEdit* m_processSecurityLengthEdit = nullptr;
-    QLineEdit* m_processSecurityDescriptorEdit = nullptr;
-    QCheckBox* m_processSecurityInheritCheck = nullptr;
-    QCheckBox* m_useThreadSecurityCheck = nullptr;
-    QLineEdit* m_threadSecurityLengthEdit = nullptr;
-    QLineEdit* m_threadSecurityDescriptorEdit = nullptr;
-    QCheckBox* m_threadSecurityInheritCheck = nullptr;
-
-    // ======== 创建进程页 - STARTUPINFOW ========
-    QCheckBox* m_useStartupInfoCheck = nullptr;
-    QLineEdit* m_siCbEdit = nullptr;
-    QLineEdit* m_siReservedEdit = nullptr;
-    QLineEdit* m_siDesktopEdit = nullptr;
-    QLineEdit* m_siTitleEdit = nullptr;
-    QLineEdit* m_siXEdit = nullptr;
-    QLineEdit* m_siYEdit = nullptr;
-    QLineEdit* m_siXSizeEdit = nullptr;
-    QLineEdit* m_siYSizeEdit = nullptr;
-    QLineEdit* m_siXCountCharsEdit = nullptr;
-    QLineEdit* m_siYCountCharsEdit = nullptr;
-    QLineEdit* m_siFillAttributeEdit = nullptr;
-    QLineEdit* m_siFlagsEdit = nullptr;
-    std::vector<QCheckBox*> m_startupFillAttributeChecks; // STARTUPINFO.dwFillAttribute 勾选集合。
-    std::vector<QCheckBox*> m_startupFlagChecks; // STARTUPINFO.dwFlags 勾选集合。
-    QLineEdit* m_siShowWindowEdit = nullptr;
-    QLineEdit* m_siCbReserved2Edit = nullptr;
-    QLineEdit* m_siReserved2PtrEdit = nullptr;
-    QLineEdit* m_siStdInputEdit = nullptr;
-    QLineEdit* m_siStdOutputEdit = nullptr;
-    QLineEdit* m_siStdErrorEdit = nullptr;
-
-    // ======== 创建进程页 - PROCESS_INFORMATION ========
-    QCheckBox* m_useProcessInfoCheck = nullptr;
-    QLineEdit* m_piProcessHandleEdit = nullptr;
-    QLineEdit* m_piThreadHandleEdit = nullptr;
-    QLineEdit* m_piPidEdit = nullptr;
-    QLineEdit* m_piTidEdit = nullptr;
-
-    // ======== 创建进程页 - Token 路径 ========
-    QLineEdit* m_tokenSourcePidEdit = nullptr;
-    QLineEdit* m_tokenDesiredAccessEdit = nullptr;
-    QCheckBox* m_tokenDuplicatePrimaryCheck = nullptr;
-    std::vector<QCheckBox*> m_tokenDesiredAccessChecks; // Token DesiredAccess 勾选集合。
-    QTableWidget* m_tokenPrivilegeTable = nullptr;
-    QPushButton* m_applyTokenPrivilegeButton = nullptr;
-    QPushButton* m_resetTokenPrivilegeButton = nullptr;
-
-    // ======== 创建进程页 - 操作与输出 ========
-    QPushButton* m_launchProcessButton = nullptr;
-    QPushButton* m_resetCreateFormButton = nullptr;
-    QPlainTextEdit* m_createResultOutput = nullptr;
+    // 创建进程页的全部字段已移入 ProcessCreatePage（见 m_createProcessForm）。
 
     // ======== 刷新调度 ========
     bool m_processTableProjectionPending = false; // 隐藏期间数据更新，重显只投影最后状态。

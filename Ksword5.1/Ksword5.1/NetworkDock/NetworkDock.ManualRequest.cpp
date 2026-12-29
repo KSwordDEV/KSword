@@ -1,6 +1,47 @@
 #include "NetworkDock.InternalCommon.h"
+#include "NetworkDock.ManualRequestForm.h"
+
+#include "../UI/EnumValueCombo.h"
+#include "../UI/FlagMaskEditor.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/ParameterWorkspace.h"
 
 using namespace network_dock_detail;
+
+namespace
+{
+    // readManualEnumValue：读取命名取值下拉的当前值，并按旧版 32 位无符号解析后转 int 的规则换算。
+    // 输入：combo 目标下拉；valueOut 输出值。输出：下拉文字合法时返回 true。
+    // 说明：下拉的原始数字范围已限定为 0 到 0xFFFFFFFF，与旧版文本框的解析上限一致。
+    bool readManualEnumValue(const ks::ui::EnumValueCombo* combo, int& valueOut)
+    {
+        if (combo == nullptr)
+        {
+            return false;
+        }
+        bool valueOk = false;
+        const qint64 rawValue = combo->value(&valueOk);
+        if (!valueOk || rawValue < 0 || rawValue > static_cast<qint64>(0xFFFFFFFFLL))
+        {
+            return false;
+        }
+        valueOut = static_cast<int>(static_cast<std::uint32_t>(rawValue));
+        return true;
+    }
+
+    // readManualFlagValue：读取位标志编辑器的当前值；原始框文字不合法时返回 false。
+    // 输入：editor 目标编辑器；valueOut 输出 32 位标志值。输出：是否合法。
+    bool readManualFlagValue(const ks::ui::FlagMaskEditor* editor, std::uint32_t& valueOut)
+    {
+        if (editor == nullptr || !editor->isValid() || editor->value() > 0xFFFFFFFFULL)
+        {
+            return false;
+        }
+        valueOut = static_cast<std::uint32_t>(editor->value());
+        return true;
+    }
+}
+
 void NetworkDock::executeManualRequest()
 {
     // 并发门控：
@@ -39,11 +80,30 @@ void NetworkDock::executeManualRequest()
         m_manualReceiveFlagsEdit == nullptr ||
         m_manualReceiveAfterSendCheck == nullptr ||
         m_manualReceiveMaxBytesSpin == nullptr ||
-        m_manualShutdownSendCheck == nullptr)
+        m_manualShutdownSendCheck == nullptr ||
+        m_manualRequestForm == nullptr ||
+        m_manualRequestForm->addressFamilyCombo == nullptr ||
+        m_manualRequestForm->socketTypeCombo == nullptr ||
+        m_manualRequestForm->protocolCombo == nullptr ||
+        m_manualRequestForm->socketFlagsEditor == nullptr ||
+        m_manualRequestForm->sendFlagsEditor == nullptr ||
+        m_manualRequestForm->receiveFlagsEditor == nullptr)
     {
         s_manualRequestInFlight.store(false);
         return;
     }
+
+    // form：请求构造页的类型化共享控件（命名取值下拉、位标志编辑器、进度行）。
+    NetworkManualRequestForm* const form = m_manualRequestForm;
+
+    // revealFoldedSection：出错字段位于折叠分区时先展开，用户关闭提示后能直接看到标红的字段。
+    const auto revealFoldedSection = [](QGroupBox* const foldedGroup)
+        {
+            if (foldedGroup != nullptr)
+            {
+                ks::ui::SetFoldParameterSectionExpanded(foldedGroup, true);
+            }
+        };
 
     // 统一输入错误处理：
     // - 先给用户弹窗提示；
@@ -67,67 +127,87 @@ void NetworkDock::executeManualRequest()
     request.apiKind = static_cast<ks::network::ManualNetworkApiKind>(m_manualApiCombo->currentData().toInt());
     request.overrideSocketParameters = m_manualOverrideSocketParameterCheck->isChecked();
 
+    // 1.1) 手动套接字参数：只有勾选“手动指定”时才读取；未勾选时执行器按请求模式自动选择。
     if (request.overrideSocketParameters)
     {
-        std::uint32_t parsedValue = 0;
-        if (!tryParseUnsignedIntegerText(m_manualAddressFamilyEdit->text(), parsedValue))
+        int parsedValue = 0;
+        if (!readManualEnumValue(form->addressFamilyCombo, parsedValue))
         {
-            reportInputError(QStringLiteral("addressFamily 格式无效。"));
+            revealFoldedSection(form->socketGroup);
+            reportInputError(QStringLiteral("地址族无效，请选择选项或输入数字。"));
             return;
         }
-        request.addressFamily = static_cast<int>(parsedValue);
+        request.addressFamily = parsedValue;
 
-        if (!tryParseUnsignedIntegerText(m_manualSocketTypeEdit->text(), parsedValue))
+        if (!readManualEnumValue(form->socketTypeCombo, parsedValue))
         {
-            reportInputError(QStringLiteral("socketType 格式无效。"));
+            revealFoldedSection(form->socketGroup);
+            reportInputError(QStringLiteral("套接字类型无效，请选择选项或输入数字。"));
             return;
         }
-        request.socketType = static_cast<int>(parsedValue);
+        request.socketType = parsedValue;
 
-        if (!tryParseUnsignedIntegerText(m_manualProtocolEdit->text(), parsedValue))
+        if (!readManualEnumValue(form->protocolCombo, parsedValue))
         {
-            reportInputError(QStringLiteral("protocol 格式无效。"));
+            revealFoldedSection(form->socketGroup);
+            reportInputError(QStringLiteral("协议无效，请选择选项或输入数字。"));
             return;
         }
-        request.protocol = static_cast<int>(parsedValue);
+        request.protocol = parsedValue;
 
-        if (!tryParseUnsignedIntegerText(m_manualSocketFlagsEdit->text(), parsedValue))
+        std::uint32_t socketFlagValue = 0;
+        if (!readManualFlagValue(form->socketFlagsEditor, socketFlagValue))
         {
-            reportInputError(QStringLiteral("socketFlags 格式无效。"));
+            revealFoldedSection(form->socketGroup);
+            reportInputError(QStringLiteral("创建标志的原始值无效。"));
             return;
         }
-        request.socketFlags = static_cast<DWORD>(parsedValue);
+        request.socketFlags = static_cast<DWORD>(socketFlagValue);
     }
 
+    // 1.2) 本地绑定：只有勾选时才读取本地地址与端口（未勾选时执行器不会 bind）。
     request.enableLocalBind = m_manualEnableBindCheck->isChecked();
-    request.localAddress = m_manualLocalAddressEdit->text().trimmed().toStdString();
-    request.localPort = static_cast<std::uint16_t>(m_manualLocalPortSpin->value());
+    if (request.enableLocalBind)
+    {
+        request.localAddress = m_manualLocalAddressEdit->text().trimmed().toStdString();
+        request.localPort = static_cast<std::uint16_t>(m_manualLocalPortSpin->value());
+    }
+
+    // 1.3) 远端端点与连接行为。
     request.remoteAddress = m_manualRemoteAddressEdit->text().trimmed().toStdString();
     request.remotePort = static_cast<std::uint16_t>(m_manualRemotePortSpin->value());
     request.connectBeforeSend = m_manualConnectBeforeSendCheck->isChecked();
     request.enableReuseAddress = m_manualReuseAddressCheck->isChecked();
-    request.enableNoDelay = m_manualNoDelayCheck->isChecked();
+    // TCP_NODELAY 只在实际协议为 TCP 时生效（执行器同样只在该条件下设置），其它模式该项隐藏。
+    request.enableNoDelay = form->effectiveProtocolIsTcp() && m_manualNoDelayCheck->isChecked();
     request.sendTimeoutMs = static_cast<std::uint32_t>(m_manualSendTimeoutSpin->value());
+    // 接收超时仍按原样传入：执行器总会设置 SO_RCVTIMEO，只在读取响应时才有实际作用。
     request.receiveTimeoutMs = static_cast<std::uint32_t>(m_manualRecvTimeoutSpin->value());
 
+    // 1.4) 发送标志：每次请求都会发送，始终读取。
     std::uint32_t parsedFlagValue = 0;
-    if (!tryParseUnsignedIntegerText(m_manualSendFlagsEdit->text(), parsedFlagValue))
+    if (!readManualFlagValue(form->sendFlagsEditor, parsedFlagValue))
     {
-        reportInputError(QStringLiteral("sendFlags 格式无效。"));
+        revealFoldedSection(form->advancedGroup);
+        reportInputError(QStringLiteral("发送标志的原始值无效。"));
         return;
     }
     request.sendFlags = static_cast<int>(parsedFlagValue);
 
-    if (!tryParseUnsignedIntegerText(m_manualReceiveFlagsEdit->text(), parsedFlagValue))
-    {
-        reportInputError(QStringLiteral("recvFlags 格式无效。"));
-        return;
-    }
-    request.receiveFlags = static_cast<int>(parsedFlagValue);
-
+    // 1.5) 读取响应：接收标志与读取上限只在读取时生效，未读取时保持执行器默认值。
     request.receiveAfterSend = m_manualReceiveAfterSendCheck->isChecked();
-    request.receiveMaxBytes = static_cast<std::size_t>(m_manualReceiveMaxBytesSpin->value());
-    request.shutdownSendAfterWrite = m_manualShutdownSendCheck->isChecked();
+    if (request.receiveAfterSend)
+    {
+        if (!readManualFlagValue(form->receiveFlagsEditor, parsedFlagValue))
+        {
+            reportInputError(QStringLiteral("接收标志的原始值无效。"));
+            return;
+        }
+        request.receiveFlags = static_cast<int>(parsedFlagValue);
+        request.receiveMaxBytes = static_cast<std::size_t>(m_manualReceiveMaxBytesSpin->value());
+    }
+    // shutdown(SD_SEND) 同样只在实际协议为 TCP 时执行，其它模式该项隐藏。
+    request.shutdownSendAfterWrite = form->effectiveProtocolIsTcp() && m_manualShutdownSendCheck->isChecked();
     request.payloadFormat = static_cast<ks::network::ManualPayloadFormat>(m_manualPayloadFormatCombo->currentData().toInt());
     request.payloadText = m_manualPayloadEditor->toPlainText().toStdString();
 
@@ -138,7 +218,11 @@ void NetworkDock::executeManualRequest()
         return;
     }
 
-    // 2) 输出请求开始日志（UI + 框架日志双通道）。
+    // 2) 输出请求开始日志（UI + 框架日志双通道）；结果区从空态说明切换为执行记录。
+    if (form->workspace != nullptr)
+    {
+        form->workspace->setResultsReady(true);
+    }
     appendManualRequestLogLine(QStringLiteral("开始执行请求：api=%1, remote=%2:%3, payloadBytes=%4")
         .arg(toQString(ks::network::ManualNetworkApiKindToString(request.apiKind)))
         .arg(toQString(request.remoteAddress))
@@ -160,6 +244,11 @@ void NetworkDock::executeManualRequest()
     {
         m_manualExecuteButton->setEnabled(false);
         m_manualExecuteButton->setToolTip(QStringLiteral("请求执行中，请稍候..."));
+    }
+    // 进度行：执行器是一次阻塞调用，无法拆出阶段或总量，显示忙碌滑块与用时；执行器不支持中途取消。
+    if (form->progressStrip != nullptr)
+    {
+        form->progressStrip->start(QStringLiteral("正在执行请求…"));
     }
 
     // 3) 后台线程执行网络请求：
@@ -227,6 +316,11 @@ void NetworkDock::executeManualRequest()
                             uiDock->m_manualExecuteButton->setEnabled(true);
                             uiDock->m_manualExecuteButton->setToolTip(QStringLiteral("按上方参数立即执行一次网络请求。"));
                         }
+                        // 成功与失败都结束本次进度行（同一时刻只有一个请求，不存在被取代的旧进度）。
+                        if (uiDock->m_manualRequestForm != nullptr && uiDock->m_manualRequestForm->progressStrip != nullptr)
+                        {
+                            uiDock->m_manualRequestForm->progressStrip->finish();
+                        }
 
                         s_manualRequestInFlight.store(false);
                     },
@@ -240,6 +334,10 @@ void NetworkDock::executeManualRequest()
         {
             m_manualExecuteButton->setEnabled(true);
             m_manualExecuteButton->setToolTip(QStringLiteral("按上方参数立即执行一次网络请求。"));
+        }
+        if (form->progressStrip != nullptr)
+        {
+            form->progressStrip->finish();
         }
         s_manualRequestInFlight.store(false);
 
@@ -379,6 +477,11 @@ void NetworkDock::replayPacketToManualRequestByTableRow(const int row)
         m_sideTabWidget->setCurrentWidget(m_manualRequestPage);
     }
 
+    // 回放草稿的说明写在执行记录里，结果区从空态说明切换为执行记录。
+    if (m_manualRequestForm != nullptr && m_manualRequestForm->workspace != nullptr)
+    {
+        m_manualRequestForm->workspace->setResultsReady(true);
+    }
     appendManualRequestLogLine(QStringLiteral(
         "已载入回放草稿：seq=%1, 协议=%2, 目标=%3:%4, payloadBytes=%5。")
         .arg(static_cast<qulonglong>(packetRecord.sequenceId))
@@ -435,18 +538,28 @@ void NetworkDock::resetManualRequestForm()
         m_manualReceiveFlagsEdit == nullptr ||
         m_manualReceiveAfterSendCheck == nullptr ||
         m_manualReceiveMaxBytesSpin == nullptr ||
-        m_manualShutdownSendCheck == nullptr)
+        m_manualShutdownSendCheck == nullptr ||
+        m_manualRequestForm == nullptr ||
+        m_manualRequestForm->addressFamilyCombo == nullptr ||
+        m_manualRequestForm->socketTypeCombo == nullptr ||
+        m_manualRequestForm->protocolCombo == nullptr ||
+        m_manualRequestForm->socketFlagsEditor == nullptr ||
+        m_manualRequestForm->sendFlagsEditor == nullptr ||
+        m_manualRequestForm->receiveFlagsEditor == nullptr)
     {
         return;
     }
 
+    // form：请求构造页的类型化共享控件，默认值通过数值写入（选项文字随之显示）。
+    NetworkManualRequestForm* const form = m_manualRequestForm;
+
     // 默认参数侧重“可直接验证链路”的 TCP 文本请求。
     m_manualApiCombo->setCurrentIndex(0);
     m_manualOverrideSocketParameterCheck->setChecked(false);
-    m_manualAddressFamilyEdit->setText(QStringLiteral("2")); // AF_INET
-    m_manualSocketTypeEdit->setText(QStringLiteral("1"));    // SOCK_STREAM
-    m_manualProtocolEdit->setText(QStringLiteral("6"));      // IPPROTO_TCP
-    m_manualSocketFlagsEdit->setText(QStringLiteral("0x1")); // WSA_FLAG_OVERLAPPED
+    form->addressFamilyCombo->setValue(AF_INET);
+    form->socketTypeCombo->setValue(SOCK_STREAM);
+    form->protocolCombo->setValue(IPPROTO_TCP);
+    form->socketFlagsEditor->setValue(WSA_FLAG_OVERLAPPED);
     m_manualEnableBindCheck->setChecked(false);
     m_manualLocalAddressEdit->setText(QStringLiteral("0.0.0.0"));
     m_manualLocalPortSpin->setValue(0);
@@ -459,8 +572,8 @@ void NetworkDock::resetManualRequestForm()
     m_manualRecvTimeoutSpin->setValue(3000);
     m_manualPayloadFormatCombo->setCurrentIndex(0);
     m_manualPayloadEditor->setPlainText(QStringLiteral("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"));
-    m_manualSendFlagsEdit->setText(QStringLiteral("0"));
-    m_manualReceiveFlagsEdit->setText(QStringLiteral("0"));
+    form->sendFlagsEditor->setValue(0);
+    form->receiveFlagsEditor->setValue(0);
     m_manualReceiveAfterSendCheck->setChecked(true);
     m_manualReceiveMaxBytesSpin->setValue(4096);
     m_manualShutdownSendCheck->setChecked(false);

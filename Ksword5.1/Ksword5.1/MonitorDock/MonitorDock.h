@@ -45,6 +45,8 @@ namespace ks::monitor { class MonitorCanonicalExport; }
 
 // Qt 前置声明：减少头文件编译依赖。
 namespace ks::monitor { class EventFilterProjection; }
+// ETW 捕获参数分区与归档后台任务进度行（实现见 EtwCaptureParameterPanel / EtwCaptureArchiveProgress）。
+namespace ks::monitor { class EtwCaptureParameterPanel; class EtwCaptureArchiveProgress; }
 class QCheckBox;
 class QComboBox;
 class QHBoxLayout;
@@ -73,6 +75,7 @@ class QLineSeries;
 class QValueAxis;
 class CodeEditorWidget;
 namespace ks::ui { class CompleteExportOperation; }
+namespace ks::ui { class InlineProgressStrip; } // 风险中心逐来源进度行，定义见 UI/InlineProgressStrip.h。
 class WinAPIDock;
 class ProcessTraceMonitorWidget;
 class DirectKernelCallMonitorWidget;
@@ -638,17 +641,34 @@ public:
         bool canceled = false;                    // canceled：采集途中被取消，结果不完整。
     };
 
+    // ArkRiskCollectionProgress：
+    // - 作用：collectArkRiskEntries 每记录完一路来源（含该来源的条目）后回调一次的进度；
+    // - partial 指向截至目前的采集结果（未排序、未固定导航身份），只在回调期间有效，
+    //   需要跨线程使用的内容必须在回调里复制。
+    struct ArkRiskCollectionProgress
+    {
+        int doneSources = 0;                        // doneSources：已记录的来源数。
+        int totalSources = 0;                       // totalSources：本次采集的来源总数。
+        QString sourceName;                         // sourceName：刚记录完的来源名（原文，不是界面文字）。
+        const ArkRiskCollection* partial = nullptr; // partial：截至目前的采集结果，只在回调期间有效。
+    };
+
+    // ArkRiskProgressCallback：采集进度回调，在调用 collectArkRiskEntries 的后台线程上同步调用。
+    using ArkRiskProgressCallback = std::function<void(const ArkRiskCollectionProgress&)>;
+
     // collectArkRiskEntries 作用：
     // - 执行风险中心九路只读来源查询、打分、排序并固定导航身份；
     // - 调用方式：只能在后台线程调用（会串行发起多次 IOCTL）；风险中心页与首页深度体检共用；
     // - 入参 sessionBootId：界面线程预先取得的会话标识（arkRiskCollectionSessionBootId）；
     // - 入参 ticket：本次采集代次，写入证据编号；
     // - 入参 canceled：可为空；返回 true 时在来源之间提前结束；
+    // - 入参 progress：可为空；每记录完一路来源回调一次，不改变查询顺序与结果；
     // - 返回：完整采集结果。
     static ArkRiskCollection collectArkRiskEntries(
         const QString& sessionBootId,
         std::uint64_t ticket,
-        const std::function<bool()>& canceled);
+        const std::function<bool()>& canceled,
+        const ArkRiskProgressCallback& progress = ArkRiskProgressCallback());
 
     // arkRiskCollectionSessionBootId 作用：返回本次运行的会话标识，须在界面线程首次调用。
     static QString arkRiskCollectionSessionBootId();
@@ -958,6 +978,7 @@ private:
     QLineEdit* m_arkRiskFilterEdit = nullptr; // 风险中心全字段过滤框。
     QCheckBox* m_arkRiskHighOnlyCheck = nullptr; // 仅显示高风险记录。
     QLabel* m_arkRiskStatusLabel = nullptr; // 风险中心状态标签。
+    ks::ui::InlineProgressStrip* m_arkRiskProgressStrip = nullptr; // 风险中心刷新时的逐来源进度行。
     QTableView* m_arkRiskTable = nullptr; // 风险中心结果表。
     ks::ui::StructuredFieldView* m_arkRiskDetailEdit = nullptr; // 风险中心详情文本，使用统一只读代码编辑器。
 
@@ -1078,7 +1099,7 @@ private:
     QListWidget* m_etwProviderList = nullptr;        // ETW Provider 复选列表。
     QLineEdit* m_etwManualProviderEdit = nullptr;    // 手动输入 Provider。
     QComboBox* m_etwLevelCombo = nullptr;            // 级别设置。
-    QLineEdit* m_etwKeywordMaskEdit = nullptr;       // 关键字掩码输入。
+    ks::monitor::EtwCaptureParameterPanel* m_etwCaptureParameterPanel = nullptr; // ETW 捕获参数分区（级别、关键字掩码位、缓冲区）。
     QSpinBox* m_etwBufferSizeSpin = nullptr;         // 缓冲区大小输入。
     QSpinBox* m_etwMinBufferSpin = nullptr;          // 最小缓冲区数输入。
     QSpinBox* m_etwMaxBufferSpin = nullptr;          // 最大缓冲区数输入。
@@ -1120,6 +1141,8 @@ private:
     QTableView* m_etwEventTable = nullptr;         // ETW 事件表。
     QTimer* m_etwUiUpdateTimer = nullptr;            // 高频 ETW 的 UI 批量刷新定时器。
     QTimer* m_etwArchiveFilterDebounceTimer = nullptr; // ETW 全量后置筛选防抖定时器。
+    ks::monitor::EtwCaptureArchiveProgress* m_etwArchiveFilterProgress = nullptr; // 全量后置筛选重建的页面内进度（事件表上方）。
+    ks::monitor::EtwCaptureArchiveProgress* m_etwArchiveExportProgress = nullptr; // 全量归档 TSV 导出的页面内进度（控制栏下方）。
 
     std::vector<EtwProviderEntry> m_etwProviders;    // ETW Provider 缓存。
     QHash<QString, QString> m_etwCaptureProviderNames; // 当前 ETW 会话的 GUID 到显示名快照。

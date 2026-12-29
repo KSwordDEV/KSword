@@ -16,6 +16,9 @@
 #include "ResultTableHost.h"
 #include "UiCommitCoordinator.h"
 #include "TablePresentation.h"
+// TableActionProgress：操作条内唯一进度行（快照、冻结、比对与完整复制/导出共用）。
+#include "TableActionProgress.h"
+#include "InlineProgressStrip.h"
 
 #include <QAbstractItemModel>
 #include <QAbstractItemView>
@@ -66,6 +69,7 @@
 #include <QWidgetAction>
 
 #include <algorithm>
+#include <memory>
 #include <utility>
 
 namespace
@@ -451,6 +455,9 @@ namespace
             m_moreButton->setPopupMode(QToolButton::InstantPopup);
             layout->addWidget(m_moreButton);
             m_moreButton->hide();
+            // 进度行插在“更多”之前：快照、冻结、比对与完整复制/导出共用这一条，首次使用时才创建。
+            // 显隐事件交给本操作条，窄表格仍按原规则收纳次要按钮。
+            m_progress = std::make_unique<ks::ui::TableActionProgress>(this, layout, m_moreButton, this);
             // 此处是已经明确选择显示的表格操作条；尺寸与页面工具行使用同一规则。
             ks::ui::NormalizeToolbarRow(layout);
             connect(m_moreMenu, &QMenu::aboutToShow, this, [this]()
@@ -561,6 +568,21 @@ namespace
             {
                 cancelSnapshotWork();
                 return true;
+            }
+            // 进度行显示或隐藏后重新分配可见动作：它会占用操作条宽度，窄表格需重新收纳次要按钮。
+            if (m_progress && source == m_progress->strip() && event != nullptr
+                && (event->type() == QEvent::Show || event->type() == QEvent::Hide))
+            {
+                applyModeVisibility();
+                return QFrame::eventFilter(source, event);
+            }
+            // 完整复制/导出控制器经视图属性发布进度：只同步进度行，不触发冻结按钮刷新。
+            if (m_progress && (source == m_table || source == activeTableView()) && event != nullptr
+                && event->type() == QEvent::DynamicPropertyChange
+                && static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName() == ks::ui::CompleteExportProgressProperty)
+            {
+                m_progress->syncExport(qobject_cast<QAbstractItemView*>(source));
+                return QFrame::eventFilter(source, event);
             }
             // Frozen sections are already published by the controller after model
             // resets/inserts/removes. Observe that state without polling or repolishing.
@@ -1056,7 +1078,15 @@ namespace
 
         void ensureSnapshotOperations()
         {
-            if (!m_snapshotCapture) m_snapshotCapture = new ks::ui::CompleteExportCapture(this);
+            if (!m_snapshotCapture)
+            {
+                m_snapshotCapture = new ks::ui::CompleteExportCapture(this);
+                // 采集按批在 UI 线程推进；把已访问行数交给操作条进度行（内部节流）。
+                m_snapshotCapture->setProgressCallback([this](const ks::ui::CompleteExportCaptureStatus& status)
+                {
+                    if (m_progress) m_progress->reportCapture(status);
+                });
+            }
             if (m_snapshotOperation) return;
             m_snapshotOperation = new ks::ui::AsyncOperation(this);
             m_snapshotOperation->setStateChangedCallback([this]()
@@ -1067,6 +1097,8 @@ namespace
                 if (!m_snapshotOperation->isBusy() && !m_snapshotCapture->isBusy())
                 {
                     m_snapshotCaptureInProgress = m_pauseCaptureInProgress = m_comparisonInProgress = false;
+                    // 回执丢失时同样收起进度行，避免停留在运行状态。
+                    if (m_progress) m_progress->finishLocalWork();
                     const QPointer<TableActionBar> alive(this);
                     releaseSnapshotCaptureLease();
                     if (alive) updateControls();
@@ -1098,6 +1130,8 @@ namespace
             if (!alive) return;
             m_cancelingSnapshotWork = false;
             m_snapshotCaptureInProgress = m_pauseCaptureInProgress = m_comparisonInProgress = false;
+            // 取消后收起进度行；完成回调在取消期间会直接返回，不会再收尾。
+            if (m_progress) m_progress->finishLocalWork();
             updateControls();
         }
 
@@ -1123,9 +1157,16 @@ namespace
             ensureSnapshotOperations();
             beginSnapshotCaptureLease();
             if (!actionBarGuard) return false;
+            // 冻结视图同样逐行采集：进度行显示已采集行数，可随时取消。
+            if (m_progress)
+            {
+                m_progress->beginLocalWork(ks::ui::TableActionProgressOwner::Freeze, [this]() { cancelSnapshotWork(); });
+            }
             const auto finished = [this, actionBarGuard, tableGuard, modelGuard](TableSnapshot snapshot)
             {
                 if (!actionBarGuard || m_snapshotClosing || m_cancelingSnapshotWork) return;
+                // 冻结采集已结束：先收起进度行。
+                if (m_progress) m_progress->finishLocalWork();
                 releaseSnapshotCaptureLease();
                 if (!actionBarGuard) return;
                 m_pauseCaptureInProgress = false;
@@ -1277,9 +1318,16 @@ namespace
             ensureSnapshotOperations();
             beginSnapshotCaptureLease();
             if (!actionBarGuard) return;
+            // 操作条进度行显示“正在采集快照”与已采集行数，取消按钮与 Esc 走同一入口。
+            if (m_progress)
+            {
+                m_progress->beginLocalWork(ks::ui::TableActionProgressOwner::Snapshot, [this]() { cancelSnapshotWork(); });
+            }
             const auto finished = [this, actionBarGuard](TableSnapshot snapshot)
             {
                 if (!actionBarGuard || m_snapshotClosing || m_cancelingSnapshotWork) return;
+                // 采集与整理已结束：先收起进度行，再处理提示框等后续步骤。
+                if (m_progress) m_progress->finishLocalWork();
                 releaseSnapshotCaptureLease();
                 if (!actionBarGuard) return;
                 m_snapshotCaptureInProgress = false;
@@ -1884,6 +1932,11 @@ namespace
             updateControls();
             if (!actionBarGuard) return;
             ensureSnapshotOperations();
+            // 比对总量无法预先得知：进度行显示忙碌滑块与用时，可取消。
+            if (m_progress)
+            {
+                m_progress->beginLocalWork(ks::ui::TableActionProgressOwner::Compare, [this]() { cancelSnapshotWork(); });
+            }
             m_snapshotOperation->submit<ComparisonInput, TableComparisonResult>({*earlier, *later, m_ignoredSourceColumns},
                 [](const ComparisonInput& value, const ks::ui::AsyncOperationToken& token)
                 { return TableSnapshotCompareEngine::compare(value.earlier, value.later, value.ignored,
@@ -1894,6 +1947,8 @@ namespace
                     {
                         return true;
                     }
+                    // 比对结果已返回：收起进度行，再按原流程处理。
+                    if (m_progress) m_progress->finishLocalWork();
                     m_comparisonInProgress = false;
                     if (!m_selectedSnapshotSequences.contains(comparison.earlierSnapshot.sequence)
                         || !m_selectedSnapshotSequences.contains(comparison.laterSnapshot.sequence))
@@ -1939,7 +1994,15 @@ namespace
                     return true;
                 },
                 [this, actionBarGuard](std::exception_ptr)
-                { if (actionBarGuard) { m_comparisonInProgress = false; updateControls(); } });
+                {
+                    if (actionBarGuard)
+                    {
+                        // 比对失败同样收起进度行。
+                        if (m_progress) m_progress->finishLocalWork();
+                        m_comparisonInProgress = false;
+                        updateControls();
+                    }
+                });
         }
 
         void showCurrentView()
@@ -1995,6 +2058,11 @@ namespace
             updateControls();
             if (!actionBarGuard) return;
             ensureSnapshotOperations();
+            // 重新比对（例如调整忽略列后）同样显示忙碌进度行，可取消。
+            if (m_progress)
+            {
+                m_progress->beginLocalWork(ks::ui::TableActionProgressOwner::Compare, [this]() { cancelSnapshotWork(); });
+            }
             m_snapshotOperation->submit<ComparisonInput, TableComparisonResult>({*earlier, *later, m_ignoredSourceColumns},
                 [](const ComparisonInput& value, const ks::ui::AsyncOperationToken& token)
                 { return TableSnapshotCompareEngine::compare(value.earlier, value.later, value.ignored,
@@ -2005,6 +2073,8 @@ namespace
                     {
                         return true;
                     }
+                    // 重新比对结果已返回：收起进度行。
+                    if (m_progress) m_progress->finishLocalWork();
                     m_comparisonInProgress = false;
                     if (!m_selectedSnapshotSequences.contains(comparison.earlierSnapshot.sequence)
                         || !m_selectedSnapshotSequences.contains(comparison.laterSnapshot.sequence))
@@ -2036,7 +2106,15 @@ namespace
                     return true;
                 },
                 [this, actionBarGuard](std::exception_ptr)
-                { if (actionBarGuard) { m_comparisonInProgress = false; updateControls(); } });
+                {
+                    if (actionBarGuard)
+                    {
+                        // 重新比对失败同样收起进度行。
+                        if (m_progress) m_progress->finishLocalWork();
+                        m_comparisonInProgress = false;
+                        updateControls();
+                    }
+                });
         }
 
         void showIgnoredColumnsMenu()
@@ -2335,6 +2413,7 @@ namespace
             applyModeVisibility();
         }
 
+        std::unique_ptr<ks::ui::TableActionProgress> m_progress; // 操作条唯一进度行的管理者（快照/冻结/比对/导出）。
         ks::ui::CompleteExportCapture* m_snapshotCapture = nullptr;
         ks::ui::AsyncOperation* m_snapshotOperation = nullptr;
         QPointer<ks::ui::UiCommitCoordinator> m_snapshotCoordinator;

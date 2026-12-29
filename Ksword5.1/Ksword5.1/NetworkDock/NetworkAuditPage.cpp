@@ -7,6 +7,7 @@
 #include "../UI/FlatTableModel.h"
 #include "NetworkValueTableModel.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/TableRowFilterSupport.h"
 #include <QTableView>
 #include "../UI/ThemeBinding.h"
@@ -851,6 +852,8 @@ NetworkAuditPage::NetworkAuditPage(QWidget* parent)
 NetworkAuditPage::~NetworkAuditPage()
 {
     m_asyncState->closing.store(true);
+    // 收起刷新进度行并停止其计时器；迟到的阶段进度会因 owner 清空而被丢弃。
+    if (m_refreshProgressStrip) m_refreshProgressStrip->finish();
     if (m_crossPreparation) m_crossPreparation->close();
     if (m_crossFilterOperation) m_crossFilterOperation->close();
     if (m_crossDiffOperation) m_crossDiffOperation->close();
@@ -990,6 +993,10 @@ void NetworkAuditPage::initializeUi()
     m_statusLabel->setMinimumWidth(0);
     m_statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_headerLayout->addWidget(m_statusLabel, 1);
+
+    // 完整刷新的分阶段进度行：紧挨刷新按钮，运行时才显示；采集阶段较粗，不提供停止。
+    m_refreshProgressStrip = new ks::ui::InlineProgressStrip(this);
+    m_headerLayout->addWidget(m_refreshProgressStrip, 1);
 
     m_refreshButton = new QPushButton(QStringLiteral("刷新"), this);
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
@@ -1436,6 +1443,11 @@ void NetworkAuditPage::refreshAllSnapshotsAsync(const bool forceRefresh)
     {
         m_statusLabel->setText(forceRefresh ? QStringLiteral("状态：正在重新采集...") : QStringLiteral("状态：正在采集..."));
     }
+    // 完整刷新分 6 个阶段（5 个采集阶段 + 整理显示），总量未知时按已完成阶段比例显示进度。
+    if (m_refreshProgressStrip != nullptr)
+    {
+        m_refreshProgressStrip->start(QStringLiteral("正在读取 TCP/UDP 连接"), 0);
+    }
 
     const std::shared_ptr<NetworkAuditAsyncState> asyncState = m_asyncState;
     const auto language = ks::i18n::LanguageManager::instance().sourceTextSnapshot();
@@ -1447,11 +1459,39 @@ void NetworkAuditPage::refreshAllSnapshotsAsync(const bool forceRefresh)
 
     std::thread([asyncState, language, sourceGeneration, languageGeneration, processIds, previousTcpStatus, previousUdpStatus]()
     {
+        // reportStage：阶段切换时把“阶段序号/总数/中文源文”排队交给 UI 线程；
+        // 阶段切换每轮只有 6 次，无需额外节流；页面已析构时直接丢弃。
+        const AuditStageCallback reportStage = [asyncState](const int stageIndex, const int stageCount, const QString& stageSource)
+        {
+            std::lock_guard<std::mutex> progressLock(asyncState->mutex);
+            NetworkAuditPage* const progressReceiver = asyncState->owner;
+            if (progressReceiver == nullptr)
+            {
+                return;
+            }
+            ks::ui::AsyncProgress stageProgress;
+            stageProgress.stageSource = stageSource;
+            stageProgress.stageIndex = stageIndex;
+            stageProgress.stageCount = stageCount;
+            QMetaObject::invokeMethod(progressReceiver, [asyncState, stageProgress]()
+            {
+                NetworkAuditPage* progressPage = nullptr;
+                {
+                    std::lock_guard<std::mutex> stateLock(asyncState->mutex);
+                    progressPage = asyncState->owner;
+                }
+                if (progressPage != nullptr && progressPage->m_refreshProgressStrip != nullptr)
+                {
+                    progressPage->m_refreshProgressStrip->setProgress(stageProgress);
+                }
+            }, Qt::QueuedConnection);
+        };
+
         AuditSnapshot snapshot;
         QString failureText;
         try
         {
-            snapshot = buildAuditSnapshot();
+            snapshot = buildAuditSnapshot(false, reportStage);
         }
         catch (const std::exception& exception)
         {
@@ -1470,6 +1510,8 @@ void NetworkAuditPage::refreshAllSnapshotsAsync(const bool forceRefresh)
             try { accepted = network_value_detail::retainMutable(std::make_shared<AuditSnapshot>(std::move(snapshot))); }
             catch (const std::exception& exception) { failureText = QStringLiteral("刷新失败：%1").arg(QString::fromUtf8(exception.what())); }
             catch (...) { failureText = QStringLiteral("刷新失败"); }
+            // 最后一个阶段：在采集线程里整理连接表的显示数据。
+            reportStage(5, 6, QStringLiteral("正在整理显示数据"));
             try
             {
                 if (accepted) prepared = prepareCrossViewValues(accepted, language, sourceGeneration, languageGeneration,
@@ -1497,6 +1539,11 @@ void NetworkAuditPage::refreshAllSnapshotsAsync(const bool forceRefresh)
             if (page == nullptr)
             {
                 return;
+            }
+            // 结果已到（成功或失败）：先收起进度行，状态文字随后写入。
+            if (page->m_refreshProgressStrip != nullptr)
+            {
+                page->m_refreshProgressStrip->finish();
             }
             const QPointer<NetworkAuditPage> guard(page);
             if (failureText.isEmpty())
@@ -1651,9 +1698,23 @@ void NetworkAuditPage::refreshCrossViewAsync()
     }).detach();
 }
 
-NetworkAuditPage::AuditSnapshot NetworkAuditPage::buildAuditSnapshot(const bool crossViewOnly)
+NetworkAuditPage::AuditSnapshot NetworkAuditPage::buildAuditSnapshot(
+    const bool crossViewOnly,
+    const AuditStageCallback& stageCallback)
 {
     AuditSnapshot snapshot;
+
+    // 完整采集共 6 个阶段：前 5 个在这里报告，第 6 个“整理显示数据”由调用方在准备表格数据前报告。
+    // 只采集 TCP/UDP（自动刷新）时调用方不传回调，这里不报告任何阶段。
+    constexpr int kFullRefreshStageCount = 6;
+    const auto reportStage = [&stageCallback, kFullRefreshStageCount](const int stageIndex, const QString& stageSource)
+    {
+        if (stageCallback)
+        {
+            stageCallback(stageIndex, kFullRefreshStageCount, stageSource);
+        }
+    };
+    reportStage(0, QStringLiteral("正在读取 TCP/UDP 连接"));
 
     // TCP/UDP cross-view：先分别枚举，再按 PID 聚合。
     std::vector<ks::network::TcpConnectionRecord> tcpRecords;
@@ -1749,6 +1810,9 @@ NetworkAuditPage::AuditSnapshot NetworkAuditPage::buildAuditSnapshot(const bool 
         return snapshot;
     }
 
+    // 阶段 2/6：系统句柄快照与 AFD 筛选。
+    reportStage(1, QStringLiteral("正在扫描 AFD 句柄"));
+
     // AFD：先基于系统句柄做只读枚举，再筛选 AFD 相关对象。
     ks::file::HandleSnapshotOptions handleOptions;
     handleOptions.resolveObjectName = true;
@@ -1783,6 +1847,9 @@ NetworkAuditPage::AuditSnapshot NetworkAuditPage::buildAuditSnapshot(const bool 
             .arg(handleRow.pointerCount);
         snapshot.afdRows.push_back(std::move(row));
     }
+
+    // 阶段 3/6：WFP 对象枚举。
+    reportStage(2, QStringLiteral("正在读取 WFP 对象"));
 
     // WFP：动态加载 fwpuclnt.dll，直接枚举 provider / sublayer / callout / filter。
     HANDLE wfpEngineHandle = nullptr;
@@ -2019,6 +2086,9 @@ NetworkAuditPage::AuditSnapshot NetworkAuditPage::buildAuditSnapshot(const bool 
         snapshot.wfpProviderRows.push_back({ QStringLiteral("WFP"), wfpErrorText, QString(), QString(), QString(), QString() });
     }
 
+    // 阶段 4/6：网卡、绑定与 IP 接口（PowerShell，最长等待 12 秒）。
+    reportStage(3, QStringLiteral("正在读取网卡与绑定"));
+
     QString ndisScript = QStringLiteral(
         "$ErrorActionPreference='SilentlyContinue'; "
         "$adapters = Get-NetAdapter | Select-Object -First 200 Name,InterfaceDescription,ifIndex,Status,MacAddress,LinkSpeed; "
@@ -2080,6 +2150,9 @@ NetworkAuditPage::AuditSnapshot NetworkAuditPage::buildAuditSnapshot(const bool 
         row.descriptionText = ndisErrorText;
         snapshot.ndisAdapterRows.push_back(std::move(row));
     }
+
+    // 阶段 5/6：驱动层网络数据。
+    reportStage(4, QStringLiteral("正在读取驱动层网络数据"));
 
     // R0 网络审计：
     // - 输入：ArkDriverClient 四个只读 wrapper；

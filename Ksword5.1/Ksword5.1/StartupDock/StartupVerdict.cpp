@@ -25,28 +25,47 @@ namespace ks::startup_ui
             return text + QStringLiteral("\n") + ks::i18n::sourceText(QStringLiteral("位置：%1")).arg(locationText);
         }
 
-        // ClassifyHiddenEntry 作用：按后端 sourceTypeText 区分“隐藏”类启动项的具体手法并分级。
-        // - 原生注册表可见而 Win32 枚举看不到、计划任务被删 SD：确认的隐藏手法；
-        // - 孤立的计划任务缓存定义：残留，不会被执行；
+        // kDanglingTaskTreeLeafType：后端“Tree 叶子指向的任务定义缺失”的稳定子类型，残留说明据此改用后端证据。
+        const char* const kDanglingTaskTreeLeafType = "Hidden-DanglingTaskTreeLeaf";
+
+        // ClassifyHiddenEntry 作用：按后端稳定的 sourceTypeText 区分“隐藏”类启动项的具体手法并分级。
+        // - 原生注册表可见而 Win32 枚举看不到、计划任务删 SD 且任务接口确认不列出：确认的隐藏手法；
+        // - 计划任务有权读取却不被列出、删 SD 但接口没比对完：疑似隐藏；
+        // - 计划任务存在但当前账户无权读取：权限受限，无法检查；
+        // - 计划任务缓存缺 SD 但接口仍列出：注册表异常提示；
+        // - 孤立或缺失的计划任务缓存定义：残留，不会被执行；
         // - 扫描器不可用/被截断、键拒绝访问：扫描状态，不是启动项本身的问题；
-        // - 其余（任务 API 不返回、COM/启动文件夹重定向、未登记服务、拒绝访问 ACE）：疑似隐藏。
+        // - 其余（COM/启动文件夹重定向、未登记服务、拒绝访问 ACE）：疑似隐藏。
+        // 调用方式：ClassifyStartupEntry 对 Hidden 分类条目调用；纯计算，可在任何线程调用。
+        // 传入：entry 为后端记录；传出：判定类别。
         StartupVerdictKind ClassifyHiddenEntry(const ks::startup::StartupEntry& entry)
         {
             const std::string& sourceType = entry.sourceTypeText;
-            if (sourceType == "Hidden-MaskedRegistryValue" || sourceType == "Hidden-MaskedRegistryKey")
+            // 确认隐藏：两种视图对不上且有直接证据。
+            if (sourceType == "Hidden-MaskedRegistryValue"
+                || sourceType == "Hidden-MaskedRegistryKey"
+                || sourceType == "Hidden-GhostScheduledTask")
             {
                 return StartupVerdictKind::Hidden;
             }
-            if (sourceType == "Hidden-GhostScheduledTask")
+            // 计划任务的细分原因由后端写进 sourceTypeText，这里不再解析位置文字。
+            if (sourceType == "Hidden-GhostScheduledTaskSuspect")
             {
-                // 缺 SD 的任务，后端把位置指向 TaskCache\Tree 的叶子；这是公开的“隐藏计划任务”手法。
-                const bool securityDescriptorRemoved = entry.locationText.find("\\Tree\\") != std::string::npos;
-                return securityDescriptorRemoved ? StartupVerdictKind::Hidden : StartupVerdictKind::HiddenSuspect;
+                return StartupVerdictKind::HiddenSuspect;
             }
-            if (sourceType == "Hidden-OrphanTaskCacheEntry")
+            if (sourceType == "Hidden-RestrictedScheduledTask")
+            {
+                return StartupVerdictKind::Restricted;
+            }
+            if (sourceType == "Hidden-ScheduledTaskSdAnomaly")
+            {
+                return StartupVerdictKind::Anomaly;
+            }
+            if (sourceType == "Hidden-OrphanTaskCacheEntry" || sourceType == kDanglingTaskTreeLeafType)
             {
                 return StartupVerdictKind::Residue;
             }
+            // 扫描能力缺失或覆盖不全的诊断行。
             if (sourceType == "Hidden-ScannerUnavailable"
                 || sourceType == "Hidden-ScannerTruncated"
                 || sourceType == "Hidden-AclBlockedKey")
@@ -87,6 +106,7 @@ namespace ks::startup_ui
 
     bool StartupVerdictIsHidden(const StartupVerdictKind kind)
     {
+        // 权限受限（Restricted）只是当前账户看不到，不算隐藏。
         return kind == StartupVerdictKind::Hidden || kind == StartupVerdictKind::HiddenSuspect;
     }
 
@@ -102,9 +122,11 @@ namespace ks::startup_ui
             return ks::ui::VerdictLevel::Suspicious;
         case StartupVerdictKind::Residue:
         case StartupVerdictKind::Unsigned:
+        case StartupVerdictKind::Anomaly:
             return ks::ui::VerdictLevel::Notice;
         case StartupVerdictKind::Trusted:
             return ks::ui::VerdictLevel::Trusted;
+        case StartupVerdictKind::Restricted:
         case StartupVerdictKind::ScanStatus:
         case StartupVerdictKind::Unknown:
         default:
@@ -133,6 +155,10 @@ namespace ks::startup_ui
             return ks::i18n::sourceText(QStringLiteral("残留"));
         case StartupVerdictKind::ScanStatus:
             return ks::i18n::sourceText(QStringLiteral("无法检查"));
+        case StartupVerdictKind::Restricted:
+            return ks::i18n::sourceText(QStringLiteral("权限受限"));
+        case StartupVerdictKind::Anomaly:
+            return ks::i18n::sourceText(QStringLiteral("注册表异常"));
         case StartupVerdictKind::ImageHijack:
             return ks::i18n::sourceText(QStringLiteral("映像劫持"));
         case StartupVerdictKind::Untrusted:
@@ -159,6 +185,10 @@ namespace ks::startup_ui
             return ks::i18n::sourceText(QStringLiteral("计划任务缓存中的孤立定义，不会被执行"));
         case StartupVerdictKind::ScanStatus:
             return ks::i18n::sourceText(QStringLiteral("这一类位置没有检查完"));
+        case StartupVerdictKind::Restricted:
+            return ks::i18n::sourceText(QStringLiteral("当前账户无权读取这一项，无法检查"));
+        case StartupVerdictKind::Anomaly:
+            return ks::i18n::sourceText(QStringLiteral("注册表内容异常，系统仍能正常列出这一项"));
         case StartupVerdictKind::ImageHijack:
             return ks::i18n::sourceText(QStringLiteral("映像劫持类启动项"));
         case StartupVerdictKind::Untrusted:
@@ -199,16 +229,36 @@ namespace ks::startup_ui
                 : backendAdvice;
             break;
         case StartupVerdictKind::Residue:
-            guidance.why = withLocation(
-                ks::i18n::sourceText(QStringLiteral("计划任务缓存里有这项定义，但没有任何任务指向它。")),
-                entry.locationText);
+        {
+            // 两种残留：孤立的任务定义沿用固定说明；Tree 叶子指向的定义缺失时引用后端证据。
+            const bool danglingTreeLeaf = entry.sourceTypeText == kDanglingTaskTreeLeafType;
+            const QString residueWhy = (danglingTreeLeaf && !evidence.isEmpty())
+                ? evidence
+                : ks::i18n::sourceText(QStringLiteral("计划任务缓存里有这项定义，但没有任何任务指向它。"));
+            guidance.why = withLocation(residueWhy, entry.locationText);
             guidance.advice = ks::i18n::sourceText(
                 QStringLiteral("多为系统升级或软件卸载后的遗留，不会被执行。确认不需要后可在注册表中删除。"));
             break;
+        }
         case StartupVerdictKind::ScanStatus:
             guidance.why = evidence.isEmpty() ? StartupVerdictReason(kind) : evidence;
             guidance.advice = ks::i18n::sourceText(
                 QStringLiteral("以管理员身份重新扫描；仍无法检查时，这一类位置的结果不完整。"));
+            break;
+        case StartupVerdictKind::Restricted:
+            // 权限受限：说明当前账户读不到这个任务，建议以 SYSTEM 身份复查；不使用“隐藏”措辞。
+            guidance.why = withLocation(
+                evidence.isEmpty() ? StartupVerdictReason(kind) : evidence, entry.locationText);
+            guidance.advice = ks::i18n::sourceText(
+                QStringLiteral("当前账户无权读取这一项，无法确认它是否隐藏；以 SYSTEM 身份重新扫描可以确认。"));
+            break;
+        case StartupVerdictKind::Anomaly:
+            // 注册表异常：系统仍能正常列出，只提示核对来源。
+            guidance.why = withLocation(
+                evidence.isEmpty() ? StartupVerdictReason(kind) : evidence, entry.locationText);
+            guidance.advice = backendAdvice.isEmpty()
+                ? ks::i18n::sourceText(QStringLiteral("系统仍会正常列出它；核对来源后再决定是否处理。"))
+                : backendAdvice;
             break;
         case StartupVerdictKind::ImageHijack:
         {

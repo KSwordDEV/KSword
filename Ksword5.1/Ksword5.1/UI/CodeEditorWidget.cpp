@@ -8,6 +8,8 @@
 #include "CodeEditorFileSession.h"
 #include "AsyncOperation.h"
 #include "BudgetedPlainTextTransfer.h"
+#include "InlineProgressStrip.h"
+#include "ProgressStripSlot.h"
 
 // ============================================================
 // CodeEditorWidget.cpp
@@ -370,6 +372,63 @@ namespace
 
         result.lineEndingText = detectDominantLineEnding(result.text);
         return result;
+    }
+
+    // kAsyncOpenThresholdBytes：工具栏打开达到该大小的文件时改为后台读取并显示进度；更小的文件保持原同步流程。
+    constexpr qint64 kAsyncOpenThresholdBytes = 2LL * 1024LL * 1024LL;
+    // kAsyncReadChunkBytes：后台分块读取的块大小；每块之间检查取消并报告已读字节数。
+    constexpr qint64 kAsyncReadChunkBytes = 1024LL * 1024LL;
+    // kOpenProgressPollMs：分段载入编辑器期间刷新进度的间隔。
+    constexpr int kOpenProgressPollMs = 100;
+    // kOpenStageCount：后台打开的阶段数（读取文件、解码文本、载入编辑器）。
+    constexpr int kOpenStageCount = 3;
+    // kEditorOpenProgressSlot：底部状态栏进度行的槽位标识（首次后台打开时创建）。
+    constexpr char kEditorOpenProgressSlot[] = "code_editor_open";
+
+    // readFileBytesWithProgress：
+    // - 作用：在后台线程分块读取整个文件，逐块报告已读字节数并检查取消；
+    // - 调用方式：只在 AsyncOperation 的 worker 中调用，不访问任何控件或语言管理器；
+    // - 传入：path 为文件路径，token 为本次请求的取消/进度令牌，bytesOut 接收文件内容；
+    // - 传出：true 表示完整读取；打开失败、读取出错或已取消返回 false。
+    bool readFileBytesWithProgress(const QString& path, const ks::ui::AsyncOperationToken& token, QByteArray& bytesOut)
+    {
+        // 打开文件：已取消或无法打开时直接失败，与同步流程的“无法读取文件”一致。
+        QFile file(path);
+        if (token.isCanceled() || !file.open(QIODevice::ReadOnly))
+        {
+            return false;
+        }
+
+        // 预留容量并报告第一阶段开始；总量取文件大小，读取过程中按实际字节数推进。
+        const qint64 total = std::max<qint64>(0, file.size());
+        bytesOut.clear();
+        if (total > 0)
+        {
+            bytesOut.reserve(static_cast<qsizetype>(total));
+        }
+        token.reportProgress(0, total, QStringLiteral("正在读取文件"), 0, kOpenStageCount);
+
+        // 分块读取到文件末尾：结果与一次性 readAll 相同，每块之间可以响应取消。
+        while (!file.atEnd())
+        {
+            if (token.isCanceled())
+            {
+                return false;
+            }
+            const QByteArray chunk = file.read(kAsyncReadChunkBytes);
+            if (file.error() != QFileDevice::NoError)
+            {
+                return false;
+            }
+            if (chunk.isEmpty())
+            {
+                break;
+            }
+            bytesOut.append(chunk);
+            const qint64 readBytes = static_cast<qint64>(bytesOut.size());
+            token.reportProgress(readBytes, std::max(total, readBytes));
+        }
+        return file.error() == QFileDevice::NoError && !token.isCanceled();
     }
 
     // tryFormatJsonText：
@@ -1696,9 +1755,24 @@ void CodeEditorWidget::jumpToInputLine()
     setOperationStatus(QStringLiteral("已跳转到第 %1 行。"), {QString::number(lineNumber)});
 }
 
+// openTextFile：
+// - 作用：工具栏“打开”与 Ctrl+O 入口；选择文件后载入编辑器。
+// - 处理：小于 2 MiB 的文件沿用原同步流程；更大的文件在后台分块读取与解码，
+//   再分段载入编辑器，底部状态栏显示阶段、百分比与用时，并可取消。
+// - 传入/传出：无；结果写入状态栏与文件会话元数据。
 void CodeEditorWidget::openTextFile()
 {
     if (m_readOnlyMode)
+    {
+        return;
+    }
+    // 后台打开尚未结束时不接受新的打开请求，避免两份文件交错载入。
+    const auto backgroundOpenBusy = [this]()
+    {
+        return (m_initialFileRead && m_initialFileRead->isBusy())
+            || (m_initialFileTransfer && m_initialFileTransfer->isBusy());
+    };
+    if (backgroundOpenBusy())
     {
         return;
     }
@@ -1710,12 +1784,203 @@ void CodeEditorWidget::openTextFile()
         QString(),
         QStringLiteral("Text Files (*.txt *.log *.ini *.json *.xml *.cpp *.h *.py);;All Files (*.*)"));
 
-    if (!self || m_readOnlyMode || filePath.trimmed().isEmpty())
+    if (!self || m_readOnlyMode || filePath.trimmed().isEmpty() || backgroundOpenBusy())
     {
         return;
     }
 
-    openLocalFile(filePath);
+    // 小文件（或无法读取大小的路径）保持原同步流程，结果与原来逐项相同。
+    const QString normalizedPath = filePath.trimmed();
+    const QFileInfo fileInfo(normalizedPath);
+    if (!fileInfo.isFile() || fileInfo.size() < kAsyncOpenThresholdBytes || m_statusWidget == nullptr)
+    {
+        openLocalFile(filePath);
+        return;
+    }
+
+    // ---------------- 大文件后台打开 ----------------
+    if (!m_initialFileRead) m_initialFileRead = new ks::ui::AsyncOperation(this);
+    if (!m_initialFileTransfer) m_initialFileTransfer = new ks::ui::BudgetedPlainTextTransfer(m_editor);
+
+    // 进度行放在底部状态栏的状态文字之前（首次使用时创建），读取阶段按百分比显示。
+    auto* const statusLayout = qobject_cast<QBoxLayout*>(m_statusWidget->layout());
+    ks::ui::InlineProgressStrip* const strip = ks::ui::EnsureProgressStripSlot(m_statusWidget, statusLayout,
+        statusLayout != nullptr ? statusLayout->indexOf(m_statusLabel) : -1, kEditorOpenProgressSlot);
+    const QPointer<ks::ui::InlineProgressStrip> stripGuard(strip);
+
+    // 打开期间锁住工具栏、查找/跳转栏与正文，只保留状态栏（含取消按钮）可用；保存入口另有拦截。
+    const auto setInteractionEnabled = [self](const bool enabled)
+    {
+        if (!self) return;
+        const QList<QWidget*> widgets{self->m_toolbarWidget, self->m_findPanel, self->m_gotoPanel, self->m_editor};
+        for (QWidget* const widget : widgets)
+        {
+            if (widget != nullptr) widget->setEnabled(enabled);
+        }
+    };
+
+    // 本次打开的共享状态：是否已收尾、是否由用户取消、载入阶段的进度计时器。
+    const auto settled = std::make_shared<bool>(false);
+    const auto canceled = std::make_shared<bool>(false);
+    const auto pollTimer = std::make_shared<QPointer<QTimer>>();
+
+    // settle：本次打开的唯一收尾入口；收起进度行、恢复交互，失败或取消时写状态文字。
+    const auto settle = [self, settled, stripGuard, pollTimer, setInteractionEnabled](const QString& statusSource)
+    {
+        if (*settled || !self || self->m_destroying) return;
+        *settled = true;
+        if (!pollTimer->isNull())
+        {
+            (*pollTimer)->stop();
+            (*pollTimer)->deleteLater();
+        }
+        if (stripGuard) stripGuard->finish();
+        setInteractionEnabled(true);
+        if (self && !statusSource.isEmpty()) self->setOperationStatus(statusSource);
+    };
+
+    // 取消：读取阶段取消后台请求（由状态回调收尾）；载入阶段停止分段载入（由完成回调收尾）。
+    if (strip != nullptr)
+    {
+        // 字节与字符数很大，右侧数值按百分比显示更易读。
+        strip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+        strip->setCancelHandler([self, canceled]()
+        {
+            if (!self) return;
+            *canceled = true;
+            if (self->m_initialFileRead && self->m_initialFileRead->isBusy()) self->m_initialFileRead->cancel();
+            if (self->m_initialFileTransfer && self->m_initialFileTransfer->isBusy()) self->m_initialFileTransfer->cancel(true);
+        });
+        strip->start(QStringLiteral("正在读取文件"), 0);
+    }
+    setInteractionEnabled(false);
+    if (!self) return;
+
+    // 后台进度回调与状态回调：状态回调兜住取消和回执丢失，保证一定收尾。
+    m_initialFileRead->setProgressCallback([stripGuard](const ks::ui::AsyncProgress& progress)
+    {
+        if (stripGuard) stripGuard->setProgress(progress);
+    });
+    m_initialFileRead->setStateChangedCallback([self, settle, canceled]()
+    {
+        if (!self || self->m_destroying) return;
+        if (self->m_initialFileRead->isBusy() || self->m_initialFileTransfer->isBusy()) return;
+        settle(*canceled ? QStringLiteral("打开已取消。") : QStringLiteral("打开失败：无法读取文件。"));
+    });
+
+    struct OpenedFile { bool read = false; FileDecodeResult decoded; };
+    try
+    {
+        m_initialFileRead->submit<QString, OpenedFile>(normalizedPath,
+            [](const QString& path, const ks::ui::AsyncOperationToken& token)
+            {
+                // 第一阶段：分块读取并报告字节进度。
+                OpenedFile result;
+                QByteArray bytes;
+                if (!readFileBytesWithProgress(path, token, bytes)) return result;
+                result.read = true;
+                // 第二阶段：解码沿用原有编码、BOM 与换行规则；总量未知，按阶段比例显示。
+                token.reportProgress(0, 0, QStringLiteral("正在解码文本"), 1, kOpenStageCount);
+                result.decoded = decodeTextFileBytesAuto(bytes);
+                return result;
+            },
+            [self, normalizedPath, settle, stripGuard, pollTimer, canceled](const OpenedFile& result, std::uint64_t)
+            {
+                if (!self || self->m_destroying) return true;
+                if (!result.read) { settle(QStringLiteral("打开失败：无法读取文件。")); return true; }
+                if (!result.decoded.success) { settle(QStringLiteral("打开失败：解码失败。")); return true; }
+                const FileDecodeResult decoded = result.decoded;
+
+                // commitSession：载入成功后写入与同步流程相同的文件会话元数据和状态文字。
+                const auto commitSession = [self, normalizedPath, decoded]()
+                {
+                    if (!self) return;
+                    self->m_currentFilePath = normalizedPath;
+                    self->m_fileEncoding = decoded.encoding;
+                    self->m_fileHasBom = decoded.hasBom;
+                    self->m_fileLineEnding = decoded.lineEndingText;
+                    self->m_fileSessionAvailable = true;
+                    self->m_editor->document()->setModified(false);
+                    self->updateStatusText();
+                    if (!self) return;
+                    self->setOperationStatus(QStringLiteral("打开成功：%1（%2%3）"),
+                        {normalizedPath, self->currentEncodingDisplayText(), QString()}, 1U << 1);
+                };
+
+                // 有行数上限的编辑器不能分段载入：沿用原同步写入。
+                if (self->m_editor->maximumBlockCount() != 0)
+                {
+                    self->m_editor->setPlainText(decoded.text);
+                    if (!self) return true;
+                    commitSession();
+                    settle(QString());
+                    return true;
+                }
+
+                // 第三阶段：清空旧内容后分段载入，载入期间编辑器只读；按已插入字符数刷新进度。
+                self->m_editor->clear();
+                if (!self) return true;
+                const qint64 totalCharacters = static_cast<qint64>(decoded.text.size());
+                if (stripGuard)
+                {
+                    ks::ui::AsyncProgress loading;
+                    loading.total = totalCharacters;
+                    loading.stageSource = QStringLiteral("正在载入编辑器");
+                    loading.stageIndex = 2;
+                    loading.stageCount = kOpenStageCount;
+                    stripGuard->setProgress(loading);
+                }
+                auto* const timer = new QTimer(self.data());
+                timer->setInterval(kOpenProgressPollMs);
+                *pollTimer = timer;
+                QObject::connect(timer, &QTimer::timeout, self.data(), [self, stripGuard, totalCharacters]()
+                {
+                    if (!self || !stripGuard) return;
+                    const qint64 loaded = std::max(0, self->m_editor->document()->characterCount() - 1);
+                    stripGuard->setProgress(std::min(loaded, totalCharacters), totalCharacters);
+                });
+                timer->start();
+
+                const bool accepted = self->m_initialFileTransfer->load(decoded.text,
+                    [self, settle, canceled, commitSession](bool success, QStringList)
+                    {
+                        if (!self || self->m_destroying) return;
+                        if (success)
+                        {
+                            commitSession();
+                            if (!self) return;
+                            settle(QString());
+                            // 分段载入期间内容通知被暂停，完成后补发一次（与原同步流程的通知一致）。
+                            if (self && self->isSignalConnected(QMetaMethod::fromSignal(&CodeEditorWidget::contentChanged)))
+                            {
+                                emit self->contentChanged(self->text());
+                            }
+                            return;
+                        }
+                        // 取消或失败：旧内容已清空无法恢复；移除半载入内容并清除文件路径，避免误存到原文件。
+                        self->m_editor->clear();
+                        if (!self) return;
+                        self->m_currentFilePath.clear();
+                        self->resetFileSessionMetadata();
+                        self->updateStatusText();
+                        settle(*canceled ? QStringLiteral("打开已取消。") : QStringLiteral("打开失败：无法读取文件。"));
+                    });
+                if (!accepted)
+                {
+                    // 分段载入未被接受（文档状态不符）：改用原同步写入。
+                    self->m_editor->setPlainText(decoded.text);
+                    if (!self) return true;
+                    commitSession();
+                    settle(QString());
+                }
+                return true;
+            },
+            [settle](std::exception_ptr) { settle(QStringLiteral("打开失败：无法读取文件。")); });
+    }
+    catch (...)
+    {
+        settle(QStringLiteral("打开失败：无法读取文件。"));
+    }
 }
 
 bool CodeEditorWidget::openInitialLocalFileAsync(const QString& filePath, std::function<void(bool)> completed)
@@ -1857,6 +2122,12 @@ bool CodeEditorWidget::loadLocalFile(
 
 void CodeEditorWidget::saveTextFile(const bool forceSaveAs)
 {
+    // 文件仍在分段载入时编辑器里只有部分内容，保存会用残缺内容覆盖文件，直接拦截并提示。
+    if (m_initialFileTransfer && m_initialFileTransfer->isBusy())
+    {
+        setOperationStatus(QStringLiteral("文件仍在载入，暂不能保存。"));
+        return;
+    }
     if (m_readOnlyMode)
     {
         // Ctrl+S 仍不能写只读文档；只有显式另存为动作进入完整文本导出。

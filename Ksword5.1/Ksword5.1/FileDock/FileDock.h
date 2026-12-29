@@ -250,47 +250,10 @@ private:
 
     // ======================= IRP 构造 =========================
     // initializeIrpBuilderPage：
-    // - 作用：初始化“IRP 构造”竖排 Tab 页面，覆盖全部 28 个 IRP_MJ_*。
+    // - 作用：创建“IRP 构造”竖排 Tab 页面（ks::file::IrpBuilderPage，覆盖全部 28 个 IRP_MJ_*）；
+    // - 调用：FileDock 构造时经导航页定义表调用一次，结果写入 m_irpBuilderPage；
+    // - 页面的参数分区、显隐规则、提交与结果都在 IrpBuilderPage.* 内实现。
     void initializeIrpBuilderPage();
-
-    // applyIrpMajorPreset：
-    // - 输入：当前选中的 IRP_MJ_* 值；
-    // - 处理：按该 major 的定义启用/禁用参数字段并填入常用默认值，
-    //   同时对写语义与 PnP/电源类请求打开对应确认开关的要求；
-    // - 返回：无返回值。
-    void applyIrpMajorPreset(int majorFunction);
-
-    // applyIrpOperationPreset：
-    // - 输入：常用操作预设 ID；
-    // - 处理：一次性填充 Major、InformationClass、访问权、输入缓冲和目录标志；
-    // - 说明：只填参数不发送，写操作仍要求用户显式确认。
-    void applyIrpOperationPreset(int presetId);
-
-    // submitConstructedIrp：
-    // - 作用：收集页面参数，在后台线程提交一次 R0 自建 IRP，并回填结果；
-    // - 说明：写语义与危险 major 在提交前会再次要求用户确认。
-    void submitConstructedIrp();
-
-    // updateIrpBuilderEnabledState：
-    // - 作用：按后台任务状态统一切换页面控件可用性。
-    void updateIrpBuilderEnabledState(bool submitting);
-
-    // irpMajorDisplayText / irpMinorDisplayText：
-    // - 作用：把 IRP_MJ_*/IRP_MN_* 数值映射为“数值 + 名称”的下拉文案。
-    static QString irpMajorDisplayText(int majorFunction);
-
-    // parseNumericField / parseHexPayload / formatHexDump：
-    // - 作用：页面输入解析与输出展示的公共实现；
-    // - parseNumericField 同时接受十进制与 0x 前缀十六进制，空串按 0 处理。
-    static bool parseNumericField(
-        const QString& text,
-        unsigned long long& valueOut,
-        QString& errorTextOut);
-    static bool parseHexPayload(
-        const QString& text,
-        std::vector<std::uint8_t>& bytesOut,
-        QString& errorTextOut);
-    static QString formatHexDump(const std::vector<std::uint8_t>& data);
 
     // ======================= 导航与状态 =======================
     // navigateToPath：
@@ -651,44 +614,8 @@ private:
     QWidget* m_explorerRecallPage = nullptr;
     QWidget* m_storageControllerPage = nullptr; // 直接从文件侧边栏打开的控制器页。
     QWidget* m_fileRecoveryPage = nullptr;     // 文件恢复页容器。
-    QWidget* m_irpBuilderPage = nullptr;       // IRP 构造页容器。
+    QWidget* m_irpBuilderPage = nullptr;       // IRP 构造页（ks::file::IrpBuilderPage，控件与状态归页面自身所有）。
     QSplitter* m_mainSplitter = nullptr;       // 左右分栏分割器。
-
-    // IRP 构造页控件。参数字段一律用文本框而不是 spin box：
-    // IRP 参数普遍以十六进制常量形式出现在 WDK 文档里，强制十进制输入会让
-    // 用户在每次填 CreateOptions/IoControlCode 时都要手工换算。
-    QLineEdit* m_irpPathEdit = nullptr;             // 目标 NT/Win32 路径。
-    QComboBox* m_irpOperationPresetCombo = nullptr; // 常用操作预设；只填参数、不自动发送。
-    QComboBox* m_irpMajorCombo = nullptr;           // IRP_MJ_* 选择。
-    QLineEdit* m_irpMinorEdit = nullptr;            // IRP_MN_* 数值。
-    QComboBox* m_irpLayerCombo = nullptr;           // 目标栈层。
-    QLineEdit* m_irpDesiredAccessEdit = nullptr;    // CREATE：ACCESS_MASK。
-    QLineEdit* m_irpShareAccessEdit = nullptr;      // CREATE：共享位。
-    QLineEdit* m_irpCreateDispositionEdit = nullptr;// CREATE：处置方式。
-    QLineEdit* m_irpCreateOptionsEdit = nullptr;    // CREATE：选项位。
-    QLineEdit* m_irpFileAttributesEdit = nullptr;   // CREATE：文件属性。
-    QLineEdit* m_irpInformationClassEdit = nullptr; // 各类信息类/电源状态。
-    QLineEdit* m_irpControlCodeEdit = nullptr;      // DEVICE_CONTROL / FSCTL 控制码。
-    QLineEdit* m_irpSecurityInformationEdit = nullptr; // SECURITY_INFORMATION。
-    QLineEdit* m_irpByteOffsetEdit = nullptr;       // READ/WRITE/LOCK 偏移。
-    QLineEdit* m_irpLockKeyEdit = nullptr;          // LOCK_CONTROL Key。
-    QLineEdit* m_irpLockLengthEdit = nullptr;       // LOCK_CONTROL 长度。
-    QLineEdit* m_irpOutputBytesEdit = nullptr;      // 期望输出缓冲长度。
-    QLineEdit* m_irpTimeoutEdit = nullptr;          // 等待超时（毫秒）。
-    QLineEdit* m_irpPatternEdit = nullptr;          // DIRECTORY_CONTROL 通配符。
-    QPlainTextEdit* m_irpInputHexEdit = nullptr;    // 内联输入数据（十六进制）。
-    QCheckBox* m_irpConfirmCheck = nullptr;         // 写语义确认。
-    QCheckBox* m_irpAllowDangerousCheck = nullptr;  // PnP/电源等危险 major 额外确认。
-    QCheckBox* m_irpCreateOnlyCheck = nullptr;      // 只执行 CREATE。
-    QCheckBox* m_irpRestartScanCheck = nullptr;     // SL_RESTART_SCAN。
-    QCheckBox* m_irpSingleEntryCheck = nullptr;     // SL_RETURN_SINGLE_ENTRY。
-    QCheckBox* m_irpReparseCheck = nullptr;         // FILE_OPEN_REPARSE_POINT。
-    QCheckBox* m_irpDirectoryIntentCheck = nullptr; // FILE_DIRECTORY_FILE。
-    QPushButton* m_irpSendButton = nullptr;         // 发送按钮。
-    QLabel* m_irpStatusLabel = nullptr;             // 结果状态摘要。
-    QTableWidget* m_irpResultTable = nullptr;       // 各阶段状态与设备栈信息。
-    QPlainTextEdit* m_irpOutputHexEdit = nullptr;   // 目标驱动写回的数据。
-    bool m_irpSubmitInProgress = false;             // 提交任务是否在运行。
 
     // 文件恢复页控件。
     QComboBox* m_recoveryVolumeCombo = nullptr; // 恢复卷选择下拉框。

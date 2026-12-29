@@ -5,15 +5,53 @@
 #include "../theme.h"
 
 #include <QDesktopServices>
+#include <QElapsedTimer>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QTimer>
 #include <QUrl>
+
+#include <functional>
+#include <memory>
 
 namespace ks::ui
 {
     namespace
     {
         using ks::i18n::sourceText;
+
+        // kElapsedHintIntervalMs：等待提示中已用秒数的刷新间隔。
+        constexpr int kElapsedHintIntervalMs = 1000;
+
+        // WithElapsed 作用：在等待提示后追加“· N 秒”，让用户看到后台检查仍在进行。
+        // 调用方式：传入已翻译的基础文字与已用秒数；不足 1 秒时原样返回。
+        // 传入：base 为已翻译的提示；seconds 为已用秒数。传出：拼接后的提示。
+        QString WithElapsed(const QString& base, const qint64 seconds)
+        {
+            if (seconds < 1)
+            {
+                return base;
+            }
+            return base + QStringLiteral(" · ") + sourceText(QStringLiteral("%1 秒")).arg(seconds);
+        }
+
+        // StartElapsedHint 作用：等待 CiTool 子进程期间每秒调用一次更新函数，显示已用秒数。
+        // 调用方式：提交后台事务前调用；结果或失败回调里对返回的计时器调用 stop()。
+        // 传入：box 为消息框（计时器以它为父对象，随消息框销毁）；apply 为更新函数，参数为已用秒数。
+        // 传出：已启动的计时器。总量未知，因此只显示用时，不显示比例。
+        QTimer* StartElapsedHint(QMessageBox& box, std::function<void(qint64)> apply)
+        {
+            auto* timer = new QTimer(&box);
+            timer->setInterval(kElapsedHintIntervalMs);
+            const auto clock = std::make_shared<QElapsedTimer>();
+            clock->start();
+            QObject::connect(timer, &QTimer::timeout, &box, [clock, apply = std::move(apply)]()
+            {
+                apply(clock->elapsed() / 1000);
+            });
+            timer->start();
+            return timer;
+        }
 
         // PrepareBox：复用全局 ThemedMessageBox；原生消息/确认框不另造参数页或详情框架。
         void PrepareBox(QMessageBox& box, const QString& objectName)
@@ -66,12 +104,18 @@ namespace ks::ui
                 QMessageBox::RejectRole); // close：执行结束才可关闭，不提前显示成功。
             close->setToolTip(sourceText(QStringLiteral("关闭提示")));
             close->setEnabled(false);
+            // 等待期间每秒追加已用秒数；只改正文标签，不重建消息框布局。
+            QTimer* const waitingHint = StartElapsedHint(resultBox, [&resultBox](const qint64 seconds)
+            {
+                resultBox.setText(WithElapsed(sourceText(QStringLiteral("正在禁用驱动策略，请稍候…")), seconds));
+            });
             AsyncOperation action(&resultBox); // action：与回执框同寿命的共享后台事务控制器。
             const auto ticket = action.submitTransaction<DriverPolicyOperations, driver_policy::RemovalResult>(
                 operations,
                 [](const DriverPolicyOperations& request) { return request.remove(); },
-                [&resultBox, close](const driver_policy::RemovalResult& result, std::uint64_t)
+                [&resultBox, close, waitingHint](const driver_policy::RemovalResult& result, std::uint64_t)
                 {
+                    waitingHint->stop();
                     resultBox.setText(result.accepted
                         ? sourceText(QStringLiteral("策略禁用请求已提交。请保存工作并重启电脑，然后重新加载驱动。"))
                         : sourceText(QStringLiteral("未能禁用策略。请以管理员身份运行并完成 Windows 更新后重试，或查看帮助。")));
@@ -82,14 +126,16 @@ namespace ks::ui
                     close->setEnabled(true);
                     return true;
                 },
-                [&resultBox, close](std::exception_ptr)
+                [&resultBox, close, waitingHint](std::exception_ptr)
                 {
+                    waitingHint->stop();
                     resultBox.setText(sourceText(QStringLiteral("无法确认策略是否已禁用。请查看帮助后重试。")));
                     AddHelpButton(resultBox);
                     close->setEnabled(true);
                 }); // ticket：0 表示退出中或控制器拒绝，并不证明执行成功。
             if (ticket == 0)
             {
+                waitingHint->stop();
                 resultBox.setText(sourceText(QStringLiteral("暂时无法禁用策略，请稍后重试。")));
                 close->setEnabled(true);
             }
@@ -136,11 +182,17 @@ namespace ks::ui
         box.setDefaultButton(close);
         box.setEscapeButton(close);
         QPushButton* remove = nullptr; // remove：确认更新后显示；执行资格仍在用户确认后重新检查。
+        // 检查期间每秒追加已用秒数，表明后台检查仍在进行；结果到达后立即停止。
+        QTimer* const checkingHint = StartElapsedHint(box, [&box](const qint64 seconds)
+        {
+            box.setInformativeText(WithElapsed(sourceText(QStringLiteral("处理方法：正在检查可用的处理方式…")), seconds));
+        });
         AsyncOperation query(&box); // query：后台 CiTool 只读进程纳入现有退出事务管理。
         const auto ticket = query.submitTransaction<DriverPolicyOperations, driver_policy::Snapshot>(operations,
             [](const DriverPolicyOperations& request) { return request.query(); },
-            [&box, &remove](const driver_policy::Snapshot& snapshot, std::uint64_t)
+            [&box, &remove, checkingHint](const driver_policy::Snapshot& snapshot, std::uint64_t)
             {
+                checkingHint->stop();
                 // 按已安装更新选择操作入口；真正执行前仍由后端重新校验全部安全条件。
                 if (snapshot.update == driver_policy::UpdateState::July2026OrLater)
                 {
@@ -156,13 +208,15 @@ namespace ks::ui
                 }
                 return true;
             },
-            [&box](std::exception_ptr)
+            [&box, checkingHint](std::exception_ptr)
             {
+                checkingHint->stop();
                 box.setInformativeText(sourceText(QStringLiteral("处理方法：请查看帮助，按文中的步骤处理后重试。")));
                 AddHelpButton(box);
             }); // ticket：退出期间拒绝请求时也要给出明确的只帮助状态。
         if (ticket == 0)
         {
+            checkingHint->stop();
             box.setInformativeText(sourceText(QStringLiteral("处理方法：请查看帮助，按文中的步骤处理后重试。")));
             AddHelpButton(box);
         }

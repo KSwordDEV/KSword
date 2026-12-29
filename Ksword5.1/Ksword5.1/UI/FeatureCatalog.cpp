@@ -115,6 +115,7 @@ namespace ks::ui
             // ---- 工具与设置（标题栏菜单项）----
             {FeatureGroup::Tools, "", "ksMenuSettingsAction", "设置", "调整界面、启动和语言等选项", "", kNone},
             {FeatureGroup::Tools, "", "ksMenuPluginManagerAction", "插件管理", "安装、启用或移除插件", "", kNone},
+            {FeatureGroup::Tools, "", "ksMenuFeatureTourAction", "新手引导", "重新查看主要入口的简短介绍", "教程|tour", kNone},
             {FeatureGroup::Tools, "", "ksMenuShortcutManagerAction", "快捷键管理", "查看和修改 KSword 的快捷键", "", kNone},
             {FeatureGroup::Tools, "", "ksMenuBackgroundTasksAction", "后台任务", "查看在后台运行的任务，可暂停或停止", "", kNone},
             {FeatureGroup::Tools, "", "ksMenuRescueAction", "救援模式", "在独立桌面启动管理员实例，界面卡住时使用", "SOS", kNone},

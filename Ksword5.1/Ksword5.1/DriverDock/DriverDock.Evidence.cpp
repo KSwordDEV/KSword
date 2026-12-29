@@ -3,6 +3,8 @@
 #include "../OnlineScan/SandboxUploadActions.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"
+#include "DriverDock.ProgressStrip.h"
 
 #include <Windows.h>
 #include <bcrypt.h>
@@ -937,6 +939,12 @@ std::vector<DriverDock::LoadedModuleEvidenceRecord> DriverDock::collectEvidenceF
     std::vector<LoadedModuleEvidenceRecord> evidenceRecords;
     evidenceRecords.reserve(moduleRecords.size());
 
+    // 进度报告：第 1 步为三次全局扫描（Inline Hook、IAT/EAT、回调），第 2 步逐模块校验签名与对象；
+    // 阶段文字为固定中文源文，由 UI 线程翻译，工作线程不访问 LanguageManager。
+    const qint64 moduleTotal = static_cast<qint64>(moduleRecords.size());
+    constexpr int kEvidenceStageCount = 2;
+    token.reportProgress(0, moduleTotal, QStringLiteral("扫描全局 Hook 与回调"), 0, kEvidenceStageCount);
+
     const ksword::ark::DriverClient driverClient;
     if (token.isCanceled())
     {
@@ -961,12 +969,17 @@ std::vector<DriverDock::LoadedModuleEvidenceRecord> DriverDock::collectEvidenceF
     const ksword::ark::CallbackEnumResult callbackResult = driverClient.enumerateCallbacks(
         KSWORD_ARK_ENUM_CALLBACK_FLAG_INCLUDE_ALL);
 
+    // completedModules：已完成证据聚合的模块数，作为第 2 步的“已完成 / 总数”。
+    qint64 completedModules = 0;
     for (const LoadedKernelModuleRecord& moduleRecord : moduleRecords)
     {
         if (token.isCanceled())
         {
             return {};
         }
+        // 每个模块开始前报告一次；控制器约每 100ms 合并投递，不会刷屏。
+        token.reportProgress(completedModules, moduleTotal, QStringLiteral("校验模块签名与对象"), 1, kEvidenceStageCount);
+        ++completedModules;
         LoadedModuleEvidenceRecord evidence = buildPendingModuleEvidenceRecord(moduleRecord);
         evidence.queryAttempted = true;
         // signatureVerification 用途：把模块文件的 Windows 信任链结论纳入同一后台证据快照。
@@ -1349,6 +1362,8 @@ std::vector<DriverDock::LoadedModuleEvidenceRecord> DriverDock::collectEvidenceF
         evidenceRecords.push_back(std::move(evidence));
     }
 
+    // 全部模块完成：报告满进度，结果交付前控制器会补投这一最终值。
+    token.reportProgress(moduleTotal, moduleTotal);
     return evidenceRecords;
 }
 
@@ -1391,6 +1406,11 @@ void DriverDock::refreshLoadedModuleEvidenceAsync()
             {
                 updateLoadedModuleEvidenceStatusText();
             }
+            // 控制器空闲（完成、失败、取消或被新请求替换后全部收尾）时结束页面进度行。
+            if (!m_moduleEvidenceQuerying && m_moduleEvidenceStrip != nullptr)
+            {
+                m_moduleEvidenceStrip->finish();
+            }
         });
     }
 
@@ -1406,12 +1426,59 @@ void DriverDock::refreshLoadedModuleEvidenceAsync()
         "driver.evidence.status.scan_failed", QStringLiteral("扫描失败")).toStdString();
     const int progressPid = kPro.add(this,
         driverText("driver.tab.kernel_modules", QStringLiteral("内核模块")).toStdString(), progressStep);
+    // kPro 卡片先显示忙碌滑块，首次进度投递后改为“已校验模块 / 总数”的确定进度。
+    kPro.set(progressPid, progressStep, 0, kProgress::kIndeterminateProgress);
+
+    // 页面进度行：放在内核模块页工具栏下方，显示步骤与已校验模块数，可取消。
+    const qint64 moduleTotal = static_cast<qint64>(m_loadedModuleCache.size());
+    ks::ui::InlineProgressStrip* const evidenceStrip = ensureDriverPageProgressStrip(
+        m_moduleEvidenceStrip, m_kernelModulePage, m_kernelModuleLayout, m_kernelModuleToolLayout);
+    if (evidenceStrip != nullptr)
+    {
+        ks::ui::AsyncProgress firstStage;
+        firstStage.total = moduleTotal;
+        firstStage.stageSource = QStringLiteral("扫描全局 Hook 与回调");
+        firstStage.stageIndex = 0;
+        firstStage.stageCount = 2;
+        evidenceStrip->setCancelHandler([guardThis]()
+        {
+            // 取消沿用既有入口：作废本轮票据并取消控制器，旧证据保持显示。
+            if (!guardThis.isNull())
+            {
+                guardThis->cancelLoadedModuleEvidenceQuery();
+            }
+        });
+        evidenceStrip->start(firstStage.stageSource, moduleTotal);
+        evidenceStrip->setProgress(firstStage);
+    }
+
+    // 进度回调（UI 线程、约 100ms 合并、只投递当前代次）：同时驱动页面进度行与 kPro 卡片。
+    m_moduleEvidenceOperation->setProgressCallback(
+        [guardThis, progressPid](const ks::ui::AsyncProgress& progress)
+        {
+            if (guardThis.isNull())
+            {
+                return;
+            }
+            if (guardThis->m_moduleEvidenceStrip != nullptr)
+            {
+                guardThis->m_moduleEvidenceStrip->setProgress(progress);
+            }
+            const QString stageText = progress.stageSource.isEmpty()
+                ? QString()
+                : ks::i18n::displayText(progress.stageSource);
+            const QString cardText = progress.total > 0
+                ? QStringLiteral("%1 %2/%3").arg(stageText).arg(progress.done).arg(progress.total)
+                : stageText;
+            kPro.set(progressPid, cardText.trimmed().toStdString(), 0,
+                driverProgressCardValue(progress.done, progress.total));
+        });
     m_moduleEvidenceOperation->submit<std::vector<LoadedKernelModuleRecord>, EvidencePayload>(
         m_loadedModuleCache,
-        [progressPid, progressStep](const std::vector<LoadedKernelModuleRecord>& moduleSnapshot,
+        [](const std::vector<LoadedKernelModuleRecord>& moduleSnapshot,
             const ks::ui::AsyncOperationToken& token)
         {
-            kPro.set(progressPid, progressStep, 0, 0.1f);
+            // 进度由 collectEvidenceForLoadedModules 经令牌报告，worker 不再直接写 kPro。
             // 结果只含独立值；过期或延期 payload 的最后释放同样不在 GUI 销毁整份字段文档。
             return EvidencePayload(new EvidenceRecords(
                 DriverDock::collectEvidenceForLoadedModules(moduleSnapshot, token)),

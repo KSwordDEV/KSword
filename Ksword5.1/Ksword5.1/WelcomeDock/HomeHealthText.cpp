@@ -1,8 +1,11 @@
 #include "HomeHealthText.h"
 
 #include "../Internationalization/LanguageManager.h"
+#include "../ksword/startup/startup.h"
 
 #include <QStringList>
+
+#include <algorithm>
 
 namespace ks::home
 {
@@ -12,6 +15,93 @@ namespace ks::home
         QString tr(const QString& sourceText)
         {
             return ks::i18n::sourceText(sourceText);
+        }
+
+        // stageText 作用：按启动项页同一组语义键翻译枚举阶段文字（键与中文源文成对书写）。
+        QString stageText(const char* const key, const QString& sourceText)
+        {
+            return ks::i18n::contextText(QString::fromLatin1(key), sourceText);
+        }
+
+        // startupStageText 作用：启动项枚举阶段（StartupEnumerationStage 的整数值）对应的进行中文字。
+        // 入参 stageId：阶段标识；未知阶段返回空串。
+        QString startupStageText(const int stageId)
+        {
+            using Stage = ks::startup::StartupEnumerationStage;
+            switch (static_cast<Stage>(stageId))
+            {
+            case Stage::Logon:
+                return stageText("startup.progress.enumerate_logon", QStringLiteral("正在枚举登录项"));
+            case Stage::Services:
+                return stageText("startup.progress.enumerate_services", QStringLiteral("正在枚举服务启动项"));
+            case Stage::Drivers:
+                return stageText("startup.progress.enumerate_drivers", QStringLiteral("正在枚举驱动启动项"));
+            case Stage::Tasks:
+                return stageText("startup.progress.enumerate_tasks", QStringLiteral("正在枚举计划任务"));
+            case Stage::ImageHijack:
+                return stageText("startup.progress.enumerate_image_hijacks", QStringLiteral("正在检查映像劫持项"));
+            case Stage::AdvancedRegistry:
+                return stageText("startup.progress.enumerate_registry", QStringLiteral("正在枚举高级注册表启动项"));
+            case Stage::Winsock:
+                return stageText("startup.progress.enumerate_winsock", QStringLiteral("正在枚举 Winsock 启动项"));
+            case Stage::Wmi:
+                return stageText("startup.progress.enumerate_wmi", QStringLiteral("正在枚举 WMI 持久化项"));
+            case Stage::Hidden:
+                return stageText("startup.progress.enumerate_hidden", QStringLiteral("正在交叉检查隐藏启动项"));
+            default:
+                return QString();
+            }
+        }
+
+        // presentRunning 作用：检查中的卡片内容：结论写“检查中 n/m”或“第 k/n 步”，并带细进度条。
+        // 入参 category：类别；progress：最新进度，可为空（还没收到任何进度时显示忙碌滑块）；
+        // 入参 presentation：输出。
+        void presentRunning(const HealthCategory category, const HealthCategoryProgress* progress,
+            CategoryPresentation& presentation)
+        {
+            presentation.level = ks::ui::VerdictLevel::NotChecked;
+            presentation.showProgress = true;
+            presentation.headline = tr(QStringLiteral("正在检查…"));
+            if (progress == nullptr)
+            {
+                return;
+            }
+
+            // 进度条数值直接取后台报告的计数与阶段。
+            presentation.progressDone = progress->done;
+            presentation.progressTotal = progress->total;
+            presentation.progressStageIndex = progress->stageIndex;
+            presentation.progressStageCount = progress->stageCount;
+
+            // 启动项：总量未知，按“第几步/共几步”显示，说明里写当前阶段与已列出条目数。
+            if (category == HealthCategory::Startup && progress->stageIndex >= 0 && progress->stageCount > 0)
+            {
+                const int currentStage = std::min(progress->stageIndex + 1, progress->stageCount);
+                presentation.headline = tr(QStringLiteral("检查中，第 %1/%2 步")).arg(currentStage).arg(progress->stageCount);
+                QStringList parts;
+                const QString stage = startupStageText(progress->stageId);
+                if (!stage.isEmpty())
+                {
+                    parts << stage;
+                }
+                if (progress->done > 0)
+                {
+                    parts << tr(QStringLiteral("已列出 %1 项")).arg(progress->done);
+                }
+                presentation.detail = parts.join(QStringLiteral(" · "));
+                return;
+            }
+
+            // 其余类别：总量已知时写“检查中 n/m”；深度类别说明九路来源按顺序查询。
+            if (progress->total > 0)
+            {
+                const qint64 done = std::clamp<qint64>(progress->done, 0, progress->total);
+                presentation.headline = tr(QStringLiteral("检查中 %1/%2")).arg(done).arg(progress->total);
+                if (IsDeepHealthCategory(category))
+                {
+                    presentation.detail = tr(QStringLiteral("按顺序查询 %1 个内核来源")).arg(progress->total);
+                }
+            }
         }
 
         // checkedRangeText 作用：生成“已检查 N/M 个…”的说明，并附加无法检查与超时说明。
@@ -41,14 +131,14 @@ namespace ks::home
         }
 
         // presentCommonState 作用：处理所有类别共用的状态（检查中、未检查、需要驱动、失败、取消）。
+        // 入参 progress：检查中的最新进度，可为空。
         // 返回 true 表示已填好 presentation，调用方无需再按类别生成。
         bool presentCommonState(const HealthCategoryResult& result, const bool running,
-            CategoryPresentation& presentation)
+            const HealthCategoryProgress* progress, CategoryPresentation& presentation)
         {
             if (running)
             {
-                presentation.level = ks::ui::VerdictLevel::NotChecked;
-                presentation.headline = tr(QStringLiteral("正在检查…"));
+                presentRunning(result.category, progress, presentation);
                 return true;
             }
             switch (result.state)
@@ -205,10 +295,10 @@ namespace ks::home
     }
 
     CategoryPresentation PresentHealthCategory(const HealthCategoryResult& result,
-        const ks::ui::VerdictLevel maxFindingLevel, const bool running)
+        const ks::ui::VerdictLevel maxFindingLevel, const bool running, const HealthCategoryProgress* progress)
     {
         CategoryPresentation presentation;
-        if (presentCommonState(result, running, presentation))
+        if (presentCommonState(result, running, progress, presentation))
         {
             return presentation;
         }
@@ -257,12 +347,18 @@ namespace ks::home
                 .arg(result.counters[0]).arg(result.total);
             break;
         case HealthCategory::Startup:
+            // 结论计数仍是需关注总数（隐藏 + 疑似隐藏 + 映像劫持 + 签名不可信）；
+            // 说明里把隐藏与疑似隐藏分开写，无权读取的计划任务计入“无法检查”。
             if (result.attention > 0)
             {
                 presentation.level = maxFindingLevel;
                 presentation.headline = tr(QStringLiteral("%1 项可疑")).arg(result.attention);
-                presentation.detail = tr(QStringLiteral("隐藏 %1，映像劫持 %2，签名不可信 %3 · 共 %4 项"))
-                    .arg(result.counters[0]).arg(result.counters[1]).arg(result.counters[2]).arg(result.total);
+                presentation.detail = tr(QStringLiteral("隐藏 %1 · 疑似隐藏 %2 · 映像劫持 %3 · 签名不可信 %4"))
+                    .arg(result.counters[StartupCounterHidden])
+                    .arg(result.counters[StartupCounterHiddenSuspect])
+                    .arg(result.counters[StartupCounterImageHijack])
+                    .arg(result.counters[StartupCounterUntrusted])
+                    + QStringLiteral(" · ") + tr(QStringLiteral("共 %1 项")).arg(result.total);
             }
             else
             {
@@ -271,9 +367,10 @@ namespace ks::home
                 presentation.detail = tr(QStringLiteral("共 %1 项")).arg(result.total);
             }
             // 计划任务残留只作提示，附在说明末尾。
-            if (result.counters[3] > 0)
+            if (result.counters[StartupCounterResidue] > 0)
             {
-                presentation.detail += QStringLiteral(" · ") + tr(QStringLiteral("计划任务残留 %1")).arg(result.counters[3]);
+                presentation.detail += QStringLiteral(" · ")
+                    + tr(QStringLiteral("计划任务残留 %1")).arg(result.counters[StartupCounterResidue]);
             }
             // 有扫描器无法进行或被截断的位置：结论不能显示成干净的完整结果，改为次要色并写明未检查的位置数。
             if (result.unverifiable > 0)
@@ -306,6 +403,18 @@ namespace ks::home
             break;
         }
         return presentation;
+    }
+
+    QString HealthEnumerationSeparator()
+    {
+        // 中文界面用顿号，其它语言用半角逗号加空格。
+        const bool chinese = ks::i18n::LanguageManager::instance().currentLanguageId().startsWith(
+            QStringLiteral("zh"), Qt::CaseInsensitive);
+        if (chinese)
+        {
+            return QStringLiteral("、");
+        }
+        return QStringLiteral(", ");
     }
 
     QString HealthFindingVerdictText(const HealthFinding& finding)

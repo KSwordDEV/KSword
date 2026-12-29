@@ -37,6 +37,7 @@ namespace ks::ui { class AsyncOperation; }
 
 namespace ks::ui { class AsyncOperation; class AsyncOperationToken; }
 namespace ks::ui { class ResultFilterBar; class VerdictGuidanceStrip; class CollectionSummaryLine; }
+namespace ks::ui { class InlineProgressStrip; } // 页面内进度行（服务刷新、模块证据、模块 Dump）。
 
 // Qt 前置声明：减少头文件编译耦合。
 class QCheckBox;
@@ -807,6 +808,9 @@ private:
     std::uint64_t m_moduleSignatureQueryTicket = 0;  // 签名详情查询序号，拒绝过期回填。
     bool m_moduleDumpRunning = false;                // 模块 R0 Dump 后台任务运行标记。
     bool m_scCleanupRunning = false;                 // SCM 卸载并清理文件/服务注册后台任务标记。
+    ks::ui::InlineProgressStrip* m_serviceRefreshStrip = nullptr; // 服务页工具栏下方的“正在枚举驱动服务”进度行（首次刷新时创建）。
+    ks::ui::InlineProgressStrip* m_moduleEvidenceStrip = nullptr; // 内核模块页的证据采集进度行（已校验模块数 / 总数，可取消）。
+    ks::ui::InlineProgressStrip* m_moduleDumpStrip = nullptr;     // 内核模块页的模块内存导出进度行（字节百分比，可取消）。
 
     // ========================= 页签2：驱动操作 =========================
     QWidget* m_operatePage = nullptr;                 // 操作页容器。

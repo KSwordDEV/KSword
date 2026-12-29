@@ -25,7 +25,7 @@
 #include <memory> // std::unique_ptr：异步快照对象托管。
 #include <vector> // std::vector：批量快照行缓存。
 
-namespace ks::ui { class AsyncOperation; }
+namespace ks::ui { class AsyncOperation; class InlineProgressStrip; }
 namespace ks::i18n { class SourceTextSnapshot; }
 
 class QImage;
@@ -448,10 +448,16 @@ private:
     // - 返回：无。
     void refreshNsiSummaryTable(const AuditSnapshot& snapshot);
 
+    // AuditStageCallback：采集阶段回调，在采集线程调用。
+    // - 参数：阶段序号（从 0 开始）、阶段总数、阶段中文源文字面量（UI 线程再翻译）。
+    using AuditStageCallback = std::function<void(int, int, const QString&)>;
+
     // buildAuditSnapshot 作用：
     // - 在后台线程中采集所有只读审计数据；
+    // - crossViewOnly 为 true 时只采集 TCP/UDP；stageCallback 可为空，每进入一个采集阶段调用一次；
     // - 返回：完整快照与状态文本。
-    static AuditSnapshot buildAuditSnapshot(bool crossViewOnly = false);
+    static AuditSnapshot buildAuditSnapshot(bool crossViewOnly = false,
+        const AuditStageCallback& stageCallback = {});
 
     // runPowerShellTextSync 作用：
     // - 同步执行 PowerShell 并返回 stdout 文本；
@@ -495,6 +501,7 @@ private:
     QHBoxLayout* m_headerLayout = nullptr;
     QPushButton* m_refreshButton = nullptr;
     QLabel* m_statusLabel = nullptr;
+    ks::ui::InlineProgressStrip* m_refreshProgressStrip = nullptr; // m_refreshProgressStrip：完整刷新的分阶段进度行，位于页头。
     QTabWidget* m_sectionTabWidget = nullptr;
 
     // TCP / UDP cross-view.

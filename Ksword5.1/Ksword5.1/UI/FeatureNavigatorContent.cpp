@@ -162,9 +162,21 @@ namespace ks::ui
         rootLayout->addWidget(m_scrollArea, 1);
 
         // ---- 信号：筛选即时生效；固定/关闭交给外层处理 ----
-        connect(m_filterEdit, &QLineEdit::textChanged, this, [this]() { applyFilter(); });
-        connect(m_pinButton, &QToolButton::clicked, this, [this](const bool checked) { emit pinToggled(checked); });
-        connect(m_closeButton, &QToolButton::clicked, this, [this]() { emit closeRequested(); });
+        connect(m_filterEdit, &QLineEdit::textChanged, this,
+            [this]()
+            {
+                applyFilter();
+            });
+        connect(m_pinButton, &QToolButton::clicked, this,
+            [this](const bool checked)
+            {
+                emit pinToggled(checked);
+            });
+        connect(m_closeButton, &QToolButton::clicked, this,
+            [this]()
+            {
+                emit closeRequested();
+            });
         retranslate();
     }
 
@@ -267,7 +279,11 @@ namespace ks::ui
         auto* button = new FeatureNavigatorEntryButton(section.body);
         button->installEventFilter(this);
         section.bodyLayout->addWidget(button);
-        connect(button, &QToolButton::clicked, this, [this, button]() { activateEntry(button); });
+        connect(button, &QToolButton::clicked, this,
+            [this, button]()
+            {
+                activateEntry(button);
+            });
         EntryItem item;
         item.button = button;
         item.sectionIndex = sectionIndex;
@@ -648,13 +664,18 @@ namespace ks::ui
             {
                 continue;
             }
-            if (item.menuEntry)
+            // 先把目标拷贝出来再发信号：接收方的同步处理若刷新快照并重建“全部页面”区，
+            // m_entries 会重新分配，信号参数不能继续引用容器里的字符串。
+            const bool menuEntry = item.menuEntry;      // menuEntry：是否为标题栏菜单项。
+            const QString dockKey = item.dockKey;       // dockKey：跳转目标 Dock 键（拷贝）。
+            const QString pageId = item.pageId;         // pageId：跳转目标页 id 或菜单动作名（拷贝）。
+            if (menuEntry)
             {
-                emit menuActionRequested(item.pageId);
+                emit menuActionRequested(pageId);
             }
-            else if (!item.dockKey.isEmpty())
+            else if (!dockKey.isEmpty())
             {
-                emit pageRequested(item.dockKey, item.pageId);
+                emit pageRequested(dockKey, pageId);
             }
             return;
         }

@@ -4,8 +4,10 @@
 #include "../UI/ToolbarMetrics.h"
 
 #include "KernelDock.h"
+#include "KernelServiceAuditUi.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/KernelDisassemblyDialog.h"
 #include "../UI/MainWindowNavigation.h"
 #include "../UI/VisibleTableWidget.h"
@@ -32,6 +34,7 @@
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <thread>
 #include <utility>
 
@@ -193,6 +196,10 @@ void KernelTextIntegrityTab::initializeUi()
     ks::ui::NormalizeToolbarRow(toolbar);
     rootLayout->addLayout(toolbar);
 
+    // 扫描进度行：紧贴工具栏下方，默认隐藏不占位；取消沿用工具栏的取消按钮，不再重复一个。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    rootLayout->addWidget(m_progressStrip);
+
     m_verdictLabel = new QLabel(this);
     m_verdictLabel->setWordWrap(true);
     m_verdictLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -320,6 +327,13 @@ void KernelTextIntegrityTab::startScan()
             "kernel.text_integrity.status.scanning",
             QStringLiteral("状态：正在比对...")));
 
+    // 页内进度：总数由工作线程统计后送回，此前显示忙碌滑块；每完成一个模块推进一格。
+    m_scanModuleTotal = 0;
+    if (m_progressStrip != nullptr)
+    {
+        m_progressStrip->start(QStringLiteral("正在比对可执行节"), 0);
+    }
+
     m_cancelFlag = std::make_shared<std::atomic_bool>(false);
     const QString filter = m_moduleFilterEdit->text().trimmed();
     const auto backend = static_cast<ksword::memory_backend::MemoryAccessBackend>(
@@ -356,6 +370,41 @@ void KernelTextIntegrityTab::startScan()
                     {
                         safeThis->m_hvciEvidenceUsable = evidenceUsable;
                         safeThis->m_hvciEnforcing = enforcing;
+                    }
+                },
+                Qt::QueuedConnection);
+        }
+
+        // 进度总量：读取同一份系统模块目录，按扫描相同的“基名包含过滤词、不区分大小写”规则计数；
+        // 目录不可用时保持总量未知（忙碌滑块）。只读查询，不改变扫描范围。
+        qint64 moduleTotal = 0;
+        const ks::kernel::audit::ModuleSnapshot moduleDirectory = ks::kernel::audit::QueryModules();
+        if (moduleDirectory.available)
+        {
+            for (const ks::kernel::audit::ModuleRange& module : moduleDirectory.modules)
+            {
+                if (filter.isEmpty()
+                    || QString::fromStdString(module.name).contains(filter, Qt::CaseInsensitive))
+                {
+                    ++moduleTotal;
+                }
+            }
+        }
+        if (safeThis != nullptr && moduleTotal > 0)
+        {
+            QMetaObject::invokeMethod(
+                safeThis,
+                [safeThis, moduleTotal]() {
+                    // 本轮仍在扫描时才写入总数；已完成的模块数可能先到，进度按两者较大值显示。
+                    if (safeThis == nullptr || !safeThis->m_scanRunning)
+                    {
+                        return;
+                    }
+                    safeThis->m_scanModuleTotal = moduleTotal;
+                    if (safeThis->m_progressStrip != nullptr)
+                    {
+                        const qint64 done = static_cast<qint64>(safeThis->m_results.size());
+                        safeThis->m_progressStrip->setProgress(done, std::max(moduleTotal, done));
                     }
                 },
                 Qt::QueuedConnection);
@@ -481,10 +530,23 @@ void KernelTextIntegrityTab::appendModuleResult(
             "kernel.text_integrity.status.progress",
             QStringLiteral("状态：已比对 %1 个模块"))
             .arg(m_results.size()));
+
+    // 进度行推进一格：总数未知时只保留忙碌滑块；模块列表在扫描期间变多时按已完成数抬高总数。
+    if (m_scanRunning && m_progressStrip != nullptr)
+    {
+        const qint64 done = static_cast<qint64>(m_results.size());
+        m_progressStrip->setProgress(done, m_scanModuleTotal > 0 ? std::max(m_scanModuleTotal, done) : 0);
+    }
 }
 
 void KernelTextIntegrityTab::finishScan(const bool cancelled)
 {
+    // 完成或取消都结束本轮进度行；模块总数随之作废。
+    if (m_progressStrip != nullptr)
+    {
+        m_progressStrip->finish();
+    }
+    m_scanModuleTotal = 0;
     m_scanRunning = false;
     m_scanCancelled = cancelled;
     m_scanButton->setEnabled(true);

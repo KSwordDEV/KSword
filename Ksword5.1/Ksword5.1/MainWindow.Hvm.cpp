@@ -13,6 +13,8 @@
 
 #include "MainWindow.h"
 
+// Framework.h：全局任务进度管理器 kPro（标题栏 HVM 长操作的任务卡片）。
+#include "Framework.h"
 #include "Framework/DestructiveActionConfirmation.h"
 // HvmPrepareOptions：准备前选项的文字、检查与确认，菜单与「虚拟化」页共用。
 #include "HvmDock/HvmPrepareOptions.h"
@@ -159,6 +161,31 @@ namespace
             .arg(hoverTextColor)
             .arg(KswordTheme::PrimaryBluePressedHex)
             .arg(KswordTheme::TextSecondaryHex());
+    }
+
+    // beginHvmProgressTask 作用：为标题栏发起的 HVM 长操作登记一张任务卡片，并立即显示忙碌滑块。
+    // 调用方式：确认通过、后台线程启动前在 UI 线程调用；返回的任务号交给完成回调。
+    // 传入：owner 为主窗口（窗口销毁时卡片自动移除）；taskSource/stepSource 为中文源文，卡片显示时翻译。
+    // 传出：任务号；驱动命令没有中间进度，因此不提供确定比例。
+    int beginHvmProgressTask(QObject* owner, const char* taskSource, const char* stepSource)
+    {
+        const int progressPid = kPro.add(owner, taskSource, stepSource);
+        kPro.set(progressPid, stepSource, 0, kProgress::kIndeterminateProgress);
+        return progressPid;
+    }
+
+    // finishHvmProgressTask 作用：按命令结果结束任务卡片。
+    // 调用方式：完成回调回到 UI 线程后调用；任务号为 0 时不做任何事。
+    // 传入：progressPid 为 beginHvmProgressTask 返回的任务号；succeeded 为命令是否成功。
+    void finishHvmProgressTask(const int progressPid, const bool succeeded)
+    {
+        if (progressPid == 0)
+        {
+            return;
+        }
+        kPro.finish(progressPid,
+            succeeded ? kProgressState::Success : kProgressState::Failure,
+            succeeded ? "已完成" : "失败");
     }
 }
 
@@ -477,9 +504,13 @@ void MainWindow::handleHvmStatusButtonClicked()
 
     m_hvmOperationRunning = true;
     applyHvmButtonState();
+    // 任务卡片：启动要逐核准备与自检，停止要等全部处理器退出，均可能持续数秒。
+    const int progressPid = stopping
+        ? beginHvmProgressTask(this, "停止 KSwordVM 常驻", "正在让全部处理器退出常驻")
+        : beginHvmProgressTask(this, "启动 KSwordVM 常驻", "正在准备并启动全部处理器");
     QPointer<MainWindow> safeThis(this);
     const unsigned long generation = m_hvmGeneration;
-    std::thread([safeThis, stopping, generation]() {
+    std::thread([safeThis, stopping, generation, progressPid]() {
         const ksword::hvm::HvmCommandResult result = stopping
             ? ksword::hvm::stopResident(generation)
             : ksword::hvm::startResident(generation);
@@ -489,11 +520,13 @@ void MainWindow::handleHvmStatusButtonClicked()
         }
         QMetaObject::invokeMethod(
             safeThis,
-            [safeThis, result]() {
+            [safeThis, result, progressPid]() {
                 if (safeThis == nullptr)
                 {
                     return;
                 }
+                // 先结束任务卡片，再恢复按钮与弹出结果。
+                finishHvmProgressTask(progressPid, result.ok);
                 safeThis->m_hvmOperationRunning = false;
                 safeThis->applyHvmButtonState();
                 if (!result.ok)
@@ -529,9 +562,11 @@ void MainWindow::runHvmSoak(const unsigned long milliseconds)
 
     m_hvmOperationRunning = true;
     applyHvmButtonState();
+    // 任务卡片：保持自检会持续数秒，驱动不报告中间进度，显示忙碌滑块。
+    const int progressPid = beginHvmProgressTask(this, "KSwordVM 常驻保持自检", "正在保持自检");
     QPointer<MainWindow> safeThis(this);
     const unsigned long generation = m_hvmGeneration;
-    std::thread([safeThis, generation, milliseconds]() {
+    std::thread([safeThis, generation, milliseconds, progressPid]() {
         const ksword::hvm::HvmCommandResult result =
             ksword::hvm::runSoak(generation, milliseconds);
         if (safeThis == nullptr)
@@ -540,11 +575,13 @@ void MainWindow::runHvmSoak(const unsigned long milliseconds)
         }
         QMetaObject::invokeMethod(
             safeThis,
-            [safeThis, result]() {
+            [safeThis, result, progressPid]() {
                 if (safeThis == nullptr)
                 {
                     return;
                 }
+                // 先结束任务卡片，再恢复按钮与弹出自检结论。
+                finishHvmProgressTask(progressPid, result.ok);
                 safeThis->m_hvmOperationRunning = false;
                 safeThis->applyHvmButtonState();
                 // 自检结论无论成败都要呈现：它是常驻可用性的唯一直接证据。
@@ -576,8 +613,10 @@ void MainWindow::runHvmPrepare()
     }
     m_hvmOperationRunning = true;
     applyHvmButtonState();
+    // 任务卡片：准备资源并逐核自检可能持续数秒，显示忙碌滑块。
+    const int progressPid = beginHvmProgressTask(this, "准备 KSwordVM 资源", "正在准备资源并逐核自检");
     QPointer<MainWindow> safeThis(this);
-    std::thread([safeThis]() {
+    std::thread([safeThis, progressPid]() {
         // ensurePrepared 会按需 PREPARE + SELF_TEST，已就绪时直接返回成功。
         // 它**不**进入常驻 —— 那正是这个入口存在的理由。
         const ksword::hvm::HvmCommandResult result =
@@ -588,11 +627,13 @@ void MainWindow::runHvmPrepare()
         }
         QMetaObject::invokeMethod(
             safeThis,
-            [safeThis, result]() {
+            [safeThis, result, progressPid]() {
                 if (safeThis == nullptr)
                 {
                     return;
                 }
+                // 先结束任务卡片，再恢复按钮与弹出结果。
+                finishHvmProgressTask(progressPid, result.ok);
                 safeThis->m_hvmOperationRunning = false;
                 safeThis->applyHvmButtonState();
                 if (!result.ok)

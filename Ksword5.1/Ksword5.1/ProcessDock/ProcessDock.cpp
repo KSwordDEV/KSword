@@ -13,6 +13,8 @@
 #include "ProcessAffinityUtils.h"
 #include "ProcessAffinityPersistence.h"
 #include "ProcessCpuCapacityCell.h"
+#include "ProcessBatchActionProgress.h" // 批量进程动作的页内进度行。
+#include "ProcessCreatePage.h"          // “创建进程”参数页（独立模块）。
 #include "ProcessDetectionPane.h"
 #include "ProcessDetectionSelector.h"
 #include "../ksword/string/string.h"
@@ -4301,15 +4303,6 @@ namespace
         return false;
     }
 
-    // 进程页独立操作统一使用有底面的按钮；显式工具入口也与正文按钮共用圆角。
-    QString buildBlueButtonStyle(const bool iconOnlyButton,
-        ks::ui::FlatButtonAppearance appearance = ks::ui::FlatButtonAppearance::Solid)
-    {
-        return ks::ui::BuildFlatButtonStyle(ks::ui::FlatButtonTone::Neutral, appearance)
-            + QStringLiteral("QPushButton{border-radius:5px;padding:%1;}")
-                .arg(iconOnlyButton ? QStringLiteral("4px") : QStringLiteral("4px 10px"));
-    }
-
     // buildBlueComboBoxPopupViewStyle 作用：
     // - 给 QComboBox::view() 直接设置弹出列表样式；
     // - QComboBox 的 popup 是独立 item view，父级选择器在某些 Qt/Windows 主题下压不住白底；
@@ -4378,172 +4371,6 @@ namespace
         }
     }
 
-    // 单行输入只保留页面几何，共享基线负责无框底色；多行文本仍保留内容边界。
-    QString buildBlueLineEditStyle()
-    {
-        return QStringLiteral(
-            "QLineEdit{border-radius:3px;padding:3px 5px;}"
-            "QPlainTextEdit,QTextEdit{"
-            "  border:1px solid %2;"
-            "  border-radius:3px;"
-            "  background:%3;"
-            "  color:%4;"
-            "  padding:3px 5px;"
-            "}"
-            "QPlainTextEdit:focus,QTextEdit:focus{border:1px solid %1;}")
-            .arg(KswordTheme::BorderStrongHex())
-            .arg(KswordTheme::BorderHex())
-            .arg(KswordTheme::SurfaceHex())
-            .arg(KswordTheme::TextPrimaryHex());
-    }
-
-    // applyTransparentContainerStyle 作用：
-    // - 仅把“创建进程”页中的容器类控件背景改成透明；
-    // - 不影响输入框、按钮等已有主题样式。
-    void applyTransparentContainerStyle(QWidget* widgetPointer)
-    {
-        if (widgetPointer == nullptr)
-        {
-            return;
-        }
-
-        widgetPointer->setAttribute(Qt::WA_StyledBackground, true);
-        widgetPointer->setAutoFillBackground(false);
-        widgetPointer->setStyleSheet(
-            widgetPointer->styleSheet()
-            + QStringLiteral("background:transparent;background-color:transparent;"));
-
-        QAbstractScrollArea* scrollAreaPointer = qobject_cast<QAbstractScrollArea*>(widgetPointer);
-        if (scrollAreaPointer == nullptr || scrollAreaPointer->viewport() == nullptr)
-        {
-            return;
-        }
-
-        scrollAreaPointer->viewport()->setAttribute(Qt::WA_StyledBackground, true);
-        scrollAreaPointer->viewport()->setAutoFillBackground(false);
-        scrollAreaPointer->viewport()->setStyleSheet(
-            scrollAreaPointer->viewport()->styleSheet()
-            + QStringLiteral("background:transparent;background-color:transparent;"));
-    }
-
-    // 完整令牌特权列表：复用进程模块维护的 Windows SDK Se*Privilege 目录。
-    QStringList tokenPrivilegeNames()
-    {
-        QStringList privilegeNames;
-        privilegeNames.reserve(static_cast<qsizetype>(ks::process::KnownTokenPrivilegeNames().size()));
-        for (const std::string& privilegeName : ks::process::KnownTokenPrivilegeNames())
-        {
-            privilegeNames.push_back(QString::fromLatin1(privilegeName.c_str()));
-        }
-        return privilegeNames;
-    }
-
-    // BitmaskFlagDefinition 作用：
-    // - 统一描述“复选框可勾选的位标志定义”；
-    // - nameText：显示名称；
-    // - value：该位标志对应的掩码值；
-    // - descriptionText：鼠标悬停说明，帮助用户理解语义。
-    struct BitmaskFlagDefinition
-    {
-        const char* nameText = "";            // 标志名（例如 CREATE_SUSPENDED）。
-        std::uint32_t value = 0;              // 标志位掩码（DWORD）。
-        const char* descriptionText = "";     // 标志用途说明文本。
-    };
-
-    // CreateProcess.dwCreationFlags 常用且可组合的位标志全集。
-    const std::vector<BitmaskFlagDefinition> CreateProcessFlagDefinitions{
-        { "DEBUG_PROCESS", 0x00000001U, "调试子进程和其后代进程。" },
-        { "DEBUG_ONLY_THIS_PROCESS", 0x00000002U, "仅调试当前创建的子进程。" },
-        { "CREATE_SUSPENDED", 0x00000004U, "主线程创建后先挂起。" },
-        { "DETACHED_PROCESS", 0x00000008U, "控制台进程脱离父控制台。" },
-        { "CREATE_NEW_CONSOLE", 0x00000010U, "为新进程分配新控制台窗口。" },
-        { "NORMAL_PRIORITY_CLASS", 0x00000020U, "普通优先级类。" },
-        { "IDLE_PRIORITY_CLASS", 0x00000040U, "空闲优先级类。" },
-        { "HIGH_PRIORITY_CLASS", 0x00000080U, "高优先级类。" },
-        { "REALTIME_PRIORITY_CLASS", 0x00000100U, "实时优先级类（高风险）。" },
-        { "CREATE_NEW_PROCESS_GROUP", 0x00000200U, "创建新的进程组。" },
-        { "CREATE_UNICODE_ENVIRONMENT", 0x00000400U, "环境块按 Unicode 传递。" },
-        { "CREATE_SEPARATE_WOW_VDM", 0x00000800U, "16 位应用使用独立 WOW VDM。" },
-        { "CREATE_SHARED_WOW_VDM", 0x00001000U, "16 位应用共享 WOW VDM。" },
-        { "CREATE_FORCEDOS", 0x00002000U, "强制 DOS 兼容模式（历史选项）。" },
-        { "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000U, "低于普通优先级类。" },
-        { "ABOVE_NORMAL_PRIORITY_CLASS", 0x00008000U, "高于普通优先级类。" },
-        { "INHERIT_PARENT_AFFINITY", 0x00010000U, "继承父进程 CPU 亲和性。" },
-        { "CREATE_PROTECTED_PROCESS", 0x00040000U, "创建受保护进程（受系统限制）。" },
-        { "EXTENDED_STARTUPINFO_PRESENT", 0x00080000U, "启用 STARTUPINFOEX 扩展结构。" },
-        { "PROCESS_MODE_BACKGROUND_BEGIN", 0x00100000U, "进入后台模式（I/O/CPU 降优先级）。" },
-        { "PROCESS_MODE_BACKGROUND_END", 0x00200000U, "退出后台模式。" },
-        { "CREATE_SECURE_PROCESS", 0x00400000U, "创建安全进程（受系统策略限制）。" },
-        { "CREATE_BREAKAWAY_FROM_JOB", 0x01000000U, "允许脱离 Job 对象。" },
-        { "CREATE_PRESERVE_CODE_AUTHZ_LEVEL", 0x02000000U, "保持代码授权级别。" },
-        { "CREATE_DEFAULT_ERROR_MODE", 0x04000000U, "使用默认错误模式。" },
-        { "CREATE_NO_WINDOW", 0x08000000U, "控制台进程不创建窗口。" },
-        { "PROFILE_USER", 0x10000000U, "启用用户模式性能统计。" },
-        { "PROFILE_KERNEL", 0x20000000U, "启用内核模式性能统计。" },
-        { "PROFILE_SERVER", 0x40000000U, "启用服务器性能统计。" },
-        { "CREATE_IGNORE_SYSTEM_DEFAULT", 0x80000000U, "忽略系统默认设置（较少使用）。" }
-    };
-
-    // STARTUPINFO.dwFlags 位标志全集。
-    const std::vector<BitmaskFlagDefinition> StartupInfoFlagDefinitions{
-        { "STARTF_USESHOWWINDOW", 0x00000001U, "启用 wShowWindow 字段。" },
-        { "STARTF_USESIZE", 0x00000002U, "启用 dwXSize/dwYSize 字段。" },
-        { "STARTF_USEPOSITION", 0x00000004U, "启用 dwX/dwY 字段。" },
-        { "STARTF_USECOUNTCHARS", 0x00000008U, "启用控制台字符网格大小字段。" },
-        { "STARTF_USEFILLATTRIBUTE", 0x00000010U, "启用 dwFillAttribute 字段。" },
-        { "STARTF_RUNFULLSCREEN", 0x00000020U, "全屏模式启动（主要针对旧控制台）。" },
-        { "STARTF_FORCEONFEEDBACK", 0x00000040U, "强制显示忙碌光标反馈。" },
-        { "STARTF_FORCEOFFFEEDBACK", 0x00000080U, "关闭启动忙碌光标反馈。" },
-        { "STARTF_USESTDHANDLES", 0x00000100U, "启用标准输入/输出/错误句柄字段。" },
-        { "STARTF_USEHOTKEY", 0x00000200U, "启用热键字段（hStdInput 解释为 hotkey）。" },
-        { "STARTF_TITLEISLINKNAME", 0x00000800U, "标题解释为 Shell 链接名。" },
-        { "STARTF_TITLEISAPPID", 0x00001000U, "标题解释为 AppUserModelID。" },
-        { "STARTF_PREVENTPINNING", 0x00002000U, "阻止任务栏固定（需 AppID）。" },
-        { "STARTF_UNTRUSTEDSOURCE", 0x00008000U, "标记命令来源不可信。" },
-        { "STARTF_HOLOGRAPHIC", 0x00040000U, "全息场景启动标记（特定平台）。" }
-    };
-
-    // STARTUPINFO.dwFillAttribute 控制台颜色/样式标志全集。
-    const std::vector<BitmaskFlagDefinition> ConsoleFillAttributeDefinitions{
-        { "FOREGROUND_BLUE", 0x0001U, "前景色：蓝。" },
-        { "FOREGROUND_GREEN", 0x0002U, "前景色：绿。" },
-        { "FOREGROUND_RED", 0x0004U, "前景色：红。" },
-        { "FOREGROUND_INTENSITY", 0x0008U, "前景色高亮。" },
-        { "BACKGROUND_BLUE", 0x0010U, "背景色：蓝。" },
-        { "BACKGROUND_GREEN", 0x0020U, "背景色：绿。" },
-        { "BACKGROUND_RED", 0x0040U, "背景色：红。" },
-        { "BACKGROUND_INTENSITY", 0x0080U, "背景色高亮。" },
-        { "COMMON_LVB_LEADING_BYTE", 0x0100U, "双字节字符前导字节标记。" },
-        { "COMMON_LVB_TRAILING_BYTE", 0x0200U, "双字节字符后继字节标记。" },
-        { "COMMON_LVB_GRID_HORIZONTAL", 0x0400U, "水平网格线。" },
-        { "COMMON_LVB_GRID_LVERTICAL", 0x0800U, "左垂直网格线。" },
-        { "COMMON_LVB_GRID_RVERTICAL", 0x1000U, "右垂直网格线。" },
-        { "COMMON_LVB_REVERSE_VIDEO", 0x4000U, "反色显示。" },
-        { "COMMON_LVB_UNDERSCORE", 0x8000U, "下划线显示。" }
-    };
-
-    // Token DesiredAccess 常用位标志全集（OpenProcessToken / DuplicateTokenEx 路径）。
-    const std::vector<BitmaskFlagDefinition> TokenDesiredAccessDefinitions{
-        { "TOKEN_ASSIGN_PRIMARY", 0x00000001U, "可把令牌分配给新进程主令牌。" },
-        { "TOKEN_DUPLICATE", 0x00000002U, "可复制令牌。" },
-        { "TOKEN_IMPERSONATE", 0x00000004U, "可模拟令牌。" },
-        { "TOKEN_QUERY", 0x00000008U, "可查询令牌信息。" },
-        { "TOKEN_QUERY_SOURCE", 0x00000010U, "可查询令牌来源。" },
-        { "TOKEN_ADJUST_PRIVILEGES", 0x00000020U, "可调整令牌特权。" },
-        { "TOKEN_ADJUST_GROUPS", 0x00000040U, "可调整令牌组。" },
-        { "TOKEN_ADJUST_DEFAULT", 0x00000080U, "可调整默认 DACL/Owner 等。" },
-        { "TOKEN_ADJUST_SESSIONID", 0x00000100U, "可调整会话 ID。" },
-        { "DELETE", 0x00010000U, "标准删除权限。" },
-        { "READ_CONTROL", 0x00020000U, "标准读取安全描述符权限。" },
-        { "WRITE_DAC", 0x00040000U, "标准写 DACL 权限。" },
-        { "WRITE_OWNER", 0x00080000U, "标准写 Owner 权限。" },
-        { "ACCESS_SYSTEM_SECURITY", 0x01000000U, "访问 SACL 权限（高权限）。" },
-        { "MAXIMUM_ALLOWED", 0x02000000U, "请求对象允许的最大权限。" },
-        { "GENERIC_ALL", 0x10000000U, "通用全部权限映射。" },
-        { "GENERIC_EXECUTE", 0x20000000U, "通用执行权限映射。" },
-        { "GENERIC_WRITE", 0x40000000U, "通用写权限映射。" },
-        { "GENERIC_READ", 0x80000000U, "通用读权限映射。" }
-    };
 }
 
 ProcessDock::ProcessDock(QWidget* parent)
@@ -6235,6 +6062,9 @@ void ProcessDock::initializeProcessTable()
     m_processPageLayout->addWidget(m_processTable, 1);
     // 统一列表骨架：判定筛选标签（进工具行）、下一步动作栏与页底摘要行（在表格下方）。
     initializeProcessVerdictUi();
+    // 批量进程动作（多选结束/挂起/恢复等）的进度行：位于页底状态区，空闲时隐藏不占位，跨次复用。
+    m_processBatchActionProgress = new ProcessBatchActionProgress(m_processListPage);
+    m_processPageLayout->addWidget(m_processBatchActionProgress->stripWidget());
 
     // 满足需求 3.1：侧边栏 Tab 中包含“进程列表”页签。
     registerNavigationTab(NavigationPage::List, m_sideTabWidget, m_processListPage, blueTintedIcon(IconProcessMain));
@@ -6244,465 +6074,20 @@ void ProcessDock::initializeProcessTable()
 
 void ProcessDock::initializeCreateProcessPage()
 {
-    m_createProcessPage = new QWidget(this);
-    applyTransparentContainerStyle(m_createProcessPage);
-    m_createProcessPageLayout = new QVBoxLayout(m_createProcessPage);
-    m_createProcessPageLayout->setContentsMargins(6, 6, 6, 6);
-    m_createProcessPageLayout->setSpacing(6);
+    // 创建进程页：分区、字段与结果区由 ProcessCreatePage 独立模块构建；
+    // ProcessDock 只保留真正的创建调用、令牌来源身份校验与日志（见 executeCreateProcessRequest）。
+    m_createProcessForm = new ProcessCreatePage(m_sideTabWidget);
+    m_createProcessPage = m_createProcessForm;
+    m_createProcessForm->setLaunchHandler([this]() {
+        executeCreateProcessRequest();
+    });
+    m_createProcessForm->setApplyTokenHandler([this]() {
+        executeApplyTokenPrivilegeEditsOnly();
+    });
 
-    auto* workspace = new ks::ui::ParameterWorkspace(m_createProcessPage, 600);
-    workspace->useWideParameterLayout(60);
-    m_createProcessPageLayout->addWidget(workspace);
-    QVBoxLayout* contentLayout = workspace->parameters();
-    QWidget* contentWidget = contentLayout->parentWidget();
-
-    const QString inputStyle = buildBlueLineEditStyle();
-    const QString buttonStyle = buildBlueButtonStyle(false);
-
-    // 每次重建页面前先清空位标志复选框缓存，避免重复初始化导致悬空指针。
-    m_creationFlagChecks.clear();
-    m_startupFlagChecks.clear();
-    m_startupFillAttributeChecks.clear();
-    m_tokenDesiredAccessChecks.clear();
-
-    // buildBitmaskCheckGroup 作用：
-    // - 根据“标志定义列表”自动生成复选框分组；
-    // - 每个复选框通过 Qt Property 保存 flagValue/flagName，后续可统一做组合计算。
-    const auto buildBitmaskCheckGroup =
-        [](
-            QWidget* parentWidget,
-            const QString& groupTitle,
-            const std::vector<BitmaskFlagDefinition>& definitionList,
-            std::vector<QCheckBox*>* outputCheckBoxList) -> QGroupBox*
-    {
-        QGroupBox* groupBox = new QGroupBox(groupTitle, parentWidget);
-        ks::ui::StyleParameterSection(groupBox);
-        QGridLayout* groupLayout = new QGridLayout(groupBox);
-        groupLayout->setContentsMargins(6, 6, 6, 6);
-        groupLayout->setHorizontalSpacing(10);
-        groupLayout->setVerticalSpacing(4);
-
-        const int columnCount = 2;
-        for (std::size_t index = 0; index < definitionList.size(); ++index)
-        {
-            const BitmaskFlagDefinition& definition = definitionList[index];
-            QCheckBox* flagCheck = new QCheckBox(QString::fromUtf8(definition.nameText), groupBox);
-            flagCheck->setProperty("flagValue", static_cast<qulonglong>(definition.value));
-            flagCheck->setProperty("flagName", QString::fromUtf8(definition.nameText));
-            flagCheck->setToolTip(
-                QStringLiteral("%1\n值: 0x%2\n说明: %3")
-                .arg(QString::fromUtf8(definition.nameText))
-                .arg(QString::number(static_cast<qulonglong>(definition.value), 16).toUpper())
-                .arg(QString::fromUtf8(definition.descriptionText)));
-
-            const int row = static_cast<int>(index / static_cast<std::size_t>(columnCount));
-            const int col = static_cast<int>(index % static_cast<std::size_t>(columnCount));
-            groupLayout->addWidget(flagCheck, row, col);
-
-            if (outputCheckBoxList != nullptr)
-            {
-                outputCheckBoxList->push_back(flagCheck);
-            }
-        }
-        return groupBox;
-    };
-
-    // 1) 创建方式 + 令牌来源配置。
-    QGroupBox* methodGroup = new QGroupBox("创建方式 / 令牌来源", contentWidget);
-    ks::ui::StyleParameterSection(methodGroup);
-    QFormLayout* methodLayout = new QFormLayout(methodGroup);
-    methodLayout->setHorizontalSpacing(8);
-    methodLayout->setVerticalSpacing(6);
-    m_createMethodCombo = new QComboBox(methodGroup);
-    m_createMethodCombo->addItem("CreateProcessW");
-    m_createMethodCombo->addItem("CreateProcessAsTokenW (内部使用 CreateProcessAsUserW + fallback)");
-    ks::ui::StylePrimaryCombo(m_createMethodCombo);
-    m_createMethodCombo->setCurrentIndex(0);
-    m_createMethodCombo->setToolTip("默认直接调用 CreateProcessW；切换到 Token 模式时会按 PID 打开并调整令牌。");
-
-    m_tokenSourcePidEdit = new QLineEdit("0", methodGroup);
-    m_tokenDesiredAccessEdit = new QLineEdit("0x00000FAB", methodGroup);
-    m_tokenDuplicatePrimaryCheck = new QCheckBox("DuplicateTokenEx 成 PrimaryToken", methodGroup);
-    m_tokenDuplicatePrimaryCheck->setChecked(true);
-    m_tokenSourcePidEdit->setStyleSheet(inputStyle);
-    m_tokenDesiredAccessEdit->setStyleSheet(inputStyle);
-
-    // 方法选择区域补充中文语义，避免只看英文 API 名不易理解。
-    // 长标签在列宽不足时由表单换行，字段保留原对象及已有业务连接。
-    methodLayout->addRow(new QLabel("API（创建方式）:", methodGroup), m_createMethodCombo);
-    methodLayout->addRow(new QLabel("源 PID（令牌来源进程）:", methodGroup), m_tokenSourcePidEdit);
-    methodLayout->addRow(new QLabel("令牌访问掩码（DesiredAccess）:", methodGroup), m_tokenDesiredAccessEdit);
-    methodLayout->addRow(m_tokenDuplicatePrimaryCheck);
-
-    // Token DesiredAccess 位标志勾选区：
-    // - 覆盖最常见 TOKEN_* / 标准权限 / GENERIC_*；
-    // - 用户可通过勾选组合，自动拼出访问掩码。
-    QGroupBox* tokenAccessGroup = buildBitmaskCheckGroup(
-        methodGroup,
-        "Token DesiredAccess 位标志组合",
-        TokenDesiredAccessDefinitions,
-        &m_tokenDesiredAccessChecks);
-    methodLayout->addRow(ks::ui::FoldParameterSection(tokenAccessGroup));
-    contentLayout->addWidget(methodGroup);
-
-    // 2) CreateProcessW 基础参数。
-    QGroupBox* basicGroup = new QGroupBox("CreateProcessW 参数（全部可选 Null）", contentWidget);
-    ks::ui::StyleParameterSection(basicGroup);
-    QGridLayout* basicLayout = new QGridLayout(basicGroup);
-    basicLayout->setHorizontalSpacing(8);
-    basicLayout->setVerticalSpacing(6);
-
-    m_useApplicationNameCheck = new QCheckBox("启用 lpApplicationName（应用程序路径）", basicGroup);
-    m_useCommandLineCheck = new QCheckBox("启用 lpCommandLine（命令行参数）", basicGroup);
-    m_useCurrentDirectoryCheck = new QCheckBox("启用 lpCurrentDirectory（当前工作目录）", basicGroup);
-    m_useEnvironmentCheck = new QCheckBox("启用 lpEnvironment（环境变量块）", basicGroup);
-    m_environmentUnicodeCheck = new QCheckBox("环境块按 Unicode 传递（CREATE_UNICODE_ENVIRONMENT）", basicGroup);
-    m_inheritHandleCheck = new QCheckBox("bInheritHandles（是否继承句柄）=TRUE", basicGroup);
-
-    m_applicationNameEdit = new QLineEdit(basicGroup);
-    m_applicationBrowseButton = new QPushButton("浏览…", basicGroup);
-    m_commandLineEdit = new QLineEdit(basicGroup);
-    m_currentDirectoryEdit = new QLineEdit(basicGroup);
-    m_currentDirectoryBrowseButton = new QPushButton("浏览…", basicGroup);
-    auto* environmentEditor = new CodeTextEdit(basicGroup);
-    environmentEditor->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
-    environmentEditor->setLineNumbersVisible(false);
-    environmentEditor->setCompactMode(true);
-    m_environmentEditor = environmentEditor;
-    m_creationFlagsEdit = new QLineEdit("0x00000000", basicGroup);
-    m_environmentEditor->setPlaceholderText("每行一个 KEY=VALUE，留空则为 null。");
-    m_environmentEditor->setFixedHeight(72);
-
-    m_applicationNameEdit->setStyleSheet(inputStyle);
-    m_commandLineEdit->setStyleSheet(inputStyle);
-    m_currentDirectoryEdit->setStyleSheet(inputStyle);
-    m_environmentEditor->setStyleSheet(inputStyle);
-    m_creationFlagsEdit->setStyleSheet(inputStyle);
-    m_applicationBrowseButton->setStyleSheet(buttonStyle);
-    m_currentDirectoryBrowseButton->setStyleSheet(buttonStyle);
-
-    m_useApplicationNameCheck->setChecked(false);
-    m_useCommandLineCheck->setChecked(false);
-    m_useCurrentDirectoryCheck->setChecked(false);
-    m_useEnvironmentCheck->setChecked(false);
-    m_environmentUnicodeCheck->setChecked(true);
-
-    basicLayout->setColumnStretch(0, 1);
-    basicLayout->addWidget(m_useApplicationNameCheck, 0, 0, 1, 2);
-    basicLayout->addWidget(m_applicationNameEdit, 1, 0);
-    basicLayout->addWidget(m_applicationBrowseButton, 1, 1);
-    basicLayout->addWidget(m_useCommandLineCheck, 2, 0, 1, 2);
-    basicLayout->addWidget(m_commandLineEdit, 3, 0, 1, 2);
-    basicLayout->addWidget(m_useCurrentDirectoryCheck, 4, 0, 1, 2);
-    basicLayout->addWidget(m_currentDirectoryEdit, 5, 0);
-    basicLayout->addWidget(m_currentDirectoryBrowseButton, 5, 1);
-    basicLayout->addWidget(m_useEnvironmentCheck, 6, 0, 1, 2);
-    basicLayout->addWidget(m_environmentEditor, 7, 0, 1, 2);
-    basicLayout->addWidget(m_environmentUnicodeCheck, 8, 0, 1, 2);
-    basicLayout->addWidget(new QLabel("dwCreationFlags（创建标志）:", basicGroup), 9, 0);
-    basicLayout->addWidget(m_creationFlagsEdit, 10, 0, 1, 2);
-    basicLayout->addWidget(m_inheritHandleCheck, 11, 0, 1, 2);
-
-    // dwCreationFlags 位标志勾选区：
-    // - 列出 CreateProcess 常见全部标志；
-    // - 用户勾选后自动组合成掩码写回 dwCreationFlags 输入框。
-    QGroupBox* creationFlagsGroup = buildBitmaskCheckGroup(
-        basicGroup,
-        "dwCreationFlags 位标志组合",
-        CreateProcessFlagDefinitions,
-        &m_creationFlagChecks);
-    basicLayout->addWidget(ks::ui::FoldParameterSection(creationFlagsGroup, true), 12, 0, 1, 2);
-    contentLayout->addWidget(basicGroup);
-
-    // 3) PROCESS / THREAD SECURITY_ATTRIBUTES。
-    QGroupBox* securityGroup = new QGroupBox("SECURITY_ATTRIBUTES（Process / Thread）", contentWidget);
-    ks::ui::StyleParameterSection(securityGroup);
-    QFormLayout* securityLayout = new QFormLayout(securityGroup);
-    securityLayout->setHorizontalSpacing(8);
-    securityLayout->setVerticalSpacing(6);
-
-    m_useProcessSecurityCheck = new QCheckBox("启用 lpProcessAttributes（进程安全属性）", securityGroup);
-    m_processSecurityLengthEdit = new QLineEdit("0", securityGroup);
-    m_processSecurityDescriptorEdit = new QLineEdit("0", securityGroup);
-    m_processSecurityInheritCheck = new QCheckBox("bInheritHandle（进程 SA）", securityGroup);
-
-    m_useThreadSecurityCheck = new QCheckBox("启用 lpThreadAttributes（线程安全属性）", securityGroup);
-    m_threadSecurityLengthEdit = new QLineEdit("0", securityGroup);
-    m_threadSecurityDescriptorEdit = new QLineEdit("0", securityGroup);
-    m_threadSecurityInheritCheck = new QCheckBox("bInheritHandle（线程 SA）", securityGroup);
-
-    m_processSecurityLengthEdit->setStyleSheet(inputStyle);
-    m_processSecurityDescriptorEdit->setStyleSheet(inputStyle);
-    m_threadSecurityLengthEdit->setStyleSheet(inputStyle);
-    m_threadSecurityDescriptorEdit->setStyleSheet(inputStyle);
-
-    // 两个安全结构各自纵向成组，不再横跨六列挤出参数栏。
-    securityLayout->addRow(m_useProcessSecurityCheck);
-    securityLayout->addRow(new QLabel("nLength（结构体长度）", securityGroup), m_processSecurityLengthEdit);
-    securityLayout->addRow(new QLabel("lpSecurityDescriptor（安全描述符指针）", securityGroup), m_processSecurityDescriptorEdit);
-    securityLayout->addRow(m_processSecurityInheritCheck);
-    securityLayout->addRow(m_useThreadSecurityCheck);
-    securityLayout->addRow(new QLabel("nLength（结构体长度）", securityGroup), m_threadSecurityLengthEdit);
-    securityLayout->addRow(new QLabel("lpSecurityDescriptor（安全描述符指针）", securityGroup), m_threadSecurityDescriptorEdit);
-    securityLayout->addRow(m_threadSecurityInheritCheck);
-    QWidget* securitySection = ks::ui::FoldParameterSection(securityGroup); // 低频安全结构保留折叠入口。
-    contentLayout->addWidget(securitySection);
-
-    // 4) STARTUPINFOW 全字段。
-    QGroupBox* startupGroup = new QGroupBox("STARTUPINFOW（全部字段）", contentWidget);
-    ks::ui::StyleParameterSection(startupGroup);
-    QFormLayout* startupLayout = new QFormLayout(startupGroup);
-    startupLayout->setHorizontalSpacing(8);
-    startupLayout->setVerticalSpacing(6);
-    m_useStartupInfoCheck = new QCheckBox("启用 lpStartupInfo（启动信息结构体，取消则传 NULL）", startupGroup);
-    m_useStartupInfoCheck->setChecked(true);
-    m_useStartupInfoCheck->setToolTip("默认启用并传入有效 STARTUPINFOW；取消勾选只用于测试 NULL 参数失败路径。");
-
-    m_siCbEdit = new QLineEdit("0", startupGroup);
-    m_siReservedEdit = new QLineEdit(startupGroup);
-    m_siDesktopEdit = new QLineEdit(startupGroup);
-    m_siTitleEdit = new QLineEdit(startupGroup);
-    m_siXEdit = new QLineEdit("0", startupGroup);
-    m_siYEdit = new QLineEdit("0", startupGroup);
-    m_siXSizeEdit = new QLineEdit("0", startupGroup);
-    m_siYSizeEdit = new QLineEdit("0", startupGroup);
-    m_siXCountCharsEdit = new QLineEdit("0", startupGroup);
-    m_siYCountCharsEdit = new QLineEdit("0", startupGroup);
-    m_siFillAttributeEdit = new QLineEdit("0x00000000", startupGroup);
-    m_siFlagsEdit = new QLineEdit("0x00000000", startupGroup);
-    m_siShowWindowEdit = new QLineEdit("0", startupGroup);
-    m_siCbReserved2Edit = new QLineEdit("0", startupGroup);
-    m_siReserved2PtrEdit = new QLineEdit("0", startupGroup);
-    m_siStdInputEdit = new QLineEdit("0", startupGroup);
-    m_siStdOutputEdit = new QLineEdit("0", startupGroup);
-    m_siStdErrorEdit = new QLineEdit("0", startupGroup);
-
-    const QList<QLineEdit*> startupEdits{
-        m_siCbEdit, m_siReservedEdit, m_siDesktopEdit, m_siTitleEdit,
-        m_siXEdit, m_siYEdit, m_siXSizeEdit, m_siYSizeEdit,
-        m_siXCountCharsEdit, m_siYCountCharsEdit, m_siFillAttributeEdit,
-        m_siFlagsEdit, m_siShowWindowEdit, m_siCbReserved2Edit,
-        m_siReserved2PtrEdit, m_siStdInputEdit, m_siStdOutputEdit, m_siStdErrorEdit
-    };
-    for (QLineEdit* startupEdit : startupEdits)
-    {
-        startupEdit->setStyleSheet(inputStyle);
-    }
-
-    startupLayout->addRow(m_useStartupInfoCheck);
-    const auto addStartupField = [&startupLayout](const QString& labelText, QWidget* editorWidget, const int colOffset)
-        {
-            Q_UNUSED(colOffset);
-            startupLayout->addRow(new QLabel(labelText), editorWidget);
-        };
-
-    addStartupField("cb（结构体大小）", m_siCbEdit, 0);
-    addStartupField("lpReserved（保留字符串）", m_siReservedEdit, 2);
-    addStartupField("lpDesktop（目标桌面）", m_siDesktopEdit, 4);
-    addStartupField("lpTitle（窗口标题）", m_siTitleEdit, 0);
-    addStartupField("dwX（窗口X坐标）", m_siXEdit, 2);
-    addStartupField("dwY（窗口Y坐标）", m_siYEdit, 4);
-    addStartupField("dwXSize（窗口宽）", m_siXSizeEdit, 0);
-    addStartupField("dwYSize（窗口高）", m_siYSizeEdit, 2);
-    addStartupField("dwXCountChars（控制台宽）", m_siXCountCharsEdit, 4);
-    addStartupField("dwYCountChars（控制台高）", m_siYCountCharsEdit, 0);
-    addStartupField("dwFillAttribute（控制台属性）", m_siFillAttributeEdit, 2);
-    addStartupField("dwFlags（启动标志）", m_siFlagsEdit, 4);
-    addStartupField("wShowWindow（显示方式）", m_siShowWindowEdit, 0);
-    addStartupField("cbReserved2（保留2长度）", m_siCbReserved2Edit, 2);
-    addStartupField("lpReserved2（保留2指针）", m_siReserved2PtrEdit, 4);
-    addStartupField("hStdInput（标准输入句柄）", m_siStdInputEdit, 0);
-    addStartupField("hStdOutput（标准输出句柄）", m_siStdOutputEdit, 2);
-    addStartupField("hStdError（标准错误句柄）", m_siStdErrorEdit, 4);
-
-    // STARTUPINFO.dwFillAttribute 位标志勾选区：
-    // - 提供前景/背景颜色与样式位的可视化组合。
-    QGroupBox* startupFillAttrGroup = buildBitmaskCheckGroup(
-        startupGroup,
-        "STARTUPINFO.dwFillAttribute 位标志组合",
-        ConsoleFillAttributeDefinitions,
-        &m_startupFillAttributeChecks);
-    startupLayout->addRow(ks::ui::FoldParameterSection(startupFillAttrGroup));
-
-    // STARTUPINFO.dwFlags 位标志勾选区：
-    // - 列出 STARTF_* 标志；
-    // - 通过复选框直接组合，并自动回填到 dwFlags 输入框。
-    QGroupBox* startupFlagsGroup = buildBitmaskCheckGroup(
-        startupGroup,
-        "STARTUPINFO.dwFlags 位标志组合",
-        StartupInfoFlagDefinitions,
-        &m_startupFlagChecks);
-    startupLayout->addRow(ks::ui::FoldParameterSection(startupFlagsGroup));
-
-    QWidget* startupSection = ks::ui::FoldParameterSection(startupGroup, true); // 常用启动字段默认展开。
-    contentLayout->addWidget(startupSection);
-
-    // 5) PROCESS_INFORMATION 全字段。
-    QGroupBox* processInfoGroup = new QGroupBox("PROCESS_INFORMATION（输出结构体，支持自定义初值）", contentWidget);
-    ks::ui::StyleParameterSection(processInfoGroup);
-    QFormLayout* processInfoLayout = new QFormLayout(processInfoGroup);
-    processInfoLayout->setHorizontalSpacing(8);
-    processInfoLayout->setVerticalSpacing(6);
-
-    m_useProcessInfoCheck = new QCheckBox("启用 lpProcessInformation（进程信息输出结构，取消则传 NULL）", processInfoGroup);
-    m_useProcessInfoCheck->setChecked(true);
-    m_useProcessInfoCheck->setToolTip("默认启用并传入有效 PROCESS_INFORMATION；取消勾选只用于测试 NULL 参数失败路径。");
-    m_piProcessHandleEdit = new QLineEdit("0", processInfoGroup);
-    m_piThreadHandleEdit = new QLineEdit("0", processInfoGroup);
-    m_piPidEdit = new QLineEdit("0", processInfoGroup);
-    m_piTidEdit = new QLineEdit("0", processInfoGroup);
-    m_piProcessHandleEdit->setStyleSheet(inputStyle);
-    m_piThreadHandleEdit->setStyleSheet(inputStyle);
-    m_piPidEdit->setStyleSheet(inputStyle);
-    m_piTidEdit->setStyleSheet(inputStyle);
-
-    processInfoLayout->addRow(m_useProcessInfoCheck);
-    processInfoLayout->addRow(new QLabel("hProcess（输出进程句柄）", processInfoGroup), m_piProcessHandleEdit);
-    processInfoLayout->addRow(new QLabel("hThread（输出线程句柄）", processInfoGroup), m_piThreadHandleEdit);
-    processInfoLayout->addRow(new QLabel("dwProcessId（输出PID）", processInfoGroup), m_piPidEdit);
-    processInfoLayout->addRow(new QLabel("dwThreadId（输出TID）", processInfoGroup), m_piTidEdit);
-    QWidget* processInfoSection = ks::ui::FoldParameterSection(processInfoGroup); // 输出结构自定义初值仍低频折叠。
-    contentLayout->addWidget(processInfoSection);
-
-    // 6) Token 特权编辑器。
-    QGroupBox* tokenPrivilegeGroup = new QGroupBox("Token 特权调整（AdjustTokenPrivileges）", contentWidget);
-    ks::ui::StyleParameterSection(tokenPrivilegeGroup);
-    QVBoxLayout* tokenPrivilegeLayout = new QVBoxLayout(tokenPrivilegeGroup);
-    const QStringList privilegeNames = tokenPrivilegeNames();
-    m_tokenPrivilegeTable = new ks::ui::VisibleTableWidget(privilegeNames.size(), 2, tokenPrivilegeGroup);
-    // 特权动作用下拉框编辑，快照/对比会把配置控件误当结果表。
-    ks::ui::SetTableActionBarMode(m_tokenPrivilegeTable, ks::ui::TableActionBarMode::None);
-    m_tokenPrivilegeTable->setHorizontalHeaderLabels(QStringList{ "Privilege", "Action" });
-    m_tokenPrivilegeTable->horizontalHeader()->setStretchLastSection(true);
-    m_tokenPrivilegeTable->verticalHeader()->setVisible(false);
-    m_tokenPrivilegeTable->setSelectionMode(QAbstractItemView::NoSelection);
-    m_tokenPrivilegeTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_tokenPrivilegeTable->setAlternatingRowColors(true);
-    m_tokenPrivilegeTable->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(m_tokenPrivilegeTable, &QTableWidget::customContextMenuRequested, this, [this](const QPoint& localPosition)
-        {
-            // Token 特权表复制菜单：
-            // - 输入：用户右键点击的特权行；
-            // - 处理：读取 Privilege 单元格和 Action 下拉框当前文本，拼成 TSV；
-            // - 返回：仅写入剪贴板，不修改 Token、不调用 AdjustTokenPrivileges。
-            if (m_tokenPrivilegeTable == nullptr)
-            {
-                return;
-            }
-
-            const int rowIndex = m_tokenPrivilegeTable->rowAt(localPosition.y());
-            if (rowIndex < 0 || rowIndex >= m_tokenPrivilegeTable->rowCount())
-            {
-                return;
-            }
-
-            m_tokenPrivilegeTable->setCurrentCell(rowIndex, 0);
-
-            QMenu contextMenu(m_tokenPrivilegeTable);
-            contextMenu.setStyleSheet(KswordTheme::ContextMenuStyle());
-            QAction* copyRowAction = contextMenu.addAction(
-                QIcon(QStringLiteral(":/Icon/process_copy_row.svg")),
-                QStringLiteral("复制当前行"));
-            // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
-            ks::ui::SetTableContextActionRole(copyRowAction, ks::ui::TableContextActionRole::CopyRows);
-            if (contextMenu.exec(m_tokenPrivilegeTable->viewport()->mapToGlobal(localPosition)) != copyRowAction)
-            {
-                return;
-            }
-
-            const QTableWidgetItem* privilegeItem = m_tokenPrivilegeTable->item(rowIndex, 0);
-            const QComboBox* actionCombo = qobject_cast<QComboBox*>(m_tokenPrivilegeTable->cellWidget(rowIndex, 1));
-            QStringList rowFields;
-            rowFields.reserve(2);
-            rowFields << (privilegeItem != nullptr ? privilegeItem->text() : QString());
-            rowFields << (actionCombo != nullptr ? actionCombo->currentText() : QString());
-            QApplication::clipboard()->setText(rowFields.join(QChar('\t')));
-        });
-
-    for (int row = 0; row < privilegeNames.size(); ++row)
-    {
-        QTableWidgetItem* nameItem = new QTableWidgetItem(privilegeNames.at(row));
-        nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsEditable);
-        m_tokenPrivilegeTable->setItem(row, 0, nameItem);
-
-        QComboBox* actionCombo = new QComboBox(m_tokenPrivilegeTable);
-        actionCombo->addItem("保持", static_cast<int>(ks::process::TokenPrivilegeAction::Keep));
-        actionCombo->addItem("启用", static_cast<int>(ks::process::TokenPrivilegeAction::Enable));
-        actionCombo->addItem("禁用", static_cast<int>(ks::process::TokenPrivilegeAction::Disable));
-        actionCombo->addItem("移除", static_cast<int>(ks::process::TokenPrivilegeAction::Remove));
-        actionCombo->setCurrentIndex(0);
-        ks::ui::StylePrimaryCombo(actionCombo);
-        m_tokenPrivilegeTable->setCellWidget(row, 1, actionCombo);
-    }
-
-    QVBoxLayout* tokenActionLayout = new QVBoxLayout();
-    m_applyTokenPrivilegeButton = new QPushButton("仅应用令牌调整（不创建）", tokenPrivilegeGroup);
-    m_resetTokenPrivilegeButton = new QPushButton("重置全部特权动作为保持", tokenPrivilegeGroup);
-    m_applyTokenPrivilegeButton->setStyleSheet(buttonStyle);
-    m_resetTokenPrivilegeButton->setStyleSheet(buttonStyle);
-    tokenActionLayout->addWidget(m_applyTokenPrivilegeButton);
-    tokenActionLayout->addWidget(m_resetTokenPrivilegeButton);
-    // 令牌动作文字较长，纵向排列避免窄列中两个按钮横向裁切。
-    ks::ui::NormalizeToolbarControl(m_applyTokenPrivilegeButton);
-    ks::ui::NormalizeToolbarControl(m_resetTokenPrivilegeButton);
-
-    tokenPrivilegeLayout->addWidget(m_tokenPrivilegeTable, 1);
-    tokenPrivilegeLayout->addLayout(tokenActionLayout);
-    QWidget* tokenPrivilegeSection = ks::ui::FoldParameterSection(tokenPrivilegeGroup); // 令牌特权保留独立折叠。
-    contentLayout->addWidget(tokenPrivilegeSection);
-
-    // 创建方式/基础参数在第一列，启动信息/低频结构在第二列；窄屏按原序恢复单列。
-    ks::ui::ArrangeParameterColumns(contentLayout, {methodGroup, basicGroup},
-        {securitySection, startupSection, processInfoSection, tokenPrivilegeSection}, 320);
-
-    // 7) 操作按钮 + 输出日志。
-    QGroupBox* actionGroup = new QGroupBox("执行与结果", contentWidget);
-    ks::ui::StyleParameterSection(actionGroup);
-    QVBoxLayout* actionLayout = new QVBoxLayout(actionGroup);
-    QHBoxLayout* actionButtonLayout = workspace->actions();
-    m_launchProcessButton = new QPushButton("执行创建进程", actionGroup);
-    m_resetCreateFormButton = new QPushButton("恢复默认配置", actionGroup);
-    m_launchProcessButton->setStyleSheet(buttonStyle);
-    m_resetCreateFormButton->setStyleSheet(buttonStyle);
-    actionButtonLayout->addWidget(m_launchProcessButton);
-    actionButtonLayout->addWidget(m_resetCreateFormButton);
-    actionButtonLayout->addStretch(1);
-    ks::ui::NormalizeToolbarRow(actionButtonLayout);
-
-    m_createResultOutput = new CodeTextEdit(actionGroup);
-    static_cast<CodeTextEdit*>(m_createResultOutput)->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
-    m_createResultOutput->setReadOnly(true);
-    m_createResultOutput->setMinimumHeight(140);
-    m_createResultOutput->setStyleSheet(inputStyle);
-    m_createResultOutput->setPlaceholderText("这里显示请求参数摘要、API 返回结果和失败错误码。");
-
-    actionLayout->addWidget(m_createResultOutput, 1);
-    workspace->results()->addWidget(actionGroup, 1);
-    workspace->finish();
-
-    // 默认值补充：命令行默认跟随 applicationName。
-    m_commandLineEdit->setPlaceholderText("例如: \"C:\\Windows\\System32\\notepad.exe\" C:\\test.txt");
-    m_applicationNameEdit->setPlaceholderText("可执行文件路径（可为空并传 null）");
-    m_currentDirectoryEdit->setPlaceholderText("工作目录（可为空并传 null）");
-
-    // 为关键 CreateProcess 参数补充中文解释 Tooltip，便于用户理解每个字段的语义。
-    m_applicationNameEdit->setToolTip("lpApplicationName：应用程序路径。可为 null，由命令行首段决定可执行文件。");
-    m_commandLineEdit->setToolTip("lpCommandLine：完整命令行。可执行路径 + 参数，传入后可能被 API 就地修改。");
-    m_currentDirectoryEdit->setToolTip("lpCurrentDirectory：子进程初始工作目录。");
-    m_environmentEditor->setToolTip("lpEnvironment：环境变量块。每行 KEY=VALUE；禁用或启用但内容为空时传 null。取消 Unicode 时按系统 ANSI 代码页传递。");
-    m_inheritHandleCheck->setToolTip("bInheritHandles：是否继承父进程可继承句柄。");
-    m_creationFlagsEdit->setToolTip("dwCreationFlags：创建标志位掩码；可在下方复选框中逐位勾选组合。");
-    m_useStartupInfoCheck->setToolTip("lpStartupInfo：启动信息结构体，默认传入有效 STARTUPINFOW；取消勾选才传 null。");
-    m_useProcessInfoCheck->setToolTip("lpProcessInformation：默认传入有效输出结构接收 PID/TID；返回的句柄会在后端记录后立即关闭。");
-    m_useProcessSecurityCheck->setToolTip("lpProcessAttributes：进程对象安全属性。");
-    m_useThreadSecurityCheck->setToolTip("lpThreadAttributes：主线程对象安全属性。");
-    m_siFlagsEdit->setToolTip("STARTUPINFO.dwFlags：启动标志位掩码；可在下方 STARTF 复选框中组合。");
-    m_siFillAttributeEdit->setToolTip("STARTUPINFO.dwFillAttribute：控制台颜色/样式位；可在下方复选框组合。");
-    m_tokenDesiredAccessEdit->setToolTip("Token DesiredAccess：令牌访问掩码；可在下方复选框组合。");
-
+    // 导航登记沿用原页面标识、标题与图标，搜索与跳转入口不变。
     registerNavigationTab(NavigationPage::Create, m_sideTabWidget, m_createProcessPage, blueTintedIcon(IconStart));
     refreshSideTabIconContrast();
-    initializeCreateProcessConnections();
 }
 
 void ProcessDock::showProcessSettingsDialog()
@@ -7463,102 +6848,6 @@ void ProcessDock::initializeConnections()
     // 线程页专属连接：集中在独立函数中，避免主连接函数继续膨胀。
     initializeThreadPageConnections();
     initializeCrossViewConnections();
-}
-
-void ProcessDock::initializeCreateProcessConnections()
-{
-    if (m_applicationBrowseButton != nullptr)
-    {
-        connect(m_applicationBrowseButton, &QPushButton::clicked, this, [this]() {
-            browseCreateProcessApplicationPath();
-            });
-    }
-    if (m_currentDirectoryBrowseButton != nullptr)
-    {
-        connect(m_currentDirectoryBrowseButton, &QPushButton::clicked, this, [this]() {
-            browseCreateProcessCurrentDirectory();
-            });
-    }
-    if (m_launchProcessButton != nullptr)
-    {
-        connect(m_launchProcessButton, &QPushButton::clicked, this, [this]() {
-            executeCreateProcessRequest();
-            });
-    }
-    if (m_resetCreateFormButton != nullptr)
-    {
-        connect(m_resetCreateFormButton, &QPushButton::clicked, this, [this]() {
-            resetCreateProcessForm();
-            });
-    }
-    if (m_applyTokenPrivilegeButton != nullptr)
-    {
-        connect(m_applyTokenPrivilegeButton, &QPushButton::clicked, this, [this]() {
-            executeApplyTokenPrivilegeEditsOnly();
-            });
-    }
-    if (m_resetTokenPrivilegeButton != nullptr && m_tokenPrivilegeTable != nullptr)
-    {
-        connect(m_resetTokenPrivilegeButton, &QPushButton::clicked, this, [this]() {
-            for (int row = 0; row < m_tokenPrivilegeTable->rowCount(); ++row)
-            {
-                QComboBox* actionCombo = qobject_cast<QComboBox*>(m_tokenPrivilegeTable->cellWidget(row, 1));
-                if (actionCombo != nullptr)
-                {
-                    actionCombo->setCurrentIndex(0);
-                }
-            }
-            appendCreateResultLine("已重置全部特权动作到“保持”。");
-            });
-    }
-
-    // 选择应用程序路径后，若 lpCommandLine 为空则自动填充便于快速执行。
-    if (m_applicationNameEdit != nullptr && m_commandLineEdit != nullptr)
-    {
-        connect(m_applicationNameEdit, &QLineEdit::textChanged, this, [this](const QString& textValue) {
-            if (textValue.trimmed().isEmpty())
-            {
-                return;
-            }
-            if (m_commandLineEdit->text().trimmed().isEmpty())
-            {
-                m_commandLineEdit->setText(QStringLiteral("\"%1\"").arg(textValue.trimmed()));
-            }
-            });
-    }
-
-    if (m_createMethodCombo != nullptr && m_tokenSourcePidEdit != nullptr)
-    {
-        connect(m_createMethodCombo, &QComboBox::currentIndexChanged, this, [this](const int indexValue) {
-            const bool tokenMode = (indexValue == 1);
-            m_tokenSourcePidEdit->setEnabled(tokenMode);
-            m_tokenDesiredAccessEdit->setEnabled(tokenMode);
-            m_tokenDuplicatePrimaryCheck->setEnabled(tokenMode);
-            m_tokenPrivilegeTable->setEnabled(tokenMode);
-            m_applyTokenPrivilegeButton->setEnabled(tokenMode);
-            m_resetTokenPrivilegeButton->setEnabled(tokenMode);
-            appendCreateResultLine(tokenMode
-                ? "已切换到 Token 创建模式。"
-                : "已切换到普通 CreateProcessW 模式。");
-            });
-        m_createMethodCombo->setCurrentIndex(0);
-    }
-
-    // 位标志编辑联动：
-    // - 勾选复选框自动组合掩码写回输入框；
-    // - 手工修改输入框会反向刷新复选框状态。
-    bindBitmaskEditor(m_creationFlagsEdit, &m_creationFlagChecks, "dwCreationFlags");
-    bindBitmaskEditor(m_siFlagsEdit, &m_startupFlagChecks, "STARTUPINFO.dwFlags");
-    bindBitmaskEditor(m_siFillAttributeEdit, &m_startupFillAttributeChecks, "STARTUPINFO.dwFillAttribute");
-    bindBitmaskEditor(m_tokenDesiredAccessEdit, &m_tokenDesiredAccessChecks, "Token DesiredAccess");
-
-    const bool tokenMode = (m_createMethodCombo != nullptr && m_createMethodCombo->currentIndex() == 1);
-    if (m_tokenSourcePidEdit != nullptr) m_tokenSourcePidEdit->setEnabled(tokenMode);
-    if (m_tokenDesiredAccessEdit != nullptr) m_tokenDesiredAccessEdit->setEnabled(tokenMode);
-    if (m_tokenDuplicatePrimaryCheck != nullptr) m_tokenDuplicatePrimaryCheck->setEnabled(tokenMode);
-    if (m_tokenPrivilegeTable != nullptr) m_tokenPrivilegeTable->setEnabled(tokenMode);
-    if (m_applyTokenPrivilegeButton != nullptr) m_applyTokenPrivilegeButton->setEnabled(tokenMode);
-    if (m_resetTokenPrivilegeButton != nullptr) m_resetTokenPrivilegeButton->setEnabled(tokenMode);
 }
 
 void ProcessDock::initializeTimer()
@@ -15139,6 +14428,12 @@ void ProcessDock::dispatchProcessActionTargetsInParallel(
         << ", targetCount=" << targetCount
         << eol;
 
+    // 页内进度：目标总数已知，按“已完成/总数”显示；每个目标完成或超时提示时各计一次。
+    // 新一轮批量动作会取代旧一轮的显示，旧一轮的迟到通知按轮次号丢弃（业务结果与日志不受影响）。
+    const std::uint64_t progressRunId = (m_processBatchActionProgress != nullptr)
+        ? m_processBatchActionProgress->begin(localActionTitle, targetCount)
+        : 0U;
+
     for (const ProcessActionTarget& actionTarget : actionTargets)
     {
         // resultReported 用途：在“正常完成”和“超时看门狗”之间只允许一方回填 UI。
@@ -15150,7 +14445,7 @@ void ProcessDock::dispatchProcessActionTargetsInParallel(
             QTimer::singleShot(
                 kProcessActionTimeoutMs,
                 this,
-                [guard, localActionTitle, actionTarget, resultReported]()
+                [guard, localActionTitle, actionTarget, resultReported, progressRunId]()
                 {
                     bool expected = false;
                     if (!resultReported->compare_exchange_strong(
@@ -15175,6 +14470,11 @@ void ProcessDock::dispatchProcessActionTargetsInParallel(
 
                     if (guard != nullptr)
                     {
+                        // 超时提示即视为该目标已结束（迟到的完成结果不再计入进度）；先计入再提示。
+                        if (guard->m_processBatchActionProgress != nullptr)
+                        {
+                            guard->m_processBatchActionProgress->reportTargetFinished(progressRunId, false, true);
+                        }
                         guard->showActionResultMessage(
                             localActionTitle,
                             false,
@@ -15193,7 +14493,8 @@ void ProcessDock::dispatchProcessActionTargetsInParallel(
             targetCount,
             finishedCounter,
             anySucceeded,
-            resultReported]()
+            resultReported,
+            progressRunId]()
         {
             std::string detailText;
             const bool actionOk = invokeAction(actionTarget, &detailText);
@@ -15246,13 +14547,19 @@ void ProcessDock::dispatchProcessActionTargetsInParallel(
 
             if (reportCompletion)
             {
-                QMetaObject::invokeMethod(guard, [guard, localActionTitle, actionOk, detailText]()
+                // 回到 UI 线程：记录结果，并把该目标计入页内进度（工作线程不直接碰控件）。
+                QMetaObject::invokeMethod(guard, [guard, localActionTitle, actionOk, detailText, progressRunId]()
                 {
                     if (guard == nullptr)
                     {
                         return;
                     }
 
+                    // 先计入进度再记录结果：结果处理可能弹出提权提示，不应让进度停在旧值。
+                    if (guard->m_processBatchActionProgress != nullptr)
+                    {
+                        guard->m_processBatchActionProgress->reportTargetFinished(progressRunId, actionOk, false);
+                    }
                     kLogEvent uiEvent;
                     guard->showActionResultMessage(localActionTitle, actionOk, detailText, uiEvent);
                 }, Qt::QueuedConnection);
@@ -15655,148 +14962,6 @@ QString ProcessDock::processColumnDisplayName(const int columnIndex)
         return QString();
     }
     return translatedProcessHeader(columnIndex, ProcessTableHeaders.at(columnIndex));
-}
-
-void ProcessDock::syncEditValueFromBitmaskChecks(
-    QLineEdit* const valueEdit,
-    const std::vector<QCheckBox*>* const checkBoxList)
-{
-    // 参数合法性检查：任一为空直接返回，避免空指针访问。
-    if (valueEdit == nullptr || checkBoxList == nullptr)
-    {
-        return;
-    }
-
-    // 先计算“所有已知位掩码 + 已勾选位掩码”，
-    // 以便在回写时保留用户手工输入但列表中未覆盖的未知位。
-    std::uint32_t knownMask = 0;
-    std::uint32_t checkedMask = 0;
-    for (QCheckBox* checkBox : *checkBoxList)
-    {
-        if (checkBox == nullptr)
-        {
-            continue;
-        }
-        bool convertOk = false;
-        const std::uint32_t flagValue = static_cast<std::uint32_t>(
-            checkBox->property("flagValue").toULongLong(&convertOk));
-        if (!convertOk)
-        {
-            continue;
-        }
-
-        knownMask |= flagValue;
-        if (checkBox->isChecked())
-        {
-            checkedMask |= flagValue;
-        }
-    }
-
-    // 保留未知位：避免勾选一个已知位时误清空手工填入的其他位。
-    bool parseOk = false;
-    const std::uint32_t originalValue = parseUInt32WithDefault(valueEdit->text(), 0, &parseOk);
-    const std::uint32_t unknownMask = parseOk ? (originalValue & ~knownMask) : 0;
-    const std::uint32_t mergedValue = (checkedMask | unknownMask);
-
-    const QString mergedText = QStringLiteral("0x%1")
-        .arg(static_cast<qulonglong>(mergedValue), 8, 16, QChar('0'))
-        .toUpper();
-    if (valueEdit->text().compare(mergedText, Qt::CaseInsensitive) == 0)
-    {
-        return;
-    }
-
-    // 阻断 textChanged 信号，防止“回写文本 -> 再次反向同步”递归触发。
-    const QSignalBlocker blocker(valueEdit);
-    valueEdit->setText(mergedText);
-}
-
-void ProcessDock::syncBitmaskChecksFromEditValue(
-    QLineEdit* const valueEdit,
-    const std::vector<QCheckBox*>* const checkBoxList,
-    const QString& fieldDisplayName)
-{
-    // 参数合法性检查：任一为空直接返回。
-    if (valueEdit == nullptr || checkBoxList == nullptr)
-    {
-        return;
-    }
-
-    // 解析失败时仅跳过勾选同步，不主动覆写用户输入内容。
-    bool parseOk = false;
-    const std::uint32_t editValue = parseUInt32WithDefault(valueEdit->text(), 0, &parseOk);
-    if (!parseOk)
-    {
-        Q_UNUSED(fieldDisplayName);
-        return;
-    }
-
-    // 按输入值逐项更新勾选状态；使用 QSignalBlocker 防止触发 toggled 回调。
-    for (QCheckBox* checkBox : *checkBoxList)
-    {
-        if (checkBox == nullptr)
-        {
-            continue;
-        }
-
-        bool convertOk = false;
-        const std::uint32_t flagValue = static_cast<std::uint32_t>(
-            checkBox->property("flagValue").toULongLong(&convertOk));
-        if (!convertOk || flagValue == 0)
-        {
-            continue;
-        }
-
-        const bool shouldChecked = ((editValue & flagValue) == flagValue);
-        if (checkBox->isChecked() == shouldChecked)
-        {
-            continue;
-        }
-
-        const QSignalBlocker blocker(checkBox);
-        checkBox->setChecked(shouldChecked);
-    }
-}
-
-void ProcessDock::bindBitmaskEditor(
-    QLineEdit* const valueEdit,
-    std::vector<QCheckBox*>* const checkBoxList,
-    const QString& fieldDisplayName)
-{
-    // 参数校验：没有输入框或没有复选框列表则不绑定。
-    if (valueEdit == nullptr || checkBoxList == nullptr)
-    {
-        return;
-    }
-
-    // 复选框 -> 文本框：每次勾选变化都回算位掩码。
-    for (QCheckBox* checkBox : *checkBoxList)
-    {
-        if (checkBox == nullptr)
-        {
-            continue;
-        }
-
-        connect(checkBox, &QCheckBox::toggled, this, [this, valueEdit, checkBoxList, fieldDisplayName](bool) {
-            syncEditValueFromBitmaskChecks(valueEdit, checkBoxList);
-
-            kLogEvent logEvent;
-            dbg << logEvent
-                << "[ProcessDock] 位标志勾选变更, field="
-                << fieldDisplayName.toStdString()
-                << ", value="
-                << valueEdit->text().toStdString()
-                << eol;
-            });
-    }
-
-    // 文本框 -> 复选框：支持用户手工输入十进制或 0x 十六进制。
-    connect(valueEdit, &QLineEdit::textChanged, this, [this, valueEdit, checkBoxList, fieldDisplayName](const QString&) {
-        syncBitmaskChecksFromEditValue(valueEdit, checkBoxList, fieldDisplayName);
-        });
-
-    // 初始同步：页面打开时让默认值和复选框状态一致。
-    syncBitmaskChecksFromEditValue(valueEdit, checkBoxList, fieldDisplayName);
 }
 
 bool ProcessDock::parseUnsignedText(const QString& text, std::uint64_t& valueOut)
@@ -16215,466 +15380,23 @@ ks::process::ProcessRecord ProcessDock::aggregateFriendlyApplicationRecord(
     return aggregateRecord;
 }
 
-void ProcessDock::appendCreateResultLine(const QString& lineText)
-{
-    if (m_createResultOutput == nullptr)
-    {
-        return;
-    }
-
-    // 结果框混合固定提示和后端原始详情；仅转换可命中的固定提示，原始错误内容保持逐字不变。
-    const QString timeText = QDateTime::currentDateTime().toString("HH:mm:ss");
-    m_createResultOutput->appendPlainText(QString("[%1] %2").arg(
-        timeText,
-        ks::i18n::sourceText(lineText)));
-}
-
-void ProcessDock::browseCreateProcessApplicationPath()
-{
-    const QString filePath = QFileDialog::getOpenFileName(
-        this,
-        "选择可执行文件",
-        m_applicationNameEdit != nullptr ? m_applicationNameEdit->text().trimmed() : QString(),
-        "Executable (*.exe);;All Files (*.*)");
-    if (filePath.isEmpty())
-    {
-        return;
-    }
-
-    if (m_applicationNameEdit != nullptr)
-    {
-        m_applicationNameEdit->setText(filePath);
-    }
-    if (m_useApplicationNameCheck != nullptr)
-    {
-        m_useApplicationNameCheck->setChecked(true);
-    }
-}
-
-void ProcessDock::browseCreateProcessCurrentDirectory()
-{
-    const QString startPath = m_currentDirectoryEdit != nullptr
-        ? m_currentDirectoryEdit->text().trimmed()
-        : QString();
-    const QString directoryPath = QFileDialog::getExistingDirectory(
-        this,
-        "选择工作目录",
-        startPath);
-    if (directoryPath.isEmpty())
-    {
-        return;
-    }
-
-    if (m_currentDirectoryEdit != nullptr)
-    {
-        m_currentDirectoryEdit->setText(directoryPath);
-    }
-    if (m_useCurrentDirectoryCheck != nullptr)
-    {
-        m_useCurrentDirectoryCheck->setChecked(true);
-    }
-}
-
-void ProcessDock::resetCreateProcessForm()
-{
-    if (m_createMethodCombo != nullptr) m_createMethodCombo->setCurrentIndex(0);
-    if (m_useApplicationNameCheck != nullptr) m_useApplicationNameCheck->setChecked(false);
-    if (m_applicationNameEdit != nullptr) m_applicationNameEdit->clear();
-    if (m_useCommandLineCheck != nullptr) m_useCommandLineCheck->setChecked(false);
-    if (m_commandLineEdit != nullptr) m_commandLineEdit->clear();
-    if (m_useCurrentDirectoryCheck != nullptr) m_useCurrentDirectoryCheck->setChecked(false);
-    if (m_currentDirectoryEdit != nullptr) m_currentDirectoryEdit->clear();
-    if (m_useEnvironmentCheck != nullptr) m_useEnvironmentCheck->setChecked(false);
-    if (m_environmentUnicodeCheck != nullptr) m_environmentUnicodeCheck->setChecked(true);
-    if (m_environmentEditor != nullptr) m_environmentEditor->clear();
-    if (m_inheritHandleCheck != nullptr) m_inheritHandleCheck->setChecked(false);
-    if (m_creationFlagsEdit != nullptr) m_creationFlagsEdit->setText("0x00000000");
-
-    if (m_useProcessSecurityCheck != nullptr) m_useProcessSecurityCheck->setChecked(false);
-    if (m_processSecurityLengthEdit != nullptr) m_processSecurityLengthEdit->setText("0");
-    if (m_processSecurityDescriptorEdit != nullptr) m_processSecurityDescriptorEdit->setText("0");
-    if (m_processSecurityInheritCheck != nullptr) m_processSecurityInheritCheck->setChecked(false);
-    if (m_useThreadSecurityCheck != nullptr) m_useThreadSecurityCheck->setChecked(false);
-    if (m_threadSecurityLengthEdit != nullptr) m_threadSecurityLengthEdit->setText("0");
-    if (m_threadSecurityDescriptorEdit != nullptr) m_threadSecurityDescriptorEdit->setText("0");
-    if (m_threadSecurityInheritCheck != nullptr) m_threadSecurityInheritCheck->setChecked(false);
-
-    if (m_useStartupInfoCheck != nullptr) m_useStartupInfoCheck->setChecked(true);
-    if (m_siCbEdit != nullptr) m_siCbEdit->setText("0");
-    if (m_siReservedEdit != nullptr) m_siReservedEdit->clear();
-    if (m_siDesktopEdit != nullptr) m_siDesktopEdit->clear();
-    if (m_siTitleEdit != nullptr) m_siTitleEdit->clear();
-    if (m_siXEdit != nullptr) m_siXEdit->setText("0");
-    if (m_siYEdit != nullptr) m_siYEdit->setText("0");
-    if (m_siXSizeEdit != nullptr) m_siXSizeEdit->setText("0");
-    if (m_siYSizeEdit != nullptr) m_siYSizeEdit->setText("0");
-    if (m_siXCountCharsEdit != nullptr) m_siXCountCharsEdit->setText("0");
-    if (m_siYCountCharsEdit != nullptr) m_siYCountCharsEdit->setText("0");
-    if (m_siFillAttributeEdit != nullptr) m_siFillAttributeEdit->setText("0x00000000");
-    if (m_siFlagsEdit != nullptr) m_siFlagsEdit->setText("0x00000000");
-    if (m_siShowWindowEdit != nullptr) m_siShowWindowEdit->setText("0");
-    if (m_siCbReserved2Edit != nullptr) m_siCbReserved2Edit->setText("0");
-    if (m_siReserved2PtrEdit != nullptr) m_siReserved2PtrEdit->setText("0");
-    if (m_siStdInputEdit != nullptr) m_siStdInputEdit->setText("0");
-    if (m_siStdOutputEdit != nullptr) m_siStdOutputEdit->setText("0");
-    if (m_siStdErrorEdit != nullptr) m_siStdErrorEdit->setText("0");
-
-    if (m_useProcessInfoCheck != nullptr) m_useProcessInfoCheck->setChecked(true);
-    if (m_piProcessHandleEdit != nullptr) m_piProcessHandleEdit->setText("0");
-    if (m_piThreadHandleEdit != nullptr) m_piThreadHandleEdit->setText("0");
-    if (m_piPidEdit != nullptr) m_piPidEdit->setText("0");
-    if (m_piTidEdit != nullptr) m_piTidEdit->setText("0");
-
-    if (m_tokenSourcePidEdit != nullptr) m_tokenSourcePidEdit->setText("0");
-    if (m_tokenDesiredAccessEdit != nullptr) m_tokenDesiredAccessEdit->setText("0x00000FAB");
-    if (m_tokenDuplicatePrimaryCheck != nullptr) m_tokenDuplicatePrimaryCheck->setChecked(true);
-
-    if (m_tokenPrivilegeTable != nullptr)
-    {
-        for (int row = 0; row < m_tokenPrivilegeTable->rowCount(); ++row)
-        {
-            QComboBox* actionCombo = qobject_cast<QComboBox*>(m_tokenPrivilegeTable->cellWidget(row, 1));
-            if (actionCombo != nullptr)
-            {
-                actionCombo->setCurrentIndex(0);
-            }
-        }
-    }
-
-    if (m_createResultOutput != nullptr)
-    {
-        m_createResultOutput->clear();
-    }
-    appendCreateResultLine("已恢复创建进程表单默认值。");
-}
-
-ks::process::CreateProcessRequest ProcessDock::buildCreateProcessRequestFromUi(
-    bool* const buildOk,
-    QString* const errorTextOut) const
-{
-    ks::process::CreateProcessRequest request;
-    if (buildOk != nullptr)
-    {
-        *buildOk = false;
-    }
-
-    const auto failBuild = [errorTextOut](const QString& textValue) {
-        if (errorTextOut != nullptr)
-        {
-            *errorTextOut = textValue;
-        }
-        };
-
-    request.useApplicationName = (m_useApplicationNameCheck != nullptr && m_useApplicationNameCheck->isChecked());
-    request.applicationName = (m_applicationNameEdit != nullptr) ? m_applicationNameEdit->text().trimmed().toStdString() : std::string();
-
-    request.useCommandLine = (m_useCommandLineCheck != nullptr && m_useCommandLineCheck->isChecked());
-    request.commandLine = (m_commandLineEdit != nullptr) ? m_commandLineEdit->text().trimmed().toStdString() : std::string();
-
-    request.useCurrentDirectory = (m_useCurrentDirectoryCheck != nullptr && m_useCurrentDirectoryCheck->isChecked());
-    request.currentDirectory = (m_currentDirectoryEdit != nullptr) ? m_currentDirectoryEdit->text().trimmed().toStdString() : std::string();
-
-    request.useEnvironment = (m_useEnvironmentCheck != nullptr && m_useEnvironmentCheck->isChecked());
-    request.environmentUnicode = (m_environmentUnicodeCheck != nullptr && m_environmentUnicodeCheck->isChecked());
-    if (request.useEnvironment && m_environmentEditor != nullptr)
-    {
-        // lpEnvironment 语义：
-        // - 勾选并填写至少一行 KEY=VALUE 时，后端按 Unicode/ANSI 选项构造环境块；
-        // - 勾选但内容为空时，仍按 UI 提示传 nullptr，表示继承父进程环境；
-        // - 这样避免把空编辑器误转成“空环境块”，导致子进程缺失 PATH 等基础变量。
-        const QStringList envLines = m_environmentEditor->toPlainText().split('\n');
-        for (const QString& lineText : envLines)
-        {
-            const QString trimmedText = lineText.trimmed();
-            if (!trimmedText.isEmpty())
-            {
-                request.environmentEntries.push_back(trimmedText.toStdString());
-            }
-        }
-        if (request.environmentEntries.empty())
-        {
-            request.useEnvironment = false;
-        }
-    }
-
-    request.inheritHandles = (m_inheritHandleCheck != nullptr && m_inheritHandleCheck->isChecked());
-
-    bool parseOk = false;
-    request.creationFlags = parseUInt32WithDefault(
-        m_creationFlagsEdit != nullptr ? m_creationFlagsEdit->text() : QString(),
-        0,
-        &parseOk);
-    if (!parseOk)
-    {
-        failBuild("dwCreationFlags 解析失败，请输入十进制或 0x 十六进制。");
-        return request;
-    }
-    // CREATE_UNICODE_ENVIRONMENT 既能由专用复选框表达，也能由 dwCreationFlags 位标志区手工组合。
-    // 这里以最终 flags 为准反向合并，防止 UI flags 中已有 Unicode 位但环境块按 ANSI 构造。
-    if ((request.creationFlags & 0x00000400U) != 0U)
-    {
-        request.environmentUnicode = true;
-    }
-
-    request.processAttributes.useValue = (m_useProcessSecurityCheck != nullptr && m_useProcessSecurityCheck->isChecked());
-    if (request.processAttributes.useValue)
-    {
-        request.processAttributes.nLength = parseUInt32WithDefault(
-            m_processSecurityLengthEdit != nullptr ? m_processSecurityLengthEdit->text() : QString(),
-            0,
-            &parseOk);
-        if (!parseOk)
-        {
-            failBuild("Process SECURITY_ATTRIBUTES.nLength 解析失败。");
-            return request;
-        }
-        request.processAttributes.securityDescriptor = parseUInt64WithDefault(
-            m_processSecurityDescriptorEdit != nullptr ? m_processSecurityDescriptorEdit->text() : QString(),
-            0,
-            &parseOk);
-        if (!parseOk)
-        {
-            failBuild("Process SECURITY_ATTRIBUTES.lpSecurityDescriptor 解析失败。");
-            return request;
-        }
-        request.processAttributes.inheritHandle = (m_processSecurityInheritCheck != nullptr && m_processSecurityInheritCheck->isChecked());
-    }
-
-    request.threadAttributes.useValue = (m_useThreadSecurityCheck != nullptr && m_useThreadSecurityCheck->isChecked());
-    if (request.threadAttributes.useValue)
-    {
-        request.threadAttributes.nLength = parseUInt32WithDefault(
-            m_threadSecurityLengthEdit != nullptr ? m_threadSecurityLengthEdit->text() : QString(),
-            0,
-            &parseOk);
-        if (!parseOk)
-        {
-            failBuild("Thread SECURITY_ATTRIBUTES.nLength 解析失败。");
-            return request;
-        }
-        request.threadAttributes.securityDescriptor = parseUInt64WithDefault(
-            m_threadSecurityDescriptorEdit != nullptr ? m_threadSecurityDescriptorEdit->text() : QString(),
-            0,
-            &parseOk);
-        if (!parseOk)
-        {
-            failBuild("Thread SECURITY_ATTRIBUTES.lpSecurityDescriptor 解析失败。");
-            return request;
-        }
-        request.threadAttributes.inheritHandle = (m_threadSecurityInheritCheck != nullptr && m_threadSecurityInheritCheck->isChecked());
-    }
-
-    request.startupInfo.useValue = (m_useStartupInfoCheck != nullptr && m_useStartupInfoCheck->isChecked());
-    if (request.startupInfo.useValue)
-    {
-        request.startupInfo.cb = parseUInt32WithDefault(m_siCbEdit != nullptr ? m_siCbEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("STARTUPINFO.cb 解析失败。"); return request; }
-        request.startupInfo.lpReserved = (m_siReservedEdit != nullptr ? m_siReservedEdit->text() : QString()).toStdString();
-        request.startupInfo.lpDesktop = (m_siDesktopEdit != nullptr ? m_siDesktopEdit->text() : QString()).toStdString();
-        request.startupInfo.lpTitle = (m_siTitleEdit != nullptr ? m_siTitleEdit->text() : QString()).toStdString();
-        request.startupInfo.dwX = parseUInt32WithDefault(m_siXEdit != nullptr ? m_siXEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("STARTUPINFO.dwX 解析失败。"); return request; }
-        request.startupInfo.dwY = parseUInt32WithDefault(m_siYEdit != nullptr ? m_siYEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("STARTUPINFO.dwY 解析失败。"); return request; }
-        request.startupInfo.dwXSize = parseUInt32WithDefault(m_siXSizeEdit != nullptr ? m_siXSizeEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("STARTUPINFO.dwXSize 解析失败。"); return request; }
-        request.startupInfo.dwYSize = parseUInt32WithDefault(m_siYSizeEdit != nullptr ? m_siYSizeEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("STARTUPINFO.dwYSize 解析失败。"); return request; }
-        request.startupInfo.dwXCountChars = parseUInt32WithDefault(m_siXCountCharsEdit != nullptr ? m_siXCountCharsEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("STARTUPINFO.dwXCountChars 解析失败。"); return request; }
-        request.startupInfo.dwYCountChars = parseUInt32WithDefault(m_siYCountCharsEdit != nullptr ? m_siYCountCharsEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("STARTUPINFO.dwYCountChars 解析失败。"); return request; }
-        request.startupInfo.dwFillAttribute = parseUInt32WithDefault(m_siFillAttributeEdit != nullptr ? m_siFillAttributeEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("STARTUPINFO.dwFillAttribute 解析失败。"); return request; }
-        request.startupInfo.dwFlags = parseUInt32WithDefault(m_siFlagsEdit != nullptr ? m_siFlagsEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("STARTUPINFO.dwFlags 解析失败。"); return request; }
-        request.startupInfo.wShowWindow = static_cast<std::uint16_t>(
-            parseUInt32WithDefault(m_siShowWindowEdit != nullptr ? m_siShowWindowEdit->text() : QString(), 0, &parseOk));
-        if (!parseOk) { failBuild("STARTUPINFO.wShowWindow 解析失败。"); return request; }
-        request.startupInfo.cbReserved2 = static_cast<std::uint16_t>(
-            parseUInt32WithDefault(m_siCbReserved2Edit != nullptr ? m_siCbReserved2Edit->text() : QString(), 0, &parseOk));
-        if (!parseOk) { failBuild("STARTUPINFO.cbReserved2 解析失败。"); return request; }
-        request.startupInfo.lpReserved2 = parseUInt64WithDefault(m_siReserved2PtrEdit != nullptr ? m_siReserved2PtrEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("STARTUPINFO.lpReserved2 解析失败。"); return request; }
-        request.startupInfo.hStdInput = parseUInt64WithDefault(m_siStdInputEdit != nullptr ? m_siStdInputEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("STARTUPINFO.hStdInput 解析失败。"); return request; }
-        request.startupInfo.hStdOutput = parseUInt64WithDefault(m_siStdOutputEdit != nullptr ? m_siStdOutputEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("STARTUPINFO.hStdOutput 解析失败。"); return request; }
-        request.startupInfo.hStdError = parseUInt64WithDefault(m_siStdErrorEdit != nullptr ? m_siStdErrorEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("STARTUPINFO.hStdError 解析失败。"); return request; }
-    }
-
-    request.processInfo.useValue = (m_useProcessInfoCheck != nullptr && m_useProcessInfoCheck->isChecked());
-    if (request.processInfo.useValue)
-    {
-        request.processInfo.hProcess = parseUInt64WithDefault(m_piProcessHandleEdit != nullptr ? m_piProcessHandleEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("PROCESS_INFORMATION.hProcess 解析失败。"); return request; }
-        request.processInfo.hThread = parseUInt64WithDefault(m_piThreadHandleEdit != nullptr ? m_piThreadHandleEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("PROCESS_INFORMATION.hThread 解析失败。"); return request; }
-        request.processInfo.dwProcessId = parseUInt32WithDefault(m_piPidEdit != nullptr ? m_piPidEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("PROCESS_INFORMATION.dwProcessId 解析失败。"); return request; }
-        request.processInfo.dwThreadId = parseUInt32WithDefault(m_piTidEdit != nullptr ? m_piTidEdit->text() : QString(), 0, &parseOk);
-        if (!parseOk) { failBuild("PROCESS_INFORMATION.dwThreadId 解析失败。"); return request; }
-    }
-
-    request.tokenModeEnabled = (m_createMethodCombo != nullptr && m_createMethodCombo->currentIndex() == 1);
-    if (request.tokenModeEnabled)
-    {
-        request.tokenSourcePid = parseUInt32WithDefault(
-            m_tokenSourcePidEdit != nullptr ? m_tokenSourcePidEdit->text() : QString(),
-            0,
-            &parseOk);
-        if (!parseOk)
-        {
-            failBuild("Token 模式 source PID 解析失败。");
-            return request;
-        }
-        request.tokenDesiredAccess = parseUInt32WithDefault(
-            m_tokenDesiredAccessEdit != nullptr ? m_tokenDesiredAccessEdit->text() : QString(),
-            0,
-            &parseOk);
-        if (!parseOk)
-        {
-            failBuild("Token 模式 desired access 解析失败。");
-            return request;
-        }
-        request.duplicatePrimaryToken = (m_tokenDuplicatePrimaryCheck != nullptr && m_tokenDuplicatePrimaryCheck->isChecked());
-
-        if (m_tokenPrivilegeTable != nullptr)
-        {
-            for (int row = 0; row < m_tokenPrivilegeTable->rowCount(); ++row)
-            {
-                QTableWidgetItem* privilegeItem = m_tokenPrivilegeTable->item(row, 0);
-                QComboBox* actionCombo = qobject_cast<QComboBox*>(m_tokenPrivilegeTable->cellWidget(row, 1));
-                if (privilegeItem == nullptr || actionCombo == nullptr)
-                {
-                    continue;
-                }
-
-                const auto actionValue = static_cast<ks::process::TokenPrivilegeAction>(
-                    actionCombo->currentData().toInt());
-                if (actionValue == ks::process::TokenPrivilegeAction::Keep)
-                {
-                    continue;
-                }
-
-                ks::process::TokenPrivilegeEdit editItem{};
-                editItem.privilegeName = privilegeItem->text().trimmed().toStdString();
-                editItem.action = actionValue;
-                request.tokenPrivilegeEdits.push_back(std::move(editItem));
-            }
-        }
-    }
-
-    if (buildOk != nullptr)
-    {
-        *buildOk = true;
-    }
-    if (errorTextOut != nullptr)
-    {
-        errorTextOut->clear();
-    }
-    return request;
-}
-
-bool ProcessDock::buildTokenPrivilegeEditRequestFromUi(
-    ks::process::CreateProcessRequest* const requestOut,
-    QString* const errorTextOut) const
-{
-    // 仅应用令牌调整时不需要 CreateProcessW 的路径、环境、STARTUPINFO 等参数。
-    // 输入：requestOut 接收 Token 字段；errorTextOut 接收解析失败原因。
-    // 处理：只校验 Token 模式、source PID、DesiredAccess 和特权表动作。
-    // 返回：true 表示可调用 ApplyTokenPrivilegeEditsByPid；false 表示 UI 参数不满足调权要求。
-    if (requestOut == nullptr)
-    {
-        if (errorTextOut != nullptr)
-        {
-            *errorTextOut = "内部错误：requestOut 为空。";
-        }
-        return false;
-    }
-
-    ks::process::CreateProcessRequest request;
-    request.tokenModeEnabled = (m_createMethodCombo != nullptr && m_createMethodCombo->currentIndex() == 1);
-    if (!request.tokenModeEnabled)
-    {
-        if (errorTextOut != nullptr)
-        {
-            *errorTextOut = "当前不是 Token 模式，无法仅应用令牌调整。";
-        }
-        return false;
-    }
-
-    bool parseOk = false;
-    request.tokenSourcePid = parseUInt32WithDefault(
-        m_tokenSourcePidEdit != nullptr ? m_tokenSourcePidEdit->text() : QString(),
-        0,
-        &parseOk);
-    if (!parseOk)
-    {
-        if (errorTextOut != nullptr)
-        {
-            *errorTextOut = "Token 模式 source PID 解析失败。";
-        }
-        return false;
-    }
-
-    request.tokenDesiredAccess = parseUInt32WithDefault(
-        m_tokenDesiredAccessEdit != nullptr ? m_tokenDesiredAccessEdit->text() : QString(),
-        0,
-        &parseOk);
-    if (!parseOk)
-    {
-        if (errorTextOut != nullptr)
-        {
-            *errorTextOut = "Token 模式 desired access 解析失败。";
-        }
-        return false;
-    }
-
-    request.duplicatePrimaryToken = (m_tokenDuplicatePrimaryCheck != nullptr && m_tokenDuplicatePrimaryCheck->isChecked());
-    if (m_tokenPrivilegeTable != nullptr)
-    {
-        for (int row = 0; row < m_tokenPrivilegeTable->rowCount(); ++row)
-        {
-            QTableWidgetItem* privilegeItem = m_tokenPrivilegeTable->item(row, 0);
-            QComboBox* actionCombo = qobject_cast<QComboBox*>(m_tokenPrivilegeTable->cellWidget(row, 1));
-            if (privilegeItem == nullptr || actionCombo == nullptr)
-            {
-                continue;
-            }
-
-            const auto actionValue = static_cast<ks::process::TokenPrivilegeAction>(
-                actionCombo->currentData().toInt());
-            if (actionValue == ks::process::TokenPrivilegeAction::Keep)
-            {
-                continue;
-            }
-
-            ks::process::TokenPrivilegeEdit editItem{};
-            editItem.privilegeName = privilegeItem->text().trimmed().toStdString();
-            editItem.action = actionValue;
-            request.tokenPrivilegeEdits.push_back(std::move(editItem));
-        }
-    }
-
-    *requestOut = std::move(request);
-    if (errorTextOut != nullptr)
-    {
-        errorTextOut->clear();
-    }
-    return true;
-}
-
 void ProcessDock::executeApplyTokenPrivilegeEditsOnly()
 {
     // 令牌调整动作日志：整段流程复用同一个 kLogEvent，避免离散调用链。
+    // 输入：创建进程页的令牌来源 PID、访问权限、主令牌选项与特权表；
+    // 处理：同步调用 ApplyTokenPrivilegeEditsByPid（与旧页面一致），结果写入页面结果日志；
+    // 返回：无。
+    if (m_createProcessForm == nullptr)
+    {
+        return;
+    }
     kLogEvent actionEvent;
     QString errorText;
     ks::process::CreateProcessRequest request;
-    if (!buildTokenPrivilegeEditRequestFromUi(&request, &errorText))
+    if (!m_createProcessForm->buildTokenPrivilegeRequest(&request, &errorText))
     {
-        appendCreateResultLine(ks::i18n::sourceText(QStringLiteral("参数解析失败: ")) + errorText);
+        m_createProcessForm->appendResultLine(
+            ks::i18n::sourceText(QStringLiteral("参数解析失败: ")) + ks::i18n::sourceText(errorText));
         err << actionEvent
             << "[ProcessDock] 令牌调整参数解析失败, error="
             << errorText.toStdString()
@@ -16692,9 +15414,10 @@ void ProcessDock::executeApplyTokenPrivilegeEditsOnly()
     std::ostringstream desiredAccessStream;
     desiredAccessStream << "0x" << std::uppercase << std::hex << request.tokenDesiredAccess;
 
-    appendCreateResultLine(ks::i18n::sourceText(QStringLiteral("令牌调整结果: %1")).arg(
+    // 结果写入创建进程页的结果日志（后端详情原样显示）。
+    m_createProcessForm->appendResultLine(ks::i18n::sourceText(QStringLiteral("令牌调整结果: %1")).arg(
         ks::i18n::sourceText(adjustOk ? QStringLiteral("成功") : QStringLiteral("失败"))));
-    appendCreateResultLine(detailText.empty()
+    m_createProcessForm->appendResultLine(detailText.empty()
         ? ks::i18n::sourceText(QStringLiteral("无附加信息"))
         : QString::fromStdString(detailText));
     (adjustOk ? info : err) << actionEvent
@@ -16710,7 +15433,9 @@ void ProcessDock::executeApplyTokenPrivilegeEditsOnly()
 void ProcessDock::executeCreateProcessRequest()
 {
     // 已接受的创建是不可撤销事务：重复点击不排第二个请求，隐藏/关闭页面不撤销系统调用。
-    if (m_createProcessInProgress)
+    // 输入：创建进程页当前参数；处理：令牌模式先校验来源进程身份，再在线程池调用 LaunchProcess；
+    // 结果：完成后写入页面结果日志与结论摘要，成功时刷新进程列表。
+    if (m_createProcessInProgress || m_createProcessForm == nullptr)
     {
         return;
     }
@@ -16719,10 +15444,11 @@ void ProcessDock::executeCreateProcessRequest()
     kLogEvent createProcessEvent;
     bool buildOk = false;
     QString errorText;
-    const ks::process::CreateProcessRequest request = buildCreateProcessRequestFromUi(&buildOk, &errorText);
+    const ks::process::CreateProcessRequest request = m_createProcessForm->buildRequest(&buildOk, &errorText);
     if (!buildOk)
     {
-        appendCreateResultLine(ks::i18n::sourceText(QStringLiteral("参数解析失败: ")) + errorText);
+        m_createProcessForm->appendResultLine(
+            ks::i18n::sourceText(QStringLiteral("参数解析失败: ")) + ks::i18n::sourceText(errorText));
         err << createProcessEvent
             << "[ProcessDock] CreateProcess 参数解析失败, error="
             << errorText.toStdString()
@@ -16756,9 +15482,9 @@ void ProcessDock::executeCreateProcessRequest()
             tokenIdentityHold.get(), expectedTokenCreationTime100ns, &identityError))
         {
             if (identityError.empty()) identityError = "process identity is unavailable; action skipped";
-            appendCreateResultLine(ks::i18n::sourceText(QStringLiteral("调用结果: %1")).arg(
+            m_createProcessForm->appendResultLine(ks::i18n::sourceText(QStringLiteral("调用结果: %1")).arg(
                 ks::i18n::sourceText(QStringLiteral("失败"))));
-            appendCreateResultLine(QString::fromStdString(identityError));
+            m_createProcessForm->appendResultLine(QString::fromStdString(identityError));
             err << createProcessEvent << identityError << eol;
             return;
         }
@@ -16768,28 +15494,35 @@ void ProcessDock::executeCreateProcessRequest()
     const auto promise = std::make_shared<QPromise<LaunchOutcome>>();
     auto* watcher = new QFutureWatcher<LaunchOutcome>(this);
     // 记录自身禁用状态，不把父容器临时禁用永久写进按钮。
-    const bool launchButtonWasEnabled = m_launchProcessButton != nullptr
-        && m_launchProcessButton->isEnabledTo(m_launchProcessButton->parentWidget());
+    QPushButton* const launchButton = m_createProcessForm->launchButton();
+    const bool launchButtonWasEnabled = launchButton != nullptr
+        && launchButton->isEnabledTo(launchButton->parentWidget());
     connect(watcher, &QFutureWatcher<LaunchOutcome>::finished, this,
         [this, watcher, launchButtonWasEnabled]() {
         LaunchOutcome outcome = watcher->future().takeResult();
         watcher->deleteLater();
         m_createProcessInProgress = false;
-        if (m_launchProcessButton != nullptr)
+        if (m_createProcessForm == nullptr)
         {
-            m_launchProcessButton->setEnabled(launchButtonWasEnabled);
+            return;
+        }
+        if (m_createProcessForm->launchButton() != nullptr)
+        {
+            m_createProcessForm->launchButton()->setEnabled(launchButtonWasEnabled);
         }
         const bool launchOk = outcome.first;
         const ks::process::CreateProcessResult& createResult = outcome.second;
-        appendCreateResultLine(ks::i18n::sourceText(QStringLiteral("调用结果: %1")).arg(
+        // 先收起进度行并写出结论摘要，再把完整返回信息追加到结果日志。
+        m_createProcessForm->finishLaunchFeedback(launchOk, createResult);
+        m_createProcessForm->appendResultLine(ks::i18n::sourceText(QStringLiteral("调用结果: %1")).arg(
             ks::i18n::sourceText(launchOk ? QStringLiteral("成功") : QStringLiteral("失败"))));
-        appendCreateResultLine(ks::i18n::sourceText(QStringLiteral("路径模式: %1")).arg(
+        m_createProcessForm->appendResultLine(ks::i18n::sourceText(QStringLiteral("路径模式: %1")).arg(
             createResult.usedTokenPath ? QStringLiteral("Token") : QStringLiteral("CreateProcessW")));
-        appendCreateResultLine(ks::i18n::sourceText(QStringLiteral("错误码: %1")).arg(createResult.win32Error));
-        appendCreateResultLine(QString::fromStdString(createResult.detailText));
+        m_createProcessForm->appendResultLine(ks::i18n::sourceText(QStringLiteral("错误码: %1")).arg(createResult.win32Error));
+        m_createProcessForm->appendResultLine(QString::fromStdString(createResult.detailText));
         if (createResult.processInfoAvailable)
         {
-            appendCreateResultLine(
+            m_createProcessForm->appendResultLine(
                 ks::i18n::sourceText(QStringLiteral(
                     "输出 PI: pid=%1 tid=%2（后端已关闭返回的 hProcess/hThread 句柄快照: 0x%3 / 0x%4）"))
                 .arg(createResult.dwProcessId)
@@ -16805,10 +15538,12 @@ void ProcessDock::executeCreateProcessRequest()
     promise->start();
     watcher->setFuture(promise->future());
     m_createProcessInProgress = true;
-    if (m_launchProcessButton != nullptr)
+    if (launchButton != nullptr)
     {
-        m_launchProcessButton->setEnabled(false);
+        launchButton->setEnabled(false);
     }
+    // 提交后在结果区显示“正在创建进程”进度行（总量未知，忙碌滑块；快速完成时不出现）。
+    m_createProcessForm->beginLaunchFeedback();
 
     // watcher 的结果连接属于 Dock；Dock 销毁只丢弃展示，不等待、取消或终止已接受创建。
     // 工作线程只持有请求/结果/日志事件，后端继续按原顺序关闭返回的进程和线程句柄。

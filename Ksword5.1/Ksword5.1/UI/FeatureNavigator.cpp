@@ -41,15 +41,48 @@ namespace ks::ui
         constexpr int kOverlayRightReserve = 48;
 
         // 设置键：默认 QSettings（组织 Ksword / 应用 Ksword5.1），不写 ADS 布局文件。
-        QString stateSettingKey() { return QStringLiteral("Navigator/state"); }
-        QString pinnedSettingKey() { return QStringLiteral("Navigator/pinned"); }
-        QString widthSettingKey() { return QStringLiteral("Navigator/width"); }
-        QString sectionsSettingKey() { return QStringLiteral("Navigator/collapsedSections"); }
+        // stateSettingKey 作用：返回侧栏呈现状态（expanded/rail/hidden）的设置键；无入参。
+        QString stateSettingKey()
+        {
+            return QStringLiteral("Navigator/state");
+        }
+
+        // pinnedSettingKey 作用：返回“是否固定”偏好的设置键；无入参。
+        QString pinnedSettingKey()
+        {
+            return QStringLiteral("Navigator/pinned");
+        }
+
+        // widthSettingKey 作用：返回固定面板宽度的设置键；无入参。
+        QString widthSettingKey()
+        {
+            return QStringLiteral("Navigator/width");
+        }
+
+        // sectionsSettingKey 作用：返回已折叠分区列表的设置键；无入参。
+        QString sectionsSettingKey()
+        {
+            return QStringLiteral("Navigator/collapsedSections");
+        }
 
         // 状态取值：固定展开 / 图标栏 / 整列隐藏。
-        QString expandedStateValue() { return QStringLiteral("expanded"); }
-        QString railStateValue() { return QStringLiteral("rail"); }
-        QString hiddenStateValue() { return QStringLiteral("hidden"); }
+        // expandedStateValue 作用：返回“固定展开”状态写入设置时的取值；无入参。
+        QString expandedStateValue()
+        {
+            return QStringLiteral("expanded");
+        }
+
+        // railStateValue 作用：返回“图标栏”状态写入设置时的取值；无入参。
+        QString railStateValue()
+        {
+            return QStringLiteral("rail");
+        }
+
+        // hiddenStateValue 作用：返回“整列隐藏”状态写入设置时的取值；无入参。
+        QString hiddenStateValue()
+        {
+            return QStringLiteral("hidden");
+        }
 
         // markKeyboardRegion 作用：让 F6 分区跳转把侧栏识别为一个独立操作区。
         void markKeyboardRegion(QWidget* widget)
@@ -135,10 +168,26 @@ namespace ks::ui
                 closeOverlay(false);
                 emit menuActionRequested(actionObjectName);
             });
-        connect(content, &FeatureNavigatorContent::pinToggled, this, [this](const bool pinned) { handlePinToggled(pinned); });
-        connect(content, &FeatureNavigatorContent::closeRequested, this, [this]() { closeOverlay(true); });
-        connect(content, &FeatureNavigatorContent::escapeRequested, this, [this]() { handleEscape(); });
-        connect(content, &FeatureNavigatorContent::sectionCollapseChanged, this, [this]() { saveState(); });
+        connect(content, &FeatureNavigatorContent::pinToggled, this,
+            [this](const bool pinned)
+            {
+                handlePinToggled(pinned);
+            });
+        connect(content, &FeatureNavigatorContent::closeRequested, this,
+            [this]()
+            {
+                closeOverlay(true);
+            });
+        connect(content, &FeatureNavigatorContent::escapeRequested, this,
+            [this]()
+            {
+                handleEscape();
+            });
+        connect(content, &FeatureNavigatorContent::sectionCollapseChanged, this,
+            [this]()
+            {
+                saveState();
+            });
 
         // 工作区尺寸变化决定窄窗切换与浮层位置。
         if (workspaceRow != nullptr)
@@ -173,7 +222,11 @@ namespace ks::ui
         m_railToggleButton->setAutoRaise(true);
         railLayout->addWidget(m_railToggleButton, 0, Qt::AlignHCenter);
         railLayout->addSpacing(6);
-        connect(m_railToggleButton, &QToolButton::clicked, this, [this]() { toggleExpanded(); });
+        connect(m_railToggleButton, &QToolButton::clicked, this,
+            [this]()
+            {
+                toggleExpanded();
+            });
 
         // addSectionButton 作用：新建一个分区图标按钮；选中态只表示“当前页在此分组”。
         const auto addSectionButton = [this, railLayout](const int sectionKey, const QString& iconPath)
@@ -843,7 +896,11 @@ namespace ks::ui
                 const auto* target = qobject_cast<QWidget*>(watched);
                 const bool onAnchor = target != nullptr && m_anchor
                     && (target == m_anchor.data() || m_anchor->isAncestorOf(target));
-                if (target != nullptr && !isInsideNavigator(target) && !onAnchor)
+                // onPopup：点击落在弹出菜单（如筛选框右键菜单）上，不算点击浮层外部，
+                // 否则选菜单项的那一下会先把浮层收起，菜单动作作用到已隐藏的控件上。
+                const QWidget* targetWindow = target != nullptr ? target->window() : nullptr;
+                const bool onPopup = targetWindow != nullptr && targetWindow->windowType() == Qt::Popup;
+                if (target != nullptr && !isInsideNavigator(target) && !onAnchor && !onPopup)
                 {
                     closeOverlay(false);
                 }

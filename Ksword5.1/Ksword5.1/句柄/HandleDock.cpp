@@ -7,6 +7,9 @@
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/DetailPresentation.h"
 #include "../UI/StructuredFieldView.h"
+#include "../UI/InlineProgressRun.h"
+#include "../UI/InlineProgressStrip.h"
+#include "HandleDockProgress.h"
 
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/TableInteractionSupport.h"
@@ -650,6 +653,9 @@ void HandleDock::initializeHandleListTab()
 
     m_handleListLayout->addLayout(m_toolbarLayout);
     m_handleListLayout->addWidget(m_statusLabel);
+    // 句柄页进度行：位于状态文字下方、列表上方，默认隐藏；列表刷新与批量关闭共用这一行。
+    ks::ui::EnsureInlineProgressSlot(m_handleListPage, m_handleListLayout, m_statusLabel,
+        ks::handle::progress::kListSlot);
     m_handleListLayout->addWidget(m_tableWidget, 1);
 
     m_navigationTabs.add(kHandleDockNavigation[0], m_tabWidget, m_handleListPage, QIcon(":/Icon/process_list.svg"));
@@ -1016,7 +1022,18 @@ void HandleDock::requestAsyncRefreshWithoutTypePrecondition(const bool forceRefr
     {
         m_refreshProgressPid = kPro.addReusable(this, "句柄枚举", "准备读取系统句柄快照");
     }
-    kPro.set(m_refreshProgressPid, "后台枚举系统句柄", 0, 20.0f);
+    // 系统句柄总数在枚举完成前未知：任务卡片显示忙碌滑块，不再停在固定的 20%。
+    kPro.set(m_refreshProgressPid, "后台枚举系统句柄", 0, kProgress::kIndeterminateProgress);
+
+    // 页内进度行：批量关闭正在占用时不抢占，刷新状态仍由状态文字与任务卡片显示。
+    ks::ui::InlineProgressStrip* const listProgress =
+        ks::ui::FindInlineProgressSlot(m_handleListPage, ks::handle::progress::kListSlot);
+    if (listProgress != nullptr
+        && ks::ui::InlineProgressRunOwner(listProgress) != ks::handle::progress::batchCloseOwner())
+    {
+        ks::ui::BeginInlineProgressRun(listProgress, ks::handle::progress::refreshOwner(),
+            QStringLiteral("正在枚举系统句柄"), 0);
+    }
 
     kLogEvent refreshEvent;
     info << refreshEvent
@@ -1085,7 +1102,8 @@ void HandleDock::requestObjectTypeRefreshAsync(const bool forceRefresh)
     {
         m_objectTypeRefreshProgressPid = kPro.addReusable(this, "对象类型", "准备读取对象类型快照");
     }
-    kPro.set(m_objectTypeRefreshProgressPid, "后台采集对象类型", 0, 20.0f);
+    // 对象类型数量在采集完成前未知：任务卡片显示忙碌滑块，不再停在固定的 20%。
+    kPro.set(m_objectTypeRefreshProgressPid, "后台采集对象类型", 0, kProgress::kIndeterminateProgress);
 
     QPointer<HandleDock> guardThis(this);
     auto* refreshTask = QRunnable::create([guardThis, currentTicket]()
@@ -1130,6 +1148,10 @@ void HandleDock::applyHandleRefreshResult(
         // 该结果不能作为完整快照使用，直接丢弃并按当前状态重新采集。
         m_refreshInProgress = false;
         m_refreshPending = false;
+        // 本轮刷新到此结束；重新采集真正开始时会再开一轮进度。
+        ks::ui::FinishInlineProgressOwner(
+            ks::ui::FindInlineProgressSlot(m_handleListPage, ks::handle::progress::kListSlot),
+            ks::handle::progress::refreshOwner());
         QMetaObject::invokeMethod(this, [this]()
             {
                 requestAsyncRefresh(true);
@@ -1239,6 +1261,10 @@ void HandleDock::applyHandleRefreshResult(
 
     m_refreshInProgress = false;
     kPro.set(m_refreshProgressPid, "句柄刷新完成", 0, 100.0f);
+    // 枚举结果已应用：收起刷新进度行（批量关闭占用时不受影响）。
+    ks::ui::FinishInlineProgressOwner(
+        ks::ui::FindInlineProgressSlot(m_handleListPage, ks::handle::progress::kListSlot),
+        ks::handle::progress::refreshOwner());
 
     kLogEvent refreshDoneEvent;
     info << refreshDoneEvent

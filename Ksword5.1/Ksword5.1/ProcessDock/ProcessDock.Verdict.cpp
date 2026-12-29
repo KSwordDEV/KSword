@@ -10,6 +10,7 @@
 // - 需关注 = 无签名 或 隐藏。
 // 说明：选中“全部”以外的筛选时，列表与搜索一样切到扁平视图。周期刷新不登记任务卡片。
 //      处置动作只走原右键菜单，说明条不放按钮。
+//      签名按轮次补齐期间，摘要行下方显示“签名校验 已校验/需校验”的页内进度（同样不登记任务卡片）。
 // ============================================================
 
 #include "../Internationalization/LanguageManager.h"
@@ -17,6 +18,7 @@
 #include "../UI/FlowLayout.h"
 #include "../UI/ResultFilterBar.h"
 #include "../UI/VerdictGuidanceStrip.h"
+#include "ProcessProgressStrips.h"
 
 #include <QItemSelectionModel>
 #include <QTableView>
@@ -122,6 +124,7 @@ void ProcessDock::refreshProcessVerdictSummary(const int shownRows)
     int hiddenCount = 0;
     int attention = 0;
     int pendingSignatures = 0;
+    int signatureCheckable = 0; // signatureCheckable：有映像路径、需要做签名校验的进程数（“签名校验 n/N”的 N）。
     for (const auto& cachePair : displayProcessCache())
     {
         const CacheEntry& entry = cachePair.second;
@@ -144,9 +147,14 @@ void ProcessDock::refreshProcessVerdictSummary(const int shownRows)
         {
             ++attention;
         }
-        if (!entry.record.signatureEvaluated && !entry.record.imagePath.empty())
+        if (!entry.record.imagePath.empty())
         {
-            ++pendingSignatures;
+            // 有映像路径才需要签名校验；其中尚未校验完成的计入待校验。
+            ++signatureCheckable;
+            if (!entry.record.signatureEvaluated)
+            {
+                ++pendingSignatures;
+            }
         }
     }
     m_processVerdictFilterBar->setCounts({
@@ -155,6 +163,16 @@ void ProcessDock::refreshProcessVerdictSummary(const int shownRows)
         {kFilterUnsigned, unsignedCount},
         {kFilterHidden, hiddenCount}
     });
+
+    // 签名校验进度：摘要行下方显示“签名校验 已校验/需校验”，只在已校验数增长时出现，
+    // 全部完成或连续几个刷新周期没有进展时收起；周期刷新不登记 kPro 任务。
+    process_progress_strips::UpdateSignatureFillProgress(
+        m_processListPage,
+        m_processPageLayout,
+        m_processSummaryLine,
+        signatureCheckable - pendingSignatures,
+        signatureCheckable,
+        refreshIntervalMillisecondsFromInput());
     if (total == 0)
     {
         m_processSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示进程判定。")));

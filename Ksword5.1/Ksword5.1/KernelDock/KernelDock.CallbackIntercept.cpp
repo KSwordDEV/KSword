@@ -14,6 +14,10 @@
 
 #include "KernelDock.CallbackIntercept.h"
 #include "KernelDock.CallbackPromptManager.h"
+#include "CallbackInterceptProcessProtectPage.h"
+#include "CallbackInterceptRuleHelp.h"
+#include "../UI/EnumValueCombo.h"
+#include "../UI/FlagMaskEditor.h"
 #include "../SettingsDock/AppearanceSettings.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableHeaderSortingSupport.h"
@@ -2895,8 +2899,10 @@ private:
 
     void createProcessProtectTab(QWidget* parentWidget)
     {
+        // 用途：创建“进程保护”页（参数工作区：左侧参数分区 + 固定动作栏，右侧规则表/信任表/状态）。
+        // 调用方式：initializeUi 构建驱动回调 Tab 时调用一次。
         // 输入：父 TabWidget；
-        // 处理：搭出总开关、保护规则表、信任白名单表和统计区；
+        // 处理：参数分区交给 CallbackInterceptProcessProtectPage 构建，本函数创建结果区并登记导航；
         // 返回：无，控件指针保存在成员变量中供按钮槽函数使用。
         if (m_ruleTabWidget == nullptr)
         {
@@ -2910,128 +2916,57 @@ private:
         auto* workspace = new ks::ui::ParameterWorkspace(tabPage, 460); // 保护参数滚动，规则与信任结果同时保留。
         tabLayout->addWidget(workspace);
 
-        auto* hintLabel = new QLabel(
-            kernelText("kernel.callback.intercept.process_protect.hint",
-                QStringLiteral("命中保护规则的进程/线程句柄会在对象管理器前置回调里被削权：OpenProcess 仍然成功，但拿到的句柄不再带有被禁用的权限位。目标进程打开自己始终放行；信任项优先于保护规则。")),
-            tabPage);
-        hintLabel->setWordWrap(true);
-        hintLabel->setStyleSheet(QStringLiteral("color:%1;").arg(KswordTheme::TextSecondaryHex()));
-        workspace->parameters()->addWidget(hintLabel);
+        // 1) 参数区（全局开关、保护目标、内核 PP 层、信任白名单与固定动作栏）由独立模块构建；
+        //    控制器只取回控件句柄，按钮槽函数、规则表与驱动通信仍由本类负责。
+        ksword::callback_intercept::ProcessProtectParameterHooks parameterHooks;
+        parameterHooks.kernelProtectionText = [](const quint32 protectionByte) {
+            return processProtectKernelProtectionText(protectionByte);
+        };
+        parameterHooks.styleLineEdit = [](QLineEdit* const lineEdit) {
+            applyRuleLineEditStyle(lineEdit);
+        };
+        m_processProtectParameters = ksword::callback_intercept::BuildProcessProtectParameters(
+            workspace, tabPage, parameterHooks);
 
-        auto* switchGroup = new QGroupBox(
-            kernelText("kernel.callback.intercept.process_protect.tab", QStringLiteral("进程保护")), tabPage);
-        auto* switchLayout = new QVBoxLayout(switchGroup); // 总开关逐行排列，原来的十控件横排不再撑宽页面。
-        switchLayout->setContentsMargins(0, 0, 0, 0);
-        switchLayout->setSpacing(12);
-        m_processProtectEnabledCheck = new QCheckBox(
-            kernelText("kernel.callback.intercept.process_protect.switch.enabled", QStringLiteral("启用进程保护")), tabPage);
-        m_processProtectLogCheck = new QCheckBox(
-            kernelText("kernel.callback.intercept.process_protect.switch.log", QStringLiteral("命中写驱动日志")), tabPage);
-        m_processProtectTrustSystemCheck = new QCheckBox(
-            kernelText("kernel.callback.intercept.process_protect.switch.trust_system", QStringLiteral("信任 System 进程")), tabPage);
-        m_processProtectTrustSystemCheck->setChecked(true);
-        m_processProtectTrustSystemCheck->setToolTip(
-            kernelText("kernel.callback.intercept.process_protect.switch.trust_system_tip",
-                QStringLiteral("System(4) 负责进程创建与退出清理。关闭后这些系统路径也会被削权，可能导致进程无法正常结束。")));
-        m_processProtectTrustPeersCheck = new QCheckBox(
-            kernelText("kernel.callback.intercept.process_protect.switch.trust_peers", QStringLiteral("受保护进程互信")), tabPage);
-        m_processProtectKernelCheck = new QCheckBox(
-            kernelText("kernel.callback.intercept.process_protect.switch.kernel", QStringLiteral("启用内核 PP 层")), tabPage);
-        m_processProtectKernelCheck->setToolTip(
-            kernelText("kernel.callback.intercept.process_protect.switch.kernel_tip",
-                QStringLiteral("把目标进程打成 PP/PPL，交给 Windows 内核在所有句柄路径上强制执行；绕过本驱动回调也依然生效。")));
-        m_processProtectSelfHealCheck = new QCheckBox(
-            kernelText("kernel.callback.intercept.process_protect.switch.self_heal", QStringLiteral("自愈巡检")), tabPage);
-        m_processProtectSelfHealCheck->setToolTip(
-            kernelText("kernel.callback.intercept.process_protect.switch.self_heal_tip",
-                QStringLiteral("周期性回读受保护进程的 Protection 字节，被外部改回时自动恢复并记一次篡改。")));
-        m_processProtectScanIntervalSpin = new QSpinBox(tabPage);
-        m_processProtectScanIntervalSpin->setRange(
-            static_cast<int>(KSWORD_ARK_PROCESS_PROTECT_SCAN_INTERVAL_MIN_MS),
-            static_cast<int>(KSWORD_ARK_PROCESS_PROTECT_SCAN_INTERVAL_MAX_MS));
-        m_processProtectScanIntervalSpin->setSingleStep(500);
-        m_processProtectScanIntervalSpin->setValue(
-            static_cast<int>(KSWORD_ARK_PROCESS_PROTECT_SCAN_INTERVAL_DEFAULT_MS));
-        m_processProtectScanIntervalSpin->setSuffix(
-            kernelText("kernel.callback.intercept.process_protect.scan_interval_suffix", QStringLiteral(" ms")));
-        m_processProtectScanIntervalSpin->setToolTip(
-            kernelText("kernel.callback.intercept.process_protect.scan_interval_tip", QStringLiteral("自愈巡检周期")));
-        switchLayout->addWidget(m_processProtectEnabledCheck, 0);
-        switchLayout->addWidget(m_processProtectLogCheck, 0);
-        switchLayout->addWidget(m_processProtectTrustSystemCheck, 0);
-        switchLayout->addWidget(m_processProtectTrustPeersCheck, 0);
-        switchLayout->addWidget(m_processProtectKernelCheck, 0);
-        switchLayout->addWidget(m_processProtectSelfHealCheck, 0);
-        switchLayout->addWidget(m_processProtectScanIntervalSpin, 0);
+        // 2) 原有成员指针继续指向同一批控件，提交、刷新与配置回填路径保持不变。
+        const ksword::callback_intercept::ProcessProtectParameterWidgets& parameters = m_processProtectParameters;
+        m_processProtectEnabledCheck = parameters.enabledCheck;
+        m_processProtectLogCheck = parameters.logCheck;
+        m_processProtectTrustSystemCheck = parameters.trustSystemCheck;
+        m_processProtectTrustPeersCheck = parameters.trustPeersCheck;
+        m_processProtectKernelCheck = parameters.kernelCheck;
+        m_processProtectSelfHealCheck = parameters.selfHealCheck;
+        m_processProtectScanIntervalSpin = parameters.scanIntervalSpin;
+        m_processProtectKindCombo = parameters.kindCombo;
+        m_processProtectTargetEdit = parameters.targetEdit;
+        m_processProtectPresetCombo = parameters.presetCombo;
+        m_processProtectAccessMaskEditor = parameters.accessMaskEditor;
+        m_processProtectThreadsCheck = parameters.threadsCheck;
+        m_processProtectRuleNameEdit = parameters.ruleNameEdit;
+        m_processProtectAddRuleButton = parameters.addRuleButton;
+        m_processProtectKernelCombo = parameters.kernelCombo;
+        m_processProtectApplyOnCreateCheck = parameters.applyOnCreateCheck;
+        m_processProtectSelfHealRuleCheck = parameters.selfHealRuleCheck;
+        m_processProtectClearDebugPortCheck = parameters.clearDebugPortCheck;
+        m_processProtectApplyKernelButton = parameters.applyKernelButton;
+        m_processProtectTrustedKindCombo = parameters.trustedKindCombo;
+        m_processProtectTrustedTargetEdit = parameters.trustedTargetEdit;
+        m_processProtectTrustedAddButton = parameters.trustedAddButton;
+        m_processProtectApplyButton = parameters.applyButton;
+        m_processProtectRefreshButton = parameters.refreshButton;
+        m_processProtectClearButton = parameters.clearButton;
 
-        m_processProtectApplyButton = new QPushButton(
-            kernelText("kernel.callback.intercept.process_protect.apply", QStringLiteral("应用到驱动")), tabPage);
-        m_processProtectRefreshButton = new QPushButton(
-            kernelText("kernel.callback.intercept.process_protect.refresh", QStringLiteral("从驱动刷新")), tabPage);
-        m_processProtectClearButton = new QPushButton(
-            kernelText("kernel.callback.intercept.process_protect.clear_apply", QStringLiteral("清空并应用")), tabPage);
-        ks::ui::StyleParameterSection(switchGroup);
-        workspace->parameters()->addWidget(switchGroup);
-        auto* pageActions = new QWidget(tabPage);
-        auto* pageActionLayout = new QVBoxLayout(pageActions);
-        pageActionLayout->setContentsMargins(0, 0, 0, 0);
-        pageActionLayout->setSpacing(8);
-        pageActionLayout->addWidget(m_processProtectApplyButton);
-        pageActionLayout->addWidget(m_processProtectRefreshButton);
-        pageActionLayout->addWidget(m_processProtectClearButton);
-        workspace->actions()->addWidget(pageActions, 1);
-
-        auto* ruleGroup = new QGroupBox(
-            kernelText("kernel.callback.intercept.process_protect.header.target", QStringLiteral("受保护目标")), tabPage);
-        auto* ruleInputLayout = new QVBoxLayout(ruleGroup); // 类型、路径、权限预设与名称各占一行。
-        ruleInputLayout->setContentsMargins(0, 0, 0, 0);
-        ruleInputLayout->setSpacing(6);
-        m_processProtectKindCombo = new QComboBox(tabPage);
-        m_processProtectKindCombo->addItem(
-            processProtectKindText(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_IMAGE_NAME),
-            static_cast<uint>(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_IMAGE_NAME));
-        m_processProtectKindCombo->addItem(
-            processProtectKindText(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_PID),
-            static_cast<uint>(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_PID));
-        m_processProtectKindCombo->addItem(
-            processProtectKindText(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_IMAGE_PATH),
-            static_cast<uint>(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_IMAGE_PATH));
-        m_processProtectTargetEdit = new QLineEdit(tabPage);
-        m_processProtectTargetEdit->setPlaceholderText(
-            kernelText("kernel.callback.intercept.process_protect.target_placeholder",
-                QStringLiteral("受保护目标：映像名 notepad.exe / PID 1234 / 完整路径 C:\\Windows\\notepad.exe")));
-        applyRuleLineEditStyle(m_processProtectTargetEdit);
-        m_processProtectPresetCombo = new QComboBox(tabPage);
-        m_processProtectPresetCombo->addItem(
-            kernelText("kernel.callback.intercept.process_protect.preset.standard", QStringLiteral("标准：结束/写内存/建线程/挂起")),
-            static_cast<uint>(KSWORD_ARK_PROCESS_PROTECT_ACCESS_DEFAULT));
-        m_processProtectPresetCombo->addItem(
-            kernelText("kernel.callback.intercept.process_protect.preset.strict", QStringLiteral("严格：全部危险权限")),
-            static_cast<uint>(KSWORD_ARK_PROCESS_PROTECT_ACCESS_ALL));
-        m_processProtectPresetCombo->addItem(
-            kernelText("kernel.callback.intercept.process_protect.preset.terminate_only", QStringLiteral("仅防结束进程")),
-            static_cast<uint>(KSWORD_ARK_PROCESS_PROTECT_ACCESS_TERMINATE));
-        m_processProtectThreadsCheck = new QCheckBox(
-            kernelText("kernel.callback.intercept.process_protect.protect_threads", QStringLiteral("含线程句柄")), tabPage);
-        m_processProtectThreadsCheck->setChecked(true);
-        m_processProtectRuleNameEdit = new QLineEdit(tabPage);
-        m_processProtectRuleNameEdit->setPlaceholderText(
-            kernelText("kernel.callback.intercept.process_protect.rule_name_placeholder", QStringLiteral("规则名（可选）")));
-        applyRuleLineEditStyle(m_processProtectRuleNameEdit);
-        m_processProtectAddRuleButton = new QPushButton(
-            kernelText("kernel.callback.intercept.process_protect.add_rule", QStringLiteral("添加规则")), tabPage);
+        // 3) 只对选中规则生效的动作紧邻结果表：套用当前权限勾选、移除选中规则。
         m_processProtectApplyPresetButton = new QPushButton(
             kernelText("kernel.callback.intercept.process_protect.apply_preset", QStringLiteral("套用到选中")), tabPage);
+        m_processProtectApplyPresetButton->setToolTip(
+            kernelText("kernel.callback.intercept.process_protect.ux.apply_preset_tip",
+                QStringLiteral("把拦截的权限和线程选项写入选中规则")));
         m_processProtectRemoveRuleButton = new QPushButton(
             kernelText("kernel.callback.intercept.process_protect.remove_rule", QStringLiteral("移除选中")), tabPage);
-        ruleInputLayout->addWidget(m_processProtectKindCombo, 0);
-        ruleInputLayout->addWidget(m_processProtectTargetEdit);
-        ruleInputLayout->addWidget(m_processProtectPresetCombo, 0);
-        ruleInputLayout->addWidget(m_processProtectThreadsCheck, 0);
-        ruleInputLayout->addWidget(m_processProtectRuleNameEdit);
-        ruleInputLayout->addWidget(m_processProtectAddRuleButton, 0);
-        ks::ui::StyleParameterSection(ruleGroup);
-        workspace->parameters()->addWidget(ruleGroup);
+        m_processProtectRemoveRuleButton->setToolTip(
+            kernelText("kernel.callback.intercept.process_protect.ux.remove_rule_tip",
+                QStringLiteral("从规则表删除选中规则，应用到驱动后生效")));
         auto* ruleActions = new QHBoxLayout; // 只对选中规则生效的动作紧邻结果表。
         ruleActions->addWidget(m_processProtectApplyPresetButton);
         ruleActions->addWidget(m_processProtectRemoveRuleButton);
@@ -3039,62 +2974,7 @@ private:
         ks::ui::NormalizeToolbarRow(ruleActions);
         workspace->results()->addLayout(ruleActions);
 
-        // 内核 PP 层的参数单独成组：它决定的是"让 Windows 自己执行保护"，
-        // 与句柄削权是两回事，不能混为同一组开关。
-        auto* kernelInputLayout = new QVBoxLayout();
-        kernelInputLayout->setContentsMargins(0, 0, 0, 0);
-        kernelInputLayout->setSpacing(6);
-        auto* kernelLabel = new QLabel(
-            kernelText("kernel.callback.intercept.process_protect.kernel_label", QStringLiteral("内核保护档位")), tabPage);
-        kernelLabel->setStyleSheet(QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextPrimaryHex()));
-        m_processProtectKernelCombo = new QComboBox(tabPage);
-        m_processProtectKernelCombo->addItem(
-            processProtectKernelProtectionText(0U), static_cast<uint>(0U));
-        {
-            static const char* const signerNames[] = {
-                "Authenticode", "CodeGen", "Antimalware", "Lsa", "Windows", "WinTcb", "WinSystem"
-            };
-            const unsigned int typeValues[] = {
-                KSWORD_PS_PROTECTED_TYPE_LIGHT,
-                KSWORD_PS_PROTECTED_TYPE_FULL
-            };
-            for (const unsigned int typeValue : typeValues)
-            {
-                for (unsigned int signerIndex = 0U;
-                     signerIndex < (sizeof(signerNames) / sizeof(signerNames[0]));
-                     ++signerIndex)
-                {
-                    const unsigned int protectionByte = ((signerIndex + 1U) << 4U) | typeValue;
-                    m_processProtectKernelCombo->addItem(
-                        processProtectKernelProtectionText(protectionByte),
-                        static_cast<uint>(protectionByte));
-                }
-            }
-        }
-        m_processProtectApplyOnCreateCheck = new QCheckBox(
-            kernelText("kernel.callback.intercept.process_protect.guard.on_create", QStringLiteral("创建即用")), tabPage);
-        m_processProtectApplyOnCreateCheck->setChecked(true);
-        m_processProtectApplyOnCreateCheck->setToolTip(
-            kernelText("kernel.callback.intercept.process_protect.guard.on_create_tip",
-                QStringLiteral("目标进程重启后，在它开始执行之前重新打上保护。")));
-        m_processProtectSelfHealRuleCheck = new QCheckBox(
-            kernelText("kernel.callback.intercept.process_protect.guard.self_heal", QStringLiteral("自愈")), tabPage);
-        m_processProtectSelfHealRuleCheck->setChecked(true);
-        m_processProtectClearDebugPortCheck = new QCheckBox(
-            kernelText("kernel.callback.intercept.process_protect.guard.clear_debug_port", QStringLiteral("清调试端口")), tabPage);
-        m_processProtectClearDebugPortCheck->setToolTip(
-            kernelText("kernel.callback.intercept.process_protect.guard.clear_debug_port_tip",
-                QStringLiteral("清空 EPROCESS.DebugPort，让已附加的用户态调试器失去调试对象。")));
-        m_processProtectApplyKernelButton = new QPushButton(
-            kernelText("kernel.callback.intercept.process_protect.apply_kernel", QStringLiteral("套用内核档位到选中")), tabPage);
-        kernelInputLayout->addWidget(kernelLabel, 0);
-        kernelInputLayout->addWidget(m_processProtectKernelCombo, 0);
-        kernelInputLayout->addWidget(m_processProtectApplyOnCreateCheck, 0);
-        kernelInputLayout->addWidget(m_processProtectSelfHealRuleCheck, 0);
-        kernelInputLayout->addWidget(m_processProtectClearDebugPortCheck, 0);
-        kernelInputLayout->addWidget(m_processProtectApplyKernelButton, 0);
-        workspace->parameters()->addLayout(kernelInputLayout);
-
+        // 4) 结果区第一张表：当前草稿中的保护规则（勾选列可直接启停）。
         m_processProtectRuleTable = new ks::ui::VisibleTableWidget(tabPage);
         // 保护规则属于编辑配置，保留页面应用/刷新动作。
         ks::ui::SetTableActionBarMode(m_processProtectRuleTable, ks::ui::TableActionBarMode::None);
@@ -3146,34 +3026,12 @@ private:
         trustedLabel->setWordWrap(true);
         workspace->results()->addWidget(trustedLabel);
 
-        auto* trustedGroup = new QGroupBox(trustedLabel->text(), tabPage);
-        auto* trustedInputLayout = new QVBoxLayout(trustedGroup); // 信任目标独立输入，不与保护目标混排。
-        trustedInputLayout->setContentsMargins(0, 0, 0, 0);
-        trustedInputLayout->setSpacing(6);
-        m_processProtectTrustedKindCombo = new QComboBox(tabPage);
-        m_processProtectTrustedKindCombo->addItem(
-            processProtectKindText(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_IMAGE_NAME),
-            static_cast<uint>(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_IMAGE_NAME));
-        m_processProtectTrustedKindCombo->addItem(
-            processProtectKindText(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_PID),
-            static_cast<uint>(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_PID));
-        m_processProtectTrustedKindCombo->addItem(
-            processProtectKindText(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_IMAGE_PATH),
-            static_cast<uint>(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_IMAGE_PATH));
-        m_processProtectTrustedTargetEdit = new QLineEdit(tabPage);
-        m_processProtectTrustedTargetEdit->setPlaceholderText(
-            kernelText("kernel.callback.intercept.process_protect.trusted_placeholder",
-                QStringLiteral("信任的发起方：映像名 / PID / 完整路径")));
-        applyRuleLineEditStyle(m_processProtectTrustedTargetEdit);
-        m_processProtectTrustedAddButton = new QPushButton(
-            kernelText("kernel.callback.intercept.process_protect.trusted_add", QStringLiteral("添加信任")), tabPage);
+        // 5) 结果区第二张表：信任白名单草稿；添加入口在参数区“信任白名单”分区。
         m_processProtectTrustedRemoveButton = new QPushButton(
             kernelText("kernel.callback.intercept.process_protect.trusted_remove", QStringLiteral("移除选中")), tabPage);
-        trustedInputLayout->addWidget(m_processProtectTrustedKindCombo, 0);
-        trustedInputLayout->addWidget(m_processProtectTrustedTargetEdit);
-        trustedInputLayout->addWidget(m_processProtectTrustedAddButton, 0);
-        ks::ui::StyleParameterSection(trustedGroup);
-        workspace->parameters()->addWidget(trustedGroup);
+        m_processProtectTrustedRemoveButton->setToolTip(
+            kernelText("kernel.callback.intercept.process_protect.ux.trusted_remove_tip",
+                QStringLiteral("从信任表删除选中项，应用到驱动后生效")));
         auto* trustedActions = new QHBoxLayout;
         trustedActions->addWidget(m_processProtectTrustedRemoveButton);
         trustedActions->addStretch();
@@ -3210,13 +3068,9 @@ private:
         m_processProtectStatusLabel->setWordWrap(true);
         m_processProtectStatusLabel->setStyleSheet(QStringLiteral("color:%1;").arg(KswordTheme::TextSecondaryHex()));
         workspace->results()->addWidget(m_processProtectStatusLabel);
-        // 纵排后的参数动作仍按当前字号计算单行高度，不能沿用旧横排的几何假设。
-        for (QPushButton* action : {m_processProtectApplyButton, m_processProtectRefreshButton,
-                m_processProtectClearButton, m_processProtectAddRuleButton,
-                m_processProtectApplyKernelButton, m_processProtectTrustedAddButton})
-        {
-            ks::ui::NormalizeToolbarControl(action);
-        }
+
+        // 6) 参数分区排成宽屏两列，并按默认开关隐藏不适用字段；参数区按钮高度已由模块统一。
+        ksword::callback_intercept::FinishProcessProtectParameters(workspace, m_processProtectParameters);
         workspace->finish();
 
         ksword::kernel_navigation::addTab(m_ruleTabWidget, tabPage, "audit.intercept.protect");
@@ -3325,37 +3179,51 @@ private:
     }
 
     // collectProcessProtectKernelInputs：
-    // - 输入：内核档位下拉框与三个守护勾选；
-    // - 处理：读出 PS_PROTECTION 字节、规则守护位与加固位；
+    // - 用途：添加规则或“套用内核档位到选中”时读取内核 PP 层分区的当前值；
+    // - 输入：内核档位下拉框与三个守护勾选（只读取当前显示、适用的字段）；
+    // - 处理：未开启“启用内核 PP 层”时档位按“不施加”读取；档位为“不施加”时守护位与加固位读为 0。
+    //   驱动只对 kernelProtection 非 0 且全局内核层开启的规则使用这三类位，因此对驱动行为与改版前等价；
     // - 返回：无；三个 out 参数在控件缺失时保持 0。
     void collectProcessProtectKernelInputs(
         quint32* const kernelProtectionOut,
         quint32* const guardRuleFlagsOut,
         quint32* const hardenFlagsOut) const
     {
+        // 1) 内核档位：分区隐藏（全局内核层关闭）时不读取隐藏的旧选择。
+        const bool kernelLayerOn = m_processProtectKernelCheck != nullptr && m_processProtectKernelCheck->isChecked();
+        bool protectionValid = false;
+        const qint64 protectionValue = (kernelLayerOn && m_processProtectKernelCombo != nullptr)
+            ? m_processProtectKernelCombo->value(&protectionValid)
+            : 0;
+        const quint32 kernelProtection = (protectionValid && protectionValue > 0)
+            ? static_cast<quint32>(protectionValue)
+            : 0U;
         if (kernelProtectionOut != nullptr)
         {
-            *kernelProtectionOut = m_processProtectKernelCombo != nullptr
-                ? static_cast<quint32>(m_processProtectKernelCombo->currentData().toUInt())
-                : 0U;
+            *kernelProtectionOut = kernelProtection;
         }
+
+        // 2) 守护位：只在选择了 PP/PPL 档位时适用。
+        const bool guardsApply = kernelProtection != 0U;
         if (guardRuleFlagsOut != nullptr)
         {
             quint32 guardFlags = 0U;
-            if (m_processProtectApplyOnCreateCheck != nullptr && m_processProtectApplyOnCreateCheck->isChecked())
+            if (guardsApply && m_processProtectApplyOnCreateCheck != nullptr && m_processProtectApplyOnCreateCheck->isChecked())
             {
                 guardFlags |= KSWORD_ARK_PROCESS_PROTECT_RULE_FLAG_APPLY_ON_CREATE;
             }
-            if (m_processProtectSelfHealRuleCheck != nullptr && m_processProtectSelfHealRuleCheck->isChecked())
+            if (guardsApply && m_processProtectSelfHealRuleCheck != nullptr && m_processProtectSelfHealRuleCheck->isChecked())
             {
                 guardFlags |= KSWORD_ARK_PROCESS_PROTECT_RULE_FLAG_SELF_HEAL;
             }
             *guardRuleFlagsOut = guardFlags;
         }
+
+        // 3) 加固位：同样只在选择了档位时适用。
         if (hardenFlagsOut != nullptr)
         {
             *hardenFlagsOut =
-                (m_processProtectClearDebugPortCheck != nullptr && m_processProtectClearDebugPortCheck->isChecked())
+                (guardsApply && m_processProtectClearDebugPortCheck != nullptr && m_processProtectClearDebugPortCheck->isChecked())
                 ? KSWORD_ARK_PROCESS_PROTECT_HARDEN_CLEAR_DEBUG_PORT
                 : 0U;
         }
@@ -3514,14 +3382,17 @@ private:
 
     void addProcessProtectRuleFromInput()
     {
+        // 输入：参数区“受保护目标”与“内核 PP 层”的当前值；
+        // 处理：校验目标与权限，追加一行规则草稿；返回：无，需点击“应用到驱动”下发。
         if (m_processProtectKindCombo == nullptr ||
             m_processProtectTargetEdit == nullptr ||
-            m_processProtectPresetCombo == nullptr)
+            m_processProtectAccessMaskEditor == nullptr)
         {
             return;
         }
 
-        const quint32 targetKind = static_cast<quint32>(m_processProtectKindCombo->currentData().toUInt());
+        // 1) 目标：匹配方式取值即协议 targetKind，与改版前下拉框数据一致。
+        const quint32 targetKind = static_cast<quint32>(m_processProtectKindCombo->value());
         quint32 processId = 0U;
         QString imageText;
         QString errorText;
@@ -3534,7 +3405,8 @@ private:
             return;
         }
 
-        const quint32 accessMask = static_cast<quint32>(m_processProtectPresetCombo->currentData().toUInt());
+        // 2) 权限与内核档位：权限来自位编辑器（预设只是快捷改写它）。
+        const quint32 accessMask = static_cast<quint32>(m_processProtectAccessMaskEditor->value());
         const QString ruleNameText = m_processProtectRuleNameEdit != nullptr
             ? m_processProtectRuleNameEdit->text().trimmed().left(KSWORD_ARK_PROCESS_PROTECT_NAME_CHARS - 1U)
             : QString();
@@ -3543,6 +3415,17 @@ private:
         quint32 guardRuleFlags = 0U;
         quint32 hardenFlags = 0U;
         collectProcessProtectKernelInputs(&kernelProtection, &guardRuleFlags, &hardenFlags);
+
+        // 3) 启用的规则至少要削权或施加内核档位，否则驱动会拒绝整份配置。
+        if (accessMask == 0U && kernelProtection == 0U)
+        {
+            QMessageBox::warning(
+                m_hostPage,
+                kernelText("kernel.callback.intercept.process_protect.title", QStringLiteral("进程保护")),
+                kernelText("kernel.callback.intercept.process_protect.ux.error_nothing_to_protect",
+                    QStringLiteral("请至少勾选一项要拦截的权限，或选择内核保护档位。")));
+            return;
+        }
 
         if (!appendProcessProtectRuleRow(
                 targetKind,
@@ -3593,9 +3476,9 @@ private:
 
     void applyProcessProtectPresetToSelection()
     {
-        // 输入：当前选中行与预设下拉框；处理：改写该行的权限掩码与线程开关；
+        // 输入：当前选中行与“拦截的权限”位编辑器；处理：改写该行的权限掩码与线程开关；
         // 返回：无；改动只作用于 UI，需点击应用下发。
-        if (m_processProtectRuleTable == nullptr || m_processProtectPresetCombo == nullptr)
+        if (m_processProtectRuleTable == nullptr || m_processProtectAccessMaskEditor == nullptr)
         {
             return;
         }
@@ -3605,7 +3488,24 @@ private:
             return;
         }
 
-        const quint32 accessMask = static_cast<quint32>(m_processProtectPresetCombo->currentData().toUInt());
+        // 1) 权限来自位编辑器；选择预设时它与改版前的预设掩码完全相同。
+        const quint32 accessMask = static_cast<quint32>(m_processProtectAccessMaskEditor->value());
+
+        // 2) 一条规则不能既不削权也不施加内核档位，否则驱动会拒绝整份配置。
+        const QTableWidgetItem* const kernelItemForCheck =
+            m_processProtectRuleTable->item(rowIndex, static_cast<int>(ProcessProtectRuleColumn::KernelProtection));
+        const quint32 rowKernelProtection = kernelItemForCheck != nullptr
+            ? static_cast<quint32>(kernelItemForCheck->data(Qt::UserRole).toUInt())
+            : 0U;
+        if (accessMask == 0U && rowKernelProtection == 0U)
+        {
+            setProcessProtectStatusText(
+                kernelText("kernel.callback.intercept.process_protect.ux.error_nothing_to_protect",
+                    QStringLiteral("请至少勾选一项要拦截的权限，或选择内核保护档位。")));
+            return;
+        }
+
+        // 3) 改写选中行的权限列与线程列。
         QTableWidgetItem* accessItem =
             m_processProtectRuleTable->item(rowIndex, static_cast<int>(ProcessProtectRuleColumn::AccessMask));
         if (accessItem != nullptr)
@@ -3631,7 +3531,8 @@ private:
             return;
         }
 
-        const quint32 targetKind = static_cast<quint32>(m_processProtectTrustedKindCombo->currentData().toUInt());
+        // 匹配方式取值即协议 kind，与改版前下拉框数据一致。
+        const quint32 targetKind = static_cast<quint32>(m_processProtectTrustedKindCombo->value());
         quint32 processId = 0U;
         QString imageText;
         QString errorText;
@@ -4106,6 +4007,28 @@ private:
             kernelText("kernel.callback.intercept.rule.header.timeout_decision", QStringLiteral("超时决策")),
             kernelText("kernel.callback.intercept.rule.header.priority", QStringLiteral("优先级"))
             });
+        // 表头悬停说明：每列一句话写明用途、单位与生效前提，表头文字保持不变。
+        using ksword::callback_intercept::CallbackRuleField;
+        const QList<QPair<RuleColumn, CallbackRuleField>> headerHelpList{
+            { RuleColumn::Enabled, CallbackRuleField::Enabled },
+            { RuleColumn::RuleId, CallbackRuleField::RuleId },
+            { RuleColumn::GroupId, CallbackRuleField::GroupId },
+            { RuleColumn::RuleName, CallbackRuleField::RuleName },
+            { RuleColumn::OperationMask, CallbackRuleField::OperationMask },
+            { RuleColumn::MatchMode, CallbackRuleField::MatchMode },
+            { RuleColumn::Action, CallbackRuleField::Action },
+            { RuleColumn::TimeoutMs, CallbackRuleField::TimeoutMs },
+            { RuleColumn::TimeoutDefaultDecision, CallbackRuleField::TimeoutDefaultDecision },
+            { RuleColumn::Priority, CallbackRuleField::Priority }
+        };
+        for (const QPair<RuleColumn, CallbackRuleField>& headerHelp : headerHelpList)
+        {
+            QTableWidgetItem* const headerItem = ruleTable->horizontalHeaderItem(static_cast<int>(headerHelp.first));
+            if (headerItem != nullptr)
+            {
+                headerItem->setToolTip(ksword::callback_intercept::CallbackRuleFieldToolTip(headerHelp.second));
+            }
+        }
         ruleTable->setSelectionBehavior(QAbstractItemView::SelectRows);
         ruleTable->setSelectionMode(QAbstractItemView::SingleSelection);
         ruleTable->setEditTriggers(
@@ -5282,8 +5205,16 @@ private:
         auto* source = ruleTable->item(headerRow, static_cast<int>(RuleColumn::RuleId));
         source->setData(Qt::UserRole, QVariant::fromValue(draft));
         setRuleHeaderCell(ruleTable, headerRow, RuleColumn::RuleName, new QTableWidgetItem(draft.ruleName));
-        setRuleHeaderCell(ruleTable, headerRow, RuleColumn::TimeoutMs, new QTableWidgetItem(QString::number(draft.timeoutMs)));
-        setRuleHeaderCell(ruleTable, headerRow, RuleColumn::Priority, new QTableWidgetItem(QString::number(draft.priority)));
+        // 超时与优先级是可直接编辑的数值单元格：入表前写好悬停说明（单位与比较规则），
+        // 避免入表后再改数据触发 itemChanged 把规则误标为已修改。
+        auto* const timeoutItem = new QTableWidgetItem(QString::number(draft.timeoutMs));
+        timeoutItem->setToolTip(ksword::callback_intercept::CallbackRuleFieldToolTip(
+            ksword::callback_intercept::CallbackRuleField::TimeoutMs));
+        setRuleHeaderCell(ruleTable, headerRow, RuleColumn::TimeoutMs, timeoutItem);
+        auto* const priorityItem = new QTableWidgetItem(QString::number(draft.priority));
+        priorityItem->setToolTip(ksword::callback_intercept::CallbackRuleFieldToolTip(
+            ksword::callback_intercept::CallbackRuleField::Priority));
+        setRuleHeaderCell(ruleTable, headerRow, RuleColumn::Priority, priorityItem);
         setRuleHeaderCell(ruleTable, headerRow, RuleColumn::GroupId, makeReadOnlyItem(QString::number(draft.groupId)));
         setRuleHeaderCell(ruleTable, headerRow, RuleColumn::OperationMask, makeReadOnlyItem(operationMaskToText(draft.operationMask)));
         setRuleHeaderCell(ruleTable, headerRow, RuleColumn::MatchMode, makeReadOnlyItem(callbackMatchModeToDisplayText(draft.matchMode)));
@@ -5303,6 +5234,9 @@ private:
         const QPersistentModelIndex ruleAnchor(ruleTable->model()->index(headerRow, 0));
         auto* groupCombo = new QComboBox(ruleTable);
         applyRuleComboStyle(groupCombo);
+        // 规则组下拉框共享同一个选项模型（显示“[编号] 组名”），只写控件悬停说明，不改共享模型。
+        groupCombo->setToolTip(ksword::callback_intercept::CallbackRuleFieldToolTip(
+            ksword::callback_intercept::CallbackRuleField::GroupId));
         setRuleHeaderWidget(ruleTable, headerRow, RuleColumn::GroupId, groupCombo);
         connect(groupCombo, &QComboBox::currentIndexChanged, m_hostPage, [this](int) {
             if (!m_ignoreUiSignal)
@@ -5329,6 +5263,11 @@ private:
         }
         const int matchModeIndex = matchModeCombo->findData(ruleModel.matchMode);
         matchModeCombo->setCurrentIndex(matchModeIndex >= 0 ? matchModeIndex : 0);
+        // 匹配模式逐项说明（大小写、通配符、正则前提），悬停说明随当前选项刷新。
+        ksword::callback_intercept::ApplyRuleComboOptionHelp(
+            matchModeCombo,
+            &ksword::callback_intercept::CallbackMatchModeHelpText,
+            ksword::callback_intercept::CallbackRuleFieldToolTip(ksword::callback_intercept::CallbackRuleField::MatchMode));
         connect(matchModeCombo, &QComboBox::currentIndexChanged, m_hostPage, [this, ruleTable, ruleAnchor, callbackType](int) {
             if (!ruleAnchor.isValid()) return;
             const int headerRow = ruleAnchor.row();
@@ -5377,6 +5316,11 @@ private:
         }
         const int actionIndex = actionCombo->findData(ruleModel.action);
         actionCombo->setCurrentIndex(actionIndex >= 0 ? actionIndex : 0);
+        // 命中动作逐项说明（放行/阻止/询问/记录/削权的后果），悬停说明随当前选项刷新。
+        ksword::callback_intercept::ApplyRuleComboOptionHelp(
+            actionCombo,
+            &ksword::callback_intercept::CallbackActionHelpText,
+            ksword::callback_intercept::CallbackRuleFieldToolTip(ksword::callback_intercept::CallbackRuleField::Action));
         connect(actionCombo, &QComboBox::currentIndexChanged, m_hostPage, [this, ruleTable, ruleAnchor](int) {
             if (!ruleAnchor.isValid()) return;
             const int headerRow = ruleAnchor.row();
@@ -5433,6 +5377,12 @@ private:
         }
         const int timeoutDecisionIndex = timeoutDecisionCombo->findData(ruleModel.timeoutDefaultDecision);
         timeoutDecisionCombo->setCurrentIndex(timeoutDecisionIndex >= 0 ? timeoutDecisionIndex : 0);
+        // 超时决策逐项说明：只在“询问用户”超时后使用。
+        ksword::callback_intercept::ApplyRuleComboOptionHelp(
+            timeoutDecisionCombo,
+            &ksword::callback_intercept::CallbackDecisionHelpText,
+            ksword::callback_intercept::CallbackRuleFieldToolTip(
+                ksword::callback_intercept::CallbackRuleField::TimeoutDefaultDecision));
         connect(timeoutDecisionCombo, &QComboBox::currentIndexChanged, m_hostPage, [this](int) {
             if (!m_ignoreUiSignal)
             {
@@ -6640,16 +6590,20 @@ private:
     QCheckBox* m_processProtectLogCheck = nullptr;
     QCheckBox* m_processProtectTrustSystemCheck = nullptr;
     QCheckBox* m_processProtectTrustPeersCheck = nullptr;
-    QComboBox* m_processProtectKindCombo = nullptr;
+    // m_processProtectParameters：参数区全部控件句柄（由 CallbackInterceptProcessProtectPage 构建），
+    // 用于字段显隐刷新；下面的单独成员仍指向同一批控件，供提交与回填路径直接使用。
+    ksword::callback_intercept::ProcessProtectParameterWidgets m_processProtectParameters;
+    ks::ui::EnumValueCombo* m_processProtectKindCombo = nullptr;          // 保护目标匹配方式（取值即协议 targetKind）。
     QLineEdit* m_processProtectTargetEdit = nullptr;
-    QComboBox* m_processProtectPresetCombo = nullptr;
+    ks::ui::EnumValueCombo* m_processProtectPresetCombo = nullptr;        // 权限预设，只用于快捷改写权限勾选。
+    ks::ui::FlagMaskEditor* m_processProtectAccessMaskEditor = nullptr;   // 拦截的权限位，添加/套用规则时读取。
     QCheckBox* m_processProtectThreadsCheck = nullptr;
     QLineEdit* m_processProtectRuleNameEdit = nullptr;
     QPushButton* m_processProtectAddRuleButton = nullptr;
     QPushButton* m_processProtectApplyPresetButton = nullptr;
     QPushButton* m_processProtectRemoveRuleButton = nullptr;
     QTableWidget* m_processProtectRuleTable = nullptr;
-    QComboBox* m_processProtectTrustedKindCombo = nullptr;
+    ks::ui::EnumValueCombo* m_processProtectTrustedKindCombo = nullptr;   // 信任发起方匹配方式。
     QLineEdit* m_processProtectTrustedTargetEdit = nullptr;
     QPushButton* m_processProtectTrustedAddButton = nullptr;
     QPushButton* m_processProtectTrustedRemoveButton = nullptr;
@@ -6662,7 +6616,7 @@ private:
     QCheckBox* m_processProtectKernelCheck = nullptr;
     QCheckBox* m_processProtectSelfHealCheck = nullptr;
     QSpinBox* m_processProtectScanIntervalSpin = nullptr;
-    QComboBox* m_processProtectKernelCombo = nullptr;
+    ks::ui::EnumValueCombo* m_processProtectKernelCombo = nullptr;        // 内核保护档位（PS_PROTECTION 字节）。
     QCheckBox* m_processProtectApplyOnCreateCheck = nullptr;
     QCheckBox* m_processProtectSelfHealRuleCheck = nullptr;
     QCheckBox* m_processProtectClearDebugPortCheck = nullptr;

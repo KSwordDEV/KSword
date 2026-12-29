@@ -49,6 +49,7 @@ class QVBoxLayout;
 
 namespace ks::ui { class AsyncOperation; }
 namespace ks::ui { class ResultFilterBar; class VerdictGuidanceStrip; class CollectionSummaryLine; }
+namespace ks::ui { class InlineProgressStrip; } // 刷新进度行，定义见 UI/InlineProgressStrip.h。
 
 class StartupDock final : public QWidget
 {
@@ -387,4 +388,10 @@ private:
     QString m_actionReceiptTitle;
     QStringList m_actionReceiptTargets;   // m_actionThread：受管理的启动项修改工作线程。
     int m_progressPid = 0;                         // m_progressPid：启动项枚举进度任务 PID。
+
+    // ===================== 刷新进度行 =====================
+    // m_refreshProgressStrip：工具行下方的全量刷新进度行（阶段 k/9、已找到条数、停止按钮），每次刷新复用。
+    ks::ui::InlineProgressStrip* m_refreshProgressStrip = nullptr;
+    // initializeRefreshProgressStrip 作用：创建刷新进度行，接好后台进度回调与停止动作；构造函数调用一次。
+    void initializeRefreshProgressStrip();
 };

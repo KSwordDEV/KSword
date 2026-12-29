@@ -16,6 +16,10 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：目录解析与误删扫描的页内进度行
+#include "../UI/EnumValueCombo.h" // 暂存快照识别命名取值下拉框的当前取值
+#include "../UI/FlagMaskEditor.h" // 暂存快照识别位标志编辑器的当前数值
+#include "FileMetadataPages.h" // 元数据编辑四个参数子页（名称、Shell、安全描述符、PE）
 #include "../UI/AsyncCleanupRegistry.h"
 #include "../UI/ResultTableHost.h"
 #include "../UI/ToolbarMetrics.h"
@@ -4893,6 +4897,24 @@ namespace
         return nameSet;
     }
 
+    // kManualParseProgressName / kRecoveryScanProgressName：两个页内进度行的对象名，
+    // 分别用于面板目录解析与误删扫描，按名称查找即可，无需在头文件里新增成员。
+    const QString kManualParseProgressName = QStringLiteral("ksFileManualParseProgress");
+    const QString kRecoveryScanProgressName = QStringLiteral("ksFileRecoveryScanProgress");
+
+    // findProgressStrip 作用：在 host 的直接子控件中查找指定对象名的页内进度行。
+    // 调用方式：findProgressStrip(panel.rootWidget, kManualParseProgressName)。
+    // 传入：host 为创建进度行时使用的父控件；objectName 为进度行对象名。
+    // 传出：找到的进度行；host 为空或进度行尚未创建时返回 nullptr。
+    ks::ui::InlineProgressStrip* findProgressStrip(QWidget* host, const QString& objectName)
+    {
+        if (host == nullptr)
+        {
+            return nullptr;
+        }
+        return host->findChild<ks::ui::InlineProgressStrip*>(objectName, Qt::FindDirectChildrenOnly);
+    }
+
     // 统一按钮样式，保持与主界面蓝色主题一致。
     QString buildBlueButtonStyle()
     {
@@ -9150,15 +9172,8 @@ namespace
                 }));
         }
 
-        struct MetadataReadValue
-        {
-            DWORD error = ERROR_SUCCESS;
-            QString text;
-            QByteArray bytes;
-            QString name;
-            int format = -1;
-            bool needEa = false;
-        };
+        // MetadataReadValue：一次后台元数据读取的结果；与参数子页共用同一结构（见 FileMetadataPageContext.h）。
+        using MetadataReadValue = ks::fileui::FileMetadataReadValue;
 
         class MetadataReadState final : public QObject
         {
@@ -9191,21 +9206,12 @@ namespace
             return *pool;
         }
 
+        // formatMetadataHex：把字节格式化为每行 256 字节的十六进制文本；实现与参数子页共用。
+        // 输入：bytes 原始字节；cancel 取消标志。输出：十六进制文本，取消时为空。
         static QString formatMetadataHex(const QByteArray& bytes,
             const std::shared_ptr<std::atomic_bool>& cancel)
         {
-            static constexpr char digits[] = "0123456789ABCDEF";
-            QByteArray text;
-            if (!bytes.isEmpty()) text.reserve(bytes.size() * 3 - 1);
-            for (qsizetype index = 0; index < bytes.size(); ++index)
-            {
-                if (index % 256 == 0 && cancel->load()) return {};
-                if (index > 0) text.append(index % 256 == 0 ? '\n' : ' ');
-                const auto byte = static_cast<unsigned char>(bytes.at(index));
-                text.append(digits[byte >> 4]);
-                text.append(digits[byte & 15]);
-            }
-            return QString::fromLatin1(text);
+            return ks::fileui::FormatMetadataHex(bytes, cancel);
         }
 
         static bool sameMetadataReadIdentity(
@@ -9457,6 +9463,16 @@ namespace
             if (auto* edit = qobject_cast<QPlainTextEdit*>(object)) return edit->document()->revision();
             if (auto* date = qobject_cast<QDateTimeEdit*>(object)) return date->dateTime();
             if (auto* spin = qobject_cast<QSpinBox*>(object)) return spin->value();
+            // 位标志编辑器：以合法性 + 当前数值表示（原始框输入也会改变数值）。
+            if (auto* flags = qobject_cast<ks::ui::FlagMaskEditor*>(object))
+                return QVariantList{ flags->isValid(), QVariant::fromValue<qulonglong>(flags->value()) };
+            // 命名取值下拉框：可直接输入原始数字，必须按解析后的取值与文字识别变化。
+            if (auto* enumCombo = qobject_cast<ks::ui::EnumValueCombo*>(object))
+            {
+                bool enumValid = false;
+                const qint64 enumValue = enumCombo->value(&enumValid);
+                return QVariantList{ enumValid, QVariant::fromValue<qlonglong>(enumValue), enumCombo->currentText() };
+            }
             if (auto* combo = qobject_cast<QComboBox*>(object))
                 return QVariantList{ combo->currentIndex(), combo->currentData() };
             if (auto* line = qobject_cast<QLineEdit*>(object))
@@ -10568,64 +10584,93 @@ namespace
             return page;
         }
 
+        // buildChangeStateCombo：创建“不修改 / 启用 / 禁用”三态下拉框（实现与参数子页共用）。
+        // 输入：parent 父控件。输出：下拉框，itemData 为 ChangeState 数值。
         static QComboBox* buildChangeStateCombo(QWidget* parent)
         {
-            QComboBox* combo = new QComboBox(parent);
-            combo->addItem(QStringLiteral("不修改"),
-                static_cast<int>(ks::file::metadata::ChangeState::Unchanged));
-            combo->addItem(QStringLiteral("启用"),
-                static_cast<int>(ks::file::metadata::ChangeState::Enabled));
-            combo->addItem(QStringLiteral("禁用"),
-                static_cast<int>(ks::file::metadata::ChangeState::Disabled));
-            return combo;
+            return ks::fileui::CreateMetadataChangeStateCombo(parent);
         }
 
+        // changeStateFromCombo：读取三态下拉框的取值；空指针返回 Unchanged。
         static ks::file::metadata::ChangeState changeStateFromCombo(const QComboBox* combo)
         {
-            return combo == nullptr
-                ? ks::file::metadata::ChangeState::Unchanged
-                : static_cast<ks::file::metadata::ChangeState>(combo->currentData().toInt());
+            return ks::fileui::MetadataChangeStateFromCombo(combo);
         }
 
+        // parseMetadataHexText：十六进制文本转字节；okOut 写入是否为偶数个十六进制位。
         static QByteArray parseMetadataHexText(const QString& text, bool* okOut)
         {
-            QString normalized = text;
-            normalized.remove(QRegularExpression(QStringLiteral("[^0-9A-Fa-f]")));
-            const bool valid = (normalized.size() % 2) == 0;
-            if (okOut != nullptr) *okOut = valid;
-            return valid ? QByteArray::fromHex(normalized.toLatin1()) : QByteArray();
+            return ks::fileui::ParseMetadataHexText(text, okOut);
         }
 
+        // metadataEditorBytes：取得数据编辑器当前表示的字节（ADS / EA 页面使用，规则见共用实现）。
+        // 输入：editor 编辑器；formatCombo 格式下拉框（索引 1 为十六进制）；okOut 写入是否有效。
         static QByteArray metadataEditorBytes(
             const QPlainTextEdit* editor,
             const QComboBox* formatCombo,
             bool* okOut)
         {
-            if (editor == nullptr)
-            {
-                if (okOut != nullptr) *okOut = false;
-                return {};
-            }
-            if (editor->property("ks_file_metadata_incomplete").toBool())
-            {
-                if (okOut != nullptr) *okOut = false;
-                return {};
-            }
-            const QVariant original = editor->property("ks_file_metadata_original_bytes");
-            const int format = formatCombo == nullptr ? 0 : formatCombo->currentIndex();
-            if (original.isValid() &&
-                editor->property("ks_file_metadata_original_revision").toInt() == editor->document()->revision() &&
-                editor->property("ks_file_metadata_original_format").toInt() == format)
-            {
-                if (okOut != nullptr) *okOut = true;
-                return original.toByteArray();
-            }
-            if (formatCombo != nullptr && formatCombo->currentIndex() == 1)
-            {
-                return parseMetadataHexText(editor->toPlainText(), okOut);
-            }
-            if (okOut != nullptr) *okOut = true;
-            return editor->toPlainText().toUtf8();
+            return ks::fileui::MetadataEditorBytes(editor, formatCombo, okOut);
+        }
+
+        // metadataPageContext：把暂存补丁、后台读取与文本投影能力打包交给元数据参数子页。
+        // 调用方式：构建“名称与文件系统 / Shell 属性 / 安全描述符 / 重解析点·PE·签名”子页时调用。
+        // 输出：上下文对象；其中的函数持有本窗口指针，只能在 UI 线程、本窗口存活期间调用。
+        ks::fileui::FileMetadataPageContext metadataPageContext()
+        {
+            ks::fileui::FileMetadataPageContext context;
+            context.owner = this;
+            context.batchMode = m_batchMode;
+            // 当前第一个目标路径：保存事务重命名后会更新，因此每次调用时读取。
+            context.currentFilePath = [this]()
+                {
+                    return m_filePath;
+                };
+            // 暂存前确认补丁就绪；未就绪时本窗口读取快照并自动重新点击触发按钮。
+            context.ensurePendingPatches = [this]()
+                {
+                    return ensurePendingPatchesForStaging();
+                };
+            // 遍历全部暂存补丁，由子页写入各自负责的字段。
+            context.forEachPendingPatch =
+                [this](const std::function<void(ks::file::metadata::TargetPatch&)>& visitor)
+                {
+                    for (ks::file::metadata::TargetPatch& patch : m_pendingPatches)
+                    {
+                        visitor(patch);
+                    }
+                };
+            context.updatePendingSaveUi = [this]()
+                {
+                    updatePendingSaveUi();
+                };
+            // 后台读取：转交 runMetadataRead，读取状态以 QObject* 形式交给子页的结果函数。
+            context.runRead = [this](QWidget* output, QPushButton* button, const QString& path,
+                ks::fileui::FileMetadataReadWork work, ks::fileui::FileMetadataReadApply apply,
+                const bool followTarget)
+                {
+                    runMetadataRead(output, button, path, std::move(work),
+                        [apply = std::move(apply)](const MetadataReadValue& value, MetadataReadState* state)
+                        {
+                            return apply(value, state);
+                        },
+                        followTarget);
+                };
+            // 文本投影：读取状态由 runRead 提供，类型固定为 MetadataReadState。
+            context.publishText = [this](QPlainTextEdit* editor, QObject* state,
+                const MetadataReadValue& value, const QList<QObject*>& inputs)
+                {
+                    publishMetadataText(editor, static_cast<MetadataReadState*>(state), value, inputs);
+                };
+            context.formatWin32Error = [](const std::uint32_t errorCode)
+                {
+                    return formatWin32ErrorText(errorCode);
+                };
+            context.describeAccessMask = [](const DWORD accessMask)
+                {
+                    return accessMaskToText(accessMask);
+                };
+            return context;
         }
 
         static QTableView* createPropertyTable(QWidget* parent, QStringList headers, const QString& key)
@@ -10706,277 +10751,18 @@ namespace
                 }));
         }
 
+        // buildMetadataNameAndFilesystemPage：构建“名称与文件系统”子页（实现见 FileMetadataNamePage.cpp）。
+        // 输入：parent 所属 Tab。输出：子页根控件。
         QWidget* buildMetadataNameAndFilesystemPage(QWidget* parent)
         {
-            QWidget* page = new QWidget(parent);
-            // 参数/编辑子页统一接入共享 ParameterWorkspace：参数正文独立滚动、
-            // 暂存动作固定在底部动作栏；只读结果显示在结果栏（AGENTS.md 强制接入规则）。
-            QVBoxLayout* pageLayout = new QVBoxLayout(page);
-            pageLayout->setContentsMargins(6, 6, 6, 6);
-            pageLayout->setSpacing(6);
-            auto* workspace = new ks::ui::ParameterWorkspace(page, 500);
-            pageLayout->addWidget(workspace, 1);
-            QVBoxLayout* layout = workspace->parameters();
-            QFormLayout* form = new QFormLayout();
-
-            QCheckBox* renameCheck = new QCheckBox(QStringLiteral("暂存重命名"), page);
-            QLineEdit* renameEdit = new QLineEdit(page);
-            renameEdit->setText(m_batchMode ? QString() : QFileInfo(m_filePath).fileName());
-            renameEdit->setEnabled(!m_batchMode);
-            renameCheck->setEnabled(!m_batchMode);
-            form->addRow(renameCheck, renameEdit);
-
-            QCheckBox* shortNameCheck = new QCheckBox(QStringLiteral("设置 8.3 短文件名"), page);
-            QLineEdit* shortNameEdit = new QLineEdit(page);
-            shortNameEdit->setPlaceholderText(QStringLiteral("例如 SAMPLE~1.TXT；留空可清除短名"));
-            shortNameEdit->setEnabled(!m_batchMode);
-            shortNameCheck->setEnabled(!m_batchMode);
-            form->addRow(shortNameCheck, shortNameEdit);
-
-            QComboBox* caseSensitiveCombo = buildChangeStateCombo(page);
-            form->addRow(QStringLiteral("目录大小写敏感"), caseSensitiveCombo);
-            QComboBox* compressionCombo = buildChangeStateCombo(page);
-            form->addRow(QStringLiteral("NTFS 压缩"), compressionCombo);
-            QComboBox* sparseCombo = buildChangeStateCombo(page);
-            form->addRow(QStringLiteral("稀疏文件"), sparseCombo);
-            QComboBox* encryptionCombo = buildChangeStateCombo(page);
-            form->addRow(QStringLiteral("EFS 加密"), encryptionCombo);
-            QComboBox* integrityCombo = buildChangeStateCombo(page);
-            form->addRow(QStringLiteral("Integrity Stream"), integrityCombo);
-
-            QComboBox* objectIdAction = new QComboBox(page);
-            objectIdAction->addItems(QStringList{
-                QStringLiteral("不修改"),
-                QStringLiteral("设置 Object ID"),
-                QStringLiteral("删除 Object ID") });
-            QLineEdit* objectIdEdit = new QLineEdit(page);
-            objectIdEdit->setPlaceholderText(QStringLiteral("16 字节或完整 64 字节十六进制"));
-            QHBoxLayout* objectIdLayout = new QHBoxLayout();
-            objectIdLayout->addWidget(objectIdAction);
-            objectIdLayout->addWidget(objectIdEdit, 1);
-            ks::ui::NormalizeToolbarRow(objectIdLayout);
-            form->addRow(QStringLiteral("Object ID"), objectIdLayout);
-
-            auto* hardLinksEdit = new CodeTextEdit(page);
-            hardLinksEdit->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
-            hardLinksEdit->setLineNumbersVisible(false);
-            hardLinksEdit->setCompactMode(true);
-            hardLinksEdit->setPlaceholderText(QStringLiteral("每行一个要创建的硬链接完整路径；仅单文件模式可用"));
-            hardLinksEdit->setMaximumHeight(70);
-            hardLinksEdit->setEnabled(!m_batchMode);
-            form->addRow(QStringLiteral("新增硬链接"), hardLinksEdit);
-            layout->addLayout(form);
-
-            QHBoxLayout* hardLinkQueryLayout = new QHBoxLayout();
-            QPushButton* queryHardLinksButton = new QPushButton(QStringLiteral("枚举现有硬链接"), page);
-            QLabel* hardLinkQueryResult = new QLabel(QStringLiteral("-"), page);
-            hardLinkQueryResult->setTextInteractionFlags(Qt::TextSelectableByMouse);
-            hardLinkQueryResult->setWordWrap(true);
-            queryHardLinksButton->setEnabled(!m_batchMode);
-            hardLinkQueryLayout->addWidget(queryHardLinksButton);
-            hardLinkQueryLayout->addWidget(hardLinkQueryResult, 1);
-            ks::ui::NormalizeToolbarRow(hardLinkQueryLayout);
-            workspace->results()->addLayout(hardLinkQueryLayout);
-            workspace->results()->addStretch(1);
-
-            QLabel* hint = new QLabel(QStringLiteral(
-                "压缩、稀疏、EFS、Integrity Stream、Object ID 均通过公开 Win32/FSCTL 在 R3 完成。"
-                "文件长度、有效数据长度、分配大小仍保持只读。"), page);
-            hint->setWordWrap(true);
-            layout->addWidget(hint);
-            QPushButton* stageButton = new QPushButton(QStringLiteral("暂存名称与文件系统修改"), page);
-            ks::ui::NormalizeToolbarControl(stageButton);
-            workspace->actions()->addStretch(1);
-            workspace->actions()->addWidget(stageButton);
-
-            connect(queryHardLinksButton, &QPushButton::clicked, this,
-                [this, queryHardLinksButton, hardLinkQueryResult]()
-                {
-                    const QString path = m_filePath;
-                    runMetadataRead(hardLinkQueryResult, queryHardLinksButton, path,
-                        [path](const auto&)
-                        {
-                            MetadataReadValue result;
-                            const auto links = ks::file::metadata::enumerateHardLinks(path, &result.error);
-                            result.text = links.join(QStringLiteral(" | "));
-                            return result;
-                        },
-                        [this, hardLinkQueryResult](const MetadataReadValue& result, MetadataReadState*)
-                        {
-                            hardLinkQueryResult->setText(result.error == ERROR_SUCCESS ? result.text
-                                : QStringLiteral("枚举失败：%1").arg(formatWin32ErrorText(result.error)));
-                            return false;
-                        });
-                });
-
-            connect(stageButton, &QPushButton::clicked, this,
-                [this, renameCheck, renameEdit, shortNameCheck, shortNameEdit,
-                 caseSensitiveCombo, compressionCombo, sparseCombo, encryptionCombo,
-                 integrityCombo, objectIdAction, objectIdEdit, hardLinksEdit]()
-                {
-                    if (!ensurePendingPatchesForStaging()) return;
-                    QByteArray objectIdBytes;
-                    if (objectIdAction->currentIndex() == 1)
-                    {
-                        bool objectIdOk = false;
-                        objectIdBytes = parseMetadataHexText(objectIdEdit->text(), &objectIdOk);
-                        if (!objectIdOk || (objectIdBytes.size() != 16 && objectIdBytes.size() != 64))
-                        {
-                            QMessageBox::warning(this, QStringLiteral("Object ID"),
-                                QStringLiteral("Object ID 必须是 16 字节或完整 64 字节十六进制。"));
-                            return;
-                        }
-                    }
-                    const QStringList hardLinkPaths = hardLinksEdit->toPlainText()
-                        .split(QRegularExpression(QStringLiteral("[\\r\\n]+")), Qt::SkipEmptyParts);
-                    for (ks::file::metadata::TargetPatch& patch : m_pendingPatches)
-                    {
-                        patch.rename = !m_batchMode && renameCheck->isChecked();
-                        patch.newName = renameEdit->text().trimmed();
-                        patch.setShortName = !m_batchMode && shortNameCheck->isChecked();
-                        patch.shortName = shortNameEdit->text().trimmed();
-                        patch.caseSensitive = patch.snapshot.directory
-                            ? changeStateFromCombo(caseSensitiveCombo)
-                            : ks::file::metadata::ChangeState::Unchanged;
-                        patch.compression = changeStateFromCombo(compressionCombo);
-                        patch.sparse = patch.snapshot.directory
-                            ? ks::file::metadata::ChangeState::Unchanged
-                            : changeStateFromCombo(sparseCombo);
-                        patch.encryption = changeStateFromCombo(encryptionCombo);
-                        patch.integrityStream = changeStateFromCombo(integrityCombo);
-                        patch.objectId.update = objectIdAction->currentIndex() != 0;
-                        patch.objectId.remove = objectIdAction->currentIndex() == 2;
-                        patch.objectId.objectId = objectIdBytes;
-                        patch.hardLinkPaths = m_batchMode ? QStringList() : hardLinkPaths;
-                    }
-                    updatePendingSaveUi();
-                });
-            // 参数、结果与固定动作栏由共享工作区统一完成底色、行高与圆角。
-            workspace->finish();
-            return page;
+            return ks::fileui::BuildFileMetadataNamePage(metadataPageContext(), parent);
         }
 
+        // buildMetadataShellPropertyPage：构建“Shell 属性”子页（实现见 FileMetadataShellPage.cpp）。
+        // 输入：parent 所属 Tab。输出：子页根控件。
         QWidget* buildMetadataShellPropertyPage(QWidget* parent)
         {
-            QWidget* page = new QWidget(parent);
-            // Shell 属性页接入共享 ParameterWorkspace：六行输入独立滚动，读取/暂存固定。
-            QVBoxLayout* pageLayout = new QVBoxLayout(page);
-            pageLayout->setContentsMargins(6, 6, 6, 6);
-            pageLayout->setSpacing(6);
-            auto* workspace = new ks::ui::ParameterWorkspace(page, 500);
-            pageLayout->addWidget(workspace, 1);
-            QVBoxLayout* layout = workspace->parameters();
-            QGridLayout* grid = new QGridLayout();
-            struct ShellRow
-            {
-                QCheckBox* update = nullptr;
-                QLineEdit* editor = nullptr;
-            };
-            const QStringList labels{
-                QStringLiteral("标题"),
-                QStringLiteral("主题"),
-                QStringLiteral("作者（分号分隔）"),
-                QStringLiteral("标签 / 关键字（分号分隔）"),
-                QStringLiteral("注释"),
-                QStringLiteral("版权") };
-            std::array<ShellRow, 6> rows{};
-            for (int index = 0; index < static_cast<int>(rows.size()); ++index)
-            {
-                rows[static_cast<std::size_t>(index)].update =
-                    new QCheckBox(QStringLiteral("修改"), page);
-                rows[static_cast<std::size_t>(index)].editor = new QLineEdit(page);
-                grid->addWidget(rows[static_cast<std::size_t>(index)].update, index, 0);
-                grid->addWidget(new QLabel(labels.at(index), page), index, 1);
-                grid->addWidget(rows[static_cast<std::size_t>(index)].editor, index, 2);
-            }
-            QCheckBox* ratingCheck = new QCheckBox(QStringLiteral("修改"), page);
-            QSpinBox* ratingSpin = new QSpinBox(page);
-            ratingSpin->setRange(0, 99);
-            grid->addWidget(ratingCheck, 6, 0);
-            grid->addWidget(new QLabel(QStringLiteral("评分（0-99）"), page), 6, 1);
-            grid->addWidget(ratingSpin, 6, 2);
-            grid->setColumnStretch(2, 1);
-            layout->addLayout(grid);
-
-            QLabel* status = new QLabel(QStringLiteral("可从第一个目标读取当前 Shell 属性。"), page);
-            status->setWordWrap(true);
-            QPushButton* loadButton = new QPushButton(QStringLiteral("读取当前值"), page);
-            QPushButton* stageButton = new QPushButton(QStringLiteral("暂存 Shell 属性"), page);
-            workspace->actions()->addWidget(loadButton);
-            workspace->actions()->addStretch(1);
-            workspace->actions()->addWidget(stageButton);
-            workspace->results()->addWidget(status);
-            workspace->results()->addStretch(1);
-
-            connect(loadButton, &QPushButton::clicked, this, [this, rows, ratingSpin, status]()
-                {
-                    status->setText(QStringLiteral("● 正在后台读取 Shell 属性..."));
-                    const QString path = m_filePath;
-                    QPointer<FileDetailDialog> dialogGuard(this);
-                    QPointer<QLabel> statusGuard(status);
-                    auto* task = QRunnable::create([dialogGuard, statusGuard, path, rows, ratingSpin]()
-                        {
-                            const ks::file::metadata::ShellProperties properties =
-                                ks::file::metadata::readShellProperties(path);
-                            if (dialogGuard == nullptr) return;
-                            QMetaObject::invokeMethod(dialogGuard.data(),
-                                [dialogGuard, statusGuard, properties, rows, ratingSpin]()
-                                {
-                                    if (dialogGuard == nullptr || statusGuard == nullptr) return;
-                                    if (!properties.ok)
-                                    {
-                                        statusGuard->setText(QStringLiteral("● Shell 属性读取失败：%1")
-                                            .arg(formatWin32ErrorText(properties.win32Error)));
-                                        return;
-                                    }
-                                    const QStringList values{
-                                        properties.title,
-                                        properties.subject,
-                                        properties.authors.join(QStringLiteral("; ")),
-                                        properties.keywords.join(QStringLiteral("; ")),
-                                        properties.comment,
-                                        properties.copyright };
-                                    for (int index = 0; index < values.size(); ++index)
-                                    {
-                                        if (rows[static_cast<std::size_t>(index)].editor != nullptr)
-                                        {
-                                            rows[static_cast<std::size_t>(index)].editor->setText(values.at(index));
-                                        }
-                                    }
-                                    ratingSpin->setValue(static_cast<int>(properties.rating));
-                                    statusGuard->setText(QStringLiteral("● 已读取第一个目标的当前值。"));
-                                }, Qt::QueuedConnection);
-                        });
-                    task->setAutoDelete(true);
-                    QThreadPool::globalInstance()->start(task);
-                });
-            connect(stageButton, &QPushButton::clicked, this, [this, rows, ratingCheck, ratingSpin, status]()
-                {
-                    if (!ensurePendingPatchesForStaging()) return;
-                    for (ks::file::metadata::TargetPatch& patch : m_pendingPatches)
-                    {
-                        auto& shell = patch.shellProperties;
-                        shell.updateTitle = rows[0].update->isChecked();
-                        shell.title = rows[0].editor->text();
-                        shell.updateSubject = rows[1].update->isChecked();
-                        shell.subject = rows[1].editor->text();
-                        shell.updateAuthors = rows[2].update->isChecked();
-                        shell.authors = rows[2].editor->text().split(QLatin1Char(';'), Qt::SkipEmptyParts);
-                        shell.updateKeywords = rows[3].update->isChecked();
-                        shell.keywords = rows[3].editor->text().split(QLatin1Char(';'), Qt::SkipEmptyParts);
-                        shell.updateComment = rows[4].update->isChecked();
-                        shell.comment = rows[4].editor->text();
-                        shell.updateCopyright = rows[5].update->isChecked();
-                        shell.copyright = rows[5].editor->text();
-                        shell.updateRating = ratingCheck->isChecked();
-                        shell.rating = static_cast<quint32>(ratingSpin->value());
-                    }
-                    status->setText(QStringLiteral("● Shell 属性已暂存。"));
-                    updatePendingSaveUi();
-                });
-            // 参数、结果与固定动作栏由共享工作区统一完成底色、行高与圆角。
-            workspace->finish();
-            return page;
+            return ks::fileui::BuildFileMetadataShellPage(metadataPageContext(), parent);
         }
 
         QWidget* buildMetadataAdsPage(QWidget* parent)
@@ -11275,379 +11061,18 @@ namespace
             return page;
         }
 
+        // buildMetadataSecurityPage：构建“安全描述符”子页（实现见 FileMetadataSecurityPage.cpp）。
+        // 输入：parent 所属 Tab。输出：子页根控件。
         QWidget* buildMetadataSecurityPage(QWidget* parent)
         {
-            QWidget* page = new QWidget(parent);
-            // 安全描述符页接入共享 ParameterWorkspace：SDDL 与作用域独立滚动，
-            // 读取/暂存固定在动作栏，权限检查与状态放结果栏。
-            QVBoxLayout* pageLayout = new QVBoxLayout(page);
-            pageLayout->setContentsMargins(6, 6, 6, 6);
-            pageLayout->setSpacing(6);
-            auto* workspace = new ks::ui::ParameterWorkspace(page, 500);
-            pageLayout->addWidget(workspace, 1);
-            QVBoxLayout* layout = workspace->parameters();
-            QLabel* hint = new QLabel(QStringLiteral(
-                "可编辑 Owner、Primary Group、DACL、SACL、Mandatory Integrity 与继承保护。"
-                "SDDL 会在保存事务中通过 Windows 安全 API 写入。"), page);
-            hint->setWordWrap(true);
-            layout->addWidget(hint);
-            auto* sddlEdit = new CodeTextEdit(page);
-            sddlEdit->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
-            sddlEdit->setLineNumbersVisible(false);
-            sddlEdit->setCompactMode(true);
-            sddlEdit->setPlaceholderText(QStringLiteral("例如 O:...G:...D:...S:..."));
-            layout->addWidget(sddlEdit, 1);
-            QHBoxLayout* scopes = new QHBoxLayout();
-            QCheckBox* ownerCheck = new QCheckBox(QStringLiteral("Owner"), page);
-            QCheckBox* groupCheck = new QCheckBox(QStringLiteral("Primary Group"), page);
-            QCheckBox* daclCheck = new QCheckBox(QStringLiteral("DACL"), page);
-            QCheckBox* saclCheck = new QCheckBox(QStringLiteral("SACL / Mandatory Label"), page);
-            QCheckBox* protectDaclCheck = new QCheckBox(QStringLiteral("保护 DACL 继承"), page);
-            QCheckBox* protectSaclCheck = new QCheckBox(QStringLiteral("保护 SACL 继承"), page);
-            daclCheck->setChecked(true);
-            scopes->addWidget(ownerCheck);
-            scopes->addWidget(groupCheck);
-            scopes->addWidget(daclCheck);
-            scopes->addWidget(saclCheck);
-            scopes->addWidget(protectDaclCheck);
-            scopes->addWidget(protectSaclCheck);
-            scopes->addStretch(1);
-            ks::ui::NormalizeToolbarRow(scopes);
-            layout->addLayout(scopes);
-            QHBoxLayout* effectiveLayout = new QHBoxLayout();
-            QLineEdit* effectiveTrusteeEdit = new QLineEdit(page);
-            effectiveTrusteeEdit->setPlaceholderText(QStringLiteral(
-                "账户或 SID，例如 BUILTIN\\Users / Everyone / S-1-5-32-545"));
-            QPushButton* effectiveButton = new QPushButton(QStringLiteral("检查有效权限"), page);
-            QLabel* effectiveResult = new QLabel(QStringLiteral("Mask: -"), page);
-            effectiveResult->setTextInteractionFlags(Qt::TextSelectableByMouse);
-            effectiveLayout->addWidget(effectiveTrusteeEdit, 1);
-            effectiveLayout->addWidget(effectiveButton);
-            effectiveLayout->addWidget(effectiveResult);
-            ks::ui::NormalizeToolbarRow(effectiveLayout);
-            layout->addLayout(effectiveLayout);
-            QLabel* status = new QLabel(QStringLiteral("可从第一个目标读取 Owner、Group 与 DACL SDDL。"), page);
-            status->setWordWrap(true);
-            QPushButton* loadButton = new QPushButton(QStringLiteral("读取当前 SDDL"), page);
-            QPushButton* stageButton = new QPushButton(QStringLiteral("暂存安全描述符"), page);
-            workspace->actions()->addWidget(loadButton);
-            workspace->actions()->addStretch(1);
-            workspace->actions()->addWidget(stageButton);
-            workspace->results()->addWidget(status);
-            workspace->results()->addStretch(1);
-            connect(loadButton, &QPushButton::clicked, this, [this, sddlEdit, status]()
-                {
-                    status->setText(QStringLiteral("● 正在后台读取安全描述符..."));
-                    const QString path = m_filePath;
-                    QPointer<QPlainTextEdit> editorGuard(sddlEdit);
-                    QPointer<QLabel> statusGuard(status);
-                    auto* task = QRunnable::create([path, editorGuard, statusGuard]()
-                        {
-                            DWORD error = ERROR_SUCCESS;
-                            const QString sddl =
-                                ks::file::metadata::readSecurityDescriptorSddl(path, &error);
-                            if (editorGuard == nullptr || statusGuard == nullptr) return;
-                            QMetaObject::invokeMethod(editorGuard.data(),
-                                [editorGuard, statusGuard, sddl, error]()
-                                {
-                                    if (editorGuard == nullptr || statusGuard == nullptr) return;
-                                    if (error != ERROR_SUCCESS)
-                                    {
-                                        statusGuard->setText(QStringLiteral("● SDDL 读取失败：%1")
-                                            .arg(formatWin32ErrorText(error)));
-                                        return;
-                                    }
-                                    editorGuard->setPlainText(sddl);
-                                    statusGuard->setText(QStringLiteral("● 当前 SDDL 已读取。"));
-                                }, Qt::QueuedConnection);
-                        });
-                    task->setAutoDelete(true);
-                    QThreadPool::globalInstance()->start(task);
-                });
-            connect(effectiveButton, &QPushButton::clicked, this,
-                [this, effectiveButton, effectiveTrusteeEdit, effectiveResult]()
-                {
-                    const QString path = m_filePath;
-                    const QString trustee = effectiveTrusteeEdit->text();
-                    runMetadataRead(effectiveResult, effectiveButton, path,
-                        [path, trustee](const auto&)
-                        {
-                            MetadataReadValue result;
-                            DWORD mask = 0;
-                            result.error = ks::file::metadata::queryEffectiveAccessMask(path, trustee, &mask);
-                            result.text = QStringLiteral("Mask: 0x%1 · %2").arg(mask, 8, 16, QLatin1Char('0')).arg(accessMaskToText(mask));
-                            return result;
-                        },
-                        [effectiveTrusteeEdit, effectiveResult, trustee](const MetadataReadValue& result, MetadataReadState*)
-                        {
-                            if (effectiveTrusteeEdit->text() != trustee) return false;
-                            effectiveResult->setText(result.error == ERROR_SUCCESS ? result.text
-                                : QStringLiteral("检查失败：%1").arg(formatWin32ErrorText(result.error)));
-                            return false;
-                        });
-                });
-            connect(stageButton, &QPushButton::clicked, this,
-                [this, sddlEdit, ownerCheck, groupCheck, daclCheck, saclCheck,
-                 protectDaclCheck, protectSaclCheck, status]()
-                {
-                    if (!ensurePendingPatchesForStaging()) return;
-                    SECURITY_INFORMATION information = 0U;
-                    if (ownerCheck->isChecked()) information |= OWNER_SECURITY_INFORMATION;
-                    if (groupCheck->isChecked()) information |= GROUP_SECURITY_INFORMATION;
-                    if (daclCheck->isChecked()) information |= DACL_SECURITY_INFORMATION;
-                    if (saclCheck->isChecked()) information |= SACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
-                    if (protectDaclCheck->isChecked())
-                        information |= DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
-                    if (protectSaclCheck->isChecked())
-                        information |= SACL_SECURITY_INFORMATION | PROTECTED_SACL_SECURITY_INFORMATION;
-                    if (information == 0U || sddlEdit->toPlainText().trimmed().isEmpty())
-                    {
-                        QMessageBox::warning(this, QStringLiteral("安全描述符"),
-                            QStringLiteral("请填写 SDDL 并至少选择一个写入范围。"));
-                        return;
-                    }
-                    PSECURITY_DESCRIPTOR descriptor = nullptr;
-                    if (::ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                        sddlEdit->toPlainText().trimmed().toStdWString().c_str(),
-                        SDDL_REVISION_1, &descriptor, nullptr) == FALSE)
-                    {
-                        QMessageBox::warning(this, QStringLiteral("安全描述符"),
-                            QStringLiteral("SDDL 格式无效：%1")
-                                .arg(formatWin32ErrorText(::GetLastError())));
-                        return;
-                    }
-                    ::LocalFree(descriptor);
-                    for (ks::file::metadata::TargetPatch& patch : m_pendingPatches)
-                    {
-                        patch.security.replaceSddl = true;
-                        patch.security.sddl = sddlEdit->toPlainText().trimmed();
-                        patch.security.securityInformation = information;
-                    }
-                    status->setText(QStringLiteral("● 安全描述符已暂存。"));
-                    updatePendingSaveUi();
-                });
-            // 参数、结果与固定动作栏由共享工作区统一完成底色、行高与圆角。
-            workspace->finish();
-            return page;
+            return ks::fileui::BuildFileMetadataSecurityPage(metadataPageContext(), parent);
         }
 
+        // buildMetadataPeAndReparsePage：构建“重解析点 / PE / 签名”子页（实现见 FileMetadataPePage.cpp）。
+        // 输入：parent 所属 Tab。输出：子页根控件。
         QWidget* buildMetadataPeAndReparsePage(QWidget* parent)
         {
-            QWidget* page = new QWidget(parent);
-            // 重解析点/PE/签名页接入共享 ParameterWorkspace：编辑区独立滚动，
-            // 风险说明放结果栏，暂存动作固定在动作栏。
-            QVBoxLayout* pageLayout = new QVBoxLayout(page);
-            pageLayout->setContentsMargins(6, 6, 6, 6);
-            pageLayout->setSpacing(6);
-            auto* workspace = new ks::ui::ParameterWorkspace(page, 500);
-            pageLayout->addWidget(workspace, 1);
-            QVBoxLayout* layout = workspace->parameters();
-            QGroupBox* reparseGroup = new QGroupBox(QStringLiteral("重解析点原始缓冲"), page);
-            QVBoxLayout* reparseLayout = new QVBoxLayout(reparseGroup);
-            QHBoxLayout* reparseActions = new QHBoxLayout();
-            QComboBox* reparseAction = new QComboBox(reparseGroup);
-            reparseAction->addItems(QStringList{
-                QStringLiteral("不修改"),
-                QStringLiteral("写入原始缓冲"),
-                QStringLiteral("删除重解析点") });
-            QPushButton* loadReparseButton = new QPushButton(QStringLiteral("读取当前原始缓冲"), reparseGroup);
-            reparseActions->addWidget(reparseAction);
-            reparseActions->addWidget(loadReparseButton);
-            reparseActions->addStretch(1);
-            ks::ui::NormalizeToolbarRow(reparseActions);
-            auto* reparseEdit = new CodeTextEdit(reparseGroup);
-            reparseEdit->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
-            reparseEdit->setPlaceholderText(QStringLiteral("完整 REPARSE_DATA_BUFFER 十六进制，包含 Tag/Length/Reserved"));
-            reparseEdit->setMaximumHeight(100);
-            reparseLayout->addLayout(reparseActions);
-            reparseLayout->addWidget(reparseEdit);
-            layout->addWidget(reparseGroup);
-
-            QGroupBox* resourceGroup = new QGroupBox(QStringLiteral("PE 资源编辑"), page);
-            QGridLayout* resourceLayout = new QGridLayout(resourceGroup);
-            QComboBox* resourcePreset = new QComboBox(resourceGroup);
-            resourcePreset->addItems(QStringList{
-                QStringLiteral("VERSIONINFO（RT_VERSION #16）"),
-                QStringLiteral("Manifest（RT_MANIFEST #24）"),
-                QStringLiteral("其它资源") });
-            QLineEdit* resourceTypeEdit = new QLineEdit(QStringLiteral("#16"), resourceGroup);
-            QLineEdit* resourceNameEdit = new QLineEdit(QStringLiteral("#1"), resourceGroup);
-            QSpinBox* resourceLanguageSpin = new QSpinBox(resourceGroup);
-            resourceLanguageSpin->setRange(0, 65535);
-            QComboBox* resourceFormatCombo = new QComboBox(resourceGroup);
-            resourceFormatCombo->addItems(QStringList{ QStringLiteral("文本 UTF-8"), QStringLiteral("十六进制") });
-            resourceFormatCombo->setCurrentIndex(1);
-            QCheckBox* removeResourceCheck = new QCheckBox(QStringLiteral("删除该资源"), resourceGroup);
-            QPushButton* loadResourceButton = new QPushButton(QStringLiteral("读取当前资源"), resourceGroup);
-            auto* resourceDataEdit = new CodeTextEdit(resourceGroup);
-            resourceDataEdit->setMaximumHeight(110);
-            resourceLayout->addWidget(resourcePreset, 0, 0);
-            resourceLayout->addWidget(new QLabel(QStringLiteral("类型"), resourceGroup), 0, 1);
-            resourceLayout->addWidget(resourceTypeEdit, 0, 2);
-            resourceLayout->addWidget(new QLabel(QStringLiteral("名称 / ID"), resourceGroup), 0, 3);
-            resourceLayout->addWidget(resourceNameEdit, 0, 4);
-            resourceLayout->addWidget(new QLabel(QStringLiteral("语言 ID"), resourceGroup), 1, 0);
-            resourceLayout->addWidget(resourceLanguageSpin, 1, 1);
-            resourceLayout->addWidget(resourceFormatCombo, 1, 2);
-            resourceLayout->addWidget(removeResourceCheck, 1, 3);
-            resourceLayout->addWidget(loadResourceButton, 1, 4);
-            resourceLayout->addWidget(resourceDataEdit, 2, 0, 1, 5);
-            resourceLayout->setHorizontalSpacing(8);
-            resourceLayout->setVerticalSpacing(8);
-            ks::ui::NormalizeToolbarControl(loadResourceButton);
-            layout->addWidget(resourceGroup);
-
-            QCheckBox* clearSignatureCheck = new QCheckBox(
-                QStringLiteral("保存时清除嵌入式 Authenticode 签名（Catalog 签名不会被删除）"), page);
-            layout->addWidget(clearSignatureCheck);
-            QLabel* warning = new QLabel(QStringLiteral(
-                "原始重解析点、PE 资源和签名清除属于高风险操作，必须启用底部备份选项。"
-                "VERSIONINFO 可用原始十六进制编辑，Manifest 可用 UTF-8 文本编辑，其它资源支持原始字节。"), page);
-            warning->setWordWrap(true);
-            workspace->results()->addWidget(warning);
-            workspace->results()->addStretch(1);
-            QPushButton* stageButton = new QPushButton(QStringLiteral("暂存重解析点 / PE / 签名操作"), page);
-            ks::ui::NormalizeToolbarControl(stageButton);
-            workspace->actions()->addStretch(1);
-            workspace->actions()->addWidget(stageButton);
-
-            connect(resourcePreset, &QComboBox::currentIndexChanged, this,
-                [resourceTypeEdit, resourceNameEdit, resourceFormatCombo](const int index)
-                {
-                    if (index == 0)
-                    {
-                        resourceTypeEdit->setText(QStringLiteral("#16"));
-                        resourceNameEdit->setText(QStringLiteral("#1"));
-                        resourceFormatCombo->setCurrentIndex(1);
-                    }
-                    else if (index == 1)
-                    {
-                        resourceTypeEdit->setText(QStringLiteral("#24"));
-                        resourceNameEdit->setText(QStringLiteral("#1"));
-                        resourceFormatCombo->setCurrentIndex(0);
-                    }
-                });
-            connect(loadReparseButton, &QPushButton::clicked, this, [this, loadReparseButton, reparseEdit]()
-                {
-                    const QString path = m_filePath;
-                    const int revision = reparseEdit->document()->revision();
-                    runMetadataRead(reparseEdit, loadReparseButton, path,
-                        [path](const auto& cancel)
-                        {
-                            MetadataReadValue result;
-                            result.bytes = ks::file::metadata::readRawReparseData(path, &result.error);
-                            result.format = 1;
-                            if (result.error == ERROR_SUCCESS && !cancel->load()) result.text = formatMetadataHex(result.bytes, cancel);
-                            return result;
-                        },
-                        [this, reparseEdit, revision](const MetadataReadValue& result, MetadataReadState* state)
-                        {
-                            if (reparseEdit->document()->revision() != revision) return false;
-                            if (result.error != ERROR_SUCCESS)
-                            {
-                                QMessageBox::warning(this, QStringLiteral("重解析点"),
-                                    QStringLiteral("读取原始缓冲失败：%1").arg(formatWin32ErrorText(result.error)));
-                                return false;
-                            }
-                            publishMetadataText(reparseEdit, state, result);
-                            return true;
-                        });
-                });
-            connect(loadResourceButton, &QPushButton::clicked, this,
-                [this, loadResourceButton, resourceTypeEdit, resourceNameEdit, resourceLanguageSpin, resourceFormatCombo, resourceDataEdit]()
-                {
-                    const QString path = m_filePath;
-                    const QString type = resourceTypeEdit->text();
-                    const QString name = resourceNameEdit->text();
-                    const int language = resourceLanguageSpin->value();
-                    const int format = resourceFormatCombo->currentIndex();
-                    const int revision = resourceDataEdit->document()->revision();
-                    runMetadataRead(resourceDataEdit, loadResourceButton, path,
-                        [path, type, name, language, format](const auto& cancel)
-                        {
-                            MetadataReadValue result;
-                            result.bytes = ks::file::metadata::readPeResource(path, type, name, static_cast<WORD>(language), &result.error);
-                            result.format = format;
-                            if (result.error == ERROR_SUCCESS && !cancel->load())
-                                result.text = format == 0 ? QString::fromUtf8(result.bytes) : formatMetadataHex(result.bytes, cancel);
-                            return result;
-                        },
-                        [this, resourceTypeEdit, resourceNameEdit, resourceLanguageSpin, resourceFormatCombo, resourceDataEdit, type, name, language, format, revision](const MetadataReadValue& result, MetadataReadState* state)
-                        {
-                            if (resourceTypeEdit->text() != type || resourceNameEdit->text() != name || resourceLanguageSpin->value() != language ||
-                                resourceFormatCombo->currentIndex() != format || resourceDataEdit->document()->revision() != revision) return false;
-                            if (result.error != ERROR_SUCCESS)
-                            {
-                                QMessageBox::warning(this, QStringLiteral("PE 资源"),
-                                    QStringLiteral("读取资源失败：%1").arg(formatWin32ErrorText(result.error)));
-                                return false;
-                            }
-                            publishMetadataText(resourceDataEdit, state, result, {resourceTypeEdit, resourceNameEdit, resourceLanguageSpin, resourceFormatCombo});
-                            return true;
-                        }, true);
-                });
-            connect(stageButton, &QPushButton::clicked, this,
-                [this, reparseAction, reparseEdit, resourceTypeEdit, resourceNameEdit,
-                 resourceLanguageSpin, resourceFormatCombo, removeResourceCheck,
-                 resourceDataEdit, clearSignatureCheck]()
-                {
-                    if (!ensurePendingPatchesForStaging()) return;
-                    QByteArray reparseBytes;
-                    if (reparseAction->currentIndex() == 1)
-                    {
-                        bool reparseOk = false;
-                        reparseBytes = parseMetadataHexText(reparseEdit->toPlainText(), &reparseOk);
-                        if (!reparseOk || reparseBytes.size() < 8 ||
-                            reparseBytes.size() > MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
-                        {
-                            QMessageBox::warning(this, QStringLiteral("重解析点"),
-                                QStringLiteral("原始重解析缓冲必须是 8 到 16384 字节的有效十六进制。"));
-                            return;
-                        }
-                    }
-                    const bool hasResourceInput =
-                        !resourceTypeEdit->text().trimmed().isEmpty() &&
-                        !resourceNameEdit->text().trimmed().isEmpty() &&
-                        (removeResourceCheck->isChecked() || !resourceDataEdit->toPlainText().isEmpty());
-                    QByteArray resourceBytes;
-                    if (hasResourceInput && !removeResourceCheck->isChecked())
-                    {
-                        bool resourceOk = false;
-                        resourceBytes = metadataEditorBytes(
-                            resourceDataEdit, resourceFormatCombo, &resourceOk);
-                        if (!resourceOk)
-                        {
-                            QMessageBox::warning(this, QStringLiteral("PE 资源"),
-                                QStringLiteral("资源十六进制格式无效。"));
-                            return;
-                        }
-                    }
-                    for (ks::file::metadata::TargetPatch& patch : m_pendingPatches)
-                    {
-                        patch.reparse.update = reparseAction->currentIndex() != 0;
-                        patch.reparse.remove = reparseAction->currentIndex() == 2;
-                        patch.reparse.rawBuffer = reparseBytes;
-                        patch.signatureDisposition = clearSignatureCheck->isChecked()
-                            ? ks::file::metadata::SignatureDisposition::RemoveEmbedded
-                            : ks::file::metadata::SignatureDisposition::Preserve;
-                        if (hasResourceInput)
-                        {
-                            ks::file::metadata::PeResourcePatch resource;
-                            resource.type = resourceTypeEdit->text().trimmed();
-                            resource.name = resourceNameEdit->text().trimmed();
-                            resource.language = static_cast<WORD>(resourceLanguageSpin->value());
-                            resource.action = removeResourceCheck->isChecked()
-                                ? ks::file::metadata::BinaryPatchAction::Remove
-                                : ks::file::metadata::BinaryPatchAction::Replace;
-                            resource.data = resourceBytes;
-                            patch.peResources.push_back(resource);
-                        }
-                    }
-                    updatePendingSaveUi();
-                });
-            // 参数、结果与固定动作栏由共享工作区统一完成底色、行高与圆角。
-            workspace->finish();
-            return page;
+            return ks::fileui::BuildFileMetadataPeAndReparsePage(metadataPageContext(), parent);
         }
 
         QWidget* buildMetadataBasicPropertiesPage(QWidget* parent)
@@ -14765,8 +14190,170 @@ const std::vector<FileDock::NavigationPageDefinition>& FileDock::navigationPageD
               QStringLiteral("开始扫描误删文件"),
               QStringLiteral("请选择NTFS卷并开始扫描。") }, &FileDock::m_fileRecoveryPage, &FileDock::initializeRecoveryPage },
         { QStringLiteral("file.tab.irpbuilder"), QString(), QStringLiteral("file.tab.irpbuilder"), QStringLiteral("IRP 构造"),
-          { QStringLiteral("正在加载..."),
-              QStringLiteral("0x%1"),
+          { QStringLiteral("打开或创建 · IRP_MJ_CREATE"),
+              QStringLiteral("创建命名管道 · IRP_MJ_CREATE_NAMED_PIPE"),
+              QStringLiteral("创建邮槽 · IRP_MJ_CREATE_MAILSLOT"),
+              QStringLiteral("读取数据 · IRP_MJ_READ"),
+              QStringLiteral("查询文件信息 · IRP_MJ_QUERY_INFORMATION"),
+              QStringLiteral("查询扩展属性 · IRP_MJ_QUERY_EA"),
+              QStringLiteral("查询卷信息 · IRP_MJ_QUERY_VOLUME_INFORMATION"),
+              QStringLiteral("目录查询与监视 · IRP_MJ_DIRECTORY_CONTROL"),
+              QStringLiteral("查询安全信息 · IRP_MJ_QUERY_SECURITY"),
+              QStringLiteral("查询配额 · IRP_MJ_QUERY_QUOTA"),
+              QStringLiteral("写入数据 · IRP_MJ_WRITE"),
+              QStringLiteral("设置文件信息 · IRP_MJ_SET_INFORMATION"),
+              QStringLiteral("设置扩展属性 · IRP_MJ_SET_EA"),
+              QStringLiteral("设置卷信息 · IRP_MJ_SET_VOLUME_INFORMATION"),
+              QStringLiteral("设置安全信息 · IRP_MJ_SET_SECURITY"),
+              QStringLiteral("设置配额 · IRP_MJ_SET_QUOTA"),
+              QStringLiteral("加锁与解锁 · IRP_MJ_LOCK_CONTROL"),
+              QStringLiteral("文件系统控制 · IRP_MJ_FILE_SYSTEM_CONTROL"),
+              QStringLiteral("设备控制 · IRP_MJ_DEVICE_CONTROL"),
+              QStringLiteral("内部设备控制 · IRP_MJ_INTERNAL_DEVICE_CONTROL"),
+              QStringLiteral("刷新缓冲 · IRP_MJ_FLUSH_BUFFERS"),
+              QStringLiteral("清理 · IRP_MJ_CLEANUP"),
+              QStringLiteral("关闭 · IRP_MJ_CLOSE"),
+              QStringLiteral("关机通知 · IRP_MJ_SHUTDOWN"),
+              QStringLiteral("电源 · IRP_MJ_POWER"),
+              QStringLiteral("WMI 系统控制 · IRP_MJ_SYSTEM_CONTROL"),
+              QStringLiteral("设备变更 · IRP_MJ_DEVICE_CHANGE"),
+              QStringLiteral("即插即用 · IRP_MJ_PNP"),
+              QStringLiteral("普通读写 · IRP_MN_NORMAL"),
+              QStringLiteral("DPC 完成 · IRP_MN_DPC"),
+              QStringLiteral("MDL 方式 · IRP_MN_MDL"),
+              QStringLiteral("完成 MDL · IRP_MN_COMPLETE"),
+              QStringLiteral("压缩数据 · IRP_MN_COMPRESSED"),
+              QStringLiteral("刷新并清除缓存 · IRP_MN_FLUSH_AND_PURGE"),
+              QStringLiteral("只刷新数据 · IRP_MN_FLUSH_DATA_ONLY"),
+              QStringLiteral("不等待完成 · IRP_MN_FLUSH_NO_SYNC"),
+              QStringLiteral("只同步数据 · IRP_MN_FLUSH_DATA_SYNC_ONLY"),
+              QStringLiteral("查询目录 · IRP_MN_QUERY_DIRECTORY"),
+              QStringLiteral("监视变化 · IRP_MN_NOTIFY_CHANGE_DIRECTORY"),
+              QStringLiteral("用户请求 · IRP_MN_USER_FS_REQUEST"),
+              QStringLiteral("挂载卷 · IRP_MN_MOUNT_VOLUME"),
+              QStringLiteral("校验卷 · IRP_MN_VERIFY_VOLUME"),
+              QStringLiteral("加载文件系统 · IRP_MN_LOAD_FILE_SYSTEM"),
+              QStringLiteral("内核调用 · IRP_MN_KERNEL_CALL"),
+              QStringLiteral("加锁 · IRP_MN_LOCK"),
+              QStringLiteral("解锁一段 · IRP_MN_UNLOCK_SINGLE"),
+              QStringLiteral("全部解锁 · IRP_MN_UNLOCK_ALL"),
+              QStringLiteral("按键值解锁 · IRP_MN_UNLOCK_ALL_BY_KEY"),
+              QStringLiteral("等待唤醒 · IRP_MN_WAIT_WAKE"),
+              QStringLiteral("电源序列 · IRP_MN_POWER_SEQUENCE"),
+              QStringLiteral("设置电源 · IRP_MN_SET_POWER"),
+              QStringLiteral("查询电源 · IRP_MN_QUERY_POWER"),
+              QStringLiteral("查询全部数据 · IRP_MN_QUERY_ALL_DATA"),
+              QStringLiteral("查询单个实例 · IRP_MN_QUERY_SINGLE_INSTANCE"),
+              QStringLiteral("修改单个实例 · IRP_MN_CHANGE_SINGLE_INSTANCE"),
+              QStringLiteral("修改单项 · IRP_MN_CHANGE_SINGLE_ITEM"),
+              QStringLiteral("启用事件 · IRP_MN_ENABLE_EVENTS"),
+              QStringLiteral("停用事件 · IRP_MN_DISABLE_EVENTS"),
+              QStringLiteral("启用收集 · IRP_MN_ENABLE_COLLECTION"),
+              QStringLiteral("停用收集 · IRP_MN_DISABLE_COLLECTION"),
+              QStringLiteral("注册信息 · IRP_MN_REGINFO"),
+              QStringLiteral("执行方法 · IRP_MN_EXECUTE_METHOD"),
+              QStringLiteral("扩展注册信息 · IRP_MN_REGINFO_EX"),
+              QStringLiteral("启动设备 · IRP_MN_START_DEVICE"),
+              QStringLiteral("询问能否移除 · IRP_MN_QUERY_REMOVE_DEVICE"),
+              QStringLiteral("移除设备 · IRP_MN_REMOVE_DEVICE"),
+              QStringLiteral("取消移除 · IRP_MN_CANCEL_REMOVE_DEVICE"),
+              QStringLiteral("停止设备 · IRP_MN_STOP_DEVICE"),
+              QStringLiteral("询问能否停止 · IRP_MN_QUERY_STOP_DEVICE"),
+              QStringLiteral("取消停止 · IRP_MN_CANCEL_STOP_DEVICE"),
+              QStringLiteral("查询设备关系 · IRP_MN_QUERY_DEVICE_RELATIONS"),
+              QStringLiteral("查询能力 · IRP_MN_QUERY_CAPABILITIES"),
+              QStringLiteral("查询 ID · IRP_MN_QUERY_ID"),
+              QStringLiteral("查询设备状态 · IRP_MN_QUERY_PNP_DEVICE_STATE"),
+              QStringLiteral("意外移除 · IRP_MN_SURPRISE_REMOVAL"),
+              QStringLiteral("FileBasicInformation"),
+              QStringLiteral("FileStandardInformation"),
+              QStringLiteral("FileInternalInformation"),
+              QStringLiteral("FileEaInformation"),
+              QStringLiteral("FileAccessInformation"),
+              QStringLiteral("FileNameInformation"),
+              QStringLiteral("FilePositionInformation"),
+              QStringLiteral("FileModeInformation"),
+              QStringLiteral("FileAlignmentInformation"),
+              QStringLiteral("FileAllInformation"),
+              QStringLiteral("FileAlternateNameInformation"),
+              QStringLiteral("FileStreamInformation"),
+              QStringLiteral("FileCompressionInformation"),
+              QStringLiteral("FileNetworkOpenInformation"),
+              QStringLiteral("FileAttributeTagInformation"),
+              QStringLiteral("FileNormalizedNameInformation"),
+              QStringLiteral("FileIdInformation"),
+              QStringLiteral("FileStatInformation"),
+              QStringLiteral("FileRenameInformation"),
+              QStringLiteral("FileLinkInformation"),
+              QStringLiteral("FileDispositionInformation"),
+              QStringLiteral("FileAllocationInformation"),
+              QStringLiteral("FileEndOfFileInformation"),
+              QStringLiteral("FileValidDataLengthInformation"),
+              QStringLiteral("FileShortNameInformation"),
+              QStringLiteral("FileDispositionInformationEx"),
+              QStringLiteral("FileRenameInformationEx"),
+              QStringLiteral("FileFsVolumeInformation"),
+              QStringLiteral("FileFsSizeInformation"),
+              QStringLiteral("FileFsDeviceInformation"),
+              QStringLiteral("FileFsAttributeInformation"),
+              QStringLiteral("FileFsControlInformation"),
+              QStringLiteral("FileFsFullSizeInformation"),
+              QStringLiteral("FileFsObjectIdInformation"),
+              QStringLiteral("FileFsSectorSizeInformation"),
+              QStringLiteral("FileFsLabelInformation"),
+              QStringLiteral("FileDirectoryInformation"),
+              QStringLiteral("FileFullDirectoryInformation"),
+              QStringLiteral("FileBothDirectoryInformation"),
+              QStringLiteral("FileNamesInformation"),
+              QStringLiteral("FileIdBothDirectoryInformation"),
+              QStringLiteral("FileIdFullDirectoryInformation"),
+              QStringLiteral("FileIdExtdDirectoryInformation"),
+              QStringLiteral("FileIdExtdBothDirectoryInformation"),
+              QStringLiteral("PowerSystemUnspecified"),
+              QStringLiteral("PowerSystemWorking"),
+              QStringLiteral("PowerSystemSleeping1"),
+              QStringLiteral("PowerSystemSleeping2"),
+              QStringLiteral("PowerSystemSleeping3"),
+              QStringLiteral("PowerSystemHibernate"),
+              QStringLiteral("PowerSystemShutdown"),
+              QStringLiteral("打开已有 · FILE_OPEN"),
+              QStringLiteral("新建 · FILE_CREATE"),
+              QStringLiteral("打开或新建 · FILE_OPEN_IF"),
+              QStringLiteral("覆盖已有 · FILE_OVERWRITE"),
+              QStringLiteral("覆盖或新建 · FILE_OVERWRITE_IF"),
+              QStringLiteral("设备栈顶（等价 Zw* 路径，作为对照基线）"),
+              QStringLiteral("基础文件系统设备（跳过其上的过滤层）"),
+              QStringLiteral("VPB 挂载文件系统设备"),
+              QStringLiteral("卷设备本身"),
+              QStringLiteral("自定义（手工参数）"),
+              QStringLiteral("手动填写全部参数"),
+              QStringLiteral("查询文件全部信息"),
+              QStringLiteral("读取文件的时间、大小、名称等全部信息"),
+              QStringLiteral("读取文件"),
+              QStringLiteral("从偏移 0 读取 4096 字节，可改偏移与长度"),
+              QStringLiteral("写入文件（填写下方十六进制数据）"),
+              QStringLiteral("把输入数据写入文件开头，会修改文件"),
+              QStringLiteral("刷新文件缓冲"),
+              QStringLiteral("把缓存中的修改写入磁盘"),
+              QStringLiteral("创建空文件"),
+              QStringLiteral("新建一个空文件，目标已存在时失败"),
+              QStringLiteral("创建目录"),
+              QStringLiteral("新建一个目录，目标已存在时失败"),
+              QStringLiteral("枚举目录"),
+              QStringLiteral("列出目录中的文件和子目录"),
+              QStringLiteral("删除（FileDispositionInformation）"),
+              QStringLiteral("传统方式删除，不进回收站；目录需改为按目录打开"),
+              QStringLiteral("删除（POSIX / FileDispositionInformationEx）"),
+              QStringLiteral("POSIX 方式立即删除，不进回收站"),
+              QStringLiteral("截断为 0 字节"),
+              QStringLiteral("清空文件内容，无法撤销"),
+              QStringLiteral("设置基本属性为 NORMAL"),
+              QStringLiteral("清除只读、隐藏等属性，时间戳不变"),
+              QStringLiteral("查询卷属性"),
+              QStringLiteral("读取所在卷的文件系统名称与特性"),
+              QStringLiteral("查询安全描述符"),
+              QStringLiteral("读取所有者、组和访问控制列表"),
+              QStringLiteral("0x%1  未知"),
               QStringLiteral("完成"),
               QStringLiteral("请求参数被 R0 拒绝"),
               QStringLiteral("目标打开失败"),
@@ -14782,115 +14369,126 @@ const std::vector<FileDock::NavigationPageDefinition>& FileDock::navigationPageD
               QStringLiteral("目标请求"),
               QStringLiteral("已取消"),
               QStringLiteral("输出被截断"),
-              QStringLiteral("0x%1  未知"),
-              QStringLiteral("0x%1  %2"),
-              QStringLiteral("无法解析数值: %1"),
+              QStringLiteral("FILE_READ_ACCESS | FILE_WRITE_ACCESS"),
+              QStringLiteral("设备 %1 · 功能 %2 · %3 · %4"),
               QStringLiteral("十六进制输入必须是偶数个字符。"),
               QStringLiteral("十六进制输入含非法字符: %1"),
-              QStringLiteral("(无输出数据)"),
-              QStringLiteral("目标与请求"),
+              QStringLiteral("任务"),
+              QStringLiteral("选一个常见动作，自动填好下方参数"),
+              QStringLiteral("预设只填参数，不会自动发送"),
+              QStringLiteral("常用操作"),
+              QStringLiteral("目标"),
+              QStringLiteral("要打开的文件或目录，以及请求送到哪一层"),
               QStringLiteral("目标路径，例如 C:\\Windows 或 \\??\\C:\\Windows\\notepad.exe"),
+              QStringLiteral("选择目标文件"),
+              QStringLiteral("选择目标目录"),
+              QStringLiteral("目标路径"),
               QStringLiteral("Win32 路径会自动转换为 \\??\\ 命名空间路径；也可直接填 NT 路径。"),
-              QStringLiteral("自定义（手工参数）"),
-              QStringLiteral("查询文件全部信息"),
-              QStringLiteral("读取文件"),
-              QStringLiteral("写入文件（填写下方十六进制数据）"),
-              QStringLiteral("刷新文件缓冲"),
-              QStringLiteral("创建空文件"),
-              QStringLiteral("创建目录"),
-              QStringLiteral("枚举目录"),
-              QStringLiteral("删除（FileDispositionInformation）"),
-              QStringLiteral("删除（POSIX / FileDispositionInformationEx）"),
-              QStringLiteral("截断为 0 字节"),
-              QStringLiteral("设置基本属性为 NORMAL"),
-              QStringLiteral("查询卷属性"),
-              QStringLiteral("查询安全描述符"),
-              QStringLiteral("选择常用操作后自动填写 Major、访问权、InformationClass 与输入结构。预设只填参数、不自动发送；写操作仍需显式勾选确认。"),
-              QStringLiteral("浏览..."),
-              QStringLiteral("选择要构造的 IRP 主功能码。参数区会按所选 major 自动启停。"),
-              QStringLiteral("IRP_MN_* 次功能码，十进制或 0x 前缀十六进制；不适用时填 0。"),
-              QStringLiteral("设备栈顶（等价 Zw* 路径，作为对照基线）"),
-              QStringLiteral("基础文件系统设备（跳过其上的过滤层）"),
-              QStringLiteral("VPB 挂载文件系统设备"),
-              QStringLiteral("卷设备本身"),
-              QStringLiteral("选择 IRP 投递到设备栈的哪一层。\n选择非栈顶时，连 IRP_MJ_CREATE 都由 R0 自行构造并直发，不经过过滤层。\n注意：手工构造的文件对象缺少 I/O 管理器建立的完整关联，NTFS 在后续\n目录查询等操作上可能回 STATUS_INVALID_PARAMETER，这属于预期现象；\n只想绕过目录查询请改用文件页的“R0 IRP 解析”读取方式。\n目标层不可用时 R0 会回退到栈顶，并在结果里如实标出实际生效的层。"),
-              QStringLiteral("等待完成的毫秒数，上限 60000；超时后 R0 会取消 IRP 并等待其排空。"),
-              QStringLiteral("常用操作:"),
-              QStringLiteral("目标路径:"),
-              QStringLiteral("MajorFunction:"),
-              QStringLiteral("MinorFunction:"),
-              QStringLiteral("目标栈层:"),
-              QStringLiteral("超时(ms):"),
-              QStringLiteral("IO_STACK_LOCATION 参数"),
-              QStringLiteral("CREATE 阶段 ACCESS_MASK；留空时按只读属性访问打开。"),
-              QStringLiteral("CREATE 阶段共享位；留空时按读/写/删除全共享打开。"),
-              QStringLiteral("1 (FILE_OPEN)"),
-              QStringLiteral("CREATE 处置方式：1=FILE_OPEN，2=FILE_CREATE，3=FILE_OPEN_IF 等。"),
-              QStringLiteral("CREATE 选项位；R0 会额外补上同步与备份语义。"),
-              QStringLiteral("CREATE 文件属性；留空按 FILE_ATTRIBUTE_NORMAL。"),
-              QStringLiteral("信息类：QUERY/SET_INFORMATION 用 FILE_INFORMATION_CLASS，\nQUERY/SET_VOLUME_INFORMATION 用 FS_INFORMATION_CLASS，\nDIRECTORY_CONTROL 用目录信息类，POWER 复用为目标电源状态。"),
-              QStringLiteral("DEVICE_CONTROL/FILE_SYSTEM_CONTROL 的控制码，低两位决定缓冲方式。"),
-              QStringLiteral("QUERY/SET_SECURITY 的 SECURITY_INFORMATION 位。"),
-              QStringLiteral("READ/WRITE/LOCK_CONTROL 的起始字节偏移。"),
-              QStringLiteral("READ/WRITE 的 Key，或 LOCK_CONTROL 的锁 Key。"),
-              QStringLiteral("LOCK_CONTROL 的加锁字节数。"),
-              QStringLiteral("期望的输出缓冲长度，上限 256 KiB。"),
-              QStringLiteral("DIRECTORY_CONTROL 的文件名通配符，留空表示不限定。"),
-              QStringLiteral("DesiredAccess:"),
-              QStringLiteral("ShareAccess:"),
-              QStringLiteral("CreateDisposition:"),
-              QStringLiteral("CreateOptions:"),
-              QStringLiteral("FileAttributes:"),
-              QStringLiteral("InformationClass:"),
-              QStringLiteral("ControlCode:"),
-              QStringLiteral("SecurityInformation:"),
-              QStringLiteral("ByteOffset:"),
-              QStringLiteral("Key:"),
-              QStringLiteral("LockLength:"),
-              QStringLiteral("OutputBytes:"),
-              QStringLiteral("FileName 通配符:"),
-              QStringLiteral("标志与输入数据"),
-              QStringLiteral("确认写入语义"),
-              QStringLiteral("写类 major 必须勾选；勾选后客户端才会附带确认令牌，R0 会二次校验。"),
-              QStringLiteral("允许 PnP/电源类请求"),
-              QStringLiteral("IRP_MJ_POWER/PNP/SHUTDOWN/SYSTEM_CONTROL/DEVICE_CHANGE 需要额外勾选。\n这些请求正常由系统按状态机下发，手工构造可能让目标驱动进入非法状态。"),
+              QStringLiteral("选择 IRP 送达设备栈的哪一层"),
+              QStringLiteral("目标栈层"),
+              QStringLiteral("请求类型"),
+              QStringLiteral("选择要发送的请求及其子操作"),
+              QStringLiteral("MajorFunction：参数区只显示该请求会用到的字段"),
+              QStringLiteral("请求"),
+              QStringLiteral("MinorFunction：也可直接输入数值"),
+              QStringLiteral("子操作"),
+              QStringLiteral("打开方式"),
+              QStringLiteral("每次请求都会先按这些参数打开目标"),
+              QStringLiteral("申请的权限"),
+              QStringLiteral("打开时申请的权限；全不勾选时只申请读属性"),
+              QStringLiteral("DesiredAccess"),
+              QStringLiteral("共享方式"),
+              QStringLiteral("允许其他程序同时读、写或删除；全不勾选等于全部允许"),
+              QStringLiteral("ShareAccess"),
+              QStringLiteral("存在时的处理"),
+              QStringLiteral("CreateDisposition"),
+              QStringLiteral("打开选项"),
+              QStringLiteral("驱动会另外加上同步打开与备份打开"),
+              QStringLiteral("CreateOptions"),
+              QStringLiteral("新建属性"),
+              QStringLiteral("新建文件时使用的属性；全不勾选时为普通"),
+              QStringLiteral("FileAttributes"),
               QStringLiteral("只执行 CREATE"),
               QStringLiteral("只验证打开阶段，不再下发目标 major，用于单独观察 CREATE 是否被拦截。"),
+              QStringLiteral("只测试能否打开，不发送后续请求"),
+              QStringLiteral("请求参数"),
+              QStringLiteral("只显示当前请求会用到的参数"),
+              QStringLiteral("信息类别"),
+              QStringLiteral("卷信息类别"),
+              QStringLiteral("目录信息类别"),
+              QStringLiteral("监视的变化"),
+              QStringLiteral("目录中出现这些变化时请求完成"),
+              QStringLiteral("CompletionFilter"),
+              QStringLiteral("目标电源状态"),
+              QStringLiteral("DEVICE_CONTROL/FILE_SYSTEM_CONTROL 的控制码，低两位决定缓冲方式。"),
+              QStringLiteral("控制码"),
+              QStringLiteral("设备或文件系统控制码"),
+              QStringLiteral("安全信息"),
+              QStringLiteral("读写安全描述符的哪些部分；审核列表需要审核权限"),
+              QStringLiteral("SecurityInformation"),
+              QStringLiteral("字节"),
+              QStringLiteral("起始偏移"),
+              QStringLiteral("从第几个字节开始；读写需按扇区对齐"),
+              QStringLiteral("ByteOffset"),
+              QStringLiteral("加锁长度"),
+              QStringLiteral("加锁或解锁的字节数"),
+              QStringLiteral("LockLength"),
+              QStringLiteral("名称筛选"),
+              QStringLiteral("只列出名称匹配的项，如 *.exe；留空列出全部"),
+              QStringLiteral("从第一项重新列举"),
+              QStringLiteral("每次只返回一项"),
+              QStringLiteral("同时监视子目录"),
+              QStringLiteral("输出缓冲大小"),
+              QStringLiteral("接收返回数据的缓冲大小，最大 256 KiB"),
+              QStringLiteral("OutputBytes"),
+              QStringLiteral("此请求没有额外参数"),
+              QStringLiteral("输入数据"),
+              QStringLiteral("随请求发送的数据，用十六进制填写"),
               QStringLiteral("内联输入数据，十六进制，例如 01 00 00 00；留空表示无输入。"),
               QStringLiteral("作为 IRP 数据段的输入内容，上限 64 KiB。\n空白、逗号和短横线会被忽略，方便直接粘贴各种转储格式。"),
+              QStringLiteral("高级"),
+              QStringLiteral("一般无需修改"),
+              QStringLiteral("等待完成的毫秒数，上限 60000；超时后 R0 会取消 IRP 并等待其排空。"),
+              QStringLiteral("等待超时"),
+              QStringLiteral("超过这个时间驱动会取消请求"),
+              QStringLiteral("READ/WRITE 的 Key，或 LOCK_CONTROL 的锁 Key。"),
+              QStringLiteral("锁键值"),
+              QStringLiteral("字节范围锁的键值，通常填 0"),
+              QStringLiteral("确认修改磁盘或设备"),
+              QStringLiteral("此请求会改变磁盘或设备状态，勾选后才能发送"),
+              QStringLiteral("允许电源/PnP 请求"),
+              QStringLiteral("这类请求可能让目标驱动异常，甚至蓝屏"),
               QStringLiteral("构造并发送 IRP"),
-              QStringLiteral("尚未发送。写类与 PnP/电源类请求需要先勾选对应确认项。"),
+              QStringLiteral("按当前参数构造 IRP 并交给驱动发送"),
+              QStringLiteral("设置参数后点击“构造并发送 IRP”查看结果"),
               QStringLiteral("项目"),
               QStringLiteral("值"),
               QStringLiteral("目标驱动写回的数据将以十六进制转储显示。"),
               QStringLiteral("选择 IRP 目标文件"),
-              QStringLiteral("已填入查询 FileAllInformation 的安全栈顶预设。"),
-              QStringLiteral("已填入从偏移 0 读取 4096 字节的预设，可修改偏移与长度。"),
-              QStringLiteral("已填入写入预设；请在下方填写十六进制数据，并勾选写入确认。"),
-              QStringLiteral("已填入刷新文件缓冲预设。"),
-              QStringLiteral("已填入 FILE_CREATE 空文件预设；目标必须不存在，并需勾选写入确认。"),
-              QStringLiteral("已填入 FILE_CREATE 目录预设；目标必须不存在，并需勾选写入确认。"),
-              QStringLiteral("已填入 FileIdBothDirectoryInformation 目录枚举预设。"),
-              QStringLiteral("已填入传统 IRP 删除预设；目录目标需另勾 FILE_DIRECTORY_FILE，并需写入确认。"),
-              QStringLiteral("已填入 IRP POSIX 删除预设；支持情况取决于系统与文件系统，并需写入确认。"),
-              QStringLiteral("已填入 FileEndOfFileInformation 截断到 0 字节预设，并需写入确认。"),
-              QStringLiteral("已填入 FileBasicInformation 的 NORMAL 属性模板，并需写入确认。"),
-              QStringLiteral("已填入 FileFsAttributeInformation 卷属性查询预设。"),
-              QStringLiteral("已填入所有者、组与 DACL 安全描述符查询预设。"),
-              QStringLiteral("%1 由 PnP/电源管理器按状态机下发，手工构造可能让目标驱动进入非法状态；需要同时勾选写入确认与 PnP/电源允许项。"),
-              QStringLiteral("%1 属于写语义，会改变磁盘或设备状态；需要勾选写入确认。"),
-              QStringLiteral("%1 为只读语义，可直接发送。"),
-              QStringLiteral("正在发送..."),
+              QStringLiteral("选择 IRP 目标目录"),
+              QStringLiteral("处理方式 %1"),
+              QStringLiteral("默认权限"),
+              QStringLiteral("权限：%1"),
+              QStringLiteral("全部共享"),
+              QStringLiteral("共享：%1"),
+              QStringLiteral("超时 %1 ms"),
+              QStringLiteral("读取长度"),
+              QStringLiteral("要读取的字节数，最大 256 KiB"),
+              QStringLiteral("输入数据超出上限 %1 字节。"),
+              QStringLiteral("已输入 %1 字节，上限 64 KiB"),
               QStringLiteral("IRP 构造"),
               QStringLiteral("请先填写目标路径。"),
-              QStringLiteral("%1 会改变磁盘或设备状态，请先勾选“确认写入语义”。"),
-              QStringLiteral("%1 需要同时勾选“允许 PnP/电源类请求”。"),
-              QStringLiteral("即将向文件系统栈手工投递 %1。\n\n这类请求正常只由 PnP/电源管理器按状态机下发，手工构造可能让目标驱动进入非法状态甚至触发系统崩溃。\n\n确认继续？"),
               QStringLiteral("字段 %1 解析失败：%2"),
-              QStringLiteral("输入数据解析失败：%1"),
-              QStringLiteral("输入数据超出上限 %1 字节。"),
+              QStringLiteral("无法解析数值: %1"),
               QStringLiteral("输出缓冲超出上限 %1 字节。"),
-              QStringLiteral("正在向 R0 提交 %1 ..."),
+              QStringLiteral("输入数据解析失败：%1"),
+              QStringLiteral("%1 会改变磁盘或设备状态，请先勾选“确认修改磁盘或设备”。"),
+              QStringLiteral("%1 需要同时勾选“允许电源/PnP 请求”。"),
+              QStringLiteral("即将向文件系统栈手工投递 %1。\n\n这类请求正常只由 PnP/电源管理器按状态机下发，手工构造可能让目标驱动进入非法状态甚至触发系统崩溃。\n\n确认继续？"),
+              QStringLiteral("正在发送..."),
+              QStringLiteral("正在等待驱动完成请求"),
+              QStringLiteral("发送时间"),
+              QStringLiteral("(无输出数据)"),
               QStringLiteral("当前 KswordARK 驱动不支持自建 IRP 提交，请重新部署本次构建的驱动。"),
               QStringLiteral("R0 通信失败：Win32=%1；%2"),
               QStringLiteral("通信结果"),
@@ -14910,7 +14508,6 @@ const std::vector<FileDock::NavigationPageDefinition>& FileDock::navigationPageD
               QStringLiteral("CLEANUP 状态"),
               QStringLiteral("CLOSE 状态"),
               QStringLiteral("Information"),
-              QStringLiteral("%1 (0x%2)"),
               QStringLiteral("输出字节数"),
               QStringLiteral("接收驱动"),
               QStringLiteral("接收设备"),
@@ -15516,6 +15113,12 @@ void FileDock::initializePanel(FilePanelWidgets& panel, const QString& titleText
     panel.statusBar->addPermanentWidget(panel.parserStatusLabel, 0);
     panel.statusBar->addPermanentWidget(panel.selectionStatusLabel, 0);
     panel.statusBar->addPermanentWidget(panel.diskStatusLabel, 0);
+
+    // 目录解析进度行：R3 原始 / 纯 MFT / R0 / IRP 解析期间显示在状态栏上方，
+    // 默认隐藏不占位；每次解析复用同一行，由 requestAsyncManualReload 启动与结束。
+    auto* manualParseProgress = new ks::ui::InlineProgressStrip(panel.rootWidget);
+    manualParseProgress->setObjectName(kManualParseProgressName);
+    panel.rootLayout->addWidget(manualParseProgress, 0);
     panel.rootLayout->addWidget(panel.statusBar, 0);
 
     // 初始化读取模式并同步模型。
@@ -17074,7 +16677,36 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
     // 平铺解析进度条：R3 原始解析与 R0 内核枚举共用同一套异步回填机制。
     const QString parserTaskText = QStringLiteral(" ") + backendText;
     const int progressPid = kPro.add(this, "文件", (panelNameText + parserTaskText).toStdString());
-    kPro.set(progressPid, "准备解析目录", 0, 5.0f);
+    // 目录条目总数无法预先得知：进度卡片显示忙碌滑块，不再用固定百分比冒充进度。
+    kPro.set(progressPid, "准备解析目录", 0, kProgress::kIndeterminateProgress);
+
+    // userStopped：用户是否点击了页内进度行的停止按钮；完成回调据此区分“用户停止”与“结果过期”。
+    const auto userStopped = std::make_shared<std::atomic_bool>(false);
+    if (auto* parseStrip = findProgressStrip(panel.rootWidget, kManualParseProgressName))
+    {
+        // 页内进度行：总量未知，显示当前阶段；停止按钮只作用于本次运行。
+        const QPointer<FileDock> stopGuard(this);
+        parseStrip->setCancelHandler([stopGuard, leftPanelRequest, canceled, userStopped]()
+            {
+                if (stopGuard.isNull())
+                {
+                    return;
+                }
+                FilePanelWidgets& stopPanel = leftPanelRequest ? stopGuard->m_leftPanel : stopGuard->m_rightPanel;
+                // 面板已换成新的请求：旧运行的停止按钮不再影响当前读取。
+                if (stopPanel.manualParseCanceled != canceled)
+                {
+                    return;
+                }
+                // 停止本次读取，并丢弃排队中的下一次请求；后端在安全边界检查取消标志后返回。
+                userStopped->store(true);
+                stopPanel.manualParsePending = false;
+                stopPanel.manualParsePendingShowWarning = false;
+                canceled->store(true);
+            });
+        parseStrip->start(ks::i18n::sourceText(QStringLiteral("%1：正在读取目录"))
+            .arg(ks::i18n::sourceText(backendText)), 0);
+    }
 
     if (panel.parserStatusLabel != nullptr)
     {
@@ -17103,12 +16735,12 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
 
     QPointer<FileDock> safeThis(this);
     const auto dispatcher = m_uiDispatcher;
-    std::thread([safeThis, dispatcher, leftPanelRequest, requestPath, requestedFsType, requestedReadMode, parseBackend, driverMode, backendText, panelNameText, showWarningMessage, requestSerial, progressPid, canceled]() {
+    std::thread([safeThis, dispatcher, leftPanelRequest, requestPath, requestedFsType, requestedReadMode, parseBackend, driverMode, backendText, panelNameText, showWarningMessage, requestSerial, progressPid, canceled, userStopped]() {
         kPro.set(
             progressPid,
             (backendText + QStringLiteral("目录中")).toStdString(),
             0,
-            35.0f);
+            kProgress::kIndeterminateProgress);
 
         const auto payload = makeBackgroundRetiredValue<ManualDirectoryParsePayload>(
             [](auto dispose) {
@@ -17139,7 +16771,26 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
         payload->irpDiagnostics = irpDiagnostics;
         payload->sampledAt = QDateTime::currentDateTime();
 
-        kPro.set(progressPid, parseOk ? "生成目录列表中" : "解析失败，整理错误信息", 0, 78.0f);
+        kPro.set(progressPid, parseOk ? "生成目录列表中" : "解析失败，整理错误信息", 0,
+            kProgress::kIndeterminateProgress);
+        // 第二阶段：通知页内进度行切换到“整理结果”。后台只投递源文与后端名，
+        // 翻译与控件访问都在 UI 线程完成；本次运行已被取代或取消时不更新。
+        dispatcher->post([safeThis, leftPanelRequest, canceled, backendText]() {
+            if (safeThis.isNull() || canceled->load())
+            {
+                return;
+            }
+            FilePanelWidgets& stagePanel = leftPanelRequest ? safeThis->m_leftPanel : safeThis->m_rightPanel;
+            if (stagePanel.manualParseCanceled != canceled)
+            {
+                return;
+            }
+            if (auto* stageStrip = findProgressStrip(stagePanel.rootWidget, kManualParseProgressName))
+            {
+                stageStrip->setStage(ks::i18n::sourceText(QStringLiteral("%1：正在整理结果"))
+                    .arg(ks::i18n::sourceText(backendText)));
+            }
+        });
         if (!canceled->load())
             payload->suspiciousNameSet = buildSuspiciousNameSet(
                 suspiciousNames, [canceled]() { return canceled->load(); });
@@ -17160,6 +16811,7 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
              parseOk,
              payload,
              canceled,
+             userStopped,
              parsedFsType,
              parseErrorText,
              usedWinApiFallback,
@@ -17214,7 +16866,33 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
                             << eol;
                     }
 
-                    kPro.set(progressPid, "结果过期已忽略", 0, 100.0f);
+                    // stoppedRun：本次运行仍是面板当前运行，且由用户点击停止结束。
+                    const bool currentRun = targetPanel.manualParseCanceled == canceled;
+                    const bool stoppedRun = currentRun && userStopped->load();
+                    if (currentRun)
+                    {
+                        // 本次运行已结束：收起页内进度行；排队请求随后会重新启动它。
+                        if (auto* parseStrip = findProgressStrip(targetPanel.rootWidget, kManualParseProgressName))
+                        {
+                            parseStrip->finish();
+                        }
+                    }
+                    if (stoppedRun)
+                    {
+                        // 记住该路径，避免过滤或排序立即重新拉起刚停止的读取；刷新与导航仍会重新读取。
+                        targetPanel.manualLoadedPath = requestPath;
+                        safeThis->updateManualResultStatus(targetPanel);
+                        if (targetPanel.parserStatusLabel != nullptr)
+                        {
+                            targetPanel.parserStatusLabel->setText(
+                                ks::i18n::sourceText(QStringLiteral("已停止读取；点击刷新重试")));
+                        }
+                        kPro.set(progressPid, "已停止读取", 0, 100.0f);
+                    }
+                    else
+                    {
+                        kPro.set(progressPid, "结果过期已忽略", 0, 100.0f);
+                    }
 
                     if (!targetPanel.manualParseInProgress && targetPanel.manualParsePending)
                     {
@@ -17245,6 +16923,7 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
                      parsedEntriesSnapshot,
                      payload,
                      canceled,
+                     userStopped,
                      parsedFsType,
                      parseErrorText,
                      usedWinApiFallback,
@@ -17259,6 +16938,9 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
 
                     FilePanelWidgets& commitPanel =
                         leftPanelRequest ? safeThis->m_leftPanel : safeThis->m_rightPanel;
+                    // commitStrip：面板的目录解析进度行，本次运行结束时收起。
+                    ks::ui::InlineProgressStrip* const commitStrip =
+                        findProgressStrip(commitPanel.rootWidget, kManualParseProgressName);
                     if (canceled->load() || commitPanel.manualParseCanceled != canceled ||
                         commitPanel.manualParseRequestSerial != requestSerial ||
                         commitPanel.currentPath.compare(requestPath, Qt::CaseInsensitive) != 0 ||
@@ -17270,6 +16952,31 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
                             commitPanel.manualParseResultPending = false;
                             commitPanel.manualParsingPath.clear();
                             commitPanel.readModeCombo->setEnabled(true);
+                            if (commitStrip != nullptr)
+                            {
+                                commitStrip->finish();
+                            }
+                            if (userStopped->load())
+                            {
+                                // 用户在等待菜单关闭期间点了停止：保留旧结果，不再自动重新读取本路径。
+                                commitPanel.manualLoadedPath = requestPath;
+                                safeThis->updateManualResultStatus(commitPanel);
+                                if (commitPanel.parserStatusLabel != nullptr)
+                                {
+                                    commitPanel.parserStatusLabel->setText(
+                                        ks::i18n::sourceText(QStringLiteral("已停止读取；点击刷新重试")));
+                                }
+                                kPro.set(progressPid, "已停止读取", 0, 100.0f);
+                                // 停止之后用户又发起了新请求（例如切换目录）：照常执行排队请求。
+                                if (commitPanel.manualParsePending)
+                                {
+                                    const bool pendingWarning = commitPanel.manualParsePendingShowWarning;
+                                    commitPanel.manualParsePending = false;
+                                    commitPanel.manualParsePendingShowWarning = false;
+                                    safeThis->requestAsyncManualReload(commitPanel, pendingWarning);
+                                }
+                                return;
+                            }
                             const bool pendingWarning = commitPanel.manualParsePendingShowWarning;
                             commitPanel.manualParsePending = false;
                             commitPanel.manualParsePendingShowWarning = false;
@@ -17279,6 +16986,11 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
                         return;
                     }
 
+                    // 结果属于当前请求：先收起进度行，失败提示框弹出时不再显示忙碌状态。
+                    if (commitStrip != nullptr)
+                    {
+                        commitStrip->finish();
+                    }
                     const bool warnOnFailure = showWarningMessage || commitPanel.manualParsePendingShowWarning;
                     commitPanel.manualParsePendingShowWarning = false;
                     commitPanel.manualParseInProgress = false;
@@ -17701,7 +17413,24 @@ void FileDock::initializeRecoveryPage()
     ks::ui::NormalizeToolbarRow(toolLayout);
     recoveryLayout->addWidget(toolWidget, 0);
 
+    // 误删扫描进度行：紧贴“扫描误删”所在工具条，扫描期间显示解析器报告的阶段与百分比；
+    // 默认隐藏不占位，每次扫描复用。解析器不支持中途停止，因此不提供取消按钮。
+    auto* recoveryScanProgress = new ks::ui::InlineProgressStrip(m_fileRecoveryPage);
+    recoveryScanProgress->setObjectName(kRecoveryScanProgressName);
+    recoveryScanProgress->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+    recoveryLayout->addWidget(recoveryScanProgress, 0);
+
     m_recoveryScanOperation = new ks::ui::AsyncOperation(this);
+    // 扫描进度：后台经 token.reportProgress 报告，控制器合并后约每 100ms 在 UI 线程投递一次。
+    const QPointer<ks::ui::InlineProgressStrip> recoveryProgressGuard(recoveryScanProgress);
+    m_recoveryScanOperation->setProgressCallback(
+        [recoveryProgressGuard](const ks::ui::AsyncProgress& progress)
+        {
+            if (!recoveryProgressGuard.isNull())
+            {
+                recoveryProgressGuard->setProgress(progress);
+            }
+        });
     m_recoveryProjectionOperation = new ks::ui::AsyncOperation(this);
     m_recoveryTable = new ks::ui::TableActionTableView(m_fileRecoveryPage);
     auto* recoveryModel = new DeletedRecoveryModel(m_recoveryTable);
@@ -18319,7 +18048,15 @@ void FileDock::scanDeletedFilesForRecoveryAsync()
     m_recoveryScanButton->setEnabled(false);
     m_recoveryEmptyScanButton->setEnabled(false);
     m_recoveryExportButton->setEnabled(false);
-    kPro.set(progressPid, "准备扫描卷", 0, 5.0f);
+    // 解析器报告第一个百分比之前，进度卡片显示忙碌滑块，不再显示固定的 5%。
+    kPro.set(progressPid, "准备扫描卷", 0, kProgress::kIndeterminateProgress);
+    // recoveryStrip：工具条下方的页内进度行，按百分比显示解析器阶段；本次扫描结束时收起。
+    const QPointer<ks::ui::InlineProgressStrip> recoveryStrip(
+        findProgressStrip(m_fileRecoveryPage, kRecoveryScanProgressName));
+    if (!recoveryStrip.isNull())
+    {
+        recoveryStrip->start(QStringLiteral("准备误删扫描"), 100);
+    }
     m_recoveryScanOperation->submit<Request, Result>(request,
         [](const Request& value, const ks::ui::AsyncOperationToken& token)
         {
@@ -18331,8 +18068,15 @@ void FileDock::scanDeletedFilesForRecoveryAsync()
                 snapshot->entries, result.error,
                 [progressPid = value.progressPid, token](int percent, const QString& stage)
                 {
-                    if (!token.isCanceled()) kPro.set(progressPid, stage.toStdString(), 0,
-                        static_cast<float>(std::clamp(percent, 0, 100)));
+                    if (token.isCanceled())
+                    {
+                        return;
+                    }
+                    // clampedPercent：解析器给出的 0~100 百分比；阶段文字是解析器的固定中文源文，
+                    // 由 UI 线程上的进度行翻译，后台不访问语言管理器。
+                    const int clampedPercent = std::clamp(percent, 0, 100);
+                    kPro.set(progressPid, stage.toStdString(), 0, static_cast<float>(clampedPercent));
+                    token.reportProgress(clampedPercent, 100, stage);
                 });
             if (!result.ok || token.isCanceled()) return result;
             for (const auto& entry : snapshot->entries)
@@ -18346,8 +18090,13 @@ void FileDock::scanDeletedFilesForRecoveryAsync()
             result.snapshot = std::move(snapshot);
             return result;
         },
-        [this, request](const Result& result, std::uint64_t)
+        [this, request, recoveryStrip](const Result& result, std::uint64_t)
         {
+            // 扫描已结束（成功或失败）：先收起进度行，失败提示框弹出时不再显示忙碌状态。
+            if (!recoveryStrip.isNull())
+            {
+                recoveryStrip->finish();
+            }
             if (!result.ok || !result.snapshot)
             {
                 m_recoveryScanInProgress = false;
@@ -18379,8 +18128,13 @@ void FileDock::scanDeletedFilesForRecoveryAsync()
             kPro.set(request.progressPid, "扫描完成", 0, 100.0f);
             return true;
         },
-        [this, progressPid](std::exception_ptr)
+        [this, progressPid, recoveryStrip](std::exception_ptr)
         {
+            // 后台异常：收起进度行并恢复按钮。
+            if (!recoveryStrip.isNull())
+            {
+                recoveryStrip->finish();
+            }
             m_recoveryScanInProgress = false;
             m_recoveryScanButton->setEnabled(!m_recoveryRecoverInProgress);
             m_recoveryEmptyScanButton->setEnabled(!m_recoveryRecoverInProgress);
@@ -18388,10 +18142,17 @@ void FileDock::scanDeletedFilesForRecoveryAsync()
             m_recoveryStatusLabel->setText(QStringLiteral("扫描失败"));
             kPro.set(progressPid, "扫描失败", 0, 100.0f);
         },
-        [progressPid](ks::ui::AsyncOperationOutcome outcome)
+        [progressPid, recoveryStrip](ks::ui::AsyncOperationOutcome outcome)
         {
             if (outcome != ks::ui::AsyncOperationOutcome::Applied && outcome != ks::ui::AsyncOperationOutcome::Failed)
+            {
                 kPro.set(progressPid, "界面已关闭", 0, 100.0f);
+                // 被取代或页面关闭：本次扫描不会再有结果，收起进度行。
+                if (!recoveryStrip.isNull())
+                {
+                    recoveryStrip->finish();
+                }
+            }
         });
 }
 

@@ -12,6 +12,9 @@
 #include "../UI/VisibleTableWidget.h"
 
 #include "KernelCleanImageBaseline.h"
+// Inline Hook 扫描的页内进度：工作线程节流投递，进度行按页面查找，不新增 KernelDock 成员。
+#include "KernelScanProgress.h"
+#include "../UI/InlineProgressStrip.h"
 // I-02 / I-03：Inline Hook 的磁盘基线走 shared/evidence 的唯一 PE 归一化核。
 #include "../../../shared/evidence/PeImageMap.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
@@ -1787,6 +1790,11 @@ void KernelDock::initializeInlineHookTab()
     ks::ui::NormalizeToolbarRow(m_inlineHookToolLayout);
     m_inlineHookLayout->addLayout(m_inlineHookToolLayout);
 
+    // 扫描进度行：紧贴工具栏下方，默认隐藏不占位；R0 扫描阶段为忙碌滑块，磁盘基线比对阶段按条目计数。
+    // 本页只放这一条进度行，扫描时通过 findPageProgressStrip(m_inlineHookPage) 取回。
+    auto* inlineHookProgressStrip = new ks::ui::InlineProgressStrip(m_inlineHookPage);
+    m_inlineHookLayout->addWidget(inlineHookProgressStrip);
+
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_inlineHookPage);
     m_inlineHookLayout->addWidget(splitter, 1);
 
@@ -2204,8 +2212,23 @@ void KernelDock::refreshInlineHooksAsync()
         ? m_inlineHookModuleEdit->text().trimmed()
         : QString();
 
+    // 页内进度：第 1 阶段 R0 扫描总量未知（忙碌滑块），第 2 阶段按返回条目逐条比对磁盘基线。
+    // inlineHookProgressStrip：本页唯一的进度行；页面尚未构建时为空，后续调用全部安全忽略。
+    ks::ui::InlineProgressStrip* const inlineHookProgressStrip =
+        ksword::kernel_progress::findPageProgressStrip(m_inlineHookPage);
+    // inlineHookProgressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t inlineHookProgressGeneration = ksword::kernel_progress::beginStripRun(
+        inlineHookProgressStrip,
+        QStringLiteral("正在扫描内核模块"),
+        0);
+    // inlineHookProgressRelay：工作线程侧节流投递器，分 2 个阶段。
+    ksword::kernel_progress::ThrottledProgressRelay inlineHookProgressRelay(
+        inlineHookProgressStrip,
+        inlineHookProgressGeneration,
+        2);
+
     QPointer<KernelDock> guardThis(this);
-    std::thread([guardThis, flags, moduleFilterText]() {
+    std::thread([guardThis, flags, moduleFilterText, inlineHookProgressRelay, inlineHookProgressGeneration]() mutable {
         std::vector<KernelInlineHookEntry> resultRows;
         QString errorText;
         std::uint32_t totalCount = 0U;
@@ -2213,6 +2236,8 @@ void KernelDock::refreshInlineHooksAsync()
         long lastStatus = 0;
         bool success = false;
 
+        // 第 1 阶段：一次 R0 扫描覆盖全部模块，期间没有可报告的计数。
+        inlineHookProgressRelay.report(0, 0, QStringLiteral("正在扫描内核模块"), 0);
         const ksword::ark::DriverClient driverClient;
         const ksword::ark::KernelInlineHookScanResult scanResult = driverClient.scanInlineHooks(
             flags,
@@ -2227,11 +2252,20 @@ void KernelDock::refreshInlineHooksAsync()
             moduleCount = scanResult.moduleCount;
             lastStatus = scanResult.lastStatus;
             resultRows.reserve(scanResult.entries.size());
+
+            // 第 2 阶段：逐条读取磁盘基线，进度按已比对条目数 / 返回条目总数显示。
+            const qint64 baselineTotal = static_cast<qint64>(scanResult.entries.size());
+            inlineHookProgressRelay.report(0, baselineTotal, QStringLiteral("正在比对磁盘基线"), 1);
             for (const ksword::ark::KernelInlineHookEntry& sourceEntry : scanResult.entries)
             {
                 KernelInlineHookEntry row = convertInlineHookEntry(sourceEntry);
                 applyDiskBaselineToInlineHookEntry(&row, modulePathMap, &diskFileCache);
                 resultRows.push_back(std::move(row));
+                inlineHookProgressRelay.report(
+                    static_cast<qint64>(resultRows.size()),
+                    baselineTotal,
+                    QStringLiteral("正在比对磁盘基线"),
+                    1);
             }
         }
         else
@@ -2241,7 +2275,14 @@ void KernelDock::refreshInlineHooksAsync()
                 .arg(friendlyKernelHookIoMessage(scanResult.io.message));
         }
 
-        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, totalCount, moduleCount, lastStatus, resultRows = std::move(resultRows)]() mutable {
+        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, totalCount, moduleCount, lastStatus, inlineHookProgressGeneration, resultRows = std::move(resultRows)]() mutable {
+            // 扫描结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            if (guardThis != nullptr)
+            {
+                ksword::kernel_progress::finishStripRun(
+                    ksword::kernel_progress::findPageProgressStrip(guardThis->m_inlineHookPage),
+                    inlineHookProgressGeneration);
+            }
             const auto deferredRows =
                 std::make_shared<std::vector<KernelInlineHookEntry>>(std::move(resultRows));
             auto commitResult = [guardThis, success, errorText, totalCount, moduleCount, lastStatus, deferredRows]() mutable

@@ -23,6 +23,10 @@ class QPushButton;
 class QSpinBox;
 class QTreeView;
 
+namespace ks::ui
+{
+    class InlineProgressStrip;
+}
 
 // KernelObjectDirectoryDeepTab
 // - 输入：用户在 UI 中提供根路径和最大递归深度。
@@ -81,4 +85,5 @@ private:
 
     std::atomic_bool m_refreshRunning{ false }; // m_refreshRunning：防止重复刷新。
     std::shared_ptr<const TreeSnapshot> m_treeSnapshot;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：工具栏下方的递归进度行（总量未知，阶段文字显示已枚举数量），可取消，跨多次刷新复用。
 };

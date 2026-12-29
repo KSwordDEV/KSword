@@ -81,6 +81,7 @@ namespace ks::ui
     class McpLocalBridge; // 显式启动的本地 MCP Qt 对象桥。
     class CommandExecutionPopup; // 前置声明：标题栏 CMD 命令选项弹层。
     class FeatureNavigator; // 前置声明：主窗口左侧常驻功能目录侧栏。
+    class SpotlightTour; // 前置声明：新手引导聚光灯组件（首次运行引导与列表页小引导）。
     struct UiSearchCommand; // 前置声明：全局搜索的命令条目（菜单项、状态按钮、术语、目录）。
     struct CommandExecutionOptions; // 前置声明：CMD 命令启动选项快照。
     class NotificationCardManager;
@@ -92,6 +93,7 @@ class QDialog;
 class QScreen;
 struct MainWindowShutdownServiceState;
 struct MainWindowMemoryQuitState;
+struct MainWindowFeatureTourState; // 前置声明：新手引导运行状态（定义见 MainWindow.FeatureTourState.h）。
 
 class MainWindow : public QMainWindow
 {
@@ -986,6 +988,41 @@ private:
     bool m_bugcheckDiagnosticsEntryRequestedForSession = false; // m_bugcheckDiagnosticsEntryRequestedForSession：用户本次操作是否已请求显示诊断入口。
     std::size_t m_nextDeferredDockIndex = 0;          // m_nextDeferredDockIndex：下一个待补载 Dock 队列索引。
     std::vector<ads::CDockWidget*> m_deferredDockLoadQueue; // m_deferredDockLoadQueue：显示后依次补载的 Dock 队列。
+
+    // ---------- 新手引导（实现见 MainWindow.FirstRunTour.cpp / MainWindow.ListPageTour.cpp） ----------
+    // initFeatureTours：创建引导状态与首次运行引导；非救援实例另装自动弹出与列表页检测钩子。
+    // 调用方式：构造函数末尾调用一次；菜单重播发现尚未创建时也会补调，重复调用直接返回。
+    void initFeatureTours();
+    // configureFirstRunTourSteps：组装首次运行引导的全部步骤；入参为引导对象，目标定位只读控件、不创建惰性页面。
+    void configureFirstRunTourSteps(ks::ui::SpotlightTour* firstRunTour);
+    // scheduleFirstRunTourAutoStart：延迟 delayMilliseconds 毫秒检查自动弹出；已排队时取较晚的时刻。
+    void scheduleFirstRunTourAutoStart(int delayMilliseconds);
+    // maybeAutoStartFirstRunTour：未看过、此刻安全且用户不忙时开始首次运行引导；否则等下次激活或有限重试。
+    void maybeAutoStartFirstRunTour();
+    // startFirstRunTour：开始首次运行引导；replay=true 表示从“选项 › 新手引导”重播（忽略已记录版本）。
+    void startFirstRunTour(bool replay);
+    // prepareWelcomeDockForFeatureTour：首页步骤前把欢迎页切到前面，并记下原页签。
+    void prepareWelcomeDockForFeatureTour();
+    // restoreDockAfterFeatureTour：引导结束或跳过后切回开始前的页签（只在确实切换过时执行）。
+    void restoreDockAfterFeatureTour();
+    // dismissTransientPanelsForFeatureTour：开始引导前收起搜索结果、CMD 选项与功能目录浮层。
+    void dismissTransientPanelsForFeatureTour();
+    // isFeatureTourAutoStartBlocked：键盘引导面板打开、按住鼠标、正在输入或浮层打开时返回 true。
+    bool isFeatureTourAutoStartBlocked() const;
+    // isAnyFeatureTourRunning：任一新手引导正在显示时返回 true。
+    bool isAnyFeatureTourRunning() const;
+    // scheduleListPageTourCheck：延迟检查列表页小引导；contentRetry=false 表示新的触发，会清零等待重试计数。
+    void scheduleListPageTourCheck(int delayMilliseconds, bool contentRetry = false);
+    // maybeStartListPageTour：进程列表、启动项或内核模块页可见且满足条件时开始列表页小引导。
+    void maybeStartListPageTour();
+    // findVisibleListPageFilterBar：在已创建的三个列表页里找当前可见的筛选标签；contentPendingOut 报告是否仍有页面在创建。
+    QWidget* findVisibleListPageFilterBar(bool* contentPendingOut);
+    // startListPageTour：围绕可见筛选标签所在页面开始列表页小引导（首次使用时创建引导对象）。
+    void startListPageTour(QWidget* filterBar);
+    // configureListPageTourSteps：按页面实际控件（筛选标签、判定列、说明条）组装列表页小引导步骤。
+    void configureListPageTourSteps(ks::ui::SpotlightTour* listPageTour, QWidget* filterBar);
+    // m_featureTourState：新手引导运行状态；保持为最后一个成员，析构时最先释放，异步回调随之失效。
+    std::shared_ptr<MainWindowFeatureTourState> m_featureTourState;
 };
 
 #endif // MAINWINDOW_H

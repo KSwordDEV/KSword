@@ -151,6 +151,15 @@ namespace
         grid->setRowMinimumHeight(0, 0);
         for (const GridEntry& entry : entries)
         {
+            // 嵌套子布局被 takeAt 取出时会失去父对象；用 addLayout 放回才能重新挂到网格下，
+            // 否则子布局内的显隐/尺寸变化不再通知分组重新排版。父对象仍在的异常情况保留原放回方式。
+            QLayout* nested = entry.item->layout();
+            if (nested != nullptr && nested->parent() == nullptr)
+            {
+                grid->addLayout(nested, entry.row + 1, entry.column, entry.rowSpan, entry.columnSpan,
+                    entry.item->alignment());
+                continue;
+            }
             grid->addItem(entry.item, entry.row + 1, entry.column, entry.rowSpan, entry.columnSpan,
                 entry.item->alignment());
         }

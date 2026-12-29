@@ -29,8 +29,9 @@
 // ============================================================
 
 #include "DiskEditorBackend.h"
+#include "DiskEditorTableMenu.h"
 #include "DiskFileSystemForensicsPanel.h"
-#include "DiskRangeTools.h"
+#include "DiskRangeToolsPanel.h"
 #include "DiskMapWidget.h"
 #include "DiskStructureParser.h"
 
@@ -109,13 +110,6 @@ namespace
     constexpr int kStructureColumnSeverity = 5;
     constexpr int kStructureColumnDetail = 6;
 
-    // 搜索结果表列索引：
-    // - offset 列携带绝对地址；
-    // - preview 列展示命中附近 HEX。
-    constexpr int kSearchColumnIndex = 0;
-    constexpr int kSearchColumnOffset = 1;
-    constexpr int kSearchColumnPreview = 2;
-
     // buildToolButtonStyle：
     // - 返回页面通用按钮样式；
     // - 与项目蓝色主题保持一致。
@@ -173,64 +167,9 @@ namespace
     // - 返回 0x0000... 文本。
     using ks::misc::diskeditor_detail::HexOffsetText;
 
-    void installDiskEditorTableCopyMenu(QTableView* table)
-    {
-        // installDiskEditorTableCopyMenu：
-        // - 输入：磁盘编辑器中的分区/结构/搜索结果表；
-        // - 处理：右键选中点击行，并把该行可见列复制为 TSV；
-        // - 返回：无。菜单仅复制分析结果，不执行读写扇区动作。
-        if (table == nullptr)
-        {
-            return;
-        }
-
-        table->setContextMenuPolicy(Qt::CustomContextMenu);
-        QObject::connect(table, &QTableView::customContextMenuRequested, table, [table](const QPoint& localPosition)
-        {
-            const QModelIndex clickedIndex = table->indexAt(localPosition);
-            if (clickedIndex.isValid())
-            {
-                table->setCurrentIndex(clickedIndex);
-            }
-
-            QMenu contextMenu(table);
-            contextMenu.setStyleSheet(KswordTheme::ContextMenuStyle());
-            QAction* copyRowAction = contextMenu.addAction(
-                QIcon(QStringLiteral(":/Icon/process_copy_row.svg")),
-                QStringLiteral("复制当前行"));
-            // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
-            ks::ui::SetTableContextActionRole(copyRowAction, ks::ui::TableContextActionRole::CopyRows);
-            copyRowAction->setEnabled(table->currentIndex().isValid());
-            if (contextMenu.exec(table->viewport()->mapToGlobal(localPosition)) != copyRowAction)
-            {
-                return;
-            }
-
-            QClipboard* clipboardObject = QGuiApplication::clipboard();
-            const int rowIndex = table->currentIndex().row();
-            if (clipboardObject == nullptr || rowIndex < 0 || rowIndex >= table->model()->rowCount())
-            {
-                return;
-            }
-
-            QStringList rowFields;
-            rowFields.reserve(table->model()->columnCount());
-            for (int columnIndex = 0; columnIndex < table->model()->columnCount(); ++columnIndex)
-            {
-                rowFields.push_back(table->model()->index(rowIndex, columnIndex).data().toString());
-            }
-            clipboardObject->setText(rowFields.join(QLatin1Char('\t')));
-        });
-    }
-
-    // bytesToPreviewText：
-    // - 把搜索结果预览字节转成短 HEX 文本；
-    // - bytes 为原始字节；
-    // - 返回空格分隔的大写 HEX。
-    QString bytesToPreviewText(const QByteArray& bytes)
-    {
-        return QString::fromLatin1(bytes.toHex(' ')).toUpper();
-    }
+    // installDiskEditorTableCopyMenu：分区/结构/卷/健康表共用的“复制当前行”菜单，
+    // 实现移到 DiskEditorTableMenu 模块，与“搜索/镜像/扫描”子页的命中表共用一份。
+    using ks::misc::diskeditor_detail::installDiskEditorTableCopyMenu;
 
     // createReadOnlyTable：
     // - 创建统一样式的只读表格；
@@ -628,172 +567,61 @@ namespace ks::misc
             parent);
         m_navigationTabs.add(kDiskEditorTabNavigation[3], m_advancedTabs, fileSystemForensicsPanel, QIcon(QStringLiteral(":/Icon/disk_volume.svg")));
 
-        QWidget* toolPage = new QWidget(parent);
-        QVBoxLayout* toolLayout = new QVBoxLayout(toolPage);
-        // 内层参数工作区已有 16px 留白，不再额外叠加工具页边距。
-        toolLayout->setContentsMargins(0, 0, 0, 0);
-        // 工具页先选范围、再执行，分区间距大于区内行距。
-        toolLayout->setSpacing(16);
-
-        // 范围操作是参数工具，磁盘目录/十六进制主工作区仍保留原来的浏览布局。
-        auto* workspace = new ks::ui::ParameterWorkspace(toolPage, 460);
-        workspace->useWideParameterLayout(60);
-        toolLayout->addWidget(workspace, 1);
-
-        QGroupBox* rangeGroup = new QGroupBox(QStringLiteral("范围与文件"), toolPage);
-        ks::ui::StylePrimaryGroup(rangeGroup);
-        QGridLayout* rangeLayout = new QGridLayout(rangeGroup);
-        m_toolOffsetEdit = new QLineEdit(rangeGroup);
-        m_toolOffsetEdit->setText(QStringLiteral("0x0000000000000000"));
-        ks::ui::StyleStandaloneInput(m_toolOffsetEdit);
-        m_toolLengthEdit = new QLineEdit(rangeGroup);
-        m_toolLengthEdit->setText(QStringLiteral("0x100000"));
-        ks::ui::StyleStandaloneInput(m_toolLengthEdit);
-        m_toolFileEdit = new QLineEdit(rangeGroup);
-        m_toolFileEdit->setPlaceholderText(QStringLiteral("镜像导出/导入/对比文件路径"));
-        ks::ui::StyleStandaloneInput(m_toolFileEdit);
-        m_toolUseSelectionButton = new QPushButton(QStringLiteral("填入当前范围"), rangeGroup);
-        m_toolUsePartitionButton = new QPushButton(QStringLiteral("填入所选分区"), rangeGroup);
-        m_toolUseSelectionButton->setToolTip(QStringLiteral("用当前读取/选中的范围填入下方工具的偏移和长度"));
-        m_toolUsePartitionButton->setToolTip(QStringLiteral("用当前所选分区的范围填入下方工具的偏移和长度"));
-        m_toolBrowseOpenButton = new QPushButton(QStringLiteral("选择输入文件…"), rangeGroup);
-        m_toolBrowseSaveButton = new QPushButton(QStringLiteral("选择保存位置…"), rangeGroup);
-        for (QPushButton* button : { m_toolUseSelectionButton, m_toolUsePartitionButton, m_toolBrowseOpenButton, m_toolBrowseSaveButton })
-        {
-            button->setStyleSheet(buildToolButtonStyle());
-        }
-        rangeLayout->addWidget(new QLabel(QStringLiteral("偏移"), rangeGroup), 0, 0);
-        rangeLayout->addWidget(m_toolOffsetEdit, 0, 1);
-        rangeLayout->addWidget(new QLabel(QStringLiteral("长度"), rangeGroup), 1, 0);
-        rangeLayout->addWidget(m_toolLengthEdit, 1, 1);
-        rangeLayout->addWidget(m_toolUseSelectionButton, 2, 0);
-        rangeLayout->addWidget(m_toolUsePartitionButton, 2, 1);
-        rangeLayout->addWidget(new QLabel(QStringLiteral("文件"), rangeGroup), 3, 0);
-        rangeLayout->addWidget(m_toolFileEdit, 3, 1);
-        rangeLayout->addWidget(m_toolBrowseOpenButton, 4, 0);
-        rangeLayout->addWidget(m_toolBrowseSaveButton, 4, 1);
-        rangeLayout->setColumnStretch(1, 1);
-        // 范围表单保留栅格和路径输入语义，统一其单行控件尺寸。
-        rangeLayout->setHorizontalSpacing(8);
-        rangeLayout->setVerticalSpacing(8);
-        for (QWidget* control : QList<QWidget*>{ m_toolOffsetEdit, m_toolLengthEdit, m_toolFileEdit,
-            m_toolUseSelectionButton, m_toolUsePartitionButton, m_toolBrowseOpenButton, m_toolBrowseSaveButton })
-        {
-            ks::ui::NormalizeToolbarControl(control);
-        }
-        ks::ui::StyleParameterSection(rangeGroup);
-        workspace->parameters()->addWidget(rangeGroup);
-
-        QGroupBox* actionGroup = new QGroupBox(QStringLiteral("范围操作"), toolPage);
-        ks::ui::StylePrimaryGroup(actionGroup);
-        QGridLayout* actionLayout = new QGridLayout(actionGroup);
-        m_searchPatternEdit = new QLineEdit(actionGroup);
-        m_searchPatternEdit->setPlaceholderText(QStringLiteral("搜索：AA BB ?? 或 ASCII/UTF-16 文本"));
-        ks::ui::StyleStandaloneInput(m_searchPatternEdit);
-        m_searchModeCombo = new QComboBox(actionGroup);
-        m_searchModeCombo->addItem(QStringLiteral("HEX 字节/??通配"), static_cast<int>(DiskSearchPatternMode::HexBytes));
-        m_searchModeCombo->addItem(QStringLiteral("ASCII 文本"), static_cast<int>(DiskSearchPatternMode::AsciiText));
-        m_searchModeCombo->addItem(QStringLiteral("UTF-16 文本"), static_cast<int>(DiskSearchPatternMode::Utf16Text));
-        ks::ui::StylePrimaryCombo(m_searchModeCombo);
-        m_hashAlgorithmCombo = new QComboBox(actionGroup);
-        m_hashAlgorithmCombo->addItem(QStringLiteral("SHA-256"), static_cast<int>(QCryptographicHash::Sha256));
-        m_hashAlgorithmCombo->addItem(QStringLiteral("SHA-1"), static_cast<int>(QCryptographicHash::Sha1));
-        m_hashAlgorithmCombo->addItem(QStringLiteral("MD5"), static_cast<int>(QCryptographicHash::Md5));
-        ks::ui::StylePrimaryCombo(m_hashAlgorithmCombo);
-        m_maxResultSpin = new QSpinBox(actionGroup);
-        m_maxResultSpin->setRange(1, 10000);
-        m_maxResultSpin->setValue(512);
-        ks::ui::StyleStandaloneInput(m_maxResultSpin);
-        m_scanBlockSpin = new QSpinBox(actionGroup);
-        m_scanBlockSpin->setRange(512, 8 * 1024 * 1024);
-        m_scanBlockSpin->setSingleStep(4096);
-        m_scanBlockSpin->setValue(1024 * 1024);
-        m_scanBlockSpin->setSuffix(QStringLiteral(" B"));
-        ks::ui::StyleStandaloneInput(m_scanBlockSpin);
-        m_searchButton = new QPushButton(QStringLiteral("搜索"), actionGroup);
-        m_hashButton = new QPushButton(QStringLiteral("计算哈希"), actionGroup);
-        m_exportButton = new QPushButton(QStringLiteral("导出镜像"), actionGroup);
-        m_importButton = new QPushButton(QStringLiteral("导入写盘"), actionGroup);
-        m_compareButton = new QPushButton(QStringLiteral("对比文件"), actionGroup);
-        m_scanButton = new QPushButton(QStringLiteral("坏道扫描"), actionGroup);
-        m_hashButton->setToolTip(QStringLiteral("计算所选磁盘区间的哈希值，用于校验数据一致性"));
-        m_importButton->setToolTip(QStringLiteral("把外部文件的内容写入磁盘指定位置（会覆盖原有数据，操作危险）"));
-        m_scanButton->setToolTip(QStringLiteral("按块顺序读取所选磁盘范围，检测可读性与坏道"));
-        m_maxResultSpin->setToolTip(QStringLiteral("搜索结果最多保留的条数，超出后停止记录"));
-        m_scanBlockSpin->setToolTip(QStringLiteral("每次读取的块大小；块越大速度越快，定位坏道的位置越粗"));
-        for (QPushButton* button : { m_searchButton, m_hashButton, m_exportButton, m_importButton, m_compareButton, m_scanButton })
-        {
-            button->setStyleSheet(buildToolButtonStyle());
-        }
-        m_importButton->setIcon(QIcon(QStringLiteral(":/Icon/disk_warning.svg")));
-        ks::ui::ApplyFlatButtonTheme(m_importButton, ks::ui::FlatButtonTone::Danger,
-            ks::ui::FlatButtonAppearance::Solid);
-        actionLayout->addWidget(new QLabel(QStringLiteral("搜索"), actionGroup), 0, 0);
-        actionLayout->addWidget(m_searchPatternEdit, 0, 1);
-        actionLayout->addWidget(m_searchModeCombo, 1, 0);
-        actionLayout->addWidget(m_searchButton, 1, 1);
-        actionLayout->addWidget(new QLabel(QStringLiteral("哈希"), actionGroup), 2, 0);
-        actionLayout->addWidget(m_hashAlgorithmCombo, 2, 1);
-        actionLayout->addWidget(m_hashButton, 3, 0, 1, 2);
-        actionLayout->addWidget(m_exportButton, 4, 0);
-        actionLayout->addWidget(m_compareButton, 4, 1);
-        actionLayout->addWidget(m_importButton, 5, 0, 1, 2);
-        actionLayout->addWidget(new QLabel(QStringLiteral("结果上限/块大小"), actionGroup), 6, 0, 1, 2);
-        actionLayout->addWidget(m_maxResultSpin, 7, 0);
-        actionLayout->addWidget(m_scanBlockSpin, 7, 1);
-        actionLayout->addWidget(m_scanButton, 8, 0, 1, 2);
-        actionLayout->setColumnStretch(1, 1);
-        // 扫描模式/字节模式仍是业务输入，不改成表格过滤框。
-        actionLayout->setHorizontalSpacing(8);
-        actionLayout->setVerticalSpacing(8);
-        for (QWidget* control : QList<QWidget*>{ m_searchPatternEdit, m_searchModeCombo, m_hashAlgorithmCombo,
-            m_maxResultSpin, m_scanBlockSpin, m_searchButton, m_hashButton, m_exportButton, m_importButton,
-            m_compareButton, m_scanButton })
-        {
-            ks::ui::NormalizeToolbarControl(control);
-        }
-        ks::ui::StyleParameterSection(actionGroup);
-        workspace->parameters()->addWidget(actionGroup);
-
-        m_searchResultTable = new ks::ui::TableActionTableView(toolPage);
-        using SearchModel = ks::ui::FlatTableModel<DiskSearchDisplayRow>;
-        m_searchResultModel = new SearchModel({
-            {QStringLiteral("#")}, {QStringLiteral("命中偏移")}, {QStringLiteral("预览 HEX")}},
-            [](const DiskSearchDisplayRow& row, const int column, const int role) -> QVariant
-            {
-                if (column == kSearchColumnOffset && role == Qt::UserRole)
-                    return QVariant::fromValue<qulonglong>(row.hit.offsetBytes);
-                if (role != Qt::DisplayRole) return {};
-                switch (column)
-                {
-                case kSearchColumnIndex: return QString::number(row.ordinal);
-                case kSearchColumnOffset: return HexOffsetText(row.hit.offsetBytes);
-                case kSearchColumnPreview: return bytesToPreviewText(row.hit.preview);
-                default: return {};
-                }
-            }, m_searchResultTable);
-        auto* searchProxy = new QSortFilterProxyModel(m_searchResultTable);
-        searchProxy->setSourceModel(m_searchResultModel);
-        m_searchResultTable->setModel(searchProxy);
-        m_searchResultTable->setSelectionBehavior(QAbstractItemView::SelectRows);
-        m_searchResultTable->setSelectionMode(QAbstractItemView::SingleSelection);
-        m_searchResultTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        m_searchResultTable->setAlternatingRowColors(true);
-        m_searchResultTable->verticalHeader()->setVisible(false);
-        m_searchResultTable->horizontalHeader()->setStretchLastSection(true);
-        m_searchResultTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-        m_searchResultTable->setSortingEnabled(true);
-        m_searchResultTable->sortByColumn(-1, Qt::AscendingOrder);
-        ks::ui::ApplyTablePresentation(m_searchResultTable);
-        installDiskEditorTableCopyMenu(m_searchResultTable);
-        // 字节搜索命中结果保留复制导出，收拢无关现场快照。
-        ks::ui::SetTableActionBarMode(m_searchResultTable, ks::ui::TableActionBarMode::Compact);
-        workspace->results()->addWidget(m_searchResultTable, 1);
-        ks::ui::ArrangeParameterColumns(workspace->parameters(),
-            { rangeGroup }, { actionGroup }, 300);
-        workspace->finish();
+        // “搜索/镜像/扫描”子页：参数页、执行、进度与结果都在独立模块中，导航描述符保持不变。
+        QWidget* toolPage = createRangeToolsPanel(parent);
         m_navigationTabs.add(kDiskEditorTabNavigation[4], m_advancedTabs, toolPage, QIcon(QStringLiteral(":/Icon/disk_tools.svg")));
+    }
 
+    QWidget* DiskEditorTab::createRangeToolsPanel(QWidget* parent)
+    {
+        // 宿主回调：子页通过它们读取当前磁盘/分区/读取范围，并共用本页的忙碌状态、日志与状态栏。
+        DiskRangeToolsHost host;
+        host.currentDisk = [this]() { return currentDisk(); };
+        host.currentPartition = [this]() { return currentPartition(); };
+        host.currentReadRange = [this]() -> std::pair<std::uint64_t, std::uint64_t>
+        {
+            // 与拆分前相同：顶部偏移无效时回退到已加载缓冲的起点，长度取读取长度。
+            std::uint64_t offset = 0;
+            if (!parseAddressText(m_offsetEdit->text(), offset))
+            {
+                offset = m_loadedBaseOffset;
+            }
+            return { offset, static_cast<std::uint64_t>(m_lengthSpin->value()) };
+        };
+        host.readOnlyProtected = [this]() { return m_readOnlyCheck->isChecked(); };
+        host.requireSectorAligned = [this]() { return m_requireAlignedCheck->isChecked(); };
+
+        // 忙碌状态：与读取/写回/刷新共用 m_busy，任一后台任务进行时其它入口禁用。
+        host.tryBeginBusy = [this]()
+        {
+            if (m_busy)
+            {
+                return false;
+            }
+            m_busy = true;
+            setControlsEnabledForBusy(true);
+            return true;
+        };
+        host.endBusy = [this]()
+        {
+            m_busy = false;
+            setControlsEnabledForBusy(false);
+        };
+
+        // 日志、状态栏、跳转读取与写盘后的结构刷新。
+        host.appendLog = [this](const QString& message) { appendLog(message); };
+        host.setStatus = [this](const QString& text) { m_statusLabel->setText(text); };
+        host.jumpToOffset = [this](const std::uint64_t absoluteOffset)
+        {
+            m_offsetEdit->setText(HexOffsetText(absoluteOffset));
+            readCurrentRangeAsync(QStringLiteral("搜索结果跳转读取"));
+        };
+        host.refreshStructureAfterWrite = [this]()
+        {
+            refreshStructureReportAsync(QStringLiteral("导入后刷新结构解析"));
+        };
+        m_rangeToolsPanel = new DiskRangeToolsPanel(std::move(host), parent);
+        return m_rangeToolsPanel;
     }
 
     void DiskEditorTab::initializeConnections()
@@ -894,9 +722,10 @@ namespace ks::misc
             {
                 m_writeButton->setEnabled(!checked && !m_busy && hasWritableCapture());
             }
-            if (m_importButton != nullptr)
+            if (m_rangeToolsPanel != nullptr)
             {
-                m_importButton->setEnabled(!checked && !m_busy);
+                // 子页据此刷新“导入写盘”的确认勾选与危险按钮可用状态。
+                m_rangeToolsPanel->setReadOnlyProtection(checked);
             }
             appendLog(checked
                 ? QStringLiteral("只读保护已开启，HEX 编辑和写回被禁用。")
@@ -948,74 +777,7 @@ namespace ks::misc
             m_offsetEdit->setText(HexOffsetText(offset));
             readCurrentRangeAsync(QStringLiteral("卷映射跳转读取"));
         });
-
-        ks::ui::InstallKeyboardItemActivation(m_searchResultTable);
-        connect(m_searchResultTable, &QTableView::doubleClicked, this,
-            [this](const QModelIndex& index)
-            {
-                QModelIndex source = index;
-                while (source.isValid() && source.model() != m_searchResultModel)
-                {
-                    const auto* proxy = qobject_cast<const QAbstractProxyModel*>(source.model());
-                    if (proxy == nullptr) return;
-                    source = proxy->mapToSource(source);
-                }
-                const DiskSearchDisplayRow* hit = source.isValid()
-                    && source.model() == m_searchResultModel ? m_searchResultModel->rowAt(source.row()) : nullptr;
-                if (hit == nullptr) return;
-                m_offsetEdit->setText(HexOffsetText(hit->hit.offsetBytes));
-                readCurrentRangeAsync(QStringLiteral("搜索结果跳转读取"));
-            });
-
-        connect(m_toolUseSelectionButton, &QPushButton::clicked, this, [this]()
-        {
-            updateToolRangeFromSelection(false);
-        });
-
-        connect(m_toolUsePartitionButton, &QPushButton::clicked, this, [this]()
-        {
-            updateToolRangeFromSelection(true);
-        });
-
-        connect(m_toolBrowseOpenButton, &QPushButton::clicked, this, [this]()
-        {
-            browseToolFile(false);
-        });
-
-        connect(m_toolBrowseSaveButton, &QPushButton::clicked, this, [this]()
-        {
-            browseToolFile(true);
-        });
-
-        connect(m_searchButton, &QPushButton::clicked, this, [this]()
-        {
-            runSearchAsync();
-        });
-
-        connect(m_hashButton, &QPushButton::clicked, this, [this]()
-        {
-            runHashAsync();
-        });
-
-        connect(m_exportButton, &QPushButton::clicked, this, [this]()
-        {
-            runExportAsync();
-        });
-
-        connect(m_importButton, &QPushButton::clicked, this, [this]()
-        {
-            runImportAsync();
-        });
-
-        connect(m_compareButton, &QPushButton::clicked, this, [this]()
-        {
-            runCompareAsync();
-        });
-
-        connect(m_scanButton, &QPushButton::clicked, this, [this]()
-        {
-            runScanAsync();
-        });
+        // “搜索/镜像/扫描”子页的按钮、命中表跳转等连接由 DiskRangeToolsPanel 自己完成。
     }
 
     void DiskEditorTab::refreshDiskListAsync(const bool forceRefresh)
@@ -1613,460 +1375,6 @@ namespace ks::misc
         m_healthTable->resizeColumnsToContents();
     }
 
-    void DiskEditorTab::runSearchAsync()
-    {
-        const DiskDeviceInfo* disk = currentDisk();
-        if (disk == nullptr)
-        {
-            appendLog(QStringLiteral("搜索失败：未选择磁盘。"));
-            return;
-        }
-        if (m_busy)
-        {
-            appendLog(QStringLiteral("搜索请求被忽略：当前已有后台任务。"));
-            return;
-        }
-
-        std::uint64_t offset = 0;
-        std::uint64_t length = 0;
-        if (!parseToolRange(offset, length))
-        {
-            return;
-        }
-        if (m_searchPatternEdit->text().trimmed().isEmpty())
-        {
-            QMessageBox::warning(this, QStringLiteral("磁盘搜索"), QStringLiteral("搜索模式为空。"));
-            return;
-        }
-
-        const QString devicePath = disk->devicePath;
-        const QString patternText = m_searchPatternEdit->text();
-        const auto mode = static_cast<DiskSearchPatternMode>(m_searchModeCombo->currentData().toInt());
-        const int maxResults = m_maxResultSpin->value();
-        m_busy = true;
-        setControlsEnabledForBusy(true);
-        m_searchResultModel->clearRows();
-        m_statusLabel->setText(QStringLiteral("状态：正在搜索磁盘范围..."));
-        appendLog(QStringLiteral("开始搜索：offset=%1 length=%2 pattern=%3")
-            .arg(HexOffsetText(offset))
-            .arg(DiskEditorBackend::formatBytes(length))
-            .arg(patternText));
-
-        QPointer<DiskEditorTab> safeThis(this);
-        std::thread([safeThis, devicePath, offset, length, patternText, mode, maxResults]()
-        {
-            DiskRangeTaskResult result = DiskRangeTools::searchRange(
-                devicePath,
-                offset,
-                length,
-                patternText,
-                mode,
-                maxResults);
-            if (safeThis.isNull())
-            {
-                return;
-            }
-            QMetaObject::invokeMethod(
-                safeThis.data(),
-                [safeThis, result = std::move(result)]() mutable
-                {
-                    if (!safeThis.isNull())
-                    {
-                        safeThis->applyRangeTaskResult(QStringLiteral("搜索"), std::move(result));
-                    }
-                },
-                Qt::QueuedConnection);
-        }).detach();
-    }
-
-    void DiskEditorTab::runHashAsync()
-    {
-        const DiskDeviceInfo* disk = currentDisk();
-        if (disk == nullptr)
-        {
-            appendLog(QStringLiteral("哈希失败：未选择磁盘。"));
-            return;
-        }
-        if (m_busy)
-        {
-            appendLog(QStringLiteral("哈希请求被忽略：当前已有后台任务。"));
-            return;
-        }
-
-        std::uint64_t offset = 0;
-        std::uint64_t length = 0;
-        if (!parseToolRange(offset, length))
-        {
-            return;
-        }
-
-        const QString devicePath = disk->devicePath;
-        const auto algorithm = static_cast<QCryptographicHash::Algorithm>(m_hashAlgorithmCombo->currentData().toInt());
-        m_busy = true;
-        setControlsEnabledForBusy(true);
-        m_statusLabel->setText(QStringLiteral("状态：正在计算范围哈希..."));
-        appendLog(QStringLiteral("开始哈希：offset=%1 length=%2 algorithm=%3")
-            .arg(HexOffsetText(offset))
-            .arg(DiskEditorBackend::formatBytes(length))
-            .arg(m_hashAlgorithmCombo->currentText()));
-
-        QPointer<DiskEditorTab> safeThis(this);
-        std::thread([safeThis, devicePath, offset, length, algorithm]()
-        {
-            DiskRangeTaskResult result = DiskRangeTools::hashRange(devicePath, offset, length, algorithm);
-            if (safeThis.isNull())
-            {
-                return;
-            }
-            QMetaObject::invokeMethod(
-                safeThis.data(),
-                [safeThis, result = std::move(result)]() mutable
-                {
-                    if (!safeThis.isNull())
-                    {
-                        safeThis->applyRangeTaskResult(QStringLiteral("哈希"), std::move(result));
-                    }
-                },
-                Qt::QueuedConnection);
-        }).detach();
-    }
-
-    void DiskEditorTab::runExportAsync()
-    {
-        const DiskDeviceInfo* disk = currentDisk();
-        if (disk == nullptr)
-        {
-            appendLog(QStringLiteral("导出失败：未选择磁盘。"));
-            return;
-        }
-        if (m_busy)
-        {
-            appendLog(QStringLiteral("导出请求被忽略：当前已有后台任务。"));
-            return;
-        }
-
-        std::uint64_t offset = 0;
-        std::uint64_t length = 0;
-        if (!parseToolRange(offset, length))
-        {
-            return;
-        }
-        const QString filePath = m_toolFileEdit->text().trimmed();
-        if (filePath.isEmpty())
-        {
-            QMessageBox::warning(this, QStringLiteral("镜像导出"), QStringLiteral("请先选择导出文件路径。"));
-            return;
-        }
-
-        const QString devicePath = disk->devicePath;
-        m_busy = true;
-        setControlsEnabledForBusy(true);
-        m_statusLabel->setText(QStringLiteral("状态：正在导出镜像片段..."));
-        appendLog(QStringLiteral("开始导出：offset=%1 length=%2 file=%3")
-            .arg(HexOffsetText(offset))
-            .arg(DiskEditorBackend::formatBytes(length))
-            .arg(filePath));
-
-        QPointer<DiskEditorTab> safeThis(this);
-        std::thread([safeThis, devicePath, offset, length, filePath]()
-        {
-            DiskRangeTaskResult result = DiskRangeTools::exportRangeToFile(devicePath, offset, length, filePath);
-            if (safeThis.isNull())
-            {
-                return;
-            }
-            QMetaObject::invokeMethod(
-                safeThis.data(),
-                [safeThis, result = std::move(result)]() mutable
-                {
-                    if (!safeThis.isNull())
-                    {
-                        safeThis->applyRangeTaskResult(QStringLiteral("导出"), std::move(result));
-                    }
-                },
-                Qt::QueuedConnection);
-        }).detach();
-    }
-
-    void DiskEditorTab::runImportAsync()
-    {
-        const DiskDeviceInfo* disk = currentDisk();
-        if (disk == nullptr)
-        {
-            appendLog(QStringLiteral("导入失败：未选择磁盘。"));
-            return;
-        }
-        if (m_busy)
-        {
-            appendLog(QStringLiteral("导入请求被忽略：当前已有后台任务。"));
-            return;
-        }
-        if (m_readOnlyCheck->isChecked())
-        {
-            QMessageBox::information(this, QStringLiteral("镜像导入"), QStringLiteral("只读保护已开启，请先关闭只读保护。"));
-            return;
-        }
-
-        std::uint64_t offset = 0;
-        std::uint64_t ignoredLength = 0;
-        if (!parseToolRange(offset, ignoredLength))
-        {
-            return;
-        }
-        const QString filePath = m_toolFileEdit->text().trimmed();
-        if (filePath.isEmpty())
-        {
-            QMessageBox::warning(this, QStringLiteral("镜像导入"), QStringLiteral("请先选择导入文件。"));
-            return;
-        }
-
-        if (!ks::settings::dangerousActionConfirmationsSuppressed())
-        {
-            // 确认改为直接点击：不再要求输入确认短语，默认聚焦“否”避免误触。
-            const auto importDecision = QMessageBox::warning(
-                this,
-                QStringLiteral("确认导入写盘"),
-                QStringLiteral("该操作会把文件直接写入 %1 @ %2，覆盖原有数据且不可撤销。\n文件：%3\n\n确认写入？")
-                    .arg(disk->devicePath)
-                    .arg(HexOffsetText(offset))
-                    .arg(filePath),
-                QMessageBox::Yes | QMessageBox::No,
-                QMessageBox::No);
-            if (importDecision != QMessageBox::Yes)
-            {
-                appendLog(QStringLiteral("导入已取消：用户在确认中选择了否。"));
-                return;
-            }
-        }
-        else
-        {
-            appendLog(QStringLiteral(
-                "高风险提示：重复危险确认已关闭；镜像导入仍可能破坏分区表、文件系统或启动数据。"));
-        }
-
-        const QString devicePath = disk->devicePath;
-        const std::uint32_t bytesPerSector = disk->bytesPerSector;
-        const bool requireAligned = m_requireAlignedCheck->isChecked();
-        m_busy = true;
-        setControlsEnabledForBusy(true);
-        m_statusLabel->setText(QStringLiteral("状态：正在导入文件到磁盘..."));
-        appendLog(QStringLiteral("开始导入：offset=%1 file=%2").arg(HexOffsetText(offset), filePath));
-
-        QPointer<DiskEditorTab> safeThis(this);
-        std::thread([safeThis, devicePath, offset, filePath, bytesPerSector, requireAligned]()
-        {
-            DiskRangeTaskResult result = DiskRangeTools::importFileToRange(
-                devicePath,
-                offset,
-                filePath,
-                bytesPerSector,
-                requireAligned);
-            if (safeThis.isNull())
-            {
-                return;
-            }
-            QMetaObject::invokeMethod(
-                safeThis.data(),
-                [safeThis, result = std::move(result)]() mutable
-                {
-                    if (!safeThis.isNull())
-                    {
-                        safeThis->applyRangeTaskResult(QStringLiteral("导入"), std::move(result));
-                    }
-                },
-                Qt::QueuedConnection);
-        }).detach();
-    }
-
-    void DiskEditorTab::runCompareAsync()
-    {
-        const DiskDeviceInfo* disk = currentDisk();
-        if (disk == nullptr)
-        {
-            appendLog(QStringLiteral("对比失败：未选择磁盘。"));
-            return;
-        }
-        if (m_busy)
-        {
-            appendLog(QStringLiteral("对比请求被忽略：当前已有后台任务。"));
-            return;
-        }
-
-        std::uint64_t offset = 0;
-        std::uint64_t length = 0;
-        if (!parseToolRange(offset, length))
-        {
-            return;
-        }
-        const QString filePath = m_toolFileEdit->text().trimmed();
-        if (filePath.isEmpty())
-        {
-            QMessageBox::warning(this, QStringLiteral("文件对比"), QStringLiteral("请先选择对比文件。"));
-            return;
-        }
-
-        const QString devicePath = disk->devicePath;
-        const int maxDifferences = m_maxResultSpin->value();
-        m_busy = true;
-        setControlsEnabledForBusy(true);
-        m_statusLabel->setText(QStringLiteral("状态：正在对比磁盘范围和文件..."));
-        appendLog(QStringLiteral("开始对比：offset=%1 length=%2 file=%3")
-            .arg(HexOffsetText(offset))
-            .arg(DiskEditorBackend::formatBytes(length))
-            .arg(filePath));
-
-        QPointer<DiskEditorTab> safeThis(this);
-        std::thread([safeThis, devicePath, offset, length, filePath, maxDifferences]()
-        {
-            DiskRangeTaskResult result = DiskRangeTools::compareRangeWithFile(
-                devicePath,
-                offset,
-                length,
-                filePath,
-                maxDifferences);
-            if (safeThis.isNull())
-            {
-                return;
-            }
-            QMetaObject::invokeMethod(
-                safeThis.data(),
-                [safeThis, result = std::move(result)]() mutable
-                {
-                    if (!safeThis.isNull())
-                    {
-                        safeThis->applyRangeTaskResult(QStringLiteral("对比"), std::move(result));
-                    }
-                },
-                Qt::QueuedConnection);
-        }).detach();
-    }
-
-    void DiskEditorTab::runScanAsync()
-    {
-        const DiskDeviceInfo* disk = currentDisk();
-        if (disk == nullptr)
-        {
-            appendLog(QStringLiteral("坏道扫描失败：未选择磁盘。"));
-            return;
-        }
-        if (m_busy)
-        {
-            appendLog(QStringLiteral("坏道扫描请求被忽略：当前已有后台任务。"));
-            return;
-        }
-
-        std::uint64_t offset = 0;
-        std::uint64_t length = 0;
-        if (!parseToolRange(offset, length))
-        {
-            return;
-        }
-
-        const QString devicePath = disk->devicePath;
-        const std::uint32_t blockBytes = static_cast<std::uint32_t>(m_scanBlockSpin->value());
-        m_busy = true;
-        setControlsEnabledForBusy(true);
-        m_statusLabel->setText(QStringLiteral("状态：正在坏道扫描..."));
-        appendLog(QStringLiteral("开始坏道扫描：offset=%1 length=%2 block=%3")
-            .arg(HexOffsetText(offset))
-            .arg(DiskEditorBackend::formatBytes(length))
-            .arg(blockBytes));
-
-        QPointer<DiskEditorTab> safeThis(this);
-        std::thread([safeThis, devicePath, offset, length, blockBytes]()
-        {
-            DiskRangeTaskResult result = DiskRangeTools::scanReadableBlocks(
-                devicePath,
-                offset,
-                length,
-                blockBytes);
-            if (safeThis.isNull())
-            {
-                return;
-            }
-            QMetaObject::invokeMethod(
-                safeThis.data(),
-                [safeThis, result = std::move(result)]() mutable
-                {
-                    if (!safeThis.isNull())
-                    {
-                        safeThis->applyRangeTaskResult(QStringLiteral("坏道扫描"), std::move(result));
-                    }
-                },
-                Qt::QueuedConnection);
-        }).detach();
-    }
-
-    void DiskEditorTab::applyRangeTaskResult(const QString& taskName, DiskRangeTaskResult result)
-    {
-        if (taskName == QStringLiteral("搜索") &&
-            ks::ui::IsTableUiCommitBlockedByContextMenu({m_searchResultTable}))
-        {
-            const QPointer<DiskEditorTab> safeThis(this);
-            ks::ui::DeferTableUiCommitIfContextMenuOpen(
-                this,
-                QStringLiteral("disk-editor-search-result-apply"),
-                {m_searchResultTable},
-                [safeThis, taskName, result = std::move(result)]() mutable
-                {
-                    if (!safeThis.isNull())
-                    {
-                        safeThis->applyRangeTaskResult(
-                            taskName,
-                            std::move(result));
-                    }
-                });
-            return;
-        }
-
-        if (!result.errorText.isEmpty())
-        {
-            // privilegePromptHandled：避免提权提示后紧接着显示相互冲突的旧失败框。
-            const bool privilegePromptHandled =
-                ks::ui::promptForPrivilegeFailure(this, taskName, result.errorText);
-            appendLog(QStringLiteral("%1失败：%2").arg(taskName, result.errorText));
-            m_statusLabel->setText(QStringLiteral("状态：%1失败：%2").arg(taskName, result.errorText));
-            if (!privilegePromptHandled)
-            {
-                QMessageBox::warning(
-                    this,
-                    QStringLiteral("磁盘工具"),
-                    QStringLiteral("%1失败：%2").arg(taskName, result.errorText));
-            }
-        }
-        else
-        {
-            appendLog(QStringLiteral("%1：%2").arg(taskName, result.summary));
-            for (const QString& line : result.detailLines)
-            {
-                appendLog(QStringLiteral("%1明细：%2").arg(taskName, line));
-            }
-            m_statusLabel->setText(QStringLiteral("状态：%1").arg(result.summary));
-        }
-
-        if (taskName == QStringLiteral("搜索") && m_searchResultTable != nullptr)
-        {
-            std::vector<DiskSearchDisplayRow> rows;
-            rows.reserve(result.searchResults.size());
-            for (std::size_t index = 0; index < result.searchResults.size(); ++index)
-            {
-                rows.push_back({index + 1, std::move(result.searchResults[index])});
-            }
-            m_searchResultModel->setRows(std::move(rows));
-        }
-
-        if (taskName == QStringLiteral("导入") && result.success)
-        {
-            m_busy = false;
-            setControlsEnabledForBusy(false);
-            refreshStructureReportAsync(QStringLiteral("导入后刷新结构解析"));
-            return;
-        }
-
-        m_busy = false;
-        setControlsEnabledForBusy(false);
-    }
-
     void DiskEditorTab::updateDirtyState(const bool dirty)
     {
         m_dirty = dirty;
@@ -2101,80 +1409,6 @@ namespace ks::misc
         case DiskStructureSeverity::Info: break;
         }
         return QStringLiteral("信息");
-    }
-
-    void DiskEditorTab::updateToolRangeFromSelection(const bool usePartitionRange)
-    {
-        if (usePartitionRange)
-        {
-            const DiskPartitionInfo* partition = currentPartition();
-            if (partition == nullptr)
-            {
-                appendLog(QStringLiteral("无法同步工具范围：未选择分区。"));
-                return;
-            }
-            m_toolOffsetEdit->setText(HexOffsetText(partition->offsetBytes));
-            m_toolLengthEdit->setText(HexOffsetText(partition->lengthBytes));
-            appendLog(QStringLiteral("工具范围已设置为当前分区：%1 + %2。")
-                .arg(HexOffsetText(partition->offsetBytes))
-                .arg(DiskEditorBackend::formatBytes(partition->lengthBytes)));
-            return;
-        }
-
-        std::uint64_t offset = 0;
-        if (!parseAddressText(m_offsetEdit->text(), offset))
-        {
-            offset = m_loadedBaseOffset;
-        }
-        m_toolOffsetEdit->setText(HexOffsetText(offset));
-        m_toolLengthEdit->setText(HexOffsetText(static_cast<std::uint64_t>(m_lengthSpin->value())));
-        appendLog(QStringLiteral("工具范围已设置为当前读取范围。"));
-    }
-
-    void DiskEditorTab::browseToolFile(const bool saveMode)
-    {
-        const QString filePath = saveMode
-            ? QFileDialog::getSaveFileName(this, QStringLiteral("选择镜像保存路径"), QString(), QStringLiteral("镜像文件 (*.bin *.img *.dd);;所有文件 (*.*)"))
-            : QFileDialog::getOpenFileName(this, QStringLiteral("选择输入文件"), QString(), QStringLiteral("镜像/二进制文件 (*.bin *.img *.dd);;所有文件 (*.*)"));
-        if (!filePath.isEmpty())
-        {
-            m_toolFileEdit->setText(filePath);
-        }
-    }
-
-    bool DiskEditorTab::parseToolRange(std::uint64_t& offsetOut, std::uint64_t& lengthOut) const
-    {
-        if (!parseAddressText(m_toolOffsetEdit->text(), offsetOut))
-        {
-            QMessageBox::warning(const_cast<DiskEditorTab*>(this), QStringLiteral("磁盘工具"), QStringLiteral("工具偏移格式无效。"));
-            return false;
-        }
-        if (!parseAddressText(m_toolLengthEdit->text(), lengthOut))
-        {
-            QMessageBox::warning(const_cast<DiskEditorTab*>(this), QStringLiteral("磁盘工具"), QStringLiteral("工具长度格式无效。"));
-            return false;
-        }
-        if (lengthOut == 0)
-        {
-            QMessageBox::warning(const_cast<DiskEditorTab*>(this), QStringLiteral("磁盘工具"), QStringLiteral("工具长度不能为 0。"));
-            return false;
-        }
-
-        const DiskDeviceInfo* disk = currentDisk();
-        if (disk != nullptr && disk->sizeBytes != 0)
-        {
-            if (offsetOut >= disk->sizeBytes)
-            {
-                QMessageBox::warning(const_cast<DiskEditorTab*>(this), QStringLiteral("磁盘工具"), QStringLiteral("工具偏移超出磁盘容量。"));
-                return false;
-            }
-            const std::uint64_t maxLength = disk->sizeBytes - offsetOut;
-            if (lengthOut > maxLength)
-            {
-                lengthOut = maxLength;
-            }
-        }
-        return true;
     }
 
     bool DiskEditorTab::parseAddressText(const QString& text, std::uint64_t& valueOut)
@@ -2224,27 +1458,14 @@ namespace ks::misc
         {
             m_writeButton->setEnabled(!busy && !m_readOnlyCheck->isChecked() && hasWritableCapture());
         }
-        for (QPushButton* button : {
-            m_analyzeButton,
-            m_toolUseSelectionButton,
-            m_toolUsePartitionButton,
-            m_toolBrowseOpenButton,
-            m_toolBrowseSaveButton,
-            m_searchButton,
-            m_hashButton,
-            m_exportButton,
-            m_importButton,
-            m_compareButton,
-            m_scanButton })
+        if (m_analyzeButton != nullptr)
         {
-            if (button != nullptr)
-            {
-                button->setEnabled(!busy);
-            }
+            m_analyzeButton->setEnabled(!busy);
         }
-        if (m_importButton != nullptr)
+        if (m_rangeToolsPanel != nullptr)
         {
-            m_importButton->setEnabled(!busy && !m_readOnlyCheck->isChecked());
+            // 子页按宿主忙碌状态启禁用执行、填充与文件选择；进行中任务的停止按钮不受影响。
+            m_rangeToolsPanel->setHostBusy(busy);
         }
     }
 }

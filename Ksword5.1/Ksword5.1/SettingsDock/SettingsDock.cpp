@@ -1,4 +1,5 @@
 #include "SettingsDock.h"
+#include "TaskmgrHijackFeedback.h"
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/FlatButtonTheme.h"
@@ -1506,8 +1507,35 @@ void SettingsDock::launchTaskmgrHijackScript(const bool install)
     powershellProcess->setArguments(argumentList);
     powershellProcess->setWorkingDirectory(applicationDirectoryPath);
 
+    // setHijackButtonsEnabled 作用：脚本运行期间禁用两个按钮，避免同时启动安装与恢复脚本互相覆盖；
+    // 传入 enabled 为目标可用状态，无返回值。
+    const auto setHijackButtonsEnabled = [this](const bool enabled)
+        {
+            if (m_installTaskmgrHijackButton != nullptr)
+            {
+                m_installTaskmgrHijackButton->setEnabled(enabled);
+            }
+            if (m_uninstallTaskmgrHijackButton != nullptr)
+            {
+                m_uninstallTaskmgrHijackButton->setEnabled(enabled);
+            }
+        };
+
+    // 按钮右侧显示本次运行进度，结束后显示成功或失败结果（反馈控件首次使用时插入按钮行）。
+    taskmgr_hijack_feedback::beginRun(
+        taskmgr_hijack_feedback::ensureWidgets(m_uninstallTaskmgrHijackButton),
+        install);
+    setHijackButtonsEnabled(false);
+
     connect(powershellProcess, &QProcess::errorOccurred, this,
-        [this, powershellProcess, install](const QProcess::ProcessError processError) {
+        [this, powershellProcess, install, setHijackButtonsEnabled](const QProcess::ProcessError processError) {
+            // 未能启动时不会再收到 finished：在这里收起进度并恢复按钮；其它错误仍由 finished 收尾。
+            if (processError == QProcess::FailedToStart)
+            {
+                taskmgr_hijack_feedback::abortRun(
+                    taskmgr_hijack_feedback::ensureWidgets(m_uninstallTaskmgrHijackButton));
+                setHijackButtonsEnabled(true);
+            }
             const QString errorText = powershellProcess->errorString();
             kLogEvent settingsEvent;
             err << settingsEvent
@@ -1524,7 +1552,7 @@ void SettingsDock::launchTaskmgrHijackScript(const bool install)
                 QStringLiteral("启动 PowerShell 脚本失败。\n\n%1").arg(errorText));
         });
     connect(powershellProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-        [powershellProcess, install](const int exitCode, const QProcess::ExitStatus exitStatus) {
+        [this, powershellProcess, install, setHijackButtonsEnabled](const int exitCode, const QProcess::ExitStatus exitStatus) {
             kLogEvent settingsEvent;
             info << settingsEvent
                 << "[SettingsDock] TaskmgrHijack.ps1 进程结束, action="
@@ -1534,6 +1562,17 @@ void SettingsDock::launchTaskmgrHijackScript(const bool install)
                 << ", exitStatus="
                 << static_cast<int>(exitStatus)
                 << eol;
+
+            // 按退出码给出结果：正常退出且退出码为 0 视为成功；脚本错误输出作为失败结果的悬停说明。
+            const bool scriptSucceeded = exitStatus == QProcess::NormalExit && exitCode == 0;
+            const QString errorOutput = QString::fromLocal8Bit(powershellProcess->readAllStandardError());
+            taskmgr_hijack_feedback::finishRun(
+                taskmgr_hijack_feedback::ensureWidgets(m_uninstallTaskmgrHijackButton),
+                install,
+                scriptSucceeded,
+                exitCode,
+                errorOutput);
+            setHijackButtonsEnabled(true);
             powershellProcess->deleteLater();
         });
 
@@ -1548,6 +1587,10 @@ void SettingsDock::launchTaskmgrHijackScript(const bool install)
             << ", error="
             << errorText.toStdString()
             << eol;
+        // 未能启动：收起进度并恢复按钮，失败原因由下方提示框说明。
+        taskmgr_hijack_feedback::abortRun(
+            taskmgr_hijack_feedback::ensureWidgets(m_uninstallTaskmgrHijackButton));
+        setHijackButtonsEnabled(true);
         QMessageBox::warning(
             this,
             QStringLiteral("任务管理器映像劫持"),
