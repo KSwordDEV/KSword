@@ -818,7 +818,9 @@ void DriverDock::applyDriverTableFilterResult(const TableFilterTarget target, co
         const QTableWidgetItem* item = table->item(row, 0);
         const auto sourceIndex = item != nullptr
             ? static_cast<std::size_t>(item->data(sourceRole).toULongLong()) : matches->size();
-        const bool accepted = sourceIndex < matches->size() && (*matches)[sourceIndex] != 0;
+        // 内核模块还要过判定筛选标签（需关注/签名无效/证据可疑），其余表只看文字筛选。
+        const bool verdictAccepted = target != TableFilterTarget::Modules || moduleRowMatchesVerdictFilter(row);
+        const bool accepted = sourceIndex < matches->size() && (*matches)[sourceIndex] != 0 && verdictAccepted;
         if (!accepted)
         {
             excludedRows.insert(QPersistentModelIndex(table->model()->index(row, 0)));
@@ -866,6 +868,8 @@ void DriverDock::applyDriverTableFilterResult(const TableFilterTarget target, co
         m_selectFirstFilteredModule = false;
         m_visibleModuleCount = acceptedCount;
         updateDriverOverviewFilteredCounts();
+        // 筛选结果落定后同步页底摘要的“显示 N 项”。
+        refreshModuleVerdictSummary();
     }
     else if (target == TableFilterTarget::Services)
     {

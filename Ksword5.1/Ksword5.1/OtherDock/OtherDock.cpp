@@ -5186,5 +5186,5 @@ QWidget* OtherDock::activateNavigationDescriptor(const QString& id)
 {
     return m_navigationTabs.activate(id, navigationCatalog(this));
 }
-namespace { const bool kWindowNavigationRegistered =
-    ks::ui::RegisterTypedPageNavigationCatalog<OtherDock>(QStringLiteral("window")); }
+// “窗口”Dock 的目录由外层 WindowDock 登记（见 WindowDockNavigation.cpp），
+// 这里的两页作为其“窗口列表 / 桌面”的子项出现；OtherDock 不再单独登记 window 键。

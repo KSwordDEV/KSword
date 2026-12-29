@@ -53,42 +53,14 @@ void MainWindow::focusRegisteredPage(const QString& dockKey, const QString& page
         << ", page="
         << normalizedPageId.toStdString()
         << eol;
-    if (normalizedKey.isEmpty() || normalizedPageId.isEmpty() || m_pDockManager == nullptr)
+    if (normalizedKey.isEmpty() || normalizedPageId.isEmpty())
     {
         return;
     }
 
-    // targetDock：布局键与请求一致的 Dock；布局键在创建 Dock 时写入 ks_dock_layout_key 属性。
-    ads::CDockWidget* targetDock = nullptr;
-    for (ads::CDockWidget* dockWidget : m_pDockManager->dockWidgetsMap().values())
-    {
-        if (dockWidget != nullptr
-            && dockWidget->property("ks_dock_layout_key").toString() == normalizedKey)
-        {
-            targetDock = dockWidget;
-            break;
-        }
-    }
-    if (targetDock == nullptr)
-    {
-        warn << navigationEvent
-            << "[MainWindow] focusRegisteredPage: 找不到 Dock, dock="
-            << normalizedKey.toStdString()
-            << eol;
-        return;
-    }
-
-    // 与全局搜索的页面跳转走同一顺序：创建内容 → 置顶 Dock → 切到登记的页面。
-    ensureDockContentInitialized(targetDock);
-    activateDockForSearchNavigation(targetDock);
-    QWidget* const content = navigationContentForDock(targetDock);
-    if (ks::ui::NavigateRegisteredPageNavigationCatalog(normalizedKey, content, normalizedPageId) == nullptr)
-    {
-        warn << navigationEvent
-            << "[MainWindow] focusRegisteredPage: 页面不存在或当前不可见, page="
-            << normalizedPageId.toStdString()
-            << eol;
-    }
+    // 与首页体检、功能目录共用同一条跳转路径（找 Dock → 置顶 → 切到登记的页面），
+    // 这里不带筛选 id，只做跳转。
+    navigateToPageTarget(normalizedKey, normalizedPageId, QString());
 }
 
 void MainWindow::openProcessAddressInWorkbench(
