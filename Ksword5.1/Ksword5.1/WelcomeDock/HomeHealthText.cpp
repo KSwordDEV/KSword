@@ -75,6 +75,11 @@ namespace ks::home
                 presentation.level = ks::ui::VerdictLevel::NotChecked;
                 presentation.headline = tr(QStringLiteral("已取消"));
                 return true;
+            case HealthState::Unsupported:
+                presentation.level = ks::ui::VerdictLevel::Unverifiable;
+                presentation.headline = tr(QStringLiteral("驱动不支持"));
+                presentation.detail = tr(QStringLiteral("当前驱动版本无法检查此项"));
+                return true;
             case HealthState::Running:
                 presentation.level = ks::ui::VerdictLevel::NotChecked;
                 presentation.headline = tr(QStringLiteral("正在检查…"));

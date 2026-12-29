@@ -55,7 +55,8 @@ namespace ks::home
         Partial,        // 检查完成但不完整（超时、部分对象无法读取）。
         NeedsDriver,    // 需要驱动，当前未加载。
         Failed,         // 检查失败。
-        Canceled        // 用户取消。
+        Canceled,       // 用户取消。
+        Unsupported     // 当前驱动版本不支持此项检查（能力限制，不算失败，也不算不完整）。
     };
 
     // HealthReason 作用：一条“需要关注”的原因代码，界面线程翻译成文字。

@@ -117,8 +117,12 @@ namespace ks::home
 
         // 先按来源状态设置类别：同一类别有两路来源时，任一路成功即可得到结果，
         // 两路都失败才算失败；有一路失败另一路成功记为不完整。
+        // okSources/failedSources：每个类别成功、失败的来源数；
+        // unsupportedSources：失败来源中“驱动不支持”的个数；deviceMissingSources：失败来源中驱动设备打不开的个数。
         std::array<int, kHealthCategoryCount> okSources{};
         std::array<int, kHealthCategoryCount> failedSources{};
+        std::array<int, kHealthCategoryCount> unsupportedSources{};
+        std::array<int, kHealthCategoryCount> deviceMissingSources{};
         for (const MonitorDock::ArkRiskSourceStatus& source : collection.sources)
         {
             const HealthCategory category = categoryForSource(source.sourceName);
@@ -130,6 +134,14 @@ namespace ks::home
             else
             {
                 ++failedSources[CategoryIndex(category)];
+                if (source.unsupported)
+                {
+                    ++unsupportedSources[CategoryIndex(category)];
+                }
+                if (source.deviceMissing)
+                {
+                    ++deviceMissingSources[CategoryIndex(category)];
+                }
                 report.categories[CategoryIndex(category)].win32Error = static_cast<std::uint32_t>(source.win32Error);
             }
         }
@@ -144,7 +156,22 @@ namespace ks::home
             }
             else if (okSources[index] == 0)
             {
-                result.state = HealthState::Failed;
+                // 一路都没成功时区分原因：全部是驱动不支持 → 不支持；驱动设备打不开（中途被卸载）→ 需要驱动；
+                // 其余才是查询失败。三者给出的恢复入口不同，不能都显示成“检查失败”。
+                if (unsupportedSources[index] == failedSources[index])
+                {
+                    result.state = HealthState::Unsupported;
+                    result.win32Error = 0;
+                }
+                else if (deviceMissingSources[index] > 0)
+                {
+                    result.state = HealthState::NeedsDriver;
+                    report.driverAvailable = false;
+                }
+                else
+                {
+                    result.state = HealthState::Failed;
+                }
             }
             else if (failedSources[index] > 0)
             {
