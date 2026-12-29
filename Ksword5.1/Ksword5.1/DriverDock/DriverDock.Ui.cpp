@@ -1543,6 +1543,16 @@ void DriverDock::initializeConnections()
         {
             showSelectedModuleEvidenceDetail();
         });
+    // 记录用户最近一次在哪张表里选中驱动，完整性页“填充”按钮据此取目标；
+    // 只认持有焦点的表格，刷新或过滤自动选中的行不计入。
+    connect(m_serviceTable, &QTableWidget::itemSelectionChanged, this, [this]()
+        {
+            noteDriverSelectionSource(m_serviceTable, DriverSelectionSource::Service);
+        });
+    connect(m_moduleTable, &QTableWidget::itemSelectionChanged, this, [this]()
+        {
+            noteDriverSelectionSource(m_moduleTable, DriverSelectionSource::Module);
+        });
 
     // Revisions identify the exact form submitted, including programmatic selection fills.
     for (QLineEdit* edit : { m_serviceNameEdit, m_displayNameEdit,
@@ -1653,11 +1663,8 @@ void DriverDock::initializeConnections()
         });
     connect(m_integrityFillFromSelectionButton, &QPushButton::clicked, this, [this]()
         {
-            fillObjectDriverNameFromSelection();
-            if (m_integrityDriverNameEdit != nullptr && m_objectDriverNameEdit != nullptr)
-            {
-                m_integrityDriverNameEdit->setText(m_objectDriverNameEdit->text());
-            }
+            // 按最近一次选择的驱动服务或内核模块填入名称与基址，留在完整性页。
+            fillIntegrityTargetFromSelection();
         });
     connect(m_integrityTable, &QTableWidget::currentCellChanged, this, [this](int, int, int, int)
         {

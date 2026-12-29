@@ -1,0 +1,318 @@
+#include "DriverDock.Internal.h"
+
+// ============================================================
+// DriverDock.TargetEntry.cpp
+// 作用：
+// 1) 从驱动服务表、内核模块表推导驱动对象名，供右键菜单打开已有的驱动对象编辑器；
+// 2) 把选中驱动的名称与模块基址填入“驱动完整性”页；
+// 3) 记录用户最近一次在哪张表里选中驱动，完整性页“填充”按钮据此取目标。
+// 本文件只做界面取值与填写，不访问驱动，也不修改内核对象。
+// ============================================================
+
+using namespace ksword::driver_dock_internal;
+
+namespace
+{
+    // selectedTableRow：
+    // - 作用：读取表格当前选中的第一行；
+    // - 调用方式：fillIntegrityTargetFromSelection 内对服务表、模块表分别调用；
+    // - 输入 table：目标表格，可为 nullptr；
+    // - 返回：选中行号；没有选中行时返回 -1。
+    int selectedTableRow(const QTableWidget* table)
+    {
+        if (table == nullptr || table->selectionModel() == nullptr)
+        {
+            return -1;
+        }
+        // selectedRows：按第 0 列取整行选择，与右键菜单读取选中行的方式一致。
+        const QModelIndexList selectedRows = table->selectionModel()->selectedRows(0);
+        return selectedRows.isEmpty() ? -1 : selectedRows.front().row();
+    }
+}
+
+void DriverDock::noteDriverSelectionSource(
+    const QTableWidget* table,
+    const DriverSelectionSource source,
+    const bool force)
+{
+    // 输入：发生选择变化的表格、对应来源，以及是否跳过焦点检查。
+    // 处理：表格有选中行才记录；非强制调用只认持有焦点的表格，
+    //       避免刷新、过滤时自动选中的首行抢走用户最近一次的选择。
+    // 返回：无。
+    if (table == nullptr || table->selectionModel() == nullptr)
+    {
+        return;
+    }
+    if (!table->selectionModel()->hasSelection())
+    {
+        return;
+    }
+    if (!force && !table->hasFocus())
+    {
+        return;
+    }
+    m_lastDriverSelectionSource = source;
+}
+
+QString DriverDock::serviceDriverObjectName(
+    const QString& serviceName,
+    bool* const stoppedOut) const
+{
+    // 输入：SCM 服务短名；stoppedOut 可为 nullptr，用于返回服务缓存中该驱动是否已停止。
+    // 处理：I/O 管理器按服务键名创建驱动对象；
+    //       文件系统驱动与识别器驱动位于 \FileSystem\，其余驱动位于 \Driver\。
+    // 返回：驱动对象完整名；服务名为空时返回空串。
+    if (stoppedOut != nullptr)
+    {
+        *stoppedOut = false;
+    }
+    // trimmedServiceName：去掉首尾空白后的服务名。
+    const QString trimmedServiceName = serviceName.trimmed();
+    if (trimmedServiceName.isEmpty())
+    {
+        return QString();
+    }
+
+    // serviceType：命中服务缓存时的服务类型；找不到时按普通内核驱动处理。
+    std::uint32_t serviceType = SERVICE_KERNEL_DRIVER;
+    for (const DriverServiceRecord& serviceRecord : m_driverServiceCache)
+    {
+        if (serviceRecord.serviceName.compare(trimmedServiceName, Qt::CaseInsensitive) != 0)
+        {
+            continue;
+        }
+        serviceType = serviceRecord.serviceType;
+        if (stoppedOut != nullptr)
+        {
+            *stoppedOut = serviceRecord.currentState == SERVICE_STOPPED;
+        }
+        break;
+    }
+
+    // fileSystemDriver：该服务的驱动对象是否位于 \FileSystem\ 目录。
+    const bool fileSystemDriver =
+        (serviceType & (SERVICE_FILE_SYSTEM_DRIVER | SERVICE_RECOGNIZER_DRIVER)) != 0U;
+    if (fileSystemDriver)
+    {
+        return QStringLiteral("\\FileSystem\\%1").arg(trimmedServiceName);
+    }
+    return QStringLiteral("\\Driver\\%1").arg(trimmedServiceName);
+}
+
+QString DriverDock::moduleDriverObjectName(
+    const int moduleRowIndex,
+    QString* const reasonOut) const
+{
+    // 输入：内核模块表行号；reasonOut 可为 nullptr，用于返回取不到名称的原因。
+    // 处理：读取该行对应的模块证据，只接受已解析且 DriverStart 与模块基址一致的驱动对象；
+    //       不按模块文件名猜测，避免把编辑器或查询指向另一个驱动。
+    // 返回：驱动对象完整名；没有可信结果时返回空串。
+    if (reasonOut != nullptr)
+    {
+        reasonOut->clear();
+    }
+
+    // notFoundReason：证据中没有与该模块一致的驱动对象时的说明。
+    const QString notFoundReason = driverText(
+        "driver.menu.driver_object_editor.module_not_found",
+        QStringLiteral("没有找到这个模块对应的驱动对象。"));
+    // moduleNameItem：该行模块名单元格，其中保存缓存下标。
+    const QTableWidgetItem* moduleNameItem =
+        (m_moduleTable != nullptr && moduleRowIndex >= 0)
+        ? m_moduleTable->item(moduleRowIndex, ModuleNameColumn)
+        : nullptr;
+    // sourceIndex：该行在 m_loadedModuleEvidenceCache 中的下标。
+    const std::size_t sourceIndex =
+        moduleNameItem != nullptr
+        ? static_cast<std::size_t>(moduleNameItem->data(ModuleRecordIndexRole).toULongLong())
+        : m_loadedModuleEvidenceCache.size();
+    if (sourceIndex >= m_loadedModuleEvidenceCache.size())
+    {
+        if (reasonOut != nullptr)
+        {
+            *reasonOut = notFoundReason;
+        }
+        return QString();
+    }
+
+    // 证据尚未采集时提示先刷新证据，而不是笼统地说找不到。
+    const LoadedModuleEvidenceRecord& evidence = m_loadedModuleEvidenceCache[sourceIndex];
+    if (!evidence.queryAttempted)
+    {
+        if (reasonOut != nullptr)
+        {
+            *reasonOut = driverText(
+                "driver.menu.driver_object_editor.evidence_pending",
+                QStringLiteral("模块证据还没有采集，请先刷新模块证据。"));
+        }
+        return QString();
+    }
+
+    // evidenceDriverObjectName：R0 返回的驱动对象名；exactTarget：对象起始地址与模块基址一致。
+    const QString evidenceDriverObjectName = evidence.driverObjectName.trimmed();
+    const bool exactTarget =
+        evidence.driverObjectResolved &&
+        evidence.driverStartMatchesBase &&
+        !evidenceDriverObjectName.isEmpty();
+    if (!exactTarget)
+    {
+        if (reasonOut != nullptr)
+        {
+            *reasonOut = notFoundReason;
+        }
+        return QString();
+    }
+    return evidenceDriverObjectName;
+}
+
+void DriverDock::prefillIntegrityTarget(
+    const QString& driverObjectName,
+    const std::uint64_t moduleBase,
+    const QString& targetLabel,
+    const bool switchToIntegrityPage)
+{
+    // 输入：驱动对象名（可为空）、模块基址（0 表示清空）、状态栏目标名、是否先切页。
+    // 处理：按需切到完整性页，再写入名称框和基址框；基址用与模块表相同的十六进制格式；
+    //       只填写不查询，由用户点击查询按钮开始检查。
+    // 返回：无。
+    if (m_integrityDriverNameEdit == nullptr || m_integrityModuleBaseEdit == nullptr)
+    {
+        return;
+    }
+    // 与 focusKernelModuleByText 一致：页面不存在或不可见时不写入，避免改到看不见的状态。
+    if (switchToIntegrityPage &&
+        activateNavigationDescriptor(QStringLiteral("integrity")) == nullptr)
+    {
+        return;
+    }
+
+    // trimmedDriverObjectName：写入名称框的驱动对象名；baseText：写入基址框的文本。
+    const QString trimmedDriverObjectName = driverObjectName.trimmed();
+    const QString baseText = moduleBase != 0U ? formatAddress(moduleBase) : QString();
+    m_integrityDriverNameEdit->setText(trimmedDriverObjectName);
+    m_integrityModuleBaseEdit->setText(baseText);
+
+    // 清掉上一次查询结果留下的颜色，再提示下一步操作。
+    if (m_integrityStatusLabel != nullptr)
+    {
+        m_integrityStatusLabel->setStyleSheet(QString());
+        m_integrityStatusLabel->setText(
+            driverText(
+                "driver.integrity.status.target_filled",
+                QStringLiteral("状态：已填入 %1，点击查询按钮开始检查。"))
+            .arg(targetLabel.trimmed()));
+    }
+
+    kLogEvent fillEvent;
+    info << fillEvent
+        << driverText(
+            "driver.log.integrity_target_filled",
+            QStringLiteral("[DriverDock] 完整性页已填入目标, name="))
+        << trimmedDriverObjectName.toStdString()
+        << ", base="
+        << baseText.toStdString()
+        << eol;
+}
+
+void DriverDock::fillIntegrityTargetFromSelection()
+{
+    // 输入：无，读取服务表、模块表的当前选择与最近一次选择来源。
+    // 处理：最近一次选择来自模块表时取模块的驱动对象名与基址；
+    //       否则取服务名推导的驱动对象名，并在模块证据中唯一命中时一并填入基址；
+    //       优先的表格没有选中行时改用另一张表。
+    // 返回：无；结果写入完整性页输入框与状态栏。
+    const int serviceRowIndex = selectedTableRow(m_serviceTable); // serviceRowIndex：服务表选中行。
+    const int moduleRowIndex = selectedTableRow(m_moduleTable);   // moduleRowIndex：模块表选中行。
+
+    // useModuleRow：本次是否按模块表选择填写。
+    bool useModuleRow = false;
+    if (m_lastDriverSelectionSource == DriverSelectionSource::Module && moduleRowIndex >= 0)
+    {
+        useModuleRow = true;
+    }
+    else if (serviceRowIndex < 0 && moduleRowIndex >= 0)
+    {
+        useModuleRow = true;
+    }
+
+    // showSelectRowHint：两张表都取不到目标时，清掉旧结果颜色并提示先选中一行。
+    const auto showSelectRowHint = [this]()
+    {
+        if (m_integrityStatusLabel == nullptr)
+        {
+            return;
+        }
+        m_integrityStatusLabel->setStyleSheet(QString());
+        m_integrityStatusLabel->setText(driverText(
+            "driver.integrity.status.select_driver",
+            QStringLiteral("状态：请先在驱动服务或内核模块列表中选中一行。")));
+    };
+
+    if (useModuleRow)
+    {
+        // 模块表：名称只取证据中与基址一致的驱动对象，取不到时只填基址。
+        // moduleNameItem：选中行的模块名单元格；moduleBaseItem：选中行的基址单元格。
+        const QTableWidgetItem* moduleNameItem = m_moduleTable->item(moduleRowIndex, ModuleNameColumn);
+        const QTableWidgetItem* moduleBaseItem = m_moduleTable->item(moduleRowIndex, ModuleBaseColumn);
+        // moduleBase：模块基址数值，保存在基址列的 UserRole 中。
+        const std::uint64_t moduleBase =
+            moduleBaseItem != nullptr
+            ? static_cast<std::uint64_t>(moduleBaseItem->data(Qt::UserRole).toULongLong())
+            : 0U;
+        if (moduleBase == 0U)
+        {
+            showSelectRowHint();
+            return;
+        }
+        // moduleLabel：状态栏中显示的模块名。
+        const QString moduleLabel = moduleNameItem != nullptr ? moduleNameItem->text() : formatAddress(moduleBase);
+        prefillIntegrityTarget(
+            moduleDriverObjectName(moduleRowIndex, nullptr),
+            moduleBase,
+            moduleLabel,
+            false);
+        return;
+    }
+
+    // 服务表：读取服务短名并推导驱动对象名。
+    // serviceNameItem：选中行的服务名单元格，UserRole 保存 SCM 服务短名。
+    const QTableWidgetItem* serviceNameItem =
+        serviceRowIndex >= 0 ? m_serviceTable->item(serviceRowIndex, 0) : nullptr;
+    // serviceDriverObject：由服务名推导出的驱动对象完整名。
+    const QString serviceDriverObject = serviceNameItem != nullptr
+        ? serviceDriverObjectName(serviceNameItem->data(Qt::UserRole).toString(), nullptr)
+        : QString();
+    if (serviceDriverObject.isEmpty())
+    {
+        showSelectRowHint();
+        return;
+    }
+
+    // 在模块证据中查找同名且起始地址与基址一致的驱动对象，唯一命中时一并填入基址；
+    // 没有或多于一个命中时清空基址框，避免沿用上一个目标的基址。
+    std::uint64_t matchedModuleBase = 0U;   // matchedModuleBase：最后一次命中的模块基址。
+    std::size_t matchedModuleCount = 0U;    // matchedModuleCount：命中的模块数量。
+    // evidenceCount：证据缓存与模块缓存按同一下标对应，只遍历两者都有的部分。
+    const std::size_t evidenceCount =
+        std::min(m_loadedModuleEvidenceCache.size(), m_loadedModuleCache.size());
+    for (std::size_t evidenceIndex = 0U; evidenceIndex < evidenceCount; ++evidenceIndex)
+    {
+        // evidence：当前模块的证据记录。
+        const LoadedModuleEvidenceRecord& evidence = m_loadedModuleEvidenceCache[evidenceIndex];
+        if (!evidence.driverObjectResolved || !evidence.driverStartMatchesBase)
+        {
+            continue;
+        }
+        if (evidence.driverObjectName.trimmed().compare(serviceDriverObject, Qt::CaseInsensitive) != 0)
+        {
+            continue;
+        }
+        ++matchedModuleCount;
+        matchedModuleBase = m_loadedModuleCache[evidenceIndex].baseAddress;
+    }
+    prefillIntegrityTarget(
+        serviceDriverObject,
+        matchedModuleCount == 1U ? matchedModuleBase : 0U,
+        serviceDriverObject,
+        false);
+}

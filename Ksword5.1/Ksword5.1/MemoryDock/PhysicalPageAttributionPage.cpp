@@ -13,6 +13,7 @@
 #include "PhysicalPageConsumers.h"
 #include "../ArkDriverClient/ArkDriverPfn.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../../../shared/evidence/NumericTextParse.h" // PFN 输入与其它内存地址框共用的数值解析规则。
 #include "../UI/AdaptivePageScroll.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/TableInteractionSupport.h"
@@ -68,6 +69,24 @@ QString bytes(std::uint64_t amount)
     return QStringLiteral("%1 MiB").arg(static_cast<double>(amount) / (1ULL << 20), 0, 'f', 2);
 }
 QString hex(std::uint64_t value) { return QStringLiteral("0x%1").arg(value, 0, 16); }
+
+// parsePfnText：按其它内存地址框的同一规则解析 PFN 文本。
+// 规则：无前缀按十六进制，0x 前缀可选；含非法字符、为空或溢出都返回 false，不回绕。
+// 调用：查看 PFN、映射解析完成后回显 PFN 时调用；输入编辑框文本，pfnOut 输出解析值。
+bool parsePfnText(const QString& text, std::uint64_t& pfnOut)
+{
+    // parsed：共享解析结果，与 MemoryDock 地址框（parseAddressText）走同一个实现。
+    const auto parsed = ksword::evidence::ParseNumericText(
+        text.trimmed().toStdString(),
+        ksword::evidence::NumericTextDefaultRadix::Hexadecimal);
+    if (!parsed.ok)
+    {
+        return false;
+    }
+    pfnOut = parsed.value;
+    return true;
+}
+
 QString status(long value) { return QStringLiteral("0x%1").arg(static_cast<quint32>(value), 8, 16, QLatin1Char('0')); }
 template<class Values> QJsonArray proofValues(const Values& values)
 {
@@ -566,7 +585,7 @@ void PhysicalPageAttributionPage::retranslate()
     m_retainRaw->setToolTip(L("Optional bounded-memory JSONL capture of every queried PFN and source status. It writes disk evidence and records observer overhead; disabled scans cannot later export identities that were not retained."));
     m_exportMappings->setText(L("Export all retained mappings"));
     m_filter->setPlaceholderText(L("Filter backing identity, process or PID"));
-    m_pfn->setPlaceholderText(L("PFN number, decimal or 0x hexadecimal (not a byte address)"));
+    m_pfn->setPlaceholderText(L("PFN number in hex, 0x prefix optional (not a byte address)"));
     m_inspectButton->setText(L("Inspect PFN"));
     m_tabs->setTabText(0, ks::ui::MemoryNavigationTabTitle(ks::ui::MemoryNavigationGroup::Pfn, 0));
     m_tabs->setTabText(1, ks::ui::MemoryNavigationTabTitle(ks::ui::MemoryNavigationGroup::Pfn, 1));
@@ -598,6 +617,18 @@ void PhysicalPageAttributionPage::focusCategory(int use)
     if (use < 0 || use >= static_cast<int>(ksword::pfn::useCount)) { return; }
     selectCategory(use);
     m_tabs->setCurrentIndex(2);
+}
+
+// showPoolAllocationAnalysis：先切到本页的“GPU 与分配历史”子页，再由它切到 Pool 分配分析并筛选标记。
+// 调用：SystemMemoryAuditPage 的 Pool 标签右键菜单；输入 4 字节标记；无返回值，不启动扫描。
+void PhysicalPageAttributionPage::showPoolAllocationAnalysis(const std::uint32_t tag)
+{
+    if (m_consumerPage == nullptr)
+    {
+        return;
+    }
+    m_tabs->setCurrentWidget(m_consumerPage);
+    m_consumerPage->showPoolAllocationAnalysis(tag);
 }
 
 void PhysicalPageAttributionPage::startScan()
@@ -676,8 +707,8 @@ void PhysicalPageAttributionPage::poll()
         { std::lock_guard<std::mutex> lock(m_mappingJob->mutex); m_mappingScan = m_mappingJob->result; }
         m_mappingJob.reset();
         rebuild();
-        bool ok = false;
-        const auto pfn = m_pfn->text().toULongLong(&ok, 0);
+        std::uint64_t pfn = 0; // 编辑框里的 PFN，默认十六进制。
+        const bool ok = parsePfnText(m_pfn->text(), pfn);
         if (ok) { showMappings(pfn); }
     }
     if (m_exportJob && m_exportJob->done.load()) {
@@ -1192,8 +1223,8 @@ void PhysicalPageAttributionPage::selectCategory(int use)
 void PhysicalPageAttributionPage::inspectPfn()
 {
     if (m_inspection) { return; }
-    bool ok = false;
-    const auto pfn = m_pfn->text().trimmed().toULongLong(&ok, 0);
+    std::uint64_t pfn = 0; // 编辑框里的 PFN，默认十六进制，0x 前缀可选。
+    const bool ok = parsePfnText(m_pfn->text(), pfn);
     if (!ok || !m_scan || std::none_of(m_scan->ranges.begin(), m_scan->ranges.end(), [pfn](const Range& range) { return pfn >= range.first && pfn - range.first < range.count; })) {
         m_pageEvidence->setDocument(ks::ui::FieldDocument{}.note(L("Enter a PFN inside a collected NT RAM range. Physical address holes are not RAM.")));
         return;

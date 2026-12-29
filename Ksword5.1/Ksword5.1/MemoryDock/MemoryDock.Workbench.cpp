@@ -28,8 +28,8 @@ namespace
     constexpr int kWorkbenchTabIndex = 3;
 }
 
-// initializeMemoryDebugTab：独立页面不受旧工作台路由开关影响，也不订阅 Dock 附加。
-// 页面构造只建立选择器，生产工作台和系统枚举都延迟到首次显示。
+// initializeMemoryDebugTab：独立页面不受旧工作台路由开关影响，会话目标不跟随 Dock 附加。
+// 页面构造只建立选择器，生产工作台和系统枚举都延迟到首次显示；Dock 已附加时只在选择器里预选。
 void MemoryDock::initializeMemoryDebugTab()
 {
     if (m_tabWidget == nullptr || m_memoryDebugPage != nullptr)
@@ -45,6 +45,30 @@ void MemoryDock::initializeMemoryDebugTab()
     m_tabWidget->setTabIcon(index, QIcon(QStringLiteral(":/Icon/memwb_tab_disasm.svg")));
     ks::i18n::LanguageManager::instance().bindTab(m_tabWidget, m_memoryDebugPage,
         QStringLiteral("memory.tab.debug"), QStringLiteral("内存调试"));
+    // 页面是懒创建的：创建前已附加的进程在这里补一次预选。
+    syncMemoryDebugPageTarget();
+}
+
+// syncMemoryDebugPageTarget：把 Dock 当前附加的进程交给“内存调试”页预选。
+// 调用：附加成功后与内存调试页创建后各一次；页面自己判断是否正在调试，正在调试时不改动。
+// 创建时间只用一次 GetProcessTimes 读已持有的句柄，失败时传 0、由页面只按 PID 匹配。
+void MemoryDock::syncMemoryDebugPageTarget()
+{
+    if (m_memoryDebugPage == nullptr || m_attachedPid == 0 || m_attachedProcessHandle == nullptr)
+    {
+        return;
+    }
+    // createTime100ns：附加进程的创建时间（100ns），与 PID 一起排除 PID 复用。
+    std::uint64_t createTime100ns = 0;
+    FILETIME created{};
+    FILETIME exited{};
+    FILETIME kernel{};
+    FILETIME user{};
+    if (::GetProcessTimes(m_attachedProcessHandle, &created, &exited, &kernel, &user) != FALSE)
+    {
+        createTime100ns = (static_cast<std::uint64_t>(created.dwHighDateTime) << 32U) | created.dwLowDateTime;
+    }
+    m_memoryDebugPage->suggestProcess(m_attachedPid, createTime100ns);
 }
 
 // initializeWorkbenchTab：在 initializeTabs 的图标循环之后调用一次。

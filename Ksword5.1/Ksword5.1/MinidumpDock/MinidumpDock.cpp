@@ -28,6 +28,7 @@
 #include "UI/CodeEditorWidget.h"
 #include "theme.h"
 
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QEvent>
@@ -80,13 +81,15 @@ struct MinidumpAsyncState
     std::mutex mutex;               // mutex：保护 owner 的读写。
     MinidumpDock* owner = nullptr;  // owner：结果回投的目标控件；析构后为空。
     ks::minidump::DumpCancellationToken cancellation; // One explicit parse request.
+    ks::minidump::DumpCancellationToken historyCancellation; // historyCancellation：当前崩溃历史读取任务的取消标记。
 };
 
 namespace
 {
+    // 枚举顺序必须与下方 kInitialBody 数组逐项一致。
     enum class InitialBodyText
     {
-        PathLabel, PathPlaceholder, Browse, SystemDirectory, Parse, Export,
+        PathLabel, PathPlaceholder, Browse, SystemDirectory, CrashHistory, Parse, Export,
         SymbolLabel, SymbolPlaceholder, Idle
     };
     struct InitialBodyEntry
@@ -104,6 +107,8 @@ namespace
             "选择要解析的转储文件（应用崩溃 .dmp / 蓝屏 Minidump / MEMORY.DMP）", false},
         {"ksword_minidump_browse", "minidump.action.browse", "浏览…", true},
         {"ksword_minidump_system_directory", "minidump.action.system_dir", "系统转储", true},
+        // 无需转储即可查看的系统崩溃时间线入口，同样进入冷搜索正文。
+        {"ksword_minidump_crash_history", "minidump.action.crash_history", "查看崩溃历史", true},
         {"ksword_minidump_parse", "minidump.action.parse", "解析", true},
         {"ksword_minidump_export", "minidump.action.export", "导出报告", true},
         {"ksword_minidump_symbol_label", "minidump.symbol.label", "符号路径", false},
@@ -239,6 +244,11 @@ MinidumpDock::~MinidumpDock()
     {
         m_asyncState->cancellation->store(true, std::memory_order_relaxed);
     }
+    // 崩溃历史读取同样在页面销毁时取消，worker 在两次日志查询之间退出。
+    if (m_asyncState->historyCancellation)
+    {
+        m_asyncState->historyCancellation->store(true, std::memory_order_relaxed);
+    }
 }
 
 void MinidumpDock::changeEvent(QEvent* event)
@@ -273,6 +283,9 @@ void MinidumpDock::buildUi()
     m_browseButton->setObjectName(initialBodyObjectName(InitialBodyText::Browse));
     m_systemDirButton = new QPushButton(this);
     m_systemDirButton->setObjectName(initialBodyObjectName(InitialBodyText::SystemDirectory));
+    // 崩溃历史只读系统日志，不依赖转储文件，与浏览/系统转储同属“来源”一组。
+    m_crashHistoryButton = new QPushButton(this);
+    m_crashHistoryButton->setObjectName(initialBodyObjectName(InitialBodyText::CrashHistory));
     m_parseButton = new QPushButton(this);
     m_parseButton->setObjectName(initialBodyObjectName(InitialBodyText::Parse));
     m_exportButton = new QPushButton(this);
@@ -280,6 +293,7 @@ void MinidumpDock::buildUi()
     // 图标：含义简单的按钮用标准图标表达，文字配合悬停释义。
     m_browseButton->setIcon(style()->standardIcon(QStyle::SP_DialogOpenButton));
     m_systemDirButton->setIcon(style()->standardIcon(QStyle::SP_DirIcon));
+    m_crashHistoryButton->setIcon(style()->standardIcon(QStyle::SP_FileDialogDetailedView));
     m_parseButton->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
     m_exportButton->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
     m_exportButton->setEnabled(false);
@@ -289,7 +303,7 @@ void MinidumpDock::buildUi()
     const QString buttonStyle = dumpButtonStyle();
     m_pathEdit->setStyleSheet(inputStyle);
     for (QPushButton* const actionButton :
-        { m_browseButton, m_systemDirButton, m_parseButton, m_exportButton })
+        { m_browseButton, m_systemDirButton, m_crashHistoryButton, m_parseButton, m_exportButton })
     {
         actionButton->setStyleSheet(buttonStyle);
     }
@@ -298,6 +312,7 @@ void MinidumpDock::buildUi()
     pathLayout->addWidget(m_pathEdit, 1);
     pathLayout->addWidget(m_browseButton);
     pathLayout->addWidget(m_systemDirButton);
+    pathLayout->addWidget(m_crashHistoryButton);
     pathLayout->addWidget(m_parseButton);
     pathLayout->addWidget(m_exportButton);
     ks::ui::NormalizeToolbarRow(pathLayout);
@@ -326,7 +341,7 @@ void MinidumpDock::buildUi()
     rootLayout->addWidget(sourceToolbar);
     // 解析是当前页面的主动作，来源选择和导出使用同一中性操作底面。
     ks::ui::ApplyFlatButtonTheme(m_parseButton, ks::ui::FlatButtonTone::Accent);
-    for (QPushButton* action : {m_browseButton, m_systemDirButton, m_exportButton})
+    for (QPushButton* action : {m_browseButton, m_systemDirButton, m_crashHistoryButton, m_exportButton})
     {
         ks::ui::ApplyFlatButtonTheme(action, ks::ui::FlatButtonTone::Neutral,
             ks::ui::FlatButtonAppearance::Solid);
@@ -435,6 +450,7 @@ void MinidumpDock::buildUi()
             m_pathEdit->setText(defaultDumpDirectory());
             chooseFile();
         });
+    connect(m_crashHistoryButton, &QPushButton::clicked, this, [this]() { showCrashHistory(); });
     connect(m_parseButton, &QPushButton::clicked, this, [this]() { beginParse(); });
     connect(m_exportButton, &QPushButton::clicked, this, [this]() { exportReport(); });
     connect(m_pathEdit, &QLineEdit::returnPressed, this, [this]() { beginParse(); });
@@ -465,6 +481,10 @@ void MinidumpDock::retranslateUi()
     m_systemDirButton->setToolTip(translated(
         "minidump.action.system_dir.tooltip",
         "定位到系统蓝屏转储目录（C:\\Windows\\Minidump）"));
+    m_crashHistoryButton->setText(initialBodyText(InitialBodyText::CrashHistory));
+    m_crashHistoryButton->setToolTip(translated(
+        "minidump.action.crash_history.tooltip",
+        "读取系统日志中最近 30 天的蓝屏与异常关机记录，无需转储文件"));
     m_parseButton->setText(initialBodyText(InitialBodyText::Parse));
     m_parseButton->setToolTip(translated(
         "minidump.action.parse.tooltip",
@@ -751,6 +771,185 @@ void MinidumpDock::openDumpFile(const QString& filePath)
     beginParse();
 }
 
+void MinidumpDock::showCrashHistory()
+{
+    // 解析或上一次读取尚未结束时不重复发起。
+    if (m_parseBusy || m_historyBusy)
+    {
+        return;
+    }
+
+    // 已解析成功的转储自带崩溃历史页：直接切过去，不重复读取日志。
+    const int existingHistoryIndex = m_resultTabs->indexOf(m_crashHistoryTable);
+    if (existingHistoryIndex >= 0 && m_lastResult && m_lastResult->success)
+    {
+        m_resultTabs->setCurrentIndex(existingHistoryIndex);
+        return;
+    }
+
+    // base：当前显示的成功解析结果；读取完成后在它的副本上补时间线，解析页不会丢失。
+    std::shared_ptr<const ks::minidump::DumpParseResult> base;
+    if (m_lastResult && m_lastResult->success)
+    {
+        base = m_lastResult;
+    }
+    // parseGeneration：发起时的解析代次；期间开始新解析则本次结果作废。
+    const std::uint64_t parseGeneration = m_parseGeneration.load();
+
+    m_historyBusy = true;
+    m_crashHistoryButton->setEnabled(false);
+    setStatus("minidump.status.history_loading", "正在读取崩溃历史…");
+
+    {
+        kLogEvent historyEvent;
+        info << historyEvent << "MinidumpDock 开始读取崩溃历史（不依赖转储文件）" << eol;
+    }
+
+    // cancellation：本次读取的取消标记；页面析构时由析构函数置位。
+    const auto cancellation = std::make_shared<std::atomic_bool>(false);
+    const std::shared_ptr<MinidumpAsyncState> asyncState = m_asyncState;
+    {
+        std::lock_guard<std::mutex> lock(asyncState->mutex);
+        asyncState->historyCancellation = cancellation;
+    }
+    QThreadPool::globalInstance()->start(
+        [asyncState, parseGeneration, base, cancellation]()
+        {
+            // result：带崩溃历史的新结果；errorText：读日志失败原因。
+            auto result = std::make_shared<ks::minidump::DumpParseResult>();
+            QString errorText;
+            try
+            {
+                // 与解析流程相同的入口与参数：最近 30 天，筛选器加载记录只看 Ksword。
+                std::vector<ks::minidump::CrashHistoryEntry> history =
+                    ks::minidump::CollectCrashHistory(
+                        30, QStringLiteral("Ksword"), &errorText, cancellation);
+                if (base)
+                {
+                    // 解析结果按不可变值使用：复制一份再补时间线，旧结果的报告缓存不受影响。
+                    result = std::make_shared<ks::minidump::DumpParseResult>(*base);
+                }
+                else
+                {
+                    // 只有时间线的结果：概览页写明来源与读取时间，不显示一张空表。
+                    result->overview.push_back({
+                        QStringLiteral("来源"),
+                        QStringLiteral("系统事件日志（最近 30 天）") });
+                    result->overview.push_back({
+                        QStringLiteral("读取时间"),
+                        QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) });
+                }
+                result->crashHistory = std::move(history);
+                // 部分查询失败时与解析流程一致：原因进入概览页的告警行。
+                if (!errorText.isEmpty() && !result->diagnostics.contains(errorText))
+                {
+                    result->diagnostics.append(errorText);
+                }
+            }
+            catch (const ks::minidump::DumpWorkCancelled&)
+            {
+                return; // 页面已销毁，不回投任何结果。
+            }
+            catch (const std::exception& error)
+            {
+                result->crashHistory.clear();
+                errorText = QString::fromUtf8(error.what());
+            }
+            catch (...)
+            {
+                result->crashHistory.clear();
+                errorText = QString::number(ERROR_UNHANDLED_EXCEPTION);
+            }
+            // 与解析任务相同：持锁确认 owner 仍在，再排队回到 UI 线程。
+            std::lock_guard<std::mutex> lock(asyncState->mutex);
+            MinidumpDock* receiver = asyncState->owner;
+            if (receiver == nullptr || cancellation->load(std::memory_order_relaxed))
+            {
+                return;
+            }
+            QMetaObject::invokeMethod(
+                receiver,
+                [asyncState, parseGeneration, base, cancellation, result, errorText]()
+                {
+                    // owner 复核：queued 回调真正执行时控件可能已析构。
+                    MinidumpDock* owner = nullptr;
+                    {
+                        std::lock_guard<std::mutex> stateLock(asyncState->mutex);
+                        owner = asyncState->owner;
+                    }
+                    if (owner != nullptr &&
+                        !cancellation->load(std::memory_order_relaxed))
+                    {
+                        owner->finishCrashHistory(parseGeneration, base, result, errorText);
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+}
+
+void MinidumpDock::finishCrashHistory(
+    const std::uint64_t parseGeneration,
+    std::shared_ptr<const ks::minidump::DumpParseResult> base,
+    std::shared_ptr<ks::minidump::DumpParseResult> result,
+    QString errorText)
+{
+    // 无论结果是否采用，读取都已结束，按钮恢复到与解析状态一致。
+    m_historyBusy = false;
+    m_crashHistoryButton->setEnabled(!m_parseBusy);
+
+    // superseded：期间开始了新解析，或显示的结果已被替换；作废时不覆盖新状态。
+    const std::shared_ptr<const ks::minidump::DumpParseResult> current = m_lastResult;
+    const bool superseded = m_parseBusy
+        || parseGeneration != m_parseGeneration.load()
+        || (base && current != base);
+    if (superseded || !result)
+    {
+        return;
+    }
+
+    // historyEvent：本次读取结果的日志事件，出错原因与条数共用同一事件。
+    kLogEvent historyEvent;
+    if (!errorText.isEmpty())
+    {
+        warn << historyEvent << "MinidumpDock 读取崩溃历史出错: "
+             << errorText.toStdString() << eol;
+    }
+    info << historyEvent << "MinidumpDock 崩溃历史读取完成, 条数="
+         << result->crashHistory.size() << eol;
+
+    if (result->crashHistory.empty())
+    {
+        // 没有记录时保留当前页面，只在状态行说明结果。
+        if (!errorText.isEmpty())
+        {
+            setStatus(
+                "minidump.status.history_failed",
+                "读取崩溃历史失败：%1",
+                QStringList{ ks::i18n::sourceText(errorText) });
+        }
+        else
+        {
+            setStatus("minidump.status.history_empty", "最近 30 天没有崩溃记录。");
+        }
+        return;
+    }
+
+    // 采用新结果：重建结果页并切到崩溃历史页；只有时间线的结果不可导出报告。
+    m_lastResult = std::move(result);
+    renderResult(*m_lastResult);
+    m_exportButton->setEnabled(m_lastResult->success &&
+        (m_exportOperation == nullptr || !m_exportOperation->isBusy()));
+    const int historyIndex = m_resultTabs->indexOf(m_crashHistoryTable);
+    if (historyIndex >= 0)
+    {
+        m_resultTabs->setCurrentIndex(historyIndex);
+    }
+    setStatus(
+        "minidump.status.history_ready",
+        "崩溃历史：%1 条记录（最近 30 天）",
+        QStringList{ QString::number(m_lastResult->crashHistory.size()) });
+}
+
 void MinidumpDock::promptKswordRelatedCrash(const ks::minidump::DumpParseResult& result)
 {
     const ks::minidump::KswordRelevance relevance =
@@ -1006,6 +1205,8 @@ void MinidumpDock::setBusy(const bool busy)
     m_parseButton->setEnabled(!busy);
     m_browseButton->setEnabled(!busy);
     m_systemDirButton->setEnabled(!busy);
+    // 崩溃历史按钮在解析或自身读取期间都不可用，避免两个任务同时改写结果页。
+    m_crashHistoryButton->setEnabled(!busy && !m_historyBusy);
     m_exportButton->setEnabled(!busy && m_lastResult && m_lastResult->success &&
         (m_exportOperation == nullptr || !m_exportOperation->isBusy()));
 }

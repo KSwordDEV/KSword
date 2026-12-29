@@ -322,8 +322,81 @@ namespace ks::ui
                 {
                     status_->setText(Text("选择进程，再点击“打开会话”开始无附加调试。"));
                 }
+                // Dock 附加的进程等候选就绪后再预选；这是本次刷新后的最后一次尝试。
+                (void)applySuggestedProcess(true);
             });
         });
+    }
+
+    void MemoryDebugPage::suggestProcess(const std::uint32_t pid, const std::uint64_t createTime100ns)
+    {
+        // 正在调试、切换中或已批准退出：保持当前会话与选择器不变。
+        if (pid == 0 || sessionActive())
+        {
+            return;
+        }
+        // 记下待预选身份；选择器文字仍取候选列表里的规范写法，名称不在这里拼。
+        suggestedProcess_ = MemoryDebugProcessCandidate{pid, createTime100ns, {}};
+        // 首次显示前不枚举系统：留给 showEvent 的首次刷新完成后再落地；刷新中同理。
+        if (!initialCatalogRequested_ || refreshing_)
+        {
+            return;
+        }
+        // 候选已就绪：先在现有快照里找；找不到多半是新启动的进程，后台刷新一次再找。
+        if (!applySuggestedProcess(false))
+        {
+            refreshProcesses();
+        }
+    }
+
+    bool MemoryDebugPage::sessionActive() const
+    {
+        // 切换或退出流程进行中：视同正在调试，不能改动选择器。
+        if (transitionPending_ || quitPrepared_)
+        {
+            return true;
+        }
+        // 视图已锚定目标 PID 即为正在调试；视图尚未创建说明从未打开过会话。
+        return view_ != nullptr && view_->target().session().pid != 0;
+    }
+
+    bool MemoryDebugPage::applySuggestedProcess(const bool finalAttempt)
+    {
+        // suggestion：复制待预选身份，下面可能清除成员。
+        const MemoryDebugProcessCandidate suggestion = suggestedProcess_;
+        if (suggestion.pid == 0)
+        {
+            return false;
+        }
+        // 刷新期间用户可能已打开会话：放弃这次预选，不改动选择器。
+        if (sessionActive())
+        {
+            suggestedProcess_ = {};
+            return false;
+        }
+        // 候选行与下拉框行号一一对应（refreshProcesses 按快照顺序逐行加入）。
+        for (std::size_t row = 0; row < catalog_.processes.size(); ++row)
+        {
+            const MemoryDebugProcessCandidate& candidate = catalog_.processes[row];
+            const bool samePid = candidate.pid == suggestion.pid; // PID 相同是必要条件。
+            const bool sameInstance = suggestion.createTime100ns == 0
+                || candidate.createTime100ns == suggestion.createTime100ns; // 创建时间已知时排除 PID 复用。
+            if (!samePid || !sameInstance)
+            {
+                continue;
+            }
+            suggestedProcess_ = {};
+            processCombo_->setCurrentIndex(static_cast<int>(row));
+            selectButton_->setEnabled(!refreshing_ && !processCombo_->currentText().trimmed().isEmpty());
+            status_->setText(Text("已选中内存 Dock 附加的进程，点击“打开会话”开始调试。"));
+            return true;
+        }
+        // 刷新后仍找不到（进程已退出或无权枚举）：清除待预选，保留用户原有输入。
+        if (finalAttempt)
+        {
+            suggestedProcess_ = {};
+        }
+        return false;
     }
 
     int MemoryDebugPage::candidateIndex(const QString& draft) const

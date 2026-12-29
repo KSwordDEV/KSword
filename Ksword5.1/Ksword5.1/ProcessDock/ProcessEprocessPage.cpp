@@ -14,7 +14,6 @@
 #include <QPushButton>
 #include <QSortFilterProxyModel>
 #include <QStandardItemModel>
-#include <QTabWidget>
 #include <QThreadPool>
 #include <QTreeView>
 #include <QVBoxLayout>
@@ -174,12 +173,13 @@ namespace
     }
 }
 
-// 输入承载 Tab 和冻结进程身份；注册惰性 EPROCESS 详情页，控件所有权交给 parent，无返回值。
-void AddProcessEprocessPage(QTabWidget& parent, const std::uint32_t pid, const std::uint64_t creationTime)
+// 输入承载页和冻结进程身份；构造 EPROCESS 结构树页并立即发起首次后台读取，控件所有权交给 parent。
+// 调用：进程详情窗口首次进入左侧“EPROCESS”导航页时调用一次；返回新建页面，由调用方放进布局。
+QWidget* CreateProcessEprocessPage(QWidget* parent, const std::uint32_t pid, const std::uint64_t creationTime)
 {
-    // 导航：进程详情 → EPROCESS；沿用专业结构树和共享 TablePresentation，不改变外壳。
+    // 导航：进程详情 → EPROCESS（左侧导航独立入口）；沿用专业结构树和共享 TablePresentation，不改变外壳。
     const auto target = structure::CaptureLiveTarget(pid, creationTime); // 缺少创建时间只在入口从持有句柄补齐。
-    auto* page = new QWidget(&parent); // 父 Tab 管理生命周期及统一的六像素边距。
+    auto* page = new QWidget(parent); // 承载页管理生命周期，四边留白由承载页布局负责。
     page->setObjectName(QStringLiteral("ksword_eprocess_page"));
     page->setProperty("ksword_detail_keep_layout", true);
     auto* layout = new QVBoxLayout(page); // 固定工具带、状态，剩余高度交给树。
@@ -204,7 +204,6 @@ void AddProcessEprocessPage(QTabWidget& parent, const std::uint32_t pid, const s
     auto* filter = new QSortFilterProxyModel(tree); // 搜索保持父项路径。
     structure::Configure(*tree, *model, *filter, *search);
     layout->addWidget(tree, 1);
-    parent.addTab(page, QStringLiteral("EPROCESS"));
 
     // 单个在途后台任务，关窗后不再访问 Qt 控件。
     const auto request = [refresh, state, tree, model, filter, pid, target]() // GUI 发起单次读取，返回值为空。
@@ -237,12 +236,8 @@ void AddProcessEprocessPage(QTabWidget& parent, const std::uint32_t pid, const s
         });
     };
     QObject::connect(refresh, &QPushButton::clicked, page, request);
-    QObject::connect(&parent, &QTabWidget::currentChanged, page, [&parent, page, request, started = false](int index) mutable
-    {
-        if (!started && parent.widget(index) == page)
-        {
-            started = true; // 其他三个子页不触发读取。
-            request();
-        }
-    });
+
+    // 页面只在用户首次进入该导航页时才被构造，此刻即首次可见，直接发起一次读取。
+    request();
+    return page;
 }

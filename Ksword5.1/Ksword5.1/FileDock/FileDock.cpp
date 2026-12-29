@@ -15856,6 +15856,29 @@ void FileDock::initializeConnections(FilePanelWidgets& panel)
         copySelectedItemPath(panel);
     });
 
+    // bindPropertiesShortcut：给指定视图登记 Alt+Enter 打开属性窗口。
+    // - 入参 view：详细视图或紧凑视图，快捷键只在该视图有焦点时生效；
+    // - 主键为 Alt+Return，小键盘 Enter 作为同一命令的备用键；
+    // - 统一登记到快捷键管理的 file.properties，用户改键后两个视图同步生效。
+    const auto bindPropertiesShortcut = [this, &panel](QAbstractItemView* view)
+        {
+            // propertiesShortcut：属性窗口快捷键对象，父对象为视图，随视图销毁。
+            QShortcut* propertiesShortcut = new QShortcut(view);
+            propertiesShortcut->setKeys({
+                QKeySequence(Qt::ALT | Qt::Key_Return),
+                QKeySequence(Qt::ALT | Qt::Key_Enter) });
+            propertiesShortcut->setContext(Qt::WidgetShortcut);
+            ks::ui::ShortcutRegistry::instance().bindShortcut(
+                QStringLiteral("file.properties"),
+                QStringLiteral("打开文件属性"),
+                QStringLiteral("file"),
+                propertiesShortcut);
+            connect(propertiesShortcut, &QShortcut::activated, this, [this, &panel]() {
+                showSelectedItemsDetail(panel);
+            });
+        };
+    bindPropertiesShortcut(panel.fileView);
+
     // QListView 使用自己的 WidgetShortcut，避免把 Enter/Delete 等按键扩散到地址栏和过滤输入框。
     const auto bindCompactShortcut =
         [this, &panel](const QKeySequence& keySequence, const auto& handler)
@@ -15870,6 +15893,7 @@ void FileDock::initializeConnections(FilePanelWidgets& panel)
     bindCompactShortcut(QKeySequence(Qt::Key_F2), [this, &panel]() { renameSelectedItem(panel); });
     bindCompactShortcut(QKeySequence(Qt::Key_Delete), [this, &panel]() { deleteSelectedItem(panel); });
     bindCompactShortcut(QKeySequence::Copy, [this, &panel]() { copySelectedItemPath(panel); });
+    bindPropertiesShortcut(panel.compactFileView);
 
 }
 
@@ -18687,6 +18711,8 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
     QMenu menu(this);
     menu.setStyleSheet(buildContextMenuStyle());
     QAction* openAction = menu.addAction(QIcon(":/Icon/process_start.svg"), QStringLiteral("打开/运行"));
+    // 属性是最常用的查看入口，紧跟“打开/运行”放在第二位；Alt+Enter 与资源管理器一致。
+    QAction* detailAction = menu.addAction(QIcon(":/Icon/process_details.svg"), QStringLiteral("属性(Alt+Enter)"));
     QMenu* runAsMenu = menu.addMenu(QIcon(":/Icon/process_start.svg"),
         ks::i18n::displayText(QStringLiteral("以特殊权限运行")));
     QAction* runAsSystemAction = runAsMenu->addAction(QStringLiteral("System"));
@@ -18788,8 +18814,6 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
     unlockByDriverAction->setToolTip(QStringLiteral("在文件属性中扫描占用，并提供关闭句柄、R3/R0 结束进程操作"));
     menu.addSeparator();
     QMenu* pluginMenu = menu.addMenu(QIcon(":/Icon/process_start.svg"), QStringLiteral("插件"));
-    menu.addSeparator();
-    QAction* detailAction = menu.addAction(QIcon(":/Icon/process_details.svg"), QStringLiteral("属性..."));
 
     // 结合选中集合动态启用菜单项，保证“多选”和“右键动作”行为一致。
     const bool singleFileOnly = isSingleSelection && hasAnyFile;
@@ -19399,6 +19423,33 @@ void FileDock::copySelectedItemPath(FilePanelWidgets& panel)
         << "[FileDock] 复制路径到剪贴板, panel="
         << panel.panelNameText.toStdString()
         << ", count="
+        << paths.size()
+        << eol;
+}
+
+void FileDock::showSelectedItemsDetail(FilePanelWidgets& panel)
+{
+    // paths：快捷键按下时的选中集合，与右键“属性”使用同一来源。
+    const std::vector<QString> paths = selectedPaths(panel);
+    if (paths.empty())
+    {
+        return;
+    }
+
+    // detailPaths：转换成属性窗口接受的列表；多选时窗口进入批量模式。
+    QStringList detailPaths;
+    detailPaths.reserve(static_cast<qsizetype>(paths.size()));
+    for (const QString& path : paths)
+    {
+        detailPaths.push_back(path);
+    }
+    showFileDetailDialog(detailPaths);
+
+    kLogEvent event;
+    info << event
+        << "[FileDock] 快捷键打开属性窗口, panel="
+        << panel.panelNameText.toStdString()
+        << ", selectedCount="
         << paths.size()
         << eol;
 }

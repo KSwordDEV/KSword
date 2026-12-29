@@ -26,6 +26,9 @@ public:
     void startScan();
     static QString classificationName(ksword::pfn::Use use);
     void focusCategory(int use);
+    // showPoolAllocationAnalysis：切到“GPU 与分配历史 → Pool 分配分析”并按池标记筛选。
+    // 调用：系统内存审计“Pool 标签”表右键“分析此标记的分配”；输入 4 字节标记，无返回值。
+    void showPoolAllocationAnalysis(std::uint32_t tag);
     void openMetricAreaView(int mode = -1);
     bool hasMetricAreaData() const;
     // Invoked on the UI thread after an immutable scan result has been published.

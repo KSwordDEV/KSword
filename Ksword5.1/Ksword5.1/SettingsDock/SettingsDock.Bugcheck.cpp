@@ -15,7 +15,10 @@
 #include <QMetaObject>
 #include <QPointer>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QTabWidget>
 #include <QThreadPool>
+#include <QTimer>
 #include <QVBoxLayout>
 
 namespace
@@ -112,6 +115,8 @@ void SettingsDock::initializeBugcheckDiagnosticsControls(
     QGroupBox* const bugcheckGroupBox = new QGroupBox(
         QStringLiteral("蓝屏诊断"),
         m_featuresTab);
+    // 记录分组，供 showBugcheckDiagnosticsSettings() 从杂项说明页跳转时滚动定位。
+    m_bugcheckDiagnosticsSection = bugcheckGroupBox;
     languageManager.bindText(
         bugcheckGroupBox,
         QStringLiteral("settings.features.bugcheck.group"),
@@ -256,6 +261,38 @@ void SettingsDock::initializeBugcheckDiagnosticsControls(
             installBugcheckDiagnosticsForCurrentSession();
         });
     refreshBugcheckDiagnosticsStatusText();
+}
+
+void SettingsDock::showBugcheckDiagnosticsSettings()
+{
+    if (m_tabWidget == nullptr || m_featuresTab == nullptr)
+    {
+        return;
+    }
+
+    // “功能”页经 ScrollPage 包装后本身就是滚动区；先切页签再把分组滚入可见范围。
+    m_tabWidget->setCurrentWidget(m_featuresTab);
+    // featuresScroll / section：用 QPointer 守护，窗口在排队期间关闭时直接放弃滚动。
+    const QPointer<QScrollArea> featuresScroll(qobject_cast<QScrollArea*>(m_featuresTab));
+    const QPointer<QWidget> section(m_bugcheckDiagnosticsSection);
+    if (featuresScroll == nullptr || section == nullptr)
+    {
+        return;
+    }
+    // 首次切到该页时布局请求尚未处理；排到下一轮事件再计算分组位置并滚动。
+    QTimer::singleShot(0, featuresScroll, [featuresScroll, section]()
+        {
+            if (featuresScroll == nullptr || section == nullptr)
+            {
+                return;
+            }
+            QWidget* const content = featuresScroll->widget();
+            if (content != nullptr && content->layout() != nullptr)
+            {
+                content->layout()->activate();
+            }
+            featuresScroll->ensureWidgetVisible(section, 0, 16);
+        });
 }
 
 void SettingsDock::refreshBugcheckDiagnosticsStatusText()

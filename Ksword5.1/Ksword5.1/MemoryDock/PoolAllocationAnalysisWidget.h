@@ -38,6 +38,10 @@ public:
     ~PoolAllocationAnalysisWidget() override;
     void analyzeFile(const QString& path);
     void setOpenModuleDetails(std::function<void(const QString&)> callback);
+    // focusPoolTag：分组切到“按池标记”，筛选框填入与结果行一致的标记文字。
+    // 调用：系统内存审计“Pool 标签”表右键“分析此标记的分配”后调用。
+    // 输入：4 字节池标记值；返回：无。本身不读取任何文件，已载入的结果按新条件重新筛选。
+    void focusPoolTag(std::uint32_t tag);
 
     // Controlled offline Qt fixtures; production defaults use PoolTraceReader.
     void setResultForTesting(ks::evidence::pool::TraceReadResult result);

@@ -286,6 +286,8 @@ void KernelHvmTab::initializeUi()
             this,
             [this]() { validateEvmcs(); });
     }
+    // EPT 页额外提供打开 Nested VMX / eVMCS 窗口的两个按钮；其它功能区不建。
+    createFeatureDialogButtons();
     for (QPushButton* button :
          { m_refreshButton,
            m_prepareButton,
@@ -294,8 +296,15 @@ void KernelHvmTab::initializeUi()
            m_teardownButton,
            m_startResidentButton,
            m_stopResidentButton,
-           m_featureActionButton })
+           m_featureActionButton,
+           m_nestedDialogButton,
+           m_evmcsDialogButton })
     {
+        // 两个窗口按钮在非 EPT 功能区为空指针，跳过。
+        if (button == nullptr)
+        {
+            continue;
+        }
         button->setStyleSheet(KswordTheme::ThemedButtonStyle());
         // 只规范按钮本体，保留流式布局的自动换行。
         ks::ui::NormalizeToolbarControl(button);
@@ -314,6 +323,15 @@ void KernelHvmTab::initializeUi()
     toolbar->addWidget(m_stopResidentButton);
     toolbar->addWidget(m_teardownButton);
     toolbar->addWidget(m_featureActionButton);
+    // 打开 Nested VMX / eVMCS 窗口的两个按钮紧跟在 EPT 规则按钮之后。
+    if (m_nestedDialogButton != nullptr)
+    {
+        toolbar->addWidget(m_nestedDialogButton);
+    }
+    if (m_evmcsDialogButton != nullptr)
+    {
+        toolbar->addWidget(m_evmcsDialogButton);
+    }
     rootLayout->addLayout(toolbar);
     // 状态标签移出按钮行：换行布局没有 stretch，跟在最后一个按钮后面会被
     // 当成第九个"按钮"参与折行，位置随窗口宽度乱跳。自己占一行反而稳定。
@@ -455,6 +473,11 @@ void KernelHvmTab::applyStatus(ksword::ark::HvmStatusResult result)
     }
 
     m_snapshot = result.response;
+    // 驱动报告一条 EPT 规则都没有时（例如资源已释放），此页记录的规则都已失效。
+    if (m_snapshot.eptRuleCount == 0)
+    {
+        m_knownEptRules.clear();
+    }
     const QString cpuVendor = fixedAscii(
         m_snapshot.cpuVendor,
         KSWORD_ARK_HVM_VENDOR_CHARS);
@@ -1107,12 +1130,26 @@ void KernelHvmTab::updateButtons()
         }
         return QString();
     }());
-    m_launchButton->setVisible(!amd);
-    m_featureActionButton->setVisible(!amd);
+    // Intel 专属入口在 AMD 上置灰并写明原因，不再隐藏：一次性来宾（VMLAUNCH）、
+    // 功能区按钮（EPT 规则 / Nested VMX / eVMCS）和打开两个验证窗口的按钮都只对 VMX 成立。
+    const QString intelOnlyReason = ks::i18n::sourceText(
+        QStringLiteral("灰掉的原因：这一项只用于 Intel VMX，当前是 AMD SVM 后端。"));
     if (amd)
     {
         m_launchButton->setEnabled(false);
+        setGateTooltip(m_launchButton, intelOnlyReason);
         m_featureActionButton->setEnabled(false);
+        setGateTooltip(m_featureActionButton, intelOnlyReason);
+    }
+    // 两个窗口按钮与原右键菜单入口一样不设其它门，只在 AMD 上置灰。
+    for (QPushButton* const button : { m_nestedDialogButton, m_evmcsDialogButton })
+    {
+        if (button == nullptr)
+        {
+            continue;
+        }
+        button->setEnabled(!amd);
+        setGateTooltip(button, amd ? intelOnlyReason : QString());
     }
     if (!gate.residentAdmission || !gate.configurationReason.isEmpty())
     {

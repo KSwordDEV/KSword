@@ -574,9 +574,16 @@ private:
     void clearNidsAlerts();
 
     // updateNidsStatusLabel：
-    // - 作用：刷新 NIDS 页状态与计数摘要。
+    // - 作用：刷新 NIDS 页状态与计数摘要；未抓包时显示“未抓包”并露出“开始流量监控”按钮。
     // - 返回：无。
     void updateNidsStatusLabel();
+
+    // openTrafficMonitorForNids：
+    // - 作用：NIDS 页“开始流量监控”按钮的处理函数，切到流量监控页；
+    //   抓包未运行时调用与“开始监控”按钮相同的 startTrafficMonitor()。
+    // - 调用：仅由 m_nidsStartCaptureButton 的 clicked 信号触发。
+    // - 返回：无。
+    void openTrafficMonitorForNids();
 
 
     // onStatusMessageArrived：
@@ -1422,6 +1429,7 @@ private:
     QCheckBox* m_nidsEnableCheck = nullptr;   // NIDS 实时检测开关。
     QComboBox* m_nidsSeverityFilterCombo = nullptr; // 告警等级过滤。
     QPushButton* m_nidsClearButton = nullptr; // 清空 NIDS 告警按钮。
+    QPushButton* m_nidsStartCaptureButton = nullptr; // 未抓包时显示：切到流量监控页并开始抓包。
     QLabel* m_nidsStatusLabel = nullptr;      // NIDS 运行状态标签。
     QTableView* m_nidsAlertTable = nullptr;
     class NidsAlertModel;

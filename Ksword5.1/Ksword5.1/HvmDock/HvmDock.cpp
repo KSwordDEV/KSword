@@ -23,6 +23,8 @@ const ks::ui::PageNavigationTabDefinition kHvmNavigation[] = {
 #include "../UI/HvmWatchPanel.h"
 #include "../theme.h"
 
+#include <QAbstractButton>
+#include <QCheckBox>
 #include <QGroupBox>
 #include <QHideEvent>
 #include <QLabel>
@@ -93,7 +95,8 @@ namespace
     // 「为什么灰」必须跟着按钮走：调用点算得出禁用条件，而用户看到的只有一个
     // 灰按钮。首次调用时把静态说明存进动态属性，之后每次都以它为底重新拼，
     // 否则反复禁用会把原因一条条叠成长串。
-    void setGatedTooltip(QPushButton* const button, const QString& gateReason)
+    // 参数类型放宽到 QAbstractButton：「准备前选项」的复选框用同一套原因提示。
+    void setGatedTooltip(QAbstractButton* const button, const QString& gateReason)
     {
         if (button == nullptr)
         {
@@ -134,6 +137,11 @@ void HvmDock::setActionHandler(ActionHandler handler)
 void HvmDock::setCommandOperationHandler(std::function<void(bool)> handler)
 {
     m_commandOperationHandler = std::move(handler);
+}
+
+void HvmDock::setPrepareOptionHandler(PrepareOptionHandler handler)
+{
+    m_prepareOptionHandler = std::move(handler);
 }
 
 void HvmDock::setOperationRunning(const bool running)
@@ -239,12 +247,21 @@ void HvmDock::initializeUi()
     m_tabs = tabs;
     ks::ui::StyleJoinedResultTabs(tabs, headerPanel);
 
-    auto* const controlPanel = new QWidget(tabs);
+    // 控制页外面套一层滚动区，做法与下面的状态详情页相同：加上「准备前选项」
+    // 之后四个分组在矮窗口里放不下，必须在页内滚动，而不是把整个 Dock 撑高。
+    auto* const controlPage = new QScrollArea(tabs);
+    controlPage->setWidgetResizable(true);
+    controlPage->setFrameShape(QFrame::NoFrame);
+    auto* const controlPanel = new QWidget(controlPage);
     auto* const controlLayout = new QVBoxLayout(controlPanel);
     controlLayout->setContentsMargins(16, 16, 16, 16);
     ks::ui::StylePrimaryContentPanel(controlPanel, false);
     // 三个步骤之间留出分区间距，组内按钮仍保持紧凑流式排列。
     controlLayout->setSpacing(16);
+
+    // 准备前选项：这些设置在准备资源或启动常驻时才被读取，必须先选好，所以排在第 1 步之前。
+    // 右键菜单里的同名选项保留，两处调用同一份检查与确认。
+    controlLayout->addWidget(createPrepareOptionsGroup(controlPanel));
 
     // 第 1 步：准备与释放。两者都不进入常驻，它们围出的正是第 2 步的窗口期。
     auto* const prepareGroup = new QGroupBox(
@@ -342,13 +359,15 @@ void HvmDock::initializeUi()
     // 说明文字放在控制页最下面而不是页首：它解释的是"右键菜单还在"，
     // 属于读一次就够的话，占着页首会把三个分组一起往下推。
     m_hintLabel = new QLabel(
-        ks::i18n::sourceText(QStringLiteral("标题栏 HVM 按钮的右键菜单原样保留，能力与这一页一致；这一页额外把生命周期顺序和每一步的前置条件写出来。")),
+        ks::i18n::sourceText(QStringLiteral("标题栏 HVM 按钮的右键菜单提供同样的操作和准备前选项；此页另按顺序列出每一步和它的前提。")),
         controlPanel);
     m_hintLabel->setWordWrap(true);
     m_hintLabel->setStyleSheet(
         QStringLiteral("color:%1;").arg(KswordTheme::TextSecondaryHex()));
     controlLayout->addWidget(m_hintLabel);
     controlLayout->addStretch(1);
+    // 内容建完再放进滚动区，与状态详情页的顺序一致。
+    controlPage->setWidget(controlPanel);
 
     for (QPushButton* const button :
          { m_prepareButton,
@@ -463,7 +482,7 @@ void HvmDock::initializeUi()
     };
     m_navigationTabs.add(kHvmNavigation[0], tabs, m_guestVmPanel);
 
-    m_navigationTabs.add(kHvmNavigation[1], tabs, controlPanel);
+    m_navigationTabs.add(kHvmNavigation[1], tabs, controlPage);
 
     // 内存监视排在控制之后、状态详情之前。
     //
@@ -488,7 +507,7 @@ void HvmDock::initializeUi()
     m_navigationTabs.add(kHvmNavigation[4], tabs, m_hvmTab);
     // 默认落在「控制」而不是第一页：「跑第三方虚拟机」是给撞上问题的人准备的
     // 出口，不是这一页的主线。主线是三步生命周期，它在「控制」上。
-    tabs->setCurrentWidget(controlPanel);
+    tabs->setCurrentWidget(controlPage);
     resultLayout->addWidget(tabs, 1);
     // 三步生命周期保持完整，只有阅读层级与明确色块更新。
     ks::ui::StyleWorkspacePage(this, 8);
@@ -555,17 +574,19 @@ void HvmDock::applyState(const ksword::hvm::HvmState& state)
     m_selfTestPassed = state.selfTestPassed;
     m_amdBackend = state.backend == KSWORD_ARK_HVM_BACKEND_SVM;
     m_backendKnown = m_amdBackend || state.backend == KSWORD_ARK_HVM_BACKEND_VMX;
+    m_backendValue = state.backend;
+    m_nestedSupported = state.nestedSupported;
     m_residentActive = state.residentActive;
     m_faulted = state.faulted;
     m_availabilityText = state.admissionReason;
     if (!state.configurationReason.isEmpty() && !state.residentActive) { m_hardwareAvailable = false; m_availabilityText = state.configurationReason; }
     m_detailText = state.detail;
-    for (QPushButton* button : { m_hookWizardButton, m_viewButton, m_domainButton, m_msrButton, m_crButton, m_processButton })
-    {
-        button->setVisible(state.backend == KSWORD_ARK_HVM_BACKEND_VMX);
-    }
-    m_tabs->setTabVisible(m_tabs->indexOf(m_watchPanel), state.backend == KSWORD_ARK_HVM_BACKEND_VMX);
-    m_soakButton->setVisible(state.backend == KSWORD_ARK_HVM_BACKEND_VMX);
+    // Intel 专属的六个按钮、保持自检与「内存监视」页签不再按后端隐藏：
+    // 后端未知（含驱动未运行）或为 AMD 时由 updateLifecycleView 置灰并写明原因，
+    // 否则用户看不到入口，也就看不到那句"为什么不能用"。
+    //
+    // 只有「全核 SVM 自检」仍按后端隐藏：它只属于 AMD 后端，Intel 的逐核自检已经
+    // 包含在「准备资源」里，在 Intel 机器上放一个永远灰着的 SVM 按钮没有可做的事。
     m_selfTestButton->setVisible(m_amdBackend);
 
     m_stepTwoLabel->setText(m_amdBackend ? ks::i18n::sourceText(QStringLiteral("第 2 步 · 全核 SVM 自检"))
@@ -576,8 +597,8 @@ void HvmDock::applyState(const ksword::hvm::HvmState& state)
             : ks::i18n::sourceText(QStringLiteral("第 2 步 · 安装（必须在常驻之前）")));
     }
     m_hintLabel->setText(m_amdBackend
-        ? ks::i18n::sourceText(QStringLiteral("AMD 使用 SVM/VMCB/NPT。Intel 专属偏好保留但不应用；嵌套模式必须在准备前选择，内层系统启动仍待独立验收。"))
-        : ks::i18n::sourceText(QStringLiteral("标题栏 HVM 按钮的右键菜单原样保留，能力与这一页一致；这一页额外把生命周期顺序和每一步的前置条件写出来。")));
+        ? ks::i18n::sourceText(QStringLiteral("AMD 使用 SVM/VMCB/NPT。灰掉的 Intel 专属选项会保留但不生效；嵌套模式要在准备资源前选好，内层系统启动尚未验收。"))
+        : ks::i18n::sourceText(QStringLiteral("标题栏 HVM 按钮的右键菜单提供同样的操作和准备前选项；此页另按顺序列出每一步和它的前提。")));
     for (QPushButton* button : {m_prepareButton, m_releaseButton})
     {
         if (!button->property("ks_intel_tooltip").isValid()) { button->setProperty("ks_intel_tooltip", button->property("ks_base_tooltip")); }
@@ -682,6 +703,11 @@ void HvmDock::updateLifecycleView()
         ks::i18n::sourceText(QStringLiteral("灰掉的原因：常驻运行中，这一步只能在未常驻时做。"));
     const QString hardwareGate =
         ks::i18n::sourceText(QStringLiteral("灰掉的原因：当前硬件或系统状态不满足 HVM 常驻条件。"));
+    // backendGate：驱动在跑但还读不到后端时的原因。门面给了具体原因就用它，
+    // 没给时用状态行同一句话，保证灰掉的入口一定说得出为什么。
+    const QString backendGate = m_availabilityText.isEmpty()
+        ? ks::i18n::sourceText(QStringLiteral("还读不到虚拟化后端，请先启动 R0 并刷新。"))
+        : m_availabilityText;
 
     const auto resourceStageReason = [&]() -> QString {
         if (m_operationRunning) { return busyGate; }
@@ -714,7 +740,7 @@ void HvmDock::updateLifecycleView()
 
     // 这八个入口只要驱动在就能打开：里面读得到状态，写得动的动作各自有门。
     // 常驻期间照样能开，否则用户连"现在装了什么"都看不到。
-    const QString panelGateReason = !m_driverRunning ? driverGate : !m_backendKnown ? m_availabilityText : QString();
+    const QString panelGateReason = !m_driverRunning ? driverGate : !m_backendKnown ? backendGate : QString();
     for (QPushButton* const button :
          { m_hookWizardButton, m_viewButton, m_domainButton, m_msrButton, m_crButton,
            m_memoryButton, m_eventButton, m_processButton })
@@ -723,7 +749,7 @@ void HvmDock::updateLifecycleView()
         setGatedTooltip(button, panelGateReason);
     }
 
-    // Intel 专属入口按后端隐藏；内存操作与事件流继续使用通用接口。
+    // Intel 专属入口在 AMD 上置灰并说明原因；内存操作与事件流继续使用通用接口。
     if (m_amdBackend)
     {
         const QString amdGate = ks::i18n::sourceText(QStringLiteral("灰掉的原因：这一项建立在 EPT 分离视图或 VMCS 字段上，当前的 AMD SVM/NPT 后端还没有对应实现。AMD 上可用的是资源准备、逐核自检与常驻。"));
@@ -747,9 +773,56 @@ void HvmDock::updateLifecycleView()
     m_residentButton->setEnabled(residentReason.isEmpty());
     setGatedTooltip(m_residentButton, residentReason);
 
-    const QString soakReason = resourceGateReason;
-    m_soakButton->setEnabled(!m_amdBackend && soakReason.isEmpty());
+    // 保持自检只有 Intel 后端提供，其它后端会被直接拒绝。按钮一直显示，
+    // 后端未知或为 AMD 时置灰并写明原因；可用条件与原先"只在 Intel 上显示"一致。
+    const auto soakGateReason = [&]() -> QString {
+        if (!resourceGateReason.isEmpty())
+        {
+            return resourceGateReason;
+        }
+        if (!m_backendKnown)
+        {
+            return backendGate;
+        }
+        if (m_amdBackend)
+        {
+            return ks::i18n::sourceText(QStringLiteral("灰掉的原因：当前后端不提供常驻保持自检。"));
+        }
+        return QString();
+    };
+    const QString soakReason = soakGateReason();
+    m_soakButton->setEnabled(soakReason.isEmpty());
     setGatedTooltip(m_soakButton, soakReason);
+
+    // 「内存监视」页签：它发的是 EPT 规则请求，只有 Intel 后端可用。页签一直显示，
+    // 不可用时置灰，悬停页签能看到原因；导航目录按页签的可用状态拒绝跳转。
+    const int watchIndex = m_tabs->indexOf(m_watchPanel);
+    QString watchReason;
+    if (!m_driverRunning)
+    {
+        watchReason = driverGate;
+    }
+    else if (!m_backendKnown)
+    {
+        watchReason = backendGate;
+    }
+    else if (m_amdBackend)
+    {
+        watchReason = ks::i18n::sourceText(QStringLiteral("灰掉的原因：内存监视依赖 EPT 规则，当前的 AMD SVM/NPT 后端还没有对应实现。"));
+    }
+    // 只在状态真的变化时写回，轮询每两秒一次，不必每次都让页签栏重排。
+    const bool watchEnabled = watchReason.isEmpty();
+    if (m_tabs->isTabEnabled(watchIndex) != watchEnabled)
+    {
+        m_tabs->setTabEnabled(watchIndex, watchEnabled);
+        // QTabWidget::setTabEnabled 会连带改页面本身的可用性；HVM 操作执行期间
+        // 页面必须保持 setOperationRunning 设下的禁用，这里按两者合并后的结果写回。
+        m_watchPanel->setEnabled(watchEnabled && !m_operationRunning);
+    }
+    if (m_tabs->tabToolTip(watchIndex) != watchReason)
+    {
+        m_tabs->setTabToolTip(watchIndex, watchReason);
+    }
 
     const auto faultResetReason = [&]() -> QString {
         if (m_operationRunning) { return busyGate; }
@@ -763,6 +836,135 @@ void HvmDock::updateLifecycleView()
     const QString faultReason = faultResetReason();
     m_resetFaultButton->setEnabled(faultReason.isEmpty());
     setGatedTooltip(m_resetFaultButton, faultReason);
+
+    // 准备前选项与上面的按钮共用同一组通用原因。
+    updatePrepareOptionView(busyGate, driverGate, residentGate, backendGate);
+}
+
+QWidget* HvmDock::createPrepareOptionsGroup(QWidget* const parent)
+{
+    // 分组样式与下面三个步骤一致：参数分区标题 + 流式排列，窄窗口自动换行。
+    auto* const optionsGroup = new QGroupBox(
+        ks::i18n::sourceText(QStringLiteral("准备前选项")),
+        parent);
+    auto* const optionsRow = new ks::ui::FlowLayout(optionsGroup, 6, 16, 8);
+    ks::ui::StyleParameterSection(optionsGroup);
+
+    // 逐项建复选框。文字、提示与菜单同源，勾选和可用性由 updatePrepareOptionView 统一刷新。
+    m_prepareOptionBoxes.clear();
+    for (const ks::ui::HvmPrepareOption option : ks::ui::kHvmPrepareOptions)
+    {
+        auto* const box = new QCheckBox(
+            ks::ui::hvmPrepareOptionText(option, m_backendValue),
+            optionsGroup);
+        // 用 clicked 而不是 toggled：刷新时代码改勾选不会被当成用户请求。
+        connect(box, &QCheckBox::clicked, this, [this, option](const bool checked) {
+            requestPrepareOption(option, checked);
+        });
+        optionsRow->addWidget(box);
+        m_prepareOptionBoxes.push_back(PrepareOptionBox{ option, box });
+    }
+    return optionsGroup;
+}
+
+void HvmDock::requestPrepareOption(const ks::ui::HvmPrepareOption option, const bool checked)
+{
+    if (m_prepareOptionHandler)
+    {
+        // 互斥检查、写权限前置与高危确认都在 MainWindow 调用的共用实现里。
+        m_prepareOptionHandler(option, checked);
+    }
+    // 不论被拦下、取消还是成功，都按真实设置重画勾选；hideHypervisor 的可用性
+    // 也取决于嵌套派发是否刚被改动，所以整体刷新一次。
+    updateLifecycleView();
+}
+
+void HvmDock::updatePrepareOptionView(
+    const QString& busyGate,
+    const QString& driverGate,
+    const QString& residentGate,
+    const QString& backendGate)
+{
+    // unknownBackendGate：后端还没读到时的原因，区分驱动没起和驱动在跑两种情况。
+    const QString unknownBackendGate = !m_driverRunning ? driverGate : backendGate;
+    // intelOnlyGate：Intel 专属选项在 AMD 上的原因。设置会保留，但不会被应用。
+    const QString intelOnlyGate =
+        ks::i18n::sourceText(QStringLiteral("灰掉的原因：这一项只用于 Intel VMX，当前是 AMD SVM 后端。"));
+
+    for (const PrepareOptionBox& entry : m_prepareOptionBoxes)
+    {
+        const ks::ui::HvmPrepareOption option = entry.option;
+        QCheckBox* const box = entry.box;
+        // 文字随后端变化（AMD 上来宾嵌套换成 SVM 的说法），只在变化时写回。
+        const QString text = ks::ui::hvmPrepareOptionText(option, m_backendValue);
+        if (box->text() != text)
+        {
+            box->setText(text);
+        }
+        // 勾选直接读权威设置：右键菜单改过之后，下一次轮询就会反映到这里。
+        const bool checked = ks::ui::isHvmPrepareOptionChecked(option);
+        if (box->isChecked() != checked)
+        {
+            box->setChecked(checked);
+        }
+
+        // 每项的门与右键菜单逐条一致（菜单打不开的执行期间这里同样置灰），
+        // 菜单里因后端不符而隐藏的项，这里置灰并写明原因。
+        QString reason;
+        if (m_operationRunning)
+        {
+            reason = busyGate;
+        }
+        else if (ks::ui::isHvmPrepareOptionIntelOnly(option) && !m_backendKnown)
+        {
+            reason = unknownBackendGate;
+        }
+        else if (ks::ui::isHvmPrepareOptionIntelOnly(option) && m_amdBackend)
+        {
+            reason = intelOnlyGate;
+        }
+        else if (option == ks::ui::HvmPrepareOption::NestedAllowed)
+        {
+            if (!m_backendKnown)
+            {
+                reason = unknownBackendGate;
+            }
+            else if (m_residentActive)
+            {
+                reason = residentGate;
+            }
+        }
+        else if (option == ks::ui::HvmPrepareOption::NestedDispatch)
+        {
+            if (!m_backendKnown)
+            {
+                reason = unknownBackendGate;
+            }
+            else if (m_residentActive)
+            {
+                reason = residentGate;
+            }
+            else if (!m_nestedSupported)
+            {
+                reason = ks::i18n::sourceText(QStringLiteral("灰掉的原因：当前后端不支持来宾嵌套。"));
+            }
+        }
+        else if (option == ks::ui::HvmPrepareOption::HideHypervisor)
+        {
+            if (m_residentActive)
+            {
+                reason = residentGate;
+            }
+            else if (!ks::ui::isHvmPrepareOptionChecked(ks::ui::HvmPrepareOption::NestedDispatch))
+            {
+                reason = ks::i18n::sourceText(QStringLiteral("灰掉的原因：先勾选“允许来宾嵌套（作为宿主）”。"));
+            }
+        }
+        box->setEnabled(reason.isEmpty());
+        // 底稿提示按后端重算后存进动态属性，再由 setGatedTooltip 接上灰显原因。
+        box->setProperty("ks_base_tooltip", ks::ui::hvmPrepareOptionToolTip(option, m_backendValue));
+        setGatedTooltip(box, reason);
+    }
 }
 
 void HvmDock::requestAction(const Action action)
@@ -783,8 +985,8 @@ ks::ui::PageNavigationCatalog HvmDock::navigationCatalog(const HvmDock* existing
     for (const auto& definition : kHvmNavigation)
         schema.append(ks::ui::PageNavigationTabDescriptor(definition));
     if (existing) return existing->m_navigationTabs.describe(std::move(schema));
-    // 与构造函数applyState(HvmState{})一致：没有已知VMX快照时隐藏watch，绝不为目录查询驱动。
-    schema[2].visible = false;
+    // 与构造函数applyState(HvmState{})一致：没有已知VMX快照时watch页签可见但置灰，绝不为目录查询驱动。
+    schema[2].enabled = false;
     return schema;
 }
 QWidget* HvmDock::activateNavigationDescriptor(const QString& id)

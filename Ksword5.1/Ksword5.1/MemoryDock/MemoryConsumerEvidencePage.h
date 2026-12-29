@@ -2,6 +2,7 @@
 #include <QWidget>
 #include <QJsonObject>
 #include <QPointer>
+#include <cstdint>
 #include <memory>
 #include <functional>
 #include "../../../shared/evidence/PoolTraceCapturePolicy.h"
@@ -26,6 +27,9 @@ public:
     explicit MemoryConsumerEvidencePage(QWidget* parent = nullptr);
     ~MemoryConsumerEvidencePage() override;
     QJsonObject evidence() const;
+    // showPoolAllocationAnalysis：切到“Pool 分配分析”子页并按池标记筛选；输入 4 字节标记，无返回值。
+    // 调用：系统内存审计“Pool 标签”表右键跳转时，经物理页归属页转来。
+    void showPoolAllocationAnalysis(std::uint32_t tag);
     std::function<void(const QString&)> openModuleDetails;
 protected:
     void changeEvent(QEvent*) override;

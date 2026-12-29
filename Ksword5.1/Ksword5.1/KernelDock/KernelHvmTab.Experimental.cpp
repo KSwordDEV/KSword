@@ -5,17 +5,19 @@
 #include "../ArkDriverClient/ArkDriverClient.h"
 // isNestedDispatchEnabled：嵌套派发开关的权威来源，与虚拟化菜单同一处。
 #include "../UI/HvmControl.h"
-#include "../../../shared/evidence/MemoryAddressInput.h"
 
-#include <QInputDialog>
+// EPT 规则的输入窗口（添加 / 查询 / 移除）在 KernelHvmTab.EptRuleInput.cpp。
+#include <QDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPointer>
+#include <QPushButton>
 #include "../UI/CodeEditorWidget.h"
 #include <QStringList>
 #include <QTextEdit>
+#include <QVBoxLayout>
 
 #include <algorithm>
 #include <thread>
@@ -25,15 +27,6 @@ using ksword::kernel_dock_internal::kernelText;
 
 namespace
 {
-    bool parsePhysicalAddress(
-        const QString& text,
-        std::uint64_t& value)
-    {
-        const QByteArray normalized = text.trimmed().toLatin1();
-        return Ksword::Evidence::ParseHexAddress(
-            std::string_view(normalized.constData(), static_cast<std::size_t>(normalized.size())), value);
-    }
-
     QString eventTypeText(const unsigned long type)
     {
         switch (type)
@@ -201,241 +194,71 @@ void KernelHvmTab::validateEvmcs()
     }
 }
 
-void KernelHvmTab::addEptRule()
+void KernelHvmTab::showFeatureDialog(
+    QWidget* const parent,
+    const FeatureArea featureArea)
 {
-    bool accepted = false;
-    const QString addressText = QInputDialog::getText(
-        this,
-        kernelText(
-            "kernel.hvm.ept.add.title",
-            QStringLiteral("添加 EPT 物理页规则")),
-        kernelText(
-            "kernel.hvm.ept.address.prompt",
-            QStringLiteral("物理起始地址（十六进制，自动取所在 4 KiB 页）：")),
-        QLineEdit::Normal,
-        QStringLiteral("0x0"),
-        &accepted);
-    if (!accepted)
+    // dialog：承载一个功能区页的非模态窗口，关闭即释放。
+    auto* dialog = new QDialog(parent);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setModal(false);
+    dialog->resize(1180, 760);
+    switch (featureArea)
     {
-        return;
-    }
-
-    std::uint64_t physicalAddress = 0;
-    constexpr std::uint64_t maxMappedPhysical = 0x400000000000ULL;
-    if (!parsePhysicalAddress(addressText, physicalAddress) || physicalAddress >= maxMappedPhysical)
-    {
-        QMessageBox::critical(
-            this,
+    case FeatureArea::Ept:
+        dialog->setWindowTitle(
             kernelText(
-                "kernel.hvm.ept.add.title",
-                QStringLiteral("添加 EPT 物理页规则")),
+                "kernel.hvm.dialog.ept",
+                QStringLiteral("内核虚拟化 - EPT")));
+        break;
+    case FeatureArea::NestedVmx:
+        dialog->setWindowTitle(
             kernelText(
-                "kernel.hvm.ept.address.invalid",
-                QStringLiteral("地址必须是小于 64 TiB 的有效十六进制数。")));
-        return;
+                "kernel.hvm.dialog.nested",
+                QStringLiteral("内核虚拟化 - Nested VMX")));
+        break;
+    case FeatureArea::Evmcs:
+        dialog->setWindowTitle(
+            kernelText(
+                "kernel.hvm.dialog.evmcs",
+                QStringLiteral("内核虚拟化 - Hyper-V eVMCS（partial）")));
+        break;
     }
-    const std::uint64_t requestedAddress = physicalAddress;
-    physicalAddress &= ~0xFFFULL;
-
-    const int pageCount = QInputDialog::getInt(
-        this,
-        kernelText(
-            "kernel.hvm.ept.pages.title",
-            QStringLiteral("EPT 范围")),
-        kernelText(
-            "kernel.hvm.ept.pages.prompt",
-            QStringLiteral("从地址所在页开始的连续 4 KiB 页数：")),
-        1,
-        1,
-        1048576,
-        1,
-        &accepted);
-    if (!accepted)
-    {
-        return;
-    }
-
-    if (static_cast<std::uint64_t>(pageCount) > (maxMappedPhysical - physicalAddress) / 0x1000ULL)
-    {
-        QMessageBox::critical(this,
-            kernelText("kernel.hvm.ept.add.title", QStringLiteral("添加 EPT 物理页规则")),
-            ks::i18n::sourceText(QStringLiteral("规则范围超出 64 TiB 映射上界。")));
-        return;
-    }
-
-    const QStringList accessChoices{
-        kernelText(
-            "kernel.hvm.ept.access.write",
-            QStringLiteral("移除写权限（写访问触发 tripwire）")),
-        kernelText(
-            "kernel.hvm.ept.access.execute",
-            QStringLiteral("移除执行权限（取指触发 tripwire）")),
-        kernelText(
-            "kernel.hvm.ept.access.read",
-            QStringLiteral(
-                "移除读权限（同时移除写；必要时也移除执行）")),
-        kernelText(
-            "kernel.hvm.ept.access.write_execute",
-            QStringLiteral("移除写和执行权限（访问触发 tripwire）")),
-        kernelText(
-            "kernel.hvm.ept.access.all",
-            QStringLiteral("移除读、写和执行权限（访问触发 tripwire）"))
-    };
-    const QString accessChoice = QInputDialog::getItem(
-        this,
-        kernelText(
-            "kernel.hvm.ept.access.title",
-            QStringLiteral("EPT 权限")),
-        kernelText(
-            "kernel.hvm.ept.access.prompt",
-            QStringLiteral("选择要从 EPT 叶中移除的权限：")),
-        accessChoices,
-        0,
-        false,
-        &accepted);
-    if (!accepted)
-    {
-        return;
-    }
-
-    unsigned long deniedAccess = KSWORD_ARK_HVM_EPT_ACCESS_WRITE;
-    if (accessChoice == accessChoices[1])
-    {
-        deniedAccess = KSWORD_ARK_HVM_EPT_ACCESS_EXECUTE;
-    }
-    else if (accessChoice == accessChoices[2])
-    {
-        deniedAccess = KSWORD_ARK_HVM_EPT_ACCESS_READ;
-    }
-    else if (accessChoice == accessChoices[3])
-    {
-        deniedAccess =
-            KSWORD_ARK_HVM_EPT_ACCESS_WRITE |
-            KSWORD_ARK_HVM_EPT_ACCESS_EXECUTE;
-    }
-    else if (accessChoice == accessChoices[4])
-    {
-        deniedAccess =
-            KSWORD_ARK_HVM_EPT_ACCESS_READ |
-            KSWORD_ARK_HVM_EPT_ACCESS_WRITE |
-            KSWORD_ARK_HVM_EPT_ACCESS_EXECUTE;
-    }
-
-    const QStringList behaviorChoices{
-        kernelText(
-            "kernel.hvm.ept.behavior.fail_closed",
-            QStringLiteral(
-                "严格 tripwire：记录并去虚拟化（原访问可能重试）")),
-        kernelText(
-            "kernel.hvm.ept.behavior.allow_once",
-            QStringLiteral(
-                "单 VCPU 临时放行一次，并用 MTF + INVEPT 还原"))
-    };
-    const QString behaviorChoice = QInputDialog::getItem(
-        this,
-        kernelText(
-            "kernel.hvm.ept.behavior.title",
-            QStringLiteral("EPT 命中行为")),
-        kernelText(
-            "kernel.hvm.ept.behavior.prompt",
-            QStringLiteral("选择命中规则后的处理方式：")),
-        behaviorChoices,
-        0,
-        false,
-        &accepted);
-    if (!accepted)
-    {
-        return;
-    }
-    const bool allowOnce = behaviorChoice == behaviorChoices[1];
-
-    const QString warning = ks::i18n::sourceText(QStringLiteral(
-        "输入地址 0x%1，规则将覆盖物理页范围 [0x%2, 0x%3)，共 %4 页。\n\n"))
-        .arg(requestedAddress, 0, 16).arg(physicalAddress, 0, 16)
-        .arg(physicalAddress + static_cast<std::uint64_t>(pageCount) * 0x1000ULL, 0, 16)
-        .arg(pageCount) + kernelText(
-        "kernel.hvm.ept.add.warning",
-        QStringLiteral(
-            "将把目标物理页所在的 2 MiB EPT 大页拆成 4 KiB 页并移除所选权限。此规则仅用于取证：命中后记录事件并退出虚拟化，原访问仍可能成功。不能只移除读而保留写；临时放行仅限单 CPU 常驻。"));
-    if (confirmTyped(warning, kernelText("kernel.hvm.ept.add", QStringLiteral("添加物理页规则..."))))
-    {
-        runEptRuleAsync(
-            KSWORD_ARK_HVM_EPT_RULE_ADD,
-            0,
-            deniedAccess,
-            physicalAddress,
-            static_cast<std::uint64_t>(pageCount),
-            true,
-            allowOnce);
-    }
+    // 窗口内只放一个对应功能区的页，留白与原来一致。
+    auto* layout = new QVBoxLayout(dialog);
+    layout->setContentsMargins(6, 6, 6, 6);
+    layout->addWidget(
+        new KernelHvmTab(featureArea, dialog),
+        1);
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
 }
 
-void KernelHvmTab::queryEptRule()
+void KernelHvmTab::createFeatureDialogButtons()
 {
-    bool accepted = false;
-    const int ruleId = QInputDialog::getInt(
-        this,
-        kernelText(
-            "kernel.hvm.ept.query.title",
-            QStringLiteral("查询 EPT 规则")),
-        kernelText(
-            "kernel.hvm.ept.rule_id.query",
-            QStringLiteral("规则 ID（0 表示第一条活动规则）：")),
-        0,
-        0,
-        2147483647,
-        1,
-        &accepted);
-    if (accepted)
-    {
-        runEptRuleAsync(
-            KSWORD_ARK_HVM_EPT_RULE_QUERY,
-            static_cast<unsigned long>(ruleId),
-            0,
-            0,
-            0,
-            false,
-            false);
-    }
-}
-
-void KernelHvmTab::removeEptRule()
-{
-    bool accepted = false;
-    const int ruleId = QInputDialog::getInt(
-        this,
-        kernelText(
-            "kernel.hvm.ept.remove.title",
-            QStringLiteral("移除 EPT 规则")),
-        kernelText(
-            "kernel.hvm.ept.rule_id.remove",
-            QStringLiteral("要移除的规则 ID：")),
-        1,
-        1,
-        2147483647,
-        1,
-        &accepted);
-    if (!accepted)
+    // 只在 EPT 页（「虚拟化」页的硬件虚拟化证据页）上提供；
+    // Nested VMX / eVMCS 窗口自己就是这两个检查，不再套一层。
+    if (m_featureArea != FeatureArea::Ept)
     {
         return;
     }
-    const QString warning = kernelText(
-        "kernel.hvm.ept.remove.warning",
-        QStringLiteral(
-            "移除会重算该物理范围上的所有重叠 tripwire。为避免 VM-exit 与规则"
-            "表/EPT 叶并发，存在任一驻留 CPU 时驱动会返回 DEVICE_BUSY；必须"
-            "先完整停止驻留，再修改规则。"));
-    if (confirmTyped(warning, kernelText("kernel.hvm.ept.remove", QStringLiteral("移除规则..."))))
-    {
-        runEptRuleAsync(
-            KSWORD_ARK_HVM_EPT_RULE_REMOVE,
-            static_cast<unsigned long>(ruleId),
-            0,
-            0,
-            0,
-            false,
-            false);
-    }
+    m_nestedDialogButton = new QPushButton(
+        ks::i18n::sourceText(QStringLiteral("Nested VMX 验证...")),
+        this);
+    m_nestedDialogButton->setToolTip(
+        ks::i18n::sourceText(QStringLiteral("打开 Nested VMX 窗口，只探测并报告嵌套 VMX 分派能力，不开启嵌套。")));
+    connect(m_nestedDialogButton, &QPushButton::clicked, this, [this]() {
+        showFeatureDialog(this, FeatureArea::NestedVmx);
+    });
+    m_evmcsDialogButton = new QPushButton(
+        ks::i18n::sourceText(QStringLiteral("Hyper-V eVMCS 验证...")),
+        this);
+    m_evmcsDialogButton->setToolTip(
+        ks::i18n::sourceText(QStringLiteral("打开 Hyper-V eVMCS 窗口，只检查能力与 VP-assist 所有权，不启用 eVMCS。")));
+    connect(m_evmcsDialogButton, &QPushButton::clicked, this, [this]() {
+        showFeatureDialog(this, FeatureArea::Evmcs);
+    });
 }
 
 void KernelHvmTab::clearEptRules()
@@ -532,12 +355,14 @@ void KernelHvmTab::runEptRuleAsync(
             [
                 safeThis,
                 operation,
+                ruleId,
                 result = std::move(result),
                 status = std::move(status)]() mutable {
                 if (safeThis != nullptr)
                 {
                     safeThis->applyEptRule(
                         operation,
+                        ruleId,
                         std::move(result),
                         std::move(status));
                 }
@@ -548,6 +373,7 @@ void KernelHvmTab::runEptRuleAsync(
 
 void KernelHvmTab::applyEptRule(
     const unsigned long operation,
+    const unsigned long requestedRuleId,
     ksword::ark::HvmEptRuleResult result,
     ksword::ark::HvmStatusResult status)
 {
@@ -573,6 +399,8 @@ void KernelHvmTab::applyEptRule(
     }
     else
     {
+        // 成功（含 partial）时更新此页记录的规则，供下一次查询/移除的选择列表使用。
+        rememberEptRule(operation, requestedRuleId, result.response);
         const QString detail = kernelText(
             "kernel.hvm.ept.operation.result",
             QStringLiteral(

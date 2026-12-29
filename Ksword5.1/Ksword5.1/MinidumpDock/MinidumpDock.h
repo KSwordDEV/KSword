@@ -83,6 +83,23 @@ private:
     void beginParse();
     void exportReport();
 
+    // showCrashHistory 作用：“查看崩溃历史”按钮的处理函数，无需转储文件即可查看系统崩溃时间线。
+    // 调用方式：仅由 m_crashHistoryButton 的 clicked 信号触发；返回值：无。
+    // 已解析成功且带崩溃历史页时直接切到该页；否则在线程池读取系统日志，
+    // 结果经 finishCrashHistory 回到 UI 线程。
+    void showCrashHistory();
+
+    // finishCrashHistory 作用：在 UI 线程接收崩溃历史读取结果并刷新页面。
+    // parseGeneration：发起时的解析代次，代次变化说明期间有新解析，结果作废；
+    // base：发起时显示的成功解析结果（可为空），用于判断当前结果是否已被替换；
+    // result：带崩溃历史的新结果（base 的副本或只含时间线的结果）；
+    // errorText：读日志失败原因，成功时为空；返回值：无。
+    void finishCrashHistory(
+        std::uint64_t parseGeneration,
+        std::shared_ptr<const ks::minidump::DumpParseResult> base,
+        std::shared_ptr<ks::minidump::DumpParseResult> result,
+        QString errorText);
+
     // finishParse 作用：仅接收当前 generation 的后台解析结果并更新 UI。
     // generation：任务代次；result：自包含的解析结果。
     void finishParse(
@@ -142,6 +159,7 @@ private:
     QLineEdit* m_symbolPathEdit = nullptr; // m_symbolPathEdit：符号搜索路径，留空则用本地默认路径。
     QPushButton* m_browseButton = nullptr;   // m_browseButton：打开文件选择器。
     QPushButton* m_systemDirButton = nullptr; // m_systemDirButton：定位系统蓝屏转储目录。
+    QPushButton* m_crashHistoryButton = nullptr; // m_crashHistoryButton：不打开转储，直接查看系统崩溃时间线。
     QPushButton* m_parseButton = nullptr;    // m_parseButton：启动解析。
     QPushButton* m_exportButton = nullptr;   // m_exportButton：导出全文报告。
     QLabel* m_statusLabel = nullptr;    // m_statusLabel：展示当前任务及最终结果。
@@ -196,4 +214,5 @@ private:
     std::shared_ptr<const ks::minidump::DumpParseResult> m_cachedReportSource;
     std::shared_ptr<const ks::ui::FieldDocument> m_cachedReportDocument;
     bool m_parseBusy = false;   // m_parseBusy：解析任务是否正在运行。
+    bool m_historyBusy = false; // m_historyBusy：崩溃历史读取任务是否正在运行。
 };
