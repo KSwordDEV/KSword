@@ -123,7 +123,10 @@ namespace ks::ui
         auto* const strip = new InlineProgressStrip(owner);
         if (layout != nullptr)
         {
-            layout->insertWidget(index, strip);
+            // position：越界位置一律追加到末尾，QBoxLayout 不接受超出项数的插入位置。
+            const int count = layout->count();
+            const int position = (index < 0 || index > count) ? count : index;
+            layout->insertWidget(position, strip);
         }
         registerStrip(owner, key, strip);
         return strip;

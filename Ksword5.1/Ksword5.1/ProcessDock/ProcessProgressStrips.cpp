@@ -279,10 +279,12 @@ namespace process_progress_strips
         }
 
         // 读取并更新“上一次已校验数”：只有数量增长才算有进展。
+        // 第一次统计只记下基线、不算进展：快速模式不做签名校验时，已校验数一直不变，
+        // 若把首轮当成“有进展”，启动时会误显示几秒“签名校验 0/N”。
         QTimer* const watchdog =
             strip->findChild<QTimer*>(signatureFillWatchdogName(), Qt::FindDirectChildrenOnly);
         const QVariant previousValue = strip->property(kSignatureFillVerifiedProperty);
-        const int previousVerified = previousValue.isValid() ? previousValue.toInt() : -1;
+        const int previousVerified = previousValue.isValid() ? previousValue.toInt() : verifiedCount;
         strip->setProperty(kSignatureFillVerifiedProperty, verifiedCount);
 
         // 全部完成：停掉停滞计时器并收起进度行。

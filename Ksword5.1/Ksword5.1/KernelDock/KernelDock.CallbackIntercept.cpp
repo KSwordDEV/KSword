@@ -3182,7 +3182,8 @@ private:
     // - 用途：添加规则或“套用内核档位到选中”时读取内核 PP 层分区的当前值；
     // - 输入：内核档位下拉框与三个守护勾选（只读取当前显示、适用的字段）；
     // - 处理：未开启“启用内核 PP 层”时档位按“不施加”读取；档位为“不施加”时守护位与加固位读为 0。
-    //   驱动只对 kernelProtection 非 0 且全局内核层开启的规则使用这三类位，因此对驱动行为与改版前等价；
+    //   驱动只对 kernelProtection 非 0 且全局内核层开启的规则使用这三类位，单次下发的效果与改版前相同；
+    //   差别是内核层关闭期间新增的规则不再携带隐藏分区里的旧档位，之后开启内核层需用“套用内核档位到选中”补设；
     // - 返回：无；三个 out 参数在控件缺失时保持 0。
     void collectProcessProtectKernelInputs(
         quint32* const kernelProtectionOut,
@@ -3247,6 +3248,21 @@ private:
         quint32 guardRuleFlags = 0U;
         quint32 hardenFlags = 0U;
         collectProcessProtectKernelInputs(&kernelProtection, &guardRuleFlags, &hardenFlags);
+
+        // 只施加内核档位、不削权的规则若再套用“不施加”，会变成什么都不做的规则，
+        // 驱动会因此拒绝整份配置；这里与“套用到选中”使用同一条校验。
+        const QTableWidgetItem* const accessItemForCheck =
+            m_processProtectRuleTable->item(rowIndex, static_cast<int>(ProcessProtectRuleColumn::AccessMask));
+        const quint32 rowAccessMask = accessItemForCheck != nullptr
+            ? static_cast<quint32>(accessItemForCheck->data(Qt::UserRole).toUInt())
+            : 0U;
+        if (rowAccessMask == 0U && kernelProtection == 0U)
+        {
+            setProcessProtectStatusText(
+                kernelText("kernel.callback.intercept.process_protect.ux.error_nothing_to_protect",
+                    QStringLiteral("请至少勾选一项要拦截的权限，或选择内核保护档位。")));
+            return;
+        }
 
         QTableWidgetItem* kernelItem =
             m_processProtectRuleTable->item(rowIndex, static_cast<int>(ProcessProtectRuleColumn::KernelProtection));

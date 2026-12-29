@@ -1011,6 +1011,9 @@ private:
     bool isFeatureTourAutoStartBlocked() const;
     // isAnyFeatureTourRunning：任一新手引导正在显示时返回 true。
     bool isAnyFeatureTourRunning() const;
+    // abortFeatureToursForShutdown：关闭主窗口、保存布局前中止正在显示的引导并停止检查定时器（中止不写进度）。
+    // 调用方式：closeEvent 在 saveDockLayoutToConfig 之前调用；引导未创建时直接返回。
+    void abortFeatureToursForShutdown();
     // scheduleListPageTourCheck：延迟检查列表页小引导；contentRetry=false 表示新的触发，会清零等待重试计数。
     void scheduleListPageTourCheck(int delayMilliseconds, bool contentRetry = false);
     // maybeStartListPageTour：进程列表、启动项或内核模块页可见且满足条件时开始列表页小引导。

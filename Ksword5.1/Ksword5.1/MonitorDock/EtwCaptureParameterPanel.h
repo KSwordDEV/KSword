@@ -57,7 +57,8 @@ namespace ks::monitor
         QSpinBox* maxBufferSpin() const;
 
         // traceLevel：返回当前 ETW 级别（TRACE_LEVEL_* 数值）。
-        // 输出：合法选择或原始数字时返回其值；输入不合法时返回 4（Information），与改版前未知文本的处理一致。
+        // 输出：合法选择或原始数字时返回其值；输入不合法时返回最近一次合法级别（初始为 4，即 Information），
+        //       与关键字掩码“不合法输入保留上一次合法值”的规则一致。
         quint8 traceLevel() const;
         // keywordMask：返回当前关键字掩码（MatchAnyKeyword）；原始框输入不合法时返回最近一次合法值。
         quint64 keywordMask() const;
@@ -74,6 +75,7 @@ namespace ks::monitor
         ks::ui::ParameterForm* m_form = nullptr;            // m_form：参数字段表单。
         QLineEdit* m_manualProviderEdit = nullptr;          // m_manualProviderEdit：手动 Provider 名称或 GUID。
         ks::ui::EnumValueCombo* m_levelCombo = nullptr;     // m_levelCombo：ETW 级别。
+        quint8 m_lastValidTraceLevel = 4;                   // m_lastValidTraceLevel：最近一次合法的级别，级别框输入不合法时沿用。
         ks::ui::FlagMaskEditor* m_keywordMaskEditor = nullptr; // m_keywordMaskEditor：关键字掩码位。
         QSpinBox* m_bufferSizeSpin = nullptr;               // m_bufferSizeSpin：每个缓冲区大小（KB）。
         QSpinBox* m_minBufferSpin = nullptr;                // m_minBufferSpin：最小缓冲区个数。

@@ -439,12 +439,13 @@ namespace ks::file
         {
             return;
         }
-        // 合法时显示 CTL_CODE 拆解；不合法时共享控件会在同一位置显示校验说明。
+        // 已填写且合法时显示 CTL_CODE 拆解；留空或不合法时显示进制规则（不合法时共享控件
+        // 会在同一位置先显示校验说明）。
         bool codeOk = false;
         const quint64 controlCode = m_controlCodeEdit->value(&codeOk);
-        if (!codeOk)
+        if (!codeOk || !m_controlCodeEdit->hasInput())
         {
-            m_controlCodeRow->setHelpText(QStringLiteral("设备或文件系统控制码"));
+            m_controlCodeRow->setHelpText(QStringLiteral("设备或文件系统控制码，按十六进制输入，0x 可省略"));
             return;
         }
         m_controlCodeRow->setHelpText(irp::controlCodeSummaryText(static_cast<quint32>(controlCode)));
@@ -456,15 +457,15 @@ namespace ks::file
         {
             return;
         }
-        // 读取请求的输出缓冲就是读取长度；其它请求是接收返回数据的缓冲。
+        // 读取请求的输出缓冲就是读取长度；其它请求是接收返回数据的缓冲。说明行同时写明进制规则。
         if (currentMajor() == irp::kMajorRead)
         {
             m_outputRow->setLabelText(QStringLiteral("读取长度"));
-            m_outputRow->setHelpText(QStringLiteral("要读取的字节数，最大 256 KiB"));
+            m_outputRow->setHelpText(QStringLiteral("要读取的字节数，十进制，0x 开头按十六进制，最大 256 KiB"));
             return;
         }
         m_outputRow->setLabelText(QStringLiteral("输出缓冲大小"));
-        m_outputRow->setHelpText(QStringLiteral("接收返回数据的缓冲大小，最大 256 KiB"));
+        m_outputRow->setHelpText(QStringLiteral("接收返回数据的缓冲大小，十进制，0x 开头按十六进制，最大 256 KiB"));
     }
 
     void IrpBuilderPage::refreshInputByteCount()

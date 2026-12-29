@@ -14390,23 +14390,23 @@ const std::vector<FileDock::NavigationPageDefinition>& FileDock::navigationPageD
               QStringLiteral("选择要发送的请求及其子操作"),
               QStringLiteral("MajorFunction：参数区只显示该请求会用到的字段"),
               QStringLiteral("请求"),
-              QStringLiteral("MinorFunction：也可直接输入数值"),
+              QStringLiteral("MinorFunction：也可输入数值，十进制，0x 开头按十六进制"),
               QStringLiteral("子操作"),
               QStringLiteral("打开方式"),
               QStringLiteral("每次请求都会先按这些参数打开目标"),
               QStringLiteral("申请的权限"),
-              QStringLiteral("打开时申请的权限；全不勾选时只申请读属性"),
+              QStringLiteral("打开时申请的权限；原始值按十六进制，全不勾选时只申请读属性"),
               QStringLiteral("DesiredAccess"),
               QStringLiteral("共享方式"),
-              QStringLiteral("允许其他程序同时读、写或删除；全不勾选等于全部允许"),
+              QStringLiteral("允许其他程序同时读、写或删除；原始值按十六进制，全不勾选等于全部允许"),
               QStringLiteral("ShareAccess"),
               QStringLiteral("存在时的处理"),
               QStringLiteral("CreateDisposition"),
               QStringLiteral("打开选项"),
-              QStringLiteral("驱动会另外加上同步打开与备份打开"),
+              QStringLiteral("驱动会另外加上同步打开与备份打开；原始值按十六进制"),
               QStringLiteral("CreateOptions"),
               QStringLiteral("新建属性"),
-              QStringLiteral("新建文件时使用的属性；全不勾选时为普通"),
+              QStringLiteral("新建文件时使用的属性；原始值按十六进制，全不勾选时为普通"),
               QStringLiteral("FileAttributes"),
               QStringLiteral("只执行 CREATE"),
               QStringLiteral("只验证打开阶段，不再下发目标 major，用于单独观察 CREATE 是否被拦截。"),
@@ -14417,21 +14417,21 @@ const std::vector<FileDock::NavigationPageDefinition>& FileDock::navigationPageD
               QStringLiteral("卷信息类别"),
               QStringLiteral("目录信息类别"),
               QStringLiteral("监视的变化"),
-              QStringLiteral("目录中出现这些变化时请求完成"),
+              QStringLiteral("目录中出现这些变化时请求完成；原始值按十六进制"),
               QStringLiteral("CompletionFilter"),
               QStringLiteral("目标电源状态"),
               QStringLiteral("DEVICE_CONTROL/FILE_SYSTEM_CONTROL 的控制码，低两位决定缓冲方式。"),
               QStringLiteral("控制码"),
-              QStringLiteral("设备或文件系统控制码"),
+              QStringLiteral("设备或文件系统控制码，按十六进制输入，0x 可省略"),
               QStringLiteral("安全信息"),
-              QStringLiteral("读写安全描述符的哪些部分；审核列表需要审核权限"),
+              QStringLiteral("读写安全描述符的哪些部分；原始值按十六进制，审核列表需要审核权限"),
               QStringLiteral("SecurityInformation"),
               QStringLiteral("字节"),
               QStringLiteral("起始偏移"),
-              QStringLiteral("从第几个字节开始；读写需按扇区对齐"),
+              QStringLiteral("从第几个字节开始，十进制，0x 开头按十六进制；读写需按扇区对齐"),
               QStringLiteral("ByteOffset"),
               QStringLiteral("加锁长度"),
-              QStringLiteral("加锁或解锁的字节数"),
+              QStringLiteral("加锁或解锁的字节数，十进制，0x 开头按十六进制"),
               QStringLiteral("LockLength"),
               QStringLiteral("名称筛选"),
               QStringLiteral("只列出名称匹配的项，如 *.exe；留空列出全部"),
@@ -14439,7 +14439,7 @@ const std::vector<FileDock::NavigationPageDefinition>& FileDock::navigationPageD
               QStringLiteral("每次只返回一项"),
               QStringLiteral("同时监视子目录"),
               QStringLiteral("输出缓冲大小"),
-              QStringLiteral("接收返回数据的缓冲大小，最大 256 KiB"),
+              QStringLiteral("接收返回数据的缓冲大小，十进制，0x 开头按十六进制，最大 256 KiB"),
               QStringLiteral("OutputBytes"),
               QStringLiteral("此请求没有额外参数"),
               QStringLiteral("输入数据"),
@@ -14453,7 +14453,7 @@ const std::vector<FileDock::NavigationPageDefinition>& FileDock::navigationPageD
               QStringLiteral("超过这个时间驱动会取消请求"),
               QStringLiteral("READ/WRITE 的 Key，或 LOCK_CONTROL 的锁 Key。"),
               QStringLiteral("锁键值"),
-              QStringLiteral("字节范围锁的键值，通常填 0"),
+              QStringLiteral("字节范围锁的键值，十进制，0x 开头按十六进制，通常填 0"),
               QStringLiteral("确认修改磁盘或设备"),
               QStringLiteral("此请求会改变磁盘或设备状态，勾选后才能发送"),
               QStringLiteral("允许电源/PnP 请求"),
@@ -14473,7 +14473,7 @@ const std::vector<FileDock::NavigationPageDefinition>& FileDock::navigationPageD
               QStringLiteral("共享：%1"),
               QStringLiteral("超时 %1 ms"),
               QStringLiteral("读取长度"),
-              QStringLiteral("要读取的字节数，最大 256 KiB"),
+              QStringLiteral("要读取的字节数，十进制，0x 开头按十六进制，最大 256 KiB"),
               QStringLiteral("输入数据超出上限 %1 字节。"),
               QStringLiteral("已输入 %1 字节，上限 64 KiB"),
               QStringLiteral("IRP 构造"),
@@ -16879,13 +16879,18 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
                     }
                     if (stoppedRun)
                     {
-                        // 记住该路径，避免过滤或排序立即重新拉起刚停止的读取；刷新与导航仍会重新读取。
-                        targetPanel.manualLoadedPath = requestPath;
-                        safeThis->updateManualResultStatus(targetPanel);
-                        if (targetPanel.parserStatusLabel != nullptr)
+                        // 停止时已清空排队请求；此刻仍有排队请求，说明用户停止后又点了刷新或导航，
+                        // 该请求代表新的读取意图，不能再把本路径记为已加载，否则下面的排队请求会被当成重复请求丢掉。
+                        if (!targetPanel.manualParsePending)
                         {
-                            targetPanel.parserStatusLabel->setText(
-                                ks::i18n::sourceText(QStringLiteral("已停止读取；点击刷新重试")));
+                            // 记住该路径，避免过滤或排序立即重新拉起刚停止的读取；刷新与导航仍会重新读取。
+                            targetPanel.manualLoadedPath = requestPath;
+                            safeThis->updateManualResultStatus(targetPanel);
+                            if (targetPanel.parserStatusLabel != nullptr)
+                            {
+                                targetPanel.parserStatusLabel->setText(
+                                    ks::i18n::sourceText(QStringLiteral("已停止读取；点击刷新重试")));
+                            }
                         }
                         kPro.set(progressPid, "已停止读取", 0, 100.0f);
                     }
@@ -16958,6 +16963,17 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
                             }
                             if (userStopped->load())
                             {
+                                kPro.set(progressPid, "已停止读取", 0, 100.0f);
+                                // 停止之后用户又发起了新请求（例如刷新或切换目录）：不记住被停止的路径，
+                                // 照常执行排队请求，避免它被当成已加载路径的重复请求丢掉。
+                                if (commitPanel.manualParsePending)
+                                {
+                                    const bool pendingWarning = commitPanel.manualParsePendingShowWarning;
+                                    commitPanel.manualParsePending = false;
+                                    commitPanel.manualParsePendingShowWarning = false;
+                                    safeThis->requestAsyncManualReload(commitPanel, pendingWarning);
+                                    return;
+                                }
                                 // 用户在等待菜单关闭期间点了停止：保留旧结果，不再自动重新读取本路径。
                                 commitPanel.manualLoadedPath = requestPath;
                                 safeThis->updateManualResultStatus(commitPanel);
@@ -16965,15 +16981,6 @@ void FileDock::requestAsyncManualReload(FilePanelWidgets& panel, const bool show
                                 {
                                     commitPanel.parserStatusLabel->setText(
                                         ks::i18n::sourceText(QStringLiteral("已停止读取；点击刷新重试")));
-                                }
-                                kPro.set(progressPid, "已停止读取", 0, 100.0f);
-                                // 停止之后用户又发起了新请求（例如切换目录）：照常执行排队请求。
-                                if (commitPanel.manualParsePending)
-                                {
-                                    const bool pendingWarning = commitPanel.manualParsePendingShowWarning;
-                                    commitPanel.manualParsePending = false;
-                                    commitPanel.manualParsePendingShowWarning = false;
-                                    safeThis->requestAsyncManualReload(commitPanel, pendingWarning);
                                 }
                                 return;
                             }

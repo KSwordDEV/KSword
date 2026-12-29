@@ -22,9 +22,21 @@ namespace
     int digitValue(const QChar ch)
     {
         const ushort code = ch.unicode();
-        if (code >= '0' && code <= '9') return code - '0';
-        if (code >= 'a' && code <= 'f') return code - 'a' + 10;
-        if (code >= 'A' && code <= 'F') return code - 'A' + 10;
+        // 十进制数位。
+        if (code >= '0' && code <= '9')
+        {
+            return code - '0';
+        }
+        // 小写十六进制数位。
+        if (code >= 'a' && code <= 'f')
+        {
+            return code - 'a' + 10;
+        }
+        // 大写十六进制数位。
+        if (code >= 'A' && code <= 'F')
+        {
+            return code - 'A' + 10;
+        }
         return -1;
     }
 

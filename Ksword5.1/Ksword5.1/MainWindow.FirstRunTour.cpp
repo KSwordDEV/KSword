@@ -717,3 +717,31 @@ bool MainWindow::isAnyFeatureTourRunning() const
     const bool listPageRunning = !state->listPageTour.isNull() && state->listPageTour->isRunning();
     return firstRunRunning || listPageRunning;
 }
+
+void MainWindow::abortFeatureToursForShutdown()
+{
+    // 输入：无；处理：停止两个检查定时器并中止正在显示的引导；返回：无。
+    // 中止会同步发出 finished(Aborted)，首次运行引导随之切回开始前的页签，
+    // 之后保存的停靠布局才不会把欢迎页记成当前页签。中止不写入进度，下次启动仍会提示。
+    const std::shared_ptr<MainWindowFeatureTourState> state = m_featureTourState;
+    if (!state)
+    {
+        return;
+    }
+    if (!state->autoStartTimer.isNull())
+    {
+        state->autoStartTimer->stop();
+    }
+    if (!state->listCheckTimer.isNull())
+    {
+        state->listCheckTimer->stop();
+    }
+    if (!state->firstRunTour.isNull() && state->firstRunTour->isRunning())
+    {
+        state->firstRunTour->abort();
+    }
+    if (!state->listPageTour.isNull() && state->listPageTour->isRunning())
+    {
+        state->listPageTour->abort();
+    }
+}

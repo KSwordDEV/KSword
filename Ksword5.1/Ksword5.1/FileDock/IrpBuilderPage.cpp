@@ -232,12 +232,13 @@ namespace ks::file
         form->addField(QStringLiteral("目标路径"), pathField,
             QStringLiteral("Win32 路径会自动转换为 \\??\\ 命名空间路径；也可直接填 NT 路径。"));
 
-        // 2) 目标栈层：默认栈顶，与全部预设一致（原页面初始为基础文件系统、预设却回到栈顶）。
+        // 2) 目标栈层：首次打开页面时保持原页面默认的基础文件系统设备（跳过其上的过滤层），
+        //    这是本页绕过过滤驱动观察差异的主要用途；常用操作预设仍按原设计固定从栈顶进入。
         m_layerCombo = new ks::ui::EnumValueCombo(form);
         m_layerCombo->setRawInputAllowed(false);
         m_layerCombo->setValueDisplayRadix(0);
         m_layerCombo->setOptions(irp::layerOptions());
-        m_layerCombo->setValue(static_cast<qint64>(KSWORD_ARK_FILE_IRP_LAYER_RELATED));
+        m_layerCombo->setValue(static_cast<qint64>(KSWORD_ARK_FILE_IRP_LAYER_BASE_FS));
         m_layerCombo->setToolTip(QStringLiteral("选择 IRP 送达设备栈的哪一层"));
         form->addField(QStringLiteral("目标栈层"), m_layerCombo);
 
@@ -277,7 +278,8 @@ namespace ks::file
         m_minorCombo->setRawInputAllowed(true);
         m_minorCombo->setRawRange(0, 0xFF);
         m_minorCombo->setValueDisplayRadix(16);
-        m_minorCombo->setToolTip(QStringLiteral("MinorFunction：也可直接输入数值"));
+        // 列表按十六进制显示子操作编号，直接输入的数字却默认按十进制解析，悬停提示写明进制规则。
+        m_minorCombo->setToolTip(QStringLiteral("MinorFunction：也可输入数值，十进制，0x 开头按十六进制"));
         registerApplicableRow(irp::IrpField::MinorFunction,
             form->addField(QStringLiteral("子操作"), m_minorCombo));
 
@@ -295,10 +297,10 @@ namespace ks::file
         // 1) 申请的权限与共享方式：全不勾选时由驱动使用默认值。
         m_accessEditor = createFlagEditor(form, irp::desiredAccessFlags(), 0);
         form->addField(QStringLiteral("申请的权限"), m_accessEditor,
-            QStringLiteral("打开时申请的权限；全不勾选时只申请读属性"))->setToolTip(QStringLiteral("DesiredAccess"));
+            QStringLiteral("打开时申请的权限；原始值按十六进制，全不勾选时只申请读属性"))->setToolTip(QStringLiteral("DesiredAccess"));
         m_shareEditor = createFlagEditor(form, irp::shareAccessFlags(), 0);
         form->addField(QStringLiteral("共享方式"), m_shareEditor,
-            QStringLiteral("允许其他程序同时读、写或删除；全不勾选等于全部允许"))->setToolTip(QStringLiteral("ShareAccess"));
+            QStringLiteral("允许其他程序同时读、写或删除；原始值按十六进制，全不勾选等于全部允许"))->setToolTip(QStringLiteral("ShareAccess"));
 
         // 2) 存在时的处理：会新建或覆盖的取值带风险标记，说明行随选项变化。
         m_dispositionCombo = new ks::ui::EnumValueCombo(form);
@@ -312,12 +314,12 @@ namespace ks::file
         // 3) 打开选项：吸收原“FILE_DIRECTORY_FILE / FILE_OPEN_REPARSE_POINT”两个复选框。
         m_optionsEditor = createFlagEditor(form, irp::createOptionFlags(), 0);
         form->addField(QStringLiteral("打开选项"), m_optionsEditor,
-            QStringLiteral("驱动会另外加上同步打开与备份打开"))->setToolTip(QStringLiteral("CreateOptions"));
+            QStringLiteral("驱动会另外加上同步打开与备份打开；原始值按十六进制"))->setToolTip(QStringLiteral("CreateOptions"));
 
         // 4) 新建属性：只有新建或覆盖时才写入新文件，其它处理方式隐藏。
         m_attributesEditor = createFlagEditor(form, irp::fileAttributeFlags(), 0);
         ks::ui::ParameterFieldRow* attributesRow = form->addField(QStringLiteral("新建属性"), m_attributesEditor,
-            QStringLiteral("新建文件时使用的属性；全不勾选时为普通"));
+            QStringLiteral("新建文件时使用的属性；原始值按十六进制，全不勾选时为普通"));
         attributesRow->setToolTip(QStringLiteral("FileAttributes"));
         registerApplicableRow(irp::IrpField::FileAttributes, attributesRow);
 
@@ -359,7 +361,7 @@ namespace ks::file
             form->addField(QStringLiteral("目录信息类别"), m_directoryClassCombo));
         m_completionFilterEditor = createFlagEditor(form, irp::completionFilterFlags(), irp::kDefaultCompletionFilter);
         ks::ui::ParameterFieldRow* filterRow = form->addField(QStringLiteral("监视的变化"), m_completionFilterEditor,
-            QStringLiteral("目录中出现这些变化时请求完成"));
+            QStringLiteral("目录中出现这些变化时请求完成；原始值按十六进制"));
         filterRow->setToolTip(QStringLiteral("CompletionFilter"));
         registerApplicableRow(irp::IrpField::CompletionFilter, filterRow);
 
@@ -373,25 +375,25 @@ namespace ks::file
         m_controlCodeEdit->setHexDigits(8);
         m_controlCodeEdit->setToolTip(QStringLiteral("DEVICE_CONTROL/FILE_SYSTEM_CONTROL 的控制码，低两位决定缓冲方式。"));
         m_controlCodeRow = form->addField(QStringLiteral("控制码"), m_controlCodeEdit,
-            QStringLiteral("设备或文件系统控制码"));
+            QStringLiteral("设备或文件系统控制码，按十六进制输入，0x 可省略"));
         registerApplicableRow(irp::IrpField::ControlCode, m_controlCodeRow);
 
         // 5) 安全信息：读写安全描述符的哪些部分。
         m_securityEditor = createFlagEditor(form, irp::securityInformationFlags(), 0);
         ks::ui::ParameterFieldRow* securityRow = form->addField(QStringLiteral("安全信息"), m_securityEditor,
-            QStringLiteral("读写安全描述符的哪些部分；审核列表需要审核权限"));
+            QStringLiteral("读写安全描述符的哪些部分；原始值按十六进制，审核列表需要审核权限"));
         securityRow->setToolTip(QStringLiteral("SecurityInformation"));
         registerApplicableRow(irp::IrpField::SecurityInformation, securityRow);
 
         // 6) 偏移与加锁长度：默认十进制，0x 前缀按十六进制。
         m_byteOffsetEdit = createNumberEdit(form, 10, ~quint64(0), QStringLiteral("字节"));
         ks::ui::ParameterFieldRow* offsetRow = form->addField(QStringLiteral("起始偏移"), m_byteOffsetEdit,
-            QStringLiteral("从第几个字节开始；读写需按扇区对齐"));
+            QStringLiteral("从第几个字节开始，十进制，0x 开头按十六进制；读写需按扇区对齐"));
         offsetRow->setToolTip(QStringLiteral("ByteOffset"));
         registerApplicableRow(irp::IrpField::ByteOffset, offsetRow);
         m_lockLengthEdit = createNumberEdit(form, 10, ~quint64(0), QStringLiteral("字节"));
         ks::ui::ParameterFieldRow* lockLengthRow = form->addField(QStringLiteral("加锁长度"), m_lockLengthEdit,
-            QStringLiteral("加锁或解锁的字节数"));
+            QStringLiteral("加锁或解锁的字节数，十进制，0x 开头按十六进制"));
         lockLengthRow->setToolTip(QStringLiteral("LockLength"));
         registerApplicableRow(irp::IrpField::LockLength, lockLengthRow);
 
@@ -414,7 +416,7 @@ namespace ks::file
         // 8) 输出缓冲：写入与 SET_* 不显示（发送长度只取输入数据大小，避免补零写入）。
         m_outputBytesEdit = createNumberEdit(form, 10, irp::kMaxOutputBytes, QStringLiteral("字节"));
         m_outputRow = form->addField(QStringLiteral("输出缓冲大小"), m_outputBytesEdit,
-            QStringLiteral("接收返回数据的缓冲大小，最大 256 KiB"));
+            QStringLiteral("接收返回数据的缓冲大小，十进制，0x 开头按十六进制，最大 256 KiB"));
         m_outputRow->setToolTip(QStringLiteral("OutputBytes"));
         registerApplicableRow(irp::IrpField::OutputBytes, m_outputRow);
 
@@ -472,7 +474,7 @@ namespace ks::file
         m_lockKeyEdit->setToolTip(QStringLiteral("READ/WRITE 的 Key，或 LOCK_CONTROL 的锁 Key。"));
         registerApplicableRow(irp::IrpField::LockKey,
             form->addField(QStringLiteral("锁键值"), m_lockKeyEdit,
-                QStringLiteral("字节范围锁的键值，通常填 0")));
+                QStringLiteral("字节范围锁的键值，十进制，0x 开头按十六进制，通常填 0")));
 
         m_secondaryForms.append(form);
         return ks::ui::FoldParameterSection(m_advancedGroup, false);
@@ -622,6 +624,11 @@ namespace ks::file
             refreshControlCodeDecode();
         });
         connect(m_controlCodeEdit, &ks::ui::NumericValueEdit::validityChanged, this, [this](bool)
+        {
+            refreshControlCodeDecode();
+        });
+        // 留空与填 0 数值相同、不会发出 valueChanged；按文字变化刷新，说明行在进制规则与解码间切换。
+        connect(m_controlCodeEdit, &QLineEdit::textChanged, this, [this](const QString&)
         {
             refreshControlCodeDecode();
         });

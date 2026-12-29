@@ -24,6 +24,7 @@
 #include <QUrlQuery>
 #include <QVariant>
 
+#include <atomic>     // std::atomic_bool：模块 Dump 取消标记（UI 线程置位、工作线程读取）。
 #include <functional>
 
 // 说明：由原聚合式实现迁移为独立 .cpp，成员函数实现保持原样。

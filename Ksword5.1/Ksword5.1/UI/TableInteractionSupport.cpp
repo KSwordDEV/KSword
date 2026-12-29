@@ -2274,17 +2274,22 @@ namespace
                 }
                 moveToMenu(button);
             }
+            // stripWidth：进度行显示时至少占用的宽度；主动作阈值必须算上它，否则窄表格会被进度行挤出可视区域。
+            const ks::ui::InlineProgressStrip* const progressStrip = m_progress ? m_progress->strip() : nullptr;
+            const int stripWidth = (progressStrip != nullptr && !progressStrip->isHidden())
+                ? progressStrip->minimumSizeHint().width() + 4
+                : 0;
             const int primaryWidth = m_copyAllButton->sizeHint().width() + m_exportButton->sizeHint().width()
                 + (m_freezePaneButton->isHidden() ? 0 : m_freezePaneButton->sizeHint().width())
                 + (m_inComparison ? m_currentViewButton->sizeHint().width() : 0)
-                + m_moreButton->sizeHint().width() + 24;
+                + m_moreButton->sizeHint().width() + stripWidth + 24;
             if (primaryWidth > width())
             {
                 moveToMenu(m_freezePaneButton);
             }
             if (width() < m_copyAllButton->sizeHint().width() + m_exportButton->sizeHint().width()
                 + (m_inComparison ? m_currentViewButton->sizeHint().width() : 0)
-                + m_moreButton->sizeHint().width() + 20)
+                + m_moreButton->sizeHint().width() + stripWidth + 20)
             {
                 moveToMenu(m_exportButton);
             }

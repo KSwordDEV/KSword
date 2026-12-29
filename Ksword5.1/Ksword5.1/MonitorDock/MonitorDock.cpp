@@ -12735,8 +12735,8 @@ void MonitorDock::startEtwCapture()
         m_etwUiUpdateTimer->start();
     }
 
-    // 级别与关键字掩码来自捕获参数分区：级别为命名选项或 1~255 原始值（不合法按 Information），
-    // 掩码为位编辑器最近一次合法值；与改版前“未知级别按 Information、十六进制掩码”的读取一致。
+    // 级别与关键字掩码来自捕获参数分区：级别为命名选项或 1~255 原始值（不合法时沿用最近一次合法级别），
+    // 掩码为位编辑器最近一次合法值（原始框按十六进制解析，与改版前一致）。
     const UCHAR traceLevel = static_cast<UCHAR>(m_etwCaptureParameterPanel->traceLevel());
     const ULONGLONG keywordMask = static_cast<ULONGLONG>(m_etwCaptureParameterPanel->keywordMask());
     const ULONG bufferSizeKb = static_cast<ULONG>(m_etwBufferSizeSpin->value());

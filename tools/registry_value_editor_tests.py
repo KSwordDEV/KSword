@@ -70,12 +70,16 @@ def main() -> int:
                 app / "UI" / "TypedSyntaxDocument.cpp",
                 app / "UI" / "TablePresentation.cpp",
                 app / "Internationalization" / "LanguageManager.cpp",
+                # 编辑器、字段视图与 HEX 查找栏共用的页内进度行（按需创建）及其阶段计数格式化。
+                app / "UI" / "InlineProgressStrip.cpp", app / "UI" / "ProgressStripSlot.cpp",
+                app / "UI" / "CollectionSummaryLine.cpp",
                 repo / "tools" / "registry_value_editor_tests.cpp"]
     moc_headers = [ui / name for name in (
         "HexCanvas.h", "HexInspectorPanel.h", "HexInspectorRowView.h", "HexView.h",
         "HexFindBar.h", "HexGotoBar.h", "HexViewWidgets.h")]
     moc_headers += [app / "RegistryDock" / "RegistryValueEditorWidget.h"]
-    moc_headers += [app / "UI" / "CodeEditorWidget.h", app / "UI" / "StructuredFieldView.h"]
+    moc_headers += [app / "UI" / "CodeEditorWidget.h", app / "UI" / "StructuredFieldView.h",
+                    app / "UI" / "InlineProgressStrip.h"]
     for header in moc_headers:
         generated = out / ("moc_" + header.stem + ".cpp")
         subprocess.run([str(qt / "bin" / "moc.exe"), str(header), "-o", str(generated)], env=env, check=True)

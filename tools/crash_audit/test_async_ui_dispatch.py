@@ -15,26 +15,81 @@ SOURCE_ROOT = ROOT / "Ksword5.1/Ksword5.1"
 
 
 def function_body(source: str, name: str) -> str:
+    # function_body：截取 "void 类::函数(" 定义到同缩进的下一个成员函数定义之前。
+    # 顶格定义（FileDock.cpp 等）行为不变；命名空间内缩进的定义（IrpBuilderPage.Submit.cpp）
+    # 按定义行自身的缩进寻找下一个同级定义，避免把文件剩余部分都算进函数体。
     start = source.index("void " + name + "(")
-    found = re.search(r"\n(?:void|bool|QString|ks::file::\w+) \w+::", source[start + 5:])
+    line_start = source.rfind("\n", 0, start) + 1
+    indent = source[line_start:start]
+    found = re.search(r"\n" + re.escape(indent) + r"(?:void|bool|QString|ks::file::\w+) \w+::", source[start + 5:])
     end = start + 5 + found.start() if found else len(source)
     return source[start:end]
+
+
+# BRACE_TOKEN：配对花括号时跳过字符串、字符字面量与注释中的括号。
+BRACE_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/|[{}]', re.S)
+
+
+def braced_block(source: str, position: int) -> str:
+    # braced_block：返回 position 之后第一个 "{" 到其配对 "}" 的完整文本（含两端括号）。
+    opening = source.index("{", position)
+    depth = 0
+    for token in BRACE_TOKEN.finditer(source, opening):
+        if token.group() == "{":
+            depth += 1
+        elif token.group() == "}":
+            depth -= 1
+            if depth == 0:
+                return source[opening:token.end()]
+    raise AssertionError(f"unterminated production block at offset {position}")
+
+
+def strip_comments(text: str) -> str:
+    # strip_comments：去掉行注释与块注释，只对剩余代码做结构断言。
+    return re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
+
+
+# PAREN_TOKEN：配对圆括号时跳过字符串与字符字面量中的括号（调用方已去掉注释）。
+PAREN_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|[()]')
+
+
+def remove_dispatcher_posts(code: str) -> str:
+    # remove_dispatcher_posts：删去 "dispatcher->post(...)" 的整段实参。
+    # 投递进去的回调由投递门在所属 UI 线程执行，可以访问控件；只检查投递之外的收尾代码。
+    marker = "dispatcher->post("
+    while marker in code:
+        start = code.index(marker)
+        depth = 0
+        for token in PAREN_TOKEN.finditer(code, start + len(marker) - 1):
+            if token.group() == "(":
+                depth += 1
+            elif token.group() == ")":
+                depth -= 1
+                if depth == 0:
+                    code = code[:start] + "dispatcher_posted" + code[token.end():]
+                    break
+        else:
+            raise AssertionError("unterminated dispatcher->post call")
+    return code
 
 
 def integration_checks() -> int:
     checks = 0
     file_source = (SOURCE_ROOT / "FileDock/FileDock.cpp").read_text(encoding="utf-8-sig")
-    irp_source = (SOURCE_ROOT / "FileDock/FileDock.IrpBuilder.cpp").read_text(encoding="utf-8-sig")
+    # IRP 构造页已从 FileDock 拆出：提交入口由 FileDock::submitConstructedIrp
+    # 移到 ks::file::IrpBuilderPage::submitRequest（IrpBuilderPage.Submit.cpp），投递门归页面所有。
+    irp_source = (SOURCE_ROOT / "FileDock/IrpBuilderPage.Submit.cpp").read_text(encoding="utf-8-sig")
+    irp_page_source = (SOURCE_ROOT / "FileDock/IrpBuilderPage.cpp").read_text(encoding="utf-8-sig")
     runtime = (SOURCE_ROOT / "MonitorDock/ProcessTraceMonitorWidget.Runtime.cpp").read_text(encoding="utf-8-sig")
     actions = (SOURCE_ROOT / "MonitorDock/ProcessTraceMonitorWidget.Actions.cpp").read_text(encoding="utf-8-sig")
+    # 恢复的后台线程已从 recoverSelectedDeletedFilesAsync 移到 recoverDeletedFileEntriesAsync
+    # （前者只收集所选条目后转调）；误删扫描改用 AsyncOperation，在下方单独按其契约检查。
     for source, name in [
         (file_source, "FileDock::requestAsyncManualReload"),
-        (file_source, "FileDock::scanDeletedFilesForRecoveryAsync"),
-        (file_source, "FileDock::recoverSelectedDeletedFilesAsync"),
+        (file_source, "FileDock::recoverDeletedFileEntriesAsync"),
         (file_source, "FileDock::takeOwnershipSelectedItems"),
-        (irp_source, "FileDock::submitConstructedIrp"),
+        (irp_source, "IrpBuilderPage::submitRequest"),
         (actions, "ProcessTraceMonitorWidget::refreshAvailableProcessListAsync"),
-        (runtime, "ProcessTraceMonitorWidget::refreshTrackedProcessSnapshotAsync"),
     ]:
         body = function_body(source, name)
         worker = body[body.index("std::thread("):]
@@ -43,7 +98,7 @@ def integration_checks() -> int:
         assert not re.search(r"(?:safeThis|guardThis)\s*(?:->|\.isNull\(|\.data\()", prefix), name
         assert "QMetaObject::invokeMethod" not in worker and "qApp" not in worker, name
         checks += 3
-        if name.startswith("FileDock::"):
+        if name.startswith(("FileDock::", "IrpBuilderPage::")):
             assert re.search(r'\[progressPid\]\(\)\s*\{\s*kPro.set\(progressPid, "界面已关闭", 0, 100.0f\);', worker), name
             checks += 1
             assert 'if (!invokeOk)' not in worker, name
@@ -55,6 +110,44 @@ def integration_checks() -> int:
         assert "dispatcher->post(" in body, name
         assert re.search(r'\[progressPid\]\(\)\s*\{\s*kPro.set\(progressPid, "界面已关闭", 0, 100.0f\);', body), name
         checks += 3
+
+    # 追踪进程快照刷新已改为线程池上的纯值任务：不回投界面，worker 只持租约/共享状态/版本号，
+    # 不得捕获控件自身，也不得绕过投递门直接排队到界面线程。
+    tracked = function_body(runtime, "ProcessTraceMonitorWidget::refreshTrackedProcessSnapshotAsync")
+    tracked_runnable = re.search(r"QRunnable::create\(\[([^\]]*)\]\(\)", tracked)
+    assert tracked_runnable, "ProcessTraceMonitorWidget::refreshTrackedProcessSnapshotAsync worker"
+    assert not re.search(r"\b(?:this|safeThis|guardThis)\b", tracked_runnable.group(1)), \
+        "tracked snapshot worker captures the widget"
+    tracked_worker = braced_block(tracked, tracked_runnable.end())
+    assert "QMetaObject::invokeMethod" not in tracked_worker and "qApp" not in tracked_worker, "tracked snapshot worker"
+    checks += 3
+
+    # IrpBuilderPage 自有投递门：析构的第一条语句必须关闭它（允许先判空），迟到结果只结束进度任务。
+    irp_destructor_signature = "IrpBuilderPage::~IrpBuilderPage()"
+    irp_destructor = strip_comments(braced_block(
+        irp_page_source, irp_page_source.index(irp_destructor_signature) + len(irp_destructor_signature)))
+    assert re.match(r"\{\s*(?:if \(m_dispatcher(?: != nullptr)?\)\s*\{?\s*)?m_dispatcher->close\(\);",
+                    irp_destructor), "IrpBuilderPage"
+    checks += 1
+
+    # 误删扫描走 AsyncOperation：worker 不捕获任何对象，结果只由控制器在所属 UI 线程应用；
+    # cleanup 依 AsyncOperation.h 契约可能在线程池或 Qt 丢弃队列线程执行，只可持值资源，
+    # 必须在丢弃时结束进度任务，且不得解引用页面、控件或 QPointer（需要收起控件时经投递门转回 UI 线程）。
+    scan = function_body(file_source, "FileDock::scanDeletedFilesForRecoveryAsync")
+    worker_match = re.search(r"m_recoveryScanOperation->submit<Request, Result>\(request,\s*"
+                             r"\[\]\(const Request& value, const ks::ui::AsyncOperationToken& token\)", scan)
+    assert worker_match, "FileDock::scanDeletedFilesForRecoveryAsync worker captures state"
+    scan_worker = braced_block(scan, worker_match.end())
+    assert "QMetaObject::invokeMethod" not in scan_worker and "qApp" not in scan_worker, "scan worker"
+    cleanup_match = re.search(r"\[([^\]]*)\]\((?:const )?ks::ui::AsyncOperationOutcome outcome\)", scan)
+    assert cleanup_match, "FileDock::scanDeletedFilesForRecoveryAsync has no cleanup"
+    assert not re.search(r"\bthis\b", cleanup_match.group(1)), "scan cleanup captures the page"
+    scan_cleanup = strip_comments(braced_block(scan, cleanup_match.end()))
+    assert re.search(r'kPro.set\(progressPid, "界面已关闭", 0, 100.0f\);', scan_cleanup), "scan cleanup progress"
+    assert not re.search(r"\bthis\b|\b(?!dispatcher\b)\w+\s*(?:->|\.isNull\(|\.data\()",
+                         remove_dispatcher_posts(scan_cleanup)), \
+        "scan cleanup touches a QObject off the owner thread"
+    checks += 6
 
     for path, class_name in [("FileDock/FileDock.cpp", "FileDock"),
         ("MonitorDock/ProcessTraceMonitorWidget.cpp", "ProcessTraceMonitorWidget")]:

@@ -282,7 +282,8 @@ namespace ks::startup::detail::task_probe
         }
 
         // 缺所有者或主组时用空 SID（S-1-0-0）补齐，它不匹配任何账户，也不带来所有者隐含权限。
-        std::array<std::uint8_t, SECURITY_MAX_SID_SIZE> nullSidBuffer{};
+        // nullSidBuffer：按 SID 结构对齐，GetSidSubAuthority 写入的 DWORD 子授权保持对齐。
+        alignas(SID) std::array<std::uint8_t, SECURITY_MAX_SID_SIZE> nullSidBuffer{};
         SID_IDENTIFIER_AUTHORITY nullAuthority = SECURITY_NULL_SID_AUTHORITY;
         if (::InitializeSid(nullSidBuffer.data(), &nullAuthority, 1) == FALSE)
         {

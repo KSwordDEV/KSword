@@ -499,6 +499,15 @@ void NetworkDock::initializeManualRequestTab()
     m_manualProtocolEdit = protocolSelect->lineEdit();
     form->protocolRow = socketSection.form->addField(QStringLiteral("协议"), protocolSelect);
 
+    // 6.1.1) 三个下拉的说明行跟随当前选项，原始数字的进制规则写在悬停提示里。
+    for (ks::ui::ParameterFieldRow* rawRow : {form->addressFamilyRow, form->socketTypeRow, form->protocolRow})
+    {
+        if (rawRow != nullptr)
+        {
+            rawRow->setToolTip(QStringLiteral("也可输入数字：十进制，0x 开头按十六进制"));
+        }
+    }
+
     // 6.2) 创建标志：位标志编辑器，原始十六进制仍可直接输入。
     auto* socketFlags = new ks::ui::FlagMaskEditor(socketSection.form);
     fillSocketCreateFlags(socketFlags);

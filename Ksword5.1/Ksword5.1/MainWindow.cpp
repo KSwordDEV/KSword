@@ -5933,6 +5933,8 @@ void MainWindow::closeEvent(QCloseEvent* event)
         return;
     }
 
+    // 新手引导正在显示时先中止：引导结束会切回开始前的页签，随后保存的布局才不会把欢迎页记成当前页。
+    abortFeatureToursForShutdown();
     // 退出时优先保存 ADS 布局，确保用户拖拽/浮动/激活 Tab 状态下次启动可恢复。
     saveDockLayoutToConfig();
     // 功能目录侧栏状态单独写入默认设置（不进 ADS 布局文件）；首次使用决定的呈现也在此落盘。

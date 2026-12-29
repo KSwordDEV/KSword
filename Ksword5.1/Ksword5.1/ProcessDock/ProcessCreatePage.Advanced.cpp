@@ -73,7 +73,8 @@ QGroupBox* ProcessCreatePage::buildTokenPrivilegeSection()
 
     // 2) 特权表：两列（特权名 + 动作下拉框），配置控件不显示表格操作条。
     const QStringList privilegeNames = tokenPrivilegeNames();
-    m_tokenPrivilegeTable = new ks::ui::VisibleTableWidget(privilegeNames.size(), 2, group);
+    // 行数显式转为 int：QTableWidget 构造参数是 int，QStringList::size() 是 qsizetype。
+    m_tokenPrivilegeTable = new ks::ui::VisibleTableWidget(static_cast<int>(privilegeNames.size()), 2, group);
     ks::ui::SetTableActionBarMode(m_tokenPrivilegeTable, ks::ui::TableActionBarMode::None);
     m_tokenPrivilegeTable->setHorizontalHeaderLabels(QStringList{ QStringLiteral("特权"), QStringLiteral("动作") });
     m_tokenPrivilegeTable->horizontalHeader()->setStretchLastSection(true);

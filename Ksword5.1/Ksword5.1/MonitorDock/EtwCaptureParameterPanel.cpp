@@ -82,6 +82,15 @@ namespace ks::monitor
         m_levelCombo->addOption(3, QStringLiteral("警告"), QStringLiteral("采集警告及更严重的事件"));
         m_levelCombo->addOption(4, QStringLiteral("信息"), QStringLiteral("采集信息及更严重的事件"));
         m_levelCombo->addOption(5, QStringLiteral("详细"), QStringLiteral("采集全部级别，事件量最大"));
+
+        // 记住最近一次合法级别：之后输入不合法时启动会话沿用它，而不是悄悄回到 Information。
+        connect(m_levelCombo, &ks::ui::EnumValueCombo::valueChanged, this, [this](const qint64 levelValue)
+        {
+            if (levelValue >= 1 && levelValue <= 255)
+            {
+                m_lastValidTraceLevel = static_cast<quint8>(levelValue);
+            }
+        });
         m_levelCombo->setValue(kDefaultTraceLevel);
         ks::ui::StylePrimaryCombo(m_levelCombo);
 
@@ -200,7 +209,7 @@ namespace ks::monitor
 
     quint8 EtwCaptureParameterPanel::traceLevel() const
     {
-        // 不合法输入回落到 Information，与改版前“未知级别文字按 Information 处理”一致。
+        // 未创建级别框时按改版前默认 Information；输入不合法时沿用最近一次合法级别。
         if (m_levelCombo == nullptr)
         {
             return static_cast<quint8>(kDefaultTraceLevel);
@@ -209,7 +218,7 @@ namespace ks::monitor
         const qint64 levelValue = m_levelCombo->value(&valid);
         if (!valid || levelValue < 1 || levelValue > 255)
         {
-            return static_cast<quint8>(kDefaultTraceLevel);
+            return m_lastValidTraceLevel;
         }
         return static_cast<quint8>(levelValue);
     }

@@ -29,10 +29,17 @@ try {
     $propertyMoc = Join-Path $propertyOutput 'moc_StructuredFieldView.cpp'
     & (Join-Path $propertyQt 'share/qt6/bin/moc.exe') 'Ksword5.1/Ksword5.1/UI/StructuredFieldView.h' -o $propertyMoc
     if ($LASTEXITCODE -ne 0) { throw 'Structured field moc failed.' }
+    # 字段视图的页内进度行声明 Q_OBJECT，元对象同样从真实头文件生成。
+    $propertyProgressMoc = Join-Path $propertyOutput 'moc_InlineProgressStrip.cpp'
+    & (Join-Path $propertyQt 'share/qt6/bin/moc.exe') 'Ksword5.1/Ksword5.1/UI/InlineProgressStrip.h' -o $propertyProgressMoc
+    if ($LASTEXITCODE -ne 0) { throw 'Inline progress strip moc failed.' }
     $propertyObjects = @()
     foreach ($propertySource in @('tools/file_property_view_ui_tests.cpp',
         'Ksword5.1/Ksword5.1/UI/StructuredFieldView.cpp', 'Ksword5.1/Ksword5.1/UI/FieldDocument.cpp', 'Ksword5.1/Ksword5.1/UI/ThemeBinding.cpp',
-        'Ksword5.1/Ksword5.1/Internationalization/LanguageManager.cpp', $propertyMoc)) {
+        'Ksword5.1/Ksword5.1/Internationalization/LanguageManager.cpp', $propertyMoc,
+        'Ksword5.1/Ksword5.1/UI/InlineProgressStrip.cpp', 'Ksword5.1/Ksword5.1/UI/ProgressStripSlot.cpp',
+        'Ksword5.1/Ksword5.1/UI/CollectionSummaryLine.cpp', 'Ksword5.1/Ksword5.1/UI/ThemeStatusRole.cpp',
+        'Ksword5.1/Ksword5.1/UI/FlatButtonTheme.cpp', $propertyProgressMoc)) {
         $propertyObject = Join-Path $propertyOutput (([IO.Path]::GetFileNameWithoutExtension($propertySource)) + '.o')
         Write-Output "Compiling $propertySource"
         & $Compiler @propertyFlags -c $propertySource -o $propertyObject

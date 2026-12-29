@@ -12796,16 +12796,24 @@ void HardwareDock::requestAsyncStaticInfoRefresh()
     const QPointer<HardwareDock> safeThis(this);
 
     // progressPages：本轮显示刷新进度的页面；只有采集详情时显卡/内存页才会被本轮更新。
+    // 只给尚无数据的页面显示进度：每 60 秒的周期刷新不再反复弹出进度行、推挤已有内容。
     // 弱指针可随值复制进工作线程，但只在 UI 线程解引用。
-    QList<QPointer<QWidget>> progressPages{ QPointer<QWidget>(m_overviewPage) };
-    if (includeHardwareDetails)
+    QList<QPointer<QWidget>> progressPages;
+    if (m_cachedOverviewFields.isEmpty())
+    {
+        progressPages.append(QPointer<QWidget>(m_overviewPage));
+    }
+    if (includeHardwareDetails && m_cachedGpuFields.isEmpty())
     {
         progressPages.append(QPointer<QWidget>(m_gpuPage));
+    }
+    if (includeHardwareDetails && m_cachedMemoryFields.isEmpty())
+    {
         progressPages.append(QPointer<QWidget>(m_memoryPage));
     }
     // staticStageCount：本轮阶段总数；只采概览时只有一个阶段，进度行保持忙碌滑块。
     const int staticStageCount = includeHardwareDetails ? 5 : 1;
-    // progressRunId：本轮进度代次；周期刷新同样显示，结果回投时只结束本轮的进度行。
+    // progressRunId：本轮进度代次；结果回投时只结束本轮的进度行。
     const std::uint64_t progressRunId = hardware_refresh_progress::beginRun(
         hardware_refresh_progress::toPageList(progressPages),
         QStringLiteral("读取硬件概览"));

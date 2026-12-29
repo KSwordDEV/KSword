@@ -247,10 +247,13 @@ namespace ks::startup_ui
             break;
         case StartupVerdictKind::Restricted:
             // 权限受限：说明当前账户读不到这个任务，建议以 SYSTEM 身份复查；不使用“隐藏”措辞。
+            // 后端区分“拒绝读取”与“无法核对权限”两种原因，优先使用后端给出的处置说明。
             guidance.why = withLocation(
                 evidence.isEmpty() ? StartupVerdictReason(kind) : evidence, entry.locationText);
-            guidance.advice = ks::i18n::sourceText(
-                QStringLiteral("当前账户无权读取这一项，无法确认它是否隐藏；以 SYSTEM 身份重新扫描可以确认。"));
+            guidance.advice = backendAdvice.isEmpty()
+                ? ks::i18n::sourceText(
+                    QStringLiteral("当前账户无权读取这一项，无法确认它是否隐藏；以 SYSTEM 身份重新扫描可以确认。"))
+                : backendAdvice;
             break;
         case StartupVerdictKind::Anomaly:
             // 注册表异常：系统仍能正常列出，只提示核对来源。

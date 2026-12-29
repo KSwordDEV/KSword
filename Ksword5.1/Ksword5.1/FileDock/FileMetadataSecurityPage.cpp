@@ -91,7 +91,7 @@ namespace ks::fileui
         // 默认只写 DACL，与原页面默认勾选一致。
         scopeEditor->setValue(securityBit(DACL_SECURITY_INFORMATION));
         scopeSection.form->addWideField(scopeEditor,
-            QStringLiteral("阻止继承时会同时写入对应的列表"));
+            QStringLiteral("阻止继承时会同时写入对应的列表；原始值按十六进制"));
 
         // ---------------- 分区 3：有效权限检查 ----------------
         const MetadataSection effectiveSection = CreateMetadataSection(page,

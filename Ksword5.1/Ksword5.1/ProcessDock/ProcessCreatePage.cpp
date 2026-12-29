@@ -187,13 +187,14 @@ QGroupBox* ProcessCreatePage::buildModeSection()
     form->addField(QStringLiteral("创建方式"), m_methodCombo);
 
     // 2) 创建标志：位标志勾选与原始十六进制值双向同步。
+    //    原始值框按十六进制解析（旧页面按十进制），说明行写明进制，避免按十进制输入得到错误的位。
     m_creationFlagsEditor = new ks::ui::FlagMaskEditor(form);
     m_creationFlagsEditor->setFlags(process_create_catalog::CreationFlagOptions());
     m_creationFlagsEditor->setValue(0);
     ks::ui::ParameterFieldRow* flagsRow = form->addField(
         QStringLiteral("创建标志"),
         m_creationFlagsEditor,
-        QStringLiteral("控制挂起、新控制台和优先级等"));
+        QStringLiteral("控制挂起、新控制台和优先级等；原始值按十六进制"));
     flagsRow->setToolTip(QStringLiteral("dwCreationFlags"));
 
     // 3) 句柄继承：对应 bInheritHandles。
@@ -291,7 +292,7 @@ QGroupBox* ProcessCreatePage::buildTokenSourceSection()
     ks::ui::ParameterFieldRow* accessRow = form->addField(
         QStringLiteral("令牌访问权限"),
         m_tokenAccessEditor,
-        QStringLiteral("打开令牌时申请的权限，0 表示使用默认值"));
+        QStringLiteral("打开令牌时申请的权限；原始值按十六进制，0 表示使用默认值"));
     accessRow->setToolTip(QStringLiteral("DesiredAccess"));
 
     // 3) 主令牌：模拟令牌不能直接用于创建进程，通常保持勾选。
@@ -323,7 +324,7 @@ QGroupBox* ProcessCreatePage::buildWindowSection()
     m_startupFlagsRow = form->addField(
         QStringLiteral("启动标志"),
         m_startupFlagsEditor,
-        QStringLiteral("决定下面哪些窗口字段生效"));
+        QStringLiteral("决定下面哪些窗口字段生效；原始值按十六进制"));
     m_startupFlagsRow->setToolTip(QStringLiteral("STARTUPINFO.dwFlags"));
 
     // 3) 显示方式：命名取值，仍接受 0~65535 的原始数字；说明行跟随当前选项。
@@ -377,7 +378,7 @@ QGroupBox* ProcessCreatePage::buildWindowSection()
     m_fillAttributeRow = form->addField(
         QStringLiteral("控制台颜色"),
         m_fillAttributeEditor,
-        QStringLiteral("前景色和背景色可分别组合"));
+        QStringLiteral("前景色和背景色可分别组合；原始值按十六进制"));
     m_fillAttributeRow->setToolTip(QStringLiteral("dwFillAttribute"));
     return group;
 }

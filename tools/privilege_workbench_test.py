@@ -46,7 +46,14 @@ def main() -> None:
         'UI/CodeTextEdit.cpp', 'UI/CodeEditorFileSession.cpp',
         'UI/StructuredFieldView.cpp', 'UI/FieldDocument.cpp', 'UI/TypedSyntaxDocument.cpp', 'ksword/process/process_run_as.cpp',
         'MiscDock/DiskEditor/StorageControllerResearchDialog.cpp',
-        'ArkDriverClient/ArkStorageControllerClient.cpp')]
+        'ArkDriverClient/ArkStorageControllerClient.cpp',
+        # 编辑器与字段视图共用的页内进度行（按需创建）及其阶段计数格式化。
+        'UI/InlineProgressStrip.cpp', 'UI/ProgressStripSlot.cpp', 'UI/CollectionSummaryLine.cpp')]
+    # 页内进度行声明 Q_OBJECT，元对象同样从真实头文件生成。
+    progress_moc = output / 'privilege-review-moc_InlineProgressStrip.cpp'
+    subprocess.run([str(moc), str(source / 'UI/InlineProgressStrip.h'),
+        '-o', str(progress_moc)], check=True, timeout=60, env=moc_environment)
+    files.append(progress_moc)
     generated = output / 'privilege-review-moc_CodeEditorWidget.cpp'
     subprocess.run([str(moc), str(source / 'UI/CodeEditorWidget.h'),
         '-o', str(generated)], check=True, timeout=60, env=moc_environment)
