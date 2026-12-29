@@ -86,6 +86,13 @@ public:
     static ks::ui::PageNavigationCatalog navigationCatalog(const DriverDock* existing = nullptr);
     QWidget* activateNavigationDescriptor(const QString& id);
 
+    // focusKernelModuleByText：
+    // - 作用：供其它页面跳转使用，切到“内核模块”页并把模块名填进过滤框；
+    // - 调用方式：MainWindow::focusDriverKernelModule 转调；
+    // - 入参 moduleText：模块文件名（例如 xxx.sys），作为过滤词；
+    // - 返回：无；过滤框的 textChanged 会排队刷新表格过滤。
+    void focusKernelModuleByText(const QString& moduleText);
+
 protected:
     // showEvent：
     // - 首次显示时再执行驱动服务/模块枚举；

@@ -18142,6 +18142,7 @@ void ProcessDock::executeScreenInjectionSurfaceAction()
 
     std::size_t screenedCount = 0;
     std::size_t limitedCount = 0;
+    std::size_t dynamicCodeProcessCount = 0; // dynamicCodeProcessCount：筛选成功且至少有一块动态代码区域的进程数，只用于结果摘要。
     QStringList resultLineList;
     resultLineList.reserve(static_cast<qsizetype>(actionTargets.size()));
 
@@ -18170,6 +18171,11 @@ void ProcessDock::executeScreenInjectionSurfaceAction()
         if (Ksword::Evidence::SurfaceScreenCountsAreMeaningful(screen.state))
         {
             ++screenedCount;
+            // 只有筛选成功时计数才有意义；失败态下的 0 是“不知道”，不计入摘要。
+            if (screen.dynamicCodeRegions > 0U)
+            {
+                ++dynamicCodeProcessCount;
+            }
         }
         else
         {
@@ -18183,7 +18189,29 @@ void ProcessDock::executeScreenInjectionSurfaceAction()
             .arg(screen.writableExecutableRegions));
     }
 
+    // 结果只写进“注入面”列，而默认列组都不含这一列：
+    // 筛选完成后用与表头右键勾选相同的列显隐入口把它显示出来（写入用户逐列选择并保存），
+    // 这样“恢复默认列”等既有列管理照常生效。
+    const int injectionColumnIndex = toColumnIndex(TableColumn::InjectionSurface); // injectionColumnIndex：“注入面”列的逻辑索引。
+    if (m_processTable != nullptr && m_processTable->isColumnHidden(injectionColumnIndex))
+    {
+        setProcessColumnVisible(injectionColumnIndex, true);
+    }
+
     rebuildTable();
+
+    // 列通常排在表格最右侧，横向滚到当前行的这一格，让结果真正出现在视野里。
+    if (m_processTable != nullptr && !m_processTable->isColumnHidden(injectionColumnIndex))
+    {
+        const QModelIndex currentIndex = m_processTable->currentIndex(); // currentIndex：当前选中行的任意单元格。
+        if (currentIndex.isValid())
+        {
+            m_processTable->scrollTo(
+                currentIndex.siblingAtColumn(injectionColumnIndex),
+                QAbstractItemView::EnsureVisible);
+        }
+    }
+
     kLogEvent actionEvent;
     info << actionEvent
         << "[ProcessDock] 注入面筛选完成, targets=" << actionTargets.size()
@@ -18191,6 +18219,16 @@ void ProcessDock::executeScreenInjectionSurfaceAction()
         << ", limited=" << limitedCount
         << ", detail=" << resultLineList.join(" | ").toStdString()
         << eol;
+
+    // 进程列表页没有独立状态栏，动作结果统一写日志；这里补一条面向用户的简短摘要。
+    // “未能筛选”包含访问受限、PID 已复用、筛选失败与缓存缺失，这些进程的列里会显示对应状态词。
+    const std::size_t unscreenedCount = actionTargets.size() - screenedCount; // unscreenedCount：没有得到有效计数的进程数。
+    const QString summaryText = ks::i18n::sourceText(
+        QStringLiteral("注入面筛选完成：共 %1 个进程，%2 个有动态代码，%3 个未能筛选"))
+        .arg(static_cast<qulonglong>(actionTargets.size()))
+        .arg(static_cast<qulonglong>(dynamicCodeProcessCount))
+        .arg(static_cast<qulonglong>(unscreenedCount)); // summaryText：本次筛选的结果摘要。
+    info << actionEvent << summaryText.toStdString() << eol;
 }
 
 void ProcessDock::executeTerminateProcessAction()

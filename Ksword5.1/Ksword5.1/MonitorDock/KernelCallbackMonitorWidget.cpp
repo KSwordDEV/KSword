@@ -6,6 +6,8 @@
 #include "../UI/ThemeBinding.h"
 
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/MainWindowNavigation.h"
+#include "MonitorNavigationSchema.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/ToolbarMetrics.h"
@@ -27,6 +29,7 @@
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -228,6 +231,37 @@ namespace
         button->setToolTip(toolTip);
         KswordTheme::ApplyCompactIconButtonMetrics(button);
         return button;
+    }
+
+    // callbackRegistryKeyForJump：
+    // - 作用：把注册表回调事件记录的目标路径换成注册表页能定位的键路径；
+    // - 调用方式：事件右键菜单构建“转到注册表”前调用；
+    // - 入参 row：注册表类回调事件；入参 pathText：驱动记录的目标路径；
+    // - 返回：键路径。设置值、删除值、查询值、重命名键时驱动在键路径后拼了值名或新名，
+    //   这里去掉最后一段回到原键；相对路径或占位文字返回空串。
+    QString callbackRegistryKeyForJump(
+        const ksword::ark::CallbackMonitorEventRow& row,
+        const QString& pathText)
+    {
+        // keyPath：通过根键校验后的完整路径；校验不过直接返回空串。
+        const QString keyPath = ks::monitor::ResultJumpRegistryKeyPath(pathText);
+        // nameAppended：这几类操作的路径末尾多了一段值名或新键名。
+        const bool nameAppended = row.operation == KSWORD_ARK_REG_OP_SET_VALUE
+            || row.operation == KSWORD_ARK_REG_OP_DELETE_VALUE
+            || row.operation == KSWORD_ARK_REG_OP_QUERY_VALUE
+            || row.operation == KSWORD_ARK_REG_OP_RENAME_KEY;
+        if (keyPath.isEmpty() || !nameAppended)
+        {
+            return keyPath;
+        }
+
+        // lastSeparator：最后一个反斜杠的位置，左边就是被操作的键。
+        const qsizetype lastSeparator = keyPath.lastIndexOf(QLatin1Char('\\'));
+        if (lastSeparator <= 0)
+        {
+            return keyPath;
+        }
+        return ks::monitor::ResultJumpRegistryKeyPath(keyPath.left(lastSeparator));
     }
 }
 
@@ -793,6 +827,78 @@ void KernelCallbackMonitorWidget::initializeConnections()
     connect(m_eventTable->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this]() {
         updateDetailPanel();
     });
+
+    // 业务右键菜单：改为自定义菜单后，共享表格层会在菜单显示时继续追加复制与导出项。
+    m_eventTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_eventTable, &QWidget::customContextMenuRequested, this, [this](const QPoint& position) {
+        showEventContextMenu(position);
+    });
+}
+
+void KernelCallbackMonitorWidget::showEventContextMenu(const QPoint& position)
+{
+    // 输入：事件表视口坐标。
+    // 处理：按右键所在行的类别取出文件路径或注册表键，构建“转到文件 / 转到注册表”；
+    //       点在空白处时两项都置灰，菜单仍然弹出，共享层追加的导出项照常可用。
+    // 返回：无返回值；跳转由主窗口异步完成，不修改任何回调规则。
+    if (m_eventTable == nullptr || m_filterModel == nullptr || m_eventModel == nullptr)
+    {
+        return;
+    }
+
+    // jumpFilePath / jumpRegistryPath：右键所在行的跳转目标；没有可用路径时为空。
+    QString jumpFilePath;
+    QString jumpRegistryPath;
+    // proxyIndex / sourceIndex：表格挂的是过滤代理，读原始事件前先换回源模型行号。
+    const QModelIndex proxyIndex = m_eventTable->indexAt(position);
+    const QModelIndex sourceIndex = proxyIndex.isValid()
+        ? m_filterModel->mapToSource(proxyIndex)
+        : QModelIndex();
+    // row：右键所在行的原始回调事件；点在空白处时为空。
+    const ksword::ark::CallbackMonitorEventRow* row = sourceIndex.isValid()
+        ? m_eventModel->rowAt(sourceIndex.row())
+        : nullptr;
+    if (row != nullptr)
+    {
+        // pathText：驱动记录的目标路径；注册表类是键路径，进程、镜像、对象、文件类是文件路径，
+        // 线程类和取不到路径时是“PID=…”一类占位文字，会被校验挡掉。
+        const QString pathText = QString::fromStdWString(row->path);
+        if (row->category == KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_REGISTRY)
+        {
+            jumpRegistryPath = callbackRegistryKeyForJump(*row, pathText);
+        }
+        else
+        {
+            jumpFilePath = ks::monitor::ResultJumpFilePath(pathText);
+        }
+    }
+
+    // 菜单显式套用不透明主题样式，避免继承透明背景。
+    QMenu menu(this);
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    // gotoFileAction / gotoRegistryAction：两个跳转项，本行没有对应目标时置灰。
+    QAction* gotoFileAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/process_details.svg")),
+        ks::i18n::sourceText(QStringLiteral("转到文件")));
+    gotoFileAction->setEnabled(!jumpFilePath.isEmpty());
+    QAction* gotoRegistryAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("转到注册表")));
+    gotoRegistryAction->setEnabled(!jumpRegistryPath.isEmpty());
+
+    // selectedAction：用户点中的动作；共享层追加的复制与导出项由它们自己的信号处理。
+    QAction* selectedAction = menu.exec(m_eventTable->viewport()->mapToGlobal(position));
+    if (selectedAction == nullptr)
+    {
+        return;
+    }
+    if (selectedAction == gotoFileAction)
+    {
+        ks::ui::RequestOpenFileDetailByPath(jumpFilePath);
+        return;
+    }
+    if (selectedAction == gotoRegistryAction)
+    {
+        ks::ui::RequestFocusRegistryPath(jumpRegistryPath);
+    }
 }
 
 unsigned long KernelCallbackMonitorWidget::selectedCategoryMask() const

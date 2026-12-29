@@ -17,6 +17,7 @@ class QComboBox;
 class QCheckBox;
 class QLabel;
 class QLineEdit;
+class QPoint;
 class QPushButton;
 class QShowEvent;
 class QTableWidget;
@@ -52,10 +53,37 @@ private:
         std::uint64_t currentTableValue = 0;     // currentTableValue：服务表原始值。
         QString moduleName;                      // moduleName：当前落点所属模块。
         ks::kernel::audit::Ownership ownership = ks::kernel::audit::Ownership::Unknown; // 可核验归属。
+        bool shadow = false;                     // shadow：来自 ShadowSSDT 为 true，扫描时写入，不随下拉框变化。
+    };
+
+    // RowJumpPlan — 右键菜单或双击时冻结的一行跳转信息。
+    // 菜单 exec 是嵌套事件循环，期间 m_entries 可能被新扫描替换，
+    // 所以动作只读这份快照，不在菜单关闭后回头按下标取数据。
+    struct RowJumpPlan
+    {
+        bool rowValid = false;          // rowValid：是否命中一条与表格显示一致的结果行。
+        std::uint64_t address = 0;      // address：“当前地址”列对应的服务例程地址。
+        bool canDisassemble = false;    // canDisassemble：地址是否落在内核半区。
+        QString sourceDescription;      // sourceDescription：反汇编窗口显示的来源说明。
+        QString pageId;                 // pageId：kernel Dock 的服务表专项页 id。
     };
 
     // initializeUi：构建工具栏和比较结果表。
     void initializeUi();
+
+    // buildRowJumpPlan：按表格行号冻结该行的跳转信息。
+    // - 输入 tableRow：表格视觉行号（排序后也有效），负数表示没有命中行；
+    // - 返回：RowJumpPlan；行号无效或表格与数据不一致时 rowValid 为 false。
+    RowJumpPlan buildRowJumpPlan(int tableRow) const;
+
+    // showResultContextMenu：比较结果表右键菜单（反汇编此处 / 转到专项页）。
+    // - 输入 position：表格视口坐标，来自 customContextMenuRequested；
+    // - 复制与导出由共享表格菜单在显示时自动补齐。
+    void showResultContextMenu(const QPoint& position);
+
+    // openDisassemblyForRow：双击结果行时打开只读反汇编窗口。
+    // - 输入 tableRow：被双击的表格行号；没有内核地址时不做任何事。
+    void openDisassemblyForRow(int tableRow);
 
     // startComparison：按选定的目标在后台线程扫描。
     void startComparison();

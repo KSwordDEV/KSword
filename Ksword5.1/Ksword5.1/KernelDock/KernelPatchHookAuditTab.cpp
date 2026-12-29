@@ -5,6 +5,8 @@
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/KernelDisassemblyDialog.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ToolbarMetrics.h"
@@ -15,16 +17,20 @@
 #include "../theme.h"
 
 #include <QAbstractItemView>
+#include <QAction>
 #include <QApplication>
 #include <QComboBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMetaObject>
+#include <QPoint>
 #include <QPointer>
 #include <QPushButton>
 #include <QShowEvent>
+#include <QStringList>
 #include <QTableWidget>
 #include <QTimer>
 #include <QScrollBar>
@@ -260,6 +266,13 @@ void KernelPatchHookAuditTab::initializeUi()
             this, [this](int) { applyFilter(); });
     connect(m_filterEdit, &QLineEdit::textChanged,
             this, [this](const QString&) { m_filterTimer->start(); });
+    // 结果行右键：反汇编此处 / 转到专项页；复制与导出由共享表格菜单补齐。
+    m_resultTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_resultTable, &QTableWidget::customContextMenuRequested,
+            this, [this](const QPoint& position) { showResultContextMenu(position); });
+    // 双击结果行：有内核地址时直接打开只读反汇编。
+    connect(m_resultTable, &QTableWidget::cellDoubleClicked,
+            this, [this](int row, int) { openDisassemblyForRow(row); });
 }
 
 // ----------------------------------------------------------------
@@ -517,6 +530,144 @@ void KernelPatchHookAuditTab::applyFilter(const bool allowDeferred)
         m_unfilteredSelection = QPersistentModelIndex();
     }
     m_filterActive = active;
+}
+
+// ----------------------------------------------------------------
+// 结果行跳转：右键菜单与双击（只读查看与页面切换，不改任何数据）
+// ----------------------------------------------------------------
+
+// specialPageIdForCategory：审计类别 → kernel Dock 专项页 id。
+// Inline 与 IAT/EAT 各有审计页；SSDT / ShadowSSDT 对应 I/O 管理下各自的服务表页；
+// ObjectType 对应方法指针页；驱动完整性混合多种来源，没有单一专项页，返回空串。
+QString KernelPatchHookAuditTab::specialPageIdForCategory(const audit::Category category)
+{
+    switch (category)
+    {
+    case audit::Category::Inline:
+        return QStringLiteral("audit.inline");
+    case audit::Category::Iat:
+    case audit::Category::Eat:
+        return QStringLiteral("audit.iat");
+    case audit::Category::Ssdt:
+        return QStringLiteral("io.ssdt");
+    case audit::Category::ShadowSsdt:
+        return QStringLiteral("io.shadow");
+    case audit::Category::ObjectType:
+        return QStringLiteral("object.procedures");
+    case audit::Category::Integrity:
+        break;
+    }
+    return QString();
+}
+
+// buildRowJumpPlan：冻结一行的跳转信息。
+// 第 0 列 UserRole 保存 m_allEntries 下标；新扫描结果可能已写入 m_allEntries
+// 而表格重建仍在延后，所以再用“目标”“当前地址”两列的显示文字核对是否仍是同一条。
+KernelPatchHookAuditTab::RowJumpPlan KernelPatchHookAuditTab::buildRowJumpPlan(const int tableRow) const
+{
+    RowJumpPlan plan;
+    if (tableRow < 0 || tableRow >= m_resultTable->rowCount())
+    {
+        return plan;
+    }
+    // indexItem：保存数据下标的第 0 列；targetItem / addressItem：用于一致性核对。
+    const QTableWidgetItem* indexItem = m_resultTable->item(tableRow, ColCategory);
+    const QTableWidgetItem* targetItem = m_resultTable->item(tableRow, ColTarget);
+    const QTableWidgetItem* addressItem = m_resultTable->item(tableRow, ColAddress);
+    if (indexItem == nullptr || targetItem == nullptr || addressItem == nullptr)
+    {
+        return plan;
+    }
+    // sourceIndex：该行在 m_allEntries 中的下标。
+    const std::size_t sourceIndex = static_cast<std::size_t>(indexItem->data(Qt::UserRole).toULongLong());
+    if (sourceIndex >= m_allEntries.size())
+    {
+        return plan;
+    }
+    const AuditEntry& entry = m_allEntries[sourceIndex];
+    // expectedAddressText：按填表规则格式化的地址文字；地址为 0 时该列为空。
+    const QString expectedAddressText = entry.address != 0 ? hex64(entry.address) : QString();
+    if (targetItem->text() != entry.targetName || addressItem->text() != expectedAddressText)
+    {
+        return plan;
+    }
+
+    // 核对通过：地址取“当前地址”列，专项页按类别决定。
+    plan.rowValid = true;
+    plan.address = entry.address;
+    plan.canDisassemble = ks::ui::IsKernelAddress(entry.address);
+    plan.pageId = specialPageIdForCategory(entry.category);
+    // descriptionParts：类别 / 模块 / 目标 / 列名，空段不拼入，列名写明看的是哪个地址。
+    QStringList descriptionParts;
+    descriptionParts << audit::CategoryText(entry.category);
+    if (!entry.moduleName.isEmpty())
+    {
+        descriptionParts << entry.moduleName;
+    }
+    if (!entry.targetName.isEmpty())
+    {
+        descriptionParts << entry.targetName;
+    }
+    descriptionParts << kernelText("kernel.patch_hook_audit.col.address", QStringLiteral("当前地址"));
+    plan.sourceDescription = descriptionParts.join(QStringLiteral(" / "));
+    return plan;
+}
+
+// showResultContextMenu：结果表右键菜单。
+// 由 customContextMenuRequested 调用；共享表格菜单在显示时追加复制单元格、复制行与导出。
+void KernelPatchHookAuditTab::showResultContextMenu(const QPoint& position)
+{
+    // clickedIndex：右键命中的单元格；点在空白处时无效，不回退到旧选中行。
+    const QModelIndex clickedIndex = m_resultTable->indexAt(position);
+    // plan：菜单弹出前冻结的跳转信息，菜单关闭后只读它。
+    const RowJumpPlan plan = buildRowJumpPlan(clickedIndex.isValid() ? clickedIndex.row() : -1);
+    // canJumpPage：命中有效行且该类别有专项页。
+    const bool canJumpPage = plan.rowValid && !plan.pageId.isEmpty();
+
+    // 菜单显式使用共享不透明主题样式，深浅主题下都有实底。
+    QMenu menu(this);
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    menu.setToolTipsVisible(true);
+    // disassembleAction：只读打开该行地址的反汇编窗口。
+    QAction* disassembleAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("反汇编此处")));
+    disassembleAction->setEnabled(plan.canDisassemble);
+    // pageAction：切到该类结果的专项页。
+    QAction* pageAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("转到专项页")));
+    pageAction->setEnabled(canJumpPage);
+    // 命中了行却不能执行时，用悬停说明写清原因。
+    if (plan.rowValid && !plan.canDisassemble)
+    {
+        disassembleAction->setToolTip(ks::i18n::sourceText(QStringLiteral("此行没有可查看的内核地址")));
+    }
+    if (plan.rowValid && !canJumpPage)
+    {
+        pageAction->setToolTip(ks::i18n::sourceText(QStringLiteral("此类结果没有对应的专项页")));
+    }
+
+    // selectedAction：用户选中的动作；共享复制动作自带处理，这里只响应本页两项。
+    const QAction* selectedAction = menu.exec(m_resultTable->viewport()->mapToGlobal(position));
+    if (selectedAction == disassembleAction && plan.canDisassemble)
+    {
+        ks::ui::KernelDisassemblyDialog::openKernelAddress(this, plan.address, plan.sourceDescription);
+    }
+    else if (selectedAction == pageAction && canJumpPage)
+    {
+        // 跳转异步完成；找不到主窗口时由导航入口自己记日志，本页状态保持不变。
+        ks::ui::RequestFocusRegisteredPage(QStringLiteral("kernel"), plan.pageId);
+    }
+}
+
+// openDisassemblyForRow：双击结果行时打开只读反汇编。
+// 由 cellDoubleClicked 调用；没有内核地址的行静默忽略，双击不产生其它副作用。
+void KernelPatchHookAuditTab::openDisassemblyForRow(const int tableRow)
+{
+    // plan：被双击行的跳转信息。
+    const RowJumpPlan plan = buildRowJumpPlan(tableRow);
+    if (!plan.canDisassemble)
+    {
+        return;
+    }
+    ks::ui::KernelDisassemblyDialog::openKernelAddress(this, plan.address, plan.sourceDescription);
 }
 
 

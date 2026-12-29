@@ -45,6 +45,23 @@ struct ThreadStackTarget
     std::uint64_t r0CapabilityMask = 0; // R0 DynData capability。
 };
 
+// OpenThreadCodeAddress 作用：
+// - 把线程相关的代码地址（调用栈帧地址、线程起始地址）送去反汇编查看；
+// - 内核地址打开内核反汇编窗口；用户态地址交给内存工作台，附加目标进程后定位到该地址。
+// 调用方式：调用栈窗口、线程列表、进程详情线程页的右键菜单或双击处理直接调用。
+// 参数 parent：内核反汇编窗口的父控件。
+// 参数 processId：用户态地址所属进程 PID；内核地址不使用该值。
+// 参数 processCreationTime100ns：进程创建时间，用于防止 PID 复用；未知时传 0，由主窗口按 PID 现查。
+// 参数 address：要反汇编的地址；为 0 时不打开任何窗口。
+// 参数 sourceDescription：显示在内核反汇编窗口里的来源说明。
+// 返回：true 表示已打开内核反汇编窗口或已排队内存工作台跳转；false 表示地址无效或没有可接收的主窗口。
+bool OpenThreadCodeAddress(
+    QWidget* parent,
+    std::uint32_t processId,
+    std::uint64_t processCreationTime100ns,
+    std::uint64_t address,
+    const QString& sourceDescription);
+
 class ThreadStackWindow final : public QDialog
 {
 public:
@@ -107,6 +124,11 @@ private:
     void copyAllFrames();
     // copyCurrentFrame 作用：复制当前栈帧。
     void copyCurrentFrame();
+    // disassembleCurrentFrame 作用：
+    // - 反汇编当前选中栈帧的地址：内核地址打开内核反汇编窗口，用户态地址跳到内存工作台；
+    // - 调用方式：右键菜单“反汇编此处”与栈帧双击；
+    // - 无入参，读取当前行保存的帧地址；无返回值。
+    void disassembleCurrentFrame();
     // showFrameContextMenu 作用：弹出表格右键菜单。
     void showFrameContextMenu(const QPoint& localPosition);
     // resizeEvent 作用：窗口尺寸变化后重新分配列宽。

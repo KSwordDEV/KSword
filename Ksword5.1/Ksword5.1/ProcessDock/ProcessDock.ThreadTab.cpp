@@ -2013,6 +2013,47 @@ void ProcessDock::showThreadTableContextMenu(const QPoint& localPosition)
                 QStringLiteral("R0-only / hidden suspect 行可按 TID/PID 结束指定线程。")));
     }
 
+    // ======== 反汇编起始地址 ========
+    // 菜单弹出前冻结起始地址与所属进程身份，菜单期间列表刷新不会改变本次动作目标。
+    // 优先使用 Win32StartAddress（用户线程真正的入口函数），为 0 时退回 StartAddress。
+    const std::uint64_t disassembleStartAddress = clickedThreadRecord == nullptr
+        ? 0ULL
+        : (clickedThreadRecord->win32StartAddress != 0ULL
+            ? clickedThreadRecord->win32StartAddress
+            : clickedThreadRecord->startAddress); // disassembleStartAddress：要反汇编的线程起始地址。
+    const std::uint32_t disassembleOwnerPid =
+        clickedThreadRecord != nullptr ? clickedThreadRecord->ownerPid : 0U; // disassembleOwnerPid：线程所属进程 PID。
+    const std::uint32_t disassembleThreadId =
+        clickedThreadRecord != nullptr ? clickedThreadRecord->threadId : 0U; // disassembleThreadId：线程 TID，只用于来源说明。
+    const std::uint64_t disassembleThreadCreateTime =
+        clickedThreadRecord != nullptr ? clickedThreadRecord->createTime100ns : 0ULL; // disassembleThreadCreateTime：线程创建时间，用于排除同 PID 的旧进程。
+    std::uint64_t disassembleOwnerCreationTime = 0ULL; // disassembleOwnerCreationTime：所属进程创建时间，查不到时为 0，由主窗口按 PID 现查。
+    // 从进程缓存里找同 PID、仍存活、且早于线程创建的进程实例，拿它的创建时间防止 PID 复用。
+    for (const auto& cachePair : m_cacheByIdentity)
+    {
+        const CacheEntry& cacheEntry = cachePair.second; // cacheEntry：当前遍历到的进程缓存项。
+        if (disassembleOwnerPid == 0U ||
+            cacheEntry.record.pid != disassembleOwnerPid ||
+            cacheEntry.isExitedInLatestRound ||
+            cacheEntry.record.creationTime100ns == 0ULL)
+        {
+            continue;
+        }
+        if (disassembleThreadCreateTime != 0ULL &&
+            cacheEntry.record.creationTime100ns > disassembleThreadCreateTime)
+        {
+            continue;
+        }
+        disassembleOwnerCreationTime = cacheEntry.record.creationTime100ns;
+        break;
+    }
+    contextMenu.addSeparator();
+    QAction* disassembleStartAction = contextMenu.addAction(
+        blueTintedIcon(":/Icon/memwb_tab_disasm.svg"),
+        ks::i18n::sourceText(QStringLiteral("反汇编起始地址")));
+    // 没有起始地址的行置灰，避免点了没反应。
+    disassembleStartAction->setEnabled(disassembleStartAddress != 0ULL);
+
     m_threadContextMenuVisible = true;
     QAction* selectedAction = contextMenu.exec(m_threadTable->viewport()->mapToGlobal(localPosition));
     m_threadContextMenuVisible = false;
@@ -2047,6 +2088,19 @@ void ProcessDock::showThreadTableContextMenu(const QPoint& localPosition)
     else if (selectedAction == firmwareRebootAction) { executeExperimentalFirmwareRebootAction(); }
     else if (selectedAction == terminateAction) { executeTerminateThreadAction(); }
     else if (selectedAction == r0TerminateThreadAction) { executeR0TerminateThreadAction(); }
+    else if (selectedAction == disassembleStartAction)
+    {
+        // 先解除行绑定：内核反汇编窗口是模态的，期间列表刷新不应再按旧绑定找行。
+        clearThreadContextActionBinding();
+        const QString sourceDescription = ks::i18n::sourceText(QStringLiteral("线程 %1 起始地址"))
+            .arg(disassembleThreadId); // sourceDescription：内核反汇编窗口的来源说明。
+        (void)OpenThreadCodeAddress(
+            this,
+            disassembleOwnerPid,
+            disassembleOwnerCreationTime,
+            disassembleStartAddress,
+            sourceDescription);
+    }
 
     clearThreadContextActionBinding();
 }

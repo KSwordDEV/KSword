@@ -312,6 +312,7 @@
     <ClCompile Include="MainWindow.cpp" />
     <ClCompile Include="MainWindow.Mcp.cpp" />
     <ClCompile Include="MainWindow.Hvm.cpp" />
+    <ClCompile Include="MainWindow.ResultNavigation.cpp" />
     <ClCompile Include="MiscDock\BootEditor\BootEditorTab.Actions.cpp" />
     <ClCompile Include="MiscDock\ApplicationControlPage.cpp" />
     <ClCompile Include="MiscDock\ClipboardGuard\ClipboardGuardPage.cpp" />
@@ -792,6 +793,7 @@
     <ClCompile Include="UI\IntegrityRiskPresentation.cpp" />
     <ClCompile Include="UI\ImmutableValueTable.cpp" />
     <ClCompile Include="UI\TableInteractionSupport.cpp" />
+    <ClCompile Include="UI\MainWindowNavigation.cpp" />
     <ClCompile Include="UI\TableContextMenu.cpp" />
     <ClCompile Include="UI\ThemeBinding.cpp" />
     <ClCompile Include="UI\SecondaryPageLayout.cpp" />
@@ -1189,6 +1191,7 @@
     <ClInclude Include="UI\TableHeaderSortingSupport.h" />
     <ClInclude Include="UI\IntegrityRiskPresentation.h" />
     <ClInclude Include="UI\TableInteractionSupport.h" />
+    <ClInclude Include="UI\MainWindowNavigation.h" />
     <ClInclude Include="UI\TableContextMenu.h" />
     <ClInclude Include="UI\HvmRehearsalResource.h" />
     <ClInclude Include="UI\ThemeBinding.h" />

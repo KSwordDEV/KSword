@@ -178,6 +178,33 @@ public slots:
     // 入参 filePath：目标文件或目录路径。
     void openFileUnlockerDockByPath(const QString& filePath);
 
+    // ---------- 结果跳转入口（实现见 MainWindow.ResultNavigation.cpp） ----------
+    // 页面通过 UI/MainWindowNavigation.h 按名字排队调用下面四个槽，不需要包含本头文件。
+
+    // focusRegistryDockAtPath 作用：
+    // - 置顶 KSword 自己的“注册表”Dock 并定位到指定键；
+    // - 供启动项、服务、监控页的“打开注册表位置 / 转到注册表”调用。
+    // 入参 registryPath：注册表键路径，根键可以写全称或缩写。
+    void focusRegistryDockAtPath(const QString& registryPath);
+
+    // focusRegisteredPage 作用：
+    // - 置顶指定 Dock 并切到页面目录里登记的某一页；
+    // - 供风险中心、统一审计等结果页的“转到来源页 / 转到专项页”调用。
+    // 入参 dockKey：Dock 布局键；pageId：页面目录里的页 id。
+    void focusRegisteredPage(const QString& dockKey, const QString& pageId);
+
+    // openProcessAddressInWorkbench 作用：
+    // - 让“内存”Dock 附加目标进程，并在内存工作台定位到用户态地址；
+    // - 供调用栈、线程表的“反汇编此处”调用。
+    // 入参 pid：目标 PID；creationTime100ns：进程创建时间，0 表示按 PID 现查；address：用户态地址。
+    void openProcessAddressInWorkbench(quint32 pid, quint64 creationTime100ns, quint64 address);
+
+    // focusDriverKernelModule 作用：
+    // - 置顶“驱动”Dock，切到“内核模块”页并按模块名过滤；
+    // - 供风险中心的“在驱动页定位模块”调用。
+    // 入参 moduleText：模块文件名。
+    void focusDriverKernelModule(const QString& moduleText);
+
 signals:
     // r0DriverServiceStarted：R0 服务确认启动后通知等待中的功能重试其只读查询。
     void r0DriverServiceStarted();
@@ -360,6 +387,9 @@ private:
     void initDockWidgets();
     QWidget* createDockPlaceholderWidget(const QString& titleText) const;
     void ensureDockContentInitialized(ads::CDockWidget* dockWidget, bool useColdBodies = false);
+    // navigationContentForDock：返回 Dock 已创建的内容控件（跳过 ADS 滚动包装），未创建时返回空。
+    // 调用方式：focusRegisteredPage 在 ensureDockContentInitialized 之后调用；入参 dockWidget：目标 Dock。
+    QWidget* navigationContentForDock(ads::CDockWidget* dockWidget) const;
     ks::ui::PageSearchPreparation prepareNestedDockContentForNavigation(ads::CDockWidget* dockWidget,
         bool currentPageOnly = false, bool singleStep = false, bool useColdBodies = false,
         std::function<void()> resume = {});

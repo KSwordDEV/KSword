@@ -20,6 +20,8 @@
 #include "../UI/CodeEditorWidget.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
 #include "../OnlineScan/SandboxUploadActions.h"
+#include "../UI/MainWindowNavigation.h"
+#include "MonitorNavigationSchema.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/AsyncUiDispatcher.h"
 #include "../UI/AsyncCleanupRegistry.h"
@@ -1703,6 +1705,73 @@ void WinAPIDock::exportVisibleRowsToTsv()
     if (guard) updateEventExportAction();
 }
 
+namespace
+{
+    // winApiDetailFieldValue：
+    // - 作用：从 WinAPI 事件详情文本里取出“字段名=值”中的值；
+    // - 调用方式：事件右键菜单构建“转到文件 / 转到注册表”前调用；
+    // - 入参 detailText：Agent 发来的详情，形如 "path=C:\a b.txt access=0x80000000 share=0x1"；
+    // - 入参 fieldName：字段名，例如 path、key；
+    // - 返回：字段值，值里允许有空格，截到下一个“ 字段名=”为止；字段不存在时返回空串。
+    QString winApiDetailFieldValue(const QString& detailText, const QString& fieldName)
+    {
+        // isFieldNameChar：字段名只由 ASCII 字母、数字和下划线组成，用来识别下一个字段的开头。
+        const auto isFieldNameChar = [](const QChar character) -> bool {
+            const char16_t code = character.unicode();
+            return (code >= u'a' && code <= u'z')
+                || (code >= u'A' && code <= u'Z')
+                || (code >= u'0' && code <= u'9')
+                || code == u'_';
+        };
+
+        // marker / markerIndex：要找的“字段名=”及其位置；必须在开头或紧跟空格，避免把 subkey= 当成 key=。
+        const QString marker = fieldName + QLatin1Char('=');
+        qsizetype markerIndex = -1;
+        qsizetype searchFrom = 0;
+        while (searchFrom < detailText.size())
+        {
+            const qsizetype foundIndex = detailText.indexOf(marker, searchFrom);
+            if (foundIndex < 0)
+            {
+                break;
+            }
+            if (foundIndex == 0 || detailText.at(foundIndex - 1) == QLatin1Char(' '))
+            {
+                markerIndex = foundIndex;
+                break;
+            }
+            searchFrom = foundIndex + 1;
+        }
+        if (markerIndex < 0)
+        {
+            return QString();
+        }
+
+        // valueStart / valueEnd：值的起止位置；遇到“空格 + 字段名 + =”说明下一个字段开始。
+        const qsizetype valueStart = markerIndex + marker.size();
+        qsizetype valueEnd = detailText.size();
+        for (qsizetype index = valueStart; index < detailText.size(); ++index)
+        {
+            if (detailText.at(index) != QLatin1Char(' '))
+            {
+                continue;
+            }
+            // nameEnd：从空格后开始扫过字段名字符，停在第一个非字段名字符上。
+            qsizetype nameEnd = index + 1;
+            while (nameEnd < detailText.size() && isFieldNameChar(detailText.at(nameEnd)))
+            {
+                ++nameEnd;
+            }
+            if (nameEnd > index + 1 && nameEnd < detailText.size() && detailText.at(nameEnd) == QLatin1Char('='))
+            {
+                valueEnd = index;
+                break;
+            }
+        }
+        return detailText.mid(valueStart, valueEnd - valueStart).trimmed();
+    }
+}
+
 void WinAPIDock::showEventContextMenu(const QPoint& position)
 {
     if (m_eventTable == nullptr)
@@ -1781,9 +1850,51 @@ void WinAPIDock::showEventContextMenu(const QPoint& position)
             };
         });
 
+    // winApiJumpFilePath / winApiJumpRegistryPath：本行事件详情里的文件路径与注册表键，弹出菜单前一次取好；
+    // 取不到时对应菜单项置灰。
+    QString winApiJumpFilePath;
+    QString winApiJumpRegistryPath;
+    if (selectedRecord && !selectedRecord->value.internalEvent)
+    {
+        // detailText：Agent 拼好的详情文本，路径与键都以“字段名=值”的形式出现。
+        const QString& detailText = selectedRecord->value.detailText;
+        // 文件：path（文件与装载 API）、file（ShellExecute、RegLoadKey、下载落地）、
+        // app（CreateProcess）、src（复制/移动的源文件）；句柄值与相对文件名会被过滤掉。
+        for (const QString& fieldName : {
+            QStringLiteral("path"), QStringLiteral("file"), QStringLiteral("app"), QStringLiteral("src")})
+        {
+            winApiJumpFilePath = ks::monitor::ResultJumpFilePath(winApiDetailFieldValue(detailText, fieldName));
+            if (!winApiJumpFilePath.isEmpty())
+            {
+                break;
+            }
+        }
+        // 注册表：key= 由预定义根键缩写加子键组成；根键是句柄值时还原不出完整路径，不提供跳转。
+        winApiJumpRegistryPath = ks::monitor::ResultJumpRegistryKeyPath(
+            winApiDetailFieldValue(detailText, QStringLiteral("key")));
+    }
+    menu.addSeparator();
+    // gotoFileAction / gotoRegistryAction：追加在菜单末尾的两个跳转项，本行没有对应目标时置灰。
+    QAction* gotoFileAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("转到文件")));
+    gotoFileAction->setEnabled(!winApiJumpFilePath.isEmpty());
+    QAction* gotoRegistryAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("转到注册表")));
+    gotoRegistryAction->setEnabled(!winApiJumpRegistryPath.isEmpty());
+
     QAction* selectedAction = menu.exec(m_eventTable->viewport()->mapToGlobal(position));
     if (selectedAction == nullptr)
     {
+        return;
+    }
+
+    // 跳转动作：打开文件详情或定位注册表键，跳转本身由主窗口异步完成。
+    if (selectedAction == gotoFileAction)
+    {
+        ks::ui::RequestOpenFileDetailByPath(winApiJumpFilePath);
+        return;
+    }
+    if (selectedAction == gotoRegistryAction)
+    {
+        ks::ui::RequestFocusRegistryPath(winApiJumpRegistryPath);
         return;
     }
 

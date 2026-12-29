@@ -76,6 +76,13 @@ public:
     // - 作用：安全停止后台搜索线程与刷新计时器。
     ~RegistryDock() override;
 
+    // focusRegistryPath：
+    // - 作用：供其它页面跳转使用，把键树定位到指定注册表键并记入前进/后退历史；
+    // - 调用方式：MainWindow::focusRegistryDockAtPath 转调，页面不直接持有本对象；
+    // - 入参 registryPath：注册表键路径，接受 HKEY_LOCAL_MACHINE\... 与 HKLM\... 两种写法；
+    // - 返回：无；路径无效时沿用 navigateToPath 的提示。
+    void focusRegistryPath(const QString& registryPath);
+
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;

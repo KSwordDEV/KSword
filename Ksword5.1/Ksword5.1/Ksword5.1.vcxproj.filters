@@ -329,6 +329,9 @@
     <ClCompile Include="MainWindow.Hvm.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="MainWindow.ResultNavigation.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="MiscDock\BootEditor\BootEditorTab.Actions.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -2005,6 +2008,9 @@
     <ClCompile Include="UI\TableInteractionSupport.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="UI\MainWindowNavigation.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="UI\TableContextMenu.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -3675,6 +3681,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UI\TableInteractionSupport.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\MainWindowNavigation.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UI\TableContextMenu.h">
