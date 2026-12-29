@@ -214,10 +214,10 @@ namespace ks::home
         switch (result.category)
         {
         case HealthCategory::ProcessSignature:
-            if (result.attention > 0)
+            if (result.notice > 0)
             {
                 presentation.level = ks::ui::VerdictLevel::Notice;
-                presentation.headline = tr(QStringLiteral("%1 个进程无有效签名")).arg(result.attention);
+                presentation.headline = tr(QStringLiteral("%1 个进程无有效签名")).arg(result.notice);
             }
             else
             {
@@ -244,7 +244,7 @@ namespace ks::home
             if (result.attention > 0)
             {
                 presentation.level = maxFindingLevel;
-                presentation.headline = tr(QStringLiteral("%1 项需要关注")).arg(result.attention);
+                presentation.headline = tr(QStringLiteral("%1 项可疑")).arg(result.attention);
                 presentation.detail = tr(QStringLiteral("隐藏 %1，映像劫持 %2，签名不可信 %3 · 共 %4 项"))
                     .arg(result.counters[0]).arg(result.counters[1]).arg(result.counters[2]).arg(result.total);
             }
@@ -253,6 +253,11 @@ namespace ks::home
                 presentation.level = ks::ui::VerdictLevel::Trusted;
                 presentation.headline = tr(QStringLiteral("未发现可疑启动项"));
                 presentation.detail = tr(QStringLiteral("共 %1 项")).arg(result.total);
+            }
+            // 计划任务残留只作提示，附在说明末尾。
+            if (result.counters[3] > 0)
+            {
+                presentation.detail += QStringLiteral(" · ") + tr(QStringLiteral("计划任务残留 %1")).arg(result.counters[3]);
             }
             break;
         case HealthCategory::DriverSignature:
@@ -287,6 +292,8 @@ namespace ks::home
             return tr(QStringLiteral("视图差异"));
         case HealthReason::StartupHidden:
             return tr(QStringLiteral("隐藏"));
+        case HealthReason::StartupHiddenSuspect:
+            return tr(QStringLiteral("疑似隐藏"));
         case HealthReason::StartupImageHijack:
             return tr(QStringLiteral("映像劫持"));
         case HealthReason::StartupUntrustedSignature:
@@ -313,7 +320,9 @@ namespace ks::home
         case HealthReason::HiddenFromProcessViews:
             return tr(QStringLiteral("只在部分进程视图中出现"));
         case HealthReason::StartupHidden:
-            return tr(QStringLiteral("只在一种系统视图中可见"));
+            return tr(QStringLiteral("常规系统接口看不到这一项，但它仍会生效"));
+        case HealthReason::StartupHiddenSuspect:
+            return tr(QStringLiteral("部分系统视图看不到或被重定向"));
         case HealthReason::StartupImageHijack:
             return tr(QStringLiteral("映像劫持类启动项"));
         case HealthReason::StartupUntrustedSignature:

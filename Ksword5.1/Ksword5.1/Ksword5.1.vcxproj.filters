@@ -1438,9 +1438,6 @@
     <ClCompile Include="WelcomeDock\HomeHealthText.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="WelcomeDock\HomeFindingsModel.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="WelcomeDock\HomeHealthPanel.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1450,7 +1447,7 @@
     <ClCompile Include="UI\CollectionSummaryLine.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="UI\VerdictSummaryCard.cpp">
+    <ClCompile Include="WelcomeDock\HomeCheckRow.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="ProcessDock\Process_Tool.cpp">
@@ -3474,7 +3471,7 @@
     <QtMoc Include="WelcomeDock\HomeHealthPanel.h">
       <Filter>Header Files</Filter>
     </QtMoc>
-    <QtMoc Include="UI\VerdictSummaryCard.h">
+    <QtMoc Include="WelcomeDock\HomeCheckRow.h">
       <Filter>Header Files</Filter>
     </QtMoc>
     <QtMoc Include="HardwareDock\HardwareDock.h">
@@ -4323,9 +4320,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="WelcomeDock\HomeHealthText.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="WelcomeDock\HomeFindingsModel.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UI\GlobalDialogTheme.h">

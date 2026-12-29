@@ -524,9 +524,9 @@ void WelcomeDock::initializeContributorCollapse()
 QToolButton* WelcomeDock::createSectionToggle(QWidget* body, const bool expanded)
 {
     // 整行可点的折叠开关：箭头表示展开/收起，样式与贡献者折叠头一致，随主题刷新。
+    // 不设为可勾选按钮：共享按钮样式的“已勾选”态是整条强调色底，展开后会变成一条亮色色块。
     QToolButton* toggle = new QToolButton(this);
-    toggle->setCheckable(true);
-    toggle->setChecked(expanded);
+    toggle->setCheckable(false);
     toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     toggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
     toggle->setStyleSheet(welcomeCollapseButtonStyle());
@@ -537,12 +537,13 @@ QToolButton* WelcomeDock::createSectionToggle(QWidget* body, const bool expanded
         body->setVisible(expanded);
     }
     const QPointer<QWidget> target(body);
-    connect(toggle, &QToolButton::toggled, this, [toggle, target](const bool checked) {
-        // 只切换显隐与箭头，不重建内容，也不重新采样。
-        toggle->setArrowType(checked ? Qt::DownArrow : Qt::RightArrow);
+    connect(toggle, &QToolButton::clicked, this, [toggle, target]() {
+        // 只切换显隐与箭头，不重建内容，也不重新采样；展开状态以内容区是否被隐藏为准（isHidden 不受父窗口显隐影响）。
+        const bool expandNow = target != nullptr && target->isHidden();
+        toggle->setArrowType(expandNow ? Qt::DownArrow : Qt::RightArrow);
         if (target != nullptr)
         {
-            target->setVisible(checked);
+            target->setVisible(expandNow);
         }
     });
     return toggle;
