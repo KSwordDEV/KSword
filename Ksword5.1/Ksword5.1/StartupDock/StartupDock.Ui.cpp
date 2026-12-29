@@ -62,24 +62,6 @@ namespace
     // - 统一启动项页顶部图标按钮尺寸。
     constexpr QSize kToolbarIconSize(16, 16);
 
-    // kUntrustedRowHighlightColor 作用：
-    // - 定义不受信任启动项整行背景色；
-    // - 采用半透明红色，确保风险可见且不遮挡文本。
-    const QColor kUntrustedRowHighlightColor(255, 64, 64, 76);
-
-    // isUntrustedStartupEntry 作用：
-    // - 判断某条启动项是否属于不受信任目标；
-    // - 调用方法：在行渲染前传入 StartupEntry；
-    // - 传入参数 entry：当前待渲染的启动项数据；
-    // - 返回值 true：需要按风险项做红色高亮，false：保持普通样式。
-    bool isUntrustedStartupEntry(const StartupDock::StartupEntry& entry)
-    {
-        // 签名结论读后端结构化字段：只有“有签名但校验失败”才高亮，无签名文件不算不受信任。
-        return entry.backendEntry.signatureState == ks::startup::StartupSignatureState::Untrusted
-            || (entry.category == StartupDock::StartupCategory::ImageHijack
-                && entry.backendEntry.riskLevel == ks::startup::StartupRiskLevel::Critical);
-    }
-
     // createStartupTable 作用：
     // - 创建统一列结构的启动项表格；
     // - 供六个分类页复用。
@@ -920,7 +902,7 @@ void StartupDock::appendEntryRow(
         toStartupColumn(StartupColumn::Detail),
         createReadOnlyItem(startupLocalizedDetailText(entry.detailText)));
 
-    // 判定列：徽章文字走 DisplayRole，等级与排序键走统一判定角色，原因放悬停提示。
+    // 判定列：判定文字走 DisplayRole，等级与排序键走统一判定角色，原因放悬停提示。
     const ks::startup_ui::StartupVerdictKind verdictKind = ks::startup_ui::ClassifyStartupEntry(entry.backendEntry);
     const ks::ui::VerdictLevel verdictLevel = ks::startup_ui::StartupVerdictLevel(verdictKind);
     QTableWidgetItem* verdictItem = createReadOnlyItem(ks::startup_ui::StartupVerdictText(verdictKind));
@@ -929,20 +911,17 @@ void StartupDock::appendEntryRow(
     verdictItem->setToolTip(ks::startup_ui::StartupVerdictReason(verdictKind));
     tableWidget->setItem(rowIndex, toStartupColumn(StartupColumn::Verdict), verdictItem);
 
-    // shouldHighlightUntrusted 用途：记录当前条目是否命中不受信任高亮条件。
-    const bool shouldHighlightUntrusted = isUntrustedStartupEntry(entry);
-    if (shouldHighlightUntrusted)
+    // 高危/可疑行加整行淡底色（颜色取当前主题判定色），其余行保持默认底色。
+    const QColor rowTint = ks::ui::VerdictRowTint(verdictLevel);
+    if (rowTint.isValid())
     {
-        // 行底色取当前主题的错误色淡化值，替代原来写死的红色，深浅主题都可读。
-        QColor rowHighlightColor = KswordTheme::ErrorColor();
-        rowHighlightColor.setAlpha(kUntrustedRowHighlightColor.alpha());
         for (int columnIndex = 0; columnIndex < toStartupColumn(StartupColumn::Count); ++columnIndex)
         {
-            // currentItem 用途：定位当前行每一列单元格并统一套用半透明风险底色。
+            // currentItem 用途：定位当前行每一列单元格并统一套用淡底色。
             QTableWidgetItem* currentItem = tableWidget->item(rowIndex, columnIndex);
             if (currentItem != nullptr)
             {
-                currentItem->setBackground(rowHighlightColor);
+                currentItem->setBackground(rowTint);
             }
         }
     }
@@ -973,18 +952,20 @@ void StartupDock::appendRegistryTreeLeaf(
         buildStatusText(entry.backendEntry));
     entryItem->setText(toStartupColumn(StartupColumn::Type), ks::i18n::sourceText(entry.sourceTypeText));
     entryItem->setText(toStartupColumn(StartupColumn::Detail), startupLocalizedDetailText(entry.detailText));
-    entryItem->setText(toStartupColumn(StartupColumn::Verdict),
-        ks::startup_ui::StartupVerdictText(ks::startup_ui::ClassifyStartupEntry(entry.backendEntry)));
+    // treeVerdictKind 用途：树节点模式与表格共用同一判定，文字着色与整行淡底色规则一致。
+    const ks::startup_ui::StartupVerdictKind treeVerdictKind = ks::startup_ui::ClassifyStartupEntry(entry.backendEntry);
+    const ks::ui::VerdictLevel treeVerdictLevel = ks::startup_ui::StartupVerdictLevel(treeVerdictKind);
+    entryItem->setText(toStartupColumn(StartupColumn::Verdict), ks::startup_ui::StartupVerdictText(treeVerdictKind));
+    entryItem->setForeground(toStartupColumn(StartupColumn::Verdict), ks::ui::VerdictTextColor(treeVerdictLevel));
     entryItem->setIcon(toStartupColumn(StartupColumn::Name), resolveEntryIcon(entry));
     trackEntryIcon(entry, m_registryTree->indexFromItem(entryItem, toStartupColumn(StartupColumn::Name)));
 
-    // shouldHighlightUntrusted 用途：树节点模式下沿用表格相同的不受信任着色规则。
-    const bool shouldHighlightUntrusted = isUntrustedStartupEntry(entry);
-    if (shouldHighlightUntrusted)
+    const QColor treeRowTint = ks::ui::VerdictRowTint(treeVerdictLevel);
+    if (treeRowTint.isValid())
     {
         for (int columnIndex = 0; columnIndex < toStartupColumn(StartupColumn::Count); ++columnIndex)
         {
-            entryItem->setBackground(columnIndex, kUntrustedRowHighlightColor);
+            entryItem->setBackground(columnIndex, treeRowTint);
         }
     }
 

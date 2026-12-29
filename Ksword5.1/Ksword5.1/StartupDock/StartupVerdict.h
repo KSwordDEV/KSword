@@ -2,10 +2,10 @@
 
 // ============================================================
 // StartupVerdict.h
-// 作用：启动项的统一判定（可信 / 无签名 / 签名不可信 / 映像劫持 / 隐藏），
-//      供启动项页的判定列、筛选标签与计数共用，口径与首页体检一致。
-// 说明：后端签名字段仍是显示文本（"Company (Trusted|Untrusted)"），这里集中解析一次，
-//      页面不再各自做子串判断。
+// 作用：启动项的统一判定（可信 / 无签名 / 签名不可信 / 映像劫持 / 隐藏 / 残留），
+//      供启动项页的判定列、筛选标签、页内说明与首页体检共用，口径一致。
+// 说明：签名结论读后端 signatureState；“隐藏”类按后端 sourceTypeText 区分具体手法分级，
+//      计划任务缓存残留、扫描状态行不当作隐藏威胁。
 // ============================================================
 
 #include "../ksword/startup/startup.h"
@@ -23,8 +23,14 @@ namespace ks::startup_ui
         Unsigned,     // 有映像但没有签名信息。
         Untrusted,    // 签名不受信任。
         ImageHijack,  // 高危映像劫持项。
-        Hidden        // 只在一种系统视图中可见。
+        Hidden,       // 确认的隐藏手法：原生注册表可见而 Win32 看不到、计划任务被删 SD。
+        HiddenSuspect,// 疑似隐藏：任务 API 不返回、COM/启动文件夹重定向、未登记服务、拒绝访问 ACE 等。
+        Residue,      // 残留：计划任务缓存里没有任务指向的定义，通常是升级/卸载遗留，不会执行。
+        ScanStatus    // 扫描状态：某项检查无法进行或被截断，不是启动项本身的问题。
     };
+
+    // StartupVerdictIsHidden 作用：是否属于“隐藏”筛选（确认隐藏与疑似隐藏）。
+    bool StartupVerdictIsHidden(StartupVerdictKind kind);
 
     // ClassifyStartupEntry 作用：按后端记录计算判定类别；纯计算，可在任何线程调用。
     StartupVerdictKind ClassifyStartupEntry(const ks::startup::StartupEntry& entry);
@@ -38,6 +44,18 @@ namespace ks::startup_ui
     // StartupVerdictText 作用：判定徽章短文字（当前语言），只能在界面线程调用。
     QString StartupVerdictText(StartupVerdictKind kind);
 
-    // StartupVerdictReason 作用：判定原因说明（当前语言），用于徽章悬停提示。
+    // StartupVerdictReason 作用：判定原因说明（当前语言），用于判定列悬停提示。
     QString StartupVerdictReason(StartupVerdictKind kind);
+
+    // StartupVerdictGuidance：页内说明条的内容（当前语言）。
+    struct StartupVerdictGuidance
+    {
+        QString why;    // why：为什么被标出，优先引用后端采集到的具体证据（路径、注册表位置、原因原文）。
+        QString advice; // advice：建议怎么处理，含风险与后果。
+    };
+
+    // BuildStartupVerdictGuidance 作用：按判定类别与后端记录生成页内说明；只能在界面线程调用。
+    // - 入参 kind：ClassifyStartupEntry 的结果；entry：后端记录（取 detailText、riskReasonText、路径等证据）；
+    // - 返回：可信/未知类别返回空说明，调用方据此隐藏说明条。
+    StartupVerdictGuidance BuildStartupVerdictGuidance(StartupVerdictKind kind, const ks::startup::StartupEntry& entry);
 }

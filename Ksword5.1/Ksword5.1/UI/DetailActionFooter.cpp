@@ -10,6 +10,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QVBoxLayout>
 
 #include <algorithm>
 
@@ -18,12 +19,35 @@ namespace ks::ui
     DetailActionFooter::DetailActionFooter(QWidget* parent)
         : QWidget(parent)
     {
-        // 动作栏是一条工具带：左侧“下一步：对象名”，右侧动作按钮与“更多…”。
+        // 一条工具带分两部分：上方说明区（原因 / 建议，可选），下方“下一步：对象名 + 动作按钮 + 更多…”。
         setObjectName(QStringLiteral("ksDetailActionFooter"));
         StylePrimaryToolbar(this);
-        m_layout = new QHBoxLayout(this);
-        m_layout->setContentsMargins(8, 4, 8, 4);
+        auto* rootLayout = new QVBoxLayout(this);
+        rootLayout->setContentsMargins(8, 6, 8, 4);
+        rootLayout->setSpacing(4);
+
+        // 说明区：两行可换行、可选中复制的文字；没有说明时整体隐藏，不占高度。
+        m_guidance = new QWidget(this);
+        auto* guidanceLayout = new QVBoxLayout(m_guidance);
+        guidanceLayout->setContentsMargins(0, 0, 0, 0);
+        guidanceLayout->setSpacing(2);
+        m_whyLabel = new QLabel(m_guidance);
+        m_whyLabel->setWordWrap(true);
+        m_whyLabel->setTextFormat(Qt::PlainText);
+        m_whyLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_adviceLabel = new QLabel(m_guidance);
+        m_adviceLabel->setWordWrap(true);
+        m_adviceLabel->setTextFormat(Qt::PlainText);
+        m_adviceLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        guidanceLayout->addWidget(m_whyLabel);
+        guidanceLayout->addWidget(m_adviceLabel);
+        m_guidance->setVisible(false);
+        rootLayout->addWidget(m_guidance);
+
+        m_layout = new QHBoxLayout();
+        m_layout->setContentsMargins(0, 0, 0, 0);
         m_layout->setSpacing(8);
+        rootLayout->addLayout(m_layout);
         m_titleLabel = new QLabel(this);
         ApplyStatusRole(m_titleLabel, StatusRole::Idle);
         m_targetLabel = new QLabel(this);
@@ -98,6 +122,34 @@ namespace ks::ui
             button->setEnabled(m_hasTarget);
         }
         m_moreButton->setEnabled(m_hasTarget);
+    }
+
+    void DetailActionFooter::setGuidance(const VerdictLevel level, const QString& why, const QString& advice)
+    {
+        // 保存原文，前缀“原因：/建议：”在 retranslate 里按当前语言拼接。
+        m_guidanceLevel = level;
+        m_whyText = why.trimmed();
+        m_adviceText = advice.trimmed();
+        const bool hasGuidance = !m_whyText.isEmpty();
+        m_guidance->setVisible(hasGuidance);
+        if (!hasGuidance)
+        {
+            return;
+        }
+        // 原因行按判定着色：高危红、可疑橙；提示与其它等级用正文色，避免整条说明花哨。
+        StatusRole whyRole = StatusRole::None;
+        if (level == VerdictLevel::Danger)
+        {
+            whyRole = StatusRole::Error;
+        }
+        else if (level == VerdictLevel::Suspicious)
+        {
+            whyRole = StatusRole::Warning;
+        }
+        ApplyStatusRole(m_whyLabel, whyRole);
+        m_whyLabel->setText(ks::i18n::sourceText(QStringLiteral("原因：%1")).arg(m_whyText));
+        m_adviceLabel->setVisible(!m_adviceText.isEmpty());
+        m_adviceLabel->setText(ks::i18n::sourceText(QStringLiteral("建议：%1")).arg(m_adviceText));
     }
 
     void DetailActionFooter::retranslate()

@@ -125,7 +125,7 @@ bool StartupDock::entryMatchesVerdictFilter(const StartupEntry& entry) const
     }
     if (filterId == kFilterHidden)
     {
-        return kind == ks::startup_ui::StartupVerdictKind::Hidden;
+        return ks::startup_ui::StartupVerdictIsHidden(kind);
     }
     if (filterId == kFilterImageHijack)
     {
@@ -158,7 +158,7 @@ void StartupDock::refreshVerdictSummary()
         const ks::startup_ui::StartupVerdictKind kind = ks::startup_ui::ClassifyStartupEntry(entry.backendEntry);
         if (ks::startup_ui::StartupVerdictNeedsAttention(kind)) ++attention;
         if (kind == ks::startup_ui::StartupVerdictKind::Untrusted) ++untrusted;
-        if (kind == ks::startup_ui::StartupVerdictKind::Hidden) ++hidden;
+        if (ks::startup_ui::StartupVerdictIsHidden(kind)) ++hidden;
         if (kind == ks::startup_ui::StartupVerdictKind::ImageHijack) ++imageHijack;
         if (entryMatchesCurrentFilter(entry)) ++shown;
     }
@@ -201,14 +201,27 @@ void StartupDock::refreshActionFooter()
     // 只有表格分类有动作栏目标；高级注册表树沿用其原有右键菜单。
     QTableWidget* table = currentCategoryTable();
     QString targetText;
+    // guidanceLevel/guidance：选中行的判定与页内说明；正常行说明为空，说明区隐藏。
+    ks::ui::VerdictLevel guidanceLevel = ks::ui::VerdictLevel::NotChecked;
+    ks::startup_ui::StartupVerdictGuidance guidance;
     if (table != nullptr && table->currentRow() >= 0 && !table->selectedItems().isEmpty())
     {
         if (QTableWidgetItem* nameItem = table->item(table->currentRow(), toStartupColumn(StartupColumn::Name)))
         {
             targetText = nameItem->text();
         }
+        const int entryIndex = findEntryIndexByTableRow(currentCategory(), table->currentRow());
+        if (entryIndex >= 0 && entryIndex < static_cast<int>(m_entryList.size()))
+        {
+            // 说明直接引用后端已采集的证据（detailText、riskReasonText、路径、命令行）。
+            const StartupEntry& entry = m_entryList.at(static_cast<std::size_t>(entryIndex));
+            const ks::startup_ui::StartupVerdictKind kind = ks::startup_ui::ClassifyStartupEntry(entry.backendEntry);
+            guidanceLevel = ks::startup_ui::StartupVerdictLevel(kind);
+            guidance = ks::startup_ui::BuildStartupVerdictGuidance(kind, entry.backendEntry);
+        }
     }
     m_actionFooter->setTargetText(targetText);
+    m_actionFooter->setGuidance(guidanceLevel, guidance.why, guidance.advice);
 }
 
 bool StartupDock::applyNavigationFilter(const QString& pageId, const QString& filterId)

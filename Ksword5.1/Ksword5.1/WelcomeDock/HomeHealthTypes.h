@@ -68,7 +68,8 @@ namespace ks::home
         StartupImageHijack,       // 映像劫持类启动项。
         StartupUntrustedSignature,// 启动项签名不可信。
         DriverInvalidSignature,   // 已加载驱动签名无效。
-        KernelRiskEntry           // 内核深度检查发现的风险条目（原因文本取自来源）。
+        KernelRiskEntry,          // 内核深度检查发现的风险条目（原因文本取自来源）。
+        StartupHiddenSuspect      // 启动项疑似隐藏（任务 API 不返回、重定向、未登记服务等）。
     };
 
     // HealthNavigationTarget 作用：点“查看”时的去向。
@@ -104,7 +105,8 @@ namespace ks::home
         HealthState state = HealthState::NotChecked;
         int total = 0;        // 检查到的对象总数。
         int checked = 0;      // 实际完成检查的对象数（不完整时小于 total）。
-        int attention = 0;    // 需要关注的数量（计入首页结论）。
+        int attention = 0;    // 需要关注的数量（只含可疑与高危，计入首页结论）。
+        int notice = 0;       // 提示数量（无签名进程、计划任务残留等），单独显示，不计入需要关注。
         int unverifiable = 0; // 无法检查的数量（权限受限、路径缺失）。
         // counters：类别专用计数，含义见各类别注释（如启动项：隐藏、映像劫持、签名不可信）。
         std::array<int, 4> counters{};

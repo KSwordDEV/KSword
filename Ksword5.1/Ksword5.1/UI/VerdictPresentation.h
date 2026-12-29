@@ -64,22 +64,29 @@ namespace ks::ui
     // 注意：这是绘制路径，必须在绘制时调用（取当前主题的静态颜色），不要缓存到成员里。
     QColor VerdictColor(VerdictLevel level);
 
+    // VerdictTextColor 作用：判定文字颜色；高危红、可疑橙，其余用次要文字色。绘制时调用，不要缓存。
+    QColor VerdictTextColor(VerdictLevel level);
+
+    // VerdictRowTint 作用：高危/可疑行的整行淡底色；其它等级返回无效 QColor，表示不着底色。
+    // 调用方式：页面给该行所有单元格设置 Qt::BackgroundRole；主题切换后需重新设置。
+    QColor VerdictRowTint(VerdictLevel level);
+
     // VerdictLevelFromVariant 作用：从模型数据读取判定等级，非法值回退 NotChecked。
     VerdictLevel VerdictLevelFromVariant(const QVariant& value);
 
-    // PaintVerdictBadge 作用：在单元格矩形内绘制一个圆角徽章。
-    // 入参 painter：目标画笔；cellRect：单元格矩形；level：判定等级；text：徽章短文本；
-    // 入参 font：单元格字体（徽章按它计算宽度）。
-    // 调用方式：列委托或页面自有委托在 paint 中直接调用；文本为空时只画底色小点。
+    // PaintVerdictBadge 作用：在单元格矩形内以着色文字绘制判定（不画边框和底块）。
+    // 入参 painter：目标画笔；cellRect：单元格矩形；level：判定等级；text：判定短文本；
+    // 入参 font：单元格字体。
+    // 调用方式：列委托或页面自有委托在 paint 中直接调用；文本为空时不绘制。
     void PaintVerdictBadge(QPainter* painter, const QRect& cellRect, VerdictLevel level,
         const QString& text, const QFont& font);
 
-    // VerdictBadgeSizeHint 作用：返回徽章需要的最小尺寸，供委托 sizeHint 使用。
+    // VerdictBadgeSizeHint 作用：返回判定文字需要的最小尺寸，供委托 sizeHint 使用。
     QSize VerdictBadgeSizeHint(const QString& text, const QFont& font);
 
     // ============================================================
     // VerdictBadgeDelegate
-    // 作用：把某一列的单元格画成判定徽章。
+    // 作用：把某一列的单元格画成着色的判定文字。
     // 调用方式：table->setItemDelegateForColumn(column, new VerdictBadgeDelegate(table));
     // 说明：保留全局表格选中风格（不铺系统高亮，画整行主题色边框），
     //      模型需要在该列提供 kVerdictLevelRole；没有该角色的单元格按普通文本绘制。
