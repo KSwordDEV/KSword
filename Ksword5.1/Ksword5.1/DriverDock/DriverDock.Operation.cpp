@@ -14,6 +14,7 @@
 #include "../OnlineScan/SandboxUploadActions.h"
 #include "../UI/IntegrityRiskPresentation.h"
 #include "../UI/TableInteractionSupport.h"
+#include "../KernelDock/KernelDeviceDriverObjectsTab.h"
 
 #include <QDesktopServices>
 #include <QUrl>
@@ -109,6 +110,36 @@ namespace
             document.field(QStringLiteral("read_status"), QStringLiteral("0x%1").arg(static_cast<unsigned long>(entry.readStatus), 8, 16, QLatin1Char('0')));
         }
         return document;
+    }
+
+    void applyDriverObjectEditorActionState(
+        QAction* const dispatchEditorAction,
+        QAction* const imageEditorAction,
+        const QString& driverObjectName,
+        const QString& unavailableReason)
+    {
+        // applyDriverObjectEditorActionState：
+        // - 输入：两个编辑器菜单项、推导出的驱动对象名和不可用原因；
+        // - 处理：有目标时启用并在 tooltip 中写明目标；没有目标时灰显并说明原因；
+        // - 调用方式：服务表、模块表右键菜单在 exec 前调用；
+        // - 返回：无。
+        // targetReady：是否已有可打开的驱动对象名。
+        const bool targetReady = !driverObjectName.isEmpty();
+        // tooltipText：启用时显示目标，灰显时显示原因。
+        const QString tooltipText = targetReady
+            ? driverText(
+                "driver.menu.driver_object_editor.target",
+                QStringLiteral("目标：%1")).arg(driverObjectName)
+            : unavailableReason;
+        for (QAction* const editorAction : { dispatchEditorAction, imageEditorAction })
+        {
+            if (editorAction == nullptr)
+            {
+                continue;
+            }
+            editorAction->setEnabled(targetReady);
+            editorAction->setToolTip(tooltipText);
+        }
     }
 
     bool openDriverBingSearch(
@@ -2118,6 +2149,8 @@ void DriverDock::showServiceTableContextMenu(const QPoint& localPosition)
     {
         return;
     }
+    // 右键选中本身就是用户选择，记为最近一次选择来源（完整性页“填充”按钮使用）。
+    noteDriverSelectionSource(m_serviceTable, DriverSelectionSource::Service, true);
 
     // QMenu::exec 会进入嵌套事件循环；清理操作必须在进入前复制不可变目标，
     // 不能在用户确认后重新按可能已刷新的 rowIndex 读取服务名或路径。
@@ -2212,6 +2245,44 @@ void DriverDock::showServiceTableContextMenu(const QPoint& localPosition)
             "driver.menu.destructive_unload_driver_object.tooltip",
             QStringLiteral("固定顺序：封 MajorFunction → 终止目标驱动线程 → 调 DriverUnload → 解除并删除设备链至 DeviceObject 为空。")));
 
+    // 末尾追加两个驱动对象编辑器入口：
+    // - 驱动对象由 I/O 管理器按服务键名创建，名称从服务名推导；
+    // - 编辑器复用“设备与驱动”页已有的对话框，本页不另写一套。
+    contextMenu.addSeparator();
+    // serviceDriverStopped：服务缓存显示该驱动已停止，此时没有驱动对象可打开。
+    bool serviceDriverStopped = false;
+    // serviceEditorTarget：由服务名推导出的驱动对象完整名，在 exec 前固定下来。
+    const QString serviceEditorTarget =
+        serviceDriverObjectName(selectedCleanupServiceName, &serviceDriverStopped);
+    // serviceEditorUnavailableReason：编辑器项灰显时 tooltip 中的原因。
+    QString serviceEditorUnavailableReason;
+    if (serviceEditorTarget.isEmpty())
+    {
+        serviceEditorUnavailableReason = driverText(
+            "driver.menu.driver_object_editor.no_service",
+            QStringLiteral("当前行没有服务名。"));
+    }
+    else if (serviceDriverStopped)
+    {
+        serviceEditorUnavailableReason = driverText(
+            "driver.menu.driver_object_editor.service_stopped",
+            QStringLiteral("驱动未运行，没有驱动对象。"));
+    }
+    // serviceDispatchEditorAction / serviceImageEditorAction：两个编辑器入口菜单项。
+    QAction* serviceDispatchEditorAction = contextMenu.addAction(
+        driverText(
+            "driver.menu.dispatch_editor",
+            QStringLiteral("打开 IRP / MajorFunction 编辑器")));
+    QAction* serviceImageEditorAction = contextMenu.addAction(
+        driverText(
+            "driver.menu.image_editor",
+            QStringLiteral("打开 DriverObject / KLDR 镜像编辑器")));
+    applyDriverObjectEditorActionState(
+        serviceDispatchEditorAction,
+        serviceImageEditorAction,
+        serviceDriverStopped ? QString() : serviceEditorTarget,
+        serviceEditorUnavailableReason);
+
     QAction* selectedAction = contextMenu.exec(m_serviceTable->viewport()->mapToGlobal(localPosition));
     if (selectedAction == nullptr)
     {
@@ -2261,6 +2332,17 @@ void DriverDock::showServiceTableContextMenu(const QPoint& localPosition)
         scUnloadAndCleanupDriver(
             selectedCleanupServiceName,
             selectedCleanupServicePath);
+        return;
+    }
+    if (selectedAction == serviceDispatchEditorAction || selectedAction == serviceImageEditorAction)
+    {
+        // 使用菜单弹出前固定的目标名打开已有编辑器，不按可能已刷新的行号重新读取。
+        KernelDeviceDriverObjectsTab::openDriverObjectEditor(
+            selectedAction == serviceDispatchEditorAction
+                ? KernelDeviceDriverObjectsTab::DriverObjectEditorKind::DispatchTable
+                : KernelDeviceDriverObjectsTab::DriverObjectEditorKind::ImageMetadata,
+            serviceEditorTarget,
+            this);
         return;
     }
     // 目标 DriverObject 名称与 forceUnloadDriverFromServiceRow 的推导规则一致：\Driver\<服务短名>。
@@ -2800,6 +2882,8 @@ void DriverDock::showModuleTableContextMenu(const QPoint& localPosition)
     {
         return;
     }
+    // 右键选中本身就是用户选择，记为最近一次选择来源（完整性页“填充”按钮使用）。
+    noteDriverSelectionSource(m_moduleTable, DriverSelectionSource::Module, true);
 
     QMenu contextMenu(this);
     contextMenu.setStyleSheet(KswordTheme::ContextMenuStyle());
@@ -3025,6 +3109,48 @@ void DriverDock::showModuleTableContextMenu(const QPoint& localPosition)
                 QStringLiteral("请先刷新模块证据；仅当 canonical DriverObject、对象地址已解析且 DriverStart 与模块基址一致时允许致盲。")));
     }
 
+    // 末尾追加完整性检查与驱动对象编辑器入口：
+    // - “检查完整性”切到完整性页并填好名称与基址，由用户点击查询；
+    // - 编辑器只接受证据中与模块基址一致的驱动对象，不按文件名猜测；
+    // - 编辑器复用“设备与驱动”页已有的对话框，本页不另写一套。
+    contextMenu.addSeparator();
+    // checkIntegrityAction：切到完整性页并填好目标的菜单项。
+    QAction* checkIntegrityAction = contextMenu.addAction(
+        QIcon(":/Icon/process_critical.svg"),
+        driverText("driver.menu.check_integrity", QStringLiteral("检查完整性")));
+    checkIntegrityAction->setEnabled(selectedModuleBase != 0U);
+    if (selectedModuleBase != 0U)
+    {
+        checkIntegrityAction->setToolTip(driverText(
+            "driver.menu.check_integrity.tooltip",
+            QStringLiteral("打开驱动完整性页，并填入这个模块的名称和基址。")));
+    }
+    else
+    {
+        checkIntegrityAction->setToolTip(driverText(
+            "driver.menu.check_integrity.no_base",
+            QStringLiteral("当前行没有模块基址。")));
+    }
+    // moduleEditorUnavailableReason：编辑器项灰显时 tooltip 中的原因。
+    QString moduleEditorUnavailableReason;
+    // moduleEditorTarget：与模块基址一致的驱动对象名，在 exec 前固定下来；也用于完整性页名称框。
+    const QString moduleEditorTarget =
+        moduleDriverObjectName(selectedRowIndex, &moduleEditorUnavailableReason);
+    // moduleDispatchEditorAction / moduleImageEditorAction：两个编辑器入口菜单项。
+    QAction* moduleDispatchEditorAction = contextMenu.addAction(
+        driverText(
+            "driver.menu.dispatch_editor",
+            QStringLiteral("打开 IRP / MajorFunction 编辑器")));
+    QAction* moduleImageEditorAction = contextMenu.addAction(
+        driverText(
+            "driver.menu.image_editor",
+            QStringLiteral("打开 DriverObject / KLDR 镜像编辑器")));
+    applyDriverObjectEditorActionState(
+        moduleDispatchEditorAction,
+        moduleImageEditorAction,
+        moduleEditorTarget,
+        moduleEditorUnavailableReason);
+
     QAction* selectedAction = contextMenu.exec(m_moduleTable->viewport()->mapToGlobal(localPosition));
     if (selectedAction == refreshEvidenceAction)
     {
@@ -3128,6 +3254,27 @@ void DriverDock::showModuleTableContextMenu(const QPoint& localPosition)
             selectedDriverObjectName,
             selectedDriverObjectAddress,
             true);
+        return;
+    }
+    if (selectedAction == checkIntegrityAction)
+    {
+        // 名称、基址和模块名都取自菜单弹出前的快照；只填写不查询。
+        prefillIntegrityTarget(
+            moduleEditorTarget,
+            selectedModuleBase,
+            selectedModuleName,
+            true);
+        return;
+    }
+    if (selectedAction == moduleDispatchEditorAction || selectedAction == moduleImageEditorAction)
+    {
+        // 使用菜单弹出前固定的驱动对象名打开已有编辑器。
+        KernelDeviceDriverObjectsTab::openDriverObjectEditor(
+            selectedAction == moduleDispatchEditorAction
+                ? KernelDeviceDriverObjectsTab::DriverObjectEditorKind::DispatchTable
+                : KernelDeviceDriverObjectsTab::DriverObjectEditorKind::ImageMetadata,
+            moduleEditorTarget,
+            this);
         return;
     }
     // 模块基址类卸载的目标描述：模块名、基址与镜像路径均取自菜单弹出前的快照。

@@ -411,6 +411,12 @@ private:
     // - 作用：复制选中项完整路径到剪贴板。
     void copySelectedItemPath(FilePanelWidgets& panel);
 
+    // showSelectedItemsDetail：
+    // - 作用：为当前选中项打开属性窗口（多选时打开批量窗口），供 Alt+Enter 快捷键调用；
+    // - 入参 panel：发起快捷键的文件面板；无选中项时不做任何事；
+    // - 返回：无。
+    void showSelectedItemsDetail(FilePanelWidgets& panel);
+
     // copySelectedItemKernelPath：
     // - 作用：复制选中项的内核命名空间路径（\??\...）到剪贴板。
     void copySelectedItemKernelPath(FilePanelWidgets& panel);

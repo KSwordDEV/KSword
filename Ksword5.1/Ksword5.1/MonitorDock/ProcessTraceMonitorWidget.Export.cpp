@@ -14,8 +14,10 @@
 // ============================================================
 
 #include "MonitorTextViewer.h"
+#include "MonitorNavigationSchema.h"
 #include "../OnlineScan/SandboxUploadActions.h"
 #include "../ProcessDock/ProcessDetailWindow.h"
+#include "../UI/MainWindowNavigation.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -83,6 +85,33 @@ namespace
 
         *pidOut = pidValue;
         return true;
+    }
+
+    // processTracePropertyValue：
+    // - 作用：在事件详情的 Properties 分区里按 ETW 属性名（不区分大小写）取值；
+    // - 调用：事件表右键构建“转到文件 / 转到注册表”前使用；
+    // - 入参 document：采集时生成的事件字段文档；入参 propertyName：属性名，例如 FileName；
+    // - 返回：第一个同名属性的值；没有时返回空串。
+    QString processTracePropertyValue(const ks::ui::FieldDocument& document, const QString& propertyName)
+    {
+        // sectionNode：文档顶层分区；ETW 属性都挂在名为 Properties 的分区下。
+        for (const ks::ui::FieldNode& sectionNode : document.nodes)
+        {
+            if (sectionNode.kind != ks::ui::FieldNode::Kind::Section
+                || sectionNode.name != QStringLiteral("Properties"))
+            {
+                continue;
+            }
+            // fieldNode：单个 ETW 属性，name 是属性名原文，value 是格式化后的值。
+            for (const ks::ui::FieldNode& fieldNode : sectionNode.children)
+            {
+                if (fieldNode.name.compare(propertyName, Qt::CaseInsensitive) == 0)
+                {
+                    return fieldNode.value.trimmed();
+                }
+            }
+        }
+        return QString();
     }
 }
 
@@ -155,9 +184,71 @@ void ProcessTraceMonitorWidget::showEventContextMenu(const QPoint& position)
             };
         });
 
+    // traceJumpFilePath / traceJumpRegistryPath：本行事件涉及的文件与注册表键，弹出菜单前一次取好；
+    // 取不到时对应菜单项置灰。
+    QString traceJumpFilePath;
+    QString traceJumpRegistryPath;
+    // jumpRecord：右键所在行对应的不可变事件记录，类别与 ETW 属性都从这里读。
+    const auto jumpRecord = eventRecordAt(row);
+    if (jumpRecord)
+    {
+        // detailDocument：采集时生成的字段文档，ETW 属性在 Properties 分区下。
+        const ks::ui::FieldDocument& detailDocument = jumpRecord->value.detailDocument;
+        // 文件：Kernel-File 与 Kernel-Image 用 FileName，Kernel-Process 的进程启动事件用 ImageName。
+        for (const QString& propertyName : {
+            QStringLiteral("FileName"), QStringLiteral("OpenPath"), QStringLiteral("FilePath"),
+            QStringLiteral("ImageName"), QStringLiteral("ImageFileName")})
+        {
+            traceJumpFilePath = ks::monitor::ResultJumpFilePath(processTracePropertyValue(detailDocument, propertyName));
+            if (!traceJumpFilePath.isEmpty())
+            {
+                break;
+            }
+        }
+        // 注册表：只在注册表类事件里取。KeyName 是完整键路径；打开/创建键事件给的是
+        // RelativeName，可能相对于 BaseName，相对时把两者拼起来再判断。
+        if (jumpRecord->value.typeText == QStringLiteral("注册表"))
+        {
+            traceJumpRegistryPath = ks::monitor::ResultJumpRegistryKeyPath(
+                processTracePropertyValue(detailDocument, QStringLiteral("KeyName")));
+            // relativeName / baseName：打开或创建键时的相对名与基准键。
+            const QString relativeName = processTracePropertyValue(detailDocument, QStringLiteral("RelativeName"));
+            const QString baseName = processTracePropertyValue(detailDocument, QStringLiteral("BaseName"));
+            if (traceJumpRegistryPath.isEmpty())
+            {
+                traceJumpRegistryPath = ks::monitor::ResultJumpRegistryKeyPath(relativeName);
+            }
+            if (traceJumpRegistryPath.isEmpty() && !relativeName.isEmpty() && !baseName.isEmpty())
+            {
+                traceJumpRegistryPath = ks::monitor::ResultJumpRegistryKeyPath(
+                    baseName + QLatin1Char('\\') + relativeName);
+            }
+        }
+    }
+    menu.addSeparator();
+    // gotoFileAction / gotoRegistryAction：追加在菜单末尾的两个跳转项，本行没有对应目标时置灰。
+    QAction* gotoFileAction = menu.addAction(
+        QIcon(":/Icon/process_details.svg"),
+        ks::i18n::sourceText(QStringLiteral("转到文件")));
+    gotoFileAction->setEnabled(!traceJumpFilePath.isEmpty());
+    QAction* gotoRegistryAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("转到注册表")));
+    gotoRegistryAction->setEnabled(!traceJumpRegistryPath.isEmpty());
+
     QAction* selectedAction = menu.exec(m_eventTable->viewport()->mapToGlobal(position));
     if (selectedAction == nullptr)
     {
+        return;
+    }
+
+    // 跳转动作：打开文件详情或定位注册表键，跳转本身由主窗口异步完成。
+    if (selectedAction == gotoFileAction)
+    {
+        ks::ui::RequestOpenFileDetailByPath(traceJumpFilePath);
+        return;
+    }
+    if (selectedAction == gotoRegistryAction)
+    {
+        ks::ui::RequestFocusRegistryPath(traceJumpRegistryPath);
         return;
     }
 

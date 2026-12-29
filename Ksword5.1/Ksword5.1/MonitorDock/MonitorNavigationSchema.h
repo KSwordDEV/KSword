@@ -6,6 +6,17 @@
 #include <QVariant>
 #include "../Internationalization/LanguageManager.h"
 
+namespace ks::online_scan
+{
+    // normalizeKernelImagePathForUpload：
+    // - 作用：把 \Device\...、\??\...、\SystemRoot\... 等内核写法换算成 Win32 路径；
+    // - 实现在 OnlineScan/SandboxUploadActions.cpp，这里只做前置声明，
+    //   监控页不必为了一个路径换算函数包含整套上传菜单头文件；
+    // - 入参 rawPathText：原始路径文本；
+    // - 返回：换算后的路径，无法换算时返回清理后的原文本。
+    QString normalizeKernelImagePathForUpload(const QString& rawPathText);
+}
+
 namespace ks::monitor
 {
     struct MonitorNavigationSpec
@@ -50,5 +61,139 @@ namespace ks::monitor
             ks::i18n::LanguageManager::instance().bindTab(tabs, page,
                 QString::fromLatin1(spec->translationKey), QString::fromWCharArray(spec->title));
         return index;
+    }
+
+    // ResultJumpIsDrivePath：
+    // - 作用：判断文本是否以“盘符:\”或“盘符:/”开头；
+    // - 调用方式：ResultJumpFilePath 内部在换算前后各用一次；
+    // - 入参 pathText：待判断的路径文本；
+    // - 返回：只认 ASCII 字母盘符，是则返回 true。
+    inline bool ResultJumpIsDrivePath(const QString& pathText)
+    {
+        // 至少要有“C:\”三个字符，才可能是带盘符的完整路径。
+        if (pathText.size() < 3)
+        {
+            return false;
+        }
+
+        // driveLetter：第一个字符转成小写，只接受 a-z 范围的盘符。
+        const QChar driveLetter = pathText.at(0).toLower();
+        // letterOk：首字符是否为 ASCII 盘符；separatorOk：冒号后是否紧跟路径分隔符。
+        const bool letterOk = driveLetter >= QLatin1Char('a') && driveLetter <= QLatin1Char('z');
+        const bool separatorOk = pathText.at(2) == QLatin1Char('\\') || pathText.at(2) == QLatin1Char('/');
+        return letterOk && pathText.at(1) == QLatin1Char(':') && separatorOk;
+    }
+
+    // ResultJumpIsUncPath：
+    // - 作用：判断文本是否为 \\服务器\共享 形式的网络路径；
+    // - 调用方式：ResultJumpFilePath 内部使用；
+    // - 入参 pathText：待判断的路径文本；
+    // - 返回：以两个反斜杠开头、且不是 \\.\ 或 \\?\ 设备前缀时返回 true。
+    inline bool ResultJumpIsUncPath(const QString& pathText)
+    {
+        // \\.\ 与 \\?\ 是设备或长路径前缀，不是网络共享。
+        if (pathText.startsWith(QStringLiteral("\\\\.\\")) || pathText.startsWith(QStringLiteral("\\\\?\\")))
+        {
+            return false;
+        }
+        return pathText.size() > 2 && pathText.startsWith(QStringLiteral("\\\\"));
+    }
+
+    // ResultJumpFilePath：
+    // - 作用：把监控结果里保存的文件路径换算成文件页能打开的 Win32 路径；
+    // - 调用方式：各监控页构建右键菜单时调用，返回空串就把“转到文件”置灰；
+    // - 入参 rawPathText：结果里原样保存的路径，可为 \Device\...、\??\...、\SystemRoot\...、
+    //   %SystemRoot%\...、盘符路径或网络路径；
+    // - 返回：以盘符或 \\服务器 开头的完整路径；句柄值、相对文件名、通配符和占位文字返回空串。
+    inline QString ResultJumpFilePath(const QString& rawPathText)
+    {
+        // trimmedText：去掉首尾空白与外层引号后的原始路径。
+        QString trimmedText = rawPathText.trimmed();
+        if (trimmedText.size() >= 2
+            && trimmedText.startsWith(QLatin1Char('"'))
+            && trimmedText.endsWith(QLatin1Char('"')))
+        {
+            trimmedText = trimmedText.mid(1, trimmedText.size() - 2).trimmed();
+        }
+        if (trimmedText.isEmpty())
+        {
+            return QString();
+        }
+
+        // kernelForm：是否为内核或长路径写法。只接受带绝对位置的写法；
+        // 0x 句柄值、“PID=…”一类占位文字和相对文件名都不算文件路径。
+        const bool kernelForm = trimmedText.startsWith(QStringLiteral("\\Device\\"), Qt::CaseInsensitive)
+            || trimmedText.startsWith(QStringLiteral("\\??\\"))
+            || trimmedText.startsWith(QStringLiteral("\\\\?\\"))
+            || trimmedText.startsWith(QStringLiteral("\\SystemRoot\\"), Qt::CaseInsensitive)
+            || trimmedText.startsWith(QStringLiteral("%SystemRoot%"), Qt::CaseInsensitive);
+        if (!kernelForm && !ResultJumpIsDrivePath(trimmedText) && !ResultJumpIsUncPath(trimmedText))
+        {
+            return QString();
+        }
+
+        // normalizedPath：统一换算后的 Win32 路径；没有盘符映射的设备路径会原样留下，下面会被拒绝。
+        const QString normalizedPath = ks::online_scan::normalizeKernelImagePathForUpload(trimmedText);
+        if (!ResultJumpIsDrivePath(normalizedPath) && !ResultJumpIsUncPath(normalizedPath))
+        {
+            return QString();
+        }
+
+        // 通配符与非法字符说明这是搜索模式而不是单个文件，例如 FindFirstFile 的 C:\dir\*.dll。
+        for (const QChar invalidChar : {QLatin1Char('*'), QLatin1Char('?'), QLatin1Char('<'),
+            QLatin1Char('>'), QLatin1Char('|'), QLatin1Char('"')})
+        {
+            if (normalizedPath.contains(invalidChar))
+            {
+                return QString();
+            }
+        }
+        return normalizedPath;
+    }
+
+    // ResultJumpRegistryKeyPath：
+    // - 作用：判断监控结果里的注册表键路径能否交给注册表页定位；
+    // - 调用方式：各监控页构建右键菜单时调用，返回空串就把“转到注册表”置灰；
+    // - 入参 rawPathText：结果里原样保存的键路径；
+    // - 返回：以 \REGISTRY\MACHINE、\REGISTRY\USER 或五个根键（全称或缩写）开头的路径，
+    //   并去掉末尾反斜杠；相对路径、句柄值和占位文字返回空串。
+    inline QString ResultJumpRegistryKeyPath(const QString& rawPathText)
+    {
+        // keyPath：去掉首尾空白与末尾反斜杠后的键路径。
+        QString keyPath = rawPathText.trimmed();
+        while (keyPath.endsWith(QLatin1Char('\\')))
+        {
+            keyPath.chop(1);
+        }
+        if (keyPath.isEmpty())
+        {
+            return QString();
+        }
+
+        // 内核写法：注册表页只认识 MACHINE 与 USER 两个挂载点。
+        for (const QString& kernelRoot : {QStringLiteral("\\REGISTRY\\MACHINE"), QStringLiteral("\\REGISTRY\\USER")})
+        {
+            if (keyPath.compare(kernelRoot, Qt::CaseInsensitive) == 0
+                || keyPath.startsWith(kernelRoot + QLatin1Char('\\'), Qt::CaseInsensitive))
+            {
+                return keyPath;
+            }
+        }
+
+        // rootText：第一个反斜杠之前的根键名，按注册表页支持的全称与缩写逐个比对。
+        const QString rootText = keyPath.section(QLatin1Char('\\'), 0, 0);
+        for (const QString& knownRoot : {
+            QStringLiteral("HKEY_LOCAL_MACHINE"), QStringLiteral("HKLM"),
+            QStringLiteral("HKEY_CURRENT_USER"), QStringLiteral("HKCU"),
+            QStringLiteral("HKEY_USERS"), QStringLiteral("HKU"),
+            QStringLiteral("HKEY_CLASSES_ROOT"), QStringLiteral("HKCR"),
+            QStringLiteral("HKEY_CURRENT_CONFIG"), QStringLiteral("HKCC")})
+        {
+            if (rootText.compare(knownRoot, Qt::CaseInsensitive) == 0)
+            {
+                return keyPath;
+            }
+        }
+        return QString();
     }
 }

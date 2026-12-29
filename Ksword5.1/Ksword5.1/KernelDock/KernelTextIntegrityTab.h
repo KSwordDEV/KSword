@@ -15,6 +15,7 @@ class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
+class QPoint;
 class QPushButton;
 class QShowEvent;
 class QTableWidget;
@@ -37,7 +38,33 @@ protected:
     void showEvent(QShowEvent* event) override;
 
 private:
+    // RangeJumpPlan — 差异区间表右键菜单或双击时冻结的一行跳转信息。
+    // 全部取自该行单元格本身，扫描追加新行或筛选变化都不会让它指向别的区间。
+    struct RangeJumpPlan
+    {
+        bool rowValid = false;          // rowValid：是否命中一条差异区间行。
+        std::uint64_t address = 0;      // address：“内核地址”列保存的区间起始地址。
+        bool canDisassemble = false;    // canDisassemble：地址是否落在内核半区。
+        QString sourceDescription;      // sourceDescription：反汇编窗口显示的来源说明（模块 节+RVA）。
+        QString pageId;                 // pageId：kernel Dock 的专项页 id。
+    };
+
     void initializeUi();
+
+    // buildRangeJumpPlan：按差异区间表的行号冻结该行的跳转信息。
+    // - 输入 tableRow：表格视觉行号，负数表示没有命中行；
+    // - 返回：RangeJumpPlan；行号无效或单元格缺失时 rowValid 为 false。
+    RangeJumpPlan buildRangeJumpPlan(int tableRow) const;
+
+    // showRangeContextMenu：差异区间表右键菜单（反汇编此处 / 转到专项页）。
+    // - 输入 position：表格视口坐标，来自 customContextMenuRequested；
+    // - 复制与导出由共享表格菜单在显示时自动补齐。
+    void showRangeContextMenu(const QPoint& position);
+
+    // openDisassemblyForRangeRow：双击差异区间行时打开只读反汇编窗口。
+    // - 输入 tableRow：被双击的表格行号；没有内核地址时不做任何事。
+    void openDisassemblyForRangeRow(int tableRow);
+
     void startScan();
     void cancelScan();
     void appendModuleResult(const ks::kernel::KernelTextIntegrityResult& result);

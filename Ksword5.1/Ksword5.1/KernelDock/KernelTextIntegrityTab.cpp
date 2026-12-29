@@ -6,18 +6,23 @@
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/KernelDisassemblyDialog.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/TableRowFilterSupport.h"
 #include "../theme.h"
 
 #include <QAbstractItemView>
+#include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMetaObject>
+#include <QPoint>
 #include <QPointer>
 #include <QPushButton>
 #include <QShowEvent>
@@ -276,6 +281,15 @@ void KernelTextIntegrityTab::initializeUi()
     connect(m_unexplainedOnlyCheck, &QCheckBox::toggled, this, [this](bool) {
         rebuildRangeTable();
     });
+    // 差异区间右键：反汇编此处 / 转到专项页；复制与导出由共享表格菜单补齐。
+    m_rangeTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_rangeTable, &QTableWidget::customContextMenuRequested, this, [this](const QPoint& position) {
+        showRangeContextMenu(position);
+    });
+    // 双击差异区间：有内核地址时直接打开只读反汇编。
+    connect(m_rangeTable, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+        openDisassemblyForRangeRow(row);
+    });
 }
 
 void KernelTextIntegrityTab::startScan()
@@ -519,8 +533,10 @@ void KernelTextIntegrityTab::appendRangeRows(const KernelTextIntegrityResult& re
             row, RangeColumnSection, readOnlyItem(range.sectionName));
         m_rangeTable->setItem(
             row, RangeColumnRva, readOnlyItem(hex32(range.rva)));
-        m_rangeTable->setItem(
-            row, RangeColumnAddress, readOnlyItem(hex64(range.kernelAddress)));
+        // addressItem：显示区间起始内核地址，UserRole 保存原值供右键反汇编使用。
+        auto* addressItem = readOnlyItem(hex64(range.kernelAddress));
+        addressItem->setData(Qt::UserRole, static_cast<qulonglong>(range.kernelAddress));
+        m_rangeTable->setItem(row, RangeColumnAddress, addressItem);
         m_rangeTable->setItem(
             row, RangeColumnLength, readOnlyItem(QString::number(range.length)));
 
@@ -540,6 +556,86 @@ void KernelTextIntegrityTab::appendRangeRows(const KernelTextIntegrityResult& re
             m_rangeExclusions.insert(m_rangeTable->model()->index(row, 0));
     }
     ks::ui::ApplyTableRowFilter(m_rangeTable, m_rangeExclusions);
+}
+
+// buildRangeJumpPlan：冻结差异区间表一行的跳转信息（只读查看与页面切换，不改任何数据）。
+// 地址取“内核地址”列 UserRole 中的原值；来源说明用模块、节与 RVA 三列的显示文字。
+KernelTextIntegrityTab::RangeJumpPlan KernelTextIntegrityTab::buildRangeJumpPlan(const int tableRow) const
+{
+    RangeJumpPlan plan;
+    if (tableRow < 0 || tableRow >= m_rangeTable->rowCount())
+    {
+        return plan;
+    }
+    // moduleItem / sectionItem / rvaItem / addressItem：该行的模块、节、RVA 与地址单元格。
+    const QTableWidgetItem* moduleItem = m_rangeTable->item(tableRow, RangeColumnModule);
+    const QTableWidgetItem* sectionItem = m_rangeTable->item(tableRow, RangeColumnSection);
+    const QTableWidgetItem* rvaItem = m_rangeTable->item(tableRow, RangeColumnRva);
+    const QTableWidgetItem* addressItem = m_rangeTable->item(tableRow, RangeColumnAddress);
+    if (moduleItem == nullptr || sectionItem == nullptr || rvaItem == nullptr || addressItem == nullptr)
+    {
+        return plan;
+    }
+
+    // 可执行节差异都是对代码字节的原位改写，专项页统一为 Inline Hook 审计页。
+    plan.rowValid = true;
+    plan.address = addressItem->data(Qt::UserRole).toULongLong();
+    plan.canDisassemble = ks::ui::IsKernelAddress(plan.address);
+    plan.pageId = QStringLiteral("audit.inline");
+    plan.sourceDescription = QStringLiteral("%1 %2+%3")
+        .arg(moduleItem->text(), sectionItem->text(), rvaItem->text());
+    return plan;
+}
+
+// showRangeContextMenu：差异区间表右键菜单。
+// 由 customContextMenuRequested 调用；共享表格菜单在显示时追加复制单元格、复制行与导出。
+void KernelTextIntegrityTab::showRangeContextMenu(const QPoint& position)
+{
+    // clickedIndex：右键命中的单元格；点在空白处时无效，不回退到旧选中行。
+    const QModelIndex clickedIndex = m_rangeTable->indexAt(position);
+    // plan：菜单弹出前冻结的跳转信息，菜单关闭后只读它。
+    const RangeJumpPlan plan = buildRangeJumpPlan(clickedIndex.isValid() ? clickedIndex.row() : -1);
+
+    // 菜单显式使用共享不透明主题样式，深浅主题下都有实底。
+    QMenu menu(this);
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    menu.setToolTipsVisible(true);
+    // disassembleAction：只读打开区间起始地址的反汇编窗口。
+    QAction* disassembleAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("反汇编此处")));
+    disassembleAction->setEnabled(plan.canDisassemble);
+    // pageAction：切到 Inline Hook 审计页。
+    QAction* pageAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("转到专项页")));
+    pageAction->setEnabled(plan.rowValid);
+    // 命中了行却没有内核地址时，用悬停说明写清原因。
+    if (plan.rowValid && !plan.canDisassemble)
+    {
+        disassembleAction->setToolTip(ks::i18n::sourceText(QStringLiteral("此行没有可查看的内核地址")));
+    }
+
+    // selectedAction：用户选中的动作；共享复制动作自带处理，这里只响应本页两项。
+    const QAction* selectedAction = menu.exec(m_rangeTable->viewport()->mapToGlobal(position));
+    if (selectedAction == disassembleAction && plan.canDisassemble)
+    {
+        ks::ui::KernelDisassemblyDialog::openKernelAddress(this, plan.address, plan.sourceDescription);
+    }
+    else if (selectedAction == pageAction && plan.rowValid)
+    {
+        // 跳转异步完成；找不到主窗口时由导航入口自己记日志，本页状态保持不变。
+        ks::ui::RequestFocusRegisteredPage(QStringLiteral("kernel"), plan.pageId);
+    }
+}
+
+// openDisassemblyForRangeRow：双击差异区间行时打开只读反汇编。
+// 由 cellDoubleClicked 调用；没有内核地址的行静默忽略，双击不产生其它副作用。
+void KernelTextIntegrityTab::openDisassemblyForRangeRow(const int tableRow)
+{
+    // plan：被双击行的跳转信息。
+    const RangeJumpPlan plan = buildRangeJumpPlan(tableRow);
+    if (!plan.canDisassemble)
+    {
+        return;
+    }
+    ks::ui::KernelDisassemblyDialog::openKernelAddress(this, plan.address, plan.sourceDescription);
 }
 
 void KernelTextIntegrityTab::updateVerdict()

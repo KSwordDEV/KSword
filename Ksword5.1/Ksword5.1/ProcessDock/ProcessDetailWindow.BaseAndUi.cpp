@@ -2619,6 +2619,8 @@ void ProcessDetailWindow::applyThemeStyle()
         m_tokenTab,
         m_tokenSwitchTab,
         m_kernelObjectTab,
+        m_eprocessTab,
+        m_fieldWatchTab,
         m_hotkeyTab,
         m_keyboardTab,
         m_pluginTab,
@@ -2773,6 +2775,9 @@ void ProcessDetailWindow::initializeUi()
     m_pluginTab = new QWidget(m_tabWidget);
     m_pebTab = new QWidget(m_tabWidget);
     m_kernelCallbackTab = new QWidget(m_tabWidget);
+    // EPROCESS 与字段监视原本嵌在“内核证据”页的子页里，现提升为左侧导航的独立入口，仍首次进入时才构造。
+    m_eprocessTab = new QWidget(m_tabWidget);
+    m_fieldWatchTab = new QWidget(m_tabWidget);
 
     // QTabWidget 先显示新页，再发 currentChanged 触发惰性构造。
     // 在轻量页壳上提前监听，才能记录首次 Show，避免图表和汇总读数一直被可见性守卫跳过。
@@ -2798,6 +2803,9 @@ void ProcessDetailWindow::initializeUi()
     m_pluginTab->setObjectName(QStringLiteral("ProcessDetailTab_Plugin"));
     m_pebTab->setObjectName(QStringLiteral("ProcessDetailTab_Peb"));
     m_kernelCallbackTab->setObjectName(QStringLiteral("ProcessDetailTab_KernelCallbackTable"));
+    // 新页对象名用全小写，避免被语言包审计当作待翻译文本。
+    m_eprocessTab->setObjectName(QStringLiteral("ksword_process_detail_eprocess_tab"));
+    m_fieldWatchTab->setObjectName(QStringLiteral("ksword_process_detail_field_watch_tab"));
 
     // 详细信息是默认页，保留在开窗阶段构建；其余页面均由左侧导航首次访问触发构造。
     initializeDetailTab();
@@ -2823,12 +2831,21 @@ void ProcessDetailWindow::initializeUi()
     m_tabWidget->addTab(m_embeddedWindowTab, QIcon(":/Icon/process_tree.svg"), "窗口列表");
     m_tabWidget->addTab(m_tokenTab, QIcon(":/Icon/process_critical.svg"), "令牌");
     m_tabWidget->addTab(m_tokenSwitchTab, QIcon(":/Icon/process_start.svg"), "令牌开关");
-    m_tabWidget->addTab(m_kernelObjectTab, QIcon(":/Icon/process_critical.svg"), "Process Detail Evidence");
+    m_tabWidget->addTab(
+        m_kernelObjectTab,
+        QIcon(":/Icon/process_critical.svg"),
+        ks::i18n::sourceText(QStringLiteral("内核证据")));
     m_tabWidget->addTab(m_hotkeyTab, QIcon(":/Icon/process_hotkey.svg"), "进程热键");
     m_tabWidget->addTab(m_keyboardTab, QIcon(":/Icon/process_hotkey.svg"), "键盘");
     m_tabWidget->addTab(m_pluginTab, QIcon(":/Icon/process_start.svg"), "插件");
     m_tabWidget->addTab(m_pebTab, QIcon(":/Icon/process_tree.svg"), "PEB");
     m_tabWidget->addTab(m_kernelCallbackTab, QIcon(":/Icon/process_hotkey.svg"), "内核回调表");
+    // 新入口追加在末尾（索引 19、20），已有页面索引与跳转逻辑保持不变；显示顺序由下方分组决定。
+    m_tabWidget->addTab(m_eprocessTab, QIcon(":/Icon/process_tree.svg"), QStringLiteral("EPROCESS"));
+    m_tabWidget->addTab(
+        m_fieldWatchTab,
+        QIcon(":/Icon/titlebar_capture_allowed.svg"),
+        ks::i18n::sourceText(QStringLiteral("字段监视")));
     // addTab 在首个页面加入时会重新显示 QTabBar，因此必须在页面齐备后再次隐藏。
     m_tabWidget->tabBar()->hide();
 
@@ -2854,7 +2871,7 @@ void ProcessDetailWindow::initializeUi()
     ks::ui::SetDetailTabGroups(m_tabWidget, {
         {NavKind::General, {0}}, {NavKind::Performance, {1, 2}},
         {NavKind::Resources, {3, 5, 6, 7, 8, 9, 10}}, {NavKind::Security, {11, 12}},
-        {NavKind::Internals, {17, 13, 18}}, {NavKind::Interaction, {4, 14, 15}},
+        {NavKind::Internals, {17, 13, 19, 20, 18}}, {NavKind::Interaction, {4, 14, 15}},
         {NavKind::Extensions, {16}}});
     ks::ui::ArrangeDetailNavigationGroups(m_tabNavigation, m_tabWidget, m_tabNavigationButtonGroup);
 
@@ -2958,6 +2975,14 @@ void ProcessDetailWindow::ensureTabContentInitialized(QWidget* const tab)
     else if (tab == m_kernelCallbackTab)
     {
         initializeKernelCallbackTab();
+    }
+    else if (tab == m_eprocessTab)
+    {
+        initializeEprocessTab();
+    }
+    else if (tab == m_fieldWatchTab)
+    {
+        initializeFieldWatchTab();
     }
 
     // 新页面创建后补接其信号与统一主题，已存在控件不会重复连接。
@@ -4827,9 +4852,48 @@ void ProcessDetailWindow::initializeThreadTab()
             uploadVirusTotalAction->setEnabled(m_threadInspectTable->currentRow() >= 0);
         }
 
+        // ======== 反汇编起始地址 ========
+        // 菜单弹出前冻结当前行的起始地址与线程身份，菜单期间线程表刷新不会改变本次动作目标。
+        // 优先使用 Win32StartAddress（用户线程真正的入口函数），为 0 时退回 StartAddress。
+        const std::uint64_t disassembleStartAddress = selectedThreadAffinityTarget == nullptr
+            ? 0ULL
+            : (selectedThreadAffinityTarget->win32StartAddress != 0ULL
+                ? selectedThreadAffinityTarget->win32StartAddress
+                : selectedThreadAffinityTarget->startAddress); // disassembleStartAddress：要反汇编的线程起始地址。
+        const std::uint32_t disassembleOwnerPid = selectedThreadAffinityTarget != nullptr
+            ? selectedThreadAffinityTarget->processId
+            : 0U; // disassembleOwnerPid：线程所属进程 PID。
+        const std::uint32_t disassembleThreadId = selectedThreadAffinityTarget != nullptr
+            ? selectedThreadAffinityTarget->threadId
+            : 0U; // disassembleThreadId：线程 TID，只用于来源说明。
+        // 线程属于本窗口绑定的进程时带上进程创建时间防 PID 复用；否则传 0 由主窗口按 PID 现查。
+        const std::uint64_t disassembleOwnerCreationTime =
+            (disassembleOwnerPid != 0U && disassembleOwnerPid == m_baseRecord.pid)
+                ? m_baseRecord.creationTime100ns
+                : 0ULL; // disassembleOwnerCreationTime：所属进程创建时间。
+        menu.addSeparator();
+        QAction* disassembleStartAction = menu.addAction(
+            QIcon(QStringLiteral(":/Icon/memwb_tab_disasm.svg")),
+            ks::i18n::sourceText(QStringLiteral("反汇编起始地址")));
+        // 没有起始地址的行置灰，避免点了没反应。
+        disassembleStartAction->setEnabled(disassembleStartAddress != 0ULL);
+
         QAction* selectedAction = menu.exec(m_threadInspectTable->viewport()->mapToGlobal(localPosition));
         if (selectedAction == uploadVirusTotalAction)
         {
+            return;
+        }
+        if (selectedAction == disassembleStartAction)
+        {
+            // 内核地址打开内核反汇编窗口，用户态地址跳到内存工作台。
+            const QString sourceDescription = ks::i18n::sourceText(QStringLiteral("线程 %1 起始地址"))
+                .arg(disassembleThreadId); // sourceDescription：内核反汇编窗口的来源说明。
+            (void)OpenThreadCodeAddress(
+                this,
+                disassembleOwnerPid,
+                disassembleOwnerCreationTime,
+                disassembleStartAddress,
+                sourceDescription);
             return;
         }
         if (selectedAction == r0SuspendThreadAction)
@@ -5626,15 +5690,16 @@ void ProcessDetailWindow::initializeTokenTab()
 
 void ProcessDetailWindow::initializeKernelObjectTab()
 {
-    // Process Detail Evidence 页初始化：
+    // 内核证据页初始化：
     // - 展示 Phase-2 进程扩展信息；
-    // - 不执行句柄表/Section 枚举，避免 DynData 缺失时误触后续高风险路径。
+    // - 不执行句柄表/Section 枚举，避免 DynData 缺失时误触后续高风险路径；
+    // - EPROCESS 结构树与字段监视已提升为左侧导航的独立页，本页只保留概览与结构报告。
     kLogEvent initKernelObjectTabEvent;
     info << initKernelObjectTabEvent
         << "[ProcessDetailWindow] initializeKernelObjectTab: 构建 Process Detail Evidence 页面。"
         << eol;
 
-    // 事实概览、专业监视与复杂报告分工明确；报告视口不再嵌入整页滚动形成双重滚动。
+    // 事实概览与复杂报告分工明确；报告视口不再嵌入整页滚动形成双重滚动。
     auto* evidenceRoot = new QVBoxLayout(m_kernelObjectTab);
     evidenceRoot->setContentsMargins(0, 0, 0, 0); // 唯一四边留白由内部导航共享外壳接管。
     auto* evidenceTabs = new QTabWidget(m_kernelObjectTab);
@@ -5646,20 +5711,15 @@ void ProcessDetailWindow::initializeKernelObjectTab()
     ks::ui::StylePageTabsContentFrame(evidenceTabs, 6);
     evidenceRoot->addWidget(evidenceTabs, 1);
     auto* overviewPage = new QWidget(evidenceTabs); // 原有运行状态和字段来源，继续独立自然滚动。
-    auto* watchPage = new QWidget(evidenceTabs); // 原 HVM 监视动作与依赖状态，不改变业务调用。
     auto* reportPage = new QWidget(evidenceTabs); // 固定工具行和唯一树正文视口。
     evidenceTabs->addTab(overviewPage, QStringLiteral("概览"));
-    evidenceTabs->addTab(watchPage, QStringLiteral("字段监视"));
     evidenceTabs->addTab(reportPage, QStringLiteral("结构报告"));
-    AddProcessEprocessPage(*evidenceTabs, m_baseRecord.pid, m_baseRecord.creationTime100ns);
-    evidenceTabs->setCurrentWidget(reportPage); // 当前入口主要用于查字段，直接进入正文，概览和专业监视仍可切换。
+    evidenceTabs->setCurrentWidget(reportPage); // 当前入口主要用于查字段，直接进入正文，概览仍可切换。
     if (auto* stack = evidenceTabs->findChild<QStackedWidget*>(QString(), Qt::FindDirectChildrenOnly))
     {
         stack->setMinimumSize(0, 0);
         stack->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     }
-    auto* watchLayout = new QVBoxLayout(watchPage);
-    watchLayout->setContentsMargins(0, 0, 0, 0);
     auto* reportLayout = new QVBoxLayout(reportPage);
     reportLayout->setContentsMargins(0, 0, 0, 0);
     reportLayout->setSpacing(8);
@@ -5759,10 +5819,88 @@ void ProcessDetailWindow::initializeKernelObjectTab()
     offsetFormLayout->addRow(QStringLiteral("SectionObject"), m_kernelObjectSectionObjectOffsetValue);
     m_kernelObjectLayout->addWidget(offsetGroup);
 
+    // 报告标题与动作固定；内部的分区卡片由共享报告绘制，不再额外套一层 GroupBox。
+    auto* sectionGroup = new QWidget(reportPage);
+    QVBoxLayout* sectionGroupLayout = new QVBoxLayout(sectionGroup);
+    sectionGroupLayout->setContentsMargins(0, 0, 0, 0);
+    sectionGroupLayout->setSpacing(8);
+
+    auto* reportTools = new QWidget(sectionGroup);
+    QHBoxLayout* sectionTopBarLayout = new QHBoxLayout(reportTools);
+    sectionTopBarLayout->setContentsMargins(0, 0, 0, 0);
+    m_refreshSectionInfoButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), reportTools);
+    KswordTheme::ApplyCompactIconButtonMetrics(m_refreshSectionInfoButton);
+    m_refreshSectionInfoButton->setToolTip(QStringLiteral("通过 R0 查询当前进程 SectionObject、ControlArea 和映射摘要"));
+    m_sectionInfoStatusLabel = new QLabel(QStringLiteral("● 尚未刷新"), reportTools);
+    m_sectionInfoStatusLabel->setMaximumWidth(140);
+    m_sectionInfoStatusLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    m_sectionInfoStatusLabel->setStyleSheet(
+        QStringLiteral("color:%1; font-weight:600;")
+        .arg(KswordTheme::TextSecondaryHex()));
+    sectionTopBarLayout->addWidget(m_refreshSectionInfoButton);
+    sectionTopBarLayout->addWidget(m_sectionInfoStatusLabel, 1);
+    ks::ui::NormalizeToolbarRow(sectionTopBarLayout);
+
+    m_sectionInfoOutput = new ks::ui::StructuredFieldView(sectionGroup);
+    m_sectionInfoOutput->setProperty("ksword_complex_report_source", true);
+    m_sectionInfoOutput->setDocument(fieldNotice(QStringLiteral("Section/ControlArea 查询结果将在此处显示。")));
+    sectionGroupLayout->addWidget(ks::ui::CreateDetailFieldProjection(m_sectionInfoOutput, sectionGroup, true, reportTools), 1);
+    reportLayout->addWidget(sectionGroup, 1);
+
+    m_kernelObjectLayout->addStretch(1);
+}
+
+void ProcessDetailWindow::initializeEprocessTab()
+{
+    // EPROCESS 页初始化：
+    // - 导航：进程详情 → 左侧“EPROCESS”；页面类型为专业结构树，内部保留自身布局；
+    // - 首次进入时构造并立即后台读取一次，之后由页内刷新按钮手动重读。
+    kLogEvent initEprocessTabEvent;
+    info << initEprocessTabEvent
+        << "[ProcessDetailWindow] initializeEprocessTab: 构建 EPROCESS 页面, pid="
+        << m_baseRecord.pid
+        << eol;
+
+    // eprocessLayout：页根唯一负责 6px 四边留白，与线程、模块等同级页面一致。
+    auto* eprocessLayout = new QVBoxLayout(m_eprocessTab);
+    eprocessLayout->setContentsMargins(6, 6, 6, 6);
+    eprocessLayout->setSpacing(0);
+
+    // eprocessPage：结构树页由共享工厂构造，身份取打开详情时冻结的 PID 与创建时间。
+    QWidget* const eprocessPage = CreateProcessEprocessPage(
+        m_eprocessTab,
+        m_baseRecord.pid,
+        m_baseRecord.creationTime100ns);
+    eprocessLayout->addWidget(eprocessPage, 1);
+}
+
+void ProcessDetailWindow::initializeFieldWatchTab()
+{
+    // 字段监视页初始化：
+    // - 导航：进程详情 → 左侧“字段监视”；页面类型为专业操作页（说明 + 动作网格 + 状态行）；
+    // - 按钮、状态行与回调沿用原“内核证据 → 字段监视”子页的同一批控件，业务调用不变。
+    kLogEvent initFieldWatchTabEvent;
+    info << initFieldWatchTabEvent
+        << "[ProcessDetailWindow] initializeFieldWatchTab: 构建字段监视页面, pid="
+        << m_baseRecord.pid
+        << eol;
+
+    // fieldWatchLayout：滚动正文布局；窄窗时说明文字换行，整页只在这一层纵向滚动。
+    QVBoxLayout* fieldWatchLayout = nullptr;
+    QWidget* const fieldWatchContent = createScrollableTabContent(
+        m_fieldWatchTab,
+        fieldWatchLayout,
+        6,
+        8);
+    if (fieldWatchContent == nullptr || fieldWatchLayout == nullptr)
+    {
+        return;
+    }
+
     /*
      * HVM 内存监视入口。
      *
-     * 这一页上面那几组回答的是「现在长什么样」，这一组回答的是「下一次是谁
+     * 「内核证据」页回答的是「现在长什么样」，这一页回答的是「下一次是谁
      * 动的」。四个按钮对应四个不同的问题，不是同一件事的四个粒度：
      *
      *   ActiveProcessLinks  谁把这个进程从活动链表里摘了（进程隐藏）
@@ -5780,7 +5918,7 @@ void ProcessDetailWindow::initializeKernelObjectTab()
      * 已经属于别人的内存上。
      */
     QGroupBox* const watchGroup =
-        new QGroupBox(QStringLiteral("HVM 内存监视（下一次是谁动的）"), kernelObjectContent);
+        new QGroupBox(QStringLiteral("HVM 内存监视（下一次是谁动的）"), fieldWatchContent);
     QVBoxLayout* const watchGroupLayout = new QVBoxLayout(watchGroup);
     watchGroupLayout->setContentsMargins(8, 8, 8, 8);
     watchGroupLayout->setSpacing(6);
@@ -5835,8 +5973,8 @@ void ProcessDetailWindow::initializeKernelObjectTab()
     m_watchStatusLabel = new QLabel(QString(), watchGroup);
     m_watchStatusLabel->setWordWrap(true);
     watchGroupLayout->addWidget(m_watchStatusLabel);
-    watchLayout->addWidget(watchGroup);
-    watchLayout->addStretch(1);
+    fieldWatchLayout->addWidget(watchGroup);
+    fieldWatchLayout->addStretch(1);
 
     // 六个按钮共用一条路径，只有"取哪个字段"不同。
     connect(m_watchActiveProcessLinksButton, &QPushButton::clicked, this,
@@ -5851,36 +5989,6 @@ void ProcessDetailWindow::initializeKernelObjectTab()
         [this]() { startKernelFieldWatch(KernelFieldWatchTarget::ImageFileName); });
     connect(m_watchProcessPteButton, &QPushButton::clicked, this,
         [this]() { startKernelFieldWatch(KernelFieldWatchTarget::ProcessObjectPte); });
-
-    // 报告标题与动作固定；内部的分区卡片由共享报告绘制，不再额外套一层 GroupBox。
-    auto* sectionGroup = new QWidget(reportPage);
-    QVBoxLayout* sectionGroupLayout = new QVBoxLayout(sectionGroup);
-    sectionGroupLayout->setContentsMargins(0, 0, 0, 0);
-    sectionGroupLayout->setSpacing(8);
-
-    auto* reportTools = new QWidget(sectionGroup);
-    QHBoxLayout* sectionTopBarLayout = new QHBoxLayout(reportTools);
-    sectionTopBarLayout->setContentsMargins(0, 0, 0, 0);
-    m_refreshSectionInfoButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), reportTools);
-    KswordTheme::ApplyCompactIconButtonMetrics(m_refreshSectionInfoButton);
-    m_refreshSectionInfoButton->setToolTip(QStringLiteral("通过 R0 查询当前进程 SectionObject、ControlArea 和映射摘要"));
-    m_sectionInfoStatusLabel = new QLabel(QStringLiteral("● 尚未刷新"), reportTools);
-    m_sectionInfoStatusLabel->setMaximumWidth(140);
-    m_sectionInfoStatusLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-    m_sectionInfoStatusLabel->setStyleSheet(
-        QStringLiteral("color:%1; font-weight:600;")
-        .arg(KswordTheme::TextSecondaryHex()));
-    sectionTopBarLayout->addWidget(m_refreshSectionInfoButton);
-    sectionTopBarLayout->addWidget(m_sectionInfoStatusLabel, 1);
-    ks::ui::NormalizeToolbarRow(sectionTopBarLayout);
-
-    m_sectionInfoOutput = new ks::ui::StructuredFieldView(sectionGroup);
-    m_sectionInfoOutput->setProperty("ksword_complex_report_source", true);
-    m_sectionInfoOutput->setDocument(fieldNotice(QStringLiteral("Section/ControlArea 查询结果将在此处显示。")));
-    sectionGroupLayout->addWidget(ks::ui::CreateDetailFieldProjection(m_sectionInfoOutput, sectionGroup, true, reportTools), 1);
-    reportLayout->addWidget(sectionGroup, 1);
-
-    m_kernelObjectLayout->addStretch(1);
 }
 
 void ProcessDetailWindow::initializeTokenSwitchTab()

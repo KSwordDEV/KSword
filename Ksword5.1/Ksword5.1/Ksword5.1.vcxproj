@@ -173,6 +173,7 @@
     <ClCompile Include="DriverDock\DriverDock.DebugAndUtils.cpp" />
     <ClCompile Include="DriverDock\DriverDock.Evidence.cpp" />
     <ClCompile Include="DriverDock\DriverDock.Integrity.cpp" />
+    <ClCompile Include="DriverDock\DriverDock.TargetEntry.cpp" />
     <ClCompile Include="DriverDock\DriverDock.Unloaded.cpp" />
     <ClCompile Include="FileDock\NtfsFastIndex.cpp" />
     <ClCompile Include="FileDock\NtfsIndexRecord.cpp" />
@@ -281,8 +282,10 @@
     <ClCompile Include="KernelDock\KernelVbsPostureTab.cpp" />
     <ClCompile Include="KernelDock\KernelPlatformAuditTab.cpp" />
     <ClCompile Include="KernelDock\KernelHvmTab.Experimental.cpp" />
+    <ClCompile Include="KernelDock\KernelHvmTab.EptRuleInput.cpp" />
     <ClCompile Include="KernelDock\KernelHvmTab.Formatting.cpp" />
     <ClCompile Include="HvmDock\HvmDock.cpp" />
+    <ClCompile Include="HvmDock\HvmPrepareOptions.cpp" />
     <ClCompile Include="KernelDock\KernelIoctlDecoderTab.cpp" />
     <ClCompile Include="KernelDock\KernelDockIpcTab.cpp" />
     <ClCompile Include="KernelDock\KernelBaseNamedObjectsTab.cpp" />
@@ -312,6 +315,7 @@
     <ClCompile Include="MainWindow.cpp" />
     <ClCompile Include="MainWindow.Mcp.cpp" />
     <ClCompile Include="MainWindow.Hvm.cpp" />
+    <ClCompile Include="MainWindow.ResultNavigation.cpp" />
     <ClCompile Include="MiscDock\BootEditor\BootEditorTab.Actions.cpp" />
     <ClCompile Include="MiscDock\ApplicationControlPage.cpp" />
     <ClCompile Include="MiscDock\ClipboardGuard\ClipboardGuardPage.cpp" />
@@ -442,6 +446,7 @@
     <ClCompile Include="MonitorDock\MonitorPanelWidget.cpp" />
     <ClCompile Include="MonitorDock\MonitorTextViewer.cpp" />
     <ClCompile Include="MonitorDock\DirectKernelCallMonitorWidget.cpp" />
+    <ClCompile Include="MonitorDock\MonitorProcessSelector.cpp" />
     <ClCompile Include="MonitorDock\KernelCallbackMonitorWidget.cpp" />
     <ClCompile Include="MonitorDock\ProcessTraceMonitorWidget.cpp" />
     <ClCompile Include="MonitorDock\ProcessTraceMonitorWidget.Ui.cpp" />
@@ -793,6 +798,7 @@
     <ClCompile Include="UI\IntegrityRiskPresentation.cpp" />
     <ClCompile Include="UI\ImmutableValueTable.cpp" />
     <ClCompile Include="UI\TableInteractionSupport.cpp" />
+    <ClCompile Include="UI\MainWindowNavigation.cpp" />
     <ClCompile Include="UI\TableContextMenu.cpp" />
     <ClCompile Include="UI\ThemeBinding.cpp" />
     <ClCompile Include="UI\SecondaryPageLayout.cpp" />
@@ -1070,6 +1076,7 @@
     <ClInclude Include="KernelDock\KernelDescriptorTableTab.h" />
     <ClInclude Include="KernelDock\KernelHvmTab.h" />
     <ClInclude Include="HvmDock\HvmDock.h" />
+    <ClInclude Include="HvmDock\HvmPrepareOptions.h" />
     <ClInclude Include="KernelDock\KernelSlatIommuAuditTab.h" />
     <ClInclude Include="KernelDock\KernelPatchHookAuditTab.h" />
     <ClInclude Include="KernelDock\KernelShadowComparisonTab.h" />
@@ -1208,6 +1215,7 @@
     <ClInclude Include="UI\TableHeaderSortingSupport.h" />
     <ClInclude Include="UI\IntegrityRiskPresentation.h" />
     <ClInclude Include="UI\TableInteractionSupport.h" />
+    <ClInclude Include="UI\MainWindowNavigation.h" />
     <ClInclude Include="UI\TableContextMenu.h" />
     <ClInclude Include="UI\HvmRehearsalResource.h" />
     <ClInclude Include="UI\ThemeBinding.h" />
@@ -1339,6 +1347,7 @@
     <ClInclude Include="MonitorDock\EtwArchiveCompression.h" />
     <QtMoc Include="MonitorDock\MonitorDock.h" />
     <ClInclude Include="MonitorDock\DirectKernelCallMonitorWidget.h" />
+    <ClInclude Include="MonitorDock\MonitorProcessSelector.h" />
     <ClInclude Include="MonitorDock\KernelCallbackMonitorWidget.h" />
     <ClInclude Include="..\..\shared\ui\KsPainterChart.h" />
     <ClInclude Include="..\..\shared\ui\MetricHistory.h" />

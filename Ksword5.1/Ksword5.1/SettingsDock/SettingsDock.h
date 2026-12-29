@@ -50,6 +50,11 @@ public:
     // showLanguageSettingsTab 作用：切换到“语言”页签，供欢迎页快捷入口调用。
     void showLanguageSettingsTab();
 
+    // showBugcheckDiagnosticsSettings 作用：切换到“功能”页签并滚动到“蓝屏诊断”分组。
+    // 调用方式：杂项“蓝屏诊断”说明页的“打开设置”按钮经 MainWindow 在设置窗口显示后调用。
+    // 入参：无；返回：无。分组未创建时只切换页签。
+    void showBugcheckDiagnosticsSettings();
+
     // 输入真实监听状态、端点与错误；主窗口在打开设置或启停后调用，不保存偏好。
     void setMcpServiceState(bool running, const QString& endpoint, const QString& error);
     void setMcpOperationLog(const QString& text); // 回填主窗口保留的完整日志，原文不翻译。
@@ -434,6 +439,9 @@ private:
 
     // m_dumpAutoCheckCheckBox 作用：设置启动后是否检查系统近期的新崩溃转储。
     QCheckBox* m_dumpAutoCheckCheckBox = nullptr;
+
+    // m_bugcheckDiagnosticsSection 作用：“功能”页里的“蓝屏诊断”分组，供外部入口滚动定位。
+    QWidget* m_bugcheckDiagnosticsSection = nullptr;
 
     // m_bugcheckDiagnosticsStatusLabel 作用：展示自动安装配置和当前会话安装结果。
     QLabel* m_bugcheckDiagnosticsStatusLabel = nullptr;

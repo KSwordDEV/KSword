@@ -50,6 +50,29 @@ public:
     // - 返回：无返回值。
     ~KernelDeviceDriverObjectsTab() override = default;
 
+    // DriverObjectEditorKind：
+    // - 作用：区分两个已有的驱动对象编辑器；
+    // - DispatchTable：IRP / MajorFunction 编辑器；
+    // - ImageMetadata：DriverObject / KLDR 镜像编辑器。
+    enum class DriverObjectEditorKind
+    {
+        DispatchTable,
+        ImageMetadata
+    };
+
+    // openDriverObjectEditor：
+    // - 作用：以模态方式打开已有的驱动对象编辑器；本页右键菜单和驱动 Dock 右键菜单共用这一入口；
+    // - 调用方式：KernelDeviceDriverObjectsTab::openDriverObjectEditor(
+    //       KernelDeviceDriverObjectsTab::DriverObjectEditorKind::DispatchTable,
+    //       QStringLiteral("\\Driver\\Name"), parentWidget);
+    // - 输入 kind：要打开的编辑器；driverObjectName：对象管理器中的驱动对象完整名；
+    //   parentWidget：对话框父控件；
+    // - 返回：无；对话框关闭后返回，名称为空时不打开。
+    static void openDriverObjectEditor(
+        DriverObjectEditorKind kind,
+        const QString& driverObjectName,
+        QWidget* parentWidget);
+
 private:
     // initializeUi：
     // - 处理：创建顶部工具栏、过滤器和结果表格；

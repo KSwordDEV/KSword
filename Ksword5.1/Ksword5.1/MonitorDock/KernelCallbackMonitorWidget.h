@@ -60,6 +60,12 @@ private:
     void updateActionState();
     void updateStatusLabel();
     void updateDetailPanel();
+    // showEventContextMenu：
+    // - 作用：事件表右键菜单，按行提供“转到文件 / 转到注册表”，复制与导出由共享表格菜单追加；
+    // - 调用方式：事件表 customContextMenuRequested 信号触发；
+    // - 入参 position：事件表视口坐标；
+    // - 返回：无。
+    void showEventContextMenu(const QPoint& position);
     void exportVisibleRows();
     void updateExportAction();
     unsigned long selectedCategoryMask() const;

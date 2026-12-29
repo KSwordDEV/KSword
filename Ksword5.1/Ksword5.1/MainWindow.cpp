@@ -7642,11 +7642,7 @@ void MainWindow::initGlobalUiSearchController()
         else if (!includeColdSearchBody && key == QStringLiteral("misc"))
             catalog = MiscDock::navigationCatalog(dynamic_cast<MiscDock*>(existing), false);
         else catalog = ks::ui::RegisteredPageNavigationCatalog(key, existing);
-        if (catalog && !existing && key == QStringLiteral("misc"))
-            for (auto& page : *catalog)
-                if (page.id == QStringLiteral("misc.bugcheck")) page.visible =
-                    navigationOwner->m_currentAppearanceSettings.bugcheckDiagnosticsAutoInstallEnabled ||
-                    navigationOwner->m_bugcheckDiagnosticsInstalledForSession || navigationOwner->m_bugcheckDiagnosticsEntryRequestedForSession;
+        // 蓝屏诊断页签现在始终可见（未安装时显示说明页），目录无需再按安装状态隐藏它。
         return catalog;
     };
     const auto catalogNavigator = [navigationOwner, navigationManager, navigationLifetime, existingNavigationContent]
@@ -10361,7 +10357,40 @@ void MainWindow::updateBugcheckDiagnosticsEntryVisibility()
         m_bugcheckDiagnosticsEntryRequestedForSession;
     if (m_miscWidget != nullptr)
     {
-        // 杂项页使用隐藏而非删除的 Tab，自动安装取消后已构造页面仍能安全析构。
+        // 未安装时杂项页显示说明页；其“打开设置”按钮经此连接打开设置并定位到蓝屏诊断分组。
+        // 连接只建立一次，用动态属性记录，避免每次刷新可见性时重复连接。
+        if (!m_miscWidget->property("ksword_misc_bugcheck_settings_linked").toBool())
+        {
+            const QPointer<MainWindow> owner(this);
+            const QMetaObject::Connection connection = connect(m_miscWidget,
+                &MiscDock::bugcheckSettingsRequested, this, [owner]()
+            {
+                if (!owner)
+                {
+                    return;
+                }
+                // 设置窗口在 showSettingsPanelFromMenu 内同步创建后进入 exec；零延时任务
+                // 在其事件循环首轮执行，此时设置面板已存在，可切到“功能”页的蓝屏诊断分组。
+                QTimer::singleShot(0, owner, [owner]()
+                {
+                    if (!owner)
+                    {
+                        return;
+                    }
+                    const QList<SettingsDock*> settingsPanels = owner->findChildren<SettingsDock*>();
+                    if (!settingsPanels.isEmpty())
+                    {
+                        settingsPanels.back()->showBugcheckDiagnosticsSettings();
+                    }
+                });
+                owner->showSettingsPanelFromMenu();
+            });
+            if (connection)
+            {
+                m_miscWidget->setProperty("ksword_misc_bugcheck_settings_linked", true);
+            }
+        }
+        // 页签始终可见、不删除；自动安装取消后已构造页面仍能安全析构。
         m_miscWidget->setBugcheckDiagnosticsVisible(shouldShowEntry);
     }
 }
@@ -11627,10 +11656,8 @@ void MainWindow::ensureDockContentInitialized(ads::CDockWidget* dockWidget, cons
         // 它们随杂项页内部的页签懒加载，这里只需构造杂项容器本身。
         if (m_miscWidget == nullptr) { m_miscWidget = new MiscDock(this, !useColdBodies); }
         attachMiscHotkeyManagerLink(m_miscWidget);
-        m_miscWidget->setBugcheckDiagnosticsVisible(
-            m_currentAppearanceSettings.bugcheckDiagnosticsAutoInstallEnabled ||
-            m_bugcheckDiagnosticsInstalledForSession ||
-            m_bugcheckDiagnosticsEntryRequestedForSession);
+        // 与预加载路径共用同一入口：按配置/会话状态切换正文，并连接说明页的“打开设置”。
+        updateBugcheckDiagnosticsEntryVisibility();
         realWidget = m_miscWidget;
     }
     constructPerf.finish(); // 采集：内容构造阶段结束（尚未做挂载与主题准备）。

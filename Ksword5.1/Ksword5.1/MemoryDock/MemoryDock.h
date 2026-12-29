@@ -1207,6 +1207,9 @@ private:
     void initializeWorkbenchTab();
     // initializeMemoryDebugTab：插入独立的不附加内存调试页，页面首次显示才访问系统。
     void initializeMemoryDebugTab();
+    // syncMemoryDebugPageTarget：把 Dock 当前附加的进程交给“内存调试”页预选（不打开会话）。
+    // 调用方式：附加成功后、内存调试页创建后各调用一次；页面未创建或未附加时什么都不做；无传入/传出。
+    void syncMemoryDebugPageTarget();
     // ensureWorkbenchView：幂等地创建视图并完成全部接线；内嵌窗口里恒为空操作。
     void ensureWorkbenchView();
     // connectWorkbenchLiveness：视图与目标存活计时器就绪后幂等接线，目标退出时孤立 int3 记录。
@@ -1229,7 +1232,7 @@ private:
     void applyProcessDetailTabVisibility();
 
     QWidget* m_tabWorkbench = nullptr;                   // 工作台页签的容器页。
-    ks::ui::MemoryDebugPage* m_memoryDebugPage = nullptr; // 独立进程内存会话，不跟随 Dock 附加。
+    ks::ui::MemoryDebugPage* m_memoryDebugPage = nullptr; // 独立进程内存会话；空闲时预选 Dock 附加的进程，进行中的会话不受影响。
     ks::misc::HvciBypassPage* m_hvciBypassPage = nullptr; // HVCI W^X 绕过实验页。
     ks::misc::RxpfPage* m_rxpfPage = nullptr;             // RXPF 页错误模拟页。
     ks::ui::MemoryWorkbenchView* m_workbenchView = nullptr; // 工作台视图（懒创建，容器页的子对象）。

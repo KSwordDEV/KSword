@@ -47,6 +47,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QList>
+#include <QAction>
+#include <QMenu>
 #include <QPointer>
 #include <QPushButton>
 #include <QSizePolicy>
@@ -1029,6 +1031,11 @@ void SystemMemoryAuditPage::initializeUi()
         localized("Tag"), localized("Paged bytes"), localized("Nonpaged bytes"),
         localized("Total bytes"), localized("Delta"), localized("Paged outstanding"),
         localized("Nonpaged outstanding"), localized("Source"), localized("Description")
+    });
+    // 行右键提供“分析此标记的分配”，直达物理页归属下的 Pool 分配分析；复制/导出仍由共享菜单补齐。
+    m_poolTagTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_poolTagTable, &QWidget::customContextMenuRequested, this, [this](const QPoint& position) {
+        showPoolTagContextMenu(position);
     });
     poolLayout->addWidget(m_poolTagTable);
 
@@ -3309,4 +3316,51 @@ void SystemMemoryAuditPage::pollJobs()
     if (owner && isVisible()) { rebuildCurrentDetailView(); }
     const bool areaBusy = std::any_of(m_metricAreaJobs.cbegin(), m_metricAreaJobs.cend(), [](const auto& job) { return bool(job); });
     if (owner && !m_snapshotJob && !m_residencyJob && !m_projectionJob && !areaBusy) { m_jobsTimer->stop(); }
+}
+
+// showPoolTagContextMenu：Pool 标签表的行右键菜单。
+// 处理：行身份键（projectionRowKey）就是 4 字节池标记的十进制文本，直接取作跳转参数；
+// 菜单只放“分析此标记的分配”，复制/导出由全局表格菜单在显示时补齐。
+// 调用：m_poolTagTable 的 customContextMenuRequested；输入视口坐标；无返回值。
+void SystemMemoryAuditPage::showPoolTagContextMenu(const QPoint& position)
+{
+    if (m_poolTagTable == nullptr)
+    {
+        return;
+    }
+    // clickedIndex：右键命中的单元格；空白处的“分析”动作保持禁用。
+    const QModelIndex clickedIndex = m_poolTagTable->indexAt(position);
+    // tagValid/tagValue：从行身份键解析出的池标记；解析失败时不提供跳转。
+    bool tagValid = false;
+    const std::uint32_t tagValue = clickedIndex.isValid()
+        ? clickedIndex.data(AuditIdentityRole).toString().toUInt(&tagValid)
+        : 0U;
+    // tagLabel：首列显示的标记文字，只用于日志。
+    const QString tagLabel = clickedIndex.isValid()
+        ? clickedIndex.sibling(clickedIndex.row(), 0).data(Qt::DisplayRole).toString()
+        : QString();
+
+    QMenu menu(m_poolTagTable);
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    QAction* const analyzeAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/log_track.svg")),
+        ks::i18n::sourceText(QStringLiteral("分析此标记的分配")));
+    analyzeAction->setEnabled(tagValid && m_pfnPage != nullptr);
+
+    // owner：菜单的嵌套事件循环期间页面可能被销毁，返回后先确认页面仍在。
+    const QPointer<SystemMemoryAuditPage> owner(this);
+    QAction* const chosenAction = menu.exec(m_poolTagTable->viewport()->mapToGlobal(position));
+    if (!owner || chosenAction != analyzeAction || !tagValid || m_pfnPage == nullptr)
+    {
+        return;
+    }
+
+    kLogEvent navigateEvent;
+    info << navigateEvent
+        << "[SystemMemoryAuditPage] 跳转 Pool 分配分析, tag="
+        << tagLabel.toStdString()
+        << eol;
+    // 先切到“物理页归属”，再由它切到“GPU 与分配历史 → Pool 分配分析”并按该标记筛选。
+    m_detailTabs->setCurrentWidget(m_pfnPage);
+    m_pfnPage->showPoolAllocationAnalysis(tagValue);
 }

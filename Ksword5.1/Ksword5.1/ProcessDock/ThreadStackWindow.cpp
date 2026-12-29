@@ -13,6 +13,9 @@
 // ============================================================
 
 #include "../theme.h"
+#include "../Internationalization/LanguageManager.h"
+#include "../UI/KernelDisassemblyDialog.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../UI/UI_All.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/DetailDialogChrome.h"
@@ -527,6 +530,65 @@ namespace
     {
         return static_cast<int>(column);
     }
+
+    // kFrameAddressRole 作用：栈帧表格“地址”列保存原始帧地址的数据角色，
+    // 供“反汇编此处”与双击直接取数，不再从显示文本反解析十六进制。
+    constexpr int kFrameAddressRole = Qt::UserRole + 1;
+}
+
+bool OpenThreadCodeAddress(
+    QWidget* parent,
+    const std::uint32_t processId,
+    const std::uint64_t processCreationTime100ns,
+    const std::uint64_t address,
+    const QString& sourceDescription)
+{
+    // 地址为 0 表示该行没有可用地址，直接返回，不弹任何窗口。
+    if (address == 0U)
+    {
+        return false;
+    }
+
+    // 内核地址：打开内核反汇编窗口；窗口自己负责读取失败提示。
+    if (ks::ui::IsKernelAddress(static_cast<quint64>(address)))
+    {
+        kLogEvent openEvent; // openEvent：本次内核反汇编跳转的日志事件。
+        info << openEvent
+            << "[ThreadStackWindow] 打开内核反汇编, address=0x"
+            << QString::number(static_cast<qulonglong>(address), 16).toUpper().toStdString()
+            << eol;
+        ks::ui::KernelDisassemblyDialog::openKernelAddress(
+            parent,
+            address,
+            sourceDescription);
+        return true;
+    }
+
+    // 用户态地址必须有真实进程；PID 0（空闲）没有用户地址空间。
+    if (processId == 0U)
+    {
+        kLogEvent rejectEvent; // rejectEvent：缺少进程 PID 时的日志事件。
+        warn << rejectEvent
+            << "[ThreadStackWindow] 用户态地址缺少所属进程 PID，未打开内存工作台, address=0x"
+            << QString::number(static_cast<qulonglong>(address), 16).toUpper().toStdString()
+            << eol;
+        return false;
+    }
+
+    // 用户态地址：交给内存工作台附加目标进程并定位，跳转本身由主窗口异步完成。
+    const bool queued = ks::ui::RequestOpenProcessAddressInWorkbench(
+        static_cast<quint32>(processId),
+        static_cast<quint64>(processCreationTime100ns),
+        static_cast<quint64>(address)); // queued：是否找到主窗口并排队了跳转。
+    kLogEvent workbenchEvent; // workbenchEvent：本次内存工作台跳转的日志事件。
+    (queued ? info : warn) << workbenchEvent
+        << "[ThreadStackWindow] 内存工作台跳转, pid=" << processId
+        << ", creationTime100ns=" << processCreationTime100ns
+        << ", address=0x"
+        << QString::number(static_cast<qulonglong>(address), 16).toUpper().toStdString()
+        << ", queued=" << (queued ? "true" : "false")
+        << eol;
+    return queued;
 }
 
 ThreadStackWindow::ThreadStackWindow(const ThreadStackTarget& target, QWidget* parent)
@@ -666,6 +728,16 @@ void ThreadStackWindow::initializeConnections()
     connect(m_frameTable, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint& position)
         {
             showFrameContextMenu(position);
+        });
+    // 双击栈帧与右键“反汇编此处”走同一入口。
+    connect(m_frameTable, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item, int)
+        {
+            if (item == nullptr)
+            {
+                return;
+            }
+            m_frameTable->setCurrentItem(item);
+            disassembleCurrentFrame();
         });
 }
 
@@ -819,6 +891,11 @@ void ThreadStackWindow::rebuildFrameTable()
         auto* item = new QTreeWidgetItem();
         item->setText(columnIndex(StackColumn::Index), QString::number(frame.index));
         item->setText(columnIndex(StackColumn::Address), formatHex(frame.address));
+        // 原始帧地址存进数据角色，反汇编入口直接读取，不依赖显示文本格式。
+        item->setData(
+            columnIndex(StackColumn::Address),
+            kFrameAddressRole,
+            QVariant::fromValue<qulonglong>(static_cast<qulonglong>(frame.address)));
         item->setText(columnIndex(StackColumn::Module), frame.moduleName.trimmed().isEmpty() ? QStringLiteral("-") : frame.moduleName);
         item->setText(columnIndex(StackColumn::Symbol), frame.symbolName);
         item->setText(columnIndex(StackColumn::Offset), formatHex(frame.displacement));
@@ -884,6 +961,17 @@ void ThreadStackWindow::showFrameContextMenu(const QPoint& localPosition)
     menu.setStyleSheet(KswordTheme::ContextMenuStyle());
     QAction* copyFrameAction = menu.addAction(QIcon(":/Icon/process_copy_cell.svg"), QStringLiteral("复制当前帧"));
     QAction* copyAllAction = menu.addAction(QIcon(":/Icon/process_copy_row.svg"), QStringLiteral("复制全部调用栈"));
+    menu.addSeparator();
+    // disassembleAction：反汇编当前帧地址；内核地址走内核反汇编窗口，用户态地址走内存工作台。
+    QAction* disassembleAction = menu.addAction(
+        QIcon(":/Icon/memwb_tab_disasm.svg"),
+        ks::i18n::sourceText(QStringLiteral("反汇编此处")));
+    // 当前行没有有效地址（例如 0）时置灰，避免点了没反应。
+    const QTreeWidgetItem* const menuItem = m_frameTable->currentItem(); // menuItem：右键命中的栈帧行。
+    const std::uint64_t menuFrameAddress = menuItem != nullptr
+        ? static_cast<std::uint64_t>(menuItem->data(columnIndex(StackColumn::Address), kFrameAddressRole).toULongLong())
+        : 0U; // menuFrameAddress：右键命中行的帧地址，用于决定菜单项是否可用。
+    disassembleAction->setEnabled(menuFrameAddress != 0U);
 
     QAction* selectedAction = menu.exec(m_frameTable->viewport()->mapToGlobal(localPosition));
     if (selectedAction == copyFrameAction)
@@ -894,6 +982,42 @@ void ThreadStackWindow::showFrameContextMenu(const QPoint& localPosition)
     {
         copyAllFrames();
     }
+    else if (selectedAction == disassembleAction)
+    {
+        disassembleCurrentFrame();
+    }
+}
+
+void ThreadStackWindow::disassembleCurrentFrame()
+{
+    // 没有当前行时不做任何事。
+    if (m_frameTable == nullptr || m_frameTable->currentItem() == nullptr)
+    {
+        return;
+    }
+
+    // 读取当前行保存的原始帧地址与帧序号。
+    const QTreeWidgetItem* const frameItem = m_frameTable->currentItem(); // frameItem：当前选中的栈帧行。
+    const std::uint64_t frameAddress = static_cast<std::uint64_t>(
+        frameItem->data(columnIndex(StackColumn::Address), kFrameAddressRole).toULongLong()); // frameAddress：要反汇编的帧地址。
+    const QString frameIndexText = frameItem->text(columnIndex(StackColumn::Index)); // frameIndexText：帧序号文本，只用于来源说明。
+    if (frameAddress == 0U)
+    {
+        return;
+    }
+
+    // 来源说明显示在内核反汇编窗口顶部，标明是哪个线程的第几帧。
+    const QString sourceDescription = ks::i18n::sourceText(QStringLiteral("线程 %1 调用栈第 %2 帧"))
+        .arg(m_target.threadId)
+        .arg(frameIndexText); // sourceDescription：内核反汇编窗口的来源说明。
+
+    // 用户态地址使用当前窗口绑定的进程身份（PID + 创建时间），防止 PID 复用后定位到别的进程。
+    (void)OpenThreadCodeAddress(
+        this,
+        m_target.processId,
+        m_target.processCreationTime100ns,
+        frameAddress,
+        sourceDescription);
 }
 
 void ThreadStackWindow::resizeEvent(QResizeEvent* event)

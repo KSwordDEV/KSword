@@ -329,6 +329,9 @@
     <ClCompile Include="MainWindow.Hvm.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="MainWindow.ResultNavigation.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="MiscDock\BootEditor\BootEditorTab.Actions.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -509,6 +512,9 @@
     <ClCompile Include="DriverDock\DriverDock.Integrity.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="DriverDock\DriverDock.TargetEntry.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="DriverDock\DriverDock.Unloaded.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -611,6 +617,9 @@
     <ClCompile Include="HvmDock\HvmDock.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="HvmDock\HvmPrepareOptions.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="KernelDock\KernelSlatIommuAuditTab.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -633,6 +642,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="KernelDock\KernelHvmTab.Experimental.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="KernelDock\KernelHvmTab.EptRuleInput.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="KernelDock\KernelHvmTab.Formatting.cpp">
@@ -888,6 +900,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="MonitorDock\DirectKernelCallMonitorWidget.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="MonitorDock\MonitorProcessSelector.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="MonitorDock\KernelCallbackMonitorWidget.cpp">
@@ -2060,6 +2075,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="UI\TableInteractionSupport.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\MainWindowNavigation.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="UI\TableContextMenu.cpp">
@@ -3746,6 +3764,9 @@
     <ClInclude Include="UI\TableInteractionSupport.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="UI\MainWindowNavigation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="UI\TableContextMenu.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -3855,6 +3876,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="HvmDock\HvmDock.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="HvmDock\HvmPrepareOptions.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="KernelDock\KernelSlatIommuAuditTab.h">
@@ -4152,6 +4176,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="MonitorDock\DirectKernelCallMonitorWidget.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="MonitorDock\MonitorProcessSelector.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="MonitorDock\KernelCallbackMonitorWidget.h">

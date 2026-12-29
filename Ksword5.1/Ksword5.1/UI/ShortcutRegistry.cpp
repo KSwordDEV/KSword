@@ -52,6 +52,7 @@ namespace ks::ui
             {"file.rename", "重命名文件", "file", "F2"},
             {"file.delete", "删除文件", "file", "Del"},
             {"file.copy", "复制文件", "file", "Ctrl+C"},
+            {"file.properties", "打开文件属性", "file", "Alt+Return"},
             {"registry.path", "编辑注册表路径", "registry", "Ctrl+L"},
             {"registry.rename", "重命名注册表对象", "registry", "F2"},
             {"registry.refresh", "刷新注册表", "registry", "F5"},

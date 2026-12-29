@@ -3,6 +3,7 @@
 #include "../UI/TableContextMenu.h"
 #include "../OnlineScan/SandboxUploadActions.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
+#include "../UI/MainWindowNavigation.h"
 
 #include <QMetaObject>
 #include <QSaveFile>
@@ -760,6 +761,24 @@ void StartupDock::openSelectedRegistryLocation(const StartupCategory category, Q
         return;
     }
 
+    // 优先在 KSword 自己的“注册表”页定位到该键，不再复制路径再让用户去 regedit 里粘贴。
+    const QString registryPathText = locationText.trimmed(); // registryPathText：去掉首尾空白后的注册表键路径。
+    if (ks::ui::RequestFocusRegistryPath(registryPathText))
+    {
+        kLogEvent openEvent; // openEvent：本次跳转注册表页的日志事件。
+        info << openEvent
+            << "[StartupDock] 跳转注册表页, path="
+            << registryPathText.toStdString()
+            << eol;
+        return;
+    }
+
+    // 找不到主窗口时才退回旧做法：复制路径并打开 regedit，再提示用户粘贴。
+    kLogEvent fallbackEvent; // fallbackEvent：退回 regedit 时的日志事件。
+    warn << fallbackEvent
+        << "[StartupDock] 注册表页跳转不可用，改为复制路径并打开 regedit, path="
+        << registryPathText.toStdString()
+        << eol;
     QApplication::clipboard()->setText(locationText);
     QProcess::startDetached(QStringLiteral("regedit.exe"), {});
     QMessageBox::information(

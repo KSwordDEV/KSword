@@ -87,6 +87,12 @@ public:
     static ks::ui::PageNavigationCatalog navigationCatalog(const DriverDock* existing = nullptr);
     QWidget* activateNavigationDescriptor(const QString& id);
 
+    // focusKernelModuleByText：
+    // - 作用：供其它页面跳转使用，切到“内核模块”页并把模块名填进过滤框；
+    // - 调用方式：MainWindow::focusDriverKernelModule 转调；
+    // - 入参 moduleText：模块文件名（例如 xxx.sys），作为过滤词；
+    // - 返回：无；过滤框的 textChanged 会排队刷新表格过滤。
+    void focusKernelModuleByText(const QString& moduleText);
     // ModuleSignatureVerdict：
     // - 作用：供首页体检复用的驱动签名结论，不暴露页面内部的证据结构；
     // - Trusted：嵌入签名或系统目录签名可信；Invalid：签名无效；
@@ -257,6 +263,16 @@ private:
         bool m_deliveryDropped = false;
     };
 
+    // DriverSelectionSource：
+    // - 作用：记录用户最近一次在哪张表里选中了驱动；
+    // - 完整性页“填充”按钮据此决定读取驱动服务表还是内核模块表。
+    enum class DriverSelectionSource : int
+    {
+        None = 0, // None：尚无用户选择，按驱动服务表处理。
+        Service,  // Service：最近一次选择来自驱动服务表。
+        Module    // Module：最近一次选择来自内核模块表。
+    };
+
 private:
     // ========================= UI 初始化 =========================
     // initializeUi：
@@ -387,6 +403,46 @@ private:
     // - 从概览页当前选中服务名推导 \Driver\Name；
     // - 便于用户双击服务后直接查询对象。
     void fillObjectDriverNameFromSelection();
+
+    // noteDriverSelectionSource：
+    // - 作用：记录用户最近一次在哪张表中选中了驱动；
+    // - 调用方式：服务表/模块表 itemSelectionChanged 中调用；右键菜单弹出前以 force=true 调用；
+    // - 输入 table：发生选择变化的表格；source：该表格对应的来源；
+    //   force：为 true 时不检查焦点（右键本身就是用户选择）；
+    // - 返回：无；非强制调用只认持有焦点的表格，刷新或过滤自动选中的行不计入。
+    void noteDriverSelectionSource(const QTableWidget* table, DriverSelectionSource source, bool force = false);
+
+    // serviceDriverObjectName：
+    // - 作用：按 SCM 服务名推导驱动对象名；文件系统/识别器驱动在 \FileSystem\ 下，其余在 \Driver\ 下；
+    // - 调用方式：服务表右键菜单与完整性页“填充”按钮调用；
+    // - 输入 serviceName：SCM 服务短名；stoppedOut：可为 nullptr，返回服务缓存中该驱动是否已停止；
+    // - 返回：驱动对象完整名；服务名为空时返回空串。
+    QString serviceDriverObjectName(const QString& serviceName, bool* stoppedOut) const;
+
+    // moduleDriverObjectName：
+    // - 作用：从模块证据缓存读取与模块基址一致的驱动对象名，不按文件名猜测；
+    // - 调用方式：模块表右键菜单与完整性页“填充”按钮调用；
+    // - 输入 moduleRowIndex：内核模块表行号；reasonOut：可为 nullptr，取不到名称时写入原因；
+    // - 返回：驱动对象完整名；证据未采集或没有一致的驱动对象时返回空串。
+    QString moduleDriverObjectName(int moduleRowIndex, QString* reasonOut) const;
+
+    // prefillIntegrityTarget：
+    // - 作用：把目标驱动对象名与模块基址写入“驱动完整性”页，不自动发起查询；
+    // - 调用方式：模块表右键“检查完整性”以 switchToIntegrityPage=true 调用；“填充”按钮以 false 调用；
+    // - 输入 driverObjectName：可为空；moduleBase：0 表示清空基址框；
+    //   targetLabel：状态栏中显示的目标名；switchToIntegrityPage：是否先切到完整性页；
+    // - 返回：无；需要切页但完整性页不可用时不写入任何内容。
+    void prefillIntegrityTarget(
+        const QString& driverObjectName,
+        std::uint64_t moduleBase,
+        const QString& targetLabel,
+        bool switchToIntegrityPage);
+
+    // fillIntegrityTargetFromSelection：
+    // - 作用：完整性页“填充”按钮；按最近一次选择的驱动服务或内核模块填入名称与基址；
+    // - 调用方式：m_integrityFillFromSelectionButton 的 clicked 信号调用；
+    // - 返回：无；两张表都没有选中行时在完整性页状态栏提示。
+    void fillIntegrityTargetFromSelection();
 
     // refreshDriverIntegrityAsync：
     // - 异步调用 ArkDriverClient::queryDriverIntegrity / queryKernelCpuIntegrity；
@@ -855,6 +911,7 @@ private:
     ks::ui::StructuredFieldView* m_integrityDetailEdit = nullptr; // 完整性详情编辑器，只读展示原始 R0 明细。
     bool m_integrityQuerying = false;                 // 完整性查询中标记。
     std::uint64_t m_integrityQueryTicket = 0;         // 完整性查询序号。
+    DriverSelectionSource m_lastDriverSelectionSource = DriverSelectionSource::None; // 最近一次用户选择驱动的表格。
 
     // ========================= 页签6：已卸载驱动 =========================
     QWidget* m_unloadedPiddbPage = nullptr;           // 已卸载驱动页容器。

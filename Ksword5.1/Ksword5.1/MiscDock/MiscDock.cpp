@@ -183,10 +183,11 @@ void MiscDock::initializeUi(const bool initializeCurrentPage)
     // - 只影响走 Windows 定位 API 的调用方，页面内长期展示这条生效边界。
     m_virtualLocationTabIndex = addNavigationTab(3, m_virtualLocationHostWidget, QIcon(QStringLiteral(":/Icon/virtual_location.svg")));
 
-    // 蓝屏诊断入口默认隐藏。R3 配置自动安装或本次成功安装后，MainWindow 才会显式显示它。
+    // 蓝屏诊断页签始终可见，但真实页面默认不构造：未安装时只显示说明页和“打开设置”按钮。
+    // R3 配置自动安装或本次成功安装后，MainWindow 才会切换到真实页面。
     m_bugcheckGuardTabIndex = addNavigationTab(4, m_bugcheckGuardHostWidget, QIcon(QStringLiteral(":/Icon/codeeditor_replace.svg")));
-    // i18n 绑定挂在占位控件上：LanguageManager 按 QTabWidget::widget(index) 回读属性，
-    // 占位控件才是常驻页签页，真实子页只是它的孩子。
+    // i18n 绑定挂在占位控件上：LanguageManager 按 QTabWidget::widget(index) 读取属性，
+    // 占位控件才是常驻页签页，说明页和真实子页都只是它的孩子。
     setBugcheckDiagnosticsVisible(false);
 
     // 驱动签名强制页：
@@ -496,6 +497,15 @@ void MiscDock::ensureTabInitialized(const int tabIndex, const bool activatePage)
         {
             ensurePage(m_bugcheckGuardHostWidget, m_bugcheckGuardPage == nullptr && m_bugcheckGuardHostWidget != nullptr, [this]() {
                 initializeBugcheckGuardPage();
+                showBugcheckHostContent(m_bugcheckGuardPage);
+            });
+        }
+        else
+        {
+            // 未安装时只构造说明页，保持“默认不扫描、不注册回调”的安全默认值。
+            ensurePage(m_bugcheckGuardHostWidget, m_bugcheckPlaceholderWidget == nullptr && m_bugcheckGuardHostWidget != nullptr, [this]() {
+                initializeBugcheckPlaceholder();
+                showBugcheckHostContent(m_bugcheckPlaceholderWidget);
             });
         }
         return;
@@ -806,17 +816,31 @@ void MiscDock::setBugcheckDiagnosticsVisible(const bool visible)
         return;
     }
 
-    // 隐藏页签不移除占位控件，索引保持稳定，重新显示后仍可复用已构造的页面状态。
-    QTabBar* const tabBar = m_mainTabWidget->tabBar();
-    if (tabBar != nullptr)
+    // 页签始终可见、索引不变；只切换占位控件里的正文。已构造的真实页面不销毁，
+    // 自动安装取消后仍能保留状态并安全析构。
+    // isCurrent：用户此刻是否正停在蓝屏诊断页签上。
+    const bool isCurrent = m_mainTabWidget->currentIndex() == m_bugcheckGuardTabIndex;
+    if (visible)
     {
-        tabBar->setTabVisible(m_bugcheckGuardTabIndex, visible);
+        // 真实页面已构造过时立即换回；尚未构造则等页签被选中时再懒加载。
+        if (m_bugcheckGuardPage != nullptr)
+        {
+            showBugcheckHostContent(m_bugcheckGuardPage);
+        }
+        if (isCurrent)
+        {
+            ensureTabInitialized(m_bugcheckGuardTabIndex);
+        }
+        return;
     }
-    if (!visible && m_mainTabWidget->currentIndex() == m_bugcheckGuardTabIndex)
+
+    // 未安装：已有正文时立刻换成说明页；正停在此页时由 ensureTabInitialized 完成首帧准备。
+    if (m_bugcheckGuardPage != nullptr || m_bugcheckPlaceholderWidget != nullptr)
     {
-        m_mainTabWidget->setCurrentIndex(m_bootEditorTabIndex);
+        initializeBugcheckPlaceholder();
+        showBugcheckHostContent(m_bugcheckPlaceholderWidget);
     }
-    if (visible && m_mainTabWidget->currentIndex() == m_bugcheckGuardTabIndex)
+    if (isCurrent)
     {
         ensureTabInitialized(m_bugcheckGuardTabIndex);
     }
@@ -885,11 +909,113 @@ void MiscDock::initializeBugcheckGuardPage()
         return;
     }
 
-    QVBoxLayout* const hostLayout = buildHostLayout(m_bugcheckGuardHostWidget);
+    // 占位控件的布局可能已由说明页建立；统一经 showBugcheckHostContent 挂载，保证只有一个正文。
     const QPointer<QWidget> host(m_bugcheckGuardHostWidget);
     m_bugcheckGuardPage = new ks::misc::BugcheckGuardPage(m_bugcheckGuardHostWidget);
-    hostLayout->addWidget(m_bugcheckGuardPage, 1);
+    showBugcheckHostContent(m_bugcheckGuardPage);
     if (host) host->setProperty("ksword_search_body_page_id", QVariant());
+}
+
+QVBoxLayout* MiscDock::bugcheckHostLayout()
+{
+    if (m_bugcheckGuardHostWidget == nullptr)
+    {
+        return nullptr;
+    }
+    // 已有布局直接复用；QWidget 只能拥有一个布局，第二次 new 会被 Qt 拒绝。
+    if (auto* const existingLayout = qobject_cast<QVBoxLayout*>(m_bugcheckGuardHostWidget->layout()))
+    {
+        return existingLayout;
+    }
+    return buildHostLayout(m_bugcheckGuardHostWidget);
+}
+
+void MiscDock::showBugcheckHostContent(QWidget* content)
+{
+    QVBoxLayout* const hostLayout = bugcheckHostLayout();
+    if (hostLayout == nullptr || content == nullptr)
+    {
+        return;
+    }
+
+    // candidates：占位控件可能承载的两个正文；非目标的那个移出布局并隐藏。
+    const QWidget* const target = content;
+    for (QWidget* const candidate : { m_bugcheckPlaceholderWidget, static_cast<QWidget*>(m_bugcheckGuardPage) })
+    {
+        if (candidate != nullptr && candidate != target && hostLayout->indexOf(candidate) >= 0)
+        {
+            hostLayout->removeWidget(candidate);
+            candidate->hide();
+        }
+    }
+    if (hostLayout->indexOf(content) < 0)
+    {
+        hostLayout->addWidget(content, 1);
+    }
+    // 曾被上面 hide() 显式隐藏的正文重新挂回时要显式显示；首次挂载交给首帧准备流程。
+    if (content->testAttribute(Qt::WA_WState_ExplicitShowHide) && content->isHidden())
+    {
+        content->show();
+    }
+}
+
+void MiscDock::initializeBugcheckPlaceholder()
+{
+    if (m_bugcheckGuardHostWidget == nullptr || m_bugcheckPlaceholderWidget != nullptr)
+    {
+        return;
+    }
+
+    // 说明页与“快捷键管理”导航页同构：共享页根、无描边内容面、分区标题和主动作按钮。
+    ks::i18n::LanguageManager& languageManager = ks::i18n::LanguageManager::instance();
+    m_bugcheckPlaceholderWidget = new QWidget(m_bugcheckGuardHostWidget);
+    m_bugcheckPlaceholderWidget->setObjectName(QStringLiteral("ksMiscBugcheckPlaceholder"));
+    auto* const placeholderLayout = new QVBoxLayout(m_bugcheckPlaceholderWidget);
+    ks::ui::StyleWorkspacePage(m_bugcheckPlaceholderWidget, 6);
+    placeholderLayout->setSpacing(16);
+
+    // panel：承载标题、一句用途说明和“打开设置”按钮的内容面。
+    auto* const panel = new QWidget(m_bugcheckPlaceholderWidget);
+    ks::ui::StylePrimaryContentPanel(panel, false);
+    auto* const panelLayout = new QVBoxLayout(panel);
+    panelLayout->setContentsMargins(16, 16, 16, 16);
+    panelLayout->setSpacing(8);
+
+    // titleLabel：沿用页签标题词条，说明页与页签名称一致。
+    auto* const titleLabel = new QLabel(panel);
+    languageManager.bindText(titleLabel,
+        QStringLiteral("misc.bugcheck_diagnostics.tab"), QStringLiteral("蓝屏诊断"));
+    ks::ui::StylePrimarySectionTitle(titleLabel);
+    panelLayout->addWidget(titleLabel);
+
+    // hintLabel：一句话说明此页做什么，以及需要先在设置中安装。
+    auto* const hintLabel = new QLabel(panel);
+    hintLabel->setWordWrap(true);
+    languageManager.bindText(hintLabel,
+        QStringLiteral("misc.bugcheck_diagnostics.placeholder"),
+        QStringLiteral("此页可在系统蓝屏前暂停几秒并尝试截图，使用前需在设置的“功能”页安装蓝屏诊断。"));
+    panelLayout->addWidget(hintLabel);
+
+    // openSettingsButton：请求 MainWindow 打开设置并定位到蓝屏诊断分组。
+    auto* const openSettingsButton = new QPushButton(
+        QIcon(QStringLiteral(":/Icon/process_settings.svg")), QString(), panel);
+    languageManager.bindText(openSettingsButton,
+        QStringLiteral("misc.bugcheck_diagnostics.open_settings"), QStringLiteral("打开设置"));
+    languageManager.bindToolTip(openSettingsButton,
+        QStringLiteral("misc.bugcheck_diagnostics.open_settings.tooltip"),
+        QStringLiteral("打开设置并定位到蓝屏诊断分组"));
+    ks::ui::ApplyFlatButtonTheme(openSettingsButton,
+        ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
+    panelLayout->addWidget(openSettingsButton, 0, Qt::AlignLeft);
+
+    placeholderLayout->addWidget(panel);
+    placeholderLayout->addStretch(1);
+    connect(openSettingsButton, &QPushButton::clicked, this, [this]()
+        {
+            kLogEvent openSettingsEvent;
+            info << openSettingsEvent << "[MiscDock] 蓝屏诊断说明页请求打开设置。" << eol;
+            emit bugcheckSettingsRequested();
+        });
 }
 
 void MiscDock::initializeDisableDsePage()
@@ -1217,8 +1343,8 @@ ks::ui::PageNavigationCatalog MiscDock::navigationCatalog(const MiscDock* existi
     }
     else if (existing && existing->m_themeCheckPage)
         main[19].searchTexts = ks::misc::ThemeCheckPage::navigationRootSearchTexts();
+    // 蓝屏诊断页签始终可见（未安装时显示说明页），未构造时保持定义里的可见默认值。
     if (existing) main = existing->m_navigationTabs.describe(std::move(main));
-    else main[4].visible = false; // MainWindow以相同配置/会话状态修正尚未构造的入口。
     ks::ui::PageNavigationCatalog schema;
     for (int index = 0; index < static_cast<int>(std::size(kMiscNavigation)); ++index)
     {

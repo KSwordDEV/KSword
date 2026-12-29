@@ -770,3 +770,11 @@ QJsonObject MemoryConsumerEvidencePage::evidence() const
     }
     gpu.insert(QStringLiteral("counters"), counters); result.insert(QStringLiteral("gpu"), gpu); return result;
 }
+
+// showPoolAllocationAnalysis：切到“Pool 分配分析”子页并按池标记筛选。
+// 调用：PhysicalPageAttributionPage::showPoolAllocationAnalysis 转来；输入 4 字节标记；无返回值。
+void MemoryConsumerEvidencePage::showPoolAllocationAnalysis(const std::uint32_t tag)
+{
+    m_detailTabs->setCurrentWidget(m_poolAnalysis);
+    m_poolAnalysis->focusPoolTag(tag);
+}

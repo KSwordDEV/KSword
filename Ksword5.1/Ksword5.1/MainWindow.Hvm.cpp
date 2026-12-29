@@ -14,6 +14,8 @@
 #include "MainWindow.h"
 
 #include "Framework/DestructiveActionConfirmation.h"
+// HvmPrepareOptions：准备前选项的文字、检查与确认，菜单与「虚拟化」页共用。
+#include "HvmDock/HvmPrepareOptions.h"
 #include "Internationalization/LanguageManager.h"
 #include "MemoryDock/MemoryAccessBackend.h"
 #include "UI/HvmControl.h"
@@ -26,7 +28,6 @@
 #include "UI/HvmHookWizard.h"
 #include "UI/HvmProcessDialog.h"
 #include "UI/HvmViewDialog.h"
-#include "UI/HvmWriteAccessGate.h"
 #include "theme.h"
 
 #include <QAction>
@@ -172,6 +173,15 @@ HvmDock* MainWindow::createHvmDockContent()
         applyHvmButtonState();
         if (!running) { refreshHvmStatusAsync(); }
     });
+    // 「准备前选项」复选框：请求落到与右键菜单同一个实现（互斥、写权限前置、
+    // 高危确认都在里面），结束后刷新标题栏按钮与状态快照。复选框的勾选由
+    // HvmDock 在回调返回后按真实设置重画。
+    dockContent->setPrepareOptionHandler(
+        [this](const ks::ui::HvmPrepareOption option, const bool checked) {
+            (void)ks::ui::requestHvmPrepareOption(this, option, checked, m_hvmBackend);
+            applyHvmButtonState();
+            refreshHvmStatusAsync();
+        });
     return dockContent;
 }
 
@@ -758,21 +768,39 @@ void MainWindow::showHvmMenu(const QPoint& globalPosition)
 
     menu.addSeparator();
 
+    // 准备前选项：文字、提示和点击后的互斥检查、写权限前置与高危确认都在
+    // HvmPrepareOptions 里，与「虚拟化」页控制子页的「准备前选项」复选框是同一份
+    // 实现。这里只决定每一项能不能点、显示不显示，判据与原来逐项一致。
+    //
+    // addPrepareOptionAction：建一个可勾选菜单项并接上共用的请求入口。
+    // - 传入 option：哪一项；返回：建好的菜单项，调用方再按需设置可用性。
+    const auto addPrepareOptionAction =
+        [this, &menu](const ks::ui::HvmPrepareOption option) -> QAction* {
+        QAction* const action = menu.addAction(
+            ks::ui::hvmPrepareOptionText(option, m_hvmBackend));
+        action->setCheckable(true);
+        action->setChecked(ks::ui::isHvmPrepareOptionChecked(option));
+        // toolTip：该项说明，没有说明时保持菜单项默认提示。
+        const QString toolTip = ks::ui::hvmPrepareOptionToolTip(option, m_hvmBackend);
+        if (!toolTip.isEmpty())
+        {
+            action->setToolTip(toolTip);
+        }
+        connect(action, &QAction::triggered, this, [this, action, option](const bool checked) {
+            // 被互斥拦下或用户取消时，返回值是原值，勾选按它改回去。
+            action->setChecked(
+                ks::ui::requestHvmPrepareOption(this, option, checked, m_hvmBackend));
+            applyHvmButtonState();
+            refreshHvmStatusAsync();
+        });
+        return action;
+    };
+
     // 嵌套模式：外层有 hypervisor 时（虚拟机内、或裸机开着 VBS/HVCI）唯一能跑起来的
     // 方式。不改写任何系统状态，所以不走高风险确认，但要说清代价。
-    QAction* const nestedAction = menu.addAction(
-        ks::i18n::sourceText(QStringLiteral("允许嵌套运行（作为 L1）")));
-    nestedAction->setCheckable(true);
-    nestedAction->setChecked(ksword::hvm::isNestedAllowed());
+    QAction* const nestedAction =
+        addPrepareOptionAction(ks::ui::HvmPrepareOption::NestedAllowed);
     nestedAction->setEnabled(backendKnown && !m_hvmOperationRunning && !m_hvmResidentActive);
-    nestedAction->setToolTip(m_hvmBackend == KSWORD_ARK_HVM_BACKEND_SVM
-        ? ks::i18n::sourceText(QStringLiteral("裸机无需外层嵌套许可。作为来宾运行时仅支持显式允许的 VMware 外层；Hyper-V/VBS 和未知外层不会因打开此选项而获准。"))
-        : ks::i18n::sourceText(QStringLiteral("在虚拟机内或开着 VBS/HVCI 的机器上，KSwordVM 只能作为 L1 运行：每条 VMX 操作都由外层 hypervisor 模拟，性能明显下降，可用能力也只剩外层愿意暴露的那部分。")));
-    connect(nestedAction, &QAction::triggered, this, [this](const bool checked) {
-        ksword::hvm::setNestedAllowed(checked);
-        applyHvmButtonState();
-        refreshHvmStatusAsync();
-    });
 
     /*
      * 嵌套派发：与上面那一项**方向相反**，所以紧挨着放。
@@ -784,312 +812,43 @@ void MainWindow::showHvmMenu(const QPoint& globalPosition)
      * 把它绑死在"当前在哪个功能页"上——也就是说没有开关，去到那一页就必然开，
      * 不去那一页就必然不开。一项已经端到端验证过的能力，在主界面上不存在。
      */
-    QAction* const nestedDispatchAction = menu.addAction(
-        ks::i18n::sourceText(QStringLiteral("允许来宾嵌套（作为宿主）")));
+    // 文字在 AMD 上换成「允许来宾嵌套 SVM（实验性）」，由 hvmPrepareOptionText 按后端给出。
+    QAction* const nestedDispatchAction =
+        addPrepareOptionAction(ks::ui::HvmPrepareOption::NestedDispatch);
     nestedDispatchAction->setEnabled(!m_hvmOperationRunning && !m_hvmResidentActive && m_hvmNestedSupported);
-    nestedDispatchAction->setCheckable(true);
-    nestedDispatchAction->setChecked(ksword::hvm::isNestedDispatchEnabled());
-    if (m_hvmBackend == KSWORD_ARK_HVM_BACKEND_SVM)
-    {
-        nestedDispatchAction->setText(ks::i18n::sourceText(QStringLiteral("允许来宾嵌套 SVM（实验性）")));
-        nestedDispatchAction->setToolTip(ks::i18n::sourceText(QStringLiteral("在 AMD 上启用实验性 VMCB 分派、退出反射与 NPT 合成。必须在准备资源前选择；改变后先停止、释放并重新准备。本开关不持久化，内层系统启动尚未验收。")));
-    }
-    else
-    {
-    nestedDispatchAction->setToolTip(ks::i18n::sourceText(QStringLiteral("允许 VMware、WSL2 等在 KSword 之下运行虚拟机；关闭时它们无法启动虚拟机。与每处理器私有 EPT 互斥，此设置不保存。")));
-    }
-    connect(nestedDispatchAction, &QAction::triggered, this,
-            [this, nestedDispatchAction](const bool checked) {
-        if (!checked)
-        {
-            ksword::hvm::setNestedDispatchEnabled(false);
-            applyHvmButtonState();
-            refreshHvmStatusAsync();
-            return;
-        }
-        // 互斥是驱动的硬拒绝：嵌套要把来宾的 EPT 层次和我们的合成成一个指针，
-        // 而私有根会让这个合成变成处理器相关的。同时请求会被判
-        // STATUS_INVALID_PARAMETER，而那条回答只说"请求不合法"，不指哪一位。
-        if (m_hvmBackend == KSWORD_ARK_HVM_BACKEND_VMX && ksword::hvm::isLocalEptEnabled())
-        {
-            nestedDispatchAction->setChecked(false);
-            QMessageBox::warning(
-                this,
-                ks::i18n::sourceText(QStringLiteral("嵌套派发与私有 EPT 互斥")),
-                ks::i18n::sourceText(QStringLiteral("嵌套派发与每处理器私有 EPT 不能同时开启，驱动会拒绝。请先关闭「每处理器私有 EPT」。")));
-            return;
-        }
-        // 写权限前置：放开一个来宾可见的、能改变它自己执行环境的能力，
-        // 与 VMFUNC 同类。
-        if (!ksword::hvm::isWriteAccessEnabled())
-        {
-            nestedDispatchAction->setChecked(false);
-            QMessageBox::warning(
-                this,
-                ks::i18n::sourceText(QStringLiteral("嵌套派发需要先开启写权限")),
-                ks::i18n::sourceText(QStringLiteral("嵌套派发会向来宾开放 VMX 或 SVM 能力，属于写权限门管辖的范围。请先打开「允许 R-1 写操作」。")));
-            return;
-        }
-        const bool confirmed = ks::ui::confirmDestructiveAction(
-            this,
-            QStringLiteral("HvmEnableNestedDispatch"),
-            ks::i18n::sourceText(QStringLiteral("允许来宾嵌套")),
-            ks::i18n::sourceText(QStringLiteral("本机全部 ring 0 代码")),
-            m_hvmBackend == KSWORD_ARK_HVM_BACKEND_SVM
-                ? ks::i18n::sourceText(QStringLiteral("AMD 来宾将获得实验性嵌套 SVM 能力，通过 VMCB 反射与 NPT 合成运行内层代码。每核需要额外资源；完整内层系统兼容性及性能尚未验收。"))
-                : ks::i18n::sourceText(QStringLiteral("开启后，本机任何 ring 0 代码都能在 KSword 之下启动虚拟机，KSword 只能看到其退出事件，看不到内部运行内容。每核需额外占用若干内存页，来宾频繁进出 L2 时开销较大。")));
-        if (!confirmed)
-        {
-            nestedDispatchAction->setChecked(false);
-            return;
-        }
-        ksword::hvm::setNestedDispatchEnabled(true);
-        applyHvmButtonState();
-        refreshHvmStatusAsync();
-    });
 
     menu.addSeparator();
 
-    auto* hideHypervisorAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("对来宾用户态隐藏 Hypervisor 身份")));
-    hideHypervisorAction->setCheckable(true);
-    hideHypervisorAction->setChecked(ksword::hvm::isHypervisorHidden());
+    // 隐藏身份只在嵌套派发开着时有意义，未开或常驻期间不可点。
+    QAction* const hideHypervisorAction =
+        addPrepareOptionAction(ks::ui::HvmPrepareOption::HideHypervisor);
     hideHypervisorAction->setEnabled(!m_hvmResidentActive && !m_hvmOperationRunning && ksword::hvm::isNestedDispatchEnabled());
-    connect(hideHypervisorAction, &QAction::toggled, this, [](bool enabled) {
-        ksword::hvm::setHypervisorHidden(enabled);
-    });
 
     // 私有 EPT：不放开能力，只是让已有的视图/授权在多核上安全，所以不走
-    // 高风险确认——真正危险的是视图本身，那由写权限门管。
-    QAction* const localEptAction = menu.addAction(
-        ks::i18n::sourceText(QStringLiteral("每处理器私有 EPT（多核可用视图）")));
-    localEptAction->setCheckable(true);
-    localEptAction->setChecked(ksword::hvm::isLocalEptEnabled());
-    localEptAction->setToolTip(ks::i18n::sourceText(QStringLiteral("给每个处理器一份私有 EPT 层次，翻转只落在取到 exit 的那个处理器上。打开后才能在多核机器上安装 EPT 视图；关着时视图仍然只能在单核拓扑安装。与 VMFUNC、嵌套 VMX 互斥，且每核要多花若干页。")));
-    connect(localEptAction, &QAction::triggered, this, [this, localEptAction](const bool checked) {
-        // 互斥不是偏好而是驱动的硬拒绝：与 EPTP 切换后端同时请求会在任何
-        // 分配之前被判 INVALID_REQUEST。这里拦下来并说明原因，比让用户攒出
-        // 一个必然失败的组合再去猜协议状态码强。
-        if (checked && ksword::hvm::isEptpSwitchEnabled())
-        {
-            localEptAction->setChecked(false);
-            QMessageBox::warning(
-                this,
-                ks::i18n::sourceText(QStringLiteral("私有 EPT 与 EPTP 切换后端互斥")),
-                ks::i18n::sourceText(QStringLiteral("EPTP 切换后端靠在多份 EPT 层次之间换 EPTP 来做视图，私有 EPT 则要给每个处理器各自一份层次，两者对层次的用法冲突，驱动会在分配任何资源之前拒绝同时请求。请先关掉「EPT 分离视图用 EPTP 切换后端」。")));
-            return;
-        }
-        /*
-         * 与 VMFUNC 也互斥，这一条原先两边都漏了。
-         *
-         * 漏掉的后果比"少一次提示"重：驱动确实会拒绝这个组合，但它返回的
-         * STATUS_INVALID_PARAMETER 在 START_RESIDENT 上没有对应的状态映射，
-         * 落到兜底分支报成 RENDEZVOUS_FAILED —— 一个与真因毫无关系的名字，
-         * 会把人引到多核同步那边去查。这一项自己的说明文字里就写着"与 VMFUNC
-         * 互斥"，只是代码没照着做。
-         */
-        if (checked && ksword::hvm::isVmFuncEnabled())
-        {
-            localEptAction->setChecked(false);
-            QMessageBox::warning(
-                this,
-                ks::i18n::sourceText(QStringLiteral("私有 EPT 与 VMFUNC 互斥")),
-                ks::i18n::sourceText(QStringLiteral("VMFUNC 要求所有处理器共享同一份 EPTP list，而私有 EPT 要给每个处理器各自一份层次，驱动会拒绝同时请求。请先关掉「武装 VMFUNC / EPTP 切换」。")));
-            return;
-        }
-        /*
-         * 与嵌套派发也互斥，方向必须补齐。
-         *
-         * 这一项自己的说明文字里早就写着"与 VMFUNC、嵌套 VMX 互斥"，但嵌套那
-         * 一半从来没有对应的代码——因为在嵌套派发有开关之前，这个组合攒不出来。
-         * 现在攒得出来了，缺的这一半就得补上，否则从这一侧进来的人照样会撞上
-         * 那句不指出哪一位的"请求不合法"。
-         */
-        if (checked && ksword::hvm::isNestedDispatchEnabled())
-        {
-            localEptAction->setChecked(false);
-            QMessageBox::warning(
-                this,
-                ks::i18n::sourceText(QStringLiteral("私有 EPT 与嵌套派发互斥")),
-                ks::i18n::sourceText(QStringLiteral("嵌套派发与每处理器私有 EPT 不能同时开启，驱动会拒绝。请先关闭「允许来宾嵌套（作为宿主）」。")));
-            return;
-        }
-        ksword::hvm::setLocalEptEnabled(checked);
-        applyHvmButtonState();
-        refreshHvmStatusAsync();
-    });
+    // 高风险确认——真正危险的是视图本身，那由写权限门管。三条互斥在共用实现里。
+    QAction* const localEptAction =
+        addPrepareOptionAction(ks::ui::HvmPrepareOption::LocalEpt);
 
     // EPTP 切换后端：这一项选的不是"要不要一个能力"，而是"用哪套机器装视图"。
     // 关掉时行为与默认后端逐字节相同，所以不走高风险确认。选它的唯一理由是
     // 默认后端要 Monitor Trap Flag，而嵌套 Hyper-V 客户机拿不到 MTF。
-    QAction* const eptpSwitchAction = menu.addAction(
-        ks::i18n::sourceText(QStringLiteral("EPT 分离视图用 EPTP 切换后端")));
-    eptpSwitchAction->setCheckable(true);
-    eptpSwitchAction->setChecked(ksword::hvm::isEptpSwitchEnabled());
-    eptpSwitchAction->setToolTip(ks::i18n::sourceText(QStringLiteral("改用 EPTP 切换安装 EPT 视图，不需要 MTF 和 VMFUNC，适合拿不到 MTF 的嵌套 Hyper-V 来宾。与私有 EPT、VMFUNC 互斥；修改后需重新准备资源。")));
-    connect(eptpSwitchAction, &QAction::triggered, this, [this, eptpSwitchAction](const bool checked) {
-        if (!checked)
-        {
-            ksword::hvm::setEptpSwitchEnabled(false);
-            applyHvmButtonState();
-            refreshHvmStatusAsync();
-            return;
-        }
-        if (ksword::hvm::isLocalEptEnabled() || ksword::hvm::isVmFuncEnabled())
-        {
-            eptpSwitchAction->setChecked(false);
-            QMessageBox::warning(
-                this,
-                ks::i18n::sourceText(QStringLiteral("EPTP 切换后端与私有 EPT、VMFUNC 互斥")),
-                ks::i18n::sourceText(QStringLiteral("EPTP 切换后端不能与每处理器私有 EPT 或 VMFUNC 同时开启，驱动会在分配资源前拒绝。请先关闭「每处理器私有 EPT」和「武装 VMFUNC 视图切换」。")));
-            return;
-        }
-        ksword::hvm::setEptpSwitchEnabled(true);
-        applyHvmButtonState();
-        refreshHvmStatusAsync();
-    });
+    QAction* const eptpSwitchAction =
+        addPrepareOptionAction(ks::ui::HvmPrepareOption::EptpSwitch);
 
     // 写权限门：关闭时 HVM 只做观测，所有 R-1 改写能力都不可用。
-    QAction* const writeAction = menu.addAction(
-        ks::i18n::sourceText(QStringLiteral("允许 R-1 写操作")));
-    writeAction->setCheckable(true);
-    writeAction->setChecked(ksword::hvm::isWriteAccessEnabled());
-    connect(writeAction, &QAction::triggered, this, [this](const bool checked) {
-        if (!checked)
-        {
-            ksword::hvm::setWriteAccessEnabled(false);
-            applyHvmButtonState();
-            refreshHvmStatusAsync();
-            return;
-        }
-        // 打开写权限等于解锁一整类可改写系统状态的能力，必须显式确认一次。
-        //
-        // 确认文案与 suppressionKey 只存在于 HvmWriteAccessGate 一处：向导的预检
-        // 也要能就地开启，两个入口各拼一遍的话，勾过「不再提示」的用户会在另一个
-        // 入口被重新弹一次，而两处文案只要差一个字就再也说不清用户同意过什么。
-        (void)ks::ui::requestHvmWriteAccess(this);
-        applyHvmButtonState();
-        refreshHvmStatusAsync();
-    });
+    // 打开时的确认文案与 suppressionKey 只在 HvmWriteAccessGate 一处，共用实现直接调用它。
+    addPrepareOptionAction(ks::ui::HvmPrepareOption::WriteAccess);
 
     // #VE 反射：本模块唯一一个「配错就是当场蓝屏」的开关，门禁因此比写权限更多。
     // guest 就是正在跑的这台 Windows，它的 IDT[20] 没有 #VE 处理程序。
-    QAction* const veAction = menu.addAction(
-        ks::i18n::sourceText(QStringLiteral("武装 #VE 反射（危险）")));
-    veAction->setCheckable(true);
-    veAction->setChecked(ksword::hvm::isVeEnabled());
-    veAction->setToolTip(ks::i18n::sourceText(QStringLiteral("把 EPT violation 反射为来宾的 #VE（向量 20）。驱动另有两道保护阻止实际投递。此设置不保存，重启 KSword 后恢复关闭。")));
-    connect(veAction, &QAction::triggered, this, [this, veAction](const bool checked) {
-        if (!checked)
-        {
-            ksword::hvm::setVeEnabled(false);
-            applyHvmButtonState();
-            refreshHvmStatusAsync();
-            return;
-        }
-        // 门禁一：裸机宿主机上不给开。#VE 配错的代价是整台机器立刻重启，
-        // 唯一可以承受这个代价的地方是虚拟机里。
-        if (!ksword::hvm::isNestedAllowed())
-        {
-            veAction->setChecked(false);
-            QMessageBox::warning(
-                this,
-                ks::i18n::sourceText(QStringLiteral("#VE 需要先进入嵌套模式")),
-                ks::i18n::sourceText(QStringLiteral("#VE 只能在嵌套模式下武装，也就是只能在虚拟机里。配错的代价是整台机器立刻 triple fault 重启，这个代价只有虚拟机承受得起。请先打开「允许嵌套运行（作为 L1）」。")));
-            return;
-        }
-        // 门禁二：写权限是前置，#VE 属于会改变 guest 可见行为的一类能力。
-        if (!ksword::hvm::isWriteAccessEnabled())
-        {
-            veAction->setChecked(false);
-            QMessageBox::warning(
-                this,
-                ks::i18n::sourceText(QStringLiteral("#VE 需要先开启写权限")),
-                ks::i18n::sourceText(QStringLiteral("武装 #VE 会改变 guest 可见的异常行为，属于写权限门管辖的范围。请先打开「允许 R-1 写操作」。")));
-            return;
-        }
-        // 门禁三：标准高风险确认。
-        const bool confirmed = ks::ui::confirmDestructiveAction(
-            this,
-            QStringLiteral("HvmEnableVe"),
-            ks::i18n::sourceText(QStringLiteral("武装 #VE 反射")),
-            ks::i18n::sourceText(QStringLiteral("当前虚拟机的运行中内核")),
-            ks::i18n::sourceText(QStringLiteral("#VE 会把 EPT violation 变成来宾内的 20 号异常。当前 Windows 没有 #VE 处理程序，一旦投递，虚拟机会立即三重故障重启，且不留崩溃转储。")));
-        if (!confirmed)
-        {
-            veAction->setChecked(false);
-            return;
-        }
-        // 门禁四：最后一次，默认落在取消上。
-        const auto answer = QMessageBox::warning(
-            this,
-            ks::i18n::sourceText(QStringLiteral("确认武装 #VE")),
-            ks::i18n::sourceText(QStringLiteral("武装后只是打开控制位，驱动仍有两道保护阻止实际投递 #VE。要真正收到 #VE，需在来宾内安装处理程序并解除保护，KSword 不提供这些步骤。确定要武装吗？")),
-            QMessageBox::Yes | QMessageBox::Cancel,
-            QMessageBox::Cancel);
-        const bool armed = answer == QMessageBox::Yes;
-        veAction->setChecked(armed);
-        ksword::hvm::setVeEnabled(armed);
-        applyHvmButtonState();
-        refreshHvmStatusAsync();
-    });
+    // 四道门禁（嵌套模式、写权限、高危确认、默认取消的最后确认）都在共用实现里。
+    QAction* const veAction =
+        addPrepareOptionAction(ks::ui::HvmPrepareOption::Ve);
 
     // VMFUNC：不会蓝屏，但会把 EPTP list 里的每个域发布给任意 ring 3 线程。
-    QAction* const vmFuncAction = menu.addAction(
-        ks::i18n::sourceText(QStringLiteral("武装 VMFUNC 视图切换")));
-    vmFuncAction->setCheckable(true);
-    vmFuncAction->setChecked(ksword::hvm::isVmFuncEnabled());
-    vmFuncAction->setToolTip(ks::i18n::sourceText(QStringLiteral("武装后，来宾内任意 ring 3 线程都能用 VMFUNC 切换 EPT 视图（只能收紧权限），不产生 VM exit，驱动无法察觉。此设置不保存。")));
-    connect(vmFuncAction, &QAction::triggered, this, [this, vmFuncAction](const bool checked) {
-        if (!checked)
-        {
-            ksword::hvm::setVmFuncEnabled(false);
-            applyHvmButtonState();
-            refreshHvmStatusAsync();
-            return;
-        }
-        // 与私有 EPT 同样的互斥：VMFUNC 要所有处理器共享同一份 EPTP list，
-        // 而 EPTP 切换后端要在多份层次之间换 EPTP，驱动会直接拒绝这个组合。
-        if (ksword::hvm::isEptpSwitchEnabled())
-        {
-            vmFuncAction->setChecked(false);
-            QMessageBox::warning(
-                this,
-                ks::i18n::sourceText(QStringLiteral("VMFUNC 与 EPTP 切换后端互斥")),
-                ks::i18n::sourceText(QStringLiteral("VMFUNC 要求所有处理器共享同一份 EPTP list，而 EPTP 切换后端要在多份 EPT 层次之间换 EPTP，驱动会在分配任何资源之前拒绝同时请求。请先关掉「EPT 分离视图用 EPTP 切换后端」。")));
-            return;
-        }
-        // 与私有 EPT 也互斥。理由同私有 EPT 那一项：驱动的拒绝会以
-        // RENDEZVOUS_FAILED 这个与真因无关的名字出现，在这里拦下更省事。
-        if (ksword::hvm::isLocalEptEnabled())
-        {
-            vmFuncAction->setChecked(false);
-            QMessageBox::warning(
-                this,
-                ks::i18n::sourceText(QStringLiteral("VMFUNC 与私有 EPT 互斥")),
-                ks::i18n::sourceText(QStringLiteral("VMFUNC 要求所有处理器共享同一份 EPTP list，而私有 EPT 要给每个处理器各自一份层次，驱动会拒绝同时请求。请先关掉「每处理器私有 EPT」。")));
-            return;
-        }
-        // 写权限前置：武装一个 guest 可见的切换接口属于改变系统行为。
-        if (!ksword::hvm::isWriteAccessEnabled())
-        {
-            vmFuncAction->setChecked(false);
-            QMessageBox::warning(
-                this,
-                ks::i18n::sourceText(QStringLiteral("VMFUNC 需要先开启写权限")),
-                ks::i18n::sourceText(QStringLiteral("武装 VMFUNC 会让 guest 获得一个驱动观测不到的视图切换能力，属于写权限门管辖的范围。请先打开「允许 R-1 写操作」。")));
-            return;
-        }
-        const bool confirmed = ks::ui::confirmDestructiveAction(
-            this,
-            QStringLiteral("HvmEnableVmFunc"),
-            ks::i18n::sourceText(QStringLiteral("武装 VMFUNC 视图切换")),
-            ks::i18n::sourceText(QStringLiteral("EPTP list 中的全部执行域")),
-            ks::i18n::sourceText(QStringLiteral("VMFUNC 不做 CPL 检查：武装之后，任意进程里的任意用户态线程都能用一条指令切换当前使用的 EPT 视图，不产生 VM exit，驱动也不会被通知。域只能被拿掉权限，所以切过去拿不到新的访问权，但这仍然是一个你观测不到的状态变化。")));
-        vmFuncAction->setChecked(confirmed);
-        ksword::hvm::setVmFuncEnabled(confirmed);
-        applyHvmButtonState();
-        refreshHvmStatusAsync();
-    });
+    // 两条互斥、写权限前置与高危确认都在共用实现里。
+    QAction* const vmFuncAction =
+        addPrepareOptionAction(ks::ui::HvmPrepareOption::VmFunc);
 
     menu.addSeparator();
 

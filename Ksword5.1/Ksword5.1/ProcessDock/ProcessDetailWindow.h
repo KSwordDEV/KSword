@@ -429,13 +429,23 @@ private:
     void ensureEmbeddedWindowView();
     void initializeTokenTab();
     // initializeKernelObjectTab 作用：
-    // - 构建 Process Detail Evidence 页面；
+    // - 构建“内核证据”页面（概览 + 结构报告两个子页）；
     // - 展示 R0 扩展字段、DynData capability、字段来源和可用性；
     // - 仅显示 ObjectTable/SectionObject 可用状态，不在本页直接枚举句柄表或 Section。
-    // 调用方式：initializeUi 中创建 m_kernelObjectTab 后调用。
+    // 调用方式：用户首次进入该导航页时由 ensureTabContentInitialized 调用。
     // 参数：无。
     // 返回：无。
     void initializeKernelObjectTab();
+    // initializeEprocessTab 作用：
+    // - 在左侧“EPROCESS”导航页里构造只读 EPROCESS 结构树，并立即后台读取一次；
+    // - 调用：用户首次进入该导航页时由 ensureTabContentInitialized 调用；
+    // - 输入/返回：目标身份来自 m_baseRecord，无返回值。
+    void initializeEprocessTab();
+    // initializeFieldWatchTab 作用：
+    // - 在左侧“字段监视”导航页里构造 HVM 字段监视按钮组与状态行；
+    // - 调用：用户首次进入该导航页时由 ensureTabContentInitialized 调用；
+    // - 输入/返回：按钮回调走 startKernelFieldWatch，无返回值。
+    void initializeFieldWatchTab();
 
     // KernelFieldWatchTarget：「HVM 内存监视」那一组按钮各自盯什么。
     //
@@ -533,7 +543,7 @@ private:
     // 返回：无。
     void requestInitialRefreshForCurrentTab();
     // refreshKernelObjectTabTexts 作用：
-    // - 根据 m_baseRecord 刷新“Process Detail Evidence”页所有标签；
+    // - 根据 m_baseRecord 刷新“内核证据”页所有标签；
     // - DynData 未命中时显示 Unavailable，避免误导用户可直接进入后续句柄/Section 枚举。
     // 调用方式：refreshDetailTabTexts 和 updateBaseRecord 间接调用。
     // 参数：无。
@@ -852,7 +862,9 @@ private:
     QWidget* m_embeddedWindowTab = nullptr;    // 当前进程“窗口列表”内嵌页。
     QWidget* m_tokenTab = nullptr;             // “令牌”页。
     QWidget* m_tokenSwitchTab = nullptr;       // “令牌开关”页。
-    QWidget* m_kernelObjectTab = nullptr;      // “Process Detail Evidence”页。
+    QWidget* m_kernelObjectTab = nullptr;      // “内核证据”页（原 Process Detail Evidence）。
+    QWidget* m_eprocessTab = nullptr;          // “EPROCESS”结构树页，首次进入时构造。
+    QWidget* m_fieldWatchTab = nullptr;        // “字段监视”页，首次进入时构造。
     QWidget* m_hotkeyTab = nullptr;            // “进程热键”页。
     QWidget* m_keyboardTab = nullptr;          // “键盘”页。
     QWidget* m_pluginTab = nullptr;            // “插件”页。
@@ -1032,8 +1044,8 @@ private:
     std::shared_ptr<const std::vector<ThreadInspectItem>> m_threadInspectRows = std::make_shared<const std::vector<ThreadInspectItem>>(); // 线程详情页最近一次刷新缓存。
     std::shared_ptr<const std::vector<ThreadInspectItem>> m_threadInspectPublishedRows;
 
-    // ======== Process Detail Evidence 页控件 ========
-    QVBoxLayout* m_kernelObjectLayout = nullptr; // Process Detail Evidence 页总布局。
+    // ======== 内核证据页控件（字段监视按钮属于独立的“字段监视”页） ========
+    QVBoxLayout* m_kernelObjectLayout = nullptr; // 内核证据页“概览”子页的滚动正文布局。
     QLabel* m_kernelObjectR0StatusValue = nullptr; // R0 扩展读取状态。
     QLabel* m_kernelObjectCapabilityValue = nullptr; // DynData capability 位图。
     QLabel* m_kernelObjectProtectionValue = nullptr; // EPROCESS.Protection 原始值。
