@@ -453,19 +453,62 @@ void DriverDock::initializeIntegrityTab()
     rebuildModuleCrossViewTable();
 }
 
-void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly)
+void DriverDock::setModuleCrossViewStatus(const QString& text, const bool problem)
 {
-    // 输入：cpuOnly 控制查询范围。
-    // 处理：后台调用 ArkDriverClient，主线程回填完整性证据。
+    // 输入：状态文字；problem 为 true 表示输入或查询出了问题，用错误色标出。
+    // 处理：写入模块 Cross-View 页状态栏并记录是否在显示问题；颜色没有变化时不重写样式表。
+    // 返回：无。
+    m_moduleCrossViewStatusHoldsProblem = problem;
+    if (m_moduleCrossViewStatusLabel == nullptr)
+    {
+        return;
+    }
+    m_moduleCrossViewStatusLabel->setText(text);
+
+    // statusStyle：出问题时用错误色加粗，与完整性页查询失败的写法一致；正常状态不带样式。
+    const QString statusStyle = problem
+        ? QStringLiteral("color:%1; font-weight:700;")
+            .arg(KswordTheme::ErrorColor().name(QColor::HexRgb))
+        : QString();
+    if (m_moduleCrossViewStatusLabel->styleSheet() != statusStyle)
+    {
+        m_moduleCrossViewStatusLabel->setStyleSheet(statusStyle);
+    }
+}
+
+void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly, const bool fromModuleCrossView)
+{
+    // 输入：cpuOnly 控制查询范围；fromModuleCrossView 为 true 时读取模块 Cross-View 页自己的输入框，
+    //       输入问题写在该页状态栏；为 false 时读取完整性页输入框。
+    // 处理：后台调用 ArkDriverClient，主线程回填完整性证据；两页共用同一份结果缓存。
     // 返回：无。
     if (m_integrityQuerying)
     {
         return;
     }
+
+    // targetNameEdit / targetBaseEdit：本次请求实际读取的名称框与基址框，由发起页决定。
+    QLineEdit* const targetNameEdit =
+        fromModuleCrossView ? m_moduleCrossViewDriverNameEdit : m_integrityDriverNameEdit;
+    QLineEdit* const targetBaseEdit =
+        fromModuleCrossView ? m_moduleCrossViewModuleBaseEdit : m_integrityModuleBaseEdit;
+    // driverNameText / moduleBaseText：去掉首尾空白后的名称与基址输入。
+    const QString driverNameText = targetNameEdit != nullptr ? targetNameEdit->text().trimmed() : QString();
+    const QString moduleBaseText = targetBaseEdit != nullptr ? targetBaseEdit->text().trimmed() : QString();
+
     std::uint64_t moduleBase = 0;
-    if (!parseAddressText(m_integrityModuleBaseEdit != nullptr ? m_integrityModuleBaseEdit->text() : QString(), moduleBase))
+    if (!parseAddressText(moduleBaseText, moduleBase))
     {
-        if (m_integrityStatusLabel != nullptr)
+        // 基址无法识别时提示写在发起查询的那一页。
+        if (fromModuleCrossView)
+        {
+            setModuleCrossViewStatus(
+                driverText(
+                    "driver.cross_view.status.module_base_invalid",
+                    QStringLiteral("状态：模块基址无法识别。请填写十六进制地址，例如 FFFFF80012340000。")),
+                true);
+        }
+        else if (m_integrityStatusLabel != nullptr)
         {
             m_integrityStatusLabel->setText(
                 driverText("driver.integrity.status.module_base_invalid", QStringLiteral("状态：模块基址解析失败")));
@@ -473,24 +516,54 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly)
         return;
     }
 
-    const std::wstring driverName = m_integrityDriverNameEdit != nullptr
-        ? m_integrityDriverNameEdit->text().trimmed().toStdWString()
-        : std::wstring();
+    // 模块 Cross-View 对比的是单个驱动在各来源中的记录；名称为空且基址为空或为 0 时没有可对比的目标。
+    // 完整性页保持原行为：两项都不填也可以查询（仍会返回 CPU 等证据）。
+    if (fromModuleCrossView && driverNameText.isEmpty() && moduleBase == 0U)
+    {
+        setModuleCrossViewStatus(
+            driverText(
+                "driver.cross_view.status.target_missing",
+                QStringLiteral("状态：还没有要对比的驱动。请填写驱动名或模块基址，或在驱动列表选中一行后点填入按钮。")),
+            true);
+        return;
+    }
+
+    const std::wstring driverName = driverNameText.toStdWString();
     const unsigned long maxRows = static_cast<unsigned long>(
         m_integrityMaxRowsSpin != nullptr ? m_integrityMaxRowsSpin->value() : 1024);
+
+    // requestTargetText：本次查询目标的显示文字（名称与基址），结果回填后写进状态栏，
+    // 说明表格对应哪个驱动；只查 CPU 时没有驱动目标，保持为空。
+    QStringList requestTargetParts;
+    if (!driverNameText.isEmpty())
+    {
+        requestTargetParts << driverNameText;
+    }
+    if (moduleBase != 0U)
+    {
+        requestTargetParts << formatAddress(moduleBase);
+    }
+    const QString requestTargetText = cpuOnly ? QString() : requestTargetParts.join(QLatin1Char(' '));
 
     m_integrityQuerying = true;
     const std::uint64_t ticket = ++m_integrityQueryTicket;
     if (m_integrityRefreshButton != nullptr) m_integrityRefreshButton->setEnabled(false);
     if (m_integrityCpuOnlyButton != nullptr) m_integrityCpuOnlyButton->setEnabled(false);
+    // 两页共用一次查询，查询期间 Cross-View 页刷新按钮同样不可用。
+    if (m_moduleCrossViewRefreshButton != nullptr) m_moduleCrossViewRefreshButton->setEnabled(false);
     if (m_integrityStatusLabel != nullptr)
     {
         m_integrityStatusLabel->setText(
             driverText("driver.integrity.status.querying", QStringLiteral("状态：查询中...")));
     }
+    // Cross-View 表会随本次结果重建，状态栏同步显示查询中。
+    setModuleCrossViewStatus(
+        driverText("driver.integrity.status.querying", QStringLiteral("状态：查询中...")),
+        false);
 
     QPointer<DriverDock> guardThis(this);
-    QRunnable* task = QRunnable::create([guardThis, ticket, driverName, moduleBase, maxRows, cpuOnly]() {
+    QRunnable* task = QRunnable::create([guardThis, ticket, driverName, moduleBase, maxRows, cpuOnly,
+                                            fromModuleCrossView, requestTargetText]() {
         const ksword::ark::DriverClient client;
         ksword::ark::DriverIntegrityResult result = cpuOnly
             ? client.queryKernelCpuIntegrity(
@@ -504,10 +577,11 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly)
                 maxRows,
                 KSWORD_ARK_DRIVER_INTEGRITY_DEFAULT_IDT_VECTORS);
 
-        QMetaObject::invokeMethod(guardThis.data(), [guardThis, ticket, result = std::move(result)]() mutable {
+        QMetaObject::invokeMethod(guardThis.data(), [guardThis, ticket, fromModuleCrossView, requestTargetText,
+                                                        result = std::move(result)]() mutable {
             const auto deferredResult =
                 std::make_shared<ksword::ark::DriverIntegrityResult>(std::move(result));
-            const auto commitIntegrity = [guardThis, ticket, deferredResult]()
+            const auto commitIntegrity = [guardThis, ticket, fromModuleCrossView, requestTargetText, deferredResult]()
             {
             const ksword::ark::DriverIntegrityResult& result = *deferredResult;
             if (guardThis == nullptr || guardThis->m_integrityQueryTicket != ticket)
@@ -517,9 +591,12 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly)
             guardThis->m_integrityQuerying = false;
             if (guardThis->m_integrityRefreshButton != nullptr) guardThis->m_integrityRefreshButton->setEnabled(true);
             if (guardThis->m_integrityCpuOnlyButton != nullptr) guardThis->m_integrityCpuOnlyButton->setEnabled(true);
+            if (guardThis->m_moduleCrossViewRefreshButton != nullptr) guardThis->m_moduleCrossViewRefreshButton->setEnabled(true);
 
             guardThis->m_lastDriverIntegrityResult = result;
             guardThis->m_driverIntegrityCache = result.entries;
+            // 记录本次结果对应的目标，Cross-View 状态栏据此写明表格属于哪个驱动；查询失败时没有可用结果。
+            guardThis->m_driverIntegrityResultTarget = result.io.ok ? requestTargetText : QString();
             ++guardThis->m_driverIntegrityEvidenceRevision;
             guardThis->rebuildDriverObjectEvidenceViews();
             guardThis->rebuildDriverIntegrityTable();
@@ -550,22 +627,53 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly)
                                 KSWORD_ARK_DRIVER_INTEGRITY_STATUS_FLAG_UNSUPPORTED |
                                 KSWORD_ARK_DRIVER_INTEGRITY_STATUS_FLAG_TRUNCATED |
                                 KSWORD_ARK_DRIVER_INTEGRITY_STATUS_FLAG_PDB_REQUIRED)) != 0U;
-                    guardThis->m_integrityStatusLabel->setText(
-                        driverText(
-                            "driver.integrity.status.summary",
-                            QStringLiteral("状态：%1，返回 %2/%3，CPU %4，模块 %5，FieldFlags=0x%6，StatusFlags=0x%7"))
-                        .arg(degraded ? QStringLiteral("Partial/Degraded") : QStringLiteral("OK"))
-                        .arg(result.entries.size())
-                        .arg(result.totalCount)
-                        .arg(result.cpuCount)
-                        .arg(result.moduleCount)
-                        .arg(result.fieldFlags, 8, 16, QChar('0'))
-                        .arg(result.statusFlags, 8, 16, QChar('0')));
+                    if (fromModuleCrossView)
+                    {
+                        // 由 Cross-View 页发起时，完整性页输入框里可能是另一个驱动；
+                        // 状态栏写明表格结果对应的目标，避免把结果当成输入框里那个驱动的。
+                        guardThis->m_integrityStatusLabel->setText(
+                            driverText(
+                                "driver.integrity.status.cross_view_target",
+                                QStringLiteral("状态：%1，结果对应模块 Cross-View 页的目标 %2，返回 %3/%4 条。"))
+                            .arg(degraded ? QStringLiteral("Partial/Degraded") : QStringLiteral("OK"),
+                                requestTargetText,
+                                QString::number(result.entries.size()),
+                                QString::number(result.totalCount)));
+                    }
+                    else
+                    {
+                        guardThis->m_integrityStatusLabel->setText(
+                            driverText(
+                                "driver.integrity.status.summary",
+                                QStringLiteral("状态：%1，返回 %2/%3，CPU %4，模块 %5，FieldFlags=0x%6，StatusFlags=0x%7"))
+                            .arg(degraded ? QStringLiteral("Partial/Degraded") : QStringLiteral("OK"))
+                            .arg(result.entries.size())
+                            .arg(result.totalCount)
+                            .arg(result.cpuCount)
+                            .arg(result.moduleCount)
+                            .arg(result.fieldFlags, 8, 16, QChar('0'))
+                            .arg(result.statusFlags, 8, 16, QChar('0')));
+                    }
                     guardThis->m_integrityStatusLabel->setStyleSheet(
                         QStringLiteral("color:%1; font-weight:700;")
                             .arg((degraded ? KswordTheme::WarningColor() : KswordTheme::SuccessColor())
                                 .name(QColor::HexRgb)));
                 }
+            }
+
+            // 查询失败时 Cross-View 页同样说明原因和下一步，不只留一行“没有证据”的占位。
+            if (!result.io.ok)
+            {
+                guardThis->setModuleCrossViewStatus(
+                    result.unsupported
+                        ? driverText(
+                            "driver.cross_view.status.unsupported",
+                            QStringLiteral("状态：当前 KswordARK 驱动版本不支持这项查询。请更新并重新加载驱动后再刷新。"))
+                        : driverText(
+                            "driver.cross_view.status.query_failed",
+                            QStringLiteral("状态：刷新失败。请确认 KswordARK 驱动已启用，再点刷新重试。原因：%1"))
+                            .arg(describeDriverCollection(result.io)),
+                    true);
             }
             };
 
@@ -700,14 +808,18 @@ void DriverDock::rebuildModuleCrossViewTable()
                 QStringLiteral("当前完整性缓存没有可投影的模块交叉视图证据。")));
     }
 
-    if (m_moduleCrossViewStatusLabel != nullptr)
-    {
-        m_moduleCrossViewStatusLabel->setText(
-            driverText(
-                "driver.integrity.cross_view.updated",
-                QStringLiteral("状态：模块 Cross-View 已更新，显示 %1 条。"))
-            .arg(m_moduleCrossViewTable->rowCount()));
-    }
+    // 有查询目标时写明表格对应哪个驱动；初始化或只查 CPU 时沿用原提示。
+    // crossViewStatusText：重建后写入本页状态栏的文字。
+    const QString crossViewStatusText = m_driverIntegrityResultTarget.isEmpty()
+        ? driverText(
+            "driver.integrity.cross_view.updated",
+            QStringLiteral("状态：模块 Cross-View 已更新，显示 %1 条。"))
+            .arg(m_moduleCrossViewTable->rowCount())
+        : driverText(
+            "driver.integrity.cross_view.updated_target",
+            QStringLiteral("状态：已更新 %1 的模块 Cross-View，显示 %2 条。"))
+            .arg(m_driverIntegrityResultTarget, QString::number(m_moduleCrossViewTable->rowCount()));
+    setModuleCrossViewStatus(crossViewStatusText, false);
     m_moduleCrossViewTable->setSortingEnabled(true);
 }
 

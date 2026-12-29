@@ -596,9 +596,19 @@ public:
 
     // focusProcessProtectTab：
     // - 输入：无；
-    // - 处理：切换到“内核审计与回调 -> 驱动回调 -> 进程保护”；
+    // - 处理：切换到“内核审计与回调 -> 驱动回调 -> 进程保护”，驱动回调页未建时先同步惰性构建；
     // - 返回：无；供进程页快捷入口复用同一套回调保护页面。
+    // - 定义位置：KernelDock.CallbackIntercept.cpp（需要访问回调页控制器）。
     void focusProcessProtectTab();
+
+    // focusProcessProtectTarget：
+    // - 输入 processId：进程页右键菜单冻结的目标 PID，为 0 时只切页不预填；
+    // - 输入 processName：同一时刻冻结的进程名，用于状态提示和规则名草稿，可为空；
+    // - 处理：先调用 focusProcessProtectTab 切到进程保护页，再把匹配方式设为 PID、
+    //   把 PID 填进“受保护目标”输入框，状态行提示用户确认后点“添加规则”和“应用到驱动”；
+    // - 返回：无；只预填草稿，绝不自动添加规则或下发驱动。
+    // - 调用方式：MainWindow::focusProcessProtectByCallback。
+    void focusProcessProtectTarget(quint32 processId, const QString& processName);
 
     // displayStateSummary：
     // - 输入：无；

@@ -1454,10 +1454,45 @@ void DriverDock::initializeModuleCrossViewTab()
     m_moduleCrossViewToolLayout->setContentsMargins(0, 0, 0, 0);
     m_moduleCrossViewToolLayout->setSpacing(6);
 
+    // 本页自己的对比目标：名称与基址至少填一项，刷新只读这两个输入框，与完整性页输入框互不覆盖。
+    m_moduleCrossViewDriverNameEdit = new QLineEdit(m_moduleCrossViewPage);
+    m_moduleCrossViewDriverNameEdit->setPlaceholderText(
+        driverText("driver.cross_view.form.driver_name.placeholder", QStringLiteral("驱动名，如 \\Driver\\Name")));
+    m_moduleCrossViewDriverNameEdit->setToolTip(
+        driverText(
+            "driver.cross_view.form.driver_name.tooltip",
+            QStringLiteral("要对比的驱动对象名。驱动名和模块基址至少填写一项。")));
+    m_moduleCrossViewModuleBaseEdit = new QLineEdit(m_moduleCrossViewPage);
+    m_moduleCrossViewModuleBaseEdit->setPlaceholderText(
+        driverText("driver.cross_view.form.module_base.placeholder", QStringLiteral("十六进制基址")));
+    // 基址解析规则与完整性页相同，沿用同一条悬停说明。
+    m_moduleCrossViewModuleBaseEdit->setToolTip(
+        driverText(
+            "driver.integrity.form.module_base.tooltip",
+            QStringLiteral("模块基址，按十六进制解析，可以不写 0x。")));
+    m_moduleCrossViewModuleBaseEdit->setMaximumWidth(150);
+    // 与完整性页相同：名称与基址是独立参数输入，不能继承透明工具带而失去边界。
+    ks::ui::StyleStandaloneInput(m_moduleCrossViewDriverNameEdit);
+    ks::ui::StyleStandaloneInput(m_moduleCrossViewModuleBaseEdit);
+
+    // 填入按钮与完整性页“填充”按钮同图标、同取目标规则，只填写不查询。
+    m_moduleCrossViewFillFromSelectionButton = new QPushButton(
+        QIcon(QStringLiteral(":/Icon/process_details.svg")), QString(), m_moduleCrossViewPage);
+    KswordTheme::ApplyCompactIconButtonMetrics(m_moduleCrossViewFillFromSelectionButton);
+    ks::ui::ApplyFlatButtonTheme(m_moduleCrossViewFillFromSelectionButton,
+        ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
+    m_moduleCrossViewFillFromSelectionButton->setToolTip(
+        driverText(
+            "driver.integrity.form.fill.tooltip",
+            QStringLiteral("按最近选中的驱动服务或内核模块填入名称和基址")));
+
     m_moduleCrossViewRefreshButton = new QPushButton(m_moduleCrossViewPage);
     m_moduleCrossViewRefreshButton->setIcon(QIcon(":/Icon/process_refresh.svg"));
+    // 刷新读取本页填写的目标；两页共用一份结果，完整性页表格会一起更新。
     m_moduleCrossViewRefreshButton->setToolTip(
-        driverText("driver.cross_view.refresh.tooltip", QStringLiteral("刷新 Driver Integrity 并重建模块 Cross-View")));
+        driverText(
+            "driver.cross_view.refresh.target_tooltip",
+            QStringLiteral("按本页的驱动名或模块基址重新查询，完整性页的结果会一起更新。")));
     KswordTheme::ApplyCompactIconButtonMetrics(m_moduleCrossViewRefreshButton);
     // Cross-View 证据重建入口仍走原连接，仅明确工具按钮的状态样式所有权。
     ks::ui::ApplyFlatButtonTheme(m_moduleCrossViewRefreshButton,
@@ -1468,6 +1503,10 @@ void DriverDock::initializeModuleCrossViewTab()
         m_moduleCrossViewPage);
     m_moduleCrossViewStatusLabel->setWordWrap(true);
 
+    // 工具行按“目标 → 填入 → 刷新 → 状态”排列，与完整性页工具行顺序一致。
+    m_moduleCrossViewToolLayout->addWidget(m_moduleCrossViewDriverNameEdit, 1);
+    m_moduleCrossViewToolLayout->addWidget(m_moduleCrossViewModuleBaseEdit);
+    m_moduleCrossViewToolLayout->addWidget(m_moduleCrossViewFillFromSelectionButton);
     m_moduleCrossViewToolLayout->addWidget(m_moduleCrossViewRefreshButton);
     m_moduleCrossViewToolLayout->addWidget(m_moduleCrossViewStatusLabel, 1);
     ks::ui::NormalizeToolbarRow(m_moduleCrossViewToolLayout);
@@ -1491,6 +1530,17 @@ void DriverDock::initializeModuleCrossViewTab()
 
     addNavigationPage(m_tabWidget,m_moduleCrossViewPage,"module_cross_view",QIcon(":/Icon/process_list.svg"));
     rebuildModuleCrossViewTable();
+
+    // 每次显示本页时：本页目标为空而完整性页已填写，就带入完整性页的目标，只填写不查询。
+    // 复用对象页的显示观察器（只在本页收到 Show 时回调，不扫描其它控件）。
+    const QPointer<DriverDock> guardCrossView(this);
+    new DriverObjectEvidenceShowObserver(m_moduleCrossViewPage, [guardCrossView]()
+        {
+            if (guardCrossView != nullptr)
+            {
+                guardCrossView->prefillModuleCrossViewTargetFromIntegrity();
+            }
+        });
 }
 
 void DriverDock::initializeConnections()
@@ -1674,10 +1724,21 @@ void DriverDock::initializeConnections()
     // 证据投影页：只读刷新和表内选择，不触发任何修复动作。
     connect(m_moduleCrossViewRefreshButton, &QPushButton::clicked, this, [this]()
         {
-            refreshDriverIntegrityAsync(false);
+            // 读取 Cross-View 页自己的名称框和基址框，输入问题写在本页状态栏。
+            refreshDriverIntegrityAsync(false, true);
+        });
+    connect(m_moduleCrossViewFillFromSelectionButton, &QPushButton::clicked, this, [this]()
+        {
+            // 按最近一次选择的驱动服务或内核模块填入本页目标，留在本页且不查询。
+            fillModuleCrossViewTargetFromSelection();
         });
     connect(m_moduleCrossViewTable, &QTableWidget::currentCellChanged, this, [this](int, int, int, int)
         {
+            // 状态栏正在说明问题或写明了结果对应的驱动时，选中行不改写这段文字。
+            if (m_moduleCrossViewStatusHoldsProblem || !m_driverIntegrityResultTarget.isEmpty())
+            {
+                return;
+            }
             if (m_moduleCrossViewStatusLabel != nullptr && m_moduleCrossViewTable != nullptr)
             {
                 m_moduleCrossViewStatusLabel->setText(
