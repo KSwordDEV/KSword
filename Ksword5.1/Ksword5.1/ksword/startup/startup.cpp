@@ -3,6 +3,7 @@
 #include "startup_internal.h"
 
 #include "../string/string.h"
+#include "../process/process.h" // IsFileSignedByTrustedCatalog：无嵌入签名时按系统签名目录复核。
 #include "../../../../shared/usermode/KswordArkServiceMode.h"
 #include "../../../../shared/usermode/ServiceDeleteAccess.h"
 
@@ -456,8 +457,13 @@ namespace ks::startup::detail
             return ks::startup::StartupSignatureState::Trusted;
         }
         // 与进程列表签名列同一分类：这两类结果表示文件本身没有可校验的嵌入签名。
+        // 此时再查系统签名目录，只靠目录签名的系统文件按“受信任”处理。
         if (result == TRUST_E_NOSIGNATURE || result == TRUST_E_SUBJECT_FORM_UNKNOWN)
         {
+            if (ks::process::IsFileSignedByTrustedCatalog(filePathText))
+            {
+                return ks::startup::StartupSignatureState::Trusted;
+            }
             return ks::startup::StartupSignatureState::Unsigned;
         }
         return ks::startup::StartupSignatureState::Untrusted;
