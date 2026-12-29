@@ -4866,7 +4866,7 @@ void ProcessDetailWindow::initializeThreadTab()
         const std::uint32_t disassembleThreadId = selectedThreadAffinityTarget != nullptr
             ? selectedThreadAffinityTarget->threadId
             : 0U; // disassembleThreadId：线程 TID，只用于来源说明。
-        // 线程属于本窗口绑定的进程时带上进程创建时间防 PID 复用；否则传 0 由主窗口按 PID 现查。
+        // 线程属于本窗口绑定的进程时带上进程创建时间防 PID 复用；否则传 0，用户态地址不跳转。
         const std::uint64_t disassembleOwnerCreationTime =
             (disassembleOwnerPid != 0U && disassembleOwnerPid == m_baseRecord.pid)
                 ? m_baseRecord.creationTime100ns

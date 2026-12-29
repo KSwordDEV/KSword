@@ -2027,7 +2027,7 @@ void ProcessDock::showThreadTableContextMenu(const QPoint& localPosition)
         clickedThreadRecord != nullptr ? clickedThreadRecord->threadId : 0U; // disassembleThreadId：线程 TID，只用于来源说明。
     const std::uint64_t disassembleThreadCreateTime =
         clickedThreadRecord != nullptr ? clickedThreadRecord->createTime100ns : 0ULL; // disassembleThreadCreateTime：线程创建时间，用于排除同 PID 的旧进程。
-    std::uint64_t disassembleOwnerCreationTime = 0ULL; // disassembleOwnerCreationTime：所属进程创建时间，查不到时为 0，由主窗口按 PID 现查。
+    std::uint64_t disassembleOwnerCreationTime = 0ULL; // disassembleOwnerCreationTime：所属进程创建时间，查不到时为 0，此时用户态地址不跳转。
     // 从进程缓存里找同 PID、仍存活、且早于线程创建的进程实例，拿它的创建时间防止 PID 复用。
     for (const auto& cachePair : m_cacheByIdentity)
     {

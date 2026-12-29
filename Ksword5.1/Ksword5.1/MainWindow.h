@@ -198,7 +198,7 @@ public slots:
     // openProcessAddressInWorkbench 作用：
     // - 让“内存”Dock 附加目标进程，并在内存工作台定位到用户态地址；
     // - 供调用栈、线程表的“反汇编此处”调用。
-    // 入参 pid：目标 PID；creationTime100ns：进程创建时间，0 表示按 PID 现查；address：用户态地址。
+    // 入参 pid：目标 PID；creationTime100ns：进程创建时间，为 0 时拒绝跳转（防止 PID 复用）；address：用户态地址。
     void openProcessAddressInWorkbench(quint32 pid, quint64 creationTime100ns, quint64 address);
 
     // focusDriverKernelModule 作用：

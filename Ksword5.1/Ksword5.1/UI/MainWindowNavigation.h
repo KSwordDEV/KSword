@@ -39,7 +39,7 @@ namespace ks::ui
     // RequestOpenProcessAddressInWorkbench：
     // - 作用：让“内存”Dock 附加目标进程，并在内存工作台定位到用户态地址；
     // - 入参 pid：目标进程 PID；
-    // - 入参 creationTime100ns：进程创建时间；传 0 时由主窗口按 PID 现查，用于防止 PID 复用；
+    // - 入参 creationTime100ns：进程创建时间，用于防止 PID 复用；传 0 时主窗口拒绝跳转；
     // - 入参 address：要查看的用户态地址；
     // - 返回：是否已排队跳转请求。
     bool RequestOpenProcessAddressInWorkbench(
