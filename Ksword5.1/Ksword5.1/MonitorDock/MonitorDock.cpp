@@ -30,6 +30,7 @@
 // 监控页实现：包含 WMI/ETW 两个标签页，所有重活走异步线程。
 #include "../OnlineScan/SandboxUploadActions.h"
 #include "../ProcessDock/ProcessDetailWindow.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../theme.h"
 
 #include <QApplication>
@@ -14129,6 +14130,35 @@ void MonitorDock::showEtwEventContextMenu(const QPoint& position)
             };
         });
 
+    // etwJumpFilePath / etwJumpRegistryPath：本行事件涉及的文件与注册表键，弹出菜单前一次取好；
+    // 表格模型直接包着 m_etwCapturedRows，显示行号就是缓存下标。取不到时对应菜单项置灰。
+    QString etwJumpFilePath;
+    QString etwJumpRegistryPath;
+    if (row >= 0 && static_cast<std::size_t>(row) < m_etwCapturedRows.size())
+    {
+        // capturedRow：右键所在行的已解码事件，文件、映像、注册表字段在采集时已经提取好。
+        const EtwCapturedEventRow& capturedRow = m_etwCapturedRows[static_cast<std::size_t>(row)];
+        // 文件：优先取事件里的文件路径，其次取映像路径（映像加载、进程创建事件）。
+        etwJumpFilePath = ks::monitor::ResultJumpFilePath(capturedRow.filePathText);
+        if (etwJumpFilePath.isEmpty())
+        {
+            etwJumpFilePath = ks::monitor::ResultJumpFilePath(capturedRow.imagePathText);
+        }
+        // 注册表：只认注册表类事件的键路径；其它类别的 objectname/path 字段多半是文件或对象名。
+        if (capturedRow.resourceTypeText == QStringLiteral("注册表"))
+        {
+            etwJumpRegistryPath = ks::monitor::ResultJumpRegistryKeyPath(capturedRow.registryKeyPathText);
+        }
+    }
+    menu.addSeparator();
+    // gotoFileAction / gotoRegistryAction：追加在菜单末尾的两个跳转项，本行没有对应目标时置灰。
+    QAction* gotoFileAction = menu.addAction(
+        QIcon(":/Icon/process_details.svg"),
+        ks::i18n::sourceText(QStringLiteral("转到文件")));
+    gotoFileAction->setEnabled(!etwJumpFilePath.isEmpty());
+    QAction* gotoRegistryAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("转到注册表")));
+    gotoRegistryAction->setEnabled(!etwJumpRegistryPath.isEmpty());
+
     QAction* action = menu.exec(m_etwEventTable->viewport()->mapToGlobal(position));
     if (action == nullptr)
     {
@@ -14136,6 +14166,28 @@ void MonitorDock::showEtwEventContextMenu(const QPoint& position)
         dbg << event
             << "[MonitorDock] ETW事件右键菜单取消。"
             << eol;
+        return;
+    }
+
+    // 跳转动作：打开文件详情或定位注册表键，跳转本身由主窗口异步完成。
+    if (action == gotoFileAction)
+    {
+        kLogEvent event;
+        info << event
+            << "[MonitorDock] ETW事件右键操作：转到文件, path="
+            << etwJumpFilePath.toStdString()
+            << eol;
+        ks::ui::RequestOpenFileDetailByPath(etwJumpFilePath);
+        return;
+    }
+    if (action == gotoRegistryAction)
+    {
+        kLogEvent event;
+        info << event
+            << "[MonitorDock] ETW事件右键操作：转到注册表, key="
+            << etwJumpRegistryPath.toStdString()
+            << eol;
+        ks::ui::RequestFocusRegistryPath(etwJumpRegistryPath);
         return;
     }
 

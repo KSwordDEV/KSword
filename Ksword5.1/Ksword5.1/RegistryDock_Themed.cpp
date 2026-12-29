@@ -943,6 +943,12 @@ void RegistryDock::updateStatusBar(const QString& message)
     m_summaryStatusLabel->setToolTip(m_summaryStatusLabel->text());
 }
 
+void RegistryDock::focusRegistryPath(const QString& registryPath)
+{
+    // 跳转请求来自其它页面，记入历史，用户可以用“后退”回到原来浏览的位置。
+    navigateToPath(registryPath, true);
+}
+
 void RegistryDock::navigateToPath(const QString& path, bool recordHistory)
 {
     {

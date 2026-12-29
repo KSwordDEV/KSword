@@ -354,6 +354,20 @@ ks::ui::PageNavigationCatalog DriverDock::navigationCatalog(const DriverDock* ex
     return result;
 }
 
+void DriverDock::focusKernelModuleByText(const QString& moduleText)
+{
+    // 先切到“内核模块”页；该页不存在或不可见时不再写过滤框，避免改到看不见的状态。
+    if (activateNavigationDescriptor(QStringLiteral("kernel_modules")) == nullptr)
+    {
+        return;
+    }
+    // 过滤框的 textChanged 已连接到 queueDriverTableFilter，写入后表格会自动过滤。
+    if (m_moduleFilterEdit != nullptr)
+    {
+        m_moduleFilterEdit->setText(moduleText.trimmed());
+    }
+}
+
 QWidget* DriverDock::activateNavigationDescriptor(const QString& id)
 {
     const auto allowed=[this,&id]() {

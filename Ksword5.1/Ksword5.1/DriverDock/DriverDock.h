@@ -87,6 +87,12 @@ public:
     static ks::ui::PageNavigationCatalog navigationCatalog(const DriverDock* existing = nullptr);
     QWidget* activateNavigationDescriptor(const QString& id);
 
+    // focusKernelModuleByText：
+    // - 作用：供其它页面跳转使用，切到“内核模块”页并把模块名填进过滤框；
+    // - 调用方式：MainWindow::focusDriverKernelModule 转调；
+    // - 入参 moduleText：模块文件名（例如 xxx.sys），作为过滤词；
+    // - 返回：无；过滤框的 textChanged 会排队刷新表格过滤。
+    void focusKernelModuleByText(const QString& moduleText);
     // ModuleSignatureVerdict：
     // - 作用：供首页体检复用的驱动签名结论，不暴露页面内部的证据结构；
     // - Trusted：嵌入签名或系统目录签名可信；Invalid：签名无效；

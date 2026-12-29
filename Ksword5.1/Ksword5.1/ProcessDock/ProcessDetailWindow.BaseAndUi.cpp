@@ -4827,9 +4827,48 @@ void ProcessDetailWindow::initializeThreadTab()
             uploadVirusTotalAction->setEnabled(m_threadInspectTable->currentRow() >= 0);
         }
 
+        // ======== 反汇编起始地址 ========
+        // 菜单弹出前冻结当前行的起始地址与线程身份，菜单期间线程表刷新不会改变本次动作目标。
+        // 优先使用 Win32StartAddress（用户线程真正的入口函数），为 0 时退回 StartAddress。
+        const std::uint64_t disassembleStartAddress = selectedThreadAffinityTarget == nullptr
+            ? 0ULL
+            : (selectedThreadAffinityTarget->win32StartAddress != 0ULL
+                ? selectedThreadAffinityTarget->win32StartAddress
+                : selectedThreadAffinityTarget->startAddress); // disassembleStartAddress：要反汇编的线程起始地址。
+        const std::uint32_t disassembleOwnerPid = selectedThreadAffinityTarget != nullptr
+            ? selectedThreadAffinityTarget->processId
+            : 0U; // disassembleOwnerPid：线程所属进程 PID。
+        const std::uint32_t disassembleThreadId = selectedThreadAffinityTarget != nullptr
+            ? selectedThreadAffinityTarget->threadId
+            : 0U; // disassembleThreadId：线程 TID，只用于来源说明。
+        // 线程属于本窗口绑定的进程时带上进程创建时间防 PID 复用；否则传 0 由主窗口按 PID 现查。
+        const std::uint64_t disassembleOwnerCreationTime =
+            (disassembleOwnerPid != 0U && disassembleOwnerPid == m_baseRecord.pid)
+                ? m_baseRecord.creationTime100ns
+                : 0ULL; // disassembleOwnerCreationTime：所属进程创建时间。
+        menu.addSeparator();
+        QAction* disassembleStartAction = menu.addAction(
+            QIcon(QStringLiteral(":/Icon/memwb_tab_disasm.svg")),
+            ks::i18n::sourceText(QStringLiteral("反汇编起始地址")));
+        // 没有起始地址的行置灰，避免点了没反应。
+        disassembleStartAction->setEnabled(disassembleStartAddress != 0ULL);
+
         QAction* selectedAction = menu.exec(m_threadInspectTable->viewport()->mapToGlobal(localPosition));
         if (selectedAction == uploadVirusTotalAction)
         {
+            return;
+        }
+        if (selectedAction == disassembleStartAction)
+        {
+            // 内核地址打开内核反汇编窗口，用户态地址跳到内存工作台。
+            const QString sourceDescription = ks::i18n::sourceText(QStringLiteral("线程 %1 起始地址"))
+                .arg(disassembleThreadId); // sourceDescription：内核反汇编窗口的来源说明。
+            (void)OpenThreadCodeAddress(
+                this,
+                disassembleOwnerPid,
+                disassembleOwnerCreationTime,
+                disassembleStartAddress,
+                sourceDescription);
             return;
         }
         if (selectedAction == r0SuspendThreadAction)

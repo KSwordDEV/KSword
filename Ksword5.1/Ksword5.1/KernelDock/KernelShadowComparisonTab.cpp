@@ -6,6 +6,8 @@
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/KernelDisassemblyDialog.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ToolbarMetrics.h"
@@ -17,6 +19,7 @@
 #include "../theme.h"
 
 #include <QAbstractItemView>
+#include <QAction>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -24,7 +27,9 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMetaObject>
+#include <QPoint>
 #include <QPointer>
 #include <QPushButton>
 #include <QShowEvent>
@@ -266,6 +271,13 @@ void KernelShadowComparisonTab::initializeUi()
             this, [this](bool) { applyFilter(); });
     connect(m_filterEdit, &QLineEdit::textChanged,
             this, [this](const QString&) { m_filterTimer->start(); });
+    // 结果行右键：反汇编此处 / 转到专项页；复制与导出由共享表格菜单补齐。
+    m_resultTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_resultTable, &QTableWidget::customContextMenuRequested,
+            this, [this](const QPoint& position) { showResultContextMenu(position); });
+    // 双击结果行：有内核地址时直接打开只读反汇编。
+    connect(m_resultTable, &QTableWidget::cellDoubleClicked,
+            this, [this](int row, int) { openDisassemblyForRow(row); });
 }
 
 // ----------------------------------------------------------------
@@ -346,6 +358,8 @@ void KernelShadowComparisonTab::startComparison()
                     isShadow, before, after);
                 entry.moduleName = QString::fromStdString(owner.moduleName);
                 entry.ownership = owner.ownership;
+                // 记录本条来自哪张服务表，跳转专项页时不读扫描后可能已改动的下拉框。
+                entry.shadow = isShadow;
                 results.push_back(std::move(entry));
             }
         }
@@ -536,6 +550,106 @@ void KernelShadowComparisonTab::applyFilter(const bool allowDeferred)
         m_unfilteredSelection = QPersistentModelIndex();
     }
     m_filterActive = active;
+}
+
+// ----------------------------------------------------------------
+// 结果行跳转：右键菜单与双击（只读查看与页面切换，不改任何数据）
+// ----------------------------------------------------------------
+
+// buildRowJumpPlan：冻结一行的跳转信息。
+// 第 0 列 UserRole 保存 m_entries 下标；新扫描结果可能已写入 m_entries
+// 而表格重建仍在延后，所以再用“函数名”“当前地址”两列的显示文字核对是否仍是同一条。
+KernelShadowComparisonTab::RowJumpPlan KernelShadowComparisonTab::buildRowJumpPlan(const int tableRow) const
+{
+    RowJumpPlan plan;
+    if (tableRow < 0 || tableRow >= m_resultTable->rowCount())
+    {
+        return plan;
+    }
+    // indexItem：保存数据下标的第 0 列；nameItem / addressItem：用于一致性核对。
+    const QTableWidgetItem* indexItem = m_resultTable->item(tableRow, ColIndex);
+    const QTableWidgetItem* nameItem = m_resultTable->item(tableRow, ColServiceName);
+    const QTableWidgetItem* addressItem = m_resultTable->item(tableRow, ColAddress);
+    if (indexItem == nullptr || nameItem == nullptr || addressItem == nullptr)
+    {
+        return plan;
+    }
+    // sourceIndex：该行在 m_entries 中的下标。
+    const std::size_t sourceIndex = static_cast<std::size_t>(indexItem->data(Qt::UserRole).toULongLong());
+    if (sourceIndex >= m_entries.size())
+    {
+        return plan;
+    }
+    const CompareEntry& entry = m_entries[sourceIndex];
+    if (nameItem->text() != entry.serviceName
+        || addressItem->text() != hex64(entry.serviceRoutineAddress))
+    {
+        return plan;
+    }
+
+    // 核对通过：地址取“当前地址”列，专项页按本条来源的服务表决定。
+    plan.rowValid = true;
+    plan.address = entry.serviceRoutineAddress;
+    plan.canDisassemble = ks::ui::IsKernelAddress(entry.serviceRoutineAddress);
+    plan.pageId = entry.shadow ? QStringLiteral("io.shadow") : QStringLiteral("io.ssdt");
+    // tableName：来源服务表名，与下拉框选项写法一致。
+    const QString tableName = entry.shadow ? QStringLiteral("ShadowSSDT") : QStringLiteral("SSDT");
+    plan.sourceDescription = QStringLiteral("%1 #%2 %3")
+        .arg(tableName, QString::number(entry.serviceIndex), entry.serviceName);
+    return plan;
+}
+
+// showResultContextMenu：比较结果表右键菜单。
+// 由 customContextMenuRequested 调用；共享表格菜单在显示时追加复制单元格、复制行与导出。
+void KernelShadowComparisonTab::showResultContextMenu(const QPoint& position)
+{
+    // clickedIndex：右键命中的单元格；点在空白处时无效，不回退到旧选中行。
+    const QModelIndex clickedIndex = m_resultTable->indexAt(position);
+    // plan：菜单弹出前冻结的跳转信息，菜单关闭后只读它。
+    const RowJumpPlan plan = buildRowJumpPlan(clickedIndex.isValid() ? clickedIndex.row() : -1);
+    // canJumpPage：命中有效行即可跳转，SSDT 与 ShadowSSDT 都有专项页。
+    const bool canJumpPage = plan.rowValid && !plan.pageId.isEmpty();
+
+    // 菜单显式使用共享不透明主题样式，深浅主题下都有实底。
+    QMenu menu(this);
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    menu.setToolTipsVisible(true);
+    // disassembleAction：只读打开该服务例程地址的反汇编窗口。
+    QAction* disassembleAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("反汇编此处")));
+    disassembleAction->setEnabled(plan.canDisassemble);
+    // pageAction：切到 I/O 管理下对应的服务表页。
+    QAction* pageAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("转到专项页")));
+    pageAction->setEnabled(canJumpPage);
+    // 命中了行却没有内核地址时，用悬停说明写清原因。
+    if (plan.rowValid && !plan.canDisassemble)
+    {
+        disassembleAction->setToolTip(ks::i18n::sourceText(QStringLiteral("此行没有可查看的内核地址")));
+    }
+
+    // selectedAction：用户选中的动作；共享复制动作自带处理，这里只响应本页两项。
+    const QAction* selectedAction = menu.exec(m_resultTable->viewport()->mapToGlobal(position));
+    if (selectedAction == disassembleAction && plan.canDisassemble)
+    {
+        ks::ui::KernelDisassemblyDialog::openKernelAddress(this, plan.address, plan.sourceDescription);
+    }
+    else if (selectedAction == pageAction && canJumpPage)
+    {
+        // 跳转异步完成；找不到主窗口时由导航入口自己记日志，本页状态保持不变。
+        ks::ui::RequestFocusRegisteredPage(QStringLiteral("kernel"), plan.pageId);
+    }
+}
+
+// openDisassemblyForRow：双击结果行时打开只读反汇编。
+// 由 cellDoubleClicked 调用；没有内核地址的行静默忽略，双击不产生其它副作用。
+void KernelShadowComparisonTab::openDisassemblyForRow(const int tableRow)
+{
+    // plan：被双击行的跳转信息。
+    const RowJumpPlan plan = buildRowJumpPlan(tableRow);
+    if (!plan.canDisassemble)
+    {
+        return;
+    }
+    ks::ui::KernelDisassemblyDialog::openKernelAddress(this, plan.address, plan.sourceDescription);
 }
 
 

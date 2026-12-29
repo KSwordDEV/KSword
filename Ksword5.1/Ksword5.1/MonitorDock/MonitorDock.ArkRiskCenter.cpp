@@ -15,6 +15,8 @@
 #include "../UI/TableColumnAutoFit.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/DetailLayoutRegistry.h"
+#include "../UI/KernelDisassemblyDialog.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../ksword/process/process.h"
 #include "../theme.h"
 
@@ -235,12 +237,59 @@ namespace
         QApplication::clipboard()->setText(fields.join(QChar('\t')));
     }
 
+    // ArkRiskJumpPlan：
+    // - 作用：一行风险记录在右键菜单和双击里能去的下一步，在弹出菜单前一次算好；
+    // - 调用方式：buildArkRiskJumpPlan 生成，菜单与双击处理只读不写；
+    // - 字段为空或为 0 表示这一行没有对应的跳转目标。
+    struct ArkRiskJumpPlan final
+    {
+        std::uint64_t codeAddress = 0U; // codeAddress：可反汇编的内核地址；0 表示这一行没有。
+        QString addressLabel;           // addressLabel：反汇编窗口里说明地址来自哪条风险记录。
+        QString moduleText;             // moduleText：所属模块名或路径，作为驱动页过滤词；空表示没有。
+        QString sourceDockKey;          // sourceDockKey：来源页所在 Dock 的布局键；空表示没有来源页。
+        QString sourcePageId;           // sourcePageId：来源页在页面目录里的 id。
+        bool processRow = false;        // processRow：这一行是否指向某个进程，口径与“转到进程详细信息”一致。
+
+        // hasAnyTarget：
+        // - 作用：判断三个跳转目标里是否至少有一个；
+        // - 返回：有任一目标时为 true，菜单据此决定要不要加分隔线。
+        bool hasAnyTarget() const
+        {
+            return codeAddress != 0U || !moduleText.isEmpty() || !sourcePageId.isEmpty();
+        }
+    };
+
+    // buildArkRiskJumpPlan：
+    // - 作用：按风险表的显示行读出该行的来源、代码地址与所属模块，换算成跳转目标；
+    // - 调用方式：右键菜单弹出前、双击时各调用一次；定义在 ArkRiskSnapshotModel 之后；
+    // - 入参 table：风险中心结果表；入参 row：显示行号；
+    // - 返回：跳转目标；行号无效时返回全空的计划。
+    ArkRiskJumpPlan buildArkRiskJumpPlan(const QTableView* table, int row);
+
+    // openArkRiskJumpDisassembly：
+    // - 作用：在内核反汇编窗口里打开计划中的地址；
+    // - 调用方式：右键“反汇编此处”和双击非进程行时调用；
+    // - 入参 parent：反汇编窗口的父控件；入参 plan：已算好的跳转目标；
+    // - 返回：无；计划里没有地址时直接返回。
+    void openArkRiskJumpDisassembly(QWidget* parent, const ArkRiskJumpPlan& plan)
+    {
+        if (plan.codeAddress == 0U)
+        {
+            return;
+        }
+        ks::ui::KernelDisassemblyDialog::openKernelAddress(
+            parent,
+            plan.codeAddress,
+            plan.addressLabel);
+    }
+
     void installArkRiskTableCopyMenu(MonitorDock* dock, QTableView* table)
     {
         // 输入：风险中心所属 Dock 与结果表格。
         // 处理：安装“复制当前行”和“转到进程详细信息”的右键菜单；右键点击行时同步当前单元格。
         //       跳转本身交给 MonitorDock::navigateToProcessDetailFromArkRiskRow，因为
         //       F-09/F-12 的判据需要读 Dock 的快照缓存（证据 id 反查），菜单这层拿不到。
+        //       之后按行追加“反汇编此处 / 在驱动页定位模块 / 转到来源页”，并安装双击跳转。
         // 返回：无返回值；不触发任何审计动作或系统修改。
         if (dock == nullptr || table == nullptr)
         {
@@ -282,6 +331,33 @@ namespace
             // 说明也由判据给。菜单这层提前灰掉只会让用户不知道为什么不能跳。
             openProcessAction->setEnabled(processId != 0U);
 
+            // jumpPlan：本行反汇编、定位模块、来源页三个目标，弹出菜单前一次算好，
+            // 菜单打开期间快照被替换也不影响已显示的选项。
+            const ArkRiskJumpPlan jumpPlan = buildArkRiskJumpPlan(table, table->currentIndex().row());
+            // disassembleAction / locateModuleAction / openSourcePageAction：三个跳转动作，
+            // 只在本行确有对应数据时才创建；保持空指针时不参与下面的比较。
+            QAction* disassembleAction = nullptr;
+            QAction* locateModuleAction = nullptr;
+            QAction* openSourcePageAction = nullptr;
+            if (jumpPlan.hasAnyTarget())
+            {
+                menu.addSeparator();
+            }
+            if (jumpPlan.codeAddress != 0U)
+            {
+                disassembleAction = menu.addAction(
+                    QIcon(QStringLiteral(":/Icon/memwb_tab_disasm.svg")),
+                    ks::i18n::sourceText(QStringLiteral("反汇编此处")));
+            }
+            if (!jumpPlan.moduleText.isEmpty())
+            {
+                locateModuleAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("在驱动页定位模块")));
+            }
+            if (!jumpPlan.sourcePageId.isEmpty())
+            {
+                openSourcePageAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("转到来源页")));
+            }
+
             const int currentRow = table->currentIndex().row();
             const QAction* selectedAction = menu.exec(table->viewport()->mapToGlobal(localPosition));
             if (selectedAction == copyRowAction)
@@ -291,6 +367,53 @@ namespace
             else if (selectedAction == openProcessAction && guardDock != nullptr)
             {
                 guardDock->navigateToProcessDetailFromArkRiskRow(currentRow);
+            }
+            // 取消菜单时 selectedAction 为空，必须先排除，否则会和未创建的跳转动作相等。
+            else if (selectedAction == nullptr)
+            {
+                return;
+            }
+            else if (selectedAction == disassembleAction)
+            {
+                openArkRiskJumpDisassembly(table, jumpPlan);
+            }
+            else if (selectedAction == locateModuleAction)
+            {
+                ks::ui::RequestFocusDriverKernelModule(jumpPlan.moduleText);
+            }
+            else if (selectedAction == openSourcePageAction)
+            {
+                ks::ui::RequestFocusRegisteredPage(jumpPlan.sourceDockKey, jumpPlan.sourcePageId);
+            }
+        });
+
+        // 双击：指向进程的行与“转到进程详细信息”走同一条判据；
+        // 其它行有内核地址就反汇编，没有地址时在驱动页定位所属模块，两者都没有则不动作。
+        QObject::connect(table, &QTableView::doubleClicked, table, [guardDock, table](const QModelIndex& index) {
+            if (!index.isValid())
+            {
+                return;
+            }
+
+            // jumpPlan：双击这一行的跳转目标，processRow 与右键菜单读的是同一个 PID 字段。
+            const ArkRiskJumpPlan jumpPlan = buildArkRiskJumpPlan(table, index.row());
+            if (jumpPlan.processRow)
+            {
+                if (guardDock != nullptr)
+                {
+                    guardDock->navigateToProcessDetailFromArkRiskRow(index.row());
+                }
+                return;
+            }
+
+            // 非进程行：反汇编优先，其次定位模块。
+            if (jumpPlan.codeAddress != 0U)
+            {
+                openArkRiskJumpDisassembly(table, jumpPlan);
+            }
+            else if (!jumpPlan.moduleText.isEmpty())
+            {
+                ks::ui::RequestFocusDriverKernelModule(jumpPlan.moduleText);
             }
         });
     }
@@ -907,6 +1030,153 @@ namespace
         std::shared_ptr<const std::vector<std::size_t>> m_indexes;
         bool m_publishing = false;
     };
+
+    // parseArkRiskHexField：
+    // - 作用：从风险记录的结构化证据里读出一个十六进制地址字段；
+    // - 调用方式：buildArkRiskJumpPlan 按来源挑字段时调用；
+    // - 入参 payload：风险记录的 payload；入参 key：字段名，例如 targetAddress；
+    // - 返回：解析出的地址；字段不存在或不是合法十六进制时返回 0。
+    std::uint64_t parseArkRiskHexField(const QJsonObject& payload, const QString& key)
+    {
+        // hexText：hex64 生成的文本整串大写，前缀是 0X，这里大小写都接受。
+        QString hexText = payload.value(key).toString().trimmed();
+        if (hexText.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive))
+        {
+            hexText = hexText.mid(2);
+        }
+
+        // parseOk：十六进制解析是否成功；失败时按“没有地址”处理。
+        bool parseOk = false;
+        // value：解析出的 64 位地址值。
+        const qulonglong value = hexText.toULongLong(&parseOk, 16);
+        return parseOk ? static_cast<std::uint64_t>(value) : 0U;
+    }
+
+    // arkRiskModuleTextUsable：
+    // - 作用：排除驱动用来占位的模块名，避免拿“NonModule”这类文字去驱动页过滤出空表；
+    // - 调用方式：buildArkRiskJumpPlan 填写 moduleText 前调用；
+    // - 入参 moduleText：payload 里的模块名或路径；
+    // - 返回：可以作为驱动页过滤词时为 true。
+    bool arkRiskModuleTextUsable(const QString& moduleText)
+    {
+        // trimmedText：去掉首尾空白后的模块文字。
+        const QString trimmedText = moduleText.trimmed();
+        if (trimmedText.isEmpty())
+        {
+            return false;
+        }
+
+        // 内存证据对非模块区域写 NonModule / BigPool，其它来源解析不到时可能留下这几种占位。
+        for (const QString& placeholder : {
+            QStringLiteral("NonModule"), QStringLiteral("BigPool"), QStringLiteral("-"),
+            QStringLiteral("<unknown>"), QStringLiteral("unknown")})
+        {
+            if (trimmedText.compare(placeholder, Qt::CaseInsensitive) == 0)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    ArkRiskJumpPlan buildArkRiskJumpPlan(const QTableView* table, const int row)
+    {
+        // plan：返回给菜单和双击的跳转目标，默认全空。
+        ArkRiskJumpPlan plan;
+        if (table == nullptr)
+        {
+            return plan;
+        }
+
+        // model：风险表直接挂 ArkRiskSnapshotModel，没有代理，显示行号就是模型行号。
+        const auto* model = static_cast<const ArkRiskSnapshotModel*>(table->model());
+        // entry：显示行对应的风险记录，指向当前已发布快照里的条目。
+        const MonitorDock::ArkRiskCenterEntry* entry = model != nullptr ? model->entryAt(row) : nullptr;
+        if (entry == nullptr)
+        {
+            return plan;
+        }
+        plan.processRow = entry->processId != 0U;
+
+        // source：采集时写入的来源名（未翻译的固定英文），按它决定读哪些字段、去哪个来源页。
+        const QString& source = entry->sourceName;
+        // addressKey / fallbackAddressKey / moduleKey：本来源存放代码地址与所属模块的 payload 字段名。
+        QString addressKey;
+        QString fallbackAddressKey;
+        QString moduleKey;
+        if (source == QStringLiteral("Memory Evidence"))
+        {
+            addressKey = QStringLiteral("virtualAddress");
+            moduleKey = QStringLiteral("ownerName");
+        }
+        else if (source == QStringLiteral("Driver Integrity") || source == QStringLiteral("CPU Integrity"))
+        {
+            // objectAddress 是驱动对象本身，不是代码；反汇编取被指向的 targetAddress。
+            addressKey = QStringLiteral("targetAddress");
+            moduleKey = QStringLiteral("ownerModule");
+            plan.sourceDockKey = QStringLiteral("driver");
+            plan.sourcePageId = QStringLiteral("integrity");
+        }
+        else if (source == QStringLiteral("Inline Hook"))
+        {
+            // 反汇编被改写的函数入口，能直接看到跳转指令；函数地址缺失时退到跳转目标。
+            addressKey = QStringLiteral("functionAddress");
+            fallbackAddressKey = QStringLiteral("targetAddress");
+            moduleKey = QStringLiteral("moduleName");
+            plan.sourceDockKey = QStringLiteral("kernel");
+            plan.sourcePageId = QStringLiteral("audit.inline");
+        }
+        else if (source == QStringLiteral("IAT/EAT Hook"))
+        {
+            // thunkAddress 是指针槽（数据），反汇编取它当前指向的代码。
+            addressKey = QStringLiteral("currentTarget");
+            moduleKey = QStringLiteral("moduleName");
+            plan.sourceDockKey = QStringLiteral("kernel");
+            plan.sourcePageId = QStringLiteral("audit.iat");
+        }
+        else if (source == QStringLiteral("Callback"))
+        {
+            addressKey = QStringLiteral("callbackAddress");
+            moduleKey = QStringLiteral("modulePath");
+            plan.sourceDockKey = QStringLiteral("kernel");
+            plan.sourcePageId = QStringLiteral("audit.callbacks");
+        }
+        else if (source == QStringLiteral("Process Cross-View") || source == QStringLiteral("Thread Cross-View"))
+        {
+            // 交叉视图只带对象地址（EPROCESS / ETHREAD），不是代码，只提供来源页。
+            plan.sourceDockKey = QStringLiteral("process");
+            plan.sourcePageId = QStringLiteral("cross_view");
+        }
+        else if (source == QStringLiteral("Mutation Audit"))
+        {
+            // 写入审计没有对应的来源页，只提供被写入位置的反汇编。
+            addressKey = QStringLiteral("targetAddress");
+        }
+
+        // address：按主字段、备用字段的顺序取第一个非零地址；只接受内核半区地址。
+        std::uint64_t address = addressKey.isEmpty() ? 0U : parseArkRiskHexField(entry->payload, addressKey);
+        if (address == 0U && !fallbackAddressKey.isEmpty())
+        {
+            address = parseArkRiskHexField(entry->payload, fallbackAddressKey);
+        }
+        if (address != 0U && ks::ui::IsKernelAddress(address))
+        {
+            plan.codeAddress = address;
+            plan.addressLabel = QStringLiteral("%1 · %2").arg(source, entry->title);
+        }
+
+        // moduleText：占位文字不填，菜单里就不会出现“在驱动页定位模块”。
+        if (!moduleKey.isEmpty())
+        {
+            // moduleText：payload 里记录的模块名或完整路径。
+            const QString moduleText = entry->payload.value(moduleKey).toString().trimmed();
+            if (arkRiskModuleTextUsable(moduleText))
+            {
+                plan.moduleText = moduleText;
+            }
+        }
+        return plan;
+    }
 
     void addStatusEntry(std::vector<MonitorDock::ArkRiskCenterEntry>& entries, QStringList& statusLines, const QString& source, const QString& category, const bool ok, const bool unsupported, const ksword::ark::IoResult& io)
     {
