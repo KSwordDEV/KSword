@@ -26,6 +26,9 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+// 模块表列号、数据角色与 createReadOnlyItem 都定义在 driver_dock_internal 命名空间（DriverDock.Internal.h）。
+using namespace ksword::driver_dock_internal;
+
 namespace
 {
     // ModuleVerdictKind：内核模块判定类别。
