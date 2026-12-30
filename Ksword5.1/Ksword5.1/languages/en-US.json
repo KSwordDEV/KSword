@@ -11392,7 +11392,7 @@
     "Taskbar 正在运行（%1），点“切换形态”会按所选形态重启它。": "Taskbar is running (%1). Click “Switch style” to restart it in the selected style.",
     "Taskbar 示意图": "Taskbar illustration",
     "Windows 会弹出管理员确认。": "Windows will ask for administrator approval.",
-    "Windows 会弹出管理员确认（显示为 Windows PowerShell）。下次登录后以最高权限启动 %1。": "Windows will ask for administrator approval (shown as Windows PowerShell). %1 starts with the highest privileges at your next sign-in.",
+    "KSword 没有以管理员运行时，Windows 会弹出一次管理员确认。下次登录后以最高权限启动 %1。": "If KSword is not running as administrator, Windows asks for administrator approval once. %1 starts with the highest privileges at your next sign-in.",
     "[Taskbar 介绍] 启动 Taskbar：形态 %1，结果 %2": "[Taskbar intro] Start Taskbar: style %1, result %2",
     "[Taskbar 介绍] 自启操作：程序 %1，方式 %2，写入 %3，结果 %4，错误码 %5": "[Taskbar intro] Autostart change: program %1, method %2, write %3, result %4, error code %5",
     "ksMenuAutostartAction": "ksMenuAutostartAction",

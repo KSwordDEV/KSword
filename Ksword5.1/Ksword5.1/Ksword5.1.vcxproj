@@ -856,6 +856,7 @@
     <ClCompile Include="UI\FeatureCatalog.cpp" />
     <ClCompile Include="TaskbarCompanion\AutostartBackend.cpp" />
     <ClCompile Include="TaskbarCompanion\AutostartLocationCheck.cpp" />
+    <ClCompile Include="TaskbarCompanion\AutostartTaskRegistration.cpp" />
     <ClCompile Include="TaskbarCompanion\AutostartPanel.cpp" />
     <ClCompile Include="TaskbarCompanion\TaskbarCompanionLauncher.cpp" />
     <ClCompile Include="TaskbarCompanion\TaskbarIllustrationView.cpp" />
@@ -1208,6 +1209,8 @@
     <ClInclude Include="..\..\shared\usermode\KswordAutostartLaunchGuard.h" />
     <ClInclude Include="TaskbarCompanion\AutostartBackend.h" />
     <ClInclude Include="TaskbarCompanion\AutostartLocationCheck.h" />
+    <ClInclude Include="TaskbarCompanion\AutostartComSupport.h" />
+    <ClInclude Include="TaskbarCompanion\AutostartTaskRegistration.h" />
     <ClInclude Include="TaskbarCompanion\TaskbarCompanionLauncher.h" />
     <ClInclude Include="TaskbarCompanion\TaskbarIllustrationView.h" />
     <ClInclude Include="..\..\shared\usermode\KswordMcpProtocol.h" />

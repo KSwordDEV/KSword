@@ -94,7 +94,14 @@ namespace ks::autostart
     };
 
     // executablePath：输入程序；返回主程序同目录下该程序的完整路径（本地分隔符）。
+    // 按模块路径计算，创建 QApplication 之前也能调用。
     QString executablePath(Target target);
+
+    // accountSidText：当前进程账户的 SID 字符串（S-1-5-21-…），取不到时返回空。
+    QString accountSidText();
+
+    // signInTaskName：输入程序与账户 SID，返回 \KSword 下该账户的登录任务名。
+    QString signInTaskName(Target target, const QString& accountSid);
 
     // queryTargetStatus：输入程序；读取三种方式的状态。阻塞调用，放在工作线程。
     TargetStatus queryTargetStatus(Target target);

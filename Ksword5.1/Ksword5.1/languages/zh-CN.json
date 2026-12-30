@@ -11392,7 +11392,7 @@
     "Taskbar 正在运行（%1），点“切换形态”会按所选形态重启它。": "Taskbar 正在运行（%1），点“切换形态”会按所选形态重启它。",
     "Taskbar 示意图": "Taskbar 示意图",
     "Windows 会弹出管理员确认。": "Windows 会弹出管理员确认。",
-    "Windows 会弹出管理员确认（显示为 Windows PowerShell）。下次登录后以最高权限启动 %1。": "Windows 会弹出管理员确认（显示为 Windows PowerShell）。下次登录后以最高权限启动 %1。",
+    "KSword 没有以管理员运行时，Windows 会弹出一次管理员确认。下次登录后以最高权限启动 %1。": "KSword 没有以管理员运行时，Windows 会弹出一次管理员确认。下次登录后以最高权限启动 %1。",
     "[Taskbar 介绍] 启动 Taskbar：形态 %1，结果 %2": "[Taskbar 介绍] 启动 Taskbar：形态 %1，结果 %2",
     "[Taskbar 介绍] 自启操作：程序 %1，方式 %2，写入 %3，结果 %4，错误码 %5": "[Taskbar 介绍] 自启操作：程序 %1，方式 %2，写入 %3，结果 %4，错误码 %5",
     "ksMenuAutostartAction": "ksMenuAutostartAction",

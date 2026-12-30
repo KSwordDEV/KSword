@@ -28,12 +28,17 @@ namespace ks
     {
         // kAutostartTaskArgument：计划任务启动目标程序时附带的标记参数。
         constexpr wchar_t kAutostartTaskArgument[] = L"--ksword-autostart-task";
+        // kAutostartRegisterArgument：KSword 以管理员身份重新运行自身、只做“注册登录任务”时的参数。
+        // 该进程同样已提权且环境来自交互用户，也要先清理。
+        constexpr wchar_t kAutostartRegisterArgument[] = L"--ksword-autostart-register";
 
-        // LaunchedByAutostartTask：当前进程命令行里是否带有计划任务标记。
+        // LaunchedByAutostartTask：当前进程命令行里是否带有计划任务标记或注册助手参数。
         inline bool LaunchedByAutostartTask()
         {
             const wchar_t* commandLine = ::GetCommandLineW();
-            return commandLine != nullptr && std::wcsstr(commandLine, kAutostartTaskArgument) != nullptr;
+            return commandLine != nullptr
+                && (std::wcsstr(commandLine, kAutostartTaskArgument) != nullptr
+                    || std::wcsstr(commandLine, kAutostartRegisterArgument) != nullptr);
         }
 
         namespace detail
@@ -162,7 +167,7 @@ namespace ks
             }
         }
 
-        // SanitizeEnvironmentForAutostartTask：命令行带计划任务标记时清理本进程环境；不带标记时什么都不做。
+        // SanitizeEnvironmentForAutostartTask：命令行带计划任务标记或注册助手参数时清理本进程环境；否则什么都不做。
         // 调用方式：放在 main 的第一行，早于 QApplication 和任何读取 Qt 环境变量的代码。
         inline void SanitizeEnvironmentForAutostartTask()
         {

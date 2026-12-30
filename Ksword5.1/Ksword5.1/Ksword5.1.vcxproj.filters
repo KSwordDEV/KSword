@@ -1435,6 +1435,9 @@
     <ClCompile Include="TaskbarCompanion\AutostartLocationCheck.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TaskbarCompanion\AutostartTaskRegistration.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TaskbarCompanion\AutostartPanel.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -3735,6 +3738,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="TaskbarCompanion\AutostartLocationCheck.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="TaskbarCompanion\AutostartComSupport.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="TaskbarCompanion\AutostartTaskRegistration.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="TaskbarCompanion\TaskbarCompanionLauncher.h">

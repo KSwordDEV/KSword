@@ -1,10 +1,10 @@
 #include "AutostartBackend.h"
 
+#include "AutostartComSupport.h"
 #include "AutostartLocationCheck.h"
+#include "AutostartTaskRegistration.h"
 #include "../../../shared/usermode/KswordAutostart.h"
-#include "../../../shared/usermode/KswordAutostartLaunchGuard.h"
 
-#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 
@@ -17,11 +17,6 @@
 #include <shobjidl.h>
 #include <taskschd.h>
 #include <wrl/client.h>
-// GetUserNameExW 所在的 secext.h 要求先选定安全接口族；已定义时不重复定义，避免宏重定义警告。
-#ifndef SECURITY_WIN32
-#define SECURITY_WIN32
-#endif
-#include <security.h>
 
 #include <iterator>
 #include <string>
@@ -31,7 +26,6 @@
 #pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "taskschd.lib")
 #pragma comment(lib, "shell32.lib")
-#pragma comment(lib, "secur32.lib")
 #pragma comment(lib, "advapi32.lib")
 
 namespace ks::autostart
@@ -41,58 +35,11 @@ namespace ks::autostart
         using Microsoft::WRL::ComPtr;
         namespace names = ks::autostart_names;
 
-        // 等待提权命令（PowerShell / schtasks）结束的最长时间，包含用户阅读管理员确认框的时间。
+        using com_support::ScopedBstr;
+        using com_support::ScopedComApartment;
+
+        // 等待提权命令（注册助手 / schtasks）结束的最长时间，包含用户阅读管理员确认框的时间。
         constexpr DWORD kElevatedCommandTimeoutMs = 180000;
-
-        // ScopedComApartment：在当前工作线程初始化 COM，离开作用域时按需反初始化。
-        // 线程已是其它套间模式时（RPC_E_CHANGED_MODE）继续使用现有套间，不做反初始化。
-        class ScopedComApartment final
-        {
-        public:
-            ScopedComApartment()
-            {
-                const HRESULT result = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-                m_shouldUninitialize = SUCCEEDED(result);
-            }
-            ~ScopedComApartment()
-            {
-                if (m_shouldUninitialize)
-                {
-                    ::CoUninitialize();
-                }
-            }
-            ScopedComApartment(const ScopedComApartment&) = delete;
-            ScopedComApartment& operator=(const ScopedComApartment&) = delete;
-
-        private:
-            bool m_shouldUninitialize = false; // 本对象是否负责调用 CoUninitialize。
-        };
-
-        // ScopedBstr：持有一个 BSTR，离开作用域时释放。
-        class ScopedBstr final
-        {
-        public:
-            explicit ScopedBstr(const wchar_t* text)
-                : m_value(::SysAllocString(text))
-            {
-            }
-            ~ScopedBstr()
-            {
-                if (m_value != nullptr)
-                {
-                    ::SysFreeString(m_value);
-                }
-            }
-            ScopedBstr(const ScopedBstr&) = delete;
-            ScopedBstr& operator=(const ScopedBstr&) = delete;
-            BSTR get() const
-            {
-                return m_value;
-            }
-
-        private:
-            BSTR m_value = nullptr; // 分配的 BSTR，可能因内存不足为空。
-        };
 
         // executableName：输入程序，返回其文件名。
         const wchar_t* executableName(const Target target)
@@ -322,7 +269,7 @@ namespace ks::autostart
             {
                 return QString();
             }
-            return qtText(taskName(target)) + QLatin1Char('-') + sidText;
+            return signInTaskName(target, sidText);
         }
 
         // taskFullPath：计划任务完整路径，例如 \KSword\Taskbar-S-1-5-21-…；取不到 SID 时返回空。
@@ -691,29 +638,20 @@ namespace ks::autostart
             return exitCode == 0 ? succeededResult() : failedResult(exitCode);
         }
 
-        // powerShellQuote：把文本包成 PowerShell 单引号字符串，内部单引号写成两个。
-        QString powerShellQuote(QString text)
+        // processIsElevated：当前进程是否已提权（持有管理员令牌）。
+        bool processIsElevated()
         {
-            text.replace(QLatin1Char('\''), QStringLiteral("''"));
-            return QLatin1Char('\'') + text + QLatin1Char('\'');
-        }
-
-        // currentUserAccountName：返回“域\用户名”形式的当前账户名，取不到时返回空。
-        QString currentUserAccountName()
-        {
-            ULONG length = 0;
-            ::GetUserNameExW(NameSamCompatible, nullptr, &length);
-            if (length == 0)
+            HANDLE processToken = nullptr;
+            if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &processToken) == FALSE)
             {
-                return QString();
+                return false;
             }
-            std::wstring buffer(length, L'\0');
-            if (::GetUserNameExW(NameSamCompatible, buffer.data(), &length) == FALSE)
-            {
-                return QString();
-            }
-            buffer.resize(length);
-            return QString::fromStdWString(buffer);
+            TOKEN_ELEVATION elevation = {};
+            DWORD returnedLength = 0;
+            const BOOL queried = ::GetTokenInformation(processToken, TokenElevation, &elevation,
+                static_cast<DWORD>(sizeof(elevation)), &returnedLength);
+            ::CloseHandle(processToken);
+            return queried != FALSE && elevation.TokenIsElevated != 0;
         }
 
         // enableRunKey：在当前用户 Run 键写入带引号的程序路径，并清除“启动应用”中的禁用记录。
@@ -825,8 +763,9 @@ namespace ks::autostart
             return result;
         }
 
-        // enableScheduledTask：以管理员身份运行 PowerShell 注册登录任务。
-        // 任务只在当前账户登录时触发，以“最高权限”运行，允许电池供电启动且不限制运行时长。
+        // enableScheduledTask：注册当前账户的登录任务（最高权限、只在本账户登录时触发、用电池也启动、不限运行时长）。
+        // 用任务计划程序的 COM 接口完成，不经过 .NET 的 PowerShell（它会按用户可改的 COR_* 变量加载 DLL）：
+        // 已提权时在本进程直接注册；未提权时以管理员身份运行 KSword 自己的注册模式，该模式先清理环境再注册。
         ActionResult enableScheduledTask(const Target target, const QString& programPath, const quintptr ownerWindow)
         {
             // 写入前重新检查位置：普通权限能改写的目录不允许“登录后以管理员运行”。
@@ -834,51 +773,30 @@ namespace ks::autostart
             {
                 return unsafeLocationResult();
             }
-            const QString accountName = currentUserAccountName();
-            if (accountName.isEmpty())
-            {
-                return failedResult(::GetLastError());
-            }
-            // scopedName：按当前账户区分的任务名，别的账户的同类任务不会被覆盖。
-            const QString scopedName = scopedTaskName(target);
-            if (scopedName.isEmpty())
+            // accountSid：任务的运行账户与登录触发账户，也是按账户区分任务名的依据。
+            const QString accountSid = currentUserSidText();
+            if (accountSid.isEmpty())
             {
                 return failedResult(static_cast<quint32>(E_FAIL));
             }
-            const QString programText = QDir::toNativeSeparators(programPath);
-            const QString workingDirectory = QDir::toNativeSeparators(QFileInfo(programPath).absolutePath());
-            const QString taskFolder = qtText(names::kTaskFolderPath) + QLatin1Char('\\');
-
-            // 提权 PowerShell 会按 PSModulePath 自动加载模块，而该路径包含用户自己能改的“文档”目录，
-            // 并可被用户环境变量改写；先从 System32 的绝对路径导入 ScheduledTasks，避免加载到被放置的同名模块。
-            const QString moduleManifestPath =
-                systemToolPath(QStringLiteral("\\WindowsPowerShell\\v1.0\\Modules\\ScheduledTasks\\ScheduledTasks.psd1"));
-            if (moduleManifestPath.isEmpty())
+            if (processIsElevated())
             {
-                return failedResult(ERROR_PATH_NOT_FOUND);
+                return registerSignInTask(target, accountSid);
             }
 
-            // 先导入模块，再建动作、触发器、账户与设置，最后注册；任一步出错退出码为 1。
-            QString script;
-            script += QStringLiteral("$ErrorActionPreference='Stop';try{");
-            script += QStringLiteral("Import-Module -Name %1 -ErrorAction Stop;").arg(powerShellQuote(moduleManifestPath));
-            // 启动参数带上计划任务标记：目标程序据此在 main 第一行清理用户可控的 Qt/PATH 等环境变量。
-            const QString launchMarker = QString::fromWCharArray(ks::autostart_launch::kAutostartTaskArgument);
-            script += QStringLiteral("$a=New-ScheduledTaskAction -Execute %1 -Argument %2 -WorkingDirectory %3;")
-                .arg(powerShellQuote(programText), powerShellQuote(launchMarker), powerShellQuote(workingDirectory));
-            script += QStringLiteral("$t=New-ScheduledTaskTrigger -AtLogOn -User %1;")
-                .arg(powerShellQuote(accountName));
-            script += QStringLiteral("$p=New-ScheduledTaskPrincipal -UserId %1 -LogonType Interactive -RunLevel Highest;")
-                .arg(powerShellQuote(accountName));
-            script += QStringLiteral("$s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew;");
-            script += QStringLiteral("$null=Register-ScheduledTask -TaskPath %1 -TaskName %2 -Action $a -Trigger $t -Principal $p -Settings $s -Force;")
-                .arg(powerShellQuote(taskFolder), powerShellQuote(scopedName));
-            script += QStringLiteral(";exit 0}catch{exit 1}");
-
-            // 脚本只含单引号，整体放进一对双引号作为 -Command 的参数。
-            const QString parameters = QStringLiteral("-NoProfile -NonInteractive -WindowStyle Hidden -Command \"%1\"").arg(script);
-            const QString powerShellPath = systemToolPath(QStringLiteral("\\WindowsPowerShell\\v1.0\\powershell.exe"));
-            return runElevated(powerShellPath, parameters, ownerWindow);
+            // 未提权：以管理员身份运行同目录的 Ksword5.1.exe，只做注册并退出（UAC 显示 KSword）。
+            const QString helperPath = executablePath(Target::MainProgram);
+            const QString parameters = QStringLiteral("%1 %2 %3").arg(
+                QString::fromWCharArray(ks::autostart_launch::kAutostartRegisterArgument),
+                registrationTargetToken(target),
+                accountSid);
+            const ActionResult helperResult = runElevated(helperPath, parameters, ownerWindow);
+            if (helperResult.outcome == ActionOutcome::Failed
+                && helperResult.errorCode == static_cast<quint32>(kRegistrationExitUnsafeLocation))
+            {
+                return unsafeLocationResult();
+            }
+            return helperResult;
         }
 
         // disableScheduledTask：以管理员身份运行 schtasks 删除 \KSword 下的登录任务。
@@ -898,9 +816,28 @@ namespace ks::autostart
 
     QString executablePath(const Target target)
     {
-        // 三个程序都随主程序发布在同一目录。
-        return QDir::toNativeSeparators(QDir(QCoreApplication::applicationDirPath())
-            .filePath(QString::fromWCharArray(executableName(target))));
+        // 三个程序都随主程序发布在同一目录。用模块路径而不是 QCoreApplication：
+        // 提权注册助手在创建 QApplication 之前就运行，也要得到同样的结果。
+        wchar_t modulePath[32768] = {};
+        const DWORD length = ::GetModuleFileNameW(nullptr, modulePath, static_cast<DWORD>(std::size(modulePath)));
+        if (length == 0 || length >= std::size(modulePath))
+        {
+            return QString();
+        }
+        const QString moduleDirectory = QFileInfo(QString::fromWCharArray(modulePath, static_cast<int>(length))).absolutePath();
+        return QDir::toNativeSeparators(QDir(moduleDirectory).filePath(QString::fromWCharArray(executableName(target))));
+    }
+
+    QString accountSidText()
+    {
+        // 读取当前进程令牌的用户 SID；提权注册助手改用调用方传入的 SID。
+        return currentUserSidText();
+    }
+
+    QString signInTaskName(const Target target, const QString& accountSid)
+    {
+        // 任务名 = 程序任务名 + "-" + 账户 SID，例如 Taskbar-S-1-5-21-…-1001。
+        return qtText(taskName(target)) + QLatin1Char('-') + accountSid;
     }
 
     TargetStatus queryTargetStatus(const Target target)

@@ -593,7 +593,7 @@ namespace ks::taskbar_companion
             if (method == Method::ScheduledTask)
             {
                 detailLines.append(ks::i18n::sourceText(QStringLiteral(
-                    "Windows 会弹出管理员确认（显示为 Windows PowerShell）。下次登录后以最高权限启动 %1。")).arg(programName));
+                    "KSword 没有以管理员运行时，Windows 会弹出一次管理员确认。下次登录后以最高权限启动 %1。")).arg(programName));
             }
             else
             {
