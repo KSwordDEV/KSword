@@ -14,6 +14,9 @@ namespace
 {
     namespace layout = ks::taskbar_layout;
 
+    // g_runningMode：本进程实际运行的形态；Taskbar.ini 写不进去时可能与配置不同。
+    TaskbarLayoutMode g_runningMode = TaskbarLayoutMode::Docked;
+
     // parseModeText：输入形态名称文本；有效时写入 mode 并返回 true，否则返回 false。
     bool parseModeText(const QString& text, TaskbarLayoutMode* mode)
     {
@@ -55,6 +58,17 @@ bool TaskbarLayoutSettings::saveMode(const TaskbarLayoutMode mode)
         return false;
     }
     return loadMode() == mode;
+}
+
+void TaskbarLayoutSettings::setRunningMode(const TaskbarLayoutMode mode)
+{
+    // 只在界面线程的 main 中设置一次，之后只读。
+    g_runningMode = mode;
+}
+
+TaskbarLayoutMode TaskbarLayoutSettings::runningMode()
+{
+    return g_runningMode;
 }
 
 bool TaskbarLayoutSettings::loadFloatingPosition(QPoint* position)

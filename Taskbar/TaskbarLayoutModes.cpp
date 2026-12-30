@@ -410,9 +410,9 @@ bool Taskbar::handleApplyLayoutMessage(WPARAM wParam, LPARAM lParam)
     {
         return true;
     }
-    // 启动等待本进程退出的接替实例；启动失败则保持当前形态继续运行。
+    // 启动等待本进程退出、按新形态运行的接替实例；启动失败则保持当前形态继续运行。
     restartScheduled = true;
-    if (!TaskbarRestartCoordinator::scheduleAfterCurrentProcessExit())
+    if (!TaskbarRestartCoordinator::scheduleAfterCurrentProcessExit(requestedMode))
     {
         restartScheduled = false;
         return true;

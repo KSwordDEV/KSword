@@ -427,7 +427,8 @@ void TaskbarSettingsDialog::applyLayoutMode()
             QStringLiteral("无法写入 Taskbar 所在目录里的 Taskbar.ini，形态没有改变。请确认该目录可写，或以管理员身份运行 Taskbar 后重试。"));
         return;
     }
-    if (!TaskbarRestartCoordinator::scheduleAfterCurrentProcessExit())
+    // 接替实例按新形态启动。
+    if (!TaskbarRestartCoordinator::scheduleAfterCurrentProcessExit(selectedMode))
     {
         m_applyLayoutButton->setToolTip(QStringLiteral("没能自动重启，新形态会在下次启动 Taskbar 时生效。"));
         return;

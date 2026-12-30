@@ -147,6 +147,8 @@ namespace ks::taskbar_companion
                 return ks::i18n::sourceText(QStringLiteral("指向其他位置"));
             case EntryState::Disabled:
                 return ks::i18n::sourceText(QStringLiteral("已被关闭"));
+            case EntryState::OtherAccount:
+                return ks::i18n::sourceText(QStringLiteral("属于其他账户"));
             case EntryState::Unreadable:
                 if (status.errorCode == kAccessDeniedResult || status.errorCode == kAccessDeniedError)
                 {

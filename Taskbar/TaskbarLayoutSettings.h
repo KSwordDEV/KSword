@@ -23,6 +23,12 @@ namespace TaskbarLayoutSettings
     // 返回是否真正写入成功；目录不可写等情况返回 false，调用方不应据此重启。
     bool saveMode(TaskbarLayoutMode mode);
 
+    // setRunningMode：main 确定本次形态后调用一次，记录本进程实际运行的形态。
+    void setRunningMode(TaskbarLayoutMode mode);
+
+    // runningMode：返回本进程实际运行的形态；PID 接替重启据此让下一代沿用同一形态。
+    TaskbarLayoutMode runningMode();
+
     // loadFloatingPosition：输出参数 position 接收浮窗左上角逻辑坐标；没有保存过返回 false。
     bool loadFloatingPosition(QPoint* position);
 

@@ -36,6 +36,7 @@ namespace ks::autostart
         PointsHere,      // 已写入，指向本目录中的程序。
         PointsElsewhere, // 已写入，但指向别的目录（例如旧版本所在位置）。
         Disabled,        // 已写入，但在“启动应用”或任务计划程序里被关掉了。
+        OtherAccount,    // 计划任务存在，但运行账户或登录触发账户不是当前账户。
         Unreadable       // 读取失败，errorCode 给出原因（常见为需要管理员）。
     };
 

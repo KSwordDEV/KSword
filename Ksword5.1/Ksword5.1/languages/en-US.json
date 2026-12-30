@@ -9532,6 +9532,7 @@
     "已开启": "On",
     "已撤销 %1 的“%2”。": "Removed “%2” for %1.",
     "已被关闭": "Turned off",
+    "属于其他账户": "Belongs to another account",
     "常驻条": "Docked bar",
     "平时不占位置。鼠标移到屏幕最上沿停一下就会出现，移开后自动收起。": "Takes no space. Rest the mouse at the very top edge of the screen to show it; it hides when you move away.",
     "开机自启": "Autostart",

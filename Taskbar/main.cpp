@@ -102,6 +102,8 @@ int main(int argc, char* argv[])
         TaskbarLayoutSettings::saveMode(requestedLayoutMode);
         layoutMode = requestedLayoutMode;
     }
+    // 记录实际形态：显示器变化、手动重启等 PID 接替会把它传给下一代，避免退回配置里的旧形态。
+    TaskbarLayoutSettings::setRunningMode(layoutMode);
 
     // SOS 键盘钩子尽早启动：
     // - 独立高优先级线程安装 WH_KEYBOARD_LL；

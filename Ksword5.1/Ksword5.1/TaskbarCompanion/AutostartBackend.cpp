@@ -8,6 +8,7 @@
 #include <QFileInfo>
 
 #include <Windows.h>
+#include <sddl.h>
 #include <objbase.h>
 #include <oleauto.h>
 #include <shellapi.h>
@@ -269,10 +270,155 @@ namespace ks::autostart
             return QDir::toNativeSeparators(QDir(folder).filePath(QString::fromStdWString(shortcutFileName(target))));
         }
 
-        // taskFullPath：计划任务完整路径，例如 \KSword\Taskbar。
+        // currentUserSid：读取当前进程令牌的用户 SID 写入 sidBytes；失败返回 false。
+        bool currentUserSid(std::vector<BYTE>* sidBytes)
+        {
+            HANDLE processToken = nullptr;
+            if (sidBytes == nullptr || ::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &processToken) == FALSE)
+            {
+                return false;
+            }
+            DWORD requiredLength = 0;
+            ::GetTokenInformation(processToken, TokenUser, nullptr, 0, &requiredLength);
+            std::vector<BYTE> tokenUserBuffer(requiredLength);
+            bool succeeded = false;
+            if (requiredLength > 0
+                && ::GetTokenInformation(processToken, TokenUser, tokenUserBuffer.data(), requiredLength, &requiredLength) != FALSE)
+            {
+                const TOKEN_USER* tokenUser = reinterpret_cast<const TOKEN_USER*>(tokenUserBuffer.data());
+                const DWORD sidLength = ::GetLengthSid(tokenUser->User.Sid);
+                sidBytes->assign(sidLength, 0);
+                succeeded = ::CopySid(sidLength, sidBytes->data(), tokenUser->User.Sid) != FALSE;
+            }
+            ::CloseHandle(processToken);
+            return succeeded;
+        }
+
+        // currentUserSidText：当前账户 SID 的字符串形式（S-1-5-21-…），取不到时返回空。
+        QString currentUserSidText()
+        {
+            std::vector<BYTE> sidBytes;
+            if (!currentUserSid(&sidBytes))
+            {
+                return QString();
+            }
+            LPWSTR sidText = nullptr;
+            if (::ConvertSidToStringSidW(sidBytes.data(), &sidText) == FALSE || sidText == nullptr)
+            {
+                return QString();
+            }
+            const QString result = QString::fromWCharArray(sidText);
+            ::LocalFree(sidText);
+            return result;
+        }
+
+        // scopedTaskName：按账户区分的任务名，例如 Taskbar-S-1-5-21-…-1001。
+        // 同一台机器上多个账户使用同一份 KSword 时，各自的登录任务互不覆盖；取不到 SID 时返回空。
+        QString scopedTaskName(const Target target)
+        {
+            const QString sidText = currentUserSidText();
+            if (sidText.isEmpty())
+            {
+                return QString();
+            }
+            return qtText(taskName(target)) + QLatin1Char('-') + sidText;
+        }
+
+        // taskFullPath：计划任务完整路径，例如 \KSword\Taskbar-S-1-5-21-…；取不到 SID 时返回空。
         QString taskFullPath(const Target target)
         {
-            return qtText(names::kTaskFolderPath) + QLatin1Char('\\') + qtText(taskName(target));
+            const QString scopedName = scopedTaskName(target);
+            if (scopedName.isEmpty())
+            {
+                return QString();
+            }
+            return qtText(names::kTaskFolderPath) + QLatin1Char('\\') + scopedName;
+        }
+
+        // accountMatchesCurrentUser：输入任务里记录的账户（SID 字符串或“域\用户名”），判断是否就是当前账户。
+        bool accountMatchesCurrentUser(const QString& account)
+        {
+            std::vector<BYTE> currentSid;
+            if (account.isEmpty() || !currentUserSid(&currentSid))
+            {
+                return false;
+            }
+            const std::wstring accountText = wideText(account);
+            // 任务计划程序可能以 SID 字符串记录账户。
+            if (account.startsWith(QStringLiteral("S-"), Qt::CaseInsensitive))
+            {
+                PSID convertedSid = nullptr;
+                if (::ConvertStringSidToSidW(accountText.c_str(), &convertedSid) != FALSE && convertedSid != nullptr)
+                {
+                    const bool equal = ::EqualSid(convertedSid, currentSid.data()) != FALSE;
+                    ::LocalFree(convertedSid);
+                    return equal;
+                }
+            }
+            // 否则按账户名解析出 SID 再比较。
+            BYTE sidBuffer[SECURITY_MAX_SID_SIZE] = {};
+            DWORD sidSize = static_cast<DWORD>(sizeof(sidBuffer));
+            wchar_t domainBuffer[256] = {};
+            DWORD domainSize = static_cast<DWORD>(std::size(domainBuffer));
+            SID_NAME_USE sidUse = SidTypeUnknown;
+            if (::LookupAccountNameW(nullptr, accountText.c_str(), sidBuffer, &sidSize, domainBuffer, &domainSize, &sidUse) == FALSE)
+            {
+                return false;
+            }
+            return ::EqualSid(sidBuffer, currentSid.data()) != FALSE;
+        }
+
+        // taskBelongsToCurrentUser：任务的运行账户与所有登录触发器的账户都必须是当前账户。
+        // 登录触发器没写账户（任何人登录都触发）时不影响判断。
+        bool taskBelongsToCurrentUser(ITaskDefinition* definition)
+        {
+            if (definition == nullptr)
+            {
+                return false;
+            }
+            bool principalMatches = false;
+            ComPtr<IPrincipal> principal;
+            if (SUCCEEDED(definition->get_Principal(&principal)) && principal)
+            {
+                BSTR principalUser = nullptr;
+                if (SUCCEEDED(principal->get_UserId(&principalUser)) && principalUser != nullptr)
+                {
+                    principalMatches = accountMatchesCurrentUser(QString::fromWCharArray(principalUser));
+                }
+                ::SysFreeString(principalUser);
+            }
+            if (!principalMatches)
+            {
+                return false;
+            }
+            ComPtr<ITriggerCollection> triggers;
+            if (FAILED(definition->get_Triggers(&triggers)) || !triggers)
+            {
+                return true;
+            }
+            LONG triggerCount = 0;
+            triggers->get_Count(&triggerCount);
+            for (LONG triggerIndex = 1; triggerIndex <= triggerCount; ++triggerIndex)
+            {
+                ComPtr<ITrigger> trigger;
+                ComPtr<ILogonTrigger> logonTrigger;
+                if (FAILED(triggers->get_Item(triggerIndex, &trigger)) || !trigger || FAILED(trigger.As(&logonTrigger)))
+                {
+                    continue;
+                }
+                BSTR triggerUser = nullptr;
+                bool triggerMatches = true;
+                if (SUCCEEDED(logonTrigger->get_UserId(&triggerUser)) && triggerUser != nullptr && ::SysStringLen(triggerUser) > 0)
+                {
+                    triggerMatches = accountMatchesCurrentUser(QString::fromWCharArray(triggerUser));
+                }
+                ::SysFreeString(triggerUser);
+                if (!triggerMatches)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         // isNotFoundResult：任务计划程序返回“文件夹或任务不存在”。
@@ -371,6 +517,11 @@ namespace ks::autostart
             MethodStatus status;
             status.method = Method::ScheduledTask;
             status.location = taskFullPath(target);
+            if (status.location.isEmpty())
+            {
+                markUnreadable(&status, static_cast<quint32>(E_FAIL));
+                return status;
+            }
 
             // 连接本机任务计划程序服务。
             ComPtr<ITaskService> service;
@@ -401,7 +552,8 @@ namespace ks::autostart
                 markUnreadable(&status, static_cast<quint32>(result));
                 return status;
             }
-            const ScopedBstr name(taskName(target));
+            const std::wstring scopedName = wideText(scopedTaskName(target));
+            const ScopedBstr name(scopedName.c_str());
             ComPtr<IRegisteredTask> task;
             result = folder->GetTask(name.get(), &task);
             if (isNotFoundResult(result))
@@ -446,6 +598,18 @@ namespace ks::autostart
             if (enabled == VARIANT_FALSE)
             {
                 status.state = EntryState::Disabled;
+                return status;
+            }
+            // 读不到任务定义时无法核对账户，按读取失败处理。
+            if (!definition)
+            {
+                markUnreadable(&status, static_cast<quint32>(E_FAIL));
+                return status;
+            }
+            // 任务名已按账户区分；仍核对运行账户与登录触发账户，防止被改成别的账户后误报“已开启”。
+            if (!taskBelongsToCurrentUser(definition.Get()))
+            {
+                status.state = EntryState::OtherAccount;
                 return status;
             }
             status.state = samePath(status.targetPath, expectedPath) ? EntryState::PointsHere : EntryState::PointsElsewhere;
@@ -674,6 +838,12 @@ namespace ks::autostart
             {
                 return failedResult(::GetLastError());
             }
+            // scopedName：按当前账户区分的任务名，别的账户的同类任务不会被覆盖。
+            const QString scopedName = scopedTaskName(target);
+            if (scopedName.isEmpty())
+            {
+                return failedResult(static_cast<quint32>(E_FAIL));
+            }
             const QString programText = QDir::toNativeSeparators(programPath);
             const QString workingDirectory = QDir::toNativeSeparators(QFileInfo(programPath).absolutePath());
             const QString taskFolder = qtText(names::kTaskFolderPath) + QLatin1Char('\\');
@@ -699,7 +869,7 @@ namespace ks::autostart
                 .arg(powerShellQuote(accountName));
             script += QStringLiteral("$s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew;");
             script += QStringLiteral("$null=Register-ScheduledTask -TaskPath %1 -TaskName %2 -Action $a -Trigger $t -Principal $p -Settings $s -Force;")
-                .arg(powerShellQuote(taskFolder), powerShellQuote(qtText(taskName(target))));
+                .arg(powerShellQuote(taskFolder), powerShellQuote(scopedName));
             script += QStringLiteral(";exit 0}catch{exit 1}");
 
             // 脚本只含单引号，整体放进一对双引号作为 -Command 的参数。
@@ -711,7 +881,13 @@ namespace ks::autostart
         // disableScheduledTask：以管理员身份运行 schtasks 删除 \KSword 下的登录任务。
         ActionResult disableScheduledTask(const Target target, const quintptr ownerWindow)
         {
-            const QString parameters = QStringLiteral("/Delete /TN \"%1\" /F").arg(taskFullPath(target));
+            // 只删除当前账户自己的任务；取不到账户 SID 时不执行。
+            const QString taskPath = taskFullPath(target);
+            if (taskPath.isEmpty())
+            {
+                return failedResult(static_cast<quint32>(E_FAIL));
+            }
+            const QString parameters = QStringLiteral("/Delete /TN \"%1\" /F").arg(taskPath);
             const QString schtasksPath = systemToolPath(QStringLiteral("\\schtasks.exe"));
             return runElevated(schtasksPath, parameters, ownerWindow);
         }
