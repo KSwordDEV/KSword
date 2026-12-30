@@ -72,6 +72,11 @@ class LogDockWidget; // 前置声明：日志 Dock 面板类型。
 class SosHotkeyLauncher;
 class ProgressDockWidget; // 前置声明：当前操作进度面板类型。
 class CodeEditorWidget; // 前置声明：即时窗口可复用代码编辑器组件。
+namespace ks::log
+{
+    class TraceEvent; // 前置声明：日志调用链事件，Framework.h 中的 kLogEvent 即此类型。
+}
+
 namespace ks::ui
 {
     class CustomTitleBar; // 前置声明：主窗口自绘标题栏组件。
@@ -502,6 +507,10 @@ private:
     // - showLanguageTab=true 时直接定位到语言设置页。
     void showSettingsPanelFromMenu(bool showLanguageTab = false);
     void setMcpServiceEnabled(bool enabled); // 本次启停，不改自动启动偏好或网络配置。
+    // 让已创建的桥开始监听并同步设置页状态；失败时释放桥。mcpEvent 为本次启用的调用链事件（kLogEvent）。
+    void startMcpBridgeListening(const ks::log::TraceEvent& mcpEvent);
+    // 启动参数请求授权普通权限客户端时，在本窗口弹出确认框；用户决定后再开始监听。
+    void requestMcpUacClientConsent(const ks::log::TraceEvent& mcpEvent);
     void appendMcpOperationLog(const QString& text); // 附加时间戳并裁剪旧记录，入参不含业务正文。
     void clearMcpOperationLog(); // 即时清空本次内存日志，不修改配置或其它全局日志。
     void toggleLogOutputWindow();
@@ -914,6 +923,7 @@ private:
     ks::ui::McpLocalBridge* m_mcpLocalBridge = nullptr; // 在页面及驱动后端拆除前关闭。
     QString m_mcpServiceError; // 最近一次启动失败，设置页可重试并清除此值。
     QStringList m_mcpOperationLog; // 跨 MCP 启停和设置窗口重开保留的有界操作记录。
+    QPointer<QWidget> m_mcpUacConsentBox; // 正在显示的客户端授权确认框；存在时不重复弹出。
     ks::ui::CommandExecutionPopup* m_commandExecutionPopup = nullptr; // m_commandExecutionPopup：标题栏 CMD 选项弹层。
     bool m_windowPinned = false;                        // m_windowPinned：主窗口当前是否置顶。
     bool m_captureProtectionEnabled = false;            // m_captureProtectionEnabled：主窗口当前是否启用截屏屏蔽。

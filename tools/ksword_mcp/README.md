@@ -92,6 +92,8 @@ python server.py --ksword-exe "C:/path/to/Release/Ksword5.1.exe" --startup-polic
 - `auto`：只有工具调用发生后才启动；stdio 初始化和工具发现不启动主程序。默认启动等待30秒，可用 `--startup-timeout` 调整，最大120秒。
 - `--startup-elevated`：仅适用于 auto；通过 Windows `runas` 显示 UAC，由用户确认，无需先把 agent 改为管理员。取消返回 `uac_cancelled`，不自动重试。
 - 普通 agent 的 UAC 启动需要新版 `--mcp-uac-client` 支持，授权仅绑定本次 sidecar 的真实 PID 与创建时间。GUI 和 sidecar 仍须同用户、同会话；其它普通进程及 PID 复用者被拒绝，不创建提权代理、不持久化授权。
+- UAC 窗口只显示 KSword，看不出是谁在请求授权；因此管理员 KSword 启动后还会在自己的窗口里弹出确认框，列出 sidecar 的进程名、完整路径和 PID。用户点“授权此客户端”之前不创建管道，sidecar 在启动时限之外再多等确认时限（60 秒）。默认按钮与 Esc 都是拒绝，60 秒未选择自动拒绝；普通权限进程受 UIPI 限制，无法替用户点击。
+- 用户拒绝或超时后，该 sidecar 的请求返回 `uac_client_not_approved`，同权限客户端照常可用；需要重新授权时关闭 KSword 后再调用。等待超过时限仍未确认返回 `uac_client_not_confirmed`。
 - sidecar 退出或重新加载后授权失效；已有未授权管理员 GUI 仍会拒绝普通客户端。脚本不会为重新授权关闭、重启或另开已有实例，应报告给用户处理。
 - 普通 auto 使用 `--mcp-no-auto-elevation` 单次覆盖主程序保存的自动申请管理员选项，不改 JSON；需要包含此开关的当前 MCP 构建。管理员客户端不能悄悄将“普通启动”变成管理员启动，会返回 `normal_client_required`。
 - 只匹配指定 exe 的完整路径，并复核用户、会话和完整性级别；已有实例未启用 MCP 时返回 `mcp_not_enabled`，不关闭或重启它；多个可用实例时要求改用 `--pid` 明确选择。
