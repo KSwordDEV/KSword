@@ -66,6 +66,19 @@ public:
     // retranslateUi 作用：按当前语言更新固定文案，并保持已加载的字节不变。
     void retranslateUi();
 
+    // isAddressCaptured 作用：判断地址是否落在转储保存了字节的内存范围内。
+    // 调用方式：结果表右键弹菜单前调用，决定“在内存视图中查看”是否可用；只查范围表，不读文件。
+    // 参数 result：当前解析结果；address：目标虚拟地址。
+    // 返回 true 表示本查看器能按该地址读取字节，判断规则与实际读取完全相同。
+    static bool isAddressCaptured(const ks::minidump::DumpParseResult& result, std::uint64_t address);
+
+    // showAddress 作用：外部跳转入口，把地址填入输入框并在后台读取该地址所在页。
+    // 调用方式：MinidumpDock 先切到本页（切页时已调用 setDumpData 关联当前转储），再调用本函数。
+    // 参数 address：目标虚拟地址。
+    // 返回 false 表示当前没有关联转储或地址不在捕获范围内，此时页面保持原样，由调用方提示用户。
+    // 与“读取”按钮不同：外部跳转是用户刚发出的请求，会取代正在进行的默认地址探测或旧读取。
+    bool showAddress(std::uint64_t address);
+
 protected:
     void changeEvent(QEvent* event) override;
 

@@ -437,6 +437,9 @@ void MinidumpDock::buildUi()
         }
     }
 
+    // 结果表右键/双击动作：地址跳内存查看器、崩溃历史解析转储（MinidumpDock.ResultMenus.cpp）。
+    installResultMenus();
+
     connect(m_resultTabs, &QTabWidget::currentChanged, this,
         [this](int) { renderCurrentResultPage(); });
     connect(m_rawMemoryTabs, &QTabWidget::currentChanged, this,

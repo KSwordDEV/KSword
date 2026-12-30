@@ -4,6 +4,7 @@
 #include "../../UI/FlatButtonTheme.h"
 #include "../../UI/PrimaryPageStyle.h"
 #include "../../UI/TableInteractionSupport.h"
+#include "../../UI/MainWindowNavigation.h"
 #include "../../Internationalization/LanguageManager.h"
 
 #include "../../theme.h"
@@ -380,6 +381,8 @@ namespace ks::misc
         m_table->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
         m_table->horizontalHeader()->setToolTip(
             QStringLiteral("右键表头可逐列显示或隐藏；手动调整后进入自定义列布局"));
+        // 会话行右键提供进程跳转；共享表格层会在页面菜单后补齐复制与导出。
+        m_table->setContextMenuPolicy(Qt::CustomContextMenu);
         rootLayout->addWidget(m_table, 1);
         // 进度与失败说明保留独立状态行，结果区域获得全部剩余高度。
         rootLayout->addWidget(m_statusLabel);
@@ -442,6 +445,14 @@ namespace ks::misc
             [this](const QPoint& position)
             {
                 showHeaderContextMenu(position);
+            });
+        connect(
+            m_table,
+            &QWidget::customContextMenuRequested,
+            this,
+            [this](const QPoint& position)
+            {
+                showTableContextMenu(position);
             });
     }
 
@@ -954,6 +965,102 @@ namespace ks::misc
         }
         m_table->setColumnHidden(columnIndex, !selectedAction->isChecked());
         setCustomColumnLayout();
+    }
+
+    void SoundSourcePage::showTableContextMenu(const QPoint& position)
+    {
+        // ---- 冻结右键所在会话：按行身份键找到缓存记录并复制跳转目标 ----
+        // clickedItem：右键命中的单元格；点在空白处时为空，跳转项全部禁用。
+        const QTableWidgetItem* const clickedItem = m_table->itemAt(position);
+        // anchorItem：同一行“结论”列单元格，保存着 endpoint + 会话实例 + PID + 创建时间组成的身份键。
+        const QTableWidgetItem* const anchorItem = clickedItem != nullptr
+            ? m_table->item(clickedItem->row(), ColumnVerdict)
+            : nullptr;
+        // identityKey：右键行的身份键；表格排序或定时刷新重排后仍能找到同一条记录。
+        const QString identityKey = anchorItem != nullptr
+            ? anchorItem->data(kSoundSourceIdentityRole).toString()
+            : QString();
+
+        // processId / creationTime100ns / imagePath / processName：弹菜单前复制的目标身份。
+        quint32 processId = 0U;
+        quint64 creationTime100ns = 0U;
+        QString imagePath;
+        QString processName;
+        if (!identityKey.isEmpty())
+        {
+            for (const SoundSourceRecord& record : m_records)
+            {
+                if (recordKey(record) != identityKey)
+                {
+                    continue;
+                }
+                processId = record.processId;
+                creationTime100ns = record.creationTime100ns;
+                imagePath = record.imagePath.trimmed();
+                processName = record.processName;
+                break;
+            }
+        }
+
+        // ---- 菜单显式套用不透明主题样式，避免继承透明背景导致浅色下黑底黑字 ----
+        QMenu menu(this);
+        menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+        menu.setToolTipsVisible(true);
+
+        // 打开进程详情：进程详情页内嵌的本页已经属于该进程，不再重复提供。
+        QAction* openDetailAction = nullptr;
+        if (m_processIdFilter == 0U)
+        {
+            openDetailAction = menu.addAction(
+                QIcon(QStringLiteral(":/Icon/process_details.svg")),
+                ks::i18n::sourceText(QStringLiteral("打开进程详情")));
+            openDetailAction->setEnabled(processId != 0U);
+            if (processId == 0U)
+            {
+                // 系统声音等会话没有归属 PID，或点在空白处。
+                openDetailAction->setToolTip(
+                    ks::i18n::sourceText(QStringLiteral("此行没有对应的进程")));
+            }
+            else if (creationTime100ns != 0U)
+            {
+                openDetailAction->setToolTip(
+                    ks::i18n::sourceText(QStringLiteral("打开 %1（PID %2）的进程详情"))
+                    .arg(processName)
+                    .arg(processId));
+            }
+            else
+            {
+                // 读不到创建时间时只能按 PID 打开当前占用它的进程。
+                openDetailAction->setToolTip(
+                    ks::i18n::sourceText(QStringLiteral("按 PID 打开当前进程，进程可能已退出或 PID 已被复用")));
+            }
+        }
+
+        // 在文件页定位进程映像：使用采样时记录的映像路径，不按 PID 重新查询。
+        QAction* const locateImageAction = menu.addAction(
+            QIcon(QStringLiteral(":/Icon/process_open_folder.svg")),
+            ks::i18n::sourceText(QStringLiteral("在文件页定位进程映像")));
+        locateImageAction->setEnabled(!imagePath.isEmpty());
+        locateImageAction->setToolTip(!imagePath.isEmpty()
+            ? ks::i18n::sourceText(QStringLiteral("在文件页打开 %1 所在目录并选中它")).arg(imagePath)
+            : ks::i18n::sourceText(QStringLiteral("此行没有记录映像路径")));
+
+        // selectedAction：用户点中的动作；共享层追加的复制与导出项由它们自己的信号处理。
+        const QAction* const selectedAction = menu.exec(m_table->viewport()->mapToGlobal(position));
+        if (selectedAction == nullptr)
+        {
+            return;
+        }
+        if (openDetailAction != nullptr && selectedAction == openDetailAction && processId != 0U)
+        {
+            // 有创建时间时按 PID+创建时间打开，进程已退出或 PID 被复用会被拒绝。
+            ks::ui::RequestOpenProcessDetail(processId, creationTime100ns);
+            return;
+        }
+        if (selectedAction == locateImageAction && !imagePath.isEmpty())
+        {
+            ks::ui::RequestLocateFileInFileDock(imagePath);
+        }
     }
 
     void SoundSourcePage::setCustomColumnLayout()

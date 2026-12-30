@@ -49,16 +49,17 @@ void StartupDock::initializeVerdictUi()
     m_rootLayout->addWidget(m_actionFooter, 0);
     m_rootLayout->addWidget(m_summaryLine, 0);
 
-    // “下一步”：详细信息 / 打开文件位置 / 打开注册表位置；“更多…”打开该行完整右键菜单。
+    // “下一步”：详细信息 / 在文件页定位 / 打开注册表位置；“更多…”打开该行完整右键菜单。
+    // 文件入口留在 KSword 文件页继续分析；Windows 资源管理器入口保留在右键菜单里。
     m_actionFooter->setActions({
         {ks::i18n::sourceText(QStringLiteral("详细信息")),
             ks::i18n::sourceText(QStringLiteral("查看该启动项的完整字段")),
             QIcon(QStringLiteral(":/Icon/process_details.svg")), false,
             [this]() { showSelectedEntryDetails(currentCategory(), currentCategoryTable()); }},
-        {ks::i18n::sourceText(QStringLiteral("打开文件位置")),
-            ks::i18n::sourceText(QStringLiteral("在资源管理器中定位映像文件")),
-            QIcon(QStringLiteral(":/Icon/process_open_folder.svg")), false,
-            [this]() { openSelectedFileLocation(currentCategory(), currentCategoryTable()); }},
+        {ks::i18n::sourceText(QStringLiteral("在文件页定位")),
+            ks::i18n::sourceText(QStringLiteral("在 KSword 文件页打开所在目录并选中文件")),
+            QIcon(QStringLiteral(":/Icon/window_picker_target.svg")), false,
+            [this]() { locateSelectedFileInFileDock(currentCategory(), currentCategoryTable()); }},
         {ks::i18n::sourceText(QStringLiteral("打开注册表位置")),
             ks::i18n::sourceText(QStringLiteral("在注册表页定位该启动项的来源键")),
             QIcon(), false,

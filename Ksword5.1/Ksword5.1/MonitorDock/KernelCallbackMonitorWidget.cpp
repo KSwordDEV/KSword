@@ -948,7 +948,8 @@ void KernelCallbackMonitorWidget::showEventContextMenu(const QPoint& position)
 {
     // 输入：事件表视口坐标。
     // 处理：按右键所在行的类别取出文件路径或注册表键，构建“转到文件 / 转到注册表”；
-    //       点在空白处时两项都置灰，菜单仍然弹出，共享层追加的导出项照常可用。
+    //       另按来源、目标 PID 构建“打开来源/目标进程详情”（按 PID 打开，目标同来源时只留一项）；
+    //       点在空白处时跳转项都置灰，菜单仍然弹出，共享层追加的导出项照常可用。
     // 返回：无返回值；跳转由主窗口异步完成，不修改任何回调规则。
     if (m_eventTable == nullptr || m_filterModel == nullptr || m_eventModel == nullptr)
     {
@@ -958,6 +959,10 @@ void KernelCallbackMonitorWidget::showEventContextMenu(const QPoint& position)
     // jumpFilePath：右键所在行的文件跳转目标；registryJumpTarget：注册表跳转的待定目标，点击时再定最终键路径。
     QString jumpFilePath;
     CallbackRegistryJumpTarget registryJumpTarget;
+    // originatingProcessId / targetProcessId：弹菜单前冻结的来源与目标 PID，0 表示本行没有该进程；
+    // 回调事件不带进程创建时间，点击时只能按 PID 打开当前占用它的进程。
+    quint32 originatingProcessId = 0U;
+    quint32 targetProcessId = 0U;
     // proxyIndex / sourceIndex：表格挂的是过滤代理，读原始事件前先换回源模型行号。
     const QModelIndex proxyIndex = m_eventTable->indexAt(position);
     const QModelIndex sourceIndex = proxyIndex.isValid()
@@ -980,6 +985,10 @@ void KernelCallbackMonitorWidget::showEventContextMenu(const QPoint& position)
         {
             jumpFilePath = ks::monitor::ResultJumpFilePath(pathText);
         }
+
+        // 冻结来源与目标 PID；点击时不再读取当前选中行。
+        originatingProcessId = static_cast<quint32>(row->originatingProcessId);
+        targetProcessId = static_cast<quint32>(row->targetProcessId);
     }
 
     // 菜单显式套用不透明主题样式，避免继承透明背景。
@@ -993,6 +1002,34 @@ void KernelCallbackMonitorWidget::showEventContextMenu(const QPoint& position)
     QAction* gotoRegistryAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("转到注册表")));
     gotoRegistryAction->setEnabled(!registryJumpTarget.keyPath.isEmpty());
 
+    // ---- 打开来源 / 目标进程详情 ----
+    // 回调事件不带进程创建时间，只能按 PID 打开当前进程；悬停说明里写明这一点，
+    // 菜单需要打开 tooltip 显示。
+    menu.setToolTipsVisible(true);
+    menu.addSeparator();
+    // pidOnlyToolTip：两个进程项共用的悬停说明。
+    const QString pidOnlyToolTip = ks::i18n::sourceText(
+        QStringLiteral("按 PID 打开当前进程，进程可能已退出或 PID 已被复用"));
+    // openOriginatingProcessAction：来源进程项，本行没有来源 PID（或点在空白处）时置灰。
+    QAction* openOriginatingProcessAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/process_details.svg")),
+        ks::i18n::sourceText(QStringLiteral("打开来源进程详情")));
+    openOriginatingProcessAction->setEnabled(originatingProcessId != 0U);
+    if (originatingProcessId != 0U)
+    {
+        openOriginatingProcessAction->setToolTip(pidOnlyToolTip);
+    }
+    // openTargetProcessAction：目标进程项；只在目标 PID 非 0 且和来源 PID 不同时才加，
+    // 同一个进程只显示“来源”一项。
+    QAction* openTargetProcessAction = nullptr;
+    if (targetProcessId != 0U && targetProcessId != originatingProcessId)
+    {
+        openTargetProcessAction = menu.addAction(
+            QIcon(QStringLiteral(":/Icon/process_details.svg")),
+            ks::i18n::sourceText(QStringLiteral("打开目标进程详情")));
+        openTargetProcessAction->setToolTip(pidOnlyToolTip);
+    }
+
     // selectedAction：用户点中的动作；共享层追加的复制与导出项由它们自己的信号处理。
     QAction* selectedAction = menu.exec(m_eventTable->viewport()->mapToGlobal(position));
     if (selectedAction == nullptr)
@@ -1002,6 +1039,18 @@ void KernelCallbackMonitorWidget::showEventContextMenu(const QPoint& position)
     if (selectedAction == gotoFileAction)
     {
         ks::ui::RequestOpenFileDetailByPath(jumpFilePath);
+        return;
+    }
+    if (selectedAction == openOriginatingProcessAction)
+    {
+        // 使用弹菜单前冻结的来源 PID；创建时间传 0，表示按 PID 打开当前进程。
+        ks::ui::RequestOpenProcessDetail(originatingProcessId, 0U);
+        return;
+    }
+    if (openTargetProcessAction != nullptr && selectedAction == openTargetProcessAction)
+    {
+        // 使用弹菜单前冻结的目标 PID；创建时间传 0，表示按 PID 打开当前进程。
+        ks::ui::RequestOpenProcessDetail(targetProcessId, 0U);
         return;
     }
     if (selectedAction == gotoRegistryAction)

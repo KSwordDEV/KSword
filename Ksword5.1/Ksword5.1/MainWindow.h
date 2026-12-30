@@ -176,6 +176,13 @@ public slots:
     // 入参 filePath：目标文件路径。
     void openFileDetailDockByPath(const QString& filePath);
 
+    // locateFileInFileDock 作用：
+    // - 置顶“文件”Dock，在文件管理页进入文件所在目录并选中该文件；
+    // - 供启动项、服务、资源管理器记录等结果页的“在文件页定位”调用；
+    // 调用方式：ks::ui::RequestLocateFileInFileDock 排队调用。
+    // 入参 filePath：目标文件路径。
+    void locateFileInFileDock(const QString& filePath);
+
     // openFileUnlockerDockByPath 作用：
     // - 由 Shell 右键入口复用 FileDock 内部“文件解锁器(R3/R0)”流程；
     // - 不初始化或切换文件 Dock 页面，避免启动期懒加载文件页影响弹窗显示。

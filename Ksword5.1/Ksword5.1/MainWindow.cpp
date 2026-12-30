@@ -13107,6 +13107,40 @@ void MainWindow::openFileDetailDockByPath(const QString& filePath)
     }
 }
 
+void MainWindow::locateFileInFileDock(const QString& filePath)
+{
+    // normalizedFilePath：统一成本机分隔符并去掉首尾空白；空路径没有可定位的目标。
+    const QString normalizedFilePath = QDir::toNativeSeparators(filePath.trimmed());
+    if (normalizedFilePath.isEmpty())
+    {
+        return;
+    }
+
+    kLogEvent locateFileEvent;
+    info << locateFileEvent
+        << "[MainWindow] locateFileInFileDock: file="
+        << normalizedFilePath.toStdString()
+        << eol;
+
+    // 文件 Dock 可能还没构建，先确保内容已初始化再交给文件管理页导航。
+    if (m_dockFile != nullptr)
+    {
+        ensureDockContentInitialized(m_dockFile);
+    }
+    if (m_fileWidget != nullptr)
+    {
+        m_fileWidget->locatePathInFileManager(normalizedFilePath);
+    }
+    if (m_dockFile != nullptr)
+    {
+        withTemporaryNonTopMostForDockSwitch([this]()
+            {
+                m_dockFile->raise();
+            });
+        m_dockFile->setVisible(true);
+    }
+}
+
 void MainWindow::openFileUnlockerDockByPath(const QString& filePath)
 {
     const QString normalizedFilePath = QDir::toNativeSeparators(filePath.trimmed());
