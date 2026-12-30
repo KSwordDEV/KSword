@@ -1117,18 +1117,44 @@ namespace
                 indexes.push_back(i);
             }
         }
-        // 排序：判定列与评分列都按分数比较（判定由分数决定），其余列按文字比较。
+        // 排序：判定列先按判定等级（枚举数值即严重程度）再按分数比较；评分列按分数比较；其余列按文字比较。
+        // 提示与无法检查不由分数决定，判定列只比分数会让低风险排到提示前面。
         const int columnCount = riskColumnIndex(RiskColumn::Count);
-        // numericColumn：当前排序列是否按分数比较。
-        const bool numericColumn = sortColumn == riskColumnIndex(RiskColumn::Verdict)
-            || sortColumn == riskColumnIndex(RiskColumn::Score);
+        // verdictColumn：当前排序列是判定列。
+        const bool verdictColumn = sortColumn == riskColumnIndex(RiskColumn::Verdict);
+        // scoreColumn：当前排序列是评分列。
+        const bool scoreColumn = sortColumn == riskColumnIndex(RiskColumn::Score);
         if (sortColumn >= 0 && sortColumn < columnCount)
-            std::stable_sort(indexes.begin(), indexes.end(), [&entries, sortColumn, sortOrder, numericColumn](const auto left, const auto right) {
-                const int comparison = numericColumn
-                    ? (entries[left].riskScore < entries[right].riskScore ? -1 : entries[left].riskScore > entries[right].riskScore ? 1 : 0)
-                    : QString::localeAwareCompare(arkRiskColumnText(entries[left], sortColumn), arkRiskColumnText(entries[right], sortColumn));
+        {
+            std::stable_sort(indexes.begin(), indexes.end(), [&entries, sortColumn, sortOrder, verdictColumn, scoreColumn](const auto left, const auto right) {
+                // compareScores：两行分数的三态比较结果（-1 / 0 / 1）。
+                const auto compareScores = [&entries, left, right]() {
+                    if (entries[left].riskScore < entries[right].riskScore)
+                    {
+                        return -1;
+                    }
+                    return entries[left].riskScore > entries[right].riskScore ? 1 : 0;
+                };
+                // comparison：本次比较的三态结果，按升降序换算成严格弱序。
+                int comparison = 0;
+                if (verdictColumn)
+                {
+                    // leftLevel / rightLevel：两行判定等级的数值。
+                    const int leftLevel = static_cast<int>(entries[left].verdict);
+                    const int rightLevel = static_cast<int>(entries[right].verdict);
+                    comparison = leftLevel != rightLevel ? (leftLevel < rightLevel ? -1 : 1) : compareScores();
+                }
+                else if (scoreColumn)
+                {
+                    comparison = compareScores();
+                }
+                else
+                {
+                    comparison = QString::localeAwareCompare(arkRiskColumnText(entries[left], sortColumn), arkRiskColumnText(entries[right], sortColumn));
+                }
                 return sortOrder == Qt::AscendingOrder ? comparison < 0 : comparison > 0;
             });
+        }
         ArkRiskProjection projection;
         // 计数写成以筛选 id 为键的表，直接交给筛选标签。
         for (std::size_t filterIndex = 0; filterIndex < countedIds.size(); ++filterIndex)
@@ -1221,7 +1247,12 @@ namespace
             {
                 // 判定列：着色文字委托读等级；行号、PID 与证据 id 也挂在这一列。
                 if (role == ks::ui::kVerdictLevelRole) return static_cast<int>(level);
-                if (role == Qt::UserRole || role == ks::ui::NumericSortRole) return entry->riskScore;
+                if (role == Qt::UserRole || role == ks::ui::NumericSortRole)
+                {
+                    // 排序键：判定等级优先（每级相差 1000，分数截断在 0..100），同级再按分数；
+                    // 与投影里判定列的比较规则一致，共享表格工具按此排序不会把低风险排到提示前面。
+                    return static_cast<double>(static_cast<int>(entry->verdict)) * 1000.0 + entry->riskScore;
+                }
                 if (role == kRiskEntryIndexRole) return QVariant::fromValue<qulonglong>((*m_indexes)[static_cast<std::size_t>(index.row())]);
                 if (role == kRiskProcessIdRole) return QVariant::fromValue<qulonglong>(entry->processId);
                 if (role == kRiskEvidenceIdRole) return entry->evidenceId;
