@@ -1,0 +1,89 @@
+#pragma once
+
+// AutostartBackend.h
+// 作用：为 Taskbar、KSword 主程序与 HUD 提供三种开机自启方式的查询、写入与撤销。
+// - 当前用户 Run 键：无需管理员，登录后以普通权限启动；
+// - 启动文件夹快捷方式：无需管理员，用户可在资源管理器里直接看到和删除；
+// - 登录时计划任务（最高权限）：写入时需要管理员确认一次，登录后以管理员启动且不再弹 UAC。
+// 所有函数都会访问注册表、文件系统或任务计划程序，必须在工作线程调用。
+
+#include <QString>
+#include <QVector>
+#include <QtGlobal>
+
+namespace ks::autostart
+{
+    // Target：可设置自启的程序，均位于主程序同目录。
+    enum class Target
+    {
+        Taskbar = 0,
+        MainProgram = 1,
+        Hud = 2
+    };
+
+    // Method：三种自启方式。
+    enum class Method
+    {
+        RunKey = 0,
+        StartupFolder = 1,
+        ScheduledTask = 2
+    };
+
+    // EntryState：某种方式下自启项的当前状态。
+    enum class EntryState
+    {
+        Missing,         // 没有写入。
+        PointsHere,      // 已写入，指向本目录中的程序。
+        PointsElsewhere, // 已写入，但指向别的目录（例如旧版本所在位置）。
+        Disabled,        // 已写入，但在“启动应用”或任务计划程序里被关掉了。
+        Unreadable       // 读取失败，errorCode 给出原因（常见为需要管理员）。
+    };
+
+    // MethodStatus：一种方式的读取结果。
+    struct MethodStatus
+    {
+        Method method = Method::RunKey;      // 对应的方式。
+        EntryState state = EntryState::Missing; // 当前状态。
+        QString location;                    // 写入位置，用于界面展示（注册表值、快捷方式或任务路径）。
+        QString targetPath;                  // 已写入项实际指向的程序路径，未写入时为空。
+        quint32 errorCode = 0;               // 读取失败时的 Win32 错误码或 HRESULT。
+    };
+
+    // TargetStatus：一个程序在三种方式下的完整状态。
+    struct TargetStatus
+    {
+        Target target = Target::Taskbar;     // 查询的程序。
+        QString executablePath;              // 本目录中该程序的完整路径。
+        bool executableExists = false;       // 程序文件是否存在，不存在时不允许写入。
+        QVector<MethodStatus> methods;       // 按 RunKey、StartupFolder、ScheduledTask 顺序排列。
+    };
+
+    // ActionOutcome：写入或撤销的结果。
+    enum class ActionOutcome
+    {
+        Succeeded,
+        Cancelled, // 用户在管理员确认框里点了“否”。
+        Failed
+    };
+
+    // ActionResult：写入或撤销的结果与错误码。
+    struct ActionResult
+    {
+        ActionOutcome outcome = ActionOutcome::Failed; // 结果分类。
+        quint32 errorCode = 0;                         // 失败时的 Win32 错误码、HRESULT 或进程退出码。
+    };
+
+    // executablePath：输入程序；返回主程序同目录下该程序的完整路径（本地分隔符）。
+    QString executablePath(Target target);
+
+    // queryTargetStatus：输入程序；读取三种方式的状态。阻塞调用，放在工作线程。
+    TargetStatus queryTargetStatus(Target target);
+
+    // enableMethod：输入程序、方式与用于管理员确认框归属的窗口句柄；写入自启项。
+    // 计划任务方式会弹出管理员确认并等待其完成。阻塞调用，放在工作线程。
+    ActionResult enableMethod(Target target, Method method, quintptr ownerWindow);
+
+    // disableMethod：输入程序、方式与窗口句柄；删除该方式下 KSword 写入的自启项。
+    // 计划任务方式会弹出管理员确认。阻塞调用，放在工作线程。
+    ActionResult disableMethod(Target target, Method method, quintptr ownerWindow);
+}

@@ -1435,6 +1435,21 @@
     <ClCompile Include="UI\FeatureCatalogPopup.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TaskbarCompanion\AutostartBackend.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TaskbarCompanion\AutostartPanel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TaskbarCompanion\TaskbarCompanionLauncher.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TaskbarCompanion\TaskbarIllustrationView.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TaskbarCompanion\TaskbarIntroDialog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="UI\TermGlossary.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -3492,6 +3507,12 @@
     <QtMoc Include="UI\FeatureCatalogPopup.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <QtMoc Include="TaskbarCompanion\AutostartPanel.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
+    <QtMoc Include="TaskbarCompanion\TaskbarIntroDialog.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
     <QtMoc Include="WelcomeDock\HomeHealthPanel.h">
       <Filter>Header Files</Filter>
     </QtMoc>
@@ -3705,6 +3726,21 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\..\shared\usermode\KswordPageNavigation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\shared\usermode\KswordTaskbarLayout.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\shared\usermode\KswordAutostart.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="TaskbarCompanion\AutostartBackend.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="TaskbarCompanion\TaskbarCompanionLauncher.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="TaskbarCompanion\TaskbarIllustrationView.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\..\shared\usermode\KswordMcpProtocol.h">

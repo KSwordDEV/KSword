@@ -118,6 +118,8 @@ namespace ks::ui
             {FeatureGroup::Tools, "", "ksMenuBackgroundTasksAction", "后台任务", "", kNone},
             {FeatureGroup::Tools, "", "ksMenuRescueAction", "救援模式", "SOS", kNone},
             {FeatureGroup::Tools, "", "ksMenuSecureDeskAction", "KSword 安全桌面", "", kNone},
+            {FeatureGroup::Tools, "", "ksMenuTaskbarAction", "Taskbar", "任务栏|顶部状态条", kNone},
+            {FeatureGroup::Tools, "", "ksMenuAutostartAction", "开机自启", "自启动|开机启动|autostart", kNone},
             {FeatureGroup::Tools, "", "ksMenuResetLayoutAction", "重置停靠布局", "", kNone}
         };
         return entries;

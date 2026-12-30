@@ -7,6 +7,16 @@
         <file>Resource/Logo/OB_BUFF.png</file>
         <file>Resource/Logo/WangWei_CM..jpg</file>
     </qresource>
+    <!-- Taskbar 介绍窗示意图：按 Taskbar 源码的尺寸、配色与按钮图标绘制，图内不含需要翻译的文字。 -->
+    <qresource prefix="/TaskbarIntro">
+        <file alias="bar.svg">Resource/TaskbarIntro/taskbar_bar.svg</file>
+        <file alias="mode_docked.svg">Resource/TaskbarIntro/taskbar_mode_docked.svg</file>
+        <file alias="mode_autohide.svg">Resource/TaskbarIntro/taskbar_mode_autohide.svg</file>
+        <file alias="mode_floating.svg">Resource/TaskbarIntro/taskbar_mode_floating.svg</file>
+        <file alias="feature_notification.svg">Resource/TaskbarIntro/taskbar_feature_notification.svg</file>
+        <file alias="feature_alert.svg">Resource/TaskbarIntro/taskbar_feature_alert.svg</file>
+        <file alias="feature_overview.svg">Resource/TaskbarIntro/taskbar_feature_overview.svg</file>
+    </qresource>
     <qresource prefix="/Data">
         <file alias="startup_registry_locations.txt">StartupDock/startup_registry_locations.txt</file>
         <file alias="mcp_agent_install_prompt.txt">../../tools/ksword_mcp/agent_install_prompt.txt</file>

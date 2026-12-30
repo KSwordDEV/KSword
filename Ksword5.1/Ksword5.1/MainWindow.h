@@ -906,6 +906,7 @@ private:
     QToolButton* m_windowMenuButton = nullptr;   // m_windowMenuButton：标题栏“窗口”顶级菜单。
     QMenu* m_windowMenu = nullptr;               // m_windowMenu：辅助 Dock 显示/隐藏复选菜单与日志输出窗口。
     QToolButton* m_featureCatalogButton = nullptr;            // m_featureCatalogButton：标题栏“目录”入口。
+    QToolButton* m_taskbarEntryButton = nullptr;              // m_taskbarEntryButton：标题栏“Taskbar”入口，打开介绍窗。
     ks::ui::FeatureCatalogPopup* m_featureCatalogPopup = nullptr; // m_featureCatalogPopup：功能目录弹层。
     QToolButton* m_toolsMenuButton = nullptr;    // m_toolsMenuButton：标题栏"工具"顶级菜单。
     QMenu* m_toolsMenu = nullptr;                // m_toolsMenu：内核 Hook 向导等高级实验工具的入口。

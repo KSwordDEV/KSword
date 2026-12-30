@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "UI/ToolbarMetrics.h"
+#include "TaskbarCompanion/TaskbarIntroDialog.h"
 #include "UI/DriverLoadFailureDialog.h"
 #include "UI/KernelHookWizard.h"
 #include "UI/RuntimeControlPages.h"
@@ -8439,15 +8440,24 @@ void MainWindow::initMenus()
     sosCommand.sequence = false;
     shortcuts.define(sosCommand);
 
+    // Taskbar 入口：先打开介绍窗（示意图、形态选择、启动按钮），不再直接拉起进程。
     QAction* const taskbarAction = m_toolsMenu->addAction(ks::i18n::sourceText(QStringLiteral("Taskbar")));
     taskbarAction->setObjectName(QStringLiteral("ks_taskbar_launch_action"));
     taskbarAction->setIcon(style()->standardIcon(QStyle::SP_ComputerIcon));
     taskbarAction->setIconVisibleInMenu(true);
+    taskbarAction->setToolTip(ks::i18n::sourceText(QStringLiteral("Taskbar 介绍、形态选择与启动")));
     shortcuts.bindAction(QStringLiteral("app.taskbar"), QStringLiteral("打开 Taskbar"), QStringLiteral("application"), taskbarAction);
     connect(taskbarAction, &QAction::triggered, this, [this]() {
-        const QString executable = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("Taskbar.exe"));
-        if (!QProcess::startDetached(executable, {}, QCoreApplication::applicationDirPath()))
-            QMessageBox::warning(this, QStringLiteral("Taskbar"), ks::i18n::sourceText(QStringLiteral("无法启动 Taskbar，请确认它位于主程序同目录。")));
+        ks::taskbar_companion::showTaskbarIntro(this, ks::taskbar_companion::TaskbarIntroDialog::Page::Introduction);
+    });
+    // 开机自启：同一窗口的“开机自启”页，可为 Taskbar、KSword 与 HUD 选择自启方式。
+    QAction* const autostartAction = m_toolsMenu->addAction(ks::i18n::sourceText(QStringLiteral("开机自启")));
+    autostartAction->setIcon(style()->standardIcon(QStyle::SP_MediaPlay));
+    autostartAction->setIconVisibleInMenu(true);
+    autostartAction->setToolTip(ks::i18n::sourceText(QStringLiteral("为 Taskbar、KSword 或 HUD 选择开机自启方式")));
+    shortcuts.bindAction(QStringLiteral("app.autostart"), QStringLiteral("打开开机自启"), QStringLiteral("application"), autostartAction);
+    connect(autostartAction, &QAction::triggered, this, [this]() {
+        ks::taskbar_companion::showTaskbarIntro(this, ks::taskbar_companion::TaskbarIntroDialog::Page::Autostart);
     });
     QAction* const shortcutManagerAction = m_toolsMenu->addAction(ks::i18n::sourceText(QStringLiteral("快捷键管理")));
     shortcutManagerAction->setObjectName(QStringLiteral("ks_shortcut_manager_action"));
@@ -8488,6 +8498,8 @@ void MainWindow::initMenus()
     secureDeskAction->setObjectName(QStringLiteral("ksMenuSecureDeskAction"));
     shortcutManagerAction->setObjectName(QStringLiteral("ksMenuShortcutManagerAction"));
     backgroundAction->setObjectName(QStringLiteral("ksMenuBackgroundTasksAction"));
+    taskbarAction->setObjectName(QStringLiteral("ksMenuTaskbarAction"));
+    autostartAction->setObjectName(QStringLiteral("ksMenuAutostartAction"));
 
     // ======== 功能目录 ========
     // 与其它顶级项同一形态的文字按钮；点开弹出分组平铺的全部功能，平时不占任何空间。
@@ -8524,11 +8536,26 @@ void MainWindow::initMenus()
     shortcuts.setShortcutHint(QStringLiteral("app.feature_catalog"), m_featureCatalogButton,
         QStringLiteral("按用途分组列出全部功能，选中即跳转"));
 
+    // ======== Taskbar ========
+    // 标题栏常驻入口：与其它顶级项同一形态的文字按钮，点开介绍窗（示意图、形态、启动与开机自启）。
+    m_taskbarEntryButton = new QToolButton(titleActionContainer);
+    m_taskbarEntryButton->setObjectName(QStringLiteral("ksTaskbarEntryButton"));
+    m_taskbarEntryButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_taskbarEntryButton->setAutoRaise(true);
+    m_taskbarEntryButton->setFixedHeight(22);
+    m_taskbarEntryButton->setFocusPolicy(Qt::NoFocus);
+    m_taskbarEntryButton->setText(ks::i18n::sourceText(QStringLiteral("Taskbar")));
+    m_taskbarEntryButton->setToolTip(ks::i18n::sourceText(QStringLiteral("Taskbar 介绍、形态选择与启动")));
+    connect(m_taskbarEntryButton, &QToolButton::clicked, this, [this]() {
+        ks::taskbar_companion::showTaskbarIntro(this, ks::taskbar_companion::TaskbarIntroDialog::Page::Introduction);
+    });
+
     titleActionLayout->addWidget(m_optionsMenuButton);
     titleActionLayout->addWidget(m_toolsMenuButton);
     titleActionLayout->addWidget(m_windowMenuButton);
     titleActionLayout->addWidget(m_githubMenuButton);
     titleActionLayout->addWidget(m_featureCatalogButton);
+    titleActionLayout->addWidget(m_taskbarEntryButton);
     QWidget::setTabOrder(m_optionsMenuButton, m_toolsMenuButton);
     QWidget::setTabOrder(m_toolsMenuButton, m_windowMenuButton);
     QWidget::setTabOrder(m_windowMenuButton, m_githubMenuButton);
@@ -8646,7 +8673,8 @@ void MainWindow::refreshTitleActionButtonStyles()
         m_toolsMenuButton,
         m_githubMenuButton,
         m_windowMenuButton,
-        m_featureCatalogButton
+        m_featureCatalogButton,
+        m_taskbarEntryButton
     };
     for (QToolButton* button : topActionButtonList)
     {
