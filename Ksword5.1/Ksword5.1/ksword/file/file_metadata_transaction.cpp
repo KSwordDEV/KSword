@@ -468,20 +468,12 @@ namespace
         return ERROR_SUCCESS;
     }
 
-    [[nodiscard]] DWORD renamePath(
+    // 正向改名和回滚共用同一个句柄做身份检查与改名，均不覆盖已有的同名项。
+    [[nodiscard]] DWORD renameToPath(
         const QString& currentPath,
-        const QString& newName,
-        QString* finalPathOut)
+        const QString& destination,
+        const FileIdentity& expectedIdentity)
     {
-        const QFileInfo info(currentPath);
-        const QString trimmedName = newName.trimmed();
-        if (trimmedName.isEmpty() ||
-            trimmedName.contains(QLatin1Char('\\')) ||
-            trimmedName.contains(QLatin1Char('/')))
-        {
-            return ERROR_INVALID_NAME;
-        }
-        const QString destination = QDir(info.absolutePath()).filePath(trimmedName);
         const std::wstring destinationWide = nativePath(destination);
         const std::size_t allocationSize = sizeof(FILE_RENAME_INFO) +
             destinationWide.size() * sizeof(wchar_t);
@@ -496,13 +488,34 @@ namespace
             destinationWide.size() * sizeof(wchar_t));
 
         DWORD openError = ERROR_SUCCESS;
-        Handle handle = openPath(currentPath, DELETE | SYNCHRONIZE, &openError);
+        Handle handle = openPath(currentPath, DELETE | SYNCHRONIZE | FILE_READ_ATTRIBUTES, &openError);
         if (!handle.valid()) return openError;
+        if (!identityMatches(expectedIdentity, queryIdentity(handle.get()))) return ERROR_FILE_INVALID;
         if (::SetFileInformationByHandle(
             handle.get(), FileRenameInfo, renameInfo, static_cast<DWORD>(allocationSize)) == FALSE)
         {
             return ::GetLastError();
         }
+        return ERROR_SUCCESS;
+    }
+
+    [[nodiscard]] DWORD renamePath(
+        const QString& currentPath,
+        const QString& newName,
+        const FileIdentity& expectedIdentity,
+        QString* finalPathOut)
+    {
+        const QFileInfo info(currentPath);
+        const QString trimmedName = newName.trimmed();
+        if (trimmedName.isEmpty() ||
+            trimmedName.contains(QLatin1Char('\\')) ||
+            trimmedName.contains(QLatin1Char('/')))
+        {
+            return ERROR_INVALID_NAME;
+        }
+        const QString destination = QDir(info.absolutePath()).filePath(trimmedName);
+        const DWORD error = renameToPath(currentPath, destination, expectedIdentity);
+        if (error != ERROR_SUCCESS) return error;
         if (finalPathOut != nullptr) *finalPathOut = destination;
         return ERROR_SUCCESS;
     }
@@ -1365,7 +1378,7 @@ namespace
 
     [[nodiscard]] bool rollbackTarget(
         const QString& originalPath,
-        const QString& currentPath,
+        QString& restorePath,
         const QString& backupPath,
         const BackupState& state,
         const QStringList& createdHardLinks)
@@ -1378,19 +1391,21 @@ namespace
                 return false;
             }
         }
-        QString restorePath = currentPath;
-        if (QFileInfo(backupPath).isFile() && !backupPath.endsWith(QStringLiteral(".metadata.txt")))
+        // 目录和仅备份元数据的链接也要先恢复原名。仅大小写不同也算改名。
+        if (restorePath != originalPath)
         {
-            if (QDir::cleanPath(currentPath).compare(QDir::cleanPath(originalPath), Qt::CaseInsensitive) != 0)
+            if (!state.snapshot.identity.available ||
+                renameToPath(restorePath, QFileInfo(originalPath).absoluteFilePath(),
+                    state.snapshot.identity) != ERROR_SUCCESS)
             {
-                const std::wstring current = nativePath(currentPath);
-                const std::wstring original = nativePath(originalPath);
-                if (::MoveFileExW(current.c_str(), original.c_str(), MOVEFILE_REPLACE_EXISTING) == FALSE)
-                {
-                    return false;
-                }
-                restorePath = originalPath;
+                return false;
             }
+            // 后续步骤即使失败，结果中的路径也必须反映已经完成的改名。
+            restorePath = originalPath;
+        }
+        if (!backupPath.endsWith(QStringLiteral(".metadata.txt")))
+        {
+            if (!QFileInfo(backupPath).isFile()) return false;
             const std::wstring backup = nativePath(backupPath);
             const std::wstring restore = nativePath(restorePath);
             if (::CopyFileW(backup.c_str(), restore.c_str(), FALSE) == FALSE)
@@ -2247,7 +2262,7 @@ ks::file::metadata::TransactionResult ks::file::metadata::executeTransaction(
         {
             execute(QStringLiteral("rename"), [&]()
                 {
-                    return renamePath(target.finalPath, patch.newName, &target.finalPath);
+                    return renamePath(target.finalPath, patch.newName, backupState.snapshot.identity, &target.finalPath);
                 });
         }
         if (patch.setShortName)
@@ -2416,6 +2431,10 @@ ks::file::metadata::TransactionResult ks::file::metadata::executeTransaction(
                     target.rollbackOk);
                 allSucceeded = false;
             }
+        }
+        if (target.rollbackAttempted)
+        {
+            target.finalSnapshot = readFileSnapshot(target.finalPath);
         }
         transaction.targets.push_back(target);
     }

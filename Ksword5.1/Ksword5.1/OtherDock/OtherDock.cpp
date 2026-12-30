@@ -2766,11 +2766,13 @@ private:
     unsigned currentRuntimeMask() const
     { return m_runtimePageMasks.value(m_tabWidget->currentWidget(), 0); }
 
-    void refreshRuntimeInfo() { requestRuntimeInfo(RuntimeAll, true); }
-    void requestRuntimeInfo(unsigned mask, bool force = false)
+    enum class RuntimeRead { LoadPage, Refresh, Export };
+
+    void refreshRuntimeInfo() { requestRuntimeInfo(RuntimeAll, RuntimeRead::Refresh); }
+    void requestRuntimeInfo(unsigned mask, RuntimeRead mode = RuntimeRead::LoadPage)
     {
         if (!m_runtimeOperation) return;
-        if (!force && m_runtimeBaseLoaded && (mask & ~m_runtimeLoadedMask) == 0) return;
+        if (mode == RuntimeRead::LoadPage && m_runtimeBaseLoaded && (mask & ~m_runtimeLoadedMask) == 0) return;
         m_runtimePendingMask |= mask;
         RuntimeRequest request{m_info, m_runtimePendingMask, 0, m_runtimeEditRevision};
         if (request.mask & RuntimeHooks) request.queueStatus = ::GetQueueStatus(QS_ALLINPUT);
@@ -2788,14 +2790,14 @@ private:
         if (!alive) return;
         m_runtimeOperation->submit<RuntimeRequest, std::shared_ptr<const RuntimeSnapshot>>(
             std::move(request), collectRuntime,
-            [this](const std::shared_ptr<const RuntimeSnapshot>& value, std::uint64_t) {
+            [this, mode](const std::shared_ptr<const RuntimeSnapshot>& value, std::uint64_t) {
                 const QPointer<WindowDetailDialog> alive(this);
                 if (!value->valid)
                 {
                     failRuntimeRead(value->mask, value->failure);
                     return true;
                 }
-                applyRuntimeBase(*value);
+                applyRuntimeBase(*value, mode);
                 if (!alive) return true;
                 if (!m_runtimeMonitorInitialDone)
                 {
@@ -2814,7 +2816,7 @@ private:
                 {
                     m_runtimeExportPending = false;
                     m_exportButton->setEnabled(true);
-                    exportInfoNow();
+                    exportInfoNow(value->info);
                 }
                 return true;
             }, [this](std::exception_ptr) { failRuntimeRead(m_runtimePendingMask, QStringLiteral("刷新失败")); });
@@ -2833,7 +2835,7 @@ private:
         m_runtimeExportPending = false;
         m_exportButton->setEnabled(true);
     }
-    void applyRuntimeBase(const RuntimeSnapshot& value)
+    void applyRuntimeBase(const RuntimeSnapshot& value, RuntimeRead mode = RuntimeRead::LoadPage)
     {
         const QPointer<WindowDetailDialog> alive(this);
         m_handleLabel->setText(hwndToText(value.info.hwndValue));
@@ -2845,7 +2847,9 @@ private:
             .arg(boolText(value.info.visible), boolText(value.info.enabled), windowStateText(value.valid, value.info.minimized, value.info.maximized)));
         m_relationLabel->setText(QStringLiteral("PID=%1, TID=%2").arg(value.info.processId).arg(value.info.threadId));
         m_styleText->setDocument(value.style);
+        // 请求发出后的编辑始终保留。切页和导出也不能覆盖请求发出前已有的草稿。
         if (!alive || value.editRevision != m_runtimeEditRevision) return;
+        if (mode != RuntimeRead::Refresh && m_runtimeEditRevision != m_runtimeSyncedRevision) return;
         m_runtimeApplying = true;
         m_titleEdit->setText(value.info.titleText);
         syncStyleCheckBoxes(value.info.styleValue, value.info.exStyleValue);
@@ -2864,6 +2868,7 @@ private:
         m_alphaChanged = false;
         m_applyButton->setEnabled(false);
         m_styleApplyButton->setEnabled(false);
+        m_runtimeSyncedRevision = value.editRevision;
         m_runtimeApplying = false;
     }
 
@@ -3387,12 +3392,12 @@ private:
         if (m_runtimeExportPending) return;
         m_runtimeExportPending = true;
         m_exportButton->setEnabled(false);
-        requestRuntimeInfo(RuntimeAll, true);
+        requestRuntimeInfo(RuntimeAll, RuntimeRead::Export);
     }
-    void exportInfoNow()
+    void exportInfoNow(const OtherDock::WindowInfo& info)
     {
         const QPointer<WindowDetailDialog> alive(this);
-        const QString reportText = buildReportText();
+        const QString reportText = buildReportText(info);
         const QString defaultName = QStringLiteral("window_detail_%1_%2.txt")
             .arg(QString::number(m_info.processId))
             .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss")));
@@ -3428,14 +3433,15 @@ private:
     }
 
     // 组装导出文本：集中输出所有页核心内容，便于审计留档。
-    QString buildReportText() const
+    // 导出本次读取的实际值，避免把编辑框中的草稿当作窗口当前状态。
+    QString buildReportText(const OtherDock::WindowInfo& info) const
     {
         QString text;
         text += QStringLiteral("[常规]\n");
         text += QStringLiteral("句柄: %1\n").arg(m_handleLabel->text());
         text += QStringLiteral("父句柄: %1\n").arg(m_parentHandleLabel->text());
         text += QStringLiteral("所有者句柄: %1\n").arg(m_ownerHandleLabel->text());
-        text += QStringLiteral("标题: %1\n").arg(m_titleEdit->text());
+        text += QStringLiteral("标题: %1\n").arg(info.titleText);
         text += QStringLiteral("类名: %1\n").arg(m_classNameLabel->text());
         text += QStringLiteral("实例句柄: %1\n").arg(m_instanceLabel->text());
         text += QStringLiteral("状态摘要: %1\n").arg(m_stateLabel->text());
@@ -3443,13 +3449,13 @@ private:
 
         text += QStringLiteral("[样式]\n%1\n\n").arg(m_styleText->plainText());
         text += QStringLiteral("[位置]\nX=%1, Y=%2, W=%3, H=%4\n\n")
-            .arg(m_xSpin->value())
-            .arg(m_ySpin->value())
-            .arg(m_widthSpin->value())
-            .arg(m_heightSpin->value());
+            .arg(info.windowRect.x())
+            .arg(info.windowRect.y())
+            .arg(info.windowRect.width())
+            .arg(info.windowRect.height());
         text += QStringLiteral("[状态]\nTopMost=%1, Alpha=%2\n\n")
-            .arg(boolText(m_topMostCheck->isChecked()))
-            .arg(m_alphaSlider->value());
+            .arg(boolText((info.exStyleValue & WS_EX_TOPMOST) != 0))
+            .arg(info.alphaValue);
         text += QStringLiteral("[进程线程]\n%1\n\n").arg(m_processThreadText->plainText());
         text += QStringLiteral("[类信息]\n%1\n\n").arg(m_classText->plainText());
         text += QStringLiteral("[消息钩子]\n%1\n\n").arg(m_hookText->plainText());
@@ -3479,6 +3485,7 @@ private:
     QHash<QWidget*, unsigned> m_runtimePageMasks;
     unsigned m_runtimeLoadedMask = 0, m_runtimePendingMask = 0;
     quint64 m_runtimeEditRevision = 0;
+    quint64 m_runtimeSyncedRevision = 0;
     bool m_runtimeBaseLoaded = false, m_runtimeApplying = false, m_runtimeExportPending = false;
     bool m_runtimeMonitorInitialDone = false;
 

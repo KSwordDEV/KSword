@@ -3,6 +3,7 @@
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/ProcessSelector.h"
 #include "../UI/PrimaryPageStyle.h"
+#include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
 #include "PrivilegeAccessBackend.h"
 #include "../UI/CodeEditorWidget.h"
@@ -16,10 +17,8 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFileDialog>
-#include <QFormLayout>
 #include <QFutureWatcher>
 #include <QHeaderView>
-#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -66,11 +65,10 @@ namespace
             explanation->setWordWrap(true);
             workspace->parameters()->addWidget(explanation);
 
-            // 标签在字段上方，PID 与当前进程快捷操作保持相邻。
-            auto* form = new QFormLayout;
-            form->setRowWrapPolicy(QFormLayout::WrapAllRows);
-            form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-            auto* subjectRow = new QHBoxLayout;
+            // 参数窄时标签移到字段上方，说明与字段一起显示或隐藏。
+            auto* form = new ks::ui::ParameterForm(this);
+            const QString pidHelp = text("privilege.workbench.access.pid_tooltip",
+                "用这个进程的令牌检查能否访问对象；可从列表选择，也可直接输入 PID");
             // 主体进程：共享进程选择器（候选下拉 + 刷新），可按名称、PID 或路径筛选，也可直接输入 PID；
             // 默认预填当前进程 PID；候选在页面首次显示时后台载入，构造期不访问系统。
             m_processSelector = new ks::ui::ProcessSelector(this);
@@ -79,8 +77,7 @@ namespace
             if (QComboBox* const processCombo = m_processSelector->comboBox())
             {
                 // processCombo：选择器内部的可编辑下拉框，只设置提示文字，不转移所有权。
-                processCombo->setToolTip(text("privilege.workbench.access.pid_tooltip",
-                    "用这个进程的令牌检查能否访问对象；可从列表选择，也可直接输入 PID"));
+                processCombo->setToolTip(pidHelp);
                 if (QLineEdit* const processEdit = processCombo->lineEdit())
                 {
                     // processEdit：下拉框的输入框；沿用原 PID 输入框的对象名，自动化检查仍能按原名称找到 PID 输入。
@@ -88,42 +85,33 @@ namespace
                     processEdit->setPlaceholderText(text("privilege.workbench.access.pid_hint", "选择进程或输入 PID"));
                 }
             }
-            subjectRow->addWidget(m_processSelector, 1);
             auto* current = new QPushButton(text("privilege.workbench.access.current", "当前进程"), this);
-            subjectRow->addWidget(current);
-            form->addRow(text("privilege.workbench.access.pid", "进程 PID"), subjectRow);
+            form->addField(text("privilege.workbench.access.pid", "进程 PID"),
+                ks::ui::ParameterForm::combineFields({ m_processSelector, current }, 0, form), pidHelp);
             m_kind = new QComboBox(this);
             ks::ui::StylePrimaryCombo(m_kind);
             m_kind->setObjectName(QStringLiteral("privilege_access_kind"));
             m_kind->addItem(text("privilege.workbench.access.kind.file", "文件或目录"), int(ObjectKind::File));
             m_kind->addItem(text("privilege.workbench.access.kind.registry", "注册表项"), int(ObjectKind::Registry));
             m_kind->addItem(text("privilege.workbench.access.kind.service", "服务"), int(ObjectKind::Service));
-            form->addRow(text("privilege.workbench.access.object_kind", "对象类型"), m_kind);
-            m_viewLabel = new QLabel(text("privilege.workbench.access.registry_view", "注册表视图"), this);
+            form->addField(text("privilege.workbench.access.object_kind", "对象类型"), m_kind,
+                ks::i18n::sourceText(QStringLiteral("对象类型决定名称格式和权限含义。")));
             m_view = new QComboBox(this);
             ks::ui::StylePrimaryCombo(m_view);
             m_view->setObjectName(QStringLiteral("privilege_access_registry_view"));
             m_view->addItem(QStringLiteral("64-bit"), qulonglong(KEY_WOW64_64KEY));
             m_view->addItem(QStringLiteral("32-bit"), qulonglong(KEY_WOW64_32KEY));
-            m_viewLabel->hide();
-            m_view->hide();
-            ks::ui::NormalizeToolbarRow(subjectRow);
 
-            auto* pathRow = new QHBoxLayout;
             m_path = new QLineEdit(QCoreApplication::applicationFilePath(), this);
             // 对象路径和权限掩码是独立参数字段，保留原解析与校验，仅接入输入主题。
             ks::ui::StyleStandaloneInput(m_path);
             m_path->setObjectName(QStringLiteral("privilege_access_path"));
-            pathRow->addWidget(m_path, 1);
             m_browse = new QPushButton(text("privilege.workbench.access.browse", "选择文件"), this);
-            pathRow->addWidget(m_browse);
-            form->addRow(text("privilege.workbench.access.path", "对象名称"), pathRow);
-            ks::ui::NormalizeToolbarRow(pathRow);
-            m_pathHint = new QLabel(this);
-            m_pathHint->setWordWrap(true);
-            form->addRow(m_pathHint);
+            m_pathRow = form->addField(text("privilege.workbench.access.path", "对象名称"),
+                ks::ui::ParameterForm::combineFields({ m_path, m_browse }, 0, form));
+            m_viewRow = form->addField(text("privilege.workbench.access.registry_view", "注册表视图"), m_view,
+                ks::i18n::sourceText(QStringLiteral("同一个键在 32 位和 64 位视图中的内容可能不同。")));
             updateKind();
-            form->addRow(m_viewLabel, m_view);
 
             // 权限预设和实际掩码各占整行，长权限名不再压缩掩码字段。
             m_preset = new QComboBox(this);
@@ -139,12 +127,14 @@ namespace
             m_preset->addItem(text("privilege.workbench.access.preset.write_dac", "修改 DACL 权（只评估）"), qulonglong(WRITE_DAC));
             m_preset->addItem(text("privilege.workbench.access.preset.write_owner", "修改所有者权（只评估）"), qulonglong(WRITE_OWNER));
             m_preset->addItem(text("privilege.workbench.access.preset.custom", "自定义掩码"));
-            form->addRow(text("privilege.workbench.access.operation", "请求权限"), m_preset);
+            form->addField(text("privilege.workbench.access.operation", "请求权限"), m_preset,
+                ks::i18n::sourceText(QStringLiteral("选择预设会填入下方的访问掩码。选择自定义时保留当前值。")));
             m_mask = new QLineEdit(hex(GENERIC_READ), this);
             ks::ui::StyleStandaloneInput(m_mask);
             m_mask->setObjectName(QStringLiteral("privilege_access_mask"));
-            form->addRow(m_mask);
-            workspace->parameters()->addLayout(form);
+            form->addField(ks::i18n::sourceText(QStringLiteral("访问掩码")), m_mask,
+                ks::i18n::sourceText(QStringLiteral("评估使用这里的数值。请输入非零的 32 位整数，可用十进制或带 0x 前缀的十六进制。")));
+            workspace->parameters()->addWidget(form);
 
             auto* actions = new QVBoxLayout;
             m_assess = new QPushButton(text("privilege.workbench.access.assess", "评估描述符"), this);
@@ -257,13 +247,12 @@ namespace
         {
             const auto kind = ObjectKind(m_kind->currentData().toInt());
             m_browse->setEnabled(kind == ObjectKind::File);
-            m_view->setVisible(kind == ObjectKind::Registry);
-            m_viewLabel->setVisible(kind == ObjectKind::Registry);
+            m_viewRow->setVisible(kind == ObjectKind::Registry);
             if (kind == ObjectKind::File)
-                m_pathHint->setText(text("privilege.workbench.access.hint.file", "输入本地磁盘绝对路径；目录可直接输入。拒绝网络路径、设备路径和命名数据流。"));
+                m_pathRow->setHelpText(text("privilege.workbench.access.hint.file", "输入本地磁盘绝对路径；目录可直接输入。拒绝网络路径、设备路径和命名数据流。"));
             else if (kind == ObjectKind::Registry)
-                m_pathHint->setText(text("privilege.workbench.access.hint.registry", "支持 HKLM、HKU 和 HKCU。HKCU 按选定进程用户 SID 解析到 HKU，需已加载该用户配置单元。"));
-            else m_pathHint->setText(text("privilege.workbench.access.hint.service", "输入本地服务短名称（例如 Spooler），使用所选服务对象的权限映射。"));
+                m_pathRow->setHelpText(text("privilege.workbench.access.hint.registry", "支持 HKLM、HKU 和 HKCU。HKCU 按选定进程用户 SID 解析到 HKU，需已加载该用户配置单元。"));
+            else m_pathRow->setHelpText(text("privilege.workbench.access.hint.service", "输入本地服务短名称（例如 Spooler），使用所选服务对象的权限映射。"));
         }
 
         // 递增代次并取消旧任务，输入变化后不再显示旧快照。
@@ -438,9 +427,9 @@ namespace
         QComboBox* m_kind = nullptr; // 对象类别选择。
         QLineEdit* m_path = nullptr; // 对象名称输入。
         QPushButton* m_browse = nullptr; // 文件选择入口。
-        QLabel* m_pathHint = nullptr; // 类别对应的路径边界提示。
+        ks::ui::ParameterFieldRow* m_pathRow = nullptr; // 随对象类型更新名称说明。
         QComboBox* m_view = nullptr; // 明确注册表视图选择。
-        QLabel* m_viewLabel = nullptr; // 注册表视图标签。
+        ks::ui::ParameterFieldRow* m_viewRow = nullptr; // 注册表视图整行。
         QComboBox* m_preset = nullptr; // 常用访问请求预设。
         QLineEdit* m_mask = nullptr; // 用户输入的访问掩码。
         QPushButton* m_assess = nullptr; // 描述符采集入口。

@@ -541,6 +541,7 @@ private:
     void confirmPiDdbDelete(const ksword::ark::PiDdbEntry& expected,
         const ksword::ark::PiDdbDeleteResult& preflight);
     void updatePiDdbDeleteButtonState();
+    void refreshUnloadedDeleteHint(); // 只同步禁用提示，不改变按钮状态。
     void showPiDdbDeleteException(const ksword::ark::PiDdbEntry& expected, std::exception_ptr failure);
     static ksword::ark::PiDdbDeleteResult executePiDdbRequest(
         const ksword::ark::PiDdbEntry& expected, bool commit);

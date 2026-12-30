@@ -895,6 +895,7 @@ void DriverDock::updatePiDdbDeleteButtonState()
     if (m_unloadedPiddbDeleteButton != nullptr)
         m_unloadedPiddbDeleteButton->setEnabled(!busy &&
             m_piDdbDeletePhase == PiDdbDeletePhase::Idle && selectedPiDdbEntryIdentity(nullptr));
+    refreshUnloadedDeleteHint();
 }
 
 void DriverDock::showPiDdbDeleteException(
@@ -928,6 +929,7 @@ void DriverDock::deleteSelectedPiDdbEntry()
     }
     m_piDdbDeletePhase = PiDdbDeletePhase::Preflighting;
     m_unloadedPiddbDeleteButton->setEnabled(false);
+    refreshUnloadedDeleteHint();
     m_piDdbPreflightOperation->submit<ksword::ark::PiDdbEntry, ksword::ark::PiDdbDeleteResult>(
         expected,
         [](const ksword::ark::PiDdbEntry& identity, const ks::ui::AsyncOperationToken& token)
@@ -978,6 +980,7 @@ void DriverDock::confirmPiDdbDelete(const ksword::ark::PiDdbEntry& expected,
         return;
     }
     m_piDdbDeletePhase = PiDdbDeletePhase::WaitingConfirmation;
+    refreshUnloadedDeleteHint();
     QMessageBox::warning(
         this,
         driverText(
@@ -1016,6 +1019,7 @@ void DriverDock::confirmPiDdbDelete(const ksword::ark::PiDdbEntry& expected,
 
 
     m_piDdbDeletePhase = PiDdbDeletePhase::Committing;
+    refreshUnloadedDeleteHint();
     const auto ticket = m_piDdbCommitOperation->submitTransaction<ksword::ark::PiDdbEntry, ksword::ark::PiDdbDeleteResult>(
         expected,
         [](const ksword::ark::PiDdbEntry& identity) { return executePiDdbRequest(identity, true); },
