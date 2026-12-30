@@ -610,6 +610,8 @@ int wmain() {
     failures += RunMemwbIoByteStoreTests();
     failures += RunMemwbKernelMutationTests();
     failures += RunMemwbPatchStoreTests();
+    // 管理员进程启动环境清理：放在最后，套件结束时恢复本进程环境。
+    failures += RunLaunchEnvironmentGuardTests();
 
     if (failures == 0) {
         std::wcout << L"KswordARKLightTests: PASS\n";

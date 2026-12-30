@@ -30,7 +30,7 @@ python tools/ui_perf/analyze_presentations.py --manifest '<本次目录>/capture
 
 有多个交换链时先看结果，关联操作需另传 `--swapchain 0x地址`；不能把不同交换链合并算帧间隔。分析器校验文件 SHA256、进程/诊断会话身份和时钟，以精确整数/Decimal 处理 QPC，区分未显示记录、缺值及丢失；给出各流间隔与输入延迟分位数。
 
-普通发行版默认编译关闭 `KSWORD_PERF_TRACE_ENABLED`，仍可采集系统栈和呈现。只有另行编译启用诊断的版本才提供操作阶段 JSONL；启动前设置 `KSWORD_PERF_TRACE` 到日志路径，并在采集命令加 `-TracePath <日志路径>`。运行中复制的是快照，不能当成 writer 已完整收尾。多诊断会话必须另传 `--session-id`；身份或时钟不匹配就拒绝关联。
+普通发行版默认编译关闭 `KSWORD_PERF_TRACE_ENABLED`，仍可采集系统栈和呈现。只有另行编译启用诊断的版本才提供操作阶段 JSONL；启动前设置 `KSWORD_PERF_TRACE` 到日志路径，并在采集命令加 `-TracePath <日志路径>`。以管理员身份运行的 KSword（默认自动提权）启动即清除该变量，日志固定写到 `Ksword5.1.exe` 同目录的 `ksword_perf_trace.jsonl`（写不进时改写到临时目录同名文件），`-TracePath` 传该路径。运行中复制的是快照，不能当成 writer 已完整收尾。多诊断会话必须另传 `--session-id`；身份或时钟不匹配就拒绝关联。
 
 `analysis.json` 不解码 ETL 栈，需另用 WPA 打开 `system.etl` 查看 CPU Sampled/CPU Precise、线程等待和符号。配置栈采样成功不证明实际每个样本均有完整栈，实际覆盖须检查。PresentMon 的 ETW 显示事件不是相机测得的物理发光；Qt 操作后的下一条显示记录只作时间候选，不证明该操作已显示完成。没有记录、诊断关闭、未覆盖的异步路径和不完整采集会列为缺口，工具不会据此将 T00 标为完成。
 
