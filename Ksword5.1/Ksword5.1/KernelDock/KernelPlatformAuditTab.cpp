@@ -7,6 +7,7 @@
 #include "KernelCleanImageBaseline.h"
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../UI/KernelAddressMenuActions.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../theme.h"
@@ -586,18 +587,26 @@ void KernelPlatformAuditTab::addPage(const unsigned long scope, const char* navi
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setAlternatingRowColors(true);
-    if (scopeIsEditable(scope))
-    {
-        table->setContextMenuPolicy(Qt::CustomContextMenu);
-        connect(
-            table,
-            &QTableWidget::customContextMenuRequested,
-            this,
-            [this, table, scope](const QPoint& position)
-            {
-                showContextMenu(table, scope, position);
-            });
-    }
+    // 每一页都使用页面自己的右键菜单：可编辑页保留“编辑函数槽”，所有页都追加
+    // “反汇编此处”“在驱动页定位模块”；复制与导出由共享表格层在菜单显示时补上。
+    table->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(
+        table,
+        &QTableWidget::customContextMenuRequested,
+        this,
+        [this, table, scope](const QPoint& position)
+        {
+            showContextMenu(table, scope, position);
+        });
+    // 这些子表原本双击没有动作；双击一行只读打开该行当前地址的反汇编。
+    connect(
+        table,
+        &QTableWidget::cellDoubleClicked,
+        this,
+        [this, table](const int row, int)
+        {
+            openDisassemblyForRow(table, row);
+        });
     table->verticalHeader()->setVisible(false);
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     table->horizontalHeader()->setStretchLastSection(true);
@@ -836,63 +845,171 @@ void KernelPlatformAuditTab::showContextMenu(
     const unsigned long scope,
     const QPoint& position)
 {
-    if (!scopeIsEditable(scope) || table == nullptr)
+    if (table == nullptr)
     {
         return;
     }
+    // index：右键命中的单元格；点在空白处时无效，不回退到旧选中行。
     const QModelIndex index = table->indexAt(position);
-    if (!index.isValid())
+    if (index.isValid())
     {
-        return;
+        table->setCurrentCell(index.row(), index.column());
     }
-    table->setCurrentCell(index.row(), index.column());
-    const QTableWidgetItem* nameItem = table->item(index.row(), ColumnName);
-    if (nameItem == nullptr)
-    {
-        return;
-    }
-    const unsigned long entryIndex =
-        nameItem->data(RoleEntryIndex).toULongLong();
-    const unsigned long long tableAddress =
-        nameItem->data(RoleTableAddress).toULongLong();
-    const auto entryIt = std::find_if(
-        m_lastResult.entries.cbegin(),
-        m_lastResult.entries.cend(),
-        [scope, entryIndex, tableAddress](
-            const KSWORD_ARK_PLATFORM_AUDIT_ENTRY& entry)
-        {
-            return entry.scope == scope &&
-                entry.entryIndex == entryIndex &&
-                entry.tableAddress == tableAddress;
-        });
+    // jumpTarget：菜单弹出前从被右键的行冻结的反汇编与模块定位目标；
+    // 点在空白处或该行与最近一次结果对不上时地址为 0，对应菜单项自动禁用。
+    const ks::ui::KernelAddressJumpTarget jumpTarget =
+        buildJumpTarget(table, index.isValid() ? index.row() : -1);
 
     QMenu menu(table);
+    // 右键菜单显式使用共享不透明主题，深浅主题下都有实底。
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
     // QMenu 默认不显示 QAction 的 tooltip；本菜单部分动作的说明或不可用原因写在 tooltip 里。
     menu.setToolTipsVisible(true);
-    QAction* editAction = menu.addAction(kernelText(
-        "kernel.platform.slot.edit.action",
-        QStringLiteral("编辑 %1 函数槽..."))
-        .arg(tableFamilyName()));
-    const bool editable =
-        entryIt != m_lastResult.entries.cend() &&
-        entryIt->rowKind == KSWORD_ARK_PLATFORM_AUDIT_ROW_FUNCTION &&
-        entryIt->slotKind == KSWORD_ARK_PLATFORM_SLOT_FUNCTION &&
-        entryIt->tableAddress != 0ULL &&
-        (entryIt->fieldFlags &
-         KSWORD_ARK_PLATFORM_FIELD_STRUCTURE_VALIDATED) != 0UL;
-    editAction->setEnabled(editable);
-    editAction->setToolTip(editable
-        ? kernelText(
-            "kernel.platform.slot.edit.action.tooltip",
-            QStringLiteral("输入新的已加载内核模块可执行地址，并经过双重确认后原子替换"))
-        : kernelText(
-            "kernel.platform.slot.edit.unavailable.tooltip",
-            QStringLiteral("仅结构已验证且具有表地址的函数槽可编辑")));
-    if (menu.exec(table->viewport()->mapToGlobal(position)) == editAction &&
+
+    // ---- 可编辑页命中行时：保留“编辑函数槽”，判定条件与写入流程保持原样 ----
+    // editAction：编辑函数槽动作；只读页或点在空白处时为空。
+    QAction* editAction = nullptr;
+    // editable：命中行是否满足编辑条件；entryIt：命中行在最近一次结果中的条目。
+    bool editable = false;
+    auto entryIt = m_lastResult.entries.cend();
+    // nameItem：命中行保存条目身份的“函数 / 回调”列。
+    const QTableWidgetItem* nameItem =
+        index.isValid() ? table->item(index.row(), ColumnName) : nullptr;
+    if (scopeIsEditable(scope) && nameItem != nullptr)
+    {
+        const unsigned long entryIndex =
+            nameItem->data(RoleEntryIndex).toULongLong();
+        const unsigned long long tableAddress =
+            nameItem->data(RoleTableAddress).toULongLong();
+        entryIt = std::find_if(
+            m_lastResult.entries.cbegin(),
+            m_lastResult.entries.cend(),
+            [scope, entryIndex, tableAddress](
+                const KSWORD_ARK_PLATFORM_AUDIT_ENTRY& entry)
+            {
+                return entry.scope == scope &&
+                    entry.entryIndex == entryIndex &&
+                    entry.tableAddress == tableAddress;
+            });
+
+        editAction = menu.addAction(kernelText(
+            "kernel.platform.slot.edit.action",
+            QStringLiteral("编辑 %1 函数槽..."))
+            .arg(tableFamilyName()));
+        editable =
+            entryIt != m_lastResult.entries.cend() &&
+            entryIt->rowKind == KSWORD_ARK_PLATFORM_AUDIT_ROW_FUNCTION &&
+            entryIt->slotKind == KSWORD_ARK_PLATFORM_SLOT_FUNCTION &&
+            entryIt->tableAddress != 0ULL &&
+            (entryIt->fieldFlags &
+             KSWORD_ARK_PLATFORM_FIELD_STRUCTURE_VALIDATED) != 0UL;
+        editAction->setEnabled(editable);
+        editAction->setToolTip(editable
+            ? kernelText(
+                "kernel.platform.slot.edit.action.tooltip",
+                QStringLiteral("输入新的已加载内核模块可执行地址，并经过双重确认后原子替换"))
+            : kernelText(
+                "kernel.platform.slot.edit.unavailable.tooltip",
+                QStringLiteral("仅结构已验证且具有表地址的函数槽可编辑")));
+    }
+
+    // ---- 所有页：追加“反汇编此处”“在驱动页定位模块”，前面有编辑动作时用分隔线隔开 ----
+    ks::ui::AppendKernelAddressActions(menu, this, jumpTarget, editAction != nullptr);
+    // selectedAction：用户点选的动作；两项跳转由共享入口自己处理，这里只响应编辑动作。
+    const QAction* selectedAction = menu.exec(table->viewport()->mapToGlobal(position));
+    if (editAction != nullptr &&
+        selectedAction == editAction &&
         editable)
     {
         editFunctionSlot(*entryIt);
     }
+}
+
+// buildJumpTarget：见头文件说明。
+// “函数 / 回调”列保存条目身份（scope、序号、表地址）；最近一次结果中身份一致、
+// 名称与“当前地址”两列文字也一致的条目才被采用，对不上时地址保持 0。
+ks::ui::KernelAddressJumpTarget KernelPlatformAuditTab::buildJumpTarget(
+    QTableWidget* const table,
+    const int row) const
+{
+    // target：返回的跳转目标；任何一步核对失败都保持默认值（地址 0、模块为空）。
+    ks::ui::KernelAddressJumpTarget target;
+    if (table == nullptr || row < 0 || row >= table->rowCount())
+    {
+        return target;
+    }
+    // nameItem：保存条目身份的“函数 / 回调”列；liveItem：“当前地址”列，用于核对。
+    const QTableWidgetItem* nameItem = table->item(row, ColumnName);
+    const QTableWidgetItem* liveItem = table->item(row, ColumnLiveAddress);
+    if (nameItem == nullptr || liveItem == nullptr)
+    {
+        return target;
+    }
+
+    // rowScope / entryIndex / tableAddress：populatePage 写入的条目身份。
+    const unsigned long rowScope =
+        static_cast<unsigned long>(nameItem->data(RoleScope).toULongLong());
+    const unsigned long entryIndex =
+        static_cast<unsigned long>(nameItem->data(RoleEntryIndex).toULongLong());
+    const unsigned long long tableAddress =
+        nameItem->data(RoleTableAddress).toULongLong();
+    // nameText / liveText：表格上显示的名称与当前地址文字。
+    const QString nameText = nameItem->text();
+    const QString liveText = liveItem->text();
+    // entryIt：最近一次结果中与这一行完全对应的条目。
+    const auto entryIt = std::find_if(
+        m_lastResult.entries.cbegin(),
+        m_lastResult.entries.cend(),
+        [rowScope, entryIndex, tableAddress, &nameText, &liveText](
+            const KSWORD_ARK_PLATFORM_AUDIT_ENTRY& entry)
+        {
+            return entry.scope == rowScope &&
+                entry.entryIndex == entryIndex &&
+                entry.tableAddress == tableAddress &&
+                fixedWide(entry.name, KSWORD_ARK_PLATFORM_NAME_CHARS) == nameText &&
+                addressText(entry.liveAddress) == liveText;
+        });
+    if (entryIt == m_lastResult.entries.cend())
+    {
+        return target;
+    }
+
+    // 地址取“当前地址”（当前生效的函数指针），模块取驱动给出的当前地址所属模块路径。
+    target.address = entryIt->liveAddress;
+    target.moduleText = fixedWide(entryIt->modulePath, KSWORD_ARK_PLATFORM_MODULE_PATH_CHARS);
+
+    // pageWidget：表格本身或它的外层宿主；向上找到 m_innerTabs 直接承载的页面，取页签文字。
+    QWidget* pageWidget = table;
+    while (pageWidget != nullptr &&
+        (m_innerTabs == nullptr || m_innerTabs->indexOf(pageWidget) < 0))
+    {
+        pageWidget = pageWidget->parentWidget();
+    }
+    // pageTitle：页签当前文字，例如 HalDispatchTable；找不到页签时退回表族名称。
+    const QString pageTitle = pageWidget != nullptr
+        ? m_innerTabs->tabText(m_innerTabs->indexOf(pageWidget))
+        : tableFamilyName();
+    // descriptionParts：页签 / 函数或回调名 / 列名，空段不拼。
+    QStringList descriptionParts;
+    if (!pageTitle.isEmpty())
+    {
+        descriptionParts << pageTitle;
+    }
+    if (!nameText.isEmpty())
+    {
+        descriptionParts << nameText;
+    }
+    descriptionParts << kernelText("kernel.platform.header.live", QStringLiteral("当前地址"));
+    target.description = descriptionParts.join(QStringLiteral(" / "));
+    return target;
+}
+
+// openDisassemblyForRow：见头文件说明。
+void KernelPlatformAuditTab::openDisassemblyForRow(QTableWidget* const table, const int row)
+{
+    // target：被双击行的跳转目标；地址为 0 或不在内核半区时共享入口直接返回，不弹任何窗口。
+    const ks::ui::KernelAddressJumpTarget target = buildJumpTarget(table, row);
+    ks::ui::OpenKernelAddressDisassembly(this, target);
 }
 
 void KernelPlatformAuditTab::editFunctionSlot(

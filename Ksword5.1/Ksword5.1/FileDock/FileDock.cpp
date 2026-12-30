@@ -15248,6 +15248,12 @@ void FileDock::locateIndexedPath(const QString& path)
     navigateToPath(m_leftPanel, parent, true, target);
 }
 
+void FileDock::locatePathInFileManager(const QString& filePath)
+{
+    // 对外入口：复用 NTFS 索引页“定位”同一条导航路径（清空过滤、显示隐藏/系统文件、选中目标）。
+    locateIndexedPath(filePath.trimmed());
+}
+
 void FileDock::initializeStorageControllerPage()
 {
     m_storageControllerPage = new ks::misc::StorageControllerResearchDialog(m_rootTabWidget);

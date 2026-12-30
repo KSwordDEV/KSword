@@ -19,6 +19,13 @@ class QEvent;
 class QTimer;
 class QTabWidget;
 class QPushButton;
+class QModelIndex;
+
+namespace ks::ui
+{
+    // KernelAddressJumpTarget：右键“反汇编此处 / 在驱动页定位模块”的冻结目标，定义见 UI/KernelAddressMenuActions.h。
+    struct KernelAddressJumpTarget;
+}
 
 // KernelIoctlAuditTab：
 // - 按 \\Driver 对象集中投影 DriverObject、DeviceObject 与 MajorFunction；
@@ -108,6 +115,21 @@ private:
     void populateTables();
     void applyFilter();
     void showCopyMenu(QTableView* table, const QPoint& position);
+
+    // buildJumpTarget：
+    // - 作用：弹右键菜单或响应双击前，从派遣表 / KswordARK IOCTL 注册表的一行冻结跳转目标；
+    // - 调用方式：showCopyMenu 与 openDisassemblyForIndex 内部调用，其它表传入时返回空目标；
+    // - 入参 table：被操作的表格；只认 m_dispatchTable 与 m_registryTable；
+    // - 入参 proxyIndex：表格上命中的单元格（筛选模型下标），无效时返回空目标；
+    // - 返回：地址、来源说明、模块名；行与当前快照对不上时地址为 0、模块为空。
+    ks::ui::KernelAddressJumpTarget buildJumpTarget(QTableView* table, const QModelIndex& proxyIndex) const;
+
+    // openDisassemblyForIndex：
+    // - 作用：双击派遣表 / 注册表的行时只读打开该行地址的反汇编；
+    // - 调用方式：由两张表的 doubleClicked 信号调用；没有内核地址的行静默忽略；
+    // - 入参 table / proxyIndex：被双击的表格与单元格；无返回值。
+    void openDisassemblyForIndex(QTableView* table, const QModelIndex& proxyIndex);
+
     static QString hex64(std::uint64_t value);
     static QString hex32(std::uint32_t value);
     static QString majorFunctionName(std::uint32_t value);

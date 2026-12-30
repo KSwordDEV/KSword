@@ -14,6 +14,7 @@
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../Internationalization/LanguageManager.h"
 
 // ============================================================
@@ -252,11 +253,22 @@ namespace
         QApplication::clipboard()->setText(fields.join('\t'));
     }
 
+    // AuditRowActionAppender：
+    // - 输入：即将弹出的菜单与右键命中的模型行；
+    // - 处理：由页面追加该行专属的跳转项，并在此刻冻结跳转目标；
+    // - 返回：无。
+    using AuditRowActionAppender = std::function<void(QMenu&, int)>;
+
     // installCopyMenu 作用：
     // - 给只读审计表格安装“复制当前行”菜单；
     // - processIdColumn 为显式指定的 PID 列，-1 表示该表没有 PID；
+    // - appendRowActions 为可选的行跳转追加回调，只在右键命中有效行时调用；
     // - 返回：无，菜单只读，不改变网络栈状态。
-    void installCopyMenu(QTableView* table, const int processIdColumn = -1, const bool crossFilter = false)
+    void installCopyMenu(
+        QTableView* table,
+        const int processIdColumn = -1,
+        const bool crossFilter = false,
+        AuditRowActionAppender appendRowActions = {})
     {
         if (table == nullptr)
         {
@@ -264,7 +276,7 @@ namespace
         }
 
         table->setContextMenuPolicy(Qt::CustomContextMenu);
-        QObject::connect(table, &QWidget::customContextMenuRequested, table, [table, processIdColumn, crossFilter](const QPoint& localPosition)
+        QObject::connect(table, &QWidget::customContextMenuRequested, table, [table, processIdColumn, crossFilter, appendRowActions](const QPoint& localPosition)
         {
             const QModelIndex clickedIndex = table->indexAt(localPosition);
             if (crossFilter && clickedIndex.isValid()
@@ -302,6 +314,12 @@ namespace
                     QIcon(QStringLiteral(":/Icon/process_details.svg")),
                     QStringLiteral("转到进程详细信息"));
                 openProcessDetailAction->setEnabled(processId != 0U);
+            }
+
+            // 行跳转项只针对右键真正命中的行；点在空白处时不追加，避免误用旧的当前行。
+            if (appendRowActions && clickedIndex.isValid())
+            {
+                appendRowActions(menu, clickedIndex.row());
             }
 
             const QAction* selectedAction = menu.exec(table->viewport()->mapToGlobal(localPosition));
@@ -353,6 +371,66 @@ namespace
         // field source; no GUI cell objects or shadow formatted document.
         for (const auto& row : rows) projected.emplace_back(snapshot, &row);
         model->setRows(std::move(projected));
+    }
+
+    // auditRowAt 作用：
+    // - 从 presentAuditValueRows 安装的值模型里读取某一行的规范数据；
+    // - 调用方式：右键菜单弹出前调用，读到的字段立即复制成跳转目标；
+    // - 入参 table：审计结果表；row：模型行号；
+    // - 返回：行对象指针；表格尚未收到数据（仍是表头占位模型）或越界时返回 nullptr。
+    template<class Row>
+    const Row* auditRowAt(QTableView* table, const int row)
+    {
+        // Model：与 presentAuditValueRows 一致的共享行模型类型。
+        using Model = ks::ui::FlatTableModel<std::shared_ptr<const Row>>;
+        const auto* model = table != nullptr ? dynamic_cast<const Model*>(table->model()) : nullptr;
+        if (model == nullptr)
+        {
+            return nullptr;
+        }
+        // sharedRow：模型中指向不可变快照行的别名指针。
+        const auto* sharedRow = model->rowAt(row);
+        return sharedRow != nullptr ? sharedRow->get() : nullptr;
+    }
+
+    // ndisDriverJumpName 作用：
+    // - 把驱动快照给出的驱动对象名（例如 \Driver\tcpip）转换成驱动页过滤词（tcpip）；
+    // - 入参 ownerModule：R0 NDIS 行的 ownerModule 原文，可能为空；
+    // - 返回：去掉路径前缀后的驱动名；原文为空时返回空串。
+    QString ndisDriverJumpName(const QString& ownerModule)
+    {
+        // trimmedName：去掉首尾空白后的原文。
+        const QString trimmedName = ownerModule.trimmed();
+        // separatorIndex：最后一个路径分隔符的位置，用于去掉 \Driver\、\FileSystem\ 前缀。
+        const qsizetype separatorIndex = std::max(
+            trimmedName.lastIndexOf(QLatin1Char('\\')),
+            trimmedName.lastIndexOf(QLatin1Char('/')));
+        return separatorIndex >= 0
+            ? trimmedName.mid(separatorIndex + 1).trimmed()
+            : trimmedName;
+    }
+
+    // endpointLocalPort 作用：
+    // - 从 TCP/UDP 表“本地端点”文本中取出端口号；
+    // - 支持 1.2.3.4:80、:::80 与 [::1]:80 三种写法，取最后一个冒号之后的数字；
+    // - 入参 endpointText：右键时冻结的本地端点文本；
+    // - 返回：1~65535 的端口；文本无法解析或端口为 0 时返回 0。
+    quint16 endpointLocalPort(const QString& endpointText)
+    {
+        // colonIndex：最后一个冒号的位置，IPv6 地址中的冒号都在它前面。
+        const qsizetype colonIndex = endpointText.lastIndexOf(QLatin1Char(':'));
+        if (colonIndex < 0)
+        {
+            return 0;
+        }
+        // parseOk / portValue：十进制解析结果。
+        bool parseOk = false;
+        const uint portValue = endpointText.mid(colonIndex + 1).trimmed().toUInt(&parseOk, 10);
+        if (!parseOk || portValue == 0U || portValue > 65535U)
+        {
+            return 0;
+        }
+        return static_cast<quint16>(portValue);
     }
 
     // joinCompactLines 作用：
@@ -964,6 +1042,12 @@ void NetworkAuditPage::setUdpEndpointBlockRuleHandler(UdpEndpointBlockRuleHandle
     m_udpEndpointBlockRuleHandler = std::move(handler);
 }
 
+void NetworkAuditPage::setPortDiagnosisHandler(PortDiagnosisHandler handler)
+{
+    // 只保存回调；菜单每次弹出时按是否为空决定显示“诊断此端口”。
+    m_portDiagnosisHandler = std::move(handler);
+}
+
 void NetworkAuditPage::initializeUi()
 {
     m_rootLayout = new QVBoxLayout(this);
@@ -1276,7 +1360,11 @@ void NetworkAuditPage::addLazyAuditTableTab(QTabWidget* tabs,
         table->verticalHeader()->setVisible(false);
         table->horizontalHeader()->setStretchLastSection(true);
         table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-        installCopyMenu(table);
+        // WFP Provider 与 NDIS 表在复制菜单后追加行跳转；其它表的回调不会追加任何项。
+        installCopyMenu(table, -1, false, [this, table](QMenu& menu, const int row)
+        {
+            appendAuditRowJumpActions(table, menu, row);
+        });
         ks::ui::SetTableActionBarMode(table, fullToolbar
             ? ks::ui::TableActionBarMode::Full : ks::ui::TableActionBarMode::Compact);
         layout->addWidget(table);
@@ -1830,6 +1918,8 @@ NetworkAuditPage::AuditSnapshot NetworkAuditPage::buildAuditSnapshot(const bool 
                     row.guidText = guidToText(provider->providerKey);
                     row.flagsText = wfpFlagsText(provider->flags);
                     row.serviceNameText = provider->serviceName != nullptr ? QString::fromWCharArray(provider->serviceName) : QString();
+                    // serviceName 是 WFP 登记的宿主服务短名，可直接用于服务页定位。
+                    row.serviceJumpName = row.serviceNameText.trimmed();
                     row.dataSizeText = provider->providerData.size > 0 ? QString::number(provider->providerData.size) : QStringLiteral("0");
                     snapshot.wfpProviderRows.push_back(std::move(row));
                 }
@@ -2281,6 +2371,10 @@ NetworkAuditPage::AuditSnapshot NetworkAuditPage::buildAuditSnapshot(const bool 
             {
                 const QString componentText = fixedNetworkWideText(entry.componentName, KSWORD_ARK_NETWORK_NAME_CHARS, QStringLiteral("<component unknown>"));
                 const QString ownerModuleText = fixedNetworkWideText(entry.ownerModule, KSWORD_ARK_NETWORK_NAME_CHARS, QStringLiteral("<owner unknown>"));
+                // ownerDriverJumpText：驱动对象名去掉 \Driver\ 前缀后的驱动名，供右键“在驱动页定位模块”使用；
+                // 驱动没有给出 ownerModule 时保持为空，菜单项随之禁用。
+                const QString ownerDriverJumpText = ndisDriverJumpName(
+                    fixedNetworkWideText(entry.ownerModule, KSWORD_ARK_NETWORK_NAME_CHARS, QString()));
                 const QString kindText = r0NdisObjectKindText(entry.objectKind);
                 const QString detailText = QStringLiteral("来源=R0 NDIS；快照=%1；kind=%2；rowId=%3；flags=%4；fieldMask=%5；ifIndex=%6；filterOrder=%7；adapterLuid=%8；object=%9；parent=%10；driverObject=%11；imageBase=%12；ownerModule=%13")
                     .arg(completenessText)
@@ -2307,6 +2401,7 @@ NetworkAuditPage::AuditSnapshot NetworkAuditPage::buildAuditSnapshot(const bool 
                     row.macText = QStringLiteral("R0");
                     row.linkSpeedText = QStringLiteral("object=%1").arg(r0Hex64(entry.objectAddress));
                     row.connectionStateText = ownerModuleText;
+                    row.ownerDriverJumpText = ownerDriverJumpText;
                     snapshot.ndisAdapterRows.push_back(std::move(row));
                 }
                 else if (entry.objectKind == KSWORD_ARK_NETWORK_NDIS_OBJECT_PROTOCOL)
@@ -2318,6 +2413,7 @@ NetworkAuditPage::AuditSnapshot NetworkAuditPage::buildAuditSnapshot(const bool 
                     row.connectionStateText = ownerModuleText;
                     row.interfaceMetricText = QStringLiteral("flags=%1").arg(r0Hex32(entry.flags));
                     row.mtuText = detailText;
+                    row.ownerDriverJumpText = ownerDriverJumpText;
                     snapshot.ndisProtocolRows.push_back(std::move(row));
                 }
                 else if (
@@ -2330,6 +2426,7 @@ NetworkAuditPage::AuditSnapshot NetworkAuditPage::buildAuditSnapshot(const bool 
                     row.componentIdText = ownerModuleText;
                     row.enabledText = QStringLiteral("flags=%1").arg(r0Hex32(entry.flags));
                     row.instanceIdText = detailText;
+                    row.ownerDriverJumpText = ownerDriverJumpText;
                     snapshot.ndisBindingRows.push_back(std::move(row));
                 }
                 else
@@ -2341,6 +2438,7 @@ NetworkAuditPage::AuditSnapshot NetworkAuditPage::buildAuditSnapshot(const bool 
                     row.ownerModuleText = ownerModuleText;
                     row.objectAddressText = r0Hex64(entry.objectAddress);
                     row.detailText = detailText;
+                    row.ownerDriverJumpText = ownerDriverJumpText;
                     snapshot.ndisUnknownRows.push_back(std::move(row));
                 }
             }
@@ -3292,6 +3390,102 @@ void NetworkAuditPage::terminateSelectedTcpConnection()
     }
 }
 
+void NetworkAuditPage::appendAuditRowJumpActions(QTableView* table, QMenu& menu, const int row)
+{
+    if (table == nullptr || row < 0)
+    {
+        return;
+    }
+
+    // ---- WFP Provider：有 WFP 登记的服务短名时转到服务页 ----
+    if (table == m_wfpProviderTable)
+    {
+        const WfpProviderRow* providerRow = auditRowAt<WfpProviderRow>(table, row);
+        if (providerRow == nullptr)
+        {
+            return;
+        }
+        // serviceName：弹菜单前冻结的服务短名；驱动快照行的“Service”列可能是显示名，不用于跳转。
+        const QString serviceName = providerRow->serviceJumpName.trimmed();
+        menu.setToolTipsVisible(true);
+        menu.addSeparator();
+        QAction* focusServiceAction = menu.addAction(
+            QIcon(QStringLiteral(":/Icon/process_list.svg")),
+            ks::i18n::sourceText(QStringLiteral("转到服务")));
+        focusServiceAction->setEnabled(!serviceName.isEmpty());
+        focusServiceAction->setToolTip(!serviceName.isEmpty()
+            ? ks::i18n::sourceText(QStringLiteral("切到服务页并定位服务 %1")).arg(serviceName)
+            : ks::i18n::sourceText(QStringLiteral("此行没有可确认的服务名")));
+        QObject::connect(focusServiceAction, &QAction::triggered, focusServiceAction, [serviceName]()
+        {
+            // 跳转异步完成；找不到主窗口时导航入口自己记日志。
+            ks::ui::RequestFocusServiceByName(serviceName);
+        });
+        return;
+    }
+
+    // ---- NDIS 四张表：驱动快照给出所属驱动时，到驱动页按驱动名过滤内核模块 ----
+    // driverName：弹菜单前冻结的驱动名；系统枚举行没有驱动名，保持为空。
+    QString driverName;
+    if (table == m_ndisAdapterTable)
+    {
+        const NdisAdapterRow* adapterRow = auditRowAt<NdisAdapterRow>(table, row);
+        if (adapterRow == nullptr)
+        {
+            return;
+        }
+        driverName = adapterRow->ownerDriverJumpText.trimmed();
+    }
+    else if (table == m_ndisBindingTable)
+    {
+        const NdisBindingRow* bindingRow = auditRowAt<NdisBindingRow>(table, row);
+        if (bindingRow == nullptr)
+        {
+            return;
+        }
+        driverName = bindingRow->ownerDriverJumpText.trimmed();
+    }
+    else if (table == m_ndisProtocolTable)
+    {
+        const NdisProtocolRow* protocolRow = auditRowAt<NdisProtocolRow>(table, row);
+        if (protocolRow == nullptr)
+        {
+            return;
+        }
+        driverName = protocolRow->ownerDriverJumpText.trimmed();
+    }
+    else if (table == m_ndisUnknownTable)
+    {
+        const NdisUnknownRow* unknownRow = auditRowAt<NdisUnknownRow>(table, row);
+        if (unknownRow == nullptr)
+        {
+            return;
+        }
+        driverName = unknownRow->ownerDriverJumpText.trimmed();
+    }
+    else
+    {
+        // Sublayer、Callout、Filter 等表没有可跳转的服务或模块，不追加菜单项。
+        return;
+    }
+
+    // NDIS 行的对象地址指向数据结构而非代码，这里只提供模块定位，不提供反汇编。
+    menu.setToolTipsVisible(true);
+    menu.addSeparator();
+    QAction* locateDriverAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/process_list.svg")),
+        ks::i18n::sourceText(QStringLiteral("在驱动页定位模块")));
+    locateDriverAction->setEnabled(!driverName.isEmpty());
+    locateDriverAction->setToolTip(!driverName.isEmpty()
+        ? ks::i18n::sourceText(QStringLiteral("按驱动名 %1 过滤驱动页的内核模块；驱动名与文件名不同时可能查不到")).arg(driverName)
+        : ks::i18n::sourceText(QStringLiteral("此行没有记录所属驱动")));
+    QObject::connect(locateDriverAction, &QAction::triggered, locateDriverAction, [driverName]()
+    {
+        // 跳转异步完成；驱动页把驱动名写入“内核模块”过滤框。
+        ks::ui::RequestFocusDriverKernelModule(driverName);
+    });
+}
+
 void NetworkAuditPage::showCrossViewContextMenu(
     QTableView* tableWidget,
     const QPoint& localPosition)
@@ -3362,6 +3556,25 @@ void NetworkAuditPage::showCrossViewContextMenu(
     addUdpBlockRuleAction->setVisible(tableWidget == m_udpTable);
     addUdpBlockRuleAction->setEnabled(canPrefillUdpBlockRule);
     const bool isTcpTable = tableWidget == m_tcpTable;
+
+    // ---- 诊断此端口：切到端口诊断页，只预填本地端口和协议，由用户点“诊断”执行 ----
+    // diagnosisLocalPort：弹菜单前从本行本地端点冻结的端口，0 表示本行没有可用端口。
+    const quint16 diagnosisLocalPort = validRow ? endpointLocalPort(localEndpointText) : quint16(0);
+    // canDiagnosePort：同一 Dock 里有端口诊断页（回调已注入）且端口有效时才可用。
+    const bool canDiagnosePort =
+        diagnosisLocalPort != 0U && static_cast<bool>(m_portDiagnosisHandler);
+    QAction* diagnosePortAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/file_find.svg")),
+        ks::i18n::sourceText(QStringLiteral("诊断此端口")));
+    // 进程详情里嵌入的网络页没有端口诊断页，此时不显示该项。
+    diagnosePortAction->setVisible(static_cast<bool>(m_portDiagnosisHandler));
+    diagnosePortAction->setEnabled(canDiagnosePort);
+    diagnosePortAction->setToolTip(canDiagnosePort
+        ? ks::i18n::sourceText(QStringLiteral("切到端口诊断页并填入端口 %1，点击“诊断”后才开始查询"))
+            .arg(diagnosisLocalPort)
+        : ks::i18n::sourceText(QStringLiteral("此行没有可用的本地端口")));
+    menu.setToolTipsVisible(true);
+
     QAction* uploadVirusTotalAction = ks::online_scan::addVirusTotalSandboxMenu(
         &menu,
         this,
@@ -3415,6 +3628,11 @@ void NetworkAuditPage::showCrossViewContextMenu(
     else if (selectedAction == addUdpBlockRuleAction && canPrefillUdpBlockRule)
     {
         m_udpEndpointBlockRuleHandler(selectedProcessId, localEndpointText);
+    }
+    else if (selectedAction == diagnosePortAction && canDiagnosePort && m_portDiagnosisHandler)
+    {
+        // 使用弹菜单前冻结的端口与表类型；回调只切页预填，不启动诊断。
+        m_portDiagnosisHandler(diagnosisLocalPort, isTcpTable);
     }
     else if (selectedAction == uploadVirusTotalAction)
     {

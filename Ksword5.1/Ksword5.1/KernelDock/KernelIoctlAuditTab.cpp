@@ -7,6 +7,7 @@
 #include "KernelDeviceDriverObjectsWorker.h"
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../UI/KernelAddressMenuActions.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableHeaderSortingSupport.h"
 #include "../UI/TableRowFilterSupport.h"
@@ -59,7 +60,13 @@ namespace
             .arg(KswordTheme::TextPrimaryHex(), KswordTheme::SurfaceAltHex(), KswordTheme::BorderHex());
     }
 
-
+    // 跳转核对用到的列号，必须与 AuditModel::rowTexts 中派遣表、注册表的填列顺序一致。
+    constexpr int kDispatchTableKind = 2;      // kDispatchTableKind：m_models / m_filters 中派遣表的下标。
+    constexpr int kRegistryTableKind = 3;      // kRegistryTableKind：m_models / m_filters 中注册表的下标。
+    constexpr int kDispatchDriverColumn = 0;   // kDispatchDriverColumn：派遣表“DriverObject”列。
+    constexpr int kDispatchAddressColumn = 4;  // kDispatchAddressColumn：派遣表“派遣地址”列。
+    constexpr int kRegistryHandlerColumn = 4;  // kRegistryHandlerColumn：注册表“Handler”列。
+    constexpr int kRegistryNameColumn = 5;     // kRegistryNameColumn：注册表“名称”列。
 }
 
 class KernelIoctlAuditTab::AuditModel final : public QAbstractTableModel
@@ -492,6 +499,13 @@ void KernelIoctlAuditTab::initializeUi()
     connect(m_registryTable, &QTableView::customContextMenuRequested, this, [this](const QPoint& position) {
         showCopyMenu(m_registryTable, position);
     });
+    // 派遣表与注册表原本双击没有动作；双击一行只读打开该行地址的反汇编。
+    connect(m_dispatchTable, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
+        openDisassemblyForIndex(m_dispatchTable, index);
+    });
+    connect(m_registryTable, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
+        openDisassemblyForIndex(m_registryTable, index);
+    });
 }
 
 void KernelIoctlAuditTab::refreshAsync()
@@ -817,6 +831,8 @@ void KernelIoctlAuditTab::showCopyMenu(QTableView* table, const QPoint& position
     const QPointer<QTableView> tableGuard(table);
     const QPointer<KernelIoctlAuditTab> ownerGuard(this);
     QMenu menu(this);
+    // 右键菜单显式使用共享不透明主题，深浅主题下都有实底。
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
     QAction* copyRow = menu.addAction(kernelText("kernel.ioctl_audit.copy_row", QStringLiteral("复制当前行")));
     // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
     ks::ui::SetTableContextActionRole(copyRow, ks::ui::TableContextActionRole::CopyRows);
@@ -824,6 +840,14 @@ void KernelIoctlAuditTab::showCopyMenu(QTableView* table, const QPoint& position
     copyRow->setEnabled(clickedIndex.isValid());
     auto* source = static_cast<AuditFilter*>(table->model())->sourceModel();
     copyAll->setEnabled(source->rowCount() > 0);
+    // 派遣表与注册表的行带有内核地址：弹菜单前从被右键的行冻结跳转目标，
+    // 追加“反汇编此处”“在驱动页定位模块”；点击处理由共享入口完成，不再读取表格。
+    if (table == m_dispatchTable || table == m_registryTable)
+    {
+        // jumpTarget：被右键行的地址、来源说明与模块名；点在空白处或对不上快照时地址为 0。
+        const ks::ui::KernelAddressJumpTarget jumpTarget = buildJumpTarget(table, index);
+        ks::ui::AppendKernelAddressActions(menu, this, jumpTarget);
+    }
     const QPointer<QAbstractItemModel> sourceGuard(source);
     QAction* selected = menu.exec(table->viewport()->mapToGlobal(position));
     if (ownerGuard.isNull() || tableGuard.isNull() || sourceGuard.isNull()
@@ -841,4 +865,106 @@ void KernelIoctlAuditTab::showCopyMenu(QTableView* table, const QPoint& position
         }
         QApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
     }
+}
+
+// buildJumpTarget：见头文件说明。
+// 筛选模型下标先映射回源模型行号，源模型行号就是快照数组下标；
+// 再用“名称”列和“地址”列的显示文字核对，确认表格展示的仍是同一条记录。
+ks::ui::KernelAddressJumpTarget KernelIoctlAuditTab::buildJumpTarget(
+    QTableView* const table,
+    const QModelIndex& proxyIndex) const
+{
+    // target：返回的跳转目标；任何一步核对失败都保持默认值（地址 0、模块为空）。
+    ks::ui::KernelAddressJumpTarget target;
+    // tableKind：派遣表或注册表在 m_models / m_filters 中的下标，其它表为 -1。
+    const int tableKind = table == m_dispatchTable
+        ? kDispatchTableKind
+        : (table == m_registryTable ? kRegistryTableKind : -1);
+    if (tableKind < 0 || !proxyIndex.isValid() || m_snapshot == nullptr)
+    {
+        return target;
+    }
+
+    // filter / model：该表使用的筛选模型与源模型；表格模型不是它们时不做跳转。
+    AuditFilter* const filter = m_filters[static_cast<std::size_t>(tableKind)];
+    AuditModel* const model = m_models[static_cast<std::size_t>(tableKind)];
+    if (filter == nullptr || model == nullptr
+        || table->model() != filter || proxyIndex.model() != filter)
+    {
+        return target;
+    }
+    // sourceRow：命中行在源模型中的行号，也是快照数组下标。
+    const int sourceRow = filter->mapToSource(proxyIndex).row();
+    if (sourceRow < 0)
+    {
+        return target;
+    }
+    // cellText：读取源模型某一列的显示文字，用于和快照字段核对。
+    const auto cellText = [model, sourceRow](const int column)
+    {
+        return model->data(model->index(sourceRow, column)).toString();
+    };
+
+    if (tableKind == kDispatchTableKind)
+    {
+        // ---- 派遣表：地址取“派遣地址”列，模块取“归属模块”列 ----
+        if (static_cast<std::size_t>(sourceRow) >= m_snapshot->dispatchRows.size())
+        {
+            return target;
+        }
+        // row：命中行对应的派遣记录。
+        const DispatchRow& row = m_snapshot->dispatchRows[static_cast<std::size_t>(sourceRow)];
+        // 驱动名与地址文字都对上才认定是同一条；没有 StartIo 地址的行显示 "-"，核对不通过，地址保持 0。
+        if (cellText(kDispatchDriverColumn) != row.driverName
+            || cellText(kDispatchAddressColumn) != hex64(row.dispatchAddress))
+        {
+            return target;
+        }
+        target.address = row.dispatchAddress;
+        target.moduleText = row.moduleName;
+        // descriptionParts：类别 / 驱动 / MajorFunction / 列名，空段不拼。
+        QStringList descriptionParts;
+        descriptionParts << kernelText("kernel.main.inner_tab.ioctl_audit", QStringLiteral("IOCTL 派遣表"));
+        if (!row.driverName.isEmpty())
+        {
+            descriptionParts << row.driverName;
+        }
+        descriptionParts << (row.isStartIo ? QStringLiteral("DriverStartIo") : majorFunctionName(row.majorFunction));
+        descriptionParts << kernelText("kernel.ioctl_audit.header.dispatch", QStringLiteral("派遣地址"));
+        target.description = descriptionParts.join(QStringLiteral(" / "));
+        return target;
+    }
+
+    // ---- 注册表：地址取“Handler”列；这张表没有模块字段，模块留空 ----
+    if (static_cast<std::size_t>(sourceRow) >= m_snapshot->registryRows.size())
+    {
+        return target;
+    }
+    // row：命中行对应的 KswordARK 注册项；handlerName：注册项的固定名称。
+    const ksword::ark::IoctlRegistryEntry& row = m_snapshot->registryRows[static_cast<std::size_t>(sourceRow)];
+    const QString handlerName = QString::fromStdString(row.name);
+    if (cellText(kRegistryNameColumn) != handlerName
+        || cellText(kRegistryHandlerColumn) != hex64(row.handlerAddress))
+    {
+        return target;
+    }
+    target.address = row.handlerAddress;
+    // descriptionParts：类别 / 注册项名称 / 列名，空段不拼。
+    QStringList descriptionParts;
+    descriptionParts << kernelText("kernel.ioctl_audit.tab.registry", QStringLiteral("KswordARK IOCTL 注册表"));
+    if (!handlerName.isEmpty())
+    {
+        descriptionParts << handlerName;
+    }
+    descriptionParts << kernelText("kernel.ioctl_audit.header.handler", QStringLiteral("Handler"));
+    target.description = descriptionParts.join(QStringLiteral(" / "));
+    return target;
+}
+
+// openDisassemblyForIndex：见头文件说明。
+void KernelIoctlAuditTab::openDisassemblyForIndex(QTableView* const table, const QModelIndex& proxyIndex)
+{
+    // target：被双击行的跳转目标；地址为 0 或不在内核半区时共享入口直接返回，不弹任何窗口。
+    const ks::ui::KernelAddressJumpTarget target = buildJumpTarget(table, proxyIndex);
+    ks::ui::OpenKernelAddressDisassembly(this, target);
 }

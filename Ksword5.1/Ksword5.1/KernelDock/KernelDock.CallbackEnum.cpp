@@ -22,6 +22,7 @@
 #include "../UI/DetailLayoutRegistry.h"
 /* 统一入口：这一页不需要知道 GPA、EPT 叶或 ruleId。 */
 #include "../UI/HvmWatchDialog.h"
+#include "../UI/KernelAddressMenuActions.h"
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -2099,6 +2100,136 @@ namespace
             clipboard->setText(contentText);
         }
     }
+
+    // callbackEnumBuildJumpTarget：
+    // - 作用：把一条已核对的回调记录冻结成“反汇编此处 / 在驱动页定位模块”的跳转目标；
+    // - 调用方式：回调表与 Minifilter 树的右键菜单弹出前、回调表双击时调用，点击后不再读表；
+    // - 入参 entry：已和界面行核对一致的回调记录；
+    // - 入参 columnText：说明里的列名，表格与树各传自己的表头文字；
+    // - 返回：只有 R0 标明 callbackAddress 是回调函数地址时才填 address；注册块（节点/全局）、
+    //   标识、句柄与诊断值都不是处理函数，一律留 0。模块取记录里的模块路径，为空时定位项禁用。
+    ks::ui::KernelAddressJumpTarget callbackEnumBuildJumpTarget(
+        const KernelCallbackEnumEntry& entry,
+        const QString& columnText)
+    {
+        // target：返回的跳转目标，默认 address=0、模块为空。
+        ks::ui::KernelAddressJumpTarget target;
+
+        // routineAddressValid：这一行的 callbackAddress 是否就是回调处理函数（与表格主地址列同一规则）。
+        const bool routineAddressValid =
+            (entry.fieldFlags & KSWORD_ARK_CALLBACK_ENUM_FIELD_CALLBACK_ADDRESS) != 0U
+            && entry.callbackAddress != 0U;
+        target.address = routineAddressValid ? entry.callbackAddress : 0U;
+        target.moduleText = entry.modulePathText.trimmed();
+
+        // descriptionParts：类别 / 名称 / 列名，空段不拼入。
+        QStringList descriptionParts;
+        if (!entry.classText.trimmed().isEmpty())
+        {
+            descriptionParts << entry.classText.trimmed();
+        }
+        if (!entry.nameText.trimmed().isEmpty())
+        {
+            descriptionParts << entry.nameText.trimmed();
+        }
+        if (!columnText.isEmpty())
+        {
+            descriptionParts << columnText;
+        }
+        target.description = descriptionParts.join(QStringLiteral(" / "));
+        return target;
+    }
+
+    // callbackEnumVerifiedTableEntry：
+    // - 作用：把回调表的一个可视行换成 m_callbackEnumRows 中的记录，并核对仍是同一条；
+    // - 原因：刷新时新快照先写入 m_callbackEnumRows，表格在后台重建完成前仍显示旧行，
+    //   第 0 列保存的下标可能已指向另一条记录，所以再比对“名称”“回调/对象地址”两列的显示文字；
+    // - 入参 tableWidget：回调遍历表；sourceRows：当前记录数组；visualRow：可视行号，-1 表示空白处；
+    // - 返回：核对通过的记录指针；分隔行、空白处或核对不通过时返回 nullptr。
+    const KernelCallbackEnumEntry* callbackEnumVerifiedTableEntry(
+        const KernelResultTable* tableWidget,
+        const std::vector<KernelCallbackEnumEntry>& sourceRows,
+        const int visualRow)
+    {
+        if (tableWidget == nullptr || visualRow < 0 || visualRow >= tableWidget->rowCount())
+        {
+            return nullptr;
+        }
+
+        // classItem：保存数据下标的类别列；nameItem / addressItem：用于一致性核对的两列。
+        const QTableWidgetItem* classItem = tableWidget->item(
+            visualRow,
+            static_cast<int>(CallbackEnumColumn::Class));
+        const QTableWidgetItem* nameItem = tableWidget->item(
+            visualRow,
+            static_cast<int>(CallbackEnumColumn::Name));
+        const QTableWidgetItem* addressItem = tableWidget->item(
+            visualRow,
+            static_cast<int>(CallbackEnumColumn::CallbackAddress));
+        if (classItem == nullptr || nameItem == nullptr || addressItem == nullptr)
+        {
+            return nullptr;
+        }
+
+        // sourceIndex：该行在 sourceRows 中的下标；分隔行没有下标，读取会失败。
+        std::size_t sourceIndex = 0U;
+        if (!callbackEnumReadSourceIndex(classItem, sourceRows.size(), sourceIndex))
+        {
+            return nullptr;
+        }
+
+        // 用填表时的同一套格式化函数得到期望文字，任何一列对不上都视为下标已失效。
+        const KernelCallbackEnumEntry& entry = sourceRows[sourceIndex];
+        if (nameItem->text() != callbackEnumSafeText(entry.nameText)
+            || addressItem->text() != callbackEnumPrimaryAddressText(entry))
+        {
+            return nullptr;
+        }
+        return &entry;
+    }
+
+    // callbackEnumVerifiedTreeEntry：
+    // - 作用：把 Minifilter 树的一个节点换成 m_callbackEnumRows 中的记录，并核对仍是同一条；
+    // - 调用方式：调用方先确认树没有落后于最新快照（m_minifilterCallbackSourceDirty 为 false）；
+    // - 入参 index：树节点（任意列）；sourceRows：当前记录数组；
+    // - 返回：核对通过的记录指针；节点无效或核对不通过时返回 nullptr。
+    const KernelCallbackEnumEntry* callbackEnumVerifiedTreeEntry(
+        const QModelIndex& index,
+        const std::vector<KernelCallbackEnumEntry>& sourceRows)
+    {
+        if (!index.isValid())
+        {
+            return nullptr;
+        }
+
+        // nameIndex：第 0 列节点，UserRole 保存数据下标，显示文字为名称。
+        const QModelIndex nameIndex = index.siblingAtColumn(0);
+        // indexValid：UserRole 是否存有下标；sourceIndex：该节点在 sourceRows 中的下标。
+        bool indexValid = false;
+        const qulonglong sourceIndex = nameIndex.data(Qt::UserRole).toULongLong(&indexValid);
+        if (!indexValid || sourceIndex >= static_cast<qulonglong>(sourceRows.size()))
+        {
+            return nullptr;
+        }
+        const KernelCallbackEnumEntry& entry = sourceRows[static_cast<std::size_t>(sourceIndex)];
+
+        // 子节点（Pre/Post 回调）第 2 列显示回调地址；父节点（Filter）第 2 列为空。
+        // callbackNode：是否为子节点；expectedAddressText：按建树规则得到的第 2 列期望文字。
+        const bool callbackNode = index.parent().isValid();
+        QString expectedAddressText;
+        if (callbackNode)
+        {
+            expectedAddressText = entry.callbackAddress == 0U
+                ? kernelText("kernel.callback.enum.address.none", QStringLiteral("<无回调地址>"))
+                : callbackEnumFormatAddress(entry.callbackAddress);
+        }
+        if (nameIndex.data(Qt::DisplayRole).toString() != callbackEnumSafeText(entry.nameText)
+            || index.siblingAtColumn(2).data(Qt::DisplayRole).toString() != expectedAddressText)
+        {
+            return nullptr;
+        }
+        return &entry;
+    }
 }
 
 void KernelDock::initializeCallbackEnumTab()
@@ -2286,6 +2417,26 @@ void KernelDock::initializeCallbackEnumTab()
     connect(m_callbackEnumTable, &QTableView::customContextMenuRequested, this, [this](const QPoint& localPosition) {
         showCallbackEnumContextMenu(localPosition);
     });
+    // 回调表原来没有双击行为：双击一行只读打开该行回调函数的反汇编；
+    // 只有注册块、标识或句柄的行，以及与当前快照对不上的行都不响应。
+    connect(m_callbackEnumTable, &QAbstractItemView::doubleClicked, this, [this](const QModelIndex& index) {
+        if (!index.isValid())
+        {
+            return;
+        }
+        // entry：被双击且与当前快照核对一致的回调记录。
+        const KernelCallbackEnumEntry* entry =
+            callbackEnumVerifiedTableEntry(m_callbackEnumTable, m_callbackEnumRows, index.row());
+        if (entry == nullptr)
+        {
+            return;
+        }
+        ks::ui::OpenKernelAddressDisassembly(
+            this,
+            callbackEnumBuildJumpTarget(
+                *entry,
+                callbackEnumColumnHeaderText(CallbackEnumColumn::CallbackAddress)));
+    });
     connect(m_minifilterCallbackTree->selectionModel(), &QItemSelectionModel::currentChanged, this, [this](const QModelIndex& currentItem) {
         if (!currentItem.isValid() || m_minifilterCallbackSourceDirty)
         {
@@ -2315,6 +2466,38 @@ void KernelDock::initializeCallbackEnumTab()
         {
             callbackEnumShowModuleFileDetailDialog(this, modulePath);
         }
+    });
+
+    // Minifilter 树原来没有右键菜单（双击已用于查看驱动文件详情，保持不变）：
+    // 右键补上“反汇编此处”“在驱动页定位模块”，地址取 Pre/Post 回调，Filter 父节点只能定位模块。
+    m_minifilterCallbackTree->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_minifilterCallbackTree, &QWidget::customContextMenuRequested, this, [this](const QPoint& localPosition) {
+        // clickedIndex：右键命中的节点；点在空白处时无效，不回退到旧选中节点。
+        const QModelIndex clickedIndex = m_minifilterCallbackTree->indexAt(localPosition);
+        // jumpEntry：与当前快照核对一致的记录；树仍在按新快照重建时下标可能失效，直接放弃。
+        const KernelCallbackEnumEntry* jumpEntry = m_minifilterCallbackSourceDirty
+            ? nullptr
+            : callbackEnumVerifiedTreeEntry(clickedIndex, m_callbackEnumRows);
+        // jumpTarget：菜单弹出前冻结的跳转目标；记录无效时为空，两项动作禁用并说明原因。
+        ks::ui::KernelAddressJumpTarget jumpTarget;
+        if (jumpEntry != nullptr)
+        {
+            jumpTarget = callbackEnumBuildJumpTarget(
+                *jumpEntry,
+                kernelText("kernel.callback.enum.minifilter.header.callback", QStringLiteral("Pre/Post 回调")));
+            if (jumpTarget.moduleText.isEmpty())
+            {
+                // Filter 父节点自身没有模块路径时，沿用这一行“驱动路径”列显示的路径。
+                jumpTarget.moduleText = clickedIndex.siblingAtColumn(4).data(Qt::DisplayRole).toString().trimmed();
+            }
+        }
+
+        // 菜单显式使用共享不透明主题样式，深浅主题下都有实底。
+        QMenu contextMenu(this);
+        contextMenu.setStyleSheet(KswordTheme::ContextMenuStyle());
+        // 本菜单只有这两项，不需要前置分隔线。
+        ks::ui::AppendKernelAddressActions(contextMenu, this, jumpTarget, false);
+        contextMenu.exec(m_minifilterCallbackTree->viewport()->mapToGlobal(localPosition));
     });
 }
 
@@ -2931,6 +3114,17 @@ void KernelDock::showCallbackEnumContextMenu(const QPoint& localPosition)
     const bool canUseLegacySafeRemove =
         hasSingleActionEntry && callbackEnumCanUseLegacySafeRemove(*actionEntry);
 
+    // ---- 反汇编 / 定位模块：只认被右键的那一行，点在空白处时不回退到旧选中行 ----
+    // clickedJumpEntry：被右键且与当前快照核对一致的回调记录；核对不通过时为 nullptr。
+    const KernelCallbackEnumEntry* clickedJumpEntry =
+        callbackEnumVerifiedTableEntry(m_callbackEnumTable, m_callbackEnumRows, clickedRow);
+    // jumpTarget：菜单弹出前冻结的跳转目标；地址取回调函数（不是注册块），模块取该行模块路径。
+    const ks::ui::KernelAddressJumpTarget jumpTarget = clickedJumpEntry != nullptr
+        ? callbackEnumBuildJumpTarget(
+            *clickedJumpEntry,
+            callbackEnumColumnHeaderText(CallbackEnumColumn::CallbackAddress))
+        : ks::ui::KernelAddressJumpTarget{};
+
     QMenu contextMenu(this);
     contextMenu.setStyleSheet(KswordTheme::ContextMenuStyle());
     // QMenu 默认不显示 QAction 的 tooltip；本菜单部分动作的说明或不可用原因写在 tooltip 里。
@@ -2967,6 +3161,8 @@ void KernelDock::showCallbackEnumContextMenu(const QPoint& localPosition)
     {
         uploadVirusTotalAction->setEnabled(hasModuleFile);
     }
+    // 模块文件动作之后追加“反汇编此处”“在驱动页定位模块”，点击处理由共享入口完成。
+    ks::ui::AppendKernelAddressActions(contextMenu, this, jumpTarget);
     contextMenu.addSeparator();
 
     const bool unloadFilter = hasSingleActionEntry && actionEntry->callbackClass == KSWORD_ARK_CALLBACK_ENUM_CLASS_MINIFILTER;

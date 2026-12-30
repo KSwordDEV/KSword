@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../ArkDriverClient/ArkDriverTypes.h"
+#include "../UI/KernelAddressMenuActions.h"
 
 #include <QString>
 #include <QWidget>
@@ -80,6 +81,17 @@ private:
     void updateStatusLabel();
     void applyFilter();
     void showCopyMenu(const QPoint& position);
+    // buildJumpTarget：
+    // - 作用：把表格某一行冻结成“反汇编此处 / 在驱动页定位模块”的跳转目标；
+    // - 调用方式：右键菜单弹出前、双击行时调用，菜单点击后不再读取表格；
+    // - 入参 tableRow：表格可视行号，-1 表示点在空白处；
+    // - 返回：每行对应一个 Procedure，地址取目标地址列，模块取归属模块，说明里写明类型名和方法名；
+    //   行无效或与 m_rows 对不上时 address=0、模块为空。
+    ks::ui::KernelAddressJumpTarget buildJumpTarget(int tableRow) const;
+    // openDisassemblyForRow：
+    // - 作用：双击结果行时只读打开该行方法指针目标地址的反汇编；
+    // - 入参 tableRow：被双击的表格行号；空指针、读取失败或核对不通过时什么都不做。
+    void openDisassemblyForRow(int tableRow);
     bool layoutVerified() const;
     std::uint32_t effectiveRisk(const ProcedureRow& row) const;
     QString stateText(const ProcedureRow& row) const;

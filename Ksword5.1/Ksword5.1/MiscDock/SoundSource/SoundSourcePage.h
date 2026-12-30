@@ -84,6 +84,12 @@ namespace ks::misc
         void applyColumnPreset(ColumnPreset preset);
         // showHeaderContextMenu：允许用户逐列自定义显隐，并清除 A/B/C 选中态。
         void showHeaderContextMenu(const QPoint& position);
+        // showTableContextMenu：
+        // - 作用：会话行右键菜单，提供“打开进程详情”“在文件页定位进程映像”；
+        // - 调用方式：表格 customContextMenuRequested 触发，position 为视口坐标；
+        // - 处理：弹菜单前按行身份键冻结 PID、创建时间与映像路径，点击时不再读取当前行；
+        // - 返回：无；复制与导出由共享表格菜单自动补在后面。
+        void showTableContextMenu(const QPoint& position);
         // setCustomColumnLayout：把列组按钮切换为“自定义列布局”状态。
         void setCustomColumnLayout();
         // applyThemeStyle：同步深浅色下的按钮、表格和状态颜色。

@@ -1158,6 +1158,9 @@
     <ClCompile Include="MinidumpDock\MinidumpDock.Tables.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="MinidumpDock\MinidumpDock.ResultMenus.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="MinidumpDock\MinidumpParser.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -2078,6 +2081,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="UI\MainWindowNavigation.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\KernelAddressMenuActions.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="UI\TableContextMenu.cpp">
@@ -3765,6 +3771,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UI\MainWindowNavigation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\KernelAddressMenuActions.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UI\TableContextMenu.h">

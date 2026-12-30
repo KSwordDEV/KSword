@@ -103,6 +103,13 @@ public:
     // - 参数 filePath：目标文件绝对路径。
     void openFileDetailByPath(const QString& filePath);
 
+    // locatePathInFileManager：
+    // - 作用：切到“文件管理”页，左侧面板进入文件所在目录并选中这个文件；
+    // - 调用方式：MainWindow::locateFileInFileDock 转调，供启动项、服务、资源管理器记录等结果跳转；
+    // - 参数 filePath：要定位的文件或目录完整路径；空路径直接忽略；
+    // - 返回：无；目录不存在时由文件页的异步导航自己提示。
+    void locatePathInFileManager(const QString& filePath);
+
     // unlockFileByPath：
     // - 作用：对外暴露“文件解锁器”入口（单路径）；
     // - 供系统右键菜单命令启动后跨页联动调用。

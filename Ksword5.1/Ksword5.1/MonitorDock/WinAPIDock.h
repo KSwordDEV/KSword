@@ -41,7 +41,7 @@ class WinAPIEventTimeline;
 class WinAPIEventTableModel;
 class WinAPIEventFilterModel;
 class WinAPIParameterEditor;
-namespace ks::ui { class StructuredFieldView; class DetailLayoutHost; class HexView; }
+namespace ks::ui { class StructuredFieldView; class DetailLayoutHost; class HexView; class ParameterWorkspace; }
 
 class QTreeWidget;
 class QCheckBox;
@@ -152,6 +152,12 @@ private:
     bool validateFakeSuccessRules(QString* errorTextOut) const;
     void addFakeSuccessRuleFromInputs();
     void removeSelectedFakeSuccessRule();
+    // prefillFakeSuccessRuleFromEvent：
+    // - 作用：把事件里的模块名和 API 名填进伪造规则输入框，展开规则分区并滚动到可见位置；
+    // - 调用方式：事件右键“用此 API 新建伪造规则”点击后调用；
+    // - 入参 moduleText / apiText：弹菜单前冻结的模块名与导出名；
+    // - 返回：无。只预填输入框，不加入规则表、不启动会话。
+    void prefillFakeSuccessRuleFromEvent(const QString& moduleText, const QString& apiText);
 
     using CoverageViewState = WinAPICoverageViewState;
     void flushCoverageUpdates();
@@ -251,6 +257,8 @@ private:
     QPushButton* m_fakeStopRuleButton = nullptr;       // m_fakeStopRuleButton：停止当前 Fake Success/WinAPI Agent 会话。
     QLabel* m_fakeRuleStatusLabel = nullptr;           // m_fakeRuleStatusLabel：Fake Success 规则数量/限制说明。
     QTableWidget* m_fakeRuleTable = nullptr;           // m_fakeRuleTable：Fake Success 精确规则表。
+    QWidget* m_fakeSuccessSection = nullptr;           // m_fakeSuccessSection：Fake Success 折叠分区的外层控件，右键预填规则时展开并滚动到这里。
+    ks::ui::ParameterWorkspace* m_parameterWorkspace = nullptr; // m_parameterWorkspace：页面参数工作区，用来把指定分区滚动到可见位置。
     QPushButton* m_startButton = nullptr;              // m_startButton：启动 WinAPI 监控按钮。
     QPushButton* m_stopButton = nullptr;               // m_stopButton：停止 WinAPI 监控按钮。
     QPushButton* m_terminateHookButton = nullptr;      // m_terminateHookButton：手动终止目标进程 Hook 按钮。
