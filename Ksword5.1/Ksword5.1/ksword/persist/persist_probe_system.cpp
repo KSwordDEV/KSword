@@ -908,13 +908,14 @@ namespace ks::persist
             }
         }
         // 汇总行在前，逐个实例在后。
-        std::vector<EntryInstance> result = MakeAggregate(std::move(aggregateItems), UnitKind::ScheduledTask,
+        // instances：最终返回的实例列表（与上面的 HRESULT result 区分命名）。
+        std::vector<EntryInstance> instances = MakeAggregate(std::move(aggregateItems), UnitKind::ScheduledTask,
             Root::TaskScheduler, std::wstring());
         for (EntryInstance& instance : keyed)
         {
-            result.push_back(std::move(instance));
+            instances.push_back(std::move(instance));
         }
-        return result;
+        return instances;
     }
 
     std::vector<EntryInstance> ProbeFirewallEntry(const ProbeContext& context, const EntryDef& entry)
