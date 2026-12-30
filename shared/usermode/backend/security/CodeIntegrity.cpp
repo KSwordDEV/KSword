@@ -196,13 +196,18 @@ static std::wstring SystemWindowsPowerShellPath() {
         : std::wstring(directory, count);
     return systemDirectory + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
 }
+// kTrustedModulePathStatement：放在脚本最前面，把模块搜索路径限定为 PowerShell 自身目录下的 Modules，
+// 防止自动加载用户“文档”目录里被放入的同名模块。与 shared/usermode/KswordSystemExecutable.h 的
+// kPowerShellTrustedModulePathStatement 相同；本文件所在工程不引用那个头文件，所以保留一份。
+static constexpr wchar_t kTrustedModulePathStatement[] = L"$env:PSModulePath = $PSHOME + '\\Modules'; ";
 std::wstring PowerShellCommand(const std::wstring& script) {
     // 程序路径加引号，避免路径中的空格被当成参数分隔。
     return L"\"" + SystemWindowsPowerShellPath() + L"\" -NoLogo -NoProfile -NonInteractive -Command " +
-        QuotePowerShellCommand(script);
+        QuotePowerShellCommand(std::wstring(kTrustedModulePathStatement) + script);
 }
 CommandResult RunPowerShellJson(const std::wstring& body,DWORD timeoutMs,const std::function<bool()>& cancelled){
-    const auto script=L"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';try { "+body+
+    // script 以 kTrustedModulePathStatement 开头，先限定模块搜索路径。
+    const auto script=std::wstring(kTrustedModulePathStatement)+L"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';try { "+body+
         L" } catch { [ordered]@{available=$false;exceptionType=$_.Exception.GetType().FullName;exceptionHResult=('0x{0:x8}' -f $_.Exception.HResult);errorId=$_.FullyQualifiedErrorId;message=$_.Exception.Message}|ConvertTo-Json -Compress -Depth 8; exit 5 }";
     CommandResult failed;DWORD chars=0;const auto bytes=static_cast<DWORD>(script.size()*sizeof(wchar_t));
     if(!::CryptBinaryToStringW(reinterpret_cast<const BYTE*>(script.data()),bytes,CRYPT_STRING_BASE64|CRYPT_STRING_NOCRLF,nullptr,&chars)){failed.win32Error=::GetLastError();return failed;}

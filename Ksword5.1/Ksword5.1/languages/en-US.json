@@ -23813,6 +23813,7 @@
     "LoadLibrary(Wtsapi32.dll) failed: ": "LoadLibrary(Wtsapi32.dll) failed: ",
     "LoadLibrary(winsta.dll) failed: ": "LoadLibrary(winsta.dll) failed: ",
     "LoadLibraryW": "LoadLibraryW",
+    "DllGetClassObject": "DllGetClassObject",
     "LoadLibraryW / LoadLibraryExW 等模块加载相关 API。该类 Hook 对 GUI 进程稳定性风险更高，默认关闭。": "Modules loading related APIs such as LoadLibraryW / LoadLibraryExW. This type of hook poses a higher stability risk for GUI processes and is disabled by default.",
     "LoadLibraryW returned NULL, DLL may not be loaded.": "LoadLibraryW returned NULL, DLL may not be loaded.",
     "LoadLibraryW(local module)": "LoadLibraryW(local module)",

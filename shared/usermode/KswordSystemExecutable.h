@@ -39,6 +39,15 @@ namespace ks
             return std::wstring(L"C:\\Windows\\System32");
         }
 
+        // kPowerShellTrustedModulePathStatement：放在每段交给 PowerShell 的脚本最前面的语句。
+        // 作用：把本会话的模块搜索路径限定为 PowerShell 自身目录下的 Modules（Windows PowerShell 在 System32 下，
+        // PowerShell 7 在 Program Files 下，都只有管理员能写）。
+        // 原因：脚本里用到 Get-CimInstance 等命令时会自动加载模块，而默认模块路径的第一项是用户“文档”目录，
+        // 普通权限进程放进去的同名模块会以管理员权限运行；只清理 PSModulePath 环境变量不够，PowerShell 启动时会把它加回去。
+        // 这句只用语言本身（变量与字符串拼接），不调用 Join-Path 等命令，避免在路径限定前就触发一次模块加载。
+        // 不能用于以 param(...) 或 using 开头的脚本；以 -File 运行的脚本应在自身 param 块之后写同样的语句。
+        constexpr wchar_t kPowerShellTrustedModulePathStatement[] = L"$env:PSModulePath = $PSHOME + '\\Modules'; ";
+
         // WindowsPowerShellPath：返回 Windows 自带 PowerShell 5.1 的绝对路径。
         // 调用方式：无参数；返回值可直接交给 QProcess::setProgram 或 CreateProcessW 的应用程序名。
         inline std::wstring WindowsPowerShellPath()

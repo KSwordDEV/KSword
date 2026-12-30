@@ -183,7 +183,8 @@ namespace ks::autostart
         // 连接任务计划程序并准备 \KSword 文件夹。
         const ScopedComApartment comApartment;
         ComPtr<ITaskService> service;
-        HRESULT result = ::CoCreateInstance(CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&service));
+        // 从 System32 的 taskschd.dll 直接创建，不经注册表查找（原因见 AutostartComSupport.h）。
+        HRESULT result = com_support::CreateSystemTaskService(service.ReleaseAndGetAddressOf());
         if (FAILED(result))
         {
             return failedResult(static_cast<quint32>(result));

@@ -2810,7 +2810,8 @@ namespace ks::misc
             QStringLiteral("-ExecutionPolicy"),
             QStringLiteral("Bypass"),
             QStringLiteral("-Command"),
-            scriptText
+            // 脚本前先把模块搜索路径限定为 PowerShell 自身目录（原因见 KswordSystemExecutable.h）。
+            QString::fromWCharArray(ks::system_executable::kPowerShellTrustedModulePathStatement) + scriptText
         });
         process.start();
         if (!process.waitForStarted(5000))

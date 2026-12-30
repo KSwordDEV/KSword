@@ -3116,8 +3116,11 @@ namespace
         if (command.isEmpty()) { result.error = QStringLiteral("archive_policy_invalid"); return result; }
         QProcess extractor;
         extractor.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) { args->flags |= CREATE_NO_WINDOW; });
+        // isolatedCommand：解压脚本前先把模块搜索路径限定为 PowerShell 自身目录（原因见 KswordSystemExecutable.h）。
+        const QString isolatedCommand =
+            QString::fromWCharArray(ks::system_executable::kPowerShellTrustedModulePathStatement) + command;
         extractor.start(powerShell, {QStringLiteral("-NoLogo"), QStringLiteral("-NoProfile"),
-            QStringLiteral("-NonInteractive"), QStringLiteral("-Command"), command});
+            QStringLiteral("-NonInteractive"), QStringLiteral("-Command"), isolatedCommand});
         if (!extractor.waitForStarted(-1))
         { result.error = QStringLiteral("无法启动插件解压器：%1").arg(extractor.errorString()); return result; }
         while (extractor.state() != QProcess::NotRunning) extractor.waitForFinished(50);

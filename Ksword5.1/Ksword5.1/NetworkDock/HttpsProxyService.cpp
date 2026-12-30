@@ -232,9 +232,12 @@ namespace ks::network
             // 按绝对路径启动 Windows 自带 PowerShell，不按 PATH 查找（原因见 KswordSystemExecutable.h）。
             processObject.setProgram(QString::fromStdWString(ks::system_executable::WindowsPowerShellPath()));
 
+            // isolatedScriptText：脚本前先把模块搜索路径限定为 PowerShell 自身目录（原因见 KswordSystemExecutable.h）。
+            const QString isolatedScriptText =
+                QString::fromWCharArray(ks::system_executable::kPowerShellTrustedModulePathStatement) + scriptText;
             const QByteArray utf16ScriptBytes(
-                reinterpret_cast<const char*>(scriptText.utf16()),
-                scriptText.size() * static_cast<int>(sizeof(char16_t)));
+                reinterpret_cast<const char*>(isolatedScriptText.utf16()),
+                isolatedScriptText.size() * static_cast<int>(sizeof(char16_t)));
             processObject.setArguments({
                 QStringLiteral("-NoProfile"),
                 QStringLiteral("-ExecutionPolicy"),

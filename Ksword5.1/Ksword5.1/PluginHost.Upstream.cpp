@@ -54,6 +54,17 @@ namespace
         return QStandardPaths::findExecutable(QStringLiteral("pwsh"));
 #endif
     }
+
+    // moduleIsolatedCommand：在解压脚本前加上限定模块搜索路径的语句，原因见 KswordSystemExecutable.h。
+    // 输入原脚本，返回可直接交给 -Command 的脚本文本。
+    QString moduleIsolatedCommand(const QString& command)
+    {
+#ifdef Q_OS_WIN
+        return QString::fromWCharArray(ks::system_executable::kPowerShellTrustedModulePathStatement) + command;
+#else
+        return command;
+#endif
+    }
 }
 
 namespace ks::plugin_host
@@ -336,7 +347,7 @@ namespace ks::plugin_host
         process->setProgram(powerShell);
         process->setProcessChannelMode(QProcess::SeparateChannels);
         process->setArguments({QStringLiteral("-NoLogo"), QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
-            QStringLiteral("-Command"), command});
+            QStringLiteral("-Command"), moduleIsolatedCommand(command)});
 #ifdef Q_OS_WIN
         process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) { args->flags |= CREATE_NO_WINDOW; });
 #endif

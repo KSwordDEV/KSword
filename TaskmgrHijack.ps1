@@ -6,6 +6,11 @@ param(
     [string]$TargetExe
 )
 
+# 先把模块搜索路径限定为 PowerShell 自身目录下的 Modules（只有管理员能写），再执行任何命令。
+# 默认模块路径的第一项是用户“文档”目录，脚本以管理员运行时会自动加载那里被放入的同名模块。
+# 这一句只用变量和字符串拼接，不调用任何需要加载模块的命令。
+$env:PSModulePath = $PSHOME + '\Modules'
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 

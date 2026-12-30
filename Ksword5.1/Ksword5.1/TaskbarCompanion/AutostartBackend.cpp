@@ -474,7 +474,8 @@ namespace ks::autostart
 
             // 连接本机任务计划程序服务。
             ComPtr<ITaskService> service;
-            HRESULT result = ::CoCreateInstance(CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&service));
+            // 从 System32 的 taskschd.dll 直接创建，不经注册表查找（原因见 AutostartComSupport.h）。
+            HRESULT result = com_support::CreateSystemTaskService(service.ReleaseAndGetAddressOf());
             if (SUCCEEDED(result))
             {
                 VARIANT emptyValue;
