@@ -19,7 +19,9 @@ StartupActionResult Convert(const ks::r3::startup::ActionResult& result) {
     return output;
 }
 StartupActionResult OpenLocation(const StartupEntry& entry) {
-    if (entry.kind == StartupEntryKind::DriverService || entry.kind == StartupEntryKind::RegistryOnlyService) {
+    // 驱动、注册表观察服务与隐藏项检查结果都只读，命令即使被投递也在这里拒绝。
+    if (entry.kind == StartupEntryKind::DriverService || entry.kind == StartupEntryKind::RegistryOnlyService ||
+        entry.kind == StartupEntryKind::HiddenFinding) {
         return {false, L"该启动项仅供只读调查，不能打开位置。", ERROR_NOT_SUPPORTED, true};
     }
     const std::wstring path = !entry.filePath.empty() ? entry.filePath : entry.location;

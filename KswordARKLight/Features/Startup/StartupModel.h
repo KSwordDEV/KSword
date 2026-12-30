@@ -19,6 +19,8 @@ enum class StartupEntryKind : int {
     DriverService,
     RegistryOnlyService,
     ScheduledTaskFacade,
+    // HiddenFinding：隐藏项交叉检查记录（后端 StartupCategory::Hidden），只读，状态列显示判定文字。
+    HiddenFinding,
 };
 enum class StartupEntryScope : int { CurrentUser, LocalMachine, AllUsers, Unknown };
 enum class StartupEntryState : int { Active, Disabled, Manual, Unknown };
@@ -43,6 +45,9 @@ struct StartupEntry {
     std::wstring serviceName;
     DWORD serviceStartType = 0;
     std::wstring taskPath;
+    // hiddenVerdict：隐藏项的判定文字（隐藏 / 疑似隐藏 / 无法检查 / 注册表异常 / 残留），
+    // 来自共享后端 StartupHiddenVerdict；非隐藏项为空。
+    std::wstring hiddenVerdict;
     std::vector<StartupProperty> properties;
 };
 struct StartupEnumerationResult {

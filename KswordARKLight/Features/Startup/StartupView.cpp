@@ -224,8 +224,25 @@ void ShowDetail(StartupViewState& state, int modelIndex) {
 // observations. It is used by both toolbar and context-menu state; StartupActions
 // independently enforces the same boundary for posted commands.
 bool EntryAllowsStartupActions(const StartupEntry* entry) {
+    // 隐藏项交叉检查记录与驱动、注册表观察服务一样只读：后端对它们不提供可复核的动作定位器。
     return entry != nullptr && entry->kind != StartupEntryKind::DriverService &&
-        entry->kind != StartupEntryKind::RegistryOnlyService;
+        entry->kind != StartupEntryKind::RegistryOnlyService &&
+        entry->kind != StartupEntryKind::HiddenFinding;
+}
+
+// ReadOnlyActionText：
+// - 作用：返回只读启动项被请求操作时的状态栏说明；
+// - 调用方式：RunAction 在 EntryAllowsStartupActions 拒绝后调用；
+// - 传入：entry 为当前选中的只读启动项；
+// - 传出：说明文字。
+std::wstring ReadOnlyActionText(const StartupEntry& entry) {
+    if (entry.kind == StartupEntryKind::RegistryOnlyService) {
+        return L"该服务本次未由 SCM 返回（可能受访问过滤），仅供只读调查，不能启用、禁用、删除或打开位置。";
+    }
+    if (entry.kind == StartupEntryKind::HiddenFinding) {
+        return L"隐藏项检查结果只报告不操作，不能启用、禁用、删除或打开位置；判定与证据见下方详情。";
+    }
+    return L"驱动启动项仅供 SCM 只读调查，不能启用、禁用、删除或打开位置。";
 }
 
 void SetActionControlsEnabled(StartupViewState& state, bool enabled) {
@@ -422,9 +439,7 @@ void RunAction(StartupViewState& state, int commandId) {
         return;
     }
     if (!EntryAllowsStartupActions(selected)) {
-        state.statusText = selected->kind == StartupEntryKind::RegistryOnlyService
-            ? L"该服务本次未由 SCM 返回（可能受访问过滤），仅供只读调查，不能启用、禁用、删除或打开位置。"
-            : L"驱动启动项仅供 SCM 只读调查，不能启用、禁用、删除或打开位置。";
+        state.statusText = ReadOnlyActionText(*selected);
         SetActionControlsEnabled(state, false);
         ::InvalidateRect(state.hwnd, nullptr, TRUE);
         return;
@@ -671,6 +686,10 @@ StartupProvenanceRoute BuildStartupProvenanceRoute(const StartupEntry& entry) {
         return route;
     case StartupEntryKind::RegistryOnlyService:
         route.unavailableText = L"该服务本次未由 SCM 返回（可能受访问过滤）；Lite 不会打开或管理该位置。";
+        return route;
+    case StartupEntryKind::HiddenFinding:
+        // 隐藏项的位置是交叉比对的证据，不是可复核的动作定位器，因此不做跳转。
+        route.unavailableText = L"隐藏项检查结果只报告不操作；位置列给出证据所在的注册表键，请手动核对。";
         return route;
     }
     return route;

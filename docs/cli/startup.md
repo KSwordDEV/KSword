@@ -26,6 +26,24 @@ canEnable/canDisable/canDelete、actionKind 及结构化 registry/service/task/f
 禁用备份子键或通用 properties 的可靠字段，`registryView`、`disabledRegistrySubKey`、`properties`
 因此返回 null；不使用 0、原键名或空列表伪装已有证据。`serviceStartType` 对可确认的 Boot=0 保留零值。
 
+隐藏项阶段（category 为 hidden）的每一行另有 `hiddenVerdict`（机器令牌）与 `hiddenVerdictDisplay`
+（与 KswordARKLight 状态列相同的中文判定）；其它阶段两者都是 null。判定由共享后端
+`shared/usermode/backend/startup/StartupHiddenVerdict.h` 按 sourceType 给出，riskLevel 随判定走：
+
+| hiddenVerdict | hiddenVerdictDisplay | riskLevel | 含义 |
+| --- | --- | --- | --- |
+| `hidden` | 隐藏 | critical | 计划任务缓存的 SD 被删除/清空/损坏且任务计划程序接口确认不列出，或注册表名称被 NUL 遮蔽；唯一的高危结论 |
+| `suspected-hidden` | 疑似隐藏 | elevated | 当前账户有权读取却不被接口列出、删 SD 但接口没比对完，以及 COM 劫持、启动文件夹重定向等 |
+| `cannot-check` | 无法检查 | normal | 任务或其上级文件夹的 SD 不允许扫描账户读取（任务计划程序接口会按调用者权限静默过滤），或访问检查失败；以 SYSTEM 身份重新扫描可确认 |
+| `scan-incomplete` | 无法检查 | normal | 扫描能力缺失或覆盖不全的诊断行（接口不可用、没有完整列出、缓存项读不出 SD 等），不是启动项本身 |
+| `registry-anomaly` | 注册表异常 | normal | 缓存缺 SD 但接口仍列出，任务仍能正常查看和管理 |
+| `residue` | 残留 | normal | Tree 叶子指向的定义缺失或孤立的任务定义，不会被执行 |
+
+接口没有返回某个任务不再直接算隐藏：只有“SD 被删且接口确认看不到”才是 `hidden`，
+管理员读不了的计划任务一律是 `cannot-check`。sourceType 相应细分为 `Hidden-GhostScheduledTask`、
+`Hidden-GhostScheduledTaskSuspect`、`Hidden-RestrictedScheduledTask`、`Hidden-ScheduledTaskSdAnomaly`、
+`Hidden-DanglingTaskTreeLeaf` 与 `Hidden-ScannerTruncated`，与主程序启动项页同一口径。
+
 id 是调用者 SID 与不可变来源字段的稳定标识，排除 active/disabled 状态；后续操作会重新枚举并要求唯一匹配。
 该标识只用于定位当前来源，不是可跨用户复用的授权令牌；SID 获取失败时 id 为 null。
 采集完整返回 0；来源查询部分失败或身份上下文不可用返回 6，已采集的内容继续输出。

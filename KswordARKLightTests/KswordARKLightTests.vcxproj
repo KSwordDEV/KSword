@@ -241,6 +241,8 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="R3NetworkBackendTests.cpp" />
+    <!-- 共享启动项后端的幽灵计划任务判定表、接口视图、SD 访问检查与隐藏项判定分组。 -->
+    <ClCompile Include="R3StartupHiddenTaskTests.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\shared\usermode\backend\network\Connections.cpp" />
@@ -876,11 +878,19 @@
     <!-- 枚举器依赖拆分后的隐藏项枚举和文本辅助实现；测试工程也须完整链接。 -->
     <ClCompile Include="..\shared\usermode\backend\startup\StartupHidden.cpp" />
     <ClCompile Include="..\shared\usermode\backend\startup\StartupText.cpp" />
+    <!-- 隐藏项扫描拆出的计划任务比对、接口视图、SD 访问检查与判定分组实现。 -->
+    <ClCompile Include="..\shared\usermode\backend\startup\StartupHiddenTasks.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\startup\StartupHiddenTaskApi.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\startup\StartupHiddenTaskSecurity.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\startup\StartupHiddenVerdict.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\shared\usermode\backend\startup\StartupEnumerator.h" />
     <ClInclude Include="..\shared\usermode\backend\startup\StartupInternal.h" />
     <ClInclude Include="..\shared\usermode\backend\startup\StartupText.h" />
+    <ClInclude Include="..\shared\usermode\backend\startup\StartupHiddenInternal.h" />
+    <ClInclude Include="..\shared\usermode\backend\startup\StartupHiddenTaskProbe.h" />
+    <ClInclude Include="..\shared\usermode\backend\startup\StartupHiddenVerdict.h" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\shared\usermode\backend\startup\StartupTypes.h" />

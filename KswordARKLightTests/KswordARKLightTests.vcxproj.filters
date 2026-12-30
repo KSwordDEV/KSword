@@ -196,6 +196,9 @@
     <ClCompile Include="R3NetworkBackendTests.cpp">
       <Filter>Shared R3 Backend</Filter>
     </ClCompile>
+    <ClCompile Include="R3StartupHiddenTaskTests.cpp">
+      <Filter>Shared R3 Backend</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\shared\usermode\backend\network\Connections.cpp">
@@ -1258,6 +1261,18 @@
     <ClCompile Include="..\shared\usermode\backend\startup\StartupText.cpp">
       <Filter>Shared R3 Backend</Filter>
     </ClCompile>
+    <ClCompile Include="..\shared\usermode\backend\startup\StartupHiddenTasks.cpp">
+      <Filter>Shared R3 Backend</Filter>
+    </ClCompile>
+    <ClCompile Include="..\shared\usermode\backend\startup\StartupHiddenTaskApi.cpp">
+      <Filter>Shared R3 Backend</Filter>
+    </ClCompile>
+    <ClCompile Include="..\shared\usermode\backend\startup\StartupHiddenTaskSecurity.cpp">
+      <Filter>Shared R3 Backend</Filter>
+    </ClCompile>
+    <ClCompile Include="..\shared\usermode\backend\startup\StartupHiddenVerdict.cpp">
+      <Filter>Shared R3 Backend</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\shared\usermode\backend\startup\StartupEnumerator.h">
@@ -1267,6 +1282,15 @@
       <Filter>Shared R3 Backend</Filter>
     </ClInclude>
     <ClInclude Include="..\shared\usermode\backend\startup\StartupText.h">
+      <Filter>Shared R3 Backend</Filter>
+    </ClInclude>
+    <ClInclude Include="..\shared\usermode\backend\startup\StartupHiddenInternal.h">
+      <Filter>Shared R3 Backend</Filter>
+    </ClInclude>
+    <ClInclude Include="..\shared\usermode\backend\startup\StartupHiddenTaskProbe.h">
+      <Filter>Shared R3 Backend</Filter>
+    </ClInclude>
+    <ClInclude Include="..\shared\usermode\backend\startup\StartupHiddenVerdict.h">
       <Filter>Shared R3 Backend</Filter>
     </ClInclude>
   </ItemGroup>
