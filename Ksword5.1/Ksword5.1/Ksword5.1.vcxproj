@@ -447,7 +447,7 @@
     <ClCompile Include="MonitorDock\MonitorPanelWidget.cpp" />
     <ClCompile Include="MonitorDock\MonitorTextViewer.cpp" />
     <ClCompile Include="MonitorDock\DirectKernelCallMonitorWidget.cpp" />
-    <ClCompile Include="MonitorDock\MonitorProcessSelector.cpp" />
+    <ClCompile Include="UI\ProcessSelector.cpp" />
     <ClCompile Include="MonitorDock\KernelCallbackMonitorWidget.cpp" />
     <ClCompile Include="MonitorDock\ProcessTraceMonitorWidget.cpp" />
     <ClCompile Include="MonitorDock\ProcessTraceMonitorWidget.Ui.cpp" />
@@ -1350,7 +1350,7 @@
     <ClInclude Include="MonitorDock\EtwArchiveCompression.h" />
     <QtMoc Include="MonitorDock\MonitorDock.h" />
     <ClInclude Include="MonitorDock\DirectKernelCallMonitorWidget.h" />
-    <ClInclude Include="MonitorDock\MonitorProcessSelector.h" />
+    <ClInclude Include="UI\ProcessSelector.h" />
     <ClInclude Include="MonitorDock\KernelCallbackMonitorWidget.h" />
     <ClInclude Include="..\..\shared\ui\KsPainterChart.h" />
     <ClInclude Include="..\..\shared\ui\MetricHistory.h" />

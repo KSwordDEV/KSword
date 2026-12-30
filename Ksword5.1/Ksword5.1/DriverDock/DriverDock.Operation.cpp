@@ -2086,43 +2086,8 @@ void DriverDock::refreshLoadedKernelModuleRecords()
     QThreadPool::globalInstance()->start(collectModuleTask);
 }
 
-void DriverDock::fillObjectDriverNameFromSelection()
-{
-    // 从当前服务行推导 DriverObject 名称：
-    // - 大多数服务名与 \Driver\Name 一致；
-    // - 如果用户已手工输入内容，本按钮仍明确覆盖，避免隐式猜测。
-    if (m_serviceTable == nullptr ||
-        m_serviceTable->selectionModel() == nullptr ||
-        m_objectDriverNameEdit == nullptr)
-    {
-        return;
-    }
-
-    const QModelIndexList rowList = m_serviceTable->selectionModel()->selectedRows(0);
-    if (rowList.isEmpty())
-    {
-        m_objectInfoStatusLabel->setText(
-            driverText("driver.object.status.select_service", QStringLiteral("状态：请先在驱动服务表选中一行。")));
-        return;
-    }
-
-    QTableWidgetItem* serviceNameItem = m_serviceTable->item(rowList.front().row(), 0);
-    if (serviceNameItem == nullptr)
-    {
-        return;
-    }
-
-    const QString serviceNameText = serviceNameItem->data(Qt::UserRole).toString().trimmed();
-    if (serviceNameText.isEmpty())
-    {
-        return;
-    }
-    m_objectDriverNameEdit->setText(QStringLiteral("\\Driver\\%1").arg(serviceNameText));
-    if (m_tabWidget != nullptr && m_objectInfoPage != nullptr)
-    {
-        m_tabWidget->setCurrentWidget(m_objectInfoPage);
-    }
-}
+// fillObjectDriverNameFromSelection 已移至 DriverDock.TargetEntry.cpp，
+// 与完整性页、Cross-View 页的“填充/填入”共用 resolveDriverTargetFromSelection。
 
 void DriverDock::showServiceTableContextMenu(const QPoint& localPosition)
 {
@@ -2291,13 +2256,17 @@ void DriverDock::showServiceTableContextMenu(const QPoint& localPosition)
 
     if (selectedAction == fillObjectNameAction)
     {
-        fillObjectDriverNameFromSelection();
+        // 名称取自菜单弹出前由服务名推导的 serviceEditorTarget；切到对象信息页并填写，不查询。
+        prefillObjectDriverName(serviceEditorTarget, true);
         return;
     }
     if (selectedAction == queryObjectAction)
     {
-        fillObjectDriverNameFromSelection();
-        querySelectedDriverObjectInfo();
+        // 先按同一快照切页并填写；写入成功后才查询，避免查询输入框里残留的上一个目标。
+        if (prefillObjectDriverName(serviceEditorTarget, true))
+        {
+            querySelectedDriverObjectInfo();
+        }
         return;
     }
     if (selectedAction == copyRowAction)
@@ -3109,9 +3078,10 @@ void DriverDock::showModuleTableContextMenu(const QPoint& localPosition)
                 QStringLiteral("请先刷新模块证据；仅当 canonical DriverObject、对象地址已解析且 DriverStart 与模块基址一致时允许致盲。")));
     }
 
-    // 末尾追加完整性检查与驱动对象编辑器入口：
+    // 末尾追加完整性检查、填充 DriverObject 名称与驱动对象编辑器入口：
     // - “检查完整性”切到完整性页并填好名称与基址，由用户点击查询；
-    // - 编辑器只接受证据中与模块基址一致的驱动对象，不按文件名猜测；
+    // - “填充 DriverObject 名称”切到对象信息页并填好名称，由用户点击查询；
+    // - 填充与编辑器只接受证据中与模块基址一致的驱动对象，不按文件名猜测；
     // - 编辑器复用“设备与驱动”页已有的对话框，本页不另写一套。
     contextMenu.addSeparator();
     // checkIntegrityAction：切到完整性页并填好目标的菜单项。
@@ -3136,6 +3106,27 @@ void DriverDock::showModuleTableContextMenu(const QPoint& localPosition)
     // moduleEditorTarget：与模块基址一致的驱动对象名，在 exec 前固定下来；也用于完整性页名称框。
     const QString moduleEditorTarget =
         moduleDriverObjectName(selectedRowIndex, &moduleEditorUnavailableReason);
+    // moduleFillObjectNameAction：与服务表右键同名同行为，切到对象信息页并填入驱动对象名，不查询；
+    // 只在证据里有与模块基址一致的驱动对象时启用，否则灰显并在 tooltip 写明原因。
+    QAction* moduleFillObjectNameAction = contextMenu.addAction(
+        QIcon(":/Icon/process_details.svg"),
+        driverText("driver.menu.fill_driver_object", QStringLiteral("填充 DriverObject 名称")));
+    // moduleFillTargetReady：exec 前是否已固定可填入的驱动对象名。
+    const bool moduleFillTargetReady = !moduleEditorTarget.isEmpty();
+    moduleFillObjectNameAction->setEnabled(moduleFillTargetReady);
+    if (moduleFillTargetReady)
+    {
+        moduleFillObjectNameAction->setToolTip(driverText(
+            "driver.menu.driver_object_editor.target",
+            QStringLiteral("目标：%1")).arg(moduleEditorTarget));
+    }
+    else
+    {
+        // 原因句已说明发生了什么，这里补上用户还能怎么做。
+        moduleFillObjectNameAction->setToolTip(driverText(
+            "driver.menu.fill_driver_object.unavailable",
+            QStringLiteral("%1可以在对象信息页手动输入对象名。")).arg(moduleEditorUnavailableReason));
+    }
     // moduleDispatchEditorAction / moduleImageEditorAction：两个编辑器入口菜单项。
     QAction* moduleDispatchEditorAction = contextMenu.addAction(
         driverText(
@@ -3264,6 +3255,12 @@ void DriverDock::showModuleTableContextMenu(const QPoint& localPosition)
             selectedModuleBase,
             selectedModuleName,
             true);
+        return;
+    }
+    if (selectedAction == moduleFillObjectNameAction)
+    {
+        // 名称取自菜单弹出前固定的 moduleEditorTarget；切到对象信息页并填写，不查询。
+        prefillObjectDriverName(moduleEditorTarget, true);
         return;
     }
     if (selectedAction == moduleDispatchEditorAction || selectedAction == moduleImageEditorAction)

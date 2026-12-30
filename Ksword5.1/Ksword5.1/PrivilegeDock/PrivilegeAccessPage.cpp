@@ -1,6 +1,7 @@
 #include "../UI/StructuredFieldView.h"
 #include "PrivilegeAccessPage.h"
 #include "../UI/ToolbarMetrics.h"
+#include "../UI/ProcessSelector.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ParameterWorkspace.h"
 #include "PrivilegeAccessBackend.h"
@@ -70,11 +71,24 @@ namespace
             form->setRowWrapPolicy(QFormLayout::WrapAllRows);
             form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
             auto* subjectRow = new QHBoxLayout;
-            m_pid = new QLineEdit(QString::number(GetCurrentProcessId()), this);
-            // PID、对象路径和权限掩码是独立参数字段，保留原解析与校验，仅接入输入主题。
-            ks::ui::StyleStandaloneInput(m_pid);
-            m_pid->setObjectName(QStringLiteral("privilege_access_pid"));
-            subjectRow->addWidget(m_pid, 1);
+            // 主体进程：共享进程选择器（候选下拉 + 刷新），可按名称、PID 或路径筛选，也可直接输入 PID；
+            // 默认预填当前进程 PID；候选在页面首次显示时后台载入，构造期不访问系统。
+            m_processSelector = new ks::ui::ProcessSelector(this);
+            m_processSelector->setObjectName(QStringLiteral("privilege_access_process"));
+            m_processSelector->setPidText(static_cast<std::uint32_t>(GetCurrentProcessId()));
+            if (QComboBox* const processCombo = m_processSelector->comboBox())
+            {
+                // processCombo：选择器内部的可编辑下拉框，只设置提示文字，不转移所有权。
+                processCombo->setToolTip(text("privilege.workbench.access.pid_tooltip",
+                    "用这个进程的令牌检查能否访问对象；可从列表选择，也可直接输入 PID"));
+                if (QLineEdit* const processEdit = processCombo->lineEdit())
+                {
+                    // processEdit：下拉框的输入框；沿用原 PID 输入框的对象名，自动化检查仍能按原名称找到 PID 输入。
+                    processEdit->setObjectName(QStringLiteral("privilege_access_pid"));
+                    processEdit->setPlaceholderText(text("privilege.workbench.access.pid_hint", "选择进程或输入 PID"));
+                }
+            }
+            subjectRow->addWidget(m_processSelector, 1);
             auto* current = new QPushButton(text("privilege.workbench.access.current", "当前进程"), this);
             subjectRow->addWidget(current);
             form->addRow(text("privilege.workbench.access.pid", "进程 PID"), subjectRow);
@@ -97,6 +111,7 @@ namespace
 
             auto* pathRow = new QHBoxLayout;
             m_path = new QLineEdit(QCoreApplication::applicationFilePath(), this);
+            // 对象路径和权限掩码是独立参数字段，保留原解析与校验，仅接入输入主题。
             ks::ui::StyleStandaloneInput(m_path);
             m_path->setObjectName(QStringLiteral("privilege_access_path"));
             pathRow->addWidget(m_path, 1);
@@ -183,14 +198,20 @@ namespace
             workspace->results()->addWidget(split, 1);
             workspace->finish();
 
-            connect(current, &QPushButton::clicked, this, [this]() { m_pid->setText(QString::number(GetCurrentProcessId())); });
+            // “当前进程”只预填主体进程，不自动评估；预填引起的文字变化照常让旧结果作废。
+            connect(current, &QPushButton::clicked, this, [this]()
+            {
+                m_processSelector->setPidText(static_cast<std::uint32_t>(GetCurrentProcessId()));
+            });
             connect(m_browse, &QPushButton::clicked, this, [this]()
             {
                 const QString chosen = QFileDialog::getOpenFileName(this,
                     text("privilege.workbench.access.choose_file", "选择要诊断的文件"), m_path->text());
                 if (!chosen.isEmpty()) m_path->setText(chosen);
             });
-            connect(m_pid, &QLineEdit::textChanged, this, [this]() { invalidate(); });
+            // 主体进程的文字变化（打字、选中候选、预填）都让旧评估作废，与原 PID 输入框的 textChanged 行为一致；
+            // 选择器刷新候选时内部屏蔽信号，刷新本身不会作废结果。
+            connect(m_processSelector->comboBox(), &QComboBox::editTextChanged, this, [this]() { invalidate(); });
             connect(m_path, &QLineEdit::textChanged, this, [this]() { invalidate(); });
             connect(m_mask, &QLineEdit::textChanged, this, [this]() { invalidate(); });
             connect(m_view, &QComboBox::currentIndexChanged, this, [this]() { invalidate(); });
@@ -265,15 +286,16 @@ namespace
         // 验证 PID、路径和访问掩码，输出后台使用的不可变请求。
         bool readRequest(Request& request)
         {
-            bool pidValid = false;
-            const qulonglong pid = m_pid->text().trimmed().toULongLong(&pidValid, 10);
+            // pid：选择器解析出的单个进程 PID；选中候选、纯数字或唯一同名进程时有值，
+            // 其它情况为 0，沿用下方原有的“请输入有效 PID”提示。
+            const std::uint32_t pid = m_processSelector->resolvedSinglePid();
             bool maskValid = false;
             const QString entered = m_mask->text().trimmed();
             const qulonglong mask = entered.toULongLong(&maskValid,
                 entered.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive) ? 16 : 10);
             request.kind = ObjectKind(m_kind->currentData().toInt());
             request.path = m_path->text().trimmed();
-            if (!pidValid || pid == 0 || pid > MAXDWORD || !maskValid || mask == 0 || mask > MAXDWORD
+            if (pid == 0 || !maskValid || mask == 0 || mask > MAXDWORD
                 || request.path.isEmpty() || request.path.contains(QChar(0))
                 || (request.kind == ObjectKind::Registry && (mask & (KEY_WOW64_32KEY | KEY_WOW64_64KEY)) != 0))
             {
@@ -412,7 +434,7 @@ namespace
             timer->start(0);
         }
 
-        QLineEdit* m_pid = nullptr; // 目标 PID 输入。
+        ks::ui::ProcessSelector* m_processSelector = nullptr; // 主体进程选择器（候选下拉 + 刷新），也可直接输入 PID。
         QComboBox* m_kind = nullptr; // 对象类别选择。
         QLineEdit* m_path = nullptr; // 对象名称输入。
         QPushButton* m_browse = nullptr; // 文件选择入口。

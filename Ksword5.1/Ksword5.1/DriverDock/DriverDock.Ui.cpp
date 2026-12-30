@@ -1010,10 +1010,12 @@ void DriverDock::initializeObjectInfoTab()
     // 对象页查询工具显式绑定，保留 DriverObject 名称输入和原图标资源。
     ks::ui::ApplyFlatButtonTheme(m_fillObjectDriverNameButton,
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
+    // 与完整性页“填充”按钮相同：按最近一次在驱动服务或内核模块列表中的选择取目标。
+    // 文案已改，换用新上下文键，避免语言包里旧键的英文继续显示旧说法。
     m_fillObjectDriverNameButton->setToolTip(
         driverText(
-            "driver.object.fill_driver_name.tooltip",
-            QStringLiteral("从驱动服务列表当前选中行填充 \\Driver\\服务名")));
+            "driver.object.fill_driver_name.selection_tooltip",
+            QStringLiteral("按最近选中的驱动服务或内核模块填入 DriverObject 名称")));
 
     m_queryObjectInfoButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_objectInfoPage);
     KswordTheme::ApplyCompactIconButtonMetrics(m_queryObjectInfoButton);
@@ -1673,7 +1675,7 @@ void DriverDock::initializeConnections()
             QGuiApplication::clipboard()->setText(m_debugOutputEdit->text());
         });
 
-    // 对象信息页：从服务名填充 DriverObject 名称并执行 R0 查询。
+    // 对象信息页：按最近选中的驱动服务或内核模块填充 DriverObject 名称；查询由查询按钮或回车发起。
     connect(m_fillObjectDriverNameButton, &QPushButton::clicked, this, [this]()
         {
             fillObjectDriverNameFromSelection();

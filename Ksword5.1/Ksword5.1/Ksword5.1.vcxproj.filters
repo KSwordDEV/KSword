@@ -902,7 +902,7 @@
     <ClCompile Include="MonitorDock\DirectKernelCallMonitorWidget.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="MonitorDock\MonitorProcessSelector.cpp">
+    <ClCompile Include="UI\ProcessSelector.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="MonitorDock\KernelCallbackMonitorWidget.cpp">
@@ -4187,7 +4187,7 @@
     <ClInclude Include="MonitorDock\DirectKernelCallMonitorWidget.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="MonitorDock\MonitorProcessSelector.h">
+    <ClInclude Include="UI\ProcessSelector.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="MonitorDock\KernelCallbackMonitorWidget.h">

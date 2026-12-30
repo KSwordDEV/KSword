@@ -2,7 +2,7 @@
 #include "MonitorTableExport.h"
 #include "MonitorEventFilterProjection.h"
 #include "DirectKernelCallMonitorWidget.h"
-#include "MonitorProcessSelector.h"
+#include "../UI/ProcessSelector.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/VisibleTableWidget.h"
@@ -371,7 +371,7 @@ void DirectKernelCallMonitorWidget::initializeUi()
     // 目标进程：与 WinAPI 页同款候选下拉（名称/PID/路径可搜），首次显示时后台载入候选；
     // 仍可直接输入一个或多个 PID，解释规则见 selectedTargetPidSet。
     controlLayout->addWidget(new QLabel(QStringLiteral("目标进程"), m_controlPanel), 0, 0);
-    m_targetProcessSelector = new ks::monitor::MonitorProcessSelector(m_controlPanel);
+    m_targetProcessSelector = new ks::ui::ProcessSelector(m_controlPanel);
     if (QComboBox* const targetCombo = m_targetProcessSelector->comboBox())
     {
         targetCombo->setToolTip(ks::i18n::sourceText(

@@ -11,6 +11,7 @@
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/UI_All.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/ProcessSelector.h" // 进程选择器：保护目标、信任项和 Minifilter 白名单用它代替手敲 PID。
 
 #include "KernelDock.CallbackIntercept.h"
 #include "KernelDock.CallbackPromptManager.h"
@@ -1846,6 +1847,11 @@ public:
         }
         m_processProtectKindCombo->setCurrentIndex(pidKindIndex);
         m_processProtectTargetEdit->setText(QString::number(processId));
+        // 选择器同步显示同一个进程：候选已载入时显示“进程名 [PID n] 路径”，方便核对填入的是谁。
+        if (m_processProtectTargetSelector != nullptr)
+        {
+            m_processProtectTargetSelector->setPidText(static_cast<std::uint32_t>(processId));
+        }
 
         // 规则名草稿：只在规则名框为空、或仍是上一次自动填入的名字时替换，
         // 用户自己写的规则名保留不动；“添加规则”成功后该框会被清空，下次跳转可再次填入。
@@ -2342,6 +2348,19 @@ private:
             addMinifilterBypassPidFromEdit();
         });
 
+        // 三个进程选择器旁的图标按钮：只把选中进程的 PID 填入草稿或加入白名单表，不下发驱动。
+        // 选择器输入框的回车不接任何动作：在补全弹层里按回车挑候选时，输入框会先收到这次回车，
+        // 此时文字还是半截输入，接上动作会按错误内容填入或弹出提示。
+        connect(m_minifilterBypassSelectorAddButton, &QPushButton::clicked, m_hostPage, [this]() {
+            addMinifilterBypassPidFromSelector();
+        });
+        connect(m_processProtectTargetFillButton, &QPushButton::clicked, m_hostPage, [this]() {
+            fillProcessProtectTargetFromSelector();
+        });
+        connect(m_processProtectTrustedFillButton, &QPushButton::clicked, m_hostPage, [this]() {
+            fillProcessProtectTrustedFromSelector();
+        });
+
         connect(m_groupTable, &QTableWidget::itemChanged, m_hostPage, [this](QTableWidgetItem*) {
             if (m_ignoreUiSignal)
             {
@@ -2607,6 +2626,62 @@ private:
         m_fileMonitorStatusLabel->setText(kernelText("kernel.callback.intercept.file_monitor.status.exported", QStringLiteral("已导出：%1")).arg(filePath));
     }
 
+    // createProcessPickerRow：
+    // - 作用：搭一行“进程选择器 + 图标按钮”，供受保护目标、信任项和 Minifilter 白名单三处共用；
+    // - 调用方式：建对应页面控件时调用，返回的行布局由调用方放进自己的分区；
+    //   按钮的点击动作由 initializeConnections 统一连接；
+    // - 入参 parentWidget：新控件的父对象；
+    // - 入参 leadingLabel：可选的行首标签，nullptr 表示这一行不放标签；
+    // - 入参 placeholderText：选择器输入框的占位文字；
+    // - 入参 buttonToolTip：图标按钮的悬停释义；
+    // - 出参 selectorOut / buttonOut：写出新建的选择器与按钮，可为 nullptr；
+    // - 返回：已统一控件高度的行布局。
+    QHBoxLayout* createProcessPickerRow(
+        QWidget* parentWidget,
+        QLabel* leadingLabel,
+        const QString& placeholderText,
+        const QString& buttonToolTip,
+        ks::ui::ProcessSelector** selectorOut,
+        QPushButton** buttonOut)
+    {
+        auto* pickerRow = new QHBoxLayout(); // pickerRow：选择器占满剩余宽度，图标按钮固定在右侧。
+        pickerRow->setContentsMargins(0, 0, 0, 0);
+
+        // 选择器：首次显示时后台载入进程候选，也可以直接输入 PID 或进程名。
+        auto* selector = new ks::ui::ProcessSelector(parentWidget); // selector：本行的进程选择器。
+        if (QComboBox* const selectorCombo = selector->comboBox())
+        {
+            if (selectorCombo->lineEdit() != nullptr)
+            {
+                selectorCombo->lineEdit()->setPlaceholderText(placeholderText);
+            }
+        }
+
+        // 图标按钮：沿用页面已有的加号图标，紧凑尺寸并配释义；行规整后保持方形。
+        auto* pickButton = new QPushButton(QIcon(QStringLiteral(":/Icon/plus.svg")), QString(), parentWidget); // pickButton：填入或加入动作。
+        pickButton->setToolTip(buttonToolTip);
+        KswordTheme::ApplyCompactIconButtonMetrics(pickButton);
+
+        // 组装：可选标签 → 选择器 → 按钮；选择器自带的刷新按钮已在它内部，这里不再加第二个。
+        if (leadingLabel != nullptr)
+        {
+            pickerRow->addWidget(leadingLabel, 0);
+        }
+        pickerRow->addWidget(selector, 1);
+        pickerRow->addWidget(pickButton, 0);
+        ks::ui::NormalizeToolbarRow(pickerRow);
+
+        if (selectorOut != nullptr)
+        {
+            *selectorOut = selector;
+        }
+        if (buttonOut != nullptr)
+        {
+            *buttonOut = pickButton;
+        }
+        return pickerRow;
+    }
+
     void createMinifilterBypassPidTab(QWidget* parentWidget)
     {
         // 输入：父 TabWidget；处理：创建 PID 白名单输入区、表格和状态栏；
@@ -2653,6 +2728,21 @@ private:
         inputLayout->addWidget(m_minifilterBypassRefreshButton, 0);
         ks::ui::NormalizeToolbarRow(inputLayout);
         tabLayout->addLayout(inputLayout, 0);
+
+        // 第二行：从进程列表挑一个进程，点“+”直接加入下方白名单表；
+        // 上一行的输入框保留，用于一次粘贴多个 PID。两行都只改草稿，仍需“应用到驱动”。
+        auto* pickerLabel = new QLabel(
+            kernelText("kernel.callback.intercept.minifilter.picker_label", QStringLiteral("选择进程")),
+            tabPage); // pickerLabel：第二行行首标签，样式与“PID 白名单”一致。
+        pickerLabel->setStyleSheet(QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextPrimaryHex()));
+        QHBoxLayout* const pickerLayout = createProcessPickerRow(
+            tabPage,
+            pickerLabel,
+            kernelText("kernel.callback.intercept.minifilter.picker_placeholder", QStringLiteral("选择进程或输入 PID")),
+            kernelText("kernel.callback.intercept.minifilter.picker_add_tooltip", QStringLiteral("把选中进程的 PID 加入白名单")),
+            &m_minifilterBypassProcessSelector,
+            &m_minifilterBypassSelectorAddButton); // pickerLayout：选择器 + 加入按钮所在的行。
+        tabLayout->addLayout(pickerLayout, 0);
 
         m_minifilterBypassPidTable = new ks::ui::VisibleTableWidget(tabPage);
         // PID 白名单是待应用配置，不需要冻结或快照比较。
@@ -2816,6 +2906,64 @@ private:
         {
             m_minifilterBypassPidEdit->clear();
         }
+        if (m_minifilterBypassStatusLabel != nullptr)
+        {
+            m_minifilterBypassStatusLabel->setText(kernelText("kernel.callback.intercept.minifilter.status.added", QStringLiteral("已添加 %1 个 PID；点击“应用到驱动”后生效。")).arg(addedCount));
+        }
+    }
+
+    // addMinifilterBypassPidFromSelector：
+    // - 作用：把进程选择器里选中的进程 PID 追加到本地白名单表（草稿），重复的 PID 不再追加；
+    // - 调用方式：白名单第二行的“+”按钮点击时调用；
+    // - 入参：无，PID 在点击时从选择器读取一次；
+    // - 返回：无；结果写到状态栏，无法确定进程或超出上限时弹窗提示；不下发驱动。
+    void addMinifilterBypassPidFromSelector()
+    {
+        if (m_minifilterBypassProcessSelector == nullptr || m_minifilterBypassPidTable == nullptr)
+        {
+            return;
+        }
+
+        // 1) 解析选择器：选中候选、纯数字或唯一同名进程才算确定，其它情况沿用“添加失败”的提示路径。
+        const quint32 processId = static_cast<quint32>(m_minifilterBypassProcessSelector->resolvedSinglePid()); // processId：本次要加入的 PID，0 表示无法确定。
+        if (processId == 0U)
+        {
+            const QString errorText = kernelText(
+                "kernel.callback.intercept.minifilter.error.no_process",
+                QStringLiteral("没有选中进程。请先选择一个进程，或输入一个 PID。")); // errorText：无法确定进程时的提示。
+            if (m_minifilterBypassStatusLabel != nullptr)
+            {
+                m_minifilterBypassStatusLabel->setText(kernelText("kernel.callback.intercept.minifilter.status.add_failed", QStringLiteral("添加失败：%1")).arg(errorText));
+            }
+            QMessageBox::warning(m_hostPage, kernelText("kernel.callback.intercept.minifilter.title", QStringLiteral("Minifilter PID 放行")), errorText);
+            return;
+        }
+
+        // 2) 去重：表里已有这个 PID 时只提示，不改表格。
+        if (findMinifilterBypassPidRow(processId) >= 0)
+        {
+            if (m_minifilterBypassStatusLabel != nullptr)
+            {
+                m_minifilterBypassStatusLabel->setText(
+                    kernelText("kernel.callback.intercept.minifilter.status.already_listed", QStringLiteral("PID %1 已在白名单中。"))
+                        .arg(processId));
+            }
+            return;
+        }
+
+        // 3) 上限：与输入框添加共用同一条上限提示。
+        if (m_minifilterBypassPidTable->rowCount() >= static_cast<int>(KSWORD_ARK_MINIFILTER_BYPASS_PID_MAX_COUNT))
+        {
+            QMessageBox::warning(
+                m_hostPage,
+                kernelText("kernel.callback.intercept.minifilter.title", QStringLiteral("Minifilter PID 放行")),
+                kernelText("kernel.callback.intercept.minifilter.warning.limit", QStringLiteral("白名单最多 %1 个 PID，超出的项目未添加。"))
+                .arg(KSWORD_ARK_MINIFILTER_BYPASS_PID_MAX_COUNT));
+            return;
+        }
+
+        // 4) 追加：复用表格追加函数（同样会写入进程名列），状态栏沿用输入框添加的文案。
+        const int addedCount = appendMinifilterBypassPidRow(processId) ? 1 : 0; // addedCount：实际追加的行数。
         if (m_minifilterBypassStatusLabel != nullptr)
         {
             m_minifilterBypassStatusLabel->setText(kernelText("kernel.callback.intercept.minifilter.status.added", QStringLiteral("已添加 %1 个 PID；点击“应用到驱动”后生效。")).arg(addedCount));
@@ -3099,6 +3247,17 @@ private:
             kernelText("kernel.callback.intercept.process_protect.target_placeholder",
                 QStringLiteral("受保护目标：映像名 notepad.exe / PID 1234 / 完整路径 C:\\Windows\\notepad.exe")));
         applyRuleLineEditStyle(m_processProtectTargetEdit);
+        // 目标输入框下方放进程选择器：点“+”把选中进程的 PID 填入上面的输入框，并把匹配方式切到 PID。
+        // 选择器始终可见（默认匹配方式是映像名，只在 PID 方式下显示会让人找不到它）；
+        // 填入时一并切换匹配方式，并在状态行写明，避免 PID 被当成映像名解析。
+        QHBoxLayout* const targetPickerLayout = createProcessPickerRow(
+            tabPage,
+            nullptr,
+            kernelText("kernel.callback.intercept.process_protect.picker_placeholder", QStringLiteral("选择进程或输入 PID")),
+            kernelText("kernel.callback.intercept.process_protect.picker_fill_tooltip",
+                QStringLiteral("把选中进程的 PID 填入受保护目标，匹配方式改为 PID")),
+            &m_processProtectTargetSelector,
+            &m_processProtectTargetFillButton); // targetPickerLayout：受保护目标的选择器行。
         m_processProtectPresetCombo = new QComboBox(tabPage);
         m_processProtectPresetCombo->addItem(
             kernelText("kernel.callback.intercept.process_protect.preset.standard", QStringLiteral("标准：结束/写内存/建线程/挂起")),
@@ -3124,6 +3283,7 @@ private:
             kernelText("kernel.callback.intercept.process_protect.remove_rule", QStringLiteral("移除选中")), tabPage);
         ruleInputLayout->addWidget(m_processProtectKindCombo, 0);
         ruleInputLayout->addWidget(m_processProtectTargetEdit);
+        ruleInputLayout->addLayout(targetPickerLayout, 0);
         ruleInputLayout->addWidget(m_processProtectPresetCombo, 0);
         ruleInputLayout->addWidget(m_processProtectThreadsCheck, 0);
         ruleInputLayout->addWidget(m_processProtectRuleNameEdit);
@@ -3263,12 +3423,22 @@ private:
             kernelText("kernel.callback.intercept.process_protect.trusted_placeholder",
                 QStringLiteral("信任的发起方：映像名 / PID / 完整路径")));
         applyRuleLineEditStyle(m_processProtectTrustedTargetEdit);
+        // 信任项同样是“匹配方式 + 单个目标”，选择器的处理与受保护目标一致：填入 PID 并切换匹配方式。
+        QHBoxLayout* const trustedPickerLayout = createProcessPickerRow(
+            tabPage,
+            nullptr,
+            kernelText("kernel.callback.intercept.process_protect.trusted_picker_placeholder", QStringLiteral("选择进程或输入 PID")),
+            kernelText("kernel.callback.intercept.process_protect.trusted_picker_fill_tooltip",
+                QStringLiteral("把选中进程的 PID 填入信任的发起方，匹配方式改为 PID")),
+            &m_processProtectTrustedSelector,
+            &m_processProtectTrustedFillButton); // trustedPickerLayout：信任项的选择器行。
         m_processProtectTrustedAddButton = new QPushButton(
             kernelText("kernel.callback.intercept.process_protect.trusted_add", QStringLiteral("添加信任")), tabPage);
         m_processProtectTrustedRemoveButton = new QPushButton(
             kernelText("kernel.callback.intercept.process_protect.trusted_remove", QStringLiteral("移除选中")), tabPage);
         trustedInputLayout->addWidget(m_processProtectTrustedKindCombo, 0);
         trustedInputLayout->addWidget(m_processProtectTrustedTargetEdit);
+        trustedInputLayout->addLayout(trustedPickerLayout, 0);
         trustedInputLayout->addWidget(m_processProtectTrustedAddButton, 0);
         ks::ui::StyleParameterSection(trustedGroup);
         workspace->parameters()->addWidget(trustedGroup);
@@ -3754,6 +3924,100 @@ private:
         setProcessProtectStatusText(
             kernelText("kernel.callback.intercept.process_protect.status.trusted_added",
                 QStringLiteral("已添加信任项；点击“应用到驱动”后生效。")));
+    }
+
+    // fillProcessProtectPidFromSelector：
+    // - 作用：把进程选择器里确定的 PID 填进“匹配方式 + 目标”这一组输入，并把匹配方式切到 PID；
+    // - 调用方式：fillProcessProtectTargetFromSelector / fillProcessProtectTrustedFromSelector 传入各自的控件；
+    // - 入参 selector：读取 PID 的进程选择器；kindCombo：要切到 PID 的匹配方式下拉框；
+    //   targetEdit：要写入 PID 的目标输入框；
+    // - 出参 processIdOut：成功时写出填入的 PID，可为 nullptr；
+    // - 返回：true 表示已填入；false 表示控件缺失或无法确定进程（后者已弹窗提示）；
+    // - 约束：只改草稿输入，不添加规则或信任项，也不下发驱动。
+    bool fillProcessProtectPidFromSelector(
+        ks::ui::ProcessSelector* const selector,
+        QComboBox* const kindCombo,
+        QLineEdit* const targetEdit,
+        quint32* const processIdOut)
+    {
+        if (processIdOut != nullptr)
+        {
+            *processIdOut = 0U;
+        }
+        if (selector == nullptr || kindCombo == nullptr || targetEdit == nullptr)
+        {
+            return false;
+        }
+
+        // 1) 点击时读一次选择器：选中候选、纯数字或唯一同名进程才算确定。
+        const quint32 processId = static_cast<quint32>(selector->resolvedSinglePid()); // processId：要填入的 PID，0 表示无法确定。
+        if (processId == 0U)
+        {
+            // 与添加规则时“输入无效”相同的弹窗方式提示。
+            QMessageBox::warning(
+                m_hostPage,
+                kernelText("kernel.callback.intercept.process_protect.title", QStringLiteral("进程保护")),
+                kernelText("kernel.callback.intercept.process_protect.error.no_process",
+                    QStringLiteral("没有选中进程。请先选择一个进程，或输入一个 PID。")));
+            return false;
+        }
+
+        // 2) 匹配方式切到 PID：添加时 parseProcessProtectTargetInput 才会按 PID 解析这段数字。
+        const int pidKindIndex = kindCombo->findData(
+            static_cast<uint>(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_PID)); // pidKindIndex：“PID”匹配方式在下拉框中的位置。
+        if (pidKindIndex < 0)
+        {
+            return false;
+        }
+        kindCombo->setCurrentIndex(pidKindIndex);
+        targetEdit->setText(QString::number(processId));
+        if (processIdOut != nullptr)
+        {
+            *processIdOut = processId;
+        }
+        return true;
+    }
+
+    // fillProcessProtectTargetFromSelector：
+    // - 作用：受保护目标选择器旁“+”按钮的动作，填入 PID 后在状态行写明下一步；
+    // - 调用方式：initializeConnections 连接到 m_processProtectTargetFillButton；
+    // - 入参/返回：无；不添加规则，也不下发驱动。
+    void fillProcessProtectTargetFromSelector()
+    {
+        quint32 processId = 0U; // processId：本次填入的 PID。
+        if (!fillProcessProtectPidFromSelector(
+                m_processProtectTargetSelector,
+                m_processProtectKindCombo,
+                m_processProtectTargetEdit,
+                &processId))
+        {
+            return;
+        }
+        setProcessProtectStatusText(
+            kernelText("kernel.callback.intercept.process_protect.status.picker_filled",
+                QStringLiteral("已填入 PID %1，匹配方式为 PID。确认后点“添加规则”。"))
+                .arg(processId));
+    }
+
+    // fillProcessProtectTrustedFromSelector：
+    // - 作用：信任项选择器旁“+”按钮的动作，填入 PID 后在状态行写明下一步；
+    // - 调用方式：initializeConnections 连接到 m_processProtectTrustedFillButton；
+    // - 入参/返回：无；不添加信任项，也不下发驱动。
+    void fillProcessProtectTrustedFromSelector()
+    {
+        quint32 processId = 0U; // processId：本次填入的 PID。
+        if (!fillProcessProtectPidFromSelector(
+                m_processProtectTrustedSelector,
+                m_processProtectTrustedKindCombo,
+                m_processProtectTrustedTargetEdit,
+                &processId))
+        {
+            return;
+        }
+        setProcessProtectStatusText(
+            kernelText("kernel.callback.intercept.process_protect.status.trusted_picker_filled",
+                QStringLiteral("已填入 PID %1，匹配方式为 PID。确认后点“添加信任”。"))
+                .arg(processId));
     }
 
     void removeCurrentProcessProtectTrusted()
@@ -6733,6 +6997,8 @@ private:
     QPushButton* m_minifilterBypassRefreshButton = nullptr;
     QLabel* m_minifilterBypassStatusLabel = nullptr;
     QTableWidget* m_minifilterBypassPidTable = nullptr;
+    ks::ui::ProcessSelector* m_minifilterBypassProcessSelector = nullptr; // m_minifilterBypassProcessSelector：白名单第二行的进程选择器，代替手敲单个 PID。
+    QPushButton* m_minifilterBypassSelectorAddButton = nullptr;           // m_minifilterBypassSelectorAddButton：把选择器里的 PID 加入白名单表的“+”按钮。
 
     QCheckBox* m_processProtectEnabledCheck = nullptr;
     QCheckBox* m_processProtectLogCheck = nullptr;
@@ -6740,6 +7006,8 @@ private:
     QCheckBox* m_processProtectTrustPeersCheck = nullptr;
     QComboBox* m_processProtectKindCombo = nullptr;
     QLineEdit* m_processProtectTargetEdit = nullptr;
+    ks::ui::ProcessSelector* m_processProtectTargetSelector = nullptr; // m_processProtectTargetSelector：受保护目标下方的进程选择器。
+    QPushButton* m_processProtectTargetFillButton = nullptr;           // m_processProtectTargetFillButton：把选择器 PID 填入受保护目标的“+”按钮。
     QComboBox* m_processProtectPresetCombo = nullptr;
     QCheckBox* m_processProtectThreadsCheck = nullptr;
     QLineEdit* m_processProtectRuleNameEdit = nullptr;
@@ -6749,6 +7017,8 @@ private:
     QTableWidget* m_processProtectRuleTable = nullptr;
     QComboBox* m_processProtectTrustedKindCombo = nullptr;
     QLineEdit* m_processProtectTrustedTargetEdit = nullptr;
+    ks::ui::ProcessSelector* m_processProtectTrustedSelector = nullptr; // m_processProtectTrustedSelector：信任项下方的进程选择器。
+    QPushButton* m_processProtectTrustedFillButton = nullptr;           // m_processProtectTrustedFillButton：把选择器 PID 填入信任项的“+”按钮。
     QPushButton* m_processProtectTrustedAddButton = nullptr;
     QPushButton* m_processProtectTrustedRemoveButton = nullptr;
     QTableWidget* m_processProtectTrustedTable = nullptr;

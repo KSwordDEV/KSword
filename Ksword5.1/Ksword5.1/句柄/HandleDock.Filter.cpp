@@ -3,6 +3,7 @@
 #include "../UI/TableContextMenu.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/SecondaryPageLayout.h"
+#include "../UI/ProcessSelector.h"
 
 // ============================================================
 // HandleDock.Filter.cpp
@@ -89,6 +90,60 @@ namespace
             textList.push_back(QString::number(processId));
         }
         return textList.join(QStringLiteral(", "));
+    }
+
+    // appendProcessIdText：
+    // - 作用：把一个 PID 追加到规则编辑框“PID 列表”文字的末尾；列表里已有同值 PID 时原样返回；
+    // - 调用：规则编辑框里“加入”按钮或进程选择器回车时调用，结果再写回 PID 列表输入框；
+    // - 入参 currentText：PID 列表输入框当前文字，可能含用户手敲的任意内容；
+    // - 入参 processId：要加入的 PID，调用方保证非 0；
+    // - 返回：追加后的文字。拆分方式与保存时的校验一致（逗号、分号、换行、制表符、空格都算分隔），
+    //   追加用的分隔符与 processIdsToText 一致（“, ”）；用户已写的其它内容不改写，
+    //   无效片段仍交给“保存”时的原有校验提示。
+    QString appendProcessIdText(const QString& currentText, const std::uint32_t processId)
+    {
+        // normalizedText：把各种分隔符统一成空格后的副本，只用于查重，不写回输入框。
+        QString normalizedText = currentText;
+        normalizedText.replace(',', ' ');
+        normalizedText.replace(';', ' ');
+        normalizedText.replace('\n', ' ');
+        normalizedText.replace('\t', ' ');
+
+        // 逐段按十进制解析，与保存校验同一写法；已有同值 PID 时不重复追加。
+        for (const QString& token : normalizedText.split(' ', Qt::SkipEmptyParts))
+        {
+            // parseOk：当前片段能否按十进制解析成数字。
+            bool parseOk = false;
+            // tokenValue：当前片段解析出的数值，仅在 parseOk 为真时有意义。
+            const quint64 tokenValue = token.toULongLong(&parseOk, 10);
+            if (parseOk && tokenValue == processId)
+            {
+                return currentText;
+            }
+        }
+
+        // baseText：去掉末尾空白和多余分隔符后的原文，避免拼出 "1, , 2" 这样的空段。
+        QString baseText = currentText;
+        while (!baseText.isEmpty())
+        {
+            // lastChar：当前末尾字符，是空白或分隔符时才去掉。
+            const QChar lastChar = baseText.back();
+            if (!lastChar.isSpace()
+                && lastChar != QLatin1Char(',')
+                && lastChar != QLatin1Char(';'))
+            {
+                break;
+            }
+            baseText.chop(1);
+        }
+
+        // 原来为空时直接写这个 PID，否则沿用 processIdsToText 的 “, ” 分隔追加到末尾。
+        const QString processIdText = QString::number(processId);
+        if (baseText.isEmpty())
+        {
+            return processIdText;
+        }
+        return baseText + QStringLiteral(", ") + processIdText;
     }
 
     bool sameGlobalSettings(
@@ -930,7 +985,8 @@ bool HandleDock::showRuleEditorDialog(
 
     QDialog dialog(this);
     dialog.setWindowTitle(QStringLiteral("编辑句柄筛选规则"));
-    dialog.resize(520, 360);
+    // PID 列表一行同时放输入框、进程选择器和“加入”按钮，初始宽度与规则管理窗一致，避免挤压。
+    dialog.resize(760, 360);
     auto* layout = new QVBoxLayout(&dialog);
     ks::ui::StyleSecondaryWindow(&dialog);
     ks::ui::StyleSecondaryContentLayout(layout);
@@ -941,6 +997,71 @@ bool HandleDock::showRuleEditorDialog(
     enabledCheck->setChecked(ruleInOut->enabled);
     auto* pidEdit = new QLineEdit(processIdsToText(ruleInOut->processIds), &dialog);
     pidEdit->setPlaceholderText(QStringLiteral("多个 PID 使用逗号或空格分隔，留空表示不限"));
+
+    // pidRowWidget：“PID 列表”这一表单行的横向容器；左侧仍是可手敲的 PID 列表，
+    // 右侧是进程选择器和“加入”按钮。紧跟 pidEdit 创建，保证 Tab 键顺序是 PID 列表 → 选择器 → 加入 → 关键字。
+    auto* pidRowWidget = new QWidget(&dialog);
+    // pidRowLayout：pidRowWidget 的横向布局；四边留白由外层表单负责，这里只排同一行。
+    auto* pidRowLayout = new QHBoxLayout(pidRowWidget);
+    pidRowLayout->setContentsMargins(0, 0, 0, 0);
+
+    // pidProcessSelector：从当前进程里挑一个（也可直接输入 PID），点“加入”才写进 PID 列表；本身不改规则。
+    auto* pidProcessSelector = new ks::ui::ProcessSelector(pidRowWidget);
+    // pidSelectorCombo：选择器内部的可编辑下拉框，用来设置占位提示。
+    QComboBox* const pidSelectorCombo = pidProcessSelector->comboBox();
+    if (pidSelectorCombo != nullptr && pidSelectorCombo->lineEdit() != nullptr)
+    {
+        pidSelectorCombo->lineEdit()->setPlaceholderText(
+            ks::i18n::sourceText(QStringLiteral("选择进程或输入 PID")));
+    }
+
+    // pidAddButton：纯图标“加入”按钮，把选择器解析出的单个 PID 去重追加到 PID 列表末尾。
+    auto* pidAddButton = new QPushButton(
+        QIcon(QStringLiteral(":/Icon/plus.svg")),
+        QString(),
+        pidRowWidget);
+    pidAddButton->setToolTip(ks::i18n::sourceText(QStringLiteral("把选中的进程 PID 加入列表")));
+    KswordTheme::ApplyCompactIconButtonMetrics(pidAddButton);
+    ks::ui::ApplyFlatButtonTheme(
+        pidAddButton,
+        ks::ui::FlatButtonTone::Neutral,
+        ks::ui::FlatButtonAppearance::Solid);
+
+    // 输入框与选择器平分剩余宽度，“加入”按钮固定在最右；同排控件统一高度。
+    pidRowLayout->addWidget(pidEdit, 1);
+    pidRowLayout->addWidget(pidProcessSelector, 1);
+    pidRowLayout->addWidget(pidAddButton);
+    ks::ui::NormalizeToolbarRow(pidRowLayout);
+
+    // appendSelectedPid：
+    // - 作用：读取选择器此刻解析出的单个 PID，去重后追加到 PID 列表输入框；
+    // - 调用：点“加入”按钮时触发；
+    // - 入参/返回：无。只改对话框里的草稿文字，规则仍要点“保存”才会写回。
+    const auto appendSelectedPid = [&dialog, pidEdit, pidProcessSelector]()
+    {
+        // selectedPid：选择器解析出的 PID；0 表示没选候选、输入不是单个 PID 或同名进程不止一个。
+        const std::uint32_t selectedPid = pidProcessSelector->resolvedSinglePid();
+        if (selectedPid == 0)
+        {
+            QMessageBox::warning(
+                &dialog,
+                ks::i18n::sourceText(QStringLiteral("PID 列表")),
+                ks::i18n::sourceText(QStringLiteral("没有选中进程。请先选择一个进程，或输入一个 PID。")));
+            return;
+        }
+
+        // currentText / appendedText：追加前后的 PID 列表文字；已在列表里时两者相同，不改写输入框。
+        const QString currentText = pidEdit->text();
+        const QString appendedText = appendProcessIdText(currentText, selectedPid);
+        if (appendedText != currentText)
+        {
+            pidEdit->setText(appendedText);
+        }
+    };
+    // 只由“加入”按钮触发：选择器输入框的回车不接到这里。补全弹层里按回车挑候选时，
+    // 输入框先收到的仍是没打完的文字；回车还会传给对话框默认按钮，触发“保存”。
+    connect(pidAddButton, &QPushButton::clicked, &dialog, appendSelectedPid);
+
     auto* keywordEdit = new QLineEdit(ruleInOut->keyword, &dialog);
     keywordEdit->setPlaceholderText(QStringLiteral("不区分大小写，匹配现有句柄搜索字段"));
     auto* typeCombo = new QComboBox(&dialog);
@@ -971,7 +1092,7 @@ bool HandleDock::showRuleEditorDialog(
 
     formLayout->addRow(QStringLiteral("规则名称"), nameEdit);
     formLayout->addRow(QStringLiteral("状态"), enabledCheck);
-    formLayout->addRow(QStringLiteral("PID 列表"), pidEdit);
+    formLayout->addRow(QStringLiteral("PID 列表"), pidRowWidget);
     formLayout->addRow(QStringLiteral("关键字"), keywordEdit);
     formLayout->addRow(QStringLiteral("对象类型"), typeCombo);
     formLayout->addRow(QStringLiteral("差异状态"), diffCombo);
