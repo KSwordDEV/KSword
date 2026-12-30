@@ -1,7 +1,10 @@
 #pragma once
 
+#include "TaskbarLayoutSettings.h"
+
 #include <QDialog>
 
+class QButtonGroup;
 class QCheckBox;
 class QHideEvent;
 class QShowEvent;
@@ -18,8 +21,9 @@ class TaskbarSettingsDialog : public QDialog
     Q_OBJECT
 
 public:
-    // 构造函数：传入全局通知服务；建立设置控件并订阅其状态变化信号。
-    explicit TaskbarSettingsDialog(TaskbarNotificationService* notificationService, QWidget* parent = nullptr);
+    // 构造函数：传入全局通知服务与本进程当前形态；建立设置控件并订阅其状态变化信号。
+    explicit TaskbarSettingsDialog(TaskbarNotificationService* notificationService,
+        TaskbarLayoutMode currentLayoutMode, QWidget* parent = nullptr);
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -48,7 +52,22 @@ private slots:
     // restartTaskbar：启动等待当前 PID 的接替实例，并退出本进程释放 AppBar。
     void restartTaskbar();
 
+    // applyLayoutMode：保存所选形态并重启 Taskbar；所选形态与当前相同时不做任何事。
+    void applyLayoutMode();
+
+    // refreshLayoutApplyButton：所选形态与当前形态不同才允许点“应用并重启”。
+    void refreshLayoutApplyButton();
+
 private:
+    // m_currentLayoutMode 是本进程启动时使用的形态，切换形态需要重启才能生效。
+    TaskbarLayoutMode m_currentLayoutMode;
+    // m_layoutButtonGroup 保存三个形态分段按钮，按钮 id 即形态枚举值。
+    QButtonGroup* m_layoutButtonGroup = nullptr;
+    // m_layoutDescriptionLabel 显示当前选中形态的一句话说明。
+    QLabel* m_layoutDescriptionLabel = nullptr;
+    // m_applyLayoutButton 保存所选形态并重启 Taskbar。
+    QPushButton* m_applyLayoutButton = nullptr;
+
     // m_notificationService 是全局服务，不由本对话框拥有或销毁。
     TaskbarNotificationService* m_notificationService;
 

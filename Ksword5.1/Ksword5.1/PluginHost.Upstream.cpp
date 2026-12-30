@@ -20,7 +20,52 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include <shlobj.h>
+#include "../../shared/usermode/KswordSystemExecutable.h"
 #endif
+
+namespace
+{
+    // trustedPowerShellPath：返回用于解压上游插件的 PowerShell 完整路径；两处都没有时返回空字符串。
+    // 优先 Program Files 下的 PowerShell 7（pwsh.exe），其次 Windows 自带的 PowerShell 5.1。
+    // 只认这两个固定位置，不按 PATH 查找：KSword 通常以管理员运行，PATH 里若有普通用户可写的目录，
+    // 放进去的同名程序会以管理员权限运行。Program Files 目录由系统接口取得，不读环境变量。
+    QString trustedPowerShellPath()
+    {
+#ifdef Q_OS_WIN
+        // programFiles：系统分配的 Program Files 路径，无论成功与否都要用 CoTaskMemFree 释放。
+        PWSTR programFiles = nullptr;
+        const HRESULT folderResult = ::SHGetKnownFolderPath(FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, nullptr, &programFiles);
+        QString powerShellCorePath;
+        if (SUCCEEDED(folderResult) && programFiles != nullptr)
+        {
+            powerShellCorePath = QString::fromWCharArray(programFiles) + QStringLiteral("\\PowerShell\\7\\pwsh.exe");
+        }
+        ::CoTaskMemFree(programFiles);
+        if (!powerShellCorePath.isEmpty() && QFileInfo(powerShellCorePath).isFile())
+        {
+            return powerShellCorePath;
+        }
+
+        // windowsPowerShellPath：System32 下的 Windows PowerShell，作为没有安装 PowerShell 7 时的选择。
+        const QString windowsPowerShellPath = QString::fromStdWString(ks::system_executable::WindowsPowerShellPath());
+        return QFileInfo(windowsPowerShellPath).isFile() ? windowsPowerShellPath : QString();
+#else
+        return QStandardPaths::findExecutable(QStringLiteral("pwsh"));
+#endif
+    }
+
+    // moduleIsolatedCommand：在解压脚本前加上限定模块搜索路径的语句，原因见 KswordSystemExecutable.h。
+    // 输入原脚本，返回可直接交给 -Command 的脚本文本。
+    QString moduleIsolatedCommand(const QString& command)
+    {
+#ifdef Q_OS_WIN
+        return QString::fromWCharArray(ks::system_executable::kPowerShellTrustedModulePathStatement) + command;
+#else
+        return command;
+#endif
+    }
+}
 
 namespace ks::plugin_host
 {
@@ -282,8 +327,8 @@ namespace ks::plugin_host
             downloadNext();
             return;
         }
-        auto powerShell = QStandardPaths::findExecutable(QStringLiteral("pwsh.exe"));
-        if (powerShell.isEmpty()) powerShell = QStandardPaths::findExecutable(QStringLiteral("powershell.exe"));
+        // powerShell：只取固定位置的 PowerShell 7 或 Windows PowerShell，见 trustedPowerShellPath。
+        const auto powerShell = trustedPowerShellPath();
         if (powerShell.isEmpty()) { finish(false, text(QStringLiteral("未找到 PowerShell，无法解压上游插件。"))); return; }
         const auto destination = QDir(m_stage).filePath(m_assets[m_assetIndex].destinationDirectory);
         if (!QDir().mkpath(destination)) { finish(false, text(QStringLiteral("无法创建运行环境解压目录。"))); return; }
@@ -302,7 +347,7 @@ namespace ks::plugin_host
         process->setProgram(powerShell);
         process->setProcessChannelMode(QProcess::SeparateChannels);
         process->setArguments({QStringLiteral("-NoLogo"), QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
-            QStringLiteral("-Command"), command});
+            QStringLiteral("-Command"), moduleIsolatedCommand(command)});
 #ifdef Q_OS_WIN
         process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) { args->flags |= CREATE_NO_WINDOW; });
 #endif

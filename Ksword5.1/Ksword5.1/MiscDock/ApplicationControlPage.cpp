@@ -76,6 +76,7 @@
 #include <memory>
 #include <thread>
 #include <utility>
+#include "../../../shared/usermode/KswordSystemExecutable.h"
 
 namespace {
 const ks::ui::PageNavigationTabDefinition kApplicationControlPageNavigation[] = {
@@ -2801,14 +2802,16 @@ namespace ks::misc
         }
 
         QProcess process;
-        process.setProgram(QStringLiteral("powershell.exe"));
+        // 按绝对路径启动 Windows 自带 PowerShell，不按 PATH 查找（原因见 KswordSystemExecutable.h）。
+        process.setProgram(QString::fromStdWString(ks::system_executable::WindowsPowerShellPath()));
         process.setArguments(QStringList{
             QStringLiteral("-NoLogo"),
             QStringLiteral("-NoProfile"),
             QStringLiteral("-ExecutionPolicy"),
             QStringLiteral("Bypass"),
             QStringLiteral("-Command"),
-            scriptText
+            // 脚本前先把模块搜索路径限定为 PowerShell 自身目录（原因见 KswordSystemExecutable.h）。
+            QString::fromWCharArray(ks::system_executable::kPowerShellTrustedModulePathStatement) + scriptText
         });
         process.start();
         if (!process.waitForStarted(5000))

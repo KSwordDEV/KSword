@@ -37,6 +37,7 @@
 // - windows.h / WinSock2.h 已由 network_connection_tools.h 引入，这里只补 wincrypt 声明。
 #include <windows.h>
 #include <wincrypt.h>
+#include "../../../shared/usermode/KswordSystemExecutable.h"
 
 #pragma comment(lib, "Crypt32.lib")
 
@@ -228,11 +229,15 @@ namespace ks::network
             const std::lock_guard<std::mutex> executionGuard(powerShellExecutionMutex());
 
             QProcess processObject;
-            processObject.setProgram(QStringLiteral("powershell.exe"));
+            // 按绝对路径启动 Windows 自带 PowerShell，不按 PATH 查找（原因见 KswordSystemExecutable.h）。
+            processObject.setProgram(QString::fromStdWString(ks::system_executable::WindowsPowerShellPath()));
 
+            // isolatedScriptText：脚本前先把模块搜索路径限定为 PowerShell 自身目录（原因见 KswordSystemExecutable.h）。
+            const QString isolatedScriptText =
+                QString::fromWCharArray(ks::system_executable::kPowerShellTrustedModulePathStatement) + scriptText;
             const QByteArray utf16ScriptBytes(
-                reinterpret_cast<const char*>(scriptText.utf16()),
-                scriptText.size() * static_cast<int>(sizeof(char16_t)));
+                reinterpret_cast<const char*>(isolatedScriptText.utf16()),
+                isolatedScriptText.size() * static_cast<int>(sizeof(char16_t)));
             processObject.setArguments({
                 QStringLiteral("-NoProfile"),
                 QStringLiteral("-ExecutionPolicy"),
