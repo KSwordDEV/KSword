@@ -96,6 +96,9 @@ private:
         std::uint64_t nonPagedPoolQuotaBytes = 0;
         std::uint32_t hardFaultCount = 0;
         std::int64_t privateResidentDeltaBytes = 0;
+        // creationTime100ns：进程创建时间（100ns），来自同一份系统进程快照；
+        // 右键“打开进程详情”按 PID+创建时间定位，0 表示快照没有给出。
+        std::uint64_t creationTime100ns = 0;
     };
 
     struct PoolTagRow
@@ -143,6 +146,9 @@ private:
         std::uint64_t shareableResidentBytes = 0;
         std::uint64_t sharedResidentReferenceBytes = 0;
         std::uint64_t proportionalResidentBytes = 0;
+        // creationTime100ns：所属进程创建时间（100ns），扫描时从进程快照行带过来；
+        // 右键“打开进程详情”按 PID+创建时间定位，0 表示快照没有给出。
+        std::uint64_t creationTime100ns = 0;
     };
 
     struct UserResidencyScan
@@ -274,6 +280,21 @@ private:
     // showPoolTagContextMenu：Pool 标签表的右键菜单，提供“分析此标记的分配”；复制/导出由共享表格菜单补齐。
     // 调用：m_poolTagTable 的 customContextMenuRequested；输入视口坐标；选中动作后跳到 Pool 分配分析并按该标记筛选。
     void showPoolTagContextMenu(const QPoint& position);
+
+    // openPoolTagAllocationAnalysis：切到“物理页归属”并打开 Pool 分配分析，按给定池标记筛选。
+    // 调用：Pool 标签表与 Big Pool 表的“分析此标记的分配”共用这一条路径；
+    // 输入 tagValue 为 4 字节池标记数值，tagLabel 为显示用的标记文字（只写进日志）；无返回值。
+    void openPoolTagAllocationAnalysis(std::uint32_t tagValue, const QString& tagLabel);
+
+    // showProcessRowContextMenu：用户态驻留、内核进程快照两张表的行右键菜单，提供“打开进程详情”。
+    // 调用：两张表的 customContextMenuRequested；输入表格指针与视口坐标；
+    // PID 与创建时间在弹菜单前从视图行对应的投影源行冻结，复制/导出由共享表格菜单补齐；无返回值。
+    void showProcessRowContextMenu(AuditTableView* table, const QPoint& position);
+
+    // showBigPoolContextMenu：Big Pool 表的行右键菜单，提供“分析此标记的分配”。
+    // 调用：m_bigPoolTable 的 customContextMenuRequested；输入视口坐标；
+    // 池标记在弹菜单前从投影源行冻结，选中后走 openPoolTagAllocationAnalysis；无返回值。
+    void showBigPoolContextMenu(const QPoint& position);
 
     // runDdmaCrossCheck：
     // - 作用：对用户给定的物理页，分别用标准通道和 DDMA 各读一页并逐字节比对；

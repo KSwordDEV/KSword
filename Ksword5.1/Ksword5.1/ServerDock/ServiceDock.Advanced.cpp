@@ -1,4 +1,8 @@
 #include "ServiceDock.Internal.h"
+#include "../Internationalization/LanguageManager.h"
+#include "../UI/TableColumnAutoFit.h"
+
+#include <QTreeWidget>
 
 #include <cwchar>
 #include <sddl.h>
@@ -202,7 +206,7 @@ bool ServiceDock::isServiceFilePresent(const QString& filePathText) const
 
 
 
-ks::ui::FieldDocument ServiceDock::buildDependencyDetailText(const ServiceEntry& entry, const QHash<QString, DWORD>& states, const std::function<bool()>& shouldStop)
+ks::ui::FieldDocument ServiceDock::buildDependencyDetailText(const ServiceEntry& entry, const QHash<QString, DWORD>& states, const std::function<bool()>& shouldStop, ServiceDependencyLinks* linksOut)
 {
     QStringList forwardServiceList;
     QStringList forwardGroupList;
@@ -279,7 +283,250 @@ ks::ui::FieldDocument ServiceDock::buildDependencyDetailText(const ServiceEntry&
     }
     detailLineList.field(QStringLiteral("正向依赖数量"), QStringLiteral("%1").arg(forwardServiceList.size() + forwardGroupList.size()));
     detailLineList.field(QStringLiteral("反向依赖数量"), QStringLiteral("%1").arg(reverseServiceList.size()));
+
+    // 同一次查询的名单顺带交给依存页“转到”列表，不再额外访问 SCM。
+    if (linksOut != nullptr)
+    {
+        ServiceDependencyLinks links; // links：本次查询带出的相关项，最后整体写回调用方。
+        links.forwardOk = configOk;
+        links.reverseOk = reverseOk;
+
+        // 先放当前服务依赖的单个服务。
+        for (const QString& serviceDependencyText : forwardServiceList)
+        {
+            ServiceDependencyLink link; // link：一个被当前服务依赖的服务。
+            link.nameText = serviceDependencyText;
+            links.items.push_back(link);
+        }
+
+        // 再放服务组：组名已去掉前导 +，界面上标明是服务组且不能转到。
+        for (const QString& groupDependencyText : forwardGroupList)
+        {
+            ServiceDependencyLink link; // link：一个被当前服务依赖的服务组。
+            link.nameText = groupDependencyText;
+            link.group = true;
+            links.items.push_back(link);
+        }
+
+        // 最后放依赖当前服务的服务（反向依赖）。
+        for (const QString& reverseServiceText : reverseServiceList)
+        {
+            ServiceDependencyLink link; // link：一个依赖当前服务的服务。
+            link.nameText = reverseServiceText;
+            link.reverse = true;
+            links.items.push_back(link);
+        }
+        *linksOut = std::move(links);
+    }
     return detailLineList;
+}
+
+void ServiceDock::clearDependencyJumpList(const QString& statusText)
+{
+    if (m_dependencyJumpTree == nullptr || m_dependencyJumpStatusLabel == nullptr)
+    {
+        return;
+    }
+
+    // 清空旧名单时屏蔽选择信号，状态在下面统一刷新一次。
+    {
+        const QSignalBlocker treeBlocker(m_dependencyJumpTree);
+        m_dependencyJumpTree->clear();
+    }
+
+    // 没有可选项时，下方说明就是调用方给出的状态（未选择服务/读取中/读取失败）。
+    m_dependencyJumpIdleText = statusText;
+    fitDependencyJumpListHeight();
+    updateDependencyJumpState();
+}
+
+void ServiceDock::populateDependencyJumpList(const ServiceDependencyLinks& links)
+{
+    if (m_dependencyJumpTree == nullptr)
+    {
+        return;
+    }
+
+    // 方向列文字：说明这一行与当前服务的关系。
+    const QString forwardText = ks::i18n::sourceText(QStringLiteral("依赖的服务"));
+    const QString forwardGroupText = ks::i18n::sourceText(QStringLiteral("依赖的服务组"));
+    const QString reverseText = ks::i18n::sourceText(QStringLiteral("依赖此服务"));
+    const QString groupStateText = ks::i18n::sourceText(QStringLiteral("服务组，不能转到"));
+    const QString missingStateText = ks::i18n::sourceText(QStringLiteral("服务列表中没有"));
+
+    {
+        const QSignalBlocker treeBlocker(m_dependencyJumpTree);
+        m_dependencyJumpTree->clear();
+        for (const ServiceDependencyLink& link : links.items)
+        {
+            // 类别在建表时冻结：服务组和服务列表中找不到的服务都不能转到。
+            const int serviceIndex = link.group ? -1 : findServiceIndexByName(link.nameText);
+            const bool serviceFound = serviceIndex >= 0 && serviceIndex < static_cast<int>(m_serviceList.size());
+            int kindValue = DependencyJumpService; // kindValue：这一行的类别，写入列表项数据。
+            QString stateText;                     // stateText：状态列文字。
+            QString nameToolTipText = link.nameText; // nameToolTipText：名称列悬停文字，服务存在时附上显示名。
+            if (link.group)
+            {
+                kindValue = DependencyJumpGroup;
+                stateText = groupStateText;
+            }
+            else if (!serviceFound)
+            {
+                kindValue = DependencyJumpMissing;
+                stateText = missingStateText;
+            }
+            else
+            {
+                const ServiceEntry& targetEntry = m_serviceList[static_cast<std::size_t>(serviceIndex)];
+                stateText = targetEntry.stateText;
+                nameToolTipText = QStringLiteral("%1\n%2").arg(targetEntry.serviceNameText, targetEntry.displayNameText);
+            }
+
+            // 生成列表行：方向 / 名称 / 状态，名称与类别同时冻结在第 0 列的数据角色上。
+            auto* jumpItem = new QTreeWidgetItem(m_dependencyJumpTree);
+            jumpItem->setText(0, link.group ? forwardGroupText : (link.reverse ? reverseText : forwardText));
+            jumpItem->setText(1, link.nameText);
+            jumpItem->setText(2, stateText);
+            jumpItem->setToolTip(1, nameToolTipText);
+            jumpItem->setToolTip(2, stateText);
+            jumpItem->setData(0, kDependencyNameRole, link.nameText);
+            jumpItem->setData(0, kDependencyKindRole, kindValue);
+        }
+    }
+
+    // 没有选中项时的说明：区分“读取不完整”“没有相关项”“可以选择转到”三种情况。
+    if (!links.forwardOk || !links.reverseOk)
+    {
+        m_dependencyJumpIdleText = ks::i18n::sourceText(QStringLiteral("部分依存关系没有读出来，列表可能不完整，原因见上方。"));
+    }
+    else if (links.items.empty())
+    {
+        m_dependencyJumpIdleText = ks::i18n::sourceText(QStringLiteral("此服务没有依赖项，也没有被其他服务依赖。"));
+    }
+    else
+    {
+        m_dependencyJumpIdleText = ks::i18n::sourceText(QStringLiteral("双击一项，或选中后点右侧箭头按钮，在服务列表中定位到该服务。"));
+    }
+
+    fitDependencyJumpListHeight();
+    ks::ui::RequestTableColumnAutoFit(m_dependencyJumpTree);
+    updateDependencyJumpState();
+}
+
+void ServiceDock::updateDependencyJumpState()
+{
+    if (m_dependencyJumpTree == nullptr || m_dependencyJumpButton == nullptr || m_dependencyJumpStatusLabel == nullptr)
+    {
+        return;
+    }
+
+    // 只认“当前且已选中”的项；键盘焦点进入时 Qt 可能只设置当前项而不选中。
+    QTreeWidgetItem* currentItem = m_dependencyJumpTree->currentItem();
+    if (currentItem == nullptr || !currentItem->isSelected())
+    {
+        m_dependencyJumpButton->setEnabled(false);
+        m_dependencyJumpButton->setToolTip(ks::i18n::sourceText(QStringLiteral("先在列表中选中一个服务")));
+        m_dependencyJumpStatusLabel->setText(m_dependencyJumpIdleText);
+        return;
+    }
+
+    // 按冻结的类别给出不能转到的原因；能转到时原因为空。
+    const QString nameText = currentItem->data(0, kDependencyNameRole).toString();
+    const int kindValue = currentItem->data(0, kDependencyKindRole).toInt();
+    QString reasonText; // reasonText：不能转到的原因，同时用作按钮悬停说明和下方说明。
+    if (kindValue == DependencyJumpGroup)
+    {
+        reasonText = ks::i18n::sourceText(QStringLiteral("%1 是服务组，包含多个服务，不能直接转到。")).arg(nameText);
+    }
+    else if (kindValue == DependencyJumpMissing)
+    {
+        reasonText = ks::i18n::sourceText(QStringLiteral("服务列表中没有 %1，它可能已被删除或尚未安装。刷新服务列表后再试。")).arg(nameText);
+    }
+
+    const bool canJump = reasonText.isEmpty();
+    m_dependencyJumpButton->setEnabled(canJump);
+    m_dependencyJumpButton->setToolTip(canJump
+        ? ks::i18n::sourceText(QStringLiteral("在服务列表中定位到选中的服务"))
+        : reasonText);
+    m_dependencyJumpStatusLabel->setText(canJump
+        ? ks::i18n::sourceText(QStringLiteral("双击或点右侧箭头按钮，在服务列表中定位到 %1。")).arg(nameText)
+        : reasonText);
+}
+
+void ServiceDock::jumpToDependencyTarget(const QString& nameText, const int kindValue)
+{
+    const QString targetName = nameText.trimmed();
+    if (targetName.isEmpty() || kindValue != DependencyJumpService || m_dependencyJumpStatusLabel == nullptr)
+    {
+        // 服务组或列表中没有的服务不能转到，原因已经显示在列表下方。
+        updateDependencyJumpState();
+        return;
+    }
+
+    // 目标被当前筛选条件隐藏时直接说明，不去改用户的筛选。
+    const int targetIndex = findServiceIndexByName(targetName);
+    if (targetIndex >= 0
+        && targetIndex < static_cast<int>(m_serviceList.size())
+        && !entryMatchesCurrentFilter(m_serviceList[static_cast<std::size_t>(targetIndex)]))
+    {
+        m_dependencyJumpStatusLabel->setText(
+            ks::i18n::sourceText(QStringLiteral("%1 被当前筛选条件隐藏。清除筛选后再转到。")).arg(targetName));
+        return;
+    }
+
+    // sourceServiceName：跳转前选中的服务，只用于日志。
+    const QString sourceServiceName = selectedServiceName();
+    focusServiceByName(targetName);
+    if (QString::compare(selectedServiceName(), targetName, Qt::CaseInsensitive) == 0)
+    {
+        // 选中行已切换；依存页随新服务重新读取，列表会换成新服务的相关项。
+        kLogEvent jumpEvent;
+        info << jumpEvent
+            << "[ServiceDock] 依存页转到服务, from="
+            << sourceServiceName.toStdString()
+            << ", to="
+            << targetName.toStdString()
+            << eol;
+        return;
+    }
+
+    // 刷新进行中：focusServiceByName 已记下待定位的服务，刷新完成后会自动选中。
+    if (m_refreshInProgress)
+    {
+        m_dependencyJumpStatusLabel->setText(
+            ks::i18n::sourceText(QStringLiteral("服务列表正在刷新，完成后会自动定位到 %1。")).arg(targetName));
+        return;
+    }
+
+    // 其余情况没能定位：撤销待定位请求，避免之后突然跳走，并说明可以怎么做。
+    m_pendingFocusServiceName.clear();
+    m_dependencyJumpStatusLabel->setText(
+        ks::i18n::sourceText(QStringLiteral("没能在服务列表中定位到 %1。刷新服务列表后再试。")).arg(targetName));
+}
+
+void ServiceDock::fitDependencyJumpListHeight()
+{
+    if (m_dependencyJumpTree == nullptr)
+    {
+        return;
+    }
+
+    // rowHeight：单行高度；有行时取真实行高，空表时按字体估算。
+    const int itemCount = m_dependencyJumpTree->topLevelItemCount();
+    int rowHeight = itemCount > 0 ? m_dependencyJumpTree->sizeHintForRow(0) : 0;
+    if (rowHeight <= 0)
+    {
+        rowHeight = m_dependencyJumpTree->fontMetrics().height() + 8;
+    }
+
+    // headerHeight / frameHeight：表头与边框占用的高度，一并计入固定高度。
+    const QHeaderView* headerView = m_dependencyJumpTree->header();
+    const int headerHeight = (headerView != nullptr && !headerView->isHidden()) ? headerView->sizeHint().height() : 0;
+    const int frameHeight = m_dependencyJumpTree->frameWidth() * 2;
+
+    // visibleRows：显示 2~6 行，条目更多时列表内部滚动。
+    const int visibleRows = std::clamp(itemCount, 2, 6);
+    m_dependencyJumpTree->setFixedHeight(headerHeight + rowHeight * visibleRows + frameHeight);
 }
 
 

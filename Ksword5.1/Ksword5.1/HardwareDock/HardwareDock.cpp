@@ -23,6 +23,8 @@
 #include "HardwareI8042AuditPage.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../SettingsDock/AppearanceSettings.h"
+// 设备审计表右键跳转：驱动页“内核模块”与服务页定位入口。
+#include "../UI/MainWindowNavigation.h"
 
 // ============================================================
 // HardwareDock.cpp
@@ -269,10 +271,57 @@ namespace
         QGuiApplication::clipboard()->setText(fields.join(QLatin1Char('\t')));
     }
 
+    // hardwareAuditJumpCellText 作用：
+    // - 输入：设备审计表、行号、列名（hardwareDeviceAuditTableHeaders 里的原始列名）；
+    // - 处理：按列名找到列号读取单元格，把 <none>/<unnamed> 这类占位文字当作没有记录；
+    // - 返回：可用于跳转的文本；行号无效、列不存在或没有记录时返回空字符串。
+    // - 调用方式：右键菜单弹出前冻结“驱动”“服务”“ImagePath”三列。
+    QString hardwareAuditJumpCellText(QTableWidget* table, const int rowIndex, const QString& headerText)
+    {
+        if (table == nullptr || rowIndex < 0 || rowIndex >= table->rowCount())
+        {
+            return QString();
+        }
+
+        // columnIndex：按原始列名定位列号，列顺序以后调整时不用同步改数字。
+        const int columnIndex = hardwareDeviceAuditTableHeaders().indexOf(headerText);
+        if (columnIndex < 0)
+        {
+            return QString();
+        }
+
+        // cellText：去掉首尾空白后的单元格文字；占位文字表示 R0 没有返回这一项。
+        const QString cellText = hardwareAuditTableCellText(table, rowIndex, columnIndex).trimmed();
+        if (cellText.isEmpty()
+            || cellText == QStringLiteral("<none>")
+            || cellText == QStringLiteral("<unnamed>"))
+        {
+            return QString();
+        }
+        return cellText;
+    }
+
+    // hardwareAuditPathLeafText 作用：
+    // - 输入：驱动名或映像路径，例如 \Driver\kbdclass、\SystemRoot\System32\drivers\kbdclass.sys；
+    // - 处理：取最后一个 \ 或 / 之后的部分，与驱动页过滤框实际使用的过滤词一致；
+    // - 返回：叶子名；没有分隔符或叶子为空时原样返回输入。
+    // - 调用方式：只用于悬停说明里展示过滤词，跳转本身仍传完整文本。
+    QString hardwareAuditPathLeafText(const QString& pathText)
+    {
+        // separatorIndex：最后一个路径分隔符的位置，-1 表示没有分隔符。
+        const int separatorIndex = std::max(
+            pathText.lastIndexOf(QLatin1Char('\\')),
+            pathText.lastIndexOf(QLatin1Char('/')));
+        // leafText：分隔符之后的部分；路径以分隔符结尾时为空。
+        const QString leafText = pathText.mid(separatorIndex + 1);
+        return leafText.isEmpty() ? pathText : leafText;
+    }
+
     // installHardwareAuditCopyMenu 作用：
-    // - 输入：需要右键复制的设备审计表格；
-    // - 处理：安装带显式样式的“复制当前行”菜单，避免透明菜单黑底黑字；
-    // - 返回：无，菜单动作仅复制文本。
+    // - 输入：设备驱动链、键盘与鼠标、USB 设备三页共用的设备审计表格；
+    // - 处理：安装带显式样式的右键菜单：“复制当前行”，以及按本行驱动/映像路径
+    //   定位驱动页内核模块、按本行服务短名转到服务页两项跳转；
+    // - 返回：无。跳转目标在弹菜单前冻结，点击时不再读取表格；菜单动作只复制或切页，不修改任何对象。
     void installHardwareAuditCopyMenu(QTableWidget* table)
     {
         if (table == nullptr)
@@ -289,17 +338,85 @@ namespace
                 table->setCurrentCell(clickedIndex.row(), clickedIndex.column());
             }
 
+            // ---- 弹菜单前冻结跳转目标：点在空白处时不回退到先前选中的行 ----
+            // jumpRowIndex：右键命中的行号；空白处为 -1，跳转项保持禁用。
+            const int jumpRowIndex = clickedIndex.isValid() ? clickedIndex.row() : -1;
+            // imagePathText：驱动映像路径，定位模块时优先使用。
+            const QString imagePathText = hardwareAuditJumpCellText(
+                table,
+                jumpRowIndex,
+                QStringLiteral("ImagePath"));
+            // driverNameText：驱动对象名，没有映像路径时用它过滤内核模块。
+            const QString driverNameText = hardwareAuditJumpCellText(
+                table,
+                jumpRowIndex,
+                QStringLiteral("驱动"));
+            // serviceNameText：服务短名（由驱动对象名取出），用于服务页定位。
+            const QString serviceNameText = hardwareAuditJumpCellText(
+                table,
+                jumpRowIndex,
+                QStringLiteral("服务"));
+            // moduleJumpText：最终交给驱动页的模块文本，映像路径优先，其次驱动名。
+            const QString moduleJumpText = !imagePathText.isEmpty() ? imagePathText : driverNameText;
+
             QMenu menu(table);
             menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+            // 跳转项的禁用原因写在悬停说明里，菜单必须打开 tooltip 显示。
+            menu.setToolTipsVisible(true);
             QAction* copyRowAction = menu.addAction(
                 QIcon(QStringLiteral(":/Icon/process_copy_row.svg")),
                 QStringLiteral("复制当前行"));
             // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
             ks::ui::SetTableContextActionRole(copyRowAction, ks::ui::TableContextActionRole::CopyRows);
             copyRowAction->setEnabled(table->currentRow() >= 0);
-            if (menu.exec(table->viewport()->mapToGlobal(localPosition)) == copyRowAction)
+
+            // ---- 在驱动页定位模块：映像路径优先，没有路径时按驱动名过滤 ----
+            menu.addSeparator();
+            QAction* locateModuleAction = menu.addAction(
+                QIcon(QStringLiteral(":/Icon/process_list.svg")),
+                ks::i18n::sourceText(QStringLiteral("在驱动页定位模块")));
+            locateModuleAction->setEnabled(!moduleJumpText.isEmpty());
+            if (!imagePathText.isEmpty())
+            {
+                locateModuleAction->setToolTip(ks::i18n::sourceText(
+                    QStringLiteral("切到驱动页的内核模块列表，按 %1 过滤"))
+                    .arg(hardwareAuditPathLeafText(imagePathText)));
+            }
+            else if (!driverNameText.isEmpty())
+            {
+                locateModuleAction->setToolTip(ks::i18n::sourceText(
+                    QStringLiteral("按驱动名 %1 过滤驱动页的内核模块；驱动名与文件名不同时可能查不到"))
+                    .arg(hardwareAuditPathLeafText(driverNameText)));
+            }
+            else
+            {
+                locateModuleAction->setToolTip(ks::i18n::sourceText(QStringLiteral("此行没有记录所属驱动")));
+            }
+
+            // ---- 转到服务：服务列为空时禁用并说明原因 ----
+            QAction* focusServiceAction = menu.addAction(
+                QIcon(QStringLiteral(":/Icon/process_list.svg")),
+                ks::i18n::sourceText(QStringLiteral("转到服务")));
+            focusServiceAction->setEnabled(!serviceNameText.isEmpty());
+            focusServiceAction->setToolTip(!serviceNameText.isEmpty()
+                ? ks::i18n::sourceText(QStringLiteral("切到服务页并定位服务 %1")).arg(serviceNameText)
+                : ks::i18n::sourceText(QStringLiteral("此行没有可确认的服务名")));
+
+            // chosenAction：用户点中的菜单项；跳转只使用上面冻结的文本。
+            QAction* const chosenAction = menu.exec(table->viewport()->mapToGlobal(localPosition));
+            if (chosenAction == copyRowAction)
             {
                 copyHardwareAuditCurrentRow(table);
+            }
+            else if (chosenAction == locateModuleAction)
+            {
+                // 跳转异步完成；驱动页取文件名部分写入“内核模块”过滤框。
+                ks::ui::RequestFocusDriverKernelModule(moduleJumpText);
+            }
+            else if (chosenAction == focusServiceAction)
+            {
+                // 跳转异步完成；找不到主窗口时导航入口自己记日志。
+                ks::ui::RequestFocusServiceByName(serviceNameText);
             }
         });
     }

@@ -334,8 +334,11 @@ namespace
             QAction* const watchPte = menu.addAction(
                 QStringLiteral("HVM 监视这一页的页表项（谁改了它的映射）"));
             watchPte->setEnabled(rowAddress != 0ULL);
-            watchPte->setToolTip(QStringLiteral(
-                "盯的不是这一页的内容，而是指向它的那一项页表项。整页被重映射时内容不变，只有这一项会被改。"));
+            // 与“内核内存证据”表的同名菜单项共用一句说明。
+            watchPte->setToolTip(ks::i18n::sourceText(QStringLiteral(
+                "监视指向这一页的页表项。整页被换到别处时，内容不变，只有这一项会变。")));
+            // QMenu 默认不显示 QAction 的 tooltip，打开后上面这句说明才看得到。
+            menu.setToolTipsVisible(true);
 
             QAction* const chosen = menu.exec(table->viewport()->mapToGlobal(localPosition));
             if (chosen == watchPte && rowAddress != 0ULL)

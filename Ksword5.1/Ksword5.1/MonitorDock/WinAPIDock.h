@@ -166,6 +166,13 @@ private:
     void updateCoverageView();
     void resetCoverageView();
     void markCoverageStale();
+    // showCoverageContextMenu：
+    // - 作用：“API 覆盖”表的行右键菜单，提供“筛选此 API 的事件”“在内存工作台打开入口地址”“打开进程详情”三项；
+    // - 调用方式：覆盖表 customContextMenuRequested 信号触发（initializeCoverageTable 里连接）；
+    // - 入参 position：右键位置，表格视口坐标；
+    // - 返回：无。弹菜单前经模型冻结该行的 PID、创建时间、入口地址和 API 名，点击时不再读当前选中行；
+    //   共享表格层会在菜单显示时自动补上复制和导出项。
+    void showCoverageContextMenu(const QPoint& position);
     QWidget* createEventRulesPanel(QWidget* parent);
     void refreshEventRulesPanel();
     void refreshEventRuleItem(const QString& module, const QString& function, const QString& category = {});
@@ -322,6 +329,10 @@ private:
     bool m_coverageHashDirty = false;
     bool m_coverageDirty = true;
     std::unordered_map<std::uint32_t, CoverageViewState> m_pendingCoverage, m_coverageViews;
+    // m_coverageCreationTimes：覆盖快照 PID → 该进程的创建时间（100ns）。
+    // 收到某个 PID 的覆盖数据时从当前会话的管道读取端记下；覆盖表右键跳到进程详情或内存工作台时用它确认还是同一个进程。
+    // 取不到创建时间的 PID 不放进表里；resetCoverageView 时随覆盖视图一起清空。
+    std::unordered_map<std::uint32_t, std::uint64_t> m_coverageCreationTimes;
     std::vector<ks::process::ProcessRecord> m_processList; // m_processList：当前系统进程快照。
     static constexpr std::size_t kPendingRowCapacity = 24000; // 后台队列上限，积压时丢弃最旧事件以保护内存与延迟。
     static constexpr std::size_t kUiFlushRowLimit = 512;      // 单个 GUI tick 的值投影批次上限。

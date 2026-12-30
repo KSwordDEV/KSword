@@ -13,6 +13,7 @@
 #include "../Framework/PrivilegeElevationPrompt.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/CodeEditorWidget.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
 
@@ -710,6 +711,92 @@ namespace
         return compareRawRegistryData(actualType, actualData, expectedData);
     }
 
+    // RegistryConditionKey：
+    // - 用途：条件表达式里一次 RegExist(...) 调用引用的注册表键；
+    // - 供行右键“在注册表页打开”收集键列表使用。
+    struct RegistryConditionKey
+    {
+        QString keyPath;     // keyPath：Key= 参数原文。
+        bool wow64 = false;  // wow64：Wow64=True 时按 32 位视图访问。
+    };
+
+    // registryKeysInCondition：
+    // - 输入 conditionText：Dism++ 条件表达式，例如 NOT (RegExist(Key=...; Value=...)) OR ...；
+    // - 处理：逐个找出 RegExist( 调用，按括号深度截出参数体，复用 parseFunctionParameters 读取 Key 与 Wow64；
+    // - 返回：按出现顺序排列的键列表，可能有重复，由调用方去重；只做字符串处理，不读注册表。
+    QVector<RegistryConditionKey> registryKeysInCondition(const QString& conditionText)
+    {
+        QVector<RegistryConditionKey> keyList;
+        const QString functionName = QStringLiteral("RegExist"); // functionName：要识别的条件函数名。
+        int searchFrom = 0;                                       // searchFrom：下一次查找的起点。
+        while (searchFrom < conditionText.size())
+        {
+            const int nameIndex = conditionText.indexOf(functionName, searchFrom, Qt::CaseInsensitive);
+            if (nameIndex < 0)
+            {
+                break;
+            }
+            searchFrom = nameIndex + functionName.size();
+
+            // 前面紧挨字母、数字或下划线时属于别的标识符，跳过。
+            if (nameIndex > 0)
+            {
+                const QChar previousChar = conditionText.at(nameIndex - 1);
+                if (previousChar.isLetterOrNumber() || previousChar == QLatin1Char('_'))
+                {
+                    continue;
+                }
+            }
+
+            // 函数名后允许空白，必须接左括号才算一次调用。
+            int cursor = searchFrom;
+            while (cursor < conditionText.size() && conditionText.at(cursor).isSpace())
+            {
+                ++cursor;
+            }
+            if (cursor >= conditionText.size() || conditionText.at(cursor) != QLatin1Char('('))
+            {
+                continue;
+            }
+
+            // 按括号深度找到匹配的右括号，参数体里可能还有括号。
+            const int bodyStart = cursor + 1;
+            int bodyEnd = bodyStart;
+            int depth = 1;
+            while (bodyEnd < conditionText.size() && depth > 0)
+            {
+                const QChar ch = conditionText.at(bodyEnd);
+                if (ch == QLatin1Char('('))
+                {
+                    ++depth;
+                }
+                else if (ch == QLatin1Char(')'))
+                {
+                    --depth;
+                }
+                if (depth > 0)
+                {
+                    ++bodyEnd;
+                }
+            }
+
+            // 读取 Key 与 Wow64 参数；没有 Key 的调用忽略。
+            const QHash<QString, QString> parameters =
+                parseFunctionParameters(conditionText.mid(bodyStart, bodyEnd - bodyStart));
+            const QString keyPath = parameters.value(QStringLiteral("key")).trimmed();
+            if (!keyPath.isEmpty())
+            {
+                RegistryConditionKey conditionKey;
+                conditionKey.keyPath = keyPath;
+                conditionKey.wow64 = parameters.value(QStringLiteral("wow64"))
+                    .compare(QStringLiteral("True"), Qt::CaseInsensitive) == 0;
+                keyList.push_back(conditionKey);
+            }
+            searchFrom = bodyEnd + 1;
+        }
+        return keyList;
+    }
+
     // evaluateQueryServiceStartFunction:
     // - Input body: QueryServiceStart(...) argument text;
     // - Processing: queries service configuration and compares dwStartType;
@@ -1068,6 +1155,8 @@ void RegistryOptimizationPage::initializeUi()
     m_itemTable->horizontalHeader()->setSectionResizeMode(kActionButtonColumn, QHeaderView::Fixed);
     m_itemTable->horizontalHeader()->setSectionResizeMode(kConditionWarningColumn, QHeaderView::Stretch);
     m_itemTable->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
+    // 行右键改为业务菜单（在注册表页打开）；共享的复制/导出项由表格交互层自动追加到该菜单。
+    m_itemTable->setContextMenuPolicy(Qt::CustomContextMenu);
     m_itemTable->setColumnWidth(kTargetControlColumn, kTargetColumnWidth);
     m_itemTable->setColumnWidth(kActionButtonColumn, kActionColumnWidth);
     rightLayout->addWidget(m_itemTable, 2);
@@ -1105,6 +1194,10 @@ void RegistryOptimizationPage::initializeConnections()
     });
     connect(m_itemTable->horizontalHeader(), &QHeaderView::customContextMenuRequested, this, [this](const QPoint& localPos) {
         showHeaderColumnMenu(localPos);
+    });
+    // 优化项行右键：localPos 为表格视口坐标。
+    connect(m_itemTable, &QWidget::customContextMenuRequested, this, [this](const QPoint& localPos) {
+        showItemContextMenu(localPos);
     });
 }
 
@@ -1732,6 +1825,195 @@ void RegistryOptimizationPage::showHeaderColumnMenu(const QPoint& localPos)
     m_columnPreset = ColumnPreset::Custom;
     refreshColumnPresetButtonStyles();
     ks::ui::RequestTableColumnAutoFit(m_itemTable);
+}
+
+QVector<RegistryOptimizationPage::RegistryJumpKey> RegistryOptimizationPage::registryKeysForRow(const int tableRow) const
+{
+    QVector<RegistryJumpKey> keyList; // keyList：按出现顺序去重后的键列表。
+    if (m_rebuildingTable || tableRow < 0 || tableRow >= m_visibleRows.size())
+    {
+        return keyList;
+    }
+
+    // 表格行映射回解析后的项目与作用域；任一索引失效都按“没有键”处理。
+    const VisibleRow rowRef = m_visibleRows.at(tableRow);
+    if (rowRef.itemIndex < 0 || rowRef.itemIndex >= m_itemList.size())
+    {
+        return keyList;
+    }
+    const OptimizationItem& item = m_itemList.at(rowRef.itemIndex);
+    if (rowRef.scopeIndex < 0 || rowRef.scopeIndex >= item.scopeList.size())
+    {
+        return keyList;
+    }
+    const OptimizationScope& scope = item.scopeList.at(rowRef.scopeIndex);
+
+    // addKey：规范化后按不区分大小写去重，同时记下该键被哪种视图访问过。
+    QHash<QString, int> indexByFoldedPath; // indexByFoldedPath：小写折叠路径 -> keyList 下标。
+    const auto addKey = [&keyList, &indexByFoldedPath](const QString& rawPath, const bool wow64View)
+    {
+        QString keyPath = rawPath.trimmed();
+        while (keyPath.endsWith(QLatin1Char('\\')))
+        {
+            keyPath.chop(1);
+        }
+        if (keyPath.isEmpty())
+        {
+            return;
+        }
+
+        const QString foldedPath = keyPath.toCaseFolded();
+        int keyIndex = indexByFoldedPath.value(foldedPath, -1);
+        if (keyIndex < 0)
+        {
+            RegistryJumpKey jumpKey;
+            jumpKey.keyPath = keyPath;
+            keyIndex = keyList.size();
+            keyList.push_back(jumpKey);
+            indexByFoldedPath.insert(foldedPath, keyIndex);
+        }
+        if (wow64View)
+        {
+            keyList[keyIndex].wow64View = true;
+        }
+        else
+        {
+            keyList[keyIndex].nativeView = true;
+        }
+    };
+
+    // addConditionKeys：条件里每个 RegExist(Key=...) 的键都计入。
+    const auto addConditionKeys = [&addKey](const QString& conditionText)
+    {
+        const QVector<RegistryConditionKey> conditionKeys = registryKeysInCondition(conditionText);
+        for (const RegistryConditionKey& conditionKey : conditionKeys)
+        {
+            addKey(conditionKey.keyPath, conditionKey.wow64);
+        }
+    };
+
+    // 当前作用域下每个状态：先收集动作改动的键，再收集该状态的检测条件。
+    for (const OptimizationState& state : scope.stateList)
+    {
+        for (const QJsonObject& action : state.actionList)
+        {
+            // 只有注册表类动作（RegWrite/RegDelete/RegMove/RegExist）的 Key 是注册表键。
+            const QString familyText = jsonString(action, QStringLiteral("action_family"),
+                jsonString(action, QStringLiteral("action_tag")));
+            const bool registryAction =
+                familyText.compare(QStringLiteral("RegWrite"), Qt::CaseInsensitive) == 0
+                || familyText.compare(QStringLiteral("RegDelete"), Qt::CaseInsensitive) == 0
+                || familyText.compare(QStringLiteral("RegMove"), Qt::CaseInsensitive) == 0
+                || familyText.compare(QStringLiteral("RegExist"), Qt::CaseInsensitive) == 0;
+            if (!registryAction)
+            {
+                continue;
+            }
+            const bool wow64View = actionRegistryViewFlags(action) == KEY_WOW64_32KEY;
+            addKey(jsonString(action, QStringLiteral("Key")), wow64View);
+            addKey(jsonString(action, QStringLiteral("NewKey")), wow64View);
+        }
+        addConditionKeys(state.conditionText);
+    }
+
+    // 作用域条件与项目条件同样决定这一行的状态判断，一并计入。
+    addConditionKeys(scope.conditionText);
+    addConditionKeys(item.itemConditionText);
+    return keyList;
+}
+
+void RegistryOptimizationPage::showItemContextMenu(const QPoint& localPos)
+{
+    if (m_itemTable == nullptr)
+    {
+        return;
+    }
+
+    // 弹菜单前冻结：命中的行与这一行用到的注册表键在这里一次取好，点击时不再读当前选中行。
+    const QModelIndex clickedIndex = m_itemTable->indexAt(localPos);
+    const int tableRow = clickedIndex.isValid() ? clickedIndex.row() : -1;
+    const bool hasRow = !m_rebuildingTable && tableRow >= 0 && tableRow < m_visibleRows.size();
+    const QVector<RegistryJumpKey> keyList = hasRow ? registryKeysForRow(tableRow) : QVector<RegistryJumpKey>{};
+
+    // 菜单显式设置不透明主题样式，避免浅色模式继承透明背景。
+    QMenu contextMenu(this);
+    contextMenu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    contextMenu.setToolTipsVisible(true);
+    const QIcon registryIcon(QStringLiteral(":/Icon/file_find.svg")); // registryIcon：注册表定位动作图标。
+    const QString openText = QStringLiteral("在注册表页打开");          // openText：菜单项/子菜单标题。
+    const QString wow64NoteText = ks::i18n::sourceText(
+        QStringLiteral("这个键按 32 位视图访问，注册表页按默认视图打开，看到的内容可能不同。"));
+
+    // keyToolTip：菜单项悬停文字，完整路径；只在 32 位视图出现的键附加视图说明。
+    const auto keyToolTip = [&wow64NoteText](const RegistryJumpKey& jumpKey) -> QString
+    {
+        if (jumpKey.wow64View && !jumpKey.nativeView)
+        {
+            return jumpKey.keyPath + QLatin1Char('\n') + wow64NoteText;
+        }
+        return jumpKey.keyPath;
+    };
+
+    // actionPathMap：本菜单自己创建的动作 -> 冻结的键路径；共享层追加的复制/导出项不在其中。
+    QHash<QAction*, QString> actionPathMap;
+    if (!hasRow)
+    {
+        // 空白处右键：保留菜单以便使用共享复制/导出项，本动作灰显并说明原因。
+        QAction* openAction = contextMenu.addAction(registryIcon, openText);
+        openAction->setEnabled(false);
+        openAction->setToolTip(ks::i18n::sourceText(QStringLiteral("在某一行优化项上右键，才能打开它用到的注册表键。")));
+    }
+    else if (keyList.isEmpty())
+    {
+        // 这一项只改服务或执行命令等，没有注册表键可以打开。
+        QAction* openAction = contextMenu.addAction(registryIcon, openText);
+        openAction->setEnabled(false);
+        openAction->setToolTip(ks::i18n::sourceText(QStringLiteral("这一项没有用到注册表键，没有可打开的位置。")));
+    }
+    else if (keyList.size() == 1)
+    {
+        // 只有一个键：直接一项，悬停显示完整路径。
+        QAction* openAction = contextMenu.addAction(registryIcon, openText);
+        openAction->setToolTip(keyToolTip(keyList.front()));
+        actionPathMap.insert(openAction, keyList.front().keyPath);
+    }
+    else
+    {
+        // 多个键：子菜单逐个列出；路径过长时中间省略，悬停看完整路径。
+        QMenu* keyMenu = contextMenu.addMenu(registryIcon, openText);
+        keyMenu->setStyleSheet(KswordTheme::ContextMenuStyle());
+        keyMenu->setToolTipsVisible(true);
+        const QFontMetrics menuMetrics(keyMenu->font()); // menuMetrics：计算省略文字宽度。
+        const QString wow64SuffixText = ks::i18n::sourceText(QStringLiteral("（32 位视图）"));
+        for (const RegistryJumpKey& jumpKey : keyList)
+        {
+            QString itemText = menuMetrics.elidedText(jumpKey.keyPath, Qt::ElideMiddle, 520);
+            if (jumpKey.wow64View && !jumpKey.nativeView)
+            {
+                itemText += wow64SuffixText;
+            }
+            // 键名里的 & 会被菜单当成快捷键标记，需要转义成 &&。
+            itemText.replace(QLatin1Char('&'), QStringLiteral("&&"));
+            QAction* keyAction = keyMenu->addAction(itemText);
+            keyAction->setToolTip(keyToolTip(jumpKey));
+            actionPathMap.insert(keyAction, jumpKey.keyPath);
+        }
+    }
+
+    QAction* selectedAction = contextMenu.exec(m_itemTable->viewport()->mapToGlobal(localPos));
+    if (selectedAction == nullptr || !actionPathMap.contains(selectedAction))
+    {
+        return;
+    }
+
+    // 使用弹菜单时冻结的键路径跳到注册表页；跳转本身由主窗口异步完成。
+    const QString keyPath = actionPathMap.value(selectedAction);
+    if (ks::ui::RequestFocusRegistryPath(keyPath))
+    {
+        updateStatusText(ks::i18n::sourceText(QStringLiteral("系统优化：已在注册表页打开 %1")).arg(keyPath));
+        return;
+    }
+    updateStatusText(ks::i18n::sourceText(QStringLiteral("系统优化：没能跳转到注册表页，请手动打开注册表页查看 %1")).arg(keyPath));
 }
 
 bool RegistryOptimizationPage::isColumnVisibleInPreset(const int columnIndex, const ColumnPreset preset) const
