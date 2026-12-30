@@ -17,6 +17,7 @@
 #include "../UI/AsyncUiDispatcher.h"
 #include "../UI/PageNavigationCatalog.h"
 
+#include <QDateTime>   // QDateTime：内核模块证据的采集完成时间，供页底摘要行显示。
 #include <QPointer>
 #include <QPersistentModelIndex>
 #include <QStringList>
@@ -116,7 +117,9 @@ public:
         const QString& rawImagePath,
         const ks::ui::AsyncOperationToken& token);
 
-    // applyNavigationFilter 作用：首页体检跳到“内核模块”后切换判定筛选标签；不认识的 id 只跳转不筛选。
+    // applyNavigationFilter 作用：首页体检跳到“内核模块”后清空文字搜索并切换判定筛选标签；
+    // 认识的 id：all / attention / invalid_signature / suspicious_evidence / unverifiable，不认识的 id 只跳转不筛选。
+    // 入参 pageId：页面目录 id（只处理 kernel_modules）；filterId：筛选 id。返回：是否切换到该筛选。
     bool applyNavigationFilter(const QString& pageId, const QString& filterId);
 
 protected:
@@ -157,7 +160,7 @@ private:
     {
         QString moduleName;            // 模块文件名（如 xxx.sys）。
         QString imagePath;             // 内核可见路径（通常为 \SystemRoot\...）。
-        std::uint64_t baseAddress = 0; // 基址（十六进制展示）。
+        std::uint64_t baseAddress = 0; // 基址（十六进制展示）；为 0 表示系统没有返回地址，该模块记为“无法检查”。
     };
 
     enum class LoadedModuleSignatureState : std::uint32_t
@@ -363,15 +366,16 @@ private:
     // moduleRowMatchesVerdictFilter 作用：判断某行是否满足当前判定筛选标签。
     bool moduleRowMatchesVerdictFilter(int rowIndex) const;
     // refreshModuleVerdictSummary 作用：重算判定计数、筛选标签文字与页底摘要行。
+    // 摘要行是内核模块页唯一的采集状态显示：采集中、模块枚举失败、证据刷新失败或取消、
+    // 尚未检查、拿不到地址与证据读取出错都写在这里；语言切换时按缓存重新生成，无需重跑后台扫描。
     void refreshModuleVerdictSummary();
     // refreshModuleActionFooter 作用：按当前选中模块刷新“原因 / 建议”说明条；
     // 被标出的模块显示说明，其余情况整条隐藏（名字沿用旧动作栏，证据刷新末尾也调用它）。
     void refreshModuleActionFooter();
-
-    // updateLoadedModuleEvidenceStatusText：
-    // - 按缓存语义重新生成聚合摘要；
-    // - 语言切换时无需重跑 R0/签名后台扫描。
-    void updateLoadedModuleEvidenceStatusText();
+    // refreshModuleVerdictTheme 作用：主题切换后按当前主题重设内核模块表的判定整行底色、
+    // 数字签名列与证据列文字色；只改颜色，不改文字、选中行和排序。
+    // 调用方式：changeEvent 收到调色板变化时调用；颜色与上次着色一致时直接返回。
+    void refreshModuleVerdictTheme();
 
     // showSelectedModuleEvidenceDetail：
     // - 作用：展示当前选中模块的证据明细；
@@ -679,6 +683,12 @@ private:
     // - 返回：可直接设置到 QBrush 的 QColor。
     static QColor moduleEvidenceStatusColor(const LoadedModuleEvidenceRecord& evidence);
 
+    // moduleSignatureForegroundColor：
+    // - 作用：数字签名列的文字色；尚未校验为次要色，可信为成功色，其余为错误色；
+    // - 调用方式：建表回填与主题切换重新着色共用，保证两处颜色规则一致；
+    // - 返回：按当前主题取值的 QColor，调用时取色，不要缓存。
+    static QColor moduleSignatureForegroundColor(const LoadedModuleEvidenceRecord& evidence);
+
     static bool moduleSignatureCheckAttempted(
         const LoadedModuleEvidenceRecord& evidence);
     static bool moduleSignatureTrusted(
@@ -841,10 +851,22 @@ private:
     QLineEdit* m_moduleFilterEdit = nullptr;         // 内核模块列表过滤输入框。
     QTableWidget* m_moduleTable = nullptr;            // 已加载模块表格。
     ks::ui::StructuredFieldView* m_moduleEvidenceDetailEditor = nullptr; // 模块证据详情编辑器。
-    QLabel* m_moduleEvidenceStatusLabel = nullptr;   // 模块证据聚合状态标签。
     ks::ui::ResultFilterBar* m_moduleVerdictFilterBar = nullptr;   // 内核模块判定筛选标签（带计数）。
     ks::ui::VerdictGuidanceStrip* m_moduleGuidanceStrip = nullptr; // 选中被标出模块时显示的“原因 / 建议”说明条。
-    ks::ui::CollectionSummaryLine* m_moduleSummaryLine = nullptr;  // 内核模块页底采集摘要行。
+    ks::ui::CollectionSummaryLine* m_moduleSummaryLine = nullptr;  // 内核模块页底采集摘要行（本页唯一的采集状态显示）。
+
+    // ModuleEvidenceInterruption：最近一次模块证据刷新没有正常结束的原因，摘要行据此标注“不完整”。
+    enum class ModuleEvidenceInterruption : int
+    {
+        None = 0, // 上次刷新正常结束，或还没有刷新过。
+        Failed,   // 后台采集出错，没有拿到新结果。
+        Canceled  // 用户在进度行取消了本次刷新。
+    };
+    ModuleEvidenceInterruption m_moduleEvidenceInterruption = ModuleEvidenceInterruption::None; // 最近一次证据刷新的中断原因；新刷新开始或结果提交时复位。
+    QDateTime m_moduleEvidenceSampledAt;             // 当前显示的模块证据完成采集的时间；模块列表重新枚举后清空，摘要行“采集于”使用。
+    QString m_moduleEnumerationErrorText;            // 最近一次模块枚举失败的原始错误信息（含 Win32 说明）；枚举成功后清空。
+    std::array<std::uint32_t, 6> m_moduleVerdictThemeColors{}; // 内核模块表上次着色用的主题颜色（ARGB），颜色未变的调色板事件据此跳过。
+    bool m_hasModuleVerdictTheme = false;            // m_moduleVerdictThemeColors 是否已记录过一次着色颜色。
     std::unique_ptr<ks::ui::AsyncOperation> m_moduleEvidenceOperation; // 单个活动采集和最新待处理快照。
     bool m_moduleEvidenceQuerying = false;           // 仅为 UI 状态；实际单飞由控制器拥有。
     std::uint64_t m_moduleEvidenceQueryTicket = 0;   // 模块证据查询序号。

@@ -6268,16 +6268,37 @@ void ProcessDock::ensureDetectionPane()
     };
     auto* tree = new QCheckBox(ks::i18n::sourceText(QStringLiteral("树形视图")), m_deepDetectionShell);
     tree->setChecked(true);
+    // differencesOnly：只显示有视图差异的进程（疑似隐藏或检测记录不一致）；
+    // 首页“隐藏进程（快速）”带 attention 跳转到本页时自动勾选，行数与首页计数一致。
+    auto* differencesOnly = new QCheckBox(ks::i18n::sourceText(QStringLiteral("只看视图差异")), m_deepDetectionShell);
+    differencesOnly->setToolTip(ks::i18n::sourceText(QStringLiteral("只显示至少一种进程视图看不到的进程")));
+    m_detectionDifferencesOnlyCheck = differencesOnly;
     struct SnapshotView {
         std::vector<ProcessTableRow> rows;
         std::unordered_set<std::string> collapsed;
     };
     auto snapshot = std::make_shared<SnapshotView>();
-    auto render = [table, model, proxy, tree, snapshot] {
-        const bool grouped = tree->isChecked() && proxy->filterRegularExpression().pattern().isEmpty();
+    auto render = [table, model, proxy, tree, differencesOnly, snapshot] {
+        // differenceFilter：是否只看视图差异；筛选时按扁平列表显示，避免父进程被筛掉后树形缩进错位。
+        const bool differenceFilter = differencesOnly->isChecked();
+        const bool grouped = !differenceFilter && tree->isChecked() && proxy->filterRegularExpression().pattern().isEmpty();
         if (grouped == table->isSortingEnabled()) {
             table->setSortingEnabled(!grouped);
             if (grouped) proxy->sort(-1);
+        }
+        if (!grouped && differenceFilter) {
+            // differenceRows：疑似隐藏或检测记录不一致的行（与首页“只在部分视图出现”同一来源）。
+            std::vector<ProcessTableRow> differenceRows;
+            differenceRows.reserve(snapshot->rows.size());
+            for (const auto& row : snapshot->rows)
+            {
+                if (row.suspectedHidden || row.detectionDifference)
+                {
+                    differenceRows.push_back(row);
+                }
+            }
+            model->setRows(std::move(differenceRows));
+            return;
         }
         if (!grouped) {
             model->setRows(snapshot->rows);
@@ -6309,6 +6330,8 @@ void ProcessDock::ensureDetectionPane()
         model->setRows(std::move(visible));
     };
     connect(tree, &QCheckBox::toggled, table, render);
+    // 勾选或取消“只看视图差异”：按同一份检测快照重新显示，不重新扫描。
+    connect(differencesOnly, &QCheckBox::toggled, table, render);
     connect(table, &QTableView::clicked, table, [snapshot, render, model, proxy](const QModelIndex& index) {
         if (index.column() != toColumnIndex(TableColumn::Name)) return;
         const auto* row = model->rowAt(proxy->mapToSource(index).row());
@@ -6316,7 +6339,7 @@ void ProcessDock::ensureDetectionPane()
         if (!snapshot->collapsed.erase(row->identityKey)) snapshot->collapsed.insert(row->identityKey);
         render();
     });
-    m_detectionPane = new ksword::detection::ProcessDetectionPane(table, tree, render, snapshotColumns, enumerate, m_deepDetectionShell);
+    m_detectionPane = new ksword::detection::ProcessDetectionPane(table, tree, differencesOnly, render, snapshotColumns, enumerate, m_deepDetectionShell);
     layout->addWidget(m_detectionPane);
     m_detectionPane->setReportChanged([this, snapshot, render](const ksword::detection::ProcessEnumeration& base, const ksword::detection::ProcessObservations& sample) {
         std::vector<ProcessTableRow> rows;
@@ -6346,6 +6369,79 @@ void ProcessDock::ensureDetectionPane()
     });
 }
 
+ProcessDock::FastViewCacheIndex ProcessDock::buildFastViewCacheIndex() const
+{
+    // index：返回给调用方的对照索引；只收录实时缓存中仍在运行的进程（退出保留行不参与对照）。
+    FastViewCacheIndex index;
+    index.identityByExact.reserve(static_cast<qsizetype>(m_cacheByIdentity.size()));
+    index.earliestByPid.reserve(static_cast<qsizetype>(m_cacheByIdentity.size()));
+    for (const auto& cachePair : m_cacheByIdentity)
+    {
+        const CacheEntry& entry = cachePair.second;
+        if (entry.isExitedInLatestRound)
+        {
+            continue;
+        }
+
+        // expectedCreation：与观测比较用的创建时间；旧驱动的合成占位值按“未知”（0）处理。
+        const quint64 expectedCreation = r0ActionExpectedCreationTime(entry.record);
+        const quint32 pid = entry.record.pid;
+        index.identityByExact.insert({pid, expectedCreation}, cachePair.first);
+
+        // 同一 PID 只记最早的创建时间：没有创建时间的观测只能确认“比较开始前已存在的那个实例”。
+        const auto earliestIt = index.earliestByPid.find(pid);
+        if (earliestIt == index.earliestByPid.end() || expectedCreation < earliestIt.value().first)
+        {
+            index.earliestByPid.insert(pid, {expectedCreation, cachePair.first});
+        }
+    }
+    return index;
+}
+
+std::string ProcessDock::fastObservationCacheIdentity(
+    const FastViewCacheIndex& index,
+    const ksword::detection::ObservationKey& key,
+    const quint64 sampleStartFileTime)
+{
+    // scope/pid/created/origin：观测来源范围（空为本机）、PID、创建时间与观测类别。
+    const QString& scope = std::get<0>(key);
+    const quint32 pid = std::get<1>(key);
+    const quint64 created = std::get<2>(key);
+    const ksword::detection::ObservationOrigin origin = std::get<3>(key);
+
+    // 外部来源、历史记录或存续未核实的观测不和本机实时缓存对照。
+    if (!scope.isEmpty() || origin != ksword::detection::ObservationOrigin::Live)
+    {
+        return std::string();
+    }
+
+    // 有创建时间：按 PID + 创建时间精确对照。
+    if (created != 0U)
+    {
+        const auto exactIt = index.identityByExact.constFind({pid, created});
+        return exactIt == index.identityByExact.cend() ? std::string() : exactIt.value();
+    }
+
+    // 没有创建时间：只有比较开始前就已存在的同 PID 进程才算同一个，否则视为另一实例（独立检测行）。
+    const auto pidIt = index.earliestByPid.constFind(pid);
+    if (pidIt == index.earliestByPid.cend() || pidIt.value().first > sampleStartFileTime)
+    {
+        return std::string();
+    }
+    return pidIt.value().second;
+}
+
+bool ProcessDock::fastObservationSuspectedHidden(
+    const ksword::detection::ObservationKey& key,
+    const ksword::detection::ProcessObservation& observation)
+{
+    // 只有本机实时观测才谈得上“部分视图看不到”；缺失来自进程快照或内核活动链表。
+    const bool liveLocal =
+        std::get<0>(key).isEmpty() &&
+        std::get<3>(key) == ksword::detection::ObservationOrigin::Live;
+    return liveLocal && (observation.missing || observation.missingFromKernelList);
+}
+
 // Merge display records only. The live cache remains the sole source of process action targets.
 void ProcessDock::mergeDetectionRows(std::vector<ProcessTableRow>& rows, bool addObservedRows,
     const ksword::detection::ProcessObservations* snapshot) const
@@ -6353,17 +6449,9 @@ void ProcessDock::mergeDetectionRows(std::vector<ProcessTableRow>& rows, bool ad
     using namespace ksword::detection;
     QMap<QPair<quint32, quint64>, size_t> live;
     QHash<quint32, size_t> livePids;
-    QSet<QPair<quint32, quint64>> cachedIdentities;
-    QSet<quint32> cachedPids;
-    if (!snapshot)
-    {
-        for (const auto& pair : m_cacheByIdentity)
-        {
-            if (pair.second.isExitedInLatestRound) continue;
-            cachedPids.insert(pair.second.record.pid);
-            cachedIdentities.insert({pair.second.record.pid, r0ActionExpectedCreationTime(pair.second.record)});
-        }
-    }
+    // cacheIndex：实时列表追加独立检测行时用的缓存对照索引（深度检测页的快照与只读排序不需要）。
+    const bool needCacheIndex = snapshot == nullptr && addObservedRows;
+    const FastViewCacheIndex cacheIndex = needCacheIndex ? buildFastViewCacheIndex() : FastViewCacheIndex{};
     for (size_t i = 0; i < rows.size(); ++i)
     {
         auto& row = rows[i];
@@ -6398,10 +6486,16 @@ void ProcessDock::mergeDetectionRows(std::vector<ProcessTableRow>& rows, bool ad
         if (!target)
         {
             if (!addObservedRows) continue;
-            // A filtered or collapsed live process must stay filtered/collapsed.
-            // PID-only observations remain separately identified when they show a discrepancy.
-            if (scope.isEmpty() && !historical && (created ? cachedIdentities.contains({pid, created}) : (cachedPids.contains(pid) && !livePids.contains(pid))))
-                continue;
+            if (needCacheIndex)
+            {
+                // 观测对应缓存里的进程：该进程被筛选、搜索或折叠藏起来时，观测随它一起藏起来，不另起一行。
+                // 判定计数（refreshFastViewVerdictIndex）用同一条对照规则，保证标签计数与表格行数一致。
+                if (!fastObservationCacheIdentity(cacheIndex, it.key(), sample->startFileTime).empty())
+                    continue;
+                // 独立检测行同样遵守判定筛选：疑似隐藏的属于“隐藏 / 需关注”，其余只在“全部”里出现。
+                if (!detectionOnlyObservationMatchesVerdictFilter(fastObservationSuspectedHidden(it.key(), hit)))
+                    continue;
+            }
             const QString title = hit.image.isEmpty() ? ks::i18n::sourceText(QStringLiteral("进程名未知")) : hit.image;
             if (!search.isEmpty() && !title.contains(search, Qt::CaseInsensitive) && !QString::number(pid).contains(search)) continue;
             auto existing = additional.constFind(it.key());
@@ -7550,11 +7644,16 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
     // 静态详情预算按“当前是否真的显示了需要打开进程才能补齐的列”判定，
     // 而不是绑定在某个具体视图上：用户在任意视图手动加上命令行/描述列时同样需要补齐。
     const bool detailModeEnabled = isStaticDetailIntensiveViewActive();
+    // signatureCheckRequested：本轮是否校验数字签名。
+    // - 详细列可见时照旧校验；
+    // - 监视视图下，当前判定筛选需要签名结论（需关注 / 签名不可信 / 无签名）时同样校验，不改用户的列布局；
+    // - 校验结果按进程身份随缓存复用，已有结论的进程后续轮次不再重复校验。
+    const bool signatureCheckRequested = detailModeEnabled || processVerdictFilterNeedsSignature();
     const bool queryKernelProcessList = m_listMethods->compareKernel();
     const bool isFirstRefresh = m_cacheByIdentity.empty();
     const int staticDetailFillBudget =
-        detailModeEnabled
-        ? (isFirstRefresh ? 96 : 48)   // 详细视图也做预算控制，避免首轮全量静态查询导致 UI 抖动。
+        signatureCheckRequested
+        ? (isFirstRefresh ? 96 : 48)   // 需要签名时也做预算控制，避免首轮全量静态查询导致 UI 抖动。
         : (isFirstRefresh ? 8 : 4);    // 监视视图优先速度，预算更小。
     // 按需采集位图：
     // - 只有用户真正显示了 GDI 对象、作业、缓解策略、显存等列时，才让后台为它们付出额外句柄/PDH 成本；
@@ -7602,6 +7701,7 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
             << ", force=" << (forceRefresh ? "true" : "false")
             << ", strategy=" << strategyToText(toStrategy(strategyIndex))
             << ", detailMode=" << (detailModeEnabled ? "true" : "false")
+            << ", signatureCheck=" << (signatureCheckRequested ? "true" : "false")
             << ", kernelCompare=" << (queryKernelProcessList ? "true" : "false")
             << ", staticBudget=" << staticDetailFillBudget
             << ", cacheSize=" << previousCache.size()
@@ -7622,6 +7722,7 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
         localTicket,
         strategyIndex,
         detailModeEnabled,
+        signatureCheckRequested,
         queryKernelProcessList,
         staticDetailFillBudget,
         detailDemandFlags,
@@ -7686,6 +7787,7 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
         ProcessDock::RefreshResult refreshResult = ProcessDock::buildRefreshResult(
             strategyIndex,
             detailModeEnabled,
+            signatureCheckRequested,
             queryKernelProcessList,
             staticDetailFillBudget,
             detailDemandFlags,
@@ -7853,6 +7955,12 @@ void ProcessDock::applyRefreshResult(RefreshResult refreshResult, const bool for
     m_counterSampleByIdentity = std::move(refreshResult.nextCounters);
     pruneProcessNetworkTrafficCounters();
 
+    // 记下本轮枚举与内核对比的结果：页底摘要据此如实写“采集失败”或“采集不完整”。
+    m_processEnumerationFailed = refreshResult.userEnumerationFailed;
+    m_processKernelCompareEnabled = refreshResult.kernelCompareEnabled;
+    m_processKernelQuerySucceeded = refreshResult.kernelQuerySucceeded;
+    m_processKernelEnumerationComplete = refreshResult.kernelEnumerationComplete;
+
     // 每轮刷新立即为全部进程映像投递后台图标查询，表格不再等待滚动空闲期。
     queueProcessIconExtractionsForCurrentProcesses();
 
@@ -7909,6 +8017,7 @@ void ProcessDock::applyRefreshResult(RefreshResult refreshResult, const bool for
             << ", kernelQuerySucceeded=" << (refreshResult.kernelQuerySucceeded ? "true" : "false")
             << ", kernelEnumerated=" << refreshResult.kernelEnumeratedCount
             << ", kernelOnly=" << refreshResult.kernelOnlyCount
+            << ", userEnumerationFailed=" << (refreshResult.userEnumerationFailed ? "true" : "false")
             << ", kernelDetail=" << refreshResult.kernelQueryDetailText
             << ", cacheNow=" << m_cacheByIdentity.size()
             << ", uiRebuildForced=" << (forceUiRefresh ? "true" : "false")
@@ -8231,6 +8340,7 @@ std::vector<ks::process::ProcessRecord> ProcessDock::enumerateProcessSnapshot(
 ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
     const int strategyIndex,
     const bool detailModeEnabled,
+    const bool signatureCheckRequested,
     const bool queryKernelProcessList,
     const int staticDetailFillBudget,
     const std::uint32_t detailDemandFlags,
@@ -8257,6 +8367,18 @@ ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
     std::unordered_map<std::uint32_t, KernelProcessSnapshotEntry> kernelProcessByPid;
     auto latestProcessList = enumerateProcessSnapshot(strategyIndex, queryKernelProcessList, detailDemandFlags,
         refreshResult, sampleTick, kernelOnlyPidSet, kernelProcessByPid, previousExitObservations);
+
+    // 常规枚举一个进程都没返回：本轮按枚举失败处理。
+    // 此时内核枚举到的每个进程都会被当成“只在内核中出现”，不能据此标成隐藏：
+    // 整轮结果清空，上一轮的进程按退出保留一轮，页底摘要显示采集失败。
+    refreshResult.userEnumerationFailed = latestProcessList.size() <= refreshResult.kernelOnlyCount;
+    if (refreshResult.userEnumerationFailed)
+    {
+        latestProcessList.clear();
+        kernelOnlyPidSet.clear();
+        kernelProcessByPid.clear();
+        refreshResult.kernelOnlyCount = 0;
+    }
     refreshResult.enumeratedCount = latestProcessList.size();
 
     // 静态详情预算控制：
@@ -8285,9 +8407,16 @@ ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
         const auto oldCacheIt = previousCache.find(identityKey);
         const bool isKernelOnlyRecord =
             (kernelOnlyPidSet.find(processRecord.pid) != kernelOnlyPidSet.end());
+        // oldEntryIsKernelPlaceholder：上一轮只在内核枚举中出现、本轮出现在常规枚举里的进程。
+        // 旧条目只有占位路径与占位签名（“仅内核枚举可见”），复用会让它永远拿不到真实路径和签名结论，
+        // 这里按首次出现补齐静态详情（不标绿色新增）。
+        const bool oldEntryIsKernelPlaceholder =
+            oldCacheIt != previousCache.end() &&
+            oldCacheIt->second.isKernelOnlyInLatestRound &&
+            !isKernelOnlyRecord;
         bool needsStaticFill = false;
         bool includeSignatureCheck = false;
-        if (oldCacheIt != previousCache.end())
+        if (oldCacheIt != previousCache.end() && !oldEntryIsKernelPlaceholder)
         {
             // 复用规则：PID + 创建时间相同则复用旧静态字段（性能计数器除外）。
             const ks::process::ProcessRecord& oldRecord = oldCacheIt->second.record;
@@ -8359,10 +8488,11 @@ ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
             processRecord.guiResourceKnown = oldRecord.guiResourceKnown;
             ++refreshResult.reusedProcessCount;
 
-            // 旧进程若静态字段还不完整，或签名仍 Pending，则进入“待补齐候选”。
+            // 旧进程若静态字段还不完整，或本轮需要签名而签名仍 Pending，则进入“待补齐候选”。
+            // 已有签名结论的进程不再进入候选：签名结论按进程身份随缓存复用，不重复校验。
             // 对持续失败的进程做退避，避免反复占满预算导致其它进程长期 Pending。
             const bool signaturePending = (processRecord.signatureState.empty() || processRecord.signatureState == "Pending");
-            const bool baseNeedsStaticFill = !processRecord.staticDetailsReady || (detailModeEnabled && signaturePending);
+            const bool baseNeedsStaticFill = !processRecord.staticDetailsReady || (signatureCheckRequested && signaturePending);
             const std::uint32_t oldFailureCount = oldCacheIt->second.staticFillFailureCount;
             if (baseNeedsStaticFill && oldFailureCount >= 3)
             {
@@ -8377,7 +8507,7 @@ ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
             {
                 needsStaticFill = baseNeedsStaticFill;
             }
-            includeSignatureCheck = detailModeEnabled;
+            includeSignatureCheck = signatureCheckRequested;
         }
         else
         {
@@ -8391,10 +8521,14 @@ ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
             else
             {
                 // 新出现进程：计数 + 依据预算决定是否补齐静态详情。
-                ++refreshResult.newProcessCount;
-                isNewProcess[recordIndex] = true;
+                // 上一轮只在内核枚举中出现的进程不算新增，只重新补齐静态详情。
+                if (!oldEntryIsKernelPlaceholder)
+                {
+                    ++refreshResult.newProcessCount;
+                    isNewProcess[recordIndex] = true;
+                }
                 needsStaticFill = true;
-                includeSignatureCheck = detailModeEnabled;
+                includeSignatureCheck = signatureCheckRequested;
             }
         }
         const auto kernelProcessIt = kernelProcessByPid.find(processRecord.pid);
@@ -8482,10 +8616,10 @@ ProcessDock::RefreshResult ProcessDock::buildRefreshResult(
     if (!staticFillIndices.empty())
     {
         // 线程数量策略：
-        // - 详细视图：使用更多并行度，加速签名校验；
-        // - 监视视图：仅小并发，避免过度占用 CPU。
+        // - 需要签名（详细视图或判定筛选需要签名结论）：使用更多并行度，加速签名校验；
+        // - 其余监视视图：仅小并发，避免过度占用 CPU。
         const unsigned int hardwareThreads = std::max(1u, std::thread::hardware_concurrency());
-        const unsigned int wantedThreads = detailModeEnabled
+        const unsigned int wantedThreads = signatureCheckRequested
             ? std::max(4u, std::min(12u, hardwareThreads))
             : 2u;
         const unsigned int workerCount = std::max(
@@ -8927,6 +9061,9 @@ void ProcessDock::rebuildTable()
         processSortProxy->setPreserveSourceOrder(!enableSorting);
     }
 
+    // 先按最新缓存与快速视图比对结果重算“部分视图看不到”的进程集合：
+    // 下面的判定筛选（buildDisplayOrder）、检测行合并与末尾的标签计数都读这一份。
+    refreshFastViewVerdictIndex();
     const std::vector<DisplayRow> displayRows = buildDisplayOrder();
 
     // 预计算所有资源/工作量列的本轮最大幅值，供单元格强度染色共用。
@@ -9291,7 +9428,8 @@ void ProcessDock::rebuildTable()
         std::chrono::steady_clock::now() - tableRebuildStartTime).count();
 
     // 每次重建后同步判定计数、页底摘要与选中说明条（周期刷新不登记任务卡片）。
-    refreshProcessVerdictSummary(static_cast<int>(displayRows.size()));
+    // 显示行数由摘要函数直接从模型统计，已包含合并进来的独立检测行。
+    refreshProcessVerdictSummary();
     refreshProcessActionFooter();
     // 同步曲线下方的“历史快照”“表头排序列表”状态行：友好视图、搜索、判定筛选、
     // 表头点击和快照切换都会走到这里，状态无变化时不改动控件。
@@ -11700,6 +11838,9 @@ std::vector<ProcessDock::DisplayRow> ProcessDock::buildActivitySnapshotDisplayOr
 {
     // 历史与实时走同一组投影器，只有记录和窗口归属的数据源不同。
     if (!currentProcessSearchText().isEmpty()) return buildListDisplayOrder();
+    // 判定筛选激活时与实时列表一样返回扁平结果：友好视图不套用判定筛选，
+    // 不切扁平时表格会显示全部进程，与筛选标签上的计数对不上。
+    if (isProcessVerdictFilterActive()) return buildListDisplayOrder();
     if (isFriendlyViewEnabled()) return buildFriendlyDisplayOrder();
     return isTreeModeEnabled() ? buildTreeDisplayOrder() : buildListDisplayOrder();
 }
@@ -11729,6 +11870,20 @@ std::uint32_t ProcessDock::displayParentPid(const ks::process::ProcessRecord& re
         ? record.parentPid : 0U;
 }
 
+bool ProcessDock::isProcessEntrySuppressedByKswordHide(const CacheEntry& entry) const
+{
+    // isKswordHidden：进程被 KSword 的 R0 隐藏功能标记过（记录标志位，或本会话隐藏过的 PID）。
+    const bool isKswordHidden =
+        ((entry.record.r0Flags & KSWORD_ARK_PROCESS_FLAG_HIDDEN_BY_KSWORD_UI) != 0U) ||
+        (!isProcessActivityTableSnapshotActive() &&
+            m_hiddenProcessPidSet.find(entry.record.pid) != m_hiddenProcessPidSet.end());
+    // showKswordHidden：用户是否勾选了“显示被 KSword 隐藏的进程”。
+    const bool showKswordHidden =
+        (m_showKswordHiddenProcessCheck != nullptr && m_showKswordHiddenProcessCheck->isChecked());
+    // 只在内核枚举中出现的进程始终显示，便于复核。
+    return isKswordHidden && !showKswordHidden && !entry.isKernelOnlyInLatestRound;
+}
+
 std::vector<ProcessDock::DisplayRow> ProcessDock::buildListDisplayOrder() const
 {
     const auto& processCache = displayProcessCache();
@@ -11737,12 +11892,8 @@ std::vector<ProcessDock::DisplayRow> ProcessDock::buildListDisplayOrder() const
 
     for (const auto& cachePair : processCache)
     {
-        const bool isKswordHidden =
-            ((cachePair.second.record.r0Flags & KSWORD_ARK_PROCESS_FLAG_HIDDEN_BY_KSWORD_UI) != 0U) ||
-            (!isProcessActivityTableSnapshotActive() && m_hiddenProcessPidSet.find(cachePair.second.record.pid) != m_hiddenProcessPidSet.end());
-        const bool showKswordHidden =
-            (m_showKswordHiddenProcessCheck != nullptr && m_showKswordHiddenProcessCheck->isChecked());
-        if (isKswordHidden && !showKswordHidden && !cachePair.second.isKernelOnlyInLatestRound)
+        // 被 KSword 自己隐藏、且设置为不显示的进程：判定计数用同一条规则跳过。
+        if (isProcessEntrySuppressedByKswordHide(cachePair.second))
         {
             continue;
         }
@@ -11750,7 +11901,7 @@ std::vector<ProcessDock::DisplayRow> ProcessDock::buildListDisplayOrder() const
         {
             continue;
         }
-        if (!processEntryMatchesVerdictFilter(cachePair.second))
+        if (!processEntryMatchesVerdictFilter(cachePair.first, cachePair.second))
         {
             continue;
         }
@@ -18948,9 +19099,16 @@ void ProcessDock::changeEvent(QEvent* event)
     const bool font = event->type() == QEvent::FontChange || event->type() == QEvent::ApplicationFontChange;
     if (!language && !color && !font) return;
     // 快照状态行文字含采样时刻，属于运行时拼接的文本，语言切换后按新语言重新生成。
+    // 页底摘要与“原因 / 建议”说明条同样是运行时拼接的文本：周期刷新暂停时也要立刻换成新语言。
     if (language)
     {
         refreshProcessTableStateRows();
+        refreshProcessVerdictSummary();
+        refreshProcessActionFooter();
+        if (!alive)
+        {
+            return;
+        }
     }
     const QPointer<QAbstractItemModel> model(m_processTableModel);
     const int columns = model->columnCount();

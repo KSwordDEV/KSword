@@ -82,7 +82,7 @@ namespace
         tableWidget->horizontalHeader()->setSectionResizeMode(
             StartupDock::toStartupColumn(StartupDock::StartupColumn::Detail),
             QHeaderView::Stretch);
-        // 判定列：逻辑列在最后（不打乱既有索引），显示时移到名称右侧，并用统一判定徽章绘制。
+        // 判定列：逻辑列在最后（不打乱既有索引），显示时移到名称右侧，由统一判定委托画成着色文字（不画底块）。
         const int verdictColumn = StartupDock::toStartupColumn(StartupDock::StartupColumn::Verdict);
         tableWidget->setItemDelegateForColumn(verdictColumn, new ks::ui::VerdictBadgeDelegate(tableWidget));
         tableWidget->horizontalHeader()->moveSection(tableWidget->horizontalHeader()->visualIndex(verdictColumn), 1);
@@ -265,19 +265,13 @@ void StartupDock::initializeToolbar()
         QStringLiteral("startup.toolbar.hide_empty_path.tooltip"),
         QStringLiteral("在高级注册表树中隐藏当前没有任何条目的注册表位置。"));
 
-    m_statusLabel = new QLabel(
-        startupText("startup.status.initial", QStringLiteral("状态：首次打开该页时加载启动项")),
-        m_toolbarWidget);
-    m_statusLabel->setWordWrap(true);
-    m_statusLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-
+    // 刷新状态只在页底摘要行显示（采集中、不完整、失败、完成），工具行不再放第二份状态文字。
     m_toolbarLayout->addWidget(m_refreshButton);
     m_toolbarLayout->addWidget(m_exportButton);
     m_toolbarLayout->addWidget(m_copyButton);
     m_toolbarLayout->addWidget(m_filterEdit, 1);
     m_toolbarLayout->addWidget(m_hideMicrosoftCheck);
     m_toolbarLayout->addWidget(m_hideEmptyPathCheck);
-    m_toolbarLayout->addWidget(m_statusLabel, 1);
     // 所有按钮与搜索、筛选控件共用等高和 8px 间距。
     m_toolbarLayout->setSpacing(8);
     ks::ui::NormalizeToolbarRow(m_toolbarLayout);
@@ -461,34 +455,7 @@ void StartupDock::rebuildAllTables(const bool processesRefreshStage, const bool 
         m_projectionPreparation->nextEntry = static_cast<std::size_t>(appendFrom);
     }
 
-    if (m_statusLabel != nullptr)
-    {
-        if (m_tableRebuildProcessesRefreshStage)
-        {
-            m_statusLabel->setText(refreshStatusText(
-                startupText(
-                    "startup.status.applying_stage_results",
-                    QStringLiteral("状态：正在添加第 %1/%2 阶段结果，本阶段 %3 条..."))
-                    .arg(m_activeRefreshStageIndex + 1U)
-                    .arg(m_activeRefreshStageCount)
-                    .arg(m_activeRefreshStageEntryCount)));
-        }
-        else if (m_refreshInProgress.load())
-        {
-            m_statusLabel->setText(refreshStatusText(
-                startupText(
-                    "startup.status.refreshing",
-                    QStringLiteral("状态：后台正在枚举启动项..."))));
-        }
-        else
-        {
-            m_statusLabel->setText(refreshStatusText(
-                startupText(
-                    "startup.status.rebuilding_view",
-                    QStringLiteral("状态：正在分批更新当前启动项视图..."))));
-        }
-    }
-
+    // 分批落表期间表格保持禁用；刷新阶段进度由刷新进度行显示，摘要行在落表完成后更新。
     m_tableRebuildTimer->start(0);
 }
 
@@ -560,7 +527,8 @@ bool StartupDock::continueProjectionPreparation()
                 const StartupEntry& entry = m_entryList.at(static_cast<std::size_t>(entryIndex));
                 if (m_projectionBuildCategory == StartupCategory::Registry)
                 {
-                    if (isRegistryBackedStartupEntry(entry))
+                    // 树的收录范围与筛选计数共用 entryBelongsToCategoryView，两边统计同一批条目。
+                    if (entryBelongsToCategoryView(entry, StartupCategory::Registry))
                     {
                         const QString location = entry.locationGroupText.trimmed().isEmpty()
                             ? entry.locationText : entry.locationGroupText;
@@ -576,7 +544,7 @@ bool StartupDock::continueProjectionPreparation()
                     }
                 }
                 else if (!m_tableRebuildTargets.empty()
-                    && (m_projectionBuildCategory == StartupCategory::All || entry.category == m_projectionBuildCategory)
+                    && entryBelongsToCategoryView(entry, m_projectionBuildCategory)
                     && entryMatchesCurrentFilter(entry))
                 {
                     m_tableRebuildTargets.front().visibleEntryIndexList.push_back(entryIndex);
@@ -832,16 +800,8 @@ void StartupDock::finishIncrementalTableRebuild()
         m_appliedRefreshStageCount = std::max(
             m_appliedRefreshStageCount,
             m_activeRefreshStageIndex + 1U);
-        if (m_statusLabel != nullptr)
-        {
-            m_statusLabel->setText(refreshStatusText(
-                startupText(
-                    "startup.status.stage_results_applied",
-                    QStringLiteral("状态：已添加 %1/%2 阶段，共 %3 条"))
-                    .arg(m_appliedRefreshStageCount)
-                    .arg(m_activeRefreshStageCount)
-                    .arg(m_entryList.size())));
-        }
+        // 这一批结果已落表：筛选标签计数按已到达的结果更新，摘要行继续显示采集中。
+        refreshVerdictSummary();
         QTimer::singleShot(0, this, [this]()
             {
                 processNextRefreshStageResult();
@@ -855,10 +815,6 @@ void StartupDock::finishIncrementalTableRebuild()
                 processNextRefreshStageResult();
             });
         return;
-    }
-    if (!m_refreshInProgress.load() && m_statusLabel != nullptr)
-    {
-        m_statusLabel->setText(refreshSummaryText());
     }
     // 投影完成后同步判定计数、页底摘要与选中说明条（筛选、换分类、新数据都会走到这里）。
     refreshVerdictSummary();
@@ -905,7 +861,10 @@ void StartupDock::appendEntryRow(
     // 判定列：判定文字走 DisplayRole，等级与排序键走统一判定角色，原因放悬停提示。
     const ks::startup_ui::StartupVerdictKind verdictKind = ks::startup_ui::ClassifyStartupEntry(entry.backendEntry);
     const ks::ui::VerdictLevel verdictLevel = ks::startup_ui::StartupVerdictLevel(verdictKind);
-    QTableWidgetItem* verdictItem = createReadOnlyItem(ks::startup_ui::StartupVerdictText(verdictKind));
+    // verdictItem 用途：判定单元格；VerdictTableItem 让点击表头排序时按严重度排列，不按判定文字的字典序。
+    ks::ui::VerdictTableItem* verdictItem = new ks::ui::VerdictTableItem(ks::startup_ui::StartupVerdictText(verdictKind));
+    // 与其它列一致：判定单元格只读，不允许双击编辑。
+    verdictItem->setFlags(verdictItem->flags() & ~Qt::ItemIsEditable);
     verdictItem->setData(ks::ui::kVerdictLevelRole, static_cast<int>(verdictLevel));
     verdictItem->setData(ks::ui::kVerdictSortRole, ks::ui::VerdictSeverityRank(verdictLevel));
     verdictItem->setToolTip(ks::startup_ui::StartupVerdictReason(verdictKind));
@@ -956,6 +915,8 @@ void StartupDock::appendRegistryTreeLeaf(
     const ks::startup_ui::StartupVerdictKind treeVerdictKind = ks::startup_ui::ClassifyStartupEntry(entry.backendEntry);
     const ks::ui::VerdictLevel treeVerdictLevel = ks::startup_ui::StartupVerdictLevel(treeVerdictKind);
     entryItem->setText(toStartupColumn(StartupColumn::Verdict), ks::startup_ui::StartupVerdictText(treeVerdictKind));
+    // 保存判定等级：主题切换后 refreshVerdictTheme 据此重设判定文字色与淡底色。
+    entryItem->setData(toStartupColumn(StartupColumn::Verdict), ks::ui::kVerdictLevelRole, static_cast<int>(treeVerdictLevel));
     entryItem->setForeground(toStartupColumn(StartupColumn::Verdict), ks::ui::VerdictTextColor(treeVerdictLevel));
     entryItem->setIcon(toStartupColumn(StartupColumn::Name), resolveEntryIcon(entry));
     trackEntryIcon(entry, m_registryTree->indexFromItem(entryItem, toStartupColumn(StartupColumn::Name)));

@@ -19,6 +19,7 @@
 #include <QSize>
 #include <QString>
 #include <QStyledItemDelegate>
+#include <QTableWidgetItem>
 #include <QVariant>
 
 class QPainter;
@@ -51,7 +52,9 @@ namespace ks::ui
     inline constexpr int kVerdictSortRole = Qt::UserRole + 4091;
 
     // IsAttentionVerdict 作用：判断该等级是否计入“需要关注”。
-    // 入参 level：判定等级；返回 true 表示 Notice/Suspicious/Danger。
+    // 这是首页体检与各列表页“需关注”计数、筛选共用的唯一规则。
+    // 入参 level：判定等级；返回 true 只表示 Suspicious 或 Danger。
+    // Notice（如无签名）、Trusted、Unverifiable、NotChecked 都返回 false。
     bool IsAttentionVerdict(VerdictLevel level);
 
     // VerdictSeverityRank 作用：返回用于排序的严重度整数，Danger 最大、NotChecked 最小。
@@ -74,6 +77,19 @@ namespace ks::ui
     // VerdictLevelFromVariant 作用：从模型数据读取判定等级，非法值回退 NotChecked。
     VerdictLevel VerdictLevelFromVariant(const QVariant& value);
 
+    // HiddenVerdictText 作用：返回“隐藏”作判定名、筛选名、计数标签（名词）时的当前语言文字。
+    // 中文显示“隐藏”，英文显示 Hidden；按钮、菜单上的动词“隐藏”（英文 Hide）不要调用这个函数。
+    // 调用方式：只能在界面线程调用；返回当前语言文字，语言切换后需要重新调用。
+    QString HiddenVerdictText();
+
+    // HiddenVerdictSourceText 作用：返回“隐藏”判定名的中文源串。
+    // 调用方式：与 HiddenVerdictContextKey 成对交给需要自行重新翻译的控件（如筛选条的标题源串）。
+    QString HiddenVerdictSourceText();
+
+    // HiddenVerdictContextKey 作用：返回“隐藏”判定名的语境词条键（verdict.hidden）。
+    // ks::i18n::contextText(本函数返回值, HiddenVerdictSourceText()) 与 HiddenVerdictText() 结果相同。
+    QString HiddenVerdictContextKey();
+
     // PaintVerdictBadge 作用：在单元格矩形内以着色文字绘制判定（不画边框和底块）。
     // 入参 painter：目标画笔；cellRect：单元格矩形；level：判定等级；text：判定短文本；
     // 入参 font：单元格字体。
@@ -83,6 +99,37 @@ namespace ks::ui
 
     // VerdictBadgeSizeHint 作用：返回判定文字需要的最小尺寸，供委托 sizeHint 使用。
     QSize VerdictBadgeSizeHint(const QString& text, const QFont& font);
+
+    // ============================================================
+    // VerdictTableItem
+    // 作用：判定列的表格单元格；点击表头排序时按严重度比较，而不是按判定文字的字典序。
+    // 调用方式：
+    //   auto* item = new VerdictTableItem(verdictText);
+    //   item->setData(kVerdictLevelRole, static_cast<int>(level));
+    //   item->setData(kVerdictSortRole, VerdictSeverityRank(level));
+    //   table->setItem(row, column, item);
+    // 规则：
+    // - 两侧都有整数 kVerdictSortRole 时按它比较，数值越大越严重；
+    // - 严重度相同时按显示文字比较，让同一判定的行排在一起；
+    // - 任一侧没有排序键时退回 QTableWidgetItem 的默认比较。
+    // ============================================================
+    class VerdictTableItem final : public QTableWidgetItem
+    {
+    public:
+        // 默认构造：文字为空的单元格，类型沿用 QTableWidgetItem::Type。
+        VerdictTableItem();
+
+        // 文字构造：入参 verdictText 为已翻译的判定短文字。
+        explicit VerdictTableItem(const QString& verdictText);
+
+        // clone 作用：表格按原型复制单元格时保留本类型，排序规则随之保留。
+        // 返回：新分配的副本，所有权交给调用方（通常是 QTableWidget）。
+        QTableWidgetItem* clone() const override;
+
+        // operator< 作用：按严重度比较两个单元格。
+        // 入参 other：参与比较的另一单元格；返回 true 表示升序时本单元格排在 other 之前。
+        bool operator<(const QTableWidgetItem& other) const override;
+    };
 
     // ============================================================
     // VerdictBadgeDelegate

@@ -82,7 +82,8 @@ namespace ks::home::detail
 
     CategoryOutcome RunDriverSignatureCategory(const ks::ui::AsyncOperationToken& token, const HealthCheckSink& sink)
     {
-        // 按“内核模块”页的同一规则校验签名。counters[0]：签名无效的驱动数；unverifiable：路径无法解析。
+        // 按“内核模块”页的同一规则校验签名。counters[0]：签名无效的驱动数；unverifiable：路径无法解析；
+        // 一个驱动都没有得到签名结论时记为不完整（DriverSignatureNoneVerified）。
         CategoryOutcome outcome;
         HealthCategoryResult& result = outcome.result;
         result.category = HealthCategory::DriverSignature;
@@ -202,12 +203,24 @@ namespace ks::home::detail
                 continue;
             }
 
-            // 已加载但签名无效：计入需要关注（可疑）。
-            ++result.attention;
+            // 已加载但签名无效：可疑，按同一条“需要关注”规则计数。
+            const HealthFinding finding = buildDriverFinding(item);
+            CountFindingLevel(result, finding.level);
             ++result.counters[0];
-            outcome.findings.push_back(buildDriverFinding(item));
+            outcome.findings.push_back(finding);
         }
-        result.state = (result.timedOut || result.unverifiable > 0) ? HealthState::Partial : HealthState::Done;
+
+        // 没有任何驱动得到签名结论（列表为空、基址全部取不到、全部无法检查或全部超时）：
+        // 不能显示成“未发现签名无效的驱动”，标为不完整并置原因位。
+        const int verifiedModules = result.checked - result.unverifiable; // verifiedModules：实际得到签名结论的驱动数。
+        if (verifiedModules <= 0)
+        {
+            result.flags |= DriverSignatureNoneVerified;
+        }
+
+        // 不完整的三种情况：超时未查完、有驱动无法检查（保留“无法核验”状态）、一个驱动都没有得到签名结论。
+        const bool incomplete = result.timedOut || result.unverifiable > 0 || verifiedModules <= 0; // incomplete：本类别是否记为不完整。
+        result.state = incomplete ? HealthState::Partial : HealthState::Done;
         return outcome;
     }
 }

@@ -738,6 +738,21 @@ QColor DriverDock::moduleEvidenceStatusColor(const LoadedModuleEvidenceRecord& e
     return KswordTheme::SuccessColor();
 }
 
+QColor DriverDock::moduleSignatureForegroundColor(const LoadedModuleEvidenceRecord& evidence)
+{
+    // 输入：证据行；处理：尚未校验用次要色，可信用成功色，其余（无效、路径缺失等）用错误色；
+    // 返回：当前主题下的 QColor，建表回填与主题切换重新着色共用这一条规则。
+    if (!moduleSignatureCheckAttempted(evidence))
+    {
+        return KswordTheme::TextSecondaryColor();
+    }
+    if (moduleSignatureTrusted(evidence))
+    {
+        return KswordTheme::SuccessColor();
+    }
+    return KswordTheme::ErrorColor();
+}
+
 bool DriverDock::moduleSignatureCheckAttempted(
     const LoadedModuleEvidenceRecord& evidence)
 {
@@ -762,6 +777,12 @@ QString DriverDock::moduleSignatureStatusText(
         return driverText(
             "driver.evidence.pending",
             QStringLiteral("待扫描"));
+    }
+    // 找不到驱动文件（或拿不到模块地址）时签名根本没有检查：写“无法检查”，与判定列和“无法检查”筛选一致，
+    // 不和真正校验失败的“无效”混在一起。只在界面线程调用，可直接取当前语言文字。
+    if (evidence.signatureEvidence.state == LoadedModuleSignatureState::PathUnavailable)
+    {
+        return ks::i18n::sourceText(QStringLiteral("无法检查"));
     }
     if (!moduleSignatureTrusted(evidence))
     {
@@ -809,8 +830,9 @@ ks::ui::FieldDocument DriverDock::moduleSignatureDetailText(
         document.note(QStringLiteral("数字签名信任链等待后台验证。"));
         return document; }
     case LoadedModuleSignatureState::PathUnavailable:
+        // 路径不可访问时签名没有检查：标题写“无法检查”，与签名列和判定列一致。
         { ks::ui::FieldDocument document;
-        document.field(QStringLiteral("签名无效"), QStringLiteral("模块映像路径不可访问。"), true);
+        document.field(QStringLiteral("无法检查"), QStringLiteral("模块映像路径不可访问。"), true);
         document.field(QStringLiteral("路径"), QStringLiteral("%1").arg(verificationPath));
         return document; }
     case LoadedModuleSignatureState::TrustedEmbedded:
@@ -982,6 +1004,28 @@ std::vector<DriverDock::LoadedModuleEvidenceRecord> DriverDock::collectEvidenceF
         ++completedModules;
         LoadedModuleEvidenceRecord evidence = buildPendingModuleEvidenceRecord(moduleRecord);
         evidence.queryAttempted = true;
+        if (moduleRecord.baseAddress == 0U)
+        {
+            // 系统没有返回加载地址的模块：认不出是哪个模块，按地址或模块名归属内核证据会张冠李戴
+            // （扫描结果里 moduleBase 为 0 的条目都会被算到它头上），因此不查签名也不查内核证据，
+            // 签名结论记为“无法检查”，与首页把这类模块计入“无法检查”一致。
+            evidence.signatureEvidence.state = LoadedModuleSignatureState::PathUnavailable;
+            evidence.signatureEvidence.verificationPath = moduleRecord.imagePath;
+            // notQueriedText：六项证据的源文本，界面线程按当前语言显示。
+            const QString notQueriedText = QStringLiteral("未查询");
+            evidence.driverObjectStatusText = notQueriedText;
+            evidence.driverStartMatchText = notQueriedText;
+            evidence.majorFunctionStatusText = notQueriedText;
+            evidence.iatEatStatusText = notQueriedText;
+            evidence.inlineHookStatusText = notQueriedText;
+            evidence.callbackStatusText = notQueriedText;
+            // baseUnknownDetail：详情区说明，替换占位记录里“尚未执行证据聚合”的旧说明。
+            ks::ui::FieldDocument baseUnknownDetail;
+            baseUnknownDetail.note(QStringLiteral("系统没有返回这个模块的加载地址，签名和内核证据都没有检查。"));
+            evidence.detailDocument = std::move(baseUnknownDetail);
+            evidenceRecords.push_back(std::move(evidence));
+            continue;
+        }
         // signatureVerification 用途：把模块文件的 Windows 信任链结论纳入同一后台证据快照。
         evidence.signatureEvidence =
             verifyLoadedModuleSignature(moduleRecord.imagePath, token);
@@ -1381,13 +1425,9 @@ void DriverDock::refreshLoadedModuleEvidenceAsync()
     // 普通刷新仍保留完整自动证据；同一控制器仅运行一份只读采集，后续请求只保留最新快照。
     if (m_loadedModuleCache.empty())
     {
+        // 没有模块可查：作废旧采集，页底摘要行按当前状态显示（枚举失败或等待刷新）。
         cancelLoadedModuleEvidenceQuery();
-        if (m_moduleEvidenceStatusLabel != nullptr)
-        {
-            m_moduleEvidenceStatusLabel->setText(driverText(
-                "driver.evidence.status.no_modules",
-                QStringLiteral("证据：没有可聚合的模块，请先刷新已加载模块。")));
-        }
+        refreshModuleVerdictSummary();
         return;
     }
 
@@ -1402,9 +1442,10 @@ void DriverDock::refreshLoadedModuleEvidenceAsync()
             {
                 m_refreshModuleEvidenceButton->setEnabled(!m_moduleEvidenceQuerying);
             }
+            // 开始或结束采集时同步页底摘要行：开始显示“正在采集”，结束显示完成、不完整或中断原因。
             if (m_moduleEvidenceQuerying || wasQuerying)
             {
-                updateLoadedModuleEvidenceStatusText();
+                refreshModuleVerdictSummary();
             }
             // 控制器空闲（完成、失败、取消或被新请求替换后全部收尾）时结束页面进度行。
             if (!m_moduleEvidenceQuerying && m_moduleEvidenceStrip != nullptr)
@@ -1415,6 +1456,8 @@ void DriverDock::refreshLoadedModuleEvidenceAsync()
     }
 
     const std::uint64_t ticketValue = ++m_moduleEvidenceQueryTicket;
+    // 新一轮刷新开始：清掉上一轮的失败或取消标记，摘要行改为跟随本轮结果。
+    m_moduleEvidenceInterruption = ModuleEvidenceInterruption::None;
     const QPointer<DriverDock> guardThis(this);
     using EvidenceRecords = std::vector<LoadedModuleEvidenceRecord>;
     using EvidencePayload = std::shared_ptr<EvidenceRecords>;
@@ -1445,6 +1488,11 @@ void DriverDock::refreshLoadedModuleEvidenceAsync()
             // 取消沿用既有入口：作废本轮票据并取消控制器，旧证据保持显示。
             if (!guardThis.isNull())
             {
+                // 只有采集确实在进行时才记为“已取消”，避免结果已提交后迟到的点击误标。
+                if (guardThis->m_moduleEvidenceQuerying)
+                {
+                    guardThis->m_moduleEvidenceInterruption = ModuleEvidenceInterruption::Canceled;
+                }
                 guardThis->cancelLoadedModuleEvidenceQuery();
             }
         });
@@ -1506,12 +1554,12 @@ void DriverDock::refreshLoadedModuleEvidenceAsync()
                 // swap 让上一份完整证据随 worker-owned payload 后台释放。
                 guardThis->m_loadedModuleEvidenceCache.swap(*resultRecords);
                 guardThis->m_moduleEvidenceQuerying = false;
+                // 本轮正常完成：清除中断标记并记下采集完成时间，摘要行据此显示“采集于”。
+                guardThis->m_moduleEvidenceInterruption = ModuleEvidenceInterruption::None;
+                guardThis->m_moduleEvidenceSampledAt = QDateTime::currentDateTime();
                 // 签名状态也是搜索字段；提交仍走现有规范表和共享过滤器。
+                // 重建末尾会重算判定计数与页底摘要行。
                 guardThis->rebuildLoadedModuleTable();
-                if (!guardThis.isNull())
-                {
-                    guardThis->updateLoadedModuleEvidenceStatusText();
-                }
             };
             if (ks::ui::DeferTableUiCommitIfContextMenuOpen(
                 guardThis.data(),
@@ -1533,13 +1581,13 @@ void DriverDock::refreshLoadedModuleEvidenceAsync()
         },
         [guardThis, ticketValue](std::exception_ptr)
         {
-            if (!guardThis.isNull() && guardThis->m_moduleEvidenceQueryTicket == ticketValue &&
-                guardThis->m_moduleEvidenceStatusLabel != nullptr)
+            if (!guardThis.isNull() && guardThis->m_moduleEvidenceQueryTicket == ticketValue)
             {
-                // The idle notification must preserve an explicit failure receipt.
+                // 采集出错：记下失败原因并立即刷新摘要行；中断标记保留到下一轮刷新开始，
+                // 之后的空闲通知、筛选或语言切换重算摘要时都会继续显示这次失败。
                 guardThis->m_moduleEvidenceQuerying = false;
-                guardThis->m_moduleEvidenceStatusLabel->setText(driverText(
-                    "driver.evidence.status.scan_failed", QStringLiteral("扫描失败")));
+                guardThis->m_moduleEvidenceInterruption = ModuleEvidenceInterruption::Failed;
+                guardThis->refreshModuleVerdictSummary();
             }
         }, [progressPid, progressCompleted, progressFailed](const ks::ui::AsyncOperationOutcome outcome)
         {
@@ -1554,82 +1602,8 @@ void DriverDock::refreshLoadedModuleEvidenceAsync()
         }, -1);
 }
 
-void DriverDock::updateLoadedModuleEvidenceStatusText()
-{
-    if (m_moduleEvidenceStatusLabel == nullptr)
-    {
-        return;
-    }
-    if (m_moduleEvidenceQuerying)
-    {
-        m_moduleEvidenceStatusLabel->setText(driverText(
-            "driver.evidence.status.aggregating",
-            QStringLiteral("证据：正在刷新...")));
-        return;
-    }
-    if (m_loadedModuleEvidenceCache.empty())
-    {
-        m_moduleEvidenceStatusLabel->setText(driverText(
-            "driver.evidence.status.no_modules_short",
-            QStringLiteral("证据：没有可聚合的模块。")));
-        return;
-    }
-
-    const bool hasCompletedEvidence = std::any_of(
-        m_loadedModuleEvidenceCache.cbegin(),
-        m_loadedModuleEvidenceCache.cend(),
-        [](const LoadedModuleEvidenceRecord& evidence)
-        {
-            return evidence.queryAttempted;
-        });
-    if (!hasCompletedEvidence)
-    {
-        m_moduleEvidenceStatusLabel->setText(driverText(
-            "driver.evidence.status.modules_refreshed",
-            QStringLiteral("证据：模块列表已刷新。")));
-        return;
-    }
-
-    std::size_t suspiciousCount = 0U;
-    std::size_t callbackCount = 0U;
-    std::size_t errorCount = 0U;
-    std::size_t invalidSignatureCount = 0U;
-    for (const LoadedModuleEvidenceRecord& evidence :
-        m_loadedModuleEvidenceCache)
-    {
-        if (evidence.hasMajorFunctionExternalJump ||
-            evidence.hasIatEatSuspicious ||
-            evidence.hasInlineHookSuspicious ||
-            evidence.communicationConflict)
-        {
-            ++suspiciousCount;
-        }
-        if (evidence.hasCallbackReference)
-        {
-            ++callbackCount;
-        }
-        if (evidence.hasScanError)
-        {
-            ++errorCount;
-        }
-        if (moduleSignatureCheckAttempted(evidence) &&
-            !moduleSignatureTrusted(evidence))
-        {
-            ++invalidSignatureCount;
-        }
-    }
-
-    m_moduleEvidenceStatusLabel->setText(
-        driverText(
-            "driver.evidence.status.completed",
-            QStringLiteral(
-                "证据：已聚合 %1 个模块，可疑=%2，Callback引用=%3，错误=%4，签名无效=%5"))
-        .arg(m_loadedModuleEvidenceCache.size())
-        .arg(suspiciousCount)
-        .arg(callbackCount)
-        .arg(errorCount)
-        .arg(invalidSignatureCount));
-}
+// 原工具栏“证据：已聚合…”状态文字已并入页底摘要行（refreshModuleVerdictSummary）：
+// 采集中、失败/取消、尚未检查与证据读取出错的模块数都在那里显示，本文件不再单独维护状态文字。
 
 void DriverDock::rebuildLoadedModuleEvidenceViews()
 {
@@ -1672,12 +1646,8 @@ void DriverDock::rebuildLoadedModuleEvidenceViews()
         {
             signatureItem->setText(signatureStatusText);
         }
-        const QColor signatureColor = !moduleSignatureCheckAttempted(evidence)
-            ? KswordTheme::TextSecondaryColor()
-            : (moduleSignatureTrusted(evidence)
-                ? KswordTheme::SuccessColor()
-                : KswordTheme::ErrorColor());
-        signatureItem->setForeground(QBrush(signatureColor));
+        // 签名列文字色与主题切换重新着色共用同一条规则（moduleSignatureForegroundColor）。
+        signatureItem->setForeground(QBrush(moduleSignatureForegroundColor(evidence)));
         signatureItem->setToolTip(signatureDetailText.left(4000));
 
         const QString pendingText = driverText(
@@ -1771,7 +1741,7 @@ void DriverDock::rebuildLoadedModuleEvidenceViews()
                 QStringLiteral("引用 %1"))
                 .arg(evidence.callbackReferenceCount)
             : localizedModuleEvidenceText(evidence.callbackStatusText);
-        const QStringList columnTexts = {
+        QStringList columnTexts = {
             driverObjectStatusText,
             driverStartStatusText,
             majorFunctionStatusText,
@@ -1779,6 +1749,19 @@ void DriverDock::rebuildLoadedModuleEvidenceViews()
             inlineHookStatusText,
             callbackStatusText
         };
+        // baseUnknown：系统没有返回这个模块的加载地址，本轮没有查询它的内核证据。
+        // 六个证据列统一写“未查询”，不显示按空证据推出的“未解析”“未见外跳”等结论。
+        const bool baseUnknown = evidence.queryAttempted
+            && sourceIndex < m_loadedModuleCache.size()
+            && m_loadedModuleCache[sourceIndex].baseAddress == 0U;
+        if (baseUnknown)
+        {
+            const QString notQueriedText = ks::i18n::sourceText(QStringLiteral("未查询"));
+            for (QString& columnText : columnTexts)
+            {
+                columnText = notQueriedText;
+            }
+        }
         const QColor foregroundColor = moduleEvidenceStatusColor(evidence);
         for (int columnOffset = 0; columnOffset < columnTexts.size(); ++columnOffset)
         {

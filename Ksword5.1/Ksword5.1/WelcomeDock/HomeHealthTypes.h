@@ -107,18 +107,24 @@ namespace ks::home
         HealthState state = HealthState::NotChecked;
         int total = 0;        // 检查到的对象总数。
         int checked = 0;      // 实际完成检查的对象数（不完整时小于 total）。
+        // attention/notice：由 detail::CountFindingLevel 按 ks::ui::IsAttentionVerdict 累加，与各列表页“需关注”同一规则；
+        // 判定等级为“提示”的对象一律计入 notice，各类别不再单独挑选。
         int attention = 0;    // 需要关注的数量（只含可疑与高危，计入首页结论）。
-        int notice = 0;       // 提示数量（无签名进程、计划任务残留、注册表异常等），单独显示，不计入需要关注。
+        int notice = 0;       // 提示数量（无签名进程与启动项、计划任务残留、注册表异常、系统防护降级项），单独显示，不计入需要关注。
         int unverifiable = 0; // 无法检查的数量（权限受限、路径缺失）。
         // counters：类别专用计数，含义见各类别注释。
         // 启动项：[0] 隐藏、[1] 映像劫持、[2] 签名不可信、[3] 计划任务残留、[4] 疑似隐藏、[5] 无权读取的计划任务、
-        //        [6] 计划任务注册表异常。
-        std::array<int, 7> counters{};
-        // flags：类别专用状态位（如系统防护：测试签名、调试模式、内核调试器、安全启动关闭）。
+        //        [6] 计划任务注册表异常、[7] 无签名（下标见 StartupCounterSlot）；
+        // 快速隐藏进程：[0] 参与比对的视图数、[1] 没有完整读取的视图数（下标见 HiddenProcessCounterSlot）。
+        std::array<int, 8> counters{};
+        // flags：类别专用状态位（如系统防护：测试签名、调试模式、内核调试器、安全启动关闭；
+        //        快速隐藏进程见 HiddenProcessFastFlag；驱动签名见 DriverSignatureFlag）。
         std::uint32_t flags = 0;
         bool timedOut = false;          // 是否因时间预算用尽而提前停止。
         std::uint32_t win32Error = 0;   // 失败时的原始错误码（放在文案末尾）。
-        QDateTime sampledAt;           // 本类别采集完成时间，先行投递、最终合并和取消保留时共用。
+        // sampledAt：本类别采集完成时间，由后台检查写入（深度类别取首次收齐数据的时刻）；
+        // 先行投递、最终合并和取消后保留旧结果时都沿用这一份，首页不另存副本。
+        QDateTime sampledAt;
         qint64 elapsedMs = 0;           // 本类别检查耗时毫秒，只用于日志与后续调优。
     };
 
@@ -131,7 +137,27 @@ namespace ks::home
         StartupCounterResidue = 3,      // 计划任务残留（提示）。
         StartupCounterHiddenSuspect = 4,// 疑似隐藏。
         StartupCounterRestricted = 5,   // 计划任务存在但当前账户无权读取（同时计入 unverifiable）。
-        StartupCounterAnomaly = 6       // 计划任务缓存缺 SD 但接口仍列出：注册表异常（提示，同时计入 notice）。
+        StartupCounterAnomaly = 6,      // 计划任务缓存缺 SD 但接口仍列出：注册表异常（提示，同时计入 notice）。
+        StartupCounterUnsigned = 7      // 有映像但没有签名（提示，同时计入 notice）。
+    };
+
+    // HiddenProcessCounterSlot 作用：快速隐藏进程类别 counters 的下标含义，生产端与呈现端共用。
+    enum HiddenProcessCounterSlot : int
+    {
+        HiddenProcessCounterComparedViews = 0,  // 参与比对的进程视图数（完整或部分读取）。
+        HiddenProcessCounterIncompleteViews = 1 // 没有完整读取的视图数（读取失败、不可用或不完整）。
+    };
+
+    // HiddenProcessFastFlag 作用：快速隐藏进程类别 flags 的位含义。
+    enum HiddenProcessFastFlag : std::uint32_t
+    {
+        HiddenProcessBaselineIncomplete = 0x1 // 进程快照（比对基准）没有完整取得，其它视图无从比对。
+    };
+
+    // DriverSignatureFlag 作用：驱动签名类别 flags 的位含义。
+    enum DriverSignatureFlag : std::uint32_t
+    {
+        DriverSignatureNoneVerified = 0x1 // 没有任何驱动得到签名结论（列表为空、全部无法检查或全部超时）。
     };
 
     // HealthCategoryProgress 作用：后台线程报告的单个类别进度，只含数字。
@@ -175,7 +201,7 @@ namespace ks::home
         bool ranDeep = false;      // 本次是否运行了深度检查。
         bool driverAvailable = false; // 深度检查时驱动是否可用。
         bool elevated = false;     // 当前进程是否以管理员运行。
-        bool canceled = false;     // 是否被用户取消。
+        bool canceled = false;     // 是否被用户取消（界面合并后的报告里表示“最近一次运行被取消”）。
         QDateTime finishedAt;      // 完成时间。
         qint64 elapsedMs = 0;      // 总耗时毫秒。
         std::array<HealthCategoryResult, kHealthCategoryCount> categories{}; // 按类别索引。

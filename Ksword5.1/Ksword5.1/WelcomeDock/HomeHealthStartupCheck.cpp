@@ -45,7 +45,7 @@ namespace ks::home::detail
     CategoryOutcome RunStartupCategory(const ks::ui::AsyncOperationToken& token, const HealthCheckSink& sink)
     {
         // 枚举全部启动项，按启动项页同一套判定（StartupVerdict）分级统计。
-        // counters 下标见 StartupCounterSlot；只有可疑与高危计入 attention；残留与注册表异常计入 notice；
+        // counters 下标见 StartupCounterSlot；只有可疑与高危计入 attention；无签名、残留与注册表异常计入 notice；
         // 扫描状态行与无权读取的计划任务计入 unverifiable 并标记不完整。
         CategoryOutcome outcome;
         HealthCategoryResult& result = outcome.result;
@@ -120,14 +120,19 @@ namespace ks::home::detail
                 ++result.counters[StartupCounterUntrusted];
                 break;
             case ks::startup_ui::StartupVerdictKind::Residue:
-                // 残留只计数，不列入需关注。
+                // 残留只计数，判定等级为提示：按同一规则计入 notice，不列入需关注。
                 ++result.counters[StartupCounterResidue];
-                ++result.notice;
+                CountFindingLevel(result, ks::startup_ui::StartupVerdictLevel(kind));
                 continue;
             case ks::startup_ui::StartupVerdictKind::Anomaly:
-                // 计划任务缓存缺 SD 但接口仍列出：注册表异常，只作提示，不算隐藏、不计入需关注。
+                // 计划任务缓存缺 SD 但接口仍列出：注册表异常，等级为提示，不算隐藏、不计入需关注。
                 ++result.counters[StartupCounterAnomaly];
-                ++result.notice;
+                CountFindingLevel(result, ks::startup_ui::StartupVerdictLevel(kind));
+                continue;
+            case ks::startup_ui::StartupVerdictKind::Unsigned:
+                // 有映像但没有签名：等级为提示，与进程签名的“无签名”一样计入 notice，不列入需关注。
+                ++result.counters[StartupCounterUnsigned];
+                CountFindingLevel(result, ks::startup_ui::StartupVerdictLevel(kind));
                 continue;
             case ks::startup_ui::StartupVerdictKind::Restricted:
                 // 计划任务存在但当前账户无权读取：无法检查，不算隐藏、不计入需关注。
@@ -141,15 +146,16 @@ namespace ks::home::detail
                 ++result.unverifiable;
                 continue;
             default:
-                // 可信、无签名、未知：不计入任何首页计数。
+                // 可信、未知：不计入任何首页计数。
                 continue;
             }
 
-            // 需关注：隐藏、疑似隐藏、映像劫持、签名不可信各生成一条发现。
-            ++result.attention;
+            // 需关注：隐藏、疑似隐藏、映像劫持、签名不可信各生成一条发现；
+            // 计数按判定等级走同一条“需要关注”规则（这四类都是可疑或高危）。
             HealthFinding finding;
             finding.category = HealthCategory::Startup;
             finding.level = ks::startup_ui::StartupVerdictLevel(kind);
+            CountFindingLevel(result, finding.level);
             finding.reason = reason;
             finding.objectText = QString::fromUtf8(entry.itemNameText.c_str());
             finding.locationText = QString::fromUtf8(

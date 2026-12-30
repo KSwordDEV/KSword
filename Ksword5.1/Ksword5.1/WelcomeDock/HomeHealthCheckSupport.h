@@ -44,6 +44,8 @@ namespace ks::home::detail
     inline const QString kFilterUntrusted = QStringLiteral("untrusted");
     inline const QString kFilterInvalidSignature = QStringLiteral("invalid_signature");
     inline const QString kFilterHidden = QStringLiteral("hidden");
+    // kFilterAttention：需关注；进程“深度检测”页收到它时先跑首页同一组快速视图，只列出缺席于某个视图的进程。
+    inline const QString kFilterAttention = QStringLiteral("attention");
 
     // CategoryOutcome 作用：单个类别一次检查的完整产出。
     // 并发执行时每个线程只写自己的 CategoryOutcome，全部结束后再按固定顺序合并进报告。
@@ -65,6 +67,13 @@ namespace ks::home::detail
     // NotifyCategoryFinished 作用：空安全地交出一个类别的结果；回调抛出的异常在这里吞掉，不影响检查本身。
     // 入参 sink：回调集合；outcome：类别结果与发现。
     void NotifyCategoryFinished(const HealthCheckSink& sink, const CategoryOutcome& outcome);
+
+    // CountFindingLevel 作用：按一条发现的判定等级累加类别计数，首页各类别共用同一条“需要关注”规则。
+    // 规则：ks::ui::IsAttentionVerdict 为真（可疑、高危）计入 attention；提示（Notice）计入 notice；
+    //      可信、无法检查、未检查两项都不计入。
+    // 调用方式：定好 finding.level 之后调用一次；任意后台线程可用（纯计算，不碰界面）。
+    // 入参 result：要累加的类别结果；level：这条发现的判定等级。
+    void CountFindingLevel(HealthCategoryResult& result, ks::ui::VerdictLevel level);
 
     // SignatureVerifierCount 作用：计算签名校验可用的并发线程数（含调用线程本身）。
     // 规则：按逻辑处理器数的一半取值并限制在 2~4，且不超过待校验数量；至少为 1。
@@ -105,14 +114,17 @@ namespace ks::home::detail
     CategoryOutcome RunProcessSignatureCategory(const ks::ui::AsyncOperationToken& token, const HealthCheckSink& sink);
 
     // RunHiddenProcessFastCategory 作用：用三种 R3 进程视图做快速交叉比对。
+    // 进程快照（比对基准）不完整时记为失败；其它视图没有完整读取时记为不完整，counters 下标见 HiddenProcessCounterSlot。
     CategoryOutcome RunHiddenProcessFastCategory(const ks::ui::AsyncOperationToken& token, const HealthCheckSink& sink);
 
     // RunStartupCategory 作用：枚举全部启动项并按启动项页同一套判定分级统计；按阶段报告进度。
     CategoryOutcome RunStartupCategory(const ks::ui::AsyncOperationToken& token, const HealthCheckSink& sink);
 
     // RunDriverSignatureCategory 作用：枚举已加载内核模块并发校验签名，再按模块顺序分类。
+    // 没有任何驱动得到签名结论时记为不完整，并置 DriverSignatureNoneVerified。
     CategoryOutcome RunDriverSignatureCategory(const ks::ui::AsyncOperationToken& token, const HealthCheckSink& sink);
 
     // RunSystemProtectionCategory 作用：只读查询代码完整性选项、内核调试器与安全启动状态。
+    // 每个降级项按“提示”计入 notice，不计入需要关注。
     CategoryOutcome RunSystemProtectionCategory();
 }

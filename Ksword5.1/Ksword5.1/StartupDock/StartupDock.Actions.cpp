@@ -1881,16 +1881,11 @@ bool StartupDock::entryMatchesCurrentFilter(const StartupEntry& entry) const
         return false;
     }
     const QString keywordText = (m_filterEdit != nullptr) ? m_filterEdit->text().trimmed() : QString();
-    const bool hideMicrosoft = (m_hideMicrosoftCheck != nullptr) && m_hideMicrosoftCheck->isChecked();
 
-    if (hideMicrosoft)
+    // “隐藏微软项”与页底摘要共用同一条规则，摘要据此写明藏起了多少需关注条目。
+    if (entryHiddenByMicrosoftOption(entry))
     {
-        const QString publisherLowerText = entry.publisherText.toLower();
-        if (publisherLowerText.contains(QStringLiteral("microsoft"))
-            || publisherLowerText.contains(QStringLiteral("windows")))
-        {
-            return false;
-        }
+        return false;
     }
 
     if (keywordText.isEmpty())

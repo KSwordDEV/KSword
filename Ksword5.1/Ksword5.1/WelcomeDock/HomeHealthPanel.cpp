@@ -40,27 +40,92 @@ namespace ks::home
             return ks::i18n::sourceText(sourceText);
         }
 
-        // CategoryTarget：行被点击时的去向。
+        // CategoryTarget：行被点击时的去向（Dock 与页面）；筛选 id 由 categoryFilterId 按本类别结果决定。
         struct CategoryTarget
         {
             const char* dockKey;  // dockKey：Dock 布局键。
             const char* pageId;   // pageId：页面目录 id。
-            const char* filterId; // filterId：筛选 id，空串表示不筛选。
         };
 
-        // kCategoryTargets：按 HealthCategory 顺序排列的去向表；列表页内有逐行说明与处置按钮。
+        // kCategoryTargets：按 HealthCategory 顺序排列的去向表；列表页内选中一行可看到原因与建议。
         constexpr CategoryTarget kCategoryTargets[kHealthCategoryCount] = {
-            {"process", "list", "attention"},
-            {"process", "deep_detection", ""},
-            {"startup", "startup.tab.overview", "attention"},
-            {"driver", "kernel_modules", "attention"},
-            {"kernel", "misc.vbs", ""},
-            {"process", "cross_view", ""},
-            {"kernel", "audit.inline", ""},
-            {"kernel", "audit.callbacks", ""},
-            {"driver", "integrity", ""},
-            {"monitor", "ark-risk", ""}
+            {"process", "list"},
+            {"process", "deep_detection"},
+            {"startup", "startup.tab.overview"},
+            {"driver", "kernel_modules"},
+            {"kernel", "misc.vbs"},
+            {"process", "cross_view"},
+            {"kernel", "audit.inline"},
+            {"kernel", "audit.callbacks"},
+            {"driver", "integrity"},
+            {"monitor", "ark-risk"}
         };
+
+        // 目标页筛选 id：与进程列表/深度检测、启动项、内核模块各页筛选标签登记的 id 一致（不是界面文字）。
+        const QString kTargetFilterAll = QStringLiteral("all");                            // 全部。
+        const QString kTargetFilterAttention = QStringLiteral("attention");                // 需关注（可疑或高危）。
+        const QString kTargetFilterUnsigned = QStringLiteral("unsigned");                  // 进程：完全没有签名（提示）。
+        const QString kTargetFilterUntrusted = QStringLiteral("untrusted");                // 进程：有签名但不可信（可疑）。
+        const QString kTargetFilterInvalidSignature = QStringLiteral("invalid_signature"); // 内核模块：签名无效。
+        const QString kTargetFilterUnverifiable = QStringLiteral("unverifiable");          // 内核模块：无法检查。
+
+        // categoryFilterId 作用：按本类别的结果选目标页的筛选标签，让落地标签的计数与行里写的数字一致。
+        // 规则：
+        // - 进程签名：有签名不可信的进程（需要关注）→ untrusted；只有完全没签名的进程（提示）→ unsigned；
+        //   都没有 → all。进程页“需关注”还包含只在内核枚举出现的进程，这一行不统计它们，不落在那个标签上；
+        // - 隐藏进程（快速）：总是 attention。进程“深度检测”页收到它时用首页同一组快速视图检测（没有检测在跑时），
+        //   只列出缺席于某个视图的进程，与这一行同一规则、同一范围；
+        // - 启动项：有需关注项 → attention（总览页“需关注”与这一行用同一判定、同一批条目）；没有 → all；
+        //   只有无法检查或残留/注册表异常时改去“隐藏”分类页，见 activateCategory；
+        // - 驱动签名：有签名无效的驱动 → invalid_signature；没有但有无法检查的驱动 → unverifiable；都没有 → all。
+        //   内核模块页“需关注”还包含证据可疑的模块，这一行不统计它们；
+        // - 其余类别的目标页没有判定筛选，返回空串，只跳转。
+        // 入参 category：类别；result：本类别当前结果。返回：筛选 id，空串表示不筛选。
+        QString categoryFilterId(const HealthCategory category, const HealthCategoryResult& result)
+        {
+            switch (category)
+            {
+            case HealthCategory::ProcessSignature:
+                if (result.attention > 0)
+                {
+                    return kTargetFilterUntrusted;
+                }
+                if (result.notice > 0)
+                {
+                    return kTargetFilterUnsigned;
+                }
+                return kTargetFilterAll;
+            case HealthCategory::HiddenProcessFast:
+                return kTargetFilterAttention;
+            case HealthCategory::Startup:
+                if (result.attention > 0)
+                {
+                    return kTargetFilterAttention;
+                }
+                return kTargetFilterAll;
+            case HealthCategory::DriverSignature:
+                if (result.attention > 0)
+                {
+                    return kTargetFilterInvalidSignature;
+                }
+                if (result.unverifiable > 0)
+                {
+                    return kTargetFilterUnverifiable;
+                }
+                return kTargetFilterAll;
+            default:
+                return QString();
+            }
+        }
+
+        // isIncompleteState 作用：类别是否“没查完”：结果不完整、检查失败或被取消。
+        // “需要驱动”“驱动不支持”“未检查”不算没查完，它们在结论行里另算“内核 N 类未检查”。
+        bool isIncompleteState(const HealthState state)
+        {
+            return state == HealthState::Partial
+                || state == HealthState::Failed
+                || state == HealthState::Canceled;
+        }
 
         // isLightCategoryIndex 作用：下标是否属于轻量类别（前五项）。
         bool isLightCategoryIndex(const int index)
@@ -347,27 +412,51 @@ namespace ks::home
         // ---- 各行：每行取本类别结果，结论颜色取该类别发现中的最高等级 ----
         std::array<ks::ui::VerdictLevel, kHealthCategoryCount> maxLevels{};
         maxLevels.fill(ks::ui::VerdictLevel::Trusted);
-        int dangerFindings = 0;
-        int suspiciousFindings = 0;
+        int dangerFindings = 0;     // dangerFindings：高危发现数，结论行颜色与摘要分项用。
+        int suspiciousFindings = 0; // suspiciousFindings：可疑发现数，摘要分项用。
         for (const HealthFinding& finding : m_report.findings)
         {
-            auto& level = maxLevels[static_cast<std::size_t>(CategoryIndex(finding.category))];
-            if (ks::ui::VerdictSeverityRank(finding.level) > ks::ui::VerdictSeverityRank(level)) level = finding.level;
-            if (finding.level == ks::ui::VerdictLevel::Danger) ++dangerFindings;
-            if (finding.level == ks::ui::VerdictLevel::Suspicious) ++suspiciousFindings;
+            const std::size_t findingSlot = static_cast<std::size_t>(CategoryIndex(finding.category)); // findingSlot：发现所属类别的下标。
+            auto& level = maxLevels[findingSlot];
+            if (ks::ui::VerdictSeverityRank(finding.level) > ks::ui::VerdictSeverityRank(level))
+            {
+                level = finding.level;
+            }
+            // 只有需要关注的发现（可疑、高危）进入分项计数，提示类发现另由各类别 notice 汇总；
+            // 所属类别当前没有结论（例如后台异常后改标为失败）时不计入，分项与“需关注”总数一致。
+            const HealthState findingCategoryState = m_report.categories[findingSlot].state; // findingCategoryState：所属类别当前状态。
+            const bool findingCategoryHasConclusion = findingCategoryState == HealthState::Done
+                || findingCategoryState == HealthState::Partial; // findingCategoryHasConclusion：所属类别是否显示结论。
+            if (!ks::ui::IsAttentionVerdict(finding.level) || !findingCategoryHasConclusion)
+            {
+                continue;
+            }
+            if (finding.level == ks::ui::VerdictLevel::Danger)
+            {
+                ++dangerFindings;
+            }
+            else
+            {
+                ++suspiciousFindings;
+            }
         }
         int attentionTotal = 0;
         int noticeTotal = 0;
         int checkedCategories = 0;
-        int uncheckedDeepCategories = 0;
+        int uncheckedDeepCategories = 0; // uncheckedDeepCategories：未检查的内核类别数（需要驱动、驱动不支持、未检查；五行收起时含已取消）。
         int objectTotal = 0;
         int runCategories = 0;          // runCategories：本次运行包含的类别数。
         int finishedRunCategories = 0;  // finishedRunCategories：本次运行中已结束的类别数。
         QStringList runningTitles;      // runningTitles：仍在检查的类别名，摘要行里列出。
-        bool incomplete = false;
-        QDateTime earliestSample;
-        QDateTime latestSample;
-        bool retainedSamples = false;
+        int incompleteCategories = 0;   // incompleteCategories：没查完的类别数（不完整、失败、取消），结论行写明。
+        int failedCategories = 0;       // failedCategories：其中检查失败的类别数；一类结论都没有时摘要行据此写“采集失败”。
+        int staleCategories = 0;        // staleCategories：仍显示被取消运行之前旧结果的类别数，结论行据此不显示绿色。
+        QDateTime earliestSample;       // earliestSample：当前显示的各类结论里最早的采集时间（取自各类 sampledAt）。
+        QDateTime latestSample;         // latestSample：当前显示的各类结论里最晚的采集时间。
+        bool retainedSamples = false;   // retainedSamples：是否有结论来自最近一次运行之外（未包含或取消后保留），摘要行据此不显示单次用时。
+        // showDeepRows：内核五行是否展开。收起时界面只有一行“需要驱动”，看不到各类的“已取消”，
+        // 结论行的计数必须与界面上看得到的行一致，所以在统计前先取得。
+        const bool showDeepRows = deepRowsShouldShow();
         for (int index = 0; index < kHealthCategoryCount; ++index)
         {
             // 每行按自己的运行标记呈现：已结束的行显示结论，仍在检查的行显示进度。
@@ -378,16 +467,43 @@ namespace ks::home
                 : nullptr;
             CategoryPresentation presentation = PresentHealthCategory(result,
                 maxLevels[static_cast<std::size_t>(index)], categoryRunning, progress);
-            const QDateTime& sampledAt = result.sampledAt;
-            if (!categoryRunning && sampledAt.isValid()
-                && (result.state == HealthState::Done || result.state == HealthState::Partial))
+            // hasConclusion：本类别是否显示完整或不完整的结论（有采集时间可言）。
+            const bool hasConclusion = result.state == HealthState::Done || result.state == HealthState::Partial;
+            // 被取消的运行没有刷新这一类、仍显示以前的结论：计入旧结果，结论行据此不显示绿色。
+            const bool staleResult = !categoryRunning && hasConclusion
+                && m_categoryStale[static_cast<std::size_t>(index)];
+            if (staleResult)
             {
-                if (!earliestSample.isValid() || sampledAt < earliestSample) earliestSample = sampledAt;
-                if (!latestSample.isValid() || sampledAt > latestSample) latestSample = sampledAt;
-                if (!m_categoryInRun[static_cast<std::size_t>(index)]) retainedSamples = true;
-                if (!presentation.detail.isEmpty()) presentation.detail += QStringLiteral(" · ");
-                presentation.detail += panelText(QStringLiteral("采集于 %1"))
+                ++staleCategories;
+            }
+            // 每个显示结论的行在说明末尾写出采集时间；时间只取自结果的 sampledAt（唯一来源），
+            // 取消后保留的旧结果与以前运行留下的结果因此都带着各自的旧时间，不会被当成本次结果。
+            const QDateTime& sampledAt = result.sampledAt; // sampledAt：本类别结论的采集时间。
+            if (!categoryRunning && hasConclusion && sampledAt.isValid())
+            {
+                if (!earliestSample.isValid() || sampledAt < earliestSample)
+                {
+                    earliestSample = sampledAt;
+                }
+                if (!latestSample.isValid() || sampledAt > latestSample)
+                {
+                    latestSample = sampledAt;
+                }
+                // 不在最近一次运行范围内、或取消后保留的旧结论：摘要行不能标注最近一次运行的用时。
+                if (!m_categoryInRun[static_cast<std::size_t>(index)] || staleResult)
+                {
+                    retainedSamples = true;
+                }
+                const QString sampledText = panelText(QStringLiteral("采集于 %1"))
                     .arg(sampledAt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+                if (presentation.detail.isEmpty())
+                {
+                    presentation.detail = sampledText;
+                }
+                else
+                {
+                    presentation.detail += QStringLiteral(" · ") + sampledText;
+                }
             }
             HomeCheckRow* row = m_rows[static_cast<std::size_t>(index)];
             if (row != nullptr)
@@ -417,20 +533,32 @@ namespace ks::home
                     ++finishedRunCategories;
                 }
             }
-            if (result.state == HealthState::Done || result.state == HealthState::Partial)
+            if (hasConclusion)
             {
                 ++checkedCategories;
                 attentionTotal += result.attention;
                 noticeTotal += result.notice;
                 objectTotal += result.total;
             }
-            if (result.state == HealthState::Partial || result.state == HealthState::Failed
-                || result.state == HealthState::Canceled)
+            // 没查完：结果不完整、失败或取消的类别都计入，结论行不能再显示成完整的干净结果。
+            // 内核五行收起时（这时内核类别只可能是未检查、需要驱动或已取消），已取消的内核类别
+            // 在界面上只表现为“需要驱动”那一行，改按“内核 N 类未检查”统计，与看到的行一致。
+            const bool lightCategory = isLightCategoryIndex(index); // lightCategory：是否轻量类别（前五项）。
+            const bool countsAsIncomplete =                         // countsAsIncomplete：本类别是否计入“有 N 类未查完”。
+                isIncompleteState(result.state) && (lightCategory || showDeepRows);
+            if (countsAsIncomplete)
             {
-                incomplete = true;
+                ++incompleteCategories;
+                if (result.state == HealthState::Failed)
+                {
+                    ++failedCategories;
+                }
             }
-            if (!isLightCategoryIndex(index)
-                && result.state != HealthState::Done && result.state != HealthState::Partial)
+            // 内核类别没有结果、也不属于“没查完”（需要驱动、驱动不支持、未检查）时计入“内核 N 类未检查”，
+            // 已计入 incompleteCategories 的类别不重复统计。
+            if (!lightCategory
+                && result.state != HealthState::Done && result.state != HealthState::Partial
+                && !countsAsIncomplete)
             {
                 ++uncheckedDeepCategories;
             }
@@ -438,7 +566,23 @@ namespace ks::home
 
         // ---- 结论行：可疑与高危在前，提示单独写；不写“系统安全”类结论 ----
         // 检查中写“正在检查… · 已完成 n/m 类”，已结束的类别已在各自行里显示结论。
+        // 有类别没查完或仍是取消前的旧结果时：发现可疑项仍按严重度着色；没发现可疑项则改用中性提示色
+        // （不显示绿色），并在结论后写明“上次检查已取消”“有 N 类未查完”。
         const bool running = m_runActive;
+        // canceledRunLeftGaps：最近一次运行包含的类别里是否有没得到新结果的。
+        // 取消到达时各类可能已全部送达结果，这时显示的就是完整的本次结果，不再写“已取消”“采集不完整”。
+        bool canceledRunLeftGaps = false;
+        for (int index = 0; index < kHealthCategoryCount; ++index)
+        {
+            const std::size_t slot = static_cast<std::size_t>(index); // slot：逐类数组下标。
+            if (m_categoryInRun[slot] && !m_categoryRefreshed[slot])
+            {
+                canceledRunLeftGaps = true;
+                break;
+            }
+        }
+        // lastRunCanceled：最近一次运行被用户取消且留下没查完的类别（保留旧结论或显示“已取消”）。
+        const bool lastRunCanceled = !running && m_hasReport && m_report.canceled && canceledRunLeftGaps;
         QString conclusion;
         ks::ui::StatusRole conclusionRole = ks::ui::StatusRole::Idle;
         if (running)
@@ -453,22 +597,39 @@ namespace ks::home
         }
         else if (!m_hasReport || checkedCategories == 0)
         {
+            // 还没有任何类别得到结果；若是被取消或失败导致的，用提示色并在下面写明原因与几类没查完。
             conclusion = panelText(QStringLiteral("还没有检查结果"));
+            if (m_hasReport && (incompleteCategories > 0 || lastRunCanceled))
+            {
+                conclusionRole = ks::ui::StatusRole::Info;
+            }
         }
         else if (attentionTotal > 0)
         {
             conclusion = panelText(QStringLiteral("发现 %1 项可疑")).arg(attentionTotal);
             conclusionRole = dangerFindings > 0 ? ks::ui::StatusRole::Error : ks::ui::StatusRole::Warning;
         }
-        else if (incomplete)
+        else if (incompleteCategories > 0 || staleCategories > 0)
         {
-            conclusion = panelText(QStringLiteral("检查不完整"));
-            conclusionRole = ks::ui::StatusRole::Warning;
+            // 已查到的部分没有可疑项，但有类别没查完（含进程与驱动签名里有无法核验的对象）或仍是取消前的旧结果：
+            // 只说“未发现”，不用绿色表示全部通过；紧跟的“有 N 类未查完”“上次检查已取消”写明不完整的原因。
+            conclusion = panelText(QStringLiteral("未发现可疑项"));
+            conclusionRole = ks::ui::StatusRole::Info;
         }
         else
         {
             conclusion = panelText(QStringLiteral("未发现可疑项"));
             conclusionRole = ks::ui::StatusRole::Success;
+        }
+        // 最近一次运行被取消：紧跟结论写明；保留的旧结论已在所在行写出采集时间。
+        if (lastRunCanceled)
+        {
+            conclusion += QStringLiteral(" · ") + panelText(QStringLiteral("上次检查已取消"));
+        }
+        // 没查完的类别数紧跟结论，放在提示与覆盖范围之前，避免被当成完整结果。
+        if (!running && m_hasReport && incompleteCategories > 0)
+        {
+            conclusion += QStringLiteral(" · ") + panelText(QStringLiteral("有 %1 类未查完")).arg(incompleteCategories);
         }
         if (!running && checkedCategories > 0)
         {
@@ -485,8 +646,7 @@ namespace ks::home
         m_conclusionLabel->setText(conclusion);
         ks::ui::ApplyStatusRole(m_conclusionLabel, conclusionRole);
 
-        // ---- 内核检查：没有驱动时收成一行“需要驱动”，否则展开五行 ----
-        const bool showDeepRows = deepRowsShouldShow();
+        // ---- 内核检查：没有驱动时收成一行“需要驱动”，否则展开五行（showDeepRows 已在统计前取得） ----
         m_deepRowsContainer->setVisible(showDeepRows);
         m_driverRow->setVisible(!showDeepRows);
         m_driverRow->setContent(ks::ui::VerdictLevel::Unverifiable,
@@ -508,6 +668,11 @@ namespace ks::home
         {
             m_summaryLine->setIdleText(panelText(QStringLiteral("打开首页时会自动做一次常规检查。")));
         }
+        else if (checkedCategories == 0 && failedCategories > 0 && !lastRunCanceled)
+        {
+            // 一类结论都没有、且有类别检查失败（不是被取消）：写“采集失败”和失败类数，不写“采集不完整”。
+            m_summaryLine->setFailed(panelText(QStringLiteral("%1 类检查失败")).arg(failedCategories));
+        }
         else
         {
             ks::ui::CollectionSummary summary;
@@ -516,10 +681,11 @@ namespace ks::home
             if (dangerFindings > 0) summary.breakdown << panelText(QStringLiteral("高危 %1")).arg(dangerFindings);
             if (suspiciousFindings > 0) summary.breakdown << panelText(QStringLiteral("可疑 %1")).arg(suspiciousFindings);
             if (noticeTotal > 0) summary.breakdown << panelText(QStringLiteral("提示 %1")).arg(noticeTotal);
-            // 各类结束时间不一致时显示范围，合并多次体检的结果不标注单次耗时。
+            // 采集时间取自当前显示的各类结论（各类 sampledAt）：时间不一致时（多次体检合并、取消后保留旧结果）
+            // 显示范围，一致时显示单个时间；没有任何结论时两者都无效，不显示。
             if (earliestSample != latestSample)
             {
-                const QString format = QStringLiteral("yyyy-MM-dd HH:mm:ss");
+                const QString format = QStringLiteral("yyyy-MM-dd HH:mm:ss"); // format：范围两端的日期时间格式。
                 summary.breakdown << panelText(QStringLiteral("采集于 %1")).arg(
                     earliestSample.toLocalTime().toString(format) + QStringLiteral(" – ")
                     + latestSample.toLocalTime().toString(format));
@@ -528,9 +694,18 @@ namespace ks::home
             {
                 summary.sampledAt = latestSample;
             }
-            if (!retainedSamples && latestSample.isValid()) summary.elapsedMs = m_report.elapsedMs;
-            summary.partial = incomplete;
-            if (incomplete)
+            // 用时：只在显示的结论都来自最近一次运行时标注；被取消的运行 elapsedMs 保持 -1，不显示用时。
+            if (!retainedSamples && latestSample.isValid())
+            {
+                summary.elapsedMs = m_report.elapsedMs;
+            }
+            summary.partial = incompleteCategories > 0 || lastRunCanceled;
+            if (lastRunCanceled)
+            {
+                // 取消留下了没查完的类别：写明取消。
+                summary.partialReason = panelText(QStringLiteral("上次检查已取消"));
+            }
+            else if (summary.partial)
             {
                 summary.partialReason = panelText(QStringLiteral("部分类别没有查完"));
             }
@@ -540,25 +715,30 @@ namespace ks::home
 
     void HomeHealthPanel::activateCategory(const HealthCategory category)
     {
-        // 去向来自固定表：带筛选打开列表页，选中一行即可看到原因、建议与处置按钮。
+        // 去向来自固定表，筛选按本类别结果选择：落地标签的计数与行里写的数字一致，
+        // 选中一行即可看到原因与建议。
         const int index = CategoryIndex(category);
         if (index < 0 || index >= kHealthCategoryCount)
         {
             return;
         }
-        // 启动项没有可疑项、但有无法检查或提示时，改去“隐藏”分类页并显示全部：
+        // 启动项没有可疑项、但有无法检查、计划任务残留或注册表异常时，改去“隐藏”分类页并显示全部：
         // “无法检查”的扫描状态行、权限受限的计划任务，以及提示类的计划任务残留与注册表异常都在那里，
         // 选中后说明条会写明原因与处理方法；“需关注”筛选下这些条目一条也看不到。
+        // 只有无签名提示时不去那里（无签名条目分布在各分类），走默认的总览“全部”，与这一行“共 N 项”一致。
         const HealthCategoryResult& result = m_report.categories[static_cast<std::size_t>(index)];
-        if (category == HealthCategory::Startup && result.attention == 0
-            && (result.unverifiable > 0 || result.notice > 0))
+        // startupHiddenTabItems：启动项结果里是否有集中显示在“隐藏”分类页的条目（只对启动项类别有意义）。
+        const bool startupHiddenTabItems = result.unverifiable > 0
+            || result.counters[StartupCounterResidue] > 0
+            || result.counters[StartupCounterAnomaly] > 0;
+        if (category == HealthCategory::Startup && result.attention == 0 && startupHiddenTabItems)
         {
             emit navigationRequested(QStringLiteral("startup"), QStringLiteral("startup.tab.hidden"), QStringLiteral("all"));
             return;
         }
         const CategoryTarget& target = kCategoryTargets[index];
         emit navigationRequested(QString::fromLatin1(target.dockKey), QString::fromLatin1(target.pageId),
-            QString::fromLatin1(target.filterId));
+            categoryFilterId(category, result));
     }
 
     void HomeHealthPanel::changeEvent(QEvent* event)

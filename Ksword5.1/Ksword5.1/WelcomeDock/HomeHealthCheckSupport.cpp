@@ -56,6 +56,22 @@ namespace ks::home::detail
         }
     }
 
+    void CountFindingLevel(HealthCategoryResult& result, const ks::ui::VerdictLevel level)
+    {
+        // 可疑与高危计入需要关注：与各列表页“需关注”标签用同一条规则。
+        if (ks::ui::IsAttentionVerdict(level))
+        {
+            ++result.attention;
+            return;
+        }
+
+        // 提示单独计数（如无签名进程、计划任务残留），不计入需要关注；其余等级不计数。
+        if (level == ks::ui::VerdictLevel::Notice)
+        {
+            ++result.notice;
+        }
+    }
+
     int SignatureVerifierCount(const std::size_t workItems)
     {
         // 逻辑处理器数的一半，限制在 2~4：CryptSvc 会串行处理目录查找，线程再多也难再提速，

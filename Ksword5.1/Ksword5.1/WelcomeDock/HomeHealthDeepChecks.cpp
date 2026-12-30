@@ -216,10 +216,11 @@ namespace ks::home
                     ++result.counters[0];
                     continue;
                 }
-                ++result.attention;
                 HealthFinding finding;
                 finding.category = category;
                 finding.level = entry.riskScore >= kDangerScore ? ks::ui::VerdictLevel::Danger : ks::ui::VerdictLevel::Suspicious;
+                // 高危与可疑按同一条“需要关注”规则计数。
+                detail::CountFindingLevel(result, finding.level);
                 finding.reason = HealthReason::KernelRiskEntry;
                 finding.objectText = entry.title;
                 finding.locationText = entry.detail;
@@ -234,6 +235,7 @@ namespace ks::home
         struct DeepStreamState
         {
             std::array<bool, kHealthCategoryCount> streamed{};  // streamed：该类别是否已先行交出结果。
+            // sampledAt：该类别首次收齐数据、先行交出结果的时刻；最终合并沿用它，没有先行交出时无效。
             std::array<QDateTime, kHealthCategoryCount> sampledAt{};
             std::array<qint64, kHealthCategoryCount> elapsed{}; // elapsed：该类别各路来源累计耗时毫秒。
             qint64 lastSourceDoneMs = 0;                        // lastSourceDoneMs：上一路来源结束时刻。

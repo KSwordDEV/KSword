@@ -2199,6 +2199,7 @@
     <ClInclude Include="SettingsDock\TaskmgrHijackFeedback.h" />
     <ClInclude Include="UI\ProgressStripSlot.h" />
     <ClInclude Include="UI\TableActionProgress.h" />
+    <ClInclude Include="MiscDock\ApplicationControlAsrCatalog.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp" />

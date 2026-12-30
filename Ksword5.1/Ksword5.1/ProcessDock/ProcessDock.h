@@ -137,8 +137,11 @@ public:
     static ks::ui::PageNavigationCatalog navigationCatalog(const ProcessDock* existing = nullptr);
     QWidget* activateNavigationDescriptor(const QString& id);
 
-    // applyNavigationFilter 作用：首页体检跳到“进程列表”后切换判定筛选标签（如 unsigned）；
-    // 入参 pageId：目标页 id，只有 "list" 有判定筛选；filterId：筛选 id；返回是否应用。
+    // applyNavigationFilter 作用：首页体检跳到进程页后应用筛选，并清空目标页的文字搜索（搜索会藏掉计数里的行）；
+    // 入参 pageId：目标页 id——"list" 接受判定筛选，"deep_detection" 只接受 attention；
+    // 入参 filterId：list 页为 all / attention / untrusted / hidden / unsigned 之一；
+    //      deep_detection 页为 attention：没有检测在运行时启动与首页相同的快速视图比对，并只显示有视图差异的进程；
+    // 返回：页面认识并应用了该筛选为 true，否则 false 且保持原状。
     bool applyNavigationFilter(const QString& pageId, const QString& filterId);
 
     // requestOpenProcessDetailByPid 作用：
@@ -516,6 +519,7 @@ private:
         std::size_t kernelTerminatingCount = 0; // CID 退出残留数量，不进入主列表。
         bool kernelEnumerationComplete = false; // totalCount/returnedCount 是否完整。
         std::string kernelQueryDetailText;      // 内核查询诊断文本（错误或统计）。
+        bool userEnumerationFailed = false;     // userEnumerationFailed：常规进程枚举一个进程都没返回（本轮按失败处理）。
     };
 
 public:
@@ -675,6 +679,26 @@ private:
     void ensureDetectionPane();
     void mergeDetectionRows(std::vector<ProcessTableRow>& rows, bool addObservedRows = true,
         const ksword::detection::ProcessObservations* snapshot = nullptr) const;
+
+    // FastViewCacheIndex：把实时缓存中仍在运行的进程按“PID + 创建时间”和“PID”建立索引，
+    // 用来判断一条快速视图观测对应哪个缓存进程；判定计数、筛选与表格合并共用这一套对照规则。
+    struct FastViewCacheIndex
+    {
+        QHash<QPair<quint32, quint64>, std::string> identityByExact; // identityByExact：(PID, 创建时间) → 缓存 identityKey。
+        QHash<quint32, QPair<quint64, std::string>> earliestByPid;   // earliestByPid：PID → (最早创建时间, identityKey)，供没有创建时间的观测按 PID 对照。
+    };
+    // buildFastViewCacheIndex 作用：按当前实时缓存（不含退出保留行）建立观测对照索引。
+    // 调用方式：mergeDetectionRows 与 refreshFastViewVerdictIndex 各自调用；返回索引副本。
+    FastViewCacheIndex buildFastViewCacheIndex() const;
+    // fastObservationCacheIdentity 作用：返回观测对应的缓存进程 identityKey。
+    // 入参 index：缓存索引；key：观测键；sampleStartFileTime：本次比对开始时间（FILETIME）。
+    // 返回：对应缓存进程的 identityKey；空串表示缓存里没有这个进程（表格里会另起一行独立检测行）。
+    static std::string fastObservationCacheIdentity(const FastViewCacheIndex& index,
+        const ksword::detection::ObservationKey& key, quint64 sampleStartFileTime);
+    // fastObservationSuspectedHidden 作用：观测是否表示“部分进程视图看不到这个进程”。
+    // 入参 key/observation：观测键与观测内容；返回：本机实时记录且至少一种视图缺失时为 true。
+    static bool fastObservationSuspectedHidden(const ksword::detection::ObservationKey& key,
+        const ksword::detection::ProcessObservation& observation);
     void focusProcessSearchBox(bool selectAllText);
     QString currentProcessSearchText() const;
     bool processRecordMatchesSearch(const ks::process::ProcessRecord& processRecord) const;
@@ -1124,10 +1148,29 @@ private:
     void initializeProcessVerdictUi();
     // isProcessVerdictFilterActive 作用：当前是否选中了“全部”以外的判定筛选。
     bool isProcessVerdictFilterActive() const;
-    // processEntryMatchesVerdictFilter 作用：判断缓存条目是否满足当前判定筛选（无签名/隐藏/需关注）。
-    bool processEntryMatchesVerdictFilter(const CacheEntry& entry) const;
-    // refreshProcessVerdictSummary 作用：重算判定计数、筛选标签文字与页底摘要；shownRows 为本次显示行数。
-    void refreshProcessVerdictSummary(int shownRows);
+    // processVerdictFilterNeedsSignature 作用：当前判定筛选是否需要签名结论（需关注 / 签名不可信 / 无签名）。
+    // 调用方式：requestAsyncRefresh 据此在监视视图下也做签名校验，不改用户的列布局。
+    bool processVerdictFilterNeedsSignature() const;
+    // processEntryMatchesVerdictFilter 作用：判断缓存条目是否满足当前判定筛选（需关注/签名不可信/隐藏/无签名）。
+    // 入参 identityKey：条目在缓存中的键；entry：缓存条目。筛选视图不显示退出保留行（它们不计入计数）。
+    bool processEntryMatchesVerdictFilter(const std::string& identityKey, const CacheEntry& entry) const;
+    // isProcessEntryHidden 作用：条目是否属于“隐藏”——本轮只在内核枚举中出现，或快速视图比对中部分视图看不到它。
+    bool isProcessEntryHidden(const std::string& identityKey, const CacheEntry& entry) const;
+    // detectionOnlyObservationMatchesVerdictFilter 作用：表格追加的独立检测行是否满足当前判定筛选。
+    // 入参 suspectedHidden：这条观测是否为“部分视图看不到”；疑似隐藏的属于隐藏/需关注，其余只在“全部”里出现。
+    bool detectionOnlyObservationMatchesVerdictFilter(bool suspectedHidden) const;
+    // isProcessEntrySuppressedByKswordHide 作用：条目是否是被 KSword 自己隐藏、且当前设置不显示的进程。
+    // 列表与判定计数共用这一条，保证标签计数与表格行数一致。
+    bool isProcessEntrySuppressedByKswordHide(const CacheEntry& entry) const;
+    // refreshFastViewVerdictIndex 作用：重建表格前，按最新缓存与快速视图比对结果重算
+    // “部分视图看不到”的缓存进程集合，以及表格将追加的独立检测行数量（计数与筛选共用）。
+    void refreshFastViewVerdictIndex();
+    // refreshProcessVerdictSummary 作用：重算判定计数、筛选标签文字与页底摘要；
+    // 显示行数直接取表格模型中的进程行与检测行，语言切换时也可单独调用。
+    void refreshProcessVerdictSummary();
+    // applyDeepDetectionNavigationFilter 作用：首页“隐藏进程（快速）”跳到深度检测页时的筛选。
+    // 入参 filterId：只接受 attention；返回是否应用。
+    bool applyDeepDetectionNavigationFilter(const QString& filterId);
     // refreshProcessActionFooter 作用：按当前选中进程刷新“原因 / 建议”说明条；
     // 被标出的进程显示说明，其余情况整条隐藏（名字沿用旧动作栏，表格重建末尾也调用它）。
     void refreshProcessActionFooter();
@@ -1261,9 +1304,12 @@ private:
         std::unordered_map<std::uint32_t, ksword::ark::ProcessEntry>& kernelProcessByPid,
         const std::unordered_map<std::string, ksword::ark::ProcessEntry>& previousExitObservations,
         const std::function<void(const std::vector<ks::process::ProcessRecord>&)>& userListReady = {});
+    // buildRefreshResult 入参 signatureCheckRequested：本轮是否校验数字签名（详细列可见，
+    // 或当前判定筛选需要签名结论）；为 false 时新进程签名保持“待校验”。
     static RefreshResult buildRefreshResult(
         int strategyIndex,
         bool detailModeEnabled,
+        bool signatureCheckRequested,
         bool queryKernelProcessList,
         int staticDetailFillBudget,
         std::uint32_t detailDemandFlags,
@@ -1335,7 +1381,15 @@ private:
     QPushButton* m_listDetectionRefreshButton = nullptr;
     QWidget* m_deepDetectionShell = nullptr;
     QPointer<ksword::detection::ProcessDetectionPane> m_detectionPane;
+    QPointer<QCheckBox> m_detectionDifferencesOnlyCheck; // 深度检测页“只看视图差异”勾选框，首页带 attention 跳转时勾选。
     ksword::detection::ProcessObservations m_fastDetection;
+    std::unordered_set<std::string> m_fastViewHiddenIdentityKeys; // 快速视图比对中部分视图看不到的缓存进程（计入隐藏）。
+    int m_fastViewDetectionOnlyRows = 0;   // 表格将追加的独立检测行数量（不在缓存中的观测，计入“全部”）。
+    int m_fastViewDetectionOnlyHidden = 0; // 其中“部分视图看不到”的数量（计入“隐藏”与“需关注”）。
+    bool m_processEnumerationFailed = false;        // 最近一轮常规进程枚举是否一个进程都没返回。
+    bool m_processKernelCompareEnabled = false;     // 最近一轮是否开启了内核进程对比。
+    bool m_processKernelQuerySucceeded = false;     // 最近一轮内核进程查询是否成功。
+    bool m_processKernelEnumerationComplete = false; // 最近一轮内核进程列表是否完整。
 
     // ======== 进程活动记录面板 ========
     QWidget* m_activityPanelWidget = nullptr;       // m_activityPanelWidget：进程活动图表面板。
