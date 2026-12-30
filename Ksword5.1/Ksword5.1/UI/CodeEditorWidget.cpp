@@ -570,13 +570,10 @@ namespace
 }
 
 // CodeEditorOpenRestoreState：
-// - 作用：工具栏大文件打开在清空正文前保存的旧文档快照；
-// - 调用方式：captureDocumentBeforeOpen 生成，打开取消或失败时 restoreDocumentBeforeOpen 据此恢复；
-// - 撤销记录无法复制，只记录旧文档是否有撤销/重做记录，用于状态栏提示。
+// - 分段载入用独立文档。成功时释放旧文档，失败时换回原文档及其编辑历史。
 struct CodeEditorOpenRestoreState
 {
-    // rawDocumentText：旧文档的原始字符（toRawText），保留不换行空格与行内分隔符，写回后逐字一致。
-    QString rawDocumentText;
+    CodeTextEdit::InactiveDocument inactive; // 载入时持有旧文档，恢复后接收未载完的文档。
     // originalRawText：旧的未编辑原文缓存（保留 CRLF），复制与 text() 依赖它。
     QString originalRawText;
     // originalRawTextActive：旧原文缓存是否有效。
@@ -593,8 +590,7 @@ struct CodeEditorOpenRestoreState
     bool sessionAvailable = false;
     // modified：旧文档是否有未保存的修改。
     bool modified = false;
-    // hadUndoHistory：旧文档是否有撤销或重做记录（清空正文时被 Qt 清除，恢复后无法找回）。
-    bool hadUndoHistory = false;
+
     // cursorAnchor / cursorPosition：旧光标的锚点与位置（含选区）。
     int cursorAnchor = 0;
     int cursorPosition = 0;
@@ -803,10 +799,9 @@ std::shared_ptr<CodeEditorOpenRestoreState> CodeEditorWidget::captureDocumentBef
         return {};
     }
 
-    // 2) 正文用原始字符保存：toPlainText 会把不换行空格与行内分隔符换成 ASCII，写回后不再逐字一致。
+    // 2) 原文缓存独立于 Qt 文档，保留换行和原始字符。
     const QTextDocument* const document = m_editor->document();
     auto state = std::make_shared<CodeEditorOpenRestoreState>();
-    state->rawDocumentText = document->toRawText();
     state->originalRawText = m_originalRawText;
     state->originalRawTextActive = m_originalRawTextActive;
 
@@ -817,9 +812,8 @@ std::shared_ptr<CodeEditorOpenRestoreState> CodeEditorWidget::captureDocumentBef
     state->lineEnding = m_fileLineEnding;
     state->sessionAvailable = m_fileSessionAvailable;
 
-    // 4) 修改标记与撤销记录：撤销记录无法复制，只记录是否存在，用于恢复后的状态提示。
+    // 4) 编辑器换入文档后要恢复原来的修改标记。
     state->modified = document->isModified();
-    state->hadUndoHistory = document->isUndoAvailable() || document->isRedoAvailable();
 
     // 5) 光标选区与滚动位置。
     const QTextCursor cursor = m_editor->textCursor();
@@ -830,7 +824,7 @@ std::shared_ptr<CodeEditorOpenRestoreState> CodeEditorWidget::captureDocumentBef
     return state;
 }
 
-void CodeEditorWidget::restoreDocumentBeforeOpen(const CodeEditorOpenRestoreState& state)
+void CodeEditorWidget::restoreDocumentBeforeOpen(CodeEditorOpenRestoreState& state)
 {
     if (m_destroying || m_editor == nullptr)
     {
@@ -838,15 +832,9 @@ void CodeEditorWidget::restoreDocumentBeforeOpen(const CodeEditorOpenRestoreStat
     }
     const QPointer<CodeEditorWidget> self(this);
 
-    // 1) 整体写回旧正文，替换半载入内容；写入期间按原文写入处理，文本变化回调不清除稍后恢复的原文缓存。
-    const bool previousSettingRawText = m_settingRawText; // previousSettingRawText：写回前的原文写入标记，写回后还原。
-    m_settingRawText = true;
-    m_editor->setPlainText(state.rawDocumentText);
-    if (!self)
-    {
-        return;
-    }
-    m_settingRawText = previousSettingRawText;
+    // 1) 换回原来的文档。重新写入纯文本会清空撤销和重做记录。
+    m_editor->exchangeLoadDocument(state.inactive);
+    if (!self) return;
 
     // 2) 恢复原文缓存与文件会话：之后保存仍按旧路径、旧编码、旧 BOM 与旧换行写回旧文件。
     m_originalRawText = state.originalRawText;
@@ -878,7 +866,9 @@ void CodeEditorWidget::restoreDocumentBeforeOpen(const CodeEditorOpenRestoreStat
     m_editor->verticalScrollBar()->setValue(state.verticalScroll);
     m_editor->horizontalScrollBar()->setValue(state.horizontalScroll);
 
-    // 5) 刷新状态栏：路径、编码、换行、字符数与修改标记。
+    // 5) 切换文档时屏蔽了正文变化通知，手动同步工具栏和查找结果。
+    updateFindHighlights();
+    refreshActionButtonState();
     updateStatusText();
 }
 
@@ -1410,7 +1400,7 @@ void CodeEditorWidget::initializeConnections()
     connect(m_findEdit, &QLineEdit::textChanged, this, &CodeEditorWidget::updateFindHighlights);
     connect(m_matchCaseButton, &QToolButton::toggled, this, &CodeEditorWidget::updateFindHighlights);
     connect(m_wholeWordButton, &QToolButton::toggled, this, &CodeEditorWidget::updateFindHighlights);
-    connect(m_editor->document(), &QTextDocument::modificationChanged, this, [this]() { updateStatusText(); });
+    connect(m_editor, &QPlainTextEdit::modificationChanged, this, [this]() { updateStatusText(); });
     connect(m_newButton, &QToolButton::clicked, this, [this]()
         {
             if (m_readOnlyMode)
@@ -2068,8 +2058,7 @@ void CodeEditorWidget::jumpToInputLine()
 // - 作用：工具栏“打开”与 Ctrl+O 入口；选择文件后载入编辑器。
 // - 处理：小于 2 MiB 的文件沿用原同步流程；更大的文件在后台分块读取与解码，
 //   再分段载入编辑器，底部状态栏显示阶段、百分比与用时，并可取消。
-// - 取消或失败：读取阶段不改动正文；载入阶段在清空正文前保存旧文档快照，取消、载入中断或被程序写入
-//   打断时恢复旧正文、文件路径、编码/换行、修改标记、光标与滚动位置（撤销记录无法恢复，状态栏会说明）。
+// - 取消或失败：读取阶段不改动正文。分段载入被打断时换回旧文档，恢复撤销、重做、文件会话和选区。
 // - 传入/传出：无；结果写入状态栏与文件会话元数据。
 void CodeEditorWidget::openTextFile()
 {
@@ -2228,11 +2217,17 @@ void CodeEditorWidget::openTextFile()
                     return true;
                 }
 
-                // 第三阶段：清空旧内容后分段载入，载入期间编辑器只读；按已插入字符数刷新进度。
-                // 清空会丢掉旧正文、原文缓存与撤销记录：先保存旧文档快照，取消或失败时据此恢复。
-                const std::shared_ptr<CodeEditorOpenRestoreState> restoreState = self->captureDocumentBeforeOpen();
-                self->m_editor->clear();
+                // 第三阶段：保留旧文档，在空白文档中分段载入。取消时可换回原来的编辑历史。
+                const auto restoreState = self->captureDocumentBeforeOpen();
+                if (!restoreState)
+                {
+                    settle(QStringLiteral("打开失败：无法读取文件。"));
+                    return true;
+                }
+                self->m_editor->exchangeLoadDocument(restoreState->inactive);
                 if (!self) return true;
+                self->m_originalRawTextActive = false;
+                self->m_originalRawText.clear();
                 const qint64 totalCharacters = static_cast<qint64>(decoded.text.size());
                 if (stripGuard)
                 {
@@ -2273,39 +2268,11 @@ void CodeEditorWidget::openTextFile()
                             return;
                         }
 
-                        // 取消或失败且没有快照（只在编辑器缺失时发生）：移除半载入内容并清除文件路径，避免误存到原文件。
-                        if (restoreState == nullptr)
-                        {
-                            self->m_editor->clear();
-                            if (!self) return;
-                            self->m_currentFilePath.clear();
-                            self->resetFileSessionMetadata();
-                            self->updateStatusText();
-                            settle(*canceled ? QStringLiteral("打开已取消。") : QStringLiteral("打开失败：无法读取文件。"));
-                            return;
-                        }
-
-                        // 取消或失败：按快照整体恢复旧正文、文件路径、编码/换行、修改标记、光标与滚动位置，
-                        // 半载入内容不会残留，之后保存仍写回旧文件。
                         self->restoreDocumentBeforeOpen(*restoreState);
                         if (!self) return;
-
-                        // 状态文字：清空正文时撤销记录已被清除，旧文档原有撤销记录时一并说明。
-                        const bool undoLost = restoreState->hadUndoHistory; // undoLost：旧文档的撤销记录是否已丢失。
-                        QString statusSource; // statusSource：收尾时写入状态栏的中文原文。
-                        if (*canceled)
-                        {
-                            statusSource = undoLost
-                                ? QStringLiteral("打开已取消，已恢复原内容；撤销记录已清空。")
-                                : QStringLiteral("打开已取消，已恢复原内容。");
-                        }
-                        else
-                        {
-                            statusSource = undoLost
-                                ? QStringLiteral("打开失败：载入中断，已恢复原内容；撤销记录已清空。")
-                                : QStringLiteral("打开失败：载入中断，已恢复原内容。");
-                        }
-                        settle(statusSource);
+                        settle(*canceled
+                            ? QStringLiteral("打开已取消，已恢复原内容。")
+                            : QStringLiteral("打开失败：载入中断，已恢复原内容。"));
                     });
                 if (!self) return true;
                 if (accepted)

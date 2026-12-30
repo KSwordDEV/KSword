@@ -18,7 +18,7 @@
 #include <cstdint>
 #include <string>
 
-void MainWindow::focusRegistryDockAtPath(const QString& registryPath)
+void MainWindow::focusRegistryDockAtPath(const QString& registryPath, const int viewBits)
 {
     // normalizedPath：去掉首尾空白的目标键路径，根键写法由注册表页自己归一化。
     const QString normalizedPath = registryPath.trimmed();
@@ -37,7 +37,7 @@ void MainWindow::focusRegistryDockAtPath(const QString& registryPath)
     activateDockForSearchNavigation(m_dockRegistry);
     if (m_registryWidget != nullptr)
     {
-        m_registryWidget->focusRegistryPath(normalizedPath);
+        m_registryWidget->focusRegistryPath(normalizedPath, viewBits);
     }
 }
 

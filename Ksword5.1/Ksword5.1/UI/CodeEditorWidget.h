@@ -19,7 +19,7 @@
 #include <memory>
 
 struct CodeEditorReadOnlyViewState;
-// CodeEditorOpenRestoreState：工具栏大文件打开清空正文前保存的旧文档快照，定义在 CodeEditorWidget.cpp。
+// CodeEditorOpenRestoreState：工具栏大文件打开期间保留的原文档与会话，定义在 CodeEditorWidget.cpp。
 struct CodeEditorOpenRestoreState;
 
 class QComboBox;
@@ -275,8 +275,7 @@ private:
     void cancelRawTextTransfer();
 
     // captureDocumentBeforeOpen：
-    // - 工具栏大文件打开在清空正文前调用，保存旧正文原始字符、原文缓存、文件路径、编码/BOM/换行、
-    //   修改标记、是否有撤销记录、光标选区与滚动位置；
+    // - 保存文件会话和选区，调用方在分段载入前把原文档连同撤销、重做历史换出。
     // - 调用方式：auto state = captureDocumentBeforeOpen();
     // - 返回：快照对象，取消或失败时交给 restoreDocumentBeforeOpen；编辑器不存在时返回空指针。
     std::shared_ptr<CodeEditorOpenRestoreState> captureDocumentBeforeOpen() const;
@@ -284,10 +283,10 @@ private:
     // restoreDocumentBeforeOpen：
     // - 大文件打开取消或失败时调用：用快照整体替换半载入内容，并恢复文件路径、编码/BOM/换行、
     //   原文缓存、修改标记、光标选区与滚动位置，只读状态按外壳当前设置同步；
-    // - 清空正文时 Qt 已清除撤销记录，恢复后撤销记录为空；
+    // - 原文档由快照移交回编辑器，快照改为持有未完成的载入文档。
     // - 调用方式：restoreDocumentBeforeOpen(*state);
     // 入参 state：captureDocumentBeforeOpen 返回的快照；无返回值。
-    void restoreDocumentBeforeOpen(const CodeEditorOpenRestoreState& state);
+    void restoreDocumentBeforeOpen(CodeEditorOpenRestoreState& state);
 
     // stopLargeFileOpenBeforeWrite：
     // - 程序写入正文前调用；工具栏大文件打开正处于“载入编辑器”阶段时，按失败停止分段载入，

@@ -113,7 +113,7 @@ namespace ks::ui
     // - 严重度相同时按显示文字比较，让同一判定的行排在一起；
     // - 任一侧没有排序键时退回 QTableWidgetItem 的默认比较。
     // ============================================================
-    class VerdictTableItem final : public QTableWidgetItem
+    class VerdictTableItem : public QTableWidgetItem
     {
     public:
         // 默认构造：文字为空的单元格，类型沿用 QTableWidgetItem::Type。
