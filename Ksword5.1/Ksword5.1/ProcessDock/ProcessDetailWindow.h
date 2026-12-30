@@ -67,6 +67,8 @@ class MemoryDock;
 class NetworkDock;
 class ProcessNetworkPage;
 class OtherDock;
+// ThreadStackTarget：线程调用栈目标，定义在 ThreadStackWindow.h；buildThreadStackTarget 只在声明里用到，前置声明即可。
+struct ThreadStackTarget;
 namespace ks::ui { class MetricAreaWindow; }
 
 class ProcessDetailWindow final : public QWidget
@@ -571,6 +573,13 @@ private:
     // 参数：openDetails 为真时进入独立线程详情，否则直接打开栈。
     // 返回：无。
     void openSelectedThreadStackWindow(bool openDetails = false);
+    // buildThreadStackTarget 作用：
+    // - 用线程页一行缓存数据和本窗口绑定的进程快照构造调用栈目标；
+    // - “查看调用栈”、线程详情和右键“内核转储调用栈”共用，保证几个入口的目标一致。
+    // 调用方式：openSelectedThreadStackWindow 和线程表右键菜单在打开窗口前调用。
+    // 参数 threadItem：线程页缓存中的一行线程数据。
+    // 返回：填好 PID/TID/创建时间/栈边界等字段的 ThreadStackTarget。
+    ThreadStackTarget buildThreadStackTarget(const ThreadInspectItem& threadItem) const;
     // resolveSelectedThreadModulePathForUpload 作用：
     // - 输入为线程表当前行；
     // - 处理时读取 ThreadInspectItem 的 start/win32Start 地址，并在模块缓存中查找所属模块路径；

@@ -23,6 +23,13 @@ namespace ks::ui
     // - 返回：是否已排队跳转请求。
     bool RequestOpenFileDetailByPath(const QString& filePath);
 
+    // RequestOpenFileInScanner：
+    // - 作用：置顶“杂项”Dock，切到“扫描器”子页并把文件路径填进扫描器；
+    // - 只预填路径，用户点“扫描”后才开始分析；扫描器正忙时由扫描器弹窗说明；
+    // - 入参 filePath：本地文件完整路径；空路径直接返回 false；
+    // - 返回：是否已排队跳转请求。
+    bool RequestOpenFileInScanner(const QString& filePath);
+
     // RequestFocusRegistryPath：
     // - 作用：置顶 KSword 自己的“注册表”Dock 并定位到指定键；
     // - 入参 registryPath：注册表键路径，接受 HKEY_LOCAL_MACHINE\... 与 HKLM\... 两种写法；

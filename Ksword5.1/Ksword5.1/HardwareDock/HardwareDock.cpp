@@ -60,6 +60,7 @@
 #include <QHeaderView>
 #include <QIcon>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -4752,7 +4753,14 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
 {
     QWidget* const eventWidget = qobject_cast<QWidget*>(watchedObject);
     if (eventWidget == this && eventObject != nullptr && eventObject->type() == QEvent::LanguageChange)
-        QTimer::singleShot(0, this, [this]() { refreshArchivedNavigationTexts(); });
+    {
+        // 切换语言后刷新归档导航文字，并按新语言重写“打开悬浮窗”按钮的悬停释义。
+        QTimer::singleShot(0, this, [this]()
+        {
+            refreshArchivedNavigationTexts();
+            syncUtilizationFloatingButtonState();
+        });
+    }
     // 全局 palette 传播尚在遍历子树时只排队，主题完成后统一刷新性能图和浮窗快照。
     if (eventObject != nullptr
         && (eventObject->type() == QEvent::ApplicationPaletteChange
@@ -4770,11 +4778,8 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
         if (eventObject->type() == QEvent::Close && eventWidget == floatingWindow)
         {
             if (m_utilizationFollowTarget != nullptr && m_utilizationFollowClickThrough) return true;
-            QTimer::singleShot(0, this, [this]()
-            {
-                if (m_utilizationFollowTarget != nullptr) stopUtilizationFollow(false, true);
-                else restoreUtilizationFloatingWindow();
-            });
+            // 关闭会删除浮窗，排到浮窗自身事件处理结束后再执行。
+            QTimer::singleShot(0, this, [this]() { closeUtilizationFloatingFromWindow(); });
             return true;
         }
         if (eventObject->type() == QEvent::KeyPress)
@@ -4783,11 +4788,8 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
             if (keyEvent->key() == Qt::Key_Escape)
             {
                 if (m_utilizationFollowTarget != nullptr && m_utilizationFollowClickThrough) return true;
-                QTimer::singleShot(0, this, [this]()
-                {
-                    if (m_utilizationFollowTarget != nullptr) stopUtilizationFollow(false, true);
-                    else restoreUtilizationFloatingWindow();
-                });
+                // Esc 与右键“关闭悬浮窗”共用同一收回函数，同样延后到事件处理结束。
+                QTimer::singleShot(0, this, [this]() { closeUtilizationFloatingFromWindow(); });
                 return true;
             }
             if (keyEvent->modifiers() & Qt::ControlModifier)
@@ -4796,30 +4798,24 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
                 const int key = keyEvent->key();
                 const bool plus = key == Qt::Key_Plus || key == Qt::Key_Equal;
                 const bool minus = key == Qt::Key_Minus || key == Qt::Key_Underscore;
+                // 快捷键与右键菜单调用同一组调节函数：
+                // Ctrl+0 重置；Ctrl+=/- 缩放 ±10%；Ctrl+Shift+=/- 背景透明度（= 更透明，- 更不透明）。
                 if (key == Qt::Key_0 && !shift)
                 {
-                    m_utilizationFloatingScalePercent = 100;
-                    m_utilizationFloatingBackgroundOpacityPercent = 100;
-                    resizeUtilizationFloatingWindow();
-                    applyUtilizationFloatingTheme();
-                    m_utilizationPreferencesSaveTimer->start();
+                    resetUtilizationFloatingScaleAndOpacity();
                     return true;
                 }
                 if (plus || minus)
                 {
                     if (shift)
                     {
-                        m_utilizationFloatingBackgroundOpacityPercent = std::clamp(
-                            m_utilizationFloatingBackgroundOpacityPercent + (plus ? -5 : 5), 0, 100);
-                        applyUtilizationFloatingTheme();
+                        setUtilizationFloatingBackgroundOpacity(
+                            m_utilizationFloatingBackgroundOpacityPercent + (plus ? -5 : 5));
                     }
                     else
                     {
-                        m_utilizationFloatingScalePercent = std::clamp(
-                            m_utilizationFloatingScalePercent + (plus ? 10 : -10), 25, 300);
-                        resizeUtilizationFloatingWindow();
+                        stepUtilizationFloatingScale(plus ? 10 : -10);
                     }
-                    m_utilizationPreferencesSaveTimer->start();
                     return true;
                 }
             }
@@ -4833,19 +4829,16 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
                 const int delta = wheelDelta.y() != 0 ? wheelDelta.y() : wheelDelta.x();
                 if (delta != 0)
                 {
+                    // 滚轮与快捷键、右键菜单共用同一组调节函数：向上滚动放大 / 背景更不透明。
                     if (wheelEvent->modifiers() & Qt::ShiftModifier)
                     {
-                        m_utilizationFloatingBackgroundOpacityPercent = std::clamp(
-                            m_utilizationFloatingBackgroundOpacityPercent + (delta > 0 ? 5 : -5), 0, 100);
-                        applyUtilizationFloatingTheme();
+                        setUtilizationFloatingBackgroundOpacity(
+                            m_utilizationFloatingBackgroundOpacityPercent + (delta > 0 ? 5 : -5));
                     }
                     else
                     {
-                        m_utilizationFloatingScalePercent = std::clamp(
-                            m_utilizationFloatingScalePercent + (delta > 0 ? 10 : -10), 25, 300);
-                        resizeUtilizationFloatingWindow();
+                        stepUtilizationFloatingScale(delta > 0 ? 10 : -10);
                     }
-                    m_utilizationPreferencesSaveTimer->start();
                 }
                 return true;
             }
@@ -4855,14 +4848,20 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
             const auto* contextEvent = static_cast<QContextMenuEvent*>(eventObject);
             QMenu menu(floatingWindow);
             const QPalette menuPalette = floatingWindow->palette();
-            menu.setPalette(menuPalette);
-            menu.setStyleSheet(QStringLiteral(
+            // menuStyle 用途：按浮窗自身配色生成不透明菜单样式（背景、文字、选中、禁用、分隔线）。
+            // 主菜单与“背景透明度”子菜单共用，浮窗单独切换深浅色时菜单仍然可读。
+            const QString menuStyle = QStringLiteral(
                 "QMenu{color:%1;background-color:%2;border:1px solid %3;}"
-                "QMenu::item:selected{color:%1;background-color:%4;}")
+                "QMenu::item:selected{color:%1;background-color:%4;}"
+                "QMenu::item:disabled{color:%5;background-color:transparent;}"
+                "QMenu::separator{height:1px;background-color:%3;margin:2px 6px;}")
                 .arg(menuPalette.color(QPalette::Text).name(QColor::HexRgb),
                     menuPalette.color(QPalette::Window).name(QColor::HexRgb),
                     menuPalette.color(QPalette::Mid).name(QColor::HexRgb),
-                    menuPalette.color(QPalette::AlternateBase).name(QColor::HexRgb)));
+                    menuPalette.color(QPalette::AlternateBase).name(QColor::HexRgb),
+                    menuPalette.color(QPalette::PlaceholderText).name(QColor::HexRgb));
+            menu.setPalette(menuPalette);
+            menu.setStyleSheet(menuStyle);
             QAction* const topMostAction = menu.addAction(ks::i18n::contextText(
                 QStringLiteral("hardware.utilization.floating.top_most"), QStringLiteral("置顶")));
             topMostAction->setCheckable(true);
@@ -4906,9 +4905,104 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
                     &HardwareDock::setUtilizationFollowClickThrough);
                 QAction* const detachAction = menu.addAction(ks::i18n::contextText(
                     QStringLiteral("hardware.utilization.floating.stop_follow"), QStringLiteral("取消跟随")));
-                connect(detachAction, &QAction::triggered, this,
-                    [this]() { stopUtilizationFollow(false, true); });
+                connect(detachAction, &QAction::triggered, this, [this]()
+                {
+                    // 取消跟随会收回并删除浮窗，而菜单是浮窗的栈上子对象、此刻仍在 exec 中；
+                    // 同步删除会让菜单被析构两次，必须等菜单结束后再执行。
+                    QTimer::singleShot(0, this, [this]() { stopUtilizationFollow(false, true); });
+                });
             }
+
+            // ---- 大小与背景透明度：每项调用与浮窗快捷键相同的调节函数，并在菜单里显示对应按键 ----
+            menu.addSeparator();
+            // showShortcut 用途：只在菜单项右侧显示浮窗现有的按键（与上方 KeyPress 处理一致），不登记新的快捷键。
+            // QMenu 会把文字里 Tab 之后的部分画在快捷键列；不调用 setShortcut，避免在
+            // ShortcutRegistry 之外再产生一组绑定。
+            // 调用方式：showShortcut(动作, 按键序列)；无返回值。
+            const auto showShortcut = [](QAction* action, const QKeySequence& sequence)
+            {
+                action->setText(action->text()
+                    + QLatin1Char('\t')
+                    + sequence.toString(QKeySequence::NativeText));
+            };
+            QAction* const zoomInAction = menu.addAction(ks::i18n::contextText(
+                QStringLiteral("hardware.utilization.floating.zoom_in"), QStringLiteral("放大")));
+            showShortcut(zoomInAction, QKeySequence(Qt::CTRL | Qt::Key_Equal));
+            // 已到 300% 上限时禁用，避免点了没有反应。
+            zoomInAction->setEnabled(m_utilizationFloatingScalePercent < 300);
+            connect(zoomInAction, &QAction::triggered, this, [this]() { stepUtilizationFloatingScale(10); });
+            QAction* const zoomOutAction = menu.addAction(ks::i18n::contextText(
+                QStringLiteral("hardware.utilization.floating.zoom_out"), QStringLiteral("缩小")));
+            showShortcut(zoomOutAction, QKeySequence(Qt::CTRL | Qt::Key_Minus));
+            // 已到 25% 下限时禁用。
+            zoomOutAction->setEnabled(m_utilizationFloatingScalePercent > 25);
+            connect(zoomOutAction, &QAction::triggered, this, [this]() { stepUtilizationFloatingScale(-10); });
+            // Ctrl+0 同时恢复大小和背景透明度，菜单文字如实写出两项。
+            QAction* const resetAction = menu.addAction(ks::i18n::contextText(
+                QStringLiteral("hardware.utilization.floating.reset_size_opacity"), QStringLiteral("重置大小和透明度")));
+            showShortcut(resetAction, QKeySequence(Qt::CTRL | Qt::Key_0));
+            connect(resetAction, &QAction::triggered, this, [this]() { resetUtilizationFloatingScaleAndOpacity(); });
+
+            // opacityMenu 用途：“背景透明度”子菜单。档位按透明度显示（0% 即不透明），
+            // 内部换算成背景不透明度保存；只影响浮窗底色，图表和文字保持原样。
+            QMenu* const opacityMenu = menu.addMenu(ks::i18n::contextText(
+                QStringLiteral("hardware.utilization.floating.background_transparency"), QStringLiteral("背景透明度")));
+            opacityMenu->setPalette(menuPalette);
+            opacityMenu->setStyleSheet(menuStyle);
+            QAction* const moreTransparentAction = opacityMenu->addAction(ks::i18n::contextText(
+                QStringLiteral("hardware.utilization.floating.more_transparent"), QStringLiteral("更透明")));
+            showShortcut(moreTransparentAction, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Equal));
+            moreTransparentAction->setEnabled(m_utilizationFloatingBackgroundOpacityPercent > 0);
+            connect(moreTransparentAction, &QAction::triggered, this, [this]()
+            {
+                setUtilizationFloatingBackgroundOpacity(m_utilizationFloatingBackgroundOpacityPercent - 5);
+            });
+            QAction* const lessTransparentAction = opacityMenu->addAction(ks::i18n::contextText(
+                QStringLiteral("hardware.utilization.floating.less_transparent"), QStringLiteral("更不透明")));
+            showShortcut(lessTransparentAction, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Minus));
+            lessTransparentAction->setEnabled(m_utilizationFloatingBackgroundOpacityPercent < 100);
+            connect(lessTransparentAction, &QAction::triggered, this, [this]()
+            {
+                setUtilizationFloatingBackgroundOpacity(m_utilizationFloatingBackgroundOpacityPercent + 5);
+            });
+            opacityMenu->addSeparator();
+            // transparencyLevels 用途：常用透明度档位，覆盖现有 0~100 的完整调节范围。
+            constexpr std::array<int, 5> transparencyLevels{ 0, 25, 50, 75, 100 };
+            for (const int transparencyPercent : transparencyLevels)
+            {
+                // levelText 用途：两端档位写成文字，中间档位直接显示百分比。
+                QString levelText = QStringLiteral("%1%").arg(transparencyPercent);
+                if (transparencyPercent == 0)
+                {
+                    levelText = ks::i18n::contextText(
+                        QStringLiteral("hardware.utilization.floating.opaque"), QStringLiteral("不透明"));
+                }
+                else if (transparencyPercent == 100)
+                {
+                    levelText = ks::i18n::contextText(
+                        QStringLiteral("hardware.utilization.floating.fully_transparent"), QStringLiteral("全透明"));
+                }
+                // targetOpacity 用途：该档位换算后的背景不透明度（透明度 25% = 不透明度 75%）。
+                const int targetOpacity = 100 - transparencyPercent;
+                QAction* const levelAction = opacityMenu->addAction(levelText);
+                levelAction->setCheckable(true);
+                levelAction->setChecked(m_utilizationFloatingBackgroundOpacityPercent == targetOpacity);
+                connect(levelAction, &QAction::triggered, this, [this, targetOpacity]()
+                {
+                    setUtilizationFloatingBackgroundOpacity(targetOpacity);
+                });
+            }
+
+            // ---- 关闭：与 Esc 相同，跟随中先取消跟随再收回到主界面 ----
+            menu.addSeparator();
+            QAction* const closeAction = menu.addAction(ks::i18n::contextText(
+                QStringLiteral("hardware.utilization.floating.close"), QStringLiteral("关闭悬浮窗")));
+            showShortcut(closeAction, QKeySequence(Qt::Key_Escape));
+            connect(closeAction, &QAction::triggered, this, [this]()
+            {
+                // 菜单此刻仍挂在浮窗下运行，收回会删除浮窗，必须等菜单结束后再执行。
+                QTimer::singleShot(0, this, [this]() { closeUtilizationFloatingFromWindow(); });
+            });
             menu.exec(contextEvent->globalPos());
             return true;
         }
@@ -4917,17 +5011,8 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
             const auto* mouseEvent = static_cast<QMouseEvent*>(eventObject);
             if (mouseEvent->button() == Qt::LeftButton)
             {
-                QTimer::singleShot(0, this, [this]()
-                {
-                    if (m_utilizationFollowTarget != nullptr)
-                    {
-                        stopUtilizationFollow(false, true);
-                    }
-                    else
-                    {
-                        restoreUtilizationFloatingWindow();
-                    }
-                });
+                // 在浮窗上双击与 Esc、右键“关闭悬浮窗”相同，延后到事件处理结束再收回。
+                QTimer::singleShot(0, this, [this]() { closeUtilizationFloatingFromWindow(); });
                 return true;
             }
         }
@@ -5059,11 +5144,8 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
                     || (m_utilizationFollowMirror != nullptr
                         && m_utilizationFollowMirror->isAncestorOf(eventWidget))))
             {
-                if (m_utilizationFollowTarget != nullptr)
-                {
-                    stopUtilizationFollow(m_utilizationFollowClickThrough, true);
-                }
-                else openUtilizationFloatingWindow(true);
+                // 双击左侧列表：与页头按钮共用同一切换函数，未打开时浮出整列卡片。
+                toggleUtilizationFloatingFromPage(true);
                 return true;
             }
             QWidget* const detailPage = m_utilizationDetailStack != nullptr
@@ -5071,11 +5153,8 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
             if (detailPage != nullptr
                 && (eventWidget == detailPage || detailPage->isAncestorOf(eventWidget)))
             {
-                if (m_utilizationFollowTarget != nullptr)
-                {
-                    stopUtilizationFollow(m_utilizationFollowClickThrough, true);
-                }
-                else openUtilizationFloatingWindow(false);
+                // 双击右侧图表：与页头“打开悬浮窗”按钮完全相同。
+                toggleUtilizationFloatingFromPage(false);
                 return true;
             }
         }
@@ -5646,6 +5725,28 @@ void HardwareDock::initializeUtilizationTab()
     m_utilizationLayout->setContentsMargins(4, 4, 4, 4);
     m_utilizationLayout->setSpacing(6);
 
+    // 页头工具行：目前只放“打开悬浮窗”图标按钮，靠右对齐。
+    // 按钮挂在页根而非详情页里，浮窗借走详情页或左侧列表时按钮不会被带进浮窗。
+    QHBoxLayout* const utilizationToolLayout = new QHBoxLayout();
+    utilizationToolLayout->setContentsMargins(0, 0, 0, 0);
+    utilizationToolLayout->addStretch(1);
+    m_utilizationFloatingButton = new QPushButton(m_utilizationPage);
+    m_utilizationFloatingButton->setIcon(QIcon(QStringLiteral(":/Icon/titlebar_restore.svg")));
+    // 可选中：浮窗打开（含跟随窗口）时保持选中态，收回后恢复普通态，由 syncUtilizationFloatingButtonState 维护。
+    m_utilizationFloatingButton->setCheckable(true);
+    KswordTheme::ApplyCompactIconButtonMetrics(m_utilizationFloatingButton.data());
+    ks::ui::ApplyFlatButtonTheme(m_utilizationFloatingButton.data(),
+        ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
+    utilizationToolLayout->addWidget(m_utilizationFloatingButton.data(), 0);
+    ks::ui::NormalizeToolbarRow(utilizationToolLayout);
+    m_utilizationLayout->addLayout(utilizationToolLayout, 0);
+    // 点击与双击右侧图表走同一个切换函数：未打开时打开，已打开或跟随中按原规则收回。
+    connect(m_utilizationFloatingButton.data(), &QPushButton::clicked, this, [this]()
+    {
+        toggleUtilizationFloatingFromPage(false);
+    });
+    syncUtilizationFloatingButtonState();
+
     // 任务管理器风格布局：
     // - 左侧为性能导航卡片列表；
     // - 右侧为详情页堆栈，随左侧选中项切换。
@@ -6109,6 +6210,8 @@ void HardwareDock::openUtilizationFloatingWindow(const bool sidebarMode)
                     QStringLiteral("置顶窗口不可跟随")));
         }
     }
+    // 浮窗已打开（可能已自动恢复跟随），同步页头按钮的选中态与释义。
+    syncUtilizationFloatingButtonState();
 }
 
 void HardwareDock::beginUtilizationWindowPick()
@@ -6295,6 +6398,8 @@ void HardwareDock::attachUtilizationWindow(void* targetWindow, const bool restor
     m_utilizationFollowTimer->start();
     synchronizeUtilizationFollow();
     m_utilizationPreferencesSaveTimer->start();
+    // 进入跟随后主窗口重新显示，按钮释义改为“取消跟随”对应的说法。
+    syncUtilizationFloatingButtonState();
 }
 
 void HardwareDock::clearUtilizationFollowHooks()
@@ -6336,6 +6441,8 @@ void HardwareDock::setUtilizationFollowClickThrough(const bool enabled)
     ::SetWindowPos(handle, nullptr, 0, 0, 0, 0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     m_utilizationPreferencesSaveTimer->start();
+    // 点击穿透决定页头按钮点下后是“改为普通悬浮窗”还是“直接收回”，释义随之更新。
+    syncUtilizationFloatingButtonState();
 }
 
 void HardwareDock::synchronizeUtilizationFollow()
@@ -6468,6 +6575,8 @@ void HardwareDock::stopUtilizationFollow(const bool showNormalCard, const bool c
     {
         restoreUtilizationFloatingWindow();
     }
+    // 跟随已结束（改为普通浮窗或已收回），同步页头按钮状态。
+    syncUtilizationFloatingButtonState();
 }
 
 void HardwareDock::restoreUtilizationFloatingWindow()
@@ -6572,6 +6681,8 @@ void HardwareDock::restoreUtilizationFloatingWindow()
         mainWindow->activateWindow();
     }
     scheduleUtilizationLayoutRefresh();
+    // 浮窗已收回，页头按钮恢复普通态。
+    syncUtilizationFloatingButtonState();
 }
 
 void HardwareDock::resizeUtilizationFloatingWindow()
@@ -6613,6 +6724,135 @@ void HardwareDock::captureUtilizationFloatingScale()
         qRound(std::min(widthRatio, heightRatio) * 100.0), 25, 300);
     applyUtilizationFloatingContentScale();
     m_utilizationPreferencesSaveTimer->start();
+}
+
+// toggleUtilizationFloatingFromPage 作用：
+// - 输入：sidebarMode=true 浮出左侧整列卡片，false 浮出右侧当前图表；
+// - 处理：页内双击与页头“打开悬浮窗”按钮共用的切换入口：
+//   跟随中按原双击规则取消跟随（开启点击穿透时改为普通浮窗，否则直接收回），
+//   独立浮动中收回到主界面，未打开时打开；
+// - 返回：无返回值，结束时同步页头按钮。
+void HardwareDock::toggleUtilizationFloatingFromPage(const bool sidebarMode)
+{
+    if (m_utilizationFollowTarget != nullptr)
+    {
+        stopUtilizationFollow(m_utilizationFollowClickThrough, true);
+    }
+    else if (m_utilizationFloatingMode != UtilizationFloatingMode::None)
+    {
+        // 独立浮动时主窗口通常已隐藏；若主窗口被重新唤出，按钮点下即收回浮窗。
+        restoreUtilizationFloatingWindow();
+    }
+    else
+    {
+        openUtilizationFloatingWindow(sidebarMode);
+    }
+    // 打开可能因页面尚未就绪而直接返回，这里按真实状态再同步一次按钮。
+    syncUtilizationFloatingButtonState();
+}
+
+// closeUtilizationFloatingFromWindow 作用：
+// - 输入：无，读取当前跟随目标；
+// - 处理：浮窗 Esc、关闭事件、浮窗双击和右键“关闭悬浮窗”共用；
+//   跟随中先取消跟随（该路径内部会收回浮窗），否则直接收回到主界面；
+// - 返回：无返回值。会删除浮窗，处在浮窗自身事件里的调用方必须先用 QTimer::singleShot 延后。
+void HardwareDock::closeUtilizationFloatingFromWindow()
+{
+    if (m_utilizationFollowTarget != nullptr)
+    {
+        stopUtilizationFollow(false, true);
+    }
+    else
+    {
+        restoreUtilizationFloatingWindow();
+    }
+}
+
+// stepUtilizationFloatingScale 作用：
+// - 输入：deltaPercent 缩放增量（百分点，正数放大、负数缩小）；
+// - 处理：Ctrl+=/Ctrl+-、Ctrl+滚轮与右键“放大/缩小”共用；限制在 25%~300%，
+//   按新比例重设浮窗尺寸，并排队保存到外观偏好；
+// - 返回：无返回值，浮窗不存在时 resizeUtilizationFloatingWindow 内部直接返回。
+void HardwareDock::stepUtilizationFloatingScale(const int deltaPercent)
+{
+    m_utilizationFloatingScalePercent = std::clamp(
+        m_utilizationFloatingScalePercent + deltaPercent, 25, 300);
+    resizeUtilizationFloatingWindow();
+    m_utilizationPreferencesSaveTimer->start();
+}
+
+// setUtilizationFloatingBackgroundOpacity 作用：
+// - 输入：opacityPercent 背景不透明度（0=背景全透明，100=不透明），超出范围会被限制；
+// - 处理：Ctrl+Shift+=/-、Ctrl+Shift+滚轮与右键“背景透明度”共用；只改浮窗底色透明度，
+//   重新应用浮窗主题，并排队保存到外观偏好；
+// - 返回：无返回值。
+void HardwareDock::setUtilizationFloatingBackgroundOpacity(const int opacityPercent)
+{
+    m_utilizationFloatingBackgroundOpacityPercent = std::clamp(opacityPercent, 0, 100);
+    applyUtilizationFloatingTheme();
+    m_utilizationPreferencesSaveTimer->start();
+}
+
+// resetUtilizationFloatingScaleAndOpacity 作用：
+// - 输入：无；
+// - 处理：Ctrl+0 与右键“重置大小和透明度”共用；缩放与背景不透明度都恢复为 100%，
+//   先按新比例重设尺寸，再重新应用主题，最后排队保存偏好（顺序与原快捷键处理一致）；
+// - 返回：无返回值。
+void HardwareDock::resetUtilizationFloatingScaleAndOpacity()
+{
+    m_utilizationFloatingScalePercent = 100;
+    m_utilizationFloatingBackgroundOpacityPercent = 100;
+    resizeUtilizationFloatingWindow();
+    applyUtilizationFloatingTheme();
+    m_utilizationPreferencesSaveTimer->start();
+}
+
+// syncUtilizationFloatingButtonState 作用：
+// - 输入：无，读取浮窗模式、跟随目标和点击穿透状态；
+// - 处理：浮窗打开（独立浮动或跟随窗口）时按钮保持选中，收回后恢复普通态；
+//   悬停释义按“点下后会发生什么”改写；状态未变时不重复写入；
+// - 返回：无返回值，按钮尚未创建或已销毁时直接返回。
+void HardwareDock::syncUtilizationFloatingButtonState()
+{
+    // button 用途：页头“打开悬浮窗”按钮；QPointer 保证页面销毁后不会访问悬空指针。
+    QPushButton* const button = m_utilizationFloatingButton.data();
+    if (button == nullptr)
+    {
+        return;
+    }
+
+    // floatingActive 用途：浮窗是否存在（独立浮动与跟随窗口都算打开）。
+    const bool floatingActive = m_utilizationFloatingMode != UtilizationFloatingMode::None;
+    // toolTipText 用途：与 toggleUtilizationFloatingFromPage 的三种分支一一对应的悬停释义。
+    QString toolTipText;
+    if (!floatingActive)
+    {
+        toolTipText = ks::i18n::contextText(
+            QStringLiteral("hardware.utilization.floating.open_tooltip"),
+            QStringLiteral("打开悬浮窗显示当前图表。也可以双击图表或左侧列表打开"));
+    }
+    else if (m_utilizationFollowTarget != nullptr && m_utilizationFollowClickThrough)
+    {
+        toolTipText = ks::i18n::contextText(
+            QStringLiteral("hardware.utilization.floating.unfollow_tooltip"),
+            QStringLiteral("停止跟随，改为普通悬浮窗"));
+    }
+    else
+    {
+        toolTipText = ks::i18n::contextText(
+            QStringLiteral("hardware.utilization.floating.close_tooltip"),
+            QStringLiteral("关闭悬浮窗，内容回到此页"));
+    }
+
+    // 按钮只在 clicked 上连接业务，这里改选中态不会再次触发切换。
+    if (button->isChecked() != floatingActive)
+    {
+        button->setChecked(floatingActive);
+    }
+    if (button->toolTip() != toolTipText)
+    {
+        button->setToolTip(toolTipText);
+    }
 }
 
 void HardwareDock::applyUtilizationFloatingContentScale(const bool forceRestyle)

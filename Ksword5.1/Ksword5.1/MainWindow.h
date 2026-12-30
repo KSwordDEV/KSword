@@ -183,6 +183,14 @@ public slots:
     // 入参 filePath：目标文件或目录路径。
     void openFileUnlockerDockByPath(const QString& filePath);
 
+    // openFileInScanner 作用：
+    // - 置顶“杂项”Dock，切到“扫描器”子页并把文件路径填进扫描器；
+    // - 只预填路径，用户点“扫描”后才开始分析；扫描器正忙时由扫描器弹窗说明并保持原路径；
+    // - 供文件页右键“用扫描器分析”经 UI/MainWindowNavigation.h 的 RequestOpenFileInScanner 排队调用；
+    // - 实现见 MainWindow.cpp，与 openMinidumpDockWithFile 相邻，复用 activateMiscDockForMergedTab。
+    // 入参 filePath：目标文件完整路径；空路径直接忽略。
+    void openFileInScanner(const QString& filePath);
+
     // ---------- 结果跳转入口（实现见 MainWindow.ResultNavigation.cpp） ----------
     // 页面通过 UI/MainWindowNavigation.h 按名字排队调用下面四个槽，不需要包含本头文件。
 

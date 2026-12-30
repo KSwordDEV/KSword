@@ -71,6 +71,28 @@ namespace ks::ui
             });
     }
 
+    // RequestOpenFileInScanner：见头文件说明。
+    bool RequestOpenFileInScanner(const QString& filePath)
+    {
+        // normalizedPath：去掉首尾空白后的文件路径；空路径没有可交给扫描器的目标。
+        const QString normalizedPath = filePath.trimmed();
+        if (normalizedPath.isEmpty())
+        {
+            return false;
+        }
+
+        // 排队调用：右键菜单关闭后再切 Dock，避免菜单所在的视图在切页过程中被访问。
+        return invokeOnMainWindow("openFileInScanner",
+            [&normalizedPath](QWidget* candidate)
+            {
+                return QMetaObject::invokeMethod(
+                    candidate,
+                    "openFileInScanner",
+                    Qt::QueuedConnection,
+                    Q_ARG(QString, normalizedPath));
+            });
+    }
+
     // RequestFocusRegistryPath：见头文件说明。
     bool RequestFocusRegistryPath(const QString& registryPath)
     {

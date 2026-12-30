@@ -474,6 +474,45 @@ private:
     void stopUtilizationFollow(bool showNormalCard, bool clearSavedTarget);
     void setUtilizationFollowClickThrough(bool enabled);
     void clearUtilizationFollowHooks();
+
+    // toggleUtilizationFloatingFromPage 作用：
+    // - 输入：sidebarMode=true 浮出左侧整列卡片，false 浮出右侧当前图表；
+    // - 处理：页内双击与页头“打开悬浮窗”按钮共用；未打开时打开，跟随中按原双击规则
+    //   取消跟随，独立浮动中收回到主界面；
+    // - 返回：无返回值，结束时同步页头按钮状态。
+    void toggleUtilizationFloatingFromPage(bool sidebarMode);
+
+    // closeUtilizationFloatingFromWindow 作用：
+    // - 输入：无，读取当前跟随目标；
+    // - 处理：浮窗 Esc、关闭事件、浮窗双击和右键“关闭悬浮窗”共用；跟随中先取消跟随再收回，
+    //   否则直接收回到主界面；
+    // - 返回：无返回值。会删除浮窗，调用方若处在浮窗自身事件里必须先用 QTimer::singleShot 延后。
+    void closeUtilizationFloatingFromWindow();
+
+    // stepUtilizationFloatingScale 作用：
+    // - 输入：deltaPercent 缩放增量（百分点，正数放大、负数缩小）；
+    // - 处理：Ctrl+=/Ctrl+-、Ctrl+滚轮与右键菜单共用；限制在 25%~300%，按新比例重设浮窗尺寸并排队保存偏好；
+    // - 返回：无返回值。
+    void stepUtilizationFloatingScale(int deltaPercent);
+
+    // setUtilizationFloatingBackgroundOpacity 作用：
+    // - 输入：opacityPercent 背景不透明度（0=背景全透明，100=不透明）；
+    // - 处理：Ctrl+Shift+=/-、Ctrl+Shift+滚轮与右键菜单共用；限制在 0~100，重新应用浮窗主题并排队保存偏好；
+    // - 返回：无返回值。
+    void setUtilizationFloatingBackgroundOpacity(int opacityPercent);
+
+    // resetUtilizationFloatingScaleAndOpacity 作用：
+    // - 输入：无；
+    // - 处理：Ctrl+0 与右键菜单共用；缩放与背景不透明度都恢复为 100%，并排队保存偏好；
+    // - 返回：无返回值。
+    void resetUtilizationFloatingScaleAndOpacity();
+
+    // syncUtilizationFloatingButtonState 作用：
+    // - 输入：无，读取浮窗模式、跟随目标和点击穿透状态；
+    // - 处理：把页头“打开悬浮窗”按钮的选中态与悬停释义同步为当前状态；
+    // - 返回：无返回值，按钮尚未创建时直接返回。
+    void syncUtilizationFloatingButtonState();
+
     QWidget* utilizationChartBottomWidget(const UtilizationNavEntry& entry) const;
     std::vector<QWidget*> utilizationDetailWidgets(const UtilizationNavEntry& entry) const;
     PerformanceNavCard* addUtilizationSidebarCard(
@@ -761,6 +800,7 @@ private:
     QWidget* m_utilizationPage = nullptr;          // m_utilizationPage：利用率 Tab。
     QVBoxLayout* m_utilizationLayout = nullptr;    // m_utilizationLayout：利用率外层布局。
     QSplitter* m_utilizationBodySplitter = nullptr; // m_utilizationBodySplitter：可拖动的左右分栏。
+    QPointer<QPushButton> m_utilizationFloatingButton; // m_utilizationFloatingButton：页头“打开悬浮窗”图标按钮，选中态表示浮窗已打开。
     bool m_utilizationLayoutRefreshPending = false; // Real device/viewport changes share one queued geometry refresh.
     QListWidget* m_utilizationSidebarList = nullptr; // m_utilizationSidebarList：左侧性能卡片列表。
     QStackedWidget* m_utilizationDetailStack = nullptr; // m_utilizationDetailStack：右侧详情页栈。

@@ -113,6 +113,31 @@ HandleDock::HandleFilterResult HandleDock::prepareHandleFilter(
     result.rows = request.rows;
     result.revision = request.revision;
     result.rebuild = request.rebuild;
+    result.searchKeyword = request.searchKeyword;
+    result.searchOnly = request.searchOnly;
+    if (request.searchOnly)
+    {
+        // 只改了搜索框：规则命中直接沿用请求携带的快照，不重映射类型名、不重跑规则，
+        // 只把每条启用规则的命中下标按新关键字再筛一次。
+        result.states = request.baseStates;
+        for (HandleRuleMatchState& state : result.states)
+        {
+            if (token.isCanceled()) return result;
+            state.summaryItem = nullptr;
+            state.loadedCount = 0;
+            if (!state.enabled)
+            {
+                state.visibleRowIndices.clear();
+                continue;
+            }
+            state.visibleRowIndices = filterRowIndicesBySearch(
+                result.rows, state.rowIndices, request.searchKeyword, token);
+            if (token.isCanceled()) return result;
+            result.totalMatches += static_cast<std::size_t>(state.rowIndices.size());
+            result.totalVisibleMatches += static_cast<std::size_t>(state.visibleRowIndices.size());
+        }
+        return result;
+    }
     if (!request.typeNames.empty())
     {
         // Any detach/remapping of the complete snapshot happens on the worker.
@@ -145,13 +170,131 @@ HandleDock::HandleFilterResult HandleDock::prepareHandleFilter(
                     state.rowIndices.push_back(static_cast<std::size_t>(index));
             }
             result.totalMatches += static_cast<std::size_t>(state.rowIndices.size());
+            // 规则命中算完后再叠加搜索框关键字；关键字为空时与 rowIndices 共享同一份数据。
+            state.visibleRowIndices = filterRowIndicesBySearch(
+                result.rows, state.rowIndices, request.searchKeyword, token);
+            if (token.isCanceled()) return result;
+            result.totalVisibleMatches += static_cast<std::size_t>(state.visibleRowIndices.size());
         }
         result.states.push_back(std::move(state));
     }
     return result;
 }
 
+QVector<std::size_t> HandleDock::filterRowIndicesBySearch(
+    const QVector<HandleRow>& rows,
+    const QVector<std::size_t>& rowIndices,
+    const QString& keyword,
+    const ks::ui::AsyncOperationToken& token)
+{
+    // 没有关键字：直接共享规则命中数组，不做任何复制。
+    if (keyword.isEmpty())
+    {
+        return rowIndices;
+    }
+
+    // 预先判断关键字形态：纯数字才比对 PID，0x 开头才比对句柄值，避免逐行格式化字符串。
+    bool keywordIsDecimal = true;
+    for (const QChar character : keyword)
+    {
+        if (!character.isDigit())
+        {
+            keywordIsDecimal = false;
+            break;
+        }
+    }
+    const bool keywordHasHexPrefix = keyword.size() > 2
+        && keyword.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive);
+
+    // 逐个检查规则命中行；每 256 行看一次取消令牌，新请求到来时尽快退出。
+    QVector<std::size_t> matchedIndices;
+    for (qsizetype position = 0; position < rowIndices.size(); ++position)
+    {
+        if ((position & 255) == 0 && token.isCanceled())
+        {
+            return matchedIndices;
+        }
+        const std::size_t sourceRowIndex = rowIndices.at(position);
+        if (sourceRowIndex >= static_cast<std::size_t>(rows.size()))
+        {
+            continue;
+        }
+        if (handleRowMatchesSearch(
+            rows.at(static_cast<qsizetype>(sourceRowIndex)),
+            keyword,
+            keywordIsDecimal,
+            keywordHasHexPrefix))
+        {
+            matchedIndices.push_back(sourceRowIndex);
+        }
+    }
+    return matchedIndices;
+}
+
+bool HandleDock::handleRowMatchesSearch(
+    const HandleRow& row,
+    const QString& keyword,
+    const bool keywordIsDecimal,
+    const bool keywordHasHexPrefix)
+{
+    // 对象名（文件、注册表等对象的路径）、对象类型、进程名都按大小写不敏感的子串匹配。
+    if (row.objectName.contains(keyword, Qt::CaseInsensitive)
+        || row.typeName.contains(keyword, Qt::CaseInsensitive)
+        || row.processName.contains(keyword, Qt::CaseInsensitive))
+    {
+        return true;
+    }
+    // 纯数字关键字：按十进制 PID 子串匹配，与规则编辑器的 PID 显示一致。
+    if (keywordIsDecimal
+        && QString::number(row.processId).contains(keyword))
+    {
+        return true;
+    }
+    // 0x 开头关键字：按列表中显示的十六进制句柄值匹配。
+    if (keywordHasHexPrefix
+        && formatHex(row.handleValue, 0).contains(keyword, Qt::CaseInsensitive))
+    {
+        return true;
+    }
+    return false;
+}
+
+QString HandleDock::currentHandleSearchKeyword() const
+{
+    // 搜索框尚未创建（构造早期）时视为没有关键字。
+    if (m_handleSearchEdit == nullptr)
+    {
+        return QString();
+    }
+    return m_handleSearchEdit->text().trimmed();
+}
+
+void HandleDock::applyHandleSearchText()
+{
+    const QString keyword = currentHandleSearchKeyword();
+    // 与最近一次提交的关键字相同：对应结果已在准备或已经显示，不重复提交。
+    if (keyword == m_requestedHandleSearchKeyword)
+    {
+        return;
+    }
+    // 规则结果已作废并正在等待新快照（例如切回已保存规则后需要补采完整快照）：
+    // 快照返回后会按搜索框当前文本重新筛选，这里不提交，避免先用旧快照算出一版错误结果。
+    if (m_handleFilterPreparationPending && m_refreshInProgress)
+    {
+        return;
+    }
+    // 规则结果已就绪时只重算搜索；规则结果仍在准备或上次准备失败时，整轮重算并带上新关键字，
+    // 避免用旧的规则命中覆盖排队中的规则变更。对象类型映射未到时沿用“只更新缓存不重建树”的约定。
+    const bool canReuseRuleMatches = !m_handleFilterPreparationPending;
+    submitHandleFilterRequest(!m_handleRenderDeferredUntilTypeMap, canReuseRuleMatches);
+}
+
 void HandleDock::applyLocalHandleFilters(const bool rebuildTable)
+{
+    submitHandleFilterRequest(rebuildTable, false);
+}
+
+void HandleDock::submitHandleFilterRequest(const bool rebuildTable, const bool searchOnly)
 {
     if (!m_handleFilterOperation)
     {
@@ -173,6 +316,20 @@ void HandleDock::applyLocalHandleFilters(const bool rebuildTable)
     request.typeNames = m_typeNameMapByIndexFromObjectTab;
     request.revision = revision;
     request.rebuild = rebuildTable;
+    // 每轮都带上搜索框当前关键字：规则或快照变化后，搜索结果随之按新数据重算。
+    request.searchKeyword = currentHandleSearchKeyword();
+    request.searchOnly = searchOnly;
+    if (searchOnly)
+    {
+        // 只重算搜索时携带当前规则命中快照；摘要项指针属于界面对象，交给后台前清空。
+        request.baseStates = m_ruleMatchStates;
+        for (HandleRuleMatchState& baseState : request.baseStates)
+        {
+            baseState.summaryItem = nullptr;
+        }
+    }
+    // 记录本次提交的关键字，搜索框停顿后若关键字未变就不再重复提交。
+    m_requestedHandleSearchKeyword = request.searchKeyword;
     m_handleFilterOperation->submit<HandleFilterRequest, HandleFilterResult>(std::move(request),
         [](const HandleFilterRequest& input, const ks::ui::AsyncOperationToken& token) {
             return prepareHandleFilter(input, token);
@@ -199,8 +356,15 @@ bool HandleDock::applyHandleFilterResult(const HandleFilterResult& result, const
     auto retiredStates = std::move(m_ruleMatchStates);
     m_allRows = result.rows;
     m_ruleMatchStates = result.states; // O(rule count); each complete match vector stays shared.
-    m_availableHandleTypeList = result.availableTypes;
+    // 只重算搜索的结果没有统计类型列表，保留上一轮规则筛选得到的类型列表。
+    if (!result.searchOnly)
+    {
+        m_availableHandleTypeList = result.availableTypes;
+    }
     m_totalRuleMatchCount = result.totalMatches;
+    // 搜索后的可见条数与本轮实际使用的关键字一起写回，状态栏与规则摘要据此显示“显示/总数”。
+    m_totalSearchVisibleCount = result.totalVisibleMatches;
+    m_handleSearchKeyword = result.searchKeyword;
     QThreadPool::globalInstance()->start([rows = std::move(retiredRows), states = std::move(retiredStates)]() {});
     m_handleFilterProjectionDirty = true;
     if (result.rebuild && isVisible() && m_tabWidget->currentWidget() == m_handleListPage)
@@ -354,13 +518,26 @@ void HandleDock::rebuildRuleSummaryTree()
         summaryItem->setData(0, ks::handle::HandleTreeRuleIdRole, state.ruleId);
         summaryItem->setData(0, ks::handle::HandleTreeRuleOrderRole,
             static_cast<qulonglong>(ruleIndex));
-        summaryItem->setText(
-            static_cast<int>(HandleTableColumn::ProcessId),
-            state.enabled
-                ? ks::i18n::sourceText(QStringLiteral("%1 命中 %2 条"))
-                    .arg(state.ruleName).arg(state.rowIndices.size())
-                : ks::i18n::sourceText(QStringLiteral("%1 已停用"))
-                    .arg(state.ruleName));
+        // 摘要文字：停用规则只标停用；搜索框有关键字时显示“搜索后显示数 / 规则命中数”。
+        QString summaryText;
+        if (!state.enabled)
+        {
+            summaryText = ks::i18n::sourceText(QStringLiteral("%1 已停用"))
+                .arg(state.ruleName);
+        }
+        else if (m_handleSearchKeyword.isEmpty())
+        {
+            summaryText = ks::i18n::sourceText(QStringLiteral("%1 命中 %2 条"))
+                .arg(state.ruleName).arg(state.rowIndices.size());
+        }
+        else
+        {
+            summaryText = ks::i18n::sourceText(QStringLiteral("%1 显示 %2 / %3 条"))
+                .arg(state.ruleName)
+                .arg(state.visibleRowIndices.size())
+                .arg(state.rowIndices.size());
+        }
+        summaryItem->setText(static_cast<int>(HandleTableColumn::ProcessId), summaryText);
         const ks::handle::HandleFilterRule* rule = findActiveRule(state.ruleId);
         if (rule != nullptr)
         {
@@ -370,7 +547,8 @@ void HandleDock::rebuildRuleSummaryTree()
         {
             summaryItem->setForeground(column, KswordTheme::PrimaryBlueColor);
         }
-        if (state.enabled && !state.rowIndices.empty())
+        // 只有搜索后仍有结果的启用规则才挂占位子项，展开时按批加载可见结果。
+        if (state.enabled && !state.visibleRowIndices.empty())
         {
             auto* placeholderItem = new QTreeWidgetItem(summaryItem);
             placeholderItem->setData(0, ks::handle::HandleTreeItemKindRole,
@@ -380,6 +558,19 @@ void HandleDock::rebuildRuleSummaryTree()
         m_tableWidget->addTopLevelItem(summaryItem);
         state.summaryItem = summaryItem;
         state.loadedCount = 0;
+    }
+
+    // 搜索框有关键字时自动展开有结果的规则，输入后直接看到匹配行；
+    // 展开会经 itemExpanded 加载第一批（每批 300 条），不会一次创建全部行。
+    if (!m_handleSearchKeyword.isEmpty())
+    {
+        for (const HandleRuleMatchState& state : m_ruleMatchStates)
+        {
+            if (state.summaryItem != nullptr && state.enabled && !state.visibleRowIndices.empty())
+            {
+                state.summaryItem->setExpanded(true);
+            }
+        }
     }
 
     if (m_tableWidget->topLevelItemCount() > 0)
@@ -410,21 +601,23 @@ void HandleDock::appendNextRuleResultBatch(const QString& ruleId)
             delete summaryItem->takeChild(childIndex);
         }
     }
-    if (state->loadedCount >= static_cast<std::size_t>(state->rowIndices.size()))
+    // 树中只加载搜索后仍可见的行；没有搜索关键字时 visibleRowIndices 与 rowIndices 相同。
+    const QVector<std::size_t>& visibleIndices = state->visibleRowIndices;
+    if (state->loadedCount >= static_cast<std::size_t>(visibleIndices.size()))
     {
         return;
     }
 
     const std::size_t batchEnd = std::min(
         state->loadedCount + kHandleRulePageSize,
-        static_cast<std::size_t>(state->rowIndices.size()));
+        static_cast<std::size_t>(visibleIndices.size()));
     QVector<qulonglong> sourceRowIndices;
     QVector<QTreeWidgetItem*> newItems;
     sourceRowIndices.reserve(static_cast<qsizetype>(batchEnd - state->loadedCount));
     newItems.reserve(static_cast<qsizetype>(batchEnd - state->loadedCount));
     for (std::size_t matchIndex = state->loadedCount; matchIndex < batchEnd; ++matchIndex)
     {
-        const std::size_t sourceRowIndex = state->rowIndices.at(matchIndex);
+        const std::size_t sourceRowIndex = visibleIndices.at(static_cast<qsizetype>(matchIndex));
         QTreeWidgetItem* item = createHandleTreeRow(sourceRowIndex);
         if (item == nullptr)
         {
@@ -449,7 +642,7 @@ void HandleDock::appendNextRuleResultBatch(const QString& ruleId)
         newItems.push_back(item);
     }
     state->loadedCount = batchEnd;
-    if (state->loadedCount < static_cast<std::size_t>(state->rowIndices.size()))
+    if (state->loadedCount < static_cast<std::size_t>(visibleIndices.size()))
     {
         auto* loadMoreItem = new QTreeWidgetItem(summaryItem);
         loadMoreItem->setData(0, ks::handle::HandleTreeItemKindRole,
@@ -459,7 +652,7 @@ void HandleDock::appendNextRuleResultBatch(const QString& ruleId)
             0,
             ks::i18n::sourceText(QStringLiteral("继续加载（已显示 %1 / %2）"))
                 .arg(state->loadedCount)
-                .arg(state->rowIndices.size()));
+                .arg(visibleIndices.size()));
         loadMoreItem->setForeground(0, KswordTheme::PrimaryBlueColor);
     }
     scheduleProcessIconResolution(sourceRowIndices, newItems);
@@ -553,9 +746,23 @@ void HandleDock::updateHandleSummaryStatus()
         .arg(m_totalRuleMatchCount)
         .arg(m_ruleMatchStates.size())
         .arg(m_allRows.size());
+    // 搜索框有关键字时追加“搜索后显示数 / 规则命中总数”，与规则摘要的计数一致。
+    if (!m_handleSearchKeyword.isEmpty())
+    {
+        statusText += ks::i18n::sourceText(QStringLiteral(" | 搜索后显示 %1 / %2 条"))
+            .arg(m_totalSearchVisibleCount)
+            .arg(m_totalRuleMatchCount);
+    }
     if (m_temporaryFilterActive)
     {
         statusText += ks::i18n::sourceText(QStringLiteral(" | 临时筛选"));
+        // 临时筛选同时写出正在只看的 PID，退出入口是工具栏的“返回已保存筛选器”。
+        if (!m_temporaryFilterRule.processIds.isEmpty())
+        {
+            statusText += QLatin1Char(' ');
+            statusText += ks::i18n::sourceText(QStringLiteral("PID：%1"))
+                .arg(processIdsToText(m_temporaryFilterRule.processIds));
+        }
     }
     if (!m_lastRefreshDiagnosticText.trimmed().isEmpty())
     {
@@ -1504,6 +1711,10 @@ void HandleDock::showHandleTableContextMenu(const QPoint& localPosition)
     QAction* refreshAction = nullptr;
     QAction* closeR3Action = nullptr;
     QAction* closeR0Action = nullptr;
+    QAction* onlyThisProcessAction = nullptr;   // onlyThisProcessAction：“只看此进程”，复用临时 PID 筛选。
+    QAction* returnSavedFilterAction = nullptr; // returnSavedFilterAction：临时筛选生效时退出并恢复已保存规则。
+    std::uint32_t focusProcessIdSnapshot = 0;         // focusProcessIdSnapshot：弹菜单前冻结的本行 PID。
+    std::uint64_t focusProcessCreationTimeSnapshot = 0; // focusProcessCreationTimeSnapshot：弹菜单前冻结的进程创建时间，点击时核对身份。
     HandleRow closeTarget{};
     if (itemKind == ks::handle::HandleTreeItemKind::LoadMore)
     {
@@ -1550,8 +1761,34 @@ void HandleDock::showHandleTableContextMenu(const QPoint& localPosition)
             QIcon(QStringLiteral(":/Icon/process_details.svg")),
             QStringLiteral("转到进程详细信息"));
         openProcessAction->setEnabled(selectedRow != nullptr && selectedRow->processId != 0U);
+
+        // “只看此进程”：弹菜单前冻结本行 PID 与进程创建时间，点击后只按这份身份生效，
+        // 不再回读当前选中行。已经只看这个 PID 时隐藏该项，菜单末尾会给出“返回已保存筛选器”。
+        if (selectedRow != nullptr)
+        {
+            focusProcessIdSnapshot = selectedRow->processId;
+            focusProcessCreationTimeSnapshot = selectedRow->processCreationTime;
+        }
+        const bool alreadyFocusedOnProcess = m_temporaryFilterActive
+            && m_temporaryFilterRule.processIds.size() == 1
+            && m_temporaryFilterRule.processIds.front() == focusProcessIdSnapshot;
+        onlyThisProcessAction = menu.addAction(
+            QIcon(QStringLiteral(":/Icon/filter_funnel.svg")),
+            QStringLiteral("只看此进程"));
+        onlyThisProcessAction->setEnabled(focusProcessIdSnapshot != 0U);
+        onlyThisProcessAction->setVisible(!alreadyFocusedOnProcess);
+
         gotoTypeAction = menu.addAction(QIcon(":/Icon/process_tree.svg"), QStringLiteral("转到对象类型"));
         refreshAction = menu.addAction(QIcon(":/Icon/handle_refresh.svg"), QStringLiteral("刷新"));
+    }
+
+    // 临时筛选生效时，任意行的菜单都提供退出入口，与工具栏“返回已保存筛选器”按钮同一动作。
+    if (m_temporaryFilterActive)
+    {
+        menu.addSeparator();
+        returnSavedFilterAction = menu.addAction(
+            QIcon(QStringLiteral(":/Icon/log_cancel_track.svg")),
+            QStringLiteral("返回已保存筛选器"));
     }
 
     QAction* selectedAction = menu.exec(m_tableWidget->viewport()->mapToGlobal(localPosition));
@@ -1567,6 +1804,43 @@ void HandleDock::showHandleTableContextMenu(const QPoint& localPosition)
     if (selectedAction == closeR3Action || selectedAction == closeR0Action)
     {
         closeHandleRow(closeTarget, selectedAction == closeR0Action);
+        return;
+    }
+    if (selectedAction == onlyThisProcessAction)
+    {
+        // 菜单关闭期间可能已提交新快照：核对冻结的 PID + 创建时间仍在当前快照中，
+        // 避免把筛选套到复用同一 PID 的另一个进程上。任一侧创建时间缺失时只按 PID 核对。
+        bool processIdentityStillPresent = false;
+        for (const HandleRow& row : std::as_const(m_allRows))
+        {
+            if (row.processId != focusProcessIdSnapshot)
+            {
+                continue;
+            }
+            if (focusProcessCreationTimeSnapshot == 0U
+                || row.processCreationTime == 0U
+                || row.processCreationTime == focusProcessCreationTimeSnapshot)
+            {
+                processIdentityStillPresent = true;
+                break;
+            }
+        }
+        if (!processIdentityStillPresent)
+        {
+            // 状态文字含“失败”时 updateHandleStatusLabel 会改用警告色，提示用户本次没有生效。
+            updateHandleStatusLabel(
+                ks::i18n::sourceText(QStringLiteral("● 只看此进程失败：PID %1 的进程已不在当前结果中，请刷新后再选择。"))
+                    .arg(focusProcessIdSnapshot),
+                false);
+            return;
+        }
+        // 复用临时 PID 筛选：只在内存快照上重新匹配，不触发重新枚举（快照已限定到其它 PID 时由原逻辑补采）。
+        focusProcessId(focusProcessIdSnapshot, false);
+        return;
+    }
+    if (selectedAction == returnSavedFilterAction)
+    {
+        returnToSavedFilters();
         return;
     }
     if (selectedAction == copyRowAction)

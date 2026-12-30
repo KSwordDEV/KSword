@@ -808,6 +808,20 @@ MinidumpDock* MiscDock::activateMinidumpTab()
     return lifetime ? lifetime->m_minidumpPage : nullptr;
 }
 
+bool MiscDock::openFileInScanner(const QString& filePath)
+{
+    // lifetime：新正文 Show 与 currentChanged 回调都可能关闭整个宿主，切页后先确认自身仍在。
+    const QPointer<MiscDock> lifetime(this);
+    activateTabByIndex(m_scannerTabIndex);
+    if (!lifetime || lifetime->m_scannerPage == nullptr)
+    {
+        return false;
+    }
+
+    // 扫描器页已构造并成为当前页：路径交给扫描器自己的选文件流程处理。
+    return lifetime->m_scannerPage->setTargetFilePath(filePath);
+}
+
 void MiscDock::setBugcheckDiagnosticsVisible(const bool visible)
 {
     m_bugcheckDiagnosticsVisible = visible;

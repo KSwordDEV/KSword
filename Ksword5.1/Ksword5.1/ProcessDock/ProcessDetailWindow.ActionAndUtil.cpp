@@ -1345,6 +1345,35 @@ const ks::process::ProcessModuleRecord* ProcessDetailWindow::selectedModuleRecor
     return found == m_moduleRecords->cend() ? nullptr : &found->record;
 }
 
+ThreadStackTarget ProcessDetailWindow::buildThreadStackTarget(const ThreadInspectItem& threadItem) const
+{
+    // 身份字段：线程行缺 PID 时用本窗口绑定的进程 PID；进程名、路径和创建时间统一取窗口绑定的进程快照。
+    ThreadStackTarget target{}; // target：交给调用栈窗口的目标描述。
+    target.processId = threadItem.processId != 0 ? threadItem.processId : m_baseRecord.pid;
+    target.threadId = threadItem.threadId;
+    target.threadCreationTime100ns = threadItem.createTime100ns;
+    target.processCreationTime100ns = m_baseRecord.creationTime100ns;
+    target.processName = QString::fromStdString(
+        m_baseRecord.processName.empty() ? std::string("Unknown") : m_baseRecord.processName);
+    target.processPath = QString::fromStdString(m_baseRecord.imagePath);
+
+    // 地址与用户栈边界：直接取线程页缓存。
+    target.startAddress = threadItem.startAddress;
+    target.win32StartAddress = threadItem.win32StartAddress;
+    target.tebBaseAddress = threadItem.tebAddress;
+    target.userStackBase = threadItem.userStackBase;
+    target.userStackLimit = threadItem.userStackLimit;
+
+    // R0 KTHREAD 栈字段只作为内核栈边界诊断展示。
+    target.r0KernelStack = threadItem.r0KernelStack;
+    target.r0StackBase = threadItem.r0StackBase;
+    target.r0StackLimit = threadItem.r0StackLimit;
+    target.r0InitialStack = threadItem.r0InitialStack;
+    target.r0ThreadStatus = threadItem.r0ThreadStatus;
+    target.r0CapabilityMask = threadItem.r0CapabilityMask;
+    return target;
+}
+
 void ProcessDetailWindow::openSelectedThreadStackWindow(const bool openDetails)
 {
     if (!m_threadInspectTable || m_threadInspectRefreshing || m_threadInspectTable->isPreparing()) return;
@@ -1403,25 +1432,8 @@ void ProcessDetailWindow::openSelectedThreadStackWindow(const bool openDetails)
         return;
     }
 
-    ThreadStackTarget target{};
-    target.processId = selectedThread->processId != 0 ? selectedThread->processId : m_baseRecord.pid;
-    target.threadId = selectedThread->threadId;
-    target.threadCreationTime100ns = selectedThread->createTime100ns;
-    target.processCreationTime100ns = m_baseRecord.creationTime100ns;
-    target.processName = QString::fromStdString(
-        m_baseRecord.processName.empty() ? std::string("Unknown") : m_baseRecord.processName);
-    target.processPath = QString::fromStdString(m_baseRecord.imagePath);
-    target.startAddress = selectedThread->startAddress;
-    target.win32StartAddress = selectedThread->win32StartAddress;
-    target.tebBaseAddress = selectedThread->tebAddress;
-    target.userStackBase = selectedThread->userStackBase;
-    target.userStackLimit = selectedThread->userStackLimit;
-    target.r0KernelStack = selectedThread->r0KernelStack;
-    target.r0StackBase = selectedThread->r0StackBase;
-    target.r0StackLimit = selectedThread->r0StackLimit;
-    target.r0InitialStack = selectedThread->r0InitialStack;
-    target.r0ThreadStatus = selectedThread->r0ThreadStatus;
-    target.r0CapabilityMask = selectedThread->r0CapabilityMask;
+    // 与线程表右键“内核转储调用栈”共用同一份目标构造规则。
+    const ThreadStackTarget target = buildThreadStackTarget(*selectedThread); // target：本次打开窗口的线程目标。
 
     if (openDetails)
     {

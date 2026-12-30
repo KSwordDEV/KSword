@@ -9,11 +9,12 @@
 #include "RegistryValueEditorWidget.h"
 #include "../UI/UI_All.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/MainWindowNavigation.h"
+#include "../OnlineScan/SandboxUploadActions.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
-#include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include "../UI/SecondaryPageLayout.h"
@@ -25,13 +26,15 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QThreadPool>
 #include <QTimer>
-#include <QUrl>
 #include <QUuid>
 #include <QVBoxLayout>
+
+#include <vector>
 
 namespace
 {
@@ -53,6 +56,167 @@ namespace
     {
         return useR0 ? ks::i18n::sourceText(QStringLiteral("R0 / 本机视图")) : view == 32 ? ks::i18n::sourceText(QStringLiteral("Win32 / 32 位视图"))
             : view == 64 ? ks::i18n::sourceText(QStringLiteral("Win32 / 64 位视图")) : ks::i18n::sourceText(QStringLiteral("Win32 / 本机视图"));
+    }
+
+    // RelatedValueLookup：
+    // - 作用：承载“查看值中文件属性 / 定位关联键”在后台读取并解析后的结果；
+    // - 调用方式：工作线程填写，按值拷贝回界面线程后决定打开目标或提示文字。
+    struct RelatedValueLookup
+    {
+        // Outcome：本次读取与解析的总体结果。
+        enum class Outcome
+        {
+            ReadFailed,  // 读取失败，error 保存原始错误文本。
+            Unavailable, // 值已不存在，或数据没有完整读取。
+            NotText,     // 值不是 REG_SZ / REG_EXPAND_SZ。
+            Resolved     // 已取得文本，并完成文件路径查找。
+        };
+
+        Outcome outcome = Outcome::ReadFailed; // outcome：总体结果，默认按读取失败处理。
+        QString error;                          // error：读取失败时的原始错误文本。
+        quint32 valueType = 0;                  // valueType：实际读到的值类型，用于类型不符提示。
+        QString text;                           // text：解码并展开环境变量后的值文本，用于识别注册表路径。
+        QString existingPath;                   // existingPath：值中找到的已存在文件或目录；空表示没找到。
+        QString missingPath;                    // missingPath：看起来是完整路径但不存在时的候选路径。
+    };
+
+    // decodeRelatedValueText：
+    // - 作用：把 REG_SZ / REG_EXPAND_SZ 的原始字节解码成文本，REG_EXPAND_SZ 同时展开环境变量；
+    // - 调用方式：工作线程读取完整值后调用；
+    // - 入参 valueType：值类型；valueData：完整原始字节；
+    // - 返回：去掉空字符后的文本。
+    QString decodeRelatedValueText(const quint32 valueType, const QByteArray& valueData)
+    {
+        // text：按 UTF-16 解码的值文本；结尾空字符一并去掉。
+        QString text = QString::fromUtf16(
+            reinterpret_cast<const char16_t*>(valueData.constData()),
+            valueData.size() / 2);
+        text.remove(QChar::Null);
+        if (valueType != REG_EXPAND_SZ)
+        {
+            return text;
+        }
+
+        // REG_EXPAND_SZ：先询问展开后所需长度，再在上限内展开环境变量。
+        const DWORD bytes = ::ExpandEnvironmentStringsW(reinterpret_cast<const wchar_t*>(text.utf16()), nullptr, 0);
+        if (bytes > 0 && bytes < 32768)
+        {
+            // expanded：展开结果缓冲区，长度由上一次调用给出。
+            std::vector<wchar_t> expanded(bytes);
+            if (::ExpandEnvironmentStringsW(reinterpret_cast<const wchar_t*>(text.utf16()), expanded.data(), bytes) <= bytes)
+            {
+                text = QString::fromWCharArray(expanded.data());
+            }
+        }
+        return text;
+    }
+
+    // expandRelativeSystemPath：
+    // - 作用：把服务 ImagePath 常见的 “System32\...” 相对写法补成 Windows 目录下的完整路径；
+    // - 调用方式：在共用路径规范化之后调用；其它写法原样返回；
+    // - 入参 normalizedText：已经过 normalizeKernelImagePathForUpload 的文本；
+    // - 返回：补全后的文本。
+    QString expandRelativeSystemPath(const QString& normalizedText)
+    {
+        if (!normalizedText.startsWith(QStringLiteral("System32\\"), Qt::CaseInsensitive))
+        {
+            return normalizedText;
+        }
+
+        // windowsBuffer：系统 Windows 目录，例如 C:\Windows。
+        wchar_t windowsBuffer[MAX_PATH] = {};
+        const UINT length = ::GetSystemWindowsDirectoryW(windowsBuffer, MAX_PATH);
+        if (length == 0 || length >= MAX_PATH)
+        {
+            return normalizedText;
+        }
+        return QString::fromWCharArray(windowsBuffer, static_cast<int>(length))
+            + QLatin1Char('\\') + normalizedText;
+    }
+
+    // guessFullPathCandidate：
+    // - 作用：共用解析没找到已存在文件时，从文本里取出第一段“完整路径”，用于再次检查和“文件不存在”提示；
+    // - 规则：从第一个盘符路径（C:\）或网络路径（\\）开始；前面紧挨引号时取到下一个引号，
+    //   否则截到第一个常见可执行扩展名（后接空白、逗号、分号、引号或结尾），都不符合时取到结尾；
+    // - 入参 normalizedText：已规范化的值文本；
+    // - 返回：候选完整路径；文本里没有完整路径时返回空字符串。
+    QString guessFullPathCandidate(const QString& normalizedText)
+    {
+        // fullPathStart：盘符路径或网络路径的起点。
+        const QRegularExpression fullPathStart(QStringLiteral("(?:[A-Za-z]:\\\\|\\\\\\\\)"));
+        const QRegularExpressionMatch startMatch = fullPathStart.match(normalizedText);
+        if (!startMatch.hasMatch())
+        {
+            return QString();
+        }
+
+        // startIndex / quoted：完整路径的起点，以及起点前是否紧挨引号。
+        const qsizetype startIndex = startMatch.capturedStart();
+        const bool quoted = startIndex > 0 && normalizedText.at(startIndex - 1) == QLatin1Char('"');
+        QString candidate = normalizedText.mid(startIndex);
+        if (quoted)
+        {
+            // 引号包裹的路径：只取到下一个引号，去掉后面的参数。
+            const qsizetype quote = candidate.indexOf(QLatin1Char('"'));
+            if (quote > 0)
+            {
+                candidate = candidate.left(quote);
+            }
+        }
+        else
+        {
+            // 未加引号：截到第一个常见可执行扩展名，去掉后面的参数或逗号。
+            const QRegularExpression extensionPattern(
+                QStringLiteral("^(.+?\\.(?:exe|dll|sys|ocx|cpl|scr|com|bat|cmd|drv|efi))(?=[\\s,;\"]|$)"),
+                QRegularExpression::CaseInsensitiveOption);
+            const QRegularExpressionMatch extensionMatch = extensionPattern.match(candidate);
+            if (extensionMatch.hasMatch())
+            {
+                candidate = extensionMatch.captured(1);
+            }
+        }
+        return candidate.trimmed();
+    }
+
+    // resolveRelatedFile：
+    // - 作用：在工作线程里从值文本中找出已存在的文件或目录；找不到时记下看起来完整的缺失路径；
+    // - 调用方式：openRelatedItemForValue 的工作线程在读取成功后调用；只检查文件是否存在，不打开、不运行；
+    // - 入参 text：解码后的值文本；
+    // - 入参 lookup：输出 existingPath 或 missingPath，两者都为空表示没有找到完整路径。
+    void resolveRelatedFile(const QString& text, RelatedValueLookup& lookup)
+    {
+        // normalized：转换 \SystemRoot、\??\、环境变量与 System32\ 相对写法后的文本。
+        const QString normalized = expandRelativeSystemPath(
+            ks::online_scan::normalizeKernelImagePathForUpload(text.trimmed()));
+        if (normalized.isEmpty())
+        {
+            return;
+        }
+
+        // 文本以完整路径开头时，先用共用解析处理带空格、带参数的命令行。
+        const QRegularExpression leadingFullPath(QStringLiteral("^\"?(?:[A-Za-z]:\\\\|\\\\\\\\)"));
+        if (leadingFullPath.match(normalized).hasMatch())
+        {
+            const QString extracted = ks::online_scan::extractExistingFilePathForUpload(normalized);
+            if (!extracted.isEmpty() && QFileInfo::exists(extracted))
+            {
+                lookup.existingPath = QDir::toNativeSeparators(QFileInfo(extracted).absoluteFilePath());
+                return;
+            }
+        }
+
+        // 共用解析没找到时，再截取第一段完整路径检查一次（例如结尾带逗号的 Userinit，或 rundll32 后面的 DLL）。
+        const QString candidate = guessFullPathCandidate(normalized);
+        if (candidate.isEmpty())
+        {
+            return;
+        }
+        if (QFileInfo::exists(candidate))
+        {
+            lookup.existingPath = QDir::toNativeSeparators(QFileInfo(candidate).absoluteFilePath());
+            return;
+        }
+        lookup.missingPath = QDir::toNativeSeparators(candidate);
     }
 }
 
@@ -373,7 +537,19 @@ void RegistryDock::previewRegistryDocument(const RegistryDocument& document, con
 
 void RegistryDock::showKeyPermissions()
 {
-    if (!m_applyingChanges) ShowRegistryKeyPermissions(this, m_currentPath, m_viewBits);
+    // “更多”菜单作用于当前浏览的键与视图，统一走带参数的入口。
+    showKeyPermissionsForPath(m_currentPath, m_viewBits);
+}
+
+void RegistryDock::showKeyPermissionsForPath(const QString& keyPath, const int viewBits)
+{
+    // 正在提交修改时不打开权限窗口；在状态栏说明原因，避免点击后没有反应。
+    if (m_applyingChanges)
+    {
+        updateStatusBar(QStringLiteral("正在应用注册表修改，完成后再打开键权限。"));
+        return;
+    }
+    ShowRegistryKeyPermissions(this, keyPath, viewBits);
 }
 
 void RegistryDock::openOfflineHive()
@@ -383,25 +559,116 @@ void RegistryDock::openOfflineHive()
 
 void RegistryDock::openRelatedItem()
 {
-    if (!m_editorReady || (m_editorOriginalType != REG_SZ && m_editorOriginalType != REG_EXPAND_SZ)) return;
-    QString text = QString::fromUtf16(reinterpret_cast<const char16_t*>(m_editorOriginalData.constData()), m_editorOriginalData.size() / 2);
-    text.remove(QChar::Null);
-    if (m_editorOriginalType == REG_EXPAND_SZ)
+    // 冻结值列表当前行的值身份；没有选中值时给出提示，而不是静默返回。
+    const int row = m_valueTable->currentRow();
+    const QTableWidgetItem* nameItem = row >= 0 ? m_valueTable->item(row, 0) : nullptr;
+    if (nameItem == nullptr)
     {
-        const DWORD bytes = ::ExpandEnvironmentStringsW(reinterpret_cast<const wchar_t*>(text.utf16()), nullptr, 0);
-        if (bytes > 0 && bytes < 32768)
-        {
-            std::vector<wchar_t> expanded(bytes);
-            if (::ExpandEnvironmentStringsW(reinterpret_cast<const wchar_t*>(text.utf16()), expanded.data(), bytes) <= bytes)
-                text = QString::fromWCharArray(expanded.data());
-        }
+        QMessageBox::information(this, QStringLiteral("关联定位"),
+            ks::i18n::sourceText(QStringLiteral("没有选中值。请先在值列表中选择一个值，再查看其中的文件或关联键。")));
+        return;
     }
-    const QString registry = normalizeRegistryPath(text);
-    if (!registry.isEmpty()) { addLocationTab(registry); return; }
-    if (text.startsWith(QLatin1Char('"')))
-    { const int quote = text.indexOf(QLatin1Char('"'), 1); if (quote > 0) text = text.mid(1, quote - 1); }
-    if (!QFileInfo::exists(text))
-    { QMessageBox::information(this, QStringLiteral("关联定位"), QStringLiteral("当前值未包含可确认的文件或注册表路径。")); return; }
-    // Reveal a containing directory instead of executing a registry command line.
-    QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(text).absolutePath()));
+
+    // 值名保存在首列 UserRole；默认值为空字符串。
+    openRelatedItemForValue(m_currentPath, nameItem->data(Qt::UserRole).toString(), accessContext());
+}
+
+void RegistryDock::openRelatedItemForValue(const QString& keyPath, const QString& valueName,
+    const RegistryAccessContext& context)
+{
+    const QPointer<RegistryDock> guarded(this); // guarded：页面关闭后丢弃晚到的结果。
+    const auto dispatcher = m_uiDispatcher;      // dispatcher：受页面关闭保护的界面线程投递器。
+    QThreadPool::globalInstance()->start([guarded, dispatcher, keyPath, valueName, context]() {
+        // 工作线程：按冻结身份重新读取完整值，表格里的预览可能只是摘要。
+        RelatedValueLookup lookup;  // lookup：读取与解析结果，按值拷贝回界面线程。
+        RegistryValueState value;   // value：本次读取到的完整值。
+        const bool ok = RegistryWorkbenchAccess::read(keyPath, valueName, context, &value, &lookup.error);
+        lookup.valueType = value.type;
+
+        // 按读取结果分类；只有完整的字符串值才继续查找路径。
+        if (!ok)
+        {
+            lookup.outcome = lookup.error.isEmpty()
+                ? RelatedValueLookup::Outcome::Unavailable
+                : RelatedValueLookup::Outcome::ReadFailed;
+        }
+        else if (!value.exists || !value.complete)
+        {
+            lookup.outcome = RelatedValueLookup::Outcome::Unavailable;
+        }
+        else if (value.type != REG_SZ && value.type != REG_EXPAND_SZ)
+        {
+            lookup.outcome = RelatedValueLookup::Outcome::NotText;
+        }
+        else
+        {
+            // 文件是否存在也在工作线程检查，网络路径不会卡住界面。
+            lookup.outcome = RelatedValueLookup::Outcome::Resolved;
+            lookup.text = decodeRelatedValueText(value.type, value.data);
+            resolveRelatedFile(lookup.text, lookup);
+        }
+
+        dispatcher->post([guarded, lookup]() {
+            if (!guarded)
+            {
+                return;
+            }
+
+            // 界面线程：读取或类型问题先说明发生了什么，再说明可以怎么做。
+            const QString title = QStringLiteral("关联定位"); // title：提示框标题，沿用原有词条。
+            if (lookup.outcome == RelatedValueLookup::Outcome::ReadFailed)
+            {
+                QMessageBox::information(guarded, title,
+                    ks::i18n::sourceText(QStringLiteral("无法读取这个值：%1\n请刷新后重试。"))
+                        .arg(ks::i18n::packedSourceText(lookup.error)));
+                return;
+            }
+            if (lookup.outcome == RelatedValueLookup::Outcome::Unavailable)
+            {
+                QMessageBox::information(guarded, title,
+                    ks::i18n::sourceText(QStringLiteral("这个值不存在或数据不完整。请刷新后重试。")));
+                return;
+            }
+            if (lookup.outcome == RelatedValueLookup::Outcome::NotText)
+            {
+                QMessageBox::information(guarded, title,
+                    ks::i18n::sourceText(QStringLiteral("这个值是 %1 类型，只能从字符串值中查找路径。请选择 REG_SZ 或 REG_EXPAND_SZ 类型的值。"))
+                        .arg(RegistryDock::valueTypeToText(static_cast<DWORD>(lookup.valueType))));
+                return;
+            }
+
+            // 注册表路径优先：在新标签定位关联键，保持原有行为。
+            const QString registry = RegistryDock::normalizeRegistryPath(lookup.text.trimmed());
+            if (!registry.isEmpty())
+            {
+                guarded->addLocationTab(registry);
+                return;
+            }
+
+            // 文件或目录：只在 KSword 文件页打开属性窗口，不用默认程序打开或运行可疑文件。
+            if (!lookup.existingPath.isEmpty())
+            {
+                if (!ks::ui::RequestOpenFileDetailByPath(lookup.existingPath))
+                {
+                    QMessageBox::information(guarded, title,
+                        ks::i18n::sourceText(QStringLiteral("无法打开文件属性：%1\n请到文件页手动打开这个文件。"))
+                            .arg(lookup.existingPath));
+                }
+                return;
+            }
+
+            // 看起来是完整路径但文件不存在：给出路径，提示可能是残留项。
+            if (!lookup.missingPath.isEmpty())
+            {
+                QMessageBox::information(guarded, title,
+                    ks::i18n::sourceText(QStringLiteral("文件不存在：%1\n这个值指向的文件可能已被删除或移动。可以核对这个值，确认是否为残留项。"))
+                        .arg(lookup.missingPath));
+                return;
+            }
+
+            // 文本里既没有注册表路径，也没有完整文件路径。
+            QMessageBox::information(guarded, title,
+                ks::i18n::sourceText(QStringLiteral("这个值里没有找到完整的文件路径或注册表路径。可以在详情中查看完整数据，手动复制需要的路径。")));
+        });
+    });
 }
