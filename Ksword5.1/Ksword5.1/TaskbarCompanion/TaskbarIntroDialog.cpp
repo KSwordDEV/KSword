@@ -326,12 +326,14 @@ namespace ks::taskbar_companion
         }
         const bool executableExists = taskbarExecutableExists();
         const bool running = executableExists && isTaskbarRunning();
-        const LayoutMode savedMode = savedLayoutMode();
+        // activeMode：运行中时取 Taskbar 窗口公布的实际形态，否则取保存的形态。
+        // 配置文件写不进去时两者可能不同，状态与按钮都按实际形态判断。
+        const LayoutMode activeMode = activeLayoutMode();
         if (!m_modeInitialized)
         {
-            // 首次显示时选中 Taskbar 当前保存的形态；selectLayoutMode 会回到本函数完成刷新。
+            // 首次显示时选中当前生效的形态；selectLayoutMode 会回到本函数完成刷新。
             m_modeInitialized = true;
-            selectLayoutMode(savedMode);
+            selectLayoutMode(activeMode);
             return;
         }
 
@@ -350,9 +352,9 @@ namespace ks::taskbar_companion
         {
             stateText = ks::i18n::sourceText(QStringLiteral("Taskbar 未运行。"));
         }
-        else if (savedMode == m_selectedMode)
+        else if (activeMode == m_selectedMode)
         {
-            stateText = ks::i18n::sourceText(QStringLiteral("Taskbar 正在运行（%1）。")).arg(modeDisplayName(savedMode));
+            stateText = ks::i18n::sourceText(QStringLiteral("Taskbar 正在运行（%1）。")).arg(modeDisplayName(activeMode));
             stateRole = ks::ui::StatusRole::Success;
             buttonEnabled = false;
         }
@@ -368,13 +370,13 @@ namespace ks::taskbar_companion
         else
         {
             stateText = ks::i18n::sourceText(QStringLiteral("Taskbar 正在运行（%1），点“切换形态”会按所选形态重启它。"))
-                .arg(modeDisplayName(savedMode));
+                .arg(modeDisplayName(activeMode));
             stateRole = ks::ui::StatusRole::Info;
             buttonText = ks::i18n::sourceText(QStringLiteral("切换形态"));
             buttonTip = ks::i18n::sourceText(QStringLiteral("按所选形态重启正在运行的 Taskbar"));
         }
         // 形态已经一致或 Taskbar 已退出时，之前的失败提示不再适用。
-        if (!running || savedMode == m_selectedMode)
+        if (!running || activeMode == m_selectedMode)
         {
             m_switchFailed = false;
         }
@@ -390,7 +392,7 @@ namespace ks::taskbar_companion
         // 启动或转交形态都交给 Taskbar 自己处理；这里只负责拉起进程并稍后刷新状态。
         // switchingMode：本次是不是让运行中的 Taskbar 换形态；requestedMode：请求的形态，供稍后核对。
         const LayoutMode requestedMode = m_selectedMode;
-        const bool switchingMode = isTaskbarRunning() && savedLayoutMode() != requestedMode;
+        const bool switchingMode = isTaskbarRunning() && activeLayoutMode() != requestedMode;
         kLogEvent launchEvent;
         const bool started = launchTaskbar(m_selectedMode);
         info << launchEvent
@@ -421,7 +423,7 @@ namespace ks::taskbar_companion
             }
             // Taskbar 只有把新形态写进 Taskbar.ini 后才会重启；几秒后配置仍是旧形态，说明写入失败。
             // 记下失败的形态，之后每次刷新（包括窗口重新激活）都继续显示原因。
-            if (switchingMode && isTaskbarRunning() && savedLayoutMode() != requestedMode)
+            if (switchingMode && isTaskbarRunning() && activeLayoutMode() != requestedMode)
             {
                 guard->m_switchFailed = true;
                 guard->m_switchFailedMode = requestedMode;

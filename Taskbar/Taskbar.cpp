@@ -749,6 +749,10 @@ void Taskbar::closeEvent(QCloseEvent* event)
 {
     // 关闭窗口只注销本窗口 AppBar，避免影响其它显示器上的窗口。
     RemoveAppBar();
+    // 撤下“实际运行形态”属性，主程序不再把正在关闭的窗口当作运行中的 Taskbar。
+    if (internalWinId() != 0) {
+        ::RemovePropW(reinterpret_cast<HWND>(internalWinId()), ks::taskbar_layout::kRunningLayoutProperty);
+    }
 
     event->accept();
     QMainWindow::closeEvent(event);

@@ -15,7 +15,7 @@
 
 ## 三种形态与主程序入口（2026-12-29）
 
-- 形态约定只在 `shared/usermode/KswordTaskbarLayout.h`：`Taskbar.ini` 的 `Layout/Mode`（docked/autohide/floating）由 Taskbar 自己写，主程序只读；主程序切形态一律运行 `Taskbar.exe --layout <名称>`。Taskbar 已运行时新进程广播登记消息 `KSword.Taskbar.ApplyLayout.v1`（lParam 固定值过滤），旧实例保存后走 PID 接替重启；接替参数会剥掉 `--layout`，否则设置里改过的形态在重启时被旧命令行覆盖。旧实例对该消息调用 `ChangeWindowMessageFilterEx`，以便普通权限主程序能通知管理员权限的 Taskbar。
+- 形态约定只在 `shared/usermode/KswordTaskbarLayout.h`：`Taskbar.ini` 的 `Layout/Mode`（docked/autohide/floating）由 Taskbar 自己写，主程序只读；主程序切形态一律运行 `Taskbar.exe --layout <名称>`。Taskbar 已运行时新进程广播登记消息 `KSword.Taskbar.ApplyLayout.v1`（lParam 固定值过滤），旧实例保存后走 PID 接替重启；接替参数会剥掉 `--layout`，否则设置里改过的形态在重启时被旧命令行覆盖。旧实例对该消息调用 `ChangeWindowMessageFilterEx`，以便普通权限主程序能通知管理员权限的 Taskbar。转交形态的第二个进程必须先关掉自己的单实例句柄，否则接替实例会误判已有实例而退出；形态只有真正写进 ini 才重启。ini 写不进去时实际形态可能和配置不同：Taskbar 在窗口属性 `KSword.Taskbar.RunningLayout.v1` 上公布实际形态，主程序判断“当前形态”要读它（`activeLayoutMode()`），不能只读 ini。
 - 自动隐藏条不登记 AppBar，用 100ms 读 `GetCursorPos`：贴顶 250ms 才显示（避免甩到顶端点浏览器标签误弹），离开 700ms 收起；地震预警强制显示；前台窗口覆盖整块显示器且非最大化时不弹出。浮窗只建一个窗口，`Qt::ToolTip` 窗口没有系统菜单，`startSystemMove()` 会失败，需回退 `WM_NCLBUTTONDOWN/HTCAPTION`，并在 nativeEvent 里放行 `SC_MOVE`；位置在 `WM_EXITSIZEMOVE` 保存。
 - 主程序入口：标题栏“Taskbar”按钮、工具菜单 Taskbar/开机自启、功能目录，统一打开 `TaskbarCompanion/TaskbarIntroDialog`。示意图是 `Resource/TaskbarIntro/*.svg`，按 Taskbar 源码配色/尺寸/按钮图标路径绘制，图内不放需翻译的文字。
 - 自启名称（Run 值名、快捷方式名、`\KSword\` 下任务名）固定在 `shared/usermode/KswordAutostart.h`，不可翻译，否则换语言后找不到已写入的项。计划任务用提权 PowerShell `Register-ScheduledTask` 写入：`schtasks /SC ONLOGON` 默认禁止电池启动且 72 小时后结束进程，`/XML` 临时文件在等待 UAC 时可被同用户低权限进程替换。写入 Run/启动文件夹时会删掉“启动应用”(StartupApproved) 里的禁用记录，否则新写的项仍按禁用处理。KSword 主程序默认“启动时自动请求管理员权限”，用 Run 键或启动文件夹自启会在登录后弹一次 UAC。

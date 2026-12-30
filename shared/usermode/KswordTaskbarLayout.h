@@ -39,6 +39,9 @@ namespace ks::taskbar_layout
     inline constexpr wchar_t kApplyLayoutMessageName[] = L"KSword.Taskbar.ApplyLayout.v1";
     // kApplyLayoutMagic：随消息放在 lParam 里的固定值，用来过滤偶然撞上的同号消息。
     inline constexpr long long kApplyLayoutMagic = 0x4B535442LL;
+    // kRunningLayoutProperty：Taskbar 窗口上的属性名，值为本进程实际运行的形态（Mode 数值）。
+    // Taskbar.ini 写不进去时实际形态可能与配置不同，主程序应优先读这个属性判断当前形态。
+    inline constexpr wchar_t kRunningLayoutProperty[] = L"KSword.Taskbar.RunningLayout.v1";
 
     // ModeName：输入形态枚举，返回配置文件/命令行使用的名称；未知值按常驻条处理。
     inline const char* ModeName(const Mode mode)

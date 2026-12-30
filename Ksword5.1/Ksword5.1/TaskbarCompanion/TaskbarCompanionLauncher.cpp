@@ -1,6 +1,7 @@
 #include "TaskbarCompanionLauncher.h"
 
 #include "../../../shared/usermode/KswordAutostart.h"
+#include "../../../shared/usermode/KswordPageNavigation.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -21,6 +22,32 @@ namespace ks::taskbar_companion
         QString taskbarFileName()
         {
             return QString::fromWCharArray(ks::autostart_names::kTaskbarExecutable);
+        }
+
+        // RunningLayoutSearch：枚举顶层窗口时的查找状态。
+        struct RunningLayoutSearch
+        {
+            bool found = false; // 是否找到公布了形态的 Taskbar 窗口。
+            INT_PTR value = 0;  // 窗口属性里的形态数值。
+        };
+
+        // findRunningLayoutWindow：EnumWindows 回调；找到带形态属性、且属于同一发行目录 Taskbar.exe 的窗口后停止枚举。
+        BOOL CALLBACK findRunningLayoutWindow(HWND window, LPARAM context)
+        {
+            RunningLayoutSearch* search = reinterpret_cast<RunningLayoutSearch*>(context);
+            HANDLE property = ::GetPropW(window, layout::kRunningLayoutProperty);
+            if (search == nullptr || property == nullptr)
+            {
+                return TRUE;
+            }
+            // 只认本发行目录的 Taskbar.exe，防止其它进程挂同名属性冒充。
+            if (!ks::page_navigation::IsCompanionWindow(window, ks::page_navigation::TaskbarFileName))
+            {
+                return TRUE;
+            }
+            search->value = reinterpret_cast<INT_PTR>(property);
+            search->found = true;
+            return FALSE;
         }
     }
 
@@ -60,6 +87,33 @@ namespace ks::taskbar_companion
             return true;
         }
         return ::GetLastError() == ERROR_ACCESS_DENIED;
+    }
+
+    bool runningLayoutMode(LayoutMode* mode)
+    {
+        // 枚举顶层窗口（包括自动隐藏时处于隐藏状态的 Taskbar 窗口），读取其公布的形态。
+        if (mode == nullptr)
+        {
+            return false;
+        }
+        RunningLayoutSearch search;
+        ::EnumWindows(findRunningLayoutWindow, reinterpret_cast<LPARAM>(&search));
+        if (!search.found || search.value <= 0)
+        {
+            return false;
+        }
+        return layout::ModeFromMessageValue(static_cast<unsigned long long>(search.value), mode);
+    }
+
+    LayoutMode activeLayoutMode()
+    {
+        // 运行中且公布了形态时以实际值为准；否则退回 Taskbar.ini 中保存的形态。
+        LayoutMode mode = LayoutMode::Docked;
+        if (isTaskbarRunning() && runningLayoutMode(&mode))
+        {
+            return mode;
+        }
+        return savedLayoutMode();
     }
 
     bool launchTaskbar(const LayoutMode mode)

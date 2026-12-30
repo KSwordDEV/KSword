@@ -88,11 +88,16 @@ void Taskbar::initializeLayoutMode()
 
     // 主程序以普通权限运行、Taskbar 以管理员运行时，系统会拦下低权限进程发来的消息；
     // 这里只放行“切换形态”这一条登记消息，其它消息仍受系统隔离。
+    HWND nativeWindow = reinterpret_cast<HWND>(winId());
     const UINT applyLayoutMessage = TaskbarLayoutSettings::applyLayoutMessageId();
     if (applyLayoutMessage != 0)
     {
-        ::ChangeWindowMessageFilterEx(reinterpret_cast<HWND>(winId()), applyLayoutMessage, MSGFLT_ALLOW, nullptr);
+        ::ChangeWindowMessageFilterEx(nativeWindow, applyLayoutMessage, MSGFLT_ALLOW, nullptr);
     }
+
+    // 在窗口上公布实际运行的形态：配置文件写不进去时，主程序靠它而不是 Taskbar.ini 判断当前形态。
+    ::SetPropW(nativeWindow, ks::taskbar_layout::kRunningLayoutProperty,
+        reinterpret_cast<HANDLE>(static_cast<INT_PTR>(static_cast<int>(m_layoutMode))));
 }
 
 void Taskbar::startPresentation()

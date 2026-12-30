@@ -26,6 +26,14 @@ namespace ks::taskbar_companion
     // 互斥体存在但无权打开（Taskbar 以管理员运行）同样视为正在运行。
     bool isTaskbarRunning();
 
+    // runningLayoutMode：读取运行中 Taskbar 窗口公布的实际形态（只认同一发行目录的 Taskbar.exe）。
+    // 找到时写入 mode 并返回 true；Taskbar 未运行或是不公布形态的旧版本时返回 false。
+    bool runningLayoutMode(LayoutMode* mode);
+
+    // activeLayoutMode：当前生效的形态——Taskbar 在运行且公布了形态时取实际值，否则取保存的形态。
+    // Taskbar.ini 写不进去时两者可能不同，判断“是否需要切换”必须用这个值。
+    LayoutMode activeLayoutMode();
+
     // launchTaskbar：以 `--layout <形态>` 启动 Taskbar.exe。
     // Taskbar 未运行时直接按该形态启动；已运行时新进程会通知旧实例按新形态重启后退出。
     // 返回进程是否成功启动。
