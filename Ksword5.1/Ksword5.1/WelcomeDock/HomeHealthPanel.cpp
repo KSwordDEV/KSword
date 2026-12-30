@@ -365,6 +365,9 @@ namespace ks::home
         int finishedRunCategories = 0;  // finishedRunCategories：本次运行中已结束的类别数。
         QStringList runningTitles;      // runningTitles：仍在检查的类别名，摘要行里列出。
         bool incomplete = false;
+        QDateTime earliestSample;
+        QDateTime latestSample;
+        bool retainedSamples = false;
         for (int index = 0; index < kHealthCategoryCount; ++index)
         {
             // 每行按自己的运行标记呈现：已结束的行显示结论，仍在检查的行显示进度。
@@ -373,8 +376,19 @@ namespace ks::home
             const HealthCategoryProgress* progress = m_categoryHasProgress[static_cast<std::size_t>(index)]
                 ? &m_categoryProgress[static_cast<std::size_t>(index)]
                 : nullptr;
-            const CategoryPresentation presentation = PresentHealthCategory(result,
+            CategoryPresentation presentation = PresentHealthCategory(result,
                 maxLevels[static_cast<std::size_t>(index)], categoryRunning, progress);
+            const QDateTime& sampledAt = result.sampledAt;
+            if (!categoryRunning && sampledAt.isValid()
+                && (result.state == HealthState::Done || result.state == HealthState::Partial))
+            {
+                if (!earliestSample.isValid() || sampledAt < earliestSample) earliestSample = sampledAt;
+                if (!latestSample.isValid() || sampledAt > latestSample) latestSample = sampledAt;
+                if (!m_categoryInRun[static_cast<std::size_t>(index)]) retainedSamples = true;
+                if (!presentation.detail.isEmpty()) presentation.detail += QStringLiteral(" · ");
+                presentation.detail += panelText(QStringLiteral("采集于 %1"))
+                    .arg(sampledAt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+            }
             HomeCheckRow* row = m_rows[static_cast<std::size_t>(index)];
             if (row != nullptr)
             {
@@ -446,6 +460,11 @@ namespace ks::home
             conclusion = panelText(QStringLiteral("发现 %1 项可疑")).arg(attentionTotal);
             conclusionRole = dangerFindings > 0 ? ks::ui::StatusRole::Error : ks::ui::StatusRole::Warning;
         }
+        else if (incomplete)
+        {
+            conclusion = panelText(QStringLiteral("检查不完整"));
+            conclusionRole = ks::ui::StatusRole::Warning;
+        }
         else
         {
             conclusion = panelText(QStringLiteral("未发现可疑项"));
@@ -497,8 +516,19 @@ namespace ks::home
             if (dangerFindings > 0) summary.breakdown << panelText(QStringLiteral("高危 %1")).arg(dangerFindings);
             if (suspiciousFindings > 0) summary.breakdown << panelText(QStringLiteral("可疑 %1")).arg(suspiciousFindings);
             if (noticeTotal > 0) summary.breakdown << panelText(QStringLiteral("提示 %1")).arg(noticeTotal);
-            summary.sampledAt = m_report.finishedAt;
-            summary.elapsedMs = m_report.elapsedMs;
+            // 各类结束时间不一致时显示范围，合并多次体检的结果不标注单次耗时。
+            if (earliestSample != latestSample)
+            {
+                const QString format = QStringLiteral("yyyy-MM-dd HH:mm:ss");
+                summary.breakdown << panelText(QStringLiteral("采集于 %1")).arg(
+                    earliestSample.toLocalTime().toString(format) + QStringLiteral(" – ")
+                    + latestSample.toLocalTime().toString(format));
+            }
+            else
+            {
+                summary.sampledAt = latestSample;
+            }
+            if (!retainedSamples && latestSample.isValid()) summary.elapsedMs = m_report.elapsedMs;
             summary.partial = incomplete;
             if (incomplete)
             {

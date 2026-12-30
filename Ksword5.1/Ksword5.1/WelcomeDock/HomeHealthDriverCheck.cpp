@@ -207,7 +207,7 @@ namespace ks::home::detail
             ++result.counters[0];
             outcome.findings.push_back(buildDriverFinding(item));
         }
-        result.state = result.timedOut ? HealthState::Partial : HealthState::Done;
+        result.state = (result.timedOut || result.unverifiable > 0) ? HealthState::Partial : HealthState::Done;
         return outcome;
     }
 }

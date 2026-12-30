@@ -100,6 +100,8 @@ namespace ks::home
         request.sessionBootId = MonitorDock::arkRiskCollectionSessionBootId();
         const std::uint64_t ticket = ++m_runTicket;
         m_runActive = true;
+        // 先行投递可能在最终报告被取消时保留下来，不能沿用上一轮耗时。
+        m_report.elapsedMs = -1;
         for (int index = 0; index < kHealthCategoryCount; ++index)
         {
             const bool inRun = IsDeepHealthCategory(static_cast<HealthCategory>(index)) ? runDeep : runLight;
@@ -369,7 +371,7 @@ namespace ks::home
         m_report.elevated = report.elevated;
         m_report.canceled = report.canceled;
         m_report.finishedAt = report.finishedAt;
-        m_report.elapsedMs = report.elapsedMs;
+        m_report.elapsedMs = report.canceled ? -1 : report.elapsedMs;
         // 每份报告都带有本次静默探测的驱动状态，内核检查行以最近一次为准。
         m_driverKnownAvailable = report.driverAvailable;
         m_driverProbed = true;

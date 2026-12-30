@@ -138,6 +138,8 @@ typedef struct _KSWORD_ARK_CALLBACK_MONITOR_EVENT
     unsigned long originalAccess;
     unsigned long desiredAccess;
     unsigned long objectType;
+    // 注册表设置、删除、查询值时，为 path 中键路径的 UTF-16 码元数，不含分隔符和终止符。
+    // 默认值的键路径占满 path 的有效内容；0 表示边界未知（含旧驱动）。其它类别语义不变。
     unsigned long detailCode;
     unsigned long long address;
     unsigned long long regionSize;

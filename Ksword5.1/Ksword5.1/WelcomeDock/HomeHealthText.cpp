@@ -408,6 +408,14 @@ namespace ks::home
         default:
             break;
         }
+        // 未查完时保留已发现的异常或提示，不能把剩余的未知项显示为绿色通过。
+        if (result.state == HealthState::Partial
+            && (result.category == HealthCategory::ProcessSignature || result.category == HealthCategory::DriverSignature)
+            && presentation.level == ks::ui::VerdictLevel::Trusted)
+        {
+            presentation.level = ks::ui::VerdictLevel::Unverifiable;
+            presentation.headline = tr(QStringLiteral("检查不完整"));
+        }
         return presentation;
     }
 

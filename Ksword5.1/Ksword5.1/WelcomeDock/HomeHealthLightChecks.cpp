@@ -71,6 +71,7 @@ namespace ks::home
             }
             outcome.result.category = category;
             outcome.result.elapsedMs = timer.elapsed();
+            outcome.result.sampledAt = QDateTime::currentDateTime();
             detail::NotifyCategoryFinished(sink, outcome);
             return outcome;
         }

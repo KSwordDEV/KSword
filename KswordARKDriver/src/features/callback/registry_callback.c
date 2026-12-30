@@ -112,7 +112,8 @@ KswordArkBuildRegistryTargetPath(
     _In_opt_ PCUNICODE_STRING completeName,
     _In_opt_ PCUNICODE_STRING valueName,
     _Out_writes_(targetChars) PWCHAR targetBuffer,
-    _In_ USHORT targetChars
+    _In_ USHORT targetChars,
+    _Out_ PULONG keyPathChars
     )
 {
     NTSTATUS status = STATUS_SUCCESS;
@@ -120,6 +121,7 @@ KswordArkBuildRegistryTargetPath(
     WCHAR keyPathBuffer[KSWORD_ARK_CALLBACK_EVENT_MAX_TARGET_CHARS] = { 0 };
     WCHAR suffixBuffer[KSWORD_ARK_CALLBACK_EVENT_MAX_PATTERN_CHARS] = { 0 };
 
+    *keyPathChars = 0U;
     if (targetBuffer == NULL || targetChars == 0U) {
         return;
     }
@@ -138,6 +140,12 @@ KswordArkBuildRegistryTargetPath(
             &keyPath,
             0U);
         if (NT_SUCCESS(status) && keyPath != NULL && keyPath->Buffer != NULL && keyPath->Length > 0U) {
+            // Record the original key boundary before appending a possibly empty value name.
+            // Never label a truncated key as a complete navigation target.
+            const ULONG chars = (ULONG)(keyPath->Length / sizeof(WCHAR));
+            if (chars < RTL_NUMBER_OF(keyPathBuffer) && chars < targetChars) {
+                *keyPathChars = chars;
+            }
             KswordArkCopyUnicodeToFixedBuffer(keyPath, keyPathBuffer, RTL_NUMBER_OF(keyPathBuffer));
             CmCallbackReleaseKeyObjectIDEx(keyPath);
         }
@@ -179,6 +187,7 @@ KswordArkRegistryCallback(
     KSWORD_ARK_CALLBACK_EVENT_INPUT eventInput;
     ULONG decision = KSWORD_ARK_DECISION_ALLOW;
     ULONG operationType = 0U;
+    ULONG keyPathChars = 0U;
     PVOID keyObject = NULL;
     PCUNICODE_STRING completeName = NULL;
     PCUNICODE_STRING valueName = NULL;
@@ -218,7 +227,8 @@ KswordArkRegistryCallback(
         completeName,
         valueName,
         targetPathBuffer,
-        RTL_NUMBER_OF(targetPathBuffer));
+        RTL_NUMBER_OF(targetPathBuffer),
+        &keyPathChars);
     RtlInitUnicodeString(&targetPath, targetPathBuffer);
 
     // 注册表遥测只记录 pre-operation 上下文，规则结果仍由既有链路处理。
@@ -232,6 +242,11 @@ KswordArkRegistryCallback(
         monitorInput.SessionId = KswordArkGetProcessSessionIdSafe(PsGetCurrentProcess());
         monitorInput.ProcessName = &initiatorPath;
         monitorInput.Path = &targetPath;
+        if (operationType == KSWORD_ARK_REG_OP_SET_VALUE ||
+            operationType == KSWORD_ARK_REG_OP_DELETE_VALUE ||
+            operationType == KSWORD_ARK_REG_OP_QUERY_VALUE) {
+            monitorInput.DetailCode = keyPathChars;
+        }
         KswordArkCallbackMonitorPublish(&monitorInput);
     }
 

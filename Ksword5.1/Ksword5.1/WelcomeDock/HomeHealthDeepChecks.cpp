@@ -234,6 +234,7 @@ namespace ks::home
         struct DeepStreamState
         {
             std::array<bool, kHealthCategoryCount> streamed{};  // streamed：该类别是否已先行交出结果。
+            std::array<QDateTime, kHealthCategoryCount> sampledAt{};
             std::array<qint64, kHealthCategoryCount> elapsed{}; // elapsed：该类别各路来源累计耗时毫秒。
             qint64 lastSourceDoneMs = 0;                        // lastSourceDoneMs：上一路来源结束时刻。
         };
@@ -312,6 +313,8 @@ namespace ks::home
                     DeepCategoryOutcome deep = computeDeepCategory(category, progress.partial->sources,
                         progress.partial->entries, false);
                     deep.outcome.result.elapsedMs = stream.elapsed[static_cast<std::size_t>(index)];
+                    deep.outcome.result.sampledAt = QDateTime::currentDateTime();
+                    stream.sampledAt[static_cast<std::size_t>(index)] = deep.outcome.result.sampledAt;
                     detail::NotifyCategoryFinished(sink, deep.outcome);
                     stream.streamed[static_cast<std::size_t>(index)] = true;
                 }
@@ -326,6 +329,9 @@ namespace ks::home
             DeepCategoryOutcome deep = computeDeepCategory(category, collection.sources, collection.entries,
                 collection.canceled);
             deep.outcome.result.elapsedMs = stream.elapsed[static_cast<std::size_t>(index)];
+            // 最终合并只更新判定，保留该类别首次收齐数据的时间。
+            const QDateTime& sampledAt = stream.sampledAt[static_cast<std::size_t>(index)];
+            deep.outcome.result.sampledAt = sampledAt.isValid() ? sampledAt : QDateTime::currentDateTime();
             if (deep.driverMissing)
             {
                 report.driverAvailable = false;

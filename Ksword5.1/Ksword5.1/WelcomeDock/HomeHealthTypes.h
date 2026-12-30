@@ -100,7 +100,7 @@ namespace ks::home
         HealthNavigationTarget target; // 查看时的去向。
     };
 
-    // HealthCategoryResult 作用：单个类别的检查结果，全部是数字与状态。
+    // HealthCategoryResult 作用：单个类别的检查结果，含采样时间。
     struct HealthCategoryResult
     {
         HealthCategory category = HealthCategory::ProcessSignature;
@@ -118,6 +118,7 @@ namespace ks::home
         std::uint32_t flags = 0;
         bool timedOut = false;          // 是否因时间预算用尽而提前停止。
         std::uint32_t win32Error = 0;   // 失败时的原始错误码（放在文案末尾）。
+        QDateTime sampledAt;           // 本类别采集完成时间，先行投递、最终合并和取消保留时共用。
         qint64 elapsedMs = 0;           // 本类别检查耗时毫秒，只用于日志与后续调优。
     };
 
