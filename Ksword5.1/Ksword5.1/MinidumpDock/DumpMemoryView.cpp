@@ -90,21 +90,31 @@ namespace
         std::uint64_t bytes = 0;
     };
 
-    int findDumpRange(const DumpMemorySource& source, const std::uint64_t address)
+    // findCapturedRange 作用：在按起始地址排序的捕获范围表里查找覆盖 address 的下标。
+    // 调用方式：findDumpRange（实际读取）与 DumpMemoryView::isAddressCaptured（右键菜单判断）共用，
+    // 保证菜单里“能看”的地址，查看器一定能找到对应范围。
+    // 传入 ranges 捕获范围表、address 目标虚拟地址；返回范围下标，找不到返回 -1。
+    int findCapturedRange(const std::vector<ks::minidump::DumpMemoryRange>& ranges, const std::uint64_t address)
     {
-        const auto upper = std::upper_bound(source.ranges.begin(), source.ranges.end(), address,
+        const auto upper = std::upper_bound(ranges.begin(), ranges.end(), address,
             [](const std::uint64_t value, const ks::minidump::DumpMemoryRange& range)
             { return value < range.virtualAddress; });
-        const int upperIndex = static_cast<int>(upper - source.ranges.begin());
+        const int upperIndex = static_cast<int>(upper - ranges.begin());
         constexpr int kOverlapProbeDepth = 8;
         for (int index = upperIndex - 1, probes = 0;
              index >= 0 && probes < kOverlapProbeDepth; --index, ++probes)
         {
-            const auto& range = source.ranges[static_cast<std::size_t>(index)];
+            const auto& range = ranges[static_cast<std::size_t>(index)];
             if (address >= range.virtualAddress && address - range.virtualAddress < range.bytes)
                 return index;
         }
         return -1;
+    }
+
+    // findDumpRange 作用：在已验证来源的捕获范围里查找覆盖 address 的下标，找不到返回 -1。
+    int findDumpRange(const DumpMemorySource& source, const std::uint64_t address)
+    {
+        return findCapturedRange(source.ranges, address);
     }
 
     DumpMemoryReadPlan planDumpRead(const DumpMemorySource& source,
@@ -597,6 +607,30 @@ void DumpMemoryView::loadAddress(const std::uint64_t address)
 {
     if (m_readOperation->isInFlight()) return;
     submitRead(address, false);
+}
+
+bool DumpMemoryView::isAddressCaptured(const ks::minidump::DumpParseResult& result, const std::uint64_t address)
+{
+    // 与 setDumpData 复制进来源的范围表是同一份数据，查找规则也相同。
+    return findCapturedRange(result.capturedMemoryRanges, address) >= 0;
+}
+
+bool DumpMemoryView::showAddress(const std::uint64_t address)
+{
+    // 没有关联转储或地址不在捕获范围内时直接拒绝，页面保持原样，由调用方提示用户。
+    if (!m_source || findRangeIndex(address) < 0)
+    {
+        return false;
+    }
+
+    // 输入框先显示跳转目标：读取失败时用户也能看到请求的是哪个地址。
+    // setText 不触发 textEdited，不会走“用户编辑即取消读取”的分支。
+    m_addressEdit->setText(formatHex(address));
+
+    // 直接提交而不经过 loadAddress：共享异步通道会取消正在进行的默认探测或旧读取，
+    // 只保留这次跳转请求；loadAddress 在读取进行中会忽略请求，不适合外部跳转。
+    submitRead(address, false);
+    return true;
 }
 
 void DumpMemoryView::submitRead(const std::uint64_t address, const bool chooseInitialAddress)

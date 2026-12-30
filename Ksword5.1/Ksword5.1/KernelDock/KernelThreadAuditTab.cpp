@@ -8,6 +8,7 @@
 
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/KernelAddressMenuActions.h"
 #include "../UI/StructuredFieldView.h"
 #include "../UI/DetailLayoutRegistry.h"
 #include "../UI/TableInteractionSupport.h"
@@ -281,6 +282,9 @@ void KernelThreadAuditTab::initializeUi()
         [this](const QPoint& localPosition) { showHeaderMenu(localPosition); });
     connect(m_table, &QTableWidget::customContextMenuRequested, this,
         [this](const QPoint& localPosition) { showRowMenu(localPosition); });
+    // 表格原本双击没有动作；双击一行只读打开该行例程入口的反汇编。
+    connect(m_table, &QTableWidget::cellDoubleClicked, this,
+        [this](const int row, int) { openDisassemblyForRow(row); });
     connect(m_suspendButton, &QPushButton::clicked, this, [this]() {
         runControlAction(KSWORD_ARK_DRIVER_THREAD_ACTION_SUSPEND);
     });
@@ -741,41 +745,58 @@ void KernelThreadAuditTab::showHeaderMenu(const QPoint& localPosition)
 
 void KernelThreadAuditTab::showRowMenu(const QPoint& localPosition)
 {
-    if (m_table->itemAt(localPosition) != nullptr)
+    // clickedItem：右键命中的单元格；点在空白处时为空。
+    QTableWidgetItem* const clickedItem = m_table->itemAt(localPosition);
+    if (clickedItem != nullptr)
     {
-        m_table->selectRow(m_table->itemAt(localPosition)->row());
+        m_table->selectRow(clickedItem->row());
     }
-    if (m_mode != Mode::SystemThreads)
-    {
-        return;
-    }
+    // jumpTarget：菜单弹出前从被右键的那一行冻结的反汇编与模块定位目标；
+    // 点在空白处或该行与 m_rows 对不上时地址为 0，对应菜单项自动禁用。
+    const ks::ui::KernelAddressJumpTarget jumpTarget =
+        buildJumpTarget(clickedItem != nullptr ? clickedItem->row() : -1);
 
-    std::optional<ThreadRow> rowCopy;
-    if (const ThreadRow* const selected = selectedRow(); selected != nullptr)
-    {
-        rowCopy = *selected;
-    }
     QMenu actionMenu(this);
     actionMenu.setStyleSheet(menuStyle());
-    QAction* suspendAction = actionMenu.addAction(
-        QIcon(QStringLiteral(":/Icon/process_pause.svg")),
-        threadAuditText("thread_audit.menu.suspend", QStringLiteral("挂起系统线程")));
-    QAction* resumeAction = actionMenu.addAction(
-        QIcon(QStringLiteral(":/Icon/process_resume.svg")),
-        threadAuditText("thread_audit.menu.resume", QStringLiteral("恢复系统线程")));
-    QAction* terminateAction = actionMenu.addAction(
-        QIcon(QStringLiteral(":/Icon/process_terminate.svg")),
-        threadAuditText("thread_audit.menu.terminate", QStringLiteral("终止系统线程（高风险）")));
 
-    const bool actionAllowed =
-        m_mode == Mode::SystemThreads &&
-        rowCopy.has_value() &&
-        rowCopy->threadId != 0U;
-    suspendAction->setEnabled(actionAllowed);
-    resumeAction->setEnabled(actionAllowed);
-    terminateAction->setEnabled(actionAllowed);
+    // ---- 系统线程页：保留挂起 / 恢复 / 终止，目标冻结与可用判定保持原样 ----
+    // rowCopy：系统线程页弹菜单前冻结的选中行；工作队列页不使用。
+    std::optional<ThreadRow> rowCopy;
+    // suspendAction / resumeAction / terminateAction：三项线程控制动作，工作队列页为空。
+    QAction* suspendAction = nullptr;
+    QAction* resumeAction = nullptr;
+    QAction* terminateAction = nullptr;
+    if (m_mode == Mode::SystemThreads)
+    {
+        if (const ThreadRow* const selected = selectedRow(); selected != nullptr)
+        {
+            rowCopy = *selected;
+        }
+        suspendAction = actionMenu.addAction(
+            QIcon(QStringLiteral(":/Icon/process_pause.svg")),
+            threadAuditText("thread_audit.menu.suspend", QStringLiteral("挂起系统线程")));
+        resumeAction = actionMenu.addAction(
+            QIcon(QStringLiteral(":/Icon/process_resume.svg")),
+            threadAuditText("thread_audit.menu.resume", QStringLiteral("恢复系统线程")));
+        terminateAction = actionMenu.addAction(
+            QIcon(QStringLiteral(":/Icon/process_terminate.svg")),
+            threadAuditText("thread_audit.menu.terminate", QStringLiteral("终止系统线程（高风险）")));
+
+        const bool actionAllowed =
+            rowCopy.has_value() &&
+            rowCopy->threadId != 0U;
+        suspendAction->setEnabled(actionAllowed);
+        resumeAction->setEnabled(actionAllowed);
+        terminateAction->setEnabled(actionAllowed);
+    }
+
+    // ---- 两种页面：追加“反汇编此处”“在驱动页定位模块”，前面有线程动作时用分隔线隔开 ----
+    ks::ui::AppendKernelAddressActions(actionMenu, this, jumpTarget, m_mode == Mode::SystemThreads);
+    // selectedAction：用户点选的动作；两项跳转由共享入口自己处理，这里只响应线程控制。
     QAction* selectedAction = actionMenu.exec(m_table->viewport()->mapToGlobal(localPosition));
-    if (!rowCopy.has_value())
+    if (m_mode != Mode::SystemThreads ||
+        selectedAction == nullptr ||
+        !rowCopy.has_value())
     {
         return;
     }
@@ -791,6 +812,70 @@ void KernelThreadAuditTab::showRowMenu(const QPoint& localPosition)
     {
         runControlAction(*rowCopy, KSWORD_ARK_DRIVER_THREAD_ACTION_TERMINATE);
     }
+}
+
+// buildJumpTarget：见头文件说明。
+// 每个单元格的 Qt::UserRole 保存该行在 m_rows 中的下标；表格可排序，所以先按下标取数据，
+// 再用“线程ID”“例程入口”两列的显示内容核对，确认仍是同一条记录。
+ks::ui::KernelAddressJumpTarget KernelThreadAuditTab::buildJumpTarget(const int tableRow) const
+{
+    // target：返回的跳转目标；任何一步核对失败都保持默认值（地址 0、模块为空）。
+    ks::ui::KernelAddressJumpTarget target;
+    if (m_table == nullptr || tableRow < 0 || tableRow >= m_table->rowCount())
+    {
+        return target;
+    }
+    // tidItem / routineItem / categoryItem：线程ID、例程入口、类别三列的单元格。
+    const QTableWidgetItem* tidItem = m_table->item(tableRow, static_cast<int>(Column::ThreadId));
+    const QTableWidgetItem* routineItem = m_table->item(tableRow, static_cast<int>(Column::StartRoutine));
+    const QTableWidgetItem* categoryItem = m_table->item(tableRow, static_cast<int>(Column::Category));
+    if (tidItem == nullptr || routineItem == nullptr)
+    {
+        return target;
+    }
+    // sourceIndex：该行在 m_rows 中的下标。
+    const std::size_t sourceIndex = static_cast<std::size_t>(routineItem->data(Qt::UserRole).toULongLong());
+    if (sourceIndex >= m_rows.size())
+    {
+        return target;
+    }
+    // row：下标对应的线程记录；线程ID 与例程入口文字都对上才采用。
+    const ThreadRow& row = m_rows[sourceIndex];
+    if (tidItem->data(Qt::DisplayRole).toULongLong() != static_cast<qulonglong>(row.threadId) ||
+        routineItem->text() != addressText(row.startAddress))
+    {
+        return target;
+    }
+
+    // 地址取“例程入口”列；模块只在归属已解析时填写，优先完整路径。
+    target.address = row.startAddress;
+    if (row.moduleResolved)
+    {
+        target.moduleText = !row.module.path.isEmpty() ? row.module.path : row.module.name;
+    }
+    // descriptionParts：类别 / 线程ID / 列名，空段不拼；工作项没有线程时省略线程ID段。
+    QStringList descriptionParts;
+    if (categoryItem != nullptr && !categoryItem->text().isEmpty())
+    {
+        descriptionParts << categoryItem->text();
+    }
+    if (row.threadId != 0U)
+    {
+        descriptionParts << QStringLiteral("%1 %2")
+            .arg(threadAuditText("thread_audit.header.tid", QStringLiteral("线程ID")))
+            .arg(row.threadId);
+    }
+    descriptionParts << threadAuditText("thread_audit.header.routine", QStringLiteral("例程入口"));
+    target.description = descriptionParts.join(QStringLiteral(" / "));
+    return target;
+}
+
+// openDisassemblyForRow：见头文件说明。
+void KernelThreadAuditTab::openDisassemblyForRow(const int tableRow)
+{
+    // target：被双击行的跳转目标；地址为 0 或不在内核半区时共享入口直接返回，不弹任何窗口。
+    const ks::ui::KernelAddressJumpTarget target = buildJumpTarget(tableRow);
+    ks::ui::OpenKernelAddressDisassembly(this, target);
 }
 
 void KernelThreadAuditTab::runControlAction(const unsigned long action)

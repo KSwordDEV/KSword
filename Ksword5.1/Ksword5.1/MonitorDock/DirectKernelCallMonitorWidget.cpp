@@ -2,7 +2,7 @@
 #include "MonitorTableExport.h"
 #include "MonitorEventFilterProjection.h"
 #include "DirectKernelCallMonitorWidget.h"
-#include "MonitorProcessSelector.h"
+#include "../UI/ProcessSelector.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/VisibleTableWidget.h"
@@ -24,6 +24,9 @@
 #include "../OnlineScan/SandboxUploadActions.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/ThemeStatusRole.h"
+// KernelAddressMenuActions.h / MainWindowNavigation.h：事件右键菜单跳到反汇编和内存工作台。
+#include "../UI/KernelAddressMenuActions.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../theme.h"
 #include "../../../shared/evidence/SyscallEvidence.h"
 
@@ -91,6 +94,12 @@ namespace
     constexpr int kRoleServiceSearchText = Qt::UserRole + 2;
     constexpr int kRoleDetailDocument = Qt::UserRole + 3;
     constexpr int kRoleProcessCreationTime100ns = Qt::UserRole + 4;
+    // kRoleCallAddress：事件行保存的用户态调用地址数值，右键“在内存工作台查看调用地址”使用。
+    constexpr int kRoleCallAddress = Qt::UserRole + 5;
+    // kRoleKernelServiceAddress：事件行保存的内核服务地址数值，右键“反汇编此处”使用。
+    constexpr int kRoleKernelServiceAddress = Qt::UserRole + 6;
+    // kRoleServiceName：事件行保存的原始服务名（未经界面翻译），用于反汇编窗口的来源说明。
+    constexpr int kRoleServiceName = Qt::UserRole + 7;
 
     constexpr GUID kPerfInfoGuid =
         { 0xce1dbfb4, 0x137e, 0x4da6, { 0x87, 0xb0, 0x3f, 0x59, 0xaa, 0x10, 0x2c, 0xbc } };
@@ -362,7 +371,7 @@ void DirectKernelCallMonitorWidget::initializeUi()
     // 目标进程：与 WinAPI 页同款候选下拉（名称/PID/路径可搜），首次显示时后台载入候选；
     // 仍可直接输入一个或多个 PID，解释规则见 selectedTargetPidSet。
     controlLayout->addWidget(new QLabel(QStringLiteral("目标进程"), m_controlPanel), 0, 0);
-    m_targetProcessSelector = new ks::monitor::MonitorProcessSelector(m_controlPanel);
+    m_targetProcessSelector = new ks::ui::ProcessSelector(m_controlPanel);
     if (QComboBox* const targetCombo = m_targetProcessSelector->comboBox())
     {
         targetCombo->setToolTip(ks::i18n::sourceText(
@@ -2044,6 +2053,15 @@ void DirectKernelCallMonitorWidget::appendEventRow(const CapturedEventRow& rowVa
     timeItem->setData(
         kRoleProcessCreationTime100ns,
         QVariant::fromValue<qulonglong>(rowValue.processCreationTime100ns));
+    // 保存两个地址数值和原始服务名：表格文字可能被界面翻译或格式化，
+    // 右键跳转只读这些数值，避免再从显示文字里解析地址。
+    timeItem->setData(
+        kRoleCallAddress,
+        QVariant::fromValue<qulonglong>(rowValue.callAddress));
+    timeItem->setData(
+        kRoleKernelServiceAddress,
+        QVariant::fromValue<qulonglong>(rowValue.kernelServiceAddress));
+    timeItem->setData(kRoleServiceName, rowValue.serviceName);
 
     m_eventTable->setItem(row, EventColumnTime100ns, timeItem);
     m_eventTable->setItem(row, EventColumnPidTid, createReadOnlyItem(rowValue.pidTidText));
@@ -2262,6 +2280,67 @@ void DirectKernelCallMonitorWidget::showEventContextMenu(const QPoint& position)
         openProcessDetailAction->setToolTip(QStringLiteral(
             "无法验证该历史事件的进程创建时间；为避免 PID 复用后打开无关进程，已禁用跳转。"));
     }
+
+    // ---- 调用地址与内核服务地址：弹菜单前从当前行冻结，点击时不再读表格 ----
+    // frozenCallAddress：本行用户态调用地址；0 表示这条事件没有取得用户调用栈。
+    const quint64 frozenCallAddress = identityItem != nullptr
+        ? identityItem->data(kRoleCallAddress).toULongLong()
+        : 0U;
+    // frozenKernelServiceAddress：本行内核服务地址；退出事件不带这个值，为 0。
+    const quint64 frozenKernelServiceAddress = identityItem != nullptr
+        ? identityItem->data(kRoleKernelServiceAddress).toULongLong()
+        : 0U;
+    // frozenServiceName：本行原始服务名；以“<”开头的是“未解析”等占位文字，不拼进来源说明。
+    QString frozenServiceName = identityItem != nullptr
+        ? identityItem->data(kRoleServiceName).toString().trimmed()
+        : QString();
+    if (frozenServiceName.startsWith(QChar(u'<')))
+    {
+        frozenServiceName.clear();
+    }
+
+    // 在内存工作台查看调用地址：PID、创建时间和调用地址三者都可用时才启用；
+    // 禁用原因写在悬停说明里，菜单需要打开 tooltip 显示。
+    menu.setToolTipsVisible(true);
+    QAction* openCallAddressAction = menu.addAction(QStringLiteral("在内存工作台查看调用地址"));
+    // canOpenCallAddress：是否具备跳到内存工作台的全部条件。
+    const bool canOpenCallAddress = hasProcessIdentity && frozenCallAddress != 0U;
+    openCallAddressAction->setEnabled(canOpenCallAddress);
+    if (frozenCallAddress == 0U)
+    {
+        openCallAddressAction->setToolTip(QStringLiteral("此行没有记录调用地址"));
+    }
+    else if (!hasProcessId)
+    {
+        openCallAddressAction->setToolTip(QStringLiteral("此行没有可用的 PID"));
+    }
+    else if (!hasProcessIdentity)
+    {
+        openCallAddressAction->setToolTip(QStringLiteral(
+            "无法验证该历史事件的进程创建时间；为避免 PID 复用后打开无关进程，已禁用跳转。"));
+    }
+    else
+    {
+        openCallAddressAction->setToolTip(QStringLiteral("在内存页打开发起进程，定位到这个调用地址"));
+    }
+
+    // 内核服务地址：交给共享动作追加“反汇编此处”“在驱动页定位模块”。
+    // 事件里没有记录内核服务所属模块，moduleText 留空，定位模块项会自动禁用并说明原因。
+    ks::ui::KernelAddressJumpTarget kernelServiceTarget;
+    kernelServiceTarget.address = frozenKernelServiceAddress;
+    // descriptionParts：反汇编窗口来源说明的各段，按“类别 / 服务名 / 列名”拼接，空段不拼。
+    QStringList descriptionParts;
+    descriptionParts << ks::i18n::sourceText(QStringLiteral("直接内核调用"));
+    if (!frozenServiceName.isEmpty())
+    {
+        descriptionParts << frozenServiceName;
+    }
+    descriptionParts << ks::i18n::sourceText(QStringLiteral("内核服务地址"));
+    kernelServiceTarget.description = descriptionParts.join(QStringLiteral(" / "));
+    // kernelServiceActions：共享动作的两项指针，点击后由共享实现自己完成跳转。
+    const ks::ui::KernelAddressMenuActions kernelServiceActions =
+        ks::ui::AppendKernelAddressActions(menu, this, kernelServiceTarget);
+
     menu.addSeparator();
     ks::online_scan::addVirusTotalSandboxMenu(
         &menu,
@@ -2317,6 +2396,24 @@ void DirectKernelCallMonitorWidget::showEventContextMenu(const QPoint& position)
         ks::ui::OpenProcessDetailByIdentity(
             processId,
             processCreationTime100ns);
+        return;
+    }
+
+    if (selectedAction == openCallAddressAction)
+    {
+        // 使用弹菜单前冻结的 PID、创建时间和调用地址；
+        // 进程已退出或 PID 已被复用时由内存页拒绝跳转。
+        ks::ui::RequestOpenProcessAddressInWorkbench(
+            processId,
+            processCreationTime100ns,
+            frozenCallAddress);
+        return;
+    }
+
+    // 共享内核地址动作已在 triggered 回调里完成跳转，这里不再处理。
+    if (selectedAction == kernelServiceActions.disassembleAction
+        || selectedAction == kernelServiceActions.locateModuleAction)
+    {
         return;
     }
 

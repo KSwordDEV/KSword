@@ -3,6 +3,8 @@
 #include "WinAPIEventTableModel.h"
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/ThemeItemForeground.h"
+// ParameterWorkspace.h：预填伪造规则后把规则分区滚动到可见位置。
+#include "../UI/ParameterWorkspace.h"
 
 // ============================================================
 // WinAPIDock.cpp
@@ -332,6 +334,32 @@ void WinAPIDock::updateActionState()
     {
         m_fakeRuleTable->setEnabled(!running);
     }
+    // 伪造规则在会话启动时写入 Agent 配置，运行中不支持热更新，输入区保持置灰；
+    // 运行中把模块、API 输入框和“添加规则”按钮的悬停说明换成原因，停止后恢复原状：
+    // 模块、API 的精确匹配规则已写在参数表单的字段释义行里，停止后清空悬停说明，不重复同一句话；
+    // “添加规则”按钮恢复构造时的悬停说明。
+    // setToolTipIfChanged：只在说明文字真正变化时写入，避免高频刷新反复触发翻译与重绘。
+    const auto setToolTipIfChanged = [](QWidget* widget, const QString& toolTipText)
+    {
+        if (widget != nullptr && widget->toolTip() != toolTipText)
+        {
+            widget->setToolTip(toolTipText);
+        }
+    };
+    // fakeRuleLockedToolTip：运行中三个控件共用的置灰原因。
+    const QString fakeRuleLockedToolTip = ks::i18n::sourceText(
+        QStringLiteral("监控运行中不能修改规则，停止后再编辑"));
+    setToolTipIfChanged(
+        m_fakeModuleEdit,
+        running ? fakeRuleLockedToolTip : QString());
+    setToolTipIfChanged(
+        m_fakeApiEdit,
+        running ? fakeRuleLockedToolTip : QString());
+    setToolTipIfChanged(
+        m_fakeAddRuleButton,
+        running
+            ? fakeRuleLockedToolTip
+            : ks::i18n::sourceText(QStringLiteral("把上方输入加入规则表；启动 WinAPI 监控时写入 Agent 配置并生效。")));
     if (m_startButton != nullptr)
     {
         m_startButton->setEnabled(
@@ -353,6 +381,41 @@ void WinAPIDock::updateActionState()
     {
         m_clearEventButton->setEnabled(hasEvents && !running);
     }
+}
+
+void WinAPIDock::prefillFakeSuccessRuleFromEvent(const QString& moduleText, const QString& apiText)
+{
+    // prefillFakeSuccessRuleFromEvent：
+    // - 作用：把事件里的模块名和 API 名填进伪造规则输入框，展开规则分区并滚动到可见位置；
+    // - 调用方式：事件右键“用此 API 新建伪造规则”点击后调用；
+    // - 入参 moduleText / apiText：弹菜单前冻结的模块名与导出名；
+    // - 返回：无。只预填两个输入框，不加入规则表、不启动会话；返回模板、返回值等字段保留用户原值。
+    if (m_fakeModuleEdit == nullptr || m_fakeApiEdit == nullptr)
+    {
+        return;
+    }
+
+    // 写入模块名和 API 名；监控运行中输入框是置灰的，文字照样写入，停止后可直接点“添加规则”。
+    m_fakeModuleEdit->setText(moduleText.trimmed());
+    m_fakeApiEdit->setText(apiText.trimmed());
+
+    // 展开伪造规则分区：分区由共享 FoldParameterSection 生成，用对应的共享入口展开，
+    // 会同步显示分区正文和标题箭头状态。
+    ks::ui::ExpandFoldParameterSection(m_fakeSuccessSection);
+
+    // 展开后布局要到下一轮事件循环才更新高度；延后一轮再滚动到分区，并在可编辑时聚焦 API 输入框。
+    // 以 this 作为上下文，页面销毁后回调不会执行。
+    QTimer::singleShot(0, this, [this]()
+    {
+        if (m_parameterWorkspace != nullptr && m_fakeSuccessSection != nullptr)
+        {
+            m_parameterWorkspace->revealParameter(m_fakeSuccessSection);
+        }
+        if (m_fakeApiEdit != nullptr && m_fakeApiEdit->isEnabled())
+        {
+            m_fakeApiEdit->setFocus(Qt::OtherFocusReason);
+        }
+    });
 }
 
 void WinAPIDock::updateStatusLabel()

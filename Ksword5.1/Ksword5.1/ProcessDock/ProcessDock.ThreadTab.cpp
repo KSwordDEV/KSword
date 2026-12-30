@@ -8,6 +8,7 @@
 #include "../UI/TablePresentation.h"
 #include "ThreadAffinityMenu.h"
 #include "ThreadStackWindow.h"
+#include "KernelDumpStackWindow.h"
 #include "ThreadDetailWindow.h"
 
 #include "../Internationalization/LanguageManager.h"
@@ -644,6 +645,56 @@ namespace
             *diagnosticTextOut += stream.str();
         }
         return true;
+    }
+
+    // buildThreadStackTargetFromRecord 作用：
+    // - 用线程列表的一行快照构造调用栈目标；“查看调用栈”“线程详细信息”“内核转储调用栈”共用这一份规则，
+    //   保证几个入口拿到的 PID/TID/创建时间/栈边界完全一致；
+    // - 所属进程的映像路径和创建时间从进程缓存里按 PID 查找。
+    // 调用方式：ProcessDock 成员函数传入线程记录和 m_cacheByIdentity，例如
+    //   buildThreadStackTargetFromRecord(*threadRecord, m_cacheByIdentity)。
+    // 模板参数 ProcessCacheMap：进程缓存容器类型，由调用点推导；元素的 second 需带 record.pid / record.imagePath /
+    //   record.creationTime100ns 三个字段。
+    // 参数 threadRecord：线程列表中的一条线程快照。
+    // 参数 processCache：进程缓存，用来补齐所属进程的路径和创建时间。
+    // 返回：填好身份、地址与栈边界字段的 ThreadStackTarget；缓存里找不到所属进程时路径为空、进程创建时间为 0。
+    template <typename ProcessCacheMap>
+    ThreadStackTarget buildThreadStackTargetFromRecord(
+        const ks::process::SystemThreadRecord& threadRecord,
+        const ProcessCacheMap& processCache)
+    {
+        // 线程自身的身份、起始地址与用户栈边界直接取自线程快照。
+        ThreadStackTarget target{}; // target：交给调用栈窗口的目标描述。
+        target.processId = threadRecord.ownerPid;
+        target.threadId = threadRecord.threadId;
+        target.threadCreationTime100ns = threadRecord.createTime100ns;
+        target.processName = QString::fromStdString(threadRecord.ownerProcessName);
+        target.startAddress = threadRecord.startAddress;
+        target.win32StartAddress = threadRecord.win32StartAddress;
+        target.tebBaseAddress = threadRecord.tebBaseAddress;
+        target.userStackBase = threadRecord.stackBase;
+        target.userStackLimit = threadRecord.stackLimit;
+
+        // R0 KTHREAD 栈字段只作为内核栈边界诊断展示。
+        target.r0KernelStack = threadRecord.r0KernelStack;
+        target.r0StackBase = threadRecord.r0StackBase;
+        target.r0StackLimit = threadRecord.r0StackLimit;
+        target.r0InitialStack = threadRecord.r0InitialStack;
+        target.r0ThreadStatus = threadRecord.r0ThreadStatus;
+        target.r0CapabilityMask = threadRecord.r0ThreadDynDataCapabilityMask;
+
+        // 所属进程的路径与创建时间：取第一条同 PID 且带映像路径的缓存项。
+        for (const auto& cachePair : processCache)
+        {
+            if (cachePair.second.record.pid == threadRecord.ownerPid &&
+                !cachePair.second.record.imagePath.empty())
+            {
+                target.processPath = QString::fromStdString(cachePair.second.record.imagePath);
+                target.processCreationTime100ns = cachePair.second.record.creationTime100ns;
+                break;
+            }
+        }
+        return target;
     }
 }
 
@@ -1855,6 +1906,8 @@ void ProcessDock::showThreadTableContextMenu(const QPoint& localPosition)
 
     QMenu contextMenu(this);
     contextMenu.setStyleSheet(buildThreadContextMenuStyle());
+    // 打开菜单项悬停释义：“内核转储调用栈”和禁用项的原因都写在 tooltip 里。
+    contextMenu.setToolTipsVisible(true);
 
     QAction* copyCellAction = contextMenu.addAction(
         blueTintedIcon(":/Icon/process_copy_cell.svg"),
@@ -1876,7 +1929,24 @@ void ProcessDock::showThreadTableContextMenu(const QPoint& localPosition)
     QAction* stackAction = contextMenu.addAction(
         blueTintedIcon(":/Icon/process_threads.svg"),
         "查看调用栈");
+    // “内核转储调用栈”紧挨“查看调用栈”：只打开转储窗口并预填 PID/TID，用户选好转储文件后再点执行。
+    QAction* kernelDumpStackAction = contextMenu.addAction(
+        blueTintedIcon(":/Icon/process_threads.svg"),
+        ks::i18n::sourceText(QStringLiteral("内核转储调用栈")));
     const ks::process::SystemThreadRecord* clickedThreadRecord = selectedThreadRecord();
+
+    // ======== 内核转储调用栈目标 ========
+    // 菜单弹出前按“查看调用栈”同样的规则冻结线程目标，菜单期间列表刷新不会改变本次动作目标。
+    // 转储窗口只读取用户选择的转储文件，不对实时线程做操作，所以 R0-only 行也保持可用。
+    const bool kernelDumpStackTargetReady = clickedThreadRecord != nullptr; // kernelDumpStackTargetReady：是否拿到了这一行的线程快照。
+    const ThreadStackTarget kernelDumpStackTarget = kernelDumpStackTargetReady
+        ? buildThreadStackTargetFromRecord(*clickedThreadRecord, m_cacheByIdentity)
+        : ThreadStackTarget{}; // kernelDumpStackTarget：点击后交给转储窗口的线程目标。
+    kernelDumpStackAction->setEnabled(kernelDumpStackTargetReady);
+    kernelDumpStackAction->setToolTip(kernelDumpStackTargetReady
+        ? ks::i18n::sourceText(QStringLiteral("选择已有的内核转储文件，展开这个线程在转储时刻的内核调用栈。"))
+        : ks::i18n::sourceText(QStringLiteral("找不到这一行的线程信息，请刷新线程列表后重试。")));
+
     const bool clickedThreadIsR0Only =
         clickedThreadRecord != nullptr &&
         (clickedThreadRecord->isR0OnlyThread ||
@@ -2075,6 +2145,11 @@ void ProcessDock::showThreadTableContextMenu(const QPoint& localPosition)
     else if (selectedAction == detailAction) { openThreadOwnerProcessDetails(); }
     else if (selectedAction == threadDetailAction) { openThreadStackWindow(true); }
     else if (selectedAction == stackAction) { openThreadStackWindow(); }
+    else if (selectedAction == kernelDumpStackAction)
+    {
+        // 使用弹菜单前冻结的线程目标打开转储窗口；窗口不会自动展开，要等用户选好转储文件后点执行。
+        ShowKernelDumpStackWindow(this, kernelDumpStackTarget);
+    }
     else if (selectedAction == suspendAction) { executeSuspendThreadAction(); }
     else if (selectedAction == resumeAction) { executeResumeThreadAction(); }
     else if (selectedAction == r0SuspendThreadAction) { executeR0SuspendThreadAction(); }
@@ -2185,33 +2260,8 @@ void ProcessDock::openThreadStackWindow(const bool openDetails)
         return;
     }
 
-    ThreadStackTarget target{};
-    target.processId = threadRecord->ownerPid;
-    target.threadId = threadRecord->threadId;
-    target.threadCreationTime100ns = threadRecord->createTime100ns;
-    target.processName = QString::fromStdString(threadRecord->ownerProcessName);
-    target.startAddress = threadRecord->startAddress;
-    target.win32StartAddress = threadRecord->win32StartAddress;
-    target.tebBaseAddress = threadRecord->tebBaseAddress;
-    target.userStackBase = threadRecord->stackBase;
-    target.userStackLimit = threadRecord->stackLimit;
-    target.r0KernelStack = threadRecord->r0KernelStack;
-    target.r0StackBase = threadRecord->r0StackBase;
-    target.r0StackLimit = threadRecord->r0StackLimit;
-    target.r0InitialStack = threadRecord->r0InitialStack;
-    target.r0ThreadStatus = threadRecord->r0ThreadStatus;
-    target.r0CapabilityMask = threadRecord->r0ThreadDynDataCapabilityMask;
-
-    for (const auto& cachePair : m_cacheByIdentity)
-    {
-        if (cachePair.second.record.pid == threadRecord->ownerPid &&
-            !cachePair.second.record.imagePath.empty())
-        {
-            target.processPath = QString::fromStdString(cachePair.second.record.imagePath);
-            target.processCreationTime100ns = cachePair.second.record.creationTime100ns;
-            break;
-        }
-    }
+    // 与右键菜单“内核转储调用栈”共用同一份目标构造规则。
+    const ThreadStackTarget target = buildThreadStackTargetFromRecord(*threadRecord, m_cacheByIdentity); // target：本次打开窗口的线程目标。
 
     if (openDetails)
     {

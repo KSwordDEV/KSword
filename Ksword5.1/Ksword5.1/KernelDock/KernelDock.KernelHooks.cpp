@@ -23,6 +23,10 @@
 #include "../UI/DetailLayoutRegistry.h"
 // SSSDT 槽位的首次写入监视走与 SSDT 页同一个统一入口，调用页不碰 EPT 细节。
 #include "../UI/HvmWatchDialog.h"
+// KernelAddressMenuActions.h：右键“反汇编此处”“在驱动页定位模块”与双击反汇编的共享入口。
+#include "../UI/KernelAddressMenuActions.h"
+// MainWindowNavigation.h：IsKernelAddress，判断 Inline Hook 函数入口能否单独反汇编。
+#include "../UI/MainWindowNavigation.h"
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -1648,6 +1652,270 @@ namespace
         item->setFlags(item->flags() & ~Qt::ItemIsEditable);
         tableWidget->setItem(row, column, item);
     }
+
+    // ================================================================
+    // 右键“反汇编此处”“在驱动页定位模块”与双击反汇编的目标冻结。
+    // 四张表都在弹菜单或响应双击之前，从命中的那一行取好地址、来源说明与模块名，
+    // 点击时不再读表格。表格行靠第 0 列保存的下标对应快照；后台重建期间缓存可能
+    // 已换成新快照而表格仍是旧的，所以再用地址列的显示文字核对，对不上就给 address=0。
+    // ================================================================
+
+    // kernelHookJumpDescription：
+    // - 作用：把反汇编窗口来源说明的各段按“ / ”拼接，空段跳过；
+    // - 调用方式：kernelHookJumpDescription({ 类别, 模块, 目标名, 列名 })；
+    // - 入参 parts：按“类别 / 目标名 / 列名”顺序排列的各段文字；
+    // - 返回：拼好的来源说明。
+    QString kernelHookJumpDescription(const QStringList& parts)
+    {
+        // nonEmptyParts：去掉首尾空白后仍非空的各段。
+        QStringList nonEmptyParts;
+        for (const QString& part : parts)
+        {
+            const QString trimmedPart = part.trimmed();
+            if (!trimmedPart.isEmpty())
+            {
+                nonEmptyParts.push_back(trimmedPart);
+            }
+        }
+        return nonEmptyParts.join(QStringLiteral(" / "));
+    }
+
+    // kernelHookFrozenSourceIndex：
+    // - 作用：读取结果表某一可视行第 0 列保存的快照下标；
+    // - 调用方式：std::size_t sourceIndex = 0; if (kernelHookFrozenSourceIndex(table, rows.size(), row, sourceIndex)) { ... }
+    // - 入参 tableWidget：结果表；rowCount：快照行数；tableRow：可视行号，-1 表示没有命中任何行；
+    // - 出参 sourceIndexOut：成功时写入快照下标；
+    // - 返回：行存在、没有被筛选隐藏且下标没有越界时为 true。
+    bool kernelHookFrozenSourceIndex(
+        const KernelResultTable* tableWidget,
+        const std::size_t rowCount,
+        const int tableRow,
+        std::size_t& sourceIndexOut)
+    {
+        sourceIndexOut = 0U;
+        if (tableWidget == nullptr
+            || tableRow < 0
+            || tableRow >= tableWidget->rowCount()
+            || ks::ui::IsTableRowExcludedByFilter(tableWidget, tableRow))
+        {
+            return false;
+        }
+
+        // indexItem：第 0 列单元格，UserRole 保存快照下标。
+        const QTableWidgetItem* indexItem = tableWidget->item(tableRow, 0);
+        if (indexItem == nullptr)
+        {
+            return false;
+        }
+        sourceIndexOut = static_cast<std::size_t>(indexItem->data(Qt::UserRole).toULongLong());
+        return sourceIndexOut < rowCount;
+    }
+
+    // kernelHookCellTextEquals：
+    // - 作用：核对表格某个单元格的显示文字是否等于按快照重新格式化的文字；
+    // - 入参 tableWidget：结果表；tableRow / column：单元格位置；expectedText：期望文字；
+    // - 返回：单元格存在且文字一致时为 true。
+    bool kernelHookCellTextEquals(
+        const KernelResultTable* tableWidget,
+        const int tableRow,
+        const int column,
+        const QString& expectedText)
+    {
+        // cellItem：待核对的单元格。
+        const QTableWidgetItem* cellItem = tableWidget != nullptr
+            ? tableWidget->item(tableRow, column)
+            : nullptr;
+        return cellItem != nullptr && cellItem->text() == expectedText;
+    }
+
+    // shadowSsdtJumpTargetForRow：
+    // - 作用：冻结 SSSDT 表一行的跳转目标；
+    // - 调用方式：shadowSsdtJumpTargetForRow(m_shadowSsdtTable, m_shadowSsdtRows, tableRow)；
+    // - 入参 tableWidget：SSSDT 表；rows：SSSDT 快照；tableRow：可视行号，-1 表示没有命中行；
+    // - 返回：地址取“服务例程”列，模块取“模块”列；行无效或与快照对不上时 address=0。
+    ks::ui::KernelAddressJumpTarget shadowSsdtJumpTargetForRow(
+        const KernelResultTable* tableWidget,
+        const KernelSnapshotRows<KernelSsdtEntry>& rows,
+        const int tableRow)
+    {
+        // target：返回的冻结目标，默认 address=0（菜单项禁用）。
+        ks::ui::KernelAddressJumpTarget target;
+        // sourceIndex：该行在 SSSDT 快照中的下标。
+        std::size_t sourceIndex = 0U;
+        if (!kernelHookFrozenSourceIndex(tableWidget, rows.size(), tableRow, sourceIndex))
+        {
+            return target;
+        }
+
+        // 用“服务例程”“槽位地址”两列地址文字核对表格行仍对应这条快照。
+        const KernelSsdtEntry& entry = rows[sourceIndex];
+        if (!kernelHookCellTextEquals(tableWidget, tableRow, static_cast<int>(ShadowSsdtColumn::ServiceAddress),
+                shadowSsdtColumnText(entry, ShadowSsdtColumn::ServiceAddress))
+            || !kernelHookCellTextEquals(tableWidget, tableRow, static_cast<int>(ShadowSsdtColumn::SlotAddress),
+                shadowSsdtColumnText(entry, ShadowSsdtColumn::SlotAddress)))
+        {
+            return target;
+        }
+
+        // 核对通过：地址取服务例程，模块取该例程所属模块。
+        target.address = entry.serviceRoutineAddress;
+        target.moduleText = entry.moduleNameText.trimmed();
+        target.description = kernelHookJumpDescription({
+            QStringLiteral("SSSDT"),
+            entry.serviceNameText,
+            shadowSsdtColumnHeader(ShadowSsdtColumn::ServiceAddress) });
+        return target;
+    }
+
+    // InlineHookJumpPlan：Inline Hook 一行在弹菜单前冻结的跳转目标。
+    struct InlineHookJumpPlan
+    {
+        ks::ui::KernelAddressJumpTarget primary;       // primary：跳转目标地址；没有跳转目标时退回函数地址，交给共享两项动作。
+        ks::ui::KernelAddressJumpTarget functionEntry; // functionEntry：被检测函数的入口，用于单独的“反汇编函数入口”项。
+        bool hasDistinctFunctionEntry = false;         // hasDistinctFunctionEntry：函数入口与 primary 不同，需要单独一项菜单。
+    };
+
+    // inlineHookJumpPlanForRow：
+    // - 作用：冻结 Inline Hook 表一行的跳转目标；
+    // - 调用方式：inlineHookJumpPlanForRow(m_inlineHookTable, m_inlineHookRows, tableRow)；
+    // - 入参 tableWidget：Inline Hook 表；rows：Inline Hook 快照；tableRow：可视行号，-1 表示没有命中行；
+    // - 返回：primary 优先取“目标地址”列并配“目标模块”，目标地址为 0（如 RET/INT3 补丁）时
+    //   退回“函数地址”列并配“模块”；行无效或与快照对不上时 primary.address=0。
+    InlineHookJumpPlan inlineHookJumpPlanForRow(
+        const KernelResultTable* tableWidget,
+        const KernelSnapshotRows<KernelInlineHookEntry>& rows,
+        const int tableRow)
+    {
+        // plan：返回的冻结目标，默认全部 address=0。
+        InlineHookJumpPlan plan;
+        // sourceIndex：该行在 Inline Hook 快照中的下标。
+        std::size_t sourceIndex = 0U;
+        if (!kernelHookFrozenSourceIndex(tableWidget, rows.size(), tableRow, sourceIndex))
+        {
+            return plan;
+        }
+
+        // 用“函数地址”“目标地址”两列地址文字核对表格行仍对应这条快照。
+        const KernelInlineHookEntry& entry = rows[sourceIndex];
+        if (!kernelHookCellTextEquals(tableWidget, tableRow, static_cast<int>(InlineHookColumn::FunctionAddress),
+                inlineHookColumnText(entry, InlineHookColumn::FunctionAddress))
+            || !kernelHookCellTextEquals(tableWidget, tableRow, static_cast<int>(InlineHookColumn::TargetAddress),
+                inlineHookColumnText(entry, InlineHookColumn::TargetAddress)))
+        {
+            return plan;
+        }
+
+        // 函数入口：被检测的导出函数本身，模块取函数所属模块。
+        plan.functionEntry.address = entry.functionAddress;
+        plan.functionEntry.moduleText = entry.moduleNameText.trimmed();
+        plan.functionEntry.description = kernelHookJumpDescription({
+            QStringLiteral("Inline Hook"),
+            entry.moduleNameText,
+            entry.functionNameText,
+            inlineHookColumnHeader(InlineHookColumn::FunctionAddress) });
+
+        // 没有解析出跳转目标时，“反汇编此处”就看函数入口，不再单独提供第二项。
+        if (entry.targetAddress == 0U)
+        {
+            plan.primary = plan.functionEntry;
+            return plan;
+        }
+
+        // 有跳转目标：优先看被跳往的地址，模块取目标模块（通常是装钩子的驱动）。
+        plan.primary.address = entry.targetAddress;
+        plan.primary.moduleText = entry.targetModuleNameText.trimmed();
+        plan.primary.description = kernelHookJumpDescription({
+            QStringLiteral("Inline Hook"),
+            entry.moduleNameText,
+            entry.functionNameText,
+            inlineHookColumnHeader(InlineHookColumn::TargetAddress) });
+        // 函数入口须是内核地址且与跳转目标不同，才单独提供“反汇编函数入口”，避免出现点了没反应的项。
+        plan.hasDistinctFunctionEntry = ks::ui::IsKernelAddress(entry.functionAddress)
+            && entry.functionAddress != entry.targetAddress;
+        return plan;
+    }
+
+    // iatEatHookJumpTargetForRow：
+    // - 作用：冻结 IAT/EAT 表一行的跳转目标；
+    // - 调用方式：iatEatHookJumpTargetForRow(m_iatEatHookTable, m_iatEatHookRows, tableRow)；
+    // - 入参 tableWidget：IAT/EAT 表；rows：IAT/EAT 快照；tableRow：可视行号，-1 表示没有命中行；
+    // - 返回：地址取“当前目标”列，模块取“目标模块”列；行无效或与快照对不上时 address=0。
+    ks::ui::KernelAddressJumpTarget iatEatHookJumpTargetForRow(
+        const KernelResultTable* tableWidget,
+        const KernelSnapshotRows<KernelIatEatHookEntry>& rows,
+        const int tableRow)
+    {
+        // target：返回的冻结目标，默认 address=0（菜单项禁用）。
+        ks::ui::KernelAddressJumpTarget target;
+        // sourceIndex：该行在 IAT/EAT 快照中的下标。
+        std::size_t sourceIndex = 0U;
+        if (!kernelHookFrozenSourceIndex(tableWidget, rows.size(), tableRow, sourceIndex))
+        {
+            return target;
+        }
+
+        // 用“Thunk/EAT项”“当前目标”两列地址文字核对表格行仍对应这条快照。
+        const KernelIatEatHookEntry& entry = rows[sourceIndex];
+        if (!kernelHookCellTextEquals(tableWidget, tableRow, static_cast<int>(IatEatHookColumn::ThunkAddress),
+                iatEatColumnText(entry, IatEatHookColumn::ThunkAddress))
+            || !kernelHookCellTextEquals(tableWidget, tableRow, static_cast<int>(IatEatHookColumn::CurrentTarget),
+                iatEatColumnText(entry, IatEatHookColumn::CurrentTarget)))
+        {
+            return target;
+        }
+
+        // 核对通过：地址取指针当前指向的位置，模块取该位置所属模块。
+        target.address = entry.currentTarget;
+        target.moduleText = entry.targetModuleNameText.trimmed();
+        target.description = kernelHookJumpDescription({
+            entry.classText,
+            entry.moduleNameText,
+            iatEatColumnText(entry, IatEatHookColumn::Function),
+            iatEatColumnHeader(IatEatHookColumn::CurrentTarget) });
+        return target;
+    }
+
+    // timerDpcJumpTargetForRow：
+    // - 作用：冻结 KTIMER/DPC 表一行的跳转目标；
+    // - 调用方式：timerDpcJumpTargetForRow(m_timerDpcTable, m_timerDpcRows, tableRow)；
+    // - 入参 tableWidget：KTIMER/DPC 表；rows：KTIMER/DPC 快照；tableRow：可视行号，-1 表示没有命中行；
+    // - 返回：地址取“例程”列（DPC 回调），模块取“模块”列；行无效、没有 DPC 例程
+    //   或与快照对不上时 address=0。
+    ks::ui::KernelAddressJumpTarget timerDpcJumpTargetForRow(
+        const KernelResultTable* tableWidget,
+        const KernelSnapshotRows<KernelTimerDpcEntry>& rows,
+        const int tableRow)
+    {
+        // target：返回的冻结目标，默认 address=0（菜单项禁用）。
+        ks::ui::KernelAddressJumpTarget target;
+        // sourceIndex：该行在 KTIMER/DPC 快照中的下标。
+        std::size_t sourceIndex = 0U;
+        if (!kernelHookFrozenSourceIndex(tableWidget, rows.size(), tableRow, sourceIndex))
+        {
+            return target;
+        }
+
+        // 没有 DPC 例程的行无处可看；“Timer”列总是地址，用它核对表格行仍对应这条快照，
+        // 例程非零时再核对“例程”列（例程为 0 时该列显示占位文字，不参与核对）。
+        const KernelTimerDpcEntry& entry = rows[sourceIndex];
+        if (entry.deferredRoutine == 0U
+            || !kernelHookCellTextEquals(tableWidget, tableRow, static_cast<int>(TimerDpcColumn::Timer),
+                kernelHookFormatAddress(entry.timerAddress))
+            || !kernelHookCellTextEquals(tableWidget, tableRow, static_cast<int>(TimerDpcColumn::Routine),
+                kernelHookFormatAddress(entry.deferredRoutine)))
+        {
+            return target;
+        }
+
+        // 核对通过：地址取 DPC 例程，模块取例程所属模块。
+        target.address = entry.deferredRoutine;
+        target.moduleText = entry.moduleNameText.trimmed();
+        target.description = kernelHookJumpDescription({
+            QStringLiteral("KTIMER/DPC"),
+            kernelHookFormatAddress(entry.timerAddress),
+            timerDpcColumnHeader(TimerDpcColumn::Routine) });
+        return target;
+    }
 }
 
 void KernelDock::initializeShadowSsdtTab()
@@ -1733,6 +2001,17 @@ void KernelDock::initializeShadowSsdtTab()
     });
     connect(m_shadowSsdtTable, &QTableView::customContextMenuRequested, this, [this](const QPoint& position) {
         showShadowSsdtContextMenu(position);
+    });
+    // 双击行：只读打开该行服务例程的反汇编。本表原先双击没有任何作用；
+    // 地址按双击当时的行冻结，行与快照对不上时什么都不做。
+    connect(m_shadowSsdtTable, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
+        if (m_shadowSsdtTable == nullptr || !index.isValid())
+        {
+            return;
+        }
+        ks::ui::OpenKernelAddressDisassembly(
+            this,
+            shadowSsdtJumpTargetForRow(m_shadowSsdtTable, m_shadowSsdtRows, index.row()));
     });
 }
 
@@ -1853,6 +2132,17 @@ void KernelDock::initializeInlineHookTab()
     connect(m_inlineHookTable, &QTableView::customContextMenuRequested, this, [this](const QPoint& position) {
         showInlineHookContextMenu(position);
     });
+    // 双击行：只读打开跳转目标的反汇编（没有跳转目标时打开函数入口）。本表原先双击没有任何作用；
+    // 地址按双击当时的行冻结，行与快照对不上时什么都不做。
+    connect(m_inlineHookTable, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
+        if (m_inlineHookTable == nullptr || !index.isValid())
+        {
+            return;
+        }
+        ks::ui::OpenKernelAddressDisassembly(
+            this,
+            inlineHookJumpPlanForRow(m_inlineHookTable, m_inlineHookRows, index.row()).primary);
+    });
 }
 
 void KernelDock::initializeIatEatHookTab()
@@ -1956,6 +2246,17 @@ void KernelDock::initializeIatEatHookTab()
     connect(m_iatEatHookTable, &QTableView::customContextMenuRequested, this, [this](const QPoint& position) {
         showIatEatHookContextMenu(position);
     });
+    // 双击行：只读打开指针当前目标的反汇编。本表原先双击没有任何作用；
+    // 地址按双击当时的行冻结，行与快照对不上时什么都不做。
+    connect(m_iatEatHookTable, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
+        if (m_iatEatHookTable == nullptr || !index.isValid())
+        {
+            return;
+        }
+        ks::ui::OpenKernelAddressDisassembly(
+            this,
+            iatEatHookJumpTargetForRow(m_iatEatHookTable, m_iatEatHookRows, index.row()));
+    });
 }
 
 void KernelDock::initializeTimerDpcTab()
@@ -2030,6 +2331,17 @@ void KernelDock::initializeTimerDpcTab()
     connect(timerDpcFilterTimer, &QTimer::timeout, this, [this]() { rebuildTimerDpcTable(); });
     connect(m_timerDpcTable->selectionModel(), &QItemSelectionModel::currentChanged, this, [this]() { showTimerDpcDetailByCurrentRow(); });
     connect(m_timerDpcTable, &QTableView::customContextMenuRequested, this, [this](const QPoint& position) { showTimerDpcContextMenu(position); });
+    // 双击行：只读打开该行 DPC 例程的反汇编。本表原先双击没有任何作用；
+    // 地址按双击当时的行冻结，没有例程或行与快照对不上时什么都不做。
+    connect(m_timerDpcTable, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
+        if (m_timerDpcTable == nullptr || !index.isValid())
+        {
+            return;
+        }
+        ks::ui::OpenKernelAddressDisassembly(
+            this,
+            timerDpcJumpTargetForRow(m_timerDpcTable, m_timerDpcRows, index.row()));
+    });
 }
 
 void KernelDock::refreshShadowSsdtAsync()
@@ -3224,6 +3536,16 @@ void KernelDock::showTimerDpcContextMenu(const QPoint& localPosition)
     copyRowsAction->setEnabled(!selectedIndices.empty());
     copyDetailAction->setEnabled(!selectedIndices.empty());
 
+    // 反汇编与定位模块：弹菜单前从右键命中的那一行冻结 DPC 例程目标；
+    // 点在空白处时不回退到旧选中行（rightClickedRow 为 -1），两项保持禁用。
+    // rightClickedRow：右键实际命中的可视行号。
+    const int rightClickedRow = clickedItem != nullptr
+        ? m_timerDpcTable->indexAt(localPosition).row()
+        : -1;
+    const ks::ui::KernelAddressJumpTarget timerDpcJumpTarget =
+        timerDpcJumpTargetForRow(m_timerDpcTable, m_timerDpcRows, rightClickedRow);
+    ks::ui::AppendKernelAddressActions(menu, this, timerDpcJumpTarget);
+
     const QAction* selectedAction = menu.exec(m_timerDpcTable->viewport()->mapToGlobal(localPosition));
     if (selectedAction == refreshAction)
     {
@@ -3308,6 +3630,13 @@ void KernelDock::showShadowSsdtContextMenu(const QPoint& localPosition)
     watchAction->setToolTip(kernelText(
         "kernel.hooks.shadow.menu.hvm_watch.tip",
         QStringLiteral("装一条首次访问监视，等下一次有人写这一槽位时记下访问者的 RIP、模块与地址空间。命中不阻止写入，也不会让常驻退出；硬件实际监视的是这一项所在的整个 4 KiB 页。")));
+    // 反汇编与定位模块：弹菜单前从右键命中的那一行冻结目标，放在复制分组之前；
+    // 点在空白处时不回退到旧选中行，两项保持禁用。点击后的跳转由共享动作自己完成。
+    const ks::ui::KernelAddressJumpTarget shadowJumpTarget =
+        shadowSsdtJumpTargetForRow(m_shadowSsdtTable, m_shadowSsdtRows, clickedRow);
+    // shadowJumpActions：共享两项动作的指针，只用于在菜单关闭后识别并跳过它们。
+    const ks::ui::KernelAddressMenuActions shadowJumpActions =
+        ks::ui::AppendKernelAddressActions(menu, this, shadowJumpTarget);
     menu.addSeparator();
     QMenu* copyMenu = menu.addMenu(QIcon(":/Icon/process_copy_row.svg"), kernelText("kernel.context.menu.copy", QStringLiteral("复制")));
     QAction* copyCurrentColumnAction = copyMenu->addAction(QIcon(":/Icon/process_copy_cell.svg"), kernelText("kernel.hooks.menu.copy_current_column", QStringLiteral("复制当前列（选中行）")));
@@ -3332,6 +3661,12 @@ void KernelDock::showShadowSsdtContextMenu(const QPoint& localPosition)
     QAction* selectedAction = menu.exec(m_shadowSsdtTable->viewport()->mapToGlobal(localPosition));
     if (selectedAction == nullptr)
     {
+        return;
+    }
+    if (selectedAction == shadowJumpActions.disassembleAction
+        || selectedAction == shadowJumpActions.locateModuleAction)
+    {
+        // 共享两项动作已在 triggered 里完成跳转，这里不再处理。
         return;
     }
     if (selectedAction == refreshAction)
@@ -3485,6 +3820,24 @@ void KernelDock::showInlineHookContextMenu(const QPoint& localPosition)
     {
         uploadVirusTotalAction->setEnabled(hasSingleInlineHook && QFileInfo(inlineHookDiskPath).isFile());
     }
+    // 反汇编与定位模块：弹菜单前从右键命中的那一行冻结目标，放在复制分组之前；
+    // 点在空白处时不回退到旧选中行，两项保持禁用。点击后的跳转由共享动作自己完成。
+    const InlineHookJumpPlan inlineJumpPlan =
+        inlineHookJumpPlanForRow(m_inlineHookTable, m_inlineHookRows, clickedRow);
+    // inlineJumpActions：共享两项动作的指针，只用于在菜单关闭后识别并跳过它们。
+    const ks::ui::KernelAddressMenuActions inlineJumpActions =
+        ks::ui::AppendKernelAddressActions(menu, this, inlineJumpPlan.primary);
+    // functionEntryAction：“反汇编此处”看的是跳转目标时，再给被检测函数的入口单独一项；
+    // 没有跳转目标时“反汇编此处”已经指向函数入口，不重复添加，保持为空。
+    QAction* functionEntryAction = nullptr;
+    if (inlineJumpPlan.hasDistinctFunctionEntry)
+    {
+        functionEntryAction = menu.addAction(
+            QIcon(QStringLiteral(":/Icon/process_details.svg")),
+            ks::i18n::sourceText(QStringLiteral("反汇编函数入口")));
+        functionEntryAction->setToolTip(ks::i18n::sourceText(
+            QStringLiteral("只读打开函数入口的反汇编，查看开头的指令是否被改写")));
+    }
     menu.addSeparator();
     QMenu* copyMenu = menu.addMenu(QIcon(":/Icon/process_copy_row.svg"), kernelText("kernel.context.menu.copy", QStringLiteral("复制")));
     QAction* copyCurrentColumnAction = copyMenu->addAction(QIcon(":/Icon/process_copy_cell.svg"), kernelText("kernel.hooks.menu.copy_current_column", QStringLiteral("复制当前列（选中行）")));
@@ -3509,6 +3862,18 @@ void KernelDock::showInlineHookContextMenu(const QPoint& localPosition)
     QAction* selectedAction = menu.exec(m_inlineHookTable->viewport()->mapToGlobal(localPosition));
     if (selectedAction == nullptr)
     {
+        return;
+    }
+    if (functionEntryAction != nullptr && selectedAction == functionEntryAction)
+    {
+        // 使用弹菜单前冻结的函数入口，不再读取当前选中行。
+        ks::ui::OpenKernelAddressDisassembly(this, inlineJumpPlan.functionEntry);
+        return;
+    }
+    if (selectedAction == inlineJumpActions.disassembleAction
+        || selectedAction == inlineJumpActions.locateModuleAction)
+    {
+        // 共享两项动作已在 triggered 里完成跳转，这里不再处理。
         return;
     }
     if (selectedAction == refreshAction)
@@ -3610,6 +3975,13 @@ void KernelDock::showIatEatHookContextMenu(const QPoint& localPosition)
     QMenu menu(this);
     menu.setStyleSheet(KswordTheme::ContextMenuStyle());
     QAction* refreshAction = menu.addAction(QIcon(":/Icon/process_refresh.svg"), kernelText("kernel.hooks.iat.menu.rescan", QStringLiteral("重新扫描 IAT/EAT")));
+    // 反汇编与定位模块：弹菜单前从右键命中的那一行冻结目标，放在复制分组之前；
+    // 点在空白处时不回退到旧选中行，两项保持禁用。点击后的跳转由共享动作自己完成。
+    const ks::ui::KernelAddressJumpTarget iatEatJumpTarget =
+        iatEatHookJumpTargetForRow(m_iatEatHookTable, m_iatEatHookRows, clickedRow);
+    // iatEatJumpActions：共享两项动作的指针，只用于在菜单关闭后识别并跳过它们。
+    const ks::ui::KernelAddressMenuActions iatEatJumpActions =
+        ks::ui::AppendKernelAddressActions(menu, this, iatEatJumpTarget);
     menu.addSeparator();
     QMenu* copyMenu = menu.addMenu(QIcon(":/Icon/process_copy_row.svg"), kernelText("kernel.context.menu.copy", QStringLiteral("复制")));
     QAction* copyCurrentColumnAction = copyMenu->addAction(QIcon(":/Icon/process_copy_cell.svg"), kernelText("kernel.hooks.menu.copy_current_column", QStringLiteral("复制当前列（选中行）")));
@@ -3634,6 +4006,12 @@ void KernelDock::showIatEatHookContextMenu(const QPoint& localPosition)
     QAction* selectedAction = menu.exec(m_iatEatHookTable->viewport()->mapToGlobal(localPosition));
     if (selectedAction == nullptr)
     {
+        return;
+    }
+    if (selectedAction == iatEatJumpActions.disassembleAction
+        || selectedAction == iatEatJumpActions.locateModuleAction)
+    {
+        // 共享两项动作已在 triggered 里完成跳转，这里不再处理。
         return;
     }
     if (selectedAction == refreshAction)

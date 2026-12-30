@@ -31,6 +31,7 @@ namespace ks::i18n { class SourceTextSnapshot; }
 class QImage;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QPoint;
 class QPushButton;
 class QSplitter;
@@ -54,6 +55,13 @@ public:
     // - 返回：无。
     using ProcessActionHandler = std::function<void(std::uint32_t)>;
     using UdpEndpointBlockRuleHandler = std::function<void(std::uint32_t, const QString&)>;
+
+    // PortDiagnosisHandler：
+    // - 输入 localPort：弹菜单前冻结的本地端口（1~65535）；
+    // - 输入 tcp：true 表示来自 TCP 表，false 表示来自 UDP 表；
+    // - 处理：由 NetworkDock 注入“切到端口诊断页并预填端口”的实现，只预填不执行诊断；
+    // - 返回：无。
+    using PortDiagnosisHandler = std::function<void(quint16, bool)>;
 
     // 构造函数：
     // - 输入 parent：Qt 父控件，可为空；
@@ -103,6 +111,13 @@ public:
     // - 作用：由 NetworkDock 注入“NSI UDP endpoint -> 防火墙阻断规则”的预填动作；
     // - handler 为空时 UDP 菜单不显示该写操作。
     void setUdpEndpointBlockRuleHandler(UdpEndpointBlockRuleHandler handler);
+
+    // setPortDiagnosisHandler：
+    // - 作用：由 NetworkDock 注入 TCP/UDP 表右键“诊断此端口”的跳转实现；
+    // - 调用方式：只有同一 Dock 内存在端口诊断页时才注入；
+    // - 入参 handler：为空时右键菜单不显示“诊断此端口”；
+    // - 返回：无。
+    void setPortDiagnosisHandler(PortDiagnosisHandler handler);
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -180,6 +195,7 @@ private:
         QString flagsText;
         QString serviceNameText;
         QString dataSizeText;
+        QString serviceJumpName; // serviceJumpName：可用于服务页定位的服务短名；只有系统 WFP 枚举直接给出 serviceName 时填写。
     };
 
     // WfpSubLayerRow：WFP sublayer 一行展示结果。
@@ -231,6 +247,7 @@ private:
         QString macText;
         QString linkSpeedText;
         QString connectionStateText;
+        QString ownerDriverJumpText; // ownerDriverJumpText：驱动快照给出的所属驱动名（已去掉 \Driver\ 前缀），用于驱动页过滤；未知时为空。
     };
 
     // NdisBindingRow：NDIS binding 一行展示结果。
@@ -241,6 +258,7 @@ private:
         QString componentIdText;
         QString enabledText;
         QString instanceIdText;
+        QString ownerDriverJumpText; // ownerDriverJumpText：驱动快照给出的所属驱动名，用于驱动页过滤；系统枚举行与未知时为空。
     };
 
     // NdisProtocolRow：NDIS protocol / interface 一行展示结果。
@@ -252,6 +270,7 @@ private:
         QString connectionStateText;
         QString interfaceMetricText;
         QString mtuText;
+        QString ownerDriverJumpText; // ownerDriverJumpText：驱动快照给出的所属驱动名，用于驱动页过滤；系统枚举行与未知时为空。
     };
 
     // NdisUnknownRow：驱动无法证明具体 NDIS 对象边界时保留的降级证据。
@@ -263,6 +282,7 @@ private:
         QString ownerModuleText;
         QString objectAddressText;
         QString detailText;
+        QString ownerDriverJumpText; // ownerDriverJumpText：所属驱动名（已去掉 \Driver\ 前缀），用于驱动页过滤；未知时为空。
     };
 
     // NsiSummaryRow：NSI 摘要的一行展示结果。
@@ -391,6 +411,13 @@ private:
     // - 菜单显式应用主题样式；
     // - 返回：无。
     void showCrossViewContextMenu(QTableView* tableWidget, const QPoint& localPosition);
+
+    // appendAuditRowJumpActions 作用：
+    // - 给 WFP Provider 与 NDIS 四张表的右键菜单追加“转到服务”“在驱动页定位模块”；
+    // - 调用方式：由惰性审计表的复制菜单在弹出前调用，此时读取右键所在行并冻结跳转目标；
+    // - 输入 table：右键来源表；menu：即将弹出的菜单；row：右键所在模型行；
+    // - 返回：无；其它表或行无效时不追加任何项。
+    void appendAuditRowJumpActions(QTableView* table, QMenu& menu, int row);
 
     // resolveProcessIcon 作用：
     // - 只读取 PID 图标缓存，绝不在建表主链路里做 OpenProcess / Shell 图标提取；
@@ -571,6 +598,7 @@ private:
     ProcessActionHandler m_trackProcessHandler; // 原连接页“跟踪此进程”实现。
     ProcessActionHandler m_openProcessDetailHandler; // 原连接页“转到进程详细信息”实现。
     UdpEndpointBlockRuleHandler m_udpEndpointBlockRuleHandler; // NSI UDP endpoint 的未来流量阻断预填。
+    PortDiagnosisHandler m_portDiagnosisHandler; // TCP/UDP 行“诊断此端口”的切页预填实现；为空时不显示该项。
     std::shared_ptr<NetworkAuditAsyncState> m_asyncState; // 跨线程回投共享状态；析构先清空 owner。
     std::atomic_bool m_refreshInProgress{ false };
     std::atomic_bool m_initialRefreshRequested{ false };

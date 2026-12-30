@@ -23,6 +23,12 @@ class QTimer;
 namespace ks::ui { class InlineProgressStrip; }                      // 页内进度行（工具栏下方）。
 namespace ksword::kernel_progress { class ThrottledProgressRelay; } // 工作线程侧进度节流投递器。
 
+namespace ks::ui
+{
+    // KernelAddressJumpTarget：右键“反汇编此处 / 在驱动页定位模块”的冻结目标，定义见 UI/KernelAddressMenuActions.h。
+    struct KernelAddressJumpTarget;
+}
+
 class KernelThreadAuditTab final : public QWidget
 {
 public:
@@ -201,6 +207,20 @@ private:
     void updatePresetButtons();
     void showHeaderMenu(const QPoint& localPosition);
     void showRowMenu(const QPoint& localPosition);
+
+    // buildJumpTarget：
+    // - 作用：弹右键菜单或响应双击前，从被操作的那一行冻结“反汇编此处 / 在驱动页定位模块”目标；
+    // - 调用方式：showRowMenu 与 openDisassemblyForRow 内部调用；
+    // - 入参 tableRow：表格行号（排序后的显示行），传 -1 表示点在空白处；
+    // - 返回：例程入口地址、来源说明（类别 / 线程ID / 列名）、入口模块；行与 m_rows 对不上时地址为 0。
+    ks::ui::KernelAddressJumpTarget buildJumpTarget(int tableRow) const;
+
+    // openDisassemblyForRow：
+    // - 作用：双击一行时只读打开该行例程入口的反汇编；
+    // - 调用方式：由表格 cellDoubleClicked 信号调用；没有内核地址的行静默忽略；
+    // - 入参 tableRow：被双击的表格行号；无返回值。
+    void openDisassemblyForRow(int tableRow);
+
     void runControlAction(unsigned long action);
     void runControlAction(const ThreadRow& row, unsigned long action);
     const ThreadRow* selectedRow() const;

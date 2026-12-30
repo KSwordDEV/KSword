@@ -13232,6 +13232,40 @@ void MainWindow::openFileDetailDockByPath(const QString& filePath)
     }
 }
 
+void MainWindow::locateFileInFileDock(const QString& filePath)
+{
+    // normalizedFilePath：统一成本机分隔符并去掉首尾空白；空路径没有可定位的目标。
+    const QString normalizedFilePath = QDir::toNativeSeparators(filePath.trimmed());
+    if (normalizedFilePath.isEmpty())
+    {
+        return;
+    }
+
+    kLogEvent locateFileEvent;
+    info << locateFileEvent
+        << "[MainWindow] locateFileInFileDock: file="
+        << normalizedFilePath.toStdString()
+        << eol;
+
+    // 文件 Dock 可能还没构建，先确保内容已初始化再交给文件管理页导航。
+    if (m_dockFile != nullptr)
+    {
+        ensureDockContentInitialized(m_dockFile);
+    }
+    if (m_fileWidget != nullptr)
+    {
+        m_fileWidget->locatePathInFileManager(normalizedFilePath);
+    }
+    if (m_dockFile != nullptr)
+    {
+        withTemporaryNonTopMostForDockSwitch([this]()
+            {
+                m_dockFile->raise();
+            });
+        m_dockFile->setVisible(true);
+    }
+}
+
 void MainWindow::openFileUnlockerDockByPath(const QString& filePath)
 {
     const QString normalizedFilePath = QDir::toNativeSeparators(filePath.trimmed());
@@ -13371,6 +13405,43 @@ void MainWindow::openMinidumpDockWithFile(const QString& filePath)
         return;
     }
     minidumpPage->openDumpFile(normalizedPath);
+}
+
+void MainWindow::openFileInScanner(const QString& filePath)
+{
+    // normalizedPath：去掉首尾空白并换成本机分隔符的目标路径；空路径没有可交给扫描器的目标。
+    const QString normalizedPath = QDir::toNativeSeparators(filePath.trimmed());
+    // scannerEvent：本次“把文件交给扫描器”操作的唯一日志事件，失败分支复用同一个事件。
+    kLogEvent scannerEvent;
+    info << scannerEvent
+        << "[MainWindow] openFileInScanner: path="
+        << normalizedPath.toStdString()
+        << eol;
+    if (normalizedPath.isEmpty())
+    {
+        return;
+    }
+
+    // 扫描器已并入杂项页：先激活杂项 Dock 并补上它的内容，
+    // 再让杂项页切到“扫描器”子页并填入路径（只预填，不自动扫描）。
+    MiscDock* const miscDock = activateMiscDockForMergedTab(QStringLiteral("扫描器"));
+    if (miscDock == nullptr)
+    {
+        warn << scannerEvent
+            << "[MainWindow] 杂项页未能初始化，无法把文件交给扫描器: "
+            << normalizedPath.toStdString()
+            << eol;
+        return;
+    }
+
+    // 扫描器正在扫描或写入时会自己弹窗说明并保持原路径，这里只补一条日志。
+    if (!miscDock->openFileInScanner(normalizedPath))
+    {
+        warn << scannerEvent
+            << "[MainWindow] 扫描器没有接收文件路径: "
+            << normalizedPath.toStdString()
+            << eol;
+    }
 }
 
 MiscDock* MainWindow::activateMiscDockForMergedTab(const QString& tabDisplayName)

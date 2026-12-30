@@ -20,6 +20,7 @@
 
 #include <QCheckBox>
 #include <QGroupBox>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QList>
@@ -235,6 +236,41 @@ namespace
         return button;
     }
 
+    // addProcessPickerField：在表单里追加一行“选择进程”（进程选择器 + 填入按钮）。
+    // 调用方式：保护目标与信任发起方各调用一次，紧跟在目标输入框之后；该行始终可见。
+    // 输入：owner 父控件；hooks 提供选择器行的创建回调（为空时不追加）；form 目标表单；
+    //       placeholderText 选择器占位文字；buttonToolTip 填入按钮的悬停释义（均已翻译）；
+    //       selectorOut / buttonOut 接收新建的选择器与按钮。
+    // 输出：无；回调为空或创建失败时两个出参保持原值（nullptr）。
+    // 说明：按钮的点击动作（填入 PID 并把匹配方式切到 PID）由控制器连接，本模块只负责摆放。
+    void addProcessPickerField(
+        QWidget* const owner,
+        const ksword::callback_intercept::ProcessProtectParameterHooks& hooks,
+        ks::ui::ParameterForm* const form,
+        const QString& placeholderText,
+        const QString& buttonToolTip,
+        ks::ui::ProcessSelector** const selectorOut,
+        QPushButton** const buttonOut)
+    {
+        if (!hooks.createProcessPickerRow || form == nullptr)
+        {
+            return;
+        }
+
+        // 1) 选择器行由控制器创建，与 Minifilter 白名单的选择器行外观一致。
+        QHBoxLayout* const pickerLayout = hooks.createProcessPickerRow(
+            owner, placeholderText, buttonToolTip, selectorOut, buttonOut);
+        if (pickerLayout == nullptr)
+        {
+            return;
+        }
+
+        // 2) 行布局装进容器后作为一个字段加入表单，标签沿用已有的“选择进程”。
+        auto* const pickerField = new QWidget(owner); // pickerField：承载选择器行的字段容器。
+        pickerField->setLayout(pickerLayout);
+        form->addField(QStringLiteral("选择进程"), pickerField);
+    }
+
     // buildSwitchSection：创建“全局开关”分区。
     // 输入：owner 父控件；widgets 输出句柄。输出：无（句柄写入 widgets）。
     void buildSwitchSection(QWidget* const owner, ksword::callback_intercept::ProcessProtectParameterWidgets& widgets)
@@ -314,7 +350,9 @@ namespace
             QStringLiteral("添加一条规则：命中目标的句柄会被削减权限"),
             &form);
 
-        // 2) 匹配方式与目标：匹配方式的说明行随当前选项变化。
+        // 2) 匹配方式、目标与进程选择器：匹配方式的说明行随当前选项变化；
+        //    选择器紧跟目标，点“+”把选中进程的 PID 填入目标并把匹配方式切到 PID。
+        //    选择器始终可见：默认匹配方式是映像名，只在 PID 方式下显示会让人找不到它。
         widgets.kindCombo = new ks::ui::EnumValueCombo(owner);
         addTargetKindOptions(widgets.kindCombo);
         form->addField(QStringLiteral("匹配方式"), widgets.kindCombo);
@@ -327,6 +365,15 @@ namespace
             hooks.styleLineEdit(widgets.targetEdit);
         }
         form->addField(QStringLiteral("目标"), widgets.targetEdit, QStringLiteral("按所选匹配方式填写映像名、PID 或路径"));
+        addProcessPickerField(
+            owner,
+            hooks,
+            form,
+            kernelText("kernel.callback.intercept.process_protect.picker_placeholder", QStringLiteral("选择进程或输入 PID")),
+            kernelText("kernel.callback.intercept.process_protect.picker_fill_tooltip",
+                QStringLiteral("把选中进程的 PID 填入受保护目标，匹配方式改为 PID")),
+            &widgets.targetSelector,
+            &widgets.targetFillButton);
 
         // 3) 权限预设与拦截的权限：预设只是快捷填写，提交读取位编辑器的值。
         widgets.presetCombo = new ks::ui::EnumValueCombo(owner);
@@ -461,7 +508,8 @@ namespace
             QStringLiteral("这些发起方打开受保护进程时保留全部权限"),
             &form);
 
-        // 2) 匹配方式与发起方：与保护目标使用同一组匹配方式。
+        // 2) 匹配方式、发起方与进程选择器：与保护目标使用同一组匹配方式；
+        //    选择器的处理与保护目标一致：填入 PID 并把匹配方式切到 PID。
         widgets.trustedKindCombo = new ks::ui::EnumValueCombo(owner);
         addTargetKindOptions(widgets.trustedKindCombo);
         form->addField(QStringLiteral("匹配方式"), widgets.trustedKindCombo);
@@ -474,6 +522,15 @@ namespace
             hooks.styleLineEdit(widgets.trustedTargetEdit);
         }
         form->addField(QStringLiteral("发起方"), widgets.trustedTargetEdit, QStringLiteral("按所选匹配方式填写映像名、PID 或路径"));
+        addProcessPickerField(
+            owner,
+            hooks,
+            form,
+            kernelText("kernel.callback.intercept.process_protect.trusted_picker_placeholder", QStringLiteral("选择进程或输入 PID")),
+            kernelText("kernel.callback.intercept.process_protect.trusted_picker_fill_tooltip",
+                QStringLiteral("把选中进程的 PID 填入信任的发起方，匹配方式改为 PID")),
+            &widgets.trustedSelector,
+            &widgets.trustedFillButton);
 
         // 3) 分区内动作：添加到信任表草稿，不下发驱动。
         widgets.trustedAddButton = createPageButton(

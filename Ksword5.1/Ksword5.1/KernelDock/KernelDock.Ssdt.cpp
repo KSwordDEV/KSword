@@ -19,6 +19,8 @@
 #include "../UI/DetailLayoutRegistry.h"
 /* 统一入口：这一页不需要知道 GPA、EPT 叶或 ruleId。 */
 #include "../UI/HvmWatchDialog.h"
+// KernelAddressMenuActions.h：右键“反汇编此处”“在驱动页定位模块”与双击反汇编的共享入口。
+#include "../UI/KernelAddressMenuActions.h"
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -154,6 +156,70 @@ namespace
     QString ssdtProgressKey()
     {
         return QStringLiteral("kernel_ssdt_progress");
+    }
+
+    // ssdtJumpTargetForRow：
+    // - 作用：在弹出右键菜单或响应双击之前，把 SSDT 表格的一行冻结成
+    //   “反汇编此处”“在驱动页定位模块”的跳转目标，点击时不再读表格；
+    // - 调用方式：const auto target = ssdtJumpTargetForRow(m_ssdtTable, m_ssdtRows, tableRow);
+    // - 入参 tableWidget：SSDT 结果表；rows：当前 SSDT 快照；
+    //   tableRow：表格可视行号，-1 表示没有命中任何行；
+    // - 返回：地址取“服务例程”列，模块取“模块”列；没有命中行、行被筛选隐藏，
+    //   或表格与快照已对不上时 address=0，共享菜单项会自动禁用。
+    ks::ui::KernelAddressJumpTarget ssdtJumpTargetForRow(
+        const KernelResultTable* tableWidget,
+        const KernelSnapshotRows<KernelSsdtEntry>& rows,
+        const int tableRow)
+    {
+        // target：返回给调用方的冻结目标，默认地址为 0（菜单项禁用）。
+        ks::ui::KernelAddressJumpTarget target;
+        if (tableWidget == nullptr
+            || tableRow < 0
+            || tableRow >= tableWidget->rowCount()
+            || ks::ui::IsTableRowExcludedByFilter(tableWidget, tableRow))
+        {
+            return target;
+        }
+
+        // indexItem：第 0 列保存快照下标；
+        // serviceAddressItem / slotAddressItem：两列地址文字，用来核对表格行仍对应同一条快照。
+        const QTableWidgetItem* indexItem = tableWidget->item(tableRow, static_cast<int>(SsdtColumn::Index));
+        const QTableWidgetItem* serviceAddressItem = tableWidget->item(tableRow, static_cast<int>(SsdtColumn::ServiceAddress));
+        const QTableWidgetItem* slotAddressItem = tableWidget->item(tableRow, static_cast<int>(SsdtColumn::SlotAddress));
+        if (indexItem == nullptr || serviceAddressItem == nullptr || slotAddressItem == nullptr)
+        {
+            return target;
+        }
+
+        // sourceIndex：该行在 SSDT 快照中的下标。
+        const std::size_t sourceIndex = static_cast<std::size_t>(indexItem->data(Qt::UserRole).toULongLong());
+        if (sourceIndex >= rows.size())
+        {
+            return target;
+        }
+
+        // 新快照可能已写入缓存而表格仍在后台重建，用两列地址文字核对；对不上时保持 address=0。
+        const KernelSsdtEntry& entry = rows[sourceIndex];
+        if (serviceAddressItem->text() != formatAddressHex(entry.serviceRoutineAddress)
+            || slotAddressItem->text() != formatAddressHex(entry.tableEntryAddress))
+        {
+            return target;
+        }
+
+        // 核对通过：地址取服务例程，模块取该例程所属模块。
+        target.address = entry.serviceRoutineAddress;
+        target.moduleText = entry.moduleNameText.trimmed();
+
+        // descriptionParts：反汇编窗口的来源说明，按“类别 / 服务名 / 列名”拼接，空段不拼。
+        QStringList descriptionParts;
+        descriptionParts << QStringLiteral("SSDT");
+        if (!entry.serviceNameText.trimmed().isEmpty())
+        {
+            descriptionParts << entry.serviceNameText.trimmed();
+        }
+        descriptionParts << kernelText("kernel.ssdt.header.service_address", QStringLiteral("服务例程"));
+        target.description = descriptionParts.join(QStringLiteral(" / "));
+        return target;
     }
 }
 
@@ -349,6 +415,14 @@ void KernelDock::initializeSsdtTab()
                   .arg(watchEntry->serviceNameText)
             : QString();
 
+        // 反汇编与定位模块：弹菜单前从右键命中的那一行冻结目标；
+        // 点在空白处时不回退到旧选中行，两项保持禁用。点击后的跳转由共享动作自己完成。
+        const ks::ui::KernelAddressJumpTarget ssdtJumpTarget = ssdtJumpTargetForRow(
+            m_ssdtTable,
+            m_ssdtRows,
+            clickedIndex.isValid() ? clickedIndex.row() : -1);
+        ks::ui::AppendKernelAddressActions(contextMenu, this, ssdtJumpTarget);
+
         QAction* selectedAction = contextMenu.exec(m_ssdtTable->viewport()->mapToGlobal(localPosition));
         if (selectedAction == watchPteAction && ssdtEntryAddress != 0ULL)
         {
@@ -385,6 +459,16 @@ void KernelDock::initializeSsdtTab()
         {
             clipboard->setText(rowText);
         }
+    });
+
+    // 双击行：只读打开该行服务例程的反汇编。本表原先双击没有任何作用；
+    // 地址按双击当时的行冻结，行与快照对不上时什么都不做。
+    connect(m_ssdtTable, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
+        if (m_ssdtTable == nullptr || !index.isValid())
+        {
+            return;
+        }
+        ks::ui::OpenKernelAddressDisassembly(this, ssdtJumpTargetForRow(m_ssdtTable, m_ssdtRows, index.row()));
     });
 }
 

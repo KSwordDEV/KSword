@@ -1,4 +1,5 @@
 #include "KernelObjectTypeProcedureTab.h"
+#include "../UI/KernelAddressMenuActions.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/ToolbarMetrics.h"
@@ -169,6 +170,10 @@ void KernelObjectTypeProcedureTab::initializeUi()
     });
     connect(m_table, &QTableWidget::customContextMenuRequested, this, [this](const QPoint& position) {
         showCopyMenu(position);
+    });
+    // 本表原来没有双击行为：双击一行只读打开该方法指针目标地址的反汇编，空指针行不响应。
+    connect(m_table, &QTableWidget::cellDoubleClicked, this, [this](const int row, const int) {
+        openDisassemblyForRow(row);
     });
     applyFilter();
 }
@@ -391,7 +396,10 @@ void KernelObjectTypeProcedureTab::populateTable()
         const bool hasTarget =
             (row.entryFlags & (KSWORD_ARK_OBJTYPE_ENTRY_FLAG_NULL_POINTER |
                                KSWORD_ARK_OBJTYPE_ENTRY_FLAG_READ_FAILED)) == 0U;
-        m_table->setItem(tableRow, 0, readOnlyItem(QString::number(row.typeIndex)));
+        // typeIndexItem：第 0 列类型索引，UserRole 同时保存 m_rows 下标，供右键菜单与双击核对。
+        QTableWidgetItem* typeIndexItem = readOnlyItem(QString::number(row.typeIndex));
+        typeIndexItem->setData(Qt::UserRole, static_cast<qulonglong>(tableRow));
+        m_table->setItem(tableRow, 0, typeIndexItem);
         m_table->setItem(tableRow, 1, readOnlyItem(row.typeName.isEmpty() ? QStringLiteral("-") : row.typeName));
         m_table->setItem(tableRow, 2, readOnlyItem(methodText(row.procedureKind)));
         m_table->setItem(tableRow, 3, readOnlyItem(row.slotAddress != 0U ? hex64(row.slotAddress) : QStringLiteral("-")));
@@ -622,13 +630,19 @@ void KernelObjectTypeProcedureTab::showCopyMenu(const QPoint& position)
     }
     const QModelIndex index = m_table->indexAt(position);
     const int row = index.isValid() ? index.row() : -1;
+    // jumpTarget：菜单弹出前从被右键的那一行冻结；点在空白处时为空，两项跳转动作随之禁用。
+    const ks::ui::KernelAddressJumpTarget jumpTarget = buildJumpTarget(row);
     QMenu menu(this);
+    // 菜单显式使用共享不透明主题样式，深浅主题下都有实底。
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
     QAction* copyRow = menu.addAction(kernelText("kernel.object_type_proc.copy_row", QStringLiteral("复制当前行")));
     // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
     ks::ui::SetTableContextActionRole(copyRow, ks::ui::TableContextActionRole::CopyRows);
     QAction* copyAll = menu.addAction(kernelText("kernel.object_type_proc.copy_all", QStringLiteral("复制全部行")));
     copyRow->setEnabled(row >= 0);
     copyAll->setEnabled(m_table->rowCount() > 0);
+    // 复制动作之后追加“反汇编此处”“在驱动页定位模块”，点击处理由共享入口完成。
+    ks::ui::AppendKernelAddressActions(menu, this, jumpTarget);
     QAction* selected = menu.exec(m_table->viewport()->mapToGlobal(position));
     if (selected == copyRow)
     {
@@ -648,4 +662,73 @@ void KernelObjectTypeProcedureTab::showCopyMenu(const QPoint& position)
         }
         QApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
     }
+}
+
+// buildJumpTarget：冻结一行的跳转目标。
+// 第 0 列 UserRole 保存 m_rows 下标；表头排序会打乱行号，所以按下标取记录后，
+// 再用“类型索引”“方法”“目标地址”三列的显示文字核对仍是同一条，对不上就返回空目标。
+ks::ui::KernelAddressJumpTarget KernelObjectTypeProcedureTab::buildJumpTarget(const int tableRow) const
+{
+    // target：返回值；默认 address=0、模块为空，菜单两项都会禁用并给出原因。
+    ks::ui::KernelAddressJumpTarget target;
+    if (m_table == nullptr || tableRow < 0 || tableRow >= m_table->rowCount())
+    {
+        return target;
+    }
+
+    // typeIndexItem：保存数据下标的第 0 列；methodItem / targetItem：方法列与目标地址列，用于一致性核对。
+    const QTableWidgetItem* typeIndexItem = m_table->item(tableRow, 0);
+    const QTableWidgetItem* methodItem = m_table->item(tableRow, 2);
+    const QTableWidgetItem* targetItem = m_table->item(tableRow, 4);
+    if (typeIndexItem == nullptr || methodItem == nullptr || targetItem == nullptr)
+    {
+        return target;
+    }
+
+    // indexValid：UserRole 是否存有下标；sourceIndex：该行在 m_rows 中的下标。
+    bool indexValid = false;
+    const qulonglong sourceIndex = typeIndexItem->data(Qt::UserRole).toULongLong(&indexValid);
+    if (!indexValid || sourceIndex >= static_cast<qulonglong>(m_rows.size()))
+    {
+        return target;
+    }
+    const ProcedureRow& row = m_rows[static_cast<std::size_t>(sourceIndex)];
+
+    // 按 populateTable 的同一规则得到期望显示文字：空指针与读取失败的目标地址列为 "-"。
+    const bool hasTarget =
+        (row.entryFlags & (KSWORD_ARK_OBJTYPE_ENTRY_FLAG_NULL_POINTER |
+                           KSWORD_ARK_OBJTYPE_ENTRY_FLAG_READ_FAILED)) == 0U;
+    // expectedTargetText：这条记录在目标地址列应显示的文字；methodName：这一行对应的 Procedure 名。
+    const QString expectedTargetText = hasTarget ? hex64(row.targetAddress) : QStringLiteral("-");
+    const QString methodName = methodText(row.procedureKind);
+    if (typeIndexItem->text() != QString::number(row.typeIndex) ||
+        methodItem->text() != methodName ||
+        targetItem->text() != expectedTargetText)
+    {
+        return target;
+    }
+
+    // 核对通过：一行只对应一个 Procedure，地址取它的目标地址（方法指针当前指向的位置），模块取归属模块。
+    target.address = hasTarget ? row.targetAddress : 0U;
+    target.moduleText = row.ownerModule;
+    // descriptionParts：类别 / 类型名 / 方法名 / 列名，空段不拼入，写清看的是哪个 Procedure。
+    QStringList descriptionParts;
+    descriptionParts << QStringLiteral("ObjectType");
+    if (!row.typeName.isEmpty())
+    {
+        descriptionParts << row.typeName;
+    }
+    descriptionParts << methodName;
+    descriptionParts << kernelText("kernel.object_type_proc.header.target", QStringLiteral("目标地址"));
+    target.description = descriptionParts.join(QStringLiteral(" / "));
+    return target;
+}
+
+// openDisassemblyForRow：双击结果行时只读打开反汇编。
+// 由 cellDoubleClicked 调用；空指针、读取失败或核对不通过的行静默忽略，双击没有其它副作用。
+void KernelObjectTypeProcedureTab::openDisassemblyForRow(const int tableRow)
+{
+    // target：被双击行的跳转目标；地址无效时 OpenKernelAddressDisassembly 直接返回 false。
+    const ks::ui::KernelAddressJumpTarget target = buildJumpTarget(tableRow);
+    ks::ui::OpenKernelAddressDisassembly(this, target);
 }

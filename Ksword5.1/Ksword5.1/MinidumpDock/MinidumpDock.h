@@ -32,6 +32,7 @@ class QEvent;
 class QShowEvent;
 class QLabel;
 class QLineEdit;
+class QPoint;
 class QPushButton;
 class QTabWidget;
 class QTableWidget;
@@ -132,6 +133,40 @@ private:
 
     // clearResultTabs 作用：移除全部结果页签（控件复用，不销毁）。
     void clearResultTabs();
+
+    // ---- 结果表右键与双击动作；实现位于 MinidumpDock.ResultMenus.cpp ----
+    // installResultMenus 作用：给带地址列的结果表接上“在内存视图中查看”右键菜单，
+    // 给崩溃历史表接上“解析这个转储”右键菜单与双击动作。
+    // 调用方式：buildUi 预创建全部表格后调用一次；返回值：无。
+    void installResultMenus();
+
+    // showAddressTableMenu 作用：弹出地址结果表的右键菜单。
+    // 参数 table：被右键的结果表；position：右键位置（表格视口坐标）。
+    // 弹菜单前冻结当前解析结果和这一行的各个地址，点击时不再读取当前选中行。
+    void showAddressTableMenu(QTableWidget* table, const QPoint& position);
+
+    // showCrashHistoryMenu 作用：弹出崩溃历史表的右键菜单。
+    // 参数 position：右键位置（表格视口坐标）；弹菜单前冻结这一行的转储路径。
+    void showCrashHistoryMenu(const QPoint& position);
+
+    // activateCrashHistoryRow 作用：双击（或无鼠标模式回车）崩溃历史行时解析该行的转储。
+    // 参数 row：被双击的行号；没有转储的记录保持无动作。
+    void activateCrashHistoryRow(int row);
+
+    // openCrashHistoryDump 作用：执行前复核解析状态与文件存在，再走现有 openDumpFile 流程。
+    // 参数 dumpPath：弹菜单或双击时冻结的转储路径；返回值：无，失败时弹窗说明原因。
+    void openCrashHistoryDump(const QString& dumpPath);
+
+    // jumpToMemoryView 作用：切到“内存查看器”页签并读取 address 所在页。
+    // 参数 snapshot：弹菜单时冻结的解析结果，期间结果被替换则拒绝跳转并提示；
+    // address：目标虚拟地址，不在转储保存的内存里时弹窗说明原因。
+    void jumpToMemoryView(
+        const std::shared_ptr<const ks::minidump::DumpParseResult>& snapshot,
+        std::uint64_t address);
+
+    // isResultTableCurrent 作用：判断表格是否已按当前解析结果填完。
+    // 参数 table：结果表；返回 true 时表格行号与 m_lastResult 中同类记录的下标一一对应。
+    bool isResultTableCurrent(QTableWidget* table) const;
 
     // createReadOnlyTable 作用：创建统一风格的只读表格；调用方负责填充。
     // 参数 parent：父控件；返回值：新表格。实现位于 MinidumpDock.Tables.cpp。

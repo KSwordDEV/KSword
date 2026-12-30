@@ -150,6 +150,8 @@ void WinAPIDock::initializeUi()
 
     // 配置独立滚动，生命周期动作固定，事件结果不再被多列配置区挤压。
     auto* workspace = new ks::ui::ParameterWorkspace(this, 500);
+    // 保存工作区指针：事件右键预填伪造规则后，要把规则分区滚动到可见位置。
+    m_parameterWorkspace = workspace;
     m_rootLayout->addWidget(workspace, 1);
 
     // ---------- 分区 1：目标进程 ----------
@@ -625,7 +627,9 @@ void WinAPIDock::initializeUi()
     fakeSuccessLayout->addWidget(m_fakeRuleStatusLabel, 0);
     fakeSuccessLayout->addStretch(1);
 
-    workspace->parameters()->addWidget(ks::ui::FoldParameterSection(fakeSuccessPanel));
+    // 保存折叠分区外层控件：事件右键“用此 API 新建伪造规则”时展开它并滚动到这里。
+    m_fakeSuccessSection = ks::ui::FoldParameterSection(fakeSuccessPanel);
+    workspace->parameters()->addWidget(m_fakeSuccessSection);
 
     // 六个分区的标签列在整页对齐，字段起始位置一致；窄栏时各表单自行改为标签在上。
     ks::ui::ParameterForm::alignLabelColumns({

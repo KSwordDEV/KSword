@@ -287,7 +287,7 @@ namespace ks::startup_ui
             guidance.why = ks::i18n::sourceText(QStringLiteral("映像没有签名，也不在系统签名目录中：%1"))
                 .arg(imagePath);
             guidance.advice = ks::i18n::sourceText(
-                QStringLiteral("很多小工具没有签名。认识这个程序就不用处理；不认识时上传沙箱或打开文件位置查看。"));
+                QStringLiteral("很多小工具没有签名。认识这个程序就不用处理；不认识时上传沙箱，或在文件页定位后查看。"));
             break;
         case StartupVerdictKind::Trusted:
         case StartupVerdictKind::Unknown:

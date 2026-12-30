@@ -1,5 +1,6 @@
 #include "KernelIoTimerTab.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/KernelAddressMenuActions.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/ToolbarMetrics.h"
@@ -813,16 +814,42 @@ void KernelIoTimerTab::showContextMenu(const QPoint& localPosition)
         m_table->setCurrentCell(clickedIndex.row(), clickedIndex.column());
     }
 
+    // ---- 菜单弹出前冻结被右键那一行的跳转目标，点击时不再读取当前选中行 ----
+    // jumpTarget：“反汇编此处”“在驱动页定位模块”的目标；点在空白处或核对不通过时保持为空。
+    ks::ui::KernelAddressJumpTarget jumpTarget;
+    // jumpRowVerified：被右键的行是否已和 m_rows 中的记录核对一致。
+    bool jumpRowVerified = false;
+    // indexItem：第 0 列（IoTimer 地址），UserRole 保存 m_rows 下标；driverItem：驱动名列，用于核对。
+    const QTableWidgetItem* indexItem = clickedIndex.isValid()
+        ? m_table->item(clickedIndex.row(), static_cast<int>(Column::TimerAddress))
+        : nullptr;
+    const QTableWidgetItem* driverItem = clickedIndex.isValid()
+        ? m_table->item(clickedIndex.row(), static_cast<int>(Column::DriverName))
+        : nullptr;
+    if (indexItem != nullptr && driverItem != nullptr)
+    {
+        // sourceIndex：该行在 m_rows 中的下标；排序会打乱行号，所以再用两列显示文字确认仍是同一条。
+        const std::size_t sourceIndex = static_cast<std::size_t>(indexItem->data(Qt::UserRole).toULongLong());
+        if (sourceIndex < m_rows.size())
+        {
+            const IoTimerRow& jumpRow = m_rows[sourceIndex];
+            if (indexItem->text() == pointerText(jumpRow.timerAddress) &&
+                driverItem->text() == jumpRow.driverName)
+            {
+                jumpRowVerified = true;
+                // 本页只有 IO_TIMER 对象、设备对象和驱动对象的地址，都是数据结构而非代码；
+                // 定时器例程地址存放在私有 IO_TIMER 布局里，本页按设计不解引用，所以不提供反汇编地址，
+                // 反汇编窗口不会打开，来源说明也就不用填。
+                jumpTarget.address = 0U;
+                // 定位模块用拥有该设备的驱动镜像路径，驱动页按文件名过滤。
+                jumpTarget.moduleText = jumpRow.imagePath.trimmed();
+            }
+        }
+    }
+
     QMenu menu(m_table);
-    menu.setStyleSheet(QStringLiteral(
-        "QMenu{background:%1;color:%2;border:1px solid %3;}"
-        "QMenu::item{padding:5px 22px 5px 8px;}"
-        "QMenu::item:selected{background:%4;color:%5;}")
-        .arg(KswordTheme::SurfaceHex())
-        .arg(KswordTheme::TextPrimaryHex())
-        .arg(KswordTheme::BorderHex())
-        .arg(KswordTheme::PrimaryBlueHex)
-        .arg(KswordTheme::OnAccentHex()));
+    // 改用共享不透明菜单样式：原自写样式缺禁用态文字色，而本菜单现在常驻禁用的“反汇编此处”。
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
     QAction* startAction = menu.addAction(
         QIcon(QStringLiteral(":/Icon/process_resume.svg")),
         ioTimerText("kernel.iotimer.control.start", QStringLiteral("启动 IoTimer")));
@@ -846,6 +873,18 @@ void KernelIoTimerTab::showContextMenu(const QPoint& localPosition)
     stopAction->setEnabled(canControl);
     copyCellAction->setEnabled(clickedIndex.isValid());
     copyRowAction->setEnabled(m_table->currentRow() >= 0);
+
+    // 复制动作之后追加“反汇编此处”“在驱动页定位模块”，点击处理由共享入口完成。
+    // jumpActions：共享入口返回的两项动作，用于改写本页“反汇编此处”的禁用原因。
+    const ks::ui::KernelAddressMenuActions jumpActions =
+        ks::ui::AppendKernelAddressActions(menu, this, jumpTarget);
+    if (jumpRowVerified && jumpActions.disassembleAction != nullptr)
+    {
+        // 命中了有效行时说明具体原因：这一行没有定时器例程地址可看。
+        jumpActions.disassembleAction->setToolTip(ioTimerText(
+            "kernel.iotimer.menu.no_routine_address",
+            QStringLiteral("此行只记录了定时器对象地址，没有定时器例程地址")));
+    }
 
     const QAction* selectedAction = menu.exec(m_table->viewport()->mapToGlobal(localPosition));
     if (selectedAction == nullptr)

@@ -8,8 +8,11 @@
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../theme.h"
 
+#include <QAction>
 #include <QComboBox>
 #include <QGroupBox>
 #include <QFontMetrics>
@@ -18,7 +21,9 @@
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
+#include <QMenu>
 #include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QPixmap>
 #include <QScopeGuard>
@@ -182,7 +187,111 @@ PortDiagnosticsPage::PortDiagnosticsPage(QWidget* parent) : QWidget(parent)
     connect(m_release, &QPushButton::clicked, this, [this]() { release(ks::network::PortReleaseAction::TerminateOwner); });
     connect(m_disconnect, &QPushButton::clicked, this, [this]() { release(ks::network::PortReleaseAction::DisconnectTcp); });
     connect(m_owners, &QTableWidget::itemSelectionChanged, this, [this]() { updateSelection(); });
+    // 占用表右键：页面自己的进程跳转项在前，共享层再补复制与导出。
+    m_owners->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_owners, &QWidget::customContextMenuRequested, this, [this](const QPoint& position)
+    {
+        showOwnerContextMenu(position);
+    });
     setBusy(false);
+}
+
+bool PortDiagnosticsPage::prefillPort(const std::uint16_t port, const ks::network::PortProtocol protocol)
+{
+    // 正在诊断或解除时输入框被禁用，后台结果仍对应旧端口；此时改输入会让结果和输入对不上。
+    if (m_busy)
+    {
+        m_status->setText(portText("端口诊断正在进行，未能填入端口 %1。请等当前诊断完成后再试。").arg(port));
+        return false;
+    }
+    if (port == 0U)
+    {
+        return false;
+    }
+
+    // protocolIndex：下拉框顺序与 PortProtocol 枚举一致（0 两者、1 TCP、2 UDP）。
+    const int protocolIndex = static_cast<int>(protocol);
+    // inputChanged：端口或协议是否和当前输入不同；不同时原有信号会清掉旧结果。
+    const bool inputChanged = m_port->value() != static_cast<int>(port)
+        || m_protocol->currentIndex() != protocolIndex;
+    m_port->setValue(static_cast<int>(port));
+    m_protocol->setCurrentIndex(protocolIndex);
+
+    // 输入相同且已有结果时保留原结果和结论；否则提示用户手动开始诊断。
+    if (inputChanged || !m_hasSnapshot)
+    {
+        m_status->setText(portText("已填入端口 %1（%2），点击“诊断”开始查询。")
+            .arg(port)
+            .arg(m_protocol->currentText()));
+    }
+    return true;
+}
+
+void PortDiagnosticsPage::showOwnerContextMenu(const QPoint& position)
+{
+    // ---- 冻结右键所在记录：点击菜单项时不再读取当前选中行 ----
+    // clickedItem：右键命中的单元格；点在空白处时为空，跳转项全部禁用。
+    const QTableWidgetItem* clickedItem = m_owners->itemAt(position);
+    // recordIndex：单元格 UserRole 保存的稳定记录索引，排序后仍对应原快照记录。
+    const int recordIndex = clickedItem == nullptr ? -1 : clickedItem->data(Qt::UserRole).toInt();
+    // hasRecord：当前快照里确有这条记录。
+    const bool hasRecord = m_hasSnapshot && recordIndex >= 0
+        && static_cast<std::size_t>(recordIndex) < m_snapshot.occupants.size();
+    // pid / creationTime100ns / imagePath / processName：弹菜单前复制的目标身份。
+    const quint32 pid = hasRecord ? m_snapshot.occupants[recordIndex].pid : 0U;
+    const quint64 creationTime100ns = hasRecord ? m_snapshot.occupants[recordIndex].creationTime100ns : 0U;
+    const QString imagePath = hasRecord
+        ? QString::fromUtf8(m_snapshot.occupants[recordIndex].imagePath.c_str()).trimmed()
+        : QString();
+    const QString processName = hasRecord
+        ? QString::fromUtf8(m_snapshot.occupants[recordIndex].processName.c_str())
+        : QString();
+
+    // ---- 菜单显式套用不透明主题样式，避免继承透明背景导致浅色下黑底黑字 ----
+    QMenu menu(m_owners);
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    menu.setToolTipsVisible(true);
+
+    // 打开进程详情：有创建时间按 PID+创建时间打开（进程已退出会被拒绝），没有就按 PID 打开当前进程。
+    QAction* openDetailAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/process_details.svg")),
+        portText("打开进程详情"));
+    openDetailAction->setEnabled(pid != 0U);
+    if (pid == 0U)
+    {
+        openDetailAction->setToolTip(portText("此行没有对应的进程"));
+    }
+    else if (creationTime100ns != 0U)
+    {
+        openDetailAction->setToolTip(portText("打开 %1（PID %2）的进程详情")
+            .arg(processName.isEmpty() ? portText("不可用") : processName)
+            .arg(pid));
+    }
+    else
+    {
+        openDetailAction->setToolTip(portText("按 PID 打开当前进程，进程可能已退出或 PID 已被复用"));
+    }
+
+    // 在文件页定位进程映像：使用诊断快照里的映像路径，不按可能已复用的 PID 重新查询。
+    QAction* locateImageAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/process_open_folder.svg")),
+        portText("在文件页定位进程映像"));
+    locateImageAction->setEnabled(!imagePath.isEmpty());
+    locateImageAction->setToolTip(!imagePath.isEmpty()
+        ? portText("在文件页打开 %1 所在目录并选中它").arg(imagePath)
+        : portText("此行没有记录映像路径"));
+
+    // selectedAction：用户点中的动作；共享层追加的复制与导出项由它们自己的信号处理。
+    const QAction* selectedAction = menu.exec(m_owners->viewport()->mapToGlobal(position));
+    if (selectedAction == openDetailAction && pid != 0U)
+    {
+        // 跳转异步完成；创建时间为 0 时导航入口按 PID 打开当前进程。
+        ks::ui::RequestOpenProcessDetail(pid, creationTime100ns);
+    }
+    else if (selectedAction == locateImageAction && !imagePath.isEmpty())
+    {
+        ks::ui::RequestLocateFileInFileDock(imagePath);
+    }
 }
 
 PortDiagnosticsPage::~PortDiagnosticsPage()

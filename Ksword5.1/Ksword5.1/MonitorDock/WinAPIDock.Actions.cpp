@@ -1814,6 +1814,34 @@ void WinAPIDock::showEventContextMenu(const QPoint& position)
     QAction* rejectModule = menu.addAction(QStringLiteral("拒收此模块事件"));
     for (auto* action : {hideFunction, rejectFunction, hideModule, rejectModule})
         action->setEnabled(m_eventRulesValid && selectedRecord && !selectedRecord->value.internalEvent && !module.isEmpty() && !function.isEmpty());
+
+    // ---- 用此 API 新建伪造规则：只把模块名和 API 名填进伪造规则输入框，不加入规则表、不启用 ----
+    // fakeRuleModule / fakeRuleApi：弹菜单前冻结的模块名与导出名，点击时不再读取当前行。
+    const QString fakeRuleModule = module.trimmed();
+    const QString fakeRuleApi = function.trimmed();
+    // canPrefillFakeRule：本行是 Agent 上报的 API 事件，且模块名和 API 名都存在。
+    const bool canPrefillFakeRule = selectedRecord
+        && !selectedRecord->value.internalEvent
+        && !fakeRuleModule.isEmpty()
+        && !fakeRuleApi.isEmpty();
+    // fakeRulesLocked：会话运行或正在启停时规则不能修改；预填照常可用，悬停说明写明要先停止。
+    const bool fakeRulesLocked = m_pipeRunning.load()
+        || (m_sessionOperation != nullptr && m_sessionOperation->isBusy());
+    menu.setToolTipsVisible(true);
+    QAction* newFakeRuleAction = menu.addAction(QStringLiteral("用此 API 新建伪造规则"));
+    newFakeRuleAction->setEnabled(canPrefillFakeRule);
+    if (!canPrefillFakeRule)
+    {
+        newFakeRuleAction->setToolTip(QStringLiteral("此行没有模块名或 API 名"));
+    }
+    else if (fakeRulesLocked)
+    {
+        newFakeRuleAction->setToolTip(QStringLiteral("只填入模块和 API。监控运行中不能修改规则，停止后再编辑"));
+    }
+    else
+    {
+        newFakeRuleAction->setToolTip(QStringLiteral("只填入模块和 API，确认返回值后再点“添加规则”"));
+    }
     menu.addSeparator();
     ks::online_scan::addVirusTotalSandboxMenu(
         &menu,
@@ -1895,6 +1923,13 @@ void WinAPIDock::showEventContextMenu(const QPoint& position)
     if (selectedAction == gotoRegistryAction)
     {
         ks::ui::RequestFocusRegistryPath(winApiJumpRegistryPath);
+        return;
+    }
+
+    if (selectedAction == newFakeRuleAction)
+    {
+        // 只预填弹菜单前冻结的模块名和 API 名；规则由用户确认返回值后手动添加。
+        prefillFakeSuccessRuleFromEvent(fakeRuleModule, fakeRuleApi);
         return;
     }
 

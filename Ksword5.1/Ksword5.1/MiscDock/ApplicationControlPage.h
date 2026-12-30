@@ -208,6 +208,20 @@ namespace ks::misc
         void addDefenderAsrRule();
         void deleteDefenderSetting();
 
+        // updateTableActionButtons：
+        // - 作用：按右键菜单同样的条件，刷新三张表动作行按钮（新增、编辑、删除）的可用状态；
+        // - 调用：选中行变化、模型重置、配置写入开始/结束、刷新结果写回后调用；
+        // - 编辑、删除这类针对单行的按钮只在“恰好选中一行”时可用；
+        // - 无输入参数，无返回值。
+        void updateTableActionButtons();
+
+        // bindTableActionState：
+        // - 作用：把表格的选中变化、当前行变化和模型重置接到 updateTableActionButtons；
+        // - table 为已经设置好模型的表格，传 nullptr 时直接返回；
+        // - 必须在 attachControlModel 之后调用，表格换模型后连接会失效；
+        // - 无返回值。
+        void bindTableActionState(QTableView* table);
+
         // initializeTable：
         // - 为表格设置统一的只读、行选择和右键菜单行为；
         // - table 为目标表格，传 nullptr 时直接返回；
@@ -354,6 +368,13 @@ namespace ks::misc
         QPushButton* m_appLockerEditButton = nullptr; // m_appLockerEditButton：AppLocker 策略编辑按钮。
         QPushButton* m_wdacEditButton = nullptr;      // m_wdacEditButton：WDAC 源策略编辑按钮。
         QPushButton* m_defenderEditButton = nullptr;  // m_defenderEditButton：Defender 配置编辑按钮。
+        QPushButton* m_appLockerAddRuleButton = nullptr;    // m_appLockerAddRuleButton：新增 AppLocker 路径规则，对应右键“新增路径规则…”。
+        QPushButton* m_appLockerEditRuleButton = nullptr;   // m_appLockerEditRuleButton：编辑选中 AppLocker 规则，对应右键“编辑选中规则…”。
+        QPushButton* m_appLockerDeleteRuleButton = nullptr; // m_appLockerDeleteRuleButton：删除选中 AppLocker 规则，对应右键“删除选中规则”。
+        QPushButton* m_wdacAddPolicyButton = nullptr;       // m_wdacAddPolicyButton：新建 WDAC 源策略 XML，对应右键“新增源策略 XML…”。
+        QPushButton* m_wdacDeletePolicyButton = nullptr;    // m_wdacDeletePolicyButton：删除 WDAC 源策略 XML，对应右键“删除源策略 XML…”。
+        QPushButton* m_defenderAddAsrButton = nullptr;      // m_defenderAddAsrButton：新增 ASR 规则，对应右键“新增 ASR 规则…”。
+        QPushButton* m_defenderDeleteButton = nullptr;      // m_defenderDeleteButton：删除/重置选中 Defender 配置，对应右键“删除/重置选中配置”。
         QLabel* m_statusLabel = nullptr;            // m_statusLabel：总体状态标签。
         QTabWidget* m_tabWidget = nullptr;          // m_tabWidget：五个子页的总 Tab。
 

@@ -4,6 +4,7 @@
 #include <QWidget>
 
 class QLabel;
+class QPoint;
 class QPushButton;
 class QSpinBox;
 class QComboBox;
@@ -18,7 +19,16 @@ public:
     explicit PortDiagnosticsPage(QWidget* parent = nullptr);
     ~PortDiagnosticsPage() override;
 
+    // prefillPort：
+    // - 作用：供网络页 TCP/UDP 表“诊断此端口”调用，只把端口和协议写进输入框，不启动诊断；
+    // - 调用方式：NetworkDock 切到本页后调用；输入变化会按原有逻辑清掉旧结果；
+    // - 入参 port：本地端口（1~65535）；protocol：TCP 或 UDP；
+    // - 返回：true 表示已填入；正在诊断或解除时不改输入并返回 false，状态行写明原因。
+    bool prefillPort(std::uint16_t port, ks::network::PortProtocol protocol);
+
 private:
+    // 占用表右键菜单：弹出前冻结所选记录的 PID、创建时间与映像路径，再提供进程详情与文件页定位。
+    void showOwnerContextMenu(const QPoint& position);
     // 根据输入查询；输入变更先清除旧结果，避免对别的端口执行旧快照动作。
     void diagnose();
     void invalidateSnapshot();

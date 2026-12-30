@@ -6,7 +6,8 @@
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../UI/IntegrityRiskPresentation.h"
-#include "../UI/KernelDisassemblyDialog.h"
+// KernelAddressMenuActions.h：IDT 行右键“反汇编此处”“在驱动页定位模块”与双击反汇编的共享入口。
+#include "../UI/KernelAddressMenuActions.h"
 // IDT/GDT 表项、它指向的代码、以及这张表所在页的 PTE，三条监视共用统一入口。
 #include "../UI/HvmWatchDialog.h"
 #include "../UI/TableInteractionSupport.h"
@@ -265,6 +266,14 @@ void KernelDescriptorTableTab::initializeUi()
         m_restoreIdtButton->setEnabled(canRestore && !m_refreshRunning);
     });
     connect(m_table, &QTableWidget::customContextMenuRequested, this, [this](const QPoint& position) { showCopyMenu(position); });
+    // 双击行（仅 IDT 页）：只读打开该行 Handler 的反汇编。本表原先双击没有任何作用；
+    // GDT 的段基址指向数据，不提供双击反汇编。地址按双击当时的行冻结。
+    if (idtOnly)
+    {
+        connect(m_table, &QTableWidget::cellDoubleClicked, this, [this](const int row, int) {
+            ks::ui::OpenKernelAddressDisassembly(this, buildJumpTarget(row));
+        });
+    }
 }
 
 void KernelDescriptorTableTab::refreshAsync()
@@ -1042,14 +1051,18 @@ void KernelDescriptorTableTab::showCopyMenu(const QPoint& position)
     // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
     ks::ui::SetTableContextActionRole(copyRow, ks::ui::TableContextActionRole::CopyRows);
     QAction* copyAll = menu.addAction(kernelText("kernel.descriptor.copy.all", QStringLiteral("复制全部行")));
-    menu.addSeparator();
-    QMenu* advancedAnalysis = menu.addMenu(
-        QStringLiteral("高级分析"));
-    QAction* instructionView = advancedAnalysis->addAction(
-        QStringLiteral("指令视图…"));
     copyCell->setEnabled(index.isValid());
     copyRow->setEnabled(row >= 0);
     copyAll->setEnabled(ks::ui::HasTableRowsPassingFilters(m_table));
+    // 反汇编与定位模块（仅 IDT 页，放在一级菜单）：弹菜单前从右键命中的那一行冻结目标；
+    // 点在空白处时不回退到旧选中行，两项保持禁用。点击后的跳转由共享动作自己完成。
+    // GDT 的段基址指向数据（如 TSS）且没有归属模块，不加这两项。
+    if (m_tableKind == KernelDescriptorTableKind::Idt)
+    {
+        // jumpTarget：右键命中行的 Handler 地址、来源说明与归属模块。
+        const ks::ui::KernelAddressJumpTarget jumpTarget = buildJumpTarget(index.isValid() ? index.row() : -1);
+        ks::ui::AppendKernelAddressActions(menu, this, jumpTarget);
+    }
     std::size_t sourceIndex = m_rows.size();
     if (row >= 0)
     {
@@ -1061,12 +1074,6 @@ void KernelDescriptorTableTab::showCopyMenu(const QPoint& position)
                 sourceItem->data(Qt::UserRole).toULongLong());
         }
     }
-    const bool canOpenInstructionView =
-        sourceIndex < m_rows.size()
-        && m_rows[sourceIndex].evidenceClass
-            == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_IDT_HANDLER
-        && m_rows[sourceIndex].descriptorBase != 0U;
-    instructionView->setEnabled(canOpenInstructionView);
 
     /*
      * HVM 监视入口。
@@ -1076,8 +1083,7 @@ void KernelDescriptorTableTab::showCopyMenu(const QPoint& position)
      * std::thread(...).detach() 加 Qt::QueuedConnection 回投，而 menu.exec()
      * 本身是一个嵌套事件循环——菜单开着的那几秒里整张 m_rows 可以被换掉。
      * 那时按 sourceIndex 取到的是另一行，而后果不是报错，是悄悄监视了一页
-     * 毫不相干的内存。上面那条"指令视图"就是 exec 之后才取的，属于既有形态，
-     * 这里不跟着它错。
+     * 毫不相干的内存。上面的反汇编目标同样在 exec 之前由 buildJumpTarget 冻结。
      */
     const WatchPlan watchPlan = buildWatchPlan(sourceIndex);
     menu.addSeparator();
@@ -1113,19 +1119,7 @@ void KernelDescriptorTableTab::showCopyMenu(const QPoint& position)
     {
         QApplication::clipboard()->setText(filteredClipboardText(m_table));
     }
-    else if (selected == instructionView
-        && canOpenInstructionView)
-    {
-        const auto& descriptor = m_rows[sourceIndex];
-        ks::ui::KernelDisassemblyDialog::openKernelAddress(
-            this,
-            descriptor.descriptorBase,
-            QStringLiteral(
-                "IDT 向量 %1（CPU %2:%3）Handler")
-                .arg(descriptor.vector)
-                .arg(descriptor.processorGroup)
-                .arg(descriptor.processorNumber));
-    }
+    // “反汇编此处”“在驱动页定位模块”已在 triggered 里用冻结目标完成跳转，这里不再处理。
     // 三条监视都用 exec 之前算好的 watchPlan，不再回头读 m_rows。
     else if (selected == watchEntry && watchPlan.entryValid)
     {
@@ -1332,6 +1326,93 @@ KernelDescriptorTableTab::buildWatchPlan(const std::size_t sourceIndex) const
             .arg(row.descriptorTableBase, 0, 16);
     }
     return plan;
+}
+
+/*
+ * buildJumpTarget：在弹出右键菜单或响应双击之前，冻结一行的反汇编/定位模块目标。
+ *
+ * 调用方式：showCopyMenu 传右键命中的行，双击处理传被双击的行；返回值按值交给
+ * AppendKernelAddressActions / OpenKernelAddressDisassembly，之后不再读 m_rows。
+ * 入参 tableRow 是表格可视行号；第 0 列 UserRole 保存 m_rows 下标，再用
+ * “Handler/段基址”列的显示文字核对这一行仍对应同一条快照，对不上就给 address=0。
+ * 只有 IDT 页提供目标：GDT 的段基址指向数据（如 TSS），驱动也不填归属模块。
+ */
+ks::ui::KernelAddressJumpTarget KernelDescriptorTableTab::buildJumpTarget(const int tableRow) const
+{
+    // target：返回的冻结目标，默认 address=0（菜单项禁用）。
+    ks::ui::KernelAddressJumpTarget target;
+    if (m_tableKind != KernelDescriptorTableKind::Idt
+        || m_table == nullptr
+        || tableRow < 0
+        || tableRow >= m_table->rowCount()
+        || ks::ui::IsTableRowExcludedByFilter(m_table, tableRow))
+    {
+        return target;
+    }
+
+    // indexItem：保存 m_rows 下标的第 0 列；handlerItem：用于一致性核对的 Handler 列。
+    const QTableWidgetItem* indexItem = m_table->item(tableRow, ColumnTable);
+    const QTableWidgetItem* handlerItem = m_table->item(tableRow, ColumnTargetBase);
+    if (indexItem == nullptr || handlerItem == nullptr)
+    {
+        return target;
+    }
+    // sourceIndex：该行在 m_rows 中的下标。
+    const std::size_t sourceIndex = static_cast<std::size_t>(indexItem->data(Qt::UserRole).toULongLong());
+    if (sourceIndex >= m_rows.size())
+    {
+        return target;
+    }
+    const ksword::ark::DriverIntegrityEvidenceEntry& row = m_rows[sourceIndex];
+
+    // isIdtHandler：IDT 描述符行，Handler 取 descriptorBase。
+    const bool isIdtHandler =
+        row.evidenceClass == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_IDT_HANDLER;
+    // isInterruptObject：KINTERRUPT 的 ServiceRoutine / MessageServiceRoutine / DispatchAddress 行，
+    // 例程取 targetAddress；布局未验证说明行（CPU/向量为 ~0）和汇总行（ordinal 3）没有单项地址，排除。
+    const bool isInterruptObject =
+        row.evidenceClass == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_INTERRUPT_OBJECT &&
+        row.processorGroup != 0xFFFFFFFFU &&
+        row.processorNumber != 0xFFFFFFFFU &&
+        row.vector != 0xFFFFFFFFU &&
+        row.ordinal <= 2U;
+    if (!isIdtHandler && !isInterruptObject)
+    {
+        return target;
+    }
+
+    // codeAddress：这一行指向的代码地址，与表格“Handler/段基址”列显示的是同一个值。
+    const std::uint64_t codeAddress = isIdtHandler ? row.descriptorBase : row.targetAddress;
+    if (handlerItem->text() != hex64(codeAddress))
+    {
+        return target;
+    }
+
+    // 核对通过：地址取 Handler / 例程，模块取驱动回报的归属模块（没有时留空，定位项自动禁用）。
+    target.address = codeAddress;
+    target.moduleText = QString::fromStdWString(row.ownerModule).trimmed();
+    if (isIdtHandler)
+    {
+        // 沿用原“指令视图”的来源说明（语言包已有该词条），反汇编窗口里的说明与以前一致。
+        target.description = ks::i18n::sourceText(QStringLiteral(
+            "IDT 向量 %1（CPU %2:%3）Handler"))
+            .arg(row.vector)
+            .arg(row.processorGroup)
+            .arg(row.processorNumber);
+        return target;
+    }
+
+    // KINTERRUPT 行：按“类别 / 位置 / 字段名”拼接，位置复用监视入口的“IDT[向量]（CPU 组:号）”。
+    const QString whereText = kernelText(
+        "kernel.descriptor.menu.hvm_watch.where",
+        QStringLiteral("%1[%2]（CPU %3:%4）"))
+        .arg(QStringLiteral("IDT"))
+        .arg(row.vector)
+        .arg(row.processorGroup)
+        .arg(row.processorNumber);
+    target.description = QStringList{ tableName(row), whereText, interruptFieldText(row) }
+        .join(QStringLiteral(" / "));
+    return target;
 }
 
 QString KernelDescriptorTableTab::filteredClipboardText(QTableWidget* table)

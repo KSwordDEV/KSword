@@ -93,6 +93,13 @@ namespace ks::ui
         const QList<QWidget*>& secondary, int minimumColumnWidth = 300);
     // 将低频参数放入可展开分区，默认折叠，不改变子控件自身 enabled 状态。
     QWidget* FoldParameterSection(QGroupBox* group, bool expanded = false);
+    // ExpandFoldParameterSection：
+    // - 作用：把 FoldParameterSection 生成的折叠分区展开（等同用户点开标题）；已展开时不变；
+    // - 调用方式：结果跳转预填某个折叠分区里的字段后调用，再配合 ParameterWorkspace::revealParameter 滚动露出；
+    // - 入参 foldedSection：FoldParameterSection 返回的外层控件；传入其它控件或空指针时返回 false；
+    // - 返回：是否找到了折叠标题并处于展开状态。
+    // - 只持有原分组指针时改用下方 SetFoldParameterSectionExpanded，可同时支持收起。
+    bool ExpandFoldParameterSection(QWidget* foldedSection);
 
     // ParameterTextTone：参数区次级文字的语气；颜色在主题刷新时按所在面板底色校准到 4.5:1。
     enum class ParameterTextTone
