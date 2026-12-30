@@ -297,7 +297,7 @@ namespace ks::home::detail
             }
             outcome.findings.push_back(buildProcessFinding(item, state.signature, result));
         }
-        result.state = result.timedOut ? HealthState::Partial : HealthState::Done;
+        result.state = (result.timedOut || result.unverifiable > 0) ? HealthState::Partial : HealthState::Done;
         return outcome;
     }
 

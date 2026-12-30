@@ -48,12 +48,6 @@
 #include <chrono>
 #include <limits>
 
-// Windows.h：点击“转到注册表”时用 RegOpenKeyExW 判断值操作事件的路径末段是不是值名。
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <Windows.h>
-
 namespace
 {
     enum CallbackColumn
@@ -239,138 +233,43 @@ namespace
         return button;
     }
 
-    // RegistryTrailingName：注册表事件路径末尾那一段的身份。
-    // - None：路径就是被操作的键；
-    // - Always：末尾一定拼了一段新名（重命名键时驱动拼上新键名）；
-    // - Maybe：值操作。驱动只在值名非空时才拼 “\值名”，默认值（空值名）的路径就是键本身，
-    //   单看路径分不出来，要到点击时查一次该路径能否作为键打开。
-    enum class RegistryTrailingName
-    {
-        None,
-        Always,
-        Maybe
-    };
-
-    // CallbackRegistryJumpTarget：右键菜单弹出前冻结的“转到注册表”目标。
-    // - keyPath：通过根键校验的完整路径，可能末尾带值名或新键名；为空表示本行不能跳转；
-    // - trailingName：末尾那一段的身份，决定点击时要不要去掉。
     struct CallbackRegistryJumpTarget
     {
         QString keyPath;
-        RegistryTrailingName trailingName = RegistryTrailingName::None;
+        bool ambiguous = false;
     };
 
-    // callbackRegistryJumpTarget：
-    // - 作用：从注册表回调事件取出“转到注册表”的待定目标，只做字符串处理，不读注册表；
-    // - 调用方式：事件右键菜单弹出前调用，用返回的 keyPath 是否为空决定菜单项可用性；
-    // - 入参 row：注册表类回调事件；入参 pathText：驱动记录的目标路径；
-    // - 返回：完整路径与末段身份；相对路径或占位文字返回空路径。
+    // 只按历史记录确定键路径。同名子键可以与值共存，当前能否打开键也不能证明事件发生时的值名。
     CallbackRegistryJumpTarget callbackRegistryJumpTarget(
         const ksword::ark::CallbackMonitorEventRow& row,
         const QString& pathText)
     {
-        // target：返回值；keyPath 为通过根键校验后的完整路径，校验不过为空串。
-        CallbackRegistryJumpTarget target;
-        target.keyPath = ks::monitor::ResultJumpRegistryKeyPath(pathText);
-        if (row.operation == KSWORD_ARK_REG_OP_RENAME_KEY)
-        {
-            target.trailingName = RegistryTrailingName::Always;
-        }
-        else if (row.operation == KSWORD_ARK_REG_OP_SET_VALUE
+        if (row.operation == KSWORD_ARK_REG_OP_SET_VALUE
             || row.operation == KSWORD_ARK_REG_OP_DELETE_VALUE
             || row.operation == KSWORD_ARK_REG_OP_QUERY_VALUE)
         {
-            target.trailingName = RegistryTrailingName::Maybe;
-        }
-        return target;
-    }
-
-    // RegistryKeyProbe：按路径打开键的结果。
-    enum class RegistryKeyProbe
-    {
-        Exists,  // 能打开，或键存在但无权访问。
-        Missing, // 系统报告找不到该键。
-        Unknown  // 路径根不是驱动输出的两种内核写法，或遇到其它错误。
-    };
-
-    // probeRegistryKernelPath：
-    // - 作用：判断驱动输出的内核注册表路径能否作为键打开；
-    // - 调用方式：点击“转到注册表”时，对值操作事件调用一次；
-    // - 入参 keyPath：以 \REGISTRY\MACHINE\ 或 \REGISTRY\USER\ 开头的完整路径；
-    // - 返回：Exists / Missing / Unknown，见 RegistryKeyProbe。
-    RegistryKeyProbe probeRegistryKernelPath(const QString& keyPath)
-    {
-        // machineRoot / userRoot：驱动经 CmCallbackGetKeyObjectIDEx 取到的两种挂载点写法。
-        const QString machineRoot = QStringLiteral("\\REGISTRY\\MACHINE\\");
-        const QString userRoot = QStringLiteral("\\REGISTRY\\USER\\");
-        // rootKey / subKey：换算后的 Win32 根键与相对子键。
-        HKEY rootKey = nullptr;
-        QString subKey;
-        if (keyPath.startsWith(machineRoot, Qt::CaseInsensitive))
-        {
-            rootKey = HKEY_LOCAL_MACHINE;
-            subKey = keyPath.mid(machineRoot.size());
-        }
-        else if (keyPath.startsWith(userRoot, Qt::CaseInsensitive))
-        {
-            rootKey = HKEY_USERS;
-            subKey = keyPath.mid(userRoot.size());
-        }
-        else
-        {
-            return RegistryKeyProbe::Unknown;
+            // 默认值没有后缀。命名值本身也可以含反斜杠，必须在原始 UTF-16 路径上按记录的边界截取。
+            const qsizetype keyChars = static_cast<qsizetype>(row.detailCode);
+            if (keyChars <= 0 || keyChars > pathText.size()
+                || (keyChars < pathText.size() && pathText.at(keyChars) != QLatin1Char('\\')))
+            {
+                return {QString(), true};
+            }
+            const QString key = pathText.left(keyChars);
+            const QString validated = ks::monitor::ResultJumpRegistryKeyPath(key);
+            if (validated != key) return {QString(), true};
+            return {validated, false};
         }
 
-        // openedKey：只为探测存在性打开的句柄，成功后立即关闭。
-        HKEY openedKey = nullptr;
-        const LONG openStatus = ::RegOpenKeyExW(
-            rootKey,
-            reinterpret_cast<const wchar_t*>(subKey.utf16()),
-            0,
-            KEY_QUERY_VALUE,
-            &openedKey);
-        if (openStatus == ERROR_SUCCESS)
+        QString keyPath = ks::monitor::ResultJumpRegistryKeyPath(pathText);
+        if (row.operation == KSWORD_ARK_REG_OP_RENAME_KEY)
         {
-            ::RegCloseKey(openedKey);
-            return RegistryKeyProbe::Exists;
+            // 重命名记录的最后一段是新键名。
+            const qsizetype separator = keyPath.lastIndexOf(QLatin1Char('\\'));
+            if (separator <= 0) return {};
+            keyPath = ks::monitor::ResultJumpRegistryKeyPath(keyPath.left(separator));
         }
-        // 无权访问说明键存在，只是当前令牌打不开（如 SAM、SECURITY 下的键）。
-        if (openStatus == ERROR_ACCESS_DENIED)
-        {
-            return RegistryKeyProbe::Exists;
-        }
-        if (openStatus == ERROR_FILE_NOT_FOUND || openStatus == ERROR_PATH_NOT_FOUND)
-        {
-            return RegistryKeyProbe::Missing;
-        }
-        return RegistryKeyProbe::Unknown;
-    }
-
-    // resolveCallbackRegistryJumpPath：
-    // - 作用：在点击“转到注册表”时得出最终交给注册表页的键路径；
-    // - 调用方式：右键菜单选中“转到注册表”后调用；
-    // - 入参 target：菜单弹出前冻结的目标；
-    // - 返回：键路径。值操作时完整路径能作为键打开就说明是默认值事件，保留完整路径；
-    //   否则去掉末尾的值名回到所属键。重命名键始终去掉末尾的新键名。
-    QString resolveCallbackRegistryJumpPath(const CallbackRegistryJumpTarget& target)
-    {
-        if (target.keyPath.isEmpty() || target.trailingName == RegistryTrailingName::None)
-        {
-            return target.keyPath;
-        }
-        if (target.trailingName == RegistryTrailingName::Maybe
-            && probeRegistryKernelPath(target.keyPath) == RegistryKeyProbe::Exists)
-        {
-            return target.keyPath;
-        }
-
-        // lastSeparator：最后一个反斜杠的位置，左边就是被操作的键。
-        const qsizetype lastSeparator = target.keyPath.lastIndexOf(QLatin1Char('\\'));
-        if (lastSeparator <= 0)
-        {
-            return target.keyPath;
-        }
-        return ks::monitor::ResultJumpRegistryKeyPath(target.keyPath.left(lastSeparator));
+        return {keyPath, false};
     }
 }
 
@@ -956,7 +855,7 @@ void KernelCallbackMonitorWidget::showEventContextMenu(const QPoint& position)
         return;
     }
 
-    // jumpFilePath：右键所在行的文件跳转目标；registryJumpTarget：注册表跳转的待定目标，点击时再定最终键路径。
+    // 两个跳转目标都在弹出菜单前从事件快照取得。
     QString jumpFilePath;
     CallbackRegistryJumpTarget registryJumpTarget;
     // originatingProcessId / targetProcessId：弹菜单前冻结的来源与目标 PID，0 表示本行没有该进程；
@@ -1001,6 +900,11 @@ void KernelCallbackMonitorWidget::showEventContextMenu(const QPoint& position)
     gotoFileAction->setEnabled(!jumpFilePath.isEmpty());
     QAction* gotoRegistryAction = menu.addAction(ks::i18n::sourceText(QStringLiteral("转到注册表")));
     gotoRegistryAction->setEnabled(!registryJumpTarget.keyPath.isEmpty());
+    if (registryJumpTarget.ambiguous)
+    {
+        gotoRegistryAction->setToolTip(ks::i18n::sourceText(QStringLiteral("注册表键路径"))
+            + QStringLiteral(" · ") + ks::i18n::sourceText(QStringLiteral("无法确定")));
+    }
 
     // ---- 打开来源 / 目标进程详情 ----
     // 回调事件不带进程创建时间，只能按 PID 打开当前进程；悬停说明里写明这一点，
@@ -1053,9 +957,9 @@ void KernelCallbackMonitorWidget::showEventContextMenu(const QPoint& position)
         ks::ui::RequestOpenProcessDetail(targetProcessId, 0U);
         return;
     }
-    if (selectedAction == gotoRegistryAction)
+    if (selectedAction == gotoRegistryAction && !registryJumpTarget.keyPath.isEmpty())
     {
-        ks::ui::RequestFocusRegistryPath(resolveCallbackRegistryJumpPath(registryJumpTarget));
+        ks::ui::RequestFocusRegistryPath(registryJumpTarget.keyPath);
     }
 }
 

@@ -451,7 +451,9 @@ namespace ks::home
         int incompleteCategories = 0;   // incompleteCategories：没查完的类别数（不完整、失败、取消），结论行写明。
         int failedCategories = 0;       // failedCategories：其中检查失败的类别数；一类结论都没有时摘要行据此写“采集失败”。
         int staleCategories = 0;        // staleCategories：仍显示被取消运行之前旧结果的类别数，结论行据此不显示绿色。
-        QDateTime oldestSampledAt;      // oldestSampledAt：当前显示的各类结论里最早的采集时间，取消后的摘要行使用。
+        QDateTime earliestSample;       // earliestSample：当前显示的各类结论里最早的采集时间（取自各类 sampledAt）。
+        QDateTime latestSample;         // latestSample：当前显示的各类结论里最晚的采集时间。
+        bool retainedSamples = false;   // retainedSamples：是否有结论来自最近一次运行之外（未包含或取消后保留），摘要行据此不显示单次用时。
         // showDeepRows：内核五行是否展开。收起时界面只有一行“需要驱动”，看不到各类的“已取消”，
         // 结论行的计数必须与界面上看得到的行一致，所以在统计前先取得。
         const bool showDeepRows = deepRowsShouldShow();
@@ -467,30 +469,40 @@ namespace ks::home
                 maxLevels[static_cast<std::size_t>(index)], categoryRunning, progress);
             // hasConclusion：本类别是否显示完整或不完整的结论（有采集时间可言）。
             const bool hasConclusion = result.state == HealthState::Done || result.state == HealthState::Partial;
-            const QDateTime& sampledAt = m_categorySampledAt[static_cast<std::size_t>(index)]; // sampledAt：本类别结论的采集时间。
-            if (!categoryRunning && hasConclusion && sampledAt.isValid()
-                && (!oldestSampledAt.isValid() || sampledAt < oldestSampledAt))
-            {
-                oldestSampledAt = sampledAt;
-            }
-            // 被取消的运行没有刷新这一类、仍显示以前的结论：说明末尾写明采集时间，避免当成本次结果。
+            // 被取消的运行没有刷新这一类、仍显示以前的结论：计入旧结果，结论行据此不显示绿色。
             const bool staleResult = !categoryRunning && hasConclusion
                 && m_categoryStale[static_cast<std::size_t>(index)];
             if (staleResult)
             {
                 ++staleCategories;
-                if (sampledAt.isValid())
+            }
+            // 每个显示结论的行在说明末尾写出采集时间；时间只取自结果的 sampledAt（唯一来源），
+            // 取消后保留的旧结果与以前运行留下的结果因此都带着各自的旧时间，不会被当成本次结果。
+            const QDateTime& sampledAt = result.sampledAt; // sampledAt：本类别结论的采集时间。
+            if (!categoryRunning && hasConclusion && sampledAt.isValid())
+            {
+                if (!earliestSample.isValid() || sampledAt < earliestSample)
                 {
-                    const QString sampledText = panelText(QStringLiteral("采集于 %1"))
-                        .arg(sampledAt.toLocalTime().toString(QStringLiteral("HH:mm:ss")));
-                    if (presentation.detail.isEmpty())
-                    {
-                        presentation.detail = sampledText;
-                    }
-                    else
-                    {
-                        presentation.detail += QStringLiteral(" · ") + sampledText;
-                    }
+                    earliestSample = sampledAt;
+                }
+                if (!latestSample.isValid() || sampledAt > latestSample)
+                {
+                    latestSample = sampledAt;
+                }
+                // 不在最近一次运行范围内、或取消后保留的旧结论：摘要行不能标注最近一次运行的用时。
+                if (!m_categoryInRun[static_cast<std::size_t>(index)] || staleResult)
+                {
+                    retainedSamples = true;
+                }
+                const QString sampledText = panelText(QStringLiteral("采集于 %1"))
+                    .arg(sampledAt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+                if (presentation.detail.isEmpty())
+                {
+                    presentation.detail = sampledText;
+                }
+                else
+                {
+                    presentation.detail += QStringLiteral(" · ") + sampledText;
                 }
             }
             HomeCheckRow* row = m_rows[static_cast<std::size_t>(index)];
@@ -599,7 +611,8 @@ namespace ks::home
         }
         else if (incompleteCategories > 0 || staleCategories > 0)
         {
-            // 已查到的部分没有可疑项，但有类别没查完或仍是取消前的旧结果：只说“未发现”，不用绿色表示全部通过。
+            // 已查到的部分没有可疑项，但有类别没查完（含进程与驱动签名里有无法核验的对象）或仍是取消前的旧结果：
+            // 只说“未发现”，不用绿色表示全部通过；紧跟的“有 N 类未查完”“上次检查已取消”写明不完整的原因。
             conclusion = panelText(QStringLiteral("未发现可疑项"));
             conclusionRole = ks::ui::StatusRole::Info;
         }
@@ -668,16 +681,25 @@ namespace ks::home
             if (dangerFindings > 0) summary.breakdown << panelText(QStringLiteral("高危 %1")).arg(dangerFindings);
             if (suspiciousFindings > 0) summary.breakdown << panelText(QStringLiteral("可疑 %1")).arg(suspiciousFindings);
             if (noticeTotal > 0) summary.breakdown << panelText(QStringLiteral("提示 %1")).arg(noticeTotal);
-            summary.sampledAt = m_report.finishedAt;
-            summary.elapsedMs = m_report.elapsedMs;
-            summary.partial = incompleteCategories > 0 || lastRunCanceled;
-            if (m_report.canceled)
+            // 采集时间取自当前显示的各类结论（各类 sampledAt）：时间不一致时（多次体检合并、取消后保留旧结果）
+            // 显示范围，一致时显示单个时间；没有任何结论时两者都无效，不显示。
+            if (earliestSample != latestSample)
             {
-                // 最近一次运行被取消：那次没有最终报告，报告里的完成时间与耗时仍是更早那次的。
-                // 采集时间改取当前显示结论里最早的一份（没有结论时不显示），也不显示用时。
-                summary.sampledAt = oldestSampledAt;
-                summary.elapsedMs = -1;
+                const QString format = QStringLiteral("yyyy-MM-dd HH:mm:ss"); // format：范围两端的日期时间格式。
+                summary.breakdown << panelText(QStringLiteral("采集于 %1")).arg(
+                    earliestSample.toLocalTime().toString(format) + QStringLiteral(" – ")
+                    + latestSample.toLocalTime().toString(format));
             }
+            else
+            {
+                summary.sampledAt = latestSample;
+            }
+            // 用时：只在显示的结论都来自最近一次运行时标注；被取消的运行 elapsedMs 保持 -1，不显示用时。
+            if (!retainedSamples && latestSample.isValid())
+            {
+                summary.elapsedMs = m_report.elapsedMs;
+            }
+            summary.partial = incompleteCategories > 0 || lastRunCanceled;
             if (lastRunCanceled)
             {
                 // 取消留下了没查完的类别：写明取消。

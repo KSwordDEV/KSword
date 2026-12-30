@@ -1,6 +1,7 @@
 #include "../Framework/BackgroundTaskRegistry.h"
 #include "HardwareDock.h"
 #include "../UI/TableContextMenu.h"
+#include "../UI/ShortcutRegistry.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ToolbarMetrics.h"
@@ -4790,39 +4791,36 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
         if (eventObject->type() == QEvent::KeyPress)
         {
             const auto* keyEvent = static_cast<QKeyEvent*>(eventObject);
-            if (keyEvent->key() == Qt::Key_Escape)
+            const auto handleShortcut = [this](const QKeyEvent* event)
             {
-                if (m_utilizationFollowTarget != nullptr && m_utilizationFollowClickThrough) return true;
-                // Esc 与右键“关闭悬浮窗”共用同一收回函数，同样延后到事件处理结束。
-                QTimer::singleShot(0, this, [this]() { closeUtilizationFloatingFromWindow(); });
-                return true;
-            }
-            if (keyEvent->modifiers() & Qt::ControlModifier)
-            {
-                const bool shift = keyEvent->modifiers() & Qt::ShiftModifier;
-                const int key = keyEvent->key();
-                const bool plus = key == Qt::Key_Plus || key == Qt::Key_Equal;
-                const bool minus = key == Qt::Key_Minus || key == Qt::Key_Underscore;
-                // 快捷键与右键菜单调用同一组调节函数：
-                // Ctrl+0 重置；Ctrl+=/- 缩放 ±10%；Ctrl+Shift+=/- 背景透明度（= 更透明，- 更不透明）。
-                if (key == Qt::Key_0 && !shift)
+                const auto& registry = ks::ui::ShortcutRegistry::instance();
+                if (registry.matches(QStringLiteral("hardware.utilization.floating.close"), event))
                 {
+                    if (m_utilizationFollowTarget != nullptr && m_utilizationFollowClickThrough) return true;
+                    QTimer::singleShot(0, this, [this]() { closeUtilizationFloatingFromWindow(); });
+                }
+                else if (registry.matches(QStringLiteral("hardware.utilization.floating.reset_size_opacity"), event))
                     resetUtilizationFloatingScaleAndOpacity();
-                    return true;
-                }
-                if (plus || minus)
-                {
-                    if (shift)
-                    {
-                        setUtilizationFloatingBackgroundOpacity(
-                            m_utilizationFloatingBackgroundOpacityPercent + (plus ? -5 : 5));
-                    }
-                    else
-                    {
-                        stepUtilizationFloatingScale(plus ? 10 : -10);
-                    }
-                    return true;
-                }
+                else if (registry.matches(QStringLiteral("hardware.utilization.floating.zoom_in"), event))
+                    stepUtilizationFloatingScale(10);
+                else if (registry.matches(QStringLiteral("hardware.utilization.floating.zoom_out"), event))
+                    stepUtilizationFloatingScale(-10);
+                else if (registry.matches(QStringLiteral("hardware.utilization.floating.more_transparent"), event))
+                    setUtilizationFloatingBackgroundOpacity(m_utilizationFloatingBackgroundOpacityPercent - 5);
+                else if (registry.matches(QStringLiteral("hardware.utilization.floating.less_transparent"), event))
+                    setUtilizationFloatingBackgroundOpacity(m_utilizationFloatingBackgroundOpacityPercent + 5);
+                else
+                    return false;
+                return true;
+            };
+            if (handleShortcut(keyEvent)) return true;
+
+            // 部分键盘将 Shift+= / Shift+- 上报为 + / _。显式绑定优先，别名也必须匹配当前绑定。
+            if (keyEvent->key() == Qt::Key_Plus || keyEvent->key() == Qt::Key_Underscore)
+            {
+                const int baseKey = keyEvent->key() == Qt::Key_Plus ? Qt::Key_Equal : Qt::Key_Minus;
+                const QKeyEvent normalized(QEvent::KeyPress, baseKey, keyEvent->modifiers());
+                if (handleShortcut(&normalized)) return true;
             }
         }
         if (eventObject->type() == QEvent::Wheel)
@@ -4920,32 +4918,34 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
 
             // ---- 大小与背景透明度：每项调用与浮窗快捷键相同的调节函数，并在菜单里显示对应按键 ----
             menu.addSeparator();
-            // showShortcut 用途：只在菜单项右侧显示浮窗现有的按键（与上方 KeyPress 处理一致），不登记新的快捷键。
-            // QMenu 会把文字里 Tab 之后的部分画在快捷键列；不调用 setShortcut，避免在
-            // ShortcutRegistry 之外再产生一组绑定。
-            // 调用方式：showShortcut(动作, 按键序列)；无返回值。
-            const auto showShortcut = [](QAction* action, const QKeySequence& sequence)
+            // 菜单只在自身焦点范围显示和响应当前绑定。浮窗内的按键由上面的事件过滤器处理。
+            const auto bindFloatingAction = [](QAction* action, const QString& id)
             {
-                action->setText(action->text()
-                    + QLatin1Char('\t')
-                    + sequence.toString(QKeySequence::NativeText));
+                auto& registry = ks::ui::ShortcutRegistry::instance();
+                action->setShortcutContext(Qt::WidgetShortcut);
+                action->setShortcutVisibleInContextMenu(true);
+                registry.attach(id, action, [action](const QKeySequence& keys, QString*) {
+                    action->setShortcut(keys);
+                    return true;
+                });
+                registry.setShortcutHint(id, action, action->text());
             };
             QAction* const zoomInAction = menu.addAction(ks::i18n::contextText(
                 QStringLiteral("hardware.utilization.floating.zoom_in"), QStringLiteral("放大")));
-            showShortcut(zoomInAction, QKeySequence(Qt::CTRL | Qt::Key_Equal));
+            bindFloatingAction(zoomInAction, QStringLiteral("hardware.utilization.floating.zoom_in"));
             // 已到 300% 上限时禁用，避免点了没有反应。
             zoomInAction->setEnabled(m_utilizationFloatingScalePercent < 300);
             connect(zoomInAction, &QAction::triggered, this, [this]() { stepUtilizationFloatingScale(10); });
             QAction* const zoomOutAction = menu.addAction(ks::i18n::contextText(
                 QStringLiteral("hardware.utilization.floating.zoom_out"), QStringLiteral("缩小")));
-            showShortcut(zoomOutAction, QKeySequence(Qt::CTRL | Qt::Key_Minus));
+            bindFloatingAction(zoomOutAction, QStringLiteral("hardware.utilization.floating.zoom_out"));
             // 已到 25% 下限时禁用。
             zoomOutAction->setEnabled(m_utilizationFloatingScalePercent > 25);
             connect(zoomOutAction, &QAction::triggered, this, [this]() { stepUtilizationFloatingScale(-10); });
-            // Ctrl+0 同时恢复大小和背景透明度，菜单文字如实写出两项。
+            // 重置同时恢复大小和背景透明度。
             QAction* const resetAction = menu.addAction(ks::i18n::contextText(
                 QStringLiteral("hardware.utilization.floating.reset_size_opacity"), QStringLiteral("重置大小和透明度")));
-            showShortcut(resetAction, QKeySequence(Qt::CTRL | Qt::Key_0));
+            bindFloatingAction(resetAction, QStringLiteral("hardware.utilization.floating.reset_size_opacity"));
             connect(resetAction, &QAction::triggered, this, [this]() { resetUtilizationFloatingScaleAndOpacity(); });
 
             // opacityMenu 用途：“背景透明度”子菜单。档位按透明度显示（0% 即不透明），
@@ -4956,7 +4956,7 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
             opacityMenu->setStyleSheet(menuStyle);
             QAction* const moreTransparentAction = opacityMenu->addAction(ks::i18n::contextText(
                 QStringLiteral("hardware.utilization.floating.more_transparent"), QStringLiteral("更透明")));
-            showShortcut(moreTransparentAction, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Equal));
+            bindFloatingAction(moreTransparentAction, QStringLiteral("hardware.utilization.floating.more_transparent"));
             moreTransparentAction->setEnabled(m_utilizationFloatingBackgroundOpacityPercent > 0);
             connect(moreTransparentAction, &QAction::triggered, this, [this]()
             {
@@ -4964,7 +4964,7 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
             });
             QAction* const lessTransparentAction = opacityMenu->addAction(ks::i18n::contextText(
                 QStringLiteral("hardware.utilization.floating.less_transparent"), QStringLiteral("更不透明")));
-            showShortcut(lessTransparentAction, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Minus));
+            bindFloatingAction(lessTransparentAction, QStringLiteral("hardware.utilization.floating.less_transparent"));
             lessTransparentAction->setEnabled(m_utilizationFloatingBackgroundOpacityPercent < 100);
             connect(lessTransparentAction, &QAction::triggered, this, [this]()
             {
@@ -4998,11 +4998,11 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
                 });
             }
 
-            // ---- 关闭：与 Esc 相同，跟随中先取消跟随再收回到主界面 ----
+            // ---- 关闭：跟随中先取消跟随再收回到主界面 ----
             menu.addSeparator();
             QAction* const closeAction = menu.addAction(ks::i18n::contextText(
                 QStringLiteral("hardware.utilization.floating.close"), QStringLiteral("关闭悬浮窗")));
-            showShortcut(closeAction, QKeySequence(Qt::Key_Escape));
+            bindFloatingAction(closeAction, QStringLiteral("hardware.utilization.floating.close"));
             connect(closeAction, &QAction::triggered, this, [this]()
             {
                 // 菜单此刻仍挂在浮窗下运行，收回会删除浮窗，必须等菜单结束后再执行。
@@ -5016,7 +5016,7 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
             const auto* mouseEvent = static_cast<QMouseEvent*>(eventObject);
             if (mouseEvent->button() == Qt::LeftButton)
             {
-                // 在浮窗上双击与 Esc、右键“关闭悬浮窗”相同，延后到事件处理结束再收回。
+                // 双击和关闭快捷键一样，延后到事件处理结束再收回。
                 QTimer::singleShot(0, this, [this]() { closeUtilizationFloatingFromWindow(); });
                 return true;
             }

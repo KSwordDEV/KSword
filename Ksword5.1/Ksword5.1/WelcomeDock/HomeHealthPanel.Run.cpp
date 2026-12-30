@@ -103,6 +103,9 @@ namespace ks::home
         m_runActive = true;
         // 新一次运行开始：“最近一次运行被取消”的说明先清除，结束时按本次结果重新设置。
         m_report.canceled = false;
+        // 先行投递可能在最终报告被取消时保留下来，不能沿用上一轮耗时；
+        // 只有本次完整结束的报告才写回耗时（见 applyReport），取消时保持 -1，摘要行据此不显示用时。
+        m_report.elapsedMs = -1;
         for (int index = 0; index < kHealthCategoryCount; ++index)
         {
             const bool inRun = IsDeepHealthCategory(static_cast<HealthCategory>(index)) ? runDeep : runLight;
@@ -174,10 +177,10 @@ namespace ks::home
             });
     }
 
-    bool HomeHealthPanel::mergeCategoryResult(const HealthCategoryResult& incoming, const QDateTime& sampledAt)
+    bool HomeHealthPanel::mergeCategoryResult(const HealthCategoryResult& incoming)
     {
         // 合并规则：本次真正查到结果的类别（不是“未检查/已取消”）才覆盖旧结果；
-        // 没查到时保留上次结果，以前也没有结果才如实显示“已取消/未检查”。
+        // 没查到时保留上次结果（连同它的 sampledAt），以前也没有结果才如实显示“已取消/未检查”。
         const int index = CategoryIndex(incoming.category);
         if (index < 0 || index >= kHealthCategoryCount)
         {
@@ -188,9 +191,14 @@ namespace ks::home
         const bool hasResult = incoming.state != HealthState::NotChecked && incoming.state != HealthState::Canceled;
         if (hasResult)
         {
-            // 新结果：记下采集时间，标记本次已刷新，这一行不再是旧结果。
+            // 新结果：采集时间随结果一起覆盖（由后台检查写入 sampledAt，是唯一来源）；
+            // 个别路径没写时间时取送达时刻补上，保证显示结论的行都有采集时间。
             current = incoming;
-            m_categorySampledAt[slot] = sampledAt;
+            if (!current.sampledAt.isValid())
+            {
+                current.sampledAt = QDateTime::currentDateTime();
+            }
+            // 标记本次已刷新，这一行不再是旧结果。
             m_categoryRefreshed[slot] = true;
             m_categoryStale[slot] = false;
             return true;
@@ -229,8 +237,8 @@ namespace ks::home
             return;
         }
 
-        // 合并这一类的结果（采集时间取送达时刻）；覆盖时同步替换这一类的发现，其余类别的发现不动。
-        if (mergeCategoryResult(result, QDateTime::currentDateTime()))
+        // 合并这一类的结果（采集时间随结果带来）；覆盖时同步替换这一类的发现，其余类别的发现不动。
+        if (mergeCategoryResult(result))
         {
             QVector<HealthFinding> merged;
             merged.reserve(m_report.findings.size() + findings.size());
@@ -367,8 +375,9 @@ namespace ks::home
             {
                 continue;
             }
+            // 各类别的 sampledAt 由后台写入：轻量类别为查完时刻，深度类别为首次收齐数据的时刻。
             replaced[static_cast<std::size_t>(index)] =
-                mergeCategoryResult(report.categories[static_cast<std::size_t>(index)], report.finishedAt);
+                mergeCategoryResult(report.categories[static_cast<std::size_t>(index)]);
         }
         // 没有得到新结果、仍显示以前结论的类别标为旧结果（报告被取消时才会出现）。
         markStaleCategories();
@@ -398,7 +407,7 @@ namespace ks::home
         m_report.elevated = report.elevated;
         m_report.canceled = report.canceled;
         m_report.finishedAt = report.finishedAt;
-        m_report.elapsedMs = report.elapsedMs;
+        m_report.elapsedMs = report.canceled ? -1 : report.elapsedMs;
         // 每份报告都带有本次静默探测的驱动状态，内核检查行以最近一次为准。
         m_driverKnownAvailable = report.driverAvailable;
         m_driverProbed = true;

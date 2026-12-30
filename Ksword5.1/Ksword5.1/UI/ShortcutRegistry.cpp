@@ -68,6 +68,19 @@ namespace ks::ui
                 {}, QKeySequence::fromString(QString::fromLatin1(spec.keys), QKeySequence::PortableText), {}});
         registry.define({QStringLiteral("file.open_keypad"), QStringLiteral("打开文件（小键盘 Enter）"), QStringLiteral("file"),
             {}, QKeySequence(Qt::Key_Enter), {}});
+        const QString floatingContext = QStringLiteral("hardware.utilization.floating");
+        registry.define({QStringLiteral("hardware.utilization.floating.zoom_in"), QStringLiteral("放大"),
+            floatingContext, {}, QKeySequence(Qt::CTRL | Qt::Key_Equal), {}});
+        registry.define({QStringLiteral("hardware.utilization.floating.zoom_out"), QStringLiteral("缩小"),
+            floatingContext, {}, QKeySequence(Qt::CTRL | Qt::Key_Minus), {}});
+        registry.define({QStringLiteral("hardware.utilization.floating.reset_size_opacity"), QStringLiteral("重置大小和透明度"),
+            floatingContext, {}, QKeySequence(Qt::CTRL | Qt::Key_0), {}});
+        registry.define({QStringLiteral("hardware.utilization.floating.more_transparent"), QStringLiteral("更透明"),
+            floatingContext, {}, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Equal), {}});
+        registry.define({QStringLiteral("hardware.utilization.floating.less_transparent"), QStringLiteral("更不透明"),
+            floatingContext, {}, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Minus), {}});
+        registry.define({QStringLiteral("hardware.utilization.floating.close"), QStringLiteral("关闭悬浮窗"),
+            floatingContext, {}, QKeySequence(Qt::Key_Escape), {}});
         RegisterWorkbenchShortcutCatalog();
     }
 

@@ -335,7 +335,7 @@ namespace ks::home
             }
             else if (result.state == HealthState::Partial)
             {
-                // 没有发现但超时未查完：用次要色写“检查不完整”，不显示绿色的干净结论。
+                // 没有发现但超时未查完或有进程无法核验：用次要色写“检查不完整”，不显示绿色的干净结论。
                 presentation.level = ks::ui::VerdictLevel::Unverifiable;
                 presentation.headline = tr(QStringLiteral("检查不完整"));
             }
@@ -432,7 +432,7 @@ namespace ks::home
             }
             else if (result.state == HealthState::Partial)
             {
-                // 没有发现但超时未查完，或一个驱动都没有得到签名结论：用次要色写“检查不完整”，不显示绿色的干净结论。
+                // 没有发现但超时未查完、有驱动无法核验，或一个驱动都没有得到签名结论：用次要色写“检查不完整”，不显示绿色的干净结论。
                 presentation.level = ks::ui::VerdictLevel::Unverifiable;
                 presentation.headline = tr(QStringLiteral("检查不完整"));
             }
@@ -453,6 +453,14 @@ namespace ks::home
             break;
         default:
             break;
+        }
+        // 未查完时保留已发现的异常或提示，不能把剩余的未知项显示为绿色通过。
+        if (result.state == HealthState::Partial
+            && (result.category == HealthCategory::ProcessSignature || result.category == HealthCategory::DriverSignature)
+            && presentation.level == ks::ui::VerdictLevel::Trusted)
+        {
+            presentation.level = ks::ui::VerdictLevel::Unverifiable;
+            presentation.headline = tr(QStringLiteral("检查不完整"));
         }
         return presentation;
     }

@@ -217,7 +217,10 @@ namespace ks::home::detail
         {
             result.flags |= DriverSignatureNoneVerified;
         }
-        result.state = (result.timedOut || verifiedModules <= 0) ? HealthState::Partial : HealthState::Done;
+
+        // 不完整的三种情况：超时未查完、有驱动无法检查（保留“无法核验”状态）、一个驱动都没有得到签名结论。
+        const bool incomplete = result.timedOut || result.unverifiable > 0 || verifiedModules <= 0; // incomplete：本类别是否记为不完整。
+        result.state = incomplete ? HealthState::Partial : HealthState::Done;
         return outcome;
     }
 }
