@@ -98,5 +98,9 @@ int RunCallbackEnumerationTests();
 // 的抗压用例：行/列/字节/文本四类截断、抓取取消、键列字段级 diff、表头重排。
 int RunTableSnapshotStressTests();
 
+// 管理员进程启动环境清理（shared/usermode/KswordAutostartLaunchGuard.h）：
+// 白名单删除与保留、系统目录/PATH/已知文件夹的真实值、CRT 两份副本同步、提权与命令行标记两种触发。
+int RunLaunchEnvironmentGuardTests();
+
 int RunR3BackendTests();
 int RunR3StartupHiddenTaskTests(); // 共享启动项后端：幽灵计划任务判定表、接口视图、SD 访问检查与隐藏项判定分组

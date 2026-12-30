@@ -117,6 +117,7 @@
     <ClCompile Include="MemoryIoByteStoreTests.cpp" />
     <ClCompile Include="MemoryKernelMutationTests.cpp" />
     <ClCompile Include="MemoryPatchByteStoreTests.cpp" />
+    <ClCompile Include="LaunchEnvironmentGuardTests.cpp" />
     <ClCompile Include="..\shared\evidence\memory_workbench\MemoryTargetTracker.cpp" />
     <ClCompile Include="..\shared\evidence\memory_workbench\MemoryChannelGate.cpp" />
     <ClCompile Include="..\shared\evidence\memory_workbench\MemoryWritePolicy.cpp" />

@@ -5,12 +5,17 @@
 // HKCU\Environment 可被同一用户的普通权限进程随意修改。若不清理，QT_PLUGIN_PATH、
 // QT_QPA_PLATFORM_PLUGIN_PATH、KSWORD_PLUGIN_ROOT、JDK_HOME、ProgramFiles(x86) 等变量能让管理员进程
 // 加载或启动可写目录里的代码，PATH、ComSpec 等也能把后续加载或子进程引向可写位置。
-// 需要清理的进程由命令行参数识别：
-// - kAutostartTaskArgument：“登录时以最高权限运行”的计划任务启动目标程序时附带；
-// - kAutostartRegisterArgument：以管理员身份运行的 KSword 注册助手；
-// - kPrivilegeRestartMarker：KSword 以 runas 重新运行自身（启动时自动提权、功能里的提权重启）时由 KSword 自己追加；
-// - kAutostartEntryArgument：Run 键与启动文件夹条目附带。条目本身普通权限可改，标记可能被删掉，
-//   所以真正的保证来自提权重启时 KSword 自己追加的 kPrivilegeRestartMarker，这个标记只是让普通权限实例也清理。
+// 以下任一成立就清理：
+// - 当前进程令牌已提升（或无法判断）。这是真正的保证：提权进程的环境由 Windows 按注册表重新生成，
+//   不论是 KSword 自己 runas 重启、计划任务、Launcher 自提权后拉起、安装程序“安装后启动”、
+//   救援桌面的管理员监护进程，还是资源管理器“以管理员身份运行”，都不带下面的标记；
+//   任何普通权限进程也能不带标记直接 runas 启动 KSword，UAC 窗口里显示的仍是 KSword。
+// - 命令行带下列参数之一（未提升的实例也清理）：
+//   kAutostartTaskArgument：“登录时以最高权限运行”的计划任务启动目标程序时附带；
+//   kAutostartRegisterArgument：以管理员身份运行的 KSword 注册助手；
+//   kPrivilegeRestartMarker：KSword 切换权限重启自身时追加，含未提升但带 UIAccess、能操作管理员窗口的实例；
+//   kAutostartEntryArgument：Run 键与启动文件夹条目附带（条目普通权限可改，标记可能被删，不能单靠它）。
+// 普通权限且不带标记的实例不清理：它与能改 HKCU\Environment 的进程权限相同，清理换不来安全收益。
 // 清理方式是白名单：只保留不决定代码位置的变量，系统路径类变量从系统接口重新取值，其余全部删除。
 // 目标程序在 main 第一行、任何 Qt 代码运行之前调用 SanitizeLaunchEnvironment()。
 // 本头文件只依赖 Win32 与标准库，按 C++14 也能编译（不使用 inline 变量），Taskbar、HUD、主程序共用。
@@ -47,8 +52,8 @@ namespace ks
         // PrivilegeElevationPrompt.h 三处提权重启都会追加），值必须与它们保持一致。
         constexpr wchar_t kPrivilegeRestartMarker[] = L"--ksword-privilege-restart";
 
-        // ShouldSanitizeLaunchEnvironment：当前进程命令行里是否带有上述任一参数。
-        inline bool ShouldSanitizeLaunchEnvironment()
+        // LaunchedWithSanitizeMarker：当前进程命令行里是否带有上述任一参数（按子串匹配，误判只会多清理）。
+        inline bool LaunchedWithSanitizeMarker()
         {
             const wchar_t* commandLine = ::GetCommandLineW();
             return commandLine != nullptr
@@ -56,6 +61,29 @@ namespace ks
                     || std::wcsstr(commandLine, kAutostartEntryArgument) != nullptr
                     || std::wcsstr(commandLine, kAutostartRegisterArgument) != nullptr
                     || std::wcsstr(commandLine, kPrivilegeRestartMarker) != nullptr);
+        }
+
+        // CurrentProcessElevatedOrUnknown：返回当前进程令牌是否已提升。
+        // 打开或查询令牌失败时也返回 true：无法确认时按管理员进程处理，宁可多清理。
+        inline bool CurrentProcessElevatedOrUnknown()
+        {
+            HANDLE token = nullptr; // token：当前进程令牌，只用于查询。
+            if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token) == FALSE)
+            {
+                return true;
+            }
+            TOKEN_ELEVATION elevation = {}; // elevation：TokenElevation 查询结果。
+            DWORD returnedBytes = 0;         // returnedBytes：GetTokenInformation 实际写入的字节数。
+            const BOOL queried = ::GetTokenInformation(token, TokenElevation, &elevation,
+                static_cast<DWORD>(sizeof(elevation)), &returnedBytes);
+            ::CloseHandle(token);
+            return queried == FALSE || elevation.TokenIsElevated != 0;
+        }
+
+        // ShouldSanitizeLaunchEnvironment：当前进程已提升（或无法判断），或命令行带上述任一参数时返回 true。
+        inline bool ShouldSanitizeLaunchEnvironment()
+        {
+            return CurrentProcessElevatedOrUnknown() || LaunchedWithSanitizeMarker();
         }
 
         namespace detail
@@ -192,15 +220,10 @@ namespace ks
             }
         }
 
-        // SanitizeLaunchEnvironment：命令行带上述任一参数时清理本进程环境；否则什么都不做。
-        // 调用方式：放在 main 的第一行，早于 QApplication 和任何读取 Qt 环境变量的代码。
-        inline void SanitizeLaunchEnvironment()
+        // SanitizeProcessEnvironment：无条件清理本进程环境（Win32 环境块与 CRT 的两份副本一起改）。
+        // 调用方式：程序入口不直接调用，经 SanitizeLaunchEnvironment 判断后调用；单独公开是为了离线测试。
+        inline void SanitizeProcessEnvironment()
         {
-            if (!ShouldSanitizeLaunchEnvironment())
-            {
-                return;
-            }
-
             // 1) 删除不在 kKeptVariables 里的全部变量（kResetVariables 也先删除，下面再写入可信值）。
             //    名字以 '=' 开头的是系统记录各驱动器当前目录的内部项，保持不动。
             std::vector<std::wstring> namesToRemove;
@@ -257,6 +280,16 @@ namespace ks
 
             // 5) DLL 搜索顺序中去掉当前工作目录。
             ::SetDllDirectoryW(L"");
+        }
+
+        // SanitizeLaunchEnvironment：当前进程已提升（或无法判断），或命令行带上述任一参数时清理本进程环境；否则什么都不做。
+        // 调用方式：放在 main 的第一行，早于 QApplication 和任何读取 Qt 环境变量的代码。
+        inline void SanitizeLaunchEnvironment()
+        {
+            if (ShouldSanitizeLaunchEnvironment())
+            {
+                SanitizeProcessEnvironment();
+            }
         }
     }
 }
