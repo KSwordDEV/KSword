@@ -53,6 +53,7 @@ KswordCLI.exe network connections help
 `file metadata` 提供文件属性、时间、命名流、扩展属性和安全描述符的 R3 查询与操作，详见 [文件元数据命令](cli/file-metadata.md)。
 `service config set`、`service recovery set`、`service delete` 提供服务配置及删除操作，详见 [服务命令](cli/service.md)。
 `startup location query --id` 直接返回对应单项的详细字段，详见 [启动项命令](cli/startup.md)。
+`startup enum` 的隐藏项行另有 `hiddenVerdict`／`hiddenVerdictDisplay`：读不了的计划任务为 `cannot-check`（无法检查），只有计划任务缓存 SD 被删且接口确认看不到才是 `hidden`（riskLevel 为 critical），判定表见 [启动项命令](cli/startup.md)。
 `r0 traffic-start`、`r0 traffic-stop` 和事件记录读取的行为与清理语义见 [R0 事件命令](cli/r0-events.md)；PiDDB 单项详情与删除见 [PiDDB 命令](cli/piddb.md)。
 `r0 kernel-modules` 和 `r0 process-modules` 提供驱动模块快照与进程映像映射视图，详情与来源边界见 [R0 模块命令](cli/r0-modules.md)；窗口热键与 Band 入口见 [窗口命令](cli/window.md)。
 `r0 io-timer`、`r0 platform-edit`、`r0 debug-output-control`、`r0 research-topic`、`r0 token-privilege` 和 `r0 process-protect` 控制及查询说明见 [R0 底层命令](../KswordCLI/R0LowlevelCommands.md)。

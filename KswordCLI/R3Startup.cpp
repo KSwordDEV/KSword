@@ -1,4 +1,5 @@
 #include "R3StartupShared.h"
+#include "../shared/usermode/backend/startup/StartupHiddenVerdict.h" // 隐藏项判定分组：hiddenVerdict 字段的唯一来源。
 #include <Windows.h>
 #include <sddl.h>
 #include <algorithm>
@@ -77,6 +78,20 @@ Json errors(const StartupEnumerationResult& snapshot) {
         {L"code", error.code ? Json::count(error.code) : Json{}}}));
     return Json::array(rows);
 }
+// hiddenVerdictField：
+// - 作用：隐藏项交叉检查记录的判定令牌或中文显示文字；非隐藏项返回 null；
+// - 调用方式：row() 为每条记录调用两次（令牌与显示文字各一次）；
+// - 传入：entry 为后端记录；display 为 true 时取显示文字，否则取机器令牌；
+// - 传出：Json 字符串或 null。读不了的计划任务为 cannot-check / 无法检查，
+//         只有“SD 被删且接口确认看不到”为 hidden / 隐藏。
+static Json hiddenVerdictField(const StartupEntry& entry, const bool display) {
+    const StartupHiddenVerdict verdict = ClassifyHiddenEntry(entry);
+    if (verdict == StartupHiddenVerdict::NotHidden) {
+        return Json{};
+    }
+    const std::string text = display ? HiddenVerdictDisplayText(verdict) : HiddenVerdictToken(verdict);
+    return Json::string(utf8(text));
+}
 Json row(const StartupEntry& entry, const std::wstring& sid) {
     const auto field = [](const std::string& text) { return Json::string(utf8(text)); };
     const bool readOnly = !entry.canEnable && !entry.canDisable && !entry.canDelete;
@@ -102,6 +117,8 @@ Json row(const StartupEntry& entry, const std::wstring& sid) {
         {L"riskLevel", Json::string(entry.riskLevel == StartupRiskLevel::Critical ? L"critical" : entry.riskLevel == StartupRiskLevel::Normal ? L"normal" : L"elevated")},
         {L"riskReasonCode", field(entry.riskReasonCode)},
         {L"riskReason", field(entry.riskReasonText)},
+        {L"hiddenVerdict", hiddenVerdictField(entry, false)},
+        {L"hiddenVerdictDisplay", hiddenVerdictField(entry, true)},
         {L"readOnly", Json::boolean(readOnly)},
         {L"canEnable", Json::boolean(entry.canEnable)},
         {L"canDisable", Json::boolean(entry.canDisable)},
@@ -135,7 +152,7 @@ void registerStartupEnumeration() {
         L"KswordCLI.exe startup enum [--category all|logon|services|drivers|tasks|image-hijack|registry|wmi|hidden] [--kind all|run|run-once|folder|service|driver|registry-only-service|task] [--scope all|user|machine|all-users|unknown] [--name NAME] [--limit N] [--backend r3] [--json]",
         L"Enumerate all nine startup source stages and return structured records.",
         L"Optional: --category and legacy --kind (default all), --scope (default all), --name exact UTF-16 display name, --limit (default 100), --backend r3, --json.",
-        L"Stages: logon, services, drivers, tasks, image-hijack, registry, wmi, hidden. Each row includes stable id, sourceType, state, risk, action capabilities and structured locators. Legacy --kind values remain accepted for Run/RunOnce/folder/service/driver/task; registry-only-service and unknown remain documented read-only values. Driver/hidden/unavailable rows stay read-only. Exit 0 means complete; 6 means partial source errors; 3 means fatal enumeration or identity failure. Use help startup enum for the JSON field contract.",
+        L"Stages: logon, services, drivers, tasks, image-hijack, registry, wmi, hidden. Each row includes stable id, sourceType, state, risk, action capabilities and structured locators. Legacy --kind values remain accepted for Run/RunOnce/folder/service/driver/task; registry-only-service and unknown remain documented read-only values. Driver/hidden/unavailable rows stay read-only. Hidden-stage rows add hiddenVerdict and hiddenVerdictDisplay (the Chinese label the GUI tools show; both null on other rows). hiddenVerdict is hidden only when a Task Scheduler cache SD was removed and the API confirms the task is unlisted, or a registry name is NUL-masked; cannot-check when the scanning account cannot read the task; scan-incomplete for scanner coverage rows; otherwise suspected-hidden, registry-anomaly or residue. riskLevel follows the verdict: critical only for hidden, elevated for suspected-hidden, normal otherwise. Exit 0 means complete; 6 means partial source errors; 3 means fatal enumeration or identity failure. Use help startup enum for the JSON field contract.",
         [](const Args& args) {
             auto categoryFilter = args.get(L"--category", L"all");
             const auto legacyKind = args.get(L"--kind", L"all");
