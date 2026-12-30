@@ -96,6 +96,7 @@
 #endif
 #include <Windows.h>
 #include "../../DebuggerBackend/KswordPluginTheme.h"
+#include "../../shared/usermode/KswordSystemExecutable.h"
 
 namespace
 {
@@ -3066,7 +3067,9 @@ namespace
             .arg(plugin.installDirectory, QUuid::createUuid().toString(QUuid::WithoutBraces)));
         if (!QDir().mkpath(value->stagingPath))
         { result.error = QStringLiteral("无法创建插件安装暂存目录。"); return result; }
-        const auto powerShell = QStandardPaths::findExecutable(QStringLiteral("powershell.exe"));
+        // powerShell：Windows 自带 PowerShell 的绝对路径，不按 PATH 查找（原因见 KswordSystemExecutable.h）。
+        const QString powerShellCandidate = QString::fromStdWString(ks::system_executable::WindowsPowerShellPath());
+        const auto powerShell = QFileInfo(powerShellCandidate).isFile() ? powerShellCandidate : QString();
         if (powerShell.isEmpty())
         { result.error = QStringLiteral("未找到 Windows PowerShell，无法解压插件包。"); return result; }
         const auto command = ks::plugin_host::buildArchiveExtractionScript(value->archivePath, value->stagingPath,

@@ -48,6 +48,7 @@
 #include <cmath>
 #include <string>
 #include <vector>
+#include "../../../shared/usermode/KswordSystemExecutable.h"
 
 namespace
 {
@@ -1503,7 +1504,8 @@ void SettingsDock::launchTaskmgrHijackScript(const bool install)
     // - 异步启动脚本，避免设置对话框阻塞；
     // - 脚本内部 Ensure-Administrator 会在需要时重新 RunAs，并在管理员窗口继续执行。
     QProcess* powershellProcess = new QProcess(this);
-    powershellProcess->setProgram(QStringLiteral("powershell.exe"));
+    // 按绝对路径启动 Windows 自带 PowerShell，不按 PATH 查找（原因见 KswordSystemExecutable.h）。
+    powershellProcess->setProgram(QString::fromStdWString(ks::system_executable::WindowsPowerShellPath()));
     powershellProcess->setArguments(argumentList);
     powershellProcess->setWorkingDirectory(applicationDirectoryPath);
 

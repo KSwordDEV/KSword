@@ -29,6 +29,7 @@
 #include <QVBoxLayout>
 
 #include <thread>
+#include "../../../shared/usermode/KswordSystemExecutable.h"
 
 namespace
 {
@@ -40,7 +41,8 @@ namespace
     QString runInventoryPowerShellTextSync(const QString& scriptText, const int timeoutMs)
     {
         QProcess process;
-        process.setProgram(QStringLiteral("powershell.exe"));
+        // 按绝对路径启动 Windows 自带 PowerShell，不按 PATH 查找（原因见 KswordSystemExecutable.h）。
+        process.setProgram(QString::fromStdWString(ks::system_executable::WindowsPowerShellPath()));
         process.setArguments({
             QStringLiteral("-NoProfile"),
             QStringLiteral("-ExecutionPolicy"),

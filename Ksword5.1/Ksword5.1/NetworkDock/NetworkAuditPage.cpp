@@ -97,6 +97,7 @@
 #include <Rpc.h>
 #include <Shellapi.h>
 #include <fwpmu.h>
+#include "../../../shared/usermode/KswordSystemExecutable.h"
 
 #pragma comment(lib, "Ws2_32.lib")
 
@@ -3899,7 +3900,8 @@ void NetworkAuditPage::refreshNsiSummaryTable(const AuditSnapshot& snapshot)
 QString NetworkAuditPage::runPowerShellTextSync(const QString& scriptText, const int timeoutMs, QString* errorTextOut)
 {
     QProcess process;
-    process.setProgram(QStringLiteral("powershell.exe"));
+    // 按绝对路径启动 Windows 自带 PowerShell，不按 PATH 查找（原因见 KswordSystemExecutable.h）。
+    process.setProgram(QString::fromStdWString(ks::system_executable::WindowsPowerShellPath()));
     process.setArguments({
         QStringLiteral("-NoProfile"),
         QStringLiteral("-ExecutionPolicy"),

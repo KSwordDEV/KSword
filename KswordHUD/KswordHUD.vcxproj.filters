@@ -78,5 +78,8 @@
     <ClInclude Include="..\shared\usermode\KswordAutostartLaunchGuard.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\shared\usermode\KswordSystemExecutable.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
 </Project>

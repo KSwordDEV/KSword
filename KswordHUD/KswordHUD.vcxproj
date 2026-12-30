@@ -136,6 +136,7 @@
     <ClInclude Include="..\shared\ui\MetricHistory.h" />
     <ClInclude Include="..\shared\ui\MetricChartBinding.h" />
     <ClInclude Include="..\shared\usermode\KswordAutostartLaunchGuard.h" />
+    <ClInclude Include="..\shared\usermode\KswordSystemExecutable.h" />
     <ClInclude Include="HudPerformancePanel.h" />
     <ClInclude Include="hGet.h" />
     <ClInclude Include="PerformanceNavCard.h" />

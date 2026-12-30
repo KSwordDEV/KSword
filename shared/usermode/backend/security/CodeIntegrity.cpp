@@ -183,8 +183,22 @@ CommandResult RunCaptureCommand(const std::wstring& commandLine, const DWORD tim
     close(readPipe);close(process.hThread);close(process.hProcess);
     return result;
 }
+// SystemWindowsPowerShellPath：返回 System32 下 Windows PowerShell 的绝对路径。
+// 调用方式：无参数；GetSystemDirectoryW 失败时退回 C:\Windows\System32。
+// 不按裸名启动：命令行以裸名开头时 CreateProcessW 会按 PATH 查找，PATH 里若有普通用户可写的目录，
+// 以管理员运行时会启动被放入的同名程序。
+static std::wstring SystemWindowsPowerShellPath() {
+    // directory：接收 System32 目录；count：写入的字符数，0 或超长表示失败。
+    wchar_t directory[MAX_PATH]{};
+    const UINT count = ::GetSystemDirectoryW(directory, MAX_PATH);
+    const std::wstring systemDirectory = (count == 0 || count >= MAX_PATH)
+        ? std::wstring(L"C:\\Windows\\System32")
+        : std::wstring(directory, count);
+    return systemDirectory + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+}
 std::wstring PowerShellCommand(const std::wstring& script) {
-    return L"powershell.exe -NoLogo -NoProfile -NonInteractive -Command " +
+    // 程序路径加引号，避免路径中的空格被当成参数分隔。
+    return L"\"" + SystemWindowsPowerShellPath() + L"\" -NoLogo -NoProfile -NonInteractive -Command " +
         QuotePowerShellCommand(script);
 }
 CommandResult RunPowerShellJson(const std::wstring& body,DWORD timeoutMs,const std::function<bool()>& cancelled){
