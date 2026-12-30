@@ -31,6 +31,8 @@
 #include <QGroupBox>
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../theme.h"
+#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -150,6 +152,16 @@ namespace
         }
         offsetOut = static_cast<std::uint64_t>(value);
         return true;
+    }
+
+    // editorOffsetText 作用：按偏移框占位符“0x00000000”的写法格式化文件偏移。
+    // 调用方式：填入分析页偏移、生成按钮悬停提示时调用。
+    // 参数 offset：文件偏移；返回值：“0x”+ 大写十六进制数字，parseOffset 可直接解析。
+    QString editorOffsetText(const std::uint64_t offset)
+    {
+        // hexDigits：不带前缀的大写十六进制数字；前缀保持小写 x，与占位符一致。
+        const QString hexDigits = QString::number(static_cast<qulonglong>(offset), 16).toUpper();
+        return QStringLiteral("0x") + hexDigits;
     }
 
     // parseReplacementBytes 作用：接受常见分隔符并严格解析偶数个十六进制字符。
@@ -338,9 +350,22 @@ void ScannerDock::buildUi()
     m_replacementLabel = new QLabel(m_editorPage);
     m_replacementEdit = new QLineEdit(m_editorPage);
     m_replacementEdit->setPlaceholderText(QStringLiteral("90 90 90 90"));
-    editForm->addRow(m_offsetLabel, m_offsetEdit);
+
+    // offsetRow：偏移框占满剩余宽度，右侧紧跟“填入分析页当前偏移”图标按钮。
+    // 按钮沿用分析页前后翻页按钮的写法：紧凑方形 + 中性实底，由整行统一控件高度。
+    auto* offsetRow = new QHBoxLayout();
+    offsetRow->setContentsMargins(0, 0, 0, 0);
+    m_fillAnalysisOffsetButton = new QPushButton(m_editorPage);
+    m_fillAnalysisOffsetButton->setObjectName(QStringLiteral("scanner_fill_analysis_offset"));
+    m_fillAnalysisOffsetButton->setIcon(QIcon(QStringLiteral(":/Icon/window_picker_target.svg")));
+    KswordTheme::ApplyCompactIconButtonMetrics(m_fillAnalysisOffsetButton);
+    ks::ui::ApplyFlatButtonTheme(m_fillAnalysisOffsetButton,
+        ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
+    offsetRow->addWidget(m_offsetEdit, 1);
+    offsetRow->addWidget(m_fillAnalysisOffsetButton, 0);
+    ks::ui::NormalizeToolbarRow(offsetRow); // 同时统一偏移框高度，替代原先单独的 NormalizeToolbarControl。
+    editForm->addRow(m_offsetLabel, offsetRow);
     editForm->addRow(m_replacementLabel, m_replacementEdit);
-    ks::ui::NormalizeToolbarControl(m_offsetEdit);
     ks::ui::NormalizeToolbarControl(m_replacementEdit);
     ks::ui::StyleParameterSection(editGroup);
     editGroup->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
@@ -372,6 +397,12 @@ void ScannerDock::buildUi()
     connect(m_pathEdit, &QLineEdit::returnPressed, this, [this]() { beginScan(); });
     connect(m_pathEdit, &QLineEdit::textEdited, this, [this]() { updateSelectedTarget(); });
     connect(m_applyPatchButton, &QPushButton::clicked, this, [this]() { beginPatch(); });
+
+    // “填入分析页当前偏移”：点击只填偏移框；路径变化（手输或 setTargetFilePath）和切换页签时
+    // 重新判断分析页偏移是否仍属于当前路径的文件。
+    connect(m_fillAnalysisOffsetButton, &QPushButton::clicked, this, [this]() { fillOffsetFromAnalysis(); });
+    connect(m_pathEdit, &QLineEdit::textChanged, this, [this]() { refreshAnalysisOffsetFillButton(); });
+    connect(m_mainTabs, &QTabWidget::currentChanged, this, [this](int) { refreshAnalysisOffsetFillButton(); });
 }
 
 QString ScannerDock::translated(const char* key, const char* fallback) const
@@ -431,11 +462,16 @@ void ScannerDock::retranslateUi()
         m_resultLanguageDirty = true;
         prepareResultPresentation();
     }
+
+    // 悬停提示随语言切换重新生成（可用时提示里带当前偏移，灰显时是原因）。
+    refreshAnalysisOffsetFillButton();
 }
 
 void ScannerDock::showEvent(QShowEvent* event)
 {
     prepareResultPresentation();
+    // 隐藏期间完成的扫描在这里才渲染到分析页，渲染后再判断能否填入分析页偏移。
+    refreshAnalysisOffsetFillButton();
     QWidget::showEvent(event);
 }
 
@@ -623,6 +659,8 @@ void ScannerDock::finishScan(
     refreshResultSource();
     m_resultPresentationDirty = true;
     prepareResultPresentation();
+    // 新结果已交给分析页（页面隐藏时会在 showEvent 里再刷新一次）。
+    refreshAnalysisOffsetFillButton();
 
     if (m_lastResult->success && m_lastResult->attackPath.matched)
     {
@@ -1283,6 +1321,7 @@ void ScannerDock::setScanBusy(const bool busy)
     m_applyPatchButton->setEnabled(!busy && !m_patchBusy);
     // 扫描期间锁定路径，保证路径栏、后台快照和最终结果始终指向同一文件。
     m_pathEdit->setEnabled(!busy && !m_patchBusy);
+    refreshAnalysisOffsetFillButton();
 }
 
 void ScannerDock::setPatchBusy(const bool busy)
@@ -1296,6 +1335,93 @@ void ScannerDock::setPatchBusy(const bool busy)
     m_replacementEdit->setEnabled(!busy);
     m_backupCheckBox->setEnabled(!busy);
     m_riskCheckBox->setEnabled(!busy);
+    // 写入期间偏移框被锁定，“填入分析页当前偏移”跟随锁定并说明原因。
+    refreshAnalysisOffsetFillButton();
+}
+
+QString ScannerDock::analysisOffsetFillBlockedReason(std::uint64_t* offsetOut) const
+{
+    // 第一步：写入进行中偏移框被锁定，填入按钮跟着不可用。
+    if (m_patchBusy)
+    {
+        return translated(
+            "scanner.editor.fill_analysis_offset.busy",
+            "正在写入文件。写入完成后才能填入。");
+    }
+
+    // 第二步：分析页必须已经渲染最新扫描结果，字节快照非空，当前偏移落在快照内。
+    // m_presentedResult 与 m_lastResult 不同时，说明新结果还没渲染到分析页（页面隐藏中）。
+    const bool analysisRendered = m_lastResult != nullptr
+        && m_presentedResult.get() == m_lastResult.get();
+    const bool analysisHasPosition = analysisRendered
+        && m_analysisSnapshot != nullptr
+        && !m_analysisSnapshot->empty()
+        && m_currentFileOffset < m_analysisSnapshot->size();
+    if (!analysisHasPosition)
+    {
+        return translated(
+            "scanner.editor.fill_analysis_offset.no_position",
+            "可视化分析页还没有可用的位置。请先扫描文件，并在该页选中一个位置。");
+    }
+
+    // 第三步：分析页显示的文件必须就是本页要写入的文件（比较方式与 finishPatch 一致）。
+    // targetPath：路径栏当前目标，安全写入会作用在这个文件上。
+    const QString targetPath = QDir::toNativeSeparators(m_pathEdit->text().trimmed());
+    if (targetPath.compare(m_lastScannedPath, Qt::CaseInsensitive) != 0)
+    {
+        return translated(
+            "scanner.editor.fill_analysis_offset.other_file",
+            "可视化分析页显示的是另一个文件。请先扫描当前路径的文件。");
+    }
+
+    // 全部满足：交出分析页当前偏移。
+    if (offsetOut != nullptr)
+    {
+        *offsetOut = m_currentFileOffset;
+    }
+    return QString();
+}
+
+void ScannerDock::refreshAnalysisOffsetFillButton()
+{
+    // 构造早期按钮尚未创建时直接跳过。
+    if (m_fillAnalysisOffsetButton == nullptr)
+    {
+        return;
+    }
+
+    // offset：可用时分析页的当前偏移，用于悬停提示里告诉用户将填入的值。
+    std::uint64_t offset = 0;
+    const QString blockedReason = analysisOffsetFillBlockedReason(&offset);
+    const bool usable = blockedReason.isEmpty(); // usable：按钮此刻是否可点。
+    m_fillAnalysisOffsetButton->setEnabled(usable);
+    if (usable)
+    {
+        m_fillAnalysisOffsetButton->setToolTip(translated(
+            "scanner.editor.fill_analysis_offset.tooltip",
+            "填入可视化分析页的当前偏移 %1。只填入，不读写文件。")
+            .arg(editorOffsetText(offset)));
+    }
+    else
+    {
+        // 灰显时悬停提示写明原因和下一步。
+        m_fillAnalysisOffsetButton->setToolTip(blockedReason);
+    }
+}
+
+void ScannerDock::fillOffsetFromAnalysis()
+{
+    // 点击时按此刻的状态再判断一次：按钮状态刷新之后路径或结果可能又变了。
+    std::uint64_t offset = 0;
+    const QString blockedReason = analysisOffsetFillBlockedReason(&offset);
+    if (!blockedReason.isEmpty())
+    {
+        refreshAnalysisOffsetFillButton();
+        return;
+    }
+
+    // 只改偏移框文字：不读取、不写入文件，替换字节和风险确认勾选保持原样。
+    m_offsetEdit->setText(editorOffsetText(offset));
 }
 
 const ks::ui::PageNavigationTabDefinition& ScannerDock::navigationDefinition(const int index)

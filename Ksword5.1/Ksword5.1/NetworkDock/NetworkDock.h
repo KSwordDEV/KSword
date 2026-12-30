@@ -426,6 +426,19 @@ private:
     void loadHostsFileEditor();
     void updateAliveScanSource();
 
+    // loadAliveScanAdaptersAsync：
+    // - 作用：存活主机页首次创建时在后台读取本机已连接的 IPv4 网卡，回到界面线程填充“本机网卡”下拉；
+    // - 调用方式：initializeAliveHostScanTab 末尾调用一次；
+    // - 处理：用户还没改过起止框时，按排在首位的网卡自动填入；读不到网卡时保留默认值并在状态里说明；
+    // - 返回：无。
+    void loadAliveScanAdaptersAsync();
+
+    // fillAliveScanRangeFromAdapter：
+    // - 作用：按“本机网卡”下拉当前项填入起止 IP，只改输入框，不开始扫描；
+    // - 入参 automatic：true 表示首次自动填入，false 表示用户点击“填入”；
+    // - 返回：无。
+    void fillAliveScanRangeFromAdapter(bool automatic);
+
     // initializeTrafficMonitorTab：
     // - 作用：构建“流量监控”页（控制栏 + 组合过滤栏 + 报文表）。
     // - 返回：无。
@@ -1604,6 +1617,9 @@ private:
     int m_aliveScanSubmittedTimeout = 0;
     QString m_aliveScanStartedAt;
     QTableWidget* m_aliveScanTable = nullptr;     // 存活主机结果表。
+    QComboBox* m_aliveScanAdapterCombo = nullptr; // 本机网卡下拉：每项保存按该网卡算出的扫描起止 IP。
+    QPushButton* m_aliveScanFillButton = nullptr; // “填入”按钮：按所选网卡改写起止 IP，不开始扫描。
+    bool m_aliveScanRangeUserEdited = false;      // 用户是否手动改过起止框；改过后不再自动填入。
 
     // ========================= Tab9：HTTPS解析 ====================
     QWidget* m_httpsAnalyzePage = nullptr;          // HTTPS解析页容器。

@@ -2350,7 +2350,8 @@ private:
             addMinifilterBypassPidFromEdit();
         });
 
-        // 三个进程选择器旁的图标按钮：只把选中进程的 PID 填入草稿或加入白名单表，不下发驱动。
+        // 三个进程选择器旁的图标按钮：只把选中进程的 PID（保护页按匹配方式也可能是名称或路径）
+        // 填入草稿或加入白名单表，不下发驱动。
         // 选择器输入框的回车不接任何动作：在补全弹层里按回车挑候选时，输入框会先收到这次回车，
         // 此时文字还是半截输入，接上动作会按错误内容填入或弹出提示。
         connect(m_minifilterBypassSelectorAddButton, &QPushButton::clicked, m_hostPage, [this]() {
@@ -3839,96 +3840,190 @@ private:
                 QStringLiteral("已添加信任项；点击“应用到驱动”后生效。")));
     }
 
-    // fillProcessProtectPidFromSelector：
-    // - 作用：把进程选择器里确定的 PID 填进“匹配方式 + 目标”这一组输入，并把匹配方式切到 PID；
+    // fillProcessProtectInputFromSelector：
+    // - 作用：按“匹配方式”下拉框当前的选项，把进程选择器里选中的进程填进目标输入框：
+    //   映像名方式填进程文件名，完整路径方式填映像路径，PID 方式填 PID；
     // - 调用方式：fillProcessProtectTargetFromSelector / fillProcessProtectTrustedFromSelector 传入各自的控件；
-    // - 入参 selector：读取 PID 的进程选择器；kindCombo：要切到 PID 的匹配方式下拉框；
-    //   targetEdit：要写入 PID 的目标输入框；
-    // - 出参 processIdOut：成功时写出填入的 PID，可为 nullptr；
-    // - 返回：true 表示已填入；false 表示控件缺失或无法确定进程（后者已弹窗提示）；
-    // - 约束：只改草稿输入，不添加规则或信任项，也不下发驱动。
-    bool fillProcessProtectPidFromSelector(
+    // - 入参 selector：读取选中进程的进程选择器；kindCombo：只读取当前匹配方式，不修改它；
+    //   targetEdit：要写入名称、路径或 PID 的目标输入框；
+    // - 出参 filledKindOut：成功时写出本次按哪种匹配方式填入，可为 nullptr；
+    // - 出参 filledTextOut：成功时写出实际填入输入框的文字，可为 nullptr；
+    // - 返回：true 表示已填入；false 表示控件缺失或无法取得要填的内容（后者已弹窗提示）；
+    // - 约束：只改目标输入框这份草稿，不切换匹配方式，不添加规则或信任项，也不下发驱动。
+    bool fillProcessProtectInputFromSelector(
         ks::ui::ProcessSelector* const selector,
         ks::ui::EnumValueCombo* const kindCombo,
         QLineEdit* const targetEdit,
-        quint32* const processIdOut)
+        quint32* const filledKindOut,
+        QString* const filledTextOut)
     {
-        if (processIdOut != nullptr)
+        // 0) 先清空出参，控件缺失时直接返回，不弹窗。
+        if (filledKindOut != nullptr)
         {
-            *processIdOut = 0U;
+            *filledKindOut = 0U;
+        }
+        if (filledTextOut != nullptr)
+        {
+            filledTextOut->clear();
         }
         if (selector == nullptr || kindCombo == nullptr || targetEdit == nullptr)
         {
             return false;
         }
 
-        // 1) 点击时读一次选择器：选中候选、纯数字或唯一同名进程才算确定。
-        const quint32 processId = static_cast<quint32>(selector->resolvedSinglePid()); // processId：要填入的 PID，0 表示无法确定。
-        if (processId == 0U)
+        // 1) 点击时冻结一次匹配方式和选择器内容，后面的判断都基于这份快照。
+        const quint32 targetKind = static_cast<quint32>(kindCombo->value()); // targetKind：当前匹配方式（EnumValueCombo 的取值即协议 targetKind）。
+        const QString dialogTitle = kernelText(
+            "kernel.callback.intercept.process_protect.title", QStringLiteral("进程保护")); // dialogTitle：提示弹窗标题，与添加规则时一致。
+        QString fillText; // fillText：本次要写进目标输入框的文字。
+
+        // 2) 映像名方式：名称只能来自下拉列表里选中的候选，用户只敲数字或改过文字时取不到。
+        if (targetKind == KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_IMAGE_NAME)
         {
-            // 与添加规则时“输入无效”相同的弹窗方式提示。
-            QMessageBox::warning(
-                m_hostPage,
-                kernelText("kernel.callback.intercept.process_protect.title", QStringLiteral("进程保护")),
-                kernelText("kernel.callback.intercept.process_protect.error.no_process",
-                    QStringLiteral("没有选中进程。请先选择一个进程，或输入一个 PID。")));
+            fillText = selector->chosenCandidateName();
+            if (fillText.isEmpty())
+            {
+                QMessageBox::warning(
+                    m_hostPage,
+                    dialogTitle,
+                    kernelText("kernel.callback.intercept.process_protect.error.pick_for_name",
+                        QStringLiteral("没有从列表选中进程。映像名要从候选里取，请在下拉列表中选一个进程。")));
+                return false;
+            }
+        }
+        // 3) 完整路径方式：同样要选中候选；选中了但路径为空，说明载入列表时没读到这个进程的路径。
+        else if (targetKind == KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_IMAGE_PATH)
+        {
+            const QString candidateName = selector->chosenCandidateName(); // candidateName：选中候选的进程名，用于区分“没选中”和“路径读不到”。
+            if (candidateName.isEmpty())
+            {
+                QMessageBox::warning(
+                    m_hostPage,
+                    dialogTitle,
+                    kernelText("kernel.callback.intercept.process_protect.error.pick_for_path",
+                        QStringLiteral("没有从列表选中进程。完整路径要从候选里取，请在下拉列表中选一个进程。")));
+                return false;
+            }
+            fillText = selector->chosenCandidateImagePath();
+            if (fillText.isEmpty())
+            {
+                QMessageBox::warning(
+                    m_hostPage,
+                    dialogTitle,
+                    kernelText("kernel.callback.intercept.process_protect.error.path_unavailable",
+                        QStringLiteral("读不到 %1（PID %2）的完整路径，可能是权限不足或进程已退出。可以刷新列表后重选，或改用映像名、PID 匹配。"))
+                        .arg(candidateName, QString::number(selector->chosenCandidatePid())));
+                return false;
+            }
+        }
+        // 4) PID 方式：沿用原规则，选中候选、纯数字或唯一同名进程才算确定。
+        else if (targetKind == KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_PID)
+        {
+            const quint32 processId = static_cast<quint32>(selector->resolvedSinglePid()); // processId：要填入的 PID，0 表示无法确定。
+            if (processId == 0U)
+            {
+                QMessageBox::warning(
+                    m_hostPage,
+                    dialogTitle,
+                    kernelText("kernel.callback.intercept.process_protect.error.no_process",
+                        QStringLiteral("没有选中进程。请先选择一个进程，或输入一个 PID。")));
+                return false;
+            }
+            fillText = QString::number(processId);
+        }
+        else
+        {
+            // 下拉框只有上面三种选项；出现其它值时不填，避免写入无法解析的内容。
             return false;
         }
 
-        // 2) 匹配方式切到 PID：添加时 parseProcessProtectTargetInput 才会按 PID 解析这段数字。
-        //    匹配方式是 EnumValueCombo，取值存在它自己的数据角色里，按取值选中而不是 findData。
-        if (!kindCombo->setValue(static_cast<qint64>(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_PID)))
+        // 5) 只写目标输入框，匹配方式保持用户当前的选择。
+        targetEdit->setText(fillText);
+        if (filledKindOut != nullptr)
         {
-            return false;
+            *filledKindOut = targetKind;
         }
-        targetEdit->setText(QString::number(processId));
-        if (processIdOut != nullptr)
+        if (filledTextOut != nullptr)
         {
-            *processIdOut = processId;
+            *filledTextOut = fillText;
         }
         return true;
     }
 
     // fillProcessProtectTargetFromSelector：
-    // - 作用：受保护目标选择器旁“+”按钮的动作，填入 PID 后在状态行写明下一步；
+    // - 作用：受保护目标选择器旁“+”按钮的动作，按当前匹配方式填入后在状态行写明填了什么和下一步；
     // - 调用方式：initializeConnections 连接到 m_processProtectTargetFillButton；
     // - 入参/返回：无；不添加规则，也不下发驱动。
     void fillProcessProtectTargetFromSelector()
     {
-        quint32 processId = 0U; // processId：本次填入的 PID。
-        if (!fillProcessProtectPidFromSelector(
+        quint32 filledKind = 0U; // filledKind：本次按哪种匹配方式填入。
+        QString filledText;      // filledText：本次实际填入的名称、路径或 PID 文字。
+        if (!fillProcessProtectInputFromSelector(
                 m_processProtectTargetSelector,
                 m_processProtectKindCombo,
                 m_processProtectTargetEdit,
-                &processId))
+                &filledKind,
+                &filledText))
         {
             return;
         }
-        setProcessProtectStatusText(
-            kernelText("kernel.callback.intercept.process_protect.status.picker_filled",
-                QStringLiteral("已填入 PID %1，匹配方式为 PID。确认后点“添加规则”。"))
-                .arg(processId));
+
+        // 状态行按实际填入的内容写，提醒用户确认后再点“添加规则”。
+        QString statusText; // statusText：状态行文字。
+        if (filledKind == KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_IMAGE_NAME)
+        {
+            statusText = kernelText("kernel.callback.intercept.process_protect.status.picker_filled_name",
+                QStringLiteral("已填入映像名 %1。确认后点“添加规则”。")).arg(filledText);
+        }
+        else if (filledKind == KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_IMAGE_PATH)
+        {
+            statusText = kernelText("kernel.callback.intercept.process_protect.status.picker_filled_path",
+                QStringLiteral("已填入完整路径 %1。确认后点“添加规则”。")).arg(filledText);
+        }
+        else
+        {
+            statusText = kernelText("kernel.callback.intercept.process_protect.status.picker_filled",
+                QStringLiteral("已填入 PID %1，匹配方式为 PID。确认后点“添加规则”。")).arg(filledText);
+        }
+        setProcessProtectStatusText(statusText);
     }
 
     // fillProcessProtectTrustedFromSelector：
-    // - 作用：信任项选择器旁“+”按钮的动作，填入 PID 后在状态行写明下一步；
+    // - 作用：信任项选择器旁“+”按钮的动作，按当前匹配方式填入后在状态行写明填了什么和下一步；
     // - 调用方式：initializeConnections 连接到 m_processProtectTrustedFillButton；
     // - 入参/返回：无；不添加信任项，也不下发驱动。
     void fillProcessProtectTrustedFromSelector()
     {
-        quint32 processId = 0U; // processId：本次填入的 PID。
-        if (!fillProcessProtectPidFromSelector(
+        quint32 filledKind = 0U; // filledKind：本次按哪种匹配方式填入。
+        QString filledText;      // filledText：本次实际填入的名称、路径或 PID 文字。
+        if (!fillProcessProtectInputFromSelector(
                 m_processProtectTrustedSelector,
                 m_processProtectTrustedKindCombo,
                 m_processProtectTrustedTargetEdit,
-                &processId))
+                &filledKind,
+                &filledText))
         {
             return;
         }
-        setProcessProtectStatusText(
-            kernelText("kernel.callback.intercept.process_protect.status.trusted_picker_filled",
-                QStringLiteral("已填入 PID %1，匹配方式为 PID。确认后点“添加信任”。"))
-                .arg(processId));
+
+        // 状态行按实际填入的内容写，提醒用户确认后再点“添加信任”。
+        QString statusText; // statusText：状态行文字。
+        if (filledKind == KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_IMAGE_NAME)
+        {
+            statusText = kernelText("kernel.callback.intercept.process_protect.status.trusted_picker_filled_name",
+                QStringLiteral("已填入映像名 %1。确认后点“添加信任”。")).arg(filledText);
+        }
+        else if (filledKind == KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_IMAGE_PATH)
+        {
+            statusText = kernelText("kernel.callback.intercept.process_protect.status.trusted_picker_filled_path",
+                QStringLiteral("已填入完整路径 %1。确认后点“添加信任”。")).arg(filledText);
+        }
+        else
+        {
+            statusText = kernelText("kernel.callback.intercept.process_protect.status.trusted_picker_filled",
+                QStringLiteral("已填入 PID %1，匹配方式为 PID。确认后点“添加信任”。")).arg(filledText);
+        }
+        setProcessProtectStatusText(statusText);
     }
 
     void removeCurrentProcessProtectTrusted()
@@ -6970,7 +7065,7 @@ private:
     ks::ui::EnumValueCombo* m_processProtectKindCombo = nullptr;          // 保护目标匹配方式（取值即协议 targetKind）。
     QLineEdit* m_processProtectTargetEdit = nullptr;
     ks::ui::ProcessSelector* m_processProtectTargetSelector = nullptr; // m_processProtectTargetSelector：受保护目标下方的进程选择器（由参数区模块创建）。
-    QPushButton* m_processProtectTargetFillButton = nullptr;           // m_processProtectTargetFillButton：把选择器 PID 填入受保护目标的“+”按钮。
+    QPushButton* m_processProtectTargetFillButton = nullptr;           // m_processProtectTargetFillButton：按当前匹配方式把选中进程的名称、路径或 PID 填入受保护目标的“+”按钮。
     ks::ui::EnumValueCombo* m_processProtectPresetCombo = nullptr;        // 权限预设，只用于快捷改写权限勾选。
     ks::ui::FlagMaskEditor* m_processProtectAccessMaskEditor = nullptr;   // 拦截的权限位，添加/套用规则时读取。
     QCheckBox* m_processProtectThreadsCheck = nullptr;
@@ -6982,7 +7077,7 @@ private:
     ks::ui::EnumValueCombo* m_processProtectTrustedKindCombo = nullptr;   // 信任发起方匹配方式。
     QLineEdit* m_processProtectTrustedTargetEdit = nullptr;
     ks::ui::ProcessSelector* m_processProtectTrustedSelector = nullptr; // m_processProtectTrustedSelector：信任项下方的进程选择器。
-    QPushButton* m_processProtectTrustedFillButton = nullptr;           // m_processProtectTrustedFillButton：把选择器 PID 填入信任项的“+”按钮。
+    QPushButton* m_processProtectTrustedFillButton = nullptr;           // m_processProtectTrustedFillButton：按匹配方式把选中进程的名称、路径或 PID 填入信任项的“+”按钮。
     QPushButton* m_processProtectTrustedAddButton = nullptr;
     QPushButton* m_processProtectTrustedRemoveButton = nullptr;
     QTableWidget* m_processProtectTrustedTable = nullptr;

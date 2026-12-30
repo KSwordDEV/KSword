@@ -14,6 +14,7 @@
 #include <QAction>
 #include <QClipboard>
 #include <QComboBox>
+#include <QCompleter> // 成员候选下拉框的包含式补全需要完整类型。
 #include <QFutureWatcher>
 #include <QPointer>
 #include <QHeaderView>
@@ -954,6 +955,75 @@ namespace account_detail
         std::function<void(const QString&, const QString&)> m_navigate;
     };
 
+    // 用途：收集“加入所选组”可以直接选用的成员候选（本机用户 + 常用内置身份）。
+    // 调用：只经 runLatestRows 在后台线程调用；内部会解析账户，不能在 UI 线程直接调用。
+    // 传入：无。
+    // 传出：RowsResult。rows.name 是可直接交给 resolveSid 解析的账户名，rows.sid 是对应 SID，
+    //       rows.disabled 标记已禁用的本机用户；error 保留本机用户枚举的部分失败原因。
+    RowsResult memberCandidates()
+    {
+        RowsResult result; // 返回给 UI 的候选列表。
+        QSet<QString> seen; // 按 SID（取不到 SID 时按名称）去重，同一主体只出现一次。
+
+        // 第一段：复用账户页的本机用户枚举，候选写成“计算机名\用户名”。
+        // 这与成员表的显示格式一致，也是 enumerateUsers 自己解析 SID 时使用的格式。
+        const RowsResult users = enumerateUsers();
+        result.error = users.error;
+        const QString machine = machineName(); // 本机计算机名，用于限定本地账户。
+        QVector<Row> localRows; // 本机用户候选，排序后放在列表前部。
+        for (const Row& user : users.rows)
+        {
+            Row candidate; // 单个本机用户候选。
+            candidate.name = machine.isEmpty() ? user.name : machine + QLatin1Char('\\') + user.name;
+            candidate.sid = user.sid;
+            candidate.disabled = user.disabled;
+            const QString identity = candidate.sid.isEmpty() ? candidate.name.toCaseFolded() : candidate.sid; // 去重键。
+            if (seen.contains(identity))
+            {
+                continue;
+            }
+            seen.insert(identity);
+            localRows.push_back(candidate);
+        }
+        // 按名称排序，便于在下拉列表里查找。
+        std::sort(localRows.begin(), localRows.end(), [](const Row& left, const Row& right)
+        {
+            return left.name.compare(right.name, Qt::CaseInsensitive) < 0;
+        });
+        result.rows = localRows;
+
+        // 第二段：常用内置身份，按 SID 取当前系统语言下的名称，非英文系统同样能解析。
+        // 只列能成为本地组成员的身份。Administrators、Users 等本身就是本地组，
+        // 系统不允许本地组互相嵌套（NetLocalGroupAddMembers 会拒绝），这里不列入。
+        const QStringList wellKnownSids = {
+            QStringLiteral("S-1-1-0"),  // Everyone
+            QStringLiteral("S-1-5-11"), // Authenticated Users
+            QStringLiteral("S-1-5-4"),  // INTERACTIVE
+            QStringLiteral("S-1-5-18"), // SYSTEM
+            QStringLiteral("S-1-5-19"), // LOCAL SERVICE
+            QStringLiteral("S-1-5-20")  // NETWORK SERVICE
+        }; // 固定的内置身份 SID 列表。
+        for (const QString& sidString : wellKnownSids)
+        {
+            const SidResult sid = resolveSid(sidString); // SID 文本转二进制，失败时跳过该项。
+            if (!sid.error.isEmpty())
+            {
+                continue;
+            }
+            Row candidate; // 单个内置身份候选。
+            // accountName 返回“域\名称”；查不到名称时返回 SID 文本，两者都能被 resolveSid 接受。
+            candidate.name = accountName(sid.sid());
+            candidate.sid = sidText(sid.sid());
+            if (candidate.sid.isEmpty() || seen.contains(candidate.sid))
+            {
+                continue;
+            }
+            seen.insert(candidate.sid);
+            result.rows.push_back(candidate);
+        }
+        return result;
+    }
+
     class GroupsPage final : public QWidget
     {
     public:
@@ -977,9 +1047,27 @@ namespace account_detail
             auto* split = new QSplitter(Qt::Horizontal, this);
             split->addWidget(m_groups); split->addWidget(m_members); layout->addWidget(split, 3);
             auto* actions = new QHBoxLayout;
-            m_member = new QLineEdit(this);
+            // 待加入成员：可编辑下拉框，可从本机用户和常用内置身份里选，也可直接输入任意账户名或 SID。
+            // 候选只作为输入草稿，真正加入仍要点“加入所选组”并在确认框里确认。
+            m_member = new QComboBox(this);
+            m_member->setEditable(true);
+            m_member->setInsertPolicy(QComboBox::NoInsert); // 回车不把手输内容写进候选列表。
+            m_member->setMaxVisibleItems(20);
+            m_member->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); // 长账户名不撑宽整行，窄窗可收缩。
+            m_member->setMinimumContentsLength(18);
+            if (QCompleter* const memberCompleter = m_member->completer())
+            {
+                // 包含式补全：输入用户名片段（不含计算机名前缀）也能匹配到候选。
+                memberCompleter->setCaseSensitivity(Qt::CaseInsensitive);
+                memberCompleter->setFilterMode(Qt::MatchContains);
+                memberCompleter->setCompletionMode(QCompleter::PopupCompletion);
+            }
+            if (QLineEdit* const memberEdit = m_member->lineEdit())
+            {
+                memberEdit->setPlaceholderText(privilegeText("privilege.workbench.groups.member_input", QStringLiteral("待加入的账户名或 SID")));
+                memberEdit->setClearButtonEnabled(true);
+            }
             ks::ui::StyleStandaloneInput(m_member); // 成员操作参数与搜索框分开登记。
-            m_member->setPlaceholderText(privilegeText("privilege.workbench.groups.member_input", QStringLiteral("待加入的账户名或 SID")));
             auto* add = button(this, "privilege.workbench.groups.add", QStringLiteral("加入所选组"));
             auto* remove = button(this, "privilege.workbench.groups.remove", QStringLiteral("移除所选成员"));
             actions->addWidget(m_member, 1); actions->addWidget(add); actions->addWidget(remove); layout->addLayout(actions);
@@ -1032,6 +1120,8 @@ namespace account_detail
     private:
         void refreshGroups()
         {
+            // 刷新用户组时一并更新“待加入成员”的候选，新建的本机用户点刷新后即可选到。
+            refreshMemberCandidates();
             const quint64 generation = ++m_groupsGeneration;
             ++m_membersGeneration;
             invalidateLatestRows(this, "members");
@@ -1056,6 +1146,39 @@ namespace account_detail
                 if (!fillTable(m_members, result.rows)) return; if (!filterTable(m_members, m_search->text())) return; showResult(m_status, result);
             });
         }
+        // 用途：在后台读取成员候选，完成后填入 m_member 下拉框。
+        // 调用：refreshGroups() 内调用（首次显示和点“刷新用户组”）；无参数、无返回值。
+        // 同类请求共用 "member_candidates" 通道，旧结果不会覆盖新结果；页面销毁后不再回调。
+        void refreshMemberCandidates()
+        {
+            runLatestRows(this, "member_candidates", []() { return memberCandidates(); }, [this](const RowsResult& result)
+            {
+                fillMemberCandidates(result.rows);
+            });
+        }
+
+        // 用途：把候选行写入 m_member 的下拉列表，并保留用户已经输入的文字。
+        // 调用：仅由 refreshMemberCandidates 的 UI 回调调用。
+        // 传入：rows —— memberCandidates() 的结果，name 为候选文字，sid 用作悬停提示。
+        // 传出：无。不修改状态栏，候选读取失败时手动输入仍然可用。
+        void fillMemberCandidates(const QVector<Row>& rows)
+        {
+            const QString draft = m_member->currentText(); // 用户已输入的草稿，刷新候选后原样放回。
+            m_member->clear();
+            for (const Row& row : rows)
+            {
+                QString tip = row.sid; // 候选项悬停提示：SID，已禁用的本机用户另加状态。
+                if (row.disabled)
+                {
+                    tip += QLatin1Char('\n') + privilegeText("privilege.workbench.groups.disabled", QStringLiteral("已禁用"));
+                }
+                m_member->addItem(row.name);
+                m_member->setItemData(m_member->count() - 1, tip, Qt::ToolTipRole);
+            }
+            // 添加候选会自动选中第一项；改回“无选中”并放回草稿，避免预填一个成员。
+            m_member->setCurrentIndex(-1);
+            m_member->setEditText(draft);
+        }
         void lookupAccount()
         {
             const quint64 generation = ++m_lookupGeneration;
@@ -1074,7 +1197,7 @@ namespace account_detail
             const QString group = m_groups->cell(groupRow, 0).toString();
             const QString groupSid = m_groups->cell(groupRow, 0, Qt::UserRole).toString();
             if (groupSid.isEmpty()) return;
-            QString member = m_member->text().trimmed();
+            QString member = m_member->currentText().trimmed(); // 下拉选中或手输的文字，与原输入框读取方式等价。
             if (!add)
             {
                 const int row = m_members->currentRow();
@@ -1146,7 +1269,8 @@ namespace account_detail
                 });
             });
         }
-        QLineEdit *m_search = nullptr, *m_member = nullptr, *m_account = nullptr;
+        QLineEdit *m_search = nullptr, *m_account = nullptr;
+        QComboBox* m_member = nullptr; // 待加入成员：可选本机用户/常用内置身份，也可手输账户名或 SID。
         ValueTable *m_groups = nullptr, *m_members = nullptr, *m_memberships = nullptr;
         QLabel* m_status = nullptr;
         QString m_lastGroupKey;

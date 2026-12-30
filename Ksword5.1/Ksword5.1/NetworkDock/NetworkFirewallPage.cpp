@@ -5087,6 +5087,122 @@ void NetworkFirewallPage::addUdpEndpointBlockRuleFromEvidence(
     refreshRulesAsync(true);
 }
 
+void NetworkFirewallPage::addTcpConnectionBlockRuleFromEvidence(
+    const QString& localEndpointText,
+    const QString& remoteEndpointText,
+    const bool inbound,
+    const std::uint32_t observedProcessId)
+{
+    // 写入防火墙规则需要管理员权限；未提权时沿用其它预填入口的重启提示。
+    if (!ks::ui::isCurrentProcessElevated())
+    {
+        (void)ks::ui::requestAdministratorRestartForFeature(this, QStringLiteral("新增防火墙规则"));
+        return;
+    }
+
+    // splitEndpoint：把“地址:端口”拆成地址和端口，IPv6 方括号写法去掉外层括号；
+    // 返回 true 表示地址非空且端口在 1~65535 之间。
+    const auto splitEndpoint = [](const QString& endpointText, QString* addressOut, quint16* portOut) -> bool
+    {
+        // normalizedEndpoint / portSeparator：去空白后的端点与最后一个冒号位置。
+        const QString normalizedEndpoint = endpointText.trimmed();
+        const int portSeparator = normalizedEndpoint.lastIndexOf(QLatin1Char(':'));
+        // portOk / portValue：冒号后的十进制端口解析结果。
+        bool portOk = false;
+        const quint16 portValue = portSeparator > 0
+            ? normalizedEndpoint.mid(portSeparator + 1).toUShort(&portOk, 10)
+            : quint16(0);
+        // addressText：冒号前的地址部分。
+        QString addressText = portSeparator > 0
+            ? normalizedEndpoint.left(portSeparator).trimmed()
+            : QString();
+        if (addressText.startsWith(QLatin1Char('[')) && addressText.endsWith(QLatin1Char(']')))
+        {
+            addressText = addressText.mid(1, addressText.size() - 2);
+        }
+        *addressOut = addressText;
+        *portOut = portOk ? portValue : quint16(0);
+        return portOk && portValue != 0U && !addressText.isEmpty();
+    };
+
+    // endpointAddress / endpointPort：入站取本地端点、出站取远端端点后拆出的地址和端口。
+    QString endpointAddress;
+    quint16 endpointPort = 0U;
+    const bool endpointOk = splitEndpoint(
+        inbound ? localEndpointText : remoteEndpointText,
+        &endpointAddress,
+        &endpointPort);
+    // isWildcardAddress：0.0.0.0 / :: 表示任意地址；出站规则不能用它当远端条件。
+    const bool isWildcardAddress =
+        endpointAddress == QStringLiteral("0.0.0.0") || endpointAddress == QStringLiteral("::");
+    if (!endpointOk || (!inbound && isWildcardAddress))
+    {
+        QMessageBox::warning(
+            this,
+            ks::i18n::sourceText(QStringLiteral("预填阻断规则")),
+            inbound
+                ? ks::i18n::sourceText(QStringLiteral("所选 TCP 连接没有可用的本地端口，无法预填规则。请刷新列表后重新选择。"))
+                : ks::i18n::sourceText(QStringLiteral("所选 TCP 连接没有可用的远端地址和端口，无法预填规则。请刷新列表后重新选择。")));
+        return;
+    }
+
+    // ---- 按推断方向组装初始规则：入站按本地端口，出站按远端地址和端口 ----
+    FirewallRuleEntry initialRule;
+    if (inbound)
+    {
+        initialRule.nameText = ks::i18n::sourceText(QStringLiteral("KSword 阻断 - TCP 入站"));
+        initialRule.descriptionText = ks::i18n::sourceText(QStringLiteral(
+            "由 TCP 监听端口预填，方向按连接状态推断为入站。请在保存前核对方向和匹配范围。PID=%1"))
+            .arg(observedProcessId);
+        // 任意本地地址留空，规则对本机所有接口上的这个端口生效。
+        if (!isWildcardAddress)
+        {
+            initialRule.localAddressesText = endpointAddress;
+        }
+        initialRule.localPortsText = QString::number(endpointPort);
+        initialRule.directionValue = NET_FW_RULE_DIR_IN;
+    }
+    else
+    {
+        initialRule.nameText = ks::i18n::sourceText(QStringLiteral("KSword 阻断 - TCP 出站"));
+        initialRule.descriptionText = ks::i18n::sourceText(QStringLiteral(
+            "由 TCP 连接预填，方向按连接状态推断为出站。请在保存前核对方向和匹配范围。PID=%1"))
+            .arg(observedProcessId);
+        initialRule.remoteAddressesText = endpointAddress;
+        initialRule.remotePortsText = QString::number(endpointPort);
+        initialRule.directionValue = NET_FW_RULE_DIR_OUT;
+    }
+    initialRule.actionValue = NET_FW_ACTION_BLOCK;
+    initialRule.protocolValue = NET_FW_IP_PROTOCOL_TCP;
+    initialRule.enabled = true;
+    initialRule.profilesValue = NET_FW_PROFILE2_ALL;
+
+    // ---- 规则编辑框就是确认步骤：用户点保存才写入系统，取消则不做任何修改 ----
+    NetworkFirewallRuleEditorDialog dialog(&initialRule, this);
+    if (dialog.exec() != QDialog::Accepted)
+    {
+        return;
+    }
+    // 编辑器只返回用户输入，展示文本与指纹在这里补齐（与 UDP 预填一致）。
+    FirewallRuleEntry ruleEntry = dialog.ruleEntry();
+    finalizeEditedFirewallRule(ruleEntry);
+    QString errorText;
+    if (!addFirewallRuleEntryToSystem(ruleEntry, &errorText))
+    {
+        // privilegePromptHandled：权限恢复提示已展示时只更新页面状态，不重复弹窗。
+        const bool privilegePromptHandled =
+            ks::ui::promptForPrivilegeFailure(this, QStringLiteral("新增防火墙规则"), errorText);
+        if (!privilegePromptHandled)
+        {
+            QMessageBox::warning(this, QStringLiteral("新增规则失败"), errorText);
+        }
+        setStatusText(errorText);
+        return;
+    }
+    setStatusText(QStringLiteral("已新增防火墙规则：%1").arg(ruleEntry.nameText));
+    refreshRulesAsync(true);
+}
+
 void NetworkFirewallPage::editSelectedFirewallRule()
 {
     if (!ks::ui::isCurrentProcessElevated())
