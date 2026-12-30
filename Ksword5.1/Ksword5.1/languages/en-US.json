@@ -8013,6 +8013,10 @@
     "notification.copy.log_template": "%1\n%2\n%3\nFile: %4\nFunction: %5\nGUID: %6"
   },
   "source_translations": {
+    "打开已取消，已恢复原内容。": "Open canceled. Previous content restored.",
+    "打开已取消，已恢复原内容；撤销记录已清空。": "Open canceled. Previous content restored; undo history cleared.",
+    "打开失败：载入中断，已恢复原内容。": "Failed to open: Loading was interrupted. Previous content restored.",
+    "打开失败：载入中断，已恢复原内容；撤销记录已清空。": "Failed to open: Loading was interrupted. Previous content restored; undo history cleared.",
     "强类型表已收录的导出不装 Raw Hook；扫描哪些模块见下方设置": "Exports already in the typed table get no raw hook; the modules to scan are set below",
     "只作用于 Raw Hook；关闭后额外黑名单仍然生效": "Applies to raw hooks only; the extra blacklist still applies when this is off",
     "为扫描模块里的其余导出装入口 Hook，只记地址和原始参数，无返回值": "Hooks the entry of the other exports in the scanned modules; records address and raw arguments only, no return value",
