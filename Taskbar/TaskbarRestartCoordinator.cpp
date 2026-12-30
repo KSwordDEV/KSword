@@ -1,4 +1,5 @@
 #include "TaskbarRestartCoordinator.h"
+#include "TaskbarLayoutSettings.h"
 
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -34,6 +35,9 @@ namespace
             arguments.append(currentArguments.at(argumentIndex));
         }
 
+        // 形态以 Taskbar.ini 为准：接替实例不再携带最初的 --layout，
+        // 否则用户在设置里改过的形态会在重启时被旧命令行覆盖回去。
+        arguments = TaskbarLayoutSettings::stripLayoutArguments(arguments);
         arguments.append(restartArgument);
         arguments.append(QString::number(::GetCurrentProcessId()));
         return arguments;

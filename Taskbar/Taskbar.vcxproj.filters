@@ -50,6 +50,18 @@
     <ClInclude Include="..\shared\usermode\KswordPageNavigation.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\shared\usermode\KswordTaskbarLayout.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="TaskbarLayoutSettings.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClCompile Include="TaskbarLayoutSettings.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="TaskbarLayoutModes.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="main.cpp">

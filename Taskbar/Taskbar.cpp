@@ -39,6 +39,7 @@ constexpr int kTaskbarContentHeight = kTaskbarLogicalHeight - (kTaskbarOuterMarg
 constexpr int kMinimumSpectrumWidth = 80;
 constexpr int kLargeScreenSpectrumMinimumWidth = 220;
 constexpr int kMaximumSpectrumWidth = 320;
+constexpr int kFloatingSpectrumMaximumWidth = 120; // 浮窗形态单侧频谱的最大宽度。
 constexpr int kCompactScreenNonSpectrumBudget = 648;
 
 struct MonitorSearchContext {
@@ -216,15 +217,16 @@ QRect mapNativeAppBarRectToLogicalScreen(const QRect& nativeAppBarRect,
     return QRect(logicalLeft, logicalTop, logicalWidth, logicalHeight);
 }
 
-// 判断系统窗口管理命令：Taskbar 是固定的顶部 AppBar，不接受最小化、
-// 最大化、还原、移动或调整大小等外部窗口状态变更。
-bool isIgnoredTaskbarSystemCommand(WPARAM command)
+// 判断系统窗口管理命令：常驻条和自动隐藏条固定在屏幕顶端，不接受最小化、
+// 最大化、还原、移动或调整大小；浮窗（allowMove=true）只放行移动，供拖动使用。
+bool isIgnoredTaskbarSystemCommand(WPARAM command, bool allowMove)
 {
     switch (static_cast<UINT_PTR>(command) & 0xFFF0U) {
+    case SC_MOVE:
+        return !allowMove;
     case SC_MINIMIZE:
     case SC_MAXIMIZE:
     case SC_RESTORE:
-    case SC_MOVE:
     case SC_SIZE:
         return true;
     default:
@@ -242,9 +244,25 @@ bool Taskbar::nativeEvent(const QByteArray& eventType, void* message, qintptr* r
         return QMainWindow::nativeEvent(eventType, message, result);
     }
 
-    // Win+D 会通过 SC_MINIMIZE 让普通顶层窗口最小化。Taskbar 作为 AppBar
-    // 必须保持可见，因此忽略该命令及其它会改变窗口状态的系统命令。
-    if (msg->message == WM_SYSCOMMAND && isIgnoredTaskbarSystemCommand(msg->wParam)) {
+    // 主程序或命令行转来的“切换形态”消息：有效时按新形态重启本进程。
+    const UINT applyLayoutMessage = TaskbarLayoutSettings::applyLayoutMessageId();
+    if (applyLayoutMessage != 0 && msg->message == applyLayoutMessage) {
+        handleApplyLayoutMessage(msg->wParam, msg->lParam);
+        if (result != nullptr) {
+            *result = 0;
+        }
+        return true;
+    }
+
+    // 浮窗拖动结束时系统发送 WM_EXITSIZEMOVE，此时保存最终位置。
+    if (msg->message == WM_EXITSIZEMOVE && m_layoutMode == TaskbarLayoutMode::Floating) {
+        saveFloatingWindowPosition();
+    }
+
+    // Win+D 会通过 SC_MINIMIZE 让普通顶层窗口最小化。Taskbar 必须保持可见，
+    // 因此忽略该命令及其它会改变窗口状态的系统命令；浮窗只放行移动。
+    const bool allowSystemMove = m_layoutMode == TaskbarLayoutMode::Floating;
+    if (msg->message == WM_SYSCOMMAND && isIgnoredTaskbarSystemCommand(msg->wParam, allowSystemMove)) {
         if (result != nullptr) {
             *result = 0;
         }
@@ -275,8 +293,10 @@ bool Taskbar::nativeEvent(const QByteArray& eventType, void* message, qintptr* r
 }
 
 Taskbar::Taskbar(QScreen* targetScreen, TaskbarSharedState* sharedState,
-                 TaskbarNotificationService* notificationService, QWidget* parent)
+                 TaskbarNotificationService* notificationService, TaskbarLayoutMode layoutMode,
+                 QWidget* parent)
     : QMainWindow(parent)
+    , m_layoutMode(layoutMode)
     , m_leftSpectrum(nullptr)
     , m_rightSpectrum(nullptr)
     , m_sharedState(sharedState)
@@ -558,7 +578,8 @@ Taskbar::Taskbar(QScreen* targetScreen, TaskbarSharedState* sharedState,
             &Taskbar::onNotificationPresentationChanged);
         updateNotificationPresentation();
     }
-    RegisterAsAppBar();
+    // 常驻条登记顶部 AppBar；自动隐藏条和浮窗不占工作区，只设置自身位置。
+    initializeLayoutMode();
 }
 
 int Taskbar::appBarThicknessInNativePixels() const
@@ -626,6 +647,10 @@ int Taskbar::spectrumMinimumWidthForScreen() const
 {
     // Input: none. Processing: reserve room for fixed logo/text/CPU/network/buttons first, then
     // allow both spectrum widgets to shrink on compact screens. Return: minimum spectrum width.
+    // 浮窗形态不铺满屏幕宽度，频谱直接使用最小宽度，保持窗口紧凑。
+    if (m_layoutMode == TaskbarLayoutMode::Floating) {
+        return kMinimumSpectrumWidth;
+    }
     const int logicalScreenWidth = m_targetScreenGeometry.isValid()
         ? m_targetScreenGeometry.width()
         : 1920;
@@ -644,6 +669,10 @@ int Taskbar::spectrumMaximumWidthForScreen() const
     // Input: none. Processing: keep the middle audio visualizer elastic but bounded, so the
     // surrounding spacers absorb wide-screen slack instead of pushing fixed content outward.
     // Return: maximum spectrum width.
+    // 浮窗形态的频谱最多放宽到 kFloatingSpectrumMaximumWidth，避免浮窗过长。
+    if (m_layoutMode == TaskbarLayoutMode::Floating) {
+        return kFloatingSpectrumMaximumWidth;
+    }
     return qMax(spectrumMinimumWidthForScreen(), kMaximumSpectrumWidth);
 }
 
@@ -995,7 +1024,7 @@ void Taskbar::showSettingsDialog()
     // 每个屏幕窗口最多保留一个非模态设置对话框，但它们连接到相同的全局通知服务和配置文件。
     if (settingsDialog == nullptr)
     {
-        settingsDialog = new TaskbarSettingsDialog(m_notificationService, this);
+        settingsDialog = new TaskbarSettingsDialog(m_notificationService, m_layoutMode, this);
     }
     settingsDialog->show();
     settingsDialog->raise();

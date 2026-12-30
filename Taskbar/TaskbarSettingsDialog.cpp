@@ -4,8 +4,12 @@
 #include "TaskbarRestartCoordinator.h"
 #include "../Ksword5.1/Ksword5.1/UI/GroupBoxStyle.h"
 
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QCoreApplication>
+#include <QList>
+#include <QPair>
+#include <QRadioButton>
 #include <QDialogButtonBox>
 #include <QFont>
 #include <QGroupBox>
@@ -20,8 +24,10 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
-TaskbarSettingsDialog::TaskbarSettingsDialog(TaskbarNotificationService* notificationService, QWidget* parent)
+TaskbarSettingsDialog::TaskbarSettingsDialog(TaskbarNotificationService* notificationService,
+                                             TaskbarLayoutMode currentLayoutMode, QWidget* parent)
     : QDialog(parent)
+    , m_currentLayoutMode(currentLayoutMode)
     , m_notificationService(notificationService)
     , m_clipboardCheckBox(nullptr)
     , m_deviceCheckBox(nullptr)
@@ -42,6 +48,8 @@ TaskbarSettingsDialog::TaskbarSettingsDialog(TaskbarNotificationService* notific
         QDialog { background: #111820; color: #dff8ff; }
         QCheckBox { spacing: 7px; padding: 3px; color: #dff8ff; }
         QCheckBox:disabled { color: #6f8790; }
+        QRadioButton { spacing: 7px; padding: 3px; color: #dff8ff; }
+        QPushButton:disabled { color: #6f8790; border-color: #263e49; }
         QLabel { color: #dff8ff; }
         QSpinBox { background: #0b1015; border: 1px solid #4fbed9; border-radius: 3px; padding: 3px 6px; color: #e9fbff; }
         QSpinBox:focus { border-color: #91dfff; }
@@ -94,6 +102,37 @@ TaskbarSettingsDialog::TaskbarSettingsDialog(TaskbarNotificationService* notific
     testLayout->addWidget(m_testEarthquakeButton);
     earthquakeLayout->addLayout(testLayout);
     rootLayout->addWidget(earthquakeGroup);
+
+    // 形态分区：三选一，保存后需要重启 Taskbar 才生效，所以用显式按钮执行。
+    QGroupBox* layoutGroup = new QGroupBox(QStringLiteral("形态"), this);
+    QVBoxLayout* layoutGroupLayout = new QVBoxLayout(layoutGroup);
+    ks::ui::ConfigureGroupBoxLayout(layoutGroup);
+    m_layoutButtonGroup = new QButtonGroup(layoutGroup);
+    m_layoutButtonGroup->setExclusive(true);
+    // layoutChoices：形态枚举与单选按钮文字的对应表。
+    const QList<QPair<TaskbarLayoutMode, QString>> layoutChoices = {
+        { TaskbarLayoutMode::Docked, QStringLiteral("常驻条：占住屏幕顶端，窗口不会盖住它") },
+        { TaskbarLayoutMode::AutoHide, QStringLiteral("自动隐藏条：鼠标停在屏幕顶端时出现") },
+        { TaskbarLayoutMode::Floating, QStringLiteral("浮窗：可拖动的小条，记住位置") }
+    };
+    for (const auto& choice : layoutChoices)
+    {
+        QRadioButton* choiceButton = new QRadioButton(choice.second, layoutGroup);
+        choiceButton->setChecked(choice.first == m_currentLayoutMode);
+        m_layoutButtonGroup->addButton(choiceButton, static_cast<int>(choice.first));
+        layoutGroupLayout->addWidget(choiceButton);
+    }
+    QHBoxLayout* applyLayoutRow = new QHBoxLayout();
+    applyLayoutRow->addStretch(1);
+    m_applyLayoutButton = new QPushButton(QStringLiteral("应用并重启"), layoutGroup);
+    m_applyLayoutButton->setIcon(QIcon(QStringLiteral(":/Icon/Resource/svg/system/refresh_1_line.svg")));
+    m_applyLayoutButton->setToolTip(QStringLiteral("保存所选形态并重启 Taskbar，新形态立即生效。"));
+    applyLayoutRow->addWidget(m_applyLayoutButton);
+    layoutGroupLayout->addLayout(applyLayoutRow);
+    rootLayout->addWidget(layoutGroup);
+    connect(m_layoutButtonGroup, &QButtonGroup::idClicked, this, &TaskbarSettingsDialog::refreshLayoutApplyButton);
+    connect(m_applyLayoutButton, &QPushButton::clicked, this, &TaskbarSettingsDialog::applyLayoutMode);
+    refreshLayoutApplyButton();
 
     QGroupBox* taskbarGroup = new QGroupBox(QStringLiteral("Taskbar"), this);
     QVBoxLayout* taskbarLayout = new QVBoxLayout(taskbarGroup);
@@ -301,5 +340,42 @@ void TaskbarSettingsDialog::restartTaskbar()
     // 防止用户重复点击产生多个新实例，并用文字反馈已开始执行重启。
     m_restartTaskbarButton->setEnabled(false);
     m_restartTaskbarButton->setText(QStringLiteral("正在重启..."));
+    QCoreApplication::quit();
+}
+
+void TaskbarSettingsDialog::refreshLayoutApplyButton()
+{
+    // 只有选中的形态与当前运行的形态不同，才需要保存并重启。
+    if (m_layoutButtonGroup == nullptr || m_applyLayoutButton == nullptr)
+    {
+        return;
+    }
+    const int checkedId = m_layoutButtonGroup->checkedId();
+    m_applyLayoutButton->setEnabled(checkedId != static_cast<int>(m_currentLayoutMode) && checkedId > 0);
+}
+
+void TaskbarSettingsDialog::applyLayoutMode()
+{
+    // selectedMode：单选按钮 id 还原出的形态；无效或未变化时直接返回。
+    TaskbarLayoutMode selectedMode = m_currentLayoutMode;
+    const int checkedId = m_layoutButtonGroup != nullptr ? m_layoutButtonGroup->checkedId() : -1;
+    if (checkedId <= 0
+        || !ks::taskbar_layout::ModeFromMessageValue(static_cast<unsigned long long>(checkedId), &selectedMode)
+        || selectedMode == m_currentLayoutMode)
+    {
+        return;
+    }
+
+    // 先保存形态，再启动等待本进程退出的接替实例；接替实例读取新形态。
+    TaskbarLayoutSettings::saveMode(selectedMode);
+    if (!TaskbarRestartCoordinator::scheduleAfterCurrentProcessExit())
+    {
+        m_applyLayoutButton->setToolTip(QStringLiteral("没能自动重启，新形态会在下次启动 Taskbar 时生效。"));
+        return;
+    }
+
+    // 防止重复点击，并提示正在重启。
+    m_applyLayoutButton->setEnabled(false);
+    m_applyLayoutButton->setText(QStringLiteral("正在重启..."));
     QCoreApplication::quit();
 }

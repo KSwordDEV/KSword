@@ -4,6 +4,7 @@
 #include "TaskbarEarthquakeClient.h"
 #include "TaskbarNotificationService.h"
 #include "TaskbarRestartCoordinator.h"
+#include "TaskbarLayoutSettings.h"
 #include "TaskbarSharedState.h"
 
 #include <QtWidgets/QApplication>
@@ -64,6 +65,11 @@ int main(int argc, char* argv[])
     // QApplication 管理所有 Taskbar 窗口、屏幕事件和共享状态对象生命周期。
     QApplication app(argc, argv);
 
+    // requestedLayoutMode：命令行 --layout 指定的形态；hasRequestedLayout 表示本次是否带了有效参数。
+    TaskbarLayoutMode requestedLayoutMode = TaskbarLayoutMode::Docked;
+    const bool hasRequestedLayout =
+        TaskbarLayoutSettings::requestedModeFromArguments(QCoreApplication::arguments(), &requestedLayoutMode);
+
     // PID 感知重启的接替实例必须在创建窗口、AppBar 和后台采样线程前等待旧进程退出。
     if (!TaskbarRestartCoordinator::waitForPredecessorIfRequested())
     {
@@ -71,11 +77,27 @@ int main(int argc, char* argv[])
     }
     // PID handoff must finish before claiming the singleton, otherwise settings
     // and display-change restarts would be rejected by their predecessor.
-    const HANDLE instanceHandle = ::CreateMutexExW(nullptr, L"Local\\KSword.Taskbar.Instance", 0, SYNCHRONIZE);
+    const HANDLE instanceHandle = ::CreateMutexExW(nullptr, ks::taskbar_layout::kInstanceMutexName, 0, SYNCHRONIZE);
     const DWORD instanceError = ::GetLastError();
     instanceGuard.reset(instanceHandle);
     if (!instanceHandle) return 2;
-    if (instanceError == ERROR_ALREADY_EXISTS) return 0;
+    if (instanceError == ERROR_ALREADY_EXISTS)
+    {
+        // Taskbar 已在运行：带 --layout 时把新形态转交给旧实例，由它保存并按新形态重启。
+        if (hasRequestedLayout)
+        {
+            TaskbarLayoutSettings::forwardModeToRunningInstance(requestedLayoutMode);
+        }
+        return 0;
+    }
+
+    // 本进程就是唯一实例：命令行指定的形态写入 Taskbar.ini，之后以配置文件为准。
+    if (hasRequestedLayout)
+    {
+        TaskbarLayoutSettings::saveMode(requestedLayoutMode);
+    }
+    // layoutMode：本次运行使用的形态，进程生命周期内不变。
+    const TaskbarLayoutMode layoutMode = TaskbarLayoutSettings::loadMode();
 
     // SOS 键盘钩子尽早启动：
     // - 独立高优先级线程安装 WH_KEYBOARD_LL；
@@ -96,15 +118,20 @@ int main(int argc, char* argv[])
     earthquakeClient.start();
     TaskbarNotificationService notificationService(&earthquakeClient, &app);
 
-    // 每个显示器创建一个完全相同的 Taskbar 窗口，并分别向系统申请顶部 AppBar 边缘。
+    // 常驻条与自动隐藏条：每个显示器一个窗口；浮窗：只在主屏建一个可拖动窗口。
     QVector<Taskbar*> windows;
-    const QList<QScreen*> screens = QGuiApplication::screens();
+    QList<QScreen*> screens = QGuiApplication::screens();
+    if (layoutMode == TaskbarLayoutMode::Floating)
+    {
+        screens = { QGuiApplication::primaryScreen() };
+    }
     windows.reserve(screens.size());
 
     for (QScreen* screen : screens) {
-        Taskbar* window = new Taskbar(screen, &sharedState, &notificationService);
+        Taskbar* window = new Taskbar(screen, &sharedState, &notificationService, layoutMode);
         windows.append(window);
-        window->show();
+        // 自动隐藏条首次不显示，鼠标停在屏幕顶端后才出现；其它形态立即显示。
+        window->startPresentation();
     }
 
     return app.exec();

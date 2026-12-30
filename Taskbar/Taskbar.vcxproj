@@ -128,6 +128,8 @@
     <ClCompile Include="TaskbarEarthquakeClient.cpp" />
     <ClCompile Include="TaskbarNotificationService.cpp" />
     <ClCompile Include="TaskbarRestartCoordinator.cpp" />
+    <ClCompile Include="TaskbarLayoutSettings.cpp" />
+    <ClCompile Include="TaskbarLayoutModes.cpp" />
     <ClCompile Include="TaskbarSettingsDialog.cpp" />
     <ClCompile Include="TaskbarPresentationEffects.cpp" />
     <ClCompile Include="SpectrumWidget.cpp">
@@ -160,6 +162,8 @@
     <ClInclude Include="PageOverviewWindow.h" />
     <ClInclude Include="PageOverviewBackdrop.h" />
     <ClInclude Include="..\shared\usermode\KswordPageNavigation.h" />
+    <ClInclude Include="..\shared\usermode\KswordTaskbarLayout.h" />
+    <ClInclude Include="TaskbarLayoutSettings.h" />
     <ClInclude Include="..\shared\rescue\SosHotkeyLauncher.h" />
     <ClInclude Include="..\shared\rescue\RescueDesktopHost.h" />
   </ItemGroup>
