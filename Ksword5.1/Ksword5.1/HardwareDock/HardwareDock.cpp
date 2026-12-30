@@ -2498,6 +2498,22 @@ namespace
         axisPointer->setGridLinePen(QPen(colorWithAlpha(accentColor, 46), 1.0));
     }
 
+    // systemPowerShellPath 作用：
+    // - 返回 Windows 自带 PowerShell 的绝对路径，System32 目录由系统接口取得；
+    // - 不按裸名查 PATH：KSword 通常以管理员运行，PATH 里若有普通用户可写的目录，
+    //   被放进去的同名 powershell.exe 会以管理员权限运行。
+    // 调用方式：无参数；返回完整路径字符串。
+    QString systemPowerShellPath()
+    {
+        // systemDirectory：接收 System32 目录；length：写入的字符数，0 或超长表示失败。
+        wchar_t systemDirectory[MAX_PATH] = {};
+        const UINT length = ::GetSystemDirectoryW(systemDirectory, MAX_PATH);
+        const QString directoryText = (length == 0 || length >= MAX_PATH)
+            ? QStringLiteral("C:\\Windows\\System32")
+            : QString::fromWCharArray(systemDirectory, static_cast<qsizetype>(length));
+        return directoryText + QStringLiteral("\\WindowsPowerShell\\v1.0\\powershell.exe");
+    }
+
     // queryPowerShellTextSync 作用：
     // - 在当前线程同步执行一条 PowerShell 脚本并返回文本结果；
     // - 仅在后台工作线程调用，避免阻塞 UI 线程。
@@ -2507,7 +2523,7 @@ namespace
     QString queryPowerShellTextSync(const QString& scriptText, const int timeoutMs)
     {
         QProcess process;
-        process.setProgram(QStringLiteral("powershell.exe"));
+        process.setProgram(systemPowerShellPath());
         process.setArguments({
             QStringLiteral("-NoProfile"),
             QStringLiteral("-ExecutionPolicy"),

@@ -23,7 +23,6 @@
 #include <string>
 #include <vector>
 
-#pragma comment(lib, "advapi32.lib")
 
 namespace ks
 {
@@ -122,68 +121,18 @@ namespace ks
                 return std::wstring(buffer, length);
             }
 
-            // ReplaceIgnoreCase：把 text 中所有 token（不区分大小写）替换为 value。
-            inline std::wstring ReplaceIgnoreCase(const std::wstring& text, const std::wstring& token, const std::wstring& value)
+            // SystemOnlyPath：只含 Windows 自带目录的固定 PATH，这些目录只有 SYSTEM、Administrators、TrustedInstaller 能写。
+            // 不沿用机器级 PATH：安装程序常把普通用户可写的目录（例如装在盘根的工具目录）加进去，
+            // 管理员进程按裸名启动 powershell.exe、cmd.exe 等时，就可能先命中这些目录里被放入的同名程序。
+            // 代价是计划任务、自启条目和注册助手启动的进程里，机器 PATH 中第三方工具按裸名找不到。
+            inline std::wstring SystemOnlyPath(const std::wstring& windowsDirectory)
             {
-                const std::wstring upperText = UpperText(text);
-                const std::wstring upperToken = UpperText(token);
-                std::wstring result;
-                std::size_t position = 0;
-                while (true)
-                {
-                    const std::size_t found = upperText.find(upperToken, position);
-                    if (found == std::wstring::npos)
-                    {
-                        result.append(text, position, std::wstring::npos);
-                        break;
-                    }
-                    result.append(text, position, found - position);
-                    result.append(value);
-                    position = found + token.size();
-                }
-                return result;
-            }
-
-            // MachinePath：读取机器级 PATH（不展开），只用可信的 Windows 目录替换 %SystemRoot%、%windir%、
-            // %SystemDrive%；仍含其它 %变量% 的条目丢弃，避免借用户可控的变量把路径引向别处。
-            // 读取失败时返回只含系统目录的最小 PATH。
-            inline std::wstring MachinePath(const std::wstring& windowsDirectory)
-            {
-                const std::wstring systemDrive = windowsDirectory.size() >= 2 ? windowsDirectory.substr(0, 2) : std::wstring(L"C:");
-                std::vector<wchar_t> buffer(32768, L'\0');
-                DWORD byteSize = static_cast<DWORD>(buffer.size() * sizeof(wchar_t));
-                const LSTATUS status = ::RegGetValueW(HKEY_LOCAL_MACHINE,
-                    L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", L"Path",
-                    RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, nullptr, buffer.data(), &byteSize);
-                if (status != ERROR_SUCCESS)
-                {
-                    return windowsDirectory + L"\\System32;" + windowsDirectory + L";" + windowsDirectory + L"\\System32\\Wbem";
-                }
-                const std::wstring rawPath(buffer.data());
-                std::wstring sanitizedPath;
-                std::size_t start = 0;
-                while (start <= rawPath.size())
-                {
-                    std::size_t end = rawPath.find(L';', start);
-                    if (end == std::wstring::npos)
-                    {
-                        end = rawPath.size();
-                    }
-                    std::wstring entry = rawPath.substr(start, end - start);
-                    entry = ReplaceIgnoreCase(entry, L"%SystemRoot%", windowsDirectory);
-                    entry = ReplaceIgnoreCase(entry, L"%windir%", windowsDirectory);
-                    entry = ReplaceIgnoreCase(entry, L"%SystemDrive%", systemDrive);
-                    if (!entry.empty() && entry.find(L'%') == std::wstring::npos)
-                    {
-                        if (!sanitizedPath.empty())
-                        {
-                            sanitizedPath.push_back(L';');
-                        }
-                        sanitizedPath.append(entry);
-                    }
-                    start = end + 1;
-                }
-                return sanitizedPath;
+                const std::wstring systemDirectory = windowsDirectory + L"\\System32";
+                return systemDirectory + L";"
+                    + windowsDirectory + L";"
+                    + systemDirectory + L"\\Wbem;"
+                    + systemDirectory + L"\\WindowsPowerShell\\v1.0;"
+                    + systemDirectory + L"\\OpenSSH";
             }
         }
 
@@ -237,9 +186,9 @@ namespace ks
             const std::wstring commandInterpreter = windowsDirectory + L"\\System32\\cmd.exe";
             detail::UpdateEnvironmentVariable(L"ComSpec", &commandInterpreter);
 
-            // 3) PATH 只保留机器级条目，去掉用户 PATH 里可能可写的目录。
-            const std::wstring machinePath = detail::MachinePath(windowsDirectory);
-            detail::UpdateEnvironmentVariable(L"PATH", &machinePath);
+            // 3) PATH 换成只含 Windows 自带目录的固定值，用户 PATH 与机器 PATH 里可能可写的目录都不再参与查找。
+            const std::wstring systemOnlyPath = detail::SystemOnlyPath(windowsDirectory);
+            detail::UpdateEnvironmentVariable(L"PATH", &systemOnlyPath);
 
             // 4) DLL 搜索顺序中去掉当前工作目录。
             ::SetDllDirectoryW(L"");
