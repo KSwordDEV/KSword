@@ -224,7 +224,7 @@ namespace ks
         // 调用方式：程序入口不直接调用，经 SanitizeLaunchEnvironment 判断后调用；单独公开是为了离线测试。
         inline void SanitizeProcessEnvironment()
         {
-            // 1) 删除不在 kKeptVariables 里的全部变量（kResetVariables 也先删除，下面再写入可信值）。
+            // 1) 删除不在 kKeptVariables 里的全部变量（系统路径类变量也先删除，下面再写入可信值）。
             //    名字以 '=' 开头的是系统记录各驱动器当前目录的内部项，保持不动。
             std::vector<std::wstring> namesToRemove;
             wchar_t* environmentBlock = ::GetEnvironmentStringsW();
