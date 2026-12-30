@@ -394,15 +394,17 @@ namespace ks::taskbar_companion
         const LayoutMode requestedMode = m_selectedMode;
         const bool switchingMode = isTaskbarRunning() && activeLayoutMode() != requestedMode;
         kLogEvent launchEvent;
-        const bool started = launchTaskbar(m_selectedMode);
+        const LaunchResult launchResult = launchTaskbar(m_selectedMode);
         info << launchEvent
             << ks::i18n::sourceText(QStringLiteral("[Taskbar 介绍] 启动 Taskbar：形态 %1，结果 %2"))
                 .arg(QString::fromLatin1(ks::taskbar_layout::ModeName(m_selectedMode)))
-                .arg(started ? 1 : 0).toStdString()
+                .arg(static_cast<int>(launchResult)).toStdString()
             << eol;
-        if (!started)
+        if (launchResult != LaunchResult::Started)
         {
-            m_stateLabel->setText(ks::i18n::sourceText(QStringLiteral("无法启动 Taskbar，请确认它位于主程序同目录。")));
+            m_stateLabel->setText(launchResult == LaunchResult::NormalLaunchUnavailable
+                ? ks::i18n::sourceText(QStringLiteral("KSword 正以管理员运行，无法以普通权限启动 Taskbar。请在资源管理器中打开 Taskbar.exe。"))
+                : ks::i18n::sourceText(QStringLiteral("无法启动 Taskbar，请确认它位于主程序同目录。")));
             ks::ui::ApplyStatusRole(m_stateLabel, ks::ui::StatusRole::Error);
             return;
         }

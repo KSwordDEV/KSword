@@ -85,6 +85,17 @@ int main(int argc, char* argv[])
     const HANDLE instanceHandle = ::CreateMutexExW(nullptr, ks::taskbar_layout::kInstanceMutexName, 0, SYNCHRONIZE);
     const DWORD instanceError = ::GetLastError();
     instanceGuard.reset(instanceHandle);
+    // 以管理员运行的 Taskbar 创建的互斥体不允许普通权限进程打开（ERROR_ACCESS_DENIED），这同样说明已有实例在运行。
+    // 主程序以管理员运行时会通过资源管理器以普通权限启动本程序，必须能把形态转交给这样的旧实例；
+    // 旧实例的窗口已用 ChangeWindowMessageFilterEx 放行形态消息。
+    if (!instanceHandle && instanceError == ERROR_ACCESS_DENIED)
+    {
+        if (hasRequestedLayout)
+        {
+            TaskbarLayoutSettings::forwardModeToRunningInstance(requestedLayoutMode);
+        }
+        return 0;
+    }
     if (!instanceHandle) return 2;
     if (instanceError == ERROR_ALREADY_EXISTS)
     {

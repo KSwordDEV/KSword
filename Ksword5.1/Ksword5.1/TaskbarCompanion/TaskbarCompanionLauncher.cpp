@@ -1,5 +1,6 @@
 #include "TaskbarCompanionLauncher.h"
 
+#include "AutostartComSupport.h"
 #include "../../../shared/usermode/KswordAutostart.h"
 #include "../../../shared/usermode/KswordPageNavigation.h"
 
@@ -10,7 +11,21 @@
 #include <QSettings>
 #include <QStringList>
 
+#include <string>
+
+// 包含顺序有要求：工程定义了 WIN32_LEAN_AND_MEAN，Windows.h 不会带进 shellapi.h；
+// shellapi.h 里的 ShellExecute 宏必须先于 ShlDisp.h 生效，IShellDispatch2::ShellExecute 的声明与调用才会一致展开。
 #include <Windows.h>
+#include <shellapi.h>
+#include <ShlObj.h>
+#include <ExDisp.h>
+#include <ShlDisp.h>
+#include <ShlGuid.h>
+#include <wrl/client.h>
+
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "oleaut32.lib")
+#pragma comment(lib, "uuid.lib")
 
 namespace ks::taskbar_companion
 {
@@ -48,6 +63,103 @@ namespace ks::taskbar_companion
             search->value = reinterpret_cast<INT_PTR>(property);
             search->found = true;
             return FALSE;
+        }
+
+        // currentProcessIsElevated：KSword 当前是否以管理员令牌运行。查询失败按已提权处理，走更保守的启动方式。
+        bool currentProcessIsElevated()
+        {
+            HANDLE processToken = nullptr;
+            if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &processToken) == FALSE)
+            {
+                return true;
+            }
+            TOKEN_ELEVATION elevation = {};
+            DWORD returnedLength = 0;
+            const BOOL queried = ::GetTokenInformation(processToken, TokenElevation, &elevation,
+                static_cast<DWORD>(sizeof(elevation)), &returnedLength);
+            ::CloseHandle(processToken);
+            return queried == FALSE || elevation.TokenIsElevated != 0;
+        }
+
+        // shellExecuteFromDesktop：请桌面所在的资源管理器进程代为启动程序。
+        // 新进程使用资源管理器的令牌（当前登录用户的普通权限）和它的环境，而不是 KSword 的管理员令牌。
+        // 依次取得：桌面窗口 → 顶层浏览器 → 当前视图 → 视图的自动化对象 → Shell.Application → ShellExecute。
+        // 任一步失败（例如资源管理器没有运行）返回 false。
+        bool shellExecuteFromDesktop(const QString& programPath, const QString& arguments, const QString& workingDirectory)
+        {
+            using Microsoft::WRL::ComPtr;
+            ks::autostart::com_support::ScopedComApartment apartment;
+
+            ComPtr<IShellWindows> shellWindows;
+            if (FAILED(::CoCreateInstance(__uuidof(ShellWindows), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&shellWindows))))
+            {
+                return false;
+            }
+            VARIANT desktopLocation;
+            ::VariantInit(&desktopLocation);
+            desktopLocation.vt = VT_I4;
+            desktopLocation.lVal = CSIDL_DESKTOP;
+            VARIANT emptyRoot;
+            ::VariantInit(&emptyRoot);
+            long desktopWindow = 0;
+            ComPtr<IDispatch> desktopDispatch;
+            const HRESULT findResult = shellWindows->FindWindowSW(&desktopLocation, &emptyRoot, SWC_DESKTOP,
+                &desktopWindow, SWFO_NEEDDISPATCH, &desktopDispatch);
+            if (findResult != S_OK || !desktopDispatch)
+            {
+                return false;
+            }
+
+            ComPtr<IServiceProvider> serviceProvider;
+            ComPtr<IShellBrowser> shellBrowser;
+            ComPtr<IShellView> shellView;
+            ComPtr<IDispatch> backgroundDispatch;
+            ComPtr<IShellFolderViewDual> folderView;
+            ComPtr<IDispatch> applicationDispatch;
+            ComPtr<IShellDispatch2> shellDispatch;
+            if (FAILED(desktopDispatch.As(&serviceProvider))
+                || FAILED(serviceProvider->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&shellBrowser)))
+                || FAILED(shellBrowser->QueryActiveShellView(&shellView))
+                || FAILED(shellView->GetItemObject(SVGIO_BACKGROUND, IID_PPV_ARGS(&backgroundDispatch)))
+                || FAILED(backgroundDispatch.As(&folderView))
+                || FAILED(folderView->get_Application(&applicationDispatch))
+                || !applicationDispatch
+                || FAILED(applicationDispatch.As(&shellDispatch)))
+            {
+                return false;
+            }
+
+            // 各字符串由 ScopedBstr 持有，VARIANT 只借用，不调用 VariantClear。
+            const std::wstring programText = programPath.toStdWString();
+            const std::wstring argumentText = arguments.toStdWString();
+            const std::wstring directoryText = workingDirectory.toStdWString();
+            const ks::autostart::com_support::ScopedBstr programBstr(programText.c_str());
+            const ks::autostart::com_support::ScopedBstr argumentBstr(argumentText.c_str());
+            const ks::autostart::com_support::ScopedBstr directoryBstr(directoryText.c_str());
+            const ks::autostart::com_support::ScopedBstr operationBstr(L"open");
+            if (programBstr.get() == nullptr || argumentBstr.get() == nullptr
+                || directoryBstr.get() == nullptr || operationBstr.get() == nullptr)
+            {
+                return false;
+            }
+            VARIANT argumentVariant;
+            ::VariantInit(&argumentVariant);
+            argumentVariant.vt = VT_BSTR;
+            argumentVariant.bstrVal = argumentBstr.get();
+            VARIANT directoryVariant;
+            ::VariantInit(&directoryVariant);
+            directoryVariant.vt = VT_BSTR;
+            directoryVariant.bstrVal = directoryBstr.get();
+            VARIANT operationVariant;
+            ::VariantInit(&operationVariant);
+            operationVariant.vt = VT_BSTR;
+            operationVariant.bstrVal = operationBstr.get();
+            VARIANT showVariant;
+            ::VariantInit(&showVariant);
+            showVariant.vt = VT_I4;
+            showVariant.lVal = SW_SHOWNORMAL;
+            return SUCCEEDED(shellDispatch->ShellExecute(programBstr.get(), argumentVariant, directoryVariant,
+                operationVariant, showVariant));
         }
     }
 
@@ -116,18 +228,30 @@ namespace ks::taskbar_companion
         return savedLayoutMode();
     }
 
-    bool launchTaskbar(const LayoutMode mode)
+    LaunchResult launchTaskbar(const LayoutMode mode)
     {
         // 参数只有形态名称；配置写入与运行中实例的切换都由 Taskbar 自己完成。
         const QString programPath = taskbarExecutablePath();
         if (!QFileInfo(programPath).isFile())
         {
-            return false;
+            return LaunchResult::ProgramMissing;
         }
-        const QStringList arguments{
-            QString::fromLatin1(layout::kLayoutArgument),
-            QString::fromLatin1(layout::ModeName(mode))
-        };
-        return QProcess::startDetached(programPath, arguments, QCoreApplication::applicationDirPath());
+        const QString workingDirectory = QDir::toNativeSeparators(QCoreApplication::applicationDirPath());
+        const QString layoutName = QString::fromLatin1(layout::ModeName(mode));
+
+        // KSword 以管理员运行：交给桌面外壳以普通权限启动，失败也不退回管理员启动。
+        if (currentProcessIsElevated())
+        {
+            const QString arguments = QString::fromLatin1(layout::kLayoutArgument) + QLatin1Char(' ') + layoutName;
+            return shellExecuteFromDesktop(programPath, arguments, workingDirectory)
+                ? LaunchResult::Started
+                : LaunchResult::NormalLaunchUnavailable;
+        }
+
+        // KSword 本身是普通权限：直接启动，权限与 KSword 相同。
+        const QStringList arguments{ QString::fromLatin1(layout::kLayoutArgument), layoutName };
+        return QProcess::startDetached(programPath, arguments, workingDirectory)
+            ? LaunchResult::Started
+            : LaunchResult::StartFailed;
     }
 }

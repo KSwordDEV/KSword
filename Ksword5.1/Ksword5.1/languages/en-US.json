@@ -11380,6 +11380,7 @@
     "新建注册表位置页": "New Registry Location Tab",
     "无法保存设置，请检查配置目录的写入权限。": "Unable to save settings. Check write permissions for the configuration directory.",
     "无法启动 Taskbar，请确认它位于主程序同目录。": "Unable to start Taskbar. Make sure it is beside the main program.",
+    "KSword 正以管理员运行，无法以普通权限启动 Taskbar。请在资源管理器中打开 Taskbar.exe。": "KSword is running as administrator and cannot start Taskbar with normal privileges. Open Taskbar.exe from File Explorer.",
     "%1（%2 已重新读取）": "%1 (re-read at %2)",
     "KSword 主程序": "KSword main program",
     "KSword 页面总览": "KSword page overview",
