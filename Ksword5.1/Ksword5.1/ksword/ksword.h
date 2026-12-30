@@ -40,3 +40,6 @@
 
 // 网络下载工具（Range分段计划、Range头、进度与速度计算）。
 #include "network/network_download_tools.h"
+
+// 持久化内容工具（KSword 自有持久化内容清单、只读检查、删除与退出时删除队列）。
+#include "persist/persist.h"

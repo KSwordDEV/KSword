@@ -28,6 +28,9 @@
         <file alias="log_export.svg">Resource/Icon/file/file_export_line.svg</file>
         <file alias="reg_import.svg">Resource/Icon/file/file_import_line.svg</file>
         <file alias="log_clear.svg">Resource/Icon/system/delete_2_line.svg</file>
+        <!-- 持久化内容管理：菜单项用扫帚，“退出时删除”用出口门 -->
+        <file alias="persist_manager.svg">Resource/Icon/system/broom_line.svg</file>
+        <file alias="persist_on_exit.svg">Resource/Icon/system/exit_door_line.svg</file>
         <file alias="log_copy.svg">Resource/Icon/file/copy_line.svg</file>
         <file alias="log_clipboard.svg">Resource/Icon/file/clipboard_line.svg</file>
         <file alias="clipboard_guard.svg">Resource/Icon/file/clipboard_fill.svg</file>

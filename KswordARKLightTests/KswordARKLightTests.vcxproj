@@ -120,6 +120,9 @@
     <ClCompile Include="MemoryKernelMutationTests.cpp" />
     <ClCompile Include="MemoryPatchByteStoreTests.cpp" />
     <ClCompile Include="LaunchEnvironmentGuardTests.cpp" />
+    <ClCompile Include="PersistCatalogTests.cpp" />
+    <ClCompile Include="..\Ksword5.1\Ksword5.1\ksword\persist\persist_catalog.cpp" />
+    <ClCompile Include="..\Ksword5.1\Ksword5.1\ksword\persist\persist_catalog_system.cpp" />
     <ClCompile Include="..\shared\evidence\memory_workbench\MemoryTargetTracker.cpp" />
     <ClCompile Include="..\shared\evidence\memory_workbench\MemoryChannelGate.cpp" />
     <ClCompile Include="..\shared\evidence\memory_workbench\MemoryWritePolicy.cpp" />
@@ -186,6 +189,8 @@
     <ClInclude Include="..\shared\evidence\ImageDiff.h" />
     <ClInclude Include="..\shared\evidence\HookPatchCompose.h" />
     <ClInclude Include="..\shared\evidence\ArkRiskScore.h" />
+    <ClInclude Include="..\Ksword5.1\Ksword5.1\ksword\persist\persist_types.h" />
+    <ClInclude Include="..\Ksword5.1\Ksword5.1\ksword\persist\persist_catalog.h" />
     <ClInclude Include="MemoryDiffOverlayTestSupport.h" />
     <ClInclude Include="MemoryAddressExprTestSupport.h" />
     <ClInclude Include="MemoryAddressBookTests.h" />

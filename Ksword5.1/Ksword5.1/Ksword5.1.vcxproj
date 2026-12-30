@@ -2203,6 +2203,23 @@
     <ClInclude Include="UI\TableActionProgress.h" />
     <ClInclude Include="MiscDock\ApplicationControlAsrCatalog.h" />
     <ClInclude Include="StartupDock\StartupEntryDetail.h" />
+    <ClInclude Include="UI\FeatureNavigatorMetrics.h" />
+    <ClInclude Include="UI\FeatureNavigatorMotion.h" />
+    <ClInclude Include="UI\FeatureNavigatorTrack.h" />
+    <ClInclude Include="UI\FeatureNavigatorGroupRow.h" />
+    <ClInclude Include="UI\FeatureNavigatorPageTree.h" />
+    <ClInclude Include="ksword\persist\persist.h" />
+    <ClInclude Include="ksword\persist\persist_types.h" />
+    <ClInclude Include="ksword\persist\persist_catalog.h" />
+    <ClInclude Include="ksword\persist\persist_locate.h" />
+    <ClInclude Include="ksword\persist\persist_probe.h" />
+    <ClInclude Include="ksword\persist\persist_scan.h" />
+    <ClInclude Include="ksword\persist\persist_remove.h" />
+    <ClInclude Include="ksword\persist\persist_exit_queue.h" />
+    <ClInclude Include="UI\PersistenceManagerPage.h" />
+    <ClInclude Include="UI\PersistenceManagerDialog.h" />
+    <ClInclude Include="UI\PersistenceManagerText.h" />
+    <ClInclude Include="UI\PersistenceManagerPageState.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp" />
@@ -2289,6 +2306,29 @@
     <ClCompile Include="ProcessDock\ProcessDock.ListDetail.cpp" />
     <ClCompile Include="StartupDock\StartupEntryDetail.cpp" />
     <ClCompile Include="StartupDock\StartupDock.DetailPane.cpp" />
+    <ClCompile Include="UI\FeatureNavigatorPersistence.cpp" />
+    <ClCompile Include="UI\FeatureNavigatorPresentation.cpp" />
+    <ClCompile Include="UI\FeatureNavigatorMotion.cpp" />
+    <ClCompile Include="UI\FeatureNavigatorContentInput.cpp" />
+    <ClCompile Include="UI\FeatureNavigatorContentPresentation.cpp" />
+    <ClCompile Include="UI\FeatureNavigatorTrack.cpp" />
+    <ClCompile Include="UI\FeatureNavigatorGroupRow.cpp" />
+    <ClCompile Include="UI\FeatureNavigatorPageTree.cpp" />
+    <ClCompile Include="ksword\persist\persist_catalog.cpp" />
+    <ClCompile Include="ksword\persist\persist_catalog_system.cpp" />
+    <ClCompile Include="ksword\persist\persist_locate.cpp" />
+    <ClCompile Include="ksword\persist\persist_probe.cpp" />
+    <ClCompile Include="ksword\persist\persist_probe_system.cpp" />
+    <ClCompile Include="ksword\persist\persist_validators.cpp" />
+    <ClCompile Include="ksword\persist\persist_scan.cpp" />
+    <ClCompile Include="ksword\persist\persist_remove.cpp" />
+    <ClCompile Include="ksword\persist\persist_exit_queue.cpp" />
+    <ClCompile Include="UI\PersistenceManagerDialog.cpp" />
+    <ClCompile Include="UI\PersistenceManagerPage.cpp" />
+    <ClCompile Include="UI\PersistenceManagerPage.Actions.cpp" />
+    <ClCompile Include="UI\PersistenceManagerText.cpp" />
+    <ClCompile Include="MainWindow.PersistenceManager.cpp" />
+    <ClCompile Include="UI\MouselessNavigationTutorial.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>

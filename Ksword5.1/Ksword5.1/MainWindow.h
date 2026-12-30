@@ -87,6 +87,7 @@ namespace ks::ui
     class NotificationCardManager;
     class ShortcutManagerDialog;
     class TaskManagerDialog;
+    class PersistenceManagerDialog; // 前置声明：持久化内容管理窗（工具菜单，紧挨后台任务）。
 }
 
 class QDialog;
@@ -520,6 +521,14 @@ private:
     QPointer<ks::ui::ShortcutManagerDialog> m_shortcutManagerWindow;
     QPointer<ks::ui::TaskManagerDialog> m_taskManagerWindow;
     void showShortcutManagerFromMenu(bool systemPage = false);
+    // m_persistenceManagerWindow：持久化内容管理窗；首次打开时创建，关闭只隐藏，随主窗口销毁。
+    QPointer<ks::ui::PersistenceManagerDialog> m_persistenceManagerWindow;
+    // showPersistenceManagerFromMenu 作用：创建或显示持久化内容管理窗并置前。
+    // 调用方式：工具菜单“持久化内容管理”触发；无传入传出。实现见 MainWindow.PersistenceManager.cpp。
+    void showPersistenceManagerFromMenu();
+    // openPersistenceOwner 作用：按清单给出的导航键打开负责该条目的页面。
+    // 传入 ownerKey："page:<dockKey>/<pageId>"、"settings"、"plugins"、"autostart"、"r0"；未知键忽略。
+    void openPersistenceOwner(const QString& ownerKey);
     // showLicenseFromMenu 作用：读取程序同目录 LICENSE 文件并展示许可证内容。
     void showLicenseFromMenu();
 

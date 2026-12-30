@@ -611,6 +611,8 @@ int wmain() {
     failures += RunMemwbIoByteStoreTests();
     failures += RunMemwbKernelMutationTests();
     failures += RunMemwbPatchStoreTests();
+    // 持久化内容管理器清单：删除白名单的静态不变式（纯数据，不碰文件系统与注册表）。
+    failures += RunPersistCatalogTests();
     // 管理员进程启动环境清理：放在最后，套件结束时恢复本进程环境。
     failures += RunLaunchEnvironmentGuardTests();
 

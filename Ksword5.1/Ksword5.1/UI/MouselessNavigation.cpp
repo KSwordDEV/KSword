@@ -5,6 +5,7 @@
 // Settings > Startup -> existing SecondaryPageLayout form; Welcome -> existing page root;
 // first activation / F1 / Welcome guide -> inline toolbar on the main workspace.
 // Navigation changes focus only; editing and business execution keep their own validation.
+// 教程面板相关成员函数（提示、打开、翻页、关闭、定位）在 MouselessNavigationTutorial.cpp。
 #include "./FlatButtonTheme.h"
 #include "./NavigationHighlight.h"
 #include "./FlowLayout.h"
@@ -284,6 +285,9 @@ ks::ui::MouselessNavigation::MouselessNavigation(QWidget* mainWindow, QWidget* t
 
 ks::ui::MouselessNavigation::~MouselessNavigation()
 {
+    // 第一步先清空外部回调：主窗口析构期间删除教程面板不能再触发链式引导调度或查询引导状态。
+    m_tutorialFinishedHandler = {};
+    m_tutorialStartBlocker = {};
     qApp->removeNativeEventFilter(this);
     qApp->removeEventFilter(this);
     disconnect(qApp, nullptr, this, nullptr);
@@ -305,7 +309,11 @@ void ks::ui::MouselessNavigation::setEnabled(bool enabled)
     qApp->setProperty(modeProperty, enabled);
     hideKeyTips();
     if (m_modeChanged) m_modeChanged(enabled);
-    if (!enabled && m_tutorial) closeTutorial();
+    // 教程开着时切换模式：面板保留（第 1 步就在练习这个手势），只记下“用户期间切换过”并提示怎么回来。
+    if (m_tutorial)
+    {
+        noteModeChangeDuringTutorial(enabled);
+    }
     if (!enabled) restoreFocusPolicies();
     if (auto* focus = QApplication::focusWidget()) focus->update();
     updateFocusFrame();
@@ -756,10 +764,13 @@ bool ks::ui::MouselessNavigation::eventFilter(QObject* object, QEvent* event)
         return false;
     }
     if (object == m_mainWindow && (type == QEvent::Show || type == QEvent::WindowActivate)) offerFirstTutorial();
+    // 教程面板在模式关闭时也可能保留，切换语言时照样刷新文字。
+    if (type == QEvent::LanguageChange && m_tutorial && object == m_tutorial && m_renderTutorial)
+    {
+        m_renderTutorial();
+    }
     if (!m_enabled) return false;
     if (type == QEvent::ApplicationActivate) updateFocusFrame();
-    if (type == QEvent::LanguageChange && m_tutorial && object == m_tutorial && m_renderTutorial)
-        m_renderTutorial();
     if (type == QEvent::MouseButtonPress || type == QEvent::WindowDeactivate) hideKeyTips();
     if (m_tipOverlay && object == m_tipOverlay->parentWidget() && type == QEvent::Resize) hideKeyTips();
     if (type != QEvent::KeyPress && type != QEvent::KeyRelease && type != QEvent::ShortcutOverride) return false;
@@ -859,192 +870,4 @@ bool ks::ui::MouselessNavigation::eventFilter(QObject* object, QEvent* event)
     if (menuKey && !nativePopup) return contextMenu(actionTarget);
     if (plain && !shift && !nativePopup) return activateControl(actionTarget, key);
     return false;
-}
-
-void ks::ui::MouselessNavigation::offerFirstTutorial()
-{
-    if (!m_enabled || m_tutorialOffered || m_firstTutorialQueued || !m_mainWindow || !m_mainWindow->isVisible()) return;
-    QSettings preferences(QStringLiteral("KSword"), QStringLiteral("KeyboardNavigation"));
-    if (preferences.value(QStringLiteral("tutorialVersion"), 0).toInt() >= 2) return;
-    m_firstTutorialQueued = true;
-    QTimer::singleShot(0, this, [this]() {
-        m_firstTutorialQueued = false;
-        if (!m_enabled || !m_mainWindow || !m_mainWindow->isVisible()) return;
-        showTutorial();
-    });
-}
-
-void ks::ui::MouselessNavigation::showTutorial()
-{
-    if (!m_mainWindow || !m_tutorialHost || !m_tutorialLayout || !m_workspace
-        || !m_mainWindow->isVisible() || QApplication::activeModalWidget()) return;
-    m_tutorialOffered = true;
-    setEnabled(true);
-    hideKeyTips();
-    if (m_tutorial) return;
-
-    m_tutorialReturnFocus = QApplication::focusWidget();
-    m_tutorialStep = 0;
-    // A normal child in the existing root layout: no new HWND, modal loop or fake practice UI.
-    auto* host = new QWidget(m_tutorialHost);
-    m_tutorial = host;
-    host->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
-    auto* envelope = new QVBoxLayout(host);
-    envelope->setContentsMargins(6, 6, 6, 6);
-    envelope->setSpacing(0);
-    auto* panel = new QWidget(host);
-    panel->setProperty(regionProperty, true);
-    panel->setProperty("ksword_keyboard_region_name", QStringLiteral("键盘引导"));
-    panel->setProperty("ksword_keyboard_region_order", 35);
-    StylePrimaryToolbar(panel);
-    QFont readable = panel->font();
-    if (readable.pixelSize() > 0) readable.setPixelSize(qMax(14, readable.pixelSize()));
-    else readable.setPointSizeF(qMax(10.0, readable.pointSizeF()));
-    panel->setFont(readable);
-    envelope->addWidget(panel);
-    auto* content = new QVBoxLayout(panel);
-    content->setContentsMargins(16, 10, 16, 10);
-    content->setSpacing(8);
-    auto* heading = new QLabel(panel);
-    auto* explanation = new QLabel(panel);
-    auto* hint = new QLabel(panel);
-    auto* status = new QLabel(panel);
-    m_tutorialStatus = status;
-    for (QLabel* label : {heading, explanation, hint, status})
-    {
-        label->setWordWrap(true);
-        label->setTextFormat(Qt::PlainText);
-        label->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-    }
-    StylePrimarySectionTitle(heading);
-    content->addWidget(heading);
-    content->addWidget(explanation);
-    auto* actions = new FlowLayout(nullptr, 0, 8, 8);
-    auto* previous = new QPushButton(panel);
-    auto* next = new QPushButton(panel);
-    auto* locate = new QPushButton(panel);
-    auto* close = new QPushButton(panel);
-    actions->addWidget(previous);
-    actions->addWidget(next);
-    actions->addWidget(locate);
-    actions->addWidget(close);
-    NormalizeToolbarLayout(actions);
-    ApplyFlatButtonTheme(next, FlatButtonTone::Accent, FlatButtonAppearance::Solid);
-    content->addLayout(actions);
-    content->addWidget(hint);
-    content->addWidget(status);
-    status->hide();
-
-    const QPointer<QWidget> alive(host);
-    m_renderTutorial = [this, alive, panel, heading, explanation, hint, previous, next, locate, close]() {
-        if (!alive) return;
-        const QStringList lessons{
-            text("1. 在当前页面开始\n引导就在主窗口中，下方是真实页面。焦点框标出现在接收按键的控件；阅读本步后可直接练习。按住 Ctrl 连按两次 Alt，或同时按 Ctrl、左 Alt 和右 Alt，均可进入或退出无鼠标模式。"),
-            text("2. Tab 逐个移动\nTab 访问下一个控件，Shift+Tab 返回上一个；走到分区末尾会自然进入下一区域，不会停在标签栏里循环。试着从输入框移动到按钮，再按 Shift+Tab 返回。导航只改变焦点，不会替你按下按钮。"),
-            text("3. F6 快速跨区\nF6 跳到下一个分区，Shift+F6 反向跳转；到达的整个分区会短暂高亮，控件焦点框继续保留。返回分区时尽量保留上次焦点。Alt 显示直达编号，输入完整编号即可跳转（包含前导零）；Esc 关闭编号。输入框里也能直接跳出去。"),
-            text("4. 切换主功能与页面\n先用 F6 或 Alt 编号到主功能导航、页面标签栏，再用左右方向键切换标签；竖排标签也支持上下方向键。选好页面后按 Tab 进入下一个控件。Ctrl+Tab / Ctrl+Shift+Tab 保留页面本来的页签切换行为。"),
-            text("5. 输入与按钮\n普通输入框直接打字；Enter 使用当前控件的默认动作，Space 勾选复选框，Alt+下方向键展开下拉框。可定位顶部“选项”，按 Enter 打开菜单，再按 Esc 返回。顶部搜索用 Ctrl+Alt+S 切范围 / CMD，加 Shift 反向；Tab 不切换搜索类型。"),
-            text("6. 选择、双击与右键菜单\n方向键只移动选择；Enter 执行当前项的默认动作，相当于该项的鼠标双击。例如进程列表中，Enter 展开 / 收起应用分组，选中真实进程则打开详情。Ctrl/Shift 多选保持不变，不需要另外按“双击键”。Shift+F10 或菜单键打开右键菜单，Esc 返回；练习时只打开和关闭菜单，不执行修改或删除。"),
-            text("7. 返回与完成\n迷失焦点时按 Ctrl+Alt+Home 回到当前窗口起点；菜单或对话框内先用 Esc 返回。主窗口按 F1 可再次查看引导。无鼠标模式下 Tab 用于焦点导航；需要 Tab 缩进时可临时退出模式。系统原生选择器及外部程序沿用自身键盘规则。完成后可收起引导继续使用。")
-        };
-        panel->setAccessibleName(text("键盘引导"));
-        heading->setText(text("无鼠标模式 · 第 %1 / 7 步").arg(m_tutorialStep + 1));
-        explanation->setText(lessons[m_tutorialStep]);
-        previous->setText(text("上一步"));
-        previous->setEnabled(m_tutorialStep > 0);
-        next->setText(m_tutorialStep == 6 ? text("完成教程") : text("下一步"));
-        locate->setText(text("定位练习位置"));
-        close->setText(text("稍后再学"));
-        hint->setText(text("F8 下一步 · Shift+F8 上一步 · 定位练习位置只移动焦点；当前页面和输入内容保留。"));
-    };
-    connect(previous, &QPushButton::clicked, this, [this]() { advanceTutorial(-1); });
-    connect(next, &QPushButton::clicked, this, [this]() { advanceTutorial(1); });
-    connect(locate, &QPushButton::clicked, this, &MouselessNavigation::locateTutorialTarget);
-    connect(close, &QPushButton::clicked, this, &MouselessNavigation::closeTutorial);
-    m_renderTutorial();
-    const int beforeWorkspace = m_tutorialLayout->indexOf(m_workspace);
-    m_tutorialLayout->insertWidget(beforeWorkspace >= 0 ? beforeWorkspace : 1, host, 0);
-    PrepareWidgetThemeBindingsForShow(host);
-    host->show();
-    // Keep the user's real page, caret, selection and focus; the tutorial does not activate a window.
-}
-
-void ks::ui::MouselessNavigation::advanceTutorial(int direction)
-{
-    if (!m_tutorial) return;
-    if (direction < 0 || m_tutorialStep < 6)
-    {
-        m_tutorialStep = std::clamp(m_tutorialStep + direction, 0, 6);
-        if (m_tutorialStatus) m_tutorialStatus->hide();
-        if (m_renderTutorial) m_renderTutorial();
-        return;
-    }
-    QSettings preferences(QStringLiteral("KSword"), QStringLiteral("KeyboardNavigation"));
-    preferences.setValue(QStringLiteral("tutorialVersion"), 2);
-    preferences.sync();
-    if (preferences.status() != QSettings::NoError)
-    {
-        if (m_tutorialStatus)
-        {
-            m_tutorialStatus->setText(text("无法保存教程完成状态；下次可能再次显示。可选择“稍后再学”收起引导。"));
-            m_tutorialStatus->show();
-        }
-        return;
-    }
-    closeTutorial();
-}
-
-void ks::ui::MouselessNavigation::closeTutorial()
-{
-    if (!m_tutorial) return;
-    hideKeyTips();
-    QWidget* focus = QApplication::focusWidget();
-    const bool returnToPage = focus && (focus == m_tutorial || m_tutorial->isAncestorOf(focus));
-    const QPointer<QWidget> previous = m_tutorialReturnFocus;
-    auto* host = m_tutorial.data();
-    m_tutorial.clear();
-    m_tutorialStatus.clear();
-    m_tutorialReturnFocus.clear();
-    m_renderTutorial = {};
-    host->hide();
-    host->deleteLater();
-    if (returnToPage)
-    {
-        if (!previous || !focusControl(previous)) recoverFocus();
-    }
-}
-
-void ks::ui::MouselessNavigation::locateTutorialTarget()
-{
-    if (!m_tutorial || !m_workspace || navigationWindow() != m_mainWindow) return;
-    const auto items = regions(m_mainWindow);
-    QPointer<QWidget> target;
-    for (const auto& region : items)
-    {
-        if (!region.anchor || m_tutorial->isAncestorOf(region.anchor)) continue;
-        for (const auto& control : region.controls)
-        {
-            if (!control) continue;
-            if ((m_tutorialStep == 0 || m_tutorialStep == 3 || m_tutorialStep == 6)
-                && qobject_cast<ads::CDockAreaTabBar*>(control)) target = control;
-            else if (m_tutorialStep == 1 && m_workspace->isAncestorOf(control)
-                && (qobject_cast<QLineEdit*>(control) || qobject_cast<QComboBox*>(control))) target = control;
-            else if (m_tutorialStep == 2 && control->property("ksword_mouseless_search_input").toBool()) target = control;
-            else if (m_tutorialStep == 4 && control->objectName() == QStringLiteral("ksOptionsMenuButton")) target = control;
-            else if (m_tutorialStep == 5 && qobject_cast<QAbstractItemView*>(control)) target = control;
-            if (target) break;
-        }
-        if (target) break;
-    }
-    if (!target && m_tutorialReturnFocus && m_tutorialReturnFocus->isVisible()) target = m_tutorialReturnFocus;
-    if (target && focusControl(target))
-    {
-        const int region = currentRegion(items, target);
-        if (region >= 0) highlightRegion(items[region].anchor);
-        if (m_tutorialStatus)
-        {
-            m_tutorialStatus->setText(text("焦点已移到真实页面。按本步提示操作，完成后按 F8 继续。"));
-            m_tutorialStatus->show();
-        }
-    }
 }

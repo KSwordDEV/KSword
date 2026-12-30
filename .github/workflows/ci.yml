@@ -95,7 +95,7 @@ jobs:
           common='(^tools/|^scripts/|^shared/|^third_party/|^\.deps/|^\.github/workflows/|^.*\.sln$|(^|/)(Directory\.Build\..*|.*\.props|.*\.targets)$)'
           usermode_re="^(TaskmgrHijack\.ps1$|Ksword5\.1/|Launcher/|Taskbar/|KswordHUD/|APIMonitor_x64/|KswordCLI/|KswordFsDecodeTests/|DwmZOrderAgent/)|$common"
           setup_re="^(TaskmgrHijack\.ps1$|KswordSetup/|Ksword5\.1/|Launcher/|Taskbar/|KswordHUD/|APIMonitor_x64/|KswordCLI/|KswordARKDriver/|KswordARKLight/|DwmZOrderAgent/)|$common"
-          arklight_re="^(KswordARKLight/|KswordARKLightTests/|KswordARKDriver/|Ksword5\.1/Ksword5\.1/(ArkDriverClient/|Resource/)|shared/driver/|scripts/Sign-KswordArkDriverVariant\.ps1)|$common"
+          arklight_re="^(KswordARKLight/|KswordARKLightTests/|KswordARKDriver/|Ksword5\.1/Ksword5\.1/(ArkDriverClient/|Resource/|ksword/persist/)|shared/driver/|scripts/Sign-KswordArkDriverVariant\.ps1)|$common"
           ce_plugin_re="^(CheatEnginePlugin/|DebuggerBackend/|Ksword5\.1/Ksword5\.1/(ArkDriverClient/|ksword/string/)|shared/driver/)|$common"
           ce_launcher_re="^(CheatEngineExecutablePlugin/|Ksword5\.1/Ksword5\.1/(ArkDriverClient/|ksword/string/))|$common"
           x96dbg_re="^(TitanEnginePlugin/|X96dbgExecutablePlugin/|X96dbgIntegration/|DebuggerBackend/|Ksword5\.1/Ksword5\.1/(ArkDriverClient/|ksword/string/))|$common"

@@ -67,6 +67,7 @@ int RunNumericTextParseTests();   // 数值文本解析（shared/evidence，地�
 int RunMemoryTamperCrossViewTests(); // 内存内容交叉视图（shared/evidence，多读取路径互比）
 int RunDmaProcessOpPlanTests();      // DMA 进程操作计划（shared/evidence，空隙/备份/读回校验）
 int RunArkRiskScoreTests();          // ARK 风险评分与判定（shared/evidence，首页与风险中心共用的计分、判定、筛选、合并规则）
+int RunPersistCatalogTests();        // 持久化内容管理器清单（ksword/persist，ID 一一对应、不含根位置、共享只看、大体积不进退出队列）
 
 // 内存工作台逻辑层（shared/evidence/memory_workbench，Qt-free、Win32-free）。
 // 套件名统一前缀 "MEMWB "，避免与 KswordARKLight 自己的 "M memory evidence" 撞名。

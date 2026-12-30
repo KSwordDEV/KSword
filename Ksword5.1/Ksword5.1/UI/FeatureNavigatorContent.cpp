@@ -1,30 +1,29 @@
 #include "FeatureNavigatorContent.h"
 
-#include "FeatureNavigatorEntryButton.h"
-#include "FlatButtonTheme.h"
-#include "MainSurfaceStyle.h"
-#include "PageControlStyle.h"
-#include "PrimaryPageStyle.h"
-#include "TermGlossary.h"
-#include "ThemeAccentIcon.h"
-#include "ThemeBinding.h"
-#include "ThemeStatusRole.h"
-#include "../Internationalization/LanguageManager.h"
-#include "../theme.h"
+// ============================================================
+// FeatureNavigatorContent.cpp
+// 作用：功能目录统一本体的构造、数据模型、分区与条目、快照应用、筛选与折叠。
+// 键盘、行安装、分区定位与折叠状态读写见 FeatureNavigatorContentInput.cpp；
+// 表头控件与布局、过渡、提示、轨道同步与滚动目标见 FeatureNavigatorContentPresentation.cpp。
+// ============================================================
 
+#include "FeatureNavigatorEntryButton.h"
+#include "FeatureNavigatorGroupRow.h"
+#include "FeatureNavigatorMetrics.h"
+#include "FeatureNavigatorMotion.h"
+#include "FeatureNavigatorPageTree.h"
+#include "FeatureNavigatorTrack.h"
+#include "TermGlossary.h"
+#include "ThemeBinding.h"
+#include "../Internationalization/LanguageManager.h"
+
+#include <QAbstractButton>
 #include <QEvent>
 #include <QHash>
-#include <QHBoxLayout>
-#include <QIcon>
-#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QScrollArea>
-#include <QScrollBar>
-#include <QSignalBlocker>
-#include <QTimer>
 #include <QToolButton>
-#include <QVBoxLayout>
 
 #include <algorithm>
 
@@ -32,26 +31,8 @@ namespace ks::ui
 {
     namespace
     {
-        // kSectionProperty 作用：分区标题标签上记录分区编号，点击标题即可折叠。
-        constexpr auto kSectionProperty = "ksword_feature_navigator_section";
-
-        // readablePanelText 作用：让文字在侧栏底面上保持可读（透明模式按黑/白两种衬底同时校准）。
-        // 入参 preferred：期望文字色；widget：所在控件（判断主窗口背景模式）。
-        QColor readablePanelText(const QColor& preferred, const QWidget* widget)
-        {
-            const MainSurfaceColors surfaces = MainWindowSurfaceColors();
-            if (UsesTransparentMainSurface(widget))
-            {
-                const int alpha = MainDataSurfaceAlpha();
-                const QColor backgrounds[] = {
-                    KswordTheme::BlendColors(surfaces.content, QColor(Qt::black), 255 - alpha),
-                    KswordTheme::BlendColors(surfaces.content, QColor(Qt::white), 255 - alpha)};
-                return KswordTheme::EnsureTextContrastForBackgrounds(preferred, backgrounds, 2, 4.5);
-            }
-            return KswordTheme::EnsureTextContrast(preferred, surfaces.content, 4.5);
-        }
-
-        // tagsForFlags 作用：把目录标签位转换成带语义的文字标签（当前语言）。
+        // tagsForFlags 作用：把目录标签位转换成带语义的文字标签（当前语言）；是否绘制由行控件按语义决定。
+        // 入参 flags：FeatureFlag 组合；返回：高危、实验、需驱动按此顺序的标签。
         QVector<FeatureNavigatorEntryButton::Tag> tagsForFlags(const unsigned flags)
         {
             QVector<FeatureNavigatorEntryButton::Tag> tags;
@@ -73,116 +54,616 @@ namespace ks::ui
             return tags;
         }
 
-        // configureIconButton 作用：标题行/分区箭头的纯图标按钮统一接入共享主题、单色图标与紧凑尺寸。
-        // 入参 button：目标按钮；appearance：共享外观（可选中的用 Navigation）；iconPath：qrc 图标路径。
-        void configureIconButton(QToolButton* button, const FlatButtonAppearance appearance, const QString& iconPath)
+        // pageRecordCount 作用：快照里真实页面（非 Dock 根）的数量，作为“全部页面”的计数。
+        int pageRecordCount(const QVector<FeatureCatalogPageRecord>& records)
         {
-            ApplyFlatButtonTheme(button, FlatButtonTone::Neutral, appearance);
-            SetThemeButtonIcon(button, QIcon(iconPath));
-            KswordTheme::ApplyCompactIconButtonMetrics(button);
-            button->setAutoRaise(true);
+            int count = 0;   // count：页面数。
+            for (const FeatureCatalogPageRecord& record : records)
+            {
+                if (!record.pageId.isEmpty())
+                {
+                    ++count;
+                }
+            }
+            return count;
         }
     }
 
     FeatureNavigatorContent::FeatureNavigatorContent(QWidget* parent)
         : QWidget(parent)
     {
-        // 内容区自身不铺底，底板由宿主（固定面板/浮层）绘制。
+        // ---- 本体自身不铺底，色带由宿主绘制 ----
         setObjectName(QStringLiteral("ksFeatureNavigatorContent"));
         setAttribute(Qt::WA_StyledBackground, false);
         setAutoFillBackground(false);
         // 本子树全部文字由 retranslate 明确刷新，语言管理器的兼容扫描在此停止。
         ks::i18n::LanguageManager::instance().setRuntimeTranslationManaged(this, true);
-        m_pendingCollapsedKeys = QStringList{
-            sectionKeyText(kGlossarySectionKey), sectionKeyText(kAllPagesSectionKey)};
+        m_pendingCollapsedKeys = QStringList{sectionKeyText(kGlossarySectionKey), sectionKeyText(kAllPagesSectionKey)};
 
-        QVBoxLayout* rootLayout = new QVBoxLayout(this);
-        rootLayout->setContentsMargins(8, 8, 8, 8);
-        rootLayout->setSpacing(8);
+        // ---- 表头、滚动区与轨道 ----
+        createHeaderControls();
 
-        // ---- 标题行：面板标题 + 固定开关 + 浮层关闭 ----
-        QHBoxLayout* headerLayout = new QHBoxLayout();
-        headerLayout->setContentsMargins(4, 0, 0, 0);
-        headerLayout->setSpacing(4);
-        m_titleLabel = new QLabel(this);
-        // 标题不参与最小宽度计算，窄面板里也不会把内容区撑宽。
-        m_titleLabel->setMinimumWidth(0);
-        m_titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        const QPointer<QLabel> titleGuard(m_titleLabel);
-        BindWidgetTheme(m_titleLabel, [titleGuard]()
+        // ---- 全部页面树：行父控件为轨道，三个回调接回本体 ----
+        m_pageTree = std::make_unique<FeatureNavigatorPageTree>(m_track);
+        m_pageTree->setPageHandler([this](const QString& dockKey, const QString& pageId)
         {
-            if (titleGuard)
-            {
-                const QColor text = readablePanelText(KswordTheme::TextPrimaryColor(), titleGuard);
-                const QString style = QStringLiteral("QLabel{background:transparent;color:%1;font-weight:600;}")
-                    .arg(text.name());
-                if (titleGuard->styleSheet() != style)
-                {
-                    titleGuard->setStyleSheet(style);
-                }
-            }
+            handlePageTreePage(dockKey, pageId);
         });
-        m_pinButton = new QToolButton(this);
-        m_pinButton->setCheckable(true);
-        configureIconButton(m_pinButton, FlatButtonAppearance::Navigation, QStringLiteral(":/Icon/titlebar_pin_line.svg"));
-        m_pinButton->installEventFilter(this);
-        m_closeButton = new QToolButton(this);
-        configureIconButton(m_closeButton, FlatButtonAppearance::Flat, QStringLiteral(":/Icon/log_cancel_track.svg"));
-        m_closeButton->installEventFilter(this);
-        m_closeButton->hide();
-        headerLayout->addWidget(m_titleLabel, 1);
-        headerLayout->addWidget(m_pinButton);
-        headerLayout->addWidget(m_closeButton);
-        rootLayout->addLayout(headerLayout);
+        m_pageTree->setDockToggleHandler([this](const int dockIndex, const bool expanded)
+        {
+            handleDockToggled(dockIndex, expanded);
+        });
+        m_pageTree->setRowInstaller([this](QAbstractButton* row)
+        {
+            installRow(row);
+        });
 
-        // ---- 筛选框：共享搜索外观，占位提示先设好，避免被通用“搜索”覆盖 ----
-        m_filterEdit = new QLineEdit(this);
-        m_filterEdit->setObjectName(QStringLiteral("ksFeatureNavigatorFilter"));
-        m_filterEdit->setPlaceholderText(ks::i18n::sourceText(QStringLiteral("筛选功能、页面或术语")));
-        StyleSearchField(m_filterEdit);
-        m_filterEdit->installEventFilter(this);
-        rootLayout->addWidget(m_filterEdit);
+        // ---- 10 个分组行：8 个目录分组 + 术语 + 全部页面（窄栏图标需要，构造期就建）----
+        for (int group = 0; group < static_cast<int>(FeatureGroup::Count); ++group)
+        {
+            createSection(group);
+        }
+        createSection(kGlossarySectionKey);
+        createSection(kAllPagesSectionKey);
 
-        // ---- 目录正文：唯一的纵向滚动区，背景透明，露出宿主底板 ----
-        m_scrollArea = new QScrollArea(this);
-        m_scrollArea->setWidgetResizable(true);
-        m_scrollArea->setFrameShape(QFrame::NoFrame);
-        m_scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        m_scrollArea->setStyleSheet(QStringLiteral(
-            "QScrollArea{background:transparent;border:0;}"
-            "QWidget#qt_scrollarea_viewport{background:transparent;}"));
-        m_scrollArea->viewport()->setAutoFillBackground(false);
-        m_scrollBody = new QWidget();
-        m_scrollLayout = new QVBoxLayout(m_scrollBody);
-        m_scrollLayout->setContentsMargins(0, 0, 0, 0);
-        m_scrollLayout->setSpacing(12);
-        m_scrollArea->setWidget(m_scrollBody);
-        // setWidget 会把正文设为自动铺底，这里还原为透明。
-        m_scrollBody->setAutoFillBackground(false);
-        rootLayout->addWidget(m_scrollArea, 1);
+        // ---- 初始折叠状态与静态计数（收到快照前按“全部可用”估计）----
+        for (Section& section : m_sections)
+        {
+            section.collapsed = m_pendingCollapsedKeys.contains(sectionKeyText(section.key));
+        }
+        for (const FeatureEntry& entry : FeatureCatalogEntries())
+        {
+            const int index = sectionIndexForKey(static_cast<int>(entry.group));
+            if (index >= 0)
+            {
+                ++m_sections[index].availableCount;
+            }
+        }
+        const int glossaryIndex = sectionIndexForKey(kGlossarySectionKey);
+        if (glossaryIndex >= 0)
+        {
+            m_sections[glossaryIndex].availableCount = static_cast<int>(TermGlossaryEntries().size());
+        }
 
-        // ---- 信号：筛选即时生效；固定/关闭交给外层处理 ----
-        connect(m_filterEdit, &QLineEdit::textChanged, this,
-            [this]()
-            {
-                applyFilter();
-            });
-        connect(m_pinButton, &QToolButton::clicked, this,
-            [this](const bool checked)
-            {
-                emit pinToggled(checked);
-            });
-        connect(m_closeButton, &QToolButton::clicked, this,
-            [this]()
-            {
-                emit closeRequested();
-            });
+        // ---- 文字落定并完成第一次轨道布局 ----
         retranslate();
     }
+
+    FeatureNavigatorContent::~FeatureNavigatorContent() = default;
 
     bool FeatureNavigatorContent::isBuilt() const
     {
         return m_built;
+    }
+
+    void FeatureNavigatorContent::ensureBuilt()
+    {
+        // 重复调用直接返回；构建同步完成。
+        if (m_built)
+        {
+            return;
+        }
+        m_built = true;
+
+        // ---- 精选条目与术语（全部页面行等分区展开时再建）----
+        buildCatalogEntries();
+        buildGlossaryEntries();
+
+        // ---- 折叠通道按分区逻辑状态落定（构建前的折叠状态已记在分区上），再刷新文字与快照 ----
+        for (const Section& section : m_sections)
+        {
+            if (m_motion)
+            {
+                m_motion->setGroup(section.key, section.collapsed ? 0.0 : 1.0);
+            }
+        }
+        retranslate();
+        if (m_hasRecords)
+        {
+            const QVector<FeatureCatalogPageRecord> records = m_records;   // records：拷贝，避免自赋值。
+            applyPageRecords(records);
+        }
+        refreshChildHeights();
+        syncTrackSections();
+        relayoutTrack();
+
+        // ---- 可见时准备首帧主题，避免先闪旧样式 ----
+        if (isVisible())
+        {
+            PrepareWidgetThemeBindingsForShow(this);
+        }
+    }
+
+    void FeatureNavigatorContent::applyPageRecords(const QVector<FeatureCatalogPageRecord>& records)
+    {
+        // ---- 保存快照；全部页面树等需要时再同步 ----
+        m_records = records;
+        m_hasRecords = true;
+        m_pageTreeStale = true;
+
+        // ---- 已构建：精选页面条目查不到即隐藏（不留死链接），不可用即禁用 ----
+        if (m_built)
+        {
+            QHash<QString, int> pageIndex;   // pageIndex：页面键 → 快照下标。
+            for (int index = 0; index < m_records.size(); ++index)
+            {
+                pageIndex.insert(FeatureCatalogPageKey(m_records[index].dockKey, m_records[index].pageId), index);
+            }
+            for (EntryItem& item : m_entries)
+            {
+                if (!item.button || item.catalogIndex < 0 || item.menuEntry)
+                {
+                    continue;
+                }
+                const auto found = pageIndex.constFind(FeatureCatalogPageKey(item.dockKey, item.pageId));
+                item.available = found != pageIndex.cend();
+                const FeatureCatalogPageRecord* record = item.available ? &m_records[found.value()] : nullptr;
+                item.pathText = record != nullptr ? record->pathText : QString();
+                item.button->setEnabled(record != nullptr && record->enabled);
+            }
+        }
+
+        // ---- 当前分组（窄栏高亮，未构建时也执行）与条目当前页 ----
+        updateCurrentSections();
+
+        // ---- 已构建：刷新条目提示（含“当前不可用”）；全部页面展开过时同步树 ----
+        if (m_built)
+        {
+            for (EntryItem& item : m_entries)
+            {
+                if (item.catalogIndex >= 0)
+                {
+                    refreshEntryTexts(item);
+                }
+            }
+            const int allPagesIndex = sectionIndexForKey(kAllPagesSectionKey);
+            if (m_pageTree && allPagesIndex >= 0
+                && (!m_sections[allPagesIndex].collapsed || m_pageTree->areDockNodesBuilt()))
+            {
+                ensurePageTreeReady();
+            }
+        }
+        applyFilter();
+    }
+
+    int FeatureNavigatorContent::createSection(const int key)
+    {
+        // ---- 分组行：图标、名称由 refreshSectionTexts 刷新；点击路由到 handleGroupRowClicked ----
+        Section section;
+        section.key = key;
+        auto* header = new FeatureNavigatorGroupRow(m_track, FeatureNavigatorGroupRow::Kind::Section, key);
+        header->setIconPath(sectionIconPath(key));
+        header->setTitle(sectionTitleText(key));
+        installRow(header);
+        connect(header, &QAbstractButton::clicked, this, [this, key]()
+        {
+            handleGroupRowClicked(key);
+        });
+        section.header = header;
+        m_sections.append(section);
+        return static_cast<int>(m_sections.size()) - 1;
+    }
+
+    int FeatureNavigatorContent::createEntry(const int sectionIndex, const bool termEntry)
+    {
+        // ---- 条目/术语行：父控件为轨道，显隐与位置由轨道决定；点击按按钮反查登记项 ----
+        auto* button = new FeatureNavigatorEntryButton(m_track, termEntry
+            ? FeatureNavigatorEntryButton::Kind::Term
+            : FeatureNavigatorEntryButton::Kind::Entry);
+        button->setTextX(navmetrics::kChildTextInset);
+        installRow(button);
+        connect(button, &QToolButton::clicked, this, [this, button]()
+        {
+            activateEntry(button);
+        });
+
+        // ---- 登记到条目表与所属分区 ----
+        EntryItem item;
+        item.button = button;
+        item.sectionIndex = sectionIndex;
+        m_entries.append(item);
+        const int entryIndex = static_cast<int>(m_entries.size()) - 1;
+        m_sections[sectionIndex].entryIndices.append(entryIndex);
+        return entryIndex;
+    }
+
+    void FeatureNavigatorContent::buildCatalogEntries()
+    {
+        // 每组一个分区，条目顺序沿用精选表；“实验室”分组内不画“实验”标签。
+        const QVector<FeatureEntry>& catalog = FeatureCatalogEntries();
+        for (int catalogIndex = 0; catalogIndex < catalog.size(); ++catalogIndex)
+        {
+            const FeatureEntry& entry = catalog[catalogIndex];
+            const int sectionIndex = sectionIndexForKey(static_cast<int>(entry.group));
+            if (sectionIndex < 0)
+            {
+                continue;
+            }
+            const int entryIndex = createEntry(sectionIndex, false);
+            EntryItem& item = m_entries[entryIndex];
+            item.catalogIndex = catalogIndex;
+            item.dockKey = QString::fromLatin1(entry.dockKey);
+            item.pageId = QString::fromLatin1(entry.pageId);
+            item.menuEntry = item.dockKey.isEmpty();
+            item.available = true;
+            item.button->setExperimentalTagDrawn(entry.group != FeatureGroup::Lab);
+        }
+    }
+
+    void FeatureNavigatorContent::buildGlossaryEntries()
+    {
+        // 术语：一句话释义；没有相关页面的术语行禁用。
+        const int sectionIndex = sectionIndexForKey(kGlossarySectionKey);
+        if (sectionIndex < 0)
+        {
+            return;
+        }
+        const QVector<TermGlossaryEntry>& glossary = TermGlossaryEntries();
+        for (int glossaryIndex = 0; glossaryIndex < glossary.size(); ++glossaryIndex)
+        {
+            const int entryIndex = createEntry(sectionIndex, true);
+            EntryItem& item = m_entries[entryIndex];
+            item.glossaryIndex = glossaryIndex;
+            item.dockKey = QString::fromLatin1(glossary[glossaryIndex].dockKey);
+            item.pageId = QString::fromLatin1(glossary[glossaryIndex].pageId);
+            item.available = true;
+            item.button->setEnabled(!item.dockKey.isEmpty());
+        }
+    }
+
+    void FeatureNavigatorContent::refreshEntryTexts(EntryItem& item)
+    {
+        if (!item.button)
+        {
+            return;
+        }
+        // ---- 精选条目：短名 + 标签；说明不常驻，放进悬停提示与无障碍描述 ----
+        if (item.catalogIndex >= 0)
+        {
+            const FeatureEntry& entry = FeatureCatalogEntries()[item.catalogIndex];
+            const QString title = FeatureEntryTitle(entry);       // title：短名。
+            const QString summary = FeatureEntrySummary(entry);   // summary：一句话用途。
+            const QString tagText = FeatureEntryTagText(entry);   // tagText：“高危 · 需驱动”等完整标签。
+            item.button->setEntryText(title, tagsForFlags(entry.flags), summary);
+
+            // 提示：路径（或菜单定位说明）/ 说明 / 标签 / 当前不可用。
+            QStringList toolTipLines;
+            toolTipLines << (item.menuEntry
+                ? ks::i18n::sourceText(QStringLiteral("在标题栏菜单中定位该项"))
+                : item.pathText);
+            toolTipLines << summary << tagText;
+            if (!item.button->isEnabled())
+            {
+                toolTipLines << ks::i18n::sourceText(QStringLiteral("当前不可用"));
+            }
+            toolTipLines.removeAll(QString());
+            item.button->setToolTip(toolTipLines.join(QLatin1Char('\n')));
+
+            // 筛选文本：短名、别名、用途、路径、标签与分组名，统一转小写。
+            QStringList haystackParts;
+            haystackParts << title;
+            haystackParts << QString::fromUtf8(entry.aliases).split(QLatin1Char('|'), Qt::SkipEmptyParts);
+            haystackParts << summary << item.pathText << tagText << FeatureGroupTitle(entry.group);
+            item.haystack = haystackParts.join(QLatin1Char(' ')).toLower();
+            return;
+        }
+
+        // ---- 术语：术语原文 + 当前语言释义（释义本身就是内容，常驻显示）----
+        if (item.glossaryIndex >= 0)
+        {
+            const TermGlossaryEntry& term = TermGlossaryEntries()[item.glossaryIndex];
+            const QString termText = QString::fromUtf8(term.term);       // termText：术语原文。
+            const QString definition = TermDefinitionText(term);         // definition：当前语言释义。
+            item.button->setEntryText(termText, {}, definition);
+            item.button->setToolTip(definition);
+            item.haystack = (termText + QLatin1Char(' ') + definition).toLower();
+        }
+    }
+
+    void FeatureNavigatorContent::refreshSectionTexts(Section& section)
+    {
+        FeatureNavigatorGroupRow* header = section.header;
+        if (header == nullptr)
+        {
+            return;
+        }
+        // ---- 名称与面板提示（窄栏提示 = 名称，由分组行按呈现切换）----
+        header->setTitle(sectionTitleText(section.key));
+        header->setPanelToolTip(section.key == kAllPagesSectionKey
+            ? ks::i18n::sourceText(QStringLiteral("按 Dock 分层列出全部已登记页面"))
+            : ks::i18n::sourceText(QStringLiteral("展开或收起此分组")));
+
+        // ---- 计数：折叠时显示可用数；筛选时显示命中数；展开且不筛选时不显示 ----
+        const bool filtering = isFilterActive();   // filtering：筛选是否生效（静止窄栏不生效）。
+        const bool participates = section.key != kAllPagesSectionKey || !section.collapsed;
+        const int count = filtering ? section.visibleCount : section.availableCount;
+        const bool countVisible = filtering ? participates && section.visibleCount > 0 : section.collapsed;
+        header->setCount(count, countVisible);
+        header->setAccessibleDescription(ks::i18n::sourceText(QStringLiteral("%1 项")).arg(count));
+    }
+
+    void FeatureNavigatorContent::updateCurrentSections()
+    {
+        // ---- 页面键 → 快照下标 ----
+        QHash<QString, int> pageIndex;   // pageIndex：页面键 → 快照下标。
+        for (int index = 0; index < m_records.size(); ++index)
+        {
+            pageIndex.insert(FeatureCatalogPageKey(m_records[index].dockKey, m_records[index].pageId), index);
+        }
+
+        // ---- 清零；未构建时可用数也按快照重算（窄栏决定显示哪些分组）----
+        for (Section& section : m_sections)
+        {
+            section.containsCurrent = false;
+            if (!m_built && section.key < static_cast<int>(FeatureGroup::Count))
+            {
+                section.availableCount = 0;
+            }
+        }
+
+        // ---- 精选表：含当前页的分组；菜单项总是可用 ----
+        bool anyGroupCurrent = false;   // anyGroupCurrent：是否有精选分组含当前页。
+        for (const FeatureEntry& entry : FeatureCatalogEntries())
+        {
+            const int sectionIndex = sectionIndexForKey(static_cast<int>(entry.group));
+            if (sectionIndex < 0)
+            {
+                continue;
+            }
+            Section& section = m_sections[sectionIndex];
+            if (entry.dockKey == nullptr || entry.dockKey[0] == '\0')
+            {
+                section.availableCount += m_built ? 0 : 1;
+                continue;
+            }
+            const auto found = pageIndex.constFind(FeatureCatalogPageKey(
+                QString::fromLatin1(entry.dockKey), QString::fromLatin1(entry.pageId)));
+            if (found == pageIndex.cend())
+            {
+                continue;
+            }
+            section.availableCount += m_built ? 0 : 1;
+            if (m_records[found.value()].current)
+            {
+                section.containsCurrent = true;
+                anyGroupCurrent = true;
+            }
+        }
+
+        // ---- 已构建：条目当前页（引导线强调段 + 选中态）----
+        if (m_built)
+        {
+            for (EntryItem& item : m_entries)
+            {
+                if (!item.button || item.catalogIndex < 0 || item.menuEntry)
+                {
+                    continue;
+                }
+                const auto found = pageIndex.constFind(FeatureCatalogPageKey(item.dockKey, item.pageId));
+                item.current = found != pageIndex.cend() && m_records[found.value()].current;
+                item.button->setChecked(item.current);
+            }
+        }
+
+        // ---- 全部页面：只在当前页不属于任何精选分组时标出，避免与分组同时高亮 ----
+        const int allPagesIndex = sectionIndexForKey(kAllPagesSectionKey);
+        if (allPagesIndex >= 0 && !anyGroupCurrent)
+        {
+            for (const FeatureCatalogPageRecord& record : m_records)
+            {
+                if (!record.pageId.isEmpty() && record.current)
+                {
+                    m_sections[allPagesIndex].containsCurrent = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    void FeatureNavigatorContent::ensurePageTreeReady()
+    {
+        if (!m_pageTree || !m_hasRecords)
+        {
+            return;
+        }
+        // ---- 快照有更新时交给树（签名不变只同步状态）；首次时建好 Dock 节点 ----
+        bool rowsChanged = false;   // rowsChanged：树的行集合是否变化。
+        if (m_pageTreeStale)
+        {
+            rowsChanged = m_pageTree->setRecords(m_records);
+            m_pageTreeStale = false;
+        }
+        const bool hadNodes = m_pageTree->areDockNodesBuilt();   // hadNodes：调用前是否已建过 Dock 节点。
+        m_pageTree->ensureDockNodesBuilt();
+
+        // ---- 行集合重建：清掉旧 1000+ 通道，按展开状态重新设定 ----
+        if (m_motion && (rowsChanged || !hadNodes))
+        {
+            if (rowsChanged)
+            {
+                m_motion->clearGroupsFrom(navmetrics::kDockNodeChannelBase);
+            }
+            for (int dockIndex = 0; dockIndex < m_pageTree->dockCount(); ++dockIndex)
+            {
+                m_motion->setGroup(FeatureNavigatorPageTree::channelKeyForDock(dockIndex),
+                    m_pageTree->isDockExpanded(dockIndex) ? 1.0 : 0.0);
+            }
+        }
+    }
+
+    void FeatureNavigatorContent::setSectionCollapsed(const int sectionIndex, const bool collapsed, const bool notify)
+    {
+        if (sectionIndex < 0 || sectionIndex >= m_sections.size())
+        {
+            return;
+        }
+        // ---- 逻辑状态；全部页面第一次展开时才建 Dock 节点 ----
+        Section& section = m_sections[sectionIndex];
+        const int key = section.key;   // key：分区编号，也是分组通道键。
+        section.collapsed = collapsed;
+        if (!m_built)
+        {
+            // 构建前 collapsedSectionKeys 返回记录的键：同步更新，保存时不丢这次操作。
+            const QString keyText = sectionKeyText(key);   // keyText：该分区的保存键。
+            m_pendingCollapsedKeys.removeAll(keyText);
+            if (collapsed)
+            {
+                m_pendingCollapsedKeys.append(keyText);
+            }
+        }
+        if (key == kAllPagesSectionKey && !collapsed && m_built)
+        {
+            ensurePageTreeReady();
+        }
+
+        // ---- 面板态可见时播放分组动画，否则直接设定通道 ----
+        if (m_motion)
+        {
+            if (canAnimateGroups())
+            {
+                m_motion->animateGroup(key, collapsed ? 0.0 : 1.0, navmetrics::kGroupMs);
+            }
+            else
+            {
+                m_motion->setGroup(key, collapsed ? 0.0 : 1.0);
+            }
+        }
+
+        // ---- 重算计数与轨道（动画帧由引擎帧回调驱动）；需要时通知外层保存 ----
+        applyFilter();
+        if (notify)
+        {
+            emit sectionCollapseChanged();
+        }
+    }
+
+    void FeatureNavigatorContent::applyFilter()
+    {
+        const QString needle = m_filterEdit != nullptr ? m_filterEdit->text().trimmed().toLower() : QString();
+        const bool filtering = isFilterActive();   // filtering：筛选是否生效（构建后才有条目；静止窄栏不生效、文字保留）。
+
+        // ---- 构建后：条目逻辑可见 = 已登记 + 命中筛选；筛选时精选条目显示一行说明 ----
+        if (m_built)
+        {
+            for (Section& section : m_sections)
+            {
+                section.visibleCount = 0;
+                if (section.key != kAllPagesSectionKey)
+                {
+                    section.availableCount = 0;
+                }
+            }
+            for (EntryItem& item : m_entries)
+            {
+                if (!item.button || item.sectionIndex < 0 || item.sectionIndex >= m_sections.size())
+                {
+                    continue;
+                }
+                Section& section = m_sections[item.sectionIndex];
+                if (item.available)
+                {
+                    ++section.availableCount;
+                }
+                const bool matched = !filtering || item.haystack.contains(needle);
+                item.visible = item.available && matched;
+                if (item.visible)
+                {
+                    ++section.visibleCount;
+                }
+                item.button->setSummaryLineVisible(filtering && item.catalogIndex >= 0);
+            }
+        }
+
+        // ---- 全部页面：只在展开时参与筛选；计数取快照页面数 ----
+        const int allPagesIndex = sectionIndexForKey(kAllPagesSectionKey);
+        if (allPagesIndex >= 0)
+        {
+            Section& allPages = m_sections[allPagesIndex];
+            allPages.availableCount = pageRecordCount(m_records);
+            allPages.visibleCount = 0;
+            if (m_pageTree && m_built && !allPages.collapsed)
+            {
+                ensurePageTreeReady();
+                m_pageTree->setFilter(filtering ? needle : QString());
+                allPages.visibleCount = filtering ? m_pageTree->matchCount() : m_pageTree->pageCount();
+            }
+            else if (m_pageTree && m_pageTree->isFiltering())
+            {
+                m_pageTree->setFilter(QString());
+            }
+        }
+
+        // ---- 分组行文字与计数，然后同步轨道并立即重排（筛选变化不播动画）----
+        for (Section& section : m_sections)
+        {
+            refreshSectionTexts(section);
+        }
+        if (m_heightsWidth != trackLayoutWidth())
+        {
+            refreshChildHeights();
+        }
+        syncTrackSections();
+        relayoutTrack();
+    }
+
+    void FeatureNavigatorContent::activateEntry(const FeatureNavigatorEntryButton* button)
+    {
+        // 按按钮反查登记项；菜单项只定位菜单，页面项交给主窗口统一跳转。
+        for (const EntryItem& item : m_entries)
+        {
+            if (item.button.data() != button)
+            {
+                continue;
+            }
+            // 先把目标拷贝出来再发信号：接收方同步刷新快照时条目表可能变化，信号参数不能引用容器里的字符串。
+            const bool menuEntry = item.menuEntry;   // menuEntry：是否为标题栏菜单项。
+            const QString dockKey = item.dockKey;    // dockKey：跳转目标 Dock 键（拷贝）。
+            const QString pageId = item.pageId;      // pageId：跳转目标页 id 或菜单动作名（拷贝）。
+            if (menuEntry)
+            {
+                emit menuActionRequested(pageId);
+            }
+            else if (!dockKey.isEmpty())
+            {
+                emit pageRequested(dockKey, pageId);
+            }
+            return;
+        }
+    }
+
+    int FeatureNavigatorContent::sectionIndexForKey(const int key) const
+    {
+        for (int index = 0; index < m_sections.size(); ++index)
+        {
+            if (m_sections[index].key == key)
+            {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    int FeatureNavigatorContent::sectionIndexForRow(const QWidget* row) const
+    {
+        for (int index = 0; index < m_sections.size(); ++index)
+        {
+            if (m_sections[index].header == row)
+            {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    bool FeatureNavigatorContent::isFiltering() const
+    {
+        return m_filterEdit != nullptr && !m_filterEdit->text().trimmed().isEmpty();
+    }
+
+    bool FeatureNavigatorContent::isFilterActive() const
+    {
+        // 静止窄栏（非展开布局且没有过渡）不参与筛选；收起过渡期间仍按筛选结果收起，落定后才恢复全部分组。
+        return m_built && isFiltering() && (m_expandedLayout || m_transitionActive);
     }
 
     QString FeatureNavigatorContent::sectionKeyText(const int key)
@@ -212,657 +693,112 @@ namespace ks::ui
         return FeatureGroupTitle(static_cast<FeatureGroup>(key));
     }
 
-    int FeatureNavigatorContent::sectionIndexForKey(const int key) const
+    QString FeatureNavigatorContent::sectionIconPath(const int key)
     {
-        for (int index = 0; index < m_sections.size(); ++index)
+        if (key == kGlossarySectionKey)
         {
-            if (m_sections[index].key == key)
-            {
-                return index;
-            }
+            return QStringLiteral(":/Icon/knowledge_book.svg");
         }
-        return -1;
-    }
-
-    int FeatureNavigatorContent::createSection(const int key)
-    {
-        // 分区 = 标题行（折叠箭头 + 标题）+ 正文（目录项纵向排列）。
-        Section section;
-        section.key = key;
-        section.container = new QWidget(m_scrollBody);
-        QVBoxLayout* containerLayout = new QVBoxLayout(section.container);
-        containerLayout->setContentsMargins(0, 0, 0, 0);
-        containerLayout->setSpacing(2);
-
-        // 标题行：箭头按钮可用键盘操作，标题文字也可点击折叠。
-        QWidget* header = new QWidget(section.container);
-        QHBoxLayout* headerLayout = new QHBoxLayout(header);
-        headerLayout->setContentsMargins(0, 0, 0, 0);
-        headerLayout->setSpacing(2);
-        section.arrow = new QToolButton(header);
-        configureIconButton(section.arrow, FlatButtonAppearance::Flat, QStringLiteral(":/Icon/detail_node_expanded.svg"));
-        section.arrow->installEventFilter(this);
-        section.title = new QLabel(header);
-        StylePrimarySectionTitle(section.title);
-        section.title->setProperty(kSectionProperty, key);
-        section.title->setCursor(Qt::PointingHandCursor);
-        section.title->installEventFilter(this);
-        headerLayout->addWidget(section.arrow);
-        headerLayout->addWidget(section.title, 1);
-
-        // 正文：目录项之间 2px，分区之间由外层 12px 拉开，层次靠留白区分。
-        section.body = new QWidget(section.container);
-        section.bodyLayout = new QVBoxLayout(section.body);
-        section.bodyLayout->setContentsMargins(0, 0, 0, 0);
-        section.bodyLayout->setSpacing(2);
-        containerLayout->addWidget(header);
-        containerLayout->addWidget(section.body);
-        m_scrollLayout->addWidget(section.container);
-
-        // 箭头点击：切换折叠并通知外层保存。
-        connect(section.arrow, &QToolButton::clicked, this, [this, key]()
+        if (key == kAllPagesSectionKey)
         {
-            const int index = sectionIndexForKey(key);
-            if (index >= 0)
-            {
-                setSectionCollapsed(index, !m_sections[index].collapsed, true);
-            }
-        });
-        m_sections.append(section);
-        return static_cast<int>(m_sections.size()) - 1;
-    }
-
-    int FeatureNavigatorContent::createEntry(const int sectionIndex)
-    {
-        // 目录项按钮加入分区正文；点击按按钮反查登记项再发出跳转。
-        Section& section = m_sections[sectionIndex];
-        auto* button = new FeatureNavigatorEntryButton(section.body);
-        button->installEventFilter(this);
-        section.bodyLayout->addWidget(button);
-        connect(button, &QToolButton::clicked, this,
-            [this, button]()
-            {
-                activateEntry(button);
-            });
-        EntryItem item;
-        item.button = button;
-        item.sectionIndex = sectionIndex;
-        m_entries.append(item);
-        return static_cast<int>(m_entries.size()) - 1;
-    }
-
-    void FeatureNavigatorContent::ensureBuilt()
-    {
-        if (m_built)
-        {
-            return;
+            return QStringLiteral(":/Icon/process_tree.svg");
         }
-        m_built = true;
-
-        // ---- 精选分组：每组一个分区，条目顺序沿用精选表 ----
-        const QVector<FeatureEntry>& catalog = FeatureCatalogEntries();
-        for (int group = 0; group < static_cast<int>(FeatureGroup::Count); ++group)
-        {
-            const int sectionIndex = createSection(group);
-            for (int catalogIndex = 0; catalogIndex < catalog.size(); ++catalogIndex)
-            {
-                const FeatureEntry& entry = catalog[catalogIndex];
-                if (static_cast<int>(entry.group) != group)
-                {
-                    continue;
-                }
-                const int entryIndex = createEntry(sectionIndex);
-                EntryItem& item = m_entries[entryIndex];
-                item.catalogIndex = catalogIndex;
-                item.dockKey = QString::fromLatin1(entry.dockKey);
-                item.pageId = QString::fromLatin1(entry.pageId);
-                item.menuEntry = item.dockKey.isEmpty();
-            }
-        }
-
-        // ---- 术语：一句话释义，有相关页面的可点击打开 ----
-        const int glossarySection = createSection(kGlossarySectionKey);
-        const QVector<TermGlossaryEntry>& glossary = TermGlossaryEntries();
-        for (int glossaryIndex = 0; glossaryIndex < glossary.size(); ++glossaryIndex)
-        {
-            const int entryIndex = createEntry(glossarySection);
-            EntryItem& item = m_entries[entryIndex];
-            item.glossaryIndex = glossaryIndex;
-            item.dockKey = QString::fromLatin1(glossary[glossaryIndex].dockKey);
-            item.pageId = QString::fromLatin1(glossary[glossaryIndex].pageId);
-            item.button->setEnabled(!item.dockKey.isEmpty());
-        }
-
-        // ---- 全部页面：默认折叠，第一次展开才按快照生成条目 ----
-        createSection(kAllPagesSectionKey);
-
-        // ---- 空结果提示与底部弹性空间 ----
-        m_emptyLabel = new QLabel(m_scrollBody);
-        m_emptyLabel->setWordWrap(true);
-        ApplyStatusRole(m_emptyLabel, StatusRole::Idle);
-        m_emptyLabel->hide();
-        m_scrollLayout->addWidget(m_emptyLabel);
-        m_scrollLayout->addStretch(1);
-
-        // ---- 文字、快照与折叠状态一次性落定，再准备首帧主题 ----
-        retranslate();
-        if (m_hasRecords)
-        {
-            applyPageRecords(m_records);
-        }
-        for (int index = 0; index < m_sections.size(); ++index)
-        {
-            const bool collapsed = m_pendingCollapsedKeys.contains(sectionKeyText(m_sections[index].key));
-            setSectionCollapsed(index, collapsed, false);
-        }
-        applyFilter();
-        if (isVisible())
-        {
-            PrepareWidgetThemeBindingsForShow(this);
-        }
-    }
-
-    void FeatureNavigatorContent::refreshEntryTexts(EntryItem& item)
-    {
-        if (!item.button)
-        {
-            return;
-        }
-        // ---- 精选条目：短名 + 标签 + 用途说明；提示给出完整路径 ----
-        if (item.catalogIndex >= 0)
-        {
-            const FeatureEntry& entry = FeatureCatalogEntries()[item.catalogIndex];
-            const QString title = FeatureEntryTitle(entry);
-            const QString summary = FeatureEntrySummary(entry);
-            item.button->setEntryText(title, tagsForFlags(entry.flags), summary);
-            QStringList toolTipLines;
-            toolTipLines << (item.menuEntry
-                ? ks::i18n::sourceText(QStringLiteral("在标题栏菜单中定位该项"))
-                : item.pathText);
-            if (!summary.isEmpty())
-            {
-                toolTipLines << summary;
-            }
-            if (!item.button->isEnabled())
-            {
-                toolTipLines << ks::i18n::sourceText(QStringLiteral("当前不可用"));
-            }
-            toolTipLines.removeAll(QString());
-            item.button->setToolTip(toolTipLines.join(QLatin1Char('\n')));
-
-            // 筛选文本：短名、别名、用途、路径、标签与分组名，统一转小写。
-            QStringList haystackParts;
-            haystackParts << title;
-            haystackParts << QString::fromUtf8(entry.aliases).split(QLatin1Char('|'), Qt::SkipEmptyParts);
-            haystackParts << summary << item.pathText << FeatureEntryTagText(entry) << FeatureGroupTitle(entry.group);
-            item.haystack = haystackParts.join(QLatin1Char(' ')).toLower();
-            return;
-        }
-
-        // ---- 术语条目：术语原文 + 当前语言释义 ----
-        if (item.glossaryIndex >= 0)
-        {
-            const TermGlossaryEntry& term = TermGlossaryEntries()[item.glossaryIndex];
-            const QString termText = QString::fromUtf8(term.term);
-            const QString definition = TermDefinitionText(term);
-            item.button->setEntryText(termText, {}, definition);
-            item.button->setToolTip(definition);
-            item.haystack = (termText + QLatin1Char(' ') + definition).toLower();
-            return;
-        }
-
-        // ---- 全部页面条目：一行完整路径 ----
-        item.button->setEntryText(item.pathText, {}, QString());
-        item.button->setToolTip(item.pathText);
-        item.haystack = item.pathText.toLower();
-    }
-
-    void FeatureNavigatorContent::applyPageRecords(const QVector<FeatureCatalogPageRecord>& records)
-    {
-        // 未构建时只保存快照，构建后统一应用。
-        m_records = records;
-        m_hasRecords = true;
-        if (!m_built)
-        {
-            return;
-        }
-
-        // 页面键 → 快照下标，用于精选条目校验。
-        QHash<QString, int> pageIndex;
-        for (int index = 0; index < records.size(); ++index)
-        {
-            pageIndex.insert(FeatureCatalogPageKey(records[index].dockKey, records[index].pageId), index);
-        }
-
-        // 精选页面条目：查不到即隐藏（不留死链接），不可用即禁用，当前页高亮。
-        for (EntryItem& item : m_entries)
-        {
-            if (!item.button || item.catalogIndex < 0 || item.menuEntry)
-            {
-                continue;
-            }
-            const auto found = pageIndex.constFind(FeatureCatalogPageKey(item.dockKey, item.pageId));
-            item.available = found != pageIndex.cend();
-            const FeatureCatalogPageRecord* record = item.available ? &records[found.value()] : nullptr;
-            item.pathText = record != nullptr ? record->pathText : QString();
-            item.button->setEnabled(record != nullptr && record->enabled);
-            item.button->setChecked(record != nullptr && record->current);
-            refreshEntryTexts(item);
-        }
-
-        // “全部页面”区只在展开时跟随快照重建。
-        const int allPagesIndex = sectionIndexForKey(kAllPagesSectionKey);
-        if (allPagesIndex >= 0 && !m_sections[allPagesIndex].collapsed)
-        {
-            rebuildAllPagesSection();
-        }
-        applyFilter();
-    }
-
-    void FeatureNavigatorContent::rebuildAllPagesSection()
-    {
-        const int sectionIndex = sectionIndexForKey(kAllPagesSectionKey);
-        if (sectionIndex < 0)
-        {
-            return;
-        }
-
-        // 内容签名不变时保留现有按钮，只同步可用与当前页状态。
-        QString signature;
-        for (const FeatureCatalogPageRecord& record : m_records)
-        {
-            if (!record.pageId.isEmpty())
-            {
-                signature += FeatureCatalogPageKey(record.dockKey, record.pageId) + QLatin1Char('\t')
-                    + record.pathText + QLatin1Char('\n');
-            }
-        }
-        if (signature != m_allPagesSignature)
-        {
-            // 全部页面条目总是位于登记表末尾：整段移除后按快照顺序重建。
-            while (!m_entries.isEmpty() && m_entries.last().sectionIndex == sectionIndex)
-            {
-                if (FeatureNavigatorEntryButton* button = m_entries.last().button.data())
-                {
-                    button->hide();
-                    button->deleteLater();
-                }
-                m_entries.removeLast();
-            }
-            for (const FeatureCatalogPageRecord& record : m_records)
-            {
-                if (record.pageId.isEmpty())
-                {
-                    continue;
-                }
-                const int entryIndex = createEntry(sectionIndex);
-                EntryItem& item = m_entries[entryIndex];
-                item.dockKey = record.dockKey;
-                item.pageId = record.pageId;
-                item.pathText = record.pathText;
-                refreshEntryTexts(item);
-            }
-            m_allPagesSignature = signature;
-            if (isVisible())
-            {
-                PrepareWidgetThemeBindingsForShow(m_sections[sectionIndex].body);
-            }
-        }
-
-        // 同步可用与当前页：条目与快照同序，按页面键对应。
-        QHash<QString, const FeatureCatalogPageRecord*> recordByKey;
-        for (const FeatureCatalogPageRecord& record : m_records)
-        {
-            recordByKey.insert(FeatureCatalogPageKey(record.dockKey, record.pageId), &record);
-        }
-        for (EntryItem& item : m_entries)
-        {
-            if (item.sectionIndex != sectionIndex || !item.button)
-            {
-                continue;
-            }
-            const FeatureCatalogPageRecord* record = recordByKey.value(FeatureCatalogPageKey(item.dockKey, item.pageId));
-            item.button->setEnabled(record != nullptr && record->enabled);
-            item.button->setChecked(record != nullptr && record->current);
-        }
+        return FeatureGroupIconPath(static_cast<FeatureGroup>(key));
     }
 
     void FeatureNavigatorContent::retranslate()
     {
-        // ---- 外壳文字 ----
+        // ---- 表头文字；搜索按钮只设无障碍名，提示由快捷键登记拥有 ----
         m_titleLabel->setText(ks::i18n::sourceText(QStringLiteral("功能目录")));
         m_filterEdit->setPlaceholderText(ks::i18n::sourceText(QStringLiteral("筛选功能、页面或术语")));
-        m_pinButton->setToolTip(m_pinned
+        m_searchButton->setAccessibleName(ks::i18n::sourceText(QStringLiteral("筛选功能、页面或术语")));
+        // 固定按钮是纯图标按钮：提示与无障碍名用同一段文字，读屏软件不会读成无名按钮。
+        const QString pinText = m_pinned
             ? ks::i18n::sourceText(QStringLiteral("取消固定，收起为左侧图标栏"))
-            : ks::i18n::sourceText(QStringLiteral("固定在左侧，与页面并排显示")));
-        m_closeButton->setToolTip(ks::i18n::sourceText(QStringLiteral("关闭功能目录（Esc）")));
-        if (!m_built)
-        {
-            return;
-        }
+            : ks::i18n::sourceText(QStringLiteral("固定在左侧，与页面并排显示"));   // pinText：固定按钮提示与无障碍名。
+        m_pinButton->setToolTip(pinText);
+        m_pinButton->setAccessibleName(pinText);
+        m_hintsApplied = false;
+        applyPresentationHints();
+        m_hintsPresentation = m_presentation;
+        m_hintsApplied = true;
+        m_emptyLabel->setText(ks::i18n::sourceText(QStringLiteral("没有匹配的功能。可换个关键词，或展开“全部页面”。")));
 
-        // ---- 分区标题与箭头提示 ----
-        for (Section& section : m_sections)
-        {
-            section.title->setText(sectionTitleText(section.key));
-            section.arrow->setToolTip(ks::i18n::sourceText(QStringLiteral("展开或收起此分组")));
-            section.title->setToolTip(section.key == kAllPagesSectionKey
-                ? ks::i18n::sourceText(QStringLiteral("同时列出每个 Dock 已登记的全部页面"))
-                : QString());
-        }
-
-        // ---- 目录项与空提示 ----
+        // ---- 条目、术语与全部页面树（树的名称与路径随下一份快照更新）----
         for (EntryItem& item : m_entries)
         {
             refreshEntryTexts(item);
         }
-        m_emptyLabel->setText(ks::i18n::sourceText(QStringLiteral("没有匹配的功能。可换个关键词，或展开“全部页面”。")));
+        if (m_pageTree)
+        {
+            m_pageTree->retranslate();
+        }
+
+        // ---- 分组名、计数与筛选文本变化后重排 ----
         applyFilter();
     }
 
-    void FeatureNavigatorContent::setSectionCollapsed(const int sectionIndex, const bool collapsed, const bool notify)
+    void FeatureNavigatorContent::attachMotion(FeatureNavigatorMotion* motion)
     {
-        if (sectionIndex < 0 || sectionIndex >= m_sections.size())
+        // 借用引擎；按逻辑状态把各分区与 Dock 节点通道落定，之后的动画都从一致的起点出发。
+        m_motion = motion;
+        if (!m_motion)
         {
             return;
         }
-        // 箭头图标表示当前状态：折叠向右、展开向下。
-        Section& section = m_sections[sectionIndex];
-        section.collapsed = collapsed;
-        SetThemeButtonIcon(section.arrow, QIcon(collapsed
-            ? QStringLiteral(":/Icon/detail_node_collapsed.svg")
-            : QStringLiteral(":/Icon/detail_node_expanded.svg")));
-        if (section.key == kAllPagesSectionKey && !collapsed && m_hasRecords)
-        {
-            rebuildAllPagesSection();
-        }
-        applyFilter();
-        if (notify)
-        {
-            emit sectionCollapseChanged();
-        }
-    }
-
-    void FeatureNavigatorContent::applyFilter()
-    {
-        if (!m_built)
-        {
-            return;
-        }
-
-        // ---- 条目：已登记 + 参与筛选的分区 + 命中筛选文字 ----
-        const QString needle = m_filterEdit->text().trimmed().toLower();
-        const bool filtering = !needle.isEmpty();
-        for (Section& section : m_sections)
-        {
-            section.visibleCount = 0;
-            section.availableCount = 0;
-        }
-        int totalVisible = 0;
-        for (EntryItem& item : m_entries)
-        {
-            if (!item.button)
-            {
-                continue;
-            }
-            Section& section = m_sections[item.sectionIndex];
-            if (item.available)
-            {
-                ++section.availableCount;
-            }
-            const bool participates = section.key != kAllPagesSectionKey || !section.collapsed;
-            const bool matched = !filtering || item.haystack.contains(needle);
-            const bool visible = item.available && participates && matched;
-            item.button->setVisible(visible);
-            if (visible)
-            {
-                ++section.visibleCount;
-                ++totalVisible;
-            }
-        }
-
-        // ---- 分区：筛选时只显示有命中的分区并临时展开；平时按用户折叠状态 ----
-        for (Section& section : m_sections)
-        {
-            bool containerVisible = section.availableCount > 0;
-            bool bodyVisible = !section.collapsed;
-            if (section.key == kAllPagesSectionKey)
-            {
-                containerVisible = true;
-            }
-            else if (filtering)
-            {
-                containerVisible = section.visibleCount > 0;
-                bodyVisible = true;
-            }
-            section.container->setVisible(containerVisible);
-            section.body->setVisible(bodyVisible);
-        }
-        m_emptyLabel->setVisible(filtering && totalVisible == 0);
-    }
-
-    QVector<FeatureNavigatorEntryButton*> FeatureNavigatorContent::visibleEntryButtons() const
-    {
-        // 显示顺序即登记顺序；只收真正可见且可用的条目。
-        QVector<FeatureNavigatorEntryButton*> buttons;
-        for (const EntryItem& item : m_entries)
-        {
-            if (item.button && item.button->isEnabled() && item.button->isVisibleTo(m_scrollBody))
-            {
-                buttons.append(item.button.data());
-            }
-        }
-        return buttons;
-    }
-
-    void FeatureNavigatorContent::activateEntry(const FeatureNavigatorEntryButton* button)
-    {
-        // 按按钮反查登记项；菜单项只定位菜单，页面项交给主窗口统一跳转。
-        for (const EntryItem& item : m_entries)
-        {
-            if (item.button.data() != button)
-            {
-                continue;
-            }
-            // 先把目标拷贝出来再发信号：接收方的同步处理若刷新快照并重建“全部页面”区，
-            // m_entries 会重新分配，信号参数不能继续引用容器里的字符串。
-            const bool menuEntry = item.menuEntry;      // menuEntry：是否为标题栏菜单项。
-            const QString dockKey = item.dockKey;       // dockKey：跳转目标 Dock 键（拷贝）。
-            const QString pageId = item.pageId;         // pageId：跳转目标页 id 或菜单动作名（拷贝）。
-            if (menuEntry)
-            {
-                emit menuActionRequested(pageId);
-            }
-            else if (!dockKey.isEmpty())
-            {
-                emit pageRequested(dockKey, pageId);
-            }
-            return;
-        }
-    }
-
-    void FeatureNavigatorContent::setPresentation(const bool overlay, const bool pinned)
-    {
-        // 固定按钮反映用户偏好；关闭按钮只在浮层里出现。
-        m_overlay = overlay;
-        m_pinned = pinned;
-        {
-            const QSignalBlocker blocker(m_pinButton);
-            m_pinButton->setChecked(pinned);
-        }
-        SetThemeButtonIcon(m_pinButton, QIcon(pinned
-            ? QStringLiteral(":/Icon/titlebar_pin_fill.svg")
-            : QStringLiteral(":/Icon/titlebar_pin_line.svg")));
-        // 只刷新随状态变化的固定按钮提示，不重刷全部目录项。
-        m_pinButton->setToolTip(pinned
-            ? ks::i18n::sourceText(QStringLiteral("取消固定，收起为左侧图标栏"))
-            : ks::i18n::sourceText(QStringLiteral("固定在左侧，与页面并排显示")));
-        m_closeButton->setVisible(overlay);
-    }
-
-    void FeatureNavigatorContent::focusFilter()
-    {
-        // 快捷键进入：键盘焦点可见，已有文字全选便于直接改写。
-        m_filterEdit->setFocus(Qt::ShortcutFocusReason);
-        m_filterEdit->selectAll();
-    }
-
-    void FeatureNavigatorContent::clearFilter()
-    {
-        if (!m_filterEdit->text().isEmpty())
-        {
-            m_filterEdit->clear();
-        }
-    }
-
-    QString FeatureNavigatorContent::filterText() const
-    {
-        return m_filterEdit->text();
-    }
-
-    void FeatureNavigatorContent::revealSection(const int sectionKey)
-    {
-        // 图标栏点击：确保已构建、清除筛选、展开分区，布局完成后滚到分区顶部。
-        ensureBuilt();
-        clearFilter();
-        const int index = sectionIndexForKey(sectionKey);
-        if (index < 0)
-        {
-            return;
-        }
-        if (m_sections[index].collapsed)
-        {
-            setSectionCollapsed(index, false, true);
-        }
-        const QPointer<QWidget> container(m_sections[index].container);
-        QTimer::singleShot(0, this, [this, container]()
-        {
-            if (container && m_scrollArea != nullptr)
-            {
-                m_scrollArea->verticalScrollBar()->setValue(container->y());
-            }
-        });
-    }
-
-    QStringList FeatureNavigatorContent::collapsedSectionKeys() const
-    {
-        if (!m_built)
-        {
-            return m_pendingCollapsedKeys;
-        }
-        QStringList keys;
         for (const Section& section : m_sections)
         {
-            if (section.collapsed)
+            m_motion->setGroup(section.key, section.collapsed ? 0.0 : 1.0);
+        }
+        if (m_pageTree && m_pageTree->areDockNodesBuilt())
+        {
+            for (int dockIndex = 0; dockIndex < m_pageTree->dockCount(); ++dockIndex)
             {
-                keys << sectionKeyText(section.key);
+                m_motion->setGroup(FeatureNavigatorPageTree::channelKeyForDock(dockIndex),
+                    m_pageTree->isDockExpanded(dockIndex) ? 1.0 : 0.0);
             }
         }
-        return keys;
     }
 
-    void FeatureNavigatorContent::setCollapsedSectionKeys(const QStringList& keys)
+    QWidget* FeatureNavigatorContent::searchButton() const
     {
-        // 构建前只记录；构建后立即应用且不回发保存信号。
-        m_pendingCollapsedKeys = keys;
-        if (!m_built)
-        {
-            return;
-        }
-        for (int index = 0; index < m_sections.size(); ++index)
-        {
-            setSectionCollapsed(index, keys.contains(sectionKeyText(m_sections[index].key)), false);
-        }
+        return m_searchButton;
+    }
+
+    QWidget* FeatureNavigatorContent::toggleButton() const
+    {
+        return m_toggleButton;
     }
 
     void FeatureNavigatorContent::changeEvent(QEvent* event)
     {
         QWidget::changeEvent(event);
-        if (event != nullptr && event->type() == QEvent::LanguageChange)
-        {
-            retranslate();
-        }
-    }
-
-    bool FeatureNavigatorContent::eventFilter(QObject* watched, QEvent* event)
-    {
         if (event == nullptr)
         {
-            return QWidget::eventFilter(watched, event);
+            return;
         }
-
-        // ---- 点击分区标题文字：等同点击折叠箭头 ----
-        if (event->type() == QEvent::MouseButtonRelease)
+        // ---- 语言切换：先结束动画（文字宽度会变），再刷新全部文字 ----
+        if (event->type() == QEvent::LanguageChange)
         {
-            auto* label = qobject_cast<QLabel*>(watched);
-            if (label != nullptr && label->property(kSectionProperty).isValid())
+            if (m_motion)
             {
-                const int index = sectionIndexForKey(label->property(kSectionProperty).toInt());
-                if (index >= 0)
-                {
-                    setSectionCollapsed(index, !m_sections[index].collapsed, true);
-                }
-                return true;
+                m_motion->finishNow();
             }
-            return QWidget::eventFilter(watched, event);
+            retranslate();
+            return;
         }
-        if (event->type() != QEvent::KeyPress)
+        // ---- 字体变化：结束动画，重排表头并重算行高 ----
+        if (event->type() == QEvent::FontChange)
         {
-            return QWidget::eventFilter(watched, event);
-        }
-
-        // ---- Esc：交给外层（浮层收起 / 固定时清除筛选或归还焦点）----
-        const auto* keyEvent = static_cast<QKeyEvent*>(event);
-        const int key = keyEvent->key();
-        if (key == Qt::Key_Escape)
-        {
-            emit escapeRequested();
-            return true;
-        }
-        const bool enterKey = key == Qt::Key_Return || key == Qt::Key_Enter;
-
-        // ---- 筛选框：Enter 打开第一项，向下键进入条目 ----
-        if (watched == m_filterEdit)
-        {
-            const QVector<FeatureNavigatorEntryButton*> buttons = visibleEntryButtons();
-            if (enterKey && !buttons.isEmpty())
+            if (m_motion)
             {
-                buttons.first()->click();
-                return true;
+                m_motion->finishNow();
             }
-            if (key == Qt::Key_Down && !buttons.isEmpty())
-            {
-                buttons.first()->setFocus(Qt::TabFocusReason);
-                return true;
-            }
-            return false;
+            layoutHeader();
+            layoutScrollArea();
+            refreshChildHeights();
+            syncTrackSections();
+            relayoutTrack();
         }
-
-        // ---- 目录项：Enter 打开，上下键在可见条目之间移动，最上方回到筛选框 ----
-        if (auto* button = dynamic_cast<FeatureNavigatorEntryButton*>(watched))
-        {
-            if (enterKey)
-            {
-                button->click();
-                return true;
-            }
-            if (key == Qt::Key_Up || key == Qt::Key_Down)
-            {
-                const QVector<FeatureNavigatorEntryButton*> buttons = visibleEntryButtons();
-                const int position = static_cast<int>(buttons.indexOf(button));
-                const int next = position + (key == Qt::Key_Down ? 1 : -1);
-                if (next < 0)
-                {
-                    m_filterEdit->setFocus(Qt::TabFocusReason);
-                }
-                else if (next < buttons.size())
-                {
-                    buttons[next]->setFocus(Qt::TabFocusReason);
-                    m_scrollArea->ensureWidgetVisible(buttons[next], 0, 8);
-                }
-                return true;
-            }
-        }
-        return QWidget::eventFilter(watched, event);
     }
 }

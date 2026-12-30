@@ -13,12 +13,18 @@
 // - 重播：“选项 › 新手引导”调用 startFirstRunTour(true)，忽略已记录版本与资格，老用户只从这里看；
 // - 首页步骤需要欢迎页在前：准备动作切到欢迎页，结束或跳过后切回原页签；
 // - 跳过与完成都由 SpotlightTour 写入 GuideProgress，不会每次启动重复弹出。
+// 链式顺序（只对真正首次使用的用户）：先自动打开无鼠标教程（tourId "mouseless"，版本 1），
+//   教程走完或点“稍后再学”后约 0.8 秒开始整体引导（"firstRun"），列表页小引导照旧在整体引导走完后按页面触发；
+// - 无鼠标一段的结束：走完与“稍后再学”都写 Guides/mouseless（清除资格）并接着放整体引导；
+//   “选项 › 新手引导”让位时按中止处理，不写进度、资格保留到下次启动；退出程序同样不写；
+// - 两段共用同一个调度入口与安全/忙碌检查，任一引导显示时另一段不打开，也不叠加。
 // 约束：目标定位只读控件状态，不创建任何惰性 Dock；救援实例不自动弹出，也不写入进度。
 // ============================================================
 
 #include "UI/CommandExecutionPopup.h"
 #include "UI/FeatureNavigator.h"
 #include "UI/GlobalUiSearch.h"
+#include "UI/MouselessNavigation.h"
 #include "Framework/CustomTitleBar.h"
 #include "include/ads/DockAreaTabBar.h"
 #include "include/ads/DockAreaTitleBar.h"
@@ -86,37 +92,20 @@ namespace
         Callback m_callback; // m_callback：事件回调（捕获 weak_ptr，主窗口析构后自动失效）。
     };
 
-    // isMouselessTutorialOpen：
-    // - 作用：判断键盘引导面板是否正在显示（两个引导不叠加）；
-    // - 处理：面板是根容器某个直接子控件里的一块区域，带“键盘引导”区域名；只查两层直接子控件，不做全树扫描；
-    // - 传入 rootContainer：主窗口根容器；
-    // - 传出：面板可见时返回 true。
-    bool isMouselessTutorialOpen(const QWidget* rootContainer)
+    // mouselessStepPending：
+    // - 作用：判断链式引导的第一段（无鼠标教程）是否仍需自动打开；
+    // - 处理：已定论时直接返回，不再读设置；否则读一次“是否走完过旧版教程”后交给 MouselessAutoStartPending；
+    // - 传入 state：引导运行状态；navigation：无鼠标导航控制器，为空时这一步无法安排；
+    // - 传出：仍需自动打开返回 true。
+    bool mouselessStepPending(MainWindowFeatureTourState& state, const ks::ui::MouselessNavigation* navigation)
     {
-        if (rootContainer == nullptr)
+        if (state.mouselessAutoStartSettled)
         {
             return false;
         }
-        const QList<QWidget*> hosts = rootContainer->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly);
-        for (const QWidget* host : hosts)
-        {
-            // 只看可见的宿主；面板本身是宿主的直接子控件。
-            if (host == nullptr || !host->isVisible())
-            {
-                continue;
-            }
-            const QList<QWidget*> panels = host->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly);
-            for (const QWidget* panel : panels)
-            {
-                if (panel != nullptr
-                    && panel->isVisible()
-                    && panel->property("ksword_keyboard_region_name").toString() == QStringLiteral("键盘引导"))
-                {
-                    return true;
-                }
-            }
-        }
-        return false;
+        // tutorialDone：控制器不存在，或用户已走完旧版教程，都视为这一步不用做。
+        const bool tutorialDone = navigation == nullptr || navigation->hasCompletedTutorial();
+        return tour::MouselessAutoStartPending(state, tutorialDone);
     }
 
     // featureNavigatorOverlay：
@@ -237,6 +226,16 @@ void MainWindow::initFeatureTours()
             }
         });
 
+    // ---- 两种引导不叠加：任一聚光灯引导显示时不打开无鼠标教程（F1、模式内首次提示、欢迎页按钮都拦住） ----
+    // 救援实例同样需要：这一步只防叠加，不写任何设置。
+    if (m_mouselessNavigation != nullptr)
+    {
+        m_mouselessNavigation->setTutorialStartBlocker([this, weakState]() -> bool
+            {
+                return !weakState.expired() && isAnyFeatureTourRunning();
+            });
+    }
+
     // ---- 自动弹出与列表页检测只在普通实例安装；救援实例只保留菜单重播 ----
     if (rescueDesktop)
     {
@@ -263,6 +262,102 @@ void MainWindow::initFeatureTours()
     }
     state.firstRunAutoStartEligible = m_featureFirstRunSession
         || ks::ui::GuideProgress::isAutoStartEligible(tour::FirstRunTourId());
+
+    // ---- 链式第一段（无鼠标教程）的资格：与整体引导同一判定，走完过旧版教程的用户直接跳到整体引导 ----
+    // mouselessTutorialDone：控制器不存在或已走完旧版教程，这一步都不用安排。
+    const bool mouselessTutorialDone = m_mouselessNavigation == nullptr
+        || m_mouselessNavigation->hasCompletedTutorial();
+    if (m_featureFirstRunSession
+        && !mouselessTutorialDone
+        && ks::ui::GuideProgress::shouldAutoStart(tour::MouselessTourId(), tour::kMouselessTourVersion))
+    {
+        const bool mouselessEligibleSaved = ks::ui::GuideProgress::markAutoStartEligible(
+            tour::MouselessTourId(), tour::kMouselessTourVersion); // 资格是否已写入设置。
+        if (!mouselessEligibleSaved)
+        {
+            // 登记失败：本次运行仍按内存判定自动打开，只是重启后不再保留。
+            kLogEvent mouselessEligibleEvent;
+            warn << mouselessEligibleEvent
+                << QStringLiteral("[MainWindow][Tour] eligibility not saved tour=%1")
+                    .arg(tour::MouselessTourId()).toStdString()
+                << eol;
+        }
+    }
+    state.mouselessAutoStartEligible = m_featureFirstRunSession
+        || ks::ui::GuideProgress::isAutoStartEligible(tour::MouselessTourId());
+    // 启动时先定论一次：走完过旧版教程或没有资格的用户在这里记为已定论，之后不再读设置。
+    // 此后完成标记只会由本次运行内的教程写入，那条路径由下面的结束回调处理。
+    tour::MouselessAutoStartPending(state, mouselessTutorialDone);
+
+    // ---- 无鼠标教程关闭：属于链式第一段时记录进度，走完或跳过后接着放整体引导 ----
+    // 回调只在普通实例注册；控制器析构时先清空回调，主窗口析构期间不会触发调度。
+    if (m_mouselessNavigation != nullptr)
+    {
+        m_mouselessNavigation->setTutorialFinishedHandler(
+            [this, weakState](const ks::ui::SpotlightOutcome outcome, const ks::ui::MouselessTutorialOrigin origin)
+            {
+                const std::shared_ptr<MainWindowFeatureTourState> lockedState = weakState.lock();
+                if (!lockedState || m_shutdownWaiting || m_shutdownCleanupReady)
+                {
+                    return;
+                }
+                // 任一教程关闭都记下时刻：列表页小引导据此冷却，不会紧接着弹出。
+                lockedState->lastTourFinishedMs = lockedState->clock.elapsed();
+
+                // 只处理链式第一段：首次自动打开，或这一步仍待完成期间手动打开（F1、欢迎页按钮）。
+                // 完成标记可能刚由本次教程写入，这里不再拿它判定；走完过旧版教程的用户已在启动时定论。
+                const bool chainStep = origin == ks::ui::MouselessTutorialOrigin::FirstRunAuto
+                    || tour::MouselessAutoStartPending(*lockedState, false);
+                if (!chainStep)
+                {
+                    // 这一步定论之后再手动打开、关闭：不写进度，老用户不新增设置项。
+                    return;
+                }
+
+                // 结束日志与开始日志共用同一事件，便于按事件追踪这一段。
+                if (!lockedState->mouselessLogEvent)
+                {
+                    lockedState->mouselessLogEvent = std::make_shared<kLogEvent>();
+                }
+                info << *lockedState->mouselessLogEvent
+                    << QStringLiteral("[MainWindow][Tour] finish tour=%1 outcome=%2")
+                        .arg(tour::MouselessTourId(), tour::OutcomeLogText(outcome)).toStdString()
+                    << eol;
+
+                // 中止（“选项 › 新手引导”让位）：不写进度，资格保留到下次启动，本次运行不再自动打开。
+                if (outcome == ks::ui::SpotlightOutcome::Aborted)
+                {
+                    lockedState->mouselessAutoStartSettled = true;
+                    return;
+                }
+
+                // 走完或“稍后再学”：写入 Guides/mouseless 并清除资格；写入失败时会话标记已登记，本次不会再弹。
+                QString saveError; // saveError：进度保存失败的错误码文本。
+                if (!ks::ui::GuideProgress::record(
+                        tour::MouselessTourId(), tour::kMouselessTourVersion, outcome, &saveError))
+                {
+                    warn << *lockedState->mouselessLogEvent
+                        << QStringLiteral("[MainWindow][Tour] save failed tour=%1 error=%2")
+                            .arg(tour::MouselessTourId(), saveError).toStdString()
+                        << eol;
+                }
+                lockedState->mouselessAutoStartSettled = true;
+
+                // 接着放整体引导：清零忙碌重试，下一次检查跳过“输入框有字”（教程第 2、3 步会练习打字），
+                // 并丢弃教程期间排队的较晚重试，约 0.8 秒后检查。
+                if (!tour::FirstRunAutoStartPending(*lockedState))
+                {
+                    return;
+                }
+                lockedState->busyRetries = 0;
+                lockedState->chainHandoffIgnoreTyping = true;
+                if (!lockedState->autoStartTimer.isNull())
+                {
+                    lockedState->autoStartTimer->stop();
+                }
+                scheduleFirstRunTourAutoStart(tour::kTourChainHandoffDelayMs);
+            });
+    }
 
     // 自动弹出检查定时器：单次触发，多次请求合并为一次。
     auto* const autoStartTimer = new QTimer(this);
@@ -409,7 +504,7 @@ void MainWindow::configureFirstRunTourSteps(ks::ui::SpotlightTour* const firstRu
         return m_featureNavigator;
     };
     navigatorPanelStep.titleSource = QStringLiteral("功能目录");
-    navigatorPanelStep.bodySource = QStringLiteral("按用途列出全部功能，每项有一句说明。");
+    navigatorPanelStep.bodySource = QStringLiteral("按用途分组列出全部功能，悬停条目可看说明。");
     steps.append(navigatorPanelStep);
 
     ks::ui::SpotlightStep navigatorRailStep;
@@ -549,14 +644,14 @@ void MainWindow::configureFirstRunTourSteps(ks::ui::SpotlightTour* const firstRu
 
 void MainWindow::scheduleFirstRunTourAutoStart(const int delayMilliseconds)
 {
-    // 输入：延迟毫秒数；处理：已看过则不排队，否则按“较晚的时刻”合并到单次定时器；返回：无。
+    // 输入：延迟毫秒数；处理：两段都不用自动开始则不排队，否则按“较晚的时刻”合并到单次定时器；返回：无。
     const std::shared_ptr<MainWindowFeatureTourState> state = m_featureTourState;
     if (!state || state->autoStartTimer.isNull())
     {
         return;
     }
-    // 已看过（或本次运行已展示）时直接返回，常态下每次激活都不起定时器，也不再读设置。
-    if (!tour::FirstRunAutoStartPending(*state))
+    // 无鼠标一段与整体引导都已看过（或本次运行已展示）时直接返回，常态下每次激活都不起定时器，也不再读设置。
+    if (!mouselessStepPending(*state, m_mouselessNavigation) && !tour::FirstRunAutoStartPending(*state))
     {
         return;
     }
@@ -567,14 +662,19 @@ void MainWindow::scheduleFirstRunTourAutoStart(const int delayMilliseconds)
 
 void MainWindow::maybeAutoStartFirstRunTour()
 {
-    // 输入：无；处理：逐项检查自动弹出条件，全部满足才开始；返回：无。
+    // 输入：无；处理：先看无鼠标一段还要不要做，再看整体引导，逐项检查自动弹出条件，全部满足才开始；返回：无。
     const std::shared_ptr<MainWindowFeatureTourState> state = m_featureTourState;
     if (!state || state->firstRunTour.isNull() || m_shutdownWaiting || m_shutdownCleanupReady)
     {
         return;
     }
-    // 1) 已看过、步骤版本未变或本次已展示：不再弹出。
-    if (!tour::FirstRunAutoStartPending(*state))
+    // ignoreTypingOnce：本次是否为教程交接后的第一次检查。标记只用这一次，先取出并清回，
+    // 下面任一步提前返回（未激活、已有引导在显示等）也不会把它留给很久以后的检查。
+    const bool ignoreTypingOnce = state->chainHandoffIgnoreTyping;
+    state->chainHandoffIgnoreTyping = false;
+    // 1) 两段都已看过、步骤版本未变或本次已展示：不再弹出。
+    const bool mouselessPending = mouselessStepPending(*state, m_mouselessNavigation); // 链式第一段是否还要做。
+    if (!mouselessPending && !tour::FirstRunAutoStartPending(*state))
     {
         return;
     }
@@ -589,7 +689,11 @@ void MainWindow::maybeAutoStartFirstRunTour()
         return;
     }
     // 4) 键盘引导面板开着，或用户正在输入/拖动：有限次数延后重试，下一次激活也会再试。
-    if (isFeatureTourAutoStartBlocked())
+    //    从教程交接过来的第一次检查跳过“输入框有字”：只在这次忙碌判断期间放回标记，判断后立即清回。
+    state->chainHandoffIgnoreTyping = ignoreTypingOnce;
+    const bool blocked = isFeatureTourAutoStartBlocked(); // 用户此刻是否正忙。
+    state->chainHandoffIgnoreTyping = false;
+    if (blocked)
     {
         if (state->busyRetries < tour::kMaxBusyRetries)
         {
@@ -599,6 +703,27 @@ void MainWindow::maybeAutoStartFirstRunTour()
         return;
     }
     state->busyRetries = 0;
+
+    // 5) 链式第一段：收起临时面板后以“首次自动”打开无鼠标教程；打开失败（如刚弹出模态框）就等下一次触发。
+    if (mouselessPending)
+    {
+        dismissTransientPanelsForFeatureTour();
+        // followUpPending：收起教程后是否还会接着放整体引导（例如整体引导已从菜单重看并走完时为假），
+        // 教程状态行据此决定是否写“接着介绍主要入口”。
+        const bool followUpPending = tour::FirstRunAutoStartPending(*state);
+        if (m_mouselessNavigation != nullptr
+            && m_mouselessNavigation->showTutorial(ks::ui::MouselessTutorialOrigin::FirstRunAuto, followUpPending))
+        {
+            // 登记本次已展示：这一段本次运行内不再自动打开，结束回调按“首次自动”来源记录进度。
+            ks::ui::GuideProgress::markShownThisSession(tour::MouselessTourId());
+            state->mouselessLogEvent = std::make_shared<kLogEvent>();
+            info << *state->mouselessLogEvent
+                << QStringLiteral("[MainWindow][Tour] start tour=%1 replay=%2")
+                    .arg(tour::MouselessTourId(), QStringLiteral("false")).toStdString()
+                << eol;
+        }
+        return;
+    }
     startFirstRunTour(false);
 }
 
@@ -629,10 +754,18 @@ void MainWindow::startFirstRunTour(const bool replay)
         state->listPageTour->abort();
     }
 
+    // 菜单重播时无鼠标教程开着：先按中止关掉它（不写完成标记，本次不再自动打开），两者不叠加，也不会点了没反应。
+    // 自动路径不用处理：调度器已经保证教程不在显示。
+    if (replay && m_mouselessNavigation != nullptr && m_mouselessNavigation->isTutorialOpen())
+    {
+        m_mouselessNavigation->abortTutorial();
+    }
+
     // 收起搜索结果、CMD 选项与功能目录浮层，避免它们压在光圈上或抢走焦点。
     dismissTransientPanelsForFeatureTour();
 
-    // 重置本次运行的页签记录与结束标记，开始日志事件贯穿到结束。
+    // 重置本次运行的页签记录与结束标记，开始日志事件贯穿到结束；交接标记只对自动检查有效，这里一并清回。
+    state->chainHandoffIgnoreTyping = false;
     state->returnDock.clear();
     state->welcomeSwitchedForTour = false;
     state->firstRunReplay = replay;
@@ -704,6 +837,11 @@ void MainWindow::restoreDockAfterFeatureTour()
 void MainWindow::dismissTransientPanelsForFeatureTour()
 {
     // 输入：无；处理：收起标题栏搜索结果、CMD 选项弹层与功能目录浮层；返回：无。
+    // 侧栏正在过渡时先直接跳到终态：关闭动画期间浮层仍可见，按可见性收起会把它反向重新打开。
+    if (m_featureNavigator != nullptr)
+    {
+        m_featureNavigator->finishTransitionNow();
+    }
     if (m_globalUiSearchController != nullptr)
     {
         m_globalUiSearchController->dismissPopup();
@@ -727,13 +865,18 @@ void MainWindow::dismissTransientPanelsForFeatureTour()
 
 bool MainWindow::isFeatureTourAutoStartBlocked() const
 {
-    // 输入：无；处理：检查键盘引导、首次展开、鼠标按住、正在输入与浮层五种“用户正忙”的迹象；返回：忙时 true。
-    if (isMouselessTutorialOpen(m_mainRootContainer))
+    // 输入：无；处理：检查键盘引导、首次展开、侧栏过渡、鼠标按住、正在输入与浮层六种“用户正忙”的迹象；返回：忙时 true。
+    if (m_mouselessNavigation != nullptr && m_mouselessNavigation->isTutorialOpen())
     {
         return true;
     }
     // 功能目录的首次展开还没执行：先让新用户看到目录，引导随后再开始。
     if (m_featureNavigator != nullptr && m_featureNavigator->isFirstRunRevealPending())
+    {
+        return true;
+    }
+    // 侧栏正在展开或收起：此时取到的宽度与浮层可见性都不是终态，等过渡结束再开始。
+    if (m_featureNavigator != nullptr && m_featureNavigator->isTransitionRunning())
     {
         return true;
     }
@@ -743,8 +886,11 @@ bool MainWindow::isFeatureTourAutoStartBlocked() const
         return true;
     }
     // 焦点在有内容的输入框里：可能正在搜索或筛选。
+    // 刚从无鼠标教程交接过来的那一次检查跳过这一项：教程第 2、3 步会让用户在输入框里练习打字。
+    const std::shared_ptr<MainWindowFeatureTourState> state = m_featureTourState; // 引导运行状态（可能为空）。
+    const bool ignoreTyping = state && state->chainHandoffIgnoreTyping;          // 本次是否跳过“正在输入”。
     const QLineEdit* const focusedEdit = qobject_cast<const QLineEdit*>(QApplication::focusWidget());
-    if (focusedEdit != nullptr && !focusedEdit->text().isEmpty())
+    if (!ignoreTyping && focusedEdit != nullptr && !focusedEdit->text().isEmpty())
     {
         return true;
     }

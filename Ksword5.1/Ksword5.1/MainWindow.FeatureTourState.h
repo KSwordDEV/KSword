@@ -3,6 +3,7 @@
 // ============================================================
 // MainWindow.FeatureTourState.h
 // 作用：新手引导（聚光灯导览）在主窗口侧的运行状态与常量。
+// - 首次使用的链式顺序：无鼠标教程（tourId "mouseless"）→ 整体引导（"firstRun"）→ 列表页小引导（"listPages"）；
 // - 只由 MainWindow.FirstRunTour.cpp 与 MainWindow.ListPageTour.cpp 包含，不对其他模块公开；
 // - MainWindow.h 只前置声明 MainWindowFeatureTourState 并以 std::shared_ptr 持有，
 //   主窗口头文件因此不必引入引导组件；
@@ -33,6 +34,13 @@ namespace ks::main_window_tour
 
     // kListPageTourVersion：列表页小引导的步骤版本，与首次运行引导分开记录。
     inline constexpr int kListPageTourVersion = 1;
+
+    // kMouselessTourVersion：首次使用链式引导第一段（无鼠标教程）的版本，用 GuideProgress 记录。
+    // 只给真正首次使用的新用户自动打开；老用户与救援实例不写这一组键。
+    inline constexpr int kMouselessTourVersion = 1;
+
+    // kTourChainHandoffDelayMs：无鼠标教程走完或跳过后，等待多久再检查整体引导。
+    inline constexpr int kTourChainHandoffDelayMs = 800;
 
     // kFirstShowAutoStartDelayMs：主窗口首次显示后等待多久再检查自动弹出（让启动期提示先出现）。
     inline constexpr int kFirstShowAutoStartDelayMs = 2500;
@@ -65,6 +73,12 @@ namespace ks::main_window_tour
     inline QString ListPageTourId()
     {
         return QStringLiteral("listPages");
+    }
+
+    // MouselessTourId：无鼠标教程一段的标识（GuideProgress 持久化键 Guides/mouseless 的一部分，不能改名）。
+    inline QString MouselessTourId()
+    {
+        return QStringLiteral("mouseless");
     }
 
     // OutcomeLogText：
@@ -101,6 +115,7 @@ struct MainWindowFeatureTourState
     QElapsedTimer clock;                               // clock：状态创建后的单调计时，用于冷却判断。
     std::shared_ptr<kLogEvent> firstRunLogEvent;       // firstRunLogEvent：一次首次运行引导从开始到结束共用的日志事件。
     std::shared_ptr<kLogEvent> listPageLogEvent;       // listPageLogEvent：一次列表页小引导从开始到结束共用的日志事件。
+    std::shared_ptr<kLogEvent> mouselessLogEvent;      // mouselessLogEvent：无鼠标教程一段从自动打开到关闭共用的日志事件。
     qint64 lastTourFinishedMs = -1;                    // lastTourFinishedMs：最近一次引导结束时的 clock 读数，-1 表示本次运行尚未结束过。
     int busyRetries = 0;                               // busyRetries：因用户忙碌而推迟自动弹出的已重试次数。
     int listPageContentRetries = 0;                    // listPageContentRetries：等待列表页内容创建的已重试次数。
@@ -120,6 +135,14 @@ struct MainWindowFeatureTourState
     // listPageAutoStartSettled 另在“首次运行引导没有走完且不在显示”时记下：本次运行内只有菜单重播走完才会改变结论，
     // 那条路径由 listPageReplayArmed 单独放行。
     bool listPageAutoStartSettled = false;             // listPageAutoStartSettled：列表页小引导本次运行内已无需自动弹出（重播请求另计）。
+    // mouselessAutoStartEligible：无鼠标教程一段是否有自动打开资格；与整体引导同一判定（真正首次使用或设置里已登记），
+    // 只在 initFeatureTours 里算一次。
+    bool mouselessAutoStartEligible = false;
+    // mouselessAutoStartSettled：无鼠标教程一段本次运行内已无需自动打开（已展示、已记录、中止或不符合条件）。
+    bool mouselessAutoStartSettled = false;
+    // chainHandoffIgnoreTyping：刚从无鼠标教程交接过来，下一次自动弹出检查的忙碌判断跳过“输入框有字”这一项；
+    // 只用一次，那次检查无论在哪一步返回都会清回。
+    bool chainHandoffIgnoreTyping = false;
 };
 
 namespace ks::main_window_tour
@@ -139,6 +162,28 @@ namespace ks::main_window_tour
             || !ks::ui::GuideProgress::shouldAutoStart(FirstRunTourId(), kFirstRunTourVersion))
         {
             state.firstRunAutoStartSettled = true;
+            return false;
+        }
+        return true;
+    }
+
+    // MouselessAutoStartPending：
+    // - 作用：判断首次使用链式引导的第一段（无鼠标教程）是否仍需自动打开，结论为否时记入 state 以免重复读设置；
+    // - 调用：自动弹出排队、检查与教程结束回调里调用；参数传 bool，本头文件因此不必包含 MouselessNavigation.h；
+    // - 传入 state：引导运行状态；tutorialCompleted：用户是否已走完旧版教程（KeyboardNavigation/tutorialVersion）；
+    // - 传出：有资格、本次未展示过且已记版本较低、没走完过旧版教程时返回 true；救援实例与老用户恒为 false（资格为假）。
+    inline bool MouselessAutoStartPending(MainWindowFeatureTourState& state, const bool tutorialCompleted)
+    {
+        if (state.mouselessAutoStartSettled)
+        {
+            return false;
+        }
+        // 任一条件不满足即定论：资格与已记版本本次运行内不会变回可弹出。
+        if (!state.mouselessAutoStartEligible
+            || tutorialCompleted
+            || !ks::ui::GuideProgress::shouldAutoStart(MouselessTourId(), kMouselessTourVersion))
+        {
+            state.mouselessAutoStartSettled = true;
             return false;
         }
         return true;

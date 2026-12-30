@@ -179,6 +179,9 @@ QVector<ks::ui::FeatureCatalogPageRecord> MainWindow::collectFeatureCatalogPages
         root.dockTitle = dockTitle;
         root.pathText = dockTitle;
         root.current = dockCurrent;
+        // Dock 根：没有父页、深度 0，树节点直接显示 Dock 标题。
+        root.title = dockTitle;
+        root.depth = 0;
         records.append(root);
 
         std::optional<ks::ui::PageNavigationCatalog> catalog;
@@ -223,6 +226,10 @@ QVector<ks::ui::FeatureCatalogPageRecord> MainWindow::collectFeatureCatalogPages
             record.enabled = page.page.enabled;
             // 当前页：所属 Dock 是当前页签，且目录登记该页为 Dock 内的当前页。
             record.current = dockCurrent && page.page.current;
+            // 树结构：父页 id、路径深度（顶层页为 1）与去助记符的叶子标题，只读目录值，不创建页面。
+            record.parentId = page.page.parentId;
+            record.depth = page.depth;
+            record.title = stripMnemonic(page.page.title);
             records.append(record);
         }
     }

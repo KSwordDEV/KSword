@@ -1,118 +1,48 @@
 #include "FeatureNavigator.h"
 
+// ============================================================
+// FeatureNavigator.cpp
+// 作用：功能目录侧栏占位列的构造、窄窗判定、入口函数（开合/Ctrl+K/窄栏分组/固定/Esc）、焦点与事件过滤。
+// - 显示落定与全部过渡流程见 FeatureNavigatorPresentation.cpp；
+// - 设置读写见 FeatureNavigatorPersistence.cpp；首次展开见 FeatureNavigatorFirstRun.cpp。
+// 入口函数的统一写法：先结束类型不同的过渡（finishOtherTransition），再改逻辑状态、保存、通知，
+//      最后 canAnimate() 时开始过渡，否则走瞬时路径 applyDisplay()。逻辑状态在动画开始时即已落定。
+// ============================================================
+
 #include "FeatureNavigatorContent.h"
+#include "FeatureNavigatorMotion.h"
 #include "FeatureNavigatorSurface.h"
-#include "FlatButtonTheme.h"
-#include "ThemeAccentIcon.h"
-#include "ThemeBinding.h"
 #include "../Internationalization/LanguageManager.h"
-#include "../theme.h"
 
 #include <QApplication>
 #include <QEvent>
-#include <QHash>
 #include <QHBoxLayout>
-#include <QIcon>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QResizeEvent>
-#include <QSettings>
 #include <QShowEvent>
-#include <QStackedLayout>
 #include <QTimer>
-#include <QToolButton>
-#include <QVBoxLayout>
 
 #include <algorithm>
 
 namespace ks::ui
 {
-    namespace
-    {
-        // 几何常量（逻辑像素）：图标栏宽、与 Dock 区之间的缝隙、面板默认/最小/最大宽度。
-        constexpr int kRailWidth = 40;
-        constexpr int kGap = 6;
-        constexpr int kDefaultPanelWidth = 248;
-        constexpr int kMinimumPanelWidth = 200;
-        constexpr int kMaximumPanelWidth = 440;
-        // kNarrowWindowWidth 作用：主窗口不窄于此宽度时总能固定展开（旧规则，行为不变）。
-        constexpr int kNarrowWindowWidth = 1100;
-        // kMinimumWorkspaceWidth 作用：更窄的窗口里，工作区行放下固定面板（含缝隙）后至少留给页面的宽度；
-        // 不足时固定面板改用浮层，避免挤压页面。取值依据：默认 1024 宽的窗口放下默认宽度（248）的面板与
-        // 6px 缝隙后剩 770；1366×768 屏幕 125% 缩放最大化时约 1093，两者都能固定展开。
-        constexpr int kMinimumWorkspaceWidth = 760;
-        // kOverlayRightReserve 作用：浮层右侧至少留出的页面宽度。
-        constexpr int kOverlayRightReserve = 48;
-
-        // 设置键：默认 QSettings（组织 Ksword / 应用 Ksword5.1），不写 ADS 布局文件。
-        // stateSettingKey 作用：返回侧栏呈现状态（expanded/rail/hidden）的设置键；无入参。
-        QString stateSettingKey()
-        {
-            return QStringLiteral("Navigator/state");
-        }
-
-        // pinnedSettingKey 作用：返回“是否固定”偏好的设置键；无入参。
-        QString pinnedSettingKey()
-        {
-            return QStringLiteral("Navigator/pinned");
-        }
-
-        // widthSettingKey 作用：返回固定面板宽度的设置键；无入参。
-        QString widthSettingKey()
-        {
-            return QStringLiteral("Navigator/width");
-        }
-
-        // sectionsSettingKey 作用：返回已折叠分区列表的设置键；无入参。
-        QString sectionsSettingKey()
-        {
-            return QStringLiteral("Navigator/collapsedSections");
-        }
-
-        // 状态取值：固定展开 / 图标栏 / 整列隐藏。
-        // expandedStateValue 作用：返回“固定展开”状态写入设置时的取值；无入参。
-        QString expandedStateValue()
-        {
-            return QStringLiteral("expanded");
-        }
-
-        // railStateValue 作用：返回“图标栏”状态写入设置时的取值；无入参。
-        QString railStateValue()
-        {
-            return QStringLiteral("rail");
-        }
-
-        // hiddenStateValue 作用：返回“整列隐藏”状态写入设置时的取值；无入参。
-        QString hiddenStateValue()
-        {
-            return QStringLiteral("hidden");
-        }
-
-        // markKeyboardRegion 作用：让 F6 分区跳转把侧栏识别为一个独立操作区。
-        void markKeyboardRegion(QWidget* widget)
-        {
-            widget->setProperty("ksword_keyboard_region", true);
-            widget->setProperty("ksword_keyboard_region_name", QStringLiteral("功能目录"));
-            widget->setProperty("ksword_keyboard_region_order", 30);
-        }
-    }
-
     FeatureNavigator::FeatureNavigator(QWidget* workspaceRow)
         : QWidget(workspaceRow)
         , m_workspaceRow(workspaceRow)
     {
-        // 本列自身不画底，缝隙处露出主窗口根容器的背景（含背景图/毛玻璃）。
+        // 本列自身不画底：整列由停靠色带铺满（无缝隙），整列隐藏时 Dock 区贴回窗口左缘。
         setObjectName(QStringLiteral("ksFeatureNavigator"));
         setAttribute(Qt::WA_StyledBackground, false);
         setAutoFillBackground(false);
         ks::i18n::LanguageManager::instance().setRuntimeTranslationManaged(this, true);
-        m_panelWidth = kDefaultPanelWidth;
+        m_panelWidth = navmetrics::kDefaultPanelWidth;
 
-        // ---- 布局内底板：右侧留出 6px 缝隙（固定展开时也是调宽手柄） ----
-        QHBoxLayout* rootLayout = new QHBoxLayout(this);
-        rootLayout->setContentsMargins(0, 0, kGap, 0);
+        // ---- 停靠色带：铺满整列，右侧不再留缝隙（最右 6px 是色带的一部分，也是调宽手柄命中带） ----
+        QHBoxLayout* const rootLayout = new QHBoxLayout(this); // rootLayout：本列布局，只容纳停靠色带。
+        rootLayout->setContentsMargins(0, 0, 0, 0);
         rootLayout->setSpacing(0);
-        // 图标栏按钮较多，最小高度不能反推到主窗口：纵向忽略最小尺寸，矮窗时按钮自行收缩。
+        // 本体不进布局，最小高度不会反推到主窗口：纵向忽略最小尺寸，矮窗时由裁剪处理。
         rootLayout->setSizeConstraint(QLayout::SetNoConstraint);
         setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Ignored);
         m_dockedSurface = new FeatureNavigatorSurface(this, FeatureNavigatorSurface::SurfaceRole::Docked);
@@ -120,37 +50,21 @@ namespace ks::ui
         m_dockedSurface->installEventFilter(this);
         rootLayout->addWidget(m_dockedSurface);
 
-        // ---- 底板内两页：图标栏 / 固定面板 ----
-        m_dockedStack = new QStackedLayout(m_dockedSurface);
-        m_dockedStack->setContentsMargins(0, 0, 0, 0);
-        // 同理：两页的最小高度不固化到底板上，矮窗时由裁剪处理而不是撑高底板。
-        m_dockedStack->setSizeConstraint(QLayout::SetNoConstraint);
-        m_railPage = new QWidget(m_dockedSurface);
-        m_panelPage = new QWidget(m_dockedSurface);
-        m_panelLayout = new QVBoxLayout(m_panelPage);
-        m_panelLayout->setContentsMargins(0, 0, 0, 0);
-        m_panelLayout->setSpacing(0);
-        m_dockedStack->addWidget(m_railPage);
-        m_dockedStack->addWidget(m_panelPage);
-        buildRail();
-
-        // ---- 浮层：挂在工作区行上，浮于 Dock 管理器之上；1px 内边距留给描边 ----
+        // ---- 浮层：工作区行的直接子控件（引导按对象名直查），从 x=0 起盖住窄栏 ----
+        // overlaySurface：浮层宿主（初始隐藏）。
         FeatureNavigatorSurface* const overlaySurface =
             new FeatureNavigatorSurface(workspaceRow, FeatureNavigatorSurface::SurfaceRole::Overlay);
         overlaySurface->setObjectName(QStringLiteral("ksFeatureNavigatorOverlay"));
         markKeyboardRegion(overlaySurface);
-        m_overlayLayout = new QVBoxLayout(overlaySurface);
-        m_overlayLayout->setContentsMargins(1, 1, 1, 1);
-        m_overlayLayout->setSpacing(0);
         overlaySurface->hide();
         m_overlaySurface = overlaySurface;
 
-        // ---- 共享内容区：初始放在固定面板页，打开浮层时移过去 ----
-        FeatureNavigatorContent* const content = new FeatureNavigatorContent(m_panelPage);
-        m_panelLayout->addWidget(content);
+        // ---- 统一本体：初始托管在停靠色带里，打开浮层或播放固定动画时移到对应宿主 ----
+        FeatureNavigatorContent* const content = new FeatureNavigatorContent(m_dockedSurface); // content：统一本体。
         m_content = content;
+        m_dockedSurface->setManagedContent(content, pinnedContentWidth());
 
-        // ---- 调宽手柄：透明、只在固定展开时出现 ----
+        // ---- 调宽手柄：列最右 6px 的透明命中条，只在固定展开静止时出现 ----
         m_resizeGrip = new QWidget(this);
         m_resizeGrip->setAttribute(Qt::WA_StyledBackground, false);
         m_resizeGrip->setAutoFillBackground(false);
@@ -158,7 +72,23 @@ namespace ks::ui
         m_resizeGrip->installEventFilter(this);
         m_resizeGrip->hide();
 
-        // ---- 内容区信号：选中即跳转（浮层随之收起），固定/关闭/Esc/折叠交给本类 ----
+        // ---- 动画引擎：帧回调设宿主几何并推本体一帧，结束回调完成提交与换宿主，中断判定每帧检查 ----
+        m_motion = new FeatureNavigatorMotion(this);
+        m_motion->setFrameCallback([this]()
+        {
+            applyTransitionFrame();
+        });
+        m_motion->setBandFinishedCallback([this]()
+        {
+            finishBandTransition();
+        });
+        m_motion->setAbortPredicate([this]()
+        {
+            return shouldAbortTransition();
+        });
+        content->attachMotion(m_motion);
+
+        // ---- 本体信号：选中即跳转（浮层随之收起）；开合、搜索、窄栏分组、固定、Esc、折叠交给本类 ----
         connect(content, &FeatureNavigatorContent::pageRequested, this,
             [this](const QString& dockKey, const QString& pageId)
             {
@@ -177,10 +107,20 @@ namespace ks::ui
             {
                 handlePinToggled(pinned);
             });
-        connect(content, &FeatureNavigatorContent::closeRequested, this,
+        connect(content, &FeatureNavigatorContent::toggleRequested, this,
             [this]()
             {
-                closeOverlay(true);
+                toggleExpanded();
+            });
+        connect(content, &FeatureNavigatorContent::searchRequested, this,
+            [this]()
+            {
+                activateFromShortcut();
+            });
+        connect(content, &FeatureNavigatorContent::railSectionRequested, this,
+            [this](const int sectionKey)
+            {
+                revealFromRail(sectionKey);
             });
         connect(content, &FeatureNavigatorContent::escapeRequested, this,
             [this]()
@@ -193,87 +133,46 @@ namespace ks::ui
                 saveState();
             });
 
-        // 工作区尺寸变化决定窄窗切换与浮层位置。
+        // ---- 工作区尺寸变化决定窄窗切换与浮层位置；构造期窗口不可见，落定不播动画 ----
         if (workspaceRow != nullptr)
         {
             workspaceRow->installEventFilter(this);
         }
-        retranslateRail();
         applyDisplay();
     }
 
     FeatureNavigator::~FeatureNavigator()
     {
-        // 先撤掉应用级过滤，再释放挂在工作区行上的浮层（内容区若在浮层里随之释放）。
+        // 先撤掉应用级过滤，再停掉动画回调（析构期间不能再回到本类成员）。
         setAppFilterInstalled(false);
+        if (m_motion != nullptr)
+        {
+            m_motion->setFrameCallback(nullptr);
+            m_motion->setBandFinishedCallback(nullptr);
+            m_motion->setAbortPredicate(nullptr);
+        }
+
+        // 浮层与动画宿主都是工作区行的子控件，本体可能在其中任一个里，随宿主一并释放。
         if (m_overlaySurface)
         {
             delete m_overlaySurface.data();
         }
+        if (m_motionHost)
+        {
+            delete m_motionHost.data();
+        }
     }
 
-    void FeatureNavigator::buildRail()
+    void FeatureNavigator::markKeyboardRegion(QWidget* widget)
     {
-        // 图标栏：顶部展开按钮，中间各分组图标，底部术语图标；按钮 32px、图标 18px。
-        QVBoxLayout* railLayout = new QVBoxLayout(m_railPage);
-        railLayout->setContentsMargins(4, 6, 4, 6);
-        railLayout->setSpacing(4);
-        railLayout->setSizeConstraint(QLayout::SetNoConstraint);
-        m_railToggleButton = new QToolButton(m_railPage);
-        ApplyFlatButtonTheme(m_railToggleButton, FlatButtonTone::Neutral, FlatButtonAppearance::Flat);
-        SetThemeButtonIcon(m_railToggleButton, QIcon(QStringLiteral(":/Icon/process_list.svg")));
-        KswordTheme::ApplyStandardIconButtonMetrics(m_railToggleButton);
-        m_railToggleButton->setAutoRaise(true);
-        railLayout->addWidget(m_railToggleButton, 0, Qt::AlignHCenter);
-        railLayout->addSpacing(6);
-        connect(m_railToggleButton, &QToolButton::clicked, this,
-            [this]()
-            {
-                toggleExpanded();
-            });
-
-        // addSectionButton 作用：新建一个分区图标按钮；选中态只表示“当前页在此分组”。
-        const auto addSectionButton = [this, railLayout](const int sectionKey, const QString& iconPath)
+        // 让 F6 分区跳转把宿主识别为“功能目录”操作区（名称、顺序与旧版一致）。
+        if (widget == nullptr)
         {
-            QToolButton* button = new QToolButton(m_railPage);
-            ApplyFlatButtonTheme(button, FlatButtonTone::Neutral, FlatButtonAppearance::Navigation);
-            SetThemeButtonIcon(button, QIcon(iconPath));
-            KswordTheme::ApplyStandardIconButtonMetrics(button);
-            button->setCheckable(true);
-            button->setAutoRaise(true);
-            railLayout->addWidget(button, 0, Qt::AlignHCenter);
-            connect(button, &QToolButton::clicked, this, [this, button, sectionKey]()
-            {
-                // 点击会翻转选中态；先还原为“是否含当前页”，再展开到该分组。
-                button->setChecked(m_currentSections.contains(sectionKey));
-                revealFromRail(sectionKey);
-            });
-            m_railSectionButtons.append(button);
-            m_railSectionKeys.append(sectionKey);
-        };
-        for (int group = 0; group < static_cast<int>(FeatureGroup::Count); ++group)
-        {
-            addSectionButton(group, FeatureGroupIconPath(static_cast<FeatureGroup>(group)));
+            return;
         }
-        railLayout->addStretch(1);
-        addSectionButton(FeatureNavigatorContent::kGlossarySectionKey, QStringLiteral(":/Icon/knowledge_book.svg"));
-    }
-
-    void FeatureNavigator::retranslateRail()
-    {
-        // 图标按钮必须有释义：展开按钮说明用途，分组按钮显示分组名。
-        const QString toggleText = ks::i18n::sourceText(QStringLiteral("展开功能目录，按用途查找页面"));
-        m_railToggleButton->setToolTip(toggleText);
-        m_railToggleButton->setAccessibleName(toggleText);
-        for (int index = 0; index < m_railSectionButtons.size(); ++index)
-        {
-            const int key = m_railSectionKeys[index];
-            const QString title = key == FeatureNavigatorContent::kGlossarySectionKey
-                ? ks::i18n::sourceText(QStringLiteral("术语"))
-                : FeatureGroupTitle(static_cast<FeatureGroup>(key));
-            m_railSectionButtons[index]->setToolTip(title);
-            m_railSectionButtons[index]->setAccessibleName(title);
-        }
+        widget->setProperty("ksword_keyboard_region", true);
+        widget->setProperty("ksword_keyboard_region_name", QStringLiteral("功能目录"));
+        widget->setProperty("ksword_keyboard_region_order", 30);
     }
 
     void FeatureNavigator::setPageProvider(PageProvider provider)
@@ -287,100 +186,41 @@ namespace ks::ui
         m_persistenceEnabled = enabled;
     }
 
-    bool FeatureNavigator::restoreSavedState(const bool firstRun)
+    QWidget* FeatureNavigator::searchEntryWidget() const
     {
-        // ---- 读取已保存状态；没有时：首次使用固定展开，老用户收起为图标栏 ----
-        QSettings settings;
-        const QString state = settings.value(stateSettingKey()).toString();
-        // firstRunDefaults：没有侧栏设置且没有布局文件，即真正的首次使用。
-        const bool firstRunDefaults = state.isEmpty() && firstRun;
-        if (state.isEmpty())
-        {
-            m_hidden = false;
-            m_pinned = firstRun;
-            m_collapsed = !firstRun;
-        }
-        else
-        {
-            m_hidden = state == hiddenStateValue();
-            m_pinned = settings.value(pinnedSettingKey(), state == expandedStateValue()).toBool();
-            m_collapsed = state != expandedStateValue();
-        }
-
-        // ---- 宽度与分区折叠 ----
-        m_panelWidth = std::clamp(settings.value(widthSettingKey(), kDefaultPanelWidth).toInt(),
-            kMinimumPanelWidth, kMaximumPanelWidth);
-        if (settings.contains(sectionsSettingKey()) && m_content)
-        {
-            m_content->setCollapsedSectionKeys(settings.value(sectionsSettingKey()).toStringList());
-        }
-
-        // ---- 新用户：首帧画出后若窗口放不下固定面板，改以浮层展开一次（固定偏好保留） ----
-        m_firstRunRevealPending = firstRunDefaults;
-        m_firstRunRevealRetries = 0;
-        applyDisplay();
-        emit shownChanged(!m_hidden);
-        return firstRunDefaults;
-    }
-
-    // 首次展开（isFirstRunRevealPending / cancelFirstRunReveal / queueFirstRunReveal / performFirstRunReveal）
-    // 的实现见 FeatureNavigatorFirstRun.cpp。
-
-    void FeatureNavigator::saveState() const
-    {
-        // 救援实例只借用界面，不覆盖主实例的偏好。
-        if (!m_persistenceEnabled)
-        {
-            return;
-        }
-        QSettings settings;
-        QString state = railStateValue();
-        if (m_hidden)
-        {
-            state = hiddenStateValue();
-        }
-        else if (m_pinned && !m_collapsed)
-        {
-            state = expandedStateValue();
-        }
-        settings.setValue(stateSettingKey(), state);
-        settings.setValue(pinnedSettingKey(), m_pinned);
-        settings.setValue(widthSettingKey(), m_panelWidth);
-        if (m_content)
-        {
-            settings.setValue(sectionsSettingKey(), m_content->collapsedSectionKeys());
-        }
+        // 窄栏搜索按钮属于统一本体，主窗口据此登记 Ctrl+K 的快捷键提示。
+        return m_content ? m_content->searchButton() : nullptr;
     }
 
     bool FeatureNavigator::isNarrow() const
     {
         // 主窗口不窄于 kNarrowWindowWidth：沿用旧规则，总能固定展开。
-        const QWidget* top = window();
-        if (top == nullptr || top->width() >= kNarrowWindowWidth)
+        const QWidget* top = window(); // top：主窗口。
+        if (top == nullptr || top->width() >= navmetrics::kNarrowWindowWidth)
         {
             return false;
         }
-        // 更窄的窗口：按工作区行实际宽度计算，放下面板与缝隙后页面仍不少于 kMinimumWorkspaceWidth 才固定展开。
-        const int rowWidth = m_workspaceRow.isNull() ? top->width() : m_workspaceRow->width();
-        return rowWidth - (m_panelWidth + kGap) < kMinimumWorkspaceWidth;
+        // 更窄的窗口：按工作区行实际宽度计算，放下面板（含 6px 手柄带）后页面仍不少于 kMinimumWorkspaceWidth 才固定展开。
+        const int rowWidth = m_workspaceRow.isNull() ? top->width() : m_workspaceRow->width(); // rowWidth：工作区行宽度。
+        return rowWidth - pinnedContentWidth() < navmetrics::kMinimumWorkspaceWidth;
     }
 
     int FeatureNavigator::maximumPinnedPanelWidth() const
     {
         // 上限：不超过最大宽度与主窗口一半；窄于 kNarrowWindowWidth 时还要给页面留出 kMinimumWorkspaceWidth，
         // 否则拖到一半面板会被自动收起为图标栏。
-        const QWidget* top = window();
+        const QWidget* top = window(); // top：主窗口。
         if (top == nullptr)
         {
-            return kMaximumPanelWidth;
+            return navmetrics::kMaximumPanelWidth;
         }
-        int upper = std::min(kMaximumPanelWidth, top->width() / 2);
-        if (top->width() < kNarrowWindowWidth)
+        int upper = std::min(navmetrics::kMaximumPanelWidth, top->width() / 2); // upper：本次拖动允许的最大面板宽度。
+        if (top->width() < navmetrics::kNarrowWindowWidth)
         {
-            const int rowWidth = m_workspaceRow.isNull() ? top->width() : m_workspaceRow->width();
-            upper = std::min(upper, rowWidth - kGap - kMinimumWorkspaceWidth);
+            const int rowWidth = m_workspaceRow.isNull() ? top->width() : m_workspaceRow->width(); // rowWidth：工作区行宽度。
+            upper = std::min(upper, rowWidth - navmetrics::kColumnGap - navmetrics::kMinimumWorkspaceWidth);
         }
-        return std::max(kMinimumPanelWidth, upper);
+        return std::max(navmetrics::kMinimumPanelWidth, upper);
     }
 
     bool FeatureNavigator::isPinnedPanelShown() const
@@ -400,11 +240,12 @@ namespace ks::ui
 
     void FeatureNavigator::setNavigatorShown(const bool shown)
     {
-        // “窗口”菜单开关：隐藏整列时同时收起浮层；用户已自行决定呈现，不再自动首次展开。
+        // “窗口”菜单开关：先把过渡落定，再切换整列；隐藏整列时同时收起浮层。用户已自行决定呈现，不再自动首次展开。
         if (shown == !m_hidden)
         {
             return;
         }
+        finishTransitionNow();
         m_firstRunRevealPending = false;
         m_hidden = !shown;
         if (m_hidden)
@@ -419,171 +260,6 @@ namespace ks::ui
     void FeatureNavigator::setAnchorWidget(QWidget* anchor)
     {
         m_anchor = anchor;
-    }
-
-    void FeatureNavigator::applyDisplay()
-    {
-        // ---- 本列宽度与当前页：隐藏 / 固定面板 / 图标栏 ----
-        const bool pinnedPanel = isPinnedPanelShown();
-        if (m_hidden)
-        {
-            hide();
-        }
-        else
-        {
-            const int columnWidth = (pinnedPanel ? m_panelWidth : kRailWidth) + kGap;
-            if (minimumWidth() != columnWidth || maximumWidth() != columnWidth)
-            {
-                setFixedWidth(columnWidth);
-            }
-            m_dockedStack->setCurrentWidget(pinnedPanel ? m_panelPage : m_railPage);
-            show();
-        }
-
-        // ---- 固定面板可用时浮层让位：先把内容区（连同焦点）移回布局，再收起浮层 ----
-        if (pinnedPanel)
-        {
-            moveContentTo(m_panelPage, m_panelLayout);
-            if (m_overlayOpen)
-            {
-                m_overlayOpen = false;
-                setAppFilterInstalled(false);
-                if (m_overlaySurface)
-                {
-                    m_overlaySurface->hide();
-                }
-            }
-        }
-        m_resizeGrip->setVisible(pinnedPanel);
-        if (pinnedPanel)
-        {
-            m_resizeGrip->raise();
-        }
-        if (m_content)
-        {
-            m_content->setPresentation(m_overlayOpen, m_pinned);
-        }
-        repositionOverlay();
-        notifyExpandedIfChanged();
-    }
-
-    void FeatureNavigator::moveContentTo(QWidget* host, QVBoxLayout* layout)
-    {
-        FeatureNavigatorContent* const content = m_content.data();
-        if (content == nullptr || host == nullptr || layout == nullptr || content->parentWidget() == host)
-        {
-            return;
-        }
-        // 先从旧布局摘下再换父级，避免布局警告；换父级会隐藏控件，需重新显示并找回焦点。
-        QWidget* focus = QApplication::focusWidget();
-        const bool hadFocus = focus != nullptr && (focus == content || content->isAncestorOf(focus));
-        const QPointer<QWidget> focusGuard(focus);
-        if (QWidget* oldHost = content->parentWidget(); oldHost != nullptr && oldHost->layout() != nullptr)
-        {
-            oldHost->layout()->removeWidget(content);
-        }
-        content->setParent(host);
-        layout->addWidget(content);
-        content->show();
-        if (hadFocus && focusGuard && focusGuard->isVisible())
-        {
-            focusGuard->setFocus(Qt::OtherFocusReason);
-        }
-    }
-
-    void FeatureNavigator::openOverlay(const bool focusFilter)
-    {
-        // 固定面板已在布局里时不另开浮层，只按需聚焦筛选框。
-        if (isPinnedPanelShown())
-        {
-            if (focusFilter && m_content)
-            {
-                m_content->focusFilter();
-            }
-            return;
-        }
-        if (!m_overlaySurface || !m_content || m_workspaceRow.isNull())
-        {
-            return;
-        }
-
-        // ---- 先读快照并构建目录（用户操作触发，同步完成），再显示浮层 ----
-        if (!m_overlayOpen)
-        {
-            performRefresh(true);
-            m_content->ensureBuilt();
-            moveContentTo(m_overlaySurface.data(), m_overlayLayout);
-            m_overlayOpen = true;
-            m_content->setPresentation(true, m_pinned);
-            repositionOverlay();
-            m_overlaySurface->show();
-            m_overlaySurface->raise();
-            PrepareWidgetThemeBindingsForShow(m_overlaySurface.data());
-            setAppFilterInstalled(true);
-        }
-        if (focusFilter)
-        {
-            m_content->focusFilter();
-        }
-        notifyExpandedIfChanged();
-    }
-
-    void FeatureNavigator::closeOverlay(const bool restoreFocus)
-    {
-        if (!m_overlayOpen)
-        {
-            return;
-        }
-        // 先撤过滤再隐藏；Esc/关闭按钮归还焦点，选中跳转或点击外部则不抢回焦点。
-        m_overlayOpen = false;
-        setAppFilterInstalled(false);
-        const QWidget* focus = QApplication::focusWidget();
-        const bool focusInside = focus != nullptr && m_overlaySurface && m_overlaySurface->isAncestorOf(focus);
-        const bool canRestore = restoreFocus && m_returnFocus && m_returnFocus->isVisible() && m_returnFocus->isEnabled();
-        if (focusInside && !canRestore && !m_workspaceRow.isNull())
-        {
-            // 焦点原在浮层里且无处可还：先停在工作区行上，避免隐藏后被 Qt 转到无关控件。
-            m_workspaceRow->setFocus(Qt::OtherFocusReason);
-        }
-        if (m_overlaySurface)
-        {
-            m_overlaySurface->hide();
-        }
-        if (canRestore)
-        {
-            restoreReturnFocus();
-        }
-        else
-        {
-            m_returnFocus.clear();
-        }
-        if (m_content)
-        {
-            m_content->setPresentation(false, m_pinned);
-        }
-        notifyExpandedIfChanged();
-    }
-
-    void FeatureNavigator::repositionOverlay()
-    {
-        if (!m_overlaySurface || m_workspaceRow.isNull())
-        {
-            return;
-        }
-        // 浮层左边贴着本列（含缝隙）右侧；本列隐藏时贴工作区左边。高度与工作区一致。
-        const QRect rowRect = m_workspaceRow->rect();
-        const int left = (!m_hidden && isVisible()) ? geometry().x() + width() : 0;
-        const int available = rowRect.width() - left - kOverlayRightReserve;
-        const int overlayWidth = std::max(kMinimumPanelWidth, std::min(m_panelWidth, available));
-        const QRect target(left, 0, overlayWidth, rowRect.height());
-        if (m_overlaySurface->geometry() != target)
-        {
-            m_overlaySurface->setGeometry(target);
-        }
-        if (m_overlayOpen)
-        {
-            m_overlaySurface->raise();
-        }
     }
 
     void FeatureNavigator::requestRefresh()
@@ -618,45 +294,11 @@ namespace ks::ui
         }
         m_refreshPending = false;
 
-        // ---- 读取快照（只读目录值，不创建页面），找出包含当前页的分组 ----
+        // 读取快照（只读目录值，不创建页面）交给本体；“当前分组”高亮由本体在未构建时也照常计算。
         m_records = m_pageProvider();
-        QHash<QString, int> pageIndex;
-        for (int index = 0; index < m_records.size(); ++index)
-        {
-            pageIndex.insert(FeatureCatalogPageKey(m_records[index].dockKey, m_records[index].pageId), index);
-        }
-        m_currentSections.clear();
-        for (const FeatureEntry& entry : FeatureCatalogEntries())
-        {
-            if (entry.dockKey == nullptr || entry.dockKey[0] == '\0')
-            {
-                continue;
-            }
-            const auto found = pageIndex.constFind(FeatureCatalogPageKey(
-                QString::fromLatin1(entry.dockKey), QString::fromLatin1(entry.pageId)));
-            if (found != pageIndex.cend() && m_records[found.value()].current)
-            {
-                m_currentSections.insert(static_cast<int>(entry.group));
-            }
-        }
-
-        // ---- 同步图标栏高亮与内容区状态 ----
-        updateRailHighlight();
         if (m_content)
         {
             m_content->applyPageRecords(m_records);
-        }
-    }
-
-    void FeatureNavigator::updateRailHighlight()
-    {
-        for (int index = 0; index < m_railSectionButtons.size(); ++index)
-        {
-            const bool current = m_currentSections.contains(m_railSectionKeys[index]);
-            if (m_railSectionButtons[index]->isChecked() != current)
-            {
-                m_railSectionButtons[index]->setChecked(current);
-            }
         }
     }
 
@@ -664,29 +306,51 @@ namespace ks::ui
     {
         // 用户已手动展开或收起：不再自动首次展开。
         m_firstRunRevealPending = false;
-        // 浮层开着：收起并归还焦点。
+
+        // ---- 浮层开着：收起并归还焦点 ----
         if (m_overlayOpen)
         {
             closeOverlay(true);
             return;
         }
-        // 固定面板开着：收起为图标栏（仍保持固定偏好，下次点开回到布局里）。
+
+        // ---- 固定面板开着：收起为窄栏（仍保持固定偏好，下次点开回到布局里） ----
         if (isPinnedPanelShown())
         {
+            finishOtherTransition(pinnedTransitionKind());
             m_collapsed = true;
-            applyDisplay();
             saveState();
+            notifyExpandedIfChanged();
+            if (canAnimate())
+            {
+                beginPinnedTransition(false, -1);
+                return;
+            }
+            if (m_content)
+            {
+                m_content->releaseFocusForRail();
+            }
+            applyDisplay();
             return;
         }
-        // 已固定且窗口够宽：在布局中展开。
+
+        // ---- 已固定且窗口够宽：在布局中展开 ----
         if (m_pinned && !m_hidden && !isNarrow())
         {
+            finishOtherTransition(pinnedTransitionKind());
             m_collapsed = false;
-            applyDisplay();
             saveState();
+            notifyExpandedIfChanged();
+            if (canAnimate())
+            {
+                beginPinnedTransition(true, -1);
+                return;
+            }
+            applyDisplay();
             return;
         }
-        // 其余情况（未固定、窄窗、整列隐藏）：以浮层展开。
+
+        // ---- 其余情况（未固定、窄窗、整列隐藏）：以浮层展开 ----
         rememberReturnFocus();
         openOverlay(true);
     }
@@ -718,52 +382,87 @@ namespace ks::ui
         {
             return;
         }
-        // 用户已从图标栏展开：首次展开随之完成。
+        // 用户已从窄栏展开：首次展开随之完成。
         m_firstRunRevealPending = false;
-        // 已固定且窗口够宽：在布局里展开；否则以浮层展开。两种情况都滚到该分组。
+
+        // ---- 已固定且窗口够宽：在布局里展开（P1/P3，带分区定位）；不能动画时瞬时展开再定位 ----
         if (m_pinned && !m_hidden && !isNarrow())
         {
+            finishOtherTransition(pinnedTransitionKind());
+            const bool wasShown = isPinnedPanelShown() && !isTransitionRunning(); // wasShown：固定面板此前已静止显示。
             m_collapsed = false;
-            applyDisplay();
             saveState();
+            notifyExpandedIfChanged();
+            if (!wasShown && canAnimate())
+            {
+                beginPinnedTransition(true, sectionKey);
+                return;
+            }
+            applyDisplay();
             if (!m_content->isBuilt())
             {
                 performRefresh(true);
             }
+            m_content->revealSection(sectionKey);
+            return;
         }
-        else if (!m_overlayOpen)
+
+        // ---- 否则以浮层展开（O1/O3），同样带分区定位 ----
+        if (!m_overlayOpen)
         {
             rememberReturnFocus();
-            openOverlay(false);
         }
-        m_content->revealSection(sectionKey);
+        openOverlay(false, sectionKey);
     }
 
     void FeatureNavigator::handlePinToggled(const bool pinned)
     {
-        // 固定：展开并占据布局宽度（窄窗时仍以浮层显示）；取消固定：收起为图标栏。用户已自行决定，不再自动首次展开。
+        // 用户已自行决定呈现，不再自动首次展开。
         m_firstRunRevealPending = false;
-        QWidget* focus = QApplication::focusWidget();
-        const bool focusInContent = focus != nullptr && m_content && m_content->isAncestorOf(focus);
-        m_pinned = pinned;
-        m_collapsed = !pinned;
-        applyDisplay();
-        if (!pinned && focusInContent && !m_overlayOpen && m_railToggleButton->isVisible())
+
+        // ---- 固定：立即切到固定面板（不播动画）；窄窗时仍以浮层显示 ----
+        if (pinned)
         {
-            m_railToggleButton->setFocus(Qt::OtherFocusReason);
+            finishTransitionNow();
+            m_pinned = true;
+            m_collapsed = false;
+            applyDisplay();
+            saveState();
+            return;
         }
+
+        // ---- 取消固定：固定面板静止或展开中 → 播放收起（P2/P4）；浮层中 → 只更新偏好，浮层保持打开 ----
+        const bool collapsingPanel = isPinnedPanelShown(); // collapsingPanel：取消固定前固定面板是否在逻辑上显示。
+        if (collapsingPanel)
+        {
+            finishOtherTransition(pinnedTransitionKind());
+        }
+        m_pinned = false;
+        m_collapsed = true;
         saveState();
+        notifyExpandedIfChanged();
+        if (collapsingPanel && canAnimate())
+        {
+            beginPinnedTransition(false, -1);
+            return;
+        }
+        if (collapsingPanel && m_content)
+        {
+            m_content->releaseFocusForRail();
+        }
+        applyDisplay();
     }
 
     void FeatureNavigator::handleEscape()
     {
-        // 浮层：收起并归还焦点；固定面板：先清筛选，再归还焦点。
+        // 浮层：收起并归还焦点（筛选文字保留到下次打开）；固定面板：先清筛选，再归还焦点；
+        // 窄栏：筛选文字不可见也不生效，直接归还焦点。
         if (m_overlayOpen)
         {
             closeOverlay(true);
             return;
         }
-        if (m_content && !m_content->filterText().isEmpty())
+        if (m_content && m_content->isExpandedLayout() && !m_content->filterText().isEmpty())
         {
             m_content->clearFilter();
             return;
@@ -773,6 +472,7 @@ namespace ks::ui
 
     bool FeatureNavigator::isInsideNavigator(const QWidget* widget) const
     {
+        // 占位列、浮层、动画宿主（含其中的本体）都算侧栏内部。
         if (widget == nullptr)
         {
             return false;
@@ -781,13 +481,17 @@ namespace ks::ui
         {
             return true;
         }
-        return m_overlaySurface && (widget == m_overlaySurface.data() || m_overlaySurface->isAncestorOf(widget));
+        if (m_overlaySurface && (widget == m_overlaySurface.data() || m_overlaySurface->isAncestorOf(widget)))
+        {
+            return true;
+        }
+        return m_motionHost && (widget == m_motionHost.data() || m_motionHost->isAncestorOf(widget));
     }
 
     void FeatureNavigator::rememberReturnFocus()
     {
         // 只记录侧栏以外的焦点；已在侧栏内时保留更早的记录。
-        QWidget* focus = QApplication::focusWidget();
+        QWidget* focus = QApplication::focusWidget(); // focus：当前焦点控件。
         if (focus != nullptr && !isInsideNavigator(focus))
         {
             m_returnFocus = focus;
@@ -796,7 +500,7 @@ namespace ks::ui
 
     void FeatureNavigator::restoreReturnFocus()
     {
-        QWidget* target = m_returnFocus.data();
+        QWidget* target = m_returnFocus.data(); // target：要归还焦点的控件（取出后清空记录）。
         m_returnFocus.clear();
         if (target != nullptr && target->isVisible() && target->isEnabled())
         {
@@ -806,7 +510,8 @@ namespace ks::ui
 
     void FeatureNavigator::notifyExpandedIfChanged()
     {
-        const bool expanded = isContentExpanded();
+        // 逻辑展开状态变化时通知标题栏入口；动画开始时即调用。
+        const bool expanded = isContentExpanded(); // expanded：当前逻辑展开状态。
         if (expanded != m_lastExpanded)
         {
             m_lastExpanded = expanded;
@@ -816,7 +521,7 @@ namespace ks::ui
 
     void FeatureNavigator::setAppFilterInstalled(const bool installed)
     {
-        // 只在浮层打开期间监听全局点击与 Esc，平时零开销。
+        // 只在浮层逻辑打开期间监听全局点击与 Esc，平时零开销。
         if (installed == m_appFilterInstalled || qApp == nullptr)
         {
             return;
@@ -837,8 +542,8 @@ namespace ks::ui
         QWidget::changeEvent(event);
         if (event != nullptr && event->type() == QEvent::LanguageChange)
         {
-            // 图标栏提示立即更新；页面路径随新语言重新读取。
-            retranslateRail();
+            // 文字宽度会变：先把过渡落定；窄栏提示由本体刷新，页面路径随新语言重新读取。
+            finishTransitionNow();
             requestRefresh();
         }
     }
@@ -855,7 +560,8 @@ namespace ks::ui
     void FeatureNavigator::resizeEvent(QResizeEvent* event)
     {
         QWidget::resizeEvent(event);
-        m_resizeGrip->setGeometry(width() - kGap, 0, kGap, height());
+        // 调宽手柄跟随列最右 6px（色带内）。
+        m_resizeGrip->setGeometry(width() - navmetrics::kColumnGap, 0, navmetrics::kColumnGap, height());
     }
 
     bool FeatureNavigator::eventFilter(QObject* watched, QEvent* event)
@@ -864,11 +570,12 @@ namespace ks::ui
         {
             return QWidget::eventFilter(watched, event);
         }
-        const QEvent::Type type = event->type();
+        const QEvent::Type type = event->type(); // type：本次事件类型。
 
-        // ---- 工作区尺寸变化：窄窗切换与浮层跟随 ----
+        // ---- 工作区尺寸变化：先把过渡落定，再处理窄窗切换与浮层跟随（缩放本身不播动画） ----
         if (watched == m_workspaceRow.data() && type == QEvent::Resize)
         {
+            finishTransitionNow();
             applyDisplay();
             repositionOverlay();
             return false;
@@ -879,8 +586,8 @@ namespace ks::ui
         {
             // 新用户：首帧画出时几何已定，再检查窗口能否放下固定面板（不需要时立即返回）。
             queueFirstRunReveal(0);
-            if (m_content && !m_content->isBuilt() && !m_buildQueued
-                && m_dockedStack->currentWidget() == m_panelPage)
+            if (m_content && !m_content->isBuilt() && !m_buildQueued && isPinnedPanelShown()
+                && width() == pinnedContentWidth() && !isTransitionRunning())
             {
                 m_buildQueued = true;
                 QTimer::singleShot(0, this, [this]()
@@ -899,17 +606,20 @@ namespace ks::ui
         // ---- 调宽手柄：拖动改宽度，双击恢复默认（窄窗时不超过上限），松开后保存 ----
         if (watched == m_resizeGrip)
         {
-            const auto* mouseEvent = static_cast<QMouseEvent*>(event);
+            const auto* mouseEvent = static_cast<QMouseEvent*>(event); // mouseEvent：手柄上的鼠标事件（只读按键与全局坐标）。
             if (type == QEvent::MouseButtonDblClick && mouseEvent->button() == Qt::LeftButton)
             {
+                finishTransitionNow();
                 m_dragging = false;
-                m_panelWidth = std::min(kDefaultPanelWidth, maximumPinnedPanelWidth());
+                m_panelWidth = std::min(navmetrics::kDefaultPanelWidth, maximumPinnedPanelWidth());
                 applyDisplay();
                 saveState();
                 return true;
             }
             if (type == QEvent::MouseButtonPress && mouseEvent->button() == Qt::LeftButton)
             {
+                // 拖动开始前若有过渡先落定（过渡期间手柄本就隐藏，这里只做保险）。
+                finishTransitionNow();
                 m_dragging = true;
                 m_dragStartX = qRound(mouseEvent->globalPosition().x());
                 m_dragStartWidth = m_panelWidth;
@@ -917,9 +627,9 @@ namespace ks::ui
             }
             if (type == QEvent::MouseMove && m_dragging)
             {
-                const int upper = maximumPinnedPanelWidth();
-                const int delta = qRound(mouseEvent->globalPosition().x()) - m_dragStartX;
-                const int nextWidth = std::clamp(m_dragStartWidth + delta, kMinimumPanelWidth, upper);
+                const int upper = maximumPinnedPanelWidth();                                // upper：本次拖动上限。
+                const int delta = qRound(mouseEvent->globalPosition().x()) - m_dragStartX;  // delta：相对拖动起点的位移。
+                const int nextWidth = std::clamp(m_dragStartWidth + delta, navmetrics::kMinimumPanelWidth, upper); // nextWidth：新面板宽度。
                 if (nextWidth != m_panelWidth)
                 {
                     m_panelWidth = nextWidth;
@@ -935,17 +645,18 @@ namespace ks::ui
             }
         }
 
-        // ---- 浮层打开期间：点击外部收起，浮层内 Esc 收起并归还焦点 ----
+        // ---- 浮层逻辑打开期间：点击外部收起，浮层内 Esc 收起并归还焦点 ----
         if (m_overlayOpen && m_appFilterInstalled)
         {
             if (type == QEvent::MouseButtonPress)
             {
-                const auto* target = qobject_cast<QWidget*>(watched);
+                const auto* target = qobject_cast<QWidget*>(watched); // target：被点击的控件。
+                // onAnchor：点击落在标题栏入口上（由入口自己的点击处理开合）。
                 const bool onAnchor = target != nullptr && m_anchor
                     && (target == m_anchor.data() || m_anchor->isAncestorOf(target));
                 // onPopup：点击落在弹出菜单（如筛选框右键菜单）上，不算点击浮层外部，
                 // 否则选菜单项的那一下会先把浮层收起，菜单动作作用到已隐藏的控件上。
-                const QWidget* targetWindow = target != nullptr ? target->window() : nullptr;
+                const QWidget* targetWindow = target != nullptr ? target->window() : nullptr; // targetWindow：被点击控件所在窗口。
                 const bool onPopup = targetWindow != nullptr && targetWindow->windowType() == Qt::Popup;
                 if (target != nullptr && !isInsideNavigator(target) && !onAnchor && !onPopup)
                 {
@@ -954,7 +665,7 @@ namespace ks::ui
             }
             else if (type == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape)
             {
-                const auto* target = qobject_cast<QWidget*>(watched);
+                const auto* target = qobject_cast<QWidget*>(watched); // target：收到 Esc 的控件。
                 if (target != nullptr && m_overlaySurface
                     && (target == m_overlaySurface.data() || m_overlaySurface->isAncestorOf(target)))
                 {

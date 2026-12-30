@@ -34,9 +34,15 @@ ASR 规则名统一用 `MiscDock/ApplicationControlAsrCatalog.h` 的微软官方
 - `DetailLayoutHost::setBottomExpandOnRowClick(false)`：下方折叠方案里单击行不自动展开，只能从箭头栏展开。进程页用了它，保持老用户的点击手感；启动项沿用全局行为（单击即展开）。这个宿主在下方折叠方案里每次单击都会把分隔比例重置成默认值，是已有行为。
 - 改 `DetailLayoutHost` 私有签名前，先看 `tools/test_detail_layout_first_frame.py`：它给 `handleViewClicked` 等写了桩函数，CI 会跑。
 
+**第 4 轮（2026-12-30，未编译）**：
+- 侧栏重做：包角规则见 [[ksword-ui-architecture]]。层级是分组行（18px 图标 + DemiBold）→ 缩进条目（左侧引导线，当前页在引导线上标强调色）；说明只在悬停和筛选时出现；“全部页面”按 Dock 分层（`FeatureCatalogPageRecord` 加了 `parentId/depth/title`）。新 objectName `ksFeatureNavigatorMotionHost`。筛选文字在窄栏静止时不生效但保留，Ctrl+K 再开仍能全选上次关键词。
+- 首次启动链：tourId `mouseless`（v1，`Guides/mouseless`）。首次运行自动开无鼠标教程，走完或“稍后再学”都记为完成，约 0.8 秒后接 `firstRun` 整体引导；中止不记录。自动开的那次会临时打开无鼠标模式，关闭教程后恢复原状态（期间用户自己切换过就不恢复）。老用户与救援实例不自动开。教程代码拆到 `UI/MouselessNavigationTutorial.cpp`。
+- 持久化内容管理器：工具菜单“后台任务”正下方（`ksMenuPersistenceManagerAction`），`UI/PersistenceManager*` + Qt-free 的 `ksword/persist/`（清单 → 定位 → 只读探测 → 扫描 → 删除/退出时删除）。**新增任何会在本机留下东西的写入点（QSettings、注册表、AppData/Temp/exe 目录文件、服务、证书、计划任务、ETW 会话、Run 键等），必须同步加进 `persist_catalog*.cpp`**，否则用户看不到。删除只认清单允许根下、重新扫描复核过的那一份；文件只进回收站，失败不降级为永久删除；退出队列只在内存里，由 `main.cpp` 的 `ExitDeletionGuard`（在 `KswordApplication` 之前构造）执行，救援实例跳过。清单套件 `PersistCatalogTests` 在 KswordARKLightTests；CI 的 arklight 路径过滤已含 `ksword/persist/`。
+- 共享组件新增：`confirmDestructiveAction(QWidget*, const DestructiveConfirmRequest&)`（不记住选择的重载）；表格属性 `ksword_table_export_disabled` 让共享右键菜单不出现“导出”。
+
 **约束（用户明确要求）**：不挪 Dock/页签、首页不拆内页签；“实验室”只在目录和搜索里成组；杂项只改了默认选中页（→扫描器）。见 [[ksword-ui-architecture]]。
 
 **Why:** 老用户肌肉记忆优先；新用户靠常驻目录和首次引导上手，引导不能变成常驻“牛皮藓”。
 **How to apply:** 新增页要进目录就改 `UI/FeatureCatalog.cpp` 精选表并写 summary；新列表页的判定筛选沿用上面的 id 命名并实现 `applyNavigationFilter`；新的耗时操作用 InlineProgressStrip，能安全停的才给取消。
 
-**未做（后续）**：第 4 轮——其余约 55 页逐页接骨架（先给 `integrity::Tier`/ResultColors 做 VerdictLevel 适配）。已知遗留：历史快照行的签名文字“历史快照”被判成“无法检查”；检测行按 PID 匹配时整行标红但判定列可能写“可信”。另有首页网络类、阶段 4 演示快照、列表页引导单独重放入口。编译只靠 CI 验证，GUI 未实机验收（用户自测）。
+**未做（后续）**：其余约 55 页逐页接骨架（先给 `integrity::Tier`/ResultColors 做 VerdictLevel 适配）。已知遗留：历史快照行的签名文字“历史快照”被判成“无法检查”；检测行按 PID 匹配时整行标红但判定列可能写“可信”。另有首页网络类、阶段 4 演示快照、列表页引导单独重放入口。编译只靠 CI 验证，GUI 未实机验收（用户自测）。
