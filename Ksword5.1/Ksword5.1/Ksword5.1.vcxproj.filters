@@ -2668,6 +2668,9 @@
     <ClCompile Include="..\..\shared\evidence\InjectionSurvey.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\shared\evidence\ArkRiskScore.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <QtMoc Include="Ksword5.cpp">
@@ -4499,6 +4502,9 @@
     <ClInclude Include="..\..\shared\evidence\InjectionSurvey.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ArkRiskScore.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <None Include="qtvars.pro" />
@@ -4948,6 +4954,9 @@
     <ClInclude Include="MiscDock\ApplicationControlAsrCatalog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="StartupDock\StartupEntryDetail.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp">
@@ -5182,6 +5191,24 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="MemoryDock\DmaProcessOpPage.UiBuild.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="MonitorDock\MonitorDock.ArkRiskSnapshot.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="MonitorDock\MonitorDock.ArkRiskVerdict.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ProcessDock\ProcessDock.VerdictColumn.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ProcessDock\ProcessDock.ListDetail.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="StartupDock\StartupEntryDetail.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="StartupDock\StartupDock.DetailPane.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>

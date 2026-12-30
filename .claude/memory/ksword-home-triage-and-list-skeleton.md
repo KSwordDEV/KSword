@@ -18,11 +18,25 @@ metadata:
 - 参数页：`UI/ParameterForm`（分区 + 每个字段一行释义）、`FlagMaskEditor`、`EnumValueCombo`、`NumericValueEdit`（`0x` 前缀为十六进制，否则按字段默认进制；掩码默认十六进制）。
 - 进度：`UI/InlineProgressStrip`（400 ms 后才出现，可带取消）、`AsyncOperationToken::reportProgress` + `AsyncOperation::setProgressCallback`（约 100 ms 合并一次）、`kProgress::kIndeterminateProgress`（不确定进度用滑块，别写假百分比）。
 
-**带筛选跳转协议**：`MainWindow::navigateToPageTarget(dockKey,pageId,filterId)` → 目录跳转后调用 Dock 的 `bool applyNavigationFilter(pageId, filterId)`（`PageNavigationCatalog.h` 用 `requires` 自动检测，不实现就只跳转）。已接：process/list（all/attention/unsigned/hidden）、startup（all/attention/untrusted/hidden/image_hijack）、driver/kernel_modules（all/attention/invalid_signature/suspicious_evidence）。新列表页接骨架照这三个 `*.Verdict.cpp` 抄。
+**带筛选跳转协议**：`MainWindow::navigateToPageTarget(dockKey,pageId,filterId)` → 目录跳转后调用 Dock 的 `bool applyNavigationFilter(pageId, filterId)`（`PageNavigationCatalog.h` 用 `requires` 自动检测，不实现就只跳转）；从首页跳转会清空目标页搜索词。已接：
+- process/list：all/attention/unsigned/untrusted/hidden（需关注不含无签名）；process/deep_detection：attention（会跑一次快速视图比对）。
+- startup：all/attention/untrusted/hidden/image_hijack。
+- driver/kernel_modules：all/attention/invalid_signature/suspicious_evidence/unverifiable。
+- monitor/ark-risk：all/attention/cross_view/hooks/callbacks/driver_integrity/memory（2026-12-30 第 2 轮）。默认“需关注”=老“仅高风险”（评分≥50）同一批行。
+新列表页接骨架照这几个 `*.Verdict.cpp` 抄。“隐藏”作名词时用语境词条 `verdict.hidden`（源串“隐藏”英文是动词 Hide）。
+
+**风险中心与首页共用一份快照**（第 2 轮）：评分/判定/分组/筛选/合并规则在 `shared/evidence/ArkRiskScore`（测试 `KswordARKLightTests/ArkRiskScoreTests.cpp`）；快照仓在 `MonitorDock/MonitorDock.ArkRiskSnapshot.cpp`（泄漏单例，按发布序号取最新，取消的一轮只覆盖采到的分组）；页面骨架在 `MonitorDock.ArkRiskVerdict.cpp`。首页无驱动时发布 `driverUnavailable` 空快照，不触发全局 R0 弹框。阈值只在 ArkRiskScore.h（高危 70、可疑 50），别在页面里再写 50/70。三个新补的风险位（类映像内存、私有可执行、PID 字段不一致）只给“提示”、0 分，等用户实测读数再决定是否计入需关注。
+ASR 规则名统一用 `MiscDock/ApplicationControlAsrCatalog.h` 的微软官方名（19 个 GUID）。
+
+**判定列与页内详情**（2026-12-30 第 3 轮）：
+- 进程判定列：`TableColumn::Verdict`，逻辑索引追加在最后（66，Count=67），这样旧的列覆盖和自定义视图索引不变；显示位置靠 `createProcessTable` 里的 `moveSection` 紧跟进程名（列顺序不持久化）。只在监视/详细/安全三个预设默认显示。判定在 `rebuildTable` 里由 `stampProcessRowVerdicts` 写进行，规则与筛选计数、说明条同一份（`ProcessDock.Verdict.cpp`）；单元格在 `ProcessDock.VerdictColumn.cpp`；排序键 `processVerdictOrderKey`（严重度×16+种类），列表和友好视图共用。判定列可见时会触发后台签名校验（默认监视视图也会跑）。
+- 页内详情：进程在 `ProcessDock.ListDetail.cpp`，启动项在 `StartupDock.DetailPane.cpp`，都用 `registerStructuredHost` 的 6 参数显式重载。启动项的字段构造在 `StartupEntryDetail.cpp`，右键弹窗和页内详情共用；切换分类时重新登记同一份详情。
+- `DetailLayoutHost::setBottomExpandOnRowClick(false)`：下方折叠方案里单击行不自动展开，只能从箭头栏展开。进程页用了它，保持老用户的点击手感；启动项沿用全局行为（单击即展开）。这个宿主在下方折叠方案里每次单击都会把分隔比例重置成默认值，是已有行为。
+- 改 `DetailLayoutHost` 私有签名前，先看 `tools/test_detail_layout_first_frame.py`：它给 `handleViewClicked` 等写了桩函数，CI 会跑。
 
 **约束（用户明确要求）**：不挪 Dock/页签、首页不拆内页签；“实验室”只在目录和搜索里成组；杂项只改了默认选中页（→扫描器）。见 [[ksword-ui-architecture]]。
 
 **Why:** 老用户肌肉记忆优先；新用户靠常驻目录和首次引导上手，引导不能变成常驻“牛皮藓”。
 **How to apply:** 新增页要进目录就改 `UI/FeatureCatalog.cpp` 精选表并写 summary；新列表页的判定筛选沿用上面的 id 命名并实现 `applyNavigationFilter`；新的耗时操作用 InlineProgressStrip，能安全停的才给取消。
 
-**未做（后续）**：首页网络类、阶段 4 演示快照、列表页引导的单独重放入口。编译只靠 CI 验证，GUI 未实机验收（用户自测）。
+**未做（后续）**：第 4 轮——其余约 55 页逐页接骨架（先给 `integrity::Tier`/ResultColors 做 VerdictLevel 适配）。已知遗留：历史快照行的签名文字“历史快照”被判成“无法检查”；检测行按 PID 匹配时整行标红但判定列可能写“可信”。另有首页网络类、阶段 4 演示快照、列表页引导单独重放入口。编译只靠 CI 验证，GUI 未实机验收（用户自测）。

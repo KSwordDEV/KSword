@@ -86,6 +86,8 @@
     <ClCompile Include="DmaProcessOpPlanTests.cpp" />
     <ClCompile Include="..\shared\evidence\DmaProcessOpPlan.cpp" />
     <ClCompile Include="..\shared\evidence\MemoryTamperCrossView.cpp" />
+    <ClCompile Include="ArkRiskScoreTests.cpp" />
+    <ClCompile Include="..\shared\evidence\ArkRiskScore.cpp" />
     <ClCompile Include="HookPatchComposeTests.cpp" />
     <ClCompile Include="..\shared\evidence\HookPatchCompose.cpp" />
     <ClCompile Include="MemoryTargetSessionTests.cpp" />
@@ -183,6 +185,7 @@
     <ClInclude Include="..\shared\evidence\PeImageMap.h" />
     <ClInclude Include="..\shared\evidence\ImageDiff.h" />
     <ClInclude Include="..\shared\evidence\HookPatchCompose.h" />
+    <ClInclude Include="..\shared\evidence\ArkRiskScore.h" />
     <ClInclude Include="MemoryDiffOverlayTestSupport.h" />
     <ClInclude Include="MemoryAddressExprTestSupport.h" />
     <ClInclude Include="MemoryAddressBookTests.h" />

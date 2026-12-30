@@ -86,7 +86,19 @@ namespace ks::ui
         // Optional page-owned visibility gate; the requested global scheme is retained.
         void setDetailsEnabled(bool enabled);
         void setBottomDetailWeight(int weight);
-        void showDetailsForIndex(const QModelIndex& index) { handleViewClicked(QPersistentModelIndex(index)); }
+        // setBottomExpandOnRowClick：下方折叠方案里，用户单击行时是否自动展开详情（默认 true）。
+        // 调用方式：登记后由页面调用一次；传 false 时详情只由箭头栏展开，已展开时单击行照常切换内容。
+        // 只影响下方折叠方案的用户单击；showDetailsForIndex 这类页面主动请求仍会展开。
+        void setBottomExpandOnRowClick(bool expand);
+        // showDetailsForIndex：页面主动显示某行详情；开关关闭时补一次展开，开关打开时与单击完全相同。
+        void showDetailsForIndex(const QModelIndex& index)
+        {
+            handleViewClicked(QPersistentModelIndex(index));
+            if (!m_bottomExpandOnRowClick && m_detailsEnabled && index.isValid())
+            {
+                updateBottomExpanded(true);
+            }
+        }
 
         // clearEmbeddedDetails：移除所有行内详情并恢复原行高及delegate。
         void clearEmbeddedDetails();
@@ -146,7 +158,7 @@ namespace ks::ui
         void updateBottomExpanded(bool expanded);
         void setManagedSplitterSizes(int tableSize, int toggleSize, int detailSize);
 
-        // handleViewClicked：按当前方案处理一次用户行点击。
+        // handleViewClicked：按当前方案处理一次用户行点击；下方折叠方案是否展开受 m_bottomExpandOnRowClick 约束。
         void handleViewClicked(const QPersistentModelIndex& sourceIndex);
 
         // handleDetailChanged：同步原详情文本到当前行内视图或独立窗口。
@@ -233,6 +245,7 @@ namespace ks::ui
         bool m_constructing = true;                     // 构造期间只排队，避免 Show 回调销毁半构造宿主。
         int m_bottomDetailWeight = 250;
         bool m_bottomExpanded = false;                  // m_bottomExpanded：下方详情是否展开。
+        bool m_bottomExpandOnRowClick = true;           // m_bottomExpandOnRowClick：下方折叠方案中用户单击行是否自动展开详情。
         bool m_detailsEnabled = true;
         bool m_explicitBinding = false;                 // 是否启用页面显式布局契约。
         quint64 m_bindingGeneration = 0;                // 取消换布局/模型前 queued 点击。

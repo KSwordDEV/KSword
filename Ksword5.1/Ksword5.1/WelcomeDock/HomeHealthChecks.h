@@ -8,7 +8,10 @@
 // 复用：
 // - 轻量项：ks::process 进程枚举与签名校验、ksword::detection 快速进程视图、
 //   ks::startup 启动项枚举、DriverDock 的驱动签名校验、R3 代码完整性查询；
-// - 深度项：MonitorDock::collectArkRiskEntries（ARK 风险中心九路只读来源）。
+// - 深度项：MonitorDock::collectArkRiskEntries（ARK 风险中心九路只读来源）；每次采集都发布到
+//   风险中心共享快照，点首页内核行打开的风险中心分组直接显示快照里最新的结果，不再重复扫描；
+//   首页这次采集完整结束、之后也没有新的采集时，那就是这一次的同一批条目。
+//   条目判定（高危/可疑/提示/低风险）与来源组由采集线程算好，首页与风险中心读同一个值。
 // 进度：调用方可传入 HealthCheckSink，后台在各类别循环里报告进度，
 //      每个类别一结束就把该类别结果单独交出，界面可以边查边显示。
 // ============================================================
@@ -58,8 +61,11 @@ namespace ks::home
     void RunLightHealthChecks(HealthCheckReport& report, const ks::ui::AsyncOperationToken& token,
         const HealthCheckSink& sink = HealthCheckSink{});
 
-    // RunDeepHealthChecks 作用：执行五个需要驱动的类别；驱动不可用时全部标为 NeedsDriver。
-    // 调用方式：九路内核来源串行查询；每个类别的来源查完即通过 sink 交出该类别结果。
+    // RunDeepHealthChecks 作用：执行五个需要驱动的类别；驱动不可用时全部标为 NeedsDriver，
+    //      并向风险中心共享快照发布“驱动不可用”（不发起查询，也不触发全局“需要启用 R0”提示）。
+    // 调用方式：九路内核来源串行查询；每个类别的来源查完即通过 sink 交出该类别结果；
+    //          采集结果（含取消后的部分结果）由 collectArkRiskEntries 发布到共享快照。
+    // 计数：每个类别只数本来源组的非状态行；高危/可疑计入 attention，提示计入 notice，低风险计入 counters[0]。
     // 入参 report：输出报告；sessionBootId：风险条目会话身份；token：取消令牌；sink：进度与单类结果回调。
     void RunDeepHealthChecks(HealthCheckReport& report, const QString& sessionBootId,
         const ks::ui::AsyncOperationToken& token, const HealthCheckSink& sink = HealthCheckSink{});

@@ -40,6 +40,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -66,6 +67,7 @@ class QHideEvent;
 class QSlider;
 class QSpinBox;
 class QSortFilterProxyModel;
+class QSplitter; // 进程列表页内详情的纵向分隔器（表格 | 字段详情）。
 class QTableWidget;
 class QTableView;
 class QTabWidget;
@@ -73,6 +75,9 @@ class QTimer;
 class QTreeView;
 namespace ks::ui { class FlowLayout; class MetricAreaWindow; }
 namespace ks::ui { class ResultFilterBar; class VerdictGuidanceStrip; class CollectionSummaryLine; }
+// 判定等级（定义见 UI/VerdictPresentation.h，底层类型 int）与字段文档（定义见 UI/StructuredFieldView.h）的前置声明：
+// 行结构只按值保存判定等级，页内详情函数按值返回字段文档，实现文件再包含完整定义。
+namespace ks::ui { enum class VerdictLevel : int; struct FieldDocument; }
 namespace ksword::detection { class ProcessDetectionSelector; class ProcessDetectionPane; }
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -273,6 +278,9 @@ private:
         InjectionSurface,        // 注入面：动态代码区域数 / 其中可写可执行。
         DetectionResult,
         DetectionMethods,
+        // 判定：逻辑列追加在最后，保证已保存的列布局索引不变；显示时移到进程名右侧。
+        // 取值来自 ProcessDock.Verdict.cpp 的同一套判定规则（与筛选计数、说明条一致）。
+        Verdict,
         Count                    // 列总数。
     };
 
@@ -391,6 +399,33 @@ private:
         WindowsSystem
     };
 
+    // ProcessVerdictKind：
+    // - 作用：判定列与页内详情显示的判定种类，由 ProcessDock.Verdict.cpp 按同一套规则得出；
+    // - None 表示该行没有判定（没有映像的进程、分类标题、应用聚合行、未标出的独立检测行），单元格留空；
+    // - 其余取值依次对应“待检查 / 无法检查 / 可信 / 无签名 / 签名不可信 / 隐藏”。
+    enum class ProcessVerdictKind : int
+    {
+        None = 0,     // None：没有判定，单元格留空。
+        Pending,      // Pending：签名还没校验（待检查）。
+        Unverifiable, // Unverifiable：校验过但没有结论（无法检查）。
+        Trusted,      // Trusted：签名有效且受信任（可信）。
+        NoSignature,  // NoSignature：没有任何签名（无签名，提示级）。
+        Untrusted,    // Untrusted：签名损坏或证书不受信任（签名不可信，可疑）。
+        Hidden        // Hidden：只在内核枚举中出现或部分视图看不到（隐藏，可疑）。
+    };
+
+    // ProcessVerdictGuidance：
+    // - 作用：当前选中行的“原因 / 建议”，说明条与页内详情共用这一份；
+    // - 由 currentProcessVerdictGuidance 生成，正常进程的 why/advice 为空。
+    struct ProcessVerdictGuidance
+    {
+        ks::ui::VerdictLevel level{};   // level：说明对应的判定等级（默认 NotChecked）。
+        QString why;                    // why：已翻译的原因文字，引用已采集的证据；可为空。
+        QString advice;                 // advice：已翻译的建议文字；可为空。
+        std::string identityKey;        // identityKey：说明所对应进程的 PID+创建时间键；独立检测行为空。
+        bool detectionRow = false;      // detectionRow：说明是否来自独立检测行（没有缓存记录）。
+    };
+
     // DisplayRow：列表渲染层的数据结构（带状态标记）。
     struct DisplayRow
     {
@@ -431,6 +466,8 @@ private:
         bool isExited = false;                        // isExited：退出保留行高亮标记。
         bool isKernelOnly = false;                    // isKernelOnly：仅内核可见进程高亮标记。
         bool activitySnapshotActive = false;          // activitySnapshotActive：该行是否来自历史时间轴快照。
+        ProcessVerdictKind verdictKind = ProcessVerdictKind::None; // verdictKind：判定种类，重建表格时由 stampProcessRowVerdicts 写入。
+        ks::ui::VerdictLevel verdictLevel{};          // verdictLevel：判定等级（决定文字颜色与排序），默认 NotChecked。
     };
 
     using ProcessTableModel = ks::ui::FlatTableModel<ProcessTableRow>;
@@ -1171,9 +1208,58 @@ private:
     // applyDeepDetectionNavigationFilter 作用：首页“隐藏进程（快速）”跳到深度检测页时的筛选。
     // 入参 filterId：只接受 attention；返回是否应用。
     bool applyDeepDetectionNavigationFilter(const QString& filterId);
-    // refreshProcessActionFooter 作用：按当前选中进程刷新“原因 / 建议”说明条；
+    // refreshProcessActionFooter 作用：按当前选中进程刷新“原因 / 建议”说明条与页内详情；
     // 被标出的进程显示说明，其余情况整条隐藏（名字沿用旧动作栏，表格重建末尾也调用它）。
     void refreshProcessActionFooter();
+
+    // ======== 判定列（实现见 ProcessDock.Verdict.cpp / ProcessDock.VerdictColumn.cpp）========
+    // stampProcessRowVerdicts 作用：重建表格时给每一行写入判定种类与等级。
+    // 调用方式：rebuildTable 合并检测行之后、写入模型之前调用一次。
+    // 入参 rows：本轮表格行（就地修改）；规则与筛选计数、说明条同一来源，不新增查询。
+    void stampProcessRowVerdicts(std::vector<ProcessTableRow>& rows) const;
+    // processVerdictSortRank 作用：友好视图按判定列排序时的严重度键。
+    // 入参 identityKey/entry：缓存键与缓存条目；返回严重度整数，没有判定（无映像）返回 -1。
+    int processVerdictSortRank(const std::string& identityKey, const CacheEntry& entry) const;
+    // processVerdictKindFor 作用：按签名结论与是否隐藏得出判定种类。
+    // 入参 record：进程记录；hidden：是否属于“隐藏”。返回判定种类，无映像且不隐藏时为 None。
+    static ProcessVerdictKind processVerdictKindFor(const ks::process::ProcessRecord& record, bool hidden);
+    // currentProcessVerdictGuidance 作用：按表格当前行生成“原因 / 建议”（说明条与页内详情共用）。
+    // 返回：说明内容；正常进程、未选中时 why/advice 为空。非 const：内部读取 selectedRecord()。
+    ProcessVerdictGuidance currentProcessVerdictGuidance();
+    // processVerdictNeedsSignature 作用：本轮刷新是否需要签名结论（判定筛选需要，或判定列可见）。
+    // 调用方式：requestAsyncRefresh 据此在监视视图下也做签名校验（后台按身份缓存复用）。
+    bool processVerdictNeedsSignature() const;
+    // processVerdictCellData 作用：判定列单元格的显示、提示、颜色与等级数据。
+    // 入参 tableRow：表格行；role：Qt 数据角色。返回有值表示判定列已处理该角色，nullopt 交回原流程。
+    std::optional<QVariant> processVerdictCellData(const ProcessTableRow& tableRow, int role) const;
+    // processVerdictOrderKey 作用：判定列排序键，列表模式与友好视图共用；
+    // 入参 level/kind：判定等级与种类。返回：没有判定为 -1，其余先按严重度、再按判定种类分组。
+    static int processVerdictOrderKey(ks::ui::VerdictLevel level, ProcessVerdictKind kind);
+    // processVerdictSortKey 作用：判定列数值排序键（processVerdictOrderKey 的 double 形式）。
+    static double processVerdictSortKey(const ProcessTableRow& tableRow);
+    // processVerdictSourceText 作用：判定种类的中文源串（“隐藏”另走语境词条）；None 返回空串。
+    static QString processVerdictSourceText(ProcessVerdictKind kind);
+    // processVerdictDisplayText 作用：判定种类在当前语言下的文字；None 返回空串。只在界面线程调用。
+    static QString processVerdictDisplayText(ProcessVerdictKind kind);
+    // processVerdictExportText 作用：按导出时冻结的翻译快照给出判定文字，供后台导出线程调用。
+    static QString processVerdictExportText(ProcessVerdictKind kind, const ks::i18n::SourceTextSnapshot& translator);
+
+    // ======== 进程列表页内详情（实现见 ProcessDock.ListDetail.cpp）========
+    // initializeProcessListDetail 作用：创建“表格 | 字段详情”分隔器并登记共享详情布局（默认跟随全局方案）。
+    // 调用方式：initializeProcessTable 中代替直接把表格加入页面布局，调用一次。
+    void initializeProcessListDetail();
+    // refreshProcessListDetail 作用：按表格当前行刷新页内详情；同一对象只更新值，换对象才重置显示。
+    // 入参 guidance：同一时刻算出的“原因 / 建议”。
+    void refreshProcessListDetail(const ProcessVerdictGuidance& guidance);
+    // buildProcessListDetailDocument 作用：只用当前行已缓存的数据生成详情字段文档（不新增查询）。
+    // 入参 row：当前行，可为空；guidance：当前行的原因 / 建议。返回字段文档；没有可显示的行时返回提示。
+    ks::ui::FieldDocument buildProcessListDetailDocument(const ProcessTableRow* row, const ProcessVerdictGuidance& guidance) const;
+    // noteProcessListDetailRebuild 作用：实时列表与历史快照互相切换时清理行内详情。
+    // 调用方式：rebuildTable 开头传入本次是否为历史快照。
+    void noteProcessListDetailRebuild(bool activitySnapshotActive);
+    // isProcessListDetailWidget 作用：控件是否属于查看当前进程的区域（分隔器及其子控件、“原因 / 建议”说明条）；
+    // 点击这里不清空进程选择。入参 widget：被点击的控件；返回 true 表示保留选择。
+    bool isProcessListDetailWidget(const QWidget* widget) const;
     void clearProcessTableSelection();
     void syncTrackedSelectionFromTable();
     // processNumericSortValue 作用：
@@ -1446,6 +1532,10 @@ private:
 
     // ======== 进程表格 ========
     QTableView* m_processTable = nullptr;     // 进程列表表格视图（支持列拖动/排序/右键）。
+    QSplitter* m_processListDetailSplitter = nullptr; // 进程表与页内详情的纵向分隔器（两个直接面板：表格、详情）。
+    ks::ui::StructuredFieldView* m_processListDetailView = nullptr; // 进程列表页内详情：当前行已缓存字段。
+    std::string m_processListDetailIdentity;  // 页内详情当前显示对象的身份键；变化时重置滚动与展开。
+    bool m_processListDetailSnapshotActive = false; // 上次重建是否为历史快照；切换时清理行内详情。
     QDialog* m_dmaProcessOpDialog = nullptr;  // DMA 进程操作窗口（按需创建，复用同一个）。
     ksword::memory_dock::DmaProcessOpPage* m_dmaProcessOpPage = nullptr; // 窗口里的页面本体。
     ProcessTableModel* m_processTableModel = nullptr; // 进程列表轻量模型，避免刷新时重建 item。

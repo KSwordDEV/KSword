@@ -12,6 +12,7 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/ToolbarMetrics.h"
+#include "../UI/DetailLayoutRegistry.h" // 重建前清理页内详情的行内展开（prepareDataRebuild）。
 #include "../Internationalization/LanguageManager.h"
 
 #include <QColor>
@@ -190,7 +191,8 @@ void StartupDock::initializeUi()
     });
 
     m_rootLayout->addWidget(m_toolbarWidget, 0);
-    m_rootLayout->addWidget(m_sideTabWidget, 1);
+    // 分类标签区与页内详情放进同一个纵向分隔器（占满剩余高度），详情按全局详情方案显示，所有分类共用一份。
+    initializeEntryDetailPane();
     // 统一列表骨架：判定筛选标签（进工具行）、选中说明条与页底摘要行（在分类表格下方；说明条只在选中被标出的条目时出现）。
     initializeVerdictUi();
     // 工具条和分类Tab共同组成整页，外角放在页根并沿用原四边4px。
@@ -373,6 +375,8 @@ void StartupDock::rebuildAllTables(const bool processesRefreshStage, const bool 
             if (guarded) guarded->rebuildAllTables(processesRefreshStage, invalidateProjection, appendFrom);
         })) return;
 
+    // 表格和树即将重建：先让页内详情宿主收起行内详情、取消排队的点击，避免它们指向被删除的行。
+    ks::ui::DetailLayoutRegistry::prepareDataRebuild(m_entryDetailView);
     m_filterRefreshTimer->stop();
     if (m_projectionInvalidationPending)
     {

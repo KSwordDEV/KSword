@@ -339,15 +339,10 @@ void StartupDock::refreshVerdictSummary()
     m_summaryLine->setSummary(summary);
 }
 
-void StartupDock::refreshActionFooter()
+int StartupDock::selectedGuidanceEntryIndex(QAbstractItemView** const viewOut) const
 {
-    // 函数名沿用旧“动作栏”的名字：投影完成、换分类与选中变化都调用它，现在只刷新说明条。
-    if (m_verdictGuidanceStrip == nullptr)
-    {
-        return;
-    }
-    // guidanceView：说明所属的视图（当前分类表格或高级注册表树）；说明条高度变化时把当前行滚回可见区。
-    QAbstractItemView* guidanceView = nullptr;
+    // selectionView：选中规则所属的视图（当前分类表格或高级注册表树）；说明条高度变化时把当前行滚回可见区。
+    QAbstractItemView* selectionView = nullptr;
     // entryIndex：选中条目在 m_entryList 中的下标；-1 表示没有可说明的条目。
     int entryIndex = -1;
     if (currentCategory() == StartupCategory::Registry)
@@ -355,7 +350,7 @@ void StartupDock::refreshActionFooter()
         // 高级注册表树：只有选中的条目叶子有说明；位置分组、占位节点和重建中的树都返回 -1。
         if (m_registryTree != nullptr)
         {
-            guidanceView = m_registryTree;
+            selectionView = m_registryTree;
             const QTreeWidgetItem* currentTreeItem = m_registryTree->currentItem();
             if (currentTreeItem != nullptr && currentTreeItem->isSelected())
             {
@@ -367,12 +362,31 @@ void StartupDock::refreshActionFooter()
     {
         // 分类表格：以当前行为准，没有选中任何单元格时不显示说明。
         QTableWidget* table = currentCategoryTable();
-        guidanceView = table;
+        selectionView = table;
         if (table != nullptr && table->currentRow() >= 0 && !table->selectedItems().isEmpty())
         {
             entryIndex = findEntryIndexByTableRow(currentCategory(), table->currentRow());
         }
     }
+    // 调用方需要视图时写回；说明条用它在高度变化后保持当前行可见。
+    if (viewOut != nullptr)
+    {
+        *viewOut = selectionView;
+    }
+    return entryIndex;
+}
+
+void StartupDock::refreshActionFooter()
+{
+    // 函数名沿用旧“动作栏”的名字：投影完成、换分类与选中变化都调用它，刷新说明条与页内详情。
+    if (m_verdictGuidanceStrip == nullptr)
+    {
+        return;
+    }
+    // guidanceView：说明所属的视图（当前分类表格或高级注册表树）；说明条高度变化时把当前行滚回可见区。
+    QAbstractItemView* guidanceView = nullptr;
+    // entryIndex：选中条目在 m_entryList 中的下标；-1 表示没有可说明的条目（选中规则与页内详情共用）。
+    const int entryIndex = selectedGuidanceEntryIndex(&guidanceView);
 
     // guidanceLevel/guidance：选中条目的判定与页内说明；正常条目说明为空，说明条整条隐藏。
     ks::ui::VerdictLevel guidanceLevel = ks::ui::VerdictLevel::NotChecked;
@@ -387,6 +401,8 @@ void StartupDock::refreshActionFooter()
     }
     // 传入说明所属的视图：说明条出现或消失改变视图高度时，原本可见的当前行会被滚回可见区。
     m_verdictGuidanceStrip->setGuidance(guidanceLevel, guidance.why, guidance.advice, guidanceView);
+    // 页内详情跟随同一个选中条目：选中变化、换分类与投影完成都会走到这里。
+    refreshEntryDetailPane();
 }
 
 void StartupDock::scheduleVerdictThemeRefresh()

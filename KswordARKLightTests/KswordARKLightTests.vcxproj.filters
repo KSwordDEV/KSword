@@ -40,6 +40,8 @@
     <ClCompile Include="HvmWatchTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="HookPatchComposeTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\HookPatchCompose.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="ArkRiskScoreTests.cpp"><Filter>Tests</Filter></ClCompile>
+    <ClCompile Include="..\shared\evidence\ArkRiskScore.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="MemoryTargetSessionTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="MemoryDiffOverlayTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="MemoryDiffOverlayTests.Behavior.cpp"><Filter>Tests</Filter></ClCompile>
@@ -136,6 +138,7 @@
     <ClInclude Include="..\shared\evidence\PeImageMap.h"><Filter>Production\Evidence</Filter></ClInclude>
     <ClInclude Include="..\shared\evidence\ImageDiff.h"><Filter>Production\Evidence</Filter></ClInclude>
     <ClInclude Include="..\shared\evidence\HookPatchCompose.h"><Filter>Production\Evidence</Filter></ClInclude>
+    <ClInclude Include="..\shared\evidence\ArkRiskScore.h"><Filter>Production\Evidence</Filter></ClInclude>
     <ClInclude Include="MemoryDiffOverlayTestSupport.h"><Filter>Tests</Filter></ClInclude>
     <ClInclude Include="MemoryAddressExprTestSupport.h"><Filter>Tests</Filter></ClInclude>
     <ClInclude Include="MemoryAddressBookTests.h"><Filter>Tests</Filter></ClInclude>
