@@ -47,6 +47,45 @@ namespace ks::ui
         ApplyStatusRole(this, StatusRole::Info);
     }
 
+    void CollectionSummaryLine::setCollecting(const QString& stageText, const qint64 done, const qint64 total)
+    {
+        // 计数拼进阶段说明后复用旧写法，颜色与前缀保持一致。
+        setCollecting(formatStageProgress(stageText, done, total));
+    }
+
+    QString CollectionSummaryLine::formatStageProgress(const QString& stageText, const qint64 done, const qint64 total)
+    {
+        // count：按界面语言分组的计数；总量未知时只写已完成量。
+        const QLocale locale;
+        QString count;
+        if (total > 0)
+        {
+            const qint64 clampedDone = qBound<qint64>(0, done, total);
+            count = locale.toString(clampedDone) + QStringLiteral("/") + locale.toString(total);
+        }
+        else if (done >= 0)
+        {
+            count = locale.toString(done);
+        }
+
+        // 只有一部分可用时直接返回那一部分，避免出现空括号或孤立括号。
+        if (count.isEmpty())
+        {
+            return stageText;
+        }
+        if (stageText.isEmpty())
+        {
+            return count;
+        }
+
+        // 中文界面用全角括号，其它语言用半角括号加空格。
+        if (usesFullWidthPunctuation())
+        {
+            return stageText + QStringLiteral("（") + count + QStringLiteral("）");
+        }
+        return stageText + QStringLiteral(" (") + count + QStringLiteral(")");
+    }
+
     void CollectionSummaryLine::setSummary(const CollectionSummary& summary)
     {
         // 不完整或存在需关注项时用警告色，否则用信息色；

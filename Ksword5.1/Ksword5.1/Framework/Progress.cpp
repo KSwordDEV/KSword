@@ -317,7 +317,10 @@ void kProgress::setInternal(const int pid, const std::uint64_t generation, const
     {
         return;
     }
-    const float normalized = normalizeProgress(progressValue);
+    // 负的有限值表示总量未知：进度固定记为 0，由 indeterminate 标记让卡片显示忙碌滑块；
+    // NaN/Inf 仍走原来的归一化，按 0% 的确定进度处理。
+    const bool indeterminate = std::isfinite(progressValue) && progressValue < 0.0f;
+    const float normalized = indeterminate ? 0.0f : normalizeProgress(progressValue);
     if (IsProgressTerminal(taskIterator->state))
     {
         // 一次任务与带令牌更新不会复活终态；旧复用周期保留原有 set(<100%) 行为。
@@ -329,15 +332,17 @@ void kProgress::setInternal(const int pid, const std::uint64_t generation, const
         ++taskIterator->generation;
     }
     if (taskIterator->stepName == stepName && taskIterator->stepCode == stepCode &&
-        taskIterator->progress == normalized && !IsProgressTerminal(taskIterator->state))
+        taskIterator->progress == normalized && taskIterator->indeterminate == indeterminate &&
+        !IsProgressTerminal(taskIterator->state))
     {
         return;
     }
 
-    // 更新步骤文本、业务状态码与进度值。
+    // 更新步骤文本、业务状态码、进度值与不定进度标记。
     taskIterator->stepName = stepName;
     taskIterator->stepCode = stepCode;
     taskIterator->progress = normalized;
+    taskIterator->indeterminate = indeterminate;
     // 等待选项时后台仍可更新已完成比例；Waiting 只由本轮对话框关闭或终态解除。
     const bool wasWaiting = taskIterator->state == kProgressState::Waiting;
     taskIterator->state = normalized >= 1.0f ? kProgressState::LegacyCompleted
@@ -396,7 +401,9 @@ bool kProgress::finishInternal(const int pid, const std::uint64_t generation, co
     task->stepCode = stepCode;
     if (state == kProgressState::Success)
     {
+        // 成功即全部完成，不再保留不定进度标记。
         task->progress = 1.0f;
+        task->indeterminate = false;
     }
     task->hiddenInList = false;
     task->hideProgressBarTemporarily = true;
@@ -421,6 +428,7 @@ std::uint64_t kProgress::beginCycle(const int pid, const std::string& stepName)
     task->stepName = stepName;
     task->stepCode = 0;
     task->progress = 0;
+    task->indeterminate = false;
     task->hiddenInList = false;
     task->hideProgressBarTemporarily = false;
     task->visibleUntilMs = 0;

@@ -4,6 +4,8 @@
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/X64DbgNavigation.h"
 #include "../UI/MemoryWorkbench/WorkbenchTarget.h" // AcquireAnchorForPid：与工作台锚点同一取法读进程创建时间。
+#include "../UI/InlineProgressStrip.h"     // 模块刷新与区域枚举的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在 MemoryDock 名下，不扩充 MemoryDock.h 成员。
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -101,6 +103,49 @@ namespace
     // 本次区域刷新是否由附加流程发起：附加按钮必须立即还控制权，禁止同步遍历地址空间。
     constexpr const char* kRegionRefreshFromAttachProperty = "kswordMemoryRegionRefreshFromAttach";
     constexpr const char* kProcessDumpInFlightProperty = "ksword_memory_process_dump_in_flight";
+
+    // 模块刷新的阶段数：确认进程身份、枚举模块（可含签名校验）、整理模块列表。
+    constexpr int kModuleRefreshStageCount = 3;
+    // 区域枚举进度文字的最短刷新间隔（毫秒），避免每 25ms 轮询都重写文字。
+    constexpr qint64 kRegionProgressReportIntervalMs = 100;
+
+    // moduleRefreshProgressKey 作用：返回模块刷新进度行的登记名（登记对象挂在 MemoryDock 下）。
+    QString moduleRefreshProgressKey()
+    {
+        return QStringLiteral("memory_module_refresh_progress");
+    }
+
+    // regionRefreshProgressKey 作用：返回区域枚举进度行的登记名。
+    QString regionRefreshProgressKey()
+    {
+        return QStringLiteral("memory_region_refresh_progress");
+    }
+
+    // moduleRefreshStageSource 作用：返回模块刷新某一阶段的中文源文，进度行在界面线程翻译。
+    // 传入：stage 为阶段序号（0 起）；signatures 表示本次是否校验签名。
+    // 传出：阶段文字中文源文。
+    QString moduleRefreshStageSource(const int stage, const bool signatures)
+    {
+        if (stage <= 0)
+        {
+            return QStringLiteral("正在确认进程身份");
+        }
+        if (stage == 1)
+        {
+            return signatures ? QStringLiteral("正在枚举模块并校验签名") : QStringLiteral("正在枚举模块");
+        }
+        return QStringLiteral("正在整理模块列表");
+    }
+
+    // finishProgressStrip 作用：结束登记在 owner 名下的进度行；未登记时什么也不做。
+    // 传入：owner 为 MemoryDock；key 为登记名。
+    void finishProgressStrip(const QObject* owner, const QString& key)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(owner, key))
+        {
+            strip->finish();
+        }
+    }
 
     // 图标路径角色：进程表第 0 列与模块树路径列都用它记录图标来源路径，
     // 后台提取完成后按路径反查需要刷新的行。UserRole/UserRole+1 已被其它数据占用。
@@ -675,7 +720,9 @@ namespace
     // - 处理：从用户地址空间下限遍历到上限，IMAGE/MAPPED 区域附带解析映射文件路径，
     //   全程无 Qt 控件访问，可直接在线程池任务里执行；
     // - 返回：区域快照数组，地址空间不可读时返回空数组。
-    std::vector<RegionSnapshotRow> collectVirtualMemoryRegionRows(const HANDLE processHandle, const std::function<bool()>& cancelled = {}, std::uint32_t* error = nullptr)
+    // - foundCount（可选）：每收集一个区域就写入当前已收集数量，供界面线程轮询显示进度；
+    //   只写原子计数，不触碰任何控件。
+    std::vector<RegionSnapshotRow> collectVirtualMemoryRegionRows(const HANDLE processHandle, const std::function<bool()>& cancelled = {}, std::uint32_t* error = nullptr, std::atomic<std::uint64_t>* foundCount = nullptr)
     {
         std::vector<RegionSnapshotRow> regionRows;
         if (error) { *error = ERROR_SUCCESS; }
@@ -733,6 +780,11 @@ namespace
             }
 
             regionRows.push_back(std::move(regionRow));
+            // 进度计数：只写原子量，界面线程按需读取。
+            if (foundCount != nullptr)
+            {
+                foundCount->store(static_cast<std::uint64_t>(regionRows.size()), std::memory_order_relaxed);
+            }
             if (mbi.RegionSize == 0)
             {
                 if (error) { *error = ERROR_INVALID_DATA; }
@@ -1012,6 +1064,8 @@ struct MemoryDock::ModuleRefreshJob {
     QString diagnostic;
     std::vector<ModuleEntry> modules;
     std::shared_ptr<const ksword::memory_dock::TamperDetectionPage::ModuleCandidateSnapshot> candidates;
+    std::atomic_int stage{0};  // stage：工作线程当前阶段（0 确认进程身份，1 枚举模块，2 整理列表），界面线程只读。
+    int uiReportedStage = -1;  // uiReportedStage：界面线程上次写入进度行的阶段；只在界面线程读写。
 };
 
 bool MemoryDock::refreshModuleListForPid(const std::uint32_t pid)
@@ -1031,6 +1085,8 @@ bool MemoryDock::refreshModuleListForPid(const std::uint32_t pid)
     m_moduleRefreshTicket.fetch_add(1);
     if (m_moduleRefreshJob) { m_moduleRefreshJob->cancel.store(true); }
     if (!pid) {
+        // 没有有效进程：结束进度行，再按原逻辑清空模块缓存。
+        finishProgressStrip(this, moduleRefreshProgressKey());
         m_moduleRefreshPending.reset(); m_moduleRefreshInProgress.store(false);
         m_moduleCache = ks::memory_detail::ValueStorage<std::vector<ModuleEntry>>(); m_moduleCacheStatusTemplate.clear(); m_tamperCandidateSnapshot = ks::memory_detail::ValueStorage<ksword::memory_dock::TamperDetectionPage::ModuleCandidateSnapshot>(); m_moduleCachePid = 0; m_moduleCacheCreateTime = 0;
         rebuildModuleTableFromCache();
@@ -1058,6 +1114,47 @@ bool MemoryDock::refreshModuleListForPid(const std::uint32_t pid)
             QStringLiteral("color:%1; font-weight:700;").arg(KswordTheme::PrimaryBlueHex));
     }
 
+    // 进度行：插在模块工具条下方，首次刷新时创建并复用；停止按钮复用既有取消标记。
+    ks::ui::InlineProgressStrip* moduleStrip = ks::ui::FindInlineProgressStrip(this, moduleRefreshProgressKey());
+    if (moduleStrip == nullptr && m_moduleStatusLabel != nullptr)
+    {
+        moduleStrip = ks::ui::InsertInlineProgressStripAfter(this, moduleRefreshProgressKey(), m_moduleStatusLabel);
+        if (moduleStrip != nullptr)
+        {
+            const QPointer<MemoryDock> owner(this);
+            moduleStrip->setCancelHandler([owner]() {
+                if (!owner)
+                {
+                    return;
+                }
+                // 用户停止：抬高票据丢弃在途结果并置位取消标记；已显示的模块列表保持不变。
+                owner->m_moduleRefreshTicket.fetch_add(1);
+                owner->m_moduleRefreshPending.reset();
+                if (owner->m_moduleRefreshJob)
+                {
+                    owner->m_moduleRefreshJob->cancel.store(true);
+                }
+                owner->m_moduleRefreshInProgress.store(false);
+                // 恢复入口与状态：按钮重新可用，状态说明本次刷新已停止。
+                if (owner->m_moduleRefreshButton != nullptr)
+                {
+                    owner->m_moduleRefreshButton->setEnabled(true);
+                }
+                if (owner->m_moduleStatusLabel != nullptr)
+                {
+                    owner->m_moduleStatusLabel->setText(QStringLiteral("● 已停止刷新模块"));
+                    owner->m_moduleStatusLabel->setStyleSheet(
+                        QStringLiteral("color:%1; font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
+                }
+                finishProgressStrip(owner, moduleRefreshProgressKey());
+            });
+        }
+    }
+    if (moduleStrip != nullptr)
+    {
+        // 签名校验无法得知逐个模块的进度，按阶段显示忙碌滑块与阶段序号。
+        moduleStrip->start(moduleRefreshStageSource(0, includeSignatureCheck));
+    }
 
     if (!m_moduleRefreshPoll) {
         m_moduleRefreshPoll = new QTimer(this); m_moduleRefreshPoll->setInterval(25);
@@ -1086,9 +1183,13 @@ void MemoryDock::startPendingModuleRefresh()
                 ks::ui::ReleaseAnchorHandle(anchor.handle);
                 if (!job->cancelled() && (!job->request.creation || job->request.creation == job->creation)) {
                     const auto cancelled = [job] { return job->cancelled(); };
+                    // 阶段 1：枚举模块（勾选时逐个校验签名，是最耗时的一段）。
+                    job->stage.store(1);
                     const auto snapshot = job->creation
                         ? ks::process::EnumerateProcessModulesAndThreadsIfIdentityMatches(job->request.pid, job->creation, job->request.signatures, cancelled)
                         : ks::process::EnumerateProcessModulesAndThreads(job->request.pid, job->request.signatures, cancelled);
+                    // 阶段 2：把枚举结果整理成模块表条目并排序。
+                    job->stage.store(2);
                     job->moduleCount = snapshot.modules.size(); job->threadCount = snapshot.threads.size();
                     job->diagnostic = QString::fromStdString(snapshot.diagnosticText).trimmed();
                     job->modules.reserve(snapshot.modules.size());
@@ -1116,11 +1217,36 @@ void MemoryDock::startPendingModuleRefresh()
 
 void MemoryDock::pollModuleRefresh()
 {
-    if (!m_moduleRefreshJob || !m_moduleRefreshJob->done.load()) { return; }
+    if (!m_moduleRefreshJob) { return; }
+    if (!m_moduleRefreshJob->done.load())
+    {
+        // 在途：阶段变化时才刷新进度行（当前票据的任务才报告），避免每 25ms 重写文字。
+        ModuleRefreshJob& running = *m_moduleRefreshJob;
+        const int stage = running.stage.load();
+        if (stage != running.uiReportedStage && !running.cancel.load()
+            && running.ticket == m_moduleRefreshTicket.load())
+        {
+            running.uiReportedStage = stage;
+            if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, moduleRefreshProgressKey()))
+            {
+                ks::ui::AsyncProgress progress;
+                progress.stageSource = moduleRefreshStageSource(stage, running.request.signatures);
+                progress.stageIndex = stage;
+                progress.stageCount = kModuleRefreshStageCount;
+                strip->setProgress(progress);
+            }
+        }
+        return;
+    }
     auto job = std::move(m_moduleRefreshJob);
     if (job->cancel.load() || job->ticket != m_moduleRefreshTicket.load()) {
         startPendingModuleRefresh();
-        if (!m_moduleRefreshJob) { m_moduleRefreshPoll->stop(); }
+        if (!m_moduleRefreshJob)
+        {
+            // 没有后续请求：进度行随轮询一起结束。
+            m_moduleRefreshPoll->stop();
+            finishProgressStrip(this, moduleRefreshProgressKey());
+        }
         return;
     }
     const QPointer<MemoryDock> selfGuard(this);
@@ -1192,6 +1318,8 @@ void MemoryDock::pollModuleRefresh()
                         << eol;
     };
     m_moduleRefreshPoll->stop();
+    // 后台工作已结束：进度行立即收起，即使结果因右键菜单打开而稍后落地。
+    finishProgressStrip(this, moduleRefreshProgressKey());
     if (ks::ui::DeferItemViewUiCommitIfContextMenuOpen(this, QStringLiteral("memory-process-modules-snapshot-apply"),
         {m_moduleTable}, commitModuleSnapshot)) { return; }
     commitModuleSnapshot();
@@ -1512,6 +1640,8 @@ void MemoryDock::detachProcess()
     m_moduleRefreshPending.reset();
     if (m_moduleRefreshJob) { m_moduleRefreshJob->cancel.store(true); }
     m_moduleRefreshInProgress.store(false);
+    // 分离时在途模块刷新已作废，进度行一并收起。
+    finishProgressStrip(this, moduleRefreshProgressKey());
     if (m_moduleRefreshButton != nullptr)
     {
         m_moduleRefreshButton->setEnabled(true);
@@ -2577,16 +2707,29 @@ struct MemoryDock::RegionRefreshJob {
     std::uint32_t error = ERROR_SUCCESS;
     bool partial = false;
     bool cancelled() const { return cancel.load() || (lifetime && lifetime->load()); }
+    std::atomic<std::uint64_t> found{0};       // found：工作线程已收集的区域数，界面线程只读。
+    std::uint64_t uiReportedFound = UINT64_MAX; // uiReportedFound：界面线程上次显示的区域数；只在界面线程读写。
+    QElapsedTimer uiReportClock;               // uiReportClock：界面线程限制进度文字刷新频率；只在界面线程读写。
 };
 
 void MemoryDock::startPendingRegionRefresh()
 {
     if (m_regionRefreshJob || !m_regionRefreshPendingJob) { return; }
     const auto job = std::move(m_regionRefreshPendingJob); m_regionRefreshJob = job;
+    // 进度行：插在区域动作行下方，总量未知，显示忙碌滑块与已找到的区域数。
+    ks::ui::InlineProgressStrip* regionStrip = ks::ui::FindInlineProgressStrip(this, regionRefreshProgressKey());
+    if (regionStrip == nullptr && m_regionStatusLabel != nullptr)
+    {
+        regionStrip = ks::ui::InsertInlineProgressStripAfter(this, regionRefreshProgressKey(), m_regionStatusLabel);
+    }
+    if (regionStrip != nullptr)
+    {
+        regionStrip->start(QStringLiteral("正在枚举内存区域"));
+    }
     try { QThreadPool::globalInstance()->start([job] {
         try {
             const auto cancelled = [job] { return job->cancelled(); };
-            auto collected = collectVirtualMemoryRegionRows(static_cast<HANDLE>(job->handle.get()), cancelled, &job->error);
+            auto collected = collectVirtualMemoryRegionRows(static_cast<HANDLE>(job->handle.get()), cancelled, &job->error, &job->found);
             auto rows = ks::memory_detail::ValueStorage<std::vector<RegionEntry>>(); rows->reserve(collected.size());
             for (auto& row : collected) {
                 if (job->cancelled()) { break; }
@@ -2602,7 +2745,26 @@ void MemoryDock::startPendingRegionRefresh()
 
 void MemoryDock::pollRegionRefresh()
 {
-    if (!m_regionRefreshJob || !m_regionRefreshJob->done.load()) { return; }
+    if (!m_regionRefreshJob) { return; }
+    if (!m_regionRefreshJob->done.load())
+    {
+        // 在途：区域数变化且距上次刷新超过约 100ms 时，才更新进度行文字。
+        RegionRefreshJob& running = *m_regionRefreshJob;
+        const std::uint64_t found = running.found.load(std::memory_order_relaxed);
+        const bool due = !running.uiReportClock.isValid()
+            || running.uiReportClock.elapsed() >= kRegionProgressReportIntervalMs;
+        if (found != running.uiReportedFound && due && !running.cancelled())
+        {
+            running.uiReportedFound = found;
+            running.uiReportClock.start();
+            if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, regionRefreshProgressKey()))
+            {
+                strip->setStage(ks::i18n::sourceText(QStringLiteral("正在枚举内存区域，已找到 %1 个"))
+                    .arg(static_cast<qulonglong>(found)));
+            }
+        }
+        return;
+    }
     const auto job = std::move(m_regionRefreshJob);
     if (!job->cancelled() && job->generation == m_processAttachmentGeneration.load()) {
         const QPointer<MemoryDock> owner(this);
@@ -2635,6 +2797,11 @@ void MemoryDock::pollRegionRefresh()
         if (!owner) { return; }
     }
     startPendingRegionRefresh();
+    // 没有后续区域任务：本轮枚举已结束（成功、失败或作废），进度行收起。
+    if (!m_regionRefreshJob)
+    {
+        finishProgressStrip(this, regionRefreshProgressKey());
+    }
 }
 
 void MemoryDock::requestFirstScanRegions()
@@ -2678,6 +2845,9 @@ void MemoryDock::cancelCoreProjection(const bool closing)
     if (m_regionRefreshJob) { m_regionRefreshJob->cancel.store(true); }
     if (m_moduleRefreshJob) { m_moduleRefreshJob->cancel.store(true); }
     m_regionRefreshPendingJob.reset();
+    // 投影与刷新全部作废：两条进度行立即收起，迟到的轮询不会再打开它们。
+    finishProgressStrip(this, regionRefreshProgressKey());
+    finishProgressStrip(this, moduleRefreshProgressKey());
     for (auto& data : m_coreReady) { data.reset(); }
     for (auto& data : m_corePublished) { data.reset(); }
     for (auto& data : m_coreFailed) { data.reset(); }

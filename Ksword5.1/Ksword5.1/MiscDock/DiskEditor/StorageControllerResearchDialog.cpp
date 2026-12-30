@@ -1,5 +1,6 @@
 #include "StorageControllerResearchDialog.h"
 #include "../../UI/ParameterWorkspace.h"
+#include "../../UI/ParameterForm.h"
 #include "../../UI/ToolbarMetrics.h"
 #include "../../UI/VisibleTableWidget.h"
 #include "StorageControllerInput.h"
@@ -8,7 +9,6 @@
 #include "../../UI/ThemeStatusRole.h"
 #include "../../UI/CodeEditorWidget.h"
 #include <QDateTime>
-#include <QFormLayout>
 #include <QFutureWatcher>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -124,6 +124,11 @@ namespace ks::misc
         ks::ui::StyleParameterSection(stateGroup);
         workspace->results()->addWidget(stateGroup);
 
+        // 会话分区：读写前必须先取得独占会话；会话动作保留原两行栅格。
+        QGroupBox* sessionGroup = new QGroupBox(QStringLiteral("控制器会话"), this); // sessionGroup：会话动作分区。
+        QVBoxLayout* sessionGroupLayout = new QVBoxLayout(sessionGroup); // sessionGroupLayout：分区纵向布局。
+        ks::ui::SetParameterSectionDescription(
+            sessionGroup, QStringLiteral("读写前先取得独占会话，用完后释放"));
         QGridLayout* sessionLayout = new QGridLayout();
         m_refreshButton = new QPushButton(QStringLiteral("刷新状态"), this);
         m_acquireButton = new QPushButton(QStringLiteral("取得独占会话"), this);
@@ -132,6 +137,10 @@ namespace ks::misc
         m_acquireButton->setToolTip(QStringLiteral("取得对该存储控制器的独占访问会话，用于底层 BAR/DMA 操作"));
         m_resetButton->setToolTip(QStringLiteral("对存储控制器执行受控复位（可能使设备暂时离线，操作危险）"));
         m_auditButton = new QPushButton(QStringLiteral("刷新审计"), this);
+        // 其余会话按钮补齐悬停释义，只说明作用，不改变启用条件。
+        m_refreshButton->setToolTip(QStringLiteral("重新查询控制器身份、所有权和会话状态"));
+        m_releaseButton->setToolTip(QStringLiteral("结束当前独占会话"));
+        m_auditButton->setToolTip(QStringLiteral("读取驱动记录的读写与回滚流水"));
         sessionLayout->addWidget(m_refreshButton, 0, 0);
         sessionLayout->addWidget(m_acquireButton, 0, 1);
         sessionLayout->addWidget(m_releaseButton, 1, 0);
@@ -144,17 +153,34 @@ namespace ks::misc
         {
             ks::ui::NormalizeToolbarControl(button);
         }
-        workspace->parameters()->addLayout(sessionLayout);
+        sessionGroupLayout->addLayout(sessionLayout);
+        ks::ui::StyleParameterSection(sessionGroup);
+        workspace->parameters()->addWidget(sessionGroup);
 
+        // 读写分区：先读取建立快照，再对完全相同的范围写入；字段行带一行说明。
         QGroupBox* transferGroup = new QGroupBox(QStringLiteral("事务化原始访问"), this);
         QVBoxLayout* transferLayout = new QVBoxLayout(transferGroup);
-        QFormLayout* rangeLayout = new QFormLayout();
-        rangeLayout->setRowWrapPolicy(QFormLayout::WrapLongRows);
-        m_offsetEdit = new QLineEdit(QStringLiteral("0x0"), transferGroup);
-        m_lengthEdit = new QLineEdit(QStringLiteral("0x1000"), transferGroup);
-        rangeLayout->addRow(QStringLiteral("字节偏移"), m_offsetEdit);
-        rangeLayout->addRow(QStringLiteral("字节长度"), m_lengthEdit);
-        transferLayout->addLayout(rangeLayout);
+        ks::ui::SetParameterSectionDescription(
+            transferGroup, QStringLiteral("先读取建立快照，再对同一范围写入，写后自动复读校验"));
+        ks::ui::ParameterForm* rangeForm = new ks::ui::ParameterForm(transferGroup); // rangeForm：读写范围字段表单。
+        m_offsetEdit = new QLineEdit(QStringLiteral("0x0"), rangeForm);
+        m_lengthEdit = new QLineEdit(QStringLiteral("0x1000"), rangeForm);
+        rangeForm->addField(
+            QStringLiteral("字节偏移"),
+            m_offsetEdit,
+            QStringLiteral("从设备起点算起，须按扇区对齐；0x 开头按十六进制"));
+        rangeForm->addField(
+            QStringLiteral("字节长度"),
+            m_lengthEdit,
+            QStringLiteral("扇区大小的整数倍，不超过单次传输上限；0x 开头按十六进制"));
+        transferLayout->addWidget(rangeForm);
+        // HEX 编辑器保留伸展高度，放在表单之外，用一行次级说明写明用途与字节数要求。
+        QLabel* hexHintLabel = new QLabel(
+            QStringLiteral("HEX 数据：读取结果显示在下方；写入时字节数须等于长度"),
+            transferGroup); // hexHintLabel：HEX 编辑器的说明行。
+        hexHintLabel->setWordWrap(true);
+        ks::ui::StyleParameterSecondaryText(hexHintLabel);
+        transferLayout->addWidget(hexHintLabel);
         m_hexEdit = new CodeTextEdit(transferGroup);
         static_cast<CodeTextEdit*>(m_hexEdit)->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
         m_hexEdit->setPlaceholderText(
@@ -169,6 +195,7 @@ namespace ks::misc
         m_readButton->setToolTip(QStringLiteral("读取该区间并建立“条件写”比对快照，供后续按快照安全写入"));
         m_writeButton->setToolTip(QStringLiteral("仅当区间内容仍与快照一致时才写入，写完再读回校验，防止误写"));
         m_rollbackButton = new QPushButton(QStringLiteral("回滚最近一次写入"), transferGroup);
+        m_rollbackButton->setToolTip(QStringLiteral("把最近一次写入的同一范围恢复为写入前内容，回滚本身也会写盘"));
         workspace->actions()->addWidget(m_readButton);
         workspace->actions()->addWidget(m_writeButton);
         transferButtons->addWidget(m_rollbackButton);

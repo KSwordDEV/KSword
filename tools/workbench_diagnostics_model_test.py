@@ -14,7 +14,9 @@ def main():
     env['QT_QPA_PLATFORM']='offscreen';env['QT_PLUGIN_PATH']=str(qt/'share/qt6/plugins')
     flags=['-std=c++20','-O1','-g0','-DNOMINMAX','-DUNICODE','-D_UNICODE','-I'+str(root)]
     for module in ('','QtCore','QtGui','QtWidgets','QtSvg'):flags+=['-isystem',str(qt/'include/qt6'/module)]
-    shared=['UI/CodeEditorWidget.cpp','UI/CodeTextEdit.cpp','UI/CodeEditorFileSession.cpp','UI/StructuredFieldView.cpp', 'UI/FieldDocument.cpp','UI/TypedSyntaxDocument.cpp','UI/ThemeStatusRole.cpp','UI/ThemeControlGlyphs.cpp','Internationalization/LanguageManager.cpp']
+    shared=['UI/CodeEditorWidget.cpp','UI/CodeTextEdit.cpp','UI/CodeEditorFileSession.cpp','UI/StructuredFieldView.cpp', 'UI/FieldDocument.cpp','UI/TypedSyntaxDocument.cpp','UI/ThemeStatusRole.cpp','UI/ThemeControlGlyphs.cpp','Internationalization/LanguageManager.cpp',
+        # 编辑器与字段视图共用的页内进度行（按需创建）及其阶段计数格式化。
+        'UI/InlineProgressStrip.cpp','UI/ProgressStripSlot.cpp','UI/CollectionSummaryLine.cpp']
     objects=[]
     reusable=root/'work/native-privilege-workbench'
     headers=[app/'UI'/name for name in ('CodeEditorWidget.h','CodeTextEdit.h','CodeEditorFileSession.h',
@@ -29,7 +31,7 @@ def main():
     sources=[app/'UI/MemoryWorkbench'/name for name in ('WorkbenchDiagnosticsHost.cpp','WorkbenchStatusBar.cpp','WorkbenchMessages.cpp')]
     sources.append(root/'tools/workbench_diagnostics_model_tests.cpp')
     moc=qt/'share/qt6/bin/moc.exe'
-    for rel in ('UI/StructuredFieldView.h','UI/CodeEditorWidget.h','UI/MemoryWorkbench/WorkbenchDiagnosticsHost.h','UI/MemoryWorkbench/WorkbenchStatusBar.h'):
+    for rel in ('UI/StructuredFieldView.h','UI/CodeEditorWidget.h','UI/InlineProgressStrip.h','UI/MemoryWorkbench/WorkbenchDiagnosticsHost.h','UI/MemoryWorkbench/WorkbenchStatusBar.h'):
         header=app/rel;generated=out/('moc_'+header.stem+'.cpp')
         subprocess.run([str(moc),str(header),'-o',str(generated)],cwd=root,env=env,check=True,timeout=60);sources.append(generated)
     for source in sources:

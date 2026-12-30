@@ -6,6 +6,7 @@
 #include "../UI/DetailDialogChrome.h"
 #include "../UI/DetailPresentation.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/TablePresentation.h"
 #include "../UI/ThemeStatusRole.h"
@@ -16,7 +17,6 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QFileDialog>
-#include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QGroupBox>
@@ -33,6 +33,38 @@ namespace
     QString Hex(std::uint64_t value)
     {
         return QStringLiteral("0x%1").arg(static_cast<qulonglong>(value), 0, 16);
+    }
+
+    // CreateDumpParameterSection：
+    // - 作用：创建一个参数分区（标题 + 可选用途说明 + 字段表单），转储分区与线程分区共用；
+    // - 调用方式：ShowKernelDumpStackWindow 中每个分区调用一次，随后向 formOut 返回的表单 addField；
+    // - 输入 owner：分区父控件；title：分区标题中文源文；description：分区说明中文源文，
+    //   空字符串表示不显示说明；formOut：接收分区内的字段表单；
+    // - 返回：分区 QGroupBox，布局为 QVBoxLayout，表单已加入。
+    QGroupBox* CreateDumpParameterSection(
+        QWidget* const owner,
+        const QString& title,
+        const QString& description,
+        ks::ui::ParameterForm** const formOut)
+    {
+        // 1) 分区与纵向布局：留白交给共享分区样式，布局自身不再加边距。
+        auto* const group = new QGroupBox(title, owner);
+        auto* const groupLayout = new QVBoxLayout(group);
+        groupLayout->setContentsMargins(0, 0, 0, 0);
+        groupLayout->setSpacing(8);
+        ks::ui::StyleParameterSection(group);
+
+        // 2) 分区说明插在标题下方；说明为空时不创建标签。
+        ks::ui::SetParameterSectionDescription(group, description);
+
+        // 3) 字段表单：宽栏标签在左，窄栏自动改为标签在上。
+        auto* const form = new ks::ui::ParameterForm(group);
+        groupLayout->addWidget(form);
+        if (formOut != nullptr)
+        {
+            *formOut = form;
+        }
+        return group;
     }
 
     // 将同一次展开的快照来源、目标、状态和帧一起提交到结果视口。
@@ -77,26 +109,46 @@ void ShowKernelDumpStackWindow(QWidget* parent, const ThreadStackTarget& target)
     auto* outer = new QVBoxLayout(dialog); // 根布局由详情外壳负责。
     auto* workspace = new ks::ui::ParameterWorkspace(dialog, 340); // 窄窗仍由框架切换排列。
     outer->addWidget(workspace);
-    auto* group = new QGroupBox(QStringLiteral("转储目标"), workspace);
-    auto* form = new QFormLayout(group); // 输入留在参数区，结果和动作独立。
-    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
-    auto* dump = new QLineEdit(group);
+    // 1) 转储分区：要读的转储文件与可选符号路径；输入留在参数区，结果和动作独立。
+    ks::ui::ParameterForm* dumpForm = nullptr; // dumpForm：转储文件与符号路径所在表单。
+    auto* group = CreateDumpParameterSection(workspace, QStringLiteral("转储目标"), QString(), &dumpForm); // group：转储分区。
+    auto* dump = new QLineEdit(group); // dump：只读路径框，只能经“选择转储…”写入。
     dump->setReadOnly(true);
     auto* browse = new QPushButton(QStringLiteral("选择转储…"), group);
     browse->setToolTip(QStringLiteral("选择本地 Windows 内核转储"));
-    auto* pid = new QLineEdit(QString::number(target.processId), group); // 可指定旧转储中的其他进程。
-    auto* tid = new QLineEdit(QString::number(target.threadId), group); // 使用转储内的 Windows TID。
-    auto* symbols = new QLineEdit(group); // 不填时不自动访问网络。
-    auto* info = new QLabel(QStringLiteral("只分析转储时刻的线程。使用当前行的 PID 和 TID 时核验创建时间；更换编号后仅核验转储内的 PID 和 TID。"), group);
-    info->setWordWrap(true);
-    form->addRow(QStringLiteral("转储文件"), dump);
-    form->addRow(QString(), browse);
-    form->addRow(QStringLiteral("PID"), pid);
-    form->addRow(QStringLiteral("TID"), tid);
-    form->addRow(QStringLiteral("符号路径（可选）"), symbols);
-    form->addRow(info);
-    ks::ui::StyleParameterSection(group);
+    auto* symbols = new QLineEdit(group); // symbols：符号路径，不填时不自动访问网络。
+    QWidget* dumpField = ks::ui::ParameterForm::combineFields({ dump, browse }, 0, group); // 路径框伸展，按钮贴右。
+    dumpForm->addField(
+        QStringLiteral("转储文件"),
+        dumpField,
+        QStringLiteral("本地 Windows 内核转储（.dmp），用右侧按钮选择"));
+    dumpForm->addField(
+        QStringLiteral("符号路径（可选）"),
+        symbols,
+        QStringLiteral("多个路径用分号分隔；留空时只用本地调试工具目录，不联网"));
+
+    // 2) 目标线程分区：原有核验说明作为分区说明，PID/TID 各自带取值说明。
+    ks::ui::ParameterForm* threadForm = nullptr; // threadForm：PID 与 TID 所在表单。
+    auto* threadGroup = CreateDumpParameterSection( // threadGroup：目标线程分区。
+        workspace,
+        QStringLiteral("目标线程"),
+        QStringLiteral("只分析转储时刻的线程。使用当前行的 PID 和 TID 时核验创建时间；更换编号后仅核验转储内的 PID 和 TID。"),
+        &threadForm);
+    auto* pid = new QLineEdit(QString::number(target.processId), threadGroup); // 可指定旧转储中的其他进程。
+    auto* tid = new QLineEdit(QString::number(target.threadId), threadGroup); // 使用转储内的 Windows TID。
+    threadForm->addField(
+        QStringLiteral("PID"),
+        pid,
+        QStringLiteral("转储中的进程 ID（十进制），默认取当前行"));
+    threadForm->addField(
+        QStringLiteral("TID"),
+        tid,
+        QStringLiteral("转储中的线程 ID（十进制），默认取当前行"));
+
+    // 两个分区的标签列取同一宽度，字段左边对齐。
+    ks::ui::ParameterForm::alignLabelColumns({ dumpForm, threadForm });
     workspace->parameters()->addWidget(group);
+    workspace->parameters()->addWidget(threadGroup);
     workspace->parameters()->addStretch();
     auto* run = new QPushButton(QStringLiteral("展开转储栈"), workspace);
     run->setToolTip(QStringLiteral("从转储恢复并验证目标线程的内核帧"));

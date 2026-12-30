@@ -3,6 +3,8 @@
 #include <QItemSelectionModel>
 #include <QTableView>
 #include "NetworkDock.InternalCommon.h"
+#include "NetworkDock.ManualRequestForm.h"
+#include "../UI/EnumValueCombo.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/TableContextMenu.h"
 #include "NetworkAuditPage.h"
@@ -1425,15 +1427,20 @@ void NetworkDock::initializeManualRequestConnections()
                 return;
             }
 
-            if (m_manualSocketTypeEdit == nullptr || m_manualProtocolEdit == nullptr)
+            // 套接字类型与协议是命名取值下拉：通过下拉的数值接口写入，
+            // 不直接改写其内部输入框（内部输入框可能随可编辑状态重建，裸指针不可靠）。
+            NetworkManualRequestForm* const manualForm = m_manualRequestForm;
+            if (manualForm == nullptr
+                || manualForm->socketTypeCombo == nullptr
+                || manualForm->protocolCombo == nullptr)
             {
                 return;
             }
 
             if (apiKind == ks::network::ManualNetworkApiKind::WinSockTcp)
             {
-                m_manualSocketTypeEdit->setText(QStringLiteral("1")); // SOCK_STREAM
-                m_manualProtocolEdit->setText(QStringLiteral("6"));   // IPPROTO_TCP
+                manualForm->socketTypeCombo->setValue(SOCK_STREAM);
+                manualForm->protocolCombo->setValue(IPPROTO_TCP);
                 if (m_manualConnectBeforeSendCheck != nullptr)
                 {
                     m_manualConnectBeforeSendCheck->setChecked(true);
@@ -1441,8 +1448,8 @@ void NetworkDock::initializeManualRequestConnections()
             }
             else
             {
-                m_manualSocketTypeEdit->setText(QStringLiteral("2")); // SOCK_DGRAM
-                m_manualProtocolEdit->setText(QStringLiteral("17"));  // IPPROTO_UDP
+                manualForm->socketTypeCombo->setValue(SOCK_DGRAM);
+                manualForm->protocolCombo->setValue(IPPROTO_UDP);
             }
 
             const bool overrideSocketParameters = m_manualOverrideSocketParameterCheck != nullptr

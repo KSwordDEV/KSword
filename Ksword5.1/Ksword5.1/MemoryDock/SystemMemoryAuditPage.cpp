@@ -19,6 +19,8 @@
 #include "../UI/MetricAreaWindow.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/PageControlStyle.h"
+#include "../UI/InlineProgressStrip.h"     // 深度扫描的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下，不扩充页面头文件成员。
 #include "../ksword/log/log.h"
 #include "MemoryAccessBackend.h"
 
@@ -57,6 +59,7 @@
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -66,6 +69,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <exception>
 #include <cmath>
@@ -714,7 +718,36 @@ namespace
         ks::ui::SetTableRowFilterBusinessOwnership(table, ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
     }
 
+    // residencyProgressKey 作用：返回深度扫描进度行的登记名（登记对象挂在页面下）。
+    QString residencyProgressKey()
+    {
+        return QStringLiteral("memory_audit_residency_progress");
+    }
 
+    // kResidencyProgressReportIntervalMs：深度扫描进度的最短刷新间隔，避免每 30ms 轮询都重写进度行。
+    constexpr qint64 kResidencyProgressReportIntervalMs = 100;
+
+    // ResidencyScanTicker：深度扫描工作线程的进度计数与停止标记入口。
+    // collectUserResidency 是头文件里声明的静态成员，签名不便改动；工作线程在调用前把
+    // 本任务的计数器与停止标记挂到线程局部变量上，调用结束后清空。界面线程不读这个变量。
+    struct ResidencyScanTicker
+    {
+        std::atomic<qint64>* processed = nullptr;    // processed：已扫描完的进程数（含无法打开而跳过的进程）。
+        const std::atomic_bool* cancel = nullptr;    // cancel：用户点击停止或页面销毁时置位。
+    };
+    thread_local ResidencyScanTicker t_residencyTicker{}; // t_residencyTicker：只在当前工作线程内有效。
+
+    // ResidencyProgressTick：一个进程处理结束（包括 continue 跳过）时把计数加一。
+    struct ResidencyProgressTick
+    {
+        ~ResidencyProgressTick()
+        {
+            if (t_residencyTicker.processed != nullptr)
+            {
+                t_residencyTicker.processed->fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    };
 }
 
 struct SystemMemoryAuditPage::ProjectionData {
@@ -756,6 +789,11 @@ struct SystemMemoryAuditPage::ResidencyJob {
     std::uint64_t ticket = 0;
     std::shared_ptr<UserResidencyScan> result;
     bool failed = false;
+    std::atomic<qint64> processed{0};  // processed：工作线程已扫描完的进程数，界面线程只读。
+    std::atomic_bool cancel{false};    // cancel：用户停止或页面销毁时置位，工作线程逐个进程检查。
+    qint64 total = 0;                  // total：本轮要扫描的进程数（PID 非 0），提交前在界面线程算好。
+    qint64 uiReported = -1;            // uiReported：界面线程上次写入进度行的数量；只在界面线程读写。
+    QElapsedTimer uiReportClock;       // uiReportClock：界面线程限制进度刷新频率；只在界面线程读写。
 };
 void SystemMemoryAuditPage::retireValue(std::function<void()> destroy)
 {
@@ -765,6 +803,11 @@ void SystemMemoryAuditPage::retireValue(std::function<void()> destroy)
 }
 SystemMemoryAuditPage::~SystemMemoryAuditPage()
 {
+    // 页面销毁时让深度扫描在下一个进程前停下；结果本来就不会再被消费。
+    if (m_residencyJob)
+    {
+        m_residencyJob->cancel.store(true);
+    }
     if (m_projectionJob) { m_projectionJob->cancel.store(true); }
     for (const auto& job : m_metricAreaJobs) if (job) job->cancel.store(true);
 }
@@ -898,6 +941,31 @@ void SystemMemoryAuditPage::initializeUi()
     ks::ui::ApplyFlatButtonTheme(m_userResidencyScanButton, ks::ui::FlatButtonTone::Neutral);
     ks::ui::ApplyFlatButtonTheme(m_pfnScanButton, ks::ui::FlatButtonTone::Neutral);
     headerLayout->addWidget(snapshotToolbar);
+
+    // 深度扫描进度行：紧跟快照工具条，按已扫描进程数显示确定进度；停止后保留上一次扫描结果。
+    if (ks::ui::InlineProgressStrip* const residencyStrip =
+            ks::ui::InstallInlineProgressStrip(this, residencyProgressKey(), headerLayout))
+    {
+        residencyStrip->setCancelHandler([this]() {
+            if (!m_residencyJob)
+            {
+                return;
+            }
+            // 作废本轮票据并置位停止标记，工作线程在下一个进程前退出，结果不会落地。
+            m_residencyJob->cancel.store(true);
+            m_userResidencyScanTicket.fetch_add(1);
+            m_residencyJob.reset();
+            // 恢复入口：按钮文字与可用状态回到空闲，状态栏重新汇总。
+            m_userResidencyScanInProgress.store(false);
+            m_userResidencyScanButton->setEnabled(true);
+            m_userResidencyScanButton->setText(localized("Deep scan user-mode residency"));
+            if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, residencyProgressKey()))
+            {
+                strip->finish();
+            }
+            updateStatus();
+        });
+    }
 
     QGridLayout* const summaryLayout = new QGridLayout();
     // 数值卡片保持紧凑，只提高横向组间留白，便于比较同一行的指标。
@@ -1787,9 +1855,22 @@ void SystemMemoryAuditPage::startUserResidencyScan()
     m_residencyJob = job; m_jobsTimer->start();
     const auto processes = m_snapshot.processes; const auto pageSize = m_snapshot.pageSize;
     m_userResidencyScanButton->setEnabled(false); m_userResidencyScanButton->setText(localized("Scanning user-mode residency...")); updateStatus();
+
+    // 进度总量：与工作线程跳过规则一致，只统计 PID 非 0 的进程。
+    job->total = static_cast<qint64>(std::count_if(processes->cbegin(), processes->cend(),
+        [](const ProcessRow& process) { return process.pid != 0; }));
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, residencyProgressKey()))
+    {
+        strip->start(QStringLiteral("正在逐个读取进程工作集"), job->total);
+    }
+
+    // 工作线程：把本任务的计数器与停止标记挂到线程局部入口，调用结束后清空。
     try { std::thread([job, processes, pageSize] {
+        t_residencyTicker.processed = &job->processed;
+        t_residencyTicker.cancel = &job->cancel;
         try { auto result = valueStorage<UserResidencyScan>(); *result = collectUserResidency(*processes, pageSize); job->result = std::move(result); }
         catch (...) { job->failed = true; }
+        t_residencyTicker = ResidencyScanTicker{};
         job->done.store(true);
     }).detach(); } catch (...) { job->failed = true; job->done.store(true); }
 }
@@ -2286,6 +2367,14 @@ SystemMemoryAuditPage::UserResidencyScan SystemMemoryAuditPage::collectUserResid
         {
             continue;
         }
+        // 停止检查：只在进程与进程之间退出；停止的扫描结果由界面按票据丢弃。
+        if (t_residencyTicker.cancel != nullptr && t_residencyTicker.cancel->load(std::memory_order_relaxed))
+        {
+            scan.errors << QStringLiteral("scan-cancelled");
+            break;
+        }
+        // 进度计数：本进程处理结束（包括下面任何一处 continue）时加一。
+        const ResidencyProgressTick progressTick{};
         ++scan.processCount;
 
         ScopedHandle processHandle(::OpenProcess(
@@ -3291,8 +3380,26 @@ void SystemMemoryAuditPage::pollJobs()
         } else { applySnapshot(std::move(*job->result), job->ticket); }
         if (!owner) { return; }
     }
+    if (m_residencyJob && !m_residencyJob->done.load()) {
+        // 深度扫描在途：已扫描数变化且距上次刷新超过约 100ms 时更新确定进度。
+        ResidencyJob& running = *m_residencyJob;
+        const qint64 processed = running.processed.load(std::memory_order_relaxed);
+        const bool due = !running.uiReportClock.isValid()
+            || running.uiReportClock.elapsed() >= kResidencyProgressReportIntervalMs;
+        if (processed != running.uiReported && due) {
+            running.uiReported = processed;
+            running.uiReportClock.start();
+            if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, residencyProgressKey())) {
+                strip->setProgress(processed, running.total);
+            }
+        }
+    }
     if (m_residencyJob && m_residencyJob->done.load()) {
         const auto job = std::move(m_residencyJob);
+        // 后台扫描已结束（成功或失败）：进度行收起。
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, residencyProgressKey())) {
+            strip->finish();
+        }
         if (job->failed || !job->result) {
             m_userResidencyScanInProgress.store(false); m_userResidencyScanButton->setEnabled(true);
             m_userResidencyScanButton->setText(localized("Deep scan user-mode residency"));

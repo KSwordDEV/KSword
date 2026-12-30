@@ -479,6 +479,17 @@ KernelObjectDirectoryDeepResult runKernelObjectDirectoryDeepSnapshotTask(
 
     while (!pendingDirectories.empty() && !result.totalLimitReached)
     {
+        // 每个目录开始前：向调用方报告当前计数，并在目录边界响应取消（两者都是可选项）。
+        if (options.progressCallback)
+        {
+            options.progressCallback(result.rows.size(), result.visitedDirectoryCount);
+        }
+        if (options.cancelFlag != nullptr && options.cancelFlag->load())
+        {
+            result.cancelled = true;
+            break;
+        }
+
         const PendingDirectory currentDirectory = pendingDirectories.front();
         pendingDirectories.pop();
 

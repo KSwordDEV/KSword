@@ -12,6 +12,8 @@
 #include "../Internationalization/LanguageManager.h"
 
 #include "OnlineScanSupport.h"
+#include "VirusTotalProgressStrip.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../Framework.h"
 #include "../SettingsDock/AppearanceSettings.h"
 #include "../UI/CodeEditorWidget.h"
@@ -29,6 +31,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QSaveFile>
@@ -1484,6 +1487,37 @@ void VirusTotalOnlineScan::scanFileAndAutoDelete(const QString& filePath, QWidge
     scanFileAndAutoDelete(filePath, QStringLiteral("手动上传"), dialogParent);
 }
 
+namespace
+{
+    // virusTotalStageSource 作用：返回某个 API 进入运行/哈希状态时进度行显示的阶段中文源文。
+    // 调用方式：setApiState 内部调用；具体子步骤（上传、轮询、限流）随后再细化阶段文字。
+    // 传入：apiKind 为 API 种类；apiState 为新状态（Running 或 Hashing）。
+    // 传出：阶段中文源文，进度行在 UI 线程翻译。
+    QString virusTotalStageSource(
+        const VirusTotalOnlineScan::VtApiKind apiKind,
+        const VirusTotalOnlineScan::VtApiState apiState)
+    {
+        if (apiState == VirusTotalOnlineScan::VtApiState::Hashing)
+        {
+            return QStringLiteral("计算本地哈希");
+        }
+        switch (apiKind)
+        {
+        case VirusTotalOnlineScan::VtApiKind::ShallowAnalysis:
+            return QStringLiteral("上传样本");
+        case VirusTotalOnlineScan::VtApiKind::FileProfile:
+            return QStringLiteral("请求文件画像");
+        case VirusTotalOnlineScan::VtApiKind::Ioc:
+            return QStringLiteral("请求 IOC 关系");
+        case VirusTotalOnlineScan::VtApiKind::Sandbox:
+            return QStringLiteral("请求沙箱报告");
+        default:
+            break;
+        }
+        return QStringLiteral("请求 VirusTotal");
+    }
+}
+
 void VirusTotalOnlineScan::setApiState(
     const VtApiKind apiKind,
     const VtApiState apiState,
@@ -1503,6 +1537,33 @@ void VirusTotalOnlineScan::setApiState(
             apiState == VtApiState::Failed);
         pane.startButton->setEnabled(apiState != VtApiState::Running &&
             apiState != VtApiState::Hashing);
+    }
+
+    // 同步窗口顶部进度行：运行/哈希时显示该 API 的阶段（全部 API 模式附带第几个）；
+    // 其它状态推迟到本轮事件结束再判断，串行队列紧接着启动下一个 API 时进度行不闪烁。
+    if (apiState == VtApiState::Running || apiState == VtApiState::Hashing)
+    {
+        ks::online_scan::vt_progress::showStage(
+            ks::online_scan::vt_progress::findDialogStrip(m_resultDialog.data()),
+            virusTotalStageSource(apiKind, apiState),
+            0,
+            0,
+            apiState == VtApiState::Hashing,
+            ks::online_scan::vt_progress::allApiPosition(this, m_allApisMode, m_allApiQueue.size()));
+    }
+    else
+    {
+        const QPointer<VirusTotalOnlineScan> self(this);
+        QTimer::singleShot(0, this, [self]()
+            {
+                // 仍有 API、上传轮询或本地哈希在进行时保留进度行。
+                if (self.isNull() || self->hasActiveApiOperation())
+                {
+                    return;
+                }
+                ks::online_scan::vt_progress::finish(
+                    ks::online_scan::vt_progress::findDialogStrip(self->m_resultDialog.data()));
+            });
     }
     refreshApiPlaceholder(apiKind, statusText);
 }
@@ -1686,6 +1747,8 @@ void VirusTotalOnlineScan::startAllApis()
         << VtApiKind::FileProfile
         << VtApiKind::Ioc
         << VtApiKind::Sandbox;
+    // 记下本次串行执行的 API 总数，进度行据队列剩余数量显示“第几个/共几个”。
+    setProperty(ks::online_scan::vt_progress::kAllApiTotalProperty, static_cast<int>(m_allApiQueue.size()));
     if (hasActiveApiOperation())
     {
         updateResultSummary(QStringLiteral(
@@ -1792,6 +1855,10 @@ bool VirusTotalOnlineScan::scheduleRetryAfterRateLimit(
             .arg(waitText)
             .arg(retryCount + 1)
             .arg(kMaxRateLimitRetryAttempts));
+    // 进度行显示每秒刷新的剩余等待秒数；重试请求发出后会切换到对应阶段。
+    ks::online_scan::vt_progress::startRetryCountdown(
+        ks::online_scan::vt_progress::findDialogStrip(m_resultDialog.data()),
+        delayMs);
 
     QPointer<VirusTotalOnlineScan> self(this);
     QTimer::singleShot(delayMs, this, [self, retryAction]()
@@ -1820,6 +1887,8 @@ void VirusTotalOnlineScan::ensureLocalHashes(const VtApiKind nextApi)
                 m_iocRelationshipQueue = iocRelationships();
                 m_iocRelationshipObjects = QJsonObject();
             }
+            // 记下本轮 IOC 关系总数（全量为常用关系数，单项为 1），逐项请求时显示“第几项/共几项”。
+            setProperty(ks::online_scan::vt_progress::kIocTotalProperty, static_cast<int>(m_iocRelationshipQueue.size()));
             setApiState(nextApi, VtApiState::Running, QStringLiteral("正在请求常用 IOC 关系。"));
             requestNextIocRelationship();
         }
@@ -1843,7 +1912,9 @@ void VirusTotalOnlineScan::ensureLocalHashes(const VtApiKind nextApi)
     m_localHashes.running = true;
     const QString filePath = m_filePath;
     QPointer<VirusTotalOnlineScan> self(this);
-    QRunnable* task = QRunnable::create([self, filePath]()
+    // progressContext：进度投递的接收对象，与事件循环同寿命；工作线程不解引用扫描对象。
+    QObject* const progressContext = QCoreApplication::instance();
+    QRunnable* task = QRunnable::create([self, filePath, progressContext]()
         {
             // 输入：样本路径。
             // 处理：后台流式计算 MD5/SHA1/SHA256，避免大文件阻塞 UI。
@@ -1862,6 +1933,11 @@ void VirusTotalOnlineScan::ensureLocalHashes(const VtApiKind nextApi)
                 QCryptographicHash md5Hasher(QCryptographicHash::Md5);
                 QCryptographicHash sha1Hasher(QCryptographicHash::Sha1);
                 QCryptographicHash sha256Hasher(QCryptographicHash::Sha256);
+                // totalBytes：文件总字节数；hashedBytes：已读入哈希的字节数；progressThrottle：投递节流计时。
+                const qint64 totalBytes = inputFile.size();
+                qint64 hashedBytes = 0;
+                QElapsedTimer progressThrottle;
+                progressThrottle.start();
                 while (!inputFile.atEnd())
                 {
                     const QByteArray chunkBytes = inputFile.read(1024 * 1024);
@@ -1873,6 +1949,28 @@ void VirusTotalOnlineScan::ensureLocalHashes(const VtApiKind nextApi)
                     md5Hasher.addData(chunkBytes);
                     sha1Hasher.addData(chunkBytes);
                     sha256Hasher.addData(chunkBytes);
+
+                    // 约每 100ms 投递一次已读字节数，只携带值类型；
+                    // UI 线程再核对哈希仍在进行，结果到达后的迟到进度直接丢弃。
+                    hashedBytes += chunkBytes.size();
+                    if (progressContext != nullptr && totalBytes > 0 && progressThrottle.elapsed() >= 100)
+                    {
+                        progressThrottle.restart();
+                        QMetaObject::invokeMethod(
+                            progressContext,
+                            [self, hashedBytes, totalBytes]()
+                            {
+                                if (self.isNull() || !self->m_localHashes.running)
+                                {
+                                    return;
+                                }
+                                ks::online_scan::vt_progress::updateCount(
+                                    ks::online_scan::vt_progress::findDialogStrip(self->m_resultDialog.data()),
+                                    hashedBytes,
+                                    totalBytes);
+                            },
+                            Qt::QueuedConnection);
+                    }
                 }
                 if (errorText.isEmpty())
                 {
@@ -2053,6 +2151,16 @@ void VirusTotalOnlineScan::requestNextIocRelationship()
         VtApiKind::Ioc,
         VtApiState::Running,
         QStringLiteral("正在请求 %1。").arg(relationshipDisplayText(relationshipText)));
+    // 逐项进度：已完成 = 本轮总数 - 队列剩余 - 当前这一项；限流重试会把当前项放回队首，计数随之回退。
+    const int iocTotal = property(ks::online_scan::vt_progress::kIocTotalProperty).toInt();
+    const int iocDone = iocTotal - static_cast<int>(m_iocRelationshipQueue.size()) - 1;
+    if (iocTotal > 1 && iocDone >= 0)
+    {
+        ks::online_scan::vt_progress::updateCount(
+            ks::online_scan::vt_progress::findDialogStrip(m_resultDialog.data()),
+            iocDone,
+            iocTotal);
+    }
     const QUrl requestUrl(QString::fromLatin1(kVirusTotalFilesEndpointPrefix) +
         m_localHashes.sha256Text +
         QLatin1Char('/') +
@@ -2484,6 +2592,14 @@ void VirusTotalOnlineScan::requestLargeUploadUrl()
     setVirusTotalHeaders(&request, m_apiKey);
 
     kPro.set(m_progressPid, "VirusTotal：获取大文件上传地址", 0, 8.0f);
+    // 窗口顶部进度行同步显示当前子步骤（无可计数工作量，显示忙碌滑块）。
+    ks::online_scan::vt_progress::showStage(
+        ks::online_scan::vt_progress::findDialogStrip(m_resultDialog.data()),
+        QStringLiteral("申请大文件上传地址"),
+        0,
+        0,
+        false,
+        ks::online_scan::vt_progress::allApiPosition(this, m_allApisMode, m_allApiQueue.size()));
     QNetworkReply* reply = m_networkManager->get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply]()
         {
@@ -2517,6 +2633,14 @@ void VirusTotalOnlineScan::uploadFileToUrl(const QUrl& uploadUrl)
     setVirusTotalHeaders(&request, m_apiKey);
 
     kPro.set(m_progressPid, "VirusTotal：上传样本", 0, 12.0f);
+    // 窗口顶部进度行：上传按已发送字节显示百分比（限流重试重新上传时同样从这里开始）。
+    ks::online_scan::vt_progress::showStage(
+        ks::online_scan::vt_progress::findDialogStrip(m_resultDialog.data()),
+        QStringLiteral("上传样本"),
+        0,
+        0,
+        true,
+        ks::online_scan::vt_progress::allApiPosition(this, m_allApisMode, m_allApiQueue.size()));
     QNetworkReply* reply = m_networkManager->post(request, multiPart);
     multiPart->setParent(reply);
 
@@ -2529,6 +2653,11 @@ void VirusTotalOnlineScan::uploadFileToUrl(const QUrl& uploadUrl)
             }
             const float uploadPercent = static_cast<float>(sentBytes) * 40.0f / static_cast<float>(totalBytes);
             kPro.set(m_progressPid, "VirusTotal：上传样本", 0, 12.0f + std::min(uploadPercent, 40.0f));
+            // 结果窗口内同步显示真实上传字节比例。
+            ks::online_scan::vt_progress::updateCount(
+                ks::online_scan::vt_progress::findDialogStrip(m_resultDialog.data()),
+                sentBytes,
+                totalBytes);
         });
     connect(reply, &QNetworkReply::finished, this, [this, reply]()
         {
@@ -2655,6 +2784,14 @@ void VirusTotalOnlineScan::handleUploadReply(QNetworkReply* reply)
     }
 
     kPro.set(m_progressPid, "VirusTotal：等待分析结果", 0, 55.0f);
+    // 上传完成：进度行转为等待云端分析（耗时由服务端决定，显示忙碌滑块与用时）。
+    ks::online_scan::vt_progress::showStage(
+        ks::online_scan::vt_progress::findDialogStrip(m_resultDialog.data()),
+        QStringLiteral("等待分析结果"),
+        0,
+        0,
+        false,
+        ks::online_scan::vt_progress::allApiPosition(this, m_allApisMode, m_allApiQueue.size()));
     updateResultSummary(QStringLiteral(
         "来源：%1\n文件：%2\nAnalysisId：%3\n状态：上传响应已返回，正在等待 VirusTotal 分析结果。")
         .arg(m_sourceText, fileDisplayText(m_filePath), m_analysisId));
@@ -2683,6 +2820,14 @@ void VirusTotalOnlineScan::requestAnalysisStatus()
         QStringLiteral("VirusTotal：轮询分析结果(%1/%2)").arg(m_pollAttempt).arg(kMaxPollAttempts).toStdString(),
         0,
         progressValue);
+    // 窗口顶部进度行显示本次查询序号与上限（文字带次数，在 UI 线程翻译后传入）。
+    ks::online_scan::vt_progress::showStage(
+        ks::online_scan::vt_progress::findDialogStrip(m_resultDialog.data()),
+        ks::i18n::sourceText(QStringLiteral("查询分析结果，第 %1/%2 次")).arg(m_pollAttempt).arg(kMaxPollAttempts),
+        0,
+        0,
+        false,
+        ks::online_scan::vt_progress::allApiPosition(this, m_allApisMode, m_allApiQueue.size()));
 
     QNetworkRequest request(QUrl(QString::fromLatin1(kVirusTotalAnalysisEndpointPrefix) + m_analysisId));
     setVirusTotalHeaders(&request, m_apiKey);
@@ -2789,6 +2934,14 @@ void VirusTotalOnlineScan::handleAnalysisReply(QNetworkReply* reply)
         .arg(statusText.isEmpty() ? QStringLiteral("未知") : statusText)
         .arg(m_pollAttempt)
         .arg(kMaxPollAttempts));
+    // 分析未完成：进度行显示已查询次数，等待下一次轮询。
+    ks::online_scan::vt_progress::showStage(
+        ks::online_scan::vt_progress::findDialogStrip(m_resultDialog.data()),
+        ks::i18n::sourceText(QStringLiteral("等待分析结果，已查询 %1/%2 次")).arg(m_pollAttempt).arg(kMaxPollAttempts),
+        0,
+        0,
+        false,
+        ks::online_scan::vt_progress::allApiPosition(this, m_allApisMode, m_allApiQueue.size()));
     scheduleAnalysisPoll(kPollIntervalMs);
 }
 
@@ -2861,6 +3014,11 @@ void VirusTotalOnlineScan::finishWithResult(const QJsonObject& analysisObject)
 
 void VirusTotalOnlineScan::resetRuntimeState()
 {
+    // 新扫描开始前收起旧结果窗口里的进度行（旧窗口可能仍开着），并清除上一轮的计数总数。
+    ks::online_scan::vt_progress::finish(
+        ks::online_scan::vt_progress::findDialogStrip(m_resultDialog.data()));
+    setProperty(ks::online_scan::vt_progress::kAllApiTotalProperty, QVariant());
+    setProperty(ks::online_scan::vt_progress::kIocTotalProperty, QVariant());
     m_sampleUploadConsentGranted = false;
     m_dialogParent.clear();
     m_resultDialog.clear();
@@ -2984,6 +3142,8 @@ void VirusTotalOnlineScan::ensureResultDialog()
     QPushButton* exportAllButton = new QPushButton(QStringLiteral("导出所有API原始响应数据"), resultDialog);
     topButtonLayout->addWidget(runAllButton, 0);
     topButtonLayout->addWidget(exportAllButton, 0);
+    // 紧跟操作按钮的进度行：哈希/上传显示百分比，IOC 显示第几项，轮询与限流显示等待状态；默认隐藏。
+    ks::online_scan::vt_progress::createDialogStrip(resultDialog, topButtonLayout);
     topButtonLayout->addStretch(1);
     ks::ui::NormalizeToolbarRow(topButtonLayout);
     dialogLayout->addLayout(topButtonLayout, 0);

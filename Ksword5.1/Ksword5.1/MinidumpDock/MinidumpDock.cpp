@@ -15,6 +15,8 @@
 #include "../UI/AsyncOperation.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/InlineProgressStrip.h"     // 解析链的页内阶段进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下，不扩充 MinidumpDock.h 成员。
 
 #include "../Framework.h"
 #include "CrashHistory.h"
@@ -86,6 +88,41 @@ struct MinidumpAsyncState
 
 namespace
 {
+    // parseProgressKey 作用：返回解析链进度行的登记名（登记对象挂在 MinidumpDock 下）。
+    QString parseProgressKey()
+    {
+        return QStringLiteral("minidump_parse_progress");
+    }
+
+    // kParseStageCount：解析链的阶段数：解析文件、加载符号、归属池标记、读取崩溃历史。
+    constexpr int kParseStageCount = 4;
+
+    // parseStageProgress 作用：生成解析链某一阶段的进度描述。
+    // 传入：stageIndex 为阶段序号（0 起）。
+    // 传出：只带阶段信息的进度；阶段文字为中文源文，由进度行在界面线程翻译。
+    ks::ui::AsyncProgress parseStageProgress(const int stageIndex)
+    {
+        ks::ui::AsyncProgress progress;
+        switch (stageIndex)
+        {
+        case 0:
+            progress.stageSource = QStringLiteral("正在解析转储文件");
+            break;
+        case 1:
+            progress.stageSource = QStringLiteral("正在加载符号");
+            break;
+        case 2:
+            progress.stageSource = QStringLiteral("正在归属池标记");
+            break;
+        default:
+            progress.stageSource = QStringLiteral("正在读取崩溃历史");
+            break;
+        }
+        progress.stageIndex = stageIndex;
+        progress.stageCount = kParseStageCount;
+        return progress;
+    }
+
     // 枚举顺序必须与下方 kInitialBody 数组逐项一致。
     enum class InitialBodyText
     {
@@ -235,6 +272,11 @@ MinidumpDock::MinidumpDock(QWidget* parent)
 
 MinidumpDock::~MinidumpDock()
 {
+    // 页面销毁：解析进度行先收起，下面再按原逻辑取消在途解析与历史读取。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, parseProgressKey()))
+    {
+        strip->finish();
+    }
     if (m_reportBuildOperation != nullptr) m_reportBuildOperation->close();
     if (m_exportOperation != nullptr) m_exportOperation->close();
     // 加锁清空 owner：此后 worker 即使完成也不会再向本控件投递结果。
@@ -353,6 +395,34 @@ void MinidumpDock::buildUi()
     m_statusLabel->setWordWrap(true);
     m_statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     sourceLayout->addWidget(m_statusLabel);
+
+    // 解析进度行：紧跟状态说明，按“解析 → 符号 → 池标记 → 崩溃历史”四个阶段显示；
+    // 停止按钮置位本次解析的取消标记，worker 在下一个检查点退出，不投递部分结果。
+    if (ks::ui::InlineProgressStrip* const parseStrip =
+            ks::ui::InstallInlineProgressStrip(this, parseProgressKey(), sourceLayout))
+    {
+        parseStrip->setCancelHandler([this]() {
+            if (!m_parseBusy)
+            {
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(m_asyncState->mutex);
+                if (m_asyncState->cancellation)
+                {
+                    m_asyncState->cancellation->store(true, std::memory_order_relaxed);
+                }
+            }
+            // 作废本代解析并恢复入口；上一次的解析结果保持显示。
+            ++m_parseGeneration;
+            setBusy(false);
+            if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, parseProgressKey()))
+            {
+                strip->finish();
+            }
+            setStatus("minidump.status.parse_cancelled", "已停止解析，可重新解析或选择其它文件。");
+        });
+    }
 
     // m_resultTabs：解析结果页签；具体页在 renderResult 里按数据动态挂载。
     m_resultTabs = new QTabWidget(this);
@@ -583,9 +653,49 @@ void MinidumpDock::beginParse()
     }
     // symbolPath：在 UI 线程取值后按值带进 worker，worker 内不得触碰控件。
     const QString symbolPath = m_symbolPathEdit->text().trimmed();
+    // 进度行：从第 1 阶段“解析转储文件”开始；后续阶段由 worker 经 owner 守卫回投。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, parseProgressKey()))
+    {
+        strip->start(parseStageProgress(0).stageSource);
+        strip->setProgress(parseStageProgress(0));
+    }
     QThreadPool::globalInstance()->start(
         [asyncState, generation, path, symbolPath, cancellation]()
         {
+            // postStage：worker 进入下一阶段时回投到界面线程，沿用结果回投的 owner 互斥守卫；
+            // 只传阶段序号这个值，界面线程再核对 owner、取消标记与代次后刷新进度行。
+            const auto postStage = [asyncState, generation, cancellation](const int stageIndex)
+            {
+                std::lock_guard<std::mutex> lock(asyncState->mutex);
+                MinidumpDock* receiver = asyncState->owner;
+                if (receiver == nullptr || cancellation->load(std::memory_order_relaxed))
+                {
+                    return;
+                }
+                QMetaObject::invokeMethod(
+                    receiver,
+                    [asyncState, generation, cancellation, stageIndex]()
+                    {
+                        MinidumpDock* owner = nullptr;
+                        {
+                            std::lock_guard<std::mutex> stateLock(asyncState->mutex);
+                            owner = asyncState->owner;
+                        }
+                        if (owner == nullptr
+                            || cancellation->load(std::memory_order_relaxed)
+                            || generation != owner->m_parseGeneration.load())
+                        {
+                            return;
+                        }
+                        if (ks::ui::InlineProgressStrip* const strip =
+                                ks::ui::FindInlineProgressStrip(owner, parseProgressKey()))
+                        {
+                            strip->setProgress(parseStageProgress(stageIndex));
+                        }
+                    },
+                    Qt::QueuedConnection);
+            };
+
             // result：worker 中完成的解析产物；自包含，与文件映射无关联。
             // 解析的输入是不可信文件，畸形样本可能让某个列表申请超大内存。
             // 线程池 worker 里逃逸的异常会直接 std::terminate 掉整个进程，
@@ -602,15 +712,18 @@ void MinidumpDock::beginParse()
                 // 秒级，绝不能放在 UI 线程上。失败不影响已有结论，因此不改 success。
                 if (result->success)
                 {
+                    postStage(1);
                     ks::minidump::ApplySymbols(symbolPath, *result, cancellation);
                     ks::minidump::CheckDumpCancellation();
                     // 池标记归属同样可能读大量磁盘（要在模块映像里搜标记字节），
                     // 一并留在 worker 里做。
+                    postStage(2);
                     ks::minidump::ApplyPoolTagAttribution(*result, cancellation);
                     ks::minidump::CheckDumpCancellation();
                     // 崩溃时间线：单看一个转储答不出"这次是蓝屏还是没转储的硬挂死"，
                     // 也答不出"崩溃当时跑的是哪一次构建的驱动"。筛选器名过滤成
                     // Ksword，是因为本项目最需要对账的就是自己那个驱动的映像时间戳。
+                    postStage(3);
                     QString historyError;
                     result->crashHistory = ks::minidump::CollectCrashHistory(
                         30, QStringLiteral("Ksword"), &historyError, cancellation);
@@ -677,6 +790,11 @@ void MinidumpDock::finishParse(
 
     // 采集：解析完成回到 UI 线程后的整体收尾（含结果渲染）耗时。
     ks::ui::PerfScope finishParsePerf("perf_dump_finish_parse", QString());
+    // 解析链已结束（成功或失败）：进度行收起，结果随后渲染。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, parseProgressKey()))
+    {
+        strip->finish();
+    }
     setBusy(false);
     m_lastResult = std::move(result);
     renderResult(*m_lastResult);

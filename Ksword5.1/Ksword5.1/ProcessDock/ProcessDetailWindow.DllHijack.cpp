@@ -4,6 +4,8 @@
 #include "../UI/ImmutableValueTable.h"
 
 #include "../ksword/process/dll_hijack_detector.h"
+#include "../UI/InlineProgressStrip.h"
+#include "ProcessProgressStrips.h"
 
 #include <QBrush>
 
@@ -584,6 +586,15 @@ void ProcessDetailWindow::requestAsyncDllHijackScan()
             QStringLiteral("● 正在只读检测 DLL 劫持候选...")),
         true);
 
+    // 页内进度行：检测后端不报告总量、也不能中途停止，显示忙碌滑块与用时，不提供取消按钮。
+    ks::ui::InlineProgressStrip* const hijackStrip = process_progress_strips::EnsureModuleTabStrip(
+        m_moduleTab, m_moduleLayout, m_moduleStatusLabel, process_progress_strips::ModuleTabTask::DllHijack);
+    if (hijackStrip != nullptr)
+    {
+        hijackStrip->setCancelHandler({});
+        hijackStrip->start(QStringLiteral("DLL 劫持检测"), 0);
+    }
+
     const std::uint32_t pid = m_baseRecord.pid;
     const std::uint64_t creationTime100ns = m_baseRecord.creationTime100ns;
     const QString fallbackImagePath = QString::fromStdString(m_baseRecord.imagePath);
@@ -638,17 +649,30 @@ void ProcessDetailWindow::requestAsyncDllHijackScan()
             [guard, localTicket, pid, creationTime100ns, processName, prepared]()
             {
                 const auto& result = prepared->result;
-                if (guard == nullptr ||
-                    localTicket != guard->m_dllHijackScanTicket || pid != guard->m_baseRecord.pid ||
-                    creationTime100ns != guard->m_baseRecord.creationTime100ns)
+                if (guard == nullptr || localTicket != guard->m_dllHijackScanTicket)
                 {
                     return;
                 }
 
+                // 本轮检测已结束：先恢复按钮并收起进度行。窗口在检测期间换成另一个进程时也要恢复，
+                // 否则按钮会一直保持禁用、进度行一直转。
                 guard->m_dllHijackScanRunning = false;
                 if (guard->m_dllHijackScanButton != nullptr)
                 {
                     guard->m_dllHijackScanButton->setEnabled(true);
+                }
+                ks::ui::InlineProgressStrip* const finishedStrip = process_progress_strips::FindModuleTabStrip(
+                    guard->m_moduleTab, process_progress_strips::ModuleTabTask::DllHijack);
+                if (finishedStrip != nullptr)
+                {
+                    finishedStrip->finish();
+                }
+
+                // 进程身份已变化：结果属于旧进程，丢弃且不弹出报告（与原先一致）。
+                if (pid != guard->m_baseRecord.pid ||
+                    creationTime100ns != guard->m_baseRecord.creationTime100ns)
+                {
+                    return;
                 }
 
                 const int highCount = prepared->high;

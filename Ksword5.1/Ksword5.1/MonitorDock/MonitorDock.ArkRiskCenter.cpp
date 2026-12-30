@@ -8,6 +8,7 @@
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../Internationalization/LanguageManager.h"
 
 #include "../ArkDriverClient/ArkDriverClient.h"
@@ -1628,14 +1629,33 @@ QString MonitorDock::arkRiskCollectionSessionBootId()
 MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
     const QString& sessionBootId,
     const std::uint64_t ticket,
-    const std::function<bool()>& canceled)
+    const std::function<bool()>& canceled,
+    const ArkRiskProgressCallback& progress)
 {
-    // 输入：会话标识、采集代次、可选取消回调。
+    // 输入：会话标识、采集代次、可选取消回调、可选逐来源进度回调。
     // 处理：按原有顺序串行查询九路只读来源，逐路记录状态行与结构化状态，
     //       打分、排序后固定导航身份并准备搜索字段；评分逻辑与原页面完全一致。
+    //       每路来源的条目写入后回调一次进度，回调不改变查询顺序与结果。
     // 返回：完整采集结果；取消时 canceled=true，已查询的来源照常保留。
     ArkRiskCollection collection;
     const ksword::ark::DriverClient client;
+
+    // kArkRiskSourceCount：本函数串行查询的来源总数（与下面 do 块里的来源一一对应），作为进度分母。
+    constexpr int kArkRiskSourceCount = 9;
+    // reportSourceDone：最近一路来源（状态与条目）写完后报告进度；partial 只在回调期间有效。
+    const auto reportSourceDone = [&progress, &collection]()
+    {
+        if (!progress)
+        {
+            return;
+        }
+        ArkRiskCollectionProgress value;
+        value.doneSources = static_cast<int>(collection.sources.size());
+        value.totalSources = kArkRiskSourceCount;
+        value.sourceName = collection.sources.empty() ? QString() : collection.sources.back().sourceName;
+        value.partial = &collection;
+        progress(value);
+    };
 
     // recordSource：保留原有状态行与失败行，同时追加结构化来源状态。
     const auto recordSource = [&collection](const QString& source, const QString& category,
@@ -1687,6 +1707,7 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
         const auto memory = client.queryKernelMemoryEvidence(memoryFlags);
         recordSource(QStringLiteral("Memory Evidence"), QStringLiteral("Memory"), memory.io.ok, memory.unsupported, memory.io);
         if (memory.io.ok) appendMemory(collection.entries, memory);
+        reportSourceDone();
         if (stopRequested()) break;
 
         const auto process = client.queryProcessCrossView();
@@ -1700,6 +1721,7 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
             processScope.processCrossView = process;
             appendProcessCrossView(collection.entries, process, processScope);
         }
+        reportSourceDone();
         if (stopRequested()) break;
 
         const auto thread = client.queryThreadCrossView();
@@ -1713,36 +1735,43 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
             threadScope.threadCrossView = thread;
             appendThreadCrossView(collection.entries, thread, threadScope);
         }
+        reportSourceDone();
         if (stopRequested()) break;
 
         const auto driver = client.queryDriverIntegrity();
         recordSource(QStringLiteral("Driver Integrity"), QStringLiteral("Driver"), driver.io.ok, driver.unsupported, driver.io);
         if (driver.io.ok) appendDriverIntegrity(collection.entries, QStringLiteral("Driver Integrity"), driver);
+        reportSourceDone();
         if (stopRequested()) break;
 
         const auto cpu = client.queryKernelCpuIntegrity();
         recordSource(QStringLiteral("CPU Integrity"), QStringLiteral("Driver"), cpu.io.ok, cpu.unsupported, cpu.io);
         if (cpu.io.ok) appendDriverIntegrity(collection.entries, QStringLiteral("CPU Integrity"), cpu);
+        reportSourceDone();
         if (stopRequested()) break;
 
         const auto inlineHooks = client.scanInlineHooks();
         recordSource(QStringLiteral("Inline Hook"), QStringLiteral("Hook"), inlineHooks.io.ok, false, inlineHooks.io);
         if (inlineHooks.io.ok) appendInlineHooks(collection.entries, inlineHooks);
+        reportSourceDone();
         if (stopRequested()) break;
 
         const auto iatEatHooks = client.enumerateIatEatHooks();
         recordSource(QStringLiteral("IAT/EAT Hook"), QStringLiteral("Hook"), iatEatHooks.io.ok, false, iatEatHooks.io);
         if (iatEatHooks.io.ok) appendIatEatHooks(collection.entries, iatEatHooks);
+        reportSourceDone();
         if (stopRequested()) break;
 
         const auto callbacks = client.enumerateCallbacks();
         recordSource(QStringLiteral("Callback"), QStringLiteral("Callback"), callbacks.io.ok, false, callbacks.io);
         if (callbacks.io.ok) appendCallbacks(collection.entries, callbacks);
+        reportSourceDone();
         if (stopRequested()) break;
 
         const auto mutation = client.queryMutationAudit();
         recordSource(QStringLiteral("Mutation Audit"), QStringLiteral("Mutation"), mutation.io.ok, mutation.unsupported, mutation.io);
         if (mutation.io.ok) appendMutationAudit(collection.entries, mutation);
+        reportSourceDone();
     } while (false);
 
     std::sort(collection.entries.begin(), collection.entries.end(), [](const auto& left, const auto& right) {
@@ -1802,6 +1831,10 @@ void MonitorDock::initializeArkRiskCenterTab()
     toolbarLayout->addWidget(m_arkRiskStatusLabel);
     ks::ui::NormalizeToolbarRow(toolbarLayout);
     pageLayout->addWidget(toolbar);
+
+    // 逐来源进度行：刷新时显示“第几路/共几路”，默认隐藏不占位；九路查询是只读的，不提供取消。
+    m_arkRiskProgressStrip = new ks::ui::InlineProgressStrip(m_arkRiskCenterPage);
+    pageLayout->addWidget(m_arkRiskProgressStrip);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_arkRiskCenterPage);
     pageLayout->addWidget(splitter, 1);
@@ -1869,13 +1902,38 @@ void MonitorDock::refreshArkRiskCenterAsync()
         if (!guardThis || guardThis->m_arkRiskRefreshTicket != ticket) return;
     }
 
+    // 逐来源进度行：九路来源串行查询，总数在第一路回报后修正；文字为中文源文，由控件统一翻译。
+    if (m_arkRiskProgressStrip != nullptr)
+    {
+        m_arkRiskProgressStrip->start(QStringLiteral("正在查询风险来源"), 0);
+    }
+
     // sessionBootId 在 GUI 线程先取一次：进程内恒定，工作线程直接用值，
     // 免得静态初始化和采集在不同线程上竞争。
     const QString sessionBootId = arkRiskSessionBootId();
     QRunnable* task = QRunnable::create([guardThis, dispatcher, ticket, sessionBootId]() {
+        // sourceProgress：每路来源查完投递一次计数；只带整数，界面线程按票据丢弃过期刷新。
+        const MonitorDock::ArkRiskProgressCallback sourceProgress =
+            [guardThis, dispatcher, ticket](const MonitorDock::ArkRiskCollectionProgress& value)
+            {
+                const int doneSources = value.doneSources;
+                const int totalSources = value.totalSources;
+                dispatcher->post([guardThis, ticket, doneSources, totalSources]()
+                {
+                    if (guardThis == nullptr || guardThis->m_arkRiskRefreshTicket != ticket)
+                    {
+                        return;
+                    }
+                    if (guardThis->m_arkRiskProgressStrip != nullptr)
+                    {
+                        guardThis->m_arkRiskProgressStrip->setProgress(doneSources, totalSources);
+                    }
+                });
+            };
+
         // 采集、打分、排序与身份固定统一由 collectArkRiskEntries 完成，首页深度体检共用同一实现。
         MonitorDock::ArkRiskCollection collection =
-            MonitorDock::collectArkRiskEntries(sessionBootId, ticket, std::function<bool()>());
+            MonitorDock::collectArkRiskEntries(sessionBootId, ticket, std::function<bool()>(), sourceProgress);
         std::vector<MonitorDock::ArkRiskCenterEntry> entries = std::move(collection.entries);
         QStringList statusLines = std::move(collection.statusLines);
 
@@ -1901,6 +1959,11 @@ void MonitorDock::refreshArkRiskCenterAsync()
                     }
 
                     guardThis->m_arkRiskRefreshInProgress = false;
+                    // 结果已到：收起逐来源进度行，迟到的进度投递会被控件忽略。
+                    if (guardThis->m_arkRiskProgressStrip != nullptr)
+                    {
+                        guardThis->m_arkRiskProgressStrip->finish();
+                    }
                     if (guardThis->m_arkRiskRefreshButton != nullptr)
                     {
                         guardThis->m_arkRiskRefreshButton->setEnabled(true);

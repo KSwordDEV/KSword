@@ -59,13 +59,13 @@ public:
     QWidget* m_donorsBody = nullptr;
     QVector<PerformanceNavCard*> m_performanceCards;
 
-    // 首页排查入口：体检区域在最上方；硬件信息与项目信息退到下方折叠区。
+    // 首页排查入口：体检区域在最上方；系统信息与项目信息放在下方的可折叠分区。
     ks::home::HomeHealthPanel* m_healthPanel = nullptr; // m_healthPanel：本机体检区域。
     QLabel* m_performanceTitle = nullptr;               // m_performanceTitle：“实时性能”分区标题。
-    QToolButton* m_systemInfoToggle = nullptr;          // m_systemInfoToggle：“本机信息”折叠开关。
-    QWidget* m_systemInfoSection = nullptr;             // m_systemInfoSection：本机信息内容区（默认折叠）。
+    QToolButton* m_systemInfoToggle = nullptr;          // m_systemInfoToggle：“系统信息”折叠开关。
+    QWidget* m_systemInfoSection = nullptr;             // m_systemInfoSection：系统信息内容区（默认折叠）。
     QToolButton* m_aboutToggle = nullptr;               // m_aboutToggle：“项目与社区”折叠开关。
-    QWidget* m_aboutSection = nullptr;                  // m_aboutSection：项目与社区内容区（默认折叠）。
+    QWidget* m_aboutSection = nullptr;                  // m_aboutSection：项目与社区内容区（默认展开）。
 
     // WelcomeDock 复用 HardwareDock 的实时采样结果；硬件 Dock 即使尚未打开也会被主窗口启动采样。
     HardwareDock* m_hardwareDock = nullptr;

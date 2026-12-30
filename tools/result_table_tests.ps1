@@ -35,8 +35,16 @@ $resultSources = @(
     "$resultApp/UI/CompleteExportCapture.cpp", "$resultApp/UI/CompleteExport.cpp", "$resultApp/UI/AsyncOperation.cpp",
     "$resultApp/UI/MainSurfaceStyle.cpp", "$resultApp/UI/PrimaryPageStyle.cpp", "$resultApp/UI/RoundedViewSurface.cpp",
     "$resultApp/UI/ThemedSlider.cpp", "$resultApp/UI/PageControlStyle.cpp", "$resultApp/UI/PageTabMotion.cpp",
-    "$resultApp/UI/TabHierarchyTransition.cpp", "$resultApp/UI/PageTabFocusStyle.cpp"
+    "$resultApp/UI/TabHierarchyTransition.cpp", "$resultApp/UI/PageTabFocusStyle.cpp",
+    # 操作条唯一进度行：快照、冻结、比对与完整复制/导出共用；进度行再用阶段计数格式化。
+    "$resultApp/UI/TableActionProgress.cpp", "$resultApp/UI/InlineProgressStrip.cpp", "$resultApp/UI/CollectionSummaryLine.cpp"
 )
+# InlineProgressStrip 声明 Q_OBJECT：元对象由真实头文件生成，输出仍写入既有 output/ 目录。
+$resultMocRelative = 'output/result_table_moc_InlineProgressStrip.cpp' # 相对仓库根，供下方统一拼接路径。
+& (Join-Path $resultQt 'bin/moc.exe') (Join-Path $resultRepository "$resultApp/UI/InlineProgressStrip.h") `
+    -o (Join-Path $resultRepository $resultMocRelative)
+if ($LASTEXITCODE -ne 0) { throw 'Result table moc failed: InlineProgressStrip.h' }
+$resultSources += $resultMocRelative
 $resultHeaderTime = (Get-ChildItem -LiteralPath (Join-Path $resultRepository $resultApp) -Filter '*.h' -Recurse |
     Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
 $resultObjects = @()
