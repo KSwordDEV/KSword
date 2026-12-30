@@ -99,3 +99,4 @@ int RunCallbackEnumerationTests();
 int RunTableSnapshotStressTests();
 
 int RunR3BackendTests();
+int RunR3StartupHiddenTaskTests(); // 共享启动项后端：幽灵计划任务判定表、接口视图、SD 访问检查与隐藏项判定分组

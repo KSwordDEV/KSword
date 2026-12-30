@@ -1,5 +1,6 @@
 #include "StartupEnumerator.h"
 #include "../../../shared/usermode/backend/startup/StartupEnumerator.h"
+#include "../../../shared/usermode/backend/startup/StartupHiddenVerdict.h" // 隐藏项判定分组与风险等级的唯一来源。
 #include <Windows.h>
 #include <algorithm>
 #include <cwctype>
@@ -17,6 +18,11 @@ std::wstring Lower(std::wstring text) {
     return text;
 }
 StartupEntryKind Kind(const BackendEntry& entry) {
+    // 隐藏项交叉检查记录单独成类：它们不是 Run 键，不能落到下面的 RegistryRun 默认值。
+    if (entry.category == ks::r3::startup::StartupCategory::Hidden)
+    {
+        return StartupEntryKind::HiddenFinding;
+    }
     if (entry.category == ks::r3::startup::StartupCategory::Services) return StartupEntryKind::Service;
     if (entry.category == ks::r3::startup::StartupCategory::Drivers) return StartupEntryKind::DriverService;
     if (entry.category == ks::r3::startup::StartupCategory::Tasks) return StartupEntryKind::ScheduledTaskFacade;
@@ -36,6 +42,23 @@ StartupEntryScope Scope(const BackendEntry& entry) {
     if (user.find(L"all") != std::wstring::npos || user.find(L"公共") != std::wstring::npos) return StartupEntryScope::AllUsers;
     if (user.find(L"current") != std::wstring::npos || user.find(L"当前") != std::wstring::npos) return StartupEntryScope::CurrentUser;
     return StartupEntryScope::Unknown;
+}
+// RiskLevelText：
+// - 作用：把后端结构化风险等级转换成与主程序详情窗一致的文字（普通 / 较高 / 严重）；
+// - 传入：riskLevel 为后端 StartupRiskLevel；
+// - 传出：显示文字。
+std::wstring RiskLevelText(const ks::r3::startup::StartupRiskLevel riskLevel)
+{
+    switch (riskLevel)
+    {
+    case ks::r3::startup::StartupRiskLevel::Normal:
+        return L"普通";
+    case ks::r3::startup::StartupRiskLevel::Critical:
+        return L"严重";
+    case ks::r3::startup::StartupRiskLevel::Elevated:
+    default:
+        return L"较高";
+    }
 }
 StartupEntryState State(const BackendEntry& entry) {
     if (entry.category == ks::r3::startup::StartupCategory::Services && entry.actionLocator.serviceStartMode == ks::r3::startup::StartupScmStartMode::Manual) return StartupEntryState::Manual;
@@ -63,6 +86,15 @@ StartupEntry Convert(const BackendEntry& backend) {
     entry.registrySubKey = Wide(backend.actionLocator.registrySubKeyText);
     entry.disabledRegistrySubKey = Wide(backend.actionLocator.registrySubKeyText);
     entry.serviceStartType = backend.actionLocator.serviceStartType;
+    // 隐藏项的判定文字与风险等级都取自共享后端同一分组：读不了的计划任务显示“无法检查”，
+    // 只有“SD 被删且接口确认看不到”才显示“隐藏”（风险等级严重）。
+    const ks::r3::startup::StartupHiddenVerdict hiddenVerdict = ks::r3::startup::ClassifyHiddenEntry(backend);
+    if (hiddenVerdict != ks::r3::startup::StartupHiddenVerdict::NotHidden)
+    {
+        entry.hiddenVerdict = Wide(ks::r3::startup::HiddenVerdictDisplayText(hiddenVerdict));
+        entry.properties.push_back({L"判定", entry.hiddenVerdict});
+        entry.properties.push_back({L"风险等级", RiskLevelText(backend.riskLevel)});
+    }
     entry.properties.push_back({L"来源类型", Wide(backend.sourceTypeText)});
     entry.properties.push_back({L"风险", Wide(backend.riskReasonText)});
     entry.properties.push_back({L"唯一标识", Wide(backend.uniqueIdText)});

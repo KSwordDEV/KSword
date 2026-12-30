@@ -32,7 +32,13 @@ std::wstring StartupModel::textForColumn(const StartupEntry& entry, int column) 
     case 0: return entry.name;
     case 1: return StartupKindText(entry.kind);
     case 2: return StartupScopeText(entry.scope);
-    case 3: return StartupStateText(entry.state);
+    case 3:
+        // 隐藏项没有启用/禁用语义，状态列改为显示判定文字（隐藏 / 疑似隐藏 / 无法检查 / 注册表异常 / 残留）。
+        if (entry.kind == StartupEntryKind::HiddenFinding && !entry.hiddenVerdict.empty())
+        {
+            return entry.hiddenVerdict;
+        }
+        return StartupStateText(entry.state);
     case 4: return entry.command;
     case 5: return entry.location;
     default: return {};
@@ -60,6 +66,8 @@ std::wstring StartupKindText(StartupEntryKind kind) {
     case StartupEntryKind::DriverService: return L"Driver Service (read-only)";
     case StartupEntryKind::RegistryOnlyService: return L"Registry-observed Service (read-only)";
     case StartupEntryKind::ScheduledTaskFacade: return L"Scheduled Task";
+    // 隐藏项交叉检查记录只报告不操作，类型文字标明只读，与驱动/注册表观察服务一致。
+    case StartupEntryKind::HiddenFinding: return L"Hidden Check (read-only)";
     }
     return L"Unknown";
 }

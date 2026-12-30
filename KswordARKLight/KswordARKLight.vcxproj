@@ -702,6 +702,9 @@
     <ClInclude Include="..\shared\usermode\backend\startup\StartupEnumerator.h" />
     <ClInclude Include="..\shared\usermode\backend\startup\StartupInternal.h" />
     <ClInclude Include="..\shared\usermode\backend\startup\StartupText.h" />
+    <ClInclude Include="..\shared\usermode\backend\startup\StartupHiddenInternal.h" />
+    <ClInclude Include="..\shared\usermode\backend\startup\StartupHiddenTaskProbe.h" />
+    <ClInclude Include="..\shared\usermode\backend\startup\StartupHiddenVerdict.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\shared\usermode\backend\startup\StartupEnumerator.cpp" />
@@ -709,6 +712,10 @@
     <ClInclude Include="..\shared\usermode\ServiceDeleteAccess.h" />
     <ClCompile Include="..\shared\usermode\backend\startup\StartupHidden.cpp" />
     <ClCompile Include="..\shared\usermode\backend\startup\StartupText.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\startup\StartupHiddenTasks.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\startup\StartupHiddenTaskApi.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\startup\StartupHiddenTaskSecurity.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\startup\StartupHiddenVerdict.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\shared\usermode\backend\startup\StartupActions.h" />
