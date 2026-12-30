@@ -335,8 +335,41 @@ namespace
             !value.contains(QChar(':')) && value != QStringLiteral(".") && value != QStringLiteral("..");
     }
 
+    // currentProcessIsElevated：KSword 当前是否以管理员令牌运行；查询失败按已提权处理，走更严格的插件目录规则。
+    bool currentProcessIsElevated()
+    {
+        HANDLE processToken = nullptr;
+        if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &processToken) == FALSE)
+        {
+            return true;
+        }
+        // elevation：令牌是否已提权；returnedLength：系统写入的字节数，仅用于满足接口参数。
+        TOKEN_ELEVATION elevation = {};
+        DWORD returnedLength = 0;
+        const BOOL queried = ::GetTokenInformation(processToken, TokenElevation, &elevation,
+            static_cast<DWORD>(sizeof(elevation)), &returnedLength);
+        ::CloseHandle(processToken);
+        return queried == FALSE || elevation.TokenIsElevated != 0;
+    }
+
+    // applicationPluginRoot：程序目录下的 plugin 目录完整路径（不检查是否存在）。
+    QString applicationPluginRoot()
+    {
+        return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("plugin"));
+    }
+
+    // findPluginRoot：返回已存在的插件根目录；找不到时返回空字符串。
+    // 以管理员运行时只认程序目录下的 plugin：插件清单里的入口会被直接执行，而环境变量、当前目录
+    // 和上级目录都可能由普通权限进程控制（例如在盘根新建 plugin 文件夹）；程序目录才在“计划任务”方式的权限检查范围内。
+    // 普通权限运行时依次查找 KSWORD_PLUGIN_ROOT、当前目录下的 plugin、程序目录及其上级（共 7 级）。
     QString findPluginRoot()
     {
+        if (currentProcessIsElevated())
+        {
+            const QString elevatedRoot = applicationPluginRoot();
+            return QDir(elevatedRoot).exists() ? QDir(elevatedRoot).absolutePath() : QString();
+        }
+
         const QString configuredRoot = qEnvironmentVariable("KSWORD_PLUGIN_ROOT").trimmed();
         if (!configuredRoot.isEmpty() && QDir(configuredRoot).exists())
         {
@@ -365,8 +398,14 @@ namespace
         return {};
     }
 
+    // resolvePluginInstallRoot：返回商城插件的安装目录。以管理员运行时固定为程序目录下的 plugin，与 findPluginRoot 一致。
     QString resolvePluginInstallRoot()
     {
+        if (currentProcessIsElevated())
+        {
+            return applicationPluginRoot();
+        }
+
         const QString configuredRoot = qEnvironmentVariable("KSWORD_PLUGIN_ROOT").trimmed();
         if (!configuredRoot.isEmpty())
         {
@@ -380,7 +419,7 @@ namespace
         }
 
         // 新安装的发行版尚未拥有 plugin\ 目录时，首个商城插件安装到主程序旁边。
-        return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("plugin"));
+        return applicationPluginRoot();
     }
 
 

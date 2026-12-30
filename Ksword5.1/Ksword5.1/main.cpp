@@ -1414,9 +1414,9 @@ namespace
 
 int main(int argc, char* argv[])
 {
-    // 由“登录时以最高权限运行”的计划任务启动时，先清理用户可控的 Qt/PATH 等环境变量，
-    // 必须早于任何 Qt 代码与插件加载，避免管理员进程加载可写目录里的插件或库。
-    ks::autostart_launch::SanitizeEnvironmentForAutostartTask();
+    // 由计划任务、注册助手、自启条目启动，或经 runas 提权重启（带 --ksword-privilege-restart）时，
+    // 先按白名单清理用户可控的环境变量，必须早于任何 Qt 代码与插件加载，避免管理员进程加载可写目录里的插件或库。
+    ks::autostart_launch::SanitizeLaunchEnvironment();
 
     // 提权注册助手：只用任务计划程序的 COM 接口注册登录任务后立即退出，不创建任何 Qt 对象或窗口。
     if (const auto registrationResult = ks::autostart::RunTaskRegistrationIfRequested())
