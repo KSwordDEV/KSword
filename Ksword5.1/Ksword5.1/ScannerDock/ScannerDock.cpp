@@ -1,5 +1,6 @@
 #include "../UI/KeyboardItemActivation.h"
 #include "ScannerDock.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/MemoryWorkbench/SnapshotWorkbenchWidget.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/ToolbarMetrics.h"
@@ -209,6 +210,11 @@ ScannerDock::ScannerDock(QWidget* parent)
 
 ScannerDock::~ScannerDock()
 {
+    // 页面销毁：先收起进度行并停止其计时器，后台迟到的结果随后会因 owner 清空被丢弃。
+    if (m_progressStrip != nullptr)
+    {
+        m_progressStrip->finish();
+    }
     ++m_scanGeneration;
     ++m_patchGeneration;
     if (m_asyncState)
@@ -261,6 +267,10 @@ void ScannerDock::buildUi()
     m_statusLabel->setTextFormat(Qt::PlainText);
     m_statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     pathStack->addWidget(m_statusLabel);
+    // m_progressStrip：紧跟状态文字；扫描与写入后端不报告进度也无法中途停止，
+    // 因此只显示阶段文字、忙碌滑块与用时，不提供取消按钮；默认隐藏不占位。
+    m_progressStrip = new ks::ui::InlineProgressStrip(pathToolbar);
+    pathStack->addWidget(m_progressStrip);
     m_resultSourceLabel = new QLabel(this);
     m_resultSourceLabel->setTextFormat(Qt::PlainText);
     m_resultSourceLabel->setWordWrap(true);
@@ -525,6 +535,8 @@ void ScannerDock::beginScan()
         "scanner.status.scanning",
         "正在扫描：%1",
         QStringList{ path });
+    // 进度行：扫描后端一次完成读取与解析，总量未知，显示忙碌滑块与用时；结果回到 finishScan 时收起。
+    m_progressStrip->start(QStringLiteral("正在读取并解析文件"), 0);
 
     // generation：只有最新一代结果可以回写，避免旧扫描覆盖新目标。
     const std::uint64_t generation = ++m_scanGeneration;
@@ -573,6 +585,8 @@ void ScannerDock::finishScan(
         return;
     }
 
+    // 本轮扫描已返回（成功、无法识别或结构无效都走这里）：先收起进度行再渲染结果。
+    m_progressStrip->finish();
     setScanBusy(false);
     m_lastResult = std::move(result);
     m_lastScannedPath = scannedPath;
@@ -1084,6 +1098,8 @@ void ScannerDock::beginPatch()
         "scanner.status.patching",
         "正在安全写入并校验：%1",
         QStringList{ path });
+    // 进度行：原子写入后端不报告进度、开始后不可中断，只显示阶段与用时，不提供取消按钮。
+    m_progressStrip->start(QStringLiteral("正在写入并校验文件"), 0);
 
     // generation：写入完成前锁定相关控件，过期回调不得更新当前页面。
     const std::uint64_t generation = ++m_patchGeneration;
@@ -1139,6 +1155,8 @@ void ScannerDock::finishPatch(
         return;
     }
 
+    // 写入已返回（成功或失败）：先收起进度行，再弹出结果对话框；成功后若自动重扫会重新开始进度行。
+    m_progressStrip->finish();
     setPatchBusy(false);
     if (!result->success)
     {

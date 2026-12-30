@@ -6,9 +6,11 @@
 // 作用：首次运行引导（tourId "firstRun"）的主窗口侧接线。
 // - initFeatureTours：创建引导状态、首次运行引导对象；非救援实例另装事件中继、
 //   自动弹出定时器与列表页检测钩子（列表页小引导的实现见 MainWindow.ListPageTour.cpp）；
-// - 自动弹出：只在“从未看过（或步骤版本升级）+ 此刻安全 + 用户不忙”时开始；
-//   不安全就等下一次窗口激活，用户正在输入或拖动则有限次数延后重试；
-// - 重播：“选项 › 新手引导”调用 startFirstRunTour(true)，忽略已记录版本；
+// - 自动弹出：只给真正首次使用的新用户（启动时无布局文件且无侧栏设置，与侧栏默认展开同一判定），
+//   并且“尚未看过 + 此刻安全 + 用户不忙”时开始；资格登记进设置，首次使用期间重启后仍有效，
+//   走完或跳过后清除；老用户升级后不自动弹出。不安全就等下一次窗口激活，
+//   用户正在输入、拖动或功能目录首次展开的浮层开着则延后重试，浮层收起后再检查一次；
+// - 重播：“选项 › 新手引导”调用 startFirstRunTour(true)，忽略已记录版本与资格，老用户只从这里看；
 // - 首页步骤需要欢迎页在前：准备动作切到欢迎页，结束或跳过后切回原页签；
 // - 跳过与完成都由 SpotlightTour 写入 GuideProgress，不会每次启动重复弹出。
 // 约束：目标定位只读控件状态，不创建任何惰性 Dock；救援实例不自动弹出，也不写入进度。
@@ -201,11 +203,14 @@ void MainWindow::initFeatureTours()
             {
                 // 跳过：本次运行内不再自动弹出列表页小引导。
                 lockedState->firstRunSkippedThisSession = true;
+                lockedState->firstRunCompletedThisSession = false;
             }
             else if (outcome == ks::ui::SpotlightOutcome::Completed)
             {
-                // 走完：清除跳过标记；若是菜单重播，允许下次打开列表页时再看一次小引导。
+                // 走完：清除跳过标记并记下“已走完”（列表页小引导只在走完后自动弹出）；
+                // 若是菜单重播，允许下次打开列表页时再看一次小引导。
                 lockedState->firstRunSkippedThisSession = false;
+                lockedState->firstRunCompletedThisSession = true;
                 if (lockedState->firstRunReplay)
                 {
                     lockedState->listPageReplayArmed = true;
@@ -237,6 +242,27 @@ void MainWindow::initFeatureTours()
     {
         return;
     }
+
+    // ---- 自动弹出资格：只给真正首次使用的新用户，老用户只从“选项 › 新手引导”重看 ----
+    // 首次使用期间重启（如以管理员身份重启）后布局文件与侧栏设置已经写入，判定不再成立，
+    // 因此把资格登记进设置；引导走完或跳过时由 GuideProgress::record 清除，中途关闭则下次启动继续提示。
+    if (m_featureFirstRunSession
+        && ks::ui::GuideProgress::shouldAutoStart(tour::FirstRunTourId(), tour::kFirstRunTourVersion))
+    {
+        const bool eligibleSaved = ks::ui::GuideProgress::markAutoStartEligible(
+            tour::FirstRunTourId(), tour::kFirstRunTourVersion); // 资格是否已写入设置。
+        if (!eligibleSaved)
+        {
+            // 登记失败（注册表不可写）：本次运行仍按内存判定自动弹出，只是重启后不再保留。
+            kLogEvent eligibleEvent;
+            warn << eligibleEvent
+                << QStringLiteral("[MainWindow][Tour] eligibility not saved tour=%1")
+                    .arg(tour::FirstRunTourId()).toStdString()
+                << eol;
+        }
+    }
+    state.firstRunAutoStartEligible = m_featureFirstRunSession
+        || ks::ui::GuideProgress::isAutoStartEligible(tour::FirstRunTourId());
 
     // 自动弹出检查定时器：单次触发，多次请求合并为一次。
     auto* const autoStartTimer = new QTimer(this);
@@ -308,6 +334,20 @@ void MainWindow::initFeatureTours()
                 if (visible && !weakState.expired())
                 {
                     scheduleListPageTourCheck(tour::kListPageCheckDelayMs);
+                }
+            });
+    }
+
+    // ---- 功能目录收起时再检查一次：新用户首次展开的浮层开着时引导让位，用户收起浮层后接着开始 ----
+    // 不需要自动弹出时 scheduleFirstRunTourAutoStart 立即返回，不起定时器。
+    if (m_featureNavigator != nullptr)
+    {
+        connect(m_featureNavigator, &ks::ui::FeatureNavigator::expandedChanged, this,
+            [this, weakState](const bool expanded)
+            {
+                if (!expanded && !weakState.expired())
+                {
+                    scheduleFirstRunTourAutoStart(tour::kActivateAutoStartDelayMs);
                 }
             });
     }
@@ -676,12 +716,22 @@ void MainWindow::dismissTransientPanelsForFeatureTour()
     {
         m_featureNavigator->toggleExpanded();
     }
+    // 尚未执行的首次展开一并取消，避免引导开始后浮层再盖上来（如从菜单开始引导）。
+    if (m_featureNavigator != nullptr)
+    {
+        m_featureNavigator->cancelFirstRunReveal();
+    }
 }
 
 bool MainWindow::isFeatureTourAutoStartBlocked() const
 {
-    // 输入：无；处理：检查键盘引导、鼠标按住、正在输入与浮层四种“用户正忙”的迹象；返回：忙时 true。
+    // 输入：无；处理：检查键盘引导、首次展开、鼠标按住、正在输入与浮层五种“用户正忙”的迹象；返回：忙时 true。
     if (isMouselessTutorialOpen(m_mainRootContainer))
+    {
+        return true;
+    }
+    // 功能目录的首次展开还没执行：先让新用户看到目录，引导随后再开始。
+    if (m_featureNavigator != nullptr && m_featureNavigator->isFirstRunRevealPending())
     {
         return true;
     }

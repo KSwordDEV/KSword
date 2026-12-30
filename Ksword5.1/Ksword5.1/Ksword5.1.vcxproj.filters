@@ -5109,6 +5109,9 @@
     <ClCompile Include="UI\TableActionProgress.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="UI\FeatureNavigatorFirstRun.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>

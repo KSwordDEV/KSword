@@ -26,7 +26,9 @@
 
 namespace ks::main_window_tour
 {
-    // kFirstRunTourVersion：首次运行引导的步骤版本；步骤内容变化时递增，老用户会再看到一次。
+    // kFirstRunTourVersion：首次运行引导的步骤版本，步骤内容变化时递增。
+    // 自动弹出只面向真正首次使用的新用户（且尚未走完或跳过）；递增版本不会给老用户自动弹出，
+    // 老用户从“选项 › 新手引导”重看。
     inline constexpr int kFirstRunTourVersion = 1;
 
     // kListPageTourVersion：列表页小引导的步骤版本，与首次运行引导分开记录。
@@ -107,10 +109,16 @@ struct MainWindowFeatureTourState
     bool firstRunReplay = false;                       // firstRunReplay：本次首次运行引导是否来自菜单重播。
     bool firstRunFinishedSignalled = false;            // firstRunFinishedSignalled：本次 start 期间是否已收到 finished 信号。
     bool firstRunSkippedThisSession = false;           // firstRunSkippedThisSession：本次运行内用户是否跳过了首次运行引导。
+    bool firstRunCompletedThisSession = false;         // firstRunCompletedThisSession：本次运行内用户是否走完了首次运行引导（进度写入失败时也成立）。
     bool listPageReplayArmed = false;                  // listPageReplayArmed：重播首次引导并走完后，允许下次打开列表页时再看一次小引导。
+    // firstRunAutoStartEligible：首次运行引导是否有自动弹出资格；只在 initFeatureTours 里按
+    // “真正首次使用（启动时无布局文件且无侧栏设置）或设置里已登记资格”算一次，本次运行内不变。
+    bool firstRunAutoStartEligible = false;
     // 自动弹出“已定论”标记：GuideProgress::shouldAutoStart 一旦返回 false，本次运行内不会再变回 true
-    // （已记录版本只增不减、本次已展示的标记不会清除），记下后每次激活或切页都不必再读设置。
+    // （已记录版本只增不减、本次已展示的标记不会清除），资格同样不变，记下后每次激活或切页都不必再读设置。
     bool firstRunAutoStartSettled = false;             // firstRunAutoStartSettled：首次运行引导本次运行内已无需自动弹出。
+    // listPageAutoStartSettled 另在“首次运行引导没有走完且不在显示”时记下：本次运行内只有菜单重播走完才会改变结论，
+    // 那条路径由 listPageReplayArmed 单独放行。
     bool listPageAutoStartSettled = false;             // listPageAutoStartSettled：列表页小引导本次运行内已无需自动弹出（重播请求另计）。
 };
 
@@ -120,14 +128,15 @@ namespace ks::main_window_tour
     // - 作用：判断首次运行引导是否仍需自动弹出，结论为否时记入 state 以免重复读设置；
     // - 调用：自动弹出排队、检查，以及列表页小引导判断“首次引导是否已轮过”时调用；
     // - 传入 state：引导运行状态；
-    // - 传出：仍需自动弹出返回 true。
+    // - 传出：有自动弹出资格（新用户）且尚未看过当前版本时返回 true；老用户恒为 false。
     inline bool FirstRunAutoStartPending(MainWindowFeatureTourState& state)
     {
         if (state.firstRunAutoStartSettled)
         {
             return false;
         }
-        if (!ks::ui::GuideProgress::shouldAutoStart(FirstRunTourId(), kFirstRunTourVersion))
+        if (!state.firstRunAutoStartEligible
+            || !ks::ui::GuideProgress::shouldAutoStart(FirstRunTourId(), kFirstRunTourVersion))
         {
             state.firstRunAutoStartSettled = true;
             return false;

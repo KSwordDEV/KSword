@@ -11,8 +11,11 @@
 #include "../UI/VisibleTableWidget.h"
 
 #include "KernelDockSsdtWorker.h"
+#include "KernelScanProgress.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../UI/CodeEditorWidget.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 #include "../UI/DetailLayoutRegistry.h"
 /* 统一入口：这一页不需要知道 GPA、EPT 叶或 ruleId。 */
 #include "../UI/HvmWatchDialog.h"
@@ -145,6 +148,13 @@ namespace
         Module,
         Count
     };
+
+    // ssdtProgressKey 作用：返回 SSDT 页进度行的登记名。
+    // 调用方式：创建进度行与刷新时按此名在 m_ssdtPage 名下取回；小写下划线，不进入翻译审计。
+    QString ssdtProgressKey()
+    {
+        return QStringLiteral("kernel_ssdt_progress");
+    }
 }
 
 void KernelDock::initializeSsdtTab()
@@ -195,6 +205,10 @@ void KernelDock::initializeSsdtTab()
     m_ssdtToolLayout->addWidget(m_ssdtStatusLabel, 0);
     ks::ui::NormalizeToolbarRow(m_ssdtToolLayout);
     m_ssdtLayout->addLayout(m_ssdtToolLayout);
+
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；读取服务表与比对磁盘基线两个阶段。
+    // 单次查询无法中断，因此不提供取消；刷新时按登记名在本页名下取回。
+    ks::ui::InstallInlineProgressStrip(m_ssdtPage, ssdtProgressKey(), m_ssdtLayout);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_ssdtPage);
     m_ssdtLayout->addWidget(splitter, 1);
@@ -387,13 +401,36 @@ void KernelDock::refreshSsdtAsync()
     m_ssdtStatusLabel->setText(kernelText("kernel.ssdt.status.refreshing", QStringLiteral("状态：刷新中...")));
     m_ssdtStatusLabel->setStyleSheet(statusLabelStyle(KswordTheme::PrimaryBlueHex));
 
+    // 页内进度：读取服务表 → 比对磁盘基线，两阶段都是单次调用，按阶段比例显示。
+    // ssdtProgressStrip：本页登记的进度行；页面尚未构建时为空，后续调用全部安全忽略。
+    ks::ui::InlineProgressStrip* const ssdtProgressStrip =
+        ks::ui::FindInlineProgressStrip(m_ssdtPage, ssdtProgressKey());
+    // ssdtProgressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t ssdtProgressGeneration = ksword::kernel_progress::beginStripRun(
+        ssdtProgressStrip,
+        QStringLiteral("正在读取服务表"),
+        0);
+    // ssdtProgressRelay：工作线程侧节流投递器，按值移入工作线程。
+    ksword::kernel_progress::ThrottledProgressRelay ssdtProgressRelay(
+        ssdtProgressStrip,
+        ssdtProgressGeneration,
+        kSsdtSnapshotStageCount);
+
     QPointer<KernelDock> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, ssdtProgressRelay, ssdtProgressGeneration]() mutable {
         std::vector<KernelSsdtEntry> resultRows;
         QString errorText;
-        const bool success = runSsdtSnapshotTask(resultRows, errorText);
+        const bool success = runSsdtSnapshotTask(resultRows, errorText, &ssdtProgressRelay);
 
-        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, resultRows = std::move(resultRows)]() mutable {
+        // 回到 UI 线程：以应用对象为投递目标，工作线程不读取页面指针。
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [guardThis, success, errorText, ssdtProgressGeneration, resultRows = std::move(resultRows)]() mutable {
+            // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            if (guardThis != nullptr)
+            {
+                ksword::kernel_progress::finishStripRun(
+                    ks::ui::FindInlineProgressStrip(guardThis->m_ssdtPage, ssdtProgressKey()),
+                    ssdtProgressGeneration);
+            }
             const auto deferredRows =
                 std::make_shared<std::vector<KernelSsdtEntry>>(std::move(resultRows));
             auto commitResult = [guardThis, success, errorText, deferredRows]() mutable

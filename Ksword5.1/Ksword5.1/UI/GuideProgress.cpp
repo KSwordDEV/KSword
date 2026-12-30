@@ -29,10 +29,10 @@ namespace
             && !tourId.contains(QLatin1Char('\\'));
     }
 
-    // versionKey / outcomeKey：
-    // - 作用：生成该引导的两个持久化键；
+    // versionKey / outcomeKey / eligibleKey：
+    // - 作用：生成该引导的三个持久化键；
     // - 传入 tourId：已校验的引导标识；
-    // - 传出："Guides/<tourId>/version" 与 "Guides/<tourId>/outcome"。
+    // - 传出："Guides/<tourId>/version"、"Guides/<tourId>/outcome" 与 "Guides/<tourId>/eligible"。
     QString versionKey(const QString& tourId)
     {
         return QStringLiteral("Guides/%1/version").arg(tourId);
@@ -41,6 +41,11 @@ namespace
     QString outcomeKey(const QString& tourId)
     {
         return QStringLiteral("Guides/%1/outcome").arg(tourId);
+    }
+
+    QString eligibleKey(const QString& tourId)
+    {
+        return QStringLiteral("Guides/%1/eligible").arg(tourId);
     }
 
     // settingsStatusText：
@@ -115,6 +120,32 @@ namespace ks::ui
         return storedVersion(tourId) < currentVersion;
     }
 
+    bool GuideProgress::markAutoStartEligible(const QString& tourId, const int currentVersion)
+    {
+        // 参数无效或已看过当前版本：不需要登记，避免以后步骤升级时给看过的人再弹一次。
+        if (!isValidTourId(tourId) || currentVersion <= 0 || storedVersion(tourId) >= currentVersion)
+        {
+            return false;
+        }
+
+        // 写入并同步；失败时调用方本次运行仍按内存判定放行，只是重启后不再保留。
+        QSettings settings;
+        settings.setValue(eligibleKey(tourId), true);
+        settings.sync();
+        return settings.status() == QSettings::NoError;
+    }
+
+    bool GuideProgress::isAutoStartEligible(const QString& tourId)
+    {
+        // 标识无效视为未登记；值按 QVariant::toBool 解释（空串、"0"、"false" 为未登记）。
+        if (!isValidTourId(tourId))
+        {
+            return false;
+        }
+        QSettings settings;
+        return settings.value(eligibleKey(tourId), false).toBool();
+    }
+
     bool GuideProgress::record(const QString& tourId, const int version, const SpotlightOutcome outcome,
         QString* errorTextOut)
     {
@@ -142,10 +173,12 @@ namespace ks::ui
         }
 
         // 跳过与完成写入同一组键：版本号决定是否再弹出，结束方式只供统计与排查。
+        // 看过即清除自动弹出资格：以后步骤升级也只从菜单重看，不再自动弹出。
         QSettings settings;
         settings.setValue(versionKey(tourId), version);
         settings.setValue(outcomeKey(tourId),
             outcome == SpotlightOutcome::Completed ? QStringLiteral("completed") : QStringLiteral("skipped"));
+        settings.remove(eligibleKey(tourId));
         settings.sync();
 
         // 同步后检查状态：注册表不可写时返回 false，由引导在气泡内提示一行状态。

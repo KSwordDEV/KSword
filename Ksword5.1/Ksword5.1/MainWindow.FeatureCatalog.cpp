@@ -62,8 +62,9 @@ QWidget* MainWindow::initFeatureNavigator()
 
     // 首次使用判定必须在恢复 ADS 布局之前：布局文件每次正常退出都会写入，是“用过 KSword”的可靠信号；
     // 侧栏自己的设置存在时以设置为准（重置停靠布局不会让老用户被当成新用户）。
+    // 两者都没有才算真正的首次使用；结果在任何写入之前记下，首次运行引导的自动弹出也只看它。
     const bool layoutFileExists = QFileInfo::exists(resolveDockLayoutConfigPath());
-    m_featureNavigator->restoreSavedState(!layoutFileExists);
+    m_featureFirstRunSession = m_featureNavigator->restoreSavedState(!layoutFileExists);
     m_featureNavigator->setPageProvider([this]()
     {
         return collectFeatureCatalogPages();

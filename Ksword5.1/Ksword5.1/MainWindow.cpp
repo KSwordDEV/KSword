@@ -6738,9 +6738,29 @@ void MainWindow::showEvent(QShowEvent* event)
     Q_UNUSED(kDeferredDockLoadIntervalMs);
 }
 
+namespace
+{
+    // featureNavigatorActionToolTipSource：
+    // - 作用：返回“窗口”菜单功能目录勾选项悬停提示的中文原文；
+    // - 调用：创建菜单项与语言切换时各调用一次，经 ks::i18n::sourceText 取当前语言文本；
+    // - 传入：无；传出：中文原文。
+    QString featureNavigatorActionToolTipSource()
+    {
+        return QStringLiteral("在主窗口左侧显示功能目录或图标栏");
+    }
+}
+
 void MainWindow::changeEvent(QEvent* event)
 {
     QMainWindow::changeEvent(event);
+
+    // 语言切换：功能目录勾选项的文字由 bindText 刷新，悬停提示没有绑定接口，在这里按当前语言重设。
+    if (event != nullptr
+        && event->type() == QEvent::LanguageChange
+        && m_featureNavigatorAction != nullptr)
+    {
+        m_featureNavigatorAction->setToolTip(ks::i18n::sourceText(featureNavigatorActionToolTipSource()));
+    }
 
     if (event != nullptr
         && event->type() == QEvent::WindowStateChange)
@@ -8624,10 +8644,16 @@ void MainWindow::initializeWindowDockMenuActions()
 
     // 功能目录侧栏整列显示/隐藏：隐藏后标题栏“功能目录”与 Ctrl+K 仍可临时以浮层打开。
     // 勾选状态以侧栏真实状态为准，侧栏变化时同步回来（不触发 triggered）。
-    m_featureNavigatorAction = m_windowMenu->addAction(ks::i18n::sourceText(QStringLiteral("显示功能目录")));
+    // 文字与标题栏入口共用 menu.feature_navigator 词条，和上面三个 Dock 勾选项一样由 bindText 随语言切换刷新；
+    // QAction 的悬停提示没有对应的绑定接口（bindToolTip 只接受 QWidget），由 changeEvent 在语言切换时重设。
+    m_featureNavigatorAction = m_windowMenu->addAction(QStringLiteral("功能目录"));
+    ks::i18n::LanguageManager::instance().bindText(
+        m_featureNavigatorAction,
+        QStringLiteral("menu.feature_navigator"),
+        QStringLiteral("功能目录"));
     m_featureNavigatorAction->setObjectName(QStringLiteral("ksMenuFeatureNavigatorAction"));
     m_featureNavigatorAction->setCheckable(true);
-    m_featureNavigatorAction->setToolTip(ks::i18n::sourceText(QStringLiteral("在主窗口左侧显示功能目录或图标栏")));
+    m_featureNavigatorAction->setToolTip(ks::i18n::sourceText(featureNavigatorActionToolTipSource()));
     m_featureNavigatorAction->setChecked(m_featureNavigator == nullptr || m_featureNavigator->isNavigatorShown());
     connect(m_featureNavigatorAction, &QAction::triggered, this, [this](const bool checked) {
         if (m_featureNavigator != nullptr)

@@ -6,8 +6,8 @@
 // 作用：列表页小引导（tourId "listPages"）的主窗口侧接线。
 // - 触发：进程 / 启动项 / 驱动三个 Dock 的页签变为可见、筛选标签显示（含 Dock 内部切页）、
 //   主窗口重新激活时，经单次定时器合并后检查一次；
-// - 条件：小引导未看过（或首次引导重播走完后允许再看一次）、首次运行引导已轮过且未被跳过、
-//   没有其他引导在显示、刚结束的引导已过冷却、此刻安全且用户不忙；
+// - 条件：小引导未看过（或首次引导重播走完后允许再看一次）、首次运行引导已走完（跳过的、
+//   从未运行过首次引导的老用户都不自动弹出）、没有其他引导在显示、刚结束的引导已过冷却、此刻安全且用户不忙；
 // - 步骤：筛选标签 → 判定列（只在有判定列的页面）→ 选中被标出的行后表格下方的原因与建议；
 // - 查找：只在已创建的 Dock 内容里按 objectName / 视图类型查找，绝不创建惰性 Dock。
 // ============================================================
@@ -239,10 +239,19 @@ void MainWindow::maybeStartListPageTour()
         {
             return;
         }
-        // 跳过了首次运行引导的用户不再自动弹出其他引导。
-        if (state->firstRunSkippedThisSession
-            || ks::ui::GuideProgress::storedOutcome(tour::FirstRunTourId()) == QStringLiteral("skipped"))
+        // 只在首次运行引导走完后弹出：跳过的用户、从未运行过首次引导的老用户（结束方式为空）都不弹出。
+        // 本次运行内只有菜单重播走完才会改变结论，那条路径由 listPageReplayArmed 放行，因此记为已定论。
+        const bool firstRunCompleted = state->firstRunCompletedThisSession
+            || (!state->firstRunSkippedThisSession
+                && ks::ui::GuideProgress::storedOutcome(tour::FirstRunTourId()) == QStringLiteral("completed"));
+        if (!firstRunCompleted)
         {
+            // 首次运行引导正在显示（如引导中途切回窗口触发了检查）：等它结束再判断，不记为已定论，
+            // 否则新用户走完首次引导后本次运行内再也看不到列表页小引导。
+            if (!isAnyFeatureTourRunning())
+            {
+                state->listPageAutoStartSettled = true;
+            }
             return;
         }
     }

@@ -2255,6 +2255,7 @@
     <ClCompile Include="SettingsDock\TaskmgrHijackFeedback.cpp" />
     <ClCompile Include="UI\ProgressStripSlot.cpp" />
     <ClCompile Include="UI\TableActionProgress.cpp" />
+    <ClCompile Include="UI\FeatureNavigatorFirstRun.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>

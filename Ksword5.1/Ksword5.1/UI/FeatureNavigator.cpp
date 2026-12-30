@@ -35,8 +35,12 @@ namespace ks::ui
         constexpr int kDefaultPanelWidth = 248;
         constexpr int kMinimumPanelWidth = 200;
         constexpr int kMaximumPanelWidth = 440;
-        // kNarrowWindowWidth 作用：主窗口窄于此宽度时，固定面板改用浮层，避免挤压页面。
+        // kNarrowWindowWidth 作用：主窗口不窄于此宽度时总能固定展开（旧规则，行为不变）。
         constexpr int kNarrowWindowWidth = 1100;
+        // kMinimumWorkspaceWidth 作用：更窄的窗口里，工作区行放下固定面板（含缝隙）后至少留给页面的宽度；
+        // 不足时固定面板改用浮层，避免挤压页面。取值依据：默认 1024 宽的窗口放下默认宽度（248）的面板与
+        // 6px 缝隙后剩 770；1366×768 屏幕 125% 缩放最大化时约 1093，两者都能固定展开。
+        constexpr int kMinimumWorkspaceWidth = 760;
         // kOverlayRightReserve 作用：浮层右侧至少留出的页面宽度。
         constexpr int kOverlayRightReserve = 48;
 
@@ -283,11 +287,13 @@ namespace ks::ui
         m_persistenceEnabled = enabled;
     }
 
-    void FeatureNavigator::restoreSavedState(const bool firstRun)
+    bool FeatureNavigator::restoreSavedState(const bool firstRun)
     {
         // ---- 读取已保存状态；没有时：首次使用固定展开，老用户收起为图标栏 ----
         QSettings settings;
         const QString state = settings.value(stateSettingKey()).toString();
+        // firstRunDefaults：没有侧栏设置且没有布局文件，即真正的首次使用。
+        const bool firstRunDefaults = state.isEmpty() && firstRun;
         if (state.isEmpty())
         {
             m_hidden = false;
@@ -308,9 +314,17 @@ namespace ks::ui
         {
             m_content->setCollapsedSectionKeys(settings.value(sectionsSettingKey()).toStringList());
         }
+
+        // ---- 新用户：首帧画出后若窗口放不下固定面板，改以浮层展开一次（固定偏好保留） ----
+        m_firstRunRevealPending = firstRunDefaults;
+        m_firstRunRevealRetries = 0;
         applyDisplay();
         emit shownChanged(!m_hidden);
+        return firstRunDefaults;
     }
+
+    // 首次展开（isFirstRunRevealPending / cancelFirstRunReveal / queueFirstRunReveal / performFirstRunReveal）
+    // 的实现见 FeatureNavigatorFirstRun.cpp。
 
     void FeatureNavigator::saveState() const
     {
@@ -340,8 +354,33 @@ namespace ks::ui
 
     bool FeatureNavigator::isNarrow() const
     {
+        // 主窗口不窄于 kNarrowWindowWidth：沿用旧规则，总能固定展开。
         const QWidget* top = window();
-        return top != nullptr && top->width() < kNarrowWindowWidth;
+        if (top == nullptr || top->width() >= kNarrowWindowWidth)
+        {
+            return false;
+        }
+        // 更窄的窗口：按工作区行实际宽度计算，放下面板与缝隙后页面仍不少于 kMinimumWorkspaceWidth 才固定展开。
+        const int rowWidth = m_workspaceRow.isNull() ? top->width() : m_workspaceRow->width();
+        return rowWidth - (m_panelWidth + kGap) < kMinimumWorkspaceWidth;
+    }
+
+    int FeatureNavigator::maximumPinnedPanelWidth() const
+    {
+        // 上限：不超过最大宽度与主窗口一半；窄于 kNarrowWindowWidth 时还要给页面留出 kMinimumWorkspaceWidth，
+        // 否则拖到一半面板会被自动收起为图标栏。
+        const QWidget* top = window();
+        if (top == nullptr)
+        {
+            return kMaximumPanelWidth;
+        }
+        int upper = std::min(kMaximumPanelWidth, top->width() / 2);
+        if (top->width() < kNarrowWindowWidth)
+        {
+            const int rowWidth = m_workspaceRow.isNull() ? top->width() : m_workspaceRow->width();
+            upper = std::min(upper, rowWidth - kGap - kMinimumWorkspaceWidth);
+        }
+        return std::max(kMinimumPanelWidth, upper);
     }
 
     bool FeatureNavigator::isPinnedPanelShown() const
@@ -361,11 +400,12 @@ namespace ks::ui
 
     void FeatureNavigator::setNavigatorShown(const bool shown)
     {
-        // “窗口”菜单开关：隐藏整列时同时收起浮层。
+        // “窗口”菜单开关：隐藏整列时同时收起浮层；用户已自行决定呈现，不再自动首次展开。
         if (shown == !m_hidden)
         {
             return;
         }
+        m_firstRunRevealPending = false;
         m_hidden = !shown;
         if (m_hidden)
         {
@@ -622,6 +662,8 @@ namespace ks::ui
 
     void FeatureNavigator::toggleExpanded()
     {
+        // 用户已手动展开或收起：不再自动首次展开。
+        m_firstRunRevealPending = false;
         // 浮层开着：收起并归还焦点。
         if (m_overlayOpen)
         {
@@ -651,7 +693,8 @@ namespace ks::ui
 
     void FeatureNavigator::activateFromShortcut()
     {
-        // Ctrl+K 不改变保存的偏好：可见的固定面板直接聚焦，否则以浮层打开。
+        // Ctrl+K 不改变保存的偏好：可见的固定面板直接聚焦，否则以浮层打开（首次展开随之完成）。
+        m_firstRunRevealPending = false;
         rememberReturnFocus();
         if (isPinnedPanelShown())
         {
@@ -675,6 +718,8 @@ namespace ks::ui
         {
             return;
         }
+        // 用户已从图标栏展开：首次展开随之完成。
+        m_firstRunRevealPending = false;
         // 已固定且窗口够宽：在布局里展开；否则以浮层展开。两种情况都滚到该分组。
         if (m_pinned && !m_hidden && !isNarrow())
         {
@@ -696,7 +741,8 @@ namespace ks::ui
 
     void FeatureNavigator::handlePinToggled(const bool pinned)
     {
-        // 固定：展开并占据布局宽度（窄窗时仍以浮层显示）；取消固定：收起为图标栏。
+        // 固定：展开并占据布局宽度（窄窗时仍以浮层显示）；取消固定：收起为图标栏。用户已自行决定，不再自动首次展开。
+        m_firstRunRevealPending = false;
         QWidget* focus = QApplication::focusWidget();
         const bool focusInContent = focus != nullptr && m_content && m_content->isAncestorOf(focus);
         m_pinned = pinned;
@@ -831,6 +877,8 @@ namespace ks::ui
         // ---- 固定面板首帧画出后再构建目录项，避免拖慢启动 ----
         if (watched == m_dockedSurface && type == QEvent::Paint)
         {
+            // 新用户：首帧画出时几何已定，再检查窗口能否放下固定面板（不需要时立即返回）。
+            queueFirstRunReveal(0);
             if (m_content && !m_content->isBuilt() && !m_buildQueued
                 && m_dockedStack->currentWidget() == m_panelPage)
             {
@@ -848,14 +896,14 @@ namespace ks::ui
             return false;
         }
 
-        // ---- 调宽手柄：拖动改宽度，双击恢复默认，松开后保存 ----
+        // ---- 调宽手柄：拖动改宽度，双击恢复默认（窄窗时不超过上限），松开后保存 ----
         if (watched == m_resizeGrip)
         {
             const auto* mouseEvent = static_cast<QMouseEvent*>(event);
             if (type == QEvent::MouseButtonDblClick && mouseEvent->button() == Qt::LeftButton)
             {
                 m_dragging = false;
-                m_panelWidth = kDefaultPanelWidth;
+                m_panelWidth = std::min(kDefaultPanelWidth, maximumPinnedPanelWidth());
                 applyDisplay();
                 saveState();
                 return true;
@@ -869,8 +917,7 @@ namespace ks::ui
             }
             if (type == QEvent::MouseMove && m_dragging)
             {
-                const int windowLimit = window() != nullptr ? window()->width() / 2 : kMaximumPanelWidth;
-                const int upper = std::max(kMinimumPanelWidth, std::min(kMaximumPanelWidth, windowLimit));
+                const int upper = maximumPinnedPanelWidth();
                 const int delta = qRound(mouseEvent->globalPosition().x()) - m_dragStartX;
                 const int nextWidth = std::clamp(m_dragStartWidth + delta, kMinimumPanelWidth, upper);
                 if (nextWidth != m_panelWidth)

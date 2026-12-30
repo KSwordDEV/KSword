@@ -8,8 +8,9 @@
 // 三种呈现：
 // - 固定展开：面板占据布局宽度（可拖动右侧缝隙调宽），与页面并排；
 // - 图标栏：约 40px 的分组图标列，点击任一图标或标题栏入口即展开；
-// - 浮层：未固定或主窗口较窄（小于约 1100 逻辑像素）时，面板浮在 Dock 区上方，
-//         选中条目、点击外部或按 Esc 后收起并归还焦点。
+// - 浮层：未固定，或窗口放不下固定面板（主窗口窄于约 1100 逻辑像素，且工作区放下面板后
+//         留给页面的宽度不足约 760）时，面板浮在 Dock 区上方，选中条目、点击外部或按 Esc 后收起并归还焦点。
+// 首次使用：默认固定展开；窗口过窄放不下时，首帧画出后以浮层展开一次，固定偏好保留，窗口变宽后自动固定。
 // 另可从“窗口”菜单整列隐藏；隐藏后标题栏入口与 Ctrl+K 仍可打开浮层。
 // 持久化：默认 QSettings 的 Navigator/* 键；救援实例不写入。
 // 刷新：语言切换、Dock 切换、跳转后合并刷新一次，不轮询，不创建惰性页面。
@@ -55,7 +56,17 @@ namespace ks::ui
 
         // restoreSavedState 作用：读取已保存的侧栏状态；没有保存时按首次使用与否决定默认呈现。
         // 入参 firstRun：主窗口判定的首次使用（无布局文件）。首次使用固定展开，老用户为图标栏。
-        void restoreSavedState(bool firstRun);
+        // 传出：没有已保存的侧栏状态且 firstRun 为 true 时返回 true，即“真正的首次使用”
+        //       （无布局文件且无侧栏设置），主窗口据此决定新手引导是否自动弹出。
+        // 调用方式：构造期在恢复 ADS 布局、写入任何设置之前调用一次。
+        bool restoreSavedState(bool firstRun);
+
+        // isFirstRunRevealPending 作用：新用户的首次展开是否仍在等待执行（窗口过窄时改以浮层展开）。
+        // 新手引导在它完成前不自动弹出，避免引导与浮层叠在一起。
+        bool isFirstRunRevealPending() const;
+
+        // cancelFirstRunReveal 作用：取消尚未执行的首次展开（如用户从菜单开始引导）；无入参、无返回值。
+        void cancelFirstRunReveal();
 
         // saveState 作用：立即写入当前状态（救援实例不写）。主窗口退出时也会调用一次。
         void saveState() const;
@@ -105,8 +116,14 @@ namespace ks::ui
         void buildRail();
         // retranslateRail 作用：刷新图标栏提示与无障碍名称。
         void retranslateRail();
-        // isNarrow 作用：主窗口宽度是否小于固定展开所需的最小宽度。
+        // isNarrow 作用：窗口是否放不下固定面板（主窗口窄于约 1100，且放下面板后页面不足约 760）。
         bool isNarrow() const;
+        // maximumPinnedPanelWidth 作用：调宽拖动的上限；窄窗时保证拖动过程中面板不会被收起为图标栏。
+        int maximumPinnedPanelWidth() const;
+        // queueFirstRunReveal / performFirstRunReveal 作用：合并排队并执行新用户的首次展开检查；
+        // queueFirstRunReveal 入参 delayMilliseconds 为延迟毫秒数。
+        void queueFirstRunReveal(int delayMilliseconds);
+        void performFirstRunReveal();
         // isPinnedPanelShown 作用：固定面板当前是否在布局中显示。
         bool isPinnedPanelShown() const;
         // applyDisplay 作用：按显示开关、固定、收起与窗口宽度决定本列宽度与呈现。
@@ -158,6 +175,7 @@ namespace ks::ui
         int m_panelWidth = 248;                           // m_panelWidth：固定面板/浮层宽度（逻辑像素）。
         int m_dragStartX = 0;                             // m_dragStartX：调宽拖动起点的全局横坐标。
         int m_dragStartWidth = 0;                         // m_dragStartWidth：调宽拖动开始时的面板宽度。
+        int m_firstRunRevealRetries = 0;                  // m_firstRunRevealRetries：首次展开因模态框/弹出菜单推迟的次数。
         bool m_dragging = false;                          // m_dragging：是否正在拖动调宽。
         bool m_hidden = false;                            // m_hidden：“窗口”菜单里是否整列隐藏。
         bool m_pinned = false;                            // m_pinned：是否固定（展开时占据布局宽度）。
@@ -169,5 +187,7 @@ namespace ks::ui
         bool m_refreshQueued = false;                     // m_refreshQueued：是否已排队一次刷新。
         bool m_buildQueued = false;                       // m_buildQueued：是否已排队首帧后的目录构建。
         bool m_lastExpanded = false;                      // m_lastExpanded：上次通知的展开状态。
+        bool m_firstRunRevealPending = false;             // m_firstRunRevealPending：新用户首帧后是否还需检查首次展开。
+        bool m_firstRunRevealQueued = false;              // m_firstRunRevealQueued：首次展开检查是否已排队。
     };
 }
