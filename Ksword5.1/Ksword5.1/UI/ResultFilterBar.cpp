@@ -22,6 +22,19 @@ namespace ks::ui
             return sourceValue.isEmpty() ? sourceValue : ks::i18n::sourceText(sourceValue);
         }
 
+        // translateTitleSource 作用：按当前语言翻译标题源串；有语境词条键时按该词条翻译。
+        // 入参 contextKey：语境词条键，可为空；sourceValue：中文源串（或反查失败时保存的原文）。
+        // 返回：当前语言文字；中文界面下语境词条直接返回源串。
+        QString translateTitleSource(const QString& contextKey, const QString& sourceValue)
+        {
+            // 没有语境词条键（或源串为空）：沿用源串词条翻译。
+            if (contextKey.isEmpty() || sourceValue.isEmpty())
+            {
+                return translateSourceText(sourceValue);
+            }
+            return ks::i18n::contextText(contextKey, sourceValue);
+        }
+
         // recoverSourceText 作用：由调用方传入的已翻译文字找回中文源串，供切换语言时重新翻译。
         // 入参 renderedText：setFilters 时的当前语言文字；中文文字本身就是源串。
         // 返回：中文源串；都找不到时原样返回传入文字（该标签之后不随语言变化）。
@@ -84,12 +97,17 @@ namespace ks::ui
         m_filters = filters;
 
         // 记录每个标签的中文源串：调用方传的是当前语言文字，切换语言后据此重新翻译。
+        // 调用方给出标题源串时直接采用（连同语境词条键）；否则由已翻译标题反查源串，
+        // 反查无法区分同一中文的不同译法（如英文 Hidden 会反查到“隐藏项”）。
         m_textSources.clear();
         m_textSources.reserve(m_filters.size());
         for (const ResultFilterDefinition& filter : m_filters)
         {
+            // hasTitleSource：调用方是否给出了标题源串。
+            const bool hasTitleSource = !filter.titleSource.isEmpty();
             m_textSources.push_back(FilterTextSource{
-                recoverSourceText(filter.title),
+                hasTitleSource ? filter.titleSource : recoverSourceText(filter.title),
+                hasTitleSource ? filter.titleContextKey : QString(),
                 recoverSourceText(filter.toolTip)});
         }
 
@@ -235,10 +253,11 @@ namespace ks::ui
     void ResultFilterBar::retranslateFilters()
     {
         // 按中文源串重新翻译标题与提示；只改文字，不重建按钮与分段宿主，选中项和计数保持不变。
+        // 标题带语境词条键时按该词条翻译，其余按源串词条翻译。
         for (int index = 0; index < m_filters.size() && index < m_textSources.size(); ++index)
         {
             const FilterTextSource& source = m_textSources.at(index);
-            m_filters[index].title = translateSourceText(source.title);
+            m_filters[index].title = translateTitleSource(source.titleContextKey, source.title);
             m_filters[index].toolTip = translateSourceText(source.toolTip);
         }
         applyToolTips();

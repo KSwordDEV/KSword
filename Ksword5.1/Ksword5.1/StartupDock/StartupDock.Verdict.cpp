@@ -52,8 +52,11 @@ void StartupDock::initializeVerdictUi()
         {kFilterAttention, ks::i18n::sourceText(QStringLiteral("需关注")),
             ks::i18n::sourceText(QStringLiteral("签名不可信、映像劫持与隐藏项"))},
         {kFilterUntrusted, ks::i18n::sourceText(QStringLiteral("签名不可信")), QString()},
-        {kFilterHidden, ks::i18n::sourceText(QStringLiteral("隐藏")),
-            ks::i18n::sourceText(QStringLiteral("确认隐藏与疑似隐藏；无权读取的项不计入"))},
+        // “隐藏”在这里是筛选名（名词，英文 Hidden）：一并给出源串与语境词条键，切换语言时筛选条按词条重新翻译。
+        {kFilterHidden, ks::ui::HiddenVerdictText(),
+            ks::i18n::sourceText(QStringLiteral("确认隐藏与疑似隐藏；无权读取的项不计入")),
+            ks::ui::HiddenVerdictSourceText(),
+            ks::ui::HiddenVerdictContextKey()},
         {kFilterImageHijack, ks::i18n::sourceText(QStringLiteral("映像劫持")), QString()}
     });
     const int filterEditIndex = m_toolbarLayout->indexOf(m_filterEdit);

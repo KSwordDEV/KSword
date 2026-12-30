@@ -141,7 +141,8 @@ namespace ks::startup_ui
         switch (kind)
         {
         case StartupVerdictKind::Hidden:
-            return ks::i18n::sourceText(QStringLiteral("隐藏"));
+            // 判定名是名词：走共享的语境词条（英文 Hidden），不用按钮动词“隐藏”（Hide）的源串词条。
+            return ks::ui::HiddenVerdictText();
         case StartupVerdictKind::HiddenSuspect:
             return ks::i18n::sourceText(QStringLiteral("疑似隐藏"));
         case StartupVerdictKind::Residue:

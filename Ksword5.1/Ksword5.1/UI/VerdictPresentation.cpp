@@ -1,5 +1,6 @@
 #include "VerdictPresentation.h"
 
+#include "../Internationalization/LanguageManager.h"
 #include "../theme.h"
 
 #include <QAbstractItemModel>
@@ -118,6 +119,25 @@ namespace ks::ui
             return VerdictLevel::NotChecked;
         }
         return static_cast<VerdictLevel>(rawLevel);
+    }
+
+    QString HiddenVerdictText()
+    {
+        // 源串词条“隐藏”的英文是按钮动词 Hide，名词用法改走语境词条 verdict.hidden（英文 Hidden）。
+        // 中文界面下语境词条直接返回源串“隐藏”；词条键与源串写在调用处，语言包审计据此核对词条存在。
+        return ks::i18n::contextText(QStringLiteral("verdict.hidden"), QStringLiteral("隐藏"));
+    }
+
+    QString HiddenVerdictSourceText()
+    {
+        // 与 HiddenVerdictText 中的源串保持一致。
+        return QStringLiteral("隐藏");
+    }
+
+    QString HiddenVerdictContextKey()
+    {
+        // 与 HiddenVerdictText 中的词条键保持一致。
+        return QStringLiteral("verdict.hidden");
     }
 
     QSize VerdictBadgeSizeHint(const QString& text, const QFont& font)

@@ -480,7 +480,8 @@ namespace ks::home
         case HealthReason::HiddenFromProcessViews:
             return tr(QStringLiteral("视图差异"));
         case HealthReason::StartupHidden:
-            return tr(QStringLiteral("隐藏"));
+            // 徽章文字是名词：与启动项页判定列同一语境词条（英文 Hidden），不用按钮动词“隐藏”（Hide）。
+            return ks::ui::HiddenVerdictText();
         case HealthReason::StartupHiddenSuspect:
             return tr(QStringLiteral("疑似隐藏"));
         case HealthReason::StartupImageHijack:

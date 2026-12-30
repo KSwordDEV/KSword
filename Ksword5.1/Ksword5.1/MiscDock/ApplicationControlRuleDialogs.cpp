@@ -7,8 +7,11 @@
 // 2) 对话框使用 SecondaryPageLayout 的窗口/分区/底栏，正文按用途分区，每个分区用
 //    ParameterForm 排字段并给出说明行；
 // 3) ASR 规则与操作、AppLocker 操作使用 EnumValueCombo（带风险标记与选项说明）；
+//    ASR 规则名取自 ApplicationControlAsrCatalog.h 的官方名称目录，与确认框、Defender 表一致；
 // 4) 只负责收集与校验参数，写入脚本、二次确认仍由 ApplicationControlPage 完成。
 // ============================================================
+
+#include "ApplicationControlAsrCatalog.h"
 
 #include "../UI/EnumValueCombo.h"
 #include "../UI/ParameterForm.h"
@@ -29,53 +32,22 @@
 #include <QUuid>
 #include <QVBoxLayout>
 
+#include <cstddef>
+#include <iterator>
+
 namespace
 {
     // kCustomAsrRuleValue：ASR 规则下拉框中“其他规则（手动输入 GUID）”选项的取值。
-    // 已知规则使用 0..N-1 的列表下标，该值不会与任何下标冲突。
+    // 已知规则使用 0..N-1 的目录下标，该值不会与任何下标冲突。
     constexpr qint64 kCustomAsrRuleValue = -1;
+
+    // kAsrRuleCount：官方 ASR 规则目录的条数，已知规则的下拉框取值范围为 [0, kAsrRuleCount)。
+    constexpr qint64 kAsrRuleCount =
+        static_cast<qint64>(std::size(ks::misc::application_control::kAsrRuleCatalog));
 
     // kAllowActionValue / kDenyActionValue：AppLocker 操作下拉框的两个取值，提交时换回 Allow/Deny。
     constexpr qint64 kAllowActionValue = 0;
     constexpr qint64 kDenyActionValue = 1;
-
-    // KnownAsrRule：一条 Microsoft 公开的 ASR 规则。
-    struct KnownAsrRule
-    {
-        QString guid;   // guid：规则 GUID，小写、不带花括号。
-        QString label;  // label：规则名称中文源文，显示时按当前语言翻译。
-    };
-
-    // knownAsrRules：
-    // - 作用：返回 Microsoft “攻击面减少规则参考”中列出的全部规则；
-    // - 调用方式：构建 ASR 规则下拉框时调用一次；
-    // - 传入：无；
-    // - 传出：规则列表，顺序即下拉框顺序（取值为列表下标）。
-    QList<KnownAsrRule> knownAsrRules()
-    {
-        // 名称按“阻止 + 对象”的短语写法，GUID 作为选项说明显示在字段下方。
-        return {
-            { QStringLiteral("56a863a9-875e-4185-98a7-b882c64b5ce5"), QStringLiteral("阻止滥用有漏洞的已签名驱动") },
-            { QStringLiteral("7674ba52-37eb-4a4f-a9a1-f0f9a1619a2c"), QStringLiteral("阻止 Adobe Reader 创建子进程") },
-            { QStringLiteral("d4f940ab-401b-4efc-aadc-ad5f3c50688a"), QStringLiteral("阻止所有 Office 应用创建子进程") },
-            { QStringLiteral("9e6c4e1f-7d60-472f-ba1a-a39ef669e4b2"), QStringLiteral("阻止从 LSASS 窃取凭据") },
-            { QStringLiteral("be9ba2d9-53ea-4cdc-84e5-9b1eeee46550"), QStringLiteral("阻止邮件客户端中的可执行内容") },
-            { QStringLiteral("01443614-cd74-433a-b99e-2ecdc07bfc25"), QStringLiteral("阻止不满足流行度或信任条件的程序") },
-            { QStringLiteral("5beb7efe-fd9a-4556-801d-275e5ffc04cc"), QStringLiteral("阻止可能经过混淆的脚本") },
-            { QStringLiteral("d3e037e1-3eb8-44c8-a917-57927947596d"), QStringLiteral("阻止脚本启动下载的可执行内容") },
-            { QStringLiteral("3b576869-a4ec-4529-8536-b80a7769e899"), QStringLiteral("阻止 Office 应用创建可执行内容") },
-            { QStringLiteral("75668c1f-73b5-4cf0-bb93-3ecf5cb7cc84"), QStringLiteral("阻止 Office 应用向其他进程注入代码") },
-            { QStringLiteral("26190899-1602-49e8-8b27-eb1d0a1ce869"), QStringLiteral("阻止 Office 通信应用创建子进程") },
-            { QStringLiteral("e6db77e5-3df2-4cf1-b95a-636979351e5b"), QStringLiteral("阻止通过 WMI 事件订阅持久化") },
-            { QStringLiteral("d1e49aac-8f56-4280-b9ba-993a6d77406c"), QStringLiteral("阻止 PSExec 和 WMI 命令创建进程") },
-            { QStringLiteral("33ddedf1-c6e0-47cb-833e-de6133960387"), QStringLiteral("阻止重启到安全模式") },
-            { QStringLiteral("b2b3f03d-6a65-4f7b-a9c7-1c7ef74a9ba4"), QStringLiteral("阻止从 USB 运行不受信任的程序") },
-            { QStringLiteral("c0033c00-d16d-4114-a5a0-dc9b3a7d2ceb"), QStringLiteral("阻止使用复制或伪装的系统工具") },
-            { QStringLiteral("a8f5898e-1dc8-49a9-9878-85004b8a61e6"), QStringLiteral("阻止在服务器上创建 Webshell") },
-            { QStringLiteral("92e97fa1-2edf-4476-bdd6-9dd0b4dddc7b"), QStringLiteral("阻止 Office 宏调用 Win32 API") },
-            { QStringLiteral("c1db55ab-c21a-4637-bb3f-a12568109d35"), QStringLiteral("启用高级勒索软件防护") }
-        };
-    }
 
     // WellKnownSid：AppLocker 常用的用户或组。
     struct WellKnownSid
@@ -208,7 +180,6 @@ namespace ks::misc::application_control
                 existingIds.insert(normalized);
             }
         }
-        const QList<KnownAsrRule> rules = knownAsrRules();
 
         // 2) 对话框外壳：二级窗口主题 + 内容布局，正文放入可滚动容器。
         QDialog dialog(parent);
@@ -220,7 +191,7 @@ namespace ks::misc::application_control
         QVBoxLayout* contentLayout = nullptr;
         QWidget* content = createContentHost(&dialog, &contentLayout);
 
-        // 3) “规则”分区：从已知规则中选择，列表外的新规则切换为手动输入 GUID。
+        // 3) “规则”分区：从官方名称目录中选择，列表外的新规则切换为手动输入 GUID。
         QGroupBox* ruleSection = nullptr;
         ks::ui::ParameterForm* ruleForm = createSection(
             QStringLiteral("规则"),
@@ -230,10 +201,16 @@ namespace ks::misc::application_control
         auto* ruleCombo = new ks::ui::EnumValueCombo(ruleForm);
         ruleCombo->setRawInputAllowed(false);
         ruleCombo->setValueDisplayRadix(0);
-        for (int index = 0; index < rules.size(); ++index)
+        qint64 ruleOptionValue = 0; // ruleOptionValue：当前规则在官方目录中的下标，即该选项的取值。
+        for (const AsrRuleCatalogEntry& entry : kAsrRuleCatalog)
         {
-            // 选项说明就是规则 GUID，选中后显示在字段下方，便于与文档核对。
-            ruleCombo->addOption(index, rules.at(index).label, rules.at(index).guid);
+            // 选项名称为官方中文规则名（按当前语言显示，英文即 Microsoft 官方英文名）；
+            // 选项说明为规则 GUID，选中后显示在字段下方并作为悬停提示，便于与 Microsoft 文档核对。
+            ruleCombo->addOption(
+                ruleOptionValue,
+                QString::fromUtf16(entry.chineseName),
+                QString::fromLatin1(entry.guidText));
+            ++ruleOptionValue;
         }
         ruleCombo->addOption(
             kCustomAsrRuleValue,
@@ -286,15 +263,15 @@ namespace ks::misc::application_control
             const bool custom = optionValid && selected == kCustomAsrRuleValue;
             guidRow->setVisible(custom);
 
-            // 候选 GUID：手动模式取输入框，否则取所选已知规则。
+            // 候选 GUID：手动模式取输入框，否则按下标取官方目录中所选规则的 GUID。
             QString candidate;
             if (custom)
             {
                 candidate = guidEdit->text().trimmed();
             }
-            else if (optionValid && selected >= 0 && selected < rules.size())
+            else if (optionValid && selected >= 0 && selected < kAsrRuleCount)
             {
-                candidate = rules.at(static_cast<int>(selected)).guid;
+                candidate = QString::fromLatin1(kAsrRuleCatalog[static_cast<std::size_t>(selected)].guidText);
             }
             const QString normalized = normalizedGuidText(candidate);
             const bool exists = !normalized.isEmpty() && existingIds.contains(normalized);

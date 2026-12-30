@@ -7,6 +7,7 @@
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/ToolbarMetrics.h"
 #include "ApplicationControlPage.h"
+#include "ApplicationControlAsrCatalog.h"
 #include "ApplicationControlProgress.h"
 #include "ApplicationControlRuleDialogs.h"
 #include "../UI/InlineProgressStrip.h"
@@ -741,78 +742,8 @@ namespace
         return button;
     }
 
-    // AsrRuleCatalogEntry：ASR 规则目录中的一项。
-    struct AsrRuleCatalogEntry
-    {
-        const char* guidText;          // guidText：规则 GUID，小写、不带花括号。
-        const char16_t* chineseName;   // chineseName：中文规则名（语言包源文本），显示前经 ks::i18n::sourceText 翻译。
-    };
-
-    // kAsrRuleCatalog：攻击面减少（ASR）规则 GUID 与名称对照表，共 19 条。
-    // 来源：https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-reference
-    // 日期：2026-12-14 版；只收录该页列出的 GUID，不得凭记忆增删改。
-    // 每行上方注释为官方英文原名，即语言包 en-US 中对应中文名的值。
-    // 官方备注：LSASS 凭据窃取规则与 Office 代码注入规则不支持警告（Warn）模式。
-    constexpr AsrRuleCatalogEntry kAsrRuleCatalog[] = {
-        // Block abuse of exploited vulnerable signed drivers (Device)
-        { "56a863a9-875e-4185-98a7-b882c64b5ce5", u"阻止滥用被利用的有漏洞签名驱动（设备）" },
-        // Block credential stealing from the Windows local security authority subsystem
-        { "9e6c4e1f-7d60-472f-ba1a-a39ef669e4b2", u"阻止从 Windows 本地安全机构子系统窃取凭据" },
-        // Block persistence through WMI event subscription
-        { "e6db77e5-3df2-4cf1-b95a-636979351e5b", u"阻止通过 WMI 事件订阅实现持久化" },
-        // Block Adobe Reader from creating child processes
-        { "7674ba52-37eb-4a4f-a9a1-f0f9a1619a2c", u"阻止 Adobe Reader 创建子进程" },
-        // Block all Office applications from creating child processes
-        { "d4f940ab-401b-4efc-aadc-ad5f3c50688a", u"阻止所有 Office 应用创建子进程" },
-        // Block executable content from email client and webmail
-        { "be9ba2d9-53ea-4cdc-84e5-9b1eeee46550", u"阻止来自邮件客户端和网页邮箱的可执行内容" },
-        // Block executable files from running unless they meet a prevalence, age, or trusted list criterion
-        { "01443614-cd74-433a-b99e-2ecdc07bfc25", u"阻止运行不满足普及度、存在时长或受信任列表条件的可执行文件" },
-        // Block execution of potentially obfuscated scripts
-        { "5beb7efe-fd9a-4556-801d-275e5ffc04cc", u"阻止执行可能经过混淆的脚本" },
-        // Block JavaScript or VBScript from launching downloaded executable content
-        { "d3e037e1-3eb8-44c8-a917-57927947596d", u"阻止 JavaScript 或 VBScript 启动已下载的可执行内容" },
-        // Block Office applications from creating executable content
-        { "3b576869-a4ec-4529-8536-b80a7769e899", u"阻止 Office 应用创建可执行内容" },
-        // Block Office applications from injecting code into other processes
-        { "75668c1f-73b5-4cf0-bb93-3ecf5cb7cc84", u"阻止 Office 应用向其他进程注入代码" },
-        // Block Office communication application from creating child processes
-        { "26190899-1602-49e8-8b27-eb1d0a1ce869", u"阻止 Office 通信应用创建子进程" },
-        // Block process creations originating from PSExec and WMI commands
-        { "d1e49aac-8f56-4280-b9ba-993a6d77406c", u"阻止源自 PSExec 和 WMI 命令的进程创建" },
-        // Block rebooting machine in Safe Mode
-        { "33ddedf1-c6e0-47cb-833e-de6133960387", u"阻止将计算机重启到安全模式" },
-        // Block untrusted and unsigned processes that run from USB
-        { "b2b3f03d-6a65-4f7b-a9c7-1c7ef74a9ba4", u"阻止从 USB 运行的不受信任和未签名进程" },
-        // Block use of copied or impersonated system tools
-        { "c0033c00-d16d-4114-a5a0-dc9b3a7d2ceb", u"阻止使用复制或仿冒的系统工具" },
-        // Block Webshell creation for Servers
-        { "a8f5898e-1dc8-49a9-9878-85004b8a61e6", u"阻止在服务器上创建 Webshell" },
-        // Block Win32 API calls from Office macros
-        { "92e97fa1-2edf-4476-bdd6-9dd0b4dddc7b", u"阻止 Office 宏调用 Win32 API" },
-        // Use advanced protection against ransomware
-        { "c1db55ab-c21a-4637-bb3f-a12568109d35", u"使用高级勒索软件防护" }
-    };
-
-    // asrRuleChineseName：
-    // - 作用：按 GUID 在 kAsrRuleCatalog 中查找中文规则名；
-    // - 传入：guidText 为规则 GUID，大小写不限，可带花括号和首尾空白；
-    // - 返回：找到时返回中文名源文本（调用方显示前再翻译），找不到返回空串。
-    QString asrRuleChineseName(const QString& guidText)
-    {
-        // normalizedGuid：去掉花括号和空白并转小写，便于与目录逐项比较。
-        QString normalizedGuid = guidText.trimmed().toLower();
-        normalizedGuid.remove(QLatin1Char('{'));
-        normalizedGuid.remove(QLatin1Char('}'));
-        for (const AsrRuleCatalogEntry& entry : kAsrRuleCatalog)
-        {
-            if (normalizedGuid == QLatin1String(entry.guidText))
-            {
-                return QString::fromUtf16(entry.chineseName);
-            }
-        }
-        return QString();
-    }
+    // ASR 规则 GUID 与官方名称的对照表及查找函数统一放在 ApplicationControlAsrCatalog.h，
+    // 新增对话框、新增确认框和下方 Defender “说明”列共用同一份名称。
 
     // asrRuleIdFromSettingName：
     // - 作用：从 Defender 表“字段”列的 “ASR <GUID>” 文本中取出 GUID；
@@ -827,18 +758,20 @@ namespace
     }
 
     // defenderDetailDisplayText：
-    // - 作用：生成 Defender 表“说明”列的展示文本；已收录的 ASR 规则显示中文规则名；
+    // - 作用：生成 Defender 表“说明”列的展示文本；已收录的 ASR 规则显示官方中文规则名；
     // - 传入：nameText 为字段列原文（含 GUID），detailText 为采集到的原始说明；
     // - 返回：已收录的 ASR 规则返回中文名源文本，表格模型显示时经语言包翻译；其余行返回原说明。
     // 字段列仍保留 “ASR <GUID>”，复制和导出的数据里 GUID 不会丢失。
     QString defenderDetailDisplayText(const QString& nameText, const QString& detailText)
     {
+        // ruleId：字段列中的规则 GUID，不是 ASR 行时为空。
         const QString ruleId = asrRuleIdFromSettingName(nameText);
         if (ruleId.isEmpty())
         {
             return detailText;
         }
-        const QString ruleName = asrRuleChineseName(ruleId);
+        // ruleName：共享官方名称目录中的中文名；未收录的新规则保留采集到的原说明。
+        const QString ruleName = ks::misc::application_control::AsrRuleChineseName(ruleId);
         return ruleName.isEmpty() ? detailText : ruleName;
     }
 }
@@ -2546,9 +2479,9 @@ namespace ks::misc
             return;
         }
 
-        // 规则从已知 ASR 规则中按名称选择（列表外的新规则仍可手动输入 GUID），
+        // 规则从官方名称目录中按名称选择（列表外的新规则仍可手动输入 GUID），
         // 已配置的规则在对话框内直接提示；确认框与写入脚本保持原流程。
-        // 确认框里的规则名仍由下方 asrRuleChineseName 按 kAsrRuleCatalog 查得。
+        // 对话框与确认框里的规则名都由 ApplicationControlAsrCatalog.h 的同一份目录查得。
         application_control::AsrRuleDialogResult asrResult;
         if (!application_control::ExecAddAsrRuleDialog(this, existingAsrRuleIds(), &asrResult))
         {
@@ -2563,9 +2496,9 @@ namespace ks::misc
                 QStringLiteral("无法识别输入的规则 GUID。请从列表选择规则，或检查 GUID 是否完整。"));
             return;
         }
-        // ruleGuidText：最终写入策略的 GUID 文本；ruleNameText：已收录时的中文规则名，用于确认框。
+        // ruleGuidText：最终写入策略的 GUID 文本；ruleNameText：已收录时的官方中文规则名，用于确认框。
         const QString ruleGuidText = ruleUuid.toString(QUuid::WithoutBraces);
-        const QString ruleNameText = asrRuleChineseName(ruleGuidText);
+        const QString ruleNameText = application_control::AsrRuleChineseName(ruleGuidText);
         // ruleDisplayText：确认框里的规则描述，已收录时显示“规则名 (GUID)”。
         const QString ruleDisplayText = ruleNameText.isEmpty()
             ? ruleGuidText

@@ -77,6 +77,19 @@ namespace ks::ui
     // VerdictLevelFromVariant 作用：从模型数据读取判定等级，非法值回退 NotChecked。
     VerdictLevel VerdictLevelFromVariant(const QVariant& value);
 
+    // HiddenVerdictText 作用：返回“隐藏”作判定名、筛选名、计数标签（名词）时的当前语言文字。
+    // 中文显示“隐藏”，英文显示 Hidden；按钮、菜单上的动词“隐藏”（英文 Hide）不要调用这个函数。
+    // 调用方式：只能在界面线程调用；返回当前语言文字，语言切换后需要重新调用。
+    QString HiddenVerdictText();
+
+    // HiddenVerdictSourceText 作用：返回“隐藏”判定名的中文源串。
+    // 调用方式：与 HiddenVerdictContextKey 成对交给需要自行重新翻译的控件（如筛选条的标题源串）。
+    QString HiddenVerdictSourceText();
+
+    // HiddenVerdictContextKey 作用：返回“隐藏”判定名的语境词条键（verdict.hidden）。
+    // ks::i18n::contextText(本函数返回值, HiddenVerdictSourceText()) 与 HiddenVerdictText() 结果相同。
+    QString HiddenVerdictContextKey();
+
     // PaintVerdictBadge 作用：在单元格矩形内以着色文字绘制判定（不画边框和底块）。
     // 入参 painter：目标画笔；cellRect：单元格矩形；level：判定等级；text：判定短文本；
     // 入参 font：单元格字体。

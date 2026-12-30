@@ -176,8 +176,11 @@ void ProcessDock::initializeProcessVerdictUi()
             ks::i18n::sourceText(QStringLiteral("签名不可信或部分视图看不到的进程"))},
         {kFilterUntrusted, ks::i18n::sourceText(QStringLiteral("签名不可信")),
             ks::i18n::sourceText(QStringLiteral("有签名，但签名损坏或证书不受信任的进程"))},
-        {kFilterHidden, ks::i18n::sourceText(QStringLiteral("隐藏")),
-            ks::i18n::sourceText(QStringLiteral("只在内核枚举或部分进程视图中出现的进程"))},
+        // “隐藏”在这里是筛选名（名词，英文 Hidden）：一并给出源串与语境词条键，切换语言时筛选条按词条重新翻译。
+        {kFilterHidden, ks::ui::HiddenVerdictText(),
+            ks::i18n::sourceText(QStringLiteral("只在内核枚举或部分进程视图中出现的进程")),
+            ks::ui::HiddenVerdictSourceText(),
+            ks::ui::HiddenVerdictContextKey()},
         {kFilterUnsigned, ks::i18n::sourceText(QStringLiteral("无签名")),
             ks::i18n::sourceText(QStringLiteral("映像没有签名，也不在系统签名目录中；不计入需关注"))}
     });

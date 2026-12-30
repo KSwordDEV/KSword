@@ -4,7 +4,8 @@
 // ApplicationControlRuleDialogs.h
 // 作用：
 // 1) 应用控制页“新增 ASR 规则”“新增/编辑 AppLocker 路径规则”两个参数对话框；
-// 2) ASR 规则从已知规则列表中按名称选择（显示 GUID），列表外的新规则仍可手动输入 GUID；
+// 2) ASR 规则从 ApplicationControlAsrCatalog.h 的官方名称目录中按官方名称选择（字段下方与悬停提示
+//    显示 GUID），名称与确认框、Defender 表“说明”列一致；列表外的新规则仍可手动输入 GUID；
 // 3) AppLocker 的“用户或组”提供常用组选择，SID 文本仍可直接编辑；
 // 4) 对话框只收集并校验参数，不执行 PowerShell；写入脚本与二次确认仍由页面负责，
 //    同样的输入产生与旧对话框完全相同的取值（规则 GUID、操作数值、Allow/Deny、SID 等）。
