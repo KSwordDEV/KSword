@@ -5178,12 +5178,14 @@ void NetworkFirewallPage::addTcpConnectionBlockRuleFromEvidence(
     initialRule.profilesValue = NET_FW_PROFILE2_ALL;
 
     // ---- 规则编辑框就是确认步骤：用户点保存才写入系统，取消则不做任何修改 ----
-    FirewallRuleEditorDialog dialog(&initialRule, this);
+    NetworkFirewallRuleEditorDialog dialog(&initialRule, this);
     if (dialog.exec() != QDialog::Accepted)
     {
         return;
     }
-    const FirewallRuleEntry ruleEntry = dialog.ruleEntry();
+    // 编辑器只返回用户输入，展示文本与指纹在这里补齐（与 UDP 预填一致）。
+    FirewallRuleEntry ruleEntry = dialog.ruleEntry();
+    finalizeEditedFirewallRule(ruleEntry);
     QString errorText;
     if (!addFirewallRuleEntryToSystem(ruleEntry, &errorText))
     {
