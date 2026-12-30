@@ -13,6 +13,9 @@
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/ToolbarMetrics.h"
+#include "../UI/MainWindowNavigation.h"
+#include "../UI/KernelAddressMenuActions.h"
+#include "../ksword/process/process.h"
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -376,6 +379,83 @@ namespace
             {QStringLiteral("window.event_hook.status.completed"), eventHookText("window.event_hook.status.completed", QStringLiteral("状态：Event Hook %1/%2，访问节点 %3，读取失败 %4，损坏链 %5，重复 %6；gpWinEventHooks=%7 -> %8，tagEVENTHOOK=0x%9，布局来源=%10。%11"))} };
     }
 
+    // CallbackJumpTarget：
+    // - 作用：右键菜单弹出前从当前行冻结的“函数地址”跳转目标；
+    // - 处理逻辑：captureCallbackJumpTarget 填充，菜单点击时只读这里保存的值；
+    // - 返回行为：纯结构体，无函数返回。
+    struct CallbackJumpTarget
+    {
+        bool hasRow = false;            // hasRow：右键是否落在一条记录上。
+        quint64 address = 0U;           // address：函数地址列解析出的地址；0 表示没有地址或解析失败。
+        quint32 processId = 0U;         // processId：这一行记录的 PID（安装钩子的进程）；0 表示没有所属进程。
+        quint64 creationTime100ns = 0U; // creationTime100ns：弹菜单时按 PID 查到的进程创建时间；0 表示没查到。
+        QString handleText;             // handleText：钩子句柄文本，拼进内核反汇编窗口的来源说明。
+        QString moduleText;             // moduleText：模块名列文本，交给“在驱动页定位模块”。
+    };
+
+    // parseHexAddressText 作用：
+    // - 输入 text：表格里的十六进制地址文本，例如 0X00007FF612340000；
+    // - 处理：去掉 0x/0X 前缀后按十六进制解析；
+    // - 返回：解析出的地址；空文本或解析失败时返回 0。
+    // 调用方式：captureCallbackJumpTarget 读取“函数地址”列时使用。
+    quint64 parseHexAddressText(const QString& text)
+    {
+        // digitsText：去掉空白和 0x 前缀后的纯十六进制数字。
+        QString digitsText = text.trimmed();
+        if (digitsText.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive))
+        {
+            digitsText = digitsText.mid(2);
+        }
+        if (digitsText.isEmpty())
+        {
+            return 0U;
+        }
+
+        // parseOk：十六进制解析是否成功；失败时按“没有地址”处理。
+        bool parseOk = false;
+        const quint64 address = digitsText.toULongLong(&parseOk, 16);
+        return parseOk ? address : 0U;
+    }
+
+    // captureCallbackJumpTarget 作用：
+    // - 输入 table：事件 Hook 结果表；row：右键对应的可视行号，-1 表示没有记录；
+    // - 处理：读取函数地址、PID、钩子句柄和模块名；地址属于用户态时，
+    //   再按 PID 查一次当前进程的创建时间，供内存工作台校验进程身份；
+    //   进程内钩子（INCONTEXT）的 DLL 没在所属进程里找到时，函数地址列为 0，此项会禁用；
+    // - 返回：冻结的跳转目标，点击菜单时不再读取表格。
+    // 调用方式：showCopyMenu 在 menu.exec 之前调用一次。
+    CallbackJumpTarget captureCallbackJumpTarget(const ks::ui::ImmutableValueTable* table, const int row)
+    {
+        // target：返回的冻结目标，默认没有记录。
+        CallbackJumpTarget target;
+        if (table == nullptr || row < 0 || row >= table->rowCount())
+        {
+            return target;
+        }
+
+        // ---- 从同一行读取地址、PID、句柄和模块，保证几项属于同一条记录 ----
+        target.hasRow = true;
+        target.address = parseHexAddressText(table->cell(row, ColumnCallback).toString());
+        bool processIdOk = false;
+        const quint32 processId = table->cell(row, ColumnPid).toString().trimmed().toUInt(&processIdOk, 10);
+        target.processId = processIdOk ? processId : 0U;
+        target.handleText = table->cell(row, ColumnHandle).toString().trimmed();
+        target.moduleText = table->cell(row, ColumnModule).toString().trimmed();
+
+        // 内核地址走反汇编，地址为 0 或没有 PID 时用不到创建时间，不做额外查询。
+        if (target.address == 0U || ks::ui::IsKernelAddress(target.address) || target.processId == 0U)
+        {
+            return target;
+        }
+
+        // 快照只记录了 PID：这里按 PID 取当前进程的创建时间，失败时保持 0，菜单项会禁用并说明原因。
+        std::uint64_t creationTime100ns = 0U;
+        if (ks::process::QueryProcessCreationTimeByPid(target.processId, &creationTime100ns, nullptr))
+        {
+            target.creationTime100ns = creationTime100ns;
+        }
+        return target;
+    }
 
 }
 
@@ -597,6 +677,10 @@ void WindowEventHookTab::showCopyMenu(const QPoint& position)
     const QModelIndex index = m_table->indexAt(position);
     const int row = index.isValid() ? index.row() : m_table->currentRow();
     QMenu menu(this);
+    // 显式填充菜单背景，避免浅色模式下继承透明样式出现黑底黑字。
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    // 禁用原因写在悬停说明里，菜单需要打开 tooltip 显示。
+    menu.setToolTipsVisible(true);
     QAction* copyCell = menu.addAction(eventHookText("window.event_hook.copy.cell", QStringLiteral("复制单元格")));
     // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
     ks::ui::SetTableContextActionRole(copyCell, ks::ui::TableContextActionRole::CopyCell);
@@ -613,7 +697,86 @@ void WindowEventHookTab::showCopyMenu(const QPoint& position)
     copyRow->setEnabled(row >= 0);
     copyAll->setEnabled(m_table->rowCount() > 0);
     openProcessAction->setEnabled(processIdOk && processId != 0U);
+
+    // ---- 函数地址跳转：弹菜单前冻结 PID、创建时间和地址，点击时不再读表格 ----
+    // callbackTarget：与“转到进程详细信息”同一行的冻结目标。
+    const CallbackJumpTarget callbackTarget = captureCallbackJumpTarget(m_table, row);
+    // openCallbackAction：“在内存工作台打开函数地址”；内核地址改用共享反汇编动作，此项为空。
+    QAction* openCallbackAction = nullptr;
+    if (callbackTarget.address != 0U && ks::ui::IsKernelAddress(callbackTarget.address))
+    {
+        // 内核地址：交给共享动作追加“反汇编此处”“在驱动页定位模块”，点击后由共享实现完成跳转。
+        ks::ui::KernelAddressJumpTarget kernelTarget;
+        kernelTarget.address = callbackTarget.address;
+        kernelTarget.moduleText = callbackTarget.moduleText;
+        // descriptionParts：反汇编窗口来源说明，按“类别 / 钩子句柄 / 列名”拼接，空段不拼。
+        QStringList descriptionParts;
+        descriptionParts << ks::i18n::sourceText(QStringLiteral("事件 Hook"));
+        if (!callbackTarget.handleText.isEmpty())
+        {
+            descriptionParts << callbackTarget.handleText;
+        }
+        // callbackHeaderText：表头“函数地址”的当前语言文字，沿用表头已有翻译。
+        const QString callbackHeaderText = m_table->model()->headerData(
+            ColumnCallback, Qt::Horizontal, Qt::DisplayRole).toString().trimmed();
+        if (!callbackHeaderText.isEmpty())
+        {
+            descriptionParts << callbackHeaderText;
+        }
+        kernelTarget.description = descriptionParts.join(QStringLiteral(" / "));
+        ks::ui::AppendKernelAddressActions(menu, this, kernelTarget);
+    }
+    else
+    {
+        // 用户态地址：PID、创建时间和地址三者都可用时才启用，禁用时写明原因。
+        menu.addSeparator();
+        openCallbackAction = menu.addAction(
+            QIcon(QStringLiteral(":/Icon/memwb_tab_hex.svg")),
+            ks::i18n::sourceText(QStringLiteral("在内存工作台打开函数地址")));
+        // canOpenCallback：是否具备跳到内存工作台的全部条件。
+        const bool canOpenCallback = callbackTarget.hasRow
+            && callbackTarget.address != 0U
+            && callbackTarget.processId != 0U
+            && callbackTarget.creationTime100ns != 0U;
+        openCallbackAction->setEnabled(canOpenCallback);
+        if (!callbackTarget.hasRow)
+        {
+            openCallbackAction->setToolTip(ks::i18n::sourceText(QStringLiteral("请在一条记录上右键")));
+        }
+        else if (callbackTarget.address == 0U)
+        {
+            openCallbackAction->setToolTip(ks::i18n::sourceText(QStringLiteral("此行没有可用的函数地址")));
+        }
+        else if (callbackTarget.processId == 0U)
+        {
+            openCallbackAction->setToolTip(ks::i18n::sourceText(QStringLiteral("此行没有可用的 PID")));
+        }
+        else if (callbackTarget.creationTime100ns == 0U)
+        {
+            openCallbackAction->setToolTip(
+                ks::i18n::sourceText(QStringLiteral("无法读取 PID %1 的进程信息，进程可能已退出或权限不足；请刷新后重试"))
+                    .arg(callbackTarget.processId));
+        }
+        else
+        {
+            // 快照只有 PID，创建时间是弹菜单时查到的；悬停说明写明按 PID 打开当前进程。
+            openCallbackAction->setToolTip(
+                ks::i18n::sourceText(QStringLiteral("按 PID %1 打开当前进程，在内存工作台定位到 %2"))
+                    .arg(callbackTarget.processId)
+                    .arg(QStringLiteral("0x") + QString::number(callbackTarget.address, 16).toUpper()));
+        }
+    }
+
     QAction* selected = menu.exec(m_table->viewport()->mapToGlobal(position));
+    if (selected != nullptr && selected == openCallbackAction)
+    {
+        // 使用弹菜单前冻结的 PID、创建时间和地址；进程已退出或 PID 已被复用时由内存页拒绝跳转。
+        ks::ui::RequestOpenProcessAddressInWorkbench(
+            callbackTarget.processId,
+            callbackTarget.creationTime100ns,
+            callbackTarget.address);
+        return;
+    }
     if (selected == copyCell && index.isValid())
     {
         QApplication::clipboard()->setText(m_table->cell(index.row(), index.column()).toString());

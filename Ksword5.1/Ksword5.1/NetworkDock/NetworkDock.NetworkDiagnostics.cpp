@@ -1080,6 +1080,207 @@ void NetworkDock::initializeDnsCacheTab()
     network_navigation_detail::AddTab(m_sideTabWidget, m_dnsCachePage, QStringLiteral("dns"), QIcon(":/Icon/process_list.svg"));
 }
 
+// ==================== 存活主机页：按本机网卡填入扫描网段 ====================
+namespace
+{
+    // “本机网卡”下拉每一项保存的数据角色（与语言包自动翻译使用的 UserRole+91 以后的角色不冲突）。
+    constexpr int kAliveScanAdapterStartRole = Qt::UserRole;      // 扫描起始 IP（主机序，uint）。
+    constexpr int kAliveScanAdapterEndRole = Qt::UserRole + 1;    // 扫描结束 IP（主机序，uint）。
+    constexpr int kAliveScanAdapterNameRole = Qt::UserRole + 2;   // 网卡友好名称，用于状态说明。
+    constexpr int kAliveScanAdapterLimitedRole = Qt::UserRole + 3; // 网段是否大于 /24 而只取了本机所在的 /24。
+    constexpr int kAliveScanAdapterPrefixRole = Qt::UserRole + 4; // 网卡地址的实际前缀长度。
+
+    // AliveScanAdapterCandidate：存活主机页“本机网卡”下拉里的一项。
+    struct AliveScanAdapterCandidate
+    {
+        QString adapterName;                   // adapterName：网卡友好名称，例如“以太网”“WLAN”。
+        std::uint32_t addressHostOrder = 0;    // addressHostOrder：网卡上的 IPv4 单播地址（主机序）。
+        int prefixLength = 0;                  // prefixLength：网卡地址的实际前缀长度。
+        std::uint32_t rangeStartHostOrder = 0; // rangeStartHostOrder：算出的扫描起始 IP（主机序）。
+        std::uint32_t rangeEndHostOrder = 0;   // rangeEndHostOrder：算出的扫描结束 IP（主机序）。
+        bool rangeLimitedTo24 = false;         // rangeLimitedTo24：网段大于 /24 时只取本机所在的 /24。
+        bool hasDefaultGateway = false;        // hasDefaultGateway：网卡配置了 IPv4 默认网关，排序时优先。
+    };
+
+    // computeAliveScanRange 作用：
+    // - 按地址和前缀长度算出扫描起止 IP；
+    // - 前缀短于 /24（网段超过 254 台主机）时只取本机所在的 /24，避免扫描范围过大；
+    // - /31 取两个地址，/32 只取本机地址，其它去掉网络地址和广播地址；
+    // - 入参 candidate：已填 addressHostOrder 与 prefixLength 的候选项；
+    // - 传出：写回 rangeStartHostOrder、rangeEndHostOrder 与 rangeLimitedTo24；无返回值。
+    void computeAliveScanRange(AliveScanAdapterCandidate& candidate)
+    {
+        // effectivePrefix：实际用于计算的前缀长度，最短按 /24 处理。
+        int effectivePrefix = std::clamp(candidate.prefixLength, 0, 32);
+        candidate.rangeLimitedTo24 = effectivePrefix < 24;
+        if (effectivePrefix < 24)
+        {
+            effectivePrefix = 24;
+        }
+        if (effectivePrefix >= 32)
+        {
+            candidate.rangeStartHostOrder = candidate.addressHostOrder;
+            candidate.rangeEndHostOrder = candidate.addressHostOrder;
+            return;
+        }
+
+        // networkMask / networkAddress / broadcastAddress：按前缀算出的掩码、网络地址与广播地址（主机序）。
+        const std::uint32_t networkMask = 0xFFFFFFFFu << (32 - effectivePrefix);
+        const std::uint32_t networkAddress = candidate.addressHostOrder & networkMask;
+        const std::uint32_t broadcastAddress = networkAddress | ~networkMask;
+        if (effectivePrefix == 31)
+        {
+            // /31 点对点链路没有网络地址和广播地址，两个地址都可用。
+            candidate.rangeStartHostOrder = networkAddress;
+            candidate.rangeEndHostOrder = broadcastAddress;
+            return;
+        }
+        candidate.rangeStartHostOrder = networkAddress + 1U;
+        candidate.rangeEndHostOrder = broadcastAddress - 1U;
+    }
+
+    // enumerateAliveScanAdapters 作用：
+    // - 用 GetAdaptersAddresses 列出已连接（OperStatus Up）、非回环、带 IPv4 单播地址的网卡；
+    // - 跳过 169.254.x.x 自动地址（网卡没拿到正式地址时才会出现）和 127.x.x.x；
+    // - 有默认网关的网卡排在前面，首项就是自动填入使用的网卡；
+    // - 调用方式：只在后台线程调用，不访问任何控件；
+    // - 入参 candidatesOut：输出候选列表；errorCodeOut：系统调用失败时的 Win32 错误码；
+    // - 返回：true 表示读取成功（列表可能为空），false 表示系统调用失败。
+    bool enumerateAliveScanAdapters(
+        std::vector<AliveScanAdapterCandidate>& candidatesOut,
+        unsigned long& errorCodeOut)
+    {
+        candidatesOut.clear();
+        errorCodeOut = NO_ERROR;
+
+        // queryFlags：需要网关信息，跳过任播、多播与 DNS 服务器列表。
+        const ULONG queryFlags =
+            GAA_FLAG_INCLUDE_GATEWAYS |
+            GAA_FLAG_SKIP_ANYCAST |
+            GAA_FLAG_SKIP_MULTICAST |
+            GAA_FLAG_SKIP_DNS_SERVER;
+        // bufferLength / buffer：先给 15KB，不够时按系统返回的长度扩容，最多重试三次。
+        ULONG bufferLength = 15U * 1024U;
+        std::vector<std::uint8_t> buffer;
+        ULONG queryResult = ERROR_BUFFER_OVERFLOW;
+        for (int attempt = 0; attempt < 3 && queryResult == ERROR_BUFFER_OVERFLOW; ++attempt)
+        {
+            buffer.assign(bufferLength, 0);
+            queryResult = ::GetAdaptersAddresses(
+                AF_INET,
+                queryFlags,
+                nullptr,
+                reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()),
+                &bufferLength);
+        }
+        if (queryResult == ERROR_NO_DATA)
+        {
+            // 系统里没有任何 IPv4 网卡：读取成功但列表为空。
+            return true;
+        }
+        if (queryResult != NO_ERROR)
+        {
+            errorCodeOut = queryResult;
+            return false;
+        }
+
+        // ---- 逐块网卡筛选：已连接、非回环，再逐个取 IPv4 单播地址 ----
+        const auto* adapterList = reinterpret_cast<const IP_ADAPTER_ADDRESSES*>(buffer.data());
+        for (const IP_ADAPTER_ADDRESSES* adapter = adapterList; adapter != nullptr; adapter = adapter->Next)
+        {
+            if (adapter->OperStatus != IfOperStatusUp || adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK)
+            {
+                continue;
+            }
+
+            // hasDefaultGateway：网卡至少有一个非零 IPv4 网关。
+            bool hasDefaultGateway = false;
+            for (const IP_ADAPTER_GATEWAY_ADDRESS_LH* gateway = adapter->FirstGatewayAddress;
+                gateway != nullptr;
+                gateway = gateway->Next)
+            {
+                if (gateway->Address.lpSockaddr == nullptr || gateway->Address.lpSockaddr->sa_family != AF_INET)
+                {
+                    continue;
+                }
+                const auto* gatewayAddress = reinterpret_cast<const sockaddr_in*>(gateway->Address.lpSockaddr);
+                if (gatewayAddress->sin_addr.s_addr != 0U)
+                {
+                    hasDefaultGateway = true;
+                    break;
+                }
+            }
+
+            // adapterName：网卡友好名称；系统没给名称时用接口序号代替。
+            QString adapterName = adapter->FriendlyName != nullptr
+                ? QString::fromWCharArray(adapter->FriendlyName).trimmed()
+                : QString();
+            if (adapterName.isEmpty())
+            {
+                adapterName = QStringLiteral("ifIndex %1").arg(adapter->IfIndex);
+            }
+
+            for (const IP_ADAPTER_UNICAST_ADDRESS* unicast = adapter->FirstUnicastAddress;
+                unicast != nullptr;
+                unicast = unicast->Next)
+            {
+                if (unicast->Address.lpSockaddr == nullptr || unicast->Address.lpSockaddr->sa_family != AF_INET)
+                {
+                    continue;
+                }
+                // hostOrderAddress：单播地址（主机序）；跳过 0、127.x 与 169.254.x。
+                const auto* ipv4Address = reinterpret_cast<const sockaddr_in*>(unicast->Address.lpSockaddr);
+                const std::uint32_t hostOrderAddress = ntohl(ipv4Address->sin_addr.s_addr);
+                if (hostOrderAddress == 0U
+                    || (hostOrderAddress >> 24) == 127U
+                    || (hostOrderAddress >> 16) == 0xA9FEU)
+                {
+                    continue;
+                }
+
+                AliveScanAdapterCandidate candidate;
+                candidate.adapterName = adapterName;
+                candidate.addressHostOrder = hostOrderAddress;
+                candidate.prefixLength = static_cast<int>(unicast->OnLinkPrefixLength);
+                candidate.hasDefaultGateway = hasDefaultGateway;
+                computeAliveScanRange(candidate);
+                candidatesOut.push_back(std::move(candidate));
+            }
+        }
+
+        // 有默认网关的网卡排前面，其余保持系统给出的顺序。
+        std::stable_sort(
+            candidatesOut.begin(),
+            candidatesOut.end(),
+            [](const AliveScanAdapterCandidate& left, const AliveScanAdapterCandidate& right)
+            {
+                return left.hasDefaultGateway && !right.hasDefaultGateway;
+            });
+        return true;
+    }
+
+    // setAliveScanAdapterControlsEnabled 作用：
+    // - 统一设置“本机网卡”下拉与“填入”按钮的可用状态；
+    // - 只有 allowed 为 true 且下拉里已有网卡数据时才可用（读取中或没找到网卡时保持不可用）；
+    // - 入参 adapterCombo / fillButton：存活主机页的两个控件，可为空；allowed：当前是否允许修改起止框；
+    // - 返回：无。
+    void setAliveScanAdapterControlsEnabled(QComboBox* adapterCombo, QPushButton* fillButton, const bool allowed)
+    {
+        // hasAdapters：首项带有起始 IP 数据，说明下拉里是真实网卡而非占位提示。
+        const bool hasAdapters = adapterCombo != nullptr
+            && adapterCombo->count() > 0
+            && adapterCombo->itemData(0, kAliveScanAdapterStartRole).isValid();
+        if (adapterCombo != nullptr)
+        {
+            adapterCombo->setEnabled(allowed && hasAdapters);
+        }
+        if (fillButton != nullptr)
+        {
+            fillButton->setEnabled(allowed && hasAdapters);
+        }
+    }
+}
+
 void NetworkDock::initializeAliveHostScanTab()
 {
     if (m_aliveScanPage == nullptr) m_aliveScanPage = new QWidget(this);
@@ -1097,6 +1298,23 @@ void NetworkDock::initializeAliveHostScanTab()
     ks::ui::SetParameterSectionDescription(rangeGroup, QStringLiteral("要探测的 IPv4 地址段，包含起止两端"));
     auto* rangeForm = new ks::ui::ParameterForm(rangeGroup); // rangeForm：起止地址字段行容器。
     rangeGroupLayout->addWidget(rangeForm);
+
+    // ---- 本机网卡行：下拉选网卡 + “填入”按钮，按网卡网段改写下面的起止 IP；先选网卡再看起止 IP ----
+    m_aliveScanAdapterCombo = new QComboBox(rangeForm);
+    // 网卡名称可能很长：下拉只按较短内容定宽，窄窗时随表单收缩。
+    m_aliveScanAdapterCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_aliveScanAdapterCombo->setMinimumContentsLength(10);
+    m_aliveScanAdapterCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_aliveScanAdapterCombo->setToolTip(QStringLiteral("选择本机网卡；网段超过 254 台主机时只取本机所在的 /24"));
+    m_aliveScanAdapterCombo->setEnabled(false);
+    m_aliveScanFillButton = new QPushButton(QStringLiteral("填入"), rangeForm);
+    m_aliveScanFillButton->setToolTip(QStringLiteral("用所选网卡的网段填入起止 IP，不会开始扫描"));
+    m_aliveScanFillButton->setEnabled(false);
+    // combineFields：下拉占据剩余宽度，按钮紧随右侧，作为同一个字段加入表单。
+    rangeForm->addField(
+        QStringLiteral("本机网卡"),
+        ks::ui::ParameterForm::combineFields({ m_aliveScanAdapterCombo, m_aliveScanFillButton }, 0, rangeForm),
+        QStringLiteral("用所选网卡的网段填入起止 IP，不会开始扫描"));
 
     m_aliveScanStartIpEdit = new QLineEdit(rangeForm);
     m_aliveScanStartIpEdit->setPlaceholderText(QStringLiteral("例如 192.168.1.1"));
@@ -1162,6 +1380,11 @@ void NetworkDock::initializeAliveHostScanTab()
     connect(m_aliveScanStartIpEdit, &QLineEdit::textChanged, this, [this] { updateAliveScanSource(); });
     connect(m_aliveScanEndIpEdit, &QLineEdit::textChanged, this, [this] { updateAliveScanSource(); });
     connect(m_aliveScanTimeoutSpin, &QSpinBox::valueChanged, this, [this] { updateAliveScanSource(); });
+    // textEdited 只在用户手动输入时触发（程序 setText 不触发），用它记录“用户改过起止框”。
+    connect(m_aliveScanStartIpEdit, &QLineEdit::textEdited, this, [this] { m_aliveScanRangeUserEdited = true; });
+    connect(m_aliveScanEndIpEdit, &QLineEdit::textEdited, this, [this] { m_aliveScanRangeUserEdited = true; });
+    // “填入”是用户明确的操作：按所选网卡改写起止 IP，不开始扫描。
+    connect(m_aliveScanFillButton, &QPushButton::clicked, this, [this] { fillAliveScanRangeFromAdapter(false); });
 
     m_aliveScanTable = new ks::ui::VisibleTableWidget(m_aliveScanPage);
     // 单次发现结果需要导出，不需要每个结果表的冻结/对比操作。
@@ -1184,6 +1407,181 @@ void NetworkDock::initializeAliveHostScanTab()
     workspace->finish();
 
     network_navigation_detail::AddTab(m_sideTabWidget, m_aliveScanPage, QStringLiteral("alive-hosts"), QIcon(":/Icon/process_main.svg"));
+
+    // 页面只在首次显示时创建一次，这里顺带在后台读取本机网卡。
+    loadAliveScanAdaptersAsync();
+}
+
+void NetworkDock::loadAliveScanAdaptersAsync()
+{
+    if (m_aliveScanAdapterCombo == nullptr)
+    {
+        return;
+    }
+
+    // 读取期间下拉只显示占位提示，下拉与“填入”按钮都不可用。
+    m_aliveScanAdapterCombo->clear();
+    m_aliveScanAdapterCombo->addItem(ks::i18n::sourceText(QStringLiteral("正在读取本机网卡…")));
+    setAliveScanAdapterControlsEnabled(m_aliveScanAdapterCombo, m_aliveScanFillButton, false);
+
+    // 复用存活主机页的界面回投门禁：Dock 析构时先关闭，后台结果不再回投。
+    if (!m_aliveScanDispatcher)
+    {
+        m_aliveScanDispatcher = std::make_shared<ks::ui::AsyncUiDispatcher>(this);
+    }
+    const auto dispatcher = m_aliveScanDispatcher;
+    QPointer<NetworkDock> guardThis(this);
+    auto* adapterTask = QRunnable::create([guardThis, dispatcher]()
+        {
+            // ---- 后台线程：只调用系统接口，不碰任何控件 ----
+            std::vector<AliveScanAdapterCandidate> candidates;
+            unsigned long errorCode = NO_ERROR;
+            const bool queryOk = enumerateAliveScanAdapters(candidates, errorCode);
+
+            dispatcher->post([guardThis, candidates, queryOk, errorCode]()
+                {
+                    // ---- 界面线程：填充下拉，按需自动填入起止 IP ----
+                    if (guardThis == nullptr || guardThis->m_aliveScanAdapterCombo == nullptr)
+                    {
+                        return;
+                    }
+                    QComboBox* const adapterCombo = guardThis->m_aliveScanAdapterCombo;
+                    // scanning：用户可能已经开始扫描，此时起止框锁定，不改状态也不自动填入。
+                    const bool scanning = guardThis->m_aliveScanRunning.load();
+                    // adapterEvent：本次网卡读取结果的日志事件。
+                    kLogEvent adapterEvent;
+                    adapterCombo->clear();
+
+                    if (candidates.empty())
+                    {
+                        // 没有可用网卡：保留原默认起止 IP，并在状态里说明。
+                        adapterCombo->addItem(ks::i18n::sourceText(QStringLiteral("未找到已连接的网卡")));
+                        setAliveScanAdapterControlsEnabled(adapterCombo, guardThis->m_aliveScanFillButton, false);
+                        if (!scanning && guardThis->m_aliveScanStatusLabel != nullptr)
+                        {
+                            guardThis->m_aliveScanStatusLabel->setText(queryOk
+                                ? ks::i18n::sourceText(QStringLiteral("状态：待机。没有找到已连接的 IPv4 网卡，起止 IP 保留默认值，可以手动修改。"))
+                                : ks::i18n::sourceText(QStringLiteral("状态：待机。读取本机网卡失败，起止 IP 保留默认值，可以手动修改。错误码 %1"))
+                                    .arg(errorCode));
+                        }
+                        if (queryOk)
+                        {
+                            info << adapterEvent
+                                << "[NetworkDock] 存活主机页未找到已连接的 IPv4 网卡。"
+                                << eol;
+                        }
+                        else
+                        {
+                            warn << adapterEvent
+                                << "[NetworkDock] 存活主机页读取本机网卡失败, error="
+                                << errorCode
+                                << eol;
+                        }
+                        return;
+                    }
+
+                    // ---- 每块网卡一项：显示“名称 地址/前缀”，数据角色保存算好的起止 IP ----
+                    for (const AliveScanAdapterCandidate& candidate : candidates)
+                    {
+                        // itemIndex：新加入项的下标，用于写入数据角色。
+                        const int itemIndex = adapterCombo->count();
+                        adapterCombo->addItem(QStringLiteral("%1  %2/%3")
+                            .arg(candidate.adapterName, formatIpv4HostOrder(candidate.addressHostOrder))
+                            .arg(candidate.prefixLength));
+                        adapterCombo->setItemData(itemIndex, static_cast<uint>(candidate.rangeStartHostOrder), kAliveScanAdapterStartRole);
+                        adapterCombo->setItemData(itemIndex, static_cast<uint>(candidate.rangeEndHostOrder), kAliveScanAdapterEndRole);
+                        adapterCombo->setItemData(itemIndex, candidate.adapterName, kAliveScanAdapterNameRole);
+                        adapterCombo->setItemData(itemIndex, candidate.rangeLimitedTo24, kAliveScanAdapterLimitedRole);
+                        adapterCombo->setItemData(itemIndex, candidate.prefixLength, kAliveScanAdapterPrefixRole);
+                        if (candidate.rangeLimitedTo24)
+                        {
+                            // 大网段在悬停提示里说明只取本机所在的 /24。
+                            adapterCombo->setItemData(
+                                itemIndex,
+                                ks::i18n::sourceText(QStringLiteral("网段是 /%1，只填入本机所在的 /24"))
+                                    .arg(candidate.prefixLength),
+                                Qt::ToolTipRole);
+                        }
+                    }
+                    adapterCombo->setCurrentIndex(0);
+                    setAliveScanAdapterControlsEnabled(adapterCombo, guardThis->m_aliveScanFillButton, !scanning);
+                    info << adapterEvent
+                        << "[NetworkDock] 存活主机页已读取本机网卡, count="
+                        << candidates.size()
+                        << eol;
+
+                    // 用户还没改过起止框时，按排在首位的网卡自动填入一次。
+                    if (!scanning && !guardThis->m_aliveScanRangeUserEdited)
+                    {
+                        guardThis->fillAliveScanRangeFromAdapter(true);
+                    }
+                });
+        });
+    QThreadPool::globalInstance()->start(adapterTask);
+}
+
+void NetworkDock::fillAliveScanRangeFromAdapter(const bool automatic)
+{
+    if (m_aliveScanAdapterCombo == nullptr
+        || m_aliveScanStartIpEdit == nullptr
+        || m_aliveScanEndIpEdit == nullptr)
+    {
+        return;
+    }
+    // 扫描进行中起止框已锁定，不改写正在使用的参数。
+    if (m_aliveScanRunning.load())
+    {
+        return;
+    }
+
+    // ---- 取下拉当前项保存的网段；占位提示项没有数据，直接返回 ----
+    // itemIndex：当前选中的网卡项。
+    const int itemIndex = m_aliveScanAdapterCombo->currentIndex();
+    if (itemIndex < 0)
+    {
+        return;
+    }
+    // startOk / endOk / rangeStart / rangeEnd：该项保存的扫描起止 IP（主机序）。
+    bool startOk = false;
+    bool endOk = false;
+    const uint rangeStart = m_aliveScanAdapterCombo->itemData(itemIndex, kAliveScanAdapterStartRole).toUInt(&startOk);
+    const uint rangeEnd = m_aliveScanAdapterCombo->itemData(itemIndex, kAliveScanAdapterEndRole).toUInt(&endOk);
+    if (!startOk || !endOk)
+    {
+        return;
+    }
+    // adapterName / rangeLimited / prefixLength：用于状态说明的网卡名称与网段信息。
+    const QString adapterName = m_aliveScanAdapterCombo->itemData(itemIndex, kAliveScanAdapterNameRole).toString();
+    const bool rangeLimited = m_aliveScanAdapterCombo->itemData(itemIndex, kAliveScanAdapterLimitedRole).toBool();
+    const int prefixLength = m_aliveScanAdapterCombo->itemData(itemIndex, kAliveScanAdapterPrefixRole).toInt();
+
+    // 程序 setText 不触发 textEdited，不会被记成用户手动修改；
+    // textChanged 仍会刷新“结果范围”说明，已有结果会标出“新参数尚未扫描”。
+    m_aliveScanStartIpEdit->setText(formatIpv4HostOrder(rangeStart));
+    m_aliveScanEndIpEdit->setText(formatIpv4HostOrder(rangeEnd));
+
+    // 还没扫描过时才改状态行，避免盖掉上一次扫描的结论。
+    if (m_aliveScanStartedAt.isEmpty() && m_aliveScanStatusLabel != nullptr)
+    {
+        m_aliveScanStatusLabel->setText(rangeLimited
+            ? ks::i18n::sourceText(QStringLiteral("状态：待机。已按网卡“%1”填入起止 IP；网段是 /%2，只填入本机所在的 /24。"))
+                .arg(adapterName)
+                .arg(prefixLength)
+            : ks::i18n::sourceText(QStringLiteral("状态：待机。已按网卡“%1”填入起止 IP。"))
+                .arg(adapterName));
+    }
+
+    kLogEvent fillEvent;
+    info << fillEvent
+        << "[NetworkDock] 存活主机页按网卡填入起止 IP, adapter="
+        << adapterName.toStdString()
+        << ", start="
+        << formatIpv4HostOrder(rangeStart).toStdString()
+        << ", end="
+        << formatIpv4HostOrder(rangeEnd).toStdString()
+        << ", automatic="
+        << (automatic ? "true" : "false")
+        << eol;
 }
 
 void NetworkDock::initializeHostsFileEditorTab()
@@ -1940,6 +2338,8 @@ void NetworkDock::startAliveHostScan()
     m_aliveScanStartedAt = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
     updateAliveScanSource();
     m_aliveScanStartIpEdit->setEnabled(false); m_aliveScanEndIpEdit->setEnabled(false); m_aliveScanTimeoutSpin->setEnabled(false);
+    // 扫描期间起止框锁定，按网卡填入的下拉与按钮一并锁定。
+    setAliveScanAdapterControlsEnabled(m_aliveScanAdapterCombo, m_aliveScanFillButton, false);
     m_aliveScanTable->setRowCount(0);
     m_aliveScanProgressBar->setValue(0);
     m_aliveScanStatusLabel->setText(QString("状态：正在扫描 %1 个主机").arg(hostCount));
@@ -2109,6 +2509,11 @@ void NetworkDock::startAliveHostScan()
                     guardThis->m_aliveScanStartIpEdit->setEnabled(true);
                     guardThis->m_aliveScanEndIpEdit->setEnabled(true);
                     guardThis->m_aliveScanTimeoutSpin->setEnabled(true);
+                    // 扫描结束后恢复网卡下拉与“填入”按钮；没读到网卡时仍保持不可用。
+                    setAliveScanAdapterControlsEnabled(
+                        guardThis->m_aliveScanAdapterCombo,
+                        guardThis->m_aliveScanFillButton,
+                        true);
                     guardThis->updateAliveScanSource();
                     const bool canceled = taskState->cancelRequested.load() || guardThis->m_aliveScanCancel.load();
                     const int progressValue = ks::network::CalculateIntegerProgressPercent(

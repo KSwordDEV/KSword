@@ -7,6 +7,9 @@
 #include "../../MonitorDock/WinApiMonitorProtocol.h"
 #include "../../Internationalization/LanguageManager.h"
 #include "../../Framework/DestructiveActionConfirmation.h"
+#include "../../UI/ProcessSelector.h"   // 添加规则对话框里的进程选择器。
+#include "../../UI/ToolbarMetrics.h"    // NormalizeToolbarRow：目标行、选择进程行等高对齐。
+#include "../../UI/FlatButtonTheme.h"   // ApplyFlatButtonTheme：浏览/填入图标按钮的中性实底。
 
 #include <QAction>
 #include <QCheckBox>
@@ -14,11 +17,17 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include "../../UI/SecondaryPageLayout.h"
+#include <QDir>
 #include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
+#include <QHBoxLayout>
+#include <QIcon>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QRadioButton>
 #include <QSignalBlocker>
 #include <QTableWidget>
@@ -37,7 +46,8 @@
 // ClipboardGuardPage.RuleEditor.cpp
 // 作用：
 // 1) 事件表右键菜单：拦截读/写/全部、记录、显示内容、显示调用栈、添加进程规则；
-// 2) "添加进程规则"对话框：按映像名/完整路径新增持久规则；
+// 2) "添加进程规则"对话框：按映像名/完整路径新增持久规则；目标可手输、
+//    按完整路径时用浏览按钮选 .exe，或从进程选择器按匹配方式填入进程名/路径；
 // 3) 剪贴板格式使用原生属性模型；正文和捕获的调用栈日志保留原始数据，
 //    按 AGENTS.md 要求显式设置不透明背景。
 // ============================================================
@@ -214,7 +224,8 @@ namespace ks::misc
         dialogValue.setStyleSheet(buildOpaqueDialogStyle(dialogValue.objectName()));
         dialogValue.setWindowTitle(QStringLiteral("添加剪贴板保护规则"));
         ks::ui::StyleSecondaryWindow(&dialogValue);
-        dialogValue.resize(640, 380);
+        // 初始尺寸：目标行带浏览按钮、选择进程行带刷新和填入按钮，加宽加高后路径和候选文字不至于挤成一截。
+        dialogValue.resize(700, 430);
 
         QVBoxLayout* const rootLayout = new QVBoxLayout(&dialogValue);
         ks::ui::StyleSecondaryContentLayout(rootLayout);
@@ -233,7 +244,134 @@ namespace ks::misc
 
         QLineEdit* const targetEdit = new QLineEdit(&dialogValue);
         targetEdit->setPlaceholderText(QStringLiteral("例如 notepad.exe 或 C:\\Windows\\notepad.exe"));
-        formLayout->addRow(QStringLiteral("目标："), targetEdit);
+
+        // browseButton：纯图标浏览按钮，打开系统文件选择器挑选 .exe；只在“按完整路径”时可用。
+        QPushButton* const browseButton = new QPushButton(&dialogValue);
+        KswordTheme::ApplyCompactIconButtonMetrics(browseButton);
+        ks::ui::ApplyFlatButtonTheme(browseButton, ks::ui::FlatButtonTone::Neutral,
+            ks::ui::FlatButtonAppearance::Solid);
+        browseButton->setIcon(QIcon(QStringLiteral(":/Icon/settings_background_browse.svg")));
+        browseButton->setAccessibleName(ks::i18n::sourceText(QStringLiteral("选择程序文件")));
+
+        // targetRow：目标输入框占满剩余宽度，浏览按钮固定在右侧；两者等高对齐。
+        QWidget* const targetRow = new QWidget(&dialogValue);
+        QHBoxLayout* const targetRowLayout = new QHBoxLayout(targetRow);
+        targetRowLayout->setContentsMargins(0, 0, 0, 0);
+        targetRowLayout->addWidget(targetEdit, 1);
+        targetRowLayout->addWidget(browseButton, 0);
+        ks::ui::NormalizeToolbarRow(targetRowLayout);
+        formLayout->addRow(QStringLiteral("目标："), targetRow);
+
+        // processSelector：从正在运行的进程里挑一个，再按匹配方式把进程名或完整路径填进目标框。
+        ks::ui::ProcessSelector* const processSelector = new ks::ui::ProcessSelector(&dialogValue);
+        if (QComboBox* const selectorCombo = processSelector->comboBox())
+        {
+            if (selectorCombo->lineEdit() != nullptr)
+            {
+                selectorCombo->lineEdit()->setPlaceholderText(
+                    ks::i18n::sourceText(QStringLiteral("选择一个正在运行的进程")));
+            }
+        }
+
+        // fillButton：把选中进程的名称或路径填入目标框；只改输入，不添加规则。
+        const QString fillToolTipText = ks::i18n::sourceText(
+            QStringLiteral("按当前匹配方式填入选中进程的名称或路径")); // fillToolTipText：填入按钮的释义。
+        QPushButton* const fillButton = new QPushButton(
+            QIcon(QStringLiteral(":/Icon/plus.svg")), QString(), &dialogValue);
+        KswordTheme::ApplyCompactIconButtonMetrics(fillButton);
+        ks::ui::ApplyFlatButtonTheme(fillButton, ks::ui::FlatButtonTone::Neutral,
+            ks::ui::FlatButtonAppearance::Solid);
+        fillButton->setToolTip(fillToolTipText);
+        fillButton->setAccessibleName(fillToolTipText);
+
+        // pickerRow：选择器占满剩余宽度（自带刷新按钮），填入按钮固定在右侧。
+        QWidget* const pickerRow = new QWidget(&dialogValue);
+        QHBoxLayout* const pickerRowLayout = new QHBoxLayout(pickerRow);
+        pickerRowLayout->setContentsMargins(0, 0, 0, 0);
+        pickerRowLayout->addWidget(processSelector, 1);
+        pickerRowLayout->addWidget(fillButton, 0);
+        ks::ui::NormalizeToolbarRow(pickerRowLayout);
+        formLayout->addRow(QStringLiteral("选择进程："), pickerRow);
+
+        // updateBrowseState：按匹配方式切换浏览按钮的可用状态与释义；按进程名匹配时不需要选文件。
+        const auto updateBrowseState = [byPathRadio, browseButton]() {
+            const bool pathMode = byPathRadio->isChecked(); // pathMode：当前是否按完整路径匹配。
+            browseButton->setEnabled(pathMode);
+            browseButton->setToolTip(pathMode
+                ? ks::i18n::sourceText(QStringLiteral("选择程序文件"))
+                : ks::i18n::sourceText(QStringLiteral("选“按完整路径”后可以选择程序文件")));
+        };
+        updateBrowseState();
+        QObject::connect(byPathRadio, &QRadioButton::toggled, &dialogValue, [updateBrowseState](bool) {
+            updateBrowseState();
+        });
+
+        // 浏览：从当前目标所在目录开始选 .exe，选中后换成系统路径写法填入目标框。
+        QObject::connect(browseButton, &QPushButton::clicked, &dialogValue, [&dialogValue, targetEdit]() {
+            // startDirectory：目标框已有路径时从它所在的目录打开，不存在时交给系统默认位置。
+            QString startDirectory;
+            const QString currentText = targetEdit->text().trimmed(); // currentText：目标框当前文字。
+            if (!currentText.isEmpty())
+            {
+                const QFileInfo currentInfo(currentText);
+                const QString parentDirectory = currentInfo.absolutePath(); // parentDirectory：当前文字所在目录。
+                if (QFileInfo::exists(parentDirectory))
+                {
+                    startDirectory = parentDirectory;
+                }
+            }
+
+            // selectedPath：用户选中的程序完整路径；取消时为空。
+            const QString selectedPath = QFileDialog::getOpenFileName(
+                &dialogValue,
+                ks::i18n::sourceText(QStringLiteral("选择程序")),
+                startDirectory,
+                ks::i18n::sourceText(QStringLiteral("可执行文件 (*.exe);;所有文件 (*.*)")));
+            if (selectedPath.isEmpty())
+            {
+                return;
+            }
+            // 规则按反斜杠路径做后缀匹配，文件对话框返回的正斜杠要换成系统写法。
+            targetEdit->setText(QDir::toNativeSeparators(selectedPath));
+        });
+
+        // 填入：点击时冻结一次匹配方式和选择器内容；匹配方式保持用户的选择，不在这里切换。
+        QObject::connect(fillButton, &QPushButton::clicked, &dialogValue, [&dialogValue, byPathRadio, processSelector, targetEdit]() {
+            const bool pathMode = byPathRadio->isChecked(); // pathMode：true 填完整路径，false 填进程名。
+            const QString candidateName = processSelector->chosenCandidateName(); // candidateName：选中候选的进程名，空表示没从列表选中。
+
+            // 1) 没从列表选中候选（例如只敲了数字或改过文字）：名称和路径都取不到，提示去列表里选。
+            if (candidateName.isEmpty())
+            {
+                QMessageBox::warning(
+                    &dialogValue,
+                    ks::i18n::sourceText(QStringLiteral("添加规则")),
+                    pathMode
+                        ? ks::i18n::sourceText(QStringLiteral("没有从列表选中进程。完整路径要从候选里取，请在下拉列表中选一个进程。"))
+                        : ks::i18n::sourceText(QStringLiteral("没有从列表选中进程。进程名要从候选里取，请在下拉列表中选一个进程。")));
+                return;
+            }
+
+            // 2) 按进程名：直接填候选的进程文件名。
+            if (!pathMode)
+            {
+                targetEdit->setText(candidateName);
+                return;
+            }
+
+            // 3) 按完整路径：载入列表时没读到这个进程的路径就提示原因和替代做法。
+            const QString candidatePath = processSelector->chosenCandidateImagePath(); // candidatePath：选中候选的映像完整路径。
+            if (candidatePath.isEmpty())
+            {
+                QMessageBox::warning(
+                    &dialogValue,
+                    ks::i18n::sourceText(QStringLiteral("添加规则")),
+                    ks::i18n::sourceText(QStringLiteral("读不到 %1（PID %2）的完整路径，可能是权限不足或进程已退出。可以刷新列表后重选，或用浏览按钮选择程序文件。"))
+                        .arg(candidateName, QString::number(processSelector->chosenCandidatePid())));
+                return;
+            }
+            targetEdit->setText(QDir::toNativeSeparators(candidatePath));
+        });
 
         QLineEdit* const nameEdit = new QLineEdit(&dialogValue);
         formLayout->addRow(QStringLiteral("规则名："), nameEdit);

@@ -56,6 +56,15 @@ public:
     using ProcessActionHandler = std::function<void(std::uint32_t)>;
     using UdpEndpointBlockRuleHandler = std::function<void(std::uint32_t, const QString&)>;
 
+    // TcpConnectionBlockRuleHandler：
+    // - 输入 processId：弹菜单前冻结的 PID；
+    // - 输入 localEndpointText / remoteEndpointText：弹菜单前冻结的本地、远端端点文本；
+    // - 输入 inbound：按连接状态推断的方向，true 表示入站（LISTEN），false 表示出站；
+    // - 处理：由 NetworkDock 注入，只打开防火墙规则编辑框预填阻断规则，用户确认后才保存；
+    // - 返回：无。
+    using TcpConnectionBlockRuleHandler =
+        std::function<void(std::uint32_t, const QString&, const QString&, bool)>;
+
     // PortDiagnosisHandler：
     // - 输入 localPort：弹菜单前冻结的本地端口（1~65535）；
     // - 输入 tcp：true 表示来自 TCP 表，false 表示来自 UDP 表；
@@ -111,6 +120,13 @@ public:
     // - 作用：由 NetworkDock 注入“NSI UDP endpoint -> 防火墙阻断规则”的预填动作；
     // - handler 为空时 UDP 菜单不显示该写操作。
     void setUdpEndpointBlockRuleHandler(UdpEndpointBlockRuleHandler handler);
+
+    // setTcpConnectionBlockRuleHandler：
+    // - 作用：由 NetworkDock 注入 TCP 行“预填阻断规则”的实现；
+    // - 调用方式：与 UDP 预填一样在审计页创建后注入一次；
+    // - 入参 handler：为空时 TCP 菜单不显示该项；
+    // - 返回：无。
+    void setTcpConnectionBlockRuleHandler(TcpConnectionBlockRuleHandler handler);
 
     // setPortDiagnosisHandler：
     // - 作用：由 NetworkDock 注入 TCP/UDP 表右键“诊断此端口”的跳转实现；
@@ -598,6 +614,7 @@ private:
     ProcessActionHandler m_trackProcessHandler; // 原连接页“跟踪此进程”实现。
     ProcessActionHandler m_openProcessDetailHandler; // 原连接页“转到进程详细信息”实现。
     UdpEndpointBlockRuleHandler m_udpEndpointBlockRuleHandler; // NSI UDP endpoint 的未来流量阻断预填。
+    TcpConnectionBlockRuleHandler m_tcpConnectionBlockRuleHandler; // TCP 行阻断规则预填；为空时不显示该项。
     PortDiagnosisHandler m_portDiagnosisHandler; // TCP/UDP 行“诊断此端口”的切页预填实现；为空时不显示该项。
     std::shared_ptr<NetworkAuditAsyncState> m_asyncState; // 跨线程回投共享状态；析构先清空 owner。
     std::atomic_bool m_refreshInProgress{ false };

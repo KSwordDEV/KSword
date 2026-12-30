@@ -4,6 +4,7 @@
 #include "SpectrumWidget.h"
 #include "TaskbarSharedState.h"
 #include "TaskbarNotificationService.h"
+#include "TaskbarLayoutSettings.h"
 
 #include <QMainWindow>
 #include <QHBoxLayout>
@@ -28,6 +29,7 @@ class QScreen;
 class QStackedLayout;
 class QVariantAnimation;
 class QResizeEvent;
+class QMouseEvent;
 class TaskbarSettingsDialog;
 class GlowIconButton;
 
@@ -38,11 +40,25 @@ class Taskbar : public QMainWindow
     Q_OBJECT
 
 public:
+    // 构造函数：targetScreen 为绑定的显示器；layoutMode 决定常驻条、自动隐藏条或浮窗形态。
     explicit Taskbar(QScreen* targetScreen, TaskbarSharedState* sharedState,
-        TaskbarNotificationService* notificationService, QWidget* parent = nullptr);
+        TaskbarNotificationService* notificationService, TaskbarLayoutMode layoutMode,
+        QWidget* parent = nullptr);
     ~Taskbar() override;
 
+    // startPresentation：无输入；按形态完成首次显示。常驻条与浮窗立即显示，
+    // 自动隐藏条只建立原生窗口并开始检测屏幕顶端，鼠标停留后才出现。
+    void startPresentation();
+
 private:
+    TaskbarLayoutMode m_layoutMode;       // 本窗口的形态，进程生命周期内不变，切换形态走重启。
+    QTimer* m_autoHideTimer = nullptr;    // 自动隐藏条检测鼠标位置的定时器，只在该形态下创建。
+    bool m_autoHideShown = false;         // 自动隐藏条当前是否处于显示状态。
+    qint64 m_autoHideDwellStartMs = 0;    // 鼠标开始停在屏幕顶端的时间，0 表示未停留。
+    qint64 m_autoHideLeaveStartMs = 0;    // 鼠标离开已显示条的时间，0 表示仍在条内。
+    QRect m_autoHideNativeScreen;         // 自动隐藏条所在显示器的原生像素矩形，检测顶端时使用。
+    QPropertyAnimation* m_autoHideFade = nullptr; // 自动隐藏条显隐时的透明度动画。
+
     SpectrumWidget* m_leftSpectrum;      // 左侧频谱组件
     SpectrumWidget* m_rightSpectrum;     // 右侧频谱组件
     TaskbarSharedState* m_sharedState;   // 多窗口共享的音频、CPU、网络采样状态
@@ -143,8 +159,30 @@ private:
     void flashNotificationBackground();
     void showSettingsDialog();
 
+    // 形态相关逻辑定义在 TaskbarLayoutModes.cpp。
+    // initializeLayoutMode：构造末尾调用；常驻条登记 AppBar，其它形态只设置窗口位置。
+    void initializeLayoutMode();
+    // placeFloatingWindow：浮窗形态计算紧凑宽度并恢复上次位置，位置无效时放在主屏顶部居中。
+    void placeFloatingWindow();
+    // saveFloatingWindowPosition：浮窗拖动结束后保存左上角逻辑坐标。
+    void saveFloatingWindowPosition();
+    // placeAutoHideWindow：自动隐藏条贴住所属显示器顶端，不登记 AppBar、不占工作区。
+    void placeAutoHideWindow();
+    // updateAutoHideState：定时器回调；根据鼠标位置决定显示或收起自动隐藏条。
+    void updateAutoHideState();
+    // setAutoHideBarShown：输入目标显隐状态；按系统动画设置淡入或淡出。
+    void setAutoHideBarShown(bool shown);
+    // autoHideBlockedByFullscreen：前台为全屏程序或演示模式时返回 true，此时不弹出条。
+    bool autoHideBlockedByFullscreen() const;
+    // handleApplyLayoutMessage：处理主程序转来的切换形态消息；消息有效返回 true。
+    bool handleApplyLayoutMessage(WPARAM wParam, LPARAM lParam);
+    // beginFloatingDrag：浮窗形态下把左键按下交给系统移动循环。
+    void beginFloatingDrag();
+
 protected:
     bool event(QEvent* event) override;
+    // 浮窗形态下按住空白处拖动整条窗口；其它形态保持原有行为。
+    void mousePressEvent(QMouseEvent* event) override;
     // 在窗口关闭时确保注销 AppBar 并安全停止后台线程。
     void closeEvent(QCloseEvent* event) override;
     // 窗口尺寸变化时同步整条 Taskbar 提亮层的覆盖范围。

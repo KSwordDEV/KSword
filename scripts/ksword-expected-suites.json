@@ -56,6 +56,7 @@
     { "name": "MEMWB page reader",      "minAssertions": 287 },
     { "name": "MEMWB io bytestore",     "minAssertions": 33 },
     { "name": "MEMWB kernel mutation",  "minAssertions": 35 },
-    { "name": "MEMWB patch store",      "minAssertions": 22 }
+    { "name": "MEMWB patch store",      "minAssertions": 22 },
+    { "name": "ENV launch guard",       "minAssertions": 41 }
   ]
 }

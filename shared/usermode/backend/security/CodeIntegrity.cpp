@@ -183,12 +183,31 @@ CommandResult RunCaptureCommand(const std::wstring& commandLine, const DWORD tim
     close(readPipe);close(process.hThread);close(process.hProcess);
     return result;
 }
+// SystemWindowsPowerShellPath：返回 System32 下 Windows PowerShell 的绝对路径。
+// 调用方式：无参数；GetSystemDirectoryW 失败时退回 C:\Windows\System32。
+// 不按裸名启动：命令行以裸名开头时 CreateProcessW 会按 PATH 查找，PATH 里若有普通用户可写的目录，
+// 以管理员运行时会启动被放入的同名程序。
+static std::wstring SystemWindowsPowerShellPath() {
+    // directory：接收 System32 目录；count：写入的字符数，0 或超长表示失败。
+    wchar_t directory[MAX_PATH]{};
+    const UINT count = ::GetSystemDirectoryW(directory, MAX_PATH);
+    const std::wstring systemDirectory = (count == 0 || count >= MAX_PATH)
+        ? std::wstring(L"C:\\Windows\\System32")
+        : std::wstring(directory, count);
+    return systemDirectory + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+}
+// kTrustedModulePathStatement：放在脚本最前面，把模块搜索路径限定为 PowerShell 自身目录下的 Modules，
+// 防止自动加载用户“文档”目录里被放入的同名模块。与 shared/usermode/KswordSystemExecutable.h 的
+// kPowerShellTrustedModulePathStatement 相同；本文件所在工程不引用那个头文件，所以保留一份。
+static constexpr wchar_t kTrustedModulePathStatement[] = L"$env:PSModulePath = $PSHOME + '\\Modules'; ";
 std::wstring PowerShellCommand(const std::wstring& script) {
-    return L"powershell.exe -NoLogo -NoProfile -NonInteractive -Command " +
-        QuotePowerShellCommand(script);
+    // 程序路径加引号，避免路径中的空格被当成参数分隔。
+    return L"\"" + SystemWindowsPowerShellPath() + L"\" -NoLogo -NoProfile -NonInteractive -Command " +
+        QuotePowerShellCommand(std::wstring(kTrustedModulePathStatement) + script);
 }
 CommandResult RunPowerShellJson(const std::wstring& body,DWORD timeoutMs,const std::function<bool()>& cancelled){
-    const auto script=L"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';try { "+body+
+    // script 以 kTrustedModulePathStatement 开头，先限定模块搜索路径。
+    const auto script=std::wstring(kTrustedModulePathStatement)+L"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';try { "+body+
         L" } catch { [ordered]@{available=$false;exceptionType=$_.Exception.GetType().FullName;exceptionHResult=('0x{0:x8}' -f $_.Exception.HResult);errorId=$_.FullyQualifiedErrorId;message=$_.Exception.Message}|ConvertTo-Json -Compress -Depth 8; exit 5 }";
     CommandResult failed;DWORD chars=0;const auto bytes=static_cast<DWORD>(script.size()*sizeof(wchar_t));
     if(!::CryptBinaryToStringW(reinterpret_cast<const BYTE*>(script.data()),bytes,CRYPT_STRING_BASE64|CRYPT_STRING_NOCRLF,nullptr,&chars)){failed.win32Error=::GetLastError();return failed;}

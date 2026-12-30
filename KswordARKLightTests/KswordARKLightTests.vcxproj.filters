@@ -70,6 +70,7 @@
     <ClCompile Include="MemoryIoByteStoreTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="MemoryKernelMutationTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="MemoryPatchByteStoreTests.cpp"><Filter>Tests</Filter></ClCompile>
+    <ClCompile Include="LaunchEnvironmentGuardTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="MemoryEditJournalTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\memory_workbench\MemoryTargetTracker.cpp"><Filter>Production\Evidence\MemoryWorkbench</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\memory_workbench\MemoryChannelGate.cpp"><Filter>Production\Evidence\MemoryWorkbench</Filter></ClCompile>

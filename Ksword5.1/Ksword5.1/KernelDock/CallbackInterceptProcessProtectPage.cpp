@@ -371,7 +371,7 @@ namespace
             form,
             kernelText("kernel.callback.intercept.process_protect.picker_placeholder", QStringLiteral("选择进程或输入 PID")),
             kernelText("kernel.callback.intercept.process_protect.picker_fill_tooltip",
-                QStringLiteral("把选中进程的 PID 填入受保护目标，匹配方式改为 PID")),
+                QStringLiteral("按当前匹配方式填入选中进程的 PID、名称或路径")),
             &widgets.targetSelector,
             &widgets.targetFillButton);
 
@@ -528,7 +528,7 @@ namespace
             form,
             kernelText("kernel.callback.intercept.process_protect.trusted_picker_placeholder", QStringLiteral("选择进程或输入 PID")),
             kernelText("kernel.callback.intercept.process_protect.trusted_picker_fill_tooltip",
-                QStringLiteral("把选中进程的 PID 填入信任的发起方，匹配方式改为 PID")),
+                QStringLiteral("按当前匹配方式填入选中进程的 PID、名称或路径")),
             &widgets.trustedSelector,
             &widgets.trustedFillButton);
 

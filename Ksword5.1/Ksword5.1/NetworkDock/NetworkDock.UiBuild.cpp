@@ -642,6 +642,45 @@ void NetworkDock::initializeNetworkAuditTab()
             m_firewallPage->addUdpEndpointBlockRuleFromEvidence(localEndpointText, processId);
         }
     });
+    m_networkAuditPage->setTcpConnectionBlockRuleHandler(
+        [this](
+            const std::uint32_t processId,
+            const QString& localEndpointText,
+            const QString& remoteEndpointText,
+            const bool inbound)
+    {
+        // TCP 行预填与 UDP 行走同一个防火墙页：先确保防火墙页已创建，
+        // 再由它打开规则编辑框；用户在编辑框里确认后才写入系统。
+        // owner：防止创建防火墙页的过程中 Dock 被销毁后继续访问成员。
+        const QPointer<NetworkDock> owner(this);
+        if (m_firewallPage == nullptr)
+        {
+            if (m_constructScope == ConstructScope::ProcessConnections)
+            {
+                // 进程详情里嵌入的网络页：创建隐藏的防火墙页，只借用它的规则编辑框。
+                const QSignalBlocker blockTabs(m_sideTabWidget);
+                ks::ui::ScopedWidgetThemePreparation prepare(this);
+                initializeFirewallTab();
+                m_sideTabWidget->setTabVisible(m_sideTabWidget->indexOf(m_firewallTabPage), false);
+            }
+            else if (!ensureNetworkToolPage(m_firewallTabPage))
+            {
+                return;
+            }
+        }
+        if (!owner)
+        {
+            return;
+        }
+        if (m_firewallPage != nullptr)
+        {
+            m_firewallPage->addTcpConnectionBlockRuleFromEvidence(
+                localEndpointText,
+                remoteEndpointText,
+                inbound,
+                processId);
+        }
+    });
 
     // “诊断此端口”只在完整网络 Dock 中提供：进程详情里嵌入的网络页没有端口诊断页，
     // 不注入回调，审计页菜单随之隐藏该项。

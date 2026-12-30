@@ -320,7 +320,11 @@ ProgramResult runQos(const std::string& input){
     ProgramResult result;
     wchar_t directory[MAX_PATH]{};if(!GetSystemDirectoryW(directory,MAX_PATH)){result.error=GetLastError();return result;}
     const std::wstring program=std::wstring(directory)+L"\\WindowsPowerShell\\v1.0\\powershell.exe";
-    const auto encoded=base64(reinterpret_cast<const BYTE*>(qosProgram),static_cast<DWORD>((std::size(qosProgram)-1)*sizeof(wchar_t)));
+    // isolatedProgram：脚本前先把模块搜索路径限定为 PowerShell 自身目录下的 Modules，防止自动加载
+    // 用户“文档”目录里被放入的同名模块（与 shared/usermode/KswordSystemExecutable.h 的同名语句一致）。
+    const std::wstring isolatedProgram = std::wstring(L"$env:PSModulePath = $PSHOME + '\\Modules'; ") + qosProgram;
+    const auto encoded = base64(reinterpret_cast<const BYTE*>(isolatedProgram.c_str()),
+        static_cast<DWORD>(isolatedProgram.size() * sizeof(wchar_t)));
     std::wstring command=L"\""+program+L"\" -NoLogo -NoProfile -NonInteractive -EncodedCommand "+encoded;
     SECURITY_ATTRIBUTES attributes{sizeof(attributes),nullptr,TRUE};Handle inputRead,inputWrite,outputRead,outputWrite,errorSink;
     errorSink.value=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&attributes,OPEN_EXISTING,0,nullptr);

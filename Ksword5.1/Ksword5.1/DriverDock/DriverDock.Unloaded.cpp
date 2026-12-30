@@ -509,6 +509,40 @@ void DriverDock::initializeUnloadedPiddbTab()
         [this](int, int) { showSelectedUnloadedPiddbDetailDialog(); });
 }
 
+// 只说明当前界面状态。是否可用仍由原有判定决定，悬停时不访问驱动。
+void DriverDock::refreshUnloadedDeleteHint()
+{
+    QPushButton* const button = m_unloadedPiddbDeleteButton;
+    if (button == nullptr) return;
+
+    QString reason;
+    if (!button->isEnabled())
+    {
+        if (m_piDdbDeletePhase == PiDdbDeletePhase::WaitingConfirmation)
+            reason = ks::i18n::sourceText(QStringLiteral("正在等待确认，不能重复操作。"));
+        else if (m_piDdbDeletePhase != PiDdbDeletePhase::Idle)
+            reason = ks::i18n::sourceText(QStringLiteral("正在处理，请稍候…"));
+        else if (m_unloadedDriverQuerying)
+            reason = ks::i18n::sourceText(QStringLiteral("正在刷新，请稍候。"));
+        else if (m_unloadedDriverQueryTicket == 0)
+            reason = ks::i18n::sourceText(QStringLiteral("尚无查询结果，无法删除记录。"));
+        else if (!m_lastUnloadedDriverResult.io.ok ||
+            (m_lastUnloadedDriverResult.queryStatus != KSWORD_ARK_UNLOADED_DRIVER_STATUS_OK &&
+             m_lastUnloadedDriverResult.queryStatus != KSWORD_ARK_UNLOADED_DRIVER_STATUS_PARTIAL))
+            reason = ks::i18n::sourceText(QStringLiteral("本次查询未成功，无法删除记录。"));
+        else if (m_unloadedPiddbPiDdbSourceRadio == nullptr || !m_unloadedPiddbPiDdbSourceRadio->isChecked())
+            reason = ks::i18n::sourceText(QStringLiteral("当前来源的记录只读。"));
+        else if (m_unloadedPiddbTable == nullptr || m_unloadedPiddbTable->rowCount() == 0)
+            reason = ks::i18n::sourceText(QStringLiteral("当前列表没有记录。"));
+        else if (m_unloadedPiddbTable->currentRow() < 0)
+            reason = ks::i18n::sourceText(QStringLiteral("当前没有选中记录。"));
+        else
+            reason = ks::i18n::sourceText(QStringLiteral("无法核实所选记录，已禁用删除。"));
+    }
+    button->setToolTip(reason);
+    button->setAccessibleDescription(reason);
+}
+
 void DriverDock::refreshUnloadedDriversAsync()
 {
     // 输入：当前来源单选值。
@@ -526,6 +560,7 @@ void DriverDock::refreshUnloadedDriversAsync()
     const std::uint32_t source = static_cast<std::uint32_t>(checkedId);
     const std::uint64_t ticket = ++m_unloadedDriverQueryTicket;
     m_unloadedDriverQuerying = true;
+    refreshUnloadedDeleteHint();
     if (m_unloadedPiddbRefreshButton != nullptr)
     {
         m_unloadedPiddbRefreshButton->setEnabled(false);
@@ -620,6 +655,7 @@ void DriverDock::applyUnloadedDriverQueryResult(
     m_lastUnloadedDriverResult = std::move(result);
     m_lastUnloadedDriverResult.entries = m_unloadedDriverCache;
     rebuildUnloadedPiddbTable();
+    refreshUnloadedDeleteHint();
     updateQueryStatusLabel(
         m_unloadedPiddbStatusLabel,
         m_lastUnloadedDriverResult);
@@ -953,5 +989,6 @@ void DriverDock::copyVisibleUnloadedPiddbRows()
 
 void DriverDock::refreshUnloadedFilterStatus()
 {
+    refreshUnloadedDeleteHint();
     updateQueryStatusLabel(m_unloadedPiddbStatusLabel, m_lastUnloadedDriverResult);
 }

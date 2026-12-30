@@ -23,6 +23,7 @@ const ks::ui::PageNavigationTabDefinition kWindowNavigation[] = {
 #include "../Framework/DestructiveActionConfirmation.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/TableInteractionSupport.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../UI/TableHeaderSortingSupport.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/AdaptivePageScroll.h"
@@ -1791,6 +1792,10 @@ private:
         }
     }
 
+    // markAppearanceChangesPending：
+    // - 作用：登记“有待应用的修改”，递增编辑代次（防止旧的实时刷新覆盖草稿），并启用两个应用按钮；
+    // - 调用：置顶、透明度、“居中到屏幕”修改后调用；两个按钮都执行同一个 applyChanges；
+    // - 传入传出：无。
     void markAppearanceChangesPending()
     {
         if (!m_runtimeApplying) ++m_runtimeEditRevision;
@@ -1836,11 +1841,12 @@ private:
     }
 
     // applyStyleCheckBoxChanges：
-    // - 作用：将复选框状态写回目标窗口的 GWL_STYLE/GWL_EXSTYLE；
-    // - 调用：样式页“应用样式位”按钮、底部“应用修改”按钮；
-    // - 传入 showSuccessDialog：是否弹出成功提示；
+    // - 作用：将复选框状态写回目标窗口的 GWL_STYLE/GWL_EXSTYLE，并按需写入置顶与透明度；
+    // - 调用：只由统一应用流程 applyChanges 调用（右上角“应用修改”和样式页应用按钮都走它），
+    //   本函数不弹成功提示，成功提示由 applyChanges 统一弹一次；
+    // - 传入：无，直接读取复选框、置顶与透明度控件的待应用状态；
     // - 传出：返回是否完成样式写回（不保证每一位都被系统接受）。
-    bool applyStyleCheckBoxChanges(const bool showSuccessDialog)
+    bool applyStyleCheckBoxChanges()
     {
         HWND windowHandle = toHwnd(m_info.hwndValue);
         if (::IsWindow(windowHandle) == FALSE)
@@ -1958,10 +1964,6 @@ private:
                     .arg(alphaError));
             }
         }
-        else if (showSuccessDialog)
-        {
-            QMessageBox::information(this, QStringLiteral("窗口样式"), QStringLiteral("样式已应用。"));
-        }
         return appearanceWriteOk;
     }
 
@@ -2048,7 +2050,8 @@ private:
         m_widthSpin->setRange(1, 32768);
         m_heightSpin->setRange(1, 32768);
         QPushButton* centerScreenButton = new QPushButton(QIcon(":/Icon/process_tree.svg"), QStringLiteral("居中到屏幕"), positionPanel);
-        centerScreenButton->setToolTip(QStringLiteral("把窗口移动到主屏幕中央"));
+        // 与置顶、透明度、样式位一致：只改待应用的位置，点“应用修改”后才移动窗口。
+        centerScreenButton->setToolTip(QStringLiteral("把位置改为主屏幕中央，点“应用修改”后生效"));
         ks::ui::ApplyFlatButtonTheme(centerScreenButton, ks::ui::FlatButtonTone::Neutral,
             ks::ui::FlatButtonAppearance::Solid);
         ks::ui::NormalizeToolbarControl(centerScreenButton);
@@ -2098,7 +2101,8 @@ private:
         m_styleRefreshButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), styleGroup);
         m_styleApplyButton = new QPushButton(QIcon(":/Icon/process_start.svg"), QString(), styleGroup);
         m_styleRefreshButton->setToolTip(QStringLiteral("刷新窗口样式位"));
-        m_styleApplyButton->setToolTip(QStringLiteral("应用当前样式位勾选状态"));
+        // 样式页应用按钮与右上角“应用修改”走同一个 applyChanges，提示写明两者相同。
+        m_styleApplyButton->setToolTip(QStringLiteral("应用所有未生效的修改，与“应用修改”相同"));
         m_styleRefreshButton->setStyleSheet(blueButtonStyle());
         m_styleApplyButton->setStyleSheet(blueButtonStyle());
         ks::ui::ApplyFlatButtonTheme(m_styleApplyButton, ks::ui::FlatButtonTone::Accent);
@@ -2165,6 +2169,10 @@ private:
             const int targetY = screenRect.y() + (screenRect.height() - m_heightSpin->value()) / 2;
             m_xSpin->setValue(targetX);
             m_ySpin->setValue(targetY);
+            // 位置成为待应用修改：记下“位置已改”，并像置顶/透明度一样启用两个应用按钮。
+            // 窗口不在这里移动，用户点“应用修改”后由 applyChanges 统一写入。
+            m_positionChanged = true;
+            markAppearanceChangesPending();
         });
         connect(m_topMostCheck, &QCheckBox::toggled, this, [this](bool checked) {
             setExtendedStyleFlag(WS_EX_TOPMOST, checked);
@@ -2175,8 +2183,10 @@ private:
         connect(m_styleRefreshButton, &QPushButton::clicked, this, [this]() {
             refreshRuntimeInfo();
         });
+        // 样式页应用按钮保留原位置，背后改为统一应用流程：与右上角“应用修改”写同一份待应用状态，
+        // 每次点击只执行一遍 applyChanges（其中样式位只写一次、成功提示只弹一次）。
         connect(m_styleApplyButton, &QPushButton::clicked, this, [this]() {
-            applyStyleCheckBoxChanges(true);
+            applyChanges();
         });
         m_tabWidget->addTab(basicPage, QIcon(QStringLiteral(":/Icon/process_details.svg")), QStringLiteral("基础属性"));
         ks::i18n::LanguageManager::instance().bindTab(
@@ -2189,6 +2199,50 @@ private:
         processLayout->setSpacing(6);
         m_processThreadText = new ks::ui::StructuredFieldView(processPage);
         m_runtimePageMasks.insert(processPage, RuntimeProcess);
+
+        // 进程页动作行：打开该窗口所属进程的独立详情窗口。
+        // 目标身份取窗口列表枚举时冻结的 PID 与创建时间（m_info 在本对话框内不会改变），
+        // 点击时不再按 PID 重新查询，避免 PID 被复用后打开别的进程。
+        QHBoxLayout* processActionLayout = new QHBoxLayout();
+        processActionLayout->setContentsMargins(0, 0, 0, 0);
+        QPushButton* openProcessDetailButton = new QPushButton(
+            QIcon(QStringLiteral(":/Icon/process_details.svg")),
+            QStringLiteral("打开进程详情"),
+            processPage);
+        ks::ui::ApplyFlatButtonTheme(openProcessDetailButton, ks::ui::FlatButtonTone::Neutral,
+            ks::ui::FlatButtonAppearance::Solid);
+        // frozenProcessId/frozenCreationTime100ns：按钮点击时使用的进程身份快照。
+        const quint32 frozenProcessId = static_cast<quint32>(m_info.processId);
+        const quint64 frozenCreationTime100ns = static_cast<quint64>(m_info.processCreationTime100ns);
+        if (frozenProcessId == 0U)
+        {
+            // 没有所属进程时灰显，并在悬停提示里说明原因与下一步。
+            openProcessDetailButton->setEnabled(false);
+            openProcessDetailButton->setToolTip(
+                ks::i18n::sourceText(QStringLiteral("没有读到该窗口所属的进程。请刷新窗口列表后重新打开属性。")));
+        }
+        else if (frozenCreationTime100ns != 0U)
+        {
+            // 有创建时间：按 PID+创建时间打开，进程已退出或 PID 被复用时由进程页拒绝。
+            openProcessDetailButton->setToolTip(
+                ks::i18n::sourceText(QStringLiteral("打开该窗口所属进程（PID %1）的详情窗口"))
+                    .arg(frozenProcessId));
+        }
+        else
+        {
+            // 没有创建时间：只能按 PID 打开当前占用该 PID 的进程，提示里写明。
+            openProcessDetailButton->setToolTip(
+                ks::i18n::sourceText(QStringLiteral("按 PID 打开当前进程，进程可能已退出或 PID 已被复用")));
+        }
+        processActionLayout->addWidget(openProcessDetailButton, 0);
+        processActionLayout->addStretch(1);
+        ks::ui::NormalizeToolbarRow(processActionLayout);
+        processLayout->addLayout(processActionLayout);
+        connect(openProcessDetailButton, &QPushButton::clicked, this,
+            [frozenProcessId, frozenCreationTime100ns]() {
+                // 跳转异步完成；创建时间为 0 时导航入口按 PID 打开当前进程。
+                ks::ui::RequestOpenProcessDetail(frozenProcessId, frozenCreationTime100ns);
+            });
 
         processLayout->addWidget(ks::ui::CreateDetailFieldProjection(m_processThreadText, processLayout->parentWidget()), 1);
         m_tabWidget->addTab(processPage, QIcon(QStringLiteral(":/Icon/process_threads.svg")), QStringLiteral("进程与线程"));
@@ -2597,7 +2651,8 @@ private:
         {
             processText.field(QStringLiteral("ThreadOpen"), QStringLiteral("失败（线程可能已退出）"), true);
         }
-        processText.field(QStringLiteral("提示"), QStringLiteral("可从右键菜单跳转到进程详细信息页。"), true);
+        // 页内已有“打开进程详情”按钮，提示直接指向它。
+        processText.field(QStringLiteral("提示"), QStringLiteral("点上方“打开进程详情”查看该进程的完整信息。"), true);
         result.process = std::move(processText);
 
         }
@@ -2766,11 +2821,13 @@ private:
     unsigned currentRuntimeMask() const
     { return m_runtimePageMasks.value(m_tabWidget->currentWidget(), 0); }
 
-    void refreshRuntimeInfo() { requestRuntimeInfo(RuntimeAll, true); }
-    void requestRuntimeInfo(unsigned mask, bool force = false)
+    enum class RuntimeRead { LoadPage, Refresh, Export };
+
+    void refreshRuntimeInfo() { requestRuntimeInfo(RuntimeAll, RuntimeRead::Refresh); }
+    void requestRuntimeInfo(unsigned mask, RuntimeRead mode = RuntimeRead::LoadPage)
     {
         if (!m_runtimeOperation) return;
-        if (!force && m_runtimeBaseLoaded && (mask & ~m_runtimeLoadedMask) == 0) return;
+        if (mode == RuntimeRead::LoadPage && m_runtimeBaseLoaded && (mask & ~m_runtimeLoadedMask) == 0) return;
         m_runtimePendingMask |= mask;
         RuntimeRequest request{m_info, m_runtimePendingMask, 0, m_runtimeEditRevision};
         if (request.mask & RuntimeHooks) request.queueStatus = ::GetQueueStatus(QS_ALLINPUT);
@@ -2788,14 +2845,14 @@ private:
         if (!alive) return;
         m_runtimeOperation->submit<RuntimeRequest, std::shared_ptr<const RuntimeSnapshot>>(
             std::move(request), collectRuntime,
-            [this](const std::shared_ptr<const RuntimeSnapshot>& value, std::uint64_t) {
+            [this, mode](const std::shared_ptr<const RuntimeSnapshot>& value, std::uint64_t) {
                 const QPointer<WindowDetailDialog> alive(this);
                 if (!value->valid)
                 {
                     failRuntimeRead(value->mask, value->failure);
                     return true;
                 }
-                applyRuntimeBase(*value);
+                applyRuntimeBase(*value, mode);
                 if (!alive) return true;
                 if (!m_runtimeMonitorInitialDone)
                 {
@@ -2814,7 +2871,7 @@ private:
                 {
                     m_runtimeExportPending = false;
                     m_exportButton->setEnabled(true);
-                    exportInfoNow();
+                    exportInfoNow(value->info);
                 }
                 return true;
             }, [this](std::exception_ptr) { failRuntimeRead(m_runtimePendingMask, QStringLiteral("刷新失败")); });
@@ -2833,7 +2890,7 @@ private:
         m_runtimeExportPending = false;
         m_exportButton->setEnabled(true);
     }
-    void applyRuntimeBase(const RuntimeSnapshot& value)
+    void applyRuntimeBase(const RuntimeSnapshot& value, RuntimeRead mode = RuntimeRead::LoadPage)
     {
         const QPointer<WindowDetailDialog> alive(this);
         m_handleLabel->setText(hwndToText(value.info.hwndValue));
@@ -2845,7 +2902,9 @@ private:
             .arg(boolText(value.info.visible), boolText(value.info.enabled), windowStateText(value.valid, value.info.minimized, value.info.maximized)));
         m_relationLabel->setText(QStringLiteral("PID=%1, TID=%2").arg(value.info.processId).arg(value.info.threadId));
         m_styleText->setDocument(value.style);
+        // 请求发出后的编辑始终保留。切页和导出也不能覆盖请求发出前已有的草稿。
         if (!alive || value.editRevision != m_runtimeEditRevision) return;
+        if (mode != RuntimeRead::Refresh && m_runtimeEditRevision != m_runtimeSyncedRevision) return;
         m_runtimeApplying = true;
         m_titleEdit->setText(value.info.titleText);
         syncStyleCheckBoxes(value.info.styleValue, value.info.exStyleValue);
@@ -2862,8 +2921,10 @@ private:
         m_alphaSlider->setEnabled(value.valid);
         m_alphaSpin->setEnabled(value.valid);
         m_alphaChanged = false;
+        m_positionChanged = false; // 位置框已回填实时位置，“居中到屏幕”的待应用修改随之清除。
         m_applyButton->setEnabled(false);
         m_styleApplyButton->setEnabled(false);
+        m_runtimeSyncedRevision = value.editRevision;
         m_runtimeApplying = false;
     }
 
@@ -3348,7 +3409,10 @@ private:
         return toHwnd(m_info.hwndValue);
     }
 
-    // 应用改动：把标题、位置与复选框样式位写回目标窗口。
+    // applyChanges：
+    // - 作用：统一应用流程，把对话框里的待应用修改（位置、样式位、置顶、透明度）写回目标窗口；
+    // - 调用：右上角“应用修改”按钮与“样式与外观”页的应用按钮都只调用这里，每次点击执行一遍；
+    // - 传入传出：无入参、无返回值；成功时弹一次“已应用修改。”，失败由各步骤自己提示。
     void applyChanges()
     {
         HWND windowHandle = toHwnd(m_info.hwndValue);
@@ -3358,21 +3422,30 @@ private:
             return;
         }
 
-        // 标题修改：支持直接编辑后写回。
-        const QString titleText = m_titleEdit->text();
-        ::SetWindowTextW(windowHandle, reinterpret_cast<const wchar_t*>(titleText.utf16()));
+        // 标题：标题框目前只读，用户无法修改；只读时跳过写回，
+        // 避免把目标程序后来改过的标题改回打开对话框时读到的旧值。
+        if (!m_titleEdit->isReadOnly())
+        {
+            const QString titleText = m_titleEdit->text();
+            ::SetWindowTextW(windowHandle, reinterpret_cast<const wchar_t*>(titleText.utf16()));
+        }
 
-        // 位置尺寸修改：按输入框坐标和尺寸移动窗口。
-        ::MoveWindow(
-            windowHandle,
-            m_xSpin->value(),
-            m_ySpin->value(),
-            std::max(1, m_widthSpin->value()),
-            std::max(1, m_heightSpin->value()),
-            TRUE);
+        // 位置尺寸：位置框只读，只有点过“居中到屏幕”才有待应用的位置；
+        // 其它情况不移动，避免样式页应用时把用户拖动过的窗口拉回旧位置。
+        if (m_positionChanged)
+        {
+            ::MoveWindow(
+                windowHandle,
+                m_xSpin->value(),
+                m_ySpin->value(),
+                std::max(1, m_widthSpin->value()),
+                std::max(1, m_heightSpin->value()),
+                TRUE);
+        }
 
-        // 样式修改：统一由“样式复选框”计算目标 Style/ExStyle 后应用。
-        const bool styleAppliedOk = applyStyleCheckBoxChanges(false);
+        // 样式修改：统一由“样式复选框”计算目标 Style/ExStyle 后应用（内部同时处理置顶与透明度，
+        // 并触发一次实时刷新；刷新回来后待应用状态被实时值覆盖、两个应用按钮恢复灰显）。
+        const bool styleAppliedOk = applyStyleCheckBoxChanges();
         if (!styleAppliedOk)
         {
             return;
@@ -3387,12 +3460,12 @@ private:
         if (m_runtimeExportPending) return;
         m_runtimeExportPending = true;
         m_exportButton->setEnabled(false);
-        requestRuntimeInfo(RuntimeAll, true);
+        requestRuntimeInfo(RuntimeAll, RuntimeRead::Export);
     }
-    void exportInfoNow()
+    void exportInfoNow(const OtherDock::WindowInfo& info)
     {
         const QPointer<WindowDetailDialog> alive(this);
-        const QString reportText = buildReportText();
+        const QString reportText = buildReportText(info);
         const QString defaultName = QStringLiteral("window_detail_%1_%2.txt")
             .arg(QString::number(m_info.processId))
             .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss")));
@@ -3428,14 +3501,15 @@ private:
     }
 
     // 组装导出文本：集中输出所有页核心内容，便于审计留档。
-    QString buildReportText() const
+    // 导出本次读取的实际值，避免把编辑框中的草稿当作窗口当前状态。
+    QString buildReportText(const OtherDock::WindowInfo& info) const
     {
         QString text;
         text += QStringLiteral("[常规]\n");
         text += QStringLiteral("句柄: %1\n").arg(m_handleLabel->text());
         text += QStringLiteral("父句柄: %1\n").arg(m_parentHandleLabel->text());
         text += QStringLiteral("所有者句柄: %1\n").arg(m_ownerHandleLabel->text());
-        text += QStringLiteral("标题: %1\n").arg(m_titleEdit->text());
+        text += QStringLiteral("标题: %1\n").arg(info.titleText);
         text += QStringLiteral("类名: %1\n").arg(m_classNameLabel->text());
         text += QStringLiteral("实例句柄: %1\n").arg(m_instanceLabel->text());
         text += QStringLiteral("状态摘要: %1\n").arg(m_stateLabel->text());
@@ -3443,13 +3517,13 @@ private:
 
         text += QStringLiteral("[样式]\n%1\n\n").arg(m_styleText->plainText());
         text += QStringLiteral("[位置]\nX=%1, Y=%2, W=%3, H=%4\n\n")
-            .arg(m_xSpin->value())
-            .arg(m_ySpin->value())
-            .arg(m_widthSpin->value())
-            .arg(m_heightSpin->value());
+            .arg(info.windowRect.x())
+            .arg(info.windowRect.y())
+            .arg(info.windowRect.width())
+            .arg(info.windowRect.height());
         text += QStringLiteral("[状态]\nTopMost=%1, Alpha=%2\n\n")
-            .arg(boolText(m_topMostCheck->isChecked()))
-            .arg(m_alphaSlider->value());
+            .arg(boolText((info.exStyleValue & WS_EX_TOPMOST) != 0))
+            .arg(info.alphaValue);
         text += QStringLiteral("[进程线程]\n%1\n\n").arg(m_processThreadText->plainText());
         text += QStringLiteral("[类信息]\n%1\n\n").arg(m_classText->plainText());
         text += QStringLiteral("[消息钩子]\n%1\n\n").arg(m_hookText->plainText());
@@ -3479,6 +3553,7 @@ private:
     QHash<QWidget*, unsigned> m_runtimePageMasks;
     unsigned m_runtimeLoadedMask = 0, m_runtimePendingMask = 0;
     quint64 m_runtimeEditRevision = 0;
+    quint64 m_runtimeSyncedRevision = 0;
     bool m_runtimeBaseLoaded = false, m_runtimeApplying = false, m_runtimeExportPending = false;
     bool m_runtimeMonitorInitialDone = false;
 
@@ -3508,6 +3583,7 @@ private:
     QSlider* m_alphaSlider = nullptr;           // 透明度滑块。
     QSpinBox* m_alphaSpin = nullptr;             // 透明度数值输入。
     bool m_alphaChanged = false;                // 仅用户调整 Alpha 时写入透明度。
+    bool m_positionChanged = false;             // 仅点过“居中到屏幕”后才移动窗口，避免把窗口拉回旧位置。
 
     ks::ui::StructuredFieldView* m_processThreadText = nullptr; // 进程线程页文本（统一文本编辑器，只读）。
     ks::ui::StructuredFieldView* m_classText = nullptr;         // 类信息页文本（统一文本编辑器，只读）。

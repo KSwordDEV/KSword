@@ -114,11 +114,6 @@ public:
     // - 调用方式：MainWindow::focusMemoryDockByPid 调用。
     void focusProcessForOperations(std::uint32_t pid, bool showMessage = false, ks::ui::LeaveCompletion completion = {});
 
-    // focusProcessForSearch：
-    // - 作用：附加指定 PID 后切换到“内存搜索”页；
-    // - 供进程详情的独立“内存扫描”Tab 复用完整搜索能力。
-    void focusProcessForSearch(std::uint32_t pid, bool showMessage = false);
-
     // ProcessMemoryDestination：模块跨页操作的落点，复用工作台、区域表和搜索参数页。
     enum class ProcessMemoryDestination { Workbench, Regions, Search };
     // openProcessMemoryRange：按 PID/创建时间核验后附加同一进程实例并定位地址。
@@ -882,6 +877,13 @@ private:
     // - 返回：无。
     void showProcessPteTranslateDetailByCurrentRow();
 
+    // updateProcessPteTranslateTargetDisplay：
+    // - 作用：刷新 PTE / VA 翻译页的“目标进程”只读行和地址框占位符；
+    // - 调用方式：页面创建末尾、切到该页时、附加状态刷新（updateStatusBarText）时调用；
+    // - 传入：无，读取当前附加 PID、进程名与内存工作台插入点；
+    // - 返回：无；页面尚未创建时直接返回，文字没变时不重复设置。
+    void updateProcessPteTranslateTargetDisplay();
+
     // refreshProcessMemoryEvidenceAsync：
     // - 作用：异步采集当前进程内存证据。
     // - 返回：无。
@@ -1078,6 +1080,7 @@ private:
     QWidget* m_tabProcessPteTranslate = nullptr;              // Tab9 页面容器。
     QPushButton* m_processPteTranslateRefreshButton = nullptr; // 刷新按钮。
     QCheckBox* m_processPteTranslateRiskOnlyCheck = nullptr;    // 仅风险项过滤。
+    QLabel* m_processPteTranslateTargetLabel = nullptr;         // 目标进程只读行：显示将翻译哪个进程。
     QLineEdit* m_processPteTranslateAddressEdit = nullptr;      // VA 输入框。
     QSpinBox* m_processPteTranslatePageCountSpin = nullptr;     // 采样页数。
     QLabel* m_processPteTranslateStatusLabel = nullptr;         // 状态标签。

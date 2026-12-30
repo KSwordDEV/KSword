@@ -8,6 +8,11 @@
 #include "WinAPIEventTableModel.h"
 #include "WinAPIParameterEditor.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/MainWindowNavigation.h" // 覆盖表右键跳到进程详情和内存工作台。
+#include "../theme.h"                   // KswordTheme::ContextMenuStyle：右键菜单的不透明主题样式。
+#include <QAction>
+#include <QIcon>
+#include <QMenu>
 #include <QAbstractTableModel>
 #include <QFileSystemWatcher>
 #include <QDir>
@@ -440,6 +445,30 @@ namespace
         }
         bool matches(const std::shared_ptr<const std::vector<WinAPIDock::CoverageDisplayRow>>& rows, const QString& filter, int column, Qt::SortOrder order) const
         { return m_rows == rows && m_filter == filter && m_appliedSortColumn == column && m_appliedSortOrder == order; }
+
+        // sourceRowAt：
+        // - 作用：按模型行号取出该行对应的原始覆盖行；排序和筛选后的行号先经 m_indexes 映射回源行；
+        // - 调用方式：覆盖表右键菜单弹出前调用，把整行复制一份冻结下来；
+        // - 入参 row：模型行号（本表没有代理模型，与视图行号相同）；
+        // - 入参 rowOut：输出的源行副本，不能为空；
+        // - 返回：行号有效且取到源行时为 true，否则为 false 且不改 rowOut。
+        bool sourceRowAt(const int row, WinAPIDock::CoverageDisplayRow* rowOut) const
+        {
+            // 行号越界、输出为空或还没有快照时直接返回。
+            if (rowOut == nullptr || row < 0 || row >= rowCount() || !m_rows || !m_indexes)
+            {
+                return false;
+            }
+
+            // source：模型行对应的源快照下标。
+            const std::size_t source = (*m_indexes)[static_cast<std::size_t>(row)];
+            if (source >= m_rows->size())
+            {
+                return false;
+            }
+            *rowOut = (*m_rows)[source];
+            return true;
+        }
         void replace(std::shared_ptr<const std::vector<WinAPIDock::CoverageDisplayRow>> rows,
             std::shared_ptr<const std::vector<std::size_t>> indexes, QString filter = {},
             int sortColumn = -1, Qt::SortOrder sortOrder = Qt::AscendingOrder)
@@ -508,6 +537,36 @@ namespace
         }
         return QStringLiteral("未知");
     }
+
+    // coverageReaderCreationTime：
+    // - 作用：在会话的管道读取端列表里，按 PID 和会话标识找到该进程的创建时间；
+    // - 调用方式：flushCoverageUpdates 在 GUI 线程收到某个 PID 的覆盖数据时调用；
+    // - 入参 backend：当前会话后端，可为空；
+    // - 入参 pid：覆盖快照所属 PID；
+    // - 入参 session：覆盖快照携带的会话标识，与读取端的会话标识一致才算同一条管道；
+    // - 返回：找到时返回创建时间（FILETIME，100ns），找不到返回 0。
+    std::uint64_t coverageReaderCreationTime(
+        const std::shared_ptr<WinAPISessionBackend>& backend,
+        const std::uint32_t pid,
+        const std::uint64_t session)
+    {
+        // 没有会话后端或 PID 无效时没有可查的读取端。
+        if (!backend || pid == 0)
+        {
+            return 0;
+        }
+
+        // 读取端在加入列表前已写好 PID、会话标识和创建时间，之后不再修改；持锁遍历列表即可。
+        const std::lock_guard<std::mutex> lock(backend->readerMutex);
+        for (const auto& reader : backend->readers)
+        {
+            if (reader && reader->pid == pid && reader->session == session)
+            {
+                return reader->creation;
+            }
+        }
+        return 0;
+    }
 }
 
 void WinAPISessionBackend::queueCoverageSnapshot(std::uint32_t pid, std::uint64_t session, std::uint64_t revision,
@@ -561,6 +620,21 @@ void WinAPIDock::flushCoverageUpdates()
         auto& visible = m_coverageViews[pid];
         if (visible.session && (visible.session != update.session || visible.revision > update.revision)) continue;
         visible.session = update.session;
+        // 记下这个 PID 的进程创建时间，供覆盖表右键跳转确认进程身份；已记录的 PID 不重复查。
+        if (m_coverageCreationTimes.find(pid) == m_coverageCreationTimes.end())
+        {
+            // coverageCreation：先按 PID + 会话标识在当前会话的管道读取端里查。
+            std::uint64_t coverageCreation = coverageReaderCreationTime(m_sessionBackend, pid, update.session);
+            // 停止后读取端会被回收；根进程改用启动成功时记下的进程身份。
+            if (coverageCreation == 0 && pid == m_currentSessionPid && pid == m_residentAgentPid)
+            {
+                coverageCreation = m_residentAgentCreationTime100ns;
+            }
+            if (coverageCreation != 0)
+            {
+                m_coverageCreationTimes[pid] = coverageCreation;
+            }
+        }
         if (update.complete) {
             visible.revision = update.revision; visible.rows = std::move(update.rows); visible.displayRows = std::move(update.displayRows); visible.complete = true;
             const auto rows = visible.displayRows; const auto dispatcher = m_coverageDispatcher;
@@ -600,6 +674,11 @@ void WinAPIDock::initializeCoverageTable()
     m_coverageDispatcher = std::make_shared<ks::ui::AsyncUiDispatcher>(this);
     m_coverageModel = new CoverageTableModel(m_coverageTable, [this]() { updateCoverageView(); });
     m_coverageTable->setModel(m_coverageModel);
+    // 覆盖表行右键：页面自己的跳转项在前，共享表格层在菜单显示时补上复制和导出。
+    m_coverageTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_coverageTable, &QTableView::customContextMenuRequested, this, [this](const QPoint& position) {
+        showCoverageContextMenu(position);
+    });
     auto* watcher = new QFileSystemWatcher(this);
     const QString directory = QApplication::applicationDirPath() + QStringLiteral("/profiles");
     watcher->addPath(directory);
@@ -722,6 +801,8 @@ void WinAPIDock::resetCoverageView()
         m_pendingCoverage.clear();
     }
     m_coverageViews.clear();
+    // 进程身份随覆盖视图一起作废，新会话收到覆盖数据时重新记录。
+    m_coverageCreationTimes.clear();
     refreshCoverageDefinitionHash();
     m_coveragePidCombo->clear();
     m_coverageDirty = true;
@@ -734,4 +815,176 @@ void WinAPIDock::markCoverageStale()
     for (auto& [pid, view] : m_coverageViews) view.stale = true;
     m_coverageDirty = true;
     if (m_resultTabs->currentIndex() == 1) updateCoverageView();
+}
+
+void WinAPIDock::showCoverageContextMenu(const QPoint& position)
+{
+    // 表格或模型还没建好时不弹菜单。
+    if (m_coverageTable == nullptr || m_coverageModel == nullptr)
+    {
+        return;
+    }
+
+    // ---- 冻结右键所在行：经模型的排序/筛选映射取源行，点击时不再读当前选中行 ----
+    // clickedIndex：右键命中的单元格；点在空白处时无效，三项跳转全部禁用，共享复制/导出照常补上。
+    const QModelIndex clickedIndex = m_coverageTable->indexAt(position);
+    // frozenRow：右键行的源数据副本（PID、API ID、Hook 类型、API、覆盖状态、入口地址、原因）。
+    WinAPIDock::CoverageDisplayRow frozenRow;
+    // hasRow：是否取到了右键行的源数据。
+    const bool hasRow = clickedIndex.isValid()
+        && clickedIndex.model() == m_coverageModel
+        && static_cast<const CoverageTableModel*>(m_coverageModel)->sourceRowAt(clickedIndex.row(), &frozenRow);
+
+    // frozenPid：覆盖行所属进程 PID；0 表示无效。
+    quint32 frozenPid = 0;
+    // frozenEntryAddress：覆盖行记录的入口地址；0 表示这条 API 没有可用的入口。
+    quint64 frozenEntryAddress = 0;
+    // frozenEntryAddressText：入口地址列原文，用在悬停说明里，与表格显示一致。
+    QString frozenEntryAddressText;
+    // frozenApiText：要填进事件筛选框的 API 文本，格式与事件表 API 列一致（模块!函数，没有模块时只有函数名）。
+    QString frozenApiText;
+    if (hasRow)
+    {
+        // PID 列是十进制数字。
+        bool pidOk = false;
+        const quint32 parsedPid = frozenRow.columns.value(0).trimmed().toUInt(&pidOk);
+        frozenPid = pidOk ? parsedPid : 0U;
+
+        // 入口地址列是“0x + 十六进制”文本，去掉前缀后按十六进制解析。
+        frozenEntryAddressText = frozenRow.columns.value(5).trimmed();
+        QString addressDigits = frozenEntryAddressText;
+        if (addressDigits.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive))
+        {
+            addressDigits = addressDigits.mid(2);
+        }
+        bool addressOk = false;
+        const quint64 parsedAddress = addressDigits.toULongLong(&addressOk, 16);
+        frozenEntryAddress = addressOk ? parsedAddress : 0U;
+
+        // API 列是“模块!函数”；函数名为空时不提供筛选，模块为空时只填函数名。
+        const QString apiColumn = frozenRow.columns.value(3).trimmed();
+        const int apiSplit = apiColumn.indexOf(QChar('!'));
+        const QString apiModule = apiSplit >= 0 ? apiColumn.left(apiSplit).trimmed() : QString();
+        const QString apiFunction = apiSplit >= 0 ? apiColumn.mid(apiSplit + 1).trimmed() : apiColumn;
+        if (!apiFunction.isEmpty())
+        {
+            frozenApiText = apiModule.isEmpty()
+                ? apiFunction
+                : QStringLiteral("%1!%2").arg(apiModule, apiFunction);
+        }
+    }
+
+    // frozenCreationTime100ns：收到该 PID 覆盖数据时记下的进程创建时间；0 表示没有记录。
+    quint64 frozenCreationTime100ns = 0;
+    if (frozenPid != 0U)
+    {
+        const auto creationIterator = m_coverageCreationTimes.find(frozenPid);
+        if (creationIterator != m_coverageCreationTimes.end())
+        {
+            frozenCreationTime100ns = static_cast<quint64>(creationIterator->second);
+        }
+    }
+
+    // ---- 菜单显式套用不透明主题样式，避免继承透明背景导致浅色下黑底黑字 ----
+    QMenu menu(this);
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    // 禁用原因写在悬停说明里，菜单需要打开 tooltip 显示。
+    menu.setToolTipsVisible(true);
+    // noRowTip：右键点在空白处时三项共用的说明。
+    const QString noRowTip = ks::i18n::sourceText(QStringLiteral("请在覆盖记录行上右键"));
+
+    // 1) 筛选此 API 的事件：切到“API 事件”页，只替换事件筛选框的文字。
+    QAction* const filterEventsAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/filter_funnel.svg")),
+        ks::i18n::sourceText(QStringLiteral("筛选此 API 的事件")));
+    // canFilterEvents：取到了 API 名且事件筛选框存在。
+    const bool canFilterEvents = hasRow && !frozenApiText.isEmpty() && m_eventFilterEdit != nullptr;
+    filterEventsAction->setEnabled(canFilterEvents);
+    // 悬停说明：依次说明空白处、没有 API 名，否则写明会填入的文字。
+    filterEventsAction->setToolTip(!hasRow
+        ? noRowTip
+        : frozenApiText.isEmpty()
+        ? ks::i18n::sourceText(QStringLiteral("此行没有 API 名称"))
+        : ks::i18n::sourceText(QStringLiteral("切到“API 事件”页，用 %1 替换筛选框内容")).arg(frozenApiText));
+
+    // 2) 在内存工作台打开入口地址：PID、创建时间和入口地址都可用时才启用；没有创建时间不能确认进程身份。
+    QAction* const openEntryAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/memwb_tab_hex.svg")),
+        ks::i18n::sourceText(QStringLiteral("在内存工作台打开入口地址")));
+    // canOpenEntry：是否具备跳到内存工作台的全部条件。
+    const bool canOpenEntry = hasRow
+        && frozenPid != 0U
+        && frozenEntryAddress != 0U
+        && frozenCreationTime100ns != 0U;
+    openEntryAction->setEnabled(canOpenEntry);
+    // 悬停说明：按空白处、无入口地址、无 PID、无创建时间的顺序写禁用原因，可用时写明目标。
+    openEntryAction->setToolTip(!hasRow
+        ? noRowTip
+        : frozenEntryAddress == 0U
+        ? ks::i18n::sourceText(QStringLiteral("此行没有入口地址"))
+        : frozenPid == 0U
+        ? ks::i18n::sourceText(QStringLiteral("此行没有可用的 PID"))
+        : frozenCreationTime100ns == 0U
+        ? ks::i18n::sourceText(QStringLiteral("没有记录此进程的创建时间，无法确认进程身份。重新开始监控后再试"))
+        : ks::i18n::sourceText(QStringLiteral("在内存页打开 PID %1，定位到入口地址 %2"))
+            .arg(frozenPid)
+            .arg(frozenEntryAddressText));
+
+    // 3) 打开进程详情：有创建时间按 PID+创建时间打开；没有时按 PID 打开当前进程，悬停说明写明。
+    QAction* const openProcessAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/process_details.svg")),
+        ks::i18n::sourceText(QStringLiteral("打开进程详情")));
+    openProcessAction->setEnabled(hasRow && frozenPid != 0U);
+    // 悬停说明：空白处、无 PID 时写禁用原因；没有创建时间时写明按 PID 打开。
+    openProcessAction->setToolTip(!hasRow
+        ? noRowTip
+        : frozenPid == 0U
+        ? ks::i18n::sourceText(QStringLiteral("此行没有对应的进程"))
+        : frozenCreationTime100ns != 0U
+        ? ks::i18n::sourceText(QStringLiteral("打开 PID %1 的进程详情")).arg(frozenPid)
+        : ks::i18n::sourceText(QStringLiteral("按 PID 打开当前进程，进程可能已退出或 PID 已被复用")));
+
+    // selectedAction：用户点中的动作；共享层追加的复制与导出项由它们自己的信号处理。
+    const QAction* const selectedAction = menu.exec(m_coverageTable->viewport()->mapToGlobal(position));
+    if (selectedAction == nullptr)
+    {
+        return;
+    }
+
+    if (selectedAction == filterEventsAction && canFilterEvents)
+    {
+        // 只替换关键字筛选框的文字；前置/后置筛选规则、时间范围和列视图保持不变。
+        // setText 触发 textChanged，由已有连接重新应用事件筛选。
+        m_eventFilterEdit->setText(frozenApiText);
+
+        // 按导航 id 找“API 事件”页，不依赖页签顺序。
+        if (m_resultTabs != nullptr)
+        {
+            for (int tabIndex = 0; tabIndex < m_resultTabs->count(); ++tabIndex)
+            {
+                // tabPage：当前检查的结果页。
+                const QWidget* const tabPage = m_resultTabs->widget(tabIndex);
+                if (tabPage != nullptr
+                    && tabPage->property("ksword_monitor_navigation_id").toString() == QStringLiteral("winapi-events"))
+                {
+                    m_resultTabs->setCurrentIndex(tabIndex);
+                    break;
+                }
+            }
+        }
+        return;
+    }
+
+    if (selectedAction == openEntryAction && canOpenEntry)
+    {
+        // 使用弹菜单前冻结的 PID、创建时间和入口地址；进程已退出或 PID 被复用时由内存页拒绝跳转。
+        ks::ui::RequestOpenProcessAddressInWorkbench(frozenPid, frozenCreationTime100ns, frozenEntryAddress);
+        return;
+    }
+
+    if (selectedAction == openProcessAction && frozenPid != 0U)
+    {
+        // 有创建时间时进程已退出或 PID 被复用会被进程页拒绝；为 0 时按 PID 打开当前进程。
+        ks::ui::RequestOpenProcessDetail(frozenPid, frozenCreationTime100ns);
+    }
 }

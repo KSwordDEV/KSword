@@ -23,6 +23,8 @@
 #include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下，不扩充页面头文件成员。
 #include "../ksword/log/log.h"
 #include "MemoryAccessBackend.h"
+// 进程类结果表右键“打开进程详情”的跨页跳转入口。
+#include "../UI/MainWindowNavigation.h"
 
 #include <QAbstractItemView>
 #include <QAbstractTableModel>
@@ -1075,6 +1077,11 @@ void SystemMemoryAuditPage::initializeUi()
         localized("Private resident"), localized("Shareable refs"),
         localized("Shared refs"), localized("Proportional estimate")
     });
+    // 行右键提供“打开进程详情”（按行冻结的 PID+创建时间）；复制/导出仍由共享菜单补齐。
+    m_userResidencyTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_userResidencyTable, &QWidget::customContextMenuRequested, this, [this](const QPoint& position) {
+        showProcessRowContextMenu(m_userResidencyTable, position);
+    });
     userResidencyLayout->addWidget(m_userResidencyTable);
 
     QWidget* const processPage = new QWidget(m_detailTabs);
@@ -1087,6 +1094,11 @@ void SystemMemoryAuditPage::initializeUi()
         localized("Private resident"), localized("Working set"), localized("Shared WS refs"),
         localized("Private commit"), localized("Paged quota"), localized("Nonpaged quota"),
         localized("Hard faults"), localized("Private delta")
+    });
+    // 与用户态驻留表共用同一个行右键菜单：“打开进程详情”。
+    m_processTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_processTable, &QWidget::customContextMenuRequested, this, [this](const QPoint& position) {
+        showProcessRowContextMenu(m_processTable, position);
     });
     processLayout->addWidget(m_processTable);
 
@@ -1115,6 +1127,12 @@ void SystemMemoryAuditPage::initializeUi()
     configureTable(m_bigPoolTable, QStringList{
         localized("Tag"), localized("Virtual address"), localized("Size"),
         localized("Pool type"), localized("Delta"), localized("Source"), localized("Description")
+    });
+    // 行右键提供“分析此标记的分配”，与 Pool 标签表走同一条跳转路径；
+    // 池内存是数据，不提供反汇编。复制/导出仍由共享菜单补齐。
+    m_bigPoolTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_bigPoolTable, &QWidget::customContextMenuRequested, this, [this](const QPoint& position) {
+        showBigPoolContextMenu(position);
     });
     bigPoolLayout->addWidget(m_bigPoolTable);
 
@@ -2482,6 +2500,8 @@ SystemMemoryAuditPage::UserResidencyScan SystemMemoryAuditPage::collectUserResid
                 UserResidencyRow row;
                 row.pid = process.pid;
                 row.processName = process.name;
+                // 带上进程快照里的创建时间，右键打开进程详情时按 PID+创建时间定位。
+                row.creationTime100ns = process.creationTime100ns;
                 row.kind = kind;
                 row.backingPath = backingKey;
                 row.backingPathQueryAttempted = pathQueryAttempted;
@@ -2726,6 +2746,8 @@ SystemMemoryAuditPage::Snapshot SystemMemoryAuditPage::collectSnapshot()
                 row.hardFaultCount = process->HardFaultCount;
                 row.identity = (static_cast<std::uint64_t>(row.pid) << 32) ^
                     static_cast<std::uint64_t>(process->CreateTime.QuadPart);
+                // 创建时间单独保存，右键“打开进程详情”用 PID+创建时间防止 PID 复用。
+                row.creationTime100ns = static_cast<std::uint64_t>(process->CreateTime.QuadPart);
 
                 const auto bufferStart = reinterpret_cast<std::uintptr_t>(processBuffer.data());
                 const auto bufferEnd = bufferStart + processBuffer.size();
@@ -2930,6 +2952,14 @@ QString SystemMemoryAuditPage::formatPercent(const std::uint64_t bytes, const st
 
 namespace {
 constexpr int AuditIdentityRole = Qt::UserRole + 1902;
+// 以下三个角色只给右键菜单取跳转目标：模型按视图行找到投影源行再取原始数值，
+// 表格按任意列排序或筛选后，取到的仍是用户右键的那一行。
+// AuditProcessPidRole：用户态驻留、内核进程快照两表返回行所属进程 PID，其它表返回空值。
+constexpr int AuditProcessPidRole = Qt::UserRole + 1910;
+// AuditProcessCreationTimeRole：同两表返回进程创建时间（100ns），0 表示快照没有给出。
+constexpr int AuditProcessCreationTimeRole = Qt::UserRole + 1911;
+// AuditBigPoolTagRole：Big Pool 表返回 4 字节池标记数值，其它表返回空值。
+constexpr int AuditBigPoolTagRole = Qt::UserRole + 1912;
 int compareAuditValues(const QVariant& left, const QVariant& right)
 {
     if (left.metaType().id() == QMetaType::QString) { return QString::compare(left.toString(), right.toString(), Qt::CaseInsensitive); }
@@ -2957,6 +2987,36 @@ QString SystemMemoryAuditPage::projectionRowKey(const ProjectionData& data, cons
 QVariant SystemMemoryAuditPage::projectionCell(const ProjectionData& data, const std::size_t index, const int column, const int role)
 {
     if (role == AuditIdentityRole) { return projectionRowKey(data, index); }
+    // ---- 右键跳转角色：直接返回源行原始数值，不经过显示格式化 ----
+    if (role == AuditProcessPidRole || role == AuditProcessCreationTimeRole)
+    {
+        // wantPid：true 取 PID，false 取创建时间。
+        const bool wantPid = role == AuditProcessPidRole;
+        if (data.kind == AuditKind::Processes)
+        {
+            const auto& processRow = (*data.snapshot.processes)[index];
+            return wantPid
+                ? QVariant::fromValue<qulonglong>(processRow.pid)
+                : QVariant::fromValue<qulonglong>(processRow.creationTime100ns);
+        }
+        if (data.kind == AuditKind::UserResidency)
+        {
+            const auto& residencyRow = (*data.residency.rows)[index];
+            return wantPid
+                ? QVariant::fromValue<qulonglong>(residencyRow.pid)
+                : QVariant::fromValue<qulonglong>(residencyRow.creationTime100ns);
+        }
+        // Pool 标签与 Big Pool 不属于任何进程。
+        return {};
+    }
+    if (role == AuditBigPoolTagRole)
+    {
+        if (data.kind == AuditKind::BigPool)
+        {
+            return QVariant::fromValue<qulonglong>((*data.snapshot.bigPool)[index].tag);
+        }
+        return {};
+    }
     const auto label = [&](const char* source) { return data.language.packedSourceText(QString::fromUtf8(source)); };
     std::int64_t delta = 0;
     const int deltaColumn = data.kind == AuditKind::Processes ? 10 : 4;
@@ -3462,6 +3522,20 @@ void SystemMemoryAuditPage::showPoolTagContextMenu(const QPoint& position)
         return;
     }
 
+    // 与 Big Pool 表共用同一条跳转路径。
+    openPoolTagAllocationAnalysis(tagValue, tagLabel);
+}
+
+// openPoolTagAllocationAnalysis：Pool 标签表与 Big Pool 表“分析此标记的分配”的共用跳转。
+// 处理：记一条导航日志，先切到“物理页归属”，再由它切到“GPU 与分配历史 → Pool 分配分析”并按该标记筛选；
+// 调用：两张表的右键菜单在用户选中动作后调用；输入池标记数值与显示文字；无返回值。
+void SystemMemoryAuditPage::openPoolTagAllocationAnalysis(const std::uint32_t tagValue, const QString& tagLabel)
+{
+    if (m_pfnPage == nullptr || m_detailTabs == nullptr)
+    {
+        return;
+    }
+
     kLogEvent navigateEvent;
     info << navigateEvent
         << "[SystemMemoryAuditPage] 跳转 Pool 分配分析, tag="
@@ -3470,4 +3544,122 @@ void SystemMemoryAuditPage::showPoolTagContextMenu(const QPoint& position)
     // 先切到“物理页归属”，再由它切到“GPU 与分配历史 → Pool 分配分析”并按该标记筛选。
     m_detailTabs->setCurrentWidget(m_pfnPage);
     m_pfnPage->showPoolAllocationAnalysis(tagValue);
+}
+
+// showProcessRowContextMenu：用户态驻留、内核进程快照两张表共用的行右键菜单。
+// 处理：弹菜单前从视图行对应的投影源行冻结 PID、创建时间和进程名；
+// 有创建时间按 PID+创建时间打开进程详情（进程退出或 PID 复用时由进程页拒绝），
+// 没有创建时间时按 PID 打开当前进程并在悬停说明里写明。行里没有用户态地址，不提供内存工作台入口。
+// 调用：两张表的 customContextMenuRequested；输入表格指针与视口坐标；复制/导出由全局表格菜单补齐；无返回值。
+void SystemMemoryAuditPage::showProcessRowContextMenu(AuditTableView* table, const QPoint& position)
+{
+    if (table == nullptr)
+    {
+        return;
+    }
+
+    // ---- 弹菜单前冻结跳转目标，点击时不再读取表格 ----
+    // clickedIndex：右键命中的单元格；点在空白处时跳转项保持禁用。
+    const QModelIndex clickedIndex = table->indexAt(position);
+    // processPid：行所属进程 PID；空白处或 PID 0（系统空闲进程）没有可打开的详情。
+    const quint32 processPid = clickedIndex.isValid()
+        ? static_cast<quint32>(clickedIndex.data(AuditProcessPidRole).toULongLong())
+        : 0U;
+    // processCreationTime100ns：进程创建时间；0 表示快照没有给出，只能按 PID 打开。
+    const quint64 processCreationTime100ns = clickedIndex.isValid()
+        ? static_cast<quint64>(clickedIndex.data(AuditProcessCreationTimeRole).toULongLong())
+        : 0U;
+    // processNameText：首列显示的进程名，只用于悬停说明。
+    const QString processNameText = clickedIndex.isValid()
+        ? clickedIndex.sibling(clickedIndex.row(), 0).data(Qt::DisplayRole).toString()
+        : QString();
+
+    QMenu menu(table);
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    // 禁用原因与“按 PID 打开”的提醒写在悬停说明里，菜单需要显示 tooltip。
+    menu.setToolTipsVisible(true);
+    QAction* const openDetailAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/process_details.svg")),
+        ks::i18n::sourceText(QStringLiteral("打开进程详情")));
+    openDetailAction->setEnabled(processPid != 0U);
+    if (processPid == 0U)
+    {
+        openDetailAction->setToolTip(ks::i18n::sourceText(QStringLiteral("此行没有可用的 PID")));
+    }
+    else if (processCreationTime100ns != 0U)
+    {
+        // 多参数 arg 一次替换，进程名里出现 %2 之类文字时不会被二次替换。
+        openDetailAction->setToolTip(ks::i18n::sourceText(QStringLiteral("打开 %1（PID %2）的进程详情"))
+            .arg(processNameText, QString::number(processPid)));
+    }
+    else
+    {
+        openDetailAction->setToolTip(ks::i18n::sourceText(
+            QStringLiteral("按 PID 打开当前进程，进程可能已退出或 PID 已被复用")));
+    }
+
+    // owner：菜单的嵌套事件循环期间页面可能被销毁，返回后先确认页面仍在。
+    const QPointer<SystemMemoryAuditPage> owner(this);
+    QAction* const chosenAction = menu.exec(table->viewport()->mapToGlobal(position));
+    if (!owner || chosenAction != openDetailAction || processPid == 0U)
+    {
+        return;
+    }
+
+    // 跳转异步完成；创建时间为 0 时导航入口按 PID 打开，找不到主窗口时导航入口自己记日志。
+    ks::ui::RequestOpenProcessDetail(processPid, processCreationTime100ns);
+}
+
+// showBigPoolContextMenu：Big Pool 表的行右键菜单。
+// 处理：弹菜单前从投影源行冻结 4 字节池标记和首列标记文字；
+// 菜单只放“分析此标记的分配”，选中后走 openPoolTagAllocationAnalysis，与 Pool 标签表同一路径。
+// 池内存是数据，起始地址不是代码，不提供反汇编；复制/导出由全局表格菜单补齐。
+// 调用：m_bigPoolTable 的 customContextMenuRequested；输入视口坐标；无返回值。
+void SystemMemoryAuditPage::showBigPoolContextMenu(const QPoint& position)
+{
+    if (m_bigPoolTable == nullptr)
+    {
+        return;
+    }
+
+    // ---- 弹菜单前冻结池标记，点击时不再读取表格 ----
+    // clickedIndex：右键命中的单元格；点在空白处时“分析”动作保持禁用。
+    const QModelIndex clickedIndex = m_bigPoolTable->indexAt(position);
+    // tagData：源行的池标记数值；非 Big Pool 投影或空白处为空值。
+    const QVariant tagData = clickedIndex.isValid()
+        ? clickedIndex.data(AuditBigPoolTagRole)
+        : QVariant();
+    // tagValid/tagValue：可用于跳转的池标记。
+    const bool tagValid = tagData.isValid();
+    const std::uint32_t tagValue = tagValid
+        ? static_cast<std::uint32_t>(tagData.toULongLong())
+        : 0U;
+    // tagLabel：首列显示的标记文字，只用于日志。
+    const QString tagLabel = clickedIndex.isValid()
+        ? clickedIndex.sibling(clickedIndex.row(), 0).data(Qt::DisplayRole).toString()
+        : QString();
+
+    QMenu menu(m_bigPoolTable);
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    // 禁用原因写在悬停说明里，菜单需要显示 tooltip。
+    menu.setToolTipsVisible(true);
+    QAction* const analyzeAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/log_track.svg")),
+        ks::i18n::sourceText(QStringLiteral("分析此标记的分配")));
+    analyzeAction->setEnabled(tagValid && m_pfnPage != nullptr);
+    if (!tagValid)
+    {
+        analyzeAction->setToolTip(ks::i18n::sourceText(QStringLiteral("请先选中一行。")));
+    }
+
+    // owner：菜单的嵌套事件循环期间页面可能被销毁，返回后先确认页面仍在。
+    const QPointer<SystemMemoryAuditPage> owner(this);
+    QAction* const chosenAction = menu.exec(m_bigPoolTable->viewport()->mapToGlobal(position));
+    if (!owner || chosenAction != analyzeAction || !tagValid || m_pfnPage == nullptr)
+    {
+        return;
+    }
+
+    // 与 Pool 标签表共用同一条跳转路径。
+    openPoolTagAllocationAnalysis(tagValue, tagLabel);
 }

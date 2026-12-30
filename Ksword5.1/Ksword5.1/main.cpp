@@ -1,4 +1,6 @@
 #include "UI/FlatButtonTheme.h"
+#include "../../shared/usermode/KswordAutostartLaunchGuard.h"
+#include "TaskbarCompanion/AutostartTaskRegistration.h"
 #include "FileDock/ExplorerRecallProbe.h"
 #include "UI/PerfTrace.h"
 #include "UI/FloatingScrollbars.h"
@@ -1412,6 +1414,17 @@ namespace
 
 int main(int argc, char* argv[])
 {
+    // 以管理员身份运行（不论由 KSword 自己 runas 重启、计划任务、Launcher、安装程序、资源管理器还是其它程序拉起），
+    // 或命令行带自启/提权重启标记时，先按白名单清理用户可控的环境变量。必须早于任何 Qt 代码与插件加载，
+    // 避免管理员进程加载可写目录里的插件或库；救援桌面的管理员监护进程也经过这里，它启动的救援实例继承清理后的环境。
+    ks::autostart_launch::SanitizeLaunchEnvironment();
+
+    // 提权注册助手：只用任务计划程序的 COM 接口注册登录任务后立即退出，不创建任何 Qt 对象或窗口。
+    if (const auto registrationResult = ks::autostart::RunTaskRegistrationIfRequested())
+    {
+        return *registrationResult;
+    }
+
     if (const auto result = ks::recall::runProbeIfRequested(argc, argv)) return *result;
     // 监护入口在 Qt、普通实例互斥和启动设置初始化之前独立运行。
     if (const auto rescueHostResult = ks::rescue::RunRescueDesktopHostIfRequested())

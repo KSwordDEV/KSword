@@ -34,7 +34,7 @@ public:
     std::function<void(bool)> onBusyChanged;
 
     // showFeatureDialog：打开某个功能区的独立窗口（EPT / Nested VMX / Hyper-V eVMCS）。
-    // - 调用方式：内核页对象命名空间右键菜单「更多操作 › 虚拟化」与本页的两个按钮共用；
+    // - 调用方式：由本页（「虚拟化」Dock 的硬件虚拟化证据页）的「Nested VMX 验证...」「Hyper-V eVMCS 验证...」两个按钮调用；
     // - 传入 parent：窗口父控件；featureArea：要打开的功能区；
     // - 无返回值。窗口非模态、关闭即释放。
     static void showFeatureDialog(QWidget* parent, FeatureArea featureArea);

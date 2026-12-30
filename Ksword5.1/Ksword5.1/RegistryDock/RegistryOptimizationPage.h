@@ -125,6 +125,16 @@ private:
         QVector<OptimizationItem> items;
     };
 
+    // RegistryJumpKey：
+    // - 用途：行右键“在注册表页打开”的一个候选注册表键；
+    // - 来源：当前作用域下各状态的动作 Key/NewKey 与条件里 RegExist 的 Key，弹菜单前一次性收集。
+    struct RegistryJumpKey
+    {
+        QString keyPath;          // keyPath：配置里的键路径（已去掉首尾空白与末尾反斜杠）。
+        bool nativeView = false;  // nativeView：至少有一处按默认视图访问这个键。
+        bool wow64View = false;   // wow64View：至少有一处按 32 位视图（Wow64=True）访问这个键。
+    };
+
 private:
     // ColumnPreset：
     // - 用途：记录系统优化表格当前使用的 A/B/自定义列组；
@@ -157,6 +167,16 @@ private:
     void refreshColumnPresetButtonStyles();
     void showHeaderColumnMenu(const QPoint& localPos);
     bool isColumnVisibleInPreset(int columnIndex, ColumnPreset preset) const;
+    // showItemContextMenu：
+    // - 用途：优化项行右键菜单，提供“在注册表页打开”（多个键时用子菜单逐个列出）；
+    // - 输入 localPos：表格视口坐标；弹菜单前冻结命中行和键列表，共享复制/导出项由表格交互层自动追加；
+    // - 返回：无。
+    void showItemContextMenu(const QPoint& localPos);
+    // registryKeysForRow：
+    // - 用途：收集某一表格行（项目 + 作用域）的动作与条件涉及的全部注册表键，按出现顺序去重；
+    // - 输入 tableRow：表格行号；行号无效或表格正在重建时返回空列表；
+    // - 返回：去重后的键列表，不读取注册表。
+    QVector<RegistryJumpKey> registryKeysForRow(int tableRow) const;
 
     const OptimizationState* selectedTargetStateForRow(int tableRow) const;
     const OptimizationState* detectedStateForScope(const OptimizationScope& scope) const;

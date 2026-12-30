@@ -15,6 +15,9 @@ void MemoryDock::updateStatusBarText()
         << (m_canReadWriteMemory ? "true" : "false")
         << eol;
 
+    // 附加/分离都经过这里：同步 PTE / VA 翻译页的目标进程行（页面未创建时是空操作）。
+    updateProcessPteTranslateTargetDisplay();
+
     // 状态栏由三段组成：进程名、PID、读写状态，任何状态变化都统一经此函数刷新。
     if (m_attachedPid == 0 || m_attachedProcessHandle == nullptr)
     {

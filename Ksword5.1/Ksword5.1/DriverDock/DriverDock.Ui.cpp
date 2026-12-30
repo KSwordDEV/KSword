@@ -531,6 +531,7 @@ void DriverDock::applyTranslatedHeaders()
             driverText(
                 "driver.unloaded.delete_exact",
                 QStringLiteral("删除选中 PiDDB 表项")));
+        refreshUnloadedDeleteHint();
     }
     if (m_systemThreadAuditTab != nullptr)
     {
@@ -1608,6 +1609,7 @@ void DriverDock::initializeConnections()
         m_unloadedPiddbDeleteButton->setStyleSheet(
             KswordTheme::ThemedButtonStyle());
         m_unloadedPiddbDeleteButton->setEnabled(false);
+        refreshUnloadedDeleteHint();
         m_unloadedPiddbSourceLayout->insertWidget(
             m_unloadedPiddbSourceLayout->indexOf(
                 m_unloadedPiddbRefreshButton),
@@ -1633,6 +1635,7 @@ void DriverDock::initializeConnections()
                 if (m_unloadedPiddbDeleteButton != nullptr)
                 {
                     m_unloadedPiddbDeleteButton->setEnabled(false);
+                    refreshUnloadedDeleteHint();
                 }
             });
         const auto disableDeleteOnSourceChange =
@@ -1640,6 +1643,7 @@ void DriverDock::initializeConnections()
                 if (m_unloadedPiddbDeleteButton != nullptr)
                 {
                     m_unloadedPiddbDeleteButton->setEnabled(false);
+                    refreshUnloadedDeleteHint();
                 }
             };
         connect(
