@@ -1205,6 +1205,7 @@
     <ClInclude Include="..\..\shared\usermode\KswordPageNavigation.h" />
     <ClInclude Include="..\..\shared\usermode\KswordTaskbarLayout.h" />
     <ClInclude Include="..\..\shared\usermode\KswordAutostart.h" />
+    <ClInclude Include="..\..\shared\usermode\KswordAutostartLaunchGuard.h" />
     <ClInclude Include="TaskbarCompanion\AutostartBackend.h" />
     <ClInclude Include="TaskbarCompanion\AutostartLocationCheck.h" />
     <ClInclude Include="TaskbarCompanion\TaskbarCompanionLauncher.h" />

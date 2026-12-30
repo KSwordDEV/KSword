@@ -2,6 +2,7 @@
 
 #include "AutostartLocationCheck.h"
 #include "../../../shared/usermode/KswordAutostart.h"
+#include "../../../shared/usermode/KswordAutostartLaunchGuard.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -861,8 +862,10 @@ namespace ks::autostart
             QString script;
             script += QStringLiteral("$ErrorActionPreference='Stop';try{");
             script += QStringLiteral("Import-Module -Name %1 -ErrorAction Stop;").arg(powerShellQuote(moduleManifestPath));
-            script += QStringLiteral("$a=New-ScheduledTaskAction -Execute %1 -WorkingDirectory %2;")
-                .arg(powerShellQuote(programText), powerShellQuote(workingDirectory));
+            // 启动参数带上计划任务标记：目标程序据此在 main 第一行清理用户可控的 Qt/PATH 等环境变量。
+            const QString launchMarker = QString::fromWCharArray(ks::autostart_launch::kAutostartTaskArgument);
+            script += QStringLiteral("$a=New-ScheduledTaskAction -Execute %1 -Argument %2 -WorkingDirectory %3;")
+                .arg(powerShellQuote(programText), powerShellQuote(launchMarker), powerShellQuote(workingDirectory));
             script += QStringLiteral("$t=New-ScheduledTaskTrigger -AtLogOn -User %1;")
                 .arg(powerShellQuote(accountName));
             script += QStringLiteral("$p=New-ScheduledTaskPrincipal -UserId %1 -LogonType Interactive -RunLevel Highest;")

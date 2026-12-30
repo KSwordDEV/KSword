@@ -1,4 +1,5 @@
 #include "Taskbar.h"
+#include "../shared/usermode/KswordAutostartLaunchGuard.h"
 #include "DisplayRestartMonitor.h"
 #include "../shared/rescue/SosHotkeyLauncher.h"
 #include "TaskbarEarthquakeClient.h"
@@ -55,6 +56,10 @@ namespace
 
 int main(int argc, char* argv[])
 {
+    // 由“登录时以最高权限运行”的计划任务启动时，先清理用户可控的 Qt/PATH 等环境变量，
+    // 必须早于任何 Qt 代码，避免管理员进程加载可写目录里的插件或库。
+    ks::autostart_launch::SanitizeEnvironmentForAutostartTask();
+
     std::unique_ptr<void, decltype(&::CloseHandle)> instanceGuard(nullptr, &::CloseHandle);
     // 启用 OpenGLES，沿用原任务栏绘制路径，避免改动 Qt 渲染策略。
     QCoreApplication::setAttribute(Qt::AA_UseOpenGLES);

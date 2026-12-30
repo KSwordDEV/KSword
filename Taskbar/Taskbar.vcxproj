@@ -163,6 +163,7 @@
     <ClInclude Include="PageOverviewBackdrop.h" />
     <ClInclude Include="..\shared\usermode\KswordPageNavigation.h" />
     <ClInclude Include="..\shared\usermode\KswordTaskbarLayout.h" />
+    <ClInclude Include="..\shared\usermode\KswordAutostartLaunchGuard.h" />
     <ClInclude Include="TaskbarLayoutSettings.h" />
     <ClInclude Include="..\shared\rescue\SosHotkeyLauncher.h" />
     <ClInclude Include="..\shared\rescue\RescueDesktopHost.h" />

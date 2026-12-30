@@ -3728,6 +3728,9 @@
     <ClInclude Include="..\..\shared\usermode\KswordAutostart.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\shared\usermode\KswordAutostartLaunchGuard.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="TaskbarCompanion\AutostartBackend.h">
       <Filter>Header Files</Filter>
     </ClInclude>
