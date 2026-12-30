@@ -45,13 +45,24 @@ namespace ks::autostart
             return isMember != FALSE;
         }
 
-        // acquireLimitedToken：取得“不提权时”的令牌，用于判断当前账户的普通权限进程能对路径做什么。
-        // 已提权时取关联的普通令牌，未提权时复制当前令牌；返回的令牌用于 AccessCheck，调用方负责关闭。
-        // 账户没有两套权限时：标准用户把 notApplicable 置为 true（最高权限不会带来提权）；
-        // 关闭了 UAC 的管理员把 daclOnly 置为 true（返回空令牌，只做 DACL 检查，防其他账户改写）。
-        HANDLE acquireLimitedToken(bool* notApplicable, bool* daclOnly)
+        // duplicateForAccessCheck：复制当前进程令牌为识别级令牌，供 AccessCheck 使用；失败返回空。
+        HANDLE duplicateForAccessCheck(HANDLE processToken)
         {
-            *notApplicable = false;
+            HANDLE duplicateToken = nullptr;
+            if (::DuplicateToken(processToken, SecurityIdentification, &duplicateToken) == FALSE)
+            {
+                return nullptr;
+            }
+            return duplicateToken;
+        }
+
+        // acquireLimitedToken：取得“不提权时”的令牌，用于判断当前账户的普通权限进程能对路径做什么。
+        // 已提权时取关联的普通令牌，未提权的管理员与标准用户复制当前令牌；返回的令牌用于 AccessCheck，调用方负责关闭。
+        // 标准用户同样要检查：任务本身虽以普通权限运行，但设置时要以管理员身份运行同目录的 KSword 注册助手，
+        // 它的 DLL 在任何检查代码运行前就已加载。
+        // 关闭了 UAC 的管理员把 daclOnly 置为 true（返回空令牌，只做 DACL 检查，防其他账户改写）。
+        HANDLE acquireLimitedToken(bool* daclOnly)
+        {
             *daclOnly = false;
             HANDLE processToken = nullptr;
             if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &processToken) == FALSE)
@@ -76,11 +87,7 @@ namespace ks::autostart
                 }
                 else if (elevationType == TokenElevationTypeLimited)
                 {
-                    HANDLE duplicateToken = nullptr;
-                    if (::DuplicateToken(processToken, SecurityIdentification, &duplicateToken) != FALSE)
-                    {
-                        limitedToken = duplicateToken;
-                    }
+                    limitedToken = duplicateForAccessCheck(processToken);
                 }
                 else if (processIsAdministrator())
                 {
@@ -88,7 +95,8 @@ namespace ks::autostart
                 }
                 else
                 {
-                    *notApplicable = true;
+                    // 标准用户：当前令牌就是普通权限令牌。
+                    limitedToken = duplicateForAccessCheck(processToken);
                 }
             }
             ::CloseHandle(processToken);
@@ -248,14 +256,9 @@ namespace ks::autostart
 
     LocationSafety checkElevatedLaunchLocation(const QString& programPath)
     {
-        // notApplicable：标准用户，最高权限不会带来提权；daclOnly：关闭 UAC 的管理员，没有普通令牌可比。
-        bool notApplicable = false;
+        // daclOnly：关闭 UAC 的管理员，没有普通令牌可比。
         bool daclOnly = false;
-        HANDLE limitedToken = acquireLimitedToken(&notApplicable, &daclOnly);
-        if (notApplicable)
-        {
-            return LocationSafety::NotApplicable;
-        }
+        HANDLE limitedToken = acquireLimitedToken(&daclOnly);
         if (limitedToken == nullptr && !daclOnly)
         {
             return LocationSafety::Unknown;

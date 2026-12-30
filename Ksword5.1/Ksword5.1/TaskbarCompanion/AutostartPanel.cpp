@@ -184,7 +184,7 @@ namespace ks::taskbar_companion
             if (safety == ks::autostart::LocationSafety::UserWritable)
             {
                 return ks::i18n::sourceText(QStringLiteral(
-                    "不能用此方式：程序所在目录普通权限也能改写，以管理员自启的程序可能被替换。请把 KSword 放到 Program Files 这类只有管理员能改的目录。"));
+                    "不能用此方式：程序所在目录普通权限也能改写，以管理员权限运行的程序可能被替换。请把 KSword 放到 Program Files 这类只有管理员能改的目录。"));
             }
             return ks::i18n::sourceText(QStringLiteral(
                 "不能用此方式：无法确认程序所在目录只有管理员能改。请把 KSword 放到 Program Files 这类只有管理员能改的目录。"));

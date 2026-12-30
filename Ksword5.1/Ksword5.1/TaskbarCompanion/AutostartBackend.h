@@ -50,21 +50,22 @@ namespace ks::autostart
         quint32 errorCode = 0;               // 读取失败时的 Win32 错误码或 HRESULT。
     };
 
-    // LocationSafety：程序所在位置能否安全地“登录后以管理员运行”（检查实现见 AutostartLocationCheck）。
-    // 计划任务以最高权限启动程序且不再弹确认；如果任何非管理员账户能改写程序目录里的文件，
-    // 或能把这个目录（及其上级）改名替换，就能借下次登录拿到管理员权限，这种位置必须拒绝。
+    // LocationSafety：程序所在位置能否安全地以管理员权限运行其中的程序（检查实现见 AutostartLocationCheck）。
+    // 计划任务方式涉及两个管理员进程，二者都在程序目录里：
+    // - 登录后以最高权限启动的目标程序，启动时不再弹确认；
+    // - 未提权时设置任务所需的 KSword 注册助手（标准用户也一样，由管理员账户确认后运行）。
+    // 如果任何非管理员账户能改写程序目录里的文件，或能把这个目录（及其上级）改名替换，就能借此拿到管理员权限，这种位置必须拒绝。
     enum class LocationSafety
     {
         Protected,     // 程序目录、其下所有文件和上级目录链都只有 SYSTEM/Administrators/TrustedInstaller 能改。
-        NotApplicable, // 当前账户是标准用户，“最高权限”仍是普通权限，不会带来提权。
         UserWritable,  // 有非管理员主体能改写或替换，拒绝计划任务方式。
         Unknown        // 检查本身失败或文件过多，按不安全处理。
     };
 
-    // elevatedLaunchAllowed：输入检查结果；只有 Protected 与 NotApplicable 允许写入计划任务。
+    // elevatedLaunchAllowed：输入检查结果；只有 Protected 允许写入计划任务。
     inline bool elevatedLaunchAllowed(const LocationSafety safety)
     {
-        return safety == LocationSafety::Protected || safety == LocationSafety::NotApplicable;
+        return safety == LocationSafety::Protected;
     }
 
     // TargetStatus：一个程序在三种方式下的完整状态。

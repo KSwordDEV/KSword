@@ -768,7 +768,9 @@ namespace ks::autostart
         // 已提权时在本进程直接注册；未提权时以管理员身份运行 KSword 自己的注册模式，该模式先清理环境再注册。
         ActionResult enableScheduledTask(const Target target, const QString& programPath, const quintptr ownerWindow)
         {
-            // 写入前重新检查位置：普通权限能改写的目录不允许“登录后以管理员运行”。
+            // 写入前重新检查位置：普通权限能改写的目录不允许“登录后以管理员运行”，
+            // 也不允许以管理员身份运行其中的注册助手（它的 DLL 在 main 之前加载，助手内部的复查来不及）。
+            // 助手与目标程序在同一目录，这一次检查同时覆盖两者；标准用户也做完整检查。
             if (!elevatedLaunchAllowed(checkElevatedLaunchLocation(programPath)))
             {
                 return unsafeLocationResult();
