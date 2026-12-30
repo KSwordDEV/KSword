@@ -83,6 +83,9 @@ int main(int argc, char* argv[])
     if (!instanceHandle) return 2;
     if (instanceError == ERROR_ALREADY_EXISTS)
     {
+        // 先关闭本进程对互斥体的句柄，再转交形态：旧实例按新形态重启时，接替实例只等旧实例退出，
+        // 本进程若仍在析构 QApplication 而握着句柄，接替实例会误判已有实例并直接退出。
+        instanceGuard.reset();
         // Taskbar 已在运行：带 --layout 时把新形态转交给旧实例，由它保存并按新形态重启。
         if (hasRequestedLayout)
         {
@@ -91,13 +94,14 @@ int main(int argc, char* argv[])
         return 0;
     }
 
-    // 本进程就是唯一实例：命令行指定的形态写入 Taskbar.ini，之后以配置文件为准。
+    // layoutMode：本次运行使用的形态，进程生命周期内不变。
+    // 命令行指定的形态优先：写入 Taskbar.ini 失败（目录不可写）时本次仍按它运行，只是下次启动不会记住。
+    TaskbarLayoutMode layoutMode = TaskbarLayoutSettings::loadMode();
     if (hasRequestedLayout)
     {
         TaskbarLayoutSettings::saveMode(requestedLayoutMode);
+        layoutMode = requestedLayoutMode;
     }
-    // layoutMode：本次运行使用的形态，进程生命周期内不变。
-    const TaskbarLayoutMode layoutMode = TaskbarLayoutSettings::loadMode();
 
     // SOS 键盘钩子尽早启动：
     // - 独立高优先级线程安装 WH_KEYBOARD_LL；

@@ -43,12 +43,18 @@ TaskbarLayoutMode TaskbarLayoutSettings::loadMode()
     return mode;
 }
 
-void TaskbarLayoutSettings::saveMode(const TaskbarLayoutMode mode)
+bool TaskbarLayoutSettings::saveMode(const TaskbarLayoutMode mode)
 {
     // 只写形态键，不改动同文件中的浮窗位置等其它设置。
     QSettings settings(settingsFilePath(), QSettings::IniFormat);
     settings.setValue(QString::fromLatin1(layout::kModeKey), QString::fromLatin1(layout::ModeName(mode)));
     settings.sync();
+    // sync 失败时 status 为 AccessError/FormatError；再按文件内容确认，避免把未落盘的值当成已保存。
+    if (settings.status() != QSettings::NoError)
+    {
+        return false;
+    }
+    return loadMode() == mode;
 }
 
 bool TaskbarLayoutSettings::loadFloatingPosition(QPoint* position)

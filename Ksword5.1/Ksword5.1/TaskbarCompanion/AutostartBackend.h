@@ -49,12 +49,30 @@ namespace ks::autostart
         quint32 errorCode = 0;               // 读取失败时的 Win32 错误码或 HRESULT。
     };
 
+    // LocationSafety：程序所在位置能否安全地“登录后以管理员运行”。
+    // 计划任务以最高权限启动程序且不再弹确认；如果普通权限的进程能改写程序目录里的任何文件，
+    // 或能把这个目录（及其上级）改名替换，就能借下次登录拿到管理员权限，所以这种位置必须拒绝。
+    enum class LocationSafety
+    {
+        Protected,     // 程序目录、其下所有文件和上级目录链都只有管理员能改。
+        NotApplicable, // 账户没有“普通/管理员”两套权限（标准用户或已关闭 UAC），最高权限不会带来提权。
+        UserWritable,  // 普通权限能改写或替换，拒绝计划任务方式。
+        Unknown        // 检查本身失败或文件过多，按不安全处理。
+    };
+
+    // elevatedLaunchAllowed：输入检查结果；只有 Protected 与 NotApplicable 允许写入计划任务。
+    inline bool elevatedLaunchAllowed(const LocationSafety safety)
+    {
+        return safety == LocationSafety::Protected || safety == LocationSafety::NotApplicable;
+    }
+
     // TargetStatus：一个程序在三种方式下的完整状态。
     struct TargetStatus
     {
         Target target = Target::Taskbar;     // 查询的程序。
         QString executablePath;              // 本目录中该程序的完整路径。
         bool executableExists = false;       // 程序文件是否存在，不存在时不允许写入。
+        LocationSafety elevatedLaunchSafety = LocationSafety::Unknown; // 计划任务方式的位置检查结果。
         QVector<MethodStatus> methods;       // 按 RunKey、StartupFolder、ScheduledTask 顺序排列。
     };
 
@@ -62,8 +80,9 @@ namespace ks::autostart
     enum class ActionOutcome
     {
         Succeeded,
-        Cancelled, // 用户在管理员确认框里点了“否”。
-        Failed
+        Cancelled,     // 用户在管理员确认框里点了“否”。
+        Failed,
+        UnsafeLocation // 计划任务方式被拒绝：程序位置普通权限也能改写。
     };
 
     // ActionResult：写入或撤销的结果与错误码。

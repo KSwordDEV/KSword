@@ -129,7 +129,7 @@ namespace ks::taskbar_companion
                 return ks::i18n::sourceText(QStringLiteral("在启动文件夹放一个快捷方式，在资源管理器里就能看到和删除。"));
             case Method::ScheduledTask:
                 return ks::i18n::sourceText(QStringLiteral(
-                    "写入任务计划程序。账户是管理员时，登录后直接以管理员运行；写入和撤销各需确认一次管理员权限。"));
+                    "写入任务计划程序，账户是管理员时登录后直接以管理员运行。程序须放在只有管理员能改的目录（如 Program Files），写入和撤销各需确认一次管理员权限。"));
             case Method::RunKey:
             default:
                 return ks::i18n::sourceText(QStringLiteral("写入当前用户的 Run 注册表项，可在“设置 > 应用 > 启动”里开关。"));
@@ -174,6 +174,18 @@ namespace ks::taskbar_companion
         int methodIndex(const Method method)
         {
             return static_cast<int>(method);
+        }
+
+        // unsafeLocationText：计划任务方式被位置检查拒绝时的说明。
+        QString unsafeLocationText(const ks::autostart::LocationSafety safety)
+        {
+            if (safety == ks::autostart::LocationSafety::UserWritable)
+            {
+                return ks::i18n::sourceText(QStringLiteral(
+                    "不能用此方式：程序所在目录普通权限也能改写，以管理员自启的程序可能被替换。请把 KSword 放到 Program Files 这类只有管理员能改的目录。"));
+            }
+            return ks::i18n::sourceText(QStringLiteral(
+                "不能用此方式：无法确认程序所在目录只有管理员能改。请把 KSword 放到 Program Files 这类只有管理员能改的目录。"));
         }
     }
 
@@ -494,6 +506,14 @@ namespace ks::taskbar_companion
             {
                 lines.append(ks::i18n::sourceText(QStringLiteral("指向：%1")).arg(status.targetPath));
             }
+            // 计划任务以管理员运行：程序位置普通权限也能改写时，写入被禁止，已有的任务建议撤销。
+            if (method == Method::ScheduledTask && m_status.executableExists
+                && !ks::autostart::elevatedLaunchAllowed(m_status.elevatedLaunchSafety))
+            {
+                lines.append(status.state == EntryState::Missing
+                    ? unsafeLocationText(m_status.elevatedLaunchSafety)
+                    : ks::i18n::sourceText(QStringLiteral("现有计划任务有风险：程序所在目录普通权限也能改写，建议撤销。")));
+            }
         }
         m_detailLabel->setText(lines.join(QLatin1Char('\n')));
     }
@@ -509,9 +529,12 @@ namespace ks::taskbar_companion
         {
             state = m_status.methods.value(methodIndex(method)).state;
         }
+        // 计划任务方式还要求程序位置只有管理员能改，否则不允许写入。
+        const bool locationAllowed = !ready || method != Method::ScheduledTask
+            || ks::autostart::elevatedLaunchAllowed(m_status.elevatedLaunchSafety);
         if (m_enableButton != nullptr)
         {
-            m_enableButton->setEnabled(ready && m_status.executableExists && state != EntryState::PointsHere);
+            m_enableButton->setEnabled(ready && m_status.executableExists && state != EntryState::PointsHere && locationAllowed);
         }
         if (m_disableButton != nullptr)
         {
@@ -653,6 +676,10 @@ namespace ks::taskbar_companion
                 case ActionOutcome::Cancelled:
                     resultRole = ks::ui::StatusRole::Warning;
                     resultMessage = ks::i18n::sourceText(QStringLiteral("管理员确认被取消，没有做任何更改。"));
+                    break;
+                case ActionOutcome::UnsafeLocation:
+                    resultRole = ks::ui::StatusRole::Warning;
+                    resultMessage = unsafeLocationText(ks::autostart::LocationSafety::UserWritable);
                     break;
                 case ActionOutcome::Failed:
                 default:

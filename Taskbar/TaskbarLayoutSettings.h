@@ -19,8 +19,9 @@ namespace TaskbarLayoutSettings
     // loadMode：无输入；读取保存的形态，缺项或名称无效时返回常驻条（与旧版行为一致）。
     TaskbarLayoutMode loadMode();
 
-    // saveMode：输入形态；写入 Taskbar.ini 并立即落盘，没有返回值。
-    void saveMode(TaskbarLayoutMode mode);
+    // saveMode：输入形态；写入 Taskbar.ini 并立即落盘。
+    // 返回是否真正写入成功；目录不可写等情况返回 false，调用方不应据此重启。
+    bool saveMode(TaskbarLayoutMode mode);
 
     // loadFloatingPosition：输出参数 position 接收浮窗左上角逻辑坐标；没有保存过返回 false。
     bool loadFloatingPosition(QPoint* position);

@@ -399,8 +399,13 @@ bool Taskbar::handleApplyLayoutMessage(WPARAM wParam, LPARAM lParam)
         return true;
     }
 
-    // 保存新形态后启动等待本进程退出的接替实例；启动失败则保持当前形态继续运行。
-    TaskbarLayoutSettings::saveMode(requestedMode);
+    // 新形态必须真正写进 Taskbar.ini 才重启：接替实例按配置文件启动，写入失败时重启只会回到旧形态。
+    // 写入失败（目录不可写）时保持当前形态继续运行；主程序稍后读回配置会看到形态没有切换并提示。
+    if (!TaskbarLayoutSettings::saveMode(requestedMode))
+    {
+        return true;
+    }
+    // 启动等待本进程退出的接替实例；启动失败则保持当前形态继续运行。
     restartScheduled = true;
     if (!TaskbarRestartCoordinator::scheduleAfterCurrentProcessExit())
     {

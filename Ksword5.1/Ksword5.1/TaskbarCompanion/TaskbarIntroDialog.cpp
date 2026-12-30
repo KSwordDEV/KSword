@@ -363,6 +363,9 @@ namespace ks::taskbar_companion
     void TaskbarIntroDialog::launchSelectedLayout()
     {
         // 启动或转交形态都交给 Taskbar 自己处理；这里只负责拉起进程并稍后刷新状态。
+        // switchingMode：本次是不是让运行中的 Taskbar 换形态；requestedMode：请求的形态，供稍后核对。
+        const LayoutMode requestedMode = m_selectedMode;
+        const bool switchingMode = isTaskbarRunning() && savedLayoutMode() != requestedMode;
         kLogEvent launchEvent;
         const bool started = launchTaskbar(m_selectedMode);
         info << launchEvent
@@ -386,10 +389,18 @@ namespace ks::taskbar_companion
                 guard->refreshTaskbarState();
             }
         });
-        QTimer::singleShot(kSecondStateRefreshDelayMs, this, [guard]() {
-            if (guard)
+        QTimer::singleShot(kSecondStateRefreshDelayMs, this, [guard, switchingMode, requestedMode]() {
+            if (!guard)
             {
-                guard->refreshTaskbarState();
+                return;
+            }
+            guard->refreshTaskbarState();
+            // Taskbar 只有把新形态写进 Taskbar.ini 后才会重启；几秒后配置仍是旧形态，说明写入失败。
+            if (switchingMode && isTaskbarRunning() && savedLayoutMode() != requestedMode)
+            {
+                guard->m_stateLabel->setText(ks::i18n::sourceText(QStringLiteral(
+                    "形态没有切换：Taskbar 无法写入所在目录里的 Taskbar.ini。请确认该目录可写，或以管理员身份运行 Taskbar。")));
+                ks::ui::ApplyStatusRole(guard->m_stateLabel, ks::ui::StatusRole::Warning);
             }
         });
     }

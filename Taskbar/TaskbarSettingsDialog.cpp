@@ -8,6 +8,7 @@
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QList>
+#include <QMessageBox>
 #include <QPair>
 #include <QRadioButton>
 #include <QDialogButtonBox>
@@ -367,7 +368,13 @@ void TaskbarSettingsDialog::applyLayoutMode()
     }
 
     // 先保存形态，再启动等待本进程退出的接替实例；接替实例读取新形态。
-    TaskbarLayoutSettings::saveMode(selectedMode);
+    // 保存失败时不重启（重启只会回到旧形态），直接告诉用户原因。
+    if (!TaskbarLayoutSettings::saveMode(selectedMode))
+    {
+        QMessageBox::warning(this, QStringLiteral("形态没有保存"),
+            QStringLiteral("无法写入 Taskbar 所在目录里的 Taskbar.ini，形态没有改变。请确认该目录可写，或以管理员身份运行 Taskbar 后重试。"));
+        return;
+    }
     if (!TaskbarRestartCoordinator::scheduleAfterCurrentProcessExit())
     {
         m_applyLayoutButton->setToolTip(QStringLiteral("没能自动重启，新形态会在下次启动 Taskbar 时生效。"));

@@ -4,9 +4,11 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
 
 #include <Windows.h>
+#include <aclapi.h>
 #include <objbase.h>
 #include <oleauto.h>
 #include <shellapi.h>
@@ -20,6 +22,7 @@
 #endif
 #include <security.h>
 
+#include <array>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -40,6 +43,13 @@ namespace ks::autostart
 
         // 等待提权命令（PowerShell / schtasks）结束的最长时间，包含用户阅读管理员确认框的时间。
         constexpr DWORD kElevatedCommandTimeoutMs = 180000;
+        // 位置检查：普通权限对文件、目录、上级目录拥有这些权限之一，就能替换以管理员运行的程序。
+        constexpr DWORD kFileModifyRights = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | DELETE | WRITE_DAC | WRITE_OWNER;
+        constexpr DWORD kDirectoryModifyRights =
+            FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD | FILE_WRITE_EA | DELETE | WRITE_DAC | WRITE_OWNER;
+        constexpr DWORD kAncestorReplaceRights = DELETE | WRITE_DAC | WRITE_OWNER;
+        // 程序目录下最多检查的条目数；超过时按无法确认处理，避免在巨大目录上长时间扫描。
+        constexpr int kMaximumCheckedEntries = 5000;
 
         // ScopedComApartment：在当前工作线程初始化 COM，离开作用域时按需反初始化。
         // 线程已是其它套间模式时（RPC_E_CHANGED_MODE）继续使用现有套间，不做反初始化。
@@ -650,10 +660,186 @@ namespace ks::autostart
             return failedResult(errorCode);
         }
 
+        // acquireLimitedToken：取得“不提权时”的令牌，用于判断普通权限进程能对路径做什么。
+        // 已提权时取关联的普通令牌，未提权时复制当前令牌；返回的令牌用于 AccessCheck，调用方负责关闭。
+        // 账户没有两套权限（标准用户或关闭了 UAC）时返回空并把 notApplicable 置为 true。
+        HANDLE acquireLimitedToken(bool* notApplicable)
+        {
+            *notApplicable = false;
+            HANDLE processToken = nullptr;
+            if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &processToken) == FALSE)
+            {
+                return nullptr;
+            }
+            HANDLE limitedToken = nullptr;
+            TOKEN_ELEVATION_TYPE elevationType = TokenElevationTypeDefault;
+            DWORD returnedLength = 0;
+            if (::GetTokenInformation(processToken, TokenElevationType, &elevationType,
+                static_cast<DWORD>(sizeof(elevationType)), &returnedLength) != FALSE)
+            {
+                if (elevationType == TokenElevationTypeFull)
+                {
+                    // 没有 SeTcbPrivilege 时得到的是识别级模拟令牌，正好用于 AccessCheck。
+                    TOKEN_LINKED_TOKEN linkedToken = {};
+                    if (::GetTokenInformation(processToken, TokenLinkedToken, &linkedToken,
+                        static_cast<DWORD>(sizeof(linkedToken)), &returnedLength) != FALSE)
+                    {
+                        limitedToken = linkedToken.LinkedToken;
+                    }
+                }
+                else if (elevationType == TokenElevationTypeLimited)
+                {
+                    HANDLE duplicateToken = nullptr;
+                    if (::DuplicateToken(processToken, SecurityIdentification, &duplicateToken) != FALSE)
+                    {
+                        limitedToken = duplicateToken;
+                    }
+                }
+                else
+                {
+                    *notApplicable = true;
+                }
+            }
+            ::CloseHandle(processToken);
+            return limitedToken;
+        }
+
+        // queryGrantedRights：输入令牌与路径，输出该令牌对路径的最大允许权限（含完整性级别规则）。
+        // 读取安全描述符或检查失败返回 false。
+        bool queryGrantedRights(HANDLE token, const QString& path, DWORD* grantedRights)
+        {
+            const std::wstring nativePath = wideText(QDir::toNativeSeparators(path));
+            PSECURITY_DESCRIPTOR descriptor = nullptr;
+            const DWORD readResult = ::GetNamedSecurityInfoW(nativePath.c_str(), SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
+                nullptr, nullptr, nullptr, nullptr, &descriptor);
+            if (readResult != ERROR_SUCCESS || descriptor == nullptr)
+            {
+                if (descriptor != nullptr)
+                {
+                    ::LocalFree(descriptor);
+                }
+                return false;
+            }
+            GENERIC_MAPPING mapping = { FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS };
+            std::array<BYTE, 512> privilegeBuffer = {};
+            DWORD privilegeLength = static_cast<DWORD>(privilegeBuffer.size());
+            DWORD grantedAccess = 0;
+            BOOL accessStatus = FALSE;
+            const BOOL checked = ::AccessCheck(descriptor, token, MAXIMUM_ALLOWED, &mapping,
+                reinterpret_cast<PPRIVILEGE_SET>(privilegeBuffer.data()), &privilegeLength, &grantedAccess, &accessStatus);
+            ::LocalFree(descriptor);
+            if (checked == FALSE)
+            {
+                return false;
+            }
+            *grantedRights = accessStatus != FALSE ? grantedAccess : 0;
+            return true;
+        }
+
+        // checkElevatedLaunchLocation：判断程序所在位置能否用于“登录后以管理员运行”。
+        // 检查三处：程序目录本身与其下全部文件/子目录不能被普通权限改写；
+        // 从程序目录到盘符根的每一级目录都不能被普通权限删除、改名或改权限（否则可整体替换）。
+        LocationSafety checkElevatedLaunchLocation(const QString& programPath)
+        {
+            bool notApplicable = false;
+            HANDLE limitedToken = acquireLimitedToken(&notApplicable);
+            if (notApplicable)
+            {
+                return LocationSafety::NotApplicable;
+            }
+            if (limitedToken == nullptr)
+            {
+                return LocationSafety::Unknown;
+            }
+
+            // grants：路径对普通令牌开放了 rights 中任一权限返回 true；检查失败时记为无法确认。
+            bool checkFailed = false;
+            const auto grants = [limitedToken, &checkFailed](const QString& path, const DWORD rights) -> bool
+            {
+                DWORD grantedRights = 0;
+                if (!queryGrantedRights(limitedToken, path, &grantedRights))
+                {
+                    checkFailed = true;
+                    return false;
+                }
+                return (grantedRights & rights) != 0;
+            };
+
+            LocationSafety result = LocationSafety::Protected;
+            const QString programDirectory = QFileInfo(programPath).absolutePath();
+
+            // 1) 程序目录与其下全部条目：可写、可删、可改权限都算不安全。
+            if (grants(programDirectory, kDirectoryModifyRights))
+            {
+                result = LocationSafety::UserWritable;
+            }
+            int checkedEntries = 0;
+            QDirIterator iterator(programDirectory,
+                QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+                QDirIterator::Subdirectories);
+            while (result == LocationSafety::Protected && iterator.hasNext())
+            {
+                const QString entryPath = iterator.next();
+                ++checkedEntries;
+                if (checkedEntries > kMaximumCheckedEntries)
+                {
+                    checkFailed = true;
+                    break;
+                }
+                const DWORD rights = iterator.fileInfo().isDir() ? kDirectoryModifyRights : kFileModifyRights;
+                if (grants(entryPath, rights))
+                {
+                    result = LocationSafety::UserWritable;
+                }
+            }
+
+            // 2) 上级目录链：某一级能被删除/改名，或其父目录允许删除子项，就能把整个目录换掉。
+            QDir currentDirectory(programDirectory);
+            while (result == LocationSafety::Protected)
+            {
+                const QString currentPath = currentDirectory.absolutePath();
+                if (!currentDirectory.cdUp())
+                {
+                    break;
+                }
+                const QString parentPath = currentDirectory.absolutePath();
+                if (parentPath == currentPath)
+                {
+                    break;
+                }
+                if (grants(currentPath, kAncestorReplaceRights) || grants(parentPath, FILE_DELETE_CHILD))
+                {
+                    result = LocationSafety::UserWritable;
+                }
+            }
+            ::CloseHandle(limitedToken);
+
+            if (result == LocationSafety::Protected && checkFailed)
+            {
+                return LocationSafety::Unknown;
+            }
+            return result;
+        }
+
+        // unsafeLocationResult：计划任务方式因位置不安全被拒绝。
+        ActionResult unsafeLocationResult()
+        {
+            ActionResult result;
+            result.outcome = ActionOutcome::UnsafeLocation;
+            result.errorCode = 0;
+            return result;
+        }
+
         // enableScheduledTask：以管理员身份运行 PowerShell 注册登录任务。
         // 任务只在当前账户登录时触发，以“最高权限”运行，允许电池供电启动且不限制运行时长。
         ActionResult enableScheduledTask(const Target target, const QString& programPath, const quintptr ownerWindow)
         {
+            // 写入前重新检查位置：普通权限能改写的目录不允许“登录后以管理员运行”。
+            if (!elevatedLaunchAllowed(checkElevatedLaunchLocation(programPath)))
+            {
+                return unsafeLocationResult();
+            }
             const QString accountName = currentUserAccountName();
             if (accountName.isEmpty())
             {
@@ -663,9 +849,19 @@ namespace ks::autostart
             const QString workingDirectory = QDir::toNativeSeparators(QFileInfo(programPath).absolutePath());
             const QString taskFolder = qtText(names::kTaskFolderPath) + QLatin1Char('\\');
 
-            // 每条语句以 $ 开头：先建动作、触发器、账户与设置，再注册；任一步出错退出码为 1。
+            // 提权 PowerShell 会按 PSModulePath 自动加载模块，而该路径包含用户自己能改的“文档”目录，
+            // 并可被用户环境变量改写；先从 System32 的绝对路径导入 ScheduledTasks，避免加载到被放置的同名模块。
+            const QString moduleManifestPath =
+                systemToolPath(QStringLiteral("\\WindowsPowerShell\\v1.0\\Modules\\ScheduledTasks\\ScheduledTasks.psd1"));
+            if (moduleManifestPath.isEmpty())
+            {
+                return failedResult(ERROR_PATH_NOT_FOUND);
+            }
+
+            // 先导入模块，再建动作、触发器、账户与设置，最后注册；任一步出错退出码为 1。
             QString script;
             script += QStringLiteral("$ErrorActionPreference='Stop';try{");
+            script += QStringLiteral("Import-Module -Name %1 -ErrorAction Stop;").arg(powerShellQuote(moduleManifestPath));
             script += QStringLiteral("$a=New-ScheduledTaskAction -Execute %1 -WorkingDirectory %2;")
                 .arg(powerShellQuote(programText), powerShellQuote(workingDirectory));
             script += QStringLiteral("$t=New-ScheduledTaskTrigger -AtLogOn -User %1;")
@@ -707,6 +903,10 @@ namespace ks::autostart
         status.target = target;
         status.executablePath = executablePath(target);
         status.executableExists = QFileInfo(status.executablePath).isFile();
+        // 计划任务方式的位置检查：只读安全描述符，不改动任何文件。
+        status.elevatedLaunchSafety = status.executableExists
+            ? checkElevatedLaunchLocation(status.executablePath)
+            : LocationSafety::Unknown;
         status.methods.append(queryRunKey(target, status.executablePath));
         status.methods.append(queryStartupFolder(target, status.executablePath));
         status.methods.append(queryScheduledTask(target, status.executablePath));
