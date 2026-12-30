@@ -8146,6 +8146,8 @@
     "状态：刷新失败。请确认 KswordARK 驱动已启用，再点刷新重试。原因：%1": "Status: Refresh failed. Make sure the KswordARK driver is enabled, then click Refresh to retry. Reason: %1",
     "状态：已填入 %1，点击刷新开始对比。": "Status: Filled in %1. Click Refresh to start the comparison.",
     "状态：已带入完整性页填写的目标，点击刷新开始对比。": "Status: Brought over the target entered on the Integrity page. Click Refresh to start the comparison.",
+    "状态：已填入 %1，点击刷新开始对比。表格里仍是 %2 的结果，刷新后才会更新。": "Status: Filled in %1. Click Refresh to start the comparison. The table still shows results for %2 until you refresh.",
+    "状态：已带入完整性页填写的目标，点击刷新开始对比。表格里仍是 %1 的结果，刷新后才会更新。": "Status: Brought over the target entered on the Integrity page. Click Refresh to start the comparison. The table still shows results for %1 until you refresh.",
     "状态：已更新 %1 的模块 Cross-View，显示 %2 条。": "Status: Module Cross-View updated for %1; showing %2 items.",
     "状态：当前 KswordARK 驱动版本不支持这项查询。请更新并重新加载驱动后再刷新。": "Status: The current KswordARK driver version does not support this query. Update and reload the driver, then refresh.",
     "状态：模块基址无法识别。请填写十六进制地址，例如 FFFFF80012340000。": "Status: The module base could not be read. Enter a hexadecimal address, for example FFFFF80012340000.",
