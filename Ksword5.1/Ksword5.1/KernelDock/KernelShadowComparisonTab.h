@@ -22,6 +22,7 @@ class QPushButton;
 class QShowEvent;
 class QTableWidget;
 class QTimer;
+namespace ks::ui { class InlineProgressStrip; } // 页内进度行（状态行下方）。
 
 // KernelShadowComparisonTab — 内核 Shadow 比较页。
 //
@@ -106,6 +107,7 @@ private:
     QLineEdit* m_filterEdit = nullptr;      // m_filterEdit：文本过滤。
     QLabel* m_statusLabel = nullptr;        // m_statusLabel：扫描状态。
     QLabel* m_summaryLabel = nullptr;       // m_summaryLabel：汇总统计。
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：扫描进度行（模块快照 → 服务表 → 模块归属）；取消沿用工具栏的取消按钮。
     QTableWidget* m_resultTable = nullptr;  // m_resultTable：比较结果表。
 
     QTimer* m_filterTimer = nullptr;

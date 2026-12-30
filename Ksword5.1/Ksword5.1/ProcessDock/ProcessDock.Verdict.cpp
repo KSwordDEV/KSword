@@ -3,25 +3,24 @@
 // ============================================================
 // ProcessDock.Verdict.cpp
 // 作用：进程›进程列表接入统一列表骨架——带计数的判定筛选标签（全部 / 需关注 / 无签名 / 隐藏）、
-//      “下一步”动作栏与页底摘要行，以及首页体检跳转时的筛选。
+//      被标出进程的“原因 / 建议”说明条与页底摘要行，以及首页体检跳转时的筛选。
 // 判定口径（只读已采集的缓存，不新增查询）：
 // - 无签名：签名已完成校验但不受信任，且有映像路径；
 // - 隐藏：本轮只在内核枚举中出现；
 // - 需关注 = 无签名 或 隐藏。
 // 说明：选中“全部”以外的筛选时，列表与搜索一样切到扁平视图。周期刷新不登记任务卡片。
+//      处置动作只走原右键菜单，说明条不放按钮。
+//      签名按轮次补齐期间，摘要行下方显示“签名校验 已校验/需校验”的页内进度（同样不登记任务卡片）。
 // ============================================================
 
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/CollectionSummaryLine.h"
-#include "../UI/DetailActionFooter.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/ResultFilterBar.h"
+#include "../UI/VerdictGuidanceStrip.h"
+#include "ProcessProgressStrips.h"
 
-#include <QDir>
-#include <QFileInfo>
-#include <QIcon>
 #include <QItemSelectionModel>
-#include <QProcess>
 #include <QTableView>
 #include <QVBoxLayout>
 
@@ -58,48 +57,12 @@ void ProcessDock::initializeProcessVerdictUi()
     });
     m_controlLayout->addWidget(m_processVerdictFilterBar);
 
-    // 动作栏与摘要行放在进程表格下方。
-    m_processActionFooter = new ks::ui::DetailActionFooter(m_processListPage);
+    // 说明条与摘要行放在进程表格下方；说明条默认隐藏，只在选中被标出的进程时出现。
+    m_processGuidanceStrip = new ks::ui::VerdictGuidanceStrip(m_processListPage);
     m_processSummaryLine = new ks::ui::CollectionSummaryLine(m_processListPage);
     m_processSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示进程判定。")));
-    m_processPageLayout->addWidget(m_processActionFooter, 0);
+    m_processPageLayout->addWidget(m_processGuidanceStrip, 0);
     m_processPageLayout->addWidget(m_processSummaryLine, 0);
-
-    m_processActionFooter->setActions({
-        {ks::i18n::sourceText(QStringLiteral("进程详细信息")),
-            ks::i18n::sourceText(QStringLiteral("打开该进程的详情窗口")),
-            QIcon(QStringLiteral(":/Icon/process_details.svg")), false,
-            [this]() {
-                if (const ks::process::ProcessRecord* record = selectedRecord())
-                {
-                    openProcessDetailWindowByPid(record->pid);
-                }
-            }},
-        {ks::i18n::sourceText(QStringLiteral("打开所在目录")),
-            ks::i18n::sourceText(QStringLiteral("在资源管理器中定位进程映像")),
-            QIcon(QStringLiteral(":/Icon/process_open_folder.svg")), false,
-            [this]() {
-                const ks::process::ProcessRecord* record = selectedRecord();
-                if (record == nullptr || record->imagePath.empty())
-                {
-                    return;
-                }
-                const QString path = QString::fromStdString(record->imagePath);
-                if (QFileInfo::exists(path))
-                {
-                    QProcess::startDetached(QStringLiteral("explorer.exe"),
-                        {QStringLiteral("/select,") + QDir::toNativeSeparators(path)});
-                }
-            }}
-    });
-    m_processActionFooter->setMoreHandler([this](const QPoint&) {
-        // “更多…”在当前行位置打开原右键菜单（结束、挂起、保护、注入面等都在里面，确认框照旧）。
-        if (m_processTable == nullptr || !m_processTable->currentIndex().isValid())
-        {
-            return;
-        }
-        showTableContextMenu(m_processTable->visualRect(m_processTable->currentIndex()).center());
-    });
 
     connect(m_processVerdictFilterBar, &ks::ui::ResultFilterBar::currentFilterChanged, this, [this]() {
         // 筛选变化：沿用原有重建流程，计数与摘要在重建末尾刷新。
@@ -107,6 +70,7 @@ void ProcessDock::initializeProcessVerdictUi()
     });
     if (m_processTable->selectionModel() != nullptr)
     {
+        // 选中变化：按新的当前行刷新说明条（正常进程会把说明条隐藏）。
         connect(m_processTable->selectionModel(), &QItemSelectionModel::selectionChanged, this,
             [this](const QItemSelection&, const QItemSelection&) {
                 refreshProcessActionFooter();
@@ -160,6 +124,7 @@ void ProcessDock::refreshProcessVerdictSummary(const int shownRows)
     int hiddenCount = 0;
     int attention = 0;
     int pendingSignatures = 0;
+    int signatureCheckable = 0; // signatureCheckable：有映像路径、需要做签名校验的进程数（“签名校验 n/N”的 N）。
     for (const auto& cachePair : displayProcessCache())
     {
         const CacheEntry& entry = cachePair.second;
@@ -182,9 +147,14 @@ void ProcessDock::refreshProcessVerdictSummary(const int shownRows)
         {
             ++attention;
         }
-        if (!entry.record.signatureEvaluated && !entry.record.imagePath.empty())
+        if (!entry.record.imagePath.empty())
         {
-            ++pendingSignatures;
+            // 有映像路径才需要签名校验；其中尚未校验完成的计入待校验。
+            ++signatureCheckable;
+            if (!entry.record.signatureEvaluated)
+            {
+                ++pendingSignatures;
+            }
         }
     }
     m_processVerdictFilterBar->setCounts({
@@ -193,6 +163,16 @@ void ProcessDock::refreshProcessVerdictSummary(const int shownRows)
         {kFilterUnsigned, unsignedCount},
         {kFilterHidden, hiddenCount}
     });
+
+    // 签名校验进度：摘要行下方显示“签名校验 已校验/需校验”，只在已校验数增长时出现，
+    // 全部完成或连续几个刷新周期没有进展时收起；周期刷新不登记 kPro 任务。
+    process_progress_strips::UpdateSignatureFillProgress(
+        m_processListPage,
+        m_processPageLayout,
+        m_processSummaryLine,
+        signatureCheckable - pendingSignatures,
+        signatureCheckable,
+        refreshIntervalMillisecondsFromInput());
     if (total == 0)
     {
         m_processSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示进程判定。")));
@@ -221,20 +201,17 @@ void ProcessDock::refreshProcessVerdictSummary(const int shownRows)
 
 void ProcessDock::refreshProcessActionFooter()
 {
-    if (m_processActionFooter == nullptr)
+    // 函数名沿用旧“动作栏”的名字：表格重建末尾与选中变化都调用它，现在只刷新说明条。
+    if (m_processGuidanceStrip == nullptr)
     {
         return;
     }
-    QString targetText;
-    // guidanceLevel/why/advice：选中进程的页内说明；正常进程不显示说明。
+    // guidanceLevel/why/advice：选中进程的页内说明；正常进程不显示说明，说明条整条隐藏。
     ks::ui::VerdictLevel guidanceLevel = ks::ui::VerdictLevel::NotChecked;
     QString why;
     QString advice;
     if (const ks::process::ProcessRecord* record = selectedRecord())
     {
-        targetText = QStringLiteral("%1 (PID %2)")
-            .arg(QString::fromStdString(record->processName))
-            .arg(record->pid);
         const QString imagePath = QString::fromStdString(record->imagePath);
         // 视图来源取缓存条目：本轮只在内核枚举中出现的进程优先说明。
         const auto& cache = displayProcessCache();
@@ -267,8 +244,8 @@ void ProcessDock::refreshProcessActionFooter()
             }
         }
     }
-    m_processActionFooter->setTargetText(targetText);
-    m_processActionFooter->setGuidance(guidanceLevel, why, advice);
+    // 传入进程表：说明条出现或消失改变表格高度时，原本可见的当前行会被滚回可见区。
+    m_processGuidanceStrip->setGuidance(guidanceLevel, why, advice, m_processTable);
 }
 
 bool ProcessDock::applyNavigationFilter(const QString& pageId, const QString& filterId)

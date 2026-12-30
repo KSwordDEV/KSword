@@ -10,6 +10,8 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/MetricAreaWindow.h"
+#include "../UI/InlineProgressStrip.h"     // ETL 分析的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在本控件名下，不扩充头文件成员。
 #include <QAbstractTableModel>
 #include <QComboBox>
 #include <QEvent>
@@ -95,6 +97,22 @@ std::uint64_t addSaturated(std::uint64_t a, std::uint64_t b) {
 constexpr int groupIdsRole = Qt::UserRole + 1;
 constexpr int sortRole = Qt::UserRole + 2;
 constexpr int filterRole = Qt::UserRole + 3;
+// poolProgressKey 作用：返回 ETL 分析进度行的登记名（登记对象挂在本控件下）。
+QString poolProgressKey()
+{
+    return QStringLiteral("memory_pool_analysis_progress");
+}
+// kPoolAnalysisStageCount：ETL 分析的阶段数：读取并回放事件、整理分配表。
+constexpr int kPoolAnalysisStageCount = 2;
+// poolStageProgress 作用：生成某一阶段的进度描述，阶段文字为中文源文，由进度行在界面线程翻译。
+// 传入：stageIndex 为阶段序号（0 起）；传出：总量未知、只带阶段信息的进度。
+ks::ui::AsyncProgress poolStageProgress(const int stageIndex) {
+    ks::ui::AsyncProgress progress;
+    progress.stageSource = stageIndex <= 0 ? QStringLiteral("正在读取并回放 ETL 事件") : QStringLiteral("正在整理分配表");
+    progress.stageIndex = stageIndex;
+    progress.stageCount = kPoolAnalysisStageCount;
+    return progress;
+}
 bool isLocalFixedPath(const QString& path) {
 #ifdef Q_OS_WIN
     // Reject UNC, device syntax, relative paths and mapped network drives before
@@ -305,6 +323,15 @@ PoolAllocationAnalysisWidget::PoolAllocationAnalysisWidget(QWidget* parent) : QW
     ks::ui::NormalizeToolbarControl(m_open);
     ks::ui::NormalizeToolbarControl(m_cancel);
     layout->addLayout(actions);
+    // 进度行：紧跟打开/取消按钮，按阶段显示；停止与“取消分析”按钮走同一取消路径。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::InstallInlineProgressStrip(this, poolProgressKey(), layout))
+    {
+        strip->setCancelHandler([this] {
+            cancelJobs();
+            updateControls();
+            updateSummary();
+        });
+    }
     auto* filters = new QHBoxLayout;
     m_grouping = new QComboBox(this); m_grouping->setObjectName(QStringLiteral("pool_analysis_grouping"));
     m_grouping->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -389,6 +416,11 @@ PoolAllocationAnalysisWidget::PoolAllocationAnalysisWidget(QWidget* parent) : QW
 }
 
 PoolAllocationAnalysisWidget::~PoolAllocationAnalysisWidget() {
+    // 控件销毁：进度行先收起，再按原逻辑取消后台任务并转移重量值。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, poolProgressKey()))
+    {
+        strip->finish();
+    }
     cancelJobs();if(m_projectionJob)m_projectionJob->cancel.store(true,std::memory_order_relaxed);
     if (m_areaJob) m_areaJob->cancel.store(true);
     // QObject child teardown owns the models; destruction emits no reset/selection
@@ -446,6 +478,11 @@ void PoolAllocationAnalysisWidget::startRead(const QString& path) {
             job->done.store(true, std::memory_order_release);
         }).detach();
     } catch (...) { TraceReadResult result; result.status = 31; job->result = std::make_shared<const TraceReadResult>(std::move(result)); job->done.store(true, std::memory_order_release); }
+    // 进度行：回放器不报告逐条进度，按阶段显示忙碌滑块与用时。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, poolProgressKey())) {
+        strip->start(poolStageProgress(0).stageSource);
+        strip->setProgress(poolStageProgress(0));
+    }
     m_poll->start(); updateSummary(); updateControls();
 }
 
@@ -471,7 +508,15 @@ void PoolAllocationAnalysisWidget::pollJobs() {
     if (m_readJob && m_readJob->done.load(std::memory_order_acquire)) {
         auto job=std::move(m_readJob);
         if(!m_pendingPath.isEmpty()) {const auto path=m_pendingPath;m_pendingPath.clear();startRead(path);}
-        else {m_result=std::move(job->result);if(!m_result){TraceReadResult failed;failed.status=8;m_result=std::make_shared<const TraceReadResult>(std::move(failed));}requestProjection(true);}
+        else {
+            m_result=std::move(job->result);if(!m_result){TraceReadResult failed;failed.status=8;m_result=std::make_shared<const TraceReadResult>(std::move(failed));}
+            // 回放结束进入第二阶段：整理分配表（进度行未在运行时 setProgress 会被忽略）。
+            if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, poolProgressKey()))
+            {
+                strip->setProgress(poolStageProgress(1));
+            }
+            requestProjection(true);
+        }
         retirePoolValue(std::move(job));
     }
     if(m_projectionJob&&m_projectionJob->done.load(std::memory_order_acquire)) {
@@ -516,6 +561,14 @@ void PoolAllocationAnalysisWidget::pollJobs() {
     }
     if(!m_readJob&&!m_resolveJob&&(!m_projectionJob||m_projectionJob->done.load(std::memory_order_acquire))&&
         (!isVisible()||m_publishedVersion==m_projectionVersion) && !m_areaJob)m_poll->stop();
+    // 回放已结束且表格已发布（或没有结果可发布）：本次分析完成，进度行收起。
+    if (!m_readJob && (!m_result || m_publishedVersion == m_projectionVersion)) {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, poolProgressKey())) {
+            if (strip->isActive()) {
+                strip->finish();
+            }
+        }
+    }
     updateControls();updateSummary();
 }
 void PoolAllocationAnalysisWidget::requestProjection(bool rebuild) {

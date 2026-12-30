@@ -16,6 +16,8 @@
 #include "../UI/MainWindowNavigation.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/InlineProgressRun.h"
+#include "../UI/InlineProgressStrip.h"
 
 #include "../theme.h"
 #include "../UI/TableColumnAutoFit.h"
@@ -28,6 +30,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QHeaderView>
@@ -59,6 +62,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <atomic>
 #include <utility>
 #include <array>
 #include <cstdint>
@@ -107,6 +111,12 @@ namespace
     constexpr int kActionColumnWidth = 82;
     constexpr int kDefaultRowHeight = 30;
     constexpr int kFilterDebounceMs = 200;
+    // kStateRefreshProgressSlot：“刷新可见状态”进度行的槽位标识，页面构造时创建，刷新时按槽位取回。
+    constexpr const char* kStateRefreshProgressSlot = "registry_optimization_state";
+    // kStateRefreshProgressOwner：状态刷新进度行的所有者标签。
+    const QString kStateRefreshProgressOwner = QStringLiteral("registry_optimization_state");
+    // kStateRefreshProgressIntervalMs：后台向 UI 投递进度的最小间隔，约 100ms 合并一次。
+    constexpr qint64 kStateRefreshProgressIntervalMs = 100;
 
     struct VisibleStateRefreshResult
     {
@@ -1167,6 +1177,9 @@ void RegistryOptimizationPage::initializeUi()
 
     rightLayout->addWidget(m_detailText, 1);
 
+    // 状态刷新进度行：位于结果区与底部状态文字之间，默认隐藏；“刷新可见状态”时复用同一行。
+    ks::ui::EnsureInlineProgressSlot(this, rootLayout, m_splitter, kStateRefreshProgressSlot);
+
     m_statusLabel = new QLabel(QStringLiteral("系统优化：等待加载 profiles JSON。"), this);
     m_statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     rootLayout->addWidget(m_statusLabel, 0);
@@ -1599,11 +1612,43 @@ void RegistryOptimizationPage::refreshVisibleStates()
     m_refreshStateButton->setEnabled(false);
 
     QPointer<RegistryOptimizationPage> guardThis(this);
-    std::thread([guardThis, generation, itemSnapshot, visibleRowsSnapshot]() {
+
+    // ===================== 状态刷新进度行 =====================
+    // rowTotal：本轮需要读取状态的可见行数，进度按“已读行/总行”显示。
+    const qint64 rowTotal = visibleRowsSnapshot.size();
+    // cancelFlag：本轮取消标记；后台每读完一行检查一次，置位后不再读取剩余行。
+    const auto cancelFlag = std::make_shared<std::atomic_bool>(false);
+    // strip / progressRun：进度行弱引用与本轮轮次号，旧轮次的迟到进度据此丢弃。
+    const QPointer<ks::ui::InlineProgressStrip> strip(
+        ks::ui::FindInlineProgressSlot(this, kStateRefreshProgressSlot));
+    const quint64 progressRun = ks::ui::BeginInlineProgressRun(strip.data(), kStateRefreshProgressOwner,
+        QStringLiteral("正在读取优化项状态"), rowTotal);
+    if (!strip.isNull() && progressRun != 0)
+    {
+        // 取消：停止读取剩余行并丢弃本轮结果，表格保持刷新前的状态。
+        strip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止刷新，已显示的状态保持不变")));
+        strip->setCancelHandler([guardThis, cancelFlag]() {
+            cancelFlag->store(true);
+            if (guardThis == nullptr) return;
+            guardThis->cancelStateRefresh();
+            guardThis->updateStatusText(QStringLiteral("系统优化：已停止刷新状态。"));
+        });
+    }
+
+    std::thread([guardThis, generation, itemSnapshot, visibleRowsSnapshot, cancelFlag, strip, progressRun, rowTotal]() {
         QVector<VisibleStateRefreshResult> results;
         results.reserve(visibleRowsSnapshot.size());
+        // progressClock / lastPostedMs：节流计时，约每 100ms 才向 UI 线程投递一次进度。
+        QElapsedTimer progressClock;
+        progressClock.start();
+        qint64 lastPostedMs = -kStateRefreshProgressIntervalMs;
         for (int tableRow = 0; tableRow < visibleRowsSnapshot.size(); ++tableRow)
         {
+            // 用户已取消：结果会被丢弃，直接结束后台读取。
+            if (cancelFlag->load())
+            {
+                return;
+            }
             const VisibleRow& rowRef = visibleRowsSnapshot.at(tableRow);
             VisibleStateRefreshResult result;
             result.tableRow = tableRow;
@@ -1628,9 +1673,26 @@ void RegistryOptimizationPage::refreshVisibleStates()
                 }
             }
             results.push_back(std::move(result));
+
+            // 节流投递进度：只携带数值与弱引用，回到 UI 线程后再核对代次与轮次。
+            const qint64 nowMs = progressClock.elapsed();
+            if (nowMs - lastPostedMs >= kStateRefreshProgressIntervalMs)
+            {
+                lastPostedMs = nowMs;
+                const qint64 doneRows = static_cast<qint64>(tableRow) + 1;
+                QMetaObject::invokeMethod(qApp, [guardThis, generation, strip, progressRun, doneRows, rowTotal]() {
+                    if (guardThis == nullptr || guardThis->m_stateRefreshGeneration != generation) return;
+                    if (!strip.isNull() && ks::ui::IsInlineProgressRunCurrent(strip.data(), progressRun))
+                    {
+                        strip->setProgress(doneRows, rowTotal);
+                    }
+                }, Qt::QueuedConnection);
+            }
         }
 
-        QMetaObject::invokeMethod(qApp, [guardThis, generation, results = std::move(results)]() {
+        QMetaObject::invokeMethod(qApp, [guardThis, generation, strip, progressRun, results = std::move(results)]() {
+            // 先结束本轮进度行；轮次已被新刷新取代时该调用不生效。
+            if (!strip.isNull()) ks::ui::FinishInlineProgressRun(strip.data(), progressRun);
             if (guardThis == nullptr || guardThis->m_stateRefreshGeneration != generation) return;
 
             guardThis->m_stateRefreshInProgress = false;
@@ -1671,6 +1733,9 @@ void RegistryOptimizationPage::cancelStateRefresh()
     ++m_stateRefreshGeneration;
     m_stateRefreshInProgress = false;
     if (m_refreshStateButton != nullptr) m_refreshStateButton->setEnabled(true);
+    // 刷新被取消（用户取消、重新加载配置或重建列表）时同步收起状态刷新进度行。
+    ks::ui::FinishInlineProgressOwner(ks::ui::FindInlineProgressSlot(this, kStateRefreshProgressSlot),
+        kStateRefreshProgressOwner);
 }
 
 void RegistryOptimizationPage::refreshVisibleRowState(const int tableRow)

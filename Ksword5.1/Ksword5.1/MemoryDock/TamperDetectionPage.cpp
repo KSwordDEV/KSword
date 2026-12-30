@@ -1,26 +1,24 @@
 #include "../UI/StructuredFieldView.h"
 #include "TamperDetectionPage.h"
+#include "TamperDetectionScan.h"
 #include "MemoryDock.ReadOnlyModels.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
-#include "../UI/FlowLayout.h"
-#include "../UI/CodeEditorWidget.h"
+#include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"
+#include "../UI/NumericValueEdit.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../Internationalization/LanguageManager.h"
 
-#include "../ArkDriverClient/ArkDriverClient.h"
-#include "../UI/AdaptivePageScroll.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../theme.h"
-#include "../../../shared/evidence/NumericTextParse.h"
-#include "../../../shared/evidence/PeImageMap.h"
-
-#include <QFile>
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QGridLayout>
+#include <QCoreApplication>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -30,6 +28,7 @@
 #include <QRunnable>
 #include <QShowEvent>
 #include <QHideEvent>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTableWidgetItem>
@@ -42,9 +41,11 @@
 
 // ============================================================
 // TamperDetectionPage.cpp
-// 作用：采集多条读取路径的字节、交给 shared/evidence 的判定层、展示结论。
-// 本文件不含任何判定逻辑——判定错了不会报错、只会安静地说"干净"，所以那部分
-// 必须待在能被离线穷举测试覆盖的地方。
+// 作用：篡改检测页的界面与结果展示。
+// - 参数页使用共享 ParameterWorkspace：检查范围、活体读取路径、静态参考三个分区，
+//   低频的原理说明放在可折叠分区；执行按钮与进度行固定在动作栏；
+// - 采集逻辑在 TamperDetectionScan.cpp，判定逻辑在 shared/evidence，本文件不下结论；
+// - 判定错了不会报错、只会安静地说"干净"，所以那部分必须待在能被离线穷举测试覆盖的地方。
 // ============================================================
 
 using namespace Ksword::Evidence;
@@ -53,303 +54,18 @@ namespace ksword::memory_dock
 {
     namespace
     {
-        // 逐页比对。粒度取一页：DDMA 一次传输就是一页，用更小的粒度只会让磁盘
-        // 往返次数成倍增加而不增加任何判据。
-        constexpr std::uint64_t kPageBytes = 4096ULL;
-
         // 扫描上限的缺省值。DDMA 每页要做"备份扇区→写→读→还原"四次磁盘往返，
         // 页数乘轮数直接决定耗时，所以必须有一个保守的缺省值和一个显式上限，
         // 而不是让用户一不小心提交一个跑十分钟的请求。
         constexpr int kDefaultMaxPages = 64;
         constexpr int kHardMaxPages = 1024;
 
-        // ScanOutcome：工作线程的产出。
-        struct ScanOutcome
-        {
-            std::vector<TamperPageResult> results;
-            QString abortReason;   // 非空表示整轮没跑完，原因要如实带回界面。
-        };
-
-        // collectOnePage：对一页做一轮采样。
-        //
-        // 物理地址由调用方翻译好再传进来，且**只翻译一次**：R0 物理读与 DDMA 读
-        // 必须落在同一个物理页上。若在这里各自翻译，两次翻译之间的任何变化都会
-        // 被算成内容差异——那是个凭空的读数，而且恰好长得像我们要找的东西。
-        TamperRound collectOneRound(
-            const TamperScanRequest& request,
-            const ksword::ark::DriverClient& client,
-            const Ksword::Evidence::PeImageMap& diskImageMap,
-            const std::uint64_t virtualAddress,
-            const std::uint64_t physicalAddress,
-            const bool physicalValid)
-        {
-            TamperRound round;
-
-            const auto pushSample = [&round](
-                const TamperReadPath path,
-                const ksword::memory_backend::AccessOutcome& outcome)
-            {
-                TamperViewSample sample;
-                sample.path = path;
-                if (outcome.ok)
-                {
-                    sample.status = TamperSampleStatus::Read;
-                    sample.bytes.assign(
-                        reinterpret_cast<const std::uint8_t*>(outcome.data.constData()),
-                        reinterpret_cast<const std::uint8_t*>(outcome.data.constData())
-                            + outcome.data.size());
-                }
-                else
-                {
-                    sample.status = TamperSampleStatus::Failed;
-                    sample.failureText = outcome.failureText.toStdString();
-                }
-                round.views.push_back(std::move(sample));
-            };
-
-            const auto pushUnavailable = [&round](
-                const TamperReadPath path, const QString& reason)
-            {
-                TamperViewSample sample;
-                sample.path = path;
-                sample.status = TamperSampleStatus::Unavailable;
-                sample.failureText = reason.toStdString();
-                round.views.push_back(std::move(sample));
-            };
-
-            if (request.useUserMode)
-            {
-                pushSample(
-                    TamperReadPath::UserModeVirtual,
-                    ksword::memory_backend::readVirtual(
-                        ksword::memory_backend::MemoryAccessBackend::UserMode,
-                        request.ddmaSession,
-                        request.processId,
-                        virtualAddress,
-                        kPageBytes));
-            }
-            if (request.useKernelVirtual)
-            {
-                pushSample(
-                    TamperReadPath::KernelVirtual,
-                    ksword::memory_backend::readVirtual(
-                        ksword::memory_backend::MemoryAccessBackend::StandardDriver,
-                        request.ddmaSession,
-                        request.processId,
-                        virtualAddress,
-                        kPageBytes));
-            }
-            if (request.useKernelPhysical)
-            {
-                if (!physicalValid)
-                {
-                    pushUnavailable(
-                        TamperReadPath::KernelPhysical,
-                        QStringLiteral("该页的虚拟地址翻译不出物理地址"));
-                }
-                else
-                {
-                    pushSample(
-                        TamperReadPath::KernelPhysical,
-                        ksword::memory_backend::readPhysical(
-                            ksword::memory_backend::MemoryAccessBackend::StandardDriver,
-                            request.ddmaSession,
-                            physicalAddress,
-                            kPageBytes));
-                }
-            }
-            // HVM 走虚拟地址而不是物理地址：它的独立性来自"不调内存管理器例程"，
-            // 那条性质在虚拟地址读上才成立且才有对比意义——与 R0 虚拟读比对，分歧
-            // 说明 MmCopyVirtualMemory 被挂了钩。
-            if (request.useHvm)
-            {
-                pushSample(
-                    TamperReadPath::HvmPrivateWindow,
-                    ksword::memory_backend::readVirtual(
-                        ksword::memory_backend::MemoryAccessBackend::Hvm,
-                        request.ddmaSession,
-                        request.processId,
-                        virtualAddress,
-                        kPageBytes));
-            }
-            if (request.useDma)
-            {
-                if (!physicalValid)
-                {
-                    pushUnavailable(
-                        TamperReadPath::DmaPhysical,
-                        QStringLiteral("该页的虚拟地址翻译不出物理地址"));
-                }
-                else
-                {
-                    pushSample(
-                        TamperReadPath::DmaPhysical,
-                        ksword::memory_backend::readPhysical(
-                            ksword::memory_backend::MemoryAccessBackend::Ddma,
-                            request.ddmaSession,
-                            physicalAddress,
-                            kPageBytes));
-                }
-            }
-
-            // 节对象干净页：内存管理器自己持有的那份"这个映像本来该是什么样"，
-            // 与磁盘文件是两个**互相独立**的来源。文件被一起改掉时它还在，
-            // 所以两条静态参考都留着，不用其中一条顶替另一条。
-            if (request.useImageSection)
-            {
-                TamperViewSample sample;
-                sample.path = TamperReadPath::ImageSectionClean;
-                const ksword::ark::ImageSectionPagesResult sectionResult =
-                    client.readImageSectionPages(
-                        request.processId,
-                        virtualAddress,
-                        virtualAddress + kPageBytes,
-                        0ULL,
-                        1UL,
-                        KSWORD_ARK_INJECTION_SECTION_FLAG_INCLUDE_BYTES);
-                if (!sectionResult.io.ok)
-                {
-                    sample.status = TamperSampleStatus::Failed;
-                    sample.failureText = sectionResult.io.message;
-                }
-                else if (sectionResult.entries.empty()
-                    || !sectionResult.entries.front().valid()
-                    || !sectionResult.entries.front().bytesPresent()
-                    || sectionResult.pageBytes.size() < kPageBytes)
-                {
-                    // 原型 PTE 不在架构有效形式上（transition / pagefile 编码）时驱动
-                    // 只报"未驻留"而不去解码，也不会把页读进来。那是覆盖缺口，
-                    // 不是"这一页和参考一致"。
-                    sample.status = TamperSampleStatus::OutOfCoverage;
-                    sample.failureText = "节对象未给出该页的干净字节（原型 PTE 未驻留或不可解码）";
-                }
-                else
-                {
-                    sample.status = TamperSampleStatus::Read;
-                    sample.bytes.assign(
-                        sectionResult.pageBytes.begin(),
-                        sectionResult.pageBytes.begin() + static_cast<std::ptrdiff_t>(kPageBytes));
-                }
-                round.views.push_back(std::move(sample));
-            }
-
-            // 磁盘映像：按**当前加载基址**归一化之后再取。同一份文件在不同基址上
-            // 的字节并不相同（重定位），拿文件原样去比，每一次正常加载都会被报成
-            // 一大片差异。归一化、零填充区与不可比较区的判定全部复用 PeImageMap，
-            // 本文件不自己解析 PE。
-            if (request.useOnDiskImage)
-            {
-                TamperViewSample sample;
-                sample.path = TamperReadPath::OnDiskImage;
-                if (!diskImageMap.valid())
-                {
-                    sample.status = TamperSampleStatus::Unavailable;
-                    sample.failureText = std::string("磁盘映像不可用：")
-                        + Ksword::Evidence::PeParseStatusName(diskImageMap.status);
-                }
-                else if (virtualAddress < request.moduleBaseAddress)
-                {
-                    sample.status = TamperSampleStatus::OutOfCoverage;
-                    sample.failureText = "该页在模块基址之前，不属于这个映像";
-                }
-                else
-                {
-                    const std::uint64_t rva64 = virtualAddress - request.moduleBaseAddress;
-                    std::vector<std::uint8_t> normalized;
-                    if (rva64 > 0xFFFFFFFFULL
-                        || !Ksword::Evidence::ReadNormalizedBytes(
-                            diskImageMap,
-                            static_cast<std::uint32_t>(rva64),
-                            static_cast<std::uint32_t>(kPageBytes),
-                            normalized))
-                    {
-                        // ReadNormalizedBytes 返回 false 的含义是"这段没有文件字节
-                        // 支撑，或落在不可比较范围里"——零填充区、节间隙、畸形节、
-                        // 不支持的重定位都在此列。它**不是**"没有差异"。
-                        sample.status = TamperSampleStatus::OutOfCoverage;
-                        sample.failureText = "该页在磁盘映像里没有可比较的字节支撑（零填充区、节间隙或不可归一化范围）";
-                    }
-                    else
-                    {
-                        sample.status = TamperSampleStatus::Read;
-                        sample.bytes = std::move(normalized);
-                    }
-                }
-                round.views.push_back(std::move(sample));
-            }
-            return round;
-        }
-
-        // runScan：在工作线程里跑完整轮扫描。不触碰任何 Qt 控件。
-        ScanOutcome runScan(const TamperScanRequest& request)
-        {
-            ScanOutcome outcome;
-            const ksword::ark::DriverClient client;
-
-            // 磁盘映像**整轮只解析一次**：它是静态的，每页重读一次文件只会让一次
-            // 扫描多出成百上千次磁盘 I/O，而且中途文件被替换还会让前后几页的参考
-            // 不是同一份。解析放在工作线程里，主线程不受影响。
-            Ksword::Evidence::PeImageMap diskImageMap;
-            if (request.useOnDiskImage)
-            {
-                QFile imageFile(request.moduleFilePath);
-                if (!imageFile.open(QIODevice::ReadOnly))
-                {
-                    outcome.abortReason = QStringLiteral("打不开模块文件 %1：%2")
-                        .arg(request.moduleFilePath)
-                        .arg(imageFile.errorString());
-                }
-                else
-                {
-                    const QByteArray fileBytes = imageFile.readAll();
-                    diskImageMap = Ksword::Evidence::BuildPeImageMap(
-                        reinterpret_cast<const std::uint8_t*>(fileBytes.constData()),
-                        static_cast<std::size_t>(fileBytes.size()),
-                        request.moduleBaseAddress);
-                }
-            }
-
-            for (std::uint64_t pageIndex = 0; pageIndex < request.pageCount; ++pageIndex)
-            {
-                TamperPageResult pageResult;
-                pageResult.virtualAddress = request.startAddress + pageIndex * kPageBytes;
-
-                // 翻译一次，本页的两条物理读共用。
-                const ksword::ark::VirtualAddressTranslateResult translation =
-                    client.translateVirtualAddress(
-                        request.processId, pageResult.virtualAddress, 0UL);
-                if (translation.io.ok && translation.resolved)
-                {
-                    pageResult.physicalAddress = translation.physicalAddress;
-                    pageResult.physicalAddressValid = true;
-                }
-                else
-                {
-                    pageResult.translateFailureText = translation.io.ok
-                        ? QStringLiteral("驱动未返回物理地址，该页可能未驻留")
-                        : QString::fromStdString(translation.io.message);
-                }
-
-                std::vector<TamperRound> rounds;
-                rounds.reserve(static_cast<std::size_t>(request.roundCount));
-                for (int round = 0; round < request.roundCount; ++round)
-                {
-                    rounds.push_back(collectOneRound(
-                        request,
-                        client,
-                        diskImageMap,
-                        pageResult.virtualAddress,
-                        pageResult.physicalAddress,
-                        pageResult.physicalAddressValid));
-                }
-                pageResult.finding = AnalyzeTamperRounds(rounds);
-                outcome.results.push_back(std::move(pageResult));
-            }
-            return outcome;
-        }
+        // kProgressPollIntervalMs：扫描进行中读取已完成页数的间隔，约 100ms 一次即可。
+        constexpr int kProgressPollIntervalMs = 100;
 
         // verdictColorHex：结论的语义色。无法判定用警告色而不是中性色——
         // 它和"没问题"必须在一眼之内区分开，那正是这一整页最容易被读错的地方。
+        // 传入：verdict 为判定层给出的结论；传出：#RRGGBB 颜色串（用于 QColor 构造）。
         QString verdictColorHex(const TamperVerdict verdict)
         {
             switch (verdict)
@@ -367,6 +83,26 @@ namespace ksword::memory_dock
             }
             return KswordTheme::WarningHex();
         }
+
+        // createSection 作用：创建一个参数分区（分组 + 说明 + 字段表单）。
+        // 传入：parent 为分组父控件；title 为分区标题中文源文；description 为分区说明中文源文；
+        //       formOut 返回分区内的字段表单。
+        // 传出：已登记参数分区样式的分组。
+        QGroupBox* createSection(QWidget* parent, const QString& title, const QString& description,
+            ks::ui::ParameterForm** formOut)
+        {
+            auto* group = new QGroupBox(title, parent);
+            auto* layout = new QVBoxLayout(group);
+            ks::ui::StyleParameterSection(group);
+            ks::ui::SetParameterSectionDescription(group, description);
+            auto* form = new ks::ui::ParameterForm(group);
+            layout->addWidget(form);
+            if (formOut != nullptr)
+            {
+                *formOut = form;
+            }
+            return group;
+        }
     }
 
     TamperDetectionPage::TamperDetectionPage(QWidget* const parent)
@@ -378,7 +114,18 @@ namespace ksword::memory_dock
         invalidateHvmAvailability();
     }
 
-    TamperDetectionPage::~TamperDetectionPage() = default;
+    TamperDetectionPage::~TamperDetectionPage()
+    {
+        // 页面销毁时让在途扫描尽快在页与页之间停下，结果回投会因页面已不在而被丢弃。
+        if (m_scanControl)
+        {
+            m_scanControl->cancelRequested.store(true);
+        }
+        if (m_progressStrip != nullptr)
+        {
+            m_progressStrip->finish();
+        }
+    }
 
     void TamperDetectionPage::showEvent(QShowEvent* event)
     {
@@ -399,27 +146,15 @@ namespace ksword::memory_dock
         if (isVisible()) requestHvmAvailability();
     }
 
-    void TamperDetectionPage::buildUi()
+    QGroupBox* TamperDetectionPage::buildTargetSection()
     {
-        // 页面自带内部滚动壳：七个读取路径复选框排成一行时最小宽度接近一千像素，
-        // 窄 Dock 下在页内横向/纵向滚动，不再把整个内存 Dock 撑宽或撑高。
-        // 根布局建在壳的内容容器上。
-        QVBoxLayout* rootLayout = new QVBoxLayout(ks::ui::EnablePageInnerScroll(this));
-        rootLayout->setContentsMargins(8, 8, 8, 8);
-        rootLayout->setSpacing(8);
+        // 检查范围分区：扫描目标、自定义起始地址、页数上限与采样轮数。
+        ks::ui::ParameterForm* form = nullptr;
+        QGroupBox* group = createSection(this, QStringLiteral("检查范围"),
+            QStringLiteral("选择要逐页检查的模块或地址范围"), &form);
 
-        QLabel* introLabel = new QLabel(this);
-        introLabel->setWordWrap(true);
-        introLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        introLabel->setText(QStringLiteral("对同一段内存同时走多条相互独立的读取路径，逐页互比。R3 / R0 虚拟 / R0 物理都经过 CPU 的地址翻译，会被 SLAT / EPT 一起影响；DDMA 走磁盘控制器的总线主控 DMA，不经过 CPU 页表。CPU 侧与 DMA 侧对同一物理页给出不同答案，就是内存被重定向的直接证据——这类隐藏用“内存 vs 磁盘映像”的比对抓不到，因为影子页里放的正是磁盘上那份原始字节。"));
-        rootLayout->addWidget(introLabel);
-
-        QGridLayout* formLayout = new QGridLayout();
-        formLayout->setHorizontalSpacing(8);
-        formLayout->setVerticalSpacing(6);
-
-        formLayout->addWidget(new QLabel(QStringLiteral("扫描目标"), this), 0, 0);
-        m_targetCombo = new QComboBox(this);
+        // 扫描目标：模块候选由 MemoryDock 同步，第 0 项固定为“自定义范围”。
+        m_targetCombo = new QComboBox(form);
         m_candidateModel = new ks::memory_detail::CoreListModel(m_targetCombo);
         m_targetCombo->setProperty("ks_i18n_preserve_model_data", true);
         m_targetCombo->setModel(m_candidateModel);
@@ -432,78 +167,142 @@ namespace ksword::memory_dock
         m_targetCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         m_targetCombo->setMinimumContentsLength(12);
         m_targetCombo->setToolTip(QStringLiteral("选择要检查的模块，或选“自定义范围”后在右侧填写起始地址。"));
-        formLayout->addWidget(m_targetCombo, 0, 1);
+        form->addField(QStringLiteral("扫描目标"), m_targetCombo,
+            QStringLiteral("选模块按模块大小扫描，自定义范围从起始地址开始"));
 
-        m_rangeStartEdit = new QLineEdit(this);
-        ks::ui::StyleStandaloneInput(m_rangeStartEdit); // 地址不是搜索框，保留其解析和校验行为。
-        m_rangeStartEdit->setPlaceholderText(QStringLiteral("起始地址，默认十六进制"));
-        m_rangeStartEdit->setClearButtonEnabled(true);
-        formLayout->addWidget(m_rangeStartEdit, 0, 2);
+        // 起始地址：地址输入默认十六进制，0x 前缀同样按十六进制；只在自定义范围时显示。
+        auto* rangeEdit = new ks::ui::NumericValueEdit(form, 16);
+        rangeEdit->setClearButtonEnabled(true);
+        m_rangeStartEdit = rangeEdit;
+        m_rangeStartRow = form->addField(QStringLiteral("起始地址"), m_rangeStartEdit,
+            QStringLiteral("会向下对齐到 4 KB 页边界"));
 
-        formLayout->addWidget(new QLabel(QStringLiteral("最多扫描页数"), this), 0, 3);
-        m_maxPageSpin = new QSpinBox(this);
+        // 最多扫描页数：保守缺省值 + 显式上限，避免一次提交跑十分钟。
+        m_maxPageSpin = new QSpinBox(form);
         ks::ui::StyleStandaloneInput(m_maxPageSpin);
         m_maxPageSpin->setRange(1, kHardMaxPages);
         m_maxPageSpin->setValue(kDefaultMaxPages);
         m_maxPageSpin->setToolTip(QStringLiteral("DDMA 每页要做四次磁盘往返（备份扇区→写→读→还原），页数乘轮数直接决定耗时。先用小范围定位，再扩大。"));
-        formLayout->addWidget(m_maxPageSpin, 0, 4);
+        form->addField(QStringLiteral("最多扫描页数"), m_maxPageSpin,
+            QStringLiteral("页数乘轮数决定耗时，先用小范围定位"));
 
-        formLayout->addWidget(new QLabel(QStringLiteral("采样轮数"), this), 1, 0);
-        m_roundSpin = new QSpinBox(this);
+        // 采样轮数：最少两轮，只有每一轮都不一致才升为结论。
+        m_roundSpin = new QSpinBox(form);
         ks::ui::StyleStandaloneInput(m_roundSpin);
         m_roundSpin->setRange(2, 10);
         m_roundSpin->setValue(3);
         m_roundSpin->setToolTip(QStringLiteral("一轮无法把篡改和采样窗口内的正常写入分开，所以最少两轮。只有每一轮都不一致才会升为结论。"));
-        formLayout->addWidget(m_roundSpin, 1, 1);
+        form->addField(QStringLiteral("采样轮数"), m_roundSpin,
+            QStringLiteral("每一轮都不一致才判为篡改，最少两轮"));
+        form->setMaximumFieldWidth(420);
+        return group;
+    }
 
-        // 七种检查通道在窄窗自动换行，原复选框身份和默认值保持不变。
-        auto* pathLayout = new ks::ui::FlowLayout(nullptr, 0, 10, 6);
-        m_useUserModeCheck = new QCheckBox(QStringLiteral("R3 用户态读"), this);
-        m_useKernelVirtualCheck = new QCheckBox(QStringLiteral("R0 虚拟地址读"), this);
-        m_useKernelPhysicalCheck = new QCheckBox(QStringLiteral("R0 物理地址读"), this);
-        m_useHvmCheck = new QCheckBox(QStringLiteral("HVM 私有页表窗口"), this);
-        m_useDmaCheck = new QCheckBox(QStringLiteral("DDMA 物理读"), this);
+    QGroupBox* TamperDetectionPage::buildLivePathSection()
+    {
+        // 活体读取路径分区：五条反映内存现状的读取路径，每条一行并带说明，窄窗不会横向溢出。
+        ks::ui::ParameterForm* form = nullptr;
+        QGroupBox* group = createSection(this, QStringLiteral("活体读取路径"),
+            QStringLiteral("至少勾选两条路径，逐页互比字节"), &form);
+
+        // 复选框身份与默认值保持原样：五条活体路径默认全部勾选。
+        m_useUserModeCheck = new QCheckBox(QStringLiteral("R3 用户态读"), form);
+        m_useKernelVirtualCheck = new QCheckBox(QStringLiteral("R0 虚拟地址读"), form);
+        m_useKernelPhysicalCheck = new QCheckBox(QStringLiteral("R0 物理地址读"), form);
+        m_useHvmCheck = new QCheckBox(QStringLiteral("HVM 私有页表窗口"), form);
+        m_useDmaCheck = new QCheckBox(QStringLiteral("DDMA 物理读"), form);
         m_useUserModeCheck->setChecked(true);
         m_useKernelVirtualCheck->setChecked(true);
         m_useKernelPhysicalCheck->setChecked(true);
         m_useHvmCheck->setChecked(true);
         m_useDmaCheck->setChecked(true);
         m_useDmaCheck->setToolTip(QStringLiteral("唯一一条不经过 CPU 页表的路径。去掉它之后，剩下的几条会被同一个隐藏者一起骗过，这一页就只能抓到普通补丁了。"));
-        m_useImageSectionCheck = new QCheckBox(QStringLiteral("节对象干净页"), this);
-        m_useOnDiskImageCheck = new QCheckBox(QStringLiteral("磁盘映像"), this);
+
+        // 每条路径一行：说明写清这条路径的独立性来自哪里。
+        form->addWideField(m_useUserModeCheck, QStringLiteral("经进程句柄读取，受 CPU 页表影响"));
+        form->addWideField(m_useKernelVirtualCheck, QStringLiteral("驱动按虚拟地址读取，受 CPU 页表影响"));
+        form->addWideField(m_useKernelPhysicalCheck, QStringLiteral("驱动读取同一物理页，受 SLAT / EPT 影响"));
+        form->addWideField(m_useHvmCheck, QStringLiteral("不调用内存管理器例程，与 R0 分歧说明被挂钩"));
+        form->addWideField(m_useDmaCheck, QStringLiteral("唯一不经过 CPU 页表的路径，能判定重定向"));
+
+        // DDMA 通道状态：说明少了 DDMA 会少掉哪一类结论，颜色随可用性切换。
+        m_channelHintLabel = new QLabel(form);
+        m_channelHintLabel->setWordWrap(true);
+        m_channelHintLabel->setMinimumWidth(0);
+        form->addWideField(m_channelHintLabel);
+        return group;
+    }
+
+    QGroupBox* TamperDetectionPage::buildReferenceSection()
+    {
+        // 静态参考分区：两条不反映内存现状、只回答“本来该是什么样”的来源。
+        ks::ui::ParameterForm* form = nullptr;
+        QGroupBox* group = createSection(this, QStringLiteral("静态参考"),
+            QStringLiteral("这一页本来该是什么样，用来对照内存现状"), &form);
+
+        m_useImageSectionCheck = new QCheckBox(QStringLiteral("节对象干净页"), form);
+        m_useOnDiskImageCheck = new QCheckBox(QStringLiteral("磁盘映像"), form);
         m_useImageSectionCheck->setToolTip(QStringLiteral("内存管理器自己持有的那份“这个映像本来该是什么样”，与磁盘文件是两个互相独立的来源：文件被一起改掉时它还在。仅对已映射的映像页有效。"));
         m_useOnDiskImageCheck->setToolTip(QStringLiteral("模块文件按当前加载基址归一化后的字节。只有选中具体模块时可用（自定义范围没有对应的文件与基址）。零填充区、节间隙和不可归一化的范围会如实报成“不覆盖”，不会补 00 参与比较。"));
-        pathLayout->addWidget(m_useUserModeCheck);
-        pathLayout->addWidget(m_useKernelVirtualCheck);
-        pathLayout->addWidget(m_useKernelPhysicalCheck);
-        pathLayout->addWidget(m_useHvmCheck);
-        pathLayout->addWidget(m_useDmaCheck);
-        pathLayout->addWidget(m_useImageSectionCheck);
-        pathLayout->addWidget(m_useOnDiskImageCheck);
-        formLayout->addLayout(pathLayout, 1, 2, 1, 3);
+        form->addWideField(m_useImageSectionCheck, QStringLiteral("内存管理器保存的原始映像页，仅映像页有效"));
+        // 磁盘映像需要模块文件与加载基址，只在选中具体模块时显示。
+        m_onDiskImageRow = form->addWideField(m_useOnDiskImageCheck, QStringLiteral("按加载基址归一化的模块文件字节"));
+        return group;
+    }
 
-        rootLayout->addLayout(formLayout);
+    QGroupBox* TamperDetectionPage::buildPrincipleSection()
+    {
+        // 检查原理分区：长说明默认折叠，需要时展开阅读，不挤占常用参数。
+        auto* group = new QGroupBox(QStringLiteral("检查原理"), this);
+        auto* layout = new QVBoxLayout(group);
+        QLabel* introLabel = new QLabel(group);
+        introLabel->setWordWrap(true);
+        introLabel->setMinimumWidth(0);
+        introLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        introLabel->setText(QStringLiteral("对同一段内存同时走多条相互独立的读取路径，逐页互比。R3 / R0 虚拟 / R0 物理都经过 CPU 的地址翻译，会被 SLAT / EPT 一起影响；DDMA 走磁盘控制器的总线主控 DMA，不经过 CPU 页表。CPU 侧与 DMA 侧对同一物理页给出不同答案，就是内存被重定向的直接证据——这类隐藏用“内存 vs 磁盘映像”的比对抓不到，因为影子页里放的正是磁盘上那份原始字节。"));
+        ks::ui::StyleParameterSecondaryText(introLabel);
+        layout->addWidget(introLabel);
+        return group;
+    }
 
-        QHBoxLayout* actionLayout = new QHBoxLayout();
-        actionLayout->setContentsMargins(0, 0, 0, 0);
-        actionLayout->setSpacing(8);
+    void TamperDetectionPage::buildUi()
+    {
+        // 根布局：四边 6px 与内存 Dock 其它参数页一致；参数与结果由工作区各自滚动，
+        // 不再套整页滚动壳，也不会因为复选框排成一行而横向撑宽。
+        auto* rootLayout = new QVBoxLayout(this);
+        rootLayout->setContentsMargins(6, 6, 6, 6);
+        rootLayout->setSpacing(6);
+        m_workspace = new ks::ui::ParameterWorkspace(this, 460);
+        m_workspace->useWideParameterLayout(50);
+        rootLayout->addWidget(m_workspace, 1);
+
+        // 参数分区：先全部加入原布局，再交给共享两列排布。
+        QGroupBox* targetGroup = buildTargetSection();
+        QGroupBox* livePathGroup = buildLivePathSection();
+        QGroupBox* referenceGroup = buildReferenceSection();
+        m_workspace->parameters()->addWidget(targetGroup);
+        m_workspace->parameters()->addWidget(livePathGroup);
+        m_workspace->parameters()->addWidget(referenceGroup);
+        QGroupBox* principleGroup = buildPrincipleSection();
+        m_workspace->parameters()->addWidget(ks::ui::FoldParameterSection(principleGroup));
+
+        // 动作栏：执行按钮固定在参数栏底部，进度行紧跟其后并占据剩余宽度。
         m_runButton = new QPushButton(QStringLiteral("开始交叉检查"), this);
         ks::ui::ApplyFlatButtonTheme(m_runButton, ks::ui::FlatButtonTone::Accent,
             ks::ui::FlatButtonAppearance::Solid);
-        actionLayout->addWidget(m_runButton);
-        m_channelHintLabel = new QLabel(this);
-        m_channelHintLabel->setWordWrap(true);
-        actionLayout->addWidget(m_channelHintLabel, 1);
-        ks::ui::NormalizeToolbarRow(actionLayout);
-        rootLayout->addLayout(actionLayout);
+        m_progressStrip = new ks::ui::InlineProgressStrip(this);
+        m_progressStrip->setCancelHandler([this]() { requestScanCancel(); });
+        m_workspace->actions()->addWidget(m_runButton);
+        m_workspace->actions()->addWidget(m_progressStrip, 1);
+        m_workspace->actions()->addStretch(0);
 
+        // 结果区：汇总状态 + 结果表 + 逐页明细。
         m_statusLabel = new QLabel(QStringLiteral("尚未执行。"), this);
         m_statusLabel->setWordWrap(true);
         m_statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        rootLayout->addWidget(m_statusLabel);
+        m_workspace->results()->addWidget(m_statusLabel);
 
         QSplitter* splitter = new QSplitter(Qt::Vertical, this);
-
         m_resultTable = new ks::ui::VisibleTableWidget(splitter);
         // 独立篡改结论需保留证据快照，不能按参数选择器隐藏。
         ks::ui::SetTableActionBarMode(m_resultTable, ks::ui::TableActionBarMode::Full);
@@ -522,14 +321,24 @@ namespace ksword::memory_dock
         m_resultTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
         splitter->addWidget(m_resultTable);
 
+        // 逐页明细：选中结果行后展示每条路径的状态与逐对分歧。
         m_detailText = new ks::ui::StructuredFieldView(splitter);
-
         m_detailText->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("选中上方任意一行查看该页每条路径的状态与逐对分歧。")));
         splitter->addWidget(m_detailText);
-
         splitter->setStretchFactor(0, 3);
         splitter->setStretchFactor(1, 2);
-        rootLayout->addWidget(splitter, 1);
+        m_workspace->results()->addWidget(splitter, 1);
+
+        // 首次执行前结果区显示下一步说明；两列分区在宽窗并排、窄窗按原顺序单列。
+        m_workspace->setResultsPlaceholder(QStringLiteral("附加进程并选好范围后，点击开始交叉检查"));
+        ks::ui::ArrangeParameterColumns(m_workspace->parameters(),
+            { targetGroup, referenceGroup }, { livePathGroup }, 280);
+        m_workspace->finish();
+
+        // 进度轮询计时器：只在扫描进行中运行。
+        m_progressTimer = new QTimer(this);
+        m_progressTimer->setInterval(kProgressPollIntervalMs);
+        connect(m_progressTimer, &QTimer::timeout, this, [this]() { pollScanProgress(); });
     }
 
     void TamperDetectionPage::wireSignals()
@@ -547,6 +356,14 @@ namespace ksword::memory_dock
         connect(m_useDmaCheck, &QCheckBox::toggled, this, pathToggled);
         connect(m_useImageSectionCheck, &QCheckBox::toggled, this, pathToggled);
         connect(m_useOnDiskImageCheck, &QCheckBox::toggled, this, pathToggled);
+        // 用户改动起始地址后，用输入框自身的校验结果替换点击执行时写入的提示。
+        connect(m_rangeStartEdit, &QLineEdit::textChanged, this, [this](const QString&) {
+            const auto* rangeEdit = qobject_cast<const ks::ui::NumericValueEdit*>(m_rangeStartEdit);
+            if (rangeEdit != nullptr && m_rangeStartRow != nullptr)
+            {
+                m_rangeStartRow->setValidationMessage(rangeEdit->validationMessage());
+            }
+        });
     }
 
     void TamperDetectionPage::setAttachedProcess(
@@ -658,9 +475,9 @@ namespace ksword::memory_dock
 
     void TamperDetectionPage::updateRunButtonState()
     {
-        // 磁盘映像需要文件路径与加载基址，"自定义范围"两样都没有。这里直接置灰
-        // 并说明理由，而不是让它跑完之后报一堆"不覆盖"——那样用户会以为是
-        // 归一化出了问题。
+        // 磁盘映像需要文件路径与加载基址，"自定义范围"两样都没有。自定义范围时
+        // 直接隐藏这一行并取消勾选，而不是让它跑完之后报一堆"不覆盖"——那样用户
+        // 会以为是归一化出了问题。起始地址只对自定义范围有意义，选模块时隐藏。
         const int targetIndex = m_targetCombo->currentData().toInt();
         const bool moduleSelected =
             targetIndex >= 0 && targetIndex < static_cast<int>(m_moduleCandidates->entries.size());
@@ -669,7 +486,16 @@ namespace ksword::memory_dock
         {
             m_useOnDiskImageCheck->setChecked(false);
         }
+        if (m_onDiskImageRow != nullptr && m_onDiskImageRow->isVisible() != moduleSelected)
+        {
+            m_onDiskImageRow->setVisible(moduleSelected);
+        }
+        if (m_rangeStartRow != nullptr && m_rangeStartRow->isVisible() == moduleSelected)
+        {
+            m_rangeStartRow->setVisible(!moduleSelected);
+        }
 
+        // 统计实际会进入请求的路径数：被禁用的路径即使保留勾选偏好也不计入。
         int selectedPathCount = 0;
         selectedPathCount += m_useUserModeCheck->isChecked() ? 1 : 0;
         selectedPathCount += m_useKernelVirtualCheck->isChecked() ? 1 : 0;
@@ -680,6 +506,7 @@ namespace ksword::memory_dock
         selectedPathCount += (m_useOnDiskImageCheck->isEnabled()
             && m_useOnDiskImageCheck->isChecked()) ? 1 : 0;
 
+        // 执行按钮：需要已附加进程、至少两条路径且没有在途扫描。
         const bool ready = (m_attachedPid != 0) && (selectedPathCount >= 2) && !m_scanInFlight;
         m_runButton->setEnabled(ready);
         if (m_attachedPid == 0)
@@ -702,28 +529,53 @@ namespace ksword::memory_dock
         const int targetIndex = m_targetCombo->currentData().toInt();
         const std::uint64_t maxPages = static_cast<std::uint64_t>(m_maxPageSpin->value());
 
+        // 选中模块：从模块基址所在页开始，页数取模块页数与上限的较小值。
         if (targetIndex >= 0 && targetIndex < static_cast<int>(m_moduleCandidates->entries.size()))
         {
             const ModuleCandidate& candidate =
                 m_moduleCandidates->entries[static_cast<std::size_t>(targetIndex)];
-            startOut = candidate.baseAddress & ~(kPageBytes - 1ULL);
+            startOut = candidate.baseAddress & ~(kTamperPageBytes - 1ULL);
             const std::uint64_t modulePages =
-                (candidate.sizeBytes + kPageBytes - 1ULL) / kPageBytes;
+                (candidate.sizeBytes + kTamperPageBytes - 1ULL) / kTamperPageBytes;
             pageCountOut = (std::min)(maxPages, (std::max)(std::uint64_t{1}, modulePages));
             return true;
         }
 
-        const auto parsed = ksword::evidence::ParseNumericText(
-            m_rangeStartEdit->text().trimmed().toStdString(),
-            ksword::evidence::NumericTextDefaultRadix::Hexadecimal);
-        if (!parsed.ok)
+        // 自定义范围：起始地址由共享数值输入解析，无前缀与 0x 前缀都按十六进制。
+        const auto* rangeEdit = qobject_cast<const ks::ui::NumericValueEdit*>(m_rangeStartEdit);
+        bool parsedOk = false;
+        const quint64 parsedValue = rangeEdit != nullptr ? rangeEdit->value(&parsedOk) : 0;
+        if (!parsedOk)
         {
             errorOut = QStringLiteral("起始地址解析失败。无前缀按十六进制解释，也可写 0x 前缀。");
             return false;
         }
-        startOut = parsed.value & ~(kPageBytes - 1ULL);
+        startOut = static_cast<std::uint64_t>(parsedValue) & ~(kTamperPageBytes - 1ULL);
         pageCountOut = maxPages;
         return true;
+    }
+
+    void TamperDetectionPage::pollScanProgress()
+    {
+        // 没有在途扫描时停止轮询；否则按已完成页数刷新确定进度。
+        if (!m_scanControl)
+        {
+            m_progressTimer->stop();
+            return;
+        }
+        const std::uint64_t completed = m_scanControl->completedPages.load(std::memory_order_relaxed);
+        m_progressStrip->setProgress(static_cast<qint64>(completed), static_cast<qint64>(m_scanTotalPages));
+    }
+
+    void TamperDetectionPage::requestScanCancel()
+    {
+        // 停止只置位标记：工作线程在页与页、轮与轮之间检查，当前这次读取总会完整结束。
+        if (!m_scanControl)
+        {
+            return;
+        }
+        m_scanControl->cancelRequested.store(true);
+        m_progressStrip->setStage(QStringLiteral("正在停止"));
     }
 
     void TamperDetectionPage::startScan()
@@ -733,16 +585,23 @@ namespace ksword::memory_dock
             return;
         }
 
+        // 解析范围：自定义范围的地址错误显示在字段下方，同时保留原状态栏提示。
         TamperScanRequest request;
         QString rangeError;
         if (!parseScanRange(request.startAddress, request.pageCount, rangeError))
         {
+            if (m_rangeStartRow != nullptr)
+            {
+                m_rangeStartRow->setValidationMessage(rangeError);
+            }
+            m_rangeStartEdit->setFocus(Qt::OtherFocusReason);
             m_statusLabel->setText(rangeError);
             m_statusLabel->setStyleSheet(
                 QStringLiteral("color:%1;").arg(KswordTheme::WarningHex()));
             return;
         }
 
+        // 请求只读取当前可用且已勾选的路径，与改版前完全相同。
         request.processId = m_attachedPid;
         request.roundCount = m_roundSpin->value();
         request.useUserMode = m_useUserModeCheck->isChecked();
@@ -766,24 +625,29 @@ namespace ksword::memory_dock
         // 半新半旧的组合，而那意味着这一轮里前后几页用的不是同一块暂存扇区。
         request.ddmaSession = ksword::memory_backend::currentDdmaSession();
 
+        // 进入在途状态：代次递增、按钮置灰、结果区显示状态、进度行按页数开始。
         m_scanInFlight = true;
         ++m_scanGeneration;
         const std::uint64_t generation = m_scanGeneration;
         updateRunButtonState();
+        m_workspace->setResultsReady(true);
         m_statusLabel->setText(QStringLiteral("正在采样：%1 页 × %2 轮…")
             .arg(request.pageCount)
             .arg(request.roundCount));
         m_statusLabel->setStyleSheet(
             QStringLiteral("color:%1;").arg(KswordTheme::TextSecondaryHex()));
+        const auto control = std::make_shared<TamperScanControl>();
+        m_scanControl = control;
+        m_scanTotalPages = request.pageCount;
+        m_progressStrip->start(QStringLiteral("正在逐页采样并互比"), static_cast<qint64>(request.pageCount));
+        m_progressTimer->start();
 
+        // 工作线程：只持有值请求与共享标记；结果按代次回投，过期结果直接丢弃。
         QPointer<TamperDetectionPage> guardedSelf(this);
-        QRunnable* const task = QRunnable::create([guardedSelf, request, generation]() {
-            const ScanOutcome outcome = runScan(request);
-            const auto sharedResults =
-                std::make_shared<std::vector<TamperPageResult>>(outcome.results);
-            const QString abortReason = outcome.abortReason;
+        QRunnable* const task = QRunnable::create([guardedSelf, request, generation, control]() {
+            const auto outcome = std::make_shared<TamperScanOutcome>(RunTamperScan(request, *control));
             QTimer::singleShot(0, QCoreApplication::instance(),
-                [guardedSelf, sharedResults, abortReason, generation]() {
+                [guardedSelf, outcome, generation, totalPages = request.pageCount]() {
                     if (guardedSelf == nullptr)
                     {
                         return;
@@ -795,14 +659,30 @@ namespace ksword::memory_dock
                         return;
                     }
                     guardedSelf->m_scanInFlight = false;
-                    guardedSelf->applyScanResults(*sharedResults);
-                    if (!abortReason.isEmpty())
+                    guardedSelf->m_scanControl.reset();
+                    guardedSelf->m_progressTimer->stop();
+                    guardedSelf->m_progressStrip->finish();
+                    guardedSelf->applyScanResults(outcome->results);
+                    if (!outcome->abortReason.isEmpty())
                     {
                         // 整轮没跑完时原因必须盖在汇总之上：汇总里那句"一致 N"
                         // 在这种情况下是拿缺了一条参考的结果算出来的。
                         guardedSelf->m_statusLabel->setText(
                             QStringLiteral("%1 %2")
-                                .arg(abortReason)
+                                .arg(outcome->abortReason)
+                                .arg(guardedSelf->m_statusLabel->text()));
+                        guardedSelf->m_statusLabel->setStyleSheet(
+                            QStringLiteral("color:%1;").arg(KswordTheme::WarningHex()));
+                    }
+                    if (outcome->cancelled)
+                    {
+                        // 用户中途停止：汇总只覆盖已完成的页，停止说明同样盖在最前面。
+                        const QString stoppedText = ks::i18n::sourceText(QStringLiteral("已停止：完成 %1 / %2 页。"))
+                            .arg(outcome->results.size())
+                            .arg(totalPages);
+                        guardedSelf->m_statusLabel->setText(
+                            QStringLiteral("%1 %2")
+                                .arg(stoppedText)
                                 .arg(guardedSelf->m_statusLabel->text()));
                         guardedSelf->m_statusLabel->setStyleSheet(
                             QStringLiteral("color:%1;").arg(KswordTheme::WarningHex()));
@@ -819,6 +699,7 @@ namespace ksword::memory_dock
         m_results = results;
         m_resultTable->setRowCount(static_cast<int>(results.size()));
 
+        // 结论计数：重定向、无法判定、一致与其它差异分别统计。
         int redirectedCount = 0;
         int inconclusiveCount = 0;
         int consistentCount = 0;
@@ -836,6 +717,7 @@ namespace ksword::memory_dock
             default: ++otherFindingCount; break;
             }
 
+            // 地址列：虚拟地址 16 位、物理地址 12 位十六进制，翻译失败显示 "-"。
             m_resultTable->setItem(row, 0, new QTableWidgetItem(
                 QStringLiteral("0x%1").arg(pageResult.virtualAddress, 16, 16, QChar('0'))
                     .toUpper().replace(QStringLiteral("0X"), QStringLiteral("0x"))));
@@ -853,6 +735,7 @@ namespace ksword::memory_dock
             m_resultTable->setItem(row, 3, new QTableWidgetItem(
                 QString::number(pageResult.finding.disagreements.size())));
 
+            // 说明列：优先显示无法判定原因，其次翻译失败原因，重定向时补一句判读。
             QString noteText = QString::fromStdString(pageResult.finding.inconclusiveReason);
             if (noteText.isEmpty() && !pageResult.translateFailureText.isEmpty())
             {
@@ -914,6 +797,7 @@ namespace ksword::memory_dock
         const TamperPageResult& pageResult = m_results[static_cast<std::size_t>(row)];
         const TamperFinding& finding = pageResult.finding;
 
+        // 明细文档：结论、各路径最后一轮状态，以及每一对分歧的轮数与首个差异。
         ks::ui::FieldDocument lines;
         lines.field(QStringLiteral("虚拟地址"), QStringLiteral("0x%1").arg(pageResult.virtualAddress, 16, 16, QChar('0')).toUpper());
         lines.field(QStringLiteral("结论"), QString::fromUtf8(TamperVerdictName(finding.verdict)), true);

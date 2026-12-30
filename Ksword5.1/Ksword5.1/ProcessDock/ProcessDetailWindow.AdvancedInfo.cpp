@@ -3,6 +3,7 @@
 #include "../UI/TableInteractionSupport.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/NumericValueEdit.h" // PEB 页数值字段与输入框共用同一套解析规则。
 
 using namespace process_detail_window_internal;
 
@@ -718,27 +719,29 @@ namespace
         QString errorText;                          // 失败原因。
     };
 
-    // parseUnsignedIntegerText：
-    // - 解析 UI 输入中的十六进制/十进制无符号整数；
-    // - 支持 0x 前缀（大小写不敏感）和纯十进制；
-    // - 成功时写入 valueOut 并返回 true，失败返回 false。
-    bool parseUnsignedIntegerText(const QString& inputText, std::uint64_t& valueOut)
+    // parsePebNumberField：
+    // - 按 PEB 页数值输入框自身的规则解析（与输入框的即时校验一致）：
+    //   忽略空白、` 与下划线，0x 前缀按十六进制，否则按输入框默认进制，允许 u/U/l/L 尾缀；
+    // - 调用方式：parsePebNumberField(m_pebImageBaseEdit, value)；
+    // - 传入：edit 为 PEB 页数值输入框（NumericValueEdit 时读取其默认进制，否则按十进制）；
+    // - 传出：成功时写入 valueOut 并返回 true；为空、负数、溢出或无法识别时返回 false。
+    bool parsePebNumberField(const QLineEdit* const edit, std::uint64_t& valueOut)
     {
-        QString text = inputText.trimmed();
-        if (text.isEmpty())
+        if (edit == nullptr)
         {
             return false;
         }
 
-        bool ok = false;
-        int base = 10;
-        if (text.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive))
+        // 读取输入框的默认进制，保证“输入框不报错”的文字在写入时也能解析成功。
+        const auto* const numericEdit = qobject_cast<const ks::ui::NumericValueEdit*>(edit);
+        const int defaultRadix = (numericEdit != nullptr) ? numericEdit->defaultRadix() : 10;
+        const ks::ui::ParameterNumber parsed = ks::ui::ParseParameterNumber(edit->text(), defaultRadix);
+        if (!parsed.ok || parsed.empty || parsed.negative)
         {
-            text = text.mid(2);
-            base = 16;
+            return false;
         }
-        valueOut = text.toULongLong(&ok, base);
-        return ok;
+        valueOut = parsed.magnitude;
+        return true;
     }
 
     // writeRemoteBytesWithProtect：
@@ -6194,7 +6197,7 @@ void ProcessDetailWindow::applyPebEditableFields()
     if (m_pebImageBaseEdit != nullptr && !m_pebImageBaseEdit->text().trimmed().isEmpty())
     {
         std::uint64_t imageBaseValue = 0;
-        if (!parseUnsignedIntegerText(m_pebImageBaseEdit->text(), imageBaseValue))
+        if (!parsePebNumberField(m_pebImageBaseEdit, imageBaseValue))
         {
             appendApplyResult(QStringLiteral("ImageBaseAddress"), true, false, QStringLiteral("数值格式无效。"));
         }
@@ -6225,7 +6228,7 @@ void ProcessDetailWindow::applyPebEditableFields()
     if (m_pebAffinityMaskEdit != nullptr && !m_pebAffinityMaskEdit->text().trimmed().isEmpty())
     {
         std::uint64_t affinityValue = 0;
-        if (!parseUnsignedIntegerText(m_pebAffinityMaskEdit->text(), affinityValue) || affinityValue == 0)
+        if (!parsePebNumberField(m_pebAffinityMaskEdit, affinityValue) || affinityValue == 0)
         {
             appendApplyResult(QStringLiteral("AffinityMask"), true, false, QStringLiteral("亲和性掩码格式无效或为0。"));
         }

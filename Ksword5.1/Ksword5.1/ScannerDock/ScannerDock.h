@@ -26,6 +26,7 @@ struct ScannerAsyncState;
 namespace ks::ui
 {
     class BinaryOverviewBar;
+    class InlineProgressStrip;
     class SnapshotWorkbenchWidget;
 }
 
@@ -162,6 +163,7 @@ private:
     QLabel* m_resultSourceLabel = nullptr; // Always identifies the immutable result currently displayed.
     QString m_lastScannedPath;
     QLabel* m_statusLabel = nullptr; // m_statusLabel：展示当前任务及最终结果。
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：扫描或写入期间在状态文字下方显示阶段与用时。
 
     QTabWidget* m_mainTabs = nullptr; // m_mainTabs：扫描与安全编辑两大功能页。
     QTabWidget* m_resultTabs = nullptr; // m_resultTabs：本次扫描产生的结构化子页。

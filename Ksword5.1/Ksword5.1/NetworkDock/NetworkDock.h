@@ -67,6 +67,7 @@ class CodeEditorWidget;
 class MultiThreadDownloadSegmentBarWidget;
 class NetworkFirewallPage;
 class NetworkAuditPage;
+class NetworkManualRequestForm; // 请求构造页的共享参数控件与模式显隐（NetworkDock.ManualRequestForm.h）。
 
 namespace ks::ui { class AsyncUiDispatcher; class RetainedCleanupJob; class ParameterWorkspace; }
 
@@ -1514,6 +1515,9 @@ private:
     QPushButton* m_manualExecuteButton = nullptr;    // 执行请求按钮。
     QPushButton* m_manualResetButton = nullptr;      // 重置参数按钮。
     QPlainTextEdit* m_manualResultOutput = nullptr;  // 请求执行结果输出框。
+    // m_manualRequestForm：请求构造页的类型化共享控件（命名取值下拉、位标志、字段行、进度行），归页面所有。
+    // 上方地址族/类型/协议/各标志的 QLineEdit 指针指向这些共享控件的内部输入框，保留给既有调用方。
+    NetworkManualRequestForm* m_manualRequestForm = nullptr;
 
     // ========================= Tab5：多线程下载 ====================
     QWidget* m_multiThreadDownloadPage = nullptr;      // 多线程下载页容器。

@@ -10,7 +10,9 @@
 
 #include <QString>
 
+#include <atomic>     // std::atomic_bool：可选取消标志。
 #include <cstddef>
+#include <functional> // std::function：可选进度回调。
 #include <vector>
 
 // KernelObjectDirectoryDeepEntry
@@ -38,6 +40,11 @@ struct KernelObjectDirectoryDeepOptions
     int maxDepth = 4;                        // maxDepth：Directory 继续下钻的最大深度。
     std::size_t maxEntriesPerDirectory = 4096; // maxEntriesPerDirectory：单目录最多读取条目。
     std::size_t maxTotalEntries = 50000;       // maxTotalEntries：总输出记录上限。
+    // progressCallback：可选进度回调，在工作线程中每开始一个目录前调用一次；
+    // 参数为当前已输出记录数与已访问目录数；回调内不得访问控件。为空时不报告进度。
+    std::function<void(std::size_t entryCount, std::size_t directoryCount)> progressCallback;
+    // cancelFlag：可选取消标志；置位后在下一个目录边界停止递归，并在结果中标记 cancelled。为空时不可取消。
+    const std::atomic_bool* cancelFlag = nullptr;
 };
 
 // KernelObjectDirectoryDeepResult
@@ -53,6 +60,7 @@ struct KernelObjectDirectoryDeepResult
     bool totalLimitReached = false;        // totalLimitReached：是否触达总条目上限。
     bool depthLimitReached = false;        // depthLimitReached：是否遇到深度上限。
     bool perDirectoryLimitReached = false; // perDirectoryLimitReached：是否遇到单目录条目上限。
+    bool cancelled = false;                // cancelled：是否因调用方取消而提前停止（rows 只含已枚举部分）。
     std::vector<KernelObjectDirectoryDeepEntry> rows; // rows：递归枚举输出记录。
 };
 

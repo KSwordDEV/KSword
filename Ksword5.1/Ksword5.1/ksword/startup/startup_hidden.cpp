@@ -11,9 +11,12 @@
 //     * per-user HKCU class registrations against machine HKLM ones (COM hijacking).
 // - Findings are reported, never silently mutated: the hidden object is by definition not
 //   something the normal action locators can revalidate, so actions stay disabled.
+// - 计划任务那一组比对单独放在 startup_hidden_tasks.cpp，经 startup_hidden_internal.h 共用
+//   HiddenFinding 与 AppendHiddenFinding。
 // ============================================================
 
 #include "startup_internal.h"
+#include "startup_hidden_internal.h" // HiddenFinding / AppendHiddenFinding / AppendGhostScheduledTaskEntries。
 
 #include "../string/string.h"
 
@@ -24,7 +27,6 @@
 #include <KnownFolders.h>
 #include <ShlObj.h>
 #include <sddl.h>      // ConvertSidToStringSidW: names the trustee of a deny ACE.
-#include <taskschd.h>  // ITaskService: the API view used to detect ghost scheduled tasks.
 #include <winsvc.h>    // EnumServicesStatusExW: the SCM view used to detect hidden services.
 #include <winternl.h>  // UNICODE_STRING / OBJECT_ATTRIBUTES / NTSTATUS for the native registry view.
 
@@ -42,7 +44,6 @@
 #pragma comment(lib, "Advapi32.lib")
 #pragma comment(lib, "Ole32.lib")
 #pragma comment(lib, "OleAut32.lib")
-#pragma comment(lib, "taskschd.lib")
 
 namespace
 {
@@ -376,26 +377,49 @@ namespace
 
     // ===================== Shared entry construction =====================
 
-    // HiddenFinding carries everything one Hidden-category row needs before it becomes a StartupEntry.
-    struct HiddenFinding
+    // HiddenFinding 结构已移到 startup_hidden_internal.h（ks::startup::detail），计划任务扫描模块共用。
+
+    // HiddenFindingRiskLevel：
+    // - 作用：按隐藏项发现的稳定子类型给出风险等级，分组与界面判定
+    //   （StartupDock/StartupVerdict.cpp 的 ClassifyHiddenEntry）一致：
+    //     * 确认隐藏（原生注册表名称被遮蔽、计划任务删 SD 且接口确认不列出）：Critical；
+    //     * 注册表异常、权限受限、计划任务缓存残留与扫描状态行：Normal（无法确认隐藏，不显示高风险）；
+    //     * 其余疑似隐藏（计划任务疑似隐藏、COM 劫持、启动文件夹重定向、未登记服务、拒绝 ACE）：Elevated；
+    // - 调用方式：AppendHiddenEntry 构造记录时调用；纯计算，可在任何线程调用；
+    // - 传入：sourceTypeText 为 HiddenFinding::sourceTypeText（例如 Hidden-RestrictedScheduledTask）；
+    // - 传出：对应的 StartupRiskLevel；未登记的子类型按疑似隐藏处理（Elevated）。
+    // 说明：增删隐藏项子类型时，这里与 ClassifyHiddenEntry 必须一起修改。
+    ks::startup::StartupRiskLevel HiddenFindingRiskLevel(const std::string& sourceTypeText)
     {
-        std::string uniqueSuffixText;  // Appended to the HIDDEN| prefix to build a stable identity.
-        std::string sourceTypeText;    // Stable machine-readable subtype, e.g. Hidden-MaskedRegistryValue.
-        std::string itemNameText;      // Display name of the hidden object.
-        std::string commandText;       // Payload: command line, image path or raw data preview.
-        std::string imagePathText;     // Resolved image path when one can be inferred.
-        std::string locationText;      // Registry key, file path or SCM name.
-        std::string locationGroupText; // Grouping location used by the registry tree view.
-        std::string userText;          // Scope text: 本机 / 当前用户 / 服务账户 …
-        std::string detailText;        // Evidence: which two views disagreed and how.
-        std::string riskReasonCode;    // Stable i18n code for the warning banner.
-        std::string riskReasonText;    // Human readable reason the row cannot be acted on.
-        bool canOpenRegistryLocation = false;
-    };
+        // 1) 确认隐藏：两种视图对不上且有直接证据。
+        if (sourceTypeText == "Hidden-MaskedRegistryValue"
+            || sourceTypeText == "Hidden-MaskedRegistryKey"
+            || sourceTypeText == "Hidden-GhostScheduledTask")
+        {
+            return ks::startup::StartupRiskLevel::Critical;
+        }
+
+        // 2) 不能下隐藏结论的记录：接口仍列出的注册表异常、当前账户读不到的任务、
+        //    不会执行的缓存残留，以及扫描能力缺失或覆盖不全的诊断行，都取最低等级。
+        if (sourceTypeText == "Hidden-ScheduledTaskSdAnomaly"
+            || sourceTypeText == "Hidden-RestrictedScheduledTask"
+            || sourceTypeText == "Hidden-OrphanTaskCacheEntry"
+            || sourceTypeText == "Hidden-DanglingTaskTreeLeaf"
+            || sourceTypeText == "Hidden-ScannerUnavailable"
+            || sourceTypeText == "Hidden-ScannerTruncated"
+            || sourceTypeText == "Hidden-AclBlockedKey")
+        {
+            return ks::startup::StartupRiskLevel::Normal;
+        }
+
+        // 3) 其余子类型都是疑似隐藏：值得核对，但不显示成最高等级。
+        return ks::startup::StartupRiskLevel::Elevated;
+    }
 
     // AppendHiddenEntry converts one finding into the unified backend record.
     // Hidden rows are report-only: the object is by definition not addressable through the normal
-    // locators, so every action stays disabled and the risk level is always Critical.
+    // locators, so every action stays disabled. 风险等级按发现的子类型分级（见 HiddenFindingRiskLevel），
+    // 只有确认的隐藏手法才是 Critical。
     void AppendHiddenEntry(std::vector<ks::startup::StartupEntry>& entries, HiddenFinding finding)
     {
         ks::startup::StartupEntry entry;
@@ -421,9 +445,11 @@ namespace
             entry.imagePathExists = FileExists(entry.imagePathText);
             entry.canOpenFileLocation = entry.imagePathExists;
         }
+        // riskLevel：按已写入记录的稳定子类型分级，与界面判定保持一致。
+        const ks::startup::StartupRiskLevel riskLevel = HiddenFindingRiskLevel(entry.sourceTypeText);
         MarkEntryActionUnavailable(
             entry,
-            ks::startup::StartupRiskLevel::Critical,
+            riskLevel,
             std::move(finding.riskReasonCode),
             std::move(finding.riskReasonText));
         entry.canOpenRegistryLocation = finding.canOpenRegistryLocation;
@@ -1023,263 +1049,8 @@ namespace
 
     // ===================== 4) Ghost scheduled tasks =====================
 
-    // kTaskCacheRoot is where the Task Scheduler service keeps its authoritative task index.
-    constexpr wchar_t kTaskCacheRoot[] = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache";
-
-    // TaskTreeRecord is one leaf of TaskCache\Tree: the visible task path and the GUID it points at.
-    struct TaskTreeRecord
-    {
-        std::wstring taskPathText;   // Full task path such as \Microsoft\Windows\Foo\Bar.
-        std::wstring taskIdText;     // The {GUID} stored in the leaf's Id value, empty when absent.
-        std::wstring treeSubKeyText; // The Tree leaf key itself; SD lives here, not under Tasks\{GUID}.
-    };
-
-    // CollectTaskTreeRecords walks TaskCache\Tree recursively and returns every leaf that carries an Id.
-    // depthRemaining bounds a crafted deep tree; the real tree is at most a handful of levels.
-    void CollectTaskTreeRecords(
-        const std::wstring& registrySubKey,
-        const std::wstring& taskPathText,
-        const int depthRemaining,
-        std::vector<TaskTreeRecord>& recordsOut)
-    {
-        if (depthRemaining < 0 || recordsOut.size() > 20000)
-        {
-            return;
-        }
-        const auto idRecord = QueryRegistryValueRecord(HKEY_LOCAL_MACHINE, registrySubKey, L"Id");
-        if (idRecord.has_value() && !ks::str::TrimCopy(idRecord->valueDataText).empty())
-        {
-            TaskTreeRecord record;
-            record.taskPathText = taskPathText;
-            record.taskIdText = ToWide(ks::str::TrimCopy(idRecord->valueDataText));
-            record.treeSubKeyText = registrySubKey;
-            recordsOut.push_back(std::move(record));
-        }
-        for (const std::wstring& childName : EnumerateRegistrySubKeys(HKEY_LOCAL_MACHINE, registrySubKey))
-        {
-            CollectTaskTreeRecords(
-                registrySubKey + L"\\" + childName,
-                taskPathText + L"\\" + childName,
-                depthRemaining - 1,
-                recordsOut);
-        }
-    }
-
-    // ApiTaskPathSet returns the lowercased task paths the Task Scheduler API is willing to enumerate.
-    // queriedOk stays false when COM or the service is unavailable, so the caller can skip comparing.
-    void CollectApiTaskPaths(ITaskFolder* folderPointer, std::unordered_set<std::wstring>& pathsOut, int depthRemaining)
-    {
-        if (folderPointer == nullptr || depthRemaining < 0)
-        {
-            return;
-        }
-        IRegisteredTaskCollection* taskCollection = nullptr;
-        if (SUCCEEDED(folderPointer->GetTasks(TASK_ENUM_HIDDEN, &taskCollection)) && taskCollection != nullptr)
-        {
-            LONG taskCount = 0;
-            taskCollection->get_Count(&taskCount);
-            for (LONG taskIndex = 1; taskIndex <= taskCount; ++taskIndex)
-            {
-                IRegisteredTask* registeredTask = nullptr;
-                VARIANT indexVariant{};
-                indexVariant.vt = VT_I4;
-                indexVariant.lVal = taskIndex;
-                if (SUCCEEDED(taskCollection->get_Item(indexVariant, &registeredTask)) && registeredTask != nullptr)
-                {
-                    BSTR pathText = nullptr;
-                    if (SUCCEEDED(registeredTask->get_Path(&pathText)) && pathText != nullptr)
-                    {
-                        pathsOut.insert(LowerWideCopy(std::wstring(pathText)));
-                        ::SysFreeString(pathText);
-                    }
-                    registeredTask->Release();
-                }
-            }
-            taskCollection->Release();
-        }
-        ITaskFolderCollection* folderCollection = nullptr;
-        if (SUCCEEDED(folderPointer->GetFolders(0, &folderCollection)) && folderCollection != nullptr)
-        {
-            LONG folderCount = 0;
-            folderCollection->get_Count(&folderCount);
-            for (LONG folderIndex = 1; folderIndex <= folderCount; ++folderIndex)
-            {
-                ITaskFolder* childFolder = nullptr;
-                VARIANT indexVariant{};
-                indexVariant.vt = VT_I4;
-                indexVariant.lVal = folderIndex;
-                if (SUCCEEDED(folderCollection->get_Item(indexVariant, &childFolder)) && childFolder != nullptr)
-                {
-                    CollectApiTaskPaths(childFolder, pathsOut, depthRemaining - 1);
-                    childFolder->Release();
-                }
-            }
-            folderCollection->Release();
-        }
-    }
-
-    // ApiTaskPathSet connects to the Task Scheduler service and returns every path it exposes.
-    std::unordered_set<std::wstring> ApiTaskPathSet(bool& queriedOk)
-    {
-        queriedOk = false;
-        std::unordered_set<std::wstring> paths;
-        // The enumeration thread may or may not already have COM initialized; both cases are fine,
-        // and only an initialization we performed ourselves may be undone.
-        const HRESULT initResult = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        const bool ownsComInitialization = SUCCEEDED(initResult);
-        if (FAILED(initResult) && initResult != RPC_E_CHANGED_MODE)
-        {
-            return paths;
-        }
-        ITaskService* taskService = nullptr;
-        if (SUCCEEDED(::CoCreateInstance(CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER, IID_ITaskService, reinterpret_cast<void**>(&taskService)))
-            && taskService != nullptr)
-        {
-            VARIANT emptyVariant{};
-            emptyVariant.vt = VT_EMPTY;
-            if (SUCCEEDED(taskService->Connect(emptyVariant, emptyVariant, emptyVariant, emptyVariant)))
-            {
-                ITaskFolder* rootFolder = nullptr;
-                BSTR rootPath = ::SysAllocString(L"\\");
-                if (rootPath != nullptr)
-                {
-                    if (SUCCEEDED(taskService->GetFolder(rootPath, &rootFolder)) && rootFolder != nullptr)
-                    {
-                        CollectApiTaskPaths(rootFolder, paths, 24);
-                        rootFolder->Release();
-                        queriedOk = true;
-                    }
-                    ::SysFreeString(rootPath);
-                }
-            }
-            taskService->Release();
-        }
-        if (ownsComInitialization)
-        {
-            ::CoUninitialize();
-        }
-        return paths;
-    }
-
-    // AppendGhostScheduledTaskEntries compares the TaskCache registry against the Task Scheduler API.
-    // Three shapes are reported: a task the API refuses to list, a task whose security descriptor was
-    // deleted (the documented way to make a task invisible), and a Tasks entry with no Tree leaf.
-    void AppendGhostScheduledTaskEntries(std::vector<ks::startup::StartupEntry>& entries)
-    {
-        const std::wstring treeRoot = std::wstring(kTaskCacheRoot) + L"\\Tree";
-        const std::wstring tasksRoot = std::wstring(kTaskCacheRoot) + L"\\Tasks";
-        HKEY probeKey = nullptr;
-        if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, treeRoot.c_str(), 0, KEY_READ, &probeKey) != ERROR_SUCCESS)
-        {
-            // TaskCache needs administrative rights; without it the whole comparison is impossible.
-            HiddenFinding finding;
-            finding.uniqueSuffixText = "TASKCACHE|Unreadable";
-            finding.sourceTypeText = "Hidden-ScannerUnavailable";
-            finding.itemNameText = FromWide(L"计划任务缓存不可读");
-            finding.locationText = BuildRegistryLocationText(HKEY_LOCAL_MACHINE, treeRoot);
-            finding.userText = FromWide(L"本机");
-            finding.detailText = FromWide(L"无法读取 TaskCache\\Tree，幽灵计划任务检测被跳过；请以管理员身份重新扫描。");
-            finding.riskReasonCode = "hidden_scanner_unavailable";
-            finding.riskReasonText = FromWide(L"这是扫描能力缺失的诊断记录，不是启动项本身。");
-            finding.canOpenRegistryLocation = true;
-            AppendHiddenEntry(entries, std::move(finding));
-            return;
-        }
-        ::RegCloseKey(probeKey);
-
-        std::vector<TaskTreeRecord> treeRecords;
-        CollectTaskTreeRecords(treeRoot, std::wstring(), 24, treeRecords);
-
-        bool apiQueriedOk = false;
-        const std::unordered_set<std::wstring> apiPaths = ApiTaskPathSet(apiQueriedOk);
-
-        // referencedIds lets the second pass find Tasks entries that no Tree leaf points at.
-        std::unordered_set<std::wstring> referencedIds;
-        for (const TaskTreeRecord& record : treeRecords)
-        {
-            referencedIds.insert(LowerWideCopy(record.taskIdText));
-            const std::wstring taskSubKey = tasksRoot + L"\\" + record.taskIdText;
-            // SD 存在 TaskCache\Tree 的叶子上，不在 Tasks\{GUID} 下；从 Tasks 读会恒缺失，
-            // 把每一个正常任务都判成幽灵任务，同时真正的删 SD 手法反而检不出来。
-            const auto securityRecord =
-                QueryRegistryValueRecord(HKEY_LOCAL_MACHINE, record.treeSubKeyText, L"SD");
-            const auto actionsRecord = QueryRegistryValueRecord(HKEY_LOCAL_MACHINE, taskSubKey, L"Actions");
-            const auto pathRecord = QueryRegistryValueRecord(HKEY_LOCAL_MACHINE, taskSubKey, L"Path");
-            const bool apiVisible = !apiQueriedOk
-                || apiPaths.find(LowerWideCopy(record.taskPathText)) != apiPaths.end();
-            const bool securityDescriptorMissing = !securityRecord.has_value();
-            const bool definitionMissing = !actionsRecord.has_value() && !pathRecord.has_value();
-            if (apiVisible && !securityDescriptorMissing && !definitionMissing)
-            {
-                continue;
-            }
-
-            // The task XML mirrors the registry definition and is the friendliest evidence to show.
-            const std::wstring systemRoot = QueryEnvironmentWide(L"SystemRoot");
-            const std::wstring xmlPath = systemRoot.empty()
-                ? std::wstring()
-                : systemRoot + L"\\System32\\Tasks" + record.taskPathText;
-            std::vector<std::string> reasonParts;
-            if (securityDescriptorMissing)
-            {
-                reasonParts.push_back(FromWide(L"TaskCache\\Tree 叶子缺少 SD 安全描述符（任务计划程序界面与 Get-ScheduledTask 都会跳过该任务，但服务仍会执行）"));
-            }
-            if (!apiVisible)
-            {
-                reasonParts.push_back(FromWide(L"任务计划程序 API 枚举不返回该路径"));
-            }
-            if (definitionMissing)
-            {
-                reasonParts.push_back(FromWide(L"TaskCache\\Tasks 下缺少 Actions/Path 定义"));
-            }
-
-            HiddenFinding finding;
-            finding.uniqueSuffixText = "GHOSTTASK|" + FromWide(record.taskPathText);
-            finding.sourceTypeText = "Hidden-GhostScheduledTask";
-            finding.itemNameText = FromWide(record.taskPathText);
-            finding.commandText = FromWide(xmlPath);
-            // 缺 SD 时把用户直接带到出问题的 Tree 叶子，而不是仍然指向 Tasks\{GUID}。
-            finding.locationText = securityDescriptorMissing
-                ? BuildRegistryLocationText(HKEY_LOCAL_MACHINE, record.treeSubKeyText)
-                : BuildRegistryLocationText(HKEY_LOCAL_MACHINE, tasksRoot + L"\\" + record.taskIdText);
-            finding.locationGroupText = BuildRegistryLocationText(HKEY_LOCAL_MACHINE, tasksRoot);
-            finding.userText = FromWide(L"本机");
-            finding.detailText = JoinStrings(reasonParts, FromWide(L"；"));
-            finding.riskReasonCode = "hidden_scheduled_task";
-            finding.riskReasonText = FromWide(
-                L"这类任务对任务计划程序界面不可见，KSword 的计划任务页同样看不到它，因此这里只报告不操作；"
-                L"处置需要同时清理 TaskCache\\Tree、TaskCache\\Tasks 与 System32\\Tasks 下的 XML。");
-            finding.canOpenRegistryLocation = true;
-            AppendHiddenEntry(entries, std::move(finding));
-        }
-
-        // Second pass: a Tasks GUID that no Tree leaf references never shows up in any UI.
-        for (const std::wstring& taskId : EnumerateRegistrySubKeys(HKEY_LOCAL_MACHINE, tasksRoot))
-        {
-            if (referencedIds.find(LowerWideCopy(taskId)) != referencedIds.end())
-            {
-                continue;
-            }
-            const std::wstring taskSubKey = tasksRoot + L"\\" + taskId;
-            const auto pathRecord = QueryRegistryValueRecord(HKEY_LOCAL_MACHINE, taskSubKey, L"Path");
-            HiddenFinding finding;
-            finding.uniqueSuffixText = "ORPHANTASK|" + FromWide(taskId);
-            finding.sourceTypeText = "Hidden-OrphanTaskCacheEntry";
-            finding.itemNameText = pathRecord.has_value() && !pathRecord->valueDataText.empty()
-                ? pathRecord->valueDataText
-                : FromWide(taskId);
-            finding.commandText = FromWide(taskId);
-            finding.locationText = BuildRegistryLocationText(HKEY_LOCAL_MACHINE, taskSubKey);
-            finding.locationGroupText = BuildRegistryLocationText(HKEY_LOCAL_MACHINE, tasksRoot);
-            finding.userText = FromWide(L"本机");
-            finding.detailText = FromWide(L"TaskCache\\Tasks 下存在该任务定义，但 TaskCache\\Tree 中没有任何叶子指向它。");
-            finding.riskReasonCode = "hidden_scheduled_task";
-            finding.riskReasonText = FromWide(
-                L"没有 Tree 叶子的任务定义不会出现在任何任务列表里；可能是卸载残留，也可能是刻意脱链的持久化项。");
-            finding.canOpenRegistryLocation = true;
-            AppendHiddenEntry(entries, std::move(finding));
-        }
-    }
+    // 计划任务缓存与任务计划程序接口的比对已移到 startup_hidden_tasks.cpp
+    // （入口 ks::startup::detail::AppendGhostScheduledTaskEntries），这里不再保留实现。
 
     // ===================== 5) Startup folder redirection =====================
 
@@ -1502,6 +1273,15 @@ namespace
     }
 }
 
+namespace ks::startup::detail
+{
+    void AppendHiddenFinding(std::vector<StartupEntry>& entries, HiddenFinding finding)
+    {
+        // 转交给本文件匿名命名空间里的 AppendHiddenEntry，所有隐藏项记录共用同一套构造规则。
+        AppendHiddenEntry(entries, std::move(finding));
+    }
+}
+
 namespace ks::startup
 {
     std::vector<StartupEntry> EnumerateHiddenEntries()
@@ -1513,7 +1293,8 @@ namespace ks::startup
         AppendUnregisteredServiceEntries(entries);
         AppendRedirectedStartupFolderEntries(entries);
         AppendComHijackEntries(entries);
-        AppendGhostScheduledTaskEntries(entries);
+        // 计划任务比对在 startup_hidden_tasks.cpp 中实现。
+        detail::AppendGhostScheduledTaskEntries(entries);
         return entries;
     }
 }

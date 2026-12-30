@@ -2,6 +2,7 @@
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/AsyncCleanupRegistry.h"
+#include "../UI/InlineProgressStrip.h"
 #include <mutex>
 #include <QImage>
 #include <QHideEvent>
@@ -10,6 +11,28 @@
 #include <Objbase.h>
 
 using namespace startup_dock_detail;
+
+namespace
+{
+    // formatRefreshStageText：
+    // - 作用：把阶段中文源文与已找到的条数拼成刷新进度行的阶段文字（当前语言）；
+    // - 调用方式：只在界面线程调用（进度回调、后台结束时）；
+    // - 传入：stageSource 为阶段中文源文字面量；foundCount 为截至目前已找到的启动项条数；
+    // - 传出：已翻译的阶段文字；条数为 0 时只返回阶段文字；没有阶段源文时返回空串（进度行沿用上一阶段）。
+    QString formatRefreshStageText(const QString& stageSource, const qint64 foundCount)
+    {
+        if (stageSource.isEmpty())
+        {
+            return QString();
+        }
+        const QString stageText = ks::i18n::displayText(stageSource);
+        if (foundCount <= 0)
+        {
+            return stageText;
+        }
+        return ks::i18n::sourceText(QStringLiteral("已找到 %1 条 · %2")).arg(foundCount).arg(stageText);
+    }
+}
 
 struct StartupDock::StartupRefreshSession
 {
@@ -43,6 +66,8 @@ StartupDock::StartupDock(QWidget* parent)
     // - 启动项全量枚举改为“首次显示时懒加载”，避免拖慢主窗口启动。
     initializeUi();
     initializeConnections();
+    // 刷新进度行放在工具行下方，依赖 initializeUi 创建的根布局与工具行。
+    initializeRefreshProgressStrip();
 
     kLogEvent initEvent;
     info << initEvent
@@ -53,6 +78,11 @@ StartupDock::StartupDock(QWidget* parent)
 
 StartupDock::~StartupDock()
 {
+    // 页面销毁：先结束进度行，之后 close() 也不会再投递进度。
+    if (m_refreshProgressStrip != nullptr)
+    {
+        m_refreshProgressStrip->finish();
+    }
     m_filterRefreshTimer->stop();
     m_exportOperation->close();
     m_iconOperation->close();
@@ -428,6 +458,35 @@ void StartupDock::drainEntryIcons()
         });
 }
 
+void StartupDock::initializeRefreshProgressStrip()
+{
+    // 进度行默认隐藏；放在工具行正下方，左右留白与工具行内容对齐。
+    m_refreshProgressStrip = new ks::ui::InlineProgressStrip(this);
+    m_refreshProgressStrip->setContentsMargins(6, 0, 6, 0);
+    if (m_rootLayout != nullptr)
+    {
+        const int toolbarIndex = m_toolbarWidget != nullptr ? m_rootLayout->indexOf(m_toolbarWidget) : -1;
+        m_rootLayout->insertWidget(toolbarIndex >= 0 ? toolbarIndex + 1 : 0, m_refreshProgressStrip, 0);
+    }
+
+    // 后台进度：阶段文字拼上已找到条数，进度条按已完成阶段比例显示，计数交给阶段文字。
+    m_refreshOperation->setProgressCallback([this](const ks::ui::AsyncProgress& progress)
+        {
+            // 后台已结束或本轮已收尾：迟到的进度不再覆盖“正在显示结果”阶段。
+            if (m_refreshProgressStrip == nullptr
+                || !m_refreshInProgress.load()
+                || m_backendEnumerationCompleted)
+            {
+                return;
+            }
+            ks::ui::AsyncProgress shownProgress = progress;
+            shownProgress.stageSource = formatRefreshStageText(progress.stageSource, progress.done);
+            shownProgress.done = 0;
+            shownProgress.total = 0;
+            m_refreshProgressStrip->setProgress(shownProgress);
+        });
+}
+
 void StartupDock::requestAsyncRefresh(const bool forceRefresh)
 {
     if (m_refreshInProgress)
@@ -480,6 +539,26 @@ void StartupDock::requestAsyncRefresh(const bool forceRefresh)
             startupText("startup.status.refreshing", QStringLiteral("状态：后台正在枚举启动项..."))));
     }
 
+    // 页内进度行：每次刷新复用同一行；停止只在一类检查结束时生效，已到达的结果保留显示。
+    if (m_refreshProgressStrip != nullptr)
+    {
+        m_refreshProgressStrip->setCancelHandler([this]()
+            {
+                // 用户主动停止：同时丢弃已排队的下一次刷新。
+                m_refreshQueued = false;
+                if (m_refreshSession)
+                {
+                    m_refreshSession->stopping.store(true);
+                }
+                if (m_statusLabel != nullptr && m_refreshInProgress.load())
+                {
+                    m_statusLabel->setText(refreshStatusText(ks::i18n::sourceText(
+                        QStringLiteral("状态：正在停止枚举，当前一类检查结束后停止"))));
+                }
+            });
+        m_refreshProgressStrip->start(QStringLiteral("正在枚举登录项"), 0);
+    }
+
     const int progressPid = m_progressPid;
     // LanguageManager 的当前语言由 UI 线程切换。先在此处取得进度文案，
     // 避免后台枚举线程与语言切换并发访问翻译状态。
@@ -497,13 +576,26 @@ void StartupDock::requestAsyncRefresh(const bool forceRefresh)
     const std::string backendCompletedProgressText = startupText(
         "startup.progress.backend_completed",
         QStringLiteral("ks::startup 后端枚举完成")).toStdString();
+    // refreshStageSources：页内进度行的阶段中文源文（固定字面量），由界面线程在进度回调里翻译。
+    const std::array<QString, 9> refreshStageSources{
+        QStringLiteral("正在枚举登录项"),
+        QStringLiteral("正在枚举服务启动项"),
+        QStringLiteral("正在枚举驱动启动项"),
+        QStringLiteral("正在枚举计划任务"),
+        QStringLiteral("正在检查映像劫持项"),
+        QStringLiteral("正在枚举高级注册表启动项"),
+        QStringLiteral("正在枚举 Winsock 启动项"),
+        QStringLiteral("正在枚举 WMI 持久化项"),
+        QStringLiteral("正在交叉检查隐藏启动项")
+    };
     struct Request {
         std::shared_ptr<StartupRefreshSession> session;
         std::shared_ptr<ks::ui::AsyncCleanupRegistry::Lease> lease;
         int progressPid;
         std::array<std::string, 9> progressTexts;
         std::string completedText;
-    } request{session, std::move(lease), progressPid, enumerationProgressTexts, backendCompletedProgressText};
+        std::array<QString, 9> stageSources; // stageSources：进度行阶段源文，worker 只转交、不翻译。
+    } request{session, std::move(lease), progressPid, enumerationProgressTexts, backendCompletedProgressText, refreshStageSources};
     struct Result {};
     const std::string stoppedProgressText = ks::i18n::sourceText(QStringLiteral("启动项刷新已停止")).toStdString();
     const auto ticket = m_refreshOperation->submit<Request, Result>(std::move(request),
@@ -513,11 +605,21 @@ void StartupDock::requestAsyncRefresh(const bool forceRefresh)
             {
                 QVector<StartupEntry> canonicalRows;
                 (void)ks::startup::EnumerateAllStartupEntries(
-                    [&input](const ks::startup::StartupEnumerationStage, const std::size_t stageIndex, const std::size_t stageCount) {
+                    [&input, &token, &canonicalRows](const ks::startup::StartupEnumerationStage, const std::size_t stageIndex, const std::size_t stageCount) {
                         constexpr std::array<float, 9> values{5.0f, 13.0f, 21.0f, 29.0f, 44.0f, 52.0f, 63.0f, 70.0f, 80.0f};
                         if (stageIndex < stageCount && stageIndex < values.size()) kPro.set(input.progressPid, input.progressTexts[stageIndex], 0, values[stageIndex]);
+                        // 页内进度行：报告当前阶段源文、阶段序号与已找到条数；翻译留给界面线程。
+                        if (stageIndex < stageCount && stageIndex < input.stageSources.size())
+                        {
+                            token.reportProgress(
+                                static_cast<qint64>(canonicalRows.size()),
+                                0,
+                                input.stageSources[stageIndex],
+                                static_cast<int>(stageIndex),
+                                static_cast<int>(stageCount));
+                        }
                     },
-                    [&input, &shouldStop, &canonicalRows](const ks::startup::StartupEnumerationStage, const std::size_t stageIndex,
+                    [&input, &token, &shouldStop, &canonicalRows](const ks::startup::StartupEnumerationStage, const std::size_t stageIndex,
                         const std::size_t stageCount, const std::vector<ks::startup::StartupEntry>& backendEntries) {
                         if (shouldStop()) return;
                         RefreshStageResult stage;
@@ -536,6 +638,8 @@ void StartupDock::requestAsyncRefresh(const bool forceRefresh)
                         for (StartupEntry& entry : stage.entryList) canonicalRows.push_back(std::move(entry));
                         stage.entryList.clear();
                         stage.canonicalRows = canonicalRows;
+                        // 本阶段结束：只更新已找到条数，阶段文字与序号沿用（空源文与 -1 表示沿用）。
+                        token.reportProgress(static_cast<qint64>(canonicalRows.size()), 0);
                         std::lock_guard<std::mutex> lock(input.session->mutex);
                         input.session->pending.push_back(std::move(stage));
                     }, shouldStop);
@@ -709,6 +813,19 @@ void StartupDock::markBackendEnumerationCompleted()
     }
 
     m_backendEnumerationCompleted = true;
+
+    // 后台枚举结束，只剩把结果分批加入表格：进度行改为忙碌滑块，停止按钮已无可停之物，收起。
+    if (m_refreshProgressStrip != nullptr && m_refreshProgressStrip->isActive())
+    {
+        // foundCount：本轮累计找到的条数；待落表队列末尾就是最新的累计结果。
+        const qint64 foundCount = m_pendingRefreshStageResults.empty()
+            ? static_cast<qint64>(m_entryList.size())
+            : static_cast<qint64>(m_pendingRefreshStageResults.back().canonicalRows.size());
+        ks::ui::AsyncProgress applyingProgress;
+        applyingProgress.stageSource = formatRefreshStageText(QStringLiteral("正在显示结果"), foundCount);
+        m_refreshProgressStrip->setProgress(applyingProgress);
+        m_refreshProgressStrip->setCancelHandler({});
+    }
     processNextRefreshStageResult();
 }
 
@@ -738,6 +855,11 @@ void StartupDock::completeRefreshAfterUiCommit()
     }
 
     m_refreshInProgress = false;
+    // 成功、失败与用户停止都在这里收尾：结束页内进度行。
+    if (m_refreshProgressStrip != nullptr)
+    {
+        m_refreshProgressStrip->finish();
+    }
     // 记录本轮采集完成时间，页底摘要行据此说明结果来自哪一次采集，并立即刷新计数与摘要。
     m_lastRefreshFinishedAt = QDateTime::currentDateTime();
     refreshVerdictSummary();

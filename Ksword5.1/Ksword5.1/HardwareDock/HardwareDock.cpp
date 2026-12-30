@@ -21,6 +21,7 @@
 #include "HardwareDeviceManagerPage.h"
 #include "HardwareHwidDispatchPage.h"
 #include "HardwareI8042AuditPage.h"
+#include "HardwareRefreshProgress.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../SettingsDock/AppearanceSettings.h"
 // 设备审计表右键跳转：驱动页“内核模块”与服务页定位入口。
@@ -178,6 +179,10 @@ namespace
         // 嵌入页标题沿用正文尺度，层次由字重和留白表达，不压缩下方证据列表。
         ks::ui::StylePrimarySectionTitle(titleLabel);
         pageLayout->addWidget(titleLabel, 0);
+
+        // 标题下方的刷新进度行：设备审计与系统总线页的后台查询各需数秒，
+        // 默认隐藏不占位，刷新时显示“系统查询 → 驱动审计”阶段与用时。
+        hardware_refresh_progress::createPageStrip(pageWidget, pageLayout, -1);
 
         auto* editor = new ks::ui::StructuredFieldView(pageWidget);
         // CIM 记录和 R0 风险行可能展开为上万字段。复用后台值投影与分页模型，
@@ -5821,6 +5826,9 @@ void HardwareDock::initializeOverviewTab()
         QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
     m_overviewLayout->addWidget(m_overviewSummaryLabel, 0);
 
+    // 概览刷新进度行：静态信息要串行启动多次 PowerShell 查询，刷新期间显示阶段与用时。
+    hardware_refresh_progress::createPageStrip(m_overviewPage, m_overviewLayout, -1);
+
     m_overviewEditor = new ks::ui::StructuredFieldView(m_overviewPage);
     m_overviewEditor->setPresentation(ks::ui::StructuredFieldView::Presentation::Tree);
     m_overviewLayout->addWidget(m_overviewEditor, 1);
@@ -8549,6 +8557,9 @@ void HardwareDock::initializeGpuTab()
     m_gpuLayout->setContentsMargins(4, 4, 4, 4);
     m_gpuLayout->setSpacing(6);
 
+    // 显卡页与概览共用一轮静态信息刷新，刷新期间同样显示阶段进度。
+    hardware_refresh_progress::createPageStrip(m_gpuPage, m_gpuLayout, -1);
+
     m_gpuEditor = new ks::ui::StructuredFieldView(m_gpuPage);
     m_gpuEditor->setPresentation(ks::ui::StructuredFieldView::Presentation::Tree);
     m_gpuLayout->addWidget(m_gpuEditor, 1);
@@ -8567,6 +8578,9 @@ void HardwareDock::initializeMemoryTab()
     m_memoryLayout = new QVBoxLayout(m_memoryPage);
     m_memoryLayout->setContentsMargins(4, 4, 4, 4);
     m_memoryLayout->setSpacing(6);
+
+    // 内存页与概览共用一轮静态信息刷新，刷新期间同样显示阶段进度。
+    hardware_refresh_progress::createPageStrip(m_memoryPage, m_memoryLayout, -1);
 
     m_memoryEditor = new ks::ui::StructuredFieldView(m_memoryPage);
     m_memoryEditor->setPresentation(ks::ui::StructuredFieldView::Presentation::Tree);
@@ -13137,22 +13151,80 @@ void HardwareDock::requestAsyncStaticInfoRefresh()
 
     const bool includeHardwareDetails = m_hardwareDetailsSamplingEnabled;
     const QPointer<HardwareDock> safeThis(this);
-    QThreadPool::globalInstance()->start([applicationContext, safeThis, includeHardwareDetails]() {
+
+    // progressPages：本轮显示刷新进度的页面；只有采集详情时显卡/内存页才会被本轮更新。
+    // 只给尚无数据的页面显示进度：每 60 秒的周期刷新不再反复弹出进度行、推挤已有内容。
+    // 弱指针可随值复制进工作线程，但只在 UI 线程解引用。
+    QList<QPointer<QWidget>> progressPages;
+    if (m_cachedOverviewFields.isEmpty())
+    {
+        progressPages.append(QPointer<QWidget>(m_overviewPage));
+    }
+    if (includeHardwareDetails && m_cachedGpuFields.isEmpty())
+    {
+        progressPages.append(QPointer<QWidget>(m_gpuPage));
+    }
+    if (includeHardwareDetails && m_cachedMemoryFields.isEmpty())
+    {
+        progressPages.append(QPointer<QWidget>(m_memoryPage));
+    }
+    // staticStageCount：本轮阶段总数；只采概览时只有一个阶段，进度行保持忙碌滑块。
+    const int staticStageCount = includeHardwareDetails ? 5 : 1;
+    // progressRunId：本轮进度代次；结果回投时只结束本轮的进度行。
+    const std::uint64_t progressRunId = hardware_refresh_progress::beginRun(
+        hardware_refresh_progress::toPageList(progressPages),
+        QStringLiteral("读取硬件概览"));
+
+    QThreadPool::globalInstance()->start([applicationContext, safeThis, includeHardwareDetails,
+        progressPages, staticStageCount, progressRunId]() {
+        // postStage 作用：把“第几阶段”排队投递回 UI 线程；工作线程只携带值类型数据，不碰控件。
+        // 传入：stageSource 为阶段中文源文（UI 线程翻译）；stageIndex 为从 0 开始的阶段序号。
+        const auto postStage = [applicationContext, progressPages, staticStageCount, progressRunId](
+            const QString& stageSource, const int stageIndex)
+        {
+            QMetaObject::invokeMethod(
+                applicationContext,
+                [progressPages, progressRunId, stageSource, stageIndex, staticStageCount]()
+                {
+                    hardware_refresh_progress::applyStage(
+                        hardware_refresh_progress::toPageList(progressPages),
+                        progressRunId,
+                        stageSource,
+                        stageIndex,
+                        staticStageCount);
+                },
+                Qt::QueuedConnection);
+        };
+
+        // 阶段 1：系统概览与外设清单（外设部分启动一次 PowerShell，最长约 9 秒）。
+        postStage(QStringLiteral("读取硬件概览"), 0);
         ks::ui::FieldDocument overviewFields = buildOverviewFieldsSnapshot();
         const ks::ui::FieldDocument peripheralOverviewFields = buildOverviewPeripheralFieldsSnapshot(includeHardwareDetails);
         overviewFields.nodes += peripheralOverviewFields.nodes;
+
         // 首页只消费 overviewFields；额外的显卡/内存详情查询留给实际打开的硬件页。
-        const ks::ui::FieldDocument gpuWmiFields = includeHardwareDetails ? buildGpuFieldsSnapshot() : ks::ui::FieldDocument{};
-        const ks::ui::FieldDocument memoryFields = includeHardwareDetails ? buildMemoryFieldsSnapshot() : ks::ui::FieldDocument{};
-        const MemoryHardwareSummarySnapshot memorySummary = includeHardwareDetails
-            ? queryMemoryHardwareSummarySnapshot() : MemoryHardwareSummarySnapshot{};
-        const GpuHardwareSummarySnapshot gpuSummary = includeHardwareDetails
-            ? queryGpuHardwareSummarySnapshot() : GpuHardwareSummarySnapshot{};
+        ks::ui::FieldDocument gpuWmiFields;             // gpuWmiFields：显卡 WMI 字段，未采详情时保持为空。
+        ks::ui::FieldDocument memoryFields;             // memoryFields：内存条字段，未采详情时保持为空。
+        MemoryHardwareSummarySnapshot memorySummary;    // memorySummary：内存主频/插槽摘要，未采详情时为默认值。
+        GpuHardwareSummarySnapshot gpuSummary;          // gpuSummary：显卡名称/驱动摘要，未采详情时为默认值。
+        if (includeHardwareDetails)
+        {
+            // 阶段 2~5：显卡/内存详情与摘要，每步各启动一次 PowerShell 查询，按原顺序串行执行。
+            postStage(QStringLiteral("读取显卡信息"), 1);
+            gpuWmiFields = buildGpuFieldsSnapshot();
+            postStage(QStringLiteral("读取内存信息"), 2);
+            memoryFields = buildMemoryFieldsSnapshot();
+            postStage(QStringLiteral("汇总内存模组"), 3);
+            memorySummary = queryMemoryHardwareSummarySnapshot();
+            postStage(QStringLiteral("汇总显卡信息"), 4);
+            gpuSummary = queryGpuHardwareSummarySnapshot();
+        }
 
         // 线程池由 QCoreApplication 析构等待，应用接收器比后台任务活得更久。
         QMetaObject::invokeMethod(
             applicationContext,
-            [safeThis, includeHardwareDetails, overviewFields, gpuWmiFields, memoryFields, memorySummary, gpuSummary]()
+            [safeThis, includeHardwareDetails, overviewFields, gpuWmiFields, memoryFields, memorySummary, gpuSummary,
+                progressPages, progressRunId]()
             {
                 if (safeThis.isNull())
                 {
@@ -13201,6 +13273,10 @@ void HardwareDock::requestAsyncStaticInfoRefresh()
                     return;
                 }
                 safeThis->refreshStaticHardwareTexts(false);
+                // 新数据已经落到页面：结束本轮进度行（若下方补采详情，会立即开始新一轮）。
+                hardware_refresh_progress::finishRun(
+                    hardware_refresh_progress::toPageList(progressPages),
+                    progressRunId);
                 safeThis->m_staticInfoRefreshing.store(false);
                 if (!includeHardwareDetails && safeThis->m_hardwareDetailsSamplingEnabled)
                 {
@@ -13242,14 +13318,73 @@ void HardwareDock::requestAsyncDeviceAuditRefresh(const std::uint32_t refreshMas
         return;
     }
 
+    // progressPages：本轮显示刷新进度的设备审计页，按 requestedMask 选择；弱指针只在 UI 线程解引用。
+    QList<QPointer<QWidget>> progressPages;
+    // auditStageCount：本轮阶段总数；三个驱动审计页各 2 个阶段（系统查询、驱动审计），系统总线页 1 个阶段。
+    int auditStageCount = 0;
+    if ((requestedMask & DeviceStackAuditRefresh) != 0U)
+    {
+        progressPages.append(QPointer<QWidget>(m_deviceStackPage));
+        auditStageCount += 2;
+    }
+    if ((requestedMask & InputStackAuditRefresh) != 0U)
+    {
+        progressPages.append(QPointer<QWidget>(m_keyboardMouseHidPage));
+        auditStageCount += 2;
+    }
+    if ((requestedMask & UsbTopologyAuditRefresh) != 0U)
+    {
+        progressPages.append(QPointer<QWidget>(m_usbTopologyPage));
+        auditStageCount += 2;
+    }
+    if ((requestedMask & PnpAcpiPciRefresh) != 0U)
+    {
+        progressPages.append(QPointer<QWidget>(m_pnpAcpiPciPage));
+        auditStageCount += 1;
+    }
+
+    // progressRunId：本轮进度代次，同时记在 Dock 上，结果应用时据此只结束本轮的进度行。
+    // 起始阶段覆盖等待驱动查询通道（与其它硬件 R0 查询共用串行锁）的时间。
+    const std::uint64_t progressRunId = hardware_refresh_progress::beginRun(
+        hardware_refresh_progress::toPageList(progressPages),
+        QStringLiteral("准备查询设备信息"));
+    setProperty(
+        hardware_refresh_progress::kDeviceAuditRunProperty,
+        QVariant::fromValue<qulonglong>(progressRunId));
+
     QPointer<HardwareDock> safeThis(this);
     auto* deviceAuditTask = QRunnable::create(
-        [applicationContext, safeThis, requestedMask]()
+        [applicationContext, safeThis, requestedMask, progressPages, progressRunId, auditStageCount]()
     {
         DeviceAuditViewSnapshot deviceStackSnapshot;
         DeviceAuditViewSnapshot inputStackSnapshot;
         DeviceAuditViewSnapshot usbTopologySnapshot;
         ks::ui::FieldDocument pnpAcpiPciFields;
+
+        // auditStageIndex：本轮已进入的阶段数，只在本工作线程读写。
+        int auditStageIndex = 0;
+        // stageScope：在本线程登记阶段接收函数；构建函数在“系统查询 / 驱动审计”之前报告阶段，
+        // 这里只把值类型阶段排队投递回 UI 线程，不触碰任何控件。
+        const hardware_refresh_progress::DeviceAuditStageScope stageScope(
+            [&auditStageIndex, applicationContext, progressPages, progressRunId, auditStageCount](
+                const hardware_refresh_progress::DeviceAuditStage stage)
+            {
+                const int stageIndex = auditStageIndex;
+                ++auditStageIndex;
+                const QString stageSource = hardware_refresh_progress::deviceAuditStageSource(stage);
+                QMetaObject::invokeMethod(
+                    applicationContext,
+                    [progressPages, progressRunId, stageSource, stageIndex, auditStageCount]()
+                    {
+                        hardware_refresh_progress::applyStage(
+                            hardware_refresh_progress::toPageList(progressPages),
+                            progressRunId,
+                            stageSource,
+                            stageIndex,
+                            auditStageCount);
+                    },
+                    Qt::QueuedConnection);
+            });
 
         // 三类 R0 审计共享串行锁，并且只查询当前真正打开过的页面。
         // PnP/ACPI/PCI 是 R3 文本采集，不占用驱动通道。
@@ -13368,6 +13503,12 @@ void HardwareDock::applyDeviceAuditRefreshResult(
     }
 
     refreshStaticHardwareTexts(false);
+
+    // 新结果已落到页面：结束本轮设备审计进度行；下方补跑 pending 时会开始新一轮。
+    // 设备审计同一时刻只有一轮，代次取自提交时记在 Dock 上的属性。
+    hardware_refresh_progress::finishRun(
+        {m_deviceStackPage, m_keyboardMouseHidPage, m_usbTopologyPage, m_pnpAcpiPciPage},
+        property(hardware_refresh_progress::kDeviceAuditRunProperty).toULongLong());
     m_deviceAuditRefreshing.store(false);
 
     // pendingMask 用途：接住工作线程期间发生的切页请求，下一轮仍保持串行。
@@ -13530,9 +13671,12 @@ HardwareDock::DeviceAuditViewSnapshot HardwareDock::buildDeviceStackAuditViewSna
         "$doc['DevNode / Device Stack']=@(Get-CimInstance Win32_PnPEntity | Select-Object Name,PNPClass,Service,Status,PNPDeviceID,ConfigManagerErrorCode -First 120); "
         "$doc | ConvertTo-Json -Depth 8 -Compress");
     DeviceAuditViewSnapshot snapshot;
+    // 阶段报告只在后台刷新登记了接收函数时生效，同步包装调用时为空操作。
+    hardware_refresh_progress::reportDeviceAuditStage(hardware_refresh_progress::DeviceAuditStage::SystemQuery);
     snapshot.summaryFields = queryPowerShellFieldsSync(scriptText, 8000);
     snapshot.summaryFields.note(QStringLiteral("说明：上方为 WMI/DevNode 视角；下方结构化表展示 R0 DeviceStack 行、attached/next 关系、风险标记和 PDB/DynData readiness。"))
         .note(QStringLiteral("风险标记: 不执行卸载/删除/patch。"));
+    hardware_refresh_progress::reportDeviceAuditStage(hardware_refresh_progress::DeviceAuditStage::DriverAudit);
     const ksword::ark::DriverClient client;
     const ksword::ark::DeviceAuditResult audit = client.queryDeviceStackAudit();
     snapshot.summaryFields.nodes += appendDeviceAuditSummaryFields(
@@ -13553,8 +13697,11 @@ HardwareDock::DeviceAuditViewSnapshot HardwareDock::buildKeyboardMouseHidAuditVi
         "$doc['Keyboard / Mouse / HID']=@(Get-CimInstance Win32_PnPEntity | Where-Object {$_.PNPClass -in @('Keyboard','Mouse','HIDClass') -or $_.Service -match 'kbdhid|mouhid|hidusb'} | Select-Object Name,PNPClass,Service,Status,PNPDeviceID -First 160); "
         "$doc | ConvertTo-Json -Depth 8 -Compress");
     DeviceAuditViewSnapshot snapshot;
+    // 阶段报告只在后台刷新登记了接收函数时生效，同步包装调用时为空操作。
+    hardware_refresh_progress::reportDeviceAuditStage(hardware_refresh_progress::DeviceAuditStage::SystemQuery);
     snapshot.summaryFields = queryPowerShellFieldsSync(scriptText, 8000);
     snapshot.summaryFields.note(QStringLiteral("说明：默认不做消息截获、不做输入抓取。"));
+    hardware_refresh_progress::reportDeviceAuditStage(hardware_refresh_progress::DeviceAuditStage::DriverAudit);
     const ksword::ark::DriverClient client;
     const ksword::ark::DeviceAuditResult audit = client.queryInputStackAudit();
     snapshot.summaryFields.nodes += appendDeviceAuditSummaryFields(
@@ -13575,7 +13722,10 @@ HardwareDock::DeviceAuditViewSnapshot HardwareDock::buildUsbTopologyAuditViewSna
         "$doc['USB控制器']=@(Get-CimInstance Win32_USBController | Select-Object Name,Manufacturer,DeviceID,PNPDeviceID,Status); $doc['USB Hub']=@(Get-CimInstance Win32_USBHub | Select-Object Name,DeviceID,PNPDeviceID,Status); $doc['USB连接']=@(Get-CimInstance Win32_USBControllerDevice | Select-Object Antecedent,Dependent -First 80); "
         "$doc | ConvertTo-Json -Depth 8 -Compress");
     DeviceAuditViewSnapshot snapshot;
+    // 阶段报告只在后台刷新登记了接收函数时生效，同步包装调用时为空操作。
+    hardware_refresh_progress::reportDeviceAuditStage(hardware_refresh_progress::DeviceAuditStage::SystemQuery);
     snapshot.summaryFields = queryPowerShellFieldsSync(scriptText, 10000);
+    hardware_refresh_progress::reportDeviceAuditStage(hardware_refresh_progress::DeviceAuditStage::DriverAudit);
     const ksword::ark::DriverClient client;
     const ksword::ark::DeviceAuditResult audit = client.queryUsbTopologyAudit();
     snapshot.summaryFields.nodes += appendDeviceAuditSummaryFields(
@@ -13592,6 +13742,8 @@ ks::ui::FieldDocument HardwareDock::buildPnpAcpiPciFields()
         "$doc['BIOS']=@(Get-CimInstance Win32_BIOS | Select-Object Manufacturer,SMBIOSBIOSVersion,ReleaseDate,SerialNumber); "
         "$doc['PnP节点']=@(Get-CimInstance Win32_PnPEntity | Where-Object {$_.PNPDeviceID -like 'ACPI*' -or $_.PNPDeviceID -like 'PCI*'} | Select-Object Name,PNPClass,Service,Status,PNPDeviceID,ConfigManagerErrorCode -First 180); "
         "$doc | ConvertTo-Json -Depth 8 -Compress");
+    // 系统总线页只有一次系统查询阶段；未登记接收函数时为空操作。
+    hardware_refresh_progress::reportDeviceAuditStage(hardware_refresh_progress::DeviceAuditStage::SystemQuery);
     auto document = queryPowerShellFieldsSync(scriptText, 10000);
     document.note(QStringLiteral("风险标记: 保持只读，不做 patch/remove/disable。"));
     return document;

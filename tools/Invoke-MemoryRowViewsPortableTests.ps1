@@ -17,7 +17,7 @@ try {
     $coreSource = 'shared/evidence/memory_workbench'
     $moc = Join-Path $qt 'share/qt6/bin/moc.exe'
     $mocSources = @()
-    foreach ($header in @("$uiSource/MemoryRowCanvas.h", "$uiSource/WorkbenchDisasmView.h", "$uiSource/WorkbenchTextView.h", "$uiSource/HexViewWidgets.h", "$appSource/UI/CodeEditorWidget.h", "$appSource/UI/StructuredFieldView.h")) {
+    foreach ($header in @("$uiSource/MemoryRowCanvas.h", "$uiSource/WorkbenchDisasmView.h", "$uiSource/WorkbenchTextView.h", "$uiSource/HexViewWidgets.h", "$appSource/UI/CodeEditorWidget.h", "$appSource/UI/StructuredFieldView.h", "$appSource/UI/InlineProgressStrip.h")) {
         $generated = Join-Path $output ('moc_' + [IO.Path]::GetFileNameWithoutExtension($header) + '.cpp')
         if (!(Test-Path -LiteralPath $generated) -or (Get-Item -LiteralPath $header).LastWriteTimeUtc -gt (Get-Item -LiteralPath $generated).LastWriteTimeUtc) {
             & $moc $header -o $generated
@@ -36,6 +36,9 @@ try {
         "$uiSource/HexCanvasFormat.cpp", "$uiSource/HexViewFormat.cpp", "$uiSource/HexViewWidgets.cpp", "$uiSource/HexViewWidgets.Text.cpp",
         "$appSource/UI/FlowLayout.cpp", "$appSource/UI/CodeTextEdit.cpp", "$appSource/UI/CodeEditorWidget.cpp", "$appSource/UI/CodeEditorFileSession.cpp", "$appSource/UI/StructuredFieldView.cpp", "$appSource/UI/FieldDocument.cpp", "$appSource/UI/TypedSyntaxDocument.cpp", "$appSource/UI/ThemeStatusRole.cpp", "$appSource/UI/GlobalUiBaseStyle.cpp", "$appSource/UI/ThemeControlGlyphs.cpp", "$appSource/UI/SmoothScrollSupport.cpp", "$appSource/UI/FlatButtonTheme.cpp", "$appSource/UI/ThemeBinding.cpp", "$appSource/UI/ThemeAccentIcon.cpp",
         "$appSource/UI/MemorySnapshotBytesProvider.cpp",
+        # 编辑器、字段视图与 HEX 查找栏共用的页内进度行（按需创建）及其阶段计数格式化；
+        # Invoke-MemoryEditorPortableTests 复用这里的全部对象。
+        "$appSource/UI/InlineProgressStrip.cpp", "$appSource/UI/ProgressStripSlot.cpp", "$appSource/UI/CollectionSummaryLine.cpp",
         "$appSource/Internationalization/LanguageManager.cpp", "$appSource/UI/MemoryAssembly.cpp", "$appSource/UI/MemoryAssembly.Core.cpp",
         "$coreSource/MemoryTextDecode.cpp", "$coreSource/MemoryDiffOverlay.cpp", "$coreSource/MemoryDiffOverlay.Patches.cpp"
     ) + $mocSources

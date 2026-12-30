@@ -6,6 +6,7 @@
 #include "PrivilegeAccountPages.h"
 #include "PrivilegeTokenPages.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/ValueTableSelection.h"
 #include "../UI/TableRowFilterSupport.h"
@@ -55,7 +56,13 @@ namespace ks::privilege
     {
         QString snapshotText(const QString& source) { return ks::i18n::sourceText(source); }
 
-        QJsonObject capture(DWORD pid, bool includeToken, const ks::i18n::SourceTextSnapshot& translator)
+        // capture 作用：在后台线程采集账号策略与（可选）进程令牌，组装成一份快照文档。
+        // 调用方式：只在 worker 中调用；translator 为提交前冻结的翻译快照。
+        // 传入：stage 为本次操作的共享阶段序号，读取令牌前写入 tokenStage，UI 线程按 100ms 轮询显示；
+        //       tokenStage 为“读取进程令牌”阶段的序号，includeToken 为 false 时不会使用。
+        // 传出：快照 JSON 文档（尚未校验）。
+        QJsonObject capture(DWORD pid, bool includeToken, const ks::i18n::SourceTextSnapshot& translator,
+            std::atomic<int>& stage, int tokenStage)
         {
             wchar_t computer[MAX_COMPUTERNAME_LENGTH + 1]{};
             DWORD length = MAX_COMPUTERNAME_LENGTH + 1;
@@ -69,7 +76,12 @@ namespace ks::privilege
                 policy.insert(QStringLiteral("errors"), errors);
             }
             QJsonObject token{{QStringLiteral("entries"), QJsonArray{}}, {QStringLiteral("errors"), QJsonArray{}}};
-            if (includeToken) token = captureTokenSnapshot(pid);
+            if (includeToken)
+            {
+                // 账号策略已读完：切到“读取进程令牌”阶段，再读取所选进程的令牌字段。
+                stage.store(tokenStage);
+                token = captureTokenSnapshot(pid);
+            }
             return QJsonObject{
                 {QStringLiteral("schema"), QStringLiteral("ksword.permission.snapshot")},
                 {QStringLiteral("version"), 1},
@@ -222,7 +234,11 @@ namespace ks::privilege
             Projection m_projection;
         };
 
-        Prepared loadPreparedSnapshot(const QString& path, QString* error)
+        // loadPreparedSnapshot 作用：在后台线程读取并解析快照文件，再校验整理成可比较的快照。
+        // 传入：path 为快照文件路径；error 接收失败原因源文；
+        //       stage 为本次操作的共享阶段序号，文件解析完成后写入 prepareStage。
+        // 传出：整理后的快照；读取、解析或校验失败时返回空指针。
+        Prepared loadPreparedSnapshot(const QString& path, QString* error, std::atomic<int>& stage, int prepareStage)
         {
             QFile file(path);
             constexpr qint64 maximumBytes = 64 * 1024 * 1024;
@@ -235,6 +251,8 @@ namespace ks::privilege
             const auto document = QJsonDocument::fromJson(bytes, &parseError);
             if (parseError.error != QJsonParseError::NoError || !document.isObject())
             { *error = QStringLiteral("快照 JSON 格式无效。"); return {}; }
+            // 文件已读取并解析：切到“整理并对比”阶段，校验与对比都在这一阶段完成。
+            stage.store(prepareStage);
             return preparePermissionSnapshot(document.object(), error);
         }
 
@@ -356,6 +374,16 @@ namespace ks::privilege
                 m_status = new QLabel(snapshotText(QStringLiteral("尚未设置基线。")), this);
                 m_status->setWordWrap(true);
                 layout->addWidget(m_status);
+                // 进度行：紧跟状态文字，采集、加载或保存超过约 400ms 才显示阶段与用时；
+                // 系统查询开始后无法中途停止，因此不提供取消按钮；默认隐藏不占位。
+                m_progressStrip = new ks::ui::InlineProgressStrip(this);
+                layout->addWidget(m_progressStrip);
+                // 阶段轮询：只在采集或加载运行期间启动，读取 worker 写入的阶段序号刷新进度行。
+                m_progressTimer = new QTimer(this);
+                m_progressTimer->setInterval(100);
+                connect(m_progressTimer, &QTimer::timeout, this, [this] {
+                    refreshOperationStage();
+                });
                 m_table = new DifferenceTable(this);
                 m_model = new DifferenceModel(m_table);
                 m_table->setModel(m_model);
@@ -410,6 +438,8 @@ namespace ks::privilege
 
             ~SnapshotPage() override
             {
+                // 页面销毁：先停掉阶段轮询并收起进度行，之后不再读取 worker 写入的阶段值。
+                finishOperationProgress();
                 ++*m_filterRevision;
                 if (m_operationWatcher)
                 {
@@ -487,14 +517,40 @@ namespace ks::privilege
                 const QPointer<SnapshotPage> alive(this);
                 m_status->setText(snapshotText(QStringLiteral("正在采集权限快照…")));
                 if (!alive) return;
-                startSnapshotOperation([pid, includeToken, translator](QString* error) {
-                    return preparePermissionSnapshot(capture(pid, includeToken, translator), error);
-                }, baseline);
+                // stageSources：本次采集的阶段源文；令牌只在勾选时读取，最后一段负责整理与对比。
+                QStringList stageSources{QStringLiteral("正在读取账号与权限分配")};
+                if (includeToken)
+                {
+                    stageSources.push_back(QStringLiteral("正在读取进程令牌"));
+                }
+                stageSources.push_back(QStringLiteral("正在整理并对比快照"));
+                // tokenStage/prepareStage：令牌阶段与整理阶段的序号，由 worker 按顺序写入共享阶段值。
+                const int tokenStage = includeToken ? 1 : 0;
+                const int prepareStage = static_cast<int>(stageSources.size()) - 1;
+                // stage：worker 写、UI 线程读的阶段序号，只含一个整数，不引用页面对象。
+                const auto stage = std::make_shared<std::atomic<int>>(0);
+                startSnapshotOperation([pid, includeToken, translator, stage, tokenStage, prepareStage](QString* error) {
+                    const QJsonObject document = capture(pid, includeToken, translator, *stage, tokenStage);
+                    // 采集完成：切到“整理并对比”阶段，校验与对比都在这一阶段完成。
+                    stage->store(prepareStage);
+                    return preparePermissionSnapshot(document, error);
+                }, baseline, stageSources, stage);
             }
 
-            void startSnapshotOperation(std::function<Prepared(QString*)> producer, bool baseline)
+            // startSnapshotOperation 作用：在线程池执行采集或加载，结果回到 UI 线程后替换基线或当前快照。
+            // 传入：producer 为后台生产快照的函数；baseline 表示结果写入基线还是当前；
+            //       stageSources 为各阶段中文源文（下标即阶段序号）；stage 为 worker 写入的共享阶段序号。
+            void startSnapshotOperation(std::function<Prepared(QString*)> producer, bool baseline,
+                const QStringList& stageSources, const std::shared_ptr<std::atomic<int>>& stage)
             {
                 if (!setBusy(true)) return;
+                // 进度行：记下本次阶段列表与共享阶段值，立即准备第一阶段，并开始按 100ms 轮询。
+                m_operationStageSources = stageSources;
+                m_operationStage = stage;
+                m_shownOperationStage = -1;
+                m_progressStrip->start(stageSources.value(0), 0);
+                refreshOperationStage();
+                m_progressTimer->start();
                 const auto oldBaseline = m_baseline, oldCurrent = m_current;
                 auto promise = std::make_shared<QPromise<OperationResult>>();
                 promise->start();
@@ -506,6 +562,8 @@ namespace ks::privilege
                     watcher->setFuture({});
                     watcher->deleteLater();
                     m_operationWatcher = nullptr;
+                    // 后台已结束（成功或失败）：停止阶段轮询并收起进度行，状态文字随后照常更新。
+                    finishOperationProgress();
                     const QPointer<SnapshotPage> completionOwner(this);
                     if (result->accepted)
                     {
@@ -704,12 +762,16 @@ namespace ks::privilege
                 connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, path] {
                     const auto error = watcher->result();
                     watcher->deleteLater();
+                    // 保存已结束（成功或失败）：收起进度行，状态文字随后写出保存结果。
+                    m_progressStrip->finish();
                     const QPointer<SnapshotPage> alive(this);
                     m_status->setText(error.isEmpty() ? snapshotText(QStringLiteral("快照已保存：%1")).arg(path)
                         : snapshotText(QStringLiteral("保存失败：%1")).arg(error));
                     if (alive) setBusy(false);
                 });
                 watcher->setFuture(promise->future());
+                // 进度行：写文件没有可报告的总量且开始后不可中断，只显示阶段与用时。
+                m_progressStrip->start(QStringLiteral("正在保存权限快照"), 0);
                 QThreadPool::globalInstance()->start(QRunnable::create([promise, frozen, path] {
                     promise->addResult(savePreparedSnapshot(frozen, path));
                     promise->finish();
@@ -723,7 +785,57 @@ namespace ks::privilege
                 const QPointer<QWidget> pageGuard(this);
                 const QString path = QFileDialog::getOpenFileName(this, snapshotText(QStringLiteral("加载权限快照")), QString(), QStringLiteral("JSON (*.json)"));
                 if (!pageGuard || path.isEmpty() || m_busy) return;
-                startSnapshotOperation([path](QString* error) { return loadPreparedSnapshot(path, error); }, baseline);
+                // stageSources：加载分两段，先读取并解析文件，再整理并与另一份快照对比。
+                const QStringList stageSources{
+                    QStringLiteral("正在读取快照文件"),
+                    QStringLiteral("正在整理并对比快照")};
+                // prepareStage：整理阶段的序号；stage 为 worker 写、UI 线程读的阶段序号。
+                const int prepareStage = static_cast<int>(stageSources.size()) - 1;
+                const auto stage = std::make_shared<std::atomic<int>>(0);
+                startSnapshotOperation([path, stage, prepareStage](QString* error) {
+                    return loadPreparedSnapshot(path, error, *stage, prepareStage);
+                }, baseline, stageSources, stage);
+            }
+
+            // refreshOperationStage 作用：读取 worker 写入的阶段序号，阶段变化时刷新进度行的文字与比例。
+            // 调用方式：只在 UI 线程由阶段轮询计时器或开始操作时调用；没有运行中的操作时直接返回。
+            void refreshOperationStage()
+            {
+                if (!m_operationStage || m_operationStageSources.isEmpty() || m_progressStrip == nullptr)
+                {
+                    return;
+                }
+                // stageCount/stageIndex：阶段总数与当前阶段，越界值收拢到有效范围。
+                const int stageCount = static_cast<int>(m_operationStageSources.size());
+                const int stageIndex = std::clamp(m_operationStage->load(), 0, stageCount - 1);
+                if (stageIndex == m_shownOperationStage)
+                {
+                    return;
+                }
+                m_shownOperationStage = stageIndex;
+                // 只带阶段信息、不带总量：进度行按已完成阶段比例显示，并在文字后追加阶段序号。
+                ks::ui::AsyncProgress progress;
+                progress.stageSource = m_operationStageSources.at(stageIndex);
+                progress.stageIndex = stageIndex;
+                progress.stageCount = stageCount;
+                m_progressStrip->setProgress(progress);
+            }
+
+            // finishOperationProgress 作用：停止阶段轮询、收起进度行并丢弃本次阶段值；可以重复调用。
+            // 调用方式：采集或加载结束、页面销毁时调用。
+            void finishOperationProgress()
+            {
+                if (m_progressTimer != nullptr)
+                {
+                    m_progressTimer->stop();
+                }
+                if (m_progressStrip != nullptr)
+                {
+                    m_progressStrip->finish();
+                }
+                m_operationStage.reset();
+                m_operationStageSources.clear();
+                m_shownOperationStage = -1;
             }
 
             void copyCurrentRow()
@@ -747,6 +859,11 @@ namespace ks::privilege
             QSpinBox* m_pid = nullptr;
             QLineEdit* m_search = nullptr;
             QLabel* m_status = nullptr;
+            ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：采集、加载与保存期间显示阶段与用时。
+            QTimer* m_progressTimer = nullptr; // m_progressTimer：采集或加载期间每 100ms 读取一次阶段序号。
+            std::shared_ptr<std::atomic<int>> m_operationStage; // m_operationStage：当前操作的阶段序号，worker 写入、UI 线程读取。
+            QStringList m_operationStageSources; // m_operationStageSources：当前操作各阶段的中文源文，下标即阶段序号。
+            int m_shownOperationStage = -1; // m_shownOperationStage：进度行上已显示的阶段序号，-1 表示尚未显示。
             ks::ui::ValueTableSelection m_selection;
             ks::ui::ValueTableSelection::Keys m_projectedKeys, m_allKeys;
             quint64 m_restoreRevision = 0;

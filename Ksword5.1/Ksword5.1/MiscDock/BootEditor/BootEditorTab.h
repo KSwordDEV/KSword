@@ -33,7 +33,7 @@ class QTableWidget;
 class QTabWidget;
 class QToolButton;
 class QVBoxLayout;
-namespace ks::ui { class AsyncOperation; }
+namespace ks::ui { class AsyncOperation; class ParameterWorkspace; }
 
 class BootEditorTab final : public QWidget
 {
@@ -88,7 +88,19 @@ private:
     void initializeUi();
     void initializeToolbar();
     void initializeCenterPane();
+    // initializeParameterSections：
+    // - 作用：按用途搭建参数分区（目标条目/菜单显示/启动文件位置/启动管理器/安全与调试/
+    //   诊断与恢复/传统引导/自定义命令）与固定动作栏，实现位于 BootEditorTab.Parameters.cpp；
+    // - 调用方式：initializeCenterPane 创建工作区与结果区后调用一次，随后由调用方 finish()；
+    // - 入参 workspace：共享参数工作区；
+    // - 返回：无。
+    void initializeParameterSections(ks::ui::ParameterWorkspace* workspace);
     void initializeConnections();
+    // markResultsReady：
+    // - 作用：收到第一份 bcdedit 回执（成功或失败）后关闭结果区“正在读取”空态；
+    // - 调用方式：枚举结果落表或写入命令日志时调用，可重复调用；
+    // - 入参/返回：无。
+    void markResultsReady();
 
     // ===================== 数据刷新与同步 =====================
     void refreshBcdEntries();
@@ -157,6 +169,7 @@ private:
     QSplitter* m_mainSplitter = nullptr;        // m_mainSplitter：右侧条目表与原始输出的垂直分割器。
     QTableWidget* m_entryTable = nullptr;       // m_entryTable：BCD 条目列表表格。
     QWidget* m_editorPane = nullptr;            // m_editorPane：共享参数与结果工作区。
+    ks::ui::ParameterWorkspace* m_workspace = nullptr; // m_workspace：同一工作区的类型化指针，用于结果区空态切换。
     QVBoxLayout* m_editorPaneLayout = nullptr;  // m_editorPaneLayout：左侧参数正文布局。
 
     // ===================== 顶部工具按钮 =====================
@@ -194,7 +207,8 @@ private:
     QCheckBox* m_bootLogCheck = nullptr;           // m_bootLogCheck：bootlog 开关。
     QCheckBox* m_baseVideoCheck = nullptr;         // m_baseVideoCheck：basevideo 开关。
     QCheckBox* m_recoveryEnabledCheck = nullptr;   // m_recoveryEnabledCheck：recoveryenabled 开关。
-    QComboBox* m_safeBootCombo = nullptr;          // m_safeBootCombo：safeboot 模式选择框。
+    QComboBox* m_safeBootCombo = nullptr;          // m_safeBootCombo：safeboot 模式选择框（EnumValueCombo，UserRole 存 off/minimal/network/alternateshell）。
+    QComboBox* m_nxPolicyCombo = nullptr;          // m_nxPolicyCombo：nx 数据执行保护策略选择框（EnumValueCombo，UserRole 存 bcdedit 取值，空串表示不修改）。
 
     // ===================== 应用动作区 =====================
     QPushButton* m_applyEntryButton = nullptr;    // m_applyEntryButton：应用当前条目修改按钮。

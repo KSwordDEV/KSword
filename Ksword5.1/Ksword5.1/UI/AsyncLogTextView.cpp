@@ -218,10 +218,21 @@ namespace
         option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
         option.setTabStopDistance(metrics.horizontalAdvance(QLatin1Char(' ')) * 4);
         const QString& raw = request.source->raw;
+        // 进度口径：排版、字符边界、单词边界三遍各扫一次全文，总量记为三倍字符数；
+        // 每遍按固定间隔报告，控制器在 UI 线程合并后投递，界面只显示百分比。
+        const qint64 progressUnit = static_cast<qint64>(raw.size());
+        const qint64 progressTotal = std::max<qint64>(1, progressUnit * 3);
+        int paragraphsSinceReport = 0;
         int start = 0;
         while (start <= raw.size())
         {
             if (token.isCanceled()) return {};
+            // 第一遍：每 64 段报告一次已排版到的位置。
+            if (++paragraphsSinceReport >= 64)
+            {
+                paragraphsSinceReport = 0;
+                token.reportProgress(static_cast<qint64>(start), progressTotal);
+            }
             const qsizetype separator = raw.indexOf(QChar::ParagraphSeparator, start);
             const int end = separator < 0 ? static_cast<int>(raw.size()) : static_cast<int>(separator);
             Paragraph paragraph;
@@ -272,15 +283,27 @@ namespace
         for (int at = characters.toNextBoundary(); at >= 0; at = characters.toNextBoundary())
         {
             result->characters.push_back(at);
-            if ((result->characters.size() & 4095) == 0 && token.isCanceled()) return {};
+            if ((result->characters.size() & 4095) == 0)
+            {
+                if (token.isCanceled()) return {};
+                // 第二遍：与取消检查同频报告字符边界的扫描位置。
+                token.reportProgress(progressUnit + static_cast<qint64>(at), progressTotal);
+            }
         }
         QTextBoundaryFinder words(QTextBoundaryFinder::Word, raw);
+        int wordsSinceReport = 0;
         for (int at = 0; at >= 0; at = words.toNextBoundary())
         {
             const auto reason = words.boundaryReasons();
             if (reason & QTextBoundaryFinder::StartOfItem) result->wordStarts.push_back(at);
             if (reason & QTextBoundaryFinder::EndOfItem) result->wordEnds.push_back(at);
             if (token.isCanceled()) return {};
+            // 第三遍：每 4096 个边界报告一次单词边界的扫描位置。
+            if (++wordsSinceReport >= 4096)
+            {
+                wordsSinceReport = 0;
+                token.reportProgress(progressUnit * 2 + static_cast<qint64>(at), progressTotal);
+            }
         }
         return retained(std::move(result));
     }
@@ -358,11 +381,21 @@ struct AsyncLogTextView::State
     bool mightStartTextDrag = false;
     int pressPosition = 0;
     std::shared_ptr<const LogSource> pressSource;
+    int layoutPercent = -1; // layoutPercent：后台排版的完成百分比；-1 表示当前没有可显示的排版进度。
 
     explicit State(AsyncLogTextView* view) : q(view), sourceOperation(new AsyncOperation(view)),
         layoutOperation(new AsyncOperation(view)), copyOperation(new CompleteExportOperation(view)),
         gutter(new Gutter(view, [this](QPaintEvent* event) { paintGutter(event); })), dragTimer(new QTimer(view)), caretTimer(new QTimer(view))
     {
+        // 排版进度：控制器约每 100ms 投递一次，只在百分比变化时重绘视口里的“正在加载”提示。
+        layoutOperation->setProgressCallback([this](const AsyncProgress& progress) {
+            if (!progress.isDeterminate()) return;
+            const qint64 done = std::clamp<qint64>(progress.done, 0, progress.total);
+            const int percent = static_cast<int>((done * 100) / progress.total);
+            if (percent == layoutPercent) return;
+            layoutPercent = percent;
+            q->viewport()->update();
+        });
         QObject::connect(caretTimer, &QTimer::timeout, view, [this] {
             if (!q->hasFocus() || !q->isVisible()) { caretTimer->stop(); return; }
             caretOn = !caretOn; q->viewport()->update();
@@ -393,6 +426,14 @@ struct AsyncLogTextView::State
     {
         return layout && !sourceBusy && !sourceCommands && pending.empty() && !layoutPending
             && layout->identity.source->revision == source->revision;
+    }
+    // loadingText 作用：返回视口内“正在加载”提示；后台排版报告过进度时追加百分比。
+    // 调用方式：paintEvent 绘制加载提示时调用；只在 UI 线程读取 layoutPercent。
+    QString loadingText() const
+    {
+        QString text = ks::i18n::sourceText(QStringLiteral("正在加载..."));
+        if (layoutPercent >= 0) text += QStringLiteral(" %1%").arg(layoutPercent);
+        return text;
     }
     int gutterWidth() const
     {
@@ -486,8 +527,10 @@ struct AsyncLogTextView::State
             LayoutRequest request{source, q->font(), std::max(1, q->viewport()->width()),
                 q->logicalDpiX(), q->logicalDpiY(), q->devicePixelRatioF(), epoch};
             failure.clear();
+            layoutPercent = -1; // 新一轮排版从头计算进度，不沿用上一轮的百分比。
             layoutOperation->submit<LayoutRequest, LayoutReply>(request, prepareLayout,
                 [this](LayoutReply& prepared, quint64) {
+                    layoutPercent = -1; // 本轮已返回（含过期结果），收起百分比。
                     if (!prepared) return true;
                     const auto& id = prepared->identity;
                     if (id.epoch != epoch || id.source->revision != source->revision
@@ -528,6 +571,7 @@ struct AsyncLogTextView::State
                 }, [this](std::exception_ptr) {
                     // Keep the last complete projection. A later append, Show,
                     // resize or font/DPI change can retry, without a timer loop.
+                    layoutPercent = -1;
                     layoutPending = true;
                     failure = QStringLiteral("后台任务发生异常。");
                     q->viewport()->update();
@@ -991,8 +1035,9 @@ void AsyncLogTextView::paintEvent(QPaintEvent*)
         if (!d->failure.isEmpty() || isPreparing())
         {
             painter.setPen(colors.color(QPalette::PlaceholderText));
+            // 首次排版：加载提示附带后台排版百分比。
             painter.drawText(viewport()->rect(), Qt::AlignTop | Qt::TextWordWrap,
-                d->failure.isEmpty() ? ks::i18n::sourceText(QStringLiteral("正在加载...")) : ks::i18n::sourceText(d->failure));
+                d->failure.isEmpty() ? d->loadingText() : ks::i18n::sourceText(d->failure));
         }
         else if (isEmpty())
         {
@@ -1079,8 +1124,9 @@ void AsyncLogTextView::paintEvent(QPaintEvent*)
     {
         painter.setPen(d->failure.isEmpty() ? colors.color(QPalette::PlaceholderText)
             : KswordTheme::EnsureTextContrast(KswordTheme::ErrorColor(),base));
+        // 重新排版期间保留旧内容，右上角提示附带后台排版百分比。
         painter.drawText(viewport()->rect(), Qt::AlignTop | Qt::AlignRight,
-            d->failure.isEmpty() ? ks::i18n::sourceText(QStringLiteral("正在加载...")) : ks::i18n::sourceText(d->failure));
+            d->failure.isEmpty() ? d->loadingText() : ks::i18n::sourceText(d->failure));
     }
 }
 
@@ -1108,6 +1154,8 @@ void AsyncLogTextView::hideEvent(QHideEvent* event)
     d->dragging = false; d->mightStartTextDrag = false; d->pressSource.reset();
     d->dragTimer->stop(); d->caretTimer->stop();
     d->layoutOperation->cancel(); ++d->epoch; d->layoutPending = true;
+    // 隐藏时排版被取消，百分比随之作废；再次显示会重新开始并报告。
+    d->layoutPercent = -1;
     QAbstractScrollArea::hideEvent(event);
 }
 void AsyncLogTextView::changeEvent(QEvent* event)

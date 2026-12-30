@@ -51,16 +51,23 @@ class QSpinBox;
 class QShowEvent;
 class QHideEvent;
 class QTableWidget;
+class QTimer;
+class QGroupBox;
 
 namespace ks::memory_detail { class CoreListModel; }
 
 namespace ks::ui
 {
     class VisibleTableWidget;
+    class ParameterWorkspace;
+    class ParameterFieldRow;
+    class InlineProgressStrip;
 }
 
 namespace ksword::memory_dock
 {
+    struct TamperScanControl; // 后台采集与界面共享的进度/停止标记，定义见 TamperDetectionScan.h。
+
     // TamperPageResult：一页的采集与结论。
     struct TamperPageResult
     {
@@ -144,6 +151,16 @@ namespace ksword::memory_dock
         void renderSelectedDetail();
         void updateRunButtonState();
         bool parseScanRange(std::uint64_t& startOut, std::uint64_t& pageCountOut, QString& errorOut) const;
+        // buildTargetSection/buildLivePathSection/buildReferenceSection/buildPrincipleSection：
+        // 分别创建“检查范围”“活体读取路径”“静态参考”“检查原理”四个参数分区并返回分组。
+        QGroupBox* buildTargetSection();
+        QGroupBox* buildLivePathSection();
+        QGroupBox* buildReferenceSection();
+        QGroupBox* buildPrincipleSection();
+        // pollScanProgress：扫描进行中按约 100ms 读取已完成页数并刷新进度行。
+        void pollScanProgress();
+        // requestScanCancel：用户点击进度行的停止按钮时置位停止标记。
+        void requestScanCancel();
 
         std::uint32_t m_attachedPid = 0;
         QString m_attachedProcessName;
@@ -170,5 +187,13 @@ namespace ksword::memory_dock
         QLabel* m_channelHintLabel = nullptr;
         ks::ui::VisibleTableWidget* m_resultTable = nullptr;
         ks::ui::StructuredFieldView* m_detailText = nullptr;
+
+        ks::ui::ParameterWorkspace* m_workspace = nullptr;      // 参数/动作/结果工作区；首次执行前结果区显示空态说明。
+        ks::ui::ParameterFieldRow* m_rangeStartRow = nullptr;   // “起始地址”行：仅目标为自定义范围时显示。
+        ks::ui::ParameterFieldRow* m_onDiskImageRow = nullptr;  // “磁盘映像”行：仅选中具体模块时显示。
+        ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // 动作栏内的进度行，按已完成页数显示进度。
+        QTimer* m_progressTimer = nullptr;                      // 扫描进行中约 100ms 读取一次已完成页数。
+        std::shared_ptr<TamperScanControl> m_scanControl;       // 当前扫描的进度/停止标记；没有扫描时为空。
+        std::uint64_t m_scanTotalPages = 0;                     // 当前扫描请求的总页数，供进度与停止后的说明使用。
     };
 }

@@ -3,6 +3,7 @@
 #include "DiskDeletedEntryForensics.h"
 #include "DiskFileSystemForensics.h"
 #include "DiskRawFileSystemBrowser.h"
+#include "DiskTaskProgress.h"
 
 #include <QWidget>
 
@@ -16,7 +17,7 @@ class QLineEdit;
 class QPushButton;
 class QTableWidget;
 class QTableView;
-namespace ks::ui { template<typename RowT> class FlatTableModel; }
+namespace ks::ui { template<typename RowT> class FlatTableModel; class InlineProgressStrip; }
 class QAction;
 class QToolButton;
 
@@ -45,8 +46,18 @@ namespace ks::misc
             SelectionProvider selectionProvider,
             JumpCallback jumpCallback,
             QWidget* parent = nullptr);
+        // 析构函数：页面关闭时停止仍在进行的原始文件导出/PE 读取（二者都只读磁盘）。
+        ~DiskFileSystemForensicsPanel() override;
 
     private:
+        // beginRawTransfer：开始一次原始文件长读取（导出或 PE 读取），显示字节进度与停止按钮。
+        // 传入：stageTemplate 为含 %1/%2 的阶段中文源文；totalBytes 为文件大小。
+        // 返回：交给后台线程的控制句柄（节流投递进度，并携带停止标志）。
+        DiskJobControl beginRawTransfer(const QString& stageTemplate, std::uint64_t totalBytes);
+        // applyRawProgress：主线程收到节流后的原始读取进度；generation 不是当前任务时丢弃。
+        void applyRawProgress(std::uint64_t generation, std::uint64_t doneBytes, std::uint64_t totalBytes);
+        // finishRawTransfer：结束原始读取的进度显示并清除停止标志（成功、失败、停止都调用）。
+        void finishRawTransfer();
         void initializeUi();
         void initializeConnections();
         void probeCurrentPartition();
@@ -71,7 +82,8 @@ namespace ks::misc
             DiskForensicsSelection selection,
             RawDirectoryResult result);
         void applyRawReadResult(RawFileReadResult result);
-        void applyRawExportResult(RawFileExportResult result);
+        // applyRawExportResult：canceled 为 true 表示用户停止，临时文件已放弃。
+        void applyRawExportResult(RawFileExportResult result, bool canceled);
 
         const RawFileEntry* selectedRawEntry() const;
         const DeletedDirectoryEntry* selectedDeletedEntry() const;
@@ -111,5 +123,11 @@ namespace ks::misc
         ForensicFileSystemKind m_rawFileSystem =
             ForensicFileSystemKind::Unknown;
         bool m_busy = false;
+        ks::ui::InlineProgressStrip* m_rawProgressStrip = nullptr;     // m_rawProgressStrip：原始浏览区的导出/PE 读取进度与停止。
+        ks::ui::InlineProgressStrip* m_deletedProgressStrip = nullptr; // m_deletedProgressStrip：删除项扫描/擦除的忙碌进度。
+        ks::ui::InlineProgressStrip* m_reverseProgressStrip = nullptr; // m_reverseProgressStrip：簇号反查的忙碌进度。
+        std::uint64_t m_rawRunGeneration = 0;                          // m_rawRunGeneration：原始读取任务代次，丢弃旧任务的迟到进度。
+        DiskCancelFlag m_rawCancelFlag;                                // m_rawCancelFlag：进行中原始读取的停止标志，空表示没有任务。
+        QString m_rawStageTemplate;                                    // m_rawStageTemplate：进行中原始读取的阶段文字模板。
     };
 }

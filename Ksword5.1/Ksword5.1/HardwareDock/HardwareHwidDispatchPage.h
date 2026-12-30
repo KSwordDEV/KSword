@@ -15,7 +15,7 @@
 #include <QWidget>
 #include <QElapsedTimer>
 
-namespace ks::ui { class AsyncOperation; }
+namespace ks::ui { class AsyncOperation; class ParameterFieldRow; class EnumValueCombo; }
 class CodeEditorWidget;
 class QCheckBox;
 class QComboBox;
@@ -107,6 +107,14 @@ private:
     // - 无返回值。
     void updatePlanPreview();
 
+    // updateFieldApplicability：
+    // - 输入：无，读取目标复选框与磁盘模式；
+    // - 处理：只显示已勾选目标用到的参数行，磁盘三项文本仅在自定义模式显示；
+    //   隐藏行保留原值，下发请求的内容与改造前一致；
+    // - 调用方式：构造完成后调用一次，目标勾选或磁盘模式变化时再次调用；
+    // - 无返回值。
+    void updateFieldApplicability();
+
     // applyResponseToUi：
     // - 输入：ArkDriverClient 的 HWID Dispatch 结果；
     // - 处理：刷新状态标签、目标表格和日志；
@@ -130,8 +138,8 @@ private:
     QCheckBox* m_diskGuidCheck = nullptr;     // m_diskGuidCheck：GPT GUID 随机化标记。
     QCheckBox* m_volumeCleanCheck = nullptr;  // m_volumeCleanCheck：MountMgr 卷 ID 清理标记。
     QCheckBox* m_arpCleanCheck = nullptr;     // m_arpCleanCheck：ARP 表清理标记。
-    QComboBox* m_diskModeCombo = nullptr;     // m_diskModeCombo：磁盘序列号模式。
-    QComboBox* m_macModeCombo = nullptr;      // m_macModeCombo：MAC 模式。
+    ks::ui::EnumValueCombo* m_diskModeCombo = nullptr; // m_diskModeCombo：磁盘序列号模式（命名取值，value 为模式常量）。
+    QComboBox* m_macModeCombo = nullptr;      // m_macModeCombo：MAC 模式（保留字段，当前隐藏，不修改 MAC）。
     QLineEdit* m_diskSerialEdit = nullptr;    // m_diskSerialEdit：自定义磁盘序列号。
     QLineEdit* m_diskProductEdit = nullptr;   // m_diskProductEdit：自定义磁盘产品名。
     QLineEdit* m_diskRevisionEdit = nullptr;  // m_diskRevisionEdit：自定义磁盘固件版本。
@@ -145,6 +153,18 @@ private:
     QPushButton* m_copyPlanButton = nullptr;  // m_copyPlanButton：复制计划按钮。
     QTableWidget* m_statusTable = nullptr;    // m_statusTable：目标驱动状态表。
     ks::ui::StructuredFieldView* m_planEditor = nullptr; // m_planEditor：只读计划/日志文本。
+
+    // ===================== 按目标显隐的参数行（归参数表单所有） =====================
+    ks::ui::ParameterFieldRow* m_diskModeRow = nullptr;     // m_diskModeRow：磁盘模式行，勾选 Disk 目标时显示。
+    ks::ui::ParameterFieldRow* m_diskSerialRow = nullptr;   // m_diskSerialRow：磁盘序列号行，仅自定义模式显示。
+    ks::ui::ParameterFieldRow* m_diskProductRow = nullptr;  // m_diskProductRow：磁盘产品名行，仅自定义模式显示。
+    ks::ui::ParameterFieldRow* m_diskRevisionRow = nullptr; // m_diskRevisionRow：磁盘固件值行，仅自定义模式显示。
+    ks::ui::ParameterFieldRow* m_diskGuidRow = nullptr;     // m_diskGuidRow：GPT GUID 选项行，勾选 partmgr 目标时显示。
+    ks::ui::ParameterFieldRow* m_volumeCleanRow = nullptr;  // m_volumeCleanRow：卷标识选项行，勾选 mountmgr 目标时显示。
+    ks::ui::ParameterFieldRow* m_gpuSerialRow = nullptr;    // m_gpuSerialRow：GPU 序列号行，勾选 NVIDIA 目标时显示。
+    ks::ui::ParameterFieldRow* m_arpCleanRow = nullptr;     // m_arpCleanRow：ARP 选项行，勾选 nsiproxy 目标时显示。
+    ks::ui::ParameterFieldRow* m_macNoteRow = nullptr;      // m_macNoteRow：说明 MAC 地址暂不支持修改，勾选 nsiproxy 目标时显示。
+    ks::ui::ParameterFieldRow* m_noTargetNoteRow = nullptr; // m_noTargetNoteRow：未勾选任何目标时的提示行。
     ks::ui::AsyncOperation* m_operation = nullptr;
     QElapsedTimer m_statusAge;
     bool m_hasStatus = false;

@@ -3,7 +3,7 @@
 #include <QPointer>
 #include "../../UI/PrimaryPageStyle.h"
 #include "../../UI/ParameterWorkspace.h"
-#include <QFormLayout>
+#include "../../UI/ParameterForm.h"
 #include "../../UI/ToolbarMetrics.h"
 
 #include "../../ArkDriverClient/ArkDriverClient.h"
@@ -40,7 +40,9 @@ namespace
         Warning, Persistence, Backend, Hyperv, HypervDescription, Hal, HalDescription,
         Scheme, Compat, CompatDescription, Guarded, GuardedDescription, Control,
         SpeedUp, SlowDown, Factor, Acknowledge, Refresh, TimeSync, Apply, Reset,
-        Status, Clock, CurrentMode, Operation
+        Status, Clock, CurrentMode, Operation,
+        // 以下为分区说明与字段说明行，顺序必须与 kSystemTimeBody 末尾的新增条目一致。
+        BackendNote, SchemeNote, ControlNote, SpeedUpHelp, SlowDownHelp, FactorHelp, AcknowledgeHelp
     };
     struct SystemTimeBodyEntry
     {
@@ -74,7 +76,7 @@ namespace
         {"ks_system_time_control", "计时倍率", false},
         {"ks_system_time_speed_up", "加速 N 倍", true},
         {"ks_system_time_slow_down", "减速到 1/N", true},
-        {"ks_system_time_factor_label", "倍率：", false},
+        {"ks_system_time_factor_label", "倍率", false},
         {"ks_system_time_acknowledge", "我已保存工作，并理解该功能可能使系统不稳定", true},
         {"ks_system_time_refresh", "刷新状态", true},
         {"ks_system_time_time_sync", "从时间服务器更新时间", true},
@@ -83,7 +85,18 @@ namespace
         {"ks_system_time_status", "当前状态", false},
         {"ks_system_time_clock", "校准后时间：等待倍率状态", false},
         {"ks_system_time_current_mode", "当前：等待查询", false},
-        {"ks_system_time_operation", "尚未查询 R0 状态", false}
+        {"ks_system_time_operation", "尚未查询 R0 状态", false},
+        // 分区说明：写明每个分区决定什么，以及何时不能更改。
+        // 驱动接管后 STATE_ACTIVE 一直置位（恢复 1x 也保留接管），驱动卸载才清除，
+        // 期间后端与模式单选保持禁用，说明里写明“驱动卸载前”。
+        {"ks_system_time_backend_note", "决定变速写入的位置；应用变速后，驱动卸载前不能更换", false},
+        {"ks_system_time_scheme_note", "决定定位 HAL 计数器的方式；应用变速后，驱动卸载前不能更换", false},
+        {"ks_system_time_control_note", "选择方向与倍数，点击“应用变速”后才生效", false},
+        // 字段说明行：方向、倍率单位与取值范围、风险确认的作用。
+        {"ks_system_time_speed_up_help", "系统计时以 N 倍速度前进", false},
+        {"ks_system_time_slow_down_help", "系统计时以 1/N 速度前进", false},
+        {"ks_system_time_factor_help", "即上面的 N，整数 2 到 64，默认 2", false},
+        {"ks_system_time_acknowledge_help", "勾选后才能应用变速；恢复 1x 不需要勾选", false}
     };
     const SystemTimeBodyEntry& systemTimeBodyEntry(SystemTimeBodyText id)
     {
@@ -96,6 +109,30 @@ namespace
     QString systemTimeBodyTarget(SystemTimeBodyText id)
     {
         return QString::fromLatin1(systemTimeBodyEntry(id).target);
+    }
+    // tagSystemTimeLabel：
+    // - 作用：给标签设置稳定 objectName，使全局搜索仍能定位到原文字；
+    // - 调用方式：分区说明、字段标签或字段说明行创建后立即调用；
+    // - 传入：label 为目标标签（可为空，空时跳过）；id 为该标签文字的编号；
+    // - 传出：无。
+    void tagSystemTimeLabel(QLabel* label, const SystemTimeBodyText id)
+    {
+        if (label != nullptr)
+        {
+            label->setObjectName(systemTimeBodyTarget(id));
+        }
+    }
+    // tagSystemTimeHelp：
+    // - 作用：把原独立说明标签的 objectName 移到字段说明行上；
+    // - 调用方式：addField/addWideField 之后立即调用；
+    // - 传入：row 为行句柄（可为空）；helpId 为说明行文字编号；
+    // - 传出：无。
+    void tagSystemTimeHelp(ks::ui::ParameterFieldRow* row, const SystemTimeBodyText helpId)
+    {
+        if (row != nullptr)
+        {
+            tagSystemTimeLabel(row->helpLabel(), helpId);
+        }
     }
     QString originalSpeedText()
     {
@@ -212,7 +249,7 @@ namespace ks::misc
     QVector<ks::ui::PageSearchBodyText> SystemTimePage::coldSearchBody()
     {
         QVector<ks::ui::PageSearchBodyText> body;
-        body.reserve(25);
+        body.reserve(32);
         const auto text = [](SystemTimeBodyText id)
         {
             return ks::i18n::sourceText(systemTimeBodySource(id));
@@ -225,18 +262,24 @@ namespace ks::misc
         append(SystemTimeBodyText::Persistence);
         // ParameterColumns reparents the original three sections, then the
         // fixed actions and result-side controls follow in QObject order.
+        // 每个分区先登记标题，再按页面阅读顺序登记分区说明、字段与字段说明行。
         append(SystemTimeBodyText::Backend);
         const QStringList backend{text(SystemTimeBodyText::Backend)};
-        for (const auto id : {SystemTimeBodyText::Hyperv, SystemTimeBodyText::HypervDescription,
+        for (const auto id : {SystemTimeBodyText::BackendNote,
+            SystemTimeBodyText::Hyperv, SystemTimeBodyText::HypervDescription,
             SystemTimeBodyText::Hal, SystemTimeBodyText::HalDescription}) append(id, backend);
         append(SystemTimeBodyText::Scheme);
         const QStringList scheme{text(SystemTimeBodyText::Scheme)};
-        for (const auto id : {SystemTimeBodyText::Compat, SystemTimeBodyText::CompatDescription,
+        for (const auto id : {SystemTimeBodyText::SchemeNote,
+            SystemTimeBodyText::Compat, SystemTimeBodyText::CompatDescription,
             SystemTimeBodyText::Guarded, SystemTimeBodyText::GuardedDescription}) append(id, scheme);
         append(SystemTimeBodyText::Control);
         const QStringList control{text(SystemTimeBodyText::Control)};
-        for (const auto id : {SystemTimeBodyText::SpeedUp, SystemTimeBodyText::SlowDown,
-            SystemTimeBodyText::Factor, SystemTimeBodyText::Acknowledge}) append(id, control);
+        for (const auto id : {SystemTimeBodyText::ControlNote,
+            SystemTimeBodyText::SpeedUp, SystemTimeBodyText::SpeedUpHelp,
+            SystemTimeBodyText::SlowDown, SystemTimeBodyText::SlowDownHelp,
+            SystemTimeBodyText::Factor, SystemTimeBodyText::FactorHelp,
+            SystemTimeBodyText::Acknowledge, SystemTimeBodyText::AcknowledgeHelp}) append(id, control);
         append(SystemTimeBodyText::Apply);
         append(SystemTimeBodyText::Reset);
         append(SystemTimeBodyText::Refresh);
@@ -379,42 +422,39 @@ namespace ks::misc
         auto* backendLayout = new QVBoxLayout(backendGroup);
         // 后端、实现模式和倍率保留原分区，标题使用中性层次而非整块强调。
         ks::ui::StylePrimaryGroup(backendGroup);
+        // 分区说明插在标题下方；随后的字段表单负责单选项与说明行的排版。
+        tagSystemTimeLabel(
+            ks::ui::SetParameterSectionDescription(
+                backendGroup, systemTimeBodySource(SystemTimeBodyText::BackendNote)),
+            SystemTimeBodyText::BackendNote);
+        auto* backendForm = new ks::ui::ParameterForm(backendGroup); // 后端单选与说明行的表单。
+        backendLayout->addWidget(backendForm);
+        // 两个单选同属一个表单父控件，仍然互斥；原说明文字改为各自的说明行。
         m_hypervBackendRadio = new QRadioButton(
             systemTimeBodySource(SystemTimeBodyText::Hyperv),
-            backendGroup);
+            backendForm);
         m_hypervBackendRadio->setObjectName(systemTimeBodyTarget(SystemTimeBodyText::Hyperv));
         m_hypervBackendRadio->setToolTip(
             QStringLiteral(
                 "保留用户态 QPC 快速路径，接管 Hyper-V 共享倍率与偏置，并同步内核 HAL 计数器"));
-        auto* hypervDescription = new QLabel(
-            systemTimeBodySource(SystemTimeBodyText::HypervDescription),
-            backendGroup);
-        hypervDescription->setObjectName(systemTimeBodyTarget(SystemTimeBodyText::HypervDescription));
-        hypervDescription->setWordWrap(true);
-        hypervDescription->setStyleSheet(
-            QStringLiteral("color:%1;")
-                .arg(KswordTheme::TextSecondaryHex()));
-
+        tagSystemTimeHelp(
+            backendForm->addWideField(
+                m_hypervBackendRadio,
+                systemTimeBodySource(SystemTimeBodyText::HypervDescription)),
+            SystemTimeBodyText::HypervDescription);
         m_halBackendRadio = new QRadioButton(
             systemTimeBodySource(SystemTimeBodyText::Hal),
-            backendGroup);
+            backendForm);
         m_halBackendRadio->setObjectName(systemTimeBodyTarget(SystemTimeBodyText::Hal));
         m_halBackendRadio->setToolTip(
             QStringLiteral(
                 "关闭用户态 QPC 快速旁路，并使用原有 HAL 计数器接管路径"));
-        auto* halDescription = new QLabel(
-            systemTimeBodySource(SystemTimeBodyText::HalDescription),
-            backendGroup);
-        halDescription->setObjectName(systemTimeBodyTarget(SystemTimeBodyText::HalDescription));
-        halDescription->setWordWrap(true);
-        halDescription->setStyleSheet(
-            QStringLiteral("color:%1;")
-                .arg(KswordTheme::TextSecondaryHex()));
+        tagSystemTimeHelp(
+            backendForm->addWideField(
+                m_halBackendRadio,
+                systemTimeBodySource(SystemTimeBodyText::HalDescription)),
+            SystemTimeBodyText::HalDescription);
         m_hypervBackendRadio->setChecked(true);
-        backendLayout->addWidget(m_hypervBackendRadio);
-        backendLayout->addWidget(hypervDescription);
-        backendLayout->addWidget(m_halBackendRadio);
-        backendLayout->addWidget(halDescription);
         ks::ui::StyleParameterSection(backendGroup);
         workspace->parameters()->addWidget(backendGroup);
         // 模式组明确区分兼容定位和写入前增强校验定位。
@@ -424,42 +464,38 @@ namespace ks::misc
         schemeGroup->setObjectName(systemTimeBodyTarget(SystemTimeBodyText::Scheme));
         auto* schemeLayout = new QVBoxLayout(schemeGroup);
         ks::ui::StylePrimaryGroup(schemeGroup);
+        tagSystemTimeLabel(
+            ks::ui::SetParameterSectionDescription(
+                schemeGroup, systemTimeBodySource(SystemTimeBodyText::SchemeNote)),
+            SystemTimeBodyText::SchemeNote);
+        auto* schemeForm = new ks::ui::ParameterForm(schemeGroup); // 实现模式单选与说明行的表单。
+        schemeLayout->addWidget(schemeForm);
+        // 兼容与安全模式同样作为整行单选，原说明文字放到各自下方。
         m_compatRadio = new QRadioButton(
             systemTimeBodySource(SystemTimeBodyText::Compat),
-            schemeGroup);
+            schemeForm);
         m_compatRadio->setObjectName(systemTimeBodyTarget(SystemTimeBodyText::Compat));
         m_compatRadio->setToolTip(
             QStringLiteral(
                 "按当前系统版本特征定位并接管 HAL 计数器函数指针"));
-        auto* compatDescription = new QLabel(
-            systemTimeBodySource(SystemTimeBodyText::CompatDescription),
-            schemeGroup);
-        compatDescription->setObjectName(systemTimeBodyTarget(SystemTimeBodyText::CompatDescription));
-        compatDescription->setWordWrap(true);
-        compatDescription->setStyleSheet(
-            QStringLiteral("color:%1;")
-                .arg(KswordTheme::TextSecondaryHex()));
-
+        tagSystemTimeHelp(
+            schemeForm->addWideField(
+                m_compatRadio,
+                systemTimeBodySource(SystemTimeBodyText::CompatDescription)),
+            SystemTimeBodyText::CompatDescription);
         m_guardedResolutionRadio = new QRadioButton(
             systemTimeBodySource(SystemTimeBodyText::Guarded),
-            schemeGroup);
+            schemeForm);
         m_guardedResolutionRadio->setObjectName(systemTimeBodyTarget(SystemTimeBodyText::Guarded));
         m_guardedResolutionRadio->setToolTip(
             QStringLiteral(
                 "使用相同接管原理，但在写入前验证描述符、函数槽和处理器表"));
-        auto* guardedDescription = new QLabel(
-            systemTimeBodySource(SystemTimeBodyText::GuardedDescription),
-            schemeGroup);
-        guardedDescription->setObjectName(systemTimeBodyTarget(SystemTimeBodyText::GuardedDescription));
-        guardedDescription->setWordWrap(true);
-        guardedDescription->setStyleSheet(
-            QStringLiteral("color:%1;")
-                .arg(KswordTheme::TextSecondaryHex()));
+        tagSystemTimeHelp(
+            schemeForm->addWideField(
+                m_guardedResolutionRadio,
+                systemTimeBodySource(SystemTimeBodyText::GuardedDescription)),
+            SystemTimeBodyText::GuardedDescription);
         m_compatRadio->setChecked(true);
-        schemeLayout->addWidget(m_compatRadio);
-        schemeLayout->addWidget(compatDescription);
-        schemeLayout->addWidget(m_guardedResolutionRadio);
-        schemeLayout->addWidget(guardedDescription);
         ks::ui::StyleParameterSection(schemeGroup);
         workspace->parameters()->addWidget(schemeGroup);
 
@@ -470,18 +506,34 @@ namespace ks::misc
         controlGroup->setObjectName(systemTimeBodyTarget(SystemTimeBodyText::Control));
         auto* controlLayout = new QVBoxLayout(controlGroup);
         ks::ui::StylePrimaryGroup(controlGroup);
-        auto* modeLayout = new QFormLayout();
-        modeLayout->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        tagSystemTimeLabel(
+            ks::ui::SetParameterSectionDescription(
+                controlGroup, systemTimeBodySource(SystemTimeBodyText::ControlNote)),
+            SystemTimeBodyText::ControlNote);
+        auto* controlForm = new ks::ui::ParameterForm(controlGroup); // 方向、倍率与风险确认的表单。
+        controlLayout->addWidget(controlForm);
+        // 方向：加速与减速互斥，各自说明 N 的含义。
         m_speedUpRadio = new QRadioButton(
             systemTimeBodySource(SystemTimeBodyText::SpeedUp),
-            controlGroup);
+            controlForm);
         m_speedUpRadio->setObjectName(systemTimeBodyTarget(SystemTimeBodyText::SpeedUp));
+        tagSystemTimeHelp(
+            controlForm->addWideField(
+                m_speedUpRadio,
+                systemTimeBodySource(SystemTimeBodyText::SpeedUpHelp)),
+            SystemTimeBodyText::SpeedUpHelp);
         m_slowDownRadio = new QRadioButton(
             systemTimeBodySource(SystemTimeBodyText::SlowDown),
-            controlGroup);
+            controlForm);
         m_slowDownRadio->setObjectName(systemTimeBodyTarget(SystemTimeBodyText::SlowDown));
+        tagSystemTimeHelp(
+            controlForm->addWideField(
+                m_slowDownRadio,
+                systemTimeBodySource(SystemTimeBodyText::SlowDownHelp)),
+            SystemTimeBodyText::SlowDownHelp);
         m_speedUpRadio->setChecked(true);
-        m_factorSpin = new QSpinBox(controlGroup);
+        // 倍率：取值范围与默认值沿用原设置，说明行写明单位与范围。
+        m_factorSpin = new QSpinBox(controlForm);
         m_factorSpin->setRange(
             static_cast<int>(KSWORD_ARK_SYSTEM_TIME_MIN_FACTOR),
             static_cast<int>(KSWORD_ARK_SYSTEM_TIME_MAX_FACTOR));
@@ -489,18 +541,23 @@ namespace ks::misc
         m_factorSpin->setSuffix(QStringLiteral(" ×"));
         m_factorSpin->setToolTip(
             QStringLiteral("设置 2 到 64 的整数倍率"));
-        modeLayout->addRow(m_speedUpRadio);
-        modeLayout->addRow(m_slowDownRadio);
-        modeLayout->addRow(systemTimeBodySource(SystemTimeBodyText::Factor), m_factorSpin);
-        modeLayout->labelForField(m_factorSpin)->setObjectName(
-            systemTimeBodyTarget(SystemTimeBodyText::Factor));
-        controlLayout->addLayout(modeLayout);
+        ks::ui::ParameterFieldRow* factorRow = controlForm->addField(
+            systemTimeBodySource(SystemTimeBodyText::Factor),
+            m_factorSpin,
+            systemTimeBodySource(SystemTimeBodyText::FactorHelp)); // factorRow：倍率字段行。
+        tagSystemTimeLabel(factorRow->label(), SystemTimeBodyText::Factor);
+        tagSystemTimeHelp(factorRow, SystemTimeBodyText::FactorHelp);
 
+        // 风险确认：勾选后才允许应用变速，说明行写明它只约束“应用变速”。
         m_acknowledgeCheck = new QCheckBox(
             systemTimeBodySource(SystemTimeBodyText::Acknowledge),
-            controlGroup);
+            controlForm);
         m_acknowledgeCheck->setObjectName(systemTimeBodyTarget(SystemTimeBodyText::Acknowledge));
-        controlLayout->addWidget(m_acknowledgeCheck);
+        tagSystemTimeHelp(
+            controlForm->addWideField(
+                m_acknowledgeCheck,
+                systemTimeBodySource(SystemTimeBodyText::AcknowledgeHelp)),
+            SystemTimeBodyText::AcknowledgeHelp);
 
         auto* buttonLayout = new QHBoxLayout();
         m_refreshButton = new QPushButton(

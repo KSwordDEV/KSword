@@ -30,7 +30,9 @@ $cardSources = @(
     'UI/ThemeAccentIcon.cpp',
     'UI/PageControlStyle.cpp', 'UI/PageTabFocusStyle.cpp', 'UI/PageTabMotion.cpp',
     'UI/TabHierarchyTransition.cpp', 'UI/SmoothScrollSupport.cpp',
-    'UI/FlowLayout.cpp', 'Internationalization/LanguageManager.cpp'
+    'UI/FlowLayout.cpp', 'Internationalization/LanguageManager.cpp',
+    # 字段视图的页内进度行（大文档投影时按需创建）及其阶段计数格式化。
+    'UI/InlineProgressStrip.cpp', 'UI/ProgressStripSlot.cpp', 'UI/CollectionSummaryLine.cpp'
 )
 $cardIncludes = @(('/I' + $cardRoot), ('/I' + $cardApp), ('/external:I' + (Join-Path $VcRoot 'include'))) # 编译器与项目头搜索路径。
 foreach ($cardModule in @('', 'QtCore', 'QtGui', 'QtWidgets', 'QtSvg', 'QtConcurrent', 'QtOpenGLWidgets', 'QtOpenGL')) {
@@ -41,7 +43,7 @@ foreach ($cardPart in @('ucrt', 'shared', 'um')) {
 }
 
 # Q_OBJECT元信息也从真实头文件生成，确保搜索信号与异步文档通知保持原行为。
-foreach ($cardHeader in @('StructuredFieldView')) {
+foreach ($cardHeader in @('StructuredFieldView', 'InlineProgressStrip')) {
     $cardMoc = Join-Path $cardOutput ('moc_' + $cardHeader + '.cpp') # 当前头文件的元对象翻译单元。
     & (Join-Path $QtRoot 'bin/moc.exe') (Join-Path $cardApp ('UI/' + $cardHeader + '.h')) -o $cardMoc
     if ($LASTEXITCODE -ne 0) { throw "moc failed: $cardHeader" }

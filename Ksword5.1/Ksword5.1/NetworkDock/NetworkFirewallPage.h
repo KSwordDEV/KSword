@@ -30,8 +30,9 @@ class QPoint;
 class QPushButton;
 class QTabWidget;
 class QTableView;
-namespace ks::ui { class AsyncOperation; }
+namespace ks::ui { class AsyncOperation; class InlineProgressStrip; }
 namespace network_value_detail { template<class Row> class Model; }
+namespace network_firewall_progress { class EventAreaProgress; } // 事件页进度行仲裁器，定义见 NetworkFirewallProgress.h。
 class QTimer;
 class QVBoxLayout;
 class QSplitter;
@@ -134,6 +135,7 @@ public:
         QString serviceText;          // serviceText：服务名。
         QString localPortsText;       // localPortsText：本地端口。
         QString remotePortsText;      // remotePortsText：远端端口。
+        QString icmpTypesText;        // icmpTypesText：ICMP 类型与代码，仅 ICMPv4/ICMPv6 规则读取和写入。
         QString localAddressesText;   // localAddressesText：本地地址。
         QString remoteAddressesText;  // remoteAddressesText：远端地址。
         QString groupingText;         // groupingText：规则分组。
@@ -433,4 +435,8 @@ private:
     void* m_fwpuclntModule = nullptr;          // m_fwpuclntModule：fwpuclnt.dll 模块句柄。
     void* m_liveEngineHandle = nullptr;        // m_liveEngineHandle：实时监控 BFE engine。
     void* m_liveSubscriptionHandle = nullptr;  // m_liveSubscriptionHandle：实时订阅句柄。
+    ks::ui::InlineProgressStrip* m_ruleProgressStrip = nullptr; // m_ruleProgressStrip：规则页工具带内的刷新进度行。
+    std::unique_ptr<network_firewall_progress::EventAreaProgress> m_eventProgress; // m_eventProgress：事件页进度行仲裁（历史刷新与主机名反查共用）。
+    std::shared_ptr<std::atomic_bool> m_ruleRefreshStopFlag;    // m_ruleRefreshStopFlag：本轮规则刷新的用户停止标记，后台逐条检查。
+    std::shared_ptr<std::atomic_bool> m_historyRefreshStopFlag; // m_historyRefreshStopFlag：本轮历史刷新的用户停止标记，后台逐条检查。
 };

@@ -28,7 +28,9 @@ $detailSources = @(
     "$detailApp/UI/CodeEditorWidget.cpp", "$detailApp/UI/CodeTextEdit.cpp", "$detailApp/UI/CodeEditorFileSession.cpp",
     "$detailApp/UI/StructuredFieldView.cpp", "$detailApp/UI/FieldDocument.cpp",
     "$detailApp/UI/FlowLayout.cpp", "$detailApp/UI/ThemeStatusRole.cpp", "$detailApp/UI/ThemeControlGlyphs.cpp",
-    "$detailApp/UI/SmoothScrollSupport.cpp", "$detailApp/UI/FlatButtonTheme.cpp", "$detailApp/UI/ThemeBinding.cpp", "$detailApp/UI/ThemeAccentIcon.cpp", "$detailApp/Internationalization/LanguageManager.cpp"
+    "$detailApp/UI/SmoothScrollSupport.cpp", "$detailApp/UI/FlatButtonTheme.cpp", "$detailApp/UI/ThemeBinding.cpp", "$detailApp/UI/ThemeAccentIcon.cpp", "$detailApp/Internationalization/LanguageManager.cpp",
+    # 编辑器与字段视图共用的页内进度行（按需创建）及其阶段计数格式化。
+    "$detailApp/UI/InlineProgressStrip.cpp", "$detailApp/UI/ProgressStripSlot.cpp", "$detailApp/UI/CollectionSummaryLine.cpp"
 )
 $detailMoc = Join-Path $detailOutput 'detail_pane_moc_CodeEditorWidget.cpp'
 & (Join-Path $detailQt 'bin/moc.exe') (Join-Path $detailRepository "$detailApp/UI/CodeEditorWidget.h") -o $detailMoc
@@ -38,9 +40,14 @@ $detailFieldMoc = Join-Path $detailOutput 'detail_pane_moc_StructuredFieldView.c
 & (Join-Path $detailQt 'bin/moc.exe') (Join-Path $detailRepository "$detailApp/UI/StructuredFieldView.h") -o $detailFieldMoc
 if ($LASTEXITCODE -ne 0) { throw 'Detail pane structured view moc failed.' }
 $detailSources += $detailFieldMoc
+$detailProgressMoc = Join-Path $detailOutput 'detail_pane_moc_InlineProgressStrip.cpp' # 页内进度行的元对象翻译单元。
+& (Join-Path $detailQt 'bin/moc.exe') (Join-Path $detailRepository "$detailApp/UI/InlineProgressStrip.h") -o $detailProgressMoc
+if ($LASTEXITCODE -ne 0) { throw 'Detail pane progress strip moc failed.' }
+$detailSources += $detailProgressMoc
 $detailObjects = @()
 $detailHeaders = @('UI/DetailLayoutHost.h', 'UI/DetailLayoutRegistry.h', 'UI/CodeEditorWidget.h',
-    'UI/CodeTextEdit.h', 'UI/StructuredFieldView.h', 'theme.h', 'SettingsDock/AppearanceSettings.h')
+    'UI/CodeTextEdit.h', 'UI/StructuredFieldView.h', 'UI/InlineProgressStrip.h', 'UI/ProgressStripSlot.h',
+    'theme.h', 'SettingsDock/AppearanceSettings.h')
 $detailHeaderTime = ($detailHeaders | ForEach-Object {
     (Get-Item -LiteralPath (Join-Path $detailRepository ($detailApp + '/' + $_))).LastWriteTimeUtc
 } | Sort-Object -Descending | Select-Object -First 1)
