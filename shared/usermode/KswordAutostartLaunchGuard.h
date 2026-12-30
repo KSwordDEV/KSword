@@ -43,6 +43,19 @@ namespace ks
 
         namespace detail
         {
+            // kRemovedVariablePrefixes：提权启动时整组删除的变量名前缀（不区分大小写）。
+            // - QT_ / QML：Qt 插件、平台、OpenGL 库等的加载位置；
+            // - KSWORD：KSword 自己的开发覆盖项，如插件目录、插件 Python、Ghidra/Java 路径、驱动偏移数据；
+            // - EXPLORER_SESSIONS_PROFILE：资源管理器会话记录的读取位置覆盖；
+            // - 其余是 KSword 可能启动的子进程会读取的“启动时加载代码”变量：
+            //   Python、.NET Framework 分析器（COR_）、.NET（CORECLR_/COMPLUS_/DOTNET_）、Java、Node、Perl、Ruby、PowerShell 模块路径。
+            constexpr const wchar_t* kRemovedVariablePrefixes[] = {
+                L"QT_", L"QML", L"KSWORD", L"EXPLORER_SESSIONS_PROFILE",
+                L"PYTHON", L"COR_", L"CORECLR_", L"COMPLUS_", L"DOTNET_",
+                L"JAVA_", L"_JAVA_", L"JDK_JAVA_OPTIONS", L"CLASSPATH",
+                L"NODE_", L"PERL", L"RUBY", L"PSMODULEPATH"
+            };
+
             // UpperText：返回大写副本，用于不区分大小写的比较。
             inline std::wstring UpperText(const std::wstring& text)
             {
@@ -176,7 +189,8 @@ namespace ks
                 return;
             }
 
-            // 1) 删除全部 QT_* 与 QML* 变量：它们能指定插件、平台、OpenGL 库等的加载位置。
+            // 1) 删除名字以 kRemovedVariablePrefixes 任一前缀开头的变量：它们能指定插件、库、解释器或
+            //    要执行的程序的位置，留着就能让普通权限写入的内容在管理员进程或其子进程里运行。
             std::vector<std::wstring> namesToRemove;
             wchar_t* environmentBlock = ::GetEnvironmentStringsW();
             if (environmentBlock != nullptr)
@@ -191,9 +205,14 @@ namespace ks
                     }
                     const std::wstring name = entryText.substr(0, separator);
                     const std::wstring upperName = detail::UpperText(name);
-                    if (upperName.compare(0, 3, L"QT_") == 0 || upperName.compare(0, 3, L"QML") == 0)
+                    for (const wchar_t* prefix : detail::kRemovedVariablePrefixes)
                     {
-                        namesToRemove.push_back(name);
+                        const std::size_t prefixLength = std::wcslen(prefix);
+                        if (upperName.compare(0, prefixLength, prefix) == 0)
+                        {
+                            namesToRemove.push_back(name);
+                            break;
+                        }
                     }
                 }
                 ::FreeEnvironmentStringsW(environmentBlock);
