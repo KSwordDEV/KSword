@@ -11,6 +11,8 @@
 #include <QUuid>
 #include <QWidget>
 #include <Windows.h>
+#include <atomic>
+#include <string>
 #include <vector>
 
 namespace ks::ui
@@ -81,8 +83,25 @@ namespace ks::ui
                 && ((static_cast<quint64>(created.dwHighDateTime) << 32) | created.dwLowDateTime) == expected;
         }
 
-        // 默认同完整性；仅本次 UAC 指定的活客户端可从 Medium 连接 High GUI，用户/会话仍需匹配。
-        bool isLocalPeer(QLocalSocket* socket, quint32* verifiedPid, quint32 uacPid, quint64 uacCreated)
+        // 本进程对启动授权的唯一决定：0 未决定，1 已确认，2 已作废。
+        // 设置页停止再启动会重建桥；沿用同一决定，避免重复询问，也避免作废的授权复活。
+        std::atomic<int> g_uacClientDecision{0};
+
+        // 把进程级决定换算成桥的授权状态；只用于参数合法且当前为管理员实例的情况。
+        McpUacClientGrant grantFromDecision()
+        {
+            const int decision = g_uacClientDecision.load(); // 读一次，避免两次读取之间被改写。
+            if (decision == 1)
+            {
+                return McpUacClientGrant::Approved;
+            }
+            return decision == 2 ? McpUacClientGrant::Declined : McpUacClientGrant::Pending;
+        }
+
+        // 默认同完整性；Medium 客户端连接 High GUI 必须是用户已确认的那个活进程，用户/会话仍需匹配。
+        // 输出 verifiedPid 为系统报告的客户端 PID；返回值见 McpPeerAccess。
+        McpPeerAccess checkPeer(QLocalSocket* socket, quint32* verifiedPid, quint32 uacPid,
+            quint64 uacCreated, McpUacClientGrant grant)
         {
             const HANDLE pipe = reinterpret_cast<HANDLE>(socket->socketDescriptor()); // Qt 原生管道句柄。
             ULONG peerPid = 0; // 由操作系统提供，不相信 JSON 中的 PID。
@@ -91,7 +110,7 @@ namespace ks::ui
             DWORD ownLength = static_cast<DWORD>(std::size(ownComputer)); // 查询缓冲容量。
             if (!::GetNamedPipeClientProcessId(pipe, &peerPid))
             {
-                return false;
+                return McpPeerAccess::Denied;
             }
             *verifiedPid = static_cast<quint32>(peerPid); // PID 只从系统句柄读取，不采信 JSON。
             const BOOL hasPeerName = ::GetNamedPipeClientComputerNameW(pipe, peerComputer,
@@ -99,7 +118,7 @@ namespace ks::ui
             const DWORD peerNameError = hasPeerName ? ERROR_SUCCESS : ::GetLastError();
             if (!hasPeerName && peerNameError != ERROR_PIPE_LOCAL)
             {
-                return false;
+                return McpPeerAccess::Denied;
             }
             // 部分 Windows 返回的计算机名含前导反斜杠，规范化后仍要求本机。
             const wchar_t* peerName = peerComputer;
@@ -110,7 +129,7 @@ namespace ks::ui
             if (hasPeerName && (!::GetComputerNameW(ownComputer, &ownLength)
                 || _wcsicmp(peerName, ownComputer) != 0))
             {
-                return false;
+                return McpPeerAccess::Denied;
             }
             DWORD peerSession = 0; // 客户进程所属 Windows 会话。
             DWORD ownSession = 0; // GUI 主程序所属 Windows 会话。
@@ -118,13 +137,13 @@ namespace ks::ui
                 || !::ProcessIdToSessionId(::GetCurrentProcessId(), &ownSession)
                 || peerSession != ownSession)
             {
-                return false;
+                return McpPeerAccess::Denied;
             }
             // UserAccessOption 的 ACL 是第一层；真实令牌 SID 是第二层身份复核。
             HANDLE peer = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, peerPid);
             if (!peer)
             {
-                return false;
+                return McpPeerAccess::Denied;
             }
             std::vector<unsigned char> peerUser; // 客户 TokenUser 值快照。
             std::vector<unsigned char> ownUser; // 服务 TokenUser 值快照。
@@ -133,14 +152,15 @@ namespace ks::ui
             const bool queried = readUser(peer, peerUser) && readUser(::GetCurrentProcess(), ownUser)
                 && readIntegrity(peer, &peerIntegrity)
                 && readIntegrity(::GetCurrentProcess(), &ownIntegrity);
-            const bool integrityAllowed = queried && (peerIntegrity == ownIntegrity
-                || (ownIntegrity == SECURITY_MANDATORY_HIGH_RID
-                    && peerIntegrity == SECURITY_MANDATORY_MEDIUM_RID && peerPid == uacPid
-                    && matchesLiveCreation(peer, uacCreated)));
+            // 只在句柄仍打开时比对创建时间；PID 被复用的后继进程不算原客户端。
+            const bool isUacClient = queried && uacPid != 0 && peerPid == uacPid
+                && matchesLiveCreation(peer, uacCreated);
             ::CloseHandle(peer);
-            return integrityAllowed && ::EqualSid(
+            // queried 为 false 时两个缓冲可能为空，必须先短路再解释 SID；不同用户一律拒绝。
+            const bool sameUser = queried && ::EqualSid(
                 reinterpret_cast<TOKEN_USER*>(peerUser.data())->User.Sid,
                 reinterpret_cast<TOKEN_USER*>(ownUser.data())->User.Sid);
+            return decideMcpPeerAccess(sameUser, peerIntegrity, ownIntegrity, isUacClient, grant);
         }
 
         // 生成纯机器码错误响应；不把调用方输入或秘密写入日志。
@@ -150,6 +170,34 @@ namespace ks::ui
                 {QStringLiteral("data"), QJsonObject{}},
                 {QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), code}}}};
         }
+    }
+
+    // 准入规则：同用户是前提；同完整性照常放行；Medium -> High 只认用户确认过的那个客户端。
+    McpPeerAccess decideMcpPeerAccess(bool sameUser, quint32 peerIntegrity, quint32 ownIntegrity,
+        bool isUacClient, McpUacClientGrant grant)
+    {
+        if (!sameUser)
+        {
+            return McpPeerAccess::Denied;
+        }
+        if (peerIntegrity == ownIntegrity)
+        {
+            return McpPeerAccess::Allowed;
+        }
+        // 只有普通权限连管理员实例这一种跨级组合存在授权例外，其它组合（含 Low）一律拒绝。
+        const bool crossesToHigh = ownIntegrity == SECURITY_MANDATORY_HIGH_RID
+            && peerIntegrity == SECURITY_MANDATORY_MEDIUM_RID;
+        if (!crossesToHigh || !isUacClient)
+        {
+            return McpPeerAccess::Denied;
+        }
+        if (grant == McpUacClientGrant::Approved)
+        {
+            return McpPeerAccess::Allowed;
+        }
+        // 作废的授权只换来一个明确错误码；Pending 时不监听，None/Invalid 没有授权对象。
+        return grant == McpUacClientGrant::Declined
+            ? McpPeerAccess::UnapprovedUacClient : McpPeerAccess::Denied;
     }
 
     McpLocalBridge::McpLocalBridge(QWidget* host, McpUiController::PageList list,
@@ -169,14 +217,17 @@ namespace ks::ui
         const int grantIndex = arguments.indexOf(grantFlag);
         if (grantIndex >= 0)
         {
-            DWORD integrity = 0; // 只有用户通过 runas 启动的 High GUI 能接纳 Medium 客户端。
+            DWORD integrity = 0; // 只有管理员 GUI 存在 Medium 客户端例外。
             const QStringList identity = arguments.value(grantIndex + 1).split(QLatin1Char(':'));
             bool pidOk = false, createdOk = false; // 溢出、不完整和重复授权均拒绝。
             m_uacClientPid = identity.value(0).toUInt(&pidOk);
             m_uacClientCreated = identity.value(1).toULongLong(&createdOk);
-            m_invalidUacGrant = arguments.count(grantFlag) != 1 || !arguments.contains(QStringLiteral("--mcp"))
+            const bool invalid = arguments.count(grantFlag) != 1 || !arguments.contains(QStringLiteral("--mcp"))
                 || identity.size() != 2 || !pidOk || !createdOk || m_uacClientPid == 0 || m_uacClientCreated == 0
                 || !readIntegrity(::GetCurrentProcess(), &integrity) || integrity != SECURITY_MANDATORY_HIGH_RID;
+            // 任何普通权限进程都能带这组参数启动 KSword，UAC 窗口也不显示客户端；
+            // 参数只算“请求”，必须由用户在本窗口确认后才生效。
+            m_uacGrant = invalid ? McpUacClientGrant::Invalid : grantFromDecision();
         }
         m_server->setMaxPendingConnections(ks::mcp::MaxConnections);
         connect(m_server, &QLocalServer::newConnection, this, [this]()
@@ -197,9 +248,15 @@ namespace ks::ui
 
     bool McpLocalBridge::start()
     {
-        if (m_invalidUacGrant)
+        if (m_uacGrant == McpUacClientGrant::Invalid)
         {
             m_lastError = QStringLiteral("invalid_uac_client_identity"); // 不回显原始参数。
+            return false;
+        }
+        if (m_uacGrant == McpUacClientGrant::Pending)
+        {
+            // 用户确认前不创建管道；发起方的启动器会继续等待管道出现。
+            m_lastError = QStringLiteral("uac_client_confirmation_pending");
             return false;
         }
         if (m_closed || !m_host)
@@ -219,12 +276,77 @@ namespace ks::ui
         }
         m_host->setProperty("ksword_mcp_endpoint", m_endpoint);
         m_lastError.clear(); // 重试成功后不保留旧错误。
-        if (m_uacClientPid != 0)
+        if (m_uacGrant == McpUacClientGrant::Approved)
         {
-            reportActivity(QStringLiteral("本次 UAC 授权 MCP 客户端 | PID=%1 | 仅该进程存活期间有效"),
+            reportActivity(QStringLiteral("已确认 MCP 客户端授权 | PID=%1 | 仅该进程存活期间有效"),
                 {QString::number(m_uacClientPid)});
         }
         return true;
+    }
+
+    McpUacClientGrant McpLocalBridge::uacClientGrant() const
+    {
+        return m_uacGrant;
+    }
+
+    quint32 McpLocalBridge::uacClientPid() const
+    {
+        return m_uacClientPid;
+    }
+
+    // 只为“确认后真能连上”的客户端弹框：活进程、创建时间一致、同用户同会话、普通完整性。
+    bool McpLocalBridge::queryUacClientImage(QString* imagePath) const
+    {
+        if (!imagePath || m_uacGrant != McpUacClientGrant::Pending)
+        {
+            return false;
+        }
+        DWORD peerSession = 0; // 客户进程所属 Windows 会话。
+        DWORD ownSession = 0; // 主程序所属 Windows 会话。
+        if (!::ProcessIdToSessionId(m_uacClientPid, &peerSession)
+            || !::ProcessIdToSessionId(::GetCurrentProcessId(), &ownSession)
+            || peerSession != ownSession)
+        {
+            return false;
+        }
+        const HANDLE peer = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE,
+            m_uacClientPid); // 只读查询句柄，函数返回前关闭。
+        if (!peer)
+        {
+            return false;
+        }
+        std::vector<unsigned char> peerUser; // 客户 TokenUser 值快照。
+        std::vector<unsigned char> ownUser; // 主程序 TokenUser 值快照。
+        DWORD peerIntegrity = 0; // 客户端完整性 RID，必须正好是普通权限。
+        std::wstring path(32768, L'\0'); // 长路径上限，避免截断后显示错误程序。
+        DWORD pathLength = static_cast<DWORD>(path.size()); // 输入容量，输出实际字符数。
+        const bool eligible = matchesLiveCreation(peer, m_uacClientCreated)
+            && readUser(peer, peerUser) && readUser(::GetCurrentProcess(), ownUser)
+            && ::EqualSid(reinterpret_cast<TOKEN_USER*>(peerUser.data())->User.Sid,
+                reinterpret_cast<TOKEN_USER*>(ownUser.data())->User.Sid)
+            && readIntegrity(peer, &peerIntegrity) && peerIntegrity == SECURITY_MANDATORY_MEDIUM_RID
+            && ::QueryFullProcessImageNameW(peer, 0, path.data(), &pathLength) && pathLength > 0;
+        ::CloseHandle(peer);
+        if (!eligible)
+        {
+            return false;
+        }
+        path.resize(pathLength);
+        *imagePath = QString::fromStdWString(path);
+        return true;
+    }
+
+    // 首次决定写入进程级状态；并发或重复调用时以第一次为准。
+    void McpLocalBridge::decideUacClient(bool approved)
+    {
+        if (m_uacGrant != McpUacClientGrant::Pending)
+        {
+            return;
+        }
+        int undecided = 0; // compare_exchange 的期望值：仅从“未决定”迁移。
+        // 已被决定过时交换失败属正常，最终状态统一从进程级决定读取。
+        static_cast<void>(g_uacClientDecision.compare_exchange_strong(undecided, approved ? 1 : 2));
+        m_uacGrant = grantFromDecision();
     }
 
     // 不根据启动参数或配置推断运行状态，只查询当前管道监听器。
@@ -325,8 +447,12 @@ namespace ks::ui
         }
         socket->setParent(this);
         quint32 peerPid = 0; // 当前管道的系统 PID；身份校验失败时也不记录令牌或 SID。
-        if (m_closed || m_connections >= ks::mcp::MaxConnections
-            || !isLocalPeer(socket, &peerPid, m_uacClientPid, m_uacClientCreated))
+        McpPeerAccess access = McpPeerAccess::Denied; // 本连接的准入结果，完整请求到达后必须保持不变。
+        if (!m_closed && m_connections < ks::mcp::MaxConnections)
+        {
+            access = checkPeer(socket, &peerPid, m_uacClientPid, m_uacClientCreated, m_uacGrant);
+        }
+        if (access == McpPeerAccess::Denied)
         {
             socket->abort();
             socket->deleteLater();
@@ -349,7 +475,7 @@ namespace ks::ui
         });
         const auto buffer = std::make_shared<QByteArray>(); // 当前连接唯一请求的 UTF-8 帧。
         const auto handled = std::make_shared<bool>(false); // 一个连接只分派一次，避免重复副作用。
-        const auto receive = [this, socket, buffer, handled, peerPid]()
+        const auto receive = [this, socket, buffer, handled, peerPid, access]()
         {
             if (*handled || m_closed)
             {
@@ -371,7 +497,9 @@ namespace ks::ui
             }
             *handled = true;
             quint32 currentPid = 0; // 完整请求到达后再次验证，过期客户端不能借慢帧保留授权。
-            if (!isLocalPeer(socket, &currentPid, m_uacClientPid, m_uacClientCreated) || currentPid != peerPid)
+            const McpPeerAccess currentAccess = checkPeer(socket, &currentPid, m_uacClientPid,
+                m_uacClientCreated, m_uacGrant); // 准入结果变化（如客户端退出）同样断开。
+            if (currentAccess != access || currentPid != peerPid)
             {
                 socket->abort();
                 reportActivity(QStringLiteral("拒绝 MCP 连接 | 客户端 PID=%1 | 原因=身份或连接上限校验失败"),
@@ -391,13 +519,20 @@ namespace ks::ui
             {
                 response = error(QStringLiteral("invalid_request"));
             }
+            else if (access == McpPeerAccess::UnapprovedUacClient)
+            {
+                // 授权已被用户拒绝或超时：任何方法（含 hello）都不派发，只给启动器一个可识别的错误码。
+                response = error(QStringLiteral("uac_client_not_approved"));
+            }
             else if (method == QStringLiteral("hello"))
             {
+                const quint32 approvedPid = m_uacGrant == McpUacClientGrant::Approved
+                    ? m_uacClientPid : 0; // 未确认的授权对象不对外报告。
                 response = QJsonObject{{QStringLiteral("status"), QStringLiteral("ok")},
                     {QStringLiteral("data"), QJsonObject{
                         {QStringLiteral("pid"), QCoreApplication::applicationPid()},
                         {QStringLiteral("endpoint"), m_endpoint},
-                        {QStringLiteral("uac_client_pid"), static_cast<qint64>(m_uacClientPid)},
+                        {QStringLiteral("uac_client_pid"), static_cast<qint64>(approvedPid)},
                         {QStringLiteral("invocation_receipts_only"), true}}}};
             }
             else
@@ -425,16 +560,24 @@ namespace ks::ui
             // 每个已验证客户端首次接入记录一次；后续短连接只写方法与结果。
             const QPointer<McpLocalBridge> loggedBridge(this); // 日志接收方可触发宿主关闭。
             const QPointer<QLocalSocket> loggedSocket(socket); // 关闭桥时当前连接可能已被作废。
-            if (!m_loggedPeers.contains(peerPid) && m_loggedPeers.size() < 64)
+            if (access == McpPeerAccess::UnapprovedUacClient)
             {
-                m_loggedPeers.insert(peerPid);
-                reportActivity(QStringLiteral("接受 MCP 客户端 | PID=%1"), {QString::number(peerPid)});
+                reportActivity(QStringLiteral("拒绝 MCP 请求 | 客户端 PID=%1 | 原因=客户端授权未获确认"),
+                    {QString::number(peerPid)});
             }
-            if (!loggedBridge || !loggedSocket || m_closed)
+            else
             {
-                return;
+                if (!m_loggedPeers.contains(peerPid) && m_loggedPeers.size() < 64)
+                {
+                    m_loggedPeers.insert(peerPid);
+                    reportActivity(QStringLiteral("接受 MCP 客户端 | PID=%1"), {QString::number(peerPid)});
+                }
+                if (!loggedBridge || !loggedSocket || m_closed)
+                {
+                    return;
+                }
+                reportRequest(peerPid, method, id, response);
             }
-            reportRequest(peerPid, method, id, response);
             if (!loggedBridge || !loggedSocket || m_closed)
             {
                 return;

@@ -787,6 +787,50 @@ void closeFixture(Fixture& fixture)
     check(rejected(fixture.call(QStringLiteral("snapshot")), QStringLiteral("bridge_closed")), "model events cannot reactivate a closed bridge");
 }
 
+// uacGrantAccess：普通权限客户端连接管理员实例只认用户确认过的授权；其余组合保持原规则。
+void uacGrantAccess()
+{
+    using ks::ui::McpPeerAccess;
+    using ks::ui::McpUacClientGrant;
+    constexpr quint32 low = 0x1000; // SECURITY_MANDATORY_LOW_RID。
+    constexpr quint32 medium = 0x2000; // SECURITY_MANDATORY_MEDIUM_RID。
+    constexpr quint32 high = 0x3000; // SECURITY_MANDATORY_HIGH_RID。
+    const auto decide = [](bool sameUser, quint32 peer, quint32 own, bool isUacClient, McpUacClientGrant grant)
+    {
+        return ks::ui::decideMcpPeerAccess(sameUser, peer, own, isUacClient, grant);
+    };
+    // 核心不变式：未经确认的授权请求不能让普通权限进程连接管理员实例。
+    for (const McpUacClientGrant grant : {McpUacClientGrant::None, McpUacClientGrant::Invalid,
+        McpUacClientGrant::Pending, McpUacClientGrant::Declined})
+    {
+        check(decide(true, medium, high, true, grant) != McpPeerAccess::Allowed,
+            "unconfirmed UAC grant never admits a medium client to a high GUI");
+    }
+    check(decide(true, medium, high, true, McpUacClientGrant::Approved) == McpPeerAccess::Allowed,
+        "confirmed UAC grant admits exactly the named medium client");
+    check(decide(true, medium, high, false, McpUacClientGrant::Approved) == McpPeerAccess::Denied,
+        "confirmed grant does not extend to another medium process");
+    check(decide(false, medium, high, true, McpUacClientGrant::Approved) == McpPeerAccess::Denied,
+        "confirmed grant still requires the same user");
+    check(decide(true, low, high, true, McpUacClientGrant::Approved) == McpPeerAccess::Denied,
+        "confirmed grant does not admit low integrity clients");
+    check(decide(true, medium, high, true, McpUacClientGrant::Declined) == McpPeerAccess::UnapprovedUacClient,
+        "declined grant yields a fixed error reply for the named client only");
+    check(decide(true, medium, high, false, McpUacClientGrant::Declined) == McpPeerAccess::Denied,
+        "declined grant gives other medium processes no reply");
+    check(decide(true, medium, high, true, McpUacClientGrant::Pending) == McpPeerAccess::Denied,
+        "pending grant admits nobody across integrity levels");
+    // 原有同完整性规则不受授权状态影响。
+    check(decide(true, medium, medium, false, McpUacClientGrant::None) == McpPeerAccess::Allowed,
+        "same user and integrity remains allowed");
+    check(decide(true, high, high, false, McpUacClientGrant::Declined) == McpPeerAccess::Allowed,
+        "declined grant does not block same-integrity administrator clients");
+    check(decide(false, high, high, false, McpUacClientGrant::None) == McpPeerAccess::Denied,
+        "different user is denied even at the same integrity");
+    check(decide(true, high, medium, true, McpUacClientGrant::Approved) == McpPeerAccess::Denied,
+        "grant never admits a higher-integrity peer into a lower GUI");
+}
+
 // serve：启动真实本地 IPC，描述文件只含夹具 PID/管道，不含令牌或用户数据。
 // descriptorPath 由测试脚本给出，返回事件循环退出码；不创建持久服务。
 int serve(Fixture& fixture, const QString& descriptorPath)
@@ -894,6 +938,7 @@ int main(int argc, char** argv)
     reentrancy(fixture);
     adapters(fixture);
     closeFixture(fixture);
+    uacGrantAccess();
     std::printf("MCP_UI_CHECKS=%d\nMCP_UI_FAILURES=%d\nMCP_UI_RESULT=%s\n",
         g_checks, g_failures, g_failures == 0 ? "PASS" : "FAIL");
     return g_failures == 0 ? 0 : 1;

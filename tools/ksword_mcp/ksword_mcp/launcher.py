@@ -11,6 +11,7 @@ import threading
 import time
 from typing import Any
 
+from . import protocol
 from .protocol import BridgeError, pipe_path
 from .winpipe import BridgeClient, PipeTimeouts
 
@@ -169,8 +170,11 @@ class WindowsRuntime:
         """只检查固定 PID 管道是否存在；真正连接仍由原传输核验服务端 PID。"""
         return bool(self.kernel.WaitNamedPipeW(pipe_path(pid), 1) or ctypes.get_last_error() in (121, 231))
 
-    def launch(self, options: StartupOptions) -> None:
-        """按用户选定的权限启动一次；不重启旧实例、不改设置，也不代答 UAC。"""
+    def launch(self, options: StartupOptions) -> bool:
+        """按用户选定的权限启动一次；不重启旧实例、不改设置，也不代答 UAC。
+
+        返回 True 表示 KSword 会先在自己的窗口里请用户确认本客户端，确认前不创建管道。
+        """
         level = self.level(self.kernel.GetCurrentProcess())
         if options.elevated and level not in (0x2000, 0x3000):
             raise BridgeError("unsupported_client_integrity", "UAC startup requires a normal or administrator desktop client")
@@ -186,8 +190,8 @@ class WindowsRuntime:
             subprocess.Popen([str(options.executable), "--mcp", "--mcp-no-auto-elevation"],
                              cwd=str(options.executable.parent), stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return
-        # 普通客户端只授权本次 sidecar；UAC 由用户确认，不提升 agent 或创建提权代理。
+            return False
+        # 普通客户端只请求授权本次 sidecar；UAC 之后还要用户在 KSword 窗口确认，不提升 agent 或创建提权代理。
         parameters = "--mcp"
         if level == 0x2000:
             if options.executable.stat().st_size > 128 * 1024 * 1024 or \
@@ -223,6 +227,8 @@ class WindowsRuntime:
             self.uac_target = (int(pid), created)
         finally:
             self.kernel.CloseHandle(info.hProcess)
+        # 普通客户端请求的授权要由用户在 KSword 窗口确认；管理员客户端同完整性，无需确认。
+        return level == 0x2000
 
 
 class ManagedBridgeClient:
@@ -258,8 +264,10 @@ class ManagedBridgeClient:
                 return pid
             if self.options.policy == "fail":
                 raise BridgeError("ksword_not_running", "KSword is not running and automatic startup is disabled")
-            self.runtime.launch(self.options)
-            deadline = time.monotonic() + self.options.timeout
+            # KSword 在用户确认本客户端之前不创建管道；等待时间要覆盖它的确认时限。
+            awaits_consent = self.runtime.launch(self.options) is True  # 只认明确的 True，旧运行时返回 None。
+            extra = protocol.UAC_CLIENT_CONSENT_TIMEOUT if awaits_consent else 0.0
+            deadline = time.monotonic() + self.options.timeout + extra
             while time.monotonic() < deadline:
                 try:
                     pid = self.existing()
@@ -269,10 +277,20 @@ class ManagedBridgeClient:
                     if error.code != "mcp_not_enabled":
                         raise
                 time.sleep(.1)
+            if awaits_consent:
+                raise BridgeError("uac_client_not_confirmed",
+                                  "KSword has not opened its MCP bridge; confirm this MCP client in the KSword window, then call again")
             raise BridgeError("startup_timeout", "KSword did not expose its MCP bridge before the startup deadline")
 
     def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         """解析目标后只发送一次；超时、断线或旧 ID 均交给调用方处理。"""
         pid = self.resolve()
         client = self.client_factory(pid, timeouts=self.timeouts)
-        return client.call(method, params)
+        try:
+            return client.call(method, params)
+        except BridgeError as error:
+            if error.code != "uac_client_not_approved":
+                raise
+            # 用户在 KSword 窗口拒绝或未及时确认：本进程的授权已作废，不重试、不重启已有实例。
+            raise BridgeError(error.code, "The KSword window declined this MCP client or the confirmation expired; "
+                                          "close KSword and call again to request a new confirmation") from error

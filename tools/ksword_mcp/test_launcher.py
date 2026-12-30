@@ -11,16 +11,24 @@ import unittest
 from unittest.mock import Mock, patch
 
 from launcher import ManagedBridgeClient, StartupOptions, WindowsRuntime
+import protocol as bridge_protocol
 from protocol import BridgeError
 from server import create_server, parse_arguments
 
 
 class FakeRuntime:
-    """固定进程目录与权限结果，记录启动次数以核对无隐式重启。"""
-    def __init__(self, pids=(), ready=True, compatible=True):
+    """固定进程目录与权限结果，记录启动次数以核对无隐式重启。
+
+    consent=True 模拟普通客户端经 UAC 启动：KSword 要等用户确认后才创建管道，
+    ready_after 为第几次 ready() 查询起管道出现（None 表示一直不出现）。
+    """
+    def __init__(self, pids=(), ready=True, compatible=True, consent=False, ready_after=0):
         self.pids = list(pids)
         self.available = ready
         self.match = compatible
+        self.consent = consent
+        self.ready_after = ready_after
+        self.ready_queries = 0
         self.launches = 0
 
     def discover(self, executable):
@@ -30,12 +38,17 @@ class FakeRuntime:
         return self.match
 
     def ready(self, pid):
-        return self.available
+        self.ready_queries += 1
+        if not self.available:
+            return False
+        return self.ready_after is not None and self.ready_queries > self.ready_after
 
     def launch(self, options):
         self.launches += 1
         self.pids = [123]
         self.available = True
+        self.ready_queries = 0
+        return self.consent
 
 
 class StartupTests(unittest.TestCase):
@@ -106,11 +119,55 @@ class StartupTests(unittest.TestCase):
 
     def test_auto_timeout_is_bounded(self):
         runtime = FakeRuntime()
-        runtime.launch = Mock()
+        runtime.launch = Mock(return_value=False)
         client = ManagedBridgeClient(self.options("auto", timeout=.01), runtime=runtime)
         with self.assertRaisesRegex(BridgeError, "startup_timeout"):
             client.resolve()
         self.assertEqual(runtime.launch.call_count, 1)
+
+    def test_consent_wait_extends_startup_deadline(self):
+        # 管道要等用户在 KSword 窗口确认后才出现；超过普通启动时限仍在确认时限内即可连接。
+        runtime = FakeRuntime(consent=True, ready_after=3)
+        client = ManagedBridgeClient(self.options("auto", timeout=.01), runtime=runtime,
+                                     client_factory=Mock(return_value=Mock(call=Mock(return_value={}))))
+        with patch.object(bridge_protocol, "UAC_CLIENT_CONSENT_TIMEOUT", 2.0):
+            self.assertEqual(client.resolve(), 123)
+        self.assertEqual(runtime.launches, 1)
+
+    def test_no_consent_wait_without_uac_client_request(self):
+        # 同完整性启动不经确认，不能借确认时限延长等待。
+        runtime = FakeRuntime(consent=False, ready_after=3)
+        client = ManagedBridgeClient(self.options("auto", timeout=.01), runtime=runtime)
+        with patch.object(bridge_protocol, "UAC_CLIENT_CONSENT_TIMEOUT", 2.0):
+            with self.assertRaisesRegex(BridgeError, "startup_timeout"):
+                client.resolve()
+
+    def test_unconfirmed_client_reports_specific_error_once(self):
+        runtime = FakeRuntime(consent=True, ready_after=None)
+        client = ManagedBridgeClient(self.options("auto", timeout=.01), runtime=runtime)
+        with patch.object(bridge_protocol, "UAC_CLIENT_CONSENT_TIMEOUT", .05):
+            with self.assertRaisesRegex(BridgeError, "uac_client_not_confirmed") as raised:
+                client.resolve()
+        self.assertIn("KSword window", str(raised.exception))
+        self.assertEqual(runtime.launches, 1)
+
+    def test_declined_client_gets_actionable_error_without_retry(self):
+        # KSword 窗口拒绝或超时后只回固定错误码；启动器给出可操作说明，不重试也不重启实例。
+        transport = Mock(call=Mock(side_effect=BridgeError("uac_client_not_approved", "rejected")))
+        runtime = FakeRuntime([45])
+        with self.assertRaisesRegex(BridgeError, "uac_client_not_approved") as raised:
+            self.client(runtime, "auto", Mock(return_value=transport)).call("hello", {})
+        self.assertIn("close KSword", str(raised.exception))
+        self.assertEqual(transport.call.call_count, 1)
+        self.assertEqual(runtime.launches, 0)
+
+    def test_consent_timeout_matches_gui_constant(self):
+        # 与 shared/usermode/KswordMcpProtocol.h 的 UacClientConsentTimeoutMs 保持一致。
+        header = Path(__file__).resolve().parents[2] / "shared" / "usermode" / "KswordMcpProtocol.h"
+        if not header.is_file():
+            self.skipTest("standalone package checkout without the KSword source tree")
+        text = header.read_text(encoding="utf-8")
+        self.assertIn(f"UacClientConsentTimeoutMs = {int(bridge_protocol.UAC_CLIENT_CONSENT_TIMEOUT * 1000)};", text)
 
     def test_options_require_explicit_executable_and_valid_policy(self):
         for args in ((Path("server.py"),), (self.path, "bad"), (self.path, "fail", True),
@@ -166,7 +223,7 @@ class StartupTests(unittest.TestCase):
              patch.object(Path, "stat", return_value=SimpleNamespace(st_size=20)), \
              patch.object(Path, "read_bytes", return_value="--mcp-no-auto-elevation".encode("utf-16-le")), \
              patch("launcher.subprocess.Popen") as popen:
-            runtime.launch(self.options("auto"))
+            self.assertFalse(runtime.launch(self.options("auto")))  # 同完整性启动无需窗口确认。
             self.assertEqual(popen.call_args.args[0], [str(self.path), "--mcp", "--mcp-no-auto-elevation"])
             self.assertNotIn("shell", popen.call_args.kwargs)
 
@@ -188,7 +245,7 @@ class StartupTests(unittest.TestCase):
         runtime.creation = Mock(return_value=7)
         runtime.shell.ShellExecuteExW.side_effect = lambda pointer: setattr(pointer._obj, "hProcess", 77) or True
         with patch.object(Path, "is_file", return_value=True):
-            runtime.launch(self.options("auto", elevated=True))
+            self.assertFalse(runtime.launch(self.options("auto", elevated=True)))  # 管理员客户端不请求授权。
         info = runtime.shell.ShellExecuteExW.call_args.args[0]._obj
         self.assertEqual(info.lpVerb, "runas")
         self.assertEqual(info.lpFile, str(self.path))
@@ -207,7 +264,7 @@ class StartupTests(unittest.TestCase):
         with patch.object(Path, "is_file", return_value=True), \
              patch.object(Path, "stat", return_value=SimpleNamespace(st_size=20)), \
              patch.object(Path, "read_bytes", return_value="--mcp-uac-client".encode("utf-16-le")):
-            runtime.launch(self.options("auto", elevated=True))
+            self.assertTrue(runtime.launch(self.options("auto", elevated=True)))  # 需用户在 KSword 窗口确认。
         info = runtime.shell.ShellExecuteExW.call_args.args[0]._obj
         self.assertEqual(info.lpVerb, "runas")
         self.assertEqual(info.lpParameters, f"--mcp --mcp-uac-client {os.getpid()}:5")

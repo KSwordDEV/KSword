@@ -11,6 +11,8 @@ from typing import Any
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_PID = 0xFFFFFFFF
+# 管理员 KSword 等待用户确认普通权限客户端的秒数，与主程序 UacClientConsentTimeoutMs 一致。
+UAC_CLIENT_CONSENT_TIMEOUT = 60.0
 
 
 class BridgeError(Exception):
