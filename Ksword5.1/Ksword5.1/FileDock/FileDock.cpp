@@ -36,6 +36,8 @@
 #include "../Internationalization/LanguageManager.h"
 #include "../MainWindow.h"
 #include "../MiscDock/DiskEditor/StorageControllerResearchDialog.h"
+#include "../UI/MainWindowNavigation.h" // ks::ui::RequestOpenFileInScanner：右键“用扫描器分析”的跳转入口
+#include "../OnlineScan/SandboxUploadActions.h" // ks::online_scan::addVirusTotalSandboxMenu：右键“上传到沙箱”
 
 // ============================================================
 // FileDock.cpp
@@ -14865,6 +14867,12 @@ void FileDock::locateIndexedPath(const QString& path)
     navigateToPath(m_leftPanel, parent, true, target);
 }
 
+void FileDock::locatePathInFileManager(const QString& filePath)
+{
+    // 对外入口：复用 NTFS 索引页“定位”同一条导航路径（清空过滤、显示隐藏/系统文件、选中目标）。
+    locateIndexedPath(filePath.trimmed());
+}
+
 void FileDock::initializeStorageControllerPage()
 {
     m_storageControllerPage = new ks::misc::StorageControllerResearchDialog(m_rootTabWidget);
@@ -18511,6 +18519,9 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
 
     QMenu menu(this);
     menu.setStyleSheet(buildContextMenuStyle());
+    // 顶层动作的悬停释义（如“用扫描器分析”“文件解锁器”）需要菜单开启提示显示；
+    // 未单独设置释义的动作不会弹出提示。
+    menu.setToolTipsVisible(true);
     QAction* openAction = menu.addAction(QIcon(":/Icon/process_start.svg"), QStringLiteral("打开/运行"));
     // 属性是最常用的查看入口，紧跟“打开/运行”放在第二位。
     QAction* detailAction = menu.addAction(QIcon(":/Icon/process_details.svg"), QStringLiteral("属性"));
@@ -18616,6 +18627,38 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
     QAction* entropyAction = menu.addAction(QIcon(":/Icon/disk_analyze.svg"), QStringLiteral("计算熵值"));
     QAction* hexAction = menu.addAction(QIcon(":/Icon/process_details.svg"), QStringLiteral("十六进制查看"));
     QAction* peAction = menu.addAction(QIcon(":/Icon/process_list.svg"), QStringLiteral("在PE查看器中打开"));
+
+    // analysisTargetPath：弹菜单前冻结的单个普通文件路径，供“用扫描器分析”和“上传到沙箱”使用；
+    // 目录或多选时为空，这两个入口都不可用（本菜单把不可用项统一隐藏）。
+    // 点击后只读这个冻结值，不再读取当前选中行。
+    const QString analysisTargetPath = (isSingleSelection && hasAnyFile)
+        ? QDir::toNativeSeparators(firstPath)
+        : QString();
+
+    // scannerAction：把文件交给杂项“扫描器”页；图标与扫描器页签一致。
+    // 可执行格式由扫描器扫描时识别，这里不按扩展名判断。
+    QAction* scannerAction = menu.addAction(QIcon(":/Icon/disk_analyze.svg"), QStringLiteral("用扫描器分析"));
+    scannerAction->setToolTip(QStringLiteral("在扫描器中填入此文件，点“扫描”开始分析"));
+
+    // 上传到沙箱：复用各页共用的 VirusTotal 入口（上传前的同意确认在入口内部）。
+    // 只在单个普通文件时添加；resolver 只返回冻结的路径。
+    if (!analysisTargetPath.isEmpty())
+    {
+        ks::online_scan::addVirusTotalSandboxMenu(
+            &menu,
+            this,
+            [analysisTargetPath]() -> ks::online_scan::SandboxUploadTarget
+            {
+                // 输入：弹菜单前冻结的文件路径。
+                // 处理：原样交给统一上传入口，由入口做存在性、可读性和大小校验。
+                // 返回：待上传路径和结果窗口顶部的来源说明。
+                ks::online_scan::SandboxUploadTarget uploadTarget;
+                uploadTarget.filePath = analysisTargetPath;
+                uploadTarget.sourceText = ks::i18n::sourceText(QStringLiteral("文件页 %1"))
+                    .arg(QFileInfo(analysisTargetPath).fileName());
+                return uploadTarget;
+            });
+    }
     menu.addSeparator();
     QAction* mappedProcessScanAction = menu.addAction(QIcon(":/Icon/process_tree.svg"), QStringLiteral("扫描映射进程(R0)"));
     QAction* unlockByDriverAction = menu.addAction(
@@ -18696,6 +18739,8 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
     entropyAction->setEnabled(hasAnyFile && (m_fileAnalysisOperation == nullptr || !m_fileAnalysisOperation->isInFlight()));
     hexAction->setEnabled(singleFileOnly);
     peAction->setEnabled(singleFileOnly);
+    // 扫描器一次只分析一个文件：目录或多选时禁用，随后由 hideUnavailableFileMenuActions 隐藏。
+    scannerAction->setEnabled(!analysisTargetPath.isEmpty());
     mappedProcessScanAction->setEnabled(hasAnyFile);
     pluginMenu->setEnabled(singleFileOnly);
 
@@ -19119,6 +19164,16 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
         if (singleFileOnly)
         {
             showFileDetailDialog(firstPath, selectedAction == hexAction ? QStringLiteral("hex") : QStringLiteral("pe"));
+        }
+        return;
+    }
+    if (selectedAction == scannerAction)
+    {
+        // 路径在弹菜单前已冻结；主窗口排队切到杂项“扫描器”页，只填入路径，不自动扫描。
+        // 找不到主窗口时 RequestOpenFileInScanner 会自己写日志。
+        if (!analysisTargetPath.isEmpty())
+        {
+            ks::ui::RequestOpenFileInScanner(analysisTargetPath);
         }
         return;
     }

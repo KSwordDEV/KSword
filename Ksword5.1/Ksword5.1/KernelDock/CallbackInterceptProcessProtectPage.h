@@ -8,11 +8,13 @@
 // 2) 每个字段用 ParameterForm 排成“标签 + 字段 + 说明”，拦截权限改为 FlagMaskEditor，
 //    匹配方式、权限预设与内核保护档位改为 EnumValueCombo；
 // 3) 负责字段适用性：巡检间隔只在开启自愈巡检时显示，内核 PP 层分区只在开启
-//    “启用内核 PP 层”时显示，守护选项只在选择了内核保护档位时显示。
+//    “启用内核 PP 层”时显示，守护选项只在选择了内核保护档位时显示；
+// 4) 保护目标与信任发起方的目标输入框下方各放一行“选择进程”（进程选择器 + 填入按钮），
+//    该行始终可见，行本身由控制器经 hooks.createProcessPickerRow 创建。
 //
 // 分工：
 // - 本模块只创建参数区控件与它们之间的联动，不读写驱动，不创建结果表；
-// - CallbackInterceptController 负责按钮槽函数、规则表、信任表和驱动通信，
+// - CallbackInterceptController 负责按钮槽函数（含选择器“填入”按钮）、规则表、信任表和驱动通信，
 //   通过 ProcessProtectParameterWidgets 拿到全部控件指针。
 //
 // 调用方式：
@@ -32,6 +34,7 @@
 
 class QCheckBox;
 class QGroupBox;
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -44,6 +47,7 @@ namespace ks::ui
     class FlagMaskEditor;
     class ParameterFieldRow;
     class ParameterWorkspace;
+    class ProcessSelector;
 }
 
 namespace ksword::callback_intercept
@@ -55,6 +59,15 @@ namespace ksword::callback_intercept
         std::function<QString(quint32)> kernelProtectionText;
         // styleLineEdit：为目标、规则名、信任发起方输入框套用规则区统一样式；可为空。
         std::function<void(QLineEdit*)> styleLineEdit;
+        // createProcessPickerRow：创建一行“进程选择器 + 填入按钮”，与 Minifilter 白名单的选择器行同一实现；
+        // 入参依次为父控件、选择器占位文字、按钮悬停释义（均已翻译），以及接收选择器与按钮的出参；
+        // 返回未装入控件的行布局。为空时不放选择器行。
+        std::function<QHBoxLayout*(
+            QWidget*,
+            const QString&,
+            const QString&,
+            ks::ui::ProcessSelector**,
+            QPushButton**)> createProcessPickerRow;
     };
 
     // ProcessProtectParameterWidgets：参数区全部控件句柄，归页面所有，随页面一起销毁。
@@ -78,6 +91,8 @@ namespace ksword::callback_intercept
         QGroupBox* ruleGroup = nullptr;                       // ruleGroup：保护目标分区。
         ks::ui::EnumValueCombo* kindCombo = nullptr;          // kindCombo：保护目标匹配方式。
         QLineEdit* targetEdit = nullptr;                      // targetEdit：保护目标（映像名/PID/路径）。
+        ks::ui::ProcessSelector* targetSelector = nullptr;    // targetSelector：目标下方的进程选择器，可为空。
+        QPushButton* targetFillButton = nullptr;              // targetFillButton：把选择器 PID 填入目标的“+”按钮，可为空。
         ks::ui::EnumValueCombo* presetCombo = nullptr;        // presetCombo：权限预设，选择后改写权限勾选。
         ks::ui::FlagMaskEditor* accessMaskEditor = nullptr;   // accessMaskEditor：拦截的权限位。
         QCheckBox* threadsCheck = nullptr;                    // threadsCheck：同时保护线程句柄。
@@ -99,6 +114,8 @@ namespace ksword::callback_intercept
         QGroupBox* trustedGroup = nullptr;                    // trustedGroup：信任白名单分区。
         ks::ui::EnumValueCombo* trustedKindCombo = nullptr;   // trustedKindCombo：信任发起方匹配方式。
         QLineEdit* trustedTargetEdit = nullptr;               // trustedTargetEdit：信任发起方。
+        ks::ui::ProcessSelector* trustedSelector = nullptr;   // trustedSelector：发起方下方的进程选择器，可为空。
+        QPushButton* trustedFillButton = nullptr;             // trustedFillButton：把选择器 PID 填入发起方的“+”按钮，可为空。
         QPushButton* trustedAddButton = nullptr;              // trustedAddButton：添加信任项。
 
         // ---------- 固定动作栏 ----------

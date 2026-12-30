@@ -1310,12 +1310,18 @@ void RegistryDock::showTreeContextMenu(const QPoint& pos)
     m_keyTree->setFocus();
     m_valuesActive = false;
     QTreeWidgetItem* item = m_keyTree->itemAt(pos);
+    // clickedKeyPath：右键命中的真实键路径；在切换当前项之前读取，导航后不再访问 item。
+    const QString clickedKeyPath = (item != nullptr && !item->data(0, kRolePlaceholder).toBool())
+        ? item->data(0, kRolePath).toString()
+        : QString();
     if (item != nullptr && !item->data(0, kRolePlaceholder).toBool()) m_keyTree->setCurrentItem(item);
 
     const QPointer<RegistryDock> guarded(this);
     const QString menuPath = m_currentPath; // 冻结菜单对象来源。
     const int menuView = m_viewBits;
     const quint64 menuGeneration = m_valueLoadGeneration;
+    // permissionPath：“键权限”作用的键；命中真实键时取该键，点在空白处时取当前浏览的键。
+    const QString permissionPath = clickedKeyPath.isEmpty() ? menuPath : clickedKeyPath;
     QMenu menu(this);
     // 显式填充菜单背景，避免浅色模式下继承透明样式出现黑底。
     menu.setStyleSheet(KswordTheme::ContextMenuStyle());
@@ -1326,6 +1332,8 @@ void RegistryDock::showTreeContextMenu(const QPoint& pos)
     QAction* copyPathAction = menu.addAction(QIcon(":/Icon/process_copy_cell.svg"), QStringLiteral("复制路径"));
     QAction* copyKernelPathAction = menu.addAction(QIcon(":/Icon/process_copy_cell.svg"), QStringLiteral("复制内核模式地址"));
     QAction* r0ReadDefaultAction = menu.addAction(QIcon(":/Icon/process_details.svg"), QStringLiteral("R0读取默认值"));
+    // 键权限：与“更多”菜单同一入口，作用对象为弹菜单前冻结的 permissionPath。
+    QAction* permissionAction = menu.addAction(QIcon(":/Icon/file_owner.svg"), QStringLiteral("键权限"));
     QAction* refreshAction = menu.addAction(QIcon(":/Icon/process_refresh.svg"), QStringLiteral("刷新"));
     menu.addSeparator();
     QAction* exportAction = menu.addAction(QIcon(":/Icon/log_export.svg"), QStringLiteral("导出 .reg"));
@@ -1351,6 +1359,7 @@ void RegistryDock::showTreeContextMenu(const QPoint& pos)
     else if (action == copyPathAction) copyCurrentPathToClipboard();
     else if (action == copyKernelPathAction) copyCurrentKernelPathToClipboard();
     else if (action == r0ReadDefaultAction) readDefaultValueByR0();
+    else if (action == permissionAction) showKeyPermissionsForPath(permissionPath, menuView);
     else if (action == refreshAction) refreshCurrentKey(true);
     else if (action == exportAction) exportCurrentKeyAsync();
     else if (action == importAction) importRegFileAsync();
@@ -1361,12 +1370,20 @@ void RegistryDock::showValueContextMenu(const QPoint& pos)
     m_valueTable->setFocus();
     m_valuesActive = true;
     const QModelIndex hit = m_valueTable->indexAt(pos);
+    // relatedRow：“查看值中文件属性 / 定位关联键”作用的行；命中行优先，点在空白处时取当前行。
+    const int relatedRow = hit.isValid() ? hit.row() : m_valueTable->currentRow();
+    const QTableWidgetItem* relatedNameItem = relatedRow >= 0 ? m_valueTable->item(relatedRow, 0) : nullptr;
+    // hasRelatedValue / relatedValueName：在切换当前行之前冻结值身份；默认值名为空字符串，需单独记录是否有值。
+    const bool hasRelatedValue = relatedNameItem != nullptr;
+    const QString relatedValueName = hasRelatedValue ? relatedNameItem->data(Qt::UserRole).toString() : QString();
     if (hit.isValid()) m_valueTable->setCurrentCell(hit.row(), hit.column());
 
     const QPointer<RegistryDock> guarded(this);
     const QString menuPath = m_currentPath; // 冻结菜单对象来源。
     const int menuView = m_viewBits;
     const quint64 menuGeneration = m_valueLoadGeneration;
+    // relatedContext：读取该值使用的视图与通道，弹菜单前冻结。
+    const RegistryAccessContext relatedContext = accessContext();
     QMenu menu(this);
     // 显式填充菜单背景，避免浅色模式下继承透明样式出现黑底。
     menu.setStyleSheet(KswordTheme::ContextMenuStyle());
@@ -1379,6 +1396,10 @@ void RegistryDock::showValueContextMenu(const QPoint& pos)
     QAction* r0ReadAction = menu.addAction(QIcon(":/Icon/process_details.svg"), QStringLiteral("R0读取该值"));
     r0ReadAction->setEnabled(accessContext().useR0);
     copyKernelPathAction->setEnabled(!buildKernelRegistryPath(m_currentPath).isEmpty());
+    menu.addSeparator();
+    // 查看值中文件属性 / 定位关联键：与“更多”菜单同一功能，只打开 KSword 文件属性或新标签，不运行文件。
+    QAction* relatedAction = menu.addAction(QIcon(":/Icon/process_details.svg"), QStringLiteral("查看值中文件属性 / 定位关联键"));
+    relatedAction->setEnabled(hasRelatedValue);
 
     QAction* action = menu.exec(m_valueTable->viewport()->mapToGlobal(pos));
     if (!guarded || action == nullptr) return;
@@ -1401,6 +1422,7 @@ void RegistryDock::showValueContextMenu(const QPoint& pos)
     else if (action == copyPathAction) copyCurrentPathToClipboard();
     else if (action == copyKernelPathAction) copySelectedValueKernelPathToClipboard();
     else if (action == r0ReadAction) readSelectedValueByR0();
+    else if (action == relatedAction && hasRelatedValue) openRelatedItemForValue(menuPath, relatedValueName, relatedContext);
 }
 
 void RegistryDock::createValue()

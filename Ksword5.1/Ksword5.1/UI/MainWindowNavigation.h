@@ -23,6 +23,35 @@ namespace ks::ui
     // - 返回：是否已排队跳转请求。
     bool RequestOpenFileDetailByPath(const QString& filePath);
 
+    // RequestOpenFileInScanner：
+    // - 作用：置顶“杂项”Dock，切到“扫描器”子页并把文件路径填进扫描器；
+    // - 只预填路径，用户点“扫描”后才开始分析；扫描器正忙时由扫描器弹窗说明；
+    // - 入参 filePath：本地文件完整路径；空路径直接返回 false；
+    // - 返回：是否已排队跳转请求。
+    bool RequestOpenFileInScanner(const QString& filePath);
+
+    // RequestLocateFileInFileDock：
+    // - 作用：置顶“文件”Dock，在文件管理页进入文件所在目录并选中该文件；
+    // - 用来替代“用 Windows 资源管理器打开文件位置”，结果留在 KSword 里继续分析；
+    // - 入参 filePath：文件或目录完整路径；空路径直接返回 false；
+    // - 返回：是否已排队跳转请求。
+    bool RequestLocateFileInFileDock(const QString& filePath);
+
+    // RequestOpenProcessDetail：
+    // - 作用：打开目标进程的独立详情窗口，不切换当前 Dock；
+    // - 入参 pid：目标进程 PID，0 直接返回 false；
+    // - 入参 creationTime100ns：结果采集时冻结的进程创建时间。非 0 时按 PID+创建时间打开，
+    //   进程已退出或 PID 被复用时由进程页拒绝；为 0（来源没有记录创建时间）时按 PID 打开当前占用该 PID 的进程，
+    //   详情窗口只读，调用方应在菜单说明里写明“按 PID 打开”；
+    // - 返回：是否已排队跳转请求。
+    bool RequestOpenProcessDetail(quint32 pid, quint64 creationTime100ns);
+
+    // RequestFocusServiceByName：
+    // - 作用：置顶“服务”Dock 并按服务短名定位到对应行；
+    // - 入参 serviceName：服务短名（不是显示名）；空名直接返回 false；
+    // - 返回：是否已排队跳转请求。
+    bool RequestFocusServiceByName(const QString& serviceName);
+
     // RequestFocusRegistryPath：
     // - 作用：置顶 KSword 自己的“注册表”Dock 并定位到指定键；
     // - 入参 registryPath：注册表键路径，接受 HKEY_LOCAL_MACHINE\... 与 HKLM\... 两种写法；

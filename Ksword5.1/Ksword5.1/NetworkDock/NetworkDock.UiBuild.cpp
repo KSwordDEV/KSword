@@ -643,6 +643,49 @@ void NetworkDock::initializeNetworkAuditTab()
         }
     });
 
+    // “诊断此端口”只在完整网络 Dock 中提供：进程详情里嵌入的网络页没有端口诊断页，
+    // 不注入回调，审计页菜单随之隐藏该项。
+    if (m_constructScope == ConstructScope::Full)
+    {
+        m_networkAuditPage->setPortDiagnosisHandler([this](const quint16 localPort, const bool tcp)
+        {
+            // diagnosisEvent：本次切页预填的日志事件，整个过程共用一个。
+            kLogEvent diagnosisEvent;
+            // 切到端口诊断页；冷页会在这里先完成创建，返回页面外壳。
+            QWidget* const portShell = activateNavigationDescriptor(QStringLiteral("port-diagnostics"));
+            // diagnosticsPage：外壳里唯一的端口诊断页实例（页面类没有 Q_OBJECT，用 dynamic_cast 识别）。
+            PortDiagnosticsPage* diagnosticsPage = nullptr;
+            if (portShell != nullptr)
+            {
+                for (QObject* const child : portShell->children())
+                {
+                    diagnosticsPage = dynamic_cast<PortDiagnosticsPage*>(child);
+                    if (diagnosticsPage != nullptr)
+                    {
+                        break;
+                    }
+                }
+            }
+            if (diagnosticsPage == nullptr)
+            {
+                warn << diagnosisEvent
+                    << "[NetworkDock] 端口诊断页无法打开，未填入端口, port="
+                    << localPort
+                    << eol;
+                return;
+            }
+
+            // 只把端口和协议写进输入框，诊断仍由用户点击“诊断”开始；
+            // 诊断页正忙时不改输入，原因由页面状态行说明，这里不再弹窗。
+            diagnosticsPage->prefillPort(
+                localPort,
+                tcp ? ks::network::PortProtocol::Tcp : ks::network::PortProtocol::Udp);
+            info << diagnosisEvent
+                << "[NetworkDock] 已切到端口诊断页, port="
+                << localPort
+                << eol;
+        });
+    }
 }
 
 // 请求构造页（initializeManualRequestTab）已按页面拆到 NetworkDock.ManualRequestPage.cpp。

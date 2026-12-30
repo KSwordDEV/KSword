@@ -487,6 +487,36 @@ void ScannerDock::chooseFile()
     updateSelectedTarget();
 }
 
+bool ScannerDock::setTargetFilePath(const QString& filePath)
+{
+    // normalizedPath：去掉首尾空白并换成本机分隔符的目标路径，
+    // 与 chooseFile 写入路径栏的格式一致。
+    const QString normalizedPath = QDir::toNativeSeparators(filePath.trimmed());
+    if (normalizedPath.isEmpty())
+    {
+        return false;
+    }
+
+    // 扫描或写入进行中时路径栏被锁定：此时换路径会让路径栏和正在进行的任务指向不同文件，
+    // 所以保持原路径，并告诉用户等当前任务结束后再试。
+    if (m_scanBusy || m_patchBusy)
+    {
+        QMessageBox::information(
+            this,
+            translated("scanner.dialog.busy.title", "扫描器正在工作"),
+            translated(
+                "scanner.dialog.busy.body",
+                "扫描器正在处理另一个任务，没有换成这个文件：%1\n请等当前任务完成后再试。")
+                .arg(normalizedPath));
+        return false;
+    }
+
+    // 与 chooseFile 选完文件后的处理完全相同：写入路径栏，再刷新状态提示（不自动扫描）。
+    m_pathEdit->setText(normalizedPath);
+    updateSelectedTarget();
+    return true;
+}
+
 void ScannerDock::updateSelectedTarget()
 {
     if (m_scanBusy || m_patchBusy) return;

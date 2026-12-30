@@ -1,4 +1,5 @@
 #include "KernelDriverStartIoTab.h"
+#include "../UI/KernelAddressMenuActions.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/ToolbarMetrics.h"
@@ -26,6 +27,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSet>
+#include <QStringList>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
@@ -147,6 +149,10 @@ void KernelDriverStartIoTab::initializeUi()
     });
     connect(m_table, &QTableWidget::customContextMenuRequested, this, [this](const QPoint& position) {
         showCopyMenu(position);
+    });
+    // 本表原来没有双击行为：双击一行只读打开该行 StartIo 地址的反汇编，空值行不响应。
+    connect(m_table, &QTableWidget::cellDoubleClicked, this, [this](const int row, const int) {
+        openDisassemblyForRow(row);
     });
 }
 
@@ -345,15 +351,20 @@ QString KernelDriverStartIoTab::stateText(const StartIoRow& row) const
 void KernelDriverStartIoTab::populateTable()
 {
     m_table->setRowCount(0);
-    for (const StartIoRow& row : m_rows)
+    // sourceIndex：当前行在 m_rows 中的下标；写进第 0 列 UserRole，表头排序后仍能找回原记录。
+    for (std::size_t sourceIndex = 0; sourceIndex < m_rows.size(); ++sourceIndex)
     {
+        const StartIoRow& row = m_rows[sourceIndex];
         // 空值与读取失败都没有地址可展示，统一渲染成 "-"；
         // 两者的区别只由状态列承担，绝不用 0 地址冒充空值。
         const bool hasAddress = row.queryError.isEmpty() &&
             row.state == KSWORD_ARK_DRIVER_START_IO_STATE_PRESENT;
         const int tableRow = m_table->rowCount();
         m_table->insertRow(tableRow);
-        m_table->setItem(tableRow, 0, readOnlyItem(row.driverName));
+        // driverItem：第 0 列驱动名，同时携带数据下标，供右键菜单与双击核对。
+        QTableWidgetItem* driverItem = readOnlyItem(row.driverName);
+        driverItem->setData(Qt::UserRole, static_cast<qulonglong>(sourceIndex));
+        m_table->setItem(tableRow, 0, driverItem);
         m_table->setItem(tableRow, 1, readOnlyItem(hex64(row.driverObjectAddress)));
         m_table->setItem(tableRow, 2, readOnlyItem(stateText(row)));
         m_table->setItem(tableRow, 3, readOnlyItem(hasAddress ? hex64(row.startIoAddress) : QStringLiteral("-")));
@@ -431,13 +442,19 @@ void KernelDriverStartIoTab::showCopyMenu(const QPoint& position)
     }
     const QModelIndex index = m_table->indexAt(position);
     const int row = index.isValid() ? index.row() : -1;
+    // jumpTarget：菜单弹出前从被右键的那一行冻结；点在空白处时为空，两项跳转动作随之禁用。
+    const ks::ui::KernelAddressJumpTarget jumpTarget = buildJumpTarget(row);
     QMenu menu(this);
+    // 菜单显式使用共享不透明主题样式，深浅主题下都有实底。
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
     QAction* copyRow = menu.addAction(kernelText("kernel.start_io.copy_row", QStringLiteral("复制当前行")));
     // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
     ks::ui::SetTableContextActionRole(copyRow, ks::ui::TableContextActionRole::CopyRows);
     QAction* copyAll = menu.addAction(kernelText("kernel.start_io.copy_all", QStringLiteral("复制全部行")));
     copyRow->setEnabled(row >= 0);
     copyAll->setEnabled(m_table->rowCount() > 0);
+    // 复制动作之后追加“反汇编此处”“在驱动页定位模块”，点击处理由共享入口完成。
+    ks::ui::AppendKernelAddressActions(menu, this, jumpTarget);
     QAction* selected = menu.exec(m_table->viewport()->mapToGlobal(position));
     if (selected == copyRow)
     {
@@ -452,4 +469,67 @@ void KernelDriverStartIoTab::showCopyMenu(const QPoint& position)
         }
         QApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
     }
+}
+
+// buildJumpTarget：冻结一行的跳转目标。
+// 第 0 列 UserRole 保存 m_rows 下标；表头排序会打乱行号，所以按下标取记录后，
+// 再用“DriverObject”“StartIo 地址”两列的显示文字核对仍是同一条，对不上就返回空目标。
+ks::ui::KernelAddressJumpTarget KernelDriverStartIoTab::buildJumpTarget(const int tableRow) const
+{
+    // target：返回值；默认 address=0、模块为空，菜单两项都会禁用并给出原因。
+    ks::ui::KernelAddressJumpTarget target;
+    if (m_table == nullptr || tableRow < 0 || tableRow >= m_table->rowCount())
+    {
+        return target;
+    }
+
+    // driverItem：保存数据下标的第 0 列；addressItem：StartIo 地址列，用于一致性核对。
+    const QTableWidgetItem* driverItem = m_table->item(tableRow, 0);
+    const QTableWidgetItem* addressItem = m_table->item(tableRow, 3);
+    if (driverItem == nullptr || addressItem == nullptr)
+    {
+        return target;
+    }
+
+    // indexValid：UserRole 是否存有下标；sourceIndex：该行在 m_rows 中的下标。
+    bool indexValid = false;
+    const qulonglong sourceIndex = driverItem->data(Qt::UserRole).toULongLong(&indexValid);
+    if (!indexValid || sourceIndex >= static_cast<qulonglong>(m_rows.size()))
+    {
+        return target;
+    }
+    const StartIoRow& row = m_rows[static_cast<std::size_t>(sourceIndex)];
+
+    // 按 populateTable 的同一规则得到期望显示文字：只有“非空”状态才有地址，其余为 "-"。
+    const bool hasAddress = row.queryError.isEmpty() &&
+        row.state == KSWORD_ARK_DRIVER_START_IO_STATE_PRESENT;
+    // expectedAddressText：这条记录在 StartIo 地址列应显示的文字。
+    const QString expectedAddressText = hasAddress ? hex64(row.startIoAddress) : QStringLiteral("-");
+    if (driverItem->text() != row.driverName || addressItem->text() != expectedAddressText)
+    {
+        return target;
+    }
+
+    // 核对通过：地址取 StartIo 例程，模块取该地址的归属模块（未解析时为空，定位项会禁用）。
+    target.address = hasAddress ? row.startIoAddress : 0U;
+    target.moduleText = row.moduleName;
+    // descriptionParts：类别 / 驱动对象 / 列名，空段不拼入。
+    QStringList descriptionParts;
+    descriptionParts << QStringLiteral("DriverStartIo");
+    if (!row.driverName.isEmpty())
+    {
+        descriptionParts << row.driverName;
+    }
+    descriptionParts << kernelText("kernel.start_io.header.address", QStringLiteral("StartIo 地址"));
+    target.description = descriptionParts.join(QStringLiteral(" / "));
+    return target;
+}
+
+// openDisassemblyForRow：双击结果行时只读打开反汇编。
+// 由 cellDoubleClicked 调用；空值、读取失败或核对不通过的行静默忽略，双击没有其它副作用。
+void KernelDriverStartIoTab::openDisassemblyForRow(const int tableRow)
+{
+    // target：被双击行的跳转目标；地址无效时 OpenKernelAddressDisassembly 直接返回 false。
+    const ks::ui::KernelAddressJumpTarget target = buildJumpTarget(tableRow);
+    ks::ui::OpenKernelAddressDisassembly(this, target);
 }

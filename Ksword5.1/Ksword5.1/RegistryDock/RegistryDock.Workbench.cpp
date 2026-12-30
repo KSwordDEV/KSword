@@ -172,7 +172,8 @@ void RegistryDock::initializeWorkbenchControls()
         menu.addSeparator();
         auto* permissions = menu.addAction(QStringLiteral("键权限"));
         auto* hive = menu.addAction(QStringLiteral("打开离线 Hive 工作副本"));
-        auto* related = menu.addAction(QStringLiteral("打开值中的文件 / 定位关联键"));
+        // 与值表右键菜单同名：只在 KSword 里查看文件属性或定位关联键，不运行文件。
+        auto* related = menu.addAction(QStringLiteral("查看值中文件属性 / 定位关联键"));
         QAction* selected = menu.exec(more->mapToGlobal(QPoint(0, more->height())));
         if (selected == backup) backupCurrentKey();
         else if (selected == restore) restoreBackup();

@@ -68,6 +68,15 @@ public:
     // 唯一调用方是 MainWindow 的“发现新转储后自动解析”链路。
     MinidumpDock* activateMinidumpTab();
 
+    // openFileInScanner 作用：
+    // - 切换到“扫描器”子页（必要时先构造），再把文件路径交给扫描器；
+    // - 扫描器只填入路径并提示点击“扫描”，不会自动开始扫描；
+    // 调用方式：MainWindow::openFileInScanner 激活杂项 Dock 后调用。
+    // 入参 filePath：要分析的本地文件路径。
+    // 返回：true=路径已交给扫描器；false=子页未能构造、路径为空或扫描器正忙
+    //       （扫描器正忙时由扫描器自己弹窗说明）。
+    bool openFileInScanner(const QString& filePath);
+
     // 快捷键管理只在窗口 Dock 中保留一个真实页面；导航完成后更新本入口的恢复状态。
     void finishHotkeyManagementNavigation(bool opened);
 

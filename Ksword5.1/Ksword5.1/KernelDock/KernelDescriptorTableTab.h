@@ -20,6 +20,8 @@ class QShowEvent;
 class QTableWidget;
 class QTimer;
 #include "../UI/StructuredFieldView.h"
+// KernelAddressMenuActions.h：buildJumpTarget 返回的 KernelAddressJumpTarget 定义。
+#include "../UI/KernelAddressMenuActions.h"
 
 // KernelDescriptorTableKind：
 // - 作用：指定描述符子页仅展示 IDT 或仅展示 GDT；
@@ -89,6 +91,12 @@ private:
 
     // buildWatchPlan：按 m_rows 下标算出上面那份快照。越界时返回全不可用。
     WatchPlan buildWatchPlan(std::size_t sourceIndex) const;
+    // buildJumpTarget：
+    // - 作用：在弹出右键菜单或响应双击之前，把表格一行冻结成“反汇编此处”“在驱动页定位模块”的目标；
+    // - 入参 tableRow：表格可视行号（不是 m_rows 下标），-1 表示没有命中任何行；
+    // - 返回：仅 IDT 页提供目标，地址取 Handler（KINTERRUPT 行取它指向的例程），模块取归属模块；
+    //   行无效、GDT 页，或表格行与 m_rows 对不上时 address=0，共享菜单项自动禁用。
+    ks::ui::KernelAddressJumpTarget buildJumpTarget(int tableRow) const;
     bool rowMatchesFilter(
         const ksword::ark::DriverIntegrityEvidenceEntry& row,
         std::size_t sourceIndex,

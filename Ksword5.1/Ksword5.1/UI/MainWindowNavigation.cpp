@@ -71,6 +71,104 @@ namespace ks::ui
             });
     }
 
+    // RequestOpenFileInScanner：见头文件说明。
+    bool RequestOpenFileInScanner(const QString& filePath)
+    {
+        // normalizedPath：去掉首尾空白后的文件路径；空路径没有可交给扫描器的目标。
+        const QString normalizedPath = filePath.trimmed();
+        if (normalizedPath.isEmpty())
+        {
+            return false;
+        }
+
+        // 排队调用：右键菜单关闭后再切 Dock，避免菜单所在的视图在切页过程中被访问。
+        return invokeOnMainWindow("openFileInScanner",
+            [&normalizedPath](QWidget* candidate)
+            {
+                return QMetaObject::invokeMethod(
+                    candidate,
+                    "openFileInScanner",
+                    Qt::QueuedConnection,
+                    Q_ARG(QString, normalizedPath));
+            });
+    }
+
+    // RequestLocateFileInFileDock：见头文件说明。
+    bool RequestLocateFileInFileDock(const QString& filePath)
+    {
+        // normalizedPath：去掉首尾空白后的路径；空路径没有可定位的目标。
+        const QString normalizedPath = filePath.trimmed();
+        if (normalizedPath.isEmpty())
+        {
+            return false;
+        }
+        return invokeOnMainWindow("locateFileInFileDock",
+            [&normalizedPath](QWidget* candidate)
+            {
+                return QMetaObject::invokeMethod(
+                    candidate,
+                    "locateFileInFileDock",
+                    Qt::QueuedConnection,
+                    Q_ARG(QString, normalizedPath));
+            });
+    }
+
+    // RequestOpenProcessDetail：见头文件说明。
+    bool RequestOpenProcessDetail(const quint32 pid, const quint64 creationTime100ns)
+    {
+        // PID 0 是系统空闲进程，没有可打开的详情。
+        if (pid == 0U)
+        {
+            return false;
+        }
+
+        // 有创建时间：按 PID+创建时间打开，进程页负责拒绝已退出或 PID 已复用的目标。
+        if (creationTime100ns != 0U)
+        {
+            return invokeOnMainWindow("openProcessDetailByIdentity",
+                [pid, creationTime100ns](QWidget* candidate)
+                {
+                    return QMetaObject::invokeMethod(
+                        candidate,
+                        "openProcessDetailByIdentity",
+                        Qt::QueuedConnection,
+                        Q_ARG(quint32, pid),
+                        Q_ARG(quint64, creationTime100ns));
+                });
+        }
+
+        // 没有创建时间：来源本身不记录，只能按 PID 打开当前占用它的进程（详情窗口只读）。
+        return invokeOnMainWindow("openProcessDetailByPid",
+            [pid](QWidget* candidate)
+            {
+                return QMetaObject::invokeMethod(
+                    candidate,
+                    "openProcessDetailByPid",
+                    Qt::QueuedConnection,
+                    Q_ARG(quint32, pid));
+            });
+    }
+
+    // RequestFocusServiceByName：见头文件说明。
+    bool RequestFocusServiceByName(const QString& serviceName)
+    {
+        // trimmedName：去掉首尾空白后的服务短名。
+        const QString trimmedName = serviceName.trimmed();
+        if (trimmedName.isEmpty())
+        {
+            return false;
+        }
+        return invokeOnMainWindow("focusServiceDockByName",
+            [&trimmedName](QWidget* candidate)
+            {
+                return QMetaObject::invokeMethod(
+                    candidate,
+                    "focusServiceDockByName",
+                    Qt::QueuedConnection,
+                    Q_ARG(QString, trimmedName));
+            });
+    }
+
     // RequestFocusRegistryPath：见头文件说明。
     bool RequestFocusRegistryPath(const QString& registryPath)
     {

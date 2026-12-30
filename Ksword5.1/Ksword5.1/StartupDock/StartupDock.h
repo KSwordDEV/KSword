@@ -240,6 +240,12 @@ private:
     void showRegistryContextMenu(const QPoint& localPos);
     void showSelectedEntryDetails(StartupCategory category, QTableWidget* tableWidget);
     void openSelectedFileLocation(StartupCategory category, QTableWidget* tableWidget);
+    // locateSelectedFileInFileDock：
+    // - 作用：在 KSword 文件页进入当前启动项映像文件所在目录并选中文件；
+    // - 调用：底部动作栏“在文件页定位”按钮；右键菜单直接使用弹菜单前冻结的路径；
+    // - 参数 category/tableWidget：当前分类及其表格，注册表分类传 nullptr 并读取树当前节点；
+    // - 返回：无；没有路径或路径不完整时弹出说明。
+    void locateSelectedFileInFileDock(StartupCategory category, QTableWidget* tableWidget);
     void openSelectedFileProperties(StartupCategory category, QTableWidget* tableWidget);
     void openSelectedRegistryLocation(StartupCategory category, QTableWidget* tableWidget);
     void copySelectedRow(StartupCategory category, QTableWidget* tableWidget);

@@ -3,6 +3,7 @@
 #include "ServiceDock.Internal.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
 #include "../UI/MainWindowNavigation.h"
+#include "../OnlineScan/SandboxUploadActions.h" // ks::online_scan::addVirusTotalSandboxMenu：右键“上传到沙箱”
 #include "../theme.h"
 
 #include <chrono>
@@ -86,6 +87,27 @@ namespace
         }
         return true;
     }
+
+    // requestLocateServiceFile：
+    // - 作用：请求主窗口在 KSword 文件页进入文件所在目录并选中文件；
+    // - 调用：右键菜单“在文件页定位 BinaryPath / ServiceDll”触发，入参是弹菜单前冻结的路径；
+    // - 文件已删除时文件页只打开所在目录，这里不访问磁盘；
+    // - 传入 filePathText：服务程序文件或 ServiceDll 的完整路径；
+    // - 传出：true 表示已排队跳转；false 表示没有找到主窗口（已写日志）。
+    bool requestLocateServiceFile(const QString& filePathText)
+    {
+        if (ks::ui::RequestLocateFileInFileDock(filePathText))
+        {
+            return true;
+        }
+
+        kLogEvent locateEvent; // locateEvent：本次文件页跳转失败的日志事件。
+        warn << locateEvent
+            << "[ServiceDock] 文件页跳转不可用, path="
+            << filePathText.toStdString()
+            << eol;
+        return false;
+    }
 }
 
 
@@ -130,11 +152,48 @@ void ServiceDock::showServiceContextMenu(const QPoint& localPos)
     contextMenu.addSeparator();
     QAction* copyNameAction = contextMenu.addAction(createBlueIcon(":/Icon/log_copy.svg"), QStringLiteral("复制服务名"));
     QAction* openRegistryAction = contextMenu.addAction(createBlueIcon(":/Icon/file_find.svg"), QStringLiteral("打开服务注册表位置"));
-    QAction* openBinaryLocationAction = contextMenu.addAction(createBlueIcon(":/Icon/process_open_folder.svg"), QStringLiteral("打开 BinaryPath 文件位置"));
-    QAction* openServiceDllLocationAction = contextMenu.addAction(createBlueIcon(":/Icon/process_open_folder.svg"), QStringLiteral("打开 ServiceDll 文件位置"));
+    // locateBinaryAction / locateServiceDllAction：首选入口，在 KSword 文件页继续查看属性、签名、哈希和占用。
+    QAction* locateBinaryAction = contextMenu.addAction(createBlueIcon(":/Icon/window_picker_target.svg"), QStringLiteral("在文件页定位 BinaryPath"));
+    QAction* locateServiceDllAction = contextMenu.addAction(createBlueIcon(":/Icon/window_picker_target.svg"), QStringLiteral("在文件页定位 ServiceDll"));
+    // 原有 Windows 资源管理器入口保留，文案与 KSword 文件页区分开。
+    QAction* openBinaryLocationAction = contextMenu.addAction(createBlueIcon(":/Icon/process_open_folder.svg"), QStringLiteral("在资源管理器中显示 BinaryPath"));
+    QAction* openServiceDllLocationAction = contextMenu.addAction(createBlueIcon(":/Icon/process_open_folder.svg"), QStringLiteral("在资源管理器中显示 ServiceDll"));
     QAction* openBinaryPropertiesAction = contextMenu.addAction(createBlueIcon(":/Icon/process_details.svg"), QStringLiteral("查看 BinaryPath 文件属性"));
     QAction* jumpFileDockBinaryAction = contextMenu.addAction(createBlueIcon(":/Icon/file_find.svg"), QStringLiteral("转到 FileDock 分析 BinaryPath"));
     QAction* jumpFileDockServiceDllAction = contextMenu.addAction(createBlueIcon(":/Icon/file_find.svg"), QStringLiteral("转到 FileDock 分析 ServiceDll"));
+
+    // uploadServiceNameText / uploadImagePathText：弹菜单前冻结的服务名和映像路径，
+    // 供“上传到沙箱”使用；点击时 resolver 只读这两个值，不再读取当前选中行。
+    const QString uploadServiceNameText = selectedServiceName();
+    // uploadServiceIndex：冻结服务在 m_serviceList 中的下标，越界时视为没有映像路径。
+    const int uploadServiceIndex = findServiceIndexByName(uploadServiceNameText);
+    const QString uploadImagePathText =
+        (uploadServiceIndex >= 0 && uploadServiceIndex < static_cast<int>(m_serviceList.size()))
+        ? m_serviceList[static_cast<std::size_t>(uploadServiceIndex)].imagePathText.trimmed()
+        : QString();
+
+    // 上传到沙箱：复用各页共用的 VirusTotal 入口（上传前的同意确认在入口内部）。
+    ks::online_scan::addVirusTotalSandboxMenu(
+        &contextMenu,
+        this,
+        [uploadServiceNameText, uploadImagePathText]() -> ks::online_scan::SandboxUploadTarget
+        {
+            // 输入：弹菜单前冻结的服务名和映像路径。
+            // 处理：没有映像路径时给出原因；有路径时原样交给统一入口，
+            //       入口会去掉引号和命令行参数，并核对文件存在、可读和大小。
+            // 返回：待上传路径和结果窗口顶部的来源说明。
+            ks::online_scan::SandboxUploadTarget uploadTarget;
+            if (uploadImagePathText.isEmpty())
+            {
+                uploadTarget.errorText = ks::i18n::sourceText(QStringLiteral(
+                    "这个服务没有找到程序文件，无法上传。\n可以打开服务注册表位置查看它的程序路径。"));
+                return uploadTarget;
+            }
+            uploadTarget.filePath = uploadImagePathText;
+            uploadTarget.sourceText = ks::i18n::sourceText(QStringLiteral("服务 %1"))
+                .arg(uploadServiceNameText);
+            return uploadTarget;
+        });
     contextMenu.addSeparator();
     QAction* exportListAction = contextMenu.addAction(createBlueIcon(":/Icon/log_export.svg"), QStringLiteral("导出当前列表 TSV"));
     QAction* exportServiceJsonAction = contextMenu.addAction(createBlueIcon(":/Icon/log_export.svg"), QStringLiteral("导出当前服务 JSON"));
@@ -162,6 +221,32 @@ void ServiceDock::showServiceContextMenu(const QPoint& localPos)
     jumpFileDockServiceDllAction->setEnabled(!selectedServiceName().isEmpty());
     exportListAction->setEnabled(m_serviceTable != nullptr && m_visibleServiceCount > 0 && !m_exportOperation->isBusy());
     exportServiceJsonAction->setEnabled(!selectedServiceName().isEmpty());
+
+    // locateBinaryPathText / locateServiceDllPathText：弹菜单前冻结的程序文件与 ServiceDll 路径，
+    // 点击“在文件页定位”时只用这两个值，不再回头读取当前选中行。
+    const QString locateBinaryPathText = hasSelectedEntry
+        ? m_serviceList[static_cast<std::size_t>(selectedIndex)].imagePathText.trimmed()
+        : QString();
+    const QString locateServiceDllPathText = hasSelectedEntry
+        ? m_serviceList[static_cast<std::size_t>(selectedIndex)].serviceDllPathText.trimmed()
+        : QString();
+    // locateTipText：可定位时的悬停说明，提前说明文件已删除时只打开所在目录。
+    const QString locateTipText = QStringLiteral("在 KSword 文件页打开所在目录并选中文件；文件已删除时只打开目录");
+    // explorerTipText：Windows 资源管理器入口的悬停说明，与 KSword 文件页区分开。
+    const QString explorerTipText = QStringLiteral("用 Windows 资源管理器打开所在目录");
+
+    // 悬停说明：两个文件页入口禁用时写明原因，资源管理器入口写明去向。
+    contextMenu.setToolTipsVisible(true);
+    locateBinaryAction->setEnabled(!locateBinaryPathText.isEmpty());
+    locateBinaryAction->setToolTip(locateBinaryPathText.isEmpty()
+        ? QStringLiteral("这个服务没有程序文件路径")
+        : locateTipText);
+    locateServiceDllAction->setEnabled(!locateServiceDllPathText.isEmpty());
+    locateServiceDllAction->setToolTip(locateServiceDllPathText.isEmpty()
+        ? QStringLiteral("这个服务没有配置 ServiceDll")
+        : locateTipText);
+    openBinaryLocationAction->setToolTip(explorerTipText);
+    openServiceDllLocationAction->setToolTip(explorerTipText);
 
     QAction* selectedAction = contextMenu.exec(m_serviceTable->viewport()->mapToGlobal(localPos));
     if (selectedAction == refreshAction)
@@ -207,6 +292,16 @@ void ServiceDock::showServiceContextMenu(const QPoint& localPos)
     else if (selectedAction == openRegistryAction)
     {
         openSelectedServiceRegistryPath();
+    }
+    else if (selectedAction == locateBinaryAction)
+    {
+        // 只使用弹菜单前冻结的程序文件路径。
+        requestLocateServiceFile(locateBinaryPathText);
+    }
+    else if (selectedAction == locateServiceDllAction)
+    {
+        // 只使用弹菜单前冻结的 ServiceDll 路径。
+        requestLocateServiceFile(locateServiceDllPathText);
     }
     else if (selectedAction == openBinaryLocationAction)
     {

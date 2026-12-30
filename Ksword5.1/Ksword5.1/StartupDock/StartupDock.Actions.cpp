@@ -233,6 +233,137 @@ namespace
         return fieldList.join(QChar('\t'));
     }
 
+    // startupLocatableFilePath：
+    // - 作用：把启动项的映像路径整理成可以交给 KSword 文件页定位的完整路径；
+    // - 调用：右键菜单弹出前冻结目标、底部“在文件页定位”按钮点击时各调用一次；
+    // - 只做字符串整理，不访问磁盘；文件已删除时文件页会只打开所在目录；
+    // - 传入 entry：启动项缓存行；
+    // - 传出：完整的本机或网络路径；没有路径或路径不完整（无法确定所在目录）时返回空串。
+    QString startupLocatableFilePath(const StartupDock::StartupEntry& entry)
+    {
+        // imagePathText：去掉首尾空白后的映像路径；条目不支持文件定位或路径为空时直接放弃。
+        const QString imagePathText = entry.imagePathText.trimmed();
+        if (!entry.canOpenFileLocation || imagePathText.isEmpty())
+        {
+            return QString();
+        }
+
+        // 已经是完整路径（盘符或 \\ 开头）时统一成本机分隔符后原样返回。
+        if (!QDir::isRelativePath(QDir::fromNativeSeparators(imagePathText)))
+        {
+            return QDir::toNativeSeparators(imagePathText);
+        }
+
+        // 驱动的 ImagePath 常写成 System32\drivers\xxx.sys，系统按 Windows 目录解析；
+        // 这里按同样规则补成完整路径。其它分类的相对路径无法确定所在目录，返回空串。
+        if (entry.category == StartupDock::StartupCategory::Drivers)
+        {
+            // systemRootText：当前系统的 Windows 目录（%SystemRoot%）。
+            const QString systemRootText = qEnvironmentVariable("SystemRoot").trimmed();
+            if (!systemRootText.isEmpty())
+            {
+                return QDir::toNativeSeparators(QDir(systemRootText).filePath(imagePathText));
+            }
+        }
+        return QString();
+    }
+
+    // startupLocateFileToolTip：
+    // - 作用：生成“在文件页定位”菜单项的悬停说明，禁用时写明原因；
+    // - 调用：右键菜单弹出前，用已冻结的条目和路径调用；
+    // - 传入 entry：右键命中的启动项；为 nullptr 表示命中的是分组节点或占位节点；
+    // - 传入 locatePathText：startupLocatableFilePath 的结果；
+    // - 传出：悬停说明文字。
+    QString startupLocateFileToolTip(
+        const StartupDock::StartupEntry* entry,
+        const QString& locatePathText)
+    {
+        // 有完整路径：说明会去 KSword 文件页，并提前说明文件已删除时的行为。
+        if (!locatePathText.isEmpty())
+        {
+            return startupText(
+                "startup.menu.locate_in_file_dock.tip",
+                QStringLiteral("在 KSword 文件页打开所在目录并选中文件；文件已删除时只打开目录"));
+        }
+
+        // 命中的不是具体启动项（注册表树的分组/占位节点）。
+        if (entry == nullptr)
+        {
+            return startupText(
+                "startup.menu.locate_in_file_dock.no_entry",
+                QStringLiteral("请先选中具体的启动项"));
+        }
+
+        // 条目本身没有文件路径。
+        if (!entry->canOpenFileLocation || entry->imagePathText.trimmed().isEmpty())
+        {
+            return startupText(
+                "startup.menu.locate_in_file_dock.no_path",
+                QStringLiteral("这个启动项没有文件路径"));
+        }
+
+        // 有路径但只是文件名或相对路径，无法确定所在目录。
+        return startupText(
+            "startup.menu.locate_in_file_dock.incomplete_path",
+            QStringLiteral("路径不完整，无法确定所在目录"));
+    }
+
+    // requestLocateStartupFile：
+    // - 作用：请求主窗口在 KSword 文件页进入文件所在目录并选中文件；
+    // - 调用：右键菜单“在文件页定位”、底部同名按钮触发，入参必须是请求时已冻结的路径；
+    // - 传入 filePathText：完整文件路径；
+    // - 传出：true 表示已排队跳转；false 表示没有找到主窗口（已写日志）。
+    bool requestLocateStartupFile(const QString& filePathText)
+    {
+        if (ks::ui::RequestLocateFileInFileDock(filePathText))
+        {
+            return true;
+        }
+
+        kLogEvent locateEvent; // locateEvent：本次文件页跳转失败的日志事件。
+        warn << locateEvent
+            << "[StartupDock] 文件页跳转不可用, path="
+            << filePathText.toStdString()
+            << eol;
+        return false;
+    }
+
+    // startupServiceShortName：
+    // - 作用：从服务/驱动启动项里取出服务短名，供“转到服务管理”定位服务页；
+    // - 驱动同样登记在服务控制管理器里，服务页列出全部服务类型，可以按短名定位；
+    // - 调用：右键菜单弹出前调用一次，结果冻结到点击处理；
+    // - 传入 entry：启动项缓存行；
+    // - 传出：服务短名；不是服务或驱动启动项时返回空串。
+    QString startupServiceShortName(const StartupDock::StartupEntry& entry)
+    {
+        // 服务与驱动启动项的唯一键固定为 SERVICE|<短名> 或 DRIVER|<短名>。
+        const QStringList uniqueIdPrefixList{
+            QStringLiteral("SERVICE|"),
+            QStringLiteral("DRIVER|")
+        };
+        for (const QString& prefixText : uniqueIdPrefixList)
+        {
+            if (entry.uniqueIdText.startsWith(prefixText, Qt::CaseInsensitive))
+            {
+                return entry.uniqueIdText.mid(prefixText.size()).trimmed();
+            }
+        }
+
+        // 来源位置固定为 SCM\Service\<短名> 或 SCM\Driver\<短名>，唯一键缺失时从这里取。
+        const QStringList locationPrefixList{
+            QStringLiteral("SCM\\Service\\"),
+            QStringLiteral("SCM\\Driver\\")
+        };
+        for (const QString& prefixText : locationPrefixList)
+        {
+            if (entry.locationText.startsWith(prefixText, Qt::CaseInsensitive))
+            {
+                return entry.locationText.mid(prefixText.size()).trimmed();
+            }
+        }
+        return QString();
+    }
+
 }
 
 void StartupDock::initializeConnections()
@@ -396,15 +527,24 @@ void StartupDock::showEntryContextMenu(
         startupText("startup.menu.copy_row", QStringLiteral("复制整行")));
     // 声明业务菜单已提供此能力，避免共享表格菜单追加重复项。
     ks::ui::SetTableContextActionRole(copyAction, ks::ui::TableContextActionRole::CopyRows);
+    // locateFilePathText：弹菜单前冻结的完整文件路径，点击“在文件页定位”时只用这个值。
+    const QString locateFilePathText = startupLocatableFilePath(entry);
+    // locateFileAction：首选入口，在 KSword 文件页继续查看属性、签名、哈希和占用。
+    QAction* locateFileAction = contextMenu.addAction(
+        createBlueIcon(":/Icon/window_picker_target.svg"),
+        startupText("startup.menu.locate_in_file_dock", QStringLiteral("在文件页定位")));
+    // openFileAction：保留原有的 Windows 资源管理器入口，文案与 KSword 文件页区分开。
     QAction* openFileAction = contextMenu.addAction(
         createBlueIcon(":/Icon/process_open_folder.svg"),
-        startupText("startup.menu.open_file", QStringLiteral("打开文件位置")));
+        startupText("startup.menu.show_in_explorer", QStringLiteral("在资源管理器中显示")));
     QAction* filePropertiesAction = contextMenu.addAction(
         createBlueIcon(":/Icon/process_details.svg"),
         startupText("startup.menu.file_properties", QStringLiteral("转到文件属性")));
     QAction* openRegistryAction = contextMenu.addAction(
         createBlueIcon(":/Icon/file_find.svg"),
         startupText("startup.menu.open_registry", QStringLiteral("打开注册表位置")));
+    // gotoServiceNameText：弹菜单前冻结的服务短名；服务和驱动启动项都能取到，其它分类为空。
+    const QString gotoServiceNameText = startupServiceShortName(entry);
     QAction* gotoServiceAction = contextMenu.addAction(
         createBlueIcon(":/Icon/process_list.svg"),
         startupText("startup.menu.goto_service", QStringLiteral("转到服务管理")));
@@ -449,15 +589,28 @@ void StartupDock::showEntryContextMenu(
     QAction* deleteAction = contextMenu.addAction(
         createBlueIcon(":/Icon/log_clear.svg"),
         startupText("startup.menu.delete", QStringLiteral("删除项")));
+    // 悬停说明：区分 KSword 文件页与 Windows 资源管理器两个入口，禁用项写明原因。
+    contextMenu.setToolTipsVisible(true);
+    locateFileAction->setEnabled(!locateFilePathText.isEmpty());
+    locateFileAction->setToolTip(startupLocateFileToolTip(&entry, locateFilePathText));
     openFileAction->setEnabled(entry.canOpenFileLocation);
+    openFileAction->setToolTip(startupText(
+        "startup.menu.show_in_explorer.tip",
+        QStringLiteral("用 Windows 资源管理器打开所在目录")));
     filePropertiesAction->setEnabled(entry.canOpenFileLocation);
     if (uploadVirusTotalAction != nullptr)
     {
         uploadVirusTotalAction->setEnabled(entry.canOpenFileLocation && !entry.imagePathText.trimmed().isEmpty());
     }
     openRegistryAction->setEnabled(entry.canOpenRegistryLocation);
-    gotoServiceAction->setEnabled(
-        entry.category == StartupCategory::Services);
+    // 服务页列出全部服务类型（含驱动），能取到服务短名就允许跳转；取不到时说明原因。
+    gotoServiceAction->setEnabled(!gotoServiceNameText.isEmpty());
+    if (gotoServiceNameText.isEmpty())
+    {
+        gotoServiceAction->setToolTip(startupText(
+            "startup.menu.goto_service.unavailable",
+            QStringLiteral("只有服务和驱动启动项能转到服务管理")));
+    }
     toggleAction->setEnabled(
         canApplyTargetStateToSelection
         && !m_startupActionInProgress.load());
@@ -474,6 +627,11 @@ void StartupDock::showEntryContextMenu(
     {
         copySelectedRow(category, tableWidget);
     }
+    else if (selectedAction == locateFileAction)
+    {
+        // 只使用弹菜单前冻结的路径，不再回头读取当前选中行。
+        requestLocateStartupFile(locateFilePathText);
+    }
     else if (selectedAction == openFileAction)
     {
         openSelectedFileLocation(category, tableWidget);
@@ -488,27 +646,14 @@ void StartupDock::showEntryContextMenu(
     }
     else if (selectedAction == gotoServiceAction)
     {
-        QString serviceNameText;
-        if (entry.uniqueIdText.startsWith(QStringLiteral("SERVICE|"), Qt::CaseInsensitive))
+        // 统一跳转入口会遍历顶层窗口找主窗口，Dock 浮动时同样可用。
+        if (!ks::ui::RequestFocusServiceByName(gotoServiceNameText))
         {
-            serviceNameText = entry.uniqueIdText.mid(QStringLiteral("SERVICE|").size()).trimmed();
-        }
-        if (serviceNameText.isEmpty())
-        {
-            const int lastSlashIndex = entry.locationText.lastIndexOf('\\');
-            serviceNameText = (lastSlashIndex >= 0)
-                ? entry.locationText.mid(lastSlashIndex + 1).trimmed()
-                : entry.itemNameText.trimmed();
-        }
-
-        QWidget* mainWindowWidget = window();
-        if (mainWindowWidget != nullptr && !serviceNameText.isEmpty())
-        {
-            QMetaObject::invokeMethod(
-                mainWindowWidget,
-                "focusServiceDockByName",
-                Qt::QueuedConnection,
-                Q_ARG(QString, serviceNameText));
+            kLogEvent gotoServiceEvent; // gotoServiceEvent：本次转到服务页失败的日志事件。
+            warn << gotoServiceEvent
+                << "[StartupDock] 服务页跳转不可用, service="
+                << gotoServiceNameText.toStdString()
+                << eol;
         }
     }
     else if (selectedAction == uploadVirusTotalAction)
@@ -555,9 +700,14 @@ void StartupDock::showRegistryContextMenu(const QPoint& localPos)
     QAction* copyAction = contextMenu.addAction(
         createBlueIcon(":/Icon/log_copy.svg"),
         startupText("startup.menu.copy", QStringLiteral("复制")));
+    // locateFileAction：首选入口，在 KSword 文件页继续查看属性、签名、哈希和占用。
+    QAction* locateFileAction = contextMenu.addAction(
+        createBlueIcon(":/Icon/window_picker_target.svg"),
+        startupText("startup.menu.locate_in_file_dock", QStringLiteral("在文件页定位")));
+    // openFileAction：保留原有的 Windows 资源管理器入口，文案与 KSword 文件页区分开。
     QAction* openFileAction = contextMenu.addAction(
         createBlueIcon(":/Icon/process_open_folder.svg"),
-        startupText("startup.menu.open_file", QStringLiteral("打开文件位置")));
+        startupText("startup.menu.show_in_explorer", QStringLiteral("在资源管理器中显示")));
     QAction* filePropertiesAction = contextMenu.addAction(
         createBlueIcon(":/Icon/process_details.svg"),
         startupText("startup.menu.file_properties", QStringLiteral("转到文件属性")));
@@ -569,6 +719,14 @@ void StartupDock::showRegistryContextMenu(const QPoint& localPos)
     const StartupEntry registryEntry = hasRegistryEntry
         ? m_entryList.at(static_cast<std::size_t>(entryIndex))
         : StartupEntry{};
+    // locateNodeIsEntry：右键命中的是具体启动项（分组/占位节点没有文件可定位）。
+    const bool locateNodeIsEntry = hasRegistryEntry
+        && nodeKind != StartupTreeNodeKind::Group
+        && nodeKind != StartupTreeNodeKind::Placeholder;
+    // registryLocatePathText：弹菜单前冻结的完整文件路径，点击“在文件页定位”时只用这个值。
+    const QString registryLocatePathText = locateNodeIsEntry
+        ? startupLocatableFilePath(registryEntry)
+        : QString();
     QAction* uploadVirusTotalAction = ks::online_scan::addVirusTotalSandboxMenu(
         &contextMenu,
         this,
@@ -647,6 +805,16 @@ void StartupDock::showRegistryContextMenu(const QPoint& localPos)
         deleteAction->setEnabled(false);
     }
 
+    // 悬停说明：区分 KSword 文件页与 Windows 资源管理器两个入口，禁用项写明原因。
+    contextMenu.setToolTipsVisible(true);
+    locateFileAction->setEnabled(!registryLocatePathText.isEmpty());
+    locateFileAction->setToolTip(startupLocateFileToolTip(
+        locateNodeIsEntry ? &registryEntry : nullptr,
+        registryLocatePathText));
+    openFileAction->setToolTip(startupText(
+        "startup.menu.show_in_explorer.tip",
+        QStringLiteral("用 Windows 资源管理器打开所在目录")));
+
     QAction* selectedAction = contextMenu.exec(m_registryTree->viewport()->mapToGlobal(localPos));
     if (selectedAction == detailAction)
     {
@@ -655,6 +823,11 @@ void StartupDock::showRegistryContextMenu(const QPoint& localPos)
     else if (selectedAction == copyAction)
     {
         copySelectedRow(StartupCategory::Registry, nullptr);
+    }
+    else if (selectedAction == locateFileAction)
+    {
+        // 只使用弹菜单前冻结的路径，不再回头读取当前树节点。
+        requestLocateStartupFile(registryLocatePathText);
     }
     else if (selectedAction == openFileAction)
     {
@@ -714,6 +887,46 @@ void StartupDock::openSelectedFileLocation(const StartupCategory category, QTabl
     QProcess::startDetached(
         QStringLiteral("explorer.exe"),
         { QStringLiteral("/select,%1").arg(QDir::toNativeSeparators(entry.imagePathText)) });
+}
+
+void StartupDock::locateSelectedFileInFileDock(const StartupCategory category, QTableWidget* tableWidget)
+{
+    // entryIndex：当前行或当前树节点对应的启动项缓存下标，-1 表示没有可用条目。
+    int entryIndex = -1;
+    if (category == StartupCategory::Registry)
+    {
+        entryIndex = findEntryIndexByRegistryTreeItem(
+            m_registryTree != nullptr ? m_registryTree->currentItem() : nullptr);
+    }
+    else if (tableWidget != nullptr && tableWidget->currentRow() >= 0)
+    {
+        entryIndex = findEntryIndexByTableRow(category, tableWidget->currentRow());
+    }
+    if (entryIndex < 0 || entryIndex >= static_cast<int>(m_entryList.size()))
+    {
+        return;
+    }
+
+    // 点击时立即冻结路径：先整理成完整路径，再交给文件页导航。
+    const StartupEntry& entry = m_entryList.at(static_cast<std::size_t>(entryIndex));
+    const QString locatePathText = startupLocatableFilePath(entry);
+    if (locatePathText.isEmpty())
+    {
+        // 没有路径与路径不完整分开提示，后者引导用户去详细信息里看完整命令。
+        const bool hasNoPath = !entry.canOpenFileLocation || entry.imagePathText.trimmed().isEmpty();
+        QMessageBox::information(
+            this,
+            startupText("startup.dialog.title", QStringLiteral("启动项")),
+            hasNoPath
+                ? startupText(
+                    "startup.dialog.open_file.no_path",
+                    QStringLiteral("该条目没有可打开的文件路径。"))
+                : startupText(
+                    "startup.dialog.locate_file.incomplete_path",
+                    QStringLiteral("文件路径不完整，无法在文件页定位。可以在详细信息里查看完整命令。")));
+        return;
+    }
+    requestLocateStartupFile(locatePathText);
 }
 
 void StartupDock::openSelectedRegistryLocation(const StartupCategory category, QTableWidget* tableWidget)

@@ -1,17 +1,17 @@
 #include "../Framework.h"
-#include "MonitorProcessSelector.h"
-#include "../UI/AsyncUiDispatcher.h"
-#include "../UI/FlatButtonTheme.h"
-#include "../UI/PrimaryPageStyle.h"
-#include "../UI/TableInteractionSupport.h"
-#include "../UI/ToolbarMetrics.h"
+#include "ProcessSelector.h"
+#include "AsyncUiDispatcher.h"
+#include "FlatButtonTheme.h"
+#include "PrimaryPageStyle.h"
+#include "TableInteractionSupport.h"
+#include "ToolbarMetrics.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../theme.h"
 
 // ============================================================
-// MonitorProcessSelector.cpp
+// ProcessSelector.cpp
 // 作用：
-// 1) 实现监控页通用的目标进程选择器（下拉候选 + 刷新）；
+// 1) 实现全程序共用的进程选择器（下拉候选 + 刷新）；原为监控页的 MonitorProcessSelector；
 // 2) 进程枚举在线程池里完成，结果经 AsyncUiDispatcher 回到界面线程；
 // 3) 候选格式、图标与搜索方式和 WinAPI 页的进程选择器保持一致。
 // ============================================================
@@ -36,7 +36,7 @@
 #include <Windows.h>
 #include <TlHelp32.h>
 
-namespace ks::monitor
+namespace ks::ui
 {
     namespace
     {
@@ -64,7 +64,7 @@ namespace ks::monitor
         }
     }
 
-    MonitorProcessSelector::MonitorProcessSelector(QWidget* parent)
+    ProcessSelector::ProcessSelector(QWidget* parent)
         : QWidget(parent)
         , m_dispatcher(std::make_shared<ks::ui::AsyncUiDispatcher>(this))
     {
@@ -109,23 +109,23 @@ namespace ks::monitor
         });
     }
 
-    MonitorProcessSelector::~MonitorProcessSelector()
+    ProcessSelector::~ProcessSelector()
     {
         // 第一时间关闭回投门禁，工作线程稍后完成也不会再访问本控件。
         m_dispatcher->close();
     }
 
-    QComboBox* MonitorProcessSelector::comboBox() const
+    QComboBox* ProcessSelector::comboBox() const
     {
         return m_combo;
     }
 
-    QString MonitorProcessSelector::inputText() const
+    QString ProcessSelector::inputText() const
     {
         return m_combo != nullptr ? m_combo->currentText().trimmed() : QString();
     }
 
-    std::uint32_t MonitorProcessSelector::chosenCandidatePid() const
+    std::uint32_t ProcessSelector::chosenCandidatePid() const
     {
         if (m_combo == nullptr)
         {
@@ -145,7 +145,7 @@ namespace ks::monitor
         return m_combo->itemData(index, kCandidatePidRole).toUInt();
     }
 
-    std::uint32_t MonitorProcessSelector::uniquePidForName() const
+    std::uint32_t ProcessSelector::uniquePidForName() const
     {
         const QString input = inputText();
         if (m_combo == nullptr || input.isEmpty())
@@ -167,7 +167,57 @@ namespace ks::monitor
         return matchCount == 1 ? matchedPid : 0U;
     }
 
-    void MonitorProcessSelector::refreshCandidates()
+    std::uint32_t ProcessSelector::resolvedSinglePid() const
+    {
+        // 1) 选中了候选行：直接用该行 PID。
+        const std::uint32_t candidatePid = chosenCandidatePid();
+        if (candidatePid != 0U)
+        {
+            return candidatePid;
+        }
+
+        // 2) 输入纯十进制数字：按 PID 解释；含空格、逗号等多个 PID 的写法不在这里处理。
+        const QString input = inputText();
+        bool numberOk = false;
+        const uint typedPid = input.toUInt(&numberOk, 10);
+        if (numberOk)
+        {
+            return static_cast<std::uint32_t>(typedPid);
+        }
+
+        // 3) 输入进程名：只有唯一一个同名候选时才采用，同名多个时返回 0 让调用页提示选择。
+        return uniquePidForName();
+    }
+
+    void ProcessSelector::setPidText(const std::uint32_t pid)
+    {
+        if (m_combo == nullptr)
+        {
+            return;
+        }
+        if (pid == 0U)
+        {
+            m_combo->setCurrentIndex(-1);
+            m_combo->setEditText(QString());
+            return;
+        }
+
+        // 候选已载入且包含该 PID：选中那一行，输入框显示完整候选文字。
+        for (int index = 0; index < m_combo->count(); ++index)
+        {
+            if (m_combo->itemData(index, kCandidatePidRole).toUInt() == pid)
+            {
+                m_combo->setCurrentIndex(index);
+                return;
+            }
+        }
+
+        // 候选还没载入或该 PID 不在候选里：只写数字；稍后候选刷新时 applyCandidates 会保留这段文字。
+        m_combo->setCurrentIndex(-1);
+        m_combo->setEditText(QString::number(pid));
+    }
+
+    void ProcessSelector::refreshCandidates()
     {
         if (m_refreshing)
         {
@@ -190,7 +240,7 @@ namespace ks::monitor
         });
     }
 
-    void MonitorProcessSelector::showEvent(QShowEvent* event)
+    void ProcessSelector::showEvent(QShowEvent* event)
     {
         QWidget::showEvent(event);
         if (!m_initialRefreshDone)
@@ -200,7 +250,7 @@ namespace ks::monitor
         }
     }
 
-    std::vector<MonitorProcessSelector::Candidate> MonitorProcessSelector::collectCandidates()
+    std::vector<ProcessSelector::Candidate> ProcessSelector::collectCandidates()
     {
         std::vector<Candidate> candidates;
         // Toolhelp 快照只取名称与 PID，路径逐个查询；全部在工作线程完成。
@@ -233,13 +283,13 @@ namespace ks::monitor
         return candidates;
     }
 
-    void MonitorProcessSelector::applyCandidates(std::vector<Candidate> candidates)
+    void ProcessSelector::applyCandidates(std::vector<Candidate> candidates)
     {
         // pendingCandidates：本次快照移入共享存储，推迟落地时由回调持有，不再复制一份。
         const auto pendingCandidates = std::make_shared<std::vector<Candidate>>(std::move(candidates));
         // 下拉弹层展开时重建内容会让弹层抓着输入却显示失效内容；推迟到弹层收起后再落地。
         {
-            const QPointer<MonitorProcessSelector> guardedSelf(this);
+            const QPointer<ProcessSelector> guardedSelf(this);
             if (ks::ui::DeferUiCommitIfComboBoxPopupOpen(
                     this,
                     QStringLiteral("monitor-process-selector-apply"),
@@ -262,7 +312,7 @@ namespace ks::monitor
         {
             kLogEvent emptyEvent;
             warn << emptyEvent
-                << "[MonitorProcessSelector] 进程快照为空，保留原有候选。"
+                << "[ProcessSelector] 进程快照为空，保留原有候选。"
                 << eol;
             return;
         }
@@ -297,7 +347,7 @@ namespace ks::monitor
 
         kLogEvent refreshedEvent;
         info << refreshedEvent
-            << "[MonitorProcessSelector] 进程候选已刷新, count="
+            << "[ProcessSelector] 进程候选已刷新, count="
             << rows.size()
             << eol;
     }

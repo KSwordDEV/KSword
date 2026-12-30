@@ -174,9 +174,30 @@ private:
     void restoreBackup();
     // 预览与提交保留调用方冻结通道；文档已携带明确的 WOW64 视图。
     void previewRegistryDocument(const RegistryDocument& document, const QString& title, bool useR0 = false);
+    // showKeyPermissions：
+    // - 作用：“更多”菜单入口，打开当前浏览键的权限窗口；
+    // - 调用方式：转调 showKeyPermissionsForPath(m_currentPath, m_viewBits)。
     void showKeyPermissions();
+    // showKeyPermissionsForPath：
+    // - 作用：打开指定注册表键的权限窗口；键树右键菜单与“更多”菜单共用；
+    // - 调用方式：调用方在弹菜单前冻结键路径与视图，点击时不再读取当前选中项；
+    // - 入参 keyPath：要查看权限的注册表键完整路径；
+    // - 入参 viewBits：冻结的注册表视图（0=本机，32/64=对应位数视图）；
+    // - 返回：无；正在应用修改时只在状态栏提示，不打开窗口。
+    void showKeyPermissionsForPath(const QString& keyPath, int viewBits);
     void openOfflineHive();
+    // openRelatedItem：
+    // - 作用：“更多”菜单入口，对值列表当前选中的值查看其中文件的属性或定位关联键；
+    // - 调用方式：冻结当前行的值身份后转调 openRelatedItemForValue；没有选中值时弹出提示。
     void openRelatedItem();
+    // openRelatedItemForValue：
+    // - 作用：按冻结的值身份在后台重新读取完整值，再在 KSword 里打开值中文件的属性，或在新标签定位关联键；
+    // - 调用方式：值表右键菜单与 openRelatedItem 共用；不会用默认程序打开或运行文件；
+    // - 入参 keyPath：值所在的注册表键完整路径；
+    // - 入参 valueName：值名，默认值为空字符串；
+    // - 入参 context：弹菜单前冻结的视图与读取通道；
+    // - 返回：无；读取在线程池执行，结果回到界面线程后打开目标或弹出提示。
+    void openRelatedItemForValue(const QString& keyPath, const QString& valueName, const RegistryAccessContext& context);
 
     // ===================== 导航与刷新 =====================
     void navigateToPath(const QString& registryPath, bool recordHistory);

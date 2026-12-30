@@ -282,8 +282,9 @@ namespace ks::startup_ui
         case StartupVerdictKind::Unsigned:
             guidance.why = ks::i18n::sourceText(QStringLiteral("映像没有签名，也不在系统签名目录中：%1"))
                 .arg(imagePath);
+            // 建议只引用右键菜单里真实存在的两项：“上传到沙箱”与“在文件页定位”。
             guidance.advice = ks::i18n::sourceText(QStringLiteral(
-                "很多小工具没有签名。认识这个程序就不用处理；不认识时右键“上传到沙箱”或“打开文件位置”查看。"));
+                "很多小工具没有签名。认识这个程序就不用处理；不认识时右键“上传到沙箱”或“在文件页定位”查看。"));
             break;
         case StartupVerdictKind::Trusted:
         case StartupVerdictKind::Unknown:

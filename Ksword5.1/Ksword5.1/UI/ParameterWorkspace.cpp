@@ -931,4 +931,30 @@ namespace ks::ui
         });
         return wrapper;
     }
+
+    bool ExpandFoldParameterSection(QWidget* foldedSection)
+    {
+        if (foldedSection == nullptr)
+        {
+            return false;
+        }
+        // toggleList：外层控件的直接子按钮；折叠标题由 FoldParameterSection 创建为 ParameterFoldButton。
+        const QList<QToolButton*> toggleList =
+            foldedSection->findChildren<QToolButton*>(QString(), Qt::FindDirectChildrenOnly);
+        for (QToolButton* toggle : toggleList)
+        {
+            // 只认本文件的折叠标题类型，避免误点分区里其它可勾选按钮。
+            if (dynamic_cast<ParameterFoldButton*>(toggle) == nullptr)
+            {
+                continue;
+            }
+            if (!toggle->isChecked())
+            {
+                // setChecked 会发出 toggled，由 FoldParameterSection 里的连接显示分组。
+                toggle->setChecked(true);
+            }
+            return toggle->isChecked();
+        }
+        return false;
+    }
 }

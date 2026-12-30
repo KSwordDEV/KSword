@@ -53,6 +53,16 @@ public:
     // 析构函数作用：使尚未回到 UI 线程的异步结果失效。
     ~ScannerDock() override;
 
+    // setTargetFilePath 作用：
+    // - 供其它页面把文件交给扫描器，和“浏览…”选完文件后走同一段处理：
+    //   写入路径栏、取消安全编辑页的风险确认勾选、提示用户点击“扫描”；
+    // - 只填入路径，不自动开始扫描，也不清空安全编辑页已填的偏移和字节；
+    // 调用方式：MiscDock::openFileInScanner 切到扫描器页后调用。
+    // 入参 filePath：要分析的本地文件路径；格式由扫描时识别，这里不按扩展名判断。
+    // 返回：true=路径已填入；false=路径为空，或扫描/写入正在进行
+    //       （此时弹窗说明，路径栏保持原值）。
+    bool setTargetFilePath(const QString& filePath);
+
 protected:
     // changeEvent 作用：语言切换时重译固定控件和已显示的扫描结果。
     // 参数 event：Qt 事件；返回值：无。

@@ -902,7 +902,7 @@
     <ClCompile Include="MonitorDock\DirectKernelCallMonitorWidget.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="MonitorDock\MonitorProcessSelector.cpp">
+    <ClCompile Include="UI\ProcessSelector.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="MonitorDock\KernelCallbackMonitorWidget.cpp">
@@ -1156,6 +1156,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="MinidumpDock\MinidumpDock.Tables.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="MinidumpDock\MinidumpDock.ResultMenus.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="MinidumpDock\MinidumpParser.cpp">
@@ -2072,6 +2075,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="UI\MainWindowNavigation.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\KernelAddressMenuActions.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="UI\TableContextMenu.cpp">
@@ -3758,6 +3764,9 @@
     <ClInclude Include="UI\MainWindowNavigation.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="UI\KernelAddressMenuActions.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="UI\TableContextMenu.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -4169,7 +4178,7 @@
     <ClInclude Include="MonitorDock\DirectKernelCallMonitorWidget.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="MonitorDock\MonitorProcessSelector.h">
+    <ClInclude Include="UI\ProcessSelector.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="MonitorDock\KernelCallbackMonitorWidget.h">

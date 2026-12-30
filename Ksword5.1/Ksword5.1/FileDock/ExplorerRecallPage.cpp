@@ -4,26 +4,37 @@
 #include "../UI/AsyncOperation.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/KeyboardItemActivation.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ResultTableHost.h"
 #include "../UI/TablePresentation.h"
 #include "../UI/ToolbarMetrics.h"
+#include "../theme.h"
 
 #include <QAbstractTableModel>
+#include <QAction>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QFileInfo>
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QMenu>
+#include <QMessageBox>
+#include <QMetaObject>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QTabWidget>
+#include <QThreadPool>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <array>
@@ -47,6 +58,79 @@ const std::array<Definition, ViewCount> views{{
         {"aumid", "AppUserModelID", 190}}},
     {"recent", "最近项目", {{"target", "跳转列表项目", 440}}}
 }};
+
+// RowPathTarget：
+// - 作用：弹右键菜单前冻结的一行路径目标；
+// - 点击菜单项时只读这里的值，不再回头读取当前选中行；
+// - 由 Page::capturePathTarget 生成。
+struct RowPathTarget
+{
+    QString path;          // path：可以交给文件页的本机或网络路径；为空表示这一行没有可定位的路径。
+    bool hasRow = false;   // hasRow：右键是否点在一条记录上；点在表格空白处为 false。
+    bool folder = false;   // folder：这张表的路径固定是文件夹，决定“查看属性”菜单项的文字。
+};
+
+// pathColumnOf：
+// - 作用：返回某张结果表里存放文件或文件夹路径的列号；
+// - 调用：右键菜单和双击时，用它从同一行取路径；
+// - 入参 view：结果表序号（Open/History/Sessions/Apps/Recent）；
+// - 返回：路径列号，与 views 里的列定义一一对应。
+int pathColumnOf(const int view)
+{
+    switch (view)
+    {
+    case Sessions:
+        // 已保存的会话：第 6 列“文件夹路径”。
+        return 5;
+    case Apps:
+        // 任务栏程序：第 3 列“程序路径”。
+        return 2;
+    default:
+        // 当前打开的文件夹、文件夹历史、最近项目：路径都在第 1 列。
+        return 0;
+    }
+}
+
+// isFolderView：
+// - 作用：判断该结果表的路径列是否固定为文件夹；
+// - 入参 view：结果表序号；
+// - 返回：当前打开的文件夹、文件夹历史、已保存的会话为 true；任务栏程序和最近项目为 false。
+bool isFolderView(const int view)
+{
+    return view == Open || view == History || view == Sessions;
+}
+
+// fileSystemPathOf：
+// - 作用：从路径列文字中取出可以交给文件页的本机或网络路径；
+// - 只接受“盘符:\”开头的本机路径和“\\”开头的网络路径；
+//   壳命名空间（::{GUID}）、网址或显示名都返回空串；
+// - 调用：右键菜单冻结目标、双击定位时调用；只处理文字，不访问磁盘；
+// - 入参 cellText：路径列显示的文字；
+// - 返回：统一为反斜杠的路径；不是文件系统路径时为空串。
+QString fileSystemPathOf(const QString& cellText)
+{
+    // nativeText：去掉首尾空白并统一成反斜杠的路径文字。
+    const QString nativeText = QDir::toNativeSeparators(cellText.trimmed());
+    if (nativeText.size() < 3)
+    {
+        return QString();
+    }
+
+    // driveCode：第一个字符的编码，本机路径要求是英文字母盘符。
+    const char16_t driveCode = nativeText.at(0).unicode();
+    // drivePath：形如 C:\... 的本机路径。
+    const bool drivePath =
+        ((driveCode >= u'A' && driveCode <= u'Z') || (driveCode >= u'a' && driveCode <= u'z'))
+        && nativeText.at(1) == QLatin1Char(':')
+        && nativeText.at(2) == QLatin1Char('\\');
+    // networkPath：形如 \\server\share\... 的网络路径。
+    const bool networkPath = nativeText.startsWith(QStringLiteral("\\\\"));
+    if (!drivePath && !networkPath)
+    {
+        return QString();
+    }
+    return nativeText;
+}
 
 struct Request { int view; QString appId; QString executable; };
 struct Snapshot
@@ -197,6 +281,8 @@ private:
             capabilities.actionBar = n == Open || n == Apps ? ks::ui::TableActionBarMode::Full : ks::ui::TableActionBarMode::Compact;
             ks::ui::ResultTableHost::ensure(pane.table)->bindModel(pane.model, columns, capabilities);
             ks::ui::ApplyTablePresentation(pane.table);
+            // 每张结果表都接上“在文件页定位 / 查看属性”右键菜单和双击定位。
+            installPathActions(n);
             if (n == Apps || n == Sessions) {
                 auto* presets = new QHBoxLayout;
                 if (n == Apps)
@@ -240,6 +326,174 @@ private:
         });
         m_ready = true;
         updateControls();
+    }
+
+    // installPathActions：
+    // - 作用：给一张结果表接上路径右键菜单和双击定位；
+    // - 调用：build() 创建每张结果表后调用一次；
+    // - 入参 view：结果表序号；
+    // - 返回：无。共享表格层在菜单显示时自动补上复制单元格、复制行和导出，这里不重复添加。
+    void installPathActions(const int view)
+    {
+        // table：要接入动作的结果表。
+        QTableView* table = m_results[view].table;
+
+        // 改为页面自己的右键菜单：先放路径动作，共享层随后补齐复制和导出。
+        table->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(table, &QWidget::customContextMenuRequested, this, [this, view](const QPoint& localPos)
+            {
+                showPathMenu(view, localPos);
+            });
+
+        // 双击和无鼠标模式下的回车都执行“在文件页定位”。
+        ks::ui::InstallKeyboardItemActivation(table);
+        connect(table, &QAbstractItemView::doubleClicked, this, [this, view](const QModelIndex& index)
+            {
+                locateRow(view, index);
+            });
+    }
+
+    // capturePathTarget：
+    // - 作用：读取某张表某一行的路径，冻结成 RowPathTarget；
+    // - 调用：右键菜单弹出前调用一次；只读表格文字，不访问磁盘（断开的映射网络盘会让存在性检查卡住界面）；
+    // - 入参 view：结果表序号；
+    // - 入参 index：右键命中的单元格，无效表示点在表格空白处；
+    // - 返回：冻结好的目标。
+    RowPathTarget capturePathTarget(const int view, const QModelIndex& index) const
+    {
+        // target：返回值，默认表示“没有命中记录”。
+        RowPathTarget target;
+        // 只接受本页模型的单元格；快照比对等覆盖视图由共享层自己弹菜单。
+        if (!index.isValid() || index.model() != m_results[view].model)
+        {
+            return target;
+        }
+
+        // 从同一行的路径列取文字，转成可以交给文件页的路径。
+        target.hasRow = true;
+        target.folder = isFolderView(view);
+        target.path = fileSystemPathOf(
+            index.siblingAtColumn(pathColumnOf(view)).data(Qt::DisplayRole).toString());
+        return target;
+    }
+
+    // openPathDetailAfterCheck：
+    // - 作用：用户点“查看属性”后，在线程池里确认路径仍然存在，存在才打开 KSword 属性窗口；
+    // - 调用：showPathMenu 的点击处理；不在弹菜单时检查，避免断开的网络盘让右键卡住；
+    // - 入参 path：弹菜单前冻结的路径；
+    // - 返回：无。路径不存在时弹出提示；页面在检查期间被销毁时什么都不做。
+    void openPathDetailAfterCheck(const QString& path)
+    {
+        // pageGuard：后台检查期间页面可能被关闭，回到界面线程前先确认页面仍在。
+        const QPointer<Page> pageGuard(this);
+        QThreadPool::globalInstance()->start([pageGuard, path]()
+        {
+            // pathExists：只在工作线程访问磁盘；网络路径超时也只阻塞这个线程。
+            const bool pathExists = QFileInfo::exists(path);
+            QMetaObject::invokeMethod(qApp, [pageGuard, path, pathExists]()
+            {
+                if (pageGuard.isNull())
+                {
+                    return;
+                }
+                if (!pathExists)
+                {
+                    // 取证场景常见：文件已删除；“在文件页定位”仍可打开它原来所在的目录。
+                    QMessageBox::information(
+                        pageGuard.data(),
+                        L("查看文件属性"),
+                        L("路径已不存在，无法查看属性"));
+                    return;
+                }
+                ks::ui::RequestOpenFileDetailByPath(path);
+            }, Qt::QueuedConnection);
+        });
+    }
+
+    // showPathMenu：
+    // - 作用：在结果表上弹出右键菜单，提供“在文件页定位”和“查看文件属性”；
+    // - 调用：结果表 customContextMenuRequested 信号；
+    // - 入参 view：结果表序号；localPos：表格视口内的右键位置；
+    // - 返回：无。点击处理只使用弹菜单前冻结的路径。
+    void showPathMenu(const int view, const QPoint& localPos)
+    {
+        // table：右键所在的结果表；target：弹菜单前冻结的这一行路径。
+        QTableView* table = m_results[view].table;
+        const RowPathTarget target = capturePathTarget(view, table->indexAt(localPos));
+
+        // 菜单不挂在页面上，页面销毁时关闭菜单，避免栈上菜单被重复释放。
+        QMenu menu;
+        connect(this, &QObject::destroyed, &menu, &QMenu::close);
+        // 显式填充菜单背景，避免浅色模式下继承透明样式出现黑底。
+        menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+        menu.setToolTipsVisible(true);
+        QAction* locateAction = menu.addAction(
+            QIcon(QStringLiteral(":/Icon/window_picker_target.svg")),
+            L("在文件页定位"));
+        QAction* detailAction = menu.addAction(
+            QIcon(QStringLiteral(":/Icon/process_details.svg")),
+            target.folder ? L("查看文件夹属性") : L("查看文件属性"));
+
+        // 按冻结目标决定两项的可用性和悬停说明，禁用时写明原因。
+        if (!target.hasRow)
+        {
+            locateAction->setEnabled(false);
+            detailAction->setEnabled(false);
+            locateAction->setToolTip(L("请在一条记录上右键"));
+            detailAction->setToolTip(L("请在一条记录上右键"));
+        }
+        else if (target.path.isEmpty())
+        {
+            locateAction->setEnabled(false);
+            detailAction->setEnabled(false);
+            locateAction->setToolTip(L("此行没有可定位的文件路径"));
+            detailAction->setToolTip(L("此行没有可定位的文件路径"));
+        }
+        else
+        {
+            // 弹菜单时不检查路径是否存在；文件已删除时定位只打开所在目录，查看属性会在点击后提示。
+            locateAction->setToolTip(L("在 KSword 文件页打开所在目录并选中文件；文件已删除时只打开目录"));
+            detailAction->setToolTip(L("在 KSword 属性窗口中查看详细信息"));
+        }
+
+        // pageGuard：菜单打开期间页面可能被销毁，返回后先确认页面仍在。
+        const QPointer<Page> pageGuard(this);
+        QAction* selectedAction = menu.exec(table->viewport()->mapToGlobal(localPos));
+        if (!pageGuard || selectedAction == nullptr)
+        {
+            return;
+        }
+        if (selectedAction == locateAction)
+        {
+            ks::ui::RequestLocateFileInFileDock(target.path);
+        }
+        else if (selectedAction == detailAction)
+        {
+            openPathDetailAfterCheck(target.path);
+        }
+    }
+
+    // locateRow：
+    // - 作用：双击（或无鼠标模式回车）时，在 KSword 文件页定位这一行的路径；
+    // - 不检查路径是否存在：文件已删除时文件页只打开所在目录；
+    // - 入参 view：结果表序号；index：被双击的单元格；
+    // - 返回：无；这一行没有可定位的路径时不做任何事。
+    void locateRow(const int view, const QModelIndex& index)
+    {
+        // 只接受本页模型的单元格。
+        if (!index.isValid() || index.model() != m_results[view].model)
+        {
+            return;
+        }
+
+        // pathText：双击这一刻从同一行取出的路径。
+        const QString pathText = fileSystemPathOf(
+            index.siblingAtColumn(pathColumnOf(view)).data(Qt::DisplayRole).toString());
+        if (pathText.isEmpty())
+        {
+            return;
+        }
+        ks::ui::RequestLocateFileInFileDock(pathText);
     }
 
     QString selectedApp() const

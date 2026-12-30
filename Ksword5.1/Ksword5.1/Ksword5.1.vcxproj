@@ -439,6 +439,7 @@
     <ClCompile Include="MinidumpDock\MinidumpCodeText.cpp" />
     <ClCompile Include="MinidumpDock\MinidumpDock.cpp" />
     <ClCompile Include="MinidumpDock\MinidumpDock.Tables.cpp" />
+    <ClCompile Include="MinidumpDock\MinidumpDock.ResultMenus.cpp" />
     <ClCompile Include="MinidumpDock\MinidumpParser.cpp" />
     <ClCompile Include="MinidumpDock\MinidumpParser.Streams.cpp" />
     <ClCompile Include="MonitorDock\EtwArchiveCompression.cpp" />
@@ -446,7 +447,7 @@
     <ClCompile Include="MonitorDock\MonitorPanelWidget.cpp" />
     <ClCompile Include="MonitorDock\MonitorTextViewer.cpp" />
     <ClCompile Include="MonitorDock\DirectKernelCallMonitorWidget.cpp" />
-    <ClCompile Include="MonitorDock\MonitorProcessSelector.cpp" />
+    <ClCompile Include="UI\ProcessSelector.cpp" />
     <ClCompile Include="MonitorDock\KernelCallbackMonitorWidget.cpp" />
     <ClCompile Include="MonitorDock\ProcessTraceMonitorWidget.cpp" />
     <ClCompile Include="MonitorDock\ProcessTraceMonitorWidget.Ui.cpp" />
@@ -799,6 +800,7 @@
     <ClCompile Include="UI\ImmutableValueTable.cpp" />
     <ClCompile Include="UI\TableInteractionSupport.cpp" />
     <ClCompile Include="UI\MainWindowNavigation.cpp" />
+    <ClCompile Include="UI\KernelAddressMenuActions.cpp" />
     <ClCompile Include="UI\TableContextMenu.cpp" />
     <ClCompile Include="UI\ThemeBinding.cpp" />
     <ClCompile Include="UI\SecondaryPageLayout.cpp" />
@@ -1214,6 +1216,7 @@
     <ClInclude Include="UI\IntegrityRiskPresentation.h" />
     <ClInclude Include="UI\TableInteractionSupport.h" />
     <ClInclude Include="UI\MainWindowNavigation.h" />
+    <ClInclude Include="UI\KernelAddressMenuActions.h" />
     <ClInclude Include="UI\TableContextMenu.h" />
     <ClInclude Include="UI\HvmRehearsalResource.h" />
     <ClInclude Include="UI\ThemeBinding.h" />
@@ -1345,7 +1348,7 @@
     <ClInclude Include="MonitorDock\EtwArchiveCompression.h" />
     <QtMoc Include="MonitorDock\MonitorDock.h" />
     <ClInclude Include="MonitorDock\DirectKernelCallMonitorWidget.h" />
-    <ClInclude Include="MonitorDock\MonitorProcessSelector.h" />
+    <ClInclude Include="UI\ProcessSelector.h" />
     <ClInclude Include="MonitorDock\KernelCallbackMonitorWidget.h" />
     <ClInclude Include="..\..\shared\ui\KsPainterChart.h" />
     <ClInclude Include="..\..\shared\ui\MetricHistory.h" />

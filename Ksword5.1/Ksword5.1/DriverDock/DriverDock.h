@@ -269,7 +269,7 @@ private:
 
     // DriverSelectionSource：
     // - 作用：记录用户最近一次在哪张表里选中了驱动；
-    // - 完整性页“填充”按钮据此决定读取驱动服务表还是内核模块表。
+    // - 完整性、模块 Cross-View、对象信息页的“填充/填入”按钮据此决定读取驱动服务表还是内核模块表。
     enum class DriverSelectionSource : int
     {
         None = 0, // None：尚无用户选择，按驱动服务表处理。
@@ -406,9 +406,19 @@ private:
     void refreshFastIoEvidenceTheme(bool freshlyProjected = false);
 
     // fillObjectDriverNameFromSelection：
-    // - 从概览页当前选中服务名推导 \Driver\Name；
-    // - 便于用户双击服务后直接查询对象。
+    // - 作用：对象信息页“填充”按钮；按最近一次选择的驱动服务或内核模块填入 DriverObject 名称，不发起查询；
+    // - 调用方式：m_fillObjectDriverNameButton 的 clicked 信号调用；目标由 resolveDriverTargetFromSelection 推导；
+    // - 处理：服务行按服务名推导；模块行只取证据中与模块基址一致的驱动对象，对应不上时保持输入框原样；
+    // - 返回：无；结果与原因写入对象信息页状态栏。
     void fillObjectDriverNameFromSelection();
+
+    // prefillObjectDriverName：
+    // - 作用：把驱动对象名写入对象信息页的 DriverObject 输入框，并在状态栏提示点击查询，不自动查询；
+    // - 调用方式：“填充”按钮以 switchToObjectPage=false 调用；服务表、模块表右键“填充 DriverObject 名称”
+    //   以 true 调用，名称使用菜单弹出前固定的快照；
+    // - 输入 driverObjectName：驱动对象完整名，为空时不写入；switchToObjectPage：是否先切到对象信息页；
+    // - 返回：true 表示已写入；名称为空、控件缺失或需要切页但对象信息页不可用时返回 false。
+    bool prefillObjectDriverName(const QString& driverObjectName, bool switchToObjectPage);
 
     // noteDriverSelectionSource：
     // - 作用：记录用户最近一次在哪张表中选中了驱动；
@@ -427,7 +437,7 @@ private:
 
     // moduleDriverObjectName：
     // - 作用：从模块证据缓存读取与模块基址一致的驱动对象名，不按文件名猜测；
-    // - 调用方式：模块表右键菜单与完整性页“填充”按钮调用；
+    // - 调用方式：模块表右键菜单、完整性页与对象信息页“填充”按钮调用；
     // - 输入 moduleRowIndex：内核模块表行号；reasonOut：可为 nullptr，取不到名称时写入原因；
     // - 返回：驱动对象完整名；证据未采集或没有一致的驱动对象时返回空串。
     QString moduleDriverObjectName(int moduleRowIndex, QString* reasonOut) const;
@@ -452,7 +462,7 @@ private:
 
     // resolveDriverTargetFromSelection：
     // - 作用：按最近一次选择的驱动服务或内核模块推导查询目标（驱动对象名、模块基址、状态栏显示名）；
-    // - 调用方式：完整性页与模块 Cross-View 页的“填入”按钮共用，只读界面选择与本地缓存；
+    // - 调用方式：完整性页、模块 Cross-View 页与对象信息页的“填充/填入”按钮共用，只读界面选择与本地缓存；
     // - 输入/输出 driverObjectNameOut：驱动对象名，可能为空（模块没有一致的驱动对象时）；
     //   moduleBaseOut：模块基址，0 表示不填基址；targetLabelOut：状态栏显示名；三个指针都不能为 nullptr；
     // - 返回：true 表示取到目标；两张表都取不到时返回 false，输出保持清空。
@@ -908,7 +918,7 @@ private:
     QVBoxLayout* m_objectInfoLayout = nullptr;        // 对象信息页主布局。
     QHBoxLayout* m_objectInfoToolLayout = nullptr;    // 对象信息页工具栏布局。
     QLineEdit* m_objectDriverNameEdit = nullptr;      // \Driver\Name 输入框。
-    QPushButton* m_fillObjectDriverNameButton = nullptr; // 从选中服务填充按钮。
+    QPushButton* m_fillObjectDriverNameButton = nullptr; // 按最近选中的驱动服务或内核模块填充名称的按钮。
     QPushButton* m_queryObjectInfoButton = nullptr;   // R0 查询按钮。
     QPushButton* m_objectEvidenceRefreshButton = nullptr; // 刷新 Driver/Integrity 证据按钮。
     QLabel* m_objectInfoStatusLabel = nullptr;        // 查询状态标签。

@@ -8,6 +8,7 @@
 #include "ProcessAffinityUtils.h"
 #include "ProcessAffinityPersistence.h"
 #include "ThreadAffinityMenu.h"
+#include "KernelDumpStackWindow.h"
 #include "../句柄/HandleDock.h"
 #include "../MemoryDock/MemoryDock.h"
 #include "../NetworkDock/NetworkDock.h"
@@ -4694,6 +4695,8 @@ void ProcessDetailWindow::initializeThreadTab()
 
         QMenu menu(m_threadInspectTable);
         menu.setStyleSheet(buildProcessDetailMenuStyle());
+        // 打开菜单项悬停释义：“内核转储调用栈”和它禁用时的原因都写在 tooltip 里。
+        menu.setToolTipsVisible(true);
         QAction* copyRowAction = menu.addAction(
             QIcon(QStringLiteral(":/Icon/process_copy_row.svg")),
             QStringLiteral("复制当前行"));
@@ -4874,6 +4877,69 @@ void ProcessDetailWindow::initializeThreadTab()
                 ? m_baseRecord.creationTime100ns
                 : 0ULL; // disassembleOwnerCreationTime：所属进程创建时间。
         menu.addSeparator();
+
+        // ======== 内核转储调用栈 ========
+        // 菜单弹出前按“查看调用栈”同样的规则冻结线程目标：先用 ThreadID 单元格里的缓存索引取行，
+        // 对不上 TID 时按 TID 在已发布的线程缓存里重新查找；线程页正在刷新时与“查看调用栈”一样不提供该动作。
+        const bool threadInspectBusy =
+            m_threadInspectRefreshing || m_threadInspectTable->isPreparing(); // threadInspectBusy：线程页是否正在刷新或准备新数据。
+        const ThreadInspectItem* kernelDumpStackItem = nullptr; // kernelDumpStackItem：转储窗口要用的线程缓存行，找不到时为空。
+        if (!threadInspectBusy && selectedThreadIdItem.isValid() && m_threadInspectPublishedRows)
+        {
+            const std::uint32_t selectedTid =
+                static_cast<std::uint32_t>(selectedThreadIdItem.data(Qt::UserRole + 1).toUInt()); // selectedTid：ThreadID 单元格记录的 TID。
+            if (selectedTid != 0U &&
+                selectedThreadAffinityTarget != nullptr &&
+                selectedThreadAffinityTarget->threadId == selectedTid)
+            {
+                kernelDumpStackItem = selectedThreadAffinityTarget;
+            }
+            else if (selectedTid != 0U)
+            {
+                // 缓存索引对不上（排序或刷新边界）时按 TID 重新查找。
+                const auto foundIt = std::find_if(
+                    m_threadInspectPublishedRows->begin(),
+                    m_threadInspectPublishedRows->end(),
+                    [selectedTid](const ThreadInspectItem& rowItem)
+                    {
+                        return rowItem.threadId == selectedTid;
+                    });
+                if (foundIt != m_threadInspectPublishedRows->end())
+                {
+                    kernelDumpStackItem = &(*foundIt);
+                }
+            }
+        }
+        const bool kernelDumpStackTargetReady = kernelDumpStackItem != nullptr; // kernelDumpStackTargetReady：是否冻结到了可用的线程目标。
+        const ThreadStackTarget kernelDumpStackTarget = kernelDumpStackTargetReady
+            ? buildThreadStackTarget(*kernelDumpStackItem)
+            : ThreadStackTarget{}; // kernelDumpStackTarget：点击后交给转储窗口的线程目标。
+        QAction* kernelDumpStackAction = menu.addAction(
+            QIcon(QStringLiteral(":/Icon/process_threads.svg")),
+            ks::i18n::sourceText(QStringLiteral("内核转储调用栈")));
+        kernelDumpStackAction->setEnabled(kernelDumpStackTargetReady);
+        // 可用时说明动作本身；禁用时写清原因和用户能做什么。
+        if (kernelDumpStackTargetReady)
+        {
+            kernelDumpStackAction->setToolTip(ks::i18n::sourceText(
+                QStringLiteral("选择已有的内核转储文件，展开这个线程在转储时刻的内核调用栈。")));
+        }
+        else if (threadInspectBusy)
+        {
+            kernelDumpStackAction->setToolTip(ks::i18n::sourceText(
+                QStringLiteral("线程列表正在刷新，请稍后再试。")));
+        }
+        else if (m_threadInspectTable->currentRow() < 0)
+        {
+            kernelDumpStackAction->setToolTip(ks::i18n::sourceText(
+                QStringLiteral("请先选择一个线程。")));
+        }
+        else
+        {
+            kernelDumpStackAction->setToolTip(ks::i18n::sourceText(
+                QStringLiteral("找不到这一行的线程信息，请刷新线程列表后重试。")));
+        }
+
         QAction* disassembleStartAction = menu.addAction(
             QIcon(QStringLiteral(":/Icon/memwb_tab_disasm.svg")),
             ks::i18n::sourceText(QStringLiteral("反汇编起始地址")));
@@ -4883,6 +4949,12 @@ void ProcessDetailWindow::initializeThreadTab()
         QAction* selectedAction = menu.exec(m_threadInspectTable->viewport()->mapToGlobal(localPosition));
         if (selectedAction == uploadVirusTotalAction)
         {
+            return;
+        }
+        if (selectedAction == kernelDumpStackAction)
+        {
+            // 使用弹菜单前冻结的线程目标打开转储窗口；窗口不会自动展开，要等用户选好转储文件后点执行。
+            ShowKernelDumpStackWindow(this, kernelDumpStackTarget);
             return;
         }
         if (selectedAction == disassembleStartAction)
