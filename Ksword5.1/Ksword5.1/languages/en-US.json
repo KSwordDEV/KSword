@@ -8031,12 +8031,15 @@
     "notification.copy.log_template": "%1\n%2\n%3\nFile: %4\nFunction: %5\nGUID: %6"
   },
   "source_translations": {
+    "退出前可在此页取消。崩溃、强制结束、注销或关机时不会执行，下次打开此页仍会看到它们。": "You can cancel here before exit. It won't run after a crash, forced close, sign-out or shutdown; the items will still be listed next time.",
+    "其他 KSword 主程序实例仍在运行时，主程序的项可能被跳过。": "Main program items may be skipped while another KSword main program instance is running.",
+    "%1 个移到回收站": "%1 moved to the Recycle Bin",
+    "私钥未删除": "Private key not deleted",
     "KSword 正以其他账户运行，文件会移到该账户的回收站，当前登录用户的回收站里看不到。": "KSword is running under another account. Files go to that account's Recycle Bin and won't appear in the signed-in user's Recycle Bin.",
     "已删除 %1 / %2 个位置": "%1 of %2 locations deleted",
     "部分删除 %1 项：%2": "%1 items partly deleted: %2",
     "已登记退出时删除：退出时重新检查，此项存在才删除；选中后可取消。": "Set to delete on exit: KSword checks again on exit and deletes it only if it exists. Select it to cancel.",
     "其他账户可修改此位置，未删除": "Another account can modify this location; not deleted",
-    "退出前可在此页取消。崩溃、强制结束、注销或关机时不会执行；其他 KSword 实例仍在运行时也会跳过。下次打开此页仍会看到它们。": "You can cancel here before exit. It won't run after a crash, forced close, sign-out or shutdown, and is skipped while another KSword instance is running; the items will still be listed next time.",
     "退出时若占用程序仍在运行，这些项会被跳过。": "If the program using these items is still running at exit, they are skipped.",
     "NtDeleteKey": "NtDeleteKey",
     "停止的 ETW 会话不能恢复，需要时 KSword 会重新创建。": "Stopped ETW sessions can't be restored. KSword creates new ones when needed.",

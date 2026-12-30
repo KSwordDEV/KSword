@@ -202,6 +202,7 @@ namespace ks::ui
         void beginPinnedTransition(bool expanding, int revealSectionKey);
         // beginOverlayTransition 作用：开始浮层打开/关闭（O1/O2；整列隐藏时 O3/O4 抽屉）。
         // 入参 opening：true 打开、false 关闭；revealSectionKey：要定位的分区，-1 表示不定位。
+        // 同类型过渡在跑时改为反向；打开且带分区定位时先落定为打开再瞬时定位（与固定面板路径一致）。
         void beginOverlayTransition(bool opening, int revealSectionKey);
         // retargetRunningTransition 作用：同类型过渡在跑时只改方向：animateBand 改终点、重设宿主鼠标穿透。
         // 入参 kind：新请求的过渡类型；expanding：新方向。返回：已作为反向处理时为 true；类型不同返回 false。

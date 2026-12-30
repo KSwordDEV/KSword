@@ -10,6 +10,7 @@
 
 #include "../Internationalization/LanguageManager.h"
 #include "../ksword/network/network_format_tools.h"
+#include "../ksword/persist/persist_catalog.h"
 
 #include <QLatin1Char>
 #include <QStringList>
@@ -89,7 +90,8 @@ namespace ks::ui::persistence_text
 
         // recycleGoesToOtherAccount 作用：判断本进程移到回收站的文件是否进了别的账户的回收站。
         // 处理：比较本进程令牌用户与桌面外壳进程（资源管理器）的令牌用户，外壳进程的账户就是当前登录用户；
-        //       读不到外壳进程时，本进程为 SYSTEM、本地服务或网络服务即判为是。
+        //       同一账户（提权与否）总能只读打开自己的外壳进程与令牌，被拒绝访问说明本进程是另一个账户
+        //       （他人凭据提权、runas 等），判为是；没有外壳窗口或外壳进程已退出时，本进程为 SYSTEM、本地服务或网络服务即判为是。
         // 传出：是返回 true；本进程令牌读不到时返回 false（沿用普通说明）。
         bool recycleGoesToOtherAccount()
         {
@@ -114,17 +116,26 @@ namespace ks::ui::persistence_text
             {
                 ::GetWindowThreadProcessId(shellWindow, &shellPid);
             }
-            // shellProcess / shellToken：只读打开外壳进程与它的令牌。
+            // shellProcess / shellToken：只读打开外壳进程与它的令牌；openError：打开失败时的错误码。
             const HANDLE shellProcess = shellPid != 0
                 ? ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shellPid)
                 : nullptr;
+            DWORD openError = (shellPid != 0 && shellProcess == nullptr)
+                ? ::GetLastError()
+                : static_cast<DWORD>(ERROR_SUCCESS);
             HANDLE shellToken = nullptr;
-            const bool shellTokenOpened = shellProcess != nullptr
-                && ::OpenProcessToken(shellProcess, TOKEN_QUERY, &shellToken) != FALSE
-                && shellToken != nullptr;
+            bool shellTokenOpened = false;
             if (shellProcess != nullptr)
             {
+                shellTokenOpened = ::OpenProcessToken(shellProcess, TOKEN_QUERY, &shellToken) != FALSE && shellToken != nullptr;
+                // 错误码要在 CloseHandle 之前读取，避免被覆盖。
+                openError = shellTokenOpened ? static_cast<DWORD>(ERROR_SUCCESS) : ::GetLastError();
                 ::CloseHandle(shellProcess);
+            }
+            // 外壳进程或令牌拒绝访问：其默认权限只授予它自己的账户、它的登录会话和 SYSTEM，本进程是另一个账户。
+            if (openError == static_cast<DWORD>(ERROR_ACCESS_DENIED))
+            {
+                return true;
             }
             if (shellTokenOpened)
             {
@@ -137,10 +148,56 @@ namespace ks::ui::persistence_text
                     return ::EqualSid(selfSid, shellSid) == FALSE;
                 }
             }
-            // 读不到外壳进程的账户：按服务账户判断。
+            // 没有外壳窗口、外壳进程已退出或令牌读不到：按服务账户判断。
             return ::IsWellKnownSid(selfSid, WinLocalSystemSid) != FALSE
                 || ::IsWellKnownSid(selfSid, WinLocalServiceSid) != FALSE
                 || ::IsWellKnownSid(selfSid, WinNetworkServiceSid) != FALSE;
+        }
+
+        // kListedFailureLimit：删除回执状态行里部分删除项、未删除项各自最多列出的项数。
+        constexpr std::size_t kListedFailureLimit = 3;
+
+        // outcomeTitle 作用：删除回执对应条目的名称（按清单 ID 查定义，找不到时用 ID）。
+        // 传入：outcome 为删除回执。传出：已翻译的条目名称。
+        QString outcomeTitle(const ks::persist::RemoveOutcome& outcome)
+        {
+            const ks::persist::EntryDef* entry = ks::persist::FindEntry(outcome.entryId);
+            return entry != nullptr ? EntryTitle(*entry) : QString::fromStdString(outcome.entryId);
+        }
+
+        // partialDetailText 作用：部分删除项的说明“已删除 X / Y 个位置 · N 个移到回收站 · 私钥未删除 · 原因”。
+        // 传入：outcome 为部分删除的回执；locationCount 为该目标提交时的位置数。传出：已翻译文字。
+        // 证书已删而私钥未删时，回执把同一位置同时计入已删除与失败；两者之和超过位置数的部分就是私钥残留。
+        QString partialDetailText(const ks::persist::RemoveOutcome& outcome, const qulonglong locationCount)
+        {
+            // removedItems：已删除的位置数；totalItems：位置总数，不小于已删除数；countedItems：回执里已删除与失败之和。
+            const qulonglong removedItems = static_cast<qulonglong>(outcome.removedItems);
+            const qulonglong totalItems = locationCount > removedItems ? locationCount : removedItems;
+            const qulonglong countedItems = removedItems + static_cast<qulonglong>(outcome.failedItems);
+            // residueItems：已删除但私钥仍在的位置数。
+            const qulonglong residueItems = countedItems > totalItems ? countedItems - totalItems : 0;
+            // parts：说明片段，最后用“ · ”连接。
+            QStringList parts;
+            if (removedItems < totalItems)
+            {
+                parts << translated(QStringLiteral("已删除 %1 / %2 个位置")).arg(removedItems).arg(totalItems);
+            }
+            if (outcome.recycledItems > 0u)
+            {
+                // 已删除的位置里移到回收站的部分可以还原，单独写出。
+                parts << translated(QStringLiteral("%1 个移到回收站")).arg(static_cast<qulonglong>(outcome.recycledItems));
+            }
+            if (residueItems > 0)
+            {
+                parts << translated(QStringLiteral("私钥未删除"));
+            }
+            // reason：剩余部分的首要原因（错误码在末尾）。
+            const QString reason = FailureReasonText(outcome);
+            if (!reason.isEmpty())
+            {
+                parts << reason;
+            }
+            return parts.join(QStringLiteral(" · "));
         }
 
         // ownerOrDefaultTip 作用：原页面处理的悬停说明；驱动服务走 R0 按钮提示，页面名称未知时给通用说明。
@@ -529,6 +586,77 @@ namespace ks::ui::persistence_text
             reason += QStringLiteral(" · ") + translated(QStringLiteral("错误码 %1")).arg(errorCodeText(outcome.errorCode));
         }
         return reason;
+    }
+
+    // RemoveSummaryText：见头文件。全部删除、部分删除、未删除三类目标分别计数，各自最多列出 3 项。
+    QString RemoveSummaryText(const std::vector<ks::persist::RemoveOutcome>& outcomes,
+        const std::vector<std::uint32_t>& itemCounts)
+    {
+        // countsAligned：位置数与回执同序同数时才按下标对应；否则退回按回执计数估算位置总数。
+        const bool countsAligned = itemCounts.size() == outcomes.size();
+        // removedTargets / recycledTargets：全部删除的目标数与其中移到回收站的目标数。
+        qulonglong removedTargets = 0;
+        qulonglong recycledTargets = 0;
+        // partials：部分删除项“名称: 说明”；partialTargets：部分删除的目标数。
+        QStringList partials;
+        qulonglong partialTargets = 0;
+        // failures：未删除项“名称: 原因”；failedTargets：一处都没删除的目标数。
+        QStringList failures;
+        qulonglong failedTargets = 0;
+        for (std::size_t index = 0; index < outcomes.size(); ++index)
+        {
+            const ks::persist::RemoveOutcome& outcome = outcomes[index];
+            if (outcome.status == ks::persist::RemoveStatus::Removed)
+            {
+                ++removedTargets;
+                if (outcome.recycledItems > 0u)
+                {
+                    ++recycledTargets;
+                }
+                continue;
+            }
+            if (outcome.status == ks::persist::RemoveStatus::PartlyRemoved)
+            {
+                ++partialTargets;
+                if (static_cast<std::size_t>(partials.size()) < kListedFailureLimit)
+                {
+                    // locationCount：提交时的位置数；对不上时用回执里已删除与失败之和。
+                    const qulonglong locationCount = countsAligned
+                        ? static_cast<qulonglong>(itemCounts[index])
+                        : static_cast<qulonglong>(outcome.removedItems) + static_cast<qulonglong>(outcome.failedItems);
+                    partials << QStringLiteral("%1: %2").arg(outcomeTitle(outcome), partialDetailText(outcome, locationCount));
+                }
+                continue;
+            }
+            ++failedTargets;
+            if (static_cast<std::size_t>(failures.size()) < kListedFailureLimit)
+            {
+                failures << QStringLiteral("%1: %2").arg(outcomeTitle(outcome), FailureReasonText(outcome));
+            }
+        }
+        // text：先写全部删除的，再写部分删除的，最后写未删除的项与原因。
+        QString text = translated(QStringLiteral("已删除 %1 项（%2 项移到回收站）")).arg(removedTargets).arg(recycledTargets);
+        if (partialTargets > 0)
+        {
+            if (partialTargets > static_cast<qulonglong>(partials.size()))
+            {
+                partials << translated(QStringLiteral("等 %1 项"))
+                    .arg(partialTargets - static_cast<qulonglong>(partials.size()));
+            }
+            text += QStringLiteral(" · ")
+                + translated(QStringLiteral("部分删除 %1 项：%2")).arg(partialTargets).arg(partials.join(QStringLiteral(", ")));
+        }
+        if (failedTargets > 0)
+        {
+            if (failedTargets > static_cast<qulonglong>(failures.size()))
+            {
+                failures << translated(QStringLiteral("等 %1 项"))
+                    .arg(failedTargets - static_cast<qulonglong>(failures.size()));
+            }
+            text += QStringLiteral(" · ")
+                + translated(QStringLiteral("%1 项未删除：%2")).arg(failedTargets).arg(failures.join(QStringLiteral(", ")));
+        }
+        return text;
     }
 
     // RecycleRestoreText：见头文件。进程账户运行期间不变，判断结果缓存在函数内静态变量里。

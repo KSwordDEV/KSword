@@ -409,10 +409,21 @@ namespace ks::ui
         FeatureNavigatorSurface* const overlay = m_overlaySurface.data(); // overlay：浮层宿主（可能为空）。
         const TransitionKind kind = overlayTransitionKind(); // kind：列可见为 Overlay，整列隐藏为 OverlaySlide。
 
-        // ---- 同类型过渡在跑：只改方向（浮层开/关互相打断） ----
-        if (m_transitionKind == kind && retargetRunningTransition(kind, opening))
+        // ---- 同类型过渡在跑：要定位分区时（关闭途中点窄栏分组图标）落定后瞬时定位，与固定面板路径一致；
+        //      否则只改方向（浮层开/关互相打断）。反向不会清筛选、展开分区或重算滚动终点，所以定位不能走反向 ----
+        if (m_transitionKind == kind)
         {
-            return;
+            if (opening && revealSectionKey >= 0 && content != nullptr)
+            {
+                // 调用方已把 m_overlayOpen 置真：收尾回调最后的 applyDisplay 按逻辑状态把浮层瞬时落定为打开，再定位。
+                finishTransitionNow();
+                content->revealSection(revealSectionKey);
+                return;
+            }
+            if (retargetRunningTransition(kind, opening))
+            {
+                return;
+            }
         }
 
         // ---- 其它过渡仍在跑或不能动画：瞬时落定 ----

@@ -59,8 +59,6 @@ namespace ks::ui
         constexpr std::size_t kListedTargetLimit = 8;
         // kListedSkipLimit：确认框“本次不处理”最多列出的项数。
         constexpr std::size_t kListedSkipLimit = 3;
-        // kListedFailureLimit：删除回执最多列出的失败项数。
-        constexpr std::size_t kListedFailureLimit = 3;
 
         // RemoveJob：一次删除事务的值请求；worker 线程只读它。
         struct RemoveJob
@@ -201,6 +199,7 @@ namespace ks::ui
             bool hasFirstRun = false;     // hasFirstRun：含首次使用标记。
             bool hasSessions = false;     // hasSessions：含要停止的遗留 ETW 会话（停止后不能恢复）。
             bool hasCloseFirst = false;   // hasCloseFirst：含外部程序占用、需先关闭程序的行（退出时占用程序仍在运行则跳过）。
+            bool hasMainProgram = false;  // hasMainProgram：含主程序（或与 Light 共用）的条目；只有这类条目在其他主程序实例运行时被退出守卫跳过。
             QStringList uniqueTitles;     // uniqueTitles：唯一副本的条目名称。
             for (const ks::persist::ScanRow& row : targets)
             {
@@ -239,13 +238,23 @@ namespace ks::ui
                 {
                     hasCloseFirst = true;
                 }
+                // 与退出守卫的判断一致：只看清单写入程序是主程序或与 Light 共用。
+                const bool mainProgramRow = row.entry != nullptr
+                    && (row.entry->program == ks::persist::Program::Main
+                        || row.entry->program == ks::persist::Program::SharedWithLight);
+                hasMainProgram = hasMainProgram || mainProgramRow;
             }
 
             // lines：后果段各行，退出时删除先写执行时机。
             QStringList lines;
             if (exitMode)
             {
-                lines << ks::i18n::sourceText(QStringLiteral("退出前可在此页取消。崩溃、强制结束、注销或关机时不会执行；其他 KSword 实例仍在运行时也会跳过。下次打开此页仍会看到它们。"));
+                lines << ks::i18n::sourceText(QStringLiteral("退出前可在此页取消。崩溃、强制结束、注销或关机时不会执行，下次打开此页仍会看到它们。"));
+            }
+            if (exitMode && hasMainProgram)
+            {
+                // 其他主程序实例在运行时退出守卫只跳过主程序条目，Taskbar、驱动等条目照常删除。
+                lines << ks::i18n::sourceText(QStringLiteral("其他 KSword 主程序实例仍在运行时，主程序的项可能被跳过。"));
             }
             if (exitMode && hasCloseFirst)
             {
@@ -279,87 +288,7 @@ namespace ks::ui
             return lines.join(QLatin1Char('\n'));
         }
 
-        // outcomeTitle 作用：删除回执对应条目的名称（按清单 ID 查定义，找不到时用 ID）。
-        QString outcomeTitle(const ks::persist::RemoveOutcome& outcome)
-        {
-            const ks::persist::EntryDef* entry = ks::persist::FindEntry(outcome.entryId);
-            return entry != nullptr ? persistence_text::EntryTitle(*entry) : QString::fromStdString(outcome.entryId);
-        }
-
-        // removeSummaryText 作用：按删除回执生成状态行文字（全部删除数、移到回收站数、部分删除项、未删除项与原因）。
-        // 调用方式：作为状态行生成函数的主体，语言切换时重新调用。传入：outcomes 为回执。传出：已翻译文字。
-        // 部分删除的目标单独成段并写出已删除的位置数，不与全部删除、未删除的目标混在一起计数。
-        QString removeSummaryText(const std::vector<ks::persist::RemoveOutcome>& outcomes)
-        {
-            // removedTargets / recycledTargets：全部删除的目标数与其中移到回收站的目标数。
-            qulonglong removedTargets = 0;
-            qulonglong recycledTargets = 0;
-            // partials：部分删除项“名称: 已删除 X / Y 个位置 · 原因”；partialTargets：部分删除的目标数。
-            QStringList partials;
-            qulonglong partialTargets = 0;
-            // failures：未删除项“名称: 原因”；failedTargets：一处都没删除的目标数。
-            QStringList failures;
-            qulonglong failedTargets = 0;
-            for (const ks::persist::RemoveOutcome& outcome : outcomes)
-            {
-                if (outcome.status == ks::persist::RemoveStatus::Removed)
-                {
-                    ++removedTargets;
-                    if (outcome.recycledItems > 0u)
-                    {
-                        ++recycledTargets;
-                    }
-                    continue;
-                }
-                if (outcome.status == ks::persist::RemoveStatus::PartlyRemoved)
-                {
-                    ++partialTargets;
-                    if (static_cast<std::size_t>(partials.size()) < kListedFailureLimit)
-                    {
-                        // totalItems：这一项的位置总数（已删除 + 失败或跳过）；reason：剩余位置的首要原因。
-                        const qulonglong totalItems = static_cast<qulonglong>(outcome.removedItems)
-                            + static_cast<qulonglong>(outcome.failedItems);
-                        const QString reason = persistence_text::FailureReasonText(outcome);
-                        QString partText = ks::i18n::sourceText(QStringLiteral("已删除 %1 / %2 个位置"))
-                            .arg(static_cast<qulonglong>(outcome.removedItems)).arg(totalItems);
-                        if (!reason.isEmpty())
-                        {
-                            partText += QStringLiteral(" · ") + reason;
-                        }
-                        partials << QStringLiteral("%1: %2").arg(outcomeTitle(outcome), partText);
-                    }
-                    continue;
-                }
-                ++failedTargets;
-                if (static_cast<std::size_t>(failures.size()) < kListedFailureLimit)
-                {
-                    failures << QStringLiteral("%1: %2").arg(outcomeTitle(outcome), persistence_text::FailureReasonText(outcome));
-                }
-            }
-            // text：先写全部删除的，再写部分删除的，最后写未删除的项与原因。
-            QString text = ks::i18n::sourceText(QStringLiteral("已删除 %1 项（%2 项移到回收站）")).arg(removedTargets).arg(recycledTargets);
-            if (partialTargets > 0)
-            {
-                if (partialTargets > static_cast<qulonglong>(partials.size()))
-                {
-                    partials << ks::i18n::sourceText(QStringLiteral("等 %1 项"))
-                        .arg(partialTargets - static_cast<qulonglong>(partials.size()));
-                }
-                text += QStringLiteral(" · ")
-                    + ks::i18n::sourceText(QStringLiteral("部分删除 %1 项：%2")).arg(partialTargets).arg(partials.join(QStringLiteral(", ")));
-            }
-            if (failedTargets > 0)
-            {
-                if (failedTargets > static_cast<qulonglong>(failures.size()))
-                {
-                    failures << ks::i18n::sourceText(QStringLiteral("等 %1 项"))
-                        .arg(failedTargets - static_cast<qulonglong>(failures.size()));
-                }
-                text += QStringLiteral(" · ")
-                    + ks::i18n::sourceText(QStringLiteral("%1 项未删除：%2")).arg(failedTargets).arg(failures.join(QStringLiteral(", ")));
-            }
-            return text;
-        }
+        // 删除回执的状态行文字（全部删除、部分删除、未删除）由 persistence_text::RemoveSummaryText 生成。
     }
 
     // refreshSelection：见头文件。按全部所选计算，不看首行；禁用的按钮在悬停里写出依赖。
@@ -645,11 +574,15 @@ namespace ks::ui
         }
 
         // job：值请求；父窗口句柄让 Shell 的彻底删除警告有归属。
+        // itemCounts：与 job.targets 同序的位置数；回执汇总用它写部分删除的位置总数（证书私钥残留会让回执计数重复）。
         RemoveJob job;
+        std::vector<std::uint32_t> itemCounts;
         job.targets.reserve(targets.size());
+        itemCounts.reserve(targets.size());
         for (const ks::persist::ScanRow& row : targets)
         {
             job.targets.push_back(ks::persist::MakeRemoveTarget(row));
+            itemCounts.push_back(static_cast<std::uint32_t>(row.items.size()));
         }
         job.options.owner = reinterpret_cast<HWND>(window()->winId());
         job.options.exeDir = exeDirectory();
@@ -665,8 +598,8 @@ namespace ks::ui
         const auto worker = [](const RemoveJob& value) {
             return ks::persist::Remove(value.targets, value.options);
         };
-        const auto apply = [this, removeEvent](const std::vector<ks::persist::RemoveOutcome>& outcomes, std::uint64_t) -> bool {
-            applyRemoveOutcomes(outcomes, removeEvent);
+        const auto apply = [this, removeEvent, itemCounts](const std::vector<ks::persist::RemoveOutcome>& outcomes, std::uint64_t) -> bool {
+            applyRemoveOutcomes(outcomes, itemCounts, removeEvent);
             return true;
         };
         const auto failure = [this, removeEvent](std::exception_ptr error) {
@@ -964,6 +897,7 @@ namespace ks::ui
 
     // applyRemoveOutcomes：见头文件。已删除的行从退出队列移除，然后自动重新检查；完成日志沿用提交时的事件。
     void PersistenceManagerPage::applyRemoveOutcomes(const std::vector<ks::persist::RemoveOutcome>& outcomes,
+        const std::vector<std::uint32_t>& itemCounts,
         const kLogEvent& removeEvent)
     {
         // removedCount / failedCount：日志用的汇总数。
@@ -982,8 +916,8 @@ namespace ks::ui
             }
         }
         setRemoveRunning(false);
-        // 状态行：回执按值保存在生成函数里，语言切换时重新生成。
-        setStatusProducer([outcomes]() { return removeSummaryText(outcomes); });
+        // 状态行：回执与各目标位置数按值保存在生成函数里，语言切换时重新生成。
+        setStatusProducer([outcomes, itemCounts]() { return persistence_text::RemoveSummaryText(outcomes, itemCounts); });
 
         info << removeEvent
             << QStringLiteral("[PersistenceManager] 删除完成, removed=%1, notRemoved=%2").arg(removedCount).arg(failedCount)

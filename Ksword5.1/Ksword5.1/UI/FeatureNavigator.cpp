@@ -607,15 +607,21 @@ namespace ks::ui
             return false;
         }
 
-        // ---- 收起/关闭过渡中：本体所在宿主鼠标穿透（色带右侧的点击要落到页面），图标列 [0,46) 的点击
+        // ---- 收起/关闭过渡中：本体所在宿主鼠标穿透（色带右侧的点击要落到页面），图标列的点击
         //      因此落在空的停靠色带上。把它转交给本体里该位置的按钮：再点开合或分组图标即可反向或重新展开 ----
-        if (watched == m_dockedSurface && type == QEvent::MouseButtonPress && isTransitionRunning()
+        // 收起由第一次点击触发、动画只有 180ms，同位置再点一次会被 Qt 判成双击：第二次按下只以 MouseButtonDblClick
+        // 投递（不再有 MouseButtonPress），所以双击事件也按“按下”转交；之后的释放仍由隐式抓取送给停靠色带，不会二次触发。
+        const bool pressLike = type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick; // pressLike：按下或双击的第二次按下。
+        if (watched == m_dockedSurface && pressLike && isTransitionRunning()
             && !m_transitionExpanding && m_content && m_content->parentWidget() == transitionHost())
         {
-            const auto* mouseEvent = static_cast<QMouseEvent*>(event); // mouseEvent：停靠色带上的按下事件。
+            const auto* mouseEvent = static_cast<QMouseEvent*>(event); // mouseEvent：停靠色带上的按下/双击事件。
             // localPos：按下位置换算到本体坐标（本体在过渡宿主里，宿主与本列左缘对齐）。
             const QPoint localPos = m_content->mapFromGlobal(mouseEvent->globalPosition().toPoint());
-            if (mouseEvent->button() == Qt::LeftButton && localPos.x() < navmetrics::kRailBandWidth)
+            // iconColumnRight：图标方块右缘（7 + 32 = 39）。只转交开合、搜索与分组图标所在的这一列；
+            // 子项底面从 x = 40 起，收起途中子项可能已近乎透明，不能被点开跳转（与静止窄栏点这里无反应一致）。
+            const int iconColumnRight = navmetrics::kIconCellLeft + navmetrics::kIconCellSize;
+            if (mouseEvent->button() == Qt::LeftButton && localPos.x() < iconColumnRight)
             {
                 QAbstractButton* const button = buttonInContentAt(m_content.data(), localPos); // button：图标列里被点中的按钮。
                 if (button != nullptr && button->isEnabled())

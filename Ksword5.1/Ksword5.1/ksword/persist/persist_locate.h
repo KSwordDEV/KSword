@@ -94,7 +94,8 @@ namespace ks::persist
     // DirectoryPins：持有路径上各级目录的句柄，打开时不共享删除。
     // 作用：持有期间这些目录不能被改名、删除或换成链接，按路径重新解析时一定经过检查过的同一批目录。
     // 调用方式：DirectoryPins pins; pins.pinParents(context, path, &error); ...删除...; pins.release();
-    //           同一对象可多次 pinParents 累积句柄；析构时自动关闭全部句柄。
+    //           同一对象可多次 pinParents 累积句柄（同一目录对象只保留一个句柄，stillPlain 的开销只随不同目录数增长）；
+    //           析构时自动关闭全部句柄。
     class DirectoryPins final
     {
     public:
@@ -106,7 +107,8 @@ namespace ks::persist
         // pinParents 作用：从 path 所属的根开始，逐级打开并固定到 path 的上一级为止。
         // 处理：根本身跟随链接打开（根可以是链接）；根之下每一级都不跟随链接打开，经同一句柄确认不是重解析点且是目录。
         // 传入：context 为根目录集合；path 为完整路径（不能是根本身）；errorOut 接收失败时的 Win32 错误码（可为 nullptr）。
-        // 传出：固定结果；失败时本次已打开的句柄保留在对象里，由 release 或析构关闭。
+        // 传出：固定结果；只有 Pinned 时本次打开的句柄才并入对象；失败时本次打开的句柄立即全部关闭，
+        //       对象里只保留此前成功固定的句柄（失败的一级不会让之后的 stillPlain 误判其它路径）。
         PinStatus pinParents(const LocateContext& context, const std::wstring& path, DWORD* errorOut);
 
         // stillPlain 作用：经已持有的句柄重新读取属性，确认根之下的各级仍是普通目录（没被改成挂载点）。
@@ -117,11 +119,14 @@ namespace ks::persist
         void release();
 
     private:
-        // PinnedHandle：一个已固定的目录句柄及是否需要复核重解析点（根本身不复核）。
+        // PinnedHandle：一个已固定的目录句柄、是否需要复核重解析点（根本身不复核），以及用于合并重复目录的对象标识。
         struct PinnedHandle
         {
             HANDLE handle = INVALID_HANDLE_VALUE;  // handle：目录句柄（不共享删除）。
             bool checkReparse = true;              // checkReparse：stillPlain 是否复核该级。
+            bool hasIdentity = false;              // hasIdentity：是否读到了对象标识（卷序列号与 128 位文件 ID）；读不到时不参与合并。
+            std::uint64_t volumeSerial = 0;        // volumeSerial：目录所在卷的序列号。
+            std::uint8_t fileId[16] = {};          // fileId：目录的 128 位文件 ID；与 volumeSerial 一起判断两个句柄是否指向同一目录。
         };
         std::vector<PinnedHandle> m_handles;       // m_handles：按打开顺序保存的句柄。
     };
@@ -139,6 +144,7 @@ namespace ks::persist
     // RemoveEmptyDirectoryBound 作用：固定上级目录后，不跟随链接打开目录，确认是普通空目录再经同一句柄删除。
     // 调用方式：只对已确认位于允许根之下的目录调用。传入：context 为根目录集合；path 为完整目录；errorOut 可为 nullptr。
     // 传出：删除结果；检查与删除作用在同一个对象上，按路径替换目录或上级不会让删除落到别处。
+    // 说明：优先按 POSIX 语义删除（名称立即移除，别的进程开着该目录时上级仍能继续清理）；文件系统不支持时退回旧删除标记。
     EmptyDirectoryRemoval RemoveEmptyDirectoryBound(const LocateContext& context, const std::wstring& path, DWORD* errorOut);
 
     // RegistryChainStatus 作用：逐级不跟随链接打开注册表键的结果。

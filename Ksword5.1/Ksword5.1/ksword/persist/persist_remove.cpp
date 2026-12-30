@@ -1876,9 +1876,12 @@ namespace ks::persist
         // MatchTargetItems 作用：目标的每个子项都必须落在复核行的 items 里；输出复核行里对应的那份写法（去重）。
         // 说明：登记退出时删除后，文件或目录可能在退出前已被正常清理（或已在页面上删掉）；
         //       这类子项不在重新生成的集合里且确实已不存在，按已删除计入 vanished，继续处理其余子项；
-        //       仍然存在却不在集合里的子项说明位置已变化，整行放弃。
-        // 传入：fileSystem 为本行是否文件系统单元（只有文件系统子项能按路径复查是否还在）；vanished 为已不存在的子项数输出。
-        bool MatchTargetItems(const RemoveTarget& target, const ScanRow& row, bool fileSystem,
+        //       仍然存在却不在集合里的子项说明位置已变化，整行放弃；
+        //       到所属根之间有重解析点（上级被换成链接，数据可能只是被移走或重定向）或不在允许根之内的子项，
+        //       即使按路径找不到也不算已删除，同样整行放弃。
+        // 传入：locate 为根目录集合；fileSystem 为本行是否文件系统单元（只有文件系统子项能按路径复查是否还在）；
+        //       vanished 为已不存在的子项数输出。
+        bool MatchTargetItems(const LocateContext& locate, const RemoveTarget& target, const ScanRow& row, bool fileSystem,
             std::vector<std::wstring>* operands, std::uint32_t* vanished)
         {
             if (target.items.empty())
@@ -1899,8 +1902,13 @@ namespace ks::persist
                 }
                 if (regenerated == nullptr)
                 {
-                    // 已不存在的文件或目录按已删除计数；路径写法不安全的一律按位置已变化处理。
-                    if (fileSystem && !IsUnsafeFileSystemPath(wanted) && !FileSystemItemExists(wanted))
+                    // 已不存在的文件或目录按已删除计数；路径写法不安全、不在允许根之内，
+                    // 或到根之间有重解析点（无法确认是被删除而不是被重定向）的一律按位置已变化处理。
+                    const bool plainLocation = fileSystem
+                        && !IsUnsafeFileSystemPath(wanted)
+                        && IsInsideAllowedRoot(locate, wanted)
+                        && !HasReparsePointOnPath(locate, wanted);
+                    if (plainLocation && !FileSystemItemExists(wanted))
                     {
                         ++(*vanished);
                         continue;
@@ -2141,7 +2149,8 @@ namespace ks::persist
         std::vector<ItemResult> RecyclePinned(const RemoveSession& session, const std::vector<std::wstring>& operands)
         {
             const RemoveOptions& options = *session.options;
-            // results：默认全部失败；pins：所有子项共用的上级目录句柄。
+            // results：默认全部失败；pins：所有子项共用的上级目录句柄（同一目录只持有一个句柄；
+            // 某个子项固定失败时它本次打开的句柄立即关闭，不影响其它子项在 Shell 删除前的复核）。
             std::vector<ItemResult> results(operands.size(), ItemFailed(RemoveFailure::Win32Error, static_cast<std::uint32_t>(E_UNEXPECTED)));
             DirectoryPins pins;
             // pinnedPaths / pinnedIndexes：上级已固定、要交给 Shell 的子项及其在 operands 里的序号。
@@ -2322,7 +2331,7 @@ namespace ks::persist
             // 登记后已不存在的文件或目录计入 vanished，按已删除处理。
             std::vector<std::wstring> operands;
             std::uint32_t vanished = 0;
-            if (!MatchTargetItems(target, *row, IsFileSystemUnit(row->unit), &operands, &vanished))
+            if (!MatchTargetItems(session->locate, target, *row, IsFileSystemUnit(row->unit), &operands, &vanished))
             {
                 return SkipOutcome(outcome, target, RemoveFailure::LocationChanged, 0);
             }

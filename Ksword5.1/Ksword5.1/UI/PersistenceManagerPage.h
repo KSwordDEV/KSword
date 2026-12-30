@@ -19,6 +19,7 @@
 #include <QString>
 #include <QWidget>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -177,8 +178,10 @@ namespace ks::ui
         void showContextMenu(const QPoint& position);
 
         // applyRemoveOutcomes 作用：汇总删除回执写入状态行，从退出队列移除已删除的行，并自动重新检查。
-        // 传入：outcomes 为 Remove 返回的回执；removeEvent 为提交删除时创建的日志事件，完成日志沿用它。
+        // 传入：outcomes 为 Remove 返回的回执；itemCounts 为提交时与目标同序的位置数（状态行写部分删除的位置总数）；
+        //       removeEvent 为提交删除时创建的日志事件，完成日志沿用它。
         void applyRemoveOutcomes(const std::vector<ks::persist::RemoveOutcome>& outcomes,
+            const std::vector<std::uint32_t>& itemCounts,
             const ks::log::TraceEvent& removeEvent);
     };
 }

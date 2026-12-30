@@ -13,7 +13,9 @@
 
 #include <QString>
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 namespace ks::ui::persistence_text
 {
@@ -46,6 +48,15 @@ namespace ks::ui::persistence_text
 
     // FailureReasonText 作用：删除回执的失败原因（已不存在、位置已变化……错误码放末尾）。
     QString FailureReasonText(const ks::persist::RemoveOutcome& outcome);
+
+    // RemoveSummaryText 作用：删除完成后的状态行（全部删除数与移到回收站数、部分删除项、未删除项与原因）。
+    // 处理：部分删除项写“已删除 X / Y 个位置”、移到回收站的位置数与私钥残留；Y 取提交时的位置数，
+    //       证书已删而私钥未删时回执把同一位置同时计入已删除与失败，不能用两者相加。
+    // 调用方式：作为状态行生成函数的主体，语言切换时重新调用。
+    // 传入：outcomes 为 Remove 的回执；itemCounts 为提交时与目标同序的位置数，个数与回执不一致时按回执计数估算。
+    // 传出：已翻译文字。
+    QString RemoveSummaryText(const std::vector<ks::persist::RemoveOutcome>& outcomes,
+        const std::vector<std::uint32_t>& itemCounts);
 
     // RecycleRestoreText 作用：确认框里“移到回收站的文件能否还原”的一行。
     // 处理：KSword 以与当前登录用户不同的账户运行（如以 SYSTEM 重启）时，文件进的是该账户的回收站，

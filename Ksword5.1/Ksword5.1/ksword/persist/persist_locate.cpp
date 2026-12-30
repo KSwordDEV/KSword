@@ -762,6 +762,25 @@ namespace ks::persist
             *attributes = tagInfo.FileAttributes;
             return true;
         }
+
+        // ReadHandleIdentity 作用：经句柄读取对象所在卷的序列号与 128 位文件 ID，用来判断两个句柄是否指向同一个目录。
+        // 调用方式：DirectoryPins 合并重复目录时调用。
+        // 传入：handle 为文件或目录句柄；volumeSerial 为卷序列号输出；fileId 指向至少 16 字节的文件 ID 输出缓冲。
+        // 传出：读取成功返回 true；文件系统不提供 128 位文件 ID（例如 FAT）时返回 false，调用方不做合并。
+        bool ReadHandleIdentity(HANDLE handle, std::uint64_t* volumeSerial, std::uint8_t* fileId)
+        {
+            // idInfo：FileIdInfo 查询结果（卷序列号 + 128 位文件 ID）。
+            FILE_ID_INFO idInfo{};
+            if (::GetFileInformationByHandleEx(handle, FileIdInfo, &idInfo, static_cast<DWORD>(sizeof(idInfo))) == FALSE)
+            {
+                return false;
+            }
+            // 文件 ID 固定 16 字节，与 PinnedHandle::fileId 的长度一致。
+            static_assert(sizeof(idInfo.FileId.Identifier) == 16);
+            *volumeSerial = static_cast<std::uint64_t>(idInfo.VolumeSerialNumber);
+            std::memcpy(fileId, idInfo.FileId.Identifier, sizeof(idInfo.FileId.Identifier));
+            return true;
+        }
     }
 
     std::wstring ModuleDirectory()
@@ -1181,8 +1200,47 @@ namespace ks::persist
             position = next;
         }
 
-        // 先预留容量，保证下面 push_back 不会因扩容抛出而漏关刚打开的句柄。
-        m_handles.reserve(m_handles.size() + prefixes.size());
+        // added：本次新打开且要保留的句柄；全部层级成功后才并入 m_handles，任一级失败时全部关闭。
+        // 先预留两边的容量，保证下面 push_back 不会因扩容抛出而漏关刚打开的句柄；
+        // m_handles 按倍数扩容，同一对象连续固定很多路径时不会每次都整体搬移。
+        std::vector<PinnedHandle> added;
+        added.reserve(prefixes.size());
+        const std::size_t needed = m_handles.size() + prefixes.size();
+        if (needed > m_handles.capacity())
+        {
+            const std::size_t doubled = m_handles.capacity() * 2;
+            m_handles.reserve(doubled > needed ? doubled : needed);
+        }
+
+        // closeAdded：失败路径上关闭本次新打开的句柄，对象里只留此前成功固定的句柄。
+        const auto closeAdded = [&added]()
+        {
+            for (PinnedHandle& pinned : added)
+            {
+                if (pinned.handle != INVALID_HANDLE_VALUE && pinned.handle != nullptr)
+                {
+                    ::CloseHandle(pinned.handle);
+                }
+                pinned.handle = INVALID_HANDLE_VALUE;
+            }
+            added.clear();
+        };
+        // holdsSameObject：list 里是否已有复核方式相同、指向同一目录对象的句柄（按卷序列号 + 128 位文件 ID 判断）。
+        const auto holdsSameObject = [](const std::vector<PinnedHandle>& list, const PinnedHandle& candidate)
+        {
+            for (const PinnedHandle& existing : list)
+            {
+                if (existing.hasIdentity
+                    && existing.checkReparse == candidate.checkReparse
+                    && existing.volumeSerial == candidate.volumeSerial
+                    && std::memcmp(existing.fileId, candidate.fileId, sizeof(existing.fileId)) == 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+
         for (std::size_t index = 0; index < prefixes.size(); ++index)
         {
             // isRoot：根本身跟随链接打开（根可以是链接，例如临时目录指向内存盘）；根之下打开这一级本身。
@@ -1191,27 +1249,55 @@ namespace ks::persist
             if (handle == INVALID_HANDLE_VALUE)
             {
                 const DWORD error = ::GetLastError();
+                closeAdded();
                 return finish(IsMissingPathError(error) ? PinStatus::Missing : PinStatus::Failed, error);
             }
-            PinnedHandle pinned;
-            pinned.handle = handle;
-            pinned.checkReparse = !isRoot;
-            m_handles.push_back(pinned);
 
             // 经同一句柄确认：根之下不能是重解析点；每一级都必须是目录。
+            // failure / failureError：这一级的检查结论；错误码在关闭句柄前取出，避免被 CloseHandle 改写。
+            PinStatus failure = PinStatus::Pinned;
+            DWORD failureError = ERROR_SUCCESS;
             DWORD attributes = 0;
             if (!ReadHandleAttributes(handle, &attributes))
             {
-                return finish(PinStatus::Failed, ::GetLastError());
+                failure = PinStatus::Failed;
+                failureError = ::GetLastError();
             }
-            if (!isRoot && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+            else if (!isRoot && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
             {
-                return finish(PinStatus::Link, static_cast<DWORD>(ERROR_ACCESS_DENIED));
+                failure = PinStatus::Link;
+                failureError = static_cast<DWORD>(ERROR_ACCESS_DENIED);
             }
-            if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+            else if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
             {
-                return finish(PinStatus::Failed, static_cast<DWORD>(ERROR_DIRECTORY));
+                failure = PinStatus::Failed;
+                failureError = static_cast<DWORD>(ERROR_DIRECTORY);
             }
+            if (failure != PinStatus::Pinned)
+            {
+                // 检查未通过的这一级与本次已打开的各级都不保留，之后的 stillPlain 只复核成功固定的目录。
+                ::CloseHandle(handle);
+                closeAdded();
+                return finish(failure, failureError);
+            }
+
+            // pinned：这一级的固定记录；同一目录对象已被持有（此前的路径或本次更上一级）时关闭新句柄，只保留一个。
+            PinnedHandle pinned;
+            pinned.handle = handle;
+            pinned.checkReparse = !isRoot;
+            pinned.hasIdentity = ReadHandleIdentity(handle, &pinned.volumeSerial, pinned.fileId);
+            if (pinned.hasIdentity && (holdsSameObject(m_handles, pinned) || holdsSameObject(added, pinned)))
+            {
+                ::CloseHandle(handle);
+                continue;
+            }
+            added.push_back(pinned);
+        }
+
+        // 全部层级都已固定：并入对象（容量已预留，不会扩容）。
+        for (const PinnedHandle& pinned : added)
+        {
+            m_handles.push_back(pinned);
         }
         return finish(PinStatus::Pinned, static_cast<DWORD>(ERROR_SUCCESS));
     }
@@ -1303,11 +1389,30 @@ namespace ks::persist
         }
         else
         {
-            // disposition：删除标记；目录非空时系统拒绝并返回 ERROR_DIR_NOT_EMPTY，从不递归。
-            FILE_DISPOSITION_INFO disposition = { TRUE };
-            if (::SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, static_cast<DWORD>(sizeof(disposition))) == FALSE)
+            // posixDisposition：先按 POSIX 语义删除，名称立即从上级目录移除；
+            // 别的进程以共享删除方式开着这个目录（资源管理器窗口、目录监视）时也不会留下“删除挂起”的目录挡住上级清理。
+            // 目录非空时系统拒绝并返回 ERROR_DIR_NOT_EMPTY，从不递归。
+            FILE_DISPOSITION_INFO_EX posixDisposition{};
+            posixDisposition.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
+            BOOL marked = ::SetFileInformationByHandle(handle, FileDispositionInfoEx, &posixDisposition,
+                static_cast<DWORD>(sizeof(posixDisposition)));
+            // markError：设置删除标记失败时的错误码。
+            DWORD markError = marked == FALSE ? ::GetLastError() : static_cast<DWORD>(ERROR_SUCCESS);
+            if (marked == FALSE
+                && (markError == static_cast<DWORD>(ERROR_INVALID_PARAMETER)
+                    || markError == static_cast<DWORD>(ERROR_NOT_SUPPORTED)
+                    || markError == static_cast<DWORD>(ERROR_INVALID_FUNCTION)))
             {
-                resultError = ::GetLastError();
+                // 文件系统或系统不支持 POSIX 删除（FAT、旧系统）：退回旧删除标记，所有句柄关闭后才真正删除。
+                FILE_DISPOSITION_INFO legacyDisposition{};
+                legacyDisposition.DeleteFile = TRUE;
+                marked = ::SetFileInformationByHandle(handle, FileDispositionInfo, &legacyDisposition,
+                    static_cast<DWORD>(sizeof(legacyDisposition)));
+                markError = marked == FALSE ? ::GetLastError() : static_cast<DWORD>(ERROR_SUCCESS);
+            }
+            if (marked == FALSE)
+            {
+                resultError = markError;
                 result = resultError == static_cast<DWORD>(ERROR_DIR_NOT_EMPTY)
                     ? EmptyDirectoryRemoval::NotEmpty
                     : EmptyDirectoryRemoval::Failed;
