@@ -38,7 +38,8 @@ namespace
     constexpr PteSearchEntry kPteSearchTexts[] = {
         {"ks_memory_process_pte_parameters", "翻译参数", false},
         {"ks_memory_process_pte_address_label", "起始虚拟地址", false},
-        {"ks_memory_process_pte_address", "输入 VA，例如 0x7FF6...", false},
+        // 地址框占位符的初始文字；附加进程或工作台有插入点后由 updateProcessPteTranslateTargetDisplay 补上具体地址。
+        {"ks_memory_process_pte_address", "留空时使用工作台当前地址", false},
         {"ks_memory_process_pte_page_count_label", "采样页数", false},
         {"ks_memory_process_pte_risk_only", "仅风险项", true},
         {"ks_memory_process_pte_refresh", "刷新", true},
@@ -343,6 +344,13 @@ void MemoryDock::initializeProcessPteTranslateTab()
     const QString parameterCaptionStyle =
         QStringLiteral("color:%1;").arg(KswordTheme::TextSecondaryHex());
 
+    // 目标进程只读行：翻译对象是 Dock 当前附加的进程，放在参数最前面让用户先确认对象。
+    // 文字与颜色由 updateProcessPteTranslateTargetDisplay 按附加状态填写。
+    m_processPteTranslateTargetLabel = new QLabel(translateParameterGroup);
+    m_processPteTranslateTargetLabel->setWordWrap(true);
+    m_processPteTranslateTargetLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_processPteTranslateTargetLabel->setToolTip(QStringLiteral("翻译使用内存页上方附加的进程；换进程请重新附加"));
+
     QLabel* addressCaption = new QLabel(pteSearchSource(PteSearchText::Address), translateParameterGroup);
     addressCaption->setObjectName(pteSearchTarget(PteSearchText::Address));
     addressCaption->setStyleSheet(parameterCaptionStyle);
@@ -351,7 +359,8 @@ void MemoryDock::initializeProcessPteTranslateTab()
     m_processPteTranslateAddressEdit->setObjectName(pteSearchTarget(PteSearchText::AddressPlaceholder));
     m_processPteTranslateAddressEdit->setClearButtonEnabled(true);
     m_processPteTranslateAddressEdit->setPlaceholderText(pteSearchSource(PteSearchText::AddressPlaceholder));
-    m_processPteTranslateAddressEdit->setToolTip(QStringLiteral("采样起点虚拟地址，留空则沿用查看器当前地址"));
+    // 占位符已写明留空时的取值，提示里保留地址格式示例。
+    m_processPteTranslateAddressEdit->setToolTip(QStringLiteral("采样起点虚拟地址，例如 0x7FF6...；留空则使用内存工作台当前地址"));
     m_processPteTranslateAddressEdit->setStyleSheet(buildBlueInputStyle());
 
     QLabel* pageCountCaption = new QLabel(pteSearchSource(PteSearchText::PageCount), translateParameterGroup);
@@ -363,12 +372,13 @@ void MemoryDock::initializeProcessPteTranslateTab()
     m_processPteTranslatePageCountSpin->setValue(16);
     m_processPteTranslatePageCountSpin->setToolTip(QStringLiteral("每次采样的页数上限"));
 
-    // 地址和值分行，让完整地址在参数栏中获得全部可用宽度。
-    translateParameterLayout->addWidget(addressCaption, 0, 0);
-    translateParameterLayout->addWidget(m_processPteTranslateAddressEdit, 1, 0);
-    translateParameterLayout->addWidget(pageCountCaption, 2, 0);
-    translateParameterLayout->addWidget(m_processPteTranslatePageCountSpin, 3, 0);
-    translateParameterLayout->addWidget(m_processPteTranslateRiskOnlyCheck, 4, 0);
+    // 目标进程在首行；地址和值分行，让完整地址在参数栏中获得全部可用宽度。
+    translateParameterLayout->addWidget(m_processPteTranslateTargetLabel, 0, 0);
+    translateParameterLayout->addWidget(addressCaption, 1, 0);
+    translateParameterLayout->addWidget(m_processPteTranslateAddressEdit, 2, 0);
+    translateParameterLayout->addWidget(pageCountCaption, 3, 0);
+    translateParameterLayout->addWidget(m_processPteTranslatePageCountSpin, 4, 0);
+    translateParameterLayout->addWidget(m_processPteTranslateRiskOnlyCheck, 5, 0);
     translateParameterLayout->setColumnStretch(0, 1);
     workspace->parameters()->addWidget(translateParameterGroup);
 
@@ -409,6 +419,65 @@ void MemoryDock::initializeProcessPteTranslateTab()
 
     workspace->finish();
     m_tabWidget->addTab(m_tabProcessPteTranslate, QStringLiteral("PTE / VA 翻译"));
+
+    // 切到本页时刷新目标进程与地址占位符：工作台插入点只会在其它页签里移动，
+    // 回到本页时取一次最新值即可，不需要定时轮询。
+    connect(m_tabWidget, &QTabWidget::currentChanged, this, [this](int) {
+        if (m_tabWidget != nullptr &&
+            m_tabProcessPteTranslate != nullptr &&
+            m_tabWidget->currentWidget() == m_tabProcessPteTranslate)
+        {
+            updateProcessPteTranslateTargetDisplay();
+        }
+        });
+    // 首次显示前按当前附加状态填好目标行与占位符。
+    updateProcessPteTranslateTargetDisplay();
+}
+
+void MemoryDock::updateProcessPteTranslateTargetDisplay()
+{
+    // 输入：无，读取当前附加 PID、进程名与内存工作台插入点。
+    // 处理：刷新“目标进程”只读行与地址框占位符；文字或样式没变时不重复设置。
+    // 返回：无；页面惰性创建，尚未构建时直接返回。
+    if (m_processPteTranslateTargetLabel == nullptr ||
+        m_processPteTranslateAddressEdit == nullptr)
+    {
+        return;
+    }
+
+    // attached：与状态栏同一判断，PID 和进程句柄都有效才算已附加。
+    const bool attached = m_attachedPid != 0U && m_attachedProcessHandle != nullptr;
+
+    // 第一部分：目标进程行。已附加时显示进程名与 PID，未附加时提示去上方附加。
+    // targetText：按当前语言翻译后的目标行文字。
+    const QString targetText = attached
+        ? ks::i18n::sourceText(QStringLiteral("目标进程：%1（PID %2）"))
+            .arg(m_attachedProcessName, QString::number(m_attachedPid))
+        : ks::i18n::sourceText(QStringLiteral("未附加进程，请先在上方选择进程并点“附加”。"));
+    if (m_processPteTranslateTargetLabel->text() != targetText)
+    {
+        m_processPteTranslateTargetLabel->setText(targetText);
+    }
+    // targetStyle：已附加用正文色，未附加用警告色提醒用户先附加。
+    const QString targetStyle = QStringLiteral("color:%1; font-weight:600;")
+        .arg(attached ? KswordTheme::TextPrimaryHex() : KswordTheme::WarningHex());
+    if (m_processPteTranslateTargetLabel->styleSheet() != targetStyle)
+    {
+        m_processPteTranslateTargetLabel->setStyleSheet(targetStyle);
+    }
+
+    // 第二部分：地址框占位符。工作台跟随本 Dock 的附加进程且有插入点时写出具体地址。
+    // workbenchAddress：工作台当前插入点；未附加或工作台没有可用目标时为空。
+    const std::optional<std::uint64_t> workbenchAddress = workbenchFocusAddress();
+    // placeholderText：按当前语言翻译后的占位符文字。
+    const QString placeholderText = workbenchAddress.has_value()
+        ? ks::i18n::sourceText(QStringLiteral("留空 = 工作台当前地址 %1"))
+            .arg(QStringLiteral("0x%1").arg(QString::number(*workbenchAddress, 16).toUpper()))
+        : ks::i18n::sourceText(pteSearchSource(PteSearchText::AddressPlaceholder));
+    if (m_processPteTranslateAddressEdit->placeholderText() != placeholderText)
+    {
+        m_processPteTranslateAddressEdit->setPlaceholderText(placeholderText);
+    }
 }
 
 void MemoryDock::refreshProcessPteTranslateAsync()
@@ -425,6 +494,9 @@ void MemoryDock::refreshProcessPteTranslateAsync()
     info << refreshEvent
         << "[MemoryDock] refreshProcessPteTranslateAsync: 开始解析页表，刷新按钮已置灰。"
         << eol;
+
+    // 只刷新显示：让目标进程行和占位符与本次实际使用的进程、工作台地址一致。
+    updateProcessPteTranslateTargetDisplay();
 
     // 进入采集前先把反馈给足：按钮压灰防重复点击，状态标签明确写“正在解析页表…”。
     if (m_processPteTranslateRefreshButton != nullptr)

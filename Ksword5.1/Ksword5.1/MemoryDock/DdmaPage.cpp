@@ -366,6 +366,14 @@ QGroupBox* DdmaPage::buildIntroGroup()
         "两条都被拒绝的盘用不了。另外部分 HBA 不支持 64 位寻址，高物理内存可能访问不到。");
     layout->addWidget(introLabel);
 
+    // 操作顺序标签：紧跟原理说明之后，用的就是页面上按钮的名字，照着点一遍就能跑完整条通道。
+    QLabel* stepLabel = new QLabel(group);
+    stepLabel->setWordWrap(true);
+    stepLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    // 整串写在一行：跨行拼接会被 i18n 审计当成多个独立源串，逐段都要词条。
+    stepLabel->setText("操作顺序：① 探测可用磁盘 ② 选中一块磁盘 ③ 侦测候选扇区，或自己填写暂存扇区 LBA ④ 勾选确认 ⑤ 启用选中磁盘为 DDMA 通道 ⑥ DDMA 读写或同址复核。");
+    layout->addWidget(stepLabel);
+
     return group;
 }
 
@@ -436,8 +444,9 @@ QGroupBox* DdmaPage::buildChannelGroup()
     m_scratchLbaEdit->setMaximumWidth(460);
     formLayout->addWidget(m_scratchLbaEdit);
     auto* probeActions = new ks::ui::FlowLayout(nullptr, 0, 8, 8);
-    probeActions->addWidget(m_detectScratchButton);
+    // 按实际操作顺序排：先“探测可用磁盘”，再“侦测候选扇区”（后者要先选中一块磁盘才可用）。
     probeActions->addWidget(m_probeButton);
+    probeActions->addWidget(m_detectScratchButton);
     ks::ui::NormalizeToolbarLayout(probeActions);
     formLayout->addLayout(probeActions);
     m_scratchBytesView = new CodeTextEdit(group);

@@ -55,7 +55,8 @@ void HandleDock::requestHandleDetailRefresh(const bool forceRefresh)
     {
         m_handleDetailOperation->cancel();
         m_handleDetailRefreshTicket = m_handleDetailOperation->generation();
-        showHandleDetailPlaceholder(QStringLiteral("请选择一个句柄查看详情。"));
+        // 状态标签位于 Object Header 页：与该页初始占位同一句，说明要去 Handle Table 页选句柄。
+        showHandleDetailPlaceholder(QStringLiteral("● 请先在 Handle Table 页选中一个句柄，这里会显示它的对象头。"));
         return;
     }
     const HandleRow rowSnapshot = *row; // 后台查询和延期重放共用不可变身份快照。

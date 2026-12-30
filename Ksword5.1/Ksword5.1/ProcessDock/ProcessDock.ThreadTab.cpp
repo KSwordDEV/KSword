@@ -342,24 +342,36 @@ namespace
 
     // threadR0CrossViewStatusText 作用：
     // - 输入 threadRecord：R3 基础线程与 R0 线程扩展合并后的记录；
-    // - 处理：优先呈现 cross-view 可疑状态，再回退普通 R0 字段读取状态；
-    // - 返回：线程表“R0状态”列文本，R0-only 行明确标注 hidden suspect。
+    // - 处理：优先呈现内核对照发现的可疑状态，再回退普通 R0 字段读取状态；
+    // - 返回：线程表“R0状态”列文本；只在内核枚举中出现的线程标为“仅内核可见”，
+    //   所属进程被隐藏时追加说明。列搜索与 tooltip 诊断也复用这里的文本。
+    // 调用方式：threadR0CrossViewStatusText(threadRecord)，与 threadClassText 在同一线程上下文调用。
     QString threadR0CrossViewStatusText(const ks::process::SystemThreadRecord& threadRecord)
     {
+        // hiddenFromActiveThreadList：驱动对照发现该线程不在进程的活动线程链表里。
         const bool hiddenFromActiveThreadList =
             (threadRecord.r0ThreadFlags & KSWORD_ARK_THREAD_FLAG_HIDDEN_FROM_ACTIVE_THREAD_LIST) != 0U;
+        // ownerProcessHidden：驱动对照发现该线程的所属进程从进程链表里被摘除。
         const bool ownerProcessHidden =
             (threadRecord.r0ThreadFlags & KSWORD_ARK_THREAD_FLAG_OWNER_PROCESS_HIDDEN) != 0U;
 
+        // 普通枚举看不到、只有内核枚举能看到的线程：用短词说明可见范围，必要时带上所属进程状态。
         if (threadRecord.isR0OnlyThread || hiddenFromActiveThreadList)
         {
             return ownerProcessHidden
-                ? QStringLiteral("R0-only / hidden suspect / owner hidden")
-                : QStringLiteral("R0-only / hidden suspect");
+                ? ks::i18n::contextText(
+                    QStringLiteral("process.thread.r0_status.kernel_only_owner_hidden"),
+                    QStringLiteral("仅内核可见，所属进程被隐藏"))
+                : ks::i18n::contextText(
+                    QStringLiteral("process.thread.r0_status.kernel_only"),
+                    QStringLiteral("仅内核可见"));
         }
+        // 线程本身可见、但所属进程被隐藏。
         if (ownerProcessHidden)
         {
-            return QStringLiteral("Owner process hidden");
+            return ks::i18n::contextText(
+                QStringLiteral("process.thread.r0_status.owner_hidden"),
+                QStringLiteral("所属进程被隐藏"));
         }
         return threadR0StatusText(threadRecord.r0ThreadStatus);
     }
@@ -446,7 +458,9 @@ namespace
             lowerText.contains(QStringLiteral("not supported")) ||
             lowerText.contains(QStringLiteral("status=0xc00000bb")))
         {
-            return QStringLiteral("当前驱动暂不支持线程 cross-view / KTHREAD 扩展枚举。");
+            // 驱动版本不支持请求的线程功能：线程枚举与 R0 挂起/恢复/结束的结果都会走到这里，
+            // 文案只写“这项功能”不点名具体接口，并给出更新驱动的出路。
+            return QStringLiteral("当前驱动不支持这项内核线程功能，请更新驱动后重试。");
         }
         if (lowerText.contains(QStringLiteral("dyndata")) ||
             lowerText.contains(QStringLiteral("capability")))
@@ -2054,33 +2068,84 @@ void ProcessDock::showThreadTableContextMenu(const QPoint& localPosition)
     suspendDriverThreadAction->setVisible(hasDriverThreadTarget);
     resumeDriverThreadAction->setVisible(hasDriverThreadTarget);
     terminateDriverThreadMenu->menuAction()->setVisible(hasDriverThreadTarget);
+
+    // ======== R0 线程控制灰显原因 ========
+    // R0 挂起/恢复/结束只接受 PID 大于 4 且有 TID 的线程；PID 不大于 4 的实际只有
+    // Idle（PID 0）和 System（PID 4），这里把这一灰显原因写进悬停说明。
+    // r0ControlDisabledToolTip：所属进程是 Idle/System 时，三项 R0 线程控制共用的灰显说明。
+    const QString r0ControlDisabledToolTip = ks::i18n::sourceText(
+        QStringLiteral("系统进程（PID 0 或 4）的线程不能用 R0 挂起、恢复或结束。"));
+    if (clickedThreadRecord != nullptr && clickedThreadRecord->ownerPid <= 4U)
+    {
+        r0SuspendThreadAction->setToolTip(r0ControlDisabledToolTip);
+        r0ResumeThreadAction->setToolTip(r0ControlDisabledToolTip);
+        r0TerminateThreadAction->setToolTip(r0ControlDisabledToolTip);
+    }
+
     if (clickedThreadIsR0Only)
     {
-        // R0-only/CID-only 行不把 suspect TID 交给 R3 操作，但允许按已验证 PID/TID 走 R0 单线程结束。
+        // 只在内核枚举中出现的线程：普通方式（R3 打开线程）的调用栈、挂起、恢复、结束和亲和性都不可用；
+        // “线程详细信息”“内核转储调用栈”“反汇编起始地址”保持可用；
+        // PID 大于 4 时还可以按已冻结的 PID/TID 走 R0 挂起、恢复和结束。
         stackAction->setEnabled(false);
         suspendAction->setEnabled(false);
         resumeAction->setEnabled(false);
         terminateAction->setEnabled(false);
-        stackAction->setToolTip(QStringLiteral("R0-only / hidden suspect 行只读展示，不执行线程操作。"));
-        suspendAction->setToolTip(QStringLiteral("R0-only / hidden suspect 行只读展示，不执行线程操作。"));
-        resumeAction->setToolTip(QStringLiteral("R0-only / hidden suspect 行只读展示，不执行线程操作。"));
-        terminateAction->setToolTip(QStringLiteral("R0-only / hidden suspect 行只读展示，不执行线程操作。"));
+
+        // “查看调用栈”灰显时指向同样能看栈、且对这类线程可用的“内核转储调用栈”。
+        stackAction->setToolTip(
+            ks::i18n::sourceText(QStringLiteral("这个线程只在内核枚举中出现，不能用普通方式查看调用栈。可改用“%1”。"))
+                .arg(kernelDumpStackAction->text()));
+
+        // 普通挂起/恢复/结束：R0 对应项可用时点名改用哪一项，不可用时只说明原因。
+        if (hasR0ThreadControlTarget)
+        {
+            suspendAction->setToolTip(
+                ks::i18n::sourceText(QStringLiteral("这个线程只在内核枚举中出现，不能用普通方式挂起。可改用“%1”。"))
+                    .arg(r0SuspendThreadAction->text()));
+            resumeAction->setToolTip(
+                ks::i18n::sourceText(QStringLiteral("这个线程只在内核枚举中出现，不能用普通方式恢复。可改用“%1”。"))
+                    .arg(r0ResumeThreadAction->text()));
+            terminateAction->setToolTip(
+                ks::i18n::sourceText(QStringLiteral("这个线程只在内核枚举中出现，不能用普通方式结束。可改用“%1”。"))
+                    .arg(r0TerminateThreadAction->text()));
+        }
+        else
+        {
+            // normalControlBlockedToolTip：R0 对应项也灰显时，普通挂起/恢复/结束共用的说明。
+            const QString normalControlBlockedToolTip = ks::i18n::sourceText(
+                QStringLiteral("这个线程只在内核枚举中出现，不能用普通方式挂起、恢复或结束。"));
+            suspendAction->setToolTip(normalControlBlockedToolTip);
+            resumeAction->setToolTip(normalControlBlockedToolTip);
+            terminateAction->setToolTip(normalControlBlockedToolTip);
+        }
+
+        // 亲和性子菜单整体灰显：说明同时写到子菜单自身和它在父菜单里的条目上，悬停父菜单条目即可看到。
         if (affinityMenu != nullptr)
         {
-            affinityMenu->setEnabled(false);
-            affinityMenu->setToolTip(ks::i18n::contextText(
+            // affinityBlockedToolTip：亲和性子菜单灰显原因。
+            const QString affinityBlockedToolTip = ks::i18n::contextText(
                 QStringLiteral("process.thread.menu.affinity.suspect.tooltip"),
-                QStringLiteral("R0-only / hidden suspect 行不执行 R3 线程亲和性操作。")));
+                QStringLiteral("这个线程只在内核枚举中出现，不能用普通方式设置亲和性。"));
+            affinityMenu->setEnabled(false);
+            affinityMenu->setToolTip(affinityBlockedToolTip);
+            affinityMenu->menuAction()->setToolTip(affinityBlockedToolTip);
         }
-        const QString r0ControlToolTip = ks::i18n::contextText(
-            QStringLiteral("process.thread.r0_control.suspect.tooltip"),
-            QStringLiteral("R0-only / hidden suspect 行可按 TID/PID 通过 R0 挂起或恢复指定线程。"));
-        r0SuspendThreadAction->setToolTip(r0ControlToolTip);
-        r0ResumeThreadAction->setToolTip(r0ControlToolTip);
-        r0TerminateThreadAction->setToolTip(
-            ks::i18n::contextText(
-                QStringLiteral("process.thread.r0_terminate.suspect.tooltip"),
-                QStringLiteral("R0-only / hidden suspect 行可按 TID/PID 结束指定线程。")));
+
+        // R0 挂起/恢复/结束可用时说明将通过驱动按 TID 执行；灰显时保留上面写好的灰显原因。
+        if (hasR0ThreadControlTarget)
+        {
+            // r0ControlToolTip：R0 挂起/恢复共用的执行方式说明。
+            const QString r0ControlToolTip = ks::i18n::contextText(
+                QStringLiteral("process.thread.r0_control.suspect.tooltip"),
+                QStringLiteral("这个线程只在内核枚举中出现，将通过驱动按 TID 挂起或恢复。"));
+            r0SuspendThreadAction->setToolTip(r0ControlToolTip);
+            r0ResumeThreadAction->setToolTip(r0ControlToolTip);
+            r0TerminateThreadAction->setToolTip(
+                ks::i18n::contextText(
+                    QStringLiteral("process.thread.r0_terminate.suspect.tooltip"),
+                    QStringLiteral("这个线程只在内核枚举中出现，将通过驱动按 TID 强制结束。")));
+        }
     }
 
     // ======== 反汇编起始地址 ========

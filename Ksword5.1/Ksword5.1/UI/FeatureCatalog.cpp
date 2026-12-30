@@ -29,7 +29,11 @@ namespace ks::ui
             {FeatureGroup::Process, "process", "create", "创建进程", "用指定参数和权限启动新程序", "", kNone},
             {FeatureGroup::Process, "handle", "handle.table", "句柄", "查看进程打开的文件、注册表等对象", "", kNone},
             {FeatureGroup::Process, "window", "window.list", "窗口列表", "列出所有窗口，可置顶、隐藏或标记位置", "", kNone},
+            // 窗口定时器、热键与钩子：窗口 Dock 的高频页，直接给入口。
+            {FeatureGroup::Process, "window", "window.timers", "窗口定时器", "查看窗口程序设置的定时器和回调函数", "计时器|SetTimer", kDrv},
+            {FeatureGroup::Process, "window", "window.hotkeys", "热键/钩子", "查看快捷键被谁占用，以及消息钩子", "快捷键冲突|热键占用|消息钩子", kNone},
             {FeatureGroup::Process, "memory", "process_module", "进程与模块", "选定目标进程，查看它加载的模块", "", kNone},
+            {FeatureGroup::Process, "memory", "regions", "内存区域", "查看进程内存的分布、属性和来源", "内存布局|内存页|VirtualQuery", kNone},
             // ---- 启动与服务 ----
             {FeatureGroup::Startup, "startup", "startup.tab.overview", "启动项", "查看开机和登录时自动运行的程序", "自启动|autorun", kNone},
             {FeatureGroup::Startup, "startup", "startup.tab.tasks", "计划任务", "查看按时间或条件自动运行的任务", "", kNone},
@@ -57,10 +61,14 @@ namespace ks::ui
             {FeatureGroup::KernelDriver, "kernel", "audit.shadow", "Shadow 比较", "逐条对比服务表当前值与应属模块", "", kDrv},
             // ---- 网络 ----
             {FeatureGroup::Network, "network", "traffic", "流量监控", "实时查看各进程的网络收发与数据包", "", kNone},
+            // 页面名是 NIDS，目录里用“入侵检测”这个普通说法，NIDS 留作搜索词。
+            {FeatureGroup::Network, "network", "nids", "入侵检测", "按规则检查流量里的可疑攻击行为", "NIDS|IDS|网络攻击", kNone},
             {FeatureGroup::Network, "network", "firewall", "防火墙", "查看防火墙事件，管理放行和拦截规则", "", kNone},
             {FeatureGroup::Network, "network", "audit.cross-view", "TCP/UDP Cross-View", "对比多种连接枚举结果，标出隐藏连接", "", kDrv},
             {FeatureGroup::Network, "network", "audit.wfp", "WFP", "查看网络过滤平台的提供者和过滤器", "", kDrv},
             {FeatureGroup::Network, "network", "port-diagnostics", "端口诊断", "查看端口被谁占用，必要时解除占用", "", kNone},
+            {FeatureGroup::Network, "network", "manual-request", "请求构造", "手工构造并发送 TCP、UDP 数据", "TCP|UDP|socket|发送数据包", kNone},
+            {FeatureGroup::Network, "network", "download", "多线程下载", "分段并行下载文件", "下载文件|下载器", kNone},
             {FeatureGroup::Network, "network", "dns", "DNS缓存", "查看和清理本机缓存的域名解析", "", kNone},
             {FeatureGroup::Network, "network", "hosts-editor", "hosts文件编辑", "编辑本机域名到地址的固定对应", "", kNone},
             {FeatureGroup::Network, "network", "route", "路由表", "查看本机的网络路由规则", "", kNone},
@@ -75,23 +83,33 @@ namespace ks::ui
             {FeatureGroup::FileSystem, "registry", "registry.editor", "注册表编辑", "浏览和修改注册表键值", "", kNone},
             {FeatureGroup::FileSystem, "registry", "registry.optimization", "系统优化", "按条目调整常用的系统注册表设置", "", kNone},
             {FeatureGroup::FileSystem, "privilege", "privilege.tab.accounts", "账号", "查看本机用户账号和所属组", "", kNone},
+            // 用户组与指定身份启动：权限 Dock 里的一级页，id 带 workbench 前缀。
+            {FeatureGroup::FileSystem, "privilege", "privilege.workbench.tab.groups", "用户组", "查看本地组的成员，添加或移除成员", "本地组|Administrators|组成员", kNone},
+            {FeatureGroup::FileSystem, "privilege", "privilege.workbench.tab.launch", "指定身份启动", "以指定用户或权限启动程序", "以管理员运行|以普通用户运行|SYSTEM|TrustedInstaller", kNone},
             {FeatureGroup::FileSystem, "privilege", "privilege.tab.permissions", "权限", "查看和评估账号、组拥有的系统权限", "", kNone},
             {FeatureGroup::FileSystem, "hardware", "hardware.tab.overview", "硬件概览", "查看处理器、内存、磁盘等硬件信息", "", kNone},
             {FeatureGroup::FileSystem, "hardware", "hardware.tab.device_manager", "设备管理", "查看和管理系统中的硬件设备", "", kNone},
             {FeatureGroup::FileSystem, "misc", "misc.app", "应用控制", "查看 AppLocker、WDAC 等应用控制策略", "", kNone},
+            {FeatureGroup::FileSystem, "misc", "misc.clipboard", "剪贴板保护", "按规则拦截程序读取或写入剪贴板", "剪切板|剪贴板拦截", kDrv},
             {FeatureGroup::FileSystem, "kernel", "misc.vbs", "VBS/HVCI", "查看内存完整性等保护是否真正在运行", "", kDrv},
             {FeatureGroup::FileSystem, "kernel", "misc.integrity", "代码完整性", "比对模块代码与磁盘文件，找出被改写处", "", kDrv},
             {FeatureGroup::FileSystem, "misc", "misc.boot", "引导", "查看和修改系统启动配置（BCD）", "BCD", kRisk},
             {FeatureGroup::FileSystem, "misc", "misc.dse", "禁用签名验证", "关闭驱动签名检查，会降低系统安全性", "DSE", kRisk},
             {FeatureGroup::FileSystem, "misc", "misc.disk", "磁盘编辑", "按扇区查看磁盘，解锁后才可写回", "", kRisk},
+            // 存储控制器页直接操作控制器硬件，写入可能损坏磁盘数据，标高危；依赖驱动的存储控制器接口。
+            {FeatureGroup::FileSystem, "file", "file.tab.storage_controller", "存储控制器", "直接查看磁盘控制器，写入可能损坏数据", "NVMe|AHCI|磁盘控制器", kRisk | kDrv},
             {FeatureGroup::FileSystem, "misc", "misc.time", "系统变速", "调快或调慢系统时间的流速", "", kRisk | kDrv},
             {FeatureGroup::FileSystem, "hardware", "hardware.tab.hwid", "硬件标识设置", "查看和调整磁盘与网卡的硬件标识", "HWID", kRisk},
             {FeatureGroup::FileSystem, "file", "file.tab.irpbuilder", "IRP 构造", "手工构造请求直接发给驱动，用于调试", "", kRisk | kDrv},
             {FeatureGroup::FileSystem, "driver", "operations", "驱动操作", "加载、卸载或修改驱动服务", "", kRisk},
             // ---- 监控与分析 ----
             {FeatureGroup::Monitor, "monitor", "ark-risk", "ARK 风险中心", "汇总各项内核检查发现的风险", "风险", kDrv},
+            // 性能监控在硬件 Dock，按用途归到监控组。
+            {FeatureGroup::Monitor, "hardware", "hardware.tab.utilization", "性能监控", "实时查看处理器、内存、磁盘和网络占用", "任务管理器|CPU|GPU|占用率", kNone},
             {FeatureGroup::Monitor, "monitor", "process-trace", "进程定向", "盯住指定进程，记录它的关键行为", "", kNone},
             {FeatureGroup::Monitor, "monitor", "kernel-callback", "内核回调", "借助驱动实时记录进程、线程等事件", "", kDrv},
+            // 直接内核调用页用 ETW 采集系统调用，不依赖驱动。
+            {FeatureGroup::Monitor, "monitor", "direct-kernel-call", "直接内核调用", "找出不经系统接口直接发起的系统调用", "syscall|系统调用", kNone},
             {FeatureGroup::Monitor, "monitor", "etw", "ETW监控", "订阅系统事件追踪，记录进程、文件等活动", "", kNone},
             {FeatureGroup::Monitor, "monitor", "wmi", "WMI", "订阅并查看 WMI 事件", "", kNone},
             {FeatureGroup::Monitor, "monitor", "winapi", "WinAPI", "记录指定进程调用的系统 API", "", kNone},
@@ -99,6 +117,7 @@ namespace ks::ui
             {FeatureGroup::Monitor, "misc", "misc.minidump", "转储分析", "打开内存转储文件，查看崩溃现场", "dump", kNone},
             {FeatureGroup::Monitor, "memory", "search", "内存搜索", "在进程内存中搜索数值或文本", "", kNone},
             {FeatureGroup::Monitor, "memory", "workbench", "内存工作台", "以十六进制和反汇编方式查看、修改内存", "", kNone},
+            {FeatureGroup::Monitor, "memory", "system_audit", "系统内存审计", "查看内核池、大块分配和进程内存占用", "Pool 标签|Big Pool|内核池|内存泄漏", kNone},
             {FeatureGroup::Monitor, "kernel", "misc.knowledge", "内核知识", "查阅内核结构和机制的说明", "", kNone},
             // ---- 实验室 ----
             {FeatureGroup::Lab, "misc", "misc.hvci", "HVCI 绕过", "验证内存完整性保护能否被绕过的实验", "", kExp | kRisk | kDrv},

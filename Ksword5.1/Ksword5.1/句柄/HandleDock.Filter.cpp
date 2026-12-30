@@ -1834,8 +1834,11 @@ void HandleDock::showHandleTableContextMenu(const QPoint& localPosition)
     QAction* closeR0Action = nullptr;
     QAction* onlyThisProcessAction = nullptr;   // onlyThisProcessAction：“只看此进程”，复用临时 PID 筛选。
     QAction* returnSavedFilterAction = nullptr; // returnSavedFilterAction：临时筛选生效时退出并恢复已保存规则。
+    QAction* viewObjectHeaderAction = nullptr;  // viewObjectHeaderAction：“查看对象头”，选中本行并切到 Object Header 页。
     std::uint32_t focusProcessIdSnapshot = 0;         // focusProcessIdSnapshot：弹菜单前冻结的本行 PID。
     std::uint64_t focusProcessCreationTimeSnapshot = 0; // focusProcessCreationTimeSnapshot：弹菜单前冻结的进程创建时间，点击时核对身份。
+    HandleRow objectHeaderTarget{};             // objectHeaderTarget：弹菜单前冻结的本行句柄身份，点击“查看对象头”时按它找回行。
+    bool objectHeaderTargetReady = false;       // objectHeaderTargetReady：是否成功冻结了本行句柄身份。
     HandleRow closeTarget{};
     if (itemKind == ks::handle::HandleTreeItemKind::LoadMore)
     {
@@ -1898,6 +1901,23 @@ void HandleDock::showHandleTableContextMenu(const QPoint& localPosition)
             QStringLiteral("只看此进程"));
         onlyThisProcessAction->setEnabled(focusProcessIdSnapshot != 0U);
         onlyThisProcessAction->setVisible(!alreadyFocusedOnProcess);
+
+        // “查看对象头”：Object Header 页由当前选中句柄驱动。弹菜单前冻结本行的
+        // PID、进程创建时间、句柄值、对象地址和类型编号，点击后按这份身份找回行再切页。
+        // 图标与 Object Header 页签一致；拿不到本行信息时灰显并说明。
+        if (selectedRow != nullptr)
+        {
+            objectHeaderTarget = *selectedRow;
+            objectHeaderTargetReady = true;
+        }
+        viewObjectHeaderAction = menu.addAction(
+            QIcon(QStringLiteral(":/Icon/process_critical.svg")),
+            ks::i18n::sourceText(QStringLiteral("查看对象头")));
+        viewObjectHeaderAction->setEnabled(objectHeaderTargetReady);
+        viewObjectHeaderAction->setToolTip(objectHeaderTargetReady
+            ? ks::i18n::sourceText(QStringLiteral("切到 Object Header 页，查看这个句柄的对象头。"))
+            : ks::i18n::sourceText(QStringLiteral("结果正在更新，暂时读不到这一行。请稍后再试。")));
+        menu.setToolTipsVisible(true);
 
         gotoTypeAction = menu.addAction(QIcon(":/Icon/process_tree.svg"), QStringLiteral("转到对象类型"));
         refreshAction = menu.addAction(QIcon(":/Icon/handle_refresh.svg"), QStringLiteral("刷新"));
@@ -2052,6 +2072,92 @@ void HandleDock::showHandleTableContextMenu(const QPoint& localPosition)
         if (selectedRow != nullptr)
         {
             ks::ui::OpenProcessDetailByPid(selectedRow->processId);
+        }
+        return;
+    }
+    if (selectedAction == viewObjectHeaderAction)
+    {
+        // rowMatchesObjectHeaderTarget：判断一条句柄快照是否就是弹菜单时冻结的那一行。
+        // 核对字段与对象头查询结果回填时一致：PID、进程创建时间、句柄值、对象地址、类型编号全部相同。
+        const auto rowMatchesObjectHeaderTarget = [&objectHeaderTarget](const HandleRow& row) -> bool
+        {
+            return row.processId == objectHeaderTarget.processId
+                && row.processCreationTime == objectHeaderTarget.processCreationTime
+                && row.handleValue == objectHeaderTarget.handleValue
+                && row.objectAddress == objectHeaderTarget.objectAddress
+                && row.typeIndex == objectHeaderTarget.typeIndex;
+        };
+
+        // 弹菜单时已经选中了这一行；菜单期间结果没变时它仍是当前行，对象头查询已在进行或已完成。
+        const HandleRow* currentRow = selectedHandleRow(); // currentRow：点击时的当前选中句柄，只用来核对身份。
+        bool targetIsCurrent = currentRow != nullptr && rowMatchesObjectHeaderTarget(*currentRow); // targetIsCurrent：冻结的句柄是否已是当前选中行。
+
+        // tryActivateMatchingItem：输入一个结果树条目；它是句柄行且身份与冻结目标一致时，
+        // 设为当前项（会自动触发对象头查询）并滚动到可见位置，返回 true；否则返回 false。
+        const auto tryActivateMatchingItem = [this, &rowMatchesObjectHeaderTarget](QTreeWidgetItem* candidateItem) -> bool
+        {
+            if (candidateItem == nullptr
+                || candidateItem->data(0, ks::handle::HandleTreeItemKindRole).toInt() !=
+                    static_cast<int>(ks::handle::HandleTreeItemKind::HandleRow))
+            {
+                return false;
+            }
+            const QVariant rowIndexValue = candidateItem->data(0, ks::handle::HandleTreeSourceRowIndexRole); // rowIndexValue：条目对应的源快照下标。
+            if (!rowIndexValue.isValid())
+            {
+                return false;
+            }
+            const qulonglong rowIndex = rowIndexValue.toULongLong(); // rowIndex：m_allRows 中的下标。
+            if (rowIndex >= static_cast<qulonglong>(m_allRows.size())
+                || !rowMatchesObjectHeaderTarget(m_allRows.at(static_cast<qsizetype>(rowIndex))))
+            {
+                return false;
+            }
+            m_tableWidget->setCurrentItem(candidateItem);
+            m_tableWidget->scrollToItem(candidateItem);
+            return true;
+        };
+
+        // 菜单打开期间结果树可能已重建：在已加载的结果里按冻结身份找回这一行。
+        // 句柄行通常挂在规则汇总行下面，顶层条目本身也一并核对。结果仍在更新时不对照，交给下面的失败提示。
+        if (!targetIsCurrent && !m_handleFilterPreparationPending && !m_handleFilterProjectionDirty)
+        {
+            for (int topIndex = 0; topIndex < m_tableWidget->topLevelItemCount() && !targetIsCurrent; ++topIndex)
+            {
+                QTreeWidgetItem* topItem = m_tableWidget->topLevelItem(topIndex); // topItem：顶层条目，一般是规则汇总行。
+                if (topItem == nullptr)
+                {
+                    continue;
+                }
+                if (tryActivateMatchingItem(topItem))
+                {
+                    targetIsCurrent = true;
+                    break;
+                }
+                for (int childIndex = 0; childIndex < topItem->childCount(); ++childIndex)
+                {
+                    if (tryActivateMatchingItem(topItem->child(childIndex)))
+                    {
+                        targetIsCurrent = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 找不到这一行：不切页，在状态栏说明原因和出路（含“失败”时状态栏会改用警告色）。
+        if (!targetIsCurrent)
+        {
+            updateHandleStatusLabel(
+                ks::i18n::sourceText(QStringLiteral("● 查看对象头失败：这个句柄已不在当前结果中，请刷新后再选择。")),
+                false);
+            return;
+        }
+
+        // 切到 Object Header 页；页面内容由当前选中句柄驱动，无需另外传参。
+        if (m_tabWidget != nullptr && m_objectHeaderPage != nullptr)
+        {
+            m_tabWidget->setCurrentWidget(m_objectHeaderPage);
         }
         return;
     }

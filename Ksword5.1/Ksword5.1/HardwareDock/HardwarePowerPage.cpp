@@ -88,6 +88,58 @@ namespace
         return ks::i18n::contextText(key, sourceText);
     }
 
+    // applyGateToolTip：给可能被灰掉的控件设置“灰掉的原因 + 用户能做什么”的悬停提示。
+    // 调用方式：updateControlAvailability 每次算完可用性后，对每个控件调用一次。
+    // 传入：widget 为目标控件；gateReason 为已翻译的灰显原因，空串表示控件当前可用。
+    // 传出：无返回值；可用时恢复原有功能说明，灰掉时在功能说明后追加原因。
+    // 原有功能说明在首次调用时存进动态属性，之后都以它为底稿，避免原因越叠越长；
+    // 上次应用的原因也存进动态属性，原因没变时直接返回，不重复 setToolTip。
+    void applyGateToolTip(QWidget* const widget, const QString& gateReason)
+    {
+        if (widget == nullptr)
+        {
+            return;
+        }
+
+        // 首次调用发生在 initializeUi 末尾、页面显示之前，此时 toolTip 仍是中文源文本。
+        // baseToolTipProperty：保存原有功能说明的动态属性名。
+        const char* const baseToolTipProperty = "ks_gate_base_tooltip";
+        // lastReasonProperty：保存上次已应用灰显原因的动态属性名。
+        const char* const lastReasonProperty = "ks_gate_reason";
+        if (!widget->property(baseToolTipProperty).isValid())
+        {
+            widget->setProperty(baseToolTipProperty, widget->toolTip());
+        }
+        // baseSourceText：原有功能说明的中文源文本，可能为空（例如数值框）。
+        const QString baseSourceText = widget->property(baseToolTipProperty).toString();
+
+        // 原因与上次相同（含“首次调用且可用”）时不改动提示，避免重复 setToolTip。
+        const QVariant lastReason = widget->property(lastReasonProperty);
+        const bool firstCallWhileEnabled = !lastReason.isValid() && gateReason.isEmpty();
+        if (firstCallWhileEnabled ||
+            (lastReason.isValid() && lastReason.toString() == gateReason))
+        {
+            widget->setProperty(lastReasonProperty, gateReason);
+            return;
+        }
+        widget->setProperty(lastReasonProperty, gateReason);
+
+        // 可用：恢复中文源文本，由运行期翻译按当前语言显示，与改动前完全一致。
+        if (gateReason.isEmpty())
+        {
+            widget->setToolTip(baseSourceText);
+            return;
+        }
+
+        // 灰掉：功能说明先按当前语言翻译，再接上已翻译的原因，整串不再依赖运行期翻译。
+        const QString baseDisplayText = baseSourceText.isEmpty()
+            ? QString()
+            : ks::i18n::sourceText(baseSourceText);
+        widget->setToolTip(baseDisplayText.isEmpty()
+            ? gateReason
+            : baseDisplayText + QLatin1Char('\n') + gateReason);
+    }
+
     // ntStatusText：把 R0 NTSTATUS 固定显示为八位十六进制。
     QString ntStatusText(const long status)
     {
@@ -1415,10 +1467,46 @@ void HardwarePowerPage::updateControlAvailability()
             QStringLiteral("状态：电源查询已结束但未收到结果，请刷新。")), true);
     }
     const bool busy = operationBusy || m_confirming || m_restorePreparing;
+
+    // 下面每组控件都在 setEnabled 旁边算出“第一条挡住它的条件”并写进悬停提示。
+    // 原因的判断顺序与 setEnabled 的条件逐条对应，改其中一边必须同时改另一边。
+    // busyReason：忙碌时所有控件共用的灰显原因，按正在进行的操作区分写入、读取和其他。
+    QString busyReason;
+    if (busy && m_transactionPending)
+    {
+        busyReason = powerText(
+            QStringLiteral("hardware.power.gate.busy_writing"),
+            QStringLiteral("灰掉的原因：正在写入电源设置，完成后再试。"));
+    }
+    else if (busy && m_queryPending)
+    {
+        busyReason = powerText(
+            QStringLiteral("hardware.power.gate.busy_reading"),
+            QStringLiteral("灰掉的原因：正在读取当前状态，完成后再试。"));
+    }
+    else if (busy)
+    {
+        // 确认框打开期间或还原前的准备阶段，统一提示上一个操作未结束。
+        busyReason = powerText(
+            QStringLiteral("hardware.power.gate.busy_other"),
+            QStringLiteral("灰掉的原因：上一个操作还没结束，完成后再试。"));
+    }
+
     m_refreshAllButton->setEnabled(!busy);
+    applyGateToolTip(m_refreshAllButton, busyReason);
     const bool hasSchemes = m_powerSchemeCombo->count() > 0;
     m_powerSchemeCombo->setEnabled(!busy && hasSchemes);
     m_applyPowerSchemeButton->setEnabled(!busy && hasSchemes);
+    // schemeReason：电源方案下拉与应用按钮的灰显原因，忙碌优先，其次是没有读到方案。
+    QString schemeReason = busyReason;
+    if (!busy && !hasSchemes)
+    {
+        schemeReason = powerText(
+            QStringLiteral("hardware.power.gate.no_schemes"),
+            QStringLiteral("灰掉的原因：没有读到 Windows 电源方案，点“刷新全部”重试。"));
+    }
+    applyGateToolTip(m_powerSchemeCombo, schemeReason);
+    applyGateToolTip(m_applyPowerSchemeButton, schemeReason);
     if (busy)
     {
         const QList<QWidget*> controls { m_restoreInitialStateButton, m_pl1Spin, m_pl2Spin,
@@ -1427,7 +1515,12 @@ void HardwarePowerPage::updateControlAvailability()
             m_turboRatioSpin, m_applyTurboRatioButton, m_requestedMultiplierSpin,
             m_applyRequestedMultiplierButton, m_hwpMinimumSpin, m_hwpMaximumSpin,
             m_hwpDesiredSpin, m_hwpEppSpin, m_applyHwpButton };
-        for (QWidget* control : controls) control->setEnabled(false);
+        // 忙碌时全部 CPU 调节控件与还原按钮一起灰掉，并显示同一条忙碌原因。
+        for (QWidget* control : controls)
+        {
+            control->setEnabled(false);
+            applyGateToolTip(control, busyReason);
+        }
         return;
     }
 
@@ -1470,6 +1563,173 @@ void HardwarePowerPage::updateControlAvailability()
         (m_snapshot.responseFlags &
             KSWORD_ARK_CPU_POWER_RESPONSE_FLAG_PLATFORM_MAX_UNKNOWN) == 0UL;
 
+    // hasCapability：判断本次快照是否声明某个能力位；只在已有快照时调用。
+    const auto hasCapability = [this](const unsigned long long capabilityMask) {
+        return (m_snapshot.capabilityFlags & capabilityMask) != 0ULL;
+    };
+    // hasField：判断本次快照中某个寄存器字段是否读取成功；只在已有快照时调用。
+    const auto hasField = [this](const unsigned long fieldMask) {
+        return (m_snapshot.fieldFlags & fieldMask) != 0UL;
+    };
+    // turboUnsupportedText：处理器没有报告睿频功能时的原因，睿频开关与睿频倍率两处共用。
+    // 睿频被关闭后处理器同样不再报告该功能，所以文字同时写出“不支持”和“已关闭”两种可能。
+    const auto turboUnsupportedText = []() {
+        return powerText(
+            QStringLiteral("hardware.power.gate.turbo_not_reported"),
+            QStringLiteral("灰掉的原因：处理器当前没有报告睿频功能，可能不支持或已被关闭。"));
+    };
+
+    // cpuCommonReason：所有 CPU 调节控件共用的灰显原因，对应 hasIntelSnapshot 的两个条件。
+    QString cpuCommonReason;
+    if (!m_hasSnapshot)
+    {
+        cpuCommonReason = powerText(
+            QStringLiteral("hardware.power.gate.no_snapshot"),
+            QStringLiteral("灰掉的原因：没有读到 CPU 电源状态，点“刷新全部”重试。"));
+    }
+    else if (m_snapshot.vendor != KSWORD_ARK_CPU_POWER_VENDOR_INTEL)
+    {
+        cpuCommonReason = powerText(
+            QStringLiteral("hardware.power.gate.not_intel"),
+            QStringLiteral("灰掉的原因：此项只支持 Intel 处理器，可改用 Windows 电源方案。"));
+    }
+
+    // powerLimitReason：PL1/PL2 相关控件的灰显原因，顺序对应 canProgramPowerLimits。
+    QString powerLimitReason = cpuCommonReason;
+    if (powerLimitReason.isEmpty())
+    {
+        if (powerLimitLocked)
+        {
+            powerLimitReason = powerText(
+                QStringLiteral("hardware.power.gate.rapl_locked"),
+                QStringLiteral("灰掉的原因：功耗墙已被 BIOS 或固件锁定，只能查看；可到 BIOS 设置里查找解锁选项。"));
+        }
+        else if (!hasCapability(KSWORD_ARK_CPU_POWER_CAP_PACKAGE_POWER_PROGRAMMABLE) ||
+            !hasField(KSWORD_ARK_CPU_POWER_FIELD_PACKAGE_POWER_LIMIT))
+        {
+            // 未锁定时，可修改标记缺失意味着功耗墙寄存器也没读到，两种情况合成一句。
+            powerLimitReason = powerText(
+                QStringLiteral("hardware.power.gate.rapl_unavailable"),
+                QStringLiteral("灰掉的原因：没能读到功耗墙当前值，处理器可能不支持修改；可点“刷新全部”重试。"));
+        }
+    }
+    // raisePowerLimitsReason：一键提升按钮还要求处理器报告可信的平台上限。
+    QString raisePowerLimitsReason = powerLimitReason;
+    if (raisePowerLimitsReason.isEmpty() && !hasPlatformMaximum)
+    {
+        raisePowerLimitsReason = powerText(
+            QStringLiteral("hardware.power.gate.no_platform_max"),
+            QStringLiteral("灰掉的原因：处理器没有报告可信的功耗上限，可在上方手动填写 PL1/PL2。"));
+    }
+
+    // turboReason：睿频开关的灰显原因；驱动读到开关寄存器时才会同时给出控制能力位。
+    QString turboReason = cpuCommonReason;
+    if (turboReason.isEmpty())
+    {
+        if (!hasCapability(KSWORD_ARK_CPU_POWER_CAP_TURBO_CONTROL) &&
+            !hasCapability(KSWORD_ARK_CPU_POWER_CAP_TURBO))
+        {
+            turboReason = turboUnsupportedText();
+        }
+        else if (!hasCapability(KSWORD_ARK_CPU_POWER_CAP_TURBO_CONTROL) ||
+            !hasField(KSWORD_ARK_CPU_POWER_FIELD_MISC_ENABLE))
+        {
+            turboReason = powerText(
+                QStringLiteral("hardware.power.gate.turbo_unreadable"),
+                QStringLiteral("灰掉的原因：没能读到睿频开关的当前状态，点“刷新全部”重试。"));
+        }
+    }
+
+    // turboRatioReason：睿频倍率的灰显原因，顺序对应 canProgramTurboRatio。
+    QString turboRatioReason = cpuCommonReason;
+    if (turboRatioReason.isEmpty())
+    {
+        if (!hasCapability(KSWORD_ARK_CPU_POWER_CAP_TURBO_RATIO_PROGRAMMABLE))
+        {
+            // 可修改标记来自平台信息寄存器；该寄存器没读到时只能提示重试。
+            if (!hasField(KSWORD_ARK_CPU_POWER_FIELD_PLATFORM_INFO))
+            {
+                turboRatioReason = powerText(
+                    QStringLiteral("hardware.power.gate.platform_info_unreadable"),
+                    QStringLiteral("灰掉的原因：没能读到处理器平台信息，点“刷新全部”重试。"));
+            }
+            else
+            {
+                turboRatioReason = powerText(
+                    QStringLiteral("hardware.power.gate.turbo_ratio_locked"),
+                    QStringLiteral("灰掉的原因：这颗处理器不允许修改睿频倍率。"));
+            }
+        }
+        else if (!hasField(KSWORD_ARK_CPU_POWER_FIELD_TURBO_RATIO_LIMIT))
+        {
+            // 驱动只在处理器支持睿频时读取倍率寄存器，不支持睿频时重试也没有用。
+            if (!hasCapability(KSWORD_ARK_CPU_POWER_CAP_TURBO))
+            {
+                turboRatioReason = turboUnsupportedText();
+            }
+            else
+            {
+                turboRatioReason = powerText(
+                    QStringLiteral("hardware.power.gate.turbo_ratio_unreadable"),
+                    QStringLiteral("灰掉的原因：没能读到睿频倍率当前值，点“刷新全部”重试。"));
+            }
+        }
+    }
+
+    // requestedMultiplierReason：请求倍频的灰显原因；能力位与字段位由同一次寄存器读取决定，
+    // 两者分不出“不支持”和“读取失败”，所以合成一句保守提示。
+    QString requestedMultiplierReason = cpuCommonReason;
+    if (requestedMultiplierReason.isEmpty() &&
+        (!hasCapability(KSWORD_ARK_CPU_POWER_CAP_PERF_CONTROL_PROGRAMMABLE) ||
+         !hasField(KSWORD_ARK_CPU_POWER_FIELD_PERF_CONTROL)))
+    {
+        requestedMultiplierReason = powerText(
+            QStringLiteral("hardware.power.gate.perf_control_unavailable"),
+            QStringLiteral("灰掉的原因：这颗处理器不支持修改请求倍频，或读取失败；可点“刷新全部”重试。"));
+    }
+
+    // hwpReason：HWP 最小/最大/期望性能与应用按钮的灰显原因，顺序对应 canControlHwp。
+    QString hwpReason = cpuCommonReason;
+    if (hwpReason.isEmpty())
+    {
+        if (!hasCapability(KSWORD_ARK_CPU_POWER_CAP_HWP_ENABLED))
+        {
+            // HWP 开启标记来自开启状态寄存器；先区分不支持、没读到和没开启。
+            if (!hasCapability(KSWORD_ARK_CPU_POWER_CAP_HWP))
+            {
+                hwpReason = powerText(
+                    QStringLiteral("hardware.power.gate.hwp_unsupported"),
+                    QStringLiteral("灰掉的原因：这颗处理器不支持 HWP。"));
+            }
+            else if (!hasField(KSWORD_ARK_CPU_POWER_FIELD_PM_ENABLE))
+            {
+                hwpReason = powerText(
+                    QStringLiteral("hardware.power.gate.hwp_state_unreadable"),
+                    QStringLiteral("灰掉的原因：没能读到 HWP 开启状态，点“刷新全部”重试。"));
+            }
+            else
+            {
+                hwpReason = powerText(
+                    QStringLiteral("hardware.power.gate.hwp_disabled"),
+                    QStringLiteral("灰掉的原因：处理器支持 HWP，但当前没有开启；可到 BIOS 设置里查找 Speed Shift 选项。"));
+            }
+        }
+        else if (!hasField(KSWORD_ARK_CPU_POWER_FIELD_HWP_REQUEST))
+        {
+            hwpReason = powerText(
+                QStringLiteral("hardware.power.gate.hwp_request_unreadable"),
+                QStringLiteral("灰掉的原因：没能读到 HWP 当前设置，点“刷新全部”重试。"));
+        }
+    }
+    // hwpEppReason：EPP 在 HWP 可用的基础上还要求处理器声明 EPP 能力。
+    QString hwpEppReason = hwpReason;
+    if (hwpEppReason.isEmpty() && !hasCapability(KSWORD_ARK_CPU_POWER_CAP_HWP_EPP))
+    {
+        hwpEppReason = powerText(
+            QStringLiteral("hardware.power.gate.epp_unsupported"),
+            QStringLiteral("灰掉的原因：这颗处理器不支持 EPP，其余 HWP 项仍可修改。"));
+    }
+
     for (QWidget* widget : {
             static_cast<QWidget*>(m_pl1Spin),
             static_cast<QWidget*>(m_pl2Spin),
@@ -1481,28 +1741,50 @@ void HardwarePowerPage::updateControlAvailability()
         if (widget != nullptr)
         {
             widget->setEnabled(canProgramPowerLimits);
+            applyGateToolTip(widget, powerLimitReason);
         }
     }
     m_applyPowerLimitsButton->setEnabled(canProgramPowerLimits);
+    applyGateToolTip(m_applyPowerLimitsButton, powerLimitReason);
     m_raisePowerLimitsButton->setEnabled(hasPlatformMaximum);
+    applyGateToolTip(m_raisePowerLimitsButton, raisePowerLimitsReason);
 
+    // 睿频开关、睿频倍率和请求倍频各自使用本组的原因。
     m_turboEnableCheck->setEnabled(canControlTurbo);
+    applyGateToolTip(m_turboEnableCheck, turboReason);
     m_applyTurboButton->setEnabled(canControlTurbo);
+    applyGateToolTip(m_applyTurboButton, turboReason);
     m_turboRatioSpin->setEnabled(canProgramTurboRatio);
+    applyGateToolTip(m_turboRatioSpin, turboRatioReason);
     m_applyTurboRatioButton->setEnabled(canProgramTurboRatio);
+    applyGateToolTip(m_applyTurboRatioButton, turboRatioReason);
     m_requestedMultiplierSpin->setEnabled(canProgramRequestedMultiplier);
+    applyGateToolTip(m_requestedMultiplierSpin, requestedMultiplierReason);
     m_applyRequestedMultiplierButton->setEnabled(
         canProgramRequestedMultiplier);
+    applyGateToolTip(m_applyRequestedMultiplierButton, requestedMultiplierReason);
 
+    // HWP 三个性能值与应用按钮共用一条原因，EPP 单独判断。
     m_hwpMinimumSpin->setEnabled(canControlHwp);
+    applyGateToolTip(m_hwpMinimumSpin, hwpReason);
     m_hwpMaximumSpin->setEnabled(canControlHwp);
+    applyGateToolTip(m_hwpMaximumSpin, hwpReason);
     m_hwpDesiredSpin->setEnabled(canControlHwp);
+    applyGateToolTip(m_hwpDesiredSpin, hwpReason);
     m_hwpEppSpin->setEnabled(canControlHwpEpp);
+    applyGateToolTip(m_hwpEppSpin, hwpEppReason);
     m_applyHwpButton->setEnabled(canControlHwp);
+    applyGateToolTip(m_applyHwpButton, hwpReason);
 
+    // 还原基线在首次成功读到电源方案或 CPU 状态时自动记录。
     const bool hasRestoreBaseline = !m_restorePowerSchemeGuid.isEmpty() ||
         m_hasRestoreCpuSnapshot;
     m_restoreInitialStateButton->setEnabled(hasRestoreBaseline);
+    applyGateToolTip(m_restoreInitialStateButton, hasRestoreBaseline
+        ? QString()
+        : powerText(
+            QStringLiteral("hardware.power.gate.no_restore_baseline"),
+            QStringLiteral("灰掉的原因：还没有记录原始设置，刷新成功后会自动记录。")));
 }
 
 void HardwarePowerPage::setStatus(const QString& text, const bool isError)
