@@ -32,7 +32,7 @@ namespace ks::monitor { class MonitorCanonicalExport; }
 
 class QPoint;
 namespace ks::monitor { class EventFilterProjection; }
-namespace ks::monitor { class MonitorProcessSelector; }
+namespace ks::ui { class ProcessSelector; }
 class QCheckBox;
 class QComboBox;
 class QLabel;
@@ -178,7 +178,7 @@ private:
 private:
     QVBoxLayout* m_rootLayout = nullptr;
     QWidget* m_controlPanel = nullptr;
-    ks::monitor::MonitorProcessSelector* m_targetProcessSelector = nullptr; // 目标进程选择器：候选下拉 + 刷新，也可直接输入多个 PID。
+    ks::ui::ProcessSelector* m_targetProcessSelector = nullptr; // 目标进程选择器：候选下拉 + 刷新，也可直接输入多个 PID。
     QCheckBox* m_globalCaptureCheck = nullptr;
     QCheckBox* m_resolveAddressCheck = nullptr;
     QSpinBox* m_maxRowsSpin = nullptr;

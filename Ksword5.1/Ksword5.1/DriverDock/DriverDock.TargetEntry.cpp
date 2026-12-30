@@ -5,8 +5,9 @@
 // 作用：
 // 1) 从驱动服务表、内核模块表推导驱动对象名，供右键菜单打开已有的驱动对象编辑器；
 // 2) 把选中驱动的名称与模块基址填入“驱动完整性”页和“模块 Cross-View”页；
-// 3) 记录用户最近一次在哪张表里选中驱动，两页的“填充/填入”按钮据此取目标；
-// 4) 模块 Cross-View 页目标为空时，带入完整性页已填写的目标。
+// 3) 记录用户最近一次在哪张表里选中驱动，各页的“填充/填入”按钮据此取目标；
+// 4) 模块 Cross-View 页目标为空时，带入完整性页已填写的目标；
+// 5) 把驱动对象名填入“对象信息”页的 DriverObject 输入框（按钮与两张表的右键菜单共用）。
 // 本文件只做界面取值与填写，不访问驱动，也不修改内核对象。
 // ============================================================
 
@@ -417,4 +418,104 @@ void DriverDock::prefillModuleCrossViewTargetFromIntegrity()
             QStringLiteral("状态：已带入完整性页填写的目标，点击刷新开始对比。表格里仍是 %1 的结果，刷新后才会更新。"))
             .arg(m_driverIntegrityResultTarget);
     setModuleCrossViewStatus(broughtStatusText, false);
+}
+
+bool DriverDock::prefillObjectDriverName(
+    const QString& driverObjectName,
+    const bool switchToObjectPage)
+{
+    // 输入：驱动对象完整名；switchToObjectPage 表示是否先切到“对象信息”页。
+    // 处理：名称为空时不写入；需要切页时经导航目录切换，页面不存在或不可见时不写入；
+    //       写入 DriverObject 输入框后在状态栏提示下一步，只填写不查询。
+    // 返回：true 表示已写入输入框；否则返回 false，输入框保持原样。
+    if (m_objectDriverNameEdit == nullptr)
+    {
+        return false;
+    }
+    // trimmedDriverObjectName：写入输入框的驱动对象名。
+    const QString trimmedDriverObjectName = driverObjectName.trimmed();
+    if (trimmedDriverObjectName.isEmpty())
+    {
+        return false;
+    }
+    // 与 prefillIntegrityTarget 一致：页面不存在或不可见时不写入，避免改到看不见的状态。
+    if (switchToObjectPage &&
+        activateNavigationDescriptor(QStringLiteral("objects")) == nullptr)
+    {
+        return false;
+    }
+    m_objectDriverNameEdit->setText(trimmedDriverObjectName);
+
+    // 查询进行中时保留“正在查询”状态，查询完成后由结果覆盖；否则提示点击查询按钮。
+    if (m_objectInfoStatusLabel != nullptr && !m_objectInfoQuerying)
+    {
+        // lastResultDriverName：下方结果区当前显示的驱动名；没有结果时为空。
+        const QString lastResultDriverName = m_hasDriverObjectQueryResult
+            ? QString::fromStdWString(m_lastDriverObjectQueryResult.driverName).trimmed()
+            : QString();
+        // keepOldResult：下方仍显示另一个驱动的结果，状态栏需写明结果属于谁。
+        const bool keepOldResult =
+            !lastResultDriverName.isEmpty() &&
+            lastResultDriverName.compare(trimmedDriverObjectName, Qt::CaseInsensitive) != 0;
+        // filledStatusText：本次填入后写入状态栏的文字。
+        const QString filledStatusText = keepOldResult
+            ? driverText(
+                "driver.object.status.target_filled_keep_result",
+                QStringLiteral("状态：已填入 %1，点击查询按钮开始查询。下方仍是 %2 的结果，查询后才会更新。"))
+                .arg(trimmedDriverObjectName, lastResultDriverName)
+            : driverText(
+                "driver.object.status.target_filled",
+                QStringLiteral("状态：已填入 %1，点击查询按钮开始查询。"))
+                .arg(trimmedDriverObjectName);
+        m_objectInfoStatusLabel->setText(filledStatusText);
+    }
+
+    kLogEvent fillEvent;
+    info << fillEvent
+        << driverText(
+            "driver.log.object_driver_name_filled",
+            QStringLiteral("[DriverDock] 对象信息页已填入 DriverObject 名称, name="))
+        << trimmedDriverObjectName.toStdString()
+        << eol;
+    return true;
+}
+
+void DriverDock::fillObjectDriverNameFromSelection()
+{
+    // 输入：无，目标由 resolveDriverTargetFromSelection 按最近一次选择推导，与完整性页“填充”按钮相同。
+    // 处理：服务表取服务名推导的驱动对象名；模块表只取证据中与模块基址一致的驱动对象名；
+    //       模块对应不上驱动对象时保持输入框原样，在状态栏说明原因，不按文件名猜测。
+    // 返回：无；结果写入对象信息页输入框与状态栏，不发起查询。
+    if (m_objectDriverNameEdit == nullptr || m_objectInfoStatusLabel == nullptr)
+    {
+        return;
+    }
+
+    QString driverObjectName;      // driverObjectName：推导出的驱动对象名，可能为空。
+    std::uint64_t moduleBase = 0U; // moduleBase：推导出的模块基址；对象信息页只按名称查询，不使用。
+    QString targetLabel;           // targetLabel：选中项的显示名，模块表时为模块名。
+    if (!resolveDriverTargetFromSelection(&driverObjectName, &moduleBase, &targetLabel))
+    {
+        m_objectInfoStatusLabel->setText(driverText(
+            "driver.object.status.select_driver",
+            QStringLiteral("状态：请先在驱动服务或内核模块列表中选中一行。")));
+        return;
+    }
+
+    // 只有按模块表取目标时名称才会为空：向同一行再取一次原因（证据未采集或没有一致的驱动对象）。
+    if (driverObjectName.trimmed().isEmpty())
+    {
+        // unavailableReason：模块对应不上驱动对象的原因，由 moduleDriverObjectName 给出。
+        QString unavailableReason;
+        moduleDriverObjectName(selectedTableRow(m_moduleTable), &unavailableReason);
+        m_objectInfoStatusLabel->setText(
+            driverText(
+                "driver.object.status.module_no_driver_object",
+                QStringLiteral("状态：已选中模块 %1。%2输入框保持原样，可以手动输入对象名。"))
+            .arg(targetLabel.trimmed(), unavailableReason));
+        return;
+    }
+
+    // 按钮就在对象信息页上，不需要切页。
+    prefillObjectDriverName(driverObjectName, false);
 }
