@@ -8492,13 +8492,15 @@ void MainWindow::initMenus()
     sosCommand.sequence = false;
     shortcuts.define(sosCommand);
 
-    // Taskbar 入口：先打开介绍窗（示意图、形态选择、启动按钮），不再直接拉起进程。
-    QAction* const taskbarAction = m_toolsMenu->addAction(ks::i18n::sourceText(QStringLiteral("Taskbar")));
+    // 桌面状态条（Taskbar.exe）入口：先打开介绍窗（点图选形态、启动按钮），不直接拉起进程。
+    // 名称写用途而不是程序名，避免被当成 Windows 任务栏；图标与标题栏入口相同。
+    QAction* const taskbarAction = m_toolsMenu->addAction(
+        ks::ui::MakeThemeAccentIcon(QIcon(QStringLiteral(":/Icon/taskbar_entry.svg"))),
+        ks::i18n::sourceText(QStringLiteral("桌面状态条")));
     taskbarAction->setObjectName(QStringLiteral("ks_taskbar_launch_action"));
-    taskbarAction->setIcon(style()->standardIcon(QStyle::SP_ComputerIcon));
     taskbarAction->setIconVisibleInMenu(true);
-    taskbarAction->setToolTip(ks::i18n::sourceText(QStringLiteral("Taskbar 介绍、形态选择与启动")));
-    shortcuts.bindAction(QStringLiteral("app.taskbar"), QStringLiteral("打开 Taskbar"), QStringLiteral("application"), taskbarAction);
+    taskbarAction->setToolTip(ks::i18n::sourceText(QStringLiteral("在桌面上随时看时间、CPU 占用、网速和通知")));
+    shortcuts.bindAction(QStringLiteral("app.taskbar"), QStringLiteral("打开桌面状态条"), QStringLiteral("application"), taskbarAction);
     connect(taskbarAction, &QAction::triggered, this, [this]() {
         ks::taskbar_companion::showTaskbarIntro(this, ks::taskbar_companion::TaskbarIntroDialog::Page::Introduction);
     });
@@ -8629,16 +8631,19 @@ void MainWindow::initMenus()
             m_featureNavigator->searchEntryWidget(), QStringLiteral("筛选功能、页面或术语"));
     }
 
-    // ======== Taskbar ========
-    // 标题栏常驻入口：与其它顶级项同一形态的文字按钮，点开介绍窗（示意图、形态、启动与开机自启）。
+    // ======== 桌面状态条（Taskbar.exe） ========
+    // 标题栏常驻入口：点开介绍窗（点图选形态、启动与开机自启）。
+    // 图标画的是“屏幕顶端一条”，名称写用途：不悬停也能看出这是什么；悬停提示只补充能看到哪些信息。
     m_taskbarEntryButton = new QToolButton(titleActionContainer);
     m_taskbarEntryButton->setObjectName(QStringLiteral("ksTaskbarEntryButton"));
-    m_taskbarEntryButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_taskbarEntryButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_taskbarEntryButton->setAutoRaise(true);
     m_taskbarEntryButton->setFixedHeight(22);
     m_taskbarEntryButton->setFocusPolicy(Qt::NoFocus);
-    m_taskbarEntryButton->setText(ks::i18n::sourceText(QStringLiteral("Taskbar")));
-    m_taskbarEntryButton->setToolTip(ks::i18n::sourceText(QStringLiteral("Taskbar 介绍、形态选择与启动")));
+    m_taskbarEntryButton->setIconSize(KswordTheme::CompactIconSize());
+    ks::ui::SetThemeButtonIcon(m_taskbarEntryButton, QIcon(QStringLiteral(":/Icon/taskbar_entry.svg")));
+    m_taskbarEntryButton->setText(ks::i18n::sourceText(QStringLiteral("桌面状态条")));
+    m_taskbarEntryButton->setToolTip(ks::i18n::sourceText(QStringLiteral("在桌面上随时看时间、CPU 占用、网速和通知")));
     connect(m_taskbarEntryButton, &QToolButton::clicked, this, [this]() {
         ks::taskbar_companion::showTaskbarIntro(this, ks::taskbar_companion::TaskbarIntroDialog::Page::Introduction);
     });

@@ -858,6 +858,7 @@
     <ClCompile Include="TaskbarCompanion\AutostartLocationCheck.cpp" />
     <ClCompile Include="TaskbarCompanion\AutostartTaskRegistration.cpp" />
     <ClCompile Include="TaskbarCompanion\AutostartPanel.cpp" />
+    <ClCompile Include="TaskbarCompanion\LayoutModeTile.cpp" />
     <ClCompile Include="TaskbarCompanion\TaskbarCompanionLauncher.cpp" />
     <ClCompile Include="TaskbarCompanion\TaskbarIllustrationView.cpp" />
     <ClCompile Include="TaskbarCompanion\TaskbarIntroDialog.cpp" />
@@ -1214,6 +1215,7 @@
     <ClInclude Include="TaskbarCompanion\AutostartComSupport.h" />
     <ClInclude Include="TaskbarCompanion\AutostartTaskRegistration.h" />
     <ClInclude Include="TaskbarCompanion\TaskbarCompanionLauncher.h" />
+    <ClInclude Include="TaskbarCompanion\LayoutModeTile.h" />
     <ClInclude Include="TaskbarCompanion\TaskbarIllustrationView.h" />
     <ClInclude Include="..\..\shared\usermode\KswordMcpProtocol.h" />
     <ClInclude Include="UI\SegmentedControl.h" />

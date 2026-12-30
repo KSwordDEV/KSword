@@ -25,14 +25,6 @@ namespace ks::taskbar_companion
         setAttribute(Qt::WA_TransparentForMouseEvents, false);
     }
 
-    void TaskbarIllustrationView::setResourcePath(const QString& resourcePath)
-    {
-        // 换图后宽高比可能变化，通知布局重新计算高度。
-        m_renderer->load(resourcePath);
-        updateGeometry();
-        update();
-    }
-
     double TaskbarIllustrationView::aspectRatio() const
     {
         // 优先使用 viewBox，其次使用默认尺寸。

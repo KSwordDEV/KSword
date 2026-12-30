@@ -1,6 +1,7 @@
 #include "TaskbarIntroDialog.h"
 
 #include "AutostartPanel.h"
+#include "LayoutModeTile.h"
 #include "TaskbarIllustrationView.h"
 
 #include "../Framework.h"
@@ -8,9 +9,7 @@
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/SecondaryPageLayout.h"
-#include "../UI/SegmentedControl.h"
 #include "../UI/ThemeStatusRole.h"
-#include "../UI/ToolbarMetrics.h"
 #include "../UI/UI_All.h"
 
 #include <QAbstractButton>
@@ -20,9 +19,9 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
-#include <QList>
 #include <QPointer>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QShowEvent>
 #include <QTabWidget>
 #include <QTimer>
@@ -32,15 +31,15 @@ namespace ks::taskbar_companion
 {
     namespace
     {
-        // 介绍页大图、形态示意图与功能小图的最大绘制宽度（逻辑像素）。
+        // 介绍页大图的最大绘制宽度，以及形态磁贴、功能小图的固定宽度（逻辑像素）。
         constexpr int kHeroMaximumWidth = 1200;
-        constexpr int kModePreviewMaximumWidth = 420;
+        constexpr int kModeTileWidth = 280;
         constexpr int kFeatureTileWidth = 280;
         // 启动后两次重新读取运行状态的延迟：首次覆盖普通启动，第二次覆盖切换形态时的重启。
         constexpr int kFirstStateRefreshDelayMs = 1500;
         constexpr int kSecondStateRefreshDelayMs = 4000;
 
-        // modeDisplayName：形态的界面名称（分段按钮与底栏共用）。
+        // modeDisplayName：形态的界面名称（形态磁贴与底栏共用）。
         QString modeDisplayName(const LayoutMode mode)
         {
             switch (mode)
@@ -109,7 +108,7 @@ namespace ks::taskbar_companion
         // 二级工具窗：共享平面主题、页签导航、各页独立滚动、底栏固定。
         ks::ui::StyleSecondaryWindow(this);
         setObjectName(QStringLiteral("ks_taskbar_intro_dialog"));
-        setWindowTitle(ks::i18n::sourceText(QStringLiteral("Taskbar")));
+        setWindowTitle(ks::i18n::sourceText(QStringLiteral("桌面状态条（Taskbar）")));
         setModal(false);
         ks::ui::applyResponsiveWindowGeometry(this, parent, QSize(980, 760), QSize(560, 460));
 
@@ -121,7 +120,7 @@ namespace ks::taskbar_companion
         m_tabs = new QTabWidget(this);
         ks::ui::StyleSecondaryTabs(m_tabs);
         m_tabs->addTab(ks::ui::CreateSecondaryFormScroll(buildIntroductionPage(), m_tabs),
-            ks::i18n::sourceText(QStringLiteral("认识 Taskbar")));
+            ks::i18n::sourceText(QStringLiteral("介绍与启动")));
         QWidget* autostartContent = new QWidget();
         QVBoxLayout* autostartLayout = new QVBoxLayout(autostartContent);
         ks::ui::StyleSecondaryContentLayout(autostartLayout);
@@ -137,75 +136,34 @@ namespace ks::taskbar_companion
 
     QWidget* TaskbarIntroDialog::buildIntroductionPage()
     {
-        // 内容自上而下：一句话 → 长这样（大图+编号说明）→ 选一种形态 → 还会做这些。
+        // 内容自上而下：一句话 → 点图选一种形态 → 上面有什么（大图+编号说明）→ 还会做这些。
         QWidget* content = new QWidget();
         QVBoxLayout* contentLayout = new QVBoxLayout(content);
         ks::ui::StyleSecondaryContentLayout(contentLayout);
 
         QLabel* summaryLabel = new QLabel(ks::i18n::sourceText(QStringLiteral(
-            "Taskbar 是独立的屏幕顶部状态条：显示声音、时间、CPU 和网速，还会转发通知。")), content);
+            "在桌面上随时看时间、声音、CPU 占用和网速，通知也显示在这里。由独立程序 Taskbar 提供。")), content);
         summaryLabel->setWordWrap(true);
         contentLayout->addWidget(summaryLabel);
 
-        // 长这样：按源码绘制的横条示意图，下方编号与图中圆点对应。
-        QGroupBox* lookSection = new QGroupBox(ks::i18n::sourceText(QStringLiteral("长这样")), content);
-        ks::ui::StyleSecondarySection(lookSection);
-        QVBoxLayout* lookLayout = new QVBoxLayout(lookSection);
-        TaskbarIllustrationView* heroView = new TaskbarIllustrationView(
-            QStringLiteral(":/TaskbarIntro/bar.svg"), kHeroMaximumWidth, lookSection);
-        heroView->setAccessibleName(ks::i18n::sourceText(QStringLiteral("Taskbar 示意图")));
-        lookLayout->addWidget(heroView);
-        QWidget* legendHost = new QWidget(lookSection);
-        ks::ui::FlowLayout* legendLayout = new ks::ui::FlowLayout(legendHost, 0, 18, 4);
-        // legendTexts：与示意图中 1-7 号圆点一一对应的说明。
-        const QStringList legendTexts{
-            ks::i18n::sourceText(QStringLiteral("声音频谱和时钟")),
-            ks::i18n::sourceText(QStringLiteral("每个 CPU 核心的占用")),
-            ks::i18n::sourceText(QStringLiteral("上传和下载速度")),
-            ks::i18n::sourceText(QStringLiteral("锁屏、打开命令提示符")),
-            ks::i18n::sourceText(QStringLiteral("通知与形态设置")),
-            ks::i18n::sourceText(QStringLiteral("KSword 页面总览")),
-            ks::i18n::sourceText(QStringLiteral("退出 Taskbar"))
-        };
-        for (qsizetype index = 0; index < legendTexts.size(); ++index)
-        {
-            // 圆圈数字 ①-⑦ 与图中编号一致，文字部分随语言切换。
-            const QChar circledNumber(static_cast<char16_t>(0x2460 + index));
-            QLabel* legendLabel = new QLabel(QStringLiteral("%1 %2").arg(circledNumber).arg(legendTexts.at(index)), legendHost);
-            legendLayout->addWidget(legendLabel);
-        }
-        lookLayout->addWidget(legendHost);
-        contentLayout->addWidget(lookSection);
-
-        // 选一种形态：分段按钮三选一，下方示意图与说明随选择切换。
-        QGroupBox* modeSection = new QGroupBox(ks::i18n::sourceText(QStringLiteral("选一种形态")), content);
+        // 点图选一种形态：三张示意图并排，点图、名称或说明都能选中；窄窗时自动换行。
+        QGroupBox* modeSection = new QGroupBox(ks::i18n::sourceText(QStringLiteral("点图选一种形态")), content);
         ks::ui::StyleSecondarySection(modeSection);
         QVBoxLayout* modeLayout = new QVBoxLayout(modeSection);
-        QHBoxLayout* modeButtonRow = new QHBoxLayout();
-        modeButtonRow->setContentsMargins(0, 0, 0, 0);
-        modeButtonRow->setSpacing(0);
+        QWidget* modeTileHost = new QWidget(modeSection);
+        ks::ui::FlowLayout* modeTileLayout = new ks::ui::FlowLayout(modeTileHost, 0, 12, 12);
         m_modeGroup = new QButtonGroup(this);
         m_modeGroup->setExclusive(true);
-        QList<QAbstractButton*> modeButtons;
         for (const LayoutMode mode : { LayoutMode::Docked, LayoutMode::AutoHide, LayoutMode::Floating })
         {
-            QPushButton* modeButton = new QPushButton(modeDisplayName(mode), modeSection);
-            modeButton->setCheckable(true);
-            modeButton->setToolTip(modeCaption(mode));
-            m_modeGroup->addButton(modeButton, static_cast<int>(mode));
-            modeButtonRow->addWidget(modeButton);
-            modeButtons.append(modeButton);
+            // 按钮 id 即形态枚举值，方向键可在三个单选按钮之间移动。
+            LayoutModeTile* modeTile = new LayoutModeTile(
+                modePreviewPath(mode), modeDisplayName(mode), modeCaption(mode), kModeTileWidth, modeTileHost);
+            m_modeGroup->addButton(modeTile->radioButton(), static_cast<int>(mode));
+            modeTileLayout->addWidget(modeTile);
         }
-        modeButtonRow->addStretch(1);
-        ks::ui::NormalizeToolbarRow(modeButtonRow, 0);
-        ks::ui::InstallSegmentedButtons(modeButtonRow, modeButtons);
-        modeLayout->addLayout(modeButtonRow);
-        m_modePreview = new TaskbarIllustrationView(modePreviewPath(m_selectedMode), kModePreviewMaximumWidth, modeSection);
-        modeLayout->addWidget(m_modePreview, 0, Qt::AlignLeft);
-        m_modeCaption = new QLabel(modeSection);
-        m_modeCaption->setWordWrap(true);
-        modeLayout->addWidget(m_modeCaption);
-        QLabel* modeHintLabel = new QLabel(ks::i18n::sourceText(QStringLiteral("Taskbar 右侧的设置按钮里也能切换形态。")), modeSection);
+        modeLayout->addWidget(modeTileHost);
+        QLabel* modeHintLabel = new QLabel(ks::i18n::sourceText(QStringLiteral("启动后点状态条右侧的设置按钮，也能切换形态。")), modeSection);
         modeHintLabel->setWordWrap(true);
         ks::ui::ApplyStatusRole(modeHintLabel, ks::ui::StatusRole::Idle);
         modeLayout->addWidget(modeHintLabel);
@@ -217,6 +175,36 @@ namespace ks::taskbar_companion
                 selectLayoutMode(mode);
             }
         });
+
+        // 上面有什么：按源码绘制的横条示意图，下方编号与图中圆点对应。
+        QGroupBox* lookSection = new QGroupBox(ks::i18n::sourceText(QStringLiteral("上面有什么")), content);
+        ks::ui::StyleSecondarySection(lookSection);
+        QVBoxLayout* lookLayout = new QVBoxLayout(lookSection);
+        TaskbarIllustrationView* heroView = new TaskbarIllustrationView(
+            QStringLiteral(":/TaskbarIntro/bar.svg"), kHeroMaximumWidth, lookSection);
+        heroView->setAccessibleName(ks::i18n::sourceText(QStringLiteral("桌面状态条示意图")));
+        lookLayout->addWidget(heroView);
+        QWidget* legendHost = new QWidget(lookSection);
+        ks::ui::FlowLayout* legendLayout = new ks::ui::FlowLayout(legendHost, 0, 18, 4);
+        // legendTexts：与示意图中 1-7 号圆点一一对应的说明。
+        const QStringList legendTexts{
+            ks::i18n::sourceText(QStringLiteral("声音频谱和时钟")),
+            ks::i18n::sourceText(QStringLiteral("每个 CPU 核心的占用")),
+            ks::i18n::sourceText(QStringLiteral("上传和下载速度")),
+            ks::i18n::sourceText(QStringLiteral("锁屏、打开命令提示符")),
+            ks::i18n::sourceText(QStringLiteral("通知与形态设置")),
+            ks::i18n::sourceText(QStringLiteral("KSword 页面总览")),
+            ks::i18n::sourceText(QStringLiteral("退出状态条"))
+        };
+        for (qsizetype index = 0; index < legendTexts.size(); ++index)
+        {
+            // 圆圈数字 ①-⑦ 与图中编号一致，文字部分随语言切换。
+            const QChar circledNumber(static_cast<char16_t>(0x2460 + index));
+            QLabel* legendLabel = new QLabel(QStringLiteral("%1 %2").arg(circledNumber).arg(legendTexts.at(index)), legendHost);
+            legendLayout->addWidget(legendLabel);
+        }
+        lookLayout->addWidget(legendHost);
+        contentLayout->addWidget(lookSection);
 
         // 还会做这些：三张功能小图，窄窗时自动换行。
         QGroupBox* featureSection = new QGroupBox(ks::i18n::sourceText(QStringLiteral("还会做这些")), content);
@@ -247,7 +235,7 @@ namespace ks::taskbar_companion
         m_stateLabel = new QLabel(footer);
         m_stateLabel->setWordWrap(true);
         footerLayout->addWidget(m_stateLabel, 1);
-        m_launchButton = new QPushButton(ks::i18n::sourceText(QStringLiteral("启动 Taskbar")), footer);
+        m_launchButton = new QPushButton(ks::i18n::sourceText(QStringLiteral("启动状态条")), footer);
         m_launchButton->setIcon(QIcon(QStringLiteral(":/Icon/process_start.svg")));
         ks::ui::ApplyFlatButtonTheme(m_launchButton, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
         footerLayout->addWidget(m_launchButton);
@@ -290,26 +278,14 @@ namespace ks::taskbar_companion
 
     void TaskbarIntroDialog::selectLayoutMode(const LayoutMode mode)
     {
-        // 同步分段按钮、示意图和说明，然后刷新底栏按钮文字。
+        // 选中对应的形态磁贴（互斥组会取消另外两个），然后刷新底栏按钮文字。
         m_selectedMode = mode;
         if (m_modeGroup != nullptr)
         {
-            for (QAbstractButton* button : m_modeGroup->buttons())
+            if (QAbstractButton* const modeButton = m_modeGroup->button(static_cast<int>(mode)))
             {
-                const bool selected = m_modeGroup->id(button) == static_cast<int>(mode);
-                const QSignalBlocker blocker(button);
-                button->setChecked(selected);
-                ks::ui::SetSegmentedButtonSelected(button, selected);
+                modeButton->setChecked(true);
             }
-        }
-        if (m_modePreview != nullptr)
-        {
-            m_modePreview->setResourcePath(modePreviewPath(mode));
-            m_modePreview->setAccessibleName(modeCaption(mode));
-        }
-        if (m_modeCaption != nullptr)
-        {
-            m_modeCaption->setText(modeCaption(mode));
         }
         if (m_stateLabel != nullptr)
         {
@@ -339,8 +315,8 @@ namespace ks::taskbar_companion
 
         QString stateText;
         ks::ui::StatusRole stateRole = ks::ui::StatusRole::Idle;
-        QString buttonText = ks::i18n::sourceText(QStringLiteral("启动 Taskbar"));
-        QString buttonTip = ks::i18n::sourceText(QStringLiteral("按所选形态启动 Taskbar"));
+        QString buttonText = ks::i18n::sourceText(QStringLiteral("启动状态条"));
+        QString buttonTip = ks::i18n::sourceText(QStringLiteral("按所选形态启动状态条"));
         bool buttonEnabled = true;
         if (!executableExists)
         {
@@ -350,11 +326,11 @@ namespace ks::taskbar_companion
         }
         else if (!running)
         {
-            stateText = ks::i18n::sourceText(QStringLiteral("Taskbar 未运行。"));
+            stateText = ks::i18n::sourceText(QStringLiteral("状态条未运行。"));
         }
         else if (activeMode == m_selectedMode)
         {
-            stateText = ks::i18n::sourceText(QStringLiteral("Taskbar 正在运行（%1）。")).arg(modeDisplayName(activeMode));
+            stateText = ks::i18n::sourceText(QStringLiteral("状态条正在运行（%1）。")).arg(modeDisplayName(activeMode));
             stateRole = ks::ui::StatusRole::Success;
             buttonEnabled = false;
         }
@@ -365,15 +341,15 @@ namespace ks::taskbar_companion
                 "形态没有切换：Taskbar 无法写入所在目录里的 Taskbar.ini。请确认该目录可写，或以管理员身份运行 Taskbar。"));
             stateRole = ks::ui::StatusRole::Warning;
             buttonText = ks::i18n::sourceText(QStringLiteral("切换形态"));
-            buttonTip = ks::i18n::sourceText(QStringLiteral("按所选形态重启正在运行的 Taskbar"));
+            buttonTip = ks::i18n::sourceText(QStringLiteral("按所选形态重启正在运行的状态条"));
         }
         else
         {
-            stateText = ks::i18n::sourceText(QStringLiteral("Taskbar 正在运行（%1），点“切换形态”会按所选形态重启它。"))
+            stateText = ks::i18n::sourceText(QStringLiteral("状态条正在运行（%1），点“切换形态”会按所选形态重启它。"))
                 .arg(modeDisplayName(activeMode));
             stateRole = ks::ui::StatusRole::Info;
             buttonText = ks::i18n::sourceText(QStringLiteral("切换形态"));
-            buttonTip = ks::i18n::sourceText(QStringLiteral("按所选形态重启正在运行的 Taskbar"));
+            buttonTip = ks::i18n::sourceText(QStringLiteral("按所选形态重启正在运行的状态条"));
         }
         // 形态已经一致或 Taskbar 已退出时，之前的失败提示不再适用。
         if (!running || activeMode == m_selectedMode)
@@ -408,7 +384,7 @@ namespace ks::taskbar_companion
             ks::ui::ApplyStatusRole(m_stateLabel, ks::ui::StatusRole::Error);
             return;
         }
-        m_stateLabel->setText(ks::i18n::sourceText(QStringLiteral("正在启动 Taskbar…")));
+        m_stateLabel->setText(ks::i18n::sourceText(QStringLiteral("正在启动状态条…")));
         ks::ui::ApplyStatusRole(m_stateLabel, ks::ui::StatusRole::Info);
         m_launchButton->setEnabled(false);
         const QPointer<TaskbarIntroDialog> guard(this);
