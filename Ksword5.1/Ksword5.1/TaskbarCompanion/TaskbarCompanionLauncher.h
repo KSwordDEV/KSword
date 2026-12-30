@@ -40,12 +40,12 @@ namespace ks::taskbar_companion
         Started = 0,             // 已交给系统启动。
         ProgramMissing = 1,      // 主程序同目录没有 Taskbar.exe。
         StartFailed = 2,         // 系统没能启动进程。
-        NormalLaunchUnavailable = 3 // KSword 以管理员运行，且无法通过桌面外壳以普通权限启动。
+        NormalLaunchUnavailable = 3 // KSword 以管理员运行，且无法用桌面外壳进程的令牌以普通权限启动。
     };
 
     // launchTaskbar：以 `--layout <形态>` 启动 Taskbar.exe。
     // Taskbar 未运行时直接按该形态启动；已运行时新进程会通知旧实例按新形态重启后退出。
-    // KSword 以管理员运行时，Taskbar 一律通过桌面外壳（资源管理器）以普通权限启动，与在资源管理器里打开它相同：
+    // KSword 以管理员运行时，Taskbar 一律用桌面外壳进程（资源管理器）的令牌以普通权限启动，与在资源管理器里打开它相同：
     // 程序目录可能被普通权限进程改写，直接启动会把替换后的程序带到管理员权限。外壳不可用时返回
     // NormalLaunchUnavailable，不退回以管理员身份启动。
     LaunchResult launchTaskbar(LayoutMode mode);

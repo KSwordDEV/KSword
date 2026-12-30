@@ -62,10 +62,21 @@ namespace ks::autostart
         Unknown        // 检查本身失败或文件过多，按不安全处理。
     };
 
-    // elevatedLaunchAllowed：输入检查结果；只有 Protected 允许写入计划任务。
+    // elevatedLaunchAllowed：输入检查结果；只有 Protected 允许写入需要位置保护的自启方式。
     inline bool elevatedLaunchAllowed(const LocationSafety safety)
     {
         return safety == LocationSafety::Protected;
+    }
+
+    // methodRequiresProtectedLocation：输入程序与方式；该方式启动的程序会以管理员身份运行时返回 true，
+    // 这时程序所在位置必须只有管理员能改（见 LocationSafety）。
+    // - 计划任务：以最高权限运行；
+    // - KSword 主程序的 Run 键与启动文件夹：本身以普通权限启动，但 KSword 默认在启动时以 runas 重新运行自身，
+    //   用户点过登录时的 UAC 后，提权实例会先加载程序目录里的 Qt 等 DLL，早于任何检查代码。
+    // Taskbar 与 HUD 的 Run 键和启动文件夹方式以普通权限运行，不受此限制。
+    inline bool methodRequiresProtectedLocation(const Target target, const Method method)
+    {
+        return method == Method::ScheduledTask || target == Target::MainProgram;
     }
 
     // TargetStatus：一个程序在三种方式下的完整状态。
@@ -74,7 +85,7 @@ namespace ks::autostart
         Target target = Target::Taskbar;     // 查询的程序。
         QString executablePath;              // 本目录中该程序的完整路径。
         bool executableExists = false;       // 程序文件是否存在，不存在时不允许写入。
-        LocationSafety elevatedLaunchSafety = LocationSafety::Unknown; // 计划任务方式的位置检查结果。
+        LocationSafety elevatedLaunchSafety = LocationSafety::Unknown; // 位置检查结果，用于 methodRequiresProtectedLocation 为真的方式。
         QVector<MethodStatus> methods;       // 按 RunKey、StartupFolder、ScheduledTask 顺序排列。
     };
 

@@ -1,6 +1,5 @@
 #include "TaskbarCompanionLauncher.h"
 
-#include "AutostartComSupport.h"
 #include "../../../shared/usermode/KswordAutostart.h"
 #include "../../../shared/usermode/KswordPageNavigation.h"
 
@@ -13,19 +12,11 @@
 
 #include <string>
 
-// 包含顺序有要求：工程定义了 WIN32_LEAN_AND_MEAN，Windows.h 不会带进 shellapi.h；
-// shellapi.h 里的 ShellExecute 宏必须先于 ShlDisp.h 生效，IShellDispatch2::ShellExecute 的声明与调用才会一致展开。
 #include <Windows.h>
-#include <shellapi.h>
-#include <ShlObj.h>
-#include <ExDisp.h>
-#include <ShlDisp.h>
-#include <ShlGuid.h>
-#include <wrl/client.h>
+#include <userenv.h>
 
-#pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "oleaut32.lib")
-#pragma comment(lib, "uuid.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "userenv.lib")
 
 namespace ks::taskbar_companion
 {
@@ -81,85 +72,92 @@ namespace ks::taskbar_companion
             return queried == FALSE || elevation.TokenIsElevated != 0;
         }
 
-        // shellExecuteFromDesktop：请桌面所在的资源管理器进程代为启动程序。
-        // 新进程使用资源管理器的令牌（当前登录用户的普通权限）和它的环境，而不是 KSword 的管理员令牌。
-        // 依次取得：桌面窗口 → 顶层浏览器 → 当前视图 → 视图的自动化对象 → Shell.Application → ShellExecute。
-        // 任一步失败（例如资源管理器没有运行）返回 false。
-        bool shellExecuteFromDesktop(const QString& programPath, const QString& arguments, const QString& workingDirectory)
+        // ScopedHandle：持有一个内核对象句柄，离开作用域时关闭；value 为空表示没有句柄。
+        struct ScopedHandle
         {
-            using Microsoft::WRL::ComPtr;
-            ks::autostart::com_support::ScopedComApartment apartment;
+            HANDLE value = nullptr; // 持有的句柄。
 
-            ComPtr<IShellWindows> shellWindows;
-            if (FAILED(::CoCreateInstance(__uuidof(ShellWindows), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&shellWindows))))
+            ScopedHandle() = default;
+            ScopedHandle(const ScopedHandle&) = delete;
+            ScopedHandle& operator=(const ScopedHandle&) = delete;
+            ~ScopedHandle()
+            {
+                if (value != nullptr)
+                {
+                    ::CloseHandle(value);
+                }
+            }
+        };
+
+        // launchWithShellToken：用桌面外壳进程（通常是资源管理器）的令牌启动程序。
+        // 新进程是当前登录用户的普通权限，与在资源管理器里打开它相同，而不是 KSword 的管理员令牌。
+        // 不经过任何 COM 激活或注册表查找：取外壳窗口所属进程的令牌，复制为主令牌后交给 CreateProcessWithTokenW
+        // （它需要的 SeImpersonatePrivilege 是管理员令牌默认拥有的）；环境按这个令牌对应的用户重新生成。
+        // 输入程序完整路径、参数文本与工作目录；任一步失败（例如没有外壳窗口、二次登录服务被禁用）返回 false。
+        bool launchWithShellToken(const QString& programPath, const QString& arguments, const QString& workingDirectory)
+        {
+            // shellWindow / shellProcessId：当前桌面的外壳窗口及其所属进程。
+            const HWND shellWindow = ::GetShellWindow();
+            if (shellWindow == nullptr)
             {
                 return false;
             }
-            VARIANT desktopLocation;
-            ::VariantInit(&desktopLocation);
-            desktopLocation.vt = VT_I4;
-            desktopLocation.lVal = CSIDL_DESKTOP;
-            VARIANT emptyRoot;
-            ::VariantInit(&emptyRoot);
-            long desktopWindow = 0;
-            ComPtr<IDispatch> desktopDispatch;
-            const HRESULT findResult = shellWindows->FindWindowSW(&desktopLocation, &emptyRoot, SWC_DESKTOP,
-                &desktopWindow, SWFO_NEEDDISPATCH, &desktopDispatch);
-            if (findResult != S_OK || !desktopDispatch)
-            {
-                return false;
-            }
-
-            ComPtr<IServiceProvider> serviceProvider;
-            ComPtr<IShellBrowser> shellBrowser;
-            ComPtr<IShellView> shellView;
-            ComPtr<IDispatch> backgroundDispatch;
-            ComPtr<IShellFolderViewDual> folderView;
-            ComPtr<IDispatch> applicationDispatch;
-            ComPtr<IShellDispatch2> shellDispatch;
-            if (FAILED(desktopDispatch.As(&serviceProvider))
-                || FAILED(serviceProvider->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&shellBrowser)))
-                || FAILED(shellBrowser->QueryActiveShellView(&shellView))
-                || FAILED(shellView->GetItemObject(SVGIO_BACKGROUND, IID_PPV_ARGS(&backgroundDispatch)))
-                || FAILED(backgroundDispatch.As(&folderView))
-                || FAILED(folderView->get_Application(&applicationDispatch))
-                || !applicationDispatch
-                || FAILED(applicationDispatch.As(&shellDispatch)))
+            DWORD shellProcessId = 0;
+            ::GetWindowThreadProcessId(shellWindow, &shellProcessId);
+            if (shellProcessId == 0)
             {
                 return false;
             }
 
-            // 各字符串由 ScopedBstr 持有，VARIANT 只借用，不调用 VariantClear。
+            // shellProcess / shellToken / primaryToken：外壳进程、它的令牌，以及复制出的可用于创建进程的主令牌。
+            ScopedHandle shellProcess;
+            shellProcess.value = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shellProcessId);
+            if (shellProcess.value == nullptr)
+            {
+                return false;
+            }
+            ScopedHandle shellToken;
+            if (::OpenProcessToken(shellProcess.value, TOKEN_DUPLICATE, &shellToken.value) == FALSE)
+            {
+                return false;
+            }
+            ScopedHandle primaryToken;
+            const DWORD primaryAccess = TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE
+                | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+            if (::DuplicateTokenEx(shellToken.value, primaryAccess, nullptr, SecurityImpersonation,
+                TokenPrimary, &primaryToken.value) == FALSE)
+            {
+                return false;
+            }
+
+            // environmentBlock：按外壳令牌的用户生成的环境；生成失败时传空，由系统决定。
+            LPVOID environmentBlock = nullptr;
+            if (::CreateEnvironmentBlock(&environmentBlock, primaryToken.value, FALSE) == FALSE)
+            {
+                environmentBlock = nullptr;
+            }
+
+            // commandLine：CreateProcessWithTokenW 可能改写缓冲区，必须是可写字符串；程序路径加引号。
             const std::wstring programText = programPath.toStdWString();
-            const std::wstring argumentText = arguments.toStdWString();
+            std::wstring commandLine = L"\"" + programText + L"\" " + arguments.toStdWString();
             const std::wstring directoryText = workingDirectory.toStdWString();
-            const ks::autostart::com_support::ScopedBstr programBstr(programText.c_str());
-            const ks::autostart::com_support::ScopedBstr argumentBstr(argumentText.c_str());
-            const ks::autostart::com_support::ScopedBstr directoryBstr(directoryText.c_str());
-            const ks::autostart::com_support::ScopedBstr operationBstr(L"open");
-            if (programBstr.get() == nullptr || argumentBstr.get() == nullptr
-                || directoryBstr.get() == nullptr || operationBstr.get() == nullptr)
+            STARTUPINFOW startupInfo = {};
+            startupInfo.cb = static_cast<DWORD>(sizeof(startupInfo));
+            PROCESS_INFORMATION processInfo = {};
+            const BOOL created = ::CreateProcessWithTokenW(primaryToken.value, 0, programText.c_str(), &commandLine[0],
+                environmentBlock != nullptr ? CREATE_UNICODE_ENVIRONMENT : 0, environmentBlock,
+                directoryText.c_str(), &startupInfo, &processInfo);
+            if (environmentBlock != nullptr)
+            {
+                ::DestroyEnvironmentBlock(environmentBlock);
+            }
+            if (created == FALSE)
             {
                 return false;
             }
-            VARIANT argumentVariant;
-            ::VariantInit(&argumentVariant);
-            argumentVariant.vt = VT_BSTR;
-            argumentVariant.bstrVal = argumentBstr.get();
-            VARIANT directoryVariant;
-            ::VariantInit(&directoryVariant);
-            directoryVariant.vt = VT_BSTR;
-            directoryVariant.bstrVal = directoryBstr.get();
-            VARIANT operationVariant;
-            ::VariantInit(&operationVariant);
-            operationVariant.vt = VT_BSTR;
-            operationVariant.bstrVal = operationBstr.get();
-            VARIANT showVariant;
-            ::VariantInit(&showVariant);
-            showVariant.vt = VT_I4;
-            showVariant.lVal = SW_SHOWNORMAL;
-            return SUCCEEDED(shellDispatch->ShellExecute(programBstr.get(), argumentVariant, directoryVariant,
-                operationVariant, showVariant));
+            ::CloseHandle(processInfo.hThread);
+            ::CloseHandle(processInfo.hProcess);
+            return true;
         }
     }
 
@@ -239,11 +237,11 @@ namespace ks::taskbar_companion
         const QString workingDirectory = QDir::toNativeSeparators(QCoreApplication::applicationDirPath());
         const QString layoutName = QString::fromLatin1(layout::ModeName(mode));
 
-        // KSword 以管理员运行：交给桌面外壳以普通权限启动，失败也不退回管理员启动。
+        // KSword 以管理员运行：用桌面外壳进程的普通权限令牌启动，失败也不退回管理员启动。
         if (currentProcessIsElevated())
         {
             const QString arguments = QString::fromLatin1(layout::kLayoutArgument) + QLatin1Char(' ') + layoutName;
-            return shellExecuteFromDesktop(programPath, arguments, workingDirectory)
+            return launchWithShellToken(programPath, arguments, workingDirectory)
                 ? LaunchResult::Started
                 : LaunchResult::NormalLaunchUnavailable;
         }

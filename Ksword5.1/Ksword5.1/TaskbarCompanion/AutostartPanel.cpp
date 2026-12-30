@@ -508,13 +508,26 @@ namespace ks::taskbar_companion
             {
                 lines.append(ks::i18n::sourceText(QStringLiteral("指向：%1")).arg(status.targetPath));
             }
-            // 计划任务以管理员运行：程序位置普通权限也能改写时，写入被禁止，已有的任务建议撤销。
-            if (method == Method::ScheduledTask && m_status.executableExists
+            // 会以管理员运行的方式（计划任务，以及主程序的 Run 键与启动文件夹）：程序位置普通权限也能改写时，
+            // 写入被禁止，已有的项建议撤销。
+            if (ks::autostart::methodRequiresProtectedLocation(m_target, method) && m_status.executableExists
                 && !ks::autostart::elevatedLaunchAllowed(m_status.elevatedLaunchSafety))
             {
-                lines.append(status.state == EntryState::Missing
-                    ? unsafeLocationText(m_status.elevatedLaunchSafety)
-                    : ks::i18n::sourceText(QStringLiteral("现有计划任务有风险：程序所在目录普通权限也能改写，建议撤销。")));
+                if (status.state == EntryState::Missing)
+                {
+                    lines.append(unsafeLocationText(m_status.elevatedLaunchSafety));
+                    if (method != Method::ScheduledTask)
+                    {
+                        lines.append(ks::i18n::sourceText(QStringLiteral(
+                            "KSword 默认在启动时请求管理员权限，这种方式同样要求程序目录只有管理员能改。")));
+                    }
+                }
+                else
+                {
+                    lines.append(method == Method::ScheduledTask
+                        ? ks::i18n::sourceText(QStringLiteral("现有计划任务有风险：程序所在目录普通权限也能改写，建议撤销。"))
+                        : ks::i18n::sourceText(QStringLiteral("现有自启项有风险：程序所在目录普通权限也能改写，KSword 启动后会请求管理员权限，建议撤销。")));
+                }
             }
         }
         m_detailLabel->setText(lines.join(QLatin1Char('\n')));
@@ -531,8 +544,8 @@ namespace ks::taskbar_companion
         {
             state = m_status.methods.value(methodIndex(method)).state;
         }
-        // 计划任务方式还要求程序位置只有管理员能改，否则不允许写入。
-        const bool locationAllowed = !ready || method != Method::ScheduledTask
+        // 会以管理员运行的方式（计划任务，以及主程序的 Run 键与启动文件夹）还要求程序位置只有管理员能改，否则不允许写入。
+        const bool locationAllowed = !ready || !ks::autostart::methodRequiresProtectedLocation(m_target, method)
             || ks::autostart::elevatedLaunchAllowed(m_status.elevatedLaunchSafety);
         if (m_enableButton != nullptr)
         {

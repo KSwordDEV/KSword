@@ -430,7 +430,8 @@ namespace ks::autostart
 
             // 打开快捷方式读取目标路径；文件存在但读不出来时报读取失败。
             ComPtr<IShellLinkW> shellLink;
-            HRESULT result = ::CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shellLink));
+            // 只按 HKLM 登记的 System32 DLL 创建，不读当前用户的类注册（原因见 AutostartComSupport.h）。
+            HRESULT result = com_support::CreateMachineRegisteredObject(CLSID_ShellLink, IID_PPV_ARGS(&shellLink));
             ComPtr<IPersistFile> persistFile;
             if (SUCCEEDED(result))
             {
@@ -703,7 +704,8 @@ namespace ks::autostart
             }
             const ScopedComApartment comApartment;
             ComPtr<IShellLinkW> shellLink;
-            HRESULT result = ::CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&shellLink));
+            // 只按 HKLM 登记的 System32 DLL 创建，不读当前用户的类注册（原因见 AutostartComSupport.h）。
+            HRESULT result = com_support::CreateMachineRegisteredObject(CLSID_ShellLink, IID_PPV_ARGS(&shellLink));
             const std::wstring programText = wideText(programPath);
             const std::wstring workingDirectory = wideText(QDir::toNativeSeparators(QFileInfo(programPath).absolutePath()));
             if (SUCCEEDED(result))
@@ -875,6 +877,12 @@ namespace ks::autostart
         if (!QFileInfo(programPath).isFile())
         {
             return failedResult(ERROR_FILE_NOT_FOUND);
+        }
+        // 主程序的 Run 键与启动文件夹方式登录后会自动提权，写入前同样检查位置；计划任务在 enableScheduledTask 里检查。
+        if (method != Method::ScheduledTask && methodRequiresProtectedLocation(target, method)
+            && !elevatedLaunchAllowed(checkElevatedLaunchLocation(programPath)))
+        {
+            return unsafeLocationResult();
         }
         switch (method)
         {
