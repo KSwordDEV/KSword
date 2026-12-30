@@ -18,11 +18,19 @@ metadata:
 - 参数页：`UI/ParameterForm`（分区 + 每个字段一行释义）、`FlagMaskEditor`、`EnumValueCombo`、`NumericValueEdit`（`0x` 前缀为十六进制，否则按字段默认进制；掩码默认十六进制）。
 - 进度：`UI/InlineProgressStrip`（400 ms 后才出现，可带取消）、`AsyncOperationToken::reportProgress` + `AsyncOperation::setProgressCallback`（约 100 ms 合并一次）、`kProgress::kIndeterminateProgress`（不确定进度用滑块，别写假百分比）。
 
-**带筛选跳转协议**：`MainWindow::navigateToPageTarget(dockKey,pageId,filterId)` → 目录跳转后调用 Dock 的 `bool applyNavigationFilter(pageId, filterId)`（`PageNavigationCatalog.h` 用 `requires` 自动检测，不实现就只跳转）。已接：process/list（all/attention/unsigned/hidden）、startup（all/attention/untrusted/hidden/image_hijack）、driver/kernel_modules（all/attention/invalid_signature/suspicious_evidence）。新列表页接骨架照这三个 `*.Verdict.cpp` 抄。
+**带筛选跳转协议**：`MainWindow::navigateToPageTarget(dockKey,pageId,filterId)` → 目录跳转后调用 Dock 的 `bool applyNavigationFilter(pageId, filterId)`（`PageNavigationCatalog.h` 用 `requires` 自动检测，不实现就只跳转）；从首页跳转会清空目标页搜索词。已接：
+- process/list：all/attention/unsigned/untrusted/hidden（需关注不含无签名）；process/deep_detection：attention（会跑一次快速视图比对）。
+- startup：all/attention/untrusted/hidden/image_hijack。
+- driver/kernel_modules：all/attention/invalid_signature/suspicious_evidence/unverifiable。
+- monitor/ark-risk：all/attention/cross_view/hooks/callbacks/driver_integrity/memory（2026-12-30 第 2 轮）。默认“需关注”=老“仅高风险”（评分≥50）同一批行。
+新列表页接骨架照这几个 `*.Verdict.cpp` 抄。“隐藏”作名词时用语境词条 `verdict.hidden`（源串“隐藏”英文是动词 Hide）。
+
+**风险中心与首页共用一份快照**（第 2 轮）：评分/判定/分组/筛选/合并规则在 `shared/evidence/ArkRiskScore`（测试 `KswordARKLightTests/ArkRiskScoreTests.cpp`）；快照仓在 `MonitorDock/MonitorDock.ArkRiskSnapshot.cpp`（泄漏单例，按发布序号取最新，取消的一轮只覆盖采到的分组）；页面骨架在 `MonitorDock.ArkRiskVerdict.cpp`。首页无驱动时发布 `driverUnavailable` 空快照，不触发全局 R0 弹框。阈值只在 ArkRiskScore.h（高危 70、可疑 50），别在页面里再写 50/70。三个新补的风险位（类映像内存、私有可执行、PID 字段不一致）只给“提示”、0 分，等用户实测读数再决定是否计入需关注。
+ASR 规则名统一用 `MiscDock/ApplicationControlAsrCatalog.h` 的微软官方名（19 个 GUID）。
 
 **约束（用户明确要求）**：不挪 Dock/页签、首页不拆内页签；“实验室”只在目录和搜索里成组；杂项只改了默认选中页（→扫描器）。见 [[ksword-ui-architecture]]。
 
 **Why:** 老用户肌肉记忆优先；新用户靠常驻目录和首次引导上手，引导不能变成常驻“牛皮藓”。
 **How to apply:** 新增页要进目录就改 `UI/FeatureCatalog.cpp` 精选表并写 summary；新列表页的判定筛选沿用上面的 id 命名并实现 `applyNavigationFilter`；新的耗时操作用 InlineProgressStrip，能安全停的才给取消。
 
-**未做（后续）**：首页网络类、阶段 4 演示快照、列表页引导的单独重放入口。编译只靠 CI 验证，GUI 未实机验收（用户自测）。
+**未做（后续）**：第 3 轮——进程判定列（放监视/详细/安全预设、紧跟名称）与进程、启动项页内详情；第 4 轮——其余约 55 页逐页接骨架（先给 `integrity::Tier`/ResultColors 做 VerdictLevel 适配）。另有首页网络类、阶段 4 演示快照、列表页引导单独重放入口。编译只靠 CI 验证，GUI 未实机验收（用户自测）。
