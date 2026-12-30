@@ -14,6 +14,7 @@
 #endif
 #include <Windows.h>
 
+#include <cstdlib>
 #include <cwchar>
 #include <cwctype>
 #include <string>
@@ -46,6 +47,42 @@ namespace ks
                     character = static_cast<wchar_t>(std::towupper(character));
                 }
                 return upper;
+            }
+
+            // NarrowText：按当前 ANSI 代码页把宽字符串转为窄字符串，供 CRT 窄字符环境接口使用。
+            inline std::string NarrowText(const std::wstring& text)
+            {
+                if (text.empty())
+                {
+                    return std::string();
+                }
+                const int needed = ::WideCharToMultiByte(CP_ACP, 0, text.c_str(), static_cast<int>(text.size()),
+                    nullptr, 0, nullptr, nullptr);
+                if (needed <= 0)
+                {
+                    return std::string();
+                }
+                std::string narrow(static_cast<std::size_t>(needed), '\0');
+                ::WideCharToMultiByte(CP_ACP, 0, text.c_str(), static_cast<int>(text.size()),
+                    &narrow[0], needed, nullptr, nullptr);
+                return narrow;
+            }
+
+            // UpdateEnvironmentVariable：输入变量名与新值（value 为空指针表示删除），同时更新三份环境：
+            // MSVC CRT 在启动时复制的窄字符与宽字符副本（Qt 用 getenv_s/_wgetenv_s 读取它们），
+            // 以及 Win32 进程环境块（GetEnvironmentVariableW 与子进程读取它）。
+            // 先写窄字符、再写宽字符、最后写 Win32：后写的精确宽字符值覆盖代码页转换可能造成的损失。
+            inline void UpdateEnvironmentVariable(const std::wstring& name, const std::wstring* value)
+            {
+                const std::string narrowName = NarrowText(name);
+                if (!narrowName.empty())
+                {
+                    const std::string narrowValue = value != nullptr ? NarrowText(*value) : std::string();
+                    // CRT 约定：值为空字符串表示删除该变量。
+                    ::_putenv_s(narrowName.c_str(), narrowValue.c_str());
+                }
+                ::_wputenv_s(name.c_str(), value != nullptr ? value->c_str() : L"");
+                ::SetEnvironmentVariableW(name.c_str(), value != nullptr ? value->c_str() : nullptr);
             }
 
             // TrustedWindowsDirectory：由系统接口取得 Windows 目录，不读取可被用户改写的 SystemRoot 变量。
@@ -156,21 +193,22 @@ namespace ks
                 }
                 ::FreeEnvironmentStringsW(environmentBlock);
             }
+            // 删除时 CRT 副本与 Win32 环境块一起更新，Qt 的 qgetenv/qEnvironmentVariable 也就读不到这些值。
             for (const std::wstring& name : namesToRemove)
             {
-                ::SetEnvironmentVariableW(name.c_str(), nullptr);
+                detail::UpdateEnvironmentVariable(name, nullptr);
             }
 
             // 2) 系统目录相关变量恢复为系统接口给出的真实值，子进程的命令解释器固定为 System32\cmd.exe。
             const std::wstring windowsDirectory = detail::TrustedWindowsDirectory();
-            ::SetEnvironmentVariableW(L"SystemRoot", windowsDirectory.c_str());
-            ::SetEnvironmentVariableW(L"windir", windowsDirectory.c_str());
+            detail::UpdateEnvironmentVariable(L"SystemRoot", &windowsDirectory);
+            detail::UpdateEnvironmentVariable(L"windir", &windowsDirectory);
             const std::wstring commandInterpreter = windowsDirectory + L"\\System32\\cmd.exe";
-            ::SetEnvironmentVariableW(L"ComSpec", commandInterpreter.c_str());
+            detail::UpdateEnvironmentVariable(L"ComSpec", &commandInterpreter);
 
             // 3) PATH 只保留机器级条目，去掉用户 PATH 里可能可写的目录。
             const std::wstring machinePath = detail::MachinePath(windowsDirectory);
-            ::SetEnvironmentVariableW(L"PATH", machinePath.c_str());
+            detail::UpdateEnvironmentVariable(L"PATH", &machinePath);
 
             // 4) DLL 搜索顺序中去掉当前工作目录。
             ::SetDllDirectoryW(L"");
