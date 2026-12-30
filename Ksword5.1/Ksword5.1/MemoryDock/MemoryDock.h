@@ -114,11 +114,6 @@ public:
     // - 调用方式：MainWindow::focusMemoryDockByPid 调用。
     void focusProcessForOperations(std::uint32_t pid, bool showMessage = false, ks::ui::LeaveCompletion completion = {});
 
-    // focusProcessForSearch：
-    // - 作用：附加指定 PID 后切换到“内存搜索”页；
-    // - 供进程详情的独立“内存扫描”Tab 复用完整搜索能力。
-    void focusProcessForSearch(std::uint32_t pid, bool showMessage = false);
-
     // ProcessMemoryDestination：模块跨页操作的落点，复用工作台、区域表和搜索参数页。
     enum class ProcessMemoryDestination { Workbench, Regions, Search };
     // openProcessMemoryRange：按 PID/创建时间核验后附加同一进程实例并定位地址。

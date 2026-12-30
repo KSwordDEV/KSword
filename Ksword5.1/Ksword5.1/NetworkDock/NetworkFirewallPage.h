@@ -83,6 +83,19 @@ public:
         const QString& localEndpointText,
         std::uint32_t observedProcessId = 0);
 
+    // addTcpConnectionBlockRuleFromEvidence：
+    // - 作用：把审计页 TCP 行预填为阻断规则，只打开规则编辑框，用户确认后才写入系统；
+    // - 调用方式：NetworkDock 在 TCP 行右键“预填阻断规则”时调用；
+    // - 入参 localEndpointText / remoteEndpointText：弹菜单前冻结的本地、远端端点文本；
+    // - 入参 inbound：按连接状态推断的方向；true（LISTEN）按本地端口预填入站，false 按远端地址和端口预填出站；
+    // - 入参 observedProcessId：来源行 PID，只写进规则说明，不作为程序条件；
+    // - 返回：无。
+    void addTcpConnectionBlockRuleFromEvidence(
+        const QString& localEndpointText,
+        const QString& remoteEndpointText,
+        bool inbound,
+        std::uint32_t observedProcessId = 0);
+
     // FirewallEventEntry：
     // - 作用：保存一次 WFP net event 的展示字段；
     // - 处理逻辑：WFP 线程填充，UI 线程插入表格；

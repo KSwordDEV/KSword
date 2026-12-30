@@ -52,6 +52,12 @@ namespace ks::ui
         //   其它情况（空、多个 PID、同名进程不止一个、无法识别）返回 0，由调用页提示用户；
         // - 返回：PID，0 表示无法确定。
         std::uint32_t resolvedSinglePid() const;
+        // chosenCandidateName / chosenCandidateImagePath：
+        // - 作用：输入框文字正好是某个候选行时，返回该行的进程文件名 / 映像完整路径；
+        // - 用途：按“映像名”或“路径”匹配的页面，可以直接填名称或路径，不必只填 PID；
+        // - 返回：没有选中候选（用户改过文字或只输入了数字）时返回空字符串；路径查询失败的候选路径也为空。
+        QString chosenCandidateName() const;
+        QString chosenCandidateImagePath() const;
         // setPidText：
         // - 作用：预填一个 PID；候选已载入且包含该 PID 时选中那一行，否则只把数字写进输入框；
         // - 入参 pid：要预填的 PID；0 表示清空输入；

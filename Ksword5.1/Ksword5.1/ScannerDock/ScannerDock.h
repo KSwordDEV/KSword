@@ -90,6 +90,25 @@ private:
     void beginScan();
     void beginPatch();
 
+    // analysisOffsetFillBlockedReason 作用：
+    // - 判断安全编辑页的“填入分析页当前偏移”此刻能否使用；
+    // - 可用条件：没有正在写入；可视化分析页正显示最新扫描结果且有字节；
+    //   分析页显示的文件就是路径栏里要写入的文件；
+    // 调用方式：refreshAnalysisOffsetFillButton 刷新按钮、fillOffsetFromAnalysis 点击时各调用一次。
+    // 入参 offsetOut：可用时写入分析页当前文件偏移；不需要时可传 nullptr。
+    // 返回：空字符串=可以填入；否则为按钮灰显时提示给用户的原因。
+    QString analysisOffsetFillBlockedReason(std::uint64_t* offsetOut) const;
+
+    // refreshAnalysisOffsetFillButton 作用：按当前状态更新“填入分析页当前偏移”按钮的可用性和悬停提示。
+    // 调用方式：切换页签、路径变化、扫描/写入开始结束、语言切换、页面显示时调用；无入参、无返回值。
+    void refreshAnalysisOffsetFillButton();
+
+    // fillOffsetFromAnalysis 作用：
+    // - 把可视化分析页的当前文件偏移按偏移框的写法（0x 十六进制）填进偏移框；
+    // - 只改偏移框文字，不读取、不写入文件，也不改替换字节和风险确认勾选；
+    // 调用方式：用户点击“填入分析页当前偏移”按钮时调用；无入参、无返回值。
+    void fillOffsetFromAnalysis();
+
     // finishScan/finishPatch 作用：仅接收当前 generation 的后台结果并更新 UI。
     // generation：任务代次；scannedPath/patchedPath：任务实际使用的目标路径。
     void finishScan(
@@ -171,6 +190,7 @@ private:
 
     QLabel* m_offsetLabel = nullptr; // m_offsetLabel：文件偏移字段标题。
     QLineEdit* m_offsetEdit = nullptr; // m_offsetEdit：十进制/十六进制文件偏移。
+    QPushButton* m_fillAnalysisOffsetButton = nullptr; // m_fillAnalysisOffsetButton：把分析页当前偏移填进偏移框的图标按钮。
     QLabel* m_replacementLabel = nullptr; // m_replacementLabel：替换字节字段标题。
     QLineEdit* m_replacementEdit = nullptr; // m_replacementEdit：十六进制替换内容。
     QCheckBox* m_backupCheckBox = nullptr; // m_backupCheckBox：是否保留时间戳备份。

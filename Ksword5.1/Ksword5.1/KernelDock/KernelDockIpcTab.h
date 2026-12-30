@@ -24,6 +24,12 @@ class QHBoxLayout;
 class QTableWidget;
 class QTabWidget;
 
+namespace ks::ui
+{
+    // ProcessSelector：共享“选择进程”控件（候选下拉 + 刷新），ALPC 查询的 PID 输入改用它。
+    class ProcessSelector;
+}
+
 class KernelDockIpcTab final : public QWidget
 {
 public:
@@ -52,7 +58,7 @@ private:
 
     QWidget* m_alpcPage = nullptr;
     QHBoxLayout* m_alpcToolbarLayout = nullptr;
-    QLineEdit* m_alpcProcessIdEdit = nullptr;
+    ks::ui::ProcessSelector* m_alpcProcessSelector = nullptr; // m_alpcProcessSelector：ALPC 查询的目标进程，可从候选中选，也可直接输入 PID。
     QLineEdit* m_alpcHandleEdit = nullptr;
     QPushButton* m_alpcRefreshButton = nullptr;
     QLabel* m_alpcStatusLabel = nullptr;

@@ -22,12 +22,14 @@
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/TableInteractionSupport.h"
+#include "../UI/ProcessSelector.h" // 进程选择器：ALPC 查询的 PID 输入用它代替手输。
 #include "../theme.h"
 
 #include <QAbstractItemView>
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -299,10 +301,14 @@ void KernelDockIpcTab::initializeConnections()
             refreshAlpcQuery();
         });
     }
-    if (m_alpcProcessIdEdit != nullptr)
+    if (m_alpcProcessSelector != nullptr && m_alpcProcessSelector->comboBox() != nullptr)
     {
-        connect(m_alpcProcessIdEdit, &QLineEdit::textChanged, this, [this]() {
-            m_alpcProcessId = m_alpcProcessIdEdit->text().trimmed().toUInt();
+        // 目标进程文字变化：
+        // - 输入：选择器输入框的文字变化（选中候选、手输 PID、清空都会触发）；
+        // - 处理：按选择器规则解析成单个 PID，解析不出时记 0，与原 PID 输入框的解析结果一致；
+        // - 返回：无，只更新缓存，不触发查询。
+        connect(m_alpcProcessSelector->comboBox(), &QComboBox::editTextChanged, this, [this]() {
+            m_alpcProcessId = m_alpcProcessSelector->resolvedSinglePid();
         });
     }
     if (m_alpcHandleEdit != nullptr)
@@ -339,24 +345,31 @@ void KernelDockIpcTab::initializeAlpcPage()
     m_alpcRefreshButton->setToolTip(kernelText("kernel.ipc.toolbar.refresh.tooltip", QStringLiteral("刷新 ALPC 端口查询")));
     m_alpcRefreshButton->setStyleSheet(blueButtonStyle());
 
-    m_alpcProcessIdEdit = new QLineEdit(m_alpcPage);
-    m_alpcProcessIdEdit->setPlaceholderText(QStringLiteral("PID"));
-    m_alpcProcessIdEdit->setClearButtonEnabled(true);
-    m_alpcProcessIdEdit->setStyleSheet(blueInputStyle());
+    // 目标进程：共享进程选择器，候选为“进程名  [PID n]  映像路径”，首次显示时后台载入；
+    // 也可以直接输入 PID。选择器自带候选刷新按钮和下拉框主题，这里不再另配输入框样式。
+    m_alpcProcessSelector = new ks::ui::ProcessSelector(m_alpcPage);
+    if (QComboBox* const processCombo = m_alpcProcessSelector->comboBox())
+    {
+        // 占位提示沿用其它页面同款文案，说明既可以选候选，也可以手输 PID。
+        if (processCombo->lineEdit() != nullptr)
+        {
+            processCombo->lineEdit()->setPlaceholderText(ks::i18n::sourceText(QStringLiteral("选择进程或输入 PID")));
+        }
+    }
 
     m_alpcHandleEdit = new QLineEdit(m_alpcPage);
     m_alpcHandleEdit->setPlaceholderText(kernelText("kernel.ipc.toolbar.handle.placeholder", QStringLiteral("句柄值（十六进制）")));
     m_alpcHandleEdit->setClearButtonEnabled(true);
     m_alpcHandleEdit->setStyleSheet(blueInputStyle());
     // 原局部透明输入规则由字段自身的主题绑定接管，PID与句柄值仍各自解析。
-    ks::ui::StyleStandaloneInput(m_alpcProcessIdEdit);
     ks::ui::StyleStandaloneInput(m_alpcHandleEdit);
 
     m_alpcStatusLabel = new QLabel(kernelText("kernel.ipc.status.waiting", QStringLiteral("状态：等待查询")), m_alpcPage);
     m_alpcStatusLabel->setStyleSheet(statusLabelStyle(KswordTheme::TextSecondaryHex()));
 
+    // 工具行：查询刷新 → 目标进程 → 句柄值 → 状态；候选文字较长，选择器与句柄值平分剩余宽度。
     m_alpcToolbarLayout->addWidget(m_alpcRefreshButton, 0);
-    m_alpcToolbarLayout->addWidget(m_alpcProcessIdEdit, 0);
+    m_alpcToolbarLayout->addWidget(m_alpcProcessSelector, 1);
     m_alpcToolbarLayout->addWidget(m_alpcHandleEdit, 1);
     m_alpcToolbarLayout->addWidget(m_alpcStatusLabel, 0);
     ks::ui::NormalizeToolbarRow(m_alpcToolbarLayout);
@@ -503,7 +516,9 @@ void KernelDockIpcTab::refreshAlpcQuery()
     m_alpcStatusLabel->setText(kernelText("kernel.ipc.status.querying", QStringLiteral("状态：查询中...")));
     m_alpcStatusLabel->setStyleSheet(statusLabelStyle(KswordTheme::PrimaryBlueHex));
 
-    const std::uint32_t pid = m_alpcProcessIdEdit != nullptr ? m_alpcProcessIdEdit->text().trimmed().toUInt() : 0U;
+    // pid：本次查询的目标 PID，在发起请求时从选择器冻结；选中候选、纯数字或唯一同名进程都能解析，
+    // 解析不出时为 0，沿用下面“只查全局摘要”的原提示路径。
+    const std::uint32_t pid = m_alpcProcessSelector != nullptr ? m_alpcProcessSelector->resolvedSinglePid() : 0U;
     const QString handleText = m_alpcHandleEdit != nullptr ? m_alpcHandleEdit->text().trimmed() : QString();
     bool ok = false;
     const std::uint64_t handleValue = handleText.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive)
@@ -745,9 +760,18 @@ void KernelDockIpcTab::applyAlpcQueryResult()
             ? kernelText("kernel.ipc.alpc.diagnostic.not_requested", QStringLiteral("ALPC 未请求"))
             : kernelText("kernel.ipc.alpc.diagnostic.query_failed", QStringLiteral("ALPC 查询失败")));
         setDiagnosticItem(AlpcColumn::Relation, QStringLiteral("Diagnostic"));
-        setDiagnosticItem(AlpcColumn::OwnerProcessId, m_alpcProcessIdEdit != nullptr
-            ? safeText(m_alpcProcessIdEdit->text().trimmed(), kernelText("kernel.ipc.alpc.placeholder.pid", QStringLiteral("<未输入>")))
-            : kernelText("kernel.ipc.alpc.placeholder.unknown", QStringLiteral("<未知>")));
+        // ownerProcessIdText：诊断行“Owner PID”列文字。
+        // 选择器能解析出 PID 时只写数字（候选行文字含进程名和路径，放进 PID 列太长）；
+        // 解析不出时照原样显示输入文字，空输入显示“<未输入>”，控件不存在时显示“<未知>”。
+        QString ownerProcessIdText = kernelText("kernel.ipc.alpc.placeholder.unknown", QStringLiteral("<未知>"));
+        if (m_alpcProcessSelector != nullptr)
+        {
+            const std::uint32_t resolvedProcessId = m_alpcProcessSelector->resolvedSinglePid(); // resolvedProcessId：选择器当前能解析出的 PID，0 表示解析不出。
+            ownerProcessIdText = resolvedProcessId != 0U
+                ? QString::number(resolvedProcessId)
+                : safeText(m_alpcProcessSelector->inputText(), kernelText("kernel.ipc.alpc.placeholder.pid", QStringLiteral("<未输入>")));
+        }
+        setDiagnosticItem(AlpcColumn::OwnerProcessId, ownerProcessIdText);
         setDiagnosticItem(AlpcColumn::Flags, QStringLiteral("-"));
         setDiagnosticItem(AlpcColumn::State, QStringLiteral("-"));
         setDiagnosticItem(AlpcColumn::SequenceNo, QStringLiteral("-"));

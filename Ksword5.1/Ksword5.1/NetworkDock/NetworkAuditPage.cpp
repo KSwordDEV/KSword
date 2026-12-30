@@ -433,6 +433,44 @@ namespace
         return static_cast<quint16>(portValue);
     }
 
+    // endpointAddressText 作用：
+    // - 从 TCP 表“本地端点/远端端点”文本中取出地址部分；
+    // - 支持 1.2.3.4:80、:::80 与 [::1]:80 三种写法，去掉 IPv6 外层方括号；
+    // - 入参 endpointText：右键时冻结的端点文本；
+    // - 返回：地址文本；文本里没有“地址:端口”结构时返回空串。
+    QString endpointAddressText(const QString& endpointText)
+    {
+        // trimmedText：去掉首尾空白后的端点文本。
+        const QString trimmedText = endpointText.trimmed();
+        // colonIndex：最后一个冒号的位置，它之前都是地址。
+        const qsizetype colonIndex = trimmedText.lastIndexOf(QLatin1Char(':'));
+        if (colonIndex <= 0)
+        {
+            return QString();
+        }
+        // addressText：冒号前的地址部分，IPv6 方括号写法需要去掉外层括号。
+        QString addressText = trimmedText.left(colonIndex).trimmed();
+        if (addressText.startsWith(QLatin1Char('[')) && addressText.endsWith(QLatin1Char(']')))
+        {
+            addressText = addressText.mid(1, addressText.size() - 2);
+        }
+        return addressText;
+    }
+
+    // isWildcardEndpointAddress 作用：
+    // - 判断地址是否为“任意地址”占位（0.0.0.0、::、* 或空）；
+    // - 入参 addressText：endpointAddressText 取出的地址；
+    // - 返回：true 表示没有具体地址，不能用于预填远端阻断条件。
+    bool isWildcardEndpointAddress(const QString& addressText)
+    {
+        // normalizedText：去掉空白后的地址，用于与占位写法比较。
+        const QString normalizedText = addressText.trimmed();
+        return normalizedText.isEmpty()
+            || normalizedText == QStringLiteral("0.0.0.0")
+            || normalizedText == QStringLiteral("::")
+            || normalizedText == QStringLiteral("*");
+    }
+
     // joinCompactLines 作用：
     // - 把若干短文本合并成单行摘要；
     // - 适合用于 cross-view 和 summary 页。
@@ -1040,6 +1078,12 @@ void NetworkAuditPage::setOpenProcessDetailHandler(ProcessActionHandler handler)
 void NetworkAuditPage::setUdpEndpointBlockRuleHandler(UdpEndpointBlockRuleHandler handler)
 {
     m_udpEndpointBlockRuleHandler = std::move(handler);
+}
+
+void NetworkAuditPage::setTcpConnectionBlockRuleHandler(TcpConnectionBlockRuleHandler handler)
+{
+    // 只保存回调；TCP 菜单每次弹出时按是否为空决定显示“预填阻断规则”。
+    m_tcpConnectionBlockRuleHandler = std::move(handler);
 }
 
 void NetworkAuditPage::setPortDiagnosisHandler(PortDiagnosisHandler handler)
@@ -3555,6 +3599,54 @@ void NetworkAuditPage::showCrossViewContextMenu(
         QStringLiteral("预填 UDP 阻断规则"));
     addUdpBlockRuleAction->setVisible(tableWidget == m_udpTable);
     addUdpBlockRuleAction->setEnabled(canPrefillUdpBlockRule);
+
+    // ---- 预填 TCP 阻断规则：方向按连接状态推断，只打开规则编辑框，用户确认后才保存 ----
+    // isTcpRow：本次菜单来自 TCP 表的有效行。
+    const bool isTcpRow = tableWidget == m_tcpTable && validRow;
+    // tcpRemoteEndpointText / tcpStateText：弹菜单前从本行冻结的远端端点与连接状态。
+    const QString tcpRemoteEndpointText = isTcpRow
+        ? tableWidget->model()->index(selectedRow, 3).data().toString().trimmed()
+        : QString();
+    const QString tcpStateText = isTcpRow
+        ? tableWidget->model()->index(selectedRow, 4).data().toString().trimmed()
+        : QString();
+    // tcpBlockInbound：LISTEN 视为入站（按本地端口），其它状态视为出站（按远端地址和端口）。
+    const bool tcpBlockInbound =
+        tcpStateText.compare(QStringLiteral("LISTEN"), Qt::CaseInsensitive) == 0;
+    // tcpBlockLocalPort / tcpBlockRemotePort / tcpBlockRemoteAddress：判断本行能否预填的端点要素。
+    const quint16 tcpBlockLocalPort = isTcpRow ? endpointLocalPort(localEndpointText) : quint16(0);
+    const quint16 tcpBlockRemotePort = isTcpRow ? endpointLocalPort(tcpRemoteEndpointText) : quint16(0);
+    const QString tcpBlockRemoteAddress = endpointAddressText(tcpRemoteEndpointText);
+    // canPrefillTcpBlockRule：入站需要本地端口；出站需要具体的远端地址和端口。
+    const bool canPrefillTcpBlockRule =
+        isTcpRow &&
+        static_cast<bool>(m_tcpConnectionBlockRuleHandler) &&
+        (tcpBlockInbound
+            ? tcpBlockLocalPort != 0U
+            : (tcpBlockRemotePort != 0U && !isWildcardEndpointAddress(tcpBlockRemoteAddress)));
+    QAction* addTcpBlockRuleAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/process_terminate.svg")),
+        ks::i18n::sourceText(QStringLiteral("预填阻断规则")));
+    // 进程详情等未注入回调的宿主不显示该项。
+    addTcpBlockRuleAction->setVisible(
+        tableWidget == m_tcpTable && static_cast<bool>(m_tcpConnectionBlockRuleHandler));
+    addTcpBlockRuleAction->setEnabled(canPrefillTcpBlockRule);
+    if (canPrefillTcpBlockRule)
+    {
+        // 悬停提示写明推断出的方向和阻断对象，并提醒用户在编辑框里确认方向。
+        addTcpBlockRuleAction->setToolTip(tcpBlockInbound
+            ? ks::i18n::sourceText(QStringLiteral("预填入站规则，阻断本地端口 %1。方向是按连接状态推断的，请在编辑框里确认"))
+                .arg(tcpBlockLocalPort)
+            : ks::i18n::sourceText(QStringLiteral("预填出站规则，阻断远端 %1。方向是按连接状态推断的，请在编辑框里确认"))
+                .arg(tcpRemoteEndpointText));
+    }
+    else
+    {
+        // 不可用时说明缺少哪一项，方向判断与可用时一致。
+        addTcpBlockRuleAction->setToolTip(tcpBlockInbound
+            ? ks::i18n::sourceText(QStringLiteral("此行没有可用的本地端口"))
+            : ks::i18n::sourceText(QStringLiteral("此行没有可用的远端地址和端口")));
+    }
     const bool isTcpTable = tableWidget == m_tcpTable;
 
     // ---- 诊断此端口：切到端口诊断页，只预填本地端口和协议，由用户点“诊断”执行 ----
@@ -3628,6 +3720,15 @@ void NetworkAuditPage::showCrossViewContextMenu(
     else if (selectedAction == addUdpBlockRuleAction && canPrefillUdpBlockRule)
     {
         m_udpEndpointBlockRuleHandler(selectedProcessId, localEndpointText);
+    }
+    else if (selectedAction == addTcpBlockRuleAction && canPrefillTcpBlockRule)
+    {
+        // 使用弹菜单前冻结的端点与推断方向；回调只打开规则编辑框，不直接写入系统。
+        m_tcpConnectionBlockRuleHandler(
+            selectedProcessId,
+            localEndpointText,
+            tcpRemoteEndpointText,
+            tcpBlockInbound);
     }
     else if (selectedAction == diagnosePortAction && canDiagnosePort && m_portDiagnosisHandler)
     {

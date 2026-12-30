@@ -189,6 +189,26 @@ namespace ks::ui
         return uniquePidForName();
     }
 
+    QString ProcessSelector::chosenCandidateName() const
+    {
+        // 与 chosenCandidatePid 同一判定：只有输入框文字仍等于当前候选行时才算选中了候选。
+        if (m_combo == nullptr || chosenCandidatePid() == 0U)
+        {
+            return QString();
+        }
+        return m_combo->itemData(m_combo->currentIndex(), kCandidateNameRole).toString().trimmed();
+    }
+
+    QString ProcessSelector::chosenCandidateImagePath() const
+    {
+        // 路径来自后台快照时的逐个查询，查询失败的候选这里为空，调用页需要提示用户。
+        if (m_combo == nullptr || chosenCandidatePid() == 0U)
+        {
+            return QString();
+        }
+        return m_combo->itemData(m_combo->currentIndex(), kCandidatePathRole).toString().trimmed();
+    }
+
     void ProcessSelector::setPidText(const std::uint32_t pid)
     {
         if (m_combo == nullptr)
