@@ -10,6 +10,8 @@
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/DetailLayoutRegistry.h"
 #include "../UI/TableColumnAutoFit.h"
+// ks::ui::openHvmWatch / openHvmWatchOnPte：右键“HVM 监视”项复用的统一入口，与“内核可执行页”表同一套。
+#include "../UI/HvmWatchDialog.h"
 
 #include <memory>
 #include "../UI/TableColumnAutoFit.h"
@@ -262,8 +264,9 @@ namespace
     void installEvidenceCopyMenu(MemoryTableView* table)
     {
         // 输入：内核内存证据表。
-        // 处理：安装“复制当前行”右键菜单。
-        // 返回：无，只复制 UI 证据，不触发任何写操作。
+        // 处理：安装右键菜单：“复制当前行”“在内存工作台打开”，以及与“内核可执行页”表一致的
+        //       HVM 监视项（下一次写入/执行/读取、页表项），监视项复用 ks::ui::openHvmWatch / openHvmWatchOnPte。
+        // 返回：无。复制只读 UI 证据；监视项只打开共享安装对话框，由用户在对话框里确认后才安装。
         if (table == nullptr)
         {
             return;
@@ -280,8 +283,28 @@ namespace
                 table->selectRow(clickedIndex.row());
             }
 
+            // 弹菜单前冻结这一行的数据：点击后只用这里取好的值，不再回头读当前选中行。
+            // frozenRowText：“复制当前行”要写入剪贴板的整行 TSV；行无效时为空。
+            const QString frozenRowText = evidenceRowText(table, rowIndex);
+            // addressIndex：这一行 VA 列的模型索引，Qt::UserRole 里存着原始内核虚拟地址。
+            const QModelIndex addressIndex = (rowIndex >= 0)
+                ? table->model()->index(rowIndex, evidenceColumnIndex(EvidenceColumn::Address))
+                : QModelIndex();
+            // rowAddress：冻结的内核 VA；点在空白处、或是“无内核内存证据”提示行时取不到，记为 0。
+            const quint64 rowAddress = addressIndex.isValid()
+                ? addressIndex.data(Qt::UserRole).toULongLong()
+                : 0ULL;
+            // rowHasAddress：这一行能否发起监视；监视项的启用状态和点击处理都以它为准。
+            const bool rowHasAddress = rowAddress != 0ULL;
+            // rowWatchLabel：监视对话框顶部的目标描述，地址写法与 VA 列一致，方便和表格对照。
+            const QString rowWatchLabel = QStringLiteral("内核内存证据 %1").arg(hex64(rowAddress));
+            // noAddressTip：取不到地址时，监视项的禁用原因。
+            const QString noAddressTip = QStringLiteral("这一行没有地址，无法监视。请刷新证据后右键一条记录。");
+
             QMenu menu(table);
             menu.setStyleSheet(evidenceCopyMenuStyle());
+            // QMenu 默认不显示 QAction 的 tooltip；监视项的说明和禁用原因写在 tooltip 里。
+            menu.setToolTipsVisible(true);
             QAction* copyRowAction = menu.addAction(
                 QIcon(QStringLiteral(":/Icon/process_copy_row.svg")),
                 QStringLiteral("复制当前行"));
@@ -291,13 +314,61 @@ namespace
             // 内核内存证据的 VA 是内核虚拟地址：在工作台里切到内核范围打开。
             (void)addOpenInWorkbenchAction(
                 menu, table, rowIndex, evidenceColumnIndex(EvidenceColumn::Address), true);
-            if (menu.exec(table->viewport()->mapToGlobal(localPosition)) == copyRowAction)
+
+            // HVM 监视：菜单文字、分组和调用的入口与“内核可执行页”表保持一致。
+            // 写入/执行/读取放进同一个子菜单，分别对应“谁改它/谁跑它/谁在读它”。
+            menu.addSeparator();
+            QMenu* const watchMenu = menu.addMenu(QStringLiteral("HVM 监视这一页的下一次访问"));
+            watchMenu->setStyleSheet(evidenceCopyMenuStyle());
+            QAction* const watchWrite = watchMenu->addAction(QStringLiteral("写入"));
+            QAction* const watchExecute = watchMenu->addAction(QStringLiteral("执行"));
+            QAction* const watchRead = watchMenu->addAction(QStringLiteral("读取"));
+            watchMenu->setEnabled(rowHasAddress);
+            if (!rowHasAddress)
+            {
+                // 子菜单整体禁用时，说明挂在它在父菜单里的那一项上。
+                watchMenu->menuAction()->setToolTip(noAddressTip);
+            }
+
+            // 页表项监视：盯指向这一页的那一项页表项，整页被换到别处时只有它会变。
+            // 表里只有 VA，页表项地址由 openHvmWatchOnPte 自己去查，这里不需要另外取。
+            QAction* const watchPte = menu.addAction(
+                QStringLiteral("HVM 监视这一页的页表项（谁改了它的映射）"));
+            watchPte->setEnabled(rowHasAddress);
+            watchPte->setToolTip(rowHasAddress
+                ? QStringLiteral("监视指向这一页的页表项。整页被换到别处时，内容不变，只有这一项会变。")
+                : noAddressTip);
+
+            // 执行菜单并按选中项分派；所有分支只用上面冻结的值。
+            QAction* const chosen = menu.exec(table->viewport()->mapToGlobal(localPosition));
+            if (chosen == copyRowAction)
             {
                 QClipboard* clipboard = QApplication::clipboard();
                 if (clipboard != nullptr)
                 {
-                    clipboard->setText(evidenceRowText(table, rowIndex));
+                    clipboard->setText(frozenRowText);
                 }
+            }
+            else if (chosen == watchPte && rowHasAddress)
+            {
+                ks::ui::openHvmWatchOnPte(table, rowAddress, rowWatchLabel);
+            }
+            else if (rowHasAddress &&
+                     (chosen == watchWrite || chosen == watchExecute || chosen == watchRead))
+            {
+                // 组装监视请求：按 VA 监视整页，选中的访问类型作为对话框里的初始勾选。
+                ks::ui::HvmWatchRequest request;
+                request.virtualAddress = true;
+                request.address = rowAddress;
+                // 与“内核可执行页”表一致：请求范围就是整页。
+                request.length = 0ULL;
+                request.access = chosen == watchWrite
+                    ? KSWORD_ARK_HVM_EPT_ACCESS_WRITE
+                    : chosen == watchExecute
+                        ? KSWORD_ARK_HVM_EPT_ACCESS_EXECUTE
+                        : KSWORD_ARK_HVM_EPT_ACCESS_READ;
+                request.label = rowWatchLabel;
+                ks::ui::openHvmWatch(table, request);
             }
         });
     }

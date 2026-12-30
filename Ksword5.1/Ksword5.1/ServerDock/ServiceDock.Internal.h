@@ -80,6 +80,20 @@ namespace service_dock_detail
     // - kServiceNameRole：在首列 item 上保存服务短名，供选择映射。
     inline constexpr int kServiceNameRole = Qt::UserRole;
 
+    // 依存页相关服务列表的数据角色：
+    // - kDependencyNameRole：列表项上冻结的服务短名（服务组为去掉 + 的组名）；
+    // - kDependencyKindRole：列表项上冻结的类别，取值见 DependencyJumpKind。
+    inline constexpr int kDependencyNameRole = Qt::UserRole + 20;
+    inline constexpr int kDependencyKindRole = Qt::UserRole + 21;
+
+    // DependencyJumpKind 作用：相关服务列表项的类别，决定“转到”能否执行。
+    enum DependencyJumpKind : int
+    {
+        DependencyJumpService = 0,  // DependencyJumpService：服务列表里存在的单个服务，可以转到。
+        DependencyJumpGroup = 1,    // DependencyJumpGroup：服务组，包含多个服务，不能转到。
+        DependencyJumpMissing = 2   // DependencyJumpMissing：服务列表里没有这个服务，不能转到。
+    };
+
     // createBlueIcon 作用：
     // - 把 SVG 渲染为统一蓝色主题图标。
     QIcon createBlueIcon(const char* resourcePath, const QSize& iconSize = QSize(16, 16));

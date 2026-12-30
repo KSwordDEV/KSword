@@ -41,6 +41,8 @@ class QSpinBox;
 class QTableWidget;
 class QToolButton;
 class QTabWidget;
+class QTreeWidget;
+class QTreeWidgetItem;
 class QVBoxLayout;
 class CodeEditorWidget;
 class QTimer;
@@ -158,6 +160,26 @@ private:
         bool appendFailureCount = false;                    // appendFailureCount：是否追加 /fail=%1%。
     };
 
+    // ServiceDependencyLink：
+    // - 作用：依存页“相关服务”列表中的一项；
+    // - 数据直接取自依存关系查询本身（依赖列表与反向依赖列表），不另做系统查询。
+    struct ServiceDependencyLink
+    {
+        QString nameText;      // nameText：服务短名；服务组时为去掉前导 + 的组名。
+        bool reverse = false;  // reverse：true=依赖当前服务的服务；false=当前服务依赖的项。
+        bool group = false;    // group：true=服务组（原文以 + 开头），不是单个服务，不能转到。
+    };
+
+    // ServiceDependencyLinks：
+    // - 作用：一次依存关系查询带出的全部相关项及两个方向的读取结果；
+    // - 后台线程填写，界面线程只读，用于回填依存页的转到列表。
+    struct ServiceDependencyLinks
+    {
+        std::vector<ServiceDependencyLink> items; // items：按“依赖的服务、依赖的服务组、依赖此服务”顺序排列。
+        bool forwardOk = false;                   // forwardOk：当前服务的依赖列表是否读取成功。
+        bool reverseOk = false;                   // reverseOk：依赖当前服务的列表是否读取成功。
+    };
+
     enum class DetailKind { Recovery, Dependency, Audit };
     struct ServiceDetailResult
     {
@@ -169,6 +191,7 @@ private:
         bool queryOk = false;
         bool stopped = false;
         ks::ui::FieldDocument document;
+        ServiceDependencyLinks dependencyLinks; // dependencyLinks：仅依存页结果使用，供“转到”列表回填。
     };
     void requestCurrentDetail();
     void applyCurrentDetail(const ServiceDetailResult& result);
@@ -240,7 +263,9 @@ private:
     static ks::ui::FieldDocument buildAuditTabText(const ServiceEntry& entry, int visibleCount, const std::function<bool()>& shouldStop);
     QString buildBasicInfoText(const ServiceEntry& entry) const;
     QString buildConfigInfoText(const ServiceEntry& entry) const;
-    static ks::ui::FieldDocument buildDependencyDetailText(const ServiceEntry& entry, const QHash<QString, DWORD>& states, const std::function<bool()>& shouldStop);
+    // buildDependencyDetailText 作用：后台生成依存关系字段文档。
+    // 入参 linksOut：可为空；非空时同时带出依赖项/被依赖项名单，供依存页“转到”列表使用。
+    static ks::ui::FieldDocument buildDependencyDetailText(const ServiceEntry& entry, const QHash<QString, DWORD>& states, const std::function<bool()>& shouldStop, ServiceDependencyLinks* linksOut = nullptr);
     static ks::ui::FieldDocument buildTriggerDetailText(const ServiceEntry& entry, const std::function<bool()>& shouldStop);
     static ks::ui::FieldDocument buildSecurityDetailText(const ServiceEntry& entry, const std::function<bool()>& shouldStop);
     static ks::ui::FieldDocument buildRiskDetailText(const ServiceEntry& entry);
@@ -258,6 +283,21 @@ private:
     void populateRecoveryTab(const ServiceEntry& entry);
     void populateDependencyTab(const ServiceEntry& entry);
     void populateAuditTab(const ServiceEntry& entry);
+
+    // ===================== 依存页“转到”列表 =====================
+    // clearDependencyJumpList 作用：清空依存页相关服务列表并显示说明文字。
+    // 调用：换选中服务、详情读取中或读取失败时调用；statusText 为列表下方要显示的说明。
+    void clearDependencyJumpList(const QString& statusText);
+    // populateDependencyJumpList 作用：按依存关系查询结果重建相关服务列表。
+    // 调用：populateDependencyTab 回填字段文档后调用；links 为后台查询带出的名单。
+    void populateDependencyJumpList(const ServiceDependencyLinks& links);
+    // updateDependencyJumpState 作用：按列表当前选中项刷新“转到”按钮可用性、悬停说明与下方说明。
+    void updateDependencyJumpState();
+    // jumpToDependencyTarget 作用：在服务列表中定位依存页选中的服务。
+    // 入参 nameText/kindValue：列表项上冻结的服务名与类别（服务/服务组/列表中没有）。
+    void jumpToDependencyTarget(const QString& nameText, int kindValue);
+    // fitDependencyJumpListHeight 作用：按行数把相关服务列表限制在 2~6 行高，避免挤占上方字段区。
+    void fitDependencyJumpListHeight();
     void applyGeneralTabChanges();
     void applyLogonTabChanges();
     void applyRecoveryTabChanges();
@@ -400,6 +440,10 @@ private:
     // - 满足“可操作项不放在文本编辑器里”的要求。
     ks::ui::StructuredFieldView* m_dependencyEditor = nullptr;   // m_dependencyEditor：依存关系文本编辑器（只读）。
     ks::ui::StructuredFieldView* m_auditEditor = nullptr;        // m_auditEditor：审计文本编辑器（只读）。
+    QTreeWidget* m_dependencyJumpTree = nullptr;     // m_dependencyJumpTree：依存页相关服务列表（方向/名称/状态）。
+    QToolButton* m_dependencyJumpButton = nullptr;   // m_dependencyJumpButton：转到列表选中服务的按钮。
+    QLabel* m_dependencyJumpStatusLabel = nullptr;   // m_dependencyJumpStatusLabel：列表下方的状态与操作说明。
+    QString m_dependencyJumpIdleText;                // m_dependencyJumpIdleText：列表没有选中项时下方显示的说明（未加载/无相关项/部分未读出/操作提示）。
 
     std::unique_ptr<ks::ui::AsyncOperation> m_configOperation;
     bool m_configPendingReceipt = false;

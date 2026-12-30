@@ -21,6 +21,8 @@
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/DetailLayoutRegistry.h"
 #include "../UI/ThemeItemForeground.h"
+#include "../UI/MainWindowNavigation.h"
+#include "../OnlineScan/SandboxUploadActions.h"
 
 // ============================================================
 // NetworkFirewallPage.cpp
@@ -134,14 +136,136 @@ namespace
     constexpr int kMaximumDisplayedFirewallEvents = 5000;
     constexpr std::size_t kMaximumQueuedLiveEvents = 2000U;
 
+    // FirewallFileJumpTarget：
+    // - 作用：右键菜单弹出前冻结的“程序文件”跳转目标；
+    // - 处理逻辑：resolveFirewallFileJumpTarget 填充，菜单点击时只读这里保存的值；
+    // - 返回行为：纯结构体，无函数返回。
+    struct FirewallFileJumpTarget
+    {
+        QString filePath;    // filePath：换算后的盘符路径或 UNC 路径；为空表示这一行没有可定位的文件。
+        QString disabledTip; // disabledTip：filePath 为空时显示在菜单悬停说明里的原因（已翻译）。
+    };
+
+    // isLocalOrUncFilePath 作用：
+    // - 输入 pathText：已经过 normalizeKernelImagePathForUpload 换算的路径；
+    // - 处理：只认“盘符:\”开头的本机路径和“\\服务器\共享”开头的 UNC 路径；
+    // - 返回：可交给文件页定位时为 true；System、相对路径、仍是 \Device\ 形式时为 false。
+    // 调用方式：resolveFirewallFileJumpTarget 内部使用。
+    bool isLocalOrUncFilePath(const QString& pathText)
+    {
+        // driveLetter：路径首字符转成 ASCII 后的字母，非 ASCII 字符得到 0。
+        const char driveLetter = pathText.isEmpty() ? '\0' : pathText.at(0).toLatin1();
+        // looksLikeDrivePath：形如 C:\... 的本机盘符路径。
+        const bool looksLikeDrivePath = pathText.size() >= 3
+            && ((driveLetter >= 'A' && driveLetter <= 'Z') || (driveLetter >= 'a' && driveLetter <= 'z'))
+            && pathText.at(1) == QLatin1Char(':')
+            && pathText.at(2) == QLatin1Char('\\');
+        if (looksLikeDrivePath)
+        {
+            return true;
+        }
+
+        // looksLikeUncPath：形如 \\server\share\... 的网络路径；\\.\ 与 \\?\ 是设备前缀，不算文件路径。
+        const bool looksLikeUncPath = pathText.size() > 2
+            && pathText.startsWith(QStringLiteral("\\\\"))
+            && !pathText.startsWith(QStringLiteral("\\\\.\\"))
+            && !pathText.startsWith(QStringLiteral("\\\\?\\"));
+        return looksLikeUncPath;
+    }
+
+    // resolveFirewallFileJumpTarget 作用：
+    // - 输入 rawPathText：WFP 事件的程序路径（\device\harddiskvolumeN\... 形式），
+    //   或防火墙规则的程序路径（可能含 %SystemRoot% 等环境变量）；
+    // - 输入 emptyPathTip：原始路径为空时显示的原因（调用方已翻译），事件和规则的说法不同；
+    // - 处理：复用 ks::online_scan::normalizeKernelImagePathForUpload 换算成盘符路径，
+    //   再用 isLocalOrUncFilePath 确认结果可以交给文件页；换算失败时按原始形态给出原因；
+    // - 返回：冻结的跳转目标；filePath 为空时 disabledTip 写明原因。
+    // 调用方式：右键菜单弹出前调用一次，结果按值保存给点击处理。
+    FirewallFileJumpTarget resolveFirewallFileJumpTarget(const QString& rawPathText, const QString& emptyPathTip)
+    {
+        // target：返回的冻结目标，默认没有路径。
+        FirewallFileJumpTarget target;
+        // trimmedRawPath：去掉首尾空白后的原始路径，用于判断失败原因。
+        const QString trimmedRawPath = rawPathText.trimmed();
+        if (trimmedRawPath.isEmpty())
+        {
+            target.disabledTip = emptyPathTip;
+            return target;
+        }
+
+        // System 是内核本身发起的流量或规则，没有对应的程序文件。
+        if (trimmedRawPath.compare(QStringLiteral("System"), Qt::CaseInsensitive) == 0)
+        {
+            target.disabledTip = ks::i18n::sourceText(QStringLiteral("这条记录属于系统内核（System），没有对应的程序文件"));
+            return target;
+        }
+
+        // convertedPath：共享换算函数的结果；无法换算时它会原样返回清理后的文本。
+        const QString convertedPath = ks::online_scan::normalizeKernelImagePathForUpload(trimmedRawPath).trimmed();
+        if (isLocalOrUncFilePath(convertedPath))
+        {
+            target.filePath = convertedPath;
+            return target;
+        }
+
+        // 换算失败：设备路径通常是磁盘已移除或挂载点没有盘符，其它形态直接说明无法识别。
+        if (trimmedRawPath.startsWith(QStringLiteral("\\Device\\"), Qt::CaseInsensitive))
+        {
+            target.disabledTip = ks::i18n::sourceText(QStringLiteral("无法换算成盘符路径，磁盘可能已移除；可复制当前行查看原始路径"));
+        }
+        else
+        {
+            target.disabledTip = ks::i18n::sourceText(QStringLiteral("程序路径无法识别为本机文件；可复制当前行查看原始路径"));
+        }
+        return target;
+    }
+
+    // applyFirewallFileActionState 作用：
+    // - 输入 locateAction / detailAction：菜单里的“在文件页定位”“查看文件属性”两项；
+    // - 输入 target：弹菜单前冻结的跳转目标；
+    // - 处理：有路径时启用并在悬停说明里写出换算后的路径；没有路径时禁用并写明原因；
+    // - 返回：无。菜单需要 setToolTipsVisible(true) 才会显示这些说明。
+    // 调用方式：事件表菜单和规则表菜单在 exec 之前各调用一次。
+    void applyFirewallFileActionState(
+        QAction* locateAction,
+        QAction* detailAction,
+        const FirewallFileJumpTarget& target)
+    {
+        if (locateAction == nullptr || detailAction == nullptr)
+        {
+            return;
+        }
+
+        // hasFilePath：冻结目标里是否有可交给文件页的路径。
+        const bool hasFilePath = !target.filePath.isEmpty();
+        locateAction->setEnabled(hasFilePath);
+        detailAction->setEnabled(hasFilePath);
+        if (!hasFilePath)
+        {
+            locateAction->setToolTip(target.disabledTip);
+            detailAction->setToolTip(target.disabledTip);
+            return;
+        }
+
+        // 不在弹菜单时检查文件是否存在：网络路径可能卡住右键；文件已删除时文件页只打开所在目录。
+        locateAction->setToolTip(
+            ks::i18n::sourceText(QStringLiteral("在文件页打开 %1 所在目录并选中它")).arg(target.filePath));
+        detailAction->setToolTip(
+            ks::i18n::sourceText(QStringLiteral("在 KSword 属性窗口中查看详细信息")));
+    }
+
     void installFirewallTableCopyMenu(
         QTableView* tableWidget,
-        const std::function<void(int)>& addBlockRuleHandler = {})
+        const std::function<void(int)>& addBlockRuleHandler = {},
+        const std::function<FirewallFileJumpTarget(int)>& fileTargetResolver = {})
     {
         // installFirewallTableCopyMenu 作用：
         // - 输入：WFP 事件表或规则表；
+        // - 输入 addBlockRuleHandler：可选，点“预填阻断规则”时按行号预填规则草稿；
+        // - 输入 fileTargetResolver：可选，按行号返回该行程序文件的冻结跳转目标；
+        //   提供时菜单追加“在文件页定位”“查看文件属性”；
         // - 处理：右键点击时同步当前行，并复制该行所有可见列为 TSV；
-        // - 返回：无。该菜单只复制审计/规则证据，不修改防火墙状态。
+        // - 返回：无。该菜单只复制审计/规则证据或跳转到其它页面，不修改防火墙状态。
         if (tableWidget == nullptr)
         {
             return;
@@ -152,7 +276,7 @@ namespace
             tableWidget,
             &QTableView::customContextMenuRequested,
             tableWidget,
-            [tableWidget, addBlockRuleHandler](const QPoint& localPosition)
+            [tableWidget, addBlockRuleHandler, fileTargetResolver](const QPoint& localPosition)
             {
                 const QModelIndex clickedIndex = tableWidget->indexAt(localPosition);
                 if (clickedIndex.isValid())
@@ -177,8 +301,53 @@ namespace
                     addBlockRuleAction->setEnabled(!ks::ui::IsTableRowExcludedByFilter(tableWidget, tableWidget->currentIndex().row()));
                 }
 
+                // ---- 程序文件跳转：弹菜单前从当前行冻结路径，点击时不再读表格 ----
+                // locateFileAction / fileDetailAction：“在文件页定位”“查看文件属性”，未提供解析器时为空。
+                QAction* locateFileAction = nullptr;
+                QAction* fileDetailAction = nullptr;
+                // fileTarget：当前行程序文件的冻结跳转目标，实时事件在菜单打开期间刷新也不影响它。
+                FirewallFileJumpTarget fileTarget;
+                if (fileTargetResolver)
+                {
+                    // targetRow：只认右键实际命中的行；点在空白处时不回退到之前选中的行，两项禁用。
+                    const int targetRow = clickedIndex.isValid() ? clickedIndex.row() : -1;
+                    const bool hasTargetRow = targetRow >= 0
+                        && targetRow < tableWidget->model()->rowCount()
+                        && !ks::ui::IsTableRowExcludedByFilter(tableWidget, targetRow);
+                    if (hasTargetRow)
+                    {
+                        fileTarget = fileTargetResolver(targetRow);
+                    }
+                    else
+                    {
+                        fileTarget.disabledTip = ks::i18n::sourceText(QStringLiteral("请在一条记录上右键"));
+                    }
+
+                    // 禁用原因写在悬停说明里，菜单需要打开 tooltip 显示。
+                    contextMenu.setToolTipsVisible(true);
+                    contextMenu.addSeparator();
+                    locateFileAction = contextMenu.addAction(
+                        QIcon(QStringLiteral(":/Icon/process_open_folder.svg")),
+                        QStringLiteral("在文件页定位"));
+                    fileDetailAction = contextMenu.addAction(
+                        QIcon(QStringLiteral(":/Icon/process_details.svg")),
+                        QStringLiteral("查看文件属性"));
+                    applyFirewallFileActionState(locateFileAction, fileDetailAction, fileTarget);
+                }
+
                 const QAction* selectedAction = contextMenu.exec(
                     tableWidget->viewport()->mapToGlobal(localPosition));
+                // 两项跳转只使用弹菜单前冻结的路径；跳转由主窗口排队完成。
+                if (selectedAction != nullptr && selectedAction == locateFileAction && !fileTarget.filePath.isEmpty())
+                {
+                    ks::ui::RequestLocateFileInFileDock(fileTarget.filePath);
+                    return;
+                }
+                if (selectedAction != nullptr && selectedAction == fileDetailAction && !fileTarget.filePath.isEmpty())
+                {
+                    ks::ui::RequestOpenFileDetailByPath(fileTarget.filePath);
+                    return;
+                }
                 if (selectedAction == addBlockRuleAction && addBlockRuleHandler
                     && !ks::ui::IsTableRowExcludedByFilter(tableWidget, tableWidget->currentIndex().row()))
                 {
@@ -2818,6 +2987,23 @@ void NetworkFirewallPage::initializeEventMonitorUi()
             0U,
             QString(),
             applicationPathHint);
+    },
+    [this](const int rowIndex) -> FirewallFileJumpTarget
+    {
+        // 文件跳转目标解析：
+        // - 输入 rowIndex：菜单弹出前的当前行（排序代理行号）；
+        // - 处理：取 Name 列 UserRole+1 保存的 WFP 原始程序路径，换算成盘符路径；
+        // - 返回：冻结的跳转目标。WFP 事件不含 PID，这里只提供文件跳转。
+        if (m_eventTable == nullptr || m_eventTable->model() == nullptr)
+        {
+            return FirewallFileJumpTarget{};
+        }
+        // rawApplicationPath：事件里的原始 appId 路径，通常是 \device\harddiskvolumeN\... 形式。
+        const QString rawApplicationPath = m_eventTable->model()->index(rowIndex, ColumnName)
+            .data(Qt::UserRole + 1).toString().trimmed();
+        return resolveFirewallFileJumpTarget(
+            rawApplicationPath,
+            ks::i18n::sourceText(QStringLiteral("此事件没有记录程序路径")));
     });
     pageLayout->addWidget(m_eventTable, 1);
 
@@ -4327,6 +4513,43 @@ void NetworkFirewallPage::showRuleContextMenu(const QPoint& localPosition)
         QIcon(QStringLiteral(":/Icon/log_clear.svg")),
         QStringLiteral("删除规则"));
     deleteAction->setEnabled(hasAnySelection);
+
+    // ---- 程序文件跳转：弹菜单前从右键所在行（当前项）冻结“程序”列路径，点击时不再读表格 ----
+    // ruleFileTarget：当前行程序文件的冻结跳转目标；规则在菜单打开期间刷新也不影响它。
+    FirewallFileJumpTarget ruleFileTarget;
+    // ruleTargetIndex：只认右键实际命中的行；点在空白处时为无效索引，不回退到之前的当前项。
+    const QModelIndex ruleTargetIndex = clickedIndex;
+    // ruleSortProxy：规则表的排序代理，用来把视图行号换算成模型行号。
+    const auto* ruleSortProxy = dynamic_cast<network_value_detail::SortProxy*>(m_ruleTable->model());
+    // ruleTargetEntry：当前行对应的规则值；空白处右键、行已被筛掉或模型不可用时为空。
+    const FirewallRuleEntry* ruleTargetEntry =
+        ruleTargetIndex.isValid()
+            && ruleSortProxy != nullptr
+            && m_ruleValueModel != nullptr
+            && !ks::ui::IsTableRowExcludedByFilter(m_ruleTable, ruleTargetIndex.row())
+        ? m_ruleValueModel->rowAt(ruleSortProxy->mapToSource(ruleTargetIndex).row())
+        : nullptr;
+    if (ruleTargetEntry != nullptr)
+    {
+        ruleFileTarget = resolveFirewallFileJumpTarget(
+            ruleTargetEntry->applicationText,
+            ks::i18n::sourceText(QStringLiteral("此规则适用于所有程序，没有指定程序文件")));
+    }
+    else
+    {
+        ruleFileTarget.disabledTip = ks::i18n::sourceText(QStringLiteral("请在一条记录上右键"));
+    }
+
+    // 禁用原因写在悬停说明里，菜单需要打开 tooltip 显示。
+    menu.setToolTipsVisible(true);
+    menu.addSeparator();
+    QAction* locateFileAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/process_open_folder.svg")),
+        QStringLiteral("在文件页定位"));
+    QAction* fileDetailAction = menu.addAction(
+        QIcon(QStringLiteral(":/Icon/process_details.svg")),
+        QStringLiteral("查看文件属性"));
+    applyFirewallFileActionState(locateFileAction, fileDetailAction, ruleFileTarget);
     menu.addSeparator();
     QAction* copyAction = menu.addAction(
         QIcon(QStringLiteral(":/Icon/process_copy_row.svg")),
@@ -4356,6 +4579,16 @@ void NetworkFirewallPage::showRuleContextMenu(const QPoint& localPosition)
     else if (selectedAction == deleteAction)
     {
         deleteSelectedFirewallRules();
+    }
+    else if (selectedAction == locateFileAction && !ruleFileTarget.filePath.isEmpty())
+    {
+        // 使用弹菜单前冻结的路径，跳转由主窗口排队完成。
+        ks::ui::RequestLocateFileInFileDock(ruleFileTarget.filePath);
+    }
+    else if (selectedAction == fileDetailAction && !ruleFileTarget.filePath.isEmpty())
+    {
+        // 使用弹菜单前冻结的路径，跳转由主窗口排队完成。
+        ks::ui::RequestOpenFileDetailByPath(ruleFileTarget.filePath);
     }
     else if (selectedAction == copyAction)
     {

@@ -8,12 +8,15 @@
 #include "../UI/FlowLayout.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/AsyncCleanupRegistry.h"
+#include "../UI/KeyboardItemActivation.h"
+#include "../UI/TablePresentation.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../theme.h"
 
 #include <QFileDialog>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QTreeWidget>
 #include <QVariant>
 
 namespace {
@@ -596,6 +599,87 @@ void ServiceDock::initializeDependencyTab()
 
     m_dependencyEditor->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("未选择服务")));
     rootLayout->addWidget(ks::ui::CreateDetailFieldProjection(m_dependencyEditor, m_dependencyTabPage), 1);
+
+    // 字段视图只读展示；下方“相关服务”卡片列出依赖项和被依赖项，选中后可转到服务列表中的对应行。
+    QWidget* jumpCard = ks::ui::CreateDetailCard(QStringLiteral("相关服务"), m_dependencyTabPage);
+    auto* jumpCardLayout = qobject_cast<QVBoxLayout*>(jumpCard->layout());
+
+    // 列表：方向 / 名称 / 状态三列，行高按条目数在 2~6 行之间自适应，不吞掉上方字段区。
+    m_dependencyJumpTree = new QTreeWidget(jumpCard);
+    m_dependencyJumpTree->setColumnCount(3);
+    m_dependencyJumpTree->setHeaderLabels({
+        QStringLiteral("方向"),
+        QStringLiteral("名称"),
+        QStringLiteral("状态")
+        });
+    m_dependencyJumpTree->setRootIsDecorated(false);
+    m_dependencyJumpTree->setUniformRowHeights(true);
+    m_dependencyJumpTree->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_dependencyJumpTree->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_dependencyJumpTree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_dependencyJumpTree->setMinimumWidth(0);
+    m_dependencyJumpTree->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    ks::ui::ApplyTablePresentation(m_dependencyJumpTree);
+    // 鼠标无模式下回车等同双击，与服务主表的键盘操作一致。
+    ks::ui::InstallKeyboardItemActivation(m_dependencyJumpTree);
+    jumpCardLayout->addWidget(m_dependencyJumpTree);
+
+    // 列表下方一行：左侧说明文字（换行显示），右侧“转到”图标按钮。
+    QWidget* jumpActionRow = new QWidget(jumpCard);
+    auto* jumpActionLayout = new QHBoxLayout(jumpActionRow);
+    jumpActionLayout->setContentsMargins(0, 0, 0, 0);
+    jumpActionLayout->setSpacing(8);
+    m_dependencyJumpStatusLabel = new QLabel(jumpActionRow);
+    configureServiceValue(m_dependencyJumpStatusLabel);
+    m_dependencyJumpButton = buildPropertyActionButton(
+        jumpActionRow,
+        ":/Icon/file_nav_forward.svg",
+        QStringLiteral("在服务列表中定位到选中的服务"));
+    jumpActionLayout->addWidget(m_dependencyJumpStatusLabel, 1);
+    jumpActionLayout->addWidget(m_dependencyJumpButton, 0, Qt::AlignTop);
+    jumpCardLayout->addWidget(jumpActionRow);
+    rootLayout->addWidget(jumpCard, 0);
+
+    // 选中项变化：刷新按钮可用性、灰显原因和下方说明。
+    connect(m_dependencyJumpTree, &QTreeWidget::itemSelectionChanged, this, [this]()
+        {
+            updateDependencyJumpState();
+        });
+
+    // 双击（及鼠标无模式下的回车）：取列表项上冻结的名称与类别，下一轮事件循环再定位，
+    // 避免定位引起的换行清空列表时，正在处理的列表项被提前释放。
+    connect(m_dependencyJumpTree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item, int)
+        {
+            if (item == nullptr)
+            {
+                return;
+            }
+            const QString nameText = item->data(0, kDependencyNameRole).toString();
+            const int kindValue = item->data(0, kDependencyKindRole).toInt();
+            QTimer::singleShot(0, this, [this, nameText, kindValue]()
+                {
+                    jumpToDependencyTarget(nameText, kindValue);
+                });
+        });
+
+    // “转到”按钮：作用于列表中当前选中的那一项。
+    connect(m_dependencyJumpButton, &QToolButton::clicked, this, [this]()
+        {
+            QTreeWidgetItem* item = m_dependencyJumpTree->currentItem();
+            if (item == nullptr || !item->isSelected())
+            {
+                updateDependencyJumpState();
+                return;
+            }
+            const QString nameText = item->data(0, kDependencyNameRole).toString();
+            const int kindValue = item->data(0, kDependencyKindRole).toInt();
+            QTimer::singleShot(0, this, [this, nameText, kindValue]()
+                {
+                    jumpToDependencyTarget(nameText, kindValue);
+                });
+        });
+
+    clearDependencyJumpList(ks::i18n::sourceText(QStringLiteral("未选择服务")));
 }
 
 void ServiceDock::initializeAuditTab()
@@ -773,10 +857,13 @@ void ServiceDock::populateRecoveryTab(const ServiceEntry& entry)
 
 void ServiceDock::populateDependencyTab(const ServiceEntry& entry)
 {
+    // dependencyResult：本页缓存的依存关系查询结果，字段文档与转到列表同源。
+    const auto& dependencyResult = m_detailResults[static_cast<int>(DetailKind::Dependency)];
     if (m_dependencyEditor != nullptr)
     {
-        m_dependencyEditor->setDocument(m_detailResults[static_cast<int>(DetailKind::Dependency)]->document);
+        m_dependencyEditor->setDocument(dependencyResult->document);
     }
+    populateDependencyJumpList(dependencyResult->dependencyLinks);
     markDetailPageRendered(m_dependencyTabPage, entry.serviceNameText);
 }
 
@@ -833,6 +920,7 @@ void ServiceDock::updateDetailViewsFromSelection()
 
         if (m_dependencyEditor != nullptr) { m_dependencyEditor->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("未选择服务"))); }
         if (m_auditEditor != nullptr) { m_auditEditor->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("未选择服务"))); }
+        clearDependencyJumpList(ks::i18n::sourceText(QStringLiteral("未选择服务")));
 
         // 没有选中项时清空渲染标记并撤销待执行的延迟渲染。
         markDetailPageRendered(m_recoveryTabPage, QString());
@@ -856,6 +944,8 @@ void ServiceDock::updateDetailViewsFromSelection()
         markDetailPageRendered(m_recoveryTabPage, QString());
         markDetailPageRendered(m_dependencyTabPage, QString());
         markDetailPageRendered(m_auditTabPage, QString());
+        // 相关服务名单属于上一个服务，换行后立即清空，等新结果回填，避免转到错误的对象。
+        clearDependencyJumpList(ks::i18n::sourceText(QStringLiteral("正在读取服务详情...")));
         if (detailRenderTimer != nullptr)
         {
             detailRenderTimer->start(kDetailRenderDebounceMs);
@@ -928,7 +1018,12 @@ void ServiceDock::setDetailUnavailable(const DetailKind kind, const QString& tex
         m_recoveryFields->setEnabled(false);
         m_recoveryApplyButton->setEnabled(false);
     }
-    else if (kind == DetailKind::Dependency) m_dependencyEditor->setDocument(ks::ui::FieldDocument{}.note(text));
+    else if (kind == DetailKind::Dependency)
+    {
+        // 字段区与相关服务列表同时进入“读取中/失败”状态，列表不保留旧服务的名单。
+        m_dependencyEditor->setDocument(ks::ui::FieldDocument{}.note(text));
+        clearDependencyJumpList(text);
+    }
     else m_auditEditor->setDocument(ks::ui::FieldDocument{}.note(text));
 }
 
@@ -991,7 +1086,7 @@ void ServiceDock::requestCurrentDetail()
             if (input.kind == DetailKind::Recovery)
                 result.queryOk = queryServiceFailureSettings(result.serviceName, &result.recovery, &result.error);
             else if (input.kind == DetailKind::Dependency)
-                result.document = buildDependencyDetailText(input.entry, input.states, shouldStop);
+                result.document = buildDependencyDetailText(input.entry, input.states, shouldStop, &result.dependencyLinks);
             else result.document = buildAuditTabText(input.entry, input.visibleCount, shouldStop);
             result.stopped = shouldStop();
             return result;
