@@ -1,14 +1,13 @@
 #include "AutostartBackend.h"
 
+#include "AutostartLocationCheck.h"
 #include "../../../shared/usermode/KswordAutostart.h"
 
 #include <QCoreApplication>
 #include <QDir>
-#include <QDirIterator>
 #include <QFileInfo>
 
 #include <Windows.h>
-#include <aclapi.h>
 #include <objbase.h>
 #include <oleauto.h>
 #include <shellapi.h>
@@ -22,7 +21,6 @@
 #endif
 #include <security.h>
 
-#include <array>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -43,13 +41,6 @@ namespace ks::autostart
 
         // 等待提权命令（PowerShell / schtasks）结束的最长时间，包含用户阅读管理员确认框的时间。
         constexpr DWORD kElevatedCommandTimeoutMs = 180000;
-        // 位置检查：普通权限对文件、目录、上级目录拥有这些权限之一，就能替换以管理员运行的程序。
-        constexpr DWORD kFileModifyRights = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | DELETE | WRITE_DAC | WRITE_OWNER;
-        constexpr DWORD kDirectoryModifyRights =
-            FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD | FILE_WRITE_EA | DELETE | WRITE_DAC | WRITE_OWNER;
-        constexpr DWORD kAncestorReplaceRights = DELETE | WRITE_DAC | WRITE_OWNER;
-        // 程序目录下最多检查的条目数；超过时按无法确认处理，避免在巨大目录上长时间扫描。
-        constexpr int kMaximumCheckedEntries = 5000;
 
         // ScopedComApartment：在当前工作线程初始化 COM，离开作用域时按需反初始化。
         // 线程已是其它套间模式时（RPC_E_CHANGED_MODE）继续使用现有套间，不做反初始化。
@@ -658,168 +649,6 @@ namespace ks::autostart
                 return succeededResult();
             }
             return failedResult(errorCode);
-        }
-
-        // acquireLimitedToken：取得“不提权时”的令牌，用于判断普通权限进程能对路径做什么。
-        // 已提权时取关联的普通令牌，未提权时复制当前令牌；返回的令牌用于 AccessCheck，调用方负责关闭。
-        // 账户没有两套权限（标准用户或关闭了 UAC）时返回空并把 notApplicable 置为 true。
-        HANDLE acquireLimitedToken(bool* notApplicable)
-        {
-            *notApplicable = false;
-            HANDLE processToken = nullptr;
-            if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &processToken) == FALSE)
-            {
-                return nullptr;
-            }
-            HANDLE limitedToken = nullptr;
-            TOKEN_ELEVATION_TYPE elevationType = TokenElevationTypeDefault;
-            DWORD returnedLength = 0;
-            if (::GetTokenInformation(processToken, TokenElevationType, &elevationType,
-                static_cast<DWORD>(sizeof(elevationType)), &returnedLength) != FALSE)
-            {
-                if (elevationType == TokenElevationTypeFull)
-                {
-                    // 没有 SeTcbPrivilege 时得到的是识别级模拟令牌，正好用于 AccessCheck。
-                    TOKEN_LINKED_TOKEN linkedToken = {};
-                    if (::GetTokenInformation(processToken, TokenLinkedToken, &linkedToken,
-                        static_cast<DWORD>(sizeof(linkedToken)), &returnedLength) != FALSE)
-                    {
-                        limitedToken = linkedToken.LinkedToken;
-                    }
-                }
-                else if (elevationType == TokenElevationTypeLimited)
-                {
-                    HANDLE duplicateToken = nullptr;
-                    if (::DuplicateToken(processToken, SecurityIdentification, &duplicateToken) != FALSE)
-                    {
-                        limitedToken = duplicateToken;
-                    }
-                }
-                else
-                {
-                    *notApplicable = true;
-                }
-            }
-            ::CloseHandle(processToken);
-            return limitedToken;
-        }
-
-        // queryGrantedRights：输入令牌与路径，输出该令牌对路径的最大允许权限（含完整性级别规则）。
-        // 读取安全描述符或检查失败返回 false。
-        bool queryGrantedRights(HANDLE token, const QString& path, DWORD* grantedRights)
-        {
-            const std::wstring nativePath = wideText(QDir::toNativeSeparators(path));
-            PSECURITY_DESCRIPTOR descriptor = nullptr;
-            const DWORD readResult = ::GetNamedSecurityInfoW(nativePath.c_str(), SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
-                nullptr, nullptr, nullptr, nullptr, &descriptor);
-            if (readResult != ERROR_SUCCESS || descriptor == nullptr)
-            {
-                if (descriptor != nullptr)
-                {
-                    ::LocalFree(descriptor);
-                }
-                return false;
-            }
-            GENERIC_MAPPING mapping = { FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_EXECUTE, FILE_ALL_ACCESS };
-            std::array<BYTE, 512> privilegeBuffer = {};
-            DWORD privilegeLength = static_cast<DWORD>(privilegeBuffer.size());
-            DWORD grantedAccess = 0;
-            BOOL accessStatus = FALSE;
-            const BOOL checked = ::AccessCheck(descriptor, token, MAXIMUM_ALLOWED, &mapping,
-                reinterpret_cast<PPRIVILEGE_SET>(privilegeBuffer.data()), &privilegeLength, &grantedAccess, &accessStatus);
-            ::LocalFree(descriptor);
-            if (checked == FALSE)
-            {
-                return false;
-            }
-            *grantedRights = accessStatus != FALSE ? grantedAccess : 0;
-            return true;
-        }
-
-        // checkElevatedLaunchLocation：判断程序所在位置能否用于“登录后以管理员运行”。
-        // 检查三处：程序目录本身与其下全部文件/子目录不能被普通权限改写；
-        // 从程序目录到盘符根的每一级目录都不能被普通权限删除、改名或改权限（否则可整体替换）。
-        LocationSafety checkElevatedLaunchLocation(const QString& programPath)
-        {
-            bool notApplicable = false;
-            HANDLE limitedToken = acquireLimitedToken(&notApplicable);
-            if (notApplicable)
-            {
-                return LocationSafety::NotApplicable;
-            }
-            if (limitedToken == nullptr)
-            {
-                return LocationSafety::Unknown;
-            }
-
-            // grants：路径对普通令牌开放了 rights 中任一权限返回 true；检查失败时记为无法确认。
-            bool checkFailed = false;
-            const auto grants = [limitedToken, &checkFailed](const QString& path, const DWORD rights) -> bool
-            {
-                DWORD grantedRights = 0;
-                if (!queryGrantedRights(limitedToken, path, &grantedRights))
-                {
-                    checkFailed = true;
-                    return false;
-                }
-                return (grantedRights & rights) != 0;
-            };
-
-            LocationSafety result = LocationSafety::Protected;
-            const QString programDirectory = QFileInfo(programPath).absolutePath();
-
-            // 1) 程序目录与其下全部条目：可写、可删、可改权限都算不安全。
-            if (grants(programDirectory, kDirectoryModifyRights))
-            {
-                result = LocationSafety::UserWritable;
-            }
-            int checkedEntries = 0;
-            QDirIterator iterator(programDirectory,
-                QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
-                QDirIterator::Subdirectories);
-            while (result == LocationSafety::Protected && iterator.hasNext())
-            {
-                const QString entryPath = iterator.next();
-                ++checkedEntries;
-                if (checkedEntries > kMaximumCheckedEntries)
-                {
-                    checkFailed = true;
-                    break;
-                }
-                const DWORD rights = iterator.fileInfo().isDir() ? kDirectoryModifyRights : kFileModifyRights;
-                if (grants(entryPath, rights))
-                {
-                    result = LocationSafety::UserWritable;
-                }
-            }
-
-            // 2) 上级目录链：某一级能被删除/改名，或其父目录允许删除子项，就能把整个目录换掉。
-            QDir currentDirectory(programDirectory);
-            while (result == LocationSafety::Protected)
-            {
-                const QString currentPath = currentDirectory.absolutePath();
-                if (!currentDirectory.cdUp())
-                {
-                    break;
-                }
-                const QString parentPath = currentDirectory.absolutePath();
-                if (parentPath == currentPath)
-                {
-                    break;
-                }
-                if (grants(currentPath, kAncestorReplaceRights) || grants(parentPath, FILE_DELETE_CHILD))
-                {
-                    result = LocationSafety::UserWritable;
-                }
-            }
-            ::CloseHandle(limitedToken);
-
-            if (result == LocationSafety::Protected && checkFailed)
-            {
-                return LocationSafety::Unknown;
-            }
-            return result;
         }
 
         // unsafeLocationResult：计划任务方式因位置不安全被拒绝。

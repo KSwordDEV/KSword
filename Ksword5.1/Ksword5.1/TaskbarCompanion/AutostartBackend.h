@@ -49,14 +49,14 @@ namespace ks::autostart
         quint32 errorCode = 0;               // 读取失败时的 Win32 错误码或 HRESULT。
     };
 
-    // LocationSafety：程序所在位置能否安全地“登录后以管理员运行”。
-    // 计划任务以最高权限启动程序且不再弹确认；如果普通权限的进程能改写程序目录里的任何文件，
-    // 或能把这个目录（及其上级）改名替换，就能借下次登录拿到管理员权限，所以这种位置必须拒绝。
+    // LocationSafety：程序所在位置能否安全地“登录后以管理员运行”（检查实现见 AutostartLocationCheck）。
+    // 计划任务以最高权限启动程序且不再弹确认；如果任何非管理员账户能改写程序目录里的文件，
+    // 或能把这个目录（及其上级）改名替换，就能借下次登录拿到管理员权限，这种位置必须拒绝。
     enum class LocationSafety
     {
-        Protected,     // 程序目录、其下所有文件和上级目录链都只有管理员能改。
-        NotApplicable, // 账户没有“普通/管理员”两套权限（标准用户或已关闭 UAC），最高权限不会带来提权。
-        UserWritable,  // 普通权限能改写或替换，拒绝计划任务方式。
+        Protected,     // 程序目录、其下所有文件和上级目录链都只有 SYSTEM/Administrators/TrustedInstaller 能改。
+        NotApplicable, // 当前账户是标准用户，“最高权限”仍是普通权限，不会带来提权。
+        UserWritable,  // 有非管理员主体能改写或替换，拒绝计划任务方式。
         Unknown        // 检查本身失败或文件过多，按不安全处理。
     };
 
