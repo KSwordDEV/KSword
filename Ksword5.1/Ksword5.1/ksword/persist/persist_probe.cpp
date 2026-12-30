@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cwchar>
 #include <functional>
 #include <string>
 #include <utility>
@@ -114,6 +115,16 @@ namespace ks::persist
         bool IsDotEntry(const wchar_t* name)
         {
             return name[0] == L'.' && (name[1] == L'\0' || (name[1] == L'.' && name[2] == L'\0'));
+        }
+
+        // IsWin32UnaddressableName 作用：判断名称是否以点或空格结尾（含 “...”）。
+        // 说明：Win32 路径接口会去掉每段末尾的点和空格，“X ”会被解析成同级的“X”，“...”会被解析成上级目录；
+        //       这类名称只能经 \\?\ 路径创建，KSword 从不写这种名称，列出来只会让检查与删除落到别的对象上。
+        // 传入：name 为枚举到的名称。传出：以点或空格结尾返回 true。
+        bool IsWin32UnaddressableName(const wchar_t* name)
+        {
+            const std::size_t length = std::wcslen(name);
+            return length == 0 || name[length - 1] == L'.' || name[length - 1] == L' ';
         }
 
         // JoinLocation 作用：把父位置与最后一段拼成完整位置（父位置为空时只返回最后一段；任务根 “\” 不重复反斜杠）。
@@ -455,6 +466,11 @@ namespace ks::persist
                 if (processed % kCancelCheckInterval == 0 && IsCanceled(context.canceled))
                 {
                     break;
+                }
+                // 以点或空格结尾的名称无法经普通 Win32 路径定位，不列入本行（也就不会成为删除目标）。
+                if (IsWin32UnaddressableName(findData.cFileName))
+                {
+                    continue;
                 }
                 // pid：名称里 {PID} 捕获的进程 ID。
                 std::uint32_t pid = 0;

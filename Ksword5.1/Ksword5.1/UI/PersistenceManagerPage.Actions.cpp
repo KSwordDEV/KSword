@@ -200,6 +200,7 @@ namespace ks::ui
             bool hasTrustedRoot = false;  // hasTrustedRoot：含受信任的根证书（Windows 会再确认）。
             bool hasFirstRun = false;     // hasFirstRun：含首次使用标记。
             bool hasSessions = false;     // hasSessions：含要停止的遗留 ETW 会话（停止后不能恢复）。
+            bool hasCloseFirst = false;   // hasCloseFirst：含外部程序占用、需先关闭程序的行（退出时占用程序仍在运行则跳过）。
             QStringList uniqueTitles;     // uniqueTitles：唯一副本的条目名称。
             for (const ks::persist::ScanRow& row : targets)
             {
@@ -234,17 +235,26 @@ namespace ks::ui
                 {
                     hasFirstRun = true;
                 }
+                if (row.handling == ks::persist::Handling::CloseAppFirst)
+                {
+                    hasCloseFirst = true;
+                }
             }
 
             // lines：后果段各行，退出时删除先写执行时机。
             QStringList lines;
             if (exitMode)
             {
-                lines << ks::i18n::sourceText(QStringLiteral("退出前可在此页取消。崩溃或强制结束时不会执行，下次打开此页仍会看到它们。"));
+                lines << ks::i18n::sourceText(QStringLiteral("退出前可在此页取消。崩溃、强制结束、注销或关机时不会执行；其他 KSword 实例仍在运行时也会跳过。下次打开此页仍会看到它们。"));
+            }
+            if (exitMode && hasCloseFirst)
+            {
+                lines << ks::i18n::sourceText(QStringLiteral("退出时若占用程序仍在运行，这些项会被跳过。"));
             }
             if (hasFiles)
             {
-                lines << ks::i18n::sourceText(QStringLiteral("文件可从回收站还原。"));
+                // 以其他账户（如 SYSTEM）运行时文件进该账户的回收站，说明随之改写。
+                lines << persistence_text::RecycleRestoreText();
             }
             if (hasIrreversible)
             {
@@ -276,30 +286,48 @@ namespace ks::ui
             return entry != nullptr ? persistence_text::EntryTitle(*entry) : QString::fromStdString(outcome.entryId);
         }
 
-        // removeSummaryText 作用：按删除回执生成状态行文字（已删除数、移到回收站数、失败项与原因）。
+        // removeSummaryText 作用：按删除回执生成状态行文字（全部删除数、移到回收站数、部分删除项、未删除项与原因）。
         // 调用方式：作为状态行生成函数的主体，语言切换时重新调用。传入：outcomes 为回执。传出：已翻译文字。
+        // 部分删除的目标单独成段并写出已删除的位置数，不与全部删除、未删除的目标混在一起计数。
         QString removeSummaryText(const std::vector<ks::persist::RemoveOutcome>& outcomes)
         {
-            // removedTargets / recycledTargets：已删除的目标数与其中移到回收站的目标数。
+            // removedTargets / recycledTargets：全部删除的目标数与其中移到回收站的目标数。
             qulonglong removedTargets = 0;
             qulonglong recycledTargets = 0;
-            // failures：失败项“名称: 原因”；failedTargets：未全部删除的目标数。
+            // partials：部分删除项“名称: 已删除 X / Y 个位置 · 原因”；partialTargets：部分删除的目标数。
+            QStringList partials;
+            qulonglong partialTargets = 0;
+            // failures：未删除项“名称: 原因”；failedTargets：一处都没删除的目标数。
             QStringList failures;
             qulonglong failedTargets = 0;
             for (const ks::persist::RemoveOutcome& outcome : outcomes)
             {
-                const bool removed = outcome.status == ks::persist::RemoveStatus::Removed
-                    || outcome.status == ks::persist::RemoveStatus::PartlyRemoved;
-                if (removed)
+                if (outcome.status == ks::persist::RemoveStatus::Removed)
                 {
                     ++removedTargets;
                     if (outcome.recycledItems > 0u)
                     {
                         ++recycledTargets;
                     }
+                    continue;
                 }
-                if (outcome.status == ks::persist::RemoveStatus::Removed)
+                if (outcome.status == ks::persist::RemoveStatus::PartlyRemoved)
                 {
+                    ++partialTargets;
+                    if (static_cast<std::size_t>(partials.size()) < kListedFailureLimit)
+                    {
+                        // totalItems：这一项的位置总数（已删除 + 失败或跳过）；reason：剩余位置的首要原因。
+                        const qulonglong totalItems = static_cast<qulonglong>(outcome.removedItems)
+                            + static_cast<qulonglong>(outcome.failedItems);
+                        const QString reason = persistence_text::FailureReasonText(outcome);
+                        QString partText = ks::i18n::sourceText(QStringLiteral("已删除 %1 / %2 个位置"))
+                            .arg(static_cast<qulonglong>(outcome.removedItems)).arg(totalItems);
+                        if (!reason.isEmpty())
+                        {
+                            partText += QStringLiteral(" · ") + reason;
+                        }
+                        partials << QStringLiteral("%1: %2").arg(outcomeTitle(outcome), partText);
+                    }
                     continue;
                 }
                 ++failedTargets;
@@ -308,8 +336,18 @@ namespace ks::ui
                     failures << QStringLiteral("%1: %2").arg(outcomeTitle(outcome), persistence_text::FailureReasonText(outcome));
                 }
             }
-            // text：先写已删除，再写未删除的项与原因。
+            // text：先写全部删除的，再写部分删除的，最后写未删除的项与原因。
             QString text = ks::i18n::sourceText(QStringLiteral("已删除 %1 项（%2 项移到回收站）")).arg(removedTargets).arg(recycledTargets);
+            if (partialTargets > 0)
+            {
+                if (partialTargets > static_cast<qulonglong>(partials.size()))
+                {
+                    partials << ks::i18n::sourceText(QStringLiteral("等 %1 项"))
+                        .arg(partialTargets - static_cast<qulonglong>(partials.size()));
+                }
+                text += QStringLiteral(" · ")
+                    + ks::i18n::sourceText(QStringLiteral("部分删除 %1 项：%2")).arg(partialTargets).arg(partials.join(QStringLiteral(", ")));
+            }
             if (failedTargets > 0)
             {
                 if (failedTargets > static_cast<qulonglong>(failures.size()))
@@ -517,14 +555,20 @@ namespace ks::ui
             // removable / exitEligible：这一行现在能否删除、能否登记退出时删除。
             const bool removable = ks::persist::IsRemovableNow(row);
             const bool exitEligible = ks::persist::IsExitQueueEligible(row, rescue);
+            // queued：这一行是否已登记退出时删除；登记后已不存在或无法读取的行同样计入，保证能取消。
+            const bool queued = isInExitQueue(row);
             if (removable)
             {
                 ++availability.deletableCount;
             }
+            if (queued)
+            {
+                ++availability.queuedCount;
+            }
             if (exitEligible)
             {
                 ++availability.exitEligibleCount;
-                if (isInExitQueue(row))
+                if (queued)
                 {
                     ++availability.exitQueuedCount;
                 }
@@ -536,9 +580,11 @@ namespace ks::ui
         }
         // 删除与退出时删除：删除事务在跑时都禁用。
         availability.canDelete = availability.deletableCount > 0 && !removing;
-        availability.canToggleExit = availability.exitEligibleCount > 0 && !rescue && !removing;
-        availability.exitToggleCancels = availability.exitEligibleCount > 0
+        // 所选可登记行已全部登记（包括只选了已登记但现在不能登记的行）时，按钮变成取消。
+        availability.exitToggleCancels = availability.queuedCount > 0
             && availability.exitQueuedCount == availability.exitEligibleCount;
+        availability.canToggleExit = (availability.exitEligibleCount > 0 || availability.exitToggleCancels)
+            && !rescue && !removing;
         // 打开位置与原页面：恰好一项。
         if (rows.size() == 1)
         {
@@ -656,13 +702,18 @@ namespace ks::ui
         {
             return;
         }
-        // 冻结选择：可登记的进目标，其余列入“本次不处理”。
+        // 冻结选择：可登记的进目标，其余列入“本次不处理”；已登记的行身份另记，取消时不论现在能否登记都一并取消。
         const bool rescue = isRescueInstance();
         const std::vector<ks::persist::ScanRow> rows = selectedRows();
         std::vector<ks::persist::ScanRow> targets;
         std::vector<ks::persist::ScanRow> skipped;
+        std::vector<std::wstring> queuedKeys;  // queuedKeys：所选行里已登记退出时删除的行身份（含已不存在的行）。
         for (const ks::persist::ScanRow& row : rows)
         {
+            if (isInExitQueue(row))
+            {
+                queuedKeys.push_back(ks::persist::MakeRowKey(row.entryId, row.instanceKey));
+            }
             if (ks::persist::IsExitQueueEligible(row, rescue))
             {
                 targets.push_back(row);
@@ -672,23 +723,20 @@ namespace ks::ui
                 skipped.push_back(row);
             }
         }
-        if (targets.empty())
-        {
-            return;
-        }
 
-        // 可登记行已全部在队列中：取消登记，不需要确认（只是不再删除）。
-        const bool allQueued = std::all_of(targets.begin(), targets.end(), [](const ks::persist::ScanRow& row) {
-            return isInExitQueue(row);
-        });
+        // 可登记行已全部在队列中（含只选了已登记但现在不能登记的行）：取消登记，不需要确认（只是不再删除）。
+        const bool allQueued = !queuedKeys.empty()
+            && std::all_of(targets.begin(), targets.end(), [](const ks::persist::ScanRow& row) {
+                return isInExitQueue(row);
+            });
         kLogEvent exitQueueEvent;
         if (allQueued)
         {
-            for (const ks::persist::ScanRow& row : targets)
+            for (const std::wstring& key : queuedKeys)
             {
-                ks::persist::ExitQueue::instance().remove(ks::persist::MakeRowKey(row.entryId, row.instanceKey));
+                ks::persist::ExitQueue::instance().remove(key);
             }
-            const qulonglong canceledCount = static_cast<qulonglong>(targets.size());
+            const qulonglong canceledCount = static_cast<qulonglong>(queuedKeys.size());
             setStatusProducer([canceledCount]() {
                 return ks::i18n::sourceText(QStringLiteral("已取消 %1 项的退出时删除")).arg(canceledCount);
             });
@@ -696,6 +744,10 @@ namespace ks::ui
             refreshExitQueueMarks();
             refreshSummary();
             refreshSelection();
+            return;
+        }
+        if (targets.empty())
+        {
             return;
         }
 

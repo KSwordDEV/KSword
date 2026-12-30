@@ -360,6 +360,7 @@ namespace ks::persist
         InUse,                  // 被占用（共享冲突）
         DeadlineReached,        // 退出阶段超过 10 秒上限，放弃剩余项
         OtherInstanceRunning,   // 退出阶段还有别的主程序实例在运行，跳过主程序条目
+        UntrustedLocation,      // 其他账户可修改该位置（所有者或权限不可信），拒绝删除
         Win32Error              // 其它错误，见 RemoveOutcome::errorCode
     };
 

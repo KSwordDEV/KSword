@@ -53,10 +53,11 @@ namespace ks::ui
             int deletableCount = 0;         // deletableCount：现在可删除的行数（IsRemovableNow）。
             int exitEligibleCount = 0;      // exitEligibleCount：可登记退出时删除的行数（IsExitQueueEligible）。
             int exitQueuedCount = 0;        // exitQueuedCount：可登记行里已在退出队列中的行数。
+            int queuedCount = 0;            // queuedCount：所选行里已在退出队列中的行数（含登记后已不存在、现在不能登记的行）。
             int blockedCount = 0;           // blockedCount：既不能立即删除也不能登记退出时删除的行数。
             bool canDelete = false;         // canDelete：至少 1 行可删除且没有删除事务在跑。
-            bool canToggleExit = false;     // canToggleExit：至少 1 行可登记退出时删除且不是救援实例。
-            bool exitToggleCancels = false; // exitToggleCancels：可登记行已全部在队列中，按钮显示“取消退出时删除”。
+            bool canToggleExit = false;     // canToggleExit：可登记或可取消登记（见 exitToggleCancels），且不是救援实例、没有删除在跑。
+            bool exitToggleCancels = false; // exitToggleCancels：所选里有已登记行且可登记行已全部在队列中，按钮显示“取消退出时删除”。
             bool canOpenLocation = false;   // canOpenLocation：恰好 1 行且位置可定位（文件、目录、注册表、服务）。
             bool canCopyLocation = false;   // canCopyLocation：至少 1 行。
             bool canOpenOwner = false;      // canOpenOwner：恰好 1 行且处理方式为原页面处理、ownerKey 非空。
@@ -159,7 +160,7 @@ namespace ks::ui
         // deleteSelected 作用：确认后删除所选里现在可删除的行；其余列入“本次不处理”并写明原因。
         void deleteSelected();
 
-        // toggleExitDeletion 作用：所选可登记行全部已在队列时取消登记（不确认），否则确认后登记。
+        // toggleExitDeletion 作用：所选可登记行全部已在队列时取消所选全部登记（含已不存在的登记行，不确认），否则确认后登记。
         void toggleExitDeletion();
 
         // openSelectedLocation 作用：文件与目录在资源管理器中定位；注册表与服务跳到 KSword 自己的页面。

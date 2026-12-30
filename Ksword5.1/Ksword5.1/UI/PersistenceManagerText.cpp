@@ -14,6 +14,9 @@
 #include <QLatin1Char>
 #include <QStringList>
 
+#include <cstddef>
+#include <vector>
+
 namespace ks::ui::persistence_text
 {
     namespace
@@ -62,6 +65,82 @@ namespace ks::ui::persistence_text
                 return translated(QStringLiteral("相关程序正在运行"));
             }
             return translated(QStringLiteral("%1 正在运行")).arg(process);
+        }
+
+        // tokenUserSid 作用：读令牌的用户 SID。
+        // 调用方式：PSID sid = tokenUserSid(token, &buffer)。传入：token 需有 TOKEN_QUERY 权限；buffer 接收 TOKEN_USER，
+        //           返回的 SID 指向 buffer 内部，buffer 销毁前有效。传出：读取失败返回 nullptr。
+        PSID tokenUserSid(HANDLE token, std::vector<unsigned char>* buffer)
+        {
+            // needed：TOKEN_USER 所需字节数；第一次调用只取大小。
+            DWORD needed = 0;
+            ::GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+            if (needed == 0 || buffer == nullptr)
+            {
+                return nullptr;
+            }
+            buffer->assign(static_cast<std::size_t>(needed), static_cast<unsigned char>(0));
+            if (::GetTokenInformation(token, TokenUser, buffer->data(), needed, &needed) == FALSE)
+            {
+                return nullptr;
+            }
+            return reinterpret_cast<const TOKEN_USER*>(buffer->data())->User.Sid;
+        }
+
+        // recycleGoesToOtherAccount 作用：判断本进程移到回收站的文件是否进了别的账户的回收站。
+        // 处理：比较本进程令牌用户与桌面外壳进程（资源管理器）的令牌用户，外壳进程的账户就是当前登录用户；
+        //       读不到外壳进程时，本进程为 SYSTEM、本地服务或网络服务即判为是。
+        // 传出：是返回 true；本进程令牌读不到时返回 false（沿用普通说明）。
+        bool recycleGoesToOtherAccount()
+        {
+            // selfToken / selfBuffer / selfSid：本进程令牌、TOKEN_USER 缓冲区与用户 SID。
+            HANDLE selfToken = nullptr;
+            if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &selfToken) == FALSE || selfToken == nullptr)
+            {
+                return false;
+            }
+            std::vector<unsigned char> selfBuffer;
+            const PSID selfSid = tokenUserSid(selfToken, &selfBuffer);
+            ::CloseHandle(selfToken);
+            if (selfSid == nullptr)
+            {
+                return false;
+            }
+
+            // shellPid：桌面外壳窗口所属进程 PID，取不到时为 0。
+            DWORD shellPid = 0;
+            const HWND shellWindow = ::GetShellWindow();
+            if (shellWindow != nullptr)
+            {
+                ::GetWindowThreadProcessId(shellWindow, &shellPid);
+            }
+            // shellProcess / shellToken：只读打开外壳进程与它的令牌。
+            const HANDLE shellProcess = shellPid != 0
+                ? ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shellPid)
+                : nullptr;
+            HANDLE shellToken = nullptr;
+            const bool shellTokenOpened = shellProcess != nullptr
+                && ::OpenProcessToken(shellProcess, TOKEN_QUERY, &shellToken) != FALSE
+                && shellToken != nullptr;
+            if (shellProcess != nullptr)
+            {
+                ::CloseHandle(shellProcess);
+            }
+            if (shellTokenOpened)
+            {
+                // shellBuffer / shellSid：外壳进程的 TOKEN_USER 缓冲区与用户 SID。
+                std::vector<unsigned char> shellBuffer;
+                const PSID shellSid = tokenUserSid(shellToken, &shellBuffer);
+                ::CloseHandle(shellToken);
+                if (shellSid != nullptr)
+                {
+                    return ::EqualSid(selfSid, shellSid) == FALSE;
+                }
+            }
+            // 读不到外壳进程的账户：按服务账户判断。
+            return ::IsWellKnownSid(selfSid, WinLocalSystemSid) != FALSE
+                || ::IsWellKnownSid(selfSid, WinLocalServiceSid) != FALSE
+                || ::IsWellKnownSid(selfSid, WinNetworkServiceSid) != FALSE;
         }
 
         // ownerOrDefaultTip 作用：原页面处理的悬停说明；驱动服务走 R0 按钮提示，页面名称未知时给通用说明。
@@ -436,6 +515,10 @@ namespace ks::ui::persistence_text
             // 只在退出阶段出现；界面若收到，按“未删除”显示。
             reason = translated(QStringLiteral("未删除"));
             break;
+        case ks::persist::RemoveFailure::UntrustedLocation:
+            // 路径上某一级的所有者或权限允许其他账户改名、删除：拒绝删除。
+            reason = translated(QStringLiteral("其他账户可修改此位置，未删除"));
+            break;
         case ks::persist::RemoveFailure::Win32Error:
         default:
             return translated(QStringLiteral("错误码 %1")).arg(errorCodeText(outcome.errorCode));
@@ -446,6 +529,18 @@ namespace ks::ui::persistence_text
             reason += QStringLiteral(" · ") + translated(QStringLiteral("错误码 %1")).arg(errorCodeText(outcome.errorCode));
         }
         return reason;
+    }
+
+    // RecycleRestoreText：见头文件。进程账户运行期间不变，判断结果缓存在函数内静态变量里。
+    QString RecycleRestoreText()
+    {
+        // otherAccount：移到回收站的文件是否进了别的账户的回收站。
+        static const bool otherAccount = recycleGoesToOtherAccount();
+        if (otherAccount)
+        {
+            return translated(QStringLiteral("KSword 正以其他账户运行，文件会移到该账户的回收站，当前登录用户的回收站里看不到。"));
+        }
+        return translated(QStringLiteral("文件可从回收站还原。"));
     }
 
     // OwnerPageTitle：见头文件。名称沿用各页面已有的标题词条。

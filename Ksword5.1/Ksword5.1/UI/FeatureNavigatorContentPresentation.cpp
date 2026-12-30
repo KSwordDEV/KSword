@@ -28,6 +28,7 @@
 #include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMargins>
 #include <QPointer>
 #include <QResizeEvent>
 #include <QScrollArea>
@@ -187,8 +188,11 @@ namespace ks::ui
         m_scrollArea->setWidget(m_track);
         // setWidget 会把轨道设为自动铺底，这里还原为透明。
         m_track->setAutoFillBackground(false);
-        // 悬浮滚动条不占视口宽度：滚动条贴在本体右缘，窄栏态被宿主裁掉。
+        // 悬浮滚动条不占视口宽度，窄栏态被宿主裁掉。
         InstallFloatingScrollbars(m_scrollArea);
+        // 右缘 kColumnGap（6px）是固定面板调宽手柄的命中带，手柄盖在本体之上：
+        // 滚动条向左避让这 6px，否则可见的滚动条线落在手柄下，拖动它会改面板宽度而不是滚动。
+        SetFloatingScrollbarInsets(m_scrollArea, QMargins(0, 0, navmetrics::kColumnGap, 0));
         // 原生滚动条占宽时视口会随显隐变窄：监听视口尺寸，静止时按新宽度重排（ContentInput.cpp）。
         m_scrollArea->viewport()->installEventFilter(this);
 
@@ -633,17 +637,24 @@ namespace ks::ui
             // 折叠的“全部页面”筛选时不给子项，折角保持折叠，与空结果提示“或展开‘全部页面’”一致。
             trackSection.openWhenFiltering = section.key != kAllPagesSectionKey || !section.collapsed;
             trackSection.containsCurrent = section.containsCurrent;
+            // railVisible：不筛选时（窄栏同此）分区是否显示。
+            const bool railVisible = section.key == kAllPagesSectionKey || section.key == kGlossarySectionKey
+                || !m_hasRecords || section.availableCount > 0;
             if (section.key == kAllPagesSectionKey)
             {
                 trackSection.visible = true;
             }
             else if (filtering)
             {
-                trackSection.visible = section.visibleCount > 0;
+                // 无命中但窄栏会显示的分区仍交给轨道并标记 filteredOut：静止展开时隐藏，
+                // 色带过渡中淡出/淡入，保留的筛选文字在展开首帧/收起末帧生效切换时图标不会瞬间消失或跳位。
+                const bool hasHits = section.visibleCount > 0;   // hasHits：本分区是否有命中。
+                trackSection.visible = hasHits || railVisible;
+                trackSection.filteredOut = !hasHits && railVisible;
             }
             else
             {
-                trackSection.visible = section.key == kGlossarySectionKey || !m_hasRecords || section.availableCount > 0;
+                trackSection.visible = railVisible;
             }
             totalVisible += section.visibleCount;
 

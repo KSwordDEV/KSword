@@ -4,7 +4,8 @@
 // - 从 MouselessNavigation.cpp 拆出，两个文件都保持在 1000 行以内；同一个类的成员函数，不用 .inc；
 // - 面板是根容器里的普通子控件，插在标题栏和工作区之间：不新开窗口、不进模态循环、不做假练习界面；
 // - 打开来源分两种：手动（F1、欢迎页按钮、首次进入模式时的提示）关闭后保持模式打开；
-//   首次自动（主窗口首次使用链式引导的第一段）关闭后恢复打开前的模式，用户期间自己切换过则不恢复；
+//   首次自动（主窗口首次使用链式引导的第一段）打开前模式是关的，关闭后一律退出模式，兑现打开时状态行的说明
+//   （第 1 步练习进入/退出、“定位练习位置”回到模式都不改变这一点）；打开前模式就开着时不恢复，保留用户期间的选择；
 // - 关闭方式：完成（第 7 步且完成标记保存成功）、稍后再学（跳过）、abortTutorial（中止），
 //   每次关闭回调一次结束处理；析构时不回调；
 // - 教程开着时退出模式不再关闭教程：第 1 步就在教进入/退出手势，面板保留并在状态行提示怎么回来；
@@ -115,10 +116,9 @@ bool ks::ui::MouselessNavigation::showTutorial(const MouselessTutorialOrigin ori
         return false;
     }
 
-    // 记下本次面板的来源与打开前的模式；“期间切换过”从这里重新计。
+    // 记下本次面板的来源与打开前的模式，关闭时据此决定是否退出模式。
     m_tutorialOrigin = origin;
     m_modeBeforeTutorial = modeBeforeOpen;
-    m_modeChangedDuringTutorial = false;
     m_tutorialReturnFocus = QApplication::focusWidget();
     m_tutorialStep = 0;
 
@@ -344,10 +344,12 @@ void ks::ui::MouselessNavigation::closeTutorial(const SpotlightOutcome outcome)
     const QPointer<QWidget> previous = m_tutorialReturnFocus;
     // origin：这次面板的打开来源，回调时原样带出。
     const MouselessTutorialOrigin origin = m_tutorialOrigin;
-    // restoreMode：首次自动打开、且用户期间没有自己切换过模式时，恢复打开前的模式。
-    const bool restoreMode = origin == MouselessTutorialOrigin::FirstRunAuto && !m_modeChangedDuringTutorial;
     // modeBefore：打开教程前的模式状态。
     const bool modeBefore = m_modeBeforeTutorial;
+    // restoreMode：首次自动打开、且模式是教程打开的（打开前关着）时，关闭后退出模式，与打开时状态行的说明一致；
+    // 第 1 步练习退出再进入、“定位练习位置”回到模式都只是练习，不算用户改了主意。
+    // 打开前模式就开着时教程没有改过模式，不恢复：用户期间自己退出的选择保留。
+    const bool restoreMode = origin == MouselessTutorialOrigin::FirstRunAuto && !modeBefore;
 
     // ---- 清掉面板引用后再隐藏、延迟删除，之后的模式切换不会再进入关闭流程 ----
     // host：要移除的面板外壳。
@@ -357,7 +359,6 @@ void ks::ui::MouselessNavigation::closeTutorial(const SpotlightOutcome outcome)
     m_tutorialReturnFocus.clear();
     m_renderTutorial = {};
     m_tutorialOrigin = MouselessTutorialOrigin::Manual;
-    m_modeChangedDuringTutorial = false;
     host->hide();
     host->deleteLater();
 
@@ -393,13 +394,8 @@ void ks::ui::MouselessNavigation::closeTutorial(const SpotlightOutcome outcome)
 
 void ks::ui::MouselessNavigation::noteModeChangeDuringTutorial(const bool enabled)
 {
-    if (!m_tutorial)
-    {
-        return;
-    }
-    // 用户在教程期间自己切换过模式：关闭教程时不再恢复打开前的状态。
-    m_modeChangedDuringTutorial = true;
-    if (!m_tutorialStatus)
+    // 只更新状态行；关闭时是否退出模式只看打开来源与打开前的模式，与期间的练习无关。
+    if (!m_tutorial || !m_tutorialStatus)
     {
         return;
     }

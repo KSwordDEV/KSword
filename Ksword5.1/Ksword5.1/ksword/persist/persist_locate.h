@@ -82,13 +82,100 @@ namespace ks::persist
     // 传入：context 为上下文；path 为完整路径。传出：任一级是重解析点或无法判断时返回 true（按链接处理）。
     bool HasReparsePointOnPath(const LocateContext& context, const std::wstring& path);
 
+    // PinStatus 作用：固定路径各级上级目录的结果。
+    enum class PinStatus : std::uint8_t
+    {
+        Pinned = 0,  // 所属根到上一级的每级目录都已打开并固定
+        Missing,     // 某一级不存在
+        Link,        // 根之下某一级是重解析点，或路径不在任何已知根之下
+        Failed       // 打开失败（共享冲突、权限等），错误码见输出参数
+    };
+
+    // DirectoryPins：持有路径上各级目录的句柄，打开时不共享删除。
+    // 作用：持有期间这些目录不能被改名、删除或换成链接，按路径重新解析时一定经过检查过的同一批目录。
+    // 调用方式：DirectoryPins pins; pins.pinParents(context, path, &error); ...删除...; pins.release();
+    //           同一对象可多次 pinParents 累积句柄；析构时自动关闭全部句柄。
+    class DirectoryPins final
+    {
+    public:
+        DirectoryPins() = default;
+        ~DirectoryPins();
+        DirectoryPins(const DirectoryPins&) = delete;
+        DirectoryPins& operator=(const DirectoryPins&) = delete;
+
+        // pinParents 作用：从 path 所属的根开始，逐级打开并固定到 path 的上一级为止。
+        // 处理：根本身跟随链接打开（根可以是链接）；根之下每一级都不跟随链接打开，经同一句柄确认不是重解析点且是目录。
+        // 传入：context 为根目录集合；path 为完整路径（不能是根本身）；errorOut 接收失败时的 Win32 错误码（可为 nullptr）。
+        // 传出：固定结果；失败时本次已打开的句柄保留在对象里，由 release 或析构关闭。
+        PinStatus pinParents(const LocateContext& context, const std::wstring& path, DWORD* errorOut);
+
+        // stillPlain 作用：经已持有的句柄重新读取属性，确认根之下的各级仍是普通目录（没被改成挂载点）。
+        // 传出：全部仍是普通目录返回 true；任一级变成重解析点或读取失败返回 false。
+        bool stillPlain() const;
+
+        // release 作用：关闭全部句柄；可重复调用。
+        void release();
+
+    private:
+        // PinnedHandle：一个已固定的目录句柄及是否需要复核重解析点（根本身不复核）。
+        struct PinnedHandle
+        {
+            HANDLE handle = INVALID_HANDLE_VALUE;  // handle：目录句柄（不共享删除）。
+            bool checkReparse = true;              // checkReparse：stillPlain 是否复核该级。
+        };
+        std::vector<PinnedHandle> m_handles;       // m_handles：按打开顺序保存的句柄。
+    };
+
+    // EmptyDirectoryRemoval 作用：以句柄删除空目录的结果。
+    enum class EmptyDirectoryRemoval : std::uint8_t
+    {
+        Removed = 0,  // 已删除
+        Missing,      // 目录或某一级上级已不存在
+        NotEmpty,     // 目录不为空，未删除
+        Link,         // 目录或某一级上级是重解析点，未删除
+        Failed        // 其它失败，错误码见输出参数
+    };
+
+    // RemoveEmptyDirectoryBound 作用：固定上级目录后，不跟随链接打开目录，确认是普通空目录再经同一句柄删除。
+    // 调用方式：只对已确认位于允许根之下的目录调用。传入：context 为根目录集合；path 为完整目录；errorOut 可为 nullptr。
+    // 传出：删除结果；检查与删除作用在同一个对象上，按路径替换目录或上级不会让删除落到别处。
+    EmptyDirectoryRemoval RemoveEmptyDirectoryBound(const LocateContext& context, const std::wstring& path, DWORD* errorOut);
+
+    // RegistryChainStatus 作用：逐级不跟随链接打开注册表键的结果。
+    enum class RegistryChainStatus : std::uint8_t
+    {
+        Opened = 0,  // 已打开，句柄经输出参数返回
+        Missing,     // 某一级不存在
+        Link,        // 某一级是注册表链接（Software\Classes、SYSTEM\CurrentControlSet 两个系统链接除外）
+        Failed       // 打开或读取失败，错误码见输出参数
+    };
+
+    // OpenRegistryKeyBound 作用：从根键开始逐级以 REG_OPTION_OPEN_LINK 相对上一级句柄打开，每一级确认不是链接。
+    // 调用方式：HKEY key = nullptr; if (OpenRegistryKeyBound(root, subKey, access, &key, &error) == Opened) { ...; RegCloseKey(key); }
+    // 传入：root 为 HKEY_CURRENT_USER 或 HKEY_LOCAL_MACHINE；subKey 为子键路径；access 为最后一级的访问权限（总会加上 KEY_QUERY_VALUE）；
+    //       keyOut 接收句柄；errorOut 接收失败时的错误码（可为 nullptr）。
+    // 传出：打开结果；只有 Opened 时 keyOut 有效，由调用方 RegCloseKey。
+    RegistryChainStatus OpenRegistryKeyBound(HKEY root, const std::wstring& subKey, REGSAM access, HKEY* keyOut, LSTATUS* errorOut);
+
+    // IsRegistryLinkKey 作用：判断以 REG_OPTION_OPEN_LINK 打开的键本身是否为注册表链接。
+    // 传入：key 为带 KEY_QUERY_VALUE 的句柄；errorOut 接收无法判断时的错误码。
+    // 传出：是链接返回 Link，不是链接返回 Opened，无法判断返回 Failed。
+    RegistryChainStatus IsRegistryLinkKey(HKEY key, LSTATUS* errorOut);
+
+    // DeleteRegistryKeyByHandle 作用：经已打开并核对过的句柄删除该键本身（键还有子键时失败，从不递归）。
+    // 传入：key 为带 DELETE 权限的句柄（删除后仍需 RegCloseKey）。传出：ERROR_SUCCESS 或 Win32 错误码。
+    LSTATUS DeleteRegistryKeyByHandle(HKEY key);
+
     // SplitRegistryLocation 作用：把 "HKCU\..." / "HKLM\..." 拆成根键与子键路径。
     // 传入：location 为规范注册表位置；rootKey、subKey 为输出（可为 nullptr）。传出：格式正确返回 true。
     bool SplitRegistryLocation(const std::wstring& location, HKEY* rootKey, std::wstring* subKey);
 
     // RemoveEmptyParents 作用：删除成功后，从被删位置的上级开始向上清理确认已空的目录或注册表键。
-    // 处理：目录只用 RemoveDirectoryW（非空即失败）；注册表键先 RegQueryInfoKeyW 确认子键数与值数都为 0 再删；
-    //       止于 HKCU\Software、HKLM\SOFTWARE、各已解析根与主程序目录本身，从不越过允许根。
+    // 处理：目录经 RemoveEmptyDirectoryBound 固定上级、以句柄删除（非空即失败）；
+    //       注册表键逐级不跟随链接打开，经同一句柄确认子键数与值数都为 0 再删；
+    //       止于各已解析根与主程序目录本身，从不越过允许根；
+    //       注册表只清理 KSword 自己的厂商键（HKCU\Software 或 HKLM\SOFTWARE 下的 Ksword、KSwordDEV、KswordARK、KswordARKLight，
+    //       以及 KswordARK 服务键之下），Classes 等共用键即使为空也不删。
     // 传入：context 为上下文；removedLocation 为刚删除的规范位置。传出：无返回值，清理失败静默停止。
     void RemoveEmptyParents(const LocateContext& context, const std::wstring& removedLocation);
 }

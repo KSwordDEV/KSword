@@ -34,7 +34,8 @@ namespace ks::persist
     // 调用方式：退出守卫（经 Remove）在执行前调用；为 true 时跳过对应范围内 Program::Main 与共用的条目。
     // 传入：exeDir 为主程序目录；selfPid 为当前进程 PID（排除自己）；
     //       anyCopy 为 true 时任意目录的主程序副本都算（子项在主程序目录之外的条目由同一账户的所有副本共用），
-    //       为 false 时只算同一映像路径（<exeDir>\Ksword5.1.exe）的实例。
+    //       为 false 时只算同一映像路径（<exeDir>\Ksword5.1.exe）的实例；
+    //       命令行带“--ksword-crash-restart-wait-pid <selfPid>”、正在等待本进程退出的重启接替实例不算。
     // 传出：有别的实例返回 true；无法确定时返回 true。
     bool OtherMainInstanceRunning(const std::wstring& exeDir, std::uint32_t selfPid, bool anyCopy);
 }

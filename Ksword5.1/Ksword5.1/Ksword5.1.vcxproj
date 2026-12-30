@@ -2329,6 +2329,7 @@
     <ClCompile Include="UI\PersistenceManagerText.cpp" />
     <ClCompile Include="MainWindow.PersistenceManager.cpp" />
     <ClCompile Include="UI\MouselessNavigationTutorial.cpp" />
+    <ClCompile Include="UI\FeatureNavigatorTrackOrder.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>

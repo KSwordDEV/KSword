@@ -47,6 +47,12 @@ namespace ks::ui::persistence_text
     // FailureReasonText 作用：删除回执的失败原因（已不存在、位置已变化……错误码放末尾）。
     QString FailureReasonText(const ks::persist::RemoveOutcome& outcome);
 
+    // RecycleRestoreText 作用：确认框里“移到回收站的文件能否还原”的一行。
+    // 处理：KSword 以与当前登录用户不同的账户运行（如以 SYSTEM 重启）时，文件进的是该账户的回收站，
+    //       登录用户的回收站里看不到，改写成相应说明；账户判断在首次调用时做一次。
+    // 调用方式：删除与退出时删除确认框含移到回收站的目标时调用。传出：已翻译文字。
+    QString RecycleRestoreText();
+
     // OwnerPageTitle 作用：原页面导航键对应的页面名称（启动项、HTTPS解析、防火墙、QoS 管理、引导、CKS 管理、
     // DDMA、Shell 关联管理、设置、插件、开机自启）；未知键返回空串。
     QString OwnerPageTitle(const std::string& ownerKey);

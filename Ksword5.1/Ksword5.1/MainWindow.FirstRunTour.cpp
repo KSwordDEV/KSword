@@ -16,8 +16,10 @@
 // 链式顺序（只对真正首次使用的用户）：先自动打开无鼠标教程（tourId "mouseless"，版本 1），
 //   教程走完或点“稍后再学”后约 0.8 秒开始整体引导（"firstRun"），列表页小引导照旧在整体引导走完后按页面触发；
 // - 无鼠标一段的结束：走完与“稍后再学”都写 Guides/mouseless（清除资格）并接着放整体引导；
-//   “选项 › 新手引导”让位时按中止处理，不写进度、资格保留到下次启动；退出程序同样不写；
-// - 两段共用同一个调度入口与安全/忙碌检查，任一引导显示时另一段不打开，也不叠加。
+//   退出等待期间窗口仍可操作，这时点的“稍后再学”照样记录，只是不再接着放整体引导；
+//   “选项 › 新手引导”让位时按中止处理，不写进度、资格保留；本次运行之后手动打开的教程走完或跳过时补写；
+// - 两段共用同一个调度入口与安全/忙碌检查，任一引导显示时另一段不打开，也不叠加；
+//   占着位置的引导结束后（首次运行引导走完或跳过、列表页小引导结束、手动打开的教程关闭）都重排一次检查。
 // 约束：目标定位只读控件状态，不创建任何惰性 Dock；救援实例不自动弹出，也不写入进度。
 // ============================================================
 
@@ -224,6 +226,15 @@ void MainWindow::initFeatureTours()
                         .arg(tour::FirstRunTourId(), saveError).toStdString()
                     << eol;
             }
+
+            // 引导显示期间到期的自动检查直接返回、不会自己重排（如菜单重看时仍待打开的无鼠标教程）：
+            // 走完或跳过后重排一次并清零忙碌重试，不必等下一次窗口激活；两段都不用做时立即返回。
+            // 中止不重排：退出流程中止时不该再排，没有可展示步骤的中止不登记“本次已展示”，重排会反复开始又中止。
+            if (outcome != ks::ui::SpotlightOutcome::Aborted && !m_shutdownWaiting && !m_shutdownCleanupReady)
+            {
+                lockedState->busyRetries = 0;
+                scheduleFirstRunTourAutoStart(tour::kActivateAutoStartDelayMs);
+            }
         });
 
     // ---- 两种引导不叠加：任一聚光灯引导显示时不打开无鼠标教程（F1、模式内首次提示、欢迎页按钮都拦住） ----
@@ -297,55 +308,66 @@ void MainWindow::initFeatureTours()
             [this, weakState](const ks::ui::SpotlightOutcome outcome, const ks::ui::MouselessTutorialOrigin origin)
             {
                 const std::shared_ptr<MainWindowFeatureTourState> lockedState = weakState.lock();
-                if (!lockedState || m_shutdownWaiting || m_shutdownCleanupReady)
+                if (!lockedState)
                 {
                     return;
                 }
                 // 任一教程关闭都记下时刻：列表页小引导据此冷却，不会紧接着弹出。
                 lockedState->lastTourFinishedMs = lockedState->clock.elapsed();
+                // shuttingDown：协调退出等待期间窗口仍可操作，教程照样能点“稍后再学”；
+                // 这时照常记录用户的选择（以管理员重启的新实例和下次启动都不再弹出），只是不再排下一段引导。
+                const bool shuttingDown = m_shutdownWaiting || m_shutdownCleanupReady;
 
-                // 只处理链式第一段：首次自动打开，或这一步仍待完成期间手动打开（F1、欢迎页按钮）。
+                // 链式第一段：首次自动打开；这一步仍待完成期间手动打开（F1、欢迎页按钮）；
+                // 或这一步被中止、进度还没写入时手动打开（用户之后的选择照样记录）。
                 // 完成标记可能刚由本次教程写入，这里不再拿它判定；走完过旧版教程的用户已在启动时定论。
                 const bool chainStep = origin == ks::ui::MouselessTutorialOrigin::FirstRunAuto
-                    || tour::MouselessAutoStartPending(*lockedState, false);
-                if (!chainStep)
+                    || tour::MouselessAutoStartPending(*lockedState, false)
+                    || lockedState->mouselessRecordPending;
+                if (chainStep)
                 {
-                    // 这一步定论之后再手动打开、关闭：不写进度，老用户不新增设置项。
-                    return;
-                }
-
-                // 结束日志与开始日志共用同一事件，便于按事件追踪这一段。
-                if (!lockedState->mouselessLogEvent)
-                {
-                    lockedState->mouselessLogEvent = std::make_shared<kLogEvent>();
-                }
-                info << *lockedState->mouselessLogEvent
-                    << QStringLiteral("[MainWindow][Tour] finish tour=%1 outcome=%2")
-                        .arg(tour::MouselessTourId(), tour::OutcomeLogText(outcome)).toStdString()
-                    << eol;
-
-                // 中止（“选项 › 新手引导”让位）：不写进度，资格保留到下次启动，本次运行不再自动打开。
-                if (outcome == ks::ui::SpotlightOutcome::Aborted)
-                {
-                    lockedState->mouselessAutoStartSettled = true;
-                    return;
-                }
-
-                // 走完或“稍后再学”：写入 Guides/mouseless 并清除资格；写入失败时会话标记已登记，本次不会再弹。
-                QString saveError; // saveError：进度保存失败的错误码文本。
-                if (!ks::ui::GuideProgress::record(
-                        tour::MouselessTourId(), tour::kMouselessTourVersion, outcome, &saveError))
-                {
-                    warn << *lockedState->mouselessLogEvent
-                        << QStringLiteral("[MainWindow][Tour] save failed tour=%1 error=%2")
-                            .arg(tour::MouselessTourId(), saveError).toStdString()
+                    // 结束日志与开始日志共用同一事件，便于按事件追踪这一段。
+                    if (!lockedState->mouselessLogEvent)
+                    {
+                        lockedState->mouselessLogEvent = std::make_shared<kLogEvent>();
+                    }
+                    info << *lockedState->mouselessLogEvent
+                        << QStringLiteral("[MainWindow][Tour] finish tour=%1 outcome=%2")
+                            .arg(tour::MouselessTourId(), tour::OutcomeLogText(outcome)).toStdString()
                         << eol;
+
+                    // 中止（“选项 › 新手引导”让位）：不写进度，资格保留；本次运行不再自动打开，
+                    // 之后手动打开的教程走完或“稍后再学”时补写进度。
+                    if (outcome == ks::ui::SpotlightOutcome::Aborted)
+                    {
+                        lockedState->mouselessAutoStartSettled = true;
+                        lockedState->mouselessRecordPending = true;
+                        return;
+                    }
+
+                    // 走完或“稍后再学”：写入 Guides/mouseless 并清除资格；写入失败时会话标记已登记，本次不会再弹。
+                    QString saveError; // saveError：进度保存失败的错误码文本。
+                    if (!ks::ui::GuideProgress::record(
+                            tour::MouselessTourId(), tour::kMouselessTourVersion, outcome, &saveError))
+                    {
+                        warn << *lockedState->mouselessLogEvent
+                            << QStringLiteral("[MainWindow][Tour] save failed tour=%1 error=%2")
+                                .arg(tour::MouselessTourId(), saveError).toStdString()
+                            << eol;
+                    }
+                    lockedState->mouselessAutoStartSettled = true;
+                    lockedState->mouselessRecordPending = false;
                 }
-                lockedState->mouselessAutoStartSettled = true;
+                else if (outcome == ks::ui::SpotlightOutcome::Aborted)
+                {
+                    // 这一步定论之后手动打开的教程被中止（菜单重看整体引导）：不写进度，整体引导结束后会自行重排检查。
+                    return;
+                }
 
                 // 接着放整体引导：清零忙碌重试，下一次检查跳过“输入框有字”（教程第 2、3 步会练习打字），
                 // 并丢弃教程期间排队的较晚重试，约 0.8 秒后检查。
-                if (!tour::FirstRunAutoStartPending(*lockedState))
+                // 定论之后手动打开的教程关闭时同样重排：教程开着期间的忙碌重试可能已经用完。退出流程中不排。
+                if (shuttingDown || !tour::FirstRunAutoStartPending(*lockedState))
                 {
                     return;
                 }
@@ -678,9 +700,27 @@ void MainWindow::maybeAutoStartFirstRunTour()
     {
         return;
     }
-    // 2) 已有引导在显示：不叠加。
+    // 2) 已有引导在显示：不叠加。首次运行引导走完或跳过时会自己重排检查；列表页小引导的结束处理不会，
+    //    这里挂一次性连接，它结束后再排一次检查，仍待打开的一段不必等下一次窗口激活（重复挂上的检查会合并）。
     if (isAnyFeatureTourRunning())
     {
+        if (!state->listPageTour.isNull() && state->listPageTour->isRunning())
+        {
+            // weakState：一次性连接只捕获弱引用，主窗口析构进入成员销毁阶段后回调自动变成空操作。
+            const std::weak_ptr<MainWindowFeatureTourState> weakState = state;
+            connect(state->listPageTour.data(), &ks::ui::SpotlightTour::finished, this,
+                [this, weakState](const ks::ui::SpotlightOutcome)
+                {
+                    const std::shared_ptr<MainWindowFeatureTourState> lockedState = weakState.lock();
+                    if (!lockedState || m_shutdownWaiting || m_shutdownCleanupReady)
+                    {
+                        return;
+                    }
+                    lockedState->busyRetries = 0;
+                    scheduleFirstRunTourAutoStart(tour::kActivateAutoStartDelayMs);
+                },
+                Qt::SingleShotConnection);
+        }
         return;
     }
     // 3) 此刻不安全（未激活、最小化、有模态框或弹出菜单、救援桌面）：等下一次窗口激活。

@@ -120,12 +120,12 @@ namespace ks::ui
         void advanceTutorial(int direction);
 
         // closeTutorial：
-        // - 作用：关闭教程面板、归还焦点，首次自动打开且用户期间没切换过模式时恢复打开前的模式，最后回调结束处理；
+        // - 作用：关闭教程面板、归还焦点，首次自动打开且打开前模式是关的时退出模式，最后回调结束处理；
         // - 传入 outcome：这次关闭的结束方式；没打开时什么都不做。
         void closeTutorial(SpotlightOutcome outcome);
 
         // noteModeChangeDuringTutorial：
-        // - 作用：教程开着时模式被切换，记下“用户期间切换过”，并在状态行提示怎么回来；
+        // - 作用：教程开着时模式被切换，退出时在状态行提示怎么回来，回到模式时收起这条提示；
         // - 调用：setEnabled 在面板存在时调用；
         // - 传入 enabled：切换后的模式状态。
         void noteModeChangeDuringTutorial(bool enabled);
@@ -169,6 +169,5 @@ namespace ks::ui
         bool m_firstTutorialQueued = false;
         bool m_tutorialOffered = false;
         bool m_modeBeforeTutorial = false;        // m_modeBeforeTutorial：打开教程前的无鼠标模式状态。
-        bool m_modeChangedDuringTutorial = false; // m_modeChangedDuringTutorial：教程开着时用户是否自己切换过模式。
     };
 }

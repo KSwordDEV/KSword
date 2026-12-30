@@ -818,6 +818,12 @@ namespace ks::persist
             {
                 pid = ExtractSessionPid(row->location);
             }
+            // 取不到 PID：无法确认会话属于哪个进程、那个进程是否还在用，只显示不停止。
+            if (pid == 0)
+            {
+                SetHandling(row, Handling::ViewOnly, HandlingReason::SharedOwnership);
+                return true;
+            }
             ApplyPidOwnership(context, pid, row);
             return true;
         }

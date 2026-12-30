@@ -11,6 +11,8 @@
 //   y = 0；对每个可见分区 g：rowTop = y；y += H_G + 4；e_g = (筛选且 openWhenFiltering ? 1 : o_g)·u(p)；
 //   子项区高 C_g = 2 + Σ子项高 + 6（Dock 节点：节点高 + e_dock·Σ页面高）；y += e_g·C_g；
 //   子项 k 的 top = rowTop + H_G + e_g·(2 + Σ_{j<k} H_j)；第一个参考分区之前 y += 12 + 1 + 11（分隔线在 y + 12）。
+//   筛选无命中的分区（filteredOut）：存在度 f = 1 − u(p)，只放分组行（整行透明度 f），y += f·(H_G + 4)；f = 0 时整区隐藏。
+//   这样窄栏保留的筛选文字在展开首帧/收起末帧切换生效时，图标不会瞬间消失或跳位。
 // 驱动：本体每帧（或静止时数据变化后）构造 FeatureNavigatorTrackFrame 调 relayout。
 // 约束：不需要 Q_OBJECT；不用 findChildren、不触发 QLayout；行控件父控件是本轨道，
 //   但生命周期由本体（分组行、条目、术语）与 FeatureNavigatorPageTree（Dock 节点、页面行）负责，本轨道只持 QPointer。
@@ -59,7 +61,10 @@ namespace ks::ui
         int key = 0;                                   // key：分区编号（0..7、100、101），也是分组通道键。
         QPointer<FeatureNavigatorGroupRow> header;     // header：分组行（绝对 x = 7，宽 lerp(32, Wc − 17, a)）。
         int headerHeight = 0;                          // headerHeight：分组行高 H_G（GroupRowHeight）。
-        bool visible = true;                           // visible：分区是否参与显示（筛选无命中时为 false）。
+        bool visible = true;                           // visible：分区是否参与显示（窄栏也不显示的分区为 false）。
+        // filteredOut：筛选生效且本分区无命中，但窄栏会显示它（visible 仍为 true）。色带过渡中分组行按 1 − u(p)
+        //      淡出/淡入并让出高度，与窄栏首末帧一致；静止展开（u = 1）时整区隐藏。
+        bool filteredOut = false;
         bool reference = false;                        // reference：术语、全部页面——窄栏贴底，且之前画分隔线。
         bool openWhenFiltering = true;                 // openWhenFiltering：筛选时是否视为展开；折叠的“全部页面”不参与筛选，填 false。
         bool containsCurrent = false;                  // containsCurrent：分区含当前页；分组行 checked = 含当前页 && e_g < 0.5。
@@ -159,6 +164,7 @@ namespace ks::ui
             QAbstractButton* row = nullptr; // row：行控件（计算时从 QPointer 取出，同一次调用内有效）。
             QRect geometry;                 // geometry：目标几何（轨道坐标）。
             qreal opacity = 1.0;            // opacity：子项/页面行绘制透明度；分组行为 a(p)。
+            qreal presence = 1.0;           // presence：分组行整行绘制透明度（筛选无命中的分区在过渡中为 1 − u(p)，其余为 1）。
             qreal openness = 0.0;           // openness：分组行/Dock 节点折角展开度 o。
             bool shown = false;             // shown：是否显示（e = 0 或分区不可见时为 false）。
             bool header = false;            // header：是否分组行（应用 setLabelOpacity/setOpenness/checked）。

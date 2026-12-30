@@ -73,7 +73,8 @@ namespace ks::ui
         void setLabelOpacity(qreal opacity);
         qreal labelOpacity() const;
 
-        // setPaintOpacity / paintOpacity 作用：设置/读取整行绘制透明度（DockNode 作为子项淡入时使用，Section 恒为 1）。
+        // setPaintOpacity / paintOpacity 作用：设置/读取整行绘制透明度（DockNode 作为子项淡入时使用；
+        //      Section 平时为 1，筛选无命中的分区在色带过渡中按存在度 1 − u(p) 淡出/淡入）。
         void setPaintOpacity(qreal opacity);
         qreal paintOpacity() const;
 

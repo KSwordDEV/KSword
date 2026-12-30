@@ -309,7 +309,7 @@ void ks::ui::MouselessNavigation::setEnabled(bool enabled)
     qApp->setProperty(modeProperty, enabled);
     hideKeyTips();
     if (m_modeChanged) m_modeChanged(enabled);
-    // 教程开着时切换模式：面板保留（第 1 步就在练习这个手势），只记下“用户期间切换过”并提示怎么回来。
+    // 教程开着时切换模式：面板保留（第 1 步就在练习这个手势），只在状态行提示怎么回来。
     if (m_tutorial)
     {
         noteModeChangeDuringTutorial(enabled);

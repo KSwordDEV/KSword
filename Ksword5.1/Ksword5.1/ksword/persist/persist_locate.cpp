@@ -21,6 +21,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <cwctype>
 #include <string>
 #include <string_view>
@@ -609,8 +610,56 @@ namespace ks::persist
                 || error == ERROR_INVALID_DRIVE;
         }
 
+        // kRegistryLinkValueName 用途：注册表链接键保存目标的值名（值名不区分大小写，写成小写）。
+        constexpr const wchar_t* kRegistryLinkValueName = L"symboliclinkvalue";
+
+        // kRegistryVendorPrefixes 用途：空父级清理只在这些 KSword 厂商键之内进行（含厂商键本身）。
+        // 说明：HKCU\Software\Classes 下的 *\shell、Directory\shell 等是各程序共用的键，
+        //       即使为空也可能是用户或别的软件建的，删掉会改变合并视图 HKCR 的写入位置，所以不在清理范围内。
+        constexpr const wchar_t* kRegistryVendorPrefixes[] = {
+            L"HKCU\\Software\\Ksword",
+            L"HKCU\\Software\\KSwordDEV",
+            L"HKCU\\Software\\KswordARK",
+            L"HKCU\\Software\\KswordARKLight",
+            L"HKLM\\SOFTWARE\\Ksword",
+            L"HKLM\\SOFTWARE\\KSwordDEV",
+            L"HKLM\\SOFTWARE\\KswordARK",
+            L"HKLM\\SOFTWARE\\KswordARKLight",
+            L"HKLM\\SYSTEM\\CurrentControlSet\\Services\\KswordARK",
+        };
+
+        // IsVendorRegistryLocation 作用：判断注册表位置是否为 KSword 厂商键本身或位于其下。
+        // 传入：location 为规范注册表位置。传出：是 KSword 自己的键返回 true。
+        bool IsVendorRegistryLocation(const std::wstring& location)
+        {
+            for (const wchar_t* prefix : kRegistryVendorPrefixes)
+            {
+                if (SameLocation(location, prefix) || IsStrictlyUnder(location, prefix))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // IsSystemRegistryLink 作用：判断子键前缀是否为系统自带的注册表链接（HKCU\Software\Classes、HKLM\SYSTEM\CurrentControlSet）。
+        // 传入：root 为根键；prefix 为根下的子键前缀。传出：是系统链接返回 true（这一级跟随链接打开，不当作外来链接拒绝）。
+        bool IsSystemRegistryLink(HKEY root, std::wstring_view prefix)
+        {
+            if (root == HKEY_CURRENT_USER)
+            {
+                return SameLocation(prefix, L"Software\\Classes");
+            }
+            if (root == HKEY_LOCAL_MACHINE)
+            {
+                return SameLocation(prefix, L"SYSTEM\\CurrentControlSet");
+            }
+            return false;
+        }
+
         // DeleteRegistryKeyIfEmpty 作用：注册表键确认没有子键也没有值时才删除。
-        // 传入：location 为 "HKCU\..."/"HKLM\..."。传出：已删除返回 true；非空、读不到或删除失败返回 false。
+        // 处理：逐级不跟随链接打开（任一级是外来链接即放弃），经同一句柄确认为空后按句柄删除，检查与删除是同一个键。
+        // 传入：location 为 "HKCU\..."/"HKLM\..."。传出：已删除返回 true；非空、读不到、是链接或删除失败返回 false。
         bool DeleteRegistryKeyIfEmpty(const std::wstring& location)
         {
             // rootKey / subKey：拆出的根键与子键路径。
@@ -620,9 +669,9 @@ namespace ks::persist
             {
                 return false;
             }
-            // key：只读打开，用于确认子键数与值数。
+            // key：带查询与删除权限、逐级核对过不是链接的句柄。
             HKEY key = nullptr;
-            if (::RegOpenKeyExW(rootKey, subKey.c_str(), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS)
+            if (OpenRegistryKeyBound(rootKey, subKey, KEY_QUERY_VALUE | DELETE, &key, nullptr) != RegistryChainStatus::Opened)
             {
                 return false;
             }
@@ -631,28 +680,87 @@ namespace ks::persist
             DWORD valueCount = 0;
             const LSTATUS queryStatus = ::RegQueryInfoKeyW(key, nullptr, nullptr, nullptr, &subkeyCount,
                 nullptr, nullptr, &valueCount, nullptr, nullptr, nullptr, nullptr);
-            ::RegCloseKey(key);
-            if (queryStatus != ERROR_SUCCESS || subkeyCount != 0 || valueCount != 0)
+            // 确认已空后经同一句柄删除（键在此期间有了子键时删除会失败）。
+            bool removed = false;
+            if (queryStatus == ERROR_SUCCESS && subkeyCount == 0 && valueCount == 0)
             {
-                return false;
+                removed = DeleteRegistryKeyByHandle(key) == ERROR_SUCCESS;
             }
-            // 确认已空后删除（RegDeleteKeyExW 本身也只删没有子键的键）。
-            return ::RegDeleteKeyExW(rootKey, subKey.c_str(), KEY_WOW64_64KEY, 0) == ERROR_SUCCESS;
+            ::RegCloseKey(key);
+            return removed;
         }
 
-        // RemoveDirectoryIfEmpty 作用：目录不是重解析点时尝试 RemoveDirectoryW（非空即失败）。
-        // 传入：path 为完整目录。传出：已删除返回 true。
-        bool RemoveDirectoryIfEmpty(const std::wstring& path)
+        // FileSystemRootCandidates 作用：列出可能包含文件系统位置的已知根（含固定卷根），用于找所属根。
+        // 传入：context 为上下文。传出：候选根列表（可能含空串，调用方跳过）。
+        std::vector<std::wstring> FileSystemRootCandidates(const LocateContext& context)
         {
-            const std::wstring argument = Win32PathArgument(path);
-            const DWORD attributes = ::GetFileAttributesW(argument.c_str());
-            if (attributes == INVALID_FILE_ATTRIBUTES
-                || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0
-                || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+            std::vector<std::wstring> roots = {
+                context.exeDir,
+                context.localAppData,
+                context.roamingAppData,
+                context.temp,
+                context.systemRoot,
+                context.programData,
+                context.startupFolder,
+                context.lightDir,
+            };
+            roots.insert(roots.end(), context.fixedVolumes.begin(), context.fixedVolumes.end());
+            return roots;
+        }
+
+        // BestFileSystemRoot 作用：返回包含 path（或等于 path）的最长已知根。
+        // 传入：context 为上下文；path 为完整路径。传出：根路径；不在任何已知根之下返回空串。
+        std::wstring BestFileSystemRoot(const LocateContext& context, const std::wstring& path)
+        {
+            // bestRoot：目前找到的最长匹配根。
+            std::wstring bestRoot;
+            for (const std::wstring& root : FileSystemRootCandidates(context))
+            {
+                if (root.empty() || root.size() <= bestRoot.size())
+                {
+                    continue;
+                }
+                if (SameLocation(path, root) || IsStrictlyUnder(path, root))
+                {
+                    bestRoot = root;
+                }
+            }
+            return bestRoot;
+        }
+
+        // OpenDirectoryPin 作用：以只读属性权限打开一级目录，共享读写但不共享删除（持有期间不能改名或删除）。
+        // 传入：path 为完整目录或卷根（"C:"）；followLink 为是否跟随重解析点（只有根本身跟随）。
+        // 传出：句柄；失败返回 INVALID_HANDLE_VALUE，错误码见 GetLastError。
+        HANDLE OpenDirectoryPin(const std::wstring& path, bool followLink)
+        {
+            // argument：卷根 "C:" 补成 "C:\"，否则会被当成该盘的当前目录；过长时加 \\?\ 前缀。
+            std::wstring argument = path;
+            if (argument.size() == 2 && argument[1] == L':')
+            {
+                argument.push_back(L'\\');
+            }
+            argument = Win32PathArgument(argument);
+            // flags：目录需要 BACKUP_SEMANTICS；根之下的各级不跟随链接，打开的是这一级本身。
+            DWORD flags = static_cast<DWORD>(FILE_FLAG_BACKUP_SEMANTICS);
+            if (!followLink)
+            {
+                flags |= static_cast<DWORD>(FILE_FLAG_OPEN_REPARSE_POINT);
+            }
+            return ::CreateFileW(argument.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                nullptr, OPEN_EXISTING, flags, nullptr);
+        }
+
+        // ReadHandleAttributes 作用：经句柄读取文件属性（含重解析点标志），读的是句柄指向的那个对象的当前属性。
+        // 传入：handle 为文件或目录句柄；attributes 为输出。传出：读取成功返回 true。
+        bool ReadHandleAttributes(HANDLE handle, DWORD* attributes)
+        {
+            FILE_ATTRIBUTE_TAG_INFO tagInfo{};
+            if (::GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tagInfo, static_cast<DWORD>(sizeof(tagInfo))) == FALSE)
             {
                 return false;
             }
-            return ::RemoveDirectoryW(argument.c_str()) != FALSE;
+            *attributes = tagInfo.FileAttributes;
+            return true;
         }
     }
 
@@ -938,31 +1046,8 @@ namespace ks::persist
         {
             return true;
         }
-        // roots：可能包含该路径的文件系统根；取最长的那个作为起点。
-        std::vector<std::wstring> roots = {
-            context.exeDir,
-            context.localAppData,
-            context.roamingAppData,
-            context.temp,
-            context.systemRoot,
-            context.programData,
-            context.startupFolder,
-            context.lightDir,
-        };
-        roots.insert(roots.end(), context.fixedVolumes.begin(), context.fixedVolumes.end());
-        // bestRoot：最长匹配根。
-        std::wstring bestRoot;
-        for (const std::wstring& root : roots)
-        {
-            if (root.empty() || root.size() <= bestRoot.size())
-            {
-                continue;
-            }
-            if (SameLocation(path, root) || IsStrictlyUnder(path, root))
-            {
-                bestRoot = root;
-            }
-        }
+        // bestRoot：可能包含该路径的文件系统根里最长的那个，作为逐级检查的起点。
+        const std::wstring bestRoot = BestFileSystemRoot(context, path);
         // 不在任何已知根之下：无法判断，按链接处理。
         if (bestRoot.empty())
         {
@@ -1039,6 +1124,346 @@ namespace ks::persist
         return true;
     }
 
+    DirectoryPins::~DirectoryPins()
+    {
+        release();
+    }
+
+    void DirectoryPins::release()
+    {
+        // 逐个关闭已固定的句柄，然后清空列表；重复调用时列表已空。
+        for (PinnedHandle& pinned : m_handles)
+        {
+            if (pinned.handle != INVALID_HANDLE_VALUE && pinned.handle != nullptr)
+            {
+                ::CloseHandle(pinned.handle);
+            }
+            pinned.handle = INVALID_HANDLE_VALUE;
+        }
+        m_handles.clear();
+    }
+
+    PinStatus DirectoryPins::pinParents(const LocateContext& context, const std::wstring& path, DWORD* errorOut)
+    {
+        // finish：写出错误码并返回结果的小工具。
+        const auto finish = [errorOut](PinStatus status, DWORD error)
+        {
+            if (errorOut != nullptr)
+            {
+                *errorOut = error;
+            }
+            return status;
+        };
+
+        // root：path 所属的最长已知根；不在任何根之下时无法判断，按链接处理。
+        const std::wstring root = BestFileSystemRoot(context, path);
+        if (root.empty())
+        {
+            return finish(PinStatus::Link, static_cast<DWORD>(ERROR_ACCESS_DENIED));
+        }
+        if (SameLocation(path, root))
+        {
+            return finish(PinStatus::Failed, static_cast<DWORD>(ERROR_INVALID_PARAMETER));
+        }
+
+        // prefixes：要固定的各级目录：根本身，以及根之下直到 path 上一级的每一级（path 自身不固定）。
+        std::vector<std::wstring> prefixes;
+        prefixes.push_back(root);
+        std::size_t position = root.size();
+        while (position < path.size())
+        {
+            const std::size_t next = path.find(L'\\', position + 1);
+            if (next == std::wstring::npos)
+            {
+                break;
+            }
+            prefixes.push_back(path.substr(0, next));
+            position = next;
+        }
+
+        // 先预留容量，保证下面 push_back 不会因扩容抛出而漏关刚打开的句柄。
+        m_handles.reserve(m_handles.size() + prefixes.size());
+        for (std::size_t index = 0; index < prefixes.size(); ++index)
+        {
+            // isRoot：根本身跟随链接打开（根可以是链接，例如临时目录指向内存盘）；根之下打开这一级本身。
+            const bool isRoot = index == 0;
+            const HANDLE handle = OpenDirectoryPin(prefixes[index], isRoot);
+            if (handle == INVALID_HANDLE_VALUE)
+            {
+                const DWORD error = ::GetLastError();
+                return finish(IsMissingPathError(error) ? PinStatus::Missing : PinStatus::Failed, error);
+            }
+            PinnedHandle pinned;
+            pinned.handle = handle;
+            pinned.checkReparse = !isRoot;
+            m_handles.push_back(pinned);
+
+            // 经同一句柄确认：根之下不能是重解析点；每一级都必须是目录。
+            DWORD attributes = 0;
+            if (!ReadHandleAttributes(handle, &attributes))
+            {
+                return finish(PinStatus::Failed, ::GetLastError());
+            }
+            if (!isRoot && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+            {
+                return finish(PinStatus::Link, static_cast<DWORD>(ERROR_ACCESS_DENIED));
+            }
+            if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+            {
+                return finish(PinStatus::Failed, static_cast<DWORD>(ERROR_DIRECTORY));
+            }
+        }
+        return finish(PinStatus::Pinned, static_cast<DWORD>(ERROR_SUCCESS));
+    }
+
+    bool DirectoryPins::stillPlain() const
+    {
+        // 逐个复核根之下的各级：句柄指向的目录若被清空后改成挂载点，属性里会出现重解析点标志。
+        for (const PinnedHandle& pinned : m_handles)
+        {
+            if (!pinned.checkReparse)
+            {
+                continue;
+            }
+            DWORD attributes = 0;
+            if (!ReadHandleAttributes(pinned.handle, &attributes) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    EmptyDirectoryRemoval RemoveEmptyDirectoryBound(const LocateContext& context, const std::wstring& path, DWORD* errorOut)
+    {
+        // finish：写出错误码并返回结果的小工具。
+        const auto finish = [errorOut](EmptyDirectoryRemoval status, DWORD error)
+        {
+            if (errorOut != nullptr)
+            {
+                *errorOut = error;
+            }
+            return status;
+        };
+        if (!IsDrivePath(path))
+        {
+            return finish(EmptyDirectoryRemoval::Failed, static_cast<DWORD>(ERROR_INVALID_NAME));
+        }
+
+        // pins：固定根到上一级的每级目录，期间它们不能被改名或换成链接。
+        DirectoryPins pins;
+        DWORD pinError = ERROR_SUCCESS;
+        const PinStatus pinStatus = pins.pinParents(context, path, &pinError);
+        if (pinStatus == PinStatus::Missing)
+        {
+            return finish(EmptyDirectoryRemoval::Missing, pinError);
+        }
+        if (pinStatus == PinStatus::Link)
+        {
+            return finish(EmptyDirectoryRemoval::Link, pinError);
+        }
+        if (pinStatus != PinStatus::Pinned)
+        {
+            return finish(EmptyDirectoryRemoval::Failed, pinError);
+        }
+
+        // handle：不跟随链接打开目录本身，带删除权限；后面的检查与删除都经这一个句柄。
+        const std::wstring argument = Win32PathArgument(path);
+        const HANDLE handle = ::CreateFileW(argument.c_str(), DELETE | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (handle == INVALID_HANDLE_VALUE)
+        {
+            const DWORD error = ::GetLastError();
+            return finish(IsMissingPathError(error) ? EmptyDirectoryRemoval::Missing : EmptyDirectoryRemoval::Failed, error);
+        }
+
+        // result / resultError：本次结论；先确认是普通目录、上级在打开后仍是普通目录，再设置删除标记。
+        EmptyDirectoryRemoval result = EmptyDirectoryRemoval::Removed;
+        DWORD resultError = ERROR_SUCCESS;
+        DWORD attributes = 0;
+        if (!ReadHandleAttributes(handle, &attributes))
+        {
+            result = EmptyDirectoryRemoval::Failed;
+            resultError = ::GetLastError();
+        }
+        else if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+        {
+            result = EmptyDirectoryRemoval::Link;
+        }
+        else if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+        {
+            result = EmptyDirectoryRemoval::Failed;
+            resultError = static_cast<DWORD>(ERROR_DIRECTORY);
+        }
+        else if (!pins.stillPlain())
+        {
+            // 打开前上级被清空并改成挂载点：句柄可能指向别处，放弃。
+            result = EmptyDirectoryRemoval::Link;
+        }
+        else
+        {
+            // disposition：删除标记；目录非空时系统拒绝并返回 ERROR_DIR_NOT_EMPTY，从不递归。
+            FILE_DISPOSITION_INFO disposition = { TRUE };
+            if (::SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, static_cast<DWORD>(sizeof(disposition))) == FALSE)
+            {
+                resultError = ::GetLastError();
+                result = resultError == static_cast<DWORD>(ERROR_DIR_NOT_EMPTY)
+                    ? EmptyDirectoryRemoval::NotEmpty
+                    : EmptyDirectoryRemoval::Failed;
+            }
+        }
+        ::CloseHandle(handle);
+        return finish(result, resultError);
+    }
+
+    RegistryChainStatus IsRegistryLinkKey(HKEY key, LSTATUS* errorOut)
+    {
+        // valueType：链接键的 SymbolicLinkValue 类型为 REG_LINK；值不存在说明不是链接。
+        DWORD valueType = REG_NONE;
+        const LSTATUS status = ::RegQueryValueExW(key, kRegistryLinkValueName, nullptr, &valueType, nullptr, nullptr);
+        if ((status == ERROR_SUCCESS || status == ERROR_MORE_DATA) && valueType == REG_LINK)
+        {
+            return RegistryChainStatus::Link;
+        }
+        if (status == ERROR_SUCCESS || status == ERROR_MORE_DATA || status == ERROR_FILE_NOT_FOUND)
+        {
+            return RegistryChainStatus::Opened;
+        }
+        if (errorOut != nullptr)
+        {
+            *errorOut = status;
+        }
+        return RegistryChainStatus::Failed;
+    }
+
+    RegistryChainStatus OpenRegistryKeyBound(HKEY root, const std::wstring& subKey, REGSAM access, HKEY* keyOut, LSTATUS* errorOut)
+    {
+        // finish：写出错误码并返回结果的小工具。
+        const auto finish = [errorOut](RegistryChainStatus status, LSTATUS error)
+        {
+            if (errorOut != nullptr)
+            {
+                *errorOut = error;
+            }
+            return status;
+        };
+        *keyOut = nullptr;
+        if (root == nullptr || subKey.empty())
+        {
+            return finish(RegistryChainStatus::Failed, ERROR_INVALID_PARAMETER);
+        }
+
+        // current / ownsCurrent：当前一级的句柄；根键是预定义句柄，不关闭。
+        HKEY current = root;
+        bool ownsCurrent = false;
+        // start：当前一段在 subKey 里的起点。
+        std::size_t start = 0;
+        while (start < subKey.size())
+        {
+            const std::size_t separator = subKey.find(L'\\', start);
+            const std::size_t end = separator == std::wstring::npos ? subKey.size() : separator;
+            const bool isLast = separator == std::wstring::npos;
+            if (end == start)
+            {
+                // 空段（连续反斜杠或末尾反斜杠）：路径格式不对。
+                if (ownsCurrent)
+                {
+                    ::RegCloseKey(current);
+                }
+                return finish(RegistryChainStatus::Failed, ERROR_INVALID_NAME);
+            }
+
+            // component：这一级的键名；systemLink：这一级是否为系统自带链接（跟随打开、不当作外来链接）。
+            const std::wstring component = subKey.substr(start, end - start);
+            const bool systemLink = IsSystemRegistryLink(root, std::wstring_view(subKey).substr(0, end));
+            const DWORD options = systemLink ? 0u : static_cast<DWORD>(REG_OPTION_OPEN_LINK);
+            const REGSAM componentAccess = (isLast ? access : static_cast<REGSAM>(0)) | KEY_QUERY_VALUE | KEY_WOW64_64KEY;
+
+            // 相对上一级句柄打开；打开后立即关闭上一级（预定义根除外）。
+            HKEY next = nullptr;
+            const LSTATUS status = ::RegOpenKeyExW(current, component.c_str(), options, componentAccess, &next);
+            if (ownsCurrent)
+            {
+                ::RegCloseKey(current);
+            }
+            ownsCurrent = false;
+            if (status != ERROR_SUCCESS)
+            {
+                const bool missing = status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND;
+                return finish(missing ? RegistryChainStatus::Missing : RegistryChainStatus::Failed, status);
+            }
+            current = next;
+            ownsCurrent = true;
+
+            // 外来链接：经这一级自己的句柄确认不是链接，否则立即放弃。
+            if (!systemLink)
+            {
+                LSTATUS linkError = ERROR_SUCCESS;
+                const RegistryChainStatus linkStatus = IsRegistryLinkKey(current, &linkError);
+                if (linkStatus != RegistryChainStatus::Opened)
+                {
+                    ::RegCloseKey(current);
+                    return finish(linkStatus, linkError);
+                }
+            }
+            if (isLast)
+            {
+                *keyOut = current;
+                return RegistryChainStatus::Opened;
+            }
+            start = end + 1;
+        }
+
+        // 末尾是反斜杠时走到这里：路径格式不对。
+        if (ownsCurrent)
+        {
+            ::RegCloseKey(current);
+        }
+        return finish(RegistryChainStatus::Failed, ERROR_INVALID_NAME);
+    }
+
+    LSTATUS DeleteRegistryKeyByHandle(HKEY key)
+    {
+        // NtDeleteKeyFunction / StatusToErrorFunction：ntdll 导出的按句柄删键与状态码转换函数。
+        using NtDeleteKeyFunction = LONG (NTAPI*)(HANDLE);
+        using StatusToErrorFunction = ULONG (NTAPI*)(LONG);
+        if (key == nullptr)
+        {
+            return ERROR_INVALID_HANDLE;
+        }
+        const HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
+        if (ntdll == nullptr)
+        {
+            return ERROR_PROC_NOT_FOUND;
+        }
+        const FARPROC deleteAddress = ::GetProcAddress(ntdll, "NtDeleteKey");
+        if (deleteAddress == nullptr)
+        {
+            return ERROR_PROC_NOT_FOUND;
+        }
+        // deleteKey：按函数原型取出的入口；用 memcpy 转换函数指针类型。
+        NtDeleteKeyFunction deleteKey = nullptr;
+        static_assert(sizeof(deleteKey) == sizeof(deleteAddress));
+        std::memcpy(&deleteKey, &deleteAddress, sizeof(deleteKey));
+        const LONG status = deleteKey(static_cast<HANDLE>(key));
+        if (status >= 0)
+        {
+            return ERROR_SUCCESS;
+        }
+
+        // 失败：把 NTSTATUS 转成 Win32 错误码；转换函数取不到时给通用错误。
+        const FARPROC convertAddress = ::GetProcAddress(ntdll, "RtlNtStatusToDosError");
+        if (convertAddress == nullptr)
+        {
+            return ERROR_GEN_FAILURE;
+        }
+        StatusToErrorFunction convert = nullptr;
+        static_assert(sizeof(convert) == sizeof(convertAddress));
+        std::memcpy(&convert, &convertAddress, sizeof(convert));
+        return static_cast<LSTATUS>(convert(status));
+    }
+
     void RemoveEmptyParents(const LocateContext& context, const std::wstring& removedLocation)
     {
         // registry：被删位置是否为注册表位置；否则必须是本地完整路径才清理。
@@ -1056,8 +1481,16 @@ namespace ks::persist
             {
                 return;
             }
-            // 确认已空才删；非空、读取或删除失败都静默停止。
-            const bool removed = registry ? DeleteRegistryKeyIfEmpty(current) : RemoveDirectoryIfEmpty(current);
+            // 注册表只清理 KSword 自己的厂商键；共用键（如 Classes 下的 shell）即使为空也不删。
+            if (registry && !IsVendorRegistryLocation(current))
+            {
+                return;
+            }
+            // 确认已空才删：目录固定上级后经句柄删除，注册表键逐级不跟随链接打开后经句柄删除；
+            // 非空、读取或删除失败、遇到链接都静默停止。
+            const bool removed = registry
+                ? DeleteRegistryKeyIfEmpty(current)
+                : RemoveEmptyDirectoryBound(context, current, nullptr) == EmptyDirectoryRemoval::Removed;
             if (!removed)
             {
                 return;

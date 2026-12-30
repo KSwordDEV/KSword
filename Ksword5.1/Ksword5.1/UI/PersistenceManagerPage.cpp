@@ -146,7 +146,20 @@ namespace ks::ui
             const bool explain = row.state == ks::persist::RowState::InUse
                 || row.state == ks::persist::RowState::Unreadable
                 || row.state == ks::persist::RowState::IsLink;
-            stateItem->setToolTip(explain ? persistence_text::HandlingToolTip(row) : QString());
+            QString toolTip = explain ? persistence_text::HandlingToolTip(row) : QString();
+            // 已登记退出时删除、但状态列没有显示为“退出时删除”（登记后已不存在或无法读取）：悬停写明登记仍在、可以取消。
+            const bool queuedNotShown = row.state != ks::persist::RowState::QueuedForExit
+                && ks::persist::ExitQueue::instance().contains(ks::persist::MakeRowKey(row.entryId, row.instanceKey));
+            if (queuedNotShown)
+            {
+                const QString queuedNote = ks::i18n::sourceText(QStringLiteral("已登记退出时删除：退出时重新检查，此项存在才删除；选中后可取消。"));
+                if (!toolTip.isEmpty())
+                {
+                    toolTip += QLatin1Char('\n');
+                }
+                toolTip += queuedNote;
+            }
+            stateItem->setToolTip(toolTip);
         }
 
         // writeRowCells 作用：按一条数据行写满表格一行的六格（文字、排序键、悬停、行身份）。
@@ -760,7 +773,9 @@ namespace ks::ui
             const ks::persist::Notice notice = row.entry != nullptr ? row.entry->notice : ks::persist::Notice::Silent;
             const ks::persist::Category category = row.entry != nullptr ? row.entry->category : ks::persist::Category::Other;
             // 四个条件全部满足才显示：未发现的位置、告知范围、类别、搜索文字。
-            bool shown = showMissing || !isMissingState(row.state);
+            // 已登记退出时删除的行即使已不存在也照常列出，摘要里计入的登记都能在清单里找到并取消。
+            const bool queued = ks::persist::ExitQueue::instance().contains(ks::persist::MakeRowKey(row.entryId, row.instanceKey));
+            bool shown = showMissing || !isMissingState(row.state) || queued;
             if (shown && noticeFilter == kNoticeFilterSilent)
             {
                 shown = notice == ks::persist::Notice::Silent || notice == ks::persist::Notice::Partial;
@@ -821,12 +836,9 @@ namespace ks::ui
             }
             const std::size_t index = static_cast<std::size_t>(dataIndex);
             ks::persist::ScanRow& row = m->rows[index];
-            const ks::persist::RowState state = effectiveStateOf(row, m->baseStates[index]);
-            if (state != row.state)
-            {
-                row.state = state;
-                writeStateCell(m->table, tableRow, row);
-            }
+            // 状态不变的行也重写：已不存在的登记行状态文字不变，悬停里的登记说明要随登记或取消更新；内容相同的单元格不发出变化。
+            row.state = effectiveStateOf(row, m->baseStates[index]);
+            writeStateCell(m->table, tableRow, row);
         }
     }
 

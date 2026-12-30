@@ -8,7 +8,10 @@
 //   注册表删键或删指定值，服务只删已停止的 KswordARK，证书按指纹删并删私钥，ETW 会话按名称停止；
 // - 每个目标先按 entryId 重新检查一遍，目标的每个子项都必须落在重新生成的位置集合里，
 //   真正交给系统删除的是重新生成的那份写法，而不是调用方传来的字符串；
-// - 不跟随重解析点与注册表链接；空容器只在确认为空时删除；删除后只清理确认已空的上级。
+// - 不跟随重解析点与注册表链接：文件删除期间固定各级上级目录（不共享删除），Shell 删除前再复核一次；
+//   注册表逐级不跟随链接打开，整键删除先确认子树里没有链接，再自下而上经各自的句柄删除；
+// - 路径上任一级的所有者不可信、或其他账户能删除改名该级时，该子项拒绝删除（主程序目录与 Light 目录除外）；
+// - 空容器只在确认为空时删除；删除后只清理确认已空的上级。
 // 约定：不写日志、不产生界面文字，只返回枚举与错误码；在 worker 线程或退出守卫里调用。
 // ============================================================
 
@@ -31,6 +34,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <cwchar>
 #include <cwctype>
 #include <functional>
@@ -64,8 +68,14 @@ namespace ks::persist
         // kEtwNameChars 用途：停止 ETW 会话时为会话名与日志文件名各预留的宽字符数。
         constexpr std::size_t kEtwNameChars = 1024;
 
-        // kLinkValueName 用途：注册表链接键保存目标的值名（值名不区分大小写，写成小写）。
-        constexpr const wchar_t* kLinkValueName = L"symboliclinkvalue";
+        // kMaxRegistryTreeDepth 用途：整键删除时最多下探的子键层数；更深时按无法处理拒绝（KSword 自己的键都很浅）。
+        constexpr int kMaxRegistryTreeDepth = 64;
+
+        // kTakeoverRights 用途：其他账户在路径任一级上持有即视为不可信的权限：删除（含改名）、改权限、改所有者、全部权限。
+        constexpr ACCESS_MASK kTakeoverRights = DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL;
+
+        // kTrustedInstallerSid 用途：NT SERVICE\TrustedInstaller 的 SID 文本（系统文件的所有者，可信）。
+        constexpr const wchar_t* kTrustedInstallerSid = L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 
         // ItemResult：一个子项的删除结果。
         struct ItemResult
@@ -85,10 +95,6 @@ namespace ks::persist
             const RemoveOptions* options = nullptr;  // options：调用方给出的删除环境（指向 Remove 的参数）。
             LocateContext locate;                    // locate：根目录集合，用于允许根、重解析点检查与空父级清理。
             ScanRequest verifyRequest;               // verifyRequest：删除前复核用的检查请求（不统计大小、没有退出队列标记）。
-            bool otherInstanceKnown = false;         // otherInstanceKnown：是否已判断过同一映像路径的别的主程序实例。
-            bool otherInstanceRunning = false;       // otherInstanceRunning：同一映像路径的别的主程序实例是否在运行。
-            bool otherCopyKnown = false;             // otherCopyKnown：是否已判断过任意目录的别的主程序副本。
-            bool otherCopyRunning = false;           // otherCopyRunning：任意目录的别的主程序副本是否在运行（共用 HKCU、LocalAppData、TEMP 等）。
         };
 
         // IsError 作用：比较 DWORD 错误码与 winerror.h 常量，避免有符号与无符号直接比较。
@@ -266,11 +272,13 @@ namespace ks::persist
             // 构造函数作用：记录该项的完整路径，用于区分本项与彻底删除目录时的子项回调。
             // 传入：path 为交给 Shell 的路径（可能含 8.3 短名，例如 GetTempPathW 给出的临时目录）；
             //       shellPath 为 Shell 项自己给出的完整路径（长文件名形式，取不到时为空），回调里两者任一相同即为本项；
-            //       refusePermanent 为是否拒绝无法进回收站的项（退出阶段为 true：退出后没有窗口，不能彻底删除也不能弹框）。
-            DeleteItemSink(std::wstring path, std::wstring shellPath, bool refusePermanent)
+            //       refusePermanent 为是否拒绝无法进回收站的项（退出阶段为 true：退出后没有窗口，不能彻底删除也不能弹框）；
+            //       pins 为删除期间固定的各级上级目录（可为 nullptr），Shell 真正删除前再复核一次。
+            DeleteItemSink(std::wstring path, std::wstring shellPath, bool refusePermanent, const DirectoryPins* pins)
                 : m_path(std::move(path))
                 , m_shellPath(std::move(shellPath))
                 , m_refusePermanent(refusePermanent)
+                , m_pins(pins)
             {
             }
 
@@ -348,10 +356,17 @@ namespace ks::persist
             HRESULT STDMETHODCALLTYPE PostMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
             HRESULT STDMETHODCALLTYPE PreCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
             HRESULT STDMETHODCALLTYPE PostCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
-            // PreDeleteItem 作用：退出阶段拒绝无法进回收站的项（Shell 不带 TSF_DELETE_RECYCLE_IF_POSSIBLE 时即将彻底删除）。
+            // PreDeleteItem 作用：Shell 真正删除前的最后一道检查：
+            //       1) 固定的上级目录被清空后改成了挂载点（按路径解析会落到别处）时拒绝；
+            //       2) 退出阶段拒绝无法进回收站的项（Shell 不带 TSF_DELETE_RECYCLE_IF_POSSIBLE 时即将彻底删除）。
             // 传入：flags 为本次删除的传输标志。传出：继续返回 S_OK；拒绝时返回 ERROR_CANCELLED，该项保持不动。
             HRESULT STDMETHODCALLTYPE PreDeleteItem(DWORD flags, IShellItem*) override
             {
+                if (m_pins != nullptr && !m_pins->stillPlain())
+                {
+                    m_linkRefused = true;
+                    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                }
                 const bool willRecycle = (flags & static_cast<DWORD>(TSF_DELETE_RECYCLE_IF_POSSIBLE)) != 0;
                 if (m_refusePermanent && !willRecycle)
                 {
@@ -371,6 +386,7 @@ namespace ks::persist
             HRESULT topLevelResult() const { return m_topLevelResult; }
             bool recycled() const { return m_recycled; }
             HRESULT childResult() const { return m_childResult; }
+            bool linkRefused() const { return m_linkRefused; }
 
         private:
             // 析构只经 Release 发生。
@@ -380,6 +396,8 @@ namespace ks::persist
             std::wstring m_path;               // m_path：登记的完整路径。
             std::wstring m_shellPath;          // m_shellPath：Shell 项给出的长文件名路径；取不到时为空。
             bool m_refusePermanent = false;    // m_refusePermanent：是否拒绝无法进回收站的项（退出阶段）。
+            const DirectoryPins* m_pins = nullptr; // m_pins：删除期间固定的上级目录（不归本对象所有，由调用方在 PerformOperations 之后释放）。
+            bool m_linkRefused = false;        // m_linkRefused：是否因上级目录变成挂载点而拒绝了删除。
             bool m_topLevelSeen = false;       // m_topLevelSeen：是否收到过本项的删除回调。
             HRESULT m_topLevelResult = S_OK;   // m_topLevelResult：本项的删除结果。
             bool m_recycled = false;           // m_recycled：本项是否进了回收站。
@@ -415,8 +433,10 @@ namespace ks::persist
         }
 
         // ClassifyRecycleResult 作用：PerformOperations 之后按“是否还存在 + 回调结果”给出本项结论。
-        // 传入：path 为该项路径；sink 为它的接收器；aborted 为是否有操作被中止；performResult 为整体返回值；elevated 为是否已提权。
-        ItemResult ClassifyRecycleResult(const std::wstring& path, const DeleteItemSink& sink, bool aborted, HRESULT performResult, bool elevated)
+        // 传入：path 为该项路径；sink 为它的接收器；aborted 为是否有操作被中止；performResult 为整体返回值；elevated 为是否已提权；
+        //       linkRefused 为同一操作里是否有项因上级目录变成挂载点被拒绝（Shell 随之取消其后的全部项）。
+        ItemResult ClassifyRecycleResult(const std::wstring& path, const DeleteItemSink& sink, bool aborted, HRESULT performResult, bool elevated,
+            bool linkRefused)
         {
             // 已不存在：按回调区分回收站与彻底删除；没有收到回调时只计为已删除。
             if (!FileSystemItemExists(path))
@@ -428,6 +448,12 @@ namespace ks::persist
                     result.permanent = !sink.recycled();
                 }
                 return result;
+            }
+
+            // 上级目录在检查后变成了挂载点：本项与被一并取消的项都按“位置是链接”跳过，未做修改。
+            if (linkRefused)
+            {
+                return ItemSkipped(RemoveFailure::IsLink, 0);
             }
 
             // cause：本项未删除的原因；没有失败结果时取整体返回值或中止标记。
@@ -477,9 +503,9 @@ namespace ks::persist
         // RecycleInCurrentApartment 作用：在当前单线程套间里用 IFileOperation 把一组路径移到回收站。
         // 传入：paths 为完整路径；owner 为 Shell 警告框父窗口；elevated 为是否已提权；
         //       exitPhase 为是否退出阶段（退出后没有窗口：不在固定磁盘上的项直接跳过，Shell 判定不能进回收站的项拒绝删除）；
-        //       results 为与 paths 对齐的输出。
+        //       pins 为删除期间固定的上级目录（可为 nullptr）；results 为与 paths 对齐的输出。
         void RecycleInCurrentApartment(const std::vector<std::wstring>& paths, HWND owner, bool elevated, bool exitPhase,
-            std::vector<ItemResult>* results)
+            const DirectoryPins* pins, std::vector<ItemResult>* results)
         {
             // operation：Shell 文件操作对象；只按 HKLM 登记且位于 System32 的进程内服务器创建。
             IFileOperation* operation = nullptr;
@@ -519,12 +545,13 @@ namespace ks::persist
                     continue;
                 }
 
-                // item：该路径的 Shell 项；不存在时视为已删除。
+                // item：该路径的 Shell 项；Shell 报不存在且按原路径复查也确实不在时才视为已删除。
                 IShellItem* item = nullptr;
                 result = ::SHCreateItemFromParsingName(paths[index].c_str(), nullptr, IID_PPV_ARGS(&item));
                 if (FAILED(result) || item == nullptr)
                 {
-                    (*results)[index] = IsNotFoundResult(result)
+                    const bool gone = IsNotFoundResult(result) && !FileSystemItemExists(paths[index]);
+                    (*results)[index] = gone
                         ? ItemRemoved()
                         : ItemFailed(RemoveFailure::Win32Error, static_cast<std::uint32_t>(FAILED(result) ? result : E_FAIL));
                     continue;
@@ -540,7 +567,7 @@ namespace ks::persist
                 ::CoTaskMemFree(shellPathText);
 
                 // sink：本项专用接收器；DeleteItem 会自行持有引用。
-                DeleteItemSink* sink = new (std::nothrow) DeleteItemSink(paths[index], std::move(shellPath), exitPhase);
+                DeleteItemSink* sink = new (std::nothrow) DeleteItemSink(paths[index], std::move(shellPath), exitPhase, pins);
                 if (sink == nullptr)
                 {
                     item->Release();
@@ -568,13 +595,19 @@ namespace ks::persist
                 {
                     aborted = FALSE;
                 }
+                // linkRefused：是否有项因上级目录变成挂载点被拒绝；Shell 会一并取消其后的项，它们同样按链接跳过。
+                bool linkRefused = false;
+                for (const DeleteItemSink* sink : sinks)
+                {
+                    linkRefused = linkRefused || (sink != nullptr && sink->linkRefused());
+                }
                 for (std::size_t index = 0; index < paths.size(); ++index)
                 {
                     if (sinks[index] == nullptr)
                     {
                         continue;
                     }
-                    (*results)[index] = ClassifyRecycleResult(paths[index], *sinks[index], aborted != FALSE, performResult, elevated);
+                    (*results)[index] = ClassifyRecycleResult(paths[index], *sinks[index], aborted != FALSE, performResult, elevated, linkRefused);
                     sinks[index]->Release();
                     sinks[index] = nullptr;
                 }
@@ -583,40 +616,82 @@ namespace ks::persist
         }
 
         // RecycleFileSystemItems 作用：把一组文件或目录移到回收站，返回与 paths 对齐的结果。
-        // 调用方式：只对已通过允许根与重解析点检查的路径调用。
-        // 传入：paths 为完整路径；owner 为 Shell 警告框父窗口；elevated 为是否已提权；exitPhase 为是否退出阶段。
-        std::vector<ItemResult> RecycleFileSystemItems(const std::vector<std::wstring>& paths, HWND owner, bool elevated, bool exitPhase)
+        // 调用方式：只对已通过允许根、重解析点与可信检查，且上级目录已固定的路径调用。
+        // 处理：交互删除一次交给 Shell（彻底删除警告可“全部应用”）；
+        //       退出阶段每项单独一个 IFileOperation：某项在 PreDeleteItem 被拒绝时 Shell 会取消同一操作里其后的全部项，
+        //       单独执行让拒绝只影响这一项；每项开始前检查 10 秒上限，超时的项按“超时放弃”跳过。
+        // 传入：paths 为完整路径；owner 为 Shell 警告框父窗口；elevated 为是否已提权；exitPhase 为是否退出阶段；
+        //       deadlineTick 为退出阶段截止时刻（0 表示不限）；pins 为已固定的上级目录（可为 nullptr）。
+        std::vector<ItemResult> RecycleFileSystemItems(const std::vector<std::wstring>& paths, HWND owner, bool elevated, bool exitPhase,
+            std::uint64_t deadlineTick, const DirectoryPins* pins)
         {
             // results：默认全部失败；只有真正执行后才改写。
             std::vector<ItemResult> results(paths.size(), ItemFailed(RemoveFailure::Win32Error, static_cast<std::uint32_t>(E_UNEXPECTED)));
-            (void)RunInStaApartment([&paths, owner, elevated, exitPhase, &results]()
+            (void)RunInStaApartment([&paths, owner, elevated, exitPhase, deadlineTick, pins, &results]()
             {
-                RecycleInCurrentApartment(paths, owner, elevated, exitPhase, &results);
+                if (!exitPhase)
+                {
+                    RecycleInCurrentApartment(paths, owner, elevated, false, pins, &results);
+                    return;
+                }
+                for (std::size_t index = 0; index < paths.size(); ++index)
+                {
+                    if (deadlineTick != 0 && ::GetTickCount64() >= deadlineTick)
+                    {
+                        results[index] = ItemSkipped(RemoveFailure::DeadlineReached, 0);
+                        continue;
+                    }
+                    // single / singleResult：只含这一项的路径与结果。
+                    const std::vector<std::wstring> single(1, paths[index]);
+                    std::vector<ItemResult> singleResult(1, ItemFailed(RemoveFailure::Win32Error, static_cast<std::uint32_t>(E_UNEXPECTED)));
+                    RecycleInCurrentApartment(single, owner, elevated, true, pins, &singleResult);
+                    results[index] = singleResult.front();
+                }
             });
             return results;
         }
 
-        // RemoveEmptyDirectory 作用：空容器目录只用 RemoveDirectoryW 删除（非空即失败，不递归）。
-        ItemResult RemoveEmptyDirectory(const std::wstring& path, bool elevated)
+        // RemoveEmptyDirectory 作用：空容器目录固定上级后以句柄删除（非空即失败，不递归，不跟随链接）。
+        // 传入：locate 为根目录集合；path 为目录；elevated 为是否已提权。传出：子项结果。
+        ItemResult RemoveEmptyDirectory(const LocateContext& locate, const std::wstring& path, bool elevated)
         {
-            if (::RemoveDirectoryW(path.c_str()) != FALSE)
+            DWORD error = ERROR_SUCCESS;
+            switch (RemoveEmptyDirectoryBound(locate, path, &error))
             {
+            case EmptyDirectoryRemoval::Removed:
                 return ItemRemoved();
-            }
-            const DWORD error = ::GetLastError();
-            if (IsError(error, ERROR_FILE_NOT_FOUND) || IsError(error, ERROR_PATH_NOT_FOUND))
-            {
-                return ItemRemoved();
-            }
-            if (IsError(error, ERROR_DIR_NOT_EMPTY))
-            {
+            case EmptyDirectoryRemoval::Missing:
+                // 某一级不存在：按原路径复查确实不在才算已删除。
+                return FileSystemItemExists(path)
+                    ? ItemFailed(FailureForError(error, elevated), static_cast<std::uint32_t>(error))
+                    : ItemRemoved();
+            case EmptyDirectoryRemoval::NotEmpty:
                 // 检查后又写进了内容：不再是空容器，按位置已变化跳过。
                 return ItemSkipped(RemoveFailure::LocationChanged, static_cast<std::uint32_t>(error));
+            case EmptyDirectoryRemoval::Link:
+                return ItemSkipped(RemoveFailure::IsLink, 0);
+            case EmptyDirectoryRemoval::Failed:
+            default:
+                return ItemFailed(FailureForError(error, elevated), static_cast<std::uint32_t>(error));
             }
-            return ItemFailed(FailureForError(error, elevated), static_cast<std::uint32_t>(error));
         }
 
-        // IsUnsafeFileSystemPath 作用：拒绝卷根、UNC 与设备路径、相对段、通配符和末尾分隔符。
+        // IsUnsafeComponent 作用：判断路径的一段是否不能安全交给 Win32 路径接口。
+        // 说明：Win32 会去掉每段末尾的点和空格，“X ”“X.”会被解析成同级的“X”，“...”会被解析成上级目录，
+        //       检查与删除就会落到别的对象上；这类名称只能经 \\?\ 路径创建，KSword 从不写这种名称。
+        // 传入：component 为路径的一段（不含反斜杠）。传出：为空、以点或空格结尾时返回 true（含 “.”“..”“...”）。
+        bool IsUnsafeComponent(std::wstring_view component)
+        {
+            if (component.empty())
+            {
+                return true;
+            }
+            const wchar_t last = component.back();
+            return last == L'.' || last == L' ';
+        }
+
+        // IsUnsafeFileSystemPath 作用：拒绝卷根、UNC 与设备路径、通配符、末尾分隔符，以及任一段为空或以点、空格结尾
+        //       （含 “.”“..” 相对段与 “...”）的路径。
         bool IsUnsafeFileSystemPath(const std::wstring& path)
         {
             if (path.size() < 4 || path[1] != L':' || path[2] != L'\\')
@@ -631,8 +706,23 @@ namespace ks::persist
             {
                 return true;
             }
-            const bool endsWithParent = path.size() >= 3 && path.compare(path.size() - 3, 3, L"\\..") == 0;
-            return path.find(L"\\..\\") != std::wstring::npos || endsWithParent;
+            // 从盘符后的第一段起逐段检查。
+            std::size_t start = 3;
+            while (start <= path.size())
+            {
+                const std::size_t separator = path.find(L'\\', start);
+                const std::size_t end = separator == std::wstring::npos ? path.size() : separator;
+                if (IsUnsafeComponent(std::wstring_view(path).substr(start, end - start)))
+                {
+                    return true;
+                }
+                if (separator == std::wstring::npos)
+                {
+                    break;
+                }
+                start = separator + 1;
+            }
+            return false;
         }
 
         // IsBelowDirectory 作用：判断 path 是否严格位于 directory 之下（不区分大小写；directory 不带末尾反斜杠）。
@@ -646,100 +736,239 @@ namespace ks::persist
             return SameLocation(std::wstring_view(path).substr(0, directory.size()), directory);
         }
 
-        // SharedWritableRoot 作用：返回 path 所在的“其它账户也能建子目录”的根：%SystemRoot%\Temp 或 %ProgramData%。
-        // 说明：这两个根下的子目录可能由普通账户预先建好并归它所有，它能在检查之后把目录换成链接。
-        // 传入：locate 为根目录集合；path 为完整路径。传出：根路径；不在这两个根之下返回空串。
-        std::wstring SharedWritableRoot(const LocateContext& locate, const std::wstring& path)
+        // TrustedPrincipals：可信账户集合：SYSTEM、Administrators、TrustedInstaller、当前账户，以及只在继承时起作用的
+        //       CREATOR OWNER 与代表所有者本人的 OWNER RIGHTS（所有者另行要求可信）。
+        // 调用方式：每次检查构造一次，逐个 SID 调用 isTrusted；析构时释放转换出的 SID。
+        class TrustedPrincipals final
         {
-            // systemTemp：Windows 临时目录（%SystemRoot%\Temp）；取不到 Windows 目录时为空。
-            const std::wstring systemTemp = locate.systemRoot.empty() ? std::wstring() : locate.systemRoot + L"\\Temp";
-            if (IsBelowDirectory(path, systemTemp))
+        public:
+            // 构造函数作用：把当前账户与 TrustedInstaller 的 SID 文本转换成 SID；转换失败时对应项为空（不可信）。
+            explicit TrustedPrincipals(const std::wstring& accountSid)
             {
-                return systemTemp;
+                if (!accountSid.empty())
+                {
+                    (void)::ConvertStringSidToSidW(accountSid.c_str(), &m_account);
+                }
+                (void)::ConvertStringSidToSidW(kTrustedInstallerSid, &m_trustedInstaller);
             }
-            if (IsBelowDirectory(path, locate.programData))
-            {
-                return locate.programData;
-            }
-            return std::wstring();
-        }
 
-        // IsTrustedOwner 作用：判断所有者是否为 SYSTEM、Administrators 或当前账户（普通账户无法伪造这几种所有者）。
-        // 传入：owner 为所有者 SID；accountSid 为当前账户 SID 文本（可为空）。传出：可信返回 true。
-        bool IsTrustedOwner(PSID owner, const std::wstring& accountSid)
-        {
-            if (owner == nullptr || ::IsValidSid(owner) == FALSE)
+            // 析构函数作用：释放 ConvertStringSidToSidW 分配的 SID。
+            ~TrustedPrincipals()
             {
-                return false;
+                if (m_account != nullptr)
+                {
+                    ::LocalFree(m_account);
+                }
+                if (m_trustedInstaller != nullptr)
+                {
+                    ::LocalFree(m_trustedInstaller);
+                }
             }
-            if (::IsWellKnownSid(owner, WinLocalSystemSid) != FALSE || ::IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != FALSE)
+
+            TrustedPrincipals(const TrustedPrincipals&) = delete;
+            TrustedPrincipals& operator=(const TrustedPrincipals&) = delete;
+
+            // isTrusted 作用：判断 SID 是否属于可信账户。传入：sid 可为 nullptr。传出：可信返回 true。
+            bool isTrusted(PSID sid) const
+            {
+                if (sid == nullptr || ::IsValidSid(sid) == FALSE)
+                {
+                    return false;
+                }
+                if (::IsWellKnownSid(sid, WinLocalSystemSid) != FALSE
+                    || ::IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != FALSE
+                    || ::IsWellKnownSid(sid, WinCreatorOwnerSid) != FALSE
+                    || ::IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != FALSE)
+                {
+                    return true;
+                }
+                if (m_account != nullptr && ::EqualSid(sid, m_account) != FALSE)
+                {
+                    return true;
+                }
+                return m_trustedInstaller != nullptr && ::EqualSid(sid, m_trustedInstaller) != FALSE;
+            }
+
+        private:
+            PSID m_account = nullptr;           // m_account：当前账户 SID（LocalFree 释放）。
+            PSID m_trustedInstaller = nullptr;  // m_trustedInstaller：TrustedInstaller SID（LocalFree 释放）。
+        };
+
+        // HasUntrustedGrant 作用：判断 DACL 里是否有向不可信账户授予 rights 中任一权限的允许项。
+        // 说明：只看作用于对象本身的允许项（跳过仅继承项）；拒绝项不抵扣（保守处理）；
+        //       对象类或复合类允许项（文件上不应出现）一律按不可信处理；DACL 为空指针表示所有人完全控制，同样不可信。
+        // 传入：dacl 为 GetSecurityInfo 取得的 DACL；rights 为要检查的权限；principals 为可信账户。传出：有不可信授予返回 true。
+        bool HasUntrustedGrant(PACL dacl, ACCESS_MASK rights, const TrustedPrincipals& principals)
+        {
+            if (dacl == nullptr)
             {
                 return true;
             }
-            if (accountSid.empty())
+            for (DWORD index = 0; index < dacl->AceCount; ++index)
             {
-                return false;
+                LPVOID aceAddress = nullptr;
+                if (::GetAce(dacl, index, &aceAddress) == FALSE || aceAddress == nullptr)
+                {
+                    return true;
+                }
+                const ACE_HEADER* header = static_cast<const ACE_HEADER*>(aceAddress);
+                if ((header->AceFlags & INHERIT_ONLY_ACE) != 0)
+                {
+                    continue;
+                }
+                // 普通允许项与带条件的允许项：同一布局（头、权限、SID），按 SID 判断。
+                if (header->AceType == ACCESS_ALLOWED_ACE_TYPE || header->AceType == ACCESS_ALLOWED_CALLBACK_ACE_TYPE)
+                {
+                    const ACCESS_ALLOWED_ACE* allowed = static_cast<const ACCESS_ALLOWED_ACE*>(aceAddress);
+                    if ((allowed->Mask & rights) == 0)
+                    {
+                        continue;
+                    }
+                    PSID sid = const_cast<DWORD*>(&allowed->SidStart);
+                    if (!principals.isTrusted(sid))
+                    {
+                        return true;
+                    }
+                    continue;
+                }
+                if (header->AceType == ACCESS_ALLOWED_COMPOUND_ACE_TYPE || header->AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE
+                    || header->AceType == ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE)
+                {
+                    return true;
+                }
             }
-
-            // ownerText：所有者 SID 文本，用 LocalFree 释放。
-            LPWSTR ownerText = nullptr;
-            if (::ConvertSidToStringSidW(owner, &ownerText) == FALSE || ownerText == nullptr)
-            {
-                return false;
-            }
-            const bool sameAccount = SameLocation(std::wstring_view(ownerText), accountSid);
-            ::LocalFree(ownerText);
-            return sameAccount;
+            return false;
         }
 
-        // CheckTrustedComponent 作用：不跟随链接打开一级位置，确认它不是重解析点且所有者可信。
-        // 传入：path 为完整路径；accountSid 为当前账户 SID 文本。
-        // 传出：ERROR_SUCCESS 表示通过；位置不存在时返回打开失败的错误码；不是可信普通项时返回 ERROR_ACCESS_DENIED 或其它错误码。
-        DWORD CheckTrustedComponent(const std::wstring& path, const std::wstring& accountSid)
+        // ComponentTrust 作用：一级位置的可信检查结果。
+        enum class ComponentTrust : std::uint8_t
+        {
+            Trusted = 0,  // 所有者可信，其他账户也不能删除、改名或改权限
+            Missing,      // 位置不存在
+            Link,         // 位置本身是重解析点
+            Untrusted,    // 所有者不可信，或其他账户持有删除、改名、改权限的权限
+            Error         // 无法读取，错误码见输出参数
+        };
+
+        // CheckComponentTrust 作用：打开一级位置，经同一句柄读取属性、所有者与 DACL 并判断是否可信。
+        // 传入：path 为完整路径；followLink 为是否跟随重解析点（只有所属根本身跟随）；rights 为其他账户不得持有的权限；
+        //       principals 为可信账户；errorOut 接收无法读取时的错误码。
+        ComponentTrust CheckComponentTrust(const std::wstring& path, bool followLink, ACCESS_MASK rights,
+            const TrustedPrincipals& principals, std::uint32_t* errorOut)
         {
             // argument：路径过长时加 \\?\ 前缀（调用方已保证是 “X:\...” 形式）。
             const std::wstring argument = path.size() >= static_cast<std::size_t>(MAX_PATH - 12) ? L"\\\\?\\" + path : path;
+            DWORD flags = static_cast<DWORD>(FILE_FLAG_BACKUP_SEMANTICS);
+            if (!followLink)
+            {
+                flags |= static_cast<DWORD>(FILE_FLAG_OPEN_REPARSE_POINT);
+            }
             const HANDLE handle = ::CreateFileW(argument.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, flags, nullptr);
             if (handle == INVALID_HANDLE_VALUE)
             {
                 const DWORD openError = ::GetLastError();
-                return IsError(openError, ERROR_SUCCESS) ? static_cast<DWORD>(ERROR_ACCESS_DENIED) : openError;
+                if (IsError(openError, ERROR_FILE_NOT_FOUND) || IsError(openError, ERROR_PATH_NOT_FOUND))
+                {
+                    return ComponentTrust::Missing;
+                }
+                *errorOut = static_cast<std::uint32_t>(openError);
+                return ComponentTrust::Error;
             }
 
-            // tagInfo：经同一句柄读到的属性，确认这一级本身不是链接。
+            // tagInfo：经同一句柄读到的属性；owner / dacl / descriptor：经同一句柄读到的所有者与 DACL，
+            // descriptor 用 LocalFree 释放，owner 与 dacl 指向其内部。
             FILE_ATTRIBUTE_TAG_INFO tagInfo{};
             const BOOL tagRead = ::GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tagInfo, static_cast<DWORD>(sizeof(tagInfo)));
-            // owner / descriptor：经同一句柄读到的所有者；descriptor 用 LocalFree 释放，owner 指向其内部。
+            const DWORD tagError = tagRead != FALSE ? static_cast<DWORD>(ERROR_SUCCESS) : ::GetLastError();
             PSID owner = nullptr;
+            PACL dacl = nullptr;
             PSECURITY_DESCRIPTOR descriptor = nullptr;
-            const DWORD securityStatus = ::GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
-                &owner, nullptr, nullptr, nullptr, &descriptor);
+            const DWORD securityStatus = ::GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &owner, nullptr, &dacl, nullptr, &descriptor);
             ::CloseHandle(handle);
 
-            const bool plain = tagRead != FALSE && (tagInfo.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
-            const bool trusted = IsError(securityStatus, ERROR_SUCCESS) && IsTrustedOwner(owner, accountSid);
+            // result：先看能否读取，再看是否链接，最后看所有者与授予。
+            ComponentTrust result = ComponentTrust::Trusted;
+            if (tagRead == FALSE)
+            {
+                *errorOut = static_cast<std::uint32_t>(tagError);
+                result = ComponentTrust::Error;
+            }
+            else if (!IsError(securityStatus, ERROR_SUCCESS))
+            {
+                *errorOut = static_cast<std::uint32_t>(securityStatus);
+                result = ComponentTrust::Error;
+            }
+            else if (!followLink && (tagInfo.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+            {
+                result = ComponentTrust::Link;
+            }
+            else if (!principals.isTrusted(owner) || HasUntrustedGrant(dacl, rights, principals))
+            {
+                result = ComponentTrust::Untrusted;
+            }
             if (descriptor != nullptr)
             {
                 ::LocalFree(descriptor);
             }
-            return (plain && trusted) ? static_cast<DWORD>(ERROR_SUCCESS) : static_cast<DWORD>(ERROR_ACCESS_DENIED);
+            return result;
         }
 
-        // VerifySharedRootChain 作用：已提权删除位于 %SystemRoot%\Temp 或 %ProgramData% 之下的项前，
-        //       从根的下一级到目标本身逐级确认：不是链接、所有者是 SYSTEM / Administrators / 当前账户。
-        // 说明：这类根下普通账户可以预先建目录并归自己所有，检查通过后再把目录换成链接，
-        //       让 Shell 按路径重新解析时把别处的文件移进回收站；可信所有者的目录与文件普通账户无法改名或删除，
-        //       目录里留着可信文件也就无法清空后改成挂载点，检查结论在执行前保持有效。
-        //       只有目标本身不存在（已被删掉）时放行，Shell 会按“已不存在”处理；上级不存在一律拒绝。
-        // 传入：locate 为根目录集合；path 为完整路径。传出：通过或不在这两个根之下返回 true。
-        bool VerifySharedRootChain(const LocateContext& locate, const std::wstring& path)
+        // TrustRootOf 作用：返回 path 所在的允许根（最长匹配，不含固定卷）；不在允许根之下返回空串。
+        std::wstring TrustRootOf(const LocateContext& locate, const std::wstring& path)
         {
-            const std::wstring root = SharedWritableRoot(locate, path);
+            const std::wstring candidates[] = {
+                locate.exeDir,
+                locate.localAppData,
+                locate.roamingAppData,
+                locate.temp,
+                locate.programData,
+                locate.startupFolder,
+                locate.systemRoot.empty() ? std::wstring() : locate.systemRoot + L"\\Temp",
+                locate.lightDir,
+            };
+            // best：目前找到的最长匹配根。
+            std::wstring best;
+            for (const std::wstring& candidate : candidates)
+            {
+                if (!candidate.empty() && candidate.size() > best.size() && IsBelowDirectory(path, candidate))
+                {
+                    best = candidate;
+                }
+            }
+            return best;
+        }
+
+        // VerifyTrustedChain 作用：从所属根到目标本身逐级确认：所有者是 SYSTEM / Administrators / TrustedInstaller / 当前账户，
+        //       且其他账户不能删除或改名这一级、不能改它的权限；作为上级的目录还要求其他账户不能删除其中的子项。
+        // 说明：其他账户能改名某一级或清空它，就能在检查之后把它换成链接，让按路径删除落到允许根之外；
+        //       %TEMP% 指向 C:\Temp 这类人人可改的目录时，这里会拒绝。
+        //       主程序目录与 Light 目录不逐级核对：其他账户能改那里时主程序本身都能被替换，核对其下内容没有意义。
+        //       目标本身不存在时放行（随后按“已不存在”处理）；上级不存在时同样放行，由固定上级目录时得出“已不存在”。
+        // 传入：locate 为根目录集合；path 为完整路径；errorOut 接收无法读取时的错误码。
+        ComponentTrust VerifyTrustedChain(const LocateContext& locate, const std::wstring& path, std::uint32_t* errorOut)
+        {
+            if (IsBelowDirectory(path, locate.exeDir) || IsBelowDirectory(path, locate.lightDir))
+            {
+                return ComponentTrust::Trusted;
+            }
+            const std::wstring root = TrustRootOf(locate, path);
             if (root.empty())
             {
-                return true;
+                return ComponentTrust::Untrusted;
+            }
+            const TrustedPrincipals principals(locate.accountSid);
+
+            // 所属根本身：跟随链接打开；其他账户不能删除、改名它，也不能删除它的子项。
+            const ComponentTrust rootTrust = CheckComponentTrust(root, true, kTakeoverRights | FILE_DELETE_CHILD, principals, errorOut);
+            if (rootTrust == ComponentTrust::Missing)
+            {
+                return ComponentTrust::Trusted;
+            }
+            if (rootTrust != ComponentTrust::Trusted)
+            {
+                return rootTrust;
             }
 
             // position：当前一级结束处的反斜杠位置；从根之后的第一级开始逐级检查到路径本身。
@@ -749,11 +978,16 @@ namespace ks::persist
                 const std::size_t next = path.find(L'\\', position + 1);
                 const bool isTarget = next == std::wstring::npos;
                 const std::wstring component = path.substr(0, isTarget ? path.size() : next);
-                const DWORD status = CheckTrustedComponent(component, locate.accountSid);
-                if (!IsError(status, ERROR_SUCCESS))
+                // rights：目标本身只看删除、改名与改权限；作为上级的目录另外不能让其他账户删除子项。
+                const ACCESS_MASK rights = isTarget ? kTakeoverRights : (kTakeoverRights | FILE_DELETE_CHILD);
+                const ComponentTrust trust = CheckComponentTrust(component, false, rights, principals, errorOut);
+                if (trust == ComponentTrust::Missing)
                 {
-                    const bool missing = IsError(status, ERROR_FILE_NOT_FOUND) || IsError(status, ERROR_PATH_NOT_FOUND);
-                    return missing && isTarget;
+                    return ComponentTrust::Trusted;
+                }
+                if (trust != ComponentTrust::Trusted)
+                {
+                    return trust;
                 }
                 if (isTarget)
                 {
@@ -761,37 +995,43 @@ namespace ks::persist
                 }
                 position = next;
             }
-            return true;
+            return ComponentTrust::Trusted;
         }
 
-        // CheckFileSystemOperands 作用：逐项检查文件系统路径可安全删除。
-        // 规则：路径形式安全且严格位于已解析根之下，否则位置已变化；自身或到根之间任一级是重解析点则拒绝；
-        //       已提权时，位于其它账户也能建子目录的根之下的项还要逐级确认所有者可信，否则同样按链接拒绝。
-        // 传入：locate 为根目录集合；operands 为重新生成的子项；elevated 为当前是否已提权。
-        RemoveFailure CheckFileSystemOperands(const LocateContext& locate, const std::vector<std::wstring>& operands, bool elevated)
+        // CheckFileSystemOperand 作用：检查一个文件系统子项可安全删除。
+        // 规则：路径形式安全且严格位于已解析根之下，否则位置已变化（整行放弃）；
+        //       自身或到根之间任一级是重解析点则按链接拒绝；逐级所有者或权限不可信则按“其他账户可修改”拒绝；
+        //       后两种只排除这一项，其余子项照常删除。
+        // 传入：locate 为根目录集合；path 为重新生成的子项；errorOut 接收无法读取时的错误码。传出：None 表示可删除。
+        RemoveFailure CheckFileSystemOperand(const LocateContext& locate, const std::wstring& path, std::uint32_t* errorOut)
         {
-            for (const std::wstring& path : operands)
+            if (IsUnsafeFileSystemPath(path) || !IsInsideAllowedRoot(locate, path))
             {
-                if (IsUnsafeFileSystemPath(path) || !IsInsideAllowedRoot(locate, path))
-                {
-                    return RemoveFailure::LocationChanged;
-                }
-
-                // ownLink：自身是否带重解析点属性（再由 HasReparsePointOnPath 检查到根之间的各级上级）。
-                const DWORD attributes = ::GetFileAttributesW(path.c_str());
-                const bool ownLink = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-                if (ownLink || HasReparsePointOnPath(locate, path))
-                {
-                    return RemoveFailure::IsLink;
-                }
-
-                // 已提权：可能被其它账户换成链接的位置不交给 Shell 按路径删除。
-                if (elevated && !VerifySharedRootChain(locate, path))
-                {
-                    return RemoveFailure::IsLink;
-                }
+                return RemoveFailure::LocationChanged;
             }
-            return RemoveFailure::None;
+
+            // ownLink：自身是否带重解析点属性（再由 HasReparsePointOnPath 检查到根之间的各级上级）。
+            const DWORD attributes = ::GetFileAttributesW(path.c_str());
+            const bool ownLink = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+            if (ownLink || HasReparsePointOnPath(locate, path))
+            {
+                return RemoveFailure::IsLink;
+            }
+
+            // 逐级可信检查：不管是否已提权都做（未提权时被换成链接同样会删到当前用户别处的文件）。
+            switch (VerifyTrustedChain(locate, path, errorOut))
+            {
+            case ComponentTrust::Trusted:
+            case ComponentTrust::Missing:
+                return RemoveFailure::None;
+            case ComponentTrust::Link:
+                return RemoveFailure::IsLink;
+            case ComponentTrust::Untrusted:
+                return RemoveFailure::UntrustedLocation;
+            case ComponentTrust::Error:
+            default:
+                return RemoveFailure::Win32Error;
+            }
         }
 
         // ------------------------------------------------------------
@@ -816,201 +1056,268 @@ namespace ks::persist
             return depth;
         }
 
-        // SplitParentLeaf 作用：把子键路径拆成父路径与最后一段。传出：格式正确返回 true。
-        bool SplitParentLeaf(const std::wstring& subKey, std::wstring* parent, std::wstring* leaf)
-        {
-            const std::size_t separator = subKey.find_last_of(L'\\');
-            if (separator == std::wstring::npos || separator == 0 || separator + 1 >= subKey.size())
-            {
-                return false;
-            }
-            *parent = subKey.substr(0, separator);
-            *leaf = subKey.substr(separator + 1);
-            return true;
-        }
-
-        // LinkCheck 作用：注册表链接检查结果。
-        enum class LinkCheck : std::uint8_t
-        {
-            NotLink = 0,  // 不是链接（或该路径不存在）
-            Link,         // 是注册表链接
-            Error         // 无法判断
-        };
-
-        // CheckRegistryKeyLink 作用：以 REG_OPTION_OPEN_LINK 打开键本身，读取 SymbolicLinkValue 判断它是否为链接。
-        // 传入：root 为根键；subKey 为子键路径；errorOut 接收无法判断时的错误码。
-        LinkCheck CheckRegistryKeyLink(HKEY root, const std::wstring& subKey, LSTATUS* errorOut)
-        {
-            HKEY key = nullptr;
-            const LSTATUS openStatus = ::RegOpenKeyExW(root, subKey.c_str(), REG_OPTION_OPEN_LINK, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key);
-            if (openStatus == ERROR_FILE_NOT_FOUND || openStatus == ERROR_PATH_NOT_FOUND)
-            {
-                return LinkCheck::NotLink;
-            }
-            if (openStatus != ERROR_SUCCESS)
-            {
-                *errorOut = openStatus;
-                return LinkCheck::Error;
-            }
-
-            // valueType：链接键的 SymbolicLinkValue 类型为 REG_LINK。
-            DWORD valueType = REG_NONE;
-            const LSTATUS queryStatus = ::RegQueryValueExW(key, kLinkValueName, nullptr, &valueType, nullptr, nullptr);
-            ::RegCloseKey(key);
-            if ((queryStatus == ERROR_SUCCESS || queryStatus == ERROR_MORE_DATA) && valueType == REG_LINK)
-            {
-                return LinkCheck::Link;
-            }
-            return LinkCheck::NotLink;
-        }
-
-        // CheckRegistryPathLinks 作用：检查目标键本身以及第 3 段起的每一级上级都不是链接。
-        // 说明：前两段（如 Software\Classes、SYSTEM\CurrentControlSet）是系统自己的链接，不在检查范围内。
-        LinkCheck CheckRegistryPathLinks(HKEY root, const std::wstring& subKey, LSTATUS* errorOut)
-        {
-            std::size_t depth = 0;
-            for (std::size_t position = 0; position <= subKey.size(); ++position)
-            {
-                if (position != subKey.size() && subKey[position] != L'\\')
-                {
-                    continue;
-                }
-                ++depth;
-                const bool isLeaf = position == subKey.size();
-                if (depth < kTreeMinimumDepth && !isLeaf)
-                {
-                    continue;
-                }
-
-                // check：这一级前缀的链接检查结果；是链接或无法判断时立即返回。
-                const LinkCheck check = CheckRegistryKeyLink(root, subKey.substr(0, position), errorOut);
-                if (check != LinkCheck::NotLink)
-                {
-                    return check;
-                }
-            }
-            return LinkCheck::NotLink;
-        }
-
-        // PrepareRegistryItem 作用：拆分注册表位置并完成深度与链接检查。
-        // 传入：location 为规范位置；minimumDepth 为最少段数；root/subKey 为输出；elevated 为是否已提权。
+        // PrepareRegistryItem 作用：拆分注册表位置并检查最少段数（链接检查在逐级打开时完成）。
+        // 传入：location 为规范位置；minimumDepth 为最少段数；root/subKey 为输出；rejection 为不通过时的结果。
         // 传出：检查通过返回 true；否则写 rejection 并返回 false。
-        bool PrepareRegistryItem(const std::wstring& location, std::size_t minimumDepth, HKEY* root, std::wstring* subKey, bool elevated, ItemResult* rejection)
+        bool PrepareRegistryItem(const std::wstring& location, std::size_t minimumDepth, HKEY* root, std::wstring* subKey, ItemResult* rejection)
         {
             if (!SplitRegistryLocation(location, root, subKey) || *root == nullptr || RegistryDepth(*subKey) < minimumDepth)
             {
                 *rejection = ItemSkipped(RemoveFailure::LocationChanged, 0);
                 return false;
             }
-            LSTATUS linkError = ERROR_SUCCESS;
-            const LinkCheck check = CheckRegistryPathLinks(*root, *subKey, &linkError);
-            if (check == LinkCheck::Link)
-            {
-                *rejection = ItemSkipped(RemoveFailure::IsLink, 0);
-                return false;
-            }
-            if (check == LinkCheck::Error)
-            {
-                *rejection = RegistryFailed(linkError, elevated);
-                return false;
-            }
             return true;
         }
 
-        // DeleteRegistryTree 作用：删除注册表键及其全部子键（RegDeleteTreeW 后再删键本身）。
+        // OpenRegistryTarget 作用：逐级不跟随链接打开目标键，把打开结果换成子项结果。
+        // 传入：root/subKey 为位置；access 为目标键的访问权限；elevated 为是否已提权；key 为输出句柄；rejection 为未打开时的结果。
+        // 传出：打开成功返回 true（key 由调用方关闭）；目标不存在、任一级是链接或打开失败时写 rejection 并返回 false。
+        bool OpenRegistryTarget(HKEY root, const std::wstring& subKey, REGSAM access, bool elevated, HKEY* key, ItemResult* rejection)
+        {
+            LSTATUS error = ERROR_SUCCESS;
+            switch (OpenRegistryKeyBound(root, subKey, access, key, &error))
+            {
+            case RegistryChainStatus::Opened:
+                return true;
+            case RegistryChainStatus::Missing:
+                // 键已不在：要删的内容自然也不在。
+                *rejection = ItemRemoved();
+                return false;
+            case RegistryChainStatus::Link:
+                *rejection = ItemSkipped(RemoveFailure::IsLink, 0);
+                return false;
+            case RegistryChainStatus::Failed:
+            default:
+                *rejection = RegistryFailed(error, elevated);
+                return false;
+            }
+        }
+
+        // EnumerateSubKeyNames 作用：列出键的全部直接子键名（先全部取出再处理，删除期间不再按序号枚举）。
+        // 传入：key 带 KEY_ENUMERATE_SUB_KEYS；names 为输出。传出：ERROR_SUCCESS 或错误码。
+        LSTATUS EnumerateSubKeyNames(HKEY key, std::vector<std::wstring>* names)
+        {
+            for (DWORD index = 0;; ++index)
+            {
+                // name：键名缓冲（注册表键名最长 255 个字符）。
+                wchar_t name[256] = {};
+                DWORD length = static_cast<DWORD>(sizeof(name) / sizeof(name[0]));
+                const LSTATUS status = ::RegEnumKeyExW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr);
+                if (status == ERROR_NO_MORE_ITEMS)
+                {
+                    return ERROR_SUCCESS;
+                }
+                if (status != ERROR_SUCCESS)
+                {
+                    return status;
+                }
+                names->push_back(std::wstring(name, length));
+            }
+        }
+
+        // OpenSubKeyNoLink 作用：相对父句柄、以 REG_OPTION_OPEN_LINK 打开一个子键，并经它自己的句柄确认不是链接。
+        // 传入：parent 为父句柄；name 为子键名；access 为访问权限；keyOut 为输出；errorOut 接收失败时的错误码。
+        // 传出：Opened（keyOut 由调用方关闭）、Missing、Link 或 Failed。
+        RegistryChainStatus OpenSubKeyNoLink(HKEY parent, const std::wstring& name, REGSAM access, HKEY* keyOut, LSTATUS* errorOut)
+        {
+            *keyOut = nullptr;
+            HKEY key = nullptr;
+            const LSTATUS status = ::RegOpenKeyExW(parent, name.c_str(), REG_OPTION_OPEN_LINK,
+                access | KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key);
+            if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND)
+            {
+                return RegistryChainStatus::Missing;
+            }
+            if (status != ERROR_SUCCESS)
+            {
+                *errorOut = status;
+                return RegistryChainStatus::Failed;
+            }
+            const RegistryChainStatus linkStatus = IsRegistryLinkKey(key, errorOut);
+            if (linkStatus != RegistryChainStatus::Opened)
+            {
+                ::RegCloseKey(key);
+                return linkStatus;
+            }
+            *keyOut = key;
+            return RegistryChainStatus::Opened;
+        }
+
+        // ScanTreeForLinks 作用：只读遍历整棵子树，确认没有任何一级子键是注册表链接。
+        // 说明：RegDeleteTreeW 会跟随子树里的链接，把链接目标（例如只读的策略键）连同内容删掉；
+        //       KSword 从不创建注册表链接，子树里出现链接说明内容不是 KSword 写的，整行拒绝，不做任何修改。
+        // 传入：key 带 KEY_ENUMERATE_SUB_KEYS；depth 为当前层数；errorOut 接收失败时的错误码。传出：Opened 表示没有链接。
+        RegistryChainStatus ScanTreeForLinks(HKEY key, int depth, LSTATUS* errorOut)
+        {
+            if (depth > kMaxRegistryTreeDepth)
+            {
+                *errorOut = ERROR_NOT_SUPPORTED;
+                return RegistryChainStatus::Failed;
+            }
+            std::vector<std::wstring> names;
+            const LSTATUS enumStatus = EnumerateSubKeyNames(key, &names);
+            if (enumStatus != ERROR_SUCCESS)
+            {
+                *errorOut = enumStatus;
+                return RegistryChainStatus::Failed;
+            }
+            for (const std::wstring& name : names)
+            {
+                HKEY child = nullptr;
+                const RegistryChainStatus status = OpenSubKeyNoLink(key, name, KEY_ENUMERATE_SUB_KEYS, &child, errorOut);
+                if (status == RegistryChainStatus::Missing)
+                {
+                    continue;
+                }
+                if (status != RegistryChainStatus::Opened)
+                {
+                    return status;
+                }
+                const RegistryChainStatus childStatus = ScanTreeForLinks(child, depth + 1, errorOut);
+                ::RegCloseKey(child);
+                if (childStatus != RegistryChainStatus::Opened)
+                {
+                    return childStatus;
+                }
+            }
+            return RegistryChainStatus::Opened;
+        }
+
+        // DeleteTreeChildren 作用：自下而上删除 key 的全部子键：每个子键相对父句柄不跟随链接打开、确认不是链接，
+        //       删完它自己的子键后经它自己的句柄删除；删除期间才出现的链接同样立即停止。
+        // 传入：key 带 KEY_ENUMERATE_SUB_KEYS；depth 为当前层数；errorOut 接收失败时的错误码。传出：Opened 表示子键已全部删除。
+        RegistryChainStatus DeleteTreeChildren(HKEY key, int depth, LSTATUS* errorOut)
+        {
+            if (depth > kMaxRegistryTreeDepth)
+            {
+                *errorOut = ERROR_NOT_SUPPORTED;
+                return RegistryChainStatus::Failed;
+            }
+            std::vector<std::wstring> names;
+            const LSTATUS enumStatus = EnumerateSubKeyNames(key, &names);
+            if (enumStatus != ERROR_SUCCESS)
+            {
+                *errorOut = enumStatus;
+                return RegistryChainStatus::Failed;
+            }
+            for (const std::wstring& name : names)
+            {
+                HKEY child = nullptr;
+                RegistryChainStatus status = OpenSubKeyNoLink(key, name, KEY_ENUMERATE_SUB_KEYS | DELETE, &child, errorOut);
+                if (status == RegistryChainStatus::Missing)
+                {
+                    continue;
+                }
+                if (status != RegistryChainStatus::Opened)
+                {
+                    return status;
+                }
+                status = DeleteTreeChildren(child, depth + 1, errorOut);
+                if (status == RegistryChainStatus::Opened)
+                {
+                    const LSTATUS deleteStatus = DeleteRegistryKeyByHandle(child);
+                    if (deleteStatus != ERROR_SUCCESS)
+                    {
+                        *errorOut = deleteStatus;
+                        status = RegistryChainStatus::Failed;
+                    }
+                }
+                ::RegCloseKey(child);
+                if (status != RegistryChainStatus::Opened)
+                {
+                    return status;
+                }
+            }
+            return RegistryChainStatus::Opened;
+        }
+
+        // DeleteRegistryTree 作用：删除注册表键及其全部子键，从不跟随链接。
+        // 处理：逐级不跟随链接打开目标键 → 只读确认整棵子树没有链接（有则整行拒绝、不做修改）
+        //       → 自下而上经各自的句柄删除子键 → 最后经目标键自己的句柄删除它。
         ItemResult DeleteRegistryTree(const std::wstring& location, bool elevated)
         {
             HKEY root = nullptr;          // root：HKCU 或 HKLM。
             std::wstring subKey;          // subKey：根下的子键路径。
-            ItemResult rejection;         // rejection：检查不通过时的结果。
-            if (!PrepareRegistryItem(location, kTreeMinimumDepth, &root, &subKey, elevated, &rejection))
+            ItemResult rejection;         // rejection：检查不通过或未打开时的结果。
+            if (!PrepareRegistryItem(location, kTreeMinimumDepth, &root, &subKey, &rejection))
             {
                 return rejection;
             }
-            std::wstring parentPath;      // parentPath：父键路径。
-            std::wstring leaf;            // leaf：要删除的键名。
-            if (!SplitParentLeaf(subKey, &parentPath, &leaf))
+            HKEY key = nullptr;           // key：目标键本身（带枚举与删除权限）。
+            if (!OpenRegistryTarget(root, subKey, KEY_ENUMERATE_SUB_KEYS | DELETE, elevated, &key, &rejection))
             {
-                return ItemSkipped(RemoveFailure::LocationChanged, 0);
+                return rejection;
             }
 
-            // 打开父键（64 位视图）；父键不存在时目标自然也不存在。
-            HKEY parent = nullptr;
-            const LSTATUS openStatus = ::RegOpenKeyExW(root, parentPath.c_str(), 0, KEY_READ | DELETE | KEY_WOW64_64KEY, &parent);
-            if (openStatus == ERROR_FILE_NOT_FOUND || openStatus == ERROR_PATH_NOT_FOUND)
+            // 先只读确认子树里没有链接；发现链接时还没有删除任何内容。
+            LSTATUS error = ERROR_SUCCESS;
+            const RegistryChainStatus scanStatus = ScanTreeForLinks(key, 0, &error);
+            if (scanStatus != RegistryChainStatus::Opened)
+            {
+                ::RegCloseKey(key);
+                return scanStatus == RegistryChainStatus::Link
+                    ? ItemSkipped(RemoveFailure::IsLink, 0)
+                    : RegistryFailed(error, elevated);
+            }
+
+            // 再自下而上删除；删除期间才出现链接时已删掉一部分，按失败记录。
+            RegistryChainStatus status = DeleteTreeChildren(key, 0, &error);
+            if (status == RegistryChainStatus::Opened)
+            {
+                const LSTATUS deleteStatus = DeleteRegistryKeyByHandle(key);
+                if (deleteStatus != ERROR_SUCCESS)
+                {
+                    error = deleteStatus;
+                    status = RegistryChainStatus::Failed;
+                }
+            }
+            ::RegCloseKey(key);
+            if (status == RegistryChainStatus::Opened)
             {
                 return ItemRemoved();
             }
-            if (openStatus != ERROR_SUCCESS)
+            if (status == RegistryChainStatus::Link)
             {
-                return RegistryFailed(openStatus, elevated);
+                return ItemFailed(RemoveFailure::IsLink, 0);
             }
-
-            // 先删整棵子树（带子键名时连同该键），再确认键本身已不在。
-            LSTATUS status = ::RegDeleteTreeW(parent, leaf.c_str());
-            if (status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND)
-            {
-                status = ::RegDeleteKeyExW(parent, leaf.c_str(), KEY_WOW64_64KEY, 0);
-            }
-            ::RegCloseKey(parent);
-            if (status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND)
-            {
-                return ItemRemoved();
-            }
-            return RegistryFailed(status, elevated);
+            return RegistryFailed(error, elevated);
         }
 
-        // DeleteEmptyRegistryKey 作用：空容器键只在子键数与值数都为 0 时删除（RegDeleteKeyExW 本身也不删有子键的键）。
+        // DeleteEmptyRegistryKey 作用：空容器键只在子键数与值数都为 0 时删除；检查与删除经同一个不跟随链接打开的句柄。
         ItemResult DeleteEmptyRegistryKey(const std::wstring& location, bool elevated)
         {
             HKEY root = nullptr;
             std::wstring subKey;
             ItemResult rejection;
-            if (!PrepareRegistryItem(location, kEmptyKeyMinimumDepth, &root, &subKey, elevated, &rejection))
+            if (!PrepareRegistryItem(location, kEmptyKeyMinimumDepth, &root, &subKey, &rejection))
             {
                 return rejection;
             }
-            std::wstring parentPath;
-            std::wstring leaf;
-            if (!SplitParentLeaf(subKey, &parentPath, &leaf))
+            HKEY key = nullptr;
+            if (!OpenRegistryTarget(root, subKey, DELETE, elevated, &key, &rejection))
             {
-                return ItemSkipped(RemoveFailure::LocationChanged, 0);
+                return rejection;
             }
 
             // 确认已空：RegQueryInfoKeyW 子键数与值数都为 0。
-            HKEY key = nullptr;
-            LSTATUS status = ::RegOpenKeyExW(root, subKey.c_str(), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &key);
-            if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND)
-            {
-                return ItemRemoved();
-            }
-            if (status != ERROR_SUCCESS)
-            {
-                return RegistryFailed(status, elevated);
-            }
             DWORD subKeyCount = 0;  // subKeyCount：直接子键数。
             DWORD valueCount = 0;   // valueCount：值数。
-            status = ::RegQueryInfoKeyW(key, nullptr, nullptr, nullptr, &subKeyCount, nullptr, nullptr, &valueCount, nullptr, nullptr, nullptr, nullptr);
-            ::RegCloseKey(key);
+            LSTATUS status = ::RegQueryInfoKeyW(key, nullptr, nullptr, nullptr, &subKeyCount, nullptr, nullptr, &valueCount, nullptr, nullptr, nullptr, nullptr);
             if (status != ERROR_SUCCESS)
             {
+                ::RegCloseKey(key);
                 return RegistryFailed(status, elevated);
             }
             if (subKeyCount != 0 || valueCount != 0)
             {
+                ::RegCloseKey(key);
                 return ItemSkipped(RemoveFailure::LocationChanged, 0);
             }
 
-            // 打开父键删除这个空键。
-            HKEY parent = nullptr;
-            status = ::RegOpenKeyExW(root, parentPath.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &parent);
-            if (status != ERROR_SUCCESS)
-            {
-                return RegistryFailed(status, elevated);
-            }
-            status = ::RegDeleteKeyExW(parent, leaf.c_str(), KEY_WOW64_64KEY, 0);
-            ::RegCloseKey(parent);
-            if (status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND)
+            // 经同一句柄删除这个空键（期间又有了子键时删除会失败）。
+            status = DeleteRegistryKeyByHandle(key);
+            ::RegCloseKey(key);
+            if (status == ERROR_SUCCESS)
             {
                 return ItemRemoved();
             }
@@ -1027,21 +1334,16 @@ namespace ks::persist
             HKEY root = nullptr;
             std::wstring subKey;
             ItemResult rejection;
-            if (!PrepareRegistryItem(location, kTreeMinimumDepth, &root, &subKey, elevated, &rejection))
+            if (!PrepareRegistryItem(location, kTreeMinimumDepth, &root, &subKey, &rejection))
             {
                 return rejection;
             }
 
-            // 以设置值权限打开键；键已不在时值自然也不在。
+            // 逐级不跟随链接、以设置值权限打开键；键已不在时值自然也不在。
             HKEY key = nullptr;
-            const LSTATUS openStatus = ::RegOpenKeyExW(root, subKey.c_str(), 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key);
-            if (openStatus == ERROR_FILE_NOT_FOUND || openStatus == ERROR_PATH_NOT_FOUND)
+            if (!OpenRegistryTarget(root, subKey, KEY_SET_VALUE, elevated, &key, &rejection))
             {
-                return ItemRemoved();
-            }
-            if (openStatus != ERROR_SUCCESS)
-            {
-                return RegistryFailed(openStatus, elevated);
+                return rejection;
             }
 
             // firstError：第一个删除失败；值本来不存在算已删除。
@@ -1212,7 +1514,10 @@ namespace ks::persist
             return true;
         }
 
-        // OpenCurrentUserStore 作用：打开当前用户的已有系统证书存储。传入：readOnly 为是否只读。传出：句柄或 nullptr。
+        // OpenCurrentUserStore 作用：打开当前用户自己的物理证书存储（"<存储>\.Default"）。
+        // 说明：当前用户的逻辑存储 Root 还会列出本机（LocalMachine）的受信任根证书，按指纹删除时可能删到全机的信任；
+        //       只开 .Default 物理存储，检查与删除都只涉及当前用户自己写入的证书。
+        // 传入：storeName 为 "MY" 或 "ROOT"；readOnly 为是否只读。传出：句柄或 nullptr。
         HCERTSTORE OpenCurrentUserStore(const std::wstring& storeName, bool readOnly)
         {
             DWORD flags = static_cast<DWORD>(CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_OPEN_EXISTING_FLAG);
@@ -1220,7 +1525,9 @@ namespace ks::persist
             {
                 flags |= static_cast<DWORD>(CERT_STORE_READONLY_FLAG);
             }
-            return ::CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, flags, storeName.c_str());
+            // physicalName：系统存储名与物理存储名，用反斜杠分隔。
+            const std::wstring physicalName = storeName + L"\\.Default";
+            return ::CertOpenStore(CERT_STORE_PROV_PHYSICAL_W, 0, 0, flags, physicalName.c_str());
         }
 
         // FindByThumbprint 作用：在存储里按 SHA-1 指纹查找证书。传出：证书上下文（调用方释放）或 nullptr。
@@ -1325,6 +1632,83 @@ namespace ks::persist
             return IsError(error, NTE_BAD_KEYSET) ? 0 : static_cast<std::uint32_t>(error);
         }
 
+        // SameOptionalText 作用：不区分大小写比较两个可能为空的宽字符串；任一为空时只有两者都为空才相同。
+        bool SameOptionalText(const wchar_t* left, const wchar_t* right)
+        {
+            if (left == nullptr || right == nullptr)
+            {
+                return left == right;
+            }
+            return ::_wcsicmp(left, right) == 0;
+        }
+
+        // IsUserSoftwareKey 作用：判断私钥是否位于当前用户的微软软件密钥提供程序里（KSword 生成的证书只会是这种）。
+        // 说明：机器密钥集、智能卡与 TPM 等提供程序上的私钥不是 KSword 建的，删除证书时一律保留。
+        // 传入：info 为证书的 CRYPT_KEY_PROV_INFO。传出：是当前用户软件私钥返回 true。
+        bool IsUserSoftwareKey(const CRYPT_KEY_PROV_INFO& info)
+        {
+            if ((info.dwFlags & static_cast<DWORD>(CRYPT_MACHINE_KEYSET)) != 0 || info.pwszProvName == nullptr)
+            {
+                return false;
+            }
+            const wchar_t* const providers[] = {
+                MS_KEY_STORAGE_PROVIDER,
+                MS_ENHANCED_PROV_W,
+                MS_STRONG_PROV_W,
+                MS_DEF_PROV_W,
+                MS_ENH_RSA_AES_PROV_W,
+                MS_DEF_RSA_SCHANNEL_PROV_W,
+            };
+            for (const wchar_t* provider : providers)
+            {
+                if (::_wcsicmp(info.pwszProvName, provider) == 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // KeyContainerShared 作用：判断当前用户 My 存储里是否还有别的证书引用同一个私钥容器（同一提供程序、同一容器名）。
+        // 说明：续订时沿用旧密钥的证书共用容器，删掉容器会让另一张证书失去私钥；无法确认时按共用处理，保留私钥。
+        // 传入：info 为要删除的私钥信息；thumbprint 为被删证书的指纹（同指纹的副本不算别的证书）。传出：共用返回 true。
+        bool KeyContainerShared(const CRYPT_KEY_PROV_INFO& info, const std::vector<BYTE>& thumbprint)
+        {
+            HCERTSTORE store = OpenCurrentUserStore(L"MY", true);
+            if (store == nullptr)
+            {
+                return !IsError(::GetLastError(), ERROR_FILE_NOT_FOUND);
+            }
+            // shared：是否找到共用容器的别的证书；certificate：枚举游标（提前结束时另行释放）。
+            bool shared = false;
+            PCCERT_CONTEXT certificate = nullptr;
+            while (!shared && (certificate = ::CertEnumCertificatesInStore(store, certificate)) != nullptr)
+            {
+                // 同指纹的证书是被删证书本身，跳过。
+                BYTE hash[20] = {};
+                DWORD hashSize = static_cast<DWORD>(sizeof(hash));
+                if (::CertGetCertificateContextProperty(certificate, CERT_SHA1_HASH_PROP_ID, hash, &hashSize) != FALSE
+                    && hashSize == thumbprint.size() && std::memcmp(hash, thumbprint.data(), hashSize) == 0)
+                {
+                    continue;
+                }
+                const std::vector<BYTE> otherBuffer = ReadKeyProvInfo(certificate);
+                if (otherBuffer.empty())
+                {
+                    continue;
+                }
+                const CRYPT_KEY_PROV_INFO* other = reinterpret_cast<const CRYPT_KEY_PROV_INFO*>(otherBuffer.data());
+                shared = SameOptionalText(other->pwszContainerName, info.pwszContainerName)
+                    && SameOptionalText(other->pwszProvName, info.pwszProvName);
+            }
+            if (certificate != nullptr)
+            {
+                ::CertFreeCertificateContext(certificate);
+            }
+            ::CertCloseStore(store, 0);
+            return shared;
+        }
+
         // DeletePrivateKey 作用：按私钥信息选择 CNG（dwProvType 为 0）或 CSP 删除私钥。
         std::uint32_t DeletePrivateKey(const std::vector<BYTE>& keyInfoBuffer)
         {
@@ -1365,12 +1749,28 @@ namespace ks::persist
                 return ItemRemoved();
             }
 
-            // keyInfo：删除证书前读出的私钥信息；deleteKey：是否随证书删除私钥。
+            // keyInfo：删除证书前读出的私钥信息；deleteKey：是否随证书删除私钥；keepForeignKey：私钥不是 KSword 会建的那种，保留并记为残留。
             const std::vector<BYTE> keyInfo = ReadKeyProvInfo(context);
             bool deleteKey = !keyInfo.empty();
+            bool keepForeignKey = false;
             if (deleteKey && parsed.storeName == L"ROOT" && CertificateExistsInStore(L"MY", parsed.thumbprint))
             {
                 deleteKey = false;
+            }
+            if (deleteKey)
+            {
+                const CRYPT_KEY_PROV_INFO* info = reinterpret_cast<const CRYPT_KEY_PROV_INFO*>(keyInfo.data());
+                if (!IsUserSoftwareKey(*info))
+                {
+                    // 机器密钥集或硬件提供程序上的私钥：不删，结果里如实记为私钥未删除。
+                    deleteKey = false;
+                    keepForeignKey = true;
+                }
+                else if (KeyContainerShared(*info, parsed.thumbprint))
+                {
+                    // 还有别的证书在用同一个私钥：私钥归那张证书，不删。
+                    deleteKey = false;
+                }
             }
 
             // CertDeleteCertificateFromStore 总会释放传入的上下文，所以传副本，原上下文另行释放。
@@ -1383,8 +1783,14 @@ namespace ks::persist
                 return ItemFailed(RemoveFailure::Win32Error, static_cast<std::uint32_t>(deleteError));
             }
 
-            // 证书已删；私钥删除失败时记为残留。
+            // 证书已删；私钥删除失败或按规则保留了外来私钥时记为残留。
             ItemResult result = ItemRemoved();
+            if (keepForeignKey)
+            {
+                result.residue = true;
+                result.failure = RemoveFailure::Win32Error;
+                result.errorCode = static_cast<std::uint32_t>(NTE_PERM);
+            }
             if (deleteKey)
             {
                 const std::uint32_t keyError = DeletePrivateKey(keyInfo);
@@ -1468,7 +1874,12 @@ namespace ks::persist
         }
 
         // MatchTargetItems 作用：目标的每个子项都必须落在复核行的 items 里；输出复核行里对应的那份写法（去重）。
-        bool MatchTargetItems(const RemoveTarget& target, const ScanRow& row, std::vector<std::wstring>* operands)
+        // 说明：登记退出时删除后，文件或目录可能在退出前已被正常清理（或已在页面上删掉）；
+        //       这类子项不在重新生成的集合里且确实已不存在，按已删除计入 vanished，继续处理其余子项；
+        //       仍然存在却不在集合里的子项说明位置已变化，整行放弃。
+        // 传入：fileSystem 为本行是否文件系统单元（只有文件系统子项能按路径复查是否还在）；vanished 为已不存在的子项数输出。
+        bool MatchTargetItems(const RemoveTarget& target, const ScanRow& row, bool fileSystem,
+            std::vector<std::wstring>* operands, std::uint32_t* vanished)
         {
             if (target.items.empty())
             {
@@ -1488,6 +1899,12 @@ namespace ks::persist
                 }
                 if (regenerated == nullptr)
                 {
+                    // 已不存在的文件或目录按已删除计数；路径写法不安全的一律按位置已变化处理。
+                    if (fileSystem && !IsUnsafeFileSystemPath(wanted) && !FileSystemItemExists(wanted))
+                    {
+                        ++(*vanished);
+                        continue;
+                    }
                     return false;
                 }
                 bool duplicate = false;
@@ -1561,6 +1978,109 @@ namespace ks::persist
             }
         }
 
+        // QueryProcessCommandLine 作用：读取另一个进程的命令行（NtQueryInformationProcess 的 ProcessCommandLineInformation）。
+        // 传入：pid 为进程 ID。传出：命令行；读不到（权限不足、进程已退出、系统不支持）时返回空串。
+        std::wstring QueryProcessCommandLine(std::uint32_t pid)
+        {
+            // QueryInformationFunction：ntdll 导出的进程信息查询函数原型；kCommandLineClass：ProcessCommandLineInformation 编号。
+            using QueryInformationFunction = LONG (NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+            constexpr ULONG kCommandLineClass = 60;
+            // kMaxCommandLineBytes：命令行缓冲上限（Windows 命令行最长 32767 个字符）。
+            constexpr ULONG kMaxCommandLineBytes = 0x20000;
+
+            const HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
+            if (ntdll == nullptr)
+            {
+                return std::wstring();
+            }
+            const FARPROC queryAddress = ::GetProcAddress(ntdll, "NtQueryInformationProcess");
+            if (queryAddress == nullptr)
+            {
+                return std::wstring();
+            }
+            QueryInformationFunction query = nullptr;
+            static_assert(sizeof(query) == sizeof(queryAddress));
+            std::memcpy(&query, &queryAddress, sizeof(query));
+
+            const HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+            if (process == nullptr)
+            {
+                return std::wstring();
+            }
+            // 先探测所需长度，再按长度分配并读取。
+            ULONG required = 0;
+            (void)query(process, kCommandLineClass, nullptr, 0, &required);
+            std::wstring commandLine;
+            if (required > 0 && required <= kMaxCommandLineBytes)
+            {
+                // buffer：结果缓冲，开头是 UNICODE_STRING（长度、最大长度、指向本缓冲内部的文字指针）。
+                std::vector<BYTE> buffer(required, 0);
+                ULONG returned = 0;
+                const LONG status = query(process, kCommandLineClass, buffer.data(), required, &returned);
+                // UnicodeStringView：与 UNICODE_STRING 同布局的只读视图。
+                struct UnicodeStringView
+                {
+                    USHORT length;         // length：文字字节数（不含结尾空字符）。
+                    USHORT maximumLength;  // maximumLength：缓冲字节数。
+                    PWSTR text;            // text：文字指针。
+                };
+                if (status >= 0 && buffer.size() >= sizeof(UnicodeStringView))
+                {
+                    UnicodeStringView view{};
+                    std::memcpy(&view, buffer.data(), sizeof(view));
+                    // 文字必须完整落在缓冲之内，否则不信任返回值。
+                    const std::uintptr_t begin = reinterpret_cast<std::uintptr_t>(buffer.data());
+                    const std::uintptr_t textAddress = reinterpret_cast<std::uintptr_t>(view.text);
+                    const bool inside = view.text != nullptr
+                        && textAddress >= begin + sizeof(UnicodeStringView)
+                        && textAddress + view.length <= begin + buffer.size()
+                        && (view.length % sizeof(wchar_t)) == 0;
+                    if (inside)
+                    {
+                        commandLine.assign(view.text, view.length / sizeof(wchar_t));
+                    }
+                }
+            }
+            ::CloseHandle(process);
+            return commandLine;
+        }
+
+        // IsRestartSuccessorOf 作用：判断进程是否为正在等待本进程退出的重启接力实例。
+        // 说明：提权、缩放、语言等协调重启会先启动接替实例再退出本进程；接替实例带
+        //       “--ksword-crash-restart-wait-pid <本进程 PID>”，在本进程退出前不读取任何设置、不生成缓存，
+        //       所以退出时删除不必因它跳过。
+        // 传入：pid 为候选进程；selfPid 为本进程 PID。传出：命令行里明确在等待本进程时返回 true；读不到命令行返回 false。
+        bool IsRestartSuccessorOf(std::uint32_t pid, std::uint32_t selfPid)
+        {
+            const std::wstring commandLine = QueryProcessCommandLine(pid);
+            if (commandLine.empty() || selfPid == 0)
+            {
+                return false;
+            }
+            int argumentCount = 0;
+            LPWSTR* arguments = ::CommandLineToArgvW(commandLine.c_str(), &argumentCount);
+            if (arguments == nullptr)
+            {
+                return false;
+            }
+            // waiting：是否找到等待本进程 PID 的参数对。
+            bool waiting = false;
+            for (int index = 1; index + 1 < argumentCount && !waiting; ++index)
+            {
+                if (::_wcsicmp(arguments[index], L"--ksword-crash-restart-wait-pid") != 0)
+                {
+                    continue;
+                }
+                // value / end：等待的 PID（与重启方一致，接受十进制与 0x 十六进制）及解析停止位置。
+                wchar_t* end = nullptr;
+                const unsigned long long value = std::wcstoull(arguments[index + 1], &end, 0);
+                const bool numeric = end != nullptr && end != arguments[index + 1] && *end == L'\0';
+                waiting = numeric && value == static_cast<unsigned long long>(selfPid);
+            }
+            ::LocalFree(arguments);
+            return waiting;
+        }
+
         // RemovalMatchesUnit 作用：本页只用与单元相符的删除方法；计划任务、防火墙、系统值从不在此删除。
         bool RemovalMatchesUnit(UnitKind unit, Removal removal)
         {
@@ -1614,6 +2134,59 @@ namespace ks::persist
             }
         }
 
+        // RecyclePinned 作用：先固定每个子项到所属根之间的各级上级目录，再交给 Shell 回收；固定失败的子项不交给 Shell。
+        // 说明：固定期间这些目录不能被改名、删除，Shell 按路径解析一定经过检查过的同一批目录；
+        //       Shell 完成后立即释放，之后的空上级清理才能删除这些目录。
+        // 传入：session 为共用环境；operands 为已通过检查的子项。传出：与 operands 对齐的子项结果。
+        std::vector<ItemResult> RecyclePinned(const RemoveSession& session, const std::vector<std::wstring>& operands)
+        {
+            const RemoveOptions& options = *session.options;
+            // results：默认全部失败；pins：所有子项共用的上级目录句柄。
+            std::vector<ItemResult> results(operands.size(), ItemFailed(RemoveFailure::Win32Error, static_cast<std::uint32_t>(E_UNEXPECTED)));
+            DirectoryPins pins;
+            // pinnedPaths / pinnedIndexes：上级已固定、要交给 Shell 的子项及其在 operands 里的序号。
+            std::vector<std::wstring> pinnedPaths;
+            std::vector<std::size_t> pinnedIndexes;
+            for (std::size_t index = 0; index < operands.size(); ++index)
+            {
+                DWORD pinError = ERROR_SUCCESS;
+                const PinStatus status = pins.pinParents(session.locate, operands[index], &pinError);
+                switch (status)
+                {
+                case PinStatus::Pinned:
+                    pinnedPaths.push_back(operands[index]);
+                    pinnedIndexes.push_back(index);
+                    break;
+                case PinStatus::Missing:
+                    // 某一级上级已不存在：按原路径复查确实不在才算已删除。
+                    results[index] = FileSystemItemExists(operands[index])
+                        ? ItemSkipped(RemoveFailure::LocationChanged, static_cast<std::uint32_t>(pinError))
+                        : ItemRemoved();
+                    break;
+                case PinStatus::Link:
+                    results[index] = ItemSkipped(RemoveFailure::IsLink, 0);
+                    break;
+                case PinStatus::Failed:
+                default:
+                    results[index] = ItemSkipped(FailureForError(pinError, options.elevated), static_cast<std::uint32_t>(pinError));
+                    break;
+                }
+            }
+
+            // 只把上级已固定的子项交给 Shell；Shell 删除每项前还会经句柄复核一次上级目录。
+            if (!pinnedPaths.empty())
+            {
+                const std::vector<ItemResult> recycled = RecycleFileSystemItems(pinnedPaths, options.owner, options.elevated,
+                    options.exitPhase, options.deadlineTick, &pins);
+                for (std::size_t position = 0; position < pinnedIndexes.size() && position < recycled.size(); ++position)
+                {
+                    results[pinnedIndexes[position]] = recycled[position];
+                }
+            }
+            pins.release();
+            return results;
+        }
+
         // DeleteOperands 作用：按单元删除已复核的子项，并对删掉的文件与注册表键清理确认已空的上级。
         // 传入：session 为共用环境；entry 为清单定义；row 为复核行；operands 为重新生成的子项；outcome 为回执。
         // 传出：真正尝试删除的子项数。
@@ -1622,7 +2195,7 @@ namespace ks::persist
         {
             const RemoveOptions& options = *session.options;
             const bool elevated = options.elevated;
-            // emptyOnly：空容器条目只在确认为空时删除（目录 RemoveDirectoryW、键核对子键数与值数）。
+            // emptyOnly：空容器条目只在确认为空时删除（目录固定上级后以句柄删除、键核对子键数与值数）。
             const bool emptyOnly = entry.validator == ValidatorId::EmptyContainer;
             std::uint32_t attempted = 0;
 
@@ -1631,7 +2204,7 @@ namespace ks::persist
             results.reserve(operands.size());
             if (IsFileSystemUnit(row.unit) && !emptyOnly)
             {
-                results = RecycleFileSystemItems(operands, options.owner, elevated, options.exitPhase);
+                results = RecyclePinned(session, operands);
             }
             else
             {
@@ -1645,7 +2218,7 @@ namespace ks::persist
                     case UnitKind::File:
                     case UnitKind::Directory:
                     case UnitKind::FileSet:
-                        results.push_back(RemoveEmptyDirectory(operand, elevated));
+                        results.push_back(RemoveEmptyDirectory(session.locate, operand, elevated));
                         break;
                     case UnitKind::RegistryKey:
                         results.push_back(emptyOnly ? DeleteEmptyRegistryKey(operand, elevated) : DeleteRegistryTree(operand, elevated));
@@ -1715,21 +2288,15 @@ namespace ks::persist
                 return SkipOutcome(outcome, target, RemoveFailure::LocationChanged, 0);
             }
 
-            // 退出阶段：还有别的主程序实例在运行时跳过主程序（及与 Light 共用）的条目，每种范围整次调用只判断一次。
+            // 退出阶段：还有别的主程序实例在运行时跳过主程序（及与 Light 共用）的条目。
             // 子项全在主程序目录内的目标只看同一映像路径的实例；其余目标（注册表、LocalAppData、TEMP 等）
             // 由同一账户的所有副本共用，任意目录的主程序副本在运行都要跳过。
+            // 每个目标前都重新判断：守卫执行期间用户可能又启动了 KSword，新实例马上会用到这些内容。
             const bool mainProgramEntry = entry->program == Program::Main || entry->program == Program::SharedWithLight;
             if (options.exitPhase && mainProgramEntry)
             {
                 const bool sharedScope = !AllItemsInsideDirectory(target.items, options.exeDir);
-                bool* const known = sharedScope ? &session->otherCopyKnown : &session->otherInstanceKnown;
-                bool* const running = sharedScope ? &session->otherCopyRunning : &session->otherInstanceRunning;
-                if (!*known)
-                {
-                    *running = OtherMainInstanceRunning(options.exeDir, options.selfPid, sharedScope);
-                    *known = true;
-                }
-                if (*running)
+                if (OtherMainInstanceRunning(options.exeDir, options.selfPid, sharedScope))
                 {
                     return SkipOutcome(outcome, target, RemoveFailure::OtherInstanceRunning, 0);
                 }
@@ -1751,11 +2318,17 @@ namespace ks::persist
                 return SkipOutcome(outcome, target, RemoveFailure::LocationChanged, 0);
             }
 
-            // 每个子项都必须落在重新生成的位置集合里；operands 取重新生成的那份写法。
+            // 每个子项都必须落在重新生成的位置集合里；operands 取重新生成的那份写法；
+            // 登记后已不存在的文件或目录计入 vanished，按已删除处理。
             std::vector<std::wstring> operands;
-            if (!MatchTargetItems(target, *row, &operands))
+            std::uint32_t vanished = 0;
+            if (!MatchTargetItems(target, *row, IsFileSystemUnit(row->unit), &operands, &vanished))
             {
                 return SkipOutcome(outcome, target, RemoveFailure::LocationChanged, 0);
+            }
+            if (operands.empty())
+            {
+                return SkipOutcome(outcome, target, RemoveFailure::NoLongerExists, 0);
             }
             if (row->state == RowState::IsLink)
             {
@@ -1766,13 +2339,35 @@ namespace ks::persist
             {
                 return SkipOutcome(outcome, target, RemoveFailure::OwnerPage, 0);
             }
+            // excluded：逐项检查未通过、本次不交给系统删除的子项结果（是链接或其他账户可修改）；其余子项照常删除。
+            std::vector<ItemResult> excluded;
             if (IsFileSystemUnit(row->unit))
             {
-                const RemoveFailure pathFailure = CheckFileSystemOperands(session->locate, operands, options.elevated);
-                if (pathFailure != RemoveFailure::None)
+                // accepted：通过检查的子项。
+                std::vector<std::wstring> accepted;
+                for (const std::wstring& operand : operands)
                 {
-                    return SkipOutcome(outcome, target, pathFailure, 0);
+                    std::uint32_t checkError = 0;
+                    const RemoveFailure pathFailure = CheckFileSystemOperand(session->locate, operand, &checkError);
+                    if (pathFailure == RemoveFailure::LocationChanged)
+                    {
+                        // 路径形式不安全或不在允许根之内：清单或位置有问题，整行放弃。
+                        return SkipOutcome(outcome, target, pathFailure, 0);
+                    }
+                    if (pathFailure == RemoveFailure::None)
+                    {
+                        accepted.push_back(operand);
+                    }
+                    else
+                    {
+                        excluded.push_back(ItemSkipped(pathFailure, checkError));
+                    }
                 }
+                if (accepted.empty())
+                {
+                    return SkipOutcome(outcome, target, excluded.front().failure, excluded.front().errorCode);
+                }
+                operands.swap(accepted);
             }
             // 注册表子项同样必须严格位于允许根之内（HKCU\Software、HKLM\SOFTWARE、KswordARK 服务键），
             // 与文件系统的允许根检查对称；清单位置都满足，这里只防将来清单写错。
@@ -1803,8 +2398,19 @@ namespace ks::persist
                 return SkipOutcome(outcome, target, RemoveFailure::OwnerPage, 0);
             }
 
-            // 删除并汇总。
-            const std::uint32_t attempted = DeleteOperands(*session, *entry, *row, operands, &outcome);
+            // 删除并汇总：先计入被排除的子项（失败原因优先显示它们），再计入登记后已不存在的子项（算已删除），最后删除其余子项。
+            std::uint32_t attempted = 0;
+            for (const ItemResult& skipped : excluded)
+            {
+                ApplyItemResult(skipped, &outcome, &attempted);
+            }
+            for (std::uint32_t index = 0; index < vanished; ++index)
+            {
+                ItemResult gone = ItemRemoved();
+                gone.attempted = false;
+                ApplyItemResult(gone, &outcome, &attempted);
+            }
+            attempted += DeleteOperands(*session, *entry, *row, operands, &outcome);
             FinalizeOutcome(attempted, &outcome);
             return outcome;
         }
@@ -1952,24 +2558,26 @@ namespace ks::persist
                 {
                     continue;
                 }
+                // matched：该进程是否为主程序实例或副本。
+                bool matched = false;
                 // 任意目录的副本：映像文件名相同即算（不看所在目录）。
                 for (const std::wstring& imageName : imageNames)
                 {
-                    if (SameLocation(process.imageName, imageName))
-                    {
-                        return true;
-                    }
+                    matched = matched || SameLocation(process.imageName, imageName);
                 }
                 for (const std::wstring& imagePath : imagePaths)
                 {
                     // 读得到映像路径时按完整路径比对；读不到（权限不足）时按文件名比对，宁可多跳过。
-                    const bool matched = process.imagePath.empty()
+                    const bool samePath = process.imagePath.empty()
                         ? SameLocation(process.imageName, FileNameOf(imagePath))
                         : SameLocation(process.imagePath, imagePath);
-                    if (matched)
-                    {
-                        return true;
-                    }
+                    matched = matched || samePath;
+                }
+                // 正在等待本进程退出的重启接替实例不算：它在本进程退出前不读设置、不生成缓存，
+                // 否则每次提权或缩放重启都会让登记的退出时删除全部跳过。
+                if (matched && !IsRestartSuccessorOf(process.pid, selfPid))
+                {
+                    return true;
                 }
             }
             return false;

@@ -19,6 +19,7 @@
 
 #include <TlHelp32.h>
 #include <wincrypt.h>
+#include <ncrypt.h>
 #include <evntrace.h>
 #include <wrl/client.h>
 
@@ -291,6 +292,51 @@ namespace ks::persist
             spec->storeName = rest.substr(0, slash);
             spec->valuePattern = fieldPart.substr(equal + 1);
             return true;
+        }
+
+        // CertificateKeyIsUserSoftware 作用：判断证书的私钥是否位于当前用户的微软软件密钥提供程序里。
+        // 说明：KSword 用 New-SelfSignedCertificate / Import-PfxCertificate 生成或导入证书，私钥只会在当前用户的软件提供程序里；
+        //       私钥在机器密钥集、智能卡或 TPM 提供程序上的同名证书不是 KSword 写入的，删除它会连带删掉别处的密钥。
+        // 传入：certificate 为证书上下文。传出：没有私钥信息（例如受信任根存储里的副本）或私钥是当前用户软件私钥时返回 true。
+        bool CertificateKeyIsUserSoftware(PCCERT_CONTEXT certificate)
+        {
+            // bytes：CRYPT_KEY_PROV_INFO 属性字节数；没有该属性说明证书不带私钥信息。
+            DWORD bytes = 0;
+            if (::CertGetCertificateContextProperty(certificate, CERT_KEY_PROV_INFO_PROP_ID, nullptr, &bytes) == FALSE)
+            {
+                return ::GetLastError() == static_cast<DWORD>(CRYPT_E_NOT_FOUND);
+            }
+            if (bytes < sizeof(CRYPT_KEY_PROV_INFO))
+            {
+                return false;
+            }
+            std::vector<BYTE> buffer(bytes, 0);
+            if (::CertGetCertificateContextProperty(certificate, CERT_KEY_PROV_INFO_PROP_ID, buffer.data(), &bytes) == FALSE)
+            {
+                return false;
+            }
+            const CRYPT_KEY_PROV_INFO* info = reinterpret_cast<const CRYPT_KEY_PROV_INFO*>(buffer.data());
+            if ((info->dwFlags & static_cast<DWORD>(CRYPT_MACHINE_KEYSET)) != 0 || info->pwszProvName == nullptr)
+            {
+                return false;
+            }
+            // providers：当前用户软件私钥可能所在的微软提供程序。
+            const wchar_t* const providers[] = {
+                MS_KEY_STORAGE_PROVIDER,
+                MS_ENHANCED_PROV_W,
+                MS_STRONG_PROV_W,
+                MS_DEF_PROV_W,
+                MS_ENH_RSA_AES_PROV_W,
+                MS_DEF_RSA_SCHANNEL_PROV_W,
+            };
+            for (const wchar_t* provider : providers)
+            {
+                if (::_wcsicmp(info->pwszProvName, provider) == 0)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         // CertificateFriendlyName 作用：读证书友好名属性；没有时返回空串。
@@ -674,10 +720,13 @@ namespace ks::persist
             }
             // storeLocation：规范位置的存储前缀 CurrentUser\<存储>。
             const std::wstring storeLocation = L"CurrentUser\\" + spec.storeName;
-            // store：只读、只开已有的当前用户存储。
-            const HCERTSTORE store = ::CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0,
+            // physicalName：当前用户自己的物理存储 "<存储>\.Default"。逻辑存储 Root 还会列出本机（LocalMachine）的
+            // 受信任根证书，那些不是 KSword 以当前用户写入的，不能出现在这里，更不能被按指纹删掉。
+            const std::wstring physicalName = spec.storeName + L"\\.Default";
+            // store：只读、只开已有的当前用户物理存储。
+            const HCERTSTORE store = ::CertOpenStore(CERT_STORE_PROV_PHYSICAL_W, 0, 0,
                 CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_READONLY_FLAG | CERT_STORE_OPEN_EXISTING_FLAG,
-                spec.storeName.c_str());
+                physicalName.c_str());
             if (store == nullptr)
             {
                 const DWORD error = ::GetLastError();
@@ -698,6 +747,11 @@ namespace ks::persist
                     ? CertificateFriendlyName(certificate)
                     : CertificateSubject(certificate);
                 if (candidate.empty() || !MatchLeaf(spec.valuePattern, candidate, nullptr))
+                {
+                    continue;
+                }
+                // 名称相同但私钥在机器密钥集或智能卡、TPM 等提供程序上的证书不是 KSword 生成的，不列出。
+                if (!CertificateKeyIsUserSoftware(certificate))
                 {
                     continue;
                 }

@@ -140,6 +140,9 @@ struct MainWindowFeatureTourState
     bool mouselessAutoStartEligible = false;
     // mouselessAutoStartSettled：无鼠标教程一段本次运行内已无需自动打开（已展示、已记录、中止或不符合条件）。
     bool mouselessAutoStartSettled = false;
+    // mouselessRecordPending：无鼠标教程一段被中止（“选项 › 新手引导”让位）、进度还没写入；
+    // 本次运行内之后手动打开的教程走完或点“稍后再学”时照链式第一段补写进度并清除资格，写入后清回。
+    bool mouselessRecordPending = false;
     // chainHandoffIgnoreTyping：刚从无鼠标教程交接过来，下一次自动弹出检查的忙碌判断跳过“输入框有字”这一项；
     // 只用一次，那次检查无论在哪一步返回都会清回。
     bool chainHandoffIgnoreTyping = false;

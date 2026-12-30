@@ -14,6 +14,7 @@
 #include "FeatureNavigatorSurface.h"
 #include "../Internationalization/LanguageManager.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QEvent>
 #include <QHBoxLayout>
@@ -27,6 +28,31 @@
 
 namespace ks::ui
 {
+    namespace
+    {
+        // buttonInContentAt 作用：找出统一本体内某点下方的按钮（开合、搜索、分组行等）。
+        // 入参 content：统一本体；localPos：本体坐标。返回：该点下最近的可见按钮，没有时为 nullptr。
+        // 调用方式：收起/关闭过渡中宿主鼠标穿透时，由 eventFilter 把图标列的点击转交给它找到的按钮。
+        QAbstractButton* buttonInContentAt(QWidget* content, const QPoint& localPos)
+        {
+            if (content == nullptr || !content->rect().contains(localPos))
+            {
+                return nullptr;
+            }
+            // childAt 递归返回该点最深的可见子控件；逐级向上找到第一个按钮为止，不越过本体。
+            QWidget* hit = content->childAt(localPos); // hit：命中的子控件（逐级向上）。
+            while (hit != nullptr && hit != content)
+            {
+                if (auto* const button = qobject_cast<QAbstractButton*>(hit))
+                {
+                    return button;
+                }
+                hit = hit->parentWidget();
+            }
+            return nullptr;
+        }
+    }
+
     FeatureNavigator::FeatureNavigator(QWidget* workspaceRow)
         : QWidget(workspaceRow)
         , m_workspaceRow(workspaceRow)
@@ -579,6 +605,25 @@ namespace ks::ui
             applyDisplay();
             repositionOverlay();
             return false;
+        }
+
+        // ---- 收起/关闭过渡中：本体所在宿主鼠标穿透（色带右侧的点击要落到页面），图标列 [0,46) 的点击
+        //      因此落在空的停靠色带上。把它转交给本体里该位置的按钮：再点开合或分组图标即可反向或重新展开 ----
+        if (watched == m_dockedSurface && type == QEvent::MouseButtonPress && isTransitionRunning()
+            && !m_transitionExpanding && m_content && m_content->parentWidget() == transitionHost())
+        {
+            const auto* mouseEvent = static_cast<QMouseEvent*>(event); // mouseEvent：停靠色带上的按下事件。
+            // localPos：按下位置换算到本体坐标（本体在过渡宿主里，宿主与本列左缘对齐）。
+            const QPoint localPos = m_content->mapFromGlobal(mouseEvent->globalPosition().toPoint());
+            if (mouseEvent->button() == Qt::LeftButton && localPos.x() < navmetrics::kRailBandWidth)
+            {
+                QAbstractButton* const button = buttonInContentAt(m_content.data(), localPos); // button：图标列里被点中的按钮。
+                if (button != nullptr && button->isEnabled())
+                {
+                    button->click();
+                    return true;
+                }
+            }
         }
 
         // ---- 固定面板首帧画出后再构建目录项，避免拖慢启动 ----
