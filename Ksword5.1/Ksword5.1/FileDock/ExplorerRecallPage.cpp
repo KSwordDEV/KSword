@@ -28,10 +28,13 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QMenu>
+#include <QMessageBox>
+#include <QMetaObject>
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QTabWidget>
+#include <QThreadPool>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <array>
@@ -64,8 +67,7 @@ struct RowPathTarget
 {
     QString path;          // path：可以交给文件页的本机或网络路径；为空表示这一行没有可定位的路径。
     bool hasRow = false;   // hasRow：右键是否点在一条记录上；点在表格空白处为 false。
-    bool exists = true;    // exists：路径是否仍然存在；网络路径不检查，保持 true。
-    bool folder = false;   // folder：目标是否为文件夹，决定“查看属性”菜单项的文字。
+    bool folder = false;   // folder：这张表的路径固定是文件夹，决定“查看属性”菜单项的文字。
 };
 
 // pathColumnOf：
@@ -353,7 +355,7 @@ private:
 
     // capturePathTarget：
     // - 作用：读取某张表某一行的路径，冻结成 RowPathTarget；
-    // - 调用：右键菜单弹出前调用一次；只对这一个本机路径检查是否存在，网络路径不检查；
+    // - 调用：右键菜单弹出前调用一次；只读表格文字，不访问磁盘（断开的映射网络盘会让存在性检查卡住界面）；
     // - 入参 view：结果表序号；
     // - 入参 index：右键命中的单元格，无效表示点在表格空白处；
     // - 返回：冻结好的目标。
@@ -372,25 +374,40 @@ private:
         target.folder = isFolderView(view);
         target.path = fileSystemPathOf(
             index.siblingAtColumn(pathColumnOf(view)).data(Qt::DisplayRole).toString());
-        if (target.path.isEmpty())
-        {
-            return target;
-        }
-
-        // 网络路径可能很慢，直接允许，不检查是否存在。
-        if (target.path.startsWith(QStringLiteral("\\\\")))
-        {
-            return target;
-        }
-
-        // 本机路径只查这一个：已删除的文件仍可打开所在目录，但不能查看属性。
-        const QFileInfo pathInfo(target.path);
-        target.exists = pathInfo.exists();
-        if (target.exists && pathInfo.isDir())
-        {
-            target.folder = true;
-        }
         return target;
+    }
+
+    // openPathDetailAfterCheck：
+    // - 作用：用户点“查看属性”后，在线程池里确认路径仍然存在，存在才打开 KSword 属性窗口；
+    // - 调用：showPathMenu 的点击处理；不在弹菜单时检查，避免断开的网络盘让右键卡住；
+    // - 入参 path：弹菜单前冻结的路径；
+    // - 返回：无。路径不存在时弹出提示；页面在检查期间被销毁时什么都不做。
+    void openPathDetailAfterCheck(const QString& path)
+    {
+        // pageGuard：后台检查期间页面可能被关闭，回到界面线程前先确认页面仍在。
+        const QPointer<Page> pageGuard(this);
+        QThreadPool::globalInstance()->start([pageGuard, path]()
+        {
+            // pathExists：只在工作线程访问磁盘；网络路径超时也只阻塞这个线程。
+            const bool pathExists = QFileInfo::exists(path);
+            QMetaObject::invokeMethod(qApp, [pageGuard, path, pathExists]()
+            {
+                if (pageGuard.isNull())
+                {
+                    return;
+                }
+                if (!pathExists)
+                {
+                    // 取证场景常见：文件已删除；“在文件页定位”仍可打开它原来所在的目录。
+                    QMessageBox::information(
+                        pageGuard.data(),
+                        L("查看文件属性"),
+                        L("路径已不存在，无法查看属性"));
+                    return;
+                }
+                ks::ui::RequestOpenFileDetailByPath(path);
+            }, Qt::QueuedConnection);
+        });
     }
 
     // showPathMenu：
@@ -432,16 +449,10 @@ private:
             locateAction->setToolTip(L("此行没有可定位的文件路径"));
             detailAction->setToolTip(L("此行没有可定位的文件路径"));
         }
-        else if (!target.exists)
-        {
-            // 取证场景常见：文件已删除，文件页仍可打开它原来所在的目录。
-            locateAction->setToolTip(L("路径已不存在，将打开上级目录"));
-            detailAction->setEnabled(false);
-            detailAction->setToolTip(L("路径已不存在，无法查看属性"));
-        }
         else
         {
-            locateAction->setToolTip(L("在 KSword 文件页打开所在目录并选中它"));
+            // 弹菜单时不检查路径是否存在；文件已删除时定位只打开所在目录，查看属性会在点击后提示。
+            locateAction->setToolTip(L("在 KSword 文件页打开所在目录并选中文件；文件已删除时只打开目录"));
             detailAction->setToolTip(L("在 KSword 属性窗口中查看详细信息"));
         }
 
@@ -458,7 +469,7 @@ private:
         }
         else if (selectedAction == detailAction)
         {
-            ks::ui::RequestOpenFileDetailByPath(target.path);
+            openPathDetailAfterCheck(target.path);
         }
     }
 
