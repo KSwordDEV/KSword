@@ -97,7 +97,10 @@ namespace ks::ui
         // 三种能力分别判定，已有专用复制行不会同时吞掉缺失的单元格复制或导出。
         const bool needsCell = !hasBusinessAction(menu, TableContextActionRole::CopyCell);
         const bool needsRows = !hasBusinessAction(menu, TableContextActionRole::CopyRows);
-        const bool needsExport = !hasBusinessAction(menu, TableContextActionRole::ExportRows);
+        // needsExport：只有调用方给了导出回调、且业务菜单没有自己的导出项时才补共享导出；
+        // 表格声明 ksword_table_export_disabled 时调用方传空回调，这里就不再出现导出项（避免文件对话框写注册表）。
+        const bool needsExport = static_cast<bool>(exportRows)
+            && !hasBusinessAction(menu, TableContextActionRole::ExportRows);
         if (!needsCell && !needsRows && !needsExport)
         {
             return;

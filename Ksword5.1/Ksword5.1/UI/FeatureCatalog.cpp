@@ -137,6 +137,7 @@ namespace ks::ui
             {FeatureGroup::Tools, "", "ksMenuFeatureTourAction", "新手引导", "重新查看主要入口的简短介绍", "教程|tour", kNone},
             {FeatureGroup::Tools, "", "ksMenuShortcutManagerAction", "快捷键管理", "查看和修改 KSword 的快捷键", "", kNone},
             {FeatureGroup::Tools, "", "ksMenuBackgroundTasksAction", "后台任务", "查看在后台运行的任务，可暂停或停止", "", kNone},
+            {FeatureGroup::Tools, "", "ksMenuPersistenceManagerAction", "持久化内容管理", "查看 KSword 写在本机的内容，可删除或退出时删除", "清理|残留|痕迹|cleanup|leftover", kNone},
             {FeatureGroup::Tools, "", "ksMenuRescueAction", "救援模式", "在独立桌面启动管理员实例，界面卡住时使用", "SOS", kNone},
             {FeatureGroup::Tools, "", "ksMenuSecureDeskAction", "KSword 安全桌面", "从系统安全桌面打开 KSword", "", kNone},
             {FeatureGroup::Tools, "", "ksMenuTaskbarAction", "Taskbar", "Taskbar 介绍、形态选择与启动", "任务栏|顶部状态条", kNone},

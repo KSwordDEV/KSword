@@ -76,3 +76,70 @@ bool ks::ui::confirmDestructiveAction(
     }
     return confirmed;
 }
+
+// confirmDestructiveAction（无记忆版）作用：显示统一样式的确认框；不创建“不再弹出”复选框，不构造 QSettings。
+// 调用方式：if (!ks::ui::confirmDestructiveAction(this, request)) return;
+// 传入：parent 为父窗口；request 为已翻译的标题、结论、按钮文字、目标、风险与可选完整清单。
+// 传出：点确认按钮返回 true；取消、Esc、关窗返回 false。
+bool ks::ui::confirmDestructiveAction(
+    QWidget* const parent,
+    const DestructiveConfirmRequest& request)
+{
+    // dialog：确认框本体，外观由全局主题器统一套用。
+    QMessageBox dialog(parent);
+    dialog.setIcon(QMessageBox::Warning);
+
+    // trimmedActionTitle：确认按钮与默认结论共用的动作文字。
+    const QString trimmedActionTitle = request.actionTitle.trimmed();
+
+    // 标题与结论：调用方没给时沿用旧确认框的写法。
+    dialog.setWindowTitle(request.windowTitle.trimmed().isEmpty()
+        ? ks::i18n::sourceText(QStringLiteral("确认高风险操作"))
+        : request.windowTitle);
+    dialog.setText(request.headline.trimmed().isEmpty()
+        ? ks::i18n::sourceText(QStringLiteral("即将执行“%1”。")).arg(trimmedActionTitle)
+        : request.headline);
+
+    // informativeText：目标在前、风险在后，中间空一行；任一段为空时只放另一段。
+    QString informativeText;
+    if (!request.targetDescription.trimmed().isEmpty())
+    {
+        informativeText = request.targetDescription;
+    }
+    if (!request.riskDescription.trimmed().isEmpty())
+    {
+        if (!informativeText.isEmpty())
+        {
+            informativeText += QStringLiteral("\n\n");
+        }
+        informativeText += request.riskDescription;
+    }
+    if (!informativeText.isEmpty())
+    {
+        dialog.setInformativeText(informativeText);
+    }
+
+    // 完整清单放进“显示详细信息”，正文只列前几项。
+    if (!request.detailedText.trimmed().isEmpty())
+    {
+        dialog.setDetailedText(request.detailedText);
+    }
+
+    // confirmButton：执行动作的按钮，写动作本身；cancelButton：放弃本次操作。
+    // 默认按钮和 Esc 都落在“取消”上，误按回车不会执行不可逆动作。
+    const QString confirmButtonText = trimmedActionTitle.isEmpty()
+        ? ks::i18n::sourceText(QStringLiteral("继续"))
+        : trimmedActionTitle;
+    QPushButton* const confirmButton = dialog.addButton(
+        confirmButtonText,
+        QMessageBox::AcceptRole);
+    QPushButton* const cancelButton = dialog.addButton(
+        ks::i18n::sourceText(QStringLiteral("取消")),
+        QMessageBox::RejectRole);
+    dialog.setDefaultButton(cancelButton);
+    dialog.setEscapeButton(cancelButton);
+
+    // 只有点了确认按钮才算确认。
+    dialog.exec();
+    return dialog.clickedButton() == confirmButton;
+}

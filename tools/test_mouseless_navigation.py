@@ -1,6 +1,7 @@
 """Compile/run production gesture and focus-cycle logic without creating any GUI.
 
-Also compile the actual Qt navigation translation unit, without linking or running it.
+Also compile the actual Qt navigation translation units (navigation and tutorial),
+without linking or running them.
 """
 from pathlib import Path
 import subprocess
@@ -23,6 +24,9 @@ def main():
         f'cl {common} /W4 /WX "{ROOT / "tools/mouseless_navigation_state_tests.cpp"}" /Fe:state-tests.exe /Fo:state-tests.obj\n'
         'if errorlevel 1 exit /b 1\nstate-tests.exe\nif errorlevel 1 exit /b 1\n'
         f'cl {common} /c {includes} /I"{APP / "include/ads"}" "{APP / "UI/MouselessNavigation.cpp"}" /Fo:navigation.obj\n'
+        'if errorlevel 1 exit /b 1\n'
+        # 教程面板成员函数拆在独立翻译单元，同样只编译不链接。
+        f'cl {common} /c {includes} /I"{APP / "include/ads"}" "{APP / "UI/MouselessNavigationTutorial.cpp"}" /Fo:tutorial.obj\n'
         'exit /b %errorlevel%\n', encoding='utf-8')
     result = subprocess.run(['cmd', '/d', '/c', str(script)], cwd=work,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)

@@ -1706,6 +1706,11 @@ int main(int argc, char* argv[])
     }
 
     startupTraceRaw("before QApplication construction");
+    // exitDeletionGuard 用途：执行持久化内容管理器登记的“退出时删除”。
+    // 它先于 app（本行下方）和 window（MainWindow 构造处）构造，所以最后析构：
+    // 此时 closeEvent 的布局/侧栏/日志窗口保存与 exec() 之后的启动追踪日志都已写完。
+    // 救援实例借用主实例的布局和驱动，不执行退出时删除（rescueSession 在 main 开头已完成初始化）。
+    ks::persist::ExitDeletionGuard exitDeletionGuard(!rescueSession.active());
     KswordApplication app(argc, argv);
     // 组织名/应用名必须在任何 QSettings 之前设置：默认构造的 QSettings 会取这两个值定位
     // HKCU\Software\<组织>\<应用>。组织名为空时 Qt 的 Windows 注册表后端直接置 AccessError，

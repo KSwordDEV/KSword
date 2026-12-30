@@ -14,4 +14,9 @@ namespace ks::ui
     bool AreUiAnimationsEnabled();
     QEvent::Type UiAnimationsChangedEventType();
     void ObserveUiAnimations(QObject* observer);
+
+    // ShouldAnimateUiTransitions 作用：此刻是否应播放界面过渡动画。
+    // 返回：系统客户区动画未关闭（查询失败按开启处理）且设置页“界面动画”开启时为 true。
+    // 调用方式：过渡开始前调用一次；为 false 时直接落定终态。
+    bool ShouldAnimateUiTransitions();
 }

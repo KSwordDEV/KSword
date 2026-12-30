@@ -69,4 +69,8 @@ namespace ks::ui
 
     // 子栏快照动画读取当前栏真实底色；空栏回退普通导航底，不使用页面数据。
     QColor PageTabRailColor(const QTabBar* bar);
+
+    // PageFrameRailColor 作用：页面外框（外框角片同一组参数）的色带颜色，供主窗口左侧功能目录色带取色。
+    // 入参 widget：所在控件（判断所属顶层的主工作区层级与透明模式）；返回：普通模式 content，透明/背景图模式 SurfaceAlt×α。
+    QColor PageFrameRailColor(const QWidget* widget);
 }

@@ -990,6 +990,14 @@ namespace ks::ui
             bar && bar->property("ksword_joined_result_tabs").toBool(), ks::ui::UsesTransparentMainSurface(bar)).rail;
     }
 
+    QColor PageFrameRailColor(const QWidget* widget)
+    {
+        // 与外框角片 PageContentCorner::paintEvent 完全相同的参数：父栏、非连体，层级与透明模式取自所属顶层。
+        // 左侧功能目录色带经此取色，任何背景模式下都与左上/左下角片同色同 alpha。
+        return tabColors(UsesMainSurfaceHierarchy(widget), false, false,
+            ks::ui::UsesTransparentMainSurface(widget)).rail;
+    }
+
     QColor PageTabIconContrastColor(const QColor& preferred)
     {
         const PageTabColors main = tabColors(true, false); // 主窗口父导航的实际三个底面。

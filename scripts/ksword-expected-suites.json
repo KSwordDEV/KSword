@@ -57,6 +57,7 @@
     { "name": "MEMWB io bytestore",     "minAssertions": 33 },
     { "name": "MEMWB kernel mutation",  "minAssertions": 35 },
     { "name": "MEMWB patch store",      "minAssertions": 22 },
-    { "name": "ENV launch guard",       "minAssertions": 41 }
+    { "name": "ENV launch guard",       "minAssertions": 41 },
+    { "name": "PERSIST catalog",        "minAssertions": 53 }
   ]
 }

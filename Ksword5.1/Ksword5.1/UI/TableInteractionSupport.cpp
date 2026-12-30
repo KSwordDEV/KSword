@@ -2535,6 +2535,22 @@ namespace
         const QModelIndex& clickedIndex)
     {
         const QPointer<QTableView> guardedTable(tableView); // 保护菜单打开期间的来源表。
+        // exportDisabled：表格声明 ksword_table_export_disabled 时不提供共享导出
+        // （例如持久化内容管理器，避免文件对话框写注册表）；属性默认不存在，其余表格行为不变。
+        const bool exportDisabled = tableView != nullptr
+            && tableView->property("ksword_table_export_disabled").toBool();
+        // exportRows：共享导出回调；关闭导出时保持为空，共享菜单据此不追加导出项。
+        std::function<void()> exportRows;
+        if (!exportDisabled)
+        {
+            exportRows = [guardedTable]()
+            {
+                if (!guardedTable.isNull())
+                {
+                    exportSelectedRowsToTsv(guardedTable.data());
+                }
+            };
+        }
         ks::ui::PopulateTableContextMenu(
             menu,
             tableView,
@@ -2549,13 +2565,7 @@ namespace
                     copySelectedRowsToClipboard(guardedTable.data());
                 }
             },
-            [guardedTable]()
-            {
-                if (!guardedTable.isNull())
-                {
-                    exportSelectedRowsToTsv(guardedTable.data());
-                }
-            });
+            std::move(exportRows));
     }
 
     // showStandardTableContextMenu 作用：显示无业务右键表格使用的单元格/行复制和导出菜单。

@@ -59,6 +59,9 @@ namespace ks::ui
         QString pathText;     // pathText：形如“内核 › I/O管理 › SSDT”的完整路径。
         bool enabled = true;  // enabled：页面当前可见且可用。
         bool current = false; // current：所属 Dock 是当前页签，且该页是 Dock 内的当前页。
+        QString parentId;     // parentId：页面目录里的父页 id；顶层页与 Dock 根为空。
+        int depth = 0;        // depth：路径深度，Dock 根为 0，顶层页为 1。
+        QString title;        // title：叶子标题（已去助记符），供“全部页面”树显示；Dock 根为 Dock 标题。
     };
 
     // FeatureCatalogEntries 作用：返回全部精选条目。

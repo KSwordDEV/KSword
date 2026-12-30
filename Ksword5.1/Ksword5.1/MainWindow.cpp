@@ -8530,6 +8530,21 @@ void MainWindow::initMenus()
         m_taskManagerWindow->raise();
         m_taskManagerWindow->activateWindow();
     });
+    // 持久化内容管理：列出 KSword 自己写在本机的文件、注册表、证书等内容，可删除或登记退出时删除。
+    // 放在“后台任务”正下方；与后台任务窗口相互独立（管理对象不同，能否撤销也不同）。
+    QAction* const persistenceAction = m_toolsMenu->addAction(ks::i18n::sourceText(QStringLiteral("持久化内容管理")));
+    // 图标：扫帚，表示清理；资源别名在 Ksword5.qrc 登记。
+    persistenceAction->setIcon(QIcon(QStringLiteral(":/Icon/persist_manager.svg")));
+    persistenceAction->setIconVisibleInMenu(true);
+    // 悬停释义须在 bindAction 之前设置（bindAction 取它作说明）。
+    persistenceAction->setToolTip(ks::i18n::sourceText(QStringLiteral("查看 KSword 写在本机的文件和注册表，可删除")));
+    // 登记为可改绑的应用级动作；默认不绑定按键。
+    shortcuts.bindAction(QStringLiteral("app.persistence_manager"), QStringLiteral("打开持久化内容管理"),
+        QStringLiteral("application"), persistenceAction);
+    // 触发：创建或显示管理窗。
+    connect(persistenceAction, &QAction::triggered, this, [this]() {
+        showPersistenceManagerFromMenu();
+    });
 
     // ======== 窗口 ========
     m_windowMenuButton = new QToolButton(titleActionContainer);
@@ -8551,6 +8566,7 @@ void MainWindow::initMenus()
     secureDeskAction->setObjectName(QStringLiteral("ksMenuSecureDeskAction"));
     shortcutManagerAction->setObjectName(QStringLiteral("ksMenuShortcutManagerAction"));
     backgroundAction->setObjectName(QStringLiteral("ksMenuBackgroundTasksAction"));
+    persistenceAction->setObjectName(QStringLiteral("ksMenuPersistenceManagerAction"));
     taskbarAction->setObjectName(QStringLiteral("ksMenuTaskbarAction"));
     autostartAction->setObjectName(QStringLiteral("ksMenuAutostartAction"));
 
@@ -8606,6 +8622,12 @@ void MainWindow::initMenus()
     // 入口按钮的悬停提示由快捷键登记统一拥有：释义 + 当前绑定，改绑、清除或切换语言后自动同步。
     shortcuts.setShortcutHint(QStringLiteral("app.feature_catalog"), m_featureCatalogButton,
         QStringLiteral("按用途分组列出全部功能，选中即跳转"));
+    // 窄栏搜索按钮与 Ctrl+K 同一动作：提示同样由快捷键登记拥有，改绑、清除或切换语言后自动同步。
+    if (m_featureNavigator != nullptr && m_featureNavigator->searchEntryWidget() != nullptr)
+    {
+        shortcuts.setShortcutHint(QStringLiteral("app.feature_catalog"),
+            m_featureNavigator->searchEntryWidget(), QStringLiteral("筛选功能、页面或术语"));
+    }
 
     // ======== Taskbar ========
     // 标题栏常驻入口：与其它顶级项同一形态的文字按钮，点开介绍窗（示意图、形态、启动与开机自启）。
