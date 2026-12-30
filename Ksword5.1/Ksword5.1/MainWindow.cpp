@@ -12992,7 +12992,9 @@ void MainWindow::focusHandleDockByPids(const QString& pidListText)
     }
 }
 
-void MainWindow::focusProcessProtectByCallback()
+void MainWindow::focusProcessProtectByCallback(
+    const quint32 processId,
+    const QString& processName)
 {
     if (m_dockKernel != nullptr)
     {
@@ -13003,7 +13005,9 @@ void MainWindow::focusProcessProtectByCallback()
         return;
     }
 
-    m_kernelWidget->focusProcessProtectTab();
+    // 切到“驱动回调 -> 进程保护”并把进程页冻结的 PID 预填为草稿；
+    // KernelDock 不会自动添加规则或应用到驱动，聚焦输入框的动作延后到 Dock 置顶之后。
+    m_kernelWidget->focusProcessProtectTarget(processId, processName);
     withTemporaryNonTopMostForDockSwitch([this]()
         {
             m_dockKernel->raise();

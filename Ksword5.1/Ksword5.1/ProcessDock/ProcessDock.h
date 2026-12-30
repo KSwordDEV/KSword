@@ -160,8 +160,13 @@ public:
         std::uint64_t creationTime100ns);
 
 signals:
-    // requestFocusProcessProtectByCallback：进程页快捷入口请求主窗口打开统一回调保护页。
-    void requestFocusProcessProtectByCallback();
+    // requestFocusProcessProtectByCallback：
+    // - 作用：进程页右键“加入 R0 进程保护…”请求主窗口打开“驱动回调 -> 进程保护”页；
+    // - 调用方式：showBoundProcessContextMenu 在用户点选该项后 emit，MainWindow 转给 KernelDock；
+    // - 入参 processId：右键菜单弹出前冻结的目标 PID（非零）；
+    // - 入参 processName：同一时刻冻结的进程名，供保护页状态提示和规则名草稿使用，可为空；
+    // - 返回：无。保护页只预填草稿，不会自动添加规则或应用到驱动。
+    void requestFocusProcessProtectByCallback(quint32 processId, const QString& processName);
 
 protected:
     void changeEvent(QEvent* event) override;
@@ -930,6 +935,24 @@ private:
     void rebuildProcessActivityTableSnapshotRecords();
     QString buildProcessActivitySnapshotText(int sampleIndex) const;
     std::vector<std::string> currentProcessActivitySelectionKeys() const;
+    // resumeProcessActivityLiveTimeline 作用：
+    // - 退出时间轴历史快照，让进程表恢复跟随最新采样，并把隐藏时间轴移到最新样本；
+    // - 不改变周期刷新/暂停状态，也不重建表格，由调用方决定何时重建；
+    // - 调用方：工具栏 ▶、准星定位、returnProcessActivityToLive；无参数、无返回值。
+    void resumeProcessActivityLiveTimeline();
+    // returnProcessActivityToLive 作用：
+    // - 用户在状态行点“回到实时”或点击曲线最新样本时调用；
+    // - 复用 resumeProcessActivityLiveTimeline，再立即用实时缓存重建进程表；无参数、无返回值。
+    void returnProcessActivityToLive();
+    // restoreProcessTreeFromHeaderSort 作用：
+    // - 用户在状态行点“回到进程树”时调用；
+    // - 清除表头排序造成的列表状态、隐藏排序箭头并按父子关系重建进程表；无参数、无返回值。
+    void restoreProcessTreeFromHeaderSort();
+    // refreshProcessTableStateRows 作用：
+    // - 按真实状态显示/隐藏曲线下方“历史快照”“表头排序列表”两条状态行，并同步 ▶ 按钮悬停说明；
+    // - 状态未变化时不重复改写绑定；文字随语言切换重新生成；
+    // - 调用方：rebuildTable 末尾、resumeProcessActivityLiveTimeline、changeEvent(LanguageChange)。
+    void refreshProcessTableStateRows();
 
     // ======== 进程控制动作 ========
     // executeTerminateProcessAction 作用：
@@ -1330,15 +1353,22 @@ private:
     QPushButton* m_activityNetworkButton = nullptr; // 网络指标显示按钮。
     QPushButton* m_activityGpuButton = nullptr;     // GPU 指标显示按钮。
     QPushButton* m_activityProcessPickerButton = nullptr; // 准星拖拽按钮：按目标窗口 PID 过滤进程并打开进程详情。
-    QLabel* m_activitySnapshotLabel = nullptr;      // 时间轴悬停快照摘要。
+    QLabel* m_activitySnapshotLabel = nullptr;      // 曲线下方快照状态行的文字：说明进程表正在显示哪个时刻的历史快照。
+    QWidget* m_activitySnapshotStatusRow = nullptr; // 快照状态行容器（文字 + “回到实时”按钮），仅历史快照时显示。
+    QPushButton* m_activityResumeLiveButton = nullptr; // 状态行“回到实时”按钮：恢复进程表跟随最新数据。
+    QWidget* m_processFlatListStateRow = nullptr;   // 表头排序列表状态行容器，仅进程树因表头排序改为列表时显示。
+    QLabel* m_processFlatListStateLabel = nullptr;  // 表头排序列表状态行的文字。
+    QPushButton* m_processRestoreTreeButton = nullptr; // 状态行“回到进程树”按钮：取消表头排序并恢复进程树。
+    bool m_startButtonShowsReturnToLive = false;    // ▶ 按钮当前是否绑定“回到实时数据”说明，避免每次重建重复改写。
     bool m_activityRecordingEnabled = false;        // m_activityRecordingEnabled：由刷新状态派生，刷新即记录。
-    bool m_activityTimelinePinnedToLatest = true;   // 明确实时状态才跟随最新；图上点选最新样本也冻结。
+    bool m_activityTimelinePinnedToLatest = true;   // 明确实时状态才跟随最新；图上点选历史样本冻结，点选看得到的最新样本回到实时。
     bool m_activityTimelineSliderUpdating = false;  // 程序更新滑块时屏蔽用户态判定。
     bool m_activityTableSnapshotActive = false;     // 下方进程表是否保持独立的历史快照；不随折线采样队列淘汰。
     bool m_activityTableSnapshotProjectionValid = false; // 独立冻结记录是否对应当前样本版本。
     std::uint64_t m_activityTableSnapshotSequence = 0;
     std::uint64_t m_activityTableSnapshotRecordingTick = 0;
     int m_activityTableSnapshotIndex = -1;           // 下方进程表当前绑定的历史样本，-1 表示实时列表。
+    std::int64_t m_activityTableSnapshotUnixMilliseconds = 0; // 当前历史快照的采样时间（Unix 毫秒）；样本被淘汰出曲线后状态行仍显示原时刻。
     std::uint64_t m_activityNextSequence = 0;       // 记录样本序号。
     std::uint64_t m_activityRecordingStartTick100ns = 0; // 本次记录开始 steady tick。
     double m_activityTotalPhysicalMemoryMB = 0.0;    // 物理内存总量，用于把内存指标转换为百分比。
@@ -1375,7 +1405,7 @@ private:
     int m_friendlySortColumn = static_cast<int>(TableColumn::Name); // 友好视图内部排序列，默认按进程名 A-Z。
     Qt::SortOrder m_friendlySortOrder = Qt::AscendingOrder; // 友好视图内部排序方向，点击表头切换。
     bool m_friendlySortActive = false; // 是否已经点击表头排序；首次点击任意列固定使用升序。
-    bool m_flatListForcedByHeaderSort = false; // 树状视图点表头后进入普通扁平枚举，不改变友好视图复选框。
+    bool m_flatListForcedByHeaderSort = false; // 树状视图点表头后进入普通扁平枚举，不改变友好视图复选框；曲线下方状态行提示并可回到进程树。
     mutable std::vector<ks::process::ProcessRecord> m_friendlySyntheticRecords; // 友好视图合成标题/聚合行记录缓存。
 
     // ======== 线程页控件 ========

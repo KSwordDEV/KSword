@@ -132,8 +132,11 @@ public slots:
 
     // focusProcessProtectByCallback：
     // - 将“内核”Dock 置顶并切换到对象句柄回调的进程保护页；
-    // - 供进程页快捷入口调用，不复制回调规则编辑逻辑。
-    void focusProcessProtectByCallback();
+    // - 供进程页右键“加入 R0 进程保护…”调用，不复制回调规则编辑逻辑；
+    // - 入参 processId：进程页冻结的目标 PID，为 0 时只切页不预填；
+    // - 入参 processName：同一时刻冻结的进程名，可为空；
+    // - 返回：无。保护页只预填草稿，用户确认后才添加规则并应用到驱动。
+    void focusProcessProtectByCallback(quint32 processId, const QString& processName);
 
     // focusMemoryDockByPid 作用：
     // - 将“内存”Dock 置顶并附加目标进程，便于执行内存区域查看与转储。

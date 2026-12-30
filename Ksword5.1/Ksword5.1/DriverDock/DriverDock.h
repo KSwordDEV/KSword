@@ -446,11 +446,43 @@ private:
     // - 返回：无；两张表都没有选中行时在完整性页状态栏提示。
     void fillIntegrityTargetFromSelection();
 
+    // resolveDriverTargetFromSelection：
+    // - 作用：按最近一次选择的驱动服务或内核模块推导查询目标（驱动对象名、模块基址、状态栏显示名）；
+    // - 调用方式：完整性页与模块 Cross-View 页的“填入”按钮共用，只读界面选择与本地缓存；
+    // - 输入/输出 driverObjectNameOut：驱动对象名，可能为空（模块没有一致的驱动对象时）；
+    //   moduleBaseOut：模块基址，0 表示不填基址；targetLabelOut：状态栏显示名；三个指针都不能为 nullptr；
+    // - 返回：true 表示取到目标；两张表都取不到时返回 false，输出保持清空。
+    bool resolveDriverTargetFromSelection(
+        QString* driverObjectNameOut,
+        std::uint64_t* moduleBaseOut,
+        QString* targetLabelOut) const;
+
+    // fillModuleCrossViewTargetFromSelection：
+    // - 作用：模块 Cross-View 页“填入”按钮；把最近选中的驱动写入本页名称框和基址框，不发起查询；
+    // - 调用方式：m_moduleCrossViewFillFromSelectionButton 的 clicked 信号调用；
+    // - 返回：无；两张表都取不到目标时在本页状态栏提示。
+    void fillModuleCrossViewTargetFromSelection();
+
+    // prefillModuleCrossViewTargetFromIntegrity：
+    // - 作用：本页名称框和基址框都为空、而完整性页已经填写时，把完整性页的目标带过来，只填写不查询；
+    // - 调用方式：模块 Cross-View 页每次显示时调用；
+    // - 返回：无；本页已有任何输入时保持用户填写的内容。
+    void prefillModuleCrossViewTargetFromIntegrity();
+
+    // setModuleCrossViewStatus：
+    // - 作用：写模块 Cross-View 页状态栏，出问题时用错误色标出；
+    // - 调用方式：本页输入校验、填入目标、查询开始与查询结束时调用；
+    // - 输入 text：状态文字；problem：true 表示输入或查询出了问题；
+    // - 返回：无；颜色没有变化时不重写样式表。
+    void setModuleCrossViewStatus(const QString& text, bool problem);
+
     // refreshDriverIntegrityAsync：
     // - 异步调用 ArkDriverClient::queryDriverIntegrity / queryKernelCpuIntegrity；
     // - 参数 cpuOnly 为 true 时只请求 CPU/IDT/MSR 证据；
-    // - 返回：无，结果回填 m_driverIntegrityCache。
-    void refreshDriverIntegrityAsync(bool cpuOnly);
+    // - 参数 fromModuleCrossView 为 true 时读取模块 Cross-View 页自己的名称框和基址框，
+    //   输入问题写在该页状态栏；为 false 时读取完整性页输入框（原有行为）；
+    // - 返回：无，结果回填 m_driverIntegrityCache，两页共用同一份结果。
+    void refreshDriverIntegrityAsync(bool cpuOnly, bool fromModuleCrossView = false);
 
     // rebuildDriverIntegrityTable：
     // - 按当前缓存和风险过滤重绘完整性证据表；
@@ -896,9 +928,13 @@ private:
     QWidget* m_moduleCrossViewPage = nullptr;         // 模块 Cross-View 页容器。
     QVBoxLayout* m_moduleCrossViewLayout = nullptr;   // 模块 Cross-View 主布局。
     QHBoxLayout* m_moduleCrossViewToolLayout = nullptr; // 模块 Cross-View 工具栏布局。
+    QLineEdit* m_moduleCrossViewDriverNameEdit = nullptr; // 本页要对比的 \Driver\Name 输入框。
+    QLineEdit* m_moduleCrossViewModuleBaseEdit = nullptr; // 本页要对比的模块基址输入框（十六进制）。
+    QPushButton* m_moduleCrossViewFillFromSelectionButton = nullptr; // 从驱动列表选中项填入本页目标。
     QPushButton* m_moduleCrossViewRefreshButton = nullptr; // 刷新按钮。
     QLabel* m_moduleCrossViewStatusLabel = nullptr;    // 状态标签。
     QTableWidget* m_moduleCrossViewTable = nullptr;    // 模块 Cross-View 表。
+    bool m_moduleCrossViewStatusHoldsProblem = false;  // 状态栏正在显示输入或查询问题；选中表格行时不覆盖。
 
     // ========================= 页签5：驱动完整性 =========================
     QWidget* m_integrityPage = nullptr;               // 驱动完整性页容器。
@@ -916,6 +952,7 @@ private:
     ks::ui::StructuredFieldView* m_integrityDetailEdit = nullptr; // 完整性详情编辑器，只读展示原始 R0 明细。
     bool m_integrityQuerying = false;                 // 完整性查询中标记。
     std::uint64_t m_integrityQueryTicket = 0;         // 完整性查询序号。
+    QString m_driverIntegrityResultTarget;            // 当前完整性结果对应的目标（名称/基址）；没有目标或查询失败时为空。
     DriverSelectionSource m_lastDriverSelectionSource = DriverSelectionSource::None; // 最近一次用户选择驱动的表格。
 
     // ========================= 页签6：已卸载驱动 =========================

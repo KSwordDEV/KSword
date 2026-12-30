@@ -32,6 +32,7 @@
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/ThemeBinding.h"
+#include "../UI/ThemeStatusRole.h"
 #include "../UI/ThemeAccentIcon.h"
 #include "../UI/X64DbgNavigation.h"
 
@@ -1813,8 +1814,9 @@ protected:
     }
 
     // mousePressEvent：
-    // - 单击图表时将时间轴固定到对应历史样本；
-    // - 最右侧样本也属于明确快照选择；实时跟随由原播放/清空等入口恢复。
+    // - 单击图表上的历史样本时，将下方进程表固定到该时刻的快照；
+    // - 单击最新样本等同于回到实时：实时窗口里最新样本会晚一个采样周期才出现，
+    //   所以“当前看得到的最右点”也按最新处理；冻结的快照窗口只认真正的最新样本。
     void mousePressEvent(QMouseEvent* eventPointer) override
     {
         if (eventPointer == nullptr ||
@@ -1830,10 +1832,21 @@ protected:
         const int sampleIndex = chartRect().contains(position) ? sampleIndexAtX(position.x()) : -1;
         if (sampleIndex >= 0)
         {
-            // 图表本身现在就是唯一时间轴：
-            // - 左键点击提交历史时刻；
-            // - 提交会同步更新下方进程表到对应快照。
-            m_ownerDock->commitProcessActivityTimelineIndex(sampleIndex);
+            // newestSampleIndex：历史队列中真正最新的样本下标。
+            const int newestSampleIndex = static_cast<int>(m_ownerDock->m_activitySamples.size()) - 1;
+            // clickedNewest：本次点击是否落在最新样本上（含实时窗口里看得到的最右点）。
+            const bool clickedNewest = sampleIndex >= newestSampleIndex
+                || (!hasFrozenTimelineWindow() && sampleIndex == newestVisibleSampleIndex());
+            if (clickedNewest)
+            {
+                // 点最新样本：退出快照并立即用实时数据重建进程表。
+                m_ownerDock->returnProcessActivityToLive();
+            }
+            else
+            {
+                // 图表本身就是唯一时间轴：左键提交历史时刻，进程表同步切到对应快照。
+                m_ownerDock->commitProcessActivityTimelineIndex(sampleIndex);
+            }
             eventPointer->accept();
             return;
         }
@@ -2358,6 +2371,39 @@ private:
             }
         }
         return static_cast<int>(std::distance(samples.begin(), nearest));
+    }
+
+    // newestVisibleSampleIndex：
+    // - 返回当前可见时间窗口内时间最晚的样本下标，窗口内没有样本时返回 -1；
+    // - 与 sampleIndexAtX 使用同一窗口边界，供“点最右点回到实时”判断；
+    // - 无参数，只读宿主样本与当前窗口，不修改任何状态。
+    int newestVisibleSampleIndex() const
+    {
+        if (m_ownerDock == nullptr || m_ownerDock->m_activitySamples.empty())
+        {
+            return -1;
+        }
+        // endTime/startTime：当前可见窗口的右端与左端（毫秒，相对记录开始）。
+        const double endTime = windowEndMs();
+        const double startTime = endTime - windowDurationMs();
+        const auto& samples = m_ownerDock->m_activitySamples;
+        // afterEnd：第一个晚于窗口右端的样本；它前一个就是看得到的最晚样本。
+        const auto afterEnd = std::upper_bound(samples.begin(), samples.end(), endTime,
+            [](double value, const ProcessDock::ProcessActivitySample& sample)
+            {
+                return value < static_cast<double>(sample.elapsedMs);
+            });
+        if (afterEnd == samples.begin())
+        {
+            return -1;
+        }
+        const auto newestVisible = std::prev(afterEnd);
+        // 最晚样本早于窗口左端时，窗口内实际没有可见样本。
+        if (static_cast<double>(newestVisible->elapsedMs) < startTime)
+        {
+            return -1;
+        }
+        return static_cast<int>(std::distance(samples.begin(), newestVisible));
     }
 
     // sampleIndexToX：
@@ -5379,7 +5425,8 @@ void ProcessDock::initializeTopControls()
     // - 勾选为友好视图，取消勾选为参照 KswordARKLight 父子关系构建的树状视图。
     m_friendlyViewCheck = new QCheckBox(QStringLiteral("友好视图"), this);
     m_friendlyViewCheck->setChecked(true);
-    m_friendlyViewCheck->setToolTip(QStringLiteral("勾选：按应用、后台进程和系统分组（默认）；取消勾选：按父子进程关系显示进程树。实时列表与历史快照使用同一显示方式；搜索时使用扁平结果。"));
+    // 悬停说明补充“进程树下点表头排序会改为列表”的入口与恢复方式，避免用户以为树状视图丢失。
+    m_friendlyViewCheck->setToolTip(QStringLiteral("勾选：按应用、后台进程和系统分组（默认）；取消勾选：按父子进程关系显示进程树。进程树下点表头排序会改为列表，点表格上方的“回到进程树”可恢复。实时列表与历史快照使用同一显示方式；搜索时使用扁平结果。"));
     languageManager.bindText(
         m_friendlyViewCheck,
         QStringLiteral("process.toolbar.friendly"),
@@ -5387,7 +5434,7 @@ void ProcessDock::initializeTopControls()
     languageManager.bindToolTip(
         m_friendlyViewCheck,
         QStringLiteral("process.tooltip.friendly"),
-        QStringLiteral("勾选：按应用、后台进程和系统分组（默认）；取消勾选：按父子进程关系显示进程树。实时列表与历史快照使用同一显示方式；搜索时使用扁平结果。"));
+        QStringLiteral("勾选：按应用、后台进程和系统分组（默认）；取消勾选：按父子进程关系显示进程树。进程树下点表头排序会改为列表，点表格上方的“回到进程树”可恢复。实时列表与历史快照使用同一显示方式；搜索时使用扁平结果。"));
 
     // 视图模式下拉框：默认监视视图。
     // 项由 rebuildViewModeComboItems 统一生成：内置预设在前，用户自定义视图追加在后。
@@ -5789,27 +5836,91 @@ void ProcessDock::initializeProcessActivityPanel()
     m_activityTimelineSlider->setValue(0);
     m_activityTimelineSlider->setVisible(false);
 
-    // 快照说明曾经用于展示折线图当前采样点的长文本，但会挤占进程列表空间。
-    // 现在保留对象指针给旧逻辑判空使用，同时不加入布局、不显示文本。
-    m_activitySnapshotLabel = new QLabel(m_activityPanelWidget);
-    m_activitySnapshotLabel->setVisible(false);
-    m_activitySnapshotLabel->setWordWrap(false);
-    m_activitySnapshotLabel->setMinimumHeight(0);
-    m_activitySnapshotLabel->setMaximumHeight(0);
-    m_activitySnapshotLabel->setTextInteractionFlags(Qt::NoTextInteraction);
-    m_activitySnapshotLabel->setStyleSheet(QStringLiteral(
-        "QLabel {"
-        "  color:%1;"
-        "  background:transparent;"
-        "  background-color:transparent;"
-        "  border:1px solid %2;"
-        "  border-radius:3px;"
-        "  padding:4px;"
-        "}")
-        .arg(KswordTheme::TextSecondaryHex())
-        .arg(KswordTheme::BorderHex()));
+    // createTableStateRow：
+    // - 用途：在曲线下方创建一条“状态文字 + 恢复按钮”的状态行，默认隐藏；
+    // - 传入：labelOut/buttonOut 接收新建的文字与按钮，iconPath 为按钮图标，buttonTone 为按钮语义色；
+    // - 返回：状态行容器；按钮文字与悬停说明由调用方用词条绑定，显示时机由 refreshProcessTableStateRows 决定。
+    const auto createTableStateRow =
+        [this](
+            QLabel*& labelOut,
+            QPushButton*& buttonOut,
+            const char* const iconPath,
+            const ks::ui::FlatButtonTone buttonTone) -> QWidget*
+        {
+            // row/rowLayout：状态行容器与水平布局，外边距交给活动面板统一提供。
+            QWidget* const row = new QWidget(m_activityPanelWidget);
+            QHBoxLayout* const rowLayout = new QHBoxLayout(row);
+            rowLayout->setContentsMargins(0, 0, 0, 0);
 
+            // labelOut：状态文字。语义状态色由全局样式块下发，控件不另写颜色样式；
+            // 自动换行保证窄窗时换行显示，不把面板撑宽。
+            labelOut = new QLabel(row);
+            labelOut->setWordWrap(true);
+            labelOut->setMinimumWidth(0);
+            labelOut->setTextInteractionFlags(Qt::NoTextInteraction);
+            labelOut->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            labelOut->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+            ks::ui::ApplyStatusRole(labelOut, ks::ui::StatusRole::Info);
+
+            // buttonOut：恢复按钮，图标与文字同时显示，主题沿用共享实底按钮。
+            buttonOut = new QPushButton(QIcon(QString::fromLatin1(iconPath)), QString(), row);
+            ks::ui::ApplyFlatButtonTheme(buttonOut, buttonTone, ks::ui::FlatButtonAppearance::Solid);
+
+            // 文字占剩余宽度、按钮靠右；同排单行控件按工具行统一高度对齐。
+            rowLayout->addWidget(labelOut, 1);
+            rowLayout->addWidget(buttonOut, 0);
+            ks::ui::NormalizeToolbarRow(rowLayout);
+            row->setVisible(false);
+            return row;
+        };
+
+    // 历史快照状态行：
+    // - 点曲线上的历史时刻后，进程表停在该时刻；这里用一行文字说明正在看哪个时刻；
+    // - 右侧“回到实时”是本行的主动作，使用强调色，点击后恢复跟随最新数据。
+    m_activitySnapshotStatusRow = createTableStateRow(
+        m_activitySnapshotLabel,
+        m_activityResumeLiveButton,
+        IconStart,
+        ks::ui::FlatButtonTone::Accent);
+    // 快照期间曲线窗口停在点选时的位置（最新样本在窗口右侧之外），悬停说明不承诺“点最右端回到实时”。
+    languageManager.bindToolTip(
+        m_activitySnapshotLabel,
+        QStringLiteral("process.activity.snapshot.status_tip"),
+        QStringLiteral("后台仍在采样，曲线停在点选时的位置。点曲线其它位置可切换时刻。"));
+    languageManager.bindText(
+        m_activityResumeLiveButton,
+        QStringLiteral("process.activity.snapshot.resume_live"),
+        QStringLiteral("回到实时"));
+    languageManager.bindToolTip(
+        m_activityResumeLiveButton,
+        QStringLiteral("process.activity.snapshot.resume_live_tip"),
+        QStringLiteral("进程表恢复显示最新数据，并继续跟随刷新。"));
+
+    // 表头排序列表状态行：
+    // - 进程树下点表头排序会改为列表显示，友好视图复选框保持不变；
+    // - 这里说明当前是列表，并提供“回到进程树”一键恢复。
+    m_processFlatListStateRow = createTableStateRow(
+        m_processFlatListStateLabel,
+        m_processRestoreTreeButton,
+        ":/Icon/process_tree.svg",
+        ks::ui::FlatButtonTone::Neutral);
+    languageManager.bindText(
+        m_processFlatListStateLabel,
+        QStringLiteral("process.view.flat_by_header_sort"),
+        QStringLiteral("点表头排序后，进程树已改为列表显示。"));
+    languageManager.bindText(
+        m_processRestoreTreeButton,
+        QStringLiteral("process.view.restore_tree"),
+        QStringLiteral("回到进程树"));
+    languageManager.bindToolTip(
+        m_processRestoreTreeButton,
+        QStringLiteral("process.view.restore_tree_tip"),
+        QStringLiteral("取消表头排序，恢复按父子关系显示的进程树。"));
+
+    // 曲线在上，两条状态行紧贴曲线下方，正好位于进程表上方。
     panelLayout->addWidget(m_activityChartWidget);
+    panelLayout->addWidget(m_activitySnapshotStatusRow);
+    panelLayout->addWidget(m_processFlatListStateRow);
     m_processPageLayout->addWidget(m_activityPanelWidget, 0);
 }
 
@@ -5858,18 +5969,8 @@ void ProcessDock::handleProcessWindowPicked(quintptr hwndValue)
     }
 
     // 切回实时表格：用户拖窗口定位的是当前系统进程，历史快照表格不应继续覆盖实时列表。
-    m_activityTimelinePinnedToLatest = true;
-    m_activityTableSnapshotActive = false;
-    m_activityTableSnapshotIndex = -1;
-    m_activityTableSnapshotRecords.clear();
-    m_activityTableSnapshotProjectionValid = false;
-    if (m_activityTimelineSlider != nullptr && !m_activitySamples.empty())
-    {
-        const bool oldUpdating = m_activityTimelineSliderUpdating;
-        m_activityTimelineSliderUpdating = true;
-        m_activityTimelineSlider->setValue(static_cast<int>(m_activitySamples.size()) - 1);
-        m_activityTimelineSliderUpdating = oldUpdating;
-    }
+    // 与工具栏 ▶、状态行“回到实时”共用同一段恢复逻辑。
+    resumeProcessActivityLiveTimeline();
 
     // 设置进程列表筛选器为 PID：
     // - 直接写入顶部搜索框，复用现有过滤逻辑和 UI 可见状态；
@@ -6405,6 +6506,7 @@ void ProcessDock::initializeConnections()
     connect(m_friendlyViewCheck, &QCheckBox::toggled, this, [this](const bool checked) {
         // 只切换当前样本的显示方式，不丢弃已选的历史时刻。
         // 用户手动切换复选框后退出表头触发的普通扁平模式，并重置友好视图排序会话。
+        // “回到进程树”状态行随后由 rebuildTable 末尾的 refreshProcessTableStateRows 同步隐藏。
         m_flatListForcedByHeaderSort = false;
         m_friendlySortActive = false;
         kLogEvent logEvent;
@@ -6458,11 +6560,10 @@ void ProcessDock::initializeConnections()
             m_activityRecordingStartTick100ns = steadyNow100ns();
             m_activityNextSequence = 0;
         }
-        m_activityTimelinePinnedToLatest = true;
-        m_activityTableSnapshotActive = false;
-        m_activityTableSnapshotIndex = -1;
-        m_activityTableSnapshotRecords.clear();
-        m_activityTableSnapshotProjectionValid = false;
+        // 回到实时：与准星定位、状态行“回到实时”共用同一段恢复逻辑。
+        // wasSnapshotActive：点击前进程表是否停在历史快照；是则立即用实时缓存重建，不等下一轮刷新。
+        const bool wasSnapshotActive = isProcessActivityTableSnapshotActive();
+        resumeProcessActivityLiveTimeline();
         if (m_refreshTimer != nullptr)
         {
             if (isProcessActivityRefreshAllowedNow())
@@ -6473,6 +6574,10 @@ void ProcessDock::initializeConnections()
             {
                 m_refreshTimer->stop();
             }
+        }
+        if (wasSnapshotActive)
+        {
+            rebuildTable();
         }
         requestAsyncRefresh(true);
     });
@@ -6524,23 +6629,24 @@ void ProcessDock::initializeConnections()
     connect(m_activityClearButton, &QPushButton::clicked, this, [this]() {
         retireProcessActivityHistory();
         if (m_activityChartWidget != nullptr) m_activityChartWidget->notifyHistoryReset();
-        m_activityTableSnapshotActive = false;
-        m_activityTableSnapshotIndex = -1;
-        m_activityTableSnapshotRecords.clear();
-        m_activityTableSnapshotProjectionValid = false;
+        // 清空后历史快照已无来源：复用同一段恢复逻辑回到实时，并隐藏快照状态行。
+        resumeProcessActivityLiveTimeline();
         m_activityNextSequence = 0;
         m_activityRecordingStartTick100ns = steadyNow100ns();
-        m_activityTimelinePinnedToLatest = true;
         refreshProcessActivityTimeline();
         refreshProcessActivityChart();
         rebuildTable();
         updateProcessActivityStatusLabel();
-        if (m_activitySnapshotLabel != nullptr)
-        {
-            m_activitySnapshotLabel->setText(processContextText(
-                "process.activity.snapshot.empty",
-                QStringLiteral("时间轴快照：暂无样本")));
-        }
+    });
+
+    // 状态行“回到实时”：退出历史快照，立即用实时数据重建进程表。
+    connect(m_activityResumeLiveButton, &QPushButton::clicked, this, [this]() {
+        returnProcessActivityToLive();
+    });
+
+    // 状态行“回到进程树”：取消表头排序造成的列表状态，恢复父子关系显示。
+    connect(m_processRestoreTreeButton, &QPushButton::clicked, this, [this]() {
+        restoreProcessTreeFromHeaderSort();
     });
 
     // 指标按钮：切换后只重绘图表，不改变样本缓存。
@@ -6633,6 +6739,7 @@ void ProcessDock::initializeConnections()
 
         // 树状行的父子顺序不能直接交给普通列排序。首次点击固定升序，
         // 保持复选框未勾选，仅切换内部投影为没有父子关系的普通进程枚举。
+        // 重建末尾会显示“进程树已改为列表”状态行，用户可点“回到进程树”恢复。
         const bool treeModeWasEnabled = isTreeModeEnabled();
         if (treeModeWasEnabled)
         {
@@ -9186,6 +9293,9 @@ void ProcessDock::rebuildTable()
     // 每次重建后同步判定计数、页底摘要与选中说明条（周期刷新不登记任务卡片）。
     refreshProcessVerdictSummary(static_cast<int>(displayRows.size()));
     refreshProcessActionFooter();
+    // 同步曲线下方的“历史快照”“表头排序列表”状态行：友好视图、搜索、判定筛选、
+    // 表头点击和快照切换都会走到这里，状态无变化时不改动控件。
+    refreshProcessTableStateRows();
 
     // 重建完成后输出一条细粒度日志，便于分析 UI 刷新开销与排序状态。
     kLogEvent logEvent;
@@ -9865,18 +9975,15 @@ void ProcessDock::updateProcessActivityStatusLabel()
 
 void ProcessDock::previewProcessActivitySnapshotForIndex(const int sampleIndex)
 {
+    // 预览只移动曲线焦点线；悬停时的完整数值由曲线 tooltip 显示。
+    // m_activitySnapshotLabel 现在是“正在查看哪个时刻”的状态行文字，只由 refreshProcessTableStateRows 写入，
+    // 这里不能用悬停位置改写它，否则状态行会跟着鼠标变成别的时刻。
     if (m_activitySamples.empty())
     {
         m_activityTableSnapshotActive = false;
         m_activityTableSnapshotIndex = -1;
         m_activityTableSnapshotRecords.clear();
         m_activityTableSnapshotProjectionValid = false;
-        if (m_activitySnapshotLabel != nullptr && m_activitySnapshotLabel->isVisible())
-        {
-            m_activitySnapshotLabel->setText(processContextText(
-                "process.activity.snapshot.empty",
-                QStringLiteral("时间轴快照：暂无样本")));
-        }
         if (m_activityChartWidget != nullptr)
         {
             m_activityChartWidget->setFocusedSampleIndex(-1);
@@ -9888,10 +9995,6 @@ void ProcessDock::previewProcessActivitySnapshotForIndex(const int sampleIndex)
     if (m_activityChartWidget != nullptr)
     {
         m_activityChartWidget->setFocusedSampleIndex(safeIndex);
-    }
-    if (m_activitySnapshotLabel != nullptr && m_activitySnapshotLabel->isVisible())
-    {
-        m_activitySnapshotLabel->setText(buildProcessActivitySnapshotText(safeIndex));
     }
 }
 
@@ -9927,6 +10030,10 @@ void ProcessDock::commitProcessActivityTimelineIndex(const int sampleIndex, cons
     m_activityTimelinePinnedToLatest = followLatest;
     m_activityTableSnapshotActive = !followLatest;
     m_activityTableSnapshotIndex = followLatest ? -1 : safeIndex;
+    // 冻结本次快照的采样时间：样本之后被“留存最近 N 次”淘汰出曲线时，状态行仍显示原时刻。
+    m_activityTableSnapshotUnixMilliseconds = followLatest
+        ? 0
+        : m_activitySamples[static_cast<std::size_t>(safeIndex)].unixMilliseconds;
     if (followLatest)
     {
         m_activityTableSnapshotRecords.clear();
@@ -9944,6 +10051,136 @@ void ProcessDock::commitProcessActivityTimelineIndex(const int sampleIndex, cons
     rebuildProcessActivityTableSnapshotRecords();
     rebuildTable();
     updateProcessActivityStatusLabel();
+}
+
+void ProcessDock::resumeProcessActivityLiveTimeline()
+{
+    // 退出历史快照：进程表重新跟随最新采样，独立冻结的快照记录一并释放。
+    // 这里只改状态，不改变周期刷新/暂停，也不重建表格，由调用方决定何时重建。
+    m_activityTimelinePinnedToLatest = true;
+    m_activityTableSnapshotActive = false;
+    m_activityTableSnapshotIndex = -1;
+    m_activityTableSnapshotUnixMilliseconds = 0;
+    m_activityTableSnapshotRecords.clear();
+    m_activityTableSnapshotProjectionValid = false;
+
+    // 隐藏时间轴同步到最新样本；程序更新期间屏蔽用户态判定。
+    if (m_activityTimelineSlider != nullptr && !m_activitySamples.empty())
+    {
+        const bool oldUpdating = m_activityTimelineSliderUpdating;
+        m_activityTimelineSliderUpdating = true;
+        m_activityTimelineSlider->setValue(static_cast<int>(m_activitySamples.size()) - 1);
+        m_activityTimelineSliderUpdating = oldUpdating;
+    }
+
+    // 立即隐藏快照状态行并恢复 ▶ 按钮原说明，不等下一次表格重建。
+    refreshProcessTableStateRows();
+}
+
+void ProcessDock::returnProcessActivityToLive()
+{
+    // 已经在实时状态（例如实时状态下点最新样本）时不重复重建表格，也不写日志。
+    if (!isProcessActivityTableSnapshotActive() && m_activityTimelinePinnedToLatest)
+    {
+        refreshProcessTableStateRows();
+        return;
+    }
+
+    // 一次“回到实时”操作只使用这一个事件 GUID。
+    kLogEvent logEvent;
+    info << logEvent << "[ProcessDock] 用户选择回到实时，进程表恢复显示最新数据。" << eol;
+
+    // 复用与 ▶、准星定位相同的恢复逻辑，再用实时缓存立即重建，用户点击后马上看到最新列表。
+    resumeProcessActivityLiveTimeline();
+    rebuildTable();
+    updateProcessActivityStatusLabel();
+}
+
+void ProcessDock::restoreProcessTreeFromHeaderSort()
+{
+    // 已不在表头排序列表状态（例如刚切换过友好视图）时只同步状态行。
+    if (!m_flatListForcedByHeaderSort)
+    {
+        refreshProcessTableStateRows();
+        return;
+    }
+
+    // 一次“回到进程树”操作只使用这一个事件 GUID。
+    kLogEvent logEvent;
+    info << logEvent << "[ProcessDock] 用户选择回到进程树，取消表头排序并恢复父子关系显示。" << eol;
+
+    // 清除表头排序造成的列表状态；友好视图复选框本来就是未勾选，不需要改动。
+    m_flatListForcedByHeaderSort = false;
+
+    // 进程树顺序由父子关系决定，隐藏表头上残留的排序箭头，避免看起来仍按某列排序。
+    if (m_processTable != nullptr)
+    {
+        if (QHeaderView* const headerView = m_processTable->horizontalHeader())
+        {
+            headerView->setSortIndicatorShown(false);
+        }
+    }
+
+    // 重建后按父子关系显示，重建末尾同步隐藏本状态行。
+    rebuildTable();
+}
+
+void ProcessDock::refreshProcessTableStateRows()
+{
+    // ① 历史快照状态行：进程表停在某个采样时刻时显示，并写明该时刻。
+    // snapshotActive：下方进程表当前是否显示历史快照。
+    const bool snapshotActive = isProcessActivityTableSnapshotActive();
+    if (m_activitySnapshotLabel != nullptr && snapshotActive)
+    {
+        // snapshotTimeText：快照采样时刻，格式与曲线悬停提示一致，便于对照曲线上的蓝色竖线。
+        const QString snapshotTimeText = m_activityTableSnapshotUnixMilliseconds > 0
+            ? QDateTime::fromMSecsSinceEpoch(m_activityTableSnapshotUnixMilliseconds)
+                .toString(QStringLiteral("HH:mm:ss.zzz"))
+            : QStringLiteral("--:--:--");
+        m_activitySnapshotLabel->setText(processContextText(
+            "process.activity.snapshot.status",
+            QStringLiteral("正在查看 %1 的历史快照，进程表暂停跟随最新数据。"))
+            .arg(snapshotTimeText));
+    }
+    if (m_activitySnapshotStatusRow != nullptr && m_activitySnapshotStatusRow->isHidden() == snapshotActive)
+    {
+        m_activitySnapshotStatusRow->setVisible(snapshotActive);
+    }
+
+    // ② 工具栏 ▶ 按钮说明：快照期间说明点击会回到实时数据，回到实时后恢复原说明。
+    // 只在状态变化时改绑定，语言切换由绑定自动刷新。
+    if (m_startButton != nullptr && m_startButtonShowsReturnToLive != snapshotActive)
+    {
+        ks::i18n::LanguageManager& languageManager = ks::i18n::LanguageManager::instance();
+        if (snapshotActive)
+        {
+            languageManager.bindToolTip(
+                m_startButton,
+                QStringLiteral("process.tooltip.start_live"),
+                QStringLiteral("回到实时数据，并继续周期刷新进程列表"));
+        }
+        else
+        {
+            languageManager.bindToolTip(
+                m_startButton,
+                QStringLiteral("process.tooltip.start"),
+                QStringLiteral("开始周期性刷新进程列表，并同步记录进程活动"));
+        }
+        m_startButtonShowsReturnToLive = snapshotActive;
+    }
+
+    // ③ 表头排序列表状态行：只在“进程树因表头排序改为列表”时显示。
+    // 搜索和判定筛选本身就显示扁平结果（历史快照不套用判定筛选），这时列表不是表头排序造成的，不显示该行。
+    const bool flatForOtherReason = !currentProcessSearchText().isEmpty()
+        || (!snapshotActive && isProcessVerdictFilterActive());
+    // flatListByHeaderSort：当前列表是否正因为表头排序而替代了进程树。
+    const bool flatListByHeaderSort = m_flatListForcedByHeaderSort
+        && !isFriendlyViewEnabled()
+        && !flatForOtherReason;
+    if (m_processFlatListStateRow != nullptr && m_processFlatListStateRow->isHidden() == flatListByHeaderSort)
+    {
+        m_processFlatListStateRow->setVisible(flatListByHeaderSort);
+    }
 }
 
 bool ProcessDock::isProcessActivityTableSnapshotActive() const
@@ -12173,6 +12410,8 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
     QMenu contextMenu(this);
     // 右键菜单显式样式：避免浅色模式在透明父控件下出现黑底黑字。
     contextMenu.setStyleSheet(buildThreadContextMenuStyle());
+    // 打开菜单项悬停说明：禁用项（如“加入 R0 进程保护…”）靠 tooltip 写明不能用的原因。
+    contextMenu.setToolTipsVisible(true);
 
     // R0 动作继续使用对应业务图标；动作文字和分组已经明确标注 R0 来源。
     const auto buildR0ActionIcon = [this](const char* iconPath) -> QIcon
@@ -12421,6 +12660,55 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
             presetAction->setData(protectionLevel);
         }
     }
+
+    // 加入 R0 进程保护：
+    // - 只跳到“内核审计与回调 -> 驱动回调 -> 进程保护”页并预填 PID，
+    //   不在这里添加规则，也不下发驱动，由用户在保护页确认后自己点执行；
+    // - 保护页的“受保护目标”一次只接收一个目标，所以只在单选时可用；
+    // - 目标必须仍在最新一轮进程缓存里存活：已退出行或历史快照里已结束的进程，
+    //   按 PID 加规则会落到无关进程上，直接禁用并说明原因。
+    const ProcessActionTarget* protectActionTarget =
+        contextActionTargets.size() == 1U ? &contextActionTargets.front() : nullptr; // protectActionTarget：唯一的右键目标，多选或无目标时为空。
+    const auto protectCacheIt = protectActionTarget != nullptr
+        ? m_cacheByIdentity.find(protectActionTarget->identityKey)
+        : m_cacheByIdentity.end(); // protectCacheIt：按 PID+创建时间在实时缓存中找到的条目。
+    const bool canAddR0ProtectTarget = protectActionTarget != nullptr
+        && protectActionTarget->record.pid != 0U
+        && protectCacheIt != m_cacheByIdentity.end()
+        && !protectCacheIt->second.isExitedInLatestRound; // canAddR0ProtectTarget：菜单项是否可用。
+
+    // 菜单弹出前冻结 PID 与进程名；点击时直接使用这两个值，不再读取当前选中行。
+    const quint32 protectTargetProcessId = canAddR0ProtectTarget
+        ? static_cast<quint32>(protectActionTarget->record.pid)
+        : 0U; // protectTargetProcessId：冻结的目标 PID。
+    const QString protectTargetProcessName = canAddR0ProtectTarget
+        ? QString::fromStdString(protectActionTarget->record.processName)
+        : QString(); // protectTargetProcessName：冻结的目标进程名。
+
+    // 菜单项本身：图标与相邻的“R0设置进程保护”一致，悬停说明区分可用与不可用原因。
+    QAction* addR0ProtectAction = contextMenu.addAction(
+        buildR0ActionIcon(":/Icon/process_critical.svg"),
+        processContextText("process.menu.add_r0_protect", QStringLiteral("加入 R0 进程保护…")));
+    addR0ProtectAction->setEnabled(canAddR0ProtectTarget);
+    if (canAddR0ProtectTarget)
+    {
+        addR0ProtectAction->setToolTip(processContextText(
+            "process.menu.add_r0_protect.tooltip",
+            QStringLiteral("打开进程保护页并填入此进程的 PID；确认后再添加规则并应用。")));
+    }
+    else if (hasBatchSelection)
+    {
+        addR0ProtectAction->setToolTip(processContextText(
+            "process.menu.add_r0_protect.single_only",
+            QStringLiteral("一次只能填入一个进程。请只选中一个进程。")));
+    }
+    else
+    {
+        addR0ProtectAction->setToolTip(processContextText(
+            "process.menu.add_r0_protect.unavailable",
+            QStringLiteral("进程已退出或没有可用的 PID。请选择正在运行的进程。")));
+    }
+
     QMenu* r0VisibilitySubMenu = contextMenu.addMenu(
         buildR0ActionIcon(":/Icon/process_details.svg"),
         processContextText("process.menu.hide", QStringLiteral("R0进程隐藏(可恢复)")));
@@ -13718,6 +14006,13 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
         else if (selectedAction == r0DisableBreakAction) { executeR0SetBreakOnTerminationAction(false); }
         else if (selectedAction == r0DisableApcAction) { executeR0DisableApcInsertionAction(); }
         else if (selectedAction == r0DkomCidRemoveAction) { executeR0DkomRemoveFromCidTableAction(); }
+        else if (selectedAction == addR0ProtectAction && canAddR0ProtectTarget)
+        {
+            // 使用菜单弹出前冻结的 PID 与进程名，交给主窗口打开进程保护页预填草稿。
+            emit requestFocusProcessProtectByCallback(
+                protectTargetProcessId,
+                protectTargetProcessName);
+        }
         else if (selectedAction == screenInjectionSurfaceAction) { executeScreenInjectionSurfaceAction(); }
         else if (selectedAction == refreshPplLevelAction) { executeRefreshPplProtectionLevelAction(); }
         else if (selectedAction == suspendToggleAction)
@@ -18652,6 +18947,11 @@ void ProcessDock::changeEvent(QEvent* event)
     const bool color = event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange;
     const bool font = event->type() == QEvent::FontChange || event->type() == QEvent::ApplicationFontChange;
     if (!language && !color && !font) return;
+    // 快照状态行文字含采样时刻，属于运行时拼接的文本，语言切换后按新语言重新生成。
+    if (language)
+    {
+        refreshProcessTableStateRows();
+    }
     const QPointer<QAbstractItemModel> model(m_processTableModel);
     const int columns = model->columnCount();
     if (language && columns > 0) emit model->headerDataChanged(Qt::Horizontal, 0, columns - 1);

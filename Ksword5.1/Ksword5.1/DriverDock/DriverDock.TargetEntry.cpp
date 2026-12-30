@@ -4,8 +4,9 @@
 // DriverDock.TargetEntry.cpp
 // 作用：
 // 1) 从驱动服务表、内核模块表推导驱动对象名，供右键菜单打开已有的驱动对象编辑器；
-// 2) 把选中驱动的名称与模块基址填入“驱动完整性”页；
-// 3) 记录用户最近一次在哪张表里选中驱动，完整性页“填充”按钮据此取目标。
+// 2) 把选中驱动的名称与模块基址填入“驱动完整性”页和“模块 Cross-View”页；
+// 3) 记录用户最近一次在哪张表里选中驱动，两页的“填充/填入”按钮据此取目标；
+// 4) 模块 Cross-View 页目标为空时，带入完整性页已填写的目标。
 // 本文件只做界面取值与填写，不访问驱动，也不修改内核对象。
 // ============================================================
 
@@ -15,7 +16,7 @@ namespace
 {
     // selectedTableRow：
     // - 作用：读取表格当前选中的第一行；
-    // - 调用方式：fillIntegrityTargetFromSelection 内对服务表、模块表分别调用；
+    // - 调用方式：resolveDriverTargetFromSelection 内对服务表、模块表分别调用；
     // - 输入 table：目标表格，可为 nullptr；
     // - 返回：选中行号；没有选中行时返回 -1。
     int selectedTableRow(const QTableWidget* table)
@@ -214,17 +215,28 @@ void DriverDock::prefillIntegrityTarget(
         << eol;
 }
 
-void DriverDock::fillIntegrityTargetFromSelection()
+bool DriverDock::resolveDriverTargetFromSelection(
+    QString* const driverObjectNameOut,
+    std::uint64_t* const moduleBaseOut,
+    QString* const targetLabelOut) const
 {
-    // 输入：无，读取服务表、模块表的当前选择与最近一次选择来源。
+    // 输入：三个输出指针；读取服务表、模块表的当前选择与最近一次选择来源。
     // 处理：最近一次选择来自模块表时取模块的驱动对象名与基址；
-    //       否则取服务名推导的驱动对象名，并在模块证据中唯一命中时一并填入基址；
+    //       否则取服务名推导的驱动对象名，并在模块证据中唯一命中时一并给出基址；
     //       优先的表格没有选中行时改用另一张表。
-    // 返回：无；结果写入完整性页输入框与状态栏。
+    // 返回：true 表示取到目标；两张表都取不到时返回 false，输出保持清空。
+    if (driverObjectNameOut == nullptr || moduleBaseOut == nullptr || targetLabelOut == nullptr)
+    {
+        return false;
+    }
+    driverObjectNameOut->clear();
+    *moduleBaseOut = 0U;
+    targetLabelOut->clear();
+
     const int serviceRowIndex = selectedTableRow(m_serviceTable); // serviceRowIndex：服务表选中行。
     const int moduleRowIndex = selectedTableRow(m_moduleTable);   // moduleRowIndex：模块表选中行。
 
-    // useModuleRow：本次是否按模块表选择填写。
+    // useModuleRow：本次是否按模块表选择取目标。
     bool useModuleRow = false;
     if (m_lastDriverSelectionSource == DriverSelectionSource::Module && moduleRowIndex >= 0)
     {
@@ -235,22 +247,9 @@ void DriverDock::fillIntegrityTargetFromSelection()
         useModuleRow = true;
     }
 
-    // showSelectRowHint：两张表都取不到目标时，清掉旧结果颜色并提示先选中一行。
-    const auto showSelectRowHint = [this]()
-    {
-        if (m_integrityStatusLabel == nullptr)
-        {
-            return;
-        }
-        m_integrityStatusLabel->setStyleSheet(QString());
-        m_integrityStatusLabel->setText(driverText(
-            "driver.integrity.status.select_driver",
-            QStringLiteral("状态：请先在驱动服务或内核模块列表中选中一行。")));
-    };
-
     if (useModuleRow)
     {
-        // 模块表：名称只取证据中与基址一致的驱动对象，取不到时只填基址。
+        // 模块表：名称只取证据中与基址一致的驱动对象，取不到时只给基址。
         // moduleNameItem：选中行的模块名单元格；moduleBaseItem：选中行的基址单元格。
         const QTableWidgetItem* moduleNameItem = m_moduleTable->item(moduleRowIndex, ModuleNameColumn);
         const QTableWidgetItem* moduleBaseItem = m_moduleTable->item(moduleRowIndex, ModuleBaseColumn);
@@ -261,17 +260,13 @@ void DriverDock::fillIntegrityTargetFromSelection()
             : 0U;
         if (moduleBase == 0U)
         {
-            showSelectRowHint();
-            return;
+            return false;
         }
-        // moduleLabel：状态栏中显示的模块名。
-        const QString moduleLabel = moduleNameItem != nullptr ? moduleNameItem->text() : formatAddress(moduleBase);
-        prefillIntegrityTarget(
-            moduleDriverObjectName(moduleRowIndex, nullptr),
-            moduleBase,
-            moduleLabel,
-            false);
-        return;
+        // 状态栏显示模块名；模块名单元格缺失时退回显示基址。
+        *driverObjectNameOut = moduleDriverObjectName(moduleRowIndex, nullptr);
+        *moduleBaseOut = moduleBase;
+        *targetLabelOut = moduleNameItem != nullptr ? moduleNameItem->text() : formatAddress(moduleBase);
+        return true;
     }
 
     // 服务表：读取服务短名并推导驱动对象名。
@@ -284,12 +279,11 @@ void DriverDock::fillIntegrityTargetFromSelection()
         : QString();
     if (serviceDriverObject.isEmpty())
     {
-        showSelectRowHint();
-        return;
+        return false;
     }
 
-    // 在模块证据中查找同名且起始地址与基址一致的驱动对象，唯一命中时一并填入基址；
-    // 没有或多于一个命中时清空基址框，避免沿用上一个目标的基址。
+    // 在模块证据中查找同名且起始地址与基址一致的驱动对象，唯一命中时一并给出基址；
+    // 没有或多于一个命中时基址为 0，调用方据此清空基址框，避免沿用上一个目标的基址。
     std::uint64_t matchedModuleBase = 0U;   // matchedModuleBase：最后一次命中的模块基址。
     std::size_t matchedModuleCount = 0U;    // matchedModuleCount：命中的模块数量。
     // evidenceCount：证据缓存与模块缓存按同一下标对应，只遍历两者都有的部分。
@@ -310,9 +304,117 @@ void DriverDock::fillIntegrityTargetFromSelection()
         ++matchedModuleCount;
         matchedModuleBase = m_loadedModuleCache[evidenceIndex].baseAddress;
     }
-    prefillIntegrityTarget(
-        serviceDriverObject,
-        matchedModuleCount == 1U ? matchedModuleBase : 0U,
-        serviceDriverObject,
-        false);
+    *driverObjectNameOut = serviceDriverObject;
+    *moduleBaseOut = matchedModuleCount == 1U ? matchedModuleBase : 0U;
+    *targetLabelOut = serviceDriverObject;
+    return true;
+}
+
+void DriverDock::fillIntegrityTargetFromSelection()
+{
+    // 输入：无，目标由 resolveDriverTargetFromSelection 按最近一次选择推导。
+    // 处理：取到目标时写入完整性页；两张表都取不到时清掉旧结果颜色并提示先选中一行。
+    // 返回：无；结果写入完整性页输入框与状态栏。
+    QString driverObjectName;      // driverObjectName：推导出的驱动对象名，可能为空。
+    std::uint64_t moduleBase = 0U; // moduleBase：推导出的模块基址，0 表示清空基址框。
+    QString targetLabel;           // targetLabel：状态栏显示的目标名。
+    if (!resolveDriverTargetFromSelection(&driverObjectName, &moduleBase, &targetLabel))
+    {
+        if (m_integrityStatusLabel == nullptr)
+        {
+            return;
+        }
+        m_integrityStatusLabel->setStyleSheet(QString());
+        m_integrityStatusLabel->setText(driverText(
+            "driver.integrity.status.select_driver",
+            QStringLiteral("状态：请先在驱动服务或内核模块列表中选中一行。")));
+        return;
+    }
+    prefillIntegrityTarget(driverObjectName, moduleBase, targetLabel, false);
+}
+
+void DriverDock::fillModuleCrossViewTargetFromSelection()
+{
+    // 输入：无，目标由 resolveDriverTargetFromSelection 按最近一次选择推导，与完整性页“填充”按钮相同。
+    // 处理：用户点了填入按钮，按选中项覆盖本页名称框和基址框；只填写不查询。
+    // 返回：无；结果写入本页输入框与状态栏。
+    if (m_moduleCrossViewDriverNameEdit == nullptr || m_moduleCrossViewModuleBaseEdit == nullptr)
+    {
+        return;
+    }
+
+    QString driverObjectName;      // driverObjectName：推导出的驱动对象名，可能为空。
+    std::uint64_t moduleBase = 0U; // moduleBase：推导出的模块基址，0 表示清空基址框。
+    QString targetLabel;           // targetLabel：状态栏显示的目标名。
+    if (!resolveDriverTargetFromSelection(&driverObjectName, &moduleBase, &targetLabel))
+    {
+        setModuleCrossViewStatus(
+            driverText(
+                "driver.cross_view.status.select_driver",
+                QStringLiteral("状态：没有选中的驱动。请先在驱动服务或内核模块列表中选中一行，再点填入按钮。")),
+            true);
+        return;
+    }
+
+    // 基址用与模块表相同的十六进制格式；基址为 0 时清空基址框，避免沿用上一个目标的基址。
+    m_moduleCrossViewDriverNameEdit->setText(driverObjectName.trimmed());
+    m_moduleCrossViewModuleBaseEdit->setText(moduleBase != 0U ? formatAddress(moduleBase) : QString());
+
+    // 表格里可能还是上一次查询的驱动：填入的只是草稿，状态栏必须同时写明表格结果属于谁，
+    // 否则旧结果会被当成新目标的结果。
+    // filledStatusText：本次填入后写入状态栏的文字。
+    const QString filledStatusText = m_driverIntegrityResultTarget.isEmpty()
+        ? driverText(
+            "driver.cross_view.status.target_filled",
+            QStringLiteral("状态：已填入 %1，点击刷新开始对比。"))
+            .arg(targetLabel.trimmed())
+        : driverText(
+            "driver.cross_view.status.target_filled_keep_result",
+            QStringLiteral("状态：已填入 %1，点击刷新开始对比。表格里仍是 %2 的结果，刷新后才会更新。"))
+            .arg(targetLabel.trimmed(), m_driverIntegrityResultTarget);
+    setModuleCrossViewStatus(filledStatusText, false);
+}
+
+void DriverDock::prefillModuleCrossViewTargetFromIntegrity()
+{
+    // 输入：无，读取本页与完整性页的名称框、基址框。
+    // 处理：本页两个输入框都为空、完整性页至少填了一项时，把完整性页的值原样带过来；
+    //       本页已有任何输入时不改动，只填写不查询。
+    // 返回：无。
+    if (m_moduleCrossViewDriverNameEdit == nullptr ||
+        m_moduleCrossViewModuleBaseEdit == nullptr ||
+        m_integrityDriverNameEdit == nullptr ||
+        m_integrityModuleBaseEdit == nullptr)
+    {
+        return;
+    }
+    if (!m_moduleCrossViewDriverNameEdit->text().trimmed().isEmpty() ||
+        !m_moduleCrossViewModuleBaseEdit->text().trimmed().isEmpty())
+    {
+        return;
+    }
+
+    // integrityDriverName / integrityModuleBase：完整性页当前填写的名称与基址文本。
+    const QString integrityDriverName = m_integrityDriverNameEdit->text().trimmed();
+    const QString integrityModuleBase = m_integrityModuleBaseEdit->text().trimmed();
+    if (integrityDriverName.isEmpty() && integrityModuleBase.isEmpty())
+    {
+        return;
+    }
+
+    // 带入后在状态栏说明来源，并提示由用户点刷新开始对比。
+    m_moduleCrossViewDriverNameEdit->setText(integrityDriverName);
+    m_moduleCrossViewModuleBaseEdit->setText(integrityModuleBase);
+
+    // 与“填入”按钮相同：表格里已有某个驱动的结果时，状态栏同时写明结果属于谁。
+    // broughtStatusText：带入后写入状态栏的文字。
+    const QString broughtStatusText = m_driverIntegrityResultTarget.isEmpty()
+        ? driverText(
+            "driver.cross_view.status.target_from_integrity",
+            QStringLiteral("状态：已带入完整性页填写的目标，点击刷新开始对比。"))
+        : driverText(
+            "driver.cross_view.status.target_from_integrity_keep_result",
+            QStringLiteral("状态：已带入完整性页填写的目标，点击刷新开始对比。表格里仍是 %1 的结果，刷新后才会更新。"))
+            .arg(m_driverIntegrityResultTarget);
+    setModuleCrossViewStatus(broughtStatusText, false);
 }
