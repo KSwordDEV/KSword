@@ -2,10 +2,14 @@
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/ToolbarMetrics.h"
 #include "ApplicationControlPage.h"
+#include "ApplicationControlProgress.h"
+#include "ApplicationControlRuleDialogs.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableRowFilterSupport.h"
 #include "../UI/VisibleTableWidget.h"
@@ -35,7 +39,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFormLayout>
+#include <QGroupBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QItemSelectionModel>
@@ -58,7 +62,6 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
-#include <QSet>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QUuid>
@@ -887,6 +890,12 @@ namespace ks::misc
 
     ApplicationControlPage::~ApplicationControlPage()
     {
+        // 页面关闭时让后台只读刷新在下一个阶段边界停止，不再启动剩余 PowerShell；
+        // 回投仍由 QPointer 守卫丢弃，配置写入不受此标记影响。
+        if (m_refreshRunFlag)
+        {
+            m_refreshRunFlag->cancelRequested.store(true);
+        }
         // Closing the GUI gate does not cancel an already accepted atomic save.
         if (m_appLockerXmlRead) m_appLockerXmlRead->close();
         if (m_appLockerXmlPrepare) m_appLockerXmlPrepare->close();
@@ -1005,9 +1014,14 @@ namespace ks::misc
         m_toolbarWidget = new QWidget(this);
         // 页面公共动作采用单条工具带，子页的策略与结果区域不再重复铺背景。
         ks::ui::StylePrimaryToolbar(m_toolbarWidget);
-        auto* toolbarLayout = new QHBoxLayout(m_toolbarWidget);
-        toolbarLayout->setContentsMargins(16, 12, 16, 12);
+        // 工具带分两层：上层是动作与状态行，下层是刷新/写入进度行（空闲时隐藏、不占位）。
+        auto* toolbarColumn = new QVBoxLayout(m_toolbarWidget);
+        toolbarColumn->setContentsMargins(16, 12, 16, 12);
+        toolbarColumn->setSpacing(8);
+        auto* toolbarLayout = new QHBoxLayout();
+        toolbarLayout->setContentsMargins(0, 0, 0, 0);
         toolbarLayout->setSpacing(8);
+        toolbarColumn->addLayout(toolbarLayout);
 
         m_refreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QStringLiteral("刷新"), m_toolbarWidget);
         m_refreshButton->setToolTip(QStringLiteral("重新采集 AppLocker / WDAC / Defender / 事件日志"));
@@ -1023,6 +1037,14 @@ namespace ks::misc
         toolbarLayout->addStretch(1);
         toolbarLayout->addWidget(m_statusLabel);
         ks::ui::NormalizeToolbarRow(toolbarLayout);
+
+        // 进度行：刷新时显示“第几步 / 共几步”并可取消，配置写入时显示忙碌状态；
+        // 同一行在多次刷新、写入之间复用，显示决策由 ToolbarProgressPresenter 负责。
+        m_toolbarProgressStrip = new ks::ui::InlineProgressStrip(m_toolbarWidget);
+        m_toolbarProgressStrip->setCancelToolTip(ks::i18n::displayText(
+            QStringLiteral("停止刷新，当前步骤结束后保留上次结果")));
+        toolbarColumn->addWidget(m_toolbarProgressStrip);
+        m_toolbarProgress = std::make_unique<application_control::ToolbarProgressPresenter>(m_toolbarProgressStrip);
         m_rootLayout->addWidget(m_toolbarWidget, 0);
 
         m_tabWidget = new QTabWidget(this);
@@ -1401,6 +1423,9 @@ namespace ks::misc
 
         ks::ui::NormalizeToolbarRow(inputLayout);
         layout->addWidget(inputRow, 0);
+        // 诊断进度行紧贴输入行：显示当前检查步骤与步骤序号，诊断结束后隐藏、不占位。
+        m_fileDiagnosisStrip = new ks::ui::InlineProgressStrip(page);
+        layout->addWidget(m_fileDiagnosisStrip, 0);
         layout->addWidget(m_fileDiagnosisSummary, 0);
         layout->addWidget(m_fileDiagnosisTable, 1);
 
@@ -1561,6 +1586,11 @@ namespace ks::misc
         {
             m_statusLabel->setText(QStringLiteral("状态: 正在%1…").arg(operationName));
         }
+        // 顶部进度行显示“正在应用：操作名”；写入不可中途取消，不给取消按钮。
+        if (m_toolbarProgress)
+        {
+            m_toolbarProgress->beginMutation(operationName);
+        }
 
         const QPointer<ApplicationControlPage> guardThis(this);
         std::thread([guardThis, operationName, scriptText]() {
@@ -1599,6 +1629,11 @@ namespace ks::misc
 
                 if (!succeeded)
                 {
+                    // 写入失败：结束写入进度（若有刷新仍在进行，进度行切回刷新阶段）。
+                    if (guardThis->m_toolbarProgress)
+                    {
+                        guardThis->m_toolbarProgress->endMutation();
+                    }
                     if (guardThis->m_statusLabel != nullptr)
                     {
                         guardThis->m_statusLabel->setText(QStringLiteral("状态: %1失败").arg(operationName));
@@ -1611,12 +1646,18 @@ namespace ks::misc
                     return;
                 }
 
+                // 写入成功：先发起重新读取，再结束写入进度，进度行直接切到刷新阶段、不闪烁；
+                // 重新读取先于提示框发起，提示框打开期间后台已经开始采集。
+                guardThis->refreshAsync();
+                if (guardThis->m_toolbarProgress)
+                {
+                    guardThis->m_toolbarProgress->endMutation();
+                }
                 if (guardThis->m_statusLabel != nullptr)
                 {
                     guardThis->m_statusLabel->setText(QStringLiteral("状态: %1完成，正在刷新…").arg(operationName));
                 }
                 QMessageBox::information(guardThis.data(), operationName, QStringLiteral("操作已完成，正在重新读取配置。"));
-                guardThis->refreshAsync();
             }, Qt::QueuedConnection);
         }).detach();
     }
@@ -1852,68 +1893,28 @@ namespace ks::misc
             initialPathText = pathMatch.hasMatch() ? pathMatch.captured(1).trimmed() : QString();
         }
 
-        QDialog dialog(this);
-        dialog.setWindowTitle(isNewRule ? QStringLiteral("新增 AppLocker 路径规则") : QStringLiteral("编辑 AppLocker 路径规则"));
-        ks::ui::StyleSecondaryWindow(&dialog);
-        dialog.resize(680, 400);
-        // 左侧标签固定对齐；解释与提交操作不再挤在最后一行表单中。
-        auto* rootLayout = new QVBoxLayout(&dialog);
-        ks::ui::StyleSecondaryContentLayout(rootLayout);
-        auto* formLayout = new QFormLayout();
-        rootLayout->addLayout(formLayout);
-        auto* collectionCombo = new QComboBox(&dialog);
-        collectionCombo->addItem(QStringLiteral("EXE"), QStringLiteral("Exe"));
-        collectionCombo->addItem(QStringLiteral("DLL"), QStringLiteral("Dll"));
-        collectionCombo->addItem(QStringLiteral("MSI"), QStringLiteral("Msi"));
-        collectionCombo->addItem(QStringLiteral("Script"), QStringLiteral("Script"));
-        auto* actionCombo = new QComboBox(&dialog);
-        actionCombo->addItem(QStringLiteral("Allow"));
-        actionCombo->addItem(QStringLiteral("Deny"));
-        auto* sidEdit = new QLineEdit(initialSidText, &dialog);
-        auto* nameEdit = new QLineEdit(initialNameText, &dialog);
-        auto* pathEdit = new QLineEdit(initialPathText, &dialog);
-        auto* descriptionEdit = new QLineEdit(initialDescriptionText, &dialog);
-        pathEdit->setPlaceholderText(QStringLiteral("例如 %WINDIR%\\* 或 C:\\Program Files\\App\\*"));
-        for (int index = 0; index < collectionCombo->count(); ++index)
-        {
-            if (collectionCombo->itemText(index).compare(initialCollectionText, Qt::CaseInsensitive) == 0)
-            {
-                collectionCombo->setCurrentIndex(index);
-                break;
-            }
-        }
-        collectionCombo->setEnabled(isNewRule);
-        actionCombo->setCurrentIndex(initialActionText.compare(QStringLiteral("Deny"), Qt::CaseInsensitive) == 0 ? 1 : 0);
-        formLayout->addRow(QStringLiteral("规则集合"), collectionCombo);
-        formLayout->addRow(QStringLiteral("操作"), actionCombo);
-        formLayout->addRow(QStringLiteral("用户或组 SID"), sidEdit);
-        formLayout->addRow(QStringLiteral("规则名称"), nameEdit);
-        formLayout->addRow(QStringLiteral("路径"), pathEdit);
-        formLayout->addRow(QStringLiteral("说明"), descriptionEdit);
-        auto* hintLabel = new QLabel(
-            QStringLiteral("新增和编辑仅写入本地 AppLocker 路径规则。规则 ID、XML 转义和策略写回由程序处理，需要管理员权限。"),
-            &dialog);
-        hintLabel->setWordWrap(true);
-        hintLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        ks::ui::StyleSecondaryForm(formLayout, 152);
-        rootLayout->addWidget(hintLabel);
-        rootLayout->addStretch(1);
-        auto* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-        buttonBox->button(QDialogButtonBox::Ok)->setText(isNewRule ? QStringLiteral("新增") : QStringLiteral("应用"));
-        buttonBox->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
-        ks::ui::StyleSecondaryButtonBox(buttonBox);
-        ks::ui::StyleSecondaryFooter(buttonBox);
-        rootLayout->addWidget(buttonBox);
-        connect(buttonBox, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-        connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-        if (dialog.exec() != QDialog::Accepted)
+        // 参数对话框按“规则范围 / 适用对象 / 规则内容”分区并给出字段说明；
+        // 它只收集参数，下面的空值检查、确认框与写入脚本保持原流程。
+        application_control::AppLockerPathRuleFields ruleFields;
+        ruleFields.isNewRule = isNewRule;
+        ruleFields.collectionText = initialCollectionText;
+        ruleFields.actionText = initialActionText;
+        ruleFields.sidText = initialSidText;
+        ruleFields.nameText = initialNameText;
+        ruleFields.pathText = initialPathText;
+        ruleFields.descriptionText = initialDescriptionText;
+        if (!application_control::ExecAppLockerPathRuleDialog(this, ruleFields, &ruleFields))
         {
             return;
         }
 
-        const QString pathText = pathEdit->text().trimmed();
-        const QString sidText = sidEdit->text().trimmed();
-        const QString nameText = nameEdit->text().trimmed();
+        // 对话框输出与旧表单取值一致：路径/SID/名称去首尾空白，说明保留原文。
+        const QString pathText = ruleFields.pathText;
+        const QString sidText = ruleFields.sidText;
+        const QString nameText = ruleFields.nameText;
+        const QString collectionTypeText = ruleFields.collectionType;
+        const QString actionText = ruleFields.actionText;
+        const QString descriptionText = ruleFields.descriptionText;
         if (pathText.isEmpty() || sidText.isEmpty() || nameText.isEmpty())
         {
             QMessageBox::warning(this, QStringLiteral("AppLocker 路径规则"), QStringLiteral("路径、用户或组 SID 和规则名称不能为空。"));
@@ -1953,11 +1954,11 @@ namespace ks::misc
                 "$conditions=$doc.CreateElement('Conditions');$condition=$doc.CreateElement('FilePathCondition');$condition.SetAttribute('Path',$path);[void]$conditions.AppendChild($condition);[void]$rule.AppendChild($conditions);[void]$collection.AppendChild($rule);"
                 "Set-AppLockerPolicy -XmlPolicy $doc.OuterXml -ErrorAction Stop")
                 .arg(encoded(effectiveRuleId))
-                .arg(encoded(collectionCombo->currentData().toString()))
-                .arg(encoded(actionCombo->currentText()))
+                .arg(encoded(collectionTypeText))
+                .arg(encoded(actionText))
                 .arg(encoded(sidText))
                 .arg(encoded(nameText))
-                .arg(encoded(descriptionEdit->text()))
+                .arg(encoded(descriptionText))
                 .arg(encoded(pathText));
         }
         else
@@ -1975,10 +1976,10 @@ namespace ks::misc
                 "$rule.SetAttribute('Name',$name);$rule.SetAttribute('Description',$description);$rule.SetAttribute('UserOrGroupSid',$sid);$rule.SetAttribute('Action',$action);$condition=$rule.SelectSingleNode('Conditions/FilePathCondition');if($null -eq $condition){throw '未找到路径条件'};$condition.SetAttribute('Path',$path);"
                 "Set-AppLockerPolicy -XmlPolicy $doc.OuterXml -ErrorAction Stop")
                 .arg(encoded(effectiveRuleId))
-                .arg(encoded(actionCombo->currentText()))
+                .arg(encoded(actionText))
                 .arg(encoded(sidText))
                 .arg(encoded(nameText))
-                .arg(encoded(descriptionEdit->text()))
+                .arg(encoded(descriptionText))
                 .arg(encoded(pathText));
         }
         mutationScript = appLockerPowerShellPrelude() + QStringLiteral(
@@ -2369,18 +2370,67 @@ namespace ks::misc
             asrRuleId = asrMatch.captured(1);
         }
 
+        // 字段说明：按配置项种类写明这一项管什么、各取值的含义；只影响说明文字，不影响写入。
+        QString settingHelp; // settingHelp：“配置项”字段下方的说明。
+        QString valueHelp;   // valueHelp：“新值”字段下方的说明。
+        switch (settingKind)
+        {
+        case DefenderSettingKind::ControlledFolderAccess:
+            settingHelp = QStringLiteral("阻止不受信任的程序改写受保护文件夹");
+            valueHelp = QStringLiteral("1 启用并阻止，2 只记录不阻止，0 关闭");
+            break;
+        case DefenderSettingKind::PuaProtection:
+            settingHelp = QStringLiteral("拦截可能不需要的应用的下载与安装");
+            valueHelp = QStringLiteral("1 启用并阻止，2 只记录不阻止，0 关闭");
+            break;
+        case DefenderSettingKind::NetworkProtection:
+            settingHelp = QStringLiteral("阻止程序访问低信誉的域名和网址");
+            valueHelp = QStringLiteral("1 启用并阻止，2 只记录不阻止，0 关闭");
+            break;
+        case DefenderSettingKind::RealTimeProtection:
+            settingHelp = QStringLiteral("实时扫描打开、下载和运行的文件");
+            valueHelp = QStringLiteral("选择关闭后，Defender 不再实时扫描文件");
+            break;
+        case DefenderSettingKind::AsrRule:
+            settingHelp = QStringLiteral("攻击面减少（ASR）规则，后面是规则 GUID");
+            valueHelp = QStringLiteral("1 阻止，2 只写事件日志，6 提示用户可放行，0 禁用");
+            break;
+        }
+
         QDialog dialog(this);
         dialog.setWindowTitle(QStringLiteral("编辑 Defender 配置"));
         ks::ui::StyleSecondaryWindow(&dialog);
-        dialog.resize(620, 300);
-        // 左侧标签固定对齐；解释与提交操作不再挤在最后一行表单中。
+        dialog.resize(620, 420);
+        // 正文按“当前配置 → 修改为”分区，说明与提交操作不挤在最后一行表单中。
         auto* rootLayout = new QVBoxLayout(&dialog);
         ks::ui::StyleSecondaryContentLayout(rootLayout);
-        auto* formLayout = new QFormLayout();
-        rootLayout->addLayout(formLayout);
-        auto* valueCombo = new QComboBox(&dialog);
-        formLayout->addRow(QStringLiteral("配置项"), new QLabel(settingName, &dialog));
-        formLayout->addRow(QStringLiteral("当前值"), new QLabel(currentValue, &dialog));
+        auto* content = new QWidget(&dialog); // content：可滚动的正文容器。
+        auto* contentLayout = new QVBoxLayout(content); // contentLayout：分区之间留 24px。
+        contentLayout->setContentsMargins(0, 0, 0, 0);
+        contentLayout->setSpacing(24);
+
+        // 1) “当前配置”分区：只读显示要修改的配置项与刷新时读到的值。
+        auto* currentSection = new QGroupBox(QStringLiteral("当前配置"), content); // currentSection：只读信息分区。
+        auto* currentSectionLayout = new QVBoxLayout(currentSection);
+        ks::ui::StyleSecondarySection(currentSection);
+        ks::ui::SetParameterSectionDescription(currentSection, QStringLiteral("只修改这一项 Defender 配置"));
+        auto* currentForm = new ks::ui::ParameterForm(currentSection); // currentForm：配置项与当前值字段。
+        currentSectionLayout->addWidget(currentForm);
+        currentForm->addField(QStringLiteral("配置项"), new QLabel(settingName, currentForm), settingHelp);
+        currentForm->addField(
+            QStringLiteral("当前值"),
+            new QLabel(currentValue, currentForm),
+            QStringLiteral("最近一次刷新时读到的值"));
+        contentLayout->addWidget(currentSection);
+
+        // 2) “修改为”分区：选项与取值沿用原列表，并预先选中当前值。
+        auto* valueSection = new QGroupBox(QStringLiteral("修改为"), content); // valueSection：新值分区。
+        auto* valueSectionLayout = new QVBoxLayout(valueSection);
+        ks::ui::StyleSecondarySection(valueSection);
+        ks::ui::SetParameterSectionDescription(valueSection, QStringLiteral("点击“应用”并确认后写入"));
+        auto* valueForm = new ks::ui::ParameterForm(valueSection); // valueForm：新值字段。
+        valueSectionLayout->addWidget(valueForm);
+        auto* valueCombo = new QComboBox(valueForm);
         if (settingKind == DefenderSettingKind::RealTimeProtection)
         {
             valueCombo->addItem(QStringLiteral("启用"), true);
@@ -2410,15 +2460,20 @@ namespace ks::misc
                 break;
             }
         }
-        formLayout->addRow(QStringLiteral("新值"), valueCombo);
+        valueForm->addField(QStringLiteral("新值"), valueCombo, valueHelp);
+        contentLayout->addWidget(valueSection);
+
+        // 3) 写入方式与可能被拒绝的原因放在正文末尾，底栏只保留应用/取消。
         auto* hintLabel = new QLabel(
             QStringLiteral("写入使用 Set-MpPreference。篡改防护、组织策略或 Defender 服务不可用时，Windows 会拒绝该操作并显示详细错误。"),
-            &dialog);
+            content);
         hintLabel->setWordWrap(true);
         hintLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        ks::ui::StyleSecondaryForm(formLayout, 152);
-        rootLayout->addWidget(hintLabel);
-        rootLayout->addStretch(1);
+        ks::ui::StyleParameterSecondaryText(hintLabel);
+        contentLayout->addWidget(hintLabel);
+        contentLayout->addStretch(1);
+        ks::ui::ParameterForm::alignLabelColumns({ currentForm, valueForm });
+        rootLayout->addWidget(ks::ui::CreateSecondaryFormScroll(content, &dialog), 1);
         auto* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         buttonBox->button(QDialogButtonBox::Ok)->setText(QStringLiteral("应用"));
         buttonBox->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
@@ -2491,102 +2546,17 @@ namespace ks::misc
             return;
         }
 
-        // configuredAsrIds：打开弹窗时 Defender 表里已配置的 ASR 规则 GUID（小写），用于在下拉里标注“已配置”。
-        QSet<QString> configuredAsrIds;
-        if (m_snapshot)
-        {
-            for (const KeyValueRecord& record : m_snapshot->defenderRows)
-            {
-                const QString configuredId = asrRuleIdFromSettingName(record.nameText);
-                if (!configuredId.isEmpty())
-                {
-                    configuredAsrIds.insert(configuredId.toLower());
-                }
-            }
-        }
-
-        QDialog dialog(this);
-        dialog.setWindowTitle(QStringLiteral("新增 ASR 规则"));
-        ks::ui::StyleSecondaryWindow(&dialog);
-        dialog.resize(720, 260);
-        // 左侧标签固定对齐；解释与提交操作不再挤在最后一行表单中。
-        auto* rootLayout = new QVBoxLayout(&dialog);
-        ks::ui::StyleSecondaryContentLayout(rootLayout);
-        auto* formLayout = new QFormLayout();
-        rootLayout->addLayout(formLayout);
-
-        // ruleIdCombo：可编辑下拉；列表项显示“中文规则名 · GUID”，选中后输入框只保留 GUID，也可手输未收录的 GUID。
-        auto* ruleIdCombo = new QComboBox(&dialog);
-        ruleIdCombo->setEditable(true);
-        // 手输内容按回车时不追加为新列表项，列表只保留官方规则。
-        ruleIdCombo->setInsertPolicy(QComboBox::NoInsert);
-        // 规则名较长：最小宽度按一个 GUID 的字符数计算，避免最长一项把弹窗撑宽；实际宽度随表单伸展。
-        ruleIdCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-        ruleIdCombo->setMinimumContentsLength(36);
-        for (const AsrRuleCatalogEntry& entry : kAsrRuleCatalog)
-        {
-            // guidText：列表项携带的 GUID，选中后写入输入框。
-            const QString guidText = QString::fromLatin1(entry.guidText);
-            // itemText：先翻译规则名，再拼接 GUID；已配置的规则追加标注。
-            QString itemText = QStringLiteral("%1 · %2")
-                .arg(ks::i18n::sourceText(QString::fromUtf16(entry.chineseName)), guidText);
-            if (configuredAsrIds.contains(guidText))
-            {
-                itemText = ks::i18n::sourceText(QStringLiteral("%1（已配置）")).arg(itemText);
-            }
-            ruleIdCombo->addItem(itemText, guidText);
-            // 规则名较长时列表会截断，悬停显示完整文本。
-            ruleIdCombo->setItemData(ruleIdCombo->count() - 1, itemText, Qt::ToolTipRole);
-        }
-        // 初始不预选任何规则，输入框显示占位提示。
-        ruleIdCombo->setCurrentIndex(-1);
-        if (ruleIdCombo->lineEdit() != nullptr)
-        {
-            ruleIdCombo->lineEdit()->setPlaceholderText(QStringLiteral("从列表选择规则，或输入规则 GUID"));
-        }
-        // 用户从列表选中（点击、方向键、滚轮）后，把输入框内容换成该项的纯 GUID。
-        connect(ruleIdCombo, &QComboBox::activated, &dialog, [ruleIdCombo](const int index) {
-            if (index >= 0)
-            {
-                ruleIdCombo->setEditText(ruleIdCombo->itemData(index).toString());
-            }
-        });
-
-        auto* actionCombo = new QComboBox(&dialog);
-        actionCombo->addItem(QStringLiteral("禁用 (0)"), 0);
-        actionCombo->addItem(QStringLiteral("阻止 (1)"), 1);
-        actionCombo->addItem(QStringLiteral("审核 (2)"), 2);
-        actionCombo->addItem(QStringLiteral("警告 (6)"), 6);
-        formLayout->addRow(QStringLiteral("ASR 规则"), ruleIdCombo);
-        formLayout->addRow(QStringLiteral("操作"), actionCombo);
-        auto* hintLabel = new QLabel(
-            QStringLiteral("从列表选择规则，也可以输入列表里没有的规则 GUID。已有的 ASR 规则会保留。需要管理员权限。"),
-            &dialog);
-        hintLabel->setWordWrap(true);
-        hintLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        ks::ui::StyleSecondaryForm(formLayout, 152);
-        rootLayout->addWidget(hintLabel);
-        rootLayout->addStretch(1);
-        auto* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-        buttonBox->button(QDialogButtonBox::Ok)->setText(QStringLiteral("新增"));
-        buttonBox->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
-        ks::ui::StyleSecondaryButtonBox(buttonBox);
-        ks::ui::StyleSecondaryFooter(buttonBox);
-        rootLayout->addWidget(buttonBox);
-        connect(buttonBox, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-        connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-        if (dialog.exec() != QDialog::Accepted)
+        // 规则从已知 ASR 规则中按名称选择（列表外的新规则仍可手动输入 GUID），
+        // 已配置的规则在对话框内直接提示；确认框与写入脚本保持原流程。
+        // 确认框里的规则名仍由下方 asrRuleChineseName 按 kAsrRuleCatalog 查得。
+        application_control::AsrRuleDialogResult asrResult;
+        if (!application_control::ExecAddAsrRuleDialog(this, existingAsrRuleIds(), &asrResult))
         {
             return;
         }
 
-        // ruleIdText：用户确认时输入框里的内容；从列表选中时已是纯 GUID，手输时原样保留。
-        const QString ruleIdText = ruleIdCombo->currentText().trimmed();
-        // guidPattern：从输入中取出标准 GUID；输入框残留“规则名 · GUID”整行文本时也能取到 GUID。
-        static const QRegularExpression guidPattern(
-            QStringLiteral("[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"));
-        const QRegularExpressionMatch guidMatch = guidPattern.match(ruleIdText);
-        const QUuid ruleUuid(guidMatch.hasMatch() ? guidMatch.captured(0) : ruleIdText);
+        // ruleUuid：对话框输出的规范 GUID；对话框已校验格式，这里保留空值检查作为最后防线。
+        const QUuid ruleUuid(asrResult.ruleId);
         if (ruleUuid.isNull())
         {
             QMessageBox::warning(this, QStringLiteral("新增 ASR 规则"),
@@ -2618,12 +2588,34 @@ namespace ks::misc
             "$ids+=@($ruleId);$actions+=@(%2);"
             "Set-MpPreference -AttackSurfaceReductionRules_Ids $ids -AttackSurfaceReductionRules_Actions $actions -ErrorAction Stop")
             .arg(encodedRuleId)
-            .arg(actionCombo->currentData().toInt());
+            .arg(asrResult.action);
         mutationScript = QStringLiteral(
             "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
             "try{%1;Write-Output '__OK__'}catch{Write-Output '__ERROR__';Write-Output $_.Exception.Message;exit 1}")
             .arg(mutationScript);
         runPowerShellMutationAsync(QStringLiteral("新增 ASR 规则"), mutationScript);
+    }
+
+    QStringList ApplicationControlPage::existingAsrRuleIds() const
+    {
+        // 读取最近一次被接受的刷新快照；尚未刷新完成时返回空列表（对话框不做重复提示）。
+        QStringList ruleIds;
+        if (!m_snapshot)
+        {
+            return ruleIds;
+        }
+
+        // Defender 行名称形如“ASR <GUID>”，与编辑/删除入口使用同一匹配规则。
+        const QRegularExpression asrPattern(QStringLiteral("^ASR\\s+([0-9A-Fa-f-]{36})$"));
+        for (const KeyValueRecord& record : m_snapshot->defenderRows)
+        {
+            const QRegularExpressionMatch match = asrPattern.match(record.nameText);
+            if (match.hasMatch())
+            {
+                ruleIds.push_back(match.captured(1));
+            }
+        }
+        return ruleIds;
     }
 
     void ApplicationControlPage::deleteDefenderSetting()
@@ -3273,7 +3265,55 @@ namespace ks::misc
         const std::uint64_t refreshGeneration = ++m_refreshGeneration;
         const int requestedEventLimit = selectedEventLimit();
         const QPointer<ApplicationControlPage> guardThis(this);
-        std::thread([guardThis, requestedEventLimit, refreshGeneration]() {
+
+        // 本轮刷新的取消标记：UI 线程置位，后台线程只在两个阶段之间读取。
+        auto runFlag = std::make_shared<application_control::RefreshRunFlag>();
+        m_refreshRunFlag = runFlag;
+        // 顶部进度行从第 1 步开始显示“第几步 / 共几步”，取消在当前步骤结束后生效。
+        if (m_toolbarProgress)
+        {
+            m_toolbarProgress->beginRefresh([guardThis]()
+            {
+                if (!guardThis.isNull())
+                {
+                    guardThis->requestRefreshCancel();
+                }
+            });
+        }
+
+        std::thread([guardThis, requestedEventLimit, refreshGeneration, runFlag]() {
+            // postStage：
+            // - 作用：把即将开始的阶段序号排队投递到 UI 线程，由 applyRefreshStage 校验代次后显示；
+            // - 传入：stageIndex 为 0..kRefreshStageCount-1；不读取任何控件。
+            const auto postStage = [guardThis, refreshGeneration](const int stageIndex)
+            {
+                QMetaObject::invokeMethod(qApp, [guardThis, refreshGeneration, stageIndex]()
+                {
+                    if (!guardThis.isNull())
+                    {
+                        guardThis->applyRefreshStage(refreshGeneration, stageIndex);
+                    }
+                }, Qt::QueuedConnection);
+            };
+            // stopIfCanceled：
+            // - 作用：阶段边界检查取消标记；已取消时投递取消回执，调用方随即结束线程；
+            // - 传出：true 表示已取消，剩余阶段不再执行。
+            const auto stopIfCanceled = [guardThis, refreshGeneration, runFlag]()
+            {
+                if (!runFlag->cancelRequested.load())
+                {
+                    return false;
+                }
+                QMetaObject::invokeMethod(qApp, [guardThis, refreshGeneration]()
+                {
+                    if (!guardThis.isNull())
+                    {
+                        guardThis->applyRefreshCanceled(refreshGeneration);
+                    }
+                }, Qt::QueuedConnection);
+                return true;
+            };
+
             QVector<AppLockerRuleRecord> appLockerRules;
             QVector<PolicyFileRecord> policyFiles;
             QVector<EventRecord> events;
@@ -3361,6 +3401,13 @@ namespace ks::misc
             wdacSummary.field(QStringLiteral("- SIPolicy.p7b"), QStringLiteral("%1").arg(QStringLiteral("%1").arg(sipolicyFile.exists() ? QStringLiteral("存在") : QStringLiteral("未找到"))));
             wdacSummary.field(QStringLiteral("- Active/*.cip"), QStringLiteral("%1").arg(QStringLiteral("%1").arg(activeCount)));
 
+            // 阶段边界：已取消则不再启动 AppLocker 脚本；否则显示第 2 步。
+            if (stopIfCanceled())
+            {
+                return;
+            }
+            postStage(1);
+
             // 2) AppLocker：先探测模块。Windows 家庭版等不提供该模块时，不把能力缺失误报为权限或服务故障。
             const QString appLockerScript = QStringLiteral(
                 "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
@@ -3422,6 +3469,13 @@ namespace ks::misc
                 }
             }
 
+            // 阶段边界：已取消则不再启动 Defender 脚本；否则显示第 3 步。
+            if (stopIfCanceled())
+            {
+                return;
+            }
+            postStage(2);
+
             // 3) Defender / ASR 通过 PowerShell 输出为 JSON 数组，便于 UI 直读。
             const QString defenderScript = QStringLiteral(
                 "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
@@ -3479,6 +3533,13 @@ namespace ks::misc
                 defenderSummary = {};
                 defenderSummary.field(QStringLiteral("Defender 模块不可用或读取失败"), QStringLiteral("%1").arg(QStringLiteral("%1").arg(defenderErrorText)));
             }
+
+            // 阶段边界：已取消则不再读取平台安全；否则显示第 4 步（含 R0 安全态势审计）。
+            if (stopIfCanceled())
+            {
+                return;
+            }
+            postStage(3);
 
             // 4) 平台安全 / CI / VBS / Hyper-V / Driver Trust / BAM 全部只读采集。
             const QString platformScript = QStringLiteral(
@@ -3682,6 +3743,13 @@ namespace ks::misc
                 platformSummary.field(QStringLiteral("R0 安全态势读取异常"), QStringLiteral("未知异常"), true);
             }
 
+            // 阶段边界：已取消则不再读取事件日志；否则显示第 5 步。
+            if (stopIfCanceled())
+            {
+                return;
+            }
+            postStage(4);
+
             // 5) Code Integrity 事件同样通过 PowerShell 输出为 JSON 数组。
             const QString eventScript = QStringLiteral(
                 "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
@@ -3785,9 +3853,16 @@ namespace ks::misc
         m_refreshInFlight = false;
         if (m_refreshPending)
         {
+            // 合并的新请求直接接上：refreshAsync 内重新开始进度行，不先隐藏再显示。
             m_refreshPending = false;
             refreshAsync();
             return;
+        }
+        // 本轮刷新完整结束：释放取消标记并结束刷新进度（写入仍在进行时进度行继续显示写入）。
+        m_refreshRunFlag.reset();
+        if (m_toolbarProgress)
+        {
+            m_toolbarProgress->endRefresh();
         }
 
         auto snapshot = std::make_shared<RefreshSnapshot>();
@@ -3820,6 +3895,9 @@ namespace ks::misc
         presentVisibleSnapshot();
     }
 
+    // applyRefreshStage / requestRefreshCancel / applyRefreshCanceled / applyFileDiagnosisStage
+    // 的实现位于 ApplicationControlPageProgress.cpp，避免本文件继续膨胀。
+
     void ApplicationControlPage::showEvent(QShowEvent* event)
     {
         QWidget::showEvent(event);
@@ -3830,6 +3908,12 @@ namespace ks::misc
     {
         QWidget::changeEvent(event);
         if (event->type() != QEvent::LanguageChange) return;
+        // 进度行的自定义取消说明是已翻译文字，语言切换时重新取当前语言。
+        if (m_toolbarProgressStrip != nullptr)
+        {
+            m_toolbarProgressStrip->setCancelToolTip(ks::i18n::displayText(
+                QStringLiteral("停止刷新，当前步骤结束后保留上次结果")));
+        }
         const QPointer<ApplicationControlPage> guard(this);
         const auto translator = ks::i18n::LanguageManager::instance().sourceTextSnapshot();
         for (QAbstractTableModel* model : {m_appLockerModel, m_policyFileModel, m_eventModel, m_defenderModel, m_platformModel})
@@ -4036,12 +4120,37 @@ namespace ks::misc
             m_fileDiagnosisSummary->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("正在诊断：%1").arg(filePath)));
         }
 
+        // 诊断进度行：从第 1 步“检查签名与发布者”开始，按步骤序号显示比例；诊断很短，不提供取消。
+        const std::uint64_t diagnosisGeneration = ++m_fileDiagnosisGeneration;
+        if (m_fileDiagnosisStrip != nullptr)
+        {
+            ks::ui::AsyncProgress firstStage;
+            firstStage.stageSource = application_control::fileDiagnosisStageSource(0);
+            firstStage.stageIndex = 0;
+            firstStage.stageCount = application_control::kFileDiagnosisStageCount;
+            m_fileDiagnosisStrip->start(firstStage.stageSource, 0);
+            m_fileDiagnosisStrip->setProgress(firstStage);
+        }
+
         // 在 UI 线程取得隐式共享快照，后台线程不再读取 QWidget 所属缓存。
         QVector<AppLockerRuleRecord> appLockerRulesSnapshot = m_appLockerRules;
         const QPointer<ApplicationControlPage> guardThis(this);
         std::thread([guardThis,
                      filePath,
+                     diagnosisGeneration,
                      appLockerRulesSnapshot = std::move(appLockerRulesSnapshot)]() {
+            // postStage：把即将开始的诊断步骤排队投递到 UI 线程；不读取任何控件。
+            const auto postStage = [guardThis, diagnosisGeneration](const int stageIndex)
+            {
+                QMetaObject::invokeMethod(qApp, [guardThis, diagnosisGeneration, stageIndex]()
+                {
+                    if (!guardThis.isNull())
+                    {
+                        guardThis->applyFileDiagnosisStage(diagnosisGeneration, stageIndex);
+                    }
+                }, Qt::QueuedConnection);
+            };
+
             QVector<KeyValueRecord> rows;
             ks::ui::FieldDocument summaryText;
 
@@ -4052,6 +4161,8 @@ namespace ks::misc
             const QString publisherText = exists
                 ? QString::fromStdString(ks::startup::QueryPublisherTextByPath(filePath.toStdString()))
                 : QString();
+            // 第 2 步：用刷新快照里的 AppLocker 路径规则做只读匹配。
+            postStage(1);
             const QString pathMatchHint = ApplicationControlPage::buildPathMatchHint(
                 filePath,
                 appLockerRulesSnapshot);
@@ -4067,6 +4178,8 @@ namespace ks::misc
             pushRow(QStringLiteral("文件存在"), exists ? QStringLiteral("Yes") : QStringLiteral("No"), normalizedPath);
             pushRow(QStringLiteral("文件类型"), suffixText.isEmpty() ? QStringLiteral("—") : suffixText.toUpper(), QStringLiteral("输入文件扩展名"));
 
+            // 第 3 步：计算文件 SHA256（大文件按 1 MiB 分块读取）。
+            postStage(2);
             if (exists)
             {
                 QFile file(fileInfo.absoluteFilePath());
@@ -4111,6 +4224,8 @@ namespace ks::misc
             QString testAppLockerText;
             if (exists)
             {
+                // 第 4 步：通过 PowerShell 运行 Test-AppLockerPolicy（最长约 12 秒）。
+                postStage(3);
                 QString escapedFilePath = filePath;
                 escapedFilePath.replace(QStringLiteral("'"), QStringLiteral("''"));
                 const QString testScript = appLockerPowerShellPrelude() + QStringLiteral(
@@ -4180,6 +4295,11 @@ namespace ks::misc
             return;
         }
 
+        // 结果真正落表时结束诊断进度行（右键菜单延期期间进度行保持显示）。
+        if (m_fileDiagnosisStrip != nullptr)
+        {
+            m_fileDiagnosisStrip->finish();
+        }
         if (m_fileDiagnosisSummary != nullptr)
         {
             m_fileDiagnosisSummary->setDocument(summaryText);

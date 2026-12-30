@@ -5,6 +5,8 @@
 #include "./ToolbarMetrics.h"
 #include "../Internationalization/LanguageManager.h"
 #include "ThemeBinding.h"
+#include "InlineProgressStrip.h"
+#include "ProgressStripSlot.h"
 #include "../theme.h"
 
 #include <QApplication>
@@ -49,6 +51,32 @@ namespace ks::ui
     namespace
     {
         enum PropertyRole { KindRole = Qt::UserRole + 176, KeyRole, RowRole, ValueRole };
+
+        // kFieldProgressSlot：工具行下方进度行的槽位标识；只在准备超过延迟时才创建。
+        constexpr char kFieldProgressSlot[] = "structured_field_prepare";
+        // kFieldAppliedTicketProperty：记录最近一次已发布投影的票据，延迟计时器据此判断是否仍在准备。
+        constexpr char kFieldAppliedTicketProperty[] = "ksword_field_applied_ticket";
+        // kFieldProgressDelayMs：字段准备超过该时长才显示进度行，普通小文档不创建任何额外控件。
+        constexpr int kFieldProgressDelayMs = 400;
+
+        // finishFieldProgress 作用：收起字段准备进度行（未创建时不做任何事）。
+        // 传入：view 为字段视图；只在 UI 线程调用。
+        void finishFieldProgress(QWidget* view)
+        {
+            if (InlineProgressStrip* const strip = FindProgressStripSlot(view, kFieldProgressSlot))
+            {
+                strip->finish();
+            }
+        }
+
+        // fieldProgressActive 作用：判断字段准备进度行是否已创建且仍在运行（显示提示与用时）。
+        // 调用方式：首份字段准备时决定居中加载标签是否需要显示文字；只在 UI 线程调用。
+        // 传入：view 为字段视图。传出：进度行处于运行状态时返回 true，未创建或已收起返回 false。
+        bool fieldProgressActive(const QWidget* view)
+        {
+            const InlineProgressStrip* const strip = FindProgressStripSlot(view, kFieldProgressSlot);
+            return strip != nullptr && strip->isActive();
+        }
 
         void retireFieldProjection(std::shared_ptr<const FieldTreeProjection> snapshot,
             QHash<QString, bool> expansion = {}, std::function<QString(const QString&)> translate = {})
@@ -523,7 +551,12 @@ namespace ks::ui
         m_valueRowCursor = 0;
         m_valueRootNext = m_valueRootTotal = 0;
         if (shouldDeferHiddenTree())
-        { m_hiddenTreeDirty = true; return; }
+        {
+            m_hiddenTreeDirty = true;
+            // 隐藏期间不准备：旧票据的结果会被丢弃，进度行随之收起，显示后重新开始。
+            finishFieldProgress(this);
+            return;
+        }
         m_hiddenTreeDirty = false;
         m_hiddenTreeLayoutDirty = false;
         const QModelIndex selected = m_valueTree->currentIndex();
@@ -542,7 +575,10 @@ namespace ks::ui
             if (!current()) return;
             m_valueTree->hide();
             if (!current()) return;
-            m_valueLoading->setText(ks::i18n::text(QStringLiteral("shared.fields.loading"), QStringLiteral("正在准备字段...")));
+            // 进度行已在显示同一句提示和用时时，居中标签只保留占位，不重复显示文字。
+            m_valueLoading->setText(fieldProgressActive(this)
+                ? QString()
+                : ks::i18n::text(QStringLiteral("shared.fields.loading"), QStringLiteral("正在准备字段...")));
             m_valueLoading->show();
             if (!current()) return;
         }
@@ -574,7 +610,14 @@ namespace ks::ui
                 if (!guard || !guard->m_valueTree || guard->m_valueTicket != ticket)
                 { retireFieldProjection(std::move(projection), std::move(keptExpansion)); retireFieldSelection(std::move(selection)); return; }
                 if (guard->shouldDeferHiddenTree())
-                { guard->m_hiddenTreeDirty = true; retireFieldProjection(std::move(projection), std::move(keptExpansion)); retireFieldSelection(std::move(selection)); return; }
+                {
+                    guard->m_hiddenTreeDirty = true;
+                    retireFieldProjection(std::move(projection), std::move(keptExpansion));
+                    retireFieldSelection(std::move(selection));
+                    // 结果因隐藏被丢弃：收起进度行，显示后重新准备时再按延迟出现。
+                    finishFieldProgress(guard.data());
+                    return;
+                }
                 const bool prepare = [&]
                 {
                     const auto before = guard->m_valueModel->snapshot();
@@ -628,7 +671,38 @@ namespace ks::ui
                 guard->m_valueLoading->hide();
                 if (!guard || !guard->m_valueTree || guard->m_valueTicket != ticket) return;
                 guard->m_valueTree->show();
+                if (!guard || !guard->m_valueTree || guard->m_valueTicket != ticket) return;
+                // 本票据已发布：记下票据让延迟计时器不再创建进度行，并收起已显示的进度行。
+                guard->setProperty(kFieldAppliedTicketProperty, QVariant::fromValue<qulonglong>(ticket));
+                finishFieldProgress(guard.data());
             }, Qt::QueuedConnection);
+        });
+
+        // 准备超过延迟仍未发布时才创建并显示进度行（总量未知，只显示忙碌轨道与用时）。
+        // 新的准备请求会替代旧请求，不提供取消，避免字段区停在空白状态。
+        QTimer::singleShot(kFieldProgressDelayMs, this, [this, ticket]()
+        {
+            if (!m_valueTree || m_valueTicket != ticket
+                || property(kFieldAppliedTicketProperty).toULongLong() == ticket || shouldDeferHiddenTree())
+            {
+                return;
+            }
+            InlineProgressStrip* const strip = EnsureProgressStripSlot(this,
+                qobject_cast<QBoxLayout*>(layout()), 2, kFieldProgressSlot);
+            if (strip == nullptr || strip->isActive())
+            {
+                return;
+            }
+            // 已经等待了延迟时长，进度行立即显示。
+            strip->setShowDelay(0);
+            strip->start(QStringLiteral("正在准备字段..."), 0);
+            // 首份字段仍在准备时，提示文字与用时改由进度行显示；居中标签清空文字，
+            // 只保留占位让布局高度不变，避免同一句提示出现两次。
+            // 标签已隐藏时清空也无影响：下次显示前 scheduleValueProjection 会重新写入文字。
+            if (m_valueLoading != nullptr)
+            {
+                m_valueLoading->clear();
+            }
         });
     }
 
@@ -781,6 +855,9 @@ namespace ks::ui
         m_valueRows.clear();
         ++m_valueTicket;
         if (m_valueCancel) m_valueCancel->store(true, std::memory_order_relaxed);
+        // 放弃尚未发布的字段准备：发布回调会因票据过期和树已删除直接返回，不会再收起进度行，
+        // 因此在这里收起已显示的进度行，避免它一直转动。
+        finishFieldProgress(this);
         delete m_valueTree;
         m_valueTree = nullptr;
         if (m_valueModel)

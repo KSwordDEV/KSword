@@ -8,6 +8,8 @@
 #include "../UI/ThemeAccentIcon.h"
 #include "../UI/MetricAreaWindow.h"
 #include "../MemoryDock/MemoryDock.h"
+#include "../UI/InlineProgressStrip.h"
+#include "ProcessProgressStrips.h"
 #include <Shellapi.h>
 #include <QSet>
 
@@ -20,6 +22,12 @@ using namespace process_detail_window_internal;
 // - 聚焦“模块信息与模块相关动作”逻辑。
 // ============================================================
 
+namespace
+{
+    // kModuleRefreshStageCount：模块刷新的阶段总数（读取模块与线程 → 读取模块图标）。
+    constexpr int kModuleRefreshStageCount = 2;
+}
+
 // 显式析构第一步关闭请求门禁，随后才销毁派生页面缓存与控件成员。
 ProcessDetailWindow::~ProcessDetailWindow()
 {
@@ -28,6 +36,24 @@ ProcessDetailWindow::~ProcessDetailWindow()
     if (m_moduleOperation)
     {
         m_moduleOperation->close();
+    }
+
+    // 请求门禁关闭后收起模块页进度行并停掉其计时器；
+    // 注入检查的取消标记在此置位，窗口关闭后仍在运行的扫描尽快结束。
+    using process_progress_strips::ModuleTabTask;
+    const ModuleTabTask moduleTabTasks[] = {
+        ModuleTabTask::ModuleRefresh,
+        ModuleTabTask::DllHijack,
+        ModuleTabTask::InjectionTrace
+    };
+    for (const ModuleTabTask task : moduleTabTasks)
+    {
+        ks::ui::InlineProgressStrip* const strip = process_progress_strips::FindModuleTabStrip(m_moduleTab, task);
+        if (strip != nullptr)
+        {
+            process_progress_strips::EndStripRunCancel(strip);
+            strip->finish();
+        }
     }
 }
 
@@ -42,7 +68,32 @@ void ProcessDetailWindow::requestAsyncModuleRefresh(const bool forceRefresh)
             m_moduleRefreshing = m_moduleOperation->isBusy();
             if (m_moduleRefreshing && !m_firstModuleRefreshDone && m_moduleRefreshProgressPid > 0)
             {
-                kPro.set(m_moduleRefreshProgressPid, "开始读取模块快照...", 10, 0.10f);
+                // 枚举结束前不知道模块总数：任务卡片显示忙碌滑块，不再停在固定的 10%。
+                kPro.set(m_moduleRefreshProgressPid, "开始读取模块快照...", 10,
+                    kProgress::kIndeterminateProgress);
+            }
+
+            // 刷新回到空闲（完成、失败、用户停止或身份变化后丢弃）：收起模块页进度行。
+            if (!m_moduleRefreshing)
+            {
+                ks::ui::InlineProgressStrip* const strip = process_progress_strips::FindModuleTabStrip(
+                    m_moduleTab, process_progress_strips::ModuleTabTask::ModuleRefresh);
+                if (strip != nullptr)
+                {
+                    strip->finish();
+                }
+            }
+        });
+
+        // 进度回调：worker 报告的阶段与模块计数交给页内进度行；
+        // 被取消或被新请求取代的旧代次由控制器过滤，不会写到当前进度行上。
+        m_moduleOperation->setProgressCallback([this](const ks::ui::AsyncProgress& progress)
+        {
+            ks::ui::InlineProgressStrip* const strip = process_progress_strips::FindModuleTabStrip(
+                m_moduleTab, process_progress_strips::ModuleTabTask::ModuleRefresh);
+            if (strip != nullptr)
+            {
+                strip->setProgress(progress);
             }
         });
     }
@@ -70,6 +121,27 @@ void ProcessDetailWindow::requestAsyncModuleRefresh(const bool forceRefresh)
     const int progressPid = firstRefresh ? m_moduleRefreshProgressPid : 0; // 值化收尾资源。
     updateModuleStatusLabel("● 正在刷新模块列表...", true);
 
+    // 页内进度行：第一阶段读取模块与线程（勾选签名校验时逐个校验签名），总量未知先显示忙碌滑块；
+    // 第二阶段按模块数显示“已处理/总数”。用户停止后保留上一次的模块列表。
+    ks::ui::InlineProgressStrip* const moduleStrip = process_progress_strips::EnsureModuleTabStrip(
+        m_moduleTab, m_moduleLayout, m_moduleStatusLabel, process_progress_strips::ModuleTabTask::ModuleRefresh);
+    if (moduleStrip != nullptr)
+    {
+        moduleStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止刷新，保留当前模块列表")));
+        moduleStrip->setCancelHandler([this]()
+        {
+            // 取消当前与排队的刷新请求；状态回调随即把进度行收起。
+            if (m_moduleOperation)
+            {
+                m_moduleOperation->cancel();
+            }
+            updateModuleStatusLabel(ks::i18n::sourceText(QStringLiteral("● 已停止刷新，保留上一次的模块列表")), false);
+        });
+        moduleStrip->start(request.includeSignature
+            ? QStringLiteral("读取模块并校验签名")
+            : QStringLiteral("读取模块与线程"), 0);
+    }
+
     // 刷新开始日志：记录本轮身份、选项和触发来源，区分自动首刷与用户强制刷新。
     kLogEvent moduleRefreshStartEvent;
     info << moduleRefreshStartEvent
@@ -86,10 +158,21 @@ void ProcessDetailWindow::requestAsyncModuleRefresh(const bool forceRefresh)
             const auto startTime = std::chrono::steady_clock::now(); // 查询耗时基准。
             auto result = std::make_shared<ModuleRefreshResult>(); // 后台按值结果，不含任何页面地址。
             result->includeSignatureCheck = snapshot.includeSignature;
+
+            // 阶段 1/2：读取模块与线程；勾选签名校验时后端会逐个校验签名，总量此时未知。
+            token.reportProgress(0, 0,
+                snapshot.includeSignature ? QStringLiteral("读取模块并校验签名") : QStringLiteral("读取模块与线程"),
+                0, kModuleRefreshStageCount);
             if (!token.isCanceled())
             {
+                // 取消回调：用户停止或被新请求取代后，后端在模块与签名之间提前结束；
+                // 这类结果本来就不会被应用，提前结束只是少做无用功。
+                const auto refreshCanceled = [&token]()
+                {
+                    return token.isCanceled();
+                };
                 result->moduleSnapshot = ks::process::EnumerateProcessModulesAndThreadsIfIdentityMatches(
-                    snapshot.processId, snapshot.creationTime, snapshot.includeSignature);
+                    snapshot.processId, snapshot.creationTime, snapshot.includeSignature, refreshCanceled);
             }
             auto rows = std::shared_ptr<std::vector<ModuleRowValue>>(new std::vector<ModuleRowValue>,
                 [](std::vector<ModuleRowValue>* obsolete) noexcept
@@ -117,6 +200,11 @@ void ProcessDetailWindow::requestAsyncModuleRefresh(const bool forceRefresh)
                 ~ShellIconOwner() { if (value) ::DestroyIcon(value); }
             };
             rows->reserve(result->moduleSnapshot.modules.size());
+
+            // 阶段 2/2：逐个读取模块图标，模块总数已知，按“已处理/总数”报告。
+            const qint64 moduleTotal = static_cast<qint64>(result->moduleSnapshot.modules.size()); // 本轮模块总数。
+            qint64 processedModules = 0; // 已读取图标（或跳过）的模块数。
+            token.reportProgress(0, moduleTotal, QStringLiteral("读取模块图标"), 1, kModuleRefreshStageCount);
             for (auto& record : result->moduleSnapshot.modules)
             {
                 QImage image;
@@ -130,6 +218,10 @@ void ProcessDetailWindow::requestAsyncModuleRefresh(const bool forceRefresh)
                     if (queried != 0 && icon.value != nullptr) image = QImage::fromHICON(icon.value);
                 }
                 rows->push_back(ModuleRowValue{std::move(record), std::move(image)});
+
+                // 每处理一个模块报告一次；控制器只保留最新值并按约 100ms 合并投递。
+                ++processedModules;
+                token.reportProgress(processedModules, moduleTotal);
             }
             result->moduleCount = rows->size();
             result->threadCount = result->moduleSnapshot.threads.size();
@@ -213,6 +305,14 @@ bool ProcessDetailWindow::tryApplyModuleRefreshResult(const std::uint64_t ticket
         {
             return false;
         }
+    }
+
+    // 结果开始写入模块表：此后再停止会让表格与状态文字不一致，收起取消按钮，进度行保留到表格就绪。
+    ks::ui::InlineProgressStrip* const moduleStrip = process_progress_strips::FindModuleTabStrip(
+        m_moduleTab, process_progress_strips::ModuleTabTask::ModuleRefresh);
+    if (moduleStrip != nullptr)
+    {
+        moduleStrip->setCancelHandler({});
     }
     applyModuleRefreshResult(refreshResult);
     return false; // Completion belongs to the final visible immutable projection.

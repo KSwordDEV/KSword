@@ -80,7 +80,9 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Production shell fixture compilation failed: $previewUnit" }
         $previewObjects += $previewObject
     }
-    foreach ($previewShared in @('StructuredFieldView.o', 'moc_StructuredFieldView.o', 'LanguageManager.o', 'ThemeBinding.o')) {
+    # 字段视图的页内进度行对象同样来自属性视图回归；主题与状态色对象由本预览自行编译，避免重复符号。
+    foreach ($previewShared in @('StructuredFieldView.o', 'moc_StructuredFieldView.o', 'LanguageManager.o', 'ThemeBinding.o',
+        'InlineProgressStrip.o', 'ProgressStripSlot.o', 'CollectionSummaryLine.o', 'moc_InlineProgressStrip.o')) {
         $previewObjects += Join-Path $previewRepository "work/file-property-view-ui-tests/$previewShared"
     }
     $previewLanguages = Join-Path $previewOutput 'languages'

@@ -16,6 +16,7 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h" // ks::ui::ParameterForm：标签 + 字段 + 说明行的参数分区表单。
 #include "../UI/PerfTrace.h"
 #include <QFormLayout>
 #include "../UI/TableColumnAutoFit.h"
@@ -54,7 +55,8 @@ namespace
         Reset, Cancel, TypeCaption, ValueCaption, RangeCaption, Compare,
         Equal, Greater, Less, Between, Changed, Unchanged, Increased, Decreased,
         ValueA, ValueB, CompareConditionCaption, CompareValueCaption,
-        BackendUser, BackendDriver, BackendHvm, BackendDdma, BackendCaption, Status
+        BackendUser, BackendDriver, BackendHvm, BackendDdma, BackendCaption, Status,
+        RangeGroup
     };
     struct MemorySearchTextEntry
     {
@@ -106,7 +108,8 @@ namespace
         {"ks_memory_search_backend", "HVM（私有页表窗口）", false},
         {"ks_memory_search_backend", "DDMA（磁盘 DMA）", false},
         {"ks_memory_search_backend_caption", "访问后端", false},
-        {"ks_memory_search_status", "就绪", false}
+        {"ks_memory_search_status", "就绪", false},
+        {"ks_memory_search_range_group", "搜索范围", false}
     };
     constexpr char kMemorySearchBackendHintTarget[] = "ks_memory_search_backend_hint";
     constexpr char kMemorySearchTableTarget[] = "ks_memory_search_table";
@@ -1283,24 +1286,29 @@ void MemoryDock::initializeMemoryRegionTab()
 QVector<ks::ui::PageSearchBodyText> MemoryDock::coldMemorySearchBody()
 {
     QVector<ks::ui::PageSearchBodyText> body;
-    body.reserve(50);
+    body.reserve(52);
     const auto text = [](MemorySearchText id) { return ks::i18n::sourceText(memorySearchSource(id)); };
     const auto append = [&body, &text](MemorySearchText id, const QStringList& groups = {})
     {
         body.append({text(id), memorySearchTarget(id), groups, memorySearchEntry(id).mnemonic});
     };
-    // ParameterWorkspace reparents the condition/compare/backend panels into
+    // ParameterWorkspace reparents the condition/range/compare/backend panels into
     // the parameter canvas and the four buttons into its fixed action footer.
     append(MemorySearchText::Condition);
     const QStringList condition{text(MemorySearchText::Condition)};
     for (const auto id : {MemorySearchText::TypeByte, MemorySearchText::TypeInt16,
         MemorySearchText::TypeInt32, MemorySearchText::TypeInt64, MemorySearchText::TypeFloat32,
         MemorySearchText::TypeFloat64, MemorySearchText::TypeBytes, MemorySearchText::TypeAscii,
-        MemorySearchText::TypeUnicode, MemorySearchText::ValuePlaceholder, MemorySearchText::RangeAll,
-        MemorySearchText::RangeCustom, MemorySearchText::RangeStart, MemorySearchText::RangeEnd,
-        MemorySearchText::ImageOnly, MemorySearchText::HeapOnly, MemorySearchText::StackOnly,
-        MemorySearchText::TypeCaption, MemorySearchText::ValueCaption, MemorySearchText::RangeCaption})
+        MemorySearchText::TypeUnicode, MemorySearchText::ValuePlaceholder,
+        MemorySearchText::TypeCaption, MemorySearchText::ValueCaption})
         append(id, condition);
+    append(MemorySearchText::RangeGroup);
+    const QStringList range{text(MemorySearchText::RangeGroup)};
+    for (const auto id : {MemorySearchText::RangeAll, MemorySearchText::RangeCustom,
+        MemorySearchText::RangeStart, MemorySearchText::RangeEnd,
+        MemorySearchText::ImageOnly, MemorySearchText::HeapOnly, MemorySearchText::StackOnly,
+        MemorySearchText::RangeCaption})
+        append(id, range);
     append(MemorySearchText::Compare);
     const QStringList compare{text(MemorySearchText::Compare)};
     for (const auto id : {MemorySearchText::Equal, MemorySearchText::Greater, MemorySearchText::Less,
@@ -1348,14 +1356,20 @@ void MemoryDock::initializeMemorySearchTab()
     const QString inputStyle = buildBlueInputStyle();
     const QString buttonStyle = buildBlueButtonStyle();
 
-    // 搜索条件面板。
+    // 搜索条件分区：先选数据格式，再填要查找的值。
     QGroupBox* conditionGroup = new QGroupBox(memorySearchSource(MemorySearchText::Condition), m_tabSearch);
     conditionGroup->setObjectName(memorySearchTarget(MemorySearchText::Condition));
+    // 分区标题、留白与字段表单由共享参数分区入口统一管理。
+    auto* conditionBox = new QVBoxLayout(conditionGroup);
+    conditionBox->setContentsMargins(0, 0, 0, 0);
+    conditionBox->setSpacing(8);
+    auto* conditionForm = new ks::ui::ParameterForm(conditionGroup);
+    conditionBox->addWidget(conditionForm);
     ks::ui::StyleParameterSection(conditionGroup);
-    QGridLayout* conditionLayout = new QGridLayout(conditionGroup);
-    conditionLayout->setHorizontalSpacing(8);
-    conditionLayout->setVerticalSpacing(6);
+    ks::ui::SetParameterSectionDescription(conditionGroup,
+        QStringLiteral("先选数据格式，再填要查找的值"));
 
+    // 数据类型下拉：取值与 SearchValueType 枚举一一对应，顺序不能改。
     m_searchTypeCombo = new QComboBox(conditionGroup);
     m_searchTypeCombo->setObjectName(memorySearchTarget(MemorySearchText::TypeByte));
     m_searchTypeCombo->addItem(memorySearchSource(MemorySearchText::TypeByte), static_cast<int>(SearchValueType::Byte));
@@ -1368,20 +1382,48 @@ void MemoryDock::initializeMemorySearchTab()
     m_searchTypeCombo->addItem(memorySearchSource(MemorySearchText::TypeAscii), static_cast<int>(SearchValueType::StringAscii));
     m_searchTypeCombo->addItem(memorySearchSource(MemorySearchText::TypeUnicode), static_cast<int>(SearchValueType::StringUnicode));
     ks::ui::StylePrimaryCombo(m_searchTypeCombo);
+    m_searchTypeCombo->setToolTip("选择要搜索的数据类型；类型必须和内存中实际存放的格式一致才能搜到");
 
+    // 搜索值输入框：首次扫描的核心输入，解析方式随上面的数据类型。
     m_searchValueEdit = new QLineEdit(conditionGroup);
     m_searchValueEdit->setObjectName(memorySearchTarget(MemorySearchText::ValuePlaceholder));
     m_searchValueEdit->setPlaceholderText(memorySearchSource(MemorySearchText::ValuePlaceholder));
     m_searchValueEdit->setStyleSheet(inputStyle);
 
-    m_searchRangeCombo = new QComboBox(conditionGroup);
+    // 两行字段加入条件表单；标题标签的对象名还原为搜索索引登记的名字，供页内搜索定位。
+    ks::ui::ParameterFieldRow* typeRow = conditionForm->addField(
+        memorySearchSource(MemorySearchText::TypeCaption), m_searchTypeCombo,
+        QStringLiteral("要查找的数值格式，需与内存里实际存放的一致"));
+    typeRow->label()->setObjectName(memorySearchTarget(MemorySearchText::TypeCaption));
+    ks::ui::ParameterFieldRow* valueRow = conditionForm->addField(
+        memorySearchSource(MemorySearchText::ValueCaption), m_searchValueEdit,
+        QStringLiteral("要查找的内容，格式随上面的数据类型"));
+    valueRow->label()->setObjectName(memorySearchTarget(MemorySearchText::ValueCaption));
+    workspace->parameters()->addWidget(conditionGroup);
+
+    // 搜索范围分区：限定地址区间和内存区域。
+    QGroupBox* rangeGroup = new QGroupBox(memorySearchSource(MemorySearchText::RangeGroup), m_tabSearch);
+    rangeGroup->setObjectName(memorySearchTarget(MemorySearchText::RangeGroup));
+    auto* rangeBox = new QVBoxLayout(rangeGroup);
+    rangeBox->setContentsMargins(0, 0, 0, 0);
+    rangeBox->setSpacing(8);
+    auto* rangeForm = new ks::ui::ParameterForm(rangeGroup);
+    rangeBox->addWidget(rangeForm);
+    ks::ui::StyleParameterSection(rangeGroup);
+    ks::ui::SetParameterSectionDescription(rangeGroup,
+        QStringLiteral("限定搜索的地址区间和内存区域"));
+
+    // 范围模式下拉：整个内存或自定义区间。
+    m_searchRangeCombo = new QComboBox(rangeGroup);
     m_searchRangeCombo->setObjectName(memorySearchTarget(MemorySearchText::RangeAll));
     m_searchRangeCombo->addItem(memorySearchSource(MemorySearchText::RangeAll));
     m_searchRangeCombo->addItem(memorySearchSource(MemorySearchText::RangeCustom));
     ks::ui::StylePrimaryCombo(m_searchRangeCombo);
+    m_searchRangeCombo->setToolTip("限定搜索的地址范围；选“自定义范围”后可填写起止地址");
 
-    m_searchRangeStartEdit = new QLineEdit(conditionGroup);
-    m_searchRangeEndEdit = new QLineEdit(conditionGroup);
+    // 自定义区间的起止地址：默认选整个内存时禁用，由范围切换信号开启。
+    m_searchRangeStartEdit = new QLineEdit(rangeGroup);
+    m_searchRangeEndEdit = new QLineEdit(rangeGroup);
     m_searchRangeStartEdit->setObjectName(memorySearchTarget(MemorySearchText::RangeStart));
     m_searchRangeEndEdit->setObjectName(memorySearchTarget(MemorySearchText::RangeEnd));
     m_searchRangeStartEdit->setPlaceholderText(memorySearchSource(MemorySearchText::RangeStart));
@@ -1391,22 +1433,39 @@ void MemoryDock::initializeMemorySearchTab()
     m_searchRangeStartEdit->setEnabled(false);
     m_searchRangeEndEdit->setEnabled(false);
 
-    m_searchImageOnlyCheck = new QCheckBox(memorySearchSource(MemorySearchText::ImageOnly), conditionGroup);
-    m_searchHeapOnlyCheck = new QCheckBox(memorySearchSource(MemorySearchText::HeapOnly), conditionGroup);
-    m_searchStackOnlyCheck = new QCheckBox(memorySearchSource(MemorySearchText::StackOnly), conditionGroup);
+    // 三个区域开关：各自只缩小到一类内存，判定为近似。
+    m_searchImageOnlyCheck = new QCheckBox(memorySearchSource(MemorySearchText::ImageOnly), rangeGroup);
+    m_searchHeapOnlyCheck = new QCheckBox(memorySearchSource(MemorySearchText::HeapOnly), rangeGroup);
+    m_searchStackOnlyCheck = new QCheckBox(memorySearchSource(MemorySearchText::StackOnly), rangeGroup);
     m_searchImageOnlyCheck->setObjectName(memorySearchTarget(MemorySearchText::ImageOnly));
     m_searchHeapOnlyCheck->setObjectName(memorySearchTarget(MemorySearchText::HeapOnly));
     m_searchStackOnlyCheck->setObjectName(memorySearchTarget(MemorySearchText::StackOnly));
-    m_searchTypeCombo->setToolTip("选择要搜索的数据类型；类型必须和内存中实际存放的格式一致才能搜到");
-    m_searchRangeCombo->setToolTip("限定搜索的地址范围；选“自定义范围”后可填写起止地址");
     m_searchImageOnlyCheck->setToolTip("只在 exe/dll 映射的内存中搜索");
     m_searchHeapOnlyCheck->setToolTip("只在推测为堆（程序动态分配）的内存中搜索，判定为近似值");
     m_searchStackOnlyCheck->setToolTip("只在推测为栈（函数局部变量）的内存中搜索，判定为近似值");
 
-    m_firstScanButton = new QPushButton(QIcon(":/Icon/log_track.svg"), memorySearchSource(MemorySearchText::FirstScan), conditionGroup);
-    m_nextScanButton = new QPushButton(QIcon(":/Icon/codeeditor_find.svg"), memorySearchSource(MemorySearchText::NextScan), conditionGroup);
-    m_resetScanButton = new QPushButton(QIcon(":/Icon/log_clear.svg"), memorySearchSource(MemorySearchText::Reset), conditionGroup);
-    m_cancelScanButton = new QPushButton(QIcon(":/Icon/process_terminate.svg"), memorySearchSource(MemorySearchText::Cancel), conditionGroup);
+    // 范围字段加入表单：下拉与起止地址各带说明，三个区域开关占整行。
+    ks::ui::ParameterFieldRow* rangeModeRow = rangeForm->addField(
+        memorySearchSource(MemorySearchText::RangeCaption), m_searchRangeCombo,
+        QStringLiteral("搜索整个内存，或只搜自定义地址区间"));
+    rangeModeRow->label()->setObjectName(memorySearchTarget(MemorySearchText::RangeCaption));
+    rangeForm->addField(memorySearchSource(MemorySearchText::RangeStart), m_searchRangeStartEdit,
+        QStringLiteral("自定义区间的起点，无前缀按十六进制"));
+    rangeForm->addField(memorySearchSource(MemorySearchText::RangeEnd), m_searchRangeEndEdit,
+        QStringLiteral("自定义区间的终点，不能小于起点"));
+    rangeForm->addWideField(m_searchImageOnlyCheck,
+        QStringLiteral("只搜 exe/dll 映射的内存"));
+    rangeForm->addWideField(m_searchHeapOnlyCheck,
+        QStringLiteral("只搜推测为堆（程序动态分配）的内存"));
+    rangeForm->addWideField(m_searchStackOnlyCheck,
+        QStringLiteral("只搜推测为栈（函数局部变量）的内存，不能与仅堆同时开"));
+    workspace->parameters()->addWidget(rangeGroup);
+
+    // 四个扫描动作按钮：固定在工作区底部动作栏，不随参数滚动。
+    m_firstScanButton = new QPushButton(QIcon(":/Icon/log_track.svg"), memorySearchSource(MemorySearchText::FirstScan), m_tabSearch);
+    m_nextScanButton = new QPushButton(QIcon(":/Icon/codeeditor_find.svg"), memorySearchSource(MemorySearchText::NextScan), m_tabSearch);
+    m_resetScanButton = new QPushButton(QIcon(":/Icon/log_clear.svg"), memorySearchSource(MemorySearchText::Reset), m_tabSearch);
+    m_cancelScanButton = new QPushButton(QIcon(":/Icon/process_terminate.svg"), memorySearchSource(MemorySearchText::Cancel), m_tabSearch);
     m_firstScanButton->setObjectName(memorySearchTarget(MemorySearchText::FirstScan));
     m_nextScanButton->setObjectName(memorySearchTarget(MemorySearchText::NextScan));
     m_resetScanButton->setObjectName(memorySearchTarget(MemorySearchText::Reset));
@@ -1427,27 +1486,6 @@ void MemoryDock::initializeMemorySearchTab()
     m_nextScanButton->setEnabled(false);
     m_cancelScanButton->setEnabled(false);
 
-    // 原七列表单拆为单列；起止地址和区域开关保持可见，不依赖横向滚动。
-    auto* typeCaption = new QLabel(memorySearchSource(MemorySearchText::TypeCaption), conditionGroup);
-    typeCaption->setObjectName(memorySearchTarget(MemorySearchText::TypeCaption));
-    conditionLayout->addWidget(typeCaption, 0, 0);
-    conditionLayout->addWidget(m_searchTypeCombo, 1, 0);
-    auto* valueCaption = new QLabel(memorySearchSource(MemorySearchText::ValueCaption), conditionGroup);
-    valueCaption->setObjectName(memorySearchTarget(MemorySearchText::ValueCaption));
-    conditionLayout->addWidget(valueCaption, 2, 0);
-    conditionLayout->addWidget(m_searchValueEdit, 3, 0);
-    auto* rangeCaption = new QLabel(memorySearchSource(MemorySearchText::RangeCaption), conditionGroup);
-    rangeCaption->setObjectName(memorySearchTarget(MemorySearchText::RangeCaption));
-    conditionLayout->addWidget(rangeCaption, 4, 0);
-    conditionLayout->addWidget(m_searchRangeCombo, 5, 0);
-    conditionLayout->addWidget(m_searchRangeStartEdit, 6, 0);
-    conditionLayout->addWidget(m_searchRangeEndEdit, 7, 0);
-    conditionLayout->addWidget(m_searchImageOnlyCheck, 8, 0);
-    conditionLayout->addWidget(m_searchHeapOnlyCheck, 9, 0);
-    conditionLayout->addWidget(m_searchStackOnlyCheck, 10, 0);
-    conditionLayout->setColumnStretch(0, 1);
-    workspace->parameters()->addWidget(conditionGroup);
-
     // 四个扫描动作以两行固定，避免窄栏按钮互相挤压。
     auto* scanActions = new QGridLayout();
     scanActions->addWidget(m_firstScanButton, 0, 0);
@@ -1456,15 +1494,19 @@ void MemoryDock::initializeMemorySearchTab()
     scanActions->addWidget(m_cancelScanButton, 1, 1);
     workspace->actions()->addLayout(scanActions, 1);
 
+    // 再次扫描过滤分区：在上次结果里继续筛选。
     QGroupBox* compareGroup = new QGroupBox(memorySearchSource(MemorySearchText::Compare), m_tabSearch);
     compareGroup->setObjectName(memorySearchTarget(MemorySearchText::Compare));
+    auto* compareBox = new QVBoxLayout(compareGroup);
+    compareBox->setContentsMargins(0, 0, 0, 0);
+    compareBox->setSpacing(8);
+    auto* compareForm = new ks::ui::ParameterForm(compareGroup);
+    compareBox->addWidget(compareForm);
     ks::ui::StyleParameterSection(compareGroup);
-    QFormLayout* compareLayout = new QFormLayout(compareGroup);
-    compareLayout->setRowWrapPolicy(QFormLayout::WrapAllRows);
-    compareLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    compareLayout->setContentsMargins(8, 6, 8, 6);
-    compareLayout->setSpacing(8);
+    ks::ui::SetParameterSectionDescription(compareGroup,
+        QStringLiteral("在上次结果里继续筛选，逐步缩小范围"));
 
+    // 筛选条件下拉：取值与 SearchCompareMode 枚举一一对应，顺序不能改。
     m_nextScanCompareCombo = new QComboBox(compareGroup);
     m_nextScanCompareCombo->setObjectName(memorySearchTarget(MemorySearchText::Equal));
     m_nextScanCompareCombo->addItem(memorySearchSource(MemorySearchText::Equal), static_cast<int>(SearchCompareMode::Equal));
@@ -1478,6 +1520,7 @@ void MemoryDock::initializeMemorySearchTab()
     ks::ui::StylePrimaryCombo(m_nextScanCompareCombo);
     m_nextScanCompareCombo->setToolTip("再次扫描时的筛选方式：可按新值比较，也可按“变化/未变化/增加/减少”筛选");
 
+    // 比较值输入框：值A 用于数值比较与非数值“等于”，值B 只在“介于”模式出现。
     m_nextScanValueEdit = new QLineEdit(compareGroup);
     m_nextScanValueBEdit = new QLineEdit(compareGroup);
     m_nextScanValueEdit->setObjectName(memorySearchTarget(MemorySearchText::ValueA));
@@ -1486,13 +1529,20 @@ void MemoryDock::initializeMemorySearchTab()
     m_nextScanValueBEdit->setPlaceholderText(memorySearchSource(MemorySearchText::ValueB));
     m_nextScanValueEdit->setStyleSheet(inputStyle);
     m_nextScanValueBEdit->setStyleSheet(inputStyle);
-    m_nextScanValueBEdit->setVisible(false);
 
-    compareLayout->addRow(memorySearchSource(MemorySearchText::CompareConditionCaption), m_nextScanCompareCombo);
-    compareLayout->labelForField(m_nextScanCompareCombo)->setObjectName(memorySearchTarget(MemorySearchText::CompareConditionCaption));
-    compareLayout->addRow(memorySearchSource(MemorySearchText::CompareValueCaption), m_nextScanValueEdit);
-    compareLayout->labelForField(m_nextScanValueEdit)->setObjectName(memorySearchTarget(MemorySearchText::CompareValueCaption));
-    compareLayout->addRow(m_nextScanValueBEdit);
+    // 三行字段加入过滤表单；条件/值标签还原搜索索引登记的名字，值B 初始整行隐藏。
+    ks::ui::ParameterFieldRow* compareConditionRow = compareForm->addField(
+        memorySearchSource(MemorySearchText::CompareConditionCaption), m_nextScanCompareCombo,
+        QStringLiteral("按新值比较，或按变化/增加/减少筛选"));
+    compareConditionRow->label()->setObjectName(memorySearchTarget(MemorySearchText::CompareConditionCaption));
+    ks::ui::ParameterFieldRow* compareValueRow = compareForm->addField(
+        memorySearchSource(MemorySearchText::CompareValueCaption), m_nextScanValueEdit,
+        QStringLiteral("供等于/大于/小于/介于比较的目标值"));
+    compareValueRow->label()->setObjectName(memorySearchTarget(MemorySearchText::CompareValueCaption));
+    ks::ui::ParameterFieldRow* compareValueBRow = compareForm->addField(
+        QStringLiteral("上界"), m_nextScanValueBEdit,
+        QStringLiteral("介于模式填区间上界"));
+    compareValueBRow->setVisible(false);
     workspace->parameters()->addWidget(compareGroup);
 
     // 只在本页将访问后端横条转为纵向，其他专业编辑器工具条保持原布局。

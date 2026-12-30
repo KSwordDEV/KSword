@@ -3,8 +3,11 @@
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/AsyncCleanupRegistry.h"
+#include "../UI/InlineProgressRun.h"
+#include "../UI/InlineProgressStrip.h"
 
 #include <QApplication>
+#include <QBoxLayout>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QElapsedTimer>
@@ -17,6 +20,32 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTimer>
+
+namespace
+{
+    // kSearchProgressSlot：注册表搜索进度行的槽位标识；进度行位于搜索条件行与结果区之间。
+    constexpr const char* kSearchProgressSlot = "registry_search";
+    // kSearchProgressOwner：搜索进度行的所有者标签。
+    const QString kSearchProgressOwner = QStringLiteral("registry_search");
+
+    // ensureSearchProgressStrip 作用：取回（必要时创建）搜索进度行，插在冻结的搜索请求说明下方。
+    // 调用方式：startSearchAsync 在提交搜索前调用。
+    // 传入：requestLabel 为搜索请求说明标签，它和搜索条件行、结果分割器同属一个纵向布局。
+    // 传出：进度行指针；说明标签或其布局缺失时返回 nullptr，调用方跳过进度显示。
+    ks::ui::InlineProgressStrip* ensureSearchProgressStrip(QLabel* requestLabel)
+    {
+        QWidget* const host = requestLabel != nullptr ? requestLabel->parentWidget() : nullptr;
+        QBoxLayout* const layout = host != nullptr ? qobject_cast<QBoxLayout*>(host->layout()) : nullptr;
+        ks::ui::InlineProgressStrip* const strip =
+            ks::ui::EnsureInlineProgressSlot(host, layout, requestLabel, kSearchProgressSlot);
+        if (strip != nullptr)
+        {
+            // 左右留白与搜索条件行一致（6px / 3px），进度文字和输入框左边缘对齐。
+            strip->setContentsMargins(6, 3, 6, 3);
+        }
+        return strip;
+    }
+}
 
 void RegistryDock::startSearchAsync()
 {
@@ -82,22 +111,70 @@ void RegistryDock::startSearchAsync()
     m_searchFlushTimer->start();
     m_progressPid = kPro.add(this, "注册表", "搜索");
     session->progressPid = m_progressPid;
-    kPro.set(m_progressPid, "搜索中", 0, 0.0f);
+    // 搜索总键数事先未知，任务卡片显示忙碌滑块，结束时由结果刷新逻辑置为 100%。
+    kPro.set(m_progressPid, "搜索中", 0, kProgress::kIndeterminateProgress);
+
+    // ===================== 页内搜索进度行 =====================
+    // strip：搜索条件行下方的进度行；runId：本次搜索的进度轮次号，旧搜索的迟到更新据此丢弃。
+    const QPointer<ks::ui::InlineProgressStrip> strip(ensureSearchProgressStrip(m_searchRequestLabel));
+    const quint64 runId = ks::ui::BeginInlineProgressRun(strip.data(), kSearchProgressOwner,
+        ks::i18n::sourceText(QStringLiteral("搜索中：扫描 %1 键，命中 %2 项。")).arg(0).arg(0), 0);
+    if (!strip.isNull() && runId != 0)
+    {
+        // 取消按钮与“停止搜索”按钮走同一条停止路径，已列出的结果保留。
+        const QPointer<RegistryDock> guardedDock(this);
+        strip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止搜索")));
+        strip->setCancelHandler([guardedDock]() {
+            if (!guardedDock.isNull()) guardedDock->stopSearch(false);
+        });
+    }
+    // weakSession：只用于在进度回调里读取命中数，不延长会话寿命（旧会话仍在后台线程释放）。
+    const std::weak_ptr<SearchSession> weakSession = session;
+    m_searchOperation->setProgressCallback([strip, runId, weakSession](const ks::ui::AsyncProgress& progress) {
+        // 进度行已被新搜索占用或已结束时丢弃本次更新。
+        if (strip.isNull() || !ks::ui::IsInlineProgressRunCurrent(strip.data(), runId)) return;
+        const std::shared_ptr<SearchSession> liveSession = weakSession.lock();
+        const qulonglong hitCount = liveSession ? static_cast<qulonglong>(liveSession->hits.load()) : 0;
+        // 阶段文字带已扫描键数与命中数；多根键搜索时附带“第几/共几个根键”。
+        ks::ui::AsyncProgress shown = progress;
+        shown.stageSource = ks::i18n::sourceText(QStringLiteral("搜索中：扫描 %1 键，命中 %2 项。"))
+            .arg(static_cast<qulonglong>(progress.done)).arg(hitCount);
+        strip->setProgress(shown);
+    });
+
     struct Request {
         QStringList roots; QString keyword; SearchOptions options; bool r0;
         std::shared_ptr<SearchSession> session;
         std::shared_ptr<ks::ui::AsyncCleanupRegistry::Lease> lease;
     } request{roots, keyword, options, r0, session, std::move(lease)};
     struct Result {};
+    const auto dispatcher = m_uiDispatcher; // dispatcher：页面投递门禁，供收尾回调回到 UI 线程收起进度行。
     const auto ticket = m_searchOperation->submit<Request, Result>(std::move(request),
         [](const Request& input, const ks::ui::AsyncOperationToken& token) {
-            const auto shouldStop = [&]() { return token.isCanceled() || input.session->stopping.load(); };
+            // rootCount / rootIndex：根键总数与当前根键序号；多根键时按根键分阶段报告进度。
+            const int rootCount = static_cast<int>(input.roots.size());
+            int rootIndex = 0;
+            // lastReportedScanned：上次报告时的已扫描键数，只在键数变化时报告，避免逐个值加锁。
+            std::size_t lastReportedScanned = static_cast<std::size_t>(-1);
+            const auto reportScanned = [&]() {
+                const std::size_t scannedNow = input.session->scanned.load();
+                if (scannedNow == lastReportedScanned) return;
+                lastReportedScanned = scannedNow;
+                token.reportProgress(static_cast<qint64>(scannedNow), 0, QString(),
+                    rootCount > 1 ? rootIndex : -1, rootCount > 1 ? rootCount : -1);
+            };
+            // shouldStop 在每个键、每个值之间被调用：顺带报告进度，停止条件保持不变。
+            const auto shouldStop = [&]() {
+                reportScanned();
+                return token.isCanceled() || input.session->stopping.load();
+            };
             std::size_t scanned = 0, hits = 0;
             auto terminal = SearchSession::State::Complete;
             try
             {
-                for (const auto& root : input.roots)
+                for (rootIndex = 0; rootIndex < rootCount; ++rootIndex)
                 {
+                    const QString& root = input.roots.at(rootIndex);
                     if (shouldStop()) break;
                     const bool useR0 = input.r0 && root != QStringLiteral("HKEY_CLASSES_ROOT")
                         && !root.startsWith(QStringLiteral("HKEY_CLASSES_ROOT\\"), Qt::CaseInsensitive);
@@ -111,13 +188,35 @@ void RegistryDock::startSearchAsync()
             input.session->state.store(terminal);
             return Result{};
         },
-        [this](const Result&, std::uint64_t) { flushPendingSearchRows(); return true; },
-        [this, session](std::exception_ptr) { session->state.store(SearchSession::State::Failed); flushPendingSearchRows(); },
-        [pid = session->progressPid](const ks::ui::AsyncOperationOutcome outcome) {
+        [this, strip, runId](const Result&, std::uint64_t) {
+            // 后台扫描已结束：收起进度行，剩余结果行仍由刷新定时器分批写入。
+            if (!strip.isNull()) ks::ui::FinishInlineProgressRun(strip.data(), runId);
+            flushPendingSearchRows();
+            return true;
+        },
+        [this, session, strip, runId](std::exception_ptr) {
+            if (!strip.isNull()) ks::ui::FinishInlineProgressRun(strip.data(), runId);
+            session->state.store(SearchSession::State::Failed);
+            flushPendingSearchRows();
+        },
+        [pid = session->progressPid, dispatcher, strip, runId](const ks::ui::AsyncOperationOutcome outcome) {
             if (outcome == ks::ui::AsyncOperationOutcome::Canceled || outcome == ks::ui::AsyncOperationOutcome::OwnerClosed)
                 kPro.set(pid, "搜索停止", 0, 100.0f);
+            // 收尾可能在后台线程执行：只投递到 UI 线程，由轮次号确认后再收起进度行（切换视图等取消路径）。
+            if (dispatcher)
+            {
+                dispatcher->post([strip, runId]() {
+                    if (!strip.isNull()) ks::ui::FinishInlineProgressRun(strip.data(), runId);
+                });
+            }
         });
-    if (!ticket) { session->state.store(SearchSession::State::Failed); flushPendingSearchRows(); }
+    if (!ticket)
+    {
+        // 搜索未被接受：没有后台任务，立即收起进度行并按失败收尾。
+        if (!strip.isNull()) ks::ui::FinishInlineProgressRun(strip.data(), runId);
+        session->state.store(SearchSession::State::Failed);
+        flushPendingSearchRows();
+    }
 }
 
 QStringList RegistryDock::searchInputIdentity() const

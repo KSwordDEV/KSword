@@ -19,6 +19,8 @@
 #include <memory>
 
 struct CodeEditorReadOnlyViewState;
+// CodeEditorOpenRestoreState：工具栏大文件打开清空正文前保存的旧文档快照，定义在 CodeEditorWidget.cpp。
+struct CodeEditorOpenRestoreState;
 
 class QComboBox;
 class QLabel;
@@ -62,8 +64,27 @@ public:
 
     // setRawText：
     // - 无条件按原文覆盖内容，不翻译，也不在 LanguageChange 时重绘；
-    // - 用于用户文件、原始日志、API JSON 与字节 ASCII 视图。
+    // - 用于用户文件、原始日志、API JSON 与字节 ASCII 视图；
+    // - 若上一次 setRawTextInSlices 仍在分段载入，先停止它再写入新内容；
+    // - 若工具栏大文件打开正在载入编辑器，先停止该打开并恢复打开前的文档，再写入新内容。
     void setRawText(const QString& plainText);
+
+    // setRawTextInSlices：
+    // - 作用：与 setRawText 相同的原文语义（不翻译、保留 CRLF 原文、重置文件会话、刷新状态栏），
+    //   用于大段原文（如数百 KB 的十六进制转储），避免一次 setPlainText 卡住界面；
+    // - 处理：不足 64K 字符的文本直接调用 setRawText；更长的文本先清空正文，再在界面线程
+    //   按时间片分段写入，每轮只占用几毫秒并让出事件循环；
+    // - 载入期间：正文暂时只读（结束后恢复 setReadOnly 的设置），text() 已返回完整原文，
+    //   保存/导出入口暂不可用（避免写出半截内容），contentChanged 在载入完成后补发一次；
+    // - 替换：再次调用本函数，或调用 setRawText/setText/clear/replaceRawText/appendRawText/
+    //   openLocalFile 系列时，会先停止尚未完成的上一轮载入，旧内容不会再覆盖新内容；
+    //   工具栏打开与 openInitialLocalFileAsync 在载入期间与原来一样被拒绝；
+    // - 工具栏大文件打开正在载入编辑器时，先停止该打开并恢复打开前的文档，再按下面的规则写入；
+    // - 退回同步写入：编辑器设置了行数上限，或文件后台打开仍在读取、或 openInitialLocalFileAsync
+    //   正在进行时，直接调用 setRawText；
+    // 调用方式：outputEditor->setRawTextInSlices(hexDump);
+    // 入参 plainText：目标文本；无返回值，载入在后续事件循环中完成。
+    void setRawTextInSlices(const QString& plainText);
 
     // 提示文字在外壳维护，报告页无需访问内部文本核心。
     void setPlaceholderText(const QString& placeholder);
@@ -246,6 +267,40 @@ private:
     // - 重置当前文件会话元数据（编码/BOM/换行）。
     void resetFileSessionMetadata();
 
+    // cancelRawTextTransfer：
+    // - 停止 setRawTextInSlices 尚未完成的分段载入，并作废它的完成回调；
+    // - 同时清除原文缓存与“正在写入原文”标记，按外壳的只读设置恢复正文；
+    // - 没有进行中的原文载入时什么也不做（文件后台打开不受影响）。
+    // 调用方式：任何会整体替换或追加正文的入口在写入前调用。
+    void cancelRawTextTransfer();
+
+    // captureDocumentBeforeOpen：
+    // - 工具栏大文件打开在清空正文前调用，保存旧正文原始字符、原文缓存、文件路径、编码/BOM/换行、
+    //   修改标记、是否有撤销记录、光标选区与滚动位置；
+    // - 调用方式：auto state = captureDocumentBeforeOpen();
+    // - 返回：快照对象，取消或失败时交给 restoreDocumentBeforeOpen；编辑器不存在时返回空指针。
+    std::shared_ptr<CodeEditorOpenRestoreState> captureDocumentBeforeOpen() const;
+
+    // restoreDocumentBeforeOpen：
+    // - 大文件打开取消或失败时调用：用快照整体替换半载入内容，并恢复文件路径、编码/BOM/换行、
+    //   原文缓存、修改标记、光标选区与滚动位置，只读状态按外壳当前设置同步；
+    // - 清空正文时 Qt 已清除撤销记录，恢复后撤销记录为空；
+    // - 调用方式：restoreDocumentBeforeOpen(*state);
+    // 入参 state：captureDocumentBeforeOpen 返回的快照；无返回值。
+    void restoreDocumentBeforeOpen(const CodeEditorOpenRestoreState& state);
+
+    // stopLargeFileOpenBeforeWrite：
+    // - 程序写入正文前调用；工具栏大文件打开正处于“载入编辑器”阶段时，按失败停止分段载入，
+    //   由该打开的完成回调同步恢复打开前的文档并收起进度行，之后调用方再写入新内容；
+    // - 读取阶段旧文档仍完整，其它时候（包括 setRawTextInSlices 与 openInitialLocalFileAsync 的载入）什么也不做；
+    // - 调用方式：setRawText/setRawTextInSlices/appendRawText/setMaximumBlockCount/loadLocalFile 开头调用；无入参与返回值。
+    void stopLargeFileOpenBeforeWrite();
+
+    // queueContentNotification：
+    // - 把 contentChanged 合并到下一轮事件循环发出，避免观察者在 Qt 文档更新栈内销毁编辑器；
+    // - 分段载入仍在进行或没有观察者时，到期后不发出。
+    void queueContentNotification();
+
     // applyStructuredAutoFormatIfNeeded：
     // - 若文本识别为 JSON/XML，则自动格式化；
     // - 返回格式化后的文本，无法识别或解析失败时原样返回。
@@ -411,6 +466,13 @@ private:
     bool m_themeRefreshPending = false;
     bool m_contentNotificationPending = false;
     ks::ui::AsyncOperation* m_initialFileRead = nullptr;
+    // m_initialFileTransfer：分段载入器；文件后台打开与 setRawTextInSlices 共用，同一时间只服务一方。
     ks::ui::BudgetedPlainTextTransfer* m_initialFileTransfer = nullptr;
     quint64 m_readOnlyViewRestoreGeneration = 0;
+    // m_rawTextTransferActive：载入器当前是否在执行 setRawTextInSlices 发起的原文载入。
+    bool m_rawTextTransferActive = false;
+    // m_rawTextTransferGeneration：原文载入的轮次号；替换或取消时递增，旧轮次的完成回调据此丢弃。
+    quint64 m_rawTextTransferGeneration = 0;
+    // m_largeFileOpenLoading：工具栏大文件打开是否处于“载入编辑器”阶段（旧正文已清空，快照由完成回调持有）。
+    bool m_largeFileOpenLoading = false;
 };

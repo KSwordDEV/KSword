@@ -15,6 +15,11 @@ class QPoint;
 class QPushButton;
 class QTableWidget;
 
+namespace ks::ui
+{
+    class InlineProgressStrip;
+}
+
 // KernelDriverStartIoTab：
 // - 按 \\Driver 对象逐个查询 DriverObject->DriverStartIo，并解析所属模块与镜像路径；
 // - 状态分三态：空值、读取失败、非空；空值是常态，不渲染成 0 地址；
@@ -91,4 +96,5 @@ private:
     std::uint32_t m_notQueriedCount = 0;
     bool m_refreshRunning = false;
     bool m_initialRefreshRequested = false;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：工具栏下方的查询进度行（命名空间枚举 → 逐个 DriverObject），跨多次刷新复用。
 };

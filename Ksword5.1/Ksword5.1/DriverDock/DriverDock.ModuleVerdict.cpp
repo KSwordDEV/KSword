@@ -3,26 +3,20 @@
 // ============================================================
 // DriverDock.ModuleVerdict.cpp
 // 作用：驱动›内核模块接入统一列表骨架——判定徽章列、带计数筛选标签、
-//      “下一步”动作栏与页底采集摘要行，以及首页体检跳转时的筛选。
+//      被标出模块的“原因 / 建议”说明条与页底采集摘要行，以及首页体检跳转时的筛选。
 // 判定规则（只读已采集的证据，不新增查询）：
 // - 证据可疑：存在未经本功能致盲的 MajorFunction 外跳，或 IAT/EAT、Inline Hook 可疑项 → 高危；
 // - 签名无效：已完成校验但信任链失败 → 可疑；
 // - 路径无法解析 → 无法检查；尚未校验 → 待检查；其余 → 可信。
+// 处置动作只走原右键菜单，说明条不放按钮。
 // ============================================================
 
-#include "../OnlineScan/SandboxUploadActions.h"
 #include "../UI/CollectionSummaryLine.h"
-#include "../UI/DetailActionFooter.h"
 #include "../UI/ResultFilterBar.h"
+#include "../UI/VerdictGuidanceStrip.h"
 #include "../UI/VerdictPresentation.h"
 
-#include <QClipboard>
-#include <QDir>
-#include <QFileInfo>
-#include <QGuiApplication>
 #include <QHeaderView>
-#include <QIcon>
-#include <QProcess>
 #include <QStringList>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -117,56 +111,19 @@ void DriverDock::initializeModuleVerdictUi()
     const int filterIndex = m_kernelModuleToolLayout->indexOf(m_moduleFilterEdit);
     m_kernelModuleToolLayout->insertWidget(filterIndex + 1, m_moduleVerdictFilterBar);
 
-    // 动作栏与摘要行放在详情区下方。
-    m_moduleActionFooter = new ks::ui::DetailActionFooter(m_kernelModulePage);
+    // 说明条与摘要行放在详情区下方；说明条默认隐藏，只在选中被标出的模块时出现。
+    m_moduleGuidanceStrip = new ks::ui::VerdictGuidanceStrip(m_kernelModulePage);
     m_moduleSummaryLine = new ks::ui::CollectionSummaryLine(m_kernelModulePage);
     m_moduleSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新模块证据后显示判定。")));
-    m_kernelModuleLayout->addWidget(m_moduleActionFooter, 0);
+    m_kernelModuleLayout->addWidget(m_moduleGuidanceStrip, 0);
     m_kernelModuleLayout->addWidget(m_moduleSummaryLine, 0);
-
-    // selectedImagePath：当前选中模块的映像路径（已规范成磁盘路径）。
-    const auto selectedImagePath = [this]() -> QString {
-        if (m_moduleTable == nullptr || m_moduleTable->currentRow() < 0) return QString();
-        const QTableWidgetItem* pathItem = m_moduleTable->item(m_moduleTable->currentRow(), ModuleImagePathColumn);
-        if (pathItem == nullptr) return QString();
-        return ks::online_scan::normalizeKernelImagePathForUpload(pathItem->text()).trimmed();
-    };
-    m_moduleActionFooter->setActions({
-        {ks::i18n::sourceText(QStringLiteral("打开文件位置")),
-            ks::i18n::sourceText(QStringLiteral("在资源管理器中定位驱动文件")),
-            QIcon(QStringLiteral(":/Icon/process_open_folder.svg")), false,
-            [selectedImagePath]() {
-                const QString path = selectedImagePath();
-                if (!path.isEmpty() && QFileInfo::exists(path))
-                {
-                    QProcess::startDetached(QStringLiteral("explorer.exe"),
-                        {QStringLiteral("/select,") + QDir::toNativeSeparators(path)});
-                }
-            }},
-        {ks::i18n::sourceText(QStringLiteral("复制路径")),
-            ks::i18n::sourceText(QStringLiteral("复制驱动文件的完整路径")),
-            QIcon(QStringLiteral(":/Icon/log_copy.svg")), false,
-            [selectedImagePath]() {
-                const QString path = selectedImagePath();
-                if (!path.isEmpty() && QGuiApplication::clipboard() != nullptr)
-                {
-                    QGuiApplication::clipboard()->setText(QDir::toNativeSeparators(path));
-                }
-            }}
-    });
-    m_moduleActionFooter->setMoreHandler([this](const QPoint&) {
-        // “更多…”在当前行位置打开原右键菜单（R0 Dump、签名证据、卸载等都在里面）。
-        if (m_moduleTable == nullptr || m_moduleTable->currentRow() < 0) return;
-        QTableWidgetItem* anchorItem = m_moduleTable->item(m_moduleTable->currentRow(), ModuleNameColumn);
-        if (anchorItem == nullptr) return;
-        showModuleTableContextMenu(m_moduleTable->visualItemRect(anchorItem).center());
-    });
 
     connect(m_moduleVerdictFilterBar, &ks::ui::ResultFilterBar::currentFilterChanged, this, [this]() {
         // 筛选变化走原有的模块过滤流程（文字筛选在后台，判定筛选在提交时叠加）。
         queueDriverTableFilter(TableFilterTarget::Modules, true);
         refreshModuleVerdictSummary();
     });
+    // 选中变化：按新的当前行刷新说明条（可信或待检查的模块会把说明条隐藏）。
     connect(m_moduleTable, &QTableWidget::itemSelectionChanged, this, [this]() { refreshModuleActionFooter(); });
 }
 
@@ -306,22 +263,18 @@ void DriverDock::refreshModuleVerdictSummary()
 
 void DriverDock::refreshModuleActionFooter()
 {
-    if (m_moduleActionFooter == nullptr || m_moduleTable == nullptr)
+    // 函数名沿用旧“动作栏”的名字：证据刷新末尾与选中变化都调用它，现在只刷新说明条。
+    if (m_moduleGuidanceStrip == nullptr || m_moduleTable == nullptr)
     {
         return;
     }
-    QString targetText;
-    // guidanceLevel/why/advice：选中行的判定与页内说明；可信或待检查的行不显示说明。
+    // guidanceLevel/why/advice：选中行的判定与页内说明；可信或待检查的行不显示说明，说明条整条隐藏。
     ks::ui::VerdictLevel guidanceLevel = ks::ui::VerdictLevel::NotChecked;
     QString why;
     QString advice;
     const int rowIndex = m_moduleTable->currentRow();
     if (rowIndex >= 0 && !m_moduleTable->selectedItems().isEmpty())
     {
-        if (const QTableWidgetItem* nameItem = m_moduleTable->item(rowIndex, ModuleNameColumn))
-        {
-            targetText = nameItem->text();
-        }
         const QTableWidgetItem* recordItem = m_moduleTable->item(rowIndex, 0);
         const QTableWidgetItem* verdictItem = m_moduleTable->item(rowIndex, ModuleVerdictColumn);
         const std::size_t sourceIndex = recordItem != nullptr
@@ -372,8 +325,8 @@ void DriverDock::refreshModuleActionFooter()
             }
         }
     }
-    m_moduleActionFooter->setTargetText(targetText);
-    m_moduleActionFooter->setGuidance(guidanceLevel, why, advice);
+    // 传入模块表：说明条出现或消失改变表格高度时，原本可见的当前行会被滚回可见区。
+    m_moduleGuidanceStrip->setGuidance(guidanceLevel, why, advice, m_moduleTable);
 }
 
 bool DriverDock::applyNavigationFilter(const QString& pageId, const QString& filterId)

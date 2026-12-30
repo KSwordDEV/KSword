@@ -7,6 +7,7 @@
 #include <shellapi.h>
 #include <objbase.h>
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/FlatButtonTheme.h"
 #include "WindowEventHookTab.h"
@@ -3030,6 +3031,33 @@ namespace
     }
 }
 
+namespace
+{
+    // kWindowAuditStageCount：完整审计的阶段总数（配置、窗口、GUI 线程、热键、钩子、显示设备、整理结果）。
+    constexpr int kWindowAuditStageCount = 7;
+
+    // findAuditProgressStrip 作用：查找顶部工具栏里的审计刷新进度行（工具栏只放一条）。
+    // 调用方式：findAuditProgressStrip(m_toolBarWidget)；传入工具栏，返回进度行，未创建时返回 nullptr。
+    ks::ui::InlineProgressStrip* findAuditProgressStrip(QWidget* toolBarWidget)
+    {
+        if (toolBarWidget == nullptr)
+        {
+            return nullptr;
+        }
+        return toolBarWidget->findChild<ks::ui::InlineProgressStrip*>(QString(), Qt::FindDirectChildrenOnly);
+    }
+
+    // finishAuditProgressStrip 作用：结束审计刷新进度行；可以重复调用。
+    // 调用方式：结果提交、失败或后台任务异常结束时调用；传入工具栏，无返回值。
+    void finishAuditProgressStrip(QWidget* toolBarWidget)
+    {
+        if (ks::ui::InlineProgressStrip* strip = findAuditProgressStrip(toolBarWidget))
+        {
+            strip->finish();
+        }
+    }
+}
+
 WindowDock::WindowDock(QWidget* parent)
     : QWidget(parent)
 {
@@ -3039,6 +3067,14 @@ WindowDock::WindowDock(QWidget* parent)
     initializeUi();
     initializeConnections();
     m_auditOperation->setStateChangedCallback([this] { reconcileAuditRefreshState(); });
+    // 审计 worker 经令牌报告的阶段在 UI 线程合并投递，直接交给工具栏下方的进度行翻译显示。
+    if (ks::ui::InlineProgressStrip* auditProgressStrip = findAuditProgressStrip(m_toolBarWidget))
+    {
+        m_auditOperation->setProgressCallback([auditProgressStrip](const ks::ui::AsyncProgress& progress)
+            {
+                auditProgressStrip->setProgress(progress);
+            });
+    }
     m_windowDetailOperation->setStateChangedCallback([this] { reconcileWindowDetailState(); });
 
     // 初始状态：
@@ -3448,6 +3484,9 @@ void WindowDock::initializeUi()
     ks::ui::NormalizeToolbarControl(m_refreshButton);
 
     m_toolBarLayout->addLayout(headerLayout);
+    // 审计刷新进度行：放在状态行下方，默认隐藏不占位；一轮审计串行发出 5~7 个驱动查询，
+    // 刷新时按查询阶段显示“第几步/共几步”与用时，跨多次刷新复用。
+    m_toolBarLayout->addWidget(new ks::ui::InlineProgressStrip(m_toolBarWidget), 0);
     ks::ui::StylePrimaryToolbar(m_toolBarWidget);
     m_rootLayout->addWidget(m_toolBarWidget, 0);
 
@@ -3986,6 +4025,8 @@ void WindowDock::reconcileAuditRefreshState()
     if (!m_refreshing.load() || m_auditOperation->isBusy() || m_auditOperation->isInFlight()) return;
     const QPointer<WindowDock> alive(this);
     m_refreshing.store(false);
+    // 后台任务异常结束、未交付结果：收起审计进度行。
+    finishAuditProgressStrip(m_toolBarWidget);
     if (m_refreshButton) m_refreshButton->setEnabled(true);
     updateRegisteredHotkeyClearAction();
     if (alive && !m_auditOperation->isBusy() && !m_auditOperation->isInFlight() && m_statusLabel) m_statusLabel->setText(ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")));
@@ -4037,6 +4078,15 @@ void WindowDock::requestAsyncRefresh(bool hotkeysOnly)
     if (!hotkeysOnly) setRefreshingPlaceholderRows();
     if (!deferredGuard) return;
 
+    // 开始本轮审计进度：完整审计按驱动查询阶段显示步骤；只刷新注册热键时显示忙碌滑块与用时。
+    // 后台查询不可中途取消，因此不提供停止按钮。
+    if (ks::ui::InlineProgressStrip* auditProgressStrip = findAuditProgressStrip(m_toolBarWidget))
+    {
+        auditProgressStrip->start(
+            hotkeysOnly ? QStringLiteral("读取注册热键") : QStringLiteral("读取 Win32k 配置"),
+            0);
+    }
+
     // UI线程快照：
     // - 输入：当前 Qt GUI 线程可安全访问的剪贴板与屏幕对象；
     // - 处理：在启动后台线程之前复制成普通值；
@@ -4064,7 +4114,7 @@ void WindowDock::requestAsyncRefresh(bool hotkeysOnly)
         m_registeredHotkeyActionStatus->setText(ks::i18n::sourceText(QStringLiteral("正在后台读取注册热键，原结果保留至完成。")));
     m_auditOperation->submit<WindowAuditRequest, std::shared_ptr<const WindowAuditSnapshot>>(
         std::move(request),
-        [](const WindowAuditRequest& request, const ks::ui::AsyncOperationToken&) {
+        [](const WindowAuditRequest& request, const ks::ui::AsyncOperationToken& token) {
             const auto& clipboardSnapshot = request.clipboard;
             const auto& primaryScreenName = request.screenName;
             const auto& primaryScreenGeometry = request.screenGeometry;
@@ -4093,14 +4143,21 @@ void WindowDock::requestAsyncRefresh(bool hotkeysOnly)
                 result.hotkeyRows = buildHotkeyRows(hotkeys, useFallback ? &fallback : nullptr, &result.hotkeyTargets);
                 return ks::window::makeSnapshotValue(std::move(result));
             }
+            // 完整审计按原顺序串行查询；每个查询前报告阶段，阶段文字由 UI 线程翻译。
+            token.reportProgress(0, 0, QStringLiteral("读取 Win32k 配置"), 0, kWindowAuditStageCount);
             const ksword::ark::Win32kProfileStatusResult win32kProfileResult =
                 arkDriverClient.queryWin32kProfileStatus();
+            token.reportProgress(0, 0, QStringLiteral("读取窗口列表"), 1, kWindowAuditStageCount);
             const ksword::ark::Win32kWindowsResult win32kWindowsResult =
                 arkDriverClient.queryWin32kWindows();
+            token.reportProgress(0, 0, QStringLiteral("读取 GUI 线程"), 2, kWindowAuditStageCount);
             const ksword::ark::Win32kGuiThreadsResult win32kGuiThreadsResult =
                 arkDriverClient.queryWin32kGuiThreads();
+            token.reportProgress(0, 0, QStringLiteral("读取注册热键"), 3, kWindowAuditStageCount);
             const ksword::ark::Win32kHotkeysPdbResult win32kHotkeysResult =
                 arkDriverClient.queryWin32kHotkeysPdb();
+            // 消息钩子阶段同时包含热键/钩子为空时的键盘备用查询。
+            token.reportProgress(0, 0, QStringLiteral("读取消息钩子"), 4, kWindowAuditStageCount);
             const ksword::ark::Win32kHooksPdbResult win32kHooksResult =
                 arkDriverClient.queryWin32kHooksPdb();
             ksword::ark::KeyboardHotkeyEnumResult keyboardHotkeysFallbackResult{};
@@ -4117,8 +4174,12 @@ void WindowDock::requestAsyncRefresh(bool hotkeysOnly)
                 keyboardHooksFallbackQueried = true;
                 keyboardHooksFallbackResult = arkDriverClient.enumerateKeyboardHooks();
             }
+            token.reportProgress(0, 0, QStringLiteral("读取显示设备审计"), 5, kWindowAuditStageCount);
             const ksword::ark::DeviceAuditResult gpuAuditResult =
                 arkDriverClient.queryGpuDisplayWatchdogAudit();
+
+            // 最后一步：汇总摘要并在后台构造七张表的行模型（纯数据，不触碰控件）。
+            token.reportProgress(0, 0, QStringLiteral("整理结果"), 6, kWindowAuditStageCount);
 
             // 会话页摘要：本地 session/窗口站/桌面 + R0 profile/module 概要（逐行 session 交给表格）。
             ks::ui::FieldDocument sessionSummary;
@@ -4240,6 +4301,8 @@ void WindowDock::requestAsyncRefresh(bool hotkeysOnly)
             const QPointer<WindowDock> alive(this);
             const auto commit = [alive, snapshot, ticket](bool deferred) {
                 if (!alive || !alive->m_auditOperation->isCurrent(ticket)) return;
+                // 本轮结果在此同步提交：先收起审计进度行（成功与失败诊断都走这里）。
+                finishAuditProgressStrip(alive->m_toolBarWidget);
                 ks::window::retireSnapshotValues(std::move(alive->m_cachedSessionSummary), std::move(alive->m_cachedHotkeyHookSummary),
                     std::move(alive->m_cachedDisplaySummary), std::move(alive->m_cachedWindowsRows), std::move(alive->m_cachedGuiThreadRows),
                     std::move(alive->m_cachedSessionRows), std::move(alive->m_cachedHotkeyRows), std::move(alive->m_cachedHookRows),
@@ -4334,6 +4397,8 @@ void WindowDock::requestAsyncRefresh(bool hotkeysOnly)
         [this](std::exception_ptr) {
             // Infrastructure allocation/dispatch failure still releases the refresh latch.
             m_refreshing.store(false);
+            // 后台异常：收起审计进度行。
+            finishAuditProgressStrip(m_toolBarWidget);
             updateRegisteredHotkeyClearAction();
             if (m_statusLabel) m_statusLabel->setText(QStringLiteral("窗口信息刷新失败；详情已写入日志。"));
         });

@@ -46,6 +46,12 @@ namespace ks::ui
         // setCollecting 作用：显示“正在采集”，可附加已翻译的阶段说明。
         void setCollecting(const QString& stageText = QString());
 
+        // setCollecting（带计数版本）作用：显示“正在采集… 阶段（done/total）”。
+        // 调用方式：进度回调里调用，例如 setCollecting(阶段文字, 3, 7)。
+        // 传入：stageText 为已翻译的阶段说明；done 为已完成量；total 为总量，<= 0 时只显示 done，
+        //      done 也小于 0 时退化为不带计数的旧写法。
+        void setCollecting(const QString& stageText, qint64 done, qint64 total);
+
         // setSummary 作用：按摘要数据生成完成/不完整状态文字并着色。
         void setSummary(const CollectionSummary& summary);
 
@@ -55,5 +61,11 @@ namespace ks::ui
         // formatSummary 作用：只生成摘要文字不改控件，供导出或提示复用。
         // 返回：当前语言下的完整摘要句。
         static QString formatSummary(const CollectionSummary& summary);
+
+        // formatStageProgress 作用：把阶段文字与计数拼成“阶段（3/7）”，中文界面用全角括号。
+        // 调用方式：InlineProgressStrip 等进度控件共用，保证计数写法一致。
+        // 传入：stageText 为已翻译阶段文字（可空）；done/total 含义同 setCollecting 带计数版本。
+        // 返回：拼好的文字；阶段为空时只返回计数本身，计数无效时只返回阶段文字。
+        static QString formatStageProgress(const QString& stageText, qint64 done, qint64 total);
     };
 }

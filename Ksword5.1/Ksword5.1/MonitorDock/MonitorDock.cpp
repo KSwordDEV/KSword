@@ -6,6 +6,10 @@
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/TableContextMenu.h"
 #include "MonitorDock.h"
+#include "EtwCaptureArchiveProgress.h"
+#include "EtwCaptureParameterPanel.h"
+#include "../UI/EnumValueCombo.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../Framework/BackgroundTaskRegistry.h"
 #include "../Framework/DestructiveActionConfirmation.h"
 #include "../UI/CompleteExport.h"
@@ -1346,53 +1350,7 @@ namespace
         return SUCCEEDED(hr);
     }
 
-    // ETW 级别文本映射到 TRACE_LEVEL_*。
-    UCHAR etwLevelFromText(const QString& levelText)
-    {
-        if (levelText.contains(QStringLiteral("Critical"), Qt::CaseInsensitive))
-        {
-            return TRACE_LEVEL_CRITICAL;
-        }
-        if (levelText.contains(QStringLiteral("Error"), Qt::CaseInsensitive))
-        {
-            return TRACE_LEVEL_ERROR;
-        }
-        if (levelText.contains(QStringLiteral("Warning"), Qt::CaseInsensitive))
-        {
-            return TRACE_LEVEL_WARNING;
-        }
-        if (levelText.contains(QStringLiteral("Verbose"), Qt::CaseInsensitive))
-        {
-            return TRACE_LEVEL_VERBOSE;
-        }
-        return TRACE_LEVEL_INFORMATION;
-    }
-
-    // 关键字掩码解析：支持 "0x..." 与十进制文本。
-    ULONGLONG parseKeywordMaskText(const QString& maskText)
-    {
-        const QString trimmed = maskText.trimmed();
-        if (trimmed.isEmpty())
-        {
-            return 0ULL;
-        }
-
-        bool ok = false;
-        ULONGLONG mask = 0ULL;
-        if (trimmed.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive))
-        {
-            mask = trimmed.mid(2).toULongLong(&ok, 16);
-        }
-        else
-        {
-            mask = trimmed.toULongLong(&ok, 16);
-            if (!ok)
-            {
-                mask = trimmed.toULongLong(&ok, 10);
-            }
-        }
-        return ok ? mask : 0ULL;
-    }
+    // ETW 级别与关键字掩码的读取已移到 EtwCaptureParameterPanel（命名级别 + 64 位位编辑器）。
 
     using EtwFilterFieldId = MonitorDock::EtwFilterFieldId;
     using EtwFilterFieldType = MonitorDock::EtwFilterFieldType;
@@ -6280,61 +6238,14 @@ void MonitorDock::initializeEtwTab()
         etwProviderSessionPanel,
         true), 0);
 
-    // 参数折叠页。
-    QWidget* capturePanel = new QWidget(m_etwCollapseHostWidget);
-    QVBoxLayout* captureLayout = new QVBoxLayout(capturePanel);
-    captureLayout->setContentsMargins(4, 4, 4, 4);
-    captureLayout->setSpacing(6);
-
-    QFormLayout* formLayout = new QFormLayout();
-    formLayout->setContentsMargins(0, 0, 0, 0);
-    formLayout->setSpacing(6);
-
-    m_etwManualProviderEdit = new QLineEdit(capturePanel);
-    m_etwManualProviderEdit->setPlaceholderText(QStringLiteral("可选：手动输入Provider"));
-    ks::ui::StyleStandaloneInput(m_etwManualProviderEdit);
-    ks::ui::NormalizeToolbarControl(m_etwManualProviderEdit);
-
-    m_etwLevelCombo = new QComboBox(capturePanel);
-    ks::ui::StylePrimaryCombo(m_etwLevelCombo);
-    m_etwLevelCombo->addItems(QStringList{
-        QStringLiteral("Critical"),
-        QStringLiteral("Error"),
-        QStringLiteral("Warning"),
-        QStringLiteral("Information"),
-        QStringLiteral("Verbose")
-    });
-    m_etwLevelCombo->setCurrentIndex(3);
-
-    m_etwKeywordMaskEdit = new QLineEdit(capturePanel);
-    ks::ui::StyleStandaloneInput(m_etwKeywordMaskEdit);
-    ks::ui::NormalizeToolbarControl(m_etwKeywordMaskEdit);
-    m_etwKeywordMaskEdit->setText(QStringLiteral("0xFFFFFFFFFFFFFFFF"));
-
-    m_etwBufferSizeSpin = new QSpinBox(capturePanel);
-    m_etwBufferSizeSpin->setRange(64, 4096);
-    m_etwBufferSizeSpin->setValue(256);
-    ks::ui::StyleStandaloneInput(m_etwBufferSizeSpin);
-    ks::ui::NormalizeToolbarControl(m_etwBufferSizeSpin);
-
-    m_etwMinBufferSpin = new QSpinBox(capturePanel);
-    m_etwMinBufferSpin->setRange(2, 128);
-    m_etwMinBufferSpin->setValue(16);
-    ks::ui::StyleStandaloneInput(m_etwMinBufferSpin);
-    ks::ui::NormalizeToolbarControl(m_etwMinBufferSpin);
-
-    m_etwMaxBufferSpin = new QSpinBox(capturePanel);
-    m_etwMaxBufferSpin->setRange(4, 256);
-    m_etwMaxBufferSpin->setValue(64);
-    ks::ui::StyleStandaloneInput(m_etwMaxBufferSpin);
-    ks::ui::NormalizeToolbarControl(m_etwMaxBufferSpin);
-
-    formLayout->addRow(QStringLiteral("手动Provider"), m_etwManualProviderEdit);
-    formLayout->addRow(QStringLiteral("级别"), m_etwLevelCombo);
-    formLayout->addRow(QStringLiteral("关键字掩码"), m_etwKeywordMaskEdit);
-    formLayout->addRow(QStringLiteral("缓冲区大小(KB)"), m_etwBufferSizeSpin);
-    formLayout->addRow(QStringLiteral("最小缓冲区"), m_etwMinBufferSpin);
-    formLayout->addRow(QStringLiteral("最大缓冲区"), m_etwMaxBufferSpin);
+    // 参数折叠页：手动 Provider、级别、关键字掩码位与缓冲区参数由共享参数表单承载，
+    // 每个字段带说明行；原有成员指针继续指向同一批控件，启动会话读取的数值与默认值不变。
+    m_etwCaptureParameterPanel = new ks::monitor::EtwCaptureParameterPanel(m_etwCollapseHostWidget);
+    m_etwManualProviderEdit = m_etwCaptureParameterPanel->manualProviderEdit();
+    m_etwLevelCombo = m_etwCaptureParameterPanel->levelCombo();
+    m_etwBufferSizeSpin = m_etwCaptureParameterPanel->bufferSizeSpin();
+    m_etwMinBufferSpin = m_etwCaptureParameterPanel->minBufferSpin();
+    m_etwMaxBufferSpin = m_etwCaptureParameterPanel->maxBufferSpin();
 
     // 采集动作保持在折叠配置之外，整行使用与 WMI 一致的圆角工具底面。
     QWidget* etwCaptureToolbar = new QWidget(m_etwPage);
@@ -6380,17 +6291,21 @@ void MonitorDock::initializeEtwTab()
     m_etwCaptureControlLayout->addWidget(m_etwCaptureStatusLabel);
     ks::ui::NormalizeToolbarRow(m_etwCaptureControlLayout);
 
-    captureLayout->addLayout(formLayout);
     m_etwCollapseHostLayout->addWidget(createIndependentCollapseSection(
         m_etwCollapseHostWidget,
         QStringLiteral("ETW捕获"),
-        capturePanel,
+        m_etwCaptureParameterPanel,
         false), 0);
 
     initializeEtwFilterPanels();
 
     // 把 ETW 控制栏放在折叠栏外，统一和 WMI 的操作区布局。
     m_etwLayout->addWidget(etwCaptureToolbar, 0);
+
+    // 导出进度行紧贴控制栏（导出按钮所在行）下方；默认隐藏不占位，长导出时显示进度与取消。
+    auto* etwExportProgressStrip = new ks::ui::InlineProgressStrip(m_etwPage);
+    m_etwLayout->addWidget(etwExportProgressStrip, 0);
+    m_etwArchiveExportProgress = new ks::monitor::EtwCaptureArchiveProgress(etwExportProgressStrip);
 
     // ETW 时间轴：
     // - 复用“进程定向”页的紧凑瀑布流控件，保证两个监控页的交互语义一致；
@@ -6401,6 +6316,11 @@ void MonitorDock::initializeEtwTab()
     m_etwTimelineWidget->setToolTip(QStringLiteral(
         "ETW 事件瀑布流时间轴：拖动矩形移动时间窗口；拖动左右边调整边界；滚轮向上放大窗口、向下缩小窗口。"));
     m_etwLayout->addWidget(m_etwTimelineWidget, 0);
+
+    // 全量后置筛选重建的进度行放在事件表正上方：筛选结果最终替换的就是这张表。
+    auto* etwArchiveFilterProgressStrip = new ks::ui::InlineProgressStrip(m_etwPage);
+    m_etwLayout->addWidget(etwArchiveFilterProgressStrip, 0);
+    m_etwArchiveFilterProgress = new ks::monitor::EtwCaptureArchiveProgress(etwArchiveFilterProgressStrip);
 
     // 结果表。
     m_etwEventTable = new ks::ui::TableActionTableView(m_etwPage);
@@ -11822,10 +11742,49 @@ void MonitorDock::rebuildEtwArchiveFilterAsync()
             taskOwner->endEtwArchiveBackgroundTask();
         });
     QPointer<MonitorDock> guardThis(this);
+
+    // 页面内进度：本轮扫描接管事件表上方的进度行（新一轮开始时旧轮次的迟到更新会被丢弃）。
+    // 取消只作废本轮票据并停止待启动的防抖扫描，事件表保留上次结果，后台归档本身不受影响。
+    const QPointer<ks::monitor::EtwCaptureArchiveProgress> progressTarget(m_etwArchiveFilterProgress);
+    std::uint64_t progressRunId = 0;
+    if (m_etwArchiveFilterProgress != nullptr)
+    {
+        progressRunId = m_etwArchiveFilterProgress->beginRun(
+            QStringLiteral("正在筛选已归档事件"),
+            [guardThis, ticket]() {
+                // 本轮已被新扫描取代时不再处理，避免误取消新一轮。
+                if (guardThis == nullptr
+                    || guardThis->m_etwArchiveFilterTicket.load(std::memory_order_relaxed) != ticket)
+                {
+                    return;
+                }
+                guardThis->m_etwArchiveFilterTicket.fetch_add(1, std::memory_order_relaxed);
+                if (guardThis->m_etwArchiveFilterDebounceTimer != nullptr)
+                {
+                    guardThis->m_etwArchiveFilterDebounceTimer->stop();
+                }
+                if (guardThis->m_etwPostSimpleFilterUi.stateLabel != nullptr)
+                {
+                    guardThis->m_etwPostSimpleFilterUi.stateLabel->setText(
+                        QStringLiteral("已取消全量筛选，列表仍是上次结果"));
+                    ks::ui::ApplyStatusRole(guardThis->m_etwPostSimpleFilterUi.stateLabel, ks::ui::StatusRole::Warning);
+                }
+            });
+    }
+
+    // 任何退出路径（完成、读取失败、被新扫描取代、用户取消）都在工作线程结束时收起本轮进度行。
+    const auto progressCompletion = std::shared_ptr<void>(
+        reinterpret_cast<void*>(1),
+        [progressTarget, progressRunId](void*) {
+            ks::monitor::EtwCaptureArchiveProgress::postFinish(progressTarget, progressRunId);
+        });
     std::thread([
         taskOwner,
         taskCompletion,
         guardThis,
+        progressTarget,
+        progressRunId,
+        progressCompletion,
         ticket,
         sessionGeneration,
         postSimpleFilter,
@@ -11900,7 +11859,29 @@ void MonitorDock::rebuildEtwArchiveFilterAsync()
         QString scanErrorText;
         constexpr std::size_t kMaximumVisibleRows = 6000;
 
+        // 进度总量：封存后已接收的归档事件数（原子快照，不占用归档写锁）；追扫轮次会更新它。
+        // 进度只按约 100ms 一次投递到 UI 线程，工作线程不触碰任何控件。
+        qint64 progressTotal = static_cast<qint64>(taskOwner->m_etwArchiveMetadata.snapshot().acceptedSequence);
+        ks::monitor::EtwProgressThrottle progressThrottle;
+        const auto reportProgress = [&]() {
+            if (!progressThrottle.shouldReport())
+            {
+                return;
+            }
+            const qint64 doneRows = static_cast<qint64>(scannedRowCount);
+            ks::monitor::EtwCaptureArchiveProgress::postProgress(
+                progressTarget,
+                progressRunId,
+                doneRows,
+                std::max(progressTotal, doneRows));
+        };
+
         const auto rowVisitor = [&](const EtwCapturedEventRow& row) {
+            // 每 1024 行检查一次是否到了投递进度的时间，避免逐行读时钟。
+            if ((scannedRowCount % 1024U) == 0U)
+            {
+                reportProgress();
+            }
             bool matches = etwFilterStageMatches(postSimpleFilter, postFilterGroups, row);
             if (matches && timelineFilterActive)
             {
@@ -11942,6 +11923,8 @@ void MonitorDock::rebuildEtwArchiveFilterAsync()
                 {
                     return false;
                 }
+                // 每扫完一个分段也尝试投递一次进度，小分段较多时同样能看到推进。
+                reportProgress();
             }
             return true;
         };
@@ -11973,6 +11956,8 @@ void MonitorDock::rebuildEtwArchiveFilterAsync()
                 break;
             }
             segmentPaths = std::move(latestSegmentPaths);
+            // 追扫新分段前刷新进度总量，进度条按新增事件继续推进。
+            progressTotal = static_cast<qint64>(taskOwner->m_etwArchiveMetadata.snapshot().acceptedSequence);
             if (!scanNewSegments() && scanErrorText.isEmpty())
             {
                 return;
@@ -12750,8 +12735,10 @@ void MonitorDock::startEtwCapture()
         m_etwUiUpdateTimer->start();
     }
 
-    const UCHAR traceLevel = etwLevelFromText(m_etwLevelCombo->currentText());
-    const ULONGLONG keywordMask = parseKeywordMaskText(m_etwKeywordMaskEdit->text());
+    // 级别与关键字掩码来自捕获参数分区：级别为命名选项或 1~255 原始值（不合法时沿用最近一次合法级别），
+    // 掩码为位编辑器最近一次合法值（原始框按十六进制解析，与改版前一致）。
+    const UCHAR traceLevel = static_cast<UCHAR>(m_etwCaptureParameterPanel->traceLevel());
+    const ULONGLONG keywordMask = static_cast<ULONGLONG>(m_etwCaptureParameterPanel->keywordMask());
     const ULONG bufferSizeKb = static_cast<ULONG>(m_etwBufferSizeSpin->value());
     const ULONG minBuffer = static_cast<ULONG>(m_etwMinBufferSpin->value());
     const ULONG maxBuffer = static_cast<ULONG>(m_etwMaxBufferSpin->value());
@@ -13730,10 +13717,35 @@ void MonitorDock::exportEtwRowsToTsv(const bool visibleOnly)
                 taskOwner->endEtwArchiveBackgroundTask();
             });
         QPointer<MonitorDock> guardThis(this);
+
+        // 页面内进度：导出进度行在控制栏下方；用户取消时只放弃本次写入（临时文件不提交），
+        // 与会话代次变化时的既有取消路径一致，不影响归档与正在进行的监听。
+        const auto exportCancelRequested = std::make_shared<std::atomic_bool>(false);
+        const QPointer<ks::monitor::EtwCaptureArchiveProgress> progressTarget(m_etwArchiveExportProgress);
+        std::uint64_t progressRunId = 0;
+        if (m_etwArchiveExportProgress != nullptr)
+        {
+            progressRunId = m_etwArchiveExportProgress->beginRun(
+                QStringLiteral("正在导出 ETW 事件"),
+                [exportCancelRequested]() {
+                    exportCancelRequested->store(true, std::memory_order_relaxed);
+                });
+        }
+
+        // 任何退出路径（完成、失败、取消、会话切换）都在工作线程结束时收起本次进度行。
+        const auto progressCompletion = std::shared_ptr<void>(
+            reinterpret_cast<void*>(1),
+            [progressTarget, progressRunId](void*) {
+                ks::monitor::EtwCaptureArchiveProgress::postFinish(progressTarget, progressRunId);
+            });
         std::thread([
             taskOwner,
             taskCompletion,
             guardThis,
+            exportCancelRequested,
+            progressTarget,
+            progressRunId,
+            progressCompletion,
             path,
             header,
             visibleOnly,
@@ -13747,9 +13759,10 @@ void MonitorDock::exportEtwRowsToTsv(const bool visibleOnly)
             capturePaused,
             activePauseStart100ns,
             sessionGeneration]() {
-            const auto shouldCancel = [taskOwner, sessionGeneration]() {
+            const auto shouldCancel = [taskOwner, sessionGeneration, exportCancelRequested]() {
                 return taskOwner->m_etwArchiveSessionGeneration.load(std::memory_order_relaxed)
-                    != sessionGeneration;
+                    != sessionGeneration
+                    || exportCancelRequested->load(std::memory_order_relaxed);
             };
             const auto rawToTimelineTimestamp = [
                 captureStart100ns,
@@ -13806,6 +13819,23 @@ void MonitorDock::exportEtwRowsToTsv(const bool visibleOnly)
             std::uint64_t exportedRows = 0;
             std::uint64_t scannedRows = 0;
             std::uint64_t maxSequence = 0;
+
+            // 进度总量：封存后已接收的归档事件数（原子快照）；已扫描行数约 100ms 投递一次。
+            const qint64 progressTotal = static_cast<qint64>(taskOwner->m_etwArchiveMetadata.snapshot().acceptedSequence);
+            ks::monitor::EtwProgressThrottle progressThrottle;
+            const auto reportProgress = [&]() {
+                if (!progressThrottle.shouldReport())
+                {
+                    return;
+                }
+                const qint64 doneRows = static_cast<qint64>(scannedRows);
+                ks::monitor::EtwCaptureArchiveProgress::postProgress(
+                    progressTarget,
+                    progressRunId,
+                    doneRows,
+                    std::max(progressTotal, doneRows));
+            };
+
             QSaveFile file(path);
             if (archiveWriteFailed)
             {
@@ -13828,6 +13858,11 @@ void MonitorDock::exportEtwRowsToTsv(const bool visibleOnly)
                     return value;
                 };
                 const auto rowVisitor = [&](const EtwCapturedEventRow& row) {
+                    // 每 1024 行检查一次是否到了投递进度的时间，避免逐行读时钟。
+                    if ((scannedRows % 1024U) == 0U)
+                    {
+                        reportProgress();
+                    }
                     bool matches = !visibleOnly
                         || etwFilterStageMatches(postSimpleFilter, postFilterGroups, row);
                     if (matches && timelineFilterActive)
@@ -13881,6 +13916,8 @@ void MonitorDock::exportEtwRowsToTsv(const bool visibleOnly)
                         errorText = QStringLiteral("写入 ETW 导出文件失败：%1").arg(path);
                         break;
                     }
+                    // 每个分段写完后也尝试投递一次进度。
+                    reportProgress();
                 }
                 out.flush();
                 if (out.status() != QTextStream::Ok)
@@ -13902,13 +13939,19 @@ void MonitorDock::exportEtwRowsToTsv(const bool visibleOnly)
             {
                 file.cancelWriting();
             }
-            if (shouldCancel())
+            // 会话切换时与改版前一样静默结束；用户取消且文件未提交时也静默结束（进度行已收起）。
+            // 用户恰好在提交完成后才点取消时，文件已完整写出，仍照常提示导出完成。
+            const bool sessionChanged = taskOwner->m_etwArchiveSessionGeneration.load(std::memory_order_relaxed)
+                != sessionGeneration;
+            if (sessionChanged || (!committed && exportCancelRequested->load(std::memory_order_relaxed)))
             {
                 return;
             }
 
             QMetaObject::invokeMethod(qApp, [
                 guardThis,
+                progressTarget,
+                progressRunId,
                 path,
                 exportedRows,
                 scannedRows,
@@ -13917,6 +13960,11 @@ void MonitorDock::exportEtwRowsToTsv(const bool visibleOnly)
                 if (guardThis == nullptr)
                 {
                     return;
+                }
+                // 先收起进度行，再弹出结果提示，避免提示框后面仍显示进行中。
+                if (progressTarget != nullptr)
+                {
+                    progressTarget->finishRun(progressRunId);
                 }
                 if (!committed)
                 {

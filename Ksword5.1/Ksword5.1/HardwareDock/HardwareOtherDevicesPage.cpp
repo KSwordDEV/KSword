@@ -12,6 +12,8 @@
 
 #include "../theme.h"
 #include "../UI/CodeEditorWidget.h"
+#include "../UI/InlineProgressStrip.h"
+#include "HardwareRefreshProgress.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -114,6 +116,10 @@ void HardwareOtherDevicesPage::initializeUi()
     ks::ui::NormalizeToolbarRow(headerLayout);
     m_rootLayout->addLayout(headerLayout, 0);
 
+    // 刷新进度行：一次 PowerShell 清单脚本最长约 18 秒且无法拆分计数，
+    // 采集期间显示忙碌滑块与用时；默认隐藏不占位。
+    hardware_refresh_progress::createPageStrip(this, m_rootLayout, -1);
+
     m_inventoryEditor = new ks::ui::StructuredFieldView(this);
     // 普通设备清单无需同步tree()；共享值模型按需呈现并延后隐藏投影。
     m_inventoryEditor->setValueModelProjection();
@@ -163,6 +169,13 @@ void HardwareOtherDevicesPage::refreshDeviceInventoryAsync(const bool forceRefre
         m_refreshButton->setEnabled(false);
     }
 
+    // 开始本轮进度：单个脚本没有可计数的中间步骤，显示忙碌滑块与用时。
+    // m_refreshing 保证同一时刻只有一轮采集，结果回投时直接结束进度行即可。
+    if (ks::ui::InlineProgressStrip* progressStrip = hardware_refresh_progress::findPageStrip(this))
+    {
+        progressStrip->start(QStringLiteral("采集设备清单"), 0);
+    }
+
     QPointer<HardwareOtherDevicesPage> safeThis(this);
     std::thread([safeThis]()
     {
@@ -194,6 +207,11 @@ void HardwareOtherDevicesPage::refreshDeviceInventoryAsync(const bool forceRefre
                 if (safeThis->m_refreshButton != nullptr)
                 {
                     safeThis->m_refreshButton->setEnabled(true);
+                }
+                // 清单（含采集诊断）已写入页面：结束本轮进度行。
+                if (ks::ui::InlineProgressStrip* progressStrip = hardware_refresh_progress::findPageStrip(safeThis.data()))
+                {
+                    progressStrip->finish();
                 }
                 safeThis->m_refreshing.store(false);
             },

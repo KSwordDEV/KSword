@@ -4,6 +4,7 @@
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/PrimaryPageStyle.h"
+#include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/VisibleTableWidget.h"
@@ -14,7 +15,6 @@
 #include <QAction>
 #include <QComboBox>
 #include <QGroupBox>
-#include <QFormLayout>
 #include <QFontMetrics>
 #include <QHeaderView>
 #include <QHash>
@@ -94,24 +94,30 @@ PortDiagnosticsPage::PortDiagnosticsPage(QWidget* parent) : QWidget(parent)
     root->setContentsMargins(0, 0, 0, 0);
     auto* workspace = new ks::ui::ParameterWorkspace(this, 380); // 参数与诊断结果独立使用空间。
     root->addWidget(workspace);
-    auto* controls = new QFormLayout;
-    controls->setRowWrapPolicy(QFormLayout::WrapAllRows);
-    m_port = new QSpinBox(this);
+    // 诊断目标分区：标题 + 一行用途说明 + 字段表单，端口与协议各带一行释义。
+    auto* targetGroup = new QGroupBox(portText("诊断目标"), this); // targetGroup：诊断目标参数分区。
+    auto* targetLayout = new QVBoxLayout(targetGroup); // targetLayout：分区纵向布局，只放字段表单。
+    ks::ui::StyleParameterSection(targetGroup);
+    ks::ui::SetParameterSectionDescription(targetGroup, portText("查询端口占用进程，并检测能否独占绑定"));
+    auto* targetForm = new ks::ui::ParameterForm(targetGroup); // targetForm：端口与协议的字段行容器。
+    targetLayout->addWidget(targetForm);
+    m_port = new QSpinBox(targetForm);
     m_port->setRange(1, 65535);
     m_port->setValue(8080);
     m_port->setMinimumWidth(110);
-    controls->addRow(portText("本地端口"), m_port);
-    m_protocol = new QComboBox(this);
+    targetForm->addField(portText("本地端口"), m_port, portText("要检查的本机端口，1–65535，默认 8080"));
+    // 协议下拉的选项顺序对应 PortProtocol 枚举值，诊断时按下标转换。
+    m_protocol = new QComboBox(targetForm);
     m_protocol->addItems({portText("TCP 与 UDP"), QStringLiteral("TCP"), QStringLiteral("UDP")});
     ks::ui::StylePrimaryCombo(m_protocol);
-    controls->addRow(m_protocol);
+    targetForm->addField(portText("协议"), m_protocol, portText("要检查的协议；IPv4 与 IPv6 都会检查"));
     m_diagnose = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), portText("诊断"), this);
     m_diagnose->setToolTip(portText("查询占用进程并检测 IPv4/IPv6 的独占绑定能力"));
     m_release = new QPushButton(portText("解除占用"), this);
     m_release->setToolTip(portText("结束所选占用进程，影响该进程的全部任务与连接"));
     m_disconnect = new QPushButton(portText("断开 TCP"), this);
     m_disconnect->setToolTip(portText("仅断开所选 IPv4 活动 TCP 连接，不会关闭监听端口"));
-    workspace->parameters()->addLayout(controls);
+    workspace->parameters()->addWidget(targetGroup);
     workspace->actions()->addWidget(m_diagnose);
     workspace->actions()->addStretch();
     // 诊断和结果行操作都是独立动作，底面与其他网络工具按钮统一。

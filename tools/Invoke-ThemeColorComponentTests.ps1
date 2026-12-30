@@ -29,7 +29,12 @@ $componentSources = @(
     'Ksword5.1\Ksword5.1\UI\WindowChrome.cpp',
     'Ksword5.1\Ksword5.1\UI\CommandExecutionPopup.cpp',
     'Ksword5.1\Ksword5.1\UI\ThemeBinding.cpp', 'Ksword5.1\Ksword5.1\UI\FlatButtonTheme.cpp',
+    # 共享页内进度行：编辑器、字段视图与表格操作条都按需创建它（含阶段计数格式化）。
+    'Ksword5.1\Ksword5.1\UI\InlineProgressStrip.cpp',
+    'Ksword5.1\Ksword5.1\UI\ProgressStripSlot.cpp',
+    'Ksword5.1\Ksword5.1\UI\CollectionSummaryLine.cpp',
     'Ksword5.1\Ksword5.1\UI\TableInteractionSupport.cpp',
+    'Ksword5.1\Ksword5.1\UI\TableActionProgress.cpp',
     'Ksword5.1\Ksword5.1\UI\TableContextMenu.cpp',
     'Ksword5.1\Ksword5.1\UI\TablePresentation.cpp',
     'Ksword5.1\Ksword5.1\UI\UiCommitCoordinator.cpp',
@@ -40,6 +45,7 @@ $componentSources = @(
     'Ksword5.1\Ksword5.1\UI\TableSearchSupport.cpp',
     'Ksword5.1\Ksword5.1\UI\TableColumnAutoFit.cpp',
     'Ksword5.1\Ksword5.1\UI\GlobalUiSearch.cpp',
+    'Ksword5.1\Ksword5.1\UI\NavigationReveal.cpp',
     'Ksword5.1\Ksword5.1\Framework\CustomTitleBar.cpp',
     'Ksword5.1\Ksword5.1\Framework\NotificationCardManager.cpp',
     'Ksword5.1\Ksword5.1\Framework\LogDockWidget.cpp',
@@ -51,6 +57,7 @@ $componentSources = @(
 $componentHeaders = @(
     'Ksword5.1\Ksword5.1\UI\CodeEditorWidget.h',
     'Ksword5.1\Ksword5.1\UI\StructuredFieldView.h',
+    'Ksword5.1\Ksword5.1\UI\InlineProgressStrip.h',
     'Ksword5.1\Ksword5.1\UI\CommandExecutionPopup.h',
     'Ksword5.1\Ksword5.1\UI\GlobalUiSearch.h',
     'Ksword5.1\Ksword5.1\Framework\CustomTitleBar.h'

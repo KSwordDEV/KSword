@@ -8,6 +8,8 @@
 #include "CodeEditorFileSession.h"
 #include "AsyncOperation.h"
 #include "BudgetedPlainTextTransfer.h"
+#include "InlineProgressStrip.h"
+#include "ProgressStripSlot.h"
 
 // ============================================================
 // CodeEditorWidget.cpp
@@ -372,6 +374,78 @@ namespace
         return result;
     }
 
+    // kAsyncOpenThresholdBytes：工具栏打开达到该大小的文件时改为后台读取并显示进度；更小的文件保持原同步流程。
+    constexpr qint64 kAsyncOpenThresholdBytes = 2LL * 1024LL * 1024LL;
+    // kAsyncReadChunkBytes：后台分块读取的块大小；每块之间检查取消并报告已读字节数。
+    constexpr qint64 kAsyncReadChunkBytes = 1024LL * 1024LL;
+    // kOpenProgressPollMs：分段载入编辑器期间刷新进度的间隔。
+    constexpr int kOpenProgressPollMs = 100;
+    // kOpenStageCount：后台打开的阶段数（读取文件、解码文本、载入编辑器）。
+    constexpr int kOpenStageCount = 3;
+    // kEditorOpenProgressSlot：底部状态栏进度行的槽位标识（首次后台打开时创建）。
+    constexpr char kEditorOpenProgressSlot[] = "code_editor_open";
+    // kSlicedRawTextThresholdChars：setRawTextInSlices 改为分段载入的最小字符数；更短的文本同步写入。
+    constexpr qsizetype kSlicedRawTextThresholdChars = 64 * 1024;
+
+    // normalizeRawTextForDocument：
+    // - 作用：把原文的换行写法换成 QPlainTextEdit 文档中的样子（CRLF、CR、段落分隔符统一为 LF）；
+    // - 调用方式：写入正文后与 m_editor->toPlainText() 比较，判断文档是否完整保留了原文；
+    // - 传入：rawText 原文；传出：规范化后的文本。
+    QString normalizeRawTextForDocument(const QString& rawText)
+    {
+        QString normalized = rawText;
+        normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+        normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+        normalized.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+        return normalized;
+    }
+
+    // readFileBytesWithProgress：
+    // - 作用：在后台线程分块读取整个文件，逐块报告已读字节数并检查取消；
+    // - 调用方式：只在 AsyncOperation 的 worker 中调用，不访问任何控件或语言管理器；
+    // - 传入：path 为文件路径，token 为本次请求的取消/进度令牌，bytesOut 接收文件内容；
+    // - 传出：true 表示完整读取；打开失败、读取出错或已取消返回 false。
+    bool readFileBytesWithProgress(const QString& path, const ks::ui::AsyncOperationToken& token, QByteArray& bytesOut)
+    {
+        // 打开文件：已取消或无法打开时直接失败，与同步流程的“无法读取文件”一致。
+        QFile file(path);
+        if (token.isCanceled() || !file.open(QIODevice::ReadOnly))
+        {
+            return false;
+        }
+
+        // 预留容量并报告第一阶段开始；总量取文件大小，读取过程中按实际字节数推进。
+        const qint64 total = std::max<qint64>(0, file.size());
+        bytesOut.clear();
+        if (total > 0)
+        {
+            bytesOut.reserve(static_cast<qsizetype>(total));
+        }
+        token.reportProgress(0, total, QStringLiteral("正在读取文件"), 0, kOpenStageCount);
+
+        // 分块读取到文件末尾：结果与一次性 readAll 相同，每块之间可以响应取消。
+        while (!file.atEnd())
+        {
+            if (token.isCanceled())
+            {
+                return false;
+            }
+            const QByteArray chunk = file.read(kAsyncReadChunkBytes);
+            if (file.error() != QFileDevice::NoError)
+            {
+                return false;
+            }
+            if (chunk.isEmpty())
+            {
+                break;
+            }
+            bytesOut.append(chunk);
+            const qint64 readBytes = static_cast<qint64>(bytesOut.size());
+            token.reportProgress(readBytes, std::max(total, readBytes));
+        }
+        return file.error() == QFileDevice::NoError && !token.isCanceled();
+    }
+
     // tryFormatJsonText：
     // - 尝试识别并格式化 JSON。
     bool tryFormatJsonText(const QString& inputText, QString* formattedTextOut)
@@ -495,6 +569,40 @@ namespace
     }
 }
 
+// CodeEditorOpenRestoreState：
+// - 作用：工具栏大文件打开在清空正文前保存的旧文档快照；
+// - 调用方式：captureDocumentBeforeOpen 生成，打开取消或失败时 restoreDocumentBeforeOpen 据此恢复；
+// - 撤销记录无法复制，只记录旧文档是否有撤销/重做记录，用于状态栏提示。
+struct CodeEditorOpenRestoreState
+{
+    // rawDocumentText：旧文档的原始字符（toRawText），保留不换行空格与行内分隔符，写回后逐字一致。
+    QString rawDocumentText;
+    // originalRawText：旧的未编辑原文缓存（保留 CRLF），复制与 text() 依赖它。
+    QString originalRawText;
+    // originalRawTextActive：旧原文缓存是否有效。
+    bool originalRawTextActive = false;
+    // filePath：旧文件路径，恢复后保存仍写回该文件。
+    QString filePath;
+    // encoding：旧文件编码。
+    QStringConverter::Encoding encoding = QStringConverter::Utf8;
+    // hasBom：旧文件是否带 BOM。
+    bool hasBom = false;
+    // lineEnding：旧文件主导换行风格。
+    QString lineEnding = QStringLiteral("\n");
+    // sessionAvailable：旧编码元数据是否有效。
+    bool sessionAvailable = false;
+    // modified：旧文档是否有未保存的修改。
+    bool modified = false;
+    // hadUndoHistory：旧文档是否有撤销或重做记录（清空正文时被 Qt 清除，恢复后无法找回）。
+    bool hadUndoHistory = false;
+    // cursorAnchor / cursorPosition：旧光标的锚点与位置（含选区）。
+    int cursorAnchor = 0;
+    int cursorPosition = 0;
+    // verticalScroll / horizontalScroll：旧的垂直与水平滚动位置。
+    int verticalScroll = 0;
+    int horizontalScroll = 0;
+};
+
 CodeEditorWidget::CodeEditorWidget(QWidget* parent)
     : QWidget(parent)
 {
@@ -539,20 +647,282 @@ void CodeEditorWidget::setText(const QString& plainText)
 void CodeEditorWidget::setRawText(const QString& plainText)
 {
     if (m_editor == nullptr) return;
+    // 工具栏大文件打开正在载入时先停止它并恢复旧文档，新内容随后整体覆盖，半载入内容不会残留。
     const QPointer<CodeEditorWidget> self(this);
+    stopLargeFileOpenBeforeWrite();
+    if (!self || m_editor == nullptr) return;
+    // 上一轮分段原文载入尚未结束时先停止，避免它在后续轮次继续往新内容后面插入旧文本。
+    cancelRawTextTransfer();
     m_originalRawText = plainText;
     m_settingRawText = true;
     m_editor->setPlainText(plainText);
     if (!self) return;
     m_settingRawText = false;
-    QString normalized = plainText;
-    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-    normalized.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    const QString normalized = normalizeRawTextForDocument(plainText);
     m_originalRawTextActive = normalized == m_editor->toPlainText();
     if (!m_originalRawTextActive) m_originalRawText.clear(); // A bounded log may clip blocks.
     resetFileSessionMetadata();
     updateStatusText();
+}
+
+void CodeEditorWidget::setRawTextInSlices(const QString& plainText)
+{
+    // 1) 新内容总是替换旧内容：工具栏大文件打开正在载入时先停止它并恢复旧文档，再停止上一轮尚未完成的原文载入。
+    const QPointer<CodeEditorWidget> entryGuard(this);
+    stopLargeFileOpenBeforeWrite();
+    if (!entryGuard)
+    {
+        return;
+    }
+    cancelRawTextTransfer();
+    if (m_editor == nullptr || m_destroying)
+    {
+        return;
+    }
+
+    // 2) 短文本、带行数上限的日志（分段载入器不接受）、文件后台打开占用载入器时，沿用同步写入。
+    const bool fileOpenBusy = (m_initialFileRead != nullptr && m_initialFileRead->isBusy())
+        || (m_initialFileTransfer != nullptr && m_initialFileTransfer->isBusy());
+    if (plainText.size() < kSlicedRawTextThresholdChars
+        || m_editor->maximumBlockCount() != 0
+        || fileOpenBusy)
+    {
+        setRawText(plainText);
+        return;
+    }
+
+    // 3) 载入器要求从空文档开始：清空旧正文；清空产生的文本变化不丢弃即将写入的原文缓存。
+    if (m_initialFileTransfer == nullptr)
+    {
+        m_initialFileTransfer = new ks::ui::BudgetedPlainTextTransfer(m_editor);
+    }
+    const QPointer<CodeEditorWidget> self(this);
+    m_settingRawText = true;
+    m_editor->clear();
+    if (!self)
+    {
+        return;
+    }
+
+    // 4) 原文缓存立即指向完整文本：载入期间 text() 已得到完整内容；文件会话与 setRawText 一样重置。
+    m_originalRawText = plainText;
+    m_originalRawTextActive = true;
+    resetFileSessionMetadata();
+
+    // 5) 交给共享载入器按时间片写入；完成回调只处理本轮（轮次号一致）。
+    const quint64 generation = ++m_rawTextTransferGeneration;
+    m_rawTextTransferActive = true;
+    const bool accepted = m_initialFileTransfer->load(plainText,
+        [self, generation](const bool success, QStringList)
+        {
+            if (!self || self->m_destroying || generation != self->m_rawTextTransferGeneration)
+            {
+                return;
+            }
+            self->m_rawTextTransferActive = false;
+            self->m_settingRawText = false;
+
+            // 5.1) 与 setRawText 相同：正文与规范化原文一致时才保留原文缓存；中途失败则放弃缓存。
+            if (success)
+            {
+                const QString normalized = normalizeRawTextForDocument(self->m_originalRawText);
+                self->m_originalRawTextActive = normalized == self->m_editor->toPlainText();
+            }
+            else
+            {
+                self->m_originalRawTextActive = false;
+            }
+            if (!self->m_originalRawTextActive)
+            {
+                self->m_originalRawText.clear();
+            }
+
+            // 5.2) 载入器按开始时的状态恢复只读；期间若调用方改过只读设置，这里按外壳当前设置重新同步。
+            self->m_editor->setReadOnly(self->m_readOnlyMode);
+            if (!self)
+            {
+                return;
+            }
+            self->updateStatusText();
+            if (!self)
+            {
+                return;
+            }
+
+            // 5.3) 载入期间内容变化通知被暂停，结束后合并补发一次。
+            self->queueContentNotification();
+        });
+    if (!self)
+    {
+        return;
+    }
+
+    // 6) 载入器没有接受（文档状态不符）：作废本轮并改用同步写入，结果与 setRawText 一致。
+    if (!accepted)
+    {
+        m_rawTextTransferActive = false;
+        ++m_rawTextTransferGeneration;
+        m_settingRawText = false;
+        setRawText(plainText);
+        return;
+    }
+    updateStatusText();
+}
+
+void CodeEditorWidget::cancelRawTextTransfer()
+{
+    // 1) 没有进行中的原文载入时不做任何事，文件后台打开由它自己的入口管理。
+    if (!m_rawTextTransferActive)
+    {
+        return;
+    }
+
+    // 2) 先作废本轮完成回调，再静默停止载入器（不触发完成回调）。
+    m_rawTextTransferActive = false;
+    ++m_rawTextTransferGeneration;
+    m_settingRawText = false;
+    m_originalRawTextActive = false;
+    m_originalRawText.clear();
+    if (m_initialFileTransfer != nullptr && m_initialFileTransfer->isBusy())
+    {
+        m_initialFileTransfer->cancel(false);
+    }
+
+    // 3) 载入器按开始时的状态恢复只读，这里再按外壳当前的只读设置同步一次。
+    if (m_editor != nullptr && !m_destroying)
+    {
+        m_editor->setReadOnly(m_readOnlyMode);
+    }
+}
+
+std::shared_ptr<CodeEditorOpenRestoreState> CodeEditorWidget::captureDocumentBeforeOpen() const
+{
+    // 1) 编辑器不存在时没有可保存的文档。
+    if (m_editor == nullptr || m_editor->document() == nullptr)
+    {
+        return {};
+    }
+
+    // 2) 正文用原始字符保存：toPlainText 会把不换行空格与行内分隔符换成 ASCII，写回后不再逐字一致。
+    const QTextDocument* const document = m_editor->document();
+    auto state = std::make_shared<CodeEditorOpenRestoreState>();
+    state->rawDocumentText = document->toRawText();
+    state->originalRawText = m_originalRawText;
+    state->originalRawTextActive = m_originalRawTextActive;
+
+    // 3) 文件会话元数据：恢复后保存仍写回旧文件，编码、BOM 与换行保持不变。
+    state->filePath = m_currentFilePath;
+    state->encoding = m_fileEncoding;
+    state->hasBom = m_fileHasBom;
+    state->lineEnding = m_fileLineEnding;
+    state->sessionAvailable = m_fileSessionAvailable;
+
+    // 4) 修改标记与撤销记录：撤销记录无法复制，只记录是否存在，用于恢复后的状态提示。
+    state->modified = document->isModified();
+    state->hadUndoHistory = document->isUndoAvailable() || document->isRedoAvailable();
+
+    // 5) 光标选区与滚动位置。
+    const QTextCursor cursor = m_editor->textCursor();
+    state->cursorAnchor = cursor.anchor();
+    state->cursorPosition = cursor.position();
+    state->verticalScroll = m_editor->verticalScrollBar()->value();
+    state->horizontalScroll = m_editor->horizontalScrollBar()->value();
+    return state;
+}
+
+void CodeEditorWidget::restoreDocumentBeforeOpen(const CodeEditorOpenRestoreState& state)
+{
+    if (m_destroying || m_editor == nullptr)
+    {
+        return;
+    }
+    const QPointer<CodeEditorWidget> self(this);
+
+    // 1) 整体写回旧正文，替换半载入内容；写入期间按原文写入处理，文本变化回调不清除稍后恢复的原文缓存。
+    const bool previousSettingRawText = m_settingRawText; // previousSettingRawText：写回前的原文写入标记，写回后还原。
+    m_settingRawText = true;
+    m_editor->setPlainText(state.rawDocumentText);
+    if (!self)
+    {
+        return;
+    }
+    m_settingRawText = previousSettingRawText;
+
+    // 2) 恢复原文缓存与文件会话：之后保存仍按旧路径、旧编码、旧 BOM 与旧换行写回旧文件。
+    m_originalRawText = state.originalRawText;
+    m_originalRawTextActive = state.originalRawTextActive;
+    m_currentFilePath = state.filePath;
+    m_fileEncoding = state.encoding;
+    m_fileHasBom = state.hasBom;
+    m_fileLineEnding = state.lineEnding;
+    m_fileSessionAvailable = state.sessionAvailable;
+
+    // 3) 恢复修改标记：未保存的修改仍显示为未保存；只读按外壳当前设置同步（载入器按开始时的状态恢复过）。
+    m_editor->document()->setModified(state.modified);
+    if (!self)
+    {
+        return;
+    }
+    m_editor->setReadOnly(m_readOnlyMode);
+
+    // 4) 先恢复光标与选区（设置光标会把视图滚到光标处），再恢复滚动位置；位置按当前文档长度钳制。
+    const int lastPosition = std::max(0, m_editor->document()->characterCount() - 1); // lastPosition：文档末尾位置。
+    QTextCursor cursor(m_editor->document());
+    cursor.setPosition(std::clamp(state.cursorAnchor, 0, lastPosition));
+    cursor.setPosition(std::clamp(state.cursorPosition, 0, lastPosition), QTextCursor::KeepAnchor);
+    m_editor->setTextCursor(cursor);
+    if (!self)
+    {
+        return;
+    }
+    m_editor->verticalScrollBar()->setValue(state.verticalScroll);
+    m_editor->horizontalScrollBar()->setValue(state.horizontalScroll);
+
+    // 5) 刷新状态栏：路径、编码、换行、字符数与修改标记。
+    updateStatusText();
+}
+
+void CodeEditorWidget::stopLargeFileOpenBeforeWrite()
+{
+    // 1) 只处理工具栏大文件打开的“载入编辑器”阶段；读取阶段旧文档仍完整，无需处理。
+    if (!m_largeFileOpenLoading || m_destroying)
+    {
+        return;
+    }
+
+    // 2) 载入器已空闲（完成回调已执行或从未开始）：只清除阶段标记。
+    if (m_initialFileTransfer == nullptr || !m_initialFileTransfer->isBusy())
+    {
+        m_largeFileOpenLoading = false;
+        return;
+    }
+
+    // 3) 带通知停止：该打开的完成回调按失败处理，同步恢复旧文档并收起进度行；之后调用方再写入。
+    const QPointer<CodeEditorWidget> self(this);
+    m_initialFileTransfer->cancel(true);
+    if (self)
+    {
+        m_largeFileOpenLoading = false;
+    }
+}
+
+void CodeEditorWidget::queueContentNotification()
+{
+    // 同一轮事件循环内的多次变化合并为一次通知。
+    if (m_contentNotificationPending)
+    {
+        return;
+    }
+    m_contentNotificationPending = true;
+    QTimer::singleShot(0, this, [this]() {
+        m_contentNotificationPending = false;
+        if (m_initialFileTransfer && m_initialFileTransfer->isBusy()) return;
+        // Logs normally have no detail mirror. Keep the queued
+        // lifetime boundary, but only serialize for live consumers.
+        if (!isSignalConnected(QMetaMethod::fromSignal(&CodeEditorWidget::contentChanged))) return;
+        const QString contents = text();
+        emit contentChanged(contents);
+    });
 }
 
 void CodeEditorWidget::setPlaceholderText(const QString& placeholder)
@@ -565,11 +935,16 @@ void CodeEditorWidget::setPlaceholderText(const QString& placeholder)
 void CodeEditorWidget::appendRawText(const QString& rawText, const bool autoScroll)
 {
     // 增量追加文档，避免逐行 setPlainText 丢失选择和撤销历史。
+    // 工具栏大文件打开正在载入时先停止它并恢复旧文档，追加内容接在旧文档之后，不接在半载入内容之后。
+    const QPointer<CodeEditorWidget> guard(this);
+    stopLargeFileOpenBeforeWrite();
+    if (!guard) return;
+    // 分段原文载入尚未结束时先停止，追加内容接在已载入部分之后，原文缓存随之失效。
+    cancelRawTextTransfer();
 
     const int vertical = m_editor->verticalScrollBar()->value();
     const int horizontal = m_editor->horizontalScrollBar()->value();
     const bool atBottom = vertical >= m_editor->verticalScrollBar()->maximum();
-    const QPointer<CodeEditorWidget> guard(this);
     m_editor->appendPlainText(rawText);
     if (!guard) return;
     resetFileSessionMetadata();
@@ -581,6 +956,11 @@ void CodeEditorWidget::appendRawText(const QString& rawText, const bool autoScro
 
 void CodeEditorWidget::setMaximumBlockCount(const int count)
 {
+    // 工具栏大文件打开正在载入时先停止它并恢复旧文档，容量限制作用在旧文档上，不裁剪半载入内容。
+    const QPointer<CodeEditorWidget> guard(this);
+    stopLargeFileOpenBeforeWrite();
+    if (!guard) return;
+
     // 容量限制可能裁剪正文，不能继续使用设置时的完整原文。
     m_originalRawTextActive = false;
     m_originalRawText.clear();
@@ -1157,19 +1537,7 @@ void CodeEditorWidget::initializeConnections()
             updateFindHighlights();
             // A consumer may close the owner. Notify after Qt's native document
             // update has returned, coalescing bursts into the latest contents.
-            if (!m_contentNotificationPending)
-            {
-                m_contentNotificationPending = true;
-                QTimer::singleShot(0, this, [this]() {
-                    m_contentNotificationPending = false;
-                    if (m_initialFileTransfer && m_initialFileTransfer->isBusy()) return;
-                    // Logs normally have no detail mirror. Keep the queued
-                    // lifetime boundary, but only serialize for live consumers.
-                    if (!isSignalConnected(QMetaMethod::fromSignal(&CodeEditorWidget::contentChanged))) return;
-                    const QString contents = text();
-                    emit contentChanged(contents);
-                });
-            }
+            queueContentNotification();
         });
 
     connect(m_editor, &QPlainTextEdit::undoAvailable, this, [this](bool) { refreshActionButtonState(); });
@@ -1696,9 +2064,26 @@ void CodeEditorWidget::jumpToInputLine()
     setOperationStatus(QStringLiteral("已跳转到第 %1 行。"), {QString::number(lineNumber)});
 }
 
+// openTextFile：
+// - 作用：工具栏“打开”与 Ctrl+O 入口；选择文件后载入编辑器。
+// - 处理：小于 2 MiB 的文件沿用原同步流程；更大的文件在后台分块读取与解码，
+//   再分段载入编辑器，底部状态栏显示阶段、百分比与用时，并可取消。
+// - 取消或失败：读取阶段不改动正文；载入阶段在清空正文前保存旧文档快照，取消、载入中断或被程序写入
+//   打断时恢复旧正文、文件路径、编码/换行、修改标记、光标与滚动位置（撤销记录无法恢复，状态栏会说明）。
+// - 传入/传出：无；结果写入状态栏与文件会话元数据。
 void CodeEditorWidget::openTextFile()
 {
     if (m_readOnlyMode)
+    {
+        return;
+    }
+    // 后台打开尚未结束时不接受新的打开请求，避免两份文件交错载入。
+    const auto backgroundOpenBusy = [this]()
+    {
+        return (m_initialFileRead && m_initialFileRead->isBusy())
+            || (m_initialFileTransfer && m_initialFileTransfer->isBusy());
+    };
+    if (backgroundOpenBusy())
     {
         return;
     }
@@ -1710,12 +2095,240 @@ void CodeEditorWidget::openTextFile()
         QString(),
         QStringLiteral("Text Files (*.txt *.log *.ini *.json *.xml *.cpp *.h *.py);;All Files (*.*)"));
 
-    if (!self || m_readOnlyMode || filePath.trimmed().isEmpty())
+    if (!self || m_readOnlyMode || filePath.trimmed().isEmpty() || backgroundOpenBusy())
     {
         return;
     }
 
-    openLocalFile(filePath);
+    // 小文件（或无法读取大小的路径）保持原同步流程，结果与原来逐项相同。
+    const QString normalizedPath = filePath.trimmed();
+    const QFileInfo fileInfo(normalizedPath);
+    if (!fileInfo.isFile() || fileInfo.size() < kAsyncOpenThresholdBytes || m_statusWidget == nullptr)
+    {
+        openLocalFile(filePath);
+        return;
+    }
+
+    // ---------------- 大文件后台打开 ----------------
+    if (!m_initialFileRead) m_initialFileRead = new ks::ui::AsyncOperation(this);
+    if (!m_initialFileTransfer) m_initialFileTransfer = new ks::ui::BudgetedPlainTextTransfer(m_editor);
+
+    // 进度行放在底部状态栏的状态文字之前（首次使用时创建），读取阶段按百分比显示。
+    auto* const statusLayout = qobject_cast<QBoxLayout*>(m_statusWidget->layout());
+    ks::ui::InlineProgressStrip* const strip = ks::ui::EnsureProgressStripSlot(m_statusWidget, statusLayout,
+        statusLayout != nullptr ? statusLayout->indexOf(m_statusLabel) : -1, kEditorOpenProgressSlot);
+    const QPointer<ks::ui::InlineProgressStrip> stripGuard(strip);
+
+    // 打开期间锁住工具栏、查找/跳转栏与正文，只保留状态栏（含取消按钮）可用；保存入口另有拦截。
+    const auto setInteractionEnabled = [self](const bool enabled)
+    {
+        if (!self) return;
+        const QList<QWidget*> widgets{self->m_toolbarWidget, self->m_findPanel, self->m_gotoPanel, self->m_editor};
+        for (QWidget* const widget : widgets)
+        {
+            if (widget != nullptr) widget->setEnabled(enabled);
+        }
+    };
+
+    // 本次打开的共享状态：是否已收尾、是否由用户取消、载入阶段的进度计时器。
+    const auto settled = std::make_shared<bool>(false);
+    const auto canceled = std::make_shared<bool>(false);
+    const auto pollTimer = std::make_shared<QPointer<QTimer>>();
+
+    // settle：本次打开的唯一收尾入口；收起进度行、恢复交互，失败或取消时写状态文字。
+    const auto settle = [self, settled, stripGuard, pollTimer, setInteractionEnabled](const QString& statusSource)
+    {
+        if (*settled || !self || self->m_destroying) return;
+        *settled = true;
+        if (!pollTimer->isNull())
+        {
+            (*pollTimer)->stop();
+            (*pollTimer)->deleteLater();
+        }
+        if (stripGuard) stripGuard->finish();
+        setInteractionEnabled(true);
+        if (self && !statusSource.isEmpty()) self->setOperationStatus(statusSource);
+    };
+
+    // 取消：读取阶段取消后台请求（由状态回调收尾）；载入阶段停止分段载入（由完成回调收尾）。
+    if (strip != nullptr)
+    {
+        // 字节与字符数很大，右侧数值按百分比显示更易读。
+        strip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+        strip->setCancelHandler([self, canceled]()
+        {
+            if (!self) return;
+            *canceled = true;
+            if (self->m_initialFileRead && self->m_initialFileRead->isBusy()) self->m_initialFileRead->cancel();
+            if (self->m_initialFileTransfer && self->m_initialFileTransfer->isBusy()) self->m_initialFileTransfer->cancel(true);
+        });
+        strip->start(QStringLiteral("正在读取文件"), 0);
+    }
+    setInteractionEnabled(false);
+    if (!self) return;
+
+    // 后台进度回调与状态回调：状态回调兜住取消和回执丢失，保证一定收尾。
+    m_initialFileRead->setProgressCallback([stripGuard](const ks::ui::AsyncProgress& progress)
+    {
+        if (stripGuard) stripGuard->setProgress(progress);
+    });
+    m_initialFileRead->setStateChangedCallback([self, settle, canceled]()
+    {
+        if (!self || self->m_destroying) return;
+        if (self->m_initialFileRead->isBusy() || self->m_initialFileTransfer->isBusy()) return;
+        settle(*canceled ? QStringLiteral("打开已取消。") : QStringLiteral("打开失败：无法读取文件。"));
+    });
+
+    struct OpenedFile { bool read = false; FileDecodeResult decoded; };
+    try
+    {
+        m_initialFileRead->submit<QString, OpenedFile>(normalizedPath,
+            [](const QString& path, const ks::ui::AsyncOperationToken& token)
+            {
+                // 第一阶段：分块读取并报告字节进度。
+                OpenedFile result;
+                QByteArray bytes;
+                if (!readFileBytesWithProgress(path, token, bytes)) return result;
+                result.read = true;
+                // 第二阶段：解码沿用原有编码、BOM 与换行规则；总量未知，按阶段比例显示。
+                token.reportProgress(0, 0, QStringLiteral("正在解码文本"), 1, kOpenStageCount);
+                result.decoded = decodeTextFileBytesAuto(bytes);
+                return result;
+            },
+            [self, normalizedPath, settle, stripGuard, pollTimer, canceled](const OpenedFile& result, std::uint64_t)
+            {
+                if (!self || self->m_destroying) return true;
+                if (!result.read) { settle(QStringLiteral("打开失败：无法读取文件。")); return true; }
+                if (!result.decoded.success) { settle(QStringLiteral("打开失败：解码失败。")); return true; }
+                const FileDecodeResult decoded = result.decoded;
+
+                // commitSession：载入成功后写入与同步流程相同的文件会话元数据和状态文字。
+                const auto commitSession = [self, normalizedPath, decoded]()
+                {
+                    if (!self) return;
+                    self->m_currentFilePath = normalizedPath;
+                    self->m_fileEncoding = decoded.encoding;
+                    self->m_fileHasBom = decoded.hasBom;
+                    self->m_fileLineEnding = decoded.lineEndingText;
+                    self->m_fileSessionAvailable = true;
+                    self->m_editor->document()->setModified(false);
+                    self->updateStatusText();
+                    if (!self) return;
+                    self->setOperationStatus(QStringLiteral("打开成功：%1（%2%3）"),
+                        {normalizedPath, self->currentEncodingDisplayText(), QString()}, 1U << 1);
+                };
+
+                // 有行数上限的编辑器不能分段载入：沿用原同步写入。
+                if (self->m_editor->maximumBlockCount() != 0)
+                {
+                    self->m_editor->setPlainText(decoded.text);
+                    if (!self) return true;
+                    commitSession();
+                    settle(QString());
+                    return true;
+                }
+
+                // 第三阶段：清空旧内容后分段载入，载入期间编辑器只读；按已插入字符数刷新进度。
+                // 清空会丢掉旧正文、原文缓存与撤销记录：先保存旧文档快照，取消或失败时据此恢复。
+                const std::shared_ptr<CodeEditorOpenRestoreState> restoreState = self->captureDocumentBeforeOpen();
+                self->m_editor->clear();
+                if (!self) return true;
+                const qint64 totalCharacters = static_cast<qint64>(decoded.text.size());
+                if (stripGuard)
+                {
+                    ks::ui::AsyncProgress loading;
+                    loading.total = totalCharacters;
+                    loading.stageSource = QStringLiteral("正在载入编辑器");
+                    loading.stageIndex = 2;
+                    loading.stageCount = kOpenStageCount;
+                    stripGuard->setProgress(loading);
+                }
+                auto* const timer = new QTimer(self.data());
+                timer->setInterval(kOpenProgressPollMs);
+                *pollTimer = timer;
+                QObject::connect(timer, &QTimer::timeout, self.data(), [self, stripGuard, totalCharacters]()
+                {
+                    if (!self || !stripGuard) return;
+                    const qint64 loaded = std::max(0, self->m_editor->document()->characterCount() - 1);
+                    stripGuard->setProgress(std::min(loaded, totalCharacters), totalCharacters);
+                });
+                timer->start();
+
+                const bool accepted = self->m_initialFileTransfer->load(decoded.text,
+                    [self, settle, canceled, commitSession, restoreState](bool success, QStringList)
+                    {
+                        if (!self || self->m_destroying) return;
+                        // 载入阶段到此结束：程序写入入口不再需要先停止本次打开。
+                        self->m_largeFileOpenLoading = false;
+                        if (success)
+                        {
+                            commitSession();
+                            if (!self) return;
+                            settle(QString());
+                            // 分段载入期间内容通知被暂停，完成后补发一次（与原同步流程的通知一致）。
+                            if (self && self->isSignalConnected(QMetaMethod::fromSignal(&CodeEditorWidget::contentChanged)))
+                            {
+                                emit self->contentChanged(self->text());
+                            }
+                            return;
+                        }
+
+                        // 取消或失败且没有快照（只在编辑器缺失时发生）：移除半载入内容并清除文件路径，避免误存到原文件。
+                        if (restoreState == nullptr)
+                        {
+                            self->m_editor->clear();
+                            if (!self) return;
+                            self->m_currentFilePath.clear();
+                            self->resetFileSessionMetadata();
+                            self->updateStatusText();
+                            settle(*canceled ? QStringLiteral("打开已取消。") : QStringLiteral("打开失败：无法读取文件。"));
+                            return;
+                        }
+
+                        // 取消或失败：按快照整体恢复旧正文、文件路径、编码/换行、修改标记、光标与滚动位置，
+                        // 半载入内容不会残留，之后保存仍写回旧文件。
+                        self->restoreDocumentBeforeOpen(*restoreState);
+                        if (!self) return;
+
+                        // 状态文字：清空正文时撤销记录已被清除，旧文档原有撤销记录时一并说明。
+                        const bool undoLost = restoreState->hadUndoHistory; // undoLost：旧文档的撤销记录是否已丢失。
+                        QString statusSource; // statusSource：收尾时写入状态栏的中文原文。
+                        if (*canceled)
+                        {
+                            statusSource = undoLost
+                                ? QStringLiteral("打开已取消，已恢复原内容；撤销记录已清空。")
+                                : QStringLiteral("打开已取消，已恢复原内容。");
+                        }
+                        else
+                        {
+                            statusSource = undoLost
+                                ? QStringLiteral("打开失败：载入中断，已恢复原内容；撤销记录已清空。")
+                                : QStringLiteral("打开失败：载入中断，已恢复原内容。");
+                        }
+                        settle(statusSource);
+                    });
+                if (!self) return true;
+                if (accepted)
+                {
+                    // 分段载入已开始：程序写入入口需要先停止本次打开并恢复旧文档。
+                    self->m_largeFileOpenLoading = true;
+                }
+                else
+                {
+                    // 分段载入未被接受（文档状态不符）：改用原同步写入。
+                    self->m_editor->setPlainText(decoded.text);
+                    if (!self) return true;
+                    commitSession();
+                    settle(QString());
+                }
+                return true;
+            },
+            [settle](std::exception_ptr) { settle(QStringLiteral("打开失败：无法读取文件。")); });
+    }
+    catch (...)
+    {
+        settle(QStringLiteral("打开失败：无法读取文件。"));
+    }
 }
 
 bool CodeEditorWidget::openInitialLocalFileAsync(const QString& filePath, std::function<void(bool)> completed)
@@ -1837,7 +2450,12 @@ bool CodeEditorWidget::loadLocalFile(
 
     const QString displayText = decodeResult.text;
 
+    // 文件内容即将整体替换正文：工具栏大文件打开正在载入时先停止它并恢复旧文档，
+    // 再停止尚未完成的分段原文载入，避免它们继续插入旧文本。
     const QPointer<CodeEditorWidget> self(this);
+    stopLargeFileOpenBeforeWrite();
+    if (!self) return false;
+    cancelRawTextTransfer();
     m_editor->setPlainText(displayText);
     if (!self) return false;
 
@@ -1857,6 +2475,12 @@ bool CodeEditorWidget::loadLocalFile(
 
 void CodeEditorWidget::saveTextFile(const bool forceSaveAs)
 {
+    // 文件仍在分段载入时编辑器里只有部分内容，保存会用残缺内容覆盖文件，直接拦截并提示。
+    if (m_initialFileTransfer && m_initialFileTransfer->isBusy())
+    {
+        setOperationStatus(QStringLiteral("文件仍在载入，暂不能保存。"));
+        return;
+    }
     if (m_readOnlyMode)
     {
         // Ctrl+S 仍不能写只读文档；只有显式另存为动作进入完整文本导出。
@@ -1877,6 +2501,14 @@ void CodeEditorWidget::saveTextFile(const bool forceSaveAs)
             targetPath.trimmed().isEmpty() ? QStringLiteral("immediate.txt") : targetPath,
             QStringLiteral("Text Files (*.txt *.log *.ini *.json *.xml *.cpp *.h *.py);;All Files (*.*)"));
         if (!self || m_readOnlyMode) return;
+
+        // 保存对话框的模态循环里，文件后台打开可能读完并开始分段载入：此时正文只有部分内容，
+        // 保存会把残缺内容写进所选文件，与入口处一样拦截并提示。
+        if (m_initialFileTransfer && m_initialFileTransfer->isBusy())
+        {
+            setOperationStatus(QStringLiteral("文件仍在载入，暂不能保存。"));
+            return;
+        }
     }
 
     if (targetPath.trimmed().isEmpty())

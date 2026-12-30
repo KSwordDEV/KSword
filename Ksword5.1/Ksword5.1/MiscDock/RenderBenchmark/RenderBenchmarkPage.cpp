@@ -1,6 +1,7 @@
 #include "RenderBenchmarkPage.h"
 #include "../../UI/ToolbarMetrics.h"
 #include "../../UI/ParameterWorkspace.h"
+#include "../../UI/ParameterForm.h"
 #include "../../UI/PrimaryPageStyle.h"
 
 // ============================================================
@@ -21,7 +22,6 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QFileDialog>
-#include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -574,20 +574,28 @@ namespace ks::misc
             QStringLiteral("把主窗口根容器渲染到离屏位图，量一次完整重绘的耗时，并拆出“仅背景层”与“子控件树”各占多少。"
                 "启用透明背景后所有 Dock 内容都是透明的，父容器重绘会连带重画整棵控件树，这一项就是用来看那个代价的。"
                 "测量走离屏渲染，不会改动屏幕上的真实界面。"));
+        // 长说明作为分区说明文字显示（次级色），与下方字段区分开。
+        ks::ui::StyleParameterSecondaryText(repaintHintLabel);
         repaintLayout->addWidget(repaintHintLabel);
 
-        QHBoxLayout* const repaintActionLayout = new QHBoxLayout();
-        repaintActionLayout->setSpacing(6);
-        QLabel* const repaintIterationLabel = new QLabel(QStringLiteral("采样次数"), repaintGroupBox);
-        languageManager.bindText(
-            repaintIterationLabel,
-            QStringLiteral("misc.render_benchmark.repaint.iterations"),
-            QStringLiteral("采样次数"));
-        repaintActionLayout->addWidget(repaintIterationLabel);
-        m_repaintIterationSpin = new QSpinBox(repaintGroupBox);
+        // 测量参数：字段行带一行说明；标签沿用原语义词条，换语言时照常更新。
+        ks::ui::ParameterForm* const repaintForm = new ks::ui::ParameterForm(repaintGroupBox);
+        m_repaintIterationSpin = new QSpinBox(repaintForm);
         m_repaintIterationSpin->setRange(3, 200);
         m_repaintIterationSpin->setValue(20);
-        repaintActionLayout->addWidget(m_repaintIterationSpin);
+        ks::ui::ParameterFieldRow* const repaintIterationRow = repaintForm->addField(
+            QStringLiteral("采样次数"),
+            m_repaintIterationSpin,
+            QStringLiteral("离屏重绘的重复次数，3 到 200，默认 20")); // repaintIterationRow：采样次数字段行。
+        languageManager.bindText(
+            repaintIterationRow->label(),
+            QStringLiteral("misc.render_benchmark.repaint.iterations"),
+            QStringLiteral("采样次数"));
+        repaintLayout->addWidget(repaintForm);
+
+        // 执行按钮单独一行靠左，参数改完再点。
+        QHBoxLayout* const repaintActionLayout = new QHBoxLayout();
+        repaintActionLayout->setSpacing(6);
         m_runRepaintButton = new QPushButton(QStringLiteral("运行重绘基准"), repaintGroupBox);
         languageManager.bindText(
             m_runRepaintButton,
@@ -619,39 +627,47 @@ namespace ks::misc
             QStringLiteral("misc.render_benchmark.drag.hint"),
             QStringLiteral("建一个与主窗口同构的测试窗口（无边框、透明背景、磨砂材质、铺满透明表格），模拟 60fps 拖动，"
                 "对比“每次材质刷新都重绘整树”与“只下发材质不重绘”两种策略的掉帧率。运行时屏幕上会出现一个测试窗口并自行移动，测完自动关闭。"));
+        ks::ui::StyleParameterSecondaryText(dragHintLabel);
         dragLayout->addWidget(dragHintLabel);
 
-        QFormLayout* const dragActionLayout = new QFormLayout();
-        dragActionLayout->setRowWrapPolicy(QFormLayout::WrapLongRows);
-        dragActionLayout->setSpacing(6);
-        QLabel* const dragFrameLabel = new QLabel(QStringLiteral("模拟帧数"), dragGroupBox);
+        // 测量参数：两种策略共用同一组帧数与表格行数。
+        ks::ui::ParameterForm* const dragForm = new ks::ui::ParameterForm(dragGroupBox);
+        m_dragFrameSpin = new QSpinBox(dragForm);
+        m_dragFrameSpin->setRange(30, 600);
+        m_dragFrameSpin->setValue(120);
+        ks::ui::ParameterFieldRow* const dragFrameRow = dragForm->addField(
+            QStringLiteral("模拟帧数"),
+            m_dragFrameSpin,
+            QStringLiteral("两种策略各模拟的拖动帧数，30 到 600，默认 120")); // dragFrameRow：模拟帧数字段行。
         languageManager.bindText(
-            dragFrameLabel,
+            dragFrameRow->label(),
             QStringLiteral("misc.render_benchmark.drag.frames"),
             QStringLiteral("模拟帧数"));
 
-        m_dragFrameSpin = new QSpinBox(dragGroupBox);
-        m_dragFrameSpin->setRange(30, 600);
-        m_dragFrameSpin->setValue(120);
-        dragActionLayout->addRow(dragFrameLabel, m_dragFrameSpin);
-
-        QLabel* const dragRowLabel = new QLabel(QStringLiteral("表格行数"), dragGroupBox);
-        languageManager.bindText(
-            dragRowLabel,
-            QStringLiteral("misc.render_benchmark.drag.rows"),
-            QStringLiteral("表格行数"));
-
-        m_dragRowSpin = new QSpinBox(dragGroupBox);
+        m_dragRowSpin = new QSpinBox(dragForm);
         m_dragRowSpin->setRange(0, 3000);
         m_dragRowSpin->setValue(600);
-        dragActionLayout->addRow(dragRowLabel, m_dragRowSpin);
+        ks::ui::ParameterFieldRow* const dragRowRow = dragForm->addField(
+            QStringLiteral("表格行数"),
+            m_dragRowSpin,
+            QStringLiteral("测试窗口里透明表格的行数，0 到 3000，默认 600")); // dragRowRow：表格行数字段行。
+        languageManager.bindText(
+            dragRowRow->label(),
+            QStringLiteral("misc.render_benchmark.drag.rows"),
+            QStringLiteral("表格行数"));
+        dragLayout->addWidget(dragForm);
 
+        // 执行按钮单独一行靠左，与其它测试的按钮位置一致。
+        QHBoxLayout* const dragActionLayout = new QHBoxLayout();
+        dragActionLayout->setSpacing(6);
         m_runDragButton = new QPushButton(QStringLiteral("运行拖动对比"), dragGroupBox);
         languageManager.bindText(
             m_runDragButton,
             QStringLiteral("misc.render_benchmark.drag.run"),
             QStringLiteral("运行拖动对比"));
-        dragActionLayout->addRow(m_runDragButton);
+        dragActionLayout->addWidget(m_runDragButton);
+        dragActionLayout->addStretch();
+        ks::ui::NormalizeToolbarRow(dragActionLayout);
         dragLayout->addLayout(dragActionLayout);
         ks::ui::StyleParameterSection(dragGroupBox);
         workspace->parameters()->addWidget(dragGroupBox);
@@ -677,6 +693,8 @@ namespace ks::misc
             QStringLiteral("在屏幕上铺一块纯红面板和一块纯蓝面板，把磨砂窗口在两者之间移动，"
                 "用 BitBlt 抓 DWM 合成后的画面求平均色。据此判断两件事：磨砂是否真的生效（采样值应偏离面板本色），"
                 "以及移动后不做任何处理时磨砂是否仍会跟随重采样。运行时屏幕会短暂出现彩色面板。"));
+        // 此项没有可调参数，只保留说明与执行按钮。
+        ks::ui::StyleParameterSecondaryText(compositionHintLabel);
         compositionLayout->addWidget(compositionHintLabel);
 
         QHBoxLayout* const compositionActionLayout = new QHBoxLayout();
@@ -714,43 +732,50 @@ namespace ks::misc
             QStringLiteral("对选定窗口连续 SetWindowPos 模拟拖动，每帧用 WM_NULL 往返测它的 UI 线程被阻塞多久——"
                 "线程忙着重绘就回不了空消息，往返耗时即卡顿时长。可以测别的进程的窗口。"
                 "测试只移动窗口位置，结束后放回原处；最大化的窗口无法移动，请先还原。"));
+        ks::ui::StyleParameterSecondaryText(responseHintLabel);
         responseLayout->addWidget(responseHintLabel);
 
-        QVBoxLayout* const responseTargetLayout = new QVBoxLayout();
-        responseTargetLayout->setSpacing(6);
-        QLabel* const responseTargetLabel = new QLabel(QStringLiteral("目标窗口"), responseGroupBox);
-        languageManager.bindText(
-            responseTargetLabel,
-            QStringLiteral("misc.render_benchmark.response.target"),
-            QStringLiteral("目标窗口"));
-        responseTargetLayout->addWidget(responseTargetLabel);
-        m_targetWindowCombo = new QComboBox(responseGroupBox);
+        // 测量参数：目标窗口与刷新按钮排成一个字段，其后是模拟帧数。
+        ks::ui::ParameterForm* const responseForm = new ks::ui::ParameterForm(responseGroupBox);
+        m_targetWindowCombo = new QComboBox(responseForm);
         m_targetWindowCombo->setMinimumWidth(0);
         m_targetWindowCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         m_targetWindowCombo->setMinimumContentsLength(20);
-        responseTargetLayout->addWidget(m_targetWindowCombo, 1);
-        m_refreshTargetsButton = new QPushButton(QStringLiteral("刷新窗口列表"), responseGroupBox);
+        m_refreshTargetsButton = new QPushButton(QStringLiteral("刷新窗口列表"), responseForm);
         languageManager.bindText(
             m_refreshTargetsButton,
             QStringLiteral("misc.render_benchmark.response.refresh"),
             QStringLiteral("刷新窗口列表"));
-        responseTargetLayout->addWidget(m_refreshTargetsButton);
+        m_refreshTargetsButton->setToolTip(QStringLiteral("重新列出当前可见的顶层窗口"));
         ks::ui::NormalizeToolbarControl(m_targetWindowCombo);
         ks::ui::NormalizeToolbarControl(m_refreshTargetsButton);
-        responseLayout->addLayout(responseTargetLayout);
-
-        QHBoxLayout* const responseActionLayout = new QHBoxLayout();
-        responseActionLayout->setSpacing(6);
-        QLabel* const responseFrameLabel = new QLabel(QStringLiteral("模拟帧数"), responseGroupBox);
+        // targetField：下拉框占剩余宽度，刷新按钮紧随其后。
+        QWidget* const targetField = ks::ui::ParameterForm::combineFields(
+            { m_targetWindowCombo, m_refreshTargetsButton }, 0, responseForm);
+        ks::ui::ParameterFieldRow* const responseTargetRow = responseForm->addField(
+            QStringLiteral("目标窗口"),
+            targetField,
+            QStringLiteral("被移动并测量的窗口，默认选中 KSword 自己的窗口")); // responseTargetRow：目标窗口字段行。
         languageManager.bindText(
-            responseFrameLabel,
-            QStringLiteral("misc.render_benchmark.response.frames"),
-            QStringLiteral("模拟帧数"));
-        responseActionLayout->addWidget(responseFrameLabel);
-        m_responseFrameSpin = new QSpinBox(responseGroupBox);
+            responseTargetRow->label(),
+            QStringLiteral("misc.render_benchmark.response.target"),
+            QStringLiteral("目标窗口"));
+        m_responseFrameSpin = new QSpinBox(responseForm);
         m_responseFrameSpin->setRange(30, 600);
         m_responseFrameSpin->setValue(120);
-        responseActionLayout->addWidget(m_responseFrameSpin);
+        ks::ui::ParameterFieldRow* const responseFrameRow = responseForm->addField(
+            QStringLiteral("模拟帧数"),
+            m_responseFrameSpin,
+            QStringLiteral("连续移动目标窗口的帧数，30 到 600，默认 120")); // responseFrameRow：模拟帧数字段行。
+        languageManager.bindText(
+            responseFrameRow->label(),
+            QStringLiteral("misc.render_benchmark.response.frames"),
+            QStringLiteral("模拟帧数"));
+        responseLayout->addWidget(responseForm);
+
+        // 执行按钮单独一行靠左。
+        QHBoxLayout* const responseActionLayout = new QHBoxLayout();
+        responseActionLayout->setSpacing(6);
         m_runResponseButton = new QPushButton(QStringLiteral("运行响应探针"), responseGroupBox);
         languageManager.bindText(
             m_runResponseButton,

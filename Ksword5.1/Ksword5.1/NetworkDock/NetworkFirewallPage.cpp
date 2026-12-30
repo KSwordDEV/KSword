@@ -5,6 +5,9 @@
 #include "../UI/TableContextMenu.h"
 #include "../UI/FlatButtonTheme.h"
 #include "NetworkFirewallPage.h"
+#include "NetworkFirewallProgress.h"
+#include "NetworkFirewallRuleEditor.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
@@ -448,6 +451,9 @@ namespace
     using FirewallEventModel = network_value_detail::Model<NetworkFirewallPage::FirewallEventEntry>;
     using FirewallRuleModel = network_value_detail::Model<NetworkFirewallPage::FirewallRuleEntry>;
     using HostnameCommit = std::function<void(const QHash<QString, QString>&)>;
+    // HostnameProgress：主机名反查进度的 GUI 回调（只在 UI 线程调用）。
+    // 参数依次为任务启动序号、已完成地址数、地址总数（含排队）、任务是否已结束。
+    using HostnameProgress = std::function<void(quint64, qint64, qint64, bool)>;
 
     QString eventColumnText(const NetworkFirewallPage::FirewallEventEntry& entry, const int column)
     {
@@ -502,13 +508,14 @@ namespace
     bool sameFirewallRule(const NetworkFirewallPage::FirewallRuleEntry& a,
         const NetworkFirewallPage::FirewallRuleEntry& b)
     {
+        // icmpTypesText 参与比较：ICMP 类型变化时规则详情同样需要刷新。
         return std::tie(a.fingerprintText, a.nameText, a.descriptionText, a.applicationText, a.serviceText,
-            a.localPortsText, a.remotePortsText, a.localAddressesText, a.remoteAddressesText, a.groupingText,
-            a.actionText, a.directionText, a.profilesText, a.protocolText, a.enabled,
+            a.localPortsText, a.remotePortsText, a.icmpTypesText, a.localAddressesText, a.remoteAddressesText,
+            a.groupingText, a.actionText, a.directionText, a.profilesText, a.protocolText, a.enabled,
             a.actionValue, a.directionValue, a.profilesValue, a.protocolValue)
             == std::tie(b.fingerprintText, b.nameText, b.descriptionText, b.applicationText, b.serviceText,
-                b.localPortsText, b.remotePortsText, b.localAddressesText, b.remoteAddressesText, b.groupingText,
-                b.actionText, b.directionText, b.profilesText, b.protocolText, b.enabled,
+                b.localPortsText, b.remotePortsText, b.icmpTypesText, b.localAddressesText, b.remoteAddressesText,
+                b.groupingText, b.actionText, b.directionText, b.profilesText, b.protocolText, b.enabled,
                 b.actionValue, b.directionValue, b.profilesValue, b.protocolValue);
     }
 
@@ -747,6 +754,44 @@ namespace
             .arg(profilesValue);
     }
 
+    // isFirewallIcmpProtocol 作用：
+    // - 输入：Windows 防火墙规则协议值；
+    // - 处理：ICMPv4 协议号为 1，ICMPv6 为 58；
+    // - 返回：该协议的规则可以读取/写入 ICMP 类型与代码时返回 true。
+    bool isFirewallIcmpProtocol(const long protocolValue)
+    {
+        return protocolValue == 1 || protocolValue == 58;
+    }
+
+    // finalizeEditedFirewallRule 作用：
+    // - 输入：规则编辑器返回的规则（只含用户输入与原始取值）；
+    // - 处理：按原始取值补齐协议/方向/动作/网络类型展示文本，并按新内容重算规则指纹，
+    //         与原内嵌编辑器提交前的处理一致；
+    // - 返回：无，直接改写传入对象。
+    // 调用方式：dialog.exec() 返回 Accepted 后，对 dialog.ruleEntry() 的副本调用一次。
+    void finalizeEditedFirewallRule(NetworkFirewallPage::FirewallRuleEntry& ruleEntry)
+    {
+        // 展示文本：与枚举结果使用同一组转换函数。
+        ruleEntry.protocolText = firewallRuleProtocolText(ruleEntry.protocolValue);
+        ruleEntry.directionText = firewallRuleDirectionText(ruleEntry.directionValue);
+        ruleEntry.actionText = firewallRuleActionText(ruleEntry.actionValue);
+        ruleEntry.profilesText = firewallProfilesText(ruleEntry.profilesValue);
+
+        // 指纹：按编辑后的关键字段重算，字段组成与枚举时保持一致。
+        ruleEntry.fingerprintText = composeRuleFingerprint(
+            ruleEntry.nameText,
+            ruleEntry.applicationText,
+            ruleEntry.serviceText,
+            ruleEntry.localPortsText,
+            ruleEntry.remotePortsText,
+            ruleEntry.localAddressesText,
+            ruleEntry.remoteAddressesText,
+            ruleEntry.protocolValue,
+            ruleEntry.directionValue,
+            ruleEntry.actionValue,
+            ruleEntry.profilesValue);
+    }
+
     // directionText 作用：
     // - 输入：WFP 方向值；
     // - 处理：兼容普通 FWP_DIRECTION_* 与 System Informer 使用的 DirectionMap；
@@ -959,310 +1004,8 @@ namespace
         return reinterpret_cast<T>(GetProcAddress(moduleHandle, name));
     }
 
-    // FirewallRuleEditorDialog：
-    // - 作用：统一承载新增/编辑防火墙规则输入；
-    // - 处理逻辑：把常见字段映射为轻量表单，校验必要项后输出规则快照；
-    // - 返回行为：accept 时通过 ruleEntry() 返回用户输入。
-    class FirewallRuleEditorDialog final : public QDialog
-    {
-    public:
-        explicit FirewallRuleEditorDialog(
-            const NetworkFirewallPage::FirewallRuleEntry* initialRuleEntry,
-            QWidget* parent = nullptr)
-            : QDialog(parent)
-        {
-            setWindowTitle(initialRuleEntry == nullptr ? QStringLiteral("新增防火墙规则") : QStringLiteral("编辑防火墙规则"));
-            resize(900, 470);
-            ks::ui::StyleSecondaryWindow(this);
-
-            QVBoxLayout* rootLayout = new QVBoxLayout(this);
-            ks::ui::StyleSecondaryContentLayout(rootLayout);
-
-            QLabel* tipLabel = new QLabel(
-                QStringLiteral("规则修改将直接写入 Windows Firewall。程序路径、端口和地址支持留空。"),
-                this);
-            tipLabel->setWordWrap(true);
-            rootLayout->addWidget(tipLabel, 0);
-
-            // 所有规则字段保持同屏；两列弱分区压低纵向高度，不增加切页成本。
-            auto* ruleSection = new QGroupBox(QStringLiteral("规则"), this);
-            auto* scopeSection = new QGroupBox(QStringLiteral("网络范围"), this);
-            ks::ui::StyleSecondarySection(ruleSection);
-            ks::ui::StyleSecondarySection(scopeSection);
-            QFormLayout* formLayout = new QFormLayout(ruleSection);
-            auto* scopeForm = new QFormLayout(scopeSection);
-
-            m_nameEdit = new QLineEdit(this);
-            m_descriptionEdit = new QLineEdit(this);
-            m_applicationEdit = new QLineEdit(this);
-            m_serviceEdit = new QLineEdit(this);
-            m_localPortsEdit = new QLineEdit(this);
-            m_remotePortsEdit = new QLineEdit(this);
-            m_localAddressesEdit = new QLineEdit(this);
-            m_remoteAddressesEdit = new QLineEdit(this);
-            m_groupingEdit = new QLineEdit(this);
-
-            m_protocolCombo = new QComboBox(this);
-            m_protocolCombo->addItem(QStringLiteral("Any"), NET_FW_IP_PROTOCOL_ANY);
-            m_protocolCombo->addItem(QStringLiteral("TCP"), NET_FW_IP_PROTOCOL_TCP);
-            m_protocolCombo->addItem(QStringLiteral("UDP"), NET_FW_IP_PROTOCOL_UDP);
-            m_protocolCombo->addItem(QStringLiteral("ICMPv4"), 1);
-            m_protocolCombo->addItem(QStringLiteral("ICMPv6"), 58);
-
-            m_directionCombo = new QComboBox(this);
-            m_directionCombo->addItem(QStringLiteral("Inbound"), NET_FW_RULE_DIR_IN);
-            m_directionCombo->addItem(QStringLiteral("Outbound"), NET_FW_RULE_DIR_OUT);
-
-            m_actionCombo = new QComboBox(this);
-            m_actionCombo->addItem(QStringLiteral("Allow"), NET_FW_ACTION_ALLOW);
-            m_actionCombo->addItem(QStringLiteral("Block"), NET_FW_ACTION_BLOCK);
-
-            m_enabledCheck = new QCheckBox(QStringLiteral("启用规则"), this);
-            m_enabledCheck->setChecked(true);
-            m_profileDomainCheck = new QCheckBox(QStringLiteral("Domain"), this);
-            m_profilePrivateCheck = new QCheckBox(QStringLiteral("Private"), this);
-            m_profilePublicCheck = new QCheckBox(QStringLiteral("Public"), this);
-
-            QWidget* profileWidget = new QWidget(this);
-            QHBoxLayout* profileLayout = new QHBoxLayout(profileWidget);
-            profileLayout->setContentsMargins(0, 0, 0, 0);
-            profileLayout->setSpacing(10);
-            profileLayout->addWidget(m_profileDomainCheck);
-            profileLayout->addWidget(m_profilePrivateCheck);
-            profileLayout->addWidget(m_profilePublicCheck);
-            profileLayout->addStretch(1);
-
-            // applicationRow：程序路径输入 + 浏览按钮；路径仍可手填或留空。
-            QWidget* applicationRow = new QWidget(this);
-            QHBoxLayout* applicationLayout = new QHBoxLayout(applicationRow);
-            applicationLayout->setContentsMargins(0, 0, 0, 0);
-            // browseApplicationButton：纯图标浏览按钮，打开系统文件选择器挑选 .exe。
-            QPushButton* browseApplicationButton = new QPushButton(applicationRow);
-            KswordTheme::ApplyStandardIconButtonMetrics(browseApplicationButton);
-            ks::ui::ApplyFlatButtonTheme(browseApplicationButton, ks::ui::FlatButtonTone::Neutral,
-                ks::ui::FlatButtonAppearance::Solid);
-            browseApplicationButton->setIcon(QIcon(QStringLiteral(":/Icon/settings_background_browse.svg")));
-            browseApplicationButton->setToolTip(ks::i18n::sourceText(QStringLiteral("选择程序文件")));
-            browseApplicationButton->setAccessibleName(ks::i18n::sourceText(QStringLiteral("选择程序文件")));
-            applicationLayout->addWidget(m_applicationEdit, 1);
-            applicationLayout->addWidget(browseApplicationButton);
-            // 输入框与浏览按钮等高对齐，间距沿用共享工具行的 8px。
-            ks::ui::NormalizeToolbarRow(applicationLayout);
-            connect(browseApplicationButton, &QPushButton::clicked, this, [this]()
-            {
-                browseApplicationPath();
-            });
-
-            formLayout->addRow(QStringLiteral("名称"), m_nameEdit);
-            formLayout->addRow(QStringLiteral("描述"), m_descriptionEdit);
-            formLayout->addRow(QStringLiteral("程序"), applicationRow);
-            formLayout->addRow(QStringLiteral("服务"), m_serviceEdit);
-            formLayout->addRow(QStringLiteral("方向"), m_directionCombo);
-            formLayout->addRow(QStringLiteral("动作"), m_actionCombo);
-            formLayout->addRow(QStringLiteral("分组"), m_groupingEdit);
-            formLayout->addRow(QStringLiteral("状态"), m_enabledCheck);
-            scopeForm->addRow(QStringLiteral("协议"), m_protocolCombo);
-            scopeForm->addRow(QStringLiteral("本地端口"), m_localPortsEdit);
-            scopeForm->addRow(QStringLiteral("远端端口"), m_remotePortsEdit);
-            scopeForm->addRow(QStringLiteral("本地地址"), m_localAddressesEdit);
-            scopeForm->addRow(QStringLiteral("远端地址"), m_remoteAddressesEdit);
-            scopeForm->addRow(QStringLiteral("配置文件"), profileWidget);
-            ks::ui::StyleSecondaryForm(formLayout, 90);
-            ks::ui::StyleSecondaryForm(scopeForm, 90);
-            rootLayout->addWidget(ks::ui::CreateSecondaryColumns(
-                ruleSection, scopeSection, this, 640, 1, 1), 1);
-
-            QDialogButtonBox* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-            rootLayout->addWidget(buttonBox, 0);
-            ks::ui::StyleSecondaryButtonBox(buttonBox);
-
-            connect(buttonBox, &QDialogButtonBox::accepted, this, [this]()
-            {
-                if (!buildRuleEntryFromUi(&m_ruleEntry))
-                {
-                    return;
-                }
-                accept();
-            });
-            connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
-
-            if (initialRuleEntry != nullptr)
-            {
-                loadRuleEntry(*initialRuleEntry);
-            }
-            else
-            {
-                m_profileDomainCheck->setChecked(true);
-                m_profilePrivateCheck->setChecked(true);
-                m_profilePublicCheck->setChecked(true);
-            }
-        }
-
-        NetworkFirewallPage::FirewallRuleEntry ruleEntry() const
-        {
-            return m_ruleEntry;
-        }
-
-    private:
-        // browseApplicationPath：
-        // - 作用：“程序”行浏览按钮的处理函数，用系统文件选择器挑选可执行文件；
-        // - 处理：起始目录取当前输入所在目录（存在时），选中后以本地路径格式写回输入框；
-        // - 返回：无；用户取消时输入框保持原值。
-        void browseApplicationPath()
-        {
-            // startDirectory：当前输入指向的文件所在目录，不存在时交给系统默认位置。
-            QString startDirectory;
-            const QString currentText = m_applicationEdit->text().trimmed();
-            if (!currentText.isEmpty())
-            {
-                const QFileInfo currentInfo(currentText);
-                const QString parentDirectory = currentInfo.isDir()
-                    ? currentInfo.absoluteFilePath()
-                    : currentInfo.absolutePath();
-                if (QFileInfo::exists(parentDirectory))
-                {
-                    startDirectory = parentDirectory;
-                }
-            }
-
-            // selectedPath：用户选中的程序完整路径；取消时为空。
-            const QString selectedPath = QFileDialog::getOpenFileName(
-                this,
-                ks::i18n::sourceText(QStringLiteral("选择程序")),
-                startDirectory,
-                ks::i18n::sourceText(QStringLiteral("可执行文件 (*.exe);;所有文件 (*.*)")));
-            if (selectedPath.isEmpty())
-            {
-                return;
-            }
-            m_applicationEdit->setText(QDir::toNativeSeparators(selectedPath));
-        }
-
-        void loadRuleEntry(const NetworkFirewallPage::FirewallRuleEntry& ruleEntry)
-        {
-            m_ruleEntry = ruleEntry;
-            m_nameEdit->setText(ruleEntry.nameText);
-            m_descriptionEdit->setText(ruleEntry.descriptionText);
-            m_applicationEdit->setText(ruleEntry.applicationText);
-            m_serviceEdit->setText(ruleEntry.serviceText);
-            m_localPortsEdit->setText(ruleEntry.localPortsText);
-            m_remotePortsEdit->setText(ruleEntry.remotePortsText);
-            m_localAddressesEdit->setText(ruleEntry.localAddressesText);
-            m_remoteAddressesEdit->setText(ruleEntry.remoteAddressesText);
-            m_groupingEdit->setText(ruleEntry.groupingText);
-            m_enabledCheck->setChecked(ruleEntry.enabled);
-
-            const int protocolIndex = m_protocolCombo->findData(QVariant::fromValue(static_cast<qlonglong>(ruleEntry.protocolValue)));
-            if (protocolIndex >= 0)
-            {
-                m_protocolCombo->setCurrentIndex(protocolIndex);
-            }
-
-            const int directionIndex = m_directionCombo->findData(QVariant::fromValue(static_cast<qlonglong>(ruleEntry.directionValue)));
-            if (directionIndex >= 0)
-            {
-                m_directionCombo->setCurrentIndex(directionIndex);
-            }
-
-            const int actionIndex = m_actionCombo->findData(QVariant::fromValue(static_cast<qlonglong>(ruleEntry.actionValue)));
-            if (actionIndex >= 0)
-            {
-                m_actionCombo->setCurrentIndex(actionIndex);
-            }
-
-            m_profileDomainCheck->setChecked((ruleEntry.profilesValue & NET_FW_PROFILE2_DOMAIN) != 0);
-            m_profilePrivateCheck->setChecked((ruleEntry.profilesValue & NET_FW_PROFILE2_PRIVATE) != 0);
-            m_profilePublicCheck->setChecked((ruleEntry.profilesValue & NET_FW_PROFILE2_PUBLIC) != 0);
-        }
-
-        bool buildRuleEntryFromUi(NetworkFirewallPage::FirewallRuleEntry* ruleEntryOut)
-        {
-            if (ruleEntryOut == nullptr)
-            {
-                return false;
-            }
-
-            const QString nameText = m_nameEdit->text().trimmed();
-            if (nameText.isEmpty())
-            {
-                QMessageBox::warning(this, QStringLiteral("规则校验"), QStringLiteral("规则名称不能为空。"));
-                m_nameEdit->setFocus();
-                return false;
-            }
-
-            long profilesValue = 0;
-            if (m_profileDomainCheck->isChecked())
-            {
-                profilesValue |= NET_FW_PROFILE2_DOMAIN;
-            }
-            if (m_profilePrivateCheck->isChecked())
-            {
-                profilesValue |= NET_FW_PROFILE2_PRIVATE;
-            }
-            if (m_profilePublicCheck->isChecked())
-            {
-                profilesValue |= NET_FW_PROFILE2_PUBLIC;
-            }
-            if (profilesValue == 0)
-            {
-                QMessageBox::warning(this, QStringLiteral("规则校验"), QStringLiteral("至少需要选择一个配置文件。"));
-                return false;
-            }
-
-            NetworkFirewallPage::FirewallRuleEntry ruleEntry = m_ruleEntry;
-            ruleEntry.nameText = nameText;
-            ruleEntry.descriptionText = rawTextOrEmpty(m_descriptionEdit->text());
-            ruleEntry.applicationText = rawTextOrEmpty(m_applicationEdit->text());
-            ruleEntry.serviceText = rawTextOrEmpty(m_serviceEdit->text());
-            ruleEntry.localPortsText = rawTextOrEmpty(m_localPortsEdit->text());
-            ruleEntry.remotePortsText = rawTextOrEmpty(m_remotePortsEdit->text());
-            ruleEntry.localAddressesText = rawTextOrEmpty(m_localAddressesEdit->text());
-            ruleEntry.remoteAddressesText = rawTextOrEmpty(m_remoteAddressesEdit->text());
-            ruleEntry.groupingText = rawTextOrEmpty(m_groupingEdit->text());
-            ruleEntry.enabled = m_enabledCheck->isChecked();
-            ruleEntry.protocolValue = m_protocolCombo->currentData().toLongLong();
-            ruleEntry.directionValue = m_directionCombo->currentData().toLongLong();
-            ruleEntry.actionValue = m_actionCombo->currentData().toLongLong();
-            ruleEntry.profilesValue = profilesValue;
-            ruleEntry.protocolText = firewallRuleProtocolText(ruleEntry.protocolValue);
-            ruleEntry.directionText = firewallRuleDirectionText(ruleEntry.directionValue);
-            ruleEntry.actionText = firewallRuleActionText(ruleEntry.actionValue);
-            ruleEntry.profilesText = firewallProfilesText(ruleEntry.profilesValue);
-            ruleEntry.fingerprintText = composeRuleFingerprint(
-                ruleEntry.nameText,
-                ruleEntry.applicationText,
-                ruleEntry.serviceText,
-                ruleEntry.localPortsText,
-                ruleEntry.remotePortsText,
-                ruleEntry.localAddressesText,
-                ruleEntry.remoteAddressesText,
-                ruleEntry.protocolValue,
-                ruleEntry.directionValue,
-                ruleEntry.actionValue,
-                ruleEntry.profilesValue);
-            *ruleEntryOut = std::move(ruleEntry);
-            return true;
-        }
-
-    private:
-        QLineEdit* m_nameEdit = nullptr;
-        QLineEdit* m_descriptionEdit = nullptr;
-        QLineEdit* m_applicationEdit = nullptr;
-        QLineEdit* m_serviceEdit = nullptr;
-        QLineEdit* m_localPortsEdit = nullptr;
-        QLineEdit* m_remotePortsEdit = nullptr;
-        QLineEdit* m_localAddressesEdit = nullptr;
-        QLineEdit* m_remoteAddressesEdit = nullptr;
-        QLineEdit* m_groupingEdit = nullptr;
-        QComboBox* m_protocolCombo = nullptr;
-        QComboBox* m_directionCombo = nullptr;
-        QComboBox* m_actionCombo = nullptr;
-        QCheckBox* m_enabledCheck = nullptr;
-        QCheckBox* m_profileDomainCheck = nullptr;
-        QCheckBox* m_profilePrivateCheck = nullptr;
-        QCheckBox* m_profilePublicCheck = nullptr;
-        NetworkFirewallPage::FirewallRuleEntry m_ruleEntry;
-    };
+    // 规则新增/编辑对话框已拆到 NetworkFirewallRuleEditor.h/.cpp（NetworkFirewallRuleEditorDialog），
+    // 对话框只收集用户输入；展示文本与指纹由本文件的 finalizeEditedFirewallRule 补齐。
 
     // ============================================================
     // 跨线程执行区
@@ -1289,6 +1032,7 @@ namespace
         QStringList pendingHostnameAddressList;             // pendingHostnameAddressList：等待反向 DNS 的地址。
         QSet<QString> pendingHostnameAddressSet;            // pendingHostnameAddressSet：队列去重集合。
         bool hostnameWorkerRunning = false;                 // hostnameWorkerRunning：同时最多一个反查任务。
+        quint64 hostnameRunCounter = 0;                     // hostnameRunCounter：反查任务启动序号，界面据此丢弃旧任务的迟到进度。
     };
 
     // kAsyncWorkerShutdownWaitMilliseconds：析构时对在跑任务的限时等待上限。
@@ -1553,18 +1297,76 @@ namespace
         return true;
     }
 
+    // submitHostnameProgress 作用：
+    // - 输入：GUI 进度回调、握手状态、任务序号、已完成数、总数、是否结束；
+    // - 处理：在 owner 仍然有效时把进度排队回投给 UI 线程；回调为空时什么也不做；
+    // - 返回：无。只在后台反查线程调用，不触碰任何控件。
+    void submitHostnameProgress(
+        const HostnameProgress& progress,
+        const std::shared_ptr<FirewallAsyncTaskState>& taskState,
+        const quint64 runId,
+        const qint64 doneCount,
+        const qint64 totalCount,
+        const bool finished)
+    {
+        if (!progress)
+        {
+            return;
+        }
+
+        std::lock_guard<std::mutex> dispatchGuard(taskState->dispatchMutex);
+        NetworkFirewallPage* const receiver = taskState->owner;
+        if (receiver == nullptr)
+        {
+            return;
+        }
+        QMetaObject::invokeMethod(
+            receiver,
+            [progress, taskState, runId, doneCount, totalCount, finished]()
+            {
+                // UI 线程再次复核 owner，页面已析构则丢弃这次进度。
+                {
+                    std::lock_guard<std::mutex> stateGuard(taskState->dispatchMutex);
+                    if (taskState->owner == nullptr) return;
+                }
+                progress(runId, doneCount, totalCount, finished);
+            },
+            Qt::QueuedConnection);
+    }
+
+    // kHostnameProgressIntervalMs：反查进度回投的最小间隔，避免每条地址都打扰 UI 线程。
+    constexpr int kHostnameProgressIntervalMs = 100;
+
     // runHostnameResolutionWorker 作用：
-    // - 输入：GUI值回填函数、握手状态；
+    // - 输入：GUI值回填函数、GUI进度回调、握手状态、本次任务序号；
     // - 处理：串行消费待反查队列，每条地址前检查取消位，攒够一批就回投；
+    //         开始、约每 100ms、结束时各回投一次进度（已完成/已完成+排队）；
     // - 返回：无。任务只处理地址和值，不读取控件或页面成员。
-    void runHostnameResolutionWorker(const HostnameCommit& commit, const std::shared_ptr<FirewallAsyncTaskState>& taskState)
+    void runHostnameResolutionWorker(
+        const HostnameCommit& commit,
+        const HostnameProgress& progress,
+        const std::shared_ptr<FirewallAsyncTaskState>& taskState,
+        const quint64 runId)
     {
         // 反查任务不登记 AsyncWorkerScope：单次 GetNameInfoW 在 PTR 缺失时可能要秒级
         // 才超时返回，析构不应该为它多等；它本身不触碰页面成员，可以自行跑完退出。
         QHash<QString, QString> resolvedHostnameMap;
+
+        // 起始进度：总数取当前排队地址数，让界面立即知道要反查多少条。
+        qint64 doneCount = 0; // doneCount：本次任务已完成反查的地址数（含无 PTR 记录的）。
+        qint64 initialTotal = 0;
+        {
+            std::lock_guard<std::mutex> queueGuard(taskState->hostnameQueueMutex);
+            initialTotal = static_cast<qint64>(taskState->pendingHostnameAddressList.size());
+        }
+        submitHostnameProgress(progress, taskState, runId, 0, initialTotal, false);
+        std::chrono::steady_clock::time_point lastProgressTime = std::chrono::steady_clock::now();
+
         while (true)
         {
+            // 取一条待反查地址；队列为空（含用户清空）或页面析构时结束任务。
             QString addressText;
+            qint64 remainingCount = 0;
             {
                 std::lock_guard<std::mutex> queueGuard(taskState->hostnameQueueMutex);
                 if (taskState->cancelRequested.load() || taskState->pendingHostnameAddressList.isEmpty())
@@ -1576,6 +1378,7 @@ namespace
                 }
                 addressText = taskState->pendingHostnameAddressList.takeFirst();
                 taskState->pendingHostnameAddressSet.remove(addressText);
+                remainingCount = static_cast<qint64>(taskState->pendingHostnameAddressList.size());
             }
 
             const QString resolvedHostnameText = resolveAndCacheHostnameText(addressText);
@@ -1583,6 +1386,16 @@ namespace
             {
                 resolvedHostnameMap.insert(addressText, resolvedHostnameText);
             }
+
+            // 节流回投进度：总数 = 已完成 + 仍在排队的地址（实时事件会继续追加）。
+            ++doneCount;
+            const std::chrono::steady_clock::time_point nowTime = std::chrono::steady_clock::now();
+            if (nowTime - lastProgressTime >= std::chrono::milliseconds(kHostnameProgressIntervalMs))
+            {
+                submitHostnameProgress(progress, taskState, runId, doneCount, doneCount + remainingCount, false);
+                lastProgressTime = nowTime;
+            }
+
             if (resolvedHostnameMap.size() < kResolvedHostnameBatchSize)
             {
                 continue;
@@ -1598,15 +1411,19 @@ namespace
             resolvedHostnameMap.clear();
         }
 
+        // 收尾：先回填最后一批主机名，再通知界面本次任务结束。
         (void)submitResolvedHostnames(commit, taskState, resolvedHostnameMap);
+        submitHostnameProgress(progress, taskState, runId, doneCount, doneCount, true);
     }
 
     // enqueueHostnameResolution 作用：
-    // - 输入：GUI值回填函数、握手状态、待反查地址列表；
-    // - 处理：把地址并入去重队列，必要时 detach 唯一一个反查任务；
+    // - 输入：GUI值回填函数、GUI进度回调（可为空）、握手状态、待反查地址列表；
+    // - 处理：把地址并入去重队列，必要时 detach 唯一一个反查任务并分配任务序号；
+    //         已有任务在跑时只追加地址，进度由在跑任务继续报告；
     // - 返回：无。
     void enqueueHostnameResolution(
         const HostnameCommit& commit,
+        const HostnameProgress& progress,
         const std::shared_ptr<FirewallAsyncTaskState>& taskState,
         const QStringList& pendingAddressList)
     {
@@ -1616,6 +1433,7 @@ namespace
         }
 
         bool shouldStartWorker = false;
+        quint64 runId = 0; // runId：新启动任务的序号，只在 shouldStartWorker 为 true 时有效。
         {
             std::lock_guard<std::mutex> queueGuard(taskState->hostnameQueueMutex);
             for (const QString& addressText : pendingAddressList)
@@ -1630,6 +1448,7 @@ namespace
             if (!taskState->hostnameWorkerRunning && !taskState->pendingHostnameAddressList.isEmpty())
             {
                 taskState->hostnameWorkerRunning = true;
+                runId = ++taskState->hostnameRunCounter;
                 shouldStartWorker = true;
             }
         }
@@ -1640,9 +1459,9 @@ namespace
 
         try
         {
-            std::thread([commit, taskState]()
+            std::thread([commit, progress, taskState, runId]()
             {
-                runHostnameResolutionWorker(commit, taskState);
+                runHostnameResolutionWorker(commit, progress, taskState, runId);
             }).detach();
         }
         catch (...)
@@ -1932,20 +1751,30 @@ namespace
     }
 
     // enumerateHistoryWithEngineShared 作用：
-    // - 输入：已打开的 engine 句柄、取消位、错误文本输出；
-    // - 处理：分批调用 FwpmNetEventEnum*，每批和每条事件前都检查取消位，
-    //         保证页面析构时能立即收敛；
-    // - 返回：事件列表。
+    // - 输入：已打开的 engine 句柄、取消位（页面析构）、错误文本输出、
+    //         用户停止标记（可为空）、已读条数回调（可为空，在调用线程执行）；
+    // - 处理：分批调用 FwpmNetEventEnum*，每批和每条事件前都检查取消位与停止标记，
+    //         保证页面析构或用户停止时能立即收敛；每批结束后报告一次已读条数；
+    // - 返回：事件列表；用户停止时返回已读取的部分。
     std::vector<NetworkFirewallPage::FirewallEventEntry> enumerateHistoryWithEngineShared(
         HANDLE engineHandle,
         const std::atomic_bool* cancelFlag,
-        QString* errorTextOut)
+        QString* errorTextOut,
+        const std::atomic_bool* userStopFlag = nullptr,
+        const std::function<void(qint64)>& progressCallback = {})
     {
         std::vector<NetworkFirewallPage::FirewallEventEntry> resultList;
         if (engineHandle == nullptr)
         {
             return resultList;
         }
+
+        // stopRequested：页面析构的取消位或用户停止标记任一置位即停止读取。
+        const auto stopRequested = [cancelFlag, userStopFlag]() -> bool
+        {
+            return (cancelFlag != nullptr && cancelFlag->load())
+                || (userStopFlag != nullptr && userStopFlag->load());
+        };
 
         FWPM_NET_EVENT_ENUM_TEMPLATE0 enumTemplate{};
         HANDLE enumHandle = nullptr;
@@ -1959,7 +1788,7 @@ namespace
             return resultList;
         }
 
-        while (cancelFlag == nullptr || !cancelFlag->load())
+        while (!stopRequested())
         {
             void** entries = nullptr;
             UINT32 count = 0;
@@ -1983,7 +1812,7 @@ namespace
 
             for (UINT32 index = 0; index < count; ++index)
             {
-                if (cancelFlag != nullptr && cancelFlag->load())
+                if (stopRequested())
                 {
                     break;
                 }
@@ -1993,6 +1822,12 @@ namespace
                 }
             }
             g_wfpApi.freeMemory(reinterpret_cast<void**>(&entries));
+
+            // 每批结束报告已读条数；回调自己负责节流与回投。
+            if (progressCallback)
+            {
+                progressCallback(static_cast<qint64>(resultList.size()));
+            }
             if (resultList.size() >= static_cast<std::size_t>(kMaximumDisplayedFirewallEvents))
             {
                 break;
@@ -2004,11 +1839,19 @@ namespace
         return resultList;
     }
 
+    // FirewallRuleEnumerationProgress：规则枚举进度回调（在枚举线程调用）。
+    // - 参数：已读取条数、规则总数（INetFwRules::get_Count 失败时为 0）；
+    // - 返回：true 继续枚举；false 表示调用方要求立即停止（用户停止或页面析构）。
+    using FirewallRuleEnumerationProgress = std::function<bool(qint64, qint64)>;
+
     // enumerateFirewallRulesSnapshotShared 作用：
-    // - 输入：错误文本输出；
+    // - 输入：错误文本输出、可选的进度回调；
     // - 处理：在调用线程内自行初始化 COM，全量枚举系统防火墙规则并按名称排序；
-    // - 返回：规则列表，失败时通过 errorTextOut 返回错误。
-    std::vector<NetworkFirewallPage::FirewallRuleEntry> enumerateFirewallRulesSnapshotShared(QString* errorTextOut)
+    //         先读规则总数，再逐条报告进度，回调返回 false 时提前结束；
+    // - 返回：规则列表（提前结束时为已读取的部分），失败时通过 errorTextOut 返回错误。
+    std::vector<NetworkFirewallPage::FirewallRuleEntry> enumerateFirewallRulesSnapshotShared(
+        QString* errorTextOut,
+        const FirewallRuleEnumerationProgress& progressCallback = {})
     {
         std::vector<NetworkFirewallPage::FirewallRuleEntry> resultList;
         ScopedComInitialize comInitializer(COINIT_APARTMENTTHREADED);
@@ -2081,8 +1924,22 @@ namespace
             return resultList;
         }
 
+        // 规则总数：用于确定进度；读取失败时按总数未知（0）报告。
+        long ruleCount = 0;
+        if (FAILED(rulesPointer->get_Count(&ruleCount)) || ruleCount < 0)
+        {
+            ruleCount = 0;
+        }
+        qint64 visitedCount = 0; // visitedCount：已从枚举器取出的规则条数（含无法转换的条目）。
+
         while (true)
         {
+            // 每取一条之前报告进度并询问是否继续；回调负责节流，不会每条都打扰 UI 线程。
+            if (progressCallback && !progressCallback(visitedCount, static_cast<qint64>(ruleCount)))
+            {
+                break;
+            }
+
             ScopedVariant currentVariant;
             ULONG fetchedCount = 0;
             result = enumVariantPointer->Next(1, currentVariant.get(), &fetchedCount);
@@ -2090,6 +1947,7 @@ namespace
             {
                 break;
             }
+            ++visitedCount;
             if (currentVariant.get()->vt != VT_DISPATCH || currentVariant.get()->pdispVal == nullptr)
             {
                 continue;
@@ -2147,6 +2005,14 @@ namespace
             ruleEntry.directionValue = directionValue;
             ruleEntry.profilesValue = profilesValue;
             ruleEntry.actionValue = static_cast<long>(actionValue);
+
+            // ICMP 类型与代码只对 ICMPv4/ICMPv6 规则读取，其它协议不多做一次 COM 调用。
+            if (isFirewallIcmpProtocol(protocolValue))
+            {
+                ScopedBstr icmpTypesText;
+                rulePointer->get_IcmpTypesAndCodes(icmpTypesText.put());
+                ruleEntry.icmpTypesText = rawTextOrEmpty(qStringFromBstr(icmpTypesText.get()));
+            }
             ruleEntry.protocolText = firewallRuleProtocolText(ruleEntry.protocolValue);
             ruleEntry.directionText = firewallRuleDirectionText(ruleEntry.directionValue);
             ruleEntry.actionText = firewallRuleActionText(ruleEntry.actionValue);
@@ -2464,6 +2330,15 @@ namespace
         {
             result = rulePointer->put_RemotePorts(updatedRemotePortsText.get());
         }
+        // ICMP 规则写回类型与代码：只在有值时写入（编辑器把“清空原有值”提交为“*”）；
+        // 留空表示保持系统当前值，其它协议不触碰该字段，与加入此字段前的写入序列一致。
+        if (SUCCEEDED(result)
+            && isFirewallIcmpProtocol(updatedRuleEntry.protocolValue)
+            && !updatedRuleEntry.icmpTypesText.trimmed().isEmpty())
+        {
+            ScopedBstr updatedIcmpTypesText(bstrFromQString(updatedRuleEntry.icmpTypesText));
+            result = rulePointer->put_IcmpTypesAndCodes(updatedIcmpTypesText.get());
+        }
         if (SUCCEEDED(result))
         {
             result = rulePointer->put_LocalAddresses(updatedLocalAddressesText.get());
@@ -2687,6 +2562,9 @@ NetworkFirewallPage::~NetworkFirewallPage()
     // 并清空回投 owner，再限时等待在跑任务收敛。等待超时也不死等——任务继续跑到底
     // 同样安全，它们只会发现 owner 已空并放弃回投。
     m_shuttingDown.store(true);
+    // 进度行先收起并停止计时器；之后到达的排队进度会因 owner 已清空或仲裁器已关闭而被丢弃。
+    if (m_eventProgress) m_eventProgress->shutdown();
+    if (m_ruleProgressStrip) m_ruleProgressStrip->finish();
     if (m_eventFilterOperation) m_eventFilterOperation->close();
     if (m_ruleFilterOperation) m_ruleFilterOperation->close();
     if (m_eventSourceOperation) m_eventSourceOperation->close();
@@ -2784,9 +2662,14 @@ void NetworkFirewallPage::initializeEventMonitorUi()
     // 业务动作与搜索同属一条工具带，表格证据区保持原有伸缩。
     QWidget* const eventToolbar = new QWidget(m_eventMonitorPage);
     ks::ui::StylePrimaryToolbar(eventToolbar);
-    QHBoxLayout* toolbarLayout = new QHBoxLayout(eventToolbar);
-    toolbarLayout->setContentsMargins(12, 8, 12, 8);
+    // eventToolbarStack：工具带纵向容器，上排为动作行，下排为进度行（默认隐藏不占位）。
+    QVBoxLayout* eventToolbarStack = new QVBoxLayout(eventToolbar);
+    eventToolbarStack->setContentsMargins(12, 8, 12, 8);
+    eventToolbarStack->setSpacing(6);
+    QHBoxLayout* toolbarLayout = new QHBoxLayout();
+    toolbarLayout->setContentsMargins(0, 0, 0, 0);
     toolbarLayout->setSpacing(8);
+    eventToolbarStack->addLayout(toolbarLayout);
 
     m_refreshHistoryButton = new QPushButton(QStringLiteral("刷新历史"), m_eventMonitorPage);
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
@@ -2826,6 +2709,25 @@ void NetworkFirewallPage::initializeEventMonitorUi()
     m_dropOnlyCheck = new QCheckBox(QStringLiteral("仅 DROP"), m_eventMonitorPage);
     toolbarLayout->addWidget(m_dropOnlyCheck, 0);
     ks::ui::NormalizeToolbarRow(toolbarLayout);
+
+    // 进度行：历史刷新与主机名反查共用，紧贴发起刷新的按钮所在工具带；运行时才显示。
+    auto* eventProgressStrip = new ks::ui::InlineProgressStrip(eventToolbar);
+    eventProgressStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止读取或反查，已得到的结果保留")));
+    eventToolbarStack->addWidget(eventProgressStrip);
+    m_eventProgress = std::make_unique<network_firewall_progress::EventAreaProgress>(eventProgressStrip);
+    // 停止反查：清空待反查队列，后台在当前地址完成后结束，已回填的主机名保留。
+    const std::weak_ptr<FirewallAsyncTaskState> weakTaskState = acquireFirewallAsyncTaskState(this);
+    m_eventProgress->setHostnameStopHandler([weakTaskState]()
+    {
+        const std::shared_ptr<FirewallAsyncTaskState> taskState = weakTaskState.lock();
+        if (!taskState)
+        {
+            return;
+        }
+        std::lock_guard<std::mutex> queueGuard(taskState->hostnameQueueMutex);
+        taskState->pendingHostnameAddressList.clear();
+        taskState->pendingHostnameAddressSet.clear();
+    });
     pageLayout->addWidget(eventToolbar, 0);
 
     // 证据列表保留完整高度；工具色块与画布明确分层。
@@ -2935,9 +2837,14 @@ void NetworkFirewallPage::initializeRuleManagerUi()
     // 业务动作与搜索同属一条工具带，表格证据区保持原有伸缩。
     QWidget* const ruleToolbar = new QWidget(m_ruleManagerPage);
     ks::ui::StylePrimaryToolbar(ruleToolbar);
-    QHBoxLayout* toolbarLayout = new QHBoxLayout(ruleToolbar);
-    toolbarLayout->setContentsMargins(12, 8, 12, 8);
+    // ruleToolbarStack：工具带纵向容器，上排为动作行，下排为规则刷新进度行（默认隐藏不占位）。
+    QVBoxLayout* ruleToolbarStack = new QVBoxLayout(ruleToolbar);
+    ruleToolbarStack->setContentsMargins(12, 8, 12, 8);
+    ruleToolbarStack->setSpacing(6);
+    QHBoxLayout* toolbarLayout = new QHBoxLayout();
+    toolbarLayout->setContentsMargins(0, 0, 0, 0);
     toolbarLayout->setSpacing(8);
+    ruleToolbarStack->addLayout(toolbarLayout);
 
     m_refreshRulesButton = new QPushButton(QStringLiteral("刷新规则"), m_ruleManagerPage);
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
@@ -2991,6 +2898,11 @@ void NetworkFirewallPage::initializeRuleManagerUi()
     m_ruleEnabledOnlyCheck = new QCheckBox(QStringLiteral("仅启用"), m_ruleManagerPage);
     toolbarLayout->addWidget(m_ruleEnabledOnlyCheck, 0);
     ks::ui::NormalizeToolbarRow(toolbarLayout);
+
+    // 规则刷新进度行：总数来自系统规则计数，显示“已读/总数”；可停止并保留上次列表。
+    m_ruleProgressStrip = new ks::ui::InlineProgressStrip(ruleToolbar);
+    m_ruleProgressStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止刷新，规则列表保持上次结果")));
+    ruleToolbarStack->addWidget(m_ruleProgressStrip);
     pageLayout->addWidget(ruleToolbar, 0);
 
     m_ruleSplitter = new QSplitter(Qt::Vertical, m_ruleManagerPage);
@@ -3190,15 +3102,69 @@ void NetworkFirewallPage::refreshHistoryAsync(const bool forceRefresh)
     const HostnameCommit hostnameCommit = [hostnameOwner](const QHash<QString, QString>& values) {
         if (hostnameOwner) hostnameOwner->applyResolvedHostnames(values);
     };
+    // hostnameProgress：反查进度只在 UI 线程交给事件页进度仲裁器。
+    const HostnameProgress hostnameProgress = [hostnameOwner](
+        const quint64 runId, const qint64 doneCount, const qint64 totalCount, const bool finished)
+    {
+        if (hostnameOwner && hostnameOwner->m_eventProgress)
+        {
+            hostnameOwner->m_eventProgress->updateHostname(runId, doneCount, totalCount, finished);
+        }
+    };
+
+    // 本轮停止标记：进度行取消图标置位，后台在每条事件前检查；已读部分照常显示。
+    const std::shared_ptr<std::atomic_bool> stopFlag = std::make_shared<std::atomic_bool>(false);
+    m_historyRefreshStopFlag = stopFlag;
+    if (m_eventProgress)
+    {
+        m_eventProgress->beginHistory([stopFlag]()
+        {
+            stopFlag->store(true);
+        });
+    }
 
     try
     {
         // 枚举任务只调用文件级函数，页面析构后仍可安全跑完，因此直接 detach。
-        std::thread([taskState, hostnameCommit]()
+        std::thread([taskState, hostnameCommit, hostnameProgress, stopFlag]()
         {
             const AsyncWorkerScope workerScope(taskState);
             std::vector<FirewallEventEntry> eventList;
             QString errorText;
+
+            // historyProgress：每批读完后按约 100ms 节流，把已读条数排队交给 UI 线程。
+            std::chrono::steady_clock::time_point lastProgressTime{};
+            const auto historyProgress = [taskState, &lastProgressTime](const qint64 readCount)
+            {
+                const std::chrono::steady_clock::time_point nowTime = std::chrono::steady_clock::now();
+                if (nowTime - lastProgressTime < std::chrono::milliseconds(100))
+                {
+                    return;
+                }
+                lastProgressTime = nowTime;
+                std::lock_guard<std::mutex> progressGuard(taskState->dispatchMutex);
+                NetworkFirewallPage* const progressReceiver = taskState->owner;
+                if (progressReceiver == nullptr)
+                {
+                    return;
+                }
+                QMetaObject::invokeMethod(
+                    progressReceiver,
+                    [taskState, readCount]()
+                    {
+                        NetworkFirewallPage* progressPage = nullptr;
+                        {
+                            std::lock_guard<std::mutex> stateGuard(taskState->dispatchMutex);
+                            progressPage = taskState->owner;
+                        }
+                        if (progressPage != nullptr && progressPage->m_eventProgress)
+                        {
+                            progressPage->m_eventProgress->updateHistory(readCount);
+                        }
+                    },
+                    Qt::QueuedConnection);
+            };
+
             try
             {
                 HANDLE engineHandle = nullptr;
@@ -3206,7 +3172,12 @@ void NetworkFirewallPage::refreshHistoryAsync(const bool forceRefresh)
                 {
                     try
                     {
-                        eventList = enumerateHistoryWithEngineShared(engineHandle, &taskState->cancelRequested, &errorText);
+                        eventList = enumerateHistoryWithEngineShared(
+                            engineHandle,
+                            &taskState->cancelRequested,
+                            &errorText,
+                            stopFlag.get(),
+                            historyProgress);
                     }
                     catch (...)
                     {
@@ -3235,6 +3206,8 @@ void NetworkFirewallPage::refreshHistoryAsync(const bool forceRefresh)
             // 反向 DNS 已从枚举主链路里拆出来：先把 IP 摆上表，主机名交给独立任务回填。
             const QStringList pendingAddressList = collectUnresolvedAddressList(eventList);
             const auto eventValues = ks::ui::RetainCompleteExportSnapshot(std::make_shared<const std::vector<FirewallEventEntry>>(std::move(eventList)));
+            // stoppedByUser：用户点了停止；已读取的部分照常显示，状态文字写明列表不完整。
+            const bool stoppedByUser = stopFlag->load();
 
             std::lock_guard<std::mutex> dispatchGuard(taskState->dispatchMutex);
             NetworkFirewallPage* const receiver = taskState->owner;
@@ -3245,7 +3218,7 @@ void NetworkFirewallPage::refreshHistoryAsync(const bool forceRefresh)
 
             const bool invokeOk = QMetaObject::invokeMethod(
                 receiver,
-                [taskState, hostnameCommit, eventList = eventValues, errorText, pendingAddressList]() mutable
+                [taskState, hostnameCommit, hostnameProgress, eventList = eventValues, errorText, pendingAddressList, stoppedByUser]() mutable
                 {
                     NetworkFirewallPage* pagePointer = nullptr;
                     {
@@ -3256,14 +3229,28 @@ void NetworkFirewallPage::refreshHistoryAsync(const bool forceRefresh)
                     {
                         return;
                     }
+                    // 结果已到：先收起历史进度（反查若在进行会接着显示）。
+                    if (pagePointer->m_eventProgress)
+                    {
+                        pagePointer->m_eventProgress->endHistory();
+                    }
                     if (errorText.isEmpty())
                     {
                         pagePointer->appendEventsToTable(eventList, true);
-                        pagePointer->setStatusText(
-                            QStringLiteral("历史事件：%1 条，刷新：%2")
-                            .arg(static_cast<int>(eventList->size()))
-                            .arg(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"))));
-                        enqueueHostnameResolution(hostnameCommit, taskState, pendingAddressList);
+                        if (stoppedByUser)
+                        {
+                            pagePointer->setStatusText(
+                                QStringLiteral("历史事件：已停止读取，显示 %1 条")
+                                .arg(static_cast<int>(eventList->size())));
+                        }
+                        else
+                        {
+                            pagePointer->setStatusText(
+                                QStringLiteral("历史事件：%1 条，刷新：%2")
+                                .arg(static_cast<int>(eventList->size()))
+                                .arg(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"))));
+                        }
+                        enqueueHostnameResolution(hostnameCommit, hostnameProgress, taskState, pendingAddressList);
                     }
                     else
                     {
@@ -3284,6 +3271,11 @@ void NetworkFirewallPage::refreshHistoryAsync(const bool forceRefresh)
     }
     catch (...)
     {
+        // 线程创建失败：收起本轮历史进度并恢复按钮。
+        if (m_eventProgress)
+        {
+            m_eventProgress->endHistory();
+        }
         m_refreshingHistory.store(false);
         if (m_refreshHistoryButton != nullptr)
         {
@@ -3788,8 +3780,16 @@ void NetworkFirewallPage::flushLiveEventsToUi()
     const auto eventValues = ks::ui::RetainCompleteExportSnapshot(std::make_shared<const std::vector<FirewallEventEntry>>(std::move(eventList)));
     appendEventsToTable(eventValues, false);
     // 实时事件的主机名同样不在 WFP 回调线程里做同步反查，改成事后异步回填。
+    // 反查进度交给事件页进度仲裁器；已有反查任务在跑时只追加地址。
     enqueueHostnameResolution(
         [safeThis](const QHash<QString, QString>& values) { if (safeThis) safeThis->applyResolvedHostnames(values); },
+        [safeThis](const quint64 runId, const qint64 doneCount, const qint64 totalCount, const bool finished)
+        {
+            if (safeThis && safeThis->m_eventProgress)
+            {
+                safeThis->m_eventProgress->updateHostname(runId, doneCount, totalCount, finished);
+            }
+        },
         acquireFirewallAsyncTaskState(this),
         collectUnresolvedAddressList(*eventValues));
     setStatusText(QStringLiteral("实时事件：追加 %1 条，总计 %2 条")
@@ -3846,17 +3846,76 @@ void NetworkFirewallPage::refreshRulesAsync(const bool forceRefresh)
         return;
     }
 
+    // 本轮停止标记：进度行取消图标置位，后台逐条检查；停止后保留上一份规则列表。
+    const std::shared_ptr<std::atomic_bool> stopFlag = std::make_shared<std::atomic_bool>(false);
+    m_ruleRefreshStopFlag = stopFlag;
+    if (m_ruleProgressStrip != nullptr)
+    {
+        m_ruleProgressStrip->setCancelHandler([stopFlag]()
+        {
+            stopFlag->store(true);
+        });
+        m_ruleProgressStrip->start(QStringLiteral("正在读取防火墙规则"), 0);
+    }
+
     try
     {
         // 枚举任务只调用文件级函数，页面析构后仍可安全跑完，因此直接 detach。
-        std::thread([taskState]()
+        std::thread([taskState, stopFlag]()
         {
             const AsyncWorkerScope workerScope(taskState);
             std::vector<FirewallRuleEntry> ruleList;
             QString errorText;
+
+            // ruleProgress：逐条询问是否继续；约每 100ms 把“已读/总数”排队交给 UI 线程。
+            // stoppedEarly：枚举确实因用户停止而提前结束（枚举已完成后才点停止不算）。
+            std::chrono::steady_clock::time_point lastProgressTime{};
+            bool stoppedEarly = false;
+            const FirewallRuleEnumerationProgress ruleProgress =
+                [taskState, stopFlag, &lastProgressTime, &stoppedEarly](const qint64 doneCount, const qint64 totalCount) -> bool
+            {
+                if (taskState->cancelRequested.load())
+                {
+                    return false;
+                }
+                if (stopFlag->load())
+                {
+                    stoppedEarly = true;
+                    return false;
+                }
+                const std::chrono::steady_clock::time_point nowTime = std::chrono::steady_clock::now();
+                if (doneCount != 0 && nowTime - lastProgressTime < std::chrono::milliseconds(100))
+                {
+                    return true;
+                }
+                lastProgressTime = nowTime;
+                std::lock_guard<std::mutex> progressGuard(taskState->dispatchMutex);
+                NetworkFirewallPage* const progressReceiver = taskState->owner;
+                if (progressReceiver == nullptr)
+                {
+                    return false;
+                }
+                QMetaObject::invokeMethod(
+                    progressReceiver,
+                    [taskState, doneCount, totalCount]()
+                    {
+                        NetworkFirewallPage* progressPage = nullptr;
+                        {
+                            std::lock_guard<std::mutex> stateGuard(taskState->dispatchMutex);
+                            progressPage = taskState->owner;
+                        }
+                        if (progressPage != nullptr && progressPage->m_ruleProgressStrip != nullptr)
+                        {
+                            progressPage->m_ruleProgressStrip->setProgress(doneCount, totalCount);
+                        }
+                    },
+                    Qt::QueuedConnection);
+                return true;
+            };
+
             try
             {
-                ruleList = enumerateFirewallRulesSnapshotShared(&errorText);
+                ruleList = enumerateFirewallRulesSnapshotShared(&errorText, ruleProgress);
                 for (auto& entry : ruleList)
                     entry.searchDocumentText = firewallSearchDocument(entry, RuleColumnCount, ruleColumnText);
             }
@@ -3872,6 +3931,13 @@ void NetworkFirewallPage::refreshRulesAsync(const bool forceRefresh)
             if (taskState->cancelRequested.load())
             {
                 return;
+            }
+
+            // 用户停止：丢弃不完整的规则列表，避免把部分规则当成系统全部规则显示。
+            if (stoppedEarly && errorText.isEmpty())
+            {
+                ruleList.clear();
+                errorText = QStringLiteral("已停止刷新，规则列表保持上次结果");
             }
 
             const auto ruleValues = ks::ui::RetainCompleteExportSnapshot(std::make_shared<const std::vector<FirewallRuleEntry>>(std::move(ruleList)));
@@ -3894,6 +3960,11 @@ void NetworkFirewallPage::refreshRulesAsync(const bool forceRefresh)
                     if (pagePointer == nullptr)
                     {
                         return;
+                    }
+                    // 结果已到：收起进度行；菜单打开时应用结果可能延后，但进度已经结束。
+                    if (pagePointer->m_ruleProgressStrip != nullptr)
+                    {
+                        pagePointer->m_ruleProgressStrip->finish();
                     }
 
                     auto applyResult = [
@@ -3953,6 +4024,11 @@ void NetworkFirewallPage::refreshRulesAsync(const bool forceRefresh)
     }
     catch (...)
     {
+        // 线程创建失败：收起本轮进度行并恢复按钮。
+        if (m_ruleProgressStrip != nullptr)
+        {
+            m_ruleProgressStrip->finish();
+        }
         m_refreshingRules.store(false);
         if (m_refreshRulesButton != nullptr)
         {
@@ -4178,6 +4254,8 @@ void NetworkFirewallPage::updateRuleDetailEditor()
     detailText.field(QStringLiteral("协议"), QStringLiteral("%1").arg(safeText(ruleEntry.protocolText)));
     detailText.field(QStringLiteral("本地端口"), QStringLiteral("%1").arg(safeText(ruleEntry.localPortsText)));
     detailText.field(QStringLiteral("远端端口"), QStringLiteral("%1").arg(safeText(ruleEntry.remotePortsText)));
+    // ICMP 类型只对 ICMPv4/ICMPv6 规则读取，其它协议显示为“-”。
+    detailText.field(QStringLiteral("ICMP 类型"), QStringLiteral("%1").arg(safeText(ruleEntry.icmpTypesText)));
     detailText.field(QStringLiteral("本地地址"), QStringLiteral("%1").arg(safeText(ruleEntry.localAddressesText)));
     detailText.field(QStringLiteral("远端地址"), QStringLiteral("%1").arg(safeText(ruleEntry.remoteAddressesText)));
     detailText.field(QStringLiteral("应用程序"), QStringLiteral("%1").arg(safeText(ruleEntry.applicationText)));
@@ -4434,6 +4512,14 @@ bool NetworkFirewallPage::addFirewallRuleEntryToSystem(
     {
         result = newRulePointer->put_RemotePorts(remotePortsText.get());
     }
+    // ICMP 类型与代码：仅 ICMP 规则且填写了内容时写入；留空沿用系统默认（全部类型）。
+    ScopedBstr icmpTypesText(isFirewallIcmpProtocol(ruleEntry.protocolValue)
+        ? bstrFromQString(ruleEntry.icmpTypesText)
+        : nullptr);
+    if (SUCCEEDED(result) && icmpTypesText.get() != nullptr)
+    {
+        result = newRulePointer->put_IcmpTypesAndCodes(icmpTypesText.get());
+    }
     if (SUCCEEDED(result) && localAddressesText.get() != nullptr)
     {
         result = newRulePointer->put_LocalAddresses(localAddressesText.get());
@@ -4535,13 +4621,15 @@ void NetworkFirewallPage::addFirewallRule()
         (void)ks::ui::requestAdministratorRestartForFeature(this, QStringLiteral("新增防火墙规则"));
         return;
     }
-    FirewallRuleEditorDialog dialog(nullptr, this);
+    NetworkFirewallRuleEditorDialog dialog(nullptr, this);
     if (dialog.exec() != QDialog::Accepted)
     {
         return;
     }
 
-    const FirewallRuleEntry ruleEntry = dialog.ruleEntry();
+    // 编辑器只返回用户输入，展示文本与指纹在这里补齐，与原内嵌编辑器提交结果一致。
+    FirewallRuleEntry ruleEntry = dialog.ruleEntry();
+    finalizeEditedFirewallRule(ruleEntry);
     QString errorText;
     if (!addFirewallRuleEntryToSystem(ruleEntry, &errorText))
     {
@@ -4669,12 +4757,14 @@ void NetworkFirewallPage::addBlockRuleFromEvidence(
     initialRule.enabled = true;
     initialRule.profilesValue = NET_FW_PROFILE2_ALL;
 
-    FirewallRuleEditorDialog dialog(&initialRule, this);
+    NetworkFirewallRuleEditorDialog dialog(&initialRule, this);
     if (dialog.exec() != QDialog::Accepted)
     {
         return;
     }
-    const FirewallRuleEntry ruleEntry = dialog.ruleEntry();
+    // 编辑器只返回用户输入，展示文本与指纹在这里补齐。
+    FirewallRuleEntry ruleEntry = dialog.ruleEntry();
+    finalizeEditedFirewallRule(ruleEntry);
     QString errorText;
     if (!addFirewallRuleEntryToSystem(ruleEntry, &errorText))
     {
@@ -4740,12 +4830,14 @@ void NetworkFirewallPage::addUdpEndpointBlockRuleFromEvidence(
     initialRule.enabled = true;
     initialRule.profilesValue = NET_FW_PROFILE2_ALL;
 
-    FirewallRuleEditorDialog dialog(&initialRule, this);
+    NetworkFirewallRuleEditorDialog dialog(&initialRule, this);
     if (dialog.exec() != QDialog::Accepted)
     {
         return;
     }
-    const FirewallRuleEntry ruleEntry = dialog.ruleEntry();
+    // 编辑器只返回用户输入，展示文本与指纹在这里补齐。
+    FirewallRuleEntry ruleEntry = dialog.ruleEntry();
+    finalizeEditedFirewallRule(ruleEntry);
     QString errorText;
     if (!addFirewallRuleEntryToSystem(ruleEntry, &errorText))
     {
@@ -4775,13 +4867,15 @@ void NetworkFirewallPage::editSelectedFirewallRule()
         return;
     }
 
-    FirewallRuleEditorDialog dialog(&originalRuleEntry, this);
+    NetworkFirewallRuleEditorDialog dialog(&originalRuleEntry, this);
     if (dialog.exec() != QDialog::Accepted)
     {
         return;
     }
 
-    const FirewallRuleEntry updatedRuleEntry = dialog.ruleEntry();
+    // 编辑器只返回用户输入，展示文本与指纹在这里补齐；定位仍使用原规则指纹。
+    FirewallRuleEntry updatedRuleEntry = dialog.ruleEntry();
+    finalizeEditedFirewallRule(updatedRuleEntry);
     const std::shared_ptr<FirewallAsyncTaskState> taskState = acquireFirewallAsyncTaskState(this);
     if (!taskState)
     {

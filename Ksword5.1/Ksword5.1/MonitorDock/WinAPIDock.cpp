@@ -335,7 +335,9 @@ void WinAPIDock::updateActionState()
         m_fakeRuleTable->setEnabled(!running);
     }
     // 伪造规则在会话启动时写入 Agent 配置，运行中不支持热更新，输入区保持置灰；
-    // 运行中把模块、API 输入框和“添加规则”按钮的悬停说明换成原因，停止后恢复原来的填写提示。
+    // 运行中把模块、API 输入框和“添加规则”按钮的悬停说明换成原因，停止后恢复原状：
+    // 模块、API 的精确匹配规则已写在参数表单的字段释义行里，停止后清空悬停说明，不重复同一句话；
+    // “添加规则”按钮恢复构造时的悬停说明。
     // setToolTipIfChanged：只在说明文字真正变化时写入，避免高频刷新反复触发翻译与重绘。
     const auto setToolTipIfChanged = [](QWidget* widget, const QString& toolTipText)
     {
@@ -349,14 +351,10 @@ void WinAPIDock::updateActionState()
         QStringLiteral("监控运行中不能修改规则，停止后再编辑"));
     setToolTipIfChanged(
         m_fakeModuleEdit,
-        running
-            ? fakeRuleLockedToolTip
-            : ks::i18n::sourceText(QStringLiteral("精确匹配模块名，需要带扩展名。")));
+        running ? fakeRuleLockedToolTip : QString());
     setToolTipIfChanged(
         m_fakeApiEdit,
-        running
-            ? fakeRuleLockedToolTip
-            : ks::i18n::sourceText(QStringLiteral("精确匹配导出名，区分 A/W 后缀。")));
+        running ? fakeRuleLockedToolTip : QString());
     setToolTipIfChanged(
         m_fakeAddRuleButton,
         running

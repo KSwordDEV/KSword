@@ -20,6 +20,8 @@ class QLineEdit;
 class QPushButton;
 class QTableWidget;
 class QTimer;
+namespace ks::ui { class InlineProgressStrip; }                      // 页内进度行（工具栏下方）。
+namespace ksword::kernel_progress { class ThrottledProgressRelay; } // 工作线程侧进度节流投递器。
 
 namespace ks::ui
 {
@@ -224,7 +226,11 @@ private:
     const ThreadRow* selectedRow() const;
     int selectedSourceIndex() const;
 
-    static Snapshot collectSnapshot(Mode mode);
+    // collectSnapshot 作用：在工作线程采集系统线程或工作队列证据。
+    // 调用方式：只在后台线程调用，不访问任何控件。
+    // 传入：mode 为采集模式；progressRelay 为页内进度节流投递器（可空，空时不报告进度）。
+    // 返回：值类型快照，回到 UI 线程后交给 applySnapshot。
+    static Snapshot collectSnapshot(Mode mode, ksword::kernel_progress::ThrottledProgressRelay* progressRelay);
     static QString stateText(std::uint32_t stateValue);
     static QString waitReasonText(std::uint32_t waitReasonValue);
     static QString r0StatusText(std::uint32_t statusValue);
@@ -245,6 +251,7 @@ private:
     QPushButton* m_overviewButton = nullptr;
     QPushButton* m_evidenceButton = nullptr;
     QLabel* m_statusLabel = nullptr;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：工具栏下方的刷新进度行（按采集阶段显示），跨多次刷新复用。
     QTimer* m_filterTimer = nullptr;
     QPersistentModelIndex m_unfilteredSelection;
     int m_unfilteredHorizontalScroll = 0;

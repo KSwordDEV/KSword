@@ -20,6 +20,11 @@ class QPushButton;
 class QShowEvent;
 class QTableWidget;
 
+namespace ks::ui
+{
+    class InlineProgressStrip;
+}
+
 // 内核可执行节完整性页。
 //
 // 它把每个已加载模块的可执行节内容与经过重定位的磁盘净映像做全量逐字节比对。
@@ -102,4 +107,8 @@ private:
     // HVCI 是否处于强制执行状态，决定「无法解释的差异」的定级。
     bool m_hvciEnforcing = false;
     bool m_hvciEvidenceUsable = false;
+
+    // 页内进度：工具栏下方的进度行，按“已比对模块数 / 待比对模块数”显示，跨多次扫描复用。
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：扫描进度行；取消沿用工具栏的取消按钮。
+    qint64 m_scanModuleTotal = 0; // m_scanModuleTotal：本轮按模块过滤后预计比对的模块数；0 表示尚未得到或无法得到总数。
 };

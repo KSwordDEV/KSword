@@ -101,6 +101,13 @@ namespace
 
     QString progressCopyText(const kProgressTask& taskItem)
     {
+        // 不定进度没有可信百分比，复制内容只保留任务名与步骤。
+        if (taskItem.indeterminate)
+        {
+            return QStringLiteral("%1\n%2")
+                .arg(localizedBackendText(taskItem.taskName))
+                .arg(localizedBackendText(taskItem.stepName));
+        }
         const int percent = std::clamp(static_cast<int>(std::lround(taskItem.progress * 100.0f)), 0, 100);
         return QStringLiteral("%1\n%2\n%3%")
             .arg(localizedBackendText(taskItem.taskName))
@@ -305,7 +312,23 @@ namespace ks::ui
             m_bodyLabel->setText(localizedBackendText(taskItem.stepName));
             if (m_progressBar != nullptr)
             {
-                m_progressBar->setValue(std::clamp(static_cast<int>(std::lround(taskItem.progress * 100.0f)), 0, 100));
+                if (taskItem.indeterminate)
+                {
+                    // 总量未知：range(0,0) 显示忙碌滑块，不再停在 0%；只在范围变化时重设。
+                    if (m_progressBar->minimum() != 0 || m_progressBar->maximum() != 0)
+                    {
+                        m_progressBar->setRange(0, 0);
+                    }
+                }
+                else
+                {
+                    // 确定进度：恢复 0~100 范围后写入百分比。
+                    if (m_progressBar->minimum() != 0 || m_progressBar->maximum() != 100)
+                    {
+                        m_progressBar->setRange(0, 100);
+                    }
+                    m_progressBar->setValue(std::clamp(static_cast<int>(std::lround(taskItem.progress * 100.0f)), 0, 100));
+                }
                 m_progressBar->setVisible(!taskItem.hideProgressBarTemporarily && !IsProgressTerminal(taskItem.state));
             }
             m_copyText = progressCopyText(taskItem);
@@ -713,6 +736,7 @@ namespace ks::ui
                 // 其他任务更新不会重复刷新这张卡片；强制主题/语言刷新仍复用旧控件。
                 const kProgressTask& previous = (*existingIterator)->task;
                 if (force || previous.state != taskItem.state || previous.progress != taskItem.progress ||
+                    previous.indeterminate != taskItem.indeterminate ||
                     previous.taskName != taskItem.taskName || previous.stepName != taskItem.stepName ||
                     previous.generation != taskItem.generation ||
                     previous.hideProgressBarTemporarily != taskItem.hideProgressBarTemporarily)

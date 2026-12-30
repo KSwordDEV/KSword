@@ -9,10 +9,13 @@
 #include "../theme.h"
 #include "HvmControl.h"
 #include "ThemeStatusRole.h"
+#include "InlineProgressStrip.h"
+#include "ProgressStripSlot.h"
 #include "../Framework/DestructiveActionConfirmation.h"
 #include <windows.h>
 #include <tlhelp32.h>
 
+#include <QCoreApplication>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -23,7 +26,11 @@
 #include <QShowEvent>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <initializer_list>
+#include <iterator>
 #include <thread>
+#include <vector>
 
 // 本文件里每一条面向用户的长句都写在**一行**里，不拆成相邻字面量。
 // 拆行的话，词条抽取工具会把每个片段都当成一条独立词条收进语言包，而运行时
@@ -56,6 +63,106 @@ namespace
         label->setText(text);
         ks::ui::ApplyStatusRole(label, done ? ks::ui::StatusRole::Success : ks::ui::StatusRole::Warning);
     }
+
+    // kGuestProgressSlot：本页进度行的槽位标识（按钮行下方，一键流程与单步操作共用）。
+    constexpr char kGuestProgressSlot[] = "hvm_guest_steps";
+
+    // GuestStage：后台流程中可报告的阶段；同一阶段在不同流程中的序号由“阶段计划”决定。
+    enum class GuestStage
+    {
+        AllowNested,   // AllowNested：第 1 步，允许运行在虚拟机里。
+        HostGuests,    // HostGuests：第 2 步，允许别的虚拟机运行在下面。
+        HideIdentity,  // HideIdentity：第 3 步，隐藏身份。
+        AllSwitches,   // AllSwitches：一键流程里一次打开适用的全部设置。
+        StartMonitor,  // StartMonitor：准备、自检并启动常驻。
+        StopVmware,    // StopVmware：停止 VMware 驱动服务（最长等待 15 秒）。
+        StartVmware,   // StartVmware：启动 VMware 驱动服务（最长等待 15 秒）。
+        ReadState      // ReadState：读取驱动与服务的最新状态。
+    };
+
+    // guestStageSource 作用：返回阶段的中文源文（固定字面量，进度行在 UI 线程翻译）。
+    // 传入：stage 为阶段；传出：阶段文字。
+    QString guestStageSource(const GuestStage stage)
+    {
+        switch (stage)
+        {
+        case GuestStage::AllowNested:
+        case GuestStage::HostGuests:
+        case GuestStage::HideIdentity:
+        case GuestStage::AllSwitches:
+            return QStringLiteral("正在打开设置");
+        case GuestStage::StartMonitor:
+            return QStringLiteral("正在准备并启动 KSwordVM");
+        case GuestStage::StopVmware:
+            return QStringLiteral("正在停止 VMware 驱动服务");
+        case GuestStage::StartVmware:
+            return QStringLiteral("正在启动 VMware 驱动服务");
+        case GuestStage::ReadState:
+        default:
+            return QStringLiteral("正在读取最新状态");
+        }
+    }
+
+    // GuestStageSink：一次后台流程的阶段上报通道，只由该后台线程读写。
+    struct GuestStageSink
+    {
+        QPointer<ks::ui::InlineProgressStrip> strip; // strip：页面进度行的守卫，页面销毁后自动置空。
+        std::vector<GuestStage> plan;               // plan：本次流程的阶段顺序，空表示只显示阶段文字。
+    };
+
+    // t_guestStageSink：当前线程的阶段上报通道；只在 runInBackground 创建的线程内非空。
+    thread_local GuestStageSink* t_guestStageSink = nullptr;
+
+    // beginGuestStagePlan 作用：声明本次流程的阶段顺序，用于显示“第几步 / 共几步”。
+    // 调用方式：在后台工作函数开头调用；不在后台线程内调用时不做任何事。
+    // 传入：plan 为按执行顺序排列的阶段。
+    void beginGuestStagePlan(const std::initializer_list<GuestStage> plan)
+    {
+        if (t_guestStageSink != nullptr)
+        {
+            t_guestStageSink->plan.assign(plan.begin(), plan.end());
+        }
+    }
+
+    // reportGuestStage 作用：从后台线程报告“开始执行某阶段”，排队到 UI 线程更新进度行。
+    // 调用方式：在阻塞调用之前调用；不在本页后台线程内或页面已关闭时不做任何事。
+    // 传入：stage 为即将执行的阶段；传出：无。
+    void reportGuestStage(const GuestStage stage)
+    {
+        GuestStageSink* const sink = t_guestStageSink;
+        if (sink == nullptr || sink->strip.isNull())
+        {
+            return;
+        }
+
+        // 按阶段计划换算序号；计划里没有该阶段时只显示文字。
+        int stageIndex = -1;
+        int stageCount = -1;
+        const auto found = std::find(sink->plan.cbegin(), sink->plan.cend(), stage);
+        if (found != sink->plan.cend())
+        {
+            stageIndex = static_cast<int>(std::distance(sink->plan.cbegin(), found));
+            stageCount = static_cast<int>(sink->plan.size());
+        }
+
+        // 以应用对象为投递上下文，进度行是否仍存在由 UI 线程上的守卫判断。
+        const QPointer<ks::ui::InlineProgressStrip> strip = sink->strip;
+        const QString stageSource = guestStageSource(stage);
+        QMetaObject::invokeMethod(
+            QCoreApplication::instance(),
+            [strip, stageSource, stageIndex, stageCount]() {
+                if (strip.isNull())
+                {
+                    return;
+                }
+                ks::ui::AsyncProgress progress;
+                progress.stageSource = stageSource;
+                progress.stageIndex = stageIndex;
+                progress.stageCount = stageCount;
+                strip->setProgress(progress);
+            },
+            Qt::QueuedConnection);
+    }
 }
 
 HvmGuestVmPanel::HvmGuestVmPanel(QWidget* parent)
@@ -86,6 +193,9 @@ HvmGuestVmPanel::HvmGuestVmPanel(QWidget* parent)
     connect(m_doAll, &QPushButton::clicked, this, [this]() {
         if (!confirmActivation()) { return; }
         runInBackground([completion = m_vmwareDriverRestarted]() -> QString {
+            // 一键流程固定五个阶段：设置、启动、停止 VMware 服务、启动 VMware 服务、读取状态。
+            beginGuestStagePlan({ GuestStage::AllSwitches, GuestStage::StartMonitor,
+                GuestStage::StopVmware, GuestStage::StartVmware, GuestStage::ReadState });
             const auto before = ksword::hvm::queryState();
             if (!before.residentActive) { enableAllSwitches(); }
             const QString startError = startMonitor();
@@ -105,12 +215,19 @@ HvmGuestVmPanel::HvmGuestVmPanel(QWidget* parent)
     ks::ui::NormalizeToolbarRow(buttonRow);
     layout->addLayout(buttonRow);
 
+    // 进度行：紧跟按钮行，显示当前阶段“第几步 / 共几步”与用时，默认隐藏不占位。
+    // 服务停止与启动无法安全中断，因此不提供取消按钮。
+    ks::ui::EnsureProgressStripSlot(host, layout, -1, kGuestProgressSlot);
+
     m_stepAllowNested = addStep(layout, 1,
         ks::i18n::sourceText(QStringLiteral("允许 KSwordVM 运行在虚拟机里")),
         ks::i18n::sourceText(QStringLiteral("仅在当前外层明确提供嵌套虚拟化时允许进入。此许可不能绕过 Hyper-V/VBS 的硬件准入拒绝；裸机无需开启。")),
         ks::i18n::sourceText(QStringLiteral("打开")),
         [this]() {
             runInBackground([completion = m_vmwareDriverRestarted]() -> QString {
+                // 单步：打开设置后读取状态，共两个阶段。
+                beginGuestStagePlan({ GuestStage::AllowNested, GuestStage::ReadState });
+                reportGuestStage(GuestStage::AllowNested);
                 ksword::hvm::setNestedAllowed(true);
                 return ks::i18n::sourceText(QStringLiteral("第 1 步已打开。"));
             });
@@ -123,6 +240,9 @@ HvmGuestVmPanel::HvmGuestVmPanel(QWidget* parent)
         [this]() {
             if (!confirmActivation()) { return; }
             runInBackground([completion = m_vmwareDriverRestarted]() -> QString {
+                // 单步：检查前置条件并打开设置，再读取状态。
+                beginGuestStagePlan({ GuestStage::HostGuests, GuestStage::ReadState });
+                reportGuestStage(GuestStage::HostGuests);
                 if (ksword::hvm::queryState().backend == KSWORD_ARK_HVM_BACKEND_VMX && ksword::hvm::isLocalEptEnabled())
                 {
                     return ks::i18n::sourceText(QStringLiteral("打不开：「每处理器私有 EPT」正开着，它和这一项不能同时开，请先关掉它。"));
@@ -142,6 +262,9 @@ HvmGuestVmPanel::HvmGuestVmPanel(QWidget* parent)
         ks::i18n::sourceText(QStringLiteral("打开")),
         [this]() {
             runInBackground([completion = m_vmwareDriverRestarted]() -> QString {
+                // 单步：打开身份隐藏后读取状态。
+                beginGuestStagePlan({ GuestStage::HideIdentity, GuestStage::ReadState });
+                reportGuestStage(GuestStage::HideIdentity);
                 ksword::hvm::setHypervisorHidden(true);
                 return ks::i18n::sourceText(QStringLiteral("第 3 步已打开。"));
             });
@@ -154,6 +277,8 @@ HvmGuestVmPanel::HvmGuestVmPanel(QWidget* parent)
         [this]() {
             if (!confirmActivation()) { return; }
             runInBackground([completion = m_vmwareDriverRestarted]() -> QString {
+                // 单步：准备、自检并启动常驻，再读取状态。
+                beginGuestStagePlan({ GuestStage::StartMonitor, GuestStage::ReadState });
                 return startMonitor();
             });
         });
@@ -164,6 +289,8 @@ HvmGuestVmPanel::HvmGuestVmPanel(QWidget* parent)
         ks::i18n::sourceText(QStringLiteral("重启 VMware 驱动服务")),
         [this]() {
             runInBackground([completion = m_vmwareDriverRestarted]() -> QString {
+                // 单步：停止服务、启动服务、读取状态，共三个阶段（每次服务操作最长等待 15 秒）。
+                beginGuestStagePlan({ GuestStage::StopVmware, GuestStage::StartVmware, GuestStage::ReadState });
                 return restartVmwareDriver(completion);
             });
         });
@@ -269,19 +396,32 @@ void HvmGuestVmPanel::runInBackground(const std::function<QString()>& work)
     markConfigurationChanged();
     setBusy(true);
     QPointer<HvmGuestVmPanel> safeThis(this);
-    std::thread([safeThis, work]() {
+    // 进度行：本次运行开始时只显示忙碌轨道，阶段文字与序号由后台线程按计划报告。
+    const QPointer<ks::ui::InlineProgressStrip> strip(ks::ui::FindProgressStripSlot(
+        m_intro != nullptr ? m_intro->parentWidget() : nullptr, kGuestProgressSlot));
+    if (strip != nullptr) { strip->start(QString(), 0); }
+    std::thread([safeThis, work, strip]() {
+        // 本线程的阶段上报通道：工作函数与静态步骤函数经它报告阶段。
+        GuestStageSink stageSink;
+        stageSink.strip = strip;
+        t_guestStageSink = &stageSink;
         QString message;
         if (work) { message = work(); }
+        reportGuestStage(GuestStage::ReadState);
         const ksword::hvm::HvmState state = ksword::hvm::queryState();
         ks::service::ServiceStatus vmwareStatus{};
         std::uint32_t serviceError = 0;
         const bool vmwareInstalled = ks::service::QueryServiceStatus(kVmwareDriverService, &vmwareStatus, nullptr, &serviceError);
         const bool vmwareQueryValid = vmwareInstalled || serviceError == ERROR_SERVICE_DOES_NOT_EXIST;
+        // 阶段上报到此结束，通道是栈对象，离开作用域前先解除登记。
+        t_guestStageSink = nullptr;
         if (safeThis == nullptr) { return; }
         QMetaObject::invokeMethod(
             safeThis,
-            [safeThis, state, message, vmwareInstalled, vmwareQueryValid]() {
+            [safeThis, state, message, vmwareInstalled, vmwareQueryValid, strip]() {
                 if (safeThis == nullptr) { return; }
+                // 流程结束（成功或失败）：先收起进度行，再恢复按钮并刷新清单。
+                if (strip != nullptr) { strip->finish(); }
                 safeThis->setBusy(false);
                 if (!message.isEmpty() && safeThis->m_lastMessage != nullptr)
                 {
@@ -340,6 +480,8 @@ bool HvmGuestVmPanel::confirmActivation()
 
 void HvmGuestVmPanel::enableAllSwitches()
 {
+    // 一键流程的第一阶段：打开适用的全部设置。
+    reportGuestStage(GuestStage::AllSwitches);
     const auto state = ksword::hvm::queryState();
     if (state.hypervisorPresent) { ksword::hvm::setNestedAllowed(true); }
     if (ksword::hvm::isWriteAccessEnabled() &&
@@ -352,6 +494,8 @@ void HvmGuestVmPanel::enableAllSwitches()
 
 QString HvmGuestVmPanel::startMonitor()
 {
+    // 准备、自检并启动常驻是耗时阶段，开始前报告。
+    reportGuestStage(GuestStage::StartMonitor);
     const auto before = ksword::hvm::queryState();
     if (!before.configurationReason.isEmpty()) { return before.configurationReason; }
     if (before.residentActive)
@@ -410,7 +554,11 @@ QString HvmGuestVmPanel::restartVmwareDriver(const std::shared_ptr<std::atomic<u
     else { activeVm = true; }
     CloseHandle(snapshot);
     if (activeVm) { return ks::i18n::sourceText(QStringLiteral("请先关闭所有 VMware 虚拟机，再重新识别 CPU 能力。")); }
-    if (!ks::service::StopServiceByName(kVmwareDriverService, 15000U, kServiceStopped) ||
+    // 停止与启动分开报告阶段；判断顺序与短路规则保持不变：停止失败时不再启动。
+    reportGuestStage(GuestStage::StopVmware);
+    const bool stopped = ks::service::StopServiceByName(kVmwareDriverService, 15000U, kServiceStopped);
+    if (stopped) { reportGuestStage(GuestStage::StartVmware); }
+    if (!stopped ||
         !ks::service::StartServiceByName(kVmwareDriverService, 15000U, kServiceRunning))
     {
         return ks::i18n::sourceText(QStringLiteral("重启 VMware 驱动服务失败，请检查服务状态。"));

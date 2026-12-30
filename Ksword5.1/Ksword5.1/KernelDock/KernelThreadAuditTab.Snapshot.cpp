@@ -1,4 +1,5 @@
 #include "KernelThreadAuditTab.h"
+#include "KernelScanProgress.h"
 
 #include "../ArkDriverClient/ArkDriverClient.h"
 
@@ -77,13 +78,27 @@ namespace
     }
 }
 
-KernelThreadAuditTab::Snapshot KernelThreadAuditTab::collectSnapshot(const Mode mode)
+KernelThreadAuditTab::Snapshot KernelThreadAuditTab::collectSnapshot(
+    const Mode mode,
+    ksword::kernel_progress::ThrottledProgressRelay* const progressRelay)
 {
     Snapshot snapshot;
     const ksword::ark::DriverClient driverClient;
 
+    // reportStage：报告进入某个采集阶段；每个阶段都是一次无法拆分的查询，因此只投递阶段，不带计数。
+    // 传入 stageSource：阶段中文源文（固定字面量）；stageIndex：从 0 开始的阶段序号，-1 表示不分阶段。
+    const auto reportStage = [progressRelay](const QString& stageSource, const int stageIndex)
+    {
+        if (progressRelay != nullptr)
+        {
+            progressRelay->report(0, 0, stageSource, stageIndex);
+        }
+    };
+
     if (mode == Mode::WorkQueueThreads)
     {
+        // 工作队列页：一次 R0 查询取回全部队列与工作项，不分阶段。
+        reportStage(QStringLiteral("正在读取工作队列"), -1);
         const ksword::ark::WorkQueueEnumResult result =
             driverClient.enumerateWorkQueues();
         snapshot.r0Available = result.io.ok;
@@ -176,6 +191,8 @@ KernelThreadAuditTab::Snapshot KernelThreadAuditTab::collectSnapshot(const Mode 
         return snapshot;
     }
 
+    // 第 1 阶段：R3 枚举 System 进程线程。
+    reportStage(QStringLiteral("正在枚举系统线程"), 0);
     bool usedNtQuery = false;
     std::string ignoredR3Diagnostic;
     const std::vector<ks::process::SystemThreadRecord> systemThreads =
@@ -186,6 +203,8 @@ KernelThreadAuditTab::Snapshot KernelThreadAuditTab::collectSnapshot(const Mode 
         snapshot.diagnosticFlags |= DiagnosticR3EnumerationEmpty;
     }
 
+    // 第 2 阶段：一次 R0 查询读取 System 线程的内核字段。
+    reportStage(QStringLiteral("正在读取内核线程信息"), 1);
     const ksword::ark::ThreadEnumResult r0Result = driverClient.enumerateThreads(
         KSWORD_ARK_ENUM_THREAD_FLAG_INCLUDE_WORKER_STATE,
         kSystemProcessId);
@@ -205,6 +224,8 @@ KernelThreadAuditTab::Snapshot KernelThreadAuditTab::collectSnapshot(const Mode 
         }
     }
 
+    // 第 3 阶段：读取内核模块列表，用于把线程入口地址归属到驱动。
+    reportStage(QStringLiteral("正在读取内核模块"), 2);
     const std::vector<ModuleRecord> modules = queryKernelModules(
         &snapshot.moduleQueryStatus,
         &snapshot.moduleNativeStatus,

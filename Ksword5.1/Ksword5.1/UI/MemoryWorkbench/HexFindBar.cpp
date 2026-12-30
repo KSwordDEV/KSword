@@ -5,6 +5,8 @@
 #include "HexFindBar.h"
 #include "../PageControlStyle.h"
 #include "../ToolbarMetrics.h"
+#include "../InlineProgressStrip.h"
+#include "../ProgressStripSlot.h"
 
 #include "HexCanvasFormat.h"
 #include "HexViewFormat.h"
@@ -18,6 +20,22 @@
 
 namespace ks::ui
 {
+    namespace
+    {
+        // kFindProgressSlot：查找条内进度行的槽位标识（结果文字右侧，首次查找时创建）。
+        constexpr char kFindProgressSlot[] = "hex_find_search";
+
+        // finishFindProgress 作用：收起查找进度行（未创建时不做任何事）。
+        // 传入：bar 为查找条；只在 UI 线程调用。
+        void finishFindProgress(QWidget* bar)
+        {
+            if (InlineProgressStrip* const strip = FindProgressStripSlot(bar, kFindProgressSlot))
+            {
+                strip->finish();
+            }
+        }
+    }
+
     // 构造：搭界面、配单线程池、连接按钮与回车。
     HexFindBar::HexFindBar(QWidget* parent)
         : HexViewBarFrame(Edge::Bottom, parent)
@@ -177,6 +195,8 @@ namespace ks::ui
         {
             showResult(HexViewMessageLabel::Kind::Hint, QStringLiteral("数据已变化，请重新查找"));
         }
+        // 在途查找已作废：收起进度行。
+        finishFindProgress(this);
     }
 
     // 宿主告知可见范围：已有命中时重算高亮。
@@ -209,6 +229,8 @@ namespace ks::ui
         m_active = false;
         clearHighlights();
         m_result->clearMessage();
+        // 关闭查找条：在途查找作废，进度行一并收起。
+        finishFindProgress(this);
     }
 
     // ======================== 状态与输入 ========================
@@ -439,6 +461,31 @@ namespace ks::ui
         m_pendingPattern = pattern;
         showResult(HexViewMessageLabel::Kind::Hint, QStringLiteral("正在查找…"));
 
+        // 进度行：查找引擎不报告扫描位置，只显示忙碌轨道与用时（短查找不会出现）；
+        // 停止按钮复用既有取消标志，并让本次票据作废，结果回来时直接丢弃。
+        if (auto* const rowLayout = qobject_cast<QBoxLayout*>(layout()))
+        {
+            const int resultIndex = rowLayout->indexOf(m_result);
+            InlineProgressStrip* const strip = EnsureProgressStripSlot(this, rowLayout,
+                resultIndex < 0 ? -1 : resultIndex + 1, kFindProgressSlot);
+            if (strip != nullptr)
+            {
+                strip->start(QString(), 0);
+                strip->setCancelHandler([this]()
+                {
+                    if (!m_searching)
+                    {
+                        return;
+                    }
+                    cancelRunning();
+                    ++m_ticket;
+                    m_searching = false;
+                    showResult(HexViewMessageLabel::Kind::Hint, QStringLiteral("已停止查找"));
+                    finishFindProgress(this);
+                });
+            }
+        }
+
         // 5) 后台扫描：任务拥有数据快照、模式、取消标志的拷贝；完成后以本对象为上下文入队，
         //    本对象先于队列销毁时回调被 Qt 丢弃。
         const std::shared_ptr<std::atomic<bool>> cancelFlag = m_cancel;
@@ -470,6 +517,8 @@ namespace ks::ui
             return;
         }
         m_searching = false;
+        // 本次查找已结束（找到、未找到、无效或取消）：收起进度行。
+        finishFindProgress(this);
         if (outcome.cancelled)
         {
             return;

@@ -6,7 +6,9 @@
 
 #include "KernelDeviceDriverObjectsWorker.h"
 #include "KernelDock.h"
+#include "KernelScanProgress.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../theme.h"
@@ -54,6 +56,9 @@ namespace
         item->setFlags(item->flags() & ~Qt::ItemIsEditable);
         return item;
     }
+
+    // kStartIoStageCount：刷新分两个阶段——枚举对象命名空间、逐个读取 DriverStartIo。
+    constexpr int kStartIoStageCount = 2;
 }
 
 KernelDriverStartIoTab::KernelDriverStartIoTab(QWidget* parent)
@@ -105,6 +110,10 @@ void KernelDriverStartIoTab::initializeUi()
     toolbar->addWidget(m_statusLabel, 1);
     ks::ui::NormalizeToolbarRow(toolbar);
     rootLayout->addLayout(toolbar);
+
+    // 查询进度行：紧贴工具栏下方，默认隐藏不占位；逐个 DriverObject 查询时显示 已完成/总数。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    rootLayout->addWidget(m_progressStrip);
 
     m_table = new ks::ui::VisibleTableWidget(this);
     // StartIo 入口的地址及模块变化需要完整现场对比。
@@ -158,11 +167,23 @@ void KernelDriverStartIoTab::refreshAsync()
     m_statusLabel->setText(kernelText(
         "kernel.start_io.refreshing",
         QStringLiteral("正在枚举 DriverObject 并读取 DriverStartIo...")));
+
+    // 查询进度：第 1 阶段枚举命名空间（总量未知），第 2 阶段逐个 DriverObject 串行查询（已完成/总数）。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在枚举对象命名空间"),
+        0);
+    ksword::kernel_progress::ThrottledProgressRelay progressRelay(
+        m_progressStrip,
+        progressGeneration,
+        kStartIoStageCount);
+
     QPointer<KernelDriverStartIoTab> safeThis(this);
-    std::thread([safeThis]() {
+    std::thread([safeThis, progressRelay, progressGeneration]() mutable {
         Snapshot snapshot;
         std::vector<KernelDeviceDriverObjectEntry> objectRows;
         QString workerError;
+        progressRelay.report(0, 0, QStringLiteral("正在枚举对象命名空间"), 0);
         const bool workerOk = runKernelDeviceDriverObjectsSnapshotTask(objectRows, workerError);
         if (!workerOk)
         {
@@ -172,24 +193,21 @@ void KernelDriverStartIoTab::refreshAsync()
         ksword::ark::DriverClient client;
         if (workerOk)
         {
+            // driverPaths：去重后的 DriverObject 路径，顺序与原逐行筛选一致；数量即进度总量。
+            const QStringList driverPaths = ksword::kernel_progress::collectUniqueDriverObjectPaths(objectRows);
+            const qint64 driverTotal = static_cast<qint64>(driverPaths.size());
             auto moduleSnapshot = client.captureDriverObjectModules();
             for (unsigned attempt = 0; attempt < 2; ++attempt)
             {
-                QSet<QString> seenDriverNames;
-                for (const KernelDeviceDriverObjectEntry& objectRow : objectRows)
+                // 第二轮只在模块列表于批量查询期间变化时发生，阶段文字说明计数为何从头开始。
+                const QString stageSource = attempt == 0
+                    ? QStringLiteral("正在读取 DriverStartIo")
+                    : QStringLiteral("模块列表已变化，正在重新读取");
+                for (qsizetype driverIndex = 0; driverIndex < driverPaths.size(); ++driverIndex)
                 {
-                    if (objectRow.isScopeEntry ||
-                        objectRow.objectTypeText.compare(QStringLiteral("Driver"), Qt::CaseInsensitive) != 0)
-                    {
-                        continue;
-                    }
-                    const QString driverPath = objectRow.fullPathText.trimmed();
-                    const QString normalizedDriverPath = driverPath.toCaseFolded();
-                    if (driverPath.isEmpty() || seenDriverNames.contains(normalizedDriverPath))
-                    {
-                        continue;
-                    }
-                    seenDriverNames.insert(normalizedDriverPath);
+                    // 每个 DriverObject 查询前报告已完成数量；节流器负责合并高频更新。
+                    progressRelay.report(static_cast<qint64>(driverIndex), driverTotal, stageSource, 1);
+                    const QString& driverPath = driverPaths.at(driverIndex);
 
                     StartIoRow row;
                     row.driverName = driverPath;
@@ -239,6 +257,8 @@ void KernelDriverStartIoTab::refreshAsync()
                     }
                     snapshot.rows.push_back(std::move(row));
                 }
+                // 本轮全部 DriverObject 已查询完毕：立即投递满格计数。
+                progressRelay.report(driverTotal, driverTotal, stageSource, 1);
                 // One after-batch validation prevents changed/redacted module data from
                 // labeling mixed generations. Retry once through the original R0 path.
                 if (moduleSnapshot.systemInformation.empty()
@@ -254,9 +274,11 @@ void KernelDriverStartIoTab::refreshAsync()
         {
             return;
         }
-        QMetaObject::invokeMethod(safeThis, [safeThis, snapshot = std::move(snapshot)]() mutable {
+        QMetaObject::invokeMethod(safeThis, [safeThis, progressGeneration, snapshot = std::move(snapshot)]() mutable {
             if (safeThis != nullptr)
             {
+                // 查询结果（含失败）已回到 UI 线程：先结束本轮进度行，再提交表格。
+                ksword::kernel_progress::finishStripRun(safeThis->m_progressStrip, progressGeneration);
                 safeThis->applySnapshot(std::move(snapshot));
             }
         }, Qt::QueuedConnection);

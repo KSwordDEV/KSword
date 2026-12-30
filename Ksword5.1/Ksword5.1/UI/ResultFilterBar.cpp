@@ -13,6 +13,9 @@ namespace ks::ui
     ResultFilterBar::ResultFilterBar(QWidget* parent)
         : QWidget(parent)
     {
+        // 稳定名称：新手引导的列表页小引导按名称定位筛选标签。
+        setObjectName(QStringLiteral("ksResultFilterBar"));
+
         // 分段控件要求按钮直接位于同一个水平布局，组内按钮紧贴（间距 0）。
         m_layout = new QHBoxLayout(this);
         m_layout->setContentsMargins(0, 0, 0, 0);
