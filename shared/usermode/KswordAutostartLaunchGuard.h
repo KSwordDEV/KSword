@@ -7,6 +7,9 @@
 // 变量能让 Qt 在管理员进程里加载可写目录中的 DLL，PATH、ComSpec 等也能把后续加载或子进程
 // 引向可写位置。计划任务启动目标时附带 kAutostartTaskArgument，目标程序在 main 第一行、
 // 任何 Qt 代码运行之前调用 SanitizeEnvironmentForAutostartTask()。
+// Run 键与启动文件夹条目附带 kAutostartEntryArgument：它们本身以普通权限启动，但 KSword 默认会在启动时
+// 以 runas 重新运行自身并原样转交命令行参数；提权后的进程按 HKCU\Environment 重新生成环境，
+// 必须凭这个标记在提权后的进程里再清理一次。
 // 本头文件只依赖 Win32 与标准库，按 C++14 也能编译（不使用 inline 变量），Taskbar、HUD、主程序共用。
 
 #ifndef NOMINMAX
@@ -31,13 +34,17 @@ namespace ks
         // kAutostartRegisterArgument：KSword 以管理员身份重新运行自身、只做“注册登录任务”时的参数。
         // 该进程同样已提权且环境来自交互用户，也要先清理。
         constexpr wchar_t kAutostartRegisterArgument[] = L"--ksword-autostart-register";
+        // kAutostartEntryArgument：Run 键与启动文件夹条目启动程序时附带的标记参数。
+        // KSword 启动时自动提权会把它连同其它参数转交给管理员实例，管理员实例据此清理环境。
+        constexpr wchar_t kAutostartEntryArgument[] = L"--ksword-autostart-entry";
 
-        // LaunchedByAutostartTask：当前进程命令行里是否带有计划任务标记或注册助手参数。
+        // LaunchedByAutostartTask：当前进程命令行里是否带有计划任务标记、自启条目标记或注册助手参数。
         inline bool LaunchedByAutostartTask()
         {
             const wchar_t* commandLine = ::GetCommandLineW();
             return commandLine != nullptr
                 && (std::wcsstr(commandLine, kAutostartTaskArgument) != nullptr
+                    || std::wcsstr(commandLine, kAutostartEntryArgument) != nullptr
                     || std::wcsstr(commandLine, kAutostartRegisterArgument) != nullptr);
         }
 
@@ -180,7 +187,7 @@ namespace ks
             }
         }
 
-        // SanitizeEnvironmentForAutostartTask：命令行带计划任务标记或注册助手参数时清理本进程环境；否则什么都不做。
+        // SanitizeEnvironmentForAutostartTask：命令行带计划任务标记、自启条目标记或注册助手参数时清理本进程环境；否则什么都不做。
         // 调用方式：放在 main 的第一行，早于 QApplication 和任何读取 Qt 环境变量的代码。
         inline void SanitizeEnvironmentForAutostartTask()
         {

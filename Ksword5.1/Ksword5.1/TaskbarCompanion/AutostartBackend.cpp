@@ -4,6 +4,7 @@
 #include "AutostartLocationCheck.h"
 #include "AutostartTaskRegistration.h"
 #include "../../../shared/usermode/KswordAutostart.h"
+#include "../../../shared/usermode/KswordAutostartLaunchGuard.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -654,7 +655,8 @@ namespace ks::autostart
             return queried != FALSE && elevation.TokenIsElevated != 0;
         }
 
-        // enableRunKey：在当前用户 Run 键写入带引号的程序路径，并清除“启动应用”中的禁用记录。
+        // enableRunKey：在当前用户 Run 键写入带引号的程序路径与自启条目标记，并清除“启动应用”中的禁用记录。
+        // 标记让 KSword 启动时自动提权出来的管理员实例也清理环境（见 KswordAutostartLaunchGuard.h）。
         ActionResult enableRunKey(const Target target, const QString& programPath)
         {
             HKEY runKey = nullptr;
@@ -664,7 +666,8 @@ namespace ks::autostart
             {
                 return failedResult(static_cast<quint32>(status));
             }
-            const std::wstring command = L"\"" + wideText(programPath) + L"\"";
+            const std::wstring command = L"\"" + wideText(programPath) + L"\" "
+                + std::wstring(ks::autostart_launch::kAutostartEntryArgument);
             status = ::RegSetValueExW(runKey, entryName(target), 0, REG_SZ,
                 reinterpret_cast<const BYTE*>(command.c_str()),
                 static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
@@ -689,7 +692,7 @@ namespace ks::autostart
             return failedResult(static_cast<quint32>(status));
         }
 
-        // enableStartupFolder：在启动文件夹创建指向程序的快捷方式，工作目录为程序所在目录。
+        // enableStartupFolder：在启动文件夹创建指向程序的快捷方式，工作目录为程序所在目录，参数为自启条目标记。
         ActionResult enableStartupFolder(const Target target, const QString& programPath)
         {
             const QString shortcutPathText = startupShortcutPath(target);
@@ -709,6 +712,10 @@ namespace ks::autostart
             if (SUCCEEDED(result))
             {
                 result = shellLink->SetWorkingDirectory(workingDirectory.c_str());
+            }
+            if (SUCCEEDED(result))
+            {
+                result = shellLink->SetArguments(ks::autostart_launch::kAutostartEntryArgument);
             }
             if (SUCCEEDED(result))
             {
