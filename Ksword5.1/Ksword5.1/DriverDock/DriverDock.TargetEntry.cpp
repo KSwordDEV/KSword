@@ -359,12 +359,20 @@ void DriverDock::fillModuleCrossViewTargetFromSelection()
     // 基址用与模块表相同的十六进制格式；基址为 0 时清空基址框，避免沿用上一个目标的基址。
     m_moduleCrossViewDriverNameEdit->setText(driverObjectName.trimmed());
     m_moduleCrossViewModuleBaseEdit->setText(moduleBase != 0U ? formatAddress(moduleBase) : QString());
-    setModuleCrossViewStatus(
-        driverText(
+
+    // 表格里可能还是上一次查询的驱动：填入的只是草稿，状态栏必须同时写明表格结果属于谁，
+    // 否则旧结果会被当成新目标的结果。
+    // filledStatusText：本次填入后写入状态栏的文字。
+    const QString filledStatusText = m_driverIntegrityResultTarget.isEmpty()
+        ? driverText(
             "driver.cross_view.status.target_filled",
             QStringLiteral("状态：已填入 %1，点击刷新开始对比。"))
-            .arg(targetLabel.trimmed()),
-        false);
+            .arg(targetLabel.trimmed())
+        : driverText(
+            "driver.cross_view.status.target_filled_keep_result",
+            QStringLiteral("状态：已填入 %1，点击刷新开始对比。表格里仍是 %2 的结果，刷新后才会更新。"))
+            .arg(targetLabel.trimmed(), m_driverIntegrityResultTarget);
+    setModuleCrossViewStatus(filledStatusText, false);
 }
 
 void DriverDock::prefillModuleCrossViewTargetFromIntegrity()
@@ -397,9 +405,16 @@ void DriverDock::prefillModuleCrossViewTargetFromIntegrity()
     // 带入后在状态栏说明来源，并提示由用户点刷新开始对比。
     m_moduleCrossViewDriverNameEdit->setText(integrityDriverName);
     m_moduleCrossViewModuleBaseEdit->setText(integrityModuleBase);
-    setModuleCrossViewStatus(
-        driverText(
+
+    // 与“填入”按钮相同：表格里已有某个驱动的结果时，状态栏同时写明结果属于谁。
+    // broughtStatusText：带入后写入状态栏的文字。
+    const QString broughtStatusText = m_driverIntegrityResultTarget.isEmpty()
+        ? driverText(
             "driver.cross_view.status.target_from_integrity",
-            QStringLiteral("状态：已带入完整性页填写的目标，点击刷新开始对比。")),
-        false);
+            QStringLiteral("状态：已带入完整性页填写的目标，点击刷新开始对比。"))
+        : driverText(
+            "driver.cross_view.status.target_from_integrity_keep_result",
+            QStringLiteral("状态：已带入完整性页填写的目标，点击刷新开始对比。表格里仍是 %1 的结果，刷新后才会更新。"))
+            .arg(m_driverIntegrityResultTarget);
+    setModuleCrossViewStatus(broughtStatusText, false);
 }
