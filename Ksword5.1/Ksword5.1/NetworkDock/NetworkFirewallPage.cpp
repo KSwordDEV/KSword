@@ -309,8 +309,8 @@ namespace
                 FirewallFileJumpTarget fileTarget;
                 if (fileTargetResolver)
                 {
-                    // targetRow：与“复制当前行”同一行；空白处右键或该行已被筛掉时没有目标。
-                    const int targetRow = tableWidget->currentIndex().row();
+                    // targetRow：只认右键实际命中的行；点在空白处时不回退到之前选中的行，两项禁用。
+                    const int targetRow = clickedIndex.isValid() ? clickedIndex.row() : -1;
                     const bool hasTargetRow = targetRow >= 0
                         && targetRow < tableWidget->model()->rowCount()
                         && !ks::ui::IsTableRowExcludedByFilter(tableWidget, targetRow);
@@ -4517,8 +4517,8 @@ void NetworkFirewallPage::showRuleContextMenu(const QPoint& localPosition)
     // ---- 程序文件跳转：弹菜单前从右键所在行（当前项）冻结“程序”列路径，点击时不再读表格 ----
     // ruleFileTarget：当前行程序文件的冻结跳转目标；规则在菜单打开期间刷新也不影响它。
     FirewallFileJumpTarget ruleFileTarget;
-    // ruleTargetIndex：右键处理后的当前项，与“复制当前行”指向同一行。
-    const QModelIndex ruleTargetIndex = m_ruleTable->currentIndex();
+    // ruleTargetIndex：只认右键实际命中的行；点在空白处时为无效索引，不回退到之前的当前项。
+    const QModelIndex ruleTargetIndex = clickedIndex;
     // ruleSortProxy：规则表的排序代理，用来把视图行号换算成模型行号。
     const auto* ruleSortProxy = dynamic_cast<network_value_detail::SortProxy*>(m_ruleTable->model());
     // ruleTargetEntry：当前行对应的规则值；空白处右键、行已被筛掉或模型不可用时为空。
