@@ -13,6 +13,7 @@
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../theme.h"
+#include "../../../shared/evidence/ArkRiskScore.h"
 
 #include <QEvent>
 #include <QFrame>
@@ -48,26 +49,36 @@ namespace ks::home
         };
 
         // kCategoryTargets：按 HealthCategory 顺序排列的去向表；列表页内选中一行可看到原因与建议。
+        // 五个内核类别统一去 ARK 风险中心，由筛选 id 落到本类别的来源组，显示共享快照里最新的结果
+        // （首页这次采集完整结束、之后没有新的采集时，就是同一批条目）；
+        // 原来的专项页（隐藏进程/线程、钩子、回调、驱动完整性）可从风险中心行右键“转到来源页”到达。
         constexpr CategoryTarget kCategoryTargets[kHealthCategoryCount] = {
             {"process", "list"},
             {"process", "deep_detection"},
             {"startup", "startup.tab.overview"},
             {"driver", "kernel_modules"},
             {"kernel", "misc.vbs"},
-            {"process", "cross_view"},
-            {"kernel", "audit.inline"},
-            {"kernel", "audit.callbacks"},
-            {"driver", "integrity"},
+            {"monitor", "ark-risk"},
+            {"monitor", "ark-risk"},
+            {"monitor", "ark-risk"},
+            {"monitor", "ark-risk"},
             {"monitor", "ark-risk"}
         };
 
-        // 目标页筛选 id：与进程列表/深度检测、启动项、内核模块各页筛选标签登记的 id 一致（不是界面文字）。
+        // 目标页筛选 id：与进程列表/深度检测、启动项、内核模块、风险中心各页筛选标签登记的 id 一致（不是界面文字）。
         const QString kTargetFilterAll = QStringLiteral("all");                            // 全部。
         const QString kTargetFilterAttention = QStringLiteral("attention");                // 需关注（可疑或高危）。
         const QString kTargetFilterUnsigned = QStringLiteral("unsigned");                  // 进程：完全没有签名（提示）。
         const QString kTargetFilterUntrusted = QStringLiteral("untrusted");                // 进程：有签名但不可信（可疑）。
         const QString kTargetFilterInvalidSignature = QStringLiteral("invalid_signature"); // 内核模块：签名无效。
         const QString kTargetFilterUnverifiable = QStringLiteral("unverifiable");          // 内核模块：无法检查。
+
+        // arkRiskGroupFilterId 作用：风险中心来源组的筛选 id（取自共享判定层，与风险中心分组标签登记一致）。
+        // 入参 group：来源组；返回：筛选 id，如 cross_view、hooks。
+        QString arkRiskGroupFilterId(const Ksword::Evidence::ArkRiskSourceGroup group)
+        {
+            return QString::fromLatin1(Ksword::Evidence::ArkRiskSourceGroupFilterId(group));
+        }
 
         // categoryFilterId 作用：按本类别的结果选目标页的筛选标签，让落地标签的计数与行里写的数字一致。
         // 规则：
@@ -79,12 +90,25 @@ namespace ks::home
         //   只有无法检查或残留/注册表异常时改去“隐藏”分类页，见 activateCategory；
         // - 驱动签名：有签名无效的驱动 → invalid_signature；没有但有无法检查的驱动 → unverifiable；都没有 → all。
         //   内核模块页“需关注”还包含证据可疑的模块，这一行不统计它们；
+        // - 五个内核类别：总是落到本类别的来源组（cross_view/hooks/callbacks/driver_integrity/memory）。
+        //   分组标签与这一行按同一规则计数（不含来源状态行）；快照就是首页这一次采集时，
+        //   条数等于“共 N 条记录”，其中可疑与高危条数等于这一行的高风险数；
         // - 其余类别的目标页没有判定筛选，返回空串，只跳转。
         // 入参 category：类别；result：本类别当前结果。返回：筛选 id，空串表示不筛选。
         QString categoryFilterId(const HealthCategory category, const HealthCategoryResult& result)
         {
             switch (category)
             {
+            case HealthCategory::KernelCrossView:
+                return arkRiskGroupFilterId(Ksword::Evidence::ArkRiskSourceGroup::CrossView);
+            case HealthCategory::KernelHooks:
+                return arkRiskGroupFilterId(Ksword::Evidence::ArkRiskSourceGroup::Hooks);
+            case HealthCategory::KernelCallbacks:
+                return arkRiskGroupFilterId(Ksword::Evidence::ArkRiskSourceGroup::Callbacks);
+            case HealthCategory::DriverIntegrity:
+                return arkRiskGroupFilterId(Ksword::Evidence::ArkRiskSourceGroup::DriverIntegrity);
+            case HealthCategory::KernelMemory:
+                return arkRiskGroupFilterId(Ksword::Evidence::ArkRiskSourceGroup::Memory);
             case HealthCategory::ProcessSignature:
                 if (result.attention > 0)
                 {
@@ -314,8 +338,9 @@ namespace ks::home
         connect(m_driverEnableButton, &QPushButton::clicked, this, [this]() { emit driverEnableRequested(); });
         // 提权重启必须走主窗口的协调退出（等已接受的清理与驱动收尾），这里只发信号。
         connect(m_adminRestartButton, &QPushButton::clicked, this, [this]() { emit adminRestartRequested(); });
+        // 风险中心行：打开风险中心并显示全部条目（含来源状态行），不沿用页内上次的筛选。
         connect(m_riskCenterRow, &HomeCheckRow::activated, this, [this]() {
-            emit navigationRequested(QStringLiteral("monitor"), QStringLiteral("ark-risk"), QString());
+            emit navigationRequested(QStringLiteral("monitor"), QStringLiteral("ark-risk"), kTargetFilterAll);
         });
     }
 

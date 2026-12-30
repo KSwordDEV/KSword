@@ -22,6 +22,14 @@ namespace ks::monitor { class MonitorCanonicalExport; }
 // 该头是 Qt-free / Win32-free 的纯值类型头，不会把分析层拖进 Qt 依赖。
 #include "../../../shared/evidence/EvidenceEnvelope.h"
 
+// ARK 风险中心与首页深度体检共用的计分、判定、来源分组与筛选规则（Qt-free / Win32-free），
+// 条目里的判定与来源分组字段直接使用这里的枚举，两处读同一个值。
+#include "../../../shared/evidence/ArkRiskScore.h"
+
+// 风险判定到界面判定等级的映射（arkRiskVerdictLevel）返回 ks::ui::VerdictLevel，首页发现也用它。
+#include "../UI/VerdictPresentation.h"
+
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QByteArray>
 #include <QHash>
@@ -76,6 +84,8 @@ class QValueAxis;
 class CodeEditorWidget;
 namespace ks::ui { class CompleteExportOperation; }
 namespace ks::ui { class InlineProgressStrip; } // 风险中心逐来源进度行，定义见 UI/InlineProgressStrip.h。
+// 风险中心判定筛选标签、原因/建议说明条与页底采集摘要行，定义见 UI 下同名头文件。
+namespace ks::ui { class ResultFilterBar; class VerdictGuidanceStrip; class CollectionSummaryLine; }
 class WinAPIDock;
 class ProcessTraceMonitorWidget;
 class DirectKernelCallMonitorWidget;
@@ -572,6 +582,15 @@ public:
     };
 
 public:
+    // ArkRiskSnapshotOrigin：
+    // - 作用：标明一次风险采集由谁发起，共享快照仓据此判断风险中心是否在等首页那一轮；
+    // - RiskCenterRefresh：风险中心页自己的刷新；HomeDeepCheck：首页深度体检。
+    enum class ArkRiskSnapshotOrigin : int
+    {
+        RiskCenterRefresh = 0,
+        HomeDeepCheck = 1
+    };
+
     // ArkRiskCenterEntry：
     // - 作用：保存 ARK 风险中心的一行聚合结果；
     // - 输入：由 MonitorDock 的只读查询聚合生成；
@@ -614,6 +633,21 @@ public:
         // 成一个布尔，原始 Win32 错误码与原文消息都要留着；message 是未本地化的源
         // 文本，因为它在工作线程生成，那里不允许调用 LanguageManager。
         Ksword::Evidence::CollectionOutcome processIdentityOutcome;
+
+        // ---- 判定与来源分组：追加条目时在采集线程上算好，首页与风险中心读同一个值 ----
+
+        // sourceGroup：本行所属来源分组（隐藏进程/线程、内核钩子、内核回调、驱动完整性、
+        // 可疑内核内存，写入审计等归入 Other），按来源名精确匹配得到。
+        Ksword::Evidence::ArkRiskSourceGroup sourceGroup = Ksword::Evidence::ArkRiskSourceGroup::Other;
+
+        // verdict：按评分、状态行与提示位算出的判定；状态行恒为 Unavailable。
+        Ksword::Evidence::ArkRiskVerdict verdict = Ksword::Evidence::ArkRiskVerdict::Unavailable;
+
+        // statusRow：来源查询失败或驱动不支持时写入的状态行；不计入任何分组计数，只在“全部”里显示。
+        bool statusRow = false;
+
+        // noticeFlags：只产生“提示”的风险位（不加分），例如私有可执行内存、PID 字段不一致。
+        std::uint32_t noticeFlags = 0U;
     };
 
     // ArkRiskSourceStatus：
@@ -628,17 +662,26 @@ public:
         bool deviceMissing = false;  // deviceMissing：驱动设备打不开（通常是驱动未加载）。
         bool partial = false;        // partial：查询成功但覆盖不完整（状态非 OK、返回数少于总数或缺少采集能力）。
         unsigned long win32Error = 0;// win32Error：失败时的原始 Win32 错误码。
+        // sourceGroup：本来源所属分组，追加状态时按来源名算出。
+        Ksword::Evidence::ArkRiskSourceGroup sourceGroup = Ksword::Evidence::ArkRiskSourceGroup::Other;
+        // retained：本来源的结果沿用自上一份快照（本次采集被取消、没查到这一组）。
+        bool retained = false;
+        // sampledAtUtc：本来源结果的采集时间（UTC）；沿用的来源保留原来的时间。
+        QDateTime sampledAtUtc;
     };
 
     // ArkRiskCollection：
     // - 作用：风险中心九路只读来源的一次完整采集结果；
     // - entries 已按 riskScore 降序排列并固定了导航身份，含失败来源的状态行。
+    // - statusLines 与 sources 按同一顺序一一对应（每记录一路来源各追加一项）。
     struct ArkRiskCollection
     {
         std::vector<ArkRiskCenterEntry> entries;  // entries：风险条目。
         QStringList statusLines;                  // statusLines：每个来源一行的状态原文。
         std::vector<ArkRiskSourceStatus> sources; // sources：每个来源的结构化状态。
         bool canceled = false;                    // canceled：采集途中被取消，结果不完整。
+        std::uint64_t collectionTicket = 0;       // collectionTicket：快照仓分配的进程内唯一采集票据，写进证据编号。
+        std::uint64_t publishSequence = 0;        // publishSequence：本次结果发布到快照仓后的发布序号（完成顺序）。
     };
 
     // ArkRiskCollectionProgress：
@@ -651,24 +694,47 @@ public:
         int totalSources = 0;                       // totalSources：本次采集的来源总数。
         QString sourceName;                         // sourceName：刚记录完的来源名（原文，不是界面文字）。
         const ArkRiskCollection* partial = nullptr; // partial：截至目前的采集结果，只在回调期间有效。
+        // sourceGroup：刚记录完的来源所属分组。
+        Ksword::Evidence::ArkRiskSourceGroup sourceGroup = Ksword::Evidence::ArkRiskSourceGroup::Other;
     };
 
     // ArkRiskProgressCallback：采集进度回调，在调用 collectArkRiskEntries 的后台线程上同步调用。
     using ArkRiskProgressCallback = std::function<void(const ArkRiskCollectionProgress&)>;
 
     // collectArkRiskEntries 作用：
-    // - 执行风险中心九路只读来源查询、打分、排序并固定导航身份；
+    // - 执行风险中心九路只读来源查询、打分、排序并固定导航身份，再把结果发布到进程级共享快照仓；
     // - 调用方式：只能在后台线程调用（会串行发起多次 IOCTL）；风险中心页与首页深度体检共用；
     // - 入参 sessionBootId：界面线程预先取得的会话标识（arkRiskCollectionSessionBootId）；
-    // - 入参 ticket：本次采集代次，写入证据编号；
-    // - 入参 canceled：可为空；返回 true 时在来源之间提前结束；
+    // - 入参 origin：发起方；快照仓据此让风险中心在首页采集期间等待而不是重复扫描；
+    // - 入参 canceled：可为空；返回 true 时在第一路来源之前或来源之间提前结束；
     // - 入参 progress：可为空；每记录完一路来源回调一次，不改变查询顺序与结果；
-    // - 返回：完整采集结果。
+    // - 处理：取消的结果同样发布，快照仓按来源分组沿用上一份快照里没查到的分组；
+    // - 返回：本次采集的原始结果（不含沿用的分组），collectionTicket 与 publishSequence 已填好。
     static ArkRiskCollection collectArkRiskEntries(
         const QString& sessionBootId,
-        std::uint64_t ticket,
+        ArkRiskSnapshotOrigin origin,
         const std::function<bool()>& canceled,
         const ArkRiskProgressCallback& progress = ArkRiskProgressCallback());
+
+    // publishArkRiskDriverUnavailable 作用：
+    // - 发布一份“驱动不可用”的空快照（不与上一份合并），风险中心随即显示同样的“需要驱动”状态；
+    // - 调用方式：任意线程；首页静默探测驱动失败、不发起采集时调用；
+    // - 入参 origin：发起方。
+    static void publishArkRiskDriverUnavailable(ArkRiskSnapshotOrigin origin);
+
+    // arkRiskVerdictLevel 作用：
+    // - 把风险判定映射成界面判定等级：高危→Danger、可疑→Suspicious、提示→Notice、
+    //   低风险→Trusted、无法检查→Unverifiable；
+    // - 调用方式：纯函数，可在工作线程调用；首页用它填写发现的等级。
+    static ks::ui::VerdictLevel arkRiskVerdictLevel(Ksword::Evidence::ArkRiskVerdict verdict);
+
+    // applyNavigationFilter 作用：
+    // - 首页或其它页面带筛选跳转到风险中心时调用（PageNavigationCatalog 自动检测）；
+    // - 入参 pageId：只接受 "ark-risk"；入参 filterId：all / attention / cross_view / hooks /
+    //   callbacks / driver_integrity / memory；
+    // - 处理：先接手共享快照（不会在已有快照或采集进行中时再扫描一次），清空搜索词，再切换筛选；
+    // - 返回：识别并应用了筛选为 true，其它页 id 或未知筛选 id 为 false。
+    bool applyNavigationFilter(const QString& pageId, const QString& filterId);
 
     // arkRiskCollectionSessionBootId 作用：返回本次运行的会话标识，须在界面线程首次调用。
     static QString arkRiskCollectionSessionBootId();
@@ -732,6 +798,96 @@ private:
     void startArkRiskCenterExport(bool asCsv);
     void updateArkRiskExportActions();
     void exportArkRiskCenterAsCsv() const;
+
+    // ========================= ARK 风险共享快照仓 =========================
+    // 实现见 MonitorDock.ArkRiskSnapshot.cpp。首页深度体检与风险中心的每次采集都发布到这里，
+    // 风险中心按发布序号接手最新一份，首页一行点进来看到的就是首页那一轮结果，不再扫描第二次。
+
+    // ArkRiskSnapshot：一份已发布、不可变的风险快照。
+    struct ArkRiskSnapshot
+    {
+        ArkRiskCollection collection;      // collection：发布后的采集结果（取消时已合并沿用的分组）。
+        std::uint64_t publishSequence = 0; // publishSequence：发布序号，按完成顺序递增。
+        std::uint64_t collectionTicket = 0;// collectionTicket：产生本快照的采集票据；驱动不可用快照为 0。
+        ArkRiskSnapshotOrigin origin = ArkRiskSnapshotOrigin::RiskCenterRefresh; // origin：发起方。
+        QDateTime sampledAtUtc;            // sampledAtUtc：发布时刻（UTC），摘要行显示它。
+        bool driverUnavailable = false;    // driverUnavailable：首页探测到驱动不可用时发布的空快照。
+    };
+
+    // ArkRiskStoreState：界面线程读取快照仓时拿到的一份状态副本。
+    struct ArkRiskStoreState
+    {
+        std::shared_ptr<const ArkRiskSnapshot> latest; // latest：最新快照；尚未发布过为空。
+        int inProgressCount = 0;                       // inProgressCount：进行中的采集数。
+        bool homeInProgress = false;                   // homeInProgress：是否有首页深度体检的采集在进行。
+    };
+
+    // ArkRiskSnapshotStore：故意泄漏的进程级快照仓，定义只在 MonitorDock.ArkRiskSnapshot.cpp。
+    struct ArkRiskSnapshotStore;
+
+    // arkRiskSnapshotStore 作用：返回快照仓单例（首次调用时创建，进程结束也不析构）。
+    static ArkRiskSnapshotStore& arkRiskSnapshotStore();
+
+    // beginArkRiskCollection 作用：为一次采集分配进程内唯一票据并登记为进行中，随后通知监听者。
+    // 入参 origin：发起方；返回：票据（从 1 开始）。
+    static std::uint64_t beginArkRiskCollection(ArkRiskSnapshotOrigin origin);
+
+    // publishArkRiskCollection 作用：把一次采集发布为最新快照；取消的采集按分组沿用上一份结果。
+    // 入参 collection：本次原始结果（collectionTicket 必须是 begin 分配的票据）；
+    // 入参 origin：发起方；入参 sampledAtUtc：本次采集完成时刻；返回：发布序号。
+    static std::uint64_t publishArkRiskCollection(
+        const ArkRiskCollection& collection,
+        ArkRiskSnapshotOrigin origin,
+        const QDateTime& sampledAtUtc);
+
+    // abandonArkRiskCollection 作用：发布前出错时撤销进行中登记并通知监听者；不会抛出异常。
+    static void abandonArkRiskCollection(std::uint64_t ticket);
+
+    // arkRiskStoreState 作用：在锁内复制一份最新快照指针与进行中状态。
+    static ArkRiskStoreState arkRiskStoreState();
+
+    // addArkRiskSnapshotListener / removeArkRiskSnapshotListener 作用：
+    // - 登记 / 注销快照变化监听者；监听者在发布线程上、两把锁都释放后调用，只允许投递；
+    // - 返回 / 入参：监听者编号（从 1 开始）。
+    static std::uint64_t addArkRiskSnapshotListener(std::function<void()> listener);
+    static void removeArkRiskSnapshotListener(std::uint64_t listenerId);
+
+    // ========================= ARK 风险判定界面 =========================
+    // 实现见 MonitorDock.ArkRiskVerdict.cpp（筛选标签、摘要、说明条、表头列菜单、进入页面与接手快照）。
+
+    // initializeArkRiskVerdictUi 作用：创建判定筛选标签（放进工具栏第二行）、说明条与采集摘要行，
+    // 并安装表头列菜单；入参 filterRow：工具栏第二行；pageLayout：风险中心页根布局（放在结果区下方）。
+    void initializeArkRiskVerdictUi(QHBoxLayout* filterRow, QVBoxLayout* pageLayout);
+
+    // installArkRiskHeaderMenu 作用：表头右键菜单逐列勾选显示/隐藏（判定列始终显示）。
+    void installArkRiskHeaderMenu();
+
+    // enterArkRiskCenterPage 作用：进入风险中心页时接手最新快照、更新等待状态；
+    // 只有完全没有数据、没有采集在进行时才自动刷新一次。
+    void enterArkRiskCenterPage();
+
+    // adoptLatestArkRiskSnapshotIfNewer 作用：快照仓里有发布序号更大的快照时换上并重建表格；
+    // 返回：确实换上了新快照为 true。
+    bool adoptLatestArkRiskSnapshotIfNewer();
+
+    // updateArkRiskWaitingState 作用：首页深度体检在采集且本页没有自己刷新时，标记为“等首页结果”。
+    void updateArkRiskWaitingState();
+
+    // onArkRiskSnapshotPublished 作用：快照仓通知（采集开始、发布、撤销）投递到界面线程后的处理。
+    void onArkRiskSnapshotPublished();
+
+    // cancelArkRiskRefresh 作用：进度行取消按钮的回调，让本页的采集在下一路来源前停下。
+    void cancelArkRiskRefresh();
+
+    // refreshArkRiskSummary 作用：按刷新状态、等待状态与已接手快照重写页底采集摘要行。
+    void refreshArkRiskSummary();
+
+    // refreshArkRiskGuidance 作用：当前行被标出（提示 / 可疑 / 高危）时显示原因与建议，否则隐藏说明条。
+    void refreshArkRiskGuidance() const;
+
+    // currentArkRiskEntry 作用：返回结果表当前行对应的风险条目（指向已发布快照）；没有当前行返回空。
+    // 实现见 MonitorDock.ArkRiskCenter.cpp（模型类型只在那里可见）。
+    const ArkRiskCenterEntry* currentArkRiskEntry() const;
     void refreshPerformanceCharts();
     bool sampleCpuUsage(double* cpuUsageOut);
     bool sampleDiskRate(double* readBytesPerSecOut, double* writeBytesPerSecOut);
@@ -976,8 +1132,9 @@ private:
     QPushButton* m_arkRiskExportJsonButton = nullptr; // 风险中心 JSON 导出按钮。
     QPushButton* m_arkRiskExportCsvButton = nullptr; // 风险中心 CSV 导出按钮。
     QLineEdit* m_arkRiskFilterEdit = nullptr; // 风险中心全字段过滤框。
-    QCheckBox* m_arkRiskHighOnlyCheck = nullptr; // 仅显示高风险记录。
-    QLabel* m_arkRiskStatusLabel = nullptr; // 风险中心状态标签。
+    ks::ui::ResultFilterBar* m_arkRiskVerdictFilterBar = nullptr; // 风险中心判定筛选标签（默认“需关注”）。
+    ks::ui::VerdictGuidanceStrip* m_arkRiskGuidanceStrip = nullptr; // 被标出行的原因/建议说明条。
+    ks::ui::CollectionSummaryLine* m_arkRiskSummaryLine = nullptr; // 页底采集摘要行（本页唯一的状态文字）。
     ks::ui::InlineProgressStrip* m_arkRiskProgressStrip = nullptr; // 风险中心刷新时的逐来源进度行。
     QTableView* m_arkRiskTable = nullptr; // 风险中心结果表。
     ks::ui::StructuredFieldView* m_arkRiskDetailEdit = nullptr; // 风险中心详情文本，使用统一只读代码编辑器。
@@ -1211,4 +1368,20 @@ private:
     bool m_arkRiskProjectionRunning = false;
     bool m_arkRiskProjectionScheduled = false;
     bool m_arkRiskProjectionDue = false; // 风险中心缓存。
+    // m_arkRiskCancelFlag：本页当前这次刷新的取消标记，每次刷新新建一份；析构时也置位。
+    std::shared_ptr<std::atomic_bool> m_arkRiskCancelFlag;
+    // m_arkRiskAdoptedSnapshot：本页已接手的共享快照，摘要行读它的来源状态与采集时间。
+    std::shared_ptr<const ArkRiskSnapshot> m_arkRiskAdoptedSnapshot;
+    // m_arkRiskAdoptedSequence：已接手快照的发布序号；0 表示还没有任何数据。
+    std::uint64_t m_arkRiskAdoptedSequence = 0;
+    // m_arkRiskWaitingForCollection：首页深度体检正在采集、本页在等它的结果。
+    bool m_arkRiskWaitingForCollection = false;
+    // m_arkRiskSnapshotListenerId：在快照仓登记的监听者编号；0 表示未登记。
+    std::uint64_t m_arkRiskSnapshotListenerId = 0;
+    // m_arkRiskVisibleRowCount：最近一次投影后表格显示的行数（受筛选与搜索影响）。
+    int m_arkRiskVisibleRowCount = 0;
+    // m_arkRiskFilterCounts：最近一次投影算出的 7 个筛选 id 的计数（不受搜索影响）。
+    QHash<QString, int> m_arkRiskFilterCounts;
+    // m_arkRiskTally：最近一次投影算出的非状态行判定计数（高危/可疑/提示/低风险）。
+    Ksword::Evidence::ArkRiskTally m_arkRiskTally;
 };

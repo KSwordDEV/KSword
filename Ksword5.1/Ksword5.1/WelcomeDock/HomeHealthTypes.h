@@ -110,12 +110,15 @@ namespace ks::home
         // attention/notice：由 detail::CountFindingLevel 按 ks::ui::IsAttentionVerdict 累加，与各列表页“需关注”同一规则；
         // 判定等级为“提示”的对象一律计入 notice，各类别不再单独挑选。
         int attention = 0;    // 需要关注的数量（只含可疑与高危，计入首页结论）。
-        int notice = 0;       // 提示数量（无签名进程与启动项、计划任务残留、注册表异常、系统防护降级项），单独显示，不计入需要关注。
+        // notice：提示数量（无签名进程与启动项、计划任务残留、注册表异常、系统防护降级项、
+        //        内核风险中心判定为“提示”的条目），单独显示，不计入需要关注。
+        int notice = 0;
         int unverifiable = 0; // 无法检查的数量（权限受限、路径缺失）。
         // counters：类别专用计数，含义见各类别注释。
         // 启动项：[0] 隐藏、[1] 映像劫持、[2] 签名不可信、[3] 计划任务残留、[4] 疑似隐藏、[5] 无权读取的计划任务、
         //        [6] 计划任务注册表异常、[7] 无签名（下标见 StartupCounterSlot）；
-        // 快速隐藏进程：[0] 参与比对的视图数、[1] 没有完整读取的视图数（下标见 HiddenProcessCounterSlot）。
+        // 快速隐藏进程：[0] 参与比对的视图数、[1] 没有完整读取的视图数（下标见 HiddenProcessCounterSlot）；
+        // 五个内核类别：[0] 风险中心判定为“低风险”的条目数（不含提示、可疑、高危与来源状态行）。
         std::array<int, 8> counters{};
         // flags：类别专用状态位（如系统防护：测试签名、调试模式、内核调试器、安全启动关闭；
         //        快速隐藏进程见 HiddenProcessFastFlag；驱动签名见 DriverSignatureFlag）。

@@ -9,6 +9,8 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/InlineProgressStrip.h"
+#include "../UI/ResultFilterBar.h"
+#include "../UI/VerdictPresentation.h"
 #include "../Internationalization/LanguageManager.h"
 
 #include "../ArkDriverClient/ArkDriverClient.h"
@@ -36,8 +38,10 @@
 #include <QTimer>
 #include <QAction>
 #include <QApplication>
+#include <QBrush>
 #include <QByteArray>
 #include <QCheckBox>
+#include <QColor>
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -73,6 +77,9 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -84,6 +91,92 @@
 
 // evidence：分析层判据的短别名。生产侧只往里传值、只读它的枚举结论。
 namespace evidence = Ksword::Evidence;
+
+// ============================================================
+// 协议镜像核对：shared/evidence/ArkRiskScore.h 为保持 Qt-free / Win32-free 不 include
+// shared/driver，而是在 ArkRiskBits 里镜像计分要用的 KSWORD_ARK_* 值。
+// 这里逐个对照协议宏；驱动协议一改，本文件就编译失败，两边不会悄悄分叉。
+// ============================================================
+
+// 内存证据风险位。
+static_assert(evidence::ArkRiskBits::kMemoryRwx == KSWORD_ARK_MEMORY_EVIDENCE_RISK_RWX, "ArkRiskBits memory RWX drift");
+static_assert(evidence::ArkRiskBits::kMemoryNonModuleExecutable == KSWORD_ARK_MEMORY_EVIDENCE_RISK_NONMODULE_EXECUTABLE, "ArkRiskBits memory non-module drift");
+static_assert(evidence::ArkRiskBits::kMemoryModuleNonTextExecutable == KSWORD_ARK_MEMORY_EVIDENCE_RISK_MODULE_NON_TEXT_EXECUTABLE, "ArkRiskBits memory non-text drift");
+static_assert(evidence::ArkRiskBits::kMemoryExecutablePool == KSWORD_ARK_MEMORY_EVIDENCE_RISK_EXECUTABLE_POOL, "ArkRiskBits memory pool drift");
+static_assert(evidence::ArkRiskBits::kMemoryLargeExecutable == KSWORD_ARK_MEMORY_EVIDENCE_RISK_LARGE_EXECUTABLE, "ArkRiskBits memory large drift");
+static_assert(evidence::ArkRiskBits::kMemoryOwnerMissing == KSWORD_ARK_MEMORY_EVIDENCE_RISK_OWNER_MISSING, "ArkRiskBits memory owner drift");
+static_assert(evidence::ArkRiskBits::kMemoryRxPrivate == KSWORD_ARK_MEMORY_EVIDENCE_RISK_RX_PRIVATE, "ArkRiskBits memory RX private drift");
+static_assert(evidence::ArkRiskBits::kMemoryImageLikeMemory == KSWORD_ARK_MEMORY_EVIDENCE_RISK_IMAGE_LIKE_MEMORY, "ArkRiskBits memory image-like drift");
+
+// 交叉视图异常位。
+static_assert(evidence::ArkRiskBits::kCrossViewCidOnly == KSWORD_ARK_CROSSVIEW_ANOMALY_CID_ONLY, "ArkRiskBits cross-view CID-only drift");
+static_assert(evidence::ArkRiskBits::kCrossViewActiveOnly == KSWORD_ARK_CROSSVIEW_ANOMALY_ACTIVE_ONLY, "ArkRiskBits cross-view active-only drift");
+static_assert(evidence::ArkRiskBits::kCrossViewMissingFromActiveList == KSWORD_ARK_CROSSVIEW_ANOMALY_MISSING_FROM_ACTIVE_LIST, "ArkRiskBits cross-view active-list drift");
+static_assert(evidence::ArkRiskBits::kCrossViewMissingFromCidTable == KSWORD_ARK_CROSSVIEW_ANOMALY_MISSING_FROM_CID_TABLE, "ArkRiskBits cross-view CID-table drift");
+static_assert(evidence::ArkRiskBits::kCrossViewThreadOrphan == KSWORD_ARK_CROSSVIEW_ANOMALY_THREAD_ORPHAN, "ArkRiskBits cross-view orphan drift");
+static_assert(evidence::ArkRiskBits::kCrossViewThreadNotInProcessList == KSWORD_ARK_CROSSVIEW_ANOMALY_THREAD_NOT_IN_PROCESS_LIST, "ArkRiskBits cross-view thread-list drift");
+static_assert(evidence::ArkRiskBits::kCrossViewStartAddressOutsideModule == KSWORD_ARK_CROSSVIEW_ANOMALY_START_ADDRESS_OUTSIDE_MODULE, "ArkRiskBits cross-view start-address drift");
+static_assert(evidence::ArkRiskBits::kCrossViewDanglingObject == KSWORD_ARK_CROSSVIEW_ANOMALY_DANGLING_OBJECT, "ArkRiskBits cross-view dangling drift");
+static_assert(evidence::ArkRiskBits::kCrossViewPidFieldMismatch == KSWORD_ARK_CROSSVIEW_ANOMALY_PID_FIELD_MISMATCH, "ArkRiskBits cross-view PID mismatch drift");
+
+// 驱动 / CPU 完整性风险位。
+static_assert(evidence::ArkRiskBits::kDriverOwnerMismatch == KSWORD_ARK_DRIVER_INTEGRITY_RISK_OWNER_MISMATCH, "ArkRiskBits driver owner drift");
+static_assert(evidence::ArkRiskBits::kDriverOutsideDriverImage == KSWORD_ARK_DRIVER_INTEGRITY_RISK_OUTSIDE_DRIVER_IMAGE, "ArkRiskBits driver outside-image drift");
+static_assert(evidence::ArkRiskBits::kDriverSectionMismatch == KSWORD_ARK_DRIVER_INTEGRITY_RISK_SECTION_MISMATCH, "ArkRiskBits driver section drift");
+static_assert(evidence::ArkRiskBits::kDriverCrossDriverAttach == KSWORD_ARK_DRIVER_INTEGRITY_RISK_CROSS_DRIVER_ATTACH, "ArkRiskBits driver attach drift");
+static_assert(evidence::ArkRiskBits::kDriverIdtNonCoreOwner == KSWORD_ARK_DRIVER_INTEGRITY_RISK_IDT_NON_CORE_OWNER, "ArkRiskBits driver IDT owner drift");
+static_assert(evidence::ArkRiskBits::kDriverCpuWpDisabled == KSWORD_ARK_DRIVER_INTEGRITY_RISK_CPU_WP_DISABLED, "ArkRiskBits driver WP drift");
+static_assert(evidence::ArkRiskBits::kDriverCpuNxeDisabled == KSWORD_ARK_DRIVER_INTEGRITY_RISK_CPU_NXE_DISABLED, "ArkRiskBits driver NXE drift");
+static_assert(evidence::ArkRiskBits::kDriverCpuSmepDisabled == KSWORD_ARK_DRIVER_INTEGRITY_RISK_CPU_SMEP_DISABLED, "ArkRiskBits driver SMEP drift");
+static_assert(evidence::ArkRiskBits::kDriverCpuSmapDisabled == KSWORD_ARK_DRIVER_INTEGRITY_RISK_CPU_SMAP_DISABLED, "ArkRiskBits driver SMAP drift");
+static_assert(evidence::ArkRiskBits::kDriverDescriptorInvalid == KSWORD_ARK_DRIVER_INTEGRITY_RISK_DESCRIPTOR_INVALID, "ArkRiskBits driver descriptor drift");
+static_assert(evidence::ArkRiskBits::kDriverIdtBaselineChanged == KSWORD_ARK_DRIVER_INTEGRITY_RISK_IDT_BASELINE_CHANGED, "ArkRiskBits driver IDT baseline drift");
+static_assert(evidence::ArkRiskBits::kDriverIdtTableDiverged == KSWORD_ARK_DRIVER_INTEGRITY_RISK_IDT_TABLE_DIVERGED, "ArkRiskBits driver IDT diverged drift");
+static_assert(evidence::ArkRiskBits::kDriverIdtTableRelocated == KSWORD_ARK_DRIVER_INTEGRITY_RISK_IDT_TABLE_RELOCATED, "ArkRiskBits driver IDT relocated drift");
+static_assert(evidence::ArkRiskBits::kDriverTargetNonExec == KSWORD_ARK_DRIVER_INTEGRITY_RISK_TARGET_NON_EXEC, "ArkRiskBits driver non-exec drift");
+static_assert(evidence::ArkRiskBits::kDriverHiddenHook == KSWORD_ARK_DRIVER_INTEGRITY_RISK_HIDDEN_HOOK, "ArkRiskBits driver hidden-hook drift");
+static_assert(evidence::ArkRiskBits::kDriverObjTypeProcNonCore == KSWORD_ARK_DRIVER_INTEGRITY_RISK_OBJTYPE_PROC_NON_CORE, "ArkRiskBits driver object-type drift");
+static_assert(evidence::ArkRiskBits::kDriverProcDetour == KSWORD_ARK_DRIVER_INTEGRITY_RISK_PROC_DETOUR, "ArkRiskBits driver detour drift");
+static_assert(evidence::ArkRiskBits::kDriverLayoutUnverified == KSWORD_ARK_DRIVER_INTEGRITY_RISK_LAYOUT_UNVERIFIED, "ArkRiskBits driver layout drift");
+
+// 内核钩子状态。
+static_assert(evidence::ArkRiskBits::kHookStatusSuspicious == KSWORD_ARK_KERNEL_HOOK_STATUS_SUSPICIOUS, "ArkRiskBits hook suspicious drift");
+static_assert(evidence::ArkRiskBits::kHookStatusInternalBranch == KSWORD_ARK_KERNEL_HOOK_STATUS_INTERNAL_BRANCH, "ArkRiskBits hook internal-branch drift");
+static_assert(evidence::ArkRiskBits::kHookStatusReadFailed == KSWORD_ARK_KERNEL_HOOK_STATUS_READ_FAILED, "ArkRiskBits hook read-failed drift");
+static_assert(evidence::ArkRiskBits::kHookStatusParseFailed == KSWORD_ARK_KERNEL_HOOK_STATUS_PARSE_FAILED, "ArkRiskBits hook parse-failed drift");
+static_assert(evidence::ArkRiskBits::kHookStatusForceRequired == KSWORD_ARK_KERNEL_HOOK_STATUS_FORCE_REQUIRED, "ArkRiskBits hook force-required drift");
+
+// 回调枚举状态、来源、字段与可信位。
+static_assert(evidence::ArkRiskBits::kCallbackStatusQueryFailed == KSWORD_ARK_CALLBACK_ENUM_STATUS_QUERY_FAILED, "ArkRiskBits callback query-failed drift");
+static_assert(evidence::ArkRiskBits::kCallbackSourcePrivateUnsupported == KSWORD_ARK_CALLBACK_ENUM_SOURCE_PRIVATE_UNSUPPORTED, "ArkRiskBits callback private-unsupported drift");
+static_assert(evidence::ArkRiskBits::kCallbackSourcePrivatePatternScan == KSWORD_ARK_CALLBACK_ENUM_SOURCE_PRIVATE_PATTERN_SCAN, "ArkRiskBits callback pattern-scan drift");
+static_assert(evidence::ArkRiskBits::kCallbackSourcePrivateNotifyArray == KSWORD_ARK_CALLBACK_ENUM_SOURCE_PRIVATE_NOTIFY_ARRAY, "ArkRiskBits callback notify-array drift");
+static_assert(evidence::ArkRiskBits::kCallbackSourcePrivateRegistryList == KSWORD_ARK_CALLBACK_ENUM_SOURCE_PRIVATE_REGISTRY_LIST, "ArkRiskBits callback registry-list drift");
+static_assert(evidence::ArkRiskBits::kCallbackSourcePrivateObjectTypeList == KSWORD_ARK_CALLBACK_ENUM_SOURCE_PRIVATE_OBJECT_TYPE_LIST, "ArkRiskBits callback object-type drift");
+static_assert(evidence::ArkRiskBits::kCallbackFieldModule == KSWORD_ARK_CALLBACK_ENUM_FIELD_MODULE, "ArkRiskBits callback field-module drift");
+static_assert(evidence::ArkRiskBits::kCallbackTrustPdbProfile == KSWORD_ARK_CALLBACK_TRUST_PDB_PROFILE, "ArkRiskBits callback PDB trust drift");
+static_assert(evidence::ArkRiskBits::kCallbackTrustPublicApi == KSWORD_ARK_CALLBACK_TRUST_PUBLIC_API, "ArkRiskBits callback public-API trust drift");
+static_assert(evidence::ArkRiskBits::kCallbackTrustRevalidated == KSWORD_ARK_CALLBACK_TRUST_REVALIDATED, "ArkRiskBits callback revalidated trust drift");
+
+// 写入审计操作、状态与标志。
+static_assert(evidence::ArkRiskBits::kMutationOperationCommit == KSWORD_ARK_MUTATION_OPERATION_COMMIT, "ArkRiskBits mutation commit drift");
+static_assert(evidence::ArkRiskBits::kMutationOperationRollback == KSWORD_ARK_MUTATION_OPERATION_ROLLBACK, "ArkRiskBits mutation rollback drift");
+static_assert(evidence::ArkRiskBits::kMutationStatusCommitted == KSWORD_ARK_MUTATION_STATUS_COMMITTED, "ArkRiskBits mutation committed drift");
+static_assert(evidence::ArkRiskBits::kMutationStatusRejectedBeforeMismatch == KSWORD_ARK_MUTATION_STATUS_REJECTED_BEFORE_MISMATCH, "ArkRiskBits mutation before-mismatch drift");
+static_assert(evidence::ArkRiskBits::kMutationStatusRejectedTargetChanged == KSWORD_ARK_MUTATION_STATUS_REJECTED_TARGET_CHANGED, "ArkRiskBits mutation target-changed drift");
+static_assert(evidence::ArkRiskBits::kMutationStatusWriteFailed == KSWORD_ARK_MUTATION_STATUS_WRITE_FAILED, "ArkRiskBits mutation write-failed drift");
+static_assert(evidence::ArkRiskBits::kMutationFlagDryRun == KSWORD_ARK_MUTATION_FLAG_DRY_RUN, "ArkRiskBits mutation dry-run drift");
+
+// 来源名镜像：条目 sourceName 用 QStringLiteral 写死，与共享分组表逐字相同才能分到正确的组。
+static_assert(evidence::kArkSourceMemoryEvidence == "Memory Evidence", "ArkRisk source name drift");
+static_assert(evidence::kArkSourceProcessCrossView == "Process Cross-View", "ArkRisk source name drift");
+static_assert(evidence::kArkSourceThreadCrossView == "Thread Cross-View", "ArkRisk source name drift");
+static_assert(evidence::kArkSourceDriverIntegrity == "Driver Integrity", "ArkRisk source name drift");
+static_assert(evidence::kArkSourceCpuIntegrity == "CPU Integrity", "ArkRisk source name drift");
+static_assert(evidence::kArkSourceInlineHook == "Inline Hook", "ArkRisk source name drift");
+static_assert(evidence::kArkSourceIatEatHook == "IAT/EAT Hook", "ArkRisk source name drift");
+static_assert(evidence::kArkSourceCallback == "Callback", "ArkRisk source name drift");
+static_assert(evidence::kArkSourceMutationAudit == "Mutation Audit", "ArkRisk source name drift");
 
 namespace
 {
@@ -106,7 +199,8 @@ namespace
         return node;
     }
 
-    enum class RiskColumn : int { Score = 0, Source, Category, Title, Detail, Count };
+    // RiskColumn：风险表逻辑列。判定列在最前且始终显示，表头右键菜单只控制其后各列。
+    enum class RiskColumn : int { Verdict = 0, Score, Source, Category, Title, Detail, Count };
 
     constexpr int kRiskEntryIndexRole = Qt::UserRole + 1;
     constexpr int kRiskProcessIdRole = Qt::UserRole + 2;
@@ -173,16 +267,60 @@ namespace
         return rawText;
     }
 
-    double clampScore(const double score)
-    {
-        // Input: arbitrary risk score. Processing: clamp to the risk-center range. Return: 0..100 score.
-        return std::max(0.0, std::min(100.0, score));
-    }
-
     QString scoreText(const double score)
     {
-        // Input: normalized risk score. Processing: keep one decimal place. Return: sortable display text.
-        return QString::number(clampScore(score), 'f', 1);
+        // 输入：风险分数。处理：先按共享规则截断到 0..100，再保留一位小数。返回：可排序的显示文字。
+        return QString::number(evidence::ClampArkRiskScore(score), 'f', 1);
+    }
+
+    // arkRiskSourceGroupOf：
+    // - 作用：按来源名（固定英文原文）查共享来源分组；
+    // - 调用方式：追加条目与来源状态时调用，可在工作线程运行；
+    // - 入参 source：条目或状态的 sourceName；
+    // - 返回：所属分组，未知来源归入 Other。
+    evidence::ArkRiskSourceGroup arkRiskSourceGroupOf(const QString& source)
+    {
+        // sourceUtf8：来源名的 UTF-8 字节，生命周期覆盖下面的 string_view。
+        const QByteArray sourceUtf8 = source.toUtf8();
+        return evidence::ArkRiskSourceGroupForSource(
+            std::string_view(sourceUtf8.constData(), static_cast<std::size_t>(sourceUtf8.size())));
+    }
+
+    // arkRiskSourceGroupPayloadId：
+    // - 作用：写入导出 JSON 的来源分组 id；有筛选 id 的分组用筛选 id，其余写 other；
+    // - 入参 group：来源分组；返回：稳定的英文 id。
+    QString arkRiskSourceGroupPayloadId(const evidence::ArkRiskSourceGroup group)
+    {
+        // filterId：共享层给出的筛选 id；Other 返回空串。
+        const char* filterId = evidence::ArkRiskSourceGroupFilterId(group);
+        if (filterId == nullptr || *filterId == '\0')
+        {
+            return QStringLiteral("other");
+        }
+        return QString::fromLatin1(filterId);
+    }
+
+    // arkRiskVerdictSourceText：
+    // - 作用：判定列与详情区使用的中文源串（未翻译），搜索字段也收录它；
+    // - 调用方式：纯函数，可在工作线程调用；界面显示前再经 ks::i18n::sourceText 翻译；
+    // - 入参 verdict：风险判定；返回：判定短文字源串。
+    QString arkRiskVerdictSourceText(const evidence::ArkRiskVerdict verdict)
+    {
+        switch (verdict)
+        {
+        case evidence::ArkRiskVerdict::Danger:
+            return QStringLiteral("高危");
+        case evidence::ArkRiskVerdict::Suspicious:
+            return QStringLiteral("可疑");
+        case evidence::ArkRiskVerdict::Notice:
+            return QStringLiteral("提示");
+        case evidence::ArkRiskVerdict::LowRisk:
+            return QStringLiteral("低风险");
+        case evidence::ArkRiskVerdict::Unavailable:
+            break;
+        }
+        // 状态行与超出范围的值都显示“无法检查”。
+        return QStringLiteral("无法检查");
     }
 
     QString ioSummary(const ksword::ark::IoResult& io)
@@ -315,10 +453,11 @@ namespace
             copyRowAction->setEnabled(table->currentIndex().row() >= 0);
 
             quint32 processId = 0U;
-            const QModelIndex scoreItem = table->model()->index(table->currentIndex().row(), riskColumnIndex(RiskColumn::Score));
+            // verdictItem：判定列单元格，行号、PID 与证据 id 角色都挂在这一列上。
+            const QModelIndex verdictItem = table->model()->index(table->currentIndex().row(), riskColumnIndex(RiskColumn::Verdict));
             bool processIdOk = false;
-            const qulonglong storedProcessId = scoreItem.isValid()
-                ? scoreItem.data(kRiskProcessIdRole).toULongLong(&processIdOk)
+            const qulonglong storedProcessId = verdictItem.isValid()
+                ? verdictItem.data(kRiskProcessIdRole).toULongLong(&processIdOk)
                 : 0ULL;
             if (processIdOk && storedProcessId > 0ULL &&
                 storedProcessId <= static_cast<qulonglong>(std::numeric_limits<quint32>::max()))
@@ -773,31 +912,48 @@ namespace
         payload.insert(QStringLiteral("category"), category);
         payload.insert(QStringLiteral("title"), title);
         payload.insert(QStringLiteral("detail"), detail);
-        payload.insert(QStringLiteral("riskScore"), clampScore(score));
+        payload.insert(QStringLiteral("riskScore"), evidence::ClampArkRiskScore(score));
         return payload;
     }
 
+    // makeEntry：
+    // - 作用：把一条风险记录的显示字段、证据 payload 与判定合成缓存行；
+    // - 调用方式：各来源追加条目与 addStatusEntry 调用，在采集线程运行；
+    // - 入参 source/category/title/detail：显示字段（中文源串或原始英文）；score：未截断分数；
+    //   payload：结构化证据；noticeFlags：只产生“提示”的风险位；statusRow：是否为来源状态行；
+    // - 返回：已填好来源分组与判定的风险条目；判定只在这里算一次，首页与风险中心读同一个值。
     MonitorDock::ArkRiskCenterEntry makeEntry(
         const QString& source,
         const QString& category,
         const QString& title,
         const QString& detail,
         const double score,
-        QJsonObject payload)
+        QJsonObject payload,
+        const std::uint32_t noticeFlags,
+        const bool statusRow)
     {
-        // Input: display fields and structured payload. Processing: fill cache row. Return: risk-center entry.
         MonitorDock::ArkRiskCenterEntry entry;
         entry.sourceName = source;
         entry.category = category;
         entry.title = title;
         entry.detail = detail;
-        entry.riskScore = clampScore(score);
+        entry.riskScore = evidence::ClampArkRiskScore(score);
         entry.riskScoreText = scoreText(entry.riskScore);
+
+        // 判定与来源分组：提示位不加分，只决定低于 50 分的行显示“提示”还是“低风险”。
+        entry.sourceGroup = arkRiskSourceGroupOf(source);
+        entry.statusRow = statusRow;
+        entry.noticeFlags = noticeFlags;
+        entry.verdict = evidence::ClassifyArkRiskVerdict(entry.riskScore, statusRow, noticeFlags);
+
+        // payload：基础字段之外再写判定英文名与分组 id，导出 JSON 能按判定和分组筛选。
         payload.insert(QStringLiteral("source"), source);
         payload.insert(QStringLiteral("category"), category);
         payload.insert(QStringLiteral("title"), title);
         payload.insert(QStringLiteral("detail"), detail);
         payload.insert(QStringLiteral("riskScore"), entry.riskScore);
+        payload.insert(QStringLiteral("verdict"), QString::fromLatin1(evidence::ArkRiskVerdictName(entry.verdict)));
+        payload.insert(QStringLiteral("sourceGroup"), arkRiskSourceGroupPayloadId(entry.sourceGroup));
         entry.payload = std::move(payload);
         return entry;
     }
@@ -860,17 +1016,52 @@ namespace
         return false;
     }
 
+    // arkRiskColumnText：
+    // - 作用：返回某一逻辑列的显示源串（判定列为判定中文源串，其余为采集时写入的文字）；
+    // - 调用方式：模型显示与投影排序共用；入参 entry：风险条目；column：逻辑列号；
+    // - 返回：未翻译的列文字，越界列返回空串。
     QString arkRiskColumnText(const MonitorDock::ArkRiskCenterEntry& entry, const int column)
     {
-        switch (column)
+        switch (static_cast<RiskColumn>(column))
         {
-        case 0: return entry.riskScoreText;
-        case 1: return entry.sourceName;
-        case 2: return entry.category;
-        case 3: return entry.title;
-        case 4: return entry.detail;
-        default: return {};
+        case RiskColumn::Verdict: return arkRiskVerdictSourceText(entry.verdict);
+        case RiskColumn::Score: return entry.riskScoreText;
+        case RiskColumn::Source: return entry.sourceName;
+        case RiskColumn::Category: return entry.category;
+        case RiskColumn::Title: return entry.title;
+        case RiskColumn::Detail: return entry.detail;
+        case RiskColumn::Count: break;
         }
+        return {};
+    }
+
+    // arkRiskRowFacts：把风险条目换成共享筛选规则需要的三项事实（分组、判定、是否状态行）。
+    evidence::ArkRiskRowFacts arkRiskRowFacts(const MonitorDock::ArkRiskCenterEntry& entry)
+    {
+        evidence::ArkRiskRowFacts facts;
+        facts.group = entry.sourceGroup;
+        facts.verdict = entry.verdict;
+        facts.statusRow = entry.statusRow;
+        return facts;
+    }
+
+    // kArkRiskCountedFilterCount：筛选标签个数（全部、需关注与五个来源分组）。
+    constexpr std::size_t kArkRiskCountedFilterCount = 7U;
+
+    // arkRiskCountedFilterIds：
+    // - 作用：按筛选标签顺序列出 7 个筛选 id，计数与标签共用同一份；
+    // - 返回：固定顺序的 id 数组，分组 id 直接取共享层的筛选 id。
+    std::array<std::string_view, kArkRiskCountedFilterCount> arkRiskCountedFilterIds()
+    {
+        return {
+            evidence::kArkRiskFilterAll,
+            evidence::kArkRiskFilterAttention,
+            std::string_view(evidence::ArkRiskSourceGroupFilterId(evidence::ArkRiskSourceGroup::CrossView)),
+            std::string_view(evidence::ArkRiskSourceGroupFilterId(evidence::ArkRiskSourceGroup::Hooks)),
+            std::string_view(evidence::ArkRiskSourceGroupFilterId(evidence::ArkRiskSourceGroup::Callbacks)),
+            std::string_view(evidence::ArkRiskSourceGroupFilterId(evidence::ArkRiskSourceGroup::DriverIntegrity)),
+            std::string_view(evidence::ArkRiskSourceGroupFilterId(evidence::ArkRiskSourceGroup::Memory))
+        };
     }
 
     struct ArkRiskProjection
@@ -881,27 +1072,72 @@ namespace
         std::shared_ptr<const std::vector<MonitorDock::ArkRiskCenterEntry>> previousEntries;
         std::shared_ptr<const std::vector<std::size_t>> previousIndexes;
         bool sameMembers = false;
+        // counts：7 个筛选 id 各自能筛出的行数，按共享筛选规则逐行判断，不受搜索词影响。
+        QHash<QString, int> counts;
+        // tally：整份快照非状态行的判定计数（高危 / 可疑 / 提示 / 低风险），摘要行使用。
+        evidence::ArkRiskTally tally;
     };
 
+    // buildArkRiskProjection：
+    // - 作用：在工作线程上按判定筛选与搜索词挑出显示行并排序，同时统计筛选标签计数；
+    // - 入参 entriesRoot：已发布快照的条目；filter：搜索词；verdictFilterId：当前判定筛选 id；
+    //   sortColumn/sortOrder：表头排序；previousEntries/previousIndexes：模型当前持有的根，用于保留选择；
+    // - 返回：投影结果（显示行索引、源行到显示行的映射、计数与判定计数）。
     ArkRiskProjection buildArkRiskProjection(
         const std::shared_ptr<const std::vector<MonitorDock::ArkRiskCenterEntry>>& entriesRoot,
-        const QString& filter, const bool highOnly, const int sortColumn, const Qt::SortOrder sortOrder,
+        const QString& filter, const std::string& verdictFilterId, const int sortColumn, const Qt::SortOrder sortOrder,
         std::shared_ptr<const std::vector<MonitorDock::ArkRiskCenterEntry>> previousEntries,
         std::shared_ptr<const std::vector<std::size_t>> previousIndexes)
     {
         const auto& entries = *entriesRoot;
+        // countedIds / countedRows：7 个筛选 id 与各自的行数，计数忽略搜索词。
+        const std::array<std::string_view, kArkRiskCountedFilterCount> countedIds = arkRiskCountedFilterIds();
+        std::array<int, kArkRiskCountedFilterCount> countedRows{};
+        evidence::ArkRiskTally tally;
         std::vector<std::size_t> indexes;
         indexes.reserve(entries.size());
         for (std::size_t i = 0; i < entries.size(); ++i)
-            if ((!highOnly || entries[i].riskScore >= 50.0) && matchesFilter(entries[i], filter)) indexes.push_back(i);
-        if (sortColumn >= 0 && sortColumn < 5)
-            std::stable_sort(indexes.begin(), indexes.end(), [&entries, sortColumn, sortOrder](const auto left, const auto right) {
-                const int comparison = sortColumn == 0
+        {
+            // facts：本行的分组、判定与状态行标记，筛选与计数都只看它。
+            const evidence::ArkRiskRowFacts facts = arkRiskRowFacts(entries[i]);
+            for (std::size_t filterIndex = 0; filterIndex < countedIds.size(); ++filterIndex)
+            {
+                if (evidence::ArkRiskRowMatchesFilter(facts, countedIds[filterIndex]))
+                {
+                    ++countedRows[filterIndex];
+                }
+            }
+            if (!facts.statusRow)
+            {
+                evidence::AccumulateArkRiskTally(tally, facts.verdict);
+            }
+            // 显示行：判定筛选与搜索词同时通过。
+            if (evidence::ArkRiskRowMatchesFilter(facts, verdictFilterId) && matchesFilter(entries[i], filter))
+            {
+                indexes.push_back(i);
+            }
+        }
+        // 排序：判定列与评分列都按分数比较（判定由分数决定），其余列按文字比较。
+        const int columnCount = riskColumnIndex(RiskColumn::Count);
+        // numericColumn：当前排序列是否按分数比较。
+        const bool numericColumn = sortColumn == riskColumnIndex(RiskColumn::Verdict)
+            || sortColumn == riskColumnIndex(RiskColumn::Score);
+        if (sortColumn >= 0 && sortColumn < columnCount)
+            std::stable_sort(indexes.begin(), indexes.end(), [&entries, sortColumn, sortOrder, numericColumn](const auto left, const auto right) {
+                const int comparison = numericColumn
                     ? (entries[left].riskScore < entries[right].riskScore ? -1 : entries[left].riskScore > entries[right].riskScore ? 1 : 0)
                     : QString::localeAwareCompare(arkRiskColumnText(entries[left], sortColumn), arkRiskColumnText(entries[right], sortColumn));
                 return sortOrder == Qt::AscendingOrder ? comparison < 0 : comparison > 0;
             });
         ArkRiskProjection projection;
+        // 计数写成以筛选 id 为键的表，直接交给筛选标签。
+        for (std::size_t filterIndex = 0; filterIndex < countedIds.size(); ++filterIndex)
+        {
+            projection.counts.insert(
+                QString::fromLatin1(countedIds[filterIndex].data(), static_cast<qsizetype>(countedIds[filterIndex].size())),
+                countedRows[filterIndex]);
+        }
+        projection.tally = tally;
         projection.previousEntries = std::move(previousEntries);
         projection.previousIndexes = std::move(previousIndexes);
         const bool sameRoot = projection.previousEntries == entriesRoot;
@@ -934,7 +1170,9 @@ namespace
             : QAbstractTableModel(table), m_request(std::move(request)) { table->installEventFilter(this); }
         int rowCount(const QModelIndex& parent = {}) const override
         { return parent.isValid() || !m_indexes ? 0 : static_cast<int>(m_indexes->size()); }
-        int columnCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : 5; }
+        // columnCount：判定、评分、来源、分类、标题、详情共 6 列。
+        int columnCount(const QModelIndex& parent = {}) const override
+        { return parent.isValid() ? 0 : riskColumnIndex(RiskColumn::Count); }
         const MonitorDock::ArkRiskCenterEntry* entryAt(const int row) const
         {
             if (!m_entries || row < 0 || row >= rowCount()) return nullptr;
@@ -959,11 +1197,30 @@ namespace
         QVariant data(const QModelIndex& index, const int role) const override
         {
             const auto* entry = index.isValid() ? entryAt(index.row()) : nullptr;
-            if (!entry || index.column() < 0 || index.column() >= 5) return {};
+            if (!entry || index.column() < 0 || index.column() >= riskColumnIndex(RiskColumn::Count)) return {};
+            // level：本行的界面判定等级，判定列着色文字与整行淡底色都用它。
+            const ks::ui::VerdictLevel level = MonitorDock::arkRiskVerdictLevel(entry->verdict);
             if (role == Qt::DisplayRole || role == Qt::ToolTipRole) return ks::i18n::sourceText(arkRiskColumnText(*entry, index.column()));
-            if (role == Qt::TextAlignmentRole) return int(Qt::AlignVCenter | (index.column() == 0 ? Qt::AlignRight : Qt::AlignLeft));
-            if (index.column() == 0)
+            if (role == Qt::TextAlignmentRole)
             {
+                const bool rightAligned = index.column() == riskColumnIndex(RiskColumn::Score);
+                return int(Qt::AlignVCenter | (rightAligned ? Qt::AlignRight : Qt::AlignLeft));
+            }
+            if (role == Qt::BackgroundRole)
+            {
+                // 整行淡底色只给高危/可疑；在 data() 里按当前主题取色，换主题后重绘即跟随。
+                const QColor rowTint = ks::ui::VerdictRowTint(level);
+                return rowTint.isValid() ? QVariant(QBrush(rowTint)) : QVariant();
+            }
+            if (index.column() == riskColumnIndex(RiskColumn::Score)
+                && (role == Qt::UserRole || role == ks::ui::NumericSortRole))
+            {
+                return entry->riskScore;
+            }
+            if (index.column() == riskColumnIndex(RiskColumn::Verdict))
+            {
+                // 判定列：着色文字委托读等级；行号、PID 与证据 id 也挂在这一列。
+                if (role == ks::ui::kVerdictLevelRole) return static_cast<int>(level);
                 if (role == Qt::UserRole || role == ks::ui::NumericSortRole) return entry->riskScore;
                 if (role == kRiskEntryIndexRole) return QVariant::fromValue<qulonglong>((*m_indexes)[static_cast<std::size_t>(index.row())]);
                 if (role == kRiskProcessIdRole) return QVariant::fromValue<qulonglong>(entry->processId);
@@ -975,7 +1232,9 @@ namespace
         {
             if (role != Qt::DisplayRole) return {};
             if (orientation == Qt::Vertical) return section + 1;
-            static const QStringList headers{QStringLiteral("riskScore"), QStringLiteral("来源"), QStringLiteral("分类"), QStringLiteral("标题"), QStringLiteral("详情")};
+            // headers：与 RiskColumn 顺序一致的表头源串。
+            static const QStringList headers{QStringLiteral("判定"), QStringLiteral("评分"), QStringLiteral("来源"),
+                QStringLiteral("分类"), QStringLiteral("标题"), QStringLiteral("详情")};
             return section >= 0 && section < headers.size() ? QVariant(ks::i18n::sourceText(headers[section])) : QVariant();
         }
         void sort(int, Qt::SortOrder) override { m_request(); }
@@ -1182,38 +1441,29 @@ namespace
 
     void addStatusEntry(std::vector<MonitorDock::ArkRiskCenterEntry>& entries, QStringList& statusLines, const QString& source, const QString& category, const bool ok, const bool unsupported, const ksword::ark::IoResult& io)
     {
-        // Input: one read-only query status. Processing: append status text and optional low-risk failure row. Return: no value.
+        // 输入：一路只读查询的状态。处理：追加状态原文；失败时再追加一条状态行（判定恒为“无法检查”）。
+        // 返回：无。状态行不计入任何分组计数，只在“全部”筛选里显示。
         const QString summary = unsupported ? QStringLiteral("%1: 未集成/驱动过旧/能力缺失").arg(source) : QStringLiteral("%1: %2").arg(source, ioSummary(io));
         statusLines << summary;
         if (ok)
         {
             return;
         }
-        const double risk = unsupported ? 0.0 : 5.0;
+        // risk：状态行分数沿用原规则（不支持 0 分、查询失败 5 分），由共享层给出。
+        const double risk = evidence::ArkStatusRowRiskScore(unsupported);
         QJsonObject payload = payloadBase(source, category, unsupported ? QStringLiteral("等待 R0 支持") : QStringLiteral("查询失败"), summary, risk);
         payload.insert(QStringLiteral("unsupported"), unsupported);
         payload.insert(QStringLiteral("win32Error"), static_cast<int>(io.win32Error));
         payload.insert(QStringLiteral("ntStatus"), hex32(static_cast<std::uint32_t>(io.ntStatus)));
-        entries.push_back(makeEntry(source, category, unsupported ? QStringLiteral("未集成/驱动过旧") : QStringLiteral("查询失败"), summary, risk, payload));
+        entries.push_back(makeEntry(source, category, unsupported ? QStringLiteral("未集成/驱动过旧") : QStringLiteral("查询失败"), summary, risk, payload, 0U, true));
     }
 
-    double memoryScore(const ksword::ark::KernelMemoryEvidenceEntry& row)
-    {
-        // Input: memory evidence row. Processing: score RWX/non-module/pool/text risks and confidence. Return: risk score.
-        double score = 0.0;
-        if (row.riskFlags & KSWORD_ARK_MEMORY_EVIDENCE_RISK_RWX) score += 35.0;
-        if (row.riskFlags & KSWORD_ARK_MEMORY_EVIDENCE_RISK_NONMODULE_EXECUTABLE) score += 35.0;
-        if (row.riskFlags & KSWORD_ARK_MEMORY_EVIDENCE_RISK_MODULE_NON_TEXT_EXECUTABLE) score += 25.0;
-        if (row.riskFlags & KSWORD_ARK_MEMORY_EVIDENCE_RISK_EXECUTABLE_POOL) score += 25.0;
-        if (row.riskFlags & KSWORD_ARK_MEMORY_EVIDENCE_RISK_LARGE_EXECUTABLE) score += 12.0;
-        if (row.riskFlags & KSWORD_ARK_MEMORY_EVIDENCE_RISK_OWNER_MISSING) score += 12.0;
-        score += std::min<double>(15.0, static_cast<double>(row.confidence) / 10.0);
-        return clampScore(score);
-    }
+    // 计分说明：memoryScore / crossViewScore / driverScore / hookScore / callbackScore / mutationScore
+    // 已逐字移到 shared/evidence/ArkRiskScore（首页与风险中心共用），本文件只调用共享函数。
 
     QString memoryRiskText(const std::uint32_t flags)
     {
-        // Input: memory evidence risk bits. Processing: map known bits. Return: compact text.
+        // 输入：内存证据风险位。处理：按已知位拼出短标签（含两个只产生“提示”的位）。返回：标题用短文字。
         QStringList parts;
         if (flags & KSWORD_ARK_MEMORY_EVIDENCE_RISK_RWX) parts << QStringLiteral("RWX");
         if (flags & KSWORD_ARK_MEMORY_EVIDENCE_RISK_NONMODULE_EXECUTABLE) parts << QStringLiteral("非模块执行");
@@ -1221,23 +1471,10 @@ namespace
         if (flags & KSWORD_ARK_MEMORY_EVIDENCE_RISK_EXECUTABLE_POOL) parts << QStringLiteral("执行池");
         if (flags & KSWORD_ARK_MEMORY_EVIDENCE_RISK_LARGE_EXECUTABLE) parts << QStringLiteral("大页执行");
         if (flags & KSWORD_ARK_MEMORY_EVIDENCE_RISK_OWNER_MISSING) parts << QStringLiteral("Owner缺失");
+        // 提示位：不加分，只让这类行显示为“提示”而不是笼统的“正常”。
+        if (flags & KSWORD_ARK_MEMORY_EVIDENCE_RISK_RX_PRIVATE) parts << QStringLiteral("私有可执行");
+        if (flags & KSWORD_ARK_MEMORY_EVIDENCE_RISK_IMAGE_LIKE_MEMORY) parts << QStringLiteral("类映像内存");
         return parts.isEmpty() ? QStringLiteral("正常") : parts.join(QStringLiteral(" | "));
-    }
-
-    double crossViewScore(const std::uint32_t flags, const std::uint32_t confidence)
-    {
-        // Input: cross-view anomaly bits and confidence. Processing: score DKOM-style mismatches. Return: risk score.
-        double score = 0.0;
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_MISSING_FROM_ACTIVE_LIST) score += 40.0;
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_MISSING_FROM_CID_TABLE) score += 35.0;
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_THREAD_ORPHAN) score += 35.0;
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_CID_ONLY) score += 30.0;
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_START_ADDRESS_OUTSIDE_MODULE) score += 30.0;
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_DANGLING_OBJECT) score += 30.0;
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_THREAD_NOT_IN_PROCESS_LIST) score += 28.0;
-        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_ACTIVE_ONLY) score += 20.0;
-        score += std::min<double>(15.0, static_cast<double>(confidence) / 10.0);
-        return clampScore(score);
     }
 
     QString crossViewText(const std::uint32_t flags)
@@ -1252,37 +1489,13 @@ namespace
         if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_THREAD_NOT_IN_PROCESS_LIST) parts << QStringLiteral("线程进程缺失");
         if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_START_ADDRESS_OUTSIDE_MODULE) parts << QStringLiteral("入口出模块");
         if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_DANGLING_OBJECT) parts << QStringLiteral("悬空对象");
+        // 提示位：不加分，只让这类行显示为“提示”。
+        if (flags & KSWORD_ARK_CROSSVIEW_ANOMALY_PID_FIELD_MISMATCH) parts << QStringLiteral("PID 字段不一致");
         return parts.isEmpty() ? QStringLiteral("正常") : parts.join(QStringLiteral(" | "));
     }
 
-    double driverScore(const std::uint32_t flags, const std::uint32_t confidence)
-    {
-        // Input: driver integrity risk bits and confidence. Processing: score CPU/IDT/owner/dispatch risks. Return: risk score.
-        double score = 0.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_IDT_NON_CORE_OWNER) score += 40.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_OWNER_MISMATCH) score += 35.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_OUTSIDE_DRIVER_IMAGE) score += 35.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_CPU_WP_DISABLED) score += 35.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_DESCRIPTOR_INVALID) score += 25.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_CPU_NXE_DISABLED) score += 25.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_CPU_SMEP_DISABLED) score += 22.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_SECTION_MISMATCH) score += 18.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_CROSS_DRIVER_ATTACH) score += 18.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_CPU_SMAP_DISABLED) score += 18.0;
-        // 以下几位此前没有计分：分值与 driver_integrity.c::KswordARKDriverIntegrityScoreRisk 保持一致，
-        // 两处各自维护一份评分（没有共用实现），漏掉任何一处新位都会让风险中心的汇总分与驱动侧证据
-        // 行自带的 riskScore 对不上——尤其是 HIDDEN_HOOK：驱动侧单独一位就顶到 100，这里必须一样。
-        if (flags & (KSWORD_ARK_DRIVER_INTEGRITY_RISK_IDT_BASELINE_CHANGED |
-            KSWORD_ARK_DRIVER_INTEGRITY_RISK_IDT_TABLE_DIVERGED |
-            KSWORD_ARK_DRIVER_INTEGRITY_RISK_IDT_TABLE_RELOCATED)) score += 50.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_TARGET_NON_EXEC) score += 45.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_OBJTYPE_PROC_NON_CORE) score += 50.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_PROC_DETOUR) score += 60.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_HIDDEN_HOOK) score += 100.0;
-        if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_LAYOUT_UNVERIFIED) score += 5.0;
-        score += std::min<double>(15.0, static_cast<double>(confidence) / 10.0);
-        return clampScore(score);
-    }
+    // 驱动完整性计分与驱动侧 driver_integrity.c::KswordARKDriverIntegrityScoreRisk 保持一致，
+    // 现由 evidence::ArkDriverIntegrityRiskScore 统一给出（HIDDEN_HOOK 单独一位即到 100）。
 
     QString driverRiskText(const std::uint32_t flags)
     {
@@ -1326,18 +1539,6 @@ namespace
         }
     }
 
-    double hookScore(const std::uint32_t status, const bool hasPatchOrDiff)
-    {
-        // Input: hook status and patch/diff presence. Processing: score suspicious hook evidence. Return: risk score.
-        double score = hasPatchOrDiff ? 25.0 : 0.0;
-        if (status == KSWORD_ARK_KERNEL_HOOK_STATUS_SUSPICIOUS) score += 60.0;
-        if (status == KSWORD_ARK_KERNEL_HOOK_STATUS_FORCE_REQUIRED) score += 55.0;
-        if (status == KSWORD_ARK_KERNEL_HOOK_STATUS_READ_FAILED) score += 15.0;
-        if (status == KSWORD_ARK_KERNEL_HOOK_STATUS_PARSE_FAILED) score += 15.0;
-        if (status == KSWORD_ARK_KERNEL_HOOK_STATUS_INTERNAL_BRANCH) score += 8.0;
-        return clampScore(score);
-    }
-
     QString callbackClassText(const std::uint32_t callbackClass)
     {
         // Input: callback class id. Processing: map shared protocol constants. Return: display text.
@@ -1355,23 +1556,17 @@ namespace
         }
     }
 
-    double callbackScore(const ksword::ark::CallbackEnumEntry& row)
+    // callbackScoreInput：把回调枚举行里参与计分的字段拷进共享计分输入（字段一一同名）。
+    evidence::ArkCallbackScoreInput callbackScoreInput(const ksword::ark::CallbackEnumEntry& row)
     {
-        // Input: callback enumeration row. Processing: score private/unresolved/untrusted rows. Return: risk score.
-        double score = 0.0;
-        if (row.status == KSWORD_ARK_CALLBACK_ENUM_STATUS_QUERY_FAILED) score += 20.0;
-        if (row.source == KSWORD_ARK_CALLBACK_ENUM_SOURCE_PRIVATE_UNSUPPORTED ||
-            row.source == KSWORD_ARK_CALLBACK_ENUM_SOURCE_PRIVATE_PATTERN_SCAN ||
-            row.source == KSWORD_ARK_CALLBACK_ENUM_SOURCE_PRIVATE_NOTIFY_ARRAY ||
-            row.source == KSWORD_ARK_CALLBACK_ENUM_SOURCE_PRIVATE_REGISTRY_LIST ||
-            row.source == KSWORD_ARK_CALLBACK_ENUM_SOURCE_PRIVATE_OBJECT_TYPE_LIST)
-        {
-            score += 25.0;
-        }
-        if (row.moduleBase == 0U && row.callbackAddress != 0U) score += 30.0;
-        if ((row.fieldFlags & KSWORD_ARK_CALLBACK_ENUM_FIELD_MODULE) == 0U) score += 15.0;
-        if ((row.trustFlags & (KSWORD_ARK_CALLBACK_TRUST_REVALIDATED | KSWORD_ARK_CALLBACK_TRUST_PUBLIC_API | KSWORD_ARK_CALLBACK_TRUST_PDB_PROFILE)) == 0U) score += 12.0;
-        return clampScore(score);
+        evidence::ArkCallbackScoreInput input;
+        input.status = row.status;
+        input.source = row.source;
+        input.moduleBase = row.moduleBase;
+        input.callbackAddress = row.callbackAddress;
+        input.fieldFlags = row.fieldFlags;
+        input.trustFlags = row.trustFlags;
+        return input;
     }
 
     QString mutationOperationText(const std::uint32_t operation)
@@ -1405,28 +1600,26 @@ namespace
         }
     }
 
-    double mutationScore(const ksword::ark::MutationAuditEntry& row)
+    // mutationScoreInput：把写入审计行里参与计分的字段拷进共享计分输入（字段一一同名）。
+    evidence::ArkMutationScoreInput mutationScoreInput(const ksword::ark::MutationAuditEntry& row)
     {
-        // Input: mutation audit row. Processing: score commit/write-fail/rejected changes; dry-run lowers score. Return: risk score.
-        double score = 0.0;
-        if (row.operation == KSWORD_ARK_MUTATION_OPERATION_COMMIT) score += 45.0;
-        if (row.status == KSWORD_ARK_MUTATION_STATUS_COMMITTED) score += 30.0;
-        if (row.status == KSWORD_ARK_MUTATION_STATUS_WRITE_FAILED) score += 25.0;
-        if (row.status == KSWORD_ARK_MUTATION_STATUS_REJECTED_TARGET_CHANGED) score += 18.0;
-        if (row.status == KSWORD_ARK_MUTATION_STATUS_REJECTED_BEFORE_MISMATCH) score += 16.0;
-        if (row.operation == KSWORD_ARK_MUTATION_OPERATION_ROLLBACK) score += 12.0;
-        if (row.riskFlags != 0U) score += 20.0;
-        if ((row.flags & KSWORD_ARK_MUTATION_FLAG_DRY_RUN) != 0U) score -= 20.0;
-        return clampScore(score);
+        evidence::ArkMutationScoreInput input;
+        input.operation = row.operation;
+        input.status = row.status;
+        input.flags = row.flags;
+        input.riskFlags = row.riskFlags;
+        return input;
     }
 
     void appendMemory(std::vector<MonitorDock::ArkRiskCenterEntry>& entries, const ksword::ark::KernelMemoryEvidenceResult& result)
     {
-        // Input: memory evidence result. Processing: append only non-zero risk rows. Return: no value.
+        // 输入：内存证据结果。处理：只追加风险位非零的行；提示位不加分，只把低于 50 分的行标成“提示”。返回：无。
         for (const auto& row : result.entries)
         {
             if (row.riskFlags == 0U) continue;
-            const double risk = memoryScore(row);
+            const double risk = evidence::ArkMemoryRiskScore(row.riskFlags, row.confidence);
+            // noticeFlags：私有可执行 / 类映像内存两个提示位。
+            const std::uint32_t noticeFlags = evidence::ArkMemoryNoticeFlags(row.riskFlags);
             const QString title = QStringLiteral("%1 %2").arg(memoryRiskText(row.riskFlags), hex64(row.virtualAddress));
             const QString detail = QStringLiteral("owner=%1 size=%2 confidence=%3 %4")
                 .arg(wideText(row.ownerName), hex64(row.regionSize)).arg(row.confidence).arg(wideText(row.detail));
@@ -1437,7 +1630,7 @@ namespace
             payload.insert(QStringLiteral("permissionFlags"), hex32(row.permissionFlags));
             payload.insert(QStringLiteral("ownerName"), wideText(row.ownerName));
             payload.insert(QStringLiteral("contentHash"), hex64(row.contentHash));
-            entries.push_back(makeEntry(QStringLiteral("Memory Evidence"), QStringLiteral("Memory"), title, detail, risk, payload));
+            entries.push_back(makeEntry(QStringLiteral("Memory Evidence"), QStringLiteral("Memory"), title, detail, risk, payload, noticeFlags, false));
         }
     }
 
@@ -1458,7 +1651,9 @@ namespace
             {
                 continue;
             }
-            const double risk = crossViewScore(comparableFlags, row.confidence);
+            const double risk = evidence::ArkCrossViewRiskScore(comparableFlags, row.confidence);
+            // noticeFlags：可比较位里的 PID 字段不一致提示位，不加分。
+            const std::uint32_t noticeFlags = evidence::ArkCrossViewNoticeFlags(comparableFlags);
             const QString title = QStringLiteral("PID %1 %2").arg(row.processId).arg(crossViewText(comparableFlags));
             const QString detail = QStringLiteral("image=%1 object=%2 source=%3 %4")
                 .arg(narrowText(row.imageName), hex64(row.objectAddress), hex32(row.sourceMask), narrowText(row.detail));
@@ -1469,7 +1664,7 @@ namespace
             payload.insert(QStringLiteral("anomalyFlags"), hex32(row.anomalyFlags));
             payload.insert(QStringLiteral("comparableFlags"), hex32(comparableFlags));
             payload.insert(QStringLiteral("sourceMask"), hex32(row.sourceMask));
-            entries.push_back(makeEntry(QStringLiteral("Process Cross-View"), QStringLiteral("Process"), title, detail, risk, payload));
+            entries.push_back(makeEntry(QStringLiteral("Process Cross-View"), QStringLiteral("Process"), title, detail, risk, payload, noticeFlags, false));
         }
     }
 
@@ -1486,7 +1681,9 @@ namespace
             {
                 continue;
             }
-            const double risk = crossViewScore(comparableFlags, row.confidence);
+            const double risk = evidence::ArkCrossViewRiskScore(comparableFlags, row.confidence);
+            // noticeFlags：可比较位里的 PID 字段不一致提示位，不加分。
+            const std::uint32_t noticeFlags = evidence::ArkCrossViewNoticeFlags(comparableFlags);
             const QString title = QStringLiteral("TID %1/PID %2 %3").arg(row.threadId).arg(row.processId).arg(crossViewText(comparableFlags));
             const QString detail = QStringLiteral("thread=%1 process=%2 start=%3 %4")
                 .arg(hex64(row.objectAddress), hex64(row.processObjectAddress), hex64(row.startAddress), narrowText(row.detail));
@@ -1497,7 +1694,7 @@ namespace
             payload.insert(QStringLiteral("anomalyFlags"), hex32(row.anomalyFlags));
             payload.insert(QStringLiteral("comparableFlags"), hex32(comparableFlags));
             payload.insert(QStringLiteral("sourceMask"), hex32(row.sourceMask));
-            entries.push_back(makeEntry(QStringLiteral("Thread Cross-View"), QStringLiteral("Thread"), title, detail, risk, payload));
+            entries.push_back(makeEntry(QStringLiteral("Thread Cross-View"), QStringLiteral("Thread"), title, detail, risk, payload, noticeFlags, false));
         }
     }
 
@@ -1507,7 +1704,7 @@ namespace
         for (const auto& row : result.entries)
         {
             if (row.riskFlags == 0U) continue;
-            const double risk = driverScore(row.riskFlags, row.confidence);
+            const double risk = evidence::ArkDriverIntegrityRiskScore(row.riskFlags, row.confidence);
             const QString title = QStringLiteral("%1 %2").arg(source, driverRiskText(row.riskFlags));
             const QString detail = QStringLiteral("owner=%1 object=%2 target=%3 cpu=G%4/%5/V%6 %7")
                 .arg(wideText(row.ownerModule), hex64(row.objectAddress), hex64(row.targetAddress))
@@ -1520,7 +1717,7 @@ namespace
             payload.insert(QStringLiteral("processorGroup"), static_cast<int>(row.processorGroup));
             payload.insert(QStringLiteral("processorNumber"), static_cast<int>(row.processorNumber));
             payload.insert(QStringLiteral("vector"), static_cast<int>(row.vector));
-            entries.push_back(makeEntry(source, QStringLiteral("Driver"), title, detail, risk, payload));
+            entries.push_back(makeEntry(source, QStringLiteral("Driver"), title, detail, risk, payload, 0U, false));
         }
     }
 
@@ -1530,7 +1727,7 @@ namespace
         for (const auto& row : result.entries)
         {
             const bool hasPatch = row.hookType != KSWORD_ARK_INLINE_HOOK_TYPE_NONE;
-            const double risk = hookScore(row.status, hasPatch);
+            const double risk = evidence::ArkKernelHookRiskScore(row.status, hasPatch);
             if (risk <= 0.0) continue;
             const QString functionName = narrowText(row.functionName).trimmed();
             const QString title = QStringLiteral("%1 %2").arg(hookStatusText(row.status), functionName.isEmpty() ? hex64(row.functionAddress) : functionName);
@@ -1542,7 +1739,7 @@ namespace
             payload.insert(QStringLiteral("functionAddress"), hex64(row.functionAddress));
             payload.insert(QStringLiteral("targetAddress"), hex64(row.targetAddress));
             payload.insert(QStringLiteral("moduleName"), wideText(row.moduleName));
-            entries.push_back(makeEntry(QStringLiteral("Inline Hook"), QStringLiteral("Hook"), title, detail, risk, payload));
+            entries.push_back(makeEntry(QStringLiteral("Inline Hook"), QStringLiteral("Hook"), title, detail, risk, payload, 0U, false));
         }
     }
 
@@ -1552,7 +1749,7 @@ namespace
         for (const auto& row : result.entries)
         {
             const bool differs = row.currentTarget != 0U && row.expectedTarget != 0U && row.currentTarget != row.expectedTarget;
-            const double risk = hookScore(row.status, differs);
+            const double risk = evidence::ArkKernelHookRiskScore(row.status, differs);
             if (risk <= 0.0) continue;
             const QString hookClass = row.hookClass == KSWORD_ARK_IAT_EAT_HOOK_CLASS_EAT ? QStringLiteral("EAT") : QStringLiteral("IAT");
             const QString title = QStringLiteral("%1 %2 %3").arg(hookClass, hookStatusText(row.status), narrowText(row.functionName));
@@ -1565,7 +1762,7 @@ namespace
             payload.insert(QStringLiteral("currentTarget"), hex64(row.currentTarget));
             payload.insert(QStringLiteral("expectedTarget"), hex64(row.expectedTarget));
             payload.insert(QStringLiteral("moduleName"), wideText(row.moduleName));
-            entries.push_back(makeEntry(QStringLiteral("IAT/EAT Hook"), QStringLiteral("Hook"), title, detail, risk, payload));
+            entries.push_back(makeEntry(QStringLiteral("IAT/EAT Hook"), QStringLiteral("Hook"), title, detail, risk, payload, 0U, false));
         }
     }
 
@@ -1574,8 +1771,9 @@ namespace
         // Input: callback enumeration result. Processing: append private/unresolved/untrusted callback rows. Return: no value.
         for (const auto& row : result.entries)
         {
-            const double risk = callbackScore(row);
-            if (risk < 20.0) continue;
+            const double risk = evidence::ArkCallbackRiskScore(callbackScoreInput(row));
+            // 低于回调最低分（20）的行不进入风险列表，沿用原过滤线。
+            if (risk < evidence::kArkCallbackMinimumScore) continue;
             const QString callbackClass = callbackClassText(row.callbackClass);
             const QString title = QStringLiteral("%1 %2").arg(callbackClass, hex64(row.callbackAddress));
             const QString detail = QStringLiteral("module=%1 name=%2 altitude=%3 source=%4 trust=%5")
@@ -1589,7 +1787,7 @@ namespace
             payload.insert(QStringLiteral("modulePath"), wideText(row.modulePath));
             payload.insert(QStringLiteral("name"), wideText(row.name));
             payload.insert(QStringLiteral("altitude"), wideText(row.altitude));
-            entries.push_back(makeEntry(QStringLiteral("Callback"), QStringLiteral("Callback"), title, detail, risk, payload));
+            entries.push_back(makeEntry(QStringLiteral("Callback"), QStringLiteral("Callback"), title, detail, risk, payload, 0U, false));
         }
     }
 
@@ -1598,7 +1796,7 @@ namespace
         // Input: read-only mutation audit result. Processing: append audit rows without exposing write controls. Return: no value.
         for (const auto& row : result.entries)
         {
-            const double risk = mutationScore(row);
+            const double risk = evidence::ArkMutationRiskScore(mutationScoreInput(row));
             if (risk <= 0.0) continue;
             const QString operation = mutationOperationText(row.operation);
             const QString status = mutationStatusText(row.status);
@@ -1615,9 +1813,51 @@ namespace
             payload.insert(QStringLiteral("processId"), static_cast<int>(row.processId));
             payload.insert(QStringLiteral("flags"), hex32(row.flags));
             payload.insert(QStringLiteral("riskFlags"), hex32(row.riskFlags));
-            entries.push_back(makeEntry(QStringLiteral("Mutation Audit"), QStringLiteral("Mutation"), title, detail, risk, payload));
+            entries.push_back(makeEntry(QStringLiteral("Mutation Audit"), QStringLiteral("Mutation"), title, detail, risk, payload, 0U, false));
         }
     }
+
+    // ArkRiskCollectionAbandonGuard：
+    // - 作用：采集登记为进行中之后、发布之前若抛出异常，析构时撤销进行中登记，
+    //   风险中心不会一直停在“等首页结果”；
+    // - 调用方式：collectArkRiskEntries 取得票据后立即构造，发布成功后调用 release；
+    // - 撤销函数由调用方传入（MonitorDock 的私有静态函数只能在成员函数里取地址）。
+    class ArkRiskCollectionAbandonGuard final
+    {
+    public:
+        // AbandonFunction：撤销进行中登记的函数类型，入参为票据。
+        using AbandonFunction = void (*)(std::uint64_t);
+
+        // 构造函数：入参 ticket 为采集票据；abandon 为撤销函数。
+        ArkRiskCollectionAbandonGuard(const std::uint64_t ticket, const AbandonFunction abandon)
+            : m_ticket(ticket)
+            , m_abandon(abandon)
+        {
+        }
+
+        // 析构函数：尚未 release 时撤销进行中登记（撤销函数自身不抛异常）。
+        ~ArkRiskCollectionAbandonGuard()
+        {
+            if (m_ticket != 0U && m_abandon != nullptr)
+            {
+                m_abandon(m_ticket);
+            }
+        }
+
+        // 禁止复制：一张票据只能由一个守卫撤销一次。
+        ArkRiskCollectionAbandonGuard(const ArkRiskCollectionAbandonGuard&) = delete;
+        ArkRiskCollectionAbandonGuard& operator=(const ArkRiskCollectionAbandonGuard&) = delete;
+
+        // release：发布成功后调用，析构时不再撤销。
+        void release()
+        {
+            m_ticket = 0U;
+        }
+
+    private:
+        std::uint64_t m_ticket = 0U;          // m_ticket：待撤销的票据；0 表示已发布。
+        AbandonFunction m_abandon = nullptr;  // m_abandon：撤销进行中登记的函数。
+    };
 }
 
 QString MonitorDock::arkRiskCollectionSessionBootId()
@@ -1628,16 +1868,22 @@ QString MonitorDock::arkRiskCollectionSessionBootId()
 
 MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
     const QString& sessionBootId,
-    const std::uint64_t ticket,
+    const ArkRiskSnapshotOrigin origin,
     const std::function<bool()>& canceled,
     const ArkRiskProgressCallback& progress)
 {
-    // 输入：会话标识、采集代次、可选取消回调、可选逐来源进度回调。
-    // 处理：按原有顺序串行查询九路只读来源，逐路记录状态行与结构化状态，
-    //       打分、排序后固定导航身份并准备搜索字段；评分逻辑与原页面完全一致。
+    // 输入：会话标识、发起方、可选取消回调、可选逐来源进度回调。
+    // 处理：向共享快照仓登记一次采集（拿到进程内唯一票据），按原有顺序串行查询九路只读来源，
+    //       逐路记录状态行与结构化状态，打分、排序后固定导航身份并准备搜索字段；
+    //       评分与排序同原页面，计分规则来自 shared/evidence/ArkRiskScore。
     //       每路来源的条目写入后回调一次进度，回调不改变查询顺序与结果。
-    // 返回：完整采集结果；取消时 canceled=true，已查询的来源照常保留。
+    //       最后把结果发布到快照仓；取消的结果同样发布，快照仓按分组沿用上一份里没查到的部分。
+    // 返回：本次原始采集结果（不含沿用的分组）；取消时 canceled=true，已查询的来源照常保留。
+    const std::uint64_t ticket = beginArkRiskCollection(origin);
+    // abandonGuard：发布前出异常时撤销进行中登记，风险中心不会一直等一轮永远不来的结果。
+    ArkRiskCollectionAbandonGuard abandonGuard(ticket, &MonitorDock::abandonArkRiskCollection);
     ArkRiskCollection collection;
+    collection.collectionTicket = ticket;
     const ksword::ark::DriverClient client;
 
     // kArkRiskSourceCount：本函数串行查询的来源总数（与下面 do 块里的来源一一对应），作为进度分母。
@@ -1653,11 +1899,14 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
         value.doneSources = static_cast<int>(collection.sources.size());
         value.totalSources = kArkRiskSourceCount;
         value.sourceName = collection.sources.empty() ? QString() : collection.sources.back().sourceName;
+        value.sourceGroup = collection.sources.empty()
+            ? evidence::ArkRiskSourceGroup::Other
+            : collection.sources.back().sourceGroup;
         value.partial = &collection;
         progress(value);
     };
 
-    // recordSource：保留原有状态行与失败行，同时追加结构化来源状态。
+    // recordSource：保留原有状态行与失败行，同时追加结构化来源状态（含来源分组）。
     const auto recordSource = [&collection](const QString& source, const QString& category,
         const bool ok, const bool unsupported, const ksword::ark::IoResult& io)
     {
@@ -1669,6 +1918,7 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
         status.unsupported = unsupported;
         status.deviceMissing = !ok && io.deviceOpenFailed;
         status.win32Error = io.win32Error;
+        status.sourceGroup = arkRiskSourceGroupOf(source);
         collection.sources.push_back(status);
     };
     // markPartialCrossView：交叉视图查询成功但结果不完整时，把最近一条来源状态标为“不完整”。
@@ -1686,7 +1936,7 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
             || missingCapabilityMask != 0;
         collection.sources.back().partial = partial;
     };
-    // stopRequested：来源之间检查一次取消，已进入的 IOCTL 照常返回。
+    // stopRequested：第一路来源之前与来源之间各检查一次取消，已进入的 IOCTL 照常返回。
     const auto stopRequested = [&canceled, &collection]()
     {
         if (canceled && canceled())
@@ -1704,6 +1954,9 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
         KSWORD_ARK_MEMORY_EVIDENCE_FLAG_INCLUDE_SUSPECTED_BIGPOOL;
     do
     {
+        // 开始前就已取消（例如刚点刷新就点了取消）：一路都不查，直接发布取消结果。
+        if (stopRequested()) break;
+
         const auto memory = client.queryKernelMemoryEvidence(memoryFlags);
         recordSource(QStringLiteral("Memory Evidence"), QStringLiteral("Memory"), memory.io.ok, memory.unsupported, memory.io);
         if (memory.io.ok) appendMemory(collection.entries, memory);
@@ -1779,10 +2032,21 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
     });
 
     // F-09/F-12：排序定稿后再发证据 id 并固定进程身份，让 id 与最终顺序一一对应。
+    // 票据由快照仓分配、进程内唯一，首页与风险中心两边的证据 id 不会撞号。
     attachArkRiskNavigationIdentity(collection.entries, sessionBootId, ticket);
+    // 搜索字段：判定源串、显示字段与完整 JSON（JSON 里已带 verdict 与 sourceGroup）。
     for (auto& entry : collection.entries)
-        entry.searchFields = {entry.sourceName, entry.category, entry.title, entry.detail, entry.riskScoreText,
-            QString::fromUtf8(QJsonDocument(entry.payload).toJson(QJsonDocument::Compact))};
+        entry.searchFields = {arkRiskVerdictSourceText(entry.verdict), entry.sourceName, entry.category, entry.title,
+            entry.detail, entry.riskScoreText, QString::fromUtf8(QJsonDocument(entry.payload).toJson(QJsonDocument::Compact))};
+
+    // 发布：本次查到的来源统一记采集完成时刻，再交给快照仓（取消时由快照仓按分组合并）。
+    const QDateTime sampledAtUtc = QDateTime::currentDateTimeUtc();
+    for (ArkRiskSourceStatus& status : collection.sources)
+    {
+        status.sampledAtUtc = sampledAtUtc;
+    }
+    collection.publishSequence = publishArkRiskCollection(collection, origin, sampledAtUtc);
+    abandonGuard.release();
     return collection;
 }
 
@@ -1796,18 +2060,23 @@ void MonitorDock::initializeArkRiskCenterTab()
     pageLayout->setContentsMargins(6, 6, 6, 6);
     pageLayout->setSpacing(6);
 
-    // 只读风险查询与导出属于同一工具面，状态与证据颜色继续由风险逻辑管理。
+    // 只读风险查询与导出属于同一工具面：第一行放刷新、搜索与导出，第二行放判定筛选标签。
+    // 页面状态统一由页底采集摘要行显示，工具栏不再另放状态文字。
     QWidget* toolbar = new QWidget(m_arkRiskCenterPage);
     ks::ui::StylePrimaryToolbar(toolbar);
-    QHBoxLayout* toolbarLayout = new QHBoxLayout(toolbar);
+    QVBoxLayout* toolbarLayout = new QVBoxLayout(toolbar);
     toolbarLayout->setContentsMargins(8, 6, 8, 6);
-    toolbarLayout->setSpacing(8);
+    toolbarLayout->setSpacing(6);
+    // actionRow：第一行（刷新、搜索、导出）；filterRow：第二行（判定筛选标签，由判定界面填充）。
+    QHBoxLayout* actionRow = new QHBoxLayout();
+    actionRow->setContentsMargins(0, 0, 0, 0);
+    QHBoxLayout* filterRow = new QHBoxLayout();
+    filterRow->setContentsMargins(0, 0, 0, 0);
+    toolbarLayout->addLayout(actionRow);
+    toolbarLayout->addLayout(filterRow);
 
     m_arkRiskRefreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QStringLiteral("刷新风险"), m_arkRiskCenterPage);
     m_arkRiskRefreshButton->setToolTip(QStringLiteral("只读聚合 Memory / Process / Driver / Callback / Hook / Mutation 发现"));
-    m_arkRiskHighOnlyCheck = new QCheckBox(QStringLiteral("仅高风险"), m_arkRiskCenterPage);
-    m_arkRiskHighOnlyCheck->setChecked(true);
-    m_arkRiskHighOnlyCheck->setToolTip(QStringLiteral("仅显示 riskScore >= 50 的记录"));
     m_arkRiskFilterEdit = new QLineEdit(m_arkRiskCenterPage);
     ks::ui::StyleSearchField(m_arkRiskFilterEdit);
     m_arkRiskFilterEdit->setClearButtonEnabled(true);
@@ -1819,21 +2088,18 @@ void MonitorDock::initializeArkRiskCenterTab()
         ks::ui::ApplyFlatButtonTheme(button, ks::ui::FlatButtonTone::Neutral,
             ks::ui::FlatButtonAppearance::Solid);
     }
-    m_arkRiskStatusLabel = new QLabel(QStringLiteral("状态：等待刷新"), m_arkRiskCenterPage);
-    m_arkRiskStatusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_arkRiskStatusLabel->setStyleSheet(QStringLiteral("color:%1; font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
 
-    toolbarLayout->addWidget(m_arkRiskRefreshButton);
-    toolbarLayout->addWidget(m_arkRiskHighOnlyCheck);
-    toolbarLayout->addWidget(m_arkRiskFilterEdit, 1);
-    toolbarLayout->addWidget(m_arkRiskExportJsonButton);
-    toolbarLayout->addWidget(m_arkRiskExportCsvButton);
-    toolbarLayout->addWidget(m_arkRiskStatusLabel);
-    ks::ui::NormalizeToolbarRow(toolbarLayout);
+    actionRow->addWidget(m_arkRiskRefreshButton);
+    actionRow->addWidget(m_arkRiskFilterEdit, 1);
+    actionRow->addWidget(m_arkRiskExportJsonButton);
+    actionRow->addWidget(m_arkRiskExportCsvButton);
+    ks::ui::NormalizeToolbarRow(actionRow);
     pageLayout->addWidget(toolbar);
 
-    // 逐来源进度行：刷新时显示“第几路/共几路”，默认隐藏不占位；九路查询是只读的，不提供取消。
+    // 逐来源进度行：刷新时显示“第几路/共几路”，默认隐藏不占位。
+    // 取消按钮只在运行时出现：点了以后正在进行的那一路照常返回，之后不再开始新的来源。
     m_arkRiskProgressStrip = new ks::ui::InlineProgressStrip(m_arkRiskCenterPage);
+    m_arkRiskProgressStrip->setCancelHandler([this]() { cancelArkRiskRefresh(); });
     pageLayout->addWidget(m_arkRiskProgressStrip);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_arkRiskCenterPage);
@@ -1842,6 +2108,8 @@ void MonitorDock::initializeArkRiskCenterTab()
     m_arkRiskTable = new ks::ui::TableActionTableView(splitter);
     m_arkRiskDispatcher = std::make_shared<ks::ui::AsyncUiDispatcher>(this);
     m_arkRiskTable->setModel(new ArkRiskSnapshotModel(m_arkRiskTable, [this]() { rebuildArkRiskCenterTable(); }));
+    // 判定列：着色文字（高危红、可疑橙），不画胶囊；整行淡底色由模型的 BackgroundRole 提供。
+    m_arkRiskTable->setItemDelegateForColumn(riskColumnIndex(RiskColumn::Verdict), new ks::ui::VerdictBadgeDelegate(m_arkRiskTable));
     // 风险聚合自带 CSV/JSON 导出，紧凑模式避免再占一行对比入口。
     ks::ui::SetTableActionBarMode(m_arkRiskTable, ks::ui::TableActionBarMode::Compact);
     m_arkRiskTable->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -1865,20 +2133,36 @@ void MonitorDock::initializeArkRiskCenterTab()
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_arkRiskTable, m_arkRiskDetailEdit, m_arkRiskCenterPage);
 
+    // 判定筛选标签（工具栏第二行，默认“需关注”）、说明条与采集摘要行（结果区下方）、表头列菜单。
+    initializeArkRiskVerdictUi(filterRow, pageLayout);
+
     connect(m_arkRiskRefreshButton, &QPushButton::clicked, this, [this]() { refreshArkRiskCenterAsync(); });
     connect(m_arkRiskFilterEdit, &QLineEdit::textChanged, this, [this]() { rebuildArkRiskCenterTable(); });
-    connect(m_arkRiskHighOnlyCheck, &QCheckBox::toggled, this, [this]() { rebuildArkRiskCenterTable(); });
     connect(m_arkRiskTable->selectionModel(), &QItemSelectionModel::currentChanged, this, [this](const QModelIndex&, const QModelIndex&) { showArkRiskCenterDetailForCurrentRow(); });
     connect(m_arkRiskExportJsonButton, &QPushButton::clicked, this, [this]() { exportArkRiskCenterAsJson(); });
     connect(m_arkRiskExportCsvButton, &QPushButton::clicked, this, [this]() { exportArkRiskCenterAsCsv(); });
+
+    // 共享快照监听：首页或本页任何一次采集开始、发布或撤销时，投递到界面线程接手最新快照。
+    // 监听者只持有投递器与弱指针；本页析构先关投递器再注销，迟到的通知不会碰到已销毁的对象。
+    const std::shared_ptr<ks::ui::AsyncUiDispatcher> snapshotDispatcher = m_arkRiskDispatcher;
+    const QPointer<MonitorDock> snapshotGuard(this);
+    m_arkRiskSnapshotListenerId = addArkRiskSnapshotListener([snapshotDispatcher, snapshotGuard]() {
+        snapshotDispatcher->post([snapshotGuard]() {
+            if (snapshotGuard != nullptr)
+            {
+                snapshotGuard->onArkRiskSnapshotPublished();
+            }
+        });
+    });
 
     ks::monitor::AddMonitorNavigationTab(m_sideTabWidget, m_arkRiskCenterPage, QStringLiteral("ark-risk"));
 }
 
 void MonitorDock::refreshArkRiskCenterAsync()
 {
-    // 输入：刷新按钮或首次进入页面触发。
-    // 处理：后台通过 ArkDriverClient 只读查询多路证据，主线程更新缓存和表格。
+    // 输入：刷新按钮或首次进入页面（完全没有数据时）触发。
+    // 处理：后台通过 ArkDriverClient 只读查询多路证据并发布到共享快照仓；
+    //       结果到达后本页按发布序号接手最新快照，再由投影重建表格。
     // 返回：无返回值。
     if (m_arkRiskRefreshInProgress)
     {
@@ -1889,18 +2173,19 @@ void MonitorDock::refreshArkRiskCenterAsync()
     const auto dispatcher = m_arkRiskDispatcher;
     m_arkRiskRefreshInProgress = true;
     const std::uint64_t ticket = ++m_arkRiskRefreshTicket;
+    // cancelFlag：本次刷新的取消标记，每次刷新新建一份；进度行取消按钮与析构都只置位它。
+    m_arkRiskCancelFlag = std::make_shared<std::atomic_bool>(false);
+    const std::shared_ptr<std::atomic_bool> cancelFlag = m_arkRiskCancelFlag;
     if (m_arkRiskRefreshButton != nullptr)
     {
         m_arkRiskRefreshButton->setEnabled(false);
     }
     if (!guardThis || guardThis->m_arkRiskRefreshTicket != ticket) return;
-    if (m_arkRiskStatusLabel != nullptr)
-    {
-        m_arkRiskStatusLabel->setText(QStringLiteral("状态：聚合查询中..."));
-        if (!guardThis || guardThis->m_arkRiskRefreshTicket != ticket) return;
-        m_arkRiskStatusLabel->setStyleSheet(QStringLiteral("color:%1; font-weight:700;").arg(KswordTheme::PrimaryBlueHex));
-        if (!guardThis || guardThis->m_arkRiskRefreshTicket != ticket) return;
-    }
+
+    // 本页自己开始刷新：不再等首页那一轮，摘要行改为“正在采集”。
+    updateArkRiskWaitingState();
+    refreshArkRiskSummary();
+    if (!guardThis || guardThis->m_arkRiskRefreshTicket != ticket) return;
 
     // 逐来源进度行：九路来源串行查询，总数在第一路回报后修正；文字为中文源文，由控件统一翻译。
     if (m_arkRiskProgressStrip != nullptr)
@@ -1911,7 +2196,7 @@ void MonitorDock::refreshArkRiskCenterAsync()
     // sessionBootId 在 GUI 线程先取一次：进程内恒定，工作线程直接用值，
     // 免得静态初始化和采集在不同线程上竞争。
     const QString sessionBootId = arkRiskSessionBootId();
-    QRunnable* task = QRunnable::create([guardThis, dispatcher, ticket, sessionBootId]() {
+    QRunnable* task = QRunnable::create([guardThis, dispatcher, ticket, sessionBootId, cancelFlag]() {
         // sourceProgress：每路来源查完投递一次计数；只带整数，界面线程按票据丢弃过期刷新。
         const MonitorDock::ArkRiskProgressCallback sourceProgress =
             [guardThis, dispatcher, ticket](const MonitorDock::ArkRiskCollectionProgress& value)
@@ -1931,74 +2216,42 @@ void MonitorDock::refreshArkRiskCenterAsync()
                 });
             };
 
-        // 采集、打分、排序与身份固定统一由 collectArkRiskEntries 完成，首页深度体检共用同一实现。
-        MonitorDock::ArkRiskCollection collection =
-            MonitorDock::collectArkRiskEntries(sessionBootId, ticket, std::function<bool()>(), sourceProgress);
-        std::vector<MonitorDock::ArkRiskCenterEntry> entries = std::move(collection.entries);
-        QStringList statusLines = std::move(collection.statusLines);
+        // 采集、打分、排序、身份固定与发布统一由 collectArkRiskEntries 完成，首页深度体检共用同一实现。
+        // 取消时正在进行的那一路照常返回，之后不再开始新的来源；取消的结果同样发布，
+        // 快照仓按分组沿用上一份里没查到的部分，取消不会清掉已有的完整数据。
+        // 返回的原始结果在这里直接丢弃（在本工作线程上释放），界面只接手快照仓里发布的那一份。
+        static_cast<void>(MonitorDock::collectArkRiskEntries(
+            sessionBootId,
+            MonitorDock::ArkRiskSnapshotOrigin::RiskCenterRefresh,
+            [cancelFlag]() { return cancelFlag->load(); },
+            sourceProgress));
 
-        // Create the retirement owner on this value worker before queuing a
-        // callback. A closed page or rejected ticket can release only aliases.
-        const auto deferredEntries = ks::ui::RetainCompleteExportSnapshot<std::vector<MonitorDock::ArkRiskCenterEntry>>(
-            std::make_shared<const std::vector<MonitorDock::ArkRiskCenterEntry>>(std::move(entries)));
-        const auto deferredStatusLines = ks::ui::RetainCompleteExportSnapshot<QStringList>(
-            std::make_shared<const QStringList>(std::move(statusLines)));
         // 复用既有投递器与析构同步；后台线程不再检查后借用可能已销毁的 QObject。
-        dispatcher->post(
-            [guardThis, ticket, deferredEntries, deferredStatusLines]() mutable {
-                if (guardThis == nullptr || guardThis->m_arkRiskRefreshTicket != ticket)
-                {
-                    return;
-                }
+        dispatcher->post([guardThis, ticket]() {
+            if (guardThis == nullptr || guardThis->m_arkRiskRefreshTicket != ticket)
+            {
+                return;
+            }
 
-                auto commit = [guardThis, ticket, deferredEntries, deferredStatusLines]() mutable
-                {
-                    if (guardThis == nullptr || guardThis->m_arkRiskRefreshTicket != ticket)
-                    {
-                        return;
-                    }
-
-                    guardThis->m_arkRiskRefreshInProgress = false;
-                    // 结果已到：收起逐来源进度行，迟到的进度投递会被控件忽略。
-                    if (guardThis->m_arkRiskProgressStrip != nullptr)
-                    {
-                        guardThis->m_arkRiskProgressStrip->finish();
-                    }
-                    if (guardThis->m_arkRiskRefreshButton != nullptr)
-                    {
-                        guardThis->m_arkRiskRefreshButton->setEnabled(true);
-                    }
-                    if (!guardThis || guardThis->m_arkRiskRefreshTicket != ticket) return;
-                    auto previousEntries = std::move(guardThis->m_arkRiskCenterEntries);
-                    guardThis->m_arkRiskCenterEntries = deferredEntries;
-                    guardThis->m_arkRiskEntriesVersion = ticket;
-                    // The old complete root is retired by its publication owner.
-                    guardThis->rebuildArkRiskCenterTable();
-                    if (!guardThis || guardThis->m_arkRiskRefreshTicket != ticket) return;
-                    guardThis->showArkRiskCenterDetailForCurrentRow();
-                    if (!guardThis || guardThis->m_arkRiskRefreshTicket != ticket) return;
-                    if (guardThis->m_arkRiskStatusLabel != nullptr)
-                    {
-                        guardThis->m_arkRiskStatusLabel->setText(
-                            QStringLiteral("状态：%1 项；%2")
-                            .arg(static_cast<qulonglong>(guardThis->m_arkRiskCenterEntries->size()))
-                            .arg(deferredStatusLines->join(QStringLiteral("；"))));
-                        if (!guardThis || guardThis->m_arkRiskRefreshTicket != ticket) return;
-                        guardThis->m_arkRiskStatusLabel->setStyleSheet(
-                            QStringLiteral("color:%1; font-weight:700;")
-                                .arg(KswordTheme::TextPrimaryHex()));
-                    }
-                };
-                if (ks::ui::DeferTableUiCommitIfContextMenuOpen(
-                        guardThis.data(),
-                        QStringLiteral("monitor-ark-risk-center-snapshot-apply"),
-                        {guardThis->m_arkRiskTable},
-                        commit))
-                {
-                    return;
-                }
-                commit();
-            });
+            guardThis->m_arkRiskRefreshInProgress = false;
+            // 结果已到：收起逐来源进度行，迟到的进度投递会被控件忽略。
+            if (guardThis->m_arkRiskProgressStrip != nullptr)
+            {
+                guardThis->m_arkRiskProgressStrip->finish();
+            }
+            if (guardThis->m_arkRiskRefreshButton != nullptr)
+            {
+                guardThis->m_arkRiskRefreshButton->setEnabled(true);
+            }
+            // 接手快照仓里最新的一份（通常就是本次发布的；表格提交在右键菜单打开时由投影自行推迟）。
+            guardThis->adoptLatestArkRiskSnapshotIfNewer();
+            if (guardThis == nullptr)
+            {
+                return;
+            }
+            guardThis->updateArkRiskWaitingState();
+            guardThis->refreshArkRiskSummary();
+        });
     });
     task->setAutoDelete(true);
     QThreadPool::globalInstance()->start(task);
@@ -2027,7 +2280,10 @@ void MonitorDock::rebuildArkRiskCenterTable()
     m_arkRiskProjectionRunning = true;
     const auto entries = m_arkRiskCenterEntries;
     const QString filter = m_arkRiskFilterEdit ? m_arkRiskFilterEdit->text().trimmed() : QString();
-    const bool highOnly = m_arkRiskHighOnlyCheck && m_arkRiskHighOnlyCheck->isChecked();
+    // verdictFilterId：当前判定筛选 id；筛选标签尚未创建时按老用户默认的“需关注”。
+    const std::string verdictFilterId = m_arkRiskVerdictFilterBar != nullptr
+        ? m_arkRiskVerdictFilterBar->currentFilter().toStdString()
+        : std::string(evidence::kArkRiskFilterAttention);
     const int sortColumn = m_arkRiskTable->horizontalHeader()->sortIndicatorSection();
     const auto sortOrder = m_arkRiskTable->horizontalHeader()->sortIndicatorOrder();
     const auto dispatcher = m_arkRiskDispatcher;
@@ -2035,10 +2291,10 @@ void MonitorDock::rebuildArkRiskCenterTable()
     const auto previousEntries = model->entriesSnapshot();
     const auto previousIndexes = model->indexesSnapshot();
     QThreadPool::globalInstance()->start(QRunnable::create([this, entries, previousEntries, previousIndexes,
-        filter, highOnly, sortColumn, sortOrder, ticket, dispatcher]() {
+        filter, verdictFilterId, sortColumn, sortOrder, ticket, dispatcher]() {
         const auto projection = ks::ui::RetainCompleteExportSnapshot<ArkRiskProjection>(
             std::make_shared<const ArkRiskProjection>(
-                buildArkRiskProjection(entries, filter, highOnly, sortColumn, sortOrder, previousEntries, previousIndexes)));
+                buildArkRiskProjection(entries, filter, verdictFilterId, sortColumn, sortOrder, previousEntries, previousIndexes)));
         dispatcher->post([this, entries, projection, ticket]() {
             m_arkRiskProjectionRunning = false;
             if (ticket != m_arkRiskProjectionTicket) { rebuildArkRiskCenterTable(); return; }
@@ -2054,7 +2310,7 @@ void MonitorDock::rebuildArkRiskCenterTable()
                 const auto current = m_arkRiskTable->currentIndex();
                 const auto selectedEntries = model->entriesSnapshot();
                 const auto selectedSource = model->sourceIndexAt(current.row());
-                const int selectedColumn = current.isValid() ? current.column() : riskColumnIndex(RiskColumn::Score);
+                const int selectedColumn = current.isValid() ? current.column() : riskColumnIndex(RiskColumn::Verdict);
                 if (current.isValid() && selectedEntries == entries && projection->previousEntries != entries)
                 {
                     // 同步重入若已发布目标根，复用原准备路径补齐当前根映射，保留最新选择。
@@ -2066,6 +2322,16 @@ void MonitorDock::rebuildArkRiskCenterTable()
                     if (alive && modelOwner && ticket == m_arkRiskProjectionTicket) rebuildArkRiskCenterTable();
                     return;
                 }
+                if (!alive || !modelOwner || ticket != m_arkRiskProjectionTicket) return;
+                // 计数与摘要：筛选标签计数、显示行数与判定计数都来自这一次投影，与表格内容同步更新。
+                m_arkRiskVisibleRowCount = model->rowCount();
+                m_arkRiskFilterCounts = projection->counts;
+                m_arkRiskTally = projection->tally;
+                if (m_arkRiskVerdictFilterBar != nullptr)
+                {
+                    m_arkRiskVerdictFilterBar->setCounts(projection->counts);
+                }
+                refreshArkRiskSummary();
                 if (!alive || !modelOwner || ticket != m_arkRiskProjectionTicket) return;
                 if (!m_arkRiskTable->currentIndex().isValid())
                 {
@@ -2087,13 +2353,15 @@ void MonitorDock::rebuildArkRiskCenterTable()
 void MonitorDock::showArkRiskCenterDetailForCurrentRow() const
 {
     // 输入：无，读取当前表格选择。
-    // 处理：通过缓存索引展开摘要和 JSON payload。
+    // 处理：通过缓存索引展开摘要和 JSON payload，并同步刷新原因/建议说明条。
     // 返回：无返回值。
     if (m_arkRiskDetailEdit == nullptr || m_arkRiskTable == nullptr)
     {
         return;
     }
-    const auto* source = static_cast<ArkRiskSnapshotModel*>(m_arkRiskTable->model())->entryAt(m_arkRiskTable->currentIndex().row());
+    // 说明条与详情区读同一条当前行：被标出的行显示原因与建议，其余隐藏。
+    refreshArkRiskGuidance();
+    const ArkRiskCenterEntry* source = currentArkRiskEntry();
     if (source == nullptr)
     {
         m_arkRiskDetailEdit->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("请选择一条风险记录。")));
@@ -2102,6 +2370,8 @@ void MonitorDock::showArkRiskCenterDetailForCurrentRow() const
     const auto& entry = *source;
     ks::ui::FieldDocument detail;
     detail.section(QStringLiteral("ARK 风险详情"));
+    // 判定放在第一项，与判定列的文字一致。
+    detail.field(QStringLiteral("判定"), ks::i18n::sourceText(arkRiskVerdictSourceText(entry.verdict)));
     detail.field(QStringLiteral("riskScore"), entry.riskScoreText);
     detail.field(QStringLiteral("source"), entry.sourceName);
     detail.field(QStringLiteral("category"), entry.category);
@@ -2109,6 +2379,19 @@ void MonitorDock::showArkRiskCenterDetailForCurrentRow() const
     detail.field(QStringLiteral("detail"), entry.detail);
     detail.nodes.append(nativeJsonNode(QStringLiteral("Evidence"), entry.payload));
     m_arkRiskDetailEdit->setDocument(detail);
+}
+
+const MonitorDock::ArkRiskCenterEntry* MonitorDock::currentArkRiskEntry() const
+{
+    // 输入：无，读取结果表当前行。
+    // 处理：风险表直接挂 ArkRiskSnapshotModel（无代理），显示行号就是模型行号。
+    // 返回：指向模型当前持有的已发布快照里的条目；没有表格或当前行时返回空。
+    if (m_arkRiskTable == nullptr)
+    {
+        return nullptr;
+    }
+    const auto* model = static_cast<const ArkRiskSnapshotModel*>(m_arkRiskTable->model());
+    return model != nullptr ? model->entryAt(m_arkRiskTable->currentIndex().row()) : nullptr;
 }
 
 void MonitorDock::navigateToProcessDetailFromArkRiskRow(const int tableRow)

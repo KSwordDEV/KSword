@@ -931,6 +931,7 @@
     <ClCompile Include="..\..\shared\evidence\MemoryTamperCrossView.cpp" />
     <ClCompile Include="..\..\shared\evidence\DmaProcessOpPlan.cpp" />
     <ClCompile Include="..\..\shared\evidence\InjectionSurvey.cpp" />
+    <ClCompile Include="..\..\shared\evidence\ArkRiskScore.cpp" />
     <ClCompile Include="ArkDriverClient\ArkDriverCapability.cpp" />
     <ClCompile Include="ArkDriverClient\ArkDriverDynData.cpp" />
     <ClCompile Include="ArkDriverClient\ArkRuntimeDynData.cpp" />
@@ -1631,6 +1632,7 @@
     <ClInclude Include="UI\MemoryWorkbench\WorkbenchWriteOperationRunner.h" />
     <ClInclude Include="..\..\shared\evidence\SyscallCorrelation.h" />
     <ClInclude Include="..\..\shared\evidence\InjectionSurvey.h" />
+    <ClInclude Include="..\..\shared\evidence\ArkRiskScore.h" />
     <ClInclude Include="..\..\shared\ProcessTerminateMethods.h" />
     <ClInclude Include="..\..\shared\crash\WinCrashHandler.h" />
     <ClInclude Include="ArkDriverClient\ArkDriverCapabilities.h" />
@@ -2261,6 +2263,8 @@
     <ClCompile Include="UI\TableActionProgress.cpp" />
     <ClCompile Include="UI\FeatureNavigatorFirstRun.cpp" />
     <ClCompile Include="MemoryDock\DmaProcessOpPage.UiBuild.cpp" />
+    <ClCompile Include="MonitorDock\MonitorDock.ArkRiskSnapshot.cpp" />
+    <ClCompile Include="MonitorDock\MonitorDock.ArkRiskVerdict.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>

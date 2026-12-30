@@ -244,30 +244,48 @@ namespace ks::home
             return presentation;
         }
 
-        // presentDeepCategory 作用：深度类别卡片，按风险中心评分统计高风险条目。
+        // presentDeepCategory 作用：深度类别卡片，按风险中心判定（与风险中心同一个值）统计条目。
+        // 规则：有可疑或高危 → 写“N 项高风险”并取最高等级；否则有提示 → 提示色；
+        //      覆盖不完整时结论写“检查不完整”，不显示干净结论；提示条数附在说明里。
+        // 入参 result：本类别结果；maxFindingLevel：本类别发现里的最高判定等级。返回：行内容。
         CategoryPresentation presentDeepCategory(const HealthCategoryResult& result,
             const ks::ui::VerdictLevel maxFindingLevel)
         {
             CategoryPresentation presentation;
+            const bool partial = result.state == HealthState::Partial; // partial：本类别覆盖是否不完整。
             if (result.attention > 0)
             {
                 presentation.level = maxFindingLevel;
                 presentation.headline = tr(QStringLiteral("%1 项高风险")).arg(result.attention);
             }
-            else if (result.state == HealthState::Partial)
-            {
-                // 没有高风险项但覆盖不完整：用次要色写“检查不完整”，不显示绿色的干净结论。
-                presentation.level = ks::ui::VerdictLevel::Unverifiable;
-                presentation.headline = tr(QStringLiteral("检查不完整"));
-            }
             else
             {
-                presentation.level = ks::ui::VerdictLevel::Trusted;
-                presentation.headline = tr(QStringLiteral("未发现高风险项"));
+                // 没有高风险项：覆盖不完整时写“检查不完整”，完整时写“未发现高风险项”。
+                presentation.headline = partial
+                    ? tr(QStringLiteral("检查不完整"))
+                    : tr(QStringLiteral("未发现高风险项"));
+                if (result.notice > 0)
+                {
+                    // 只有提示（私有可执行、类映像内存、PID 字段不一致等）：用提示色，不计入需要关注。
+                    presentation.level = ks::ui::VerdictLevel::Notice;
+                }
+                else if (partial)
+                {
+                    // 没有提示但覆盖不完整：用次要色，不显示绿色的干净结论。
+                    presentation.level = ks::ui::VerdictLevel::Unverifiable;
+                }
+                else
+                {
+                    presentation.level = ks::ui::VerdictLevel::Trusted;
+                }
             }
             QStringList details;
             details << tr(QStringLiteral("共 %1 条记录，低风险 %2 条")).arg(result.total).arg(result.counters[0]);
-            if (result.state == HealthState::Partial)
+            if (result.notice > 0)
+            {
+                details << tr(QStringLiteral("提示 %1")).arg(result.notice);
+            }
+            if (partial)
             {
                 details << tr(QStringLiteral("部分来源失败或结果不完整"));
             }
@@ -502,9 +520,14 @@ namespace ks::home
         default:
             break;
         }
+        // 内核风险条目：按风险中心判定映射来的等级写短文字（与风险中心判定列同一组文字）。
         if (finding.level == ks::ui::VerdictLevel::Danger)
         {
             return tr(QStringLiteral("高危"));
+        }
+        if (finding.level == ks::ui::VerdictLevel::Notice)
+        {
+            return tr(QStringLiteral("提示"));
         }
         return tr(QStringLiteral("可疑"));
     }

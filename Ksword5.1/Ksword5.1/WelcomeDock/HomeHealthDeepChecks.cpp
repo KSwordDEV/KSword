@@ -4,9 +4,10 @@
 #include "../UI/AsyncOperation.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../MonitorDock/MonitorDock.h"
+#include "../../../shared/evidence/ArkRiskScore.h"
 
+#include <QDateTime>
 #include <QElapsedTimer>
-#include <QJsonObject>
 #include <QString>
 
 #include <algorithm>
@@ -17,24 +18,14 @@ namespace ks::home
 {
     namespace
     {
-        // 风险分数阈值：与风险中心“仅高风险”（>= 50）一致才计入需要关注；
-        // 70 以上标为高危，50–69 标为可疑，低于 50 只计入类别总数。
-        constexpr double kAttentionScore = 50.0;
-        constexpr double kDangerScore = 70.0;
+        // ArkRiskSourceGroup：风险中心共享判定层的来源组枚举的简写。
+        using ArkRiskSourceGroup = Ksword::Evidence::ArkRiskSourceGroup;
 
         // 第一个深度类别的下标；深度类别在 HealthCategory 中连续排列到末尾。
         constexpr int kFirstDeepIndex = static_cast<int>(HealthCategory::KernelCrossView);
 
-        // 跳转目标常量：与各 Dock 页面目录登记一致。
-        const QString kDockProcess = QStringLiteral("process");
-        const QString kDockKernel = QStringLiteral("kernel");
-        const QString kDockDriver = QStringLiteral("driver");
+        // 跳转目标常量：深度类别与深度发现统一去 ARK 风险中心（与监控 Dock 页面目录登记一致）。
         const QString kDockMonitor = QStringLiteral("monitor");
-        const QString kPageProcessCrossView = QStringLiteral("cross_view");
-        const QString kPageKernelInline = QStringLiteral("audit.inline");
-        const QString kPageKernelIat = QStringLiteral("audit.iat");
-        const QString kPageKernelCallbacks = QStringLiteral("audit.callbacks");
-        const QString kPageDriverIntegrity = QStringLiteral("integrity");
         const QString kPageMonitorRisk = QStringLiteral("ark-risk");
 
         // DeepCategoryOutcome：由来源状态与条目算出的一个深度类别结果。
@@ -44,69 +35,65 @@ namespace ks::home
             bool driverMissing = false;      // driverMissing：失败原因是驱动设备打不开（中途被卸载）。
         };
 
-        // categoryForSource 作用：把风险中心来源名映射到首页深度类别；不属于五类的来源返回 Count。
-        HealthCategory categoryForSource(const QString& sourceName)
-        {
-            if (sourceName == QStringLiteral("Process Cross-View") || sourceName == QStringLiteral("Thread Cross-View"))
-                return HealthCategory::KernelCrossView;
-            if (sourceName == QStringLiteral("Inline Hook") || sourceName == QStringLiteral("IAT/EAT Hook"))
-                return HealthCategory::KernelHooks;
-            if (sourceName == QStringLiteral("Callback"))
-                return HealthCategory::KernelCallbacks;
-            if (sourceName == QStringLiteral("Driver Integrity") || sourceName == QStringLiteral("CPU Integrity"))
-                return HealthCategory::DriverIntegrity;
-            if (sourceName == QStringLiteral("Memory Evidence"))
-                return HealthCategory::KernelMemory;
-            return HealthCategory::Count;
-        }
-
-        // expectedSourceCount 作用：每个深度类别对应的来源路数（与 categoryForSource 的映射一致）。
-        // 某类别已记录的来源数达到这个值，就说明它的数据已经齐了，可以先行交出结果。
-        int expectedSourceCount(const HealthCategory category)
+        // sourceGroupForCategory 作用：把首页深度类别映射到风险中心来源组（风险中心分组筛选用同一组）。
+        // 调用方式：纯计算，任意线程可用。
+        // 入参 category：首页类别；groupOut：输出来源组，只在返回 true 时写入。
+        // 返回：category 属于五个深度类别时为 true，其它类别返回 false。
+        bool sourceGroupForCategory(const HealthCategory category, ArkRiskSourceGroup& groupOut)
         {
             switch (category)
             {
             case HealthCategory::KernelCrossView:
+                groupOut = ArkRiskSourceGroup::CrossView;
+                return true;
             case HealthCategory::KernelHooks:
-            case HealthCategory::DriverIntegrity:
-                return 2;
+                groupOut = ArkRiskSourceGroup::Hooks;
+                return true;
             case HealthCategory::KernelCallbacks:
+                groupOut = ArkRiskSourceGroup::Callbacks;
+                return true;
+            case HealthCategory::DriverIntegrity:
+                groupOut = ArkRiskSourceGroup::DriverIntegrity;
+                return true;
             case HealthCategory::KernelMemory:
-                return 1;
+                groupOut = ArkRiskSourceGroup::Memory;
+                return true;
             default:
-                return 0;
+                return false;
             }
         }
 
-        // targetForSource 作用：深度发现的“查看”去向，按来源选择最贴近的深层页面。
-        HealthNavigationTarget targetForSource(const QString& sourceName)
+        // categoryForSourceGroup 作用：把风险中心来源组映射回首页深度类别。
+        // 入参 group：来源组；返回：对应的深度类别，“其它”组（写入审计）不属于首页五类，返回 Count。
+        HealthCategory categoryForSourceGroup(const ArkRiskSourceGroup group)
+        {
+            switch (group)
+            {
+            case ArkRiskSourceGroup::CrossView:
+                return HealthCategory::KernelCrossView;
+            case ArkRiskSourceGroup::Hooks:
+                return HealthCategory::KernelHooks;
+            case ArkRiskSourceGroup::Callbacks:
+                return HealthCategory::KernelCallbacks;
+            case ArkRiskSourceGroup::DriverIntegrity:
+                return HealthCategory::DriverIntegrity;
+            case ArkRiskSourceGroup::Memory:
+                return HealthCategory::KernelMemory;
+            case ArkRiskSourceGroup::Other:
+            default:
+                return HealthCategory::Count;
+            }
+        }
+
+        // targetForSourceGroup 作用：深度发现的“查看”去向：ARK 风险中心，筛选到本类别的来源组。
+        // 落地分组标签与首页这一行按同一规则计数（不含状态行）；快照就是首页这一次采集时计数一致。
+        // 入参 group：来源组；返回：去向（dockKey/pageId/filterId）。
+        HealthNavigationTarget targetForSourceGroup(const ArkRiskSourceGroup group)
         {
             HealthNavigationTarget target;
-            const HealthCategory category = categoryForSource(sourceName);
-            switch (category)
-            {
-            case HealthCategory::KernelCrossView:
-                target.dockKey = kDockProcess;
-                target.pageId = kPageProcessCrossView;
-                break;
-            case HealthCategory::KernelHooks:
-                target.dockKey = kDockKernel;
-                target.pageId = sourceName == QStringLiteral("IAT/EAT Hook") ? kPageKernelIat : kPageKernelInline;
-                break;
-            case HealthCategory::KernelCallbacks:
-                target.dockKey = kDockKernel;
-                target.pageId = kPageKernelCallbacks;
-                break;
-            case HealthCategory::DriverIntegrity:
-                target.dockKey = kDockDriver;
-                target.pageId = kPageDriverIntegrity;
-                break;
-            case HealthCategory::KernelMemory:
-            default:
-                target.dockKey = kDockMonitor;
-                target.pageId = kPageMonitorRisk;
-                break;
-            }
+            target.dockKey = kDockMonitor;
+            target.pageId = kPageMonitorRisk;
+            target.filterId = QString::fromLatin1(Ksword::Evidence::ArkRiskSourceGroupFilterId(group));
             return target;
         }
 
@@ -122,9 +109,10 @@ namespace ks::home
 
         // computeDeepCategory 作用：按一个类别的来源状态与条目算出类别结果，采集途中与采集结束共用同一规则。
         // 规则：同一类别有两路来源时，任一路成功即可得到结果，两路都失败才算失败；
-        //      一路失败另一路成功、或成功来源覆盖不完整，记为不完整。
+        //      一路失败另一路成功、成功来源覆盖不完整，或采集被取消时本类别还有来源没查到，记为不完整。
+        // 条目统计与风险中心分组标签同一规则：只数本来源组的非状态行，判定取采集线程上算好的 entry.verdict。
         // 入参 category：深度类别；sources/entries：截至目前的来源状态与条目；collectionCanceled：采集是否被取消。
-        // 返回：类别结果、发现与“驱动设备打不开”标记。
+        // 返回：类别结果、发现与“驱动设备打不开”标记；category 不是深度类别时只返回“未检查”。
         DeepCategoryOutcome computeDeepCategory(const HealthCategory category,
             const std::vector<MonitorDock::ArkRiskSourceStatus>& sources,
             const std::vector<MonitorDock::ArkRiskCenterEntry>& entries,
@@ -133,19 +121,27 @@ namespace ks::home
             DeepCategoryOutcome deep;
             HealthCategoryResult& result = deep.outcome.result;
             result.category = category;
+            ArkRiskSourceGroup group = ArkRiskSourceGroup::Other; // group：本类别对应的风险中心来源组。
+            if (!sourceGroupForCategory(category, group))
+            {
+                // 调用方只传五个深度类别；其它类别没有来源组，保持“未检查”。
+                return deep;
+            }
 
-            // ---- 来源状态计数：成功、失败、不支持、设备打不开、覆盖不完整 ----
-            int okSources = 0;
-            int failedSources = 0;
-            int unsupportedSources = 0;
-            int deviceMissingSources = 0;
-            int partialSources = 0;
+            // ---- 来源状态计数：已记录、成功、失败、不支持、设备打不开、覆盖不完整 ----
+            int recordedSources = 0;      // recordedSources：本来源组已记录的来源数（成功与失败都算）。
+            int okSources = 0;            // okSources：查询成功的来源数。
+            int failedSources = 0;        // failedSources：查询失败的来源数。
+            int unsupportedSources = 0;   // unsupportedSources：失败原因是驱动不支持的来源数。
+            int deviceMissingSources = 0; // deviceMissingSources：失败原因是驱动设备打不开的来源数。
+            int partialSources = 0;       // partialSources：成功但覆盖不完整的来源数。
             for (const MonitorDock::ArkRiskSourceStatus& source : sources)
             {
-                if (categoryForSource(source.sourceName) != category)
+                if (source.sourceGroup != group)
                 {
                     continue;
                 }
+                ++recordedSources;
                 if (source.ok)
                 {
                     ++okSources;
@@ -190,9 +186,11 @@ namespace ks::home
                     result.state = HealthState::Failed;
                 }
             }
-            else if (failedSources > 0 || partialSources > 0)
+            else if (failedSources > 0 || partialSources > 0
+                || (collectionCanceled && recordedSources < Ksword::Evidence::ArkRiskSourceGroupExpectedSources(group)))
             {
-                // 有来源失败，或成功的来源覆盖不完整：结果不完整，不能显示成干净的完整扫描。
+                // 有来源失败、成功的来源覆盖不完整，或取消时本类别还有来源没查到：
+                // 结果不完整，不能显示成干净的完整扫描（风险中心同一次采集也标为不完整）。
                 result.state = HealthState::Partial;
             }
             else
@@ -200,32 +198,38 @@ namespace ks::home
                 result.state = HealthState::Done;
             }
 
-            // ---- 逐条统计风险条目；来源失败时写入的状态行（payload 带 unsupported 键）不计入 ----
+            // ---- 逐条统计风险条目：与风险中心分组标签同一批（本来源组的非状态行） ----
+            // 判定在采集线程上随条目算好，首页与风险中心读同一个值：
+            // 高危/可疑计入需要关注，提示计入提示，低风险只计入 counters[0]。
+            const HealthNavigationTarget target = targetForSourceGroup(group); // target：本类别发现的“查看”去向。
             for (const MonitorDock::ArkRiskCenterEntry& entry : entries)
             {
-                if (categoryForSource(entry.sourceName) != category
-                    || entry.payload.contains(QStringLiteral("unsupported")))
+                Ksword::Evidence::ArkRiskRowFacts facts; // facts：判定层计数所需的行事实（来源组、判定、是否状态行）。
+                facts.group = entry.sourceGroup;
+                facts.verdict = entry.verdict;
+                facts.statusRow = entry.statusRow;
+                if (!Ksword::Evidence::ArkRiskRowCountsInGroup(facts, group))
                 {
                     continue;
                 }
                 ++result.total;
                 ++result.checked;
-                if (entry.riskScore < kAttentionScore)
+                if (!Ksword::Evidence::ArkRiskVerdictIsFlagged(entry.verdict))
                 {
-                    // counters[0]：低于关注阈值的低风险条目数，只在说明里显示。
+                    // counters[0]：判定为低风险的条目数，只在说明里显示（“无法检查”只出现在已排除的状态行上）。
                     ++result.counters[0];
                     continue;
                 }
                 HealthFinding finding;
                 finding.category = category;
-                finding.level = entry.riskScore >= kDangerScore ? ks::ui::VerdictLevel::Danger : ks::ui::VerdictLevel::Suspicious;
-                // 高危与可疑按同一条“需要关注”规则计数。
+                finding.level = MonitorDock::arkRiskVerdictLevel(entry.verdict);
+                // 高危与可疑计入需要关注、提示计入提示，与首页其它类别同一条计数规则。
                 detail::CountFindingLevel(result, finding.level);
                 finding.reason = HealthReason::KernelRiskEntry;
                 finding.objectText = entry.title;
                 finding.locationText = entry.detail;
                 finding.sourceText = entry.sourceName;
-                finding.target = targetForSource(entry.sourceName);
+                finding.target = target;
                 deep.outcome.findings.push_back(finding);
             }
             return deep;
@@ -256,7 +260,10 @@ namespace ks::home
         report.driverAvailable = ProbeDriverAvailableSilently();
         if (!report.driverAvailable)
         {
-            // 驱动未加载：不发起任何深度查询，界面据此显示“需要驱动”和“加载驱动”入口。
+            // 驱动未加载：不发起任何深度查询（因此不会触发全局“需要启用 R0”提示），界面据此显示“需要驱动”和“加载驱动”入口。
+            // 同时向风险中心共享快照发布“驱动不可用”，风险中心页与首页显示同一个“需要驱动”状态；
+            // 首页不接触任何 MonitorDock 实例，监控 Dock 还没创建时由共享快照保留到它首次创建。
+            MonitorDock::publishArkRiskDriverUnavailable(MonitorDock::ArkRiskSnapshotOrigin::HomeDeepCheck);
             markDeepCategories(report, HealthState::NeedsDriver);
             for (int index = kFirstDeepIndex; index < kHealthCategoryCount; ++index)
             {
@@ -284,11 +291,12 @@ namespace ks::home
 
         // 逐来源回调：先给所有未交出的类别报告“已查 n/共 m 路”，再把来源已齐的类别先行交出结果。
         // 先行结果与最终结果用同一规则计算；最终报告仍以排序、固定身份后的完整采集为准。
+        // 来源组与判定由采集线程在记录每路来源时写好（progress.partial 已带上），这里只读不算。
         const MonitorDock::ArkRiskProgressCallback onSource =
             [&sink, &stream, &timer](const MonitorDock::ArkRiskCollectionProgress& progress)
             {
                 const qint64 nowMs = timer.elapsed();
-                const HealthCategory sourceCategory = categoryForSource(progress.sourceName);
+                const HealthCategory sourceCategory = categoryForSourceGroup(progress.sourceGroup);
                 if (sourceCategory != HealthCategory::Count)
                 {
                     stream.elapsed[static_cast<std::size_t>(CategoryIndex(sourceCategory))] += nowMs - stream.lastSourceDoneMs;
@@ -303,12 +311,17 @@ namespace ks::home
                     const HealthCategory category = static_cast<HealthCategory>(index);
                     detail::ReportSimpleProgress(sink, category, progress.doneSources, progress.totalSources);
 
-                    // 本类别已记录的来源数达到应有路数：数据已齐，先行交出。
+                    // 本类别已记录的来源数达到本来源组应有路数：数据已齐，先行交出。
+                    ArkRiskSourceGroup group = ArkRiskSourceGroup::Other; // group：本类别对应的风险中心来源组。
+                    if (!sourceGroupForCategory(category, group))
+                    {
+                        continue;
+                    }
                     const int recorded = static_cast<int>(std::count_if(progress.partial->sources.begin(),
-                        progress.partial->sources.end(), [category](const MonitorDock::ArkRiskSourceStatus& source) {
-                            return categoryForSource(source.sourceName) == category;
+                        progress.partial->sources.end(), [group](const MonitorDock::ArkRiskSourceStatus& source) {
+                            return source.sourceGroup == group;
                         }));
-                    if (recorded < expectedSourceCount(category))
+                    if (recorded < Ksword::Evidence::ArkRiskSourceGroupExpectedSources(group))
                     {
                         continue;
                     }
@@ -321,8 +334,15 @@ namespace ks::home
                     stream.streamed[static_cast<std::size_t>(index)] = true;
                 }
             };
+        // 采集并发布：collectArkRiskEntries 把本次结果发布到风险中心共享快照（取消时按来源组与上一份合并），
+        // 风险中心页接手快照里最新的结果，不再重复扫描；返回的是本次运行的原始结果，首页按类别自行合并。
         const MonitorDock::ArkRiskCollection collection = MonitorDock::collectArkRiskEntries(
-            sessionBootId, token.generation(), [&token]() { return token.isCanceled(); }, onSource);
+            sessionBootId, MonitorDock::ArkRiskSnapshotOrigin::HomeDeepCheck,
+            [&token]() { return token.isCanceled(); }, onSource);
+
+        // finalSampledAt：采集返回（即已发布到共享快照）的时刻；没能先行交出的类别统一用这一个时间，
+        // 同一次运行里这些类别的采集时间一致，也与风险中心这份快照的采集时间只差发布本身的耗时。
+        const QDateTime finalSampledAt = QDateTime::currentDateTime();
 
         // 最终结果：用排序、固定身份后的完整采集重新计算每个深度类别，写入报告。
         for (int index = kFirstDeepIndex; index < kHealthCategoryCount; ++index)
@@ -331,9 +351,9 @@ namespace ks::home
             DeepCategoryOutcome deep = computeDeepCategory(category, collection.sources, collection.entries,
                 collection.canceled);
             deep.outcome.result.elapsedMs = stream.elapsed[static_cast<std::size_t>(index)];
-            // 最终合并只更新判定，保留该类别首次收齐数据的时间。
+            // 最终合并只更新判定，保留该类别首次收齐数据的时间；没有先行交出的类别取采集返回时刻。
             const QDateTime& sampledAt = stream.sampledAt[static_cast<std::size_t>(index)];
-            deep.outcome.result.sampledAt = sampledAt.isValid() ? sampledAt : QDateTime::currentDateTime();
+            deep.outcome.result.sampledAt = sampledAt.isValid() ? sampledAt : finalSampledAt;
             if (deep.driverMissing)
             {
                 report.driverAvailable = false;

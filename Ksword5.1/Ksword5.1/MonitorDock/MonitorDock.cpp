@@ -4833,10 +4833,11 @@ void MonitorDock::triggerDeferredDiscoveryForCurrentTab()
         return;
     }
 
-    if (currentPage == m_arkRiskCenterPage && !m_arkRiskCenterInitialDiscoveryDone)
+    if (currentPage == m_arkRiskCenterPage)
     {
-        m_arkRiskCenterInitialDiscoveryDone = true;
-        refreshArkRiskCenterAsync();
+        // 进入风险中心：先接手共享快照（首页深度体检可能刚采集过），
+        // 只有完全没有数据、也没有采集在进行时才自动刷新一次（实现见 MonitorDock.ArkRiskVerdict.cpp）。
+        enterArkRiskCenterPage();
     }
 }
 
@@ -5009,6 +5010,17 @@ MonitorDock::~MonitorDock()
     if (m_wmiFilterProjection) m_wmiFilterProjection->close();
     if (m_arkRiskExportOperation) m_arkRiskExportOperation->close();
     if (m_arkRiskDispatcher) m_arkRiskDispatcher->close();
+    // 风险中心：先关投递器再注销快照监听者，迟到的通知只会投递到已关闭的投递器而什么都不做；
+    // 同时置位取消标记，比本页活得久的采集线程在下一路来源前停下。
+    if (m_arkRiskSnapshotListenerId != 0U)
+    {
+        removeArkRiskSnapshotListener(m_arkRiskSnapshotListenerId);
+        m_arkRiskSnapshotListenerId = 0U;
+    }
+    if (m_arkRiskCancelFlag)
+    {
+        m_arkRiskCancelFlag->store(true);
+    }
     ++m_arkRiskProjectionTicket;
     // 析构阶段必须同步等待线程退出，防止对象释放后后台线程仍访问成员。
     stopWmiSubscriptionInternal(true);

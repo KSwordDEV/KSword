@@ -2647,6 +2647,9 @@
     <ClCompile Include="..\..\shared\evidence\InjectionSurvey.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\shared\evidence\ArkRiskScore.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <QtMoc Include="Ksword5.cpp">
@@ -4442,6 +4445,9 @@
     <ClInclude Include="..\..\shared\evidence\InjectionSurvey.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ArkRiskScore.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <None Include="qtvars.pro" />
@@ -5125,6 +5131,12 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="MemoryDock\DmaProcessOpPage.UiBuild.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="MonitorDock\MonitorDock.ArkRiskSnapshot.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="MonitorDock\MonitorDock.ArkRiskVerdict.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
