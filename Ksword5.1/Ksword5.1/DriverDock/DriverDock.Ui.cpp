@@ -433,9 +433,9 @@ void DriverDock::changeEvent(QEvent* event)
         applyTranslatedHeaders();
         updateDebugCaptureButtonState();
         refreshDebugOutputLines();
-        // 签名缓存只保存语义；切换语言时同步重建行文本、筛选结果、详情和摘要。
+        // 签名缓存只保存语义；切换语言时同步重建行文本、筛选结果、详情和摘要
+        // （重建末尾会按缓存重新生成页底摘要行，不重跑后台扫描）。
         rebuildLoadedModuleTable();
-        updateLoadedModuleEvidenceStatusText();
         ++m_driverObjectLanguageRevision;
         refreshDriverObjectQueryPresentation();
         rebuildDriverObjectEvidenceViews();
@@ -444,6 +444,8 @@ void DriverDock::changeEvent(QEvent* event)
         (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange))
     {
         refreshFastIoEvidenceTheme();
+        // 内核模块表的判定底色与签名/证据文字色是按当时主题写入的画刷，主题变化后重新着色。
+        refreshModuleVerdictTheme();
     }
 }
 
@@ -685,9 +687,7 @@ void DriverDock::initializeKernelModuleTab()
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshModuleEvidenceButton);
     ks::ui::ApplyFlatButtonTheme(m_refreshModuleEvidenceButton,
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
-    m_moduleEvidenceStatusLabel = new QLabel(driverText(
-        "driver.overview.evidence.status.waiting", QStringLiteral("证据：等待刷新")), m_kernelModulePage);
-    m_moduleEvidenceStatusLabel->setWordWrap(true);
+    // 证据采集状态统一写在页底摘要行（initializeModuleVerdictUi 创建），工具栏不再放状态文字。
     m_moduleFilterEdit = new QLineEdit(m_kernelModulePage);
     ks::ui::StyleSearchField(m_moduleFilterEdit);
     m_moduleFilterEdit->setPlaceholderText(driverText(
@@ -697,11 +697,15 @@ void DriverDock::initializeKernelModuleTab()
     m_kernelModuleToolLayout->addWidget(m_refreshModuleButton);
     m_kernelModuleToolLayout->addWidget(m_refreshModuleEvidenceButton);
     m_kernelModuleToolLayout->addWidget(m_moduleFilterEdit, 1);
-    m_kernelModuleToolLayout->addWidget(m_moduleEvidenceStatusLabel);
     ks::ui::NormalizeToolbarRow(m_kernelModuleToolLayout);
     m_kernelModuleLayout->addLayout(m_kernelModuleToolLayout);
 
-    m_moduleTable = new ks::ui::VisibleTableWidget(m_kernelModulePage);
+    // moduleSplitter：页面自有的纵向分隔器，上为模块表、下为证据详情；
+    // 详情布局按这两个直接面板显式登记，结构与原先由详情宿主自动包装的分隔器相同（3:1、占满剩余高度）。
+    QSplitter* moduleSplitter = new QSplitter(Qt::Vertical, m_kernelModulePage);
+    m_kernelModuleLayout->addWidget(moduleSplitter, 1);
+
+    m_moduleTable = new ks::ui::VisibleTableWidget(moduleSplitter);
     ks::ui::SetTableRowFilterBusinessOwnership(m_moduleTable,
         ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
     // 加载模块证据需要保留新增/消失与来源变化的快照。
@@ -716,15 +720,19 @@ void DriverDock::initializeKernelModuleTab()
     m_moduleTable->verticalHeader()->setVisible(false);
     m_moduleTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_moduleTable->horizontalHeader()->setSectionResizeMode(ModuleImagePathColumn, QHeaderView::Stretch);
-    m_kernelModuleLayout->addWidget(m_moduleTable, 3);
+    moduleSplitter->addWidget(m_moduleTable);
 
-    m_moduleEvidenceDetailEditor = new ks::ui::StructuredFieldView(m_kernelModulePage);
+    m_moduleEvidenceDetailEditor = new ks::ui::StructuredFieldView(moduleSplitter);
 
     m_moduleEvidenceDetailEditor->setDocument(ks::ui::FieldDocument{}.note(driverText(
         "driver.overview.evidence.detail.initial", QStringLiteral("请选择一条已加载模块，或点击证据刷新按钮。"))));
-    m_kernelModuleLayout->addWidget(m_moduleEvidenceDetailEditor, 2);
+    moduleSplitter->addWidget(m_moduleEvidenceDetailEditor);
+    moduleSplitter->setStretchFactor(0, 3);
+    moduleSplitter->setStretchFactor(1, 1);
+    // 显式登记：主面板就是模块表本身（表格操作条绘制在表格内部，不另包一层），详情面板就是证据详情。
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
-        m_moduleTable, m_moduleEvidenceDetailEditor, m_kernelModulePage);
+        m_moduleTable, m_moduleEvidenceDetailEditor, m_kernelModulePage,
+        moduleSplitter, m_moduleTable, m_moduleEvidenceDetailEditor);
     // 统一列表骨架：判定徽章列、带计数筛选标签、选中说明条与页底摘要行（说明条只在选中被标出的模块时出现）。
     initializeModuleVerdictUi();
     addNavigationPage(m_tabWidget,m_kernelModulePage,"kernel_modules",QIcon(":/Icon/process_list.svg"));

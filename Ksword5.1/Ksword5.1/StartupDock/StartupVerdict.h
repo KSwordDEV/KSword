@@ -37,11 +37,10 @@ namespace ks::startup_ui
     // ClassifyStartupEntry 作用：按后端记录计算判定类别；纯计算，可在任何线程调用。
     StartupVerdictKind ClassifyStartupEntry(const ks::startup::StartupEntry& entry);
 
-    // StartupVerdictLevel 作用：判定类别对应的统一判定等级（决定徽章颜色）。
+    // StartupVerdictLevel 作用：判定类别对应的统一判定等级（决定判定文字颜色与整行淡底色）。
+    // 是否计入“需关注”统一用 ks::ui::IsAttentionVerdict(StartupVerdictLevel(kind)) 判断，
+    // 即签名不可信、映像劫持、确认隐藏与疑似隐藏；本文件不再单独维护一份规则。
     ks::ui::VerdictLevel StartupVerdictLevel(StartupVerdictKind kind);
-
-    // StartupVerdictNeedsAttention 作用：是否计入“需关注”（签名不可信、映像劫持、隐藏）。
-    bool StartupVerdictNeedsAttention(StartupVerdictKind kind);
 
     // StartupVerdictText 作用：判定徽章短文字（当前语言），只能在界面线程调用。
     QString StartupVerdictText(StartupVerdictKind kind);

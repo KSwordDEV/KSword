@@ -16,6 +16,7 @@
 #include <QHash>
 #include <QIcon>
 #include <QPersistentModelIndex>
+#include <QRgb>     // QRgb：记录上次套用的判定配色，主题没变时跳过重设。
 #include <QSet>
 #include <QVector>
 #include <QWidget>
@@ -141,9 +142,10 @@ public:
     static int toStartupColumn(StartupColumn column);
 
     // applyNavigationFilter 作用：
-    // - 首页体检或功能目录跳转到启动项页后，切换判定筛选标签；
+    // - 首页体检或功能目录跳转到启动项页后，清空文字搜索并切换判定筛选标签；
+    // - “隐藏微软项”保持用户的选择，它藏起的需关注条数由页底摘要行写明；
     // - 入参 pageId：目标页目录 id（分类切换已由导航完成，这里不再处理）；filterId：筛选 id；
-    // - 返回：识别并应用了筛选为 true。
+    // - 返回：识别并应用了筛选为 true；不认识的 id 返回 false，且不改搜索框。
     bool applyNavigationFilter(const QString& pageId, const QString& filterId);
 
 private:
@@ -260,7 +262,17 @@ private:
     int findEntryIndexByTableRow(StartupCategory category, int row) const;
     int findEntryIndexByRegistryTreeItem(const QTreeWidgetItem* treeItem) const;
     bool isRegistryBackedStartupEntry(const StartupEntry& entry) const;
+    // entryBelongsToCategoryView 作用：判断条目是否属于某个分类页实际列出的范围；
+    // - 调用方式：落表扫描、筛选计数与页底摘要共用，保证“计数的条目”就是“表格/树里列出的条目”；
+    // - 传入：entry 为待判断的条目；category 为分类页（总览收全部，高级注册表收有注册表位置的登录项与注册表项）；
+    // - 传出：属于该分类页的范围时为 true（不看判定筛选、文字搜索与“隐藏微软项”）。
+    bool entryBelongsToCategoryView(const StartupEntry& entry, StartupCategory category) const;
     bool entryMatchesCurrentFilter(const StartupEntry& entry) const;
+    // entryHiddenByMicrosoftOption 作用：判断条目是否因勾选“隐藏微软项”而不显示；
+    // - 调用方式：entryMatchesCurrentFilter 与页底摘要共用同一条规则；
+    // - 传入：entry 为待判断的条目；
+    // - 传出：选项已勾选且发布者含 Microsoft/Windows 时为 true。
+    bool entryHiddenByMicrosoftOption(const StartupEntry& entry) const;
     QTableWidget* currentCategoryTable() const;
     StartupCategory currentCategory() const;
     QIcon resolveEntryIcon(const StartupEntry& entry);
@@ -286,7 +298,6 @@ private:
     QLineEdit* m_filterEdit = nullptr;        // m_filterEdit：关键词过滤输入框。
     QCheckBox* m_hideMicrosoftCheck = nullptr; // m_hideMicrosoftCheck：隐藏微软项开关。
     QCheckBox* m_hideEmptyPathCheck = nullptr; // m_hideEmptyPathCheck：隐藏无条目注册表路径开关。
-    QLabel* m_statusLabel = nullptr;          // m_statusLabel：摘要状态文本。
     ks::ui::ResultFilterBar* m_verdictFilterBar = nullptr; // m_verdictFilterBar：判定筛选标签（带计数）。
     ks::ui::VerdictGuidanceStrip* m_verdictGuidanceStrip = nullptr; // m_verdictGuidanceStrip：选中被标出条目时显示的“原因 / 建议”说明条。
     ks::ui::CollectionSummaryLine* m_summaryLine = nullptr; // m_summaryLine：页底采集摘要行。
@@ -295,12 +306,22 @@ private:
     // entryMatchesVerdictFilter 作用：判断条目是否满足当前判定筛选标签。
     bool entryMatchesVerdictFilter(const StartupEntry& entry) const;
     // refreshVerdictSummary 作用：重算当前分类的判定计数、筛选标签文字与页底摘要行。
+    // 页底摘要行是本页唯一的状态文字：采集中、已停止（不完整）、失败与完成都由它显示。
     void refreshVerdictSummary();
-    // refreshActionFooter 作用：按当前分类表格的选中行刷新“原因 / 建议”说明条；
+    // refreshActionFooter 作用：按当前分类表格或高级注册表树的选中条目刷新“原因 / 建议”说明条；
     // 被标出的条目显示说明，其余情况整条隐藏（名字沿用旧动作栏，投影完成时也调用它）。
     void refreshActionFooter();
     // initializeVerdictUi 作用：创建筛选标签、说明条与摘要行并接好信号（initializeUi 调用一次）。
     void initializeVerdictUi();
+    // scheduleVerdictThemeRefresh 作用：收到调色板变化后排队一次判定配色重设；
+    // 调用方式：changeEvent 在 PaletteChange / ApplicationPaletteChange 时调用，多次触发只排一次。
+    void scheduleVerdictThemeRefresh();
+    // refreshVerdictTheme 作用：按当前主题重设所有分类表格的判定行淡底色，以及注册表树的判定文字色与淡底色；
+    // 调用方式：只由 scheduleVerdictThemeRefresh 排队调用；配色与上次相同时直接返回，不改单元格。
+    void refreshVerdictTheme();
+    bool m_verdictThemeRefreshScheduled = false; // m_verdictThemeRefreshScheduled：是否已排队一次判定配色重设。
+    std::array<QRgb, 5> m_appliedVerdictThemeColors{}; // m_appliedVerdictThemeColors：上次套用的判定配色（高危/可疑底色、高危/可疑/其余文字色）。
+    bool m_refreshStopRequested = false; // m_refreshStopRequested：用户已点停止、本轮枚举正在收尾；每次刷新开始时清零。
 
     // ===================== 分类页表格 =====================
     QWidget* m_allPage = nullptr;             // m_allPage：总览页。

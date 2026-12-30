@@ -152,7 +152,8 @@ namespace ks::home
     {
         CategoryOutcome RunSystemProtectionCategory()
         {
-            // 这里只给“提示”级判定，不计入首页“需要关注”总数：测试签名等状态常是用户有意开启的。
+            // 这里只给“提示”级判定，不计入首页“需要关注”总数：测试签名等状态常是用户有意开启的；
+            // 每个降级项按同一条规则计入 notice，与这一行显示的降级项一一对应。
             CategoryOutcome outcome;
             HealthCategoryResult& result = outcome.result;
             result.category = HealthCategory::SystemProtection;
@@ -215,6 +216,22 @@ namespace ks::home
             else if (secureBootEnabled == 0)
             {
                 result.flags |= SystemProtectionSecureBootOff;
+            }
+
+            // 降级项：与首页这一行列出的四项相同（测试签名、调试模式、内核调试器、安全启动未开启），
+            // 每项按“提示”计入 notice；HVCI 策略只作信息，读取失败只标“未知”，都不计入。
+            constexpr std::array<std::uint32_t, 4> kDowngradeFlags{ // kDowngradeFlags：算作降级项的状态位。
+                SystemProtectionTestSigning,
+                SystemProtectionCiDebugMode,
+                SystemProtectionKernelDebugger,
+                SystemProtectionSecureBootOff
+            };
+            for (const std::uint32_t downgradeFlag : kDowngradeFlags)
+            {
+                if ((result.flags & downgradeFlag) != 0)
+                {
+                    CountFindingLevel(result, ks::ui::VerdictLevel::Notice);
+                }
             }
 
             // total：本类别检查了 4 项状态；attention 保持 0（只作提示）。

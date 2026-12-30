@@ -2054,13 +2054,11 @@ void DriverDock::refreshLoadedKernelModuleRecords()
                         kPro.finish(*progress, kProgressState::Failure, progressFailed);
                         guardThis->cancelLoadedModuleEvidenceQuery();
                         guardThis->m_moduleEnumerationFailed = true;
+                        // 失败原因交给页底摘要行显示（“采集失败”加原始错误信息），表格清空后不会退回等待提示。
+                        guardThis->m_moduleEnumerationErrorText = QString::fromUtf8(collectErrorText.c_str());
+                        guardThis->m_moduleEvidenceSampledAt = QDateTime();
                         guardThis->m_loadedModuleCache.clear();
                         guardThis->m_loadedModuleEvidenceCache.clear();
-                        if (guardThis->m_moduleEvidenceStatusLabel != nullptr)
-                        {
-                            guardThis->m_moduleEvidenceStatusLabel->setText(driverText(
-                                "driver.evidence.status.scan_failed", QStringLiteral("扫描失败")));
-                        }
                         guardThis->rebuildLoadedModuleTable();
                         guardThis->appendOperateLogLine(
                             driverText(
@@ -2086,6 +2084,10 @@ void DriverDock::refreshLoadedKernelModuleRecords()
                     guardThis->cancelLoadedModuleEvidenceQuery();
 
                     guardThis->m_moduleEnumerationFailed = false;
+                    // 新模块列表的证据全部回到待检查：清掉上次的失败信息、中断标记和采集时间。
+                    guardThis->m_moduleEnumerationErrorText.clear();
+                    guardThis->m_moduleEvidenceInterruption = ModuleEvidenceInterruption::None;
+                    guardThis->m_moduleEvidenceSampledAt = QDateTime();
                     guardThis->m_loadedModuleCache = std::move(collectedModuleRecords);
                     guardThis->m_loadedModuleEvidenceCache.clear();
                     guardThis->m_loadedModuleEvidenceCache.reserve(guardThis->m_loadedModuleCache.size());
@@ -2108,27 +2110,13 @@ void DriverDock::refreshLoadedKernelModuleRecords()
                             .arg(guardThis->m_loadedModuleCache.size())
                             .arg(guardThis->m_visibleModuleCount));
                     }
-                    if (guardThis->m_moduleEvidenceStatusLabel != nullptr)
-                    {
-                        guardThis->m_moduleEvidenceStatusLabel->setText(
-                            driverText(
-                                "driver.evidence.status.modules_refreshed",
-                                QStringLiteral("证据：模块列表已刷新。")));
-                    }
                     if (!guardThis->m_loadedModuleCache.empty())
                     {
                         // 模块证据聚合只在已有模块快照时启动：
                         // - 输入：当前 EnumDeviceDrivers 枚举出的模块缓存；
                         // - 处理：交给后台线程调用现有 ArkDriverClient 只读接口；
-                        // - 返回：无；空列表直接停留在提示状态，避免刷新函数互相递归。
+                        // - 返回：无；空列表时页底摘要行停留在等待提示，避免刷新函数互相递归。
                         guardThis->refreshLoadedModuleEvidenceAsync();
-                    }
-                    else if (guardThis->m_moduleEvidenceStatusLabel != nullptr)
-                    {
-                        guardThis->m_moduleEvidenceStatusLabel->setText(
-                            driverText(
-                                "driver.evidence.status.no_modules_short",
-                                QStringLiteral("证据：没有可聚合的模块。")));
                     }
 
                     info << refreshEvent
@@ -3732,22 +3720,17 @@ void DriverDock::querySelectedModuleKernelSignature()
         : 0U;
     if (rowIndex < 0 || ntPath.isEmpty() || moduleBase == 0U)
     {
-        if (m_moduleEvidenceStatusLabel != nullptr)
+        // 选中行缺少路径或基址：失败原因写进详情区，与查询结果显示在同一位置。
+        if (m_moduleEvidenceDetailEditor != nullptr)
         {
-            m_moduleEvidenceStatusLabel->setText(driverText(
+            m_moduleEvidenceDetailEditor->setDocument(ks::ui::FieldDocument{}.note(driverText(
                 "driver.signature.status.invalid_selection",
-                QStringLiteral("内核签名查询失败：当前模块缺少有效路径或基址。")));
+                QStringLiteral("内核签名查询失败：当前模块缺少有效路径或基址。"))));
         }
         return;
     }
 
-    if (m_moduleEvidenceStatusLabel != nullptr)
-    {
-        m_moduleEvidenceStatusLabel->setText(driverText(
-            "driver.signature.status.querying",
-            QStringLiteral("正在通过 R0 读取模块签名证据：%1"))
-            .arg(moduleName));
-    }
+    // 查询中提示直接显示在详情区，完成后由签名报告替换。
     if (m_moduleEvidenceDetailEditor != nullptr)
     {
         m_moduleEvidenceDetailEditor->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("R0 签名证据查询中...")));
@@ -3779,6 +3762,17 @@ void DriverDock::querySelectedModuleKernelSignature()
                         return;
                     }
                     ks::ui::FieldDocument report;
+                    // 读取结论放在报告最前面：成功写“读取完成”，失败写模块名与 Win32 错误码。
+                    report.note(signatureResult.io.ok
+                        ? driverText(
+                            "driver.signature.status.complete",
+                            QStringLiteral("R0 内核签名证据读取完成：%1"))
+                            .arg(moduleName)
+                        : driverText(
+                            "driver.signature.status.failed",
+                            QStringLiteral("R0 内核签名证据读取失败：%1（Win32=%2）"))
+                            .arg(moduleName)
+                            .arg(signatureResult.io.win32Error));
                     report.section(QStringLiteral("R0 内核签名证据"));
                     report.field(QStringLiteral("模块"), QStringLiteral("%1").arg(moduleName));
                     report.field(QStringLiteral("原始路径"), QStringLiteral("%1").arg(rawPath));
@@ -3790,19 +3784,6 @@ void DriverDock::querySelectedModuleKernelSignature()
                     if (guardThis->m_moduleEvidenceDetailEditor != nullptr)
                     {
                         guardThis->m_moduleEvidenceDetailEditor->setDocument(report);
-                    }
-                    if (guardThis->m_moduleEvidenceStatusLabel != nullptr)
-                    {
-                        guardThis->m_moduleEvidenceStatusLabel->setText(signatureResult.io.ok
-                            ? driverText(
-                                "driver.signature.status.complete",
-                                QStringLiteral("R0 内核签名证据读取完成：%1"))
-                                .arg(moduleName)
-                            : driverText(
-                                "driver.signature.status.failed",
-                                QStringLiteral("R0 内核签名证据读取失败：%1（Win32=%2）"))
-                                .arg(moduleName)
-                                .arg(signatureResult.io.win32Error));
                     }
                 },
                 Qt::QueuedConnection);

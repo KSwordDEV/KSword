@@ -2,15 +2,27 @@
 
 // ============================================================
 // ProcessDock.Verdict.cpp
-// 作用：进程›进程列表接入统一列表骨架——带计数的判定筛选标签（全部 / 需关注 / 无签名 / 隐藏）、
-//      被标出进程的“原因 / 建议”说明条与页底摘要行，以及首页体检跳转时的筛选。
-// 判定口径（只读已采集的缓存，不新增查询）：
-// - 无签名：签名已完成校验但不受信任，且有映像路径；
-// - 隐藏：本轮只在内核枚举中出现；
-// - 需关注 = 无签名 或 隐藏。
+// 作用：进程›进程列表接入统一列表骨架——带计数的判定筛选标签
+//      （全部 / 需关注 / 签名不可信 / 隐藏 / 无签名）、被标出进程的“原因 / 建议”说明条与页底摘要行，
+//      以及首页体检跳转时的筛选。
+// 判定规则（只读已采集的缓存与快速视图比对结果，不新增查询）：
+// - 无签名（unsigned）：映像没有任何签名，也不在系统签名目录中；等级 Notice，不计入需关注；
+// - 签名不可信（untrusted）：有签名，但签名损坏或证书不受信任；等级 Suspicious；
+// - 隐藏（hidden）：本轮只在内核枚举中出现，或快速视图比对中至少一种进程视图看不到（检测结果列写“疑似隐藏”）；
+//   不在缓存里、只出现在检测结果中的独立检测行，疑似隐藏的同样计入；等级 Suspicious；
+// - 需关注（attention）：等级满足 ks::ui::IsAttentionVerdict（可疑或高危），即签名不可信或隐藏。
+// 计数与表格行使用同一套规则：退出保留行、按设置不显示的 KSword 隐藏进程都不计入，筛选视图里也不显示；
+//      独立检测行计入“全部”，疑似隐藏的再计入“隐藏 / 需关注”。
+// 签名结论读签名列文字（"Unsigned" / "发布者 (Untrusted)" / "发布者 (Trusted)"）：
+//      这段文字在复用旧字段时随缓存跨轮保留；signatureEvaluated 只在补齐签名的那一轮为 true，
+//      下一轮复用时不会带过来，单独依赖它会让计数在下一次刷新后掉回 0。
+//      监视视图默认不校验签名；当前筛选需要签名结论时，刷新会补做签名校验（结果按进程身份缓存）。
+// 摘要行：常规枚举失败写“采集失败”；签名未校验完、内核对比关闭 / 失败 / 不完整时写“采集不完整”及原因。
 // 说明：选中“全部”以外的筛选时，列表与搜索一样切到扁平视图。周期刷新不登记任务卡片。
 //      处置动作只走原右键菜单，说明条不放按钮。
 //      签名按轮次补齐期间，摘要行下方显示“签名校验 已校验/需校验”的页内进度（同样不登记任务卡片）。
+// 首页跳转：list 页切判定筛选；deep_detection 页接受 attention，启动与首页相同的快速视图比对，
+//      并只显示有视图差异的进程。两种跳转都先清空目标页的文字搜索。
 // ============================================================
 
 #include "../Internationalization/LanguageManager.h"
@@ -18,11 +30,18 @@
 #include "../UI/FlowLayout.h"
 #include "../UI/ResultFilterBar.h"
 #include "../UI/VerdictGuidanceStrip.h"
+#include "../UI/VerdictPresentation.h"
+#include "ProcessDetectionPane.h"
 #include "ProcessProgressStrips.h"
 
+#include <QCheckBox>
 #include <QItemSelectionModel>
+#include <QLineEdit>
+#include <QStringList>
 #include <QTableView>
 #include <QVBoxLayout>
+
+#include <string>
 
 namespace
 {
@@ -30,12 +49,114 @@ namespace
     const QString kFilterAll = QStringLiteral("all");
     const QString kFilterAttention = QStringLiteral("attention");
     const QString kFilterUnsigned = QStringLiteral("unsigned");
+    const QString kFilterUntrusted = QStringLiteral("untrusted");
     const QString kFilterHidden = QStringLiteral("hidden");
 
-    // isUnsignedRecord 作用：签名校验已完成但不受信任，且确有映像路径。
-    bool isUnsignedRecord(const ks::process::ProcessRecord& record)
+    // 页 id：与 ProcessDock 导航目录登记的 id 一致（首页跳转用）。
+    const QString kPageList = QStringLiteral("list");
+    const QString kPageDeepDetection = QStringLiteral("deep_detection");
+
+    // ProcessSignatureClass 作用：进程映像签名的几种结论，筛选、计数与说明条共用这一份。
+    enum class ProcessSignatureClass
     {
-        return record.signatureEvaluated && !record.signatureTrusted && !record.imagePath.empty();
+        NoImage,      // NoImage：没有映像路径（如 Idle 进程），不需要签名校验。
+        Pending,      // Pending：还没有校验（监视视图未校验、预算未轮到、历史快照未记录签名）。
+        Unverifiable, // Unverifiable：校验过但没有结论（无权打开进程、签名状态未知）。
+        Trusted,      // Trusted：签名有效且受信任（含系统签名目录）。
+        NoSignature,  // NoSignature：没有任何签名，也不在系统签名目录中。
+        Untrusted     // Untrusted：有签名，但签名损坏或证书不受信任。
+    };
+
+    // classifyProcessSignature 作用：按已采集的签名列文字给出签名结论。
+    // 调用方式：classifyProcessSignature(entry.record)。
+    // 入参 record：缓存中的进程记录。
+    // 返回：签名结论；没有映像路径为 NoImage，尚未校验为 Pending，校验后没有结论为 Unverifiable。
+    // 说明：签名校验写入的文字只有三种结论——"Unsigned"、"发布者 (Untrusted)"、"发布者 (Trusted)"；
+    //      这段文字复用旧字段时随缓存保留，signatureEvaluated 只在校验那一轮为 true，不能单独作依据。
+    ProcessSignatureClass classifyProcessSignature(const ks::process::ProcessRecord& record)
+    {
+        // 没有映像路径就没有可校验的文件（如 Idle 进程）。
+        if (record.imagePath.empty())
+        {
+            return ProcessSignatureClass::NoImage;
+        }
+
+        // signatureText：签名列文字，按校验函数写入的三种结论逐一匹配。
+        const std::string& signatureText = record.signatureState;
+        if (signatureText == "Unsigned")
+        {
+            return ProcessSignatureClass::NoSignature;
+        }
+        if (signatureText.ends_with(" (Untrusted)"))
+        {
+            return ProcessSignatureClass::Untrusted;
+        }
+        if (signatureText.ends_with(" (Trusted)") || record.signatureTrusted)
+        {
+            return ProcessSignatureClass::Trusted;
+        }
+
+        // 空文字或 Pending：还没轮到校验（后续轮次会补齐）。
+        if (signatureText.empty() || signatureText == "Pending")
+        {
+            return ProcessSignatureClass::Pending;
+        }
+
+        // 其余文字（No Access、Unknown 等）：已经尝试过，但得不到签名结论，不会自动重试成功。
+        return ProcessSignatureClass::Unverifiable;
+    }
+
+    // processVerdictLevel 作用：把视图来源与签名结论合成统一判定等级。
+    // 调用方式：processVerdictLevel(entry.record, isProcessEntryHidden(key, entry))。
+    // 入参 record：进程记录；hidden：是否属于“隐藏”（只在内核枚举中出现，或部分视图看不到）。
+    // 返回：隐藏与签名不可信为 Suspicious，无签名为 Notice，可信为 Trusted，
+    //      校验后没有结论为 Unverifiable，其余为 NotChecked。
+    // 说明：“需关注”统一用 ks::ui::IsAttentionVerdict(返回值) 判断，与首页同一规则。
+    ks::ui::VerdictLevel processVerdictLevel(const ks::process::ProcessRecord& record, const bool hidden)
+    {
+        // 隐藏进程优先按可疑处理，不再看签名。
+        if (hidden)
+        {
+            return ks::ui::VerdictLevel::Suspicious;
+        }
+
+        // 其余进程按签名结论分级。
+        switch (classifyProcessSignature(record))
+        {
+        case ProcessSignatureClass::Untrusted:
+            return ks::ui::VerdictLevel::Suspicious;
+        case ProcessSignatureClass::NoSignature:
+            return ks::ui::VerdictLevel::Notice;
+        case ProcessSignatureClass::Trusted:
+            return ks::ui::VerdictLevel::Trusted;
+        case ProcessSignatureClass::Unverifiable:
+            return ks::ui::VerdictLevel::Unverifiable;
+        case ProcessSignatureClass::NoImage:
+        case ProcessSignatureClass::Pending:
+            break;
+        }
+        return ks::ui::VerdictLevel::NotChecked;
+    }
+
+    // hiddenProcessAdvice 作用：隐藏进程（只在内核枚举中出现或部分视图看不到）的处理建议。
+    // 返回：已翻译的建议文字。
+    QString hiddenProcessAdvice()
+    {
+        return ks::i18n::sourceText(QStringLiteral(
+            "可能是刚退出或受保护的进程，也可能被刻意隐藏。在“深度隐藏进程检测”中复核后再处理。"));
+    }
+
+    // viewMissingReason 作用：生成“部分进程视图看不到”的原因文字，引用检测结果记录的发现方式。
+    // 入参 methodsText：能看到这个进程的方式（检测方式列文字），可为空。
+    // 返回：已翻译的原因文字；没有发现方式时只写结论。
+    QString viewMissingReason(const QString& methodsText)
+    {
+        const QString methods = methodsText.trimmed();
+        if (methods.isEmpty())
+        {
+            return ks::i18n::sourceText(QStringLiteral("部分进程视图看不到这个进程。"));
+        }
+        return ks::i18n::sourceText(QStringLiteral("部分进程视图看不到这个进程，能看到它的方式：%1")).arg(methods);
     }
 }
 
@@ -46,14 +167,19 @@ void ProcessDock::initializeProcessVerdictUi()
         return;
     }
     // 筛选标签放进进程工具行（FlowLayout，窄窗自动换行）。
+    // 顺序与启动项页一致：需关注的两个组成部分（签名不可信、隐藏）紧跟“需关注”，提示级的“无签名”放最后。
+    // 五个 id 在这里一次登记完整，首页带筛选跳转（applyNavigationFilter）只接受这里出现过的 id。
     m_processVerdictFilterBar = new ks::ui::ResultFilterBar(m_processListPage);
     m_processVerdictFilterBar->setFilters({
         {kFilterAll, ks::i18n::sourceText(QStringLiteral("全部")), QString()},
         {kFilterAttention, ks::i18n::sourceText(QStringLiteral("需关注")),
-            ks::i18n::sourceText(QStringLiteral("无签名或只在内核枚举中出现的进程"))},
-        {kFilterUnsigned, ks::i18n::sourceText(QStringLiteral("无签名")), QString()},
+            ks::i18n::sourceText(QStringLiteral("签名不可信或部分视图看不到的进程"))},
+        {kFilterUntrusted, ks::i18n::sourceText(QStringLiteral("签名不可信")),
+            ks::i18n::sourceText(QStringLiteral("有签名，但签名损坏或证书不受信任的进程"))},
         {kFilterHidden, ks::i18n::sourceText(QStringLiteral("隐藏")),
-            ks::i18n::sourceText(QStringLiteral("本轮只在内核枚举中出现的进程"))}
+            ks::i18n::sourceText(QStringLiteral("只在内核枚举或部分进程视图中出现的进程"))},
+        {kFilterUnsigned, ks::i18n::sourceText(QStringLiteral("无签名")),
+            ks::i18n::sourceText(QStringLiteral("映像没有签名，也不在系统签名目录中；不计入需关注"))}
     });
     m_controlLayout->addWidget(m_processVerdictFilterBar);
 
@@ -88,22 +214,112 @@ bool ProcessDock::isProcessVerdictFilterActive() const
     return !filterId.isEmpty() && filterId != kFilterAll;
 }
 
-bool ProcessDock::processEntryMatchesVerdictFilter(const CacheEntry& entry) const
+bool ProcessDock::processVerdictFilterNeedsSignature() const
+{
+    if (!isProcessVerdictFilterActive())
+    {
+        return false;
+    }
+    // 需关注含“签名不可信”，签名不可信、无签名都直接依赖签名结论；“隐藏”不需要签名。
+    const QString filterId = m_processVerdictFilterBar->currentFilter();
+    return filterId == kFilterAttention || filterId == kFilterUntrusted || filterId == kFilterUnsigned;
+}
+
+bool ProcessDock::isProcessEntryHidden(const std::string& identityKey, const CacheEntry& entry) const
+{
+    // 只在内核枚举中出现：隐藏。
+    if (entry.isKernelOnlyInLatestRound)
+    {
+        return true;
+    }
+    // 快速视图比对中部分视图看不到（表格检测结果列写“疑似隐藏”）：同样计入隐藏。
+    return m_fastViewHiddenIdentityKeys.find(identityKey) != m_fastViewHiddenIdentityKeys.end();
+}
+
+bool ProcessDock::detectionOnlyObservationMatchesVerdictFilter(const bool suspectedHidden) const
 {
     if (!isProcessVerdictFilterActive())
     {
         return true;
     }
+    // 独立检测行没有映像签名结论：只可能属于“隐藏 / 需关注”，不出现在签名类筛选中。
     const QString filterId = m_processVerdictFilterBar->currentFilter();
-    const bool unsignedRecord = isUnsignedRecord(entry.record);
-    const bool hiddenRecord = entry.isKernelOnlyInLatestRound;
+    if (filterId == kFilterHidden || filterId == kFilterAttention)
+    {
+        return suspectedHidden;
+    }
+    return false;
+}
+
+void ProcessDock::refreshFastViewVerdictIndex()
+{
+    // 每次重建都从头重算，避免沿用上一轮已退出进程的标记。
+    m_fastViewHiddenIdentityKeys.clear();
+    m_fastViewDetectionOnlyRows = 0;
+    m_fastViewDetectionOnlyHidden = 0;
+
+    // 历史快照不叠加实时检测结果（表格重建同样跳过检测行合并）。
+    if (isProcessActivityTableSnapshotActive())
+    {
+        return;
+    }
+
+    // cacheIndex：实时缓存的对照索引，与 mergeDetectionRows 追加检测行时用的是同一套规则。
+    const FastViewCacheIndex cacheIndex = buildFastViewCacheIndex();
+    for (auto it = m_fastDetection.rows.cbegin(); it != m_fastDetection.rows.cend(); ++it)
+    {
+        // suspectedHidden：这条观测是否表示部分视图看不到；identityKey：对应的缓存进程（空为不在缓存里）。
+        const bool suspectedHidden = fastObservationSuspectedHidden(it.key(), it.value());
+        const std::string identityKey =
+            fastObservationCacheIdentity(cacheIndex, it.key(), m_fastDetection.startFileTime);
+        if (!identityKey.empty())
+        {
+            // 对应缓存进程：标记在该进程上，筛选和计数都按进程算，不另起一行。
+            if (suspectedHidden)
+            {
+                m_fastViewHiddenIdentityKeys.insert(identityKey);
+            }
+            continue;
+        }
+
+        // 不在缓存里：表格会追加一行独立检测行，计入“全部”；疑似隐藏的再计入“隐藏 / 需关注”。
+        ++m_fastViewDetectionOnlyRows;
+        if (suspectedHidden)
+        {
+            ++m_fastViewDetectionOnlyHidden;
+        }
+    }
+}
+
+bool ProcessDock::processEntryMatchesVerdictFilter(const std::string& identityKey, const CacheEntry& entry) const
+{
+    if (!isProcessVerdictFilterActive())
+    {
+        return true;
+    }
+    // 退出保留行不计入任何判定计数，筛选视图里也不显示，避免标签数字与行数对不上。
+    if (entry.isExitedInLatestRound)
+    {
+        return false;
+    }
+    // filterId：当前筛选；hiddenRecord：是否属于“隐藏”；signatureClass：映像签名结论。
+    const QString filterId = m_processVerdictFilterBar->currentFilter();
+    const bool hiddenRecord = isProcessEntryHidden(identityKey, entry);
+    const ProcessSignatureClass signatureClass = classifyProcessSignature(entry.record);
     if (filterId == kFilterAttention)
     {
-        return unsignedRecord || hiddenRecord;
+        // 需关注与首页、计数同一规则：判定等级为可疑或高危。
+        return ks::ui::IsAttentionVerdict(processVerdictLevel(entry.record, hiddenRecord));
     }
     if (filterId == kFilterUnsigned)
     {
-        return unsignedRecord;
+        // 无签名：只含完全没有签名的映像，签名损坏的归入“签名不可信”。
+        return signatureClass == ProcessSignatureClass::NoSignature;
+    }
+    if (filterId == kFilterUntrusted)
+    {
+        // 签名不可信：有签名，但签名损坏或证书不受信任。
+        return signatureClass == ProcessSignatureClass::Untrusted;
     }
     if (filterId == kFilterHidden)
     {
@@ -112,56 +328,81 @@ bool ProcessDock::processEntryMatchesVerdictFilter(const CacheEntry& entry) cons
     return true;
 }
 
-void ProcessDock::refreshProcessVerdictSummary(const int shownRows)
+void ProcessDock::refreshProcessVerdictSummary()
 {
     if (m_processVerdictFilterBar == nullptr || m_processSummaryLine == nullptr)
     {
         return;
     }
-    // 计数按当前缓存中仍在运行的全部进程统计（不受文字搜索影响），退出保留行不计入。
-    int total = 0;
-    int unsignedCount = 0;
-    int hiddenCount = 0;
-    int attention = 0;
-    int pendingSignatures = 0;
-    int signatureCheckable = 0; // signatureCheckable：有映像路径、需要做签名校验的进程数（“签名校验 n/N”的 N）。
+    // liveView：是否为实时列表；历史快照不套用实时枚举与内核对比的状态。
+    const bool liveView = !isProcessActivityTableSnapshotActive();
+
+    // 计数按当前缓存中仍在运行的全部进程统计（不受文字搜索影响），
+    // 退出保留行与按设置不显示的 KSword 隐藏进程不计入（表格里同样不显示）。
+    int total = 0;                  // total：仍在运行的进程数加独立检测行数（“全部”标签计数）。
+    int unsignedCount = 0;          // unsignedCount：完全没有签名的进程数（“无签名”，提示级）。
+    int untrustedCount = 0;         // untrustedCount：有签名但签名损坏或证书不受信任的进程数（“签名不可信”）。
+    int hiddenCount = 0;            // hiddenCount：只在内核枚举中出现或部分视图看不到的进程数（“隐藏”）。
+    int attention = 0;              // attention：判定等级为可疑或高危的进程数（“需关注”）。
+    int pendingSignatures = 0;      // pendingSignatures：需要签名校验但还没轮到校验的进程数。
+    int unverifiableSignatures = 0; // unverifiableSignatures：校验过但没有签名结论的进程数（“无法检查”）。
+    int signatureCheckable = 0;     // signatureCheckable：有映像文件、需要做签名校验的进程数（“签名校验 n/N”的 N）。
     for (const auto& cachePair : displayProcessCache())
     {
         const CacheEntry& entry = cachePair.second;
-        if (entry.isExitedInLatestRound)
+        if (entry.isExitedInLatestRound || isProcessEntrySuppressedByKswordHide(entry))
         {
             continue;
         }
         ++total;
-        const bool unsignedRecord = isUnsignedRecord(entry.record);
-        const bool hiddenRecord = entry.isKernelOnlyInLatestRound;
-        if (unsignedRecord)
+
+        // hiddenRecord：是否属于“隐藏”；signatureClass：映像签名结论。
+        const bool hiddenRecord = isProcessEntryHidden(cachePair.first, entry);
+        const ProcessSignatureClass signatureClass = classifyProcessSignature(entry.record);
+        if (signatureClass == ProcessSignatureClass::NoSignature)
         {
             ++unsignedCount;
+        }
+        if (signatureClass == ProcessSignatureClass::Untrusted)
+        {
+            ++untrustedCount;
         }
         if (hiddenRecord)
         {
             ++hiddenCount;
         }
-        if (unsignedRecord || hiddenRecord)
+        // 需关注与筛选同一规则：判定等级为可疑或高危，同一进程只计一次。
+        if (ks::ui::IsAttentionVerdict(processVerdictLevel(entry.record, hiddenRecord)))
         {
             ++attention;
         }
-        if (!entry.record.imagePath.empty())
+
+        // 有映像文件才需要签名校验；只在内核枚举中出现的进程只有占位路径，不计入。
+        // 还没轮到的计入待校验；校验过但没有结论的计入无法检查（它们不会自己变成有结论）。
+        if (!entry.record.imagePath.empty() && !entry.isKernelOnlyInLatestRound)
         {
-            // 有映像路径才需要签名校验；其中尚未校验完成的计入待校验。
             ++signatureCheckable;
-            if (!entry.record.signatureEvaluated)
+            if (signatureClass == ProcessSignatureClass::Pending)
             {
                 ++pendingSignatures;
             }
+            else if (signatureClass == ProcessSignatureClass::Unverifiable)
+            {
+                ++unverifiableSignatures;
+            }
         }
     }
+
+    // 表格追加的独立检测行：计入“全部”；其中部分视图看不到的计入“隐藏”与“需关注”。
+    total += m_fastViewDetectionOnlyRows;
+    hiddenCount += m_fastViewDetectionOnlyHidden;
+    attention += m_fastViewDetectionOnlyHidden;
     m_processVerdictFilterBar->setCounts({
         {kFilterAll, total},
         {kFilterAttention, attention},
-        {kFilterUnsigned, unsignedCount},
-        {kFilterHidden, hiddenCount}
+        {kFilterUntrusted, untrustedCount},
+        {kFilterHidden, hiddenCount},
+        {kFilterUnsigned, unsignedCount}
     });
 
     // 签名校验进度：摘要行下方显示“签名校验 已校验/需校验”，只在已校验数增长时出现，
@@ -173,6 +414,13 @@ void ProcessDock::refreshProcessVerdictSummary(const int shownRows)
         signatureCheckable - pendingSignatures,
         signatureCheckable,
         refreshIntervalMillisecondsFromInput());
+
+    // 实时列表：最近一轮常规枚举一个进程都没返回时如实写失败，不显示成“尚未刷新”。
+    if (liveView && m_processEnumerationFailed)
+    {
+        m_processSummaryLine->setFailed(ks::i18n::sourceText(QStringLiteral("进程枚举没有返回结果，请刷新重试")));
+        return;
+    }
     if (total == 0)
     {
         m_processSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示进程判定。")));
@@ -181,20 +429,66 @@ void ProcessDock::refreshProcessVerdictSummary(const int shownRows)
     ks::ui::CollectionSummary summary;
     summary.total = total;
     summary.attention = attention;
-    if (unsignedCount > 0)
+    // 分项顺序与筛选标签一致：先列计入需关注的签名不可信、隐藏，再列提示级的无签名，最后是无法检查。
+    if (untrustedCount > 0)
     {
-        summary.breakdown << ks::i18n::sourceText(QStringLiteral("无签名 %1")).arg(unsignedCount);
+        summary.breakdown << ks::i18n::sourceText(QStringLiteral("签名不可信 %1")).arg(untrustedCount);
     }
     if (hiddenCount > 0)
     {
         summary.breakdown << ks::i18n::sourceText(QStringLiteral("隐藏 %1")).arg(hiddenCount);
     }
+    if (unsignedCount > 0)
+    {
+        summary.breakdown << ks::i18n::sourceText(QStringLiteral("无签名 %1")).arg(unsignedCount);
+    }
+    if (unverifiableSignatures > 0)
+    {
+        summary.breakdown << ks::i18n::sourceText(QStringLiteral("无法检查 %1")).arg(unverifiableSignatures);
+    }
+
+    // shownRows：表格里实际显示的进程行与独立检测行（不含分组标题与应用聚合行）。
+    int shownRows = 0;
+    if (m_processTableModel != nullptr)
+    {
+        for (const ProcessTableRow& tableRow : m_processTableModel->rows())
+        {
+            if (tableRow.rowKind == ProcessTableRowKind::Process ||
+                tableRow.rowKind == ProcessTableRowKind::DetectionOnly)
+            {
+                ++shownRows;
+            }
+        }
+    }
     summary.shown = shownRows;
+
+    // partialReasons：结果不完整的原因，按出现顺序拼在摘要末尾。
+    QStringList partialReasons;
     // 签名按轮次补齐：尚有未校验的进程时如实标为不完整。
-    summary.partial = pendingSignatures > 0;
+    if (pendingSignatures > 0)
+    {
+        partialReasons << ks::i18n::sourceText(QStringLiteral("%1 个进程的签名尚未校验")).arg(pendingSignatures);
+    }
+    // 内核对比关闭、失败或列表不完整：“隐藏”只来自快速视图比对，标为不完整。
+    if (liveView)
+    {
+        if (!m_processKernelCompareEnabled)
+        {
+            partialReasons << ks::i18n::sourceText(QStringLiteral("未对比内核进程"));
+        }
+        else if (!m_processKernelQuerySucceeded)
+        {
+            partialReasons << ks::i18n::sourceText(QStringLiteral("未能对比内核进程"));
+        }
+        else if (!m_processKernelEnumerationComplete)
+        {
+            partialReasons << ks::i18n::sourceText(QStringLiteral("内核进程列表不完整"));
+        }
+    }
+    summary.partial = !partialReasons.isEmpty();
     if (summary.partial)
     {
-        summary.partialReason = ks::i18n::sourceText(QStringLiteral("%1 个进程的签名尚未校验")).arg(pendingSignatures);
+        summary.partialReason = partialReasons.join(QStringLiteral(" · "));
     }
     m_processSummaryLine->setSummary(summary);
 }
@@ -210,38 +504,63 @@ void ProcessDock::refreshProcessActionFooter()
     ks::ui::VerdictLevel guidanceLevel = ks::ui::VerdictLevel::NotChecked;
     QString why;
     QString advice;
-    if (const ks::process::ProcessRecord* record = selectedRecord())
+    // currentRow：表格当前行；独立检测行没有缓存记录，说明所需的证据（发现方式）只能从行本身读取。
+    const ProcessTableRow* currentRow = nullptr;
+    if (m_processTable != nullptr && m_processTable->selectionModel() != nullptr)
     {
-        const QString imagePath = QString::fromStdString(record->imagePath);
-        // 视图来源取缓存条目：本轮只在内核枚举中出现的进程优先说明。
-        const auto& cache = displayProcessCache();
-        const auto cacheIt = cache.find(selectedIdentityKey());
-        const bool kernelOnly = cacheIt != cache.end() && cacheIt->second.isKernelOnlyInLatestRound;
-        if (kernelOnly)
+        currentRow = processTableRowForViewIndex(m_processTable->selectionModel()->currentIndex());
+    }
+    if (currentRow != nullptr && currentRow->rowKind == ProcessTableRowKind::DetectionOnly)
+    {
+        // 独立检测行：只有部分视图看不到的观测才被标出（计入隐藏与需关注），其余不显示说明。
+        if (currentRow->suspectedHidden)
         {
             guidanceLevel = ks::ui::VerdictLevel::Suspicious;
-            why = ks::i18n::sourceText(QStringLiteral("常规进程枚举看不到这个进程，只在内核枚举中出现。"));
-            advice = ks::i18n::sourceText(QStringLiteral(
-                "可能是刚退出或受保护的进程，也可能被刻意隐藏。在“深度隐藏进程检测”中复核后再处理。"));
+            why = viewMissingReason(currentRow->detectionMethods);
+            advice = hiddenProcessAdvice();
         }
-        else if (isUnsignedRecord(*record))
+    }
+    else if (const ks::process::ProcessRecord* record = selectedRecord())
+    {
+        const QString imagePath = QString::fromStdString(record->imagePath);
+        // 视图来源取缓存条目：本轮只在内核枚举中出现的进程优先说明，其次是部分视图看不到的进程。
+        const std::string identityKey = selectedIdentityKey();
+        const auto& cache = displayProcessCache();
+        const auto cacheIt = cache.find(identityKey);
+        const bool kernelOnly = cacheIt != cache.end() && cacheIt->second.isKernelOnlyInLatestRound;
+        const bool viewMissing = !kernelOnly && cacheIt != cache.end() && isProcessEntryHidden(identityKey, cacheIt->second);
+        // 判定等级与筛选、计数同一来源；可信与尚未校验的进程没有说明文字，说明条保持隐藏。
+        guidanceLevel = processVerdictLevel(*record, kernelOnly || viewMissing);
+        // signatureClass：选中进程的映像签名结论，决定显示哪一组说明。
+        const ProcessSignatureClass signatureClass = classifyProcessSignature(*record);
+        if (kernelOnly)
         {
-            // signatureState 为 "Unsigned" 表示没有任何签名；其它值表示有签名但校验失败。
-            const bool noSignature = record->signatureState == "Unsigned";
-            guidanceLevel = noSignature ? ks::ui::VerdictLevel::Notice : ks::ui::VerdictLevel::Suspicious;
-            if (noSignature)
-            {
-                why = ks::i18n::sourceText(QStringLiteral("映像没有签名，也不在系统签名目录中：%1")).arg(imagePath);
-                advice = ks::i18n::sourceText(QStringLiteral(
-                    "很多小工具没有签名。认识这个程序就不用处理；不认识时上传沙箱或打开文件位置查看。"));
-            }
-            else
-            {
-                why = ks::i18n::sourceText(QStringLiteral("文件有签名，但签名损坏、证书不受信任或已吊销：%1"))
-                    .arg(imagePath);
-                advice = ks::i18n::sourceText(QStringLiteral(
-                    "核对文件来源和发布者；不认识时先上传沙箱，再决定是否结束进程。"));
-            }
+            why = ks::i18n::sourceText(QStringLiteral("常规进程枚举看不到这个进程，只在内核枚举中出现。"));
+            advice = hiddenProcessAdvice();
+        }
+        else if (viewMissing)
+        {
+            // rowMethods：当前行就是这个进程时，引用检测结果记录的发现方式作为证据。
+            const QString rowMethods = currentRow != nullptr && currentRow->identityKey == identityKey
+                ? currentRow->detectionMethods
+                : QString();
+            why = viewMissingReason(rowMethods);
+            advice = hiddenProcessAdvice();
+        }
+        else if (signatureClass == ProcessSignatureClass::NoSignature)
+        {
+            // 无签名：提示级，“无签名”标签可筛出，但不计入需关注。
+            why = ks::i18n::sourceText(QStringLiteral("映像没有签名，也不在系统签名目录中：%1")).arg(imagePath);
+            advice = ks::i18n::sourceText(QStringLiteral(
+                "很多小工具没有签名。认识这个程序就不用处理；不认识时上传沙箱或打开文件位置查看。"));
+        }
+        else if (signatureClass == ProcessSignatureClass::Untrusted)
+        {
+            // 签名不可信：可疑，计入需关注。
+            why = ks::i18n::sourceText(QStringLiteral("文件有签名，但签名损坏、证书不受信任或已吊销：%1"))
+                .arg(imagePath);
+            advice = ks::i18n::sourceText(QStringLiteral(
+                "核对文件来源和发布者；不认识时先上传沙箱，再决定是否结束进程。"));
         }
     }
     // 传入进程表：说明条出现或消失改变表格高度时，原本可见的当前行会被滚回可见区。
@@ -250,10 +569,58 @@ void ProcessDock::refreshProcessActionFooter()
 
 bool ProcessDock::applyNavigationFilter(const QString& pageId, const QString& filterId)
 {
-    // 只有进程列表页有判定筛选；其它页只完成跳转。
-    if (pageId != QStringLiteral("list") || m_processVerdictFilterBar == nullptr)
+    // 深度检测页：只接受 attention（首页“隐藏进程（快速）”）。
+    if (pageId == kPageDeepDetection)
+    {
+        return applyDeepDetectionNavigationFilter(filterId);
+    }
+    // 其余页面只有进程列表页有判定筛选；别的页只完成跳转。
+    if (pageId != kPageList || m_processVerdictFilterBar == nullptr)
     {
         return false;
     }
+    // knownFilter：只接受在 initializeProcessVerdictUi 中登记过的五个 id；
+    // 不认识的 id 返回 false，不清搜索也不改筛选。
+    const bool knownFilter =
+        filterId == kFilterAll ||
+        filterId == kFilterAttention ||
+        filterId == kFilterUntrusted ||
+        filterId == kFilterHidden ||
+        filterId == kFilterUnsigned;
+    if (!knownFilter)
+    {
+        return false;
+    }
+    // 先清空文字搜索：搜索会藏掉计数里的行，落地标签的数字就和表格行数对不上了。
+    // 清空会触发搜索框的重建；筛选变化再触发一次，最终状态以筛选后的重建为准。
+    if (m_processSearchLineEdit != nullptr && !m_processSearchLineEdit->text().isEmpty())
+    {
+        m_processSearchLineEdit->clear();
+    }
     return m_processVerdictFilterBar->setCurrentFilter(filterId);
+}
+
+bool ProcessDock::applyDeepDetectionNavigationFilter(const QString& filterId)
+{
+    // 深度检测页只认 attention；页面容器缺失时同样拒绝。
+    if (filterId != kFilterAttention || m_deepDetectionShell == nullptr)
+    {
+        return false;
+    }
+    // 跳转时页签切换已创建检测面板；这里再确认一次（重复调用不会重建）。
+    ensureDetectionPane();
+    if (!m_detectionPane)
+    {
+        return false;
+    }
+    // 切到进程列表结果页、清空文字搜索，并只看有视图差异的进程：行数与首页“只在部分视图出现”的计数一致。
+    m_detectionPane->showProcessList();
+    m_detectionPane->clearProcessSearch();
+    if (m_detectionDifferencesOnlyCheck)
+    {
+        m_detectionDifferencesOnlyCheck->setChecked(true);
+    }
+    // 没有检测在运行时启动与首页相同的快速视图比对；已有检测在运行时不打断，只调整显示方式。
+    (void)m_detectionPane->runQuickViewComparison();
+    return true;
 }

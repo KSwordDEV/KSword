@@ -576,6 +576,14 @@ bool DriverDock::queryLoadedKernelModuleRecords(
         LPVOID moduleBase = moduleBaseList[index];
         if (moduleBase == nullptr)
         {
+            // 系统没有返回这个模块的加载地址（新版 Windows 对没有调试权限的调用方可能把内核地址置空）：
+            // 不能再按地址取名称和路径（按空地址可能查到别的模块，也可能查不到），但仍保留一行，
+            // 基址记为 0、名称与路径记为未知；证据采集把它记为“无法检查”，不再悄悄漏掉。
+            LoadedKernelModuleRecord unknownBaseRecord;
+            unknownBaseRecord.moduleName = QStringLiteral("<unknown>");
+            unknownBaseRecord.imagePath = QStringLiteral("<unknown>");
+            unknownBaseRecord.baseAddress = 0U;
+            recordListOut.push_back(std::move(unknownBaseRecord));
             continue;
         }
 

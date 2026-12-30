@@ -129,6 +129,10 @@ namespace ksword::driver_dock_internal
     constexpr int ModuleTableColumnCount = 11; // ModuleTableColumnCount：已加载模块表总列数。
     // ModuleVerdictKindRole：判定列单元格上保存的判定类别（int），筛选标签据此过滤，不重算证据。
     constexpr int ModuleVerdictKindRole = Qt::UserRole + 43;
+    // ModuleSignatureOutcomeRole：判定列单元格上保存的签名检查结论（int）。
+    // 判定文字优先显示“证据可疑”，签名结论单独保存，“签名无效”“无法检查”筛选与计数据此判断，
+    // 同时证据可疑的模块也不会漏计。
+    constexpr int ModuleSignatureOutcomeRole = Qt::UserRole + 44;
 
     // DriverDock 内部工具：输入 UI/Win32 数据，返回格式化文本或操作状态。
     std::wstring toWideString(const QString& textValue);

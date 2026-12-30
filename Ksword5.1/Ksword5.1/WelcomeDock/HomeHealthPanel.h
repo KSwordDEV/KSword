@@ -4,6 +4,7 @@
 // HomeHealthPanel.h
 // 作用：首页上部的“本机体检”区域，只做精简总览：
 // - 结论行：发现几项可疑、另有几项提示、检查了几类、哪些还没检查；检查中写“已完成 n/m 类”；
+//   最近一次运行被取消时写明，保留的旧结果在所在行写出采集时间；
 // - 常规检查：每类一行“类别 | 结论 | 说明 | ›”，点进去就是带筛选的列表页（页内说明在那里）；
 // - 内核检查：没有驱动时收成一行“需要驱动 [加载驱动]”，有驱动或已有结果时展开为五行；
 // - 页底采集摘要行。
@@ -16,6 +17,7 @@
 
 #include "HomeHealthTypes.h"
 
+#include <QDateTime>
 #include <QPointer>
 #include <QString>
 #include <QVector>
@@ -84,8 +86,13 @@ namespace ks::home
             const QVector<HealthFinding>& findings);
 
         // mergeCategoryResult 作用：按“有结果才覆盖”的规则合并一个类别；返回 true 表示覆盖了旧结果（旧发现应移除）。
-        // 入参 incoming：本次该类别结果。
-        bool mergeCategoryResult(const HealthCategoryResult& incoming);
+        // 覆盖时同时记下采集时间、标记本次运行已得到新结果，并清除“旧结果”标记。
+        // 入参 incoming：本次该类别结果；sampledAt：这份结果的采集时间。
+        bool mergeCategoryResult(const HealthCategoryResult& incoming, const QDateTime& sampledAt);
+
+        // markStaleCategories 作用：运行结束时调用；本次运行包含、却没有得到新结果、仍显示以前结论的类别
+        // 标为“旧结果”，行内与摘要据此写明采集时间。
+        void markStaleCategories();
 
         // scheduleStreamDrain 作用：后台通知有新进度时调用，启动 100ms 合并定时器（已在等待时不重复启动）。
         void scheduleStreamDrain();
@@ -130,7 +137,7 @@ namespace ks::home
         std::shared_ptr<ks::ui::AsyncUiDispatcher> m_streamDispatcher; // m_streamDispatcher：逐类结果与进度的界面投递门禁，析构第一步关闭。
         std::shared_ptr<HealthProgressRelay> m_relay;       // m_relay：本次运行的进度中转，运行结束后释放。
         QTimer* m_progressTimer = nullptr;                  // m_progressTimer：进度合并定时器（100ms 单次）。
-        HealthCheckReport m_report;                         // m_report：合并后的当前报告（轻量与深度各自更新）。
+        HealthCheckReport m_report;                         // m_report：合并后的当前报告（轻量与深度各自更新）；canceled 表示最近一次运行被取消。
         bool m_hasReport = false;                           // m_hasReport：是否已有任何一次结果（含先行结束的类别）。
         bool m_automaticStarted = false;                    // m_automaticStarted：本次运行是否已自动跑过轻量检查。
         bool m_runActive = false;                           // m_runActive：已提交、尚未收到最终结果或取消的运行。
@@ -139,6 +146,9 @@ namespace ks::home
         std::array<bool, kHealthCategoryCount> m_categoryRunning{}; // m_categoryRunning：仍在检查的类别（先行结束即清除）。
         std::array<bool, kHealthCategoryCount> m_categoryHasProgress{}; // m_categoryHasProgress：该类别本次是否收到过进度。
         std::array<HealthCategoryProgress, kHealthCategoryCount> m_categoryProgress{}; // m_categoryProgress：各类别最新进度。
+        std::array<QDateTime, kHealthCategoryCount> m_categorySampledAt{}; // m_categorySampledAt：各类别当前显示结果的采集时间，没有结果时无效。
+        std::array<bool, kHealthCategoryCount> m_categoryRefreshed{};     // m_categoryRefreshed：本次运行中该类别是否已得到新结果。
+        std::array<bool, kHealthCategoryCount> m_categoryStale{};         // m_categoryStale：该类别显示的是被取消运行之前的旧结果。
         bool m_driverKnownAvailable = false;                // m_driverKnownAvailable：最近一次探测驱动可用。
         bool m_driverProbed = false;                        // m_driverProbed：是否已探测过驱动。
         int m_progressTaskId = 0;                           // m_progressTaskId：手动体检的任务卡片 ID，0 表示未登记。

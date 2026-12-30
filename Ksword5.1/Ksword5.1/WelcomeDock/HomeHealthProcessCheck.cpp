@@ -126,10 +126,11 @@ namespace ks::home::detail
         }
 
         // buildProcessFinding 作用：按签名结论生成一条进程签名发现，并累加对应计数。
-        // 两种情况分开计：
-        // - 没有签名（hasSignature=false）：提示，counters[0]，不计入需要关注；
-        // - 有签名但校验失败（损坏、证书不受信任、已吊销）：可疑，counters[1]，计入需要关注。
-        // 与进程页说明条的分级一致。
+        // 两种情况分开计，与进程页筛选标签的划分一致：
+        // - 没有签名（hasSignature=false）：提示，counters[0]，计入 notice，对应进程页“无签名”（unsigned）；
+        // - 有签名但校验失败（损坏、证书不受信任、已吊销）：可疑，counters[1]，计入 attention，
+        //   对应进程页“签名不可信”（untrusted）。
+        // attention/notice 由 CountFindingLevel 按判定等级累加，与各列表页“需关注”共用同一规则。
         HealthFinding buildProcessFinding(const ProcessWorkItem& item,
             const ks::process::ImageSignatureSummary& signature, HealthCategoryResult& result)
         {
@@ -137,18 +138,21 @@ namespace ks::home::detail
             finding.category = HealthCategory::ProcessSignature;
             if (signature.hasSignature)
             {
-                ++result.attention;
+                // 有签名但校验失败：可疑，去向为进程页“签名不可信”筛选。
                 ++result.counters[1];
                 finding.level = ks::ui::VerdictLevel::Suspicious;
                 finding.reason = HealthReason::ProcessUntrustedSignature;
+                finding.target.filterId = kFilterUntrusted;
             }
             else
             {
-                ++result.notice;
+                // 完全没有签名：提示，去向为进程页“无签名”筛选。
                 ++result.counters[0];
                 finding.level = ks::ui::VerdictLevel::Notice;
                 finding.reason = HealthReason::UnsignedProcessImage;
+                finding.target.filterId = kFilterUnsigned;
             }
+            CountFindingLevel(result, finding.level);
 
             // 对象与去向：使用读路径之前冻结的创建时间；签名校验期间进程即使退出、PID 被复用，
             // “查看”时身份校验也会拒绝新进程，而不是打开它。
@@ -156,7 +160,6 @@ namespace ks::home::detail
             finding.locationText = item.path;
             finding.target.dockKey = kDockProcess;
             finding.target.pageId = kPageProcessList;
-            finding.target.filterId = kFilterUnsigned;
             finding.target.processId = item.pid;
             if (item.createTimeKnown)
             {
@@ -334,12 +337,43 @@ namespace ks::home::detail
             return outcome;
         }
 
-        // counters[0]：参与比对的进程视图数量（实际完成的方法报告数）。
-        result.counters[0] = static_cast<int>(std::count_if(scan.reports.begin(), scan.reports.end(),
+        // 参与比对的进程视图数量（完整或部分读取的方法报告数）。
+        result.counters[HiddenProcessCounterComparedViews] = static_cast<int>(std::count_if(
+            scan.reports.begin(), scan.reports.end(),
             [](const ksword::detection::MethodReport& methodReport) {
                 return methodReport.status == ksword::detection::Status::Complete
                     || methodReport.status == ksword::detection::Status::Partial;
             }));
+
+        // 逐个视图核对读取状态：进程快照是比对基准，它不完整时检测层不做任何比对；
+        // 其它视图读取失败、不可用或不完整时，比对只覆盖一部分进程。
+        bool baselineComplete = false; // baselineComplete：进程快照（比对基准）是否完整读取。
+        int incompleteViews = 0;       // incompleteViews：本次选中却没有完整读取的视图数。
+        for (const ksword::detection::MethodReport& methodReport : scan.reports)
+        {
+            if ((methodReport.method & selection.sources) == 0)
+            {
+                continue;
+            }
+            const bool viewComplete = methodReport.status == ksword::detection::Status::Complete; // viewComplete：该视图是否完整读取。
+            if (methodReport.method == ksword::detection::ProcessBaseline)
+            {
+                baselineComplete = viewComplete;
+            }
+            if (!viewComplete)
+            {
+                ++incompleteViews;
+            }
+        }
+        result.counters[HiddenProcessCounterIncompleteViews] = incompleteViews;
+
+        // 没有完整的进程快照：没有比对结果，不能写“未发现视图差异”，记为失败并带上原因位。
+        if (!baselineComplete)
+        {
+            result.flags |= HiddenProcessBaselineIncomplete;
+            result.state = HealthState::Failed;
+            return outcome;
+        }
 
         // 逐个进程：至少一种视图里看不到这个进程，按“可疑”计入需要关注。
         for (auto it = observations.rows.cbegin(); it != observations.rows.cend(); ++it)
@@ -351,19 +385,23 @@ namespace ks::home::detail
             {
                 continue;
             }
-            ++result.attention;
             const std::uint32_t pid = std::get<1>(it.key());
             HealthFinding finding;
             finding.category = HealthCategory::HiddenProcessFast;
             finding.level = ks::ui::VerdictLevel::Suspicious;
+            // 可疑等级按同一条规则计入需要关注。
+            CountFindingLevel(result, finding.level);
             finding.reason = HealthReason::HiddenFromProcessViews;
             finding.objectText = ProcessObjectText(row.image, pid);
             finding.sourceText = row.findings.join(QStringLiteral("; "));
+            // 去向：进程“深度检测”页的“需关注”，该页用同一组快速视图重新检测，只列出缺席的进程。
             finding.target.dockKey = kDockProcess;
             finding.target.pageId = kPageProcessDeepDetection;
+            finding.target.filterId = kFilterAttention;
             outcome.findings.push_back(finding);
         }
-        result.state = HealthState::Done;
+        // 有视图没有完整读取：结果只覆盖一部分，标为不完整（原因计数在 counters 里）。
+        result.state = incompleteViews > 0 ? HealthState::Partial : HealthState::Done;
         return outcome;
     }
 }

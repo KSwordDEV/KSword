@@ -216,10 +216,11 @@ namespace ks::home
                     ++result.counters[0];
                     continue;
                 }
-                ++result.attention;
                 HealthFinding finding;
                 finding.category = category;
                 finding.level = entry.riskScore >= kDangerScore ? ks::ui::VerdictLevel::Danger : ks::ui::VerdictLevel::Suspicious;
+                // 高危与可疑按同一条“需要关注”规则计数。
+                detail::CountFindingLevel(result, finding.level);
                 finding.reason = HealthReason::KernelRiskEntry;
                 finding.objectText = entry.title;
                 finding.locationText = entry.detail;

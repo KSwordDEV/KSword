@@ -160,6 +160,12 @@ namespace ks::home
                 presentation.level = ks::ui::VerdictLevel::Unverifiable;
                 presentation.headline = tr(QStringLiteral("检查失败"));
                 presentation.detail = errorSuffix(result);
+                // 快速隐藏进程：进程快照不完整时没有比对基准，说明里写明原因（这种失败没有错误码）。
+                if (result.category == HealthCategory::HiddenProcessFast
+                    && (result.flags & HiddenProcessBaselineIncomplete) != 0)
+                {
+                    presentation.detail = tr(QStringLiteral("进程快照不完整，无法比对"));
+                }
                 return true;
             case HealthState::Canceled:
                 presentation.level = ks::ui::VerdictLevel::NotChecked;
@@ -191,7 +197,13 @@ namespace ks::home
             if ((flags & SystemProtectionKernelDebugger) != 0) downgrades << tr(QStringLiteral("内核调试器已启用"));
             if ((flags & SystemProtectionCiDebugMode) != 0) downgrades << tr(QStringLiteral("代码完整性调试模式已开启"));
             if ((flags & SystemProtectionSecureBootOff) != 0) downgrades << tr(QStringLiteral("安全启动未开启"));
-            if (downgrades.isEmpty())
+            if (downgrades.isEmpty() && result.state == HealthState::Partial)
+            {
+                // 代码完整性状态读不到：测试签名、调试模式无从判断，不显示绿色的“未发现降级项”。
+                presentation.level = ks::ui::VerdictLevel::Unverifiable;
+                presentation.headline = tr(QStringLiteral("检查不完整"));
+            }
+            else if (downgrades.isEmpty())
             {
                 presentation.level = ks::ui::VerdictLevel::Trusted;
                 presentation.headline = tr(QStringLiteral("未发现降级项"));
@@ -321,6 +333,12 @@ namespace ks::home
                 presentation.level = ks::ui::VerdictLevel::Notice;
                 presentation.headline = tr(QStringLiteral("%1 个进程无有效签名")).arg(result.counters[0]);
             }
+            else if (result.state == HealthState::Partial)
+            {
+                // 没有发现但超时未查完：用次要色写“检查不完整”，不显示绿色的干净结论。
+                presentation.level = ks::ui::VerdictLevel::Unverifiable;
+                presentation.headline = tr(QStringLiteral("检查不完整"));
+            }
             else
             {
                 presentation.level = ks::ui::VerdictLevel::Trusted;
@@ -338,13 +356,25 @@ namespace ks::home
                 presentation.level = ks::ui::VerdictLevel::Suspicious;
                 presentation.headline = tr(QStringLiteral("%1 个进程只在部分视图出现")).arg(result.attention);
             }
+            else if (result.state == HealthState::Partial)
+            {
+                // 有视图没有完整读取：用次要色写“检查不完整”，不显示绿色的干净结论。
+                presentation.level = ks::ui::VerdictLevel::Unverifiable;
+                presentation.headline = tr(QStringLiteral("检查不完整"));
+            }
             else
             {
                 presentation.level = ks::ui::VerdictLevel::Trusted;
                 presentation.headline = tr(QStringLiteral("未发现视图差异"));
             }
             presentation.detail = tr(QStringLiteral("比对 %1 种进程视图，共 %2 个进程"))
-                .arg(result.counters[0]).arg(result.total);
+                .arg(result.counters[HiddenProcessCounterComparedViews]).arg(result.total);
+            // 不完整的原因：几种视图没有完整读取（读取失败、不可用或只读到一部分）。
+            if (result.counters[HiddenProcessCounterIncompleteViews] > 0)
+            {
+                presentation.detail += QStringLiteral(" · ")
+                    + tr(QStringLiteral("%1 种视图读取不完整")).arg(result.counters[HiddenProcessCounterIncompleteViews]);
+            }
             break;
         case HealthCategory::Startup:
             // 结论计数仍是需关注总数（隐藏 + 疑似隐藏 + 映像劫持 + 签名不可信）；
@@ -366,7 +396,12 @@ namespace ks::home
                 presentation.headline = tr(QStringLiteral("未发现可疑启动项"));
                 presentation.detail = tr(QStringLiteral("共 %1 项")).arg(result.total);
             }
-            // 计划任务残留与注册表异常只作提示（计入结论行“另有 N 项提示”），附在说明末尾。
+            // 无签名、计划任务残留与注册表异常只作提示（计入结论行“另有 N 项提示”），附在说明末尾。
+            if (result.counters[StartupCounterUnsigned] > 0)
+            {
+                presentation.detail += QStringLiteral(" · ")
+                    + tr(QStringLiteral("无签名 %1")).arg(result.counters[StartupCounterUnsigned]);
+            }
             if (result.counters[StartupCounterResidue] > 0)
             {
                 presentation.detail += QStringLiteral(" · ")
@@ -395,12 +430,23 @@ namespace ks::home
                 presentation.level = ks::ui::VerdictLevel::Suspicious;
                 presentation.headline = tr(QStringLiteral("%1 个驱动签名无效")).arg(result.attention);
             }
+            else if (result.state == HealthState::Partial)
+            {
+                // 没有发现但超时未查完，或一个驱动都没有得到签名结论：用次要色写“检查不完整”，不显示绿色的干净结论。
+                presentation.level = ks::ui::VerdictLevel::Unverifiable;
+                presentation.headline = tr(QStringLiteral("检查不完整"));
+            }
             else
             {
                 presentation.level = ks::ui::VerdictLevel::Trusted;
                 presentation.headline = tr(QStringLiteral("未发现签名无效的驱动"));
             }
             presentation.detail = checkedRangeText(result, tr(QStringLiteral("已检查 %1/%2 个驱动")));
+            // 一个驱动都没有得到签名结论（例如没有取得已加载驱动的列表）：说明末尾写明原因。
+            if ((result.flags & DriverSignatureNoneVerified) != 0)
+            {
+                presentation.detail += QStringLiteral(" · ") + tr(QStringLiteral("没有驱动完成签名校验"));
+            }
             break;
         case HealthCategory::SystemProtection:
             presentation = presentSystemProtection(result);

@@ -136,15 +136,6 @@ namespace ks::startup_ui
         }
     }
 
-    bool StartupVerdictNeedsAttention(const StartupVerdictKind kind)
-    {
-        // 只有可疑与高危计入“需关注”；残留、无签名是提示，扫描状态不是启动项问题。
-        return kind == StartupVerdictKind::Untrusted
-            || kind == StartupVerdictKind::ImageHijack
-            || kind == StartupVerdictKind::Hidden
-            || kind == StartupVerdictKind::HiddenSuspect;
-    }
-
     QString StartupVerdictText(const StartupVerdictKind kind)
     {
         switch (kind)
@@ -211,6 +202,9 @@ namespace ks::startup_ui
         const ks::startup::StartupEntry& entry)
     {
         // guidance：返回值；“为什么”优先引用后端证据原文，“建议”优先用后端给出的处置说明。
+        // 建议里提到的操作只写本页右键菜单真实存在的项，并用菜单上的原文加引号：
+        // “打开文件位置”“打开注册表位置”“上传到沙箱”“禁用”。后端没有为隐藏项页的条目提供禁用和删除，
+        // 这类条目需要清理时经“打开注册表位置”到注册表页处理。
         StartupVerdictGuidance guidance;
         const QString evidence = backendText(entry.detailText);
         const QString backendAdvice = backendText(entry.riskReasonText);
@@ -221,14 +215,16 @@ namespace ks::startup_ui
             guidance.why = withLocation(
                 evidence.isEmpty() ? StartupVerdictReason(kind) : evidence, entry.locationText);
             guidance.advice = backendAdvice.isEmpty()
-                ? ks::i18n::sourceText(QStringLiteral("确认不是安全软件或系统组件后再处理；处理前先导出注册表备份。"))
+                ? ks::i18n::sourceText(QStringLiteral(
+                    "先确认不是安全软件或系统组件，误删会影响它们运行。右键“打开注册表位置”核对后再处理。"))
                 : backendAdvice;
             break;
         case StartupVerdictKind::HiddenSuspect:
             guidance.why = withLocation(
                 evidence.isEmpty() ? StartupVerdictReason(kind) : evidence, entry.locationText);
             guidance.advice = backendAdvice.isEmpty()
-                ? ks::i18n::sourceText(QStringLiteral("核对位置和指向的文件；不认识时上传沙箱或在注册表中查看。"))
+                ? ks::i18n::sourceText(QStringLiteral(
+                    "核对位置和指向的文件；不认识时右键“上传到沙箱”或“打开注册表位置”查看。"))
                 : backendAdvice;
             break;
         case StartupVerdictKind::Residue:
@@ -239,8 +235,8 @@ namespace ks::startup_ui
                 ? evidence
                 : ks::i18n::sourceText(QStringLiteral("计划任务缓存里有这项定义，但没有任何任务指向它。"));
             guidance.why = withLocation(residueWhy, entry.locationText);
-            guidance.advice = ks::i18n::sourceText(
-                QStringLiteral("多为系统升级或软件卸载后的遗留，不会被执行。确认不需要后可在注册表中删除。"));
+            guidance.advice = ks::i18n::sourceText(QStringLiteral(
+                "多为系统升级或软件卸载后的遗留，不会被执行。需要清理时右键“打开注册表位置”，在注册表页处理。"));
             break;
         }
         case StartupVerdictKind::ScanStatus:
@@ -280,14 +276,14 @@ namespace ks::startup_ui
         case StartupVerdictKind::Untrusted:
             guidance.why = ks::i18n::sourceText(QStringLiteral("文件有签名，但签名损坏、证书不受信任或已吊销：%1"))
                 .arg(imagePath);
-            guidance.advice = ks::i18n::sourceText(
-                QStringLiteral("核对文件来源和发布者；不认识时先上传沙箱，再决定是否禁用。"));
+            guidance.advice = ks::i18n::sourceText(QStringLiteral(
+                "核对文件来源和发布者；不认识时先右键“上传到沙箱”，再决定是否“禁用”。"));
             break;
         case StartupVerdictKind::Unsigned:
             guidance.why = ks::i18n::sourceText(QStringLiteral("映像没有签名，也不在系统签名目录中：%1"))
                 .arg(imagePath);
-            guidance.advice = ks::i18n::sourceText(
-                QStringLiteral("很多小工具没有签名。认识这个程序就不用处理；不认识时上传沙箱或打开文件位置查看。"));
+            guidance.advice = ks::i18n::sourceText(QStringLiteral(
+                "很多小工具没有签名。认识这个程序就不用处理；不认识时右键“上传到沙箱”或“打开文件位置”查看。"));
             break;
         case StartupVerdictKind::Trusted:
         case StartupVerdictKind::Unknown:

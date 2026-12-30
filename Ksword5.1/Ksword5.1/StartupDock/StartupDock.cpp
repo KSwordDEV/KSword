@@ -2,6 +2,7 @@
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/AsyncCleanupRegistry.h"
+#include "../UI/CollectionSummaryLine.h" // 页底摘要行：本页唯一的刷新状态文字。
 #include "../UI/InlineProgressStrip.h"
 #include <mutex>
 #include <QImage>
@@ -111,43 +112,29 @@ StartupDock::~StartupDock()
 void StartupDock::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
-    if (event == nullptr || event->type() != QEvent::LanguageChange)
+    if (event == nullptr)
     {
         return;
     }
 
+    // 主题切换：判定行淡底色与注册表树的判定文字色是写进单元格的颜色，需要按新主题重设。
+    // 调色板变化可能连续到达，这里只排队一次，等调色板传播结束后再统一处理。
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
+    {
+        scheduleVerdictThemeRefresh();
+        return;
+    }
+    if (event->type() != QEvent::LanguageChange)
+    {
+        return;
+    }
+
+    // 语言切换：表头与表格内容按新语言重建。
     applyTranslatedHeaders();
     rebuildAllTables();
-    if (m_tableRebuildInProgress)
-    {
-        return;
-    }
-    if (m_statusLabel == nullptr)
-    {
-        return;
-    }
-    if (m_refreshInProgress.load())
-    {
-        m_statusLabel->setText(refreshStatusText(
-            m_refreshQueued.load()
-                ? startupText(
-                    "startup.status.refresh_queued",
-                    QStringLiteral("状态：后台刷新进行中，已记录新的刷新请求"))
-                : startupText(
-                    "startup.status.refreshing",
-                    QStringLiteral("状态：后台正在枚举启动项..."))));
-    }
-    else if (!m_initialRefreshDone)
-    {
-        m_statusLabel->setText(refreshStatusText(
-            startupText(
-                "startup.status.initial",
-                QStringLiteral("状态：首次打开该页时加载启动项"))));
-    }
-    else
-    {
-        m_statusLabel->setText(refreshSummaryText());
-    }
+    // 摘要行文字由页面拼好，语言切换后立即按当前状态重新生成一次（含刷新中的“正在采集…”）。
+    // 刷新进行中时重建结束不会刷新摘要行，这里不等重建直接刷新；计数只读 m_entryList，重建中调用也安全。
+    refreshVerdictSummary();
 }
 
 int StartupDock::toStartupColumn(const StartupColumn column)
@@ -193,10 +180,10 @@ void StartupDock::showEvent(QShowEvent* event)
     }
 
     m_initialRefreshDone = true;
-    if (m_statusLabel != nullptr)
+    // 首次打开：首轮枚举下一拍才提交，摘要行先显示采集中，避免继续停在“打开该页时加载”。
+    if (m_summaryLine != nullptr)
     {
-        m_statusLabel->setText(refreshStatusText(
-            startupText("startup.status.first_load", QStringLiteral("状态：首次打开，正在加载启动项..."))));
+        m_summaryLine->setCollecting();
     }
 
     // 延迟到事件循环末尾再发起首次后台枚举：
@@ -495,13 +482,8 @@ void StartupDock::requestAsyncRefresh(const bool forceRefresh)
         {
             m_refreshQueued = true;
         }
-        if (m_statusLabel != nullptr)
-        {
-            m_statusLabel->setText(refreshStatusText(
-                startupText(
-                    "startup.status.refresh_queued",
-                    QStringLiteral("状态：后台刷新进行中，已记录新的刷新请求"))));
-        }
+        // 摘要行在“正在采集…”后注明已记录新的刷新请求。
+        refreshVerdictSummary();
         return;
     }
 
@@ -510,11 +492,18 @@ void StartupDock::requestAsyncRefresh(const bool forceRefresh)
     if (!lease)
     {
         m_refreshQueued = false;
-        if (m_statusLabel) m_statusLabel->setText(refreshStatusText(ks::i18n::sourceText(QStringLiteral("状态：宿主正在关闭，启动项刷新未提交。"))));
+        // 程序正在关闭，刷新没有开始：摘要行如实说明，不显示采集中。
+        if (m_summaryLine != nullptr)
+        {
+            m_summaryLine->setFailed(ks::i18n::sourceText(QStringLiteral("程序正在关闭，未开始刷新")));
+        }
         return;
     }
     m_refreshSession = session;
     m_currentRefreshSucceeded = false;
+    // 每轮刷新开始时清掉上一轮的停止/失败结论与停止请求，摘要行只反映这一轮的真实结果。
+    m_refreshTerminalState = RefreshTerminalState::None;
+    m_refreshStopRequested = false;
     m_refreshInProgress = true;
     m_refreshQueued = false;
     m_pendingRefreshStageResults.clear();
@@ -533,11 +522,8 @@ void StartupDock::requestAsyncRefresh(const bool forceRefresh)
         startupText("startup.progress.prepare_logon", QStringLiteral("准备枚举登录项")).toStdString(),
         0,
         3.0f);
-    if (m_statusLabel != nullptr)
-    {
-        m_statusLabel->setText(refreshStatusText(
-            startupText("startup.status.refreshing", QStringLiteral("状态：后台正在枚举启动项..."))));
-    }
+    // 摘要行切到“正在采集…”，筛选计数先按现有结果计算，随阶段结果逐步更新。
+    refreshVerdictSummary();
 
     // 页内进度行：每次刷新复用同一行；停止只在一类检查结束时生效，已到达的结果保留显示。
     if (m_refreshProgressStrip != nullptr)
@@ -550,10 +536,11 @@ void StartupDock::requestAsyncRefresh(const bool forceRefresh)
                 {
                     m_refreshSession->stopping.store(true);
                 }
-                if (m_statusLabel != nullptr && m_refreshInProgress.load())
+                // 摘要行注明正在停止，直到本轮收尾后改为“采集不完整 · 已停止”。
+                if (m_refreshInProgress.load())
                 {
-                    m_statusLabel->setText(refreshStatusText(ks::i18n::sourceText(
-                        QStringLiteral("状态：正在停止枚举，当前一类检查结束后停止"))));
+                    m_refreshStopRequested = true;
+                    refreshVerdictSummary();
                 }
             });
         m_refreshProgressStrip->start(QStringLiteral("正在枚举登录项"), 0);
@@ -789,19 +776,10 @@ void StartupDock::processNextRefreshStageResult()
     m_entryList = std::move(stageResult.canonicalRows); // O(1) GUI source commit; prefix prepared on worker.
     QThreadPool::globalInstance()->start([retired = std::move(retired)]() {});
 
+    // 阶段进度与已找到条数由工具行下方的刷新进度行显示；这一批落表完成后再刷新筛选计数。
     m_activeRefreshStageIndex = stageResult.stageIndex;
     m_activeRefreshStageCount = stageResult.stageCount;
     m_activeRefreshStageEntryCount = stageEntryCount;
-    if (m_statusLabel != nullptr)
-    {
-        m_statusLabel->setText(refreshStatusText(
-            startupText(
-                "startup.status.applying_stage_results",
-                QStringLiteral("状态：正在添加第 %1/%2 阶段结果，本阶段 %3 条..."))
-                .arg(m_activeRefreshStageIndex + 1U)
-                .arg(m_activeRefreshStageCount)
-                .arg(stageEntryCount)));
-    }
     rebuildAllTables(true, true, appendFrom);
 }
 
@@ -841,7 +819,6 @@ void StartupDock::completeRefreshAfterUiCommit()
     }
 
     if (m_currentRefreshSucceeded) m_refreshTerminalState = RefreshTerminalState::None;
-    if (m_statusLabel != nullptr) m_statusLabel->setText(refreshSummaryText());
 
     const int completedProgressPid = m_progressPid;
     m_progressPid = 0;
@@ -861,7 +838,12 @@ void StartupDock::completeRefreshAfterUiCommit()
         m_refreshProgressStrip->finish();
     }
     // 记录本轮采集完成时间，页底摘要行据此说明结果来自哪一次采集，并立即刷新计数与摘要。
-    m_lastRefreshFinishedAt = QDateTime::currentDateTime();
+    // 本轮一批结果都没落表（开始后立刻停止或出错）时，表里仍是上一轮的结果，保留上一轮的时间。
+    if (m_refreshSnapshotStarted)
+    {
+        m_lastRefreshFinishedAt = QDateTime::currentDateTime();
+    }
+    // 摘要行按本轮真实结果显示：完成、不完整（已停止）或失败。
     refreshVerdictSummary();
 
     kLogEvent refreshEvent;

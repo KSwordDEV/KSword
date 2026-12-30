@@ -28,9 +28,8 @@ namespace ks::ui
 
     bool IsAttentionVerdict(const VerdictLevel level)
     {
-        // Notice 起算“需要关注”；NotChecked/Unverifiable/Trusted 不计入。
-        return level == VerdictLevel::Notice
-            || level == VerdictLevel::Suspicious
+        // 只有可疑与高危计入“需要关注”；提示（如无签名）、可信、无法检查、未检查都不计入。
+        return level == VerdictLevel::Suspicious
             || level == VerdictLevel::Danger;
     }
 
@@ -152,6 +151,47 @@ namespace ks::ui
         painter->setPen(VerdictTextColor(level));
         painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, shownText);
         painter->restore();
+    }
+
+    VerdictTableItem::VerdictTableItem()
+        : QTableWidgetItem()
+    {
+        // 空单元格：判定文字与数据角色由页面随后设置。
+    }
+
+    VerdictTableItem::VerdictTableItem(const QString& verdictText)
+        : QTableWidgetItem(verdictText)
+    {
+        // 文字单元格：判定等级与排序键由页面随后通过 setData 设置。
+    }
+
+    QTableWidgetItem* VerdictTableItem::clone() const
+    {
+        // 复制全部数据角色（文字、判定等级、排序键、底色等），类型保持 VerdictTableItem。
+        return new VerdictTableItem(*this);
+    }
+
+    bool VerdictTableItem::operator<(const QTableWidgetItem& other) const
+    {
+        // 读取两侧排序键；没有设置或不是整数时 toInt 会把转换标志置为 false。
+        bool leftConverted = false;
+        bool rightConverted = false;
+        const int leftRank = data(kVerdictSortRole).toInt(&leftConverted);
+        const int rightRank = other.data(kVerdictSortRole).toInt(&rightConverted);
+        if (!leftConverted || !rightConverted)
+        {
+            // 任一侧缺少排序键：退回默认的显示文字比较。
+            return QTableWidgetItem::operator<(other);
+        }
+
+        // 严重度不同：按严重度升序比较，表头降序时高危排在最前。
+        if (leftRank != rightRank)
+        {
+            return leftRank < rightRank;
+        }
+
+        // 严重度相同：按显示文字比较，让同一判定的行排在一起。
+        return QTableWidgetItem::operator<(other);
     }
 
     VerdictBadgeDelegate::VerdictBadgeDelegate(QTableView* tableView)

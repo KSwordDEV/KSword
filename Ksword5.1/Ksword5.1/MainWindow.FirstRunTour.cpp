@@ -496,7 +496,9 @@ void MainWindow::configureFirstRunTourSteps(ks::ui::SpotlightTour* const firstRu
         return findHomeWidget(QStringLiteral("ksHomeCheckRowProcess"));
     };
     checkRowStep.titleSource = QStringLiteral("检查结果");
-    checkRowStep.bodySource = QStringLiteral("每行一类结论，点开进入对应列表并只看需关注的条目。");
+    // 点开后落在哪个筛选取决于这一行的结果（签名不可信、无签名、需关注或全部），
+    // 文案只说“按这一行的结果筛选”，不承诺条数相等（“全部”含首页不统计的进程，内核行的目标页没有筛选）。
+    checkRowStep.bodySource = QStringLiteral("每行一类结论，点开进入对应列表，并按这一行的结果筛选。");
     steps.append(checkRowStep);
 
     // ---- 7. 权限与驱动状态（欢迎页所在 Dock 区标题栏右侧；被设置隐藏或浮动时自动跳过） ----

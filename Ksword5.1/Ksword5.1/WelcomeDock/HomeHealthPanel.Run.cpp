@@ -16,6 +16,7 @@
 #include "../MonitorDock/MonitorDock.h"
 #include "../UI/AsyncOperation.h"
 
+#include <QDateTime>
 #include <QPointer>
 #include <QTimer>
 
@@ -100,11 +101,15 @@ namespace ks::home
         request.sessionBootId = MonitorDock::arkRiskCollectionSessionBootId();
         const std::uint64_t ticket = ++m_runTicket;
         m_runActive = true;
+        // 新一次运行开始：“最近一次运行被取消”的说明先清除，结束时按本次结果重新设置。
+        m_report.canceled = false;
         for (int index = 0; index < kHealthCategoryCount; ++index)
         {
             const bool inRun = IsDeepHealthCategory(static_cast<HealthCategory>(index)) ? runDeep : runLight;
             m_categoryInRun[static_cast<std::size_t>(index)] = inRun;
             m_categoryRunning[static_cast<std::size_t>(index)] = inRun;
+            // 本次是否得到新结果：开始时全部清零，合并到新结果时置位；旧结果标记留到运行结束再判断。
+            m_categoryRefreshed[static_cast<std::size_t>(index)] = false;
             m_categoryHasProgress[static_cast<std::size_t>(index)] = false;
             m_categoryProgress[static_cast<std::size_t>(index)] = HealthCategoryProgress{};
             m_categoryProgress[static_cast<std::size_t>(index)].category = static_cast<HealthCategory>(index);
@@ -161,6 +166,7 @@ namespace ks::home
                         m_report.categories[static_cast<std::size_t>(index)].state = HealthState::Failed;
                     }
                 }
+                markStaleCategories();
                 endRun();
                 m_hasReport = true;
                 finishProgressTask(false, false);
@@ -168,7 +174,7 @@ namespace ks::home
             });
     }
 
-    bool HomeHealthPanel::mergeCategoryResult(const HealthCategoryResult& incoming)
+    bool HomeHealthPanel::mergeCategoryResult(const HealthCategoryResult& incoming, const QDateTime& sampledAt)
     {
         // 合并规则：本次真正查到结果的类别（不是“未检查/已取消”）才覆盖旧结果；
         // 没查到时保留上次结果，以前也没有结果才如实显示“已取消/未检查”。
@@ -177,11 +183,16 @@ namespace ks::home
         {
             return false;
         }
-        HealthCategoryResult& current = m_report.categories[static_cast<std::size_t>(index)];
+        const std::size_t slot = static_cast<std::size_t>(index); // slot：该类别在各逐类数组中的下标。
+        HealthCategoryResult& current = m_report.categories[slot];
         const bool hasResult = incoming.state != HealthState::NotChecked && incoming.state != HealthState::Canceled;
         if (hasResult)
         {
+            // 新结果：记下采集时间，标记本次已刷新，这一行不再是旧结果。
             current = incoming;
+            m_categorySampledAt[slot] = sampledAt;
+            m_categoryRefreshed[slot] = true;
+            m_categoryStale[slot] = false;
             return true;
         }
         if (current.state == HealthState::NotChecked)
@@ -189,6 +200,22 @@ namespace ks::home
             current = incoming;
         }
         return false;
+    }
+
+    void HomeHealthPanel::markStaleCategories()
+    {
+        // 本次运行包含、却没有得到新结果的类别：仍显示以前的完整或不完整结论时标为旧结果，
+        // 显示“已取消/未检查”等没有结论的状态时不标；得到新结果的类别已在合并时清除标记。
+        for (int index = 0; index < kHealthCategoryCount; ++index)
+        {
+            const std::size_t slot = static_cast<std::size_t>(index); // slot：逐类数组下标。
+            if (!m_categoryInRun[slot] || m_categoryRefreshed[slot])
+            {
+                continue;
+            }
+            const HealthState state = m_report.categories[slot].state; // state：该类别当前显示的状态。
+            m_categoryStale[slot] = state == HealthState::Done || state == HealthState::Partial;
+        }
     }
 
     void HomeHealthPanel::applyStreamedCategory(const std::uint64_t ticket, const HealthCategoryResult& result,
@@ -202,8 +229,8 @@ namespace ks::home
             return;
         }
 
-        // 合并这一类的结果；覆盖时同步替换这一类的发现，其余类别的发现不动。
-        if (mergeCategoryResult(result))
+        // 合并这一类的结果（采集时间取送达时刻）；覆盖时同步替换这一类的发现，其余类别的发现不动。
+        if (mergeCategoryResult(result, QDateTime::currentDateTime()))
         {
             QVector<HealthFinding> merged;
             merged.reserve(m_report.findings.size() + findings.size());
@@ -341,8 +368,10 @@ namespace ks::home
                 continue;
             }
             replaced[static_cast<std::size_t>(index)] =
-                mergeCategoryResult(report.categories[static_cast<std::size_t>(index)]);
+                mergeCategoryResult(report.categories[static_cast<std::size_t>(index)], report.finishedAt);
         }
+        // 没有得到新结果、仍显示以前结论的类别标为旧结果（报告被取消时才会出现）。
+        markStaleCategories();
 
         // 发现：未被覆盖的类别保留旧发现，被覆盖的类别换成本次发现。
         QVector<HealthFinding> merged;
@@ -393,6 +422,11 @@ namespace ks::home
                 result.state = HealthState::Canceled;
             }
         }
+        // 记下“最近一次运行被取消”：结论行与摘要行据此写明，保留的旧结果按行写出采集时间。
+        // 首次自动检查在任何结果送达前就被取消时也要有这份说明，所以同时视为已有报告。
+        m_report.canceled = true;
+        m_hasReport = true;
+        markStaleCategories();
         endRun();
         finishProgressTask(false, true);
         refreshPresentation();
