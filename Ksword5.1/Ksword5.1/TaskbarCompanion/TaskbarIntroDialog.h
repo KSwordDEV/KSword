@@ -12,6 +12,7 @@
 #include <QDialog>
 
 class QButtonGroup;
+class QEvent;
 class QLabel;
 class QPushButton;
 class QShowEvent;
@@ -43,6 +44,8 @@ namespace ks::taskbar_companion
     protected:
         // 每次显示时重新读取 Taskbar 的运行状态与保存的形态。
         void showEvent(QShowEvent* event) override;
+        // 窗口重新变为活动窗口时也刷新：用户可能在别处退出或启动了 Taskbar。
+        void changeEvent(QEvent* event) override;
 
     private:
         // buildIntroductionPage：创建“认识 Taskbar”页内容（放进共享表单滚动区）。
@@ -65,6 +68,8 @@ namespace ks::taskbar_companion
         QPushButton* m_launchButton = nullptr;           // 启动 Taskbar / 切换形态。
         LayoutMode m_selectedMode = LayoutMode::Docked;  // 当前选择的形态。
         bool m_modeInitialized = false;                  // 是否已按保存的形态初始化选择。
+        bool m_switchFailed = false;                     // 最近一次切换形态是否没有生效（Taskbar 写不了配置）。
+        LayoutMode m_switchFailedMode = LayoutMode::Docked; // 没有生效的那次请求的形态。
     };
 
     // showTaskbarIntro：输入父窗口与页签；复用同一个非模态介绍窗并切到指定页签。

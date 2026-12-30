@@ -61,8 +61,10 @@ private slots:
 private:
     // m_currentLayoutMode 是本进程启动时使用的形态，切换形态需要重启才能生效。
     TaskbarLayoutMode m_currentLayoutMode;
-    // m_layoutButtonGroup 保存三个形态单选按钮，按钮 id 即形态枚举值。
+    // m_layoutButtonGroup 保存三个形态分段按钮，按钮 id 即形态枚举值。
     QButtonGroup* m_layoutButtonGroup = nullptr;
+    // m_layoutDescriptionLabel 显示当前选中形态的一句话说明。
+    QLabel* m_layoutDescriptionLabel = nullptr;
     // m_applyLayoutButton 保存所选形态并重启 Taskbar。
     QPushButton* m_applyLayoutButton = nullptr;
 

@@ -15,6 +15,7 @@
 
 #include <QAbstractButton>
 #include <QButtonGroup>
+#include <QEvent>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -277,6 +278,16 @@ namespace ks::taskbar_companion
         refreshTaskbarState();
     }
 
+    void TaskbarIntroDialog::changeEvent(QEvent* event)
+    {
+        // 切回本窗口时重新读取：读取只是打开互斥体和一个小配置文件，不会阻塞界面。
+        QDialog::changeEvent(event);
+        if (event != nullptr && event->type() == QEvent::ActivationChange && isActiveWindow() && isVisible())
+        {
+            refreshTaskbarState();
+        }
+    }
+
     void TaskbarIntroDialog::selectLayoutMode(const LayoutMode mode)
     {
         // 同步分段按钮、示意图和说明，然后刷新底栏按钮文字。
@@ -345,6 +356,15 @@ namespace ks::taskbar_companion
             stateRole = ks::ui::StatusRole::Success;
             buttonEnabled = false;
         }
+        else if (m_switchFailed && m_switchFailedMode == m_selectedMode)
+        {
+            // 上次请求的就是这个形态但没有生效：继续说明原因，按钮仍允许重试。
+            stateText = ks::i18n::sourceText(QStringLiteral(
+                "形态没有切换：Taskbar 无法写入所在目录里的 Taskbar.ini。请确认该目录可写，或以管理员身份运行 Taskbar。"));
+            stateRole = ks::ui::StatusRole::Warning;
+            buttonText = ks::i18n::sourceText(QStringLiteral("切换形态"));
+            buttonTip = ks::i18n::sourceText(QStringLiteral("按所选形态重启正在运行的 Taskbar"));
+        }
         else
         {
             stateText = ks::i18n::sourceText(QStringLiteral("Taskbar 正在运行（%1），点“切换形态”会按所选形态重启它。"))
@@ -352,6 +372,11 @@ namespace ks::taskbar_companion
             stateRole = ks::ui::StatusRole::Info;
             buttonText = ks::i18n::sourceText(QStringLiteral("切换形态"));
             buttonTip = ks::i18n::sourceText(QStringLiteral("按所选形态重启正在运行的 Taskbar"));
+        }
+        // 形态已经一致或 Taskbar 已退出时，之前的失败提示不再适用。
+        if (!running || savedMode == m_selectedMode)
+        {
+            m_switchFailed = false;
         }
         m_stateLabel->setText(stateText);
         ks::ui::ApplyStatusRole(m_stateLabel, stateRole);
@@ -394,14 +419,14 @@ namespace ks::taskbar_companion
             {
                 return;
             }
-            guard->refreshTaskbarState();
             // Taskbar 只有把新形态写进 Taskbar.ini 后才会重启；几秒后配置仍是旧形态，说明写入失败。
+            // 记下失败的形态，之后每次刷新（包括窗口重新激活）都继续显示原因。
             if (switchingMode && isTaskbarRunning() && savedLayoutMode() != requestedMode)
             {
-                guard->m_stateLabel->setText(ks::i18n::sourceText(QStringLiteral(
-                    "形态没有切换：Taskbar 无法写入所在目录里的 Taskbar.ini。请确认该目录可写，或以管理员身份运行 Taskbar。")));
-                ks::ui::ApplyStatusRole(guard->m_stateLabel, ks::ui::StatusRole::Warning);
+                guard->m_switchFailed = true;
+                guard->m_switchFailedMode = requestedMode;
             }
+            guard->refreshTaskbarState();
         });
     }
 

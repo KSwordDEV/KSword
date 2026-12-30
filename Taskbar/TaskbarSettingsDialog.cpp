@@ -7,10 +7,7 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QCoreApplication>
-#include <QList>
 #include <QMessageBox>
-#include <QPair>
-#include <QRadioButton>
 #include <QDialogButtonBox>
 #include <QFont>
 #include <QGroupBox>
@@ -24,6 +21,39 @@
 #include <QSpinBox>
 #include <QTimer>
 #include <QVBoxLayout>
+
+namespace
+{
+    // layoutModeTitle：输入形态，返回分段按钮上的短名称。
+    QString layoutModeTitle(const TaskbarLayoutMode mode)
+    {
+        switch (mode)
+        {
+        case TaskbarLayoutMode::AutoHide:
+            return QStringLiteral("自动隐藏条");
+        case TaskbarLayoutMode::Floating:
+            return QStringLiteral("浮窗");
+        case TaskbarLayoutMode::Docked:
+        default:
+            return QStringLiteral("常驻条");
+        }
+    }
+
+    // layoutModeDescription：输入形态，返回分段下方与悬停提示共用的一句话说明。
+    QString layoutModeDescription(const TaskbarLayoutMode mode)
+    {
+        switch (mode)
+        {
+        case TaskbarLayoutMode::AutoHide:
+            return QStringLiteral("平时不占位置，鼠标停在屏幕顶端时出现。");
+        case TaskbarLayoutMode::Floating:
+            return QStringLiteral("可拖动的小条，记住上次的位置。");
+        case TaskbarLayoutMode::Docked:
+        default:
+            return QStringLiteral("占住屏幕顶端，其它窗口不会盖住它。");
+        }
+    }
+}
 
 TaskbarSettingsDialog::TaskbarSettingsDialog(TaskbarNotificationService* notificationService,
                                              TaskbarLayoutMode currentLayoutMode, QWidget* parent)
@@ -49,7 +79,10 @@ TaskbarSettingsDialog::TaskbarSettingsDialog(TaskbarNotificationService* notific
         QDialog { background: #111820; color: #dff8ff; }
         QCheckBox { spacing: 7px; padding: 3px; color: #dff8ff; }
         QCheckBox:disabled { color: #6f8790; }
-        QRadioButton { spacing: 7px; padding: 3px; color: #dff8ff; }
+        QWidget#layoutSegments { background: #0b1015; border: 1px solid #263e49; border-radius: 5px; }
+        QPushButton#layoutSegment { background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 5px 14px; color: #a8c9d2; }
+        QPushButton#layoutSegment:hover { background: #153542; color: #e9fbff; }
+        QPushButton#layoutSegment:checked { background: #1b4a5d; border-color: #4fbed9; color: #e9fbff; font-weight: 600; }
         QPushButton:disabled { color: #6f8790; border-color: #263e49; }
         QLabel { color: #dff8ff; }
         QSpinBox { background: #0b1015; border: 1px solid #4fbed9; border-radius: 3px; padding: 3px 6px; color: #e9fbff; }
@@ -108,21 +141,34 @@ TaskbarSettingsDialog::TaskbarSettingsDialog(TaskbarNotificationService* notific
     QGroupBox* layoutGroup = new QGroupBox(QStringLiteral("形态"), this);
     QVBoxLayout* layoutGroupLayout = new QVBoxLayout(layoutGroup);
     ks::ui::ConfigureGroupBoxLayout(layoutGroup);
+    // 分段选择：三个相邻的可选中按钮共用一块底板，与主程序共享分段控件语义相同
+    // （Taskbar 是独立工程，不链接主程序的界面框架，因此在这里用同样的结构和本窗口配色实现）。
     m_layoutButtonGroup = new QButtonGroup(layoutGroup);
     m_layoutButtonGroup->setExclusive(true);
-    // layoutChoices：形态枚举与单选按钮文字的对应表。
-    const QList<QPair<TaskbarLayoutMode, QString>> layoutChoices = {
-        { TaskbarLayoutMode::Docked, QStringLiteral("常驻条：占住屏幕顶端，窗口不会盖住它") },
-        { TaskbarLayoutMode::AutoHide, QStringLiteral("自动隐藏条：鼠标停在屏幕顶端时出现") },
-        { TaskbarLayoutMode::Floating, QStringLiteral("浮窗：可拖动的小条，记住位置") }
-    };
-    for (const auto& choice : layoutChoices)
+    QWidget* layoutSegmentHost = new QWidget(layoutGroup);
+    layoutSegmentHost->setObjectName(QStringLiteral("layoutSegments"));
+    layoutSegmentHost->setAttribute(Qt::WA_StyledBackground, true);
+    QHBoxLayout* layoutSegmentLayout = new QHBoxLayout(layoutSegmentHost);
+    layoutSegmentLayout->setContentsMargins(2, 2, 2, 2);
+    layoutSegmentLayout->setSpacing(0);
+    for (const TaskbarLayoutMode mode : { TaskbarLayoutMode::Docked, TaskbarLayoutMode::AutoHide, TaskbarLayoutMode::Floating })
     {
-        QRadioButton* choiceButton = new QRadioButton(choice.second, layoutGroup);
-        choiceButton->setChecked(choice.first == m_currentLayoutMode);
-        m_layoutButtonGroup->addButton(choiceButton, static_cast<int>(choice.first));
-        layoutGroupLayout->addWidget(choiceButton);
+        QPushButton* segmentButton = new QPushButton(layoutModeTitle(mode), layoutSegmentHost);
+        segmentButton->setObjectName(QStringLiteral("layoutSegment"));
+        segmentButton->setCheckable(true);
+        segmentButton->setChecked(mode == m_currentLayoutMode);
+        segmentButton->setToolTip(layoutModeDescription(mode));
+        m_layoutButtonGroup->addButton(segmentButton, static_cast<int>(mode));
+        layoutSegmentLayout->addWidget(segmentButton);
     }
+    QHBoxLayout* layoutSegmentRow = new QHBoxLayout();
+    layoutSegmentRow->addWidget(layoutSegmentHost);
+    layoutSegmentRow->addStretch(1);
+    layoutGroupLayout->addLayout(layoutSegmentRow);
+    // 分段下方用一句话说明所选形态的效果。
+    m_layoutDescriptionLabel = new QLabel(layoutGroup);
+    m_layoutDescriptionLabel->setWordWrap(true);
+    layoutGroupLayout->addWidget(m_layoutDescriptionLabel);
     QHBoxLayout* applyLayoutRow = new QHBoxLayout();
     applyLayoutRow->addStretch(1);
     m_applyLayoutButton = new QPushButton(QStringLiteral("应用并重启"), layoutGroup);
@@ -346,13 +392,19 @@ void TaskbarSettingsDialog::restartTaskbar()
 
 void TaskbarSettingsDialog::refreshLayoutApplyButton()
 {
-    // 只有选中的形态与当前运行的形态不同，才需要保存并重启。
+    // 只有选中的形态与当前运行的形态不同，才需要保存并重启；说明文字跟随当前选中段。
     if (m_layoutButtonGroup == nullptr || m_applyLayoutButton == nullptr)
     {
         return;
     }
     const int checkedId = m_layoutButtonGroup->checkedId();
     m_applyLayoutButton->setEnabled(checkedId != static_cast<int>(m_currentLayoutMode) && checkedId > 0);
+    TaskbarLayoutMode checkedMode = m_currentLayoutMode;
+    if (m_layoutDescriptionLabel != nullptr && checkedId > 0
+        && ks::taskbar_layout::ModeFromMessageValue(static_cast<unsigned long long>(checkedId), &checkedMode))
+    {
+        m_layoutDescriptionLabel->setText(layoutModeDescription(checkedMode));
+    }
 }
 
 void TaskbarSettingsDialog::applyLayoutMode()
