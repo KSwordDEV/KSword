@@ -129,6 +129,7 @@ ProcessDock::ProcessColumnGroup ProcessDock::processColumnGroupOf(const TableCol
     case TableColumn::EnterpriseContext:
     case TableColumn::JobObject:
     case TableColumn::InjectionSurface:
+    case TableColumn::Verdict: // 判定列：签名与隐藏合成的判定，与签名列同组。
         return ProcessColumnGroup::Security;
 
     case TableColumn::Protection:
@@ -263,9 +264,10 @@ void ProcessDock::setProcessColumnVisible(
         {
             m_lastProcessDetailDemandFlags = nextDemandFlags;
         }
-        if (detailDemandChanged || column == TableColumn::CpuCore)
+        if (detailDemandChanged || column == TableColumn::CpuCore || column == TableColumn::Verdict)
         {
             // CPU核心列显隐决定单系统 ETW 会话生命周期，需要立即刷新而不是等待周期定时器。
+            // 判定列显示后需要签名结论：立即刷新一轮，让后台开始按身份补齐签名校验。
             requestAsyncRefresh(true);
         }
     }

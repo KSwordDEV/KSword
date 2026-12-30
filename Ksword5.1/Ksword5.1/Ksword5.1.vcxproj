@@ -2183,6 +2183,7 @@
     <ClInclude Include="UI\ProgressStripSlot.h" />
     <ClInclude Include="UI\TableActionProgress.h" />
     <ClInclude Include="MiscDock\ApplicationControlAsrCatalog.h" />
+    <ClInclude Include="StartupDock\StartupEntryDetail.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp" />
@@ -2265,6 +2266,10 @@
     <ClCompile Include="MemoryDock\DmaProcessOpPage.UiBuild.cpp" />
     <ClCompile Include="MonitorDock\MonitorDock.ArkRiskSnapshot.cpp" />
     <ClCompile Include="MonitorDock\MonitorDock.ArkRiskVerdict.cpp" />
+    <ClCompile Include="ProcessDock\ProcessDock.VerdictColumn.cpp" />
+    <ClCompile Include="ProcessDock\ProcessDock.ListDetail.cpp" />
+    <ClCompile Include="StartupDock\StartupEntryDetail.cpp" />
+    <ClCompile Include="StartupDock\StartupDock.DetailPane.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>

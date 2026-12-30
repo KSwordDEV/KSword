@@ -591,7 +591,9 @@ namespace
         "共享 GPU 内存",
         "类型",
         "CPU核心",
-        "注入面", QStringLiteral("检测结果"), QStringLiteral("发现方式")
+        "注入面", QStringLiteral("检测结果"), QStringLiteral("发现方式"),
+        // 判定列：逻辑索引追加在最后，显示时移到进程名右侧（见 createProcessTable）。
+        QStringLiteral("判定")
     };
 
     const char* const ProcessTableHeaderKeys[] = {
@@ -659,7 +661,9 @@ namespace
         "process.table.header.gpu_shared_memory",
         "process.table.header.process_type",
         "process.table.header.cpu_core",
-        "process.table.header.injection_surface", "process.table.header.detection_result", "process.table.header.detection_methods"
+        "process.table.header.injection_surface", "process.table.header.detection_result", "process.table.header.detection_methods",
+        // 判定列的语境词条键，与 TableColumn::Verdict 对应。
+        "process.table.header.verdict"
     };
 
     // ProcessTableHeaderKeyCount：
@@ -5016,6 +5020,12 @@ bool ProcessDock::eventFilter(QObject* watched, QEvent* event)
         return QWidget::eventFilter(watched, event);
     }
 
+    // 页内详情区（字段视图、搜索框、复制导出、展开箭头与分隔条）与“原因 / 建议”说明条用于查看当前进程，点击时保留选择。
+    if (isProcessListDetailWidget(watchedWidget))
+    {
+        return QWidget::eventFilter(watched, event);
+    }
+
     // 表头、滚动条和真实单元格仍属于表格，不清空选择；其它控件/空白区域清空。
     const bool clickedInsideProcessTable =
         (watchedWidget == m_processTable) ||
@@ -6132,6 +6142,9 @@ QTableView* ProcessDock::createProcessTable(QWidget* parent, ProcessTableModel*&
         toColumnIndex(TableColumn::Ram));
     headerView->moveSection(headerView->visualIndex(toColumnIndex(TableColumn::CommitSize)),
         toColumnIndex(TableColumn::Ram) + 1);
+    // 判定列逻辑索引在最后（兼容已保存的列布局），显示位置紧跟进程名；列顺序不持久化，这里是唯一来源。
+    headerView->moveSection(headerView->visualIndex(toColumnIndex(TableColumn::Verdict)),
+        headerView->visualIndex(toColumnIndex(TableColumn::Name)) + 1);
     headerView->setStretchLastSection(false);
     // 表头底色和圆角由共享外壳负责，保留原列尺寸、菜单和排序行为。
     ks::ui::ApplyTablePresentation(renderingTable);
@@ -6160,7 +6173,8 @@ void ProcessDock::initializeProcessTable()
     applyViewMode(ViewMode::Monitor);
     m_lastProcessDetailDemandFlags = currentProcessDetailDemandFlags();
     applyAdaptiveColumnWidths();
-    m_processPageLayout->addWidget(m_processTable, 1);
+    // 进程表与页内详情放进同一个纵向分隔器（占满剩余高度），详情布局默认跟随全局方案。
+    initializeProcessListDetail();
     // 统一列表骨架：判定筛选标签（进工具行）、选中说明条与页底摘要行（在表格下方；说明条只在选中被标出的进程时出现）。
     initializeProcessVerdictUi();
     // 批量进程动作（多选结束/挂起/恢复等）的进度行：位于页底状态区，空闲时隐藏不占位，跨次复用。
@@ -7250,6 +7264,8 @@ void ProcessDock::applyDefaultColumnWidths()
 {
     m_processTable->setColumnWidth(toColumnIndex(TableColumn::Name), 280);
     m_processTable->setColumnWidth(toColumnIndex(TableColumn::Pid), 80);
+    // 判定列只放短判定文字；宽度按英文最长的“Untrusted signature”（约 19 个字符加单元格边距）估算。
+    m_processTable->setColumnWidth(toColumnIndex(TableColumn::Verdict), 130);
     m_processTable->setColumnWidth(toColumnIndex(TableColumn::DetectionResult), 155);
     m_processTable->setColumnWidth(toColumnIndex(TableColumn::DetectionMethods), 220);
     m_processTable->setColumnWidth(toColumnIndex(TableColumn::Cpu), 80);
@@ -7346,8 +7362,9 @@ std::vector<int> ProcessDock::defaultVisibleColumnsForViewMode(const ViewMode vi
     switch (viewMode)
     {
     case ViewMode::Detail:
-        // 详细信息：静态与管理信息，不带性能计数器列。
+        // 详细信息：静态与管理信息，不带性能计数器列；判定列紧跟进程名显示。
         appendColumns({
+            TableColumn::Verdict,
             TableColumn::Status,
             TableColumn::Signature,
             TableColumn::Path,
@@ -7403,7 +7420,9 @@ std::vector<int> ProcessDock::defaultVisibleColumnsForViewMode(const ViewMode vi
         break;
 
     case ViewMode::Security:
+        // 安全策略：判定列与签名、提升、缓解策略同屏。
         appendColumns({
+            TableColumn::Verdict,
             TableColumn::Signature,
             TableColumn::User,
             TableColumn::IsAdmin,
@@ -7433,7 +7452,9 @@ std::vector<int> ProcessDock::defaultVisibleColumnsForViewMode(const ViewMode vi
     case ViewMode::Monitor:
     default:
         // 监视预设只保留常用资源指标；会话和内核字段由其它预设或手动选择列提供。
+        // 判定列可见时刷新会按轮次补做签名校验（后台按进程身份缓存）。
         appendColumns({
+            TableColumn::Verdict,
             TableColumn::Cpu,
             TableColumn::WorkingSet,
             TableColumn::CommitSize,
@@ -7648,7 +7669,8 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
     // - 详细列可见时照旧校验；
     // - 监视视图下，当前判定筛选需要签名结论（需关注 / 签名不可信 / 无签名）时同样校验，不改用户的列布局；
     // - 校验结果按进程身份随缓存复用，已有结论的进程后续轮次不再重复校验。
-    const bool signatureCheckRequested = detailModeEnabled || processVerdictFilterNeedsSignature();
+    // - 判定列可见时同样需要签名结论（processVerdictNeedsSignature 已包含判定筛选的需求）。
+    const bool signatureCheckRequested = detailModeEnabled || processVerdictNeedsSignature();
     const bool queryKernelProcessList = m_listMethods->compareKernel();
     const bool isFirstRefresh = m_cacheByIdentity.empty();
     const int staticDetailFillBudget =
@@ -9051,6 +9073,8 @@ void ProcessDock::rebuildTable()
     const int horizontalScrollValueBeforeRebuild = (horizontalScrollBar != nullptr) ? horizontalScrollBar->value() : 0;
 
     const bool activitySnapshotActive = isProcessActivityTableSnapshotActive();
+    // 实时列表与历史快照互相切换时，行键相同、模型只发数据变化：先让页内详情清理行内详情。
+    noteProcessListDetailRebuild(activitySnapshotActive);
     const bool searchResultActive = !currentProcessSearchText().isEmpty();
     // 实时和历史共用显示方式，树状/友好分组保留源顺序。
     const bool enableSorting = searchResultActive ||
@@ -9169,6 +9193,8 @@ void ProcessDock::rebuildTable()
     }
 
     if (!activitySnapshotActive) mergeDetectionRows(tableRows);
+    // 判定列：合并检测行之后写入每行判定（检测行的“疑似隐藏”已确定），排序键快照与模型都读这一份。
+    stampProcessRowVerdicts(tableRows);
 
     // 排序键快照作用：
     // - 仅比较当前用户排序列的数值键和展示键；
@@ -11175,6 +11201,24 @@ std::vector<ProcessDock::ProcessTableModel::ColumnChange> ProcessDock::processTa
             if (before.detectionSample != after.detectionSample) add(column, Qt::ToolTipRole);
             if (before.detectionDifference != after.detectionDifference) add(column, Qt::ForegroundRole);
             continue;
+        case TableColumn::Verdict:
+        {
+            // 判定列只依赖行上写入的判定种类与等级；行高亮状态变化时同步刷新颜色。
+            const bool verdictChanged = before.verdictKind != after.verdictKind
+                || before.verdictLevel != after.verdictLevel;
+            if (verdictChanged)
+            {
+                add(column, Qt::DisplayRole);
+                add(column, Qt::ToolTipRole);
+                add(column, ProcessNumericSortRole);
+            }
+            if (verdictChanged || colorStateChanged)
+            {
+                add(column, Qt::ForegroundRole);
+                add(column, Qt::BackgroundRole);
+            }
+            continue;
+        }
         case TableColumn::InjectionSurface:
             displayDirty = a.injectionDynamicRegions != b.injectionDynamicRegions || a.injectionSurfaceState != b.injectionSurfaceState || a.injectionWritableExecRegions != b.injectionWritableExecRegions;
             numericDirty = a.injectionDynamicRegions != b.injectionDynamicRegions || a.injectionSurfaceState != b.injectionSurfaceState;
@@ -11242,6 +11286,20 @@ QVariant ProcessDock::processTableData(const ProcessTableRow& tableRow, const in
         if (role == Qt::DisplayRole) return tableColumn == TableColumn::DetectionResult
             ? tableRow.detectionResult : tableRow.detectionMethods;
         return {};
+    }
+    // 判定列：文字、提示、颜色与排序键都来自重建时写在行上的判定（与筛选计数同一规则）；
+    // 分类标题行沿用下方原有处理（不显示判定）。“疑似隐藏”行的红色文字已在函数开头返回。
+    if (tableColumn == TableColumn::Verdict && tableRow.rowKind != ProcessTableRowKind::GroupHeader)
+    {
+        if (role == ProcessNumericSortRole)
+        {
+            return processVerdictSortKey(tableRow);
+        }
+        if (const std::optional<QVariant> verdictData = processVerdictCellData(tableRow, role);
+            verdictData.has_value())
+        {
+            return *verdictData;
+        }
     }
     if (tableRow.rowKind == ProcessTableRowKind::DetectionOnly)
     {
@@ -11582,6 +11640,7 @@ ks::ui::CompleteExportPublishedTable ProcessDock::makeProcessCompleteExportTable
         QString title;
         QString detectionResult, detectionMethods;
         int depth = 0;
+        ProcessVerdictKind verdictKind = ProcessVerdictKind::None; // verdictKind：判定列的判定种类（导出时按冻结翻译快照转文字）。
     };
     struct Values
     {
@@ -11610,7 +11669,8 @@ ks::ui::CompleteExportPublishedTable ProcessDock::makeProcessCompleteExportTable
         const auto* source = guard->processTableRowForViewIndex(viewIndex);
         if (!source) throw std::runtime_error("process export source version changed");
         writable->rows.emplace(row, ExportRow{ source->record, source->rowKind,
-            source->friendlyGroupType, source->syntheticTitle, source->detectionResult, source->detectionMethods, source->depth });
+            source->friendlyGroupType, source->syntheticTitle, source->detectionResult, source->detectionMethods, source->depth,
+            source->verdictKind });
     };
     result.cell = [](const void* value, int row, int column) -> QString
     {
@@ -11619,7 +11679,9 @@ ks::ui::CompleteExportPublishedTable ProcessDock::makeProcessCompleteExportTable
         const auto tableColumn = static_cast<TableColumn>(column);
         ScopedProcessExportText frozen(values.translator, values.locale);
         QString display;
-        if (tableColumn == TableColumn::DetectionResult) display = source.detectionResult;
+        // 判定列：按冻结的翻译快照输出当前语言的判定文字（“隐藏”走语境词条）。
+        if (tableColumn == TableColumn::Verdict) display = processVerdictExportText(source.verdictKind, values.translator);
+        else if (tableColumn == TableColumn::DetectionResult) display = source.detectionResult;
         else if (tableColumn == TableColumn::DetectionMethods) display = source.detectionMethods;
         else if (source.kind == ProcessTableRowKind::DetectionOnly)
         {
@@ -12186,8 +12248,23 @@ std::vector<ProcessDock::DisplayRow> ProcessDock::buildFriendlyDisplayOrder() co
             detectionSortText.insert({row.record.pid, row.record.creationTime100ns},
                 sortField == TableColumn::DetectionResult ? row.detectionResult : row.detectionMethods);
     }
+    // verdictSortRank：按判定列排序时每个进程的严重度（与表格判定列同一规则），只在该列排序时计算。
+    QHash<QPair<quint32, quint64>, int> verdictSortRank;
+    if (sortField == TableColumn::Verdict)
+    {
+        verdictSortRank.reserve(static_cast<qsizetype>(nodes.size()));
+        for (const auto& node : nodes)
+        {
+            if (node.identityKey == nullptr || node.cacheEntry == nullptr)
+            {
+                continue;
+            }
+            verdictSortRank.insert({node.cacheEntry->record.pid, node.cacheEntry->record.creationTime100ns},
+                processVerdictSortRank(*node.identityKey, *node.cacheEntry));
+        }
+    }
     const auto compareRecordByFriendlySort =
-        [this, friendlySortColumn, friendlySortOrder, &detectionSortText](
+        [this, friendlySortColumn, friendlySortOrder, &detectionSortText, &verdictSortRank](
             const ks::process::ProcessRecord& leftRecord,
             const ks::process::ProcessRecord& rightRecord) -> bool
         {
@@ -12216,6 +12293,13 @@ std::vector<ProcessDock::DisplayRow> ProcessDock::buildFriendlyDisplayOrder() co
             {
                 primaryResult = compareText(detectionSortText.value({leftRecord.pid, leftRecord.creationTime100ns}),
                     detectionSortText.value({rightRecord.pid, rightRecord.creationTime100ns}));
+            }
+            else if (tableColumn == TableColumn::Verdict)
+            {
+                // 判定列按严重度比较；没有记录的进程按 -1（无判定）处理。
+                const int leftRank = verdictSortRank.value({leftRecord.pid, leftRecord.creationTime100ns}, -1);
+                const int rightRank = verdictSortRank.value({rightRecord.pid, rightRecord.creationTime100ns}, -1);
+                primaryResult = leftRank == rightRank ? 0 : (leftRank < rightRank ? -1 : 1);
             }
             else
             {
@@ -14733,6 +14817,9 @@ void ProcessDock::clearProcessTableSelection()
         previewProcessActivitySnapshotForIndex(m_activityTimelineSlider->value());
     }
     m_processTable->viewport()->update();
+    // 上面清空选择时屏蔽了选择信号：手动刷新说明条与页内详情，
+    // 否则暂停刷新时它们会一直停在刚才的进程上。
+    refreshProcessActionFooter();
 
     kLogEvent logEvent;
     dbg << logEvent

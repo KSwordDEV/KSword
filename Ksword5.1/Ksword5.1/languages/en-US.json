@@ -2785,6 +2785,7 @@
     "hvci.trace.byte_evidence": "[Bytes] pre=%1  postWrite=%2  postRestore=%3"
   },
   "context_translations": {
+    "process.table.header.verdict": "Verdict",
     "verdict.hidden": "Hidden",
     "driver.form.section.identity": "Service identity",
     "driver.form.section.identity.description": "The service name is used by every action; other fields are written on register or update",
@@ -8025,6 +8026,8 @@
     "notification.copy.log_template": "%1\n%2\n%3\nFile: %4\nFunction: %5\nGUID: %6"
   },
   "source_translations": {
+    "选择一个启动项查看详情。": "Select a startup entry to see its details.",
+    "选择一个进程查看详情。": "Select a process to see its details.",
     "ArkRisk source name drift": "ArkRisk source name drift",
     "ArkRiskBits callback PDB trust drift": "ArkRiskBits callback PDB trust drift",
     "ArkRiskBits callback field-module drift": "ArkRiskBits callback field-module drift",

@@ -23,6 +23,8 @@
 //      签名按轮次补齐期间，摘要行下方显示“签名校验 已校验/需校验”的页内进度（同样不登记任务卡片）。
 // 首页跳转：list 页切判定筛选；deep_detection 页接受 attention，启动与首页相同的快速视图比对，
 //      并只显示有视图差异的进程。两种跳转都先清空目标页的文字搜索。
+// 判定列：stampProcessRowVerdicts 在表格重建时用同一套规则给每行写入判定种类与等级
+//      （单元格呈现见 ProcessDock.VerdictColumn.cpp）；说明条与页内详情共用 currentProcessVerdictGuidance。
 // ============================================================
 
 #include "../Internationalization/LanguageManager.h"
@@ -237,6 +239,80 @@ bool ProcessDock::isProcessEntryHidden(const std::string& identityKey, const Cac
     }
     // 快速视图比对中部分视图看不到（表格检测结果列写“疑似隐藏”）：同样计入隐藏。
     return m_fastViewHiddenIdentityKeys.find(identityKey) != m_fastViewHiddenIdentityKeys.end();
+}
+
+ProcessDock::ProcessVerdictKind ProcessDock::processVerdictKindFor(
+    const ks::process::ProcessRecord& record,
+    const bool hidden)
+{
+    // 隐藏优先，与 processVerdictLevel 相同：只在内核枚举中出现或部分视图看不到的进程不再看签名。
+    if (hidden)
+    {
+        return ProcessVerdictKind::Hidden;
+    }
+
+    // 其余进程按签名结论一一对应；没有映像路径（如 Idle）不做签名校验，判定留空。
+    switch (classifyProcessSignature(record))
+    {
+    case ProcessSignatureClass::Untrusted:
+        return ProcessVerdictKind::Untrusted;
+    case ProcessSignatureClass::NoSignature:
+        return ProcessVerdictKind::NoSignature;
+    case ProcessSignatureClass::Trusted:
+        return ProcessVerdictKind::Trusted;
+    case ProcessSignatureClass::Unverifiable:
+        return ProcessVerdictKind::Unverifiable;
+    case ProcessSignatureClass::Pending:
+        return ProcessVerdictKind::Pending;
+    case ProcessSignatureClass::NoImage:
+        break;
+    }
+    return ProcessVerdictKind::None;
+}
+
+void ProcessDock::stampProcessRowVerdicts(std::vector<ProcessTableRow>& rows) const
+{
+    // cache：本次显示所用的缓存（实时缓存或历史快照记录），与筛选、计数读的是同一份。
+    const auto& cache = displayProcessCache();
+    for (ProcessTableRow& row : rows)
+    {
+        // 先清成“没有判定”，分类标题与应用聚合行保持这个状态。
+        row.verdictKind = ProcessVerdictKind::None;
+        row.verdictLevel = ks::ui::VerdictLevel::NotChecked;
+
+        // 独立检测行没有映像签名结论：只有部分视图看不到的观测才判定为隐藏（与计数规则一致）。
+        if (row.rowKind == ProcessTableRowKind::DetectionOnly)
+        {
+            if (row.suspectedHidden)
+            {
+                row.verdictKind = ProcessVerdictKind::Hidden;
+                row.verdictLevel = ks::ui::VerdictLevel::Suspicious;
+            }
+            continue;
+        }
+        if (row.rowKind != ProcessTableRowKind::Process)
+        {
+            continue;
+        }
+
+        // hidden：缓存条目按筛选规则判断；条目缺失时退回行上的“仅内核可见”标记。
+        const auto cacheIt = cache.find(row.identityKey);
+        const bool hidden = cacheIt != cache.end()
+            ? isProcessEntryHidden(row.identityKey, cacheIt->second)
+            : row.isKernelOnly;
+        row.verdictLevel = processVerdictLevel(row.record, hidden);
+        row.verdictKind = processVerdictKindFor(row.record, hidden);
+    }
+}
+
+int ProcessDock::processVerdictSortRank(const std::string& identityKey, const CacheEntry& entry) const
+{
+    // hidden：与表格判定列相同的“隐藏”判断；排序键与列表模式共用 processVerdictOrderKey，
+    // 没有判定（无映像）的进程为 -1，排在最前（升序时）。
+    const bool hidden = isProcessEntryHidden(identityKey, entry);
+    return processVerdictOrderKey(
+        processVerdictLevel(entry.record, hidden),
+        processVerdictKindFor(entry.record, hidden));
 }
 
 bool ProcessDock::detectionOnlyObservationMatchesVerdictFilter(const bool suspectedHidden) const
@@ -496,17 +572,11 @@ void ProcessDock::refreshProcessVerdictSummary()
     m_processSummaryLine->setSummary(summary);
 }
 
-void ProcessDock::refreshProcessActionFooter()
+ProcessDock::ProcessVerdictGuidance ProcessDock::currentProcessVerdictGuidance()
 {
-    // 函数名沿用旧“动作栏”的名字：表格重建末尾与选中变化都调用它，现在只刷新说明条。
-    if (m_processGuidanceStrip == nullptr)
-    {
-        return;
-    }
-    // guidanceLevel/why/advice：选中进程的页内说明；正常进程不显示说明，说明条整条隐藏。
-    ks::ui::VerdictLevel guidanceLevel = ks::ui::VerdictLevel::NotChecked;
-    QString why;
-    QString advice;
+    // guidance：选中行的页内说明（等级 / 原因 / 建议）；正常进程不写说明，说明条整条隐藏。
+    ProcessVerdictGuidance guidance;
+    guidance.level = ks::ui::VerdictLevel::NotChecked;
     // currentRow：表格当前行；独立检测行没有缓存记录，说明所需的证据（发现方式）只能从行本身读取。
     const ProcessTableRow* currentRow = nullptr;
     if (m_processTable != nullptr && m_processTable->selectionModel() != nullptr)
@@ -516,11 +586,12 @@ void ProcessDock::refreshProcessActionFooter()
     if (currentRow != nullptr && currentRow->rowKind == ProcessTableRowKind::DetectionOnly)
     {
         // 独立检测行：只有部分视图看不到的观测才被标出（计入隐藏与需关注），其余不显示说明。
+        guidance.detectionRow = true;
         if (currentRow->suspectedHidden)
         {
-            guidanceLevel = ks::ui::VerdictLevel::Suspicious;
-            why = viewMissingReason(currentRow->detectionMethods);
-            advice = hiddenProcessAdvice();
+            guidance.level = ks::ui::VerdictLevel::Suspicious;
+            guidance.why = viewMissingReason(currentRow->detectionMethods);
+            guidance.advice = hiddenProcessAdvice();
         }
     }
     else if (const ks::process::ProcessRecord* record = selectedRecord())
@@ -528,18 +599,19 @@ void ProcessDock::refreshProcessActionFooter()
         const QString imagePath = QString::fromStdString(record->imagePath);
         // 视图来源取缓存条目：本轮只在内核枚举中出现的进程优先说明，其次是部分视图看不到的进程。
         const std::string identityKey = selectedIdentityKey();
+        guidance.identityKey = identityKey;
         const auto& cache = displayProcessCache();
         const auto cacheIt = cache.find(identityKey);
         const bool kernelOnly = cacheIt != cache.end() && cacheIt->second.isKernelOnlyInLatestRound;
         const bool viewMissing = !kernelOnly && cacheIt != cache.end() && isProcessEntryHidden(identityKey, cacheIt->second);
         // 判定等级与筛选、计数同一来源；可信与尚未校验的进程没有说明文字，说明条保持隐藏。
-        guidanceLevel = processVerdictLevel(*record, kernelOnly || viewMissing);
+        guidance.level = processVerdictLevel(*record, kernelOnly || viewMissing);
         // signatureClass：选中进程的映像签名结论，决定显示哪一组说明。
         const ProcessSignatureClass signatureClass = classifyProcessSignature(*record);
         if (kernelOnly)
         {
-            why = ks::i18n::sourceText(QStringLiteral("常规进程枚举看不到这个进程，只在内核枚举中出现。"));
-            advice = hiddenProcessAdvice();
+            guidance.why = ks::i18n::sourceText(QStringLiteral("常规进程枚举看不到这个进程，只在内核枚举中出现。"));
+            guidance.advice = hiddenProcessAdvice();
         }
         else if (viewMissing)
         {
@@ -547,27 +619,40 @@ void ProcessDock::refreshProcessActionFooter()
             const QString rowMethods = currentRow != nullptr && currentRow->identityKey == identityKey
                 ? currentRow->detectionMethods
                 : QString();
-            why = viewMissingReason(rowMethods);
-            advice = hiddenProcessAdvice();
+            guidance.why = viewMissingReason(rowMethods);
+            guidance.advice = hiddenProcessAdvice();
         }
         else if (signatureClass == ProcessSignatureClass::NoSignature)
         {
             // 无签名：提示级，“无签名”标签可筛出，但不计入需关注。
-            why = ks::i18n::sourceText(QStringLiteral("映像没有签名，也不在系统签名目录中：%1")).arg(imagePath);
-            advice = ks::i18n::sourceText(QStringLiteral(
+            guidance.why = ks::i18n::sourceText(QStringLiteral("映像没有签名，也不在系统签名目录中：%1")).arg(imagePath);
+            guidance.advice = ks::i18n::sourceText(QStringLiteral(
                 "很多小工具没有签名。认识这个程序就不用处理；不认识时上传沙箱或打开文件位置查看。"));
         }
         else if (signatureClass == ProcessSignatureClass::Untrusted)
         {
             // 签名不可信：可疑，计入需关注。
-            why = ks::i18n::sourceText(QStringLiteral("文件有签名，但签名损坏、证书不受信任或已吊销：%1"))
+            guidance.why = ks::i18n::sourceText(QStringLiteral("文件有签名，但签名损坏、证书不受信任或已吊销：%1"))
                 .arg(imagePath);
-            advice = ks::i18n::sourceText(QStringLiteral(
+            guidance.advice = ks::i18n::sourceText(QStringLiteral(
                 "核对文件来源和发布者；不认识时先上传沙箱，再决定是否结束进程。"));
         }
     }
-    // 传入进程表：说明条出现或消失改变表格高度时，原本可见的当前行会被滚回可见区。
-    m_processGuidanceStrip->setGuidance(guidanceLevel, why, advice, m_processTable);
+    return guidance;
+}
+
+void ProcessDock::refreshProcessActionFooter()
+{
+    // 函数名沿用旧“动作栏”的名字：表格重建末尾、选中变化与语言切换都调用它，
+    // 现在刷新说明条与页内详情，两者读同一份“原因 / 建议”。
+    const ProcessVerdictGuidance guidance = currentProcessVerdictGuidance();
+    if (m_processGuidanceStrip != nullptr)
+    {
+        // 传入进程表：说明条出现或消失改变表格高度时，原本可见的当前行会被滚回可见区。
+        m_processGuidanceStrip->setGuidance(guidance.level, guidance.why, guidance.advice, m_processTable);
+    }
+    // 页内详情：同一对象只更新字段值，换对象才重置滚动与展开。
+    refreshProcessListDetail(guidance);
 }
 
 bool ProcessDock::applyNavigationFilter(const QString& pageId, const QString& filterId)

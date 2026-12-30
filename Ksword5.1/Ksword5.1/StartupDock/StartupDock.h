@@ -31,6 +31,7 @@
 #include <thread>   // std::thread：后台枚举线程。
 #include <vector>   // std::vector：启动项缓存与分页表格重建。
 
+class QAbstractItemView; // 页内详情当前绑定的分类表格或注册表树（两者的共同基类）。
 class QCheckBox;
 class QComboBox;
 class QHBoxLayout;
@@ -40,6 +41,7 @@ class QPushButton;
 class QEvent;
 class QShowEvent;
 class QHideEvent;
+class QSplitter; // 分类标签区与页内详情之间的纵向分隔器。
 class QTabWidget;
 class QTableWidget;
 class QTableWidgetItem;
@@ -51,6 +53,7 @@ class QVBoxLayout;
 namespace ks::ui { class AsyncOperation; }
 namespace ks::ui { class ResultFilterBar; class VerdictGuidanceStrip; class CollectionSummaryLine; }
 namespace ks::ui { class InlineProgressStrip; } // 刷新进度行，定义见 UI/InlineProgressStrip.h。
+namespace ks::ui { class StructuredFieldView; } // 页内详情字段视图，定义见 UI/StructuredFieldView.h。
 
 class StartupDock final : public QWidget
 {
@@ -315,10 +318,32 @@ private:
     // 页底摘要行是本页唯一的状态文字：采集中、已停止（不完整）、失败与完成都由它显示。
     void refreshVerdictSummary();
     // refreshActionFooter 作用：按当前分类表格或高级注册表树的选中条目刷新“原因 / 建议”说明条；
-    // 被标出的条目显示说明，其余情况整条隐藏（名字沿用旧动作栏，投影完成时也调用它）。
+    // 被标出的条目显示说明，其余情况整条隐藏（名字沿用旧动作栏，投影完成时也调用它）；
+    // 末尾再调用 refreshEntryDetailPane，让页内详情跟随同一个选中条目。
     void refreshActionFooter();
     // initializeVerdictUi 作用：创建筛选标签、说明条与摘要行并接好信号（initializeUi 调用一次）。
     void initializeVerdictUi();
+    // selectedGuidanceEntryIndex 作用：按说明条的选中规则找出当前分类里被选中的条目；
+    // - 调用方式：refreshActionFooter 与 refreshEntryDetailPane 共用，保证说明条和页内详情说的是同一条；
+    // - 传入 viewOut：可为空；非空时写入选中规则所属的视图（当前分类表格或高级注册表树）；
+    // - 返回：条目在 m_entryList 中的下标；没有选中、选中的是树的位置/占位节点或视图正在重建时返回 -1。
+    int selectedGuidanceEntryIndex(QAbstractItemView** viewOut) const;
+
+    // ===================== 页内详情（实现见 StartupDock.DetailPane.cpp） =====================
+    // initializeEntryDetailPane 作用：把分类标签区与页内详情放进同一个纵向分隔器，并按全局详情方案登记；
+    // - 调用方式：initializeUi 在添加工具行之后调用一次，代替原先直接把分类标签区加进根布局；
+    // - 说明条与摘要行随后由 initializeVerdictUi 加在分隔器下方。
+    void initializeEntryDetailPane();
+    // currentEntryView 作用：返回当前分类实际列出条目的视图；
+    // - 返回：高级注册表页为注册表树，其余分类为对应表格；控件未创建时为空。
+    QAbstractItemView* currentEntryView() const;
+    // bindEntryDetailToCurrentView 作用：把共用的页内详情重新绑定到当前分类的视图并刷新内容；
+    // - 调用方式：创建详情时与每次切换分类标签时调用；分隔器和两个面板不变，展开状态保留。
+    void bindEntryDetailToCurrentView();
+    // refreshEntryDetailPane 作用：按当前选中条目或注册表节点刷新页内详情；
+    // - 调用方式：refreshActionFooter 末尾、切换分类与切换语言时调用；
+    // - 同一条目只更新字段值并保留滚动与展开，换条目时重置显示；没有选中时显示提示。
+    void refreshEntryDetailPane();
     // scheduleVerdictThemeRefresh 作用：收到调色板变化后排队一次判定配色重设；
     // 调用方式：changeEvent 在 PaletteChange / ApplicationPaletteChange 时调用，多次触发只排一次。
     void scheduleVerdictThemeRefresh();
@@ -328,6 +353,11 @@ private:
     bool m_verdictThemeRefreshScheduled = false; // m_verdictThemeRefreshScheduled：是否已排队一次判定配色重设。
     std::array<QRgb, 5> m_appliedVerdictThemeColors{}; // m_appliedVerdictThemeColors：上次套用的判定配色（高危/可疑底色、高危/可疑/其余文字色）。
     bool m_refreshStopRequested = false; // m_refreshStopRequested：用户已点停止、本轮枚举正在收尾；每次刷新开始时清零。
+
+    // ===================== 页内详情 =====================
+    QSplitter* m_entryDetailSplitter = nullptr; // m_entryDetailSplitter：上为分类标签区、下为页内详情的纵向分隔器。
+    ks::ui::StructuredFieldView* m_entryDetailView = nullptr; // m_entryDetailView：所有分类共用的页内详情字段视图。
+    QString m_entryDetailIdentity; // m_entryDetailIdentity：详情当前展示对象的身份键（e:条目唯一键 / n:节点位置与类型 / 空=提示）。
 
     // ===================== 分类页表格 =====================
     QWidget* m_allPage = nullptr;             // m_allPage：总览页。

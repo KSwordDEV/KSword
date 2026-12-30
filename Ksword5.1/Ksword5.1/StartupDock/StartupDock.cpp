@@ -135,6 +135,8 @@ void StartupDock::changeEvent(QEvent* event)
     // 摘要行文字由页面拼好，语言切换后立即按当前状态重新生成一次（含刷新中的“正在采集…”）。
     // 刷新进行中时重建结束不会刷新摘要行，这里不等重建直接刷新；计数只读 m_entryList，重建中调用也安全。
     refreshVerdictSummary();
+    // 页内详情的字段值在构造文档时就按当前语言写定，语言切换后按新语言重新生成一次（含无选中时的提示）。
+    refreshEntryDetailPane();
 }
 
 int StartupDock::toStartupColumn(const StartupColumn column)

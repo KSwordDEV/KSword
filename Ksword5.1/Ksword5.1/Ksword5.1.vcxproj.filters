@@ -4897,6 +4897,9 @@
     <ClInclude Include="MiscDock\ApplicationControlAsrCatalog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="StartupDock\StartupEntryDetail.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp">
@@ -5137,6 +5140,18 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="MonitorDock\MonitorDock.ArkRiskVerdict.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ProcessDock\ProcessDock.VerdictColumn.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ProcessDock\ProcessDock.ListDetail.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="StartupDock\StartupEntryDetail.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="StartupDock\StartupDock.DetailPane.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>

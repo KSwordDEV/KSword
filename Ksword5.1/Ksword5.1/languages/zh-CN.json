@@ -2785,6 +2785,7 @@
     "hvci.trace.byte_evidence": "[字节] pre=%1  postWrite=%2  postRestore=%3"
   },
   "context_translations": {
+    "process.table.header.verdict": "判定",
     "verdict.hidden": "隐藏",
     "driver.form.section.identity": "服务标识",
     "driver.form.section.identity.description": "服务名用于全部操作；其余字段在注册或更新时写入",
@@ -8025,6 +8026,8 @@
     "notification.copy.log_template": "%1\n%2\n%3\n文件：%4\n函数：%5\nGUID：%6"
   },
   "source_translations": {
+    "选择一个启动项查看详情。": "选择一个启动项查看详情。",
+    "选择一个进程查看详情。": "选择一个进程查看详情。",
     "ArkRisk source name drift": "ArkRisk source name drift",
     "ArkRiskBits callback PDB trust drift": "ArkRiskBits callback PDB trust drift",
     "ArkRiskBits callback field-module drift": "ArkRiskBits callback field-module drift",

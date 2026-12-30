@@ -452,6 +452,12 @@ namespace ks::ui
         m_bottomDetailWeight = std::clamp(weight, 1, 999);
     }
 
+    void DetailLayoutHost::setBottomExpandOnRowClick(const bool expand)
+    {
+        // 只记录开关：当前展开状态不变，之后的用户单击按新开关处理。
+        m_bottomExpandOnRowClick = expand;
+    }
+
     void DetailLayoutHost::updateBottomExpanded(const bool expanded)
     {
         if (m_scheme != ks::settings::DetailDisplayScheme::BottomCollapsed || !isBound())
