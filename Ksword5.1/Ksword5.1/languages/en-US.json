@@ -9521,7 +9521,6 @@
     "读取任务失败": "reading a task failed",
     "目录层级超出上限": "folder depth limit reached",
     "列出子文件夹失败": "listing subfolders failed",
-    "权限受限": "Restricted",
     "注册表异常": "Registry anomaly",
     "当前账户无权读取这一项，无法检查": "The current account cannot read this item and cannot check it",
     "注册表内容异常，系统仍能正常列出这一项": "The registry content is abnormal, but the system still lists this item normally",

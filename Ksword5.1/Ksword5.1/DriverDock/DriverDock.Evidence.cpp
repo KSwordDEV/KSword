@@ -1803,7 +1803,7 @@ void DriverDock::rebuildLoadedModuleEvidenceViews()
     }
 
     showSelectedModuleEvidenceDetail();
-    // 证据刷新后同步判定计数、页底摘要与动作栏。
+    // 证据刷新后同步判定计数、页底摘要与选中行说明条。
     refreshModuleVerdictSummary();
     refreshModuleActionFooter();
 }

@@ -6060,7 +6060,7 @@ void ProcessDock::initializeProcessTable()
     m_lastProcessDetailDemandFlags = currentProcessDetailDemandFlags();
     applyAdaptiveColumnWidths();
     m_processPageLayout->addWidget(m_processTable, 1);
-    // 统一列表骨架：判定筛选标签（进工具行）、下一步动作栏与页底摘要行（在表格下方）。
+    // 统一列表骨架：判定筛选标签（进工具行）、选中说明条与页底摘要行（在表格下方；说明条只在选中被标出的进程时出现）。
     initializeProcessVerdictUi();
     // 批量进程动作（多选结束/挂起/恢复等）的进度行：位于页底状态区，空闲时隐藏不占位，跨次复用。
     m_processBatchActionProgress = new ProcessBatchActionProgress(m_processListPage);
@@ -9183,7 +9183,7 @@ void ProcessDock::rebuildTable()
     const auto tableRebuildElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - tableRebuildStartTime).count();
 
-    // 每次重建后同步判定计数、页底摘要与动作栏（周期刷新不登记任务卡片）。
+    // 每次重建后同步判定计数、页底摘要与选中说明条（周期刷新不登记任务卡片）。
     refreshProcessVerdictSummary(static_cast<int>(displayRows.size()));
     refreshProcessActionFooter();
 

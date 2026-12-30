@@ -855,6 +855,9 @@ namespace ks::ui
         m_valueRows.clear();
         ++m_valueTicket;
         if (m_valueCancel) m_valueCancel->store(true, std::memory_order_relaxed);
+        // 放弃尚未发布的字段准备：发布回调会因票据过期和树已删除直接返回，不会再收起进度行，
+        // 因此在这里收起已显示的进度行，避免它一直转动。
+        finishFieldProgress(this);
         delete m_valueTree;
         m_valueTree = nullptr;
         if (m_valueModel)

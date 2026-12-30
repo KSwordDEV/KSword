@@ -156,9 +156,10 @@ namespace ks::startup_ui
         case StartupVerdictKind::Residue:
             return ks::i18n::sourceText(QStringLiteral("残留"));
         case StartupVerdictKind::ScanStatus:
-            return ks::i18n::sourceText(QStringLiteral("无法检查"));
         case StartupVerdictKind::Restricted:
-            return ks::i18n::sourceText(QStringLiteral("权限受限"));
+            // 扫描状态行与无权读取的计划任务都显示“无法检查”，与页底摘要、首页启动项行的叫法一致；
+            // 两者的具体原因由悬停提示（StartupVerdictReason）和页内说明区分。
+            return ks::i18n::sourceText(QStringLiteral("无法检查"));
         case StartupVerdictKind::Anomaly:
             return ks::i18n::sourceText(QStringLiteral("注册表异常"));
         case StartupVerdictKind::ImageHijack:

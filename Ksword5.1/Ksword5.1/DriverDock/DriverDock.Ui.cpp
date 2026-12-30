@@ -725,7 +725,7 @@ void DriverDock::initializeKernelModuleTab()
     m_kernelModuleLayout->addWidget(m_moduleEvidenceDetailEditor, 2);
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_moduleTable, m_moduleEvidenceDetailEditor, m_kernelModulePage);
-    // 统一列表骨架：判定徽章列、带计数筛选标签、下一步动作栏与页底摘要行。
+    // 统一列表骨架：判定徽章列、带计数筛选标签、选中说明条与页底摘要行（说明条只在选中被标出的模块时出现）。
     initializeModuleVerdictUi();
     addNavigationPage(m_tabWidget,m_kernelModulePage,"kernel_modules",QIcon(":/Icon/process_list.svg"));
 }
