@@ -4915,12 +4915,15 @@ bool HardwareDock::eventFilter(QObject* watchedObject, QEvent* eventObject)
 
             // ---- 大小与背景透明度：每项调用与浮窗快捷键相同的调节函数，并在菜单里显示对应按键 ----
             menu.addSeparator();
-            // showShortcut 用途：给菜单项挂上快捷键并在右键菜单中显示；按键与上方 KeyPress 处理保持一致。
+            // showShortcut 用途：只在菜单项右侧显示浮窗现有的按键（与上方 KeyPress 处理一致），不登记新的快捷键。
+            // QMenu 会把文字里 Tab 之后的部分画在快捷键列；不调用 setShortcut，避免在
+            // ShortcutRegistry 之外再产生一组绑定。
             // 调用方式：showShortcut(动作, 按键序列)；无返回值。
             const auto showShortcut = [](QAction* action, const QKeySequence& sequence)
             {
-                action->setShortcut(sequence);
-                action->setShortcutVisibleInContextMenu(true);
+                action->setText(action->text()
+                    + QLatin1Char('\t')
+                    + sequence.toString(QKeySequence::NativeText));
             };
             QAction* const zoomInAction = menu.addAction(ks::i18n::contextText(
                 QStringLiteral("hardware.utilization.floating.zoom_in"), QStringLiteral("放大")));
