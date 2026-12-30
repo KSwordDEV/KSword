@@ -3,6 +3,7 @@
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncUiDispatcher.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h" // ks::ui::ParameterForm：标签 + 字段 + 说明行的参数分区表单。
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
@@ -60,29 +61,37 @@ namespace ks::ui
         auto* workspace = new ParameterWorkspace(dialog, 330);
         root->addWidget(workspace);
 
+        // 执行地址分区：地址 + 一次性开关 + 作用范围说明，字段各带一行释义。
         auto* breakpoint = new QGroupBox(HvmText("执行地址"), workspace);
+        auto* breakpointBox = new QVBoxLayout(breakpoint);
+        breakpointBox->setContentsMargins(0, 0, 0, 0);
+        breakpointBox->setSpacing(8);
+        auto* form = new ParameterForm(breakpoint);
+        breakpointBox->addWidget(form);
         StyleParameterSection(breakpoint);
-        auto* form = new QFormLayout(breakpoint);
-        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        SetParameterSectionDescription(breakpoint, HvmText("设置断点或运行到的地址"));
         hvmAddress_ = new QLineEdit(breakpoint);
         hvmAddress_->setObjectName(QStringLiteral("noattach_breakpoint_address"));
         hvmAddress_->setPlaceholderText(HvmText("十六进制用户地址"));
         if (stopped_) hvmAddress_->setText(HvmHex(hvmResponse_.rip));
-        form->addRow(HvmText("地址"), hvmAddress_);
+        form->addField(HvmText("地址"), hvmAddress_, HvmText("要停下或下断点的用户态地址，十六进制"));
         auto* once = new QCheckBox(HvmText("命中一次后停用"), breakpoint);
-        form->addRow(once);
-        auto* scope = new QLabel(mode_ == 3
+        form->addWideField(once, HvmText("命中一次后不再触发，列表中显示为已消费"));
+        // 作用范围随模式不同，作为整行说明放在分区末尾。
+        form->addNote(mode_ == 3
             ? HvmText("只作用于当前选定线程，使用最多 4 个 DR 执行地址。TF/DR 状态可观察，关闭只恢复本会话自己的状态。")
-            : HvmText("只作用于当前选定线程。最多 8 个执行地址；页面映射变化后须删除并重新安装。"), breakpoint);
-        scope->setWordWrap(true);
-        scope->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        form->addRow(scope);
+            : HvmText("只作用于当前选定线程。最多 8 个执行地址；页面映射变化后须删除并重新安装。"));
         workspace->parameters()->addWidget(breakpoint);
 
+        // 整数寄存器编辑分区：选寄存器 + 填新值 + 提交按钮，附提交约束说明。
         auto* registers = new QGroupBox(HvmText("整数寄存器编辑"), workspace);
+        auto* registerBox = new QVBoxLayout(registers);
+        registerBox->setContentsMargins(0, 0, 0, 0);
+        registerBox->setSpacing(8);
+        auto* registerForm = new ParameterForm(registers);
+        registerBox->addWidget(registerForm);
         StyleParameterSection(registers);
-        auto* registerForm = new QFormLayout(registers);
-        registerForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        SetParameterSectionDescription(registers, HvmText("只在停下时提交，改写当前线程的寄存器"));
         hvmRegister_ = new QComboBox(registers);
         hvmRegister_->addItems({QStringLiteral("RAX"), QStringLiteral("RCX"), QStringLiteral("RDX"), QStringLiteral("RBX"),
             QStringLiteral("RBP"), QStringLiteral("RSI"), QStringLiteral("RDI"), QStringLiteral("R8"), QStringLiteral("R9"),
@@ -91,14 +100,11 @@ namespace ks::ui
         hvmValue_ = new QLineEdit(registers);
         hvmValue_->setObjectName(QStringLiteral("noattach_register_value"));
         hvmValue_->setPlaceholderText(HvmText("十六进制新值"));
-        registerForm->addRow(HvmText("寄存器"), hvmRegister_);
-        registerForm->addRow(HvmText("新值"), hvmValue_);
+        registerForm->addField(HvmText("寄存器"), hvmRegister_, HvmText("选择要改写的整数寄存器"));
+        registerForm->addField(HvmText("新值"), hvmValue_, HvmText("寄存器的新值，十六进制"));
         hvmWrite_ = new QPushButton(HvmText("提交寄存器"), registers);
-        registerForm->addRow(hvmWrite_);
-        auto* contextNote = new QLabel(HvmText("提交只接受当前停点。新现场出现前显示为等待；不编辑 RFLAGS、DR 或 SIMD/XSTATE。"), registers);
-        contextNote->setWordWrap(true);
-        contextNote->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        registerForm->addRow(contextNote);
+        registerForm->addWideField(hvmWrite_);
+        registerForm->addNote(HvmText("提交只接受当前停点。新现场出现前显示为等待；不编辑 RFLAGS、DR 或 SIMD/XSTATE。"));
         workspace->parameters()->addWidget(registers);
 
         hvmAdd_ = new QPushButton(HvmText("添加断点"), dialog);

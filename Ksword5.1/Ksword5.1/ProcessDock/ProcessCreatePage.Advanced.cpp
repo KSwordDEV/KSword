@@ -212,14 +212,29 @@ QGroupBox* ProcessCreatePage::buildProcessInfoSection()
     m_useProcessInfoCheck->setToolTip(QStringLiteral("lpProcessInformation"));
     m_useProcessInfoCheck->setChecked(true);
     form->addWideField(m_useProcessInfoCheck);
+
+    // 四个初值行：说明行与分区说明一致——成功后由系统填写，初值只作对照、不传给系统。
+    // （后端始终传入自己的零初始化缓冲区，这里只读取并校验格式。）
     m_piProcessHandleEdit = createNumberEdit(form, kUInt64Maximum);
-    m_processInfoRows.push_back(form->addField(QStringLiteral("进程句柄初值"), m_piProcessHandleEdit));
+    m_processInfoRows.push_back(form->addField(
+        QStringLiteral("进程句柄初值"),
+        m_piProcessHandleEdit,
+        QStringLiteral("成功后系统填入新进程句柄；此值只作对照，不传给系统")));
     m_piThreadHandleEdit = createNumberEdit(form, kUInt64Maximum);
-    m_processInfoRows.push_back(form->addField(QStringLiteral("线程句柄初值"), m_piThreadHandleEdit));
+    m_processInfoRows.push_back(form->addField(
+        QStringLiteral("线程句柄初值"),
+        m_piThreadHandleEdit,
+        QStringLiteral("成功后系统填入主线程句柄；此值只作对照，不传给系统")));
     m_piPidEdit = createNumberEdit(form, kUInt32Maximum);
-    m_processInfoRows.push_back(form->addField(QStringLiteral("进程 ID 初值"), m_piPidEdit));
+    m_processInfoRows.push_back(form->addField(
+        QStringLiteral("进程 ID 初值"),
+        m_piPidEdit,
+        QStringLiteral("成功后系统填入新进程 PID；此值只作对照，不传给系统")));
     m_piTidEdit = createNumberEdit(form, kUInt32Maximum);
-    m_processInfoRows.push_back(form->addField(QStringLiteral("线程 ID 初值"), m_piTidEdit));
+    m_processInfoRows.push_back(form->addField(
+        QStringLiteral("线程 ID 初值"),
+        m_piTidEdit,
+        QStringLiteral("成功后系统填入主线程 ID；此值只作对照，不传给系统")));
     return group;
 }
 

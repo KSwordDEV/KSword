@@ -15,6 +15,7 @@
 #include "../UI/AdaptivePageScroll.h" // ks::ui::EnablePageInnerScroll：元数据编辑子页的页内滚动壳
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h" // ks::ui::ParameterForm：ADS 页 Zone.Identifier 分区的字段行与说明
 #include "../UI/AsyncOperation.h"
 #include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：目录解析与误删扫描的页内进度行
 #include "../UI/EnumValueCombo.h" // 暂存快照识别命名取值下拉框的当前取值
@@ -10800,19 +10801,37 @@ namespace
             editorLayout->addWidget(dataEdit, 1, 0, 1, 4);
             layout->addLayout(editorLayout);
 
-            QGroupBox* zoneGroup = new QGroupBox(QStringLiteral("Zone.Identifier 结构化编辑"), page);
-            QFormLayout* zoneLayout = new QFormLayout(zoneGroup);
-            QSpinBox* zoneIdSpin = new QSpinBox(zoneGroup);
+            // ---------------- Zone.Identifier 下载来源分区 ----------------
+            // zoneSection：下载来源记录分区（标题 + 用途说明 + 字段表单）；
+            //              只负责生成文本并填入上方编辑器，写入文件仍需“暂存 ADS 操作”后保存。
+            const ks::fileui::MetadataSection zoneSection = ks::fileui::CreateMetadataSection(page,
+                QStringLiteral("下载来源标记 (Zone.Identifier)"),
+                QStringLiteral("Windows 为下载文件附加的来源记录；生成的内容需暂存后保存"));
+            // zoneIdSpin：ZoneId 安全区域编号，范围 0-4（十进制），默认 3（Internet）。
+            QSpinBox* zoneIdSpin = new QSpinBox(zoneSection.form);
             zoneIdSpin->setRange(0, 4);
             zoneIdSpin->setValue(3);
-            QLineEdit* referrerEdit = new QLineEdit(zoneGroup);
-            QLineEdit* hostEdit = new QLineEdit(zoneGroup);
-            QPushButton* buildZoneButton = new QPushButton(QStringLiteral("生成结构化内容"), zoneGroup);
-            zoneLayout->addRow(QStringLiteral("ZoneId"), zoneIdSpin);
-            zoneLayout->addRow(QStringLiteral("ReferrerUrl"), referrerEdit);
-            zoneLayout->addRow(QStringLiteral("HostUrl"), hostEdit);
-            zoneLayout->addRow(QString(), buildZoneButton);
-            layout->addWidget(zoneGroup);
+            // zoneIdRow：ZoneId 字段行；说明列出各编号含义，悬停提示写明 3、4 打开时可能弹出安全警告。
+            ks::ui::ParameterFieldRow* zoneIdRow = zoneSection.form->addField(
+                QStringLiteral("来源区域 (ZoneId)"), zoneIdSpin,
+                QStringLiteral("文件来源的安全区域：0 本机，1 本地内网，2 受信任站点，3 Internet，4 受限站点"));
+            zoneIdRow->setToolTip(QStringLiteral("3 或 4 时，Windows 打开文件可能弹出安全警告"));
+
+            // referrerEdit：ReferrerUrl，链接到这次下载的网页；去掉首尾空白后为空则不生成该行。
+            QLineEdit* referrerEdit = new QLineEdit(zoneSection.form);
+            zoneSection.form->addField(QStringLiteral("引用页 (ReferrerUrl)"), referrerEdit,
+                QStringLiteral("链接到此次下载的网页地址；留空则不写入此项"));
+            // hostEdit：HostUrl，文件的下载地址；去掉首尾空白后为空则不生成该行。
+            QLineEdit* hostEdit = new QLineEdit(zoneSection.form);
+            zoneSection.form->addField(QStringLiteral("下载地址 (HostUrl)"), hostEdit,
+                QStringLiteral("文件的下载地址；留空则不写入此项"));
+
+            // buildZoneButton：按上方三个字段生成记录，覆盖编辑器中的流名称与内容（只填入编辑器，不暂存）。
+            QPushButton* buildZoneButton = new QPushButton(QStringLiteral("生成结构化内容"), zoneSection.form);
+            buildZoneButton->setToolTip(QStringLiteral("生成记录，覆盖上方的流名称与内容"));
+            zoneSection.form->addWideField(
+                ks::ui::ParameterForm::combineFields({ buildZoneButton }, -1, zoneSection.form));
+            layout->addWidget(zoneSection.group);
 
             QPushButton* refreshButton = new QPushButton(QStringLiteral("刷新数据流"), page);
             QPushButton* loadButton = new QPushButton(QStringLiteral("读取选中流"), page);

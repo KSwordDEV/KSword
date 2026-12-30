@@ -2,6 +2,7 @@
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/ToolbarMetrics.h"
@@ -38,7 +39,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFormLayout>
+#include <QGroupBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -2072,18 +2073,67 @@ namespace ks::misc
             asrRuleId = asrMatch.captured(1);
         }
 
+        // 字段说明：按配置项种类写明这一项管什么、各取值的含义；只影响说明文字，不影响写入。
+        QString settingHelp; // settingHelp：“配置项”字段下方的说明。
+        QString valueHelp;   // valueHelp：“新值”字段下方的说明。
+        switch (settingKind)
+        {
+        case DefenderSettingKind::ControlledFolderAccess:
+            settingHelp = QStringLiteral("阻止不受信任的程序改写受保护文件夹");
+            valueHelp = QStringLiteral("1 启用并阻止，2 只记录不阻止，0 关闭");
+            break;
+        case DefenderSettingKind::PuaProtection:
+            settingHelp = QStringLiteral("拦截可能不需要的应用的下载与安装");
+            valueHelp = QStringLiteral("1 启用并阻止，2 只记录不阻止，0 关闭");
+            break;
+        case DefenderSettingKind::NetworkProtection:
+            settingHelp = QStringLiteral("阻止程序访问低信誉的域名和网址");
+            valueHelp = QStringLiteral("1 启用并阻止，2 只记录不阻止，0 关闭");
+            break;
+        case DefenderSettingKind::RealTimeProtection:
+            settingHelp = QStringLiteral("实时扫描打开、下载和运行的文件");
+            valueHelp = QStringLiteral("选择关闭后，Defender 不再实时扫描文件");
+            break;
+        case DefenderSettingKind::AsrRule:
+            settingHelp = QStringLiteral("攻击面减少（ASR）规则，后面是规则 GUID");
+            valueHelp = QStringLiteral("1 阻止，2 只写事件日志，6 提示用户可放行，0 禁用");
+            break;
+        }
+
         QDialog dialog(this);
         dialog.setWindowTitle(QStringLiteral("编辑 Defender 配置"));
         ks::ui::StyleSecondaryWindow(&dialog);
-        dialog.resize(620, 300);
-        // 左侧标签固定对齐；解释与提交操作不再挤在最后一行表单中。
+        dialog.resize(620, 420);
+        // 正文按“当前配置 → 修改为”分区，说明与提交操作不挤在最后一行表单中。
         auto* rootLayout = new QVBoxLayout(&dialog);
         ks::ui::StyleSecondaryContentLayout(rootLayout);
-        auto* formLayout = new QFormLayout();
-        rootLayout->addLayout(formLayout);
-        auto* valueCombo = new QComboBox(&dialog);
-        formLayout->addRow(QStringLiteral("配置项"), new QLabel(settingName, &dialog));
-        formLayout->addRow(QStringLiteral("当前值"), new QLabel(currentValue, &dialog));
+        auto* content = new QWidget(&dialog); // content：可滚动的正文容器。
+        auto* contentLayout = new QVBoxLayout(content); // contentLayout：分区之间留 24px。
+        contentLayout->setContentsMargins(0, 0, 0, 0);
+        contentLayout->setSpacing(24);
+
+        // 1) “当前配置”分区：只读显示要修改的配置项与刷新时读到的值。
+        auto* currentSection = new QGroupBox(QStringLiteral("当前配置"), content); // currentSection：只读信息分区。
+        auto* currentSectionLayout = new QVBoxLayout(currentSection);
+        ks::ui::StyleSecondarySection(currentSection);
+        ks::ui::SetParameterSectionDescription(currentSection, QStringLiteral("只修改这一项 Defender 配置"));
+        auto* currentForm = new ks::ui::ParameterForm(currentSection); // currentForm：配置项与当前值字段。
+        currentSectionLayout->addWidget(currentForm);
+        currentForm->addField(QStringLiteral("配置项"), new QLabel(settingName, currentForm), settingHelp);
+        currentForm->addField(
+            QStringLiteral("当前值"),
+            new QLabel(currentValue, currentForm),
+            QStringLiteral("最近一次刷新时读到的值"));
+        contentLayout->addWidget(currentSection);
+
+        // 2) “修改为”分区：选项与取值沿用原列表，并预先选中当前值。
+        auto* valueSection = new QGroupBox(QStringLiteral("修改为"), content); // valueSection：新值分区。
+        auto* valueSectionLayout = new QVBoxLayout(valueSection);
+        ks::ui::StyleSecondarySection(valueSection);
+        ks::ui::SetParameterSectionDescription(valueSection, QStringLiteral("点击“应用”并确认后写入"));
+        auto* valueForm = new ks::ui::ParameterForm(valueSection); // valueForm：新值字段。
+        valueSectionLayout->addWidget(valueForm);
+        auto* valueCombo = new QComboBox(valueForm);
         if (settingKind == DefenderSettingKind::RealTimeProtection)
         {
             valueCombo->addItem(QStringLiteral("启用"), true);
@@ -2113,15 +2163,20 @@ namespace ks::misc
                 break;
             }
         }
-        formLayout->addRow(QStringLiteral("新值"), valueCombo);
+        valueForm->addField(QStringLiteral("新值"), valueCombo, valueHelp);
+        contentLayout->addWidget(valueSection);
+
+        // 3) 写入方式与可能被拒绝的原因放在正文末尾，底栏只保留应用/取消。
         auto* hintLabel = new QLabel(
             QStringLiteral("写入使用 Set-MpPreference。篡改防护、组织策略或 Defender 服务不可用时，Windows 会拒绝该操作并显示详细错误。"),
-            &dialog);
+            content);
         hintLabel->setWordWrap(true);
         hintLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        ks::ui::StyleSecondaryForm(formLayout, 152);
-        rootLayout->addWidget(hintLabel);
-        rootLayout->addStretch(1);
+        ks::ui::StyleParameterSecondaryText(hintLabel);
+        contentLayout->addWidget(hintLabel);
+        contentLayout->addStretch(1);
+        ks::ui::ParameterForm::alignLabelColumns({ currentForm, valueForm });
+        rootLayout->addWidget(ks::ui::CreateSecondaryFormScroll(content, &dialog), 1);
         auto* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         buttonBox->button(QDialogButtonBox::Ok)->setText(QStringLiteral("应用"));
         buttonBox->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));

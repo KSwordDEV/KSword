@@ -2256,6 +2256,7 @@
     <ClCompile Include="UI\ProgressStripSlot.cpp" />
     <ClCompile Include="UI\TableActionProgress.cpp" />
     <ClCompile Include="UI\FeatureNavigatorFirstRun.cpp" />
+    <ClCompile Include="MemoryDock\DmaProcessOpPage.UiBuild.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>
