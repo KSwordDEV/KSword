@@ -6,7 +6,9 @@
 
 #include "KernelDeviceDriverObjectsWorker.h"
 #include "KernelDock.h"
+#include "KernelScanProgress.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/KernelAddressMenuActions.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableHeaderSortingSupport.h"
@@ -41,6 +43,8 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <sstream>
 #include <thread>
 #include <utility>
@@ -59,6 +63,9 @@ namespace
         return QStringLiteral("QHeaderView::section{color:%1;background:%2;border:0;border-bottom:1px solid %3;font-weight:500;padding:4px 8px;}")
             .arg(KswordTheme::TextPrimaryHex(), KswordTheme::SurfaceAltHex(), KswordTheme::BorderHex());
     }
+
+    // kIoctlAuditStageCount：刷新分三个阶段——枚举对象命名空间、逐个读取驱动派遣表、读取 IOCTL 注册表。
+    constexpr int kIoctlAuditStageCount = 3;
 
     // 跳转核对用到的列号，必须与 AuditModel::rowTexts 中派遣表、注册表的填列顺序一致。
     constexpr int kDispatchTableKind = 2;      // kDispatchTableKind：m_models / m_filters 中派遣表的下标。
@@ -350,8 +357,13 @@ void KernelIoctlAuditTab::initializeUi()
     resultLayout->setSpacing(0);
     rootLayout->addWidget(resultGroup, 1);
     auto* queryHeader = new QWidget(resultGroup);
-    auto* toolbar = new QHBoxLayout(queryHeader);
-    toolbar->setContentsMargins(8, 4, 8, 4);
+    // headerLayout：查询头纵向两行——工具行在上，刷新进度行在下；进度行隐藏时不占位，外边距与原工具行一致。
+    auto* headerLayout = new QVBoxLayout(queryHeader);
+    headerLayout->setContentsMargins(8, 4, 8, 4);
+    headerLayout->setSpacing(4);
+    auto* toolbar = new QHBoxLayout();
+    toolbar->setContentsMargins(0, 0, 0, 0);
+    headerLayout->addLayout(toolbar);
     m_refreshButton = new QPushButton(kernelText("kernel.ioctl_audit.refresh", QStringLiteral("刷新派遣表")), this);
     m_refreshButton->setStyleSheet(buttonStyle());
     m_filterEdit = new QLineEdit(this);
@@ -372,6 +384,12 @@ void KernelIoctlAuditTab::initializeUi()
     toolbar->addWidget(m_clearFilterButton);
     toolbar->addWidget(m_statusLabel, 1);
     ks::ui::NormalizeToolbarRow(toolbar);
+
+    // 刷新进度行：留在查询头内部，与工具行同底色，结果页签仍与查询头连成一组。
+    // 取消只丢弃本次未完成的查询，表格保留上次结果。
+    m_progressStrip = new ks::ui::InlineProgressStrip(queryHeader);
+    m_progressStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止刷新，表格保留上次结果")));
+    headerLayout->addWidget(m_progressStrip);
     resultLayout->addWidget(queryHeader);
 
     m_innerTabs = new QTabWidget(this);
@@ -517,11 +535,38 @@ void KernelIoctlAuditTab::refreshAsync()
     m_refreshRunning = true;
     m_refreshButton->setEnabled(false);
     m_statusLabel->setText(kernelText("kernel.ioctl_audit.refreshing", QStringLiteral("正在枚举 DriverObject 派遣入口并读取 IOCTL registry...")));
+
+    // 刷新进度：命名空间枚举（总量未知）→ 逐个 DriverObject 串行查询（已完成/总数）→ IOCTL 注册表。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在枚举对象命名空间"),
+        0);
+    ksword::kernel_progress::ThrottledProgressRelay progressRelay(
+        m_progressStrip,
+        progressGeneration,
+        kIoctlAuditStageCount);
+
+    // cancelFlag：本轮取消标志；工作线程在每个 DriverObject 查询前检查，取消后丢弃本轮结果。
+    const auto cancelFlag = std::make_shared<std::atomic_bool>(false);
+    if (m_progressStrip != nullptr)
+    {
+        ks::ui::InlineProgressStrip* const progressStrip = m_progressStrip;
+        m_progressStrip->setCancelHandler([cancelFlag, progressStrip]()
+        {
+            // 正在进行的单个查询无法中断：提示会在当前查询结束后停止。
+            cancelFlag->store(true);
+            progressStrip->setStage(QStringLiteral("正在取消，等待当前查询结束"));
+        });
+    }
+
     QPointer<KernelIoctlAuditTab> safeThis(this);
-    std::thread([safeThis]() {
+    std::thread([safeThis, progressRelay, progressGeneration, cancelFlag]() mutable {
         Snapshot snapshot;
         std::vector<KernelDeviceDriverObjectEntry> objectRows;
         QString workerError;
+        // cancelled：本轮是否在完成前被用户取消。
+        bool cancelled = false;
+        progressRelay.report(0, 0, QStringLiteral("正在枚举对象命名空间"), 0);
         const bool workerOk = runKernelDeviceDriverObjectsSnapshotTask(objectRows, workerError);
         if (!workerOk)
         {
@@ -531,23 +576,26 @@ void KernelIoctlAuditTab::refreshAsync()
         ksword::ark::DriverClient client;
         if (workerOk)
         {
+            // driverPaths：去重后的 DriverObject 路径，顺序与原逐行筛选一致；数量即进度总量。
+            const QStringList driverPaths = ksword::kernel_progress::collectUniqueDriverObjectPaths(objectRows);
+            const qint64 driverTotal = static_cast<qint64>(driverPaths.size());
             auto moduleSnapshot = client.captureDriverObjectModules();
-            for (unsigned attempt = 0; attempt < 2; ++attempt)
+            for (unsigned attempt = 0; attempt < 2 && !cancelled; ++attempt)
             {
-                QSet<QString> seenDriverNames;
-                for (const KernelDeviceDriverObjectEntry& objectRow : objectRows)
+                // 第二轮只在模块列表于批量查询期间变化时发生，阶段文字说明计数为何从头开始。
+                const QString stageSource = attempt == 0
+                    ? QStringLiteral("正在读取驱动派遣表")
+                    : QStringLiteral("模块列表已变化，正在重新读取");
+                for (qsizetype driverIndex = 0; driverIndex < driverPaths.size(); ++driverIndex)
                 {
-                    if (objectRow.isScopeEntry || objectRow.objectTypeText.compare(QStringLiteral("Driver"), Qt::CaseInsensitive) != 0)
+                    // 每个 DriverObject 查询前检查取消，并报告已完成数量。
+                    if (cancelFlag->load())
                     {
-                        continue;
+                        cancelled = true;
+                        break;
                     }
-                    const QString driverPath = objectRow.fullPathText.trimmed();
-                    const QString normalizedDriverPath = driverPath.toCaseFolded();
-                    if (driverPath.isEmpty() || seenDriverNames.contains(normalizedDriverPath))
-                    {
-                        continue;
-                    }
-                    seenDriverNames.insert(normalizedDriverPath);
+                    progressRelay.report(static_cast<qint64>(driverIndex), driverTotal, stageSource, 1);
+                    const QString& driverPath = driverPaths.at(driverIndex);
 
                     DriverRow driverRow;
                     driverRow.driverName = driverPath;
@@ -624,6 +672,13 @@ void KernelIoctlAuditTab::refreshAsync()
                         snapshot.dispatchRows.push_back(std::move(row));
                     }
                 }
+                // 取消后不再做批后校验与重试，本轮结果整体丢弃。
+                if (cancelled)
+                {
+                    break;
+                }
+                // 本轮全部 DriverObject 已查询完毕：立即投递满格计数。
+                progressRelay.report(driverTotal, driverTotal, stageSource, 1);
                 // One after-batch validation prevents changed/redacted module data from
                 // labeling mixed generations. Retry once through the original R0 path.
                 if (moduleSnapshot.systemInformation.empty()
@@ -635,23 +690,46 @@ void KernelIoctlAuditTab::refreshAsync()
             }
         }
 
-        const ksword::ark::IoctlRegistryQueryResult registry = client.queryIoctlRegistry();
-        snapshot.registryOk = registry.io.ok;
-        snapshot.registryTotal = registry.totalCount;
-        snapshot.registryDuplicate = registry.duplicateCount;
-        snapshot.registryRows = registry.entries;
-        if (!registry.io.ok && snapshot.errorText.isEmpty())
+        // DriverObject 阶段结束后再检查一次取消，避免取消后仍去读注册表。
+        cancelled = cancelled || cancelFlag->load();
+        if (!cancelled)
         {
-            snapshot.errorText = registry.io.message.empty()
-                ? QStringLiteral("KswordARK IOCTL registry 查询失败")
-                : QString::fromStdString(registry.io.message);
+            // 第 3 阶段：读取 KswordARK 自身的 IOCTL 注册表，单次查询没有计数。
+            progressRelay.report(0, 0, QStringLiteral("正在读取 IOCTL 注册表"), 2);
+            const ksword::ark::IoctlRegistryQueryResult registry = client.queryIoctlRegistry();
+            snapshot.registryOk = registry.io.ok;
+            snapshot.registryTotal = registry.totalCount;
+            snapshot.registryDuplicate = registry.duplicateCount;
+            snapshot.registryRows = registry.entries;
+            if (!registry.io.ok && snapshot.errorText.isEmpty())
+            {
+                snapshot.errorText = registry.io.message.empty()
+                    ? QStringLiteral("KswordARK IOCTL registry 查询失败")
+                    : QString::fromStdString(registry.io.message);
+            }
         }
 
         if (safeThis == nullptr)
         {
             return;
         }
-        QMetaObject::invokeMethod(safeThis, [safeThis, snapshot = std::move(snapshot)]() mutable {
+        QMetaObject::invokeMethod(safeThis, [safeThis, progressGeneration, cancelled, snapshot = std::move(snapshot)]() mutable {
+            if (safeThis == nullptr)
+            {
+                return;
+            }
+            // 结果（完成、失败或取消）已回到 UI 线程：先结束本轮进度行。
+            ksword::kernel_progress::finishStripRun(safeThis->m_progressStrip, progressGeneration);
+            if (cancelled)
+            {
+                // 取消：丢弃本轮未完成的数据，表格与统计保留上次结果，只解除刷新锁并说明状态。
+                safeThis->m_refreshRunning = false;
+                safeThis->m_refreshButton->setEnabled(true);
+                safeThis->m_statusLabel->setText(safeThis->m_snapshot != nullptr
+                    ? ks::i18n::sourceText(QStringLiteral("已取消刷新，保留上次结果"))
+                    : ks::i18n::sourceText(QStringLiteral("已取消刷新")));
+                return;
+            }
             if (safeThis != nullptr)
             {
                 safeThis->applySnapshot(std::move(snapshot));

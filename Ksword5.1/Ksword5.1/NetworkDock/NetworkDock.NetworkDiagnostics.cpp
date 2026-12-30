@@ -4,6 +4,7 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"
 #include "../UI/SecondaryPageLayout.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
 #include "../UI/VisibleTableWidget.h"
@@ -291,6 +292,40 @@ namespace
         return true;
     }
 
+    // createRouteEditorSection：
+    // - 作用：创建路由编辑窗口的一个分区（标题 + 一行用途说明 + ParameterForm 字段表单）；
+    // - 调用方式：editRouteRecordDialog 按“目标网络 → 转发 → 有效期与发布 → 保存方式”依次调用；
+    // - 传入：title 分区标题中文源文；description 分区说明中文源文；parent 正文容器；
+    //         sectionOut 输出分区控件指针，由调用方加入正文布局；
+    // - 传出：分区内的字段表单，调用方按阅读顺序 addField。
+    ks::ui::ParameterForm* createRouteEditorSection(
+        const QString& title,
+        const QString& description,
+        QWidget* parent,
+        QGroupBox** sectionOut)
+    {
+        // section：二级窗口的细线标题分区，说明行写明该分区要决定什么。
+        auto* section = new QGroupBox(title, parent);
+        auto* sectionLayout = new QVBoxLayout(section);
+        ks::ui::StyleSecondarySection(section);
+        ks::ui::SetParameterSectionDescription(section, description);
+
+        // form：字段表单只取自然高度，窄窗口自动改为“标签在上”。
+        auto* form = new ks::ui::ParameterForm(section);
+        sectionLayout->addWidget(form);
+        if (sectionOut != nullptr)
+        {
+            *sectionOut = section;
+        }
+        return form;
+    }
+
+    // editRouteRecordDialog：
+    // - 作用：弹出新增/编辑路由窗口，确认后把字段写回 recordInOut；
+    // - 调用方式：addRouteEntry / editSelectedRouteEntry 传入待编辑的记录；
+    // - 传入：parent 父窗口；recordInOut 初始值与输出值；persistentOut 输出“是否同步写入持久路由”；
+    //         editing 为 true 时标题为“编辑路由”，否则为“新增路由”；
+    // - 传出：用户确认且有效期格式正确时返回 true，取消或格式错误返回 false。
     bool editRouteRecordDialog(
         QWidget* parent,
         NetworkDock::RouteRecord* recordInOut,
@@ -301,22 +336,60 @@ namespace
         {
             return false;
         }
+        // 1) 对话框外壳：二级窗口主题与内容留白保持原样，正文改为可滚动的分区容器。
         QDialog dialog(parent);
         dialog.setWindowTitle(editing ? QStringLiteral("编辑路由") : QStringLiteral("新增路由"));
         QVBoxLayout* rootLayout = new QVBoxLayout(&dialog);
         ks::ui::StyleSecondaryWindow(&dialog);
         ks::ui::StyleSecondaryContentLayout(rootLayout);
-        QFormLayout* formLayout = new QFormLayout();
-        QComboBox* familyCombo = new QComboBox(&dialog);
+        // content：正文容器，分区之间留 24px，区内行距由 ParameterForm 负责。
+        QWidget* content = new QWidget(&dialog);
+        QVBoxLayout* contentLayout = new QVBoxLayout(content);
+        contentLayout->setContentsMargins(0, 0, 0, 0);
+        contentLayout->setSpacing(24);
+
+        // 2) “目标网络”分区：地址族、目的网络与前缀长度共同决定这条路由匹配的地址范围。
+        QGroupBox* targetSection = nullptr; // targetSection：目标网络分区，加入正文布局用。
+        ks::ui::ParameterForm* targetForm = createRouteEditorSection(
+            QStringLiteral("目标网络"),
+            QStringLiteral("这条路由匹配哪些目的地址"),
+            content,
+            &targetSection);
+        QComboBox* familyCombo = new QComboBox(targetForm);
         familyCombo->addItem(QStringLiteral("IPv4"), AF_INET);
         familyCombo->addItem(QStringLiteral("IPv6"), AF_INET6);
         familyCombo->setCurrentIndex(recordInOut->addressFamily == AF_INET6 ? 1 : 0);
-        QLineEdit* destinationEdit = new QLineEdit(recordInOut->destinationAddress, &dialog);
-        QSpinBox* prefixSpin = new QSpinBox(&dialog);
+        targetForm->addField(
+            QStringLiteral("地址族"),
+            familyCombo,
+            QStringLiteral("目的网络和下一跳都按此格式填写"));
+        QLineEdit* destinationEdit = new QLineEdit(recordInOut->destinationAddress, targetForm);
+        targetForm->addField(
+            QStringLiteral("目的网络"),
+            destinationEdit,
+            QStringLiteral("网络地址，如 10.0.0.0，不能为空；默认路由填 0.0.0.0 或 ::"));
+        QSpinBox* prefixSpin = new QSpinBox(targetForm);
         prefixSpin->setRange(0, recordInOut->addressFamily == AF_INET6 ? 128 : 32);
         prefixSpin->setValue(recordInOut->prefixLength);
-        QLineEdit* nextHopEdit = new QLineEdit(recordInOut->nextHopAddress, &dialog);
-        QComboBox* interfaceCombo = new QComboBox(&dialog);
+        targetForm->addField(
+            QStringLiteral("前缀长度"),
+            prefixSpin,
+            QStringLiteral("掩码位数，24 即 255.255.255.0；填 0 会接管所有未匹配的流量"));
+        contentLayout->addWidget(targetSection);
+
+        // 3) “转发”分区：下一跳、出接口与跃点数决定匹配的流量怎么发出。
+        QGroupBox* forwardSection = nullptr; // forwardSection：转发分区，加入正文布局用。
+        ks::ui::ParameterForm* forwardForm = createRouteEditorSection(
+            QStringLiteral("转发"),
+            QStringLiteral("匹配的流量经哪个网关、从哪个接口发出"),
+            content,
+            &forwardSection);
+        QLineEdit* nextHopEdit = new QLineEdit(recordInOut->nextHopAddress, forwardForm);
+        forwardForm->addField(
+            QStringLiteral("下一跳"),
+            nextHopEdit,
+            QStringLiteral("网关地址；留空表示目的网络与接口直连（On-link）"));
+        QComboBox* interfaceCombo = new QComboBox(forwardForm);
         PMIB_IF_TABLE2 interfaceTable = nullptr;
         if (GetIfTable2(&interfaceTable) == NO_ERROR && interfaceTable != nullptr)
         {
@@ -335,36 +408,71 @@ namespace
         {
             interfaceCombo->setCurrentIndex(interfaceIndex);
         }
-        QSpinBox* metricSpin = new QSpinBox(&dialog);
+        forwardForm->addField(
+            QStringLiteral("接口"),
+            interfaceCombo,
+            QStringLiteral("流量从此网络接口发出，括号内为接口索引"));
+        QSpinBox* metricSpin = new QSpinBox(forwardForm);
         metricSpin->setRange(0, std::numeric_limits<int>::max());
         metricSpin->setValue(static_cast<int>(std::min<quint32>(recordInOut->metric, std::numeric_limits<int>::max())));
-        QLineEdit* validLifetimeEdit = new QLineEdit(routeLifetimeText(recordInOut->validLifetime), &dialog);
-        QLineEdit* preferredLifetimeEdit = new QLineEdit(routeLifetimeText(recordInOut->preferredLifetime), &dialog);
-        QCheckBox* publishCheck = new QCheckBox(QStringLiteral("发布路由"), &dialog);
+        forwardForm->addField(
+            QStringLiteral("Metric"),
+            metricSpin,
+            QStringLiteral("跃点数，越小越优先；系统还会加上接口跃点数"));
+        contentLayout->addWidget(forwardSection);
+
+        // 4) “有效期与发布”分区：低频选项，新建路由默认永久有效、不发布。
+        QGroupBox* lifetimeSection = nullptr; // lifetimeSection：有效期与发布分区，加入正文布局用。
+        ks::ui::ParameterForm* lifetimeForm = createRouteEditorSection(
+            QStringLiteral("有效期与发布"),
+            QStringLiteral("新建时默认永久有效、不发布，一般无需修改"),
+            content,
+            &lifetimeSection);
+        QLineEdit* validLifetimeEdit = new QLineEdit(routeLifetimeText(recordInOut->validLifetime), lifetimeForm);
+        lifetimeForm->addField(
+            QStringLiteral("有效期"),
+            validLifetimeEdit,
+            QStringLiteral("单位秒，到期后路由失效；填 infinite 或“无限”表示永久"));
+        QLineEdit* preferredLifetimeEdit = new QLineEdit(routeLifetimeText(recordInOut->preferredLifetime), lifetimeForm);
+        lifetimeForm->addField(
+            QStringLiteral("首选期"),
+            preferredLifetimeEdit,
+            QStringLiteral("单位秒，通常与有效期相同；填 infinite 表示永久"));
+        QCheckBox* publishCheck = new QCheckBox(QStringLiteral("发布路由"), lifetimeForm);
         publishCheck->setChecked(recordInOut->publish);
-        QCheckBox* immortalCheck = new QCheckBox(QStringLiteral("Immortal"), &dialog);
+        lifetimeForm->addWideField(
+            publishCheck,
+            QStringLiteral("勾选后在 IPv6 路由器通告中向邻居公布此路由"));
+        QCheckBox* immortalCheck = new QCheckBox(QStringLiteral("Immortal"), lifetimeForm);
         immortalCheck->setChecked(recordInOut->immortal);
-        QCheckBox* persistentCheck = new QCheckBox(QStringLiteral("同步写入持久路由"), &dialog);
+        lifetimeForm->addWideField(
+            immortalCheck,
+            QStringLiteral("勾选后有效期不倒计时，路由不会自动过期"));
+        contentLayout->addWidget(lifetimeSection);
+
+        // 5) “保存方式”分区：是否同时写入重启后仍生效的持久路由，默认不勾选。
+        QGroupBox* storeSection = nullptr; // storeSection：保存方式分区，加入正文布局用。
+        ks::ui::ParameterForm* storeForm = createRouteEditorSection(
+            QStringLiteral("保存方式"),
+            QStringLiteral("默认只写入活动路由表，重启后失效"),
+            content,
+            &storeSection);
+        QCheckBox* persistentCheck = new QCheckBox(QStringLiteral("同步写入持久路由"), storeForm);
         persistentCheck->setChecked(false);
         persistentCheck->setToolTip(QStringLiteral("默认仅写入活动路由表；勾选后同时调用 Windows netsh 写入持久存储。"));
-        formLayout->addRow(QStringLiteral("地址族"), familyCombo);
-        formLayout->addRow(QStringLiteral("目的网络"), destinationEdit);
-        formLayout->addRow(QStringLiteral("前缀长度"), prefixSpin);
-        formLayout->addRow(QStringLiteral("下一跳（空=On-link）"), nextHopEdit);
-        formLayout->addRow(QStringLiteral("接口"), interfaceCombo);
-        formLayout->addRow(QStringLiteral("Metric"), metricSpin);
-        formLayout->addRow(QStringLiteral("有效期（秒或 infinite）"), validLifetimeEdit);
-        formLayout->addRow(QStringLiteral("首选期（秒或 infinite）"), preferredLifetimeEdit);
-        formLayout->addRow(publishCheck);
-        formLayout->addRow(immortalCheck);
-        formLayout->addRow(persistentCheck);
-        rootLayout->addLayout(formLayout);
-        ks::ui::StyleSecondaryForm(formLayout, 190);
-        rootLayout->addStretch(1);
+        storeForm->addWideField(
+            persistentCheck,
+            QStringLiteral("勾选后同时用 netsh 写入持久存储，重启后仍生效"));
+        contentLayout->addWidget(storeSection);
+
+        // 6) 正文收尾：带标签的分区共用标签列宽，正文交给共享滚动区，底栏保持原确认/取消。
+        contentLayout->addStretch(1);
+        ks::ui::ParameterForm::alignLabelColumns({ targetForm, forwardForm, lifetimeForm });
+        rootLayout->addWidget(ks::ui::CreateSecondaryFormScroll(content, &dialog), 1);
         QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         rootLayout->addWidget(buttons);
         ks::ui::StyleSecondaryButtonBox(buttons);
-        dialog.resize(600, 510);
+        dialog.resize(640, 680);
         QObject::connect(familyCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, [familyCombo, prefixSpin](int) {
             prefixSpin->setMaximum(familyCombo->currentData().toInt() == AF_INET6 ? 128 : 32);
         });
@@ -981,23 +1089,47 @@ void NetworkDock::initializeAliveHostScanTab()
     m_aliveScanLayout->addWidget(workspace);
 
     m_aliveScanControlLayout = workspace->actions();
-    auto* scanForm = new QFormLayout; // 原横向输入拆为单列，确保 IP 字段完整可用。
-    scanForm->setRowWrapPolicy(QFormLayout::WrapAllRows);
 
-    QLabel* startIpLabel = new QLabel(QStringLiteral("起始IP:"), m_aliveScanPage);
-    m_aliveScanStartIpEdit = new QLineEdit(m_aliveScanPage);
+    // 扫描范围分区：标题 + 一行用途说明 + 字段表单，起止地址各带一行释义。
+    QGroupBox* rangeGroup = new QGroupBox(QStringLiteral("扫描范围"), m_aliveScanPage); // rangeGroup：扫描范围参数分区。
+    QVBoxLayout* rangeGroupLayout = new QVBoxLayout(rangeGroup); // rangeGroupLayout：分区纵向布局，只放字段表单。
+    ks::ui::StyleParameterSection(rangeGroup);
+    ks::ui::SetParameterSectionDescription(rangeGroup, QStringLiteral("要探测的 IPv4 地址段，包含起止两端"));
+    auto* rangeForm = new ks::ui::ParameterForm(rangeGroup); // rangeForm：起止地址字段行容器。
+    rangeGroupLayout->addWidget(rangeForm);
+
+    m_aliveScanStartIpEdit = new QLineEdit(rangeForm);
     m_aliveScanStartIpEdit->setPlaceholderText(QStringLiteral("例如 192.168.1.1"));
     m_aliveScanStartIpEdit->setText(QStringLiteral("192.168.1.1"));
+    rangeForm->addField(
+        QStringLiteral("起始 IP"),
+        m_aliveScanStartIpEdit,
+        QStringLiteral("IPv4 地址；与结束 IP 填反时自动调换"));
 
-    QLabel* endIpLabel = new QLabel(QStringLiteral("结束IP:"), m_aliveScanPage);
-    m_aliveScanEndIpEdit = new QLineEdit(m_aliveScanPage);
+    m_aliveScanEndIpEdit = new QLineEdit(rangeForm);
     m_aliveScanEndIpEdit->setPlaceholderText(QStringLiteral("例如 192.168.1.254"));
     m_aliveScanEndIpEdit->setText(QStringLiteral("192.168.1.254"));
+    rangeForm->addField(
+        QStringLiteral("结束 IP"),
+        m_aliveScanEndIpEdit,
+        QStringLiteral("一次最多扫描 4096 个主机"));
 
-    QLabel* timeoutLabel = new QLabel(QStringLiteral("超时ms:"), m_aliveScanPage);
-    m_aliveScanTimeoutSpin = new QSpinBox(m_aliveScanPage);
+    // 探测设置分区：每个地址等待回复的超时，单位毫秒。
+    QGroupBox* probeGroup = new QGroupBox(QStringLiteral("探测设置"), m_aliveScanPage); // probeGroup：探测设置参数分区。
+    QVBoxLayout* probeGroupLayout = new QVBoxLayout(probeGroup); // probeGroupLayout：分区纵向布局，只放字段表单。
+    ks::ui::StyleParameterSection(probeGroup);
+    ks::ui::SetParameterSectionDescription(probeGroup, QStringLiteral("向每个地址发送 ICMP 回显（ping）并等待回复"));
+    auto* probeForm = new ks::ui::ParameterForm(probeGroup); // probeForm：超时字段行容器。
+    probeGroupLayout->addWidget(probeForm);
+
+    m_aliveScanTimeoutSpin = new QSpinBox(probeForm);
     m_aliveScanTimeoutSpin->setRange(50, 3000);
     m_aliveScanTimeoutSpin->setValue(220);
+    probeForm->addField(
+        QStringLiteral("超时"),
+        m_aliveScanTimeoutSpin,
+        QStringLiteral("等待每个地址回复的毫秒数，50–3000，默认 220；网络慢时可调大"));
+    ks::ui::ParameterForm::alignLabelColumns({ rangeForm, probeForm });
 
     m_startAliveScanButton = new QPushButton(m_aliveScanPage);
     m_startAliveScanButton->setIcon(QIcon(":/Icon/process_start.svg"));
@@ -1008,10 +1140,8 @@ void NetworkDock::initializeAliveHostScanTab()
     m_stopAliveScanButton->setToolTip(QStringLiteral("停止当前主机扫描任务"));
     m_stopAliveScanButton->setEnabled(false);
 
-    scanForm->addRow(startIpLabel, m_aliveScanStartIpEdit);
-    scanForm->addRow(endIpLabel, m_aliveScanEndIpEdit);
-    scanForm->addRow(timeoutLabel, m_aliveScanTimeoutSpin);
-    workspace->parameters()->addLayout(scanForm);
+    workspace->parameters()->addWidget(rangeGroup);
+    workspace->parameters()->addWidget(probeGroup);
     m_aliveScanControlLayout->addWidget(m_startAliveScanButton);
     m_aliveScanControlLayout->addWidget(m_stopAliveScanButton);
     m_aliveScanControlLayout->addStretch();

@@ -28,6 +28,7 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextEdit>
+#include <QTimer>
 #include <QToolButton>
 #include <QWidget>
 #include <algorithm>
@@ -41,6 +42,10 @@ namespace
     // - 匹配计数需要全文扫描，超大文本会明显卡顿；
     // - 超过该上限就停止精确计数，改为显示带“+”的近似值。
     constexpr int kMaxCountedMatches = 5000;
+
+    // kLogSearchBusyHintMs 作用：日志后台查找超过该时长仍未返回时，状态文字改为“正在搜索…”；
+    // 短查找直接显示结果，不闪烁中间状态。
+    constexpr int kLogSearchBusyHintMs = 300;
 
     struct LogTextSearchRequest
     {
@@ -685,6 +690,20 @@ namespace
                     });
                 if (!accepted && alive && generation == alive->m_logSearchGeneration)
                     alive->m_statusLabel->setText(QStringLiteral("后台任务发生异常。"));
+                // 查找在后台超过约 300ms 仍未返回时提示“正在搜索…”；结果到达后由结果文字覆盖，
+                // 已被新查找替代或已结束时不改动状态文字。
+                if (accepted && alive && reportStatus)
+                {
+                    QTimer::singleShot(kLogSearchBusyHintMs, alive.data(), [alive, generation]()
+                    {
+                        if (!alive || generation != alive->m_logSearchGeneration
+                            || !alive->m_logSearchOperation || !alive->m_logSearchOperation->isBusy())
+                        {
+                            return;
+                        }
+                        alive->m_statusLabel->setText(QStringLiteral("正在搜索…"));
+                    });
+                }
             });
             return true;
         }

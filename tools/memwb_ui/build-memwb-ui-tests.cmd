@@ -52,6 +52,9 @@ if errorlevel 1 exit /b %errorlevel%
 if errorlevel 1 exit /b %errorlevel%
 "%QT%\bin\moc.exe" "%UI%\HexFindBar.h" -o "%MOC%\moc_HexFindBar.cpp"
 if errorlevel 1 exit /b %errorlevel%
+rem HexFindBar 查找进度使用共享页内进度行（Q_OBJECT），元对象从真实头文件生成。
+"%QT%\bin\moc.exe" "%APP%\UI\InlineProgressStrip.h" -o "%MOC%\moc_InlineProgressStrip.cpp"
+if errorlevel 1 exit /b %errorlevel%
 "%QT%\bin\moc.exe" "%UI%\HexGotoBar.h" -o "%MOC%\moc_HexGotoBar.cpp"
 if errorlevel 1 exit /b %errorlevel%
 "%QT%\bin\moc.exe" "%UI%\HexViewWidgets.h" -o "%MOC%\moc_HexViewWidgets.cpp"
@@ -72,6 +75,7 @@ cl /nologo /std:c++latest /Zc:__cplusplus /permissive- /utf-8 /EHsc /MD /W4 /WX 
   "%FIX%\memwb_ui_tests.CompareContracts.cpp" "%UI%\WorkbenchCompareView.cpp" "%APP%\Internationalization\LanguageManager.cpp" "%MOC%\moc_WorkbenchCompareView.cpp" ^
   "%APP%\UI\ThemeBinding.cpp" "%APP%\UI\FlatButtonTheme.cpp" "%APP%\UI\MainSurfaceStyle.cpp" "%APP%\UI\PrimaryPageStyle.cpp" "%APP%\UI\ThemeControlGlyphs.cpp" ^
   "%APP%\UI\SegmentedControl.cpp" "%APP%\UI\UiAnimationGate.cpp" "%APP%\UI\FloatingScrollbars.cpp" "%APP%\UI\CompleteExport.cpp" "%APP%\UI\AsyncOperation.cpp" ^
+  "%APP%\UI\InlineProgressStrip.cpp" "%APP%\UI\ProgressStripSlot.cpp" "%APP%\UI\CollectionSummaryLine.cpp" "%APP%\UI\ThemeStatusRole.cpp" "%MOC%\moc_InlineProgressStrip.cpp" ^
   "%UI%\HexCanvas.cpp" "%UI%\HexCanvas.Scroll.cpp" "%UI%\HexCanvas.Layout.cpp" "%UI%\HexCanvas.Paint.cpp" "%UI%\HexCanvas.Input.cpp" "%UI%\HexCanvas.Edit.cpp" "%UI%\HexCanvas.Menu.cpp" "%UI%\HexCanvasFormat.cpp" ^
   "%UI%\HexInspectorPanel.cpp" "%UI%\HexInspectorPanel.Rows.cpp" "%UI%\HexInspectorPanel.Edit.cpp" "%UI%\HexInspectorPanel.Menu.cpp" "%UI%\HexInspectorRowView.cpp" "%UI%\HexInspectorRowView.Paint.cpp" "%UI%\HexInspectorWidgets.cpp" ^
   "%UI%\HexView.cpp" "%UI%\HexView.Toolbar.cpp" "%UI%\HexView.Compat.cpp" "%UI%\HexView.Panels.cpp" "%UI%\HexViewWidgets.cpp" "%UI%\HexViewWidgets.Text.cpp" "%UI%\HexViewFormat.cpp" "%UI%\HexViewSettings.cpp" "%UI%\HexFindBar.cpp" "%UI%\HexFindSearch.cpp" "%UI%\HexGotoBar.cpp" "%UI%\HexExport.cpp" ^

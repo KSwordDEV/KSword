@@ -35,7 +35,9 @@ $textSources = @(
     "$textApp/UI/DetailLayoutHost.Compatibility.cpp", "$textApp/UI/EmbeddedRowDelegate.cpp",
     "$textApp/UI/MemoryWorkbench/MemoryRowCanvas.cpp", "$textApp/UI/MemoryWorkbench/WorkbenchTextView.cpp", "$textApp/UI/MemoryWorkbench/HexCanvasFormat.cpp",
     "$textApp/UI/FlowLayout.cpp", "$textApp/UI/ThemeStatusRole.cpp", "$textApp/UI/ThemeControlGlyphs.cpp", "$textApp/UI/SmoothScrollSupport.cpp", "$textApp/UI/FlatButtonTheme.cpp", "$textApp/UI/ThemeBinding.cpp", "$textApp/UI/ThemeAccentIcon.cpp",
-    "$textApp/Internationalization/LanguageManager.cpp", 'shared/evidence/memory_workbench/MemoryTextDecode.cpp'
+    "$textApp/Internationalization/LanguageManager.cpp", 'shared/evidence/memory_workbench/MemoryTextDecode.cpp',
+    # 编辑器与字段视图共用的页内进度行（按需创建）及其阶段计数格式化。
+    "$textApp/UI/InlineProgressStrip.cpp", "$textApp/UI/ProgressStripSlot.cpp", "$textApp/UI/CollectionSummaryLine.cpp"
 )
 $textPreviousPath = $env:PATH
 $textPreviousPlatform = $env:QT_QPA_PLATFORM
@@ -43,7 +45,7 @@ $textPreviousPlugins = $env:QT_PLUGIN_PATH
 Push-Location $textRepository
 try {
     $env:PATH = (Join-Path $textQt 'bin') + ';' + (Join-Path $textSdk ('bin/' + $textSdkVersion + '/x64')) + ';' + $textPreviousPath
-    foreach ($textHeader in @("$textApp/UI/CodeEditorWidget.h", "$textApp/UI/StructuredFieldView.h", "$textApp/UI/MemoryWorkbench/MemoryRowCanvas.h", "$textApp/UI/MemoryWorkbench/WorkbenchTextView.h")) {
+    foreach ($textHeader in @("$textApp/UI/CodeEditorWidget.h", "$textApp/UI/StructuredFieldView.h", "$textApp/UI/InlineProgressStrip.h", "$textApp/UI/MemoryWorkbench/MemoryRowCanvas.h", "$textApp/UI/MemoryWorkbench/WorkbenchTextView.h")) {
         $textMoc = Join-Path $textOutput ('unified_moc_' + [IO.Path]::GetFileNameWithoutExtension($textHeader) + '.cpp')
         & (Join-Path $textQt 'bin/moc.exe') $textHeader -o $textMoc
         if ($LASTEXITCODE -ne 0) { throw "moc failed: $textHeader" }

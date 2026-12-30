@@ -12,6 +12,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPen>
+#include <QProgressBar>
 
 #include <algorithm>
 
@@ -26,6 +27,10 @@ namespace ks::home
         constexpr int kTitleWidthInCharacters = 9;
         // 悬停底色透明度：只提示可点击，不影响文字对比度。
         constexpr int kHoverTintAlpha = 22;
+        // 细进度条宽度按字符数估算，字号放大时一起变宽；轨道高度由标准主题绘制。
+        constexpr int kProgressWidthInCharacters = 12;
+        // 确定进度换算到 QProgressBar 整数范围的刻度，总量超过 int 也能正确显示比例。
+        constexpr int kProgressScale = 1000;
 
         // headlineRole 作用：结论颜色。高危红、可疑橙、正常绿；提示用正文色；未检查/无法检查用次要色。
         ks::ui::StatusRole headlineRole(const ks::ui::VerdictLevel level)
@@ -60,6 +65,15 @@ namespace ks::home
         const QFontMetrics metrics(m_titleLabel->font());
         m_titleLabel->setMinimumWidth(metrics.averageCharWidth() * kTitleWidthInCharacters * 2);
         m_headlineLabel = new QLabel(this);
+        // 细进度条：不显示内置文字，固定宽度、默认隐藏；隐藏时布局不为它留间距。
+        m_progressBar = new QProgressBar(this);
+        m_progressBar->setTextVisible(false);
+        m_progressBar->setRange(0, 0);
+        m_progressBar->setFixedWidth(metrics.averageCharWidth() * kProgressWidthInCharacters);
+        // 高度与一行文字相同：显示或隐藏进度条都不会改变行高，列表不跳动。
+        m_progressBar->setFixedHeight(metrics.height());
+        m_progressBar->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        m_progressBar->hide();
         m_detailLabel = new QLabel(this);
         // 说明可能较长：允许被压缩，超出部分由悬停提示给出全文。
         m_detailLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -73,6 +87,7 @@ namespace ks::home
         m_layout->setSpacing(16);
         m_layout->addWidget(m_titleLabel);
         m_layout->addWidget(m_headlineLabel);
+        m_layout->addWidget(m_progressBar, 0, Qt::AlignVCenter);
         m_layout->addWidget(m_detailLabel, 1);
         m_layout->addWidget(m_chevronLabel);
     }
@@ -120,6 +135,60 @@ namespace ks::home
     {
         m_separatorVisible = visible;
         update();
+    }
+
+    void HomeCheckRow::setProgress(const qint64 done, const qint64 total, const int stageIndex, const int stageCount)
+    {
+        // fraction：确定进度比例；小于 0 表示总量与阶段都未知，使用忙碌滑块。
+        double fraction = -1.0;
+        if (total > 0)
+        {
+            const qint64 boundedDone = std::clamp<qint64>(done, 0, total);
+            fraction = static_cast<double>(boundedDone) / static_cast<double>(total);
+        }
+        else if (stageIndex >= 0 && stageCount > 0)
+        {
+            // 只有阶段信息时，按已完成的阶段数换算比例（正在执行的阶段不算完成）。
+            const int finishedStages = std::min(stageIndex, stageCount);
+            fraction = static_cast<double>(finishedStages) / static_cast<double>(stageCount);
+        }
+
+        // 写入范围与数值：只在变化时写，标准主题对确定进度只随数值变化重绘。
+        if (fraction < 0.0)
+        {
+            if (m_progressBar->minimum() != 0 || m_progressBar->maximum() != 0)
+            {
+                m_progressBar->setRange(0, 0);
+            }
+        }
+        else
+        {
+            if (m_progressBar->minimum() != 0 || m_progressBar->maximum() != kProgressScale)
+            {
+                m_progressBar->setRange(0, kProgressScale);
+            }
+            const int value = static_cast<int>(std::clamp(fraction, 0.0, 1.0) * kProgressScale + 0.5);
+            if (m_progressBar->value() != value)
+            {
+                m_progressBar->setValue(value);
+            }
+        }
+
+        // 读屏名称跟随结论文字；首次显示时才改可见性，避免重复触发布局。
+        m_progressBar->setAccessibleName(m_headlineLabel->text());
+        if (m_progressBar->isHidden())
+        {
+            m_progressBar->show();
+        }
+    }
+
+    void HomeCheckRow::clearProgress()
+    {
+        // 隐藏后布局收回进度条占位；范围与数值保留，下次显示前由 setProgress 重新写入。
+        if (!m_progressBar->isHidden())
+        {
+            m_progressBar->hide();
+        }
     }
 
     void HomeCheckRow::mouseReleaseEvent(QMouseEvent* event)

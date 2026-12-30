@@ -216,6 +216,14 @@ void BootEditorTab::applySelectedEntryChanges()
     appendOptional(QStringLiteral("locale"), m_localeEdit, QStringLiteral("写入 locale"));
     const QString policy = m_bootMenuPolicyCombo->currentData().toString().trimmed();
     if (!policy.isEmpty()) appendSet(QStringLiteral("bootmenupolicy"), policy, QStringLiteral("写入 bootmenupolicy"));
+    // nx（新增选项）：只有选中的取值与条目当前值不同才写入，
+    // 用户未改动时下发的命令与改造前完全相同。
+    const QString nxPolicy = m_nxPolicyCombo->currentData().toString().trimmed();
+    const QString currentNxPolicy = readElementValue(*entry, {QStringLiteral("nx")}).trimmed();
+    if (!nxPolicy.isEmpty() && nxPolicy.compare(currentNxPolicy, Qt::CaseInsensitive) != 0)
+    {
+        appendSet(QStringLiteral("nx"), nxPolicy, QStringLiteral("写入 nx"));
+    }
     appendSet(QStringLiteral("testsigning"), boolToBcdOnOff(m_testSigningCheck->isChecked()), QStringLiteral("写入 testsigning"));
     appendSet(QStringLiteral("nointegritychecks"), boolToBcdOnOff(m_noIntegrityCheck->isChecked()), QStringLiteral("写入 nointegritychecks"));
     appendSet(QStringLiteral("debug"), boolToBcdOnOff(m_debugCheck->isChecked()), QStringLiteral("写入 debug"));
@@ -770,6 +778,9 @@ void BootEditorTab::appendCommandLog(
     m_rawOutputEdit->moveCursor(QTextCursor::End);
     m_rawOutputEdit->insertPlainText(logText);
     m_rawOutputEdit->moveCursor(QTextCursor::End);
+
+    // 任意命令回执（包括不刷新列表的导出）都让结果区退出“正在读取”空态。
+    markResultsReady();
 }
 
 BootEditorTab::BcdCommandResult BootEditorTab::runBcdEdit(

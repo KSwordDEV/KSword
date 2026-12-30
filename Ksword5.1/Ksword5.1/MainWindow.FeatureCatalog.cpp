@@ -2,23 +2,30 @@
 
 // ============================================================
 // MainWindow.FeatureCatalog.cpp
-// 作用：功能目录与全局搜索“命令条目”的主窗口侧实现。
-// - collectFeatureCatalogPages：只读各 Dock 已登记的页面目录，供目录校验与“全部页面”；
+// 作用：功能目录侧栏与全局搜索“命令条目”的主窗口侧实现。
+// - initFeatureNavigator：建立工作区行（左侧常驻功能目录 + 右侧 Dock 管理器），判定首次使用；
+// - connectFeatureNavigatorRefreshTriggers：Dock 切换/布局恢复时合并刷新侧栏，不轮询；
+// - collectFeatureCatalogPages：只读各 Dock 已登记的页面目录，供目录校验、当前页与“全部页面”；
 // - revealMenuAction：展开标题栏菜单并高亮某项，由用户确认执行（不直接触发）；
 // - collectGlobalSearchCommands：菜单项、状态按钮、术语、目录短名四类搜索条目。
-// 约束：不创建任何惰性页面，不改变 Dock 或页签位置。
+// 约束：不创建任何惰性页面，不改变 Dock 或页签位置，侧栏状态不写入 ADS 布局文件。
 // ============================================================
 
 #include "UI/FeatureCatalog.h"
+#include "UI/FeatureNavigator.h"
 #include "UI/GlobalUiSearch.h"
 #include "UI/PageNavigationCatalog.h"
 #include "UI/TermGlossary.h"
 #include "Internationalization/LanguageManager.h"
 
+#include "include/ads/DockAreaWidget.h"
 #include "include/ads/DockManager.h"
 #include "include/ads/DockWidget.h"
+#include "include/ads/FloatingDockContainer.h"
 
 #include <QAction>
+#include <QFileInfo>
+#include <QHBoxLayout>
 #include <QMenu>
 #include <QPoint>
 #include <QPushButton>
@@ -34,10 +41,122 @@ namespace
     }
 }
 
-QVector<ks::ui::FeatureCatalogPopup::PageRecord> MainWindow::collectFeatureCatalogPages() const
+QWidget* MainWindow::initFeatureNavigator()
+{
+    // ---- 工作区行：根布局第 1 行，只负责横向排列，不画底 ----
+    m_mainWorkspaceRow = new QWidget(m_mainRootContainer);
+    m_mainWorkspaceRow->setObjectName(QStringLiteral("ksMainWorkspaceRow"));
+    m_mainWorkspaceRow->setAttribute(Qt::WA_StyledBackground, false);
+    m_mainWorkspaceRow->setAutoFillBackground(false);
+    QHBoxLayout* const rowLayout = new QHBoxLayout(m_mainWorkspaceRow);
+    rowLayout->setContentsMargins(0, 0, 0, 0);
+    rowLayout->setSpacing(0);
+
+    // ---- 侧栏在 Dock 管理器左边；Dock 管理器由构造函数随后加入同一布局 ----
+    m_featureNavigator = new ks::ui::FeatureNavigator(m_mainWorkspaceRow);
+    rowLayout->addWidget(m_featureNavigator, 0);
+
+    // 救援实例只借用界面：可读取偏好，但不写回主实例的设置。
+    const bool rescueDesktop = qApp != nullptr && qApp->property("ksword_rescue_desktop").toBool();
+    m_featureNavigator->setPersistenceEnabled(!rescueDesktop);
+
+    // 首次使用判定必须在恢复 ADS 布局之前：布局文件每次正常退出都会写入，是“用过 KSword”的可靠信号；
+    // 侧栏自己的设置存在时以设置为准（重置停靠布局不会让老用户被当成新用户）。
+    // 两者都没有才算真正的首次使用；结果在任何写入之前记下，首次运行引导的自动弹出也只看它。
+    const bool layoutFileExists = QFileInfo::exists(resolveDockLayoutConfigPath());
+    m_featureFirstRunSession = m_featureNavigator->restoreSavedState(!layoutFileExists);
+    m_featureNavigator->setPageProvider([this]()
+    {
+        return collectFeatureCatalogPages();
+    });
+
+    // ---- 选中条目：页面走统一跳转入口；菜单项只展开菜单并高亮 ----
+    connect(m_featureNavigator, &ks::ui::FeatureNavigator::pageRequested, this,
+        [this](const QString& dockKey, const QString& pageId)
+        {
+            navigateFromFeatureNavigator(dockKey, pageId);
+        });
+    connect(m_featureNavigator, &ks::ui::FeatureNavigator::menuActionRequested, this,
+        [this](const QString& actionName)
+        {
+            revealMenuAction(actionName);
+        });
+    return m_mainWorkspaceRow;
+}
+
+void MainWindow::connectFeatureNavigatorRefreshTriggers()
+{
+    if (m_pDockManager == nullptr || m_featureNavigator == nullptr)
+    {
+        return;
+    }
+    // connectArea 作用：某个 Dock 区切换当前页签时请求侧栏合并刷新（当前页高亮、惰性页可用状态）。
+    const QPointer<ks::ui::FeatureNavigator> navigator(m_featureNavigator);
+    const auto connectArea = [this, navigator](ads::CDockAreaWidget* area)
+    {
+        if (area == nullptr || area->property("ksword_feature_navigator_connected").toBool())
+        {
+            return;
+        }
+        area->setProperty("ksword_feature_navigator_connected", true);
+        connect(area, &ads::CDockAreaWidget::currentChanged, this, [navigator](int)
+        {
+            if (navigator)
+            {
+                navigator->requestRefresh();
+            }
+        });
+    };
+
+    // 已有的 Dock 区立即接上，之后新建的（浮动、拖动、恢复布局）由 dockAreaCreated 接上。
+    for (ads::CDockAreaWidget* area : m_pDockManager->findChildren<ads::CDockAreaWidget*>())
+    {
+        connectArea(area);
+    }
+    for (ads::CFloatingDockContainer* floatingWidget : m_pDockManager->floatingWidgets())
+    {
+        if (floatingWidget == nullptr)
+        {
+            continue;
+        }
+        for (ads::CDockAreaWidget* area : floatingWidget->findChildren<ads::CDockAreaWidget*>())
+        {
+            connectArea(area);
+        }
+    }
+    connect(m_pDockManager, &ads::CDockManager::dockAreaCreated, this, connectArea);
+    connect(m_pDockManager, &ads::CDockManager::stateRestored, this, [navigator]()
+    {
+        if (navigator)
+        {
+            navigator->requestRefresh();
+        }
+    });
+    // R0 服务确认启动后，依赖驱动的页面可能变为可用，同样合并刷新一次。
+    connect(this, &MainWindow::r0DriverServiceStarted, this, [navigator]()
+    {
+        if (navigator)
+        {
+            navigator->requestRefresh();
+        }
+    });
+    m_featureNavigator->requestRefresh();
+}
+
+void MainWindow::navigateFromFeatureNavigator(const QString& dockKey, const QString& pageId)
+{
+    // 与首页、全局搜索共用同一条跳转路径；Dock 内子页切换没有 ADS 信号，跳转后主动刷新高亮。
+    navigateToPageTarget(dockKey, pageId, QString());
+    if (m_featureNavigator != nullptr)
+    {
+        m_featureNavigator->requestRefresh();
+    }
+}
+
+QVector<ks::ui::FeatureCatalogPageRecord> MainWindow::collectFeatureCatalogPages() const
 {
     // 与全局搜索、Taskbar 页面总览读同一份登记目录；内存与杂项只取导航值，不取冷正文。
-    QVector<ks::ui::FeatureCatalogPopup::PageRecord> records;
+    QVector<ks::ui::FeatureCatalogPageRecord> records;
     for (ads::CDockWidget* dock : collectSearchableDockWidgets())
     {
         if (dock == nullptr || dock == m_dockLog || dock == m_dockMonitor || dock == m_dockCurrentOp)
@@ -51,12 +170,15 @@ QVector<ks::ui::FeatureCatalogPopup::PageRecord> MainWindow::collectFeatureCatal
         }
         QWidget* const existing = navigationContentForDock(dock);
         const QString dockTitle = dock->windowTitle();
+        // dockCurrent：Dock 是所在区域的当前页签且未关闭，才可能包含“当前页”。
+        const bool dockCurrent = dock->isCurrentTab() && !dock->isClosed();
 
         // Dock 根：目录里 pageId 为空的条目（如“服务”）靠它校验。
-        ks::ui::FeatureCatalogPopup::PageRecord root;
+        ks::ui::FeatureCatalogPageRecord root;
         root.dockKey = key;
         root.dockTitle = dockTitle;
         root.pathText = dockTitle;
+        root.current = dockCurrent;
         records.append(root);
 
         std::optional<ks::ui::PageNavigationCatalog> catalog;
@@ -88,7 +210,7 @@ QVector<ks::ui::FeatureCatalogPopup::PageRecord> MainWindow::collectFeatureCatal
             {
                 continue;
             }
-            ks::ui::FeatureCatalogPopup::PageRecord record;
+            ks::ui::FeatureCatalogPageRecord record;
             record.dockKey = key;
             record.dockTitle = dockTitle;
             record.pageId = page.page.id;
@@ -99,6 +221,8 @@ QVector<ks::ui::FeatureCatalogPopup::PageRecord> MainWindow::collectFeatureCatal
             }
             record.pathText = cleanPath.join(QStringLiteral(" › "));
             record.enabled = page.page.enabled;
+            // 当前页：所属 Dock 是当前页签，且目录登记该页为 Dock 内的当前页。
+            record.current = dockCurrent && page.page.current;
             records.append(record);
         }
     }

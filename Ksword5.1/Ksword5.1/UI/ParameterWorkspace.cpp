@@ -31,6 +31,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSplitter>
+#include <QStyle>
 #include <QStyleOptionButton>
 #include <QTimer>
 #include <QToolButton>
@@ -444,8 +445,38 @@ namespace
             painter.setPen(label);
             painter.setFont(font());
             const QRect textArea = rect().adjusted(rtl ? 10 : 27, 0, rtl ? -27 : -10, 0);
-            painter.drawText(textArea, Qt::AlignVCenter | (rtl ? Qt::AlignRight : Qt::AlignLeft),
-                fontMetrics().elidedText(text(), Qt::ElideRight, textArea.width()));
+            const Qt::Alignment alignment = Qt::AlignVCenter | (rtl ? Qt::AlignRight : Qt::AlignLeft);
+            // 收起时标题后接页面给的摘要；展开后正文本身可见，不再重复摘要。
+            const QString summary = isChecked() ? QString()
+                : ks::i18n::displayText(property("ksword_parameter_fold_summary").toString());
+            if (summary.isEmpty())
+            {
+                painter.drawText(textArea, alignment,
+                    fontMetrics().elidedText(text(), Qt::ElideRight, textArea.width()));
+                return;
+            }
+            // 标题最多占 60%，其余宽度给摘要；摘要比标题略淡但仍保持 4.5:1 对比度。
+            const int gap = 16;
+            const int titleWidth = qMin(fontMetrics().horizontalAdvance(text()), textArea.width() * 3 / 5);
+            const QRect titleLogical(textArea.left(), textArea.top(), titleWidth, textArea.height());
+            const QRect summaryLogical(textArea.left() + titleWidth + gap, textArea.top(),
+                qMax(0, textArea.width() - titleWidth - gap), textArea.height());
+            painter.drawText(QStyle::visualRect(layoutDirection(), textArea, titleLogical), alignment,
+                fontMetrics().elidedText(text(), Qt::ElideRight, titleWidth));
+            const QColor summaryColor = KswordTheme::EnsureTextContrast(
+                KswordTheme::BlendColors(label, fill, 48), fill, 4.5);
+            painter.setPen(summaryColor);
+            painter.drawText(QStyle::visualRect(layoutDirection(), textArea, summaryLogical), alignment,
+                fontMetrics().elidedText(summary, Qt::ElideRight, summaryLogical.width()));
+        }
+        void changeEvent(QEvent* event) override
+        {
+            QToolButton::changeEvent(event);
+            // 摘要在绘制时按当前语言取词；语言切换后重画一次即可换成新语言。
+            if (event->type() == QEvent::LanguageChange)
+            {
+                update();
+            }
         }
     };
 
@@ -577,9 +608,15 @@ namespace ks::ui
         m_actions->setContentsMargins(0, 12, 0, 0);
         m_actions->setSpacing(8);
         left->addWidget(footer);
-        m_results = new QVBoxLayout(m_resultPanel);
-        m_results->setContentsMargins(16, 16, 16, 16);
+        // 结果面板外层只拥有 16px 等边留白；页面内容进入结果正文，空态说明与正文二选一显示。
+        auto* resultFrame = new QVBoxLayout(m_resultPanel);
+        resultFrame->setContentsMargins(16, 16, 16, 16);
+        resultFrame->setSpacing(0);
+        m_resultBody = new QWidget(m_resultPanel);
+        m_results = new QVBoxLayout(m_resultBody);
+        m_results->setContentsMargins(0, 0, 0, 0);
         m_results->setSpacing(8);
+        resultFrame->addWidget(m_resultBody, 1);
         m_splitter->setStretchFactor(0, 0);
         m_splitter->setStretchFactor(1, 1);
         setMinimumSize(0, 0);
@@ -871,6 +908,8 @@ namespace ks::ui
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(6);
         auto* toggle = new ParameterFoldButton(wrapper);
+        // 摘要/展开控制入口按此属性在包装容器的直接子控件中找到本按钮。
+        toggle->setProperty("ksword_parameter_fold_toggle", true);
         toggle->setText(group->title());
         toggle->setToolTip(group->title());
         // 标题显示所有权转给折叠按钮；源组不再在语言切换后重新长出重复标题。

@@ -191,7 +191,7 @@ void StartupDock::initializeUi()
 
     m_rootLayout->addWidget(m_toolbarWidget, 0);
     m_rootLayout->addWidget(m_sideTabWidget, 1);
-    // 统一列表骨架：判定筛选标签（进工具行）、下一步动作栏与页底摘要行（在分类表格下方）。
+    // 统一列表骨架：判定筛选标签（进工具行）、选中说明条与页底摘要行（在分类表格下方；说明条只在选中被标出的条目时出现）。
     initializeVerdictUi();
     // 工具条和分类Tab共同组成整页，外角放在页根并沿用原四边4px。
     ks::ui::StyleWorkspaceContentFrame(this, 4);
@@ -860,7 +860,7 @@ void StartupDock::finishIncrementalTableRebuild()
     {
         m_statusLabel->setText(refreshSummaryText());
     }
-    // 投影完成后同步判定计数、页底摘要与动作栏（筛选、换分类、新数据都会走到这里）。
+    // 投影完成后同步判定计数、页底摘要与选中说明条（筛选、换分类、新数据都会走到这里）。
     refreshVerdictSummary();
     refreshActionFooter();
 }

@@ -4,10 +4,9 @@
 #include "HomeHealthChecks.h"
 #include "HomeHealthText.h"
 
-#include "../Framework.h"
 #include "../Internationalization/LanguageManager.h"
-#include "../MonitorDock/MonitorDock.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/AsyncUiDispatcher.h"
 #include "../UI/CollectionSummaryLine.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/PrimaryPageStyle.h"
@@ -21,16 +20,20 @@
 #include <QIcon>
 #include <QLabel>
 #include <QPushButton>
+#include <QStringList>
 #include <QTimer>
 #include <QVBoxLayout>
 
-#include <exception>
+#include <memory>
 #include <utility>
 
 namespace ks::home
 {
     namespace
     {
+        // kStreamDrainIntervalMs：逐类进度的界面合并刷新间隔，最多每 100ms 刷新一次行与结论。
+        constexpr int kStreamDrainIntervalMs = 100;
+
         // panelText 作用：按当前语言翻译一条源文案（不用 tr，避免与 QObject::tr 同名）。
         QString panelText(const QString& sourceText)
         {
@@ -82,13 +85,22 @@ namespace ks::home
         : QWidget(parent)
     {
         setObjectName(QStringLiteral("ksHomeHealthPanel"));
+
+        // 逐类结果与进度走独立的投递门禁；进度用 100ms 单次定时器合并刷新。
+        m_streamDispatcher = std::make_shared<ks::ui::AsyncUiDispatcher>(this);
+        m_progressTimer = new QTimer(this);
+        m_progressTimer->setSingleShot(true);
+        m_progressTimer->setInterval(kStreamDrainIntervalMs);
+        connect(m_progressTimer, &QTimer::timeout, this, [this]() { drainStreamProgress(); });
+
+        // 后台控制器：单在途 + 最新待办；状态变化时检查是否有被丢弃的运行需要收尾。
         m_operation = new ks::ui::AsyncOperation(this);
         m_operation->setStateChangedCallback([this]() {
-            // 控制器空闲但仍标记“检查中”：说明请求被取消、结果被丢弃，apply/failure 都不会再来。
+            // 控制器空闲但运行仍未结束：说明请求被取消、结果被丢弃，apply/failure 都不会再来。
             // 排到下一轮事件循环再确认，避免在控制器自身回调栈内修改界面。
             QTimer::singleShot(0, this, [this]() {
                 const bool busy = m_operation != nullptr && m_operation->isBusy();
-                if (busy || (!m_runningLight && !m_runningDeep))
+                if (busy || !m_runActive)
                 {
                     if (m_cancelButton != nullptr)
                     {
@@ -106,7 +118,11 @@ namespace ks::home
 
     HomeHealthPanel::~HomeHealthPanel()
     {
-        // 析构第一步关闭控制器，后台结果不再回投到已销毁的界面。
+        // 析构第一步关闭两道门禁：先关逐类投递，再关控制器，后台结果不再回投到已销毁的界面。
+        if (m_streamDispatcher)
+        {
+            m_streamDispatcher->close();
+        }
         if (m_operation != nullptr)
         {
             m_operation->close();
@@ -126,9 +142,12 @@ namespace ks::home
         m_titleLabel = new QLabel(this);
         ks::ui::StylePrimarySectionTitle(m_titleLabel);
         m_rerunButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QString(), this);
+        // 稳定对象名：新手引导按名称定位这两个按钮与第一行检查。
+        m_rerunButton->setObjectName(QStringLiteral("ksHomeHealthRerunButton"));
         KswordTheme::ApplyStandardIconButtonMetrics(m_rerunButton);
         ks::ui::ApplyFlatButtonTheme(m_rerunButton, ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
         m_deepButton = new QPushButton(QIcon(QStringLiteral(":/Icon/disk_analyze.svg")), QString(), this);
+        m_deepButton->setObjectName(QStringLiteral("ksHomeHealthDeepButton"));
         ks::ui::ApplyFlatButtonTheme(m_deepButton, ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
         m_cancelButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_stop.svg")), QString(), this);
         KswordTheme::ApplyStandardIconButtonMetrics(m_cancelButton);
@@ -185,6 +204,8 @@ namespace ks::home
         {
             createRow(index, lightPanel, lightLayout);
         }
+        m_rows[static_cast<std::size_t>(CategoryIndex(HealthCategory::ProcessSignature))]->setObjectName(
+            QStringLiteral("ksHomeCheckRowProcess"));
         m_rows[static_cast<std::size_t>(CategoryIndex(HealthCategory::KernelCrossView) - 1)]->setSeparatorVisible(false);
         rootLayout->addWidget(lightPanel);
 
@@ -281,163 +302,32 @@ namespace ks::home
         refreshPresentation();
     }
 
-    void HomeHealthPanel::runChecks(const bool runLight, const bool runDeep, const bool manual)
+    bool HomeHealthPanel::isCategoryRunning(const int index) const
     {
-        if (m_operation == nullptr || (!runLight && !runDeep))
+        if (index < 0 || index >= kHealthCategoryCount)
         {
-            return;
+            return false;
         }
-        if (m_operation->isBusy())
+        return m_categoryRunning[static_cast<std::size_t>(index)];
+    }
+
+    bool HomeHealthPanel::anyDeepRunning() const
+    {
+        // 深度类别连续排在末尾，逐个检查运行标记。
+        for (int index = CategoryIndex(HealthCategory::KernelCrossView); index < kHealthCategoryCount; ++index)
         {
-            // 已有检查在跑：不叠加新的采集，用户可以先取消再重试。
-            return;
-        }
-
-        HealthCheckRequest request;
-        request.runLight = runLight;
-        request.runDeep = runDeep;
-        // 风险条目的会话身份必须在界面线程取得，后台直接使用值。
-        request.sessionBootId = MonitorDock::arkRiskCollectionSessionBootId();
-        m_runningLight = runLight;
-        m_runningDeep = runDeep;
-
-        // 只有用户手动触发的检查才登记任务卡片；首次显示的自动检查保持安静。
-        if (manual && m_progressTaskId == 0)
-        {
-            m_progressTaskId = kPro.add(this, panelText(QStringLiteral("本机体检")).toStdString(),
-                panelText(QStringLiteral("正在检查")).toStdString());
-        }
-        refreshPresentation();
-
-        m_operation->submit<HealthCheckRequest, HealthCheckReport>(
-            request,
-            [](const HealthCheckRequest& value, const ks::ui::AsyncOperationToken& token) {
-                return RunHealthChecks(value, token);
-            },
-            [this](const HealthCheckReport& report, std::uint64_t) {
-                applyReport(report);
+            if (m_categoryRunning[static_cast<std::size_t>(index)])
+            {
                 return true;
-            },
-            [this](std::exception_ptr) {
-                // 后台异常：清除运行态，把正在检查的类别标为失败，保留其它类别原结果。
-                for (int index = 0; index < kHealthCategoryCount; ++index)
-                {
-                    const bool wasRunning = isLightCategoryIndex(index) ? m_runningLight : m_runningDeep;
-                    if (wasRunning) m_report.categories[static_cast<std::size_t>(index)].state = HealthState::Failed;
-                }
-                m_runningLight = false;
-                m_runningDeep = false;
-                m_hasReport = true;
-                finishProgressTask(false, false);
-                refreshPresentation();
-            });
-    }
-
-    void HomeHealthPanel::applyReport(const HealthCheckReport& report)
-    {
-        // 合并规则：按类别逐个替换。本次真正查到结果的类别（不是“未检查/已取消”）才覆盖旧结果与旧发现；
-        // 中途取消时没查到的类别保留上次结果，不会被清空。
-        std::array<bool, kHealthCategoryCount> replaced{};
-        for (int index = 0; index < kHealthCategoryCount; ++index)
-        {
-            const bool lightIndex = isLightCategoryIndex(index);
-            const bool ranSide = (lightIndex && report.ranLight) || (!lightIndex && report.ranDeep);
-            const HealthCategoryResult& incoming = report.categories[static_cast<std::size_t>(index)];
-            const bool hasResult = incoming.state != HealthState::NotChecked && incoming.state != HealthState::Canceled;
-            if (!ranSide)
-            {
-                continue;
-            }
-            if (hasResult)
-            {
-                m_report.categories[static_cast<std::size_t>(index)] = incoming;
-                replaced[static_cast<std::size_t>(index)] = true;
-            }
-            else if (m_report.categories[static_cast<std::size_t>(index)].state == HealthState::NotChecked)
-            {
-                // 以前也没有结果：如实显示“已取消/未检查”。
-                m_report.categories[static_cast<std::size_t>(index)] = incoming;
             }
         }
-        QVector<HealthFinding> merged;
-        for (const HealthFinding& finding : m_report.findings)
-        {
-            if (!replaced[static_cast<std::size_t>(CategoryIndex(finding.category))])
-            {
-                merged.push_back(finding);
-            }
-        }
-        for (const HealthFinding& finding : report.findings)
-        {
-            if (replaced[static_cast<std::size_t>(CategoryIndex(finding.category))])
-            {
-                merged.push_back(finding);
-            }
-        }
-        SortHealthFindings(merged);
-        m_report.findings = std::move(merged);
-        m_report.ranLight = m_report.ranLight || report.ranLight;
-        m_report.ranDeep = m_report.ranDeep || report.ranDeep;
-        m_report.elevated = report.elevated;
-        m_report.canceled = report.canceled;
-        m_report.finishedAt = report.finishedAt;
-        m_report.elapsedMs = report.elapsedMs;
-        // 每份报告都带有本次静默探测的驱动状态，内核检查行以最近一次为准。
-        m_driverKnownAvailable = report.driverAvailable;
-        m_driverProbed = true;
-
-        m_runningLight = false;
-        m_runningDeep = false;
-        m_hasReport = true;
-        finishProgressTask(!report.canceled, report.canceled);
-        refreshPresentation();
-    }
-
-    void HomeHealthPanel::handleDroppedRequest()
-    {
-        // 被取消的请求：正在检查的类别标为“已取消”，其余类别保留上次结果，任务卡片按取消结束。
-        for (int index = 0; index < kHealthCategoryCount; ++index)
-        {
-            const bool wasRunning = isLightCategoryIndex(index) ? m_runningLight : m_runningDeep;
-            HealthCategoryResult& result = m_report.categories[static_cast<std::size_t>(index)];
-            if (wasRunning && result.state != HealthState::Done && result.state != HealthState::Partial)
-            {
-                result.state = HealthState::Canceled;
-            }
-        }
-        m_runningLight = false;
-        m_runningDeep = false;
-        finishProgressTask(false, true);
-        refreshPresentation();
-    }
-
-    void HomeHealthPanel::finishProgressTask(const bool success, const bool canceled)
-    {
-        // 手动体检的任务卡片在这里显式结束：成功、失败或取消。
-        if (m_progressTaskId == 0)
-        {
-            return;
-        }
-        kProgressState state = kProgressState::Failure;
-        QString stepText = panelText(QStringLiteral("检查失败"));
-        if (canceled)
-        {
-            state = kProgressState::Canceled;
-            stepText = panelText(QStringLiteral("已取消"));
-        }
-        else if (success)
-        {
-            state = kProgressState::Success;
-            stepText = panelText(QStringLiteral("检查完成"));
-        }
-        kPro.finish(m_progressTaskId, state, stepText.toStdString());
-        m_progressTaskId = 0;
+        return false;
     }
 
     bool HomeHealthPanel::deepRowsShouldShow() const
     {
         // 驱动可用、正在跑深度检查，或任何一个深度类别已有结果（含失败/不支持）时展开五行。
-        if (m_driverKnownAvailable || m_runningDeep)
+        if (m_driverKnownAvailable || anyDeepRunning())
         {
             return true;
         }
@@ -471,17 +361,47 @@ namespace ks::home
         int checkedCategories = 0;
         int uncheckedDeepCategories = 0;
         int objectTotal = 0;
+        int runCategories = 0;          // runCategories：本次运行包含的类别数。
+        int finishedRunCategories = 0;  // finishedRunCategories：本次运行中已结束的类别数。
+        QStringList runningTitles;      // runningTitles：仍在检查的类别名，摘要行里列出。
         bool incomplete = false;
         for (int index = 0; index < kHealthCategoryCount; ++index)
         {
+            // 每行按自己的运行标记呈现：已结束的行显示结论，仍在检查的行显示进度。
             const HealthCategoryResult& result = m_report.categories[static_cast<std::size_t>(index)];
-            const bool running = isLightCategoryIndex(index) ? m_runningLight : m_runningDeep;
-            const CategoryPresentation presentation =
-                PresentHealthCategory(result, maxLevels[static_cast<std::size_t>(index)], running);
+            const bool categoryRunning = isCategoryRunning(index);
+            const HealthCategoryProgress* progress = m_categoryHasProgress[static_cast<std::size_t>(index)]
+                ? &m_categoryProgress[static_cast<std::size_t>(index)]
+                : nullptr;
+            const CategoryPresentation presentation = PresentHealthCategory(result,
+                maxLevels[static_cast<std::size_t>(index)], categoryRunning, progress);
             HomeCheckRow* row = m_rows[static_cast<std::size_t>(index)];
             if (row != nullptr)
             {
                 row->setContent(presentation.level, presentation.headline, presentation.detail);
+                if (presentation.showProgress)
+                {
+                    row->setProgress(presentation.progressDone, presentation.progressTotal,
+                        presentation.progressStageIndex, presentation.progressStageCount);
+                }
+                else
+                {
+                    row->clearProgress();
+                }
+            }
+
+            // 运行进度统计：本次运行包含的类别里有几类已经结束。
+            if (m_runActive && m_categoryInRun[static_cast<std::size_t>(index)])
+            {
+                ++runCategories;
+                if (categoryRunning)
+                {
+                    runningTitles << HealthCategoryTitle(static_cast<HealthCategory>(index));
+                }
+                else
+                {
+                    ++finishedRunCategories;
+                }
             }
             if (result.state == HealthState::Done || result.state == HealthState::Partial)
             {
@@ -503,12 +423,18 @@ namespace ks::home
         }
 
         // ---- 结论行：可疑与高危在前，提示单独写；不写“系统安全”类结论 ----
-        const bool running = m_runningLight || m_runningDeep;
+        // 检查中写“正在检查… · 已完成 n/m 类”，已结束的类别已在各自行里显示结论。
+        const bool running = m_runActive;
         QString conclusion;
         ks::ui::StatusRole conclusionRole = ks::ui::StatusRole::Idle;
         if (running)
         {
             conclusion = panelText(QStringLiteral("正在检查…"));
+            if (runCategories > 0)
+            {
+                conclusion += QStringLiteral(" · ")
+                    + panelText(QStringLiteral("已完成 %1/%2 类")).arg(finishedRunCategories).arg(runCategories);
+            }
             conclusionRole = ks::ui::StatusRole::Info;
         }
         else if (!m_hasReport || checkedCategories == 0)
@@ -554,10 +480,10 @@ namespace ks::home
         m_deepButton->setEnabled(!running);
         m_cancelButton->setEnabled(running);
 
-        // ---- 采集摘要行 ----
+        // ---- 采集摘要行：检查中列出仍在检查的类别 ----
         if (running)
         {
-            m_summaryLine->setCollecting();
+            m_summaryLine->setCollecting(runningTitles.join(HealthEnumerationSeparator()));
         }
         else if (!m_hasReport)
         {
@@ -590,10 +516,12 @@ namespace ks::home
         {
             return;
         }
-        // 启动项检查不完整且没有可疑项时，改去“隐藏”分类页并显示全部：
-        // “无法检查”的扫描状态行在那里，选中后说明条会写明是哪一类位置没查完、怎么重新扫描。
+        // 启动项没有可疑项、但有无法检查或提示时，改去“隐藏”分类页并显示全部：
+        // “无法检查”的扫描状态行、权限受限的计划任务，以及提示类的计划任务残留与注册表异常都在那里，
+        // 选中后说明条会写明原因与处理方法；“需关注”筛选下这些条目一条也看不到。
         const HealthCategoryResult& result = m_report.categories[static_cast<std::size_t>(index)];
-        if (category == HealthCategory::Startup && result.attention == 0 && result.unverifiable > 0)
+        if (category == HealthCategory::Startup && result.attention == 0
+            && (result.unverifiable > 0 || result.notice > 0))
         {
             emit navigationRequested(QStringLiteral("startup"), QStringLiteral("startup.tab.hidden"), QStringLiteral("all"));
             return;

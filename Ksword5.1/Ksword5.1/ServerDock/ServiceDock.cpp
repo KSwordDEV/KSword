@@ -3,10 +3,40 @@
 #include "../UI/AsyncOperation.h"
 #include "../UI/AsyncCleanupRegistry.h"
 #include "../UI/TableRowFilterSupport.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../Internationalization/LanguageManager.h"
 #include <QHideEvent>
+#include <QVariant>
 
 using namespace service_dock_detail;
+
+namespace
+{
+    // kRefreshCancelRequestedProperty：ServiceDock 上记录“用户点了停止刷新”的动态属性名。
+    // 说明：下划线命名不进入翻译审计；取消后的收尾据此显示“已停止”，不误报为异常。
+    constexpr const char* kRefreshCancelRequestedProperty = "service_refresh_cancel_requested";
+
+    // findRefreshProgressStrip 作用：查找服务页根部的刷新进度行（每页只有一条）。
+    // 调用方式：findRefreshProgressStrip(dock)；传入服务页，返回进度行，未创建时返回 nullptr。
+    ks::ui::InlineProgressStrip* findRefreshProgressStrip(QWidget* dock)
+    {
+        if (dock == nullptr)
+        {
+            return nullptr;
+        }
+        return dock->findChild<ks::ui::InlineProgressStrip*>(QString(), Qt::FindDirectChildrenOnly);
+    }
+
+    // finishRefreshProgressStrip 作用：结束服务刷新进度行；可以重复调用。
+    // 调用方式：结果应用、失败、取消或页面关闭时调用；传入服务页，无返回值。
+    void finishRefreshProgressStrip(QWidget* dock)
+    {
+        if (ks::ui::InlineProgressStrip* strip = findRefreshProgressStrip(dock))
+        {
+            strip->finish();
+        }
+    }
+}
 
 ServiceDock::ServiceDock(QWidget* parent)
     : QWidget(parent)
@@ -20,6 +50,28 @@ ServiceDock::ServiceDock(QWidget* parent)
     m_configOperation = std::make_unique<ks::ui::AsyncOperation>(this);
     m_configOperation->setStateChangedCallback([this]() { reconcileConfigReceipt(); });
     initializeUi();
+
+    // 刷新进度行：放在工具栏下方，默认隐藏不占位；跨多次刷新复用同一条。
+    // 冷启动逐项校验签名与读取故障操作要数十秒，期间显示阶段、用时和停止按钮。
+    auto* refreshProgressStrip = new ks::ui::InlineProgressStrip(this);
+    if (m_rootLayout != nullptr)
+    {
+        m_rootLayout->insertWidget(1, refreshProgressStrip, 0);
+    }
+    refreshProgressStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止刷新服务列表，保留上次列表")));
+    refreshProgressStrip->setCancelHandler([this]()
+        {
+            // 记下用户主动停止，收尾时显示“已停止”；后台在下一项检查前退出。
+            setProperty(kRefreshCancelRequestedProperty, true);
+            m_refreshQueued = false;
+            m_refreshOperation->cancel();
+        });
+    // worker 经令牌报告的阶段在 UI 线程合并投递，直接交给进度行翻译显示。
+    m_refreshOperation->setProgressCallback([refreshProgressStrip](const ks::ui::AsyncProgress& progress)
+        {
+            refreshProgressStrip->setProgress(progress);
+        });
+
     initializeConnections();
     syncToolbarStateWithSelection();
 
@@ -116,7 +168,18 @@ void ServiceDock::reconcileRefreshState()
     if (m_refreshInProgress && !m_refreshOperation->isInFlight())
     {
         m_refreshInProgress = false;
-        if (m_summaryLabel) m_summaryLabel->setText(ks::i18n::sourceText(QStringLiteral("状态：服务刷新未返回有效结果，保留上次列表，请重试。")));
+        // 本轮已经结束（取消、丢弃或异常）：收起进度行。
+        finishRefreshProgressStrip(this);
+        // userCanceled：本轮是否由用户点停止结束；是则显示已停止，不当作异常提示重试。
+        // 停止时已清空排队；停止后用户再点刷新产生的新排队仍照常执行。
+        const bool userCanceled = property(kRefreshCancelRequestedProperty).toBool();
+        setProperty(kRefreshCancelRequestedProperty, false);
+        if (m_summaryLabel)
+        {
+            m_summaryLabel->setText(userCanceled
+                ? ks::i18n::sourceText(QStringLiteral("服务刷新已停止"))
+                : ks::i18n::sourceText(QStringLiteral("状态：服务刷新未返回有效结果，保留上次列表，请重试。")));
+        }
         if (m_refreshQueued) QTimer::singleShot(0, this, [this]() {
             if (!m_refreshInProgress && m_refreshQueued) requestAsyncRefresh(false);
         });
@@ -148,8 +211,15 @@ void ServiceDock::requestAsyncRefresh(const bool forceRefresh)
     }
     m_refreshInProgress = true;
     m_refreshQueued = false;
+    // 新一轮开始：清除上一轮的停止标记，并在工具栏下方显示阶段、用时与停止按钮。
+    setProperty(kRefreshCancelRequestedProperty, false);
+    if (ks::ui::InlineProgressStrip* refreshProgressStrip = findRefreshProgressStrip(this))
+    {
+        refreshProgressStrip->start(QStringLiteral("读取 Win32 服务列表"), 0);
+    }
     m_progressPid = kPro.add(this, "服务管理", "枚举服务列表");
-    kPro.set(m_progressPid, "打开服务控制管理器", 0, 10.0f);
+    // 逐项校验阶段没有可用的总数，任务卡片显示忙碌滑块，不再停在固定百分比。
+    kPro.set(m_progressPid, "打开服务控制管理器", 0, kProgress::kIndeterminateProgress);
     if (m_summaryLabel) m_summaryLabel->setText(QStringLiteral("状态：后台正在枚举服务..."));
     request.progressPid = m_progressPid;
     request.readProgress = ks::i18n::sourceText(QStringLiteral("读取 Win32 服务列表"));
@@ -165,11 +235,14 @@ void ServiceDock::requestAsyncRefresh(const bool forceRefresh)
             result.rows = std::make_shared<std::vector<ServiceEntry>>();
             const auto shouldStop = [&]() { return token.isCanceled() || input.stopping->load(); };
             if (shouldStop()) { result.stopped = true; return result; }
-            kPro.set(input.progressPid, input.readProgress.toUtf8().constData(), 0, 45.0f);
+            // 枚举与逐项校验（签名、故障操作）是耗时主体，总数在枚举函数内部才知道，按未知总量显示。
+            kPro.set(input.progressPid, input.readProgress.toUtf8().constData(), 0, kProgress::kIndeterminateProgress);
+            token.reportProgress(0, 0, QStringLiteral("读取 Win32 服务列表"));
             enumerateServiceList(result.rows.get(), &result.errorText, shouldStop);
             if (shouldStop()) { result.stopped = true; return result; }
             result.success = result.errorText.trimmed().isEmpty();
             kPro.set(input.progressPid, input.sortProgress.toUtf8().constData(), 0, 88.0f);
+            token.reportProgress(0, 0, QStringLiteral("整理服务列表数据"));
             std::sort(result.rows->begin(), result.rows->end(), [](const ServiceEntry& left, const ServiceEntry& right) {
                 const int display = QString::compare(left.displayNameText, right.displayNameText, Qt::CaseInsensitive);
                 return display == 0 ? QString::compare(left.serviceNameText, right.serviceNameText, Qt::CaseInsensitive) < 0 : display < 0;
@@ -188,6 +261,9 @@ void ServiceDock::requestAsyncRefresh(const bool forceRefresh)
             const bool queued = m_refreshQueued;
             m_refreshInProgress = false;
             m_refreshQueued = queued;
+            // 后台异常：收起进度行并清除停止标记，保留上次列表。
+            finishRefreshProgressStrip(this);
+            setProperty(kRefreshCancelRequestedProperty, false);
             if (m_summaryLabel) m_summaryLabel->setText(ks::i18n::sourceText(QStringLiteral("状态：服务刷新未返回有效结果，保留上次列表，请重试。")));
             if (queued) QTimer::singleShot(0, this, [this]() { if (!m_refreshInProgress && m_refreshQueued) requestAsyncRefresh(false); });
         },
@@ -205,6 +281,9 @@ bool ServiceDock::applyRefreshResult(const ServiceRefreshResult& result, const s
     {
         m_refreshInProgress = false;
         m_refreshQueued = false;
+        // 后台在逐项检查之间收到停止请求：收起进度行。
+        finishRefreshProgressStrip(this);
+        setProperty(kRefreshCancelRequestedProperty, false);
         kPro.set(result.progressPid, ks::i18n::sourceText(QStringLiteral("服务刷新已停止")).toUtf8().constData(), 0, 100.0f);
         if (m_summaryLabel) m_summaryLabel->setText(ks::i18n::sourceText(QStringLiteral("服务刷新已停止")));
         return true;
@@ -233,6 +312,8 @@ bool ServiceDock::applyRefreshResult(const ServiceRefreshResult& result, const s
         m_detailServiceStates.insert(key, m_serviceList[static_cast<std::size_t>(index)].currentState);
     }
     rebuildServiceTable();
+    // 新列表已落表：在可能弹出的失败提示之前收起进度行。
+    finishRefreshProgressStrip(this);
 
     if (isVisible() && !m_pendingFocusServiceName.trimmed().isEmpty())
     {

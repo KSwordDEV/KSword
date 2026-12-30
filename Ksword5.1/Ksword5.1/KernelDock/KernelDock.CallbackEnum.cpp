@@ -15,6 +15,9 @@
 #include "../UI/VisibleTableWidget.h"
 
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "KernelScanProgress.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 #include "../FileDock/FilePropertyPeAnalyzer.h"
 #include "../OnlineScan/SandboxUploadActions.h"
 #include "../UI/StructuredFieldView.h"
@@ -196,6 +199,16 @@ namespace
     {
         return QStringLiteral("color:%1;font-weight:600;").arg(colorHex);
     }
+
+    // callbackEnumProgressKey 作用：返回回调遍历页进度行的登记名。
+    // 调用方式：创建进度行与刷新时按此名在 m_callbackEnumPage 名下取回；小写下划线，不进入翻译审计。
+    QString callbackEnumProgressKey()
+    {
+        return QStringLiteral("kernel_callback_enum_progress");
+    }
+
+    // kCallbackEnumStageCount：回调遍历刷新分两个阶段——读取回调列表、读取模块版本信息。
+    constexpr int kCallbackEnumStageCount = 2;
 
     QString callbackEnumSafeText(
         const QString& valueText,
@@ -2250,9 +2263,14 @@ void KernelDock::initializeCallbackEnumTab()
     resultLayout->setSpacing(0);
     m_callbackEnumLayout->addWidget(resultGroup, 1);
     auto* queryHeader = new QWidget(resultGroup);
-    m_callbackEnumToolLayout = new QHBoxLayout(queryHeader);
-    m_callbackEnumToolLayout->setContentsMargins(8, 4, 8, 4);
+    // queryHeaderLayout：查询头纵向两行——工具行在上，刷新进度行在下；进度行隐藏时不占位，外边距与原工具行一致。
+    auto* queryHeaderLayout = new QVBoxLayout(queryHeader);
+    queryHeaderLayout->setContentsMargins(8, 4, 8, 4);
+    queryHeaderLayout->setSpacing(4);
+    m_callbackEnumToolLayout = new QHBoxLayout();
+    m_callbackEnumToolLayout->setContentsMargins(0, 0, 0, 0);
     m_callbackEnumToolLayout->setSpacing(6);
+    queryHeaderLayout->addLayout(m_callbackEnumToolLayout);
 
     m_refreshCallbackEnumButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_callbackEnumPage);
     m_refreshCallbackEnumButton->setToolTip(kernelText("kernel.callback.enum.toolbar.refresh.tooltip", QStringLiteral("刷新回调遍历结果")));
@@ -2274,6 +2292,10 @@ void KernelDock::initializeCallbackEnumTab()
     m_callbackEnumToolLayout->addWidget(m_callbackEnumFilterEdit, 1);
     m_callbackEnumToolLayout->addWidget(m_callbackEnumStatusLabel, 0);
     ks::ui::NormalizeToolbarRow(m_callbackEnumToolLayout);
+
+    // 刷新进度行：留在查询头内部，与工具行同底色，结果页签仍与查询头连成一组。
+    // 分页查询在驱动客户端内部完成、无法中途停止，因此不提供取消；刷新时按登记名在本页名下取回。
+    ks::ui::InstallInlineProgressStrip(m_callbackEnumPage, callbackEnumProgressKey(), queryHeaderLayout);
     resultLayout->addWidget(queryHeader);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_callbackEnumPage);
@@ -2518,8 +2540,23 @@ void KernelDock::refreshCallbackEnumAsync()
         m_callbackEnumStatusLabel->setStyleSheet(callbackEnumStatusLabelStyle(KswordTheme::PrimaryBlueHex));
     }
 
+    // 页内进度：第 1 阶段分页读取回调列表（总量未知），第 2 阶段逐条读取模块版本信息（已完成/总数）。
+    // callbackProgressStrip：本页登记的进度行；页面尚未构建时为空，后续调用全部安全忽略。
+    ks::ui::InlineProgressStrip* const callbackProgressStrip =
+        ks::ui::FindInlineProgressStrip(m_callbackEnumPage, callbackEnumProgressKey());
+    // callbackProgressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t callbackProgressGeneration = ksword::kernel_progress::beginStripRun(
+        callbackProgressStrip,
+        QStringLiteral("正在读取回调列表"),
+        0);
+    // callbackProgressRelay：工作线程侧节流投递器，按值移入工作线程。
+    ksword::kernel_progress::ThrottledProgressRelay callbackProgressRelay(
+        callbackProgressStrip,
+        callbackProgressGeneration,
+        kCallbackEnumStageCount);
+
     QPointer<KernelDock> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, callbackProgressRelay, callbackProgressGeneration]() mutable {
         std::vector<KernelCallbackEnumEntry> resultRows;
         QString errorText;
         std::uint32_t responseFlags = 0;
@@ -2528,6 +2565,9 @@ void KernelDock::refreshCallbackEnumAsync()
         std::uint32_t snapshotRetryCount = 0;
         std::uint64_t snapshotHash = 0;
         bool snapshotConsistent = false;
+
+        // 第 1 阶段：驱动客户端内部分页读取并校验快照一致性，期间没有可报告的计数。
+        callbackProgressRelay.report(0, 0, QStringLiteral("正在读取回调列表"), 0);
         const ksword::ark::DriverClient driverClient;
         const ksword::ark::CallbackEnumResult enumResult = driverClient.enumerateCallbacks();
         const bool success = enumResult.io.ok;
@@ -2542,6 +2582,10 @@ void KernelDock::refreshCallbackEnumAsync()
             snapshotHash = enumResult.snapshotHash;
             snapshotConsistent = enumResult.snapshotConsistent;
             resultRows.reserve(enumResult.entries.size());
+
+            // 第 2 阶段：逐条整理并读取模块文件版本；versionTotal 即进度总量。
+            const qint64 versionTotal = static_cast<qint64>(enumResult.entries.size());
+            callbackProgressRelay.report(0, versionTotal, QStringLiteral("正在读取模块版本"), 1);
             for (const ksword::ark::CallbackEnumEntry& entry : enumResult.entries)
             {
                 KernelCallbackEnumEntry row = callbackEnumConvertEntry(entry);
@@ -2563,6 +2607,13 @@ void KernelDock::refreshCallbackEnumAsync()
                     row.fileDescriptionText = versionText.description;
                 }
                 resultRows.push_back(std::move(row));
+
+                // 每整理一条报告一次已完成数量；节流器负责合并高频更新。
+                callbackProgressRelay.report(
+                    static_cast<qint64>(resultRows.size()),
+                    versionTotal,
+                    QStringLiteral("正在读取模块版本"),
+                    1);
             }
         }
         else
@@ -2572,11 +2623,13 @@ void KernelDock::refreshCallbackEnumAsync()
                 .arg(callbackEnumIoMessageText(QString::fromStdString(enumResult.io.message)));
         }
 
+        // 回到 UI 线程：以应用对象为投递目标，工作线程不读取页面指针。
         QMetaObject::invokeMethod(
-            guardThis,
+            QCoreApplication::instance(),
             [guardThis,
              success,
              errorText,
+             callbackProgressGeneration,
              responseFlags,
              responseVersion,
              snapshotPageCount,
@@ -2584,6 +2637,13 @@ void KernelDock::refreshCallbackEnumAsync()
              snapshotHash,
              snapshotConsistent,
              resultRows = std::move(resultRows)]() mutable {
+            // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            if (guardThis != nullptr)
+            {
+                ksword::kernel_progress::finishStripRun(
+                    ks::ui::FindInlineProgressStrip(guardThis->m_callbackEnumPage, callbackEnumProgressKey()),
+                    callbackProgressGeneration);
+            }
             const auto deferredRows =
                 std::make_shared<std::vector<KernelCallbackEnumEntry>>(std::move(resultRows));
             auto commitResult = [

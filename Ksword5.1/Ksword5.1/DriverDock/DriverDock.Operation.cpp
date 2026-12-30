@@ -15,11 +15,17 @@
 #include "../UI/IntegrityRiskPresentation.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../KernelDock/KernelDeviceDriverObjectsTab.h"
+#include "../UI/InlineProgressStrip.h"
+#include "DriverDock.ProgressStrip.h"
 
 #include <QDesktopServices>
+#include <QElapsedTimer>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QVariant>
+
+#include <atomic>     // std::atomic_bool：模块 Dump 取消标记（UI 线程置位、工作线程读取）。
+#include <functional>
 
 // 说明：由原聚合式实现迁移为独立 .cpp，成员函数实现保持原样。
 using namespace ksword::driver_dock_internal;
@@ -287,7 +293,8 @@ namespace
         TemporaryFileCreate,
         TemporaryFileWrite,
         TemporaryFileFlush,
-        AtomicCommit
+        AtomicCommit,
+        Canceled          // Canceled：用户在分块读取之间取消，临时文件随析构删除，目标文件未创建。
     };
 
     struct DriverModuleDumpResult
@@ -351,6 +358,10 @@ namespace
             return driverText(
                 "driver.dump_module.error.atomic_commit",
                 QStringLiteral("最终无覆盖原子提交失败，目标文件未创建。"));
+        case DriverModuleDumpError::Canceled:
+            return driverText(
+                "driver.dump_module.error.canceled",
+                QStringLiteral("已取消导出，临时文件已删除，目标文件未创建。"));
         case DriverModuleDumpError::None:
         default:
             return driverText(
@@ -739,11 +750,20 @@ namespace
         return true;
     }
 
+    // driverModuleDumpToFile：
+    // - 作用：校验模块身份后分块读取整个模块映像，写入原子临时文件并无覆盖提交；
+    // - 调用方式：只在线程池工作线程调用；
+    // - 传入：ntPath/moduleBase 为模块身份；targetPath 为目标文件；useHvm 选择读取后端；
+    //         reportBytes（可空）在每写完一块后以“已写字节, 映像总字节”回调，调用方自行节流；
+    //         isCanceled（可空）在每块读取前检查，返回 true 时放弃导出（临时文件随析构删除）；
+    // - 传出：导出结果；取消时 error 为 Canceled。
     DriverModuleDumpResult driverModuleDumpToFile(
         const QString& ntPath,
         const std::uint64_t moduleBase,
         const QString& targetPath,
-        const bool useHvm)
+        const bool useHvm,
+        const std::function<void(std::uint64_t, std::uint64_t)>& reportBytes = {},
+        const std::function<bool()>& isCanceled = {})
     {
         DriverModuleDumpResult dumpResult;
         dumpResult.targetPath = QFileInfo(targetPath).absoluteFilePath();
@@ -867,9 +887,20 @@ namespace
             return dumpResult;
         }
 
+        // 头部已写入：先报告一次进度，让界面从“总量未知”切换为字节比例。
         std::uint64_t offset = headerBytesToRead;
+        if (reportBytes)
+        {
+            reportBytes(offset, moduleSize);
+        }
         while (offset < moduleSize)
         {
+            // 每块读取前检查取消；已提交的内容只在临时文件中，返回后由析构删除。
+            if (isCanceled && isCanceled())
+            {
+                dumpResult.error = DriverModuleDumpError::Canceled;
+                return dumpResult;
+            }
             const std::uint32_t chunkBytes = static_cast<std::uint32_t>(
                 std::min<std::uint64_t>(
                     KSWORD_ARK_MEMORY_READ_MAX_BYTES,
@@ -897,6 +928,11 @@ namespace
                 return dumpResult;
             }
             offset += chunkBytes;
+            // 本块已写入临时文件：报告累计字节数（节流由调用方负责）。
+            if (reportBytes)
+            {
+                reportBytes(offset, moduleSize);
+            }
         }
 
         std::uint32_t finalModuleSize = 0U;
@@ -1775,6 +1811,17 @@ void DriverDock::refreshDriverServiceRecords()
         << driverText("driver.log.refresh_services_start", QStringLiteral("[DriverDock] 开始刷新驱动服务列表。"))
         << eol;
 
+    // 服务页进度行：SCM 枚举的总数事先未知，显示忙碌状态与用时；
+    // 多次刷新复用同一行，最新一次请求的结果落地（成功或失败）时结束。
+    ks::ui::InlineProgressStrip* const serviceStrip = ensureDriverPageProgressStrip(
+        m_serviceRefreshStrip, m_servicePage, m_serviceLayout, m_overviewToolLayout);
+    if (serviceStrip != nullptr)
+    {
+        serviceStrip->start(driverText(
+            "driver.service.progress.refreshing",
+            QStringLiteral("正在枚举驱动服务")), 0);
+    }
+
     // 刷新票据：刷新按钮连点、挂载/卸载/删除后的连带刷新都可能并发下发采集，
     // 只有最后一次请求的结果允许落地，避免旧快照覆盖新快照。
     const quint64 requestTicket =
@@ -1834,6 +1881,12 @@ void DriverDock::refreshDriverServiceRecords()
                         }))
                     {
                         return;
+                    }
+
+                    // 最新一次请求的结果即将落表：结束服务页进度行（成功与失败都走到这里）。
+                    if (guardThis->m_serviceRefreshStrip != nullptr)
+                    {
+                        guardThis->m_serviceRefreshStrip->finish();
                     }
 
                     if (!collectSucceeded)
@@ -1936,6 +1989,11 @@ void DriverDock::refreshLoadedKernelModuleRecords()
         driverText("driver.tab.kernel_modules", QStringLiteral("内核模块")).toStdString(),
         driverText("driver.toolbar.refresh_modules.tooltip", QStringLiteral("刷新已加载内核模块")).toStdString())),
         [](int* pid) { kPro.finish(*pid, kProgressState::Canceled, {}); delete pid; });
+    // 模块枚举总数事先未知：卡片显示忙碌滑块，不再停在 0%；完成/失败仍由原 finish 收尾。
+    kPro.set(*progress,
+        driverText("driver.toolbar.refresh_modules.tooltip", QStringLiteral("刷新已加载内核模块")).toStdString(),
+        0,
+        kProgress::kIndeterminateProgress);
 
     QRunnable* collectModuleTask = QRunnable::create(
         [guardThis, requestTicket, refreshEvent, progress, progressCompleted, progressFailed]()
@@ -3459,12 +3517,69 @@ void DriverDock::dumpSelectedModuleMemory(
         .arg(normalizedTargetPath).arg(backendName));
 
     QPointer<DriverDock> guardThis(this);
-    auto* dumpTask = QRunnable::create(
-        [guardThis, moduleName, ntPath, moduleBase, normalizedTargetPath, useHvm, dumpTitle, backendName]()
+
+    // 导出进度行：放在内核模块页工具栏下方，按字节百分比显示，可在两个读取分块之间取消。
+    // cancelFlag 只在本次导出内共享：UI 线程置位，工作线程每块读取前检查。
+    const auto cancelFlag = std::make_shared<std::atomic_bool>(false);
+    ks::ui::InlineProgressStrip* const dumpStrip = ensureDriverPageProgressStrip(
+        m_moduleDumpStrip, m_kernelModulePage, m_kernelModuleLayout, m_kernelModuleToolLayout);
+    if (dumpStrip != nullptr)
+    {
+        dumpStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+        dumpStrip->setCancelToolTip(driverText(
+            "driver.dump_module.progress.cancel_tooltip",
+            QStringLiteral("停止导出，不会生成目标文件")));
+        dumpStrip->setCancelHandler([cancelFlag]()
         {
-            const DriverModuleDumpResult dumpResult =
-                driverModuleDumpToFile(ntPath, moduleBase, normalizedTargetPath, useHvm);
+            cancelFlag->store(true);
+        });
+        dumpStrip->start(driverText(
+            "driver.dump_module.progress.stage",
+            QStringLiteral("正在导出模块内存：%1")).arg(moduleName), 0);
+    }
+
+    auto* dumpTask = QRunnable::create(
+        [guardThis, moduleName, ntPath, moduleBase, normalizedTargetPath, useHvm, dumpTitle, backendName, cancelFlag]()
+        {
             QCoreApplication* application = QCoreApplication::instance();
+
+            // reportBytes：在工作线程里节流（约 100ms 一次，最后一块必发），排队投递到 UI 线程；
+            // UI 端只在导出仍在运行时更新进度行，不在工作线程触碰任何控件。
+            QElapsedTimer throttle;
+            throttle.start();
+            qint64 lastPostMs = -1000;
+            const auto reportBytes = [&throttle, &lastPostMs, application, guardThis](
+                const std::uint64_t doneBytes,
+                const std::uint64_t totalBytes)
+            {
+                const qint64 nowMs = throttle.elapsed();
+                if (application == nullptr || (doneBytes < totalBytes && nowMs - lastPostMs < 100))
+                {
+                    return;
+                }
+                lastPostMs = nowMs;
+                QMetaObject::invokeMethod(
+                    application,
+                    [guardThis, doneBytes, totalBytes]()
+                    {
+                        if (guardThis == nullptr || !guardThis->m_moduleDumpRunning ||
+                            guardThis->m_moduleDumpStrip == nullptr)
+                        {
+                            return;
+                        }
+                        guardThis->m_moduleDumpStrip->setProgress(
+                            static_cast<qint64>(doneBytes),
+                            static_cast<qint64>(totalBytes));
+                    },
+                    Qt::QueuedConnection);
+            };
+            const auto isCanceled = [cancelFlag]()
+            {
+                return cancelFlag->load();
+            };
+
+            const DriverModuleDumpResult dumpResult =
+                driverModuleDumpToFile(ntPath, moduleBase, normalizedTargetPath, useHvm, reportBytes, isCanceled);
             if (application == nullptr)
             {
                 return;
@@ -3478,6 +3593,29 @@ void DriverDock::dumpSelectedModuleMemory(
                         return;
                     }
                     guardThis->m_moduleDumpRunning = false;
+                    // 成功、失败、取消都先结束导出进度行。
+                    if (guardThis->m_moduleDumpStrip != nullptr)
+                    {
+                        guardThis->m_moduleDumpStrip->finish();
+                    }
+                    // 用户取消：只更新状态与日志，不弹失败框（临时文件已删除，目标文件未创建）。
+                    if (dumpResult.error == DriverModuleDumpError::Canceled)
+                    {
+                        const QString canceledText = driverModuleDumpErrorText(dumpResult.error);
+                        if (guardThis->m_overviewStatusLabel != nullptr)
+                        {
+                            guardThis->m_overviewStatusLabel->setText(driverText(
+                                "driver.dump_module.status.canceled",
+                                QStringLiteral("状态：已取消模块 %1 的 %2 Dump，未生成目标文件。"))
+                                .arg(moduleName, backendName));
+                        }
+                        // 多参数 arg 一次替换，模块名中的 % 不会被再次当作占位符。
+                        guardThis->appendOperateLogLine(driverText(
+                            "driver.dump_module.log.canceled",
+                            QStringLiteral("%2 Dump 模块内存已取消：%1；%3"))
+                            .arg(moduleName, backendName, canceledText));
+                        return;
+                    }
                     if (dumpResult.ok)
                     {
                         if (guardThis->m_overviewStatusLabel != nullptr)

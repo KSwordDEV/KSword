@@ -2,8 +2,11 @@
 #include "../Framework/DestructiveActionConfirmation.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/EnumValueCombo.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/ParameterForm.h"
 #include "../UI/MetricAreaWindow.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/ParameterWorkspace.h"
@@ -149,6 +152,100 @@ bool parseQosDraft(const QJsonObject &row, QosPolicy &policy)
     policy = std::move(candidate);
     return true;
 }
+
+// QosSection：一个参数分区及其字段表单。
+struct QosSection
+{
+    QGroupBox *group = nullptr;            // group：参数分区，由调用方加入参数栏或折叠。
+    ks::ui::ParameterForm *form = nullptr; // form：分区内的字段行表单。
+};
+
+// createQosSection：创建“标题 + 一行用途说明 + 字段表单”的参数分区。
+// 调用方式：const QosSection s = createQosSection(group, 说明源文);
+// 输入：group 已创建的分组（标题可由 bindText 或构造参数提供）；description 分区用途说明中文源文。
+// 输出：分组与表单指针；分组尚未加入任何布局。
+QosSection createQosSection(QGroupBox *group, const QString &description)
+{
+    QosSection section;
+    section.group = group;
+    // 1) 分组纵向布局 + 字段表单：表单四边留白为 0，留白由共享分区样式拥有。
+    auto *sectionLayout = new QVBoxLayout(group);
+    section.form = new ks::ui::ParameterForm(group);
+    sectionLayout->addWidget(section.form);
+    // 2) 共享分区样式与用途说明（说明插在布局最上方）。
+    ks::ui::StyleParameterSection(group);
+    ks::ui::SetParameterSectionDescription(group, description);
+    return section;
+}
+
+// fillDscpOptions：DSCP 标记的命名等级（RFC 4594 常用取值），其它 0~63 的数字可直接输入。
+// 输入：combo 目标下拉。-1 表示不修改程序自身的标记。
+void fillDscpOptions(ks::ui::EnumValueCombo *combo)
+{
+    // 1) 显示与范围：DSCP 习惯写十进制；原始数字只接受 0~63，-1 作为“不修改”选项保留。
+    combo->setValueDisplayRadix(10);
+    combo->setRawRange(0, 63);
+    combo->addOption(-1, QStringLiteral("不修改"), QStringLiteral("保留程序自己设置的标记"));
+    combo->addOption(0, QStringLiteral("CS0 尽力而为"), QStringLiteral("默认等级，不做优先处理"));
+    combo->addOption(8, QStringLiteral("CS1 低优先级"), QStringLiteral("后台下载等可以让路的流量"));
+    // 2) AF 保证转发：类别数字越大越优先，末位越大拥塞时越先丢弃。
+    combo->addOption(10, QStringLiteral("AF11"), QStringLiteral("保证转发第 1 类，低丢弃"));
+    combo->addOption(12, QStringLiteral("AF12"), QStringLiteral("保证转发第 1 类，中丢弃"));
+    combo->addOption(14, QStringLiteral("AF13"), QStringLiteral("保证转发第 1 类，高丢弃"));
+    combo->addOption(16, QStringLiteral("CS2"), QStringLiteral("运维管理类流量"));
+    combo->addOption(18, QStringLiteral("AF21"), QStringLiteral("保证转发第 2 类，低丢弃"));
+    combo->addOption(20, QStringLiteral("AF22"), QStringLiteral("保证转发第 2 类，中丢弃"));
+    combo->addOption(22, QStringLiteral("AF23"), QStringLiteral("保证转发第 2 类，高丢弃"));
+    combo->addOption(24, QStringLiteral("CS3"), QStringLiteral("信令或广播视频"));
+    combo->addOption(26, QStringLiteral("AF31"), QStringLiteral("保证转发第 3 类，低丢弃"));
+    combo->addOption(28, QStringLiteral("AF32"), QStringLiteral("保证转发第 3 类，中丢弃"));
+    combo->addOption(30, QStringLiteral("AF33"), QStringLiteral("保证转发第 3 类，高丢弃"));
+    combo->addOption(32, QStringLiteral("CS4"), QStringLiteral("实时交互类流量"));
+    combo->addOption(34, QStringLiteral("AF41"), QStringLiteral("保证转发第 4 类，低丢弃"));
+    combo->addOption(36, QStringLiteral("AF42"), QStringLiteral("保证转发第 4 类，中丢弃"));
+    combo->addOption(38, QStringLiteral("AF43"), QStringLiteral("保证转发第 4 类，高丢弃"));
+    // 3) 高优先级：EF 用于语音，CS6/CS7 留给网络设备自身。
+    combo->addOption(40, QStringLiteral("CS5"), QStringLiteral("语音信令等重要流量"));
+    combo->addOption(46, QStringLiteral("EF 加速转发"), QStringLiteral("语音等对时延敏感的流量"));
+    combo->addOption(48, QStringLiteral("CS6 网络控制"), QStringLiteral("路由协议使用，普通程序勿用"));
+    combo->addOption(56, QStringLiteral("CS7 网络保留"), QStringLiteral("网络保留等级，普通程序勿用"));
+}
+
+// fillPriority8021Options：802.1p 优先级（IEEE 802.1Q 流量类型），0~7 全部有名称。
+// 输入：combo 目标下拉。注意 1（后台）低于 0（尽力而为）。
+void fillPriority8021Options(ks::ui::EnumValueCombo *combo)
+{
+    combo->setValueDisplayRadix(10);
+    combo->setRawRange(0, 7);
+    combo->addOption(-1, QStringLiteral("不修改"), QStringLiteral("保留原有的优先级"));
+    combo->addOption(1, QStringLiteral("后台"), QStringLiteral("最低等级，可以让路（BK）"));
+    combo->addOption(0, QStringLiteral("尽力而为"), QStringLiteral("默认等级（BE）"));
+    combo->addOption(2, QStringLiteral("优先尽力"), QStringLiteral("略高于默认等级（EE）"));
+    combo->addOption(3, QStringLiteral("关键应用"), QStringLiteral("业务关键数据（CA）"));
+    combo->addOption(4, QStringLiteral("视频"), QStringLiteral("时延低于 100 毫秒（VI）"));
+    combo->addOption(5, QStringLiteral("语音"), QStringLiteral("时延低于 10 毫秒（VO）"));
+    combo->addOption(6, QStringLiteral("网际控制"), QStringLiteral("路由等网络控制流量（IC）"));
+    combo->addOption(7, QStringLiteral("网络控制"), QStringLiteral("最高等级，普通程序勿用（NC）"));
+}
+
+// fillPrecedenceOptions：策略优先顺序的常用取值，0~255 的其它数字可直接输入。
+// 输入：combo 目标下拉。新建策略默认 127，与系统 New-NetQosPolicy 的默认值一致。
+void fillPrecedenceOptions(ks::ui::EnumValueCombo *combo)
+{
+    combo->setValueDisplayRadix(10);
+    combo->setRawRange(0, 255);
+    combo->addOption(0, QStringLiteral("最小值"));
+    combo->addOption(127, QStringLiteral("默认值"));
+    combo->addOption(255, QStringLiteral("最大值"));
+}
+
+// createPortRange：把起止两个端口输入排成一行“起始 – 结束”。
+// 输入：start/end 端口输入；parent 容器父控件。输出：可直接交给 ParameterForm::addField 的组合字段。
+QWidget *createPortRange(QSpinBox *start, QSpinBox *end, QWidget *parent)
+{
+    auto *dash = new QLabel(QStringLiteral("–"), parent);
+    return ks::ui::ParameterForm::combineFields({start, dash, end}, -1, parent);
+}
 } // namespace
 class NetworkQosPage::Model final : public QAbstractTableModel
 {
@@ -224,102 +321,110 @@ class NetworkQosPage::Model final : public QAbstractTableModel
 };
 NetworkQosPage::NetworkQosPage(QWidget *parent) : QWidget(parent)
 {
+    // 0) 后台控制器与页根：页根四边留白由共享工作区外框拥有。
     m_operation = new ks::ui::AsyncOperation(this);
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
     ks::ui::StyleWorkspacePage(this, 0);
     ks::ui::StyleWorkspaceContentFrame(this, 6);
     auto *work = new ks::ui::ParameterWorkspace(this, 440);
+    m_workspace = work;
+    // 宽屏参数分两列（策略对象/限速与标记 + 匹配条件），参数栏占 55%，结果表保留其余宽度。
+    work->useWideParameterLayout(55);
     root->addWidget(work);
-    auto *section = new QGroupBox(this);
-    bind(section, "network.qos.target", "QoS 策略与动作");
-    auto *fields = new QFormLayout(section);
-    fields->setRowWrapPolicy(QFormLayout::WrapLongRows);
-    const auto label = [&](const char *key, const char *source) {
-        auto *l = new QLabel(section);
-        bind(l, key, source);
-        return l;
-    };
-    m_scope = new QComboBox(section);
+
+    // 1) 策略对象：应用范围、应用路径（仅指定映像时显示）与启用开关。
+    const QosSection target = createQosSection(new QGroupBox(QStringLiteral("策略对象"), this),
+                                               QStringLiteral("选择这条策略作用于哪些程序"));
+    m_scope = new QComboBox(target.form);
     m_scope->addItems({L("指定应用映像（所有实例）"), L("全部应用")});
-    fields->addRow(label("network.qos.scope", "应用范围："), m_scope);
-    m_path = new QLineEdit(section);
-    auto* pathRow = new QHBoxLayout;
-    pathRow->addWidget(m_path, 1);
-    m_browse = new QPushButton(section); bind(m_browse, "network.qos.browse_program", "选择程序…");
-    pathRow->addWidget(m_browse); ks::ui::NormalizeToolbarRow(pathRow);
-    fields->addRow(label("network.qos.path", "应用完整路径："), pathRow);
+    target.form->addField(QStringLiteral("应用范围"), m_scope, QStringLiteral("指定映像时匹配该程序的全部实例"));
+    m_path = new QLineEdit(target.form);
+    m_browse = new QPushButton(target.form); bind(m_browse, "network.qos.browse_program", "选择程序…");
+    m_pathRow = target.form->addField(QStringLiteral("应用路径"),
+                                      ks::ui::ParameterForm::combineFields({m_path, m_browse}, 0, target.form),
+                                      QStringLiteral("填写 exe 完整路径，或点右侧按钮选择"));
     connect(m_browse, &QPushButton::clicked, this, [this] {
         const QPointer<NetworkQosPage> owner(this);
         const QString path = QFileDialog::getOpenFileName(this, L("选择 QoS 应用程序"), m_path->text(), L("程序文件 (*.exe);;所有文件 (*)"));
         if (owner && !path.isEmpty()) m_path->setText(QDir::toNativeSeparators(path));
     });
-    m_rate = new ByteRateSpinBox(section);
+    m_enabled = new QCheckBox(target.form);
+    m_enabled->setChecked(true);
+    bind(m_enabled, "network.qos.enabled", "启用策略");
+    target.form->addWideField(m_enabled, QStringLiteral("取消勾选会保存为停用策略，不生效"));
+    work->parameters()->addWidget(target.group);
+
+    // 2) 限速与标记：上行带宽上限、DSCP、802.1p 与策略优先顺序（三者为命名取值，仍接受原始数字）。
+    const QosSection action = createQosSection(new QGroupBox(QStringLiteral("限速与标记"), this),
+                                               QStringLiteral("限制上行带宽，或给流量加优先级标记"));
+    m_rate = new ByteRateSpinBox(action.form);
     m_rate->setRange(0, 1000000000);
     m_rate->setDecimals(10);
     m_rate->setSuffix(QStringLiteral(" KiB/s"));
-    fields->addRow(label("network.qos.rate", "上行上限（0 不限制）："), m_rate);
-    m_dscp = new QSpinBox(section);
-    m_dscp->setRange(-1, 63);
-    m_dscp->setSpecialValueText(L("不修改"));
-    m_dscp->setValue(-1);
-    fields->addRow(label("network.qos.dscp", "DSCP 标记："), m_dscp);
-    m_priority = new QSpinBox(section);
-    m_priority->setRange(-1, 7);
-    m_priority->setSpecialValueText(L("不修改"));
-    m_priority->setValue(-1);
-    fields->addRow(label("network.qos.priority", "802.1 优先级："), m_priority);
-    m_precedence = new QSpinBox(section);
-    m_precedence->setRange(0, 255);
-    m_precedence->setValue(127);
-    fields->addRow(label("network.qos.precedence", "策略优先顺序："), m_precedence);
-    m_enabled = new QCheckBox(section);
-    m_enabled->setChecked(true);
-    bind(m_enabled, "network.qos.enabled", "启用策略");
-    fields->addRow(m_enabled);
-    ks::ui::StyleParameterSection(section);
-    work->parameters()->addWidget(section);
-    auto *conditions = new QGroupBox(this);
-    bind(conditions, "network.qos.conditions", "匹配条件");
-    auto *formLayout = new QFormLayout(conditions);
-    formLayout->setRowWrapPolicy(QFormLayout::WrapLongRows);
-    const auto row = [&](const char *key, const char *text, QWidget *w) {
-        auto *l = new QLabel(conditions);
-        bind(l, key, text);
-        formLayout->addRow(l, w);
-    };
-    m_protocol = new QComboBox(conditions);
+    action.form->addField(QStringLiteral("上行带宽上限"), m_rate, QStringLiteral("填 0 表示不限速，只限制发送方向"));
+    m_dscp = new ks::ui::EnumValueCombo(action.form);
+    fillDscpOptions(m_dscp);
+    // DSCP / 802.1p 不写固定说明：说明行跟随当前选项，悬停提示解释字段本身的用途。
+    action.form->addField(QStringLiteral("DSCP 标记"), m_dscp)
+        ->setToolTip(QStringLiteral("写入 IP 报头的优先级，路由器据此排队"));
+    m_priority = new ks::ui::EnumValueCombo(action.form);
+    fillPriority8021Options(m_priority);
+    action.form->addField(QStringLiteral("802.1p 优先级"), m_priority)
+        ->setToolTip(QStringLiteral("写入 VLAN 标签的优先级，交换机据此排队"));
+    m_precedence = new ks::ui::EnumValueCombo(action.form);
+    fillPrecedenceOptions(m_precedence);
+    action.form->addField(QStringLiteral("策略优先顺序"), m_precedence,
+                          QStringLiteral("多条策略匹配同一流量时用于排序"));
+    work->parameters()->addWidget(action.group);
+
+    // 3) 匹配条件（折叠）：协议、源/目标地址与端口范围，留空表示不额外限制。
+    auto *conditionsGroup = new QGroupBox(this);
+    bind(conditionsGroup, "network.qos.conditions", "匹配条件");
+    const QosSection conditions = createQosSection(conditionsGroup,
+                                                   QStringLiteral("进一步缩小匹配的流量，留空表示不限"));
+    m_protocol = new QComboBox(conditions.form);
     m_protocol->addItems(
         {L("提供者默认协议"), QStringLiteral("TCP"), QStringLiteral("UDP"), QStringLiteral("TCP + UDP")});
-    row("network.qos.protocol", "协议：", m_protocol);
-    m_source = new QLineEdit(conditions);
-    row("network.qos.src_prefix", "源 IP / CIDR：", m_source);
-    m_destination = new QLineEdit(conditions);
-    row("network.qos.dst_prefix", "目标 IP / CIDR：", m_destination);
-    const auto port = [&](const char *key, const char *text) {
-        auto *p = new QSpinBox(conditions);
+    conditions.form->addField(QStringLiteral("协议"), m_protocol);
+    m_source = new QLineEdit(conditions.form);
+    conditions.form->addField(QStringLiteral("源地址"), m_source, QStringLiteral("IP 或 CIDR，例如 10.0.0.0/8"));
+    m_destination = new QLineEdit(conditions.form);
+    conditions.form->addField(QStringLiteral("目标地址"), m_destination, QStringLiteral("IP 或 CIDR，留空表示不限"));
+    // port：创建一个 0~65535 的端口输入，0 显示为“不限”。
+    const auto port = [&]() {
+        auto *p = new QSpinBox(conditions.form);
         p->setRange(0, 65535);
         p->setSpecialValueText(L("不限"));
-        row(key, text, p);
         return p;
     };
-    m_sourceStart = port("network.qos.src_port_start", "源端口起始：");
-    m_sourceEnd = port("network.qos.src_port_end", "源端口结束：");
-    m_destStart = port("network.qos.dst_port_start", "目标端口起始：");
-    m_destEnd = port("network.qos.dst_port_end", "目标端口结束：");
-    ks::ui::StyleParameterSection(conditions);
-    work->parameters()->addWidget(ks::ui::FoldParameterSection(conditions));
+    m_sourceStart = port();
+    m_sourceEnd = port();
+    m_destStart = port();
+    m_destEnd = port();
+    conditions.form->addField(QStringLiteral("源端口"),
+                              createPortRange(m_sourceStart, m_sourceEnd, conditions.form),
+                              QStringLiteral("起止都为 0 表示不限端口"));
+    conditions.form->addField(QStringLiteral("目标端口"),
+                              createPortRange(m_destStart, m_destEnd, conditions.form),
+                              QStringLiteral("起止都为 0 表示不限端口"));
+    QWidget *conditionsFold = ks::ui::FoldParameterSection(conditions.group);
+    work->parameters()->addWidget(conditionsFold);
+
+    // 4) 页面级说明与当前草稿身份：放在分区之后，宽屏时位于两列下方。
     auto *note = new QLabel(this);
     bind(note, "network.qos.note",
          "Windows QoS 按应用映像匹配所有实例，带宽整形作用于上行。空 IP 和端口表示不额外限制；DSCP "
          "与优先级是标记，不是实测网速。系统或组策略来源在此只读。");
     note->setWordWrap(true);
+    ks::ui::StyleParameterSecondaryText(note);
     work->parameters()->addWidget(note);
     m_identity = new QLabel(this);
     m_identity->setWordWrap(true);
     m_identity->setTextFormat(Qt::PlainText);
     work->parameters()->addWidget(m_identity);
     work->parameters()->addStretch();
+    ks::ui::ArrangeParameterColumns(work->parameters(), {target.group, action.group}, {conditionsFold}, 300);
     m_save = new QPushButton(this);
     bind(m_save, "network.qos.save", "保存策略");
     ks::ui::ApplyFlatButtonTheme(m_save, ks::ui::FlatButtonTone::Accent);
@@ -351,6 +456,9 @@ NetworkQosPage::NetworkQosPage(QWidget *parent) : QWidget(parent)
         ks::ui::NormalizeToolbarControl(b);
     }
     work->results()->addLayout(tools);
+    // 读取/应用策略要启动 PowerShell 查询，耗时数秒：工具行下方显示忙碌进度行，操作结束即隐藏。
+    m_progress = new ks::ui::InlineProgressStrip(this);
+    work->results()->addWidget(m_progress);
     m_table = new QTableView(this);
     m_model = new Model(m_table);
     m_table->setModel(m_model);
@@ -370,6 +478,8 @@ NetworkQosPage::NetworkQosPage(QWidget *parent) : QWidget(parent)
     m_status->setWordWrap(true);
     m_status->setTextFormat(Qt::PlainText);
     work->results()->addWidget(m_status);
+    // 首次读取完成前结果区显示空态说明，读取结束（成功或失败）后显示策略表与状态。
+    work->setResultsPlaceholder(QStringLiteral("正在读取 QoS 策略…"));
     work->finish();
     connect(m_refresh, &QPushButton::clicked, this, [this] { refresh(); });
     connect(m_save, &QPushButton::clicked, this, [this] { save(); });
@@ -394,7 +504,15 @@ NetworkQosPage::NetworkQosPage(QWidget *parent) : QWidget(parent)
         m_area->show();
         m_area->raise();
     });
-    m_operation->setStateChangedCallback([this] { updateButtons(); });
+    // 状态回调：刷新按钮；操作结束（成功、失败、取消或延期提交完成）时收起进度行并显示结果区。
+    m_operation->setStateChangedCallback([this] {
+        updateButtons();
+        if (!m_operation->isBusy())
+        {
+            m_progress->finish();
+            m_workspace->setResultsReady(true);
+        }
+    });
     reset();
     refresh();
 }
@@ -417,7 +535,10 @@ void NetworkQosPage::updateButtons()
          std::initializer_list<QWidget *>{m_scope, m_protocol, m_source, m_destination, m_rate, m_dscp, m_priority,
                                           m_precedence, m_sourceStart, m_sourceEnd, m_destStart, m_destEnd, m_enabled})
         w->setEnabled(idle && m_managed);
-    m_path->setEnabled(idle && m_managed && m_scope->currentIndex() == 0);
+    // 应用路径只对“指定应用映像”范围生效：其它范围直接隐藏整行（保存时 form() 也会清空路径）。
+    if (m_pathRow != nullptr)
+        m_pathRow->setVisible(m_scope->currentIndex() == 0);
+    m_path->setEnabled(idle && m_managed);
     m_browse->setEnabled(m_path->isEnabled());
 }
 void NetworkQosPage::reset()
@@ -458,8 +579,9 @@ QosPolicy NetworkQosPage::form() const
     p.outboundBytesPerSecond = m_rate->value() == m_originalRateDisplay
                                    ? m_originalRateBytes
                                    : static_cast<std::uint64_t>(std::llround(m_rate->value() * 1024.0));
-    p.dscp = m_dscp->value();
-    p.priority8021 = m_priority->value();
+    // 三个命名取值的范围由下拉限定（DSCP -1~63、802.1p -1~7、顺序 0~255），save() 已先确认合法。
+    p.dscp = static_cast<int>(m_dscp->value());
+    p.priority8021 = static_cast<int>(m_priority->value());
     p.precedence = static_cast<std::uint32_t>(m_precedence->value());
     p.protocol = static_cast<QosProtocol>(m_protocol->currentIndex());
     p.sourcePrefix = m_source->text().trimmed().toStdWString();
@@ -567,7 +689,10 @@ void NetworkQosPage::refresh()
     m_status->setText(L("正在读取 QoS 策略…"));
     const auto* selection = selectedPolicy();
     const QString selectedId = selection ? QString::fromStdWString(selection->policyId) : QString();
-    m_operation->submit<int, QosPolicyList>(
+    // 进度行：读取是一次外部查询，没有可报告的总量，显示忙碌滑块与用时；结束由状态回调收起。
+    // 查询不支持中途停止，因此不提供取消按钮。
+    m_progress->start(QStringLiteral("正在读取 QoS 策略…"));
+    const std::uint64_t accepted = m_operation->submit<int, QosPolicyList>(
         0, [](int, const ks::ui::AsyncOperationToken &) { return ListQosPolicies(); },
         [this, selectedId](const QosPolicyList &r, std::uint64_t generation) {
             if (!r.success)
@@ -588,6 +713,9 @@ void NetworkQosPage::refresh()
             return submission != ks::ui::UiCommitSubmission::Deferred;
         },
         [this](std::exception_ptr) { m_status->setText(L("QoS 策略读取失败")); });
+    // 控制器已关闭时不会接受请求，也就不会再有状态回调，进度行在此直接收起。
+    if (accepted == 0)
+        m_progress->finish();
 }
 void NetworkQosPage::mutate(std::function<NetworkPolicyResult()> operation, bool updateEditor)
 {
@@ -599,7 +727,10 @@ void NetworkQosPage::mutate(std::function<NetworkPolicyResult()> operation, bool
         NetworkPolicyResult action;
         QosPolicyList list;
     };
-    m_operation->submitTransaction<int, Result>(
+    // 进度行：应用后紧接着重新读取列表，两步都在一次事务里完成，显示忙碌滑块与用时。
+    // 已接受的写入事务不可取消，因此不提供取消按钮。
+    m_progress->start(QStringLiteral("正在应用 QoS 策略…"));
+    const std::uint64_t accepted = m_operation->submitTransaction<int, Result>(
         0,
         [operation = std::move(operation)](int) {
             Result r;
@@ -645,6 +776,9 @@ void NetworkQosPage::mutate(std::function<NetworkPolicyResult()> operation, bool
             return true;
         },
         [this](std::exception_ptr) { m_status->setText(L("QoS 操作失败")); });
+    // 忙碌或已关闭时事务返回 0，不会有状态回调，进度行在此直接收起。
+    if (accepted == 0)
+        m_progress->finish();
 }
 void NetworkQosPage::publishPolicies(std::vector<QosPolicy> policies, const QString &selectedId)
 {
@@ -697,6 +831,12 @@ void NetworkQosPage::save()
 {
     if (!m_managed)
         return;
+    // 命名取值字段可以手动输入数字；任一不合法时不保存（字段下方已显示具体原因），避免把非法输入当成 0 提交。
+    if (!m_dscp->isValid() || !m_priority->isValid() || !m_precedence->isValid())
+    {
+        m_status->setText(L("参数有误，请按字段下方的提示修正。"));
+        return;
+    }
     const auto p = form();
     mutate([p] { return SaveQosPolicy(p); }, true);
 }
@@ -812,8 +952,7 @@ void NetworkQosPage::changeEvent(QEvent *e)
         m_scope->setItemText(0, L("指定应用映像（所有实例）"));
         m_scope->setItemText(1, L("全部应用"));
         m_protocol->setItemText(0, L("提供者默认协议"));
-        m_dscp->setSpecialValueText(L("不修改"));
-        m_priority->setSpecialValueText(L("不修改"));
+        // DSCP / 802.1p / 策略优先顺序的选项文字由命名取值下拉在语言切换时自行重绘。
         for (auto *p : {m_sourceStart, m_sourceEnd, m_destStart, m_destEnd})
             p->setSpecialValueText(L("不限"));
         refreshArea();

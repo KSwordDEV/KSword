@@ -18,6 +18,7 @@
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PageControlStyle.h"
+#include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/SegmentedControl.h"
@@ -42,8 +43,6 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCompleter>
-#include <QFormLayout>
-#include <QFrame>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -104,18 +103,42 @@ namespace
         ks::ui::NormalizeToolbarControl(buttonPointer);
     }
 
-    // createPanelFrame：
-    // - 作用：创建无描边配置容器，由参数工作区统一提供底面；
-    // - 调用：顶部进程选择、左侧 Agent、右侧 Fake Success 三块配置区域复用；
-    // - 返回：不绘制额外外框的 QFrame，父对象由调用方传入。
-    QFrame* createPanelFrame(QWidget* parentWidget)
+    // ParameterSection：一个参数分区的三件套，由 createParameterSection 一次创建。
+    struct ParameterSection
     {
-        QFrame* const framePointer = new QFrame(parentWidget);
-        framePointer->setFrameShape(QFrame::NoFrame);
-        framePointer->setFrameShadow(QFrame::Plain);
-        return framePointer;
-    }
+        QGroupBox* group = nullptr;            // group：参数分区（QGroupBox），由调用方加入参数栏或交给折叠分区。
+        QVBoxLayout* layout = nullptr;         // layout：分区纵向布局；表单之后还可追加按钮、表格、状态等内容。
+        ks::ui::ParameterForm* form = nullptr; // form：分区内的字段表单，每个字段带一行释义。
+    };
 
+    // createParameterSection：
+    // - 作用：创建“标题 + 一行用途说明 + 字段表单”的参数分区，留白与分隔线交给共享分区样式；
+    // - 调用：目标进程、Agent、采集范围、Raw 设置、事件保留、Fake Success 六个分区各调用一次，
+    //         需要折叠的分区随后把 group 交给 FoldParameterSection；
+    // - 输入：owner 父控件；title 分区标题中文源文；description 分区说明中文源文，可为空；
+    // - 返回：ParameterSection，表单已加入分区布局，字段由调用方按阅读顺序 addField。
+    ParameterSection createParameterSection(
+        QWidget* const owner,
+        const QString& title,
+        const QString& description)
+    {
+        ParameterSection section;
+
+        // 1) 分区与纵向布局：布局自身不加边距，四边留白由共享分区样式唯一拥有。
+        section.group = new QGroupBox(title, owner);
+        section.layout = new QVBoxLayout(section.group);
+        section.layout->setContentsMargins(0, 0, 0, 0);
+        section.layout->setSpacing(8);
+        ks::ui::StyleParameterSection(section.group);
+
+        // 2) 分区说明插在标题下方，写明这个分区让用户决定什么。
+        ks::ui::SetParameterSectionDescription(section.group, description);
+
+        // 3) 字段表单：标签列宽在整页对齐，窄栏自动改为标签在上、字段在下。
+        section.form = new ks::ui::ParameterForm(section.group);
+        section.layout->addWidget(section.form);
+        return section;
+    }
 
 }
 
@@ -131,14 +154,13 @@ void WinAPIDock::initializeUi()
     m_parameterWorkspace = workspace;
     m_rootLayout->addWidget(workspace, 1);
 
-    // 顶部进程选择：用户先输入进程名/PID，再从带图标的下拉候选中选中目标。
-    m_processPanel = createPanelFrame(workspace);
-    QGridLayout* const processPanelLayout = new QGridLayout(m_processPanel);
-    processPanelLayout->setContentsMargins(8, 8, 8, 8);
-    processPanelLayout->setSpacing(8);
-
-    QLabel* const processTitleLabel = new QLabel(QStringLiteral("目标进程"), m_processPanel);
-    ks::ui::StylePrimarySectionTitle(processTitleLabel);
+    // ---------- 分区 1：目标进程 ----------
+    // 用户先输入进程名/PID，再从带图标的下拉候选中选中目标；候选里没有时可直接填写 PID。
+    const ParameterSection targetSection = createParameterSection(
+        workspace,
+        QStringLiteral("目标进程"),
+        QStringLiteral("选择要注入 Agent 并记录 API 调用的进程"));
+    m_processPanel = targetSection.group;
 
     m_processCombo = new QComboBox(m_processPanel);
     m_processCombo->setEditable(true);
@@ -169,71 +191,65 @@ void WinAPIDock::initializeUi()
 
     m_processStatusLabel = new QLabel(QStringLiteral("● 输入进程名或刷新候选列表"), m_processPanel);
     ks::ui::ApplyStatusRole(m_processStatusLabel, ks::ui::StatusRole::Idle);
-
-    processPanelLayout->addWidget(processTitleLabel, 0, 0, 1, 2);
-    processPanelLayout->addWidget(m_processCombo, 1, 0);
-    processPanelLayout->addWidget(m_processRefreshButton, 1, 1);
     m_processStatusLabel->setWordWrap(true);
-    processPanelLayout->addWidget(m_processStatusLabel, 2, 0, 1, 2);
-    processPanelLayout->setColumnStretch(0, 1);
-    ks::ui::NormalizeToolbarControl(m_processCombo);
-    ks::ui::NormalizeToolbarControl(m_processRefreshButton);
-    workspace->parameters()->addWidget(m_processPanel);
 
-    auto* sessionGroup = new QGroupBox(QStringLiteral("WinAPI Agent 会话"), workspace);
+    // 指定 PID 与进程下拉同属“选目标”：非空时优先于下拉选择，只接受十进制非零 PID。
+    m_manualPidEdit = new QLineEdit(m_processPanel);
+    m_manualPidEdit->setPlaceholderText(QStringLiteral("留空则使用上方选择"));
+    m_manualPidEdit->setStyleSheet(blueInputStyle());
+
+    // 字段按阅读顺序登记：进程下拉（含刷新）→ 指定 PID → 候选列表状态；
+    // combineFields 统一下拉与刷新按钮的行高，替代原先逐个调用的工具行度量。
+    targetSection.form->addField(
+        QStringLiteral("进程"),
+        ks::ui::ParameterForm::combineFields({ m_processCombo, m_processRefreshButton }, 0, targetSection.form),
+        QStringLiteral("输入名称、PID 或路径片段后从候选中选中；按钮重新列出进程"));
+    targetSection.form->addField(
+        QStringLiteral("目标 PID（高级）"),
+        m_manualPidEdit,
+        QStringLiteral("十进制 PID，填写后优先于上方选择；用于候选里找不到的进程"));
+    targetSection.form->addWideField(m_processStatusLabel);
+    workspace->parameters()->addWidget(targetSection.group);
+
+    // ---------- 分区 2：WinAPI Agent 会话 ----------
+    // Agent 是注入目标进程的监控 DLL；监控运行期间这些字段由 updateActionState 统一禁用。
+    const ParameterSection agentSection = createParameterSection(
+        workspace,
+        QStringLiteral("WinAPI Agent 会话"),
+        QStringLiteral("注入目标进程的监控 DLL；监控运行中不能修改"));
+    QGroupBox* const sessionGroup = agentSection.group;
     m_sessionPanel = sessionGroup;
-    auto* sessionPanelLayout = new QVBoxLayout(sessionGroup);
-    sessionPanelLayout->setContentsMargins(0, 0, 0, 0);
-    sessionPanelLayout->setSpacing(8);
 
-    QVBoxLayout* const sessionConfigurationColumnsLayout = new QVBoxLayout();
-    sessionConfigurationColumnsLayout->setContentsMargins(0, 0, 0, 0);
-    sessionConfigurationColumnsLayout->setSpacing(8);
-
-    QWidget* const sessionConfigurationLeftColumn = new QWidget(m_sessionPanel);
-    QVBoxLayout* const sessionConfigurationLeftLayout = new QVBoxLayout(sessionConfigurationLeftColumn);
-    sessionConfigurationLeftLayout->setContentsMargins(0, 0, 0, 0);
-    sessionConfigurationLeftLayout->setSpacing(8);
-
-    QFormLayout* const sessionFormLayout = new QFormLayout();
-    sessionFormLayout->setContentsMargins(0, 0, 0, 0);
-    sessionFormLayout->setHorizontalSpacing(8);
-    sessionFormLayout->setVerticalSpacing(8);
-    sessionFormLayout->setRowWrapPolicy(QFormLayout::WrapLongRows);
-
-    QWidget* const dllPathRowWidget = new QWidget(sessionConfigurationLeftColumn);
-    QHBoxLayout* const dllPathLayout = new QHBoxLayout(dllPathRowWidget);
-    dllPathLayout->setContentsMargins(0, 0, 0, 0);
-    dllPathLayout->setSpacing(6);
-    m_agentDllPathEdit = new QLineEdit(dllPathRowWidget);
+    m_agentDllPathEdit = new QLineEdit(m_sessionPanel);
     m_agentDllPathEdit->setText(defaultDllPathHint());
     m_agentDllPathEdit->setToolTip(QStringLiteral("Agent DLL 路径；安装监控时根据目标进程位数自动选择同目录下的 APIMonitor_x86.dll 或 APIMonitor_x64.dll。"));
     m_agentDllPathEdit->setStyleSheet(blueInputStyle());
 
-    m_browseAgentDllButton = new QPushButton(dllPathRowWidget);
+    m_browseAgentDllButton = new QPushButton(m_sessionPanel);
     configureIconButton(
         m_browseAgentDllButton,
         QStringLiteral(":/Icon/process_open_folder.svg"),
         QStringLiteral("浏览 Agent DLL 路径"));
 
-    dllPathLayout->addWidget(m_agentDllPathEdit, 1);
-    dllPathLayout->addWidget(m_browseAgentDllButton, 0);
-    sessionFormLayout->addRow(QStringLiteral("Agent DLL"), dllPathRowWidget);
+    m_autoInjectChildCheck = new QCheckBox(QStringLiteral("自动注入子进程"), m_sessionPanel);
 
-    m_manualPidEdit = new QLineEdit(sessionConfigurationLeftColumn);
-    m_manualPidEdit->setPlaceholderText(QStringLiteral("可留空；填写后覆盖顶部进程选择"));
-    m_manualPidEdit->setToolTip(QStringLiteral("高级兜底：当下拉候选没有目标时，可直接输入 PID。填写后优先使用这里的 PID。"));
-    m_manualPidEdit->setStyleSheet(blueInputStyle());
-    sessionFormLayout->addRow(QStringLiteral("目标 PID（高级）"), m_manualPidEdit);
-    sessionConfigurationLeftLayout->addLayout(sessionFormLayout);
+    // Agent 路径与浏览按钮排成一个字段；自动注入子进程属于注入方式，放在同一分区。
+    agentSection.form->addField(
+        QStringLiteral("Agent DLL"),
+        ks::ui::ParameterForm::combineFields({ m_agentDllPathEdit, m_browseAgentDllButton }, 0, agentSection.form),
+        QStringLiteral("标准文件名按目标位数自动换用 x86/x64 版；自定义 DLL 须位数一致"));
+    agentSection.form->addWideField(
+        m_autoInjectChildCheck,
+        QStringLiteral("子进程创建成功后自动注入对应位数的 Agent 并继续监控"));
+    workspace->parameters()->addWidget(sessionGroup);
 
-    QFrame* const categoryFrame = createPanelFrame(sessionConfigurationLeftColumn);
-    QVBoxLayout* const categoryLayout = new QVBoxLayout(categoryFrame);
-    categoryLayout->setContentsMargins(8, 8, 8, 8);
-    categoryLayout->setSpacing(6);
-
-    QLabel* const categoryTitleLabel = new QLabel(QStringLiteral("Hook 分类"), categoryFrame);
-    categoryLayout->addWidget(categoryTitleLabel, 0);
+    // ---------- 分区 3：采集范围 ----------
+    // 决定记录哪些 API 类别，以及是否附带调用栈、是否为其余导出装 Raw 补充 Hook。
+    const ParameterSection captureSection = createParameterSection(
+        workspace,
+        QStringLiteral("采集范围"),
+        QStringLiteral("选择要记录的 API 类别，以及是否附带调用栈和 Raw 补充 Hook"));
+    QGroupBox* const categoryFrame = captureSection.group;
 
     m_hookFileCheck = new QCheckBox(QStringLiteral("文件 API"), categoryFrame);
     m_hookRegistryCheck = new QCheckBox(QStringLiteral("注册表 API"), categoryFrame);
@@ -250,17 +266,18 @@ void WinAPIDock::initializeUi()
     m_hookGuiCheck->setToolTip(QStringLiteral("GDI、绘图与 DC 调用单独采集，默认关闭；窗口生命周期、消息和菜单属于窗口 API。"));
     m_hookLoaderCheck = new QCheckBox(QStringLiteral("加载器 API"), categoryFrame);
     m_hookClipboardCheck = new QCheckBox(QStringLiteral("剪贴板 API"), categoryFrame);
-    m_autoInjectChildCheck = new QCheckBox(QStringLiteral("自动注入子进程"), categoryFrame);
     auto* callStackOptionsRow = new QWidget(categoryFrame);
     m_captureCallStackCheck = new QCheckBox(QStringLiteral("采集强类型调用栈"), callStackOptionsRow);
-    m_rawFallbackCheck = new QCheckBox(QStringLiteral("Raw 兜底 Hook（强类型优先）"), categoryFrame);
+    m_rawFallbackCheck = new QCheckBox(QStringLiteral("Raw 补充 Hook（强类型优先）"), categoryFrame);
     m_rawDefaultDenyListCheck = new QCheckBox(QStringLiteral("启用默认高频/高风险黑名单"), categoryFrame);
-    auto* rawConfigurationFrame = new QGroupBox(QStringLiteral("Raw 兜底配置"), m_sessionPanel);
-    QVBoxLayout* const rawConfigurationLayout = new QVBoxLayout(rawConfigurationFrame);
-    rawConfigurationLayout->setContentsMargins(8, 8, 8, 8);
-    rawConfigurationLayout->setSpacing(6);
 
-
+    // ---------- 分区 4：Raw 补充 Hook 设置（折叠） ----------
+    // 低频参数默认折叠；未勾选 Raw 补充 Hook 时两个编辑框由 updateActionState 禁用。
+    const ParameterSection rawSection = createParameterSection(
+        workspace,
+        QStringLiteral("Raw 补充 Hook 设置"),
+        QStringLiteral("勾选上方“Raw 补充 Hook”后可编辑"));
+    QGroupBox* const rawConfigurationFrame = rawSection.group;
 
     auto* moduleListEditor = new CodeTextEdit(rawConfigurationFrame);
     auto* denyListEditor = new CodeTextEdit(rawConfigurationFrame);
@@ -308,8 +325,9 @@ void WinAPIDock::initializeUi()
     m_hookClipboardCheck->setToolTip(QStringLiteral("OpenClipboard / GetClipboardData / SetClipboardData / OleGetClipboard 等剪贴板相关 API。独立于「进程 API」分类，也是「剪贴板保护」杂项页复用的同一套 Hook。"));
     m_autoInjectChildCheck->setToolTip(QStringLiteral("启用后，Agent 会在受支持的 CreateProcess 系列调用成功时自动注入子进程，并继续监控后代；支持 x86 与 x64 进程，自动选择对应 Agent。"));
     m_captureCallStackCheck->setToolTip(QStringLiteral("可增加监控开销；仅采集强类型调用，最多 8 帧，可能含监控内部帧或因详情空间不足而缺失。"));
-    m_rawFallbackCheck->setToolTip(QStringLiteral("对强类型表未覆盖的已加载模块导出安装 Raw ABI 入口 Hook。强类型 Hook 优先，Raw 只记录模块/函数/地址等兜底信息。"));
-    m_rawDefaultDenyListCheck->setToolTip(QStringLiteral("Raw 黑名单只影响兜底 Hook；强类型 Hook 不受影响。建议长期保持开启，避免字符串、堆、锁、时间等高频基础 API 刷爆日志。关闭后，下方额外黑名单仍然生效。"));
+    // Raw 补充 Hook 与默认黑名单：含义写在字段下方的释义行，悬停提示补充排除规则与生效范围。
+    m_rawFallbackCheck->setToolTip(QStringLiteral("强类型表已收录的导出不装 Raw Hook；扫描哪些模块见下方设置"));
+    m_rawDefaultDenyListCheck->setToolTip(QStringLiteral("只作用于 Raw Hook；关闭后额外黑名单仍然生效"));
     m_rawModuleListEdit->setToolTip(QStringLiteral("分号分隔模块名。Agent 只扫描已加载模块，后续 LoadLibrary 后会重试补装。"));
     m_rawDenyListEdit->setToolTip(QStringLiteral("用户额外黑名单，分号分隔函数名，支持 prefix*。内置默认黑名单由上方复选框控制，不需要复制到这里。当前内置默认：%1").arg(defaultRawHookDenyListText()));
 
@@ -330,8 +348,6 @@ void WinAPIDock::initializeUi()
     categoryFlow->addWidget(m_hookGuiCheck);
     categoryFlow->addWidget(m_hookLoaderCheck);
     categoryFlow->addWidget(m_hookClipboardCheck);
-    categoryLayout->addWidget(categoryChoices, 0);
-    categoryLayout->addWidget(m_autoInjectChildCheck, 0);
     auto* callStackOptionsLayout = new ks::ui::FlowLayout(callStackOptionsRow, 0, 6, 6);
     callStackOptionsLayout->addWidget(m_captureCallStackCheck);
     auto* captureModeHelp = new QLabel(callStackOptionsRow);
@@ -347,20 +363,33 @@ void WinAPIDock::initializeUi()
                 .pixmap(KswordTheme::CompactIconSize()));
     });
     callStackOptionsLayout->addWidget(captureModeHelp);
-    categoryLayout->addWidget(callStackOptionsRow, 0);
-    categoryLayout->addWidget(m_rawFallbackCheck, 0);
-    categoryLayout->addWidget(m_rawDefaultDenyListCheck, 0);
-    sessionConfigurationLeftLayout->addWidget(categoryFrame, 0);
 
-    rawConfigurationLayout->addWidget(new QLabel(QStringLiteral("Raw 模块目录（; 分隔）"), rawConfigurationFrame), 0);
-    rawConfigurationLayout->addWidget(m_rawModuleListEdit, 0);
-    rawConfigurationLayout->addWidget(new QLabel(QStringLiteral("Raw 额外黑名单（exact / prefix*）"), rawConfigurationFrame), 0);
-    rawConfigurationLayout->addWidget(m_rawDenyListEdit, 0);
+    // 采集范围分区：类别勾选在前，附加采集与 Raw 选项随后，每项下方一行释义。
+    captureSection.form->addField(
+        QStringLiteral("Hook 分类"),
+        categoryChoices,
+        QStringLiteral("勾选要记录的 API 类别；GUI、加载器、剪贴板默认关闭"));
+    captureSection.form->addWideField(
+        callStackOptionsRow,
+        QStringLiteral("只对强类型调用采集，最多 8 帧，会增加监控开销"));
+    captureSection.form->addWideField(
+        m_rawFallbackCheck,
+        QStringLiteral("为扫描模块里的其余导出装入口 Hook，只记地址和原始参数，无返回值"));
+    captureSection.form->addWideField(
+        m_rawDefaultDenyListCheck,
+        QStringLiteral("Raw 跳过字符串、堆、锁、时间等高频 API；建议保持开启"));
+    workspace->parameters()->addWidget(captureSection.group);
 
-
-    sessionConfigurationColumnsLayout->addWidget(sessionConfigurationLeftColumn);
-    sessionConfigurationColumnsLayout->addWidget(ks::ui::FoldParameterSection(rawConfigurationFrame));
-    sessionPanelLayout->addLayout(sessionConfigurationColumnsLayout);
+    // Raw 设置分区：两个多行编辑框各占一行字段，分隔符与通配写法写在释义里。
+    rawSection.form->addField(
+        QStringLiteral("扫描模块"),
+        m_rawModuleListEdit,
+        QStringLiteral("分号分隔模块名；只扫描已加载模块，之后加载的会自动补装"));
+    rawSection.form->addField(
+        QStringLiteral("额外黑名单"),
+        m_rawDenyListEdit,
+        QStringLiteral("分号分隔函数名，支持“前缀*”写法；内置黑名单无需重复填写"));
+    workspace->parameters()->addWidget(ks::ui::FoldParameterSection(rawConfigurationFrame));
 
     QHBoxLayout* const sessionButtonLayout = workspace->actions();
     sessionButtonLayout->setSpacing(6);
@@ -422,13 +451,15 @@ void WinAPIDock::initializeUi()
     ks::ui::ApplyStatusRole(m_sessionStatusLabel, ks::ui::StatusRole::Idle);
     m_sessionStatusLabel->setWordWrap(true);
     workspace->results()->addWidget(m_sessionStatusLabel);
-    ks::ui::StyleParameterSection(sessionGroup);
-    workspace->parameters()->addWidget(sessionGroup);
 
-    auto* archiveGroup = new QGroupBox(QStringLiteral("事件保留与归档"), workspace);
-    auto* archiveLayout = new QVBoxLayout(archiveGroup);
-    auto* archiveForm = new QFormLayout();
-    archiveForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    // ---------- 分区 5：事件保留与归档 ----------
+    // 文本预算限制界面内存中的事件量；收到的原始包另写入磁盘归档，二者分开显示。
+    const ParameterSection archiveSection = createParameterSection(
+        workspace,
+        QStringLiteral("事件保留与归档"),
+        QStringLiteral("限制界面保留的事件量；收到的原始事件另存到磁盘归档"));
+    QGroupBox* const archiveGroup = archiveSection.group;
+    QVBoxLayout* const archiveLayout = archiveSection.layout;
     m_eventMemoryBudget = new QSpinBox(archiveGroup);
     m_eventMemoryBudget->setRange(16, 65536);
     m_eventMemoryBudget->setSuffix(QStringLiteral(" MiB"));
@@ -437,8 +468,11 @@ void WinAPIDock::initializeUi()
     QSettings archiveSettings(QDir(settingsRoot).filePath(QStringLiteral("api-monitor-view.ini")), QSettings::IniFormat);
     m_eventMemoryBudget->setValue(archiveSettings.value(QStringLiteral("memoryMiB"), 512).toInt());
     m_eventArchive.setMemoryCapacity(static_cast<std::size_t>(m_eventMemoryBudget->value()) * 1024 * 1024);
-    archiveForm->addRow(QStringLiteral("文本预算："), m_eventMemoryBudget);
-    archiveLayout->addLayout(archiveForm);
+    archiveSection.form->addField(
+        QStringLiteral("文本预算"),
+        m_eventMemoryBudget,
+        QStringLiteral("事件文本的估算上限，超出后移出最早的事件；默认 512 MiB"));
+    // 归档状态与“打开归档目录”是结果和动作，不属于字段，排在表单之后。
     m_diskArchiveStatus = new QLabel(QStringLiteral("归档：等待开始监控"), archiveGroup);
     m_diskArchiveStatus->setWordWrap(true);
     m_diskArchiveStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -446,34 +480,30 @@ void WinAPIDock::initializeUi()
     m_openDiskArchiveButton = new QPushButton(QStringLiteral("打开归档目录"), archiveGroup);
     m_openDiskArchiveButton->setEnabled(false);
     archiveLayout->addWidget(m_openDiskArchiveButton, 0, Qt::AlignLeft);
-    ks::ui::StyleParameterSection(archiveGroup);
     workspace->parameters()->addWidget(archiveGroup);
 
-    auto* fakeSuccessPanel = new QGroupBox(QStringLiteral("Fake Success（命中 API 直接伪返回）"), workspace);
-    QVBoxLayout* const fakeSuccessLayout = new QVBoxLayout(fakeSuccessPanel);
-    fakeSuccessLayout->setContentsMargins(8, 8, 8, 8);
-    fakeSuccessLayout->setSpacing(6);
+    // ---------- 分区 6：Fake Success（折叠） ----------
+    // 规则会改变目标程序行为，分区说明写明后果；规则表和增删/启停按钮仍在同一分区。
+    const ParameterSection fakeSection = createParameterSection(
+        workspace,
+        QStringLiteral("Fake Success（命中 API 直接伪返回）"),
+        QStringLiteral("命中的调用跳过原 API 并返回指定值，会改变目标程序行为；启动监控时生效"));
+    QGroupBox* const fakeSuccessPanel = fakeSection.group;
+    QVBoxLayout* const fakeSuccessLayout = fakeSection.layout;
 
-    QFormLayout* const fakeFormLayout = new QFormLayout();
-    fakeFormLayout->setContentsMargins(0, 0, 0, 0);
-    fakeFormLayout->setHorizontalSpacing(8);
-    fakeFormLayout->setVerticalSpacing(6);
-    fakeFormLayout->setRowWrapPolicy(QFormLayout::WrapLongRows);
-
+    // 控件按表单阅读顺序创建，键盘 Tab 顺序与显示顺序一致。
     m_fakeModuleEdit = new QLineEdit(fakeSuccessPanel);
     m_fakeApiEdit = new QLineEdit(fakeSuccessPanel);
+    m_fakeReturnTypeCombo = new QComboBox(fakeSuccessPanel);
     m_fakeReturnValueEdit = new QLineEdit(fakeSuccessPanel);
+    m_fakeLastErrorKindCombo = new QComboBox(fakeSuccessPanel);
     m_fakeLastErrorValueEdit = new QLineEdit(fakeSuccessPanel);
     m_fakeX86StackBytesEdit = new QLineEdit(fakeSuccessPanel);
-    m_fakeReturnTypeCombo = new QComboBox(fakeSuccessPanel);
-    m_fakeLastErrorKindCombo = new QComboBox(fakeSuccessPanel);
-    m_fakeRawFallbackCheck = new QCheckBox(QStringLiteral("启用 Fake Raw 兜底（未强类型导出仅伪造标量返回值）"), fakeSuccessPanel);
+    m_fakeRawFallbackCheck = new QCheckBox(QStringLiteral("Raw 导出也可 Fake（只伪造标量返回值）"), fakeSuccessPanel);
 
+    // 精确匹配规则写在字段释义行里，悬停提示不再重复同一句话。
     m_fakeModuleEdit->setPlaceholderText(QStringLiteral("KernelBase.dll"));
     m_fakeApiEdit->setPlaceholderText(QStringLiteral("CreateFileW"));
-    // 精确匹配口径挂到对应输入框，避免面板顶部再压一段常驻说明。
-    m_fakeModuleEdit->setToolTip(QStringLiteral("精确匹配模块名，需要带扩展名。"));
-    m_fakeApiEdit->setToolTip(QStringLiteral("精确匹配导出名，区分 A/W 后缀。"));
     m_fakeReturnValueEdit->setPlaceholderText(QStringLiteral("0 / 1 / 0x0 / 0xFFFFFFFFFFFFFFFF"));
     m_fakeLastErrorValueEdit->setPlaceholderText(QStringLiteral("0 表示 ERROR_SUCCESS"));
     m_fakeReturnValueEdit->setText(QStringLiteral("0"));
@@ -494,26 +524,50 @@ void WinAPIDock::initializeUi()
     m_fakeReturnTypeCombo->addItem(QStringLiteral("HRESULT"), QStringLiteral("hresult"));
     m_fakeReturnTypeCombo->addItem(QStringLiteral("LSTATUS"), QStringLiteral("lstatus"));
     m_fakeReturnTypeCombo->addItem(QStringLiteral("SOCKET / int (WSA)"), QStringLiteral("socket"));
-    m_fakeReturnTypeCombo->setToolTip(QStringLiteral("模板只影响展示和结果码语义；只伪造标量返回值，不写 out 参数。Fake 路径会先上报事件，再跳过原 API 并返回指定值。"));
     m_fakeReturnTypeCombo->setStyleSheet(blueInputStyle());
 
     m_fakeLastErrorKindCombo->addItem(QStringLiteral("不修改 LastError"), QStringLiteral("none"));
     m_fakeLastErrorKindCombo->addItem(QStringLiteral("SetLastError"), QStringLiteral("win32"));
     m_fakeLastErrorKindCombo->addItem(QStringLiteral("WSASetLastError"), QStringLiteral("wsa"));
-    m_fakeLastErrorKindCombo->setToolTip(QStringLiteral("可选：Fake 返回前后设置 Win32 LastError 或 WSAError。"));
     m_fakeLastErrorKindCombo->setStyleSheet(blueInputStyle());
     m_fakeRawFallbackCheck->setChecked(false);
-    m_fakeRawFallbackCheck->setToolTip(QStringLiteral("关闭时，仅强类型表覆盖的 API 可 Fake Success；开启后，未强类型覆盖的 module!api 也可伪造标量返回值，32 位未知导出必须填写栈清理字节数。"));
+    // Fake Raw 开关保留悬停释义，与同区其它复选框一致。
+    m_fakeRawFallbackCheck->setToolTip(QStringLiteral("开启后强类型表外的导出也能按规则伪造返回值"));
 
-    fakeFormLayout->addRow(QStringLiteral("模块"), m_fakeModuleEdit);
-    fakeFormLayout->addRow(QStringLiteral("API"), m_fakeApiEdit);
-    fakeFormLayout->addRow(QStringLiteral("返回模板"), m_fakeReturnTypeCombo);
-    fakeFormLayout->addRow(QStringLiteral("返回值"), m_fakeReturnValueEdit);
-    fakeFormLayout->addRow(QStringLiteral("错误码类型"), m_fakeLastErrorKindCombo);
-    fakeFormLayout->addRow(QStringLiteral("错误码值"), m_fakeLastErrorValueEdit);
-    fakeFormLayout->addRow(QStringLiteral("32 位栈清理字节"), m_fakeX86StackBytesEdit);
-    fakeSuccessLayout->addLayout(fakeFormLayout);
-    fakeSuccessLayout->addWidget(m_fakeRawFallbackCheck, 0);
+    // Fake 规则字段：取值格式与范围写进释义，和“添加规则”时的校验保持一致。
+    // 错误码值在“不修改”时仍参与校验并写入规则（Agent 不使用），因此保持显示而不隐藏。
+    ks::ui::ParameterForm* const fakeForm = fakeSection.form;
+    fakeForm->addField(
+        QStringLiteral("模块"),
+        m_fakeModuleEdit,
+        QStringLiteral("精确匹配模块名，需带扩展名"));
+    fakeForm->addField(
+        QStringLiteral("API"),
+        m_fakeApiEdit,
+        QStringLiteral("精确匹配导出名，区分 A/W 后缀"));
+    fakeForm->addField(
+        QStringLiteral("返回模板"),
+        m_fakeReturnTypeCombo,
+        QStringLiteral("只影响结果显示；只伪造返回值，不写输出参数"));
+    fakeForm->addField(
+        QStringLiteral("返回值"),
+        m_fakeReturnValueEdit,
+        QStringLiteral("十进制或 0x 十六进制，可填 -1；默认 0"));
+    fakeForm->addField(
+        QStringLiteral("错误码类型"),
+        m_fakeLastErrorKindCombo,
+        QStringLiteral("返回前写入 Win32 或 WSA 错误码；默认不修改"));
+    fakeForm->addField(
+        QStringLiteral("错误码值"),
+        m_fakeLastErrorValueEdit,
+        QStringLiteral("0 到 0xFFFFFFFF；错误码类型为“不修改”时不使用"));
+    fakeForm->addField(
+        QStringLiteral("32 位栈清理字节"),
+        m_fakeX86StackBytesEdit,
+        QStringLiteral("仅 32 位目标使用；留空按已知签名计算，或填 0–65532 内 4 的倍数"));
+    fakeForm->addWideField(
+        m_fakeRawFallbackCheck,
+        QStringLiteral("关闭时只能 Fake 强类型 API；32 位未知导出须填栈清理字节"));
 
     auto* fakeButtonLayout = new QGridLayout();
     fakeButtonLayout->setContentsMargins(0, 0, 0, 0);
@@ -576,6 +630,15 @@ void WinAPIDock::initializeUi()
     // 保存折叠分区外层控件：事件右键“用此 API 新建伪造规则”时展开它并滚动到这里。
     m_fakeSuccessSection = ks::ui::FoldParameterSection(fakeSuccessPanel);
     workspace->parameters()->addWidget(m_fakeSuccessSection);
+
+    // 六个分区的标签列在整页对齐，字段起始位置一致；窄栏时各表单自行改为标签在上。
+    ks::ui::ParameterForm::alignLabelColumns({
+        targetSection.form,
+        agentSection.form,
+        captureSection.form,
+        rawSection.form,
+        archiveSection.form,
+        fakeSection.form });
 
     m_filterPanel = new QWidget(this);
     ks::ui::StylePrimaryToolbar(m_filterPanel);

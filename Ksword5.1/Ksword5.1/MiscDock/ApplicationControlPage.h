@@ -14,6 +14,7 @@
 #include <QWidget>
 #include "../UI/PageNavigationTabCatalog.h"
 #include <QPointer>
+#include <QStringList>
 class QProgressDialog;
 
 #include <cstdint>
@@ -37,7 +38,14 @@ class QEvent;
 class QVBoxLayout;
 class QPoint;
 
-namespace ks::ui { class AsyncOperation; }
+namespace ks::ui { class AsyncOperation; class InlineProgressStrip; }
+
+// 进度辅助类型定义在 ApplicationControlProgress.h，页面头只需前置声明。
+namespace ks::misc::application_control
+{
+    struct RefreshRunFlag;
+    class ToolbarProgressPresenter;
+}
 
 namespace ks::misc
 {
@@ -245,10 +253,36 @@ namespace ks::misc
             QVector<KeyValueRecord> defenderRows,
             QVector<KeyValueRecord> platformRows);
 
+        // applyRefreshStage：
+        // - 在 UI 线程接收后台刷新线程投递的阶段序号，更新顶部进度行；
+        // - refreshGeneration 不是当前代次或刷新已结束时直接丢弃；
+        // - stageIndex 为 0..kRefreshStageCount-1；无返回值。
+        void applyRefreshStage(std::uint64_t refreshGeneration, int stageIndex);
+
+        // applyRefreshCanceled：
+        // - 后台刷新在阶段之间发现取消标记后回投；恢复按钮、保留上一次完整结果；
+        // - refreshGeneration 不是当前代次时丢弃；无返回值。
+        void applyRefreshCanceled(std::uint64_t refreshGeneration);
+
+        // requestRefreshCancel：
+        // - 用户点击进度行取消按钮时调用：置位取消标记，当前 PowerShell 步骤结束后停止；
+        // - 没有刷新在进行时不做任何事；无返回值。
+        void requestRefreshCancel();
+
+        // existingAsrRuleIds：
+        // - 从最近一次刷新的 Defender 行中提取已配置的 ASR 规则 GUID；
+        // - 返回 GUID 列表（可能为空），供新增对话框提示重复。
+        QStringList existingAsrRuleIds() const;
+
         // runFileDiagnosisAsync：
         // - 对输入文件路径做只读诊断；
         // - 无返回值，结果回投到 UI 线程。
         void runFileDiagnosisAsync();
+
+        // applyFileDiagnosisStage：
+        // - 在 UI 线程接收文件诊断线程投递的阶段序号，更新诊断页进度行；
+        // - diagnosisGeneration 不是当前代次时丢弃；无返回值。
+        void applyFileDiagnosisStage(std::uint64_t diagnosisGeneration, int stageIndex);
 
         // applyFileDiagnosisResult：
         // - 在 UI 线程应用文件诊断结果；
@@ -398,5 +432,12 @@ namespace ks::misc
         std::uint64_t m_refreshGeneration = 0;           // m_refreshGeneration：UI 线程维护的刷新代次，阻止旧结果回写。
         int m_pendingMutationCount = 0;                  // m_pendingMutationCount：正在执行的配置写入任务数。
         bool m_appLockerModuleAvailable = false;         // m_appLockerModuleAvailable：当前系统是否提供 AppLocker 管理模块。
+
+        // ===== 进度显示（只在 UI 线程访问） =====
+        ks::ui::InlineProgressStrip* m_toolbarProgressStrip = nullptr; // m_toolbarProgressStrip：顶部工具带下方的刷新/写入进度行。
+        std::unique_ptr<application_control::ToolbarProgressPresenter> m_toolbarProgress; // m_toolbarProgress：决定进度行显示刷新还是写入。
+        std::shared_ptr<application_control::RefreshRunFlag> m_refreshRunFlag; // m_refreshRunFlag：当前刷新的取消标记，与后台线程共享。
+        ks::ui::InlineProgressStrip* m_fileDiagnosisStrip = nullptr; // m_fileDiagnosisStrip：文件诊断页输入行下方的进度行。
+        std::uint64_t m_fileDiagnosisGeneration = 0;     // m_fileDiagnosisGeneration：文件诊断代次，丢弃旧诊断的迟到阶段。
     };
 }

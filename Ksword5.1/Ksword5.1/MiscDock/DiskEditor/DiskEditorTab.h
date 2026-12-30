@@ -45,11 +45,8 @@ namespace ks::ui
 namespace ks::misc
 {
     class DiskMapWidget;
-    struct DiskSearchDisplayRow
-    {
-        std::size_t ordinal = 0;
-        DiskSearchResult hit;
-    };
+    // DiskRangeToolsPanel：“搜索/镜像/扫描”子页，独立模块见 DiskRangeToolsPanel.h。
+    class DiskRangeToolsPanel;
 
     // DiskEditorTab 说明：
     // - 输入：用户选择的物理磁盘、偏移和读取长度；
@@ -208,61 +205,10 @@ namespace ks::misc
         // - 未选择时回到 Windows 存储栈后端。
         unsigned long currentRawBackend() const;
 
-        // runSearchAsync：
-        // - 按工具区输入执行磁盘范围搜索；
-        // - 无输入参数，无返回值。
-        void runSearchAsync();
-
-        // runHashAsync：
-        // - 按工具区输入计算范围哈希；
-        // - 无输入参数，无返回值。
-        void runHashAsync();
-
-        // runExportAsync：
-        // - 按工具区输入导出磁盘镜像片段；
-        // - 无输入参数，无返回值。
-        void runExportAsync();
-
-        // runImportAsync：
-        // - 按工具区输入导入文件到磁盘；
-        // - 写入前执行只读保护和 WRITE 确认；
-        // - 无返回值。
-        void runImportAsync();
-
-        // runCompareAsync：
-        // - 按工具区输入对比磁盘范围和文件；
-        // - 无输入参数，无返回值。
-        void runCompareAsync();
-
-        // runScanAsync：
-        // - 按工具区输入做快速读扫；
-        // - 无输入参数，无返回值。
-        void runScanAsync();
-
-        // applyRangeTaskResult：
-        // - 应用搜索/哈希/导出/导入/对比/读扫任务结果；
-        // - taskName 为任务名称；
-        // - result 为后台结果；
-        // - 无返回值。
-        void applyRangeTaskResult(const QString& taskName, DiskRangeTaskResult result);
-
-        // updateToolRangeFromSelection：
-        // - 将当前分区或当前读取范围同步到工具区 offset/length；
-        // - usePartitionRange=true 时优先使用当前分区完整范围；
-        // - 无返回值。
-        void updateToolRangeFromSelection(bool usePartitionRange);
-
-        // browseToolFile：
-        // - 打开文件选择对话框并填入工具文件路径；
-        // - saveMode=true 时选择保存路径，否则选择现有文件；
-        // - 无返回值。
-        void browseToolFile(bool saveMode);
-
-        // parseToolRange：
-        // - 解析工具区 offset/length；
-        // - offsetOut/lengthOut 接收结果；
-        // - 返回 true 表示解析成功。
-        bool parseToolRange(std::uint64_t& offsetOut, std::uint64_t& lengthOut) const;
+        // createRangeToolsPanel：
+        // - 创建“搜索/镜像/扫描”子页，并把磁盘选择、忙碌状态、日志等宿主能力以回调交给它；
+        // - parent 为高级页集合；返回子页控件（同时保存到 m_rangeToolsPanel）。
+        QWidget* createRangeToolsPanel(QWidget* parent);
 
         // updateDirtyState：
         // - 设置当前缓冲是否有未保存修改；
@@ -320,27 +266,8 @@ namespace ks::misc
         QTableWidget* m_structureTable = nullptr;    // m_structureTable：MBR/GPT/启动扇区解析表。
         QTableWidget* m_volumeTable = nullptr;       // m_volumeTable：卷与盘符映射表。
         QTableWidget* m_healthTable = nullptr;       // m_healthTable：设备能力/健康表。
-        QTableView* m_searchResultTable = nullptr;
-        ks::ui::FlatTableModel<DiskSearchDisplayRow>* m_searchResultModel = nullptr; // m_searchResultTable：扇区搜索结果表。
         QPushButton* m_analyzeButton = nullptr;      // m_analyzeButton：刷新结构解析按钮。
-        QPushButton* m_toolUseSelectionButton = nullptr; // m_toolUseSelectionButton：使用当前读取范围按钮。
-        QPushButton* m_toolUsePartitionButton = nullptr; // m_toolUsePartitionButton：使用当前分区范围按钮。
-        QPushButton* m_toolBrowseOpenButton = nullptr; // m_toolBrowseOpenButton：选择输入文件按钮。
-        QPushButton* m_toolBrowseSaveButton = nullptr; // m_toolBrowseSaveButton：选择输出文件按钮。
-        QPushButton* m_searchButton = nullptr;       // m_searchButton：范围搜索按钮。
-        QPushButton* m_hashButton = nullptr;         // m_hashButton：范围哈希按钮。
-        QPushButton* m_exportButton = nullptr;       // m_exportButton：镜像导出按钮。
-        QPushButton* m_importButton = nullptr;       // m_importButton：镜像导入按钮。
-        QPushButton* m_compareButton = nullptr;      // m_compareButton：文件对比按钮。
-        QPushButton* m_scanButton = nullptr;         // m_scanButton：读扫按钮。
-        QLineEdit* m_toolOffsetEdit = nullptr;       // m_toolOffsetEdit：高级工具起始偏移。
-        QLineEdit* m_toolLengthEdit = nullptr;       // m_toolLengthEdit：高级工具长度。
-        QLineEdit* m_searchPatternEdit = nullptr;    // m_searchPatternEdit：搜索模式输入。
-        QLineEdit* m_toolFileEdit = nullptr;         // m_toolFileEdit：镜像/对比文件路径。
-        QComboBox* m_searchModeCombo = nullptr;      // m_searchModeCombo：搜索模式。
-        QComboBox* m_hashAlgorithmCombo = nullptr;   // m_hashAlgorithmCombo：哈希算法。
-        QSpinBox* m_maxResultSpin = nullptr;         // m_maxResultSpin：最大搜索/差异结果数。
-        QSpinBox* m_scanBlockSpin = nullptr;         // m_scanBlockSpin：读扫块大小。
+        DiskRangeToolsPanel* m_rangeToolsPanel = nullptr; // m_rangeToolsPanel：“搜索/镜像/扫描”子页（参数、执行、进度与结果）。
         QLabel* m_diskSummaryLabel = nullptr;       // m_diskSummaryLabel：磁盘摘要文本。
         QLabel* m_partitionDetailLabel = nullptr;   // m_partitionDetailLabel：当前分区详情。
         CodeEditorWidget* m_logEdit = nullptr;        // m_logEdit：操作日志。

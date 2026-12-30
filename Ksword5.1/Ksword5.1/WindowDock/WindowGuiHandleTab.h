@@ -7,7 +7,7 @@
 #include <QVector>
 #include <QWidget>
 
-namespace ks::ui { class AsyncOperation; }
+namespace ks::ui { class AsyncOperation; class InlineProgressStrip; }
 
 class QLabel;
 class QComboBox;
@@ -41,6 +41,7 @@ private:
     QLineEdit* m_filterEdit = nullptr;
     QPushButton* m_refreshButton = nullptr;
     QLabel* m_statusLabel = nullptr;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：刷新期间在状态文字下方显示阶段、百分比与用时。
     ks::ui::ImmutableValueTable* m_table = nullptr;
     ks::ui::ImmutableTableSource m_rows;
     ks::ui::AsyncOperation* m_refreshOperation = nullptr;

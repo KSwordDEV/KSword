@@ -86,12 +86,18 @@ def main():
     subprocess.run([qt / "bin" / "moc.exe", app / "UI" / "CodeEditorWidget.h", "-o", moc], env=env, check=True)
     native_moc = output / "registry-review-moc-StructuredFieldView.cpp"
     subprocess.run([qt / "bin" / "moc.exe", app / "UI" / "StructuredFieldView.h", "-o", native_moc], env=env, check=True)
+    # 编辑器与字段视图共用的页内进度行声明 Q_OBJECT，元对象同样从真实头文件生成。
+    progress_moc = output / "registry-review-moc-InlineProgressStrip.cpp"
+    subprocess.run([qt / "bin" / "moc.exe", app / "UI" / "InlineProgressStrip.h", "-o", progress_moc], env=env, check=True)
     # Compile the actual advanced dialogs, too, to check their use of the production editor API.
     cl(["/c", app / "RegistryDock" / "RegistryAdvancedDialogs.cpp", "/Fo" + str(output / "registry-review-advanced.obj")])
     ui = build("registry-review-ui", [generated, app / "UI" / "CodeEditorWidget.cpp",
         app / "UI" / "CodeTextEdit.cpp", app / "UI" / "CodeEditorFileSession.cpp",
         app / "UI" / "StructuredFieldView.cpp", app / "UI" / "FieldDocument.cpp", app / "UI" / "TypedSyntaxDocument.cpp", app / "UI" / "TablePresentation.cpp",
-        app / "Internationalization" / "LanguageManager.cpp", moc, native_moc],
+        app / "Internationalization" / "LanguageManager.cpp", moc, native_moc,
+        # 页内进度行（按需创建）、阶段计数格式化及其主题依赖。
+        app / "UI" / "InlineProgressStrip.cpp", app / "UI" / "ProgressStripSlot.cpp",
+        app / "UI" / "CollectionSummaryLine.cpp", app / "UI" / "ThemeStatusRole.cpp", progress_moc],
         ["Qt6Core.lib", "Qt6Gui.lib", "Qt6Widgets.lib", "Qt6Svg.lib", "user32.lib", "advapi32.lib", "shell32.lib"],
         ["/wd4458"])  # Production editor owns QWidget::data; preserve its existing local-name policy.
     subprocess.run([ui], cwd=repo, env=env, check=True)

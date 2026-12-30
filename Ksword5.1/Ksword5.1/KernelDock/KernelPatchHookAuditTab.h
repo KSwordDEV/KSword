@@ -22,6 +22,11 @@ class QShowEvent;
 class QTableWidget;
 class QTimer;
 
+namespace ks::ui
+{
+    class InlineProgressStrip;
+}
+
 // KernelPatchHookAuditTab — 统一内核修改审计页。
 //
 // 用途：一键扫描所有内核 hook/patch 类型（Inline Hook、IAT/EAT Hook、
@@ -166,4 +171,8 @@ private:
     std::shared_ptr<std::atomic_bool> m_cancelFlag; // m_cancelFlag：后台取消标志。
     bool m_firstShown = false;                  // m_firstShown：首次显示标记。
     bool m_scanning = false;                    // m_scanning：扫描进行中标记。
+
+    // --- 页内进度 ---
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：状态行下方的阶段进度行，跨多次审计复用。
+    std::vector<int> m_stageFindingCounts;      // m_stageFindingCounts：已完成子扫描各自的可疑项数量，下标即阶段序号，-1 表示该阶段未跑完。
 };

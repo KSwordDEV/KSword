@@ -26,6 +26,7 @@ const ks::ui::PageNavigationTabDefinition kPrivilegeNavigation[] = {
 #include "../UI/PageControlStyle.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"
 #include "PrivilegeAccountPages.h"
 #include "PrivilegeTokenPages.h"
 #include "PrivilegeAccessPage.h"
@@ -51,7 +52,6 @@ const ks::ui::PageNavigationTabDefinition kPrivilegeNavigation[] = {
 #include <QClipboard>
 #include <QDateTime>
 #include <QEvent>
-#include <QFormLayout>
 #include <QGroupBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
@@ -398,17 +398,17 @@ void PrivilegeDock::initializeAccountTab()
     installPrivilegeTableCopyMenu(m_accountTable);
     workspace->results()->addWidget(m_accountTable, 1);
 
-    // 新建用户输入区：包含用户名、密码、确认密码。
+    // 新建用户分区：用户名、密码、确认密码三行，每行下方一行释义；创建动作留在分区内。
     auto* createGroup = new QGroupBox(m_accountPage);
     languageManager.bindText(createGroup, QStringLiteral("privilege.dialog.create.title"), QStringLiteral("创建用户"));
     auto* createSection = new QVBoxLayout(createGroup);
     ks::ui::StyleParameterSection(createGroup);
-    QFormLayout* createLayout = new QFormLayout();
-    createLayout->setRowWrapPolicy(QFormLayout::WrapAllRows);
-    createLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    // 组内保持紧凑，两个不同账号动作之间额外留白，避免误读为连续步骤。
-    createLayout->setVerticalSpacing(8);
-    createLayout->setHorizontalSpacing(12);
+    // 分区说明：新账号按 USER_PRIV_USER 创建（系统自动加入 Users 组），写入前要求管理员权限。
+    ks::ui::SetParameterSectionDescription(
+        createGroup,
+        QStringLiteral("新建本机标准用户（加入 Users 组），需要管理员权限"));
+    // createForm 用途：承载创建用户的字段行；宽栏标签在左，窄栏自动改为标签在上。
+    auto* createForm = new ks::ui::ParameterForm(createGroup);
     m_createUserNameEdit = new QLineEdit(m_accountPage);
     m_createPasswordEdit = new QLineEdit(m_accountPage);
     m_createPasswordConfirmEdit = new QLineEdit(m_accountPage);
@@ -429,16 +429,23 @@ void PrivilegeDock::initializeAccountTab()
     m_createUserNameEdit->setStyleSheet(blueInputStyle());
     m_createPasswordEdit->setStyleSheet(blueInputStyle());
     m_createPasswordConfirmEdit->setStyleSheet(blueInputStyle());
-    QLabel* createUserLabel = new QLabel(QStringLiteral("新用户"), m_accountPage);
-    QLabel* createPasswordLabel = new QLabel(QStringLiteral("密码"), m_accountPage);
-    QLabel* createConfirmPasswordLabel = new QLabel(QStringLiteral("确认密码"), m_accountPage);
-    languageManager.bindText(createUserLabel, QStringLiteral("privilege.account.create.username.label"), QStringLiteral("新用户"));
-    languageManager.bindText(createPasswordLabel, QStringLiteral("privilege.account.create.password.label"), QStringLiteral("密码"));
-    languageManager.bindText(createConfirmPasswordLabel, QStringLiteral("privilege.account.create.confirm_password.label"), QStringLiteral("确认密码"));
-    createLayout->addRow(createUserLabel, m_createUserNameEdit);
-    createLayout->addRow(createPasswordLabel, m_createPasswordEdit);
-    createLayout->addRow(createConfirmPasswordLabel, m_createPasswordConfirmEdit);
-    createSection->addLayout(createLayout);
+    // 三个字段行：标签继续绑定原语言键；释义写明取值规则，与 createUserByInputs 的校验和 NetUserAdd 限制一致。
+    ks::ui::ParameterFieldRow* createUserRow = createForm->addField(
+        QStringLiteral("新用户"),
+        m_createUserNameEdit,
+        QStringLiteral("首尾空格会去掉；最多 20 个字符，不能以句点结尾或含 / : * ? < > | 等符号"));
+    languageManager.bindText(createUserRow->label(), QStringLiteral("privilege.account.create.username.label"), QStringLiteral("新用户"));
+    ks::ui::ParameterFieldRow* createPasswordRow = createForm->addField(
+        QStringLiteral("密码"),
+        m_createPasswordEdit,
+        QStringLiteral("原样使用，不去空格；需符合本机密码策略，否则创建会失败"));
+    languageManager.bindText(createPasswordRow->label(), QStringLiteral("privilege.account.create.password.label"), QStringLiteral("密码"));
+    ks::ui::ParameterFieldRow* createConfirmRow = createForm->addField(
+        QStringLiteral("确认密码"),
+        m_createPasswordConfirmEdit,
+        QStringLiteral("再输入一次，与密码不一致时不会创建"));
+    languageManager.bindText(createConfirmRow->label(), QStringLiteral("privilege.account.create.confirm_password.label"), QStringLiteral("确认密码"));
+    createSection->addWidget(createForm);
 
     m_createUserButton = new QPushButton(QIcon(":/Icon/process_start.svg"), QString(), m_accountPage);
     languageManager.bindToolTip(
@@ -451,16 +458,17 @@ void PrivilegeDock::initializeAccountTab()
     createSection->addWidget(m_createUserButton, 0, Qt::AlignLeft);
     workspace->parameters()->addWidget(createGroup);
 
-    // 重置密码输入区：支持指定账号并确认密码。
+    // 重置密码分区：目标账号、新密码、确认新密码三行，每行下方一行释义；重置动作留在分区内。
     auto* resetGroup = new QGroupBox(m_accountPage);
     languageManager.bindText(resetGroup, QStringLiteral("privilege.dialog.reset.title"), QStringLiteral("重置密码"));
     auto* resetSection = new QVBoxLayout(resetGroup);
     ks::ui::StyleParameterSection(resetGroup);
-    QFormLayout* resetLayout = new QFormLayout();
-    resetLayout->setRowWrapPolicy(QFormLayout::WrapAllRows);
-    resetLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    resetLayout->setVerticalSpacing(8);
-    resetLayout->setHorizontalSpacing(12);
+    // 分区说明：NetUserSetInfo 级别 1003 直接覆盖密码，不校验旧密码，写入前要求管理员权限。
+    ks::ui::SetParameterSectionDescription(
+        resetGroup,
+        QStringLiteral("直接覆盖已有本机账号的密码，不需要旧密码；需要管理员权限"));
+    // resetForm 用途：承载重置密码的字段行，与创建用户分区共用标签列宽。
+    auto* resetForm = new ks::ui::ParameterForm(resetGroup);
     m_resetUserNameEdit = new QLineEdit(m_accountPage);
     m_resetPasswordEdit = new QLineEdit(m_accountPage);
     m_resetPasswordConfirmEdit = new QLineEdit(m_accountPage);
@@ -481,16 +489,25 @@ void PrivilegeDock::initializeAccountTab()
     m_resetUserNameEdit->setStyleSheet(blueInputStyle());
     m_resetPasswordEdit->setStyleSheet(blueInputStyle());
     m_resetPasswordConfirmEdit->setStyleSheet(blueInputStyle());
-    QLabel* resetUserLabel = new QLabel(QStringLiteral("目标用户"), m_accountPage);
-    QLabel* resetPasswordLabel = new QLabel(QStringLiteral("新密码"), m_accountPage);
-    QLabel* resetConfirmPasswordLabel = new QLabel(QStringLiteral("确认新密码"), m_accountPage);
-    languageManager.bindText(resetUserLabel, QStringLiteral("privilege.account.reset.username.label"), QStringLiteral("目标用户"));
-    languageManager.bindText(resetPasswordLabel, QStringLiteral("privilege.account.reset.password.label"), QStringLiteral("新密码"));
-    languageManager.bindText(resetConfirmPasswordLabel, QStringLiteral("privilege.account.reset.confirm_password.label"), QStringLiteral("确认新密码"));
-    resetLayout->addRow(resetUserLabel, m_resetUserNameEdit);
-    resetLayout->addRow(resetPasswordLabel, m_resetPasswordEdit);
-    resetLayout->addRow(resetConfirmPasswordLabel, m_resetPasswordConfirmEdit);
-    resetSection->addLayout(resetLayout);
+    // 三个字段行：标签继续绑定原语言键；新密码释义保留管理员重置带来的数据后果。
+    ks::ui::ParameterFieldRow* resetUserRow = resetForm->addField(
+        QStringLiteral("目标用户"),
+        m_resetUserNameEdit,
+        QStringLiteral("要重置的本机账号名，首尾空格会去掉；在账号列表选中一行会自动填入"));
+    languageManager.bindText(resetUserRow->label(), QStringLiteral("privilege.account.reset.username.label"), QStringLiteral("目标用户"));
+    ks::ui::ParameterFieldRow* resetPasswordRow = resetForm->addField(
+        QStringLiteral("新密码"),
+        m_resetPasswordEdit,
+        QStringLiteral("需符合本机密码策略；重置后该账号的 EFS 加密文件和已存凭据将无法使用"));
+    languageManager.bindText(resetPasswordRow->label(), QStringLiteral("privilege.account.reset.password.label"), QStringLiteral("新密码"));
+    ks::ui::ParameterFieldRow* resetConfirmRow = resetForm->addField(
+        QStringLiteral("确认新密码"),
+        m_resetPasswordConfirmEdit,
+        QStringLiteral("再输入一次，与新密码不一致时不会重置"));
+    languageManager.bindText(resetConfirmRow->label(), QStringLiteral("privilege.account.reset.confirm_password.label"), QStringLiteral("确认新密码"));
+    resetSection->addWidget(resetForm);
+    // 两个分区的标签列取同一宽度，宽栏时字段左缘对齐。
+    ks::ui::ParameterForm::alignLabelColumns({createForm, resetForm});
 
     m_resetPasswordButton = new QPushButton(QIcon(":/Icon/process_priority.svg"), QString(), m_accountPage);
     languageManager.bindToolTip(

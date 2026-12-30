@@ -5,9 +5,12 @@
 #include "AsyncUiDispatcher.h"
 #include "PerfTrace.h"
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QRunnable>
+#include <QString>
 #include <QThreadPool>
+#include <QtGlobal>
 
 #include <any>
 #include <cstdint>
@@ -16,11 +19,45 @@
 #include <memory>
 #include <utility>
 
+class QTimer;
+
 namespace ks::ui
 {
     class AsyncOperation;
     struct AsyncOperationSharedState;
     struct AsyncOperationRequestState;
+
+    // ============================================================
+    // AsyncProgress
+    // 作用：后台 worker 经令牌报告、由控制器在所属 UI 线程投递的一份“最新进度”快照。
+    // 语义：latest-wins，多次报告会被合并，UI 只看到合并窗口内最后一次的值；
+    //      阶段字段带“沿用”语义，worker 只在阶段变化时传 stageSource/stageIndex。
+    // 调用方式：页面在 AsyncOperation::setProgressCallback 的回调里读取，
+    //          可直接交给 InlineProgressStrip::setProgress(const AsyncProgress&)。
+    // ============================================================
+    struct AsyncProgress
+    {
+        qint64 done = 0;              // done：已完成的工作量，与 total 同单位（项、字节、类别等）。
+        qint64 total = 0;             // total：工作总量；<= 0 表示总量未知，界面应显示忙碌滑块。
+        QString stageSource;          // stageSource：当前阶段的中文源文（固定字面量）；UI 线程翻译后显示，空表示未提供。
+        int stageIndex = -1;          // stageIndex：正在执行的阶段序号，从 0 开始；-1 表示未提供。
+        int stageCount = -1;          // stageCount：阶段总数；-1 表示未提供。
+        std::uint64_t generation = 0; // generation：产生该进度的请求代次，由控制器投递前填写，worker 不必设置。
+
+        // isDeterminate 作用：判断总量是否已知。
+        // 调用方式：progress.isDeterminate()；返回 true 时 done/total 可换算比例。
+        bool isDeterminate() const noexcept
+        {
+            return total > 0;
+        }
+
+        // hasStage 作用：判断是否携带了“第几阶段 / 共几阶段”信息。
+        // 调用方式：progress.hasStage()；返回 true 时 stageIndex/stageCount 均有效。
+        bool hasStage() const noexcept
+        {
+            return stageIndex >= 0 && stageCount > 0;
+        }
+    };
 
     // 终态用于值化资源收尾；回调可能在线程池或 Qt 丢弃队列的线程执行。
     enum class AsyncOperationOutcome
@@ -45,6 +82,15 @@ namespace ks::ui
         std::uint64_t generation() const;
         // 结束后台步骤，排队交给控制器；拒绝或丢队列会统一收尾。
         void deliver(std::any result, std::exception_ptr failure = {}) const noexcept;
+        // reportProgress 作用：worker 报告当前进度，线程安全、不抛异常、只保留最新一次。
+        // 调用方式：在 worker(request, token) 内任意频率调用，例如每处理一项调用一次；
+        //          控制器在 UI 线程按约 100ms 合并投递，页面未设置进度回调时本调用几乎无开销。
+        // 传入：done/total 为已完成量与总量（total <= 0 表示总量未知）；
+        //      stageSource 为阶段中文源文字面量，worker 内不得调用 LanguageManager 翻译，空字符串表示沿用上一次阶段；
+        //      stageIndex/stageCount 为阶段序号（从 0 开始）与阶段总数，传 -1 表示沿用上一次。
+        // 传出：无；已取消、已被替代或已关闭的请求直接忽略。事务 worker 不持令牌，不能报告进度。
+        void reportProgress(qint64 done, qint64 total, const QString& stageSource = QString(),
+            int stageIndex = -1, int stageCount = -1) const noexcept;
 #if KSWORD_PERF_TRACE_ENABLED
         PerfTraceContext perfTraceContext() const noexcept;
 #endif
@@ -169,6 +215,12 @@ namespace ks::ui
         bool isInFlight() const;
         // UI 状态回调只保存在控制器中，不进入 worker；关闭时不回调页面。
         void setStateChangedCallback(std::function<void()> callback);
+        // setProgressCallback 作用：登记 UI 线程进度回调，接收 worker 经 reportProgress 报告的最新进度。
+        // 调用方式：页面构造时调用一次；传空函数即停止接收，worker 报告随即变为空操作。
+        // 投递规则：只在所属线程调用；同一请求最多约每 100ms 投递一次，结果交付前再补投一次最终值；
+        //          只投递当前有效、未取消的代次，close() 之后不再回调。
+        // 传入：callback 参数为合并后的最新进度，其 generation 已填为来源请求代次。
+        void setProgressCallback(std::function<void(const AsyncProgress&)> callback);
 
     private:
         friend class AsyncOperationToken;
@@ -190,11 +242,22 @@ namespace ks::ui
         void finishActive(AsyncOperationOutcome outcome);
         void reconcileDroppedJobs();
         void notifyStateChanged();
+        // scheduleProgressDrain 作用：UI 线程收到 worker 的进度排队通知后，决定立即投递或等合并窗口结束。
+        // 传入：发出通知的请求；已不是当前请求时只清除其排队标记。
+        void scheduleProgressDrain(const std::shared_ptr<AsyncOperationRequestState>& request);
+        // deliverProgress 作用：取走请求的最新进度并在有效代次下调用页面回调。
+        // 传入：目标请求；传出：true 表示确实调用了页面回调（回调可能重入关闭控制器）。
+        bool deliverProgress(const std::shared_ptr<AsyncOperationRequestState>& request);
+        // onProgressTimer 作用：合并窗口到期后投递当前请求的最新进度。
+        void onProgressTimer();
 
         std::shared_ptr<AsyncOperationSharedState> m_shared; // 跨线程请求状态不含 UI 回调。
         std::shared_ptr<AsyncUiDispatcher> m_dispatcher; // 专属控制器接收器门禁。
         std::unique_ptr<Job> m_active; // 所属线程中的当前任务与 UI 回调。
         std::unique_ptr<Job> m_pending; // 所属线程中的最新待运行任务。
         std::function<void()> m_stateChanged; // 兼容页面原有 busy 标志。
+        std::function<void(const AsyncProgress&)> m_progressCallback; // 页面进度回调，只在所属线程调用。
+        QTimer* m_progressTimer = nullptr; // 进度合并窗口定时器，首次需要时在所属线程创建。
+        QElapsedTimer m_progressClock; // 上一次进度投递的时刻；无效表示尚未投递过。
     };
 }

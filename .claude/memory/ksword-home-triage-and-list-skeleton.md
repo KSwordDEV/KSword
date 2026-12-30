@@ -1,25 +1,28 @@
 ---
 name: ksword-home-triage-and-list-skeleton
-description: 首页体检、功能目录、术语表与统一列表骨架（判定筛选/下一步/摘要行）的组件位置、带筛选跳转协议和老用户约束
+description: 首页体检、常驻功能目录侧栏、首次聚光灯引导、判定筛选与原因/建议说明条的组件位置、带筛选跳转协议和老用户约束
 metadata:
   type: project
 ---
 
-2026-12-25 分支 `claude/triage-home-nav-b3ada4`（设计见 `docs/首页排查与导航心智模型设计.md`）落地了“打开就知道哪里有问题”的主流程。
+2026-12-25 分支 `claude/triage-home-nav-b3ada4`（设计见 `docs/首页排查与导航心智模型设计.md`）落地了“打开就知道哪里有问题”的主流程；2026-12-29 第二轮按用户实测反馈改了引导、目录和进度。
 
 **组件位置（Ksword5.1/Ksword5.1/）**
 - 判定等级：`UI/VerdictPresentation`。判定列只画**着色文字**（`VerdictTextColor`），高危/可疑行用 `VerdictRowTint` 整行淡底色；**不画胶囊/徽章**（用户明确否决）。
-- 页内引导：`UI/DetailActionFooter::setGuidance(level, why, advice)`，表格下方“原因 / 建议”两行 + 动作按钮；“原因”必须引用后端已采集的证据（启动项 detailText/riskReasonText、驱动派遣函数/IAT/内联钩子摘要与签名结论、进程路径与视图来源）。启动项说明集中在 `StartupDock/StartupVerdict.cpp::BuildStartupVerdictGuidance`。
-- 启动项判定：`StartupVerdict` 按后端 `sourceTypeText` 给“隐藏”分级（Masked*/删 SD 的计划任务=隐藏；Orphan TaskCache=残留/提示；Scanner*/AclBlocked=扫描状态）；签名读 `StartupEntry::signatureState`。首页启动项检查复用同一判定。
-- 签名：`ks::process::IsFileSignedByTrustedCatalog` 补系统签名目录校验，进程与启动项都先查嵌入签名再查目录。
-- 首页：`WelcomeDock/HomeHealthPanel` 是每类一行的精简列表（`HomeCheckRow`），点开即带筛选的列表页；无驱动时内核检查收成一行。只有可疑/高危计入“需关注”，提示单列。深度项复用 `MonitorDock::collectArkRiskEntries`，交叉视图经 `ComparableAnomalies`。
-- 目录/搜索/术语：`UI/FeatureCatalog*`、`UI/TermGlossary`、`MainWindow.FeatureCatalog.cpp`；目录默认快捷键 Ctrl+K（窗口级）。
+- 页内说明：`UI/VerdictGuidanceStrip`（objectName `ksVerdictGuidanceStrip`），只在选中被标出的行时显示“原因 / 建议”两行，其余时间隐藏；**没有动作按钮**。“原因”必须引用后端已采集的证据。启动项说明集中在 `StartupDock/StartupVerdict.cpp::BuildStartupVerdictGuidance`。旧的 `UI/DetailActionFooter`（底部“下一步”动作栏）已删除：用户说“所有人都知道要右键”，底部栏没有实际作用。
+- 怎么用：只做首次可跳过的聚光灯引导，`UI/SpotlightTour` + `UI/GuideProgress`（版本化，`shouldAutoStart` 判断是否自动开始）。主窗口接线在 `MainWindow.FirstRunTour.cpp`（tourId `firstRun`）与 `MainWindow.ListPageTour.cpp`（`listPages`），“选项”菜单“新手引导”（`menu.feature_tour`）可重放。引导目标靠 objectName：`ksHomeHealthRerunButton`、`ksHomeHealthDeepButton`、`ksHomeCheckRowProcess`、`ksPrivilegeStatusRow`、`ksResultFilterBar`，改名要同步引导。
+- 启动项判定：`StartupVerdict` 按后端 `sourceTypeText` 分级。计划任务：只有“删了 SD 且 COM 枚举确认看不到”才是隐藏（Danger）；扫描令牌读不了的任务是 `StartupVerdictKind::Restricted`（无法检查，不计隐藏、不计需关注）；删 SD 但 API 仍列出是 `Anomaly`（提示）。COM 会按调用者 DACL 静默过滤任务，这是“隐藏 48”误报的来源，后端用 AccessCheck 区分（`ksword/startup/startup_hidden_task*.cpp`）。KswordARKLight/KswordCLI 的 `shared/usermode/backend/startup/StartupHidden.cpp` 仍是旧逻辑。
+- 签名：`ks::process::IsFileSignedByTrustedCatalog` 补系统签名目录校验，进程与启动项都先查嵌入签名再查目录。每个线程/调用用独立 WINTRUST_DATA 与 HCATADMIN。
+- 首页：`WelcomeDock/HomeHealthPanel` 每类一行（`HomeCheckRow`），检查中逐行显示进度、完成一类显示一类；轻量类别在四个低优先级线程并行，签名校验每类 2–4 线程。启动项行写“隐藏 X · 疑似隐藏 Y · 映像劫持 Z · 签名不可信 W”。“项目与社区”默认展开。深度项复用 `MonitorDock::collectArkRiskEntries`（带逐来源进度回调）。
+- 功能目录：常驻左侧栏 `UI/FeatureNavigator*`，数据在 `UI/FeatureCatalog`（每条带 summary）。首次使用（没有 ADS 布局文件也没有 `Navigator/*` 设置）展开并固定；老用户默认窄图标栏，可从菜单完全隐藏。侧栏**不进 ADS 状态**，布局版本保持 7。标题栏入口在第一格，默认快捷键 Ctrl+K。旧 `FeatureCatalogPopup` 已删除。
+- 参数页：`UI/ParameterForm`（分区 + 每个字段一行释义）、`FlagMaskEditor`、`EnumValueCombo`、`NumericValueEdit`（`0x` 前缀为十六进制，否则按字段默认进制；掩码默认十六进制）。
+- 进度：`UI/InlineProgressStrip`（400 ms 后才出现，可带取消）、`AsyncOperationToken::reportProgress` + `AsyncOperation::setProgressCallback`（约 100 ms 合并一次）、`kProgress::kIndeterminateProgress`（不确定进度用滑块，别写假百分比）。
 
 **带筛选跳转协议**：`MainWindow::navigateToPageTarget(dockKey,pageId,filterId)` → 目录跳转后调用 Dock 的 `bool applyNavigationFilter(pageId, filterId)`（`PageNavigationCatalog.h` 用 `requires` 自动检测，不实现就只跳转）。已接：process/list（all/attention/unsigned/hidden）、startup（all/attention/untrusted/hidden/image_hijack）、driver/kernel_modules（all/attention/invalid_signature/suspicious_evidence）。新列表页接骨架照这三个 `*.Verdict.cpp` 抄。
 
-**约束（用户明确要求）**：导航改动只做叠加——不挪 Dock/页签、首页不拆内页签、目录只是标题栏弹层、“实验室”只在目录和搜索里成组；杂项只改了默认选中页（→扫描器）。见 [[ksword-ui-architecture]]。
+**约束（用户明确要求）**：不挪 Dock/页签、首页不拆内页签；“实验室”只在目录和搜索里成组；杂项只改了默认选中页（→扫描器）。见 [[ksword-ui-architecture]]。
 
-**Why:** 老用户肌肉记忆优先；功能可发现性靠弹层和搜索补。
-**How to apply:** 新增页要进目录就改 `UI/FeatureCatalog.cpp` 精选表（无效条目运行时会被已登记目录校验掉）；新列表页的判定筛选沿用上面的 id 命名并实现 `applyNavigationFilter`。
+**Why:** 老用户肌肉记忆优先；新用户靠常驻目录和首次引导上手，引导不能变成常驻“牛皮藓”。
+**How to apply:** 新增页要进目录就改 `UI/FeatureCatalog.cpp` 精选表并写 summary；新列表页的判定筛选沿用上面的 id 命名并实现 `applyNavigationFilter`；新的耗时操作用 InlineProgressStrip，能安全停的才给取消。
 
-**未做（后续）**：页内详情面板与 DetailLayoutHost 四模式页脚、进程表判定列、首页网络类、阶段 4 演示快照。编译只靠 PR #248 的 CI 验证，GUI 未实机验收（用户自测）。
+**未做（后续）**：首页网络类、阶段 4 演示快照、列表页引导的单独重放入口。编译只靠 CI 验证，GUI 未实机验收（用户自测）。

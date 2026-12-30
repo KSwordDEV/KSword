@@ -24,6 +24,8 @@
 #include "../UI/DetailPresentation.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"      // PEB 页字段行（标签 + 字段 + 说明 + 风险标记）。
+#include "../UI/NumericValueEdit.h"   // PEB 页亲和性掩码与映像基址的数值输入。
 #include "../UI/FlowLayout.h"
 #include "../PluginHost.h"
 
@@ -6337,36 +6339,64 @@ void ProcessDetailWindow::initializePebTab()
     ks::ui::ApplyFlatButtonTheme(m_applyPebEditButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
 
-    // 自然高度表单允许长标签换行；窄窗口由参数正文滚动，不截掉字段或拉大行间空白。
-    auto* editableGroup = new QGroupBox(QStringLiteral("PEB 可编辑字段（R3 写入目标进程内存）"), workspace);
-    auto* editableForm = new QFormLayout(editableGroup); // 所有输入保留原对象和写入信号。
-    ks::ui::ConfigureDetailForm(editableForm);
+    // 参数按风险分成三个分区：启动参数（普通字符串）、进程属性（系统接口）、高风险字段（默认折叠）。
+    // 所有输入仍是原成员对象，写入逻辑（AdvancedInfo）按原样读取文字与下拉框数据。
+    // createPebSection 作用：创建“标题 + 用途说明 + 字段表单”分区；传出分区，表单经 formOut 返回。
+    const auto createPebSection = [workspace](const QString& title, const QString& description,
+        ks::ui::ParameterForm** formOut) -> QGroupBox*
+    {
+        auto* group = new QGroupBox(title, workspace);
+        auto* groupLayout = new QVBoxLayout(group);
+        auto* form = new ks::ui::ParameterForm(group);
+        groupLayout->addWidget(form);
+        ks::ui::StyleParameterSection(group);
+        ks::ui::SetParameterSectionDescription(group, description);
+        *formOut = form;
+        return group;
+    };
 
-    m_pebTargetCombo = new QComboBox(editableGroup);
+    // 1) 启动参数：写入目标 PEB 中保存的命令行、映像路径、当前目录与环境变量。
+    ks::ui::ParameterForm* stringForm = nullptr;
+    QGroupBox* stringGroup = createPebSection(
+        QStringLiteral("启动参数"),
+        QStringLiteral("改写目标进程保存的启动参数和环境变量"),
+        &stringForm);
+    m_pebTargetCombo = new QComboBox(stringForm);
     m_pebTargetCombo->addItem(QStringLiteral("NativePEB"), QStringLiteral("NativePEB"));
     m_pebTargetCombo->addItem(QStringLiteral("Wow64PEB"), QStringLiteral("Wow64PEB"));
-    m_pebTargetCombo->setToolTip(QStringLiteral("选择写入 Native PEB 还是 Wow64 PEB。32 位目标通常需要同步修改 Wow64PEB。"));
+    stringForm->addField(QStringLiteral("写入目标"), m_pebTargetCombo,
+        QStringLiteral("32 位进程通常还要改 Wow64PEB"));
+    m_pebCommandLineEdit = new QLineEdit(stringForm);
+    stringForm->addField(QStringLiteral("命令行"), m_pebCommandLineEdit,
+        QStringLiteral("进程启动时的完整命令行"))->setToolTip(QStringLiteral("CommandLine"));
+    m_pebImagePathEdit = new QLineEdit(stringForm);
+    stringForm->addField(QStringLiteral("映像路径"), m_pebImagePathEdit,
+        QStringLiteral("可执行文件完整路径"))->setToolTip(QStringLiteral("ImagePathName"));
+    m_pebCurrentDirectoryEdit = new QLineEdit(stringForm);
+    stringForm->addField(QStringLiteral("当前目录"), m_pebCurrentDirectoryEdit,
+        QStringLiteral("进程的当前工作目录"))->setToolTip(QStringLiteral("CurrentDirectory"));
 
-    m_pebCommandLineEdit = new QLineEdit(editableGroup);
-    m_pebImagePathEdit = new QLineEdit(editableGroup);
-    m_pebCurrentDirectoryEdit = new QLineEdit(editableGroup);
-    m_pebEnvironmentNameEdit = new QLineEdit(editableGroup);
-    m_pebEnvironmentValueEdit = new QLineEdit(editableGroup);
-    m_pebImageBaseEdit = new QLineEdit(editableGroup);
-    m_pebAffinityMaskEdit = new QLineEdit(editableGroup);
-    m_pebPriorityClassCombo = new QComboBox(editableGroup);
-
-    m_pebCommandLineEdit->setPlaceholderText(QStringLiteral("RTL_USER_PROCESS_PARAMETERS.CommandLine"));
-    m_pebImagePathEdit->setPlaceholderText(QStringLiteral("RTL_USER_PROCESS_PARAMETERS.ImagePathName"));
-    m_pebCurrentDirectoryEdit->setPlaceholderText(QStringLiteral("RTL_USER_PROCESS_PARAMETERS.CurrentDirectory.DosPath"));
+    // 1.1) 环境变量：只新增或替换一项，留空变量名则不修改环境块。
+    m_pebEnvironmentNameEdit = new QLineEdit(stringForm);
     m_pebEnvironmentNameEdit->setPlaceholderText(QStringLiteral("例如 PATH / TEMP / 自定义变量名"));
-    m_pebEnvironmentValueEdit->setPlaceholderText(QStringLiteral("变量值；为空表示写成 NAME=，不会删除旧环境块条目"));
-    m_pebImageBaseEdit->setPlaceholderText(QStringLiteral("高级：PEB.ImageBaseAddress，例如 0x7C0000"));
-    m_pebAffinityMaskEdit->setPlaceholderText(QStringLiteral("进程亲和性掩码，例如 0xFFFFFFFF"));
+    stringForm->addField(QStringLiteral("环境变量名"), m_pebEnvironmentNameEdit,
+        QStringLiteral("留空则不修改环境变量"));
+    m_pebEnvironmentValueEdit = new QLineEdit(stringForm);
+    stringForm->addField(QStringLiteral("环境变量值"), m_pebEnvironmentValueEdit,
+        QStringLiteral("留空会写成“名称=”，不会删除该变量"));
 
-    m_pebImageBaseEdit->setToolTip(QStringLiteral("危险字段：只修改 PEB.ImageBaseAddress 指针，不会重映射模块。错误值可能误导目标进程或工具。"));
-    m_pebAffinityMaskEdit->setToolTip(QStringLiteral("调用 SetProcessAffinityMask，属于真实进程属性，不是 PEB 字段。"));
-
+    // 2) 进程属性：通过系统接口修改，与 PEB 内存无关；留空/“不修改”时不写入。
+    ks::ui::ParameterForm* attributeForm = nullptr;
+    QGroupBox* attributeGroup = createPebSection(
+        QStringLiteral("进程属性"),
+        QStringLiteral("通过系统接口修改 CPU 亲和性与优先级"),
+        &attributeForm);
+    auto* affinityEdit = new ks::ui::NumericValueEdit(attributeForm, 10);
+    affinityEdit->setAllowEmpty(true, 0);
+    m_pebAffinityMaskEdit = affinityEdit;
+    attributeForm->addField(QStringLiteral("CPU 亲和性掩码"), m_pebAffinityMaskEdit,
+        QStringLiteral("每一位对应一个逻辑处理器，留空不修改"))->setToolTip(QStringLiteral("SetProcessAffinityMask"));
+    m_pebPriorityClassCombo = new QComboBox(attributeForm);
     m_pebPriorityClassCombo->addItem(QStringLiteral("不修改"), 0u);
     m_pebPriorityClassCombo->addItem(QStringLiteral("IDLE"), static_cast<unsigned int>(IDLE_PRIORITY_CLASS));
     m_pebPriorityClassCombo->addItem(QStringLiteral("BELOW_NORMAL"), static_cast<unsigned int>(BELOW_NORMAL_PRIORITY_CLASS));
@@ -6374,18 +6404,32 @@ void ProcessDetailWindow::initializePebTab()
     m_pebPriorityClassCombo->addItem(QStringLiteral("ABOVE_NORMAL"), static_cast<unsigned int>(ABOVE_NORMAL_PRIORITY_CLASS));
     m_pebPriorityClassCombo->addItem(QStringLiteral("HIGH"), static_cast<unsigned int>(HIGH_PRIORITY_CLASS));
     m_pebPriorityClassCombo->addItem(QStringLiteral("REALTIME"), static_cast<unsigned int>(REALTIME_PRIORITY_CLASS));
+    attributeForm->addField(QStringLiteral("优先级"), m_pebPriorityClassCombo,
+        QStringLiteral("REALTIME 可能让系统失去响应"))->setToolTip(QStringLiteral("SetPriorityClass"));
 
-    editableForm->addRow(QStringLiteral("目标PEB"), m_pebTargetCombo);
-    editableForm->addRow(QStringLiteral("CommandLine"), m_pebCommandLineEdit);
-    editableForm->addRow(QStringLiteral("ImagePathName"), m_pebImagePathEdit);
-    editableForm->addRow(QStringLiteral("CurrentDirectory"), m_pebCurrentDirectoryEdit);
-    editableForm->addRow(QStringLiteral("环境变量名"), m_pebEnvironmentNameEdit);
-    editableForm->addRow(QStringLiteral("环境变量值"), m_pebEnvironmentValueEdit);
-    editableForm->addRow(QStringLiteral("ImageBaseAddress"), m_pebImageBaseEdit);
-    editableForm->addRow(QStringLiteral("AffinityMask"), m_pebAffinityMaskEdit);
-    editableForm->addRow(QStringLiteral("PriorityClass"), m_pebPriorityClassCombo);
-    ks::ui::StyleParameterSection(editableGroup);
-    workspace->parameters()->addWidget(editableGroup);
+    // 3) 高风险字段：映像基址单独成区并默认折叠，标签使用风险色。
+    ks::ui::ParameterForm* riskyForm = nullptr;
+    QGroupBox* riskyGroup = createPebSection(
+        QStringLiteral("高风险字段"),
+        QStringLiteral("改写后目标进程可能异常，仅在明确需要时修改"),
+        &riskyForm);
+    auto* imageBaseEdit = new ks::ui::NumericValueEdit(riskyForm, 10);
+    imageBaseEdit->setAllowEmpty(true, 0);
+    m_pebImageBaseEdit = imageBaseEdit;
+    ks::ui::ParameterFieldRow* imageBaseRow = riskyForm->addField(
+        QStringLiteral("映像基址"),
+        m_pebImageBaseEdit,
+        QStringLiteral("只改记录的基址，不移动模块；填错会误导进程和工具"));
+    imageBaseRow->setToolTip(QStringLiteral("PEB.ImageBaseAddress"));
+    imageBaseRow->setRisky(true);
+    QWidget* riskySection = ks::ui::FoldParameterSection(riskyGroup);
+    ks::ui::SetFoldParameterSectionSummary(riskyGroup, QStringLiteral("映像基址，默认不改动"));
+
+    // 4) 宽屏两列：启动参数一列，属性与高风险字段一列；窄屏按原顺序回到单列。
+    workspace->parameters()->addWidget(stringGroup);
+    workspace->parameters()->addWidget(attributeGroup);
+    workspace->parameters()->addWidget(riskySection);
+    ks::ui::ArrangeParameterColumns(workspace->parameters(), { stringGroup }, { attributeGroup, riskySection }, 300);
 
     // 显式投影复用规范字段文档、搜索、复制和导出，摘要独立滚动并占据结果区剩余空间。
     m_pebDetailOutput = new ks::ui::StructuredFieldView(workspace);

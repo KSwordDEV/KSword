@@ -18,6 +18,8 @@ $fixtureSources = @(
     'Ksword5.1\Ksword5.1\Framework\CustomTitleBar.cpp',
     'Ksword5.1\Ksword5.1\UI\ThemeBinding.cpp',
     'Ksword5.1\Ksword5.1\UI\GlobalUiSearch.cpp',
+    # NavigationReveal：全局搜索跳转时展开折叠分区并滚动到目标控件（RevealWidgetWithinPage）。
+    'Ksword5.1\Ksword5.1\UI\NavigationReveal.cpp',
     'Ksword5.1\Ksword5.1\UI\TableSearchSupport.cpp',
     'Ksword5.1\Ksword5.1\UI\CommandExecutionPopup.cpp',
     'Ksword5.1\Ksword5.1\UI\ThemeControlGlyphs.cpp',

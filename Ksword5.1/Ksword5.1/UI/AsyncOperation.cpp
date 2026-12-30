@@ -3,6 +3,7 @@
 
 #include <QThread>
 #include <QPointer>
+#include <QTimer>
 
 #include <atomic>
 #include <mutex>
@@ -10,6 +11,12 @@
 
 namespace ks::ui
 {
+    namespace
+    {
+        // kProgressCoalesceMs：同一控制器两次进度投递的最小间隔（毫秒），避免逐项刷新界面。
+        constexpr qint64 kProgressCoalesceMs = 100;
+    }
+
     // 此状态不含 QObject/页面回调，取消和一次值资源收尾可安全跨线程。
     struct AsyncOperationRequestState
     {
@@ -23,6 +30,72 @@ namespace ks::ui
 #if KSWORD_PERF_TRACE_ENABLED
         PerfTraceContext traceContext;
 #endif
+        // 进度槽：worker 写、UI 线程取；专用锁只保护以下三项，不与控制器状态锁嵌套。
+        std::mutex progressMutex; // 进度槽专用锁。
+        AsyncProgress progress; // 最近一次报告的进度（latest-wins，阶段字段沿用上一次）。
+        bool progressDirty = false; // 槽内存在尚未投递给页面的新值。
+        bool progressPosted = false; // 已向 UI 线程排队一次排空通知，期间新的报告只覆盖槽值。
+
+        // storeProgress 作用：worker 写入最新进度。
+        // 传入：与 AsyncOperationToken::reportProgress 相同；空阶段文本或 -1 序号沿用上一次。
+        // 传出：true 表示调用方需要向 UI 线程排队一次排空通知。
+        bool storeProgress(const qint64 done, const qint64 total, const QString& stageSource,
+            const int stageIndex, const int stageCount)
+        {
+            std::lock_guard<std::mutex> lock(progressMutex);
+            // 数量每次覆盖；阶段信息只在调用方提供时更新。
+            progress.done = done;
+            progress.total = total;
+            if (!stageSource.isEmpty())
+            {
+                progress.stageSource = stageSource;
+            }
+            if (stageIndex >= 0)
+            {
+                progress.stageIndex = stageIndex;
+            }
+            if (stageCount >= 0)
+            {
+                progress.stageCount = stageCount;
+            }
+            progressDirty = true;
+            // 已有排队通知时不再重复排队，UI 取值时自然拿到最新值。
+            if (progressPosted)
+            {
+                return false;
+            }
+            progressPosted = true;
+            return true;
+        }
+
+        // takeProgress 作用：UI 线程取走最新进度并清除脏/排队标记。
+        // 传出：out 为槽内当前值；返回 true 表示有尚未投递的新值。
+        bool takeProgress(AsyncProgress& out)
+        {
+            std::lock_guard<std::mutex> lock(progressMutex);
+            progressPosted = false;
+            if (!progressDirty)
+            {
+                return false;
+            }
+            progressDirty = false;
+            out = progress;
+            return true;
+        }
+
+        // resetProgressPosted 作用：排队通知被拒绝或被 Qt 丢弃时清除排队标记，允许下一次报告重新排队。
+        void resetProgressPosted() noexcept
+        {
+            try
+            {
+                std::lock_guard<std::mutex> lock(progressMutex);
+                progressPosted = false;
+            }
+            catch (...)
+            {
+                // 加锁失败只会让后续报告不再排队，不得越过 Qt functor 析构边界。
+            }
+        }
 
         // 所有终态竞争同一个 CAS；收尾不能把异常带入 Qt functor 析构。
         void settle(const AsyncOperationOutcome outcome)
@@ -60,6 +133,7 @@ namespace ks::ui
         mutable std::mutex mutex; // 请求状态与后台队列丢弃共用锁。
         std::uint64_t generation = 0; // 最新被接受或取消的代次。
         bool closed = false; // 页面关闭后不再接受任何请求。
+        std::atomic_bool progressListening{ false }; // 页面已登记进度回调；为假时 worker 报告直接返回。
         std::shared_ptr<AsyncOperationRequestState> active; // 已启动或等待 UI 提交的请求。
         std::shared_ptr<AsyncOperationRequestState> pending; // 最新合并待执行请求。
 
@@ -166,6 +240,60 @@ namespace ks::ui
         {
             // 业务worker已结束；投递分配失败不是业务失败，也不得逃出Qt runnable。
             dropped();
+        }
+    }
+
+    // worker 线程报告进度：只写请求自己的进度槽，每个排空周期最多排队一次 UI 通知。
+    void AsyncOperationToken::reportProgress(const qint64 done, const qint64 total,
+        const QString& stageSource, const int stageIndex, const int stageCount) const noexcept
+    {
+        // 空令牌、页面未登记回调或请求已取消时不做任何事，保证未使用进度的页面零开销。
+        if (!m_request || !m_shared || !m_dispatcher)
+        {
+            return;
+        }
+        if (!m_shared->progressListening.load(std::memory_order_acquire) || m_request->canceled.load())
+        {
+            return;
+        }
+
+        // 写入最新值；已有排队通知时直接返回，由 UI 线程取最新值。
+        const auto request = m_request; // 本次请求身份，排队回调只持值。
+        bool needPost = false;
+        try
+        {
+            needPost = request->storeProgress(done, total, stageSource, stageIndex, stageCount);
+        }
+        catch (...)
+        {
+            return;
+        }
+        if (!needPost)
+        {
+            return;
+        }
+
+        // 经同一投递门禁排队；receiver 仅在门禁保护的 UI 回调内解引用。
+        AsyncOperation* const receiver = m_receiver;
+        bool posted = false;
+        try
+        {
+            posted = m_dispatcher->post([receiver, request]()
+            {
+                receiver->scheduleProgressDrain(request);
+            }, [request]()
+            {
+                request->resetProgressPosted();
+            });
+        }
+        catch (...)
+        {
+            posted = false;
+        }
+        if (!posted)
+        {
+            // 接收器已关闭或分配失败：清除排队标记，后续报告仍可再试。
+            request->resetProgressPosted();
         }
     }
 
@@ -329,6 +457,20 @@ namespace ks::ui
             return;
         }
         const QPointer<AsyncOperation> guard(this); // UI 回调可能嵌套销毁所属页面。
+        // 结果交付前补投最终进度（不受合并窗口限制），页面先看到最后的计数再收到结果。
+        if (deliverProgress(request))
+        {
+            // 进度回调可重入关闭、取消或提交新请求；与 apply 相同重新核对身份与代次。
+            if (guard.isNull() || !m_active || m_active->request != request)
+            {
+                return;
+            }
+            if (!isCurrent(request->generation))
+            {
+                finishActive(AsyncOperationOutcome::Superseded);
+                return;
+            }
+        }
         try
         {
             // 应用回调本身可能 close；局部副本避免关闭时销毁正在执行的 callable。
@@ -464,6 +606,13 @@ namespace ks::ui
             pending = std::move(m_shared->pending);
         }
         m_stateChanged = {};
+        // 关闭后不再投递进度：先让 worker 报告变为空操作，再停掉合并窗口定时器。
+        m_shared->progressListening.store(false, std::memory_order_release);
+        m_progressCallback = {};
+        if (m_progressTimer != nullptr)
+        {
+            m_progressTimer->stop();
+        }
         m_active.reset();
         m_pending.reset();
         for (const auto& request : { active, pending })
@@ -536,5 +685,138 @@ namespace ks::ui
         {
             callback();
         }
+    }
+
+    // 登记或清除页面进度回调；关闭后的控制器不再接受登记。
+    void AsyncOperation::setProgressCallback(std::function<void(const AsyncProgress&)> callback)
+    {
+        Q_ASSERT(QThread::currentThread() == thread());
+        bool closed = false; // 控制器是否已关闭。
+        {
+            std::lock_guard<std::mutex> lock(m_shared->mutex);
+            closed = m_shared->closed;
+        }
+        if (closed)
+        {
+            return;
+        }
+
+        // 先写回调再打开 worker 报告开关，worker 的第一次排队一定能看到回调。
+        m_progressCallback = std::move(callback);
+        const bool listening = static_cast<bool>(m_progressCallback);
+        m_shared->progressListening.store(listening, std::memory_order_release);
+        if (listening)
+        {
+            return;
+        }
+
+        // 停止接收：停掉合并窗口，并清除当前请求的排队标记，重新登记后报告能正常排队。
+        if (m_progressTimer != nullptr)
+        {
+            m_progressTimer->stop();
+        }
+        reconcileDroppedJobs();
+        if (m_active)
+        {
+            AsyncProgress discarded; // 停止接收后不再需要的旧值。
+            m_active->request->takeProgress(discarded);
+        }
+    }
+
+    // UI 线程收到排队通知：距上次投递已满合并间隔就立即投递，否则等定时器到期。
+    void AsyncOperation::scheduleProgressDrain(const std::shared_ptr<AsyncOperationRequestState>& request)
+    {
+        Q_ASSERT(QThread::currentThread() == thread());
+        reconcileDroppedJobs();
+
+        // 旧请求、无回调或已关闭：只清除排队标记，丢弃过期进度。
+        AsyncProgress discarded; // 被丢弃的过期值，仅用于清除标记。
+        if (!request || !m_progressCallback || !m_active || m_active->request != request)
+        {
+            if (request)
+            {
+                request->takeProgress(discarded);
+            }
+            return;
+        }
+
+        // 计算距上次投递的间隔；从未投递过视为已满间隔。
+        qint64 sinceLast = kProgressCoalesceMs;
+        if (m_progressClock.isValid())
+        {
+            sinceLast = m_progressClock.elapsed();
+        }
+        if (sinceLast >= kProgressCoalesceMs)
+        {
+            deliverProgress(request);
+            return;
+        }
+
+        // 合并窗口内：首次需要时在所属线程创建单次定时器，到期后投递当时的最新值。
+        if (m_progressTimer == nullptr)
+        {
+            m_progressTimer = new QTimer(this);
+            m_progressTimer->setSingleShot(true);
+            QObject::connect(m_progressTimer, &QTimer::timeout, this, [this]()
+            {
+                onProgressTimer();
+            });
+        }
+        if (!m_progressTimer->isActive())
+        {
+            m_progressTimer->start(static_cast<int>(kProgressCoalesceMs - sinceLast));
+        }
+    }
+
+    // 取走最新进度并按代次门禁调用页面回调；返回是否调用过回调。
+    bool AsyncOperation::deliverProgress(const std::shared_ptr<AsyncOperationRequestState>& request)
+    {
+        Q_ASSERT(QThread::currentThread() == thread());
+        if (!request)
+        {
+            return false;
+        }
+
+        // 先取值清标记，即使随后被门禁拒绝，worker 的下一次报告也能重新排队。
+        AsyncProgress snapshot; // 本次准备投递的最新值。
+        if (!request->takeProgress(snapshot))
+        {
+            return false;
+        }
+
+        // 只投递当前活动、未取消、未关闭的代次。
+        if (!m_active || m_active->request != request || !isCurrent(request->generation))
+        {
+            return false;
+        }
+        const auto callback = m_progressCallback; // 回调可 close 清空成员，局部副本活到调用结束。
+        if (!callback)
+        {
+            return false;
+        }
+        snapshot.generation = request->generation;
+        m_progressClock.start();
+        try
+        {
+            callback(snapshot);
+        }
+        catch (...)
+        {
+            // 页面进度回调失败不影响结果交付，也不得把异常带出 Qt 事件循环。
+        }
+        return true;
+    }
+
+    // 合并窗口到期：投递当前活动请求的最新值；没有新值时什么都不做。
+    void AsyncOperation::onProgressTimer()
+    {
+        Q_ASSERT(QThread::currentThread() == thread());
+        reconcileDroppedJobs();
+        if (!m_active || !m_progressCallback)
+        {
+            return;
+        }
+        const auto request = m_active->request; // 回调可能替换 m_active，先保存身份。
+        deliverProgress(request);
     }
 }

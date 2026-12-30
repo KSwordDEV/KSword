@@ -27,7 +27,7 @@
 #include <QPixmap>
 #include <QColor>
 #include <QToolButton>
-#include "UI/FeatureCatalogPopup.h" // 功能目录弹层：PageRecord 作为成员函数返回类型需要完整定义。
+#include "UI/FeatureCatalog.h" // 功能目录数据：FeatureCatalogPageRecord 作为成员函数返回类型需要完整定义。
 
 #include <functional>
 #include <atomic>
@@ -80,6 +80,8 @@ namespace ks::ui
     class PageNavigationBridge; // Taskbar 页面目录与跨进程导航服务。
     class McpLocalBridge; // 显式启动的本地 MCP Qt 对象桥。
     class CommandExecutionPopup; // 前置声明：标题栏 CMD 命令选项弹层。
+    class FeatureNavigator; // 前置声明：主窗口左侧常驻功能目录侧栏。
+    class SpotlightTour; // 前置声明：新手引导聚光灯组件（首次运行引导与列表页小引导）。
     struct UiSearchCommand; // 前置声明：全局搜索的命令条目（菜单项、状态按钮、术语、目录）。
     struct CommandExecutionOptions; // 前置声明：CMD 命令启动选项快照。
     class NotificationCardManager;
@@ -91,6 +93,7 @@ class QDialog;
 class QScreen;
 struct MainWindowShutdownServiceState;
 struct MainWindowMemoryQuitState;
+struct MainWindowFeatureTourState; // 前置声明：新手引导运行状态（定义见 MainWindow.FeatureTourState.h）。
 
 class MainWindow : public QMainWindow
 {
@@ -635,9 +638,26 @@ private:
     QWidget* navigationContentForDock(ads::CDockWidget* dockWidget) const;
 
     // collectFeatureCatalogPages 作用：
-    // - 汇总各主功能 Dock 已登记的页面目录（只读目录值，不创建页面），供功能目录校验与“全部页面”使用；
-    // - 返回：每个 Dock 一条根记录 + 每个已登记页面一条记录。
-    QVector<ks::ui::FeatureCatalogPopup::PageRecord> collectFeatureCatalogPages() const;
+    // - 汇总各主功能 Dock 已登记的页面目录（只读目录值，不创建页面），供功能目录校验、当前页高亮与“全部页面”使用；
+    // - 返回：每个 Dock 一条根记录 + 每个已登记页面一条记录；current 只在 Dock 为当前页签时成立。
+    QVector<ks::ui::FeatureCatalogPageRecord> collectFeatureCatalogPages() const;
+
+    // initFeatureNavigator 作用：
+    // - 创建工作区行（左侧功能目录侧栏 + 右侧 Dock 管理器），侧栏不进入 ADS 布局；
+    // - 在恢复 ADS 布局之前判定首次使用（无布局文件且无侧栏设置）并恢复侧栏状态，结果存入 m_featureFirstRunSession；
+    // 调用方式：构造函数在创建 m_pDockManager 之前调用一次；
+    // 返回：工作区行（Dock 管理器的父控件），调用方把 Dock 管理器加入其布局后放入根布局第 1 行。
+    QWidget* initFeatureNavigator();
+
+    // connectFeatureNavigatorRefreshTriggers 作用：
+    // - 把 Dock 区当前页签切换、布局恢复接到侧栏的合并刷新（不轮询）；
+    // 调用方式：setupDockLayout 完成后调用一次；之后新建的 Dock 区由 dockAreaCreated 接上。
+    void connectFeatureNavigatorRefreshTriggers();
+
+    // navigateFromFeatureNavigator 作用：
+    // - 侧栏条目选中后的统一跳转入口：沿用 navigateToPageTarget，再请求侧栏刷新当前页高亮；
+    // - 入参 dockKey/pageId：目标 Dock 键与页 id。
+    void navigateFromFeatureNavigator(const QString& dockKey, const QString& pageId);
 
     // revealMenuAction 作用：
     // - 按 objectName 找到标题栏菜单里的动作，展开其所在菜单并高亮该项，由用户确认执行；
@@ -822,8 +842,14 @@ private:
         bool enableDockContentTransparency) const;
 
     // ADS Dock Manager
-    QWidget* m_mainRootContainer = nullptr; // m_mainRootContainer：主窗口根容器（承载标题栏+Dock 管理器）。
+    QWidget* m_mainRootContainer = nullptr; // m_mainRootContainer：主窗口根容器（承载标题栏+工作区行）。
     QVBoxLayout* m_mainRootLayout = nullptr; // m_mainRootLayout：主窗口根容器纵向布局。
+    QWidget* m_mainWorkspaceRow = nullptr; // m_mainWorkspaceRow：根布局第 1 行，左侧功能目录侧栏 + 右侧 Dock 管理器。
+    ks::ui::FeatureNavigator* m_featureNavigator = nullptr; // m_featureNavigator：常驻功能目录侧栏（非 ADS 控件）。
+    QAction* m_featureNavigatorAction = nullptr; // m_featureNavigatorAction：“窗口”菜单里显示/隐藏侧栏的勾选项。
+    // m_featureFirstRunSession：启动时判定的真正首次使用（无 ADS 布局文件且无侧栏设置），在任何写入之前取得；
+    // 侧栏默认固定展开与首次运行引导自动弹出共用这一判定。
+    bool m_featureFirstRunSession = false;
     ads::CDockManager* m_pDockManager = nullptr; // m_pDockManager：ADS Dock 管理器主对象。
     QWidget* m_resizeBorderTop = nullptr; // 顶部 3px 缩放命中层，置顶才显示蓝色。
     QWidget* m_resizeBorderBottom = nullptr; // 底部 3px 缩放命中层，置顶才显示蓝色。
@@ -905,9 +931,8 @@ private:
     QMenu* m_githubMenu = nullptr;               // m_githubMenu：项目主页/发行版/问题反馈。
     QToolButton* m_windowMenuButton = nullptr;   // m_windowMenuButton：标题栏“窗口”顶级菜单。
     QMenu* m_windowMenu = nullptr;               // m_windowMenu：辅助 Dock 显示/隐藏复选菜单与日志输出窗口。
-    QToolButton* m_featureCatalogButton = nullptr;            // m_featureCatalogButton：标题栏“目录”入口。
+    QToolButton* m_featureCatalogButton = nullptr;            // m_featureCatalogButton：标题栏首位“功能目录”入口，选中态与侧栏展开一致。
     QToolButton* m_taskbarEntryButton = nullptr;              // m_taskbarEntryButton：标题栏“Taskbar”入口，打开介绍窗。
-    ks::ui::FeatureCatalogPopup* m_featureCatalogPopup = nullptr; // m_featureCatalogPopup：功能目录弹层。
     QToolButton* m_toolsMenuButton = nullptr;    // m_toolsMenuButton：标题栏"工具"顶级菜单。
     QMenu* m_toolsMenu = nullptr;                // m_toolsMenu：内核 Hook 向导等高级实验工具的入口。
     QPushButton* m_uiAccessStatusButton = nullptr; // m_uiAccessStatusButton：触发 UIAccess fallback 或降级回普通实例的入口。
@@ -985,6 +1010,45 @@ private:
     bool m_bugcheckDiagnosticsEntryRequestedForSession = false; // m_bugcheckDiagnosticsEntryRequestedForSession：用户本次操作是否已请求显示诊断入口。
     std::size_t m_nextDeferredDockIndex = 0;          // m_nextDeferredDockIndex：下一个待补载 Dock 队列索引。
     std::vector<ads::CDockWidget*> m_deferredDockLoadQueue; // m_deferredDockLoadQueue：显示后依次补载的 Dock 队列。
+
+    // ---------- 新手引导（实现见 MainWindow.FirstRunTour.cpp / MainWindow.ListPageTour.cpp） ----------
+    // initFeatureTours：创建引导状态与首次运行引导；非救援实例另按 m_featureFirstRunSession 登记自动弹出资格
+    //   （只给新用户），并安装自动弹出与列表页检测钩子。
+    // 调用方式：构造函数末尾调用一次；菜单重播发现尚未创建时也会补调，重复调用直接返回。
+    void initFeatureTours();
+    // configureFirstRunTourSteps：组装首次运行引导的全部步骤；入参为引导对象，目标定位只读控件、不创建惰性页面。
+    void configureFirstRunTourSteps(ks::ui::SpotlightTour* firstRunTour);
+    // scheduleFirstRunTourAutoStart：延迟 delayMilliseconds 毫秒检查自动弹出；已排队时取较晚的时刻。
+    void scheduleFirstRunTourAutoStart(int delayMilliseconds);
+    // maybeAutoStartFirstRunTour：新用户未看过、此刻安全且用户不忙时开始首次运行引导；否则等下次激活或有限重试。
+    void maybeAutoStartFirstRunTour();
+    // startFirstRunTour：开始首次运行引导；replay=true 表示从“选项 › 新手引导”重播（忽略已记录版本）。
+    void startFirstRunTour(bool replay);
+    // prepareWelcomeDockForFeatureTour：首页步骤前把欢迎页切到前面，并记下原页签。
+    void prepareWelcomeDockForFeatureTour();
+    // restoreDockAfterFeatureTour：引导结束或跳过后切回开始前的页签（只在确实切换过时执行）。
+    void restoreDockAfterFeatureTour();
+    // dismissTransientPanelsForFeatureTour：开始引导前收起搜索结果、CMD 选项与功能目录浮层。
+    void dismissTransientPanelsForFeatureTour();
+    // isFeatureTourAutoStartBlocked：键盘引导面板打开、功能目录首次展开未执行、按住鼠标、正在输入或浮层打开时返回 true。
+    bool isFeatureTourAutoStartBlocked() const;
+    // isAnyFeatureTourRunning：任一新手引导正在显示时返回 true。
+    bool isAnyFeatureTourRunning() const;
+    // abortFeatureToursForShutdown：关闭主窗口、保存布局前中止正在显示的引导并停止检查定时器（中止不写进度）。
+    // 调用方式：closeEvent 在 saveDockLayoutToConfig 之前调用；引导未创建时直接返回。
+    void abortFeatureToursForShutdown();
+    // scheduleListPageTourCheck：延迟检查列表页小引导；contentRetry=false 表示新的触发，会清零等待重试计数。
+    void scheduleListPageTourCheck(int delayMilliseconds, bool contentRetry = false);
+    // maybeStartListPageTour：进程列表、启动项或内核模块页可见且满足条件时开始列表页小引导。
+    void maybeStartListPageTour();
+    // findVisibleListPageFilterBar：在已创建的三个列表页里找当前可见的筛选标签；contentPendingOut 报告是否仍有页面在创建。
+    QWidget* findVisibleListPageFilterBar(bool* contentPendingOut);
+    // startListPageTour：围绕可见筛选标签所在页面开始列表页小引导（首次使用时创建引导对象）。
+    void startListPageTour(QWidget* filterBar);
+    // configureListPageTourSteps：按页面实际控件（筛选标签、判定列、说明条）组装列表页小引导步骤。
+    void configureListPageTourSteps(ks::ui::SpotlightTour* listPageTour, QWidget* filterBar);
+    // m_featureTourState：新手引导运行状态；保持为最后一个成员，析构时最先释放，异步回调随之失效。
+    std::shared_ptr<MainWindowFeatureTourState> m_featureTourState;
 };
 
 #endif // MAINWINDOW_H

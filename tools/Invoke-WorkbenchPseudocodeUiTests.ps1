@@ -53,7 +53,9 @@ $cPageSources = @(
     "$cPageApp/UI/SmoothScrollSupport.cpp", "$cPageApp/UI/FlatButtonTheme.cpp", "$cPageApp/UI/ThemeBinding.cpp", "$cPageApp/UI/ThemeAccentIcon.cpp",
     "$cPageApp/UI/PrimaryPageStyle.cpp", "$cPageApp/UI/MainSurfaceStyle.cpp", "$cPageApp/UI/PageControlStyle.cpp",
     "$cPageApp/UI/PageTabMotion.cpp", "$cPageApp/UI/PageTabFocusStyle.cpp", "$cPageApp/UI/TabHierarchyTransition.cpp",
-    "$cPageApp/Internationalization/LanguageManager.cpp"
+    "$cPageApp/Internationalization/LanguageManager.cpp",
+    # 编辑器与字段视图共用的页内进度行（按需创建）及其阶段计数格式化。
+    "$cPageApp/UI/InlineProgressStrip.cpp", "$cPageApp/UI/ProgressStripSlot.cpp", "$cPageApp/UI/CollectionSummaryLine.cpp"
 )
 $cPageOldPath = $env:PATH
 $cPageOldPlatform = $env:QT_QPA_PLATFORM
@@ -63,7 +65,7 @@ Push-Location $cPageRepository
 try {
     $env:PATH = (Join-Path $cPageQt 'bin') + ';' + (Join-Path $cPageSdk ('bin/' + $cPageSdkVersion + '/x64')) + ';' + $cPageOldPath
     if (!$RunOnly) {
-        foreach ($cPageHeader in @("$cPageApp/UI/CodeEditorWidget.h", "$cPageApp/UI/StructuredFieldView.h", "$cPageApp/UI/MemoryWorkbench/WorkbenchPseudocodeView.h", "$cPageApp/UI/Decompiler/GhidraDecompiler.h")) {
+        foreach ($cPageHeader in @("$cPageApp/UI/CodeEditorWidget.h", "$cPageApp/UI/StructuredFieldView.h", "$cPageApp/UI/InlineProgressStrip.h", "$cPageApp/UI/MemoryWorkbench/WorkbenchPseudocodeView.h", "$cPageApp/UI/Decompiler/GhidraDecompiler.h")) {
             $cPageMoc = Join-Path $cPageOutput ('c_progress_moc_' + [IO.Path]::GetFileNameWithoutExtension($cPageHeader) + '.cpp')
             if (!$RelinkOnly) {
                 & (Join-Path $cPageQt 'bin/moc.exe') $cPageHeader -o $cPageMoc
