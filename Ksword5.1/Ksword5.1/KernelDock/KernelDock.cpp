@@ -459,22 +459,8 @@ void KernelDock::ensureCurrentTabReadyForDisplay()
     update();
 }
 
-void KernelDock::focusProcessProtectTab()
-{
-    if (m_tabWidget == nullptr ||
-        m_kernelAuditInnerTabWidget == nullptr ||
-        m_kernelAuditTabIndex < 0 ||
-        m_callbackTabIndex < 0)
-    {
-        return;
-    }
-
-    // 先选择二级“驱动回调”，再切入顶层聚合页；这样顶层页首次初始化时
-    // ensureTabInitialized 会直接构造进程保护页面，而不是先落到默认的 Inline Hook。
-    m_kernelAuditInnerTabWidget->setCurrentIndex(m_callbackTabIndex);
-    m_tabWidget->setCurrentIndex(m_kernelAuditTabIndex);
-    ensureTabInitialized(m_kernelAuditTabIndex);
-}
+// focusProcessProtectTab / focusProcessProtectTarget 定义在 KernelDock.CallbackIntercept.cpp：
+// 切到“进程保护”子页和预填目标都要调用回调页控制器，而控制器类只在那个文件里完整定义。
 
 QString KernelDock::displayStateSummary() const
 {

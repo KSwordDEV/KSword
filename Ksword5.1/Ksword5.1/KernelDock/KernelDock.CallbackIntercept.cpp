@@ -1802,6 +1802,104 @@ public:
         if (m_runtimeQuery != nullptr) m_runtimeQuery->close();
     }
 
+    // showProcessProtectPage：
+    // - 作用：把规则区的二级页切到“进程保护”；
+    // - 调用方式：KernelDock::focusProcessProtectTab 在驱动回调页同步构建完成后调用；
+    // - 入参：无；
+    // - 返回：true 表示进程保护页存在且已在前台，false 表示页面尚未建立。
+    bool showProcessProtectPage()
+    {
+        if (m_ruleTabWidget == nullptr || m_processProtectPage == nullptr)
+        {
+            return false;
+        }
+        m_ruleTabWidget->setCurrentWidget(m_processProtectPage);
+        return m_ruleTabWidget->currentWidget() == m_processProtectPage;
+    }
+
+    // prefillProcessProtectTarget：
+    // - 作用：把进程页带来的目标 PID 填进“受保护目标”输入框，作为待添加的草稿；
+    // - 调用方式：KernelDock::focusProcessProtectTarget 在切到进程保护页后调用；
+    // - 入参 processId：进程页菜单弹出前冻结的目标 PID，必须非零；
+    // - 入参 processName：同一时刻冻结的进程名，可为空；
+    // - 返回：true 表示已填入，false 表示 PID 无效或页面控件缺失；
+    // - 约束：只改匹配方式、目标输入框、规则名草稿和状态行，不添加规则，也不下发驱动。
+    bool prefillProcessProtectTarget(const quint32 processId, const QString& processName)
+    {
+        if (processId == 0U ||
+            m_processProtectKindCombo == nullptr ||
+            m_processProtectTargetEdit == nullptr)
+        {
+            return false;
+        }
+        if (!showProcessProtectPage())
+        {
+            return false;
+        }
+
+        // 匹配方式切到 PID：添加规则时 parseProcessProtectTargetInput 会按 PID 解析输入框。
+        const int pidKindIndex = m_processProtectKindCombo->findData(
+            static_cast<uint>(KSWORD_ARK_PROCESS_PROTECT_TARGET_KIND_PID)); // pidKindIndex：“PID”匹配方式在下拉框中的位置。
+        if (pidKindIndex < 0)
+        {
+            return false;
+        }
+        m_processProtectKindCombo->setCurrentIndex(pidKindIndex);
+        m_processProtectTargetEdit->setText(QString::number(processId));
+
+        // 规则名草稿：只在规则名框为空、或仍是上一次自动填入的名字时替换，
+        // 用户自己写的规则名保留不动；“添加规则”成功后该框会被清空，下次跳转可再次填入。
+        const QString trimmedProcessName = processName.trimmed(); // trimmedProcessName：去掉首尾空白的进程名。
+        if (m_processProtectRuleNameEdit != nullptr)
+        {
+            const QString currentRuleName = m_processProtectRuleNameEdit->text().trimmed(); // currentRuleName：规则名框里现有的内容。
+            if (currentRuleName.isEmpty() || currentRuleName == m_processProtectAutoRuleName)
+            {
+                const QString ruleNameDraft = trimmedProcessName.left(
+                    static_cast<int>(KSWORD_ARK_PROCESS_PROTECT_NAME_CHARS - 1U)); // ruleNameDraft：按协议长度截断后的规则名。
+                m_processProtectRuleNameEdit->setText(ruleNameDraft);
+                m_processProtectAutoRuleName = ruleNameDraft;
+            }
+        }
+
+        // 状态行写清填入了哪个进程，以及还需要用户自己完成的两步。
+        if (trimmedProcessName.isEmpty())
+        {
+            setProcessProtectStatusText(
+                kernelText("kernel.callback.intercept.process_protect.status.prefilled_pid",
+                    QStringLiteral("已填入 PID %1。确认后点“添加规则”，再点“应用到驱动”生效。"))
+                    .arg(processId));
+        }
+        else
+        {
+            // 用多参数 arg 一次替换，进程名里即使含有“%2”也不会被二次替换。
+            setProcessProtectStatusText(
+                kernelText("kernel.callback.intercept.process_protect.status.prefilled",
+                    QStringLiteral("已填入进程 %1（PID %2）。确认后点“添加规则”，再点“应用到驱动”生效。"))
+                    .arg(trimmedProcessName, QString::number(processId)));
+        }
+
+        // 延后一轮再滚动和聚焦：调用方随后才把内核 Dock 置顶，此时输入框可能还不可见。
+        // 由内向外让每层滚动区都露出输入框，最后聚焦并全选，用户一眼能看到填入的 PID。
+        QLineEdit* const targetEdit = m_processProtectTargetEdit; // targetEdit：要露出并聚焦的受保护目标输入框。
+        QWidget* const hostPage = m_hostPage;                     // hostPage：驱动回调页根，滚动区查找到这里为止。
+        QTimer::singleShot(0, targetEdit, [targetEdit, hostPage]()
+        {
+            for (QWidget* ancestor = targetEdit->parentWidget();
+                 ancestor != nullptr && ancestor != hostPage;
+                 ancestor = ancestor->parentWidget())
+            {
+                if (auto* scrollArea = qobject_cast<QScrollArea*>(ancestor))
+                {
+                    scrollArea->ensureWidgetVisible(targetEdit, 16, 16);
+                }
+            }
+            targetEdit->setFocus(Qt::OtherFocusReason);
+            targetEdit->selectAll();
+        });
+        return true;
+    }
+
 private:
     void updateControlActions()
     {
@@ -6658,6 +6756,7 @@ private:
     QPushButton* m_processProtectRefreshButton = nullptr;
     QPushButton* m_processProtectClearButton = nullptr;
     QLabel* m_processProtectStatusLabel = nullptr;
+    QString m_processProtectAutoRuleName; // m_processProtectAutoRuleName：上次从进程页跳转时自动填入的规则名，用来判断规则名框能否被下一次跳转替换。
 
     QCheckBox* m_processProtectKernelCheck = nullptr;
     QCheckBox* m_processProtectSelfHealCheck = nullptr;
@@ -6702,4 +6801,58 @@ void KernelDock::initializeCallbackInterceptTab()
     }
 
     m_callbackInterceptController = new CallbackInterceptController(m_callbackInterceptPage, this);
+}
+
+void KernelDock::focusProcessProtectTab()
+{
+    if (m_tabWidget == nullptr ||
+        m_kernelAuditInnerTabWidget == nullptr ||
+        m_kernelAuditTabIndex < 0 ||
+        m_callbackTabIndex < 0)
+    {
+        return;
+    }
+
+    // 先选择二级“驱动回调”，再切入顶层聚合页；这样顶层页首次初始化时
+    // ensureTabInitialized 会直接构造驱动回调页面，而不是先落到默认的 Inline Hook。
+    m_kernelAuditInnerTabWidget->setCurrentIndex(m_callbackTabIndex);
+    m_tabWidget->setCurrentIndex(m_kernelAuditTabIndex);
+    ensureTabInitialized(m_kernelAuditTabIndex);
+
+    // 驱动回调页由上面的惰性入口同步建好；再把规则区的二级页切到“进程保护”。
+    if (m_callbackInterceptController != nullptr)
+    {
+        m_callbackInterceptController->showProcessProtectPage();
+    }
+}
+
+void KernelDock::focusProcessProtectTarget(const quint32 processId, const QString& processName)
+{
+    // 先复用无参入口切到“驱动回调 -> 进程保护”，惰性页面在这里同步建好。
+    focusProcessProtectTab();
+    if (processId == 0U)
+    {
+        return;
+    }
+
+    // 只预填草稿：匹配方式、目标 PID、规则名和状态行；添加规则与应用到驱动仍由用户点击。
+    kLogEvent prefillEvent; // prefillEvent：本次跳转预填的日志事件，成功与失败共用同一个。
+    const bool prefilled = m_callbackInterceptController != nullptr &&
+        m_callbackInterceptController->prefillProcessProtectTarget(processId, processName); // prefilled：是否已填入保护页。
+    if (prefilled)
+    {
+        info << prefillEvent
+            << "[KernelDock] 已把进程页目标填入进程保护页, pid="
+            << processId
+            << ", name="
+            << processName.toStdString()
+            << eol;
+    }
+    else
+    {
+        warn << prefillEvent
+            << "[KernelDock] 进程保护页不可用，未填入目标, pid="
+            << processId
+            << eol;
+    }
 }
