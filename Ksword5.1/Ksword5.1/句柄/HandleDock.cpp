@@ -678,7 +678,10 @@ void HandleDock::initializeObjectHeaderTab()
     m_objectHeaderLayout->setContentsMargins(6, 6, 6, 6);
     m_objectHeaderLayout->setSpacing(6);
 
-    m_handleDetailStatusLabel = new QLabel(QStringLiteral("● 请选择一个句柄查看对象头证据"), m_objectHeaderPage);
+    // 本页由 Handle Table 页的当前选中句柄驱动：占位文字直接说明去哪里选，避免用户在本页找不到入口。
+    m_handleDetailStatusLabel = new QLabel(
+        QStringLiteral("● 请先在 Handle Table 页选中一个句柄，这里会显示它的对象头。"),
+        m_objectHeaderPage);
     m_handleDetailStatusLabel->setWordWrap(true);
     m_handleDetailStatusLabel->setMinimumWidth(0);
     m_handleDetailStatusLabel->setSizePolicy(
@@ -955,7 +958,9 @@ void HandleDock::initializeConnections()
                 {
                     m_handleDetailOperation->cancel();
                 }
-                showHandleDetailPlaceholder(QStringLiteral("请选择一个句柄查看详情。"));
+                // 选中项被清空时回到与初始占位相同的说明，告诉用户去 Handle Table 页重新选择。
+                showHandleDetailPlaceholder(
+                    QStringLiteral("● 请先在 Handle Table 页选中一个句柄，这里会显示它的对象头。"));
                 return;
             }
             requestHandleDetailRefresh(false);

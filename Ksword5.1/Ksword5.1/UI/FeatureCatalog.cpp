@@ -28,7 +28,11 @@ namespace ks::ui
             {FeatureGroup::Process, "process", "create", "创建进程", "", kNone},
             {FeatureGroup::Process, "handle", "handle.table", "句柄", "", kNone},
             {FeatureGroup::Process, "window", "window.list", "窗口列表", "", kNone},
+            // 窗口定时器、热键与钩子：窗口 Dock 的高频页，直接给入口。
+            {FeatureGroup::Process, "window", "window.timers", "窗口定时器", "计时器|SetTimer", kDrv},
+            {FeatureGroup::Process, "window", "window.hotkeys", "热键/钩子", "快捷键冲突|热键占用|消息钩子", kNone},
             {FeatureGroup::Process, "memory", "process_module", "进程与模块", "", kNone},
+            {FeatureGroup::Process, "memory", "regions", "内存区域", "内存布局|内存页|VirtualQuery", kNone},
             // ---- 启动与服务 ----
             {FeatureGroup::Startup, "startup", "startup.tab.overview", "启动项", "自启动|autorun", kNone},
             {FeatureGroup::Startup, "startup", "startup.tab.tasks", "计划任务", "", kNone},
@@ -56,10 +60,14 @@ namespace ks::ui
             {FeatureGroup::KernelDriver, "kernel", "audit.shadow", "Shadow 比较", "", kDrv},
             // ---- 网络 ----
             {FeatureGroup::Network, "network", "traffic", "流量监控", "", kNone},
+            // 页面名是 NIDS，目录里用“入侵检测”这个普通说法，NIDS 留作搜索词。
+            {FeatureGroup::Network, "network", "nids", "入侵检测", "NIDS|IDS|网络攻击", kNone},
             {FeatureGroup::Network, "network", "firewall", "防火墙", "", kNone},
             {FeatureGroup::Network, "network", "audit.cross-view", "TCP/UDP Cross-View", "", kDrv},
             {FeatureGroup::Network, "network", "audit.wfp", "WFP", "", kDrv},
             {FeatureGroup::Network, "network", "port-diagnostics", "端口诊断", "", kNone},
+            {FeatureGroup::Network, "network", "manual-request", "请求构造", "TCP|UDP|socket|发送数据包", kNone},
+            {FeatureGroup::Network, "network", "download", "多线程下载", "下载文件|下载器", kNone},
             {FeatureGroup::Network, "network", "dns", "DNS缓存", "", kNone},
             {FeatureGroup::Network, "network", "hosts-editor", "hosts文件编辑", "", kNone},
             {FeatureGroup::Network, "network", "route", "路由表", "", kNone},
@@ -74,23 +82,33 @@ namespace ks::ui
             {FeatureGroup::FileSystem, "registry", "registry.editor", "注册表编辑", "", kNone},
             {FeatureGroup::FileSystem, "registry", "registry.optimization", "系统优化", "", kNone},
             {FeatureGroup::FileSystem, "privilege", "privilege.tab.accounts", "账号", "", kNone},
+            // 用户组与指定身份启动：权限 Dock 里的一级页，id 带 workbench 前缀。
+            {FeatureGroup::FileSystem, "privilege", "privilege.workbench.tab.groups", "用户组", "本地组|Administrators|组成员", kNone},
+            {FeatureGroup::FileSystem, "privilege", "privilege.workbench.tab.launch", "指定身份启动", "以管理员运行|以普通用户运行|SYSTEM|TrustedInstaller", kNone},
             {FeatureGroup::FileSystem, "privilege", "privilege.tab.permissions", "权限", "", kNone},
             {FeatureGroup::FileSystem, "hardware", "hardware.tab.overview", "硬件概览", "", kNone},
             {FeatureGroup::FileSystem, "hardware", "hardware.tab.device_manager", "设备管理", "", kNone},
             {FeatureGroup::FileSystem, "misc", "misc.app", "应用控制", "", kNone},
+            {FeatureGroup::FileSystem, "misc", "misc.clipboard", "剪贴板保护", "剪切板|剪贴板拦截", kDrv},
             {FeatureGroup::FileSystem, "kernel", "misc.vbs", "VBS/HVCI", "", kDrv},
             {FeatureGroup::FileSystem, "kernel", "misc.integrity", "代码完整性", "", kDrv},
             {FeatureGroup::FileSystem, "misc", "misc.boot", "引导", "BCD", kRisk},
             {FeatureGroup::FileSystem, "misc", "misc.dse", "禁用签名验证", "DSE", kRisk},
             {FeatureGroup::FileSystem, "misc", "misc.disk", "磁盘编辑", "", kRisk},
+            // 存储控制器页直接操作控制器硬件，写入可能损坏磁盘数据，标高危；依赖驱动的存储控制器接口。
+            {FeatureGroup::FileSystem, "file", "file.tab.storage_controller", "存储控制器", "NVMe|AHCI|磁盘控制器", kRisk | kDrv},
             {FeatureGroup::FileSystem, "misc", "misc.time", "系统变速", "", kRisk | kDrv},
             {FeatureGroup::FileSystem, "hardware", "hardware.tab.hwid", "硬件标识设置", "HWID", kRisk},
             {FeatureGroup::FileSystem, "file", "file.tab.irpbuilder", "IRP 构造", "", kRisk | kDrv},
             {FeatureGroup::FileSystem, "driver", "operations", "驱动操作", "", kRisk},
             // ---- 监控与分析 ----
             {FeatureGroup::Monitor, "monitor", "ark-risk", "ARK 风险中心", "风险", kDrv},
+            // 性能监控在硬件 Dock，按用途归到监控组。
+            {FeatureGroup::Monitor, "hardware", "hardware.tab.utilization", "性能监控", "任务管理器|CPU|GPU|占用率", kNone},
             {FeatureGroup::Monitor, "monitor", "process-trace", "进程定向", "", kNone},
             {FeatureGroup::Monitor, "monitor", "kernel-callback", "内核回调", "", kDrv},
+            // 直接内核调用页用 ETW 采集系统调用，不依赖驱动。
+            {FeatureGroup::Monitor, "monitor", "direct-kernel-call", "直接内核调用", "syscall|系统调用", kNone},
             {FeatureGroup::Monitor, "monitor", "etw", "ETW监控", "", kNone},
             {FeatureGroup::Monitor, "monitor", "wmi", "WMI", "", kNone},
             {FeatureGroup::Monitor, "monitor", "winapi", "WinAPI", "", kNone},
@@ -98,6 +116,7 @@ namespace ks::ui
             {FeatureGroup::Monitor, "misc", "misc.minidump", "转储分析", "dump", kNone},
             {FeatureGroup::Monitor, "memory", "search", "内存搜索", "", kNone},
             {FeatureGroup::Monitor, "memory", "workbench", "内存工作台", "", kNone},
+            {FeatureGroup::Monitor, "memory", "system_audit", "系统内存审计", "Pool 标签|Big Pool|内核池|内存泄漏", kNone},
             {FeatureGroup::Monitor, "kernel", "misc.knowledge", "内核知识", "", kNone},
             // ---- 实验室 ----
             {FeatureGroup::Lab, "misc", "misc.hvci", "HVCI 绕过", "", kExp | kRisk | kDrv},

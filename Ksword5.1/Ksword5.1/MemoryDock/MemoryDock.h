@@ -882,6 +882,13 @@ private:
     // - 返回：无。
     void showProcessPteTranslateDetailByCurrentRow();
 
+    // updateProcessPteTranslateTargetDisplay：
+    // - 作用：刷新 PTE / VA 翻译页的“目标进程”只读行和地址框占位符；
+    // - 调用方式：页面创建末尾、切到该页时、附加状态刷新（updateStatusBarText）时调用；
+    // - 传入：无，读取当前附加 PID、进程名与内存工作台插入点；
+    // - 返回：无；页面尚未创建时直接返回，文字没变时不重复设置。
+    void updateProcessPteTranslateTargetDisplay();
+
     // refreshProcessMemoryEvidenceAsync：
     // - 作用：异步采集当前进程内存证据。
     // - 返回：无。
@@ -1078,6 +1085,7 @@ private:
     QWidget* m_tabProcessPteTranslate = nullptr;              // Tab9 页面容器。
     QPushButton* m_processPteTranslateRefreshButton = nullptr; // 刷新按钮。
     QCheckBox* m_processPteTranslateRiskOnlyCheck = nullptr;    // 仅风险项过滤。
+    QLabel* m_processPteTranslateTargetLabel = nullptr;         // 目标进程只读行：显示将翻译哪个进程。
     QLineEdit* m_processPteTranslateAddressEdit = nullptr;      // VA 输入框。
     QSpinBox* m_processPteTranslatePageCountSpin = nullptr;     // 采样页数。
     QLabel* m_processPteTranslateStatusLabel = nullptr;         // 状态标签。

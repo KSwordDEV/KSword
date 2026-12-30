@@ -411,7 +411,9 @@ void StartupDock::initializeConnections()
                     {
                         return;
                     }
-                    openSelectedFileLocation(category, tableWidget);
+                    // 双击与回车激活和右键首选项一致：在 KSword 文件页定位文件。
+                    // 驱动的相对映像路径会补成完整路径；没有路径或路径不完整时弹出说明。
+                    locateSelectedFileInFileDock(category, tableWidget);
                 });
         };
 
@@ -442,7 +444,8 @@ void StartupDock::initializeConnections()
                     treeItem->data(0, kStartupTreeNodeKindRole).toInt());
                 if (nodeKind == StartupTreeNodeKind::Entry)
                 {
-                    openSelectedFileLocation(StartupCategory::Registry, nullptr);
+                    // 具体启动项：与右键首选项一致，在 KSword 文件页定位文件。
+                    locateSelectedFileInFileDock(StartupCategory::Registry, nullptr);
                 }
                 else if (nodeKind == StartupTreeNodeKind::Group
                     || nodeKind == StartupTreeNodeKind::Placeholder)
