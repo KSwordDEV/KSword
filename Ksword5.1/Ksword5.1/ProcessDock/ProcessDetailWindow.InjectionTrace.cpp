@@ -4,12 +4,16 @@
 #include "../UI/PageControlStyle.h"
 
 #include "../ksword/process/injection_trace_collector.h"
+#include "../UI/InlineProgressStrip.h"
+#include "ProcessProgressStrips.h"
 
 #include <QBrush>
 #include <QFont>
 #include <QVariant>
 
+#include <atomic>
 #include <map>
+#include <memory>
 
 using namespace process_detail_window_internal;
 
@@ -1355,6 +1359,27 @@ void ProcessDetailWindow::requestAsyncInjectionTraceScan(const bool deepMode)
                                  QStringLiteral("● 正在做快速注入检查...")),
         true);
 
+    // 页内进度行：采集器不报告总量，显示忙碌滑块与用时；采集器在各步骤之间读取取消标记，
+    // 用户点停止或窗口关闭时置位，已完成的部分照常生成报告并标为不完整。
+    process_progress_strips::RunCancelFlag cancelFlag = std::make_shared<std::atomic_bool>(false); // 本轮取消标记。
+    ks::ui::InlineProgressStrip* const traceStrip = process_progress_strips::EnsureModuleTabStrip(
+        m_moduleTab, m_moduleLayout, m_moduleStatusLabel, process_progress_strips::ModuleTabTask::InjectionTrace);
+    if (traceStrip != nullptr)
+    {
+        cancelFlag = process_progress_strips::BeginStripRunCancel(traceStrip);
+        traceStrip->setCancelToolTip(injectionText("process.detail.injection.progress.cancel_tooltip",
+                                                   QStringLiteral("停止检查，并显示已完成部分的结果")));
+        traceStrip->setCancelHandler([this, cancelFlag]()
+        {
+            // 置位后采集器在下一个检查点停下；结果回到界面前先提示正在停止。
+            cancelFlag->store(true);
+            updateModuleStatusLabel(injectionText("process.detail.injection.status.stopping",
+                                                  QStringLiteral("● 正在停止注入检查...")),
+                                    true);
+        });
+        traceStrip->start(deepMode ? QStringLiteral("深度注入检查") : QStringLiteral("快速注入检查"), 0);
+    }
+
     const std::uint32_t pid = m_baseRecord.pid;
     const std::uint64_t creationTime100ns = m_baseRecord.creationTime100ns;
     const QString fallbackImagePath = QString::fromStdString(m_baseRecord.imagePath);
@@ -1379,7 +1404,7 @@ void ProcessDetailWindow::requestAsyncInjectionTraceScan(const bool deepMode)
         creationTime100ns,
         fallbackImagePath,
         processName,
-        deepMode, translator]()
+        deepMode, translator, cancelFlag]()
     {
         ks::process::InjectionTraceOptions options;
         options.deepMode = deepMode;
@@ -1390,6 +1415,11 @@ void ProcessDetailWindow::requestAsyncInjectionTraceScan(const bool deepMode)
             options.maxDurationMs = 120000ULL;
             options.maxReadBytes = 512ULL * 1024ULL * 1024ULL;
         }
+        // 取消标记：采集器在预算检查点读取，置位后按“已取消”截断并在报告里标明。
+        options.cancelled = [cancelFlag]()
+        {
+            return cancelFlag->load();
+        };
         auto prepared = makeInjectionReportValues();
         prepared->result = ks::process::ScanProcessInjectionTrace(
                 pid, creationTime100ns, fallbackImagePath, options);
@@ -1453,12 +1483,13 @@ void ProcessDetailWindow::requestAsyncInjectionTraceScan(const bool deepMode)
             [guard, localTicket, pid, creationTime100ns, processName, prepared]()
             {
                 const auto& result = prepared->result;
-                if (guard == nullptr || localTicket != guard->m_injectionTraceTicket ||
-                    pid != guard->m_baseRecord.pid || creationTime100ns != guard->m_baseRecord.creationTime100ns)
+                if (guard == nullptr || localTicket != guard->m_injectionTraceTicket)
                 {
                     return;
                 }
 
+                // 本轮检查已结束：先恢复两个按钮、移除取消标记并收起进度行。
+                // 窗口在检查期间换成另一个进程时也要恢复，否则按钮会一直禁用、进度行一直转。
                 guard->m_injectionTraceRunning = false;
                 if (guard->m_injectionTraceButton != nullptr)
                 {
@@ -1468,8 +1499,32 @@ void ProcessDetailWindow::requestAsyncInjectionTraceScan(const bool deepMode)
                 {
                     guard->m_injectionTraceDeepButton->setEnabled(true);
                 }
+                ks::ui::InlineProgressStrip* const finishedStrip = process_progress_strips::FindModuleTabStrip(
+                    guard->m_moduleTab, process_progress_strips::ModuleTabTask::InjectionTrace);
+                if (finishedStrip != nullptr)
+                {
+                    process_progress_strips::EndStripRunCancel(finishedStrip);
+                    finishedStrip->finish();
+                }
 
-                if (result.completed())
+                // 进程身份已变化：结果属于旧进程，丢弃且不弹出报告（与原先一致）。
+                if (pid != guard->m_baseRecord.pid || creationTime100ns != guard->m_baseRecord.creationTime100ns)
+                {
+                    return;
+                }
+
+                // stoppedByUser：采集器确认是按停止请求截断的；报告里同样标为不完整。
+                const bool stoppedByUser = result.completed() && result.report.coverage.cancelled;
+                if (stoppedByUser)
+                {
+                    guard->updateModuleStatusLabel(
+                        injectionText(
+                            "process.detail.injection.status.stopped",
+                            QStringLiteral("● 注入检查已停止，结果不完整；列出 %1 条待看的内容"))
+                            .arg(result.report.findings.size()),
+                        false);
+                }
+                else if (result.completed())
                 {
                     guard->updateModuleStatusLabel(
                         injectionText(

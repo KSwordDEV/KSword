@@ -4,6 +4,7 @@
 #include "../UI/TableCompleteExport.h"
 #include "WindowImmutableTableSupport.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/FlatButtonTheme.h"
 
@@ -53,6 +54,10 @@ namespace
 {
     constexpr std::uint32_t kMaxUserHandles = 0x10000U;
     constexpr std::uint32_t kMaximumKnownUserType = 21U;
+    // kGuiHandleStageCount：USER 句柄采集的阶段总数（读取共享表、整理条目）。
+    constexpr int kGuiHandleStageCount = 2;
+    // kGuiHandleProgressStride：每处理多少个表项报告一次进度，避免逐项上报。
+    constexpr std::uint32_t kGuiHandleProgressStride = 512U;
 
     enum GuiHandleColumn : int
     {
@@ -319,10 +324,13 @@ namespace
     }
 
     // 工作线程传入冻结文本与操作 trace，返回只含值的快照；失败同时记录对应阶段。
-    GuiHandleSnapshot collectGuiHandles(const ks::window::SnapshotTexts& texts, kLogEvent& trace)
+    // token 为本轮异步请求令牌，只用于报告“读取共享表 / 整理条目”两段进度（线程安全、只投递值）。
+    GuiHandleSnapshot collectGuiHandles(const ks::window::SnapshotTexts& texts, kLogEvent& trace,
+        const ks::ui::AsyncOperationToken& token)
     {
         GuiHandleSnapshot snapshot;
 #if !defined(_WIN64)
+        static_cast<void>(token);
         snapshot.statusText = texts.value(QStringLiteral("window.gui_handle.status.x64_only"), QStringLiteral("状态：当前 GUI Handle 枚举仅支持 x64 构建"));
         return snapshot;
 #else
@@ -395,11 +403,23 @@ namespace
             return snapshot;
         }
         const std::uint32_t handleCount = static_cast<std::uint32_t>(rawHandleCount); // 校验后的安全遍历上限。
+        // progressTotal：两段各遍历一次全部表项，百分比按两段合计的表项数换算。
+        const qint64 progressTotal = static_cast<qint64>(handleCount) * kGuiHandleStageCount;
         const std::size_t totalBytes = static_cast<std::size_t>(handleCount) * sharedInfo.handleEntrySize;
         std::vector<std::uint8_t> handleTable(totalBytes, 0U);
         std::uint32_t readableEntryCount = 0U;
         for (std::uint32_t index = 0U; index < handleCount; ++index)
         {
+            // 第一段：每读取固定数量的表项报告一次进度，UI 线程按约 100ms 合并显示。
+            if ((index % kGuiHandleProgressStride) == 0U)
+            {
+                token.reportProgress(
+                    static_cast<qint64>(index),
+                    progressTotal,
+                    QStringLiteral("读取 USER 句柄表"),
+                    0,
+                    kGuiHandleStageCount);
+            }
             const std::size_t entryOffset = static_cast<std::size_t>(index) * sharedInfo.handleEntrySize;
             if (entryOffset > (std::numeric_limits<std::uintptr_t>::max)() - sharedInfo.handleEntries)
             {
@@ -445,6 +465,16 @@ namespace
         std::uint32_t visibleCount = 0U;
         for (std::uint32_t index = 0U; index < handleCount; ++index)
         {
+            // 第二段：整理条目同样按固定间隔报告，已完成量接在第一段的全部表项之后。
+            if ((index % kGuiHandleProgressStride) == 0U)
+            {
+                token.reportProgress(
+                    static_cast<qint64>(handleCount) + static_cast<qint64>(index),
+                    progressTotal,
+                    QStringLiteral("整理句柄条目"),
+                    1,
+                    kGuiHandleStageCount);
+            }
             const std::size_t entryOffset = static_cast<std::size_t>(index) * sharedInfo.handleEntrySize;
             const std::uint8_t* entry = handleTable.data() + entryOffset;
             const std::uintptr_t rawObject = readValue<std::uintptr_t>(entry, sharedInfo.handleEntrySize, 0U);
@@ -546,11 +576,24 @@ WindowGuiHandleTab::WindowGuiHandleTab(QWidget* parent)
     m_refreshOperation = new ks::ui::AsyncOperation(this);
     initializeUi();
     m_refreshOperation->setStateChangedCallback([this] { reconcileRefreshState(); });
+    // 采集 worker 经令牌报告的阶段与表项计数在 UI 线程合并投递；只在刷新进行中交给进度行显示。
+    m_refreshOperation->setProgressCallback([this](const ks::ui::AsyncProgress& progress)
+        {
+            if (m_progressStrip != nullptr && m_refreshing)
+            {
+                m_progressStrip->setProgress(progress);
+            }
+        });
 }
 
 WindowGuiHandleTab::~WindowGuiHandleTab()
 {
     m_refreshOperation->close();
+    // 页面销毁：close() 之后不再投递进度，收起进度行并停止其计时器。
+    if (m_progressStrip != nullptr)
+    {
+        m_progressStrip->finish();
+    }
     ks::window::retireSnapshotValues(std::move(m_rows));
 }
 
@@ -609,6 +652,12 @@ void WindowGuiHandleTab::initializeUi()
     m_statusLabel->setStyleSheet(QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
     rootLayout->addWidget(m_statusLabel);
 
+    // 进度行：紧跟状态文字，刷新超过约 400ms 才显示阶段、百分比与用时，默认隐藏不占位。
+    // 采集只读当前进程内的共享表、通常很快结束，不提供取消按钮。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    m_progressStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+    rootLayout->addWidget(m_progressStrip);
+
     m_table = new ks::ui::ImmutableValueTable(this, {
         {QStringLiteral("window.gui_handle.header.handle"), QStringLiteral("句柄")},
         {QStringLiteral("window.gui_handle.header.type"), QStringLiteral("类型")},
@@ -656,6 +705,8 @@ void WindowGuiHandleTab::reconcileRefreshState()
     if (!m_refreshing || m_refreshOperation->isBusy() || m_refreshOperation->isInFlight()) return;
     const QPointer<WindowGuiHandleTab> alive(this);
     m_refreshing = false;
+    // 后台任务异常结束、未交付结果：收起进度行。
+    m_progressStrip->finish();
     m_refreshButton->setEnabled(true);
     if (alive && !m_refreshOperation->isBusy() && !m_refreshOperation->isInFlight())
     {
@@ -683,11 +734,13 @@ void WindowGuiHandleTab::refreshAsync()
         "window.gui_handle.status.refreshing",
         QStringLiteral("状态：正在读取 gSharedInfo 与 USER Handle 共享表...")));
     if (!alive) return;
+    // 进度行：先显示第一段阶段文字（总量未知），worker 读到表项数后改为按百分比推进。
+    m_progressStrip->start(QStringLiteral("读取 USER 句柄表"), 0);
     const auto trace = std::make_shared<kLogEvent>(); // 本轮 worker 与异常回调共享同一事件身份。
     m_refreshOperation->submit<ks::window::SnapshotTexts, std::shared_ptr<const GuiHandleSnapshot>>(
         freezeSnapshotTexts(),
-        [trace](const ks::window::SnapshotTexts& texts, const ks::ui::AsyncOperationToken&) {
-            auto snapshot = collectGuiHandles(texts, *trace);
+        [trace](const ks::window::SnapshotTexts& texts, const ks::ui::AsyncOperationToken& token) {
+            auto snapshot = collectGuiHandles(texts, *trace, token);
             snapshot.tableValues = ks::window::makeWindowTableSource(std::move(snapshot.rows), {ColumnHandle, ColumnTypeId, ColumnUnique, ColumnObjectRaw});
             return ks::window::makeSnapshotValue<GuiHandleSnapshot>(std::move(snapshot));
         },
@@ -698,6 +751,8 @@ void WindowGuiHandleTab::refreshAsync()
             const QPointer<WindowGuiHandleTab> alive(this);
             const auto failedGeneration = m_refreshOperation->generation();
             m_refreshing = false;
+            // worker 抛出异常：收起进度行，状态文字随后写出失败说明。
+            m_progressStrip->finish();
             m_refreshButton->setEnabled(true);
             if (alive && m_refreshOperation->isCurrent(failedGeneration))
             {
@@ -727,6 +782,8 @@ bool WindowGuiHandleTab::applySnapshot(ks::ui::ImmutableTableSource rows, const 
     if (!safeThis || !safeThis->m_refreshOperation->isCurrent(ticket)) return true;
 
     m_refreshing = false;
+    // 结果开始提交（含采集失败的状态说明）：收起进度行，状态文字随后换成本轮结果。
+    m_progressStrip->finish();
     m_refreshButton->setEnabled(true);
     if (!safeThis || !safeThis->m_refreshOperation->isCurrent(ticket)) return true;
     ks::window::retireSnapshotValues(std::move(m_rows));

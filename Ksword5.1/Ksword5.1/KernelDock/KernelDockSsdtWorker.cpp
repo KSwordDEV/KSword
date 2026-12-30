@@ -1,6 +1,7 @@
 #include "KernelDockSsdtWorker.h"
 
 #include "KernelCleanImageBaseline.h"
+#include "KernelScanProgress.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 
 #include <algorithm>
@@ -97,10 +98,19 @@ namespace
     }
 }
 
-bool runSsdtSnapshotTask(std::vector<KernelSsdtEntry>& rowsOut, QString& errorTextOut)
+bool runSsdtSnapshotTask(
+    std::vector<KernelSsdtEntry>& rowsOut,
+    QString& errorTextOut,
+    ksword::kernel_progress::ThrottledProgressRelay* const progressRelay)
 {
     rowsOut.clear();
     errorTextOut.clear();
+
+    // 第 1 阶段：一次 IOCTL 读取 SSDT，期间没有可报告的计数。
+    if (progressRelay != nullptr)
+    {
+        progressRelay->report(0, 0, QStringLiteral("正在读取服务表"), 0);
+    }
 
     // KernelDock only asks ArkDriverClient for the R0 SSDT snapshot. The worker
     // still owns UI row shaping, sorting, and localized error text.
@@ -131,6 +141,11 @@ bool runSsdtSnapshotTask(std::vector<KernelSsdtEntry>& rowsOut, QString& errorTe
         && static_cast<std::uint64_t>(enumResult.serviceCountFromTable)
             * tableEntrySize <= 64U * 1024U)
     {
+        // 第 2 阶段：读取并校验磁盘上的内核映像，再与内存中的服务表比对；单次比对没有计数。
+        if (progressRelay != nullptr)
+        {
+            progressRelay->report(0, 0, QStringLiteral("正在比对磁盘基线"), 1);
+        }
         tableBaseline =
             ks::kernel::KernelCleanImageBaseline::compareAddress(
                 enumResult.serviceTableBase,

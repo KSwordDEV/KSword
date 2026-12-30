@@ -7,8 +7,10 @@
 #include "../UI/VisibleTableWidget.h"
 
 #include "KernelDeviceDriverObjectsWorker.h"
+#include "KernelScanProgress.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/StructuredFieldView.h"
 #include "../UI/DetailLayoutRegistry.h"
 #include "../UI/TableInteractionSupport.h"
@@ -52,6 +54,9 @@ namespace
     {
         return ks::i18n::contextText(QString::fromLatin1(key), fallbackText);
     }
+
+    // kIoTimerStageCount：刷新分两个阶段——枚举对象命名空间、逐个查询 DriverObject 的设备定时器。
+    constexpr int kIoTimerStageCount = 2;
 
     // makeReadOnlyItem：统一创建不可编辑表格项，并保留完整 tooltip。
     QTableWidgetItem* makeReadOnlyItem(const QString& text)
@@ -185,6 +190,10 @@ void KernelIoTimerTab::initializeUi()
     ks::ui::NormalizeToolbarRow(toolbarLayout);
     rootLayout->addLayout(toolbarLayout);
 
+    // 查询进度行：紧贴工具栏下方，默认隐藏不占位；逐个 DriverObject 查询时显示 已完成/总数。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    rootLayout->addWidget(m_progressStrip);
+
     auto* splitter = new QSplitter(Qt::Vertical, this);
     m_table = new QTableWidget(splitter);
     ks::ui::SetTableRowFilterBusinessOwnership(m_table, ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
@@ -296,13 +305,30 @@ void KernelIoTimerTab::refreshAsync()
     m_statusLabel->setText(
         ioTimerText("kernel.iotimer.status.refreshing", QStringLiteral("状态：正在枚举 DriverObject / DeviceObject...")));
 
+    // 查询进度：第 1 阶段枚举命名空间（总量未知），第 2 阶段逐个 DriverObject 串行查询（已完成/总数）。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在枚举对象命名空间"),
+        0);
+    // progressRelay：随任务移入线程池；lambda 被线程池以 const 方式调用，因此放在共享指针里修改。
+    auto progressRelay = std::make_shared<ksword::kernel_progress::ThrottledProgressRelay>(
+        m_progressStrip,
+        progressGeneration,
+        kIoTimerStageCount);
+
     QPointer<KernelIoTimerTab> guardThis(this);
-    QThreadPool::globalInstance()->start([guardThis, refreshTicket]() {
-        auto snapshot = std::make_shared<Snapshot>(collectSnapshot());
+    QThreadPool::globalInstance()->start([guardThis, refreshTicket, progressRelay, progressGeneration]() {
+        auto snapshot = std::make_shared<Snapshot>(collectSnapshot(progressRelay.get()));
         QMetaObject::invokeMethod(
             QCoreApplication::instance(),
-            [guardThis, refreshTicket, snapshot]() {
-                if (guardThis == nullptr || refreshTicket != guardThis->m_refreshTicket)
+            [guardThis, refreshTicket, progressGeneration, snapshot]() {
+                if (guardThis == nullptr)
+                {
+                    return;
+                }
+                // 无论本轮结果是否仍被采用，都结束属于本轮的进度行（已被新一轮取代时自动忽略）。
+                ksword::kernel_progress::finishStripRun(guardThis->m_progressStrip, progressGeneration);
+                if (refreshTicket != guardThis->m_refreshTicket)
                 {
                     return;
                 }
@@ -312,11 +338,18 @@ void KernelIoTimerTab::refreshAsync()
     });
 }
 
-KernelIoTimerTab::Snapshot KernelIoTimerTab::collectSnapshot()
+KernelIoTimerTab::Snapshot KernelIoTimerTab::collectSnapshot(
+    ksword::kernel_progress::ThrottledProgressRelay* const progressRelay)
 {
     Snapshot snapshot;
     std::vector<KernelDeviceDriverObjectEntry> namespaceRows;
     QString namespaceError;
+
+    // 第 1 阶段：枚举对象命名空间，期间没有可报告的计数。
+    if (progressRelay != nullptr)
+    {
+        progressRelay->report(0, 0, QStringLiteral("正在枚举对象命名空间"), 0);
+    }
     if (!runKernelDeviceDriverObjectsSnapshotTask(namespaceRows, namespaceError))
     {
         snapshot.namespaceError = namespaceError;
@@ -334,10 +367,21 @@ KernelIoTimerTab::Snapshot KernelIoTimerTab::collectSnapshot()
     }
     snapshot.driverObjectsDiscovered = static_cast<std::uint32_t>(driverObjectPaths.size());
 
+    // 第 2 阶段：逐个 DriverObject 串行查询；driverTotal 即进度总量。
+    const qint64 driverTotal = static_cast<qint64>(driverObjectPaths.size());
     ksword::ark::DriverClient driverClient;
     std::set<std::uint64_t> seenTimerAddresses;
     for (const QString& driverObjectPath : driverObjectPaths)
     {
+        // 每个 DriverObject 查询前报告已完成数量；节流器负责合并高频更新。
+        if (progressRelay != nullptr)
+        {
+            progressRelay->report(
+                static_cast<qint64>(snapshot.driverObjectsQueried),
+                driverTotal,
+                QStringLiteral("正在读取设备定时器"),
+                1);
+        }
         const ksword::ark::DriverObjectQueryResult queryResult = driverClient.queryDriverObject(
             driverObjectPath.toStdWString(),
             KSWORD_ARK_DRIVER_OBJECT_QUERY_FLAG_INCLUDE_DEVICES |
@@ -391,6 +435,12 @@ KernelIoTimerTab::Snapshot KernelIoTimerTab::collectSnapshot()
             row.queryFieldFlags = queryResult.fieldFlags;
             snapshot.rows.push_back(std::move(row));
         }
+    }
+
+    // 全部 DriverObject 已查询完毕：立即投递满格计数。
+    if (progressRelay != nullptr)
+    {
+        progressRelay->report(driverTotal, driverTotal, QStringLiteral("正在读取设备定时器"), 1);
     }
 
     std::sort(snapshot.rows.begin(), snapshot.rows.end(), [](const IoTimerRow& left, const IoTimerRow& right) {

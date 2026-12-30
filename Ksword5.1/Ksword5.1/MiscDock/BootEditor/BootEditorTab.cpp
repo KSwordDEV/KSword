@@ -1,4 +1,5 @@
 #include "BootEditorTab.h"
+#include "BootEditorSearchText.h"
 #include "../../UI/AsyncOperation.h"
 #include "../../Internationalization/LanguageManager.h"
 #include "../../UI/TableContextMenu.h"
@@ -50,80 +51,17 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <initializer_list>
+
+// 可搜索文字表与页面构造共用 BootEditorSearchText.h，这里只引入需要的名字。
+using ks::misc::boot_editor::BootSearchText;
+using ks::misc::boot_editor::bootSearchEntry;
+using ks::misc::boot_editor::bootSearchHeaders;
+using ks::misc::boot_editor::bootSearchSource;
+using ks::misc::boot_editor::bootSearchTarget;
 
 namespace
 {
-
-    enum class BootSearchText
-    {
-        Filter, Admin, NonAdmin, Basic, Identifier, Type, PolicyUnchanged, PolicyStandard, PolicyLegacy, IdentifierCaption, TypeCaption, DescriptionCaption, DeviceCaption, OsDeviceCaption, PathCaption, SystemRootCaption, LocaleCaption, PolicyCaption, TimeoutCaption, ApplyTimeout, LegacySection, FlagsSection, TestSigning, NoIntegrity, Debug, BootLog, BaseVideo, Recovery, SafeOff, SafeMinimal, SafeNetwork, SafeShell, SafeCaption, CustomSection, ApplyEntry, Reload, HeaderIdentifier, HeaderDescription, HeaderType, HeaderDevice, HeaderPath, HeaderState, Output, Status
-    };
-    struct BootSearchEntry { const char* target; const char* source; bool mnemonic; };
-    constexpr BootSearchEntry kBootSearchTexts[] = {
-        {"ks_boot_filter", "筛选：标识符/描述/路径/类型", false},
-        {"ks_boot_admin", "权限：管理员（可编辑）", false},
-        {"ks_boot_admin", "权限：非管理员（多数写操作会失败）", false},
-        {"ks_boot_basic", "基础字段", false},
-        {"ks_boot_identifier", "-", false},
-        {"ks_boot_type", "-", false},
-        {"ks_boot_policy", "不修改", false},
-        {"ks_boot_policy", "Standard", false},
-        {"ks_boot_policy", "Legacy", false},
-        {"ks_boot_identifier_caption", "标识符", false},
-        {"ks_boot_type_caption", "对象类型", false},
-        {"ks_boot_description_caption", "描述 description", false},
-        {"ks_boot_device_caption", "设备 device", false},
-        {"ks_boot_osdevice_caption", "OS 设备 osdevice", false},
-        {"ks_boot_path_caption", "加载路径 path", false},
-        {"ks_boot_systemroot_caption", "系统根 systemroot", false},
-        {"ks_boot_locale_caption", "区域 locale", false},
-        {"ks_boot_policy_caption", "启动菜单策略", false},
-        {"ks_boot_timeout_caption", "菜单等待超时", false},
-        {"ks_boot_apply_timeout", "应用 bootmgr 超时", true},
-        {"ks_boot_legacy_section", "传统引导（Legacy/F8）", true},
-        {"ks_boot_flags_section", "高级开关", true},
-        {"ks_boot_testsigning", "开启测试签名 (testsigning)", true},
-        {"ks_boot_nointegrity", "关闭完整性检查 (nointegritychecks)", true},
-        {"ks_boot_debug", "开启内核调试 (debug)", true},
-        {"ks_boot_bootlog", "开启启动日志 (bootlog)", true},
-        {"ks_boot_basevideo", "使用基础视频驱动 (basevideo)", true},
-        {"ks_boot_recovery", "启用恢复环境 (recoveryenabled)", true},
-        {"ks_boot_safeboot", "关闭安全模式", false},
-        {"ks_boot_safeboot", "最小安全模式", false},
-        {"ks_boot_safeboot", "网络安全模式", false},
-        {"ks_boot_safeboot", "命令行安全模式", false},
-        {"ks_boot_safeboot_caption", "safeboot 模式", false},
-        {"ks_boot_custom_section", "自定义命令", true},
-        {"ks_boot_apply_entry", "应用当前条目", true},
-        {"ks_boot_reload", "重读当前条目", true},
-        {"ks_boot_entries", "标识符", false},
-        {"ks_boot_entries", "描述", false},
-        {"ks_boot_entries", "类型", false},
-        {"ks_boot_entries", "设备", false},
-        {"ks_boot_entries", "路径", false},
-        {"ks_boot_entries", "状态", false},
-        {"ks_boot_output", "原始输出", false},
-        {"ks_boot_status", "状态：尚未加载 BCD 数据", false},
-    };
-    const BootSearchEntry& bootSearchEntry(BootSearchText id)
-    {
-        return kBootSearchTexts[static_cast<int>(id)];
-    }
-    QString bootSearchSource(BootSearchText id)
-    {
-        return QString::fromUtf8(bootSearchEntry(id).source);
-    }
-    QString bootSearchTarget(BootSearchText id)
-    {
-        return QString::fromLatin1(bootSearchEntry(id).target);
-    }
-    QStringList bootSearchHeaders()
-    {
-        return {bootSearchSource(BootSearchText::HeaderIdentifier), bootSearchSource(BootSearchText::HeaderDescription),
-            bootSearchSource(BootSearchText::HeaderType), bootSearchSource(BootSearchText::HeaderDevice),
-            bootSearchSource(BootSearchText::HeaderPath), bootSearchSource(BootSearchText::HeaderState)};
-    }
-
     // 列索引常量：
     // - 统一定义条目表格列顺序；
     // - 避免代码中散落魔法数字。
@@ -192,37 +130,76 @@ namespace
     }
 }
 
+// coldSearchBody：
+// - 作用：页面尚未构造时，向全局搜索提供本页真实可搜索文字及其目标 objectName；
+// - 调用方式：MiscDock::navigationCatalog 在引导页未创建时调用；
+// - 入参：无；
+// - 返回：按页面阅读顺序排列的搜索正文记录。
 QVector<ks::ui::PageSearchBodyText> BootEditorTab::coldSearchBody()
 {
     QVector<ks::ui::PageSearchBodyText> body;
-    body.reserve(43);
+    body.reserve(static_cast<int>(BootSearchText::Count));
     const auto text = [](BootSearchText id) { return ks::i18n::sourceText(bootSearchSource(id)); };
     const auto append = [&body, &text](BootSearchText id, const QStringList& groups = {}) {
         body.append({text(id), bootSearchTarget(id), groups, bootSearchEntry(id).mnemonic});
     };
+    // appendSection：先登记分区标题，再按分区归属登记其中的说明、标签、占位与选项。
+    const auto appendSection = [&append, &text](BootSearchText section, std::initializer_list<BootSearchText> members) {
+        append(section);
+        const QStringList groups{text(section)};
+        for (const BootSearchText id : members)
+        {
+            append(id, groups);
+        }
+    };
+
+    // 顶部工具栏。
     append(BootSearchText::Filter);
     append(isCurrentProcessElevated() ? BootSearchText::Admin : BootSearchText::NonAdmin);
-    // Follow the original QObject order after ParameterWorkspace reparents the
-    // two parameter columns, fixed actions and result splitter. Collapsed
-    // Legacy/custom contents are not revealable under the old search rules.
-    append(BootSearchText::Basic);
-    const QStringList basic{text(BootSearchText::Basic)};
-    for (const auto id : {BootSearchText::Identifier, BootSearchText::Type,
-        BootSearchText::PolicyUnchanged, BootSearchText::PolicyStandard, BootSearchText::PolicyLegacy,
-        BootSearchText::IdentifierCaption, BootSearchText::TypeCaption, BootSearchText::DescriptionCaption,
-        BootSearchText::DeviceCaption, BootSearchText::OsDeviceCaption, BootSearchText::PathCaption,
-        BootSearchText::SystemRootCaption, BootSearchText::LocaleCaption, BootSearchText::PolicyCaption,
-        BootSearchText::TimeoutCaption, BootSearchText::ApplyTimeout}) append(id, basic);
+
+    // 左列分区：目标条目、菜单显示、启动文件位置、启动管理器。
+    appendSection(BootSearchText::TargetSection, {BootSearchText::TargetNote,
+        BootSearchText::IdentifierCaption, BootSearchText::Identifier, BootSearchText::IdentifierHelp,
+        BootSearchText::TypeCaption, BootSearchText::Type});
+    appendSection(BootSearchText::Basic, {BootSearchText::BasicNote,
+        BootSearchText::DescriptionCaption, BootSearchText::DescriptionPlaceholder, BootSearchText::DescriptionHelp,
+        BootSearchText::LocaleCaption, BootSearchText::LocalePlaceholder, BootSearchText::LocaleHelp,
+        BootSearchText::PolicyCaption, BootSearchText::PolicyUnchanged, BootSearchText::PolicyStandard,
+        BootSearchText::PolicyLegacy});
+    appendSection(BootSearchText::LocationSection, {BootSearchText::LocationNote,
+        BootSearchText::DeviceCaption, BootSearchText::DevicePlaceholder, BootSearchText::DeviceHelp,
+        BootSearchText::PathCaption, BootSearchText::PathPlaceholder, BootSearchText::PathHelp,
+        BootSearchText::OsDeviceCaption, BootSearchText::OsDevicePlaceholder, BootSearchText::OsDeviceHelp,
+        BootSearchText::SystemRootCaption, BootSearchText::SystemRootPlaceholder, BootSearchText::SystemRootHelp});
+    appendSection(BootSearchText::BootMgrSection, {BootSearchText::BootMgrNote,
+        BootSearchText::TimeoutCaption, BootSearchText::TimeoutHelp});
+
+    // 右列分区：安全与调试默认展开，正文可搜索；诊断与恢复为常驻分区。
+    appendSection(BootSearchText::FlagsSection, {BootSearchText::FlagsNote,
+        BootSearchText::TestSigning, BootSearchText::TestSigningHelp,
+        BootSearchText::NoIntegrity, BootSearchText::NoIntegrityHelp,
+        BootSearchText::Debug, BootSearchText::DebugHelp,
+        BootSearchText::NxCaption, BootSearchText::NxUnchanged, BootSearchText::NxOptIn,
+        BootSearchText::NxOptOut, BootSearchText::NxAlwaysOn, BootSearchText::NxAlwaysOff});
+    appendSection(BootSearchText::RecoverySection, {BootSearchText::RecoveryNote,
+        BootSearchText::BootLog, BootSearchText::BootLogHelp,
+        BootSearchText::BaseVideo, BootSearchText::BaseVideoHelp,
+        BootSearchText::Recovery, BootSearchText::RecoveryHelp,
+        BootSearchText::SafeCaption, BootSearchText::SafeOff, BootSearchText::SafeMinimal,
+        BootSearchText::SafeNetwork, BootSearchText::SafeShell});
+
+    // 默认折叠的传统引导与自定义命令只登记标题，收起时正文按原规则不可跳转。
     append(BootSearchText::LegacySection);
-    append(BootSearchText::FlagsSection);
-    for (const auto id : {BootSearchText::TestSigning, BootSearchText::NoIntegrity, BootSearchText::Debug,
-        BootSearchText::BootLog, BootSearchText::BaseVideo, BootSearchText::Recovery,
-        BootSearchText::SafeOff, BootSearchText::SafeMinimal, BootSearchText::SafeNetwork,
-        BootSearchText::SafeShell, BootSearchText::SafeCaption, BootSearchText::CustomSection,
-        BootSearchText::ApplyEntry, BootSearchText::Reload, BootSearchText::HeaderIdentifier,
-        BootSearchText::HeaderDescription, BootSearchText::HeaderType, BootSearchText::HeaderDevice,
-        BootSearchText::HeaderPath, BootSearchText::HeaderState, BootSearchText::Output,
-        BootSearchText::Status}) append(id);
+    append(BootSearchText::CustomSection);
+
+    // 固定动作栏与结果区。
+    for (const auto id : {BootSearchText::ApplyEntry, BootSearchText::ApplyTimeout, BootSearchText::Reload,
+        BootSearchText::HeaderIdentifier, BootSearchText::HeaderDescription, BootSearchText::HeaderType,
+        BootSearchText::HeaderDevice, BootSearchText::HeaderPath, BootSearchText::HeaderState,
+        BootSearchText::Output, BootSearchText::Status})
+    {
+        append(id);
+    }
     return body;
 }
 
@@ -396,214 +373,14 @@ void BootEditorTab::initializeCenterPane()
     entryHeader->setSectionResizeMode(kColumnPath, QHeaderView::Stretch);
     entryHeader->setSectionResizeMode(kColumnFlags, QHeaderView::ResizeToContents);
 
-    // 合并原来两列输入；各设置分区按自然高度排列，低频开关可展开。
+    // 参数区由 BootEditorTab.Parameters.cpp 按用途分区搭建；这里只保存工作区指针。
     m_editorPane = workspace;
+    m_workspace = workspace;
     m_editorPaneLayout = workspace->parameters();
-    QWidget* leftEditorColumn = workspace;
-    QWidget* middleEditorColumn = workspace;
-    QVBoxLayout* leftEditorLayout = workspace->parameters();
-    QVBoxLayout* middleEditorLayout = workspace->parameters();
     QWidget* outputEditorColumn = new QWidget(m_mainSplitter);
     QVBoxLayout* outputEditorLayout = new QVBoxLayout(outputEditorColumn);
     outputEditorLayout->setContentsMargins(0, 0, 0, 0);
     outputEditorLayout->setSpacing(6);
-
-    // 基础字段编辑组。
-    QGroupBox* basicGroup = new QGroupBox(bootSearchSource(BootSearchText::Basic), leftEditorColumn);
-    basicGroup->setObjectName(bootSearchTarget(BootSearchText::Basic));
-    ks::ui::StylePrimaryGroup(basicGroup);
-    QFormLayout* basicLayout = new QFormLayout(basicGroup);
-    basicLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    basicLayout->setRowWrapPolicy(QFormLayout::WrapLongRows);
-
-    m_identifierValueLabel = new QLabel(bootSearchSource(BootSearchText::Identifier), basicGroup);
-    m_identifierValueLabel->setObjectName(bootSearchTarget(BootSearchText::Identifier));
-    m_identifierValueLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_identifierValueLabel->setWordWrap(true);
-    m_typeValueLabel = new QLabel(bootSearchSource(BootSearchText::Type), basicGroup);
-    m_typeValueLabel->setObjectName(bootSearchTarget(BootSearchText::Type));
-    m_typeValueLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_typeValueLabel->setWordWrap(true);
-    m_descriptionEdit = new QLineEdit(basicGroup);
-    m_deviceEdit = new QLineEdit(basicGroup);
-    m_osDeviceEdit = new QLineEdit(basicGroup);
-    m_pathEdit = new QLineEdit(basicGroup);
-    m_systemRootEdit = new QLineEdit(basicGroup);
-    m_localeEdit = new QLineEdit(basicGroup);
-    m_bootMenuPolicyCombo = new QComboBox(basicGroup);
-    m_bootMenuPolicyCombo->setObjectName(bootSearchTarget(BootSearchText::PolicyUnchanged));
-    ks::ui::StylePrimaryCombo(m_bootMenuPolicyCombo);
-    m_bootMenuPolicyCombo->addItem(bootSearchSource(BootSearchText::PolicyUnchanged), QString());
-    m_bootMenuPolicyCombo->addItem(bootSearchSource(BootSearchText::PolicyStandard), QStringLiteral("Standard"));
-    m_bootMenuPolicyCombo->addItem(bootSearchSource(BootSearchText::PolicyLegacy), QStringLiteral("Legacy"));
-    m_timeoutSpin = new QSpinBox(basicGroup);
-    m_timeoutSpin->setRange(0, 999);
-    m_timeoutSpin->setSuffix(QStringLiteral(" 秒"));
-
-    // BCD 编辑字段沿用共享输入层；不能在组合框已登记主题后再覆盖整份旧 QSS。
-    for (QLineEdit* field : {m_descriptionEdit, m_deviceEdit, m_osDeviceEdit,
-        m_pathEdit, m_systemRootEdit, m_localeEdit})
-    {
-        ks::ui::StyleStandaloneInput(field);
-    }
-    ks::ui::StyleStandaloneInput(m_timeoutSpin);
-
-    basicLayout->addRow(bootSearchSource(BootSearchText::IdentifierCaption), m_identifierValueLabel);
-    basicLayout->labelForField(m_identifierValueLabel)->setObjectName(bootSearchTarget(BootSearchText::IdentifierCaption));
-    basicLayout->addRow(bootSearchSource(BootSearchText::TypeCaption), m_typeValueLabel);
-    basicLayout->labelForField(m_typeValueLabel)->setObjectName(bootSearchTarget(BootSearchText::TypeCaption));
-    basicLayout->addRow(bootSearchSource(BootSearchText::DescriptionCaption), m_descriptionEdit);
-    basicLayout->labelForField(m_descriptionEdit)->setObjectName(bootSearchTarget(BootSearchText::DescriptionCaption));
-    basicLayout->addRow(bootSearchSource(BootSearchText::DeviceCaption), m_deviceEdit);
-    basicLayout->labelForField(m_deviceEdit)->setObjectName(bootSearchTarget(BootSearchText::DeviceCaption));
-    basicLayout->addRow(bootSearchSource(BootSearchText::OsDeviceCaption), m_osDeviceEdit);
-    basicLayout->labelForField(m_osDeviceEdit)->setObjectName(bootSearchTarget(BootSearchText::OsDeviceCaption));
-    basicLayout->addRow(bootSearchSource(BootSearchText::PathCaption), m_pathEdit);
-    basicLayout->labelForField(m_pathEdit)->setObjectName(bootSearchTarget(BootSearchText::PathCaption));
-    basicLayout->addRow(bootSearchSource(BootSearchText::SystemRootCaption), m_systemRootEdit);
-    basicLayout->labelForField(m_systemRootEdit)->setObjectName(bootSearchTarget(BootSearchText::SystemRootCaption));
-    basicLayout->addRow(bootSearchSource(BootSearchText::LocaleCaption), m_localeEdit);
-    basicLayout->labelForField(m_localeEdit)->setObjectName(bootSearchTarget(BootSearchText::LocaleCaption));
-    basicLayout->addRow(bootSearchSource(BootSearchText::PolicyCaption), m_bootMenuPolicyCombo);
-    basicLayout->labelForField(m_bootMenuPolicyCombo)->setObjectName(bootSearchTarget(BootSearchText::PolicyCaption));
-    basicLayout->addRow(bootSearchSource(BootSearchText::TimeoutCaption), m_timeoutSpin);
-    basicLayout->labelForField(m_timeoutSpin)->setObjectName(bootSearchTarget(BootSearchText::TimeoutCaption));
-
-    ks::ui::StyleParameterSection(basicGroup);
-    leftEditorLayout->addWidget(basicGroup);
-
-    // 传统引导快捷组：
-    // - 传统引导 = bootmenupolicy Legacy（可用 F8 菜单）；
-    // - 不等同于 BIOS/UEFI 固件模式切换（后者需在主板固件设置中操作）。
-    QGroupBox* legacyGroup = new QGroupBox(bootSearchSource(BootSearchText::LegacySection), leftEditorColumn);
-    ks::ui::StylePrimaryGroup(legacyGroup);
-    QVBoxLayout* legacyLayout = new QVBoxLayout(legacyGroup);
-    legacyLayout->setContentsMargins(8, 8, 8, 8);
-    legacyLayout->setSpacing(6);
-
-    m_legacyModeHintLabel = new QLabel(
-        QStringLiteral("说明：这里的“传统引导”是 Windows 启动菜单策略（bootmenupolicy=Legacy），"
-            "不是 BIOS/UEFI 模式切换。"),
-        legacyGroup);
-    m_legacyModeHintLabel->setWordWrap(true);
-    legacyLayout->addWidget(m_legacyModeHintLabel);
-
-    QWidget* legacyActionWidget = new QWidget(legacyGroup);
-    QVBoxLayout* legacyActionLayout = new QVBoxLayout(legacyActionWidget);
-    legacyActionLayout->setContentsMargins(0, 0, 0, 0);
-    legacyActionLayout->setSpacing(6);
-
-    m_setLegacyForSelectedButton = new QPushButton(QStringLiteral("当前项启用 Legacy"), legacyActionWidget);
-    m_setLegacyForSelectedButton->setToolTip(
-        QStringLiteral("对当前选中引导项执行：bcdedit /set <id> bootmenupolicy Legacy"));
-    m_setLegacyForSelectedButton->setIcon(QIcon(QStringLiteral(":/Icon/process_start.svg")));
-    legacyActionLayout->addWidget(m_setLegacyForSelectedButton);
-
-    m_setLegacyForDefaultButton = new QPushButton(QStringLiteral("默认项启用 Legacy"), legacyActionWidget);
-    m_setLegacyForDefaultButton->setToolTip(
-        QStringLiteral("对当前默认引导项执行：bcdedit /set <default> bootmenupolicy Legacy"));
-    m_setLegacyForDefaultButton->setIcon(QIcon(QStringLiteral(":/Icon/process_priority.svg")));
-    legacyActionLayout->addWidget(m_setLegacyForDefaultButton);
-
-    m_setStandardForSelectedButton = new QPushButton(QStringLiteral("当前项恢复 Standard"), legacyActionWidget);
-    m_setStandardForSelectedButton->setToolTip(
-        QStringLiteral("对当前选中引导项执行：bcdedit /set <id> bootmenupolicy Standard"));
-    m_setStandardForSelectedButton->setIcon(QIcon(QStringLiteral(":/Icon/process_refresh.svg")));
-    legacyActionLayout->addWidget(m_setStandardForSelectedButton);
-    for (QPushButton* button : { m_setLegacyForSelectedButton, m_setLegacyForDefaultButton, m_setStandardForSelectedButton })
-        ks::ui::NormalizeToolbarControl(button);
-    legacyLayout->addWidget(legacyActionWidget);
-    QWidget* legacySection = ks::ui::FoldParameterSection(legacyGroup); // 低频 Legacy 操作仍可折叠。
-    legacySection->findChild<QToolButton*>(QString(), Qt::FindDirectChildrenOnly)->setObjectName(bootSearchTarget(BootSearchText::LegacySection));
-    leftEditorLayout->addWidget(legacySection);
-
-    // 高级开关组。
-    QGroupBox* flagGroup = new QGroupBox(bootSearchSource(BootSearchText::FlagsSection), middleEditorColumn);
-    ks::ui::StylePrimaryGroup(flagGroup);
-    QVBoxLayout* flagLayout = new QVBoxLayout(flagGroup);
-    // 标题与内容之间保留额外顶部空间，避免全局 QGroupBox 标题压住第一个复选框。
-    flagLayout->setContentsMargins(8, 14, 8, 8);
-    flagLayout->setSpacing(4);
-
-    m_testSigningCheck = new QCheckBox(bootSearchSource(BootSearchText::TestSigning), flagGroup);
-    m_testSigningCheck->setObjectName(bootSearchTarget(BootSearchText::TestSigning));
-    m_noIntegrityCheck = new QCheckBox(bootSearchSource(BootSearchText::NoIntegrity), flagGroup);
-    m_noIntegrityCheck->setObjectName(bootSearchTarget(BootSearchText::NoIntegrity));
-    m_debugCheck = new QCheckBox(bootSearchSource(BootSearchText::Debug), flagGroup);
-    m_debugCheck->setObjectName(bootSearchTarget(BootSearchText::Debug));
-    m_bootLogCheck = new QCheckBox(bootSearchSource(BootSearchText::BootLog), flagGroup);
-    m_bootLogCheck->setObjectName(bootSearchTarget(BootSearchText::BootLog));
-    m_baseVideoCheck = new QCheckBox(bootSearchSource(BootSearchText::BaseVideo), flagGroup);
-    m_baseVideoCheck->setObjectName(bootSearchTarget(BootSearchText::BaseVideo));
-    m_recoveryEnabledCheck = new QCheckBox(bootSearchSource(BootSearchText::Recovery), flagGroup);
-    m_recoveryEnabledCheck->setObjectName(bootSearchTarget(BootSearchText::Recovery));
-    m_safeBootCombo = new QComboBox(flagGroup);
-    m_safeBootCombo->setObjectName(bootSearchTarget(BootSearchText::SafeOff));
-    ks::ui::StylePrimaryCombo(m_safeBootCombo);
-    m_safeBootCombo->setToolTip(QStringLiteral("设置 safeboot 模式。关闭会删除 safeboot 字段。"));
-    m_safeBootCombo->addItem(bootSearchSource(BootSearchText::SafeOff), QStringLiteral("off"));
-    m_safeBootCombo->addItem(bootSearchSource(BootSearchText::SafeMinimal), QStringLiteral("minimal"));
-    m_safeBootCombo->addItem(bootSearchSource(BootSearchText::SafeNetwork), QStringLiteral("network"));
-    m_safeBootCombo->addItem(bootSearchSource(BootSearchText::SafeShell), QStringLiteral("alternateshell"));
-
-    flagLayout->addWidget(m_testSigningCheck);
-    flagLayout->addWidget(m_noIntegrityCheck);
-    flagLayout->addWidget(m_debugCheck);
-    flagLayout->addWidget(m_bootLogCheck);
-    flagLayout->addWidget(m_baseVideoCheck);
-    flagLayout->addWidget(m_recoveryEnabledCheck);
-    auto* safeCaption = new QLabel(bootSearchSource(BootSearchText::SafeCaption), flagGroup);
-    safeCaption->setObjectName(bootSearchTarget(BootSearchText::SafeCaption));
-    flagLayout->addWidget(safeCaption);
-    flagLayout->addWidget(m_safeBootCombo);
-    QWidget* flagSection = ks::ui::FoldParameterSection(flagGroup, true); // 常用引导开关默认可见。
-    flagSection->findChild<QToolButton*>(QString(), Qt::FindDirectChildrenOnly)->setObjectName(bootSearchTarget(BootSearchText::FlagsSection));
-    middleEditorLayout->addWidget(flagSection);
-
-    // 应用动作区：分离“当前条目修改”和“bootmgr 全局参数”。
-    QWidget* actionWidget = workspace;
-    QHBoxLayout* actionLayout = workspace->actions();
-
-    m_applyEntryButton = new QPushButton(bootSearchSource(BootSearchText::ApplyEntry), actionWidget);
-    m_applyEntryButton->setObjectName(bootSearchTarget(BootSearchText::ApplyEntry));
-    m_applyEntryButton->setToolTip(QStringLiteral("按基础字段与高级开关写回当前选中的 BCD 条目"));
-    m_applyEntryButton->setIcon(QIcon(QStringLiteral(":/Icon/process_start.svg")));
-    m_applyBootMgrButton = new QPushButton(bootSearchSource(BootSearchText::ApplyTimeout), actionWidget);
-    m_applyBootMgrButton->setObjectName(bootSearchTarget(BootSearchText::ApplyTimeout));
-    m_applyBootMgrButton->setToolTip(QStringLiteral("仅写入 bcdedit /timeout 参数"));
-    m_applyBootMgrButton->setIcon(QIcon(QStringLiteral(":/Icon/process_priority.svg")));
-    m_reloadOneButton = new QPushButton(bootSearchSource(BootSearchText::Reload), actionWidget);
-    m_reloadOneButton->setObjectName(bootSearchTarget(BootSearchText::Reload));
-    m_reloadOneButton->setToolTip(QStringLiteral("按当前选中行重新加载编辑字段（不写入）"));
-    m_reloadOneButton->setIcon(QIcon(QStringLiteral(":/Icon/process_refresh.svg")));
-
-    actionLayout->addWidget(m_applyEntryButton);
-    basicLayout->addRow(m_applyBootMgrButton);
-    actionLayout->addWidget(m_reloadOneButton);
-    actionLayout->addStretch(1);
-    ks::ui::NormalizeToolbarRow(actionLayout);
-
-    // 自定义命令组：支持输入任意 bcdedit 参数。
-    QGroupBox* customGroup = new QGroupBox(bootSearchSource(BootSearchText::CustomSection), middleEditorColumn);
-    ks::ui::StylePrimaryGroup(customGroup);
-    QHBoxLayout* customLayout = new QHBoxLayout(customGroup);
-    customLayout->setContentsMargins(8, 8, 8, 8);
-    customLayout->setSpacing(6);
-
-    m_customCommandEdit = new QLineEdit(customGroup);
-    m_customCommandEdit->setPlaceholderText(QStringLiteral("示例：/set {current} bootmenupolicy Legacy"));
-    m_customCommandEdit->setToolTip(QStringLiteral("只填写 bcdedit 后面的参数；也支持完整输入 bcdedit ..."));
-    ks::ui::StyleStandaloneInput(m_customCommandEdit);
-    m_runCustomCommandButton = new QPushButton(QStringLiteral("执行"), customGroup);
-    m_runCustomCommandButton->setToolTip(QStringLiteral("执行自定义 bcdedit 命令并输出原始结果"));
-    m_runCustomCommandButton->setIcon(QIcon(QStringLiteral(":/Icon/process_start.svg")));
-
-    customLayout->addWidget(m_customCommandEdit, 1);
-    customLayout->addWidget(m_runCustomCommandButton, 0);
-    ks::ui::NormalizeToolbarRow(customLayout);
-    QWidget* customSection = ks::ui::FoldParameterSection(customGroup); // 任意命令保持低频入口。
-    customSection->findChild<QToolButton*>(QString(), Qt::FindDirectChildrenOnly)->setObjectName(bootSearchTarget(BootSearchText::CustomSection));
-    middleEditorLayout->addWidget(customSection);
 
     // 原始输出位于右侧条目表下方，不再占用参数栏或产生第三个窄列。
     QGroupBox* outputGroup = new QGroupBox(bootSearchSource(BootSearchText::Output), outputEditorColumn);
@@ -627,9 +404,11 @@ void BootEditorTab::initializeCenterPane()
     m_mainSplitter->setStretchFactor(1, 5);
     m_mainSplitter->setSizes(QList<int>{ 380, 320 });
 
-    // 基础字段与开关宽屏互补两列，保持原控件、选择条目与写回流程。
-    ks::ui::ArrangeParameterColumns(workspace->parameters(),
-        { basicGroup, legacySection }, { flagSection, customSection }, 300);
+    // 按用途分区的参数正文与固定动作栏；控件指针与原写回流程保持不变。
+    initializeParameterSections(workspace);
+
+    // 首份 bcdedit 回执到达前显示读取中的空态，区分“正在读取”与“没有条目”。
+    workspace->setResultsPlaceholder(QStringLiteral("正在读取 BCD 条目…"));
     workspace->finish();
 }
 
@@ -792,6 +571,9 @@ void BootEditorTab::refreshBcdEntries()
 
 void BootEditorTab::applyBcdEnumResult(const BcdCommandResult& enumResult)
 {
+    // 无论成功或失败都已有可展示的回执（条目表或原始输出），关闭“正在读取”空态。
+    markResultsReady();
+
     if (!enumResult.startSucceeded || enumResult.timeout || enumResult.exitCode != 0)
     {
         // 刷新失败时必须清空缓存：
@@ -960,6 +742,22 @@ void BootEditorTab::syncEditorFromSelection()
     }
     m_bootMenuPolicyCombo->setCurrentIndex(policyIndex);
 
+    // nx：按不区分大小写匹配已知取值；没有值或取值不在列表中时显示“不修改”。
+    const QString nxPolicyText = readElementValue(*selectedEntry, QStringList{
+        QStringLiteral("nx")
+        }).trimmed();
+    int nxIndex = 0;
+    for (int index = 1; index < m_nxPolicyCombo->count(); ++index)
+    {
+        const QString optionValue = m_nxPolicyCombo->itemData(index, Qt::UserRole).toString();
+        if (!nxPolicyText.isEmpty() && optionValue.compare(nxPolicyText, Qt::CaseInsensitive) == 0)
+        {
+            nxIndex = index;
+            break;
+        }
+    }
+    m_nxPolicyCombo->setCurrentIndex(nxIndex);
+
     // timeout：优先从 bootmgr 中读取，当前条目没有时保留原值。
     int timeoutValue = m_timeoutSpin->value();
     for (const BcdEntry& entry : m_entryList)
@@ -1046,6 +844,7 @@ void BootEditorTab::clearEditorForNoSelection()
     m_systemRootEdit->clear();
     m_localeEdit->clear();
     m_bootMenuPolicyCombo->setCurrentIndex(0);
+    m_nxPolicyCombo->setCurrentIndex(0);
     m_safeBootCombo->setCurrentIndex(0);
     m_testSigningCheck->setChecked(false);
     m_noIntegrityCheck->setChecked(false);

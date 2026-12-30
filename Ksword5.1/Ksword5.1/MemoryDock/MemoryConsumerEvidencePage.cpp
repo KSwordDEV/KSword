@@ -13,6 +13,8 @@
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/MetricAreaWindow.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/InlineProgressStrip.h"     // GPU 证据采集的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下，不扩充页面头文件成员。
 #include <Windows.h>
 #include <QDateTime>
 #include <QTimeZone>
@@ -46,6 +48,11 @@
 
 namespace {
 QString L(const char* text) { return ks::i18n::packedSourceText(QString::fromUtf8(text)); }
+// gpuProgressKey 作用：返回 GPU 证据采集进度行的登记名（登记对象挂在页面下）。
+QString gpuProgressKey()
+{
+    return QStringLiteral("memory_gpu_evidence_progress");
+}
 QString utc(std::uint64_t value)
 {
     constexpr std::uint64_t unixEpoch = 116444736000000000ULL;
@@ -301,6 +308,17 @@ MemoryConsumerEvidencePage::MemoryConsumerEvidencePage(QWidget* parent) : QWidge
     controls->addWidget(m_duration); controls->addWidget(m_traceStop);
     controls->addStretch(); headerLayout->addLayout(controls);
     ks::ui::NormalizeToolbarRow(controls);
+    // GPU 采集进度行：紧跟采集按钮所在行；计数器枚举没有总量，显示忙碌滑块与用时。
+    if (ks::ui::InlineProgressStrip* const gpuStrip = ks::ui::InstallInlineProgressStrip(this, gpuProgressKey(), headerLayout))
+    {
+        gpuStrip->setCancelHandler([this] {
+            // 停止只置位既有取消标记；采集线程返回后照常展示并标明结果不完整。
+            if (m_gpuJob)
+            {
+                m_gpuJob->cancel.store(true);
+            }
+        });
+    }
     m_note = new QLabel(this); m_note->setWordWrap(true); headerLayout->addWidget(m_note);
     resultLayout->addWidget(resultHeader);
     m_detailTabs = new QTabWidget(this);
@@ -373,6 +391,11 @@ void MemoryConsumerEvidencePage::initializeTraceProcess()
 }
 MemoryConsumerEvidencePage::~MemoryConsumerEvidencePage()
 {
+    // 页面销毁：进度行收起，在途 GPU 采集按原逻辑取消。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, gpuProgressKey()))
+    {
+        strip->finish();
+    }
     if (m_gpuJob) { m_gpuJob->cancel.store(true); }
     retireTrace();
 }
@@ -427,12 +450,25 @@ void MemoryConsumerEvidencePage::startGpu()
     if (m_gpuJob) { return; }
     m_gpuJob = std::make_shared<GpuJob>(); const auto job = m_gpuJob;
     m_gpuButton->setEnabled(false);
+    // 进度行：计数器枚举没有总量，显示忙碌滑块与用时。
+    ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, gpuProgressKey());
+    if (strip != nullptr)
+    {
+        strip->start(QStringLiteral("正在读取 GPU 内存计数器"));
+    }
     try {
         std::thread([job] {
             try { ksword::gpu_memory::collect(job->snapshot, job->cancel); } catch (...) { job->failed = true; }
             job->done.store(true);
         }).detach();
-    } catch (...) { m_gpuJob.reset(); m_gpuButton->setEnabled(true); m_traceLog->appendRawText(L("Unable to start the scan worker.")); }
+    } catch (...) {
+        // 线程没能启动：进度行收起，按钮恢复，原提示写入日志页。
+        if (strip != nullptr)
+        {
+            strip->finish();
+        }
+        m_gpuJob.reset(); m_gpuButton->setEnabled(true); m_traceLog->appendRawText(L("Unable to start the scan worker."));
+    }
 }
 void MemoryConsumerEvidencePage::pollGpu()
 {
@@ -470,6 +506,11 @@ void MemoryConsumerEvidencePage::pollGpu()
         }
     }
     if (!m_gpuJob || !m_gpuJob->done.load()) { return; }
+    // 采集结束（完成、失败或已停止）：进度行收起后再展示结果。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, gpuProgressKey()))
+    {
+        strip->finish();
+    }
     m_gpuResult = std::move(m_gpuJob); m_gpuButton->setEnabled(true); rebuildGpu();
 }
 void MemoryConsumerEvidencePage::rebuildGpu()

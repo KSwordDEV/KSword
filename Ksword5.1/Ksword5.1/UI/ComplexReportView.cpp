@@ -12,6 +12,8 @@
 #include "./TablePresentation.h"
 #include "./TableColumnAutoFit.h"
 #include "./VisibleTableWidget.h"
+#include "./InlineProgressStrip.h"
+#include "./ProgressStripSlot.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../theme.h"
 #include <QApplication>
@@ -39,6 +41,8 @@ namespace
 {
     const QString kDiagnostics = QStringLiteral("ksword_report_diagnostics"); // 仅用于导航身份，不显示为业务文本。
     QString text(const QString& source) { return ks::i18n::sourceText(source); }
+    // kReportProgressSlot：导航行下方进度行的槽位标识（整理与筛选共用，首次忙碌时创建）。
+    constexpr char kReportProgressSlot[] = "complex_report_prepare";
 
     void retirePaths(QSet<QString>& paths)
     {
@@ -779,6 +783,28 @@ namespace ks::ui
 
     void ComplexReportView::updatePresentation()
     {
+        // 后台整理、筛选或恢复阅读位置期间，在导航行下方显示忙碌进度行。
+        // 字段总数由后台模型逐项处理，界面拿不到中间计数，因此只显示阶段与用时；新请求会替代旧请求，不提供取消。
+        const bool busy = m_preparing || m_searchPending || static_cast<bool>(m_readingRestore);
+        InlineProgressStrip* const progressStrip = busy
+            ? EnsureProgressStripSlot(this, m_layout, 1, kReportProgressSlot)
+            : FindProgressStripSlot(this, kReportProgressSlot);
+        if (progressStrip != nullptr)
+        {
+            if (busy)
+            {
+                const QString stageSource = m_preparing ? QStringLiteral("正在整理报告字段")
+                    : m_searchPending ? QStringLiteral("正在筛选字段")
+                    : QStringLiteral("正在恢复阅读位置");
+                if (!progressStrip->isActive()) progressStrip->start(stageSource, 0);
+                else progressStrip->setStage(stageSource);
+            }
+            else if (progressStrip->isActive())
+            {
+                progressStrip->finish();
+            }
+        }
+
         const bool raw = m_modes->currentIndex() == 1;
         const bool empty = m_proxy->rowCount(displayRoot()) == 0;
         m_tree->setEnabled(!m_preparing && !m_searchPending && !m_readingRestore);

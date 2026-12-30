@@ -28,6 +28,32 @@ namespace
         return QStringLiteral("QFrame#task_card{border:none;border-radius:8px;background:%1;}")
             .arg(background);
     }
+
+    // applyTaskProgressValue 作用：按任务是否为不定进度切换忙碌滑块与百分比。
+    // 调用方式：创建与原位更新卡片时调用；只在范围变化时重设，避免无意义重绘。
+    // 传入：bar 为卡片进度条；taskItem 为当前任务快照（indeterminate 为真时显示 range(0,0) 忙碌滑块）。
+    void applyTaskProgressValue(QProgressBar* bar, const kProgressTask& taskItem)
+    {
+        if (bar == nullptr)
+        {
+            return;
+        }
+        if (taskItem.indeterminate)
+        {
+            // 总量未知：range(0,0) 交给标准主题绘制忙碌滑块，不再停在 0%。
+            if (bar->minimum() != 0 || bar->maximum() != 0)
+            {
+                bar->setRange(0, 0);
+            }
+            return;
+        }
+        // 确定进度：恢复 0~100 百分比范围后写入当前值。
+        if (bar->minimum() != 0 || bar->maximum() != 100)
+        {
+            bar->setRange(0, 100);
+        }
+        bar->setValue(static_cast<int>(taskItem.progress * 100.0f + 0.5f));
+    }
 }
 
 ProgressDockWidget::ProgressDockWidget(QWidget* parent, bool managementWindow)
@@ -230,7 +256,8 @@ void ProgressDockWidget::applyTaskSnapshot(
         }
         const kProgressTask previous = m_renderedTasks.value(taskItem.pid);
         if (newlyCreated || forceRefresh || previous.state != taskItem.state ||
-            previous.progress != taskItem.progress || previous.taskName != taskItem.taskName ||
+            previous.progress != taskItem.progress || previous.indeterminate != taskItem.indeterminate ||
+            previous.taskName != taskItem.taskName ||
             previous.stepName != taskItem.stepName || previous.generation != taskItem.generation ||
             previous.hideProgressBarTemporarily != taskItem.hideProgressBarTemporarily)
         {
@@ -311,7 +338,7 @@ QWidget* ProgressDockWidget::createTaskCardWidget(const kProgressTask& taskItem)
     QProgressBar* progressBar = new QProgressBar(cardFrame);
     progressBar->setObjectName(QStringLiteral("task_progress"));
     progressBar->setRange(0, 100);
-    progressBar->setValue(static_cast<int>(taskItem.progress * 100.0f + 0.5f));
+    applyTaskProgressValue(progressBar, taskItem);
     progressBar->setFormat(QStringLiteral("%p%"));
     progressBar->setVisible(!taskItem.hideProgressBarTemporarily);
     progressBar->setTextVisible(true);
@@ -339,7 +366,7 @@ void ProgressDockWidget::updateTaskCardWidget(QWidget* const card, const kProgre
     step->setText(ks::i18n::contextText(QStringLiteral("progress.task.step"), QStringLiteral("步骤：%1"))
         .arg(ks::i18n::sourceText(QString::fromUtf8(taskItem.stepName.c_str()))));
     setStyleIfChanged(step, QStringLiteral("color:%1; background:transparent;").arg(buildHighContrastTextHex()));
-    progress->setValue(static_cast<int>(taskItem.progress * 100.0f + 0.5f));
+    applyTaskProgressValue(progress, taskItem);
     progress->setVisible(!taskItem.hideProgressBarTemporarily && !IsProgressTerminal(taskItem.state));
     setStyleIfChanged(progress, buildProgressBarStyleSheet());
     setStyleIfChanged(card, taskCardStyle(buildCardBackgroundHex()));

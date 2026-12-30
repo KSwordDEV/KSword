@@ -18,6 +18,8 @@
 
 #include "../UI/StructuredFieldView.h"
 namespace ks::ui { class AsyncOperation; }
+namespace ks::ui { class InlineProgressStrip; }
+namespace ksword::kernel_progress { class ThrottledProgressRelay; }
 class QEvent;
 class QLabel;
 class QLineEdit;
@@ -92,7 +94,10 @@ private:
 
     const IoTimerRow* selectedRow() const;
 
-    static Snapshot collectSnapshot();
+    // collectSnapshot 作用：在工作线程枚举命名空间并逐个查询 DriverObject 的设备定时器。
+    // 传入：progressRelay 为页内进度节流投递器（可空，空时不报告进度）。
+    // 返回：完整快照与统计。
+    static Snapshot collectSnapshot(ksword::kernel_progress::ThrottledProgressRelay* progressRelay);
     static QString pointerText(std::uint64_t address);
     static QString normalizedCellText(const QString& text);
 
@@ -117,4 +122,5 @@ private:
     std::atomic_bool m_refreshRunning{ false };
     bool m_initialRefreshRequested = false;
     std::uint64_t m_refreshTicket = 0;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：工具栏下方的查询进度行（命名空间枚举 → 逐个 DriverObject），跨多次刷新复用。
 };

@@ -1,4 +1,5 @@
 #include "./NavigationHighlight.h"
+#include "./NavigationReveal.h"
 #include "GlobalUiSearch.h"
 #include "ShortcutRegistry.h"
 #include "./ScopedObjectDiscoveryCursor.h"
@@ -326,73 +327,9 @@ namespace
         }
     }
 
-    // scrollAncestorsToWidget：
-    // - 作用：让目标控件所有 QScrollArea 祖先滚动到目标可见位置；
-    // - 传入 targetWidget：要露出的控件。
-    void scrollAncestorsToWidget(QWidget* targetWidget)
-    {
-        for (QWidget* cursorWidget = targetWidget;
-             cursorWidget != nullptr;
-             cursorWidget = cursorWidget->parentWidget())
-        {
-            if (qobject_cast<ads::CDockWidget*>(cursorWidget) != nullptr)
-            {
-                break;
-            }
-            if (cursorWidget == targetWidget)
-            {
-                continue;
-            }
-            if (QScrollArea* scrollAreaWidget = qobject_cast<QScrollArea*>(cursorWidget))
-            {
-                scrollAreaWidget->ensureWidgetVisible(targetWidget, 48, 48);
-            }
-        }
-    }
-
-    // revealHitTargetWithinPage：
-    // - 作用：在目标 Dock 内部逐层把目标控件揭示出来；
-    // - 处理：向上遍历，命中 QTabWidget/QStackedWidget 页时切换到
-    //   目标所在页，最后让滚动区域滚动到目标；
-    // - 传入 targetWidget：命中控件。
-    void revealHitTargetWithinPage(QWidget* targetWidget)
-    {
-        for (QWidget* cursorWidget = targetWidget;
-             cursorWidget != nullptr;
-             cursorWidget = cursorWidget->parentWidget())
-        {
-            if (qobject_cast<ads::CDockWidget*>(cursorWidget) != nullptr)
-            {
-                break;
-            }
-            QWidget* parentWidget = cursorWidget->parentWidget();
-            if (parentWidget == nullptr)
-            {
-                break;
-            }
-            if (QStackedWidget* stackedWidget = qobject_cast<QStackedWidget*>(parentWidget))
-            {
-                if (QTabWidget* tabWidget = qobject_cast<QTabWidget*>(stackedWidget->parentWidget()))
-                {
-                    const int tabIndex = tabWidget->indexOf(cursorWidget);
-                    if (tabIndex >= 0 && tabWidget->currentIndex() != tabIndex)
-                    {
-                        tabWidget->setCurrentIndex(tabIndex);
-                    }
-                }
-                else
-                {
-                    const int stackIndex = stackedWidget->indexOf(cursorWidget);
-                    if (stackIndex >= 0 && stackedWidget->currentIndex() != stackIndex)
-                    {
-                        stackedWidget->setCurrentIndex(stackIndex);
-                    }
-                }
-            }
-        }
-
-        scrollAncestorsToWidget(targetWidget);
-    }
+    // 命中目标的页内揭示（切换页签/页栈并滚动到目标）已提取到共享入口
+    // UI/NavigationReveal：ks::ui::RevealWidgetWithinPage / ks::ui::ScrollAncestorsToWidget，
+    // 新手引导的步骤准备复用同一实现，行为与原匿名函数一致。
 
     // buildSnippetHtml：
     // - 作用：把命中文本裁剪成展示片段并给命中的查询子串上强调色；
@@ -2102,7 +2039,7 @@ namespace ks::ui
             return;
         }
 
-        revealHitTargetWithinPage(targetWidget);
+        ks::ui::RevealWidgetWithinPage(targetWidget);
         if (!lifetime || !targetWidget) return;
 
         // 页签切换与 Dock 置前后等一拍布局，再滚动一次并点亮高亮。
@@ -2114,7 +2051,7 @@ namespace ks::ui
             {
                 return;
             }
-            scrollAncestorsToWidget(guardedTarget);
+            ks::ui::ScrollAncestorsToWidget(guardedTarget);
             if (guardedTableView != nullptr && guardedModelIndex.isValid())
             {
                 ks::ui::TableCellSearchMatch tableMatch;

@@ -46,6 +46,9 @@ if errorlevel 1 exit /b %errorlevel%
 if errorlevel 1 exit /b %errorlevel%
 "%QT%\bin\moc.exe" "%APP%\UI\StructuredFieldView.h" -o "%MOC%\moc_StructuredFieldView.cpp"
 if errorlevel 1 exit /b %errorlevel%
+rem 字段视图的页内进度行（Q_OBJECT），按需创建。
+"%QT%\bin\moc.exe" "%APP%\UI\InlineProgressStrip.h" -o "%MOC%\moc_InlineProgressStrip.cpp"
+if errorlevel 1 exit /b %errorlevel%
 "%QT%\bin\moc.exe" "%UI%\WorkbenchStringWriteDialog.h" -o "%MOC%\moc_WorkbenchStringWriteDialog.cpp"
 if errorlevel 1 exit /b %errorlevel%
 "%QT%\bin\moc.exe" "%UI%\HexViewWidgets.h" -o "%MOC%\moc_HexViewWidgets.cpp"
@@ -64,6 +67,7 @@ cl /nologo /std:c++latest /Zc:__cplusplus /permissive- /utf-8 /EHsc /MD /W4 /WX 
   "%UI%\HexViewWidgets.cpp" "%UI%\HexViewWidgets.Text.cpp" "%UI%\HexViewFormat.cpp" "%APP%\UI\FlowLayout.cpp" "%APP%\UI\ThemeStatusRole.cpp" "%APP%\UI\FlatButtonTheme.cpp" "%APP%\UI\ThemeBinding.cpp" ^
   "%APP%\Internationalization\LanguageManager.cpp" ^
   "%APP%\UI\StructuredFieldView.cpp" "%APP%\UI\FieldDocument.cpp" "%MOC%\moc_StructuredFieldView.cpp" ^
+  "%APP%\UI\InlineProgressStrip.cpp" "%APP%\UI\ProgressStripSlot.cpp" "%APP%\UI\CollectionSummaryLine.cpp" "%MOC%\moc_InlineProgressStrip.cpp" ^
   "%MOC%\moc_WorkbenchSessionBar.cpp" "%MOC%\moc_WriteModeSwitch.cpp" "%MOC%\moc_WorkbenchStatusBar.cpp" "%MOC%\moc_WorkbenchStringWriteDialog.cpp" "%MOC%\moc_HexViewWidgets.cpp" "%MOC%\qrc_wpG_icons.cpp" ^
   "%CORE%\MemoryTargetSession.cpp" "%CORE%\MemoryChannelGate.cpp" "%CORE%\MemoryWritePolicy.cpp" "%CORE%\MemoryDiffOverlay.cpp" "%CORE%\MemoryDiffOverlay.Patches.cpp" "%CORE%\MemoryWriteTransaction.cpp" "%CORE%\MemoryWriteTransaction.Commit.cpp" ^
   /Fo"%OBJ%\\" /Fe"%OUT%\wpG_tests.exe" ^

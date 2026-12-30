@@ -25,6 +25,7 @@
 #include "NetworkDock.InternalCommon.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/AsyncUiDispatcher.h"
@@ -55,7 +56,6 @@
 // ============================================================
 
 #include <QDir>
-#include <QFormLayout>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QPainter>
@@ -1595,34 +1595,39 @@ void NetworkDock::initializeMultiThreadDownloadTab()
     m_multiThreadDownloadLayout->addWidget(workspace);
 
     m_multiThreadDownloadControlLayout = workspace->actions();
-    auto* downloadForm = new QFormLayout; // URL/目录占满一行，避免旧工具条挤压路径。
-    downloadForm->setRowWrapPolicy(QFormLayout::WrapAllRows);
 
-    QLabel* urlLabel = new QLabel(QStringLiteral("URL:"), m_multiThreadDownloadPage);
-    m_multiDownloadUrlEdit = new QLineEdit(m_multiThreadDownloadPage);
+    // 下载任务分区：标题 + 一行用途说明 + 字段表单，地址、目录、线程数各带一行释义。
+    QGroupBox* downloadGroup = new QGroupBox(QStringLiteral("下载任务"), m_multiThreadDownloadPage); // downloadGroup：下载参数分区。
+    QVBoxLayout* downloadGroupLayout = new QVBoxLayout(downloadGroup); // downloadGroupLayout：分区纵向布局，只放字段表单。
+    ks::ui::StyleParameterSection(downloadGroup);
+    ks::ui::SetParameterSectionDescription(downloadGroup, QStringLiteral("填写下载地址和保存位置后点击开始"));
+    auto* downloadForm = new ks::ui::ParameterForm(downloadGroup); // downloadForm：下载参数字段行容器。
+    downloadGroupLayout->addWidget(downloadForm);
+
+    m_multiDownloadUrlEdit = new QLineEdit(downloadForm);
     m_multiDownloadUrlEdit->setPlaceholderText(QStringLiteral("输入 http/https 下载地址"));
     m_multiDownloadUrlEdit->setToolTip(QStringLiteral("仅支持 HTTP/HTTPS 下载。"));
 
-    QLabel* dirLabel = new QLabel(QStringLiteral("下载目录:"), m_multiThreadDownloadPage);
-    m_multiDownloadSaveDirEdit = new QLineEdit(m_multiThreadDownloadPage);
+    m_multiDownloadSaveDirEdit = new QLineEdit(downloadForm);
     m_multiDownloadSaveDirEdit->setToolTip(QStringLiteral("默认目录为用户 Downloads。"));
 
+    // defaultDownloadPath：系统下载文件夹，取不到时改用用户主目录。
     const QString defaultDownloadPath = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
     m_multiDownloadSaveDirEdit->setText(defaultDownloadPath.isEmpty() ? QDir::homePath() : defaultDownloadPath);
 
-    QLabel* threadLabel = new QLabel(QStringLiteral("线程:"), m_multiThreadDownloadPage);
-    m_multiDownloadThreadCountSpin = new QSpinBox(m_multiThreadDownloadPage);
-    m_multiDownloadThreadCountSpin->setRange(1, 64);
-    m_multiDownloadThreadCountSpin->setValue(16);
-    m_multiDownloadThreadCountSpin->setToolTip(QStringLiteral("下载开始前可调整线程数，默认 16。"));
-
-    m_multiDownloadBrowseDirButton = new QPushButton(m_multiThreadDownloadPage);
+    // 浏览按钮紧跟目录输入创建，键盘 Tab 顺序与阅读顺序一致。
+    m_multiDownloadBrowseDirButton = new QPushButton(downloadForm);
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_multiDownloadBrowseDirButton, ks::ui::FlatButtonTone::Neutral,
         ks::ui::FlatButtonAppearance::Solid);
     m_multiDownloadBrowseDirButton->setIcon(QIcon(":/Icon/file_find.svg"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_multiDownloadBrowseDirButton);
     m_multiDownloadBrowseDirButton->setToolTip(QStringLiteral("选择下载目录"));
+
+    m_multiDownloadThreadCountSpin = new QSpinBox(downloadForm);
+    m_multiDownloadThreadCountSpin->setRange(1, 64);
+    m_multiDownloadThreadCountSpin->setValue(16);
+    m_multiDownloadThreadCountSpin->setToolTip(QStringLiteral("下载开始前可调整线程数，默认 16。"));
 
     m_multiDownloadStartButton = new QPushButton(m_multiThreadDownloadPage);
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
@@ -1636,43 +1641,56 @@ void NetworkDock::initializeMultiThreadDownloadTab()
     m_multiDownloadStatusLabel->setWordWrap(true);
     m_multiDownloadStatusLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
-    auto* directoryRow = new QHBoxLayout; // 目录选择按钮继续紧邻路径。
-    directoryRow->addWidget(m_multiDownloadSaveDirEdit, 1);
-    directoryRow->addWidget(m_multiDownloadBrowseDirButton);
-    // 路径与浏览动作作为同一工具行对齐，保持输入伸缩和统一的 8px 间距。
-    ks::ui::NormalizeToolbarRow(directoryRow);
-    downloadForm->addRow(urlLabel, m_multiDownloadUrlEdit);
-    downloadForm->addRow(dirLabel, directoryRow);
-    downloadForm->addRow(threadLabel, m_multiDownloadThreadCountSpin);
-    workspace->parameters()->addLayout(downloadForm);
+    // 字段行：地址、目录（路径输入 + 浏览按钮组合为一个字段，同高对齐）、线程数。
+    downloadForm->addField(
+        QStringLiteral("下载地址"),
+        m_multiDownloadUrlEdit,
+        QStringLiteral("只支持 http/https；在此按回车也会开始下载"));
+    QWidget* directoryField = ks::ui::ParameterForm::combineFields(
+        { m_multiDownloadSaveDirEdit, m_multiDownloadBrowseDirButton }, 0, downloadForm); // directoryField：目录输入与浏览按钮的组合字段。
+    downloadForm->addField(
+        QStringLiteral("下载目录"),
+        directoryField,
+        QStringLiteral("文件名取自下载地址，同名时另起新名；默认为系统下载文件夹"));
+    downloadForm->addField(
+        QStringLiteral("线程数"),
+        m_multiDownloadThreadCountSpin,
+        QStringLiteral("最多同时下载的分段数，1–64，默认 16；服务器不支持分段时只用 1 个"));
+    workspace->parameters()->addWidget(downloadGroup);
+
+    // 草稿提示：载入失败/取消任务为新草稿时显示，平时隐藏，位于下载任务分区下方。
     m_multiDownloadDraftLabel = new QLabel(m_multiThreadDownloadPage);
-    m_multiDownloadDraftLabel->setTextFormat(Qt::PlainText); m_multiDownloadDraftLabel->setWordWrap(true);
-    m_multiDownloadDraftLabel->hide(); workspace->parameters()->addWidget(m_multiDownloadDraftLabel);
+    m_multiDownloadDraftLabel->setTextFormat(Qt::PlainText);
+    m_multiDownloadDraftLabel->setWordWrap(true);
+    m_multiDownloadDraftLabel->hide();
+    workspace->parameters()->addWidget(m_multiDownloadDraftLabel);
     m_multiThreadDownloadControlLayout->addWidget(m_multiDownloadStartButton);
     m_multiThreadDownloadControlLayout->addStretch();
     workspace->results()->addWidget(m_multiDownloadStatusLabel);
 
-    // 下载捕获设置栏：
-    // - 提供“剪贴板自动捕获下载链接”开关；
-    // - 提供“可识别后缀名”可编辑输入框；
-    // - 通过独立保存按钮将设置写入 JSON。
+    // 下载捕获设置分区（默认折叠）：
+    // - 提供“剪贴板自动捕获下载链接”开关与“识别后缀”输入，各带一行释义；
+    // - 开关切换、后缀编辑完成后自动写入 JSON，保存按钮保留为手动保存入口。
     QGroupBox* captureSettingsGroup = new QGroupBox(QStringLiteral("下载捕获设置"), m_multiThreadDownloadPage); // captureSettingsGroup：下载捕获设置分组容器。
-    QGridLayout* captureSettingsLayout = new QGridLayout(captureSettingsGroup); // captureSettingsLayout：下载捕获设置分组布局。
-    captureSettingsLayout->setHorizontalSpacing(6);
-    captureSettingsLayout->setVerticalSpacing(6);
-    captureSettingsLayout->setColumnStretch(1, 1);
+    QVBoxLayout* captureSettingsLayout = new QVBoxLayout(captureSettingsGroup); // captureSettingsLayout：分组纵向布局，只放字段表单。
+    ks::ui::StyleParameterSection(captureSettingsGroup);
+    ks::ui::SetParameterSectionDescription(captureSettingsGroup, QStringLiteral("复制下载链接时自动询问是否下载，改动自动保存"));
+    auto* captureForm = new ks::ui::ParameterForm(captureSettingsGroup); // captureForm：捕获设置字段行容器。
+    captureSettingsLayout->addWidget(captureForm);
 
-    m_multiDownloadAutoCaptureClipboardCheck = new QCheckBox(QStringLiteral("自动捕获剪贴板链接"), captureSettingsGroup);
+    m_multiDownloadAutoCaptureClipboardCheck = new QCheckBox(QStringLiteral("自动捕获剪贴板链接"), captureForm);
     m_multiDownloadAutoCaptureClipboardCheck->setToolTip(
         QStringLiteral("启用后，当剪贴板出现匹配后缀的 HTTP/HTTPS 链接时自动弹出下载询问框。"));
+    captureForm->addWideField(
+        m_multiDownloadAutoCaptureClipboardCheck,
+        QStringLiteral("剪贴板出现匹配后缀的链接时弹出询问框，不阻塞主界面"));
 
-    QLabel* suffixLabel = new QLabel(QStringLiteral("识别后缀:"), captureSettingsGroup); // suffixLabel：后缀输入框标题标签。
-    m_multiDownloadCaptureSuffixEdit = new QLineEdit(captureSettingsGroup);
+    m_multiDownloadCaptureSuffixEdit = new QLineEdit(captureForm);
     m_multiDownloadCaptureSuffixEdit->setPlaceholderText(QStringLiteral("示例：.zip;.7z;.iso;.exe"));
     m_multiDownloadCaptureSuffixEdit->setToolTip(
         QStringLiteral("支持以 ; , 空格 分隔后缀名，自动补全前导点。"));
 
-    m_multiDownloadSaveCaptureSettingsButton = new QPushButton(captureSettingsGroup);
+    m_multiDownloadSaveCaptureSettingsButton = new QPushButton(captureForm);
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_multiDownloadSaveCaptureSettingsButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -1681,18 +1699,13 @@ void NetworkDock::initializeMultiThreadDownloadTab()
     m_multiDownloadSaveCaptureSettingsButton->setToolTip(QStringLiteral("保存下载捕获设置到 JSON"));
     ks::ui::NormalizeToolbarControl(m_multiDownloadSaveCaptureSettingsButton);
 
-    QLabel* captureHintLabel = new QLabel(
-        QStringLiteral("提示：剪贴板询问框为非阻塞窗口，不会阻塞主界面操作。"),
-        captureSettingsGroup); // captureHintLabel：下载捕获设置使用提示标签。
-    captureHintLabel->setWordWrap(true);
-    captureHintLabel->setStyleSheet(
-        QStringLiteral("color:%1;").arg(KswordTheme::TextSecondaryHex()));
-
-    captureSettingsLayout->addWidget(m_multiDownloadAutoCaptureClipboardCheck, 0, 0, 1, 3);
-    captureSettingsLayout->addWidget(suffixLabel, 1, 0, 1, 3);
-    captureSettingsLayout->addWidget(m_multiDownloadCaptureSuffixEdit, 2, 0, 1, 2);
-    captureSettingsLayout->addWidget(m_multiDownloadSaveCaptureSettingsButton, 2, 2);
-    captureSettingsLayout->addWidget(captureHintLabel, 3, 0, 1, 3);
+    // 后缀输入与保存按钮组合为一个字段，按钮紧邻输入框右侧。
+    QWidget* suffixField = ks::ui::ParameterForm::combineFields(
+        { m_multiDownloadCaptureSuffixEdit, m_multiDownloadSaveCaptureSettingsButton }, 0, captureForm); // suffixField：后缀输入与保存按钮的组合字段。
+    captureForm->addField(
+        QStringLiteral("识别后缀"),
+        suffixField,
+        QStringLiteral("用分号、逗号或空格分隔，可省略点；留空恢复默认后缀"));
     workspace->parameters()->addWidget(ks::ui::FoldParameterSection(captureSettingsGroup));
 
     m_multiDownloadTaskTable = new ks::ui::TableActionTableView(m_multiThreadDownloadPage);

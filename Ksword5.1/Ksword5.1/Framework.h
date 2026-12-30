@@ -63,6 +63,7 @@ struct kProgressTask
     std::string stepName;                    // 当前步骤（如“步骤2”）。
     int stepCode = 0;                        // 步骤状态码（保留字段，供业务自定义）。
     float progress = 0.0f;                   // 规范化进度值，范围 [0.0, 1.0]。
+    bool indeterminate = false;              // true 表示总量未知（set 传入负值），卡片显示忙碌滑块而不是 0%；此时 progress 为 0。
     bool hiddenInList = false;               // true 表示该任务卡片应从列表隐藏（如完成）。
     bool hideProgressBarTemporarily = false; // true 表示临时隐藏进度条（UI 选项弹窗期间）。
     bool retainedForReuse = false;           // true 表示终态后保留，供同一 owner 的周期任务再次使用。
@@ -87,6 +88,11 @@ struct kProgressSnapshot
 class kProgress
 {
 public:
+    // kIndeterminateProgress 作用：set 的进度参数传此值表示“总量未知、仍在进行”。
+    // 调用方式：kPro.set(pid, "正在枚举", 0, kProgress::kIndeterminateProgress);
+    // 卡片显示忙碌滑块；之后再传 0~1 或 0~100 的值即恢复确定进度。
+    static constexpr float kIndeterminateProgress = -1.0f;
+
     // 构造函数作用：
     // - 初始化 PID 自增计数与容器。
     kProgress();
@@ -119,7 +125,9 @@ public:
     // 参数 stepCode：步骤状态码（业务保留字段）。
     // 参数 progressValue：
     // - 支持 [0,1] 比例值（如 0.7）；
-    // - 也支持 [0,100] 百分值（如 70.0f，会自动转换到 0.7）。
+    // - 也支持 [0,100] 百分值（如 70.0f，会自动转换到 0.7）；
+    // - 负的有限值（建议用 kIndeterminateProgress）表示总量未知，卡片显示忙碌滑块，
+    //   不会触发完成隐藏；NaN/Inf 仍按 0 处理。
     void set(int pid, const std::string& stepName, int stepCode, float progressValue);
 
     // finish：显式提交 Success/Failure/Canceled；未知任务、重复终态或非终态返回 false。

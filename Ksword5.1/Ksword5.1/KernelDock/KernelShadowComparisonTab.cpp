@@ -4,7 +4,9 @@
 
 #include "KernelShadowComparisonTab.h"
 #include "KernelDock.h"
+#include "KernelScanProgress.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/KernelDisassemblyDialog.h"
 #include "../UI/MainWindowNavigation.h"
@@ -74,6 +76,8 @@ namespace
         TargetShadowSsdt = 1   // 影子系统服务描述符表。
     };
 
+    // kShadowCompareStageCount：一次比较分三个阶段——读取模块快照、读取服务表、核对模块归属。
+    constexpr int kShadowCompareStageCount = 3;
 
 }
 
@@ -200,6 +204,10 @@ void KernelShadowComparisonTab::initializeUi()
     statusRow->addWidget(m_statusLabel, 1);
     rootLayout->addLayout(statusRow);
 
+    // 扫描进度行：紧贴状态行下方，默认隐藏不占位；取消沿用工具栏的取消按钮，进度行不再放第二个取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    rootLayout->addWidget(m_progressStrip);
+
     // --- 结果表格 ---
     m_resultTable = new ks::ui::VisibleTableWidget(this);
     ks::ui::SetTableRowFilterBusinessOwnership(m_resultTable, ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
@@ -316,7 +324,20 @@ void KernelShadowComparisonTab::startComparison()
     const QPointer<KernelShadowComparisonTab> safeThis(this);
     auto cancelFlag = m_cancelFlag;
 
-    std::thread([safeThis, cancelFlag, target]()
+    // 扫描进度：模块快照 → 服务表 → 模块归属（按条目计数）。
+    // 取消沿用工具栏按钮；工作线程在每个阶段开始前检查取消标志。
+    // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在读取内核模块"),
+        0);
+    // progressRelay：工作线程侧节流投递器，按值移入工作线程。
+    ksword::kernel_progress::ThrottledProgressRelay progressRelay(
+        m_progressStrip,
+        progressGeneration,
+        kShadowCompareStageCount);
+
+    std::thread([safeThis, cancelFlag, target, progressRelay, progressGeneration]() mutable
     {
         std::vector<CompareEntry> results;
         std::vector<audit::QueryIssue> issues; // 保留传输失败和未知覆盖原因。
@@ -327,59 +348,93 @@ void KernelShadowComparisonTab::startComparison()
         // 根据目标选择调用 SSDT 或 ShadowSSDT。
         const bool isShadow = (target == TargetShadowSsdt);
         const QString stage = isShadow ? QStringLiteral("ShadowSSDT") : QStringLiteral("SSDT");
-        const auto before = audit::QueryModules(); // 不信任服务行的导出源模块名。
 
-        // 发起 IOCTL。
-        auto result = isShadow
-            ? client.enumerateShadowSsdt()
-            : client.enumerateSsdt(0UL);
-
-        const auto after = audit::QueryModules(); // 同一模块前后身份一致才允许判断正常。
-        if (audit::CheckQuery(issues, stage, result.io.ok,
-            result.serviceTableBase != 0 && result.serviceCountFromTable != 0
-                && result.entries.size() == result.returnedCount
-                && result.returnedCount >= result.totalCount, result.io.ntStatus, result.io.win32Error))
+        // runStages：按三个阶段依次执行；每个阶段开始前检查取消，已取消时直接返回，
+        // results 与 issues 保留已经得到的部分，由 UI 线程按“已取消”展示。
+        const auto runStages = [&]()
         {
-            // 遍历所有服务表条目。
-            for (const auto& e : result.entries)
+            // 第 1 阶段：服务表枚举前的模块快照。
+            progressRelay.report(0, 0, QStringLiteral("正在读取内核模块"), 0);
+            const auto before = audit::QueryModules(); // 不信任服务行的导出源模块名。
+
+            // 取消检查点：模块快照之后、服务表查询之前。
+            if (cancelFlag->load())
             {
-                if (cancelFlag->load())
-                {
-                    break;
-                }
-
-                CompareEntry entry;
-                entry.serviceIndex = e.serviceIndex;
-                entry.serviceName = QString::fromStdString(e.serviceName);
-                entry.serviceRoutineAddress = e.serviceRoutineAddress;
-                entry.currentTableValue = e.currentTableValue;
-                const auto owner = audit::ResolveServiceOwner(e.serviceRoutineAddress,
-                    (e.flags & KSWORD_ARK_SSDT_ENTRY_FLAG_TABLE_ADDRESS_VALID) != 0,
-                    isShadow, before, after);
-                entry.moduleName = QString::fromStdString(owner.moduleName);
-                entry.ownership = owner.ownership;
-                // 记录本条来自哪张服务表，跳转专项页时不读扫描后可能已改动的下拉框。
-                entry.shadow = isShadow;
-                results.push_back(std::move(entry));
+                return;
             }
-        }
 
-        if (!before.available || !after.available
-            || std::any_of(results.begin(), results.end(), [](const CompareEntry& entry)
-                { return entry.ownership == audit::Ownership::Unknown; }))
-        {
-            issues.push_back({stage, QStringLiteral("模块范围不可用或已变化"), after.status, 0});
-        }
+            // 第 2 阶段：一次 IOCTL 读取所选服务表，期间没有可报告的计数。
+            progressRelay.report(0, 0, QStringLiteral("正在读取服务表"), 1);
+            auto result = isShadow
+                ? client.enumerateShadowSsdt()
+                : client.enumerateSsdt(0UL);
+
+            // 取消检查点：服务表查询之后、第二次模块快照之前。
+            if (cancelFlag->load())
+            {
+                return;
+            }
+
+            // 第 3 阶段：第二次模块快照后逐条核对归属；entryTotal 即进度总量。
+            const qint64 entryTotal = static_cast<qint64>(result.entries.size());
+            progressRelay.report(0, entryTotal, QStringLiteral("正在核对模块归属"), 2);
+            const auto after = audit::QueryModules(); // 同一模块前后身份一致才允许判断正常。
+            if (audit::CheckQuery(issues, stage, result.io.ok,
+                result.serviceTableBase != 0 && result.serviceCountFromTable != 0
+                    && result.entries.size() == result.returnedCount
+                    && result.returnedCount >= result.totalCount, result.io.ntStatus, result.io.win32Error))
+            {
+                // 遍历所有服务表条目。
+                for (const auto& e : result.entries)
+                {
+                    if (cancelFlag->load())
+                    {
+                        break;
+                    }
+
+                    CompareEntry entry;
+                    entry.serviceIndex = e.serviceIndex;
+                    entry.serviceName = QString::fromStdString(e.serviceName);
+                    entry.serviceRoutineAddress = e.serviceRoutineAddress;
+                    entry.currentTableValue = e.currentTableValue;
+                    const auto owner = audit::ResolveServiceOwner(e.serviceRoutineAddress,
+                        (e.flags & KSWORD_ARK_SSDT_ENTRY_FLAG_TABLE_ADDRESS_VALID) != 0,
+                        isShadow, before, after);
+                    entry.moduleName = QString::fromStdString(owner.moduleName);
+                    entry.ownership = owner.ownership;
+                    // 记录本条来自哪张服务表，跳转专项页时不读扫描后可能已改动的下拉框。
+                    entry.shadow = isShadow;
+                    results.push_back(std::move(entry));
+
+                    // 每核对一条报告一次已完成数量；节流器负责合并高频更新。
+                    progressRelay.report(
+                        static_cast<qint64>(results.size()),
+                        entryTotal,
+                        QStringLiteral("正在核对模块归属"),
+                        2);
+                }
+            }
+
+            if (!before.available || !after.available
+                || std::any_of(results.begin(), results.end(), [](const CompareEntry& entry)
+                    { return entry.ownership == audit::Ownership::Unknown; }))
+            {
+                issues.push_back({stage, QStringLiteral("模块范围不可用或已变化"), after.status, 0});
+            }
+        };
+        runStages();
         const bool wasCancelled = cancelFlag->load();
 
         // 回到 UI 线程提交结果。
         QMetaObject::invokeMethod(qApp,
-            [safeThis, data = std::move(results), issues = std::move(issues), wasCancelled]()
+            [safeThis, data = std::move(results), issues = std::move(issues), wasCancelled, progressGeneration]()
             {
                 if (safeThis == nullptr)
                 {
                     return;
                 }
+                // 结果（完成、失败或取消）已回到 UI 线程：先结束本轮进度行。
+                ksword::kernel_progress::finishStripRun(safeThis->m_progressStrip, progressGeneration);
                 safeThis->m_entries = std::move(data);
                 safeThis->m_scanning = false;
                 safeThis->m_targetCombo->setEnabled(true);
@@ -443,6 +498,12 @@ void KernelShadowComparisonTab::cancelComparison()
     if (m_cancelFlag != nullptr)
     {
         m_cancelFlag->store(true);
+    }
+
+    // 正在进行的单次查询无法中断：进度行提示会在当前查询结束后停止。
+    if (m_scanning && m_progressStrip != nullptr)
+    {
+        m_progressStrip->setStage(QStringLiteral("正在取消，等待当前查询结束"));
     }
 }
 

@@ -2,10 +2,10 @@
 
 #include "KernelDock.h"
 #include "../theme.h"
+#include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/PrimaryPageStyle.h"
 
-#include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -20,6 +20,41 @@
 #include <array>
 
 using ksword::kernel_dock_internal::kernelText;
+
+namespace
+{
+    // createDecoderSection：
+    // - 作用：创建一个参数分区（标题 + 一行用途说明 + 字段表单），供输入区与字段区共用；
+    // - 调用方式：initializeUi 中每个分区调用一次，随后向 formOut 返回的表单 addField；
+    // - 输入 owner：分区父控件；title：已取当前语言的分区标题；
+    //   description：分区说明，空字符串表示不显示说明；formOut：接收分区内的字段表单；
+    // - 返回：分区 QGroupBox，布局为 QVBoxLayout，表单已加入。
+    QGroupBox* createDecoderSection(
+        QWidget* const owner,
+        const QString& title,
+        const QString& description,
+        ks::ui::ParameterForm** const formOut)
+    {
+        // 1) 分区与纵向布局：留白交给共享分区样式，布局自身不再加边距。
+        auto* const group = new QGroupBox(title, owner);
+        auto* const groupLayout = new QVBoxLayout(group);
+        groupLayout->setContentsMargins(0, 0, 0, 0);
+        groupLayout->setSpacing(8);
+        ks::ui::StyleParameterSection(group);
+
+        // 2) 分区说明插在标题下方，写明这个分区用来做什么。
+        ks::ui::SetParameterSectionDescription(group, description);
+
+        // 3) 字段表单：宽栏标签在左，窄栏自动改为标签在上。
+        auto* const form = new ks::ui::ParameterForm(group);
+        groupLayout->addWidget(form);
+        if (formOut != nullptr)
+        {
+            *formOut = form;
+        }
+        return group;
+    }
+}
 
 // KernelIoctlBitLayoutWidget：
 // - 作用：逐位绘制 31 到 0 标尺，并按 CTL_CODE 的 1/15/2/1/11/2 位分区标记
@@ -220,28 +255,51 @@ KernelIoctlDecoderTab::KernelIoctlDecoderTab(QWidget* parent)
 
 void KernelIoctlDecoderTab::initializeUi()
 {
-    // rootLayout 管理说明、左右两栏和状态提示，页面本身不执行任何内核调用。
+    // rootLayout 只承载参数工作区（左侧输入与字段、右侧位图），页面本身不执行任何内核调用。
     auto* rootLayout = new QVBoxLayout(this);
     rootLayout->setContentsMargins(0, 0, 0, 0);
     auto* workspace = new ks::ui::ParameterWorkspace(this, 380); // 输入/字段与位图分开，窄窗自动纵排。
     rootLayout->addWidget(workspace);
 
-    auto* descriptionLabel = new QLabel(
+    // 1) 输入分区：页面说明作为分区说明，输入框与解析状态放在一起，结论紧跟输入。
+    ks::ui::ParameterForm* inputForm = nullptr; // inputForm：输入分区内的字段表单。
+    auto* inputGroup = createDecoderSection( // inputGroup：控制码输入分区。
+        this,
+        QStringLiteral("控制码"),
         kernelText(
             "kernel.ioctl_decoder.description",
             QStringLiteral("输入 32 位 IOCTL 控制码，实时解析 CTL_CODE 字段并显示位布局。")),
-        this);
-    descriptionLabel->setWordWrap(true);
-    descriptionLabel->setStyleSheet(
-        QStringLiteral("color:%1;").arg(KswordTheme::TextSecondaryHex()));
-    workspace->parameters()->addWidget(descriptionLabel);
+        &inputForm);
 
-    // 字段保留实时解析关系；每个值独占一行，长访问权限名称不会撑宽参数栏。
-    auto* decoderGroup = new QGroupBox(
+    m_codeEdit = new QLineEdit(inputGroup);
+    // 解码输入与四个只读结果均为普通字段，位图的专业绘制与独立横向滚动保留。
+    ks::ui::StyleStandaloneInput(m_codeEdit);
+    m_codeEdit->setClearButtonEnabled(true);
+    m_codeEdit->setPlaceholderText(
+        kernelText("kernel.ioctl_decoder.input.placeholder", QStringLiteral("例如：0x222004")));
+    m_codeEdit->setToolTip(
+        kernelText("kernel.ioctl_decoder.input.tooltip", QStringLiteral("输入 0 到 FFFFFFFF，可选 0x 前缀")));
+    inputForm->addField(
+        QStringLiteral("IOCTL（十六进制）"),
+        m_codeEdit,
+        QStringLiteral("按十六进制读取，可带 0x 前缀；范围 0 至 FFFFFFFF，输入即解析"));
+
+    // m_statusLabel：解析状态独占一行，紧跟输入框显示“请输入 / 无效 / 解析完成”。
+    m_statusLabel = new QLabel(
+        kernelText("kernel.ioctl_decoder.status.empty", QStringLiteral("请输入 32 位 IOCTL 控制码。")),
+        inputGroup);
+    m_statusLabel->setStyleSheet(
+        QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
+    m_statusLabel->setWordWrap(true);
+    inputForm->addWideField(m_statusLabel);
+
+    // 2) 字段分区：字段保留实时解析关系；每个值独占一行，长访问权限名称不会撑宽参数栏。
+    ks::ui::ParameterForm* fieldForm = nullptr; // fieldForm：四个只读解析字段所在表单。
+    auto* decoderGroup = createDecoderSection( // decoderGroup：四个解析字段所在分区。
+        this,
         kernelText("kernel.ioctl_decoder.group.fields", QStringLiteral("控制码字段")),
-        this);
-    auto* fieldLayout = new QFormLayout(decoderGroup);
-    fieldLayout->setRowWrapPolicy(QFormLayout::WrapAllRows);
+        QStringLiteral("按 CTL_CODE 宏拆出四段，只读；括号内为十进制值"),
+        &fieldForm);
 
     // createOutputEdit 统一生成不可编辑结果框，避免四个字段出现不一致的主题状态。
     const auto createOutputEdit = [decoderGroup]() -> QLineEdit*
@@ -252,35 +310,37 @@ void KernelIoctlDecoderTab::initializeUi()
         outputEdit->setText(QStringLiteral("—"));
         return outputEdit;
     };
-
-    m_codeEdit = new QLineEdit(decoderGroup);
-    // 解码输入与四个只读结果均为普通字段，位图的专业绘制与独立横向滚动保留。
-    ks::ui::StyleStandaloneInput(m_codeEdit);
-    m_codeEdit->setClearButtonEnabled(true);
-    m_codeEdit->setPlaceholderText(
-        kernelText("kernel.ioctl_decoder.input.placeholder", QStringLiteral("例如：0x222004")));
-    m_codeEdit->setToolTip(
-        kernelText("kernel.ioctl_decoder.input.tooltip", QStringLiteral("输入 0 到 FFFFFFFF，可选 0x 前缀")));
     m_deviceEdit = createOutputEdit();
     m_functionEdit = createOutputEdit();
     m_accessEdit = createOutputEdit();
     m_methodEdit = createOutputEdit();
 
-    fieldLayout->addRow(
-        kernelText("kernel.ioctl_decoder.input.label", QStringLiteral("IOCTL（十六进制）：")),
-        m_codeEdit);
-    fieldLayout->addRow(
-        kernelText("kernel.ioctl_decoder.form.device", QStringLiteral("Device：")),
-        m_deviceEdit);
-    fieldLayout->addRow(
-        kernelText("kernel.ioctl_decoder.form.function", QStringLiteral("Function：")),
-        m_functionEdit);
-    fieldLayout->addRow(
-        kernelText("kernel.ioctl_decoder.form.access", QStringLiteral("Access：")),
-        m_accessEdit);
-    fieldLayout->addRow(
-        kernelText("kernel.ioctl_decoder.form.method", QStringLiteral("Method：")),
-        m_methodEdit);
+    // 每个字段标签沿用位布局图例中的段名，说明写明含义、位范围与取值约定。
+    fieldForm->addField(
+        kernelText("kernel.ioctl_decoder.field.device", QStringLiteral("Device")),
+        m_deviceEdit,
+        QStringLiteral("设备类型，位 [31:16]，含 Common 位；0x8000 起为厂商自定义"));
+    fieldForm->addField(
+        kernelText("kernel.ioctl_decoder.field.function", QStringLiteral("Function")),
+        m_functionEdit,
+        QStringLiteral("功能号，位 [13:2]，含 Custom 位；0x800 起为厂商自定义"));
+    fieldForm->addField(
+        kernelText("kernel.ioctl_decoder.field.access", QStringLiteral("Access")),
+        m_accessEdit,
+        QStringLiteral("调用方打开设备时必须申请的权限，位 [15:14]"));
+    fieldForm->addField(
+        kernelText("kernel.ioctl_decoder.field.method", QStringLiteral("Method")),
+        m_methodEdit,
+        QStringLiteral("系统在调用方与驱动间传递缓冲区的方式，位 [1:0]"));
+
+    // 两个分区的标签列取同一宽度，输入框与四个结果框左边对齐。
+    ks::ui::ParameterForm::alignLabelColumns({ inputForm, fieldForm });
+
+    // kMinimumDecoderFieldWidth：字段列最小宽度（逻辑像素）。默认 380 宽的参数栏放不下
+    // “标签 + 300”时两表一起改为标签在上，Access 的完整常量名仍整行可读。
+    constexpr int kMinimumDecoderFieldWidth = 300;
+    inputForm->setMinimumFieldWidth(kMinimumDecoderFieldWidth);
+    fieldForm->setMinimumFieldWidth(kMinimumDecoderFieldWidth);
 
     auto* layoutGroup = new QGroupBox(
         kernelText("kernel.ioctl_decoder.group.layout", QStringLiteral("CTL_CODE 位布局")),
@@ -295,18 +355,11 @@ void KernelIoctlDecoderTab::initializeUi()
     bitViewport->setWidget(m_bitLayoutWidget);
     bitLayout->addWidget(bitViewport, 1);
 
-    ks::ui::StyleParameterSection(decoderGroup);
+    // 输入与字段两个分区已在 createDecoderSection 中套用分区样式，这里只补位图分区。
     ks::ui::StyleParameterSection(layoutGroup);
+    workspace->parameters()->addWidget(inputGroup);
     workspace->parameters()->addWidget(decoderGroup);
     workspace->results()->addWidget(layoutGroup, 1);
-
-    m_statusLabel = new QLabel(
-        kernelText("kernel.ioctl_decoder.status.empty", QStringLiteral("请输入 32 位 IOCTL 控制码。")),
-        this);
-    m_statusLabel->setStyleSheet(
-        QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
-    m_statusLabel->setWordWrap(true);
-    workspace->parameters()->addWidget(m_statusLabel);
     workspace->finish();
 
     // textChanged 提供实时解析，editingFinished 只负责规范化显示，不改变字段语义。

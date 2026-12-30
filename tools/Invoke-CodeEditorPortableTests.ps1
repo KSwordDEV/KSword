@@ -82,6 +82,10 @@ try {
     $editorFieldMoc = Join-Path $editorOutput 'moc_StructuredFieldView.cpp'
     & (Join-Path $editorQt 'share/qt6/bin/moc.exe') 'Ksword5.1/Ksword5.1/UI/StructuredFieldView.h' -o $editorFieldMoc
     if ($LASTEXITCODE -ne 0) { throw 'Structured field moc generation failed.' }
+    # 编辑器后台打开与字段视图共用的页内进度行声明 Q_OBJECT，元对象从真实头文件生成。
+    $editorProgressMoc = Join-Path $editorOutput 'moc_InlineProgressStrip.cpp'
+    & (Join-Path $editorQt 'share/qt6/bin/moc.exe') 'Ksword5.1/Ksword5.1/UI/InlineProgressStrip.h' -o $editorProgressMoc
+    if ($LASTEXITCODE -ne 0) { throw 'Inline progress strip moc generation failed.' }
     $editorSources = @('tools/code_editor_ui_tests.cpp',
         'Ksword5.1/Ksword5.1/UI/CodeEditorWidget.cpp',
         'Ksword5.1/Ksword5.1/UI/CodeTextEdit.cpp',
@@ -93,7 +97,9 @@ try {
         'Ksword5.1/Ksword5.1/UI/ThemeStatusRole.cpp',
         'Ksword5.1/Ksword5.1/UI/SmoothScrollSupport.cpp',
         'Ksword5.1/Ksword5.1/Internationalization/LanguageManager.cpp',
-        $editorMocSource, $editorFieldMoc, $editorResourceSource)
+        'Ksword5.1/Ksword5.1/UI/InlineProgressStrip.cpp', 'Ksword5.1/Ksword5.1/UI/ProgressStripSlot.cpp',
+        'Ksword5.1/Ksword5.1/UI/CollectionSummaryLine.cpp',
+        $editorMocSource, $editorFieldMoc, $editorProgressMoc, $editorResourceSource)
     $editorReusable = @('FlowLayout', 'GlobalUiBaseStyle', 'ThemeControlGlyphs', 'ThemeStatusRole', 'SmoothScrollSupport', 'LanguageManager')
     $editorObjects = @()
     foreach ($editorSource in $editorSources) {

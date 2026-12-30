@@ -1,4 +1,6 @@
 #include "KernelThreadAuditTab.h"
+#include "KernelScanProgress.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/VisibleTableWidget.h"
@@ -56,6 +58,10 @@ namespace
     }
 
     constexpr std::uint32_t kWaitReasonQueue = 15U; // KWAIT_REASON::WrQueue。
+
+    // kSystemThreadStageCount：系统线程页刷新分三个阶段——R3 线程枚举、R0 线程信息、内核模块列表。
+    // 工作队列页只有一次 R0 查询，不分阶段，进度行显示忙碌滑块。
+    constexpr int kSystemThreadStageCount = 3;
 
     // menuStyle：
     // - 返回不透明 QMenu 主题；
@@ -222,6 +228,10 @@ void KernelThreadAuditTab::initializeUi()
     ks::ui::NormalizeToolbarRow(toolLayout);
     rootLayout->addLayout(toolLayout);
 
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；按采集阶段显示，单次查询无法中断，因此不提供取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    rootLayout->addWidget(m_progressStrip);
+
     // 表格与 ks::ui::StructuredFieldView 由纵向 splitter 组织，详情窗口保持项目统一编辑器。
     auto* splitter = new QSplitter(Qt::Vertical, this);
     m_table = new QTableWidget(splitter);
@@ -346,12 +356,33 @@ void KernelThreadAuditTab::requestRefresh()
     // 后台只构造值类型 Snapshot；UI 控件仅在主线程回调中访问。
     QPointer<KernelThreadAuditTab> guardThis(this);
     const Mode requestedMode = m_mode;
-    QThreadPool::globalInstance()->start([guardThis, refreshTicket, requestedMode]() {
-        auto snapshot = std::make_shared<Snapshot>(collectSnapshot(requestedMode));
+
+    // 刷新进度：系统线程页按三个采集阶段推进；工作队列页只有一次 R0 查询，显示忙碌滑块。
+    // workQueueMode：本轮是否为工作队列页，决定首个阶段文字与阶段总数。
+    const bool workQueueMode = requestedMode == Mode::WorkQueueThreads;
+    // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        workQueueMode ? QStringLiteral("正在读取工作队列") : QStringLiteral("正在枚举系统线程"),
+        0);
+    // progressRelay：随任务移入线程池；线程池以 const 方式调用 lambda，因此放在共享指针里修改。
+    auto progressRelay = std::make_shared<ksword::kernel_progress::ThrottledProgressRelay>(
+        m_progressStrip,
+        progressGeneration,
+        workQueueMode ? 0 : kSystemThreadStageCount);
+
+    QThreadPool::globalInstance()->start([guardThis, refreshTicket, requestedMode, progressRelay, progressGeneration]() {
+        auto snapshot = std::make_shared<Snapshot>(collectSnapshot(requestedMode, progressRelay.get()));
         QMetaObject::invokeMethod(
             QCoreApplication::instance(),
-            [guardThis, refreshTicket, snapshot]() {
-                if (guardThis == nullptr || refreshTicket != guardThis->m_refreshTicket)
+            [guardThis, refreshTicket, progressGeneration, snapshot]() {
+                if (guardThis == nullptr)
+                {
+                    return;
+                }
+                // 无论本轮结果是否仍被采用，都结束属于本轮的进度行（已被新一轮取代时自动忽略）。
+                ksword::kernel_progress::finishStripRun(guardThis->m_progressStrip, progressGeneration);
+                if (refreshTicket != guardThis->m_refreshTicket)
                 {
                     return;
                 }

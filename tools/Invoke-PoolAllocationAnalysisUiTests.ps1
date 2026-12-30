@@ -21,6 +21,10 @@ try {
     $poolFieldMoc = Join-Path $output 'moc_StructuredFieldView.cpp'
     & (Join-Path $qt 'share/qt6/bin/moc.exe') "$sourceRoot/UI/StructuredFieldView.h" -o $poolFieldMoc
     if ($LASTEXITCODE -ne 0) { throw 'Structured field moc generation failed.' }
+    # ETL 分析页、编辑器与字段视图共用的页内进度行声明 Q_OBJECT，元对象同样从真实头文件生成。
+    $poolProgressMoc = Join-Path $output 'moc_InlineProgressStrip.cpp'
+    & (Join-Path $qt 'share/qt6/bin/moc.exe') "$sourceRoot/UI/InlineProgressStrip.h" -o $poolProgressMoc
+    if ($LASTEXITCODE -ne 0) { throw 'Inline progress strip moc generation failed.' }
     $arguments = @('-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', '-Werror', '-DUNICODE', '-D_UNICODE', '-DNOMINMAX',
         '-isystem', $include, '-isystem', (Join-Path $include 'QtCore'),
         '-isystem', (Join-Path $include 'QtGui'), '-isystem', (Join-Path $include 'QtWidgets'), '-isystem', (Join-Path $include 'QtTest'), '-isystem', (Join-Path $include 'QtSvg'),
@@ -29,6 +33,8 @@ try {
         "$sourceRoot/UI/FlowLayout.cpp",
         "$sourceRoot/UI/CodeEditorWidget.cpp", "$sourceRoot/UI/CodeTextEdit.cpp", "$sourceRoot/UI/CodeEditorFileSession.cpp", "$sourceRoot/UI/StructuredFieldView.cpp", "$sourceRoot/UI/FieldDocument.cpp", "$sourceRoot/UI/TypedSyntaxDocument.cpp", "$sourceRoot/UI/ThemeControlGlyphs.cpp", "$sourceRoot/UI/ThemeStatusRole.cpp", "$sourceRoot/UI/SmoothScrollSupport.cpp", "$sourceRoot/UI/FlatButtonTheme.cpp", "$sourceRoot/UI/ThemeBinding.cpp", "$sourceRoot/UI/ThemeAccentIcon.cpp", $poolMoc, $poolFieldMoc,
         "$sourceRoot/Internationalization/LanguageManager.cpp",
+        "$sourceRoot/UI/InlineProgressStrip.cpp", "$sourceRoot/UI/InlineProgressStripHost.cpp", "$sourceRoot/UI/ProgressStripSlot.cpp",
+        "$sourceRoot/UI/CollectionSummaryLine.cpp", $poolProgressMoc,
         'shared/evidence/PoolAllocationAnalysis.cpp',
         "-L$qt/lib", '-lQt6Widgets', '-lQt6Gui', '-lQt6Core', '-lQt6Test', '-lQt6Svg', '-luser32', '-ladvapi32',
         '-o', (Join-Path $output 'pool-analysis-ui-tests.exe'))

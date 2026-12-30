@@ -27,6 +27,11 @@ namespace ks::ui
     struct KernelAddressJumpTarget;
 }
 
+namespace ks::ui
+{
+    class InlineProgressStrip;
+}
+
 // KernelIoctlAuditTab：
 // - 按 \\Driver 对象集中投影 DriverObject、DeviceObject 与 MajorFunction；
 // - 单独显示 KswordARK 统一 dispatch registry；
@@ -161,4 +166,5 @@ private:
     bool m_registryOk = false;
     bool m_refreshRunning = false;
     bool m_initialRefreshRequested = false;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：查询头第二行的刷新进度行（命名空间 → 逐个 DriverObject → IOCTL 注册表），可取消，跨多次刷新复用。
 };

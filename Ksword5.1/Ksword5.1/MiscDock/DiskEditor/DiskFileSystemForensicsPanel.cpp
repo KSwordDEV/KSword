@@ -1,5 +1,8 @@
 #include "../../UI/KeyboardItemActivation.h"
 #include "DiskFileSystemForensicsPanel.h"
+#include "DiskRawFileTransfer.h"
+#include "DiskRawPeAnalysisDialog.h"
+#include "../../UI/InlineProgressStrip.h"
 #include <QList>
 #include "../../UI/ToolbarMetrics.h"
 #include "../../UI/PrimaryPageStyle.h"
@@ -338,6 +341,23 @@ namespace ks::misc
         initializeConnections();
     }
 
+    DiskFileSystemForensicsPanel::~DiskFileSystemForensicsPanel()
+    {
+        // 原始导出与 PE 读取只读磁盘：页面关闭即请求停止，导出的临时文件随之放弃。
+        if (m_rawCancelFlag)
+        {
+            m_rawCancelFlag->store(true, std::memory_order_release);
+        }
+        // 三条进度行随本页销毁；先结束计时器，避免销毁过程中再刷新。
+        for (ks::ui::InlineProgressStrip* strip : { m_rawProgressStrip, m_deletedProgressStrip, m_reverseProgressStrip })
+        {
+            if (strip != nullptr)
+            {
+                strip->finish();
+            }
+        }
+    }
+
     void DiskFileSystemForensicsPanel::initializeUi()
     {
         auto* rootLayout = new QVBoxLayout(this);
@@ -441,6 +461,10 @@ namespace ks::misc
         rawToolbar->addWidget(m_rawMoreButton, 0, 5);
         rawToolbar->addWidget(m_rawSummaryLabel, 1, 0, 1, 6);
         rawLayout->addLayout(rawToolbar);
+        // 导出与 PE 读取共用一条字节进度行（百分比 + 已读/总量 + 停止），默认隐藏。
+        m_rawProgressStrip = new ks::ui::InlineProgressStrip(rawGroup);
+        m_rawProgressStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+        rawLayout->addWidget(m_rawProgressStrip);
         m_rawTable = createValueTable<RawFileEntry>(rawGroup, {
             QStringLiteral("名称"),
             QStringLiteral("类型"),
@@ -480,6 +504,9 @@ namespace ks::misc
         deletedToolbar->addWidget(m_deletedEraseButton, 0, 1);
         deletedToolbar->addWidget(m_deletedSummaryLabel, 0, 2);
         deletedLayout->addLayout(deletedToolbar);
+        // 扫描与擦除总量事先未知，显示忙碌进度与用时，默认隐藏。
+        m_deletedProgressStrip = new ks::ui::InlineProgressStrip(deletedGroup);
+        deletedLayout->addWidget(m_deletedProgressStrip);
         m_deletedTable = createValueTable<DeletedDirectoryEntry>(deletedGroup, {
             QStringLiteral("名称"),
             QStringLiteral("原目录"),
@@ -562,6 +589,9 @@ namespace ks::misc
         reverseToolbar->addWidget(m_clusterEdit, 0, 3);
         reverseToolbar->addWidget(m_reverseButton, 0, 4);
         reverseLayout->addLayout(reverseToolbar);
+        // 反查由系统在卷内部完成，总量未知，显示忙碌进度与用时，默认隐藏。
+        m_reverseProgressStrip = new ks::ui::InlineProgressStrip(reverseGroup);
+        reverseLayout->addWidget(m_reverseProgressStrip);
         m_reverseTable = createValueTable<ReverseClusterEntry>(reverseGroup, {
             QStringLiteral("簇号"),
             QStringLiteral("簇数量"),
@@ -971,16 +1001,22 @@ namespace ks::misc
         m_rawPeAction->setEnabled(false);
         m_rawSummaryLabel->setText(
             QStringLiteral("正在导出 %1 ...").arg(entry.fullPath));
+        // 字节进度以目录记录的文件大小为初始总量；停止时放弃临时文件，目标路径不变。
+        const DiskJobControl control = beginRawTransfer(
+            QStringLiteral("正在导出：%1 / %2"),
+            entry.fileSizeBytes);
         QPointer<DiskFileSystemForensicsPanel> safeThis(this);
         std::thread(
             [safeThis,
                 selection,
                 fileSystem,
                 source = entry.fullPath,
-                destination]()
+                destination,
+                expectedSize = entry.fileSizeBytes,
+                control]()
             {
-                RawFileExportResult result =
-                    DiskRawFileSystemBrowser::exportFile(
+                RawFileExportOutcome outcome =
+                    DiskRawFileTransfer::exportFile(
                         selection.diskIndex,
                         selection.backend,
                         selection.partitionOffset,
@@ -988,19 +1024,22 @@ namespace ks::misc
                         selection.logicalSectorSize,
                         fileSystem,
                         source,
-                        destination);
+                        destination,
+                        expectedSize,
+                        control);
                 if (safeThis.isNull())
                 {
                     return;
                 }
                 QMetaObject::invokeMethod(
                     safeThis.data(),
-                    [safeThis, result = std::move(result)]() mutable
+                    [safeThis, outcome = std::move(outcome)]() mutable
                     {
                         if (!safeThis.isNull())
                         {
                             safeThis->applyRawExportResult(
-                                std::move(result));
+                                std::move(outcome.result),
+                                outcome.canceled);
                         }
                     },
                     Qt::QueuedConnection);
@@ -1051,62 +1090,37 @@ namespace ks::misc
         m_rawSummaryLabel->setText(
             QStringLiteral("正在读取并分析原始 PE：%1 ...")
                 .arg(entry.fullPath));
+        // 分块读取完整文件（每块 4 MiB）并显示字节进度；停止后不做解析。
+        const DiskJobControl control = beginRawTransfer(
+            QStringLiteral("正在读取原始 PE：%1 / %2"),
+            entry.fileSizeBytes);
         QPointer<DiskFileSystemForensicsPanel> safeThis(this);
         std::thread(
             [safeThis,
                 selection,
                 fileSystem,
-                entry]()
+                entry,
+                control]()
             {
-                std::vector<std::uint8_t> fileBytes;
-                fileBytes.reserve(
-                    static_cast<std::size_t>(
-                        entry.fileSizeBytes));
-                QString readError;
-                std::uint64_t offset = 0U;
-                const auto readSession = DiskRawFileSystemBrowser::createReadSession(
-                    selection.diskIndex, selection.backend, selection.partitionOffset,
-                    selection.partitionLength, selection.logicalSectorSize, fileSystem, entry.fullPath);
-                while (offset < entry.fileSizeBytes)
-                {
-                    const std::uint32_t length =
-                        static_cast<std::uint32_t>(
-                            std::min<std::uint64_t>(
-                                kReadChunkBytes,
-                                entry.fileSizeBytes - offset));
-                    RawFileReadResult chunk = readSession(offset, length);
-                    if (!chunk.success
-                        || chunk.bytes.size()
-                            != static_cast<qsizetype>(length))
-                    {
-                        readError = chunk.errorText.isEmpty()
-                            ? QStringLiteral(
-                                "原始文件读取在 0x%1 处被截断。")
-                                .arg(
-                                    static_cast<qulonglong>(offset),
-                                    0,
-                                    16)
-                            : chunk.errorText;
-                        break;
-                    }
-                    const auto* chunkBegin =
-                        reinterpret_cast<
-                            const std::uint8_t*>(
-                            chunk.bytes.constData());
-                    fileBytes.insert(
-                        fileBytes.end(),
-                        chunkBegin,
-                        chunkBegin
-                            + static_cast<std::size_t>(
-                                chunk.bytes.size()));
-                    offset += length;
-                }
+                RawFileReadOutcome readOutcome =
+                    DiskRawFileTransfer::readWholeFile(
+                        selection.diskIndex,
+                        selection.backend,
+                        selection.partitionOffset,
+                        selection.partitionLength,
+                        selection.logicalSectorSize,
+                        fileSystem,
+                        entry.fullPath,
+                        entry.fileSizeBytes,
+                        kReadChunkBytes,
+                        control);
 
+                // 读取完整且未停止时才解析 PE。
                 ks::file::PeAnalysisResult analysis;
-                if (readError.isEmpty())
+                if (readOutcome.errorText.isEmpty() && !readOutcome.canceled)
                 {
                     analysis =
-                        ks::file::AnalyzePeBytes(fileBytes);
+                        ks::file::AnalyzePeBytes(readOutcome.bytes);
                 }
                 if (safeThis.isNull())
                 {
@@ -1116,14 +1130,18 @@ namespace ks::misc
                     safeThis.data(),
                     [safeThis,
                         sourcePath = entry.fullPath,
-                        readError,
-                        fileBytes = std::move(fileBytes),
+                        readError = readOutcome.errorText,
+                        canceled = readOutcome.canceled,
+                        fileBytes = std::move(readOutcome.bytes),
                         analysis = std::move(analysis)]() mutable
                     {
                         if (safeThis.isNull())
                         {
                             return;
                         }
+
+                        // 结束进度显示并恢复原始浏览区按钮。
+                        safeThis->finishRawTransfer();
                         safeThis->m_busy = false;
                         safeThis->m_rawListButton->setEnabled(
                             safeThis->m_rawSelection.has_value());
@@ -1136,6 +1154,15 @@ namespace ks::misc
                             fileSelected);
                         safeThis->m_rawPeAction->setEnabled(
                             fileSelected);
+
+                        // 用户停止：只更新摘要，不弹窗。
+                        if (canceled)
+                        {
+                            safeThis->m_rawSummaryLabel->setText(
+                                QStringLiteral("已停止读取原始 PE：%1")
+                                    .arg(sourcePath));
+                            return;
+                        }
                         if (!readError.isEmpty())
                         {
                             safeThis->m_rawSummaryLabel->setText(
@@ -1149,6 +1176,7 @@ namespace ks::misc
                             return;
                         }
 
+                        // 读取完成：更新摘要并显示分析窗口（窗口实现见 DiskRawPeAnalysisDialog）。
                         safeThis->m_rawSummaryLabel->setText(
                             analysis.success
                                 ? QStringLiteral(
@@ -1157,83 +1185,11 @@ namespace ks::misc
                                 : QStringLiteral(
                                     "原始 PE 解析失败：%1")
                                     .arg(sourcePath));
-                        QDialog dialog(safeThis.data());
-                        dialog.setWindowTitle(
-                            QStringLiteral("原始 PE 分析"));
-                        dialog.resize(980, 700);
-                        auto* layout = new QVBoxLayout(&dialog);
-                        auto* editor =
-                            new ks::ui::StructuredFieldView(&dialog);
-                        editor->setDocument(file_dock_detail::buildPeAnalysisDocument(analysis));
-                        layout->addWidget(editor, 1);
-                        auto* buttons = new QDialogButtonBox(
-                            QDialogButtonBox::Close,
-                            &dialog);
-                        auto* disassembleButton =
-                            buttons->addButton(
-                                QStringLiteral("反汇编入口点"),
-                                QDialogButtonBox::ActionRole);
-                        disassembleButton->setEnabled(
-                            analysis.success
-                            && analysis.entryPointFileOffsetValid
-                            && analysis.imageBase
-                                <= std::numeric_limits<
-                                    std::uint64_t>::max()
-                                    - analysis.entryPointRva
-                            && analysis.entryPointFileOffset
-                                < static_cast<std::uint64_t>(
-                                    fileBytes.size()));
-                        QObject::connect(
-                            buttons,
-                            &QDialogButtonBox::rejected,
-                            &dialog,
-                            &QDialog::reject);
-                        QObject::connect(
-                            disassembleButton,
-                            &QPushButton::clicked,
-                            &dialog,
-                            [&dialog,
-                                sourcePath,
-                                &fileBytes,
-                                &analysis]()
-                            {
-                                const qsizetype entryOffset =
-                                    static_cast<qsizetype>(
-                                        analysis
-                                            .entryPointFileOffset);
-                                const qsizetype codeLength =
-                                    std::min<qsizetype>(
-                                        64 * 1024,
-                                        static_cast<qsizetype>(
-                                            fileBytes.size())
-                                            - entryOffset);
-                                const QByteArray codeBytes(
-                                    reinterpret_cast<const char*>(
-                                        fileBytes.data()
-                                        + static_cast<std::size_t>(
-                                            entryOffset)),
-                                    codeLength);
-                                ks::ui::KernelDisassemblyDialog
-                                    disassembly(&dialog);
-                                disassembly.setSnapshot(
-                                    codeBytes,
-                                    analysis.imageBase
-                                        + analysis.entryPointRva,
-                                    analysis.isPe64
-                                        ? ks::ui::
-                                            DisassemblyArchitecture::
-                                                X64
-                                        : ks::ui::
-                                            DisassemblyArchitecture::
-                                                X86,
-                                    QStringLiteral(
-                                        "原始文件 %1 的 PE 入口点")
-                                        .arg(sourcePath));
-                                disassembly.exec();
-                            });
-                        layout->addWidget(buttons);
-                        ks::ui::ApplyDetailDialogChrome(&dialog);
-                        dialog.exec();
+                        showRawPeAnalysisDialog(
+                            safeThis.data(),
+                            sourcePath,
+                            fileBytes,
+                            analysis);
                     },
                     Qt::QueuedConnection);
             }).detach();
@@ -1298,6 +1254,8 @@ namespace ks::misc
         const QString volumePath = m_volumePathEdit->text().trimmed();
         m_busy = true;
         m_reverseButton->setEnabled(false);
+        // 系统在卷内部查找，进度无法细分：显示忙碌进度与用时，不提供停止。
+        m_reverseProgressStrip->start(QStringLiteral("正在反查簇号对应的文件"), 0);
         QPointer<DiskFileSystemForensicsPanel> safeThis(this);
         std::thread([safeThis, volumePath, cluster]()
         {
@@ -1345,6 +1303,8 @@ namespace ks::misc
         m_deletedSummaryLabel->setText(
             QStringLiteral("正在扫描 %1 的原始目录项 ...")
                 .arg(selection->displayText));
+        // 目录数量事先未知且扫描接口不支持中途停止：显示忙碌进度与用时。
+        m_deletedProgressStrip->start(QStringLiteral("正在扫描删除目录项"), 0);
         QPointer<DiskFileSystemForensicsPanel> safeThis(this);
         std::thread([safeThis, selectionValue = *selection]()
         {
@@ -1463,6 +1423,8 @@ namespace ks::misc
             QStringLiteral("正在写零并回读校验 %1/%2 ...")
                 .arg(entry.directoryPath)
                 .arg(entry.name));
+        // 擦除是写盘且接口不支持中途停止：只显示忙碌进度与用时，不提供停止按钮。
+        m_deletedProgressStrip->start(QStringLiteral("正在写零并校验"), 0);
         QPointer<DiskFileSystemForensicsPanel> safeThis(this);
         std::thread([safeThis, selection, entry]()
         {
@@ -1679,8 +1641,11 @@ namespace ks::misc
     }
 
     void DiskFileSystemForensicsPanel::applyRawExportResult(
-        RawFileExportResult result)
+        RawFileExportResult result,
+        const bool canceled)
     {
+        // 结束字节进度显示，再恢复原始浏览区按钮。
+        finishRawTransfer();
         m_busy = false;
         m_rawListButton->setEnabled(m_rawSelection.has_value());
         m_rawUpButton->setEnabled(
@@ -1691,6 +1656,15 @@ namespace ks::misc
         m_rawPreviewButton->setEnabled(fileSelected);
         m_rawExportButton->setEnabled(fileSelected);
         m_rawPeAction->setEnabled(fileSelected);
+
+        // 用户停止：临时文件已放弃，目标路径保持原状，只更新摘要。
+        if (canceled)
+        {
+            m_rawSummaryLabel->setText(
+                QStringLiteral("已停止导出 %1，未生成文件。")
+                    .arg(result.filePath));
+            return;
+        }
         if (!result.success)
         {
             m_rawSummaryLabel->setText(
@@ -1762,6 +1736,8 @@ namespace ks::misc
             return;
         }
 
+        // 结果真正提交时才结束忙碌进度（右键菜单延后期间保持显示）。
+        m_reverseProgressStrip->finish();
         m_busy = false;
         m_reverseButton->setEnabled(true);
         m_reverseModel->clearRows();
@@ -1794,6 +1770,8 @@ namespace ks::misc
             return;
         }
 
+        // 结果真正提交时才结束忙碌进度（右键菜单延后期间保持显示）。
+        m_deletedProgressStrip->finish();
         m_busy = false;
         m_deletedScanButton->setEnabled(true);
         m_deletedEraseButton->setEnabled(false);
@@ -1814,6 +1792,8 @@ namespace ks::misc
     void DiskFileSystemForensicsPanel::applyEraseResult(
         ExtentEraseResult result)
     {
+        // 擦除结束（成功或失败）都先收起忙碌进度。
+        m_deletedProgressStrip->finish();
         m_busy = false;
         m_deletedScanButton->setEnabled(true);
         m_deletedEraseButton->setEnabled(false);
@@ -1839,4 +1819,5 @@ namespace ks::misc
             QStringLiteral("精确区间擦除"),
             m_deletedSummaryLabel->text());
     }
+    // beginRawTransfer / applyRawProgress / finishRawTransfer 见 DiskFileSystemForensicsPanel.Progress.cpp。
 }

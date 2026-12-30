@@ -5,9 +5,14 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
 #include "KernelDock.h"
+#include "KernelScanProgress.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TablePresentation.h"
 
+#include <QCoreApplication>
+
+#include <atomic>
 #include <memory>
 
 // ============================================================
@@ -350,6 +355,10 @@ void KernelObjectDirectoryDeepTab::initializeUi()
     ks::ui::NormalizeToolbarRow(toolLayout);
     rootLayout->addLayout(toolLayout);
 
+    // 递归进度行：紧贴工具栏下方，默认隐藏不占位；总量未知，阶段文字实时显示已枚举数量，可取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    rootLayout->addWidget(m_progressStrip);
+
     auto* splitter = new QSplitter(Qt::Vertical, this);
     rootLayout->addWidget(splitter, 1);
 
@@ -449,6 +458,52 @@ void KernelObjectDirectoryDeepTab::startRefresh()
     options.maxEntriesPerDirectory = 4096;
     options.maxTotalEntries = 50000;
 
+    // 递归进度：总量未知，进度行显示忙碌滑块；阶段文字由工作线程节流投递“已枚举 N 项，目录 M 个”。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在递归枚举对象目录"),
+        0);
+
+    // cancelFlag：本轮取消标志，Worker 在每个目录边界检查；工作线程持有共享所有权，页面先销毁也安全。
+    const auto cancelFlag = std::make_shared<std::atomic_bool>(false);
+    options.cancelFlag = cancelFlag.get();
+    if (m_progressStrip != nullptr)
+    {
+        m_progressStrip->setCancelHandler([cancelFlag]()
+        {
+            cancelFlag->store(true);
+        });
+    }
+
+    // progressGate：工作线程侧节流（约 100ms 一次）；progressStrip：页面销毁后自动变空的进度行指针。
+    const auto progressGate = std::make_shared<ksword::kernel_progress::ThrottleGate>();
+    const QPointer<ks::ui::InlineProgressStrip> progressStrip(m_progressStrip);
+    options.progressCallback =
+        [progressGate, progressStrip, progressGeneration](const std::size_t entryCount, const std::size_t directoryCount)
+        {
+            // 没有进度行或未到节流间隔时丢弃这次中间计数。
+            if (progressGeneration == 0ULL || !progressGate->tryPass(false))
+            {
+                return;
+            }
+
+            // 排队回到 UI 线程：只更新仍属于本轮的进度行，阶段文字在 UI 线程翻译。
+            QMetaObject::invokeMethod(
+                QCoreApplication::instance(),
+                [progressStrip, progressGeneration, entryCount, directoryCount]()
+                {
+                    if (progressStrip.isNull()
+                        || !ksword::kernel_progress::isStripRunCurrent(progressStrip.data(), progressGeneration))
+                    {
+                        return;
+                    }
+                    progressStrip->setStage(ks::i18n::sourceText(QStringLiteral("已枚举 %1 项，目录 %2 个"))
+                        .arg(entryCount)
+                        .arg(directoryCount));
+                },
+                Qt::QueuedConnection);
+        };
+
     setRefreshRunning(true);
     if (m_resultTree != nullptr)
     {
@@ -461,12 +516,17 @@ void KernelObjectDirectoryDeepTab::startRefresh()
     }
 
     QPointer<KernelObjectDirectoryDeepTab> guardThis(this);
-    std::thread([guardThis, options]() {
+    std::thread([guardThis, options, cancelFlag, progressGeneration]() {
         KernelObjectDirectoryDeepResult result =
             runKernelObjectDirectoryDeepSnapshotTask(options);
 
         auto treeSnapshot = result.success ? prepareTreeSnapshot(std::move(result.rows)) : nullptr;
-        QMetaObject::invokeMethod(guardThis, [guardThis, result = std::move(result), treeSnapshot = std::move(treeSnapshot)]() mutable {
+        QMetaObject::invokeMethod(guardThis, [guardThis, progressGeneration, result = std::move(result), treeSnapshot = std::move(treeSnapshot)]() mutable {
+            // 递归结果（完成、失败或取消）已回到 UI 线程：先结束本轮进度行，再提交结果树。
+            if (guardThis != nullptr)
+            {
+                ksword::kernel_progress::finishStripRun(guardThis->m_progressStrip, progressGeneration);
+            }
             const auto deferredResult =
                 std::make_shared<KernelObjectDirectoryDeepResult>(std::move(result));
             auto commitResult = [guardThis, deferredResult, treeSnapshot]() mutable
@@ -514,12 +574,19 @@ void KernelObjectDirectoryDeepTab::startRefresh()
             {
                 statusText += kernelText("kernel.object_directory.status.total_limit", QStringLiteral("，触达总上限"));
             }
+            // 用户取消：结果树只含取消前已枚举的部分，状态必须标明不完整。
+            if (result.cancelled)
+            {
+                statusText += ks::i18n::sourceText(QStringLiteral("，已取消，结果不完整"));
+            }
 
             if (guardThis->m_statusLabel != nullptr)
             {
                 guardThis->m_statusLabel->setText(statusText);
                 guardThis->m_statusLabel->setStyleSheet(
-                    statusLabelStyle(result.failedDirectoryCount == 0 ? KswordTheme::SuccessHex() : KswordTheme::WarningHex()));
+                    statusLabelStyle(result.failedDirectoryCount == 0 && !result.cancelled
+                        ? KswordTheme::SuccessHex()
+                        : KswordTheme::WarningHex()));
             }
             if (guardThis->m_resultTree != nullptr && guardThis->m_model->rowCount() > 0)
             {

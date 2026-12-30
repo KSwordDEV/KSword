@@ -283,6 +283,7 @@ KSword 主程序位于 `Ksword5.1/Ksword5.1`（Qt 6.9.3 Widgets + Qt Advanced Do
 ## 参数表单页框架（2026-10-11）
 
 - `UI/ParameterWorkspace` 将参数独立滚动、固定执行区与结果区分开；窄窗口改上下分栏。使用 `StyleParameterSection` 明确选择标题分隔线，用 `FoldParameterSection` 折叠非 checkable 的低频参数分组。只有显式登记的参数区补齐输入底色、下拉和数值框主题，不全局重排或扫描业务页面。
+- 2026-12-29 字段释义层：分区里的字段用 `UI/ParameterForm`（`addField(label, field, help)` 每个字段带一行释义，`ParameterFieldRow::setVisible` 按当前请求只显示用得到的字段），分区说明 `SetParameterSectionDescription`，折叠摘要 `SetFoldParameterSectionSummary`，结果区空态 `ParameterWorkspace::setResultsPlaceholder`。位掩码用 `FlagMaskEditor`（勾选 + 原始值，未知位保留），枚举用 `EnumValueCombo`（可带说明与风险标记，允许原始数值），数值用 `NumericValueEdit`（`0x` 为十六进制，否则按字段默认进制）。IRP 构造等 18 页已按此重做。长操作进度统一 `UI/InlineProgressStrip`，不要在页内另写进度条。
 - 用户在两页试用后已批准逐页推广；当前 26 个同类参数操作页接入工作区，另有 5 处专业页面只统一明确参数区。纯列表、仪表盘、专业编辑器与 HVM 生命周期页保留原结构。具体范围和接入限制见 `docs/参数表单框架接入.md`；直接编译交用户验收，不启动审计。
 - 参数框架参考图使用无描边的色块，禁止复用带 1px 外框的 `StylePrimaryContentPanel`。只保留低对比度分隔线；原生 QToolButton 的 arrowType 会产生亮色大三角，折叠标题改为自绘小号空心折角。参数分组使用自然高度，避免 QGridLayout 将额外高度均分为巨大行距。编辑区应同时绑定 QSS 和 palette，保证 CodeTextEdit 行号、当前行与语法色采样到真实底色；只读结果与面板同底，编辑输入单独铺底。
 - 参数面板和结果面板采用 16px 等边内边距、至少 10pt/14px 字号。横向适配同时依赖页面拆多列、组合框最小内容宽度、QFormLayout 换行和长选项文字换行，不能仅隐藏水平条。原 QCheckBox/QRadioButton 保留对象/文本/可访问性/信号，只在明确参数区自绘换行标签与测量高度；标签点击仍交给原生按钮处理。折叠标题自绘省略文本后必须同步缩小 minimumSizeHint，否则原生长标题仍会撑宽参数栏。

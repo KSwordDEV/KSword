@@ -3,6 +3,7 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/ImmutableValueTable.h"
 #include "../UI/ThemeStatusRole.h"
@@ -18,8 +19,8 @@
 #include <QDateTime>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFormLayout>
 #include <QFutureWatcher>
+#include <QGroupBox>
 #include <QPromise>
 #include <QRunnable>
 #include <QHeaderView>
@@ -1249,6 +1250,57 @@ namespace
         return result;
     }
 
+    // createLaunchSection：创建身份启动页的一个参数分区（标题 + 一行用途说明 + 字段表单）。
+    // 调用方式：每个分区调用一次，随后向 formOut 返回的表单 addField，再把分区加入参数栏。
+    // 输入：owner 父控件；title 分区标题中文源文；description 分区说明中文源文；formOut 接收字段表单。
+    // 输出：分区 QGroupBox，布局为 QVBoxLayout，表单已加入；尚未加入任何外部布局。
+    QGroupBox* createLaunchSection(QWidget* owner, const QString& title, const QString& description,
+        ks::ui::ParameterForm** formOut)
+    {
+        // 1) 分区外框与纵向布局：留白由共享分区样式拥有，表单自身四边为 0。
+        auto* group = new QGroupBox(title, owner);
+        auto* groupLayout = new QVBoxLayout(group);
+        ks::ui::StyleParameterSection(group);
+
+        // 2) 分区说明插在标题下方，写明这个分区决定什么。
+        ks::ui::SetParameterSectionDescription(group, description);
+
+        // 3) 字段表单：宽栏标签在左，窄栏自动改为标签在上。
+        auto* form = new ks::ui::ParameterForm(group);
+        groupLayout->addWidget(form);
+        if (formOut != nullptr)
+        {
+            *formOut = form;
+        }
+        return group;
+    }
+
+    // launchIdentityHelp：返回“请求身份”下拉当前选项的一行释义（中文源文）。
+    // 调用方式：选项变化时传入 m_mode->itemData(index)；没有选中项时 itemData 返回空 QVariant。
+    // 输入：identityData 选项携带的 RunAsIdentity 数值，为空表示当前没有可用身份。
+    // 输出：释义源文，由字段行按当前语言显示；内容与 RunExecutableAs 各身份的实际做法一致。
+    QString launchIdentityHelp(const QVariant& identityData)
+    {
+        if (!identityData.isValid())
+        {
+            return QStringLiteral("没有可用的身份，可点下方按钮重新检查");
+        }
+        switch (static_cast<ks::process::RunAsIdentity>(identityData.toInt()))
+        {
+        case ks::process::RunAsIdentity::StandardUser:
+            // 令牌来源随 KSword 自身身份变化（自身令牌、关联令牌或桌面外壳令牌），只承诺“未提升”。
+            return QStringLiteral("以未提升的普通权限启动，不弹出 UAC");
+        case ks::process::RunAsIdentity::Administrator:
+            // 标准用户经 UAC 输入其他管理员凭据时，进程属于该管理员，释义不写“当前登录用户”。
+            return QStringLiteral("以管理员身份启动，KSword 未提升时会弹出 UAC");
+        case ks::process::RunAsIdentity::System:
+            return QStringLiteral("使用本会话 SYSTEM 进程的令牌，需要 KSword 已提升");
+        case ks::process::RunAsIdentity::TrustedInstaller:
+            return QStringLiteral("使用 TrustedInstaller 服务令牌，可能先启动该服务；需要 KSword 已提升");
+        }
+        return QString();
+    }
+
     class IdentityLaunchPage final : public QWidget
     {
     public:
@@ -1258,41 +1310,78 @@ namespace
             // 启动参数独立滚动，启动动作固定，实际令牌证据在右侧持续可见。
             auto* workspace = new ks::ui::ParameterWorkspace(this, 460);
             layout->addWidget(workspace);
-            auto* form = new QFormLayout;
-            form->setRowWrapPolicy(QFormLayout::WrapAllRows);
-            form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-            auto* pathRow = new QHBoxLayout;
+
+            // 分区一“启动目标”：程序路径、命令行参数和只读的工作目录。
+            // targetForm 用途：承载启动目标的字段行，由 createLaunchSection 创建并归分区所有。
+            ks::ui::ParameterForm* targetForm = nullptr;
+            QGroupBox* targetGroup = createLaunchSection(
+                this,
+                QStringLiteral("启动目标"),
+                QStringLiteral("程序会立即运行，请只启动可信的程序"),
+                &targetForm);
             m_image = new QLineEdit(this);
             // 身份启动字段属于普通参数输入，复用共享尺寸和热主题，不接管启动逻辑。
             ks::ui::StyleStandaloneInput(m_image);
             m_image->setPlaceholderText(text("privilege.workbench.launch.image_hint", QStringLiteral("可执行文件的完整路径（.exe）")));
             auto* browse = new QPushButton(text("privilege.workbench.launch.browse", QStringLiteral("浏览")), this);
-            pathRow->addWidget(m_image, 1); pathRow->addWidget(browse);
-            ks::ui::NormalizeToolbarRow(pathRow);
-            form->addRow(text("privilege.workbench.launch.image", QStringLiteral("程序")), pathRow);
+            // imageField 用途：路径框占满剩余宽度、浏览按钮保持自然宽度的同排组合字段。
+            QWidget* imageField = ks::ui::ParameterForm::combineFields({m_image, browse}, 0, targetForm);
+            targetForm->addField(
+                text("privilege.workbench.launch.image", QStringLiteral("程序")),
+                imageField,
+                QStringLiteral("要启动的 .exe 完整路径，只支持 32/64 位 Windows 程序"));
             m_arguments = new QLineEdit(this);
             ks::ui::StyleStandaloneInput(m_arguments);
-            form->addRow(text("privilege.workbench.launch.arguments", QStringLiteral("参数")), m_arguments);
+            targetForm->addField(
+                text("privilege.workbench.launch.arguments", QStringLiteral("参数")),
+                m_arguments,
+                QStringLiteral("原样接在程序路径之后，含空格的参数请自行加引号；可留空"));
             m_directory = new QLineEdit(this);
             m_directory->setReadOnly(true);
             ks::ui::StyleStandaloneInput(m_directory);
-            form->addRow(text("privilege.workbench.launch.directory", QStringLiteral("工作目录（程序所在目录）")), m_directory);
+            targetForm->addField(
+                text("privilege.workbench.launch.directory", QStringLiteral("工作目录（程序所在目录）")),
+                m_directory,
+                QStringLiteral("只读，随程序路径自动填写，启动时固定使用此目录"));
+            workspace->parameters()->addWidget(targetGroup);
+
+            // 分区二“运行身份”：请求身份与可用性检查。
+            // identityForm 用途：承载运行身份的字段行，由 createLaunchSection 创建并归分区所有。
+            ks::ui::ParameterForm* identityForm = nullptr;
+            QGroupBox* identityGroup = createLaunchSection(
+                this,
+                QStringLiteral("运行身份"),
+                QStringLiteral("以所选身份的环境在当前桌面启动，实际身份以启动后的令牌为准"),
+                &identityForm);
             m_mode = new QComboBox(this);
             ks::ui::StylePrimaryCombo(m_mode);
             m_mode->addItem(text("privilege.workbench.launch.standard", QStringLiteral("普通用户（未提升）")), static_cast<int>(ks::process::RunAsIdentity::StandardUser));
             m_mode->addItem(text("privilege.workbench.launch.admin", QStringLiteral("管理员（Windows UAC）")), static_cast<int>(ks::process::RunAsIdentity::Administrator));
             m_mode->addItem(QStringLiteral("SYSTEM"), static_cast<int>(ks::process::RunAsIdentity::System));
             m_mode->addItem(QStringLiteral("TrustedInstaller"), static_cast<int>(ks::process::RunAsIdentity::TrustedInstaller));
-            form->addRow(text("privilege.workbench.launch.identity", QStringLiteral("请求身份")), m_mode);
-            workspace->parameters()->addLayout(form);
-            auto* note = new QLabel(text("privilege.workbench.launch.note", QStringLiteral("复用现有身份启动后端，目标用户环境和交互式会话由后端设置。SYSTEM / TrustedInstaller 需要当前 KSword 已提升；TrustedInstaller 可能启动服务。工作目录固定为程序目录。实际身份以启动后的令牌为准。")), this);
-            note->setWordWrap(true);
-            workspace->parameters()->addWidget(note);
+            // modeRow 用途：请求身份字段行；释义随当前选项切换，说明该身份的取得方式与前提。
+            ks::ui::ParameterFieldRow* modeRow = identityForm->addField(
+                text("privilege.workbench.launch.identity", QStringLiteral("请求身份")),
+                m_mode,
+                launchIdentityHelp(m_mode->itemData(m_mode->currentIndex())));
+            // 选项变化（含可用性检查后自动改选）时刷新释义；以字段行为接收者，行销毁后连接自动断开。
+            QComboBox* const modeCombo = m_mode;
+            connect(m_mode, &QComboBox::currentIndexChanged, modeRow, [modeCombo, modeRow](int index)
+            {
+                modeRow->setHelpText(launchIdentityHelp(modeCombo->itemData(index)));
+            });
+            m_availability = new QPushButton(text("privilege.workbench.launch.availability", QStringLiteral("重新检查身份可用性")), this);
+            identityForm->addWideField(
+                m_availability,
+                QStringLiteral("只读查询，不弹出 UAC 也不启动服务；不可用的身份会变灰"));
+            workspace->parameters()->addWidget(identityGroup);
+            // 两个分区的标签列取同一宽度，宽栏时字段左缘对齐。
+            ks::ui::ParameterForm::alignLabelColumns({targetForm, identityForm});
+
             auto* launchActions = new QVBoxLayout;
             m_launch = new QPushButton(text("privilege.workbench.launch.start", QStringLiteral("以所选身份启动")), this);
             m_launch->setObjectName(QStringLiteral("privilege_identity_launch"));
             m_launch->setEnabled(false);
-            m_availability = new QPushButton(text("privilege.workbench.launch.availability", QStringLiteral("重新检查身份可用性")), this);
             m_baseline = new QPushButton(text("privilege.workbench.launch.baseline", QStringLiteral("再启动普通用户实例并对比")), this);
             m_baseline->setEnabled(false);
             m_refresh = new QPushButton(text("privilege.workbench.launch.refresh", QStringLiteral("刷新已启动进程令牌")), this);
@@ -1301,7 +1390,6 @@ namespace
             launchActions->addWidget(m_launch);
             launchActions->addWidget(m_baseline);
             workspace->actions()->addLayout(launchActions, 1);
-            workspace->parameters()->addWidget(m_availability);
             workspace->results()->addWidget(m_refresh, 0, Qt::AlignLeft);
             for (QPushButton* action : {m_launch, m_availability, m_baseline, m_refresh})
             {
