@@ -979,6 +979,10 @@ namespace
 
     QString uacDeskSystemStyle()
     {
+        // errorColor：失败结果的文字色，按当前深浅窗口底色校准对比度。
+        const QColor errorColor = KswordTheme::EnsureTextContrast(
+            KswordTheme::AccentSeed(KswordTheme::AccentRole::Red),
+            qApp->palette().color(QPalette::Window));
         return QStringLiteral(
             "QMainWindow{background:palette(window);color:palette(window-text);border:none;}"
             "QWidget#kswordUacDeskRoot{background:palette(window);color:palette(window-text);}"
@@ -986,13 +990,15 @@ namespace
             "QLabel#uacIdentityLabel{color:palette(window-text);}"
             // 详情正文继承系统主题文字角色，避免深色安全桌面出现黑字深底。
             "QLabel#uacProcessDetailsLabel{color:palette(window-text);}"
+            "QLabel#uacStatusLabel[statusError=\"true\"]{color:%1;}"
             "QPushButton{min-height:24px;max-height:24px;padding:1px 7px;background:palette(button);color:palette(button-text);"
             "border:1px solid palette(highlight);border-radius:0;}"
             "QPushButton#uacTerminateButton{background:palette(highlight);color:palette(highlighted-text);}"
             "QPushButton:hover{background:palette(highlight);color:palette(highlighted-text);}"
             "QPushButton:pressed{background:palette(dark);color:palette(button-text);}"
             "QPushButton:disabled{background:palette(window);color:palette(mid);border:1px solid palette(mid);}"
-            "QPushButton:focus{border:1px solid palette(highlight);outline:none;}");
+            "QPushButton:focus{border:1px solid palette(highlight);outline:none;}")
+            .arg(KswordTheme::ThemeColorName(errorColor));
     }
 }
 
@@ -1446,16 +1452,31 @@ bool ProcessInspector::suspend(const ProcessIdentity& expected, QString& error)
     if (snapshot == INVALID_HANDLE_VALUE) { error = winError(); return false; }
     THREADENTRY32 entry{sizeof(entry)};
     bool touched = false;
+    DWORD suspendError = 0;   // suspendError：最后一次打开或挂起线程失败时的系统错误码，就地保存。
     for (BOOL ok = Thread32First(snapshot, &entry); ok; ok = Thread32Next(snapshot, &entry))
     {
         if (entry.th32OwnerProcessID != expected.pid) continue;
         HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ThreadID);
-        if (!thread) continue;
-        if (SuspendThread(thread) != static_cast<DWORD>(-1)) touched = true;
+        if (!thread)
+        {
+            suspendError = GetLastError();
+            continue;
+        }
+        if (SuspendThread(thread) != static_cast<DWORD>(-1))
+            touched = true;
+        else
+            suspendError = GetLastError();
         CloseHandle(thread);
     }
     CloseHandle(snapshot);
-    if (!touched) { error = winError(); return false; }
+    if (!touched)
+    {
+        // suspendError 为 0 表示快照里没有目标的线程，此时没有可用的系统错误码。
+        error = suspendError != 0
+            ? winError(suspendError)
+            : QStringLiteral("没有找到可挂起的线程");
+        return false;
+    }
     return true;
 }
 
@@ -2805,6 +2826,14 @@ SecureDeskWindow::SecureDeskWindow(QWidget* parent)
     actions->addWidget(m_powerShellButton, 1, 0);
     actions->addWidget(m_launchMainButton, 1, 1);
     contentLayout->addLayout(actions);
+
+    // m_statusLabel：放在按钮下方，自动换行；没有内容时隐藏，不占高度。
+    m_statusLabel = new QLabel(content);
+    m_statusLabel->setObjectName(QStringLiteral("uacStatusLabel"));
+    m_statusLabel->setWordWrap(true);
+    m_statusLabel->setTextFormat(Qt::PlainText);
+    m_statusLabel->setVisible(false);
+    contentLayout->addWidget(m_statusLabel);
     layout->addWidget(content, 1);
     setCentralWidget(root);
     refreshAppearance();
@@ -2886,7 +2915,12 @@ bool SecureDeskWindow::setParentWatch(HANDLE processHandle, quint64 creationTime
     return true;
 }
 
-void SecureDeskWindow::setInitialStatus(const QString& status) { showStatus(status); }
+void SecureDeskWindow::setInitialStatus(const QString& status)
+{
+    // 启动阶段的状态只写诊断日志，面板上只显示按钮动作的结果。
+    Q_UNUSED(status);
+    KSWORD_UAC_DIAGNOSTIC_LOG(QStringLiteral("ui-initial-status: %1").arg(status));
+}
 
 void SecureDeskWindow::refreshNow()
 {
@@ -2916,8 +2950,18 @@ void SecureDeskWindow::refreshAppearance()
 void SecureDeskWindow::adjustToContent()
 {
     if (!centralWidget()) return;
-    centralWidget()->layout()->activate();
-    const int desiredHeight = qMax(1, sizeHint().height());
+    // 先重算内容区布局，外层布局才能拿到刚改过的文字高度。
+    QWidget* contentWidget = m_statusLabel ? m_statusLabel->parentWidget() : nullptr;
+    if (contentWidget && contentWidget->layout())
+        contentWidget->layout()->activate();
+    QLayout* rootLayout = centralWidget()->layout();
+    rootLayout->activate();
+    // 换行文字的高度取决于面板的实际宽度，按当前宽度计算才不会截掉末行。
+    const int hintHeight = sizeHint().height();
+    const int contentHeight = rootLayout->hasHeightForWidth()
+        ? rootLayout->totalHeightForWidth(width())
+        : hintHeight;
+    const int desiredHeight = qMax(1, contentHeight);
     if (height() != desiredHeight)
         resize(width(), desiredHeight);
 }
@@ -3004,8 +3048,10 @@ void SecureDeskWindow::applyScanResult(const UacApplicationIdentity& identity, c
                 "secure-visibility: hidden because input desktop is Default"));
         }
         m_positionedUacWindow = nullptr;
+        m_statusUacWindow = nullptr;
         m_identity = {};
         m_actionState = {};
+        clearStatus();
         return;
     }
     if (!hasVisibleUac)
@@ -3034,6 +3080,10 @@ void SecureDeskWindow::applyScanResult(const UacApplicationIdentity& identity, c
     }
     const bool shouldPosition = m_positionedUacWindow == nullptr || m_positionedUacWindow != identity.consentWindow;
     applyUacDetailMode(true);
+    // 换成另一个 UAC 请求后，上一个请求的操作结果不再适用。
+    if (m_statusUacWindow != nullptr && m_statusUacWindow != identity.consentWindow)
+        clearStatus();
+    m_statusUacWindow = identity.consentWindow;
     m_identity = identity;
     m_actionState = actionState;
     if (m_actionState.originResolved)
@@ -3192,9 +3242,35 @@ void SecureDeskWindow::repositionToDefaultCorner()
 
 void SecureDeskWindow::showStatus(const QString& status, bool error)
 {
-    Q_UNUSED(status);
-    Q_UNUSED(error);
     KSWORD_UAC_DIAGNOSTIC_LOG(QStringLiteral("ui-status: %1").arg(status));
+    if (!m_statusLabel) return;
+    // statusError 属性决定文字色，属性变化后重新匹配样式。
+    m_statusLabel->setProperty("statusError", error);
+    m_statusLabel->style()->unpolish(m_statusLabel);
+    m_statusLabel->style()->polish(m_statusLabel);
+    m_statusLabel->setText(status);
+    m_statusLabel->setVisible(!status.isEmpty());
+    adjustToContent();
+    keepInsideScreen();
+}
+
+void SecureDeskWindow::clearStatus()
+{
+    if (!m_statusLabel || m_statusLabel->text().isEmpty()) return;
+    m_statusLabel->clear();
+    m_statusLabel->setVisible(false);
+}
+
+void SecureDeskWindow::keepInsideScreen()
+{
+    if (!isVisible()) return;
+    const QScreen* currentScreen = screen();
+    if (!currentScreen) return;
+    const QRect work = currentScreen->availableGeometry();
+    // overflow：面板底边低于工作区底边的像素数。
+    const int overflow = geometry().bottom() - work.bottom();
+    if (overflow > 0)
+        move(x(), std::max(work.top(), y() - overflow));
 }
 
 void SecureDeskWindow::launchMainOnSecureDesktop()
@@ -3207,6 +3283,7 @@ void SecureDeskWindow::launchMainOnSecureDesktop()
     QStringList args;
     const DWORD sessionId = PrivilegeStage::currentSessionId();
     updateButtons();
+    showStatus(QStringLiteral("正在启动 KSword…"));
     m_launchThread = std::thread([this, executable, args, sessionId]
     {
         QString error;
@@ -3219,9 +3296,9 @@ void SecureDeskWindow::launchMainOnSecureDesktop()
             {
                 m_launchRunning = false;
                 if (!ok)
-                    showStatus(QStringLiteral("打开 Ksword5.1 失败：%1").arg(error), true);
+                    showStatus(QStringLiteral("KSword 没有启动。请确认程序目录里有 Ksword5.1.exe，再重试。\n原因：%1").arg(error), true);
                 else
-                    showStatus(QStringLiteral("已在当前 Winlogon 安全桌面启动 Ksword5.1"));
+                    showStatus(QStringLiteral("已启动 KSword。"));
                 updateButtons();
             }, Qt::QueuedConnection);
         }
@@ -3245,6 +3322,7 @@ void SecureDeskWindow::launchPowerShellOnSecureDesktop()
     const QStringList args{QStringLiteral("-NoLogo")};
     const DWORD sessionId = PrivilegeStage::currentSessionId();
     updateButtons();
+    showStatus(QStringLiteral("正在启动 PowerShell…"));
     m_launchThread = std::thread([this, executable, args, sessionId]
     {
         QString error;
@@ -3257,9 +3335,9 @@ void SecureDeskWindow::launchPowerShellOnSecureDesktop()
             {
                 m_launchRunning = false;
                 if (!ok)
-                    showStatus(QStringLiteral("启动 PowerShell 失败：%1").arg(error), true);
+                    showStatus(QStringLiteral("PowerShell 没有启动，请再点一次重试。\n原因：%1").arg(error), true);
                 else
-                    showStatus(QStringLiteral("已在当前 Winlogon 安全桌面启动 PowerShell"));
+                    showStatus(QStringLiteral("已启动 PowerShell。"));
                 updateButtons();
             }, Qt::QueuedConnection);
         }
@@ -3274,15 +3352,22 @@ void SecureDeskWindow::runProcessAction(int action)
 {
     if (!m_actionState.unique || m_actionState.protectedProcess)
     {
-        showStatus(QStringLiteral("发起者身份未唯一确认或属于受保护进程，动作已拒绝"), true);
+        // 尚未确认发起者时 protectedProcess 也是默认的 true，先判断 unique。
+        showStatus(!m_actionState.unique
+            ? QStringLiteral("还没有确认是哪个程序发起的请求，没有执行操作，请稍后重试。")
+            : QStringLiteral("发起者是受保护的进程，不能在这里结束或挂起。"), true);
         refreshUacState();
         return;
     }
     if (m_actionRunning.exchange(true)) return;
     if (m_actionThread.joinable()) m_actionThread.join();
     const ProcessIdentity target = m_actionState.origin;
+    // targetText：点击时冻结的目标名称与 PID，进度和结果都用它说明对象。
+    const QString targetText = QStringLiteral("%1（PID %2）")
+        .arg(ProcessInspector::fileName(target.imagePath), QString::number(target.pid));
     updateButtons();
-    m_actionThread = std::thread([this, action, target]
+    showStatus((action == 0 ? QStringLiteral("正在挂起 %1…") : QStringLiteral("正在结束 %1…")).arg(targetText));
+    m_actionThread = std::thread([this, action, target, targetText]
     {
         QString error;
         bool ok = ProcessInspector::identityStillMatches(target);
@@ -3293,13 +3378,27 @@ void SecureDeskWindow::runProcessAction(int action)
         }
         if (!m_scanStop.load())
         {
-            QMetaObject::invokeMethod(this, [this, ok, error]
+            QMetaObject::invokeMethod(this, [this, ok, error, action, targetText]
             {
                 m_actionRunning = false;
-                if (!ok && error.isEmpty())
-                    showStatus(QStringLiteral("发起者身份在执行前校验失败，动作已拒绝"), true);
+                if (ok)
+                {
+                    showStatus((action == 0
+                        ? QStringLiteral("已挂起 %1，可在 KSword 的进程页恢复。")
+                        : QStringLiteral("已结束 %1。")).arg(targetText));
+                }
+                else if (error.isEmpty())
+                {
+                    // 没有错误文字表示执行前复查没有通过：进程已退出，或 PID 已属于别的进程。
+                    showStatus(QStringLiteral("%1 已退出或已变化，没有执行操作。").arg(targetText), true);
+                }
                 else
-                    showStatus(ok ? QStringLiteral("进程动作已完成") : QStringLiteral("进程动作失败：%1").arg(error), !ok);
+                {
+                    showStatus((action == 0
+                        ? QStringLiteral("没能挂起 %1。它可能已退出或受系统保护，可以启动 KSword 再处理。\n原因：%2")
+                        : QStringLiteral("没能结束 %1。它可能已退出或受系统保护，可以启动 KSword 再处理。\n原因：%2"))
+                        .arg(targetText, error), true);
+                }
                 updateButtons();
                 if (ok) QTimer::singleShot(250, this, [this] { refreshUacState(); });
             }, Qt::QueuedConnection);

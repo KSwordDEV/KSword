@@ -4,10 +4,12 @@
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/FlowLayout.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableRowFilterSupport.h"
+#include "../Internationalization/LanguageManager.h"
 #include "../UI/EnumValueCombo.h"
 #include "../theme.h"
 
@@ -70,14 +72,20 @@ namespace
 
 
     // makeVerticalSeparator 作用：生成工具栏纵向分隔线，提升视觉层次。
+    // 调用方式：在两组工具控件之间 addWidget；传入 parentWidget 为工具栏容器，返回占位控件。
     QWidget* makeVerticalSeparator(QWidget* parentWidget)
     {
-        QWidget* separatorWidget = new QWidget(parentWidget);
-        separatorWidget->setFixedSize(1, 20);
+        // hostWidget：与工具按钮等高的占位；换行布局按行顶对齐，由它保证细线上下居中。
+        QWidget* hostWidget = new QWidget(parentWidget);
+        hostWidget->setFixedSize(1, 28);
+
+        // lineWidget：实际可见的 20px 细线。
+        QWidget* lineWidget = new QWidget(hostWidget);
+        lineWidget->setGeometry(0, 4, 1, 20);
         // 分隔线用动态 token 取色，主题切换时无需重新下发样式。
-        separatorWidget->setStyleSheet(
+        lineWidget->setStyleSheet(
             QStringLiteral("background-color:%1;").arg(KswordTheme::BorderHex()));
-        return separatorWidget;
+        return hostWidget;
     }
 
     // buildDetailSectionText 作用：用统一标题包裹一段详情文本，便于合并多个主题块。
@@ -106,9 +114,8 @@ void ServiceDock::initializeUi()
 void ServiceDock::initializeToolbar()
 {
     m_toolbarWidget = new QWidget(this);
-    m_toolbarLayout = new QHBoxLayout(m_toolbarWidget);
-    m_toolbarLayout->setContentsMargins(0, 0, 0, 0);
-    m_toolbarLayout->setSpacing(6);
+    // 控件间距 8px、行距 6px；宽度不够时整项换到下一行，按钮文字不被裁切。
+    m_toolbarLayout = new ks::ui::FlowLayout(m_toolbarWidget, 0, 8, 6);
 
     // 基础刷新按钮组：
     // - 全量刷新与当前服务刷新拆分，避免误触全局重扫。
@@ -161,7 +168,7 @@ void ServiceDock::initializeToolbar()
 
     m_autoStartOnlyButton = new QToolButton(m_toolbarWidget);
     m_autoStartOnlyButton->setCheckable(true);
-    m_autoStartOnlyButton->setText(QStringLiteral("自动启动"));
+    m_autoStartOnlyButton->setText(QStringLiteral("仅自动启动"));
     m_autoStartOnlyButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
     m_autoStartOnlyButton->setFixedHeight(28);
     m_autoStartOnlyButton->setToolTip(QStringLiteral("仅显示自动启动服务"));
@@ -173,6 +180,7 @@ void ServiceDock::initializeToolbar()
     m_filterEdit->setPlaceholderText(QStringLiteral("过滤：服务名/显示名/描述/路径/账户"));
     m_filterEdit->setToolTip(QStringLiteral("支持关键字模糊匹配"));
     ks::ui::StyleSearchField(m_filterEdit);
+    m_filterEdit->setMinimumWidth(220); // 换行布局按最小宽度给位置，保证占位说明大体可读。
 
     m_sortCombo = new QComboBox(m_toolbarWidget);
     ks::ui::StylePrimaryCombo(m_sortCombo);
@@ -182,9 +190,18 @@ void ServiceDock::initializeToolbar()
     m_sortCombo->setToolTip(QStringLiteral("切换服务列表排序方式"));
 
     // 启动类型修改控件：
-    // - 通过下拉选择目标类型；
-    // - 右侧图标按钮执行变更。
-    m_startTypeCombo = new QComboBox(m_toolbarWidget);
+    // - 标签写明这里修改所选服务，与左侧的筛选、排序区分；
+    // - 通过下拉选择目标类型，右侧“应用”按钮执行变更；
+    // - 三个控件放进同一容器，换行时保持相邻。
+    QWidget* startTypeGroup = new QWidget(m_toolbarWidget);
+    QHBoxLayout* startTypeLayout = new QHBoxLayout(startTypeGroup);
+    startTypeLayout->setContentsMargins(0, 0, 0, 0);
+
+    // startTypeLabel：启动类型下拉框的可见名称。
+    QLabel* startTypeLabel = new QLabel(QStringLiteral("启动类型"), startTypeGroup);
+
+    m_startTypeCombo = new QComboBox(startTypeGroup);
+    startTypeLabel->setBuddy(m_startTypeCombo);
     ks::ui::StylePrimaryCombo(m_startTypeCombo);
     m_startTypeCombo->setToolTip(QStringLiteral("选择要应用到当前服务的启动类型"));
     m_startTypeCombo->addItem(QStringLiteral("自动"));
@@ -200,16 +217,25 @@ void ServiceDock::initializeToolbar()
     m_startTypeCombo->setItemData(3, static_cast<qulonglong>(SERVICE_DISABLED), Qt::UserRole);
     m_startTypeCombo->setItemData(3, false, Qt::UserRole + 1);
 
-    m_applyStartTypeButton = new QToolButton(m_toolbarWidget);
+    m_applyStartTypeButton = new QToolButton(startTypeGroup);
     m_applyStartTypeButton->setIcon(createBlueIcon(":/Icon/service_apply.svg", KswordTheme::CompactIconSize()));
-    KswordTheme::ApplyCompactIconButtonMetrics(m_applyStartTypeButton);
+    m_applyStartTypeButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    ks::i18n::LanguageManager::instance().bindText(
+        m_applyStartTypeButton, QStringLiteral("settings.apply"), QStringLiteral("应用"));
     m_applyStartTypeButton->setToolTip(QStringLiteral("应用当前启动类型修改"));
+
+    startTypeLayout->addWidget(startTypeLabel);
+    startTypeLayout->addWidget(m_startTypeCombo);
+    startTypeLayout->addWidget(m_applyStartTypeButton);
+    ks::ui::NormalizeToolbarRow(startTypeLayout);
 
     // 配置写入回执：只显示右侧属性页写入配置的结果，采集状态改由页底摘要行显示；没有回执时隐藏。
     m_configReceiptLabel = new QLabel(m_toolbarWidget);
     m_configReceiptLabel->setWordWrap(true);
     m_configReceiptLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_configReceiptLabel->setVisible(false);
+    // 回执文字与同一行按钮等高，单行时与按钮文字垂直对齐。
+    m_configReceiptLabel->setMinimumHeight(28);
 
     m_toolbarLayout->addWidget(m_refreshAllButton);
     m_toolbarLayout->addWidget(m_refreshCurrentButton);
@@ -221,13 +247,13 @@ void ServiceDock::initializeToolbar()
     m_toolbarLayout->addWidget(makeVerticalSeparator(m_toolbarWidget));
     m_toolbarLayout->addWidget(m_runningOnlyButton);
     m_toolbarLayout->addWidget(m_autoStartOnlyButton);
-    m_toolbarLayout->addWidget(m_filterEdit, 1);
+    m_toolbarLayout->addWidget(m_filterEdit);
     m_toolbarLayout->addWidget(m_sortCombo);
-    m_toolbarLayout->addWidget(m_startTypeCombo);
-    m_toolbarLayout->addWidget(m_applyStartTypeButton);
-    m_toolbarLayout->addWidget(m_configReceiptLabel, 1);
-    ks::ui::NormalizeToolbarRow(m_toolbarLayout);
-    // 服务控制与筛选维持单行，通过可辨认底面与既有细分隔线表达操作分组。
+    m_toolbarLayout->addWidget(makeVerticalSeparator(m_toolbarWidget));
+    m_toolbarLayout->addWidget(startTypeGroup);
+    m_toolbarLayout->addExpandingWidget(m_configReceiptLabel, 260);
+    ks::ui::NormalizeToolbarLayout(m_toolbarLayout);
+    // 宽窗保持单行、窄窗按项换行；细分隔线把服务控制、列表筛选和启动类型修改分成三组。
     ks::ui::StylePrimaryToolbar(m_toolbarWidget);
     m_toolbarLayout->setContentsMargins(6, 3, 6, 3);
     for (QToolButton* button : {m_refreshAllButton, m_refreshCurrentButton,

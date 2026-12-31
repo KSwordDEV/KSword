@@ -14,12 +14,16 @@
 #include "../UI/VisibleTableWidget.h"
 
 #include "KernelCleanImageBaseline.h"
+// KernelDockSsdtWorker.h：SSDT 与 ShadowSSDT 两页共用的磁盘比对结论、文字、颜色与恢复条件。
+#include "KernelDockSsdtWorker.h"
 // Inline Hook 扫描的页内进度：工作线程节流投递，进度行按页面查找，不新增 KernelDock 成员。
 #include "KernelScanProgress.h"
 #include "../UI/InlineProgressStrip.h"
 // I-02 / I-03：Inline Hook 的磁盘基线走 shared/evidence 的唯一 PE 归一化核。
 #include "../../../shared/evidence/PeImageMap.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
+// NOP 覆盖的首次确认使用不带“不再弹出”的共享确认框。
+#include "../Framework/DestructiveActionConfirmation.h"
 #include "../OnlineScan/SandboxUploadActions.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/DetailLayoutRegistry.h"
@@ -809,6 +813,7 @@ namespace
         ServiceAddress,
         SlotAddress,
         Module,
+        DiskComparison,
         Count
     };
 
@@ -876,9 +881,9 @@ namespace
         case KSWORD_ARK_KERNEL_HOOK_STATUS_FORCE_REQUIRED:
             return kernelText("kernel.hooks.status.force_required", QStringLiteral("需要强制确认"));
         case KSWORD_ARK_KERNEL_HOOK_STATUS_PATCHED:
-            return kernelText("kernel.hooks.status.patched", QStringLiteral("已修复/摘除"));
+            return kernelText("kernel.hooks.status.patched", QStringLiteral("已覆盖"));
         case KSWORD_ARK_KERNEL_HOOK_STATUS_PATCH_FAILED:
-            return kernelText("kernel.hooks.status.patch_failed", QStringLiteral("修复失败"));
+            return kernelText("kernel.hooks.status.patch_failed", QStringLiteral("覆盖失败"));
         case KSWORD_ARK_KERNEL_HOOK_STATUS_UNKNOWN:
         default:
             return kernelText("kernel.hooks.status.unknown", QStringLiteral("未知(%1)")).arg(status);
@@ -914,7 +919,7 @@ namespace
 
     std::uint32_t inlineHookPatchLength(const std::uint32_t hookType, const std::uint32_t availableBytes)
     {
-        // 作用：为 NOP 摘除计算保守补丁长度，避免覆盖跳转后面的非指令立即数。
+        // 作用：为 NOP 覆盖计算保守补丁长度，避免覆盖跳转后面的非指令立即数。
         // 返回：要写入 NOP 的字节数；0 表示当前类型不适合自动处理。
         std::uint32_t desiredBytes = 0U;
         switch (hookType)
@@ -1023,6 +1028,8 @@ namespace
                 QStringLiteral("槽位地址"));
         case ShadowSsdtColumn::Module:
             return kernelText("kernel.ssdt.header.module", QStringLiteral("模块"));
+        case ShadowSsdtColumn::DiskComparison:
+            return kernelText("kernel.ssdt.header.disk_compare", QStringLiteral("与磁盘比对"));
         default:
             return kernelText("kernel.hooks.header.unknown", QStringLiteral("未知列"));
         }
@@ -1208,6 +1215,8 @@ namespace
             return kernelHookFormatAddress(entry.tableEntryAddress);
         case ShadowSsdtColumn::Module:
             return kernelHookSafeText(entry.moduleNameText);
+        case ShadowSsdtColumn::DiskComparison:
+            return ssdtDiskComparisonText(entry);
         default:
             return QString();
         }
@@ -1953,12 +1962,14 @@ void KernelDock::initializeShadowSsdtTab()
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshShadowSsdtButton);
 
     m_shadowSsdtFilterEdit = new QLineEdit(m_shadowSsdtPage);
-    m_shadowSsdtFilterEdit->setPlaceholderText(kernelText("kernel.hooks.shadow.toolbar.filter.placeholder", QStringLiteral("按索引/服务名/模块/地址筛选")));
+    m_shadowSsdtFilterEdit->setPlaceholderText(kernelText("kernel.hooks.shadow.toolbar.filter.placeholder", QStringLiteral("按索引/服务名/模块/地址/比对结果筛选")));
     m_shadowSsdtFilterEdit->setClearButtonEnabled(true);
     ks::ui::StyleSearchField(m_shadowSsdtFilterEdit);
 
     m_shadowSsdtStatusLabel = new QLabel(kernelText("kernel.hooks.shadow.status.waiting", QStringLiteral("状态：等待刷新")), m_shadowSsdtPage);
     m_shadowSsdtStatusLabel->setStyleSheet(kernelHookStatusLabelStyle(KswordTheme::TextSecondaryHex()));
+    // 状态包含五项计数，窄窗口下允许截短，不撑宽页面；完整内容写在悬停提示里。
+    m_shadowSsdtStatusLabel->setMinimumWidth(120);
 
     m_shadowSsdtToolLayout->addWidget(m_refreshShadowSsdtButton, 0);
     m_shadowSsdtToolLayout->addWidget(m_shadowSsdtFilterEdit, 1);
@@ -1993,8 +2004,12 @@ void KernelDock::initializeShadowSsdtTab()
         shadowSsdtColumnHeader(ShadowSsdtColumn::StubAddress),
         shadowSsdtColumnHeader(ShadowSsdtColumn::ServiceAddress),
         shadowSsdtColumnHeader(ShadowSsdtColumn::SlotAddress),
-        shadowSsdtColumnHeader(ShadowSsdtColumn::Module)
+        shadowSsdtColumnHeader(ShadowSsdtColumn::Module),
+        shadowSsdtColumnHeader(ShadowSsdtColumn::DiskComparison)
         });
+    m_shadowSsdtTable->horizontalHeaderItem(static_cast<int>(ShadowSsdtColumn::DiskComparison))->setToolTip(kernelText(
+        "kernel.ssdt.header.disk_compare.tooltip",
+        QStringLiteral("比较槽位与磁盘映像指向的服务例程，筛选“不同”可只看改动项")));
     prepareTable(m_shadowSsdtTable);
     m_shadowSsdtTable->horizontalHeader()->setSectionResizeMode(static_cast<int>(ShadowSsdtColumn::ServiceName), QHeaderView::Stretch);
 
@@ -2059,10 +2074,10 @@ void KernelDock::initializeInlineHookTab()
     m_refreshInlineHookButton->setStyleSheet(kernelHookButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshInlineHookButton);
 
-    m_patchInlineHookButton = new QPushButton(QIcon(":/Icon/process_terminate.svg"), kernelText("kernel.hooks.inline.toolbar.patch", QStringLiteral("NOP 摘除选中")), m_inlineHookPage);
-    // 逐页引导目标：NOP 摘除按钮。
+    m_patchInlineHookButton = new QPushButton(QIcon(":/Icon/process_terminate.svg"), kernelText("kernel.hooks.inline.toolbar.patch", QStringLiteral("NOP 覆盖选中")), m_inlineHookPage);
+    // 逐页引导目标：NOP 覆盖按钮。
     m_patchInlineHookButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_inline_hook_patch"));
-    m_patchInlineHookButton->setToolTip(kernelText("kernel.hooks.inline.toolbar.patch.tooltip", QStringLiteral("对当前选中 Hook 先普通请求，再经强制确认后写入 NOP")));
+    m_patchInlineHookButton->setToolTip(kernelText("kernel.hooks.inline.toolbar.patch.tooltip", QStringLiteral("把选中函数开头的补丁字节写成 NOP，不还原原始指令，可能蓝屏")));
     m_patchInlineHookButton->setStyleSheet(kernelHookButtonStyle());
 
     m_inlineHookModuleEdit = new QLineEdit(m_inlineHookPage);
@@ -2403,6 +2418,8 @@ void KernelDock::refreshShadowSsdtAsync()
     {
         m_shadowSsdtStatusLabel->setText(kernelText("kernel.hooks.shadow.status.parsing", QStringLiteral("状态：SSSDT 解析中...")));
         m_shadowSsdtStatusLabel->setStyleSheet(kernelHookStatusLabelStyle(KswordTheme::PrimaryBlueHex));
+        // 清除上一轮汇总的悬停提示，解析失败时不留下旧计数。
+        m_shadowSsdtStatusLabel->setToolTip(QString());
     }
 
     // 页内进度：第 1 阶段 R0 读取总量未知（忙碌滑块），第 2 阶段比对服务表磁盘基线，第 3 阶段按服务项计数。
@@ -2481,6 +2498,8 @@ void KernelDock::refreshShadowSsdtAsync()
                     QStringLiteral("正在解析服务项"),
                     2);
             }
+            // 磁盘上的服务表可能保存映像内偏移，全部行就绪后按映像加载基址统一换算比对结论。
+            resolveSsdtDiskComparison(resultRows, tableBaseline.moduleBase);
             std::sort(resultRows.begin(), resultRows.end(), [](const KernelSsdtEntry& left, const KernelSsdtEntry& right) {
                 if (left.indexResolved != right.indexResolved)
                 {
@@ -2542,12 +2561,22 @@ void KernelDock::refreshShadowSsdtAsync()
                         !guardThis->m_kernelActionOperations[3] || !guardThis->m_kernelActionOperations[3]->isBusy());
                 }
 
-                guardThis->m_shadowSsdtStatusLabel->setText(
-                    kernelText("kernel.hooks.shadow.status.summary", QStringLiteral("状态：已解析 %1/%2 项，显示 %3 项"))
+                // comparison：与磁盘不同、无法比对的行数；无法比对的行单独计数，不算作一致。
+                const SsdtDiskComparisonCounts comparison = countSsdtDiskComparison(guardThis->m_shadowSsdtRows);
+                // summaryText：状态栏汇总，同时写入悬停提示，窄窗口截短后仍可查看完整计数。
+                const QString summaryText =
+                    kernelText("kernel.hooks.shadow.status.summary", QStringLiteral("状态：已解析 %1/%2 项，显示 %3 项，与磁盘不同 %4 项，无法比对 %5 项"))
                     .arg(returnedCount)
                     .arg(totalCount)
-                    .arg(guardThis->m_shadowSsdtRows.size()));
-                guardThis->m_shadowSsdtStatusLabel->setStyleSheet(kernelHookStatusLabelStyle(KswordTheme::SuccessHex()));
+                    .arg(guardThis->m_shadowSsdtRows.size())
+                    .arg(comparison.differing)
+                    .arg(comparison.unavailable);
+                guardThis->m_shadowSsdtStatusLabel->setText(summaryText);
+                guardThis->m_shadowSsdtStatusLabel->setToolTip(summaryText);
+                // allMatched：每一行都与磁盘一致，此时才使用成功色。
+                const bool allMatched = comparison.differing == 0U && comparison.unavailable == 0U;
+                guardThis->m_shadowSsdtStatusLabel->setStyleSheet(
+                    kernelHookStatusLabelStyle(allMatched ? KswordTheme::SuccessHex() : KswordTheme::WarningHex()));
 
                 const int firstVisibleRow = guardThis->firstKernelResultRow(guardThis->m_shadowSsdtTable);
                 if (firstVisibleRow >= 0)
@@ -3165,6 +3194,13 @@ void KernelDock::rebuildShadowSsdtTable(const bool sourceChanged, std::function<
                     item->setData(Qt::UserRole, static_cast<qulonglong>(sourceIndex));
                     item->setData(KernelSearchFieldsRole, QStringList{matchFields.join(' '), entry.detailDocument.toPlainText(std::function<QString(const QString&)>([](const QString& text) { return ksword::kernel_dock_internal::resultTexts->displayText(text); }))});
                 }
+                if (column == static_cast<int>(ShadowSsdtColumn::DiskComparison))
+                {
+                    // 比对列用颜色区分结论，悬停显示依据或无法比对的原因。
+                    item->setForeground(QBrush(ssdtDiskComparisonColor(entry)));
+                    item->setToolTip(
+                        ksword::kernel_dock_internal::resultTexts->displayText(entry.cleanBaselineStatus));
+                }
                 setTableItem(&values, rowIndex, column, item);
             }
         }, []() {}, std::move(onReady), sourceChanged, m_shadowSsdtFilterEdit);
@@ -3440,9 +3476,7 @@ void KernelDock::restoreSelectedShadowSsdtBaseline()
     const QPointer<KernelDock> owner(this);
     const KernelSsdtEntry* selected = currentShadowSsdtEntry();
     if (selected == nullptr
-        || !selected->cleanBaselineAvailable
-        || !selected->cleanBaselineDiffers
-        || selected->tableEntryAddress == 0U
+        || !ssdtSlotCanRestore(*selected)
         || selected->tableEntrySize == 0U
         || selected->currentTableBytes.size() != selected->tableEntrySize
         || selected->cleanTableBytes.size() != selected->tableEntrySize)
@@ -3745,9 +3779,14 @@ void KernelDock::showShadowSsdtContextMenu(const QPoint& localPosition)
         !m_shadowSsdtRefreshRunning.load()
         && (!m_kernelActionOperations[3] || !m_kernelActionOperations[3]->isBusy())
         && currentEntry != nullptr
-        && currentEntry->cleanBaselineAvailable
-        && currentEntry->cleanBaselineDiffers
+        && ssdtSlotCanRestore(*currentEntry)
         && selectedIndices.size() == 1U);
+    if (currentEntry != nullptr
+        && currentEntry->cleanTableValueIsOffset)
+    {
+        // 磁盘槽值的编码不能直接写回；比对结论是“一致”的行同样在悬停提示里说明不可用的原因。
+        restoreAction->setToolTip(ssdtRestoreEncodingToolTip());
+    }
     /*
      * SSSDT 槽位的首次写入监视。
      *
@@ -3919,7 +3958,7 @@ void KernelDock::showInlineHookContextMenu(const QPoint& localPosition)
     QMenu menu(this);
     menu.setStyleSheet(KswordTheme::ContextMenuStyle());
     QAction* refreshAction = menu.addAction(QIcon(":/Icon/process_refresh.svg"), kernelText("kernel.hooks.inline.menu.rescan", QStringLiteral("重新扫描 Inline Hook")));
-    QAction* patchAction = menu.addAction(QIcon(":/Icon/process_terminate.svg"), kernelText("kernel.hooks.inline.menu.patch_current", QStringLiteral("NOP 摘除当前 Hook")));
+    QAction* patchAction = menu.addAction(QIcon(":/Icon/process_terminate.svg"), kernelText("kernel.hooks.inline.menu.patch_current", QStringLiteral("NOP 覆盖选中")));
     const bool actionReady = !m_inlineHookRefreshRunning.load()
         && (!m_kernelActionOperations[4] || (!m_kernelActionOperations[4]->isBusy()
             && !m_kernelActionOperations[4]->property("kernel_hook_action_confirming").toBool()));
@@ -4235,7 +4274,7 @@ void KernelDock::patchSelectedInlineHookWithNop()
     const KernelInlineHookEntry* entry = currentInlineHookEntry();
     if (entry == nullptr)
     {
-        QMessageBox::warning(this, kernelText("kernel.hooks.inline.patch.title", QStringLiteral("Inline Hook 摘除")), kernelText("kernel.hooks.inline.patch.no_selection", QStringLiteral("请先选择一条 Inline Hook 记录。")));
+        QMessageBox::warning(this, kernelText("kernel.hooks.inline.patch.title", QStringLiteral("NOP 覆盖 Inline Hook")), kernelText("kernel.hooks.inline.patch.no_selection", QStringLiteral("请先选择一条 Inline Hook 记录。")));
         return;
     }
 
@@ -4246,30 +4285,32 @@ void KernelDock::patchSelectedInlineHookWithNop()
     {
         QMessageBox::warning(
             this,
-            kernelText("kernel.hooks.inline.patch.title", QStringLiteral("Inline Hook 摘除")),
-            kernelText("kernel.hooks.inline.patch.unsuitable", QStringLiteral("当前 Hook 类型不适合自动 NOP 摘除：%1")).arg(entry->hookTypeText));
+            kernelText("kernel.hooks.inline.patch.title", QStringLiteral("NOP 覆盖 Inline Hook")),
+            kernelText("kernel.hooks.inline.patch.unsuitable", QStringLiteral("这种 Hook 类型不支持 NOP 覆盖：%1")).arg(entry->hookTypeText));
         return;
     }
 
     operation->setProperty("kernel_hook_action_confirming", true);
     if (m_refreshInlineHookButton) m_refreshInlineHookButton->setEnabled(false);
     if (m_patchInlineHookButton) m_patchInlineHookButton->setEnabled(false);
-    const QMessageBox::StandardButton firstConfirm = QMessageBox::warning(
-        this,
-        kernelText("kernel.hooks.inline.patch.confirm.title", QStringLiteral("Inline Hook 摘除确认")),
-        kernelText("kernel.hooks.inline.patch.confirm.message", QStringLiteral("将对内核函数写入 NOP 补丁。\n\n模块: %1\n函数: %2\n地址: %3\n类型: %4\n字节数: %5\n\n普通请求会先提交给 R0，驱动预计会返回需要强制确认。是否继续？"))
+    // confirmRequest：首次确认的目标与后果。确认后只向驱动提交检查请求，写入前还有第二次确认。
+    ks::ui::DestructiveConfirmRequest confirmRequest;
+    confirmRequest.windowTitle = kernelText("kernel.hooks.inline.patch.confirm.title", QStringLiteral("NOP 覆盖确认"));
+    confirmRequest.headline = ks::i18n::sourceText(QStringLiteral("即将把函数开头的 %1 个字节改写成 NOP。")).arg(patchBytes);
+    confirmRequest.actionTitle = ks::i18n::sourceText(QStringLiteral("NOP 覆盖"));
+    confirmRequest.targetDescription = kernelText("kernel.hooks.inline.patch.confirm.message", QStringLiteral("模块: %1\n函数: %2\n地址: %3\n类型: %4"))
         .arg(kernelHookSafeText(entry->moduleNameText))
         .arg(kernelHookSafeText(entry->functionNameText))
         .arg(kernelHookFormatAddress(entry->functionAddress))
-        .arg(entry->hookTypeText)
-        .arg(patchBytes),
-        QMessageBox::Yes | QMessageBox::No,
-        QMessageBox::No);
+        .arg(entry->hookTypeText);
+    confirmRequest.riskDescription = ks::i18n::sourceText(QStringLiteral("不会还原原始指令，可能立即蓝屏，本页无法撤销。\n写入前还会再确认一次。"));
+    // firstConfirmed：用户是否点了“NOP 覆盖”；取消、Esc、关窗都为 false。
+    const bool firstConfirmed = ks::ui::confirmDestructiveAction(this, confirmRequest);
     if (!owner || !operation) return;
     operation->setProperty("kernel_hook_action_confirming", false);
     if (m_refreshInlineHookButton) m_refreshInlineHookButton->setEnabled(!m_inlineHookRefreshRunning.load());
     if (m_patchInlineHookButton) m_patchInlineHookButton->setEnabled(!m_inlineHookRefreshRunning.load());
-    if (firstConfirm != QMessageBox::Yes)
+    if (!firstConfirmed)
     {
         return;
     }
@@ -4288,12 +4329,12 @@ void KernelDock::patchSelectedInlineHookWithNop()
     const auto showRequestFailure = [this](const ksword::ark::KernelInlinePatchResult& patchResult) {
         QMessageBox::warning(
             this,
-            kernelText("kernel.hooks.inline.patch.title", QStringLiteral("Inline Hook 摘除")),
-            kernelText("kernel.hooks.inline.patch.request_failed", QStringLiteral("普通摘除请求失败：\n%1")).arg(friendlyKernelHookIoMessage(patchResult.io.message)));
+            kernelText("kernel.hooks.inline.patch.title", QStringLiteral("NOP 覆盖 Inline Hook")),
+            kernelText("kernel.hooks.inline.patch.request_failed", QStringLiteral("NOP 覆盖请求失败，未写入任何字节：\n%1")).arg(friendlyKernelHookIoMessage(patchResult.io.message)));
     };
     const auto applyResult = [this, owner, snapshot](const ksword::ark::KernelInlinePatchResult& patchResult, std::uint64_t) {
         const QString resultText = kernelText("kernel.hooks.inline.patch.result", QStringLiteral(
-            "Inline Hook 摘除结果\n"
+            "NOP 覆盖结果\n"
             "函数: %1!%2\n"
             "地址: %3\n"
             "状态: %4\n"
@@ -4320,7 +4361,7 @@ void KernelDock::patchSelectedInlineHookWithNop()
         }
         else
         {
-            QMessageBox::warning(this, kernelText("kernel.hooks.inline.patch.title", QStringLiteral("Inline Hook 摘除")), resultText);
+            QMessageBox::warning(this, kernelText("kernel.hooks.inline.patch.title", QStringLiteral("NOP 覆盖 Inline Hook")), resultText);
         }
         return true;
     };
@@ -4331,10 +4372,10 @@ void KernelDock::patchSelectedInlineHookWithNop()
                 return applyResult(patchResult, ticket);
             const QPointer<QMessageBox> warningBox(new QMessageBox(this));
             warningBox->setIcon(QMessageBox::Warning);
-            warningBox->setWindowTitle(kernelText("kernel.hooks.inline.patch.force.title", QStringLiteral("强制 Inline Hook 摘除")));
-            warningBox->setText(kernelText("kernel.hooks.inline.patch.force.rejected", QStringLiteral("R0 已拒绝普通内核补丁请求。")));
+            warningBox->setWindowTitle(kernelText("kernel.hooks.inline.patch.force.title", QStringLiteral("强制写入 NOP")));
+            warningBox->setText(kernelText("kernel.hooks.inline.patch.force.rejected", QStringLiteral("驱动要求再次确认，目前尚未写入。")));
             warningBox->setInformativeText(
-                kernelText("kernel.hooks.inline.patch.force.message", QStringLiteral("目标函数: %1!%2\n地址: %3\n补丁长度: %4 字节\nR0状态: %5\nLastStatus: %6\n\n强制继续会修改内核代码页，只应在确认目标和字节快照无误时使用。"))
+                kernelText("kernel.hooks.inline.patch.force.message", QStringLiteral("目标函数: %1!%2\n地址: %3\n补丁长度: %4 字节\nR0状态: %5\nLastStatus: %6\n\n写入后立即生效，不会还原原始指令，可能立即蓝屏，本页无法撤销。"))
                 .arg(kernelHookSafeText(snapshot.moduleNameText))
                 .arg(kernelHookSafeText(snapshot.functionNameText))
                 .arg(kernelHookFormatAddress(snapshot.functionAddress))
@@ -4343,7 +4384,7 @@ void KernelDock::patchSelectedInlineHookWithNop()
                 .arg(kernelHookFormatNtStatus(patchResult.lastStatus)));
             warningBox->setStandardButtons(QMessageBox::Cancel);
             warningBox->setDefaultButton(QMessageBox::Cancel);
-            QPushButton* forceButton = warningBox->addButton(kernelText("kernel.hooks.inline.patch.force.continue", QStringLiteral("强制继续")), QMessageBox::DestructiveRole);
+            QPushButton* forceButton = warningBox->addButton(kernelText("kernel.hooks.inline.patch.force.continue", QStringLiteral("写入 NOP")), QMessageBox::DestructiveRole);
             warningBox->exec();
             if (!owner || !operation || !warningBox) return true;
             const bool forceAccepted = warningBox->clickedButton() == forceButton;
@@ -4353,7 +4394,7 @@ void KernelDock::patchSelectedInlineHookWithNop()
             {
                 if (m_inlineHookDetailEditor != nullptr)
                 {
-                    m_inlineHookDetailEditor->setDocument(ks::ui::FieldDocument{}.note(kernelText("kernel.hooks.inline.patch.force.cancelled", QStringLiteral("状态：用户取消强制 Inline Hook 摘除"))));
+                    m_inlineHookDetailEditor->setDocument(ks::ui::FieldDocument{}.note(kernelText("kernel.hooks.inline.patch.force.cancelled", QStringLiteral("状态：已取消 NOP 覆盖，未写入"))));
                 }
                 return true;
             }

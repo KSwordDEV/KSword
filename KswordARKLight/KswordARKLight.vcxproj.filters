@@ -750,6 +750,9 @@
     <ClInclude Include="Features\Kernel\KernelCallbackInterceptFeature.h">
       <Filter>Features\Kernel</Filter>
     </ClInclude>
+    <ClInclude Include="Features\Kernel\KernelCallbackRuleEditorDialog.h">
+      <Filter>Features\Kernel</Filter>
+    </ClInclude>
     <ClInclude Include="Features\Kernel\KernelCatalog.h">
       <Filter>Features\Kernel</Filter>
     </ClInclude>
@@ -2563,6 +2566,7 @@
   <ItemGroup>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteContinuity.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Project\NativeImageWriteContinuityDocument.cpp" />
+    <ClCompile Include="Features\Kernel\KernelCallbackRuleEditorDialog.cpp"><Filter>Features\Kernel</Filter></ClCompile>
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteContinuity.h" />
     <ClInclude Include="..\KswordCLI\BehaviorAnalysis\Project\NativeImageWriteContinuityDocument.h" />
   </ItemGroup>

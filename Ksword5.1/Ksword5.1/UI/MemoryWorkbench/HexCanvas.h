@@ -150,6 +150,7 @@
 //   选区内只要有未加载/不可读字节就整体拒绝并发 copyRejected，绝不拿 ?? 或 00 充数。
 // - 右键菜单：复制十六进制/ASCII/C 数组/Python bytes/转义字符串/地址、粘贴、三种填充。
 //   菜单显式使用不透明主题静态色样式，每项有图标与悬停提示。
+//   三种填充的悬停提示随 writesImmediately() 变化：宿主会马上写入目标时明确写出这个后果。
 // - 右键落在未选中字节上先把选区设为该字节；菜单弹出前发
 //   contextMenuAboutToShow(menu, address, hasByte)，宿主可追加书签/补丁等项。
 //
@@ -466,6 +467,21 @@ namespace ks::ui
         // A submitter returns request admission; editStaged is emitted only
         // after the matching value revision has actually been projected.
         void setStageSubmitter(StageSubmitter submitter) { m_stageSubmitter = std::move(submitter); }
+
+        // setImmediateWriteProvider：告诉画布"编辑完成后宿主是否马上写入目标"。
+        // 传入：返回当前写入策略的函数，每次显示文案时现取；空函数表示编辑只留在暂存层。
+        // 画布与解释器面板只用它选择提示和结果文案，不改变任何编辑流程。
+        void setImmediateWriteProvider(std::function<bool()> provider)
+        {
+            m_immediateWriteProvider = std::move(provider);
+        }
+
+        // writesImmediately：编辑完成后宿主是否马上写入目标；没有设置提供者时恒为 false。
+        bool writesImmediately() const
+        {
+            return m_immediateWriteProvider && m_immediateWriteProvider();
+        }
+
         bool stageBytes(std::uint64_t address, const QByteArray& bytes, QString* reasonOut = nullptr,
             std::function<void()> afterStaged = {}, StageCompletion resolved = {});
 
@@ -754,6 +770,7 @@ namespace ks::ui
         QSize m_uniformButtonViewport;
         StageSubmitter m_stageSubmitter;
         DiscardSubmitter m_discardSubmitter;
+        std::function<bool()> m_immediateWriteProvider; // 宿主当前是否"编辑完成即写入目标"，只供文案使用
         // CellCore：绘制用的轻量单元格状态（不含字符串，避免逐格分配）。
         struct CellCore
         {

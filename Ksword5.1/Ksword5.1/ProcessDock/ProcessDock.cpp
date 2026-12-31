@@ -12918,48 +12918,50 @@ void ProcessDock::showBoundProcessContextMenu(const QPoint& globalPosition, cons
     // - signer 命名/数值与 PPLcontrol 的 PsProtectedSigner* 对齐；
     // - protectionLevel = (Signer << 4) | Type；Type=1 是 PPL，Type=2 是完整 PP；
     // - 同一 signer 下 PP 强于 PPL：PPL 进程也拿不到 PP 进程的高权限句柄。
+    // - 菜单项文字与进程详情“R0 保护”菜单保持一致，确认框也直接显示这段文字。
     struct ProcessProtectionSignerPreset
     {
-        int signerValue;         // signerValue：Signer 数值（1~7）。
-        const char* signerName;  // signerName：菜单展示名称。
-        const char* meaningText; // meaningText：菜单展示释义。
+        int signerValue;          // signerValue：Signer 数值（1~7）。
+        const char* itemTextUtf8; // itemTextUtf8：菜单项文字；%1 为保护类型，%2 为保护级别。
     };
     const ProcessProtectionSignerPreset presetList[] =
     {
-        { 1, "Authenticode", "签名代码（Authenticode）" },
-        { 2, "CodeGen", "动态代码生成" },
-        { 3, "Antimalware", "反恶意软件" },
-        { 4, "Lsa", "本地安全机构" },
-        { 5, "Windows", "Windows 组件" },
-        { 6, "WinTcb", "可信计算基础（最高）" },
-        { 7, "WinSystem", "系统 signer（System 进程同级）" }
+        { 1, "%1 · Authenticode（签名代码）[%2]" },
+        { 2, "%1 · CodeGen（动态代码生成）[%2]" },
+        { 3, "%1 · Antimalware（反恶意软件）[%2]" },
+        { 4, "%1 · Lsa（本地安全机构）[%2]" },
+        { 5, "%1 · Windows（Windows 组件）[%2]" },
+        { 6, "%1 · WinTcb（可信计算基础，最高）[%2]" },
+        { 7, "%1 · WinSystem（System 进程的签名者）[%2]" }
     };
     struct ProcessProtectionTypePreset
     {
-        unsigned int typeValue;     // typeValue：PS_PROTECTION 类型位。
+        unsigned int typeValue;      // typeValue：PS_PROTECTION 类型位。
+        const char* typeName;        // typeName：保护类型缩写，写进每个菜单项。
         const char* sectionTextUtf8; // sectionTextUtf8：分组标题。
     };
     const ProcessProtectionTypePreset typeList[] =
     {
-        { 1U, "PPL 轻量保护（Type=1）" },
-        { 2U, "PP 完整保护（Type=2，更强）" }
+        { 1U, "PPL", "PPL 轻量保护（Type=1）" },
+        { 2U, "PP", "PP 完整保护（Type=2，更强）" }
     };
     for (const ProcessProtectionTypePreset& typeEntry : typeList)
     {
-        r0PplLevelSubMenu->addSection(QString::fromUtf8(typeEntry.sectionTextUtf8));
+        // 分组标题用不可点击的菜单项显示：菜单样式把分隔线高度固定为 1px，addSection 的文字画不出来。
+        r0PplLevelSubMenu->addSeparator();
+        QAction* sectionTitleAction = r0PplLevelSubMenu->addAction(
+            ks::i18n::sourceText(QString::fromUtf8(typeEntry.sectionTextUtf8)));
+        sectionTitleAction->setEnabled(false);
         for (const ProcessProtectionSignerPreset& presetEntry : presetList)
         {
             const unsigned int protectionLevel =
                 (static_cast<unsigned int>(presetEntry.signerValue) << 4U) | typeEntry.typeValue;
             const QString protectionLevelHexText = QStringLiteral("0x%1")
-                .arg(protectionLevel, 2, 16, QChar('0'))
-                .toUpper();
+                .arg(protectionLevel, 2, 16, QChar('0'));
             QAction* presetAction = r0PplLevelSubMenu->addAction(
                 buildR0ActionIcon(":/Icon/process_critical.svg"),
-                QStringLiteral("%1 (%2) → %3 [%4]")
-                .arg(QString::fromLatin1(presetEntry.signerName))
-                .arg(presetEntry.signerValue)
-                .arg(QString::fromUtf8(presetEntry.meaningText))
+                ks::i18n::sourceText(QString::fromUtf8(presetEntry.itemTextUtf8))
+                .arg(QString::fromLatin1(typeEntry.typeName))
                 .arg(protectionLevelHexText));
             presetAction->setData(protectionLevel);
         }

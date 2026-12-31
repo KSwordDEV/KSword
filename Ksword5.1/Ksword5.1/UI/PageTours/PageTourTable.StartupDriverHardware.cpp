@@ -181,7 +181,7 @@ namespace ks::ui::page_tours
             {"window", "window.list/window.tab.desktop", 1, "", "桌面管理", "查看窗口站中的全部桌面，可新建或切换桌面。"},
             {"window", "window.list/window.tab.desktop", 1, "ks_window_desktop_table", "桌面列表", "列出当前窗口站中的所有桌面及其状态。"},
             {"window", "window.list/window.tab.desktop", 1, "ks_window_desktop_create", "新建桌面", "打开参数窗口创建新桌面，可选创建后立即切换。"},
-            {"window", "window.list/window.tab.desktop", 1, "ks_window_desktop_switch", "切换桌面", "切换后原桌面的窗口暂时看不到，可再切回。"},
+            {"window", "window.list/window.tab.desktop", 1, "ks_window_desktop_switch", "切换桌面", "切换后原桌面的窗口暂时看不到，按“自动切回”的设置返回。"},
             // 窗口 › GUI句柄
             {"window", "window.gui_handles", 1, "", "GUI 句柄", "列出当前会话的窗口、菜单等界面对象及其所属进程。"},
             {"window", "window.gui_handles", 1, "ks_window_gui_handle_refresh", "刷新", "重新读取全部界面对象，进度显示在下方。"},

@@ -70,7 +70,7 @@ namespace ks::ui::page_tours
             // Handle Table
             {"handle", "handle.table", 1, "", "句柄列表", "查看进程打开的文件、注册表等对象"},
             {"handle", "handle.table", 1, "ks_handle_refresh", "刷新句柄", "重新枚举全部进程的句柄，开启对象名解析时会更慢。"},
-            {"handle", "handle.table", 1, "ks_handle_enum_mode", "句柄来源", "选内核句柄表来源需要驱动，可发现用户态看不到的句柄。"},
+            {"handle", "handle.table", 1, "ks_handle_enum_mode", "句柄来源", "内核句柄表需要驱动，一次只查一个进程，先用“只看此进程”选定。"},
             {"handle", "handle.table", 1, "ks_handle_manage_rules", "筛选规则", "按进程、类型和关键字建立规则，列表按规则分组显示。"},
             // Object Header
             {"handle", "handle.header", 1, "", "对象头", "显示句柄列表中选中句柄的对象头、类型和解码状态。"},

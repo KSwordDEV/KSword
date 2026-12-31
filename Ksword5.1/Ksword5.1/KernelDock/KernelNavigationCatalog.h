@@ -28,7 +28,7 @@ namespace ksword::kernel_navigation
             { "misc.ntquery", "misc", "kernel.main.tab.nt_query.title", "历史NtQuery", "NtQuery System Process Thread Object Token 查询", true },
             { "misc", "", "kernel.main.tab.misc.title", "杂项", "NtQuery knowledge integrity VBS HVCI RXPF", false },
             { "io", "", "kernel.main.tab.io_management.title", "I/O管理", "SSDT ShadowSSDT IDT GDT IOCTLS DriverStartIo 控制码", false },
-            { "audit.inline", "audit", "", "Inline Hook", "Inline Hook 内核 导出 扫描 NOP 摘除", true },
+            { "audit.inline", "audit", "", "Inline Hook", "Inline Hook 内核 导出 扫描 NOP 覆盖 摘除", true },
             { "audit.iat", "audit", "", "IAT/EAT", "IAT EAT 导入 导出 指针 Hook", false },
             { "audit.callbacks", "audit", "kernel.main.tab.callback_enum.title", "回调遍历", "Callback Minifilter 回调 枚举 移除 驱动 文件", false },
             { "audit.intercept", "audit", "kernel.main.tab.callback.title", "驱动回调", "Registry Process Thread Image Object Minifilter 拦截 规则 询问 进程保护 FSCTL Oplock 文件监控", false },

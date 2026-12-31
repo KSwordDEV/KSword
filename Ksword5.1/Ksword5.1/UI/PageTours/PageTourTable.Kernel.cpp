@@ -112,7 +112,7 @@ namespace ks::ui::page_tours
             {"kernel", "audit.inline", 1, "", "内联挂钩","扫描内核函数开头被改写的跳转"},
             {"kernel", "audit.inline", 1, "ks_kernel_inline_hook_module", "扫描范围", "填写模块名只扫描指定模块，留空扫描全部模块。"},
             {"kernel", "audit.inline", 1, "ks_kernel_inline_hook_scan", "开始扫描", "扫描内核模块并比对磁盘原始字节，需要几秒。"},
-            {"kernel", "audit.inline", 1, "ks_kernel_inline_hook_patch", "NOP 摘除", "把选中挂钩改写为空指令，写错位置可能蓝屏。"},
+            {"kernel", "audit.inline", 1, "ks_kernel_inline_hook_patch", "NOP 覆盖", "把选中挂钩改写为空指令，不还原原始指令，可能蓝屏。"},
             // ---- 内核审计与回调 › IAT/EAT ----
             {"kernel", "audit.iat", 1, "", "IAT/EAT", "检查内核模块导入、导出表的可疑指向"},
             {"kernel", "audit.iat", 1, "ks_kernel_iat_eat_scope", "检查范围", "选择检查导入表、导出表或两者，包含干净项时结果会明显增多。"},
@@ -165,7 +165,7 @@ namespace ks::ui::page_tours
             {"kernel", "audit.intercept.protect", 1, "", "进程保护", "阻止其他进程按所选权限访问受保护的目标进程。"},
             {"kernel", "audit.intercept.protect", 1, "ks_callback_intercept_protect_target", "保护目标", "填入映像名、PID 或路径，并选择要拦截的访问权限。"},
             {"kernel", "audit.intercept.protect", 1, "ks_callback_intercept_protect_rules", "保护规则", "已添加的规则列在这里，应用前可以调整或删除。"},
-            {"kernel", "audit.intercept.protect", 1, "ks_callback_intercept_protect_apply", "应用到驱动", "写入后其他进程无法按规则访问目标，可能影响安全软件。"},
+            {"kernel", "audit.intercept.protect", 1, "ks_callback_intercept_protect_apply", "应用到驱动", "勾选“启用进程保护”后再应用，规则才生效，可能影响安全软件。"},
             // ---- 内核审计与回调 › 统一审计 ----
             {"kernel", "audit.unified", 1, "", "统一审计", "一键扫描各类内核钩子并按风险汇总"},
             {"kernel", "audit.unified", 1, "ks_kernel_patch_hook_audit_scan", "开始扫描", "依次执行多项检查，耗时较长，进行中可以取消。"},

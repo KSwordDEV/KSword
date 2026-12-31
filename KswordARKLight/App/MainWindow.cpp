@@ -497,7 +497,6 @@ LRESULT MainWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         refreshPrivilegeText();
         refreshDriverText(driverStatus_);
         enableStartupPrivileges();
-        refreshPrivilegeText();
         ::PostMessageW(hwnd_, kMsgQueryDriverStatus, 0, 0);
         layout();
         return 0;
@@ -1596,18 +1595,14 @@ void MainWindow::refreshPrivilegeText() {
     if (!mainMenu_) {
         return;
     }
-    std::wstring text = L"UIAccess";
-    if (!startupPrivilegeResults_.empty()) {
-        int enabledCount = 0;
-        for (const Ksword::Core::PrivilegeEnableResult& result : startupPrivilegeResults_) {
-            if (result.enabled) {
-                ++enabledCount;
-            }
-        }
-        text += L" 权限 " + std::to_wstring(enabledCount) + L"/" +
-            std::to_wstring(startupPrivilegeResults_.size());
+    // 菜单文字写出点击后的动作；UIAccess 已启用时没有可执行动作，只显示状态。
+    const wchar_t* text = L"以管理员重启";
+    if (Ksword::Core::IsUiAccessEnabled()) {
+        text = L"UIAccess 已启用";
+    } else if (Ksword::Core::IsRunningAsAdmin()) {
+        text = L"以 UIAccess 重启";
     }
-    ::ModifyMenuW(mainMenu_, kPrivilegeMenuId, MF_BYCOMMAND | MF_STRING, kPrivilegeMenuId, text.c_str());
+    ::ModifyMenuW(mainMenu_, kPrivilegeMenuId, MF_BYCOMMAND | MF_STRING, kPrivilegeMenuId, text);
     ::DrawMenuBar(hwnd_);
     positionCommandInput();
 }
@@ -1656,14 +1651,30 @@ void MainWindow::requestProcessDockRefreshIfLoaded() {
 
 void MainWindow::handleUiAccessButtonClicked() {
     if (Ksword::Core::IsUiAccessEnabled()) {
-        ::SetWindowTextW(statusText_, L"UIAccess is already enabled.");
+        ::SetWindowTextW(statusText_, L"UIAccess 已启用，无需重启。");
+        return;
+    }
+    const RuntimeRelaunch intent = Ksword::Core::IsRunningAsAdmin()
+        ? RuntimeRelaunch::UiAccess : RuntimeRelaunch::Elevated;
+    // 重启会关闭当前窗口，先说明新实例的运行身份和会丢失的内容。
+    const wchar_t* const title = intent == RuntimeRelaunch::UiAccess
+        ? L"以 UIAccess 重启" : L"以管理员重启";
+    std::wstring prompt = intent == RuntimeRelaunch::UiAccess
+        ? L"将关闭当前窗口，并以 SYSTEM 账户和 UIAccess 权限重新启动 KswordARKLight。"
+        : L"将关闭当前窗口，并以管理员身份重新启动 KswordARKLight，系统会请求授权。";
+    prompt += L"\n\n正在进行的采集会停止，未导出的证据会话会丢失；由 KswordARKLight 装载的驱动可能一并卸载。";
+    prompt += L"\n\n是否重启？";
+    if (::MessageBoxW(hwnd_, prompt.c_str(), title, MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) {
+        return;
+    }
+    // 确认框显示期间窗口可能已开始退出，此时不再追加重启。
+    if (closePhase_ != ClosePhase::Open) {
         return;
     }
     // Keep only the intent until old sessions, accepted work and the final
     // driver lease have finished. A replacement cannot start new capture while
     // this instance still owns a later STOP transaction.
-    runtimeRelaunch_ = Ksword::Core::IsRunningAsAdmin()
-        ? RuntimeRelaunch::UiAccess : RuntimeRelaunch::Elevated;
+    runtimeRelaunch_ = intent;
     beginClosing();
 }
 
@@ -1844,10 +1855,18 @@ void MainWindow::pollClosing() {
                 runtimeRelaunch_ = RuntimeRelaunch::None;
                 if (!launched) {
                     restoreAfterCancelledClose();
+                    // 走到这里时采集已停止、驱动租约已释放，窗口恢复后两者都不会自动重启。
+                    const std::wstring stoppedText =
+                        L"\n\n采集已停止，驱动可能已卸载。需要时请重新开始采集，并从菜单装载驱动。";
                     if (intent == RuntimeRelaunch::Elevated) {
-                        ::MessageBoxW(hwnd_, L"Admin elevation launch failed or was canceled.", L"UIAccess", MB_ICONWARNING | MB_OK);
+                        const std::wstring failureText =
+                            L"未能以管理员身份重启，授权可能已被取消。当前窗口继续运行，可以再次尝试。" + stoppedText;
+                        ::MessageBoxW(hwnd_, failureText.c_str(), L"以管理员重启", MB_ICONWARNING | MB_OK);
                     } else {
-                        ::MessageBoxW(hwnd_, detail.c_str(), L"UIAccess fallback failed", MB_ICONWARNING | MB_OK);
+                        const std::wstring failureText =
+                            L"未能以 UIAccess 权限重启。当前窗口继续运行，可以再次尝试。" + stoppedText +
+                            L"\n\n详细信息：\n" + detail;
+                        ::MessageBoxW(hwnd_, failureText.c_str(), L"以 UIAccess 重启", MB_ICONWARNING | MB_OK);
                     }
                     return;
                 }

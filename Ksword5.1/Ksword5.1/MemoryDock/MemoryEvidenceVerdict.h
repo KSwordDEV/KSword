@@ -124,6 +124,7 @@ namespace ksword::memory_dock
         std::uint32_t bigPoolRowsSeen = 0;  // bigPoolRowsSeen：驱动看到的 BigPool 行数（摘要行悬停说明）。
         long bigPoolQueryStatus = 0;        // bigPoolQueryStatus：BigPool 查询的 NTSTATUS。
         bool rowCapReached = false;         // rowCapReached：进程页达到最大行数时仍有地址没有采样。
+        std::uint64_t rowCapAddress = 0;    // rowCapAddress：因最大行数停止时，第一个没有采样的地址。
         std::uint32_t maxRows = 0;          // maxRows：进程页本次的最大行数。
         bool walkStoppedEarly = false;      // walkStoppedEarly：VirtualQueryEx 在范围中途失败。
         std::uint64_t walkStopAddress = 0;  // walkStopAddress：VirtualQueryEx 失败时的地址。

@@ -250,22 +250,30 @@ namespace ks::ui
         // 更贴切的是油漆桶 editor/paint_line.svg，但它在主 qrc 里还没有别名；本组文件不得改 qrc，
         // 主会话若加了别名（例如 hexcanvas_fill.svg），只需改这一处常量。
         const QString fillIcon = QStringLiteral(":/Icon/settings_background_reset.svg");
+        // writeNow：宿主当前是否在编辑完成后马上写入目标；为真时提示里直接写明这个后果。
+        const bool writeNow = writesImmediately();
         addItem(
             fillIcon,
             QStringLiteral("填充 00"),
-            QStringLiteral("把选区的全部字节暂存为 00"),
+            writeNow
+                ? QStringLiteral("把选区全部字节改成 00，立即写入目标")
+                : QStringLiteral("把选区全部字节改成 00"),
             canEdit,
             [this]() { fillSelection(0x00); });
         addItem(
             fillIcon,
             QStringLiteral("填充 FF"),
-            QStringLiteral("把选区的全部字节暂存为 FF"),
+            writeNow
+                ? QStringLiteral("把选区全部字节改成 FF，立即写入目标")
+                : QStringLiteral("把选区全部字节改成 FF"),
             canEdit,
             [this]() { fillSelection(0xFF); });
         addItem(
             fillIcon,
             QStringLiteral("NOP 填充（0x90）"),
-            QStringLiteral("把选区的全部字节暂存为 0x90（x86 的 NOP 指令）"),
+            writeNow
+                ? QStringLiteral("把选区全部字节改成 0x90（x86 的 NOP 指令），立即写入目标")
+                : QStringLiteral("把选区全部字节改成 0x90（x86 的 NOP 指令）"),
             canEdit,
             [this]() { fillSelection(0x90); });
 

@@ -631,7 +631,7 @@ void KernelDock::initializeUi()
     m_inlineHookTabIndex = ksword::kernel_navigation::addTab(m_kernelAuditInnerTabWidget, m_inlineHookPage,
         tabIcon(QStringLiteral(":/Icon/process_critical.svg")),
         "audit.inline");
-    m_kernelAuditInnerTabWidget->setTabToolTip(m_inlineHookTabIndex, kernelText("kernel.main.tab.inline_hook.tooltip", QStringLiteral("扫描内核模块导出函数头部跳转补丁，并提供 force 后 NOP 摘除")));
+    m_kernelAuditInnerTabWidget->setTabToolTip(m_inlineHookTabIndex, kernelText("kernel.main.tab.inline_hook.tooltip", QStringLiteral("扫描内核模块导出函数开头的跳转补丁，可用 NOP 覆盖选中项")));
 
     m_iatEatHookTabIndex = ksword::kernel_navigation::addTab(m_kernelAuditInnerTabWidget, m_iatEatHookPage,
         tabIcon(QStringLiteral(":/Icon/process_details.svg")),

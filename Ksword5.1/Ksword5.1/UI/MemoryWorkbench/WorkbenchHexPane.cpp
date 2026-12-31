@@ -196,6 +196,10 @@ namespace ks::ui
                 [weak](std::uint64_t address, std::uint64_t length, std::function<void(bool, std::uint64_t)> completion)
                 { return weak && weak->beginPendingDiscard(address, length, false, std::move(completion)) != 0; }}
                 : HexCanvas::DiscardSubmitter{});
+            // 写入策略以控制器为准：即时模式下填充菜单和解释器面板要写明"立即写入目标"。
+            canvas_->setImmediateWriteProvider(controller ? std::function<bool()>{
+                [weak]() { return weak && weak->mode() == ksword::memwb::WriteMode::Immediate; }}
+                : std::function<bool()>{});
         }
     }
 

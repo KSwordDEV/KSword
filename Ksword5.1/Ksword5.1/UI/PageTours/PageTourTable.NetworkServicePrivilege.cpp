@@ -106,7 +106,7 @@ namespace ks::ui::page_tours
             // ---- 网络 › ARP缓存 ----
             {"network", "arp", 1, "", "ARP缓存", "查看局域网地址与网卡地址的对应表"},
             {"network", "arp", 1, "ks_network_arp_add", "新增静态项", "依次填写 IP、MAC 和接口索引，写入后该 IP 固定指向此 MAC。"},
-            {"network", "arp", 1, "ks_network_arp_flush", "清空缓存", "清空全部条目，系统会在下次通信时重新获取。"},
+            {"network", "arp", 1, "ks_network_arp_flush", "清空全部", "清空全部条目，动态项会自动重新获取，静态项需要重新添加。"},
             // ---- 网络 › DNS缓存 ----
             {"network", "dns", 1, "", "DNS缓存", "查看和清理本机缓存的域名解析"},
             {"network", "dns", 1, "ks_network_dns_entry", "删除条目", "输入域名或在表格里多选，点删除后下次访问会重新解析。"},
