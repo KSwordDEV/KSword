@@ -9,9 +9,13 @@
 // ============================================================
 
 #include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressRun.h"
+#include "../UI/InlineProgressStripHost.h"
 
 #include <QBoxLayout>
+#include <QCoreApplication>
 #include <QLayoutItem>
+#include <QMetaObject>
 #include <QList>
 #include <QObject>
 #include <QString>
@@ -40,6 +44,10 @@ namespace process_progress_strips
         constexpr qint64 kStallWindowMinimumMs = 5000;
         // kStallWindowMaximumMs：停滞判断窗口的上限，刷新间隔很长时也能在几分钟内收起。
         constexpr qint64 kStallWindowMaximumMs = 300000;
+        // kRelayThrottleMs：后台计数投递的合并间隔（毫秒），与 AsyncOperation 的进度合并窗口一致。
+        constexpr qint64 kRelayThrottleMs = 100;
+        // kStripRunOwnerTag：StripRun 开始新一轮时写入的所有者标签，只用于区分本模块发起的轮次。
+        constexpr const char* kStripRunOwnerTag = "process_strip_run";
 
         // signatureFillWatchdogName 作用：返回签名校验停滞计时器的 objectName。
         // 返回：固定标识字符串（小写下划线，不属于界面文字）。
@@ -315,5 +323,170 @@ namespace process_progress_strips
         {
             watchdog->start(stallWindowMs(refreshIntervalMs));
         }
+    }
+
+    StripRun BeginStripRun(ks::ui::InlineProgressStrip* strip, const QString& stageSource, const qint64 total)
+    {
+        // 没有进度行时返回空句柄，调用方后续的投递与收尾全部安全忽略。
+        StripRun handle;
+        if (strip == nullptr)
+        {
+            return handle;
+        }
+
+        // 共享轮次号：同一进度行被多种操作复用时，旧轮次的迟到更新与收尾会被丢弃。
+        handle.strip = strip;
+        handle.run = ks::ui::BeginInlineProgressRun(
+            strip,
+            QString::fromLatin1(kStripRunOwnerTag),
+            stageSource,
+            total);
+        return handle;
+    }
+
+    StripRun BeginStripRunAfter(
+        QWidget* owner,
+        const QString& key,
+        QWidget* anchor,
+        const QString& stageSource,
+        const qint64 total)
+    {
+        // 取得或创建登记的进度行：插在锚点所在行之后，找不到纵向布局时不创建悬浮控件。
+        ks::ui::InlineProgressStrip* const strip =
+            ks::ui::InsertInlineProgressStripAfter(owner, key, anchor);
+        return BeginStripRun(strip, stageSource, total);
+    }
+
+    bool IsStripRunCurrent(const StripRun& run)
+    {
+        // 进度行已销毁、空句柄或轮次已被取代都视为“不是当前轮”。
+        if (run.strip.isNull() || run.run == 0)
+        {
+            return false;
+        }
+        return ks::ui::IsInlineProgressRunCurrent(run.strip.data(), run.run);
+    }
+
+    void SetStripRunStage(const StripRun& run, const QString& stageSource)
+    {
+        // 只更新仍在运行的本轮，避免迟到的阶段文字重新打开已收起的进度行。
+        if (!IsStripRunCurrent(run))
+        {
+            return;
+        }
+        run.strip->setStage(stageSource);
+    }
+
+    void FinishStripRun(const StripRun& run)
+    {
+        // 轮次核对由共享入口完成；旧轮次的收尾不会隐藏新一轮。
+        if (run.strip.isNull() || run.run == 0)
+        {
+            return;
+        }
+        ks::ui::FinishInlineProgressRun(run.strip.data(), run.run);
+    }
+
+    void FinishRegisteredStrip(const QObject* owner, const QString& key)
+    {
+        // 按登记名取回；未登记或已销毁时什么都不做。
+        ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(owner, key);
+        if (strip != nullptr)
+        {
+            strip->finish();
+        }
+    }
+
+    StripRun BeginKeyedStripRun(
+        QWidget* owner,
+        const char* key,
+        QWidget* anchor,
+        const QString& stageSource,
+        const qint64 total)
+    {
+        // 登记名为空时不创建进度行，返回空句柄。
+        if (key == nullptr)
+        {
+            return StripRun{};
+        }
+        return BeginStripRunAfter(owner, QString::fromLatin1(key), anchor, stageSource, total);
+    }
+
+    void FinishKeyedStrip(const QObject* owner, const char* key)
+    {
+        // 登记名为空时什么都不做。
+        if (key == nullptr)
+        {
+            return;
+        }
+        FinishRegisteredStrip(owner, QString::fromLatin1(key));
+    }
+
+    StripProgressRelay::StripProgressRelay(StripRun run, const int stageCount)
+        : m_run(std::move(run))
+        , m_stageCount(stageCount > 0 ? stageCount : -1)
+    {
+    }
+
+    void StripProgressRelay::stage(const int stageIndex, const QString& stageSource)
+    {
+        // 阶段切换总是立即投递；计数归零，界面显示忙碌滑块或按阶段比例前进。
+        m_stageIndex = stageIndex;
+        m_stageSource = stageSource;
+        post(0, 0, true);
+    }
+
+    void StripProgressRelay::report(const qint64 done, const qint64 total)
+    {
+        // 计数完成时立即投递，其余按节流间隔合并。
+        const bool completed = total > 0 && done >= total;
+        post(done, total, completed);
+    }
+
+    void StripProgressRelay::post(const qint64 done, const qint64 total, const bool force)
+    {
+        // 没有进度行参与时不排队任何事件。
+        if (m_run.run == 0)
+        {
+            return;
+        }
+
+        // 节流：首次与强制投递立即放行，其余至少间隔 kRelayThrottleMs。
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        if (!force && m_hasPosted)
+        {
+            const qint64 elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - m_lastPostTime).count();
+            if (elapsedMs < kRelayThrottleMs)
+            {
+                return;
+            }
+        }
+        m_hasPosted = true;
+        m_lastPostTime = now;
+
+        // 组装值类型快照：只有分阶段时才携带“第几/共几”。
+        ks::ui::AsyncProgress progress;
+        progress.done = done;
+        progress.total = total;
+        progress.stageSource = m_stageSource;
+        const bool staged = m_stageCount > 0 && m_stageIndex >= 0;
+        progress.stageIndex = staged ? m_stageIndex : -1;
+        progress.stageCount = staged ? m_stageCount : -1;
+
+        // 排队到应用对象所在的 UI 线程；进度行已销毁或轮次已被取代时在那里直接丢弃。
+        const QPointer<ks::ui::InlineProgressStrip> strip = m_run.strip;
+        const quint64 runId = m_run.run;
+        QMetaObject::invokeMethod(
+            QCoreApplication::instance(),
+            [strip, runId, progress]()
+            {
+                if (strip.isNull() || !ks::ui::IsInlineProgressRunCurrent(strip.data(), runId))
+                {
+                    return;
+                }
+                strip->setProgress(progress);
+            },
+            Qt::QueuedConnection);
     }
 }

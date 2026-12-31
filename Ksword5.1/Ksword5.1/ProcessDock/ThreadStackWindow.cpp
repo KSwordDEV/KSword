@@ -4,6 +4,8 @@
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/PageTour.h" // 逐页首次引导：调用栈窗口登记引导宿主。
+#include "ProcessProgressStrips.h"         // 捕获期间页内进度的轮次句柄。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记与取回（窗口头文件不新增成员）。
 
 // ============================================================
 // ThreadStackWindow.cpp
@@ -69,6 +71,9 @@
 
 namespace
 {
+    // kCaptureProgressKey：调用栈捕获进度行在窗口下的登记名。
+    constexpr const char* kCaptureProgressKey = "thread_stack_capture_progress";
+
     using NtQueryInformationThreadFn = NTSTATUS(NTAPI*)(
         HANDLE,
         THREADINFOCLASS,
@@ -785,7 +790,17 @@ void ThreadStackWindow::requestAsyncCapture(const CaptureMode mode)
     {
         m_captureProgressPid = kPro.addReusable(this, "线程调用栈", "捕获调用栈");
     }
-    kPro.set(m_captureProgressPid, "捕获调用栈", 0, 25.0f);
+    // 捕获与符号解析的总量未知：任务卡片显示忙碌滑块，不再给固定百分比。
+    kPro.set(m_captureProgressPid, "捕获调用栈", 0, kProgress::kIndeterminateProgress);
+    // 页内进度：紧随状态行；内核读取请求不能中途打断，不提供取消。
+    process_progress_strips::BeginStripRunAfter(
+        this,
+        QString::fromLatin1(kCaptureProgressKey),
+        m_statusLabel,
+        mode == CaptureMode::Kernel
+            ? QStringLiteral("正在读取内核调用栈")
+            : QStringLiteral("正在捕获线程调用栈"),
+        0);
 
     const ThreadStackTarget targetSnapshot = m_target;
     QPointer<ThreadStackWindow> guardThis(this);
@@ -869,6 +884,8 @@ void ThreadStackWindow::applyCaptureResult(const std::uint64_t ticket, const Cap
     m_captureInProgress = false;
     m_refreshButton->setEnabled(true);
     m_kernelRefreshButton->setEnabled(true);
+    // 本轮捕获已结束：收起页内进度行（同一时间只有一轮捕获）。
+    process_progress_strips::FinishRegisteredStrip(this, QString::fromLatin1(kCaptureProgressKey));
 
     m_target = result.enrichedTarget;
     m_frames = result.frames;

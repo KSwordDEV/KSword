@@ -7,6 +7,7 @@
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/InlineProgressStrip.h" // 启动捕获、策略读写与导出的页内进度行。
 #include "../UI/PageControlStyle.h"
 #include "../UI/EnumValueCombo.h"
 #include "../UI/NumericValueEdit.h"
@@ -166,6 +167,9 @@ struct ProcessNetworkPage::State {
     ConnectionModel* connectionModel = nullptr;
     RuleModel* ruleModel = nullptr;
     CodeEditorWidget *payload = nullptr, *logs = nullptr;
+    ks::ui::InlineProgressStrip* captureStrip = nullptr; // captureStrip：启动捕获期间的页内进度行（结果头部）。
+    ks::ui::InlineProgressStrip* policyStrip = nullptr;  // policyStrip：策略应用/移除/读取与断开连接的页内进度行（结果头部）。
+    ks::ui::InlineProgressStrip* exportStrip = nullptr;  // exportStrip：导出 PCAP / 数据 Dump 的页内进度行（报文页工具行下方）。
     QTimer* timer = nullptr;
     std::uint64_t ticks = 0;
     bool captureRequested = false;
@@ -255,11 +259,19 @@ ProcessNetworkPage::ProcessNetworkPage(const ks::process::ProcessRecord& target,
     s.rateLabel = new QLabel(header); s.rateLabel->setWordWrap(true); headerLayout->addWidget(s.rateLabel);
     s.captureStatus = new QLabel(header); s.captureStatus->setText(T("尚未开始捕获。")); s.captureStatus->setWordWrap(true); headerLayout->addWidget(s.captureStatus);
     s.actionStatus = new QLabel(header); s.actionStatus->setWordWrap(true); s.actionStatus->setTextFormat(Qt::PlainText); s.actionStatus->hide(); headerLayout->addWidget(s.actionStatus);
+    // 结果头部的两条进度行：放在头部内部（头部与结果页签连成一组，不在两者之间插入控件），空闲时隐藏不占位。
+    s.captureStrip = new ks::ui::InlineProgressStrip(header);
+    headerLayout->addWidget(s.captureStrip);
+    s.policyStrip = new ks::ui::InlineProgressStrip(header);
+    headerLayout->addWidget(s.policyStrip);
     workspace->results()->addWidget(header);
     s.tabs = new QTabWidget(this); ks::ui::StyleJoinedResultTabs(s.tabs, header); workspace->results()->addWidget(s.tabs, 1);
     auto* packetPage = new QWidget(s.tabs); auto* packetLayout = new QVBoxLayout(packetPage); packetLayout->setContentsMargins(0, 0, 0, 0); packetLayout->setSpacing(6);
     auto* packetToolbar = new QWidget(packetPage); ks::ui::StylePrimaryToolbar(packetToolbar); auto* packetTools = new ks::ui::FlowLayout(packetToolbar, 0, 8, 6);
     s.pcap = translated(new QPushButton(packetToolbar), "导出 PCAP"); s.dump = translated(new QPushButton(packetToolbar), "导出数据 Dump"); packetTools->addWidget(s.pcap); packetTools->addWidget(s.dump); ks::ui::NormalizeToolbarControl(s.pcap); ks::ui::NormalizeToolbarControl(s.dump); packetLayout->addWidget(packetToolbar);
+    // 导出进度行：紧贴报文页工具行下方；导出事务不能中途撤回，不提供取消。
+    s.exportStrip = new ks::ui::InlineProgressStrip(packetPage);
+    packetLayout->addWidget(s.exportStrip);
     auto* split = new QSplitter(Qt::Vertical, packetPage); s.packetModel = new PacketModel(this); s.packets = table(split, s.packetModel, {"time", "direction", "protocol", "local", "remote", "wire", "retained", "host"}); s.packets->setColumnWidth(3, 200); s.packets->setColumnWidth(4, 200);
     s.payload = new CodeEditorWidget(split); s.payload->setReadOnly(true); s.payload->setReadOnlyExportEnabled(true); split->setStretchFactor(0, 2); split->setStretchFactor(1, 1); packetLayout->addWidget(split, 1); s.tabs->addTab(packetPage, T("报文与内容"));
     auto* connectionPage = new QWidget(s.tabs); auto* connectionLayout = new QVBoxLayout(connectionPage); connectionLayout->setContentsMargins(0, 0, 0, 0); connectionLayout->setSpacing(6);
@@ -308,6 +320,14 @@ void ProcessNetworkPage::shutdown()
 {
     auto& s = *m_state; s.timer->stop(); s.controller->stopCapture(); s.captureRequested = false;
     for (auto* operation : {s.captureOperation, s.connectionOperation, s.policyOperation, s.policyListOperation, s.exportOperation}) operation->close();
+    // 控制器关闭后不再回调页面：在这里收起全部进度行。
+    for (ks::ui::InlineProgressStrip* strip : {s.captureStrip, s.policyStrip, s.exportStrip})
+    {
+        if (strip != nullptr)
+        {
+            strip->finish();
+        }
+    }
     setEnabled(false);
 }
 void ProcessNetworkPage::updateRateSnapshot(const ks::process::ProcessRecord& record)
@@ -326,6 +346,8 @@ void ProcessNetworkPage::startCapture()
 {
     auto& s = *m_state; if (s.captureOperation->isBusy()) return; s.captureRequested = true;
     s.captureStatus->setText(T("正在启动捕获…"));
+    // 页内进度：订阅启动通常很快，约 400ms 后才显示；停止捕获按钮负责中止，进度行不另设取消。
+    s.captureStrip->start(QStringLiteral("正在启动捕获"), 0);
     struct Request { std::shared_ptr<Controller> controller; std::uint64_t generation; };
     s.captureOperation->submit<Request, Result>({s.controller, s.controller->beginStartRequest()},
         [](const Request& request, const ks::ui::AsyncOperationToken&) { return request.controller->startCapture(request.generation); },
@@ -375,6 +397,8 @@ void ProcessNetworkPage::disconnectSelected()
     auto& s = *m_state; const int row = s.connections->currentIndex().row();
     if (s.policyOperation->isBusy() || row < 0 || row >= s.connectionModel->rowCount()) return;
     struct Request { Target target; Connection connection; };
+    // 页内进度：断开连接是不可撤回的写操作，只显示忙碌滑块，不提供取消。
+    s.policyStrip->start(QStringLiteral("正在断开连接"), 0);
     s.policyOperation->submitTransaction<Request, Result>({s.target, s.connectionModel->rows[static_cast<std::size_t>(row)]},
         [](const Request& request) { return Controller::disconnect(request.target, request.connection); },
         [this](const Result& result, std::uint64_t) { log(result.message); refreshConnections(); return true; }, [this](std::exception_ptr) { log(T("断开连接失败。")); });
@@ -388,6 +412,8 @@ void ProcessNetworkPage::exportPackets(const bool pcap)
     if (!owner || path.isEmpty()) return;
     struct Request { QString path; std::vector<Packet> packets; bool pcap; };
     Request request{path, frozen, pcap};
+    // 页内进度：写文件期间显示忙碌滑块与用时；导出事务不能中途撤回，不提供取消。
+    s.exportStrip->start(pcap ? QStringLiteral("正在导出 PCAP") : QStringLiteral("正在导出数据 Dump"), 0);
     s.exportOperation->submitTransaction<Request, Result>(std::move(request),
         [](const Request& request) { return request.pcap ? Controller::exportPcap(request.path, request.packets) : Controller::exportDump(request.path, request.packets); },
         [this](const Result& result, std::uint64_t) { log(result.message); return true; }, [this](std::exception_ptr) { log(T("报文导出失败。")); });
@@ -397,6 +423,8 @@ void ProcessNetworkPage::applyHostBlock(const bool wholeProcess)
     auto& s = *m_state; if (s.policyOperation->isBusy()) return;
     struct Request { Target target; QString host; bool all, whole, driver; };
     const Request request{s.target, s.host->text().trimmed(), s.globalHost->isChecked() && !wholeProcess, wholeProcess, s.backend->currentIndex() == 1};
+    // 页内进度：防火墙/驱动策略写入可能需要一秒以上，显示忙碌滑块；写入不能中途撤回，不提供取消。
+    s.policyStrip->start(QStringLiteral("正在应用网络策略"), 0);
     s.policyOperation->submitTransaction<Request, Result>(request,
         [](const Request& value) {
             using namespace ks::r3::network;
@@ -425,6 +453,8 @@ void ProcessNetworkPage::applyRateLimit()
         return;
     }
     struct Request { Target target; std::uint64_t bytes; };
+    // 页内进度：QoS 策略写入期间显示忙碌滑块；写入不能中途撤回，不提供取消。
+    s.policyStrip->start(QStringLiteral("正在应用网络策略"), 0);
     s.policyOperation->submitTransaction<Request, Result>({s.target, static_cast<std::uint64_t>(rateKiB) * 1024},
         [](const Request& request) {
             const auto valid = Controller::validateTarget(request.target); if (!valid.success) return valid;
@@ -435,6 +465,8 @@ void ProcessNetworkPage::applyRateLimit()
 void ProcessNetworkPage::refreshPolicies()
 {
     auto& s = *m_state; if (s.policyListOperation->isBusy()) return;
+    // 页内进度：首次打开页面、手动刷新与策略变更后各读取一次（无周期轮询）；只读查询，结束后自动收起。
+    s.policyStrip->start(QStringLiteral("正在读取网络策略"), 0);
     struct PolicyList { std::vector<RuleRow> rows; QString status; bool firewall = false, driver = false, qos = false; };
     s.policyListOperation->submit<int, PolicyList>(0,
         [](int, const ks::ui::AsyncOperationToken&) {
@@ -465,6 +497,8 @@ void ProcessNetworkPage::refreshPolicies()
 void ProcessNetworkPage::removeSelectedPolicy()
 {
     auto& s = *m_state; const int row = s.rules->currentIndex().row(); if (s.policyOperation->isBusy() || row < 0 || row >= s.ruleModel->rowCount()) return;
+    // 页内进度：策略移除是不可撤回的写操作，只显示忙碌滑块，不提供取消。
+    s.policyStrip->start(QStringLiteral("正在移除网络策略"), 0);
     s.policyOperation->submitTransaction<RuleRow, Result>(s.ruleModel->rows[static_cast<std::size_t>(row)],
         [](const RuleRow& rule) { const auto result = rule.qos ? ks::r3::network::RemoveQosPolicy(rule.id) : ks::r3::network::RemoveNetworkBlock(rule.id); return Result{result.success, QString::fromStdWString(result.diagnostic)}; },
         [this](const Result& result, std::uint64_t) { log(result.message); refreshPolicies(); return true; }, [this](std::exception_ptr) { log(T("策略移除失败。")); });
@@ -508,6 +542,21 @@ void ProcessNetworkPage::updateButtons()
     s.disconnect->setEnabled(!busy && closeable); s.disconnect->setToolTip(closeable ? QString() : T("选择可关闭的 IPv4 TCP 连接。IPv6 或 UDP 可通过主机屏蔽或联网阻断控制。"));
     s.pcap->setEnabled(!s.exportOperation->isBusy() && !s.packetModel->rows.empty()); s.dump->setEnabled(s.pcap->isEnabled());
     s.refreshRules->setEnabled(!s.policyListOperation->isBusy()); const int rule = s.rules->currentIndex().row(); s.removeRule->setEnabled(!busy && rule >= 0 && rule < s.ruleModel->rowCount());
+
+    // 进度行收尾：各控制器的状态回调都会走到这里，对应操作不再忙碌时收起进度行，
+    // 覆盖成功、失败、取消（停止捕获）与关闭等全部结束方式；finish 可重复调用。
+    if (!s.captureOperation->isBusy())
+    {
+        s.captureStrip->finish();
+    }
+    if (!s.policyOperation->isBusy() && !s.policyListOperation->isBusy())
+    {
+        s.policyStrip->finish();
+    }
+    if (!s.exportOperation->isBusy())
+    {
+        s.exportStrip->finish();
+    }
 }
 void ProcessNetworkPage::changeEvent(QEvent* event)
 {

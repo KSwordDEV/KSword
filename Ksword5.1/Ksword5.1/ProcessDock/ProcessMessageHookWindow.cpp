@@ -10,6 +10,8 @@
 #include "../UI/UI_All.h"
 #include "../UI/DetailDialogChrome.h"
 #include "../UI/PageTour.h" // 逐页首次引导：消息 Hook 窗口登记引导宿主。
+#include "../UI/InlineProgressStrip.h"     // 查询期间的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记与取回（窗口头文件不新增成员）。
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -45,6 +47,20 @@
 
 namespace
 {
+    // kQueryProgressKey：消息 Hook 查询进度行在窗口下的登记名。
+    constexpr const char* kQueryProgressKey = "process_message_hook_progress";
+
+    // finishQueryProgress 作用：结束窗口的查询进度行；可以重复调用。
+    // 传入：window 为消息 Hook 窗口（登记宿主）。
+    void finishQueryProgress(const QObject* window)
+    {
+        if (ks::ui::InlineProgressStrip* const strip =
+                ks::ui::FindInlineProgressStrip(window, QString::fromLatin1(kQueryProgressKey)))
+        {
+            strip->finish();
+        }
+    }
+
     class ScopedHookIdentityHandle final
     {
     public:
@@ -382,6 +398,8 @@ void ProcessMessageHookWindow::initializeUi()
     m_statusLabel->setStyleSheet(
         QStringLiteral("color:%1;").arg(KswordTheme::TextSecondaryHex()));
     rootLayout->addWidget(m_statusLabel, 0);
+    // 查询进度行：紧随状态行，空闲时隐藏不占位；单次驱动查询不能中断，不提供取消。
+    ks::ui::InstallInlineProgressStrip(this, QString::fromLatin1(kQueryProgressKey), rootLayout);
 
     const QStringList headerSources{
         QStringLiteral("目标 PID"),
@@ -491,6 +509,12 @@ void ProcessMessageHookWindow::requestRefresh()
             .arg(queryScopeText(queryScope)));
     m_statusLabel->setStyleSheet(
         QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::PrimaryBlueHex));
+    // 页内进度：驱动只在查询结束时一次返回总数，显示忙碌滑块；约 400ms 后才出现。
+    if (ks::ui::InlineProgressStrip* const strip =
+            ks::ui::FindInlineProgressStrip(this, QString::fromLatin1(kQueryProgressKey)))
+    {
+        strip->start(QStringLiteral("正在查询消息 Hook"), 0);
+    }
 
     const ProcessMessageHookTarget target = m_target;
     const auto translator = ks::i18n::LanguageManager::instance().sourceTextSnapshot();
@@ -666,6 +690,8 @@ void ProcessMessageHookWindow::applyQueryResult(const std::uint64_t ticket,
         alive->m_refreshInProgress = false;
         alive->m_refreshButton->setEnabled(true);
         alive->m_statusLabel->setText(error);
+        // 表格准备失败也是本轮结束：收起进度行。
+        finishQueryProgress(alive.data());
     };
     rebuildTable(result);
 }
@@ -694,6 +720,8 @@ void ProcessMessageHookWindow::finishQueryPresentation(
 
     m_refreshButton->setEnabled(true);
     m_table->setEnabled(true);
+    // 结果已呈现：收起进度行（随后若有排队的刷新会重新开始一轮）。
+    finishQueryProgress(this);
 
     const QString overallStatus = hookStatusText(result->status);
     QString statusText;

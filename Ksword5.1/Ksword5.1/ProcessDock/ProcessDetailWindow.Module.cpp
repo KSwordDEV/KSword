@@ -1003,26 +1003,42 @@ void ProcessDetailWindow::openModuleFolder(const ks::process::ProcessModuleRecor
 void ProcessDetailWindow::unloadModule(const ks::process::ProcessModuleRecord& module,
     const std::uint32_t processId, const std::uint64_t creationTime)
 {
-    const auto* moduleRecord = &module;
-
-    std::string detailText;
-    const bool actionOk = ks::process::UnloadModuleByBaseAddressIfIdentityMatches(
-        processId,
-        creationTime,
-        moduleRecord->moduleBaseAddress,
-        &detailText);
-    kLogEvent unloadModuleEvent;
-    info << unloadModuleEvent
-        << "[ProcessDetailWindow] unloadCurrentModule: base="
-        << formatHexText(moduleRecord->moduleBaseAddress).toStdString()
-        << ", actionOk="
-        << (actionOk ? "true" : "false")
-        << eol;
-    reportModuleActionResult(QStringLiteral("卸载模块"), module, processId, actionOk, detailText, unloadModuleEvent);
-    if (actionOk)
-    {
-        requestAsyncModuleRefresh(true);
-    }
+    // 远程 FreeLibrary 需要等待远程线程结束（最长数秒）：改为后台事务执行，不再冻结详情窗口。
+    // 结果框由事务收尾统一弹出；成功后刷新模块列表；远程线程一旦创建就无法撤回，不提供取消。
+    const std::uint64_t moduleBaseAddress = module.moduleBaseAddress; // moduleBaseAddress：待卸载模块的基址（按值交给后台）。
+    const QString titleSource = QStringLiteral("卸载模块");            // titleSource：动作标题源文，模块页状态反馈使用。
+    const kLogEvent unloadModuleEvent;                                  // unloadModuleEvent：本次卸载动作链共用的日志事件。
+    submitDetailAction(ks::i18n::sourceText(titleSource), unloadModuleEvent,
+        [processId, creationTime, moduleBaseAddress]() -> DetailActionResult
+        {
+            DetailActionResult result;
+            result.ok = ks::process::UnloadModuleByBaseAddressIfIdentityMatches(
+                processId,
+                creationTime,
+                moduleBaseAddress,
+                &result.detail);
+            return result;
+        },
+        true,
+        [this, module, processId, titleSource, moduleBaseAddress, unloadModuleEvent](const DetailActionResult& result)
+        {
+            info << unloadModuleEvent
+                << "[ProcessDetailWindow] unloadCurrentModule: base="
+                << formatHexText(moduleBaseAddress).toStdString()
+                << ", actionOk="
+                << (result.ok ? "true" : "false")
+                << eol;
+            // 模块页状态行保留本次动作反馈（结果框已由事务收尾弹出，这里不再重复弹框）。
+            if (m_moduleStatusLabel && m_moduleRefreshStatusText.isEmpty())
+            {
+                m_moduleRefreshStatusText = m_moduleStatusLabel->text();
+            }
+            m_moduleActionFeedback = std::make_unique<ModuleActionFeedback>(ModuleActionFeedback{
+                titleSource, QString::fromStdString(result.detail), module, processId, result.ok, false});
+            updateModuleStatusLabel(m_moduleRefreshStatusText, m_moduleRefreshing);
+        },
+        process_progress_strips::detail_strip_keys::kModuleAction,
+        m_moduleStatusLabel);
 }
 
 void ProcessDetailWindow::suspendModuleThread(const ks::process::ProcessModuleRecord& module,

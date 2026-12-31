@@ -3,6 +3,7 @@
 #include "KernelStructureLiveSample.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/InlineProgressStrip.h" // 读取进程结构期间的页内进度行。
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/ToolbarMetrics.h"
 
@@ -201,6 +202,9 @@ QWidget* CreateProcessEprocessPage(QWidget* parent, const std::uint32_t pid, con
     state->setWordWrap(true);
     state->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(state);
+    // progress：读取进程结构期间的页内进度行，紧随状态行；单次只读查询，显示忙碌滑块且不提供取消。
+    auto* progress = new ks::ui::InlineProgressStrip(page);
+    layout->addWidget(progress);
     auto* tree = new QTreeView(page); // 唯一滚动容器。
     auto* model = new QStandardItemModel(tree); // 规范数据及复制来源。
     auto* filter = new QSortFilterProxyModel(tree); // 搜索保持父项路径。
@@ -208,7 +212,7 @@ QWidget* CreateProcessEprocessPage(QWidget* parent, const std::uint32_t pid, con
     layout->addWidget(tree, 1);
 
     // 单个在途后台任务，关窗后不再访问 Qt 控件。
-    const auto request = [refresh, state, tree, model, filter, pid, target]() // GUI 发起单次读取，返回值为空。
+    const auto request = [refresh, state, tree, model, filter, progress, pid, target]() // GUI 发起单次读取，返回值为空。
     {
         if (!refresh->isEnabled())
         {
@@ -218,17 +222,25 @@ QWidget* CreateProcessEprocessPage(QWidget* parent, const std::uint32_t pid, con
         state->show();
         state->setText(QStringLiteral("正在读取进程结构…"));
         ks::ui::ApplyStatusRole(state, ks::ui::StatusRole::Info);
+        // 页内进度：约 400ms 后才出现，快速读取不闪烁。
+        progress->start(QStringLiteral("正在读取进程结构"), 0);
         auto* app = QCoreApplication::instance(); // 使用 GUI 线程稳定接收入口。
         const QPointer<QPushButton> button(refresh); // 完成后恢复原刷新入口。
         const QPointer<QLabel> label(state); // 显示当前请求的诊断和采样范围。
         const QPointer<QTreeView> view(tree); // 页面关闭时丢弃在途展示。
         const QPointer<QStandardItemModel> source(model); // 保留原规范模型及其上下文菜单来源。
         const QPointer<QSortFilterProxyModel> proxy(filter); // 保留用户当前筛选条件。
-        QThreadPool::globalInstance()->start([app, button, label, view, source, proxy, pid, target]()
+        const QPointer<ks::ui::InlineProgressStrip> strip(progress); // 读取结束时收起进度行；页面关闭后自动变空。
+        QThreadPool::globalInstance()->start([app, button, label, view, source, proxy, strip, pid, target]()
         {
             auto snapshot = ReadSnapshot(*target); // 工作线程不创建视图对象，句柄与请求身份一致。
-            QMetaObject::invokeMethod(app, [button, label, view, source, proxy, pid, snapshot = std::move(snapshot)]()
+            QMetaObject::invokeMethod(app, [button, label, view, source, proxy, strip, pid, snapshot = std::move(snapshot)]()
             {
+                // 本轮读取已结束：先收起进度行。
+                if (strip)
+                {
+                    strip->finish();
+                }
                 if (button && label && view && source && proxy)
                 {
                     Publish(*source, *view, *proxy, *label, pid, snapshot);

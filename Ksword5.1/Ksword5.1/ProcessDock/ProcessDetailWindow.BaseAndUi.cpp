@@ -28,6 +28,7 @@
 #include "../UI/NumericValueEdit.h"   // PEB 页亲和性掩码与映像基址的数值输入。
 #include "../UI/FlowLayout.h"
 #include "../UI/PageTour.h"         // 逐页首次引导：详情窗登记引导宿主。
+#include "../UI/InlineProgressStripHost.h" // Section 查询进度行的登记（报告卡片下方）。
 #include "../PluginHost.h"
 
 #include <QTimer>
@@ -3547,8 +3548,19 @@ void ProcessDetailWindow::requestAsyncStaticDetailRefresh(const bool includeSign
         << (includeSignatureCheck ? "true" : "false")
         << eol;
 
+    // 页内进度：开窗首次补齐静态详情（签名与目录校验可能需要数秒），挂在详细信息页状态行下方；
+    // 与“运行时详情刷新”共用同一条进度行，按轮次区分，旧轮次收尾不会隐藏新一轮。
+    const process_progress_strips::StripRun staticStripRun = process_progress_strips::BeginKeyedStripRun(
+        this,
+        process_progress_strips::detail_strip_keys::kOverview,
+        m_detailOverviewStatusLabel,
+        includeSignatureCheck
+            ? QStringLiteral("正在读取详情并校验签名")
+            : QStringLiteral("正在读取进程详情"),
+        0);
+
     QRunnable* refreshTask = QRunnable::create(
-        [guardThis, ticketValue, pidValue, creationTimeValue, identityKeyValue, includeSignatureCheck]()
+        [guardThis, ticketValue, pidValue, creationTimeValue, identityKeyValue, includeSignatureCheck, staticStripRun]()
         {
             StaticDetailRefreshResult refreshResult{};
             const auto beginTime = std::chrono::steady_clock::now();
@@ -3565,8 +3577,10 @@ void ProcessDetailWindow::requestAsyncStaticDetailRefresh(const bool includeSign
                 // PID 已经复用：丢弃本轮结果，避免把新进程信息写回旧窗口。
                 QMetaObject::invokeMethod(
             qApp,
-                    [guardThis, ticketValue, identityKeyValue]()
+                    [guardThis, ticketValue, identityKeyValue, staticStripRun]()
                     {
+                        // 本轮补齐已结束：收起本轮进度行。
+                        process_progress_strips::FinishStripRun(staticStripRun);
                         if (guardThis == nullptr || guardThis->m_staticDetailRefreshTicket != ticketValue)
                         {
                             return;
@@ -3607,8 +3621,10 @@ void ProcessDetailWindow::requestAsyncStaticDetailRefresh(const bool includeSign
 
             QMetaObject::invokeMethod(
             qApp,
-                [guardThis, ticketValue, identityKeyValue, includeSignatureCheck, refreshResult]()
+                [guardThis, ticketValue, identityKeyValue, includeSignatureCheck, refreshResult, staticStripRun]()
                 {
+                    // 本轮补齐已结束：收起本轮进度行（身份变化重新排队时会开始新一轮）。
+                    process_progress_strips::FinishStripRun(staticStripRun);
                     if (guardThis == nullptr || guardThis->m_staticDetailRefreshTicket != ticketValue)
                     {
                         return;
@@ -3703,9 +3719,16 @@ void ProcessDetailWindow::requestAsyncDetailOverviewRefresh()
         m_detailOverviewStatusLabel->setStyleSheet(
             buildStateLabelStyle(KswordTheme::PrimaryBlueColor, 700));
     }
+    // 页内进度：状态行下方显示忙碌滑块与用时；只读查询逐项进行，不提供取消。
+    const process_progress_strips::StripRun overviewStripRun = process_progress_strips::BeginKeyedStripRun(
+        this,
+        process_progress_strips::detail_strip_keys::kOverview,
+        m_detailOverviewStatusLabel,
+        QStringLiteral("正在读取运行时详情"),
+        0);
 
     QPointer<ProcessDetailWindow> guardThis(this);
-    auto* refreshTask = QRunnable::create([guardThis, pidValue, identityKeyValue, ticketValue]() {
+    auto* refreshTask = QRunnable::create([guardThis, pidValue, identityKeyValue, ticketValue, overviewStripRun]() {
         DetailOverviewRefreshResult refreshResult{};
         refreshResult.identityKey = identityKeyValue;
         const auto beginTime = std::chrono::steady_clock::now();
@@ -3976,7 +3999,9 @@ void ProcessDetailWindow::requestAsyncDetailOverviewRefresh()
                 std::chrono::steady_clock::now() - beginTime).count());
         QMetaObject::invokeMethod(
             qApp,
-            [guardThis, refreshResult, ticketValue]() {
+            [guardThis, refreshResult, ticketValue, overviewStripRun]() {
+                // 本轮读取已结束：收起本轮进度行。
+                process_progress_strips::FinishStripRun(overviewStripRun);
                 if (guardThis == nullptr || guardThis->m_detailOverviewRefreshTicket != ticketValue)
                 {
                     return;
@@ -5988,6 +6013,11 @@ void ProcessDetailWindow::initializeKernelObjectTab()
     m_sectionInfoOutput->setProperty("ksword_complex_report_source", true);
     m_sectionInfoOutput->setDocument(fieldNotice(QStringLiteral("Section/ControlArea 查询结果将在此处显示。")));
     sectionGroupLayout->addWidget(ks::ui::CreateDetailFieldProjection(m_sectionInfoOutput, sectionGroup, true, reportTools), 1);
+    // Section 查询进度行：工具行已并入报告卡片的固定头部，进度行放在报告下方，空闲时隐藏不占位。
+    ks::ui::InstallInlineProgressStrip(
+        this,
+        QString::fromLatin1(process_progress_strips::detail_strip_keys::kSection),
+        sectionGroupLayout);
     reportLayout->addWidget(sectionGroup, 1);
 
     m_kernelObjectLayout->addStretch(1);
@@ -6811,6 +6841,16 @@ void ProcessDetailWindow::initializeConnections()
     // 令牌设置页“刷新全部信息”按钮：触发令牌详情全量刷新（含全部信息类枚举）。
     connect(m_refreshTokenAllInfoButton, &QPushButton::clicked, this, [this]() {
         requestAsyncTokenRefresh();
+        // 令牌刷新确实开始时，在令牌开关页状态行下方也显示进度（令牌页的进度行在另一页不可见）。
+        if (m_tokenRefreshing)
+        {
+            process_progress_strips::BeginKeyedStripRun(
+                this,
+                process_progress_strips::detail_strip_keys::kTokenSwitch,
+                m_tokenSwitchStatusLabel,
+                QStringLiteral("正在读取令牌信息"),
+                0);
+        }
     });
 
     // 令牌设置页“原始应用”按钮：按当前 class + payload 直接调用 NtSetInformationToken。

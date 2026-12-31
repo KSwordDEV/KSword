@@ -6,6 +6,7 @@
 #include "../UI/DetailDialogChrome.h"
 #include "../UI/DetailPresentation.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/InlineProgressStrip.h" // 加载转储与符号期间的页内进度行。
 #include "../UI/NumericValueEdit.h"
 #include "../UI/PageTour.h" // 逐页首次引导：内核转储调用栈窗口登记引导宿主。
 #include "../UI/ParameterForm.h"
@@ -173,6 +174,9 @@ void ShowKernelDumpStackWindow(QWidget* parent, const ThreadStackTarget& target)
     state->setTextFormat(Qt::PlainText);
     state->setTextInteractionFlags(Qt::TextSelectableByMouse);
     workspace->results()->addWidget(state);
+    // progress：加载转储与符号期间的页内进度行，紧随状态行；命令行工具一次返回，显示忙碌滑块且不提供取消。
+    auto* progress = new ks::ui::InlineProgressStrip(workspace);
+    workspace->results()->addWidget(progress);
     auto* table = new QTableWidget(0, 5, workspace); // 调试帧表保留横向滚动。
     table->setHorizontalHeaderLabels({QStringLiteral("#"), ks::i18n::displayText(QStringLiteral("地址")),
         ks::i18n::displayText(QStringLiteral("栈指针")), ks::i18n::displayText(QStringLiteral("返回地址")),
@@ -196,7 +200,7 @@ void ShowKernelDumpStackWindow(QWidget* parent, const ThreadStackTarget& target)
         }
     });
     auto* operation = new ks::ui::AsyncOperation(dialog); // 共享异步生命周期；关窗不会发布旧回执。
-    QObject::connect(run, &QPushButton::clicked, dialog, [operation, run, dump, pid, tid, symbols, state, table, target]()
+    QObject::connect(run, &QPushButton::clicked, dialog, [operation, run, dump, pid, tid, symbols, state, table, progress, target]()
     {
         ThreadStackRequest request; // 在执行时冻结全部输入和目标身份。
         request.dumpPath = dump->text().toStdWString();
@@ -220,21 +224,31 @@ void ShowKernelDumpStackWindow(QWidget* parent, const ThreadStackTarget& target)
         table->setRowCount(0); // 加载期间不把上一次帧显示在新标签下。
         state->setText(QStringLiteral("正在展开转储栈…"));
         ks::ui::ApplyStatusRole(state, ks::ui::StatusRole::Info);
-        operation->submit<ThreadStackRequest, ThreadStackResult>(request,
+        // 大转储与符号加载可能需要数十秒：约 400ms 后显示进度行与用时。
+        progress->start(QStringLiteral("正在加载转储与符号"), 0);
+        const std::uint64_t submission = operation->submit<ThreadStackRequest, ThreadStackResult>(request,
             [](const ThreadStackRequest& frozen, const ks::ui::AsyncOperationToken& token)
             {
                 return token.isCanceled() ? ThreadStackResult{} : RunKernelDumpStackCli(frozen);
-            }, [run, table, state](const ThreadStackResult& result, std::uint64_t)
+            }, [run, table, state, progress](const ThreadStackResult& result, std::uint64_t)
             {
+                progress->finish();
                 Publish(*table, *state, result);
                 run->setEnabled(true);
                 return true;
-            }, [run, state](std::exception_ptr)
+            }, [run, state, progress](std::exception_ptr)
             {
+                progress->finish();
                 state->setText(QStringLiteral("转储栈不可用"));
                 ks::ui::ApplyStatusRole(state, ks::ui::StatusRole::Error);
                 run->setEnabled(true);
             });
+        if (submission == 0)
+        {
+            // 控制器已关闭时不会有回调：直接收起进度行并恢复执行入口。
+            progress->finish();
+            run->setEnabled(true);
+        }
     });
     // 逐页首次引导：窗口没有标签页，页 id 为空；窗口显示或激活时检查一次。
     ks::ui::InstallPageTourHost(dialog, QStringLiteral("kernel_dump_stack"), {});

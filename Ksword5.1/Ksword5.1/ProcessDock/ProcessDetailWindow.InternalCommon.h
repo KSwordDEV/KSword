@@ -9,6 +9,8 @@
 // ============================================================
 
 #include "ProcessDetailWindow.h"
+#include "ProcessProgressStrips.h"     // 详情窗口各页页内进度行的登记名、轮次句柄与后台阶段投递。
+#include "../UI/InlineProgressStrip.h" // 页内细进度行（start/finish/取消说明）。
 #include "ThreadStackWindow.h"
 #include "ThreadDetailWindow.h"
 

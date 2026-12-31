@@ -18,7 +18,7 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ToolbarMetrics.h"
 #include <QMenu>
-#include <QProgressBar>
+#include "../UI/InlineProgressStrip.h" // 共享页内进度行：替代原页内 QProgressBar、计数标签与取消按钮。
 #include <QElapsedTimer>
 #include <QCheckBox>
 #include <QRegularExpression>
@@ -239,11 +239,9 @@ namespace ksword::detection
         ks::ui::AsyncOperation* operation = nullptr;
         ProcessDetectionSelector* selector = nullptr;
         QPushButton* run = nullptr;
-        QPushButton* cancel = nullptr;
         QLabel* status = nullptr;
-        QProgressBar* progress = nullptr;
+        ks::ui::InlineProgressStrip* strip = nullptr; // strip：共享页内进度行（阶段文字、n/N、用时与取消图标）。
         quint64 previewGeneration = 0;
-        QLabel* progressCount = nullptr;
         std::shared_ptr<ks::ui::AsyncUiDispatcher> progressDispatcher;
         QLabel* evidenceCaption = nullptr;
         QTabWidget* tabs = nullptr;
@@ -298,10 +296,7 @@ namespace ksword::detection
         // 逐页引导目标：深度检测“开始扫描”按钮。
         s.run->setProperty("ks_tour_target", QStringLiteral("ks_process_deep_scan_run"));
         ks::ui::ApplyFlatButtonTheme(s.run, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
-        s.cancel = new QPushButton(QStringLiteral("取消"), this);
-        s.cancel->setEnabled(false);
         toolbar->addWidget(s.run);
-        toolbar->addWidget(s.cancel);
         toolbar->addWidget(s.selector);
         auto* settings = new QPushButton(QIcon(QStringLiteral(":/Icon/process_settings.svg")), QString(), this);
         KswordTheme::ApplyCompactIconButtonMetrics(settings);
@@ -341,19 +336,12 @@ namespace ksword::detection
         s.status->setWordWrap(true);
         s.status->setTextFormat(Qt::PlainText);
         s.status->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        auto* progressRow = new QHBoxLayout;
-        progressRow->setSpacing(8);
-        s.progress = new QProgressBar(toolbarWidget);
-        s.progress->setTextVisible(false);
-        s.progress->setMaximumWidth(200);
-        s.progress->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-        s.progressCount = new QLabel(toolbarWidget);
-        progressRow->addWidget(s.progress);
-        progressRow->addWidget(s.progressCount);
-        progressRow->addWidget(s.status, 1);
-        headerLayout->addLayout(progressRow);
-        s.progress->hide();
-        s.progressCount->hide();
+        // 共享进度行：放在工具区内部（工具区与结果页签连成一组，不在两者之间插入控件）；
+        // 扫描期间显示阶段、已完成方法数 n/N、用时与取消图标，约 400ms 后才出现，空闲时隐藏不占位。
+        s.strip = new ks::ui::InlineProgressStrip(toolbarWidget);
+        s.strip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止扫描，已显示的部分结果保留")));
+        headerLayout->addWidget(s.strip);
+        headerLayout->addWidget(s.status);
         auto* splitter = new QSplitter(Qt::Vertical, this);
         s.tabs = new QTabWidget(splitter);
         // 逐页引导目标：深度检测结果分页。
@@ -411,19 +399,25 @@ namespace ksword::detection
             connect(table.view->selectionModel(), &QItemSelectionModel::currentChanged, this,
                 [this] { m_state->showDetail(); });
         connect(s.run, &QPushButton::clicked, this, [this] { runSelected(); });
-        connect(s.cancel, &QPushButton::clicked, this, [this] {
+        // 进度行取消图标：与原“取消”按钮同一语义——标记取消并取消当前请求，已运行的方法返回后结束。
+        s.strip->setCancelHandler([this] {
             m_state->cancelRequested = true;
+            m_state->strip->setStage(QStringLiteral("正在取消检测…"));
             m_state->operation->cancel();
         });
         s.operation->setStateChangedCallback([this] {
             auto& state = *m_state;
             const bool running = state.operation->isInFlight();
-            state.progress->setVisible(running);
-            state.progressCount->setVisible(running && state.progress->maximum() > 0);
             state.run->setEnabled(!running);
-            state.cancel->setEnabled(running && !state.cancelRequested);
-            if (state.cancelRequested)
-                state.setStatus(running ? QStringLiteral("正在取消检测…") : (state.previewGeneration != 0 ? QStringLiteral("扫描被取消，结果不完整。") : QStringLiteral("检测已取消")));
+            // 运行中阶段与计数由进度行显示，状态行只在结束后给出结果，避免两行重复同一句话。
+            state.status->setVisible(!running);
+            if (!running)
+            {
+                // 任意结束方式（完成、失败、取消、被替代）都收起进度行。
+                state.strip->finish();
+            }
+            if (state.cancelRequested && !running)
+                state.setStatus(state.previewGeneration != 0 ? QStringLiteral("扫描被取消，结果不完整。") : QStringLiteral("检测已取消"));
         });
     }
 
@@ -542,26 +536,24 @@ namespace ksword::detection
         };
         s.cancelRequested = false;
         s.previewGeneration = 0;
-        s.progress->setRange(0, 0);
-        s.progressCount->clear();
         s.setStatus(ks::i18n::sourceText(QStringLiteral("正在枚举进程")));
+        // 共享进度行开始新一轮：总量未知时显示忙碌滑块，方法开始运行后改为“已完成方法数/方法总数”。
+        s.strip->start(QStringLiteral("正在枚举进程"), 0);
         const auto publish = [this, dispatcher = s.progressDispatcher](const ks::ui::AsyncOperationToken& token,
                 int done, int total, QString step, quint64 part = 0, quint64 parts = 0, QString unit = {}) {
             if (token.isCanceled()) return;
             dispatcher->post([this, token, done, total, step = std::move(step), part, parts, unit = std::move(unit)] {
                 auto& state = *m_state;
                 if (token.isCanceled() || !state.operation->isCurrent(token.generation()) || state.cancelRequested) return;
-                state.progress->setRange(0, total * 1000);
-                const int fraction = parts ? static_cast<int>(qMin(1.0, double(part) / double(parts)) * 999) : 0;
-                state.progress->setValue(done * 1000 + fraction);
-                state.progressCount->setText(QStringLiteral("%1/%2").arg(done).arg(total));
-                state.progressCount->setVisible(total > 0);
+                // 阶段文字：方法名；方法内部有细分计数时追加“已完成/总量 单位”。
                 auto label = ks::i18n::sourceText(step);
                 if (!unit.isEmpty()) {
                     const QString count = parts ? QStringLiteral("%1/%2").arg(part).arg(parts) : QString::number(part);
                     label += QStringLiteral("   %1 %2").arg(count, ks::i18n::sourceText(unit));
                 }
-                state.setStatus(label);
+                state.strip->setStage(label);
+                // 计数：已完成方法数 / 方法总数；总量为 0 时显示忙碌滑块。
+                state.strip->setProgress(done, total);
             });
         };
         auto previewQueued = std::make_shared<std::atomic_bool>(false);
@@ -759,7 +751,8 @@ namespace ksword::detection
                     state.showDetail();
                     if (state.reportChanged && result->usable)
                         state.reportChanged(*result->base, result->observations);
-                    state.progress->setValue(state.progress->maximum());
+                    // 结果已应用：收起进度行（控制器状态回调随后也会收起，重复调用无副作用）。
+                    state.strip->finish();
                 };
                 if (ks::ui::ResultTableHost::deferGroupIfBlocked(this, QStringLiteral("process-detection-apply"),
                     {ks::ui::ResultTableHost::ensure(m_state->processes), m_state->findings.host, m_state->receipts.host}, [guard, generation, apply] {
