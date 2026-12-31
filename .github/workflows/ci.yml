@@ -317,6 +317,11 @@ jobs:
             throw 'HVM control-arithmetic unit tests failed.'
           }
 
+      # 驱动重命名注册表值是“写新名、删旧名”，同名请求会删掉整个值。这里用记录式
+      # 假传输编译生产客户端：被拒绝的请求不发 IOCTL，驱动的拒绝状态原样传给调用方。
+      - name: Run R0 registry client regressions
+        run: python -B tools/test_registry_driver_client.py
+
       - name: Run captured navigation identity regressions
         shell: pwsh
         run: |
