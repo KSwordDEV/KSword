@@ -16,6 +16,7 @@ namespace Ksword::Features::Kernel {
 namespace {
 
 constexpr wchar_t kEditorClass[] = L"KswordARKLight.CallbackRuleEditor";
+constexpr wchar_t kFormPaneClass[] = L"KswordARKLight.CallbackRuleEditorForm";
 
 // 控件编号。保存和取消使用 IDOK / IDCANCEL，回车键和 Esc 键由 IsDialogMessageW 映射到它们。
 constexpr int kActionComboId = 101;
@@ -26,9 +27,13 @@ constexpr int kTimeoutEditId = 105;
 constexpr int kDecisionComboId = 106;
 constexpr int kHintTextId = 107;
 
-// 对话框客户区尺寸与列位置，单位为 96 DPI 下的像素。
+// 表单与底部动作栏的尺寸、列位置，单位为 96 DPI 下的像素。
+// 屏幕放得下时窗口正好容纳两者；放不下时表单滚动，动作栏始终可见。
 constexpr int kClientWidth = 600;
-constexpr int kClientHeight = 418;
+constexpr int kFormHeight = 368;
+constexpr int kActionBarHeight = 50;
+constexpr int kScrollLine = 24;
+constexpr int kFocusMargin = 8;
 constexpr int kMargin = 14;
 constexpr int kLabelWidth = 100;
 constexpr int kFieldLeft = 122;
@@ -80,8 +85,27 @@ constexpr EditorOption kMatchOptions[] = {
     { L"正则", L"只能搭配“询问用户”。驱动不筛选正则，会询问此类型的全部操作。" },
 };
 
+// FormPaneState 保存表单滚动区的内容尺寸和当前滚动位置，单位为实际像素。
+struct FormPaneState {
+    int contentWidth = 0;
+    int contentHeight = 0;
+    int offsetX = 0;
+    int offsetY = 0;
+};
+
+// EditorLayout 是按屏幕工作区算出的窗口布局，单位为实际像素。
+struct EditorLayout {
+    RECT window{};              // 窗口的屏幕坐标。
+    int clientWidth = 0;        // 客户区宽度，表单与动作栏共用。
+    int formViewHeight = 0;     // 表单可见高度，动作栏紧接在它下方。
+    bool verticalScroll = false;
+    bool horizontalScroll = false;
+};
+
 // EditorState 保存一次编辑过程中的控件句柄和结果。
 struct EditorState {
+    FormPaneState form;
+    HWND formPane = nullptr;        // 表单滚动区，字段都放在里面。
     CallbackRuleEditorValues* values = nullptr;
     std::wstring summary;
     HWND actionCombo = nullptr;
@@ -292,9 +316,211 @@ void RefreshDependentControls(const EditorState& state) {
         : L"只有动作为“询问用户”时使用。");
 }
 
+// ScrollLimit 返回滚动区在指定方向上最多能滚动的像素数；bar 为 SB_VERT 或 SB_HORZ。
+int ScrollLimit(HWND pane, const FormPaneState& form, const int bar) {
+    RECT client{};
+    ::GetClientRect(pane, &client);
+    const int content = bar == SB_VERT ? form.contentHeight : form.contentWidth;
+    const int viewport = bar == SB_VERT ? static_cast<int>(client.bottom) : static_cast<int>(client.right);
+    return std::max(0, content - viewport);
+}
+
+// UpdateScrollBar 把内容尺寸、可见尺寸和当前位置写进滚动条；没有该方向滚动条时不做任何事。
+void UpdateScrollBar(HWND pane, const FormPaneState& form, const int bar) {
+    const LONG_PTR style = ::GetWindowLongPtrW(pane, GWL_STYLE);
+    if ((style & (bar == SB_VERT ? WS_VSCROLL : WS_HSCROLL)) == 0) {
+        return;
+    }
+    RECT client{};
+    ::GetClientRect(pane, &client);
+    SCROLLINFO info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL;
+    info.nMin = 0;
+    info.nMax = std::max(0, (bar == SB_VERT ? form.contentHeight : form.contentWidth) - 1);
+    info.nPage = static_cast<UINT>(bar == SB_VERT ? client.bottom : client.right);
+    info.nPos = bar == SB_VERT ? form.offsetY : form.offsetX;
+    ::SetScrollInfo(pane, bar, &info, TRUE);
+}
+
+// ScrollFormTo 把表单滚动到指定位置，超出范围时取边界；子控件随内容一起移动。
+void ScrollFormTo(HWND pane, FormPaneState& form, const int x, const int y) {
+    const int targetX = std::min(std::max(0, x), ScrollLimit(pane, form, SB_HORZ));
+    const int targetY = std::min(std::max(0, y), ScrollLimit(pane, form, SB_VERT));
+    const int deltaX = form.offsetX - targetX;
+    const int deltaY = form.offsetY - targetY;
+    if (deltaX == 0 && deltaY == 0) {
+        return;
+    }
+    form.offsetX = targetX;
+    form.offsetY = targetY;
+    ::ScrollWindowEx(pane, deltaX, deltaY, nullptr, nullptr, nullptr, nullptr,
+        SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE);
+    UpdateScrollBar(pane, form, SB_HORZ);
+    UpdateScrollBar(pane, form, SB_VERT);
+    ::UpdateWindow(pane);
+}
+
+// FieldRevealBottom 返回字段连同下方说明的底边，单位为 96 DPI 下的像素。
+int FieldRevealBottom(const int controlId) {
+    switch (controlId) {
+    case kActionComboId: return 110;
+    case kMatchComboId: return 180;
+    case kInitiatorEditId:
+    case kTargetEditId: return 296;
+    case kTimeoutEditId:
+    case kDecisionComboId: return 366;
+    default: return 0;
+    }
+}
+
+// ScrollChildIntoView 让获得焦点的输入控件连同字段名和说明一起可见，供 Tab 键切换和输入错误定位使用。
+void ScrollChildIntoView(HWND pane, FormPaneState& form, HWND child) {
+    RECT client{};
+    RECT rect{};
+    if (!::GetClientRect(pane, &client) || !::GetWindowRect(child, &rect)) {
+        return;
+    }
+    ::MapWindowPoints(HWND_DESKTOP, pane, reinterpret_cast<POINT*>(&rect), 2);
+    // 左边扩展到字段名，下边扩展到说明文字的末行。
+    rect.left = std::min<LONG>(rect.left, Ksword::Ui::Scale(kMargin) - form.offsetX);
+    rect.bottom = std::max<LONG>(rect.bottom,
+        Ksword::Ui::Scale(FieldRevealBottom(::GetDlgCtrlID(child))) - form.offsetY);
+    const int margin = Ksword::Ui::Scale(kFocusMargin);
+    int moveX = 0;
+    int moveY = 0;
+    // 先保证右下边可见，再保证左上边可见；控件比可见区大时以左上角为准。
+    if (rect.right + margin > client.right) {
+        moveX = rect.right + margin - client.right;
+    }
+    if (rect.left - moveX < margin) {
+        moveX = rect.left - margin;
+    }
+    if (rect.bottom + margin > client.bottom) {
+        moveY = rect.bottom + margin - client.bottom;
+    }
+    if (rect.top - moveY < margin) {
+        moveY = rect.top - margin;
+    }
+    ScrollFormTo(pane, form, form.offsetX + moveX, form.offsetY + moveY);
+}
+
+// ScrollFormByCommand 处理滚动条消息；command 为 SB_* 动作，bar 为 SB_VERT 或 SB_HORZ。
+void ScrollFormByCommand(HWND pane, FormPaneState& form, const int bar, const int command) {
+    SCROLLINFO info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SIF_ALL;
+    if (!::GetScrollInfo(pane, bar, &info)) {
+        return;
+    }
+    const int line = Ksword::Ui::Scale(kScrollLine);
+    const int page = std::max(line, static_cast<int>(info.nPage) - line);
+    int position = bar == SB_VERT ? form.offsetY : form.offsetX;
+    switch (command) {
+    case SB_LINEUP: position -= line; break;
+    case SB_LINEDOWN: position += line; break;
+    case SB_PAGEUP: position -= page; break;
+    case SB_PAGEDOWN: position += page; break;
+    case SB_TOP: position = 0; break;
+    case SB_BOTTOM: position = ScrollLimit(pane, form, bar); break;
+    case SB_THUMBTRACK:
+    case SB_THUMBPOSITION: position = info.nTrackPos; break;
+    default: return;
+    }
+    if (bar == SB_VERT) {
+        ScrollFormTo(pane, form, form.offsetX, position);
+    } else {
+        ScrollFormTo(pane, form, position, form.offsetY);
+    }
+}
+
+// FormPaneProc 是表单滚动区的窗口过程：自己处理滚动，控件通知和配色请求转交给对话框。
+LRESULT CALLBACK FormPaneProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    auto* form = reinterpret_cast<FormPaneState*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        form = create ? static_cast<FormPaneState*>(create->lpCreateParams) : nullptr;
+        ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(form));
+    }
+    switch (message) {
+    case WM_VSCROLL:
+    case WM_HSCROLL:
+        if (form) {
+            ScrollFormByCommand(hwnd, *form, message == WM_VSCROLL ? SB_VERT : SB_HORZ, LOWORD(wParam));
+        }
+        return 0;
+    case WM_MOUSEWHEEL:
+        if (form && ScrollLimit(hwnd, *form, SB_VERT) > 0) {
+            // 一格滚轮滚动三行；高精度滚轮按实际增量换算。
+            const int distance = ::MulDiv(GET_WHEEL_DELTA_WPARAM(wParam),
+                Ksword::Ui::Scale(kScrollLine) * 3, WHEEL_DELTA);
+            ScrollFormTo(hwnd, *form, form->offsetX, form->offsetY - distance);
+            return 0;
+        }
+        break;
+    case WM_COMMAND:
+        // 输入框和下拉框由键盘或程序取得焦点时滚动到可见位置，再把通知交给对话框。
+        // 鼠标按下期间不滚动：控件会从指针下移开，松开时可能误选下拉项或多选文字。
+        if (form && lParam != 0 && ::GetKeyState(VK_LBUTTON) >= 0 &&
+            (HIWORD(wParam) == EN_SETFOCUS || HIWORD(wParam) == CBN_SETFOCUS)) {
+            ScrollChildIntoView(hwnd, *form, reinterpret_cast<HWND>(lParam));
+        }
+        return ::SendMessageW(::GetParent(hwnd), message, wParam, lParam);
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT:
+        return ::SendMessageW(::GetParent(hwnd), message, wParam, lParam);
+    case WM_NCDESTROY:
+        ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return 0;
+    default:
+        break;
+    }
+    return ::DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+// CreateFormPane 创建表单滚动区。WS_EX_CONTROLPARENT 让 Tab 键能进入其中的控件。
+HWND CreateFormPane(HWND dialog, EditorState& state, const EditorLayout& layout) {
+    state.form.contentWidth = Ksword::Ui::Scale(kClientWidth);
+    state.form.contentHeight = Ksword::Ui::Scale(kFormHeight);
+    const DWORD scrollStyle = (layout.verticalScroll ? WS_VSCROLL : 0UL) |
+        (layout.horizontalScroll ? WS_HSCROLL : 0UL);
+    HWND pane = ::CreateWindowExW(
+        WS_EX_CONTROLPARENT,
+        kFormPaneClass,
+        L"",
+        WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | scrollStyle,
+        0,
+        0,
+        layout.clientWidth,
+        layout.formViewHeight,
+        dialog,
+        nullptr,
+        ::GetModuleHandleW(nullptr),
+        &state.form);
+    if (pane) {
+        UpdateScrollBar(pane, state.form, SB_HORZ);
+        UpdateScrollBar(pane, state.form, SB_VERT);
+    }
+    return pane;
+}
+
 // CreateEditorControls 创建全部控件并填入规则当前值。
-void CreateEditorControls(HWND hwnd, EditorState& state) {
+// 字段放进可滚动的表单区，“保存规则”和“取消”固定在它下方；表单区创建失败时返回 false。
+bool CreateEditorControls(HWND dialog, EditorState& state, const EditorLayout& layout) {
+    HWND hwnd = CreateFormPane(dialog, state, layout);
+    if (!hwnd) {
+        return false;
+    }
+    state.formPane = hwnd;
     const CallbackRuleEditorValues& values = *state.values;
+    // patternWidth：匹配框宽度。需要水平滚动时缩到可见宽度内，输入时字段名不会被滚出去。
+    int patternWidth = kFieldWidth;
+    if (layout.horizontalScroll) {
+        const int visibleWidth = layout.clientWidth -
+            (layout.verticalScroll ? ::GetSystemMetrics(SM_CXVSCROLL) : 0);
+        const int logicalWidth = ::MulDiv(visibleWidth, kClientWidth, state.form.contentWidth);
+        patternWidth = std::min(kFieldWidth, std::max(120, logicalWidth - kFieldLeft - kMargin));
+    }
     const std::wstring summary = std::wstring(RuleTypeText(values.typeIndex)) + L" | " + state.summary;
     CreateEditorChild(hwnd, 0, WC_STATICW, summary.c_str(), SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS,
         0, kMargin, 14, kClientWidth - kMargin * 2, 20);
@@ -326,11 +552,11 @@ void CreateEditorControls(HWND hwnd, EditorState& state) {
     CreateFieldLabel(hwnd, L"发起程序匹配", kMargin, 186, kLabelWidth);
     state.initiatorEdit = CreateEditorChild(hwnd, WS_EX_CLIENTEDGE, WC_EDITW,
         values.initiatorPattern.empty() ? L"*" : values.initiatorPattern.c_str(),
-        WS_TABSTOP | ES_AUTOHSCROLL, kInitiatorEditId, kFieldLeft, 186, kFieldWidth, 24);
+        WS_TABSTOP | ES_AUTOHSCROLL, kInitiatorEditId, kFieldLeft, 186, patternWidth, 24);
     CreateFieldLabel(hwnd, L"目标程序匹配", kMargin, 218, kLabelWidth);
     state.targetEdit = CreateEditorChild(hwnd, WS_EX_CLIENTEDGE, WC_EDITW,
         values.targetPattern.empty() ? L"*" : values.targetPattern.c_str(),
-        WS_TABSTOP | ES_AUTOHSCROLL, kTargetEditId, kFieldLeft, 218, kFieldWidth, 24);
+        WS_TABSTOP | ES_AUTOHSCROLL, kTargetEditId, kFieldLeft, 218, patternWidth, 24);
     CreateHint(hwnd, PatternHintText(values.typeIndex), 246, 50);
 
     CreateFieldLabel(hwnd, L"超时毫秒", kMargin, 304, kLabelWidth);
@@ -346,16 +572,19 @@ void CreateEditorControls(HWND hwnd, EditorState& state) {
     AddOption(state.decisionCombo, L"拒绝", DecisionDeny, currentDecision == DecisionDeny);
     state.timeoutHint = CreateHint(hwnd, L"", 332, 34);
 
-    HWND saveButton = Ksword::Ui::CreateButton(hwnd, IDOK, L"保存规则",
-        Ksword::Ui::Scale(kClientWidth - kMargin - 80 - 8 - 96), Ksword::Ui::Scale(376),
+    // 动作栏的按钮靠窗口右侧排列，不随表单滚动。
+    const int buttonTop = layout.formViewHeight + Ksword::Ui::Scale(8);
+    HWND saveButton = Ksword::Ui::CreateButton(dialog, IDOK, L"保存规则",
+        layout.clientWidth - Ksword::Ui::Scale(kMargin + 80 + 8 + 96), buttonTop,
         Ksword::Ui::Scale(96), Ksword::Ui::Scale(28));
     ::SendMessageW(saveButton, BM_SETSTYLE, BS_DEFPUSHBUTTON, TRUE);
-    Ksword::Ui::CreateButton(hwnd, IDCANCEL, L"取消",
-        Ksword::Ui::Scale(kClientWidth - kMargin - 80), Ksword::Ui::Scale(376),
+    Ksword::Ui::CreateButton(dialog, IDCANCEL, L"取消",
+        layout.clientWidth - Ksword::Ui::Scale(kMargin + 80), buttonTop,
         Ksword::Ui::Scale(80), Ksword::Ui::Scale(28));
 
-    Ksword::Ui::SetWindowFontRecursive(hwnd);
+    Ksword::Ui::SetWindowFontRecursive(dialog);
     RefreshDependentControls(state);
+    return true;
 }
 
 // ShowInputError 提示一项输入错误，并把焦点放回需要修改的控件。
@@ -517,11 +746,8 @@ LRESULT CALLBACK EditorWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM
     }
     switch (message) {
     case WM_CREATE:
-        if (!state) {
-            return -1;
-        }
-        CreateEditorControls(hwnd, *state);
-        return 0;
+        // 控件在窗口建好、量出边框尺寸之后再创建，见 ShowCallbackRuleEditor。
+        return state ? 0 : -1;
     case WM_COMMAND:
         if (!state) {
             break;
@@ -578,6 +804,80 @@ LRESULT CALLBACK EditorWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM
     return ::DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
+// WorkAreaFor 返回主窗口所在屏幕的工作区；没有主窗口或查询失败时取主屏幕的工作区。
+RECT WorkAreaFor(HWND owner) {
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (owner && ::GetMonitorInfoW(::MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        return monitor.rcWork;
+    }
+    RECT work{ 0, 0, ::GetSystemMetrics(SM_CXSCREEN), ::GetSystemMetrics(SM_CYSCREEN) };
+    ::SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    return work;
+}
+
+// CenteredStart 返回居中后的起点，并保证长度为 length 的窗口落在 [workStart, workEnd] 之内。
+int CenteredStart(const int ownerStart, const int ownerEnd, const int workStart, const int workEnd, const int length) {
+    const int centered = ownerStart + (ownerEnd - ownerStart - length) / 2;
+    return std::max(workStart, std::min(centered, workEnd - length));
+}
+
+// ComputeEditorLayout 按工作区计算窗口布局。
+// dialog 已创建但还没有显示，用它量出当前显示缩放下的实际边框尺寸；owner 可以为空。
+EditorLayout ComputeEditorLayout(HWND dialog, HWND owner) {
+    const RECT work = WorkAreaFor(owner);
+    RECT windowRect{};
+    RECT clientRect{};
+    ::GetWindowRect(dialog, &windowRect);
+    ::GetClientRect(dialog, &clientRect);
+    const int frameWidth = static_cast<int>((windowRect.right - windowRect.left) - clientRect.right);
+    const int frameHeight = static_cast<int>((windowRect.bottom - windowRect.top) - clientRect.bottom);
+
+    const int formWidth = Ksword::Ui::Scale(kClientWidth);
+    const int formHeight = Ksword::Ui::Scale(kFormHeight);
+    const int actionHeight = Ksword::Ui::Scale(kActionBarHeight);
+    const int barWidth = ::GetSystemMetrics(SM_CXVSCROLL);
+    const int barHeight = ::GetSystemMetrics(SM_CYHSCROLL);
+    const int maxClientWidth = std::max(1, static_cast<int>(work.right - work.left) - frameWidth);
+    const int maxFormHeight = std::max(1, static_cast<int>(work.bottom - work.top) - frameHeight - actionHeight);
+
+    EditorLayout layout;
+    // 一个方向的滚动条会占用另一个方向的空间，出现水平滚动条后要重新判断垂直方向。
+    layout.verticalScroll = formHeight > maxFormHeight;
+    layout.horizontalScroll = formWidth + (layout.verticalScroll ? barWidth : 0) > maxClientWidth;
+    if (layout.horizontalScroll && !layout.verticalScroll) {
+        layout.verticalScroll = formHeight + barHeight > maxFormHeight;
+    }
+    layout.clientWidth = std::min(maxClientWidth, formWidth + (layout.verticalScroll ? barWidth : 0));
+    layout.formViewHeight = std::min(maxFormHeight, formHeight + (layout.horizontalScroll ? barHeight : 0));
+
+    RECT ownerRect = work;
+    if (owner) {
+        ::GetWindowRect(owner, &ownerRect);
+    }
+    const int width = layout.clientWidth + frameWidth;
+    const int height = layout.formViewHeight + actionHeight + frameHeight;
+    layout.window.left = CenteredStart(ownerRect.left, ownerRect.right, work.left, work.right, width);
+    layout.window.top = CenteredStart(ownerRect.top, ownerRect.bottom, work.top, work.bottom, height);
+    layout.window.right = layout.window.left + width;
+    layout.window.bottom = layout.window.top + height;
+    return layout;
+}
+
+// RegisterFormPaneClass 注册表单滚动区的窗口类；重复注册视为成功。
+bool RegisterFormPaneClass() {
+    WNDCLASSW windowClass{};
+    windowClass.lpfnWndProc = FormPaneProc;
+    windowClass.hInstance = ::GetModuleHandleW(nullptr);
+    windowClass.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+    windowClass.hbrBackground = Ksword::Ui::AppTheme().windowBrush();
+    windowClass.lpszClassName = kFormPaneClass;
+    if (::RegisterClassW(&windowClass)) {
+        return true;
+    }
+    return ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+}
+
 // RegisterEditorClass 注册对话框窗口类；重复注册视为成功。
 bool RegisterEditorClass() {
     WNDCLASSW windowClass{};
@@ -592,6 +892,28 @@ bool RegisterEditorClass() {
     return ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
 }
 
+// RouteWheelToForm 处理发给对话框的滚轮消息，返回 true 表示消息已处理。
+// 表单可滚动时滚动表单，否则忽略落在收起下拉框上的滚轮：它会切换选项，容易误改规则。
+// 有下拉列表展开时不处理，由列表自己滚动。
+bool RouteWheelToForm(HWND dialog, const EditorState& state, const MSG& message) {
+    if (message.message != WM_MOUSEWHEEL ||
+        (message.hwnd != dialog && !::IsChild(dialog, message.hwnd))) {
+        return false;
+    }
+    bool targetsCombo = false;
+    for (HWND combo : { state.actionCombo, state.matchCombo, state.decisionCombo }) {
+        if (::SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) != 0) {
+            return false;
+        }
+        targetsCombo = targetsCombo || message.hwnd == combo;
+    }
+    if (ScrollLimit(state.formPane, state.form, SB_VERT) > 0) {
+        ::SendMessageW(state.formPane, WM_MOUSEWHEEL, message.wParam, message.lParam);
+        return true;
+    }
+    return targetsCombo;
+}
+
 } // namespace
 
 bool ShowCallbackRuleEditor(
@@ -599,7 +921,7 @@ bool ShowCallbackRuleEditor(
     const std::wstring& title,
     const std::wstring& ruleSummary,
     CallbackRuleEditorValues& values) {
-    if (!RegisterEditorClass()) {
+    if (!RegisterEditorClass() || !RegisterFormPaneClass()) {
         return false;
     }
     EditorState state;
@@ -607,32 +929,32 @@ bool ShowCallbackRuleEditor(
     state.summary = ruleSummary;
 
     HWND owner = parent ? ::GetAncestor(parent, GA_ROOT) : nullptr;
-    RECT ownerRect{};
-    if (!owner || !::GetWindowRect(owner, &ownerRect)) {
-        ownerRect = { 100, 100, 860, 620 };
-    }
-    RECT windowRect{ 0, 0, Ksword::Ui::Scale(kClientWidth), Ksword::Ui::Scale(kClientHeight) };
     constexpr DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     constexpr DWORD exStyle = WS_EX_DLGMODALFRAME;
-    ::AdjustWindowRectEx(&windowRect, style, FALSE, exStyle);
-    const int width = windowRect.right - windowRect.left;
-    const int height = windowRect.bottom - windowRect.top;
-    const int x = ownerRect.left + std::max(0L, (ownerRect.right - ownerRect.left - width) / 2);
-    const int y = ownerRect.top + std::max(0L, (ownerRect.bottom - ownerRect.top - height) / 2);
+    // 先在主窗口所在屏幕创建隐藏窗口，量出边框后再确定最终大小和位置。
+    const RECT work = WorkAreaFor(owner);
     HWND dialog = ::CreateWindowExW(
         exStyle,
         kEditorClass,
         title.c_str(),
         style,
-        x,
-        y,
-        width,
-        height,
+        work.left,
+        work.top,
+        Ksword::Ui::Scale(kClientWidth),
+        Ksword::Ui::Scale(kFormHeight + kActionBarHeight),
         owner,
         nullptr,
         ::GetModuleHandleW(nullptr),
         &state);
     if (!dialog) {
+        return false;
+    }
+    const EditorLayout layout = ComputeEditorLayout(dialog, owner);
+    ::SetWindowPos(dialog, nullptr, layout.window.left, layout.window.top,
+        layout.window.right - layout.window.left, layout.window.bottom - layout.window.top,
+        SWP_NOZORDER | SWP_NOACTIVATE);
+    if (!CreateEditorControls(dialog, state, layout)) {
+        ::DestroyWindow(dialog);
         return false;
     }
 
@@ -655,6 +977,9 @@ bool ShowCallbackRuleEditor(
                 quitCode = static_cast<int>(message.wParam);
             }
             break;
+        }
+        if (RouteWheelToForm(dialog, state, message)) {
+            continue;
         }
         if (!::IsDialogMessageW(dialog, &message)) {
             ::TranslateMessage(&message);
