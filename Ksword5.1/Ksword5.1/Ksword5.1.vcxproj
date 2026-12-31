@@ -2212,7 +2212,8 @@
     <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\tools\behavior_analysis_rules\stack-behavior-rules.json"
           DestinationFolder="$(TargetDir)profiles\" SkipUnchangedFiles="true" />
   </Target>
-  <Target Name="CopyBehaviorAnalysisSourceRules" AfterTargets="Build">
+  <!-- 来源规则发布包需要未并入本仓库的许可审查材料与规则库存，默认不生成；备齐后传 /p:KswordBuildSourceRuleRelease=true。 -->
+  <Target Name="CopyBehaviorAnalysisSourceRules" AfterTargets="Build" Condition="'$(KswordBuildSourceRuleRelease)' == 'true'">
     <!-- 正式目录由唯一生成器发布完整包；源树2097条研究IR保持冻结。 -->
     <Exec Command="python -B &quot;$(MSBuildProjectDirectory)\..\..\tools\behavior_analysis_rules\rule_sources\release_sources.py&quot; --profiles &quot;$(TargetDir)profiles&quot;" />
   </Target>

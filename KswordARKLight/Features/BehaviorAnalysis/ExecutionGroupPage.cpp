@@ -7,6 +7,7 @@
 #include "../../Ui/AddressInput.h"
 #include "../../Ui/AsyncTask.h"
 #include "../../Ui/Controls.h"
+#include "../../Ui/Dpi.h"
 #include "../../Ui/ListViewUtil.h"
 #include "../../Ui/ProcessPicker.h"
 #include "../../Ui/Theme.h"

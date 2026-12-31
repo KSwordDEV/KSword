@@ -1244,7 +1244,7 @@
     <!-- 冻结研究IR不能整包发行；只部署生成器核准的默认包及其完整资料。 -->
     <Exec Command="python -B &quot;$(MSBuildProjectDirectory)\..\tools\behavior_analysis_rules\rule_sources\release_sources.py&quot; --profiles &quot;$(TargetDir)profiles&quot;" />
   </Target>
-  <Target Name="CopyCliLayoutProfiles" AfterTargets="Build" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+  <Target Name="CopyCliLayoutProfiles" AfterTargets="Build" Condition="'$(Configuration)|$(Platform)'=='Release|x64' And '$(KswordSkipDynDataProfilePack)'!='true'">
     <PropertyGroup>
       <CliLayoutProfileRoot>$(MSBuildProjectDirectory)\..\Ksword5.1\Ksword5.1\profiles</CliLayoutProfileRoot>
     </PropertyGroup>
