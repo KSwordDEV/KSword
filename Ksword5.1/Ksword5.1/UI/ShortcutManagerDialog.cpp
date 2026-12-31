@@ -45,6 +45,45 @@ namespace ks::ui
             return command.context == QStringLiteral("memory")
                 ? title.section(QChar(0xFF08), 0, 0).section(QLatin1Char('('), 0, 0) : title;
         }
+
+        // blockedBindingText 作用：生成“绑定”列里因冲突未启用的显示文字，例如“未启用（冲突：Ctrl+I）”。
+        // 入参 command：处于冲突状态的动作。返回：已翻译的单元格文字；文字含“冲突”，搜索框可直接筛出这些行。
+        QString blockedBindingText(const ShortcutRegistry::Command& command)
+        {
+            const QString keys = command.blockedBinding.toString(QKeySequence::NativeText);   // keys：未启用的按键。
+            return i18n::sourceText(QStringLiteral("未启用（冲突：%1）")).arg(keys);
+        }
+
+        // conflictSummary 作用：说明动作为什么未启用、用户可以怎么处理；没有冲突时返回空串。
+        // 入参 command：要说明的动作；commands：同一次快照的完整动作表，用于把占用者 ID 换成动作标题。
+        // 返回：已翻译的说明文字，显示在底部状态行和该行的悬停提示里。
+        QString conflictSummary(const ShortcutRegistry::Command& command, const QVector<ShortcutRegistry::Command>& commands)
+        {
+            if (command.conflictState == ShortcutRegistry::ConflictState::None)
+            {
+                return {};
+            }
+            QStringList owners;   // owners：占用该按键的动作标题，按快照里的 ID 顺序排列。
+            for (const QString& ownerId : command.conflictIds)
+            {
+                for (const auto& other : commands)
+                {
+                    if (other.id == ownerId)
+                    {
+                        owners.append(commandTitle(other));
+                    }
+                }
+            }
+            const QString keys = command.blockedBinding.toString(QKeySequence::NativeText);   // keys：未启用的按键。
+            const QString joined = owners.join(QStringLiteral("、"));                           // joined：占用者标题列表。
+            if (command.conflictState == ShortcutRegistry::ConflictState::DefaultSuspended)
+            {
+                return i18n::sourceText(QStringLiteral("默认快捷键 %1 与“%2”的自定义绑定冲突，当前未启用。修改“%2”的快捷键后自动恢复，也可为此动作另设快捷键。"))
+                    .arg(keys, joined);
+            }
+            return i18n::sourceText(QStringLiteral("已保存的快捷键 %1 与“%2”冲突，当前未启用；请重新设置。"))
+                .arg(keys, joined);
+        }
     }
     struct ShortcutManagerDialog::State
     {
@@ -202,16 +241,22 @@ namespace ks::ui
                 QStringList bindings{command.binding.toString(QKeySequence::NativeText)};
                 bindings.append(command.alternateBindings);
                 QString displayed = bindings.join(QStringLiteral(" / "));
+                // blocked：此动作的绑定是否因冲突未启用；未启用时显示原按键与“冲突”，不显示成普通的“未绑定”。
+                const bool blocked = command.conflictState != ShortcutRegistry::ConflictState::None;
                 if (m->drafts.contains(command.id)) displayed = m->drafts[command.id].toString(QKeySequence::NativeText) + QStringLiteral(" *");
+                else if (blocked) displayed = blockedBindingText(command);
                 else if (displayed.isEmpty()) displayed = i18n::sourceText(command.editable ? QStringLiteral("未绑定") : QStringLiteral("固定手势"));
                 if (!command.editable && !command.binding.isEmpty()) displayed += QStringLiteral(" · ") + i18n::sourceText(QStringLiteral("固定"));
                 const QStringList cells{commandTitle(command), displayed, contextText(command.context)};
+                // detail：绑定与范围列的悬停说明；冲突说明优先于动作自带的限制说明。
+                const QString conflict = conflictSummary(command, commands);
+                const QString detail = conflict.isEmpty() ? i18n::displayText(command.restriction) : conflict;
                 for (int col = 0; col < cells.size(); ++col)
                 {
                     auto* item = m->table->item(row, col);
                     if (!item) { item = new QTableWidgetItem(); m->table->setItem(row, col, item); }
                     if (item->text() != cells[col]) item->setText(cells[col]);
-                    item->setToolTip(col == 0 ? cells[0] : i18n::displayText(command.restriction));
+                    item->setToolTip(col == 0 ? cells[0] : detail);
                 }
                 m->table->item(row, 0)->setData(Qt::UserRole, command.id);
                 m->table->item(row, 0)->setData(Qt::UserRole + 1, command.context);
@@ -234,7 +279,17 @@ namespace ks::ui
         m->id = selected.isEmpty() ? QString{} : m->table->item(selected.front().row(), 0)->data(Qt::UserRole).toString();
         m->loading = true;
         bool found = false;
-        for (const auto& command : ShortcutRegistry::instance().snapshot())
+        // commands：本次快照；blockedCount：因快捷键冲突未启用的动作数，未选中时在提示里告知。
+        const auto commands = ShortcutRegistry::instance().snapshot();
+        int blockedCount = 0;
+        for (const auto& command : commands)
+        {
+            if (command.conflictState != ShortcutRegistry::ConflictState::None)
+            {
+                ++blockedCount;
+            }
+        }
+        for (const auto& command : commands)
         {
             if (command.id != m->id) continue;
             found = true;
@@ -246,13 +301,21 @@ namespace ks::ui
             m->clear->setEnabled(command.editable);
             m->defaults->setEnabled(command.editable);
             m->occupancy->setEnabled(command.binding.count() <= 1);
-            m->status->setText(m->drafts.contains(command.id) ? i18n::sourceText(QStringLiteral("快捷键尚未应用。"))
-                : i18n::displayText(command.restriction));
+            // 冲突说明优先：告诉用户哪个动作占用了按键、怎样处理；没有冲突时沿用动作自带的限制说明。
+            const QString conflict = conflictSummary(command, commands);
+            const QString detail = conflict.isEmpty() ? i18n::displayText(command.restriction) : conflict;
+            m->status->setText(m->drafts.contains(command.id) ? i18n::sourceText(QStringLiteral("快捷键尚未应用。")) : detail);
             break;
         }
         if (!found)
         {
-            m->selected->setText(i18n::sourceText(QStringLiteral("选择动作后修改快捷键；双击列表可直接开始录入。")));
+            QString hint = i18n::sourceText(QStringLiteral("选择动作后修改快捷键；双击列表可直接开始录入。"));   // hint：未选中时的操作提示。
+            if (blockedCount > 0)
+            {
+                hint += QLatin1Char('\n')
+                    + i18n::sourceText(QStringLiteral("%1 个动作因快捷键冲突未启用，搜索“冲突”可查看。")).arg(blockedCount);
+            }
+            m->selected->setText(hint);
             m->keys->setEnabled(false);
             for (auto* button : {m->save, m->clear, m->defaults, m->occupancy}) button->setEnabled(false);
             m->status->clear();
