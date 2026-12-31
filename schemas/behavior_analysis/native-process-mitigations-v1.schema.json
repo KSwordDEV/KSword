@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/behavior-analysis/native-process-mitigations-v1.schema.json",
+  "title": "KSword 原生owner初始进程保护策略快照",
+  "$comment": "原native正文可选processMitigations扩展；缺项保持旧语义，不回宿主补查。适用execution-v5/image-write-v1/exception-v1/continuation-v1/stack-instruction-record-v1/v2。strict另核对原owner、目标强身份、实际QPC顺序、状态与错误分类、全部派生位及规范u64。结构和SHA不认证生产者；初始配置不证明后续事件时配置、保护失败、连续性或恶意性。UTC可校时，不强制UTC单调。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["revision", "samplePhase", "owner", "processInstanceId", "pid", "creationFileTime", "started", "finished", "qpcFrequency", "identityBefore", "identityAfter", "identityVerified", "policies"],
+  "properties": {
+    "revision": {"const": "1"},
+    "samplePhase": {"const": "initial-binding"},
+    "owner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sampleId", "sessionId", "epoch", "backendInstanceId"],
+      "properties": {
+        "sampleId": {"$ref": "#/$defs/uuid"},
+        "sessionId": {"$ref": "#/$defs/uuid"},
+        "epoch": {"$ref": "#/$defs/uuid"},
+        "backendInstanceId": {"$ref": "#/$defs/uuid"}
+      }
+    },
+    "processInstanceId": {"type": "string", "minLength": 1},
+    "pid": {"$ref": "#/$defs/u32", "minimum": 1},
+    "creationFileTime": {"$ref": "#/$defs/positiveU64"},
+    "started": {"$ref": "#/$defs/time"},
+    "finished": {"$ref": "#/$defs/time"},
+    "qpcFrequency": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/positiveU64"}]},
+    "identityBefore": {"$ref": "#/$defs/identity"},
+    "identityAfter": {"$ref": "#/$defs/identity"},
+    "identityVerified": {"type": "boolean"},
+    "policies": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dep", "aslr", "cfg", "userShadowStack"],
+      "properties": {
+        "dep": {
+          "allOf": [
+            {"$ref": "#/$defs/policy"},
+            {"if": {"properties": {"state": {"const": "succeeded"}}}, "then": {"properties": {"permanent": {"type": "boolean"}}}}
+          ]
+        },
+        "aslr": {"allOf": [{"$ref": "#/$defs/policy"}, {"properties": {"permanent": {"type": "null"}}}]},
+        "cfg": {"allOf": [{"$ref": "#/$defs/policy"}, {"properties": {"permanent": {"type": "null"}}}]},
+        "userShadowStack": {"allOf": [{"$ref": "#/$defs/policy"}, {"properties": {"permanent": {"type": "null"}}}]}
+      }
+    }
+  },
+  "$defs": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+    "u32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "u64": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "positiveU64": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "time": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fileTime", "qpc"],
+      "properties": {
+        "fileTime": {"$ref": "#/$defs/positiveU64"},
+        "qpc": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/positiveU64"}]}
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempted", "succeeded", "pid", "creationFileTime", "win32Error"],
+      "properties": {
+        "attempted": {"type": "boolean"},
+        "succeeded": {"type": "boolean"},
+        "pid": {"$ref": "#/$defs/u32"},
+        "creationFileTime": {"$ref": "#/$defs/u64"},
+        "win32Error": {"$ref": "#/$defs/u32"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"succeeded": {"const": true}}},
+          "then": {"properties": {"attempted": {"const": true}, "pid": {"minimum": 1}, "creationFileTime": {"$ref": "#/$defs/positiveU64"}, "win32Error": {"const": 0}}},
+          "else": {"properties": {"creationFileTime": {"const": "0"}}}
+        },
+        {
+          "if": {"properties": {"attempted": {"const": false}}},
+          "then": {"properties": {"succeeded": {"const": false}, "pid": {"const": 0}, "creationFileTime": {"const": "0"}, "win32Error": {"const": 0}}}
+        }
+      ]
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "apiReturn", "apiResult", "win32Error", "flags", "permanent", "started", "finished", "values"],
+      "properties": {
+        "state": {"enum": ["not-collected", "succeeded", "failed", "unsupported", "api-unavailable"]},
+        "apiReturn": {"type": ["integer", "null"], "minimum": -2147483648, "maximum": 2147483647},
+        "apiResult": {"type": ["boolean", "null"]},
+        "win32Error": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u32"}]},
+        "flags": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u32"}]},
+        "permanent": {"type": ["boolean", "null"]},
+        "started": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/time"}]},
+        "finished": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/time"}]},
+        "values": {"type": ["object", "null"], "additionalProperties": {"type": "boolean"}, "$comment": "键集及位值由strict按策略Flags精确重算；身份失败、查询失败或未调用均为null。"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"state": {"enum": ["succeeded", "failed", "unsupported"]}}},
+          "then": {"properties": {"apiReturn": {"type": "integer"}, "apiResult": {"type": "boolean"}, "win32Error": {"$ref": "#/$defs/u32"}, "started": {"$ref": "#/$defs/time"}, "finished": {"$ref": "#/$defs/time"}}},
+          "else": {"properties": {"apiReturn": {"type": "null"}, "apiResult": {"type": "null"}, "started": {"type": "null"}, "finished": {"type": "null"}}}
+        },
+        {
+          "if": {"properties": {"state": {"const": "succeeded"}}},
+          "then": {"properties": {"apiReturn": {"not": {"const": 0}}, "apiResult": {"const": true}, "win32Error": {"const": 0}, "flags": {"$ref": "#/$defs/u32"}}},
+          "else": {"properties": {"flags": {"type": "null"}, "permanent": {"type": "null"}, "values": {"type": "null"}}}
+        },
+        {
+          "if": {"properties": {"state": {"enum": ["failed", "unsupported"]}}},
+          "then": {"properties": {"apiReturn": {"const": 0}, "apiResult": {"const": false}}}
+        },
+        {
+          "if": {"properties": {"state": {"const": "not-collected"}}},
+          "then": {"properties": {"win32Error": {"type": "null"}}},
+          "else": {"properties": {"win32Error": {"$ref": "#/$defs/u32"}}}
+        },
+        {
+          "if": {"properties": {"state": {"const": "unsupported"}}},
+          "then": {"properties": {"win32Error": {"enum": [50, 120]}}}
+        }
+      ]
+    }
+  }
+}

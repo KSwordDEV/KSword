@@ -63,6 +63,7 @@ namespace
             &tables::KernelRows(),
             &tables::FileRegistryHandleRows(),
             &tables::MonitorScannerMinidumpRows(),
+            &tables::BehaviorAnalysisRows(),
             &tables::NetworkServicePrivilegeRows(),
             &tables::StartupDriverHardwareRows(),
             &tables::MiscRows(),

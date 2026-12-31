@@ -15,6 +15,7 @@ Environment:
 --*/
 
 #include "ioctl_registry.h"
+#include "driver/KswordArkThreadGateIoctl.h" // 只引入共享协议，避免模块内部ntifs重入分发器现有wdm头链。
 #include "driver/KswordArkPfnIoctl.h"
 #include "driver/KswordArkModuleIoctl.h"
 #include "ark/ark_ioctl.h"
@@ -92,6 +93,7 @@ KswordARKStorageControllerIoctlQueryAudit(
 }
 
 // Feature handler declarations live here instead of in the central dispatch file.
+NTSTATUS KswThreadGateIoctl(WDFDEVICE Device, WDFREQUEST Request, size_t InputBytes, size_t OutputBytes, size_t* Returned); // 只登记模块自己的适配入口。
 NTSTATUS KswordARKKernelIoctlControlDriverDispatch(_In_ WDFDEVICE Device, _In_ WDFREQUEST Request, _In_ size_t InputBufferLength, _In_ size_t OutputBufferLength, _Out_ size_t* BytesReturned);
 NTSTATUS KswordARKKernelIoctlControlDriverImage(_In_ WDFDEVICE Device, _In_ WDFREQUEST Request, _In_ size_t InputBufferLength, _In_ size_t OutputBufferLength, _Out_ size_t* BytesReturned);
 NTSTATUS KswordARKProcessIoctlTerminate(_In_ WDFDEVICE Device, _In_ WDFREQUEST Request, _In_ size_t InputBufferLength, _In_ size_t OutputBufferLength, _Out_ size_t* BytesReturned);
@@ -430,6 +432,7 @@ static const KSWORD_ARK_IOCTL_ENTRY g_KswordArkIoctlTable[] = {
     { IOCTL_KSWORD_ARK_CALLBACK_MONITOR_CONTROL, KswordARKCallbackMonitorIoctlControl, "IOCTL_KSWORD_ARK_CALLBACK_MONITOR_CONTROL", KSWORD_ARK_IOCTL_CAPABILITY_NONE, KSWORD_ARK_IOCTL_FLAG_NONE },
     { IOCTL_KSWORD_ARK_CALLBACK_MONITOR_QUERY, KswordARKCallbackMonitorIoctlQuery, "IOCTL_KSWORD_ARK_CALLBACK_MONITOR_QUERY", KSWORD_ARK_IOCTL_CAPABILITY_NONE, KSWORD_ARK_IOCTL_FLAG_QUIET_SUCCESS },
     { IOCTL_KSWORD_ARK_CALLBACK_MONITOR_READ, KswordARKCallbackMonitorIoctlRead, "IOCTL_KSWORD_ARK_CALLBACK_MONITOR_READ", KSWORD_ARK_IOCTL_CAPABILITY_NONE, KSWORD_ARK_IOCTL_FLAG_QUIET_SUCCESS },
+    { IOCTL_KSWORD_ARK_THREAD_GATE, KswThreadGateIoctl, "IOCTL_KSWORD_ARK_THREAD_GATE", KSWORD_ARK_IOCTL_CAPABILITY_NONE, KSWORD_ARK_IOCTL_FLAG_QUIET_SUCCESS }, // 原根会话的独立计数控制。
     // 进程保护复用同一个对象回调，配置下发按"改变回调行为"处理，查询为只读。
     { IOCTL_KSWORD_ARK_SET_PROCESS_PROTECT_CONFIG, KswordARKProcessProtectIoctlSetConfigHandler, "IOCTL_KSWORD_ARK_SET_PROCESS_PROTECT_CONFIG", KSWORD_ARK_IOCTL_CAPABILITY_NONE, KSWORD_ARK_IOCTL_FLAG_NONE },
     { IOCTL_KSWORD_ARK_QUERY_PROCESS_PROTECT_STATE, KswordARKProcessProtectIoctlQueryStateHandler, "IOCTL_KSWORD_ARK_QUERY_PROCESS_PROTECT_STATE", KSWORD_ARK_IOCTL_CAPABILITY_NONE, KSWORD_ARK_IOCTL_FLAG_QUIET_SUCCESS },

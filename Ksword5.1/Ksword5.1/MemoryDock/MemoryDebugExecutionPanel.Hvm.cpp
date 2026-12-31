@@ -10,6 +10,7 @@
 #include "../UI/ResultTableHost.h"
 #include "../UI/TablePresentation.h"
 #include "../UI/ToolbarMetrics.h"
+#include "../UI/SegmentedControl.h"
 #include "../UI/UI_All.h"
 #include <QCheckBox>
 #include <QApplication>
@@ -18,10 +19,12 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QTableWidget>
+#include <QTabBar>
 #include <QSignalBlocker>
 #include <QThreadPool>
 #include <QVBoxLayout>
@@ -42,6 +45,50 @@ namespace ks::ui
             edit->setProperty("ksword_input_invalid", !ok);
             return ok;
         }
+    }
+
+    // 在原工具带创建范围选择；输入为当前面板，输出宿主控件，不发送驱动请求。
+    QWidget* MemoryDebugExecutionPanel::createHvmScope()
+    {
+        hvmScopeField_ = new QWidget(this);
+        auto* row = new QHBoxLayout(hvmScopeField_); // 范围使用共享分段导航，不另造按钮皮肤。
+        row->setContentsMargins(0, 0, 0, 0);
+        auto* label = new QLabel(HvmText("执行范围"), hvmScopeField_); // 范围选择只形成下一次OPEN的草稿。
+        hvmScope_ = new QTabBar(hvmScopeField_);
+        hvmScope_->setObjectName(QStringLiteral("memory_debug_hvm_scope"));
+        hvmScope_->setAccessibleName(label->text());
+        hvmScope_->addTab(HvmText("单线程"));
+        hvmScope_->addTab(HvmText("进程用户态"));
+        hvmScope_->setTabToolTip(0, HvmText("仅控制选定主线程，其它线程继续运行。"));
+        hvmScope_->setTabToolTip(1, HvmText("暂停时门控目标进程全部可调度用户线程；寄存器与单步仍属于选定主线程。"));
+        hvmScope_->setExpanding(false);
+        InstallSegmentedTabBar(hvmScope_);
+        label->setBuddy(hvmScope_);
+        row->addWidget(label);
+        row->addWidget(hvmScope_);
+        NormalizeToolbarRow(row);
+        connect(hvmScope_, &QTabBar::currentChanged, this, [this]() { updateActions(); });
+        return hvmScopeField_;
+    }
+
+    // 输入最后实际响应和会话所有权，只更新三项独立事实；通信失败不复用旧同步保证。
+    void MemoryDebugExecutionPanel::updateHvmScopeStatus(const ksword::ark::HvmNoAttachResult& result, bool active)
+    {
+        if (mode_ != 2)
+        {
+            return;
+        }
+        const bool supported = result.io.ok
+            && (result.response.capabilities & KSWORD_ARK_HVM_NOATTACH_CAP_PROCESS_USER_GATE) != 0;
+        const bool selected = ksword::ark::hvmNoAttachHasProcessUserGate(result); // 实际范围，不读取草稿索引。
+        const bool synchronized = ksword::ark::hvmNoAttachProcessUserGateSynchronized(result); // 只取同份成功响应。
+        hvmScopeStatus_->setText(HvmText("进程门控能力：%1 · 本轮范围：%2 · 全核同步：%3")
+            .arg(supported ? HvmText("支持") : HvmText("未确认支持"))
+            .arg(!active ? HvmText("尚未启动") : !result.io.ok ? HvmText("未确认")
+                : selected ? HvmText("进程用户态") : HvmText("单线程"))
+            .arg(active && !result.io.ok ? HvmText("未确认")
+                : !active || !selected ? HvmText("不适用") : synchronized ? HvmText("已确认") : HvmText("未确认"))
+            + (selected ? HvmText("。单步只放行主线程的一条指令；内核写入不在拦截范围内。") : QString{}));
     }
 
     void MemoryDebugExecutionPanel::showHvmControls()
@@ -228,7 +275,8 @@ namespace ks::ui
         hvmWrite_->setEnabled(canEdit && (hvmResponse_.capabilities & KSWORD_ARK_HVM_NOATTACH_CAP_SET_GPR) != 0);
         hvmDetailStatus_->setText(HvmText("PID %1 · TID %2 · 会话 %3 · 停点 %4\n%5")
             .arg(hvmResponse_.processId ? hvmResponse_.processId : pid_).arg(hvmResponse_.threadId).arg(hvmDialogSession_)
-            .arg(stopped_ ? stopId_ : 0).arg(same ? status_->text() : hvmDialogSession_ == 0
+            .arg(stopped_ ? stopId_ : 0).arg(same ? status_->text()
+                + (mode_ == 2 ? QStringLiteral("\n") + hvmScopeStatus_->text() : QString{}) : hvmDialogSession_ == 0
                 ? HvmText("尚未打开执行会话；参数草稿仅在本窗口保留。启动后重新打开此页。")
                 : HvmText("原调试会话已关闭；重新打开工具页后才能操作新会话。")));
         const auto count = hvmResponse_.breakpointCount;

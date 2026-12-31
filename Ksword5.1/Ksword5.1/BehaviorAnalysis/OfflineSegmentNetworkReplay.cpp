@@ -1,0 +1,180 @@
+#include "../Framework.h"
+#include "OfflineSegmentNetworkReplay.h"
+#include "GroupControlPresentation.h"
+#include "../../../KswordCLI/BehaviorAnalysis/Project/ProjectNetworkEvidence.h"
+
+#include <algorithm>
+
+namespace ks::behavior_analysis
+{
+// 主流读取完成后复用正式网络读侧，不启动采集、不取得writer或目标进程控制权。
+void AppendOfflineNetworkReplay(SegmentSnapshot& snapshot, const SampleRequest& expected,
+    const CancelCheck& isCanceled, quint64 maxSegments, const SegmentRowWindow& window)
+{
+    namespace project = Ksword::BehaviorAnalysis;
+    if (snapshot.end == SegmentEnd::Canceled || snapshot.end == SegmentEnd::WrongSample || isCanceled())
+    {
+        return;
+    }
+    project::ProjectDocument document; // 本后台调用独占的只读项目租约。
+    const auto opened = document.Open(expected.manifestPath.toStdWString(), project::ProjectAccess::ReadOnly); // 打开结果。
+    if (!opened)
+    {
+        // 打不开项目时不再静默返回：写入带原因的网络读取状态，总览据此提示“网络数据没有读取”。
+        // 后台线程不调用翻译；diagnostic 按行组织：前两行是中文源文（总览可逐行 sourceText），末行是原始错误名与错误码。
+        QString diagnostic = QStringLiteral("没有读取网络数据：无法打开项目。"); // 第 1 行：发生了什么。
+        diagnostic += QLatin1Char('\n') + ProjectErrorSentenceSource(opened.error); // 第 2 行：原因与怎么办。
+        diagnostic += QLatin1Char('\n') + QString::fromLatin1(project::ProjectErrorName(opened.error)); // 第 3 行：原始码。
+        if (opened.nativeError != 0)
+        {
+            diagnostic += QLatin1Char(' ') + QString::number(opened.nativeError);
+        }
+        snapshot.networkReadback = SegmentSnapshot::NetworkReadback{SegmentEnd::Unavailable, 0, 0, 0, diagnostic};
+        return;
+    }
+    project::SampleRecord sample; // 再核对当前冻结采样，防止目录切换混入另一任务。
+    const auto sampleId = expected.sample.id.toStdString(); // 原结果对应的sample UUID。
+    if (document.Info()->projectId != expected.projectId.toStdString() ||
+        !document.ReadSample(sampleId, sample) ||
+        sample.info.descriptionHash != expected.sample.descriptionHash.toStdString())
+    {
+        snapshot.end = SegmentEnd::WrongSample;
+        snapshot.rows.clear();
+        return;
+    }
+
+    // 网络独立保留1024行，主流预先有界窗口按来源均衡裁剪，不混用三路记录序号。
+    SegmentActivitySummary stagedActivity; // 每个网络段的轻量草稿，坏尾不污染先前成功摘要。
+    SegmentBehaviorHistory stagedBehavior;
+    Ksword::BehaviorAnalysis::Rules::ApiPresetLoadCache behaviorRules;
+    const auto behaviorDatabase = Ksword::BehaviorAnalysis::Rules::LoadApiPresetDatabase(behaviorRules);
+    project::ProjectNetworkReplayObserver observer; // 复用原扫描，不为打点再读一遍归档。
+    observer.record = [&](const auto& packet)
+    {
+        SegmentRow row;
+        row.sequence = packet.flow.recordSequence;
+        row.offset = packet.flow.recordOffset;
+        row.segmentOrdinal = packet.segmentOrdinal;
+        row.type = 3;
+        row.version = 1;
+        row.decoded = true;
+        row.pid = packet.flow.observation.processId;
+        row.receiveQpc = packet.flow.observation.receiveQpc;
+        row.evidenceLane = project::ProjectEvidenceLane::NetworkTraffic;
+        row.network = SegmentNetworkEvidence{packet.flow, packet.source, packet.sourceTrust, 0, {}, {}};
+        AddSegmentActivity(stagedActivity, row);
+        row.network->inlineFileOffset = packet.inlineFileOffset.value_or(0);
+        row.network->preview = QByteArray(reinterpret_cast<const char*>(packet.bytes.data()), static_cast<qsizetype>(packet.bytes.size()));
+        row.network->processImage = packet.processImage;
+        if (packet.processImage)
+        {
+            row.processName = QString::fromStdString(packet.processImage->name);
+            row.processImagePath = QString::fromStdString(packet.processImage->imagePath);
+        }
+        if (!isCanceled()) RetainSegmentBehavior(stagedBehavior, row, window, *behaviorDatabase);
+    };
+    observer.verifiedSegment = [&]()
+    {
+        MergeSegmentActivity(snapshot.activity, stagedActivity);
+        stagedActivity.clear();
+        MergeSegmentBehaviorHistory(snapshot.behaviorHistory, stagedBehavior);
+        stagedBehavior = {};
+    };
+    auto network = project::ReadProjectNetworkReplay(document, sampleId, isCanceled, maxSegments, 1024,
+        window.boundary(project::ProjectEvidenceLane::NetworkTraffic), observer); // 网络窗口仍只约束本通道正文。
+    if (network.canceled || isCanceled())
+    {
+        snapshot.rows.clear();
+        snapshot.end = SegmentEnd::Canceled;
+        return;
+    }
+    if (!network.checkpoint.ordinal && network.status && !network.previewLimited)
+    {
+        return;
+    }
+    const auto end = !network.status ? SegmentEnd::InvalidCheckpoint :
+        network.previewLimited ? SegmentEnd::PreviewLimit : SegmentEnd::Complete; // 网络读取自己的完成范围。
+    snapshot.networkReadback = SegmentSnapshot::NetworkReadback{end, network.checkpoint.ordinal,
+        network.totalRecords, network.failedOrdinal, QString::fromUtf8(network.status.detail)};
+    if (network.checkpoint.ordinal)
+    {
+        snapshot.windowRowCounts[project::ProjectEvidenceLane::NetworkTraffic] = network.eligibleRecords;
+        snapshot.rowWindowAvailable = true; // 耗尽的窗口仍保留本来源已核验计数。
+        if (snapshot.end == SegmentEnd::Unavailable && !snapshot.ordinal && !snapshot.failedOrdinal)
+        {
+            // 仅确认主raw确实缺失时，才由独立网络检查点提供项目历史发布资格；访问拒绝不等于缺失。
+            const auto attributes = GetFileAttributesW(reinterpret_cast<const wchar_t*>(snapshot.path.utf16()));
+            const auto error = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+            {
+                snapshot.end = end; // 网络坏尾保留InvalidCheckpoint，不能用已验前缀冒充全链成功。
+                snapshot.stream = static_cast<quint32>(ks::cli::behavior_analysis::archive::StreamKind::Raw);
+            }
+        }
+    }
+
+    // 保留API与ETW各自的近期行；三路不按未经校准的来源时间做全局排序。
+    const auto networkRows = static_cast<qsizetype>(network.records.size()); // 实际追加的网络窗口。
+    const qsizetype primaryBudget = 4096 - networkRows; // 列表总预算沿用原4096行。
+    qsizetype etwCount = 0; // 主流窗口中独立raw-etw行数。
+    for (const auto& row : snapshot.rows)
+    {
+        if (row.evidenceLane == project::ProjectEvidenceLane::MixedEtw)
+        {
+            ++etwCount;
+        }
+    }
+    const auto apiCount = snapshot.rows.size() - etwCount; // API及原主流中的其他真实行。
+    const auto apiKeep = (std::min)(apiCount, primaryBudget - (std::min)(etwCount, primaryBudget / 2));
+    const auto etwKeep = (std::min)(etwCount, primaryBudget - apiKeep); // 一路不足时另一侧使用余量。
+    qsizetype skipApi = apiCount - apiKeep; // 从各路开头淘汰，保留原路顺序与坐标。
+    qsizetype skipEtw = etwCount - etwKeep; // 不因追加网络包而只留下某一路。
+    QList<SegmentRow> rows; // 完整发布的新窗口，不改变旧选择锚的来源身份。
+    rows.reserve(apiKeep + etwKeep + networkRows);
+    for (auto& row : snapshot.rows)
+    {
+        auto& skip = row.evidenceLane == project::ProjectEvidenceLane::MixedEtw ? skipEtw : skipApi;
+        if (skip > 0)
+        {
+            --skip;
+            continue;
+        }
+        rows.append(std::move(row));
+    }
+
+    // 网络包直接采用共享读侧的真实记录坐标、来源绑定与已保留字节，不从端口推断强实例。
+    for (auto& packet : network.records)
+    {
+        SegmentRow row; // 与API和ETW共用的只读事件行。
+        row.sequence = packet.flow.recordSequence;
+        row.offset = packet.flow.recordOffset;
+        row.segmentOrdinal = packet.segmentOrdinal;
+        row.type = 3;
+        row.version = 1;
+        row.decoded = true;
+        row.pid = packet.flow.observation.processId;
+        row.receiveQpc = packet.flow.observation.receiveQpc;
+        row.evidenceLane = project::ProjectEvidenceLane::NetworkTraffic;
+        if (packet.processImage)
+        {
+            // 名称来自正式读侧已匹配的检查点窗口；不填强实例字段，不改变图和实时控制资格。
+            row.processName = QString::fromStdString(packet.processImage->name);
+            row.processImagePath = QString::fromStdString(packet.processImage->imagePath);
+        }
+        row.network = SegmentNetworkEvidence{packet.flow, std::move(packet.source), packet.sourceTrust,
+            packet.inlineFileOffset.value_or(0), QByteArray(reinterpret_cast<const char*>(packet.bytes.data()),
+                static_cast<qsizetype>(packet.bytes.size())), std::move(packet.processImage)};
+        rows.append(std::move(row));
+    }
+    snapshot.rows = std::move(rows);
+    if (network.checkpoint.ordinal && snapshot.projectId.isEmpty())
+    {
+        snapshot.projectId = expected.projectId;
+        snapshot.sampleId = expected.sample.id;
+    }
+    if (network.checkpoint.ordinal && !snapshot.ordinal)
+    {
+        snapshot.ordinal = 1; // 仅作项目回放的逻辑锚点，网络实际段号仍保存在每行及独立回执。
+    }
+}
+}

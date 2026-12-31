@@ -43,7 +43,7 @@ namespace ks::minidump
             { 0xC0000094u, "EXCEPTION_INT_DIVIDE_BY_ZERO", "整数除零。" },
             { 0xC0000095u, "EXCEPTION_INT_OVERFLOW", "整数运算溢出（INTO 指令触发）。" },
             { 0xC0000096u, "EXCEPTION_PRIV_INSTRUCTION", "特权指令：在用户态执行了需要内核权限的指令。" },
-            { 0xC00000FDu, "EXCEPTION_STACK_OVERFLOW", "线程栈溢出：通常由无限递归或超大栈上分配导致。" },
+            { 0xC00000FDu, "EXCEPTION_STACK_OVERFLOW", "报告线程栈空间耗尽；需结合调用栈、栈上分配与栈配额确认原因。" },
             { 0xC0000135u, "STATUS_DLL_NOT_FOUND", "找不到需要加载的 DLL。" },
             { 0xC0000138u, "STATUS_ORDINAL_NOT_FOUND", "按序号导入的函数在目标 DLL 中不存在。" },
             { 0xC0000139u, "STATUS_ENTRYPOINT_NOT_FOUND", "按名称导入的函数在目标 DLL 中不存在。" },
@@ -51,7 +51,7 @@ namespace ks::minidump
             { 0xC00002B4u, "STATUS_FLOAT_MULTIPLE_FAULTS", "多重浮点故障。" },
             { 0xC00002B5u, "STATUS_FLOAT_MULTIPLE_TRAPS", "多重浮点陷阱。" },
             { 0xC0000374u, "STATUS_HEAP_CORRUPTION", "堆损坏：堆管理器检测到堆结构被破坏（常见于越界写/双重释放）。" },
-            { 0xC0000409u, "STATUS_STACK_BUFFER_OVERRUN", "栈缓冲区被破坏或 fail-fast：GS 安全检查、__fastfail 等主动终止。" },
+            { 0xC0000409u, "STATUS_STACK_BUFFER_OVERRUN", "报告快速失败；安全检查和应用主动终止均可能使用此码，不能仅凭异常码认定栈缓冲区溢出。" },
             { 0xC0000417u, "STATUS_INVALID_CRUNTIME_PARAMETER", "CRT 检测到无效参数并主动终止进程。" },
             { 0xC0000420u, "STATUS_ASSERTION_FAILURE", "断言失败（NT_ASSERT）。" },
             // 以下为用户态崩溃里同样常见、但不属于经典 NTSTATUS 区段的异常码。
@@ -62,7 +62,7 @@ namespace ks::minidump
             { 0x40010006u, "DBG_PRINTEXCEPTION_C", "OutputDebugStringA 产生的调试输出异常，不是崩溃。" },
             { 0x4001000Au, "DBG_PRINTEXCEPTION_WIDE_C", "OutputDebugStringW 产生的调试输出异常，不是崩溃。" },
             { 0x406D1388u, "MS_VC_EXCEPTION", "Visual C++ 线程命名异常：调试器用来设置线程名，不是崩溃。" },
-            { 0x80000001u, "STATUS_GUARD_PAGE_VIOLATION", "访问了守卫页（PAGE_GUARD）：线程栈自动扩展由内核内部处理、不会落进转储，转储里见到它基本都是自建的守卫页（写屏障、内存池、反调试）被触碰。" },
+            { 0x80000001u, "STATUS_GUARD_PAGE_VIOLATION", "报告守卫页访问；需结合线程栈边界和调用现场区分栈扩展、应用守卫页与异常访问。" },
             { 0x80000002u, "STATUS_DATATYPE_MISALIGNMENT", "数据未按要求对齐。" },
             { 0xC0000018u, "STATUS_CONFLICTING_ADDRESSES", "映射地址冲突。" },
             { 0xC0000027u, "STATUS_UNWIND", "栈展开过程中的内部状态。" },
@@ -72,8 +72,8 @@ namespace ks::minidump
             { 0xC0000143u, "STATUS_DLL_INIT_FAILED_LOGOFF", "注销过程中 DLL 初始化失败。" },
             { 0xC0000194u, "STATUS_POSSIBLE_DEADLOCK", "检测到可能的死锁（临界区等待超时）。" },
             { 0xC000041Du, "STATUS_FATAL_USER_CALLBACK_EXCEPTION", "用户回调（窗口过程等）中抛出了致命异常。" },
-            { 0xC0000602u, "STATUS_FAIL_FAST_EXCEPTION", "主动致命退出（__fastfail）：参数 1 的子码说明触发了哪条安全检查。" },
-            { 0xC0000606u, "STATUS_STACK_BUFFER_OVERRUN_FAILFAST", "栈缓冲区溢出触发的致命退出。" },
+            { 0xC0000602u, "STATUS_FAIL_FAST_EXCEPTION", "报告快速失败异常；本异常码不规定首参数为 FAST_FAIL_* 子码，也不证明具体安全检查失败。" },
+            { 0xC0000606u, "STATUS_STRICT_CFG_VIOLATION", "报告严格控制流防护（CFG）违规；需结合映像策略及调用现场确认原因。" },
             { 0xC06D007Eu, "STATUS_MOD_NOT_FOUND", "延迟加载失败：找不到模块。" },
             { 0xC06D007Fu, "STATUS_PROC_NOT_FOUND", "延迟加载失败：模块中找不到导出函数。" },
             { 0xE0434352u, "CLR_EXCEPTION", ".NET 运行时抛出的托管异常（未被托管代码接住）。" },
@@ -91,14 +91,14 @@ namespace ks::minidump
         };
 
         // kFastFailCodes：__fastfail 子码表（winnt.h 的 FAST_FAIL_* 常量族）。
-        // 0xC0000409 / 0xC0000602 的参数 1 就是它，直接说明触发了哪条安全检查。
+        // 仅按__fastfail的0xC0000409约定解读首参数；名称不认证保护失败，0xC0000602保留原始参数。
         constexpr FastFailPair kFastFailCodes[] = {
             { 0u, "FAST_FAIL_LEGACY_GS_VIOLATION",
-              "旧式 /GS 栈保护检查失败的通用值（未细分子类型），等同于栈上缓冲区被写越界。" },
+              "报告旧式 /GS 校验失败；不能仅凭子码确定破坏方式或写入者。" },
             { 1u, "FAST_FAIL_VTGUARD_CHECK_FAILURE",
               "VTGuard 虚表守卫校验失败：对象的虚表指针被改写，是释放后使用或类型混淆的典型特征。" },
             { 2u, "FAST_FAIL_STACK_COOKIE_CHECK_FAILURE",
-              "/GS 栈 cookie 与函数入口保存的值不符——货真价实的栈缓冲区溢出；查崩溃函数里的局部数组与 memcpy/strcpy 即可锁定。" },
+              "报告栈 cookie 检查失败；需结合原始异常、栈帧与写入证据确认原因。" },
             { 3u, "FAST_FAIL_CORRUPT_LIST_ENTRY",
               "LIST_ENTRY 双向链表自洽性检查失败：多为链表节点被越界写，或节点已释放却仍挂在链上。" },
             { 4u, "FAST_FAIL_INCORRECT_STACK",
@@ -108,7 +108,7 @@ namespace ks::minidump
             { 6u, "FAST_FAIL_GS_COOKIE_INIT",
               "模块加载时 /GS 全局安全 cookie 初始化失败或被改写。" },
             { 7u, "FAST_FAIL_FATAL_APP_EXIT",
-              "应用主动致命退出：abort、std::terminate、未捕获异常经 CRT 兜底以及 CRT 的非法参数处理器都汇聚到这里；它表示程序自己决定退出，不是内存破坏，要往上一层找是哪段逻辑调用的。" },
+              "报告应用致命退出；可能来自 abort、std::terminate 等路径，具体原因需结合调用栈和应用记录。" },
             { 8u, "FAST_FAIL_RANGE_CHECK_FAILURE",
               "编译器插入的范围检查失败，例如 switch 跳转表索引越界。" },
             { 9u, "FAST_FAIL_UNSAFE_REGISTRY_ACCESS",

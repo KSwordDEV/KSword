@@ -15,10 +15,13 @@
 #include "../UI/InlineProgressStrip.h"
 #include "../UI/InlineProgressStripHost.h" // WMI/ETW 操作进度行登记在页面名下。
 #include "../UI/InlineProgressRun.h"       // 同一进度行多次使用时的轮次号，丢弃迟到的旧更新。
+#include "MonitorDockFilterPanelLease.h"
+#include <QUuid>
 #include "../Framework/BackgroundTaskRegistry.h"
 #include "../Framework/DestructiveActionConfirmation.h"
 #include "../UI/CompleteExport.h"
 #include "MonitorNavigationSchema.h"
+#include "../BehaviorAnalysis/BehaviorAnalysisWorkspace.h"
 #include "../../../shared/ui/KsPainterChart.h"
 #include <MonitorDock/EtwArchiveCompression.h>
 #include "../UI/VisibleTableWidget.h"
@@ -88,6 +91,7 @@
 #include <QSaveFile>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QScopeGuard>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QSpinBox>
@@ -110,6 +114,7 @@
 #include <set>
 #include <span>
 #include <thread>
+#include <system_error>
 #include <unordered_map>
 #include <limits>
 
@@ -2413,13 +2418,21 @@ namespace
         return etwRegexAnyMatch(textValue, fieldRule.regexRuleList);
     }
 
+    // 共用详细组解释器：按字段顺序求值；回调按需补齐同一行，返回原组AND及整体取反结果。
+    template <typename EnsureDecodedPayload>
     bool etwFilterGroupMatches(
         const MonitorDock::EtwFilterRuleGroupCompiled& groupRule,
-        const MonitorDock::EtwCapturedEventRow& rowData)
+        const MonitorDock::EtwCapturedEventRow& rowData,
+        const EnsureDecodedPayload& ensureDecodedPayload)
     {
-        bool matched = true;
+        bool matched = true; // 当前组内字段的AND结果，不改动组的取反语义。
         for (const MonitorDock::EtwFilterRuleFieldCompiled& fieldRule : groupRule.fieldList)
         {
+            // 报头字段不解码；详情关键字、目标身份等仍按原字段声明补齐payload。
+            if (fieldRule.requiresDecodedPayload && !rowData.decodedReady)
+            {
+                ensureDecodedPayload();
+            }
             if (!etwFilterFieldMatches(
                 fieldRule,
                 rowData,
@@ -2655,9 +2668,12 @@ namespace
         return true;
     }
 
+    // 详细组仍取OR；传入同一按需解码回调，保证前置与已解码行共用解释器。
+    template <typename EnsureDecodedPayload>
     bool etwDetailedFilterMatches(
         const std::vector<MonitorDock::EtwFilterRuleGroupCompiled>& groupList,
-        const MonitorDock::EtwCapturedEventRow& rowData)
+        const MonitorDock::EtwCapturedEventRow& rowData,
+        const EnsureDecodedPayload& ensureDecodedPayload)
     {
         if (groupList.empty())
         {
@@ -2666,8 +2682,8 @@ namespace
         return std::any_of(
             groupList.begin(),
             groupList.end(),
-            [&rowData](const MonitorDock::EtwFilterRuleGroupCompiled& groupRule) {
-                return etwFilterGroupMatches(groupRule, rowData);
+            [&rowData, &ensureDecodedPayload](const MonitorDock::EtwFilterRuleGroupCompiled& groupRule) {
+                return etwFilterGroupMatches(groupRule, rowData, ensureDecodedPayload);
             });
     }
 
@@ -2676,8 +2692,32 @@ namespace
         const std::vector<MonitorDock::EtwFilterRuleGroupCompiled>& detailedGroupList,
         const MonitorDock::EtwCapturedEventRow& rowData)
     {
+        const auto keepDecodedRow = []() { // 完整行调用不借用原生记录，也不额外解析字段。
+        };
         return etwSimpleFilterMatches(simpleFilter, rowData)
-            && etwDetailedFilterMatches(detailedGroupList, rowData);
+            && etwDetailedFilterMatches(detailedGroupList, rowData, keepDecodedRow);
+    }
+
+    // 输入报头快照及补齐回调，先运行原简易预判，再共用完整字段与详细组解释器。
+    // rowData在回调内原位补齐；返回放行结果，不将简易PID偷换成HeaderPID。
+    template <typename EnsureDecodedPayload>
+    bool etwFilterStageMatchesOnDemand(
+        const MonitorDock::EtwFilterStageCompiledSnapshot& filter,
+        MonitorDock::EtwCapturedEventRow& rowData,
+        const EnsureDecodedPayload& ensureDecodedPayload)
+    {
+        bool simpleRequiresDecodedPayload = false; // 原简易规则是否需要payload中的相关身份或业务字段。
+        if (!etwSimpleFilterMatchesHeaderFields(filter.simpleFilter, rowData, &simpleRequiresDecodedPayload))
+        {
+            return false;
+        }
+        // 简易规则先完整匹配；失败时不进入详细组，保留原来的短路顺序。
+        if (simpleRequiresDecodedPayload && !rowData.decodedReady)
+        {
+            ensureDecodedPayload();
+        }
+        return etwSimpleFilterMatches(filter.simpleFilter, rowData)
+            && etwDetailedFilterMatches(filter.detailedGroupList, rowData, ensureDecodedPayload);
     }
 
     // EtwSchemaPropertyEntry：
@@ -4887,6 +4927,12 @@ void MonitorDock::triggerDeferredDiscoveryForCurrentTab()
     }
 
     QWidget* currentPage = m_sideTabWidget->currentWidget();
+    // 首次真实激活时准备工作台；文件读取仍需用户明确发起。
+    if (currentPage == m_behaviorAnalysisPage)
+    {
+        ensureBehaviorAnalysisTabInitialized();
+        return;
+    }
     if (currentPage == m_arkRiskCenterPage && m_arkRiskExportOperation) {
         const QPointer<MonitorDock> guard(this);
         m_arkRiskExportOperation->reconcile();
@@ -4925,6 +4971,7 @@ QWidget* MonitorDock::monitorNavigationPage(const QString& key) const
     if (key == QStringLiteral("wmi")) return m_wmiPage;
     if (key == QStringLiteral("etw")) return m_etwPage;
     if (key == QStringLiteral("ark-risk")) return m_arkRiskCenterPage;
+    if (key == QLatin1String(ks::monitor::BehaviorAnalysisRootId)) return m_behaviorAnalysisPage;
     return nullptr;
 }
 
@@ -4949,9 +4996,13 @@ ks::ui::PageNavigationCatalog MonitorDock::navigationCatalog(const MonitorDock* 
                 tabs = existing->m_sideTabWidget;
                 target = existing->monitorNavigationPage(page.id);
             }
-            else if (existing->m_winApiWidget && existing->m_winApiWidget->m_resultTabs) {
-                tabs = existing->m_winApiWidget->m_resultTabs;
-                for (int index = 0; index < tabs->count(); ++index)
+            else {
+                // 子目录只查询各自父页已创建的真实 Tab；未实例化时保留冷目录。
+                if (page.parentId == QLatin1String(ks::monitor::BehaviorAnalysisRootId))
+                    tabs = existing->m_behaviorAnalysisWidget ? existing->m_behaviorAnalysisWidget->navigationTabs() : nullptr;
+                else if (existing->m_winApiWidget && page.parentId == QLatin1String("winapi"))
+                    tabs = existing->m_winApiWidget->m_resultTabs;
+                for (int index = 0; tabs && index < tabs->count(); ++index)
                     if (tabs->widget(index)->property("ksword_monitor_navigation_id").toString() == page.id)
                     { target = tabs->widget(index); break; }
             }
@@ -4984,8 +5035,11 @@ QWidget* MonitorDock::activateNavigationDescriptor(const QString& id)
     const QString rootId = *spec->parent ? QString::fromLatin1(spec->parent) : id;
     activateMonitorTab(rootId); // Existing user navigation owns the actual lazy factory and discovery.
     if (!*spec->parent) return monitorNavigationPage(rootId);
-    if (!m_winApiWidget || !m_winApiWidget->m_resultTabs) return nullptr;
-    auto* tabs = m_winApiWidget->m_resultTabs;
+    // 选择真实子页，行为追踪跳转不触发 WinAPI 工厂。
+    auto* tabs = rootId == QLatin1String(ks::monitor::BehaviorAnalysisRootId)
+        ? (m_behaviorAnalysisWidget ? m_behaviorAnalysisWidget->navigationTabs() : nullptr)
+        : (m_winApiWidget ? m_winApiWidget->m_resultTabs : nullptr);
+    if (!tabs) return nullptr;
     for (int index = 0; index < tabs->count(); ++index)
         if (tabs->widget(index)->property("ksword_monitor_navigation_id").toString() == id) {
             if (!tabs->isTabVisible(index) || !tabs->isTabEnabled(index) || !tabs->widget(index)->isEnabled()) return nullptr;
@@ -5008,6 +5062,12 @@ void MonitorDock::activateMonitorTab(const QString& tabKey)
     }
 
     const QString normalizedKey = tabKey.trimmed().toLower();
+    if (normalizedKey == QLatin1String(ks::monitor::BehaviorAnalysisRootId) && m_behaviorAnalysisPage)
+    {
+        ensureBehaviorAnalysisTabInitialized();
+        m_sideTabWidget->setCurrentWidget(m_behaviorAnalysisPage);
+        return;
+    }
     if (normalizedKey == QStringLiteral("kernel-callback")
         || normalizedKey == QStringLiteral("kernelcallback")
         || normalizedKey == QStringLiteral("callback"))
@@ -5177,6 +5237,12 @@ void MonitorDock::initializeUi()
     initializeWmiTab();
     initializeEtwTab();
     initializeArkRiskCenterTab();
+
+    // 目录只创建轻量宿主，保持其它监控页的原顺序和默认选择。
+    m_behaviorAnalysisPage = new QWidget(m_sideTabWidget);
+    m_behaviorAnalysisPage->setProperty("ksword_page_frame_host", true);
+    ks::monitor::AddMonitorNavigationTab(m_sideTabWidget, m_behaviorAnalysisPage,
+        QString::fromLatin1(ks::monitor::BehaviorAnalysisRootId));
 }
 
 void MonitorDock::initializePerformancePanel()
@@ -6801,9 +6867,102 @@ void MonitorDock::updateEtwSimpleFilterStateLabel(const EtwFilterStage stage)
     ks::ui::ApplyStatusRole(uiState.stateLabel, ks::ui::StatusRole::Info);
 }
 
+// 只初始化原WinAPI页面，保持主导航索引和当前采集状态。
+WinAPIDock* MonitorDock::winApiFilterOwner()
+{
+    ensureWinApiTabInitialized();
+    return m_winApiWidget;
+}
+
+// 原ETW完整筛选正文借入统一弹窗，原有内部详细配置折叠与草稿继续保留。
+QWidget* MonitorDock::borrowEtwFilterPanel(QDialog* dialog, QWidget* parent)
+{
+    if (!dialog || !m_etwFilterPanel || m_etwFilterPanel->property("ksword_filter_borrowed").toBool())
+    {
+        return nullptr;
+    }
+    auto* lease = new ks::monitor::FilterPanelLease(this, dialog, parent, true); // 仅此正文由共享借用外壳滚动。
+    if (!lease->borrow(m_etwFilterPanel))
+    {
+        delete lease;
+        return nullptr;
+    }
+    return lease;
+}
+
+// GUI线程复制已应用模型；工作线程只读返回值，不接触筛选控件。
+MonitorDock::EtwFilterStageCompiledSnapshot MonitorDock::etwFilterSnapshot(EtwFilterStage stage) const
+{
+    if (stage == EtwFilterStage::Pre)
+    {
+        return {m_etwPreSimpleFilterCompiled, m_etwPreFilterCompiledGroupList};
+    }
+    return {m_etwPostSimpleFilterCompiled, m_etwPostFilterCompiledGroupList};
+}
+
+// 输入同原ETW解码行及不可变规则，返回原解释器的放行结果，不叠加现场时间轴。
+bool MonitorDock::matchesEtwFilter(const EtwFilterStageCompiledSnapshot& filter, const EtwCapturedEventRow& row)
+{
+    return etwFilterStageMatches(filter.simpleFilter, filter.detailedGroupList, row);
+}
+
+// AA回调借用当前record：无条件时不构造Qt行/字符串，不触发TDH；条件求值共用原解释器。
+bool MonitorDock::matchesEtwRecordFilter(
+    const EtwFilterStageCompiledSnapshot& filter,
+    const struct _EVENT_RECORD* record)
+{
+    if (record == nullptr)
+    {
+        return false;
+    }
+    if (!filter.simpleFilter.hasAnyCondition() && filter.detailedGroupList.empty())
+    {
+        return true;
+    }
+
+    // 有条件才准备报头及schema名称；payload解析沿用原失败回退，最多按需补齐一次。
+    EtwCapturedEventRow rowData = decodeEtwRecordSnapshot(record, QString(), false); // 本次匹配自持有的字段快照。
+    const auto ensureDecodedPayload = [&]() { // 仅在原解释器请求payload字段时补齐本次快照。
+        if (!rowData.decodedReady)
+        {
+            rowData = decodeEtwRecordSnapshot(record); // 保留原TDH语义和缺schema时的原始数据回退。
+        }
+    };
+    return etwFilterStageMatchesOnDemand(filter, rowData, ensureDecodedPayload);
+}
+
+// 屏蔽谓词仍由原配置模型编译；不新增持久化格式，也不修改或覆盖用户正在编辑的草稿。
+bool MonitorDock::compileEtwEventExclusion(const QString& providerGuid, int eventId,
+    EtwFilterStageCompiledSnapshot& filterOut, QString& errorOut) const
+{
+    const QUuid provider(providerGuid); // provider/id来自事件的原始身份，不用展示名称猜GUID。
+    if (provider.isNull() || eventId < -1 || eventId > 65535)
+    {
+        errorOut = QStringLiteral("ETW Provider 或事件 ID 无效。");
+        return false;
+    }
+    EtwFilterRuleGroupModel group; // 原详细规则：匹配精确身份后整体取反。
+    group.invertMatch = true;
+    group.fieldList.push_back({EtwFilterFieldId::ProviderGuid, QStringLiteral("provider_guid"),
+        QStringLiteral("Provider GUID"), QStringLiteral("^%1$").arg(QRegularExpression::escape(provider.toString()))});
+    if (eventId >= 0)
+    {
+        group.fieldList.push_back({EtwFilterFieldId::EventId, QStringLiteral("event_id"),
+            QStringLiteral("事件 ID"), QString::number(eventId)});
+    }
+    EtwFilterStageCompiledSnapshot compiled; // 失败时不覆盖调用方已有规则。
+    if (!tryCompileEtwFilterGroupModels(EtwFilterStage::Post, {group}, compiled.detailedGroupList, errorOut))
+    {
+        return false;
+    }
+    filterOut = std::move(compiled);
+    return true;
+}
+
 void MonitorDock::initializeEtwFilterPanels()
 {
     QWidget* outerFilterPanel = new QWidget(m_etwCollapseHostWidget);
+    m_etwFilterPanel = outerFilterPanel; // 行为分析借用同一套简易/详细配置与文件操作。
     QVBoxLayout* outerFilterLayout = new QVBoxLayout(outerFilterPanel);
     outerFilterLayout->setContentsMargins(4, 4, 4, 4);
     outerFilterLayout->setSpacing(6);
@@ -12438,25 +12597,22 @@ void WINAPI MonitorDock::etwEventRecordCallback(struct _EVENT_RECORD* eventRecor
     monitorDock->enqueueEtwEventFromRecord(eventRecordPtr);
 }
 
-void MonitorDock::enqueueEtwEventFromRecord(const struct _EVENT_RECORD* eventRecordPtr)
+MonitorDock::EtwCapturedEventRow MonitorDock::decodeEtwRecordSnapshot(
+    const struct _EVENT_RECORD* eventRecordPtr,
+    const QString& providerName,
+    bool decodePayload)
 {
     const EVENT_RECORD* eventRecord = reinterpret_cast<const EVENT_RECORD*>(eventRecordPtr);
     if (eventRecord == nullptr)
     {
-        return;
-    }
-
-    if (m_etwCaptureStopFlag.load() || m_etwCapturePaused.load())
-    {
-        return;
+        return {};
     }
 
     const QString providerGuidText = guidToText(eventRecord->EventHeader.ProviderId);
     QString providerNameText = etwProviderDisplayName(providerGuidText, providerGuidText, eventRecord->EventHeader.EventDescriptor.Opcode);
-    const auto providerNameIt = m_etwCaptureProviderNames.constFind(providerGuidText);
-    if (providerNameIt != m_etwCaptureProviderNames.cend())
+    if (!providerName.isEmpty())
     {
-        providerNameText = providerNameIt.value();
+        providerNameText = providerName;
     }
 
     EtwCapturedEventRow rowData;
@@ -12648,65 +12804,40 @@ void MonitorDock::enqueueEtwEventFromRecord(const struct _EVENT_RECORD* eventRec
         return true;
     };
 
+    if (decodePayload)
+    {
+        ensureDecodedPayload();
+    }
+    return rowData;
+}
+
+// 原实时页和AA共用按需匹配解释器；实时页放行后仍完整解码并归档。
+void MonitorDock::enqueueEtwEventFromRecord(const struct _EVENT_RECORD* eventRecordPtr)
+{
+    if (eventRecordPtr == nullptr || m_etwCaptureStopFlag.load() || m_etwCapturePaused.load())
+    {
+        return;
+    }
+    const auto* eventRecord = reinterpret_cast<const EVENT_RECORD*>(eventRecordPtr); // 当前回调借用记录。
+    const QString providerName = m_etwCaptureProviderNames.value(guidToText(eventRecord->EventHeader.ProviderId)); // 本会话名称。
+    EtwCapturedEventRow rowData = decodeEtwRecordSnapshot(eventRecordPtr, providerName, false); // 报头预筛选快照。
+    const auto ensureDecodedPayload = [&]() {
+        if (!rowData.decodedReady)
+        {
+            rowData = decodeEtwRecordSnapshot(eventRecordPtr, providerName); // 只在需要payload时解析原字段。
+        }
+        return rowData.decodedReady;
+    };
+
     std::shared_ptr<const EtwFilterStageCompiledSnapshot> preFilterSnapshot;
     {
         std::lock_guard<std::mutex> lock(m_etwPreFilterSnapshotMutex);
         preFilterSnapshot = m_etwPreFilterCompiledSnapshot;
     }
 
-    bool preMatched = true;
-    if (preFilterSnapshot != nullptr)
-    {
-        bool simpleRequiresDecodedPayload = false;
-        preMatched = etwSimpleFilterMatchesHeaderFields(
-            preFilterSnapshot->simpleFilter,
-            rowData,
-            &simpleRequiresDecodedPayload);
-        if (preMatched && simpleRequiresDecodedPayload && !rowData.decodedReady)
-        {
-            ensureDecodedPayload();
-        }
-        if (preMatched)
-        {
-            preMatched = etwSimpleFilterMatches(preFilterSnapshot->simpleFilter, rowData);
-        }
-
-        if (preMatched && !preFilterSnapshot->detailedGroupList.empty())
-        {
-            preMatched = false;
-            for (const EtwFilterRuleGroupCompiled& groupRule : preFilterSnapshot->detailedGroupList)
-            {
-                bool groupMatched = true;
-                for (const EtwFilterRuleFieldCompiled& fieldRule : groupRule.fieldList)
-                {
-                    if (fieldRule.requiresDecodedPayload && !rowData.decodedReady)
-                    {
-                        ensureDecodedPayload();
-                    }
-                    if (!etwFilterFieldMatches(
-                        fieldRule,
-                        rowData,
-                        groupRule.detailVisibleColumnsOnly,
-                        groupRule.detailMatchAllFields))
-                    {
-                        groupMatched = false;
-                        break;
-                    }
-                }
-                if (groupRule.invertMatch)
-                {
-                    groupMatched = !groupMatched;
-                }
-                if (groupMatched)
-                {
-                    preMatched = true;
-                    break;
-                }
-            }
-        }
-    }
-
-    if (!preMatched)
+    // 两个采集入口复用报头预判、字段解码时机及原详细组语义，不维护第二套规则循环。
+    if (preFilterSnapshot != nullptr
+        && !etwFilterStageMatchesOnDemand(*preFilterSnapshot, rowData, ensureDecodedPayload))
     {
         return;
     }
@@ -12773,6 +12904,12 @@ void MonitorDock::startEtwCapture()
     {
         m_etwCaptureThread->join();
         m_etwCaptureThread.reset();
+    }
+
+    // 前轮若Stop失败仍持有原logger，先完成原对象清退，不能重置句柄后再开始另一轮。
+    if (!stopOwnedEtwSession())
+    {
+        return;
     }
 
     EtwSimpleFilterCompiled preSimpleCheck;
@@ -13010,6 +13147,8 @@ void MonitorDock::startEtwCapture()
     }
     m_etwUiSkippedRows.store(0, std::memory_order_relaxed);
     m_etwSourceEventsLost.store(0, std::memory_order_relaxed);
+    m_etwSourceLogBuffersLost.store(0, std::memory_order_relaxed);
+    m_etwSourceRealtimeBuffersLost.store(0, std::memory_order_relaxed);
 
     // 每轮监听开始前刷新一次 schema 缓存：
     // - 这样可以保证本轮会话基于最新事件布局重新建模；
@@ -13022,6 +13161,7 @@ void MonitorDock::startEtwCapture()
     m_etwCaptureStopFlag.store(false);
     m_etwSessionHandle.store(0);
     m_etwTraceHandle.store(0);
+    m_etwSessionStopStatus.store(ERROR_SUCCESS);
     stopActiveKswordTraceSessionsByPrefix(QStringList{ QStringLiteral("KswordEtw") });
     m_etwSessionName = QStringLiteral("KswordEtw");
 
@@ -13150,6 +13290,12 @@ void MonitorDock::startEtwCapture()
                             : QStringLiteral("● ETW源事件丢失:%1").arg(static_cast<qulonglong>(eventsLost))));
                     ks::ui::ApplyStatusRole(guardThis->m_etwCaptureStatusLabel,
                         !archiveFailed && eventsLost == 0 ? ks::ui::StatusRole::Idle : ks::ui::StatusRole::Error);
+                    const auto stopStatus = guardThis->m_etwSessionStopStatus.load(); // 提前取消路径也保留原logger的清退错误。
+                    if (!archiveFailed && stopStatus != ERROR_SUCCESS)
+                    {
+                        guardThis->m_etwCaptureStatusLabel->setText(QStringLiteral("● 处理结束:%1").arg(stopStatus));
+                        ks::ui::ApplyStatusRole(guardThis->m_etwCaptureStatusLabel, ks::ui::StatusRole::Error);
+                    }
                 }
                 guardThis->updateEtwCaptureActionState();
                 if (guardThis->m_etwUiUpdateTimer != nullptr && guardThis->m_etwUiUpdateTimer->isActive())
@@ -13179,7 +13325,8 @@ void MonitorDock::startEtwCapture()
             // 同时保留普通 manifest Provider 的 EnableTraceEx2 订阅能力。
             properties->Wnode.Guid = kKswordEtwKernelSessionGuid;
             properties->LogFileMode |= EVENT_TRACE_SYSTEM_LOGGER_MODE;
-            properties->EnableFlags = legacyKernelEnableFlags;
+            // 这里只建立同一系统logger；消费者准备后再UPDATE经典内核标志，避免StartTrace即产生积压。
+            properties->EnableFlags = 0;
         }
         properties->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
         properties->BufferSize = bufferSizeKb;
@@ -13223,84 +13370,14 @@ void MonitorDock::startEtwCapture()
         guardThis->m_etwSessionHandle.store(static_cast<std::uint64_t>(sessionHandle));
         if (guardThis->m_etwCaptureStopFlag.load())
         {
-            const std::uint64_t ownedSessionHandle = guardThis->m_etwSessionHandle.exchange(0);
-            if (ownedSessionHandle != 0)
-            {
-                ::ControlTraceW(
-                    static_cast<TRACEHANDLE>(ownedSessionHandle),
-                    loggerNamePtr,
-                    properties,
-                    EVENT_TRACE_CONTROL_STOP);
-            }
+            guardThis->stopOwnedEtwSession();
             guardThis->finishEtwArchiveSession();
             reportStopped();
             return;
         }
-        kPro.set(guardThis->m_etwCaptureProgressPid, "启用Provider", 0, kProgress::kIndeterminateProgress);
 
-        // enabledIndex/providerTotal：已处理与待启用的 Provider 数，进度行显示真实计数。
-        qint64 enabledIndex = 0;
-        const qint64 providerTotal = static_cast<qint64>(selectedProviders.size());
-        int enableSuccessCount = legacyKernelEnableFlags != 0 ? 1 : 0;
-        for (const ProviderSelection& provider : selectedProviders)
-        {
-            if (guardThis == nullptr || guardThis->m_etwCaptureStopFlag.load())
-            {
-                break;
-            }
-            postCaptureProgress(QStringLiteral("正在启用 ETW Provider"), enabledIndex, providerTotal, false);
-            ++enabledIndex;
-
-            const ULONG enableStatus = ::EnableTraceEx2(
-                sessionHandle,
-                &provider.guid,
-                EVENT_CONTROL_CODE_ENABLE_PROVIDER,
-                traceLevel,
-                keywordMask,
-                0,
-                0,
-                nullptr);
-
-            if (enableStatus == ERROR_SUCCESS)
-            {
-                ++enableSuccessCount;
-            }
-            else
-            {
-                kLogEvent enableEvent;
-                warn << enableEvent
-                    << "[MonitorDock] EnableTraceEx2失败 provider="
-                    << provider.name.toStdString()
-                    << ", status="
-                    << enableStatus
-                    << eol;
-            }
-        }
-
-        if (enableSuccessCount == 0)
-        {
-            ::ControlTraceW(sessionHandle, loggerNamePtr, properties, EVENT_TRACE_CONTROL_STOP);
-            guardThis->m_etwSessionHandle.store(0);
-            guardThis->finishEtwArchiveSession();
-            postCaptureProgress(QString(), 0, 0, true);
-            QMetaObject::invokeMethod(qApp, [guardThis]() {
-                if (guardThis == nullptr)
-                {
-                    return;
-                }
-                guardThis->m_etwCaptureRunning.store(false);
-                guardThis->m_etwCapturePaused.store(false);
-                guardThis->m_etwTimelinePauseTime100ns = 0;
-                guardThis->m_etwCaptureStatusLabel->setText(QStringLiteral("● 无可用Provider"));
-                ks::ui::ApplyStatusRole(guardThis->m_etwCaptureStatusLabel, ks::ui::StatusRole::Error);
-                guardThis->updateEtwCaptureActionState();
-                kPro.set(guardThis->m_etwCaptureProgressPid, "Provider启用失败", 0, 100.0f);
-            }, Qt::QueuedConnection);
-            return;
-        }
-
-        // 打开实时消费句柄并进入 ProcessTrace 阻塞读取。
         postCaptureProgress(QStringLiteral("正在打开实时事件流"), 0, 0, false);
+        // 先打开本logger的实时消费者；回调、筛选与原归档入口保持同一份实例。
         EVENT_TRACE_LOGFILEW logFile{};
         logFile.LoggerName = loggerNamePtr;
         logFile.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
@@ -13310,11 +13387,15 @@ void MonitorDock::startEtwCapture()
         TRACEHANDLE traceHandle = ::OpenTraceW(&logFile);
         if (traceHandle == INVALID_PROCESSTRACE_HANDLE)
         {
-            ::ControlTraceW(sessionHandle, loggerNamePtr, properties, EVENT_TRACE_CONTROL_STOP);
-            guardThis->m_etwSessionHandle.store(0);
+            const ULONG lastError = ::GetLastError(); // 在Stop或归档IO前冻结OpenTrace原错误。
+            guardThis->stopOwnedEtwSession();
             guardThis->finishEtwArchiveSession();
 
-            const ULONG lastError = ::GetLastError();
+            if (guardThis->m_etwCaptureStopFlag.load())
+            {
+                reportStopped(); // 用户取消先于OpenTrace完成，不把已停止会话的Open失败误报为启动失败。
+                return;
+            }
             postCaptureProgress(QString(), 0, 0, true);
             QMetaObject::invokeMethod(qApp, [guardThis, lastError]() {
                 if (guardThis == nullptr)
@@ -13335,49 +13416,142 @@ void MonitorDock::startEtwCapture()
         guardThis->m_etwTraceHandle.store(static_cast<std::uint64_t>(traceHandle));
         if (guardThis->m_etwCaptureStopFlag.load())
         {
+            guardThis->stopOwnedEtwSession(); // 取消发生在OpenTrace发布前后均由原worker结清。
             const std::uint64_t ownedTraceHandle = guardThis->m_etwTraceHandle.exchange(0);
             if (ownedTraceHandle != 0)
             {
                 ::CloseTrace(static_cast<TRACEHANDLE>(ownedTraceHandle));
             }
-            const std::uint64_t ownedSessionHandle = guardThis->m_etwSessionHandle.exchange(0);
-            if (ownedSessionHandle != 0)
-            {
-                ::ControlTraceW(
-                    static_cast<TRACEHANDLE>(ownedSessionHandle),
-                    loggerNamePtr,
-                    properties,
-                    EVENT_TRACE_CONTROL_STOP);
-            }
             guardThis->finishEtwArchiveSession();
             reportStopped();
             return;
         }
-        kPro.set(guardThis->m_etwCaptureProgressPid, "ETW事件接收中", 0, kProgress::kIndeterminateProgress);
-        // 启动完成、开始接收事件：启动进度行收起，持续监听不再占用进度行。
+
+        // 原worker管理唯一logger，子线程只消费这个OpenTrace句柄，启用Provider前等待其读取准备完成。
+        std::mutex consumerMutex; // 保护准备信号，禁止依赖固定延时猜测消费者已启动。
+        std::condition_variable consumerCondition; // 原worker等待消费线程准备，不阻塞GUI线程。
+        bool consumerPrepared = false; // 只表示即将调用ProcessTrace，不冒充收到首包或无损保证。
+        std::atomic_bool consumerFinished{ false }; // 消费异常提前返回时停止继续启用Provider。
+        ULONG processStatus = ERROR_GEN_FAILURE; // join后读取ProcessTrace原码；未能创建线程则保留失败，实际错误单独记日志。
+        std::thread consumerThread; // 本轮消费者随原worker退出而join，不detach、不另开采集源。
+        auto cleanupConsumer = qScopeGuard([&]() {
+            // 异常离栈也先释放logger，再关闭唯一消费句柄，最后join，避免悬挂回调访问已失效局部量。
+            guardThis->stopOwnedEtwSession();
+            const auto ownedTrace = guardThis->m_etwTraceHandle.exchange(0);
+            if (ownedTrace != 0)
+            {
+                ::CloseTrace(static_cast<TRACEHANDLE>(ownedTrace));
+            }
+            if (consumerThread.joinable())
+            {
+                consumerThread.join();
+            }
+        });
+        try
+        {
+            consumerThread = std::thread([&]() {
+                {
+                    const std::lock_guard<std::mutex> lock(consumerMutex);
+                    consumerPrepared = true;
+                }
+                consumerCondition.notify_one();
+                processStatus = ::ProcessTrace(&traceHandle, 1, nullptr, nullptr);
+                consumerFinished.store(true);
+            });
+        }
+        catch (const std::system_error& error)
+        {
+            kLogEvent consumerEvent; // 线程创建失败沿原清退与结束状态报告，不允许无消费者启用Provider。
+            err << consumerEvent << "[MonitorDock] ETW消费线程创建失败, status=" << error.code().value() << eol;
+        }
+
+        int enableSuccessCount = 0; // 只计入消费者已准备后实际启用成功的Provider。
+        if (consumerThread.joinable())
+        {
+            std::unique_lock<std::mutex> lock(consumerMutex); // 建立准备信号的可见性后再开始Provider订阅。
+            consumerCondition.wait(lock, [&]() { return consumerPrepared; });
+            lock.unlock();
+            kPro.set(guardThis->m_etwCaptureProgressPid, "启用Provider", 0, 30.0f);
+            if (legacyKernelEnableFlags != 0 && !guardThis->m_etwCaptureStopFlag.load() && !consumerFinished.load())
+            {
+                // UPDATE只传原内核标志与实时模式；其余字段为零表示不更新，保留用户已有缓冲配置。
+                EVENT_TRACE_PROPERTIES kernelProperties{}; // 同一SystemTraceProvider会话的局部更新，不改StartTrace参数。
+                kernelProperties.Wnode.BufferSize = sizeof(kernelProperties);
+                kernelProperties.Wnode.Guid = kKswordEtwKernelSessionGuid;
+                kernelProperties.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+                kernelProperties.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+                kernelProperties.EnableFlags = legacyKernelEnableFlags;
+                const ULONG enableStatus = ::ControlTraceW(sessionHandle, nullptr, &kernelProperties, EVENT_TRACE_CONTROL_UPDATE);
+                if (enableStatus == ERROR_SUCCESS)
+                {
+                    ++enableSuccessCount;
+                }
+                else
+                {
+                    kLogEvent enableEvent;
+                    warn << enableEvent << "[MonitorDock] ETW内核标志启用失败, status=" << enableStatus << eol;
+                }
+            }
+            // enabledIndex/providerTotal：已处理与待启用的 Provider 数，进度行显示真实计数。
+            qint64 enabledIndex = 0;
+            const qint64 providerTotal = static_cast<qint64>(selectedProviders.size());
+            for (const ProviderSelection& provider : selectedProviders)
+            {
+                if (guardThis->m_etwCaptureStopFlag.load() || consumerFinished.load())
+                {
+                    break;
+                }
+                postCaptureProgress(QStringLiteral("正在启用 ETW Provider"), enabledIndex, providerTotal, false);
+                ++enabledIndex;
+                const ULONG enableStatus = ::EnableTraceEx2(sessionHandle, &provider.guid,
+                    EVENT_CONTROL_CODE_ENABLE_PROVIDER, traceLevel, keywordMask, 0, 0, nullptr);
+                if (enableStatus == ERROR_SUCCESS)
+                {
+                    ++enableSuccessCount;
+                }
+                else
+                {
+                    kLogEvent enableEvent; // 单项原码继续照录，未启用成功不能算作覆盖。
+                    warn << enableEvent << "[MonitorDock] EnableTraceEx2失败 provider="
+                        << provider.name.toStdString() << ", status=" << enableStatus << eol;
+                }
+            }
+        }
+
+        // 启动阶段到此结束：无论开始接收还是即将停止，都收起本轮启动进度行，持续监听不再占用进度行。
         postCaptureProgress(QString(), 0, 0, true);
 
-        const ULONG processStatus = ::ProcessTrace(&traceHandle, 1, nullptr, nullptr);
-        const ULONG eventsLost = logFile.EventsLost;
-        guardThis->m_etwSourceEventsLost.store(eventsLost, std::memory_order_relaxed);
-        guardThis->finishEtwArchiveSession();
-        const std::uint64_t ownedTraceHandle = guardThis->m_etwTraceHandle.exchange(0);
+        // 无可用Provider、取消或消费者提前退出时停止本logger，正常监听则由原停止入口触发结束。
+        if (enableSuccessCount == 0 || guardThis->m_etwCaptureStopFlag.load() || consumerFinished.load())
+        {
+            if (!guardThis->stopOwnedEtwSession())
+            {
+                const auto ownedTrace = guardThis->m_etwTraceHandle.exchange(0); // Stop失败时打断ProcessTrace，原句柄仍留待清退。
+                if (ownedTrace != 0)
+                {
+                    ::CloseTrace(static_cast<TRACEHANDLE>(ownedTrace));
+                }
+            }
+        }
+        else
+        {
+            kPro.set(guardThis->m_etwCaptureProgressPid, "ETW事件接收中", 0, 55.0f);
+        }
+        if (consumerThread.joinable())
+        {
+            consumerThread.join(); // 最后一个原回调结束后才能读logFile、关闭消费句柄并封存归档。
+        }
+        guardThis->stopOwnedEtwSession();
+        guardThis->retainEtwLossCounts(logFile.EventsLost, 0, 0); // 不用消费端较小值覆盖Stop返回的真实累计数。
+        const auto ownedTraceHandle = guardThis->m_etwTraceHandle.exchange(0);
         if (ownedTraceHandle != 0)
         {
             ::CloseTrace(static_cast<TRACEHANDLE>(ownedTraceHandle));
         }
+        guardThis->finishEtwArchiveSession();
+        cleanupConsumer.dismiss(); // 正常清退已完成；发布结束状态后不再做隐式Stop或修改计数。
 
-        const std::uint64_t ownedSessionHandle = guardThis->m_etwSessionHandle.exchange(0);
-        if (ownedSessionHandle != 0)
-        {
-            ::ControlTraceW(
-                static_cast<TRACEHANDLE>(ownedSessionHandle),
-                loggerNamePtr,
-                properties,
-                EVENT_TRACE_CONTROL_STOP);
-        }
-
-        QMetaObject::invokeMethod(qApp, [guardThis, processStatus, eventsLost]() {
+        QMetaObject::invokeMethod(qApp, [guardThis, processStatus, enableSuccessCount]() {
             if (guardThis == nullptr)
             {
                 return;
@@ -13398,15 +13572,28 @@ void MonitorDock::startEtwCapture()
             }
             guardThis->m_etwTimelinePauseTime100ns = 0;
 
+            // GUI停止入口可能正在完成同一次ControlTrace；在它返回后的队列回调中读取最终累计值。
+            const auto eventsLost = guardThis->m_etwSourceEventsLost.load(std::memory_order_relaxed);
+            const auto stopStatus = guardThis->m_etwSessionStopStatus.load(); // 消费结束不代表logger停止必然成功。
             if (guardThis->m_etwArchiveWriteFailed.load(std::memory_order_relaxed))
             {
                 guardThis->m_etwCaptureStatusLabel->setText(QStringLiteral("● ETW归档写入失败"));
+                ks::ui::ApplyStatusRole(guardThis->m_etwCaptureStatusLabel, ks::ui::StatusRole::Error);
+            }
+            else if (stopStatus != ERROR_SUCCESS)
+            {
+                guardThis->m_etwCaptureStatusLabel->setText(QStringLiteral("● 处理结束:%1").arg(stopStatus));
                 ks::ui::ApplyStatusRole(guardThis->m_etwCaptureStatusLabel, ks::ui::StatusRole::Error);
             }
             else if (eventsLost != 0)
             {
                 guardThis->m_etwCaptureStatusLabel->setText(
                     QStringLiteral("● ETW源事件丢失:%1").arg(eventsLost));
+                ks::ui::ApplyStatusRole(guardThis->m_etwCaptureStatusLabel, ks::ui::StatusRole::Error);
+            }
+            else if (enableSuccessCount == 0 && !guardThis->m_etwCaptureStopFlag.load() && processStatus == ERROR_SUCCESS)
+            {
+                guardThis->m_etwCaptureStatusLabel->setText(QStringLiteral("● 无可用Provider"));
                 ks::ui::ApplyStatusRole(guardThis->m_etwCaptureStatusLabel, ks::ui::StatusRole::Error);
             }
             else if (processStatus == ERROR_SUCCESS)
@@ -13450,6 +13637,65 @@ void MonitorDock::stopEtwCapture()
     stopEtwCaptureInternal(false);
 }
 
+// 输入三项同logger累计数，供原消费与停止路径调用；输出仅更新事实，不推算未报告的事件损失。
+void MonitorDock::retainEtwLossCounts(const std::uint64_t eventsLost,
+    const std::uint64_t logBuffersLost, const std::uint64_t realtimeBuffersLost)
+{
+    const auto retainMaximum = [](std::atomic<std::uint64_t>& counter, const std::uint64_t observed) {
+        auto previous = counter.load(std::memory_order_relaxed); // 各来源报告同一累计计数，使用原子最大值避免回退或重复相加。
+        while (previous < observed && !counter.compare_exchange_weak(previous, observed, std::memory_order_relaxed))
+        {
+        }
+    };
+    retainMaximum(m_etwSourceEventsLost, eventsLost);
+    retainMaximum(m_etwSourceLogBuffersLost, logBuffersLost);
+    retainMaximum(m_etwSourceRealtimeBuffersLost, realtimeBuffersLost);
+}
+
+// 原worker及停止按钮共用的logger清退入口；返回停止是否成功，失败仍保留本页句柄供后续重试。
+bool MonitorDock::stopOwnedEtwSession()
+{
+    const std::lock_guard<std::mutex> lock(m_etwSessionStopMutex); // 原worker需等停止入口完整保存统计再结束这一轮。
+    const auto ownedSession = m_etwSessionHandle.exchange(0); // 只领取本页当前会话，不按名字停止另一个新logger。
+    if (ownedSession == 0)
+    {
+        return true;
+    }
+    const std::wstring sessionNameWide = m_etwSessionName.toStdWString(); // 同一轮会话的稳定logger名称。
+    std::vector<unsigned char> propertyBuffer(sizeof(EVENT_TRACE_PROPERTIES)
+        + (sessionNameWide.size() + 1) * sizeof(wchar_t), 0); // Stop返回实际累计丢失计数的缓冲区。
+    auto* properties = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(propertyBuffer.data());
+    properties->Wnode.BufferSize = static_cast<ULONG>(propertyBuffer.size());
+    properties->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+    auto* loggerNamePtr = reinterpret_cast<wchar_t*>(propertyBuffer.data() + properties->LoggerNameOffset);
+    ::wcscpy_s(loggerNamePtr, sessionNameWide.size() + 1, sessionNameWide.c_str());
+
+    const ULONG stopStatus = ::ControlTraceW(static_cast<TRACEHANDLE>(ownedSession), nullptr,
+        properties, EVENT_TRACE_CONTROL_STOP); // 成功Stop让原ProcessTrace自然排空退出，随后原worker负责join。
+    if (stopStatus == ERROR_SUCCESS)
+    {
+        m_etwSessionStopStatus.store(ERROR_SUCCESS);
+        retainEtwLossCounts(properties->EventsLost, properties->LogBuffersLost, properties->RealTimeBuffersLost);
+        kLogEvent stopEvent; // 原生事件损失与两类缓冲损失分别记录，不把缺失写成零或相加成事件条数。
+        info << stopEvent << "[MonitorDock] ETW会话停止, eventsLost=" << properties->EventsLost
+            << ", logBuffersLost=" << properties->LogBuffersLost
+            << ", realtimeBuffersLost=" << properties->RealTimeBuffersLost << eol;
+        return true;
+    }
+    if (stopStatus == ERROR_WMI_INSTANCE_NOT_FOUND)
+    {
+        m_etwSessionStopStatus.store(ERROR_SUCCESS);
+        return true; // 会话已经退出，不能使用本次未返回的properties覆盖既有丢失值。
+    }
+
+    std::uint64_t empty = 0; // 真正失败保留原句柄，不能把未释放会话静默报告为已释放。
+    m_etwSessionHandle.compare_exchange_strong(empty, ownedSession);
+    m_etwSessionStopStatus.store(stopStatus);
+    kLogEvent stopEvent;
+    err << stopEvent << "[MonitorDock] ETW会话停止失败, status=" << stopStatus << eol;
+    return false;
+}
+
 void MonitorDock::stopEtwCaptureInternal(bool waitForThread)
 {
     {
@@ -13470,35 +13716,14 @@ void MonitorDock::stopEtwCaptureInternal(bool waitForThread)
         refreshEtwTimelineRange(true);
     }
 
-    // 先关闭消费句柄，打断 ProcessTrace 阻塞。
-    const std::uint64_t ownedTraceHandle = m_etwTraceHandle.exchange(0);
-    if (ownedTraceHandle != 0)
+    // 先Stop同一logger并保留其计数，让消费者完成末尾缓冲处理；正常路径由原worker在join后CloseTrace。
+    if (!stopOwnedEtwSession())
     {
-        ::CloseTrace(static_cast<TRACEHANDLE>(ownedTraceHandle));
-    }
-
-    // 再停止会话，确保 ETW 内核资源被释放。
-    const std::uint64_t ownedSessionHandle = m_etwSessionHandle.exchange(0);
-    if (ownedSessionHandle != 0)
-    {
-        const std::wstring sessionNameWide = m_etwSessionName.toStdWString();
-        const ULONG propertyBufferSize = static_cast<ULONG>(
-            sizeof(EVENT_TRACE_PROPERTIES) + (sessionNameWide.size() + 1) * sizeof(wchar_t));
-        std::vector<unsigned char> propertyBuffer(propertyBufferSize, 0);
-        auto* properties = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(propertyBuffer.data());
-        properties->Wnode.BufferSize = propertyBufferSize;
-        properties->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
-        wchar_t* loggerNamePtr = reinterpret_cast<wchar_t*>(propertyBuffer.data() + properties->LoggerNameOffset);
-        if (!sessionNameWide.empty())
+        const auto ownedTrace = m_etwTraceHandle.exchange(0); // Stop真实失败时才强制打断读取，原worker仍会重试会话清退。
+        if (ownedTrace != 0)
         {
-            ::wcscpy_s(loggerNamePtr, sessionNameWide.size() + 1, sessionNameWide.c_str());
+            ::CloseTrace(static_cast<TRACEHANDLE>(ownedTrace));
         }
-
-        ::ControlTraceW(
-            static_cast<TRACEHANDLE>(ownedSessionHandle),
-            loggerNamePtr,
-            properties,
-            EVENT_TRACE_CONTROL_STOP);
     }
 
     if (m_etwCaptureThread == nullptr || !m_etwCaptureThread->joinable())
@@ -13529,6 +13754,12 @@ void MonitorDock::stopEtwCaptureInternal(bool waitForThread)
                     : QStringLiteral("● ETW源事件丢失:%1").arg(static_cast<qulonglong>(eventsLost))));
             ks::ui::ApplyStatusRole(m_etwCaptureStatusLabel,
                 !archiveFailed && eventsLost == 0 ? ks::ui::StatusRole::Idle : ks::ui::StatusRole::Error);
+            const auto stopStatus = m_etwSessionStopStatus.load(); // 无后台线程也不能把遗留logger清退失败显示为已停止。
+            if (!archiveFailed && stopStatus != ERROR_SUCCESS)
+            {
+                m_etwCaptureStatusLabel->setText(QStringLiteral("● 处理结束:%1").arg(stopStatus));
+                ks::ui::ApplyStatusRole(m_etwCaptureStatusLabel, ks::ui::StatusRole::Error);
+            }
         }
         if (m_etwUiUpdateTimer != nullptr && m_etwUiUpdateTimer->isActive())
         {
@@ -13574,6 +13805,12 @@ void MonitorDock::stopEtwCaptureInternal(bool waitForThread)
                     : QStringLiteral("● ETW源事件丢失:%1").arg(static_cast<qulonglong>(eventsLost))));
             ks::ui::ApplyStatusRole(m_etwCaptureStatusLabel,
                 !archiveFailed && eventsLost == 0 ? ks::ui::StatusRole::Idle : ks::ui::StatusRole::Error);
+            const auto stopStatus = m_etwSessionStopStatus.load(); // 同步join后使用原worker最后一次清退状态。
+            if (!archiveFailed && stopStatus != ERROR_SUCCESS)
+            {
+                m_etwCaptureStatusLabel->setText(QStringLiteral("● 处理结束:%1").arg(stopStatus));
+                ks::ui::ApplyStatusRole(m_etwCaptureStatusLabel, ks::ui::StatusRole::Error);
+            }
         }
         if (m_etwUiUpdateTimer != nullptr && m_etwUiUpdateTimer->isActive())
         {

@@ -397,13 +397,26 @@ SaveTextFileResult SaveBinaryFileWithDialog(
     if (selection != SaveTextFileResult::Saved) {
         return selection;
     }
-    const SaveTextFileResult writeResult = WriteExportFile(path.data(), bytes.data(), bytes.size(), errorOut);
+    TextExportDestination destination;
+    destination.path = path;
+    return WriteBinaryToDestination(destination, bytes, evidenceSource, evidenceText, errorOut, defaultExtension);
+}
+
+SaveTextFileResult WriteBinaryToDestination(const TextExportDestination& destination,
+    const std::vector<std::uint8_t>& bytes, const std::wstring& evidenceSource,
+    const std::wstring& evidenceText, std::wstring* errorOut, const wchar_t* evidenceFormat) {
+    if (errorOut) errorOut->clear();
+    if (bytes.empty()) {
+        if (errorOut) *errorOut = L"没有可导出的二进制字节。";
+        return SaveTextFileResult::Failed;
+    }
+    const SaveTextFileResult writeResult = WriteExportFile(destination.path.data(), bytes.data(), bytes.size(), errorOut);
     if (writeResult != SaveTextFileResult::Saved) {
         return writeResult;
     }
     GlobalEvidenceSession().record(
         evidenceSource.empty() ? L"二进制文件导出" : evidenceSource,
-        defaultExtension ? defaultExtension : L"binary",
+        evidenceFormat ? evidenceFormat : L"binary",
         evidenceText.empty() ? L"二进制导出已完成。" : evidenceText);
     return SaveTextFileResult::Saved;
 }

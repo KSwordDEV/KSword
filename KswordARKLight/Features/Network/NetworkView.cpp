@@ -1,6 +1,7 @@
 #include "NetworkView.h"
 
 #include "NetworkModel.h"
+#include "TrafficFilterPage.h"
 #include "../NetTools/NetToolsConnectionView.h"
 #include "../NetTools/NetToolsDiagnosticView.h"
 #include "../NetTools/NetToolsFirewallView.h"
@@ -601,6 +602,8 @@ bool CreateNetworkChildren(NetworkViewState& state) {
     };
     state.auditPages.resize(kAuditTabCount);
     std::vector<Ksword::Ui::WorkspaceTabDescriptor> tabs;
+    tabs.push_back({ 8, L"流量监控", L"自有采集、原报文详情与同格式筛选配置。",
+        [](HWND host, const RECT& bounds) { return CreateTrafficMonitorPage(host, bounds); } });
     tabs.push_back({ kConnectionTabIndex, kTabTitles[kConnectionTabIndex], L"按需枚举当前 TCP/UDP 连接。",
         [&state](HWND host, const RECT& bounds) {
             state.connectionView = NetTools::CreateNetToolsConnectionView(host, bounds);

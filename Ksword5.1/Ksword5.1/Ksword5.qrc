@@ -22,6 +22,7 @@
         <file alias="mcp_agent_install_prompt.txt">../../tools/ksword_mcp/agent_install_prompt.txt</file>
     </qresource>
     <qresource prefix="/Icon">
+        <file alias="graph_zoom_fit.svg">Resource/Icon/device/aspect_ratio_line.svg</file>
         <!-- 桌面状态条（Taskbar.exe）入口图标：屏幕顶端一条，标题栏按钮与“工具”菜单共用。 -->
         <file alias="taskbar_entry.svg">Resource/TaskbarIntro/taskbar_entry_icon.svg</file>
         <file alias="memwb_upper_bound.svg">Resource/Icon/arrow/arrow_to_up_line.svg</file>
@@ -73,6 +74,23 @@
         <file alias="process_terminate.svg">Resource/Icon/system/close_circle_line.svg</file>
         <file alias="process_suspend.svg">Resource/Icon/media/pause_circle_line.svg</file>
         <file alias="process_resume.svg">Resource/Icon/media/play_circle_line.svg</file>
+        <file alias="behavior_analysis_step.svg">Resource/Icon/arrow/arrow_to_right_line.svg</file>
+        <file alias="graph_zoom_in.svg">Resource/Icon/file/zoom_in_line.svg</file>
+        <file alias="graph_zoom_out.svg">Resource/Icon/file/zoom_out_line.svg</file>
+        <file alias="behavior_analysis_step_over.svg">Resource/Icon/arrow/forward_2_line.svg</file>
+        <file alias="behavior_analysis_more.svg">Resource/Icon/system/more_2_line.svg</file>
+        <file alias="behavior_analysis_step_into.svg">Resource/Icon/arrow/arrow_down_line.svg</file>
+        <file alias="behavior_analysis_step_out.svg">Resource/Icon/arrow/arrow_up_line.svg</file>
+        <file alias="behavior_analysis_cancel_step.svg">Resource/Icon/system/close_line.svg</file>
+        <file alias="behavior_analysis_memory_dump.svg">Resource/Icon/media/camera_line.svg</file>
+        <!-- PPT前两页同款，全部引用现有库；不新增矢量文件。 -->
+        <file alias="behavior_analysis_global_continue.svg">Resource/Icon/media/fast_forward_line.svg</file>
+        <file alias="behavior_analysis_untrack.svg">Resource/Icon/file/unlink_line.svg</file>
+        <file alias="behavior_analysis_track.svg">Resource/Icon/file/link_line.svg</file>
+        <file alias="behavior_analysis_category_file.svg">Resource/Icon/file/file_line.svg</file>
+        <file alias="behavior_analysis_category_registry.svg">Resource/Icon/system/classify_2_line.svg</file>
+        <file alias="behavior_analysis_network_off.svg">Resource/Icon/device/wifi_off_line.svg</file>
+        <file alias="behavior_analysis_network_on.svg">Resource/Icon/device/wifi_line.svg</file>
         <file alias="service_apply.svg">Resource/Icon/system/check_line.svg</file>
         <file alias="startup_hidden.svg">Resource/Icon/system/eye_close_line.svg</file>
         <file alias="startup_image_hijack.svg">Resource/Icon/file/file_security_line.svg</file>
@@ -113,6 +131,7 @@
         <file alias="memwb_mode_staged.svg">Resource/Icon/file/inbox_line.svg</file>
         <file alias="memwb_bookmarks.svg">Resource/Icon/education/bookmarks_line.svg</file>
         <file alias="memwb_bookmark_add.svg">Resource/Icon/education/bookmark_add_line.svg</file>
+        <file alias="behavior_analysis_add_range.svg">Resource/Icon/system/add_circle_line.svg</file>
         <file alias="memwb_restore.svg">Resource/Icon/system/restore_line.svg</file>
         <file alias="memwb_restore_all.svg">Resource/Icon/system/history_anticlockwise_line.svg</file>
         <file alias="memwb_assemble.svg">Resource/Icon/development/terminal_box_line.svg</file>

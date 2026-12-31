@@ -171,6 +171,7 @@ private:
     HMENU mainMenu_;
     HMENU windowMenu_;
     HMENU evidenceMenu_;
+    HMENU detailDisplayMenu_ = nullptr;
     WNDPROC commandEditProc_;
     WNDPROC navigationPaletteProc_;
     std::unique_ptr<Ksword::Docking::DockManager> dockManager_;

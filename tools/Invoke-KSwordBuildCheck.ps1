@@ -11,6 +11,16 @@ param(
     [switch]$EnablePerfTrace,
     [switch]$SkipAutoTestSign,
 
+    [string]$LogDirectory = '', # 可选本批文本日志目录；不改变IntDir/OutDir或部署路径。
+
+    # 单次构建的编译进程上限；0 沿用工程设置，不修改 vcxproj 或已有发布配置。
+    [ValidateRange(0, 64)]
+    [int]$CompilerProcesses = 0,
+
+    # 仅本次LTCG的优化/代码生成线程数；0沿用MSVC默认值，不修改发布工程。
+    [ValidateRange(0, 8)]
+    [int]$LinkerCodeGenerationThreads = 0,
+
     [ValidateRange(1, 120)]
     [int]$TimeoutMinutes = 20,
 
@@ -55,6 +65,33 @@ function Classify-BuildFailure {
         return 'I18N_AUDIT_ERROR'
     }
     return 'UNCLASSIFIED_BUILD_FAILURE'
+}
+
+# 输入日志路径，返回当前日志原文；允许重定向管道的尾随写句柄保持打开，不改变日志文件。
+function Read-KSwordBuildLog {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return ''
+    }
+
+    # 只读流与现有写入者共享文件，避免日志回读错误掩盖已经取得的 MSBuild 退出码。
+    $logStream = [System.IO.File]::Open(
+        $Path,
+        [System.IO.FileMode]::Open,
+        [System.IO.FileAccess]::Read,
+        [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+    $logReader = $null # 读取器接管流并保留原有 UTF-8/BOM 解码行为。
+    try {
+        $logReader = [System.IO.StreamReader]::new($logStream, [System.Text.Encoding]::UTF8, $true)
+        return $logReader.ReadToEnd()
+    } finally {
+        if ($null -ne $logReader) {
+            $logReader.Dispose()
+        } else {
+            $logStream.Dispose()
+        }
+    }
 }
 
 $resolvedRoot = (Resolve-Path -LiteralPath $RepositoryRoot).Path
@@ -134,7 +171,8 @@ function Write-KSwordSourceIdentity([string]$Boundary) {
 }
 Write-KSwordSourceIdentity 'BEGIN'
 
-$logDirectory = Join-Path $resolvedRoot '.codex-build-logs'
+$logDirectory = if ($LogDirectory) { [IO.Path]::GetFullPath((Join-Path $resolvedRoot $LogDirectory)) }
+    else { Join-Path $resolvedRoot '.codex-build-logs' }
 New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
 $buildStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $rawLogPath = Join-Path $logDirectory "ksword-build-check-$buildStamp.raw.log"
@@ -158,6 +196,7 @@ try {
         "/t:$Action",
         '/p:Configuration=Release',
         '/p:Platform=x64',
+        '/p:BuildProjectReferences=false',
         '/p:PreferredToolArchitecture=x64',
         '/p:PROCESSOR_ARCHITECTURE=AMD64',
         '/p:PROCESSOR_ARCHITEW6432=AMD64',
@@ -170,14 +209,25 @@ try {
         $arguments += '/p:KswordArkSkipAutoTestSign=true'
     }
 
-    if ($DisableWholeProgramOptimization -or $EnablePerfTrace) {
+    # 使用 MSVC 既有 CL_MPCount 映射生成 /MPn，限制单项目内的编译进程数。
+    $compilerProcessArgs = @() # 属性回读和实际构建必须使用相同的单次并发设置。
+    if ($CompilerProcesses -gt 0) {
+        $compilerProcessArgs = @("/p:CL_MPCount=$CompilerProcesses")
+        $arguments += $compilerProcessArgs
+    }
+
+    if ($DisableWholeProgramOptimization -or $EnablePerfTrace -or $LinkerCodeGenerationThreads -gt 0) {
         $temporaryPropsPath = Join-Path $logDirectory (
             'ksword-build-check-' + [guid]::NewGuid().ToString('N') + '.props')
         $compilerSettings = ''
         $linkSettings = ''
         if ($DisableWholeProgramOptimization) {
             $compilerSettings = '<WholeProgramOptimization>false</WholeProgramOptimization>'
-            $linkSettings = '<Link><LinkTimeCodeGeneration>Default</LinkTimeCodeGeneration></Link>'
+            $linkSettings = '<LinkTimeCodeGeneration>Default</LinkTimeCodeGeneration>'
+        }
+        # /MP只控制前端进程；LTCG的代码生成并发由链接器单独限制，并保留原附加选项。
+        if ($LinkerCodeGenerationThreads -gt 0) {
+            $linkSettings += "<AdditionalOptions>%(AdditionalOptions) /CGTHREADS:$LinkerCodeGenerationThreads</AdditionalOptions>"
         }
         if ($EnablePerfTrace) {
             $compilerSettings += @'
@@ -190,7 +240,9 @@ try {
     <ClCompile>
       __COMPILER_SETTINGS__
     </ClCompile>
-    __LINK_SETTINGS__
+    <Link>
+      __LINK_SETTINGS__
+    </Link>
   </ItemDefinitionGroup>
 </Project>
 '@
@@ -203,11 +255,14 @@ try {
 
     $toolPropertiesJson = & $msbuildPath $projectPath /p:Configuration=Release /p:Platform=x64 `
         /p:PreferredToolArchitecture=x64 /p:PROCESSOR_ARCHITECTURE=AMD64 /p:PROCESSOR_ARCHITEW6432=AMD64 `
-        '-getProperty:PreferredToolArchitecture,VC_ExecutablePath_x64,IntDir,OutDir,ProjectDir' /nologo
+        @compilerProcessArgs '-getProperty:PreferredToolArchitecture,VC_ExecutablePath_x64,IntDir,OutDir,ProjectDir,CL_MPCount' /nologo
     if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the MSVC host tool configuration.' }
     $toolProperties = ($toolPropertiesJson -join "`n" | ConvertFrom-Json).Properties
     if ($toolProperties.PreferredToolArchitecture -ne 'x64' -or $toolProperties.VC_ExecutablePath_x64 -notmatch 'HostX64') {
         throw 'Refusing a build whose evaluated compiler/linker host is not x64.'
+    }
+    if ($CompilerProcesses -gt 0 -and $toolProperties.CL_MPCount -ne [string]$CompilerProcesses) {
+        throw 'The evaluated compiler process limit does not match the requested limit.'
     }
     $evaluatedIntDir = if ([IO.Path]::IsPathRooted($toolProperties.IntDir)) {
         [IO.Path]::GetFullPath($toolProperties.IntDir)
@@ -235,6 +290,8 @@ try {
     Write-Output "BUILD_MSBUILD_X64=$msbuildPath"
     Write-Output 'BUILD_TOOL_ARCHITECTURE=x64'
     Write-Output 'BUILD_PRIORITY=BelowNormal'
+    Write-Output "BUILD_COMPILER_PROCESSES=$($toolProperties.CL_MPCount)"
+    Write-Output "BUILD_LINK_CODE_GENERATION_THREADS=$LinkerCodeGenerationThreads"
     Write-Output "BUILD_HOST_TOOLS=$($toolProperties.VC_ExecutablePath_x64)"
     Write-Output "BUILD_INTDIR=$evaluatedIntDir"
     Write-Output "BUILD_OUTDIR=$evaluatedOutDir"
@@ -301,16 +358,10 @@ finally {
 
 Write-KSwordSourceIdentity 'END'
 
-$rawText = if (Test-Path -LiteralPath $rawLogPath) {
-    [System.IO.File]::ReadAllText($rawLogPath)
-} else {
-    ''
-}
-$errorText = if (Test-Path -LiteralPath $errorLogPath) {
-    [System.IO.File]::ReadAllText($errorLogPath)
-} else {
-    ''
-}
+# 日志读取可能遇到诊断错误；先公开原 MSBuild 退出码，不能将包装器异常混同为编译结果。
+Write-Output "BUILD_MSBUILD_EXIT_CODE=$exitCode"
+$rawText = Read-KSwordBuildLog $rawLogPath
+$errorText = Read-KSwordBuildLog $errorLogPath
 $combinedText = $rawText + [Environment]::NewLine + $errorText
 $artifact = Get-Item -LiteralPath $artifactPath -ErrorAction SilentlyContinue
 $artifactBytes = if ($artifact) { $artifact.Length } else { 0 }

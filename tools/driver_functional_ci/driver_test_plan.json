@@ -2468,6 +2468,7 @@
     },
     {
       "id": "callback.monitor-cycle",
+      "notes": "现有命令仅覆盖v1控制/查询/批读。原READ另有v2原进程创建事实及v3同环线程双强身份事实，无新增IOCTL；当前命令不覆盖v2/v3。v3只读同START代次/原序号/原争用与覆盖，CLI沿真实来源授权发现后调用原线程准入，不能作为执行前屏障。相关真实driver验证仅由原owner后续在指定Win10 VM进行，本批SOURCE_ONLY，未执行。",
       "tier": "probe",
       "ioctls": [
         "CALLBACK_MONITOR_CONTROL",
@@ -2978,6 +2979,11 @@
     }
   ],
   "excluded": [
+    {
+      "ioctl": "THREAD_GATE",
+      "reason": "requires-dedicated-thread-gate-vm",
+      "detail": "完整持有仅允许匹配原Win10精确PE/RSDS及例程字节的专用虚拟机；普通CI不得对宿主加载或持有目标。CLI按原callback发现强目标后接入，独立验收立即业务、超时、文件关闭、退出和卸载，不以能力查询或状态HELD代替首次业务。"
+    },
     {
       "ioctl": "SNAPSHOT_THREAD_STACK",
       "reason": "requires-dedicated-live-stack-vm",

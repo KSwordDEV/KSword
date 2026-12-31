@@ -64,6 +64,12 @@ public:
     // status and returned bytes.
     DriverMemoryReadResult ReadMemory(const DriverMemoryReadRequest& request);
 
+    // 行为分析现场导出调用：输入冻结范围和进程创建时间，通过原客户端核验内核实例。
+    // 只有全部原字节读取成功才返回success及bytes；部分读取与旧驱动不支持保留原诊断。
+    DriverMemoryReadResult ReadMemoryVerified(
+        const DriverMemoryReadRequest& request,
+        std::uint64_t expectedCreationTime100ns);
+
     // WriteMemory sends a validated write request to the driver facade. The
     // default uses only UI_CONFIRMED for compatibility with older drivers;
     // forceWrite is available solely after a separate explicit UI confirmation.

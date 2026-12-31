@@ -110,4 +110,14 @@ bool RequestMemoryFeatureProcess(HWND page, const DWORD processId) {
         RequestDriverMemoryViewProcess(state->driverMemoryView, processId);
 }
 
+bool RequestMemoryFeatureProcessAddress(HWND page, const DWORD processId, const std::uint64_t address) {
+    // 与 RequestMemoryFeatureProcess 相同的校验，再把地址一并交给驱动内存视图。
+    if (!page || processId == 0U) {
+        return false;
+    }
+    MemoryFeaturePageState* state = StateFromWindow(page);
+    return state != nullptr && state->driverMemoryView != nullptr &&
+        RequestDriverMemoryViewProcessAddress(state->driverMemoryView, processId, address);
+}
+
 } // namespace Ksword::Features::Memory

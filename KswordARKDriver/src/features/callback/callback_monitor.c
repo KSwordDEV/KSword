@@ -25,9 +25,10 @@ C_ASSERT(FIELD_OFFSET(KSWORD_ARK_CALLBACK_MONITOR_READ_RESPONSE, records) == 72U
 
 #define KSWORD_ARK_CALLBACK_MONITOR_CONTROL_SPIN_LIMIT 65536UL
 
-static BOOLEAN
+BOOLEAN
 KswordArkCallbackMonitorTryAcquireWriterLockBounded(
-    _Inout_ KSWORD_ARK_CALLBACK_RUNTIME* Runtime
+    _Inout_ KSWORD_ARK_CALLBACK_RUNTIME* Runtime, // 原共享发布锁所属运行时。
+    _In_ LONG Owner // CAS直接发布持锁责任，释放仍统一写零。
     )
 {
     ULONG spinIndex = 0UL;
@@ -36,7 +37,7 @@ KswordArkCallbackMonitorTryAcquireWriterLockBounded(
     for (spinIndex = 0UL;
          spinIndex < KSWORD_ARK_CALLBACK_MONITOR_CONTROL_SPIN_LIMIT;
          ++spinIndex) {
-        if (InterlockedCompareExchange(&Runtime->MonitorWriterLock, 1L, 0L) == 0L) {
+        if (InterlockedCompareExchange(&Runtime->MonitorWriterLock, Owner, 0L) == 0L) { // 失败方可从CAS返回值准确区分本次阻挡者。
             return TRUE;
         }
         YieldProcessor();
@@ -74,41 +75,6 @@ KswordArkCallbackMonitorRegisteredMask(
 }
 
 static VOID
-KswordArkCallbackMonitorCopyUnicode(
-    _In_opt_ PCUNICODE_STRING Source,
-    _Out_writes_(DestinationChars) PWCHAR Destination,
-    _In_ ULONG DestinationChars,
-    _In_ ULONG PresentFlag,
-    _In_ ULONG TruncatedFlag,
-    _Inout_ ULONG* EventFlags
-    )
-{
-    ULONG sourceChars = 0UL;
-    ULONG copyChars = 0UL;
-
-    // 输出缓冲无论成功与否都保持 NUL 结尾。
-    if (Destination == NULL || DestinationChars == 0UL || EventFlags == NULL) {
-        return;
-    }
-    Destination[0] = L'\0';
-    if (Source == NULL || Source->Buffer == NULL || Source->Length == 0U) {
-        return;
-    }
-
-    // UNICODE_STRING 长度以字节表示，协议缓冲区长度以 WCHAR 表示。
-    sourceChars = (ULONG)(Source->Length / sizeof(WCHAR));
-    copyChars = min(sourceChars, DestinationChars - 1UL);
-    if (copyChars != 0UL) {
-        RtlCopyMemory(Destination, Source->Buffer, (SIZE_T)copyChars * sizeof(WCHAR));
-    }
-    Destination[copyChars] = L'\0';
-    *EventFlags |= PresentFlag;
-    if (copyChars < sourceChars) {
-        *EventFlags |= TruncatedFlag;
-    }
-}
-
-static VOID
 KswordArkCallbackMonitorFillStatus(
     _In_ KSWORD_ARK_CALLBACK_RUNTIME* Runtime,
     _Out_ KSWORD_ARK_CALLBACK_MONITOR_STATUS_RESPONSE* Response
@@ -143,6 +109,7 @@ KswordArkCallbackMonitorFillStatus(
         (ULONGLONG)KSWORD_ARK_CALLBACK_MONITOR_RING_CAPACITY);
     Response->lastStatus = Runtime->MonitorLastStatus;
     Response->minifilterStartStatus = Runtime->MiniFilterStartStatus;
+    Response->runtimeFlags |= KSWORD_ARK_CALLBACK_MONITOR_RUNTIME_PROCESS_FACTS; // 仅本版本声明独立事实读取能力。
     if (Runtime->SubsystemNotifyRegistration != NULL) {
         Response->runtimeFlags |= KSWORD_ARK_CALLBACK_MONITOR_RUNTIME_SUBSYSTEM_NOTIFY; // 仅在真实 Ex2 注册完成后报告。
     }
@@ -173,101 +140,6 @@ KswordArkCallbackMonitorIsEnabled(
     return ((categoryMask & Category) != 0UL) ? TRUE : FALSE;
 }
 
-VOID
-KswordArkCallbackMonitorPublish(
-    _In_ const KSWORD_ARK_CALLBACK_MONITOR_EVENT_INPUT* EventInput
-    )
-{
-    KSWORD_ARK_CALLBACK_RUNTIME* runtime = KswordArkCallbackGetRuntime();
-    KSWORD_ARK_CALLBACK_MONITOR_SLOT* slot = NULL;
-    KSWORD_ARK_CALLBACK_MONITOR_EVENT* eventRecord = NULL;
-    ULONGLONG latestSequence = 0ULL;
-    ULONGLONG sequence = 0ULL;
-    ULONG categoryMask = 0UL;
-    ULONG slotIndex = 0UL;
-
-    // 先以无锁方式拒绝关闭类别，避免进入 try-lock 和字符串复制。
-    if (runtime == NULL || EventInput == NULL) {
-        return;
-    }
-    categoryMask = (ULONG)InterlockedCompareExchange(&runtime->MonitorCategoryMask, 0L, 0L);
-    if ((categoryMask & EventInput->Category) == 0UL ||
-        InterlockedCompareExchange(&runtime->Stopping, 0L, 0L) != 0L) {
-        return;
-    }
-
-    // 系统回调不能等待；并发发布争用时只增加丢弃计数。
-    if (InterlockedCompareExchange(&runtime->MonitorWriterLock, 1L, 0L) != 0L) {
-        (VOID)InterlockedIncrement64(&runtime->MonitorDroppedCount);
-        return;
-    }
-
-    // 取得写锁后再次检查控制位，防止 STOP 与回调并行时提交新记录。
-    categoryMask = (ULONG)InterlockedCompareExchange(&runtime->MonitorCategoryMask, 0L, 0L);
-    if ((categoryMask & EventInput->Category) == 0UL ||
-        InterlockedCompareExchange(&runtime->Stopping, 0L, 0L) != 0L) {
-        (VOID)InterlockedExchange(&runtime->MonitorWriterLock, 0L);
-        return;
-    }
-
-    // 单调序号零保留给空 ring，槽位由序号稳定映射。
-    latestSequence = (ULONGLONG)InterlockedCompareExchange64(
-        &runtime->MonitorLatestSequence,
-        0LL,
-        0LL);
-    sequence = latestSequence + 1ULL;
-    slotIndex = (ULONG)((sequence - 1ULL) % KSWORD_ARK_CALLBACK_MONITOR_RING_CAPACITY);
-    slot = &runtime->MonitorSlots[slotIndex];
-    eventRecord = &slot->Event;
-
-    // 负提交序号表示该槽正在更新，读取端不会复制半条事件。
-    (VOID)InterlockedExchange64(&slot->CommitSequence, -((LONG64)sequence));
-    RtlZeroMemory(eventRecord, sizeof(*eventRecord));
-    eventRecord->version = KSWORD_ARK_CALLBACK_MONITOR_PROTOCOL_VERSION;
-    eventRecord->size = sizeof(*eventRecord);
-    eventRecord->sequence = sequence;
-    KeQuerySystemTimePrecise((PLARGE_INTEGER)&eventRecord->timeUtc100ns);
-    eventRecord->category = EventInput->Category;
-    eventRecord->operation = EventInput->Operation;
-    eventRecord->flags = EventInput->Flags;
-    eventRecord->resultStatus = EventInput->ResultStatus;
-    eventRecord->originatingProcessId = EventInput->OriginatingProcessId;
-    eventRecord->originatingThreadId = EventInput->OriginatingThreadId;
-    eventRecord->targetProcessId = EventInput->TargetProcessId;
-    eventRecord->targetThreadId = EventInput->TargetThreadId;
-    eventRecord->parentProcessId = EventInput->ParentProcessId;
-    eventRecord->sessionId = EventInput->SessionId;
-    eventRecord->originalAccess = EventInput->OriginalAccess;
-    eventRecord->desiredAccess = EventInput->DesiredAccess;
-    eventRecord->objectType = EventInput->ObjectType;
-    eventRecord->detailCode = EventInput->DetailCode;
-    eventRecord->address = EventInput->Address;
-    eventRecord->regionSize = EventInput->RegionSize;
-    if (eventRecord->originatingProcessId <= 4UL) {
-        eventRecord->flags |= KSWORD_ARK_CALLBACK_MONITOR_EVENT_FLAG_SYSTEM_PROCESS;
-    }
-    KswordArkCallbackMonitorCopyUnicode(
-        EventInput->ProcessName,
-        eventRecord->processName,
-        RTL_NUMBER_OF(eventRecord->processName),
-        KSWORD_ARK_CALLBACK_MONITOR_EVENT_FLAG_PROCESS_NAME_PRESENT,
-        KSWORD_ARK_CALLBACK_MONITOR_EVENT_FLAG_PROCESS_NAME_TRUNCATED,
-        &eventRecord->flags);
-    KswordArkCallbackMonitorCopyUnicode(
-        EventInput->Path,
-        eventRecord->path,
-        RTL_NUMBER_OF(eventRecord->path),
-        KSWORD_ARK_CALLBACK_MONITOR_EVENT_FLAG_PATH_PRESENT,
-        KSWORD_ARK_CALLBACK_MONITOR_EVENT_FLAG_PATH_TRUNCATED,
-        &eventRecord->flags);
-
-    // 先发布完整记录，再发布槽提交序号和 ring 最新序号。
-    KeMemoryBarrier();
-    (VOID)InterlockedExchange64(&slot->CommitSequence, (LONG64)sequence);
-    (VOID)InterlockedExchange64(&runtime->MonitorLatestSequence, (LONG64)sequence);
-    (VOID)InterlockedExchange(&runtime->MonitorWriterLock, 0L);
-}
-
 NTSTATUS
 KswordArkCallbackMonitorControl(
     _In_ const KSWORD_ARK_CALLBACK_MONITOR_CONTROL_REQUEST* Request,
@@ -279,6 +151,7 @@ KswordArkCallbackMonitorControl(
     LONG previousMask = 0L;
     BOOLEAN writerLockHeld = FALSE;
     NTSTATUS status = STATUS_SUCCESS;
+    UUID processEpoch = { 0 }; // 新START代次由系统生成，失败保留零并明确不可关联。
 
     // 所有控制响应都返回完整状态，便于 R3 解释失败原因。
     if (runtime == NULL || Request == NULL || Response == NULL) {
@@ -302,31 +175,54 @@ KswordArkCallbackMonitorControl(
             status = KswordARKFileMonitorEnsureFilteringStarted();
         }
         if (NT_SUCCESS(status)) {
+            if (KeGetCurrentIrql() == PASSIVE_LEVEL) { // 系统UUID仅允许PASSIVE_LEVEL，不假设WDF调度层级。
+                if (!NT_SUCCESS(ExUuidCreate(&processEpoch))) { // 不在系统回调或writer锁中调用。
+                    RtlZeroMemory(&processEpoch, sizeof(processEpoch)); // 系统失败不伪造代次，v2明确NO_EPOCH。
+                }
+            }
             // 控制线程可以等待短暂的单写者临界区；系统回调仍只做 try-lock。
-            writerLockHeld = KswordArkCallbackMonitorTryAcquireWriterLockBounded(runtime);
+            writerLockHeld = KswordArkCallbackMonitorTryAcquireWriterLockBounded(runtime, KSWORD_ARK_MONITOR_LOCK_CONTROL); // 原锁直接标记控制责任。
             if (!writerLockHeld) {
                 status = STATUS_DEVICE_BUSY;
             }
             else {
+                (VOID)InterlockedIncrement64(&runtime->MonitorControlSequence); // 先标记控制修改在途，拒绝撕裂的无锁代次快照。
                 previousMask = InterlockedCompareExchange(&runtime->MonitorCategoryMask, 0L, 0L);
                 if (previousMask == 0L) {
                     // 没有回调可写时才能安全重置整个大 ring。
+                    KswordArkCallbackProcessEvidenceReset(runtime); // 先释放实际分配再清空原ring。
                     RtlZeroMemory(runtime->MonitorSlots, sizeof(runtime->MonitorSlots));
+                    RtlCopyMemory(runtime->MonitorProcessEpoch, &processEpoch, sizeof(processEpoch)); // 零代次按Unknown处理。
                     (VOID)InterlockedExchange64(&runtime->MonitorLatestSequence, 0LL);
                     (VOID)InterlockedExchange64(&runtime->MonitorDroppedCount, 0LL);
                 }
                 (VOID)InterlockedExchange(&runtime->MonitorCategoryMask, (LONG)requestedMask);
+                if (((ULONG)previousMask ^ requestedMask) & KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_THREAD) { // 原线程类别实际变化才递增。
+                    (VOID)InterlockedIncrement64(&runtime->MonitorThreadRevision); // 同原writer锁内发布，读取不会漏掉停启。
+                }
+                if (((ULONG)previousMask ^ requestedMask) & KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_OBJECT) { // 对象类别实际变化才修改修订。
+                    (VOID)InterlockedIncrement64(&runtime->MonitorObjectRevision); // 绑定Pre/Post和独立R3读游标。
+                }
+                (VOID)InterlockedIncrement64(&runtime->MonitorControlSequence); // 全部代次、环重置及类别修订完成才发布稳定版本。
             }
         }
     }
     else if (Request->action == KSWORD_ARK_CALLBACK_MONITOR_ACTION_STOP) {
         // 与已进入提交临界区的回调同步，STOP 返回后不会再有尾部记录。
-        writerLockHeld = KswordArkCallbackMonitorTryAcquireWriterLockBounded(runtime);
+        writerLockHeld = KswordArkCallbackMonitorTryAcquireWriterLockBounded(runtime, KSWORD_ARK_MONITOR_LOCK_CONTROL); // 与START使用同一真实锁值。
         if (!writerLockHeld) {
             status = STATUS_DEVICE_BUSY;
         }
         else {
-            (VOID)InterlockedExchange(&runtime->MonitorCategoryMask, 0L);
+            (VOID)InterlockedIncrement64(&runtime->MonitorControlSequence); // STOP也覆盖类别及修订的同次修改。
+            previousMask = InterlockedExchange(&runtime->MonitorCategoryMask, 0L); // 原STOP真正生效前的类别。
+            if (((ULONG)previousMask & KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_THREAD) != 0UL) { // 重复STOP不制造修订。
+                (VOID)InterlockedIncrement64(&runtime->MonitorThreadRevision); // 原开关变化，不伪造事件丢失计数。
+            }
+            if (((ULONG)previousMask & KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_OBJECT) != 0UL) { // 原对象来源停止。
+                (VOID)InterlockedIncrement64(&runtime->MonitorObjectRevision); // 在途Post不得混入重新启用的来源。
+            }
+            (VOID)InterlockedIncrement64(&runtime->MonitorControlSequence); // 与START使用同一不回退版本，防止停启ABA。
             status = STATUS_SUCCESS;
         }
     }

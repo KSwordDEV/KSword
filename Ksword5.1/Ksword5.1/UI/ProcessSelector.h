@@ -58,6 +58,16 @@ namespace ks::ui
         // - 返回：没有选中候选（用户改过文字或只输入了数字）时返回空字符串；路径查询失败的候选路径也为空。
         QString chosenCandidateName() const;
         QString chosenCandidateImagePath() const;
+        // chosenCandidateCreationTime：
+        // - 作用：输入框文字正好是某个候选行时，返回该进程实例的创建时间（FILETIME，100ns 单位）；
+        // - 用途：需要“PID + 创建时间”锁定进程实例的页面，用它代替让用户手填 FILETIME；
+        // - 返回：没有选中候选或快照时读取失败（如受保护进程）返回 0。
+        std::uint64_t chosenCandidateCreationTime() const;
+        // resolvedSingleCreationTime：
+        // - 作用：与 resolvedSinglePid() 配套，返回同一个进程实例的创建时间；
+        // - 规则：选中了候选行 → 快照时记录的值；否则对 resolvedSinglePid() 的 PID 现场查询一次；
+        // - 返回：FILETIME（100ns）；PID 无法确定、进程已退出或无权读取时返回 0，由调用页提示用户。
+        std::uint64_t resolvedSingleCreationTime() const;
         // setPidText：
         // - 作用：预填一个 PID；候选已载入且包含该 PID 时选中那一行，否则只把数字写进输入框；
         // - 入参 pid：要预填的 PID；0 表示清空输入；
@@ -77,6 +87,7 @@ namespace ks::ui
             std::uint32_t pid = 0;   // 系统进程号。
             QString name;            // 快照中的进程文件名。
             QString imagePath;       // 映像完整路径，查询失败时为空。
+            std::uint64_t creationTime100ns = 0; // 进程实例创建时间（FILETIME），读取失败时为 0。
         };
 
         // collectCandidates：工作线程里用 Toolhelp 快照枚举进程，按 PID 升序返回；不访问任何控件。

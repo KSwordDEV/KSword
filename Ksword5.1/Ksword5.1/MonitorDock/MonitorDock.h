@@ -87,9 +87,11 @@ namespace ks::ui { class InlineProgressStrip; } // 风险中心逐来源进度�
 // 风险中心判定筛选标签、原因/建议说明条与页底采集摘要行，定义见 UI 下同名头文件。
 namespace ks::ui { class ResultFilterBar; class VerdictGuidanceStrip; class CollectionSummaryLine; }
 class WinAPIDock;
+class QDialog;
 class ProcessTraceMonitorWidget;
 class DirectKernelCallMonitorWidget;
 class KernelCallbackMonitorWidget;
+namespace ks::behavior_analysis { class BehaviorAnalysisWorkspace; }
 
 // COM 前置声明：避免在头文件引入大量 WMI 头。
 struct IWbemClassObject;
@@ -118,6 +120,10 @@ public:
     void activateMonitorTab(const QString& tabKey);
     static ks::ui::PageNavigationCatalog navigationCatalog(const MonitorDock* existing = nullptr);
     QWidget* activateNavigationDescriptor(const QString& id);
+    // 返回同一惰性WinAPI业务页；只初始化UI，不启动采集、不改变导航选中项。
+    WinAPIDock* winApiFilterOwner();
+    // GUI线程借出原ETW简易/详细/文件操作区，dialog结束自动归位。
+    QWidget* borrowEtwFilterPanel(QDialog* dialog, QWidget* parent);
 
 protected:
     // event：
@@ -581,6 +587,27 @@ public:
         QString wmiNamespaceText;
     };
 
+    // GUI线程冻结已应用的规则；传值后可在AA线程调用matchesEtwFilter，不访问Dock。
+    EtwFilterStageCompiledSnapshot etwFilterSnapshot(EtwFilterStage stage) const;
+    // 调用原解释器匹配完整已解码行；不附加本Dock的现场时间轴或PID焦点。
+    static bool matchesEtwFilter(const EtwFilterStageCompiledSnapshot& filter, const EtwCapturedEventRow& row);
+    // 后台按需匹配：输入冻结规则及本次有效的原生record；空指针拒绝，无条件直接放行。
+    // 有条件先复用报头预判，再按实际命中的字段解码payload；不访问Dock或控件。
+    static bool matchesEtwRecordFilter(
+        const EtwFilterStageCompiledSnapshot& filter,
+        const struct _EVENT_RECORD* record);
+    // 后台调用：借用本次有效的原生record，复用原TDH/语义解析并返回自持有的筛选行。
+    // providerName为会话已知名称；缺省按原Provider目录/schema解析，无Dock或控件访问。
+    // decodePayload=false仅准备报头；true包含原详情、字段及身份，供AA原解释器消费。
+    static EtwCapturedEventRow decodeEtwRecordSnapshot(
+        const struct _EVENT_RECORD* record,
+        const QString& providerName = QString(),
+        bool decodePayload = true);
+    // 复用原详细规则编译器生成provider/可选id屏蔽谓词；eventId=-1表示整个provider。
+    // 输出与当前阶段规则分别匹配后取AND，不能追加进原OR组而扩大其它规则的放行范围。
+    bool compileEtwEventExclusion(const QString& providerGuid, int eventId,
+        EtwFilterStageCompiledSnapshot& filterOut, QString& errorOut) const;
+
 public:
     // ArkRiskSnapshotOrigin：
     // - 作用：标明一次风险采集由谁发起，共享快照仓据此判断风险中心是否在等首页那一轮；
@@ -768,6 +795,8 @@ private:
     void ensureDirectKernelCallTabInitialized();
     void ensureKernelCallbackTabInitialized();
     void ensureWinApiTabInitialized();
+    // 首次激活行为追踪时从宿主创建只读工作台，无返回值。
+    void ensureBehaviorAnalysisTabInitialized();
 
     // triggerDeferredDiscoveryForCurrentTab 作用：
     // - 输入：无，读取当前内部 Tab；
@@ -1113,6 +1142,11 @@ private:
     // - 参数 waitForThread=true 时用于析构安全退出，false 时用于 UI 非阻塞停止。
     void stopEtwCaptureInternal(bool waitForThread);
 
+    // 原控制线程或停止入口调用：只停止本页拥有的logger，保存真实丢失计数；失败保留句柄供原worker清退。
+    bool stopOwnedEtwSession();
+    // 原会话Stop及消费结束分别上报累计值；逐项保留最大观测值，不能相加造成重复计数。
+    void retainEtwLossCounts(std::uint64_t eventsLost, std::uint64_t logBuffersLost, std::uint64_t realtimeBuffersLost);
+
 private:
     // ========================= 顶层布局 =========================
     QVBoxLayout* m_rootLayout = nullptr;    // 根布局。
@@ -1127,6 +1161,8 @@ private:
     DirectKernelCallMonitorWidget* m_directKernelCallWidget = nullptr; // m_directKernelCallWidget：直接内核调用监控子页。
     QWidget* m_winApiPage = nullptr;        // m_winApiPage：WinAPI 子页宿主容器。
     WinAPIDock* m_winApiWidget = nullptr;   // m_winApiWidget：真正的 WinAPI 监控控件。
+    QWidget* m_behaviorAnalysisPage = nullptr; // 行为追踪 Tab 的惰性宿主。
+    ks::behavior_analysis::BehaviorAnalysisWorkspace* m_behaviorAnalysisWidget = nullptr; // 已挂载的只读工作台。
     QWidget* m_arkRiskCenterPage = nullptr;  // m_arkRiskCenterPage：ARK 风险中心页宿主。
     QPushButton* m_arkRiskRefreshButton = nullptr; // 风险中心刷新按钮。
     QPushButton* m_arkRiskExportJsonButton = nullptr; // 风险中心 JSON 导出按钮。
@@ -1269,6 +1305,7 @@ private:
     EtwSimpleFilterUiState m_etwPreSimpleFilterUi;    // ETW 简易前置筛选控件。
     EtwSimpleFilterUiState m_etwPostSimpleFilterUi;   // ETW 简易后置筛选控件。
     QWidget* m_etwPreFilterPanel = nullptr;          // 前置筛选面板。
+    QWidget* m_etwFilterPanel = nullptr; // 完整筛选正文唯一实例，不包含订阅或采集按钮。
     QWidget* m_etwPostFilterPanel = nullptr;         // 后置筛选面板。
     QVBoxLayout* m_etwPreFilterPanelLayout = nullptr; // 前置筛选布局。
     QVBoxLayout* m_etwPostFilterPanelLayout = nullptr; // 后置筛选布局。
@@ -1320,6 +1357,8 @@ private:
     std::mutex m_etwPendingMutex;                    // ETW 待刷入队列互斥锁。
     std::atomic<std::uint64_t> m_etwUiSkippedRows{ 0 }; // 仅 UI 镜像未展示的事件数，归档中仍完整保留。
     std::atomic<std::uint64_t> m_etwSourceEventsLost{ 0 }; // ETW 会话自身报告的源事件丢失数，必须显式告警。
+    std::atomic<std::uint64_t> m_etwSourceLogBuffersLost{ 0 }; // 同一logger报告的日志缓冲丢失，与事件条数分别保存。
+    std::atomic<std::uint64_t> m_etwSourceRealtimeBuffersLost{ 0 }; // 同一logger报告的实时缓冲丢失，不能伪换算成事件数。
     QElapsedTimer m_etwTimelineRefreshTimer;         // 时间轴重绘节流计时器。
     ks::monitor::EtwArchiveMetadata m_etwArchiveMetadata; // GUI metadata never takes the IO mutex.
     QString m_etwArchiveDirectory;                  // 当前捕获会话的全量归档目录。
@@ -1346,6 +1385,8 @@ private:
     int m_etwCaptureProgressPid = 0;                 // ETW 捕获进度 PID。
     int m_etwSessionRefreshProgressPid = 0;          // ETW 会话刷新/结束进度 PID。
     std::atomic<std::uint64_t> m_etwSessionHandle{ 0 }; // ETW 会话句柄（TRACEHANDLE）。
+    std::mutex m_etwSessionStopMutex;                // 串行领取logger及Stop返回统计，防止两个清退入口漏读在途失败或计数。
+    std::atomic<std::uint32_t> m_etwSessionStopStatus{ 0 }; // 原生停止错误保留至真实清退成功，不能被消费成功覆盖。
     std::atomic<std::uint64_t> m_etwTraceHandle{ 0 };   // ETW 消费句柄（TRACEHANDLE）。
     QString m_etwSessionName;                        // ETW 会话名（Stop/Query 复用）。
     std::uint64_t m_etwCaptureStartTime100ns = 0;     // ETW 时间轴左边界时间。

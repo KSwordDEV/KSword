@@ -40,6 +40,8 @@
 #define KSWORD_ARK_HVM_NOATTACH_CONFIRMED 1UL
 /* 不能因裸机能力缺失而推断允许嵌套运行。 */
 #define KSWORD_ARK_HVM_NOATTACH_ALLOW_NESTED 2UL
+/* OPEN 显式选择进程用户执行门控；寄存器、断点及单步仍绑定所选主线程。 */
+#define KSWORD_ARK_HVM_NOATTACH_PROCESS_USER_GATE 4UL
 /* 当前不存在本方拥有的会话。 */
 #define KSWORD_ARK_HVM_NOATTACH_CLOSED 0UL
 /* 选定线程可正常运行。 */
@@ -86,6 +88,15 @@
 #define KSWORD_ARK_HVM_NOATTACH_CAP_SET_GPR 16UL
 /* 无 MTF 时由 VMX 拦截自有 TF/#DB；TF 可观察，指令类别受保守检查。 */
 #define KSWORD_ARK_HVM_NOATTACH_CAP_VMX_TF 32UL
+/* 暂停时可门控同进程全部用户线程；不表示拦截内核写入或跟踪映像重映射。 */
+#define KSWORD_ARK_HVM_NOATTACH_CAP_PROCESS_USER_GATE 64UL
+/* 当前会话在 OPEN 时明确选择了进程用户执行门控。 */
+#define KSWORD_ARK_HVM_NOATTACH_SCOPE_PROCESS_USER_GATE 128UL
+/* PAUSE 已完成全核门控同步；继续、撤销及运行中断点新命中即撤销此位。
+ * STOPPED 单独只证明主线程现场；进程范围必须同时核对此位。
+ * 单步仅例外放行主线程一条指令，其它线程保持门控。
+ * 运行中断点命中后再次 PAUSE 建立屏障；QUERY 保持只读。 */
+#define KSWORD_ARK_HVM_NOATTACH_PROCESS_GATE_SYNCHRONIZED 256UL
 /* 诊断位独立于 EXECUTION，缺少某一前提也能说明实际拒绝原因。 */
 #define KSWORD_ARK_HVM_NOATTACH_DIAG_MBEC 0x10000UL
 /* 此位只表示 MTF 硬件控制实际可用，不等于会话已经启动。 */

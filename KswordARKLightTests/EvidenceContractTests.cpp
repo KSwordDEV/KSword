@@ -211,7 +211,7 @@ void TestJsonRoundTrip(KswordTests::Suite& s) {
                  L"Q-12 input inside maxTotalBytes still parses");
     }
 
-    // Q-12：默认节点上限对超大扁平数组生效（避免几 MB 输入撑出几百 MB 常驻）。
+    // Q-12：外来输入档的节点上限对超大扁平数组生效（避免几 MB 输入撑出几百 MB 常驻）。
     {
         std::string wide("[0");
         wide.reserve(1300000U);
@@ -219,8 +219,19 @@ void TestJsonRoundTrip(KswordTests::Suite& s) {
             wide += ",0";
         }
         wide += "]";
-        s.expect(ParseJson(wide).status == JsonParseStatus::NodeLimit,
-                 L"F-07 600k array elements exceed the default node budget instead of being accepted");
+        s.expect(ParseJson(wide, UntrustedJsonLimits()).status == JsonParseStatus::NodeLimit,
+                 L"F-07 600k array elements exceed the untrusted-input node budget instead of being accepted");
+    }
+
+    // Q-12：缺省深度上限必须存在 —— 解析出的树释放时按层级递归，深度不封顶时
+    // 一份全是 '[' 的输入就能在释放时打穿调用栈。20,000 层远超 64，必须在建树时被拒。
+    {
+        std::string deepDefault(20000U, '[');   // deepDefault：20,000 层嵌套的空数组。
+        deepDefault.append(20000U, ']');
+        s.expect(ParseJson(deepDefault).status == JsonParseStatus::DepthLimit,
+                 L"Q-12 default limits refuse 20,000 nested arrays with DepthLimit instead of recursing");
+        s.expect(JsonLimits{}.maxDepth == UntrustedJsonLimits().maxDepth,
+                 L"Q-12 the default depth bound equals the untrusted-input depth bound");
     }
 
     // Q-12：重复键检测必须是均摊 O(1)。旧实现按成员数线性扫，128,000 个成员实测

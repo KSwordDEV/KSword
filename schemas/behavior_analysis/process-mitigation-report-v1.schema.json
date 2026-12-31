@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/behavior-analysis/process-mitigation-report-v1.schema.json",
+  "title": "Process-scoped Security-Mitigations provider report",
+  "$comment": "Derived only after original raw/checkpoint strict. A report is not cryptographic provider authentication, actual exit, strong-thread evidence or full tracing coverage. Raw and same-event TDH remain in the original ETW stream. Unknown loss/identity/mode must remain unknown.",
+  "type": "object", "additionalProperties": false,
+  "required": ["kind", "profile", "decodeStatus", "decodeFailure", "schemaChecked", "reported", "providerId", "descriptor", "category", "reportedOutcome", "mode", "scope", "affected", "reporter", "policy", "actualExitObserved", "actualTransferObserved", "writerAttributed", "maliciousnessDetermined", "payload", "sourceEpoch", "sourceFileTime100ns", "receivedQpc", "qpcFrequencyHz", "raw", "source", "sourceStatus", "sourceAuthentication"],
+  "properties": {
+    "kind": {"const": "process-mitigation-report-v1"},
+    "profile": {"const": "security-mitigations-process-v1"},
+    "decodeStatus": {"enum": ["unrelated", "unsupported-descriptor", "unsupported-header-layout", "same-event-schema-unavailable", "same-event-schema-mismatch", "malformed-payload", "truncated-payload", "payload-schema-mismatch", "decoded", "invalid-raw-reference"]},
+    "schemaChecked": {"type": "boolean"}, "reported": {"type": "boolean"},
+    "headerFlags": {"type": "integer", "minimum": 0, "maximum": 65535},
+    "originalPayloadBytes": {"type": "integer", "minimum": 0, "maximum": 65535},
+    "storedPayloadBytes": {"$ref": "#/$defs/u64"}, "tdhSchemaBytes": {"$ref": "#/$defs/u64"},
+    "tdhSchemaWin32Error": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u32"}]},
+    "decodeFailure": {"type": "object", "additionalProperties": false, "required": ["field", "payloadOffset"], "properties": {"field": {"type": ["null", "string"]}, "payloadOffset": {"$ref": "#/$defs/optionalU64"}}},
+    "providerId": {"const": "fae10392-f0af-4ac0-b8ff-9f4d920c3cdf"},
+    "descriptor": {"type": "object", "additionalProperties": false, "required": ["id", "version", "channel", "level", "opcode", "task", "keyword"], "properties": {
+      "id": {"type": "integer", "minimum": 0, "maximum": 65535},
+      "version": {"$ref": "#/$defs/u8"}, "channel": {"$ref": "#/$defs/u8"}, "level": {"$ref": "#/$defs/u8"}, "opcode": {"$ref": "#/$defs/u8"},
+      "task": {"type": "integer", "minimum": 0, "maximum": 65535}, "keyword": {"$ref": "#/$defs/u64"}
+    }},
+    "category": {"enum": [null, "rop-stack-pivot", "rop-caller-check", "rop-simulated-execution", "shadow-stack-return-mismatch", "set-context-ip-validation"]},
+    "reportedOutcome": {"enum": [null, "would-block-api", "blocked-api", "allowed-continue", "termination-intended", "would-block-context", "blocked-context"]},
+    "mode": {"enum": [null, "audit-report", "enforced-report", "unknown"]},
+    "scope": {"enum": ["process", "observed"]},
+    "affected": {"type": "object", "additionalProperties": false, "required": ["pid", "creationFileTime", "identityStatus", "processScopeAuthorized", "reportedTid", "threadCreationFileTime", "strongThread"], "properties": {
+      "pid": {"$ref": "#/$defs/optionalPid"}, "creationFileTime": {"$ref": "#/$defs/optionalU64"},
+      "identityStatus": {"enum": ["payload-process-instance", "unbound"]}, "processScopeAuthorized": {"type": "boolean"},
+      "reportedTid": {"$ref": "#/$defs/optionalPid"}, "threadCreationFileTime": {"type": "null"}, "strongThread": {"const": false}
+    }},
+    "reporter": {"type": "object", "additionalProperties": false, "required": ["pid", "tid"], "properties": {"pid": {"$ref": "#/$defs/u32"}, "tid": {"$ref": "#/$defs/u32"}}},
+    "policy": {"type": "object", "additionalProperties": false, "required": ["item", "strictMode", "fullPolicyAtEvent"], "properties": {
+      "item": {"enum": [null, "shadow-stack-strict-mode", "set-context-validation-strict-mode"]},
+      "strictMode": {"type": ["null", "boolean"]}, "fullPolicyAtEvent": {"type": "null"}
+    }},
+    "actualExitObserved": {"type": "null"}, "actualTransferObserved": {"type": "null"},
+    "writerAttributed": {"const": false}, "maliciousnessDetermined": {"const": false},
+    "payload": {"type": ["null", "object"], "$comment": "Exact flat fields are validated against frozen TDH in production, never guessed from names."},
+    "sourceEpoch": {"$ref": "#/$defs/uuid"}, "sourceFileTime100ns": {"$ref": "#/$defs/optionalU64"},
+    "receivedQpc": {"$ref": "#/$defs/optionalU64"}, "qpcFrequencyHz": {"$ref": "#/$defs/optionalU64"},
+    "raw": {"oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["projectId", "sampleId", "stream", "sourceEpoch", "segmentOrdinal", "recordSequence", "segmentSha256"], "properties": {
+      "projectId": {"$ref": "#/$defs/uuid"}, "sampleId": {"$ref": "#/$defs/uuid"}, "sourceEpoch": {"$ref": "#/$defs/uuid"},
+      "stream": {"enum": ["raw", "raw-etw"]}, "segmentOrdinal": {"$ref": "#/$defs/u64"}, "recordSequence": {"$ref": "#/$defs/u64"},
+      "segmentSha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    }}]},
+    "source": {"type": ["null", "object"], "$comment": "Original same-epoch segment source receipt; session loss is not provider-exclusive loss."},
+    "sourceStatus": {"enum": ["same-segment-session-receipt", "not-collected"]},
+    "sourceAuthentication": {"enum": ["not-established", "schema-checked-provider-report-not-cryptographic-attestation"]},
+    "archivedSource": {"type": ["null", "object"], "$comment": "Optional existing graph envelope source receipt."}
+  },
+  "allOf": [
+    {"required": ["headerFlags", "originalPayloadBytes", "storedPayloadBytes", "tdhSchemaWin32Error", "tdhSchemaBytes"]},
+    {"if": {"properties": {"reported": {"const": true}}}, "then": {"properties": {"schemaChecked": {"const": true}, "decodeStatus": {"const": "decoded"}, "raw": {"type": "object"}, "payload": {"type": "object"}, "category": {"type": "string"}, "reportedOutcome": {"type": "string"}}}},
+    {"if": {"properties": {"reportedOutcome": {"const": "allowed-continue"}}}, "then": {"properties": {"mode": {"const": "unknown"}}}}
+  ],
+  "$defs": {
+    "u8": {"type": "integer", "minimum": 0, "maximum": 255},
+    "u32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "optionalPid": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u32"}]},
+    "u64": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+    "optionalU64": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u64"}]},
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+  }
+}

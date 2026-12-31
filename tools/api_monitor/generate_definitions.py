@@ -14,6 +14,14 @@ SUPPORTED_TYPES = set(['ACCESS_MASK', 'ALG_ID', 'BCRYPT_ALG_HANDLE', 'BCRYPT_ALG
 SUPPORTED_TYPES.update(['BIND_OPTS*', 'KS_ALPC_MESSAGE_ATTRIBUTES*', 'KS_ALPC_PORT_ATTRIBUTES*', 'KS_PORT_MESSAGE*', 'MEM_EXTENDED_PARAMETER*', 'QUEUE_USER_APC_FLAGS', 'THREADINFOCLASS', 'const UNICODE_STRING*', 'void**'])
 SUPPORTED_TYPES.update(["LPOVERLAPPED_COMPLETION_ROUTINE", "PULONG_PTR", "LPOVERLAPPED*", "LPOVERLAPPED_ENTRY"])
 SUPPORTED_TYPES.update(["LPWSAMSG", "LPTRANSMIT_FILE_BUFFERS", "LPTRANSMIT_PACKETS_ELEMENT", "sockaddr**"])
+SUPPORTED_TYPES.add("PEXCEPTION_RECORD")
+SUPPORTED_TYPES.add("const WOW64_CONTEXT*")
+SUPPORTED_TYPES.update({
+    "PTP_WORK", "PTP_WORK_CALLBACK", "PTP_SIMPLE_CALLBACK", "PTP_TIMER", "PTP_TIMER_CALLBACK",
+    "PTP_WAIT", "PTP_WAIT_CALLBACK", "PTP_IO", "PTP_WIN32_IO_CALLBACK", "PTP_CALLBACK_ENVIRON",
+    "PTP_CLEANUP_GROUP", "PFILETIME", "PVECTORED_EXCEPTION_HANDLER", "LPFIBER_START_ROUTINE",
+    "WAITORTIMERCALLBACK",
+})
 SUPPORTED_TYPES.update({
     "BYTE", "COLORREF", "COLORREF*", "HICON", "HMONITOR", "HRGN", "LPMONITORINFO", "LPPOINT", "LPRECT",
     "LPTRACKMOUSEEVENT", "PCURSORINFO", "PGUITHREADINFO", "PICONINFO", "PLASTINPUTINFO", "PWINDOWINFO",
@@ -189,9 +197,12 @@ def wrapper(api):
             code += f'    else {{ __try {{ AppendHexText(detailBuffer, ApiReturnBits(*{name})); }}\n'
             code += '        __except (EXCEPTION_EXECUTE_HANDLER) { AppendWideText(detailBuffer, L"<unreadable>"); } }\n'
         code += '}\n'
-    code += f"{ret} {api['calling_convention']} {b['hook']}({params})\n{{\n    ScopedHookGuard guardValue;\n"
+    code += f"{ret} {api['calling_convention']} {b['hook']}({params})\n{{\n"
+    code += "    const DWORD entryError = ReadHookLastError();\n"
+    code += "    const int entryWsaError = ReadHookWsaError();\n"
+    code += "    bool observeCall = false;\n"
+    code += "    ks::winapi_monitor::CallStackSnapshot entryStack{};\n"
     call = f"{b['original']}({args})"
-    code += f"    if (guardValue.bypass()) {{ {'return ' if ret != 'void' else ''}{call};{' return;' if ret == 'void' else ''} }}\n"
     # These formatters already publish this path after the call. Snapshot it
     # beforehand as well: the callee is allowed to modify/free caller memory.
     # Do not infer permission to read arbitrary input strings from annotations:
@@ -199,11 +210,17 @@ def wrapper(api):
     before_path = api['export'] in {'DeleteFileA', 'DeleteFileW', 'RemoveDirectoryA', 'RemoveDirectoryW'}
     if before_path:
         append = 'AppendWideText' if api['export'].endswith('W') else 'AppendAnsiText'
-        code += '    const DWORD entryError = ::GetLastError();\n'
         code += '    wchar_t inputBefore[96] = {};\n'
+    # The original can invoke user callbacks or restore a context without
+    # unwinding this wrapper. Keep only trivial frozen values across that call;
+    # neither an owning guard nor TLS call-stack state may span it.
+    code += '    {\n        ScopedHookGuard entryGuard;\n'
+    code += '        observeCall = !entryGuard.bypass();\n'
+    code += '        if (observeCall) {\n            entryStack = g_currentHookStack;\n'
+    if before_path:
         code += '    AppendWideText(inputBefore, L" input_before.path=");\n'
         code += f'    {append}(inputBefore, pathPointer, 72);\n'
-        code += '    ::SetLastError(entryError);\n'
+    code += '        }\n    }\n'
     # Snapshot argument *values*, never pointees. Even out parameters have an
     # input address that remains useful; it is not an output value. REFIID and
     # REFCLSID are C++ references and cannot safely be copied as ABI words.
@@ -213,12 +230,14 @@ def wrapper(api):
                     if p['type'] not in {'REFIID', 'REFCLSID'}]
     for position, param in entry_values:
         code += f"    const auto entryArg{position} = ApiReturnBits({param['name']});\n"
-    code += "    const auto callClock = BeginApiCallClock();\n"
+    code += "    const auto callClock = observeCall ? BeginApiCallClock() : ApiCallClock{};\n"
+    code += "    WriteHookWsaError(entryWsaError);\n    WriteHookLastError(entryError);\n"
     code += f"    {'' if ret == 'void' else f'const {ret} {result} = '}{call};\n"
-    code += "    const DWORD savedError = ::GetLastError();\n"
-    if uses_wsa_error:
-        code += "    const int savedWsaError = ::WSAGetLastError();\n"
-    code += "    const auto duration = EndApiCallClock(callClock);\n"
+    code += "    const DWORD savedError = ReadHookLastError();\n"
+    code += "    const int savedWsaError = ReadHookWsaError();\n"
+    code += "    const auto duration = observeCall ? EndApiCallClock(callClock) : ApiCallDuration{};\n"
+    code += "    if (observeCall) {\n        ScopedHookGuard returnGuard(false);\n"
+    code += "        if (!returnGuard.bypass()) {\n            g_currentHookStack = entryStack;\n"
     code += "    wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};\n"
     code += f"    {w['capture_handler']}Checked({capture_args});\n"
     if outputs:
@@ -253,9 +272,9 @@ def wrapper(api):
     else:
         extra = ''
     code += f"    SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::{api['category']}, L\"{module}\", L\"{api['export']}\", {status}, detailBuffer, {has_return}, {return_bits}, duration{extra});\n"
-    if uses_wsa_error:
-        code += "    ::WSASetLastError(savedWsaError);\n"
-    code += "    ::SetLastError(savedError);\n"
+    code += "        }\n    }\n"
+    code += "    WriteHookWsaError(savedWsaError);\n"
+    code += "    WriteHookLastError(savedError);\n"
     if ret != "void":
         code += f"    return {result};\n"
     return code + "}\n"

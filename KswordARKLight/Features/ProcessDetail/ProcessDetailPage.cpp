@@ -183,6 +183,20 @@ LRESULT CALLBACK ProcessDetailPage::WindowProc(HWND hwnd, UINT message, WPARAM w
                 : ::DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
+bool ProcessDetailPage::NavigateThreadInstance(HWND hwnd, DWORD pid, ULONGLONG processCreation,
+    DWORD tid, ULONGLONG threadCreation, std::wstring archivedDetails) {
+    auto* page = reinterpret_cast<ProcessDetailPage*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!page || page->processId_ != pid || page->expectedCreationTime100ns_ != processCreation ||
+        !pid || !processCreation || !tid || !threadCreation) return false;
+    page->requestedThreadId_ = tid;
+    page->requestedThreadCreation_ = threadCreation;
+    page->archivedThreadDetails_ = std::move(archivedDetails);
+    ::SendMessageW(page->tab_, TCM_SETCURSEL, static_cast<WPARAM>(TabIndex::Threads), 0);
+    page->UpdateVisiblePage();
+    page->SelectRequestedThreadInstance();
+    return true;
+}
+
 LRESULT ProcessDetailPage::HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
     case WM_CREATE:

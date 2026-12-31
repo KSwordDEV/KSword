@@ -6,7 +6,12 @@
 
 namespace ks::winapi_monitor
 {
-    struct InjectionParticipant { DWORD pid = 0; std::uint64_t creation = 0; };
+    // broker首次核验子进程时保留原对象；清退交接不重新打开PID。
+    struct InjectionParticipant {
+        DWORD pid = 0; // 原装载请求的目标PID。
+        std::uint64_t creation = 0; // 与原句柄共同冻结的创建身份。
+        std::shared_ptr<void> process; // 强持原进程句柄，最后一个拥有者负责CloseHandle。
+    };
     // Hosted by the x64 main program, independent of Qt and the event queue.
     class InjectionBroker {
     public:

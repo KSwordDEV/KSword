@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "native-debug-thread-entry-v2.schema.json",
+  "$comment": "原owner精确附加完成事件成功Continue后，另行持有新CREATE_THREAD的来源及设防结果。关系回执不证明用户指令执行；历史档不授活控制。跨事件backend、强身份、serial及代次关系由生产strict核验。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "projectId", "sampleId", "sessionId", "epoch", "backendInstanceId", "source", "historical", "observation", "target", "thread", "event", "establishedRelationship", "stop", "reportedStartAddress", "mappingGeneration", "memoryType", "disposition", "admissionError", "timing"],
+  "properties": {
+    "kind": {"const": "native-debug-thread-entry-v2"},
+    "projectId": {"$ref": "#/$defs/uuid"},
+    "sampleId": {"$ref": "#/$defs/uuid"},
+    "sessionId": {"$ref": "#/$defs/uuid"},
+    "epoch": {"$ref": "#/$defs/uuid"},
+    "backendInstanceId": {"$ref": "#/$defs/uuid"},
+    "source": {"const": "native-debug-owner-create-thread"},
+    "historical": {"const": true},
+    "observation": {"const": "thread-create-stop"},
+    "target": {
+      "type": "object", "additionalProperties": false,
+      "required": ["pid", "creationFileTime", "processInstanceId"],
+      "properties": {
+        "pid": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+        "creationFileTime": {"$ref": "#/$defs/positive"},
+        "processInstanceId": {"$ref": "#/$defs/uuid"}
+      }
+    },
+    "thread": {"$ref": "#/$defs/thread"},
+    "event": {"$ref": "#/$defs/event"},
+    "establishedRelationship": {
+      "type": "object", "additionalProperties": false,
+      "required": ["event", "thread", "completion"],
+      "properties": {
+        "event": {"$ref": "#/$defs/event"},
+        "thread": {"$ref": "#/$defs/thread"},
+        "completion": {"enum": [1, 2, 3], "$comment": "1=原附加助手断点；2=原附加助手正常退出；3=原主线程loader断点。三者均已实际成功Continue。"}
+      }
+    },
+    "stop": {
+      "type": "object", "additionalProperties": false,
+      "required": ["groupId", "stopId", "stateRevision"],
+      "properties": {"groupId": {"type": "string", "minLength": 1}, "stopId": {"type": "string", "minLength": 1}, "stateRevision": {"$ref": "#/$defs/positive"}}
+    },
+    "reportedStartAddress": {"$ref": "#/$defs/u64"},
+    "mappingGeneration": {"$ref": "#/$defs/u64"},
+    "memoryType": {"enum": [0, 131072, 262144, 16777216]},
+    "disposition": {"enum": ["armed", "product-agent-loader", "observation-only", "address-unavailable", "unsupported", "binding-conflict", "thread-exited", "identity-unavailable", "tracking-stopped"]},
+    "admissionError": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "timing": {
+      "type": "object", "additionalProperties": false,
+      "required": ["observedQpc", "qpcFrequency"],
+      "properties": {
+        "observedQpc": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/positive"}]},
+        "qpcFrequency": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/positive"}]}
+      }
+    }
+  },
+  "allOf": [{
+    "if": {"properties": {"disposition": {"const": "armed"}}},
+    "then": {"properties": {"reportedStartAddress": {"$ref": "#/$defs/positive"}, "mappingGeneration": {"$ref": "#/$defs/positive"}, "memoryType": {"enum": [131072, 262144, 16777216]}, "admissionError": {"const": 0}}},
+    "else": {
+      "if": {"properties": {"disposition": {"enum": ["product-agent-loader", "observation-only"]}}},
+      "then": {"properties": {"mappingGeneration": {"const": "0"}, "memoryType": {"const": 0}, "admissionError": {"const": 0}}},
+      "else": {"properties": {"mappingGeneration": {"const": "0"}, "admissionError": {"minimum": 1}}}
+    }
+  }],
+  "$defs": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+    "u64": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "positive": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "event": {
+      "type": "object", "additionalProperties": false,
+      "required": ["backendInstanceId", "serial"],
+      "properties": {"backendInstanceId": {"$ref": "#/$defs/uuid"}, "serial": {"$ref": "#/$defs/positive"}}
+    },
+    "thread": {
+      "type": "object", "additionalProperties": false,
+      "required": ["threadId", "tid", "creationFileTime"],
+      "properties": {"threadId": {"$ref": "#/$defs/uuid"}, "tid": {"type": "integer", "minimum": 1, "maximum": 4294967295}, "creationFileTime": {"$ref": "#/$defs/positive"}}
+    }
+  }
+}

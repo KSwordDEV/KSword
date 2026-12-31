@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "MonitorConfig.h"
+#include "../../shared/ApiMonitorPlatform.h"
+#include <new>
 
 namespace apimon
 {
@@ -9,6 +11,7 @@ namespace apimon
 
         std::wstring QueryIniText(const std::wstring& iniPath, const wchar_t* keyName, const wchar_t* defaultText)
         {
+            // 身份、路径及其它业务字段保持原读取/格式边界，本模块不扩展其协议容量。
             wchar_t textBuffer[4096] = {};
             const DWORD copiedLength = ::GetPrivateProfileStringW(
                 L"monitor",
@@ -268,7 +271,8 @@ namespace apimon
         }
     }
 
-    bool LoadMonitorConfigForCurrentProcess(MonitorConfig* configOut, std::wstring* errorTextOut)
+    bool LoadMonitorConfigForCurrentProcess(MonitorConfig* configOut, std::wstring* errorTextOut,
+        const CooperativeSessionFiles* cooperative)
     {
         if (errorTextOut != nullptr)
         {
@@ -285,10 +289,12 @@ namespace apimon
 
         MonitorConfig configValue;
         configValue.targetPid = static_cast<std::uint32_t>(::GetCurrentProcessId());
-        configValue.configPath = ks::winapi_monitor::buildConfigPathForPid(configValue.targetPid);
+        configValue.configPath = cooperative ? cooperative->configPath :
+            ks::winapi_monitor::buildConfigPathForPid(configValue.targetPid);
 
         const DWORD fileAttributes = ::GetFileAttributesW(configValue.configPath.c_str());
-        if (fileAttributes == INVALID_FILE_ATTRIBUTES || (fileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+        if (fileAttributes == INVALID_FILE_ATTRIBUTES || (fileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+            || (cooperative && (fileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0))
         {
             if (errorTextOut != nullptr)
             {
@@ -323,6 +329,49 @@ namespace apimon
         configValue.injectionEndpoint.token = QueryIniText(configValue.configPath, L"injection_broker_token", L"");
         configValue.injectionEndpoint.hostPid = ::GetPrivateProfileIntW(L"monitor", L"injection_broker_pid", 0, configValue.configPath.c_str());
         ParseUnsignedInteger(QueryIniText(configValue.configPath, L"injection_broker_creation", L"0"), &configValue.injectionEndpoint.hostCreation);
+        configValue.transferHandoff.pipeName = QueryIniText(configValue.configPath, L"transfer_handoff_pipe", L"");
+        configValue.transferHandoff.token = QueryIniText(configValue.configPath, L"transfer_handoff_token", L"");
+        configValue.transferHandoff.hostPid = ::GetPrivateProfileIntW(L"monitor", L"transfer_handoff_pid", 0, configValue.configPath.c_str());
+        ParseUnsignedInteger(QueryIniText(configValue.configPath, L"transfer_handoff_creation", L"0"), &configValue.transferHandoff.hostCreation);
+        // 普通PID附加只发布保护同步端点；其它Hook继续使用独立的自动接续端点。
+        configValue.imageProtectionHandoff.pipeName = QueryIniText(configValue.configPath, L"image_protection_handoff_pipe", L"");
+        configValue.imageProtectionHandoff.token = QueryIniText(configValue.configPath, L"image_protection_handoff_token", L"");
+        configValue.imageProtectionHandoff.hostPid = ::GetPrivateProfileIntW(L"monitor", L"image_protection_handoff_pid", 0, configValue.configPath.c_str());
+        ParseUnsignedInteger(QueryIniText(configValue.configPath, L"image_protection_handoff_creation", L"0"), &configValue.imageProtectionHandoff.hostCreation);
+        configValue.imageProtectionSelfMainOnly = QueryIniBool(configValue.configPath, L"image_protection_self_main_only", false);
+        configValue.imageProtectionSelfOwnerEnabled = QueryIniBool(configValue.configPath, L"image_protection_self_owner_enabled", true);
+        // 单键完整原子配置，不能把截断的线程排除列表当成全进程范围。
+        std::vector<wchar_t> scopeText(30001);
+        const auto scopeChars = GetPrivateProfileStringW(L"monitor", L"thread_scope", L"", scopeText.data(),
+            static_cast<DWORD>(scopeText.size()), configValue.configPath.c_str());
+        if (scopeChars) {
+            ks::winapi_monitor::MonitorThreadScope scope;
+            FILETIME created{}, exited{}, kernel{}, user{};
+            if (scopeChars >= scopeText.size() - 1 ||
+                !ks::winapi_monitor::MonitorThreadScope::Decode(std::wstring_view(scopeText.data(), scopeChars), scope) ||
+                !GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user) ||
+                scope.processCreation != ((std::uint64_t(created.dwHighDateTime) << 32) | created.dwLowDateTime)) {
+                if (errorTextOut) *errorTextOut = L"Invalid Agent thread scope or process identity.";
+                return false;
+            }
+            configValue.threadScope = std::move(scope);
+        }
+        configValue.threadScopeMappingName = QueryIniText(configValue.configPath, L"thread_scope_mapping", L"");
+        configValue.threadScopeMappingSession = QueryIniText(configValue.configPath, L"thread_scope_mapping_session", L"");
+        if (!configValue.threadScopeMappingName.empty() || !configValue.threadScopeMappingSession.empty()) {
+            constexpr std::wstring_view prefix = L"Local\\KSwordApiThreadScope_";
+            const auto& name = configValue.threadScopeMappingName;
+            if (!configValue.threadScope || configValue.threadScopeMappingSession.empty() ||
+                configValue.threadScopeMappingSession != configValue.sessionId || configValue.sessionId.size() >= 128 ||
+                name.size() != prefix.size() + 32 + 1 + configValue.sessionId.size() || name.compare(0, prefix.size(), prefix) != 0 ||
+                name.compare(prefix.size() + 32, std::wstring::npos, L"_" + configValue.sessionId) != 0 ||
+                !std::all_of(name.begin() + prefix.size(), name.begin() + prefix.size() + 32, [](wchar_t ch) {
+                    return (ch >= L'0' && ch <= L'9') || (ch >= L'a' && ch <= L'f');
+                })) {
+                if (errorTextOut) *errorTextOut = L"Invalid Agent thread scope mapping identity.";
+                return false;
+            }
+        }
         configValue.enableFile = QueryIniBool(configValue.configPath, L"enable_file", true);
         configValue.enableRegistry = QueryIniBool(configValue.configPath, L"enable_registry", true);
         configValue.enableNetwork = QueryIniBool(configValue.configPath, L"enable_network", true);
@@ -338,20 +387,62 @@ namespace apimon
         configValue.enableLoader = QueryIniBool(configValue.configPath, L"enable_loader", true);
         configValue.autoInjectChild = QueryIniBool(configValue.configPath, L"auto_inject_child", false);
         configValue.captureCallStack = QueryIniBool(configValue.configPath, L"capture_call_stack", false);
-        configValue.enableRawFallback = QueryIniBool(configValue.configPath, L"enable_raw_fallback", false);
-        configValue.rawUseDefaultDenyList = QueryIniBool(configValue.configPath, L"raw_use_default_denylist", true);
-        configValue.rawModuleList = SplitIniList(QueryIniText(
-            configValue.configPath,
-            L"raw_modules",
-            ks::winapi_monitor::kDefaultRawHookModules));
-        // rawDenyList 只读取用户额外规则：
-        // - 输入：会话 INI 的 raw_denylist；
-        // - 处理：不再把内置默认黑名单写入这里，避免 raw_use_default_denylist=false 时误伤用户自定义规则；
-        // - 返回：空配置表示“没有额外规则”，内置默认规则由 HookTargets.cpp 在匹配阶段单独合并。
-        configValue.rawDenyList = SplitIniList(QueryIniText(
-            configValue.configPath,
-            L"raw_denylist",
-            L""));
+        DWORD rawError = ERROR_SUCCESS; // 四Raw读取/解析失败不发布局部配置，保留平台或真实资源错误。
+        try
+        {
+            const auto rawOptions = ks::winapi_monitor::readRawObservationIniOptions(configValue.configPath); // 四键绕过Profile内部值长限制，同一原文件一次读取。
+            const auto rawText = [&](const wchar_t* key, const wchar_t* fallback) { // 仅缺键补默认；空列表保留。
+                const auto found = rawOptions.find(key);
+                const auto text = found == rawOptions.end() ? std::wstring(fallback) : found->second;
+                if (text.find_first_of(L"\r\n\0", 0, 3) != std::wstring::npos)
+                    throw std::invalid_argument("invalid Raw INI value");
+                return text;
+            };
+            const auto rawBoolean = [&](const wchar_t* key, const wchar_t* fallback) { // Raw开关只接受完整0/1，不解析截断前缀。
+                const auto text = rawText(key, fallback);
+                if (text != L"0" && text != L"1") throw std::invalid_argument("invalid Raw INI boolean");
+                return text == L"1";
+            };
+            configValue.enableRawFallback = rawBoolean(L"enable_raw_fallback", L"0"); // 普通监控缺键语义保持false，合作根会显式发布true。
+            configValue.rawUseDefaultDenyList = rawBoolean(L"raw_use_default_denylist", L"1");
+            configValue.rawModuleList = SplitIniList(rawText(
+                L"raw_modules", ks::winapi_monitor::kDefaultRawHookModules));
+            // 额外黑名单仅来自用户值；显式空字符串表示无额外规则，不复制内置智能筛选名单。
+            configValue.rawDenyList = SplitIniList(rawText(L"raw_denylist", L""));
+        }
+        catch (const std::system_error& error)
+        {
+            rawError = error.code().value() ? static_cast<DWORD>(error.code().value()) : ERROR_GEN_FAILURE;
+        }
+        catch (const std::bad_alloc&)
+        {
+            rawError = ERROR_NOT_ENOUGH_MEMORY;
+        }
+        catch (const std::length_error&)
+        {
+            rawError = ERROR_BUFFER_OVERFLOW;
+        }
+        catch (const std::invalid_argument&)
+        {
+            rawError = ERROR_INVALID_DATA;
+        }
+        catch (...)
+        {
+            rawError = ERROR_GEN_FAILURE;
+        }
+        if (rawError != ERROR_SUCCESS)
+        {
+            if (errorTextOut)
+            {
+                try
+                {
+                    *errorTextOut = L"Raw observation configuration read failed; error=" + std::to_wstring(rawError);
+                }
+                catch (...) {} // 诊断文本分配失败不能把资源失败改成默认配置成功。
+            }
+            ::SetLastError(rawError);
+            return false;
+        }
         configValue.fakeSuccessEnabled = QueryIniBool(configValue.configPath, L"fake_success_enabled", false);
         configValue.fakeSuccessRawFallback = QueryIniBool(configValue.configPath, L"fake_success_raw_fallback", false);
         configValue.fakeSuccessRulesText = QueryIniText(
@@ -377,6 +468,20 @@ namespace apimon
             rawDetailLimit,
             64,
             static_cast<int>(ks::winapi_monitor::kMaxDetailChars - 1)));
+
+        if (cooperative && (configValue.sessionId.empty()
+            || configValue.sessionId.find_first_not_of(L"abcdefghijklmnopqrstuvwxyz0123456789_") != std::wstring::npos
+            || configValue.pipeName != ks::winapi_monitor::buildPipeNameForPid(configValue.targetPid) + L"_" + configValue.sessionId
+            || configValue.controllerSid != cooperative->userSid || configValue.stopFlagPath != cooperative->stopPath
+            || configValue.rootStopFlagPath != cooperative->stopPath || !configValue.pauseEventName.empty()
+            || configValue.autoInjectChild || configValue.fakeSuccessEnabled || configValue.fakeSuccessRawFallback
+            || configValue.clipboardReadAction != ClipboardPolicyAction::Allow
+            || configValue.clipboardWriteAction != ClipboardPolicyAction::Allow
+            || configValue.clipboardEnumAction != ClipboardPolicyAction::Allow))
+        {
+            if (errorTextOut) *errorTextOut = L"Invalid cooperative diagnostic session configuration.";
+            return false;
+        }
 
         configValue.valid = !configValue.pipeName.empty() && !configValue.stopFlagPath.empty();
         if (!configValue.valid)

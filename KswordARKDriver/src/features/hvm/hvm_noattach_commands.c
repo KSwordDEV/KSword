@@ -48,8 +48,15 @@ NTSTATUS KswordARKHvmNoAttachEditStopped(const KSWORD_ARK_HVM_NOATTACH_REQUEST *
     }
     else
     {
-        /* 双 bank 原子安装完整配置，旧 bank 仅在全核屏障后重用。 */
-        status = KswordARKHvmNoAttachEditBreakpoint(Request);
+        /* RUN_TO 也会放行目标，先核对所有旧映射；普通删除仍允许清理已失效行。 */
+        status = Request->operation == KSWORD_ARK_HVM_NOATTACH_RUN_TO
+            ? KswordARKHvmNoAttachValidateBreakpoints() : STATUS_SUCCESS;
+        /* 校验失败保持原停止，不发布一个已经丢失旧范围的新执行配置。 */
+        if (NT_SUCCESS(status))
+        {
+            /* 双 bank 安装完整配置，旧 bank 仅在全核屏障后重用。 */
+            status = KswordARKHvmNoAttachEditBreakpoint(Request);
+        }
         /* RUN_TO 只有安装成功才消费停点，安装失败仍停在原现场。 */
         if (NT_SUCCESS(status) && Request->operation == KSWORD_ARK_HVM_NOATTACH_RUN_TO)
         {

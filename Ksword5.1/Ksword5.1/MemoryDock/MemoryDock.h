@@ -169,6 +169,17 @@ public:
         std::uint64_t moduleSize,
         const QString& moduleName,
         ksword::memory_backend::MemoryAccessBackend backend);
+    // requestDumpProcessRange：对已按强身份附加的进程复用区域导出流程。
+    // 参数 pid：目标进程 PID；creationTime：目标进程创建 FILETIME。
+    // 参数 base：原始区域起始地址；bytes：原始区域字节数；backend：固定使用的 R3/R0 后端。
+    // 调用方法：MainWindow 完成 openProcessMemoryRange 的 Regions 附加回调后调用。
+    // 返回：无；参数无效或强身份租约不可用时沿用区域导出的提示框报告。
+    void requestDumpProcessRange(
+        std::uint32_t pid,
+        std::uint64_t creationTime,
+        std::uint64_t base,
+        std::uint64_t bytes,
+        ksword::memory_backend::MemoryAccessBackend backend);
     // prepareNavigationPages：按需准备工作台与内存调试页的真实控件树，供全局导航索引。
     // singleStep limits full search preparation to one existing page factory.
     // Complete cold bodies can skip an unvisited factory; compatibility callers
@@ -253,6 +264,7 @@ private:
         std::uint32_t state = 0;        // 状态（MEM_COMMIT / MEM_RESERVE / MEM_FREE）。
         std::uint32_t type = 0;         // 类型（MEM_IMAGE / MEM_MAPPED / MEM_PRIVATE）。
         QString mappedFilePath;         // 映射文件路径（如果可获取）。
+        std::optional<MEMORY_BASIC_INFORMATION> dumpRegion; // 指定子范围时保留原VQE完整边界，菜单整区导出无需此项。
     };
 
     // SearchValueType：

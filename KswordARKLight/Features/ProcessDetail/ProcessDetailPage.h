@@ -42,6 +42,9 @@ public:
         ULONGLONG expectedCreationTime100ns,
         const RECT& bounds);
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+    // 同一原详情页按完整进程/线程实例定位；历史说明与现场快照分别呈现。
+    static bool NavigateThreadInstance(HWND page, DWORD pid, ULONGLONG processCreation,
+        DWORD tid, ULONGLONG threadCreation, std::wstring archivedDetails);
 
 private:
     enum class TabIndex : std::size_t {
@@ -462,7 +465,8 @@ private:
     void SetSelectedThreadSuspendedByR0(bool suspended);
     void TerminateSelectedThread();
     void TerminateSelectedThreadByR0();
-    void ShowSelectedThreadSummary();
+    void ShowSelectedThreadSummary(bool popup = true);
+    void SelectRequestedThreadInstance();
     void OpenSelectedModuleFolder();
     void UnloadSelectedModule();
     void SuspendSelectedModuleThread();
@@ -488,6 +492,9 @@ private:
 private:
     DWORD processId_ = 0;
     ULONGLONG expectedCreationTime100ns_ = 0;
+    DWORD requestedThreadId_ = 0;
+    ULONGLONG requestedThreadCreation_ = 0;
+    std::wstring archivedThreadDetails_;
     HWND hwnd_ = nullptr;
     HWND tab_ = nullptr;
     HWND loadingOverlay_ = nullptr;

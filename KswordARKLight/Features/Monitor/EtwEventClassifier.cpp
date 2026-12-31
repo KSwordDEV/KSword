@@ -77,7 +77,9 @@ EtwCategory CategoryFromSummary(const std::wstring& loweredSummary) {
 
 EtwCategory ClassifyEtwEvent(const EtwEvent& eventRow) {
     if (!eventRow.providerText.empty()) {
-        const std::wstring loweredProvider = Lower(eventRow.providerText);
+        // 既有providerText保存原GUID，分类优先使用同一TDH快照的真实Provider名称。
+        const auto provider = eventRow.filterFields.find("provider_name");
+        const std::wstring loweredProvider = Lower(provider == eventRow.filterFields.end() ? eventRow.providerText : provider->second);
         for (const ProviderRule& rule : kProviderRules) {
             if (loweredProvider.find(rule.needle) != std::wstring::npos) {
                 return rule.category;

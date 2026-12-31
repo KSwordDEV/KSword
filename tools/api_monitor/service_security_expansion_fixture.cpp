@@ -12,9 +12,7 @@ template <class T> std::uint64_t ApiReturnBits(T value) {
 }
 void AppendWideText(wchar_t (&out)[ks::winapi_monitor::kMaxDetailChars], const wchar_t* text) { wcscat_s(out, text); }
 void AppendHexText(wchar_t (&out)[ks::winapi_monitor::kMaxDetailChars], std::uint64_t value) { wchar_t tmp[32]; swprintf_s(tmp, L"%llx", static_cast<unsigned long long>(value)); wcscat_s(out, tmp); }
-struct ScopedHookGuard { bool bypass() const { return false; } };
-int BeginApiCallClock() { return 1; }
-int EndApiCallClock(int) { return 2; }
+#include "tools/api_monitor/fixtures/GeneratedWrapperCompat.h"
 static int events, lastCategory, lastStatus; static std::uint64_t lastReturn;
 void SendRawEventWithMetrics(ks::winapi_monitor::EventCategory category, const wchar_t*, const wchar_t*, int status, const wchar_t*, bool hasReturn, std::uint64_t value, int duration) {
     ++events; lastCategory = static_cast<int>(category); lastStatus = status; lastReturn = value;

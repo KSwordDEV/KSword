@@ -7,6 +7,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <utility>
 
 namespace Ksword::Features::Memory {
 namespace {
@@ -232,6 +233,50 @@ DriverMemoryReadResult DriverMemoryClient::ReadMemory(const DriverMemoryReadRequ
     result.fieldFlags = driverResult.fieldFlags;
     result.bytes = driverResult.data;
     result.statusText = FormatReadStatus(request, driverResult);
+    return result;
+}
+
+// 输入现场范围及原进程创建时间，输出完整读取或原失败；不回退PID-only读取或填零。
+DriverMemoryReadResult DriverMemoryClient::ReadMemoryVerified(
+    const DriverMemoryReadRequest& request,
+    const std::uint64_t expectedCreationTime100ns) {
+    if (request.processId <= 4U || !expectedCreationTime100ns || !request.length ||
+        request.length > KSWORD_ARK_MEMORY_READ_MAX_BYTES || !request.address ||
+        request.length - 1U > std::numeric_limits<std::uint64_t>::max() - request.address) {
+        return MakeReadValidationError(request, L"现场读取需要有效进程创建时间和完整有界范围。");
+    }
+
+    // client复用正式ArkDriverClient；device只打开已有设备，不尝试加载驱动。
+    const ksword::ark::DriverClient client;
+    auto device = client.openSilently(GENERIC_READ | GENERIC_WRITE);
+    if (!device.isValid()) {
+        DriverMemoryReadResult failure; // 保留打开失败，调用者不会发布空字节文件。
+        failure.win32Error = ::GetLastError();
+        failure.statusText = L"无法打开KSword驱动 · Win32 " + std::to_wstring(failure.win32Error);
+        return failure;
+    }
+
+    // driverResult通过既有verified协议在被引用的EPROCESS上核验创建时间和读取范围。
+    auto driverResult = client.readVirtualMemoryVerified(request.processId, expectedCreationTime100ns,
+        request.address, static_cast<std::uint32_t>(request.length), 0, &device);
+    DriverMemoryReadResult result; // 对外success仅表示完整范围，不沿用普通内存页允许partial的语义。
+    result.success = driverResult.io.ok && driverResult.readStatus == KSWORD_ARK_MEMORY_READ_STATUS_OK &&
+        driverResult.lookupStatus >= 0 && driverResult.copyStatus >= 0 &&
+        driverResult.bytesRead == request.length && driverResult.data.size() == request.length;
+    result.win32Error = driverResult.io.win32Error;
+    if (!result.success && !result.win32Error) {
+        result.win32Error = ERROR_PARTIAL_COPY;
+    }
+    result.protocolStatus = driverResult.readStatus;
+    result.copyStatus = static_cast<std::uint32_t>(driverResult.copyStatus);
+    result.fieldFlags = driverResult.fieldFlags;
+
+    // statusText保留传输、协议、实际字节数及身份查询状态；失败时不向导出器交付部分字节。
+    result.statusText = FormatReadStatus(request, driverResult) + L"; creation=" +
+        std::to_wstring(expectedCreationTime100ns) + L"; lookup=" + std::to_wstring(driverResult.lookupStatus);
+    if (result.success) {
+        result.bytes = std::move(driverResult.data);
+    }
     return result;
 }
 

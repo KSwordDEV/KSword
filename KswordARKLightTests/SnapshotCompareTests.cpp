@@ -2208,7 +2208,8 @@ void TestPersistenceAtLoad(KswordTests::Suite& s) {
     s.expect(text.size() > 1024U * 1024U,
              L"D-06 the load-scale document really is large enough to matter");
 
-    const SnapshotLoadResult withGenericLimits = ReadSnapshotJson(text, JsonLimits{});
+    // JsonLimits{} 缺省不设容量预算；通用的外来输入档是 UntrustedJsonLimits()。
+    const SnapshotLoadResult withGenericLimits = ReadSnapshotJson(text, UntrustedJsonLimits());
     s.expect(withGenericLimits.status == SnapshotLoadStatus::LimitExceeded,
              L"D-06 the generic untrusted-input limits reject the module's own load-scale document");
     s.expect(withGenericLimits.errorDetail == std::string("NodeLimit"),

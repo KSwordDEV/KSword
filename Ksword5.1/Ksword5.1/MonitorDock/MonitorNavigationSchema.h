@@ -25,7 +25,18 @@ namespace ks::monitor
         const char* translationKey; const char* icon; const char* search;
         bool defaultCurrent;
     };
-    inline constexpr std::array<MonitorNavigationSpec, 9> MonitorNavigationSpecs{{
+    // 行为分析及其子页的稳定 ID 同时供真实页签、冷目录与外部导航使用。
+    inline constexpr char BehaviorAnalysisRootId[] = "monitor.behavior_analysis";
+    inline constexpr char BehaviorAnalysisOverviewId[] = "monitor.behavior_analysis.overview";
+    inline constexpr char BehaviorAnalysisSamplesId[] = "monitor.behavior_analysis.samples";
+    inline constexpr char BehaviorAnalysisRulesId[] = "monitor.behavior_analysis.rules";
+    inline constexpr char BehaviorAnalysisBreakpointsId[] = "monitor.behavior_analysis.breakpoints";
+    inline constexpr char BehaviorAnalysisDataWatchId[] = "monitor.behavior_analysis.data_watch";
+    inline constexpr char BehaviorAnalysisProcessGroupId[] = "monitor.behavior_analysis.process_group";
+    inline constexpr char BehaviorAnalysisExecutionGroupId[] = "monitor.behavior_analysis.execution_group";
+    inline constexpr char BehaviorAnalysisNetworkTrafficId[] = "monitor.behavior_analysis.network_traffic"; // 同采样流量参数及只读正文入口。
+    // 行为分析子页顺序即页签顺序：项目、监控与事件、断点、进程集合、执行组、网络流量、行为规则。
+    inline constexpr std::array<MonitorNavigationSpec, 17> MonitorNavigationSpecs{{
         {"process-trace", "", L"进程定向", "monitor.tab.process_trace", ":/Icon/process_main.svg", "process|trace", true},
         {"kernel-callback", "", L"内核回调", "monitor.tab.kernel_callback", ":/Icon/process_threads.svg", "kernelcallback|callback", false},
         {"direct-kernel-call", "", L"直接内核调用", "monitor.tab.direct_kernel_call", ":/Icon/process_threads.svg", "directkernelcall|syscall", false},
@@ -34,7 +45,16 @@ namespace ks::monitor
         {"winapi-coverage", "winapi", L"API 覆盖", "", "", "coverage|hooks", false},
         {"wmi", "", L"WMI", "monitor.tab.wmi", "", "subscription|provider", false},
         {"etw", "", L"ETW监控", "monitor.tab.etw", "", "event|trace|provider", false},
-        {"ark-risk", "", L"ARK 风险中心", "monitor.tab.ark_risk_center", ":/Icon/process_critical.svg", "risk|ark-risk-center", false}
+        {"ark-risk", "", L"ARK 风险中心", "monitor.tab.ark_risk_center", ":/Icon/process_critical.svg", "risk|ark-risk-center", false},
+        {BehaviorAnalysisRootId, "", L"行为分析", "monitor.tab.behavior_analysis", ":/Icon/process_details.svg",
+            "behavioranalysis|behavior|behaviour|analysis|trace|offline", false},
+        {BehaviorAnalysisSamplesId, BehaviorAnalysisRootId, L"项目", "monitor.tab.behavior_analysis.samples", "", "project|sample|archive", true},
+        {BehaviorAnalysisOverviewId, BehaviorAnalysisRootId, L"监控与事件", "monitor.tab.behavior_analysis.overview", "", "overview|events|evidence|monitor|start|scan|etw|api", false},
+        {BehaviorAnalysisBreakpointsId, BehaviorAnalysisRootId, L"断点", "monitor.tab.behavior_analysis.breakpoints", "", "breakpoint|debug|watch|data|write", false},
+        {BehaviorAnalysisProcessGroupId, BehaviorAnalysisRootId, L"进程集合", "monitor.tab.behavior_analysis.process_group", "", "processgroup|group|suspend|resume", false},
+        {BehaviorAnalysisExecutionGroupId, BehaviorAnalysisRootId, L"执行组", "monitor.tab.behavior_analysis.execution_group", "", "executiongroup|execution|group", false},
+        {BehaviorAnalysisNetworkTrafficId, BehaviorAnalysisRootId, L"网络流量", "monitor.tab.behavior_analysis.network_traffic", "", "network|traffic|packet", false},
+        {BehaviorAnalysisRulesId, BehaviorAnalysisRootId, L"行为规则", "monitor.tab.behavior_analysis.rules", "", "rule|editor|replay", false}
     }};
     inline const MonitorNavigationSpec* FindMonitorNavigationSpec(const QString& id)
     {

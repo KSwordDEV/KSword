@@ -13196,6 +13196,40 @@ void MainWindow::focusMemoryDockByPid(const quint32 pid)
     }
 }
 
+// 只惰性取得现有 MemoryDock，并在强身份附加完成后交接原始范围导出。
+void MainWindow::requestAnalysisMemoryDump(
+    const quint32 pid,
+    const quint64 creationTime,
+    const quint64 base,
+    const quint64 bytes,
+    const bool kernel)
+{
+    if (m_dockMemory == nullptr)
+    {
+        return;
+    }
+    ensureDockContentInitialized(m_dockMemory); // 唯一导出 owner；不显示或切换全局 Dock。
+    if (m_memoryWidget == nullptr)
+    {
+        return;
+    }
+
+    const QPointer<MemoryDock> memoryOwner(m_memoryWidget); // 附加回调期间保护惰性内容实例。
+    const auto backend = kernel
+        ? ksword::memory_backend::MemoryAccessBackend::StandardDriver
+        : ksword::memory_backend::MemoryAccessBackend::UserMode;
+    memoryOwner->openProcessMemoryRange(static_cast<std::uint32_t>(pid), creationTime,
+        base, bytes, MemoryDock::ProcessMemoryDestination::Regions,
+        [memoryOwner, pid, creationTime, base, bytes, backend](const bool attached)
+        {
+            if (attached && memoryOwner)
+            {
+                memoryOwner->requestDumpProcessRange(static_cast<std::uint32_t>(pid),
+                    creationTime, base, bytes, backend);
+            }
+        });
+}
+
 void MainWindow::focusMemoryDockDdmaPage()
 {
     kLogEvent focusDdmaEvent;
@@ -13254,6 +13288,16 @@ void MainWindow::startNetworkMonitorByPid(const quint32 pid)
         withTemporaryNonTopMostForDockSwitch([this] { m_dockNetwork->raise(); });
         m_dockNetwork->setVisible(true);
     }
+}
+
+// 只取得网络页的唯一业务实例；调用方借用筛选控件，不改变原采集/导航状态。
+NetworkDock* MainWindow::networkFilterOwner()
+{
+    if (m_dockNetwork)
+    {
+        ensureDockContentInitialized(m_dockNetwork);
+    }
+    return m_networkWidget;
 }
 
 void MainWindow::focusWindowDockByPids(const QString& pidListText)

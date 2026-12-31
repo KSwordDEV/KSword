@@ -43,6 +43,10 @@ SaveTextFileResult ChooseTextExportDestination(HWND owner,
 SaveTextFileResult WriteUtf8TextToDestination(const TextExportDestination& destination,
     const std::wstring& text, const std::wstring& evidenceSource,
     const std::wstring& evidenceFormat, std::wstring* errorOut = nullptr);
+SaveTextFileResult WriteBinaryToDestination(const TextExportDestination& destination,
+    const std::vector<std::uint8_t>& bytes, const std::wstring& evidenceSource,
+    const std::wstring& evidenceText, std::wstring* errorOut = nullptr,
+    const wchar_t* evidenceFormat = L"binary");
 
 // BuildVisibleVirtualListTsv serializes the currently visible rows of a virtual
 // list with the supplied column captions. It deliberately follows the active

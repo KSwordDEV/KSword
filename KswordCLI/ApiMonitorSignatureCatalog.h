@@ -63,7 +63,10 @@ public:
         if(!file.read(data.data(),static_cast<std::streamsize>(data.size())) || file.peek()!=std::char_traits<char>::eof())
             throw std::invalid_argument("signature catalog changed during read");
         const auto checksum=digest(data);
-        Ksword::Evidence::JsonLimits limits;limits.maxTotalBytes=16*1024*1024;limits.maxTotalNodes=1000000;
+        // 签名目录文件：从外来输入上限档出发，只放宽输入总量、节点数和节点字节。
+        Ksword::Evidence::JsonLimits limits=Ksword::Evidence::UntrustedJsonLimits();
+        limits.maxTotalBytes=16*1024*1024;
+        limits.maxTotalNodes=1000000;
         limits.maxEstimatedNodeBytes=160u*1024u*1024u;
         const auto parsed=Ksword::Evidence::ParseJson(data,limits);
         if(!parsed.ok())throw std::invalid_argument("invalid or oversized signature catalog JSON");

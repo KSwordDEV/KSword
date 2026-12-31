@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/behavior-analysis/native-sampling-scope-v1.schema.json",
+  "title": "KSword 原生捕获环境与原owner范围 v1",
+  "$comment": "仅用于raw-native顶层可选samplingScope；原facts/effects及decoder revision 1..7不变。旧档缺字段保持Unknown。schema结构通过不认证producer，不证明remote资格、控制、mapping或content版本；strict须将owner/process与同条原文逐字段绑定。sample.json可选samplingEnvironment引用environment，不能借给后续owner。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "environment", "owner", "process"],
+  "properties": {
+    "kind": {"const": "native-sampling-scope-v1"},
+    "environment": {"$ref": "#/$defs/environment"},
+    "owner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectId", "sampleId", "sessionId", "epoch", "backendInstanceId"],
+      "properties": {
+        "projectId": {"$ref": "#/$defs/uuid"},
+        "sampleId": {"$ref": "#/$defs/uuid"},
+        "sessionId": {"$ref": "#/$defs/uuid"},
+        "epoch": {"$ref": "#/$defs/uuid"},
+        "backendInstanceId": {"$ref": "#/$defs/uuid"}
+      }
+    },
+    "process": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pid", "creationFileTime", "processInstanceId"],
+      "properties": {
+        "pid": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+        "creationFileTime": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+        "processInstanceId": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/uuid"}]}
+      }
+    }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "not": {"const": "00000000-0000-0000-0000-000000000000"}
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "machineId", "bootId", "machineSource", "bootSource", "producerAuthenticated"],
+      "properties": {
+        "kind": {"const": "local-sampling-environment-v1"},
+        "machineId": {
+          "oneOf": [
+            {"type": "null"},
+            {"type": "string", "pattern": "^windows-installation-machineguid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "not": {"const": "windows-installation-machineguid:00000000-0000-0000-0000-000000000000"}}
+          ]
+        },
+        "bootId": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/uuid"}]},
+        "machineSource": {"const": "windows-machine-guid"},
+        "bootSource": {"const": "windows-boot-identifier"},
+        "producerAuthenticated": {"type": "null"}
+      }
+    }
+  }
+}

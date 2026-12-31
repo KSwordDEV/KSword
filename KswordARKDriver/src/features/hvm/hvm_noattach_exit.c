@@ -212,6 +212,8 @@ static BOOLEAN NaFail(KSW_HVM_RESIDENT_VCPU *Context, ULONG *Action)
 {
     /* 请求回滚前先停止发布执行控制。 */
     InterlockedExchange(&g_KswordNoAttach.Enabled, 0L);
+    /* 故障退出不再保有完整进程用户门控保证。 */
+    InterlockedExchange(&g_KswordNoAttach.ProcessGateSynchronized, 0L);
     /* 确认全部处理器退出 VMX 前，保留所有资源。 */
     InterlockedExchange(&g_KswordNoAttach.State, KSWORD_ARK_HVM_NOATTACH_RECOVERY_REQUIRED);
     /* 用户态 RSP 不能被 CPL0 的 native-return 汇编当作内核栈写入。 */
@@ -402,6 +404,23 @@ BOOLEAN KswordARKHvmNoAttachHandleExit(KSW_HVM_RESIDENT_VCPU *Context, KSW_HVM_G
             /* 不同线程、同页其他指令或物理别名只放行当前 CPU 一条指令。 */
             if (NaTargetUserThread())
             {
+                /* 真实执行命中前重查当前来宾VA/PFN，旧物理页别名不能给已替换站点授予命中。 */
+                if (!KswordARKHvmNoAttachVerifyRootMappings(Context, bank))
+                {
+                    /* 失效后只发布真实FETCH停止，不冒充原执行断点已命中。 */
+                    if (InterlockedCompareExchange(&g_KswordNoAttach.State, KSW_NOATTACH_PUBLISHING,
+                        KSWORD_ARK_HVM_NOATTACH_RUNNING) == KSWORD_ARK_HVM_NOATTACH_RUNNING)
+                    {
+                        /* 本轮尚未同步其它核，不沿用旧全进程暂停保证。 */
+                        InterlockedExchange(&g_KswordNoAttach.ProcessGateSynchronized, 0L);
+                        /* 停止指令仍不执行，内核保持可调度。 */
+                        if (!NaRoot(g_KswordNoAttach.UserGateEptp)) { return NaFail(Context, Action); }
+                        /* 沿原唯一现场发布链保留RIP、寄存器和新的stopId。 */
+                        return NaPublishResult(Context, Frame, KSWORD_ARK_HVM_NOATTACH_STOP_FETCH, 0UL, Action);
+                    }
+                    /* 与控制或撤销竞争失败仍保持用户门控。 */
+                    return NaRoot(g_KswordNoAttach.UserGateEptp) ? TRUE : NaFail(Context, Action);
+                }
                 /* 多个地址可以共用同一受限物理页。 */
                 for (i = 0UL; i < bank->Count; ++i)
                 {
@@ -417,6 +436,8 @@ BOOLEAN KswordARKHvmNoAttachHandleExit(KSW_HVM_RESIDENT_VCPU *Context, KSW_HVM_G
                                                    KSWORD_ARK_HVM_NOATTACH_RUNNING) == KSWORD_ARK_HVM_NOATTACH_RUNNING)
                     {
                         /* 保持原指令未执行，并允许系统内核继续调度。 */
+                        /* 新断点尚未同步其它 CPU，不沿用上一轮进程暂停成功。 */
+                        InterlockedExchange(&g_KswordNoAttach.ProcessGateSynchronized, 0L);
                         if (!NaRoot(g_KswordNoAttach.UserGateEptp)) { return NaFail(Context, Action); }
                         /* 一次性断点只撤销自身精确地址资格，不放宽共享页权限。 */
                         if ((row->flags & KSWORD_ARK_HVM_NOATTACH_BP_ONESHOT) != 0UL)
@@ -467,6 +488,20 @@ BOOLEAN KswordARKHvmNoAttachHandleExit(KSW_HVM_RESIDENT_VCPU *Context, KSW_HVM_G
             /* 其它线程保持可运行，并截获下一次特权级转换。 */
             if (!NaTargetUserThread())
             {
+                /* 目标同进程的其它用户线程不发布或覆盖主线程现场。 */
+                BOOLEAN processTarget = FALSE;
+                /* 体系结构读取失败走原故障清退，不能作为其它进程而放宽。 */
+                if (!NT_SUCCESS(KswordARKHvmNoAttachProcessUserTarget(&processTarget)))
+                {
+                    /* 不带着无法判定的目标身份继续。 */
+                    return NaFail(Context, Action);
+                }
+                /* 不在 root 自旋或注入异常，保留受限 VM-entry，内核中断仍可调度。 */
+                if (processTarget)
+                {
+                    /* 新线程首次用户取指同样受限，不依赖现存线程枚举。 */
+                    return TRUE;
+                }
                 /* 内核入口门禁也可捕获同一地址空间内的线程调度。 */
                 return NaRoot(g_KswordNoAttach.KernelGateEptp) ? TRUE : NaFail(Context, Action);
             }
@@ -486,6 +521,16 @@ BOOLEAN KswordARKHvmNoAttachHandleExit(KSW_HVM_RESIDENT_VCPU *Context, KSW_HVM_G
                 /* 与命令占用或退出竞争失败时仍保持门禁。 */
                 return TRUE;
             }
+            /* 控制面核验后仍可能发生COW/重映射，实际消费继续/单步/编辑前再次走当前来宾页表。 */
+            if ((state == KSWORD_ARK_HVM_NOATTACH_CONTINUE_PENDING ||
+                state == KSWORD_ARK_HVM_NOATTACH_STEP_PENDING || state == KSWORD_ARK_HVM_NOATTACH_CONTEXT_PENDING) &&
+                !KswordARKHvmNoAttachVerifyRootMappings(Context, bank))
+            {
+                /* 没有执行指令或写寄存器，恢复原STOPPED身份供查询及按ID删除STALE站点。 */
+                (void)InterlockedCompareExchange(&g_KswordNoAttach.State, KSWORD_ARK_HVM_NOATTACH_STOPPED, state);
+                /* 不修改原快照、stopId、EPT权限或全核同步位，不为失败动作补造成功。 */
+                return TRUE;
+            }
             /* 编辑只在原现场完全一致时提交，随后仍保持停止。 */
             if (state == KSWORD_ARK_HVM_NOATTACH_CONTEXT_PENDING)
             {
@@ -502,8 +547,10 @@ BOOLEAN KswordARKHvmNoAttachHandleExit(KSW_HVM_RESIDENT_VCPU *Context, KSW_HVM_G
                 if (InterlockedCompareExchange(&g_KswordNoAttach.State, KSWORD_ARK_HVM_NOATTACH_RUNNING,
                                                state) == state)
                 {
-                    /* 只有当前取指确实落在受限物理页时，才需要逐指令临时放行。 */
+                    /* 当前取指物理页用于决定是否需要逐指令临时放行。 */
                     ULONGLONG physical = 0ULL;
+                    /* 继续释放本轮用户门控，不携带旧全核暂停成功位。 */
+                    InterlockedExchange(&g_KswordNoAttach.ProcessGateSynchronized, 0L);
                     /* 原暂停点可能在 ntdll 的系统调用处，与断点页完全无关。 */
                     if (bank->Count != 0UL)
                     {

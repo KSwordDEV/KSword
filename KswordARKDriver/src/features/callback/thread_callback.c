@@ -15,6 +15,7 @@ Environment:
 --*/
 
 #include "callback_internal.h"
+#include "thread_gate.h" // 双通知候选与原创建者事实分工，不替换legacy注册。
 
 VOID
 KswordArkThreadCreateNotify(
@@ -63,6 +64,9 @@ KswordArkThreadCreateNotify(
     // 线程遥测在规则匹配前发布，保证无规则配置时仍能完整监控。
     if (KswordArkCallbackMonitorIsEnabled(KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_THREAD)) {
         KSWORD_ARK_CALLBACK_MONITOR_EVENT_INPUT monitorInput;
+        KSWORD_ARK_THREAD_NOTIFY_FACT threadFact; // 仅在原线程遥测已启用时冻结原对象身份。
+        KswordArkCallbackThreadEvidenceCapture(ProcessId, ThreadId, Create, &threadFact); // 无阻塞等待或目标执行操作。
+        KswThreadGateCreated(&threadFact); // 原创建者在系统Ready目标之前预约；此处不挂起、不等R3。
         RtlZeroMemory(&monitorInput, sizeof(monitorInput));
         monitorInput.Category = KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_THREAD;
         monitorInput.Operation = operationType;
@@ -73,7 +77,7 @@ KswordArkThreadCreateNotify(
         monitorInput.SessionId = targetSessionId;
         monitorInput.ProcessName = &initiatorPath;
         monitorInput.Path = &targetPath;
-        KswordArkCallbackMonitorPublish(&monitorInput);
+        KswordArkCallbackMonitorPublishThread(&monitorInput, &threadFact); // 原环同槽提交，不新增采集旁路。
     }
 
     matchStatus = KswordArkCallbackMatchRule(
@@ -105,6 +109,7 @@ KswordArkThreadCallbackRegister(
 
     status = PsSetCreateThreadNotifyRoutine(KswordArkThreadCreateNotify);
     if (NT_SUCCESS(status)) {
+        KswThreadGateInitialize(); // 可选第二通知失败仍保留原创建者来源。
         // 注册期全局 runtime 尚未发布，必须用显式 runtime 版本写日志。
         KswordArkCallbackLogFrameForRuntime(runtime, "Info", "Thread create callback registered.");
     }
@@ -119,6 +124,7 @@ KswordArkThreadCallbackUnregister(
     NTSTATUS status = STATUS_SUCCESS;
     UNREFERENCED_PARAMETER(runtime);
 
+    KswThreadGateUninitialize(); // 先归还自有计数、排空第二通知和恢复线程，再注销创建者。
     status = PsRemoveCreateThreadNotifyRoutine(KswordArkThreadCreateNotify);
     if (NT_SUCCESS(status)) {
         KswordArkCallbackLogFrame("Info", "Thread create callback unregistered.");

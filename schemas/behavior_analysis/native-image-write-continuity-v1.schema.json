@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/behavior-analysis/native-image-write-continuity-v1.schema.json",
+  "title": "KSword 原映像写关注与精确入口并存事实修订 1",
+  "$comment": "同原owner的原异常队列/raw-native事务。strict另核原写序号、完整owner/强进程/线程、原范围、follow票据和当次读取；状态字段不认证OS映射实例、CPU fetch或恶意。API失效anchor只表示最后已见debug事件。",
+  "type": "object", "additionalProperties": false,
+  "required": ["kind", "projectId", "sampleId", "sessionId", "epoch", "source", "historical", "observation", "recordSequence", "event", "target", "imageWriteFollow", "watch", "write", "entryRead", "status", "claims"],
+  "properties": {
+    "kind": {"const": "native-image-write-continuity-v1"},
+    "projectId": {"$ref": "#/$defs/uuid"}, "sampleId": {"$ref": "#/$defs/uuid"},
+    "sessionId": {"$ref": "#/$defs/uuid"}, "epoch": {"$ref": "#/$defs/uuid"},
+    "source": {"const": "native-debug-owner"}, "historical": {"const": true},
+    "observation": {"enum": ["follow-installed", "write-before", "write-completed", "entry-read", "application-exception", "mapping-invalidated", "thread-exited", "recovery-required", "retiring", "restored", "continue-failed", "cancelled", "process-exited", "write-interrupted"]},
+    "recordSequence": {"$ref": "#/$defs/positive"},
+    "event": {
+      "type": "object", "additionalProperties": false,
+      "required": ["backendInstanceId", "serial", "tid", "threadCreationFileTime"],
+      "properties": {"backendInstanceId": {"$ref": "#/$defs/uuid"}, "serial": {"$ref": "#/$defs/positive"},
+        "tid": {"$ref": "#/$defs/id32"}, "threadCreationFileTime": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/positive"}]}}
+    },
+    "target": {
+      "type": "object", "additionalProperties": false, "required": ["pid", "creationFileTime", "processInstanceId"],
+      "properties": {"pid": {"$ref": "#/$defs/id32"}, "creationFileTime": {"$ref": "#/$defs/positive"}, "processInstanceId": {"$ref": "#/$defs/text"}}
+    },
+    "imageWriteFollow": {"$ref": "#/$defs/follow"}, "watch": {"$ref": "#/$defs/watch"},
+    "write": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/write"}]},
+    "entryRead": {"oneOf": [{"type": "null"}, {"$ref": "native-image-entry-read-v1.schema.json"}]},
+    "status": {
+      "type": "object", "additionalProperties": false, "required": ["stage", "error", "protectionOwned", "stepResourcesOwned", "debugSlotsOwned"],
+      "properties": {"stage": {"$ref": "#/$defs/text"}, "error": {"$ref": "#/$defs/u32"},
+        "protectionOwned": {"type": "boolean"}, "stepResourcesOwned": {"type": "boolean"}, "debugSlotsOwned": {"type": "boolean"}}
+    },
+    "claims": {
+      "type": "object", "additionalProperties": false, "required": ["osMappingInstanceContinuous", "cpuFetchBytes", "malicious"],
+      "properties": {"osMappingInstanceContinuous": {"type": "null"}, "cpuFetchBytes": {"type": "null"}, "malicious": {"type": "null"}}
+    },
+    "samplingScope": {"$ref": "native-sampling-scope-v1.schema.json"}
+  },
+  "allOf": [
+    {"if": {"properties": {"observation": {"enum": ["write-before", "write-completed", "write-interrupted"]}}},
+      "then": {"properties": {"write": {"$ref": "#/$defs/write"}}}, "else": {"properties": {"write": {"type": "null"}}}},
+    {"if": {"properties": {"observation": {"const": "entry-read"}}},
+      "then": {"properties": {"entryRead": {"$ref": "native-image-entry-read-v1.schema.json"}}}, "else": {"properties": {"entryRead": {"type": "null"}}}},
+    {"if": {"properties": {"observation": {"const": "restored"}}}, "then": {"properties": {"status": {"properties": {
+      "error": {"const": 0}, "protectionOwned": {"const": false}, "stepResourcesOwned": {"const": false}, "debugSlotsOwned": {"const": false}}}}}},
+    {"if": {"properties": {"observation": {"enum": ["recovery-required", "continue-failed"]}}},
+      "then": {"properties": {"status": {"properties": {"error": {"minimum": 1}}}}}}
+  ],
+  "$defs": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+    "text": {"type": "string", "minLength": 1},
+    "u64": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "positive": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "u32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "id32": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+    "bytes": {"type": "array", "maxItems": 64, "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+    "eventKey": {"type": "object", "additionalProperties": false, "required": ["backendInstanceId", "serial"],
+      "properties": {"backendInstanceId": {"$ref": "#/$defs/uuid"}, "serial": {"$ref": "#/$defs/positive"}}},
+    "owner": {"type": "object", "additionalProperties": false, "required": ["sampleId", "sessionId", "epoch", "backendInstanceId"],
+      "properties": {"sampleId": {"$ref": "#/$defs/uuid"}, "sessionId": {"$ref": "#/$defs/uuid"}, "epoch": {"$ref": "#/$defs/uuid"}, "backendInstanceId": {"$ref": "#/$defs/uuid"}}},
+    "stop": {"type": "object", "additionalProperties": false, "required": ["owner", "event", "groupId", "stopId", "requestId", "expectedStateRevision"],
+      "properties": {"owner": {"$ref": "#/$defs/owner"}, "event": {"$ref": "#/$defs/eventKey"}, "groupId": {"$ref": "#/$defs/text"},
+        "stopId": {"$ref": "#/$defs/text"}, "requestId": {"$ref": "#/$defs/text"}, "expectedStateRevision": {"$ref": "#/$defs/positive"}}},
+    "follow": {"type": "object", "additionalProperties": false,
+      "required": ["revision", "stop", "requestAddress", "entryAddress", "bindingRequestId", "bindingRevision", "pid", "processCreationFileTime", "processInstanceId", "converted", "rollbackComplete", "sourceWriteSequence", "sourceWriteEvent", "sourceWriteTid", "sourceWriteThreadCreationFileTime"],
+      "properties": {"revision": {"const": 1}, "stop": {"$ref": "#/$defs/stop"}, "requestAddress": {"$ref": "#/$defs/positive"},
+        "entryAddress": {"$ref": "#/$defs/positive"}, "bindingRequestId": {"$ref": "#/$defs/text"}, "bindingRevision": {"$ref": "#/$defs/positive"},
+        "pid": {"$ref": "#/$defs/id32"}, "processCreationFileTime": {"$ref": "#/$defs/positive"}, "processInstanceId": {"$ref": "#/$defs/text"},
+        "converted": {"const": true}, "rollbackComplete": {"const": true}, "sourceWriteSequence": {"$ref": "#/$defs/positive"},
+        "sourceWriteEvent": {"$ref": "#/$defs/eventKey"}, "sourceWriteTid": {"$ref": "#/$defs/id32"}, "sourceWriteThreadCreationFileTime": {"$ref": "#/$defs/positive"}}},
+    "watch": {"type": "object", "additionalProperties": false, "required": ["address", "bytes", "allocationBase", "regionBase", "regionBytes", "regionProtection"],
+      "properties": {"address": {"$ref": "#/$defs/positive"}, "bytes": {"$ref": "#/$defs/positive"}, "allocationBase": {"$ref": "#/$defs/positive"},
+        "regionBase": {"$ref": "#/$defs/positive"}, "regionBytes": {"$ref": "#/$defs/positive"}, "regionProtection": {"$ref": "#/$defs/u32"}}},
+    "write": {"type": "object", "additionalProperties": false,
+      "required": ["sequence", "instructionAddress", "faultAddress", "writeAddress", "tid", "threadCreationFileTime", "before", "after", "advanceSupported", "completed", "decodeError", "protection"],
+      "properties": {"sequence": {"$ref": "#/$defs/positive"}, "instructionAddress": {"$ref": "#/$defs/positive"}, "faultAddress": {"$ref": "#/$defs/positive"},
+        "writeAddress": {"$ref": "#/$defs/u64"}, "tid": {"$ref": "#/$defs/id32"}, "threadCreationFileTime": {"$ref": "#/$defs/positive"},
+        "before": {"$ref": "#/$defs/bytes"}, "after": {"$ref": "#/$defs/bytes"}, "advanceSupported": {"type": "boolean"}, "completed": {"type": "boolean"},
+        "decodeError": {"$ref": "#/$defs/u32"}, "protection": {"type": ["null", "object"], "$comment": "完整原NativeImageWriteProtectionDocument形状及序号/线程/写范围关系由共享生产strict复核。"}}}
+  }
+}

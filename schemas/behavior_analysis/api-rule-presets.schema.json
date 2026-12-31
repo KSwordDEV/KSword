@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/behavior_analysis/api-rule-presets.schema.json",
+  "title": "KSword API observation rule presets",
+  "description": "Schema version 1 remains readable. Omitted expressionProfile preserves predicate-expr-v2 admission. Expression parsing and field binding are additionally checked by the product.",
+  "type": "object",
+  "required": ["schemaVersion", "presetSet", "profiles", "behaviorRules"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "presetSet": { "$ref": "#/$defs/id" },
+    "expressionProfile": {
+      "enum": ["predicate-expr-v1", "predicate-expr-v2", "predicate-expr-v3"],
+      "default": "predicate-expr-v2"
+    },
+    "profiles": {
+      "type": "object",
+      "required": ["grouped", "by-category"],
+      "properties": {
+        "grouped": { "$ref": "#/$defs/classificationList" },
+        "by-category": { "$ref": "#/$defs/classificationList" }
+      }
+    },
+    "behaviorRules": {
+      "description": "Ordered all-match single-call rules. The legacy behavior field keeps the first known-true summary; behaviors contains every known-true match. Parameter comparisons require Known quality; absent, clipped, ambiguous or undecodable values remain unknown. API success does not imply execution or malicious intent.",
+      "type": "array", "maxItems": 128,
+      "items": { "$ref": "#/$defs/behavior" }
+    },
+    "sandboxRules": {
+      "description": "Legacy converted api.call branches. When sandboxOriginalRules contains the same source rule ID the original declaration takes precedence, including False or Unknown results.",
+      "type": "array", "maxItems": 128,
+      "items": {
+        "allOf": [
+          { "$ref": "#/$defs/behavior" },
+          { "required": ["source"] }
+        ]
+      }
+    },
+    "sandboxOriginalRules": {
+      "description": "Complete source declarations evaluated directly by the bounded original-rule engine. Preparation diagnostics and missing source fields remain explicit; loading is not a source-coverage claim.",
+      "type": "object",
+      "required": ["sourceId", "version", "fileSha256", "document"],
+      "properties": {
+        "sourceId": { "const": "ksword-sandbox" },
+        "version": { "$ref": "#/$defs/text" },
+        "fileSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "baselineCommit": { "type": "string" },
+        "rulePath": { "type": "string" },
+        "license": { "type": "object" },
+        "displayText": {
+          "description": "Product wording by original rule ID. All four strings are required; unknown IDs are rejected by the shared loader. Source declarations and fileSha256 remain unchanged.",
+          "type": "object", "maxProperties": 1024,
+          "propertyNames": { "$ref": "#/$defs/id" },
+          "additionalProperties": {
+            "type": "object",
+            "required": ["title", "titleZh", "summary", "summaryZh"],
+            "properties": {
+              "title": { "$ref": "#/$defs/text" },
+              "titleZh": { "$ref": "#/$defs/text" },
+              "summary": { "$ref": "#/$defs/text" },
+              "summaryZh": { "$ref": "#/$defs/text" }
+            }
+          }
+        },
+        "document": {
+          "type": "object",
+          "required": ["version", "rules"],
+          "properties": {
+            "version": { "$ref": "#/$defs/text" },
+            "rules": {
+              "type": "array", "minItems": 1, "maxItems": 1024,
+              "items": {
+                "type": "object",
+                "required": ["id"],
+                "properties": { "id": { "$ref": "#/$defs/id" } },
+                "additionalProperties": true
+              }
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$" },
+    "text": { "type": "string", "minLength": 1 },
+    "classificationList": {
+      "type": "array", "minItems": 1, "maxItems": 128,
+      "items": { "$ref": "#/$defs/classification" }
+    },
+    "classification": {
+      "type": "object",
+      "required": ["ruleId", "predicate", "summary"],
+      "properties": {
+        "ruleId": { "$ref": "#/$defs/id" },
+        "predicate": { "$ref": "#/$defs/text" },
+        "summary": { "$ref": "#/$defs/text" },
+        "summaryZh": { "$ref": "#/$defs/text" }
+      },
+      "not": { "required": ["evidence"] }
+    },
+    "behavior": {
+      "description": "Own declarative observation wording. Registry pathLower is exact ASCII case folding of a decoded HKLM/HKCU root and subkey; no regex or ordinary-handle path inference. The runtime typedFields catalog defines available field sources.",
+      "type": "object",
+      "required": ["ruleId", "predicate", "summary"],
+      "properties": {
+        "ruleId": { "$ref": "#/$defs/id" },
+        "predicate": { "$ref": "#/$defs/text" },
+        "summary": { "$ref": "#/$defs/text" },
+        "summaryZh": { "$ref": "#/$defs/text" },
+        "source": {
+          "type": "object",
+          "required": ["id", "version", "ruleId", "fileSha256", "scope"],
+          "properties": {
+            "id": { "const": "ksword-sandbox" },
+            "version": { "$ref": "#/$defs/text" },
+            "ruleId": { "$ref": "#/$defs/id" },
+            "fileSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "scope": { "const": "api.call/ksword-api-call-v1" },
+            "originalRule": { "type": "object", "description": "Complete original declarative rule for provenance only; evaluation uses the translated predicate and supported source scope." },
+            "eventTypes": { "type": "array", "items": { "type": "string" } },
+            "unsupportedEventTypes": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "evidence": {
+          "enum": ["reported-api-return", "reported-executable-memory-candidate", "reported-cross-process-request"],
+          "default": "reported-api-return"
+        }
+      }
+    }
+  }
+}

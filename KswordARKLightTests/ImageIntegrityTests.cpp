@@ -1085,10 +1085,18 @@ void TestWholeImageRejection(KswordTests::Suite& s) {
                  PeParseStatus::SectionTableExceedsHeaders,
              L"I-02 a section table that overruns SizeOfHeaders rejects the whole file");
 
+    // PE32 现在有自己的字段偏移；但 x64 机器类型配 PE32 魔数仍是自相矛盾的头，
+    // 不能按任何一套偏移去读。
     PeBuilder pe32 = MakeLayoutFixture();
     pe32.optionalMagic = 0x010BU;
-    s.expect(BuildPeImageMap(BuildPe(pe32), 0U).status == PeParseStatus::UnsupportedOptionalMagic,
-             L"I-02 PE32 is refused rather than read with PE32+ field offsets");
+    s.expect(BuildPeImageMap(BuildPe(pe32), 0U).status == PeParseStatus::MachineOptionalMagicMismatch,
+             L"I-02 a PE32 magic on an x64 machine header is refused rather than read with mixed offsets");
+
+    // 既不是 PE32 也不是 PE32+ 的魔数（0x0107 = ROM 映像）仍按不支持拒绝。
+    PeBuilder romImage = MakeLayoutFixture();
+    romImage.optionalMagic = 0x0107U;
+    s.expect(BuildPeImageMap(BuildPe(romImage), 0U).status == PeParseStatus::UnsupportedOptionalMagic,
+             L"I-02 an optional-header magic other than PE32/PE32+ is refused as unsupported");
 
     PeBuilder badAlign = MakeLayoutFixture();
     badAlign.fileAlignment = 0x300U;   // 非 2 的幂

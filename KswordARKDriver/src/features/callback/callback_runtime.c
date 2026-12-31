@@ -373,6 +373,7 @@ KswordArkCallbackDestroyRuntime(
         KswordArkCallbackFreeSnapshot(oldSnapshot);
     }
 
+    KswordArkCallbackProcessEvidenceReset(runtime); // 所有原回调注销后释放命令行实际分配，保持runtime原寿命边界。
     ExFreePoolWithTag(runtime, KSWORD_ARK_CALLBACK_TAG_RUNTIME);
 }
 
@@ -507,9 +508,11 @@ Return Value:
     RtlZeroMemory(runtime->MiniFilterBypassPids, sizeof(runtime->MiniFilterBypassPids));
     runtime->RegisteredCallbacksMask = 0U;
     runtime->MonitorWriterLock = 0L;
+    runtime->MonitorControlSequence = 0LL; // 首次发布前为稳定版本，后续START不得重置它。
     runtime->MonitorCategoryMask = 0L;
     runtime->MonitorLatestSequence = 0LL;
     runtime->MonitorDroppedCount = 0LL;
+    // 两组volatile原因计数已由发布前的runtime整体清零初始化，START不得再次清零。
     runtime->MonitorLastStatus = STATUS_SUCCESS;
     runtime->Initialized = FALSE;
     // 发布前显式声明运行时可接收等待项；销毁路径会以原子方式切换到停止状态。

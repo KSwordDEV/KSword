@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "native-debug-thread-continue-v1.schema.json",
+  "$comment": "原CREATE的一次实际ContinueDebugEvent返回；后置raw-native事实引用原v2来源段，不改写来源，不是执行或活控制票据。原引用SHA/sequence/owner/强对象/event/stop由正式strict跨段核验。",
+  "type": "object", "additionalProperties": false,
+  "required": ["kind", "projectId", "sampleId", "sessionId", "epoch", "backendInstanceId", "source", "historical", "observation", "target", "thread", "event", "stop", "release", "continuation", "timing", "createEvidence"],
+  "properties": {
+    "kind": {"const": "native-debug-thread-continue-v1"},
+    "projectId": {"$ref": "#/$defs/uuid"}, "sampleId": {"$ref": "#/$defs/uuid"},
+    "sessionId": {"$ref": "#/$defs/uuid"}, "epoch": {"$ref": "#/$defs/uuid"}, "backendInstanceId": {"$ref": "#/$defs/uuid"},
+    "source": {"const": "native-debug-owner-create-thread-continue"}, "historical": {"const": true},
+    "observation": {"const": "thread-create-continue-result"},
+    "target": {
+      "type": "object", "additionalProperties": false, "required": ["pid", "creationFileTime", "processInstanceId"],
+      "properties": {"pid": {"$ref": "#/$defs/id"}, "creationFileTime": {"$ref": "#/$defs/positive"}, "processInstanceId": {"$ref": "#/$defs/uuid"}}
+    },
+    "thread": {
+      "type": "object", "additionalProperties": false, "required": ["threadId", "tid", "creationFileTime"],
+      "properties": {"threadId": {"$ref": "#/$defs/uuid"}, "tid": {"$ref": "#/$defs/id"}, "creationFileTime": {"$ref": "#/$defs/positive"}}
+    },
+    "event": {
+      "type": "object", "additionalProperties": false, "required": ["backendInstanceId", "serial"],
+      "properties": {"backendInstanceId": {"$ref": "#/$defs/uuid"}, "serial": {"$ref": "#/$defs/positive"}}
+    },
+    "stop": {
+      "type": "object", "additionalProperties": false, "required": ["groupId", "stopId", "stateRevision"],
+      "properties": {"groupId": {"type": "string", "minLength": 1}, "stopId": {"type": "string", "minLength": 1}, "stateRevision": {"$ref": "#/$defs/positive"}}
+    },
+    "release": {
+      "type": "object", "additionalProperties": false, "required": ["requestId", "issuedRevision"],
+      "properties": {"requestId": {"type": "string", "minLength": 1}, "issuedRevision": {"$ref": "#/$defs/positive"}}
+    },
+    "continuation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["called", "disposition", "succeeded", "nativeError", "sourceAcknowledged"],
+      "properties": {
+        "called": {"const": true}, "disposition": {"const": 65538}, "succeeded": {"type": "boolean"},
+        "nativeError": {"type": "integer", "minimum": 0, "maximum": 4294967295, "$comment": "实际失败的GetLastError可为0；不得补造非零值。成功固定0。"},
+        "sourceAcknowledged": {"type": "boolean"}
+      },
+      "allOf": [{"if": {"properties": {"succeeded": {"const": true}}}, "then": {"properties": {"nativeError": {"const": 0}}}}]
+    },
+    "timing": {
+      "type": "object", "additionalProperties": false, "required": ["returnedQpc", "qpcFrequency"],
+      "properties": {"returnedQpc": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/positive"}]}, "qpcFrequency": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/positive"}]}}
+    },
+    "createEvidence": {
+      "type": "object", "additionalProperties": false, "required": ["segmentOrdinal", "recordSequence", "sha256"],
+      "properties": {"segmentOrdinal": {"$ref": "#/$defs/positive"}, "recordSequence": {"$ref": "#/$defs/positive"}, "sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}}
+    }
+  },
+  "$defs": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+    "positive": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "id": {"type": "integer", "minimum": 1, "maximum": 4294967295}
+  }
+}

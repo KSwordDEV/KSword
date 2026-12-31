@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <ClCompile Include="CrossProcessEvidenceGraphTests.cpp" />
+    <ClCompile Include="ProcessCreateFactV2Tests.cpp" />
+    <ClCompile Include="..\..\Project\ProjectProcessCreateEvidence.cpp" />
+    <ClCompile Include="..\..\Project\ProjectProcessStartCorrelationReplay.cpp" />
+    <ClInclude Include="ProcessCreateFactV2Tests.h" />
+    <ClInclude Include="..\..\Project\ProjectProcessCreateEvidence.h" />
+    <ClInclude Include="..\..\Project\ProjectProcessStartCorrelation.h" />
+    <ClInclude Include="..\..\..\..\shared\driver\KswordArkProcessCreateFactValidation.h" />
+    <ClCompile Include="..\ArchivedEvidenceGraph.cpp" />
+    <ClCompile Include="..\SectionViewContinuity.cpp" />
+    <ClCompile Include="..\SectionViewContinuityReplay.cpp" />
+    <ClCompile Include="..\SectionViewInvalidation.cpp" />
+    <ClInclude Include="..\SectionViewContinuity.h" />
+    <ClInclude Include="..\SectionViewContinuityReplay.h" />
+    <ClInclude Include="..\SectionViewInvalidation.h" />
+    <ClCompile Include="..\ApiTransferChain.cpp" />
+    <ClCompile Include="..\CrossProcessEvidenceGraph.cpp" />
+    <ClCompile Include="..\InjectionDiscovery.cpp" />
+    <ClCompile Include="..\InjectionTelemetry.cpp" />
+    <ClCompile Include="..\ProtectionEventProjection.cpp" />
+    <ClCompile Include="..\ProcessMitigationEvent.cpp" />
+    <ClInclude Include="..\ProcessMitigationEvent.h" />
+    <ClCompile Include="..\..\Rules\ApiBehaviorObservation.cpp" />
+    <ClCompile Include="..\..\..\..\shared\evidence\ApiCallbackEntryProjection.cpp" />
+    <ClCompile Include="..\..\..\..\shared\evidence\ApiNativeProcessCreateProjection.cpp" />
+    <ClCompile Include="..\..\..\..\shared\evidence\ApiNativeExecutionProjection.cpp" />
+    <ClCompile Include="..\..\Project\ProjectNativeExecution.cpp" />
+    <ClCompile Include="..\..\Project\ProjectNativeException.cpp" />
+    <ClCompile Include="..\NativeTransferAssociation.cpp" />
+    <ClCompile Include="..\..\..\..\shared\evidence\NativeStackHistoricalProjection.cpp" />
+    <ClCompile Include="..\..\Project\ProjectNativeStackInstruction.cpp" />
+    <ClCompile Include="..\..\Project\NativeImageWriteProtectionDocument.cpp" />
+    <ClCompile Include="..\..\Control\NativeImageWriteProtection.cpp" />
+    <ClCompile Include="..\..\Control\NativeExecutionEvidence.cpp" />
+    <ClCompile Include="..\..\Control\NativeStackInstructionFacts.cpp" />
+    <ClCompile Include="..\..\Control\NativeStackVectorWriteEffects.cpp" />
+    <ClCompile Include="..\..\Control\NativeStackStringWrite.cpp" />
+    <ClCompile Include="..\..\Control\NativeStackStringLedger.cpp" />
+    <ClCompile Include="..\..\..\..\shared\evidence\NativeStackStringProjection.cpp" />
+    <ClInclude Include="..\..\Control\NativeStackStringWrite.h" />
+    <ClInclude Include="..\..\..\..\shared\evidence\NativeStackStringProjection.h" />
+    <ClCompile Include="..\..\Control\NativeImageWriteDecoder.cpp" />
+    <ClCompile Include="..\..\Control\NativeImageStringWriteInstruction.cpp" />
+    <ClInclude Include="..\..\Control\NativeStackVectorWriteEffects.h" />
+    <ClInclude Include="..\..\Control\NativeImageWriteDecoder.h" />
+    <ClInclude Include="..\..\Control\NativeImageStringWriteInstruction.h" />
+    <ClCompile Include="..\..\Control\NativeStackInstructionEffects.cpp" />
+    <ClCompile Include="..\..\..\..\shared\evidence\NativeStackInstructionReplay.cpp" />
+    <ClCompile Include="..\..\..\..\shared\evidence\NativeStackInstructionProjection.cpp" />
+    <ClCompile Include="..\..\..\..\shared\evidence\NativeStackInstructionEffectsProjection.cpp" />
+    <ClCompile Include="..\StackBehaviorAnalysis.cpp" />
+    <ClCompile Include="..\NativeExceptionContextAnalysis.cpp" />
+    <ClInclude Include="..\NativeExceptionContextAnalysis.h" />
+    <ClCompile Include="..\StackBehaviorRules.cpp" />
+    <ClCompile Include="..\..\Rules\RuleExpression.cpp" />
+    <ClCompile Include="..\..\Rules\ExpressionVariables.cpp" />
+    <ClCompile Include="..\..\Rules\FilterAst.cpp" />
+    <ClCompile Include="..\..\Rules\NumericOperations.cpp" />
+    <ClCompile Include="..\..\Rules\BoundedRegex.cpp" />
+    <ClCompile Include="..\..\..\..\shared\usermode\backend\Common.cpp" />
+    <ClCompile Include="..\..\..\..\shared\usermode\backend\monitor\EtwEventModel.cpp" />
+    <ClCompile Include="..\..\..\..\shared\usermode\backend\monitor\EtwFilterModel.cpp" />
+    <ClCompile Include="..\..\..\..\shared\usermode\backend\monitor\EtwRecordReplay.cpp" />
+    <ClCompile Include="..\..\..\..\shared\usermode\backend\monitor\EtwKernelEventFacts.cpp" />
+    <ClCompile Include="..\..\..\..\shared\usermode\backend\monitor\EtwKernelLifecycleDecode.cpp" />
+    <ClInclude Include="..\..\..\..\shared\usermode\backend\monitor\EtwKernelLifecycleDecode.h" />
+    <ClInclude Include="..\..\..\..\shared\usermode\backend\monitor\EtwKernelEventFacts.h" />
+    <ClCompile Include="..\..\..\..\shared\usermode\backend\monitor\EtwSessionController.cpp" />
+    <ClCompile Include="..\..\..\..\Ksword5.1\Ksword5.1\ksword\string\string.cpp" />
+    <ClCompile Include="..\..\Project\ProjectApiCheckpoint.cpp;..\..\Project\ProjectCallbackEvidence.cpp;..\..\Project\ProjectDocument.cpp;..\..\Project\ProjectEtwCheckpoint.cpp;..\..\Project\CaptureTargetScope.cpp;..\..\Project\ProjectLock.cpp;..\..\Project\ProjectRawEvidence.cpp;..\..\Project\ProjectStorage.cpp;..\..\Project\SampleCatalog.cpp" />
+    <ClCompile Include="..\..\Archive\RawEvidenceArchive.cpp;..\..\Archive\SegmentBodies.cpp;..\..\Archive\SegmentFormat.cpp;..\..\Archive\SegmentInspection.cpp;..\..\Archive\SegmentReader.cpp;..\..\Archive\SegmentWriter.cpp" />
+    <ClCompile Include="..\..\..\..\shared\evidence\EvidenceJson.cpp" />
+    <ClCompile Include="..\..\..\..\shared\evidence\ObjectIdentity.cpp" />
+    <ClCompile Include="..\..\..\..\shared\evidence\LosslessValue.cpp" />
+    <ClInclude Include="..\ArchivedEvidenceGraph.h" />
+    <ClInclude Include="..\ApiTransferChain.h" />
+    <ClInclude Include="..\CrossProcessEvidenceGraph.h" />
+    <ClInclude Include="..\InjectionDiscovery.h" />
+    <ClInclude Include="..\InjectionTelemetry.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\Control\NativeImageStoreEvidence.cpp" />
+    <ClCompile Include="..\..\Project\NativeImageStoreDocument.cpp" />
+    <ClInclude Include="..\..\Control\NativeImageStoreEvidence.h" />
+    <ClInclude Include="..\..\Control\NativeImageWriteLayout.h" />
+    <ClInclude Include="..\..\Project\NativeImageStoreDocument.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\Control\NativeImageLoadEvidence.cpp" />
+    <ClCompile Include="..\..\Project\NativeImageLoadDocument.cpp" />
+    <ClInclude Include="..\..\Control\NativeImageLoadEvidence.h" />
+    <ClInclude Include="..\..\Project\NativeImageLoadDocument.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\Control\NativeStackMemoryExchangeEffects.cpp" />
+    <ClInclude Include="..\..\Control\NativeStackMemoryExchangeEffects.h" />
+    <ClCompile Include="..\..\Project\NativeStorePropagationHistory.cpp" />
+    <ClInclude Include="..\..\Project\NativeStorePropagationHistory.h" />
+    <ClCompile Include="..\NativeStorePropagation.cpp" />
+    <ClInclude Include="..\NativeStorePropagation.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\NativeImageWriteExecutionAssociation.cpp" />
+    <ClInclude Include="..\NativeImageWriteExecutionAssociation.h" />
+    <ClCompile Include="..\NativeImageEntryByteComparison.cpp" />
+    <ClInclude Include="..\NativeImageEntryByteComparison.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\Project\NativeImageEntryFailureDocument.cpp" />
+    <ClInclude Include="..\..\Project\NativeImageEntryFailureDocument.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\Control\NativeStackSse2Effects.cpp" />
+    <ClCompile Include="..\..\..\..\shared\evidence\NativeStackXmmProjection.cpp" />
+    <ClInclude Include="..\..\Control\NativeStackXmmFacts.h" />
+    <ClInclude Include="..\..\Control\NativeStackXmmContext.h" />
+    <ClInclude Include="..\..\Control\NativeStackSse2Effects.h" />
+    <ClInclude Include="..\..\..\..\shared\evidence\NativeStackXmmProjection.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\Control\NativeStackSlotObservation.cpp" />
+    <ClInclude Include="..\..\Control\NativeStackSlotObservation.h" />
+    <ClCompile Include="..\..\..\..\shared\evidence\NativeStackSlotObservationProjection.cpp" />
+    <ClInclude Include="..\..\..\..\shared\evidence\NativeStackSlotObservationProjection.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\NativeStackSlotContentBehavior.cpp" />
+    <ClInclude Include="..\NativeStackSlotContentBehavior.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\Control\NativeImageWriteContinuity.cpp;..\..\Project\NativeImageWriteContinuityDocument.cpp" />
+    <ClInclude Include="..\..\Control\NativeImageWriteContinuity.h;..\..\Project\NativeImageWriteContinuityDocument.h" />
+  </ItemGroup>
+</Project>

@@ -12,8 +12,10 @@
 #include "../Features/Network/NetworkFeature.h"
 #include "../Features/Process/ProcessFeature.h"
 #include "../Features/Registry/RegistryFeature.h"
+#include "../Features/Service/ServiceFeature.h"
 #include "../Features/Window/WindowFeature.h"
 #include "../Ui/Controls.h"
+#include "../Ui/DetailLayoutHost.h"
 #include "../Ui/AsyncTask.h"
 #include "../Ui/Dpi.h"
 #include "../Ui/EntityNavigation.h"
@@ -48,6 +50,7 @@ constexpr int kEvidenceJsonRawMenuId = 1101;
 constexpr int kEvidenceTsvPrivacyMenuId = 1102;
 constexpr int kEvidenceDiffMenuId = 1103;
 constexpr int kEvidenceClearMenuId = 1104;
+constexpr int kDetailDisplayMenuId = 1110; // Four stable global detail-position choices.
 // 外壳层的尺寸一律以 96 DPI 的 DIP 书写，取值时再按当前 DPI 换算成像素。
 // 保留 Dips 常量、另给访问函数，是为了让"逻辑尺寸"和"物理尺寸"在代码里一眼
 // 分得开：写死像素在 Per-Monitor V2 下会直接错位。
@@ -82,6 +85,8 @@ constexpr int kWindowModuleCommandId = 40008;
 constexpr int kRegistryModuleCommandId = 40010;
 constexpr int kNetworkModuleCommandId = 40011;
 constexpr int kHandleModuleCommandId = 40012;
+// kServiceModuleCommandId 用途：“服务”模块的命令 ID（与 FeatureRegistry 中的 40014 一致），供服务定位跳转使用。
+constexpr int kServiceModuleCommandId = 40014;
 constexpr UINT kMsgQueryDriverStatus = WM_APP + 101;
 constexpr UINT kMsgDockActivated = WM_APP + 102;
 constexpr UINT kMsgMaterializeDock = WM_APP + 103;
@@ -555,6 +560,14 @@ LRESULT MainWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         if (id == kCloseRetryId) { retryClosing(); return 0; }
         if (id == kCloseCancelId) { cancelClosing(); return 0; }
         if (closePhase_ != ClosePhase::Open) return 0;
+        if (id >= kDetailDisplayMenuId && id <= kDetailDisplayMenuId + 3) {
+            const auto scheme = static_cast<Ksword::Ui::DetailDisplayScheme>(id - kDetailDisplayMenuId);
+            const bool saved = Ksword::Ui::SetGlobalDetailDisplayScheme(scheme);
+            Ksword::Ui::UpdateDetailDisplayMenu(detailDisplayMenu_, kDetailDisplayMenuId);
+            if (!saved && statusText_) ::SetWindowTextW(statusText_, PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE ?
+                L"无法保存详情位置；仍使用原方案。" : L"Could not save the detail position; previous choice retained.");
+            return 0;
+        }
         if (id >= kWindowMenuDockBaseId && id < kWindowMenuDockBaseId + static_cast<int>(modules_.size())) {
             toggleModuleDock(id - kWindowMenuDockBaseId);
             return 0;
@@ -595,6 +608,10 @@ LRESULT MainWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         }
         break;
     case WM_INITMENUPOPUP:
+        if (reinterpret_cast<HMENU>(wParam) == detailDisplayMenu_) {
+            Ksword::Ui::UpdateDetailDisplayMenu(detailDisplayMenu_, kDetailDisplayMenuId);
+            return 0;
+        }
         if (reinterpret_cast<HMENU>(wParam) == windowMenu_) {
             rebuildWindowMenuChecks();
             return 0;
@@ -656,6 +673,12 @@ void MainWindow::createMenuBar() {
 
     for (int index = 0; index < static_cast<int>(modules_.size()); ++index) {
         ::AppendMenuW(windowMenu_, MF_STRING | MF_CHECKED, kWindowMenuDockBaseId + index, modules_[index].title.c_str());
+    }
+    detailDisplayMenu_ = Ksword::Ui::CreateDetailDisplayMenu(kDetailDisplayMenuId);
+    if (detailDisplayMenu_) {
+        ::AppendMenuW(windowMenu_, MF_SEPARATOR, 0, nullptr);
+        ::AppendMenuW(windowMenu_, MF_POPUP, reinterpret_cast<UINT_PTR>(detailDisplayMenu_),
+            PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE ? L"详细信息位置" : L"Detail position");
     }
     ::AppendMenuW(mainMenu_, MF_POPUP, reinterpret_cast<UINT_PTR>(windowMenu_), L"窗口");
     ::AppendMenuW(mainMenu_, MF_STRING, kNavigationPaletteMenuId, L"导航");
@@ -1331,6 +1354,7 @@ bool MainWindow::routeNavigation(const Ksword::Core::NavigationRequest& request)
     case Ksword::Core::NavigationTarget::HandleTable: commandId = kHandleModuleCommandId; break;
     case Ksword::Core::NavigationTarget::WindowManager: commandId = kWindowModuleCommandId; break;
     case Ksword::Core::NavigationTarget::EtwMonitor: commandId = kMonitorModuleCommandId; break;
+    case Ksword::Core::NavigationTarget::ServiceManager: commandId = kServiceModuleCommandId; break;
     }
     const int moduleIndex = moduleIndexForCommandId(commandId);
     if (moduleIndex < 0) {
@@ -1373,9 +1397,16 @@ bool MainWindow::applyNavigationToModule(
             page, processId, request.entity.creationTime100ns);
     }
     case Ksword::Core::NavigationTarget::MemoryOperations:
-        return request.entity.kind == Ksword::Core::EntityKind::Process && request.entity.id != 0U &&
-            request.entity.id <= static_cast<std::uint64_t>((std::numeric_limits<DWORD>::max)()) &&
-            Ksword::Features::Memory::RequestMemoryFeatureProcess(page, static_cast<DWORD>(request.entity.id));
+        if (request.entity.kind != Ksword::Core::EntityKind::Process || request.entity.id == 0U ||
+            request.entity.id > static_cast<std::uint64_t>((std::numeric_limits<DWORD>::max)())) {
+            return false;
+        }
+        // 带地址的请求同时预填地址；地址为 0 时沿用原来的“只选进程”路径。两条路径都不会自动读写。
+        if (request.entity.address != 0U) {
+            return Ksword::Features::Memory::RequestMemoryFeatureProcessAddress(
+                page, static_cast<DWORD>(request.entity.id), request.entity.address);
+        }
+        return Ksword::Features::Memory::RequestMemoryFeatureProcess(page, static_cast<DWORD>(request.entity.id));
     case Ksword::Core::NavigationTarget::FileBrowser:
         return Ksword::Features::File::RequestFileFeatureNavigate(page, request.entity.text);
     case Ksword::Core::NavigationTarget::RegistryBrowser:
@@ -1392,6 +1423,10 @@ bool MainWindow::applyNavigationToModule(
                 : std::to_wstring(request.entity.id));
     case Ksword::Core::NavigationTarget::EtwMonitor:
         return Ksword::Features::Monitor::RequestMonitorFeatureProcess(page, static_cast<DWORD>(request.entity.id));
+    case Ksword::Core::NavigationTarget::ServiceManager:
+        // 服务定位只认服务名（entity.text）；空名称直接拒绝，由来源页提示。
+        return !request.entity.text.empty() &&
+            Ksword::Features::Service::RequestServiceFeatureFocus(page, request.entity.text);
     case Ksword::Core::NavigationTarget::Default:
         return true;
     }

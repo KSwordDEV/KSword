@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/behavior-analysis/native-stack-slot-observation-v1.schema.json",
+  "title": "Original CALL slot endpoint observations",
+  "$comment": "Install beside the existing stack schemas. Structural validation supplies no CALL authority: original ordered replay must reconstruct the sole ledger and every derived comparison. No fixed maxItems; resource failure cannot accept a truncated subset. Snapshot differences never establish actual write, writer, maliciousness or mapping generations.",
+  "type": "object", "additionalProperties": false,
+  "required": ["kind", "revision", "prepare", "dispatch", "after", "gap", "originalWindowCertified", "fullLedgerCaptured", "historyOnlyAtEntry", "historyOnlyAfter", "maySubmitNextInto", "mappingGenerationVerified", "writerAttributed", "maliciousnessDetermined", "slots"],
+  "properties": {
+    "kind": {"const": "native-stack-slot-observation-v1"}, "revision": {"const": "1"},
+    "prepare": {"$ref": "#/$defs/optionalReads"}, "dispatch": {"$ref": "#/$defs/optionalReads"},
+    "after": {"$ref": "#/$defs/optionalReads"},
+    "gap": {"$ref": "native-stack-instruction-v1.schema.json#/$defs/gap"},
+    "originalWindowCertified": {"type": "boolean"}, "fullLedgerCaptured": {"type": "boolean"},
+    "historyOnlyAtEntry": {"type": "boolean"}, "historyOnlyAfter": {"type": "boolean"},
+    "maySubmitNextInto": {"type": "boolean"},
+    "mappingGenerationVerified": {"const": false}, "writerAttributed": {"const": false},
+    "maliciousnessDetermined": {"const": false},
+    "slots": {"type": "array", "items": {"$ref": "#/$defs/comparison"}}
+  },
+  "allOf": [
+    {"if": {"properties": {"maySubmitNextInto": {"const": true}}}, "then": {"properties": {
+      "gap": {"const": "0"}, "originalWindowCertified": {"const": true}, "fullLedgerCaptured": {"const": true},
+      "prepare": {"type": "object"}, "dispatch": {"type": "object"}, "after": {"type": "object"}
+    }}},
+    {"if": {"properties": {"historyOnlyAtEntry": {"const": true}}}, "then": {"properties": {
+      "slots": {"items": {"properties": {"lifetimeCertified": {"const": false}}}}
+    }}}
+  ],
+  "$defs": {
+    "optionalReads": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/reads"}]},
+    "reads": {
+      "type": "object", "additionalProperties": false,
+      "required": ["gap", "nativeError", "address", "requested", "copied", "slots"],
+      "properties": {
+        "gap": {"$ref": "native-stack-instruction-v1.schema.json#/$defs/gap"},
+        "nativeError": {"$ref": "native-stack-instruction-v1.schema.json#/$defs/u32"},
+        "address": {"$ref": "native-stack-instruction-v1.schema.json#/$defs/u64"},
+        "requested": {"$ref": "native-stack-instruction-v1.schema.json#/$defs/u64"},
+        "copied": {"$ref": "native-stack-instruction-v1.schema.json#/$defs/u64"},
+        "slots": {"type": "array", "items": {"$ref": "native-stack-instruction-v2.schema.json#/$defs/operandReadPhase"}}
+      }
+    },
+    "comparison": {
+      "type": "object", "additionalProperties": false,
+      "required": ["call", "bytesComparable", "prepareDispatchEqual", "contentChanged", "lifetimeCertified"],
+      "properties": {
+        "call": {"$ref": "native-stack-instruction-v1.schema.json#/$defs/frame"},
+        "bytesComparable": {"type": "boolean"}, "prepareDispatchEqual": {"type": "boolean"},
+        "contentChanged": {"type": "boolean"}, "lifetimeCertified": {"type": "boolean"}
+      }
+    }
+  }
+}

@@ -13,6 +13,6 @@
 namespace apimon
 {
     bool InstallConfiguredHooks(std::wstring* errorTextOut);
-    bool UninstallConfiguredHooks();
+    bool UninstallConfiguredHooks(std::wstring* failure = nullptr);
     void RetryPendingHooks(std::wstring* detailTextOut = nullptr);
 }

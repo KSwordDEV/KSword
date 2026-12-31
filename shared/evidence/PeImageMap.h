@@ -99,13 +99,15 @@ enum class PeParseStatus {
     BadNtHeaderOffset,           // e_lfanew 越界或未对齐
     TruncatedNtHeaders,
     BadNtSignature,
-    UnsupportedOptionalMagic,    // 不是 PE32+
+    UnsupportedOptionalMagic,    // 不是 PE32 或 PE32+
     TruncatedOptionalHeader,
     InvalidSectionCount,         // 0 个或超过上限
     TruncatedSectionTable,       // 节表被文件尾截断
     SectionTableExceedsHeaders,  // I-02：节表条目数与 SizeOfHeaders 不一致
     InvalidSizeOfImage,          // 为 0、小于 SizeOfHeaders 或超过取证上限
     InvalidAlignment,            // SectionAlignment / FileAlignment 非法
+    MachineOptionalMagicMismatch, // PE32须I386；I386不能带PE32+可选头
+    ImageAddressRangeOverflow,   // PE32首选/装载区间超32位，或64位装载范围溢出
 };
 
 const char* PeParseStatusName(PeParseStatus status) noexcept;
@@ -184,7 +186,8 @@ struct PeHeaderFacts final {
     std::uint32_t entryPointRva = 0;
     std::uint32_t numberOfRvaAndSizes = 0;   // 头里的原值，未必可信
     // I-02：真正落在可选头范围内、因而可以被解析的数据目录条目数 =
-    // min(NumberOfRvaAndSizes, 16, (SizeOfOptionalHeader - 112) / 8)。
+    // min(NumberOfRvaAndSizes, 16, (SizeOfOptionalHeader - fixedOptionalBytes) / 8)。
+    // fixedOptionalBytes：PE32=96，PE32+=112。
     // 超出这个数的目录项其实位于**节表字节**里，不是目录 —— 一律忽略。
     std::uint32_t dataDirectoryCount = 0;
     std::uint32_t exportDirectoryRva = 0;
@@ -197,6 +200,10 @@ struct PeHeaderFacts final {
     std::uint32_t loadConfigDirectorySize = 0;
     std::uint64_t ntHeadersFileOffset = 0;
     std::uint64_t sectionTableFileOffset = 0;
+    // 追加字段保留既有聚合初始化的前缀；旧手工事实缺这些值时仍为0。
+    std::uint16_t optionalMagic = 0; // 0x10b=PE32，0x20b=PE32+
+    std::uint32_t pointerWidth = 0;  // 32或64；不由分析宿主位数推断
+    std::uint64_t dataDirectoryFileOffset = 0; // 已校验可选头中的实际目录起点
 
     bool relocationsStripped() const noexcept;  // IMAGE_FILE_RELOCS_STRIPPED
 };
@@ -230,7 +237,7 @@ struct UnsupportedRelocation final {
 
 struct RelocationReport final {
     RelocationStatus status = RelocationStatus::NotNeeded;
-    std::uint64_t delta = 0;              // loadedBase - preferredImageBase（无符号回绕）
+    std::uint64_t delta = 0;              // loadedBase-preferredImageBase，按映像32/64位无符号回绕
     // 真正是"重定位条目"的 WORD 数。HIGHADJ 后面那个参数字**不算**条目：它不描述
     // 任何重定位目标，把它计进来会让 succeeded + failed 永远小于 totalKnown，
     // 于是只要映像里有一个 HIGHADJ，重定位覆盖率就永远不可能完整（I-03 / F-06）。
@@ -301,6 +308,7 @@ enum class DvrtStatus {
     TableUnbacked,           // 表所在范围没有文件字节支撑，读到的是伪造的 0
     UnsupportedVersion,      // 表版本不是 1，字段含义未知
     Malformed,               // size 越界 / 块长度非法 / 条目头被截断
+    UnsupportedArchitecture, // PE32检测到DVRT/CHPE；不按x64记录布局解码，整映像不可比较
 };
 
 const char* DvrtStatusName(DvrtStatus status) noexcept;
@@ -454,6 +462,12 @@ struct PeImageMap final {
 
     const SectionMap* sectionAt(std::size_t index) const noexcept;
 };
+
+// 与完整映像共用全部头和节表边界校验，仅返回声明事实。失败时清空 out。
+// 不展开节内容、不报告映射或归一化成功，不能作为参考文件的可比较字节。
+PeParseStatus InspectPeHeader(const std::uint8_t* fileBytes, std::size_t fileSize,
+                              std::uint64_t loadedBase, PeHeaderFacts& out,
+                              const PeMapOptions& options = PeMapOptions{});
 
 // 主入口。fileBytes 可以为 nullptr（此时 fileSize 必须为 0），返回 EmptyInput。
 PeImageMap BuildPeImageMap(const std::uint8_t* fileBytes,

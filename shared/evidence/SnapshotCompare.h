@@ -511,7 +511,7 @@ const char* SnapshotLoadStatusName(SnapshotLoadStatus value) noexcept;
 
 // D-06 + 7.2：快照持久化用的解析上限。
 //
-// JsonLimits 的默认值是给**不可信输入**用的（32 MiB / 524,288 节点 / 64 MiB 节点
+// UntrustedJsonLimits() 是给**不可信输入**用的（32 MiB / 524,288 节点 / 64 MiB 节点
 // 预算），而 7.2 规定的 L1 负载是 100,000 条实体记录 —— 本模块自己写出来的合法
 // 文档在那个规模下有约 100 MiB、数百万节点，用通用默认值一律读不回来。快照文件
 // 是本机刚写出的会话数据，因此这里给一份显式的持久化档位；需要处理外来文件的

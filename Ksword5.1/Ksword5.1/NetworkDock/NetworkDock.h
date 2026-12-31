@@ -16,6 +16,7 @@
 #include "../MonitorDock/ProcessTraceTimelineWidget.h"
 #include "../ksword/network/network_nids.h"
 #include "../../../shared/usermode/backend/network/NetworkPolicy.h"
+#include "../../../shared/usermode/backend/monitor/TrafficFilter.h"
 
 #include <QCache>
 #include <QCursor>
@@ -160,6 +161,14 @@ public:
     void focusConnectionsByPids(const QVector<quint32>& processIds);
     void focusTrafficByPid(quint32 processId, bool startCapture = true);
 
+    // GUI线程借出原规则页头、规则滚动区和应用动作；结束自动归位，不借采集/结果。
+    QWidget* borrowTrafficFilterPanel(QDialog* dialog, QWidget* parent);
+    // GUI线程冻结已应用的原编译规则；返回值可在AA线程调用MatchesTrafficFilter。
+    std::vector<ks::r3::monitor::TrafficFilterGroup> trafficFilterSnapshot() const;
+    // AA使用原组间OR解释器，不附加网络页时间轴/PID焦点；空已应用规则放行全部。
+    static bool matchesTrafficFilter(const std::vector<ks::r3::monitor::TrafficFilterGroup>& filters,
+        const ks::network::PacketRecord& packet);
+
     // setProcessDetailConnectionScope：进程详情内嵌时仅显示网络审计 Cross-View 入口。
     void setProcessDetailConnectionScope();
 
@@ -296,31 +305,7 @@ private:
     };
 
     // MonitorFilterRuleGroupCompiled：单规则组编译后的可匹配过滤条件（组内 AND，组间 OR）。
-    struct MonitorFilterRuleGroupCompiled
-    {
-        int groupId = 0;
-        bool enabled = true;
-        std::vector<std::uint32_t> processIdList;
-        std::vector<UInt32Range> localAddressRangeList;
-        std::vector<UInt32Range> remoteAddressRangeList;
-        std::vector<ks::r3::network::NetworkAddressPrefix> localIpv6PrefixList;
-        std::vector<ks::r3::network::NetworkAddressPrefix> remoteIpv6PrefixList;
-        std::vector<UInt16Range> localPortRangeList;
-        std::vector<UInt16Range> remotePortRangeList;
-        std::vector<UInt32Range> packetSizeRangeList;
-
-        bool hasAnyCondition() const
-        {
-            return !processIdList.empty() ||
-                !localAddressRangeList.empty() ||
-                !remoteAddressRangeList.empty() ||
-                !localIpv6PrefixList.empty() ||
-                !remoteIpv6PrefixList.empty() ||
-                !localPortRangeList.empty() ||
-                !remotePortRangeList.empty() ||
-                !packetSizeRangeList.empty();
-        }
-    };
+    using MonitorFilterRuleGroupCompiled = ks::r3::monitor::TrafficFilterGroup;
 
     // MonitorFilterRuleGroupUiState：单规则组的 UI 组件与原始输入状态。
     struct MonitorFilterRuleGroupUiState

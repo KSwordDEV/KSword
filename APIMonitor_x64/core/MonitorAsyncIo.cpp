@@ -109,8 +109,10 @@ namespace apimon
                 if (op && op->overlapped == ov && op->resourceIdentity == identity.identity && !op->completed)
                 { op->lookupAmbiguous = true; NotTracked(); return {}; }
             for (auto& slot : g_operations)
-                if (!slot || (slot->completed && (!slot->portExpected || slot->portConsumed))
-                    || (slot->session != session && !slot->callbackExpected && (!slot->portExpected || slot->portConsumed)))
+                // 调用栈不持IoToken时，原tracker必须保留未返回/未提交的精确对象。
+                // 资源退役或早完成不能让该槽在原调用返回前被复用；无返回也不伪造提交/完成。
+                if (!slot || (slot->submitted && ((slot->completed && (!slot->portExpected || slot->portConsumed))
+                    || (slot->session != session && !slot->callbackExpected && (!slot->portExpected || slot->portConsumed)))))
                 {
                     auto op = std::make_shared<IoOperation>();
                     op->id = ++g_nextOperation; op->session = session; op->resource = resource;
@@ -125,6 +127,17 @@ namespace apimon
             NotTracked();
         }
         catch (...) { ++g_untracked; }
+        return {};
+    }
+    IoToken FindIoSubmission(const IoSubmissionReference reference) noexcept
+    {
+        try {
+            ScopedInlineHookInternalBypass bypass;
+            if (!reference.id || !reference.session) return {};
+            std::lock_guard lock(g_mutex);
+            for (const auto& op : g_operations)
+                if (op && op->id == reference.id && op->session == reference.session) return op;
+        } catch (...) {}
         return {};
     }
     void FinishIo(const IoToken& op, bool accepted, bool pending, DWORD error, DWORD bytes, bool bytesKnown) noexcept
@@ -153,7 +166,7 @@ namespace apimon
     }
     void AbortIo(const IoToken& op) noexcept
     {
-        try { std::lock_guard lock(g_mutex); if (op) { op->completed = true; op->callbackExpected = false; op->portExpected = false; NotTracked(); } }
+        try { std::lock_guard lock(g_mutex); if (op) { op->submitted = true; op->completed = true; op->callbackExpected = false; op->portExpected = false; NotTracked(); } }
         catch (...) {}
     }
     void CompleteIo(const IoToken& op, DWORD error, DWORD bytes) noexcept

@@ -19,6 +19,19 @@
 /* 失效旧映射仍保留 pin 到全核退出，容量明确有界。 */
 #define KSW_NA_MAX_PINS 64UL
 
+/* 用户 VA 的可见映射身份；与同次 MDL 的 backing 一起固定，不把 PFN 当作映像身份。 */
+typedef struct _KSW_NA_MAPPING
+{
+    /* 地址空间身份由会话引用进程固定，此处记录实际分配基址。 */
+    ULONGLONG AllocationBase;
+    /* 当前页的映射类型，明确区分映像、私有页与映射视图。 */
+    ULONG Type;
+    /* 初始分配保护参与映射身份，不能由当前 Protect 替代。 */
+    ULONG AllocationProtection;
+    /* 布防时的实际页保护，变动后不能沿旧站点继续放行。 */
+    ULONG Protection;
+} KSW_NA_MAPPING;
+
 /* 活动 bank 的表与行在下一次全核屏障前都不可重用。 */
 typedef struct _KSW_NA_BANK
 {
@@ -38,6 +51,8 @@ typedef struct _KSW_NA_BANK
     ULONGLONG Eptp;
     /* 不可变精确地址、物理页和栈深过滤。 */
     KSWORD_ARK_HVM_NOATTACH_BREAKPOINT Rows[KSWORD_ARK_HVM_NOATTACH_MAX_BREAKPOINTS];
+    /* 每条站点保存同一次锁页的可见 VA 映射；随不可变 bank 原子发布。 */
+    KSW_NA_MAPPING Mappings[KSWORD_ARK_HVM_NOATTACH_MAX_BREAKPOINTS];
 } KSW_NA_BANK;
 
 /* 普通控制路径持有的页面锁，从不在 VMX root 解引用 MDL。 */
@@ -78,6 +93,10 @@ typedef struct _KSW_HVM_NOATTACH
     BOOLEAN ShuttingDown;
     /* MTF 可用时始终优先；此位只选择明确报告的 VMX TF 边界。 */
     BOOLEAN UseTf;
+    /* OPEN 后不可更改；门控可覆盖进程，停止现场仍只属于主线程。 */
+    BOOLEAN ProcessUserGate;
+    /* 只有普通控制面的全核同步可置一，运行及撤销不保留此保证。 */
+    volatile LONG ProcessGateSynchronized;
     /* 固定诊断只记录实际体系结构值，不能作为停止或执行授权。 */
     ULONG TfArmStage, TfPrecheckReject, TfExitReason;
     /* 中断前未执行指令时可有界重试，不能消费另一份普通寄存器现场。 */
@@ -181,7 +200,15 @@ NTSTATUS KswordARKHvmNoAttachPrepareBanks(KSW_HVM_RUNTIME *Runtime);
 NTSTATUS KswordARKHvmNoAttachEditBreakpoint(const KSWORD_ARK_HVM_NOATTACH_REQUEST *Request);
 /* 每次状态查询重新核对有效行的 VA/PFN，不静默迁移断点。 */
 VOID KswordARKHvmNoAttachQueryBreakpoints(KSWORD_ARK_HVM_NOATTACH_RESPONSE *Response);
+/* STEP/CONTINUE/RUN_TO 消费停点前复核所有活动映射，失效后必须显式移除再布防。 */
+NTSTATUS KswordARKHvmNoAttachValidateBreakpoints(VOID);
+/* 输入主线程用户态退出和活动bank，输出当前来宾VA/PFN核验结果；失败原子标记STALE，不解除用户门控。 */
+BOOLEAN KswordARKHvmNoAttachVerifyRootMappings(KSW_HVM_RESIDENT_VCPU *Context, KSW_NA_BANK *Bank);
 /* 完整全核退出以后才解除锁页引用。 */
 VOID KswordARKHvmNoAttachReleasePins(VOID);
 /* 停点编辑与运行到地址共享一次性 stopId 的占用和提交规则。 */
 NTSTATUS KswordARKHvmNoAttachEditStopped(const KSWORD_ARK_HVM_NOATTACH_REQUEST *Request);
+/* root 核对当前用户地址空间；输出目标资格，读取失败必须沿调用方故障路径处理。 */
+NTSTATUS KswordARKHvmNoAttachProcessUserTarget(BOOLEAN *Target);
+/* PAUSE 在普通控制面同步所有处理器；同步结果独立于主线程 STOPPED。 */
+NTSTATUS KswordARKHvmNoAttachSynchronizeProcessGate(VOID);

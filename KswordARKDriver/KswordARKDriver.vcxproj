@@ -24,6 +24,17 @@
   <ItemGroup>
     <ClCompile Include="src\features\callback\callback_runtime.c" />
     <ClCompile Include="src\features\callback\callback_monitor.c" />
+    <ClCompile Include="src\features\callback\callback_monitor_publish.c"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="src\features\callback\callback_monitor_loss.c"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="src\features\callback\callback_process_evidence.c" />
+    <ClCompile Include="src\features\callback\callback_thread_evidence.c" />
+    <ClCompile Include="src\features\callback\thread_gate.c"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="src\features\callback\thread_gate_notify.c"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="src\features\callback\thread_gate_control.c"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="src\features\callback\thread_gate_image.c"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="src\features\callback\thread_gate_ioctl.c"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="src\features\callback\callback_object_evidence.c"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="src\features\callback\callback_object_read.c"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
     <ClCompile Include="src\features\callback\callback_monitor_ioctl.c" />
     <ClCompile Include="src\features\callback\callback_rules.c" />
     <ClCompile Include="src\features\callback\callback_waiter.c" />
@@ -121,6 +132,8 @@
     <ClCompile Include="src\features\hvm\hvm_debug.c"><EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet></ClCompile>
     <ClCompile Include="src\features\hvm\hvm_noattach.c"><EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet></ClCompile>
     <ClCompile Include="src\features\hvm\hvm_noattach_exit.c"><EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet></ClCompile>
+    <ClCompile Include="src\features\hvm\hvm_noattach_process_gate.c"><EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet></ClCompile>
+    <ClCompile Include="src\features\hvm\hvm_noattach_mapping_root.c"><EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet></ClCompile>
     <ClCompile Include="src\features\hvm\hvm_noattach_boundary.c"><EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet></ClCompile>
     <ClCompile Include="src\features\hvm\hvm_noattach_breakpoints.c"><EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet></ClCompile>
     <ClCompile Include="src\features\hvm\hvm_noattach_commands.c"><EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet></ClCompile>
@@ -373,6 +386,7 @@
     <ClCompile Include="src\features\network\network_wfp.c" />
     <ClCompile Include="src\features\network\network_managed.c" />
     <ClCompile Include="src\features\network\network_traffic.c" />
+    <ClCompile Include="src\features\network\network_traffic_loopback.c" />
     <ClCompile Include="src\features\network\network_ioctl.c" />
     <ClCompile Include="src\features\keyboard\keyboard_query.c" />
     <ClCompile Include="src\features\keyboard\keyboard_ioctl.c" />
@@ -473,6 +487,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\shared\driver\KswordArkPfnIoctl.h" />
+    <ClInclude Include="..\shared\driver\KswordArkObjectHandleIoctl.h" />
     <ClInclude Include="..\shared\driver\KswordArkModuleIoctl.h" />
     <ClInclude Include="..\third_party\systeminformer_dyn\PfnNative.h" />
     <ClInclude Include="Device.h" />
@@ -531,6 +546,9 @@
     <ClInclude Include="include\ark\ark_clipboard_policy.h" />
     <ClInclude Include="src\features\clipboard_policy\clipboard_policy_internal.h" />
     <ClInclude Include="src\features\callback\callback_internal.h" />
+    <ClInclude Include="src\features\callback\thread_gate.h" />
+    <ClInclude Include="src\features\callback\thread_gate_internal.h" />
+    <ClInclude Include="..\shared\driver\KswordArkThreadGateIoctl.h" />
     <ClInclude Include="src\features\callback\callback_extended_internal.h" />
     <ClInclude Include="src\features\callback\callback_special_identity.h" />
     <ClInclude Include="src\features\callback\callback_extended_kernel.h" />
@@ -609,6 +627,7 @@
     <ClInclude Include="..\shared\driver\KswordArkUnloadedDriverIoctl.h" />
     <ClInclude Include="src\features\redirect\redirect_internal.h" />
     <ClInclude Include="src\features\network\network_internal.h" />
+    <ClInclude Include="src\features\network\network_traffic.h" />
     <ClInclude Include="src\features\network\network_inventory.h" />
     <ClInclude Include="src\features\network\network_inventory_internal.h" />
     <ClInclude Include="src\features\kernel\hook_scan_support.h" />

@@ -1,5 +1,6 @@
 #pragma once
 #include "../../shared/ApiMonitorInjectionProtocol.h"
+#include <optional>
 
 // ============================================================
 // core/MonitorConfig.h
@@ -71,6 +72,12 @@ namespace apimon
         std::wstring agentDllPath;              // agentDllPath：当前 APIMonitor_x64.dll 路径，供子进程自动注入复用。
         std::wstring controllerSid;             // controllerSid：创建会话的控制端 SID，用于 DWM/服务账户管道 ACL。
         ks::winapi_monitor::InjectionEndpoint injectionEndpoint;
+        ks::winapi_monitor::InjectionEndpoint transferHandoff;
+        ks::winapi_monitor::InjectionEndpoint imageProtectionHandoff; // 仅现有映像owner的保护同步，不启用后代接续。
+        bool imageProtectionSelfMainOnly = false; // 控制器冻结的自身主映像范围；缺键保留原完整交接。
+        bool imageProtectionSelfOwnerEnabled = true; // 原owner冻结的自身映像写页能力；缺键保留原行为。
+        std::optional<ks::winapi_monitor::MonitorThreadScope> threadScope; // 缺键保持原API Monitor全进程语义。
+        std::wstring threadScopeMappingName, threadScopeMappingSession; // 可选即时控制页；每会话只打开一次。
         bool enableFile = true;                 // enableFile：是否启用文件 API Hook。
         bool enableRegistry = true;             // enableRegistry：是否启用注册表 API Hook。
         bool enableNetwork = true;              // enableNetwork：是否启用网络 API Hook。
@@ -109,6 +116,14 @@ namespace apimon
         ClipboardPolicyAction clipboardEnumAction = ClipboardPolicyAction::Allow;
     };
 
-    bool LoadMonitorConfigForCurrentProcess(MonitorConfig* configOut, std::wstring* errorTextOut);
+    struct CooperativeSessionFiles
+    {
+        std::wstring configPath;
+        std::wstring stopPath;
+        std::wstring userSid;
+    };
+
+    bool LoadMonitorConfigForCurrentProcess(MonitorConfig* configOut, std::wstring* errorTextOut,
+        const CooperativeSessionFiles* cooperative = nullptr);
     bool IsStopFlagPresent(const MonitorConfig& configValue);
 }

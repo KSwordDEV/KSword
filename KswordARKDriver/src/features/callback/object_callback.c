@@ -263,6 +263,7 @@ KswordArkObjectPreOperation(
         monitorInput.Path = &targetPath;
         KswordArkCallbackMonitorPublish(&monitorInput);
     }
+    KswordArkCallbackObjectEvidenceBegin(OperationInformation); // 保存原对象代次，完成状态留给本次PostOperation。
     return OB_PREOP_SUCCESS;
 }
 
@@ -288,13 +289,13 @@ KswordArkObjectCallbackRegister(
     operationRegistration[0].Operations =
         OB_OPERATION_HANDLE_CREATE | OB_OPERATION_HANDLE_DUPLICATE;
     operationRegistration[0].PreOperation = KswordArkObjectPreOperation;
-    operationRegistration[0].PostOperation = NULL;
+    operationRegistration[0].PostOperation = KswordArkCallbackObjectEvidenceEnd; // 同次完成回调只记录真实结果并归还上下文。
 
     operationRegistration[1].ObjectType = PsThreadType;
     operationRegistration[1].Operations =
         OB_OPERATION_HANDLE_CREATE | OB_OPERATION_HANDLE_DUPLICATE;
     operationRegistration[1].PreOperation = KswordArkObjectPreOperation;
-    operationRegistration[1].PostOperation = NULL;
+    operationRegistration[1].PostOperation = KswordArkCallbackObjectEvidenceEnd; // 线程对象也保留最终GrantedAccess与ReturnStatus。
 
     callbackRegistration.Version = OB_FLT_REGISTRATION_VERSION;
     callbackRegistration.OperationRegistrationCount = RTL_NUMBER_OF(operationRegistration);

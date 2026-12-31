@@ -899,6 +899,334 @@
     <ClCompile Include="MonitorDock\MonitorDock.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisWorkspace.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisWorkspace.Notes.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisBreakpointPage.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\RuleConditionEditor.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisBreakpointWorkspace.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\DataWriteWatchPage.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\PrivateAddressWatchFields.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\PrivateExecutionRangePane.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.NativeControl.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ProcessGroupPage.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ProcessGroupSession.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ExecutionGroupPage.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ExecutionGroupPageControl.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ExecutionGroupSession.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ExecutionGroupFields.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ExecutionGroupSiteEditor.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ProcessGroupMemoryPane.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\NetworkTrafficPane.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\NetworkTrafficWorker.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkEvidence.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkRead.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficCapture.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficRead.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\NativeStopMemoryArchive.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\NativeStopMemoryCandidates.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\PrivateExecutionCandidatesPane.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\PrivateExecutionCandidatesLayout.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\PrivateExecutionCandidatesRender.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\PrivateExecutionCandidatesFields.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\NativeSessionApiPane.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\NativeSessionApiFields.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectNativeExecution.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeImageWriteProtectionDocument.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteProtection.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectNativeException.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ExecutionGroupArchive.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\SampleImageDefinition.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeTransferAssociation.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\PrivateExecutionCandidates.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\StackBehaviorAnalysis.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ProtectionEventProjection.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ProcessMitigationEvent.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ProcessMitigationEvent.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\ProcessMitigationRules.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\ProcessMitigationRules.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\StackBehaviorRules.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ArchivedEvidenceGraph.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\CrossProcessEvidenceGraph.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\InjectionTelemetry.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\InjectionDiscovery.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeSectionMapAssociation.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\ApiNativeExecutionProjection.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\ApiNativeProcessCreateProjection.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\NativeExceptionArchive.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\NativeExecutionPresentation.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\ProcessGroupMemorySnapshot.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Memory\SelectedMemorySnapshot.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Memory\PassiveDirtyMemory.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectMemorySnapshot.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\MemorySnapshotReader.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\FileArtifactArchive.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\FileArtifactCapture.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\FileArtifactCodec.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\FileArtifactExport.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\FileArtifactWriter.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProcessImageFollowScan.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\OwnedProcessGroup.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\OwnedNetworkIsolation.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\usermode\backend\Common.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeBreakpointImage.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeBreakpointImageIdentity.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeExecutionEvidence.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\CooperativeBreakpointGate.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeDebugOwner.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeExceptionQueue.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackInstructionFacts.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackInstructionEffects.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackInstructionCapture.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackRuntimeFacts.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStepRuntimeStackFacts.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\NativeStackInstructionProjection.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\NativeStackInstructionEffectsProjection.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\NativeStackInstructionReplay.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectNativeStackInstruction.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\NativeStackInstructionArchive.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\NativeStackHistoricalProjection.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeExceptionStack.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStopStack.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\ApiStackSymbols.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStepRuntime.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionSite.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeExplicitMemorySite.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPage.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPageCow.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeDebugAdmission.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeWriteExecutionTransition.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\OwnedDataWatchSession.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\SuspendedImageLaunch.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\OwnedDataWatchSessionArchive.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\OwnedExecutionGroup.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\StopLedger.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ArchivedSampleAnalysis.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorPresetReplay.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentBehavior.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentBehaviorPresentation.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\SegmentEventPresentation.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorRuleDraft.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorRulesPage.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ApiBehaviorRulesManager.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\LiveEtwCapture.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\LiveSampleArchive.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\PassiveApiCaptureOwner.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\PassiveApiCapturePane.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisStartPanel.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\PassiveApiCapturePane.Control.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\PassiveApiCaptureOwner.Execution.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\CaptureExecutionBinding.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\PassiveApiCapturePane.Start.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.Start.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.FileActions.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentFiles.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.SessionActions.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.Filters.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.ObjectActions.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisPropagationGraph.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\SegmentActivitySummary.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="UI\DetachableSplitterPane.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\AnalysisMemoryRangeDialog.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ArchivedMemoryPayloadDialog.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisPropagationProjection.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ApiHandoffPresentation.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ObjectContextMenu.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ObjectDiagnosticExport.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineProjectReader.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\SampleCatalogModel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.Live.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.Toolbar.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ToolbarCapabilities.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.Loading.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.History.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\CallbackArchivePresentation.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ApiTransferPresentation.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.Network.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.Objects.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineObjectEvidence.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentReader.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\SegmentEtwFilterProjection.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentNetworkReplay.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentProcessNames.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisDebugToolbar.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisPropagationText.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisPropagationLegend.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisPropagationMenu.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisPropagationItems.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.Navigation.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.SessionBar.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.TimeRange.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisProjectProblem.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisNewProjectDialog.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisWorkspace.Pages.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisStartPanel.Target.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\PassiveApiCaptureErrorText.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\PassiveApiCaptureSessionDetails.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\GroupControlPresentation.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ProcessGroupPresentation.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ExecutionGroupPageRender.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\NetworkTrafficPacketModel.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorRuleText.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ApiBehaviorRulesCatalog.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ApiBehaviorRulesManager.Actions.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorRuleDraftJsonEdit.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorRuleTrialPage.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorRuleHitsModel.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorRuleHitsPage.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorInputFormat.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\DataWriteWatchActions.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\WatchSiteSelector.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\ProcessModulePickerDialog.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisStartPanel.Etw.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentBodies.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentFormat.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentInspection.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentReader.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentWriter.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\RawEvidenceArchive.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectDocument.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectEtwCheckpoint.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectEtwEvidence.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectEtwStream.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\CaptureTargetScope.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectApiCheckpoint.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectCallbackEvidence.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectProcessCreateEvidence.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectProcessStartCorrelationCapture.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectProcessStartCorrelationReplay.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectProcessStartDriver.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Cli\PassiveApiCapture.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\PassiveApiArchiveTail.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\evidence\PassiveApiSourceDiagnosis.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectLock.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectRawEvidence.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectApiClueArchive.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\CooperativeApiCapture.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiTransferHandoff.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiTransferEvidence.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Cli\ExecutionGroupProtocol.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiTransferAgentCapture.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiExplicitTargets.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ThreadControl.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\AttachedApiCapture.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\LaunchedApiCapture.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeBoundApiCapture.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ApiTransferChain.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ApiTransferChain.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiTransferCandidateWindow.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiNativeExecutionProjection.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ExceptionCallPeriod.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiCallbackEntryFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\NativeExceptionArchive.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeTransferAssociation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\PrivateExecutionCandidates.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\StackBehaviorAnalysis.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ProtectionEventProjection.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\StackBehaviorRules.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ArchivedEvidenceGraph.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\CrossProcessEvidenceGraph.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\InjectionTelemetry.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\InjectionDiscovery.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeSectionMapAssociation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\NativeExecutionPresentation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiApcFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiContextFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiThreadResumeFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiProcessCreateFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiNativeProcessCreateFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiNativeProcessCreateProjection.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiSectionMapFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiSectionMapReturnFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiSectionMapProjection.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiMemoryLifecycleFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiMemoryReadFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiMemoryReadDocument.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiContextReadFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiContextReadDocument.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiThreadSuspendFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiThreadSuspendDocument.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiMemoryLifecycleDocument.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiTransferSourceView.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\shared\ApiMonitorCapture.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectStorage.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\SampleCatalog.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwEventModel.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwFilterModel.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwSessionController.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwRecordReplay.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\shared\usermode\backend\monitor\EtwRecordReplay.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\shared\usermode\backend\monitor\KernelFileEvidenceProjection.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\shared\usermode\backend\monitor\PassiveEtwSource.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\shared\usermode\backend\monitor\PassiveEtwDrainBudget.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\AnalysisRun.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\FilterAst.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\RuleExpression.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\BoundedRegex.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\BoundedRegex.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\RegexPredicate.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\TextCollection.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStopStackTextViews.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\ExpressionVariables.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\RuleVariableCatalog.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\NumericOperations.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresetFields.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\ApiBehaviorObservation.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresets.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SourceRules.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SourceRuleRelease.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRules.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRules.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorMatch.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRuleValues.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxBehaviorRulesInternal.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxEventProjection.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SandboxEventProjection.h"><Filter>Header Files</Filter></ClInclude>
     <ClCompile Include="MonitorDock\DirectKernelCallMonitorWidget.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1891,7 +2219,12 @@
     <ClCompile Include="UI\CodeEditorWidget.Export.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="UI\CodeTextEditBudget.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="UI\PanZoomGraphicsView.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\CodeTextEdit.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\CodeEditorAssistance.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="UI\AsyncLogTextView.cpp">
@@ -2913,12 +3246,237 @@
     <ClInclude Include="MonitorDock\EtwArchiveCompression.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisWorkspace.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisBreakpointPage.h"><Filter>Header Files</Filter></ClInclude>
+    <QtMoc Include="BehaviorAnalysis\RuleConditionEditor.h"><Filter>Header Files</Filter></QtMoc>
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisBreakpointWorkspace.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\DataWriteWatchPage.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\CaptureExecutionSnapshot.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\CaptureExecutionBinding.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\PrivateAddressWatchFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\PrivateExecutionRangePane.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ProcessGroupPage.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ProcessGroupSession.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ExecutionGroupPage.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ExecutionGroupSession.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ExecutionGroupFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ExecutionGroupSiteEditor.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ProcessGroupMemoryPane.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\NetworkTrafficPane.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\NetworkTrafficWorker.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectNetworkEvidence.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficCapture.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\NetworkTrafficRead.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\NativeStopMemoryArchive.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\NativeStopMemoryCandidates.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\PrivateExecutionCandidatesPane.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\PrivateExecutionCandidatesFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\NativeSessionApiPane.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectNativeExecution.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeImageWriteProtectionDocument.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteProtection.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectNativeException.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeExceptionUnwindDocument.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\CapturedProcessImage.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\CapturedProcessImage.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ExecutionGroupArchive.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\SampleImageDefinition.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\ProcessGroupMemorySnapshot.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Memory\SelectedMemorySnapshot.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Memory\PassiveDirtyMemory.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectMemorySnapshot.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\MemorySnapshotReader.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\MemorySnapshotDigest.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\FileArtifact.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProcessImageFollowScan.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ImageRuleOverlap.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\FileArtifactInternal.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\OwnedProcessGroup.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\OwnedNetworkIsolation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeBreakpointImage.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeBreakpointImageIdentity.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeExecutionEvidence.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\CooperativeBreakpointGate.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeDebugOwner.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeExceptionQueue.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeColdExecutionTypes.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackInstructionFacts.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackInstructionEffects.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackInstructionCapture.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackRuntimeFacts.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackInstructionRecords.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\NativeStackInstructionProjection.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\NativeStackInstructionEffectsProjection.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\NativeStackInstructionReplay.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectNativeStackInstruction.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\NativeStackInstructionArchive.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\NativeStackHistoricalProjection.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeExceptionStack.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeWow64StackProbe.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStopStack.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\ApiStackSymbols.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiStackNames.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\R3StackWalk.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStopCondition.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStep.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStepRuntime.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionSite.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeExplicitMemorySite.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPage.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeDebugAdmission.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeDebugHelperThreads.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeWriteExecutionTransition.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\OwnedDataWatchSession.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\SuspendedImageLaunch.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\OwnedExecutionGroup.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\StopLedger.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ArchivedSampleAnalysis.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorPresetReplay.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\OfflineSegmentBehavior.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\OfflineSegmentBehaviorPresentation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="MonitorDock\MonitorDockFilterPanelLease.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisPropagationGraph.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\SegmentActivitySummary.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="UI\DetachableSplitterPane.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\AnalysisMemoryRangeDialog.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ArchivedMemoryPayloadDialog.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisPropagationProjection.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\SegmentEventPresentation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorRuleDraft.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorRulesPage.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ApiBehaviorRulesManager.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\RuleExpression.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\ExpressionVariables.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\RuleVariableCatalog.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\NumericOperations.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresetFields.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\ApiBehaviorObservation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\BehaviorPresets.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SourceRules.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\SourceRuleRelease.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\LiveEtwCapture.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\LiveSampleArchive.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\PassiveApiCaptureOwner.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisStartPanel.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\PassiveApiCapturePane.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ToolbarCapabilities.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ObjectContextMenu.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ObjectDiagnosticExport.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\OfflineProjectReader.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\SampleCatalogModel.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\OfflineSegmentOverview.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\OfflineObjectEvidence.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\OfflineSegmentReader.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\SegmentRowWindow.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\OfflineSegmentFiles.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\SegmentEtwFilterProjection.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\OfflineSegmentNetworkReplay.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\OfflineSegmentProcessNames.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisDebugToolbar.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\CallbackArchivePresentation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ApiTransferPresentation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ApiHandoffPresentation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisPropagationText.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisPropagationLegend.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisPropagationMenu.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisPropagationItems.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisProjectProblem.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisNewProjectDialog.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\PassiveApiCaptureErrorText.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\GroupControlPresentation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ProcessGroupPresentation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\NetworkTrafficPacketModel.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorRuleText.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ApiBehaviorRulesCatalog.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ApiBehaviorRulesManagerView.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorRuleDraftJsonEdit.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorRuleTrialPage.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorRuleHitsModel.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorRuleHitsPage.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisWorkspaceNavigation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\BehaviorInputFormat.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\DataWriteWatchActions.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\WatchSiteSelector.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="BehaviorAnalysis\ProcessModulePickerDialog.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiHandoffReceiptView.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentInspection.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentWriter.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\RawEvidenceArchive.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectDocument.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\BehaviorAnalysisEtwProvider.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectEtwCheckpoint.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectEtwEvidence.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectEtwStream.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\CaptureTargetScope.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\usermode\backend\monitor\KernelFileEvidenceProjection.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\usermode\backend\monitor\PassiveEtwSource.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\usermode\backend\monitor\EtwTraceProfile.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ArchivedEtwContext.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectApiCheckpoint.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectCallbackEvidence.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectProcessCreateEvidence.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectProcessStartCorrelation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\driver\KswordArkProcessCreateFactValidation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Cli\PassiveApiCapture.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\PassiveApiArchiveTail.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\PassiveApiSourceDiagnosis.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectLock.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectRawEvidence.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectRawContinuation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectApiClueArchive.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\CooperativeApiCapture.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\CooperativeApiRuleReplay.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiTransferHandoff.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiSectionReferencePresentation.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\ApiSectionReferenceProtocol.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\ApiSectionReferenceNative.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiTransferEvidence.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiTransferControl.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiTransferAgentCapture.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiExplicitTargets.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ThreadControl.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiTargetAdmission.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\ApiTransferHandoffProtocol.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\AttachedApiCapture.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\LaunchedApiCapture.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeBoundApiCapture.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\ApiMonitorCapture.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectStorage.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\SampleCatalog.h"><Filter>Header Files</Filter></ClInclude>
     <QtMoc Include="MonitorDock\MonitorDock.h">
       <Filter>Header Files</Filter>
     </QtMoc>
-    <ClInclude Include="..\..\third_party\zydis\Zydis.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="..\..\third_party\zstd\zstd.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -3564,6 +4122,7 @@
     <ClInclude Include="句柄\HandleObjectTypeWorker.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\shared\driver\KswordArkThreadGateIoctl.h"><Filter>Header Files\ArkDriverClient</Filter></ClInclude>
     <ClInclude Include="ArkDriverClient\ArkDriverClient.h">
       <Filter>Header Files\ArkDriverClient</Filter>
     </ClInclude>
@@ -3641,6 +4200,10 @@
     <ClInclude Include="UI\CodeTextEdit.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="UI\CodeEditorAssistance.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\PanZoomGraphicsView.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="UI\CodeTextSurfaceColors.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -4470,6 +5033,10 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\..\shared\evidence\EvidenceEnvelope.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiMonitorClue.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ArchivedEtwObservation.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\..\shared\evidence\EvidenceJson.h">
@@ -5433,6 +6000,7 @@
     <ClCompile Include="UI\PageTours\PageTourTable.Lab.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="UI\PageTours\PageTourTable.BehaviorAnalysis.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="MainWindow.PageTour.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -5527,4 +6095,355 @@
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterEditor.h"><Filter>Header Files</Filter></ClInclude><ClCompile Include="MonitorDock\WinAPIParameterEditor.cpp"><Filter>Source Files</Filter></ClCompile></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIFilterRules.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIFilterCatalog.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\shared\usermode\ThreadLayoutPack.cpp" />
+    <ClCompile Include="..\..\Launcher\Json.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteLayout.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageLoadEvidence.cpp" />
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeImageLoadDocument.cpp" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageLoadEvidence.h" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeImageLoadDocument.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\shared\evidence\NativeImageLoadArchive.cpp" />
+    <ClInclude Include="..\..\shared\evidence\NativeImageLoadArchive.h" />
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ExecutionGroupImageLoadArchive.cpp" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ExecutionGroupImageLoadArchive.h" />
+  </ItemGroup>
+  <!-- 与主工程的既有共享实现登记保持一致，不复制源码。 -->
+  <ItemGroup>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeColdExecutionAdmission.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeDeferredExecution.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageStoreEvidence.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageStringWriteInstruction.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageStringWriteTransaction.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteContinuity.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteDecoder.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteInstruction.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteMonitor.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeMappingAdmissionLedger.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPageContent.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeProcessMitigations.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackMemoryExchangeEffects.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackSlotObservation.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackSlotObservationCapture.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackSse2Effects.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackStringLedger.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackStringWrite.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackStringWriteCapture.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackVectorWriteEffects.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <!-- 检测与回放实现归入既有源码目录。 -->
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ImageHeaderDifference.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ImageMemoryIntegrity.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeExceptionContextAnalysis.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeImageEntryByteComparison.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeImageWriteExecutionAssociation.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeStackSlotContentBehavior.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeStorePropagation.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\SectionViewContinuity.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\SectionViewContinuityReplay.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Detection\SectionViewInvalidation.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <!-- 项目归档与来源的已有共享实现。 -->
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiCallbackEntryAdmission.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiNativeProcessCreateAdmission.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiSectionAliasObjects.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiSectionReferenceHistory.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiSectionReferenceReceiver.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ArchivedSourceRuleAnalysis.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\KernelThreadGate.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\KernelThreadSource.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\KernelThreadSourceArchive.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <!-- 线程归档纯读取校验的已有实现，与主工程同步登记。 -->
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\KernelThreadObservationRead.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeImageEntryFailureDocument.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeImageStoreDocument.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeImageWriteContinuityDocument.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeProcessMitigationDocument.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeStorePropagationHistory.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProcessImageIntegrityScan.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectApiCoverage.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Rules\ApiCallerAnomaly.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Cli\ImageMappedReference.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\evidence\ApiCallbackEntryProjection.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\evidence\NativeStackSlotObservationProjection.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\evidence\NativeStackStringProjection.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\evidence\NativeStackXmmProjection.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwKernelEventFacts.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\shared\usermode\backend\monitor\EtwKernelLifecycleDecode.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <!-- 配套声明归入既有头文件目录，与主工程逐项对应。 -->
+  <ItemGroup>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Cli\ImageMappedReference.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeColdExecutionAdmission.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeDeferredExecution.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageStoreEvidence.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageStringWriteInstruction.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageStringWriteTransaction.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteContinuity.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteDecoder.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteInstruction.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteMonitor.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeMappingAdmissionLedger.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeProcessMitigations.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackMemoryExchangeEffects.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackSlotObservation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackSse2Effects.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackStringWrite.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackStringWriteCapture.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackVectorWriteEffects.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ImageHeaderDifference.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\ImageMemoryIntegrity.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeExceptionContextAnalysis.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeImageEntryByteComparison.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeImageWriteExecutionAssociation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeStackSlotContentBehavior.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeStorePropagation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\SectionViewContinuity.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\SectionViewContinuityReplay.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\SectionViewInvalidation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiCallbackEntryAdmission.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiNativeProcessCreateAdmission.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiSectionAliasObjects.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiSectionReferenceHistory.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ApiSectionReferenceReceiver.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ArchivedSourceRuleAnalysis.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\KernelThreadGate.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\KernelThreadSource.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\KernelThreadObservation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeImageEntryFailureDocument.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeImageStoreDocument.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeImageWriteContinuityDocument.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeProcessMitigationDocument.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\NativeStorePropagationHistory.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProcessImageIntegrityScan.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Project\ProjectApiCoverage.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Rules\ApiCallerAnomaly.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ApiCallbackEntryProjection.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\shared\evidence\NativeStackSlotObservationProjection.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\shared\evidence\NativeStackStringProjection.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\shared\evidence\NativeStackXmmProjection.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\shared\usermode\backend\monitor\EtwKernelEventFacts.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\shared\usermode\backend\monitor\EtwKernelLifecycleDecode.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackXmmContext.h" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Control\NativeStackXmmFacts.h" />
+    <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Detection\NativeExecutionEntryRead.h" />
+    <ClInclude Include="..\..\shared\evidence\ApiCallerSnapshot.h" />
+    <ClInclude Include="..\..\shared\evidence\ApiWriteContentFields.h" />
+  </ItemGroup>
 </Project>

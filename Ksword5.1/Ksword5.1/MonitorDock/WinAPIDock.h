@@ -1,6 +1,7 @@
 #pragma once
 
-namespace ks::monitor { class MonitorCanonicalExport; }
+namespace ks::monitor { class MonitorCanonicalExport; struct WinAPIFilterSnapshot; }
+class QDialog;
 
 // ============================================================
 // WinAPIDock.h
@@ -32,6 +33,7 @@ namespace ks::monitor { class MonitorCanonicalExport; }
 #include <cstdint>  // std::uint32_t/std::uintptr_t：PID 与句柄数值桥接。
 #include <deque>    // std::deque：高频事件的有界 FIFO 队列。
 #include <memory>   // std::unique_ptr：后台线程对象托管。
+#include <map>      // std::map：四项Raw观察配置的拥有型冻结值。
 #include <mutex>    // std::mutex：保护待刷入事件队列。
 #include <thread>   // std::thread：进程刷新与命名管道读取线程。
 #include <unordered_map>
@@ -123,6 +125,17 @@ public:
     using EventExportSnapshot = WinAPIEventExportSnapshot;
     EventExportSnapshot freezeVisibleEventRowsForExport();
 
+    // GUI线程借用原筛选树及导入导出；dialog结束自动归位，已借出返回nullptr。
+    QWidget* borrowEventFilterPanel(QDialog* dialog, QWidget* parent);
+    // GUI线程沿原保存/刷新链修改规则；enabled=true表示屏蔽，pre决定前置/后置。
+    void applyEventRule(const QString& module, const QString& function, bool pre, bool enabled);
+    // GUI线程冻结已应用规则；返回不可变快照可交给AA工作线程调用rejects/rejectsApi。
+    std::shared_ptr<const ks::monitor::WinAPIFilterSnapshot> eventFilterSnapshot() const;
+
+    // GUI线程从原活控件或api-monitor-view.ini冻结四项Raw草稿；首次缺项使用原控件默认，不读PID会话INI。
+    // 返回拥有型值供BehaviorAnalysis启动使用，调用后修改控件不会影响本轮worker。
+    static std::map<std::wstring, std::wstring> freezeRawCaptureOptions();
+
 protected:
     // changeEvent 将主题重着色排队，不启动监控或改变任何会话状态。
     void changeEvent(QEvent* event) override;
@@ -147,6 +160,14 @@ private:
     void stopMonitoringInternal(bool waitForThread);
     void terminateHooksForSelectedProcess();
     QString freezeSessionOptions() const;
+    // 在原连接初始化中恢复四项Raw草稿并登记控件信号；只保存选择，不启动采集。
+    void initializeRawCaptureOptions();
+    // GUI线程将当前四项选择保存到现有设置落点；列表沿原会话规范化规则转换。
+    void saveRawCaptureOptions() const;
+    // GUI线程读取已保存的四项草稿；页面尚未惰性创建时也可复用同一配置。
+    static std::map<std::wstring, std::wstring> savedRawCaptureOptions();
+    // GUI线程从原控件生成四项纯值，列表规范与freezeSessionOptions一致。
+    std::map<std::wstring, std::wstring> rawCaptureOptions() const;
     void pollSessionBackend();
     // beginSessionProgress：会话启动或停止清理开始时显示页内进度行（插在会话状态文字之后，不可取消）。
     // 入参 stageSource：阶段中文源文；无返回。实现见 WinAPIDock.Pipe.cpp。
@@ -191,7 +212,6 @@ private:
     void scheduleEventRuleSearch();
     void pumpEventRuleSearch();
     void pumpEventRuleStates();
-    void applyEventRule(const QString& module, const QString& function, bool pre, bool enabled);
     void applyVisibleEventRules(bool pre, bool invert);
     void eventRulesChanged();
     void flushPendingRows();
@@ -312,6 +332,7 @@ private:
     QAbstractItemModel* m_coverageModel = nullptr;
     std::shared_ptr<ks::monitor::WinAPIFilterRules> m_eventRules;
     QTreeWidget* m_eventRulesTree = nullptr;
+    QWidget* m_eventRulesPanel = nullptr; // 原规则完整UI，借出不包含API结果。
     QLineEdit* m_ruleSearchEdit = nullptr;
     QLabel* m_eventRulesStatus = nullptr;
     bool m_eventRulesValid = true;

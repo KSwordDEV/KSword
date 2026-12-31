@@ -65,3 +65,28 @@ std::wstring LastErrorMessage() {
 }
 
 } // namespace ks::r3::common
+
+// 保留既有process文本API和无效UTF-8逐字节回退；纯转换不依赖现场进程控制单元。
+namespace ks::r3::process {
+
+std::wstring Utf8ToWide(const std::string& text) {
+    if (text.empty()) {
+        return {};
+    }
+
+    const int required = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.c_str(), static_cast<int>(text.size()), nullptr, 0);
+    if (required > 0) {
+        std::wstring wide(static_cast<std::size_t>(required), L'\0');
+        ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.c_str(), static_cast<int>(text.size()), wide.data(), required);
+        return wide;
+    }
+
+    std::wstring fallback;
+    fallback.reserve(text.size());
+    for (const unsigned char ch : text) {
+        fallback.push_back(static_cast<wchar_t>(ch));
+    }
+    return fallback;
+}
+
+} // namespace ks::r3::process

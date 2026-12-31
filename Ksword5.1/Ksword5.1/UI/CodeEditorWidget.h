@@ -15,6 +15,7 @@
 #include <QStringConverter>
 #include <QPointer>
 #include <QWidget>
+#include "CodeEditorAssistance.h"
 #include <functional>
 #include <memory>
 
@@ -88,6 +89,15 @@ public:
 
     // 提示文字在外壳维护，报告页无需访问内部文本核心。
     void setPlaceholderText(const QString& placeholder);
+
+    // 代码辅助只拥有符号值与展示能力，不扩展宿主求值器；外层通过信号更新自己的结构定义区。
+    void setAssistanceSymbols(const QList<CodeEditorSymbol>& symbols);
+    void insertTextAtCursor(const QString& text); // 在当前光标/选区插入原文并保留undo，只读时不写入。
+    QString currentSymbol() const; // 返回当前已知完整限定名，未命中返回空。
+    void setCSharpEditingEnabled(bool enabled); // 仅切换CSharp词法展示；关闭时恢复先前高亮，不表示CLR执行支持。
+    // 约束用户输入及打开文件的规范化UTF-8大小；0不限，程序setRawText保留已有超限草稿以供修正。
+    // 不截断输入或清空undo；拒绝时沿既有状态栏提示，普通文件/日志默认保持0。
+    void setMaximumEditableTextBytes(qsizetype bytes);
 
     // 原文流式追加：语义与 appendPlainText 相同，不翻译且不进入结构模式。
     // autoScroll=true 仅在原来位于尾部时继续跟随；否则保留阅读位置。
@@ -168,6 +178,11 @@ signals:
     // 避免观察者关闭窗口时，在 Qt 原生文档更新栈内销毁编辑器。
     // 入参 text：编辑器当前完整纯文本；返回：Qt 信号无返回值。
     void contentChanged(const QString& text);
+
+    // 目录/光标变化在下一轮合并通知；空名称表示外层应清除旧符号结构，不接触原求值规则。
+    void symbolContextChanged(const QString& qualifiedName);
+    // F12或右键请求：在原生输入栈退出后通知外层查看其规范目录中的定义，无内部临时弹窗。
+    void definitionRequested(const QString& qualifiedName);
 
 protected:
     // changeEvent：更新界面主题与状态文字，正文始终保持原文。
@@ -399,6 +414,8 @@ private:
 
     // m_editor：核心代码编辑器（行号 + 括号高亮）。
     CodeTextEdit* m_editor = nullptr;
+    int m_syntaxBeforeCSharp = 0; // 启用CSharp展示前的语言索引，默认Auto，避免关闭辅助时丢失原展示选择。
+    bool m_csharpEditingEnabled = false; // 仅记录此局部展示开关，不参与正文、保存或求值状态。
     QToolButton* m_moreButton = nullptr;
     QMenu* m_syntaxMenu = nullptr;
     QList<QPair<QPointer<QAction>, QPointer<QToolButton>>> m_toolActions;

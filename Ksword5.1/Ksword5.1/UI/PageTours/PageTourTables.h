@@ -24,6 +24,7 @@ namespace ks::ui::page_tours
     const QVector<PageTourRow>& KernelRows();                   // 内核 Dock。
     const QVector<PageTourRow>& FileRegistryHandleRows();       // 文件、注册表、句柄 Dock 及其对话框。
     const QVector<PageTourRow>& MonitorScannerMinidumpRows();   // 监控、扫描器、转储分析。
+    const QVector<PageTourRow>& BehaviorAnalysisRows();         // 监控 › 行为分析的七个子页。
     const QVector<PageTourRow>& NetworkServicePrivilegeRows();  // 网络、服务、权限 Dock 及其对话框。
     const QVector<PageTourRow>& StartupDriverHardwareRows();    // 启动项、驱动、硬件、窗口、设置等。
     const QVector<PageTourRow>& MiscRows();                     // 杂项 Dock（磁盘编辑与实验页除外）。

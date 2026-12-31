@@ -1,5 +1,6 @@
 #include "hvm_noattach.h"
 #include "hvm_runtime.h"
+VOID KswThreadGateFileCleanup(WDFFILEOBJECT File); // 原控制文件只调用清退入口，不引入callback内部ntifs头链。
 /* 两条通道共享确切的控制文件 Cleanup。 */
 VOID KswordARKKernelNoAttachFileCleanup(WDFFILEOBJECT File);
 
@@ -61,6 +62,10 @@ static VOID NaReleaseIdentity(VOID)
     g_KswordNoAttach.Owner = NULL;
     /* 清除只用于数值比对的 TEB。 */
     g_KswordNoAttach.Teb = 0ULL;
+    /* 下一会话不能继承已退休的进程范围。 */
+    g_KswordNoAttach.ProcessUserGate = FALSE;
+    /* 全核退出后退休上一轮进程同步标志。 */
+    InterlockedExchange(&g_KswordNoAttach.ProcessGateSynchronized, 0L);
     /* 关闭以后不会再授权外部调用者修改旧会话。 */
     g_KswordNoAttach.OwnerCreationTime = 0ULL;
 }
@@ -247,6 +252,8 @@ VOID KswordARKHvmNoAttachFileCleanup(WDFFILEOBJECT File)
 {
     /* 记住关句柄状态，防止 Cleanup 早于 OPEN 最后发布。 */
     InterlockedExchange(&KswordARKHvmNoAttachFileContext(File)->Closing, 1L);
+    /* 同一控制文件的首次执行持有必须在Cleanup同步归还，不能等最终Destroy。 */
+    KswThreadGateFileCleanup(File);
     /* 普通异常通道同样收到此文件关闭。 */
     KswordARKKernelNoAttachFileCleanup(File);
     /* 仅撤销由这个确切控制文件持有的会话。 */
@@ -342,10 +349,10 @@ static ULONG NaCapabilities(VOID)
     {
         return diagnostics;
     }
-    /* 范围只有单一用户线程及 GPR，不宣称全进程或 XSTATE。 */
+    /* 进程门控不扩大主线程寄存器、断点或 XSTATE 范围。 */
     return KSWORD_ARK_HVM_NOATTACH_CAP_SINGLE_USER_THREAD | KSWORD_ARK_HVM_NOATTACH_CAP_GPR |
            KSWORD_ARK_HVM_NOATTACH_CAP_EXECUTION | KSWORD_ARK_HVM_NOATTACH_CAP_BREAKPOINT |
-           KSWORD_ARK_HVM_NOATTACH_CAP_SET_GPR | diagnostics |
+           KSWORD_ARK_HVM_NOATTACH_CAP_SET_GPR | KSWORD_ARK_HVM_NOATTACH_CAP_PROCESS_USER_GATE | diagnostics |
            ((runtime->FeatureFlags & KSWORD_ARK_HVM_FEATURE_MONITOR_TRAP_FLAG) == 0ULL
                ? KSWORD_ARK_HVM_NOATTACH_CAP_VMX_TF : 0UL);
 }
@@ -372,6 +379,22 @@ static BOOLEAN NaCopySnapshot(KSWORD_ARK_HVM_NOATTACH_RESPONSE *Response)
         /* 相同偶数表示这次复制完整。 */
         /* 状态必须与复制的 stop 文档处于同一次序号核对内。 */
         Response->state = (ULONG)InterlockedCompareExchange(&g_KswordNoAttach.State, 0L, 0L);
+        /* 同步位由当前生命周期计算，不能复制上一停点的历史保证。 */
+        Response->capabilities &= ~KSWORD_ARK_HVM_NOATTACH_PROCESS_GATE_SYNCHRONIZED;
+        /* 主线程单步只有一次明确例外放行，其它目标用户线程继续受限。 */
+        if (g_KswordNoAttach.ProcessUserGate &&
+            InterlockedCompareExchange(&g_KswordNoAttach.ProcessGateSynchronized, 0L, 0L) != 0L &&
+            InterlockedCompareExchange(&g_KswordNoAttach.Enabled, 0L, 0L) != 0L &&
+            (Response->state == KSWORD_ARK_HVM_NOATTACH_PAUSE_PENDING ||
+             Response->state == KSWORD_ARK_HVM_NOATTACH_STOPPED ||
+             Response->state == KSWORD_ARK_HVM_NOATTACH_INTERRUPTED ||
+             Response->state == KSWORD_ARK_HVM_NOATTACH_STEP_PENDING ||
+             Response->state == KSWORD_ARK_HVM_NOATTACH_STEPPING ||
+             Response->state == KSWORD_ARK_HVM_NOATTACH_CONTEXT_PENDING))
+        {
+            /* 只有成功全核同步才声明屏障，不由 STOPPED 单独推断。 */
+            Response->capabilities |= KSWORD_ARK_HVM_NOATTACH_PROCESS_GATE_SYNCHRONIZED;
+        }
         /* 撤销与状态更新之间的窄窗口也不能发布旧的 STOPPED。 */
         if (Response->state == KSWORD_ARK_HVM_NOATTACH_STOPPED &&
             InterlockedCompareExchange(&g_KswordNoAttach.Enabled, 0L, 0L) == 0L)
@@ -476,7 +499,8 @@ NTSTATUS KswordARKHvmNoAttachControl(const KSWORD_ARK_HVM_NOATTACH_REQUEST *Requ
     /* 拒绝未定义操作、未知标志、内核发起者和已关闭文件。 */
     if (Request->version != KSWORD_ARK_HVM_NOATTACH_VERSION || Request->size != sizeof(*Request) ||
         Request->operation > KSWORD_ARK_HVM_NOATTACH_SET_GPR ||
-        (Request->flags & ~(KSWORD_ARK_HVM_NOATTACH_CONFIRMED | KSWORD_ARK_HVM_NOATTACH_ALLOW_NESTED)) !=
+        (Request->flags & ~(KSWORD_ARK_HVM_NOATTACH_CONFIRMED | KSWORD_ARK_HVM_NOATTACH_ALLOW_NESTED |
+                            KSWORD_ARK_HVM_NOATTACH_PROCESS_USER_GATE)) !=
             0UL ||
         OwnerPid <= 4UL || File == WDF_NO_HANDLE || Request->ownerCreationTime == 0ULL)
     {
@@ -563,6 +587,16 @@ NTSTATUS KswordARKHvmNoAttachControl(const KSWORD_ARK_HVM_NOATTACH_REQUEST *Requ
         g_KswordNoAttach.Snapshot = *Response;
         /* 模式在准备资源前固定，MTF 可用时不会修改来宾 TF。 */
         g_KswordNoAttach.UseTf = (Response->capabilities & KSWORD_ARK_HVM_NOATTACH_CAP_VMX_TF) != 0UL;
+        /* 范围在 OPEN 固定，后续请求不静默扩大已有单线程会话。 */
+        g_KswordNoAttach.ProcessUserGate = (Request->flags & KSWORD_ARK_HVM_NOATTACH_PROCESS_USER_GATE) != 0UL;
+        /* OPEN 尚未请求暂停，更未完成全核屏障。 */
+        InterlockedExchange(&g_KswordNoAttach.ProcessGateSynchronized, 0L);
+        /* 所选范围与支持能力分开报告。 */
+        if (g_KswordNoAttach.ProcessUserGate)
+        {
+            /* 保持 v2 固定大小 ABI，不改动寄存器现场。 */
+            g_KswordNoAttach.Snapshot.capabilities |= KSWORD_ARK_HVM_NOATTACH_SCOPE_PROCESS_USER_GATE;
+        }
         /* 每次会话的边界诊断独立，不借用上一个目标的记录。 */
         g_KswordNoAttach.TfArmStage = 0UL; g_KswordNoAttach.TfPrecheckReject = 0UL; g_KswordNoAttach.TfExitReason = 0UL;
         /* 新会话不继承在途 IRQ 重试。 */
@@ -661,6 +695,24 @@ NTSTATUS KswordARKHvmNoAttachControl(const KSWORD_ARK_HVM_NOATTACH_REQUEST *Requ
             status = STATUS_DEVICE_NOT_READY;
             goto Unlock;
         }
+        /* 主线程新命中不代表全核已经暂停；修改停点或执行前补齐进程屏障。
+         * QUERY 保持只读，失败时仍保留原 stopId 与关闭恢复入口。 */
+        if (g_KswordNoAttach.ProcessUserGate && state == KSWORD_ARK_HVM_NOATTACH_STOPPED &&
+            Request->operation != KSWORD_ARK_HVM_NOATTACH_QUERY &&
+            Request->operation != KSWORD_ARK_HVM_NOATTACH_CLOSE &&
+            InterlockedCompareExchange(&g_KswordNoAttach.ProcessGateSynchronized, 0L, 0L) == 0L)
+        {
+            /* 只在尚未同步时执行一次全核 rendezvous。 */
+            status = KswordARKHvmNoAttachSynchronizeProcessGate();
+            /* 同步失败不能消费停点或修改寄存器、断点及页面绑定。 */
+            if (!NT_SUCCESS(status))
+            {
+                /* 资源与原停止继续由当前会话持有。 */
+                goto Unlock;
+            }
+            /* root 可能在屏障期间刷新现场，后续仍重新核对真实状态与 stopId。 */
+            state = InterlockedCompareExchange(&g_KswordNoAttach.State, 0L, 0L);
+        }
         /* 明确 Close 可重试此前失败的全核退出。 */
         if (Request->operation == KSWORD_ARK_HVM_NOATTACH_CLOSE)
         {
@@ -685,7 +737,7 @@ NTSTATUS KswordARKHvmNoAttachControl(const KSWORD_ARK_HVM_NOATTACH_REQUEST *Requ
                 (void)InterlockedCompareExchange(&g_KswordNoAttach.State,
                                                  KSWORD_ARK_HVM_NOATTACH_PAUSE_PENDING, state);
                 /* 让所有 resident CPU 及时观察新模式，不等待自然 CR3 切换。 */
-                status = KswordARKHvmNoAttachRendezvous(KswordARKHvmGetRuntime());
+                status = KswordARKHvmNoAttachSynchronizeProcessGate();
             }
             /* 只有已停止/已请求暂停才是幂等接受，执行中或恢复态须明确拒绝。 */
             else if (state != KSWORD_ARK_HVM_NOATTACH_STOPPED &&
@@ -693,6 +745,13 @@ NTSTATUS KswordARKHvmNoAttachControl(const KSWORD_ARK_HVM_NOATTACH_REQUEST *Requ
                      state != KSWORD_ARK_HVM_NOATTACH_INTERRUPTED)
             {
                 status = STATUS_INVALID_DEVICE_STATE;
+            }
+            /* 运行中断点先停主线程；再次 PAUSE 才同步全部处理器的进程用户门控。 */
+            else if (g_KswordNoAttach.ProcessUserGate &&
+                     InterlockedCompareExchange(&g_KswordNoAttach.ProcessGateSynchronized, 0L, 0L) == 0L)
+            {
+                /* 已同步的重复 PAUSE 不增加额外屏障。 */
+                status = KswordARKHvmNoAttachSynchronizeProcessGate();
             }
         }
         else if (Request->operation == KSWORD_ARK_HVM_NOATTACH_STEP ||
@@ -722,6 +781,17 @@ NTSTATUS KswordARKHvmNoAttachControl(const KSWORD_ARK_HVM_NOATTACH_REQUEST *Requ
                 status = STATUS_REVISION_MISMATCH;
                 /* 返回明确的代次错误。 */
                 goto Unlock;
+            }
+            /* 消费停点前重新核对 VA 属性与 PFN，旧 backing pin 不能替代当前映射。 */
+            status = KswordARKHvmNoAttachValidateBreakpoints();
+            /* 失效后保留原停止与当前完整配置，让调用方按 STALE 明确移除并重建。 */
+            if (!NT_SUCCESS(status))
+            {
+                /* 生命周期撤销如果已到达，不得恢复 STOPPED。 */
+                (void)InterlockedCompareExchange(&g_KswordNoAttach.State, KSWORD_ARK_HVM_NOATTACH_STOPPED,
+                                                 KSW_NOATTACH_COMMAND_RESERVING);
+                /* 身份已在前面核对，允许返回当前停点和失效行。 */
+                goto Respond;
             }
             /* TF 只在普通控制面取得下一条指令的固定读取来源。 */
             if (Request->operation == KSWORD_ARK_HVM_NOATTACH_STEP)
@@ -765,6 +835,7 @@ NTSTATUS KswordARKHvmNoAttachControl(const KSWORD_ARK_HVM_NOATTACH_REQUEST *Requ
         /* 未打开的会话不能接受执行动作。 */
         status = STATUS_INVALID_DEVICE_STATE;
     }
+Respond:
     /* 同 owner 的 ACK 恢复和当前状态读取共用唯一快照源。 */
     if (KswordARKHvmNoAttachOwned() && owner == g_KswordNoAttach.Owner && File == g_KswordNoAttach.File)
     {

@@ -1,20 +1,27 @@
 """Execute production x64 relocation against benign machine-code fixtures."""
 from pathlib import Path
-import subprocess,tempfile
+import argparse
+import shutil
+import subprocess
 root=Path(__file__).resolve().parents[2]
 code=r'''
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
+#include <cstdint>
 #include <cstdio>
 #include <initializer_list>
 static bool rejectNear=false;
 static unsigned queryCount=0;
+static uintptr_t allocationMinimum=0,allocationMaximum=UINTPTR_MAX;
+static void* firstCandidate=nullptr;
 static SIZE_T WINAPI FixtureQuery(LPCVOID address,PMEMORY_BASIC_INFORMATION info,SIZE_T size){
  ++queryCount;return ::VirtualQuery(address,info,size);
 }
 static LPVOID WINAPI FixtureAlloc(LPVOID p,SIZE_T size,DWORD type,DWORD protect) {
- if (rejectNear && p) return nullptr;
+  if (rejectNear && p) return nullptr;
+  if(p){const auto address=reinterpret_cast<uintptr_t>(p);if(!firstCandidate)firstCandidate=p;
+   if(address<allocationMinimum||address>allocationMaximum)return nullptr;}
  return VirtualAlloc(p,size,type,protect);
 }
 #define VirtualAlloc FixtureAlloc
@@ -64,18 +71,30 @@ int main(){
     put(p+160,{0xB8,42,0,0,0,0xC3});{auto* target=p+160;memcpy(p+128,&target,sizeof(target));}expected=43;break;
   }
   CHECK(reinterpret_cast<Function>(p)()==expected);
+  auto* resolvedBefore=apimon::ResolveInlineHookTarget(p);
+  CHECK(resolvedBefore==(index==6?p+4:p));
   apimon::InlineHookRecord hook;
   auto result=apimon::InstallInlineHookAtAddress(p,reinterpret_cast<void*>(&Detour),&hook,&original,&error);
   if(result!=apimon::InlineHookInstallResult::Installed){wprintf(L"case %d %s\n",index,error.c_str());return 1;}
   CHECK(hook.patchSize>=5&&hook.patchSize<=9);
+  CHECK(hook.targetAddress==resolvedBefore);
+  CHECK(apimon::ResolveInlineHookTarget(p)==resolvedBefore); // active patch must not resolve into our detour
   CHECK(reinterpret_cast<Function>(original)()==expected);CHECK(reinterpret_cast<Function>(p)()==expected+1);
   if(index==6){CHECK(memcmp(p,"\xF3\x0F\x1E\xFA",4)==0);CHECK(memcmp(original,"\xF3\x0F\x1E\xFA",4)==0);}
   CHECK(apimon::UninstallInlineHook(&hook));CHECK(reinterpret_cast<Function>(p)()==expected);
+  CHECK(apimon::ResolveInlineHookTarget(p)==resolvedBefore);
   CHECK(reinterpret_cast<Function>(original)()==expected);
  }
  auto* p=block+8192;put(p,{0xB8,42,0,0,0,0xC3});
+ // The real WSA-style REX FF25 import jump and a direct jump must resolve to
+ // the same policy target before, during and after installation.
+ auto* alias=block+12288;put(alias,{0x48,0xFF,0x25,0,0,0,0});rel(alias,alias+32,7,3);
+ memcpy(alias+32,&p,sizeof(p));
+ auto* directAlias=block+12352;put(directAlias,{0xE9,0,0,0,0});rel(directAlias,p,5,1);
+ CHECK(apimon::ResolveInlineHookTarget(alias)==p);CHECK(apimon::ResolveInlineHookTarget(directAlias)==p);
  apimon::InlineHookRecord owner,shared,conflict;void* second=nullptr,*bad=nullptr;
  CHECK(apimon::InstallInlineHookAtAddress(p,(void*)&Detour,&owner,&original,&error)==apimon::InlineHookInstallResult::Installed);
+ CHECK(apimon::ResolveInlineHookTarget(alias)==p);CHECK(apimon::ResolveInlineHookTarget(directAlias)==p);
  CHECK(apimon::InstallInlineHookAtAddress(p,(void*)&Detour,&shared,&second,&error)==apimon::InlineHookInstallResult::Installed);
  CHECK(shared.sharedEntry&&second==original);
  CHECK(apimon::InstallInlineHookAtAddress(p,(void*)&DifferentDetour,&conflict,&bad,&error)==apimon::InlineHookInstallResult::PermanentFailure);
@@ -84,6 +103,7 @@ int main(){
  CHECK(apimon::InstallInlineHookAtAddress(p+2,(void*)&Detour,&overlap,&bad,&error)==apimon::InlineHookInstallResult::PermanentFailure);
  CHECK(apimon::UninstallInlineHook(&owner));CHECK(reinterpret_cast<Function>(p)()==43);
  CHECK(apimon::UninstallInlineHook(&shared));CHECK(reinterpret_cast<Function>(p)()==42);
+ CHECK(apimon::ResolveInlineHookTarget(alias)==p);CHECK(apimon::ResolveInlineHookTarget(directAlias)==p);
  // Interior target and malformed/short prologues are rejected without guessing.
  auto* invalid=block+9216;put(invalid,{0x74,1,0xB8,42,0,0,0,0xC3});
  apimon::InlineHookRecord middle;
@@ -92,6 +112,7 @@ int main(){
  put(invalid,{0x31,0xC0,0xC3});apimon::InlineHookRecord shortEntry;
  CHECK(apimon::InstallInlineHookAtAddress(invalid,(void*)&Detour,&shortEntry,&bad,&error)==apimon::InlineHookInstallResult::PermanentFailure);
  put(invalid,{0xEB,0xFE});apimon::InlineHookRecord cycle;
+ CHECK(apimon::ResolveInlineHookTarget(invalid)==nullptr);
  CHECK(apimon::InstallInlineHookAtAddress(invalid,(void*)&Detour,&cycle,&bad,&error)==apimon::InlineHookInstallResult::PermanentFailure);
  CHECK(error.find(L"cycle")!=std::wstring::npos);
  put(invalid,{0x67,0x8B,0x05,0,0,0,0});apimon::InlineHookRecord override;
@@ -100,7 +121,26 @@ int main(){
  unsigned char rip[]={0x48,0x8B,0x05,0x80,0,0,0},out[64]{};size_t emitted=0,offset=0;const wchar_t* reason=nullptr;
  std::vector<apimon::InstructionDescription> descriptions{apimon::DecodeInstruction(rip,sizeof(rip))};
  CHECK(!apimon::BuildRelocatedCode(rip,0x100000000,7,out,0x200000000,descriptions,&emitted,&offset,&reason));
- CHECK(wcsstr(reason,L"disp32"));
+  CHECK(wcsstr(reason,L"disp32"));
+  // A RIP operand near its positive limit requires a trampoline above the
+  // entry. Previously the nearest free page below it caused a permanent
+  // disp32 failure, even though the upper page could satisfy both references.
+  auto* bounded=block+11264;put(bounded,{0x48,0x8B,0x05,0xF0,0xFF,0xFF,0x7F});
+  descriptions={apimon::DecodeInstruction(bounded,7)};firstCandidate=nullptr;
+  allocationMinimum=reinterpret_cast<uintptr_t>(bounded)-15;
+  auto* constrained=apimon::AllocateNear(bounded,7,4,descriptions);
+  CHECK(constrained&&reinterpret_cast<uintptr_t>(firstCandidate)>=allocationMinimum);
+  reason=nullptr;CHECK(apimon::BuildRelocatedCode(bounded,reinterpret_cast<uintptr_t>(bounded),7,out,
+   reinterpret_cast<uintptr_t>(constrained)+4,descriptions,&emitted,&offset,&reason));
+  VirtualFree(constrained,0,MEM_RELEASE);allocationMinimum=0;
+  // A widened short branch changes the RIP operand's next-IP offset too.
+  put(bounded,{0x75,0,0x48,0x8B,0x05,0x10,0,0,0x80});
+  descriptions={apimon::DecodeInstruction(bounded,2),apimon::DecodeInstruction(bounded+2,7)};
+  allocationMaximum=reinterpret_cast<uintptr_t>(bounded)+8;firstCandidate=nullptr;
+  constrained=apimon::AllocateNear(bounded,9,4,descriptions);CHECK(constrained);
+  reason=nullptr;CHECK(apimon::BuildRelocatedCode(bounded,reinterpret_cast<uintptr_t>(bounded),9,out,
+   reinterpret_cast<uintptr_t>(constrained)+4,descriptions,&emitted,&offset,&reason));
+  VirtualFree(constrained,0,MEM_RELEASE);allocationMaximum=UINTPTR_MAX;
  // An indirect-call import slot inside the overwritten patch must fail;
  // callers must not execute a trampoline with a changed pointer value.
  unsigned char callSlotOverlap[]={0x48,0xFF,0x15,0xF9,0xFF,0xFF,0xFF};
@@ -135,7 +175,28 @@ int main(){
  printf("PASS: descriptor cases; executable RIP/CALL/JMP/Jcc relocation, internal targets, ENDBR, conflicts, fallback, unreadable pages and retired code\n");
 }
 '''.replace('ENGINE',(root/'APIMonitor_x64/hook/HookEngine.cpp').as_posix())
-with tempfile.TemporaryDirectory(prefix='ksword_relocation_') as temporary:
- folder=Path(temporary);cpp=folder/'fixture.cpp';cpp.write_text(code,encoding='utf-8')
- subprocess.run(['cl','/nologo','/EHsc','/std:c++17','/utf-8','/I'+str(root/'APIMonitor_x64'),str(cpp),'/Fe:'+str(folder/'fixture.exe'),'/Fo:'+str(folder/'fixture.obj')],check=True)
- subprocess.run([str(folder/'fixture.exe')],check=True,timeout=90)
+parser = argparse.ArgumentParser(description=__doc__)
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument('--build-only', action='store_true')
+mode.add_argument('--run-only', action='store_true')
+args = parser.parse_args()
+folder = root / 'tools/api_monitor/obj/x64/Release/hook_decoder'
+executable = root / 'Ksword5.1/x64/Release/ApiMonitorHookDecoderValidation.exe'
+flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+if not args.run_only:
+    compiler = shutil.which('cl')
+    if not compiler or '/hostx64/x64/' not in Path(compiler).as_posix().lower():
+        raise RuntimeError('HostX64/x64 MSVC developer environment is required')
+    folder.mkdir(parents=True, exist_ok=True)
+    executable.parent.mkdir(parents=True, exist_ok=True)
+    cpp = folder / 'fixture.cpp'
+    cpp.write_text(code, encoding='utf-8')
+    print(f'IntDir={folder}\nOutDir={executable.parent}\nHostX64={compiler}', flush=True)
+    # 无窗口编译仍显式收集诊断，避免失败时只剩一个退出码而丢失实际错误。
+    compiled = subprocess.run([compiler, '/nologo', '/EHsc', '/std:c++17', '/utf-8', '/O2', '/MT',
+                    '/I' + str(root / 'APIMonitor_x64'), str(cpp), '/Fe:' + str(executable),
+                    '/Fo:' + str(folder / 'fixture.obj')], cwd=folder, capture_output=True, creationflags=flags)
+    print((compiled.stdout + compiled.stderr).decode('mbcs', errors='replace'), end='', flush=True)
+    compiled.check_returncode()
+if not args.build_only:
+    subprocess.run([str(executable)], check=True, timeout=90, creationflags=flags)

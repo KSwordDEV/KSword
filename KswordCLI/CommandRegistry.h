@@ -3,6 +3,7 @@
 #include <atomic>
 #include <memory>
 #include <functional>
+#include <iosfwd>
 #include <map>
 #include <optional>
 #include <string>
@@ -55,6 +56,7 @@ struct Payload {
 };
 Payload readPayloadFile(const std::wstring& path);
 std::vector<std::uint8_t> parseHexPayload(const std::wstring& text);
+using JsonDataWriter = std::function<void(std::wostream&)>;
 struct Command {
     std::wstring path, syntax, summary, options, notes;
     std::function<Result(const Args&)> run;
@@ -66,6 +68,11 @@ struct Command {
     bool supportsR0 = false;
     bool supportsR3 = true;
     std::wstring defaultBackend = L"r3";
+    // 流式命令独占输出，退出后不得追加单文档 Result。
+    std::function<int(const Args&)> runStreaming = {};
+    // For commands whose text body is also JSON. Prepare the entire value
+    // before either envelope is written. An empty writer uses the normal Result.
+    std::function<Result(const Args&, JsonDataWriter&)> prepareJson = {};
 };
 void addCommand(Command command);
 void addFamily(const std::wstring& name, const std::wstring& summary);

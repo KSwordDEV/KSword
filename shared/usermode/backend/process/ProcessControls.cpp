@@ -24,25 +24,6 @@ struct ProcessPowerThrottlingStateNative {
     ULONG stateMask = 0;
 };
 }
-std::wstring Utf8ToWide(const std::string& text) {
-    if (text.empty()) {
-        return {};
-    }
-
-    const int required = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.c_str(), static_cast<int>(text.size()), nullptr, 0);
-    if (required > 0) {
-        std::wstring wide(static_cast<std::size_t>(required), L'\0');
-        ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.c_str(), static_cast<int>(text.size()), wide.data(), required);
-        return wide;
-    }
-
-    std::wstring fallback;
-    fallback.reserve(text.size());
-    for (const unsigned char ch : text) {
-        fallback.push_back(static_cast<wchar_t>(ch));
-    }
-    return fallback;
-}
 std::wstring PidListText(const std::vector<DWORD>& pids) {
     std::wstring text;
     for (std::size_t i = 0; i < pids.size(); ++i) {

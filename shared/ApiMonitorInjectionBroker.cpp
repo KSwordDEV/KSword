@@ -4,6 +4,7 @@
 #include <sddl.h>
 #include <thread>
 #include <unordered_map>
+#include <map>
 
 namespace ks::winapi_monitor
 {
@@ -43,7 +44,7 @@ namespace ks::winapi_monitor
         std::wstring rootStopPath;
         InjectionBroker::Injector injector;
         std::unordered_map<DWORD, Participant> participants;
-        std::unordered_map<DWORD, std::uint64_t> attemptedParticipants;
+        std::map<std::pair<DWORD, std::uint64_t>, InjectionParticipant> attemptedParticipants; // PID复用也保留每个原对象责任。
         HANDLE stopEvent = nullptr, pipe = INVALID_HANDLE_VALUE;
         std::thread worker;
         ~State() {
@@ -74,7 +75,9 @@ namespace ks::winapi_monitor
             HANDLE child = ::OpenProcess(PROCESS_QUERY_INFORMATION | SYNCHRONIZE, FALSE, request.childPid);
             const bool identity = child && request.childCreation && processCreationIdentity(child) == request.childCreation
                 && ::WaitForSingleObject(child, 0) == WAIT_TIMEOUT && processParent(child) == clientPid;
-            if (child) ::CloseHandle(child);
+            const std::shared_ptr<void> retainedChild(child, [](HANDLE value) {
+                if (value) ::CloseHandle(value); // 原验证句柄只在全部采集/清退责任释放后关闭。
+            });
             if (!identity) return platformFailure(error, L"child process identity or parent mismatch", ERROR_ACCESS_DENIED);
             std::wstring selected;
             if (!resolveAgentPath(request.childPid, parent.agentPath, &selected, error)) return false;
@@ -93,9 +96,10 @@ namespace ks::winapi_monitor
             }
             if (participants.size() >= 8192)
                 return platformFailure(error, L"injection session participant capacity reached", ERROR_NOT_ENOUGH_QUOTA);
-            if (!attemptedParticipants.contains(request.childPid) && attemptedParticipants.size() >= 8192)
+            const auto participantKey = std::make_pair(request.childPid, request.childCreation); // 本次装载的强身份键。
+            if (!attemptedParticipants.contains(participantKey) && attemptedParticipants.size() >= 8192)
                 return platformFailure(error, L"injection session participant capacity reached", ERROR_NOT_ENOUGH_QUOTA);
-            attemptedParticipants[request.childPid] = request.childCreation;
+            attemptedParticipants[participantKey] = {request.childPid, request.childCreation, retainedChild};
             if (injector) {
                 if (!injector(request.childPid, selected, error, request.childCreation, stopEvent)) return false;
             } else if (!injectAgentNative(request.childPid, selected, error, request.childCreation, stopEvent)) return false;
@@ -146,7 +150,7 @@ namespace ks::winapi_monitor
         if (m_state->worker.joinable()) m_state->worker.join();
         std::vector<InjectionParticipant> result;
         result.reserve(m_state->attemptedParticipants.size());
-        for (const auto& [pid, creation] : m_state->attemptedParticipants) result.push_back({pid, creation});
+        for (const auto& entry : m_state->attemptedParticipants) result.push_back(entry.second);
         m_state.reset();
         return result;
     }

@@ -44,6 +44,8 @@ namespace ks::ui
         constexpr int kCandidatePidRole = Qt::UserRole;
         constexpr int kCandidateNameRole = Qt::UserRole + 1;
         constexpr int kCandidatePathRole = Qt::UserRole + 2;
+        // kCandidateCreationTimeRole：候选行的进程创建时间（FILETIME，100ns），用于锁定进程实例。
+        constexpr int kCandidateCreationTimeRole = Qt::UserRole + 3;
 
         // processPlaceholderIcon：候选行统一使用的进程图标；返回静态缓存的图标引用。
         const QIcon& processPlaceholderIcon()
@@ -209,6 +211,39 @@ namespace ks::ui
         return m_combo->itemData(m_combo->currentIndex(), kCandidatePathRole).toString().trimmed();
     }
 
+    std::uint64_t ProcessSelector::chosenCandidateCreationTime() const
+    {
+        // 与 chosenCandidatePid 同一判定：只有输入框文字仍等于当前候选行时才返回快照里的创建时间。
+        if (m_combo == nullptr || chosenCandidatePid() == 0U)
+        {
+            return 0ULL;
+        }
+        return m_combo->itemData(m_combo->currentIndex(), kCandidateCreationTimeRole).toULongLong();
+    }
+
+    std::uint64_t ProcessSelector::resolvedSingleCreationTime() const
+    {
+        // 选中候选行时直接用快照值，避免与快照之后 PID 被复用的新进程混淆。
+        const std::uint64_t snapshotTime = chosenCandidateCreationTime();
+        if (snapshotTime != 0ULL)
+        {
+            return snapshotTime;
+        }
+        // pid：用户手输数字或按名称唯一匹配得到的 PID；无法确定时没有可查询的对象。
+        const std::uint32_t pid = resolvedSinglePid();
+        if (pid == 0U)
+        {
+            return 0ULL;
+        }
+        // liveTime：现场读取当前占用该 PID 的进程实例创建时间；无权或已退出时保持 0。
+        std::uint64_t liveTime = 0ULL;
+        if (!ks::process::QueryProcessCreationTimeByPid(pid, &liveTime))
+        {
+            return 0ULL;
+        }
+        return liveTime;
+    }
+
     void ProcessSelector::setPidText(const std::uint32_t pid)
     {
         if (m_combo == nullptr)
@@ -292,6 +327,8 @@ namespace ks::ui
             candidate.pid = static_cast<std::uint32_t>(processEntry.th32ProcessID);
             candidate.name = QString::fromWCharArray(processEntry.szExeFile);
             candidate.imagePath = QString::fromStdString(ks::process::QueryProcessPathByPid(candidate.pid));
+            // 创建时间同在工作线程读取；受保护进程读不到时保持 0，调用页据此提示。
+            ks::process::QueryProcessCreationTimeByPid(candidate.pid, &candidate.creationTime100ns);
             candidates.push_back(std::move(candidate));
         } while (::Process32NextW(snapshotHandle, &processEntry) != FALSE);
         ::CloseHandle(snapshotHandle);
@@ -352,6 +389,9 @@ namespace ks::ui
                 const int itemIndex = m_combo->count() - 1;
                 m_combo->setItemData(itemIndex, candidate.name, kCandidateNameRole);
                 m_combo->setItemData(itemIndex, candidate.imagePath, kCandidatePathRole);
+                m_combo->setItemData(itemIndex,
+                    QVariant::fromValue(static_cast<qulonglong>(candidate.creationTime100ns)),
+                    kCandidateCreationTimeRole);
                 m_combo->setItemData(itemIndex, displayText, Qt::ToolTipRole);
                 if (previousPid != 0U && candidate.pid == previousPid)
                 {

@@ -180,13 +180,499 @@
     <ClInclude Include="..\shared\driver\KswordArkManagedNetworkIoctl.h" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="CommandRegistry.cpp" />
+    <ClCompile Include="CommandRegistry.cpp">
+      <PreprocessorDefinitions>KSWORD_CLI_ENABLE_BEHAVIOR_ANALYSIS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="R3NetworkConnections.cpp" />
     <ClCompile Include="..\shared\usermode\backend\network\Connections.cpp" />
     <ClCompile Include="..\shared\usermode\backend\network\NetworkSupport.cpp" />
     <ClInclude Include="CommandRegistry.h" />
     <ClInclude Include="..\shared\usermode\backend\network\Connections.h" />
     <ClInclude Include="..\shared\usermode\backend\network\NetworkSupport.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="BehaviorAnalysis\Cli\Commands.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ApiMonitorEvidenceCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ApiCoverageReplay.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ApiTargetCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ApiTargetRequestCodec.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ApiCaptureProgress.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\LaunchedTargetStdio.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\LiveSessionApi.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\AttachedApiCaptureCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ApiRuleReplayCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ApplicationExceptionCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\NetworkCaptureCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\NetworkTrafficCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Rules\BehaviorPresets.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Rules\SourceRules.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Rules\SourceRuleRelease.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Rules\SourceRuleRelease.h" />
+    <ClCompile Include="BehaviorAnalysis\Rules\SandboxBehaviorRules.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Rules\SandboxBehaviorRules.h" />
+    <ClInclude Include="BehaviorAnalysis\Rules\SourceRules.h" />
+    <ClCompile Include="BehaviorAnalysis\Rules\SandboxBehaviorMatch.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Rules\SandboxBehaviorRuleValues.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Rules\SandboxBehaviorRulesInternal.h" />
+    <ClCompile Include="BehaviorAnalysis\Rules\SandboxEventProjection.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Rules\SandboxEventProjection.h" />
+    <ClCompile Include="BehaviorAnalysis\Rules\RuleExpression.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Rules\BoundedRegex.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Rules\BoundedRegex.h" />
+    <ClInclude Include="BehaviorAnalysis\Rules\RegexPredicate.h" />
+    <ClInclude Include="BehaviorAnalysis\Rules\TextCollection.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStopStackTextViews.h" />
+    <ClCompile Include="BehaviorAnalysis\Rules\ExpressionVariables.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Rules\RuleVariableCatalog.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Rules\NumericOperations.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Rules\BehaviorPresetFields.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Rules\ApiBehaviorObservation.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\MemoryWatch.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\DirtyMemoryCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\BreakpointCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ProcessGroupCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ExecutionGroupCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ExecutionGroupProtocol.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ExecutionGroupReport.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\OwnedExecutionGroup.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\OwnedDataWatchSession.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\SuspendedImageLaunch.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\OwnedDataWatchSessionArchive.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ProcessGroupMemoryArchive.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\ProcessGroupMemorySnapshot.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\OwnedProcessGroup.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\OwnedNetworkIsolation.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\BreakpointStepProtocol.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\BreakpointFollowProtocol.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\BreakpointRangeProtocol.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\BreakpointPauseProtocol.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\NativeExecutionJournal.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ImageWriteMonitor.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeImageWriteMonitor.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\NativeSessionApiCapture.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\NativeStopMemoryJournal.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\NativeExecutionCommand.cpp" />
+    <ClCompile Include="..\shared\evidence\ApiNativeExecutionProjection.cpp" />
+    <ClCompile Include="..\shared\evidence\ApiNativeProcessCreateProjection.cpp" />
+    <ClCompile Include="..\shared\evidence\ApiCallbackEntryProjection.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeExceptionArchive.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\NativeSectionMapCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\KernelThreadNotifyCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\KernelObjectHandleCommand.cpp"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectNativeExecution.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\NativeImageWriteProtectionDocument.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeImageWriteProtection.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectNativeException.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\NativeImageEntryFailureDocument.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Project\NativeImageEntryFailureDocument.h" />
+    <ClCompile Include="BehaviorAnalysis\Project\ExecutionGroupArchive.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\SampleImageDefinition.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\NativeTransferAssociation.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\PrivateExecutionCandidates.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\PrivateExecutionCandidateCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\NativeSectionMapAssociation.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\NativeExecutionMemory.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\PassiveImageContent.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\ImageMemoryIntegrity.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\ImageHeaderDifference.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\PassiveImageBehaviorRules.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\StackBehaviorAnalysis.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\NativeExceptionContextAnalysis.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Detection\NativeExceptionContextAnalysis.h" />
+    <ClCompile Include="BehaviorAnalysis\Detection\ProtectionEventProjection.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\ProcessMitigationEvent.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Detection\ProcessMitigationEvent.h" />
+    <ClCompile Include="BehaviorAnalysis\Rules\ProcessMitigationRules.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Rules\ProcessMitigationRules.h" />
+    <ClCompile Include="BehaviorAnalysis\Detection\StackBehaviorRules.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeDebugOwner.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeExceptionQueue.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeDeferredExecution.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeColdExecutionAdmission.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStackInstructionFacts.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeImageWriteDecoder.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeImageWriteDecoder.h" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStackInstructionEffects.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStackVectorWriteEffects.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStackStringWrite.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStackStringLedger.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStackStringWriteCapture.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeStackStringProjection.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStackStringWrite.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStackStringWriteCapture.h" />
+    <ClInclude Include="..\shared\evidence\NativeStackStringProjection.h" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStackInstructionCapture.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStackRuntimeFacts.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStepRuntimeStackFacts.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeStackInstructionProjection.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeStackInstructionEffectsProjection.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeStackInstructionReplay.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectNativeStackInstruction.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeStackInstructionArchive.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeStackHistoricalProjection.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeExceptionStack.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStopStack.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\ApiStackSymbols.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStepRuntime.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativePrivateExecutionSite.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeExplicitMemorySite.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativePrivateExecutionPage.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativePrivateExecutionPageCow.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativePrivateExecutionPageContent.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeMappingAdmissionLedger.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeImageWriteInstruction.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeImageStringWriteInstruction.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeImageStringWriteTransaction.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeDebugAdmission.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeWriteExecutionTransition.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\OwnedBreakpointGroup.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeBreakpointImage.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeBreakpointImageIdentity.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeExecutionEvidence.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\CooperativeBreakpointGate.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\StopLedger.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\InjectionDiscovery.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\InjectionTelemetry.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\InjectionSurveyProjection.cpp" />
+    <ClCompile Include="..\shared\evidence\ObjectIdentity.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Memory\PassiveDirtyMemory.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Memory\SelectedMemorySnapshot.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectMemorySnapshot.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\MemorySnapshotReader.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ArchivedSourceRuleAnalysis.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\FileArtifactArchive.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\FileArtifactCapture.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\FileArtifactCodec.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\FileArtifactExport.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\FileArtifactWriter.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProcessImageIntegrityScan.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProcessImageFollowScan.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\MemorySnapshotCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ImageMemoryIntegrityCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ImageProcessScanCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ImageMappedReference.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\FileArtifactCommand.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Memory\PassiveThreadObservation.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\LiveSession.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\PassiveApiCapture.cpp" />
+    <ClCompile Include="..\shared\evidence\PassiveApiArchiveTail.cpp" />
+    <ClCompile Include="..\shared\evidence\PassiveApiSourceDiagnosis.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\ArchivedEvidenceGraph.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\ApiTransferChain.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\EvidenceRelationTree.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\CrossProcessEvidenceGraph.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\Controller.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ProjectCommands.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\FullHistoryRuleTraversal.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ProjectSampleNotes.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ApiMemoryLifecycleProjection.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ArchivedCapture.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\Protocol.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Cli\Transport.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Cli\Commands.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\MemoryWatch.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\DirtyMemoryCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\BreakpointCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ProcessGroupCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ExecutionGroupCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ExecutionGroupProtocol.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\OwnedExecutionGroup.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\OwnedDataWatchSession.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\SuspendedImageLaunch.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ProcessGroupMemoryArchive.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\ProcessGroupMemorySnapshot.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\OwnedProcessGroup.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\OwnedNetworkIsolation.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\BreakpointStepProtocol.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\BreakpointFollowProtocol.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\BreakpointRangeProtocol.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\BreakpointPauseProtocol.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\NativeExecutionJournal.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ImageWriteMonitor.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeImageWriteMonitor.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\NativeSessionApiCapture.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\NativeStopMemoryJournal.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\NativeExecutionCommand.h" />
+    <ClInclude Include="..\shared\evidence\ApiNativeExecutionProjection.h" />
+    <ClInclude Include="..\shared\evidence\ExceptionCallPeriod.h" />
+    <ClInclude Include="..\shared\evidence\ApiCallbackEntryProjection.h" />
+    <ClInclude Include="..\shared\evidence\ApiCallbackEntryFields.h" />
+    <ClInclude Include="..\shared\evidence\NativeExceptionArchive.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\NativeSectionMapCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\KernelThreadNotifyCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\KernelObjectHandleCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\KernelObjectObservation.h" />
+    <ClInclude Include="..\shared\driver\KswordArkObjectHandleIoctl.h" />
+    <ClInclude Include="..\shared\driver\KswordArkObjectHandleValidation.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectNativeExecution.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\NativeImageWriteProtectionDocument.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeImageWriteProtection.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectNativeException.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\NativeExceptionUnwindDocument.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\CapturedProcessImage.h" />
+    <ClInclude Include="..\shared\evidence\CapturedProcessImage.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ExecutionGroupArchive.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\SampleImageDefinition.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\NativeTransferAssociation.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\PrivateExecutionCandidates.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\PrivateExecutionCandidateCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\NativeSectionMapAssociation.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\NativeExecutionMemory.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\PassiveImageContent.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\ImageMemoryIntegrity.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\ImageRuleOverlap.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\ImageHeaderDifference.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\PassiveImageBehaviorRules.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\StackBehaviorAnalysis.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\ProtectionEventProjection.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\StackBehaviorRules.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeDebugOwner.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeExceptionQueue.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeDeferredExecution.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeColdExecutionAdmission.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeColdExecutionTypes.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStackInstructionFacts.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStackInstructionEffects.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStackVectorWriteEffects.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStackInstructionCapture.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStackRuntimeFacts.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStackInstructionRecords.h" />
+    <ClInclude Include="..\shared\evidence\NativeStackInstructionProjection.h" />
+    <ClInclude Include="..\shared\evidence\NativeStackInstructionEffectsProjection.h" />
+    <ClInclude Include="..\shared\evidence\NativeStackInstructionReplay.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectNativeStackInstruction.h" />
+    <ClInclude Include="..\shared\evidence\NativeStackInstructionArchive.h" />
+    <ClInclude Include="..\shared\evidence\NativeStackHistoricalProjection.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeExceptionStack.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeWow64StackProbe.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStopStack.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\ApiStackSymbols.h" />
+    <ClInclude Include="..\shared\evidence\ApiStackNames.h" />
+    <ClInclude Include="R3StackWalk.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStopCondition.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStep.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStepRuntime.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativePrivateExecutionSite.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeExplicitMemorySite.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativePrivateExecutionPage.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeMappingAdmissionLedger.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeImageWriteInstruction.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeImageStringWriteInstruction.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeImageStringWriteTransaction.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeDebugAdmission.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeDebugHelperThreads.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeWriteExecutionTransition.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\OwnedBreakpointGroup.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeBreakpointImage.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeBreakpointImageIdentity.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeExecutionEvidence.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\CooperativeBreakpointGate.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\StopLedger.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\InjectionDiscovery.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\InjectionTelemetry.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ApiMonitorEvidenceCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ApiCoverageReplay.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ApiTargetCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ApiTargetRequestCodec.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ApiTargetImageSite.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ApiCaptureProgress.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ApiCaptureProgressProjection.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\LaunchedTargetStdio.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\LiveSessionApi.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\AttachedApiCaptureCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ApiRuleReplayCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ApplicationExceptionCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\NetworkCaptureCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\NetworkTrafficCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Rules\BehaviorPresets.h" />
+    <ClInclude Include="BehaviorAnalysis\Rules\RuleExpression.h" />
+    <ClInclude Include="BehaviorAnalysis\Rules\ExpressionVariables.h" />
+    <ClInclude Include="BehaviorAnalysis\Rules\RuleVariableCatalog.h" />
+    <ClInclude Include="BehaviorAnalysis\Rules\NumericOperations.h" />
+    <ClInclude Include="BehaviorAnalysis\Rules\BehaviorPresetFields.h" />
+    <ClInclude Include="BehaviorAnalysis\Rules\ApiBehaviorObservation.h" />
+    <ClInclude Include="..\shared\evidence\ApiMonitorClue.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\InjectionSurveyProjection.h" />
+    <ClInclude Include="..\shared\evidence\ObjectIdentity.h" />
+    <ClInclude Include="BehaviorAnalysis\Memory\PassiveDirtyMemory.h" />
+    <ClInclude Include="BehaviorAnalysis\Memory\SelectedMemorySnapshot.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectMemorySnapshot.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\MemorySnapshotReader.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\MemorySnapshotDigest.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ArchivedSourceRuleAnalysis.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\FileArtifact.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProcessImageIntegrityScan.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProcessImageFollowScan.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\FileArtifactInternal.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\MemorySnapshotCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ImageMemoryIntegrityCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ImageProcessScanCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ImageMappedReference.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\FileArtifactCommand.h" />
+    <ClInclude Include="BehaviorAnalysis\Memory\PassiveThreadObservation.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ThreadObservationJson.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\LiveSession.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\PassiveApiCapture.h" />
+    <ClInclude Include="..\shared\evidence\PassiveApiArchiveTail.h" />
+    <ClInclude Include="..\shared\evidence\PassiveApiSourceDiagnosis.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\ArchivedEvidenceGraph.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\ApiTransferChain.h" />
+    <ClInclude Include="..\shared\evidence\ApiInjectionFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiWriteMappingFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiWriteContentFields.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ApiWriteMappingProjection.h" />
+    <ClCompile Include="BehaviorAnalysis\Cli\ApiWriteMappingProjection.cpp" />
+    <ClInclude Include="..\shared\evidence\ApiApcFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiContextFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiThreadResumeFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiWindowHookFields.h" />
+    <ClInclude Include="..\shared\ApiWindowHookModule.h" />
+    <ClInclude Include="..\shared\evidence\ApiProcessCreateFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiNativeProcessCreateFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiNativeProcessCreateProjection.h" />
+    <ClInclude Include="..\shared\evidence\ApiSectionMapFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiSectionMapReturnFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiSectionMapProjection.h" />
+    <ClInclude Include="..\shared\evidence\ApiMemoryLifecycleFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiMemoryReadFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiMemoryReadDocument.h" />
+    <ClInclude Include="..\shared\evidence\ApiContextReadFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiContextReadDocument.h" />
+    <ClInclude Include="..\shared\evidence\ApiThreadSuspendFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiThreadSuspendDocument.h" />
+    <ClInclude Include="..\shared\evidence\ApiMemoryLifecycleDocument.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ApiMemoryLifecycleProjection.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\EvidenceRelationTree.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\CrossProcessEvidenceGraph.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\Controller.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ProjectCommands.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\FullHistoryRuleTraversal.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\ArchivedCapture.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\Protocol.h" />
+    <ClInclude Include="BehaviorAnalysis\Cli\Transport.h" />
+  </ItemGroup>
+  <ItemGroup Label="BehaviorAnalysis Archive">
+    <ClCompile Include="BehaviorAnalysis\Archive\RawEvidenceArchive.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Archive\SegmentBodies.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Archive\SegmentFormat.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Archive\SegmentInspection.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Archive\SegmentReader.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Archive\SegmentWriter.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Archive\SegmentFormat.h" />
+    <ClInclude Include="BehaviorAnalysis\Archive\RawEvidenceArchive.h" />
+    <ClInclude Include="BehaviorAnalysis\Archive\NetworkEvidenceArchive.h" />
+    <ClInclude Include="BehaviorAnalysis\Archive\SegmentBodies.h" />
+    <ClInclude Include="BehaviorAnalysis\Archive\SegmentInspection.h" />
+    <ClInclude Include="BehaviorAnalysis\Archive\SegmentReader.h" />
+    <ClInclude Include="BehaviorAnalysis\Archive\SegmentWire.h" />
+    <ClInclude Include="BehaviorAnalysis\Archive\SegmentWriter.h" />
+  </ItemGroup>
+  <ItemGroup Label="BehaviorAnalysis Rules">
+    <ClCompile Include="BehaviorAnalysis\Rules\AnalysisRun.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Rules\FilterAst.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Rules\AnalysisRun.h" />
+    <ClInclude Include="BehaviorAnalysis\Rules\FilterAst.h" />
+  </ItemGroup>
+  <ItemGroup Label="BehaviorAnalysis Project">
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectArchive.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectDocument.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectLock.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectRawEvidence.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectApiClueArchive.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\CooperativeApiCapture.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ApiTransferHandoff.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ApiSectionAliasObjects.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ApiSectionReferenceReceiver.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ApiSectionReferenceHistory.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\SectionViewContinuity.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\SectionViewContinuityReplay.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\SectionViewInvalidation.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ApiTransferEvidence.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ApiCallbackEntryAdmission.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ApiNativeProcessCreateAdmission.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ApiTransferAgentCapture.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ApiExplicitTargets.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ThreadControl.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\AttachedApiCapture.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\LaunchedApiCapture.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\NativeBoundApiCapture.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectEtwCheckpoint.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectEtwEvidence.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectEtwStream.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\CaptureTargetScope.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectApiCheckpoint.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ArchivedProcessCreationHistory.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectApiCoverage.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectCallbackEvidence.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectProcessCreateEvidence.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectProcessStartCorrelationCapture.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectProcessStartCorrelationReplay.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectProcessStartDriver.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\KernelThreadSource.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\KernelThreadGate.cpp"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\Project\KernelThreadSourceArchive.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\KernelThreadObservationRead.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\KernelThreadObservationCapture.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\KernelObjectObservationArchive.cpp"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\Project\KernelObjectObservationCapture.cpp"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\Project\KernelObjectObservationProjection.cpp"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectNetworkEvidence.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectNetworkRead.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\NetworkTrafficCapture.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\NetworkTrafficRead.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectStorage.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\SampleCatalog.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectDocument.h" />
+    <ClInclude Include="..\shared\evidence\BehaviorAnalysisEtwProvider.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectLock.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectRawEvidence.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectRawContinuation.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectApiClueArchive.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\CooperativeApiCapture.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\CooperativeApiRuleReplay.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ApiTransferHandoff.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ApiSectionAliasObjects.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ApiSectionReferenceReceiver.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ApiSectionReferenceHistory.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\SectionViewContinuity.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\SectionViewContinuityReplay.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\SectionViewInvalidation.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ApiSectionReferencePresentation.h" />
+    <ClInclude Include="..\shared\ApiSectionReferenceProtocol.h" />
+    <ClInclude Include="..\shared\ApiSectionReferenceNative.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ApiTransferEvidence.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ApiCallbackEntryAdmission.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ApiNativeProcessCreateAdmission.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ApiTransferControl.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ApiTransferAgentCapture.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ApiExplicitTargets.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\KernelThreadSource.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\KernelThreadGate.h" />
+    <ClInclude Include="..\shared\driver\KswordArkThreadGateIoctl.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\KernelThreadObservation.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ThreadControl.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ApiTargetAdmission.h" />
+    <ClInclude Include="..\shared\ApiTransferHandoffProtocol.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\AttachedApiCapture.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\LaunchedApiCapture.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\NativeBoundApiCapture.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectEtwCheckpoint.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectEtwEvidence.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectEtwStream.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\CaptureTargetScope.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectApiCheckpoint.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ArchivedProcessCreationHistory.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectApiCoverage.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectCallbackEvidence.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectProcessCreateEvidence.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectProcessStartCorrelation.h" />
+    <ClInclude Include="..\shared\driver\KswordArkProcessCreateFactValidation.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectNetworkEvidence.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\NetworkTrafficCapture.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\NetworkTrafficRead.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectStorage.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\SampleCatalog.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
@@ -425,6 +911,7 @@
     <ClInclude Include="..\shared\driver\KswordArkModuleIoctl.h" />
     <ClInclude Include="..\shared\usermode\backend\file\FileMetadata.h" />
     <ClCompile Include="..\shared\usermode\backend\network\NetworkPolicy.cpp" />
+    <ClCompile Include="..\Ksword5.1\Ksword5.1\ksword\network\network_format_tools.cpp" />
     <ClCompile Include="..\shared\usermode\backend\network\FirewallOperations.cpp" />
     <ClInclude Include="..\shared\usermode\backend\network\FirewallOperations.h" />
     <ClCompile Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverNetworkPolicy.cpp" />
@@ -539,9 +1026,28 @@
   <ItemGroup>
     <ClCompile Include="R3MonitorEtw.cpp" />
     <ClCompile Include="..\shared\usermode\backend\monitor\EtwSessionController.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\monitor\EtwRecordReplay.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\monitor\EtwKernelEventFacts.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\monitor\EtwKernelLifecycleDecode.cpp" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\EtwKernelLifecycleDecode.h" />
+    <ClCompile Include="..\shared\usermode\backend\monitor\EtwKernelAttribution.cpp" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\EtwKernelAttribution.h" />
+    <ClCompile Include="BehaviorAnalysis\Project\ProjectEtwKernelAttribution.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Project\ProjectEtwKernelAttribution.h" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\EtwKernelEventFacts.h" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\EtwRecordReplay.h" />
+    <ClCompile Include="..\shared\usermode\backend\monitor\PassiveEtwSource.cpp" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\PassiveEtwDrainBudget.h" />
+    <ClCompile Include="..\shared\usermode\backend\monitor\KernelNetworkEvidenceProjection.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\monitor\KernelFileEvidenceProjection.cpp" />
     <ClCompile Include="..\shared\usermode\backend\monitor\EtwEventModel.cpp" />
     <ClCompile Include="..\shared\usermode\backend\monitor\EtwFilterModel.cpp" />
     <ClInclude Include="..\shared\usermode\backend\monitor\EtwSessionController.h" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\PassiveEtwSource.h" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\EtwTraceProfile.h" />
+    <ClInclude Include="..\shared\evidence\ArchivedEtwContext.h" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\KernelNetworkEvidenceProjection.h" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\KernelFileEvidenceProjection.h" />
     <ClInclude Include="..\shared\usermode\backend\monitor\EtwEventModel.h" />
     <ClInclude Include="..\shared\usermode\backend\monitor\EtwFilterModel.h" />
   </ItemGroup>
@@ -702,6 +1208,8 @@
     <ClInclude Include="..\shared\ApiMonitorCliView.h" />
     <ClInclude Include="ApiMonitorSignatureCatalog.h" />
     <ClInclude Include="ApiMonitorFilterImport.h" />
+    <ClInclude Include="MonitorFilterFile.h" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\TrafficFilter.h" />
   </ItemGroup>
   <ItemGroup Condition="'$(Platform)'=='x64'">
     <ProjectReference Include="..\APIMonitor_x64\APIMonitor_x64.vcxproj">
@@ -719,20 +1227,98 @@
   <ItemGroup>
     <ClCompile Include="R0ProcessTokenCopy.cpp" />
   </ItemGroup>
-  <Target Name="CopyCliLayoutProfiles" AfterTargets="Build" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+  <Import Project="..\shared\usermode\ThreadLayoutPack.targets" />
+  <!-- 所有 CLI 配置均使用同一原始规则文件，包含单独构建的 Win32 目标。 -->
+  <Target Name="CopyBehaviorAnalysisApiRules" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\Ksword5.1\Ksword5.1\profiles\behavior_analysis_api_rules.json"
+          DestinationFolder="$(TargetDir)profiles\" SkipUnchangedFiles="true" />
+  </Target>
+  <!-- 栈规则直接部署同一自有源JSON；加载只在显式会话/目录入口进行。 -->
+  <Target Name="CopyBehaviorAnalysisStackBehaviorRules" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\tools\behavior_analysis_rules\stack-behavior-rules.json"
+          DestinationFolder="$(TargetDir)profiles\" SkipUnchangedFiles="true" />
+  </Target>
+  <!-- 来源规则发布包需要许可审查材料与规则库存，这两样没有并入本仓库，生成器的核对值也已过期；
+       因此默认不生成，显式传 /p:KswordBuildSourceRuleRelease=true 且备齐材料时才运行。 -->
+  <Target Name="CopyBehaviorAnalysisSourceRules" AfterTargets="Build" Condition="'$(KswordBuildSourceRuleRelease)' == 'true' And '$(KswordPreserveSourceRuleRelease)' != 'true'">
+    <!-- 冻结研究IR不能整包发行；只部署生成器核准的默认包及其完整资料。 -->
+    <Exec Command="python -B &quot;$(MSBuildProjectDirectory)\..\tools\behavior_analysis_rules\rule_sources\release_sources.py&quot; --profiles &quot;$(TargetDir)profiles&quot;" />
+  </Target>
+  <Target Name="CopyCliLayoutProfiles" AfterTargets="Build" Condition="'$(Configuration)|$(Platform)'=='Release|x64' And '$(KswordSkipDynDataProfilePack)'!='true'">
     <PropertyGroup>
       <CliLayoutProfileRoot>$(MSBuildProjectDirectory)\..\Ksword5.1\Ksword5.1\profiles</CliLayoutProfileRoot>
     </PropertyGroup>
-    <ItemGroup>
-      <CliThreadLayoutShard Include="$(CliLayoutProfileRoot)\thread_layouts\*.tsv" />
-      <CliProcessLayoutShard Include="$(CliLayoutProfileRoot)\process_layouts\*.tsv" />
-      <CliThreadLayoutProfile Include="@(CliThreadLayoutShard);$(CliLayoutProfileRoot)\thread_layouts\*.neighbors;$(CliLayoutProfileRoot)\thread_layouts\_versions.index" />
-      <CliProcessLayoutProfile Include="@(CliProcessLayoutShard);$(CliLayoutProfileRoot)\process_layouts\*.neighbors;$(CliLayoutProfileRoot)\process_layouts\_versions.index" />
-    </ItemGroup>
-    <!-- 单独构建 CLI 时也交付与 GUI 相同的布局及版本目录，不允许静默复制空集合。 -->
-    <Error Condition="'@(CliThreadLayoutShard)'=='' Or '@(CliProcessLayoutShard)'==''" Text="Exact kernel structure layout shards are missing from the source checkout." />
-    <Error Condition="!Exists('$(CliLayoutProfileRoot)\thread_layouts\_versions.index') Or !Exists('$(CliLayoutProfileRoot)\process_layouts\_versions.index')" Text="Kernel structure version catalogs are missing from the source checkout." />
-    <Copy SourceFiles="@(CliThreadLayoutProfile)" DestinationFolder="$(TargetDir)profiles\thread_layouts" SkipUnchangedFiles="true" />
-    <Copy SourceFiles="@(CliProcessLayoutProfile)" DestinationFolder="$(TargetDir)profiles\process_layouts" SkipUnchangedFiles="true" />
+    <!-- CLI 单独构建也发布完整 v4；压缩器核验两类源布局及索引，缺失立即失败。 -->
+    <MakeDir Directories="$(TargetDir)profiles" />
+    <Exec Command="python &quot;$(MSBuildProjectDirectory)\..\tools\compress_qt_profile_json.py&quot; --file &quot;$(CliLayoutProfileRoot)\ark_dyndata_pack_v4.json&quot; --out &quot;$(TargetDir)profiles\ark_dyndata_pack_v4.json.qz&quot; --normalize-dyndata-v4" />
   </Target>
+  <ItemGroup>
+    <ClCompile Include="BehaviorAnalysis\Control\NativeImageStoreEvidence.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\NativeImageStoreDocument.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeImageStoreEvidence.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeImageWriteLayout.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeImageRangeContent.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeImageContentExecution.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\NativeImageStoreDocument.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="BehaviorAnalysis\Control\NativeImageLoadEvidence.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\NativeImageLoadDocument.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeProcessMitigations.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Rules\ApiCallerAnomaly.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Rules\ApiCallerAnomaly.h" />
+    <ClInclude Include="..\shared\evidence\ApiCallerSnapshot.h" />
+    <ClCompile Include="BehaviorAnalysis\Project\NativeProcessMitigationDocument.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeProcessMitigations.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\NativeProcessMitigationDocument.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeImageLoadEvidence.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\NativeImageLoadDocument.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\shared\evidence\NativeImageLoadArchive.cpp" />
+    <ClInclude Include="..\shared\evidence\NativeImageLoadArchive.h" />
+    <ClCompile Include="BehaviorAnalysis\Project\ExecutionGroupImageLoadArchive.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Project\ExecutionGroupImageLoadArchive.h" />
+  </ItemGroup>
+  <!-- P07共享归档消费与内存XCHG实际链接依赖；不改变旧测试入口。 -->
+  <ItemGroup>
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStackMemoryExchangeEffects.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStackMemoryExchangeEffects.h" />
+    <ClCompile Include="BehaviorAnalysis\Project\NativeStorePropagationHistory.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Project\NativeStorePropagationHistory.h" />
+    <ClCompile Include="BehaviorAnalysis\Detection\NativeStorePropagation.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Detection\NativeStorePropagation.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="BehaviorAnalysis\Detection\NativeImageWriteExecutionAssociation.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Detection\NativeImageEntryByteComparison.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Detection\NativeImageEntryByteComparison.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\NativeExecutionEntryRead.h" />
+    <ClInclude Include="BehaviorAnalysis\Detection\NativeImageWriteExecutionAssociation.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStackSse2Effects.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeStackXmmProjection.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStackXmmFacts.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStackXmmContext.h" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStackSse2Effects.h" />
+    <ClInclude Include="..\shared\evidence\NativeStackXmmProjection.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStackSlotObservation.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Control\NativeStackSlotObservationCapture.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeStackSlotObservation.h" />
+    <ClCompile Include="..\shared\evidence\NativeStackSlotObservationProjection.cpp" />
+    <ClInclude Include="..\shared\evidence\NativeStackSlotObservationProjection.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="BehaviorAnalysis\Detection\NativeStackSlotContentBehavior.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Detection\NativeStackSlotContentBehavior.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="BehaviorAnalysis\Control\NativeImageWriteContinuity.cpp" />
+    <ClCompile Include="BehaviorAnalysis\Project\NativeImageWriteContinuityDocument.cpp" />
+    <ClInclude Include="BehaviorAnalysis\Control\NativeImageWriteContinuity.h" />
+    <ClInclude Include="BehaviorAnalysis\Project\NativeImageWriteContinuityDocument.h" />
+  </ItemGroup>
 </Project>

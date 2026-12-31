@@ -26,6 +26,7 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QToolButton>
+#include <QTabBar>
 #include <QVBoxLayout>
 
 namespace ks::ui
@@ -160,6 +161,7 @@ namespace ks::ui
         thread_->setMinimumContentsLength(12);
         thread_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         threadField_ = addField("目标线程", thread_);
+        fields->addWidget(createHvmScope());
         root->addLayout(fields);
         actions_ = new QWidget(this);
         auto* row = new FlowLayout(actions_, 0, 8, 6);
@@ -192,6 +194,11 @@ namespace ks::ui
         status_->setWordWrap(true);
         status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         root->addWidget(status_);
+        hvmScopeStatus_ = new QLabel(this); // 原响应逐轮显示，独立于主线程停止现场文档缓存。
+        hvmScopeStatus_->setObjectName(QStringLiteral("memory_debug_hvm_scope_status"));
+        hvmScopeStatus_->setWordWrap(true);
+        hvmScopeStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        root->addWidget(hvmScopeStatus_);
         connect(refresh_, &QToolButton::clicked, this, [this]() { execute(0); });
         connect(capture_, &QToolButton::clicked, this, [this]() { execute(2); });
         connect(pause_, &QToolButton::clicked, this, [this]() { execute(1); });
@@ -286,6 +293,7 @@ namespace ks::ui
     {
         if (hvmDialog_) hvmDialog_->close(); // 新目标通过原离开守卫后清退旧目标的工具草稿。
         hvmResponse_ = {};
+        hvmResponseValid_ = false;
         ++epoch_;
         pid_ = pid;
         creation_ = creation;
@@ -403,8 +411,9 @@ namespace ks::ui
         const auto hvmHandle = hvmHandle_; // HVM 生命周期必须保持同一设备文件。
         const auto hvmSessionId = hvmSessionId_; // 当前独占资源会话代次。
         const auto ownerCreation = ownerCreation_; // 控制器本身的进程身份。
+        const bool processUserGate = mode == 2 && hvmScope_->currentIndex() == 1; // 冻结OPEN范围，不在worker读取控件。
         QThreadPool::globalInstance()->start([this, operation, epoch, pid, creation, stopId, mode, identity, native, cooperative, dispatcher,
-            hvmHandle, hvmSessionId, ownerCreation]()
+            hvmHandle, hvmSessionId, ownerCreation, processUserGate]()
         {
             MemoryDebugThreadResult result; // 工作线程只操作后端和值，不访问 QObject。
             ksword::cooperative::Result cooperativeResult;
@@ -502,6 +511,10 @@ namespace ks::ui
                 {
                     request.operation = KSWORD_ARK_HVM_NOATTACH_OPEN;
                     request.flags = KSWORD_ARK_HVM_NOATTACH_CONFIRMED | (mode == 3 ? KSWORD_ARK_KERNEL_NOATTACH_HOOK_ACK : KSWORD_ARK_HVM_NOATTACH_ALLOW_NESTED);
+                    if (processUserGate)
+                    {
+                        request.flags |= KSWORD_ARK_HVM_NOATTACH_PROCESS_USER_GATE;
+                    }
                     request.processId = identity.pid;
                     request.threadId = identity.tid;
                     request.processCreationTime = identity.processCreateTime100ns;
@@ -684,6 +697,7 @@ namespace ks::ui
     // 驱动快照来自当前 sessionId/stopId，不读取既有 HVM 历史 ring 来冒充停止。
     void MemoryDebugExecutionPanel::applyHvm(const ksword::ark::HvmNoAttachResult& result)
     {
+        hvmResponseValid_ = false; // 每次只消费这份响应，旧全核同步不得跨失败回执继续显示。
         if (!result.io.ok)
         {
             stopped_ = false;
@@ -695,8 +709,16 @@ namespace ks::ui
             return;
         }
         const auto& response = result.response; // 版本、长度及传输身份由 ArkDriverClient 验证。
+        // 能力、范围和同步资格来自同一实际回执，失败或换范围必须使旧寄存器文档失效。
+        if (hvmResponse_.capabilities != response.capabilities)
+        {
+            documentKeyValid_ = false;
+        }
         if (response.status >= 0 || response.sessionId == hvmSessionId_)
+        {
             hvmResponse_ = response;
+            hvmResponseValid_ = true;
+        }
         hvmAvailable_ = response.status >= 0
             && (response.capabilities & KSWORD_ARK_HVM_NOATTACH_CAP_EXECUTION) != 0;
         const bool vmxTf = mode_ == 2 && (response.capabilities & KSWORD_ARK_HVM_NOATTACH_CAP_VMX_TF) != 0;
@@ -755,7 +777,9 @@ namespace ks::ui
         }
         else
         {
-            status_->setText(stopped_ ? T("选定线程已停止；其它线程继续运行。可单步或继续。")
+            status_->setText(stopped_ ? (ksword::ark::hvmNoAttachHasProcessUserGate(result)
+                ? T("选定主线程已停止；进程范围同步状态见下方。可单步或继续。")
+                : T("选定线程已停止；其它线程继续运行。可单步或继续。"))
                 : T("执行请求等待目标线程的真实边界；尚无新的停止现场。"));
         }
         if (vmxTf) status_->setText(status_->text() + T(" · VMX TF：TF 可观察，仅支持只读代码中的已验证指令类别。"));
@@ -791,6 +815,14 @@ namespace ks::ui
                     ? T("整数寄存器已提交") : T("用户态取指暂停"));
         document_.field(T("断点 ID"), QString::number(response.breakpointId));
         if (mode_ == 2) document_.field(QStringLiteral("CR3"), Hex(response.cr3));
+        if (mode_ == 2)
+        {
+            // 现场只携带此响应的真实资格，进程范围不扩展为其它线程寄存器或内核写保护。
+            document_.field(T("执行范围"), ksword::ark::hvmNoAttachHasProcessUserGate(result)
+                ? T("进程用户态") : T("单线程"));
+            document_.field(T("进程门控同步"), ksword::ark::hvmNoAttachProcessUserGateSynchronized(result)
+                ? T("已确认") : T("未确认"));
+        }
         document_.note(mode_ == 3 ? T("普通驱动当前持有的单线程异常现场；使用 TF/DR，不附加、不注入，不包含 XSTATE。")
             : vmxTf ? T("VMX 拦截自有 TF/#DB 的单线程停止快照；TF 可观察，不修改目标代码或 DR，不包含 XSTATE。")
             : T("实验 HVM 捕获的单线程停止快照；未修改目标代码、TF 或 DR，不包含 XSTATE。"));
@@ -871,15 +903,38 @@ namespace ks::ui
         status_->setVisible(pid_ != 0);
         threadField_->setVisible(pid_ != 0 && mode_ != 1);
         thread_->setEnabled(ready && !ownsPause_ && !hvmActive);
+        hvmScopeField_->setVisible(pid_ != 0 && mode_ == 2);
+        hvmScope_->setEnabled(ready && !hvmActive);
+        hvmScopeStatus_->setVisible(pid_ != 0 && mode_ == 2);
+        const bool processScopeSelected = mode_ == 2 && hvmScope_->currentIndex() == 1; // 只影响下一次OPEN。
+        const bool processScopeSupported = hvmResponseValid_
+            && (hvmResponse_.capabilities & KSWORD_ARK_HVM_NOATTACH_CAP_PROCESS_USER_GATE) != 0;
+        ksword::ark::HvmNoAttachResult scopeResult; // 包装最近实际响应，不进行新的QUERY或同步。
+        scopeResult.io.ok = hvmResponseValid_;
+        scopeResult.response = hvmResponse_;
+        const bool processScopeActive = mode_ == 2 && ksword::ark::hvmNoAttachHasProcessUserGate(scopeResult);
+        const bool synchronized = ksword::ark::hvmNoAttachProcessUserGateSynchronized(scopeResult);
+        updateHvmScopeStatus(scopeResult, hvmActive);
         refresh_->setEnabled(ready && !ownsPause_ && !connected_ && !hvmActive);
         openHvm_->setVisible(mode_ >= 2);
-        openHvm_->setEnabled(ready && hvmAvailable_ && !hvmActive && !threads_.empty());
+        openHvm_->setEnabled(ready && hvmAvailable_ && !hvmActive && !threads_.empty()
+            && (!processScopeSelected || processScopeSupported));
         capture_->setVisible(mode_ == 0);
         capture_->setEnabled(ready && !threads_.empty());
+        // 主线程断点停止后仍允许显式PAUSE补齐全核同步，不把STOPPED当成全进程已停。
+        const auto pauseTitle = processScopeActive ? T("暂停／同步进程") : T("暂停线程"); // 动作名称反映当前实际范围。
+        if (pause_->text() != pauseTitle)
+        {
+            pause_->setText(pauseTitle);
+            ks::ui::ShortcutRegistry::instance().setShortcutHint(QStringLiteral("debug.pause"), pause_,
+                processScopeActive ? T("请求进程用户态暂停；主线程已停时补齐本轮全核同步，不消费原停点。")
+                    : T("暂停所选线程；协作模式等待目标主动检查点"));
+        }
         pause_->setEnabled(ready && (mode_ == 0 ? !threads_.empty() && !ownsPause_
-            : mode_ == 1 ? connected_ && !stopped_ : hvmControllable && !stopped_
-                && (hvmState_ == KSWORD_ARK_HVM_NOATTACH_RUNNING
-                    || hvmState_ == KSWORD_ARK_HVM_NOATTACH_INTERRUPTED)));
+            : mode_ == 1 ? connected_ && !stopped_ : hvmControllable
+                && ((!stopped_ && (hvmState_ == KSWORD_ARK_HVM_NOATTACH_RUNNING
+                    || hvmState_ == KSWORD_ARK_HVM_NOATTACH_INTERRUPTED))
+                    || (stopped_ && processScopeActive && !synchronized))));
         resume_->setEnabled(ready && (mode_ == 0 ? ownsPause_
             : mode_ == 1 ? connected_ && stopped_ : hvmControllable && stopped_));
         step_->setVisible(mode_ != 0);

@@ -1,4 +1,5 @@
 #include "R3ProcessShared.h"
+#include "R3StackWalk.h"
 #include "../Ksword5.1/Ksword5.1/ksword/dbghelp_serialization.h"
 #include <Windows.h>
 #include <DbgHelp.h>
@@ -81,16 +82,14 @@ Result stack(const Args& args) {
     const bool symbols=SymInitializeW(process.handle.get(),L"",TRUE)!=FALSE; const DWORD symbolError=symbols?0:GetLastError();
     struct Cleanup {HANDLE h; bool active; ~Cleanup(){if(active) SymCleanup(h); currentSnapshot=nullptr;}} cleanup{process.handle.get(),symbols};
     currentSnapshot=&snapshot;
-    STACKFRAME64 frame{};frame.AddrPC.Offset=context.Rip;frame.AddrPC.Mode=AddrModeFlat;frame.AddrFrame.Offset=context.Rbp;frame.AddrFrame.Mode=AddrModeFlat;frame.AddrStack.Offset=context.Rsp;frame.AddrStack.Mode=AddrModeFlat;
+    auto frame = ks::r3::stack::InitialFrame(context); // 与原生停点共用原R3展开入口。
     std::vector<Json> frames; bool limited=false; DWORD walkError=0;
     for(std::uint32_t i=0;i<limit;++i) {
         SetLastError(ERROR_SUCCESS);
-        if(!StackWalk64(IMAGE_FILE_MACHINE_AMD64,process.handle.get(),thread.get(),&frame,&context,readSnapshot,SymFunctionTableAccess64,SymGetModuleBase64,nullptr)||!frame.AddrPC.Offset) {walkError=GetLastError();break;}
-        alignas(SYMBOL_INFOW) std::array<unsigned char,sizeof(SYMBOL_INFOW)+MAX_SYM_NAME*sizeof(wchar_t)> buffer{};
-        auto* symbol=reinterpret_cast<SYMBOL_INFOW*>(buffer.data());symbol->SizeOfStruct=sizeof(*symbol);symbol->MaxNameLen=MAX_SYM_NAME;
-        DWORD64 displacement=0; const bool named=symbols&&SymFromAddrW(process.handle.get(),frame.AddrPC.Offset,&displacement,symbol)!=FALSE;
+        if(!ks::r3::stack::NextFrame(process.handle.get(),thread.get(),frame,context,readSnapshot)) {walkError=GetLastError();break;}
+        const auto symbol = symbols ? ks::r3::stack::ResolveSymbol(process.handle.get(), frame.AddrPC.Offset) : std::nullopt;
         frames.push_back(Json::object({{L"address",Json::hex(frame.AddrPC.Offset)},{L"stackAddress",Json::hex(frame.AddrStack.Offset)},
-            {L"symbol",named?Json::string(std::wstring(symbol->Name,symbol->NameLen)):Json{}},{L"displacement",named?Json::hex(displacement):Json{}}}));
+            {L"symbol",symbol?Json::string(symbol->name):Json{}},{L"displacement",symbol?Json::hex(symbol->displacement):Json{}}}));
     }
     limited=frames.size()==limit;
     const bool alive=process.alive()&&WaitForSingleObject(thread.get(),0)==WAIT_TIMEOUT;

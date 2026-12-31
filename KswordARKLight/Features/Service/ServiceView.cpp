@@ -24,6 +24,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -62,6 +63,8 @@ constexpr UINT kMsgRefreshCompleted = WM_APP + 640;
 constexpr UINT kMsgFilterCompleted = WM_APP + 641;
 constexpr UINT kMsgActionCompleted = WM_APP + 642;
 constexpr UINT kMsgDetailCompleted = WM_APP + 643;
+// kMsgFocusService 用途：跨页跳转定位服务；lParam 指向调用方栈上的服务名（同步 SendMessage）。
+constexpr UINT kMsgFocusService = WM_APP + 644;
 
 constexpr int kGap = 6;
 constexpr int kRowHeight = 24;
@@ -125,6 +128,8 @@ struct ServiceViewState final {
     Ksword::Ui::TableSnapshotEngine snapshotEngine;
     std::wstring filterQuery;
     bool filterUseRegex = false;
+    // pendingFocusServiceName 用途：跨页定位请求到达时服务列表还没读到，先记下服务名，首轮列表读到后再选中。
+    std::wstring pendingFocusServiceName;
     std::uint64_t displayGeneration = 0;
     std::optional<ServiceDetailSnapshot> detailSnapshot;
     std::wstring detailRequestServiceName;
@@ -484,10 +489,14 @@ void BeginServiceRefresh(ServiceViewState& state) {
                 ::InvalidateRect(state.hwnd, nullptr, TRUE);
                 return;
             }
-            const std::wstring selectedStableKey =
-                StableKeyFromListItem(state, ListView_GetNextItem(state.serviceList.hwnd(), -1, LVNI_SELECTED));
-            const std::wstring topStableKey =
-                StableKeyFromListItem(state, ListView_GetTopIndex(state.serviceList.hwnd()));
+            // 有待处理的跨页定位时，选中并滚动到被定位的服务（行的稳定键就是服务名）。
+            const std::wstring focusServiceName = std::exchange(state.pendingFocusServiceName, std::wstring());
+            const std::wstring selectedStableKey = !focusServiceName.empty()
+                ? focusServiceName
+                : StableKeyFromListItem(state, ListView_GetNextItem(state.serviceList.hwnd(), -1, LVNI_SELECTED));
+            const std::wstring topStableKey = !focusServiceName.empty()
+                ? focusServiceName
+                : StableKeyFromListItem(state, ListView_GetTopIndex(state.serviceList.hwnd()));
             const std::size_t total = snapshot->entries.size();
             std::size_t running = 0;
             std::size_t risky = 0;
@@ -509,6 +518,34 @@ void BeginServiceRefresh(ServiceViewState& state) {
                 topStableKey);
             ::InvalidateRect(state.hwnd, nullptr, TRUE);
         });
+}
+
+// FocusService 处理跨页“定位服务”请求：筛选框填入服务名，并选中、滚动到该服务。
+// 入参：state 页面状态；serviceName 服务名（不是显示名）。服务列表还没读到时先记下，首轮读到后再选中。
+// 只改筛选与选中，不启动、停止或修改任何服务。
+void FocusService(ServiceViewState& state, const std::wstring& serviceName) {
+    // 筛选框处于正则模式时，服务名里的 $ . ( ) 等字符要转义，否则像 MSSQL$SQLEXPRESS 这样的名字匹配不到。
+    std::wstring query = serviceName; // 实际写进筛选框的文字。
+    if (state.filterBar && Ksword::Ui::GetFilterBarRegexEnabled(state.filterBar)) {
+        query.clear();
+        for (const wchar_t ch : serviceName) {
+            if (std::wstring_view(L"\\^$.|?*+()[]{}").find(ch) != std::wstring_view::npos) {
+                query.push_back(L'\\');
+            }
+            query.push_back(ch);
+        }
+    }
+    if (state.filterBar) {
+        Ksword::Ui::SetFilterBarText(state.filterBar, query, false);
+    }
+    state.statusText = L"已定位服务：" + serviceName + L"；清空筛选框可查看全部服务。";
+    // 选中与滚动按行的稳定键（服务名原文）匹配，与筛选文字是否转义无关。
+    if (state.filterRows) {
+        RequestServiceFilter(state, query, serviceName, serviceName);
+    } else {
+        state.pendingFocusServiceName = serviceName;
+    }
+    ::InvalidateRect(state.hwnd, nullptr, TRUE);
 }
 
 // ConfirmStop is the one prompt on this page. Starting, pausing and continuing
@@ -1190,6 +1227,15 @@ LRESULT CALLBACK ServiceViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 state->detailTask->consume(hwnd, wParam, lParam);
                 return 0;
             }
+            if (msg == kMsgFocusService) {
+                // lParam 指向调用方栈上的服务名；空名称或空指针拒绝，返回 FALSE 让来源页提示。
+                const auto* serviceName = reinterpret_cast<const std::wstring*>(lParam);
+                if (!serviceName || serviceName->empty()) {
+                    return FALSE;
+                }
+                FocusService(*state, *serviceName);
+                return TRUE;
+            }
         }
         if (msg == WM_NCDESTROY && state) {
             // Cancel before destruction so a completion callback cannot run
@@ -1240,6 +1286,14 @@ HWND CreateServiceView(HWND parent, const RECT& bounds) {
         0, kServiceViewClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
         bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
         parent, nullptr, ::GetModuleHandleW(nullptr), nullptr);
+}
+
+bool RequestServiceViewFocus(HWND view, const std::wstring& serviceName) {
+    // 同步发送，服务名留在调用方栈上即可；页面不存在或名称为空时返回 false。
+    if (!view || serviceName.empty()) {
+        return false;
+    }
+    return ::SendMessageW(view, kMsgFocusService, 0, reinterpret_cast<LPARAM>(&serviceName)) == TRUE;
 }
 
 } // namespace Ksword::Features::Service
