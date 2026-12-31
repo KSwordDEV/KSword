@@ -1013,6 +1013,14 @@ KswordARKDriverRenameRegistryValue(
     if (NT_SUCCESS(status)) {
         KswordARKRegistryBuildValueName(Request->oldValueName, TRUE, &oldValueName);
         KswordARKRegistryBuildValueName(Request->newValueName, TRUE, &newValueName);
+        // 注册表值名不区分大小写：两个名称相同（含只改大小写）时，下面的“写新名、删旧名”
+        // 操作的是同一个值，会把它删掉。这里在打开键之前明确拒绝，不写入也不删除；
+        // 只改大小写也按同名拒绝，因为 ZwSetValueKey 覆盖已有值时不会改变名称的大小写。
+        if (RtlEqualUnicodeString(&oldValueName, &newValueName, TRUE)) {
+            status = STATUS_OBJECT_NAME_COLLISION;
+        }
+    }
+    if (NT_SUCCESS(status)) {
         InitializeObjectAttributes(&objectAttributes, &keyPath, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
         status = ZwOpenKey(&keyHandle, KEY_QUERY_VALUE | KEY_SET_VALUE, &objectAttributes);
     }
