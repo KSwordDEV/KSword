@@ -21,6 +21,7 @@
 #include "ThemeAccentIcon.h"
 #include "../Internationalization/LanguageManager.h"
 
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QBoxLayout>
 #include <QEvent>
@@ -152,7 +153,9 @@ namespace
         {
             setObjectName(QStringLiteral("ks_detail_side_reopen"));
             setAutoRaise(true);
-            setFocusPolicy(Qt::NoFocus);
+            // 只接受 Tab 键焦点：创建后焦点顺序排在表格之后，Tab 离开表格或无鼠标模式导航即可到达，按空格打开右侧面板；
+            // 鼠标点击不抢走表格焦点。焦点提示交给共享平铺按钮主题（只在键盘焦点时显示），这里不禁用焦点。
+            setFocusPolicy(Qt::TabFocus);
             // 箭头栏固定 18px 高：宽度取紧凑图标按钮宽度，高度跟随箭头栏，图标 14px。
             setFixedSize(kReopenButtonWidth, kToggleBarHeight);
             ks::ui::ApplyFlatButtonTheme(this, ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Flat);
@@ -183,6 +186,19 @@ namespace
             setAccessibleName(tip);
         }
     };
+
+    // HandReopenFocusToTable 作用：“在右侧显示详情”按钮持有键盘焦点、即将随自身或箭头栏隐藏时，把焦点交回页面表格，
+    // 避免 Qt 把焦点顺延到主窗口里其它无关控件（右侧面板显示时不激活窗口，焦点也不会进入面板）。
+    // 入参 button：按钮（可为空）；table：页面原始表格或树（可为空，不可见时不处理）。
+    // 调用方式：按钮点击回调里、按钮隐藏前调用；按钮没有焦点时什么也不做。
+    void HandReopenFocusToTable(QWidget* button, QWidget* table)
+    {
+        if (button == nullptr || table == nullptr || !button->hasFocus() || !table->isVisible())
+        {
+            return;
+        }
+        table->setFocus(Qt::OtherFocusReason);
+    }
 
     // ObserverOf 作用：取宿主的观察对象；类型不符或已销毁时返回空。
     AdaptiveSideObserver* ObserverOf(const QPointer<QObject>& pointer)
@@ -654,6 +670,8 @@ namespace ks::ui
         {
             if (button != nullptr && !button->isHidden())
             {
+                // 键盘焦点在按钮上时（例如按 Win+↑ 最大化），先交回表格再隐藏。
+                HandReopenFocusToTable(button, m_tableView.data());
                 button->hide();
             }
             if (!observer->reopenBalance.isNull() && !observer->reopenBalance->isHidden())
@@ -680,13 +698,22 @@ namespace ks::ui
             reopen->hide();
             barLayout->insertWidget(0, balance, 0, Qt::AlignVCenter);
             barLayout->addWidget(reopen, 0, Qt::AlignRight | Qt::AlignVCenter);
-            const QPointer<DetailLayoutHost> guard(this); // guard：按钮回调里的宿主弱指针。
-            connect(reopen, &QToolButton::clicked, observer, [guard]()
+            // 按钮是按需创建的，默认排在主窗口焦点顺序末尾：改为紧跟表格，Tab 离开表格即到达按钮。
+            if (!m_tableView.isNull() && m_tableView->window() == reopen->window())
             {
-                if (!guard.isNull())
+                QWidget::setTabOrder(m_tableView.data(), reopen);
+            }
+            const QPointer<DetailLayoutHost> guard(this); // guard：按钮回调里的宿主弱指针。
+            const QPointer<QToolButton> reopenGuard(reopen); // reopenGuard：按钮弱指针，用于判断这次是否由键盘触发。
+            connect(reopen, &QToolButton::clicked, observer, [guard, reopenGuard]()
+            {
+                if (guard.isNull())
                 {
-                    guard->setSidePanelClosed(false);
+                    return;
                 }
+                // 按钮只接受 Tab 键焦点，持有焦点即说明由键盘触发：箭头栏随后会隐藏，先把焦点交回表格。
+                HandReopenFocusToTable(reopenGuard.data(), guard->m_tableView.data());
+                guard->setSidePanelClosed(false);
             });
             observer->reopenButton = reopen;
             observer->reopenBalance = balance;

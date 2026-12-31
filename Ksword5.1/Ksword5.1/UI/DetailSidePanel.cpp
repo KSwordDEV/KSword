@@ -595,7 +595,7 @@ namespace ks::ui
             m_anchor = hostGeometry;
         }
         m_dismissing = false;
-        // 每次宿主同步都核对一次截屏屏蔽：面板显示期间切换了屏蔽状态时，在下一次同步时跟上主窗口。
+        // 每次宿主同步都再核对一次截屏屏蔽：切换屏蔽时主窗口已立即通知过（SyncDetailSidePanelsCaptureAffinity），这里只做复核。
         syncCaptureAffinity();
         const bool slideOut = shown && !collapsed && m_anchor.isValid(); // slideOut：目标为完全滑出。
         m_wantTab = shown && collapsed && m_anchor.isValid();
@@ -931,5 +931,24 @@ namespace ks::ui
             return;
         }
         updateTab();
+    }
+
+    void SyncDetailSidePanelsCaptureAffinity(QWidget* mainWindow)
+    {
+        if (mainWindow == nullptr)
+        {
+            return;
+        }
+        // 面板以主窗口为父对象（把手由面板管理）：逐个检查主窗口的直接子对象，类型相符的面板立即同步。
+        // DetailSidePanel 不使用 Q_OBJECT，qobject_cast 无法区分，这里用 dynamic_cast 判断真实类型。
+        const QObjectList children = mainWindow->children(); // children：主窗口直接子对象快照，同步期间不受增删影响。
+        for (QObject* const child : children)
+        {
+            auto* const panel = dynamic_cast<DetailSidePanel*>(child); // panel：右侧详情面板（其它子对象为空）。
+            if (panel != nullptr)
+            {
+                panel->syncCaptureAffinity();
+            }
+        }
     }
 }

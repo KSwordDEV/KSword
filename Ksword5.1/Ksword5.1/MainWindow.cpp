@@ -139,6 +139,7 @@
 #include "UI/ThemeControlGlyphs.h"
 #include "UI/DockThemeIcons.h"
 #include "UI/SmoothScrollSupport.h"
+#include "UI/DetailSidePanel.h"
 #include "UI/ThemeBinding.h"
 #include "UI/ThemeColorRemap.h"
 #include "UI/ThemedMessageBox.h"
@@ -4848,7 +4849,6 @@ namespace
             update();
         }
 
-
     protected:
         void paintEvent(QPaintEvent* event) override
         {
@@ -5570,7 +5570,6 @@ MainWindow::MainWindow(
     setWindowTitle("KswordARK-5.1-Release");
     resize(1024, 768);
     configureSingleInstanceMessageReception(reinterpret_cast<HWND>(winId()));
-
 
     // 初始化自绘标题栏：
     // - 替代系统标题栏；
@@ -8013,6 +8012,7 @@ void MainWindow::setCaptureProtectionState(const bool protectedState, const bool
     }
 
     m_captureProtectionEnabled = protectedState;
+    ks::ui::SyncDetailSidePanelsCaptureAffinity(this); // 右侧详情面板与把手是独立顶层窗口：开启、关闭都立即跟随新的显示亲和性。
     if (m_customTitleBar != nullptr)
     {
         m_customTitleBar->setCaptureProtectionState(m_captureProtectionEnabled);

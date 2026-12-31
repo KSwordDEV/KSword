@@ -84,6 +84,11 @@ namespace ks::ui
         // dismiss 作用：滑回后删除面板（用户关闭、方案切换、详情关闭时）。入参 animate：是否允许滑回动画。
         void dismiss(bool animate);
 
+        // syncCaptureAffinity 作用：让面板与把手窗口跟随主窗口的截屏屏蔽状态（显示亲和性），开启与关闭都同步；
+        // 未创建原生窗口的一方跳过（显示前会再调用），值相同时不写。
+        // 调用方式：显示前、每次 present 时自行调用；主窗口切换截屏屏蔽时经 SyncDetailSidePanelsCaptureAffinity 立即调用。
+        void syncCaptureAffinity();
+
     protected:
         // paintEvent 作用：绘制不透明底色（主工作区数据面色）与上、右、下三边细边框；颜色在绘制时读取当前主题。
         void paintEvent(QPaintEvent* event) override;
@@ -121,9 +126,6 @@ namespace ks::ui
         void updateTab();
         // updateWindowMask 作用：按当前尺寸设置只圆右侧两角的窗口外形，未变化时不写。
         void updateWindowMask();
-        // syncCaptureAffinity 作用：让面板与把手窗口跟随主窗口的截屏屏蔽状态（显示亲和性）；
-        // 显示前、每次 present 时调用；未创建原生窗口的一方跳过。
-        void syncCaptureAffinity();
         // restoreAfterClose 作用：被程序关闭后（closeEvent 之后的下一轮事件循环），主窗口仍可见时按最近目标
         // 恢复面板（完全滑出）或把手；等待删除时直接删除。
         void restoreAfterClose();
@@ -148,4 +150,10 @@ namespace ks::ui
         std::function<void()> m_close;              // m_close：“关闭”回调。
         std::function<void()> m_expand;             // m_expand：把手“展开”回调。
     };
+
+    // SyncDetailSidePanelsCaptureAffinity 作用：主窗口改完截屏屏蔽（显示亲和性）后，立即让它名下所有右侧详情面板
+    // 及其收起把手跟随新值（开启与关闭都同步，含已隐藏但已建原生窗口的面板），不等下一次缩放、切页或重新显示。
+    // 入参 mainWindow：刚改完显示亲和性的主窗口（面板与把手的父对象）；为空时不处理。
+    // 调用方式：MainWindow::setCaptureProtectionState 在 SetWindowDisplayAffinity 成功后调用；只在 GUI 线程调用。
+    void SyncDetailSidePanelsCaptureAffinity(QWidget* mainWindow);
 }
