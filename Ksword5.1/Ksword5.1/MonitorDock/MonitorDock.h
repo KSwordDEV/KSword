@@ -667,7 +667,7 @@ public:
         // 可疑内核内存，写入审计等归入 Other），按来源名精确匹配得到。
         Ksword::Evidence::ArkRiskSourceGroup sourceGroup = Ksword::Evidence::ArkRiskSourceGroup::Other;
 
-        // verdict：按评分、状态行与提示位算出的判定；状态行恒为 Unavailable。
+        // verdict：行判定；驱动 / CPU 完整性与回调行来自共享判定表（ArkRiskVerdictRules），其余来源按评分、状态行与提示位算出；状态行恒为 Unavailable。
         Ksword::Evidence::ArkRiskVerdict verdict = Ksword::Evidence::ArkRiskVerdict::Unavailable;
 
         // statusRow：来源查询失败或驱动不支持时写入的状态行；不计入任何分组计数，只在“全部”里显示。
@@ -699,7 +699,7 @@ public:
 
     // ArkRiskCollection：
     // - 作用：风险中心九路只读来源的一次完整采集结果；
-    // - entries 已按 riskScore 降序排列并固定了导航身份，含失败来源的状态行。
+    // - entries 已按判定、再按 riskScore 降序排列（ArkRiskRowRanksBefore）并固定了导航身份，含失败来源的状态行。
     // - statusLines 与 sources 按同一顺序一一对应（每记录一路来源各追加一项）。
     struct ArkRiskCollection
     {
@@ -806,7 +806,7 @@ private:
     void initializeConnections();
     // refreshArkRiskCenterAsync 作用：
     // - 异步汇总多个 ArkDriverClient 只读查询的风险发现；
-    // - 按 riskScore 排序并回填表格；
+    // - 按判定、再按 riskScore 排序并回填表格；
     // - 返回值：无。
     void refreshArkRiskCenterAsync();
     // rebuildArkRiskCenterTable 作用：
@@ -1423,6 +1423,6 @@ private:
     int m_arkRiskVisibleRowCount = 0;
     // m_arkRiskFilterCounts：最近一次投影算出的 7 个筛选 id 的计数（不受搜索影响）。
     QHash<QString, int> m_arkRiskFilterCounts;
-    // m_arkRiskTally：最近一次投影算出的非状态行判定计数（高危/可疑/提示/低风险）。
+    // m_arkRiskTally：最近一次投影算出的非状态行判定计数（高危/可疑/提示/低风险，另计无法检查，不计入总数）。
     Ksword::Evidence::ArkRiskTally m_arkRiskTally;
 };

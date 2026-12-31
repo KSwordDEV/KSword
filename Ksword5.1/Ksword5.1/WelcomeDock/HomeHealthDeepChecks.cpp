@@ -192,6 +192,7 @@ namespace ks::home
                 // 有来源失败、成功的来源覆盖不完整，或取消时本类别还有来源没查到：
                 // 结果不完整，不能显示成干净的完整扫描（风险中心同一次采集也标为不完整）。
                 result.state = HealthState::Partial;
+                result.flags |= DeepCategorySourceIncomplete;
             }
             else
             {
@@ -199,8 +200,9 @@ namespace ks::home
             }
 
             // ---- 逐条统计风险条目：与风险中心分组标签同一批（本来源组的非状态行） ----
-            // 判定在采集线程上随条目算好，首页与风险中心读同一个值：
-            // 高危/可疑计入需要关注，提示计入提示，低风险只计入 counters[0]。
+            // 判定在采集线程上随条目算好，首页与风险中心读同一个值（驱动 / CPU 完整性与回调来自共享判定表，
+            // CPU / IDT 只由“CPU 完整性”一路采集，不会计两遍）：
+            // 高危/可疑计入需要关注，提示计入提示，低风险只计入 counters[0]，非状态行的“无法检查”计入 unverifiable。
             const HealthNavigationTarget target = targetForSourceGroup(group); // target：本类别发现的“查看”去向。
             for (const MonitorDock::ArkRiskCenterEntry& entry : entries)
             {
@@ -214,9 +216,15 @@ namespace ks::home
                 }
                 ++result.total;
                 ++result.checked;
+                if (entry.verdict == Ksword::Evidence::ArkRiskVerdict::Unavailable)
+                {
+                    // 非状态行的“无法检查”：这一项检查没做成，不能算进低风险（与驱动签名类别一样计入 unverifiable）。
+                    ++result.unverifiable;
+                    continue;
+                }
                 if (!Ksword::Evidence::ArkRiskVerdictIsFlagged(entry.verdict))
                 {
-                    // counters[0]：判定为低风险的条目数，只在说明里显示（“无法检查”只出现在已排除的状态行上）。
+                    // counters[0]：判定为低风险的条目数，只在说明里显示。
                     ++result.counters[0];
                     continue;
                 }
@@ -231,6 +239,13 @@ namespace ks::home
                 finding.sourceText = entry.sourceName;
                 finding.target = target;
                 deep.outcome.findings.push_back(finding);
+            }
+
+            // ---- 有“无法检查”的行：这一类有检查没做成，状态与其它类别一样记为不完整 ----
+            // 首页结论按状态统计“有 N 类未查完”，卡片也按状态写“检查不完整”，两处必须用同一个判断。
+            if (result.unverifiable > 0 && result.state == HealthState::Done)
+            {
+                result.state = HealthState::Partial;
             }
             return deep;
         }

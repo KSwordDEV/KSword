@@ -2,9 +2,9 @@
 
 // ============================================================
 // KernelCallbackVerdict.cpp
-// 作用：回调列表判定规则实现（规则与四处如实修正见头文件）。
-// 共享计分输入与 ARK 风险中心 MonitorDock.ArkRiskCenter.cpp 的 callbackScoreInput 字段一一相同；
-// 本文件不出现任何分数线。
+// 作用：回调列表判定实现：类别与等级交给 shared/evidence 的 ClassifyArkCallbackRow（规则见头文件），
+// 本文件只负责把回调行转成共享输入、生成判定单元格、筛选与说明条文字；不出现任何分数线。
+// 共享输入与 ARK 风险中心的回调输入字段一一相同。
 // ============================================================
 
 #include "KernelDock.h"
@@ -12,10 +12,19 @@
 
 #include "../../../shared/driver/KswordArkCallbackIoctl.h"
 #include "../../../shared/evidence/ArkRiskScore.h"
+#include "../../../shared/evidence/ArkRiskVerdictRules.h"
 
 #include <QTableWidgetItem>
 
 #include <cstdint>
+
+// 判定表用到、风险中心没有核对过的回调状态镜像值：协议一改就编译失败。
+static_assert(Ksword::Evidence::ArkRiskBits::kCallbackStatusOk == KSWORD_ARK_CALLBACK_ENUM_STATUS_OK,
+    "ArkRiskBits callback OK drift");
+static_assert(Ksword::Evidence::ArkRiskBits::kCallbackStatusNotRegistered == KSWORD_ARK_CALLBACK_ENUM_STATUS_NOT_REGISTERED,
+    "ArkRiskBits callback not-registered drift");
+static_assert(Ksword::Evidence::ArkRiskBits::kCallbackStatusSuspicious == KSWORD_ARK_CALLBACK_ENUM_STATUS_SUSPICIOUS,
+    "ArkRiskBits callback suspicious drift");
 
 namespace
 {
@@ -24,14 +33,11 @@ namespace
     using ksword::kernel_dock_internal::KernelVerdictGuidance;
     using ksword::kernel_dock_internal::kernelSourceText;
 
-    // kCallbackNoticeFlag 作用：页面传给 ClassifyArkRiskVerdict 的提示位（不加分，只把低于可疑线的行标成“提示”）。
-    constexpr std::uint32_t kCallbackNoticeFlag = 1U;
-
-    // sharedCallbackLevel 作用：按风险中心同一组输入算出共享判定等级。
-    // - 入参 entry：回调行；noticeFlags：页面提示位；返回：统一判定等级。
-    ks::ui::VerdictLevel sharedCallbackLevel(const KernelCallbackEnumEntry& entry, const std::uint32_t noticeFlags)
+    // callbackRowInput 作用：把回调行转成共享判定输入（字段与 KernelCallbackEnumEntry 同名一一对应）。
+    // - 入参 entry：回调行；返回：共享计分 / 判定输入。纯函数，工作线程可调用。
+    evidence::ArkCallbackScoreInput callbackRowInput(const KernelCallbackEnumEntry& entry)
     {
-        // input：共享计分输入，字段与 CallbackEnumEntry 同名一一对应。
+        // input：返回值。
         evidence::ArkCallbackScoreInput input;
         input.status = entry.status;
         input.source = entry.source;
@@ -39,9 +45,7 @@ namespace
         input.callbackAddress = entry.callbackAddress;
         input.fieldFlags = entry.fieldFlags;
         input.trustFlags = entry.trustFlags;
-        const double riskScore = evidence::ArkCallbackRiskScore(input);
-        return ks::ui::VerdictLevelFromArkRiskVerdict(
-            evidence::ClassifyArkRiskVerdict(riskScore, false, noticeFlags));
+        return input;
     }
 
     // callbackSubjectText 作用：说明条“原因”开头的回调主体（类别，名称存在时附上名称）。
@@ -75,63 +79,13 @@ namespace ksword::kernel_callback_verdict
 {
     CallbackVerdict ClassifyCallbackEnum(const KernelCallbackEnumEntry& entry)
     {
-        // verdict：返回值。
+        // rowVerdict：共享判定（与风险中心同一份规则：定位行提示、SUSPICIOUS 至少可疑、
+        // 状态行无法检查、未注册为低风险）；verdict：返回值，等级映射成界面判定等级。
+        const evidence::ArkCallbackRowVerdict rowVerdict = evidence::ClassifyArkCallbackRow(callbackRowInput(entry));
         CallbackVerdict verdict;
-        switch (entry.status)
-        {
-        case KSWORD_ARK_CALLBACK_ENUM_STATUS_OK:
-            break;
-        case KSWORD_ARK_CALLBACK_ENUM_STATUS_SUSPICIOUS:
-        {
-            // 如实修正：R0 只在回调所属模块与注册驱动不符时给出 SUSPICIOUS，共享计分不读这个状态，
-            // 可能只给很低的分；这里取共享等级与“可疑”中更严重的一个。
-            verdict.kind = CallbackVerdictKind::OwnerMismatch;
-            const ks::ui::VerdictLevel sharedLevel = sharedCallbackLevel(entry, 0U);
-            verdict.level = ks::ui::VerdictSeverityRank(sharedLevel)
-                    < ks::ui::VerdictSeverityRank(ks::ui::VerdictLevel::Suspicious)
-                ? ks::ui::VerdictLevel::Suspicious
-                : sharedLevel;
-            return verdict;
-        }
-        case KSWORD_ARK_CALLBACK_ENUM_STATUS_NOT_REGISTERED:
-            // 查询成功、该来源为空（R0 确认注册链为空，或 KSword 自身回调当前未注册），没有可判定的回调。
-            // 如实修正：风险中心把这类行按普通行计分（发出它的来源都不是私有遍历，空链行也没有回调地址，常见为低风险）；
-            // 这里固定判“可信”一级并保留“未注册”文字，不计入“无法检查”，也不显示说明条。
-            verdict.kind = CallbackVerdictKind::NotRegistered;
-            verdict.level = ks::ui::VerdictLevel::Trusted;
-            return verdict;
-        default:
-            // 如实修正：查询失败 / 当前不支持 / 截断 / 未知状态的行不参与共享计分
-            // （共享计分会把查询失败行算到高危），一律判“无法检查”。
-            verdict.kind = CallbackVerdictKind::Unverifiable;
-            verdict.level = ks::ui::VerdictLevel::Unverifiable;
-            return verdict;
-        }
-
-        // 如实修正：私有特征扫描的定位行只记录数组 / 全局变量地址，没有回调函数，
-        // 共享计分会按“私有来源 + 缺模块字段 + 无可信来源”算成可疑；这里判“提示”。
-        if (entry.source == KSWORD_ARK_CALLBACK_ENUM_SOURCE_PRIVATE_PATTERN_SCAN && entry.callbackAddress == 0U)
-        {
-            verdict.kind = CallbackVerdictKind::Locator;
-            verdict.level = ks::ui::VerdictLevel::Notice;
-            return verdict;
-        }
-
-        // moduleUnresolved：有回调地址却没有匹配到已加载模块；带提示位，可信来源的这类行至少显示为“提示”。
-        const bool moduleUnresolved = entry.callbackAddress != 0U && entry.moduleBase == 0U;
-        verdict.level = sharedCallbackLevel(entry, moduleUnresolved ? kCallbackNoticeFlag : 0U);
-        if (moduleUnresolved)
-        {
-            verdict.kind = CallbackVerdictKind::ModuleUnresolved;
-        }
-        else if (ks::ui::IsAttentionVerdict(verdict.level))
-        {
-            verdict.kind = CallbackVerdictKind::UnverifiedSource;
-        }
-        else
-        {
-            verdict.kind = CallbackVerdictKind::Clean;
-        }
+        verdict.kind = rowVerdict.kind;
+        // 映射：低风险 → 可信（未注册行同样是“可信”一级，文字仍写“未注册”），无法检查 → 无法检查。
+        verdict.level = ks::ui::VerdictLevelFromArkRiskVerdict(rowVerdict.verdict);
         return verdict;
     }
 

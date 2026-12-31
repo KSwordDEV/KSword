@@ -65,6 +65,8 @@ struct HardwareEvidenceRow
     quint32 riskFlags = 0;
     std::array<qulonglong, 4> numbers{};
     quint32 evidenceClass = 0;
+    // tier：整行着色分级，工作线程按共享判定表（风险位 + 置信度 + 证据类）预先算好，绘制时只取颜色。
+    ks::ui::integrity::Tier tier = ks::ui::integrity::Tier::Clean;
 };
 
 struct HardwareEvidenceSnapshot
@@ -714,7 +716,7 @@ namespace
             hex32(row.fieldMask),
             hex32(row.statusFlags),
             integrityStatusFlagText(row.statusFlags),
-            QString::number(row.riskScore),
+            ks::ui::integrity::sharedRiskScoreText(row.riskFlags, row.confidence),
             parsedDetail.cr0,
             parsedDetail.cr4,
             parsedDetail.efer,
@@ -750,7 +752,8 @@ namespace
         text.field(QStringLiteral("EntryStatus"), QStringLiteral("%1 (%2)").arg(QStringLiteral("%1").arg(queryStatusText(row.entryStatus))).arg(QStringLiteral("%1").arg(row.entryStatus)));
         text.field(QStringLiteral("StatusFlags"), QStringLiteral("%1 (%2)").arg(QStringLiteral("%1").arg(integrityStatusFlagText(row.statusFlags))).arg(QStringLiteral("%1").arg(hex32(row.statusFlags))));
         text.field(QStringLiteral("FieldMask"), QStringLiteral("%1").arg(hex32(row.fieldMask)));
-        text.field(QStringLiteral("RiskScore"), QStringLiteral("%1").arg(row.riskScore));
+        // RiskScore 显示与风险中心同一套共享分数（协议里驱动自算的 row.riskScore 权重不同，不再显示）。
+        text.field(QStringLiteral("RiskScore"), ks::ui::integrity::sharedRiskScoreText(row.riskFlags, row.confidence));
         text.field(QStringLiteral("RangeState"), QStringLiteral("%1").arg(row.rangeState));
         text.field(QStringLiteral("Ordinal"), QStringLiteral("%1").arg(row.ordinal));
         text.field(QStringLiteral("Detail"), QStringLiteral("%1").arg(wideToQString(row.detail)));
@@ -893,13 +896,18 @@ namespace
                 QStringLiteral("%1 (%2)")
             .arg(hex32(row.statusFlags))
             .arg(integrityStatusFlagText(row.statusFlags)),
-                QString::number(row.riskScore),
+                ks::ui::integrity::sharedRiskScoreText(row.riskFlags, row.confidence),
                 remarkParts.join(QStringLiteral("；"))
             };
             display.searchFields = evidenceSearchFields(row, parsedDetail, classWord, riskWord);
             display.riskFlags = row.riskFlags;
             display.evidenceClass = row.evidenceClass;
-            display.numbers = { row.objectAddress, row.targetAddress, row.confidence, row.riskScore };
+            // sharedScoreKey：共享分数（0..100，一位小数）乘 10 后四舍五入的排序键，RiskScore 列按它排序。
+            const qulonglong sharedScoreKey = static_cast<qulonglong>(
+                ks::ui::integrity::sharedRiskScore(row.riskFlags, row.confidence) * 10.0 + 0.5);
+            display.numbers = { row.objectAddress, row.targetAddress, row.confidence, sharedScoreKey };
+            // 整行分级与完整性页判定同一张共享判定表；纯函数，可在本工作线程计算。
+            display.tier = ks::ui::integrity::tierOf(row.riskFlags, row.confidence, row.evidenceClass);
             snapshot->entries.push_back(row);
             snapshot->rows.push_back(std::move(display));
         }
@@ -1027,10 +1035,8 @@ namespace
             }
             // An invalid color role inherits the view palette. A valid NoBrush
             // still replaces QPalette::Text with its default black in Qt's delegate.
-            if ((role == Qt::ForegroundRole || role == Qt::BackgroundRole)
-                && ks::ui::integrity::tierOf(row->riskFlags) == ks::ui::integrity::Tier::Clean)
-                return {};
-            return ks::ui::integrity::riskRoleData(row->riskFlags, role);
+            // 分级已在工作线程按共享判定表算好（row->tier）；Clean 行的颜色角色由 riskRoleData 返回无效值。
+            return ks::ui::integrity::riskRoleData(row->tier, row->riskFlags, role);
         }
         void setSnapshot(std::shared_ptr<const HardwareEvidenceSnapshot> value)
         {

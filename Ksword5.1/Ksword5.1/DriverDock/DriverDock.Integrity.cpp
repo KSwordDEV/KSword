@@ -135,7 +135,8 @@ namespace
         text.field(QStringLiteral("EntryStatus"), QStringLiteral("%1").arg(row.entryStatus));
         text.field(QStringLiteral("StatusFlags"), QStringLiteral("0x%1").arg(QStringLiteral("%1").arg(row.statusFlags, 8, 16, QChar('0'))));
         text.field(QStringLiteral("FieldMask"), QStringLiteral("0x%1").arg(QStringLiteral("%1").arg(row.fieldMask, 8, 16, QChar('0'))));
-        text.field(QStringLiteral("RiskScore"), QStringLiteral("%1").arg(row.riskScore));
+        // RiskScore 显示与风险中心同一套共享分数（协议里驱动自算的 row.riskScore 权重不同，不再显示）。
+        text.field(QStringLiteral("RiskScore"), ks::ui::integrity::sharedRiskScoreText(row.riskFlags, row.confidence));
         text.field(QStringLiteral("Confidence"), QStringLiteral("%1").arg(row.confidence));
         text.field(QStringLiteral("ObjectAddress"), QStringLiteral("%1").arg(hex64(row.objectAddress)));
         text.field(QStringLiteral("TargetAddress"), QStringLiteral("%1").arg(hex64(row.targetAddress)));

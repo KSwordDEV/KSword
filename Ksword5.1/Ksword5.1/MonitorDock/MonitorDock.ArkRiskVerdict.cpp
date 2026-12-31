@@ -3,18 +3,19 @@
 // ============================================================
 // MonitorDock.ArkRiskVerdict.cpp
 // 作用：监控›ARK 风险中心接入统一列表骨架——
-//      1) 判定筛选标签（全部 / 需关注 / 五个来源分组，带计数），默认“需关注”，
-//         与老版本“仅高风险”（评分 >= 50）显示同一批记录；
+//      1) 判定筛选标签（全部 / 需关注 / 五个来源分组，带计数），默认“需关注”（判定为可疑或高危的记录）；
+//         驱动 / CPU 完整性与回调行的判定来自共享判定表，判定表下限可把低于 50 分的行抬到可疑或高危；
 //      2) 被标出行（提示 / 可疑 / 高危）的“原因 / 建议”说明条，其余行隐藏；
-//      3) 页底采集摘要行（本页唯一的状态文字），区分采集中、等首页结果、需要驱动、失败与不完整；
+//      3) 浮在风险表底部的采集摘要覆盖层（本页唯一的状态文字），区分采集中、等首页结果、需要驱动、失败与不完整；
 //      4) 表头右键逐列显示 / 隐藏（判定列始终显示）；
 //      5) 进入页面与带筛选跳转时接手共享快照，首页一行点进来不会再扫描第二次。
-// 约定：判定、分组、筛选与计数规则全部来自 shared/evidence/ArkRiskScore；
+// 约定：判定、分组、筛选与计数规则全部来自 shared/evidence/ArkRiskScore 与 ArkRiskVerdictRules（判定在采集线程定稿）；
 //      本文件只做界面组合，不另写一套判定；说明条不放按钮，处置动作只走右键菜单与双击。
 // ============================================================
 
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../UI/CollectionSummaryLine.h"
+#include "../UI/CollectionSummaryOverlay.h"
 #include "../UI/ResultFilterBar.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/VerdictGuidanceStrip.h"
@@ -183,7 +184,7 @@ void MonitorDock::initializeArkRiskVerdictUi(QHBoxLayout* filterRow, QVBoxLayout
     filters.append(ks::ui::ResultFilterDefinition{
         attentionFilterId,
         ks::i18n::sourceText(QStringLiteral("需关注")),
-        ks::i18n::sourceText(QStringLiteral("评分 50 及以上的可疑与高危记录")) });
+        ks::i18n::sourceText(QStringLiteral("判定为可疑或高危的记录")) });
     for (const evidence::ArkRiskSourceGroup group : kArkRiskGroupsInOrder)
     {
         // Other（写入审计）没有筛选 id，只在“全部”与“需关注”里出现。
@@ -456,6 +457,11 @@ void MonitorDock::refreshArkRiskSummary()
     if (m_arkRiskTally.notice > 0)
     {
         summary.breakdown << ks::i18n::sourceText(QStringLiteral("提示 %1")).arg(m_arkRiskTally.notice);
+    }
+    if (m_arkRiskTally.unverifiable > 0)
+    {
+        // 非状态行的“无法检查”（例如回调来源在本机定位失败）单列，让总数与分项能对上。
+        summary.breakdown << ks::i18n::sourceText(QStringLiteral("无法检查 %1")).arg(m_arkRiskTally.unverifiable);
     }
     summary.shown = m_arkRiskVisibleRowCount;
     summary.sampledAt = snapshot->sampledAtUtc;
