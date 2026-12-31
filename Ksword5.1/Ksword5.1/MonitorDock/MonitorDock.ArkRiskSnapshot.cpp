@@ -33,7 +33,7 @@
 #include <utility>
 #include <vector>
 
-// evidence：共享分析层的短别名，这里只用来源分组与合并规则。
+// evidence：共享分析层的短别名，这里只用来源分组、合并规则与行顺序。
 namespace evidence = Ksword::Evidence;
 
 namespace
@@ -203,10 +203,11 @@ void MonitorDock::ArkRiskSnapshotStore::mergeRetainedGroups(
         }
     }
 
-    // 排序：与采集结果同一顺序（分数降序）；稳定排序让同分条目保持原有先后。
+    // 排序：与采集结果同一顺序（先按判定、同一判定再按分数降序，规则在共享层）；
+    // 稳定排序让判定与分数都相同的条目保持原有先后。
     std::stable_sort(merged.entries.begin(), merged.entries.end(),
         [](const ArkRiskCenterEntry& left, const ArkRiskCenterEntry& right) {
-            return left.riskScore > right.riskScore;
+            return evidence::ArkRiskRowRanksBefore(left.verdict, left.riskScore, right.verdict, right.riskScore);
         });
 }
 

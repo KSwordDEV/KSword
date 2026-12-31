@@ -4,19 +4,21 @@
 // ============================================================
 // DriverDock.IntegrityVerdict.cpp
 // 作用：驱动›驱动完整性页接入统一列表骨架，并提供与 Module Cross-View 页共用的部分：
-// - 判定列、带计数筛选标签、被标出证据的“原因 / 建议”说明条、页底采集摘要行；
+// - 判定列、带计数筛选标签、被标出证据的“原因 / 建议”说明条、浮在证据表底部的采集摘要覆盖层；
 // - 两页共用的右键菜单（复制当前行、反汇编此处、在驱动页定位模块）与草稿提示标签；
 // - 首页体检或目录带筛选跳转（DriverDock::applyNavigationFilter 转到这里）。
 // 判定规则（只读已采集的证据，不新增查询）：
-// - 等级取 ks::ui::integrity::verdictLevelOf(风险位, 置信度)：原先整行标红的风险位仍是高危，
-//   风险中心按评分计入需关注的证据在这里同样是可疑或高危，“需关注”至少包含风险中心那一批；
-// - 只带“这一项检查做不了”位的证据记为无法检查，没有风险位的证据记为正常；
-// - 阈值只在 shared/evidence/ArkRiskScore.h，本页不写分数。
+// - 等级取 ks::ui::integrity::verdictLevelOf(风险位, 置信度, 证据类)，即 shared/evidence ArkRiskVerdictRules 的
+//   行判定：判定表按风险位（必要时按证据类）给出等级下限，再与风险中心同一套分数判定取更严重者；
+//   例如派遣表上的“Owner不匹配”为提示，DriverObject / KLDR / 设备链根上的为可疑，跨驱动挂接只显示文字；
+// - 只带“这一项检查做不了”位的证据记为无法检查，没有风险位（或只带跨驱动挂接）的证据记为正常；
+// - 阈值与等级只在 shared/evidence，本页不写分数与位集合。
 // 计数按当前页范围的全部证据统计，不受筛选与标题栏表格搜索影响；
-// 页底摘要行是两页唯一的采集状态显示，工具栏标签只保留草稿与输入提示（为空时隐藏）。
+// 摘要行（证据表底部覆盖层）是两页唯一的采集状态显示，工具栏标签只保留草稿与输入提示（为空时隐藏）。
 // ============================================================
 
 #include "../UI/CollectionSummaryLine.h"
+#include "../UI/CollectionSummaryOverlay.h"
 #include "../UI/IntegrityRiskPresentation.h"
 #include "../UI/KernelAddressMenuActions.h"
 #include "../UI/MainWindowNavigation.h"
@@ -93,10 +95,10 @@ namespace
         const ksword::ark::DriverIntegrityResult* result = nullptr; // result：最近一次查询的元信息（状态位、返回行数等）。
     };
 
-    // pageVerdictLevel 作用：一条证据的统一判定等级（风险位 + 置信度，规则见文件头）。
+    // pageVerdictLevel 作用：一条证据的统一判定等级（风险位 + 置信度 + 证据类，规则见文件头）。
     ks::ui::VerdictLevel pageVerdictLevel(const ksword::ark::DriverIntegrityEvidenceEntry& entry)
     {
-        return ks::ui::integrity::verdictLevelOf(entry.riskFlags, entry.confidence);
+        return ks::ui::integrity::verdictLevelOf(entry.riskFlags, entry.confidence, entry.evidenceClass);
     }
 
     // evidenceVerdictText 作用：判定列短文字（当前语言）；没有风险位的证据沿用风险列的“正常”。
@@ -866,12 +868,15 @@ void DriverIntegrityVerdictPages::installPageSkeleton(
     ks::ui::NormalizeToolbarRow(filterRow);
     pageLayout->insertLayout(std::min(1, pageLayout->count()), filterRow);
 
-    // ---- 说明条与采集摘要行：放在结果区下方，说明条默认隐藏 ----
+    // ---- 说明条放在结果区下方，默认隐藏 ----
     ks::ui::VerdictGuidanceStrip* guidanceStrip = new ks::ui::VerdictGuidanceStrip(pageWidget);
-    ks::ui::CollectionSummaryLine* summaryLine = new ks::ui::CollectionSummaryLine(pageWidget);
-    summaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示风险判定。")));
     pageLayout->addWidget(guidanceStrip, 0);
-    pageLayout->addWidget(summaryLine, 0);
+
+    // ---- 采集摘要行：浮在本页证据表视口底部（覆盖层，不进页面布局），指针靠近时淡出，
+    //      摘要起点处出现 ⓘ 图标，悬停查看、单击复制完整摘要；先写空闲文字再接入 ----
+    ks::ui::CollectionSummaryLine* summaryLine = new ks::ui::CollectionSummaryLine(table);
+    summaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示风险判定。")));
+    ks::ui::AttachCollectionSummaryOverlay(summaryLine, table);
 
     // 记录控件指针，计数、摘要与说明条刷新时按页取用。
     if (integrityPage)

@@ -15,6 +15,7 @@
 #include "../Internationalization/LanguageManager.h"
 
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "ArkRiskDriverSweep.h" // “驱动完整性”来源：逐个已加载驱动查询，只保留可疑及以上的行。
 #include "../ProcessDock/ProcessDetectionMethods.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/TableColumnAutoFit.h"
@@ -30,6 +31,8 @@
 // 不在 Qt 侧另造一套“像不像同一个进程”的土办法。
 #include "../../../shared/evidence/LiveNavigation.h"
 #include "../../../shared/evidence/ObjectIdentity.h"
+// 判定表：驱动 / CPU 完整性行与回调行的等级与列表页、首页共用同一张表。
+#include "../../../shared/evidence/ArkRiskVerdictRules.h"
 
 #include <QAbstractItemView>
 #include <QAbstractTableModel>
@@ -917,19 +920,21 @@ namespace
         return payload;
     }
 
-    // makeEntry：
-    // - 作用：把一条风险记录的显示字段、证据 payload 与判定合成缓存行；
-    // - 调用方式：各来源追加条目与 addStatusEntry 调用，在采集线程运行；
-    // - 入参 source/category/title/detail：显示字段（中文源串或原始英文）；score：未截断分数；
-    //   payload：结构化证据；noticeFlags：只产生“提示”的风险位；statusRow：是否为来源状态行；
-    // - 返回：已填好来源分组与判定的风险条目；判定只在这里算一次，首页与风险中心读同一个值。
-    MonitorDock::ArkRiskCenterEntry makeEntry(
+    // makeEntryWithVerdict：
+    // - 作用：把一条风险记录的显示字段、证据 payload 与已算好的判定合成缓存行；
+    // - 调用方式：驱动 / CPU 完整性与回调来源（判定来自共享判定表）直接调用，其它来源经 makeEntry 调用，
+    //   在采集线程运行；
+    // - 入参 source/category/title/detail：显示字段（中文源串或原始英文）；score：未截断分数（只用于排序与导出）；
+    //   payload：结构化证据；verdict：行判定；noticeFlags：只产生“提示”的风险位；statusRow：是否为来源状态行；
+    // - 返回：已填好来源分组与判定的风险条目；判定在采集线程定稿，首页与风险中心读同一个值。
+    MonitorDock::ArkRiskCenterEntry makeEntryWithVerdict(
         const QString& source,
         const QString& category,
         const QString& title,
         const QString& detail,
         const double score,
         QJsonObject payload,
+        const evidence::ArkRiskVerdict verdict,
         const std::uint32_t noticeFlags,
         const bool statusRow)
     {
@@ -941,11 +946,11 @@ namespace
         entry.riskScore = evidence::ClampArkRiskScore(score);
         entry.riskScoreText = scoreText(entry.riskScore);
 
-        // 判定与来源分组：提示位不加分，只决定低于 50 分的行显示“提示”还是“低风险”。
+        // 判定与来源分组：判定由调用方给出（分数判定或共享判定表），这里只记录。
         entry.sourceGroup = arkRiskSourceGroupOf(source);
         entry.statusRow = statusRow;
         entry.noticeFlags = noticeFlags;
-        entry.verdict = evidence::ClassifyArkRiskVerdict(entry.riskScore, statusRow, noticeFlags);
+        entry.verdict = verdict;
 
         // payload：基础字段之外再写判定英文名与分组 id，导出 JSON 能按判定和分组筛选。
         payload.insert(QStringLiteral("source"), source);
@@ -957,6 +962,27 @@ namespace
         payload.insert(QStringLiteral("sourceGroup"), arkRiskSourceGroupPayloadId(entry.sourceGroup));
         entry.payload = std::move(payload);
         return entry;
+    }
+
+    // makeEntry：
+    // - 作用：按分数判定的来源（内存、交叉视图、钩子、写入审计与来源状态行）合成缓存行；
+    // - 调用方式：各来源追加条目与 addStatusEntry 调用，在采集线程运行；
+    // - 入参：同 makeEntryWithVerdict，但没有 verdict——判定按“状态行 → 分数线 → 提示位”由共享层算出；
+    // - 返回：已填好来源分组与判定的风险条目。
+    MonitorDock::ArkRiskCenterEntry makeEntry(
+        const QString& source,
+        const QString& category,
+        const QString& title,
+        const QString& detail,
+        const double score,
+        QJsonObject payload,
+        const std::uint32_t noticeFlags,
+        const bool statusRow)
+    {
+        // verdict：提示位不加分，只决定低于 50 分的行显示“提示”还是“低风险”。
+        const evidence::ArkRiskVerdict verdict =
+            evidence::ClassifyArkRiskVerdict(evidence::ClampArkRiskScore(score), statusRow, noticeFlags);
+        return makeEntryWithVerdict(source, category, title, detail, score, std::move(payload), verdict, noticeFlags, statusRow);
     }
 
     QString csvEscape(const QString& value)
@@ -1075,7 +1101,7 @@ namespace
         bool sameMembers = false;
         // counts：7 个筛选 id 各自能筛出的行数，按共享筛选规则逐行判断，不受搜索词影响。
         QHash<QString, int> counts;
-        // tally：整份快照非状态行的判定计数（高危 / 可疑 / 提示 / 低风险），摘要行使用。
+        // tally：整份快照非状态行的判定计数（高危 / 可疑 / 提示 / 低风险，另计无法检查），摘要行使用。
         evidence::ArkRiskTally tally;
     };
 
@@ -1526,13 +1552,51 @@ namespace
         return parts.isEmpty() ? QStringLiteral("正常") : parts.join(QStringLiteral(" | "));
     }
 
-    // 驱动完整性计分与驱动侧 driver_integrity.c::KswordARKDriverIntegrityScoreRisk 保持一致，
-    // 现由 evidence::ArkDriverIntegrityRiskScore 统一给出（HIDDEN_HOOK 单独一位即到 100）。
+    // 驱动完整性的分数与判定：
+    // - 分数由 evidence::ArkDriverIntegrityRiskScore 给出，只用于排序与导出；驱动侧
+    //   driver_integrity.c::KswordARKDriverIntegrityScoreRisk 写进 row.riskScore 的是另一套权重，风险中心不读它；
+    // - 行判定来自共享判定表 evidence::ClassifyArkDriverIntegrityRow（判定表下限与分数判定取更严重者），
+    //   与驱动完整性页、首页同一规则。
 
     QString driverRiskText(const std::uint32_t flags)
     {
-        // Input: driver integrity risk bits. Processing: map high-value known bits. Return: compact text.
+        // 输入：驱动 / CPU 完整性风险位。处理：已知位逐个换成短标签（与完整性页同一批源串），一个都不认识时写十六进制。
+        // 返回：标题用短文字；在采集线程调用，只返回源串，显示时再翻译。
         QStringList parts;
+        // 检查没做成的位：不可用、查询失败、截断。
+        if ((flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_UNAVAILABLE) != 0U)
+        {
+            parts << QStringLiteral("不可用");
+        }
+        if ((flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_QUERY_FAILED) != 0U)
+        {
+            parts << QStringLiteral("查询失败");
+        }
+        if ((flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_TRUNCATED) != 0U)
+        {
+            parts << QStringLiteral("截断");
+        }
+        // 驱动对象、服务与设备链。
+        if ((flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_SERVICE_MISSING) != 0U)
+        {
+            parts << QStringLiteral("服务缺失");
+        }
+        if ((flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_EMPTY_UNLOAD) != 0U)
+        {
+            parts << QStringLiteral("Unload为空");
+        }
+        if ((flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_DEVICE_LOOP) != 0U)
+        {
+            parts << QStringLiteral("Device环");
+        }
+        if ((flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_ATTACHED_LOOP) != 0U)
+        {
+            parts << QStringLiteral("Attached环");
+        }
+        if ((flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_NULL_POINTER) != 0U)
+        {
+            parts << QStringLiteral("空指针");
+        }
         if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_OWNER_MISMATCH) parts << QStringLiteral("Owner不匹配");
         if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_OUTSIDE_DRIVER_IMAGE) parts << QStringLiteral("外跳");
         if (flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_IDT_NON_CORE_OWNER) parts << QStringLiteral("IDT外部Owner");
@@ -1730,27 +1794,118 @@ namespace
         }
     }
 
-    void appendDriverIntegrity(std::vector<MonitorDock::ArkRiskCenterEntry>& entries, const QString& source, const ksword::ark::DriverIntegrityResult& result)
+    // appendDriverIntegrityEntry：
+    // - 作用：把一行驱动 / CPU 完整性证据写成风险条目，判定由调用方用共享判定表算好传入；
+    // - 调用方式：appendDriverIntegritySweep 与 appendCpuIntegrity 调用，在采集线程运行；
+    // - 入参 entries：条目列表；source：来源名；row：证据行；verdict：行判定；
+    //   moduleName：逐驱动采集时的驱动模块文件名（写进标题与 payload），CPU 行传空串；
+    // - 返回：无。分数只用于排序与导出，不参与判定。
+    void appendDriverIntegrityEntry(
+        std::vector<MonitorDock::ArkRiskCenterEntry>& entries,
+        const QString& source,
+        const ksword::ark::DriverIntegrityEvidenceEntry& row,
+        const evidence::ArkRiskVerdict verdict,
+        const QString& moduleName)
     {
-        // Input: driver or CPU integrity result. Processing: append rows with risk flags. Return: no value.
+        // risk：与列表页同一套加法分数；riskLabel：标题里的风险位短文字。
+        const double risk = evidence::ArkDriverIntegrityRiskScore(row.riskFlags, row.confidence);
+        const QString riskLabel = driverRiskText(row.riskFlags);
+        // title：逐驱动采集的行带上驱动模块名，一眼看出是哪个驱动；CPU 行没有驱动目标。
+        QString title = QStringLiteral("%1 %2").arg(source, riskLabel);
+        if (!moduleName.isEmpty())
+        {
+            title = QStringLiteral("%1 %2 %3").arg(source, moduleName, riskLabel);
+        }
+        const QString detail = QStringLiteral("owner=%1 object=%2 target=%3 cpu=G%4/%5/V%6 %7")
+            .arg(wideText(row.ownerModule), hex64(row.objectAddress), hex64(row.targetAddress))
+            .arg(row.processorGroup).arg(row.processorNumber).arg(row.vector).arg(wideText(row.detail));
+        QJsonObject payload = payloadBase(source, QStringLiteral("Driver"), title, detail, risk);
+        payload.insert(QStringLiteral("riskFlags"), hex32(row.riskFlags));
+        payload.insert(QStringLiteral("objectAddress"), hex64(row.objectAddress));
+        payload.insert(QStringLiteral("targetAddress"), hex64(row.targetAddress));
+        payload.insert(QStringLiteral("ownerModule"), wideText(row.ownerModule));
+        payload.insert(QStringLiteral("processorGroup"), static_cast<int>(row.processorGroup));
+        payload.insert(QStringLiteral("processorNumber"), static_cast<int>(row.processorNumber));
+        payload.insert(QStringLiteral("vector"), static_cast<int>(row.vector));
+        // 判定依据：证据类决定 OWNER_MISMATCH / DESCRIPTOR_INVALID 的等级下限，置信度参与分数。
+        payload.insert(QStringLiteral("evidenceClass"), static_cast<int>(row.evidenceClass));
+        payload.insert(QStringLiteral("confidence"), static_cast<int>(row.confidence));
+        if (!moduleName.isEmpty())
+        {
+            payload.insert(QStringLiteral("moduleName"), moduleName);
+        }
+        entries.push_back(makeEntryWithVerdict(source, QStringLiteral("Driver"), title, detail, risk, payload, verdict, 0U, false));
+    }
+
+    // appendDriverIntegritySweep：
+    // - 作用：把逐驱动采集保留下来的行（判定已达可疑或高危）写成“驱动完整性”来源的条目；
+    // - 调用方式：采集线程在逐驱动采集结束、来源状态记录之后调用；
+    // - 入参 entries：条目列表；sweep：逐驱动采集结果；返回：无。
+    void appendDriverIntegritySweep(
+        std::vector<MonitorDock::ArkRiskCenterEntry>& entries,
+        const ks::monitor::ArkRiskDriverSweepResult& sweep)
+    {
+        for (const ks::monitor::ArkRiskDriverSweepRow& sweepRow : sweep.rows)
+        {
+            appendDriverIntegrityEntry(entries, QStringLiteral("Driver Integrity"), sweepRow.evidence, sweepRow.verdict, sweepRow.moduleName);
+        }
+    }
+
+    // appendCpuIntegrity：
+    // - 作用：把 CPU / IDT / GDT 完整性结果里被标出（提示、可疑、高危）的行写成“CPU 完整性”来源的条目；
+    // - 调用方式：采集线程在 CPU 来源查询成功后调用；这是 CPU / IDT 证据进入风险中心的唯一入口；
+    // - 处理：判定来自共享判定表；低风险行与“检查没做成”的行不入列——后者多是同一协议顺带返回的
+    //   模块视图行（目标为 0），与 CPU 无关，在驱动完整性页的“只查 CPU”结果里仍可查看；
+    //   CPU 相关的行没查成时由 cpuIntegrityHasUnverifiableRows 把来源标为不完整；
+    // - 入参 entries：条目列表；result：CPU 完整性查询结果；返回：无。
+    void appendCpuIntegrity(std::vector<MonitorDock::ArkRiskCenterEntry>& entries, const ksword::ark::DriverIntegrityResult& result)
+    {
         for (const auto& row : result.entries)
         {
-            if (row.riskFlags == 0U) continue;
-            const double risk = evidence::ArkDriverIntegrityRiskScore(row.riskFlags, row.confidence);
-            const QString title = QStringLiteral("%1 %2").arg(source, driverRiskText(row.riskFlags));
-            const QString detail = QStringLiteral("owner=%1 object=%2 target=%3 cpu=G%4/%5/V%6 %7")
-                .arg(wideText(row.ownerModule), hex64(row.objectAddress), hex64(row.targetAddress))
-                .arg(row.processorGroup).arg(row.processorNumber).arg(row.vector).arg(wideText(row.detail));
-            QJsonObject payload = payloadBase(source, QStringLiteral("Driver"), title, detail, risk);
-            payload.insert(QStringLiteral("riskFlags"), hex32(row.riskFlags));
-            payload.insert(QStringLiteral("objectAddress"), hex64(row.objectAddress));
-            payload.insert(QStringLiteral("targetAddress"), hex64(row.targetAddress));
-            payload.insert(QStringLiteral("ownerModule"), wideText(row.ownerModule));
-            payload.insert(QStringLiteral("processorGroup"), static_cast<int>(row.processorGroup));
-            payload.insert(QStringLiteral("processorNumber"), static_cast<int>(row.processorNumber));
-            payload.insert(QStringLiteral("vector"), static_cast<int>(row.vector));
-            entries.push_back(makeEntry(source, QStringLiteral("Driver"), title, detail, risk, payload, 0U, false));
+            if (row.riskFlags == 0U)
+            {
+                continue;
+            }
+            // verdict：与描述符表页、完整性页同一张判定表（IDT 的描述符异常为可疑，GDT 为提示）。
+            const evidence::ArkRiskVerdict verdict =
+                evidence::ClassifyArkDriverIntegrityRow(row.riskFlags, row.confidence, row.evidenceClass);
+            if (!evidence::ArkRiskVerdictIsFlagged(verdict))
+            {
+                continue;
+            }
+            appendDriverIntegrityEntry(entries, QStringLiteral("CPU Integrity"), row, verdict, QString());
         }
+    }
+
+    // cpuIntegrityHasUnverifiableRows：
+    // - 作用：判断 CPU 完整性结果里是否有 CPU 相关的检查没做成（控制寄存器、描述符表、MSR、IDT、GDT 行上带
+    //   不可用、查询失败、DynData 缺失、截断或布局未验证位，例如某个 IDT 项读取失败）；
+    // - 调用方式：采集线程记录“CPU 完整性”来源后调用，返回 true 时把来源标为不完整，不把“没查成”当成“查过且干净”；
+    // - 处理：同一协议顺带返回的模块视图行（目标为 0）与 CPU 无关，不计；
+    // - 入参 result：CPU 完整性查询结果；返回：true 表示有 CPU 相关的检查没做成。
+    bool cpuIntegrityHasUnverifiableRows(const ksword::ark::DriverIntegrityResult& result)
+    {
+        // unverifiableMask：表示“这一项检查没做成”的风险位，与判定表里定为“无法检查”的位相同。
+        constexpr std::uint32_t unverifiableMask =
+            evidence::ArkRiskBits::kDriverUnavailable
+            | evidence::ArkRiskBits::kDriverQueryFailed
+            | evidence::ArkRiskBits::kDriverDynDataUnavailable
+            | evidence::ArkRiskBits::kDriverTruncated
+            | evidence::ArkRiskBits::kDriverLayoutUnverified;
+        for (const auto& row : result.entries)
+        {
+            // cpuClass：本行是否属于 CPU 相关的证据类。
+            const bool cpuClass = row.evidenceClass == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_CPU_CONTROL
+                || row.evidenceClass == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_DESCRIPTOR_TABLE
+                || row.evidenceClass == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_MSR_ENTRY
+                || row.evidenceClass == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_IDT_HANDLER
+                || row.evidenceClass == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_GDT_DESCRIPTOR;
+            if (cpuClass && (row.riskFlags & unverifiableMask) != 0U)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     void appendInlineHooks(std::vector<MonitorDock::ArkRiskCenterEntry>& entries, const ksword::ark::KernelInlineHookScanResult& result)
@@ -1798,14 +1953,25 @@ namespace
         }
     }
 
+    // appendCallbacks：
+    // - 作用：把回调枚举里需要列出的行写成“内核回调”来源的条目；
+    // - 调用方式：采集线程在回调来源查询成功后调用；
+    // - 处理：类别、判定、分数与是否入列全部来自共享回调判定（与回调列表页同一规则）：R0 标出的 SUSPICIOUS
+    //   （所属模块与注册驱动不符）至少可疑，私有特征定位行为提示，查询失败 / 不支持 / 截断为无法检查；
+    //   入列用 listInRiskCenter（判定达到提示或分数达到 20，未注册行从不入列），与内存、Hook 等来源一样在“全部”里能看到提示行；
+    //   “需关注”只数可疑与高危。驱动完整性来源逐个驱动查询、提示行数量太大，才单独只记录可疑及以上；
+    // - 入参 entries：条目列表；result：回调枚举结果；返回：无。分数只用于排序与导出。
     void appendCallbacks(std::vector<MonitorDock::ArkRiskCenterEntry>& entries, const ksword::ark::CallbackEnumResult& result)
     {
-        // Input: callback enumeration result. Processing: append private/unresolved/untrusted callback rows. Return: no value.
         for (const auto& row : result.entries)
         {
-            const double risk = evidence::ArkCallbackRiskScore(callbackScoreInput(row));
-            // 低于回调最低分（20）的行不进入风险列表，沿用原过滤线。
-            if (risk < evidence::kArkCallbackMinimumScore) continue;
+            // rowVerdict：共享回调判定（类别、判定、加法分数、是否入列）。
+            const evidence::ArkCallbackRowVerdict rowVerdict = evidence::ClassifyArkCallbackRow(callbackScoreInput(row));
+            if (!rowVerdict.listInRiskCenter)
+            {
+                continue;
+            }
+            const double risk = rowVerdict.score;
             const QString callbackClass = callbackClassText(row.callbackClass);
             const QString title = QStringLiteral("%1 %2").arg(callbackClass, hex64(row.callbackAddress));
             const QString detail = QStringLiteral("module=%1 name=%2 altitude=%3 source=%4 trust=%5")
@@ -1819,7 +1985,10 @@ namespace
             payload.insert(QStringLiteral("modulePath"), wideText(row.modulePath));
             payload.insert(QStringLiteral("name"), wideText(row.name));
             payload.insert(QStringLiteral("altitude"), wideText(row.altitude));
-            entries.push_back(makeEntry(QStringLiteral("Callback"), QStringLiteral("Callback"), title, detail, risk, payload, 0U, false));
+            // status：R0 给出的枚举状态（SUSPICIOUS 等），导出时能看出判定依据。
+            payload.insert(QStringLiteral("status"), static_cast<int>(row.status));
+            entries.push_back(makeEntryWithVerdict(
+                QStringLiteral("Callback"), QStringLiteral("Callback"), title, detail, risk, payload, rowVerdict.verdict, 0U, false));
         }
     }
 
@@ -1906,8 +2075,10 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
 {
     // 输入：会话标识、发起方、可选取消回调、可选逐来源进度回调。
     // 处理：向共享快照仓登记一次采集（拿到进程内唯一票据），按原有顺序串行查询九路只读来源，
-    //       逐路记录状态行与结构化状态，打分、排序后固定导航身份并准备搜索字段；
-    //       评分与排序同原页面，计分规则来自 shared/evidence/ArkRiskScore。
+    //       逐路记录状态行与结构化状态，判定、排序后固定导航身份并准备搜索字段；
+    //       计分规则来自 shared/evidence/ArkRiskScore，驱动 / CPU 完整性与回调的行判定来自
+    //       shared/evidence/ArkRiskVerdictRules（与列表页同一张判定表），排序先按判定再按分数。
+    //       “驱动完整性”逐个已加载驱动查询，CPU / IDT 只由“CPU 完整性”查一次。
     //       每路来源的条目写入后回调一次进度，回调不改变查询顺序与结果。
     //       最后把结果发布到快照仓；取消的结果同样发布，快照仓按分组沿用上一份里没查到的部分。
     // 返回：本次原始采集结果（不含沿用的分组）；取消时 canceled=true，已查询的来源照常保留。
@@ -1917,6 +2088,8 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
     ArkRiskCollection collection;
     collection.collectionTicket = ticket;
     const ksword::ark::DriverClient client;
+    // collectionEvent：本次采集的日志事件，一次采集只用这一个（逐驱动查询的耗时与计数写在它名下）。
+    kLogEvent collectionEvent;
 
     // kArkRiskSourceCount：本函数串行查询的来源总数（与下面 do 块里的来源一一对应），作为进度分母。
     constexpr int kArkRiskSourceCount = 9;
@@ -2023,15 +2196,39 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
         reportSourceDone();
         if (stopRequested()) break;
 
-        const auto driver = client.queryDriverIntegrity();
-        recordSource(QStringLiteral("Driver Integrity"), QStringLiteral("Driver"), driver.io.ok, driver.unsupported, driver.io);
-        if (driver.io.ok) appendDriverIntegrity(collection.entries, QStringLiteral("Driver Integrity"), driver);
+        // 驱动完整性：逐个已加载驱动查询（只查驱动对象相关证据，不带 CPU / IDT），每行按共享判定表定级，
+        // 只记录可疑及以上；逐驱动的失败折成一个来源状态。两次查询之间也检查取消。
+        const ks::monitor::ArkRiskDriverSweepResult driverSweep =
+            ks::monitor::RunArkRiskDriverIntegritySweep(client, [&canceled]() { return canceled && canceled(); });
+        info << collectionEvent << ks::monitor::ArkRiskDriverSweepLogText(driverSweep) << eol;
+        if (driverSweep.canceled)
+        {
+            // 查到一半被取消：不记录本来源，整组按合并规则沿用上一份快照（CPU 来源也还没查）。
+            collection.canceled = true;
+            break;
+        }
+        const ksword::ark::IoResult driverSweepIo = ks::monitor::ArkRiskDriverSweepStatusIo(driverSweep);
+        // driverSweepUnsupported：一次都没成功且原因是驱动不支持完整性查询。
+        const bool driverSweepUnsupported = driverSweep.unsupported && !driverSweep.anyQuerySucceeded();
+        recordSource(QStringLiteral("Driver Integrity"), QStringLiteral("Driver"), driverSweepIo.ok, driverSweepUnsupported, driverSweepIo);
+        if (driverSweepIo.ok)
+        {
+            collection.sources.back().partial = driverSweep.partial();
+            appendDriverIntegritySweep(collection.entries, driverSweep);
+        }
         reportSourceDone();
         if (stopRequested()) break;
 
+        // CPU 完整性：CPU / IDT / GDT 证据只在这里查一次（驱动完整性来源不再顺带查），首页与风险中心不会重复计数。
         const auto cpu = client.queryKernelCpuIntegrity();
         recordSource(QStringLiteral("CPU Integrity"), QStringLiteral("Driver"), cpu.io.ok, cpu.unsupported, cpu.io);
-        if (cpu.io.ok) appendDriverIntegrity(collection.entries, QStringLiteral("CPU Integrity"), cpu);
+        if (cpu.io.ok)
+        {
+            // 响应被截断，或 CPU 相关的某项检查没做成（例如某个 IDT 项读取失败）时覆盖不完整。
+            collection.sources.back().partial = (cpu.flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_TRUNCATED) != 0U
+                || cpuIntegrityHasUnverifiableRows(cpu);
+            appendCpuIntegrity(collection.entries, cpu);
+        }
         reportSourceDone();
         if (stopRequested()) break;
 
@@ -2059,8 +2256,10 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
         reportSourceDone();
     } while (false);
 
-    std::sort(collection.entries.begin(), collection.entries.end(), [](const auto& left, const auto& right) {
-        return left.riskScore > right.riskScore;
+    // 排序：先按判定（高危在前），同一判定再按分数降序；判定表下限抬上来的低分高危行不会落到高分可疑行后面。
+    // 与快照合并用同一条共享规则；稳定排序让判定与分数都相同的条目保持来源顺序。
+    std::stable_sort(collection.entries.begin(), collection.entries.end(), [](const auto& left, const auto& right) {
+        return evidence::ArkRiskRowRanksBefore(left.verdict, left.riskScore, right.verdict, right.riskScore);
     });
 
     // F-09/F-12：排序定稿后再发证据 id 并固定进程身份，让 id 与最终顺序一一对应。
@@ -2168,6 +2367,11 @@ void MonitorDock::initializeArkRiskCenterTab()
 
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_arkRiskTable, m_arkRiskDetailEdit, m_arkRiskCenterPage);
+    // 自适应详情：条件满足时风险详情显示在主窗口右侧面板（标题“详情 · ARK 风险中心”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_arkRiskDetailEdit,
+        QStringLiteral("monitor.ark_risk"),
+        QStringLiteral("ARK 风险中心"));
 
     // 判定筛选标签（工具栏第二行，默认“需关注”）、说明条与采集摘要行（结果区下方）、表头列菜单。
     initializeArkRiskVerdictUi(filterRow, pageLayout);

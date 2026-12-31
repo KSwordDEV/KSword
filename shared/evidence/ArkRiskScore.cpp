@@ -331,6 +331,18 @@ const char* ArkRiskVerdictName(const ArkRiskVerdict v) noexcept {
     return "Unavailable";
 }
 
+bool ArkRiskRowRanksBefore(const ArkRiskVerdict leftVerdict, const double leftScore,
+    const ArkRiskVerdict rightVerdict, const double rightScore) noexcept {
+    // leftLevel / rightLevel：两行判定的数值（枚举数值即严重程度，数值大的排在前面）。
+    const int leftLevel = static_cast<int>(leftVerdict);
+    const int rightLevel = static_cast<int>(rightVerdict);
+    if (leftLevel != rightLevel) {
+        return leftLevel > rightLevel;
+    }
+    // 同一判定按分数降序；分数相等时两行不分先后（稳定排序保留原有顺序）。
+    return leftScore > rightScore;
+}
+
 ArkRiskSourceGroup ArkRiskSourceGroupForSource(const std::string_view sourceName) noexcept {
     // 来源名逐字匹配（大小写敏感），与风险中心 makeEntry 写入的 sourceName 相同。
     if (sourceName == kArkSourceProcessCrossView || sourceName == kArkSourceThreadCrossView) {
@@ -448,7 +460,8 @@ void AccumulateArkRiskTally(ArkRiskTally& tally, const ArkRiskVerdict v) noexcep
         ++tally.lowRisk;
         break;
     case ArkRiskVerdict::Unavailable:
-        // 状态行不是检查结果，不计入任何字段。
+        // 非状态行的“无法检查”：这一项检查没做成，单独计数，不算进 total 与四个细分桶（状态行由调用方跳过）。
+        ++tally.unverifiable;
         break;
     }
 }

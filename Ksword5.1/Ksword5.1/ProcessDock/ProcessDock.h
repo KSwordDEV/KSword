@@ -1445,7 +1445,7 @@ private:
     ks::ui::FlowLayout* m_controlLayout = nullptr;
     ks::ui::ResultFilterBar* m_processVerdictFilterBar = nullptr;   // 进程判定筛选标签（带计数）。
     ks::ui::VerdictGuidanceStrip* m_processGuidanceStrip = nullptr; // 选中被标出进程时显示的“原因 / 建议”说明条。
-    ks::ui::CollectionSummaryLine* m_processSummaryLine = nullptr;  // 进程列表采集摘要，浮在进程表底部（覆盖层，末尾带 ⓘ）。
+    ks::ui::CollectionSummaryLine* m_processSummaryLine = nullptr;  // 进程列表采集摘要，浮在进程表底部（覆盖层；指针靠近时摘要起点出现 ⓘ，单击复制）。
     QDialog* m_processSettingsDialog = nullptr; // 进程列表设置窗口，非模态复用已有设置控件。
     QVBoxLayout* m_processSettingsLayout = nullptr; // 设置窗口单列布局。
     QCheckBox* m_processGpuEnabledCheck = nullptr; // 显式、持久化的进程列表 GPU 加速偏好。

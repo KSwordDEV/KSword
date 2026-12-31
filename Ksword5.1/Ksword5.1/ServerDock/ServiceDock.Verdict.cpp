@@ -4,7 +4,7 @@
 // ============================================================
 // ServiceDock.Verdict.cpp
 // 作用：服务列表接入统一列表骨架——判定列、带计数的筛选标签、被标出服务的“原因 / 建议”说明条、
-//      页底采集摘要行（本页唯一的刷新状态文字）、主题切换后的运行状态底色重设，以及带筛选跳转。
+//      浮在服务表底部的采集摘要覆盖层（本页唯一的刷新状态文字）、主题切换后的运行状态底色重设，以及带筛选跳转。
 // 约定：
 // - 判定类别来自 ServiceVerdict（只读后台已采集的证据）；“需关注”统一由 ks::ui::IsAttentionVerdict 判断；
 // - 计数按全部服务统计，不受搜索框与“运行中 / 自动启动”两个开关影响；开关藏起的需关注服务由摘要行写明条数；
@@ -15,6 +15,7 @@
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/CollectionSummaryLine.h"
+#include "../UI/CollectionSummaryOverlay.h"
 #include "../UI/ResultFilterBar.h"
 #include "../UI/TableRowFilterSupport.h"
 #include "../UI/ThemeStatusRole.h"
@@ -151,10 +152,11 @@ void ServiceDock::initializeServiceVerdictUi()
     m_serviceGuidanceStrip = new ks::ui::VerdictGuidanceStrip(m_serviceListPanelLayout->parentWidget());
     m_serviceListPanelLayout->addWidget(m_serviceGuidanceStrip, 0);
 
-    // 摘要行放在页面最下方，横跨左右两栏。
-    m_serviceSummaryLine = new ks::ui::CollectionSummaryLine(this);
+    // 摘要行不进页面布局：浮在服务表视口底部（覆盖层），指针靠近时淡出，摘要起点处出现 ⓘ 图标，
+    // 悬停查看、单击复制完整摘要。先写空闲文字再接入，覆盖层首次布局即按文字定宽。
+    m_serviceSummaryLine = new ks::ui::CollectionSummaryLine(m_serviceTable);
     m_serviceSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("打开该页时加载服务列表。")));
-    m_rootLayout->addWidget(m_serviceSummaryLine, 0);
+    ks::ui::AttachCollectionSummaryOverlay(m_serviceSummaryLine, m_serviceTable);
 
     // 筛选变化：走原有的筛选流程（判定筛选与开关、搜索词叠加），末尾刷新计数、摘要与说明条。
     connect(m_serviceVerdictFilterBar, &ks::ui::ResultFilterBar::currentFilterChanged, this, [this]()

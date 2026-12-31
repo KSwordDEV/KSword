@@ -42,6 +42,8 @@
     <ClCompile Include="..\shared\evidence\HookPatchCompose.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="ArkRiskScoreTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="..\shared\evidence\ArkRiskScore.cpp"><Filter>Production\Evidence</Filter></ClCompile>
+    <ClCompile Include="ArkRiskVerdictRulesTests.cpp"><Filter>Tests</Filter></ClCompile>
+    <ClCompile Include="..\shared\evidence\ArkRiskVerdictRules.cpp"><Filter>Production\Evidence</Filter></ClCompile>
     <ClCompile Include="MemoryTargetSessionTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="MemoryDiffOverlayTests.cpp"><Filter>Tests</Filter></ClCompile>
     <ClCompile Include="MemoryDiffOverlayTests.Behavior.cpp"><Filter>Tests</Filter></ClCompile>
@@ -142,6 +144,7 @@
     <ClInclude Include="..\shared\evidence\ImageDiff.h"><Filter>Production\Evidence</Filter></ClInclude>
     <ClInclude Include="..\shared\evidence\HookPatchCompose.h"><Filter>Production\Evidence</Filter></ClInclude>
     <ClInclude Include="..\shared\evidence\ArkRiskScore.h"><Filter>Production\Evidence</Filter></ClInclude>
+    <ClInclude Include="..\shared\evidence\ArkRiskVerdictRules.h"><Filter>Production\Evidence</Filter></ClInclude>
     <ClInclude Include="..\Ksword5.1\Ksword5.1\ksword\persist\persist_types.h"><Filter>Production</Filter></ClInclude>
     <ClInclude Include="..\Ksword5.1\Ksword5.1\ksword\persist\persist_catalog.h"><Filter>Production</Filter></ClInclude>
     <ClInclude Include="MemoryDiffOverlayTestSupport.h"><Filter>Tests</Filter></ClInclude>

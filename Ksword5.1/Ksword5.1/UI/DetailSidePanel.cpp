@@ -7,11 +7,15 @@
 //   内容层保持 kPanelWidth 宽并放在 x = 宽度 − kPanelWidth，看起来是从主窗口边缘里抽出来；
 // - 外形：只圆右侧两角（窗口区域），左缘方角贴住主窗口直边；底色与边框在绘制时读取当前主题；
 // - 镜像：卡片镜像由 DetailCardPane 自行同步；普通镜像只在面板可见时随来源更新，显示前补一次；
-// - 把手：独立的细窗口，不接受焦点，点击后由宿主展开面板。
+// - 标题：“详情 · 页面名”，页面名是宿主给出的中文原文，显示时按当前语言翻译；
+// - 快捷操作：标题行与正文之间的按钮行（DetailQuickActionStrip），动作由宿主交给它；
+// - 把手：独立的细窗口（DetailSideGrabTab.h/.cpp），不接受焦点，点击后由宿主展开面板。
 // ============================================================
 
 #include "CodeEditorWidget.h"
 #include "DetailCardPane.h"
+#include "DetailQuickActionStrip.h"
+#include "DetailSideGrabTab.h"
 #include "FeatureNavigatorMotion.h"
 #include "FlatButtonTheme.h"
 #include "MainSurfaceStyle.h"
@@ -26,18 +30,15 @@
 #include <QByteArray>
 #include <QCloseEvent>
 #include <QColor>
-#include <QEnterEvent>
 #include <QEvent>
 #include <QFont>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
-#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPaintEvent>
 #include <QPen>
-#include <QPolygon>
 #include <QRegion>
 #include <QTimer>
 #include <QToolButton>
@@ -54,11 +55,8 @@ namespace
 {
     constexpr int kSlideOutMs = 220;        // kSlideOutMs：滑出满程时长（毫秒）。
     constexpr int kSlideInMs = 180;         // kSlideInMs：滑回满程时长（毫秒）。
-    constexpr int kTabCornerRadius = 6;     // kTabCornerRadius：把手右侧圆角半径。
     constexpr int kContentMargin = 6;       // kContentMargin：面板正文四边留白（只由内容层一层负责）。
     constexpr int kHeaderSpacing = 2;       // kHeaderSpacing：标题行里两个图标按钮之间的间距。
-    constexpr qreal kChevronHalfHeight = 4.0; // kChevronHalfHeight：把手上折角的半高。
-    constexpr qreal kChevronHalfWidth = 2.0;  // kChevronHalfWidth：把手上折角的半宽。
     constexpr DWORD kAffinityNone = 0x00000000;    // kAffinityNone：WDA_NONE，允许截屏。
     constexpr DWORD kAffinityMonitor = 0x00000001; // kAffinityMonitor：WDA_MONITOR，截图中显示为黑块（旧系统可用）。
 
@@ -97,51 +95,6 @@ namespace
         }
     }
 
-    // RightRoundedPath 作用：生成只有右侧两个圆角、左缘方角的外形路径。
-    // 入参 rect：外形矩形；radius：期望圆角半径（按矩形尺寸自动缩小）；
-    //      closed：true 返回闭合填充路径，false 返回不含左边的上、右、下三边描边路径。
-    // 返回：QPainterPath。
-    QPainterPath RightRoundedPath(const QRectF& rect, const qreal radius, const bool closed)
-    {
-        QPainterPath path; // path：输出路径。
-        // corner：实际圆角半径，不超过宽高的一半，避免窄宽度时弧线越界。
-        const qreal corner = std::max(0.0, std::min({radius, rect.width() / 2.0, rect.height() / 2.0}));
-        path.moveTo(rect.left(), rect.top());
-        if (corner <= 0.0)
-        {
-            // 尺寸太小时退化为直角矩形。
-            path.lineTo(rect.right(), rect.top());
-            path.lineTo(rect.right(), rect.bottom());
-            path.lineTo(rect.left(), rect.bottom());
-        }
-        else
-        {
-            // 上边 → 右上角弧（从 90° 顺时针到 0°）→ 右边 → 右下角弧（从 0° 顺时针到 −90°）→ 下边。
-            path.lineTo(rect.right() - corner, rect.top());
-            path.arcTo(QRectF(rect.right() - 2.0 * corner, rect.top(), 2.0 * corner, 2.0 * corner), 90.0, -90.0);
-            path.lineTo(rect.right(), rect.bottom() - corner);
-            path.arcTo(QRectF(rect.right() - 2.0 * corner, rect.bottom() - 2.0 * corner, 2.0 * corner, 2.0 * corner), 0.0, -90.0);
-            path.lineTo(rect.left(), rect.bottom());
-        }
-        if (closed)
-        {
-            path.closeSubpath();
-        }
-        return path;
-    }
-
-    // RightRoundedRegion 作用：把右圆角外形转换成窗口区域（顶层窗口 setMask 使用）。
-    // 入参 size：窗口逻辑尺寸；radius：圆角半径。返回：区域；尺寸为空时返回空区域。
-    QRegion RightRoundedRegion(const QSize& size, const int radius)
-    {
-        if (size.isEmpty())
-        {
-            return QRegion();
-        }
-        const QPainterPath outline = RightRoundedPath(QRectF(QPointF(0.0, 0.0), QSizeF(size)), radius, true); // outline：闭合外形。
-        return QRegion(outline.toFillPolygon().toPolygon());
-    }
-
     // OpaqueContentColor 作用：读取主工作区数据面色并强制不透明（独立顶层窗口不能露出桌面）。
     // 返回：当前主题下的底色；每次绘制时调用，不缓存。
     QColor OpaqueContentColor()
@@ -150,157 +103,6 @@ namespace
         color.setAlpha(255);
         return color;
     }
-
-    // SideGrabTab：面板收起后的细把手窗口。
-    // - 不接受焦点、显示时不激活，点击（左键按下并在把手内松开）调用 activate；
-    // - 底色与面板相同，悬停时改用工具带色，中间画一个向左的折角；颜色在绘制时读取。
-    class SideGrabTab final : public QWidget
-    {
-    public:
-        // 构造函数作用：创建隐藏的把手窗口并设置外形、光标与提示。
-        // 入参 mainWindow：父窗口（主窗口）；activate：点击后的回调（宿主展开面板）。
-        SideGrabTab(QWidget* mainWindow, std::function<void()> activate)
-            : QWidget(mainWindow, Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint | Qt::WindowDoesNotAcceptFocus)
-            , m_activate(std::move(activate))
-        {
-            // ---- 窗口属性：不激活、不透明绘制、悬停跟踪、使用主工作区配色 ----
-            setObjectName(QStringLiteral("ks_detail_side_tab"));
-            setAttribute(Qt::WA_ShowWithoutActivating, true);
-            setAttribute(Qt::WA_OpaquePaintEvent, true);
-            setAttribute(Qt::WA_Hover, true);
-            setProperty("ksword_main_surface_hierarchy", true);
-            setFocusPolicy(Qt::NoFocus);
-            setCursor(Qt::PointingHandCursor);
-
-            // ---- 固定尺寸与右圆角外形（尺寸不变，外形只需设置一次） ----
-            setFixedSize(ks::ui::DetailSidePanel::kTabWidth, ks::ui::DetailSidePanel::kTabHeight);
-            setMask(RightRoundedRegion(size(), kTabCornerRadius));
-            retranslate();
-        }
-
-        // placeAt 作用：把把手放到主窗口右缘外侧、垂直居中。入参 hostGeometry：主窗口几何。
-        void placeAt(const QRect& hostGeometry)
-        {
-            const QPoint topLeft(hostGeometry.right() + 1, hostGeometry.center().y() - height() / 2); // topLeft：目标左上角。
-            if (pos() != topLeft)
-            {
-                move(topLeft);
-            }
-        }
-
-    protected:
-        // paintEvent 作用：绘制底色、上右下三边框与向左折角。
-        void paintEvent(QPaintEvent*) override
-        {
-            QPainter painter(this); // painter：把手画笔。
-            const ks::ui::MainSurfaceColors surfaces = ks::ui::MainWindowSurfaceColors(); // surfaces：当前主题结构色。
-
-            // ---- 底色：常态与面板同色，悬停改用工具带色提示可点击 ----
-            QColor background = m_hovered ? surfaces.toolbar : surfaces.content; // background：当前底色。
-            background.setAlpha(255);
-            painter.fillRect(rect(), background);
-
-            // ---- 边框：左缘贴住主窗口，不画 ----
-            painter.setRenderHint(QPainter::Antialiasing, true);
-            painter.setBrush(Qt::NoBrush);
-            painter.setPen(QPen(surfaces.border, 1.0));
-            painter.drawPath(RightRoundedPath(QRectF(rect()).adjusted(0.0, 0.5, -0.5, -0.5), kTabCornerRadius, false));
-
-            // ---- 折角：悬停用强调色，常态用次级文字色 ----
-            const QColor glyph = m_hovered ? KswordTheme::ControlAccentColor() : KswordTheme::TextSecondaryColor(); // glyph：折角颜色。
-            QPen chevronPen(glyph, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin); // chevronPen：折角画笔。
-            painter.setPen(chevronPen);
-            const QPointF center = QRectF(rect()).center(); // center：把手中心。
-            QPainterPath chevron; // chevron：向左折角“<”。
-            chevron.moveTo(center.x() + kChevronHalfWidth, center.y() - kChevronHalfHeight);
-            chevron.lineTo(center.x() - kChevronHalfWidth, center.y());
-            chevron.lineTo(center.x() + kChevronHalfWidth, center.y() + kChevronHalfHeight);
-            painter.drawPath(chevron);
-        }
-
-        // enterEvent / leaveEvent 作用：记录悬停状态并重绘。
-        void enterEvent(QEnterEvent* event) override
-        {
-            m_hovered = true;
-            update();
-            QWidget::enterEvent(event);
-        }
-
-        void leaveEvent(QEvent* event) override
-        {
-            m_hovered = false;
-            m_pressed = false;
-            update();
-            QWidget::leaveEvent(event);
-        }
-
-        // mousePressEvent / mouseReleaseEvent 作用：左键在把手内按下并松开视为一次点击。
-        void mousePressEvent(QMouseEvent* event) override
-        {
-            if (event != nullptr && event->button() == Qt::LeftButton)
-            {
-                m_pressed = true;
-                event->accept();
-                return;
-            }
-            QWidget::mousePressEvent(event);
-        }
-
-        void mouseReleaseEvent(QMouseEvent* event) override
-        {
-            // clicked：按下与松开都在把手内的左键。
-            const bool clicked = event != nullptr && m_pressed && event->button() == Qt::LeftButton
-                && rect().contains(event->position().toPoint());
-            m_pressed = false;
-            if (clicked && m_activate)
-            {
-                // 回调可能隐藏本窗口：先复制回调，调用后不再访问成员。
-                event->accept();
-                const std::function<void()> activateCallback = m_activate; // activateCallback：回调副本。
-                activateCallback();
-                return;
-            }
-            QWidget::mouseReleaseEvent(event);
-        }
-
-        // changeEvent 作用：语言切换刷新提示，主题变化重绘。
-        void changeEvent(QEvent* event) override
-        {
-            QWidget::changeEvent(event);
-            if (event == nullptr)
-            {
-                return;
-            }
-            switch (event->type())
-            {
-            case QEvent::LanguageChange:
-                retranslate();
-                break;
-            case QEvent::PaletteChange:
-            case QEvent::ApplicationPaletteChange:
-            case QEvent::StyleChange:
-                update();
-                break;
-            default:
-                break;
-            }
-        }
-
-    private:
-        // retranslate 作用：写入提示与可访问名称（复用“展开当前行详情”词条）。
-        void retranslate()
-        {
-            const QString tip = ks::i18n::text(
-                QStringLiteral("detail.layout.expand.tooltip"),
-                QStringLiteral("展开当前行详情")); // tip：把手提示文本。
-            setToolTip(tip);
-            setAccessibleName(tip);
-        }
-
-        std::function<void()> m_activate; // m_activate：点击回调。
-        bool m_hovered = false;           // m_hovered：鼠标是否悬停在把手上。
-        bool m_pressed = false;           // m_pressed：左键是否在把手内按下。
-    };
 
     // ConfigureHeaderButton 作用：标题行纯图标按钮统一接入共享主题、单色主题图标与紧凑尺寸（28/16）。
     // 入参 button：目标按钮；iconPath：qrc 图标路径。
@@ -326,7 +128,7 @@ namespace ks::ui
 
         // ---- 内容层与把手窗口 ----
         buildContent();
-        m_tab = new SideGrabTab(mainWindow, [this]()
+        m_tab = new DetailSideGrabTab(mainWindow, [this]()
         {
             if (m_expand)
             {
@@ -363,6 +165,7 @@ namespace ks::ui
             m_motion->setBand(0.0);
         }
         QObject::disconnect(m_sourceConnection);
+        QObject::disconnect(m_actionRefreshConnection);
         if (!m_tab.isNull())
         {
             delete m_tab.data();
@@ -420,6 +223,13 @@ namespace ks::ui
         headerLayout->addWidget(m_closeButton, 0, Qt::AlignVCenter);
         contentLayout->addLayout(headerLayout);
 
+        // ---- 快捷操作按钮行：标题行与正文之间；页面没有登记动作时只有“更多操作”（表格有右键菜单且选中一行时显示），
+        //      没有可显示的按钮时整排隐藏、不占高度 ----
+        // 焦点顺序：标题行按钮 → 本排按钮 → 正文（按钮按需重建，由按钮行自己串在“关闭”之后）。
+        m_quickActions = new DetailQuickActionStrip(m_content);
+        m_quickActions->setFocusPredecessor(m_closeButton);
+        contentLayout->addWidget(m_quickActions);
+
         // ---- 正文容器：镜像占满剩余高度 ----
         m_body = new QWidget(m_content);
         m_body->setObjectName(QStringLiteral("ks_detail_side_body"));
@@ -450,9 +260,14 @@ namespace ks::ui
     void DetailSidePanel::retranslate()
     {
         // 标题与窗口名复用“详情”词条；收起复用“收起当前行详情”；关闭为本面板新增提示。
-        const QString titleText = ks::i18n::text(
+        QString titleText = ks::i18n::text(
             QStringLiteral("detail.layout.window.title"),
-            QStringLiteral("详情")); // titleText：面板标题。
+            QStringLiteral("详情")); // titleText：面板标题，宿主给出页面名时写成“详情 · 页面名”。
+        if (!m_contextTitleSource.isEmpty())
+        {
+            // 页面名是中文原文（已有词条），每次按当前语言翻译后拼接；分隔符不是界面词条。
+            titleText += QStringLiteral(" · ") + ks::i18n::sourceText(m_contextTitleSource);
+        }
         m_title->setText(titleText);
         setWindowTitle(titleText);
         setAccessibleName(titleText);
@@ -468,6 +283,24 @@ namespace ks::ui
         m_closeButton->setAccessibleName(closeTip);
     }
 
+    void DetailSidePanel::setContextTitle(const QString& titleSource)
+    {
+        // 页面名未变时不重写标题；变化时按当前语言重新拼接标题、窗口名与可访问名称。
+        const QString normalized = titleSource.trimmed(); // normalized：去掉首尾空白的页面名原文。
+        if (m_contextTitleSource == normalized)
+        {
+            return;
+        }
+        m_contextTitleSource = normalized;
+        retranslate();
+    }
+
+    bool DetailSidePanel::isPresented() const
+    {
+        // 面板窗口（含滑动途中）或收起后的把手任一可见，都算正在显示。
+        return !isHidden() || (!m_tab.isNull() && !m_tab->isHidden());
+    }
+
     void DetailSidePanel::setSource(QWidget* source)
     {
         // 来源未变时保留镜像及其滚动、搜索状态；来源变化时旧镜像立即移除。
@@ -477,6 +310,25 @@ namespace ks::ui
         }
         m_source = source;
         destroyMirror();
+
+        // ---- 来源内容变化通常意味着页面换了当前行：顺带刷新快捷操作按钮行的显隐与可用状态 ----
+        // 页面自己也可能在当前行刷新时调用 refreshQuickActions；按钮行只在值变化时写控件，重复刷新没有代价。
+        QObject::disconnect(m_actionRefreshConnection);
+        m_actionRefreshConnection = QMetaObject::Connection();
+        if (auto* const fields = qobject_cast<StructuredFieldView*>(source))
+        {
+            m_actionRefreshConnection = connect(fields, &StructuredFieldView::documentChanged, this, [this]()
+            {
+                m_quickActions->refresh();
+            });
+        }
+        else if (auto* const editor = qobject_cast<CodeEditorWidget*>(source))
+        {
+            m_actionRefreshConnection = connect(editor, &CodeEditorWidget::contentChanged, this, [this](const QString&)
+            {
+                m_quickActions->refresh();
+            });
+        }
     }
 
     void DetailSidePanel::destroyMirror()
@@ -673,7 +525,7 @@ namespace ks::ui
         }
         if (!m_tab.isNull() && !m_tab->isHidden())
         {
-            static_cast<SideGrabTab*>(m_tab.data())->placeAt(hostGeometry);
+            static_cast<DetailSideGrabTab*>(m_tab.data())->placeAt(hostGeometry);
         }
     }
 
@@ -818,7 +670,7 @@ namespace ks::ui
         {
             return;
         }
-        auto* const tab = static_cast<SideGrabTab*>(m_tab.data()); // tab：把手窗口（本文件创建，类型确定）。
+        auto* const tab = static_cast<DetailSideGrabTab*>(m_tab.data()); // tab：把手窗口（构造函数创建，类型确定）。
         // tabVisible：目标为“只显示把手”且面板已完全滑回。
         const bool tabVisible = m_wantTab && isHidden() && m_anchor.isValid();
         if (!tabVisible)
@@ -843,7 +695,7 @@ namespace ks::ui
     void DetailSidePanel::updateWindowMask()
     {
         // 只圆右侧两角；区域未变化时不写，避免每帧重复提交相同的原生区域。
-        const QRegion shape = RightRoundedRegion(size(), kCornerRadius); // shape：当前窗口外形。
+        const QRegion shape = DetailSideRightRoundedRegion(size(), kCornerRadius); // shape：当前窗口外形。
         if (shape.isEmpty() || mask() == shape)
         {
             return;
@@ -861,7 +713,7 @@ namespace ks::ui
         painter.setRenderHint(QPainter::Antialiasing, true);
         painter.setBrush(Qt::NoBrush);
         painter.setPen(QPen(MainWindowSurfaceColors().border, 1.0));
-        painter.drawPath(RightRoundedPath(QRectF(rect()).adjusted(0.0, 0.5, -0.5, -0.5), kCornerRadius, false));
+        painter.drawPath(DetailSideRightRoundedPath(QRectF(rect()).adjusted(0.0, 0.5, -0.5, -0.5), kCornerRadius, false));
     }
 
     void DetailSidePanel::changeEvent(QEvent* event)

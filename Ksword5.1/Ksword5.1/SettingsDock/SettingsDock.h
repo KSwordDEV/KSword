@@ -8,6 +8,7 @@
 class QButtonGroup;
 class QCheckBox;
 class QComboBox;
+class QFormLayout;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -113,6 +114,27 @@ private:
     void initializeStartupSplashSection(QVBoxLayout* layout); // 使用共享设置分区创建三种布局和两张底图选择。
     void updateStartupSplashPreview(); // 从待应用下拉选项更新图像，不保存或弹出启动窗口。
     void initializeAppearanceSupplement(QVBoxLayout* appearanceRootLayout);
+
+    // initializeVerdictGuidanceOption 作用：在“交互与滚动”分区追加“在列表下方显示原因与建议”开关。
+    // - 调用方式：initializeAppearanceTab 在详情页显示方案一行之后调用；
+    // - 入参 form：分区表单，开关作为一行加入；parent：开关的父控件（分区）；
+    // - 无返回值；勾选变化只标记待应用，点击“应用”后才写入全局偏好。
+    void initializeVerdictGuidanceOption(QFormLayout* form, QWidget* parent);
+
+    // syncVerdictGuidanceCheckBox 作用：按当前全局偏好回填开关，不产生待应用改动。
+    // - 调用方式：applySettingsToUi 回填配置时，以及说明条上的关闭按钮改动偏好后调用；
+    // - 无入参、无返回值；保留调用前的 m_isApplyingUiState，可在回填过程中嵌套调用。
+    void syncVerdictGuidanceCheckBox();
+
+    // verdictGuidanceChangePending 作用：判断开关与已生效的全局偏好是否不同。
+    // - 调用方式：saveAndEmitFromUi 判断“是否有改动”时调用；
+    // - 无入参；返回 true 表示点击“应用”需要改动偏好。
+    bool verdictGuidanceChangePending() const;
+
+    // applyVerdictGuidanceFromUi 作用：把开关状态写入全局偏好（值没变时不写也不广播）。
+    // - 调用方式：saveAndEmitFromUi 保存成功后调用；
+    // - 无入参、无返回值。
+    void applyVerdictGuidanceFromUi();
 
     // initializeFeaturesTab 作用：
     // - 创建“功能”标签页，承载 R0 功能提示等运行行为开关；
@@ -335,6 +357,9 @@ private:
 
     // m_detailSchemeCombo：四种详情位置对应稳定枚举，选择后仍待统一应用。
     QComboBox* m_detailSchemeCombo = nullptr;
+
+    // m_verdictGuidanceCheckBox：列表页“原因与建议”说明条的全局开关，勾选后仍待统一应用。
+    QCheckBox* m_verdictGuidanceCheckBox = nullptr;
 
     // m_languageCombo 作用：列出 languages 目录中发现并通过校验的语言包。
     QComboBox* m_languageCombo = nullptr;

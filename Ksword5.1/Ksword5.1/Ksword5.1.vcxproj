@@ -1233,6 +1233,7 @@
     <ClCompile Include="..\..\shared\evidence\DmaProcessOpPlan.cpp" />
     <ClCompile Include="..\..\shared\evidence\InjectionSurvey.cpp" />
     <ClCompile Include="..\..\shared\evidence\ArkRiskScore.cpp" />
+    <ClCompile Include="..\..\shared\evidence\ArkRiskVerdictRules.cpp" />
     <ClCompile Include="ArkDriverClient\ArkDriverCapability.cpp" />
     <ClCompile Include="ArkDriverClient\ArkDriverDynData.cpp" />
     <ClCompile Include="ArkDriverClient\ArkRuntimeDynData.cpp" />
@@ -2148,6 +2149,7 @@
     <ClInclude Include="..\..\shared\evidence\SyscallCorrelation.h" />
     <ClInclude Include="..\..\shared\evidence\InjectionSurvey.h" />
     <ClInclude Include="..\..\shared\evidence\ArkRiskScore.h" />
+    <ClInclude Include="..\..\shared\evidence\ArkRiskVerdictRules.h" />
     <ClInclude Include="..\..\shared\ProcessTerminateMethods.h" />
     <ClInclude Include="..\..\shared\crash\WinCrashHandler.h" />
     <ClInclude Include="ArkDriverClient\ArkDriverCapabilities.h" />
@@ -2743,6 +2745,11 @@
     <ClInclude Include="UI\DetailSidePanel.h" />
     <ClInclude Include="UI\CollectionSummaryOverlayLayout.h" />
     <ClInclude Include="UI\CollectionSummaryOverlay.h" />
+    <ClInclude Include="UI\CollectionSummaryOverlayIcon.h" />
+    <ClInclude Include="UI\DetailSideGrabTab.h" />
+    <ClInclude Include="UI\DetailQuickActionStrip.h" />
+    <ClInclude Include="UI\ItemViewContextMenu.h" />
+    <ClInclude Include="MonitorDock\ArkRiskDriverSweep.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp" />
@@ -2894,6 +2901,13 @@
     <ClCompile Include="UI\DetailSidePanel.cpp" />
     <ClCompile Include="UI\CollectionSummaryOverlay.cpp" />
     <ClCompile Include="UI\CollectionSummaryOverlayLayout.cpp" />
+    <ClCompile Include="UI\CollectionSummaryOverlayIcon.cpp" />
+    <ClCompile Include="UI\DetailLayoutHost.SidePanelOwner.cpp" />
+    <ClCompile Include="UI\DetailLayoutHost.Actions.cpp" />
+    <ClCompile Include="UI\DetailSideGrabTab.cpp" />
+    <ClCompile Include="UI\DetailQuickActionStrip.cpp" />
+    <ClCompile Include="UI\ItemViewContextMenu.cpp" />
+    <ClCompile Include="MonitorDock\ArkRiskDriverSweep.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>

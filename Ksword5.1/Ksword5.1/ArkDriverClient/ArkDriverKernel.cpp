@@ -1153,7 +1153,20 @@ namespace ksword::ark
         constexpr std::size_t headerSize =
             sizeof(KSWORD_ARK_QUERY_DRIVER_INTEGRITY_RESPONSE) -
             sizeof(KSWORD_ARK_DRIVER_INTEGRITY_EVIDENCE);
-        std::vector<std::uint8_t> responseBuffer(4U * 1024U * 1024U, 0U);
+        // 响应缓冲按本次行数预算定大小，最多 4 MiB（原固定大小，默认预算 4096 行时仍是 4 MiB）：
+        // R0 的容量 = (缓冲长度 - 头) / 行大小，行数上限另由 maxRows 限制，二者取小，所以按预算分配不改变返回的行。
+        // 逐个驱动查询时每次只要几百行，固定 4 MiB 会让用户态和 R0 每次各清零 4 MiB。
+        constexpr std::size_t kMaxResponseBytes = 4U * 1024U * 1024U; // kMaxResponseBytes：响应缓冲上限。
+        // effectiveRows：R0 实际采用的行数上限（0 或超过默认上限时按默认上限，与 R0 的处理一致）。
+        const std::size_t effectiveRows =
+            (maxRows == 0UL || maxRows > KSWORD_ARK_DRIVER_INTEGRITY_DEFAULT_MAX_ROWS)
+            ? static_cast<std::size_t>(KSWORD_ARK_DRIVER_INTEGRITY_DEFAULT_MAX_ROWS)
+            : static_cast<std::size_t>(maxRows);
+        // responseBytes：本次响应缓冲长度。
+        const std::size_t responseBytes = std::min<std::size_t>(
+            kMaxResponseBytes,
+            headerSize + (effectiveRows * sizeof(KSWORD_ARK_DRIVER_INTEGRITY_EVIDENCE)));
+        std::vector<std::uint8_t> responseBuffer(responseBytes, 0U);
         integrityResult.io = deviceIoControl(
             IOCTL_KSWORD_ARK_QUERY_DRIVER_INTEGRITY,
             &request,

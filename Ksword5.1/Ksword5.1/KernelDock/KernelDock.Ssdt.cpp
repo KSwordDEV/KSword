@@ -581,6 +581,11 @@ void KernelDock::initializeSsdtTab()
 
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_ssdtTable, m_ssdtDetailEditor, m_ssdtPage);
+    // 自适应详情：条件满足时 SSDT 详情显示在主窗口右侧面板（标题“详情 · SSDT”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_ssdtDetailEditor,
+        QStringLiteral("kernel.io.ssdt"),
+        QStringLiteral("SSDT"));
 
     connect(m_refreshSsdtButton, &QPushButton::clicked, this, [this]() {
         refreshSsdtAsync();

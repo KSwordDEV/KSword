@@ -2022,6 +2022,11 @@ void KernelDock::initializeShadowSsdtTab()
 
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_shadowSsdtTable, m_shadowSsdtDetailEditor, m_shadowSsdtPage);
+    // 自适应详情：条件满足时 SSSDT 详情显示在主窗口右侧面板（标题“详情 · ShadowSSDT”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_shadowSsdtDetailEditor,
+        QStringLiteral("kernel.io.shadow"),
+        QStringLiteral("ShadowSSDT"));
 
     connect(m_refreshShadowSsdtButton, &QPushButton::clicked, this, [this]() {
         if (m_kernelActionOperations[3] && m_kernelActionOperations[3]->isBusy()) return;
@@ -2152,6 +2157,11 @@ void KernelDock::initializeInlineHookTab()
 
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_inlineHookTable, m_inlineHookDetailEditor, m_inlineHookPage);
+    // 自适应详情：条件满足时 Inline Hook 详情显示在主窗口右侧面板（标题“详情 · Inline Hook”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_inlineHookDetailEditor,
+        QStringLiteral("kernel.audit.inline"),
+        QStringLiteral("Inline Hook"));
 
     connect(m_refreshInlineHookButton, &QPushButton::clicked, this, [this]() {
         if (m_kernelActionOperations[4] && (m_kernelActionOperations[4]->isBusy()
@@ -2280,6 +2290,11 @@ void KernelDock::initializeIatEatHookTab()
 
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_iatEatHookTable, m_iatEatHookDetailEditor, m_iatEatHookPage);
+    // 自适应详情：条件满足时 IAT/EAT 详情显示在主窗口右侧面板（标题“详情 · IAT/EAT”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_iatEatHookDetailEditor,
+        QStringLiteral("kernel.audit.iat"),
+        QStringLiteral("IAT/EAT"));
 
     connect(m_refreshIatEatHookButton, &QPushButton::clicked, this, [this]() {
         refreshIatEatHooksAsync();
@@ -2380,6 +2395,11 @@ void KernelDock::initializeTimerDpcTab()
 
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_timerDpcTable, m_timerDpcDetailEditor, m_timerDpcPage);
+    // 自适应详情：条件满足时定时器详情显示在主窗口右侧面板（标题“详情 · 定时器/DPC”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_timerDpcDetailEditor,
+        QStringLiteral("kernel.timers"),
+        QStringLiteral("定时器/DPC"));
 
     connect(m_refreshTimerDpcButton, &QPushButton::clicked, this, [this]() { refreshTimerDpcAfterDynDataAsync(); });
     auto* timerDpcFilterTimer = new QTimer(m_timerDpcFilterEdit);
