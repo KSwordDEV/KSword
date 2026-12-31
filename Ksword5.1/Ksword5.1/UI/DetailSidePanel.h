@@ -89,6 +89,11 @@ namespace ks::ui
         // 调用方式：显示前、每次 present 时自行调用；主窗口切换截屏屏蔽时经 SyncDetailSidePanelsCaptureAffinity 立即调用。
         void syncCaptureAffinity();
 
+        // setToggleShortcutHint 作用：让“收起”按钮与收起后的把手在悬停提示里附上快捷键当前绑定（改绑后自动跟随）。
+        // 入参 commandId：快捷键登记表里的动作 ID（为空或尚未登记时不处理）。
+        // 调用方式：宿主创建面板后调用一次；提示文字由快捷键登记表在显示提示、语言切换时重新生成。
+        void setToggleShortcutHint(const QString& commandId);
+
     protected:
         // paintEvent 作用：绘制不透明底色（主工作区数据面色）与上、右、下三边细边框；颜色在绘制时读取当前主题。
         void paintEvent(QPaintEvent* event) override;

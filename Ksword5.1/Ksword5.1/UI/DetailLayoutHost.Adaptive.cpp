@@ -9,7 +9,10 @@
 //   窗口状态、屏幕切换与工作区变化；
 // - 持久化：默认 QSettings 的 DetailLayout/<页面键>/sidePanelClosed、sidePanelCollapsed，
 //   登记时读取（首帧前），只在用户操作且值变化时写回，救援实例不写，退出时不写；
-// - 面板关闭后，箭头栏右端出现“在右侧显示详情”按钮。
+// - 面板关闭后，箭头栏右端出现“在右侧显示详情”按钮；
+// - 键盘：快捷键 detail.toggle（默认 Ctrl+I，可在快捷键管理中改绑）。右侧面板在展开与收起为把手之间切换，
+//   下方折叠时展开或收起下方详情。面板与把手是独立顶层窗口，Tab 链与无鼠标模式都进不去，所以快捷键挂两处：
+//   表格与详情所在的分隔器（主窗口活动时），以及面板窗口本身（用户点进面板、面板成为活动窗口时）。
 // 约束：
 // - 页面隐藏时只滑回面板窗口，布局保持右侧子状态，页面再次出现时不闪出下方箭头栏；
 // - 本文件不被首帧夹具编译；Binding.cpp 只调用 sidePresentationWanted / syncSidePresentation，
@@ -18,6 +21,7 @@
 
 #include "DetailSidePanel.h"
 #include "FlatButtonTheme.h"
+#include "ShortcutRegistry.h"
 #include "ThemeAccentIcon.h"
 #include "../Internationalization/LanguageManager.h"
 
@@ -26,10 +30,12 @@
 #include <QBoxLayout>
 #include <QEvent>
 #include <QIcon>
+#include <QKeySequence>
 #include <QMainWindow>
 #include <QRect>
 #include <QScreen>
 #include <QSettings>
+#include <QShortcut>
 #include <QSize>
 #include <QSplitter>
 #include <QTimer>
@@ -52,6 +58,30 @@ namespace
     // 设置键模板：%1 为页面键；整串含“/”，不属于界面文本。
     const char* const kClosedKeyPattern = "DetailLayout/%1/sidePanelClosed";       // 用户关闭右侧面板。
     const char* const kCollapsedKeyPattern = "DetailLayout/%1/sidePanelCollapsed"; // 用户收起为把手。
+
+    // 快捷键登记：稳定 ID、作用域与默认绑定与 InstallCommonShortcutCatalog 里的目录项一致（不一致时登记会被拒绝）。
+    // 作用域取宿主页面的真实作用域：目前只有进程列表启用自适应面板，快捷键与“结束选中进程”在同一处生效，
+    // 登记为 process 才能让快捷键管理检查两者冲突；其它页面启用自适应面板时需按页面另行登记。
+    const char* const kDetailToggleShortcutId = "detail.toggle";      // kDetailToggleShortcutId：“展开或收起当前行详情”动作 ID。
+    const char* const kDetailToggleShortcutContext = "process";       // kDetailToggleShortcutContext：快捷键作用域（快捷键管理显示为“进程列表”）。
+
+    // CreateDetailToggleShortcut 作用：在 parent 上创建“展开或收起当前行详情”快捷键并登记到快捷键登记表。
+    // 入参 parent：快捷键父对象（分隔器或面板窗口）；context：Qt 生效范围。返回：新快捷键（父对象负责释放）。
+    // 调用方式：分隔器与面板各建一个，登记为同一动作的两个目标，改绑时一起更新；关闭自动重复，按住不放只切换一次。
+    QShortcut* CreateDetailToggleShortcut(QWidget* parent, const Qt::ShortcutContext context)
+    {
+        auto* const shortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_I), parent); // shortcut：默认绑定 Ctrl+I。
+        shortcut->setObjectName(QStringLiteral("ks_detail_toggle_shortcut"));
+        shortcut->setContext(context);
+        shortcut->setAutoRepeat(false);
+        // 登记后按用户在快捷键管理中保存的绑定改键；标题复用已有词条“展开或收起当前行详情”。
+        ks::ui::ShortcutRegistry::instance().bindShortcut(
+            QString::fromLatin1(kDetailToggleShortcutId),
+            QStringLiteral("展开或收起当前行详情"),
+            QString::fromLatin1(kDetailToggleShortcutContext),
+            shortcut);
+        return shortcut;
+    }
 
     // AdaptiveSideObserver：宿主的子对象（不使用 Q_OBJECT）。
     // - 作为事件过滤器观察页面与顶层窗口，事件交给宿主的 handleAdaptiveEvent；
@@ -98,6 +128,11 @@ namespace
             {
                 reopenBalance->deleteLater();
             }
+            if (!toggleShortcut.isNull())
+            {
+                // 快捷键挂在页面分隔器上：宿主没了就不再响应，随本对象一起移除。
+                toggleShortcut->deleteLater();
+            }
         }
 
         std::function<void(QObject*, QEvent*)> handler; // handler：事件回调（捕获宿主弱指针）。
@@ -111,6 +146,7 @@ namespace
         QPointer<ks::ui::DetailSidePanel> panel;         // panel：右侧面板窗口（主窗口的子窗口，由本对象删除）。
         QPointer<QToolButton> reopenButton;              // reopenButton：箭头栏右端“在右侧显示详情”按钮。
         QPointer<QWidget> reopenBalance;                 // reopenBalance：箭头栏左端等宽占位，让中间箭头保持居中。
+        QPointer<QShortcut> toggleShortcut;              // toggleShortcut：“展开或收起当前行详情”快捷键（父对象为页面分隔器）。
         bool refreshQueued = false;                      // refreshQueued：是否已排队一次重新判断。
         bool panelSyncQueued = false;                    // panelSyncQueued：是否已排队一次面板窗口同步。
 
@@ -395,6 +431,70 @@ namespace ks::ui
                 });
             }
         }
+
+        // ---- 键盘入口：分隔器就绪后登记“展开或收起当前行详情”快捷键 ----
+        ensureDetailToggleShortcut();
+    }
+
+    void DetailLayoutHost::ensureDetailToggleShortcut()
+    {
+        AdaptiveSideObserver* const observer = ObserverOf(m_adaptiveObserver); // observer：当前观察对象。
+        if (observer == nullptr || m_splitter.isNull())
+        {
+            // 尚未完成布局：分隔器创建后，下一次 ensureAdaptiveObserver 再登记。
+            return;
+        }
+        if (!observer->toggleShortcut.isNull() && observer->toggleShortcut->parent() == m_splitter.data())
+        {
+            return;
+        }
+
+        // ---- 分隔器换了（重新登记布局）：旧快捷键随旧分隔器失效，排队删除后按新分隔器重建 ----
+        if (!observer->toggleShortcut.isNull())
+        {
+            observer->toggleShortcut->setEnabled(false);
+            observer->toggleShortcut->deleteLater();
+            observer->toggleShortcut.clear();
+        }
+
+        // ---- 作用范围：主窗口里焦点在表格或下方详情（分隔器及其子孙）时生效；面板窗口活动时由面板上的快捷键接手 ----
+        QShortcut* const shortcut = CreateDetailToggleShortcut(m_splitter.data(), Qt::WidgetWithChildrenShortcut); // shortcut：分隔器上的快捷键。
+        const QPointer<DetailLayoutHost> guard(this); // guard：快捷键回调里的宿主弱指针。
+        connect(shortcut, &QShortcut::activated, observer, [guard]()
+        {
+            if (!guard.isNull())
+            {
+                guard->toggleDetailsFromShortcut();
+            }
+        });
+        observer->toggleShortcut = shortcut;
+    }
+
+    void DetailLayoutHost::toggleDetailsFromShortcut()
+    {
+        // 只在下方折叠方案、详情开启且布局完成时响应；其它方案的详情一直可见，无需切换。
+        if (!isBound() || !m_detailsEnabled || m_scheme != ks::settings::DetailDisplayScheme::BottomCollapsed)
+        {
+            return;
+        }
+        if (m_sideActive)
+        {
+            // 右侧面板承载详情：展开 ↔ 收起为把手（写回设置并播放滑动动画）。从主窗口展开时面板不激活，焦点留在表格；
+            // 在面板里按下时面板滑回隐藏，系统把活动窗口交回主窗口。
+            setSidePanelCollapsed(!m_sidePanelCollapsed);
+            return;
+        }
+
+        // ---- 下方折叠（窗口最大化、右侧放不下或面板已关闭）：与中间箭头相同，展开或收起下方详情 ----
+        // 焦点在下方详情里时先交回表格：详情槽隐藏后 Qt 会把焦点顺延到分隔器外的控件，再按一次快捷键就不再生效。
+        QWidget* const focused = QApplication::focusWidget(); // focused：当前键盘焦点控件。
+        const bool focusInDetail = m_bottomExpanded && focused != nullptr && !m_detailPane.isNull()
+            && m_detailPane->isAncestorOf(focused); // focusInDetail：即将收起的详情槽是否持有焦点。
+        if (focusInDetail && !m_tableView.isNull() && m_tableView->isVisible())
+        {
+            m_tableView->setFocus(Qt::ShortcutFocusReason);
+        }
+        updateBottomExpanded(!m_bottomExpanded, true);
     }
 
     void DetailLayoutHost::handleAdaptiveEvent(QObject* watched, QEvent* event)
@@ -642,6 +742,17 @@ namespace ks::ui
                     guard->setSidePanelClosed(true);
                 }
             });
+            // 用户点进面板后面板成为活动窗口，分隔器上的快捷键不再生效：面板窗口上再挂一个同一动作的快捷键（随面板释放）。
+            QShortcut* const panelShortcut = CreateDetailToggleShortcut(panel, Qt::WindowShortcut); // panelShortcut：面板窗口活动时的快捷键。
+            connect(panelShortcut, &QShortcut::activated, panel, [guard]()
+            {
+                if (!guard.isNull())
+                {
+                    guard->toggleDetailsFromShortcut();
+                }
+            });
+            // “收起”按钮与把手的悬停提示附上快捷键当前绑定（改绑后自动跟随）。
+            panel->setToggleShortcutHint(QString::fromLatin1(kDetailToggleShortcutId));
         }
         panel->setSource(detailWidget());
         panel->present(window->geometry(), shown, m_sidePanelCollapsed, animate);

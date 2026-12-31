@@ -603,6 +603,8 @@ KSword 主程序位于 `Ksword5.1/Ksword5.1`（Qt 6.9.3 Widgets + Qt Advanced Do
   - `DetailLayoutHost.Binding.cpp` 新调用的任何类外成员，都要在 `tools/test_detail_layout_first_frame.py` 的 BUSINESS_ADAPTERS 加同签名“不启用”桩（CI 会跑），本地只编 Binding 的脚本链接 `tools/detail_layout_inactive_adapters.cpp`。
   - 列表详情卡片化：`UI/DetailCardPane`（原视图原地改成摘要头 + 卡片，镜像给外伸面板）；值标签改为可在任意处换行（`ValueLabel`，影响所有详情弹窗）。
   - 采集摘要覆盖层：`UI/CollectionSummaryOverlay`，摘要行与 ⓘ 是表格视图（不是视口）的兄弟子控件；底色在 Paint 事件里画（背景图模式下主窗口 QSS 会把 QLabel 背景强制透明）。
+  - 键盘入口：外伸面板与把手在别的顶层窗口里，Tab 链和无鼠标模式都进不去（后者只遍历活动窗口、跳过子顶层窗口）；把手不取焦点，面板被鼠标点中会成为活动窗口。展开/收起走快捷键 `detail.toggle`（Ctrl+I，作用域 `process`：与“结束选中进程”同处生效，作用域不同则快捷键管理查不出冲突），挂两处：分隔器（WidgetWithChildrenShortcut）与面板窗口（WindowShortcut），关自动重复。侧栏在“展开 ↔ 把手”之间切换，下方折叠时切换下方详情。快捷键代码只能放在 Adaptive.cpp（首帧夹具不编它）。尚缺：侧栏展开时纯键盘进不了面板内容（复制/搜索）。
+  - 本地 `tools/detail_pane_tests.ps1` 本来就链接不过（缺 AsyncOperation.cpp、CodeEditorWidget.State/Export.cpp 等）；登记表桩在 `detail_pane_side_adapters.cpp`，补齐其它源文件前别把它当回归证据。
 
 ## 入口与提示的清晰度（2026-12-30 全工程排查后）
 

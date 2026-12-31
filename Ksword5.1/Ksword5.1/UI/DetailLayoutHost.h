@@ -185,6 +185,10 @@ namespace ks::ui
         void syncSidePresentation();
         // ensureAdaptiveObserver：创建观察对象，并把事件过滤器绑定到当前页面、顶层窗口与屏幕。
         void ensureAdaptiveObserver();
+        // ensureDetailToggleShortcut：在表格与详情所在分隔器上登记“展开或收起当前行详情”快捷键（只建一次，分隔器换了才重建）。
+        void ensureDetailToggleShortcut();
+        // toggleDetailsFromShortcut：快捷键回调；右侧面板在展开与收起为把手之间切换，下方折叠时展开或收起下方详情。
+        void toggleDetailsFromShortcut();
         // handleAdaptiveEvent：页面/顶层窗口事件入口（显隐、移动、缩放、窗口状态）。
         void handleAdaptiveEvent(QObject* watched, QEvent* event);
         // scheduleAdaptiveRefresh：排队重新判断；debounced 为 true 时等移动/缩放停止约 180ms 后再判断。

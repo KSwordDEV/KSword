@@ -34,7 +34,7 @@ $detailSources = @(
     # 自适应右侧面板与下方展开动画：Binding.cpp 直接调用这两个翻译单元；面板依赖帧节拍、动画开关与主工作区配色。
     "$detailApp/UI/DetailLayoutHost.Adaptive.cpp", "$detailApp/UI/DetailLayoutHost.Motion.cpp", "$detailApp/UI/DetailSidePanel.cpp",
     "$detailApp/UI/FeatureNavigatorMotion.cpp", "$detailApp/UI/UiAnimationGate.cpp", "$detailApp/UI/MainSurfaceStyle.cpp",
-    # 夹具从不启用右侧面板：卡片镜像两个入口用“未安装卡片视图”适配，不拉入整条卡片投影链。
+    # 夹具从不启用右侧面板：卡片镜像两个入口用“未安装卡片视图”适配，快捷键登记表用“不登记”适配，不拉入整条卡片投影链与运行时控制目录。
     'tools/detail_pane_side_adapters.cpp'
 )
 $detailMoc = Join-Path $detailOutput 'detail_pane_moc_CodeEditorWidget.cpp'
@@ -53,7 +53,7 @@ $detailObjects = @()
 $detailHeaders = @('UI/DetailLayoutHost.h', 'UI/DetailLayoutRegistry.h', 'UI/CodeEditorWidget.h',
     'UI/CodeTextEdit.h', 'UI/StructuredFieldView.h', 'UI/InlineProgressStrip.h', 'UI/ProgressStripSlot.h',
     'UI/DetailSidePanel.h', 'UI/DetailCardPane.h', 'UI/FeatureNavigatorMotion.h', 'UI/UiAnimationGate.h',
-    'UI/MainSurfaceStyle.h', 'theme.h', 'SettingsDock/AppearanceSettings.h')
+    'UI/MainSurfaceStyle.h', 'UI/ShortcutRegistry.h', 'theme.h', 'SettingsDock/AppearanceSettings.h')
 $detailHeaderTime = ($detailHeaders | ForEach-Object {
     (Get-Item -LiteralPath (Join-Path $detailRepository ($detailApp + '/' + $_))).LastWriteTimeUtc
 } | Sort-Object -Descending | Select-Object -First 1)

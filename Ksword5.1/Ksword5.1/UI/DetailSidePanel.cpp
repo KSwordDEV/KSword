@@ -15,6 +15,7 @@
 #include "FeatureNavigatorMotion.h"
 #include "FlatButtonTheme.h"
 #include "MainSurfaceStyle.h"
+#include "ShortcutRegistry.h"
 #include "StructuredFieldView.h"
 #include "ThemeAccentIcon.h"
 #include "ThemeBinding.h"
@@ -793,6 +794,21 @@ namespace ks::ui
         if (!m_tab.isNull())
         {
             MirrorCaptureAffinity(m_tab.data(), owner);
+        }
+    }
+
+    void DetailSidePanel::setToggleShortcutHint(const QString& commandId)
+    {
+        if (commandId.isEmpty())
+        {
+            return;
+        }
+        // 提示说明复用两个按钮原有的词条原文；登记表在说明后另起一行写当前绑定，未绑定时只显示说明。
+        ShortcutRegistry& registry = ShortcutRegistry::instance(); // registry：全局快捷键登记表。
+        registry.setShortcutHint(commandId, m_collapseButton, QStringLiteral("收起当前行详情"));
+        if (!m_tab.isNull())
+        {
+            registry.setShortcutHint(commandId, m_tab.data(), QStringLiteral("展开当前行详情"));
         }
     }
 
