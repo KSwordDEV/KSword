@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../Core/Win32Lean.h"
+// 可折叠分区与动作栏状态行（ParameterWorkspace 的扩展），包含本头文件即可使用。
+#include "ParameterSections.h"
 #include <span>
 
 namespace Ksword::Ui {

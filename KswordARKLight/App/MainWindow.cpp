@@ -12,6 +12,7 @@
 #include "../Features/Network/NetworkFeature.h"
 #include "../Features/Process/ProcessFeature.h"
 #include "../Features/Registry/RegistryFeature.h"
+#include "../Features/Service/ServiceFeature.h"
 #include "../Features/Window/WindowFeature.h"
 #include "../Ui/Controls.h"
 #include "../Ui/DetailLayoutHost.h"
@@ -84,6 +85,8 @@ constexpr int kWindowModuleCommandId = 40008;
 constexpr int kRegistryModuleCommandId = 40010;
 constexpr int kNetworkModuleCommandId = 40011;
 constexpr int kHandleModuleCommandId = 40012;
+// kServiceModuleCommandId 用途：“服务”模块的命令 ID（与 FeatureRegistry 中的 40014 一致），供服务定位跳转使用。
+constexpr int kServiceModuleCommandId = 40014;
 constexpr UINT kMsgQueryDriverStatus = WM_APP + 101;
 constexpr UINT kMsgDockActivated = WM_APP + 102;
 constexpr UINT kMsgMaterializeDock = WM_APP + 103;
@@ -1352,6 +1355,7 @@ bool MainWindow::routeNavigation(const Ksword::Core::NavigationRequest& request)
     case Ksword::Core::NavigationTarget::HandleTable: commandId = kHandleModuleCommandId; break;
     case Ksword::Core::NavigationTarget::WindowManager: commandId = kWindowModuleCommandId; break;
     case Ksword::Core::NavigationTarget::EtwMonitor: commandId = kMonitorModuleCommandId; break;
+    case Ksword::Core::NavigationTarget::ServiceManager: commandId = kServiceModuleCommandId; break;
     }
     const int moduleIndex = moduleIndexForCommandId(commandId);
     if (moduleIndex < 0) {
@@ -1394,9 +1398,16 @@ bool MainWindow::applyNavigationToModule(
             page, processId, request.entity.creationTime100ns);
     }
     case Ksword::Core::NavigationTarget::MemoryOperations:
-        return request.entity.kind == Ksword::Core::EntityKind::Process && request.entity.id != 0U &&
-            request.entity.id <= static_cast<std::uint64_t>((std::numeric_limits<DWORD>::max)()) &&
-            Ksword::Features::Memory::RequestMemoryFeatureProcess(page, static_cast<DWORD>(request.entity.id));
+        if (request.entity.kind != Ksword::Core::EntityKind::Process || request.entity.id == 0U ||
+            request.entity.id > static_cast<std::uint64_t>((std::numeric_limits<DWORD>::max)())) {
+            return false;
+        }
+        // 带地址的请求同时预填地址；地址为 0 时沿用原来的“只选进程”路径。两条路径都不会自动读写。
+        if (request.entity.address != 0U) {
+            return Ksword::Features::Memory::RequestMemoryFeatureProcessAddress(
+                page, static_cast<DWORD>(request.entity.id), request.entity.address);
+        }
+        return Ksword::Features::Memory::RequestMemoryFeatureProcess(page, static_cast<DWORD>(request.entity.id));
     case Ksword::Core::NavigationTarget::FileBrowser:
         return Ksword::Features::File::RequestFileFeatureNavigate(page, request.entity.text);
     case Ksword::Core::NavigationTarget::RegistryBrowser:
@@ -1413,6 +1424,10 @@ bool MainWindow::applyNavigationToModule(
                 : std::to_wstring(request.entity.id));
     case Ksword::Core::NavigationTarget::EtwMonitor:
         return Ksword::Features::Monitor::RequestMonitorFeatureProcess(page, static_cast<DWORD>(request.entity.id));
+    case Ksword::Core::NavigationTarget::ServiceManager:
+        // 服务定位只认服务名（entity.text）；空名称直接拒绝，由来源页提示。
+        return !request.entity.text.empty() &&
+            Ksword::Features::Service::RequestServiceFeatureFocus(page, request.entity.text);
     case Ksword::Core::NavigationTarget::Default:
         return true;
     }

@@ -563,6 +563,18 @@
     <ClCompile Include="Ui\VirtualListView.cpp"><Filter>Ui</Filter></ClCompile>
     <ClCompile Include="Ui\WorkspaceHost.cpp"><Filter>Ui</Filter></ClCompile>
     <ClCompile Include="Ui\DetailLayoutHost.cpp"><Filter>Ui</Filter></ClCompile>
+    <ClCompile Include="Ui\TimeFormat.cpp"><Filter>Ui</Filter></ClCompile>
+    <ClCompile Include="Ui\AddressInput.cpp"><Filter>Ui</Filter></ClCompile>
+    <ClCompile Include="Ui\IconButton.cpp"><Filter>Ui</Filter></ClCompile>
+    <ClCompile Include="Ui\ConfirmAction.cpp"><Filter>Ui</Filter></ClCompile>
+    <ClCompile Include="Ui\PickerCommon.cpp"><Filter>Ui</Filter></ClCompile>
+    <ClCompile Include="Ui\ProcessPicker.cpp"><Filter>Ui</Filter></ClCompile>
+    <ClCompile Include="Ui\ThreadPicker.cpp"><Filter>Ui</Filter></ClCompile>
+    <ClCompile Include="Ui\MessageBar.cpp"><Filter>Ui</Filter></ClCompile>
+    <ClCompile Include="Ui\FieldListView.cpp"><Filter>Ui</Filter></ClCompile>
+    <ClCompile Include="Ui\ParameterSections.cpp"><Filter>Ui</Filter></ClCompile>
+    <ClCompile Include="Ui\ModulePicker.cpp"><Filter>Ui</Filter></ClCompile>
+    <ClCompile Include="Ui\ProcessModuleDialog.cpp"><Filter>Ui</Filter></ClCompile>
     <ClCompile Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverAlpc.cpp"><Filter>ArkDriverClient</Filter></ClCompile>
     <ClCompile Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverBlind.cpp"><Filter>ArkDriverClient</Filter></ClCompile>
     <ClCompile Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverDispatch.cpp"><Filter>ArkDriverClient</Filter></ClCompile>
@@ -1370,6 +1382,18 @@
     <ClInclude Include="Ui\DetailLayoutHost.h">
       <Filter>Ui</Filter>
     </ClInclude>
+    <ClInclude Include="Ui\TimeFormat.h"><Filter>Ui</Filter></ClInclude>
+    <ClInclude Include="Ui\AddressInput.h"><Filter>Ui</Filter></ClInclude>
+    <ClInclude Include="Ui\IconButton.h"><Filter>Ui</Filter></ClInclude>
+    <ClInclude Include="Ui\ConfirmAction.h"><Filter>Ui</Filter></ClInclude>
+    <ClInclude Include="Ui\PickerCommon.h"><Filter>Ui</Filter></ClInclude>
+    <ClInclude Include="Ui\ProcessPicker.h"><Filter>Ui</Filter></ClInclude>
+    <ClInclude Include="Ui\ThreadPicker.h"><Filter>Ui</Filter></ClInclude>
+    <ClInclude Include="Ui\MessageBar.h"><Filter>Ui</Filter></ClInclude>
+    <ClInclude Include="Ui\FieldListView.h"><Filter>Ui</Filter></ClInclude>
+    <ClInclude Include="Ui\ParameterSections.h"><Filter>Ui</Filter></ClInclude>
+    <ClInclude Include="Ui\ModulePicker.h"><Filter>Ui</Filter></ClInclude>
+    <ClInclude Include="Ui\ProcessModuleDialog.h"><Filter>Ui</Filter></ClInclude>
     <ClInclude Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverCapabilities.h">
       <Filter>ArkDriverClient</Filter>
     </ClInclude>

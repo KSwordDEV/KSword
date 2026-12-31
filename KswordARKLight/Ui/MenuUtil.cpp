@@ -1,6 +1,65 @@
 #include "MenuUtil.h"
 
+#include <utility>
+
 namespace Ksword::Ui {
+
+namespace {
+
+// EscapeMenuMnemonic 把文本里的 & 写成 &&，避免禁用原因中的 & 被当成助记符吞掉。
+// 入参：原因文本；返回可安全放进菜单文字的文本。
+std::wstring EscapeMenuMnemonic(const std::wstring& text)
+{
+    std::wstring escaped;             // 转义后的文本。
+    escaped.reserve(text.size());
+    for (const wchar_t ch : text) {
+        escaped.push_back(ch);
+        if (ch == L'&') {
+            escaped.push_back(L'&');
+        }
+    }
+    return escaped;
+}
+
+} // namespace
+
+std::wstring MenuItemDisplayText(const PopupMenuItem& item)
+{
+    // 可用项、分隔线或没有原因的禁用项都保持原文字，旧调用方看到的完全一致。
+    if (item.separator || item.enabled || item.disabledReason.empty()) {
+        return item.text;
+    }
+    const std::wstring reason = L"（" + EscapeMenuMnemonic(item.disabledReason) + L"）"; // 括号包住的原因。
+    // 有快捷键提示时把原因插在 \t 之前，快捷键仍右对齐显示。
+    const std::size_t tab = item.text.find(L'\t');
+    if (tab == std::wstring::npos) {
+        return item.text + reason;
+    }
+    return item.text.substr(0, tab) + reason + item.text.substr(tab);
+}
+
+PopupMenuItem MakeDisabledMenuItem(const UINT id, std::wstring text, std::wstring reason)
+{
+    PopupMenuItem item;                     // 待返回的菜单描述。
+    item.id = id;
+    item.text = std::move(text);
+    item.enabled = false;
+    item.disabledReason = std::move(reason);
+    return item;
+}
+
+PopupMenuItem MakeMenuItem(const UINT id, std::wstring text, const bool enabled, std::wstring reasonWhenDisabled)
+{
+    PopupMenuItem item;                     // 待返回的菜单描述。
+    item.id = id;
+    item.text = std::move(text);
+    item.enabled = enabled;
+    // 只有真正禁用时才记录原因，避免可用项误带说明。
+    if (!enabled) {
+        item.disabledReason = std::move(reasonWhenDisabled);
+    }
+    return item;
+}
 
 HMENU BuildPopupMenu(const std::vector<PopupMenuItem>& items) {
     // This helper only converts descriptors to a native HMENU. The caller keeps
@@ -23,7 +82,9 @@ HMENU BuildPopupMenu(const std::vector<PopupMenuItem>& items) {
         if (item.checked) {
             flags |= MF_CHECKED;
         }
-        ::AppendMenuW(menu, flags, item.id, item.text.c_str());
+        // 禁用且带原因的项显示“文字（原因）”；其余项文字不变。
+        const std::wstring displayText = MenuItemDisplayText(item);
+        ::AppendMenuW(menu, flags, item.id, displayText.c_str());
     }
 
     return menu;

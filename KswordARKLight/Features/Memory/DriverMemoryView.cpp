@@ -66,6 +66,8 @@ constexpr UINT kMsgMemoryOperationCompleted = WM_APP + 598;
 constexpr UINT kMsgMemoryHistoryFilterCompleted = WM_APP + 599;
 constexpr UINT kMsgMemorySelectProcess = WM_APP + 600;
 constexpr UINT kMsgMemoryRegionQueryCompleted = WM_APP + 601;
+// kMsgMemorySelectProcessAddress 用途：跨页跳转“进程 + 地址”时预填 PID 与地址；lParam 指向 std::uint64_t 地址。
+constexpr UINT kMsgMemorySelectProcessAddress = WM_APP + 602;
 
 enum class SnapshotPresentation {
     EditableHex,
@@ -567,6 +569,31 @@ bool SelectProcessForMemoryOperations(DriverMemoryViewState& state, const DWORD 
     if (state.addressEdit) {
         ::SetFocus(state.addressEdit);
         ::SendMessageW(state.addressEdit, EM_SETSEL, 0, -1);
+    }
+    return true;
+}
+
+// SelectProcessAddressForMemoryOperations 在“只选进程”的基础上再预填地址。
+// 调用方式：跨页跳转“进程 + 地址”时由 kMsgMemorySelectProcessAddress 调用。
+// 入参：state 页面状态；processId 目标 PID；address 要预填的地址（0 时等同只选进程）。
+// 返回：是否已切换目标。与原路径一样只填输入框，不发起任何读取或写入请求。
+bool SelectProcessAddressForMemoryOperations(DriverMemoryViewState& state, const DWORD processId,
+    const std::uint64_t address) {
+    if (!SelectProcessForMemoryOperations(state, processId)) {
+        return false;
+    }
+    if (address == 0U) {
+        return true;
+    }
+    if (state.addressEdit) {
+        ::SetWindowTextW(state.addressEdit, FormatHex64(address).c_str());
+    }
+    SetStatus(state, L"已选择 PID " + std::to_wstring(processId) + L"，地址已填为 " + FormatHex64(address) +
+        L"；尚未读取，确认长度后点“读取”。");
+    // 焦点放到长度框，地址已经给出，用户下一步通常只需确认长度。
+    if (state.lengthEdit) {
+        ::SetFocus(state.lengthEdit);
+        ::SendMessageW(state.lengthEdit, EM_SETSEL, 0, -1);
     }
     return true;
 }
@@ -1489,6 +1516,11 @@ LRESULT CALLBACK DriverMemoryViewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         break;
     case kMsgMemorySelectProcess:
         return state && SelectProcessForMemoryOperations(*state, static_cast<DWORD>(wParam)) ? TRUE : FALSE;
+    case kMsgMemorySelectProcessAddress:
+        // lParam 指向调用方栈上的地址；消息是同步 SendMessage，返回前指针一直有效。
+        return state && lParam != 0 &&
+            SelectProcessAddressForMemoryOperations(*state, static_cast<DWORD>(wParam),
+                *reinterpret_cast<const std::uint64_t*>(lParam)) ? TRUE : FALSE;
     case WM_NOTIFY: {
         const auto* notify = reinterpret_cast<const NMHDR*>(lParam);
         if (state && notify && notify->idFrom == kHistoryListId) {
@@ -1616,6 +1648,19 @@ HWND CreateDriverMemoryView(HWND parent, const RECT& bounds) {
 bool RequestDriverMemoryViewProcess(HWND page, const DWORD processId) {
     return page != nullptr && processId != 0U &&
         ::SendMessageW(page, kMsgMemorySelectProcess, static_cast<WPARAM>(processId), 0) == TRUE;
+}
+
+bool RequestDriverMemoryViewProcessAddress(HWND page, const DWORD processId, const std::uint64_t address) {
+    // 地址放在调用方栈上，通过同步 SendMessage 传指针；地址为 0 时退回只选进程。
+    if (page == nullptr || processId == 0U) {
+        return false;
+    }
+    if (address == 0U) {
+        return RequestDriverMemoryViewProcess(page, processId);
+    }
+    const std::uint64_t addressValue = address; // 消息处理期间有效的地址副本。
+    return ::SendMessageW(page, kMsgMemorySelectProcessAddress, static_cast<WPARAM>(processId),
+        reinterpret_cast<LPARAM>(&addressValue)) == TRUE;
 }
 
 } // namespace Ksword::Features::Memory
