@@ -839,6 +839,7 @@
     <ClCompile Include="ProcessDock\ProcessDetectionMethods.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionSelector.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionExtra.cpp" />
+    <ClCompile Include="ProcessDock\ProcessDetectionDriverIntegrity.cpp" />
     <ClCompile Include="ProcessDock\ProcessDetectionVolatility.cpp" />
     <ClCompile Include="ProcessDock\ProcessLiveDump.cpp" />
     <ClInclude Include="ProcessDock\ProcessLiveDump.h" />

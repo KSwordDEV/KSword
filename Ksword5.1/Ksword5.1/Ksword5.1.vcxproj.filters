@@ -1622,6 +1622,9 @@
     <ClCompile Include="ProcessDock\ProcessDetectionExtra.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="ProcessDock\ProcessDetectionDriverIntegrity.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="ProcessDock\ProcessDetectionVolatility.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

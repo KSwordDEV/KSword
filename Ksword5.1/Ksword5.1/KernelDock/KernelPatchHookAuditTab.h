@@ -208,7 +208,7 @@ private:
         const std::shared_ptr<std::atomic_bool>& cancel,
         std::vector<ks::kernel::audit::QueryIssue>& issues);
 
-    // scanDriverIntegrity：查询驱动/IDT 完整性证据，有风险标志的追加。
+    // scanDriverIntegrity：查询 CPU/IDT 完整性（有风险标志的行追加）并逐个已加载驱动查询完整性（可疑及以上的行追加）。
     static void scanDriverIntegrity(
         std::vector<AuditEntry>& out,
         const std::shared_ptr<std::atomic_bool>& cancel,

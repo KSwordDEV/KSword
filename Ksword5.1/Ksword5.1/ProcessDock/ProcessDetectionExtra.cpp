@@ -51,12 +51,12 @@ namespace ksword::detection
             report.detail = QStringLiteral("读取既有监视事件 %1 条，丢失 %2 条。PID 归属来自本次查询。").arg(size).arg(response.droppedRows);
         }
 
-        void readIntegrity(ScanResult& scan, MethodReport& report)
+        // readCpuIntegrity：CpuIntegrity 方法的采集，一次 CPU / IDT 查询（不带驱动名，R0 只采 CPU 证据）。
+        // KernelIntegrity 方法改为逐个驱动查询，见 ProcessDetectionDriverIntegrity.cpp 的 ReadDriverObjectIntegrity。
+        void readCpuIntegrity(ScanResult& scan, MethodReport& report)
         {
             ark::DriverClient client;
-            const auto data = report.method == CpuIntegrity ? client.queryKernelCpuIntegrity()
-                : client.queryDriverIntegrity({}, 0, KSWORD_ARK_DRIVER_INTEGRITY_FLAG_DRIVER_OBJECT |
-                    KSWORD_ARK_DRIVER_INTEGRITY_FLAG_OPTIONAL_GLOBALS);
+            const auto data = client.queryKernelCpuIntegrity();
             if (!data.io.ok || data.queryStatus == KSWORD_ARK_DRIVER_INTEGRITY_STATUS_UNAVAILABLE)
                 report.status = Status::Unavailable;
             else if (data.queryStatus == KSWORD_ARK_DRIVER_INTEGRITY_STATUS_QUERY_FAILED)
@@ -126,7 +126,9 @@ namespace ksword::detection
                     stop, inputs.memoryImageScope);
             }
             else if (method.bit == EtlProcesses || method.bit == EtlThreads) ReadEtl(scan, report, inputs.eventTraceFile, stop);
-            else if (method.bit == CpuIntegrity || method.bit == KernelIntegrity) readIntegrity(scan, report);
+            else if (method.bit == CpuIntegrity) readCpuIntegrity(scan, report);
+            // 驱动对象完整性逐个驱动查询（数百次 IOCTL），传入 stop 以便两次查询之间响应取消。
+            else if (method.bit == KernelIntegrity) ReadDriverObjectIntegrity(scan, report, stop);
             else ReadVolatility(scan, report, inputs, stop);
             report.elapsedMs = time.elapsed();
             if (report.status == Status::Cancelled) scan.cancelled = true;

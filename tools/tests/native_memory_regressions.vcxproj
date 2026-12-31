@@ -109,6 +109,10 @@
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessResearchScan.cpp" />
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessDetectionMethods.cpp" />
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessDetectionExtra.cpp" />
+    <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessDetectionDriverIntegrity.cpp" />
+    <ClCompile Include="..\..\Ksword5.1\Ksword5.1\MonitorDock\ArkRiskDriverSweep.cpp" />
+    <ClCompile Include="..\..\shared\evidence\ArkRiskVerdictRules.cpp" />
+    <ClCompile Include="..\..\shared\evidence\ArkRiskScore.cpp" />
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessDetectionEtl.cpp" />
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessDetectionNativeMemory.cpp" />
     <ClCompile Include="..\..\Ksword5.1\Ksword5.1\ProcessDock\ProcessDetectionMountedMemory.cpp" />
