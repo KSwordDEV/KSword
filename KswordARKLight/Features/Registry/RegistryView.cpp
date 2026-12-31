@@ -966,7 +966,7 @@ std::wstring RenamePrompt(const RegistryOperationRequest& request, const std::ws
     if (request.kind == RegistryOperationKind::RenameValue) {
         return L"将把值“" + ValueNameForPrompt(oldName) + L"”重命名为“" + request.alternateName +
             L"”。\n\n所在键：" + request.path +
-            L"\n\n新名称已存在时，原有内容会被覆盖且无法撤销。是否重命名？";
+            L"\n\n新名称已存在时，原有内容可能被覆盖且无法撤销。是否重命名？";
     }
     return L"将把键“" + oldName + L"”重命名为“" + request.alternateName +
         L"”。\n\n目标键：" + request.path +
@@ -1024,7 +1024,7 @@ void RenameSelection(RegistryViewState& state) {
         SetStatus(state, L"Rename needs a non-empty name.");
         return;
     }
-    // 注册表名称不区分大小写。R0 重命名值会先写入新名称再删除原名称，两者相同会删掉该值，
+    // 注册表名称不区分大小写。驱动重命名值时先写入新名称再删除原名称，没有同名检查的驱动版本会因此删掉该值，
     // 这里直接结束。重命名键没有写入后删除的步骤，只拦截完全相同的名称。
     const BOOL ignoreCase = entry->kind == RegistryRowKind::SubKey ? FALSE : TRUE;
     if (::CompareStringOrdinal(newName.c_str(), -1, entry->name.c_str(), -1, ignoreCase) == CSTR_EQUAL) {
