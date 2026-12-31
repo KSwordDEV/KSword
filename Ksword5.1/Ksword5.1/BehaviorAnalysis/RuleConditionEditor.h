@@ -1,11 +1,14 @@
 #pragma once
 
 #include "../../../KswordCLI/BehaviorAnalysis/Rules/RuleVariableCatalog.h"
+#include <QList>
+#include <QPair>
 #include <QWidget>
 
 class CodeEditorWidget;
 class QEvent;
 class QHBoxLayout;
+class QLabel;
 class QLineEdit;
 class QPushButton;
 class QResizeEvent;
@@ -29,6 +32,11 @@ namespace ks::behavior_analysis
         void setPlaceholderText(const QString& text); // 两种模式使用相同的业务提示。
         void setVariableContext(Ksword::BehaviorAnalysis::Rules::RuleVariableContext context);
         void setExpanded(bool expanded); // 显式切换编辑方式，保留唯一草稿及已有编辑器撤销历史。
+        // setSyntaxHelp：设置可折叠的“条件写法”说明；默认收起，空串隐藏入口。调用页传入已翻译文本。
+        void setSyntaxHelp(const QString& text);
+        // setBasicExamples：设置基本模式下的示例按钮（标题, 插入的条件）；点击把条件插到光标处，不求值。
+        // 传入空列表移除全部示例按钮；标题与条件均由调用页翻译好再传入。
+        void setBasicExamples(const QList<QPair<QString, QString>>& examples);
 
     signals:
         void textChanged(const QString& text); // 原文改变才通知页面，不应用当前规则。
@@ -45,6 +53,8 @@ namespace ks::behavior_analysis
         void rebuildCatalog(); // 仅情境或语言变化重建静态变量目录，不按断点复制目录。
         void showDefinition(const QString& symbol); // 从同一目录显示光标对象结构，不查询进程。
         void updateMode(); // 更新切换图标、焦点代理及可见性。
+        void updateHelpRow(); // 根据说明文字与示例数量刷新“条件写法”行的显隐与按钮文字。
+        void insertExample(const QString& text); // 把示例条件插入当前编辑模式的光标处。
 
         Ksword::BehaviorAnalysis::Rules::RuleVariableContext m_context =
             Ksword::BehaviorAnalysis::Rules::RuleVariableContext::NativeStop; // 当前输入的真实字段来源。
@@ -61,5 +71,11 @@ namespace ks::behavior_analysis
         QSplitter* m_splitter = nullptr; // 宽屏左右、窄栏上下的专业视口。
         CodeEditorWidget* m_editor = nullptr; // 唯一可编辑代码文档，不随断点列表增长。
         CodeEditorWidget* m_definition = nullptr; // 仅展示当前符号的结构定义和来源。
+        QWidget* m_helpRow = nullptr; // 示例按钮与“条件写法”折叠入口所在的行，无内容时隐藏。
+        QWidget* m_examples = nullptr; // 示例按钮的流式容器，按 setBasicExamples 重建。
+        QPushButton* m_helpToggle = nullptr; // 展开/收起条件写法说明。
+        QLabel* m_help = nullptr; // 条件写法说明正文，默认收起。
+        QString m_helpText; // 调用页提供的说明原文（已翻译）。
+        int m_exampleCount = 0; // 当前示例按钮数量，用于决定整行是否显示。
     };
 }

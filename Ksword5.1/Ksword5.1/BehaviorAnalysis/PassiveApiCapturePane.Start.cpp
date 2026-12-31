@@ -4,14 +4,13 @@
 #include "../UI/AsyncOperation.h"
 #include "../UI/ThemedMessageBox.h"
 
-#include <QTabBar>
-#include <QPushButton>
 #include <QGroupBox>
 #include <QVBoxLayout>
 #include <QLabel>
 #include <QSpinBox>
 #include <QComboBox>
 #include <QCheckBox>
+#include <QPointer>
 #include "../UI/ParameterWorkspace.h"
 #include <limits>
 
@@ -70,20 +69,45 @@ namespace ks::behavior_analysis
         }
     }
 
-    // 返回原时限/来源策略控件的单一宿主；只重排控件，不复制模型或配置格式。
+    // 创建“采集选项”分区（时长、网络、ETW、自动跟踪）交给开始面板；只重排控件，不复制模型或配置格式。
+    // parent 为开始面板时，同时接上启动进度的取消入口和“重试收尾”入口；只调用一次。
     QWidget* PassiveApiCapturePane::takeLiveOptions(QWidget* parent)
     {
-        auto* group = new QGroupBox(parent); // 参数页共享分区，原控件自然高度排列。
-        auto* layout = new QVBoxLayout(group); // 只有该层负责原来源参数的区内间距。
+        if (m_optionsGroup != nullptr)
+        {
+            return m_optionsGroup; // 选项控件只有一份，重复调用返回同一分区。
+        }
+        m_optionsGroup = new QGroupBox(parent); // 参数页共享分区，原控件自然高度排列。
+        auto* layout = new QVBoxLayout(m_optionsGroup); // 只有该层负责采集选项的区内间距。
         for (auto* widget : {static_cast<QWidget*>(m_durationLabel), static_cast<QWidget*>(m_duration),
             static_cast<QWidget*>(m_networkTrafficLabel), static_cast<QWidget*>(m_networkTraffic),
             static_cast<QWidget*>(m_captureAgentEtw), static_cast<QWidget*>(m_autoTransfer)})
         {
             layout->addWidget(widget); // Qt从旧布局移除，仍保留控件身份与全部连接。
         }
-        ks::ui::StyleParameterSection(group);
-        m_sourceMode->setCurrentIndex(3); // 正式起点使用活采来源，旧JSONL仍可由CLI独立读回。
-        return group;
+        ks::ui::StyleParameterSection(m_optionsGroup);
+        // 开始面板不是 Q_OBJECT 类，用 dynamic_cast 识别；其它宿主只拿到选项分区。
+        m_startPanel = dynamic_cast<BehaviorAnalysisStartPanel*>(parent);
+        if (m_startPanel)
+        {
+            const QPointer<PassiveApiCapturePane> guard(this); // 面板回调只在本控制器仍存活时生效。
+            m_startPanel->retryCleanupRequested = [guard]()
+            {
+                if (guard)
+                {
+                    guard->stop(); // 收尾未确认时 stop() 走原会话的重试路径。
+                }
+            };
+            m_startPanel->cancelStartRequested = [guard]()
+            {
+                if (guard && guard->m_busy && !guard->m_stopping)
+                {
+                    guard->stop(); // 启动阶段取消：请求原会话停止并撤销已做的准备。
+                }
+            };
+        }
+        retranslate(); // 分区标题与选项文字。
+        return m_optionsGroup;
     }
 
     // 新采样和运行中追加都先解析冻结输入；现场纳入、注入和清退始终属于原采样worker。
@@ -91,6 +115,16 @@ namespace ks::behavior_analysis
     {
         if (!targetSubmissionDisabledReason().isEmpty())
         {
+            return;
+        }
+        if (draft.kind == AnalysisStartKind::EtwProvider)
+        {
+            return; // “仅 ETW”由总览的单源 ETW 会话处理，不经过 API 采集控制器。
+        }
+        if (m_busy && (draft.kind == AnalysisStartKind::CooperativeProcess || draft.kind == AnalysisStartKind::JsonlFollow))
+        {
+            // 连接与跟随只能作为一次新监控开始，不能追加到正在进行的监控。
+            consumeStartDraft(draft, {}, ks::i18n::sourceText(QStringLiteral("监控进行中只能添加启动、附加、Shellcode 或线程目标。")));
             return;
         }
         const auto requestId = ++m_nextTargetRequest; // 一次点击对应唯一请求号，原worker按号拒绝重放。
@@ -105,9 +139,15 @@ namespace ks::behavior_analysis
         {
             statusChanged();
         }
-        const auto threadFailure = ks::i18n::sourceText(QStringLiteral("ResolveApiTargetThread · Win32 %1")); // 在UI线程冻结翻译，工作线程只格式化实际错误码。
+        // 在UI线程冻结翻译，工作线程只格式化实际编号和错误码。
+        const auto threadFailure = ks::i18n::sourceText(
+            QStringLiteral("找不到线程 %1：线程可能已退出或没有权限，请刷新线程列表后重选（Win32 %2）。"));
+        const auto threadMismatch = ks::i18n::sourceText(QStringLiteral("线程 %1 不属于所选进程，请重新选择线程。"));
+        const auto shellcodeInvalid = ks::i18n::sourceText(
+            QStringLiteral("输入的字节格式不对：只能是成对的十六进制数字，可用空格或逗号分隔。"));
         const bool accepted = m_targetOperation->submit<AnalysisStartDraft, PreparedStart>(draft,
-            [requestId, threadFailure](const AnalysisStartDraft& frozen, const ks::ui::AsyncOperationToken& token)
+            [requestId, threadFailure, threadMismatch, shellcodeInvalid](const AnalysisStartDraft& frozen,
+                const ks::ui::AsyncOperationToken& token)
             {
                 PreparedStart result{frozen}; // 工作线程只消费参数副本，不读取任何控件。
                 if (token.isCanceled())
@@ -115,6 +155,10 @@ namespace ks::behavior_analysis
                     return result;
                 }
                 using Kind = Ksword::BehaviorAnalysis::ApiTargetKind;
+                if (frozen.kind == AnalysisStartKind::CooperativeProcess || frozen.kind == AnalysisStartKind::JsonlFollow)
+                {
+                    return result; // 连接与跟随没有初始目标请求，进程身份由开始请求本身携带。
+                }
                 if (frozen.kind == AnalysisStartKind::ExistingThread || frozen.kind == AnalysisStartKind::Shellcode ||
                     frozen.kind == AnalysisStartKind::AttachProcess)
                 {
@@ -131,7 +175,14 @@ namespace ks::behavior_analysis
                         std::uint32_t error = 0; // 原线程句柄解析产生的准确Win32失败码。
                         if (!Ksword::BehaviorAnalysis::ResolveApiTargetThread(frozen.tid, target.target, error))
                         {
-                            result.error = threadFailure.arg(error);
+                            result.error = threadFailure.arg(frozen.tid).arg(error);
+                            return result;
+                        }
+                        // 开始面板先选进程再选线程；解析出的所属进程必须就是所选进程。
+                        if (frozen.pid != 0 && (target.target.pid != frozen.pid ||
+                            (frozen.processCreation != 0 && target.target.processCreation != frozen.processCreation)))
+                        {
+                            result.error = threadMismatch.arg(frozen.tid);
                             return result;
                         }
                         result.draft.pid = target.target.pid;
@@ -139,7 +190,7 @@ namespace ks::behavior_analysis
                     }
                     if (target.kind == Kind::Shellcode && !DecodeShellcode(frozen.shellcode, target.shellcode))
                     {
-                        result.error = QStringLiteral("shellcode: invalid hexadecimal bytes");
+                        result.error = shellcodeInvalid;
                     }
                 }
                 else
@@ -166,18 +217,19 @@ namespace ks::behavior_analysis
                 const auto viewReason = adding && targetContextDisabledReason
                     ? targetContextDisabledReason() : QString(); // 准备期间切到历史结果也撤销本次追加资格。
                 consumeStartDraft(prepared.draft, prepared.target, !sameRequest
-                    ? QStringLiteral("analysis target context changed")
+                    ? ks::i18n::sourceText(QStringLiteral("准备目标期间项目或监控状态已变化，请重新确认后再试。"))
                     : !viewReason.isEmpty() ? viewReason : prepared.error); // 不把迟到解析提交给新owner、项目或历史视图。
                 return true;
             }, [this](std::exception_ptr)
             {
                 m_resolvingTarget = false;
-                consumeStartDraft({}, {}, QStringLiteral("start target preparation failed"));
+                consumeStartDraft({}, {}, ks::i18n::sourceText(QStringLiteral("准备监控目标时出错，请重试。")));
             });
         if (!accepted)
         {
             m_resolvingTarget = false;
-            consumeStartDraft(draft, {}, QStringLiteral("start target preparation failed")); // 原异步入口拒绝也回投失败，保留草稿可重试。
+            // 原异步入口拒绝也回投失败，保留草稿可重试。
+            consumeStartDraft(draft, {}, ks::i18n::sourceText(QStringLiteral("准备监控目标时出错，请重试。")));
         }
     }
 
@@ -187,10 +239,10 @@ namespace ks::behavior_analysis
     {
         if (!error.isEmpty())
         {
-            m_startError = ks::i18n::sourceText(error); // 已格式化原生错误保留原文，其余固定失败提示按当前语言显示。
+            m_startError = error; // 调用方已按当前语言写好“发生了什么 + 怎么办”。
             m_failed = true;
             ks::ui::OpenThemedTextMessage(this, QMessageBox::Warning,
-                ks::i18n::sourceText(QStringLiteral("行为分析")), m_startError);
+                ks::i18n::sourceText(m_busy ? QStringLiteral("无法添加目标") : QStringLiteral("无法开始监控")), m_startError);
             updateControls();
             if (statusChanged)
             {
@@ -203,7 +255,7 @@ namespace ks::behavior_analysis
             m_startError.clear(); // 下一次明确追加不继承上次提交失败。
             if (!m_owner || m_stopping || !target || !m_owner->requestTarget(std::move(*target)))
             {
-                m_startError = ks::i18n::sourceText(QStringLiteral("analysis target request rejected"));
+                m_startError = ks::i18n::sourceText(QStringLiteral("正在进行的监控没有接受这个目标，请稍后重试。"));
                 m_failed = true;
             }
             else
@@ -218,10 +270,10 @@ namespace ks::behavior_analysis
             return;
         }
         m_startDraft = draft; // 首次启动与原配置、归档和项目身份在start中一起冻结。
-        m_startTarget = draft.kind == AnalysisStartKind::PortableExecutable || draft.kind == AnalysisStartKind::PowerShell
-            ? std::nullopt : std::move(target); // 首次显式附加也纳入原控制集合；PE/PS不重复创建新进程。
-        m_sourceMode->setCurrentIndex(draft.kind == AnalysisStartKind::PortableExecutable ||
-            draft.kind == AnalysisStartKind::PowerShell ? 3 : 2);
+        const bool noInitialTarget = draft.kind == AnalysisStartKind::PortableExecutable
+            || draft.kind == AnalysisStartKind::PowerShell || draft.kind == AnalysisStartKind::CooperativeProcess
+            || draft.kind == AnalysisStartKind::JsonlFollow; // 这些方式没有额外的初始目标请求。
+        m_startTarget = noInitialTarget ? std::nullopt : std::move(target); // 首次显式附加也纳入原控制集合；PE/PS不重复创建新进程。
         start();
     }
 
@@ -231,16 +283,18 @@ namespace ks::behavior_analysis
         using ks::i18n::sourceText;
         if ((!m_busy && m_currentReceipt.cleanupUnconfirmed) || m_currentReceipt.cleanupInProgress)
         {
-            return sourceText(QStringLiteral("本次监控清退未确认，暂不能再次开始"));
+            return m_currentReceipt.cleanupInProgress
+                ? sourceText(QStringLiteral("正在结束上次监控并恢复目标，请稍候。"))
+                : sourceText(QStringLiteral("上次监控的收尾还没有完成，暂时不能开始新的监控。"));
         }
         if (m_owner)
         {
-            const auto targets = m_owner->targetStates(); // 失败的追加请求仍由原owner清退，clean前不能再次追加。
+            const auto targets = m_owner->targetStates(); // 失败的追加请求仍由原owner收尾，完成前不能再次追加。
             if (std::any_of(targets.begin(), targets.end(), [](const auto& target)
                 { return !target.cleanupComplete && (target.error || !target.active ||
                     target.stage == Ksword::BehaviorAnalysis::ApiTargetStage::CleanupPending); }))
             {
-                return sourceText(QStringLiteral("本次监控清退未确认，暂不能再次开始"));
+                return sourceText(QStringLiteral("有目标的收尾还没有完成，暂时不能添加或开始。"));
             }
         }
         if (targetContextDisabledReason)
@@ -254,20 +308,23 @@ namespace ks::behavior_analysis
         if (m_busy && m_owner && (m_owner->request().manifest != m_context.manifest ||
             m_owner->request().projectId != m_context.projectId))
         {
-            return sourceText(QStringLiteral("当前项目与活动采样不一致，请返回活动项目后添加目标。"));
+            return sourceText(QStringLiteral("正在进行的监控属于另一个项目，请切回那个项目后再添加目标。"));
         }
-        if (m_stopping || m_resolvingTarget || m_confirming || m_etwBusy ||
-            (m_busy && (!m_owner || !m_owner->running())))
+        if (m_stopping)
         {
-            return sourceText(QStringLiteral("已有监控会话在运行或启动中。"));
+            return sourceText(QStringLiteral("正在停止监控，请稍候。"));
+        }
+        if (m_resolvingTarget || m_etwBusy || (m_busy && (!m_owner || !m_owner->running())))
+        {
+            return sourceText(QStringLiteral("已有监控正在启动，请等它就绪后再操作。"));
         }
         if (!m_registered || m_nextTargetRequest == std::numeric_limits<quint64>::max())
         {
-            return sourceText(QStringLiteral("当前无法启动监控。"));
+            return sourceText(QStringLiteral("后台任务登记失败，暂时无法开始监控，请重启 KSword 后再试。"));
         }
         if (m_context.manifest.isEmpty() || m_context.projectId.isEmpty() || m_context.revisionId.isEmpty())
         {
-            return sourceText(QStringLiteral("请先创建或打开行为分析项目。"));
+            return sourceText(QStringLiteral("请先新建或打开项目。"));
         }
         return {};
     }
@@ -298,47 +355,51 @@ namespace ks::behavior_analysis
             QString stage; // 原状态枚举对应的可读文案，不解析JSON诊断字符串。
             switch (target.stage)
             {
-            case Stage::Queued: stage = sourceText(QStringLiteral("已排队")); break;
-            case Stage::Resolving: stage = sourceText(QStringLiteral("正在核验目标身份")); break;
-            case Stage::Attaching: stage = sourceText(QStringLiteral("正在附加目标")); break;
+            case Stage::Queued: stage = sourceText(QStringLiteral("排队中")); break;
+            case Stage::Resolving: stage = sourceText(QStringLiteral("正在确认目标进程")); break;
+            case Stage::Attaching: stage = sourceText(QStringLiteral("正在附加")); break;
             case Stage::WaitingOwner:
                 stage = sourceText(!target.ownerReady ? QStringLiteral("等待调试就绪")
-                    : !target.agentReady ? QStringLiteral("等待 Agent 就绪") : QStringLiteral("目标已就绪"));
+                    : !target.agentReady ? QStringLiteral("等待监控组件就绪") : QStringLiteral("已就绪"));
                 break;
-            case Stage::WaitingAgent: stage = sourceText(QStringLiteral("等待 Agent 就绪")); break;
-            case Stage::Ready: stage = sourceText(QStringLiteral("目标已就绪")); break;
-            case Stage::Failed: stage = sourceText(QStringLiteral("目标准备失败")); break;
-            case Stage::Cancelled: stage = sourceText(QStringLiteral("目标准备已取消")); break;
-            case Stage::CleanupPending: stage = sourceText(QStringLiteral("目标清退未确认")); break;
+            case Stage::WaitingAgent: stage = sourceText(QStringLiteral("等待监控组件就绪")); break;
+            case Stage::Ready: stage = sourceText(QStringLiteral("已就绪")); break;
+            case Stage::Failed: stage = sourceText(QStringLiteral("准备失败")); break;
+            case Stage::Cancelled: stage = sourceText(QStringLiteral("已取消")); break;
+            case Stage::CleanupPending: stage = sourceText(QStringLiteral("收尾未完成")); break;
             }
             if ((!m_busy || !target.active) && target.stage != Stage::Failed && target.stage != Stage::Cancelled)
             {
-                // worker已结束后不再显示等待或Ready；原目标账仍保留独立未清责任。
-                stage = sourceText(!target.cleanupComplete ? QStringLiteral("目标清退未确认")
-                    : m_currentReceipt.cleanupComplete ? QStringLiteral("目标已清退") : QStringLiteral("目标已停止"));
+                // worker已结束后不再显示等待或就绪；原目标仍保留独立的收尾责任。
+                stage = sourceText(!target.cleanupComplete ? QStringLiteral("收尾未完成")
+                    : m_currentReceipt.cleanupComplete ? QStringLiteral("已收尾") : QStringLiteral("已停止"));
             }
-            auto text = sourceText(QStringLiteral("目标请求 %1 · PID %2 · TID %3 · %4"))
-                .arg(target.requestId).arg(target.target.pid).arg(target.target.tid).arg(stage); // 身份来自创建/附加后的已核验回执。
+            // 目标身份来自创建/附加后的已确认回执；TID 为 0 表示整个进程，不显示。
+            auto text = target.target.tid != 0
+                ? sourceText(QStringLiteral("目标 #%1：PID %2 · TID %3 · %4"))
+                    .arg(target.requestId).arg(target.target.pid).arg(target.target.tid).arg(stage)
+                : sourceText(QStringLiteral("目标 #%1：PID %2 · %3"))
+                    .arg(target.requestId).arg(target.target.pid).arg(stage);
             if (m_busy && !m_stopping && m_owner->running() && PassiveApiCaptureOwner::canReleaseTarget(target))
             {
-                text += u'\n' + sourceText(QStringLiteral("已按启动选项保留挂起；请使用继续全部成员。"));
+                text += u'\n' + sourceText(QStringLiteral("按启动选项保持暂停中；点“继续全部成员”让它运行。"));
             }
             else if (m_busy && !m_stopping && m_owner->running() && target.active && target.heldForUser && !target.error)
             {
-                text += u'\n' + sourceText(QStringLiteral("已保留挂起，等待目标准备完成。")); // bootstrap已持有不代表owner和Agent都Ready。
+                text += u'\n' + sourceText(QStringLiteral("保持暂停中，等待目标准备完成。")); // 已暂停不代表调试与监控组件都已就绪。
             }
             if (target.error)
             {
-                text += sourceText(QStringLiteral(" · Win32 %1")).arg(target.error);
+                text += sourceText(QStringLiteral("（Win32 %1）")).arg(target.error);
             }
             if (!target.active && target.cleanupComplete &&
                 (target.stage == Stage::Failed || target.stage == Stage::Cancelled))
             {
-                text += u'\n' + sourceText(QStringLiteral("目标已清退")); // 清退完成不抹掉原准备失败或取消的原因。
+                text += u'\n' + sourceText(QStringLiteral("这个目标已收尾。")); // 收尾完成不抹掉原准备失败或取消的原因。
             }
             if (!target.cleanupComplete && (target.stage == Stage::Failed || target.stage == Stage::Cancelled))
             {
-                text += u'\n' + sourceText(QStringLiteral("目标清退未确认")); // 未确认事实不承诺不存在的清退重试入口。
+                text += u'\n' + sourceText(QStringLiteral("这个目标的收尾还没有完成。")); // 未确认事实不承诺不存在的重试入口。
             }
             summaries.push_back(text);
         }
@@ -355,24 +416,24 @@ namespace ks::behavior_analysis
             [](const auto& target) { return !target.cleanupComplete; }); // 根回执不能覆盖原追加目标的清退责任。
         if (m_currentReceipt.captureRecoveryPending && !m_currentReceipt.captureRecoveryInProgress)
         {
-            text = sourceText(QStringLiteral("原会话清退未确认，可再次点击停止重试"));
+            text = sourceText(QStringLiteral("收尾没有完成，可点“重试收尾”再试一次。"));
         }
         else if (m_currentReceipt.cleanupInProgress)
         {
-            text = sourceText(QStringLiteral("正在清退本次监控"));
+            text = sourceText(QStringLiteral("正在结束并恢复目标…"));
         }
         else if (!m_busy && (m_currentReceipt.cleanupUnconfirmed || unresolved))
         {
-            text = sourceText(QStringLiteral("本次监控清退未确认，暂不能再次开始"));
+            text = sourceText(QStringLiteral("收尾没有完成，可在“后台任务”里重试；完成前不能开始新的监控。"));
         }
         else if (!m_busy && !m_currentReceipt.cleanupUnconfirmed && (m_currentReceipt.cleanupComplete ||
             m_currentReceipt.launchCleanupComplete == true || !m_currentReceipt.captureRecovery.isEmpty()))
         {
-            text = sourceText(QStringLiteral("本次监控清退已确认"));
+            text = sourceText(QStringLiteral("已结束并恢复目标。"));
         }
         if (m_currentReceipt.launchCleanupError)
         {
-            text += u'\n' + sourceText(QStringLiteral("入口清退错误 · Win32 %1")).arg(m_currentReceipt.launchCleanupError);
+            text += u'\n' + sourceText(QStringLiteral("恢复启动入口时出错（Win32 %1）。")).arg(m_currentReceipt.launchCleanupError);
         }
         return text;
     }

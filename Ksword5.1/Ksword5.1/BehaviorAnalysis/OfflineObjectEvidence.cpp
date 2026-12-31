@@ -31,7 +31,7 @@ namespace
         QStringList labels; // 按事件字段顺序排列角色。
         if (roles & Actor)
         {
-            labels.append(sourceText(QStringLiteral("执行方")));
+            labels.append(sourceText(QStringLiteral("发起方")));
         }
         if (roles & Target)
         {
@@ -39,7 +39,7 @@ namespace
         }
         if (roles & Thread)
         {
-            labels.append(sourceText(QStringLiteral("观测线程")));
+            labels.append(sourceText(QStringLiteral("所在线程")));
         }
         if (roles & Associated)
         {
@@ -48,34 +48,81 @@ namespace
         return labels.join(QStringLiteral(" / "));
     }
 
-    // 标签展示来源和已知编号，零值与不可用字段分别保留。
+    // 事件标题只写来源和事件编号；采样数据里的记录序号放进悬停提示。
     QString EventText(const EvidenceGraphSnapshot& snapshot)
     {
-        QStringList parts; // 第一项说明当前节点的来源。
+        QStringList parts; // 第一项说明当前事件的来源。
         parts.append(snapshot.source == EvidenceGraphSource::Live ? sourceText(QStringLiteral("实时事件")) :
-            sourceText(QStringLiteral("归档事件")));
+            sourceText(QStringLiteral("已保存的事件")));
         const auto& event = *snapshot.event; // 仅在已选事件时调用。
         if (event.eventOrdinal)
         {
-            parts.append(sourceText(QStringLiteral("事件序号 %1")).arg(*event.eventOrdinal));
+            parts.append(sourceText(QStringLiteral("事件 #%1")).arg(*event.eventOrdinal));
         }
-        if (event.recordSequence)
+        // 记录头里的进程只作为事件来源说明，节点身份仍以宿主解析结果为准。
+        if (event.sourcePid)
         {
-            parts.append(sourceText(QStringLiteral("归档记录序号 %1")).arg(*event.recordSequence));
+            parts.append(event.sourceProcessName.isEmpty()
+                ? sourceText(QStringLiteral("来自 PID %1")).arg(*event.sourcePid)
+                : sourceText(QStringLiteral("来自 PID %1 · %2")).arg(*event.sourcePid).arg(event.sourceProcessName));
         }
         return parts.join(QStringLiteral(" · "));
     }
 
-    // 从选中 raw 记录的分类和段坐标生成底部图的可读分支标签。
+    // 事件标题的悬停提示：补充采样数据里的记录序号，供与导出文件对照。
+    QString EventTooltip(const EvidenceGraphSnapshot& snapshot)
+    {
+        const auto& event = *snapshot.event; // 仅在已选事件时调用。
+        if (!event.recordSequence)
+        {
+            return EventText(snapshot);
+        }
+        return EventText(snapshot) + u'\n'
+            + sourceText(QStringLiteral("采样数据记录序号 %1")).arg(*event.recordSequence);
+    }
+
+    // 已选记录的关系分类：候选写成“可能的目标（未确认）”，来源写成“相关来源记录”。
     QString ArchivedRelationText(const ArchivedRelationAnchor& anchor)
     {
-        const auto& record = anchor.record; // 关系仅指回已核验的原包坐标。
         if (anchor.kind == ArchivedRelationKind::ApiCandidate)
         {
-            return sourceText(QStringLiteral("未解析候选 · raw/%1 #%2")).arg(record.segment).arg(record.sequence);
+            return sourceText(QStringLiteral("可能的目标（未确认）"));
         }
-        return sourceText(QStringLiteral("来源上下文 · %1/%2 #%3"))
-            .arg(RawLaneName(record.lane)).arg(record.segment).arg(record.sequence);
+        return sourceText(QStringLiteral("相关来源记录"));
+    }
+
+    // 关系分类的悬停提示：说明含义，并附采样数据中的位置供高级排查。
+    QString ArchivedRelationTooltip(const ArchivedRelationAnchor& anchor)
+    {
+        const auto& record = anchor.record; // 关系指回已核验的原包坐标。
+        const QString position = sourceText(QStringLiteral("采样数据 %1 第 %2 段 #%3"))
+            .arg(RawLaneName(record.lane)).arg(record.segment).arg(record.sequence); // 物理位置。
+        if (anchor.kind == ArchivedRelationKind::ApiCandidate)
+        {
+            return sourceText(QStringLiteral("调用记录提到了目标，但没能确认是哪个进程或线程。")) + u'\n' + position;
+        }
+        return sourceText(QStringLiteral("这条事件的来源记录。")) + u'\n' + position;
+    }
+
+    // NodeIdentityText：
+    // - 作用：生成节点的可读身份，如“PID 1234 · notepad.exe”或“TID 88（PID 1234 · notepad.exe）”；
+    // - 入参 kind：对象种类；label：宿主解析出的身份，可为空；
+    // - 返回：可读身份；未解析时写“进程（身份未确认）”。
+    QString NodeIdentityText(ArchivedObjectKind kind, const std::optional<EvidenceObjectLabel>& label)
+    {
+        if (!label || !label->pid)
+        {
+            return kind == ArchivedObjectKind::Process ? sourceText(QStringLiteral("进程（身份未确认）"))
+                : sourceText(QStringLiteral("线程（身份未确认）"));
+        }
+        const QString process = label->processName.isEmpty()
+            ? QStringLiteral("PID %1").arg(label->pid)
+            : QStringLiteral("PID %1 · %2").arg(label->pid).arg(label->processName); // 进程部分。
+        if (kind == ArchivedObjectKind::Thread && label->tid)
+        {
+            return sourceText(QStringLiteral("TID %1（%2）")).arg(label->tid).arg(process);
+        }
+        return process;
     }
 }
 
@@ -168,7 +215,7 @@ void OfflineObjectEvidence::setEvidence(const EvidenceGraphSnapshot& snapshot)
                 showObjectMenu(button->mapToGlobal(button->rect().bottomLeft()), object);
             });
         }
-        m_nodes.append(Node{object, role, button});
+        m_nodes.append(Node{object, role, button, m_resolver ? m_resolver(object) : std::nullopt}); // 新节点立即解析可读身份。
         m_nodeLayout->addWidget(button, 1);
         button->show();
     };
@@ -194,28 +241,31 @@ void OfflineObjectEvidence::setEvidence(const EvidenceGraphSnapshot& snapshot)
     updateText();
 }
 
-// 把角色标签和真实对象 ID 提供给原生无障碍及提示，窄窗缩短显示文字。
+// 把角色与可读身份提供给原生无障碍及提示，窄窗缩短显示文字；内部对象编号不上界面。
 void OfflineObjectEvidence::updateText()
 {
-    setAccessibleName(sourceText(QStringLiteral("对象证据图")));
+    setAccessibleName(sourceText(QStringLiteral("相关对象")));
     m_eventLabel->setVisible(m_snapshot.event.has_value());
     if (m_snapshot.event)
     {
         m_eventLabel->setText(EventText(m_snapshot));
+        m_eventLabel->setToolTip(EventTooltip(m_snapshot));
     }
-    // 空态区分未选事件和该事件没有受支持的关系。
+    // 空态区分未选事件和该事件没有记录相关对象。
     m_stateLabel->setVisible(m_nodes.isEmpty() || m_snapshot.archivedRelation.has_value());
+    m_stateLabel->setToolTip(QString());
     if (!m_snapshot.event)
     {
-        m_stateLabel->setText(sourceText(QStringLiteral("选择事件以查看对象关系。")));
+        m_stateLabel->setText(sourceText(QStringLiteral("选中一条事件后，在这里查看相关的进程和线程。")));
     }
     else if (m_snapshot.archivedRelation)
     {
         m_stateLabel->setText(ArchivedRelationText(*m_snapshot.archivedRelation));
+        m_stateLabel->setToolTip(ArchivedRelationTooltip(*m_snapshot.archivedRelation));
     }
     else if (m_nodes.isEmpty())
     {
-        m_stateLabel->setText(sourceText(QStringLiteral("此事件没有可用的对象引用。")));
+        m_stateLabel->setText(sourceText(QStringLiteral("这条事件没有记录相关的进程或线程。")));
     }
 
     const int spacing = m_nodeLayout->spacing(); // 节点之间留给边的画布宽度。
@@ -224,14 +274,30 @@ void OfflineObjectEvidence::updateText()
         (width() - spacing * std::max(0, count - 1)) / std::max(1, count); // 预计节点宽度。
     for (const auto& node : m_nodes)
     {
-        const auto kind = node.object.kind == ArchivedObjectKind::Process ? sourceText(QStringLiteral("进程")) :
-            sourceText(QStringLiteral("线程")); // 对象编号空间也在节点中可见。
-        const auto title = QStringLiteral("%1 · %2 #%3").arg(RoleText(node.roles), kind, QString::number(node.object.id)); // 完整节点身份。
+        const auto title = QStringLiteral("%1 · %2").arg(RoleText(node.roles),
+            NodeIdentityText(node.object.kind, node.label)); // 角色 + 可读身份。
         node.button->setAccessibleName(title);
-        node.button->setToolTip(title + u'\n' + sourceText(QStringLiteral("右键或菜单键可查看、筛选或复制同采样对象引用。")));
+        node.button->setToolTip(title + u'\n' + sourceText(QStringLiteral("单击、右键或按菜单键：查看证据、按此对象筛选或复制标识。")));
         node.button->setText(node.button->fontMetrics().elidedText(title, Qt::ElideRight, std::max(0, nodeWidth - 24)));
     }
     update();
+}
+
+// 登记解析函数后立即重新解析当前节点。
+void OfflineObjectEvidence::setObjectResolver(EvidenceObjectResolver resolver)
+{
+    m_resolver = std::move(resolver);
+    refreshObjectLabels();
+}
+
+// 逐个节点重新解析显示身份；节点、焦点和按钮保持不变。
+void OfflineObjectEvidence::refreshObjectLabels()
+{
+    for (auto& node : m_nodes)
+    {
+        node.label = m_resolver ? m_resolver(node.object) : std::nullopt;
+    }
+    updateText();
 }
 
 // 保持原生按钮布局可伸缩。窄窗通过纵向连线留出角色和对象编号的宽度。

@@ -1,7 +1,11 @@
+#include "../Framework.h"
 #include "ObjectContextMenu.h"
 
 #include "../Internationalization/LanguageManager.h"
+#include "../ProcessDock/ThreadDetailWindow.h"
+#include "../ProcessDock/ThreadStackWindow.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../UI/ThemedMessageBox.h"
 #include "../theme.h"
 
@@ -23,8 +27,9 @@ namespace
 {
     using ks::i18n::LanguageManager;
 
-    // 保留可编辑器粘贴的稳定字段名，64 位 ID 和时间以十进制字符串表示。
-    QString IdentifierText(const ObjectMenuRef& object)
+    // “复制全部标识”：保留可粘贴的稳定字段名，64 位 ID 和时间以十进制字符串表示。
+    // 入参 object：菜单对象；state：本次能力回读（含已核验的 PID、名称、路径，可空）。
+    QString IdentifierText(const ObjectMenuRef& object, const ObjectMenuCapabilities& state)
     {
         const bool thread = object.kind == ObjectMenuKind::Thread; // 稳定引用的对象类别。
         QJsonObject ids{ // 复制仅由所选引用证实的标识。
@@ -33,29 +38,56 @@ namespace
             {QStringLiteral("kind"), thread ? QStringLiteral("thread") : QStringLiteral("process")},
             {QStringLiteral("object_id"), QString::number(object.objectId)}
         };
+        // 已核验的强身份才写入 PID/TID 与创建时间，避免把事件头 PID 当作对象属性。
+        if (state.verifiedSubject && object.matches(*state.verifiedSubject))
+        {
+            const auto& subject = *state.verifiedSubject;
+            ids.insert(QStringLiteral("pid"), QString::number(subject.process.pid));
+            ids.insert(QStringLiteral("process_create_time"), QString::number(subject.process.createTime100ns));
+            if (subject.thread)
+            {
+                ids.insert(QStringLiteral("tid"), QString::number(subject.thread->tid));
+                ids.insert(QStringLiteral("thread_create_time"), QString::number(subject.thread->createTime100ns));
+            }
+        }
+        if (!state.processName.isEmpty())
+        {
+            ids.insert(QStringLiteral("process_name"), state.processName);
+        }
+        if (!state.imagePath.isEmpty())
+        {
+            ids.insert(QStringLiteral("image_path"), state.imagePath);
+        }
         return QString::fromUtf8(QJsonDocument(ids).toJson(QJsonDocument::Indented));
+    }
+
+    // 返回已核验对象的 PID（线程对象返回所属进程 PID）；没有强身份时返回 0。
+    quint32 VerifiedPid(const ObjectMenuRef& object, const ObjectMenuCapabilities& state)
+    {
+        return state.verifiedSubject && object.matches(*state.verifiedSubject) ? state.verifiedSubject->process.pid : 0;
     }
 
     // 未解析的对象始终显示其采样内 ID，避免把事件头 PID／TID 当作对象属性。
     QString ScopeText(const ObjectMenuRef& object)
     {
-        const QString label = ks::i18n::sourceText(object.kind == ObjectMenuKind::Thread
-            ? QStringLiteral("线程对象 ID") : QStringLiteral("进程对象 ID")); // 使用已有字段译文。
-        return label + QStringLiteral(": ") + QString::number(object.objectId);
+        // 没有关联 PID 的对象只显示记录编号；完整标识用“复制全部标识”取得。
+        return (object.kind == ObjectMenuKind::Thread
+            ? ks::i18n::sourceText(QStringLiteral("线程（记录编号 %1）"))
+            : ks::i18n::sourceText(QStringLiteral("进程（记录编号 %1）"))).arg(object.objectId);
     }
 
-    // 用数字 ID 和采样内对象 ID 同时显示范围，线程行包含真正的 owner。
+    // 已核验对象显示 PID/TID；采样内编号只放进“复制全部标识”。
     QString ScopeText(const ObjectSelection& subject)
     {
         auto& language = LanguageManager::instance(); // 当前 UI 语言。
         if (subject.thread)
         {
-            return language.text(QStringLiteral("behavior_analysis.object.thread_scope"),
-                QStringLiteral("线程 TID %1（对象 %2），所属进程 PID %3（对象 %4）"))
-                .arg(subject.thread->tid).arg(subject.thread->objectId).arg(subject.process.pid).arg(subject.process.objectId);
+            return language.text(QStringLiteral("behavior_analysis.object.thread_scope_pid"),
+                QStringLiteral("线程 TID %1（所属进程 PID %2）"))
+                .arg(subject.thread->tid).arg(subject.process.pid);
         }
-        return language.text(QStringLiteral("behavior_analysis.object.process_scope"), QStringLiteral("进程 PID %1（对象 %2）"))
-            .arg(subject.process.pid).arg(subject.process.objectId);
+        return language.text(QStringLiteral("behavior_analysis.object.process_scope_pid"), QStringLiteral("进程 PID %1"))
+            .arg(subject.process.pid);
     }
 
     // 除实际来源原因外，区分未核验、查无证据、查询错误及当前写入占用。
@@ -70,18 +102,18 @@ namespace
         switch (state.diagnostic)
         {
         case DiagnosticAvailability::Unresolved:
-            return language.text(QStringLiteral("behavior_analysis.dump.unresolved"), QStringLiteral("此对象的归档诊断证据尚未核验。")) + detail;
+            return language.text(QStringLiteral("behavior_analysis.dump.unresolved"), QStringLiteral("这个对象还没有可导出的诊断记录。")) + detail;
         case DiagnosticAvailability::Absent:
-            return language.text(QStringLiteral("behavior_analysis.dump.absent"), QStringLiteral("此对象没有身份匹配的归档诊断证据。")) + detail;
+            return language.text(QStringLiteral("behavior_analysis.dump.absent"), QStringLiteral("这次采样没有这个对象的诊断记录。")) + detail;
         case DiagnosticAvailability::Failed:
-            return language.text(QStringLiteral("behavior_analysis.dump.lookup_failed"), QStringLiteral("读取此对象的归档证据目录失败。")) + detail;
+            return language.text(QStringLiteral("behavior_analysis.dump.lookup_failed"), QStringLiteral("读取诊断记录目录失败，可重新打开菜单再试。")) + detail;
         case DiagnosticAvailability::Ready:
             if (state.verifiedSubject && object.matches(*state.verifiedSubject) && state.archive
                 && MatchesArchivedDiagnostic(*state.verifiedSubject, *state.archive))
             {
                 return {};
             }
-            return language.text(QStringLiteral("behavior_analysis.dump.invalid_evidence"), QStringLiteral("归档证据的身份、格式或描述无效。"));
+            return language.text(QStringLiteral("behavior_analysis.dump.invalid_evidence"), QStringLiteral("诊断记录的身份或格式不正确，无法导出。"));
         }
         return {};
     }
@@ -102,21 +134,21 @@ namespace
         switch (result.status)
         {
         case DiagnosticExportStatus::Saved:
-            return language.text(QStringLiteral("behavior_analysis.dump.saved"), QStringLiteral("已导出归档证据（%1 字节）。\n%2"))
+            return language.text(QStringLiteral("behavior_analysis.dump.saved"), QStringLiteral("已导出诊断记录（%1 字节）。\n%2"))
                 .arg(result.bytes).arg(path);
         case DiagnosticExportStatus::SavedPartial:
-            return language.text(QStringLiteral("behavior_analysis.dump.saved_partial"), QStringLiteral("已导出归档中的部分诊断资料（%1 字节）。\n%2\n缺口：%3"))
+            return language.text(QStringLiteral("behavior_analysis.dump.saved_partial"), QStringLiteral("已导出部分诊断记录（%1 字节）。\n%2\n缺少：%3"))
                 .arg(result.bytes).arg(path, archive.limitReason);
         case DiagnosticExportStatus::InvalidEvidence:
-            return language.text(QStringLiteral("behavior_analysis.dump.invalid_evidence"), QStringLiteral("归档证据的身份、格式或描述无效。"));
+            return language.text(QStringLiteral("behavior_analysis.dump.invalid_evidence"), QStringLiteral("诊断记录的身份或格式不正确，无法导出。"));
         case DiagnosticExportStatus::InvalidDestination:
-            return language.text(QStringLiteral("behavior_analysis.dump.invalid_destination"), QStringLiteral("请选择归档目录之外的文件作为导出目标。"));
+            return language.text(QStringLiteral("behavior_analysis.dump.invalid_destination"), QStringLiteral("请把文件保存到项目文件夹以外的位置。"));
         case DiagnosticExportStatus::SourceMissing:
-            return language.text(QStringLiteral("behavior_analysis.dump.source_missing"), QStringLiteral("找不到归档中登记的证据文件。"));
+            return language.text(QStringLiteral("behavior_analysis.dump.source_missing"), QStringLiteral("找不到登记的诊断文件，它可能已被移动或删除。"));
         case DiagnosticExportStatus::SourceReadFailed:
-            return language.text(QStringLiteral("behavior_analysis.dump.source_read_failed"), QStringLiteral("无法读取归档证据文件。"));
+            return language.text(QStringLiteral("behavior_analysis.dump.source_read_failed"), QStringLiteral("无法读取诊断文件，请检查权限后重试。"));
         case DiagnosticExportStatus::SourceMismatch:
-            return language.text(QStringLiteral("behavior_analysis.dump.source_mismatch"), QStringLiteral("证据文件的字节数、格式或 SHA-256 与归档记录不匹配。"));
+            return language.text(QStringLiteral("behavior_analysis.dump.source_mismatch"), QStringLiteral("诊断文件的大小、格式或 SHA-256 与记录不一致，文件可能已被改动。"));
         case DiagnosticExportStatus::WriteFailed:
             return language.text(QStringLiteral("behavior_analysis.dump.write_failed"), QStringLiteral("无法保存证据到所选路径。"));
         case DiagnosticExportStatus::Canceled:
@@ -192,86 +224,162 @@ bool ObjectContextMenu::popup(const QPoint& globalPosition, ObjectMenuRef object
     {
         m_menu->close();
     }
-
-    const auto state = capabilities(object); // 仅查已发布快照。
-    const QString diagnosticBlock = DiagnosticBlock(state, object, m_export->isBusy()); // 状态可由键盘读取。
-    auto& language = LanguageManager::instance(); // 打开时按当前语言和主题构建。
     auto* menu = new QMenu(m_owner); // 采用共享不透明菜单及 Qt 原生选择行为。
     m_menu = menu;
     menu->setStyleSheet(KswordTheme::ContextMenuStyle());
     connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
-
-    // 允许原生菜单先关闭，再执行回调。动作承接本次冻结的选择和可保存文件。
-    const auto addAction = [this, menu, object, archive = state.archive](Action id, const QString& text, bool available) {
-        auto* action = menu->addAction(text); // 菜单项由 QMenu 持有。
-        action->setEnabled(available);
-        connect(action, &QAction::triggered, this, [this, id, object, archive]() {
-            QTimer::singleShot(0, this, [this, id, object, archive]() { dispatch(id, object, archive); });
-        });
-    };
-    menu->addAction(state.verifiedSubject && object.matches(*state.verifiedSubject)
-        ? ScopeText(*state.verifiedSubject) : ScopeText(object))->setEnabled(false);
-    menu->addSeparator();
-    addAction(Action::View, language.text(QStringLiteral("behavior_analysis.object.view"), QStringLiteral("查看对象证据")), state.viewEvidence.available);
-    addAction(Action::Filter, language.text(QStringLiteral("behavior_analysis.object.filter"), QStringLiteral("按此对象筛选")), state.filterByObject.available);
-    addAction(Action::Copy, language.text(QStringLiteral("behavior_analysis.object.copy"), QStringLiteral("复制对象标识")), true);
-    menu->addSeparator();
-    addAction(Action::Export, language.text(QStringLiteral("behavior_analysis.dump.export"), QStringLiteral("导出 Dump…")), diagnosticBlock.isEmpty());
-    if (!diagnosticBlock.isEmpty() || !state.viewEvidence.available || !state.filterByObject.available)
+    if (!populate(menu, object))
     {
-        addAction(Action::Explain, language.text(QStringLiteral("behavior_analysis.object.action_status"), QStringLiteral("查看操作状态")), true);
+        menu->deleteLater();
+        return false;
     }
     menu->popup(globalPosition);
     return true;
 }
 
+// 把对象动作填进菜单：标题、查看/筛选、转到详情、复制子菜单、导出 Dump。
+// 禁用项直接把原因写进悬停提示（setToolTipsVisible），不再另设“查看操作状态”。
+bool ObjectContextMenu::populate(QMenu* menu, const ObjectMenuRef& object)
+{
+    if (!menu || !object.isValid())
+    {
+        return false;
+    }
+    const auto state = capabilities(object); // 仅查已发布快照。
+    const QString diagnosticBlock = DiagnosticBlock(state, object, m_export->isBusy()); // 导出不可用的原因。
+    auto& language = LanguageManager::instance(); // 打开时按当前语言和主题构建。
+    menu->setToolTipsVisible(true);
+
+    // 允许原生菜单先关闭，再执行回调。动作承接本次冻结的选择和可保存文件。
+    const auto addAction = [this, object, archive = state.archive](QMenu* target, Action id, const QString& text,
+        bool available, const QString& reason)
+    {
+        auto* action = target->addAction(text); // 菜单项由 QMenu 持有。
+        action->setEnabled(available);
+        if (!available && !reason.isEmpty())
+        {
+            action->setToolTip(reason); // 禁用原因直接显示在悬停提示里。
+        }
+        connect(action, &QAction::triggered, this, [this, id, object, archive]() {
+            QTimer::singleShot(0, this, [this, id, object, archive]() { dispatch(id, object, archive); });
+        });
+        return action;
+    };
+    const bool verified = state.verifiedSubject && object.matches(*state.verifiedSubject); // 是否有已核验的 PID/TID。
+    menu->addAction(verified ? ScopeText(*state.verifiedSubject) : ScopeText(object))->setEnabled(false);
+    menu->addSeparator();
+
+    // 查看与筛选：不可用时写明原因。
+    addAction(menu, Action::View, language.text(QStringLiteral("behavior_analysis.object.view"), QStringLiteral("查看对象证据")),
+        state.viewEvidence.available, state.viewEvidence.reason.isEmpty()
+            ? language.text(QStringLiteral("behavior_analysis.object.view_unavailable"), QStringLiteral("当前视图无法打开此对象的证据详情。"))
+            : state.viewEvidence.reason);
+    addAction(menu, Action::Filter, language.text(QStringLiteral("behavior_analysis.object.filter"), QStringLiteral("按此对象筛选")),
+        state.filterByObject.available, state.filterByObject.reason.isEmpty()
+            ? language.text(QStringLiteral("behavior_analysis.object.filter_unavailable"), QStringLiteral("当前视图无法按此对象筛选。"))
+            : state.filterByObject.reason);
+
+    // 转到进程/线程详情：历史采样同样可用，进程已退出由详情页说明；只需要已核验的 PID 与创建时间。
+    const bool thread = object.kind == ObjectMenuKind::Thread; // 线程对象打开线程详情。
+    addAction(menu, Action::Details, thread ? ks::i18n::sourceText(QStringLiteral("转到线程详情"))
+            : ks::i18n::sourceText(QStringLiteral("转到进程详情")), verified,
+        ks::i18n::sourceText(QStringLiteral("这个对象没有记录 PID 与启动时间，无法打开详情。")));
+
+    // 复制：真正的子菜单，分别复制 PID、进程名、路径和全部标识。
+    auto* copyMenu = menu->addMenu(ks::i18n::sourceText(QStringLiteral("复制"))); // 子菜单继承共享样式。
+    copyMenu->setStyleSheet(KswordTheme::ContextMenuStyle());
+    copyMenu->setToolTipsVisible(true);
+    addAction(copyMenu, Action::CopyPid, ks::i18n::sourceText(QStringLiteral("复制 PID")), verified,
+        ks::i18n::sourceText(QStringLiteral("这个对象没有记录 PID。")));
+    addAction(copyMenu, Action::CopyName, ks::i18n::sourceText(QStringLiteral("复制进程名")), !state.processName.isEmpty(),
+        ks::i18n::sourceText(QStringLiteral("这条记录没有采集到进程名。")));
+    addAction(copyMenu, Action::CopyPath, ks::i18n::sourceText(QStringLiteral("复制路径")), !state.imagePath.isEmpty(),
+        ks::i18n::sourceText(QStringLiteral("这条记录没有采集到映像路径。")));
+    addAction(copyMenu, Action::CopyAll, ks::i18n::sourceText(QStringLiteral("复制全部标识")), true, QString());
+    menu->addSeparator();
+
+    // 导出 Dump：不可用时悬停写原因。
+    addAction(menu, Action::Export, language.text(QStringLiteral("behavior_analysis.dump.export"), QStringLiteral("导出 Dump…")),
+        diagnosticBlock.isEmpty(), diagnosticBlock);
+    return true;
+}
+
+// 菜单关闭后执行动作；动作触发时重新查询能力，换样本或资格变化后给出说明。
 void ObjectContextMenu::dispatch(Action action, const ObjectMenuRef& object, const std::optional<ArchivedDiagnostic>& offeredArchive)
 {
-    if (action == Action::Copy)
-    {
-        QApplication::clipboard()->setText(IdentifierText(object));
-        return;
-    }
-
     const auto state = capabilities(object); // 刷新、换样本后仍只查询捕获的对象。
     auto& language = LanguageManager::instance(); // 当前 UI 语言。
-    if (action == Action::View && state.viewEvidence.available)
+    const bool verified = state.verifiedSubject && object.matches(*state.verifiedSubject); // 强身份是否仍然有效。
+    switch (action)
     {
-        m_callbacks.viewEvidence(object);
+    case Action::CopyAll:
+        QApplication::clipboard()->setText(IdentifierText(object, state));
         return;
-    }
-    if (action == Action::Filter && state.filterByObject.available)
-    {
-        m_callbacks.filterByObject(object);
+    case Action::CopyPid:
+        if (VerifiedPid(object, state))
+        {
+            QApplication::clipboard()->setText(QString::number(VerifiedPid(object, state)));
+        }
         return;
+    case Action::CopyName:
+        if (!state.processName.isEmpty())
+        {
+            QApplication::clipboard()->setText(state.processName);
+        }
+        return;
+    case Action::CopyPath:
+        if (!state.imagePath.isEmpty())
+        {
+            QApplication::clipboard()->setText(state.imagePath);
+        }
+        return;
+    case Action::Details:
+        if (verified)
+        {
+            const auto& subject = *state.verifiedSubject; // 菜单打开后仍匹配的强身份。
+            if (subject.thread)
+            {
+                ThreadStackTarget target; // 进程与线程创建时间一起冻结，详情窗口后台再次核验。
+                target.processId = subject.process.pid;
+                target.threadId = subject.thread->tid;
+                target.processCreationTime100ns = subject.process.createTime100ns;
+                target.threadCreationTime100ns = subject.thread->createTime100ns;
+                target.processName = state.processName;
+                ShowThreadDetailWindow(m_owner, target);
+            }
+            else
+            {
+                ks::ui::RequestOpenProcessDetail(subject.process.pid, subject.process.createTime100ns);
+            }
+        }
+        return;
+    case Action::View:
+        if (state.viewEvidence.available)
+        {
+            m_callbacks.viewEvidence(object);
+        }
+        return;
+    case Action::Filter:
+        if (state.filterByObject.available)
+        {
+            m_callbacks.filterByObject(object);
+        }
+        return;
+    case Action::Export:
+        break;
     }
 
+    // 导出：资格与证据都未变化才进入保存流程，否则说明原因。
     const QString diagnosticBlock = DiagnosticBlock(state, object, m_export->isBusy()); // 以动作触发时能力为准。
-    if (action == Action::Export && diagnosticBlock.isEmpty() && offeredArchive && offeredArchive == state.archive)
+    if (diagnosticBlock.isEmpty() && offeredArchive && offeredArchive == state.archive)
     {
         chooseExport(object, *offeredArchive);
         return;
     }
-
-    QStringList lines{ScopeText(object), object.sample.sampleId.toString(QUuid::WithoutBraces)}; // 说明所属对象及采样。
-    if ((action == Action::View || action == Action::Explain) && !state.viewEvidence.available)
-    {
-        lines << (state.viewEvidence.reason.isEmpty() ? language.text(QStringLiteral("behavior_analysis.object.view_unavailable"),
-            QStringLiteral("当前视图无法打开此对象的证据详情。")) : state.viewEvidence.reason);
-    }
-    if ((action == Action::Filter || action == Action::Explain) && !state.filterByObject.available)
-    {
-        lines << (state.filterByObject.reason.isEmpty() ? language.text(QStringLiteral("behavior_analysis.object.filter_unavailable"),
-            QStringLiteral("当前视图无法按此对象筛选。")) : state.filterByObject.reason);
-    }
-    if (action == Action::Export || action == Action::Explain)
-    {
-        lines << (!diagnosticBlock.isEmpty() ? diagnosticBlock : action == Action::Export
-            ? language.text(QStringLiteral("behavior_analysis.dump.changed"), QStringLiteral("归档证据已变化，请重新打开对象菜单。"))
-            : FormatText(state.archive->format));
-    }
     ks::ui::OpenThemedTextMessage(m_owner, QMessageBox::Information,
-        language.text(QStringLiteral("behavior_analysis.object.action_status"), QStringLiteral("查看操作状态")), lines.join(u'\n'));
+        language.text(QStringLiteral("behavior_analysis.dump.export"), QStringLiteral("导出 Dump…")),
+        ScopeText(object) + u'\n' + (!diagnosticBlock.isEmpty() ? diagnosticBlock
+            : language.text(QStringLiteral("behavior_analysis.dump.changed"), QStringLiteral("诊断记录已变化，请重新打开菜单。"))));
 }
 
 void ObjectContextMenu::chooseExport(const ObjectMenuRef& object, const ArchivedDiagnostic& offeredArchive)
@@ -306,7 +414,7 @@ void ObjectContextMenu::chooseExport(const ObjectMenuRef& object, const Archived
     if (!block.isEmpty() || offeredArchive != state.archive)
     {
         ks::ui::OpenThemedTextMessage(m_owner, QMessageBox::Warning, title, block.isEmpty() ? language.text(QStringLiteral("behavior_analysis.dump.changed"),
-            QStringLiteral("归档证据已变化，请重新打开对象菜单。")) : block);
+            QStringLiteral("诊断记录已变化，请重新打开菜单。")) : block);
         return;
     }
 

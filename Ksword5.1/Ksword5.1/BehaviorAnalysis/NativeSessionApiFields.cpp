@@ -2,6 +2,7 @@
 #include "NativeSessionApiPane.h"
 #include "../UI/StructuredFieldView.h"
 #include "../Internationalization/LanguageManager.h"
+#include "BehaviorInputFormat.h"
 
 #include <algorithm>
 
@@ -18,9 +19,7 @@ QString YesNo(bool value)
 void AppendStatus(ks::ui::FieldDocument& document, const QString& title, const project::ProjectResult& status)
 {
     document.section(title);
-    document.field(QStringLiteral("状态"), QString::fromLatin1(project::ProjectErrorName(status.error)));
-    document.field(QStringLiteral("阶段"), QString::fromLatin1(status.detail));
-    document.field(QStringLiteral("Win32 错误"), QString::number(status.nativeError));
+    document.field(QStringLiteral("结果"), ProjectFailureText(status)); // 结论在前，原始阶段与 Win32 码放在括号里。
 }
 
 // 输入一条已提交原命中与段号，追加原坐标及双语释义；不查询当前规则或归档。
@@ -93,17 +92,20 @@ void NativeSessionApiPane::AppendProgress(ks::ui::FieldDocument& document,
     document.section(QStringLiteral("API 附加与采集"));
     document.field(QStringLiteral("项目 ID"), QString::fromStdString(progress.projectId));
     document.field(QStringLiteral("采样 ID"), QString::fromStdString(progress.sampleId));
-    document.field(QStringLiteral("API 来源 PID"), QString::number(progress.request.sourcePid));
-    document.field(QStringLiteral("创建 FILETIME"), QString::number(progress.request.sourceCreationFileTime));
-    document.field(QStringLiteral("原调试目标 PID"), QString::number(progress.nativeTarget.pid));
-    document.field(QStringLiteral("最后确认的启动阶段"),
-        QString::fromLatin1(ks::winapi_monitor::CaptureStartupStageName(startup.stage)));
+    document.field(QStringLiteral("来源进程"), FormatProcessInstance(progress.request.sourcePid,
+        progress.request.sourceCreationFileTime));
+    document.field(QStringLiteral("调试目标 PID"), QString::number(progress.nativeTarget.pid));
+    document.field(QStringLiteral("当前阶段"), CaptureStartupStageText(startup.stage), true);
     // Ready只按原控制器里程碑呈现；安装和模块核验不能代替完整覆盖屏障。
     document.field(QStringLiteral("启动阶段耗时（毫秒）"), QString::number(startup.elapsedMs));
     document.field(QStringLiteral("采集已就绪"),
         YesNo(startup.stage == ks::winapi_monitor::CaptureStartupStage::Ready), true);
     document.field(QStringLiteral("就绪覆盖修订"), startup.coverageRevision
         ? QString::number(startup.coverageRevision) : QStringLiteral("—"));
+    // 原始阶段名与 FILETIME 只放技术信息，便于与 CLI 回执核对。
+    document.section(QStringLiteral("技术信息"))
+        .field(QStringLiteral("启动阶段代码"), QString::fromLatin1(ks::winapi_monitor::CaptureStartupStageName(startup.stage)))
+        .field(QStringLiteral("来源进程 FILETIME"), QString::number(progress.request.sourceCreationFileTime));
 }
 
 // 输入同次回调借用的checkpoint与规则纯值，输出规范详情字段供单目标和执行集合共用。
@@ -131,20 +133,33 @@ void NativeSessionApiPane::AppendFields(ks::ui::FieldDocument& document, const p
 {
     const auto& run = result.receipt; // 原worker公布的完整冻结回执，不重新查询任何来源。
     const auto& capture = run.capture; // 附加和管道控制结果，独立于archiveStatus。
-    document.section(QStringLiteral("同采样 API 来源"));
-    document.field(QStringLiteral("项目 ID"), QString::fromStdString(result.projectId));
-    document.field(QStringLiteral("采样 ID"), QString::fromStdString(result.sampleId));
-    document.field(QStringLiteral("API 来源 PID"), QString::number(result.request.sourcePid));
-    document.field(QStringLiteral("创建 FILETIME"), QString::number(result.request.sourceCreationFileTime));
-    document.field(QStringLiteral("同采样 API 时长（毫秒）"), QString::number(result.request.durationMs));
+    document.section(QStringLiteral("同时采集的 API"));
+    document.field(QStringLiteral("来源进程"), FormatProcessInstance(result.request.sourcePid,
+        result.request.sourceCreationFileTime));
+    document.field(QStringLiteral("采集时长"), result.request.durationMs == 0
+        ? ks::i18n::sourceText(QStringLiteral("一直采集，直到手动停止"))
+        : ks::i18n::sourceText(QStringLiteral("%1 毫秒")).arg(result.request.durationMs));
     // 原目标与来源分列，只有原owner值能说明native目标，不能相互回填。
-    document.field(QStringLiteral("原调试目标 PID"), QString::number(result.nativeTarget.pid));
-    document.field(QStringLiteral("原调试目标创建 FILETIME"), QString::number(result.nativeTarget.creationFileTime));
-    document.field(QStringLiteral("请求已接纳"), YesNo(result.accepted), true);
-    AppendStatus(document, QStringLiteral("API 准入结果"), result.admission);
+    document.field(QStringLiteral("调试目标"), FormatProcessInstance(result.nativeTarget.pid,
+        result.nativeTarget.creationFileTime));
+    document.field(QStringLiteral("请求已接受"), YesNo(result.accepted), true);
+    AppendStatus(document, QStringLiteral("采集前检查"), result.admission);
     if (!result.accepted)
     {
-        document.field(QStringLiteral("准入拒绝码"), QString::number(static_cast<unsigned>(result.rejection)));
+        // 拒绝原因换成人话；原始编号放进技术信息。
+        const auto rejection = result.rejection; // 纯值准入结论。
+        document.field(QStringLiteral("未接受原因"), rejection == project::NativeBoundApiRejection::SourceIsNativeTarget
+            ? ks::i18n::sourceText(QStringLiteral("来源进程与调试目标是同一个进程"))
+            : rejection == project::NativeBoundApiRejection::ProjectUnavailable
+            ? ks::i18n::sourceText(QStringLiteral("没有可写入的项目采样"))
+            : rejection == project::NativeBoundApiRejection::NativeUnavailable
+            ? ks::i18n::sourceText(QStringLiteral("调试会话尚未附加"))
+            : ks::i18n::sourceText(QStringLiteral("来源进程无效")));
+        document.section(QStringLiteral("技术信息"))
+            .field(QStringLiteral("项目 ID"), QString::fromStdString(result.projectId))
+            .field(QStringLiteral("采样 ID"), QString::fromStdString(result.sampleId))
+            .field(QStringLiteral("来源进程 FILETIME"), QString::number(result.request.sourceCreationFileTime))
+            .field(QStringLiteral("准入拒绝码"), QString::number(static_cast<unsigned>(result.rejection)));
         return; // 未发起采集，不能把默认空回执显示成已清退或成功空结果。
     }
 
@@ -160,8 +175,7 @@ void NativeSessionApiPane::AppendFields(ks::ui::FieldDocument& document, const p
     if (capture.startup)
     {
         // 同采样详情使用原采集器最后阶段，不从当前native停点或已保存包数推导Ready。
-        const auto stage = ks::winapi_monitor::CaptureStartupStageName(capture.startup->stage); // 稳定阶段ID，便于与CLI原回执核对。
-        document.field(QStringLiteral("最后确认的启动阶段"), QString::fromLatin1(stage));
+        document.field(QStringLiteral("最后到达的阶段"), CaptureStartupStageText(capture.startup->stage), true);
         document.field(QStringLiteral("启动阶段耗时（毫秒）"), QString::number(capture.startup->elapsedMs));
     }
     document.field(QStringLiteral("就绪覆盖修订"), capture.readyCoverageRevision
@@ -234,6 +248,17 @@ void NativeSessionApiPane::AppendFields(ks::ui::FieldDocument& document, const p
     document.field(QStringLiteral("APC 候选数"), QString::number(run.transfers.apcCandidateCount));
     document.field(QStringLiteral("上下文候选数"), QString::number(run.transfers.contextCandidateCount));
     document.field(QStringLiteral("已淘汰写入数"), QString::number(run.transfers.evictedWrites));
-    document.note(QStringLiteral("同采样仅表示保存归属；API 来源与原调试目标分别保留。采集、清退、归档和规则结果相互独立，不证明执行、区域代次或因果。"));
+    document.note(QStringLiteral("来源进程与调试目标分别记录；以上采集、清理、保存和规则结果各自独立。"));
+    // 原始标识与 FILETIME 只放技术信息，复制和导出时仍完整保留。
+    document.section(QStringLiteral("技术信息"))
+        .field(QStringLiteral("项目 ID"), QString::fromStdString(result.projectId))
+        .field(QStringLiteral("采样 ID"), QString::fromStdString(result.sampleId))
+        .field(QStringLiteral("来源进程 FILETIME"), QString::number(result.request.sourceCreationFileTime))
+        .field(QStringLiteral("调试目标 FILETIME"), QString::number(result.nativeTarget.creationFileTime));
+    if (capture.startup)
+    {
+        document.field(QStringLiteral("启动阶段代码"),
+            QString::fromLatin1(ks::winapi_monitor::CaptureStartupStageName(capture.startup->stage)));
+    }
 }
 } // namespace ks::behavior_analysis

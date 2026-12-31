@@ -35,7 +35,8 @@ namespace ks::monitor
     inline constexpr char BehaviorAnalysisProcessGroupId[] = "monitor.behavior_analysis.process_group";
     inline constexpr char BehaviorAnalysisExecutionGroupId[] = "monitor.behavior_analysis.execution_group";
     inline constexpr char BehaviorAnalysisNetworkTrafficId[] = "monitor.behavior_analysis.network_traffic"; // 同采样流量参数及只读正文入口。
-    inline constexpr std::array<MonitorNavigationSpec, 14> MonitorNavigationSpecs{{
+    // 行为分析子页顺序即页签顺序：项目、监控与事件、断点、进程集合、执行组、网络流量、行为规则。
+    inline constexpr std::array<MonitorNavigationSpec, 17> MonitorNavigationSpecs{{
         {"process-trace", "", L"进程定向", "monitor.tab.process_trace", ":/Icon/process_main.svg", "process|trace", true},
         {"kernel-callback", "", L"内核回调", "monitor.tab.kernel_callback", ":/Icon/process_threads.svg", "kernelcallback|callback", false},
         {"direct-kernel-call", "", L"直接内核调用", "monitor.tab.direct_kernel_call", ":/Icon/process_threads.svg", "directkernelcall|syscall", false},
@@ -48,9 +49,12 @@ namespace ks::monitor
         {BehaviorAnalysisRootId, "", L"行为分析", "monitor.tab.behavior_analysis", ":/Icon/process_details.svg",
             "behavioranalysis|behavior|behaviour|analysis|trace|offline", false},
         {BehaviorAnalysisSamplesId, BehaviorAnalysisRootId, L"项目", "monitor.tab.behavior_analysis.samples", "", "project|sample|archive", true},
-        {BehaviorAnalysisOverviewId, BehaviorAnalysisRootId, L"行为分析", "monitor.tab.behavior_analysis.overview", "", "overview|events|evidence|scan|network|traffic|etw|api", false},
-        {BehaviorAnalysisBreakpointsId, BehaviorAnalysisRootId, L"断点编辑", "monitor.tab.behavior_analysis.breakpoints", "", "breakpoint|debug|watch|data|write", false},
-        {BehaviorAnalysisRulesId, BehaviorAnalysisRootId, L"行为规则", "monitor.tab.behavior_analysis.rules", "", "rule|editor", false}
+        {BehaviorAnalysisOverviewId, BehaviorAnalysisRootId, L"监控与事件", "monitor.tab.behavior_analysis.overview", "", "overview|events|evidence|monitor|start|scan|etw|api", false},
+        {BehaviorAnalysisBreakpointsId, BehaviorAnalysisRootId, L"断点", "monitor.tab.behavior_analysis.breakpoints", "", "breakpoint|debug|watch|data|write", false},
+        {BehaviorAnalysisProcessGroupId, BehaviorAnalysisRootId, L"进程集合", "monitor.tab.behavior_analysis.process_group", "", "processgroup|group|suspend|resume", false},
+        {BehaviorAnalysisExecutionGroupId, BehaviorAnalysisRootId, L"执行组", "monitor.tab.behavior_analysis.execution_group", "", "executiongroup|execution|group", false},
+        {BehaviorAnalysisNetworkTrafficId, BehaviorAnalysisRootId, L"网络流量", "monitor.tab.behavior_analysis.network_traffic", "", "network|traffic|packet", false},
+        {BehaviorAnalysisRulesId, BehaviorAnalysisRootId, L"行为规则", "monitor.tab.behavior_analysis.rules", "", "rule|editor|replay", false}
     }};
     inline const MonitorNavigationSpec* FindMonitorNavigationSpec(const QString& id)
     {

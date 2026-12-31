@@ -241,7 +241,7 @@ QString OfflineSegmentOverview::archiveWindowDescription() const
     }
     if (m_snapshot->rowWindow.latest())
     {
-        return u' ' + sourceText(QStringLiteral("当前显示本采样最近窗口。"));
+        return u' ' + sourceText(QStringLiteral("显示的是这次采样最新的记录。"));
     }
     QStringList boundaries; // 每个来源分别展示排他上界，不称为全局时间页码。
     for (const auto& [lane, sequence] : m_snapshot->rowWindow.before)
@@ -252,11 +252,12 @@ QString OfflineSegmentOverview::archiveWindowDescription() const
     {
         boundaries.append(QStringLiteral("%1/semantic < %2").arg(RawLaneName(lane)).arg(sequence)); // 摘要边界与raw独立说明。
     }
-    return u' ' + sourceText(QStringLiteral("历史窗口：%1；各来源边界独立，采集不受影响。"))
+    return u' ' + sourceText(QStringLiteral("显示的是较早的记录（%1）。"))
         .arg(boundaries.join(QStringLiteral(" / ")));
 }
 
 // 同步工具带名称、悬停释义和可用性；不执行读取，也不修改采集器或过滤条件。
+// 可用时悬停写“做什么”，不可用时写原因。
 void OfflineSegmentOverview::updateArchiveWindowControls()
 {
     using ks::i18n::sourceText;
@@ -267,14 +268,20 @@ void OfflineSegmentOverview::updateArchiveWindowControls()
     const bool archived = m_snapshot && !m_snapshot->live &&
         m_snapshot->rowWindowAvailable; // 项目检查点或独立文件均须经过完整核验才具备窗口资格。
     const bool available = archived && !m_reading; // 唯一异步读槽忙时不叠加翻页请求。
-    m_earlierWindow->setAccessibleName(sourceText(QStringLiteral("查看更早归档窗口")));
-    m_earlierWindow->setToolTip(sourceText(QStringLiteral("按各来源原始序号读取更早记录；只暂停视图跟随，不停止采集。")));
-    m_earlierWindow->setEnabled(available && earlierArchiveWindow().has_value());
-    m_laterWindow->setAccessibleName(sourceText(QStringLiteral("返回较近归档窗口")));
-    m_laterWindow->setToolTip(sourceText(QStringLiteral("返回上一个成功打开的较近窗口；失败或取消不改变导航位置。")));
-    m_laterWindow->setEnabled(available && !m_windowHistory.isEmpty());
-    m_latestWindow->setAccessibleName(sourceText(QStringLiteral("查看本采样最近窗口")));
-    m_latestWindow->setToolTip(sourceText(QStringLiteral("读取当前所看采样的最近记录；不会切换到其它活动采样。")));
+    const auto unavailable = m_reading ? sourceText(QStringLiteral("正在读取，完成后可翻页。"))
+        : sourceText(QStringLiteral("打开一次已保存的采样后可翻页。")); // 三个按钮共用的不可用原因。
+    const bool canEarlier = available && earlierArchiveWindow().has_value(); // 还有更早记录。
+    m_earlierWindow->setAccessibleName(sourceText(QStringLiteral("查看更早记录")));
+    m_earlierWindow->setToolTip(canEarlier ? sourceText(QStringLiteral("向前翻看更早的记录；监控继续进行。"))
+        : available ? sourceText(QStringLiteral("已经是最早的记录。")) : unavailable);
+    m_earlierWindow->setEnabled(canEarlier);
+    const bool canLater = available && !m_windowHistory.isEmpty(); // 有可返回的较近记录。
+    m_laterWindow->setAccessibleName(sourceText(QStringLiteral("返回较近记录")));
+    m_laterWindow->setToolTip(canLater ? sourceText(QStringLiteral("回到上一次查看的较近记录。"))
+        : available ? sourceText(QStringLiteral("没有更近的记录可返回。")) : unavailable);
+    m_laterWindow->setEnabled(canLater);
+    m_latestWindow->setAccessibleName(sourceText(QStringLiteral("查看最新记录")));
+    m_latestWindow->setToolTip(available ? sourceText(QStringLiteral("跳到这次采样最新的记录；不会切换到其它采样。")) : unavailable);
     m_latestWindow->setEnabled(available);
 }
 }

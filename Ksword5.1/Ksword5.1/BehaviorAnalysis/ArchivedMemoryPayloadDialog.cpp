@@ -3,12 +3,16 @@
 #include "../../../KswordCLI/BehaviorAnalysis/Project/MemorySnapshotReader.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Project/ArchivedSourceRuleAnalysis.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Rules/BehaviorPresets.h"
+#include "BehaviorInputFormat.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ResultTableHost.h"
 #include "../UI/SecondaryPageLayout.h"
+#include "../UI/TablePresentation.h"
 #include "../UI/ThemeAccentIcon.h"
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/UI_All.h"
@@ -23,11 +27,15 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QHeaderView>
+#include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStandardItemModel>
+#include <QTableView>
 #include <QVBoxLayout>
 #include <limits>
 
@@ -72,6 +80,101 @@ namespace ks::behavior_analysis
             qint64 written = 0; // 实际写入长度，部分写不冒充成功。
             bool complete = false; // 全写及flush均成功才置位。
         };
+
+        // SegmentRow：段列表的一行，全部来自已核验的归档段，不访问活进程。
+        struct SegmentRow
+        {
+            quint64 ordinal = 0; // 段号（从 1 开始）。
+            quint64 pid = 0; // 读取时的目标 PID，计划里缺失时为 0。
+            quint64 creation = 0; // 读取时的目标创建时间（FILETIME）。
+            quint64 base = 0; // 计划范围起点。
+            quint64 length = 0; // 计划范围字节数。
+            quint64 capturedBytes = 0; // 实际读到的字节数。
+            quint64 unavailablePages = 0; // 读不到的页数。
+            bool complete = false; // 计划范围是否全部读到。
+        };
+
+        // SegmentListResult：列段结果；status 为首个失败（列到末尾时为成功）。
+        struct SegmentListResult
+        {
+            std::vector<SegmentRow> rows; // 已核验的段，按段号升序。
+            project::ProjectResult status; // 打开、身份核对或读段失败；正常读到末尾为成功。
+            bool truncated = false; // 达到 4096 段上限时为 true。
+        };
+
+        // ListSegments：后台按段号顺序核验每一段，直到没有下一段；可随时取消，取消时返回已列出的部分。
+        SegmentListResult ListSegments(const SampleRequest& request, const ks::ui::AsyncOperationToken& token)
+        {
+            SegmentListResult result; // 值结果，不持有项目句柄或控件。
+            project::ProjectDocument document; // 只读打开，不取得写租约。
+            result.status = document.Open(request.manifestPath.toStdWString(), project::ProjectAccess::ReadOnly);
+            if (!result.status || token.isCanceled())
+            {
+                return result;
+            }
+            project::SampleRecord sample; // 用目录散列复核采样身份。
+            result.status = document.ReadSample(request.sample.id.toStdString(), sample);
+            if (!result.status)
+            {
+                return result;
+            }
+            if (document.Info()->projectId != request.projectId.toStdString() ||
+                sample.info.descriptionHash != request.sample.descriptionHash.toStdString())
+            {
+                result.status = {project::ProjectError::StaleRevision, 0, "memory-payload-sample-identity"};
+                return result;
+            }
+            std::optional<std::uint64_t> previous; // 首段不猜序号，后段紧邻前段。
+            for (quint64 ordinal = 1; ordinal <= 4096; ++ordinal)
+            {
+                if (token.isCanceled())
+                {
+                    return result;
+                }
+                token.reportProgress(static_cast<qint64>(ordinal), 0, QStringLiteral("正在列出历史内存段"));
+                project::ArchivedMemorySnapshot snapshot; // 当前段，读完即释放。
+                const auto status = project::ReadMemorySnapshot(document, sample.info.sampleId, ordinal, previous, snapshot);
+                if (!status)
+                {
+                    // 读到不存在的下一段即正常结束；其它失败如实返回。
+                    if (status.error != project::ProjectError::NotFound)
+                    {
+                        result.status = status;
+                    }
+                    return result;
+                }
+                previous = snapshot.boundary.lastSequence;
+                SegmentRow row; // 本段摘要。
+                row.ordinal = ordinal;
+                row.base = snapshot.range.base;
+                row.length = snapshot.range.length;
+                row.capturedBytes = snapshot.capturedBytes;
+                row.unavailablePages = snapshot.unavailablePages;
+                row.complete = snapshot.completeRange;
+                if (const auto* target = snapshot.plan.find("target"))
+                {
+                    std::uint64_t value = 0; // 计划里的数值字段。
+                    if (const auto* pid = target->find("pid"); pid && pid->tryGetU64(value))
+                    {
+                        row.pid = value;
+                    }
+                    if (const auto* creation = target->find("creationFileTime"); creation && creation->tryGetU64(value))
+                    {
+                        row.creation = value;
+                    }
+                }
+                result.rows.push_back(row);
+            }
+            result.truncated = true;
+            return result;
+        }
+
+        // 输入起点文本：默认十六进制，可带 0x；输出非零u64。
+        std::optional<quint64> ParseRangeBase(const QString& text)
+        {
+            const auto value = ParseHexAddressText(text); // 与断点页地址输入同一规则。
+            return value && *value ? std::optional<quint64>(*value) : std::nullopt;
+        }
 
         // 输入十进制或显式0x文本，输出非零u64；不接受符号、表达式和八进制。
         std::optional<quint64> ParseRangeNumber(const QString& text)
@@ -142,6 +245,8 @@ namespace ks::behavior_analysis
                     return result;
                 }
                 result.checkedOrdinal = ordinal;
+                token.reportProgress(static_cast<qint64>(ordinal), static_cast<qint64>(request.ordinal),
+                    QStringLiteral("正在核对历史内存段"));
                 result.status = project::ReadMemorySnapshot(document, sample.info.sampleId, ordinal, previous, snapshot);
                 if (!result.status)
                 {
@@ -314,17 +419,45 @@ namespace ks::behavior_analysis
                 workspace->parameters()->addWidget(m_hint);
                 workspace->parameters()->addStretch();
 
+                // 结果区：进度行 → 状态 → 段列表 → 本段摘要 → 技术详情（JSON，默认收起）。
+                m_progress = new ks::ui::InlineProgressStrip(workspace);
+                workspace->results()->addWidget(m_progress);
                 m_status = new QLabel(workspace); // 读取/导出错误独立于最后成功的全文结果。
                 m_status->setTextFormat(Qt::PlainText);
                 m_status->setWordWrap(true);
                 m_status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); // 原生错误长路径也留在结果区宽度内。
                 m_status->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
                 workspace->results()->addWidget(m_status);
+                m_segments = new ks::ui::TableActionTableView(workspace); // 段列表：选中即读。
+                m_segments->setObjectName(QStringLiteral("behavior_analysis_memory_payload_segments"));
+                m_segmentModel = new QStandardItemModel(0, 5, m_segments);
+                m_segments->setSelectionMode(QAbstractItemView::SingleSelection);
+                m_segments->setSelectionBehavior(QAbstractItemView::SelectRows);
+                m_segments->setEditTriggers(QAbstractItemView::NoEditTriggers);
+                m_segments->verticalHeader()->hide();
+                ks::ui::ResultTableCapabilities capabilities; // 段列表只用于选择，复制/导出走紧凑操作条。
+                capabilities.actionBar = ks::ui::TableActionBarMode::Compact;
+                capabilities.headerClickSorting = false;
+                ks::ui::ResultTableHost::ensure(m_segments)->bindModel(m_segmentModel,
+                    {{0, QStringLiteral("ordinal")}, {1, QStringLiteral("process")}, {2, QStringLiteral("base")},
+                        {3, QStringLiteral("bytes")}, {4, QStringLiteral("complete")}}, capabilities);
+                ks::ui::ApplyTablePresentation(m_segments);
+                workspace->results()->addWidget(m_segments, 1);
+                m_summary = new QLabel(workspace); // 本段读取摘要，一句话结论。
+                m_summary->setTextFormat(Qt::PlainText);
+                m_summary->setWordWrap(true);
+                m_summary->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                workspace->results()->addWidget(m_summary);
+                m_details = new QPushButton(workspace); // 技术详情折叠入口。
+                m_details->setCheckable(true);
+                workspace->results()->addWidget(m_details, 0, Qt::AlignLeft);
                 m_report = new CodeEditorWidget(workspace); // 搜索、复制、全文文本导出共用同一原文。
                 m_report->setObjectName(QStringLiteral("behavior_analysis_memory_payload_report"));
                 m_report->setReadOnly(true);
                 m_report->setReadOnlyExportEnabled(true);
+                m_report->hide();
                 workspace->results()->addWidget(m_report, 1);
+                m_list = new QPushButton(workspace); // 重新列出段。
                 m_read = new QPushButton(workspace); // 读取与二进制导出均为显式执行。
                 m_save = new QPushButton(workspace);
                 m_cancel = new QPushButton(workspace);
@@ -332,11 +465,13 @@ namespace ks::behavior_analysis
                 m_read->setObjectName(QStringLiteral("behavior_analysis_memory_payload_read"));
                 m_save->setObjectName(QStringLiteral("behavior_analysis_memory_payload_export"));
                 m_cancel->setObjectName(QStringLiteral("behavior_analysis_memory_payload_cancel"));
-                ks::ui::SetThemeButtonIcon(m_read, QIcon(QStringLiteral(":/Icon/process_open_folder.svg")));
+                ks::ui::SetThemeButtonIcon(m_list, QIcon(QStringLiteral(":/Icon/process_list.svg")));
+                ks::ui::SetThemeButtonIcon(m_read, QIcon(QStringLiteral(":/Icon/memwb_tab_hex.svg")));
                 ks::ui::ApplyFlatButtonTheme(m_read, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
                 ks::ui::SetThemeButtonIcon(m_save, QIcon(QStringLiteral(":/Icon/behavior_analysis_memory_dump.svg")));
                 ks::ui::SetThemeButtonIcon(m_cancel, QIcon(QStringLiteral(":/Icon/process_stop.svg")));
                 KswordTheme::ApplyStandardIconButtonMetrics(m_cancel);
+                workspace->actions()->addWidget(m_list);
                 workspace->actions()->addWidget(m_read);
                 workspace->actions()->addWidget(m_save);
                 workspace->actions()->addWidget(m_cancel);
@@ -345,10 +480,36 @@ namespace ks::behavior_analysis
 
                 m_operation = new ks::ui::AsyncOperation(this); // 单个在途任务，读取和写文件不并行。
                 m_operation->setStateChangedCallback([this] { updateActions(); });
+                m_operation->setProgressCallback([this](const ks::ui::AsyncProgress& progress) { m_progress->setProgress(progress); });
+                m_progress->setCancelHandler([this] {
+                    m_operation->cancel(); // 取消后不再回投结果，进度行立即收起。
+                    m_progress->finish();
+                    setStatus(sourceText(QStringLiteral("读取已取消，保留上次结果。")));
+                });
+                connect(m_list, &QPushButton::clicked, this, [this] { listSegments(); });
+                connect(m_details, &QPushButton::toggled, this, [this](bool shown) {
+                    m_report->setVisible(shown);
+                    retranslateDetails();
+                });
+                connect(m_segments->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
+                    // 选中即读：段号跟随选中行，未勾选子范围时直接读取该段。
+                    const auto rows = m_segments->selectionModel()->selectedRows(); // 唯一选中行。
+                    if (rows.size() != 1)
+                    {
+                        return;
+                    }
+                    const auto ordinal = m_segmentModel->item(rows.front().row(), 0)->data(Qt::UserRole).toULongLong();
+                    m_ordinal->setValue(static_cast<int>(ordinal));
+                    if (!m_subrange->isChecked() && !m_operation->isBusy())
+                    {
+                        read();
+                    }
+                });
                 connect(m_read, &QPushButton::clicked, this, [this] { read(); });
                 connect(m_save, &QPushButton::clicked, this, [this] { save(); });
                 connect(m_cancel, &QPushButton::clicked, this, [this] {
                     m_operation->cancel(); // 不清空原结果，等待当前段核验自然返回。
+                    m_progress->finish();
                     setStatus(sourceText(QStringLiteral("读取已取消，保留上次结果。")));
                 });
                 connect(m_close, &QPushButton::clicked, this, &QDialog::close);
@@ -356,10 +517,11 @@ namespace ks::behavior_analysis
                 connect(m_base, &QLineEdit::textChanged, this, [this] { updateActions(); });
                 connect(m_length, &QLineEdit::textChanged, this, [this] { updateActions(); });
                 retranslate(); // 首帧完成标签、释义、输入底色和布局准备。
-                setStatus(sourceText(QStringLiteral("尚未读取历史内存载荷。")));
+                setStatus(sourceText(QStringLiteral("正在列出这个采样保存的内存段…")));
                 workspace->finish();
                 updateActions();
                 ks::ui::applyResponsiveWindowGeometry(this, parent, QSize(1040, 720), QSize(520, 400));
+                listSegments(); // 打开即列出段，只读历史归档，不访问活进程。
             }
 
             // 析构第一步关闭回投门禁；已受理导出事务仍由值资源完成。
@@ -383,8 +545,8 @@ namespace ks::behavior_analysis
             // 无输入，返回当前有效范围草稿；未勾选由读取器采用plan范围。
             std::optional<memory::Range> draftRange() const
             {
-                const auto base = ParseRangeNumber(m_base->text()); // 地址支持0x或十进制。
-                const auto length = ParseRangeNumber(m_length->text()); // 长度同样无损读取。
+                const auto base = ParseRangeBase(m_base->text()); // 地址默认十六进制，可带 0x。
+                const auto length = ParseRangeNumber(m_length->text()); // 长度默认十进制，带 0x 时为十六进制。
                 if (!base || !length || *length > (std::numeric_limits<quint64>::max)() - *base)
                 {
                     return std::nullopt;
@@ -403,12 +565,82 @@ namespace ks::behavior_analysis
             void updateActions()
             {
                 const bool busy = m_operation->isBusy(); // 真实在途状态，取消仍等待worker返回。
+                m_list->setEnabled(!busy);
                 m_read->setEnabled(!busy && (!m_subrange->isChecked() || draftRange().has_value()));
                 m_save->setEnabled(!busy && m_result && m_result->selection && !m_result->bytes.empty());
-                m_save->setToolTip(sourceText(QStringLiteral("仅将上次已读且完整覆盖的范围导出为新文件；已有文件不覆盖。修改参数或取消保存框仍保留结果。")));
+                // 可用时写动作，不可用时写原因。
+                m_read->setToolTip(m_read->isEnabled() ? sourceText(QStringLiteral("读取所选段，核对通过后显示内容。"))
+                    : busy ? sourceText(QStringLiteral("正在读取，请稍候或点取消。"))
+                    : sourceText(QStringLiteral("子范围的起始地址或字节数无法识别。")));
+                m_save->setToolTip(m_save->isEnabled() ? sourceText(QStringLiteral("把读到的完整范围导出为新文件；不会覆盖已有文件。"))
+                    : busy ? sourceText(QStringLiteral("正在读取，请稍候。"))
+                    : !m_result ? sourceText(QStringLiteral("请先读取一段。"))
+                    : sourceText(QStringLiteral("所选范围没有全部读到，不能导出二进制。")));
                 m_cancel->setEnabled(busy && !m_exporting);
                 m_base->setEnabled(m_subrange->isChecked());
                 m_length->setEnabled(m_subrange->isChecked());
+            }
+
+            // 列出采样里保存的全部内存段；失败时保留已列出的部分并说明原因。
+            void listSegments()
+            {
+                if (m_operation->isBusy())
+                {
+                    return;
+                }
+                setStatus(sourceText(QStringLiteral("正在列出这个采样保存的内存段…")));
+                m_progress->start(sourceText(QStringLiteral("正在列出历史内存段")));
+                m_operation->submit<SampleRequest, SegmentListResult>(m_sample, ListSegments,
+                    [this](const SegmentListResult& result, std::uint64_t) {
+                        m_progress->finish();
+                        m_segmentModel->removeRows(0, m_segmentModel->rowCount());
+                        for (const auto& row : result.rows)
+                        {
+                            QList<QStandardItem*> items{
+                                new QStandardItem(QString::number(row.ordinal)),
+                                new QStandardItem(row.pid ? FormatProcessInstance(static_cast<std::uint32_t>(row.pid), row.creation)
+                                    : sourceText(QStringLiteral("未知"))),
+                                new QStandardItem(QStringLiteral("0x%1").arg(QString::number(row.base, 16).toUpper())),
+                                new QStandardItem(QStringLiteral("%1 / %2").arg(row.capturedBytes).arg(row.length)),
+                                new QStandardItem(row.complete ? sourceText(QStringLiteral("完整"))
+                                    : sourceText(QStringLiteral("缺 %1 页")).arg(row.unavailablePages))};
+                            items[0]->setData(QVariant::fromValue<qulonglong>(row.ordinal), Qt::UserRole);
+                            for (auto* item : items)
+                            {
+                                item->setEditable(false);
+                            }
+                            m_segmentModel->appendRow(items);
+                        }
+                        if (!result.status)
+                        {
+                            setStatus(sourceText(QStringLiteral("列出内存段时出错：%1 已列出 %2 段。"))
+                                .arg(ProjectFailureText(result.status)).arg(result.rows.size()), true);
+                        }
+                        else if (result.rows.empty())
+                        {
+                            setStatus(sourceText(QStringLiteral("这个采样没有保存内存快照。在“断点”页停下时读取内存并保存后，会出现在这里。")));
+                        }
+                        else
+                        {
+                            setStatus(sourceText(result.truncated
+                                ? QStringLiteral("共列出 %1 段（已达上限）。选中一段即可读取。")
+                                : QStringLiteral("共 %1 段。选中一段即可读取。")).arg(result.rows.size()));
+                        }
+                        updateActions();
+                        return true;
+                    },
+                    [this](std::exception_ptr) {
+                        m_progress->finish();
+                        setStatus(sourceText(QStringLiteral("列出内存段时出错，请重试。")), true);
+                    });
+            }
+
+            // 技术详情入口文字随展开状态切换。
+            void retranslateDetails()
+            {
+                m_details->setText(m_details->isChecked() ? sourceText(QStringLiteral("收起技术详情"))
+                    : sourceText(QStringLiteral("查看技术详情")));
+                m_details->setToolTip(sourceText(QStringLiteral("显示读取计划、逐页诊断与校验值（JSON）。")));
             }
 
             // 显式读取点击：冻结段号和范围，仅成功核验后替换原报告；失败保留原结果。
@@ -427,33 +659,38 @@ namespace ks::behavior_analysis
                         return;
                     }
                 }
-                setStatus(sourceText(QStringLiteral("正在核验历史内存段及其前序…")));
+                setStatus(sourceText(QStringLiteral("正在读取第 %1 段…")).arg(request.ordinal));
+                m_progress->start(sourceText(QStringLiteral("正在核对历史内存段")), static_cast<qint64>(request.ordinal));
                 m_operation->submit<PayloadRequest, PayloadResult>(request, ReadPayload,
                     [this](const PayloadResult& result, std::uint64_t) {
+                        m_progress->finish();
                         if (!result.verified)
                         {
-                            setStatus(sourceText(QStringLiteral("历史内存读取失败，第 %1 段：%2 · Win32 %3。保留上次结果。"))
-                                .arg(result.checkedOrdinal).arg(QString::fromLatin1(result.status.detail)).arg(result.status.nativeError), true);
+                            setStatus(sourceText(QStringLiteral("读取第 %1 段失败：%2 上次的结果仍保留。"))
+                                .arg(result.checkedOrdinal).arg(ProjectFailureText(result.status)), true);
                             return true;
                         }
                         // 新请求缺页或越界时保留上次完整载荷；失败草稿不能改写报告及导出身份。
                         if (!result.selection && m_result && m_result->selection)
                         {
-                            setStatus(sourceText(QStringLiteral("历史内存读取失败，第 %1 段：%2 · Win32 %3。保留上次结果。"))
-                                .arg(result.request.ordinal).arg(QString::fromLatin1(result.selection.detail)).arg(result.selection.nativeError), true);
+                            setStatus(sourceText(QStringLiteral("第 %1 段的所选范围没有全部读到：%2 上次的结果仍保留。"))
+                                .arg(result.request.ordinal).arg(ProjectFailureText(result.selection)), true);
                             return true;
                         }
                         m_result = std::make_shared<const PayloadResult>(result); // 只替换完整核验的结果。
                         m_report->setRawText(result.report);
+                        m_summary->setText(sourceText(QStringLiteral("第 %1 段：0x%2 起 %3 字节。")).arg(result.request.ordinal)
+                            .arg(QString::number(result.range.base, 16).toUpper()).arg(result.range.length));
                         setStatus(sourceText(result.selection
-                            ? QStringLiteral("已读取第 %1 段，范围 0x%2，%3 字节；可导出本次原字节。")
-                            : QStringLiteral("已读取第 %1 段，范围 0x%2，%3 字节；所选范围不完整或越界，二进制导出不可用。"))
-                            .arg(result.request.ordinal).arg(result.range.base, 0, 16).arg(result.range.length), !result.selection);
+                            ? QStringLiteral("已读取第 %1 段，可以导出二进制。")
+                            : QStringLiteral("已读取第 %1 段，但所选范围没有全部读到，不能导出二进制。"))
+                            .arg(result.request.ordinal), !result.selection);
                         updateActions();
                         return true;
                     },
                     [this](std::exception_ptr) {
-                        setStatus(sourceText(QStringLiteral("历史内存操作异常，保留上次结果。")), true);
+                        m_progress->finish();
+                        setStatus(sourceText(QStringLiteral("读取时出错，上次的结果仍保留。")), true);
                     });
             }
 
@@ -480,7 +717,7 @@ namespace ks::behavior_analysis
                         m_exporting = false;
                         setStatus(result.complete
                             ? sourceText(QStringLiteral("已导出 %1 字节：%2")).arg(result.written).arg(result.path)
-                            : sourceText(QStringLiteral("导出失败，已写 %1 字节：%2\n%3。已读结果仍可重试；部分输出不代表完整文件。"))
+                            : sourceText(QStringLiteral("导出失败，只写入了 %1 字节，文件不完整：%2\n%3。读到的内容仍保留，可以重试。"))
                                 .arg(result.written).arg(result.path, result.error), !result.complete);
                         updateActions();
                         return true;
@@ -494,31 +731,44 @@ namespace ks::behavior_analysis
             // 无输入，更新固定控件正文；原JSON报告保持归档字节的技术字段和数据。
             void retranslate()
             {
-                setWindowTitle(sourceText(QStringLiteral("历史内存载荷")));
-                m_identity->setText(sourceText(QStringLiteral("项目：%1\n采样：%2\n描述 SHA-256：%3\n清单：%4"))
-                    .arg(m_sample.projectId, m_sample.sample.id, m_sample.sample.descriptionHash, m_sample.manifestPath));
-                m_section->setTitle(sourceText(QStringLiteral("历史内存读取范围")));
-                m_ordinalLabel->setText(sourceText(QStringLiteral("raw-memory 段号")));
-                m_ordinal->setToolTip(sourceText(QStringLiteral("段号为 1–4096；从第 1 段顺序核验到所选段，前序失败则停止。")));
-                m_subrange->setText(sourceText(QStringLiteral("仅选取子范围")));
-                m_subrange->setToolTip(sourceText(QStringLiteral("不勾选时使用该段计划范围；勾选后起点与长度支持十进制或 0x 十六进制。")));
+                setWindowTitle(sourceText(QStringLiteral("历史内存快照")));
+                m_identity->setText(sourceText(QStringLiteral("采样：%1\n项目：%2")).arg(m_sample.sample.title.isEmpty()
+                    ? m_sample.sample.id : m_sample.sample.title, m_sample.manifestPath));
+                m_identity->setToolTip(sourceText(QStringLiteral("项目 ID：%1\n采样 ID：%2\n描述 SHA-256：%3"))
+                    .arg(m_sample.projectId, m_sample.sample.id, m_sample.sample.descriptionHash));
+                m_section->setTitle(sourceText(QStringLiteral("读取范围")));
+                m_ordinalLabel->setText(sourceText(QStringLiteral("段号")));
+                m_ordinal->setToolTip(sourceText(QStringLiteral("也可以在右侧列表里选中一段。")));
+                m_subrange->setText(sourceText(QStringLiteral("只读取其中一部分")));
+                m_subrange->setToolTip(sourceText(QStringLiteral("不勾选时读取整段；勾选后填写起始地址和字节数。")));
                 m_baseLabel->setText(sourceText(QStringLiteral("起始地址")));
-                m_lengthLabel->setText(sourceText(QStringLiteral("范围字节数")));
-                m_base->setToolTip(sourceText(QStringLiteral("起始地址支持十进制或 0x 十六进制。")));
-                m_length->setToolTip(sourceText(QStringLiteral("长度支持十进制或 0x 十六进制，单位为字节。")));
-                m_hint->setText(sourceText(QStringLiteral("仅读取本采样的 raw-memory 历史归档。逐页成功字节与失败诊断完整保留，不补零；这是范围载荷，不是全进程转储，也不判定 Shellcode。")));
-                m_read->setText(sourceText(QStringLiteral("读取历史内存")));
-                m_read->setToolTip(sourceText(QStringLiteral("冻结本次段号与范围，核验同一采样历史归档；失败可原位重试。")));
+                m_lengthLabel->setText(sourceText(QStringLiteral("字节数")));
+                m_base->setPlaceholderText(QStringLiteral("0x..."));
+                m_base->setToolTip(sourceText(QStringLiteral("十六进制，可带 0x。")));
+                m_length->setToolTip(sourceText(QStringLiteral("默认十进制；带 0x 时按十六进制。")));
+                m_hint->setText(sourceText(QStringLiteral("只读取这个采样里已保存的内存快照，读不到的页会标出，不补零。")));
+                m_list->setText(sourceText(QStringLiteral("重新列出")));
+                m_list->setToolTip(sourceText(QStringLiteral("重新列出这个采样保存的内存段。")));
+                m_read->setText(sourceText(QStringLiteral("读取所选段")));
                 m_save->setText(sourceText(QStringLiteral("导出二进制")));
                 m_cancel->setAccessibleName(sourceText(QStringLiteral("取消读取")));
-                m_cancel->setToolTip(sourceText(QStringLiteral("取消读取并保留上次结果；当前段核验完成后结束。")));
+                m_cancel->setToolTip(sourceText(QStringLiteral("取消读取，保留上次的结果。")));
                 m_close->setText(sourceText(QStringLiteral("关闭")));
-                m_close->setToolTip(sourceText(QStringLiteral("关闭历史内存载荷窗口。")));
-                m_report->setPlaceholderText(sourceText(QStringLiteral("显式读取后显示原 plan/end、逐页诊断、成功字节计数与来源 SHA-256。")));
+                m_close->setToolTip(sourceText(QStringLiteral("关闭窗口。")));
+                m_segmentModel->setHorizontalHeaderLabels({sourceText(QStringLiteral("段号")), sourceText(QStringLiteral("进程")),
+                    sourceText(QStringLiteral("起始地址")), sourceText(QStringLiteral("读到 / 计划字节")), sourceText(QStringLiteral("是否完整"))});
+                m_report->setPlaceholderText(sourceText(QStringLiteral("读取后显示读取计划、逐页诊断与校验值。")));
+                retranslateDetails();
                 updateActions();
             }
 
             SampleRequest m_sample; // 工具打开时冻结的原项目与采样。
+            ks::ui::InlineProgressStrip* m_progress = nullptr; // 列段与读取的页内进度。
+            QTableView* m_segments = nullptr; // 段列表，选中即读。
+            QStandardItemModel* m_segmentModel = nullptr; // 段列表模型，第一列 UserRole 存段号。
+            QLabel* m_summary = nullptr; // 本段读取摘要。
+            QPushButton* m_details = nullptr; // 技术详情（JSON）折叠入口。
+            QPushButton* m_list = nullptr; // 重新列出段。
             ks::ui::AsyncOperation* m_operation = nullptr; // 唯一异步控制器，析构先关闭。
             std::shared_ptr<const PayloadResult> m_result; // 上次成功核验的完整结果，草稿独立。
             QLabel* m_identity = nullptr; // 固定项目/sample身份。

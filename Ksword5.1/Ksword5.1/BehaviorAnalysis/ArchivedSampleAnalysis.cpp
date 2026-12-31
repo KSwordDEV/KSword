@@ -49,8 +49,8 @@ namespace
             {"memory-unmap-request", QStringLiteral("解除映射请求")}, // 追加类别，保留既有枚举及计数索引。
             {"thread-resume", QStringLiteral("线程恢复请求")}, // 与新增枚举同序，不重排旧采样的分类索引。
             {"process-query", QStringLiteral("进程信息查询")}, // NtQueryInformationProcess的单次分类，不推断缓冲区内容。
-            {"context-restore-request", QStringLiteral("上下文恢复请求（AACR1）")}, // 仅追加，不重排旧采样类别索引。
-            {"callback-entry", QStringLiteral("回调进入前观察（AACB1）")}, // 内部观察类别独立计数。
+            {"context-restore-request", QStringLiteral("上下文恢复请求")}, // 仅追加，不重排旧采样类别索引。
+            {"callback-entry", QStringLiteral("回调进入")}, // 内部观察类别独立计数。
         }};
         return categories;
     }
@@ -72,25 +72,25 @@ namespace
     // 按单一通道格式化已验边界，无终段和坏段分别报告。
     QString LaneStatus(SegmentEnd end, quint64 last, quint64 failed)
     {
-        QString status; // 当前通道可核对的回执。
+        QString status; // 当前通道可核对的状态说明。
         switch (end)
         {
         case SegmentEnd::Complete:
-            status = sourceText(QStringLiteral("已核验终段。"));
+            status = sourceText(QStringLiteral("记录已完整保存。"));
             break;
         case SegmentEnd::IncompleteSample:
-            status = sourceText(QStringLiteral("归档尚未收尾。"));
+            status = sourceText(QStringLiteral("记录还没有保存完。"));
             break;
         case SegmentEnd::PreviewLimit:
-            status = sourceText(QStringLiteral("已达到离线预览上限。"));
+            status = sourceText(QStringLiteral("只读取了前一部分记录。"));
             break;
         default:
-            status = sourceText(QStringLiteral("无法验证项目检查点或其引用的归档数据。"));
+            status = sourceText(QStringLiteral("记录读取或校验失败。"));
             break;
         }
         if (last)
         {
-            status += u' ' + sourceText(QStringLiteral("已验证至第 %1 段。")).arg(last);
+            status += u' ' + sourceText(QStringLiteral("已确认到第 %1 段。")).arg(last);
         }
         if (failed)
         {
@@ -108,7 +108,7 @@ QString MixedArchiveStatus(const MixedArchiveReadback& mixed, quint64 apiLast, q
     {
         etw += u' ' + sourceText(QStringLiteral("停止位置：%1 字节。")).arg(mixed.etwFailureOffset);
     }
-    return sourceText(QStringLiteral("API (raw)：%1\nETW (raw-etw)：%2"))
+    return sourceText(QStringLiteral("API 记录：%1\nETW 记录：%2"))
         .arg(LaneStatus(mixed.apiEnd, apiLast, apiFailed), etw);
 }
 
@@ -122,27 +122,27 @@ void AppendArchivedSampleAnalysisStatus(ks::ui::FieldDocument& document, const A
     }
     if (analysis.legacyUnpublished)
     {
-        document.note(QStringLiteral("旧 API 跟随归档没有持久提交标记。"));
+        document.note(QStringLiteral("这是旧版本保存的 API 记录，无法确认是否完整。"));
     }
     else if (analysis.end == SegmentEnd::PreviewLimit)
     {
-        document.note(QStringLiteral("已达到自动分析的读取上限。打开采样归档可查看其余记录。"));
+        document.note(QStringLiteral("这里只统计了前 32 段。点“查看记录”可读取全部。"));
     }
     else if (analysis.end == SegmentEnd::IncompleteSample)
     {
-        document.note(QStringLiteral("采样尚未发布终段。可重新读取采样以更新结果。"));
+        document.note(QStringLiteral("采样还没有保存完，可能仍在监控中；稍后重新读取可更新。"));
     }
     else if (analysis.end == SegmentEnd::Unavailable)
     {
-        document.note(QStringLiteral("此采样暂无可读取的归档。"));
+        document.note(QStringLiteral("这项采样没有可读取的记录。"));
     }
     else if (analysis.end == SegmentEnd::InvalidCallbackBatch)
     {
-        document.note(QStringLiteral("KSwordARK 回调归档读取或核验失败。"));
+        document.note(QStringLiteral("驱动回调记录读取或校验失败。"));
     }
     else if (analysis.end != SegmentEnd::Complete)
     {
-        document.note(QStringLiteral("归档读取或核验失败。可重新读取采样。"));
+        document.note(QStringLiteral("记录读取或校验失败，可重新读取采样。"));
     }
     if (analysis.failedSegment)
     {
@@ -150,12 +150,12 @@ void AppendArchivedSampleAnalysisStatus(ks::ui::FieldDocument& document, const A
     }
 }
 
-// 返回可辨识的类别、API 名称和 raw 坐标，供下拉选项使用。
+// 返回“类别 · API · 记录号”，供下拉选项使用；记录号与记录表的序号一致。
 QString ArchivedClueLabel(const SampleSensitiveClue& clue)
 {
     const auto& family = Categories()[static_cast<std::size_t>(clue.family)]; // 由归档分类器核对的类别。
-    return QStringLiteral("%1 · %2 · raw/%3 #%4")
-        .arg(ks::i18n::sourceText(family.name), clue.api).arg(clue.segment).arg(clue.sequence);
+    return ks::i18n::sourceText(QStringLiteral("%1 · %2 · 记录 #%3"))
+        .arg(ks::i18n::sourceText(family.name), clue.api).arg(clue.sequence);
 }
 
 // 工作线程复用正式回放的格式、身份和完整性验证，再从同一窗口提取证据。
@@ -216,7 +216,7 @@ ArchivedSampleAnalysis ReadArchivedSampleAnalysis(const SampleRequest& request, 
 // 将样本、归档来源和类别显示在同一份字段报告中。每个分支仅表示分类路径。
 void AppendArchivedSampleAnalysis(ks::ui::FieldDocument& document, const ArchivedSampleAnalysis& analysis)
 {
-    document.section(QStringLiteral("采样分析"));
+    document.section(QStringLiteral("记录概况"));
     AppendArchivedSampleAnalysisStatus(document, analysis);
     if (!analysis.verified)
     {
@@ -225,59 +225,49 @@ void AppendArchivedSampleAnalysis(ks::ui::FieldDocument& document, const Archive
 
     if (analysis.mixed)
     {
-        // 水位已按通道列在回执中；归档数也分别显示，不把 UI 窗口当作源记录数。
-        document.field(QStringLiteral("API 归档记录数"), QString::number(analysis.archiveRows));
-        document.field(QStringLiteral("ETW 归档记录数"), QString::number(analysis.mixed->etwVerifiedRows));
+        // API 与 ETW 两路记录分别计数，不把本页统计范围当作全部记录数。
+        document.field(QStringLiteral("API 记录数"), QString::number(analysis.archiveRows));
+        document.field(QStringLiteral("ETW 记录数"), QString::number(analysis.mixed->etwVerifiedRows));
     }
     else
     {
-        document.field(QStringLiteral("已核验末段"), QString::number(analysis.lastSegment));
-        document.field(QStringLiteral("归档记录数"), QString::number(analysis.archiveRows));
+        document.field(QStringLiteral("已确认段数"), QString::number(analysis.lastSegment));
+        document.field(QStringLiteral("记录数"), QString::number(analysis.archiveRows));
     }
     if (analysis.callbackBatch)
     {
         document.note(CallbackArchiveStatus(analysis.windowRows));
         AppendCallbackBatchFields(document, *analysis.callbackBatch);
-        document.field(QStringLiteral("归档线程创建观测数"), QString::number(analysis.windowRows));
+        document.field(QStringLiteral("线程创建记录数"), QString::number(analysis.windowRows));
         return;
     }
-    document.field(QStringLiteral("分析窗口行数"), QString::number(analysis.windowRows));
-    document.note(QStringLiteral("跨进程因果关系缺少已核验的执行方、目标及操作结果。"));
+    document.field(QStringLiteral("参与统计的记录"), QString::number(analysis.windowRows));
+    document.note(QStringLiteral("下面只按 API 类别计数；进程之间的关系请在关系图中查看。"));
 
-    document.section(QStringLiteral("归档分类流程"));
-    document.field(QStringLiteral("采样 → ETW 报头"), QString::number(analysis.etwRows));
-    document.field(QStringLiteral("采样 → 网络观测"), QString::number(analysis.networkRows));
-    document.field(QStringLiteral("采样 → 进程区间"), QString::number(analysis.processRows));
+    document.section(QStringLiteral("记录分类"));
+    document.field(QStringLiteral("ETW 事件"), QString::number(analysis.etwRows));
+    document.field(QStringLiteral("网络记录"), QString::number(analysis.networkRows));
+    document.field(QStringLiteral("进程活动"), QString::number(analysis.processRows));
     const auto& categories = Categories(); // 界面使用相同顺序显示全部已知类别。
     for (std::size_t index = 0; index < categories.size(); ++index)
     {
         document.field(categories[index].name, QString::number(analysis.familyCounts[index]));
     }
 
-    document.section(QStringLiteral("敏感 API 线索"));
+    document.section(QStringLiteral("关键 API 调用"));
     if (analysis.recentClues.isEmpty())
     {
-        document.note(QStringLiteral("当前窗口没有匹配这五类的 API 观测。"));
+        document.note(QStringLiteral("统计范围内没有关键 API 调用。"));
         return;
     }
     // 只有静态模板参与本地化，导出名及原始坐标保留原样。
-    document.note(QStringLiteral("按原始顺序列出最近最多 32 条线索。API 线索的实际效果仍待核验。"));
+    document.note(QStringLiteral("按时间顺序列出最近 32 次调用；这里只记录调用本身，调用结果请在记录中查看。"));
     for (const auto& clue : analysis.recentClues)
     {
         const auto family = categories[static_cast<std::size_t>(clue.family)].name; // 稳定类别对应的文案。
-        // 缺尾记声明的旧导入只显示原始序号；无导入尾记的跟随档仍为 JSONL 读回。
-        using Ksword::Evidence::ApiMonitorArchiveSource;
-        QString sourceLabel = QStringLiteral("events.jsonl #"); // 关闭的 JSONL 或被动跟随的原坐标。
-        if (clue.archiveSource == ApiMonitorArchiveSource::CooperativePipe)
-        {
-            sourceLabel = ks::i18n::sourceText(QStringLiteral("合作流水号（非 JSONL 行号）")) + QLatin1Char(' ');
-        }
-        else if (clue.archiveSource == ApiMonitorArchiveSource::LegacyUnspecified)
-        {
-            sourceLabel = ks::i18n::sourceText(QStringLiteral("原始序号（输入类型未声明）")) + QLatin1Char(' ');
-        }
-        const auto location = QStringLiteral("raw/%1 #%2 · %3%4") // Stored 坐标与源坐标分别呈现。
-            .arg(clue.segment).arg(clue.sequence).arg(sourceLabel).arg(clue.sourceSequence);
+        // 记录号与记录表一致；段号和来源序号便于与原始数据核对。
+        const auto location = ks::i18n::sourceText(QStringLiteral("记录 #%1 · 第 %2 段 · 来源 #%3"))
+            .arg(clue.sequence).arg(clue.segment).arg(clue.sourceSequence);
         document.field(clue.api, location + QStringLiteral(" · ") + ks::i18n::sourceText(family));
         document.nodes.last().children.last().translateName = false;
     }

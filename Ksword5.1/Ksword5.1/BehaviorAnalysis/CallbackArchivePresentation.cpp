@@ -1,75 +1,67 @@
 #include "CallbackArchivePresentation.h"
+#include "BehaviorRuleText.h"
 #include "OfflineSegmentReader.h"
 
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../UI/StructuredFieldView.h"
+
+#include <QAction>
+#include <QMenu>
 
 namespace ks::behavior_analysis
 {
 namespace
 {
     using ks::i18n::sourceText;
-    using Ksword::BehaviorAnalysis::CallbackBatchState;
     using Ksword::BehaviorAnalysis::kProjectCallbackSourceId;
-
-    // 由回执枚举返回本地化源文案，描述一次原生读取的游标状态。
-    QString CursorStateText(CallbackBatchState state)
-    {
-        switch (state)
-        {
-        case CallbackBatchState::CaughtUp:
-            return QStringLiteral("已读至本次源快照末尾");
-        case CallbackBatchState::MoreAvailable:
-            return QStringLiteral("源快照仍有后续记录");
-        case CallbackBatchState::SnapshotRace:
-            return QStringLiteral("源快照在读取期间发生变化");
-        case CallbackBatchState::NotRead:
-            return QStringLiteral("未知");
-        }
-        return QStringLiteral("未知");
-    }
-
-    // 显示源回执提供的值，数值零单独保留；空字段使用本地化的未知。
-    template<class Number>
-    QString ReportedNumber(const std::optional<Number>& value)
-    {
-        return value ? QString::number(static_cast<qulonglong>(*value)) : sourceText(QStringLiteral("未知"));
-    }
 }
 
-// 返回已识别的回调观测标签，供表、关系叶项和关键字筛选复用。
+// 返回回调记录的标签，供表、关系图叶项和关键字筛选复用。
 QString CallbackArchiveRowLabel()
 {
     return sourceText(QStringLiteral("KSwordARK 线程创建回调"));
 }
 
-// 输入为核验通过的归档观测数；提示整批的可读性和实际采集覆盖是两个字段。
+// 整批状态：先写已确认，再写无法确定是否完整采集。
 QString CallbackArchiveStatus(qsizetype observationCount)
 {
     return observationCount == 0
-        ? sourceText(QStringLiteral("已核验 KSwordARK 回调空批次。采集覆盖未知。"))
-        : sourceText(QStringLiteral("已核验 KSwordARK 回调批次。采集覆盖未知。"));
+        ? sourceText(QStringLiteral("KSwordARK 回调记录已确认，本批没有记录；无法确定是否完整采集。"))
+        : sourceText(QStringLiteral("KSwordARK 回调记录已确认；无法确定是否完整采集。"));
 }
 
-// 向当前规范文档加入整批的来源和游标诊断，供详情视图、复制与导出共用。
+// 整批字段：只给出是否完整采集；游标与块坐标不进入可复制字段。
 void AppendCallbackBatchFields(ks::ui::FieldDocument& document, const SegmentCallbackBatch& batch)
 {
-    Q_UNUSED(batch); // 归档游标与块坐标只服务内部回读，不进入可复制字段。
-    document.section(QStringLiteral("KSwordARK 回调批次"))
-        .field(QStringLiteral("采集覆盖"), QStringLiteral("未知"), true);
+    Q_UNUSED(batch);
+    document.section(QStringLiteral("KSwordARK 回调记录"))
+        .field(QStringLiteral("是否完整采集"), QStringLiteral("无法确定"), true);
 }
 
-// 只在当前行具有回调原包时调用，显示同一 raw 段的实际记录和原包坐标。
+// 一条回调记录：本地时间与上下文 PID/TID；原始时间值和序号放进折叠的技术信息。
 void AppendCallbackObservation(ks::ui::FieldDocument& document, const QString& sampleId, const SegmentRow& row)
 {
-    Q_UNUSED(sampleId); // 采样身份保留在快照中，不进入用户可见详情。
-    const auto& callback = *row.archivedCallback; // 当前所选回调记录的冻结值。
+    Q_UNUSED(sampleId); // 采样身份保留在快照里，不进入可见详情。
+    if (!row.archivedCallback)
+    {
+        return;
+    }
+    const auto& callback = *row.archivedCallback; // 选中的回调记录。
+    const auto time = callback.timeUtc100ns > 0
+        ? FiletimeLocalText(static_cast<quint64>(callback.timeUtc100ns)) : sourceText(QStringLiteral("未知")); // 本地时间。
     document.section(QStringLiteral("KSwordARK 线程创建回调"))
-        .field(QStringLiteral("观察时间"), QString::number(callback.timeUtc100ns))
-        .note(QStringLiteral("进程和线程实例、实际写入、执行及跨进程归因均未知。"));
+        .field(QStringLiteral("发生时间"), time)
+        .field(QStringLiteral("上下文 PID"), callback.contextPid ? QString::number(*callback.contextPid) : sourceText(QStringLiteral("未知")))
+        .field(QStringLiteral("上下文 TID"), callback.contextTid ? QString::number(*callback.contextTid) : sourceText(QStringLiteral("未知")))
+        .note(QStringLiteral("只记录回调发生的时间和上下文 PID/TID；目标线程身份和之后的执行需看其它记录。"));
+    document.section(QStringLiteral("技术信息"))
+        .field(QStringLiteral("回调序号"), QString::number(callback.sourceSequence))
+        .field(QStringLiteral("原始时间（FILETIME）"), QString::number(callback.timeUtc100ns));
+    document.nodes.last().initiallyExpanded = false;
 }
 
-// 仅匹配回调行已有的来源 ID、原生序号和上下文提示。目标编号由表格筛选处理。
+// 匹配回调来源 ID、原生序号和上下文 PID/TID。
 bool MatchesCallbackKeyword(const SegmentRow& row, const QString& keyword)
 {
     if (!row.archivedCallback)
@@ -81,5 +73,26 @@ bool MatchesCallbackKeyword(const SegmentRow& row, const QString& keyword)
         QString::number(callback.sourceSequence).contains(keyword) ||
         (callback.contextPid && QString::number(*callback.contextPid).contains(keyword)) ||
         (callback.contextTid && QString::number(*callback.contextTid).contains(keyword));
+}
+
+// 回调只有上下文 PID，没有启动时间：菜单写明“按 PID 打开”。
+int AppendCallbackJumpActions(QMenu& menu, const SegmentRow& row, bool addSeparator)
+{
+    if (!row.archivedCallback || !row.archivedCallback->contextPid || *row.archivedCallback->contextPid == 0)
+    {
+        return 0;
+    }
+    const auto pid = *row.archivedCallback->contextPid; // 冻结的上下文 PID。
+    if (addSeparator)
+    {
+        menu.addSeparator();
+    }
+    auto* action = menu.addAction(sourceText(QStringLiteral("按 PID 打开进程 %1")).arg(pid)); // 菜单项。
+    action->setToolTip(sourceText(QStringLiteral("打开当前占用这个 PID 的进程，可能已不是当时的进程")));
+    QObject::connect(action, &QAction::triggered, &menu, [pid]()
+    {
+        ks::ui::RequestOpenProcessDetail(pid, 0);
+    });
+    return 1;
 }
 }

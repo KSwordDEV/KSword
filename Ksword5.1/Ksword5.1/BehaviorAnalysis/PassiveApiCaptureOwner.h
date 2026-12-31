@@ -232,6 +232,8 @@ namespace ks::behavior_analysis
         // 图/工具条读取原worker已发布强实例；无成员或已停止返回空，不查询目标进程。
         std::optional<Ksword::BehaviorAnalysis::ApiTransferControl::MemberState> transferMember(
             quint32 pid, quint64 creationTime) const;
+        // 返回原worker已发布的全部成员副本（只读，供“已挂起 N 个进程”等统计）；无活动会话时为空，不查询目标进程。
+        std::vector<Ksword::BehaviorAnalysis::ApiTransferControl::MemberState> transferMembers() const;
         // 输入点击时冻结的原owner状态和动作，返回意图是否接纳；实际结果仍由同一worker发布。
         bool requestTransferMember(const Ksword::BehaviorAnalysis::ApiTransferControl::MemberState& expected,
             Ksword::BehaviorAnalysis::ApiTransferControl::MemberAction action);

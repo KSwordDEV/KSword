@@ -8,6 +8,7 @@
 
 #include "../Framework/BackgroundTaskRegistry.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../ksword/process/process.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
@@ -47,25 +48,49 @@ namespace
         switch (reason)
         {
         case ToolbarDisabledReason::CaptureAlreadyInProgress:
-            return sourceText(QStringLiteral("已有监控会话在运行或启动中。"));
+            return sourceText(QStringLiteral("已有监控在运行，先结束它再开始新的。"));
         case ToolbarDisabledReason::CaptureStopping:
-            return sourceText(QStringLiteral("正在停止监控。"));
+            return sourceText(QStringLiteral("正在结束监控，请稍候。"));
         case ToolbarDisabledReason::CaptureCleanupPending:
-            return sourceText(QStringLiteral("请先完成上一次监控的清退。"));
+            return sourceText(QStringLiteral("上次监控还在收尾，完成后再试。"));
         case ToolbarDisabledReason::ArchiveReadInProgress:
-            return sourceText(QStringLiteral("正在读取归档。"));
+            return sourceText(QStringLiteral("正在读取采样，完成后再试。"));
         // 已在跟随和等待下一次发布都不需要用户重复启动跟随。
         case ToolbarDisabledReason::AlreadyFollowing:
-            return sourceText(QStringLiteral("正在跟随实时记录。"));
+            return sourceText(QStringLiteral("已经在显示最新记录。"));
         case ToolbarDisabledReason::FollowingAwaitingPreview:
-            return sourceText(QStringLiteral("正在等待本次监控的实时记录。"));
+            return sourceText(QStringLiteral("正在等待本次监控的第一批记录。"));
         case ToolbarDisabledReason::PreviewUnavailable:
-            return sourceText(QStringLiteral("没有可显示的实时窗口。"));
+            return sourceText(QStringLiteral("没有正在进行的监控。"));
         case ToolbarDisabledReason::CaptureUnavailable:
-            return sourceText(QStringLiteral("当前无法启动监控。"));
+            return sourceText(QStringLiteral("现在无法开始监控。"));
         default:
-            return sourceText(QStringLiteral("当前没有可停止的监控会话。"));
+            return sourceText(QStringLiteral("没有正在进行的监控。"));
         }
+    }
+
+    // 把 ETW 会话返回的技术错误转成“发生了什么，怎么办（原始码）”；不认识的错误原样放进括号。
+    // 入参 raw：LiveEtwReceipt::error 原文（如“OpenProcess/GetProcessTimes: 5”）。
+    QString LiveEtwErrorText(const QString& raw)
+    {
+        const auto code = raw.section(u':', -1).trimmed(); // 冒号后的 Win32 码。
+        if (raw.startsWith(QStringLiteral("OpenProcess/GetProcessTimes:")))
+        {
+            return sourceText(QStringLiteral("无法打开目标进程：它可能已经退出，或需要以管理员身份运行 KSword。（Win32 %1）")).arg(code);
+        }
+        if (raw.startsWith(QStringLiteral("WaitForSingleObject:")))
+        {
+            return sourceText(QStringLiteral("目标进程已经退出，没有开始记录。（Win32 %1）")).arg(code);
+        }
+        if (raw.startsWith(QStringLiteral("GetProcessTimes:")))
+        {
+            return sourceText(QStringLiteral("读取目标进程信息失败，请重新选择进程后再试。（Win32 %1）")).arg(code);
+        }
+        if (raw.startsWith(QStringLiteral("StartTrace=")))
+        {
+            return sourceText(QStringLiteral("ETW 会话没有正常运行，可能需要以管理员身份运行 KSword。（%1）")).arg(raw);
+        }
+        return raw;
     }
 
     // 将归档收尾与活动会话状态分开报告；分段回读不代表已发布双流检查点。
@@ -73,15 +98,15 @@ namespace
     {
         if (!hasProject)
         {
-            return sourceText(QStringLiteral("未归档"));
+            return sourceText(QStringLiteral("未保存到项目"));
         }
         if (!archive.error.isEmpty())
         {
-            return sourceText(QStringLiteral("归档失败，已核验 %1 段：%2")).arg(archive.verifiedSegments).arg(archive.error);
+            return sourceText(QStringLiteral("保存失败：%2（已保存 %1 段）")).arg(archive.verifiedSegments).arg(archive.error);
         }
         return (archive.finished
-            ? sourceText(QStringLiteral("归档已收尾 · 已核验 %1 个原始段 · 未归档记录 %2 条"))
-            : sourceText(QStringLiteral("归档中 · 已核验 %1 个原始段 · 队列丢失 %2 条")))
+            ? sourceText(QStringLiteral("已保存 · 共 %1 段 · 未保存的记录 %2 条"))
+            : sourceText(QStringLiteral("保存中 · 已保存 %1 段 · 丢失 %2 条")))
             .arg(archive.verifiedSegments).arg(archive.dropped);
     }
 }
@@ -89,43 +114,23 @@ namespace
 // 组装共享工具带和后台任务登记。显隐只影响实时投影，不改变原生所有权。
 void OfflineSegmentOverview::createLiveControls(ks::ui::FlowLayout* parameters, ks::ui::FlowLayout* actions)
 {
-    // 采样参数保持在工作台，浮窗只承载操作按钮。
-    auto* inputBand = parameters->parentWidget(); // 参数输入随总览布局换行。
-    auto* actionBand = actions->parentWidget(); // 浮出时保留原按钮的身份与连接。
-    m_pidInput = new QLineEdit(inputBand);
-    m_pidInput->setObjectName(QStringLiteral("behavior_analysis_target_pid"));
-    m_pidInput->setMaxLength(10);
-    m_pidInput->setMaximumWidth(132);
-    m_providerInput = new QLineEdit(inputBand);
-    m_providerInput->setObjectName(QStringLiteral("behavior_analysis_etw_provider"));
-    m_providerInput->setMaxLength(38);
-    m_startLive = new QPushButton(actionBand);
-    m_startLive->setObjectName(QStringLiteral("behavior_analysis_start"));
-    m_stopLive = new QPushButton(actionBand);
-    m_stopLive->setObjectName(QStringLiteral("behavior_analysis_stop"));
-    m_followLive = new QPushButton(actionBand);
+    // 旧的“手填 PID / Provider GUID”输入已删除：“仅 ETW”方式改由开始面板选进程和提供程序，
+    // 再调用 startEtwOnlyCapture；结束 ETW 监控与 API 监控共用会话行的“结束监控”。
+    Q_UNUSED(parameters);
+    auto* actionBand = actions->parentWidget(); // 调试工具条的动作带，浮出时保留原按钮的身份与连接。
+    // “恢复实时”属于常用会话动作，由 createSessionBar 放进页内会话行，带文字。
+    m_followLive = new QPushButton(sourceText(QStringLiteral("恢复实时")), actionBand);
     m_followLive->setObjectName(QStringLiteral("behavior_analysis_follow_live"));
-    KswordTheme::ApplyStandardIconButtonMetrics(m_followLive);
-    ks::ui::SetThemeButtonIcon(m_followLive, QIcon(QStringLiteral(":/Icon/behavior_analysis_global_continue.svg"))); // 沿用现有恢复实时动作图标。
+    ks::ui::SetThemeButtonIcon(m_followLive, QIcon(QStringLiteral(":/Icon/log_track.svg"))); // “跟随最新”，与继续类动作区分。
     m_captureArchive = new QPushButton(actionBand);
     m_captureArchive->setObjectName(QStringLiteral("behavior_analysis_open_capture_archive"));
     KswordTheme::ApplyStandardIconButtonMetrics(m_captureArchive);
-    ks::ui::SetThemeButtonIcon(m_captureArchive, QIcon(QStringLiteral(":/Icon/process_open_folder.svg")));
+    ks::ui::SetThemeButtonIcon(m_captureArchive, QIcon(QStringLiteral(":/Icon/disk_storage.svg"))); // 与“打开项目”的文件夹图标区分。
     m_breakpointPage = new QPushButton(actionBand);
     m_breakpointPage->setObjectName(QStringLiteral("behavior_analysis_open_breakpoints"));
     KswordTheme::ApplyStandardIconButtonMetrics(m_breakpointPage);
     ks::ui::SetThemeButtonIcon(m_breakpointPage, QIcon(QStringLiteral(":/Icon/window_picker_target.svg")));
-    ks::ui::ApplyFlatButtonTheme(m_startLive, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
-    ks::ui::SetThemeButtonIcon(m_startLive, QIcon(QStringLiteral(":/Icon/process_resume.svg")));
-    ks::ui::SetThemeButtonIcon(m_stopLive, QIcon(QStringLiteral(":/Icon/process_stop.svg")));
-    KswordTheme::ApplyStandardIconButtonMetrics(m_startLive);
-    KswordTheme::ApplyStandardIconButtonMetrics(m_stopLive);
-    parameters->addWidget(m_pidInput);
-    parameters->addExpandingWidget(m_providerInput, 185);
-    actions->addWidget(m_startLive);
-    actions->addWidget(m_stopLive);
     actions->addWidget(m_captureArchive);
-    actions->addWidget(m_followLive);
     actions->addWidget(m_breakpointPage);
 
     // 实时会话由独立后台操作负责，轮询只在界面线程发布值化快照。
@@ -134,7 +139,7 @@ void OfflineSegmentOverview::createLiveControls(ks::ui::FlowLayout* parameters, 
     m_liveTimer->setInterval(250);
     ks::ui::BackgroundTaskRegistry::Policy policy; // 可调整展示间隔，采集本身独立运行。
     policy.canPause = false;
-    policy.restriction = sourceText(QStringLiteral("仅调整总览刷新间隔，不影响采集与归档。"));
+    policy.restriction = sourceText(QStringLiteral("只调整列表刷新间隔，不影响监控和保存。"));
     policy.eligible = [this]() { return m_liveBusy; };
     auto& registry = ks::ui::BackgroundTaskRegistry::instance(); // 两个登记项共用同一采集所有者。
     const auto id = QStringLiteral("monitor.behavior_analysis.etw_preview"); // 真实工作台仅有一个实例。
@@ -143,11 +148,9 @@ void OfflineSegmentOverview::createLiveControls(ks::ui::FlowLayout* parameters, 
     ks::ui::BackgroundTaskRegistry::External session; // 原生任务只提供实际运行状态。
     session.running = [this]() { return m_live && m_live->running(); };
     m_liveRegistered = timerRegistered && registry.addExternal(QStringLiteral("monitor.behavior_analysis.capture"),
-        sourceText(QStringLiteral("进程活动分析")), sourceText(QStringLiteral("监控")), this, std::move(session),
-        sourceText(QStringLiteral("请在行为分析总览停止采样。")));
+        sourceText(QStringLiteral("仅 ETW 监控")), sourceText(QStringLiteral("监控")), this, std::move(session),
+        sourceText(QStringLiteral("请在“监控与事件”页结束监控。")));
     connect(m_liveTimer, &QTimer::timeout, this, [this]() { refreshLive(); });
-    connect(m_startLive, &QPushButton::clicked, this, &OfflineSegmentOverview::focusScanTarget); // 正式开始统一进入五种起点。
-    connect(m_stopLive, &QPushButton::clicked, this, &OfflineSegmentOverview::stopLive);
     connect(m_captureArchive, &QPushButton::clicked, this, &OfflineSegmentOverview::openCapturedArchive);
     connect(m_followLive, &QPushButton::clicked, this, &OfflineSegmentOverview::followLive);
     connect(m_breakpointPage, &QPushButton::clicked, this, [this]() {
@@ -162,12 +165,12 @@ void OfflineSegmentOverview::createLiveControls(ks::ui::FlowLayout* parameters, 
 // 在可浮出的现有工具条增加明确的 API 入口。归档读写仍由原工作台和异步所有者负责。
 void OfflineSegmentOverview::createApiCaptureControls(ks::ui::FlowLayout* actions)
 {
-    m_apiCaptureToggle = new QPushButton(actions->parentWidget());
+    // “开始监控”是页面主动作：带文字、强调色，由 createSessionBar 放在会话行最前。
+    m_apiCaptureToggle = new QPushButton(sourceText(QStringLiteral("开始监控")), actions->parentWidget());
     m_apiCaptureToggle->setObjectName(QStringLiteral("behavior_analysis_api_capture"));
     m_apiCaptureToggle->setCheckable(true);
-    KswordTheme::ApplyStandardIconButtonMetrics(m_apiCaptureToggle);
+    ks::ui::ApplyFlatButtonTheme(m_apiCaptureToggle, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
     ks::ui::SetThemeButtonIcon(m_apiCaptureToggle, QIcon(QStringLiteral(":/Icon/process_start.svg"))); // 正式唯一启动页入口沿现有play图标。
-    actions->addWidget(m_apiCaptureToggle);
     m_apiCapture = new PassiveApiCapturePane(this); // 只保留原采样控制器与配置所有者，不再把旧四来源巨页登记为导航正文。
     m_apiCapture->hide();
     m_startPanel = new BehaviorAnalysisStartPanel(m_captureContent); // 导航：行为分析→启动监控，复用ParameterWorkspace。
@@ -175,6 +178,12 @@ void OfflineSegmentOverview::createApiCaptureControls(ks::ui::FlowLayout* action
     m_captureContent->addWidget(m_startPanel);
     m_startPanel->startRequested = [this](const AnalysisStartDraft& draft)
     {
+        if (draft.kind == AnalysisStartKind::EtwProvider)
+        {
+            // “仅 ETW”不经过被动 API 采集控制器，直接走单源 ETW 会话；不注入目标。
+            startEtwOnlyCapture(draft.pid, draft.processCreation, QUuid(draft.etwProvider), draft.processName);
+            return;
+        }
         if (!m_apiCapture->busy())
         {
             m_pendingStartedSample.reset(); // 新请求不继承上一轮尚未发布首段的导航意图。
@@ -186,7 +195,7 @@ void OfflineSegmentOverview::createApiCaptureControls(ks::ui::FlowLayout* action
     {
         if (m_apiCapture->busy() && !apiSessionMatchesSelection())
         {
-            return sourceText(QStringLiteral("当前显示的采样与活动会话不匹配，请返回当前活动采样后操作。"));
+            return sourceText(QStringLiteral("正在查看的不是当前监控的采样；点“恢复实时”回到当前监控后再操作。"));
         }
         return {}; // 空闲时允许在当前项目开始新采样；活动追加必须属于正在查看的同一会话。
     };
@@ -223,8 +232,6 @@ void OfflineSegmentOverview::createApiCaptureControls(ks::ui::FlowLayout* action
         {
             m_captureContent->setCurrentWidget(api ? static_cast<QWidget*>(m_startPanel) : m_captureContent->widget(0));
         }
-        m_pidInput->hide(); // 目标身份由正式起点选择器冻结，不在工具条重复手填。
-        m_providerInput->hide(); // ETW订阅与规则由原筛选页及混采配置拥有。
         if (api && activateOverview)
         {
             activateOverview();
@@ -357,55 +364,76 @@ void OfflineSegmentOverview::focusScanTarget()
     }
 }
 
-// 显式启动常驻采集，冻结项目和过滤参数；开始失败仍保留上一份证据。
-void OfflineSegmentOverview::startLive()
+// 导航：行为分析→监控与事件→开始监控→“仅 ETW（单个提供程序）”。
+// 只记录一个 ETW 提供程序的事件、不注入目标，因此不需要确认框；条件不满足时把原因写进开始面板状态行。
+// 复用原有 LiveEtwCapture 单源会话：m_live + m_liveOperation + finishLive，结束沿“结束监控”→ stopLive。
+bool OfflineSegmentOverview::startEtwOnlyCapture(quint32 pid, quint64 creationTime, const QUuid& provider,
+    const QString& processName)
 {
-    if (m_apiCaptureToggle->isChecked() || m_apiCapture->busy() || !toolbarCapabilities().startCapture.enabled())
+    // 统一的拒绝出口：写入会话状态并同步到开始面板，返回 false。
+    const auto reject = [this](const QString& reason)
     {
-        return;
-    }
-    // 读取草稿并冻结目标与 provider。错误会保留之前的结果和筛选。
-    bool pidValid = false; // 十进制 32 位进程号。
-    const auto pid = m_pidInput->text().toULongLong(&pidValid);
-    const auto providerText = m_providerInput->text().trimmed(); // 留空时只采样目标活动。
-    const QUuid provider(providerText); // 非空文本必须是有效 provider GUID。
-    if (!pidValid || !pid || pid > (std::numeric_limits<quint32>::max)() || (!providerText.isEmpty() && provider.isNull()))
+        m_liveFeedback = reason;
+        if (m_startPanel)
+        {
+            m_startPanel->setStatusText(reason);
+        }
+        publishSessionStatus();
+        return false;
+    };
+    if (m_apiCapture && (m_apiCapture->busy() || m_apiCapture->targetPreparationPending()))
     {
-        m_liveFeedback = sourceText(QStringLiteral("请输入有效的 PID。ETW Provider GUID 可以留空。"));
-        updateText();
-        return;
+        return reject(sourceText(QStringLiteral("已有监控在运行，先结束它再开始“仅 ETW”监控。")));
     }
-    // 仅限制行为分析的手工入口。按解析后的 GUID 比较，大小写和大括号不影响结果。
-    static const QUuid kSysmonEtwProvider(QStringLiteral("{5770385f-c22a-43e0-bf4c-06f5698ffbd9}")); // Sysmon 的 ETW 提供者身份。
+    const auto capabilities = toolbarCapabilities(); // 与旧入口相同的会话阶段判定。
+    if (!capabilities.startCapture.enabled())
+    {
+        return reject(CaptureActionDisabledText(capabilities.startCapture.reason));
+    }
+    if (!pid || provider.isNull())
+    {
+        return reject(sourceText(QStringLiteral("请先选择目标进程和要记录的 ETW 提供程序。")));
+    }
+    // 不支持 Sysmon 的提供程序（与旧入口相同的限制）；按 GUID 比较，大小写和大括号不影响结果。
+    static const QUuid kSysmonEtwProvider(QStringLiteral("{5770385f-c22a-43e0-bf4c-06f5698ffbd9}")); // Sysmon 的 ETW 提供程序。
     if (provider == kSysmonEtwProvider)
     {
-        m_liveFeedback = sourceText(QStringLiteral("行为分析不支持 Sysmon ETW 提供者。"));
-        updateText();
-        return;
+        return reject(sourceText(QStringLiteral("不支持记录 Sysmon 的 ETW 提供程序，请选择其它提供程序。")));
+    }
+    // 启动前再确认一次 PID 仍属于面板里选中的那个进程，避免 PID 被复用后记录到别的进程。
+    std::uint64_t currentCreation = 0; // 当前占用此 PID 的进程启动时间。
+    if (!ks::process::QueryProcessCreationTimeByPid(pid, &currentCreation) || (creationTime && currentCreation != creationTime))
+    {
+        return reject(sourceText(QStringLiteral("所选进程已经退出或 PID 已被其它进程使用，请在“目标进程”里重新选择。")));
     }
 
-    // 来源校验通过后才冻结草稿并创建后台会话。
+    // 条件满足：冻结项目并创建后台会话，结束与清退沿用原有 finishLive / stopLive。
     m_liveManifest = m_projectManifest;
     m_liveProjectId = m_projectId;
     m_announcedSample.clear();
     m_live = std::make_shared<LiveEtwCapture>(LiveArchiveProject{m_liveManifest, m_liveProjectId, m_projectRevision},
-        static_cast<quint32>(pid), provider);
+        pid, provider);
     m_liveBusy = true;
     m_liveStopping = false;
     m_liveHasRows = false;
     m_followingLive = true;
     m_livePreviewEnabled = true;
-    m_liveFeedback = sourceText(QStringLiteral("正在启动监控与预设分析。"));
+    const auto target = processName.isEmpty() ? QStringLiteral("PID %1").arg(pid)
+        : QStringLiteral("%1 (PID %2)").arg(processName).arg(pid); // 状态文字里的目标。
+    m_liveFeedback = sourceText(QStringLiteral("正在开始“仅 ETW”监控：%1")).arg(target);
     m_liveTimer->start();
     const auto accepted = m_liveOperation->submit<std::shared_ptr<LiveEtwCapture>, LiveEtwReceipt>(m_live,
         [](const auto& capture, const ks::ui::AsyncOperationToken& token) { return capture->collect(token); },
         [this](const LiveEtwReceipt& result, quint64) { finishLive(result); return true; },
-        [this](std::exception_ptr) { finishLive({false, true, sourceText(QStringLiteral("ETW 采样未能正常结束。"))}); });
+        [this](std::exception_ptr) { finishLive({false, true, sourceText(QStringLiteral("ETW 监控没有正常结束。"))}); });
     if (!accepted)
     {
-        finishLive({false, false, sourceText(QStringLiteral("ETW 采样未能正常结束。"))});
+        finishLive({false, false, sourceText(QStringLiteral("ETW 监控没有正常结束。"))});
+        return false;
     }
+    m_apiCaptureToggle->setChecked(false); // 回到事件列表，实时显示这个提供程序的事件。
     updateText();
+    return true;
 }
 
 // 发给原始所有者停止意图；清退失败时重试原会话，绝不另开采样。
@@ -424,10 +452,10 @@ void OfflineSegmentOverview::stopLive()
         const auto accepted = m_liveOperation->submit<std::shared_ptr<LiveEtwCapture>, LiveEtwReceipt>(m_live,
             [](const auto& capture, const ks::ui::AsyncOperationToken&) { return capture->recover(); },
             [this](const LiveEtwReceipt& result, quint64) { finishLive(result); return true; },
-            [this](std::exception_ptr) { finishLive({false, true, sourceText(QStringLiteral("ETW 采样未能正常结束。"))}); });
+            [this](std::exception_ptr) { finishLive({false, true, sourceText(QStringLiteral("ETW 监控没有正常结束。"))}); });
         if (!accepted)
         {
-            finishLive({false, true, sourceText(QStringLiteral("ETW 采样未能正常结束。"))});
+            finishLive({false, true, sourceText(QStringLiteral("ETW 监控没有正常结束。"))});
         }
     }
     else if (m_liveBusy)
@@ -461,13 +489,13 @@ void OfflineSegmentOverview::refreshLive(bool final)
             switch (m_live->coverage())
             {
             case EtwCoverage::Disabled: return sourceText(QStringLiteral("ETW 未启用"));
-            case EtwCoverage::Starting: return sourceText(QStringLiteral("ETW 启动中"));
-            case EtwCoverage::Active: return sourceText(QStringLiteral("ETW 采集中"));
-            case EtwCoverage::Unavailable: return sourceText(QStringLiteral("ETW 不可用"));
+            case EtwCoverage::Starting: return sourceText(QStringLiteral("ETW 正在开始"));
+            case EtwCoverage::Active: return sourceText(QStringLiteral("ETW 记录中"));
+            case EtwCoverage::Unavailable: return sourceText(QStringLiteral("ETW 没有记录，可能需要管理员权限"));
             }
             return QString();
         }();
-        const auto feedback = sourceText(QStringLiteral("正在监控 · 进程活动分析 · %1 · %2"))
+        const auto feedback = sourceText(QStringLiteral("正在“仅 ETW”监控 · %1 · %2"))
             .arg(coverage, ArchiveText(!m_liveManifest.isEmpty(), m_live->archiveStatus()));
         if (feedback != m_liveFeedback)
         {
@@ -522,21 +550,21 @@ void OfflineSegmentOverview::finishLive(const LiveEtwReceipt& result)
     m_liveHasRows = m_liveHasRows || result.hasRows;
     if (result.recovery)
     {
-        m_liveFeedback = sourceText(QStringLiteral("ETW 采样清退未完成：%1")).arg(result.error);
+        m_liveFeedback = sourceText(QStringLiteral("ETW 监控没有正常停止，点“结束监控”重试：%1")).arg(LiveEtwErrorText(result.error));
     }
     else if (!result.error.isEmpty())
     {
-        m_liveFeedback = sourceText(QStringLiteral("监控启动失败：%1")).arg(result.error);
+        m_liveFeedback = sourceText(QStringLiteral("监控没有开始：%1")).arg(LiveEtwErrorText(result.error));
     }
     else if (result.processError)
     {
-        m_liveFeedback = sourceText(QStringLiteral("进程活动采样中断（Windows %1）· 已保留结果"))
+        m_liveFeedback = sourceText(QStringLiteral("进程活动记录中断，已保留结果（Win32 %1）"))
             .arg(result.processError);
     }
     else
     {
         const auto loss = result.loss ? QString::number(*result.loss) : QStringLiteral("—"); // ETW 尚无统计时不填零。
-        m_liveFeedback = sourceText(QStringLiteral("监控已停止 · ETW 丢失事件 %1 · 实时窗口移出旧记录 %2"))
+        m_liveFeedback = sourceText(QStringLiteral("监控已停止 · ETW 丢失 %1 条 · 实时列表移出旧记录 %2 条"))
             .arg(loss, QString::number(result.evicted));
         if (result.end == CaptureEnd::TargetExited)
         {
@@ -544,12 +572,12 @@ void OfflineSegmentOverview::finishLive(const LiveEtwReceipt& result)
         }
         if (!result.hasRows)
         {
-            m_liveFeedback += u' ' + sourceText(QStringLiteral("本次未产生记录。"));
+            m_liveFeedback += u' ' + sourceText(QStringLiteral("这次没有产生记录。"));
         }
     }
     if (!result.etwIssue.isEmpty() && !result.recovery)
     {
-        m_liveFeedback += u' ' + sourceText(QStringLiteral("ETW 来源受限：%1")).arg(result.etwIssue);
+        m_liveFeedback += u' ' + LiveEtwErrorText(result.etwIssue);
     }
     if (result.error.isEmpty() || result.recovery)
     {
@@ -574,9 +602,10 @@ bool OfflineSegmentOverview::followApiSample(const PassiveApiCaptureReceipt& api
             return true;
         }
         // 显式恢复实时只清除已应用范围；正在编辑但尚未应用的时间草稿继续保留。
-        if (m_start->text().trimmed() == (m_lower ? QString::number(*m_lower) : QString()) &&
-            m_end->text().trimmed() == (m_upper ? QString::number(*m_upper) : QString()))
+        if (timeDraftMatchesApplied())
         {
+            m_exactStart.reset();
+            m_exactEnd.reset();
             m_start->clear();
             m_end->clear();
         }
@@ -632,9 +661,10 @@ void OfflineSegmentOverview::followLive()
     m_followingLive = true;
     if (m_snapshot && m_snapshot->live)
     {
-        if (m_start->text().trimmed() == (m_lower ? QString::number(*m_lower) : QString()) &&
-            m_end->text().trimmed() == (m_upper ? QString::number(*m_upper) : QString()))
+        if (timeDraftMatchesApplied())
         {
+            m_exactStart.reset();
+            m_exactEnd.reset();
             m_start->clear();
             m_end->clear();
         }
@@ -685,36 +715,36 @@ void OfflineSegmentOverview::updateCapturedArchiveAction()
     const auto& api = apiBusy ? m_apiCapture->currentReceipt() : m_apiCapture->archiveReceipt();
     if (api.sample && api.segment)
     {
-        const auto title = sourceText(QStringLiteral("打开本次监控归档")); // 复用同一动作名称和图标。
+        const auto title = sourceText(QStringLiteral("打开本次监控记录")); // 复用同一动作名称和图标。
         m_captureArchive->setAccessibleName(title);
         m_captureArchive->setEnabled(!m_reading);
-        m_captureArchive->setToolTip(m_reading ? sourceText(QStringLiteral("正在读取归档。")) : title);
+        m_captureArchive->setToolTip(m_reading ? sourceText(QStringLiteral("正在读取采样，完成后再试。")) : title);
         return;
     }
     if (apiBusy)
     {
-        m_captureArchive->setAccessibleName(sourceText(QStringLiteral("打开本次监控归档")));
+        m_captureArchive->setAccessibleName(sourceText(QStringLiteral("打开本次监控记录")));
         m_captureArchive->setEnabled(false);
-        m_captureArchive->setToolTip(sourceText(QStringLiteral("尚无已核验的监控归档段。")));
+        m_captureArchive->setToolTip(sourceText(QStringLiteral("本次监控还没有保存记录，稍后再试。")));
         return;
     }
     const auto eligibility = toolbarCapabilities().openCaptureArchive; // 与点击守卫使用同一会话快照。
     m_captureArchive->setEnabled(eligibility.enabled());
-    const auto title = sourceText(QStringLiteral("打开本次监控归档")); // 内嵌和浮窗共用的动作名称。
+    const auto title = sourceText(QStringLiteral("打开本次监控记录")); // 内嵌和浮窗共用的动作名称。
     m_captureArchive->setAccessibleName(title);
     QString hint = title; // 已有归档时用动作名，禁用时说明当前阻塞原因。
     if (eligibility.reason == ToolbarDisabledReason::CaptureProjectMissing)
     {
-        hint = sourceText(QStringLiteral("在已打开的项目中开始监控后可查看归档。"));
+        hint = sourceText(QStringLiteral("先打开项目并开始监控，才有记录可看。"));
     }
     else if (eligibility.reason == ToolbarDisabledReason::ArchiveReadInProgress)
     {
-        hint = sourceText(QStringLiteral("正在读取归档。"));
+        hint = sourceText(QStringLiteral("正在读取采样，完成后再试。"));
     }
     else if (eligibility.reason == ToolbarDisabledReason::CaptureArchiveUnverified)
     {
         const auto archive = m_live->archiveStatus(); // 可安全回读当前所有者的首个写入诊断。
-        hint = archive.error.isEmpty() ? sourceText(QStringLiteral("尚无已核验的监控归档段。")) : archive.error;
+        hint = archive.error.isEmpty() ? sourceText(QStringLiteral("本次监控还没有保存记录，稍后再试。")) : archive.error;
     }
     m_captureArchive->setToolTip(hint);
 }
@@ -765,36 +795,23 @@ ToolbarOverviewCapabilities OfflineSegmentOverview::toolbarCapabilities() const
 void OfflineSegmentOverview::updateLiveControls()
 {
     // 语言变化与进度更新都复用同一套动作说明与可用性逻辑。
-    m_pidInput->setPlaceholderText(sourceText(QStringLiteral("目标 PID")));
-    m_pidInput->setAccessibleName(m_pidInput->placeholderText());
-    m_providerInput->setAccessibleName(QStringLiteral("ETW Provider GUID"));
-    m_providerInput->setPlaceholderText(sourceText(QStringLiteral("ETW Provider GUID（可选）")));
-    m_providerInput->setToolTip(sourceText(QStringLiteral("留空时只分析进程活动。辅助采集 Kernel-File 需要系统授权。")));
-    const bool apiView = m_apiCaptureToggle->isChecked(); // API 与原证据共同占用总览正文。
+    const bool apiView = m_apiCaptureToggle->isChecked(); // 正文当前显示开始面板。
     const bool apiBusy = m_apiCapture->busy(); // 独立采样未退出时 ETW 不取第二个项目写租约。
     m_apiCapture->setContext(m_projectManifest, m_projectId, m_projectRevision, m_liveBusy || m_liveRecovery, m_reading);
-    m_apiCaptureToggle->setAccessibleName(sourceText(QStringLiteral("开始监控")));
-    m_apiCaptureToggle->setToolTip(apiView ? sourceText(QStringLiteral("返回行为分析证据视图"))
-        : sourceText(QStringLiteral("开始监控")));
-    m_pidInput->hide(); // 旧活动采集控件不作为第二套分析起点暴露。
-    m_providerInput->hide();
-    // 只呈现当前来源的启动动作；旧 ETW 仍占用时保留原所有者的停止入口。
-    m_startLive->hide(); // 原ETW单来源启动不再是正式分析流程的第二入口。
-    m_stopLive->setVisible(m_liveBusy || m_liveRecovery); // 仅仍有旧原生会话清退责任时保留停止入口。
+    // “开始监控”是页面主动作：显示开始面板时改为“返回事件”，运行中打开面板可添加目标。
+    m_apiCaptureToggle->setText(apiView ? sourceText(QStringLiteral("返回事件")) : sourceText(QStringLiteral("开始监控")));
+    m_apiCaptureToggle->setAccessibleName(m_apiCaptureToggle->text());
+    m_apiCaptureToggle->setToolTip(apiView ? sourceText(QStringLiteral("回到事件列表；已填写的参数会保留。"))
+        : apiBusy ? sourceText(QStringLiteral("已有监控在运行；打开启动面板可以添加目标。"))
+        : m_projectManifest.isEmpty() ? sourceText(QStringLiteral("选择要监控的程序或进程；没有打开项目时只显示实时结果，不会保存。"))
+        : sourceText(QStringLiteral("选择要监控的程序或进程，结果保存到当前项目。")));
     const auto capabilities = toolbarCapabilities(); // 按钮状态和点击守卫使用同一规则。
-    m_startLive->setAccessibleName(sourceText(QStringLiteral("开始监控")));
-    const QString startHint = m_projectManifest.isEmpty()
-        ? sourceText(QStringLiteral("开始监控。持续采集到手动停止或目标退出；未打开项目，仅保留实时窗口。"))
-        : sourceText(QStringLiteral("开始监控并保存到当前项目：%1。持续采集到手动停止或目标退出。")).arg(m_projectManifest);
-    m_startLive->setToolTip(apiBusy ? sourceText(QStringLiteral("已有监控会话在运行或启动中。"))
-        : apiView ? sourceText(QStringLiteral("返回行为分析证据视图")) : capabilities.startCapture.enabled()
-            ? startHint : CaptureActionDisabledText(capabilities.startCapture.reason));
-    m_stopLive->setAccessibleName(sourceText(QStringLiteral("停止监控")));
-    m_stopLive->setToolTip(!capabilities.stopCapture.enabled() ? CaptureActionDisabledText(capabilities.stopCapture.reason)
-        : m_liveRecovery ? sourceText(QStringLiteral("重试清退原 ETW 会话。")) : m_stopLive->accessibleName());
-    m_followLive->setAccessibleName(sourceText(QStringLiteral("恢复实时"))); // 刷新状态不重新写按钮文字，浮出时保持纯图标。
-    m_breakpointPage->setAccessibleName(sourceText(QStringLiteral("打开全局断点")));
-    m_breakpointPage->setToolTip(m_breakpointPage->accessibleName());
+    m_followLive->setText(sourceText(QStringLiteral("恢复实时")));
+    m_followLive->setAccessibleName(m_followLive->text());
+    m_breakpointPage->setAccessibleName(sourceText(QStringLiteral("打开断点页")));
+    m_breakpointPage->setToolTip(capabilities.openBreakpointDefinitions.enabled()
+        ? sourceText(QStringLiteral("切到断点页，管理断点或开始调试。"))
+        : sourceText(QStringLiteral("断点页暂不可用。")));
     m_breakpointPage->setEnabled(capabilities.openBreakpointDefinitions.enabled());
     updateActionToolbarText();
     updateNativeWatchToolbar();
@@ -804,35 +821,23 @@ void OfflineSegmentOverview::updateLiveControls()
     }
     updateProcessGroupToolbar();
     updateCapturedArchiveAction();
+    // “恢复实时”：回到当前或最近一次监控并继续显示最新记录。
     const bool archiveView = m_snapshot && !m_snapshot->live; // 当前可见结果来自归档。
     const auto& apiCurrent = m_apiCapture->busy() ? m_apiCapture->currentReceipt()
         : m_apiCapture->archiveReceipt(); // 与点击守卫共用身份，启动中不借旧采样冒充本次。
     const bool canFollowApi = apiCurrent.sample && (apiCurrent.segment || apiBusy) && !m_reading &&
         apiCurrent.sample->manifestPath == m_projectManifest;
     const bool canFollowEtw = !apiBusy && capabilities.followLive.enabled(); // 当前API启动不能借旧ETW取得返回资格。
-    const auto followHint = canFollowApi && !apiCurrent.segment ? sourceText(QStringLiteral("正在等待本次监控的实时记录。"))
-        : canFollowApi ? sourceText(QStringLiteral("返回最近一次监控的实时窗口。")) : !canFollowEtw ? CaptureActionDisabledText(apiBusy
+    const auto followHint = canFollowApi && !apiCurrent.segment ? sourceText(QStringLiteral("正在等待本次监控的第一批记录。"))
+        : canFollowApi ? sourceText(QStringLiteral("回到最近一次监控，继续显示最新记录。")) : !canFollowEtw ? CaptureActionDisabledText(apiBusy
             ? ToolbarDisabledReason::FollowingAwaitingPreview : capabilities.followLive.reason)
-        : archiveView ? sourceText(QStringLiteral("返回最近一次监控的实时窗口。"))
-        : sourceText(QStringLiteral("清除时间范围并继续跟随最新事件。")); // 仍显示原会话的实际依赖或恢复语义。
-    m_followLive->setToolTip(m_followLive->accessibleName() + QLatin1Char('\n') + followHint);
-    const bool canStart = !apiView && !apiBusy && capabilities.startCapture.enabled(); // 不以 ETW 资格代替 API 资格。
-    m_startLive->setEnabled(canStart);
-    m_stopLive->setEnabled(capabilities.stopCapture.enabled());
+        : archiveView ? sourceText(QStringLiteral("回到最近一次监控，继续显示最新记录。"))
+        : sourceText(QStringLiteral("清除时间范围，继续显示最新事件。")); // 仍显示原会话的实际依赖或恢复语义。
+    m_followLive->setToolTip(followHint);
     m_followLive->setEnabled(canFollowApi || canFollowEtw);
-    m_pidInput->setEnabled(canStart);
-    m_providerInput->setEnabled(canStart);
     updateApiSessionActions(); // 项目/修订更新后同步新启动页资格，不能等待下一条事件才启用。
-    const bool sessionActive = apiBusy || m_liveBusy || m_liveRecovery; // 仅观察原会话，不创建新的运行状态。
-    const bool previousActive = m_actionDock->property("ksword_toolbar_session_active").toBool(); // 上次已发布的会话活动态。
-    if (sessionActive != previousActive)
-    {
-        m_actionDock->setProperty("ksword_toolbar_session_active", sessionActive);
-        if (sessionActive && isVisible() && (!m_actionWindow || !m_actionWindow->isVisible()))
-        {
-            toggleActionToolbar(); // 本页启动新会话时补显；用户关闭后普通进度刷新不会反复弹回。
-        }
-    }
+    // 浮动调试工具条只由用户手动打开（会话行“调试工具条”按钮或快捷键），会话开始时不再自动弹出。
+    updateSessionBar();
     publishSessionStatus();
 }
 }

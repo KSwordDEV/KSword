@@ -130,8 +130,8 @@ namespace
     QString ObjectScopeText(const ArchivedObjectObservation& object)
     {
         return object.kind == ArchivedObjectKind::Process
-            ? sourceText(QStringLiteral("进程对象 ID %1（采样内）")).arg(object.id)
-            : sourceText(QStringLiteral("线程对象 ID %1（采样内）")).arg(object.id);
+            ? sourceText(QStringLiteral("进程（记录编号 %1）")).arg(object.id)
+            : sourceText(QStringLiteral("线程（记录编号 %1）")).arg(object.id);
     }
 
     // 把菜单冻结的样本内引用转换为当前视图的同值范围。
@@ -190,11 +190,11 @@ namespace
         switch (attribution)
         {
         case Attribution::VerifiedInstance:
-            return sourceText(QStringLiteral("已核验进程实例"));
+            return sourceText(QStringLiteral("已确认的进程"));
         case Attribution::EndpointTableHint:
-            return sourceText(QStringLiteral("端口表 PID 线索"));
+            return sourceText(QStringLiteral("按端口表推断的 PID"));
         case Attribution::NativePidHint:
-            return sourceText(QStringLiteral("原生 PID 线索"));
+            return sourceText(QStringLiteral("按系统记录推断的 PID"));
         }
         return sourceText(QStringLiteral("未知"));
     }
@@ -225,7 +225,7 @@ namespace
             .arg(NetworkAttributionText(flow.processAttribution)); // 悬停主信息。
         if (flow.processObjectId)
         {
-            tooltip += sourceText(QStringLiteral("\n进程对象 ID：%1")).arg(*flow.processObjectId); // 仅展示归档中实际存在的对象线索。
+            tooltip += sourceText(QStringLiteral("\n进程记录编号：%1")).arg(*flow.processObjectId); // 仅展示归档中实际存在的对象线索。
         }
         return tooltip;
     }
@@ -564,7 +564,7 @@ public:
             if (!index.internalId())
             {
                 return m_snapshot->behavior.state == SegmentBehaviorState::NotRequested
-                    ? sourceText(QStringLiteral("行为规则未请求")) : SegmentBehaviorStatus(m_snapshot->behavior);
+                    ? sourceText(QStringLiteral("未使用行为规则")) : SegmentBehaviorStatus(m_snapshot->behavior);
             }
             const auto* match = behavior(index); // 只显示真实 behavior 命中，不使用普通分类代替。
             return match ? SegmentBehaviorRowText(*match) : QString();
@@ -573,11 +573,11 @@ public:
         {
             if (role == Qt::ToolTipRole)
             {
-                return sourceText(QStringLiteral("原生历史保留归档原文与真实段坐标；不授予实时控制权。"));
+                return sourceText(QStringLiteral("断点命中时保存的记录，只能查看，不能控制当前进程。"));
             }
             if (!index.internalId())
             {
-                return sourceText(QStringLiteral("原生历史（保留 %1 / 已核验 %2）"))
+                return sourceText(QStringLiteral("断点命中记录（显示 %1 / 共 %2）"))
                     .arg(m_snapshot->nativeExecution.observations.size()).arg(m_snapshot->nativeExecution.verifiedNativeCount);
             }
             const auto* entry = history(index); // 只取当前不可变快照中的真实观察。
@@ -593,17 +593,17 @@ public:
             {
                 if (index.row() == 11)
                 {
-                    return sourceText(QStringLiteral("恢复线程执行一致性候选（%1）")).arg(rowCount(index));
+                    return sourceText(QStringLiteral("恢复线程后执行（%1）")).arg(rowCount(index));
                 }
                 if (index.row() == 12)
                 {
-                    return sourceText(QStringLiteral("上下文恢复请求执行一致性候选（%1）")).arg(rowCount(index));
+                    return sourceText(QStringLiteral("恢复上下文后执行（%1）")).arg(rowCount(index));
                 }
                 if (index.row() == 13)
                 {
-                    return sourceText(QStringLiteral("回调进入前观察一致性候选（%1）")).arg(rowCount(index));
+                    return sourceText(QStringLiteral("用户回调执行（%1）")).arg(rowCount(index));
                 }
-                return sourceText(QStringLiteral("%1 → 原生执行一致性候选（%2）"))
+                return sourceText(QStringLiteral("%1 → 执行记录（%2）"))
                     .arg(sourceText(types[index.row() - 5])).arg(rowCount(index));
             }
             const auto* candidate = execution(index, m_snapshot.get()); // 当前已发布候选。
@@ -621,19 +621,19 @@ public:
             {
                 if (candidate->kind == 6)
                 {
-                    return sourceText(QStringLiteral("仅观察到即将调用用户回调；实际执行、返回结果和耗时未知。"));
+                    return sourceText(QStringLiteral("记录到即将调用用户回调；执行结果和耗时没有记录。"));
                 }
                 if (candidate->kind == 5)
                 {
-                    return sourceText(QStringLiteral("仅记录调用前请求；调用结果、耗时和最终恢复 IP 未知。"));
+                    return sourceText(QStringLiteral("记录到调用前的请求；调用结果、耗时和最终恢复位置没有记录。"));
                 }
                 if (candidate->kind == 4)
                 {
                     return (scope.isEmpty() ? QString() : scope + u'\n') + ResumeRequestText(candidate->sourceDocument) + u'\n' +
-                        sourceText(QStringLiteral("恢复前 IP 是调用前读取值，不是执行或上下文设置。原挂起计数为 1 仅表示原调用消减最后一次挂起；后续独立原生观察只证明精确线程与 IP 一致，不反推恢复导致执行。"));
+                        sourceText(QStringLiteral("“恢复前 IP”是调用前读取的值。原挂起计数为 1 表示这次调用解除了最后一次挂起；后面的执行记录说明同一线程在同一地址运行过。"));
                 }
                 return (scope.isEmpty() ? QString() : scope + u'\n') +
-                    sourceText(QStringLiteral("候选不证明注入、因果、区域版本或跨来源时序；进入尝试与指令完成按原记录分别呈现。"));
+                    sourceText(QStringLiteral("“候选”表示这些记录在进程、线程和地址上能对上；是否属于注入、先后顺序如何，需要结合其它证据判断。"));
             }
             if (index.internalId() < 1000000)
             {
@@ -651,7 +651,7 @@ public:
             }
             if (index.row() == 0)
             {
-                return sourceText(QStringLiteral("本关联未绑定前置写入；不表示没有发生写入。"));
+                return sourceText(QStringLiteral("没有找到与之对应的写入记录；写入可能发生在记录范围之外。"));
             }
             const auto* native = candidate->sourceDocument.find("native"); // 真实原生观察，不从请求地址填补。
             const auto* target = native ? native->find("target") : nullptr; // 实际进程代次。
@@ -673,32 +673,32 @@ public:
         if (role == Qt::ToolTipRole && ((index.internalId() == 0 && index.row() == 4) ||
             index.internalId() == 5 || (index.internalId() >= 6 && (index.internalId() - 6) % 3 == 2)))
         {
-            return sourceText(QStringLiteral("IP、SP、ContextFlags 和 ABI 仅描述请求；接受请求不证明上下文已生效或发生执行。输入句柄和 CONTEXT 地址不授予对象身份。"));
+            return sourceText(QStringLiteral("IP、SP、ContextFlags 和 ABI 是请求里的值；上下文是否生效、是否执行，要看后面的执行记录。"));
         }
         // APC 根、父项和双方叶项均在提示中说明边界，写入叶项也不冒充投递或执行证据。
         if (role == Qt::ToolTipRole && ((index.internalId() == 0 && index.row() == 3) ||
             index.internalId() == 4 || (index.internalId() >= 6 && (index.internalId() - 6) % 3 == 1)))
         {
-            return sourceText(QStringLiteral("接受入队不证明 APC 已投递或执行；请求例程地址不是实际执行地址。"));
+            return sourceText(QStringLiteral("APC 已排队；是否投递和执行要看后面的执行记录。例程地址是请求里的值。"));
         }
         if (index.internalId())
         {
             if (index.internalId() == 5)
             {
                 const auto& link = m_snapshot->contextTransferCandidates[index.row()].link; // 只描述请求 IP 与先前写入区间一致。
-                return sourceText(QStringLiteral("上下文来源声明候选 · PID %1 → %2 / TID %3 · 请求 IP %4"))
+                return sourceText(QStringLiteral("可能的上下文修改 · PID %1 → %2 / TID %3 · 请求 IP %4"))
                     .arg(link.actorPid).arg(link.targetPid).arg(link.targetTid).arg(QString::number(link.requestedIp, 16));
             }
             if (index.internalId() == 4)
             {
                 const auto& link = m_snapshot->apcTransferCandidates[index.row()].link; // 队列接受只构成来源声明。
-                return sourceText(QStringLiteral("APC 来源声明候选 · PID %1 → %2 / TID %3 · 例程 %4"))
+                return sourceText(QStringLiteral("可能的 APC 注入 · PID %1 → %2 / TID %3 · 例程 %4"))
                     .arg(link.actorPid).arg(link.targetPid).arg(link.targetTid).arg(QString::number(link.requestedRoutineAddress, 16));
             }
             if (index.internalId() == 3)
             {
                 const auto& link = m_snapshot->transferCandidates[index.row()].link; // 共享匹配器的区间候选。
-                return sourceText(QStringLiteral("来源声明候选 · PID %1 → %2 · 入口 %3"))
+                return sourceText(QStringLiteral("可能的远程线程 · PID %1 → %2 · 入口 %3"))
                     .arg(link.actorPid).arg(link.targetPid).arg(QString::number(link.requestedStartAddress, 16));
             }
             const auto* row = record(index, m_snapshot.get()); // 叶项按当前发布的行解释。
@@ -719,22 +719,22 @@ public:
         }
         if (index.row() == 2)
         {
-            return sourceText(QStringLiteral("写入 → 线程创建候选（保留 %1 / 总计 %2；写入淘汰 %3）"))
+            return sourceText(QStringLiteral("写入后创建线程（显示 %1 / 共 %2，较早写入已移出 %3）"))
                 .arg(m_snapshot->transferCandidates.size()).arg(m_snapshot->transferCandidateCount).arg(m_snapshot->evictedTransferWrites);
         }
         if (index.row() == 3)
         {
-            return sourceText(QStringLiteral("写入 → APC 入队候选（保留 %1 / 总计 %2；写入淘汰 %3）"))
+            return sourceText(QStringLiteral("写入后排队 APC（显示 %1 / 共 %2，较早写入已移出 %3）"))
                 .arg(m_snapshot->apcTransferCandidates.size()).arg(m_snapshot->apcTransferCandidateCount).arg(m_snapshot->evictedTransferWrites);
         }
         if (index.row() == 4)
         {
-            return sourceText(QStringLiteral("写入 → 上下文请求候选（保留 %1 / 总计 %2；写入淘汰 %3）"))
+            return sourceText(QStringLiteral("写入后修改上下文（显示 %1 / 共 %2，较早写入已移出 %3）"))
                 .arg(m_snapshot->contextTransferCandidates.size()).arg(m_snapshot->contextTransferCandidateCount).arg(m_snapshot->evictedTransferWrites);
         }
         const auto count = m_groups[index.row()].size(); // 候选与上下文按其实际行数标记。
-        return index.row() == 0 ? sourceText(QStringLiteral("未解析候选（%1）")).arg(count)
-            : sourceText(QStringLiteral("来源上下文（%1）")).arg(count);
+        return index.row() == 0 ? sourceText(QStringLiteral("未归类的可能路径（%1）")).arg(count)
+            : sourceText(QStringLiteral("相关记录（%1）")).arg(count);
     }
 
     // 输入当前树叶索引，返回同一快照拥有的行为结果；失败和未请求没有叶项。
@@ -1084,6 +1084,7 @@ QWidget* OfflineSegmentOverview::createObjectEvidence(QWidget* parent)
         }
     };
     auto* menu = new ObjectContextMenu(panel, std::move(callbacks)); // 唯一菜单处理器。
+    m_objectMenu = menu; // 关系图节点菜单借同一个处理器填充“对象证据”子菜单。
     m_objects = new OfflineObjectEvidence(panel, menu);
     // 保留面板入口，让未选事件与无关系记录都有明确空态。
     layout->addWidget(m_objects);
@@ -1093,10 +1094,11 @@ QWidget* OfflineSegmentOverview::createObjectEvidence(QWidget* parent)
     auto& language = ks::i18n::LanguageManager::instance(); // 与原页面共用动态双语绑定。
     m_prepareExecutionAddress = new QPushButton(draftActions);
     m_prepareExecutionRange = new QPushButton(draftActions);
-    language.bindText(m_prepareExecutionAddress, {}, QStringLiteral("准备地址草稿"));
-    language.bindText(m_prepareExecutionRange, {}, QStringLiteral("准备范围草稿"));
-    language.bindToolTip(m_prepareExecutionAddress, {}, QStringLiteral("将当前私有执行观察的原进程实例与实际指令地址加入未启动的执行集合；不覆盖输入、不附加目标。"));
-    language.bindToolTip(m_prepareExecutionRange, {}, QStringLiteral("将包含实际指令的原已纳入 NX 范围加入未启动的执行集合；不扩大范围，现场资格在显式开始时重新核对。"));
+    m_prepareExecutionAddress->setObjectName(QStringLiteral("aa_relation_set_exec_breakpoint"));
+    m_prepareExecutionRange->setObjectName(QStringLiteral("aa_relation_set_range_breakpoint"));
+    // 按钮文字随语言切换；悬停提示随当前选择变化，由 updateExecutionDraftActions 设置。
+    language.bindText(m_prepareExecutionAddress, {}, QStringLiteral("设为执行断点"));
+    language.bindText(m_prepareExecutionRange, {}, QStringLiteral("设为范围断点"));
     draftFlow->addWidget(m_prepareExecutionAddress);
     draftFlow->addWidget(m_prepareExecutionRange);
     ks::ui::NormalizeToolbarLayout(draftFlow);
@@ -1122,6 +1124,26 @@ QWidget* OfflineSegmentOverview::createObjectEvidence(QWidget* parent)
     m_archiveRelationStatus->setTextFormat(Qt::PlainText);
     m_archiveRelationStatus->setWordWrap(true);
     relationLayout->addWidget(m_archiveRelationStatus);
+    // 适用范围说明合并成一条可折叠说明，默认收起，不在每行状态里重复免责句。
+    auto* noteToggle = new QToolButton(m_archiveRelationPanel);
+    noteToggle->setObjectName(QStringLiteral("aa_archive_relation_note_toggle"));
+    noteToggle->setCheckable(true);
+    noteToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    noteToggle->setArrowType(Qt::RightArrow);
+    ks::ui::NormalizeToolbarControl(noteToggle);
+    language.bindText(noteToggle, {}, QStringLiteral("关于“候选”"));
+    auto* note = new QLabel(m_archiveRelationPanel); // 折叠说明正文。
+    note->setTextFormat(Qt::PlainText);
+    note->setWordWrap(true);
+    language.bindText(note, {}, QStringLiteral("这里列出写入内存后创建线程、排队 APC、修改上下文等可能的执行路径。“候选”表示只记录到这些调用；目标是否真的执行，看下面的执行记录。"));
+    note->hide();
+    relationLayout->addWidget(noteToggle, 0, Qt::AlignLeft);
+    relationLayout->addWidget(note);
+    connect(noteToggle, &QToolButton::toggled, note, [noteToggle, note](bool expanded)
+    {
+        noteToggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+        note->setVisible(expanded);
+    });
 
     m_archiveRelationTree = new QTreeView(m_archiveRelationPanel);
     m_archiveRelationTree->setObjectName(QStringLiteral("aa_archive_relation_tree"));
@@ -1203,10 +1225,25 @@ void OfflineSegmentOverview::updateExecutionDraftActions()
     const auto* history = m_archiveRelationModel->history(index); // 独立原生历史叶。
     const auto* candidate = m_archiveRelationModel->execution(index, m_snapshot.get()); // 已核验的一致性候选。
     const auto* source = history ? &history->sourceDocument : candidate ? &candidate->sourceDocument : nullptr;
-    m_prepareExecutionAddress->setEnabled(prepareExecutionDraft && source &&
-        Ksword::Evidence::PrepareNativeExecutionSiteDraft(*source, false).has_value());
-    m_prepareExecutionRange->setEnabled(prepareExecutionDraft && source &&
-        Ksword::Evidence::PrepareNativeExecutionSiteDraft(*source, true).has_value());
+    // 没有断点页接线时两个按钮都隐藏，不显示无效入口。
+    const bool wired = bool(prepareExecutionDraft); // 工作台是否接入了断点页草稿入口。
+    m_prepareExecutionAddress->setVisible(wired);
+    m_prepareExecutionRange->setVisible(wired);
+    const bool addressReady = wired && source &&
+        Ksword::Evidence::PrepareNativeExecutionSiteDraft(*source, false).has_value(); // 记录带可用的指令地址。
+    const bool rangeReady = wired && source &&
+        Ksword::Evidence::PrepareNativeExecutionSiteDraft(*source, true).has_value(); // 记录带可用的内存范围。
+    m_prepareExecutionAddress->setEnabled(addressReady);
+    m_prepareExecutionRange->setEnabled(rangeReady);
+    // 可用时写会发生什么，不可用时写下一步。
+    const auto pickHint = sourceText(QStringLiteral("先在“可能的执行路径”中选中一条执行记录。")); // 未选执行记录。
+    const auto missingHint = sourceText(QStringLiteral("这条记录缺少地址或范围，无法设为断点。")); // 选中了但字段不全。
+    m_prepareExecutionAddress->setToolTip(addressReady
+        ? sourceText(QStringLiteral("在断点页新建执行断点：所选记录的进程与指令地址；不会立即启用。"))
+        : source ? missingHint : pickHint);
+    m_prepareExecutionRange->setToolTip(rangeReady
+        ? sourceText(QStringLiteral("在断点页新建范围断点：包含该指令的整段内存；不会立即启用。"))
+        : source ? missingHint : pickHint);
 }
 
 // 点击冻结草稿后交原集合页；成功才导航，失败保持原树、旧详情及编辑输入。
@@ -1219,7 +1256,7 @@ void OfflineSegmentOverview::prepareSelectedExecutionDraft(bool range)
     const auto draft = source ? Ksword::Evidence::PrepareNativeExecutionSiteDraft(*source, range) : std::nullopt;
     if (draft && prepareExecutionDraft && !prepareExecutionDraft(*draft))
     {
-        m_objectStatus->setText(sourceText(QStringLiteral("执行集合未接收草稿：请先清退并返回草稿，检查重复 PID。")));
+        m_objectStatus->setText(sourceText(QStringLiteral("断点页没有接收这个断点：可能已有同一进程的断点在运行，先在断点页结束它再试。")));
     }
 }
 
@@ -1445,12 +1482,16 @@ void OfflineSegmentOverview::retranslateArchiveRelations()
     {
         return;
     }
-    const auto title = sourceText(QStringLiteral("归档关系")); // 展开按钮与树共享的无障碍入口名称。
+    const auto title = sourceText(QStringLiteral("可能的执行路径")); // 展开按钮与树共享的无障碍入口名称。
     m_archiveRelationToggle->setText(title);
-    m_archiveRelationToggle->setToolTip(sourceText(QStringLiteral("展开或收起当前归档窗口中的候选与来源上下文。")));
+    m_archiveRelationToggle->setToolTip(sourceText(QStringLiteral("展开或收起写入、创建线程、APC 等可能的执行路径。")));
     m_archiveRelationTree->setAccessibleName(title);
-    m_archiveRelationTree->setAccessibleDescription(sourceText(QStringLiteral("双击或按 Enter 定位原始行。")));
+    m_archiveRelationTree->setAccessibleDescription(sourceText(QStringLiteral("双击或按 Enter 跳到对应事件。")));
     m_archiveRelationModel->retranslate();
+    if (m_prepareExecutionAddress)
+    {
+        updateExecutionDraftActions(); // 断点按钮的悬停提示随语言更新。
+    }
 }
 
 // 将当前已核验的表行投影成归档图。空行转换成同一工作台的空态。
@@ -1467,6 +1508,8 @@ void OfflineSegmentOverview::updateObjectEvidence(const SegmentRow* row, bool fi
         const QUuid sample(m_snapshot->sampleId); // 已校验段头中的采样身份。
         graph.event = EvidenceGraphEvent{project, sample, row->ordinal, m_snapshot->live
             ? std::nullopt : std::optional<quint64>(row->sequence)};
+        graph.event->sourcePid = row->pid; // 只用于标题“来自 PID n”，不参与对象推断。
+        graph.event->sourceProcessName = row->processName; // 同一记录已匹配的进程名，空值不现场补全。
         // 只使用回放器已经分类的原始记录。来源报头和 PID 不参与对象推断。
         if (!m_snapshot->live)
         {
@@ -1490,16 +1533,15 @@ void OfflineSegmentOverview::updateObjectEvidence(const SegmentRow* row, bool fi
     {
         if (!m_archiveRelationModel->rowCount())
         {
-            m_archiveRelationStatus->setText(sourceText(QStringLiteral("当前归档窗口没有候选或来源上下文。")));
+            m_archiveRelationStatus->setText(sourceText(QStringLiteral("当前窗口没有可能的执行路径。")));
         }
         else if (filteredOut && graph.archivedRelation)
         {
-            m_archiveRelationStatus->setText(sourceText(QStringLiteral("当前筛选隐藏了所选原始行，仍可查看详情。")));
+            m_archiveRelationStatus->setText(sourceText(QStringLiteral("所选记录被筛选隐藏，详情仍可查看。")));
         }
         else
         {
-            m_archiveRelationStatus->setText(sourceText(QStringLiteral("双击或按 Enter 定位原始行。")) + u' ' +
-                sourceText(QStringLiteral("写入与线程创建仅为来源声明候选，不证明实际执行或强归因。")));
+            m_archiveRelationStatus->setText(sourceText(QStringLiteral("双击或按 Enter 跳到对应事件。"))); // 适用范围说明合并进下方可折叠说明。
         }
         const auto nativeStatus = NativeExecutionStatus(m_snapshot->nativeExecution); // 与 API 状态分别显示。
         if (!nativeStatus.isEmpty())
@@ -1526,8 +1568,8 @@ void OfflineSegmentOverview::updateObjectEvidence(const SegmentRow* row, bool fi
         {
             references += RowReferencesObject(record, *m_viewedObject) ? 1 : 0;
         }
-        m_objectStatus->setText(sourceText(QStringLiteral("%1 · 采样 %2 · 预览中有 %3 条记录引用此对象。"))
-            .arg(ObjectScopeText(*m_viewedObject), m_snapshot->sampleId, QString::number(references)));
+        m_objectStatus->setText(sourceText(QStringLiteral("%1 · 当前窗口有 %2 条记录涉及这个对象。"))
+            .arg(ObjectScopeText(*m_viewedObject), QString::number(references)));
     }
 }
 

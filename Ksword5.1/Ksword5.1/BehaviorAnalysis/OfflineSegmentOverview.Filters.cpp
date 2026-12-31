@@ -231,7 +231,7 @@ namespace ks::behavior_analysis
         {
             if (!panel)
             {
-                auto* unavailable = new QLabel(sourceText(QStringLiteral("原筛选器不可用或正在其它窗口编辑。")), tabs);
+                auto* unavailable = new QLabel(sourceText(QStringLiteral("这个筛选器暂时打不开，可能正在其它窗口编辑；关闭那个窗口后重试。")), tabs);
                 unavailable->setWordWrap(true);
                 panel = unavailable;
             }
@@ -272,7 +272,7 @@ namespace ks::behavior_analysis
             const QPersistentModelIndex detailIndex(clicked); // 过滤或模型reset会使索引失效。
             const auto row = *clickedRow; // 原始行与语义行都指向同一个完整原包。
             auto* details = menu.addAction(sourceText(QStringLiteral("详细信息"))); // 明确且可发现的原详情入口。
-            details->setToolTip(sourceText(QStringLiteral("查看此记录的完整原始字段、行为依据及来源身份。")));
+            details->setToolTip(sourceText(QStringLiteral("查看这条记录的全部字段。")));
             connect(details, &QAction::triggered, this, [this, snapshot, detailIndex, row]()
             {
                 if (snapshot != m_snapshot || !detailIndex.isValid())
@@ -285,6 +285,8 @@ namespace ks::behavior_analysis
                     host->showDetailsForIndex(detailIndex); // 保留用户已选择的行内/浮动/侧栏/底部方案。
                 }
             });
+            // 结果走到下一步：进程、文件、注册表、服务、内存地址跳转，以及“在规则管理中查看 / 查看原规则”。
+            addEventRowActions(menu, row);
             menu.addSeparator();
         }
         ks::ui::PopulateTableContextMenu(&menu, m_table, clicked, clicked.isValid(), [this]()
@@ -308,7 +310,7 @@ namespace ks::behavior_analysis
                 auto* action = menu.addAction(sourceText(pcap ? QStringLiteral("导出此网络记录为 PCAP") :
                     QStringLiteral("导出此网络记录为 JSONL"))); // 复杂格式动作保留文字，菜单沿用不透明共享外壳。
                 action->setEnabled(!m_fileExportBusy);
-                action->setToolTip(sourceText(QStringLiteral("核验原项目、采样和精确记录后导出全部保留字节；PCAP 不适用时可选择 JSONL。")));
+                action->setToolTip(sourceText(QStringLiteral("导出这条网络记录保存的全部字节；PCAP 打不开时可改用 JSONL。")));
                 connect(action, &QAction::triggered, this, [this, sample, row, pcap]()
                 {
                     exportNetworkRecord(sample, row, pcap);
@@ -338,10 +340,9 @@ namespace ks::behavior_analysis
                     (const QString& text, bool pre, bool entireModule)
                 {
                     auto* action = menu.addAction(text); // 原前置拒收和后置隐藏分别调用，不互换语义。
-                    if (pre)
-                    {
-                        action->setToolTip(sourceText(QStringLiteral("前置拒收配置用于下一次采样；已归档记录保持原样。")));
-                    }
+                    action->setToolTip(pre
+                        ? sourceText(QStringLiteral("下次监控起不再采集；已保存的记录不变。"))
+                        : sourceText(QStringLiteral("只在列表中隐藏，不影响采集；可在筛选器里撤销。")));
                     connect(action, &QAction::triggered, this, [this, owner, module, function, pre, entireModule]()
                     {
                         if (owner)
@@ -363,6 +364,7 @@ namespace ks::behavior_analysis
             const auto addExclusion = [this, &menu, header](const QString& text, int eventId)
             {
                 auto* action = menu.addAction(text); // 原解释器编译的额外AND谓词。
+                action->setToolTip(sourceText(QStringLiteral("只在本页隐藏这类事件；点“清除筛选”恢复。")));
                 connect(action, &QAction::triggered, this, [this, header, eventId]()
                 {
                     auto* owner = ParentOwner<MonitorDock>(this); // 原ETW规则编译入口。

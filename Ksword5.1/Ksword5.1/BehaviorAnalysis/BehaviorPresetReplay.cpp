@@ -1,9 +1,8 @@
 #include "BehaviorPresetReplay.h"
+#include "BehaviorRuleText.h"
 #include "../Internationalization/LanguageManager.h"
 
-#include <QDateTime>
 #include <QStringList>
-#include <QTimeZone>
 #include <algorithm>
 #include <unordered_map>
 #include <utility>
@@ -14,7 +13,6 @@ namespace
 {
     using ks::i18n::sourceText;
     namespace rule = Ksword::BehaviorAnalysis::Rules;
-    constexpr qint64 kFiletimeEpochOffsetMs = 11644473600000; // FILETIME 与 Unix 各自纪元的毫秒差。
 
     // 按 UTF-8 解释规则引擎回执中的名称或 ID，返回给只读文本视口。
     QString DisplayUtf8(std::string_view bytes)
@@ -38,22 +36,9 @@ namespace
         {
             const auto& text = definition.description; // 同一个规则的双语释义和 ID。
             counts.push_back({DisplayUtf8(text.summary.empty() ? text.ruleId : text.summary),
-                DisplayUtf8(text.summaryZh), matchesById[text.ruleId]});
+                DisplayUtf8(text.summaryZh), matchesById[text.ruleId], DisplayUtf8(text.ruleId)});
         }
         return counts;
-    }
-
-    // 通过同一格式呈现任意规则数量；语言切换仅重排已冻结的结果。
-    QString FormatPresetCounts(const std::vector<PresetReplayCount>& counts, bool useChinese)
-    {
-        const auto countFormat = sourceText(QStringLiteral("%1 %2 条")); // 每条规则及其命中数量。
-        QStringList entries; // 规则定义顺序与本次求值一致。
-        for (const auto& entry : counts)
-        {
-            const auto& label = useChinese && !entry.labelZh.isEmpty() ? entry.labelZh : entry.label;
-            entries << countFormat.arg(label, QString::number(entry.matches));
-        }
-        return entries.join(QStringLiteral(" · "));
     }
 
     // 把读侧终态映射到稳定回执码，保留独立导入段的既有诊断。
@@ -240,121 +225,23 @@ PresetReplayResult ReadBehaviorPresets(const PresetReplayRequest& request, const
     return result;
 }
 
-// 返回已核验范围和第一处未覆盖的段，原状态码可用于关联 CLI 诊断。
+// 只分析了已保存部分时的一句话：结论在前，原因短句在括号里。
 QString FormatPresetVerifiedPrefix(const PresetReplayResult& result)
 {
-    return sourceText(QStringLiteral("仅回放已核验前缀。末段 raw/%1，首个未核验段 raw/%2（%3）。"))
-        .arg(result.verifiedSegments).arg(result.firstUnverifiedSegment).arg(ArchiveEndCode(result.end));
+    const auto reason = PresetReplayEndText(ArchiveEndCode(result.end)); // 后续数据不可用的原因。
+    return reason.isEmpty()
+        ? sourceText(QStringLiteral("只分析了已完整保存的部分。"))
+        : sourceText(QStringLiteral("只分析了已完整保存的部分（%1）。")).arg(reason);
 }
 
-// BehaviorRulesPage 收到成功回放值后调用；输入已冻结的 PresetReplayResult，返回供 CodeEditorWidget 显示、查找和导出的文本。
-QString FormatBehaviorPresets(const PresetReplayResult& result)
+// 技术信息：采样数据确认到第几段、从第几段起未确认，附原始终止码。
+QString PresetReplaySegmentText(const PresetReplayResult& result)
 {
-    const bool useChinese = ks::i18n::LanguageManager::instance().currentLanguageId()
-        .compare(QStringLiteral("zh-CN"), Qt::CaseInsensitive) == 0; // 语料仓的简体中文释义。
-    QStringList evidenceLines; // 每条命中继承原始顺序和归档坐标。
-    const bool cooperative = result.archiveSource == Ksword::Evidence::ApiMonitorArchiveSource::CooperativePipe;
-    for (std::size_t pos = 0; pos < result.report.matches.size(); ++pos)
+    if (!result.firstUnverifiedSegment)
     {
-        const auto& hit = result.report.matches[pos]; // 与输入线索一一对应的规则命中。
-        const auto ruleIds = result.groupRuleIds[pos] + QStringLiteral(" · ") + DisplayUtf8(hit.ruleId); // 同一原包的两层命中。
-        QString evidenceLine; // 本条原始坐标、分类和可选行为证据共用一行。
-        if (result.verifiedSegments)
-        {
-            const auto format = cooperative ? sourceText(QStringLiteral("raw/%1 #%2 · 合作流水号 %3 · %4 · %5"))
-                : sourceText(QStringLiteral("raw/%1 #%2 · 源行 %3 · %4 · %5"));
-            evidenceLine = format
-                .arg(result.matchSegments[pos]).arg(hit.rawSequence).arg(hit.sourceSequence)
-                .arg(DisplayUtf8(hit.api), ruleIds);
-        }
-        else
-        {
-            const auto format = cooperative ? sourceText(QStringLiteral("段内序号 %1 · 合作流水号 %2 · %3 · %4"))
-                : sourceText(QStringLiteral("段内序号 %1 · 源行 %2 · %3 · %4"));
-            evidenceLine = format
-                .arg(hit.rawSequence).arg(hit.sourceSequence).arg(DisplayUtf8(hit.api), ruleIds);
-        }
-        // 输入同次求值的行为，返回当前语言释义及原来源；单个原包仍只生成一个事件行。
-        const auto appendBehavior = [&](const Ksword::BehaviorAnalysis::Rules::ApiPresetBehavior& behavior)
-        {
-            evidenceLine += QStringLiteral(" · %1 · %2").arg(DisplayUtf8(behavior.ruleId), DisplayUtf8(behavior.evidence));
-            const auto& summary = useChinese && !behavior.summaryZh.empty()
-                ? behavior.summaryZh : behavior.summary; // 中文缺省时保留来源默认文本。
-            if (!summary.empty())
-            {
-                evidenceLine += QStringLiteral(" · ") + DisplayUtf8(summary);
-            }
-            if (!behavior.sourceId.empty())
-            {
-                evidenceLine += QStringLiteral(" · ") + DisplayUtf8(Ksword::Evidence::WriteJson(
-                    Ksword::BehaviorAnalysis::Rules::ApiPresetBehaviorDocument(behavior)));
-            }
-        };
-        if (!hit.behaviors.empty())
-        {
-            for (const auto& behavior : hit.behaviors) // 全命中按引擎原顺序显示。
-            {
-                appendBehavior(behavior);
-            }
-        }
-        else if (hit.behavior)
-        {
-            appendBehavior(*hit.behavior);
-        }
-        evidenceLines << evidenceLine;
+        return sourceText(QStringLiteral("已确认到第 %1 段")).arg(result.verifiedSegments);
     }
-
-    QStringList lines; // 固定报告身份、验证状态、规则汇总、原始坐标。
-    lines << sourceText(QStringLiteral("项目 %1 · 采样 %2")).arg(result.projectId, result.sampleId);
-    if (result.sampleCreatedUtc)
-    {
-        // 时间取冻结目录行，报告生成时间由页面独立呈现。
-        const auto created = QDateTime::fromMSecsSinceEpoch(
-            static_cast<qint64>(*result.sampleCreatedUtc / 10000) - kFiletimeEpochOffsetMs, QTimeZone::utc());
-        lines << sourceText(QStringLiteral("采样创建时间 (UTC)：%1")).arg(created.toString(Qt::ISODateWithMs));
-    }
-    if (result.verifiedSegments)
-    {
-        lines << (result.firstUnverifiedSegment ? FormatPresetVerifiedPrefix(result)
-            : sourceText(QStringLiteral("已核验采样归档至终段 raw/%1。")).arg(result.verifiedSegments));
-    }
-    lines << sourceText(QStringLiteral("本窗口分析 %1 条，共验证 %2 条归档线索。命中 %3 条。"))
-        .arg(qulonglong(result.report.analyzedRows)).arg(result.report.importedRows).arg(qulonglong(result.report.matches.size()));
-    // 正文明确标出本次报告的真实来源窗口，筛选草稿及新请求不能改写该边界。
-    const auto upper = result.window.before.find(Ksword::BehaviorAnalysis::ProjectEvidenceLane::Primary); // 原API记录排他上界。
-    lines << (upper == result.window.before.end()
-        ? sourceText(QStringLiteral("当前显示本采样最近窗口。"))
-        : sourceText(QStringLiteral("归档窗口：raw < %1。")).arg(upper->second));
-    lines << sourceText(QStringLiteral("%1\nSHA-256：%2")).arg(
-        sourceText(QStringLiteral("规则集：%1")).arg(result.presetSet), result.ruleSourceSha256);
-    lines << sourceText(QStringLiteral("采集规则集：%1")).arg(result.recordedRulePresetSet.isEmpty()
-        ? sourceText(QStringLiteral("未记录")) : result.recordedRulePresetSet);
-    if (!result.recordedRuleSourceSha256.isEmpty())
-    {
-        // 两份摘要分别来自采集计划和当前规则文件，旧档不补造采集时的内容身份。
-        lines << sourceText(QStringLiteral("采集规则 SHA-256：%1")).arg(result.recordedRuleSourceSha256);
-    }
-    else
-    {
-        lines << sourceText(QStringLiteral("采集规则 SHA-256：未记录")); // 旧档明确标记采集时的规则身份未知。
-    }
-    QString identityMatch = sourceText(QStringLiteral("未知")); // 任一摘要缺失时保持未知。
-    if (!result.recordedRuleSourceSha256.isEmpty() && !result.ruleSourceSha256.isEmpty())
-    {
-        if (result.recordedRuleSourceSha256 == result.ruleSourceSha256)
-        {
-            identityMatch = sourceText(QStringLiteral("一致"));
-        }
-        else
-        {
-            identityMatch = sourceText(QStringLiteral("不一致"));
-        }
-    }
-    lines << sourceText(QStringLiteral("规则内容一致性")) + QStringLiteral("：") + identityMatch;
-    lines << sourceText(QStringLiteral("汇总：%1")).arg(FormatPresetCounts(result.groupedCounts, useChinese));
-    lines << sourceText(QStringLiteral("细分：%1")).arg(FormatPresetCounts(result.categoryCounts, useChinese));
-    lines << sourceText(QStringLiteral("以下为 API 观测。目标身份、调用效果和采集覆盖未知。"));
-    lines.append(evidenceLines);
-    return lines.join(QLatin1Char('\n'));
+    return sourceText(QStringLiteral("已确认到第 %1 段，第 %2 段起未确认（%3）"))
+        .arg(result.verifiedSegments).arg(result.firstUnverifiedSegment).arg(ArchiveEndCode(result.end));
 }
 }

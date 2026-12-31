@@ -14,6 +14,7 @@
 #include <QEvent>
 #include <QPushButton>
 #include <QScreen>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <functional>
@@ -102,9 +103,10 @@ QWidget* OfflineSegmentOverview::createActionToolbar()
     });
     new ActionToolbarPageVisibility(this, [this]()
     {
-        if (!m_actionWindow || !m_actionWindow->isVisible())
+        // 返回本页时只恢复用户上次手动打开的调试工具条，不再自动弹出。
+        if (m_debugToolbarToggle && m_debugToolbarToggle->isChecked() && (!m_actionWindow || !m_actionWindow->isVisible()))
         {
-            toggleActionToolbar(); // 正常进入即呈现，不要求用户先点页内图钉。
+            toggleActionToolbar();
         }
     }, [this]()
     {
@@ -139,6 +141,14 @@ void OfflineSegmentOverview::createPropagationWindow()
         pauseLiveView();
         selectNativeHistory(entry);
     });
+    // 关系图里的“重新读取”与总览工具行的“重新读取”是同一个入口。
+    m_propagation->setRetryCallback([this]()
+    {
+        if (m_retry && m_retry->isEnabled())
+        {
+            m_retry->click();
+        }
+    });
 }
 
 // 用户显式请求时显示唯一可移动图窗；Esc/关闭由QDialog隐藏窗口，事件表、筛选草稿及相机保持。
@@ -169,6 +179,16 @@ void OfflineSegmentOverview::toggleActionToolbar()
     if (first)
     {
         m_actionWindow = new BehaviorAnalysisDebugToolbar(this); // 仍由原总览拥有唯一工具窗，不创建控制器。
+        // 用户点工具窗的关闭按钮或按 Esc 后，同步页内“调试工具条”按钮，之后可从页内重新打开。
+        connect(m_actionWindow, &QDialog::finished, this, [this]()
+        {
+            if (m_debugToolbarToggle && m_debugToolbarToggle->isChecked())
+            {
+                const QSignalBlocker guard(m_debugToolbarToggle); // 只同步按钮状态，不再次触发显示或隐藏。
+                m_debugToolbarToggle->setChecked(false);
+            }
+            updateSessionBar();
+        });
     }
 
     const QPoint anchor = mapToGlobal(QPoint(6, 6)); // 隐藏占位无实际行几何，使用总览等边留白定位。
@@ -223,13 +243,15 @@ void OfflineSegmentOverview::fitFloatingActionToolbar()
 // 原语言/状态刷新更新图钉的下一步置顶动作，不再提供嵌入页面的日常路径。
 void OfflineSegmentOverview::updateActionToolbarText()
 {
-    const auto label = m_floatActions->isChecked() ? sourceText(QStringLiteral("取消工具条置顶"))
-        : sourceText(QStringLiteral("置顶工具条")); // 图钉只影响本工具窗层级，不改变采样或归属。
+    const auto label = m_floatActions->isChecked() ? sourceText(QStringLiteral("取消置顶"))
+        : sourceText(QStringLiteral("置顶")); // 图钉只影响本工具窗层级，不改变采样或归属。
     m_floatActions->setAccessibleName(label);
-    m_floatActions->setToolTip(label);
+    m_floatActions->setToolTip(m_floatActions->isChecked()
+        ? sourceText(QStringLiteral("取消置顶：调试工具条不再浮在其它窗口之上。"))
+        : sourceText(QStringLiteral("置顶：调试工具条始终浮在其它窗口之上。")));
     if (m_actionWindow)
     {
-        m_actionWindow->setWindowTitle(sourceText(QStringLiteral("行为分析工具条")));
+        m_actionWindow->setWindowTitle(sourceText(QStringLiteral("调试工具条")));
     }
 }
 }

@@ -2,10 +2,16 @@
 #include "PrivateExecutionCandidatesPane.h"
 #include "PrivateAddressWatchFields.h"
 #include "PrivateExecutionCandidatesFields.h"
+#include "BehaviorInputFormat.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../UI/StructuredFieldView.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../theme.h"
 
+#include <QClipboard>
 #include <QEvent>
+#include <QGuiApplication>
+#include <QMenu>
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
@@ -31,6 +37,8 @@ namespace ks::behavior_analysis
         connect(m_prepare, &QPushButton::clicked, this, [this] { DispatchDraft(); });
         connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged,
             this, [this] { SelectionChanged(); });
+        connect(m_table, &QTableView::doubleClicked, this, [this] { FillFromRow(); });
+        connect(m_table, &QTableView::customContextMenuRequested, this, [this](const QPoint& position) { ShowTableMenu(position); });
         connect(m_address, &QLineEdit::textEdited, this, [this] { BindEditedDraft(); });
         connect(m_pages, &QLineEdit::textChanged, this, [this] { BindEditedDraft(); });
         connect(m_through, &QSpinBox::valueChanged, this, [this] { Render(); });
@@ -57,7 +65,7 @@ namespace ks::behavior_analysis
         if (m_workerBusy || m_pending || !SameExecutionCandidatesBinding(m_context, m_context) ||
             m_serial == (std::numeric_limits<std::uint64_t>::max)())
         {
-            m_notice = QStringLiteral("需有本轮原项目、采样和目标强实例，且原工作线程空闲。");
+            m_notice = QStringLiteral("需要本次监控的项目、采样和目标进程，并且没有其它操作在进行。");
             Render();
             return false;
         }
@@ -69,7 +77,7 @@ namespace ks::behavior_analysis
         {
             if (!CurrentPage() || !m_shown->page->nextAfter)
             {
-                m_notice = QStringLiteral("当前结果无可续读页；请显式重新读取候选。");
+                m_notice = QStringLiteral("当前结果没有下一页；请重新读取候选。");
                 Render();
                 return false;
             }
@@ -109,7 +117,7 @@ namespace ks::behavior_analysis
         }
         else if (view->result)
         {
-            m_notice = QStringLiteral("候选回执归属不匹配；保留旧结果并重新读取。");
+            m_notice = QStringLiteral("候选结果与当前监控不对应，已保留旧结果；请重新读取。");
         }
         SelectionChanged();
     }
@@ -120,7 +128,7 @@ namespace ks::behavior_analysis
         if (m_pending && m_pending->serial == serial)
         {
             m_pending.reset();
-            m_notice = QStringLiteral("候选读取未排入原工作线程；可原位重试。");
+            m_notice = QStringLiteral("候选读取没有开始，可以重试。");
             Render();
         }
     }
@@ -184,7 +192,7 @@ namespace ks::behavior_analysis
             fields->operation != Ksword::Evidence::ApiMemoryOperation::Protect) ||
             !row.wholeRangeDraft || !m_address->text().trimmed().isEmpty())
         {
-            m_notice = QStringLiteral("整段不可用或已有子范围草稿；请保留并手工编辑明确范围。");
+            m_notice = QStringLiteral("这条候选没有可直接使用的整段范围，或已填写了范围；请手动填写。");
             Render();
             return;
         }
@@ -203,7 +211,7 @@ namespace ks::behavior_analysis
             static_cast<std::size_t>(selected) >= m_shown->page->rows.size() || !DraftMatchesSelection() ||
             m_attempt != m_shown)
         {
-            m_notice = QStringLiteral("需本轮 NX 完整 Held、匹配的候选页和已绑定原调用的子范围草稿。");
+            m_notice = QStringLiteral("需要目标在整页执行监视中完全停下、候选页是最新结果，并且范围与选中的调用对应。");
             Render();
             return false;
         }
@@ -212,7 +220,7 @@ namespace ks::behavior_analysis
         if (!row.origin.record.apiMemoryLifecycle || row.origin.evidence.raw != m_draftOrigin ||
             row.origin.evidence.projectId != scope.projectId || row.origin.evidence.sampleId != scope.sampleId)
         {
-            m_notice = QStringLiteral("子范围草稿与选中原调用不匹配；请重新明确编辑范围。");
+            m_notice = QStringLiteral("填写的范围与选中的调用不对应，请重新填写。");
             Render();
             return false;
         }
@@ -220,29 +228,25 @@ namespace ks::behavior_analysis
         if (fields.operation == Ksword::Evidence::ApiMemoryOperation::Unmap)
         {
             // 即使调用者保留手填范围，也不能把解除映射请求转换为私有NX草稿。
-            m_notice = QStringLiteral("解除映射请求没有实际输出范围，不能准备私有 NX 范围草稿。");
+            m_notice = QStringLiteral("解除映射的调用没有输出范围，不能用来追加。");
             Render();
             return false;
         }
         if (!row.strongTarget || fields.targetPid != m_context.target.pid ||
             fields.targetCreationFileTime != m_context.target.creationFileTime)
         {
-            m_notice = QStringLiteral("选中候选的目标 PID 与创建 FILETIME 必须匹配本轮原调试目标。");
+            m_notice = QStringLiteral("选中候选的目标进程与本轮调试目标不同。");
             Render();
             return false;
         }
-        const auto text = m_address->text().trimmed().toLatin1(); // 全字符无损解析地址，不隐式向下对齐。
-        const bool hex = text.startsWith("0x") || text.startsWith("0X");
-        const auto offset = hex ? 2 : 0; // 十六进制前缀长度，裸十进制不跳过字符。
-        std::uint64_t address = 0; // 成功解析后才交共享范围门禁。
-        const auto parsed = std::from_chars(text.data() + offset, text.data() + text.size(), address, hex ? 16 : 10);
+        const auto parsedAddress = ParseHexAddressText(m_address->text()); // 默认十六进制，不隐式向下对齐。
+        const std::uint64_t address = parsedAddress.value_or(0); // 成功解析后才交共享范围检查。
         detection::PrivateExecutionRangeDraft draft; // 输出完整原调用，不剥离历史来源和实际范围。
         std::uint64_t bytes = 0; // 完整页数字节数，不使用SpinBox的32位范围。
-        if (text.isEmpty() || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
-            !ParsePrivateExecutionPageBytes(m_pages->text(), bytes) ||
+        if (!parsedAddress || !ParsePrivateExecutionPageBytes(m_pages->text(), bytes) ||
             !detection::PreparePrivateExecutionRangeDraft(row, address, bytes, draft))
         {
-            m_notice = QStringLiteral("请输入实际输出范围内部的 4KiB 对齐子范围和正十进制页数，换算不能溢出；不自动扩大或裁剪。");
+            m_notice = QStringLiteral("请填写实际分配范围内、按 4 KB 对齐的十六进制起始地址和正整数页数。");
             Render();
             return false;
         }
@@ -258,7 +262,7 @@ namespace ks::behavior_analysis
         const auto callback = requestRead; // 复制回调，不在宿主操作后访问this。
         if (!callback)
         {
-            m_notice = QStringLiteral("候选读取入口尚未接入原工作线程。");
+            m_notice = QStringLiteral("候选读取暂不可用。");
             Render();
             return;
         }
@@ -275,7 +279,7 @@ namespace ks::behavior_analysis
         const auto callback = draftReady; // 同步回调可以打开确认框/销毁页面，调用后不再访问this。
         if (!callback)
         {
-            m_notice = QStringLiteral("范围草稿入口尚未接入原范围区。");
+            m_notice = QStringLiteral("范围追加暂不可用。");
             Render();
             return;
         }
@@ -284,12 +288,64 @@ namespace ks::behavior_analysis
         {
             return;
         }
-        const auto origin = sourceText(QStringLiteral("候选来源：项目 %1 / 采样 %2 / 原段 %3 / 记录 %4 / SHA-256 %5；Free 实际释放与分配代次未知。"))
+        const auto origin = sourceText(QStringLiteral("来自 API 记录：项目 %1 / 采样 %2 / 第 %3 段第 %4 条 / SHA-256 %5。是否已真正释放未知。"))
             .arg(QString::fromStdString(draft.projectId), QString::fromStdString(draft.sampleId))
             .arg(draft.origin.record.segmentOrdinal).arg(draft.origin.record.recordSequence)
             .arg(QString::fromStdString(draft.origin.sha256)); // 来源来自draft自身，不使用新参数。
-        m_notice = QStringLiteral("已准备范围草稿；请在原范围区确认后使用显式追加按钮。");
+        m_notice = QStringLiteral("已填入“追加监视的执行范围”，确认后点那里的追加按钮。");
         Render();
         callback(draft, origin);
+    }
+
+    // 双击或菜单：先填入整段；满足追加条件时再交给追加范围分区，否则停在本分区等待手动调整。
+    void PrivateExecutionCandidatesPane::FillFromRow()
+    {
+        if (SelectedRow() < 0)
+        {
+            return;
+        }
+        if (m_address->text().trimmed().isEmpty())
+        {
+            LoadSelectedRange(); // 已有手填范围时保留，不覆盖用户输入。
+        }
+        if (m_prepare->isEnabled())
+        {
+            DispatchDraft(); // 回调可能同步弹确认框；之后不再访问本对象状态。
+        }
+    }
+
+    // 右键菜单显式使用不透明主题样式；三项动作都只作用于右键所在的一行。
+    void PrivateExecutionCandidatesPane::ShowTableMenu(const QPoint& position)
+    {
+        const auto index = m_table->indexAt(position); // 右键所在行。
+        if (!index.isValid() || !CurrentPage() || static_cast<std::size_t>(index.row()) >= m_shown->page->rows.size())
+        {
+            return;
+        }
+        m_table->selectRow(index.row());
+        const auto& row = m_shown->page->rows[static_cast<std::size_t>(index.row())]; // 当前页原调用。
+        const auto address = row.wholeRangeDraft ? row.wholeRangeDraft->address : 0; // 可跳转的范围起点。
+        const auto rangeText = PrivateCandidateRange(row); // 复制用的范围文字。
+        const auto pid = m_context.target.pid; // 本轮调试目标 PID。
+        const auto creation = m_context.target.creationFileTime; // 与 PID 配对的创建时间。
+        QMenu menu(this);
+        menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+        auto* fill = menu.addAction(sourceText(QStringLiteral("填入追加范围")));
+        auto* open = menu.addAction(sourceText(QStringLiteral("在内存工作台查看起点")));
+        open->setEnabled(address != 0 && pid != 0 && creation != 0);
+        auto* copy = menu.addAction(sourceText(QStringLiteral("复制范围")));
+        const auto* chosen = menu.exec(m_table->viewport()->mapToGlobal(position));
+        if (chosen == fill)
+        {
+            FillFromRow();
+        }
+        else if (chosen == open)
+        {
+            ks::ui::RequestOpenProcessAddressInWorkbench(pid, creation, address);
+        }
+        else if (chosen == copy)
+        {
+            QGuiApplication::clipboard()->setText(rangeText);
+        }
     }
 }

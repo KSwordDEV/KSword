@@ -47,15 +47,15 @@ namespace
         switch (state)
         {
         case archive::NetworkPayloadState::MetadataOnly:
-            return sourceText(QStringLiteral("仅网络元数据"));
+            return sourceText(QStringLiteral("只记录了连接信息"));
         case archive::NetworkPayloadState::NoPayload:
-            return sourceText(QStringLiteral("已证实无通信载荷"));
+            return sourceText(QStringLiteral("没有通信内容"));
         case archive::NetworkPayloadState::Complete:
-            return sourceText(QStringLiteral("已保留完整通信字节"));
+            return sourceText(QStringLiteral("已保存完整内容"));
         case archive::NetworkPayloadState::Truncated:
-            return sourceText(QStringLiteral("已保留部分通信字节"));
+            return sourceText(QStringLiteral("已保存部分内容"));
         case archive::NetworkPayloadState::Captured:
-            return sourceText(QStringLiteral("已保留通信字节，原始长度未知"));
+            return sourceText(QStringLiteral("已保存内容，原始长度未知"));
         }
         return {};
     }
@@ -66,13 +66,13 @@ namespace
         switch (layer)
         {
         case archive::NetworkCaptureLayer::FlowMetadata:
-            return sourceText(QStringLiteral("流元数据"));
+            return sourceText(QStringLiteral("连接信息"));
         case archive::NetworkCaptureLayer::TransportPayload:
-            return sourceText(QStringLiteral("传输层负载"));
+            return sourceText(QStringLiteral("传输层数据"));
         case archive::NetworkCaptureLayer::IpPacket:
             return sourceText(QStringLiteral("IP 包"));
         case archive::NetworkCaptureLayer::LinkFrame:
-            return sourceText(QStringLiteral("链路帧"));
+            return sourceText(QStringLiteral("网络帧"));
         }
         return sourceText(QStringLiteral("未知"));
     }
@@ -84,15 +84,15 @@ void OfflineSegmentOverview::appendNetworkEvidence(ks::ui::FieldDocument& docume
     const auto& flow = evidence.flow.observation; // 经共享归档检查的端点与方向。
     const auto& capture = evidence.flow.capture; // 原始、采集方及保留范围各自独立。
     const auto outbound = flow.direction == archive::NetworkDirection::Outbound; // 以记录的方向为准。
-    document.section(QStringLiteral("网络证据"))
+    document.section(QStringLiteral("网络连接"))
         .field(QStringLiteral("协议"), flow.transport == archive::NetworkTransport::Tcp ? QStringLiteral("TCP") : QStringLiteral("UDP"))
         .field(QStringLiteral("方向"), outbound ? QStringLiteral("出站") : QStringLiteral("入站"))
         .field(QStringLiteral("源端点"), EndpointText(flow.family, flow.sourceField))
         .field(QStringLiteral("目的端点"), EndpointText(flow.family, flow.destinationField))
-        .field(QStringLiteral("网络采集层"), CaptureLayerText(capture.layer))
-        .field(QStringLiteral("归档载荷状态"), CaptureState(capture.state))
-        .field(QStringLiteral("归档保留字节数"), QString::number(capture.capturedLength))
-        .field(QStringLiteral("来源采集字节数"), QString::number(capture.producerCapturedLength));
+        .field(QStringLiteral("记录内容"), CaptureLayerText(capture.layer))
+        .field(QStringLiteral("内容保存"), CaptureState(capture.state))
+        .field(QStringLiteral("已保存字节"), QString::number(capture.capturedLength))
+        .field(QStringLiteral("采集到的字节"), QString::number(capture.producerCapturedLength));
 
     // 只显示进程名称；本地映像路径及创建时间继续保留在原始证据中。
     document.field(QStringLiteral("进程"), evidence.processImage && !evidence.processImage->name.empty()
@@ -102,7 +102,7 @@ void OfflineSegmentOverview::appendNetworkEvidence(ks::ui::FieldDocument& docume
     if (flow.etw)
     {
         const auto verified = evidence.sourceTrust == archive::NetworkSourceTrust::MatchedVerifiedBinding;
-        document.field(QStringLiteral("事件来源"), verified ? QStringLiteral("ETW（已验证来源绑定）") : QStringLiteral("ETW（归档声明，来源未验证）"));
+        document.field(QStringLiteral("事件来源"), verified ? QStringLiteral("ETW（来源已确认）") : QStringLiteral("ETW（来源未确认）"));
     }
     else if (!evidence.source.sourceId.empty())
     {
@@ -111,7 +111,7 @@ void OfflineSegmentOverview::appendNetworkEvidence(ks::ui::FieldDocument& docume
     }
     else
     {
-        document.field(QStringLiteral("事件来源"), QStringLiteral("未知来源"));
+        document.field(QStringLiteral("事件来源"), QStringLiteral("未知"));
     }
 }
 

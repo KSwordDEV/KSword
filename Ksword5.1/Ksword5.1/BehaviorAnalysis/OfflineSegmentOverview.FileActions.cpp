@@ -2,6 +2,7 @@
 #include "OfflineSegmentOverview.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../UI/ThemedMessageBox.h"
 #include "../UI/ThemeAccentIcon.h"
 #include "../UI/ToolbarMetrics.h"
@@ -74,9 +75,9 @@ namespace ks::behavior_analysis
         m_networkExportPcap->setAccessibleName(sourceText(QStringLiteral("导出此网络记录为 PCAP")));
         m_networkExportJson->setAccessibleName(sourceText(QStringLiteral("导出此网络记录为 JSONL")));
         m_networkExportPcap->setToolTip(sourceText(QStringLiteral("导出此网络记录为 PCAP")) + QLatin1Char('\n') +
-            sourceText(QStringLiteral("核验原项目、采样和精确记录后导出全部保留字节；PCAP 不适用时可选择 JSONL。")));
+            sourceText(QStringLiteral("导出这条网络记录保存的全部字节；PCAP 打不开时可改用 JSONL。")));
         m_networkExportJson->setToolTip(sourceText(QStringLiteral("导出此网络记录为 JSONL")) + QLatin1Char('\n') +
-            sourceText(QStringLiteral("核验原项目、采样和精确记录后导出全部保留字节；PCAP 不适用时可选择 JSONL。")));
+            sourceText(QStringLiteral("导出这条网络记录保存的全部字节；PCAP 打不开时可改用 JSONL。")));
     }
 
     // 输入菜单或详情冻结的采样和原始行，后台重开只读项目并编码完整原记录；失败只显示回执。
@@ -89,7 +90,7 @@ namespace ks::behavior_analysis
             !row.segmentOrdinal || !row.sequence || sample.projectId.isEmpty() || sample.sample.id.isEmpty())
         {
             ks::ui::OpenThemedTextMessage(this, QMessageBox::Information, title,
-                sourceText(QStringLiteral("网络记录不可导出或已有导出正在进行，请重新选择记录。")));
+                sourceText(QStringLiteral("这条网络记录现在无法导出，可能已有导出在进行；稍后重新选中记录再试。")));
             return;
         }
         const QPointer<OfflineSegmentOverview> alive(this); // 原生保存框会运行嵌套消息循环，保存前核对页面寿命。
@@ -200,7 +201,7 @@ namespace ks::behavior_analysis
         {
             m_fileExportBusy = false;
             updateNetworkExportActions();
-            ks::ui::OpenThemedTextMessage(this, QMessageBox::Warning, title, sourceText(QStringLiteral("本次导出请求未提交，请稍后重试。")));
+            ks::ui::OpenThemedTextMessage(this, QMessageBox::Warning, title, sourceText(QStringLiteral("导出没有开始，请稍后重试。")));
         }
     }
 
@@ -209,14 +210,14 @@ namespace ks::behavior_analysis
         quint64 ordinal, bool xorEncoded)
     {
         using ks::i18n::sourceText;
-        const auto title = sourceText(xorEncoded ? QStringLiteral("XOR 后导出，密码：ksword") : QStringLiteral("导出此文件")); // 本次编码选择的统一标题。
+        const auto title = sourceText(xorEncoded ? QStringLiteral("导出（XOR 编码）") : QStringLiteral("导出此文件")); // 本次编码选择的统一标题。
         const auto unavailable = [this, &title](const QString& reason) // 归档资格和提交失败统一使用原文本消息外壳。
         {
             ks::ui::OpenThemedTextMessage(this, QMessageBox::Information, title, reason);
         };
         if (m_fileExportBusy)
         {
-            unavailable(sourceText(QStringLiteral("当前复制/导出尚未完成，请稍候。")));
+            unavailable(sourceText(QStringLiteral("上一次导出还没完成，请稍候。")));
             return;
         }
         if (!snapshot || !m_lastSampleRequest ||
@@ -225,7 +226,7 @@ namespace ks::behavior_analysis
             QFileInfo(snapshot->path).absoluteFilePath().compare(
                 QFileInfo(SampleRawSegmentPath(*m_lastSampleRequest)).absoluteFilePath(), Qt::CaseInsensitive) != 0)
         {
-            unavailable(sourceText(QStringLiteral("归档证据已变化，请重新打开对象菜单。")));
+            unavailable(sourceText(QStringLiteral("记录已变化，请重新选中后再导出。")));
             return;
         }
         const auto found = std::find_if(snapshot->fileArtifacts.cbegin(), snapshot->fileArtifacts.cend(),
@@ -234,7 +235,7 @@ namespace ks::behavior_analysis
         {
             unavailable(found != snapshot->fileArtifacts.cend() && !found->state.empty()
                 ? QString::fromStdString(found->state)
-                : sourceText(QStringLiteral("归档证据已变化，请重新打开对象菜单。")));
+                : sourceText(QStringLiteral("记录已变化，请重新选中后再导出。")));
             return;
         }
         const auto sample = *m_lastSampleRequest; // 文件选择器期间可以切历史，输出请求仍绑定原项目/采样。
@@ -256,7 +257,7 @@ namespace ks::behavior_analysis
         // 保存对话框嵌套消息循环期间可能已提交另一导出；不能取消或覆盖已在写入的任务。
         if (m_fileExportBusy)
         {
-            unavailable(sourceText(QStringLiteral("当前复制/导出尚未完成，请稍候。")));
+            unavailable(sourceText(QStringLiteral("上一次导出还没完成，请稍候。")));
             return;
         }
         struct Request
@@ -303,27 +304,45 @@ namespace ks::behavior_analysis
                         request.ordinal, request.path.toStdWString(), request.xorEncoded ? "ksword" : "", result.sha256);
                 }
                 return result;
-            }, [this](const Result& result, quint64)
+            }, [this, xorEncoded](const Result& result, quint64)
             {
                 m_fileExportBusy = false;
                 updateNetworkExportActions(); // 恢复当前网络详情的资格，不沿用任务开始时的选区。
                 const auto text = result.status ? result.path + QStringLiteral("\nSHA256 ") + QString::fromStdString(result.sha256)
                     : QString::fromUtf8(result.status.detail) + QStringLiteral(" · Win32 %1").arg(result.status.nativeError);
-                ks::ui::OpenThemedTextMessage(this, result.status ? QMessageBox::Information : QMessageBox::Warning,
-                    sourceText(QStringLiteral("导出此文件")), text);
+                if (!result.status || xorEncoded)
+                {
+                    // 失败，或导出的是 XOR 编码文件（扫描器无法直接分析）：只显示结果。
+                    ks::ui::OpenThemedTextMessage(this, result.status ? QMessageBox::Information : QMessageBox::Warning,
+                        sourceText(QStringLiteral("导出此文件")), text);
+                    return true;
+                }
+                // 原样导出成功：结果框里提供“用扫描器打开”，把导出的文件交给扫描器继续分析。
+                auto* box = new QMessageBox(QMessageBox::Information, sourceText(QStringLiteral("导出此文件")), text,
+                    QMessageBox::Close, this); // 全局消息框主题自动套用不透明样式。
+                box->setAttribute(Qt::WA_DeleteOnClose);
+                box->setWindowModality(Qt::WindowModal);
+                auto* scan = box->addButton(sourceText(QStringLiteral("用扫描器打开")), QMessageBox::ActionRole);
+                scan->setToolTip(sourceText(QStringLiteral("把导出的文件填进扫描器，点“扫描”后才开始分析。")));
+                const auto path = result.path; // 导出的实际文件路径。
+                connect(scan, &QAbstractButton::clicked, this, [path]()
+                {
+                    ks::ui::RequestOpenFileInScanner(path);
+                });
+                box->open();
                 return true;
             }, [this](std::exception_ptr)
             {
                 m_fileExportBusy = false;
                 updateNetworkExportActions();
                 ks::ui::OpenThemedTextMessage(this, QMessageBox::Warning, sourceText(QStringLiteral("导出此文件")),
-                    QStringLiteral("file-artifact-export-worker-exception"));
+                    sourceText(QStringLiteral("导出时出错，请重试。")) + QStringLiteral(" (file-artifact-export-worker-exception)"));
             });
         if (!accepted)
         {
             m_fileExportBusy = false;
             updateNetworkExportActions();
-            unavailable(sourceText(QStringLiteral("本次导出请求未提交，请稍后重试。")));
+            unavailable(sourceText(QStringLiteral("导出没有开始，请稍后重试。")));
         }
     }
 }

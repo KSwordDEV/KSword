@@ -3,12 +3,12 @@
 #include "../../../KswordCLI/BehaviorAnalysis/Project/NativeBoundApiCapture.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Project/ProjectApiCheckpoint.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Project/CooperativeApiCapture.h"
+#include <QList>
 #include <QWidget>
 
-class QLineEdit;
 class QDoubleSpinBox;
 class QLabel;
-namespace ks::ui { struct FieldDocument; }
+namespace ks::ui { struct FieldDocument; class ProcessSelector; }
 
 namespace ks::behavior_analysis {
 
@@ -21,9 +21,11 @@ public:
     // 本方法仅解析参数，不确认、不读项目、不查询进程；成功时confirmed仍为false。
     bool Prepare(const Ksword::BehaviorAnalysis::NativeBoundApiTarget& nativeTarget,
         Ksword::BehaviorAnalysis::NativeBoundApiRequest& out);
-    // 输入Prepare冻结请求，显示精确来源和有限区间；确认后仅将本请求confirmed设true。
+    // 输入Prepare冻结请求，用统一高危确认框写明进程名、路径和后果；确认后仅将本请求confirmed设true。
     // 返回false时不得派发；模态期间页面/会话变化由调用页在派发前再次核对。
     bool Confirm(Ksword::BehaviorAnalysis::NativeBoundApiRequest& request);
+    // AddActions：把调用页的“开始/停止采集”按钮放进本分区底部（随分区一起折叠）；按钮所有权转给本分区。
+    void AddActions(const QList<QWidget*>& actions);
     // 将原worker纯值追加到现有规范文档，搜索/复制/导出仍使用原同一文档。
     static void AppendFields(ks::ui::FieldDocument& document,
         const Ksword::BehaviorAnalysis::NativeBoundApiResult& result);
@@ -36,10 +38,14 @@ public:
         const Ksword::BehaviorAnalysis::CooperativeApiRuleReceipt& rules);
 
 private:
-    QLineEdit* m_pid = nullptr; // 显式API来源PID草稿，不自动填native目标。
-    QLineEdit* m_creation = nullptr; // 来源创建FILETIME十进制草稿。
+    // refreshIdentity：进程输入变化后刷新身份行，显示“进程名 (PID) · 启动于 …”或无法锁定的原因。
+    void refreshIdentity();
+
+    ks::ui::ProcessSelector* m_process = nullptr; // API 来源进程选择器，PID 与启动时间自动带出。
+    QLabel* m_identity = nullptr; // 来源进程身份或无法锁定的原因。
     QDoubleSpinBox* m_duration = nullptr; // 整数毫秒，可无损表示完整DWORD；0持续。
     QLabel* m_error = nullptr; // 参数错误，不覆盖旧结果规范文档。
+    QWidget* m_actions = nullptr; // 分区底部的动作行，AddActions 之前隐藏。
 };
 
 } // namespace ks::behavior_analysis

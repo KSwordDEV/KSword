@@ -53,6 +53,31 @@ namespace ks::behavior_analysis
     QString SegmentEventTarget(const SegmentRow& row);
     // 输入原记录，输出明确返回观察或原始结果位；未知约定不解释为成功。
     QString SegmentEventResult(const SegmentRow& row);
+
+    // 事件“对象/路径”可以跳转到的对象种类；None 表示没有可跳转的对象。
+    enum class SegmentEventTargetKind : quint8
+    {
+        None,     // 无可跳转对象。
+        File,     // 本地文件或可执行文件路径，可在文件页定位或交给扫描器。
+        Registry, // 注册表键路径，可转到注册表页。
+        Service,  // 服务短名，可转到服务页。
+        Process,  // 目标进程（PID + 启动时间），可打开进程详情。
+        Address   // 目标进程内的用户态地址，可在内存工作台查看。
+    };
+
+    // 一个可跳转的对象；只取原记录里已解码的字段，不访问现场。
+    struct SegmentEventNavigationTarget
+    {
+        SegmentEventTargetKind kind = SegmentEventTargetKind::None; // 对象种类。
+        QString text; // 文件路径、注册表键、服务名，或进程映像路径（可空）。
+        quint32 pid = 0; // 目标进程 PID；零表示原记录没有目标进程。
+        quint64 processCreation = 0; // 与 pid 成对的进程启动时间（FILETIME），零表示未知。
+        quint64 address = 0; // Address 种类的用户态地址。
+    };
+
+    // 输入原记录，返回“对象/路径”列里可以跳转的全部对象（按出现顺序，可能为空）。
+    // 调用方式：事件表右键菜单、详情区“转到”按钮共用；不读取文件、不查询进程。
+    QList<SegmentEventNavigationTarget> SegmentEventNavigationTargets(const SegmentRow& row);
     // 输入已核验快照及其可见行下标，原位按完整时钟分组、原始刻度升序排列；不改快照或证据坐标。
     // 仅排序本次窗口，同刻度及未知身份保持传入顺序，不授予全采样时间对齐结论。
     void SortSegmentEventRows(const SegmentSnapshot& snapshot, QList<qsizetype>& indices);

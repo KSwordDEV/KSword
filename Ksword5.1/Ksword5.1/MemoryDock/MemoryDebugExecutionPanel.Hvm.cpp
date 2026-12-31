@@ -88,7 +88,7 @@ namespace ks::ui
                 : selected ? HvmText("进程用户态") : HvmText("单线程"))
             .arg(active && !result.io.ok ? HvmText("未确认")
                 : !active || !selected ? HvmText("不适用") : synchronized ? HvmText("已确认") : HvmText("未确认"))
-            + (selected ? HvmText("。单步只放行主线程的一条指令；此范围不代表内核写入已拦截。") : QString{}));
+            + (selected ? HvmText("。单步只放行主线程的一条指令；内核写入不在拦截范围内。") : QString{}));
     }
 
     void MemoryDebugExecutionPanel::showHvmControls()

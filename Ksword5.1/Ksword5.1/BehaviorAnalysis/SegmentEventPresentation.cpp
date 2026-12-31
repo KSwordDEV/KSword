@@ -23,7 +23,7 @@ namespace ks::behavior_analysis
         {
             if (row.archivedApi->apiCallbackEntry)
             {
-                return sourceText(QStringLiteral("回调进入前观察（AACB1）")); // 内部事件不显示为虚构系统API调用。
+                return sourceText(QStringLiteral("回调进入前观察")); // 内部事件不显示为虚构系统API调用。
             }
             return row.archivedApi->api + QStringLiteral("()");
         }
@@ -61,7 +61,7 @@ namespace ks::behavior_analysis
         {
             return sourceText(QStringLiteral("原始记录"));
         }
-        return sourceText(QStringLiteral("未解释记录 %1 / v%2")).arg(row.type).arg(row.version);
+        return sourceText(QStringLiteral("未识别的记录（类型 %1 / v%2）")).arg(row.type).arg(row.version);
     }
 
     // 统一读取真实时间字段；来源没有同域时间时不使用 PID 或显示序号补值。
@@ -131,11 +131,11 @@ namespace ks::behavior_analysis
     {
         if (point.domain == SegmentEventClockDomain::FileTime)
         {
-            return SegmentEventClockName(point.domain);
+            return sourceText(QStringLiteral("本地时间")); // 墙上时间统一换算为本地时间显示，原始刻度只在详情。
         }
         if (SegmentEventClockKey(point).isEmpty())
         {
-            return sourceText(QStringLiteral("QPC（时钟身份未采集）"));
+            return sourceText(QStringLiteral("QPC（来源未知）"));
         }
         return QStringLiteral("QPC · %1 · %2").arg(point.clockId, point.sourceEpoch);
     }
@@ -152,8 +152,7 @@ namespace ks::behavior_analysis
                     static_cast<qint64>((value - epoch) / 10000)).toLocalTime();
                 if (time.isValid())
                 {
-                    return sourceText(QStringLiteral("%1 · %2")).arg(
-                        time.toString(QStringLiteral("HH:mm:ss.zzz")), QString::number(value));
+                    return time.toString(QStringLiteral("HH:mm:ss.zzz")); // 轴标签和悬停只显示本地时间。
                 }
             }
         }
@@ -379,7 +378,7 @@ namespace ks::behavior_analysis
             const auto& api = *row.archivedApi; // 当前原调用返回，不混用相邻事件状态。
             if (api.apiCallbackEntry)
             {
-                return sourceText(QStringLiteral("进入前观察，执行与返回结果未知")); // EntryOnly零结果码不能变成成功。
+                return sourceText(QStringLiteral("只记录到调用前，结果未知")); // EntryOnly零结果码不能变成成功。
             }
             if (api.behaviorObservation)
             {
@@ -406,7 +405,7 @@ namespace ks::behavior_analysis
             {
                 return sourceText(succeeded ? QStringLiteral("调用成功") : failed ? QStringLiteral("调用失败") : QStringLiteral("部分完成"));
             }
-            return sourceText(QStringLiteral("原始结果：%1 / 0x%2 / 0x%3"))
+            return sourceText(QStringLiteral("结果未解析（%1 / 0x%2 / 0x%3）"))
                 .arg(api.resultKind).arg(static_cast<quint32>(api.resultCode), 0, 16).arg(api.resultBits, 0, 16);
         }
         if (row.network)
@@ -414,6 +413,107 @@ namespace ks::behavior_analysis
             return sourceText(QStringLiteral("已保留 %1 字节")).arg(row.network->flow.capture.capturedLength);
         }
         return {};
+    }
+
+    // 汇总“对象/路径”可跳转的对象：参数里的文件、注册表、服务，目标进程，以及目标进程内的地址。
+    // 只读取原记录已解码字段；地址必须带目标进程 PID 与启动时间，避免 PID 复用时跳错进程。
+    QList<SegmentEventNavigationTarget> SegmentEventNavigationTargets(const SegmentRow& row)
+    {
+        QList<SegmentEventNavigationTarget> targets; // 按原字段出现顺序返回，调用方决定菜单排列。
+        const auto addText = [&targets](SegmentEventTargetKind kind, const QString& text)
+        {
+            // 空文本不生成入口；同种类同文本只保留一次，避免菜单重复。
+            if (text.trimmed().isEmpty())
+            {
+                return;
+            }
+            for (const auto& existing : targets)
+            {
+                if (existing.kind == kind && existing.text.compare(text, Qt::CaseInsensitive) == 0)
+                {
+                    return;
+                }
+            }
+            SegmentEventNavigationTarget target; // 文本类对象：文件、注册表键或服务名。
+            target.kind = kind;
+            target.text = text.trimmed();
+            targets.append(target);
+        };
+        const auto addProcess = [&targets](quint64 pid, quint64 creation, const QString& imagePath)
+        {
+            // PID 超出 32 位或为零时不提供跳转，进程详情页只接受 32 位 PID。
+            if (!pid || pid > UINT32_MAX)
+            {
+                return;
+            }
+            SegmentEventNavigationTarget target; // 目标进程：PID + 启动时间。
+            target.kind = SegmentEventTargetKind::Process;
+            target.pid = static_cast<quint32>(pid);
+            target.processCreation = creation;
+            target.text = imagePath;
+            targets.append(target);
+        };
+        const auto addAddress = [&targets](quint64 pid, quint64 creation, quint64 address)
+        {
+            // 内存工作台要求 PID 与启动时间同时可用；内核地址交给专门入口，这里不提供。
+            if (!pid || pid > UINT32_MAX || !creation || !address || address >= 0xFFFF800000000000ULL)
+            {
+                return;
+            }
+            SegmentEventNavigationTarget target; // 目标进程内的用户态地址。
+            target.kind = SegmentEventTargetKind::Address;
+            target.pid = static_cast<quint32>(pid);
+            target.processCreation = creation;
+            target.address = address;
+            targets.append(target);
+        };
+
+        if (row.archivedApi && row.archivedApi->behaviorObservation)
+        {
+            // 精确布局解码的参数：文件、注册表、服务、可执行文件与模块。
+            for (const auto& parameter : row.archivedApi->behaviorObservation->parameters)
+            {
+                const auto* value = std::get_if<std::string>(&parameter.value); // 只接受文本参数。
+                if (!value)
+                {
+                    continue;
+                }
+                const auto text = QString::fromStdString(*value); // 参数原文。
+                if (parameter.id == "file.path" || parameter.id == "process.application")
+                {
+                    addText(SegmentEventTargetKind::File, text);
+                }
+                else if (parameter.id == "module.name" && (text.contains(u'\\') || text.contains(u'/')))
+                {
+                    addText(SegmentEventTargetKind::File, text); // 只有带目录的模块名才能在文件页定位。
+                }
+                else if (parameter.id == "registry.path")
+                {
+                    addText(SegmentEventTargetKind::Registry, text);
+                }
+                else if (parameter.id == "service.name")
+                {
+                    addText(SegmentEventTargetKind::Service, text);
+                }
+            }
+        }
+        if (row.archivedApi && row.archivedApi->targetProcessImage)
+        {
+            // 创建进程事件：子进程的 PID、启动时间与映像路径来自同一份已核验资料。
+            const auto& image = *row.archivedApi->targetProcessImage;
+            const auto path = QString::fromStdString(image.imagePath);
+            addProcess(image.pid, image.creationFileTime, path);
+            addText(SegmentEventTargetKind::File, path);
+        }
+        // 跨进程写入、APC、上下文与内存操作的源/目标进程和地址跳转由 AppendApiClueJumpActions（ApiTransferPresentation）提供，
+        // 这里不重复生成，避免菜单出现两组相同入口。
+        if (row.archivedApi && row.archivedApi->apiCallbackEntry)
+        {
+            // 用户回调进入前观察：回调地址属于记录里的当前进程。
+            const auto& fields = row.archivedApi->apiCallbackEntry->fields;
+            addAddress(fields.currentPid, fields.currentProcessCreationFileTime, fields.callbackAddress);
+        }
+        return targets;
     }
 
     // 仅根据原行已解码的来源和分类归入显示泳道，不从规则文本或PID猜测类别。

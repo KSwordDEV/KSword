@@ -275,6 +275,7 @@ namespace ks::behavior_analysis
         quint64 prefixBytes = 0; // 同段已验证的字节端点。
         quint64 failureOffset = 0; // 首个停止位置，单位字节。
         SegmentEnd end = SegmentEnd::Unavailable; // 扫描结束原因。
+        quint32 osError = 0; // end 为 Unavailable 时打开或读取文件的 Win32 错误码；零表示未知，只用于界面提示。
         SegmentCheckpoint checkpoint = SegmentCheckpoint::NotRequested; // 检查点读取结果。
         QList<SegmentRow> rows; // 正文可理解的行和明确标记的可选不透明记录。
         SegmentBehaviorHistory behaviorHistory;

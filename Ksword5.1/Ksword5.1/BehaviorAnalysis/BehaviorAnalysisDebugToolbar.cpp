@@ -22,46 +22,39 @@ namespace ks::behavior_analysis
 {
     namespace
     {
-        // PPT第1页按横向位置排列；第二行的全局继续、恢复网络紧邻各自配对动作。
-        // 扩展操作随后保留，不能用同款图形把不同会话的真实控制端口合并。
+        // 调试工具条只承载调试类动作：断点命中后的继续/单步/转储在前，选中对象、网络、集合随后。
+        // 开始/暂停全部/结束等常用会话动作已放回页内会话行，不在这里重复。
         struct ToolbarPlacement
         {
-            const char* name;
-            int group;
+            const char* name; // 按钮的稳定 objectName。
+            int group; // 视觉分组序号，同组相邻。
         };
         constexpr std::array kToolbarOrder{
-            ToolbarPlacement{"behavior_analysis_capture_pause_all", 0},
-            ToolbarPlacement{"behavior_analysis_capture_continue_all", 0},
+            ToolbarPlacement{"behavior_analysis_native_continue", 0},
+            ToolbarPlacement{"behavior_analysis_native_pause", 0},
+            ToolbarPlacement{"behavior_analysis_native_over", 0},
+            ToolbarPlacement{"behavior_analysis_native_into", 0},
+            ToolbarPlacement{"behavior_analysis_native_out", 0},
+            ToolbarPlacement{"behavior_analysis_native_cancel_step", 0},
+            ToolbarPlacement{"behavior_analysis_native_memory_dump", 0},
+            ToolbarPlacement{"behavior_analysis_native_detach", 0},
             ToolbarPlacement{"behavior_analysis_object_pause", 1},
             ToolbarPlacement{"behavior_analysis_object_resume", 1},
             ToolbarPlacement{"behavior_analysis_object_dump_r0", 1},
             ToolbarPlacement{"behavior_analysis_object_dump_r3", 1},
             ToolbarPlacement{"behavior_analysis_object_untrack", 1},
             ToolbarPlacement{"behavior_analysis_object_track", 1},
-            ToolbarPlacement{"behavior_analysis_native_over", 2},
-            ToolbarPlacement{"behavior_analysis_native_into", 2},
-            ToolbarPlacement{"behavior_analysis_native_out", 2},
-            ToolbarPlacement{"behavior_analysis_capture_disconnect_network", 3},
-            ToolbarPlacement{"behavior_analysis_capture_restore_network", 3},
-            ToolbarPlacement{"behavior_analysis_capture_end", 3},
-            ToolbarPlacement{"behavior_analysis_add_target", 4},
-            ToolbarPlacement{"behavior_analysis_native_pause", 5},
-            ToolbarPlacement{"behavior_analysis_native_continue", 5},
-            ToolbarPlacement{"behavior_analysis_native_cancel_step", 5},
-            ToolbarPlacement{"behavior_analysis_native_memory_dump", 5},
-            ToolbarPlacement{"behavior_analysis_native_detach", 5},
-            ToolbarPlacement{"behavior_analysis_global_pause", 6},
-            ToolbarPlacement{"behavior_analysis_global_continue", 6},
-            ToolbarPlacement{"behavior_analysis_selected_pause", 6},
-            ToolbarPlacement{"behavior_analysis_selected_continue", 6},
-            ToolbarPlacement{"behavior_analysis_group_recover", 6},
-            ToolbarPlacement{"behavior_analysis_group_detach", 6},
-            ToolbarPlacement{"behavior_analysis_start", 7},
-            ToolbarPlacement{"behavior_analysis_stop", 7},
-            ToolbarPlacement{"behavior_analysis_open_capture_archive", 7},
-            ToolbarPlacement{"behavior_analysis_follow_live", 7},
-            ToolbarPlacement{"behavior_analysis_open_breakpoints", 7},
-            ToolbarPlacement{"behavior_analysis_float_actions", 8}
+            ToolbarPlacement{"behavior_analysis_capture_disconnect_network", 2},
+            ToolbarPlacement{"behavior_analysis_capture_restore_network", 2},
+            ToolbarPlacement{"behavior_analysis_global_pause", 3},
+            ToolbarPlacement{"behavior_analysis_global_continue", 3},
+            ToolbarPlacement{"behavior_analysis_selected_pause", 3},
+            ToolbarPlacement{"behavior_analysis_selected_continue", 3},
+            ToolbarPlacement{"behavior_analysis_group_recover", 3},
+            ToolbarPlacement{"behavior_analysis_group_detach", 3},
+            ToolbarPlacement{"behavior_analysis_open_capture_archive", 4},
+            ToolbarPlacement{"behavior_analysis_open_breakpoints", 4},
+            ToolbarPlacement{"behavior_analysis_float_actions", 5}
         };
 
         // 只查询当前动作带的稳定ID，未登记项在末尾保持原相对顺序。
@@ -177,7 +170,7 @@ namespace ks::behavior_analysis
         m_root->setContentsMargins(6, 6, 6, 6);
         m_root->setSpacing(8);
         auto* grip = new ToolbarGrip(this); // 拖动区域独立于动作，不占用按钮鼠标语义。
-        const auto hint = ks::i18n::sourceText(QStringLiteral("拖动行为分析工具条")); // 只在悬停/辅助功能中显示。
+        const auto hint = ks::i18n::sourceText(QStringLiteral("拖动调试工具条")); // 只在悬停/辅助功能中显示。
         grip->setToolTip(hint);
         grip->setAccessibleName(hint);
         m_root->addWidget(grip);
@@ -186,7 +179,7 @@ namespace ks::behavior_analysis
         hide->setToolButtonStyle(Qt::ToolButtonIconOnly);
         KswordTheme::ApplyCompactIconButtonMetrics(hide);
         ks::ui::SetThemeButtonIcon(hide, QIcon(QStringLiteral(":/Icon/titlebar_close.svg")));
-        const auto hideHint = ks::i18n::sourceText(QStringLiteral("隐藏行为分析工具条")); // 返回总览或新会话可重新显示。
+        const auto hideHint = ks::i18n::sourceText(QStringLiteral("隐藏调试工具条；可从页内“调试工具条”按钮重新打开。")); // 关闭后从页内按钮或快捷键找回。
         hide->setToolTip(hideHint);
         hide->setAccessibleName(hideHint);
         connect(hide, &QToolButton::clicked, this, &QDialog::reject);

@@ -5,8 +5,11 @@
 
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressRun.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/ResultTableHost.h"
 
+#include <QCheckBox>
 #include <QFileDialog>
 #include <QComboBox>
 #include <QLineEdit>
@@ -136,8 +139,8 @@ void OfflineSegmentOverview::finishArchiveReadDiagnostics(const QString& state, 
 void OfflineSegmentOverview::chooseSegment()
 {
     using ks::i18n::sourceText;
-    const auto path = QFileDialog::getOpenFileName(this, sourceText(QStringLiteral("打开归档段")),
-        m_lastPath, sourceText(QStringLiteral("行为分析归档段 (*.ksaseg)")), nullptr, QFileDialog::ReadOnly);
+    const auto path = QFileDialog::getOpenFileName(this, sourceText(QStringLiteral("打开采样数据文件")),
+        m_lastPath, sourceText(QStringLiteral("行为分析采样数据 (*.ksaseg)")), nullptr, QFileDialog::ReadOnly);
     openSegment(path);
 }
 
@@ -218,6 +221,12 @@ bool OfflineSegmentOverview::openSegment(const QString& path, std::optional<Samp
     m_recordMissing = false;
     m_clueMissing = false;
     m_reading = true;
+    if (!followPrefix)
+    {
+        // 用户发起的读取显示页内进度（阶段 + 用时 + 取消）；自动追读不打扰当前浏览。
+        m_readProgressRun = ks::ui::BeginInlineProgressRun(m_readProgress, QStringLiteral("behavior_analysis_read"),
+            QStringLiteral("正在读取采样"), 0);
+    }
     updateText();
     const auto anchor = m_lastClue; // 冻结锚点，排队回执独立于后续请求。
     const auto session = sample && m_allowApiPrefixFollow && window.latest() && !navigation && !clue && !record
@@ -248,10 +257,12 @@ bool OfflineSegmentOverview::openSegment(const QString& path, std::optional<Samp
             const CancelCheck canceled = [&token]() {
                 return token.isCanceled();
             }; // 读档与全历史传播投影使用同一取消令牌，不再开第二个后台任务。
+            token.reportProgress(0, 0, QStringLiteral("读取采样数据"), 0, 2); // 阶段 1/2：逐段读取并校验。
             auto result = ReadOfflineSegment(requested.path, canceled,
                 requested.sample ? &*requested.sample : nullptr, 0, SegmentProjection::Overview, requested.window, requested.session);
             if (!canceled() && result.end != SegmentEnd::Canceled)
             {
+                token.reportProgress(0, 0, QStringLiteral("整理关系图"), 1, 2); // 阶段 2/2：生成关系图。
                 result.propagationRelations = std::make_shared<const std::vector<PropagationRelation>>(
                     ProjectPropagationGraph(result, canceled)); // 完整关系只在原worker生成，GUI不再重算。
             }
@@ -395,7 +406,9 @@ void OfflineSegmentOverview::cancelRead()
 void OfflineSegmentOverview::publish(const SegmentSnapshot& result, std::shared_ptr<const SegmentSnapshot> frozen)
 {
     m_reading = false;
+    ks::ui::FinishInlineProgressRun(m_readProgress, m_readProgressRun); // 成功、失败、取消都收起本轮进度。
     m_latestEnd = result.end;
+    m_latestOsError = result.end == SegmentEnd::Unavailable ? result.osError : 0; // 打不开文件时保留 Win32 码。
     m_latestLegacyApi = result.checkpoint == SegmentCheckpoint::ApiLegacyUnpublished;
     m_latestOffset = result.failureOffset;
     m_latestVerifiedOrdinal = result.lastVerifiedOrdinal;
@@ -508,6 +521,13 @@ void OfflineSegmentOverview::setActiveSnapshot(const SegmentSnapshot& result, st
         m_filterCategories.clear();
         m_objectFilter.reset();
         m_viewedObject.reset();
+        m_exactStart.reset(); // 新采样不继承上一次拖选的精确刻度。
+        m_exactEnd.reset();
+        // 新采样有网络记录时默认勾选“流量”，让网络连接直接可见；用户取消勾选后同采样内保持。
+        const bool hasNetwork = std::any_of(result.rows.cbegin(), result.rows.cend(),
+            [](const SegmentRow& row) { return row.network.has_value(); });
+        const QSignalBlocker networkGuard(m_networkSource); // 由下方 applyFilters 统一刷新。
+        m_networkSource->setChecked(hasNetwork);
     }
     fillTimeClocks(same); // 选项来自完整身份，同采样增量保留草稿，缺失时不静默切轴。
     updateArchiveRelations(same);

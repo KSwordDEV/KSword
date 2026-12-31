@@ -495,7 +495,13 @@ SegmentSnapshot ReadStandalone(const QString& path, const CancelCheck& isCancele
     const auto nativePath = QDir::toNativeSeparators(path).toStdWString(); // Win32 打开路径。
     const SegmentFile file{CreateFileW(nativePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr)};
-    if (file.handle == INVALID_HANDLE_VALUE || GetFileType(file.handle) != FILE_TYPE_DISK)
+    if (file.handle == INVALID_HANDLE_VALUE)
+    {
+        // 打开失败时立即保存 Win32 码，界面据此区分“不存在 / 无权限 / 被占用”。
+        snapshot.osError = static_cast<quint32>(GetLastError());
+        return snapshot;
+    }
+    if (GetFileType(file.handle) != FILE_TYPE_DISK)
     {
         return snapshot;
     }
@@ -514,6 +520,7 @@ SegmentSnapshot ReadStandalone(const QString& path, const CancelCheck& isCancele
     {
         snapshot.end = ScanEnd(header, archive::kSegmentHeaderBytes);
         snapshot.failureOffset = header.error.offset;
+        snapshot.osError = header.status == archive::SegmentScanStatus::IoError ? header.error.win32Error : 0; // 读失败保留原 Win32 码。
         return snapshot;
     }
     const auto& identity = header.header->identity; // 由已通过 CRC 的段头提供。
@@ -708,6 +715,7 @@ SegmentSnapshot ReadStandalone(const QString& path, const CancelCheck& isCancele
     {
         snapshot.end = ScanEnd(body.framing, boundary);
         snapshot.failureOffset = body.framing.error.offset;
+        snapshot.osError = body.framing.status == archive::SegmentScanStatus::IoError ? body.framing.error.win32Error : 0; // 正文读失败同样保留 Win32 码。
         if (snapshot.end == SegmentEnd::PreviewLimit && !snapshot.failureOffset)
         {
             snapshot.failureOffset = snapshot.prefixBytes;

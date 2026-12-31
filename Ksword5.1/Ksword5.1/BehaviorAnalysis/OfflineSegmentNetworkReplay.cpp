@@ -1,5 +1,6 @@
 #include "../Framework.h"
 #include "OfflineSegmentNetworkReplay.h"
+#include "GroupControlPresentation.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Project/ProjectNetworkEvidence.h"
 
 #include <algorithm>
@@ -16,8 +17,19 @@ void AppendOfflineNetworkReplay(SegmentSnapshot& snapshot, const SampleRequest& 
         return;
     }
     project::ProjectDocument document; // 本后台调用独占的只读项目租约。
-    if (!document.Open(expected.manifestPath.toStdWString(), project::ProjectAccess::ReadOnly))
+    const auto opened = document.Open(expected.manifestPath.toStdWString(), project::ProjectAccess::ReadOnly); // 打开结果。
+    if (!opened)
     {
+        // 打不开项目时不再静默返回：写入带原因的网络读取状态，总览据此提示“网络数据没有读取”。
+        // 后台线程不调用翻译；diagnostic 按行组织：前两行是中文源文（总览可逐行 sourceText），末行是原始错误名与错误码。
+        QString diagnostic = QStringLiteral("没有读取网络数据：无法打开项目。"); // 第 1 行：发生了什么。
+        diagnostic += QLatin1Char('\n') + ProjectErrorSentenceSource(opened.error); // 第 2 行：原因与怎么办。
+        diagnostic += QLatin1Char('\n') + QString::fromLatin1(project::ProjectErrorName(opened.error)); // 第 3 行：原始码。
+        if (opened.nativeError != 0)
+        {
+            diagnostic += QLatin1Char(' ') + QString::number(opened.nativeError);
+        }
+        snapshot.networkReadback = SegmentSnapshot::NetworkReadback{SegmentEnd::Unavailable, 0, 0, 0, diagnostic};
         return;
     }
     project::SampleRecord sample; // 再核对当前冻结采样，防止目录切换混入另一任务。

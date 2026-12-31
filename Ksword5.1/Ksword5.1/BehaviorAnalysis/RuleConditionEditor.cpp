@@ -5,6 +5,7 @@
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/CodeEditorAssistance.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/ParameterWorkspace.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ThemeAccentIcon.h"
 #include "../UI/ToolbarMetrics.h"
@@ -12,6 +13,7 @@
 
 #include <QEvent>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QResizeEvent>
@@ -67,6 +69,8 @@ namespace ks::behavior_analysis
         // 展开定义区复用此说明；这里只描述有限语法，准备与匹配仍由共享规则层负责。
         QString RegexGuide()
         {
+            // 下面三段只显示在可折叠的“条件写法”说明里，属于长文说明。
+            // copy-lint: long-form
             return sourceText(QStringLiteral("有限正则：Regex.IsMatch(textField, \"pattern\")；Regex.AnyMatch($stack.Symbols, \"System\") 或 $stack.Modules。仅支持 $stack.Frames.Any(frame => Regex.IsMatch(frame.Symbol, \"System\")) 这一类帧 lambda；FunctionName 等同 Symbol，ModuleName 等同 Module，不支持任意 C#。")) +
                 QLatin1Char('\n') + sourceText(QStringLiteral("模式最多 256 ASCII 字节；支持字面量、. ^ $ () | [] [^]、范围、* + ?、\\d \\w \\s 及元字符转义。回溯引用、lookaround、计数重复及非 ASCII 模式会在准备时明确报错；匹配计入原谓词预算。")) +
                 QLatin1Char('\n') + sourceText(QStringLiteral("栈名称只取同停点已采快照。已知帧命中为 True；未命中且有缺名称、截断或展开失败时为 Unknown；只有完整且逐帧名称已知的未命中才为 False。"));
@@ -90,6 +94,32 @@ namespace ks::behavior_analysis
         row->addWidget(m_toggle);
         ks::ui::NormalizeToolbarRow(row);
         m_root->addLayout(row);
+
+        // 示例与“条件写法”入口位于输入框下方，调用页未设置内容时整行隐藏，不影响其它页面。
+        m_helpRow = new QWidget(this);
+        auto* helpLayout = new QVBoxLayout(m_helpRow); // 上为示例按钮行，下为可折叠说明。
+        helpLayout->setContentsMargins(0, 0, 0, 0);
+        helpLayout->setSpacing(6);
+        m_examples = new QWidget(m_helpRow);
+        new ks::ui::FlowLayout(m_examples, 0, 8, 8);
+        m_helpToggle = new QPushButton(m_examples); // 文字按钮：含义需要文字说明，不用纯图标。
+        m_helpToggle->setCheckable(true);
+        m_examples->layout()->addWidget(m_helpToggle);
+        helpLayout->addWidget(m_examples);
+        m_help = new QLabel(m_helpRow);
+        m_help->setTextFormat(Qt::PlainText);
+        m_help->setWordWrap(true);
+        m_help->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_help->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        m_help->hide();
+        ks::ui::StyleParameterSecondaryText(m_help);
+        helpLayout->addWidget(m_help);
+        m_root->addWidget(m_helpRow);
+        connect(m_helpToggle, &QPushButton::toggled, this, [this](bool shown) {
+            m_help->setVisible(shown);
+            updateHelpRow();
+        });
+        updateHelpRow();
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         setMinimumWidth(0);
 
@@ -150,6 +180,78 @@ namespace ks::behavior_analysis
         if (m_editor) {
             m_editor->setPlaceholderText(value);
         }
+    }
+
+    // 说明文字只保存一份；默认收起，用户点开后才占用参数区高度。
+    void RuleConditionEditor::setSyntaxHelp(const QString& text)
+    {
+        m_helpText = text;
+        m_help->setText(text);
+        if (text.isEmpty())
+        {
+            m_helpToggle->setChecked(false);
+        }
+        updateHelpRow();
+    }
+
+    // 示例按钮按列表重建；“条件写法”入口始终排在最后。
+    void RuleConditionEditor::setBasicExamples(const QList<QPair<QString, QString>>& examples)
+    {
+        auto* layout = m_examples->layout(); // 示例按钮所在的流式布局。
+        for (int index = layout->count() - 1; index >= 0; --index)
+        {
+            auto* item = layout->itemAt(index); // 逐项检查，保留折叠入口按钮。
+            if (item && item->widget() && item->widget() != m_helpToggle)
+            {
+                auto* widget = item->widget(); // 待移除的旧示例按钮。
+                layout->removeWidget(widget);
+                widget->deleteLater();
+            }
+        }
+        layout->removeWidget(m_helpToggle);
+        for (const auto& example : examples)
+        {
+            auto* button = new QPushButton(example.first, m_examples); // 示例标题需要文字区分。
+            button->setToolTip(sourceText(QStringLiteral("插入示例：%1")).arg(example.second));
+            const auto text = example.second; // 点击时插入的条件原文。
+            connect(button, &QPushButton::clicked, this, [this, text] { insertExample(text); });
+            layout->addWidget(button);
+        }
+        layout->addWidget(m_helpToggle);
+        m_exampleCount = static_cast<int>(examples.size());
+        ks::ui::NormalizeToolbarLayout(layout);
+        updateHelpRow();
+    }
+
+    // 有示例或说明时才显示整行；折叠按钮文字随展开状态切换。
+    void RuleConditionEditor::updateHelpRow()
+    {
+        m_helpToggle->setVisible(!m_helpText.isEmpty());
+        m_helpToggle->setText(m_helpToggle->isChecked()
+            ? sourceText(QStringLiteral("收起条件写法")) : sourceText(QStringLiteral("查看条件写法")));
+        m_helpToggle->setToolTip(sourceText(QStringLiteral("显示或收起条件可用的字段、运算和示例。")));
+        m_help->setVisible(m_helpToggle->isChecked() && !m_helpText.isEmpty());
+        m_helpRow->setVisible(m_exampleCount > 0 || !m_helpText.isEmpty());
+    }
+
+    // 展开模式插到代码编辑器光标处；基本模式插到单行输入光标处，多行原文时先展开。
+    void RuleConditionEditor::insertExample(const QString& text)
+    {
+        if (!isEnabled())
+        {
+            return;
+        }
+        if (!m_expanded && m_basic->isReadOnly())
+        {
+            setExpanded(true); // 多行原文只能在展开编辑器中修改。
+        }
+        if (m_expanded && m_editor)
+        {
+            m_editor->insertTextAtCursor(text);
+            return;
+        }
+        m_basic->insert(text); // 替换选区并触发 textChanged，沿原路径更新草稿。
+        m_basic->setFocus(Qt::OtherFocusReason);
     }
 
     void RuleConditionEditor::setVariableContext(rules::RuleVariableContext context)
@@ -419,6 +521,7 @@ namespace ks::behavior_analysis
             updateBasicView();
             rebuildCatalog();
             updateMode();
+            updateHelpRow(); // 折叠入口文字随语言更新；说明正文由调用页重新设置。
         } else if (event->type() == QEvent::ToolTipChange) {
             updateBasicView(); // 调用方更新字段说明时同步实际获得焦点的基本输入。
         }

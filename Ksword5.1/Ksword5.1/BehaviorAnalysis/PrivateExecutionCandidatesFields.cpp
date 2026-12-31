@@ -2,6 +2,7 @@
 #include "PrivateExecutionCandidatesFields.h"
 #include "ApiTransferPresentation.h"
 #include "OfflineSegmentReader.h"
+#include "BehaviorInputFormat.h"
 #include "../Internationalization/LanguageManager.h"
 
 namespace ks::behavior_analysis
@@ -47,18 +48,18 @@ namespace ks::behavior_analysis
         const auto& fields = *row.origin.record.apiMemoryLifecycle; // 核心只返回合法AAIM1行。
         if (fields.operation == Ksword::Evidence::ApiMemoryOperation::Unmap)
         {
-            return sourceText(QStringLiteral("解除映射请求；实际范围未知"));
+            return sourceText(QStringLiteral("解除映射；范围未知"));
         }
         if (fields.operation == Ksword::Evidence::ApiMemoryOperation::Free)
         {
-            return sourceText(QStringLiteral("Free 请求；实际释放未知"));
+            return sourceText(QStringLiteral("释放请求；是否已释放未知"));
         }
         if (!row.rangeCandidate)
         {
-            return sourceText(QStringLiteral("仅原调用线索"));
+            return sourceText(QStringLiteral("只有调用记录，没有可用范围"));
         }
-        return row.strongTarget ? sourceText(QStringLiteral("范围候选；待现场核验")) :
-            sourceText(QStringLiteral("范围线索；缺目标强身份"));
+        return row.strongTarget ? sourceText(QStringLiteral("可用范围；追加时再确认")) :
+            sourceText(QStringLiteral("可能的范围；缺少目标进程信息"));
     }
 
     // 只显示分配/保护操作两个实际输出有效位均存在的范围；Free、Unmap和失败不回填请求值。
@@ -80,18 +81,17 @@ namespace ks::behavior_analysis
     ks::ui::FieldDocument PrivateExecutionCandidatesFields(const NativeExecutionCandidatesResult& view, int row)
     {
         ks::ui::FieldDocument document; // 唯一规范文档供折叠字段视图的搜索/复制/导出使用。
-        document.title = QStringLiteral("私有执行候选字段");
+        document.title = QStringLiteral("候选详情");
         document.section(QStringLiteral("候选读取来源"));
+        document.field(QStringLiteral("结果"), ProjectFailureText(view.result));
+        document.field(QStringLiteral("调试目标"), FormatProcessInstance(view.context.target.pid, view.context.target.creationFileTime));
+        document.field(QStringLiteral("读到第几段"), QString::number(view.request.throughOrdinal));
+        document.field(QStringLiteral("读取于"), FormatProcessStartTime(view.readFileTime));
         document.field(QStringLiteral("项目目录"), QString::fromStdWString(view.context.projectDirectory));
         document.field(QStringLiteral("项目 ID"), QString::fromStdString(view.context.projectId));
         document.field(QStringLiteral("采样 ID"), QString::fromStdString(view.context.sampleId));
-        document.field(QStringLiteral("原调试目标 PID"), QString::number(view.context.target.pid));
-        document.field(QStringLiteral("原调试目标创建 FILETIME"), QString::number(view.context.target.creationFileTime));
-        document.field(QStringLiteral("候选截止段"), QString::number(view.request.throughOrdinal));
-        document.field(QStringLiteral("读取完成 FILETIME"), QString::number(view.readFileTime));
-        document.field(QStringLiteral("状态"), QString::fromLatin1(Ksword::BehaviorAnalysis::ProjectErrorName(view.result.error)));
-        document.field(QStringLiteral("阶段"), QString::fromLatin1(view.result.detail));
-        document.field(QStringLiteral("Win32 错误"), QString::number(view.result.nativeError));
+        document.field(QStringLiteral("调试目标 FILETIME"), QString::number(view.context.target.creationFileTime));
+        document.field(QStringLiteral("读取时间 FILETIME"), QString::number(view.readFileTime));
         if (!view.result || !view.page)
         {
             return document; // 失败不能补成功空目录，完整错误仍可以复制。
@@ -107,7 +107,7 @@ namespace ks::behavior_analysis
         document.field(QStringLiteral("范围候选数"), QString::number(page.rangeCandidateCount));
         document.field(QStringLiteral("Free 请求总数"), QString::number(page.freeRequestCount));
         document.field(QStringLiteral("来源声明的终段"), page.finalSegment ? QStringLiteral("是") : QStringLiteral("否"), true);
-        document.note(QStringLiteral("候选来自历史已提交前缀；MEM_PRIVATE、同一 allocation、分配代次、实际释放和当前存活仍须分别核验。"));
+        document.note(QStringLiteral("候选来自已保存的 API 记录；追加时会重新确认这段内存当前是否存在、是否属于同一块私有内存。"));
         if (row < 0 || static_cast<std::size_t>(row) >= page.rows.size())
         {
             return document; // 未选择时只提供当前结果来源和缺口计数。

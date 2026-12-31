@@ -13,11 +13,11 @@ namespace ks::ui { class FlowLayout; }
 
 namespace ks::behavior_analysis
 {
-    // 行为分析→浮出工具条：独立辅助窗；借用原按钮，不复制会话或创建控制旁路。
+    // 行为分析→监控与事件→“调试工具条”按钮：独立辅助窗；借用原按钮，不复制会话或创建控制旁路。
     class BehaviorAnalysisDebugToolbar final : public QDialog
     {
     public:
-        // parent是原总览；创建无标题独立工具窗，关闭/Esc只隐藏，返回总览时由原页面重新显示。
+        // parent是原总览；创建无标题独立工具窗，关闭/Esc只隐藏，用户从页内按钮或快捷键重新打开。
         explicit BehaviorAnalysisDebugToolbar(QWidget* parent);
         ~BehaviorAnalysisDebugToolbar() override;
 

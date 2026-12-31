@@ -7,14 +7,19 @@
 #include "SegmentEventPresentation.h"
 #include "SegmentEtwFilterProjection.h"
 #include "BehaviorAnalysisPropagationGraph.h"
+#include "BehaviorAnalysisWorkspaceNavigation.h"
 #include "LiveEtwCapture.h"
+#include "OfflineSegmentFiles.h"
 
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/DetailLayoutRegistry.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/InlineProgressRun.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/PageControlStyle.h"
+#include "../UI/ThemedMessageBox.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ResultTableHost.h"
 #include "../UI/TableColumnAutoFit.h"
@@ -32,8 +37,10 @@
 #include <QFont>
 #include <QHBoxLayout>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDialog>
 #include <QEvent>
+#include <QMenu>
 #include <QElapsedTimer>
 #include <QFocusEvent>
 #include <QHeaderView>
@@ -186,24 +193,20 @@ namespace
         return SegmentEventName(row);
     }
 
-    // 只接受十进制 u64。空输入表示该端点未限定。
-    bool ParseBound(const QString& text, std::optional<quint64>& bound)
+    // 把进程启动时间（FILETIME）写成“启动于 yyyy-MM-dd HH:mm:ss”；缺失或早于 1970 年时返回“启动时间未知”。
+    // 入参 fileTime：记录里的进程创建时间；原始数值只放在复制/导出与字段详情里。
+    QString StartedAtText(std::optional<quint64> fileTime)
     {
-        if (text.isEmpty())
+        constexpr quint64 epoch = 116444736000000000ULL; // FILETIME 到 Unix 纪元的 100ns 偏移。
+        if (fileTime && *fileTime >= epoch)
         {
-            bound.reset();
-            return true;
-        }
-        for (const auto character : text) // 检查每个输入字符，拒绝符号和非十进制格式。
-        {
-            if (character < u'0' || character > u'9')
+            const auto time = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>((*fileTime - epoch) / 10000)).toLocalTime();
+            if (time.isValid())
             {
-                return false;
+                return sourceText(QStringLiteral("启动于 %1")).arg(time.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
             }
         }
-        bool valid = false; // Qt 返回的转换与溢出结果。
-        bound = text.toULongLong(&valid);
-        return valid;
+        return sourceText(QStringLiteral("启动时间未知"));
     }
 
     // 仅用真实字段匹配关键字，缺失占位符不属于归档内容。
@@ -230,35 +233,139 @@ namespace
             || decoded.detailVisibleText.contains(keyword, Qt::CaseInsensitive);
     }
 
-    // 映射文件回执；失败位置由调用者附在文本后。
+    // 映射读取结果的技术说明（用于“读取详情”）；失败位置由调用者附在文本后。
     QString EndText(SegmentEnd result)
     {
         switch (result)
         {
         case SegmentEnd::Complete:
-            return sourceText(QStringLiteral("归档已读至文件末尾。"));
+            return sourceText(QStringLiteral("已读到文件末尾。"));
         case SegmentEnd::Truncated:
-            return sourceText(QStringLiteral("归档尾部不完整。"));
+            return sourceText(QStringLiteral("文件尾部不完整。"));
         case SegmentEnd::Invalid:
-            return sourceText(QStringLiteral("归档封装或记录校验失败。"));
+            return sourceText(QStringLiteral("文件内容校验失败。"));
         case SegmentEnd::Unsupported:
-            return sourceText(QStringLiteral("归档版本、编码或必需记录不受支持。"));
+            return sourceText(QStringLiteral("文件版本或编码不受支持。"));
         case SegmentEnd::PreviewLimit:
-            return sourceText(QStringLiteral("已达到离线预览上限。"));
+            return sourceText(QStringLiteral("记录较多，只读取了最近的部分。"));
         case SegmentEnd::Canceled:
             return sourceText(QStringLiteral("已取消读取。"));
         case SegmentEnd::Unavailable:
-            return sourceText(QStringLiteral("无法读取归档文件。"));
+            return sourceText(QStringLiteral("无法打开采样文件。"));
         case SegmentEnd::WrongSample:
-            return sourceText(QStringLiteral("归档文件与所选项目或采样不匹配。"));
+            return sourceText(QStringLiteral("文件与所选项目或采样不一致。"));
         case SegmentEnd::InvalidCheckpoint:
-            return sourceText(QStringLiteral("无法验证项目检查点或其引用的归档数据。"));
+            return sourceText(QStringLiteral("项目记录无法校验。"));
         case SegmentEnd::IncompleteSample:
-            return sourceText(QStringLiteral("归档尚未收尾。"));
+            return sourceText(QStringLiteral("采样仍在写入。"));
         case SegmentEnd::InvalidCallbackBatch:
-            return sourceText(QStringLiteral("KSwordARK 回调归档读取或核验失败。"));
+            return sourceText(QStringLiteral("回调记录校验失败。"));
         case SegmentEnd::CallbackProjectRequired:
-            return sourceText(QStringLiteral("请从项目与采样打开 KSwordARK 回调归档。"));
+            return sourceText(QStringLiteral("回调记录需要从项目页打开。"));
+        }
+        return {};
+    }
+
+    // D 组网络读侧的诊断按行组织：第 1 行是结论、第 2 行是原因与下一步（都是可翻译的中文源文），第 3 行起是原始错误名和码。
+    // 返回翻译后的结论与“原因（原始码）”；单行诊断只有结论。
+    struct NetworkDiagnosticParts
+    {
+        QString headline; // 第 1 行：发生了什么。
+        QString detail; // 第 2 行：原因与下一步，末尾括号里是原始码。
+    };
+    NetworkDiagnosticParts NetworkDiagnosticText(const QString& diagnostic)
+    {
+        NetworkDiagnosticParts parts; // 拆开后的显示文字。
+        const auto lines = diagnostic.split(u'\n', Qt::SkipEmptyParts); // 读侧用换行分隔三部分。
+        if (lines.isEmpty())
+        {
+            return parts;
+        }
+        parts.headline = sourceText(lines.at(0).trimmed());
+        parts.detail = lines.size() > 1 ? sourceText(lines.at(1).trimmed()) : QString();
+        if (lines.size() > 2)
+        {
+            const auto raw = lines.mid(2).join(QStringLiteral(" · ")).trimmed(); // 原始错误名与码，不翻译。
+            parts.detail += (parts.detail.isEmpty() ? QString() : QStringLiteral(" ")) + QStringLiteral("(%1)").arg(raw);
+        }
+        return parts;
+    }
+
+    // 常驻状态区只用三类短结论：已完整读取 / 采样未结束 / 读取中断，可重试；
+    // 打不开文件时按 Win32 码细分为“不存在 / 无权限 / 被占用”。
+    // 入参 end：最新读取结果；osError：打开或读取失败的 Win32 码（零表示未知）。
+    QString ArchiveStateText(SegmentEnd end, quint32 osError)
+    {
+        switch (end)
+        {
+        case SegmentEnd::Complete:
+            return sourceText(QStringLiteral("已完整读取"));
+        case SegmentEnd::IncompleteSample:
+        case SegmentEnd::PreviewLimit:
+            return sourceText(QStringLiteral("采样未结束"));
+        case SegmentEnd::Canceled:
+            return sourceText(QStringLiteral("已取消读取"));
+        case SegmentEnd::Unavailable:
+            if (osError == ERROR_FILE_NOT_FOUND || osError == ERROR_PATH_NOT_FOUND)
+            {
+                return sourceText(QStringLiteral("采样文件不存在"));
+            }
+            if (osError == ERROR_ACCESS_DENIED)
+            {
+                return sourceText(QStringLiteral("没有读取权限"));
+            }
+            if (osError == ERROR_SHARING_VIOLATION || osError == ERROR_LOCK_VIOLATION)
+            {
+                return sourceText(QStringLiteral("采样文件被占用"));
+            }
+            return sourceText(QStringLiteral("读取中断，可重试"));
+        default:
+            return sourceText(QStringLiteral("读取中断，可重试"));
+        }
+    }
+
+    // 每种读取结果配一句“下一步做什么”，写进状态区悬停提示。
+    // 入参与 ArchiveStateText 相同；返回一句完整的下一步说明。
+    QString ArchiveNextStep(SegmentEnd end, quint32 osError)
+    {
+        switch (end)
+        {
+        case SegmentEnd::Complete:
+            return sourceText(QStringLiteral("采样内容已全部读取。"));
+        case SegmentEnd::IncompleteSample:
+            return sourceText(QStringLiteral("采样仍在写入，先显示已保存的部分；结束监控后点“重新读取”查看完整结果。"));
+        case SegmentEnd::PreviewLimit:
+            return sourceText(QStringLiteral("记录较多，只显示最近的部分；用“更早”按钮向前翻看。"));
+        case SegmentEnd::Truncated:
+            return sourceText(QStringLiteral("文件尾部不完整，先显示可读部分；采样结束后点“重新读取”。"));
+        case SegmentEnd::Invalid:
+            return sourceText(QStringLiteral("文件内容校验失败；点“重新读取”，仍失败说明文件已损坏。"));
+        case SegmentEnd::Unsupported:
+            return sourceText(QStringLiteral("文件版本不受支持，请用更新版本的 KSword 打开。"));
+        case SegmentEnd::Canceled:
+            return sourceText(QStringLiteral("读取已取消；点“重新读取”继续。"));
+        case SegmentEnd::Unavailable:
+            if (osError == ERROR_FILE_NOT_FOUND || osError == ERROR_PATH_NOT_FOUND)
+            {
+                return sourceText(QStringLiteral("找不到采样文件，可能已被移动或删除；回到项目页重新选择采样。"));
+            }
+            if (osError == ERROR_ACCESS_DENIED)
+            {
+                return sourceText(QStringLiteral("当前账户无权读取此文件；以管理员身份运行后点“重新读取”。"));
+            }
+            if (osError == ERROR_SHARING_VIOLATION || osError == ERROR_LOCK_VIOLATION)
+            {
+                return sourceText(QStringLiteral("文件正被其它程序独占；关闭占用的程序后点“重新读取”。"));
+            }
+            return sourceText(QStringLiteral("无法打开采样文件；点“重新读取”重试。"));
+        case SegmentEnd::WrongSample:
+            return sourceText(QStringLiteral("文件与所选项目或采样不一致；回到项目页重新选择采样。"));
+        case SegmentEnd::InvalidCheckpoint:
+            return sourceText(QStringLiteral("项目记录无法校验；点“重新读取”，仍失败请检查项目文件夹。"));
+        case SegmentEnd::InvalidCallbackBatch:
+            return sourceText(QStringLiteral("回调记录校验失败；点“重新读取”重试。"));
+        case SegmentEnd::CallbackProjectRequired:
+            return sourceText(QStringLiteral("请在项目页选中这次采样后打开。"));
         }
         return {};
     }
@@ -327,13 +434,12 @@ public:
         {
             if (row->network && row->network->processImage)
             {
-                // 资料创建代次只描述已采名称所属窗口，与原包的强实例归属分别呈现。
+                // 网络记录的名称来自同一时间段的进程资料，启动时间按本地时间显示。
                 return row->processImagePath + QStringLiteral(" · ") +
-                    sourceText(QStringLiteral("名称资料创建 FILETIME：%1"))
-                        .arg(row->network->processImage->creationFileTime);
+                    StartedAtText(row->network->processImage->creationFileTime);
             }
-            const auto identity = sourceText(QStringLiteral("PID %1 · FILETIME %2"))
-                .arg(EvidenceNumber(row->pid), EvidenceNumber(row->processCreationFileTime));
+            const auto identity = QStringLiteral("PID %1 · %2")
+                .arg(EvidenceNumber(row->pid), StartedAtText(row->processCreationFileTime));
             if (row->processImagePath.isEmpty())
             {
                 return sourceText(QStringLiteral("名称未采集")) + QStringLiteral(" · ") + identity;
@@ -345,7 +451,7 @@ public:
             const auto clock = SegmentEventClock(*row); // 悬停时仍展示该原行的真实时钟域。
             const auto time = clock ? SegmentEventClockGroupName(*clock) + QStringLiteral(" · ")
                 + SegmentEventClockLabel(clock->domain, clock->value) : QStringLiteral("—");
-            return sourceText(QStringLiteral("原始来源：%1\n事件时间：%2"))
+            return sourceText(QStringLiteral("事件时间：%2\n记录位置：%1"))
                 .arg(SegmentEventSourceIdentity(*row), time);
         }
         // 各列悬停与复制沿用同一完整文本，列宽省略不截断真实值。
@@ -377,7 +483,7 @@ public:
     {
         if (direction == Qt::Horizontal && section == 1 && role == Qt::ToolTipRole)
         {
-            return sourceText(QStringLiteral("当前已读窗口按时钟及来源代次分组，同组按原始时间升序排列；未知身份保留归档顺序，不表示全采样时间对齐。"));
+            return sourceText(QStringLiteral("按时间先后排列；来自不同时钟的记录分组排列，没有时间的记录排在最后。"));
         }
         if (direction == Qt::Horizontal && role == Qt::DisplayRole)
         {
@@ -1279,16 +1385,30 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
     auto* header = new QWidget(this); // 采集参数与归档读入保持在总览。
     auto* controls = new ks::ui::FlowLayout(header, 8, 8, 6); // 随窗口宽度换行。
     ks::ui::StylePrimaryToolbar(header);
-    m_open = new QPushButton(header);
-    KswordTheme::ApplyStandardIconButtonMetrics(m_open); // 打开归档沿用文件夹图标及悬停释义，缩短工具行。
-    ks::ui::SetThemeButtonIcon(m_open, QIcon(QStringLiteral(":/Icon/process_open_folder.svg")));
+    // “更多”菜单承载低频的“打开采样数据文件”，与项目页的“打开项目”分开，图标也不同。
+    m_archiveMenuButton = new QPushButton(header);
+    m_archiveMenuButton->setObjectName(QStringLiteral("aa_archive_more"));
+    KswordTheme::ApplyStandardIconButtonMetrics(m_archiveMenuButton);
+    ks::ui::SetThemeButtonIcon(m_archiveMenuButton, QIcon(QStringLiteral(":/Icon/behavior_analysis_more.svg")));
+    auto* archiveMenu = new QMenu(m_archiveMenuButton); // 菜单显式使用共享不透明样式。
+    archiveMenu->setStyleSheet(KswordTheme::ContextMenuStyle());
+    archiveMenu->setToolTipsVisible(true);
+    auto* openFile = archiveMenu->addAction(ks::ui::MakeThemeAccentIcon(QIcon(QStringLiteral(":/Icon/codeeditor_open.svg"))),
+        sourceText(QStringLiteral("打开采样数据文件…")));
+    openFile->setObjectName(QStringLiteral("aa_archive_open_file"));
+    connect(openFile, &QAction::triggered, this, &OfflineSegmentOverview::chooseSegment);
+    connect(archiveMenu, &QMenu::aboutToShow, this, [openFile, this]()
+    {
+        // 菜单弹出时按当前语言与读取状态刷新动作文字和可用性。
+        openFile->setText(sourceText(QStringLiteral("打开采样数据文件…")));
+        openFile->setToolTip(sourceText(QStringLiteral("只读打开单独保存的 .ksaseg 文件；项目内的采样请在项目页打开。")));
+        openFile->setEnabled(!m_reading);
+    });
+    m_archiveMenuButton->setMenu(archiveMenu);
     m_retry = new QPushButton(header);
     m_retry->setObjectName(QStringLiteral("aa_archive_retry"));
     KswordTheme::ApplyStandardIconButtonMetrics(m_retry);
     ks::ui::SetThemeButtonIcon(m_retry, QIcon(QStringLiteral(":/Icon/process_refresh.svg")));
-    m_cancel = new QPushButton(header);
-    KswordTheme::ApplyStandardIconButtonMetrics(m_cancel);
-    ks::ui::SetThemeButtonIcon(m_cancel, QIcon(QStringLiteral(":/Icon/process_stop.svg")));
     layout->addWidget(header);
     layout->addWidget(createActionToolbar());
     auto* actions = static_cast<ks::ui::FlowLayout*>(m_actionStrip->layout()); // 工具条创建的共享流式布局。
@@ -1302,9 +1422,8 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
     m_captureContent->addWidget(evidencePage);
     createApiCaptureControls(actions);
     actions->addWidget(m_floatActions);
-    controls->addWidget(m_open);
+    controls->addWidget(m_archiveMenuButton);
     controls->addWidget(m_retry);
-    controls->addWidget(m_cancel);
     // 历史导航沿用共享工具带与现有资源，不增加新的图标体系或固定宽度。
     m_earlierWindow = new QPushButton(header);
     m_earlierWindow->setObjectName(QStringLiteral("aa_archive_earlier"));
@@ -1319,12 +1438,22 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
     m_latestWindow = new QPushButton(header);
     m_latestWindow->setObjectName(QStringLiteral("aa_archive_latest"));
     KswordTheme::ApplyStandardIconButtonMetrics(m_latestWindow);
-    ks::ui::SetThemeButtonIcon(m_latestWindow, QIcon(QStringLiteral(":/Icon/behavior_analysis_global_continue.svg")));
+    ks::ui::SetThemeButtonIcon(m_latestWindow, QIcon(QStringLiteral(":/Icon/memwb_lower_bound.svg"))); // “跳到最新”，与继续类动作区分。
     controls->addWidget(m_latestWindow);
     ks::ui::NormalizeToolbarLayout(actions);
     m_status = EvidenceLabel(header); // 读回状态并入同一工具行，不再独占证据区高度。
     m_status->setObjectName(QStringLiteral("aa_archive_read_status"));
     m_status->setWordWrap(false);
+    // 状态旁的“读取详情”按钮：字节、段号、错误码等技术细节只在这里展开。
+    m_statusDetails = new QToolButton(header);
+    m_statusDetails->setObjectName(QStringLiteral("aa_archive_read_details"));
+    KswordTheme::ApplyCompactIconButtonMetrics(m_statusDetails);
+    ks::ui::SetThemeButtonIcon(m_statusDetails, QIcon(QStringLiteral(":/Icon/process_details.svg")));
+    connect(m_statusDetails, &QToolButton::clicked, this, [this]()
+    {
+        ks::ui::OpenThemedTextMessage(this, QMessageBox::Information, sourceText(QStringLiteral("读取详情")),
+            m_statusDetailText.isEmpty() ? sourceText(QStringLiteral("还没有读取任何采样。")) : m_statusDetailText);
+    });
 
     // 唯一类别入口使用共享纯图标按钮；空选仍表示全部。
     m_categories = new EventCategoryStrip(evidencePage);
@@ -1387,11 +1516,12 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
     quickTools->addWidget(m_monitorFiltersButton);
     quickTools->addWidget(m_more);
     quickTools->addWidget(m_clear);
-    m_fullscreenGraph = new QPushButton(sourceText(QStringLiteral("全屏关系图")), quickBand);
+    // “关系图”入口属于常用会话动作，放在会话行（createSessionBar 统一排列）。
+    m_fullscreenGraph = new QPushButton(sourceText(QStringLiteral("关系图")), quickBand);
     m_fullscreenGraph->setObjectName(QStringLiteral("aa_propagation_fullscreen"));
-    ks::ui::SetThemeButtonIcon(m_fullscreenGraph, QIcon(QStringLiteral(":/Icon/titlebar_maximize.svg")));
-    quickTools->addWidget(m_fullscreenGraph);
+    ks::ui::SetThemeButtonIcon(m_fullscreenGraph, QIcon(QStringLiteral(":/Icon/process_tree.svg")));
     quickTools->addWidget(m_status);
+    quickTools->addWidget(m_statusDetails);
     quickTools->addExpandingWidget(m_keyword, 155); // 伸缩输入放在行尾，避免先吃满宽度把后续控件强制挤到下一排。
     ks::ui::NormalizeToolbarLayout(quickTools);
 
@@ -1427,6 +1557,33 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
     timeBand->hide();
     m_filterStatus = EvidenceLabel(tablePane);
     tableLayout->addWidget(m_filterStatus);
+    // 行为规则没有运行时的提示行：真实原因 + “打开规则管理” + “重新读取”。
+    m_ruleFailureBar = new QWidget(tablePane);
+    m_ruleFailureBar->setObjectName(QStringLiteral("aa_rule_failure_bar"));
+    auto* ruleFailureRow = new ks::ui::FlowLayout(m_ruleFailureBar, 0, 8, 6); // 窄窗时按钮换到下一行。
+    m_ruleFailureText = EvidenceLabel(m_ruleFailureBar);
+    m_ruleManagerButton = new QPushButton(m_ruleFailureBar);
+    m_ruleManagerButton->setObjectName(QStringLiteral("aa_rule_failure_open_rules"));
+    m_ruleRetryButton = new QPushButton(m_ruleFailureBar);
+    m_ruleRetryButton->setObjectName(QStringLiteral("aa_rule_failure_retry"));
+    ks::ui::SetThemeButtonIcon(m_ruleRetryButton, QIcon(QStringLiteral(":/Icon/process_refresh.svg")));
+    ruleFailureRow->addExpandingWidget(m_ruleFailureText, 240);
+    ruleFailureRow->addWidget(m_ruleManagerButton);
+    ruleFailureRow->addWidget(m_ruleRetryButton);
+    ks::ui::NormalizeToolbarLayout(ruleFailureRow);
+    m_ruleFailureBar->hide();
+    tableLayout->addWidget(m_ruleFailureBar);
+    connect(m_ruleManagerButton, &QPushButton::clicked, this, [this]()
+    {
+        RequestShowBehaviorRule(this, QString()); // 空 ID：只打开规则管理。
+    });
+    connect(m_ruleRetryButton, &QPushButton::clicked, this, [this]()
+    {
+        if (m_retry->isEnabled())
+        {
+            m_retry->click(); // 与工具行“重新读取”同一入口。
+        }
+    });
 
     // 结果表走共享复制和导出，当前过滤后的显示模型是唯一可导出行集。
     m_table = new ks::ui::TableActionTableView(tablePane);
@@ -1465,6 +1622,16 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
         const auto* row = index.isValid() ? m_model->at(index.row()) : nullptr; // 值复制跨越菜单事件循环。
         showEventContextMenu(position, row ? std::optional<SegmentRow>(*row) : std::nullopt);
     });
+    // 双击默认打开该行所属进程的详情；没有 PID 的记录展开字段详情。
+    connect(m_table, &QTableView::doubleClicked, this, [this](const QModelIndex& index)
+    {
+        const auto* row = index.isValid() ? m_model->at(index.row()) : nullptr; // 双击时冻结的原行。
+        if (row)
+        {
+            const auto frozen = *row; // 跳转可能触发重绘，先复制原行值。
+            openEventRowProcess(frozen, index);
+        }
+    });
     upper->setStretchFactor(0, 0);
     upper->setStretchFactor(1, 1);
     upper->setSizes({248, 680}); // 图标和轨道以同一紧凑列宽排列。
@@ -1477,6 +1644,7 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
     auto* detailsLayout = new QVBoxLayout(detailsPane); // 单一滚动责任在共享详情内。
     detailsLayout->setContentsMargins(0, 0, 0, 0);
     detailsLayout->addWidget(createNetworkExportActions(detailsPane)); // 动作与原字段详情共用宿主和对象身份。
+    detailsLayout->addWidget(createTargetActions(detailsPane)); // “转到…”：与事件表右键同一组跳转动作。
     m_details = new ks::ui::StructuredFieldView(detailsPane);
     m_details->setObjectName(QStringLiteral("aa_archive_event_details"));
     m_details->setValueModelProjection();
@@ -1487,12 +1655,27 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
     vertical->setSizes({600, 0});
     vertical->setStretchFactor(0, 3);
     vertical->setStretchFactor(1, 1);
+    // 读取进度行位于证据区顶部：阶段文字、细进度条、用时与取消按钮（共享 InlineProgressStrip）。
+    m_readProgress = new ks::ui::InlineProgressStrip(evidencePage);
+    m_readProgress->setObjectName(QStringLiteral("aa_archive_read_progress"));
+    m_readProgress->setCancelHandler([this]() { cancelRead(); });
+    m_readProgress->setCancelToolTip(sourceText(QStringLiteral("取消读取，保留当前显示的结果。")));
+    evidenceLayout->addWidget(m_readProgress);
+    m_read->setProgressCallback([this](const ks::ui::AsyncProgress& progress)
+    {
+        // 只更新本轮读取的进度；旧请求的迟到进度直接丢弃。
+        if (ks::ui::IsInlineProgressRunCurrent(m_readProgress, m_readProgressRun))
+        {
+            m_readProgress->setProgress(progress);
+        }
+    });
+    evidenceLayout->addWidget(createEmptyState(evidencePage)); // 没有打开采样时替代事件区。
+    m_evidenceBody = vertical;
     evidenceLayout->addWidget(vertical, 1);
     layout->addWidget(m_captureContent, 1);
     ks::ui::DetailLayoutRegistry::registerStructuredHost(m_table, m_details, this, vertical, upper, detailsPane);
 
     // 绑定归档专用动作，焦点留在用户当前使用的控件。
-    connect(m_open, &QPushButton::clicked, this, &OfflineSegmentOverview::chooseSegment);
     connect(m_retry, &QPushButton::clicked, this, [this]() {
         openSegment(m_lastPath, m_lastSampleRequest, m_lastClue ? &*m_lastClue : nullptr,
             false, m_lastRowWindow, m_lastWindowNavigation, m_lastResumeWindowFollow, m_lastRecordAnchor);
@@ -1501,7 +1684,6 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
     connect(m_laterWindow, &QPushButton::clicked, this, [this]() { browseArchiveWindow(false); });
     connect(m_latestWindow, &QPushButton::clicked, this, &OfflineSegmentOverview::showLatestArchiveWindow);
     connect(m_fullscreenGraph, &QPushButton::clicked, this, &OfflineSegmentOverview::showPropagationWindow);
-    connect(m_cancel, &QPushButton::clicked, this, &OfflineSegmentOverview::cancelRead);
     connect(m_apiSource, &QCheckBox::toggled, this, &OfflineSegmentOverview::applyFilters);
     connect(m_etwSource, &QCheckBox::toggled, this, &OfflineSegmentOverview::applyFilters);
     connect(m_networkSource, &QCheckBox::toggled, this, &OfflineSegmentOverview::applyFilters);
@@ -1514,6 +1696,8 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
     connect(m_start, &QLineEdit::returnPressed, this, &OfflineSegmentOverview::applyTimeRange);
     connect(m_end, &QLineEdit::returnPressed, this, &OfflineSegmentOverview::applyTimeRange);
     connect(m_reset, &QPushButton::clicked, this, [this]() {
+        m_exactStart.reset(); // 清除时间范围同时放弃拖选留下的精确值。
+        m_exactEnd.reset();
         m_start->clear();
         m_end->clear();
         applyTimeRange();
@@ -1530,9 +1714,16 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
             const auto* row = m_model->at(current.row()); // 当前真正存在的表行。
             if (!m_updatingSelection && row)
             {
+                const auto frozen = *row; // selectRecord 可能重建模型，先复制原行。
                 pauseLiveView();
                 m_selectedSemantic = m_model->isSemantic(current.row()); // 保留同锚点的原始/语义行选择。
-                selectRecord(RowAnchor(*row), false);
+                selectRecord(RowAnchor(frozen), false);
+                // 浮动工具条的“选中对象”按钮也作用于事件表当前行的进程（PID + 启动时间）。
+                if (const auto context = rowObjectContext(frozen))
+                {
+                    m_selectedPropagationObject = context;
+                    updateSelectedObjectActions();
+                }
             }
         });
     m_waterfall->pick = [this](SegmentRowAnchor anchor) {
@@ -1540,17 +1731,18 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
     };
     m_waterfall->beginInteraction = [this]() { pauseLiveView(); }; // 仅暂停展示，所有来源继续采集和归档。
     m_waterfall->range = [this](const QString& domain, quint64 low, std::optional<quint64> high) {
-        const QSignalBlocker clockGuard(m_timeClock); // 手势与手工输入使用同一个时钟草稿入口。
-        m_timeClock->setCurrentIndex(m_timeClock->findData(domain));
-        m_start->setText(QString::number(low));
-        m_end->setText(high ? QString::number(*high) : QString());
+        setTimeDraft(domain, low, high); // 输入框显示本地时间，同时记住精确刻度。
         applyTimeRange();
     };
     m_waterfall->resetRange = [this]() {
+        m_exactStart.reset();
+        m_exactEnd.reset();
         m_start->clear();
         m_end->clear();
         applyTimeRange(); // 仅清时间，来源、类别、关键字等其它条件保持。
     };
+    // 页内常用会话动作行放在归档工具行下方；依赖的按钮已在上面全部创建。
+    layout->insertWidget(1, createSessionBar());
     updateText();
     updateDetails();
 }
@@ -1744,7 +1936,8 @@ void OfflineSegmentOverview::applyTimeRange()
     std::optional<quint64> low; // 草稿的包含起始端点。
     std::optional<quint64> high; // 草稿的不包含结束端点。
     const auto key = m_timeClock->currentData().toString(); // 点击时冻结完整身份，不能只取QPC域。
-    m_invalidRange = !ParseBound(m_start->text(), low) || !ParseBound(m_end->text(), high)
+    // 输入支持本地时间、“+秒”与拖选留下的精确值；无法识别时保留上次范围并提示。
+    m_invalidRange = !parseTimeBound(key, m_start->text(), true, low) || !parseTimeBound(key, m_end->text(), false, high)
         || (low && high && *low >= *high) || ((low || high) && key.isEmpty());
     if (m_invalidRange)
     {
@@ -1973,6 +2166,8 @@ void OfflineSegmentOverview::selectRecord(SegmentRowAnchor anchor, bool scrollTa
 }
 
 // 维持文件身份、最近回执、有效结果数量和查询草稿的清晰区分。
+// 常驻状态区只写短结论（已完整读取 / 采样未结束 / 读取中断，可重试），下一步写在悬停提示，
+// 字节、段号、错误码等细节放进“读取详情”按钮。
 void OfflineSegmentOverview::updateText()
 {
     using ks::ui::StatusRole;
@@ -1981,63 +2176,76 @@ void OfflineSegmentOverview::updateText()
     updateLiveControls();
     updateNetworkExportActions(); // 语言变化沿原刷新入口更新详情动作释义，不重新读取归档。
     m_monitorFiltersButton->setAccessibleName(sourceText(QStringLiteral("筛选器")));
-    m_monitorFiltersButton->setToolTip(sourceText(QStringLiteral("打开 API Monitor、ETW 和流量的原筛选配置及导入导出。")));
-    m_fullscreenGraph->setText(sourceText(QStringLiteral("打开关系图")));
-    m_fullscreenGraph->setToolTip(sourceText(QStringLiteral("在可移动的独立窗口查看进程、线程和文件关系；可缩放或最大化。关闭窗口或按 Esc 返回事件列表。")));
+    m_monitorFiltersButton->setToolTip(sourceText(QStringLiteral("设置 API、ETW 和流量的筛选规则，可导入导出。")));
+    m_fullscreenGraph->setText(sourceText(QStringLiteral("关系图")));
+    m_fullscreenGraph->setToolTip(m_snapshot
+        ? sourceText(QStringLiteral("在独立窗口查看进程、线程和文件之间的关系；双击节点回到事件列表，按 Esc 关闭。"))
+        : sourceText(QStringLiteral("先打开一次采样，才能查看关系图。")));
     m_fullscreenGraph->setEnabled(bool(m_snapshot));
-    m_propagationWindow->setWindowTitle(sourceText(QStringLiteral("进程线程传播图")));
-    m_open->setText(QString());
-    m_open->setAccessibleName(sourceText(QStringLiteral("打开归档段")));
-    m_open->setToolTip(sourceText(QStringLiteral("选择 Stored v1 归档段并只读打开。")));
-    m_retry->setAccessibleName(sourceText(QStringLiteral("重新读取归档")));
-    m_retry->setToolTip(m_lastPath.isEmpty() ? m_open->toolTip()
-        : sourceText(QStringLiteral("重新读取归档：%1")).arg(m_lastPath));
+    m_propagationWindow->setWindowTitle(sourceText(QStringLiteral("关系图")));
+    m_archiveMenuButton->setAccessibleName(sourceText(QStringLiteral("更多")));
+    m_archiveMenuButton->setToolTip(sourceText(QStringLiteral("更多：打开单独保存的采样数据文件")));
+    m_retry->setAccessibleName(sourceText(QStringLiteral("重新读取")));
+    m_retry->setToolTip(m_lastPath.isEmpty() ? sourceText(QStringLiteral("还没有读取过采样。"))
+        : m_reading ? sourceText(QStringLiteral("正在读取，完成后可重新读取。"))
+        : sourceText(QStringLiteral("重新读取当前采样：%1")).arg(m_lastPath));
     m_retry->setEnabled(!m_lastPath.isEmpty() && !m_reading && !m_liveBusy && !m_liveRecovery);
-    m_cancel->setAccessibleName(sourceText(QStringLiteral("取消读取")));
-    m_cancel->setToolTip(m_cancel->accessibleName());
-    m_cancel->setEnabled(m_reading);
     updateArchiveWindowControls(); // 翻页资格来自已发布原始行，不受显示筛选结果影响。
     m_categories->setAccessibleName(sourceText(QStringLiteral("类别")));
-    m_categories->setToolTip(sourceText(QStringLiteral("可选多个类别；未选择时显示所有类别。")));
+    m_categories->setToolTip(sourceText(QStringLiteral("可多选；不选表示显示全部类别。")));
     m_categories->setEnabled(!m_categoryButtons->buttons().isEmpty());
-    m_startLabel->setText(sourceText(QStringLiteral("起点（含）")));
-    m_endLabel->setText(sourceText(QStringLiteral("终点（不含）")));
-    m_apply->setText(sourceText(QStringLiteral("应用时间范围")));
-    m_apply->setToolTip(sourceText(QStringLiteral("按当前事件时钟应用时间范围，留空表示不限。")));
-    m_reset->setText(sourceText(QStringLiteral("清除时间范围")));
-    m_reset->setToolTip(sourceText(QStringLiteral("清除时间限制，保留类别选择。")));
+
+    // 时间输入：FILETIME 写本地时间或“+秒”，QPC 只能写原始计数；以瀑布拖选为主。
+    const bool fileTimeDraft = m_timeClock->currentData().toString() == QStringLiteral("filetime"); // 当前草稿时钟是否为墙上时间。
+    m_startLabel->setText(sourceText(QStringLiteral("起点")));
+    m_endLabel->setText(sourceText(QStringLiteral("终点")));
+    const auto placeholder = fileTimeDraft ? sourceText(QStringLiteral("如 14:03:05 或 +30"))
+        : sourceText(QStringLiteral("原始计数")); // 两个输入框共用的占位提示。
+    m_start->setPlaceholderText(placeholder);
+    m_end->setPlaceholderText(placeholder);
+    const auto inputHint = fileTimeDraft
+        ? sourceText(QStringLiteral("输入本地时间（14:03:05.250）或相对开始的秒数（+30）；留空表示不限。"))
+        : sourceText(QStringLiteral("这个时钟没有墙上时间，只能输入原始计数；留空表示不限。")); // 输入框悬停说明。
+    m_start->setToolTip(inputHint);
+    m_end->setToolTip(inputHint);
+    m_apply->setText(sourceText(QStringLiteral("应用")));
+    m_apply->setToolTip(sourceText(QStringLiteral("按输入的时间筛选事件；也可以在左侧时间轴上拖动选择。")));
+    m_reset->setText(sourceText(QStringLiteral("清除时间")));
+    m_reset->setToolTip(sourceText(QStringLiteral("清除时间限制，其它筛选保持不变。")));
     m_keyword->setAccessibleName(sourceText(QStringLiteral("记录关键字")));
-    m_keyword->setPlaceholderText(sourceText(QStringLiteral("筛选事件或网络端点")));
-    m_keyword->setToolTip(sourceText(QStringLiteral("只匹配已显示的归档字段。")));
+    m_keyword->setPlaceholderText(sourceText(QStringLiteral("筛选事件、路径或网络地址")));
+    m_keyword->setToolTip(sourceText(QStringLiteral("在已读取的记录中查找。")));
     m_keyword->setEnabled(m_snapshot && !m_snapshot->rows.isEmpty());
-    // 根据实际回读的来源启用独立筛选。来源分类不改变已归档的任何行。
+
+    // 根据实际读取到的来源启用来源筛选；勾选只影响显示，不改变已保存的记录。
     m_apiSource->setText(QStringLiteral("API"));
     m_etwSource->setText(QStringLiteral("ETW"));
     m_networkSource->setText(sourceText(QStringLiteral("流量")));
     const bool hasNetwork = m_snapshot && std::any_of(m_snapshot->rows.cbegin(), m_snapshot->rows.cend(),
         [](const SegmentRow& row) { return row.network.has_value(); }); // 只按本次已核验行开放入口。
     m_networkSource->setEnabled(hasNetwork || m_networkSource->isChecked());
-    m_networkSource->setToolTip(sourceText(QStringLiteral("叠加流量普通记录；不改变采集。未勾选来源时仍保留语义事件。")));
+    m_networkSource->setToolTip(hasNetwork ? sourceText(QStringLiteral("显示网络连接记录"))
+        : sourceText(QStringLiteral("这次采样没有网络记录。")));
     const bool mixed = m_snapshot && m_snapshot->mixed.has_value(); // 当前可见结果是否来自双通道。
-    const auto sourceUnavailable = callback ? sourceText(QStringLiteral("此批次的来源为 KSwordARK 回调。"))
-        : mixed ? sourceText(QStringLiteral("当前预览没有此来源的已核验事件。"))
-        : sourceText(QStringLiteral("独立归档段缺少已验证的 API／ETW 来源绑定。")); // 来源条件不可用的原因。
+    const auto sourceUnavailable = callback ? sourceText(QStringLiteral("这批记录来自内核回调，没有 API 或 ETW 记录。"))
+        : mixed ? sourceText(QStringLiteral("当前窗口没有这类记录。"))
+        : sourceText(QStringLiteral("单独打开的文件无法确认记录来源，不能按来源筛选。")); // 来源条件不可用的原因。
     const bool archivedApi = m_snapshot && m_snapshot->hasArchivedApi; // 归档来源验证成功时才允许 API 筛选。
     m_apiSource->setEnabled(archivedApi);
-    m_apiSource->setToolTip(archivedApi ? sourceText(QStringLiteral("叠加 API 普通记录；不改变采集。未勾选来源时仍保留语义事件。")) : sourceUnavailable);
+    m_apiSource->setToolTip(archivedApi ? sourceText(QStringLiteral("显示全部 API 调用记录；不勾选时只显示行为事件。")) : sourceUnavailable);
     const bool archivedEtw = m_snapshot && m_snapshot->hasArchivedEtw; // 来源字段通过正文检查。
     m_etwSource->setEnabled(live || archivedEtw);
     m_etwSource->setToolTip(live || archivedEtw
-        ? sourceText(QStringLiteral("叠加 ETW 普通记录；不改变采集。未勾选来源时仍保留语义事件。")) : sourceUnavailable);
+        ? sourceText(QStringLiteral("显示全部 ETW 事件；不勾选时只显示行为事件。")) : sourceUnavailable);
     m_more->setText(QString());
     m_more->setAccessibleName(sourceText(QStringLiteral("时间筛选")));
-    m_more->setToolTip(sourceText(QStringLiteral("展开或收起当前事件时钟的范围输入。")));
+    m_more->setToolTip(sourceText(QStringLiteral("按时间筛选：在左侧时间轴上拖动选择，或展开这里输入时间。")));
     m_clear->setText(QString());
     m_clear->setAccessibleName(sourceText(QStringLiteral("清除筛选")));
-    m_clear->setToolTip(sourceText(QStringLiteral("清除所有显示筛选并保留当前记录。")));
+    m_clear->setToolTip(sourceText(QStringLiteral("清除所有筛选，保留当前选中的记录。")));
     m_clear->setEnabled(m_snapshot && !m_snapshot->rows.isEmpty());
 
-    // 时间输入只约束当前选择的原始时钟域，不把 QPC 与 FILETIME 混作同一范围。
+    // 时间输入只约束当前选择的时钟，不把 QPC 与 FILETIME 混作同一范围。
     const bool hasTime = m_timeClock->count() > 0; // 未知身份QPC不提供可比较的范围选项。
     const auto draftDomain = m_timeClock->currentData().toString(); // 草稿与已应用完整身份分开保留。
     const bool hasDomainTime = m_snapshot && std::any_of(m_snapshot->rows.cbegin(), m_snapshot->rows.cend(),
@@ -2045,9 +2253,9 @@ void OfflineSegmentOverview::updateText()
             const auto clock = SegmentEventClock(row); // 读取当前窗口已记录的时钟域。
             return clock && !draftDomain.isEmpty() && SegmentEventClockKey(*clock) == draftDomain;
         });
-    const auto domainName = m_timeClock->currentText(); // 范围工具说明当前待应用的完整时钟身份。
-    m_timeClock->setAccessibleName(sourceText(QStringLiteral("事件时钟")));
-    m_timeClock->setToolTip(sourceText(QStringLiteral("选择时钟及来源代次，点击应用后生效。"))
+    const auto domainName = m_timeClock->currentText(); // 范围工具说明当前待应用的时钟。
+    m_timeClock->setAccessibleName(sourceText(QStringLiteral("时间来源")));
+    m_timeClock->setToolTip(sourceText(QStringLiteral("选择按哪个时钟筛选；点“应用”后生效。"))
         + (domainName.isEmpty() ? QString() : QStringLiteral("\n") + domainName));
     m_timeClock->setEnabled(hasTime);
     for (auto* input : {m_start, m_end})
@@ -2057,159 +2265,234 @@ void OfflineSegmentOverview::updateText()
     m_apply->setEnabled(hasDomainTime);
     m_reset->setEnabled(hasDomainTime || m_lower || m_upper);
     m_more->setEnabled(hasTime);
-    m_waterfall->setAccessibleName(sourceText(QStringLiteral("归档时间瀑布")));
-    m_waterfall->setToolTip(sourceText(QStringLiteral("滚轮以鼠标位置缩放，右键恢复全部时间；拖动框选后两端横条持续标明范围。各时钟及来源代次独立显示，点击定位。身份未采集的 QPC 仅保留在事件表和详情中。")));
+    m_waterfall->setAccessibleName(sourceText(QStringLiteral("时间轴")));
+    m_waterfall->setToolTip(sourceText(QStringLiteral("拖动选择时间范围，点击跳到事件；滚轮缩放，右键恢复全部时间。")));
 
-    // 读失败仍明确列出本次请求路径，首读前显示项目页传来的场景提示。
-    QString status; // 本次归档读取说明。
-    StatusRole role = StatusRole::Idle; // 共享主题回执颜色。
+    // 读取状态：短结论 + 下一步；完整技术说明交给“读取详情”。
+    QString shortText; // 常驻状态区文字。
+    QString nextStep; // 悬停提示：下一步做什么。
+    StatusRole role = StatusRole::Idle; // 共享主题状态色。
     if (m_reading)
     {
-        status = sourceText(QStringLiteral("正在读取归档：%1")).arg(m_lastPath);
+        shortText = sourceText(QStringLiteral("正在读取采样…"));
+        nextStep = sourceText(QStringLiteral("读取进度显示在下方，可随时取消。"));
         role = StatusRole::Info;
     }
     else if (m_lastPath.isEmpty() || (live && m_latestPublished))
     {
-        status = live ? QString() : m_sampleStatus;
+        shortText.clear(); // 未读取过或正在看实时窗口时不占用状态区。
     }
     else if (m_latestPublished)
     {
-        // 终态水位可能早于物理文件末尾，状态分别报告检查点和实际预览范围。
-        const bool verified = m_snapshot->checkpoint == SegmentCheckpoint::Verified; // 原始流与记录流均已复核。
-        const bool qtRaw = m_snapshot->checkpoint == SegmentCheckpoint::QtRawVerified; // 本端只保存 raw 流。
-        if (mixed)
-        {
-            status = MixedArchiveStatus(*m_snapshot->mixed, m_snapshot->lastVerifiedOrdinal, m_snapshot->failedOrdinal);
-        }
-        else if (callback)
-        {
-            status = CallbackArchiveStatus(m_snapshot->rows.size());
-        }
-        else if (verified)
-        {
-            status = sourceText(QStringLiteral("已验证项目检查点。"));
-        }
-        else if (qtRaw)
-        {
-            status = m_latestEnd == SegmentEnd::Complete ? sourceText(QStringLiteral("已验证 Qt 原始归档和终止记录。"))
-                : sourceText(QStringLiteral("已验证 Qt 原始归档前缀。"));
-        }
-        else if (m_snapshot->checkpoint == SegmentCheckpoint::ApiRawVerified)
-        {
-            status = sourceText(QStringLiteral("已验证 API 跟随归档检查点。"));
-        }
-        if (m_snapshot->nativeHistoryOnly)
-        {
-            status = sourceText(QStringLiteral("当前采样仅显示已核验的原生历史。"));
-        }
-        if (!m_snapshot->nativeHistoryOnly && !mixed && (status.isEmpty() || m_latestEnd != SegmentEnd::Complete))
-        {
-            if (!status.isEmpty())
-            {
-                status += u' ';
-            }
-            status += EndText(m_latestEnd);
-        }
-        if (!mixed && !m_snapshot->nativeHistoryOnly)
-        {
-            status += u' ' + sourceText(QStringLiteral("已校验前缀 %1 / %2 字节。"))
-                .arg(m_snapshot->prefixBytes).arg(m_snapshot->fileBytes);
-        }
-        if (m_snapshot->checkpoint == SegmentCheckpoint::Unpublished)
-        {
-            status += u' ' + sourceText(QStringLiteral("该归档没有已发布的检查点。"));
-        }
+        shortText = ArchiveStateText(m_latestEnd, m_latestOsError);
+        nextStep = ArchiveNextStep(m_latestEnd, m_latestOsError);
         role = m_latestEnd == SegmentEnd::Complete ? StatusRole::Success : StatusRole::Warning;
     }
     else
     {
-        const auto endText = m_latestMixed ? MixedArchiveStatus(*m_latestMixed, m_latestVerifiedOrdinal, m_latestFailedOrdinal)
-            : m_latestLegacyApi ? sourceText(QStringLiteral("旧 API 跟随归档没有持久提交标记。"))
-            : EndText(m_latestEnd); // 项目路径中的旧 API 跟随档只显示未发布回执。
-        status = m_latestMixed ? m_lastPath + u'\n' + endText
-            : sourceText(QStringLiteral("%1 · %2")).arg(m_lastPath, endText);
+        shortText = ArchiveStateText(m_latestEnd == SegmentEnd::Complete ? SegmentEnd::Invalid : m_latestEnd, m_latestOsError);
+        nextStep = ArchiveNextStep(m_latestEnd, m_latestOsError);
         role = m_latestEnd == SegmentEnd::Canceled ? StatusRole::Idle
             : (!m_latestMixed && !m_latestLegacyApi && m_latestEnd == SegmentEnd::IncompleteSample)
                 ? StatusRole::Warning : StatusRole::Error;
         if (m_snapshot)
         {
-            status += u' ' + sourceText(QStringLiteral("仍显示上次提交的结果。"));
+            nextStep += u' ' + sourceText(QStringLiteral("列表仍显示上次读取的结果。"));
         }
     }
-    if (!live && !m_reading && !m_lastPath.isEmpty())
+    // 定位与线索问题优先显示：它们说明“这次要找的记录没有找到”。
+    if (!live && !m_reading && !m_lastPath.isEmpty() && m_recordMissing)
     {
-        if (!m_latestPublished && !m_latestNativeFailure.isEmpty())
-        {
-            status += u' ' + m_latestNativeFailure; // 失败不发布空历史，但仍呈现这次原生链的真实问题。
-        }
-        // 失败回执使用当前读取的段号，即使表格继续显示上一份完整结果。
-        if (!m_latestMixed && m_latestVerifiedOrdinal)
-        {
-            status += u' ' + sourceText(QStringLiteral("已验证至第 %1 段。")).arg(m_latestVerifiedOrdinal);
-        }
-        if (!m_latestMixed && m_latestFailedOrdinal)
-        {
-            status += u' ' + sourceText(QStringLiteral("第 %1 段校验失败。")).arg(m_latestFailedOrdinal);
-        }
-        if (m_latestOffset && m_latestEnd != SegmentEnd::Complete)
-        {
-            status += u' ' + sourceText(QStringLiteral("停止位置：%1 字节。")).arg(m_latestOffset);
-        }
-        if (m_clueMissing)
-        {
-            status += u' ' + sourceText(QStringLiteral("本次回放未核验到所选线索。"));
-            role = StatusRole::Warning;
-        }
-        if (m_recordMissing)
-        {
-            status += u' ' + sourceText(QStringLiteral("本次定位未核验到原始记录，保留原窗口和依据详情。"));
-            role = StatusRole::Warning;
-        }
+        shortText = sourceText(QStringLiteral("没有找到这条记录"));
+        nextStep = sourceText(QStringLiteral("列表和详情保持不变；记录可能已被裁剪，可点“重新读取”。"));
+        role = StatusRole::Warning;
     }
-    // 网络水位独立追加；坏网络段不能被主API流的成功状态掩盖。
-    if (m_latestNetwork && !live && !m_reading)
+    else if (!live && !m_reading && !m_lastPath.isEmpty() && m_clueMissing)
     {
-        const auto& network = *m_latestNetwork; // 本次请求的网络结果，失败时旧数据不冒充新成功。
-        status += QStringLiteral(" · raw-network · %1 · %2 / %3")
-            .arg(EndText(network.end)).arg(network.lastOrdinal).arg(network.records);
-        if (!network.diagnostic.isEmpty())
-        {
-            status += QStringLiteral(" · %1/%2").arg(network.failedOrdinal).arg(network.diagnostic);
-        }
-        if (network.end != SegmentEnd::Complete)
-        {
-            role = StatusRole::Warning;
-        }
+        shortText = sourceText(QStringLiteral("没有找到所选线索"));
+        nextStep = sourceText(QStringLiteral("当前采样里找不到项目页选中的线索；换一条线索或点“重新读取”。"));
+        role = StatusRole::Warning;
     }
-    m_status->setToolTip(status); // 原诊断保留，常驻区只呈现当前操作与可恢复失败。
-    const bool showReadStatus = m_reading || (!m_lastPath.isEmpty() && !m_latestPublished)
-        || (m_latestPublished && m_latestEnd != SegmentEnd::Complete) || m_clueMissing || m_recordMissing
-        || (m_latestNetwork && m_latestNetwork->end != SegmentEnd::Complete); // 真实问题不因删说明被隐藏。
-    m_status->setVisible(showReadStatus);
-    m_status->setText(m_reading ? sourceText(QStringLiteral("正在读取归档…"))
-        : m_recordMissing ? sourceText(QStringLiteral("本次定位未核验到原始记录，保留原窗口和依据详情。"))
-        : m_clueMissing ? sourceText(QStringLiteral("本次回放未核验到所选线索。"))
-        : m_latestNetwork && m_latestNetwork->end != SegmentEnd::Complete ? sourceText(QStringLiteral("网络归档读取未完成。"))
-        : EndText(m_latestEnd));
+    else if (m_latestNetwork && !live && !m_reading && m_latestNetwork->end != SegmentEnd::Complete &&
+        (m_latestPublished && m_latestEnd == SegmentEnd::Complete))
+    {
+        const auto diagnostic = NetworkDiagnosticText(m_latestNetwork->diagnostic); // 网络读侧的结论与下一步。
+        const bool notOpened = m_latestNetwork->end == SegmentEnd::Unavailable && m_latestNetwork->lastOrdinal == 0;
+        // 打不开网络数据时直接写读侧给出的结论和原因；其它情况沿用“未读完”的通用说明。
+        shortText = notOpened && !diagnostic.headline.isEmpty() ? diagnostic.headline : sourceText(QStringLiteral("网络记录未读完"));
+        nextStep = notOpened && !diagnostic.detail.isEmpty() ? diagnostic.detail : ArchiveNextStep(m_latestNetwork->end, 0);
+        role = StatusRole::Warning;
+    }
+    else if (m_snapshot && !live && !m_reading && !m_snapshot->fileArtifactError.isEmpty() &&
+        (m_latestPublished && m_latestEnd == SegmentEnd::Complete))
+    {
+        // 落地文件记录单独读取失败：事件仍可查看，状态区给出原因，“重新读取”按钮就在旁边。
+        shortText = sourceText(QStringLiteral("落地文件读取失败"));
+        nextStep = FileArtifactErrorText(m_snapshot->fileArtifactError);
+        role = StatusRole::Warning;
+    }
+    m_statusDetailText = archiveStatusDetail(live, mixed, callback);
+    m_status->setVisible(!shortText.isEmpty());
+    m_status->setText(shortText);
+    m_status->setToolTip(nextStep);
     ks::ui::ApplyStatusRole(m_status, role);
+    m_statusDetails->setVisible(!shortText.isEmpty() && !m_statusDetailText.isEmpty());
+    m_statusDetails->setAccessibleName(sourceText(QStringLiteral("读取详情")));
+    m_statusDetails->setToolTip(sourceText(QStringLiteral("查看读取详情：文件、已读字节和错误码。")));
 
     // 只保留真实空态、规则失败和错误草稿；归档身份与诊断由规范详情承载。
     const bool ruleFailed = m_snapshot && m_snapshot->behavior.state == SegmentBehaviorState::Failed; // 规则失败不是成功空结果。
     const bool empty = m_snapshot && m_model->recordCount() == 0; // 原始结果空与过滤无匹配分开。
-    m_filterStatus->setVisible(m_invalidRange || ruleFailed || empty);
+    m_filterStatus->setVisible(m_invalidRange || empty);
     m_filterStatus->setText(m_invalidRange
-        ? sourceText(QStringLiteral("请输入有效的无符号时间刻度，终点必须大于起点。"))
-        : ruleFailed ? SegmentBehaviorStatus(m_snapshot->behavior)
-        : empty && m_snapshot->rows.isEmpty() ? sourceText(QStringLiteral("本次尚无可显示记录。"))
+        ? sourceText(QStringLiteral("请输入有效时间，如 14:03:05.250 或 +30；终点要晚于起点。"))
+        : empty && m_snapshot->rows.isEmpty() ? sourceText(QStringLiteral("这次采样还没有记录。"))
         : empty ? sourceText(QStringLiteral("没有记录符合当前筛选。")) : QString());
-    m_filterStatus->setToolTip(sourceText(QStringLiteral("勾选来源可叠加普通记录；清除筛选恢复默认语义视图。")));
-    ks::ui::ApplyStatusRole(m_filterStatus, m_invalidRange || ruleFailed ? StatusRole::Warning : StatusRole::Idle);
+    m_filterStatus->setToolTip(sourceText(QStringLiteral("勾选 API、ETW 或流量可显示全部记录；点“清除筛选”恢复默认视图。")));
+    ks::ui::ApplyStatusRole(m_filterStatus, m_invalidRange ? StatusRole::Warning : StatusRole::Idle);
+    // 行为规则没有运行：写真实原因，并给“打开规则管理”和“重新读取”两个入口。
+    m_ruleFailureBar->setVisible(ruleFailed);
+    if (ruleFailed)
+    {
+        const auto failure = SegmentBehaviorFailureText(m_snapshot->behavior); // “发生了什么，怎么办（码）”。
+        m_ruleFailureText->setText(failure.isEmpty() ? SegmentBehaviorStatus(m_snapshot->behavior) : failure);
+        ks::ui::ApplyStatusRole(m_ruleFailureText, StatusRole::Warning);
+        m_ruleManagerButton->setText(sourceText(QStringLiteral("打开规则管理")));
+        m_ruleManagerButton->setToolTip(sourceText(QStringLiteral("切到“行为规则”页检查规则文件。")));
+        m_ruleRetryButton->setText(sourceText(QStringLiteral("重新读取")));
+        m_ruleRetryButton->setToolTip(m_retry->toolTip());
+        m_ruleRetryButton->setEnabled(m_retry->isEnabled());
+    }
+    updateEmptyState();
+}
+
+// 生成“读取详情”弹窗的完整技术说明；只读取已保存的状态，不访问文件。
+// 入参 live/mixed/callback：当前显示结果的来源类型；返回多行文本，未读取过时返回空。
+QString OfflineSegmentOverview::archiveStatusDetail(bool live, bool mixed, bool callback) const
+{
+    if (m_lastPath.isEmpty() || (live && m_latestPublished))
+    {
+        return {};
+    }
+    QStringList lines; // 每行一个事实，结论在前。
+    lines << sourceText(QStringLiteral("文件：%1")).arg(m_lastPath);
+    if (m_reading)
+    {
+        lines << sourceText(QStringLiteral("正在读取。"));
+        return lines.join(u'\n');
+    }
+    if (m_latestPublished && m_snapshot)
+    {
+        // 已显示的结果：说明校验到哪里。
+        const bool verified = m_snapshot->checkpoint == SegmentCheckpoint::Verified; // 项目记录已校验。
+        const bool qtRaw = m_snapshot->checkpoint == SegmentCheckpoint::QtRawVerified; // 只保存原始流的采样。
+        if (mixed)
+        {
+            lines << MixedArchiveStatus(*m_snapshot->mixed, m_snapshot->lastVerifiedOrdinal, m_snapshot->failedOrdinal);
+        }
+        else if (callback)
+        {
+            lines << CallbackArchiveStatus(m_snapshot->rows.size());
+        }
+        else if (verified)
+        {
+            lines << sourceText(QStringLiteral("项目记录已校验。"));
+        }
+        else if (qtRaw)
+        {
+            lines << (m_latestEnd == SegmentEnd::Complete ? sourceText(QStringLiteral("已读到结束标记。"))
+                : sourceText(QStringLiteral("已读到最近保存的位置。")));
+        }
+        else if (m_snapshot->checkpoint == SegmentCheckpoint::ApiRawVerified)
+        {
+            lines << sourceText(QStringLiteral("监控记录已校验到最近保存的位置。"));
+        }
+        if (m_snapshot->nativeHistoryOnly)
+        {
+            lines << sourceText(QStringLiteral("这次采样只有断点命中记录。"));
+        }
+        else if (!mixed)
+        {
+            lines << EndText(m_latestEnd);
+            lines << sourceText(QStringLiteral("已校验 %1 / %2 字节。")).arg(m_snapshot->prefixBytes).arg(m_snapshot->fileBytes);
+        }
+        if (m_snapshot->checkpoint == SegmentCheckpoint::Unpublished)
+        {
+            lines << sourceText(QStringLiteral("这个文件没有保存校验点。"));
+        }
+        const auto window = archiveWindowDescription().trimmed(); // 当前显示的是最新还是较早的记录。
+        if (!window.isEmpty())
+        {
+            lines << window;
+        }
+        if (!m_snapshot->fileArtifactError.isEmpty())
+        {
+            lines << FileArtifactErrorText(m_snapshot->fileArtifactError); // 落地文件记录的读取问题。
+        }
+    }
+    else
+    {
+        // 本次读取没有替换显示：说明原因。
+        lines << (m_latestMixed ? MixedArchiveStatus(*m_latestMixed, m_latestVerifiedOrdinal, m_latestFailedOrdinal)
+            : m_latestLegacyApi ? sourceText(QStringLiteral("旧版监控记录没有保存完成标记。"))
+            : EndText(m_latestEnd));
+        if (m_snapshot)
+        {
+            lines << sourceText(QStringLiteral("列表仍显示上次读取的结果。"));
+        }
+    }
+    if (!live)
+    {
+        if (!m_latestPublished && !m_latestNativeFailure.isEmpty())
+        {
+            lines << m_latestNativeFailure; // 断点命中记录的读取问题单独列出。
+        }
+        if (!m_latestMixed && m_latestVerifiedOrdinal)
+        {
+            lines << sourceText(QStringLiteral("已校验到第 %1 段。")).arg(m_latestVerifiedOrdinal);
+        }
+        if (!m_latestMixed && m_latestFailedOrdinal)
+        {
+            lines << sourceText(QStringLiteral("第 %1 段校验失败。")).arg(m_latestFailedOrdinal);
+        }
+        if (m_latestOffset && m_latestEnd != SegmentEnd::Complete)
+        {
+            lines << sourceText(QStringLiteral("停在第 %1 字节。")).arg(m_latestOffset);
+        }
+        if (m_clueMissing)
+        {
+            lines << sourceText(QStringLiteral("没有找到项目页选中的线索。"));
+        }
+        if (m_recordMissing)
+        {
+            lines << sourceText(QStringLiteral("没有找到要定位的记录，列表和详情保持不变。"));
+        }
+        if (m_latestEnd == SegmentEnd::Unavailable && m_latestOsError)
+        {
+            lines << QStringLiteral("(Win32 %1)").arg(m_latestOsError); // 原始错误码放在末尾。
+        }
+    }
+    if (m_latestNetwork && !live)
+    {
+        const auto& network = *m_latestNetwork; // 本次请求的网络结果，失败时旧数据不冒充新成功。
+        lines << sourceText(QStringLiteral("网络记录：%1 已读到第 %2 段，共 %3 条。"))
+            .arg(EndText(network.end)).arg(network.lastOrdinal).arg(network.records);
+        if (!network.diagnostic.isEmpty())
+        {
+            const auto diagnostic = NetworkDiagnosticText(network.diagnostic); // 结论、原因可翻译，原始码放末尾括号。
+            const auto text = diagnostic.detail.isEmpty() ? diagnostic.headline
+                : diagnostic.headline + QLatin1Char(' ') + diagnostic.detail; // 一行写完结论与原因。
+            lines << (network.failedOrdinal ? sourceText(QStringLiteral("网络记录第 %1 段：%2")).arg(network.failedOrdinal).arg(text) : text);
+        }
+    }
+    return lines.join(u'\n');
 }
 
 // 用一个结构化文档呈现记录、可用字段、原始引用及其解析边界。
 void OfflineSegmentOverview::updateDetails()
 {
     updateNetworkExportActions(); // 原生历史、空选区或非网络记录不沿用上一条网络动作。
+    updateTargetActions(); // “转到…”按钮随当前记录显示或隐藏。
     if (m_snapshot && m_nativeHistorySelection)
     {
         const auto& entries = m_snapshot->nativeExecution.observations; // 同采样新快照重新核对原段来源。
@@ -2247,7 +2530,7 @@ void OfflineSegmentOverview::updateDetails()
         m_nativeSelection.reset(); // 换采样或候选被裁剪后不展示旧来源。
     }
     ks::ui::FieldDocument document; // 详情、查找和导出共享的真实字段。
-    document.title = m_snapshot && m_snapshot->live ? QStringLiteral("记录详情") : QStringLiteral("归档记录详情");
+    document.title = QStringLiteral("记录详情"); // 实时与已保存的记录使用同一标题。
     // 采样身份、路径、校验游标及原始回执仍保存在快照中，不进入可复制详情。
     if (m_snapshot && m_selection)
     {
@@ -2275,36 +2558,27 @@ void OfflineSegmentOverview::updateDetails()
             {
                 document.field(QStringLiteral("结果"), result);
             }
-            // 保留行为规则的易读释义；规则原文和内部定位坐标继续只供程序使用。
-            for (const auto& match : m_snapshot->behavior.matches)
-            {
-                if (match.lane != selected->evidenceLane || match.segment != selected->segmentOrdinal ||
-                    match.rawSequence != selected->sequence ||
-                    (selected->archivedApi && match.sourceSequence != selected->archivedApi->sourceSequence))
-                {
-                    continue;
-                }
-                const bool chinese = ks::i18n::LanguageManager::instance().currentLanguageId()
-                    .compare(QStringLiteral("zh-CN"), Qt::CaseInsensitive) == 0;
-                const auto& title = chinese && !match.behavior.titleZh.empty()
-                    ? match.behavior.titleZh : match.behavior.title;
-                const auto titleText = QString::fromStdString(title);
-                const auto explanation = SegmentBehaviorSummary(match);
-                document.section(QStringLiteral("行为规则命中（当前窗口）"))
-                    .field(QStringLiteral("行为释义"), titleText.isEmpty() ? explanation
-                        : explanation.isEmpty() || explanation == titleText
-                            ? titleText : titleText + QStringLiteral(" · ") + explanation);
-            }
             if (filteredOut)
             {
                 document.note(QStringLiteral("此事件被当前筛选条件隐藏。"));
             }
-            if (selected->archivedCallback && m_snapshot->callbackBatch)
+            // 每个分支末尾统一追加行为规则字段（规则状态与失败原因、每条命中的名称/说明/来源/原作者/许可，
+            // 规则 ID 收在折叠的技术信息里），再发布同一份详情文档。
+            const auto publishWithRules = [this, &document, selected]()
             {
-                document.section(QStringLiteral("回调观察详情"))
-                    .field(QStringLiteral("观察时间"), SegmentEventTime(*selected))
-                    .field(QStringLiteral("采集状态"), CallbackArchiveStatus(m_snapshot->rows.size()));
+                AppendSegmentBehaviorFields(document, *m_snapshot, *selected);
                 m_details->setDocument(document);
+            };
+            if (selected->archivedCallback)
+            {
+                // 回调记录：采集状态 + 本地时间与上下文 PID/TID（原始值折叠）。
+                if (m_snapshot->callbackBatch)
+                {
+                    document.section(QStringLiteral("采集状态"))
+                        .field(QStringLiteral("回调批次"), CallbackArchiveStatus(m_snapshot->rows.size()));
+                }
+                AppendCallbackObservation(document, m_snapshot->sampleId, *selected);
+                publishWithRules();
                 return;
             }
             if (selected->archivedApi)
@@ -2320,7 +2594,13 @@ void OfflineSegmentOverview::updateDetails()
                     document.field(QStringLiteral("记录结果"), sourceText(observation.succeeded
                         ? QStringLiteral("成功") : QStringLiteral("失败")));
                 }
-                m_details->setDocument(document);
+                // 跨进程写入/APC/上下文/映射/内存操作的参数：地址带 0x，NTSTATUS 带名称，启动时间按本地时间，原值折叠。
+                AppendApiTransferFields(document, clue);
+                AppendApiApcFields(document, clue);
+                AppendApiContextFields(document, clue);
+                AppendApiSectionMapFields(document, clue);
+                AppendApiMemoryLifecycleFields(document, clue);
+                publishWithRules();
                 return;
             }
             if (selected->liveEtw)
@@ -2368,7 +2648,7 @@ void OfflineSegmentOverview::updateDetails()
                         document.note(QStringLiteral("事件数据不完整。"));
                     }
                 }
-                m_details->setDocument(document);
+                publishWithRules();
                 return;
             }
             if (selected->liveProcess)
@@ -2381,7 +2661,7 @@ void OfflineSegmentOverview::updateDetails()
                     .field(QStringLiteral("区间 CPU 时间（毫秒）"), QString::number(analysis.cpu100ns / 10000.0, 'f', 3))
                     .field(QStringLiteral("区间读 I/O 字节"), EvidenceNumber(analysis.readBytes))
                     .field(QStringLiteral("区间写 I/O 字节"), EvidenceNumber(analysis.writeBytes));
-                m_details->setDocument(document);
+                publishWithRules();
                 return;
             }
             document.section(QStringLiteral("事件详情"));
@@ -2389,7 +2669,7 @@ void OfflineSegmentOverview::updateDetails()
             {
                 appendNetworkEvidence(document, *selected->network);
             }
-            m_details->setDocument(document);
+            publishWithRules();
             return;
         }
     }
@@ -2401,7 +2681,7 @@ void OfflineSegmentOverview::updateDetails()
     }
     else
     {
-        document.note(QStringLiteral("选择记录以查看字段与引用。"));
+        document.note(QStringLiteral("选中一条记录查看详情。"));
     }
     m_details->setDocument(document);
 }

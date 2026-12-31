@@ -55,6 +55,8 @@ namespace ks::behavior_analysis
         QString diagnosticReason; // 已知的查询失败或不可用原因。
         std::optional<ObjectSelection> verifiedSubject; // 归档身份消费者已核验的独立强对象。
         std::optional<ArchivedDiagnostic> archive; // 该对象选定的归档证据。
+        QString processName; // 可选：调用方已采集的进程名，供“复制进程名”；空表示未采集。
+        QString imagePath; // 可选：调用方已采集的映像路径，供“复制路径”；空表示未采集。
     };
 
     struct ObjectMenuCallbacks
@@ -84,8 +86,14 @@ namespace ks::behavior_analysis
         // 已由调用方分辨鼠标与键盘时，使用全局位置和冻结对象直接弹出。
         bool popup(const QPoint& globalPosition, ObjectMenuRef object);
 
+        // 把对象动作填进调用方提供的菜单（例如关系图节点菜单的“对象证据”子菜单）。
+        // 调用方式：auto* sub = menu->addMenu(标题); objectMenu->populate(sub, ref);
+        // 入参 menu：已设置共享样式的菜单；object：菜单打开时冻结的对象。返回是否填入了动作。
+        bool populate(QMenu* menu, const ObjectMenuRef& object);
+
     private:
-        enum class Action { View, Filter, Copy, Export, Explain };
+        // 菜单动作：查看证据、按对象筛选、转到进程/线程详情、四种复制、导出 Dump。
+        enum class Action { View, Filter, Details, CopyPid, CopyName, CopyPath, CopyAll, Export };
 
         // 用当前工作台状态查询冻结对象的操作能力，并验证实际处理回调存在。
         ObjectMenuCapabilities capabilities(const ObjectMenuRef& object) const;

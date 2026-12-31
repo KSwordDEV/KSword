@@ -1,10 +1,11 @@
 #include "../Framework.h"
 #include "AnalysisMemoryRangeDialog.h"
+#include "BehaviorInputFormat.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
-#include "../UI/ThemeAccentIcon.h"
+#include "../UI/ThemeStatusRole.h"
 #include "../theme.h"
 
 #include <QDialog>
@@ -22,37 +23,35 @@ namespace ks::behavior_analysis
 
     namespace
     {
-        // 输入单个地址/长度文本，十进制或显式0x十六进制；不将前导零解释为八进制。
-        std::optional<quint64> RangeNumber(const QString& text)
+        // 输入字节数文本：默认十进制，带 0x 前缀时按十六进制；不将前导零解释为八进制。
+        std::optional<quint64> ByteCount(const QString& text)
         {
             const auto trimmed = text.trimmed(); // 只忽略首尾空白，不拼接不完整字节或表达式。
-            const bool hex = trimmed.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive);
-            const auto digits = hex ? trimmed.mid(2) : trimmed; // 实际数字正文。
-            if (digits.isEmpty())
+            if (trimmed.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive))
             {
-                return std::nullopt;
+                const auto value = ParseHexAddressText(trimmed); // 与地址共用十六进制解析。
+                return value && *value ? std::optional<quint64>(*value) : std::nullopt;
             }
-            for (const auto digit : digits)
+            for (const auto digit : trimmed)
             {
-                const bool decimalDigit = digit >= QLatin1Char('0') && digit <= QLatin1Char('9');
-                const auto lower = digit.toLower(); // 十六进制只接受ASCII的a至f。
-                if (!decimalDigit && !(hex && lower >= QLatin1Char('a') && lower <= QLatin1Char('f')))
+                if (digit < QLatin1Char('0') || digit > QLatin1Char('9'))
                 {
                     return std::nullopt;
                 }
             }
             bool ok = false; // Qt负责无损64位转换及溢出检测。
-            const auto number = digits.toULongLong(&ok, hex ? 16 : 10);
+            const auto number = trimmed.toULongLong(&ok, 10);
             return ok && number ? std::optional<quint64>(number) : std::nullopt;
         }
     }
 
-    // 导航：行为分析→对象Dump；参数执行弹窗复用ParameterWorkspace，结果是范围草稿而非读取成功。
+    // 导航：行为分析→关系图对象→导出内存；参数执行弹窗复用ParameterWorkspace，结果是范围草稿而非读取成功。
     std::optional<AnalysisMemoryRange> RequestAnalysisMemoryRange(QWidget* parent, quint32 pid,
         quint64 creationTime, bool kernel, std::optional<AnalysisMemoryRange> initial)
     {
         QDialog dialog(parent); // 唯一局部弹窗，取消不修改采样或监控状态。
-        dialog.setWindowTitle(sourceText(kernel ? QStringLiteral("R0 内存 Dump…") : QStringLiteral("R3 内存 Dump…")));
+        // 两种导出都读取目标进程的内存：kernel 为 true 时经驱动读取，否则在用户态读取。
+        dialog.setWindowTitle(sourceText(kernel ? QStringLiteral("通过驱动导出进程内存") : QStringLiteral("导出进程内存")));
         dialog.setObjectName(QStringLiteral("behavior_analysis_memory_range"));
         dialog.resize(620, 340);
         auto* root = new QVBoxLayout(&dialog); // 四边留白由共享页根负责。
@@ -70,35 +69,44 @@ namespace ks::behavior_analysis
         bytesInput->setObjectName(QStringLiteral("behavior_analysis_dump_bytes"));
         addressInput->setMaxLength(20);
         bytesInput->setMaxLength(20);
-        addressInput->setToolTip(sourceText(QStringLiteral("起始地址支持十进制或 0x 十六进制。")));
-        bytesInput->setToolTip(sourceText(QStringLiteral("长度支持十进制或 0x 十六进制，单位为字节。")));
-        form->addRow(sourceText(QStringLiteral("起始地址")), addressInput);
-        form->addRow(sourceText(QStringLiteral("范围字节数")), bytesInput);
+        addressInput->setPlaceholderText(QStringLiteral("0x..."));
+        addressInput->setToolTip(sourceText(QStringLiteral("十六进制，可带 0x。")));
+        bytesInput->setToolTip(sourceText(QStringLiteral("要导出的字节数，默认十进制；带 0x 时按十六进制。")));
+        auto* addressRow = new QWidget(workspace); // 地址输入与解析回显同行。
+        auto* addressLayout = new QHBoxLayout(addressRow);
+        addressLayout->setContentsMargins(0, 0, 0, 0);
+        addressLayout->setSpacing(8);
+        auto* addressEcho = new QLabel(addressRow); // “= 0x…”解析回显。
+        addressLayout->addWidget(addressInput, 1);
+        addressLayout->addWidget(addressEcho);
+        form->addRow(sourceText(QStringLiteral("起始地址")), addressRow);
+        form->addRow(sourceText(QStringLiteral("字节数")), bytesInput);
         workspace->parameters()->addLayout(form);
         if (initial)
         {
             addressInput->setText(QStringLiteral("0x%1").arg(initial->address, 0, 16));
             bytesInput->setText(QString::number(initial->bytes));
         }
-        auto* summary = new QLabel(workspace); // 摘要始终标明本次冻结对象，不跟随后台选区。
+
+        // 摘要始终标明本次冻结对象：进程名 (PID) · 启动于 本地时间。
+        auto* summary = new QLabel(workspace);
         summary->setWordWrap(true);
         summary->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        summary->setText(QStringLiteral("PID %1 · FILETIME %2 · %3").arg(pid).arg(creationTime)
-            .arg(kernel ? QStringLiteral("R0") : QStringLiteral("R3")));
+        summary->setText(sourceText(QStringLiteral("目标：%1")).arg(
+            FormatProcessInstance(pid, creationTime, SameInstanceProcessName(pid, creationTime))));
+        summary->setToolTip(sourceText(QStringLiteral("创建时间 FILETIME：%1")).arg(creationTime));
         workspace->results()->addWidget(summary);
         auto* status = new QLabel(workspace); // 编辑只产生范围预览，不读取现场、不写输出文件。
         status->setWordWrap(true);
         workspace->results()->addWidget(status);
         workspace->results()->addStretch();
 
-        auto* accept = new QPushButton(workspace); // 确认后交回既有导出器选择文件并执行读取。
-        accept->setToolTip(sourceText(QStringLiteral("确认范围并选择内存转储文件。")));
-        accept->setAccessibleName(accept->toolTip());
-        ks::ui::SetThemeButtonIcon(accept, QIcon(QStringLiteral(":/Icon/behavior_analysis_memory_dump.svg")));
-        KswordTheme::ApplyStandardIconButtonMetrics(accept);
+        // 确认按钮写动作本身：先选文件，再执行导出。
+        auto* accept = new QPushButton(sourceText(QStringLiteral("选择文件并导出")), workspace);
+        accept->setToolTip(sourceText(QStringLiteral("确认范围后选择保存位置，再读取并写入文件。")));
         ks::ui::ApplyFlatButtonTheme(accept, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
         auto* cancel = new QPushButton(sourceText(QStringLiteral("取消")), workspace); // 放弃本次范围，保留原分析对象。
-        cancel->setToolTip(sourceText(QStringLiteral("取消")));
+        cancel->setToolTip(sourceText(QStringLiteral("关闭窗口，不导出。")));
         workspace->actions()->addStretch();
         workspace->actions()->addWidget(accept);
         workspace->actions()->addWidget(cancel);
@@ -106,8 +114,10 @@ namespace ks::behavior_analysis
         std::optional<AnalysisMemoryRange> draft; // 当前有效草稿，只在全部数字与范围均有效时产生。
         const auto updateDraft = [&]()
         {
-            const auto address = RangeNumber(addressInput->text()); // 与显示预览共用同一输入转换。
-            const auto bytes = RangeNumber(bytesInput->text());
+            const auto parsedAddress = ParseHexAddressText(addressInput->text()); // 默认十六进制的起点。
+            const auto address = parsedAddress && *parsedAddress ? parsedAddress : std::nullopt;
+            const auto bytes = ByteCount(bytesInput->text());
+            addressEcho->setText(HexAddressEchoText(addressInput->text()));
             draft.reset();
             if (address && bytes && *bytes <= std::numeric_limits<quint64>::max() - *address &&
                 *bytes <= static_cast<quint64>(std::numeric_limits<qint64>::max()))
@@ -116,9 +126,11 @@ namespace ks::behavior_analysis
             }
             accept->setEnabled(draft.has_value());
             status->setText(draft
-                ? sourceText(QStringLiteral("导出范围：0x%1 — 0x%2（%3 字节）"))
+                ? sourceText(QStringLiteral("将导出：0x%1 – 0x%2（%3 字节）"))
                     .arg(draft->address, 0, 16).arg(draft->address + draft->bytes - 1, 0, 16).arg(draft->bytes)
-                : sourceText(QStringLiteral("请输入有效起始地址和长度，范围须位于同一已提交内存区域。")));
+                : !address ? sourceText(QStringLiteral("请填写十六进制起始地址。"))
+                : sourceText(QStringLiteral("请填写大于 0 的字节数；范围需位于同一块已分配的内存内。")));
+            ks::ui::ApplyStatusRole(status, draft ? ks::ui::StatusRole::Info : ks::ui::StatusRole::Warning);
         };
         QObject::connect(addressInput, &QLineEdit::textChanged, &dialog, updateDraft);
         QObject::connect(bytesInput, &QLineEdit::textChanged, &dialog, updateDraft);

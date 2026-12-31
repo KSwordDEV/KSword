@@ -22,6 +22,7 @@
         <file alias="mcp_agent_install_prompt.txt">../../tools/ksword_mcp/agent_install_prompt.txt</file>
     </qresource>
     <qresource prefix="/Icon">
+        <file alias="graph_zoom_fit.svg">Resource/Icon/device/aspect_ratio_line.svg</file>
         <!-- 桌面状态条（Taskbar.exe）入口图标：屏幕顶端一条，标题栏按钮与“工具”菜单共用。 -->
         <file alias="taskbar_entry.svg">Resource/TaskbarIntro/taskbar_entry_icon.svg</file>
         <file alias="memwb_upper_bound.svg">Resource/Icon/arrow/arrow_to_up_line.svg</file>

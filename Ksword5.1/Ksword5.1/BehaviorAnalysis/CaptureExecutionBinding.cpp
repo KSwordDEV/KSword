@@ -2,6 +2,7 @@
 #include "CaptureExecutionBinding.h"
 #include "ExecutionGroupFields.h"
 #include "NativeExecutionPresentation.h"
+#include "BehaviorInputFormat.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/StructuredFieldView.h"
 #include "../UI/FlowLayout.h"
@@ -26,8 +27,8 @@ namespace ks::behavior_analysis
         {
             const auto& entry = snapshot.entry; // 目标身份始终来自本次点击，而不是后来编辑的草稿。
             document.section(section)
-                .field(QStringLiteral("目标 PID"), QString::number(entry.control.pid))
-                .field(QStringLiteral("目标创建 FILETIME"), QString::number(entry.control.processCreationTime))
+                .field(QStringLiteral("目标"), FormatProcessInstance(entry.control.pid, entry.control.processCreationTime))
+                .field(QStringLiteral("进程 FILETIME"), QString::number(entry.control.processCreationTime))
                 .field(QStringLiteral("采样 ID"), QString::fromStdString(entry.owner.sampleId))
                 .field(QStringLiteral("会话 ID"), QString::fromStdString(entry.owner.sessionId))
                 .field(QStringLiteral("后端实例 ID"), QString::fromStdString(entry.owner.backendInstanceId))
@@ -51,6 +52,8 @@ namespace ks::behavior_analysis
                 .field(QStringLiteral("精确 PE 导出名"), QString::fromStdString(operation.request.exactExport))
                 .field(QStringLiteral("请求修订"), QString::number(operation.request.revision))
                 .field(QStringLiteral("执行已完成"), operation.completed ? QStringLiteral("是") : QStringLiteral("否"), true)
+                .field(QStringLiteral("结果"), operation.error || operation.stage.find("fail") != std::string::npos
+                    ? NativeFailureText(operation.stage.c_str(), operation.error) : ks::i18n::sourceText(QStringLiteral("已受理")))
                 .field(QStringLiteral("诊断阶段"), QString::fromStdString(operation.stage))
                 .field(QStringLiteral("Win32 错误"), QString::number(operation.error));
             if (operation.step)
@@ -81,9 +84,11 @@ namespace ks::behavior_analysis
             KswordTheme::ApplyStandardIconButtonMetrics(button);
             actions->addWidget(button);
         }
-        ks::ui::SetThemeButtonIcon(m_bind, QIcon(QStringLiteral(":/Icon/desktop_switch.svg")));
+        // 三个动作使用不同图标；“继续”与页面底栏的继续按钮重复，界面上不再显示，逻辑仍供工具条资格计算。
+        ks::ui::SetThemeButtonIcon(m_bind, QIcon(QStringLiteral(":/Icon/log_track.svg")));
         ks::ui::SetThemeButtonIcon(m_resume, QIcon(QStringLiteral(":/Icon/process_resume.svg")));
-        ks::ui::SetThemeButtonIcon(m_return, QIcon(QStringLiteral(":/Icon/desktop_switch.svg")));
+        ks::ui::SetThemeButtonIcon(m_return, QIcon(QStringLiteral(":/Icon/file_nav_back.svg")));
+        m_resume->hide();
         connect(m_bind, &QPushButton::clicked, this, [this] { Submit(false); });
         connect(m_resume, &QPushButton::clicked, this, [this] { Submit(true); });
         connect(m_return, &QPushButton::clicked, this, [this]
@@ -95,7 +100,7 @@ namespace ks::behavior_analysis
             }
             if (!m_port->returnToCaptureSample(m_targetPid, m_targetCreation))
             {
-                m_status->setText(sourceText(QStringLiteral("暂时无法返回原采集采样；请等待当前读取结束，并在原项目中重试。")));
+                m_status->setText(sourceText(QStringLiteral("暂时无法转到采集所在的采样；请等当前读取结束后重试。")));
             }
         });
     }
@@ -148,29 +153,28 @@ namespace ks::behavior_analysis
             (control::OwnedExecutionGroup::Matches(m_candidate->entry.control, m_candidate->entry.control) ||
                 control::OwnedExecutionGroup::MatchesPause(m_candidate->entry.control, m_candidate->entry.control)); // Bind允许完整Held或运行票据。
         m_bind->setVisible(imageMode);
-        m_resume->setVisible(imageMode);
         m_return->setVisible(m_ownedTarget && !m_candidate);
         m_return->setEnabled(m_ownedTarget && !m_candidate && !standaloneActive &&
             m_port && bool(m_port->returnToCaptureSample));
-        m_return->setAccessibleName(sourceText(QStringLiteral("返回原采集采样")));
-        m_return->setToolTip(sourceText(QStringLiteral("返回占用此实例的原采集采样；保留断点草稿和回执，不继续或新建会话。")));
+        m_return->setAccessibleName(sourceText(QStringLiteral("转到采集所在的采样")));
+        m_return->setToolTip(sourceText(QStringLiteral("转到正在采集该进程的采样；这里填写的断点和结果都会保留。")));
         setVisible(imageMode || m_ownedTarget);
         m_bind->setEnabled(imageMode && available && bindLive && selector && !hasCondition);
         m_resume->setEnabled(ToolbarState().canContinue); // 普通继续与工具条共用原完整Held及写前推进资格。
-        m_bind->setAccessibleName(sourceText(QStringLiteral("绑定到当前采集会话")));
-        m_resume->setAccessibleName(sourceText(QStringLiteral("继续当前采集停点")));
-        const auto reason = standaloneActive ? sourceText(QStringLiteral("请先关闭本页独立调试会话。")) // 当前草稿不可执行的直接原因。
-            : m_ownedTarget && !m_candidate ? sourceText(QStringLiteral("此实例仍由活动采集占用；请返回当前活动采样后操作，不能另建独立调试会话。"))
-            : !m_candidate ? sourceText(QStringLiteral("需要当前采样中同一 PID 和创建时间的活动采集成员。"))
-            : pending ? sourceText(QStringLiteral("原采集执行请求处理中。"))
-            : !imageMode ? sourceText(QStringLiteral("此实例由当前采集会话控制；绑定新位置请使用映像模式，继续和步进沿用当前停点。"))
-            : hasCondition ? sourceText(QStringLiteral("采集会话绑定暂不应用条件；请清空条件后绑定。"))
-            : !selector ? sourceText(QStringLiteral("请填写模块绝对路径和精确导出名或非零 RVA。"))
-            : sourceText(QStringLiteral("绑定沿用原采集所有者，成功后保持暂停；请显式继续。"));
+        m_bind->setAccessibleName(sourceText(QStringLiteral("在采集中设置此断点")));
+        m_resume->setAccessibleName(sourceText(QStringLiteral("继续运行")));
+        const auto reason = standaloneActive ? sourceText(QStringLiteral("请先结束本页的调试会话。")) // 当前草稿不可执行的直接原因。
+            : m_ownedTarget && !m_candidate ? sourceText(QStringLiteral("该进程正被另一个采样的采集占用，请转到那个采样后操作。"))
+            : !m_candidate ? sourceText(QStringLiteral("当前采样里没有正在采集的同一进程。"))
+            : pending ? sourceText(QStringLiteral("上一个操作还在处理中。"))
+            : !imageMode ? sourceText(QStringLiteral("该进程由“监控与事件”里的采集控制；继续和单步使用下方按钮，改断点请选“模块位置断点”。"))
+            : hasCondition ? sourceText(QStringLiteral("在采集中设置断点暂不支持条件，请先清空条件。"))
+            : !selector ? sourceText(QStringLiteral("请填写模块路径，以及导出函数名或非零偏移。"))
+            : sourceText(QStringLiteral("会在采集中设置这个断点，设好后目标保持暂停，需要你再点继续。"));
         m_bind->setToolTip(reason);
-        m_resume->setToolTip(m_resume->isEnabled() ? sourceText(QStringLiteral("仅继续已显示的原采集停止事件。"))
-            : sourceText(QStringLiteral("等待原采集所有者发布可继续的完整停点。")));
-        m_status->setText(m_rejected ? sourceText(QStringLiteral("采集执行请求未受理，请刷新当前实例后重试。")) : reason);
+        m_resume->setToolTip(m_resume->isEnabled() ? sourceText(QStringLiteral("继续运行"))
+            : sourceText(QStringLiteral("目标停下后才能继续。")));
+        m_status->setText(m_rejected ? sourceText(QStringLiteral("采集没有接受这个操作，请稍后重试。")) : reason);
     }
 
     void CaptureExecutionBinding::Submit(bool resume)
@@ -201,7 +205,7 @@ namespace ks::behavior_analysis
         state.backendInstanceId = QString::fromStdString(entry.owner.backendInstanceId);
         state.sampleId = QString::fromStdString(entry.owner.sampleId);
         state.projectDirectory = QFileInfo(m_candidate->manifest).absolutePath();
-        state.target = QStringLiteral("PID %1 · FILETIME %2").arg(state.pid).arg(state.creationTime);
+        state.target = FormatProcessInstance(state.pid, state.creationTime); // 不现场查询名称，避免每次刷新都访问系统。
         state.active = true;
         if (current.group)
         {
@@ -305,9 +309,9 @@ namespace ks::behavior_analysis
         if (observed)
         {
             const auto& current = observed->entry.control; // 只读原worker最后发布值，不查询原生owner或补造清退状态。
-            document.section(m_candidate ? QStringLiteral("当前采集停点") : QStringLiteral("最近采集停点（只读）"))
-                .field(QStringLiteral("目标 PID"), QString::number(current.pid))
-                .field(QStringLiteral("目标创建 FILETIME"), QString::number(current.processCreationTime))
+            document.section(m_candidate ? QStringLiteral("采集中的断点命中") : QStringLiteral("最近一次采集中的命中（只读）"))
+                .field(QStringLiteral("目标"), FormatProcessInstance(current.pid, current.processCreationTime))
+                .field(QStringLiteral("进程 FILETIME"), QString::number(current.processCreationTime))
                 .field(QStringLiteral("采样 ID"), QString::fromStdString(observed->entry.owner.sampleId))
                 .field(QStringLiteral("会话 ID"), QString::fromStdString(observed->entry.owner.sessionId))
                 .field(QStringLiteral("后端实例 ID"), QString::fromStdString(observed->entry.owner.backendInstanceId))
@@ -318,14 +322,15 @@ namespace ks::behavior_analysis
             if (state.heldTid && state.heldThreadCreationTime)
             {
                 document.field(QStringLiteral("命中线程 TID"), QString::number(state.heldTid))
-                    .field(QStringLiteral("线程创建 FILETIME"), QString::number(state.heldThreadCreationTime));
+                    .field(QStringLiteral("线程启动于"), FormatProcessStartTime(state.heldThreadCreationTime))
+                    .field(QStringLiteral("线程 FILETIME"), QString::number(state.heldThreadCreationTime));
             }
         }
         if (!m_submitted)
         {
             return;
         }
-        AppendCaptureRequestFields(document, *m_submitted, QStringLiteral("采集会话执行控制"));
+        AppendCaptureRequestFields(document, *m_submitted, QStringLiteral("采集中的调试操作"));
         // 只省略同一个请求的重复投影，不能仅按revision省略不同owner的历史结果。
         const auto sameRequest = [this](const CaptureExecutionSnapshot& previous)
         {
@@ -339,11 +344,11 @@ namespace ks::behavior_analysis
         };
         if (m_stepSubmitted && !sameRequest(*m_stepSubmitted))
         {
-            AppendCaptureRequestFields(document, *m_stepSubmitted, QStringLiteral("最近采集步进请求"));
+            AppendCaptureRequestFields(document, *m_stepSubmitted, QStringLiteral("采集中的最近一次单步"));
         }
         if (m_cancelSubmitted && !sameRequest(*m_cancelSubmitted))
         {
-            AppendCaptureRequestFields(document, *m_cancelSubmitted, QStringLiteral("采集步进取消请求"));
+            AppendCaptureRequestFields(document, *m_cancelSubmitted, QStringLiteral("采集中的取消单步"));
         }
     }
 }

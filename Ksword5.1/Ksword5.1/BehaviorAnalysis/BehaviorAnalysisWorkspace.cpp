@@ -2,6 +2,8 @@
 #include "ArchivedMemoryPayloadDialog.h"
 #include "BehaviorAnalysisBreakpointPage.h"
 #include "BehaviorAnalysisBreakpointWorkspace.h"
+#include "BehaviorAnalysisNewProjectDialog.h"
+#include "BehaviorAnalysisProjectProblem.h"
 #include "DataWriteWatchPage.h"
 #include "ToolbarCapabilities.h"
 #include "OfflineSegmentOverview.h"
@@ -14,6 +16,7 @@
 #include "../UI/DetailLayoutRegistry.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ResultTableHost.h"
@@ -83,24 +86,14 @@ namespace
         return label;
     }
 
-    // 把后台的文件级问题映射到当前语言，可用同一入口重试。
-    QString DescribeProblem(const ReadProblem& problem)
+    // 采样读取失败的说明；与项目读取共用同一套“发生了什么 + 怎么办”。
+    QString DescribeSampleProblem(const ReadProblem& problem)
     {
-        switch (problem.status)
-        {
-        case ReadStatus::Unavailable:
-            return sourceText(QStringLiteral("无法读取文件：%1")).arg(problem.relativeFile);
-        case ReadStatus::Invalid:
-            return sourceText(QStringLiteral("文件内容或校验值无效：%1")).arg(problem.relativeFile);
-        case ReadStatus::Unsupported:
-            return sourceText(QStringLiteral("不支持此文件版本或类型：%1")).arg(problem.relativeFile);
-        default:
-            return {};
-        }
+        return DescribeProjectProblem(problem, ProjectProblemScope::Sample);
     }
 }
 
-// 构建页根、项目工具带及真实子页，首次打开保持空闲。
+// 构建页根、项目工具带及七个真实子页，首次打开保持空闲。
 BehaviorAnalysisWorkspace::BehaviorAnalysisWorkspace(QWidget* parent)
     : QWidget(parent)
 {
@@ -111,7 +104,7 @@ BehaviorAnalysisWorkspace::BehaviorAnalysisWorkspace(QWidget* parent)
     m_sampleRead = new ks::ui::AsyncOperation(this);
     m_noteSave = new ks::ui::AsyncOperation(this); // 备注保存独立于目录与详情的只读任务。
 
-    // 总览与编辑器共用正式导航。各页保留自己的选择和草稿。
+    // 七个子页共用正式导航。各页保留自己的选择和草稿。
     m_tabs = new BehaviorAnalysisPageTabs(this);
     m_tabs->setObjectName(QStringLiteral("behavior_analysis_tabs"));
     // 各页已有正文滚动或结果视口；页栈只分配当前可用空间，不把长正文尺寸传给外层ADS滚动壳。
@@ -127,9 +120,11 @@ BehaviorAnalysisWorkspace::BehaviorAnalysisWorkspace(QWidget* parent)
     }
     m_overview = new OfflineSegmentOverview(m_tabs);
     m_overview->setObjectName(QStringLiteral("behavior_analysis_overview"));
-    ks::monitor::AddMonitorNavigationTab(m_tabs, createProjectBrowser(), QString::fromLatin1(ks::monitor::BehaviorAnalysisSamplesId));
+    auto* projectPage = createProjectBrowser(); // 项目页：项目级动作、采样操作行和采样列表。
+    projectPage->setProperty("ks_tour_target", QStringLiteral("behavior_analysis_project_page"));
+    ks::monitor::AddMonitorNavigationTab(m_tabs, projectPage, QString::fromLatin1(ks::monitor::BehaviorAnalysisSamplesId));
     ks::monitor::AddMonitorNavigationTab(m_tabs, m_overview, QString::fromLatin1(ks::monitor::BehaviorAnalysisOverviewId));
-    // 用户定义和实时写入/执行控制共用一个参数骨架，不再创建独立集合页或网络页。
+    // 用户定义和实时写入/执行控制共用一个参数骨架。
     auto* breakpointWorkspace = new BehaviorAnalysisBreakpointWorkspace(m_tabs); // 唯一的断点编辑入口及原生owner宿主。
     m_breakpoints = breakpointWorkspace->definitions(); // 项目保存和草稿仍由原编辑器负责。
     ks::monitor::AddMonitorNavigationTab(m_tabs, breakpointWorkspace,
@@ -150,28 +145,54 @@ BehaviorAnalysisWorkspace::BehaviorAnalysisWorkspace(QWidget* parent)
         m_tabs->setCurrentWidget(breakpointWorkspace);
         return true;
     };
-    // 行为规则排在断点编辑之后，网络和ETW继续由现有同采样来源进入统一事件列表。
+    // 进程集合、执行组、网络流量排在断点之后、行为规则之前。
+    createCollectionPages();
     m_rulesPage = CreateBehaviorRulesPage(m_tabs, m_replaySamplePresets, [this](bool busy)
     {
         m_rulesBusy = busy;
         updateSampleReplayAction();
     });
     ks::monitor::AddMonitorNavigationTab(m_tabs, m_rulesPage, QString::fromLatin1(ks::monitor::BehaviorAnalysisRulesId));
+    // 规则页入口：“规则命中”从当前项目选采样，双击命中打开同一采样的记录。
+    BehaviorRulesPageLinks ruleLinks; // 规则页使用的工作台入口。
+    ruleLinks.listSamples = [this]() {
+        QList<SampleRequest> samples; // 当前项目的全部采样，按目录顺序。
+        for (const auto& sample : m_project.samples)
+        {
+            samples.append(SampleRequest{m_project.manifestPath, m_project.id, sample});
+        }
+        return samples;
+    };
+    ruleLinks.openSample = [this](const SampleRequest& sample, const SampleSensitiveClue* clue) {
+        if (!m_overview->openSampleArchive(sample, clue))
+        {
+            return false;
+        }
+        m_tabs->setCurrentWidget(m_overview);
+        return true;
+    };
+    SetBehaviorRulesPageLinks(m_rulesPage, std::move(ruleLinks));
+    // 监控与事件页空态的三个入口：新建项目、打开项目、查看采样。
+    m_overview->requestCreateProject = [this]() { chooseNewProject(); };
+    m_overview->requestOpenProject = [this]() { chooseProject(); };
+    m_overview->requestShowSamples = [this, projectPage]() {
+        m_tabs->setCurrentWidget(projectPage);
+        m_samples->setFocus(Qt::OtherFocusReason);
+    };
     m_overview->activateOverview = [this]() {
-        // 浮窗请求受理后切回共用结果页，保留其它页的草稿与选择。
+        // 浮窗请求受理后切回监控与事件页，保留其它页的草稿与选择。
         m_tabs->setCurrentWidget(m_overview);
     };
     ks::ui::StyleChildPageTabs(m_tabs);
     layout->addWidget(m_tabs, 1);
-    // 项目与总览沿用各自的紧凑状态区；完整采集状态留在原启动/追加面板及回执详情。
-    // 工作台不再镜像同一长篇summary，切换其它页签也不额外挤占结果和草稿空间。
+    // 项目与监控页沿用各自的紧凑状态区；完整采集状态留在开始面板和会话详情。
     const auto refreshProject = [this](const QString& manifest, const QString& projectId) {
         requestProjectRefresh(manifest, projectId); // 登记事件在备注或读取在途时同样保留。
     };
     m_overview->liveSampleRegistered = refreshProject;
     m_breakpoints->projectDefinitionsSaved = refreshProject;
 
-    // 起始入口只属于项目页；已有项目时保留紧凑切换入口，扫描仍须显式启动。
+    // 起始入口只属于项目页；已有项目时保留紧凑切换入口，监控仍须显式开始。
     connect(m_create, &QPushButton::clicked, this, &BehaviorAnalysisWorkspace::chooseNewProject);
     connect(m_createAnother, &QPushButton::clicked, this, &BehaviorAnalysisWorkspace::chooseNewProject);
     connect(m_switchProject, &QPushButton::clicked, this, &BehaviorAnalysisWorkspace::chooseProject);
@@ -186,17 +207,17 @@ BehaviorAnalysisWorkspace::BehaviorAnalysisWorkspace(QWidget* parent)
         chooseProject();
     });
     connect(m_retry, &QPushButton::clicked, this, [this]() {
-        openProject(m_requestedPath);
+        openProject(m_requestedPath, m_requestedCreate); // 上次是新建就重试新建，是打开就重试打开。
     });
-    connect(m_cancel, &QPushButton::clicked, this, [this]() {
-        if (m_creatingProject)
-        {
-            return;
-        }
-        m_projectRead->cancel();
-        m_readingProject = false;
-        m_projectCanceled = true;
-        updateStatus();
+    // 页内进度：项目已读条数与采样读取步骤，回调只在 UI 线程更新进度行。
+    m_projectRead->setProgressCallback([this](const ks::ui::AsyncProgress& progress) {
+        m_progress->setProgress(progress);
+    });
+    m_sampleRead->setProgressCallback([this](const ks::ui::AsyncProgress& progress) {
+        m_sampleProgress->setProgress(progress);
+    });
+    m_sampleProgress->setCancelHandler([this]() {
+        cancelSampleRead();
     });
     updateStatus();
     updateSampleClues();
@@ -222,7 +243,7 @@ void BehaviorAnalysisWorkspace::changeEvent(QEvent* event)
     }
 }
 
-// 项目入口与目录各有独立显隐边界，详情位置由共享详情布局负责。
+// 项目页：无项目时只显示打开/新建入口；打开后顶部是项目级动作，下方是采样操作行与列表。
 QWidget* BehaviorAnalysisWorkspace::createProjectBrowser()
 {
     auto* page = new QWidget(m_tabs); // 项目页实际导航目标。
@@ -239,73 +260,77 @@ QWidget* BehaviorAnalysisWorkspace::createProjectBrowser()
     m_create = new QPushButton(m_projectStart);
     m_create->setObjectName(QStringLiteral("behavior_analysis_create_project"));
     ks::ui::SetThemeButtonIcon(m_create, QIcon(QStringLiteral(":/Icon/codeeditor_new.svg")));
-    startActions->addWidget(m_open);
+    ks::ui::ApplyFlatButtonTheme(m_create, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
     startActions->addWidget(m_create);
+    startActions->addWidget(m_open);
     ks::ui::NormalizeToolbarLayout(startActions);
     layout->addWidget(m_projectStart);
-    auto* feedback = new QWidget(page); // 无项目时也能取消读取或重试失败请求。
+
+    // 状态行：加载、失败或空目录；“重新读取”只在失败或取消后出现。
+    auto* feedback = new QWidget(page);
     auto* feedbackLayout = new QHBoxLayout(feedback);
     feedbackLayout->setContentsMargins(0, 0, 0, 0);
     feedbackLayout->setSpacing(8);
     m_status = StatusLabel(feedback); // 加载、保存失败或成功空目录保留原位恢复提示。
     feedbackLayout->addWidget(m_status, 1);
-    m_retry = new QPushButton(feedback);
-    m_cancel = new QPushButton(feedback);
-    for (auto* button : {m_retry, m_cancel})
-    {
-        KswordTheme::ApplyStandardIconButtonMetrics(button);
-        feedbackLayout->addWidget(button);
-    }
+    m_retry = new QPushButton(feedback); // 失败后重做上一次的新建或打开。
     ks::ui::SetThemeButtonIcon(m_retry, QIcon(QStringLiteral(":/Icon/process_refresh.svg")));
-    ks::ui::SetThemeButtonIcon(m_cancel, QIcon(QStringLiteral(":/Icon/process_stop.svg")));
+    feedbackLayout->addWidget(m_retry);
     ks::ui::NormalizeToolbarRow(feedbackLayout);
     layout->addWidget(feedback);
+    m_progress = new ks::ui::InlineProgressStrip(page); // 读取项目时显示已读条数，可取消。
+    layout->addWidget(m_progress);
 
     m_catalogPanel = new QWidget(page); // 已打开项目的全部目录内容，起始空态不显示空表冒充结果。
     auto* catalogLayout = new QVBoxLayout(m_catalogPanel);
     catalogLayout->setContentsMargins(0, 0, 0, 0);
     catalogLayout->setSpacing(6);
     layout->addWidget(m_catalogPanel, 1);
-    m_source = StatusLabel(m_catalogPanel); // 常驻摘要只保留项目标题，完整身份留在提示与详情。
-    catalogLayout->addWidget(m_source);
 
-    // 宽窗并排显示采样操作，窄窗使用与项目工具带相同的换行布局。
-    auto* toolbar = new QWidget(m_catalogPanel); // 项目切换、当前采样与备注失败的恢复入口。
-    auto* tools = new ks::ui::FlowLayout(toolbar, 8, 8, 6); // 按可用宽度换行。
-    ks::ui::StylePrimaryToolbar(toolbar);
-    m_switchProject = new QPushButton(toolbar);
-    m_createAnother = new QPushButton(toolbar);
+    // 项目页头：项目标题 + 打开/新建（图标）+ 开始监控（主动作），只作用于整个项目。
+    auto* header = new QWidget(m_catalogPanel);
+    auto* headerLayout = new QHBoxLayout(header);
+    headerLayout->setContentsMargins(8, 8, 8, 8); // 工具带底面内留白与原项目工具带一致。
+    headerLayout->setSpacing(8);
+    ks::ui::StylePrimaryToolbar(header);
+    m_source = StatusLabel(header); // 项目标题；完整清单路径放在悬停提示。
+    headerLayout->addWidget(m_source, 1);
+    m_switchProject = new QPushButton(header);
+    m_createAnother = new QPushButton(header);
     for (auto* button : {m_switchProject, m_createAnother})
     {
         KswordTheme::ApplyStandardIconButtonMetrics(button);
-        tools->addWidget(button);
+        headerLayout->addWidget(button);
     }
+    m_switchProject->setProperty("ks_tour_target", QStringLiteral("behavior_analysis_open_project"));
+    m_createAnother->setProperty("ks_tour_target", QStringLiteral("behavior_analysis_create_project"));
     ks::ui::SetThemeButtonIcon(m_switchProject, QIcon(QStringLiteral(":/Icon/process_open_folder.svg")));
     ks::ui::SetThemeButtonIcon(m_createAnother, QIcon(QStringLiteral(":/Icon/codeeditor_new.svg")));
-    m_newScan = new QPushButton(toolbar);
+    m_newScan = new QPushButton(header);
     m_newScan->setObjectName(QStringLiteral("behavior_analysis_new_scan"));
     ks::ui::ApplyFlatButtonTheme(m_newScan, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
-    ks::ui::SetThemeButtonIcon(m_newScan, QIcon(QStringLiteral(":/Icon/process_resume.svg")));
-    tools->addWidget(m_newScan);
-    m_sampleRetry = new QPushButton(toolbar);
-    ks::ui::SetThemeButtonIcon(m_sampleRetry, QIcon(QStringLiteral(":/Icon/process_refresh.svg")));
-    tools->addWidget(m_sampleRetry);
-    m_sampleDetailsAction = new QPushButton(toolbar); // 显式详情与查看记录分别提供入口。
-    m_sampleDetailsAction->setObjectName(QStringLiteral("behavior_analysis_sample_details"));
-    KswordTheme::ApplyStandardIconButtonMetrics(m_sampleDetailsAction);
-    ks::ui::SetThemeButtonIcon(m_sampleDetailsAction, QIcon(QStringLiteral(":/Icon/process_details.svg")));
-    tools->addWidget(m_sampleDetailsAction);
-    connect(m_sampleDetailsAction, &QPushButton::clicked, this, &BehaviorAnalysisWorkspace::showSampleDetails);
+    ks::ui::SetThemeButtonIcon(m_newScan, QIcon(QStringLiteral(":/Icon/process_start.svg")));
+    headerLayout->addWidget(m_newScan);
+    ks::ui::NormalizeToolbarRow(headerLayout);
+    catalogLayout->addWidget(header);
+
+    // 采样操作行：只作用于列表里选中的一项采样；同样的动作也在右键菜单里。
+    auto* toolbar = new QWidget(m_catalogPanel);
+    auto* tools = new ks::ui::FlowLayout(toolbar, 0, 8, 6); // 按可用宽度换行。
+    m_sampleArchive = new QPushButton(toolbar);
+    m_sampleArchive->setObjectName(QStringLiteral("behavior_analysis_sample_archive"));
+    ks::ui::SetThemeButtonIcon(m_sampleArchive, QIcon(QStringLiteral(":/Icon/process_list.svg")));
+    tools->addWidget(m_sampleArchive);
     m_sampleClue = new QComboBox(toolbar);
     m_sampleClue->setObjectName(QStringLiteral("behavior_analysis_sample_clue"));
     m_sampleClue->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_sampleClue->setMinimumContentsLength(23);
     m_sampleClue->hide();
     tools->addWidget(m_sampleClue);
-    m_sampleArchive = new QPushButton(toolbar);
-    m_sampleArchive->setObjectName(QStringLiteral("behavior_analysis_sample_archive"));
-    ks::ui::SetThemeButtonIcon(m_sampleArchive, QIcon(QStringLiteral(":/Icon/process_open_folder.svg")));
-    tools->addWidget(m_sampleArchive);
+    m_sampleReplay = new QPushButton(toolbar); // 随现有采样动作一起适配窄窗。
+    m_sampleReplay->setObjectName(QStringLiteral("behavior_analysis_sample_rule_replay"));
+    ks::ui::SetThemeButtonIcon(m_sampleReplay, QIcon(QStringLiteral(":/Icon/codeeditor_find.svg")));
+    tools->addWidget(m_sampleReplay);
     m_sampleMemory = new QPushButton(toolbar); // 独立参数工具沿用采样读取资格，不跟随活PID。
     m_sampleMemory->setObjectName(QStringLiteral("behavior_analysis_sample_memory_payload"));
     ks::ui::SetThemeButtonIcon(m_sampleMemory, QIcon(QStringLiteral(":/Icon/behavior_analysis_memory_dump.svg")));
@@ -317,15 +342,21 @@ QWidget* BehaviorAnalysisWorkspace::createProjectBrowser()
             ShowArchivedMemoryPayloadDialog(this, selected);
         }
     });
-    m_sampleReplay = new QPushButton(toolbar); // 随现有采样动作一起适配窄窗。
-    m_sampleReplay->setObjectName(QStringLiteral("behavior_analysis_sample_rule_replay"));
-    tools->addWidget(m_sampleReplay);
     m_sampleNotes = new QPushButton(toolbar); // 项目目录中的明确备注入口，沿用现有编辑图标。
     m_sampleNotes->setObjectName(QStringLiteral("behavior_analysis_sample_notes"));
     ks::ui::SetThemeButtonIcon(m_sampleNotes, QIcon(QStringLiteral(":/Icon/rxpf_write.svg")));
     tools->addWidget(m_sampleNotes);
     connect(m_sampleNotes, &QPushButton::clicked, this, &BehaviorAnalysisWorkspace::beginSampleNotesEdit);
-    m_noteRetry = new QPushButton(toolbar); // 单一失败草稿的重试和放弃固定在目录工具带。
+    m_sampleDetailsAction = new QPushButton(toolbar); // 显式详情与查看记录分别提供入口。
+    m_sampleDetailsAction->setObjectName(QStringLiteral("behavior_analysis_sample_details"));
+    KswordTheme::ApplyStandardIconButtonMetrics(m_sampleDetailsAction);
+    ks::ui::SetThemeButtonIcon(m_sampleDetailsAction, QIcon(QStringLiteral(":/Icon/process_details.svg")));
+    tools->addWidget(m_sampleDetailsAction);
+    connect(m_sampleDetailsAction, &QPushButton::clicked, this, &BehaviorAnalysisWorkspace::showSampleDetails);
+    m_sampleRetry = new QPushButton(toolbar); // 只在采样读取失败后出现。
+    ks::ui::SetThemeButtonIcon(m_sampleRetry, QIcon(QStringLiteral(":/Icon/process_refresh.svg")));
+    tools->addWidget(m_sampleRetry);
+    m_noteRetry = new QPushButton(toolbar); // 单一失败草稿的重试和放弃固定在采样操作行。
     m_noteDiscard = new QPushButton(toolbar);
     tools->addWidget(m_noteRetry);
     tools->addWidget(m_noteDiscard);
@@ -333,8 +364,10 @@ QWidget* BehaviorAnalysisWorkspace::createProjectBrowser()
     connect(m_noteDiscard, &QPushButton::clicked, this, &BehaviorAnalysisWorkspace::discardSampleNotes);
     ks::ui::NormalizeToolbarLayout(tools);
     catalogLayout->addWidget(toolbar);
+    m_sampleProgress = new ks::ui::InlineProgressStrip(m_catalogPanel); // 读取所选采样的步骤与取消。
+    catalogLayout->addWidget(m_sampleProgress);
 
-    // 列表仅有序号、时间和备注；UUID、散列及配置进入同一共享字段详情。
+    // 列表：序号、时间、名称、记录数、状态、备注；UUID、散列及配置进入同一共享字段详情。
     auto* sampleSplit = new QSplitter(m_catalogPanel); // 表格与字段详情交共享位置设置管理。
     m_samples = new ks::ui::TableActionTableView(sampleSplit);
     m_samples->setObjectName(QStringLiteral("behavior_analysis_samples"));
@@ -347,12 +380,22 @@ QWidget* BehaviorAnalysisWorkspace::createProjectBrowser()
     m_catalogHost = ks::ui::ResultTableHost::ensure(m_samples);
     ks::ui::ResultTableCapabilities capabilities;
     capabilities.headerClickSorting = false;
-    capabilities.actionBar = ks::ui::TableActionBarMode::None; // 同一工具带已承载采样动作，不增加重复操作条。
-    m_catalogHost->bindModel(m_catalog, {{0, QStringLiteral("ordinal")},
-        {1, QStringLiteral("createdUtc")}, {2, QStringLiteral("notes")}}, capabilities);
-    m_samples->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    m_samples->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    m_samples->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    capabilities.actionBar = ks::ui::TableActionBarMode::None; // 采样操作行与右键菜单已承载动作，不增加重复操作条。
+    m_catalogHost->bindModel(m_catalog, {
+        {SampleCatalogModel::kOrdinalColumn, QStringLiteral("ordinal")},
+        {SampleCatalogModel::kTimeColumn, QStringLiteral("createdUtc")}, // 沿用原列身份，保留用户已调整的列宽。
+        {SampleCatalogModel::kTitleColumn, QStringLiteral("title")},
+        {SampleCatalogModel::kRecordsColumn, QStringLiteral("records")},
+        {SampleCatalogModel::kStatusColumn, QStringLiteral("status")},
+        {SampleCatalogModel::kNotesColumn, QStringLiteral("notes")}}, capabilities);
+    auto* header2 = m_samples->horizontalHeader(); // 前五列按内容，备注列占剩余宽度。
+    for (int column = 0; column < SampleCatalogModel::kNotesColumn; ++column)
+    {
+        header2->setSectionResizeMode(column, QHeaderView::ResizeToContents);
+    }
+    header2->setSectionResizeMode(SampleCatalogModel::kNotesColumn, QHeaderView::Stretch);
+    m_samples->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_samples, &QWidget::customContextMenuRequested, this, &BehaviorAnalysisWorkspace::showSampleContextMenu);
     m_sampleFields = new ks::ui::StructuredFieldView(sampleSplit);
     sampleSplit->addWidget(m_samples);
     sampleSplit->addWidget(m_sampleFields);
@@ -368,7 +411,7 @@ QWidget* BehaviorAnalysisWorkspace::createProjectBrowser()
             readSelectedSample();
         });
     connect(m_samples, &QTableView::activated, this, [this](const QModelIndex& current) {
-        if (current.isValid() && current.column() != 2)
+        if (current.isValid() && current.column() != SampleCatalogModel::kNotesColumn)
         {
             if (m_readingSample)
             {
@@ -388,14 +431,14 @@ QWidget* BehaviorAnalysisWorkspace::createProjectBrowser()
     });
     connect(m_samples->selectionModel(), &QItemSelectionModel::currentChanged, this,
         [this](const QModelIndex& current, const QModelIndex&) {
-            if (current.column() == 2)
+            if (current.column() == SampleCatalogModel::kNotesColumn)
             {
                 m_showDetailsAfterRead = false; // 用户转到备注编辑时，不让排队的详情窗口抢走输入焦点。
                 m_openArchiveAfterRead = false; // 同一行转入备注编辑也撤销迟到记录导航。
             }
         });
     connect(m_sampleArchive, &QPushButton::clicked, this, [this]() {
-        // 显式请求以此刻选中的项目与采样为准。活动操作的真实状态在总览可查看。
+        // 显式请求以此刻选中的项目与采样为准。活动操作的真实状态在监控与事件页可查看。
         if (sampleArchiveEligibility().enabled())
         {
             const SampleRequest selected{m_project.manifestPath, m_project.id, m_selected}; // 此刻的冻结采样。
@@ -413,7 +456,7 @@ QWidget* BehaviorAnalysisWorkspace::createProjectBrowser()
         }
     });
     connect(m_sampleReplay, &QPushButton::clicked, this, [this]() {
-        // 与查看归档复用选区校验；规则页重新打开同一冻结采样验证实际归档。
+        // 与查看记录复用选区校验；规则页重新打开同一冻结采样验证实际归档。
         if (!m_readingProject && !m_rulesBusy && sampleArchiveEligibility().enabled())
         {
             const SampleRequest selected = *m_verifiedSample; // 点击时冻结此前通过校验的目录行。
@@ -426,7 +469,7 @@ QWidget* BehaviorAnalysisWorkspace::createProjectBrowser()
     return page;
 }
 
-// 用文件选择器输入新项目的目录名称。实际创建由共享项目文档完成。
+// 显示新建对话框（选择父文件夹 + 输入名称）；同名文件夹在对话框里直接提示，确认后后台创建。
 void BehaviorAnalysisWorkspace::chooseNewProject()
 {
     if (m_readingProject || m_noteEdit || m_noteEditor)
@@ -435,12 +478,10 @@ void BehaviorAnalysisWorkspace::chooseNewProject()
     }
     const QString base = m_project.manifestPath.isEmpty() ? QDir::homePath() :
         QFileInfo(QFileInfo(m_project.manifestPath).absolutePath()).absolutePath(); // 当前项目的上一级目录。
-    const QString directory = QFileDialog::getSaveFileName(this,
-        sourceText(QStringLiteral("输入新项目的文件夹名称")), base, {}, nullptr,
-        QFileDialog::DontConfirmOverwrite); // 共享创建器拒绝已存在的目标目录。
-    if (!directory.isEmpty())
+    const QString manifest = ChooseNewBehaviorProject(this, base); // 取消时为空。
+    if (!manifest.isEmpty())
     {
-        openProject(QDir(directory).absoluteFilePath(QStringLiteral("project.ksaproj")), true);
+        openProject(manifest, true);
     }
 }
 
@@ -469,15 +510,23 @@ void BehaviorAnalysisWorkspace::openProject(const QString& path, bool create)
     }
     m_projectRefreshPending = false; // 本次读取消费此前登记；读取期间到达的新登记仍独立排队。
     m_requestedPath = path;
+    m_requestedCreate = create; // 失败后的“重新读取”沿用同一动作。
     m_readingProject = true;
     m_creatingProject = create;
     m_projectCanceled = false;
     m_projectProblem = {};
+    // 页内进度：新建写入阶段不可取消，只在读取阶段提供取消按钮。
+    m_progress->setCancelHandler(create ? std::function<void()>() : std::function<void()>([this]() { cancelProjectRead(); }));
+    m_progress->start(create ? sourceText(QStringLiteral("正在创建项目…")) : sourceText(QStringLiteral("正在读取项目…")));
     updateStatus();
     const auto accepted = m_projectRead->submit<QString, ProjectSnapshot>(path, // 零表示未受理任务。
         [create](const QString& selected, const ks::ui::AsyncOperationToken& token) {
             const auto canceled = [&token]() { return token.isCanceled(); }; // 项目工作拥有唯一代次。
-            return create ? CreateProjectCatalog(selected, canceled) : ReadProjectCatalog(selected, canceled);
+            const auto progress = [&token](qint64 done, qint64 total) {
+                token.reportProgress(done, total, QStringLiteral("正在读取采样目录")); // 阶段文字在 UI 线程翻译。
+            };
+            return create ? CreateProjectCatalog(selected, canceled, progress)
+                : ReadProjectCatalog(selected, canceled, progress);
         },
         [this](const ProjectSnapshot& snapshot, quint64 generation) {
             const auto commit = ks::ui::ResultTableHost::submitGroup(this, QStringLiteral("behavior_analysis_catalog"),
@@ -493,6 +542,7 @@ void BehaviorAnalysisWorkspace::openProject(const QString& path, bool create)
             {
                 m_readingProject = false;
                 m_creatingProject = false;
+                m_progress->finish();
                 m_projectProblem = {ReadStatus::Unavailable, QStringLiteral("project.ksaproj")};
                 updateStatus();
                 refreshProjectWhenIdle();
@@ -502,6 +552,7 @@ void BehaviorAnalysisWorkspace::openProject(const QString& path, bool create)
         [this](std::exception_ptr) {
             m_readingProject = false;
             m_creatingProject = false;
+            m_progress->finish();
             m_projectProblem = {ReadStatus::Unavailable, m_requestedPath};
             updateStatus();
             refreshProjectWhenIdle();
@@ -510,10 +561,25 @@ void BehaviorAnalysisWorkspace::openProject(const QString& path, bool create)
     {
         m_readingProject = false;
         m_creatingProject = false;
+        m_progress->finish();
         m_projectProblem = {ReadStatus::Unavailable, path};
         updateStatus();
         refreshProjectWhenIdle();
     }
+}
+
+// 用户取消读取：保留已显示的项目，新建写入阶段不受理取消。
+void BehaviorAnalysisWorkspace::cancelProjectRead()
+{
+    if (m_creatingProject || !m_readingProject)
+    {
+        return;
+    }
+    m_projectRead->cancel();
+    m_readingProject = false;
+    m_projectCanceled = true;
+    m_progress->finish();
+    updateStatus();
 }
 
 // 输入登记回执的清单和项目ID；只为仍在查看的同一项目合并一次刷新，不切换用户导航。
@@ -550,7 +616,12 @@ void BehaviorAnalysisWorkspace::applyProject(const ProjectSnapshot& snapshot)
 {
     m_readingProject = false;
     m_creatingProject = false;
+    m_progress->finish();
     m_projectProblem = snapshot.problem;
+    if (snapshot.created)
+    {
+        m_requestedCreate = false; // 文件夹已建成：之后的重试改为打开，避免“文件夹已存在”。
+    }
     if (snapshot.problem.status != ReadStatus::Ready)
     {
         updateStatus();
@@ -571,6 +642,7 @@ void BehaviorAnalysisWorkspace::applyProject(const ProjectSnapshot& snapshot)
     }
     m_project = snapshot;
     m_breakpoints->setProjectContext(m_project);
+    publishProjectContext(); // 进程集合、执行组、网络流量页读取同一项目作为默认值。
     {
         // 目录提交只恢复选择，不把程序恢复选区当成一次用户点击弹出详情。
         const QSignalBlocker selectionBlock(m_samples->selectionModel());
@@ -594,6 +666,7 @@ void BehaviorAnalysisWorkspace::applyProject(const ProjectSnapshot& snapshot)
 void BehaviorAnalysisWorkspace::readSelectedSample()
 {
     m_sampleRead->cancel();
+    m_sampleProgress->finish();
     m_showDetailsAfterRead = false; // 新选区不继承上一行尚未兑现的详情打开请求。
     m_openArchiveAfterRead = false; // 不将上一采样的双击请求转移到新选区。
     const auto* row = m_catalog->sampleAt(m_samples->currentIndex().row()); // 新请求绑定的目录行。
@@ -622,19 +695,23 @@ void BehaviorAnalysisWorkspace::readSelectedSample()
         std::optional<ArchivedSampleAnalysis> analysis; // 通过身份核验后读取的归档预览。
     };
     const SampleRequest request{m_project.manifestPath, m_project.id, m_selected}; // 同一请求绑定两种只读结果。
+    m_sampleProgress->start(sourceText(QStringLiteral("正在读取采样…")), 2);
     m_sampleRead->submit<SampleRequest, SelectedSampleResult>(request,
         [](const SampleRequest& selected, const ks::ui::AsyncOperationToken& token) {
             const auto canceled = [&token]() { return token.isCanceled(); }; // 两步共用代次和取消门禁。
             SelectedSampleResult result; // 先核验目录行，再接触其归档。
+            token.reportProgress(0, 2, QStringLiteral("正在核对采样文件"), 0, 2);
             result.details = ReadSampleDetails(selected, canceled);
             if (result.details.problem.status == ReadStatus::Ready && !canceled())
             {
+                token.reportProgress(1, 2, QStringLiteral("正在读取采样记录"), 1, 2);
                 result.analysis = ReadArchivedSampleAnalysis(selected, canceled);
             }
             return result;
         },
         [this, request](const SelectedSampleResult& result, quint64) {
             m_readingSample = false;
+            m_sampleProgress->finish();
             m_sampleProblem = result.details.problem;
             // 本次失败单独显示，最后验证成功的同一采样配置仍可查看。
             if (result.details.problem.status == ReadStatus::Ready)
@@ -643,7 +720,7 @@ void BehaviorAnalysisWorkspace::readSelectedSample()
                 m_hasVerifiedSample = true;
                 m_verifiedSample = request;
             }
-            // 回读质量下降时保留同一样本的旧分类和其真实水位，另记本次状态。
+            // 读取质量下降时保留同一样本的旧分类和其真实水位，另记本次状态。
             if (result.analysis)
             {
                 const auto& analysis = *result.analysis; // 本次后台回执。
@@ -660,6 +737,7 @@ void BehaviorAnalysisWorkspace::readSelectedSample()
                     m_sampleAnalysisIssue.reset();
                 }
             }
+            publishSampleReadSummary(); // 列表的记录数和状态两列跟随本次读取结果。
             updateStatus();
             updateSampleClues();
             if (std::exchange(m_showDetailsAfterRead, false))
@@ -674,8 +752,10 @@ void BehaviorAnalysisWorkspace::readSelectedSample()
         },
         [this](std::exception_ptr) {
             m_readingSample = false;
+            m_sampleProgress->finish();
             m_openArchiveAfterRead = false; // 读失败由原位诊断及重试恢复，不保留迟到导航请求。
             m_sampleProblem = {ReadStatus::Unavailable, QStringLiteral("sample.json")};
+            publishSampleReadSummary();
             updateStatus();
             updateSampleClues();
             if (std::exchange(m_showDetailsAfterRead, false))
@@ -685,72 +765,21 @@ void BehaviorAnalysisWorkspace::readSelectedSample()
         });
 }
 
-// 详情按需生成一份规范文档，搜索、复制和导出均由共享详情窗口承载。
-ks::ui::FieldDocument BehaviorAnalysisWorkspace::sampleDocument() const
+// 用户取消采样读取：保留上次已确认的详情，状态显示“已取消读取”并提供重新读取。
+void BehaviorAnalysisWorkspace::cancelSampleRead()
 {
-    ks::ui::FieldDocument document;
-    document.title = QStringLiteral("采样详情");
-    if (m_selected.id.isEmpty())
+    if (!m_readingSample)
     {
-        document.note(QStringLiteral("从目录选择采样以查看分析结果和冻结配置。"));
+        return;
     }
-    else
-    {
-        // 目录身份与读回的样本内容分开，读失败仍可核对用户选择了哪一项。
-        document.section(QStringLiteral("采样身份"))
-            .field(QStringLiteral("采样名称"), m_selected.title)
-            .field(QStringLiteral("采样 ID"), m_selected.id)
-            .field(QStringLiteral("创建时间 (UTC)"), DisplaySampleTime(m_selected.createdUtc))
-            .field(QStringLiteral("FILETIME (100 ns)"), QString::number(m_selected.createdUtc))
-            .field(QStringLiteral("项目修订 ID"), m_selected.revisionId)
-            .field(QStringLiteral("配置快照 ID"), m_selected.snapshotId);
-        document.field(QStringLiteral("备注"), m_noteEdit && m_noteEdit->target.sample.id == m_selected.id
-            ? m_noteEdit->draft : m_selected.notes);
-        if (m_noteEdit && m_noteEdit->target.sample.id == m_selected.id)
-        {
-            document.note(QStringLiteral("备注尚未保存。可继续编辑，或重试保存。"));
-        }
-        if (m_readingSample)
-        {
-            document.note(QStringLiteral("正在读取采样详情…"));
-        }
-        else if (m_sampleProblem.status != ReadStatus::Ready)
-        {
-            document.note(DescribeProblem(m_sampleProblem));
-        }
-
-        // 分析结果紧跟采样身份，配置和分析失败各有自己的回执。
-        if (m_sampleAnalysis)
-        {
-            if (m_readingSample || m_sampleProblem.status != ReadStatus::Ready || m_sampleAnalysisIssue)
-            {
-                document.note(QStringLiteral("下方保留上次核验的采样分析。"));
-            }
-            AppendArchivedSampleAnalysis(document, *m_sampleAnalysis);
-            if (m_sampleAnalysisIssue)
-            {
-                document.section(QStringLiteral("本次分析读取状态"));
-                AppendArchivedSampleAnalysisStatus(document, *m_sampleAnalysisIssue);
-            }
-        }
-
-        // 跨读取保留的配置明确标成上次验证结果，避免被当成这一次读回。
-        if (m_hasVerifiedSample)
-        {
-            const auto title = m_readingSample || m_sampleProblem.status != ReadStatus::Ready
-                ? QStringLiteral("上次验证的冻结配置") : QStringLiteral("冻结配置");
-            document.section(title)
-                .field(QStringLiteral("创建时采集状态"), QStringLiteral("未采集"), true)
-                .field(QStringLiteral("项目标题"), m_sampleDetails.configurationTitle)
-                .field(QStringLiteral("说明"), m_sampleDetails.configurationNotes)
-                .field(QStringLiteral("配置语义散列"), m_sampleDetails.configurationHash);
-            if (m_sampleDetails.breakpointCount)
-            {
-                document.field(QStringLiteral("冻结断点定义数"), QString::number(*m_sampleDetails.breakpointCount));
-            }
-        }
-    }
-    return document;
+    m_sampleRead->cancel();
+    m_readingSample = false;
+    m_showDetailsAfterRead = false;
+    m_openArchiveAfterRead = false;
+    m_sampleProblem = {ReadStatus::Canceled, QStringLiteral("sample.json")};
+    m_sampleProgress->finish();
+    updateStatus();
+    updateSampleClues();
 }
 
 void BehaviorAnalysisWorkspace::showSampleDetails()
@@ -767,49 +796,6 @@ void BehaviorAnalysisWorkspace::showSampleDetails()
     // 只发布规范文档；表格点击与全局位置设置决定右侧、下方、行内或浮动显示。
     m_sampleFields->setDocument(sampleDocument());
     m_sampleDetailHost->showDetailsForIndex(m_samples->currentIndex());
-}
-
-// 将同一份采样分析投影为可操作的记录目录，校验未通过时保留已有选项并禁用定位。
-void BehaviorAnalysisWorkspace::updateSampleClues()
-{
-    QList<SampleSensitiveClue> clues; // 选择器只列每类调用的最近坐标，全部记录仍从归档表访问。
-    QSet<QString> seen; // 按类别和API去重，不将普通重复调用误呈现为大量独立风险。
-    if (m_sampleAnalysis)
-    {
-        for (auto it = m_sampleAnalysis->recentClues.crbegin(); it != m_sampleAnalysis->recentClues.crend(); ++it)
-        {
-            const auto key = QString::number(static_cast<int>(it->family)) + u':' + it->api; // 同类API只保留最近调用坐标。
-            if (!seen.contains(key))
-            {
-                seen.insert(key);
-                clues.prepend(*it); // 保留最近一次原始坐标及其归档先后关系。
-            }
-        }
-    }
-    const auto automatic = sourceText(QStringLiteral("查看记录：最近调用")); // 表明这是导航，不是对象或风险清单。
-    const auto available = !clues.isEmpty() && sampleArchiveEligibility().enabled() && !m_sampleAnalysisIssue; // 诊断状态与定位资格分开。
-    if (clues != m_displayedClues || m_sampleClue->itemText(0) != automatic)
-    {
-        const int previousIndex = m_sampleClue->currentIndex() - 1; // 首项没有固定的归档坐标。
-        const auto previous = previousIndex >= 0 && previousIndex < m_displayedClues.size()
-            ? std::optional<SampleSensitiveClue>(m_displayedClues.at(previousIndex)) : std::nullopt;
-        m_displayedClues = clues;
-        m_sampleClue->clear();
-        m_sampleClue->addItem(automatic);
-        // 沿用详情中的归档顺序，显示类别和记录坐标便于对照。
-        for (const auto& clue : m_displayedClues)
-        {
-            m_sampleClue->addItem(ArchivedClueLabel(clue));
-        }
-        const auto restored = previous ? m_displayedClues.indexOf(*previous) : -1; // 只恢复原始坐标完全一致的选项。
-        m_sampleClue->setCurrentIndex(static_cast<int>(restored + 1));
-    }
-    m_sampleClue->setVisible(!clues.isEmpty());
-    m_sampleClue->setEnabled(available);
-    m_sampleClue->setAccessibleName(sourceText(QStringLiteral("采样记录定位")));
-    m_sampleClue->setToolTip(available
-        ? sourceText(QStringLiteral("选择一种 API 的最近调用以定位记录；全部调用仍可在采样记录中查看。"))
-        : sourceText(QStringLiteral("重新读取采样以核验证据位置。")));
 }
 
 // 将当前选区与实际读回的请求比较。返回值同时供按钮状态和点击守卫使用。
@@ -834,17 +820,17 @@ void BehaviorAnalysisWorkspace::updateSampleReplayAction()
     const auto archive = sampleArchiveEligibility(); // 同一轮目录读取确认的采样资格。
     const bool enabled = archive.enabled() && !m_readingProject && !m_rulesBusy; // 实际提交门禁。
     m_sampleDetailsAction->setAccessibleName(sourceText(QStringLiteral("采样详情")));
-    m_sampleDetailsAction->setToolTip(sourceText(QStringLiteral("采样详情")));
+    m_sampleDetailsAction->setToolTip(sourceText(QStringLiteral("在详情区显示所选采样的名称、配置和技术信息。")));
     m_sampleDetailsAction->setEnabled(!m_selected.id.isEmpty()); // 读失败时仍可核对身份和失败诊断。
-    m_sampleReplay->setText(sourceText(QStringLiteral("回放采样规则")));
+    m_sampleReplay->setText(sourceText(QStringLiteral("用规则分析")));
     m_sampleReplay->setEnabled(enabled);
     m_sampleReplay->setToolTip(enabled
-        ? sourceText(QStringLiteral("用规则库回放选中采样的已核验 API 观测，并在行为规则中查看报告。"))
-        : m_rulesBusy ? sourceText(QStringLiteral("请等待当前规则操作完成。"))
+        ? sourceText(QStringLiteral("用当前规则重新检查所选采样，结果显示在行为规则页。"))
+        : m_rulesBusy ? sourceText(QStringLiteral("请等待当前规则分析完成。"))
         : m_readingProject ? sourceText(QStringLiteral("请等待项目读取完成。"))
-        : archive.reason == ToolbarDisabledReason::SampleReadInProgress ? sourceText(QStringLiteral("正在读取采样详情…"))
-        : archive.reason == ToolbarDisabledReason::SampleReadFailed ? DescribeProblem(m_sampleProblem)
-        : sourceText(QStringLiteral("请先选择并读取一项采样。")));
+        : archive.reason == ToolbarDisabledReason::SampleReadInProgress ? sourceText(QStringLiteral("正在读取采样…"))
+        : archive.reason == ToolbarDisabledReason::SampleReadFailed ? DescribeSampleProblem(m_sampleProblem)
+        : sourceText(QStringLiteral("请先在列表中选择一项采样。")));
 }
 
 // 并列更新操作进度、真实发布身份和采样的可用性。
@@ -855,72 +841,77 @@ void BehaviorAnalysisWorkspace::updateStatus()
     const bool canChangeProject = !m_readingProject && !m_noteEdit && !m_noteEditor; // 行内编辑及未保存备注结束后再切换项目。
     m_projectStart->setVisible(!hasProject);
     m_catalogPanel->setVisible(hasProject);
-    m_create->setText(sourceText(QStringLiteral("创建新项目")));
-    m_create->setToolTip(sourceText(QStringLiteral("在新文件夹中创建行为分析项目。")));
+    // 项目级动作：新建、打开、开始监控。
+    m_create->setText(sourceText(QStringLiteral("新建项目")));
+    m_create->setToolTip(sourceText(QStringLiteral("选择保存位置并命名，之后的监控都保存在这个项目里。")));
     m_create->setEnabled(canChangeProject);
-    m_open->setText(sourceText(QStringLiteral("打开现有项目")));
-    m_open->setToolTip(sourceText(QStringLiteral("选择项目清单，以只读方式载入。")));
+    m_open->setText(sourceText(QStringLiteral("打开项目")));
+    m_open->setToolTip(sourceText(QStringLiteral("选择已有项目里的 project.ksaproj，只读载入。")));
     m_open->setEnabled(canChangeProject);
-    m_switchProject->setAccessibleName(sourceText(QStringLiteral("打开现有项目")));
-    m_switchProject->setToolTip(sourceText(QStringLiteral("打开其它项目，保留当前项目的已保存采样。")));
+    const QString editingHint = sourceText(QStringLiteral("请先保存或放弃正在编辑的备注。")); // 编辑中不能切换项目的原因。
+    m_switchProject->setAccessibleName(sourceText(QStringLiteral("打开项目")));
+    m_switchProject->setToolTip(canChangeProject || m_readingProject
+        ? sourceText(QStringLiteral("打开其它项目；当前项目已保存的采样不受影响。")) : editingHint);
     m_switchProject->setEnabled(canChangeProject);
-    m_createAnother->setAccessibleName(sourceText(QStringLiteral("创建新项目")));
-    m_createAnother->setToolTip(m_create->toolTip());
+    m_createAnother->setAccessibleName(sourceText(QStringLiteral("新建项目")));
+    m_createAnother->setToolTip(canChangeProject || m_readingProject ? m_create->toolTip() : editingHint);
     m_createAnother->setEnabled(canChangeProject);
-    m_newScan->setText(sourceText(QStringLiteral("新一轮扫描")));
+    m_newScan->setText(sourceText(QStringLiteral("开始监控")));
     m_newScan->setEnabled(hasProject && !m_readingProject);
     m_newScan->setToolTip(hasProject
-        ? sourceText(QStringLiteral("设置本轮目标，将新采样保存在当前项目中。"))
-        : sourceText(QStringLiteral("请先新建或打开行为分析项目。")));
-    m_retry->setAccessibleName(sourceText(QStringLiteral("重新读取")));
-    m_retry->setToolTip(m_requestedPath.isEmpty()
-        ? sourceText(QStringLiteral("请先选择项目清单。"))
-        : sourceText(QStringLiteral("重新读取所选项目：%1")).arg(m_requestedPath));
-    m_cancel->setAccessibleName(sourceText(QStringLiteral("取消读取")));
-    m_cancel->setToolTip(sourceText(QStringLiteral("取消本次读取并保留已显示的项目。")));
-    m_cancel->setVisible(m_readingProject && !m_creatingProject);
-    m_retry->setEnabled(!m_requestedPath.isEmpty() && canChangeProject);
-    m_retry->setVisible(hasProject || (!m_requestedPath.isEmpty() && !m_readingProject));
+        ? sourceText(QStringLiteral("转到监控与事件页选择目标，新采样保存到当前项目。"))
+        : sourceText(QStringLiteral("请先新建或打开项目。")));
+    // “重新读取”只在失败或取消后出现，并沿用上一次的新建或打开。
+    const bool readFailed = !m_readingProject && !m_requestedPath.isEmpty()
+        && (m_projectCanceled || m_projectProblem.status != ReadStatus::Ready);
+    m_retry->setText(m_requestedCreate ? sourceText(QStringLiteral("重试新建")) : sourceText(QStringLiteral("重新读取")));
+    m_retry->setToolTip(m_requestedCreate
+        ? sourceText(QStringLiteral("再次在 %1 新建项目。")).arg(QDir::toNativeSeparators(QFileInfo(m_requestedPath).absolutePath()))
+        : sourceText(QStringLiteral("重新读取 %1。")).arg(QDir::toNativeSeparators(m_requestedPath)));
+    m_retry->setEnabled(canChangeProject);
+    m_retry->setVisible(readFailed);
     m_noteRetry->setText(sourceText(QStringLiteral("重试保存备注")));
-    m_noteRetry->setToolTip(sourceText(QStringLiteral("将保留的备注草稿保存到原项目的原采样。")));
+    m_noteRetry->setToolTip(sourceText(QStringLiteral("把保留的备注草稿保存到原采样。")));
     m_noteDiscard->setText(sourceText(QStringLiteral("放弃备注修改")));
-    m_noteDiscard->setToolTip(sourceText(QStringLiteral("放弃尚未保存的备注，重新读取项目中的正式备注。")));
+    m_noteDiscard->setToolTip(sourceText(QStringLiteral("放弃没有保存的备注，重新读取项目里已保存的内容。")));
     m_noteRetry->setVisible(m_noteEdit.has_value() && !m_savingNote);
     m_noteDiscard->setVisible(m_noteEdit.has_value() && !m_savingNote);
+    // 采样级动作：读取失败时才显示“重新读取采样”。
     m_sampleRetry->setText(sourceText(QStringLiteral("重新读取采样")));
-    m_sampleRetry->setToolTip(sourceText(QStringLiteral("重读选中采样的分析结果与冻结配置。")));
-    // 在途读保持按钮可获焦；再次触发时由 Click 处理器忽略。
+    m_sampleRetry->setToolTip(sourceText(QStringLiteral("重新读取所选采样的记录和配置。")));
+    m_sampleRetry->setVisible(!m_selected.id.isEmpty() && !m_readingSample && m_sampleProblem.status != ReadStatus::Ready);
     m_sampleRetry->setEnabled(!m_selected.id.isEmpty());
-    const QModelIndex note = m_catalog->index(m_samples->currentIndex().row(), 2); // 编辑资格与实际入口共用模型判断。
-    m_sampleNotes->setText(sourceText(QStringLiteral("编辑采样备注")));
+    const QModelIndex note = m_catalog->index(m_samples->currentIndex().row(), SampleCatalogModel::kNotesColumn); // 编辑资格与实际入口共用模型判断。
+    m_sampleNotes->setText(sourceText(QStringLiteral("编辑备注")));
     m_sampleNotes->setEnabled(!m_readingProject && !m_savingNote && note.isValid()
         && (m_catalog->flags(note) & Qt::ItemIsEditable));
     m_sampleNotes->setToolTip(m_sampleNotes->isEnabled()
-        ? sourceText(QStringLiteral("编辑选中采样的备注；Enter 保存，Esc 取消。"))
+        ? sourceText(QStringLiteral("编辑所选采样的备注；Enter 保存，Esc 取消。"))
         : m_noteEdit ? sourceText(QStringLiteral("备注尚未保存。可继续编辑，或重试保存。"))
-        : sourceText(QStringLiteral("请先选择并读取一项采样。")));
-    m_sampleArchive->setText(sourceText(QStringLiteral("查看采样记录")));
+        : sourceText(QStringLiteral("请先在列表中选择一项采样。")));
+    m_sampleArchive->setText(sourceText(QStringLiteral("查看记录")));
     const auto archive = sampleArchiveEligibility(); // 由同一冻结身份和读取回执决定是否可打开。
     m_sampleArchive->setEnabled(archive.enabled());
     const QString archiveHint = archive.reason == ToolbarDisabledReason::SampleReadInProgress
-        ? sourceText(QStringLiteral("正在读取采样详情…"))
-        : archive.reason == ToolbarDisabledReason::SampleReadFailed ? DescribeProblem(m_sampleProblem)
-        : sourceText(QStringLiteral("请先选择并读取一项采样。")); // 禁用提示使用真实回执或当前依赖。
-    m_sampleArchive->setToolTip(archive.enabled() ? sourceText(QStringLiteral("在总览中查看当前项目所选采样的记录。"))
-        : archiveHint);
-    m_sampleMemory->setText(sourceText(QStringLiteral("历史内存载荷")));
+        ? sourceText(QStringLiteral("正在读取采样…"))
+        : archive.reason == ToolbarDisabledReason::SampleReadFailed ? DescribeSampleProblem(m_sampleProblem)
+        : sourceText(QStringLiteral("请先在列表中选择一项采样。")); // 禁用提示使用真实回执或当前依赖。
+    m_sampleArchive->setToolTip(archive.enabled()
+        ? sourceText(QStringLiteral("在监控与事件页查看所选采样的全部记录。")) : archiveHint);
+    m_sampleMemory->setText(sourceText(QStringLiteral("内存载荷")));
     m_sampleMemory->setEnabled(archive.enabled() && !m_readingProject);
     m_sampleMemory->setToolTip(m_sampleMemory->isEnabled()
-        ? sourceText(QStringLiteral("读取选中采样的 raw-memory 历史载荷，并导出完整范围的原字节。"))
+        ? sourceText(QStringLiteral("查看所选采样保存的进程内存片段，可导出原始字节。"))
         : archiveHint);
     updateSampleReplayAction();
     m_source->setVisible(hasProject);
-    m_source->setText(hasProject ? m_project.title : QString());
-    m_source->setToolTip(m_project.manifestPath); // 长路径不挤占列表高度，用户仍可悬停核对真实来源。
+    m_source->setText(hasProject ? sourceText(QStringLiteral("项目：%1")).arg(m_project.title) : QString());
+    m_source->setToolTip(QDir::toNativeSeparators(m_project.manifestPath)); // 长路径不挤占列表高度，用户仍可悬停核对真实来源。
 
     // 加载、取消、加载失败、有效空目录与成功目录使用独立提示。
     StatusRole role = StatusRole::Idle;
     QString message;
+    const auto scope = m_requestedCreate ? ProjectProblemScope::CreateProject : ProjectProblemScope::OpenProject;
     if (m_noteEdit)
     {
         const auto row = std::find_if(m_project.samples.cbegin(), m_project.samples.cend(), [this](const auto& sample) {
@@ -939,31 +930,31 @@ void BehaviorAnalysisWorkspace::updateStatus()
     else if (m_readingProject)
     {
         message = (m_creatingProject ? sourceText(QStringLiteral("正在创建项目：%1"))
-            : sourceText(QStringLiteral("正在读取项目：%1"))).arg(m_requestedPath);
+            : sourceText(QStringLiteral("正在读取项目：%1"))).arg(QDir::toNativeSeparators(m_requestedPath));
         role = StatusRole::Info;
     }
     else if (m_projectCanceled)
     {
-        message = sourceText(QStringLiteral("已取消读取。"));
+        message = sourceText(QStringLiteral("已取消读取，当前显示的仍是之前的项目。"));
     }
     else if (m_projectProblem.status != ReadStatus::Ready)
     {
-        message = sourceText(QStringLiteral("未能打开 %1。%2"))
-            .arg(m_requestedPath, DescribeProblem(m_projectProblem));
+        message = (m_requestedCreate ? sourceText(QStringLiteral("新建项目失败：%1"))
+            : sourceText(QStringLiteral("打开项目失败：%1"))).arg(DescribeProjectProblem(m_projectProblem, scope));
         role = StatusRole::Error;
     }
     else if (!hasProject)
     {
-        message = sourceText(QStringLiteral("新建项目开始扫描，或打开现有项目查看历次采样。"));
+        message = sourceText(QStringLiteral("新建一个项目开始监控，或打开已有项目查看历次采样。"));
     }
     else if (m_project.samples.isEmpty())
     {
-        message = sourceText(QStringLiteral("项目目录已读取，尚无采样。"));
+        message = sourceText(QStringLiteral("项目里还没有采样。点“开始监控”记录第一次。"));
         role = StatusRole::Success;
     }
     else
     {
-        message = sourceText(QStringLiteral("已读取 %1 项采样。"))
+        message = sourceText(QStringLiteral("共 %1 项采样。选中一项查看详情，双击查看记录。"))
             .arg(static_cast<qlonglong>(m_project.samples.size()));
         role = StatusRole::Success;
     }
@@ -971,14 +962,14 @@ void BehaviorAnalysisWorkspace::updateStatus()
     ks::ui::ApplyStatusRole(m_status, role);
 
     // 采样创建描述与归档回执分别呈现。
-    QString eventState = sourceText(QStringLiteral("打开归档段以查看离线记录。"));
+    QString eventState = sourceText(QStringLiteral("在项目页选择一项采样后点“查看记录”。"));
     if (m_readingSample)
     {
-        eventState = sourceText(QStringLiteral("正在读取采样详情…"));
+        eventState = sourceText(QStringLiteral("正在读取采样…"));
     }
     else if (m_sampleProblem.status != ReadStatus::Ready)
     {
-        eventState = DescribeProblem(m_sampleProblem);
+        eventState = DescribeSampleProblem(m_sampleProblem);
     }
     m_overview->setProjectContext(m_project, m_selected.id, eventState);
     m_sampleFields->setDocument(sampleDocument()); // 选择、读回、备注及语言变化统一发布同一字段源。

@@ -1,8 +1,6 @@
 #include "../Framework.h"
 #include "PassiveApiCapturePane.h"
 
-#include <QPushButton>
-#include <QTabBar>
 #include "../Internationalization/LanguageManager.h"
 
 namespace ks::behavior_analysis
@@ -33,10 +31,10 @@ namespace ks::behavior_analysis
     // 输入为当前UI动作状态，输出值供总览工具条使用；状态不授予其它会话控制权。
     ApiCaptureToolbarState PassiveApiCapturePane::toolbarState() const
     {
-        ApiCaptureToolbarState state; // 复用原参数页已按真实请求计算的资格。
-        state.canPause = m_pauseTransfers->isEnabled();
-        state.canContinue = m_resumeTransfers->isEnabled();
-        state.canStop = m_stop->isEnabled();
+        ApiCaptureToolbarState state; // 复用 updateControls 已按真实请求计算的资格。
+        state.canPause = m_canPause;
+        state.canContinue = m_canContinue;
+        state.canStop = m_canStop;
         if (m_owner)
         {
             const auto network = m_owner->networkIsolationSnapshot(); // 同worker已发布的独立网络快照。
@@ -44,14 +42,14 @@ namespace ks::behavior_analysis
             state.canRestoreNetwork = network.canRestore;
             using ks::i18n::sourceText;
             state.networkStatus = network.cleanupPending
-                ? sourceText(QStringLiteral("网络恢复待重试"))
-                : network.pending ? sourceText(QStringLiteral("网络控制请求处理中"))
-                : network.disconnected ? sourceText(QStringLiteral("本轮目标已阻断新连接"))
-                : network.partial ? sourceText(QStringLiteral("部分目标已阻断新连接"))
-                : sourceText(QStringLiteral("本轮未阻断目标连接"));
+                ? sourceText(QStringLiteral("恢复网络没有完成，可再点“恢复分析目标网络”重试"))
+                : network.pending ? sourceText(QStringLiteral("正在处理网络操作…"))
+                : network.disconnected ? sourceText(QStringLiteral("分析目标已断网（新连接被阻止）"))
+                : network.partial ? sourceText(QStringLiteral("部分分析目标已断网"))
+                : sourceText(QStringLiteral("分析目标网络正常"));
             if (!network.success || !network.requestSucceeded)
             {
-                state.networkStatus += sourceText(QStringLiteral(" · 网络控制失败 %1：%2"))
+                state.networkStatus += sourceText(QStringLiteral(" · 网络操作失败（%2 · Win32 %1）"))
                     .arg(network.win32Error).arg(network.stage);
             }
         }
@@ -89,6 +87,25 @@ namespace ks::behavior_analysis
         }
         const auto& request = m_owner->request(); // 与原owner相同寿命的冻结请求。
         return ApiCaptureMemberState{request.manifest, request.projectId, *member};
+    }
+
+    // 与 transferMember 同一资格：只返回原owner已发布且仍活动的成员，附本轮冻结的项目身份。
+    QVector<ApiCaptureMemberState> PassiveApiCapturePane::transferMembers() const
+    {
+        QVector<ApiCaptureMemberState> result; // 全部活动成员的值副本。
+        if (!m_busy || m_stopping || !m_owner)
+        {
+            return result;
+        }
+        const auto& request = m_owner->request(); // 与原owner相同寿命的冻结请求。
+        for (const auto& member : m_owner->transferMembers())
+        {
+            if (member.active)
+            {
+                result.push_back(ApiCaptureMemberState{request.manifest, request.projectId, member});
+            }
+        }
+        return result;
     }
 
     // 输入菜单点击时的成员归属和动作；当前项目草稿不能改写原请求目标。
@@ -178,23 +195,18 @@ namespace ks::behavior_analysis
         return accepted;
     }
 
-    // 与原停止按钮一致；清退责任和是否能再次开始由原stop/finish路径管理。
+    // 与停止资格一致；收尾责任和是否能再次开始由原stop/finish路径管理。
     void PassiveApiCapturePane::stopCapture()
     {
-        if (m_stop->isEnabled())
+        if (m_canStop)
         {
             stop();
         }
     }
 
-    // 从项目新建扫描进入EXE草稿，不自动选择文件、注入或执行目标。
+    // 兼容旧入口：监控方式统一在开始面板选择，这里不再切换来源或移动焦点。
     void PassiveApiCapturePane::focusExecutableSource()
     {
-        if (!m_busy)
-        {
-            m_sourceMode->setCurrentIndex(3);
-            m_executableBrowse->setFocus(Qt::OtherFocusReason);
-        }
     }
 
     // 工具条只提交意图；实际策略、修订和清退均留在当前采样原worker。

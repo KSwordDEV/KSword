@@ -38,7 +38,8 @@ namespace ks::behavior_analysis
         bool canStep = false; // 三种步进共用当前冻结线程资格。
         bool canStepOut = false; // 映像写前不能步出，单独发布原工具条资格。
         bool canCancel = false; // 当前原生步进存在且可请求取消。
-        bool canDump = false; // 原会话完整Held且有可保存的项目采样。
+        bool canDump = false; // 原会话完整Held、有可保存的项目采样，且断点页的内存范围草稿有效。
+        QString dumpBlockedReason; // canDump 为 false 时的原因（已翻译，供工具条悬停提示），可用时为空。
         bool canClose = false; // 原owner仍有控制或恢复责任。
         bool operator==(const DataWatchToolbarState&) const = default;
     };
@@ -53,6 +54,12 @@ namespace ks::behavior_analysis
         // 输入原证据草稿与已核验项目路径，只载入原参数；活会话或已有草稿时原样拒绝。
         std::function<bool(const Ksword::Evidence::NativeExecutionSiteDraft&, const QString&)> prepareExecutionSite;
         std::function<void()> focusTarget; // 仅显露同一参数正文并聚焦目标类型，不触发查询或执行。
+        // 输入 PID 与创建时间，把目标进程草稿预填为该进程；活会话或在途动作时返回 false，不启动任何会话。
+        std::function<bool(std::uint32_t, std::uint64_t)> setTargetProcess;
+        // 输入当前打开项目的清单路径与标题（空串表示没有项目），内存快照默认保存到该项目；不打开文件。
+        std::function<void(const QString&, const QString&)> setCurrentProject;
+        // 输入断点定义里保存的条件原文，替换停下条件草稿；活会话时忽略。保证定义与条件来自同一处。
+        std::function<void(const QString&)> setConditionDraft;
         // 编辑器按明确强实例读原采集owner的内存快照；不按历史行或裸PID构造控制资格。
         std::function<std::optional<CaptureExecutionSnapshot>(std::uint32_t, std::uint64_t)> readCaptureExecution;
         // 输入强进程实例，返回是否已被当前采集占用；不受历史选样影响，也不授予动作资格。

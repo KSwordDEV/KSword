@@ -320,6 +320,8 @@ Copy-Item 'Ksword5.1\x64\Release\profiles\registry_optimization_items.json' $pro
 Copy-Item 'Ksword5.1\x64\Release\profiles\registry_optimization_assets' $profileDir -Recurse -Force
 # 行为分析的 API 规则包；主程序、Light 和 CLI 都从 exe 同目录的 profiles 读取。
 Copy-Item 'Ksword5.1\x64\Release\profiles\behavior_analysis_api_rules.json' $profileDir -Force -ErrorAction Stop
+# 出厂默认副本：规则管理页“恢复默认规则”从它还原。
+Copy-Item 'Ksword5.1\x64\Release\profiles\behavior_analysis_api_rules.default.json' $profileDir -Force -ErrorAction Stop
 
 $languageDir=Join-Path $stage 'languages'
 if (Test-Path $languageDir) { Remove-Item -LiteralPath $languageDir -Recurse -Force }

@@ -33,7 +33,7 @@ public:
         }
         const auto* sample = m_workspace->m_catalog->sampleAt(index.row()); // 本次编辑对应的正式目录身份。
         if (m_workspace->m_readingProject || m_workspace->m_savingNote || m_workspace->m_project.id.isEmpty() ||
-            index.model() != m_workspace->m_catalog || index.column() != 2 || !sample ||
+            index.model() != m_workspace->m_catalog || index.column() != SampleCatalogModel::kNotesColumn || !sample ||
             !(m_workspace->m_catalog->flags(index) & Qt::ItemIsEditable) ||
             (m_workspace->m_noteEdit && m_workspace->m_noteEdit->target.sample.id != sample->id))
         {
@@ -62,7 +62,7 @@ private:
 // 无输入输出；只替换备注列delegate，其余列与模型的setData保存入口保持原样。
 void BehaviorAnalysisWorkspace::installSampleNotesDelegate()
 {
-    m_samples->setItemDelegateForColumn(2, new SampleNotesDelegate(this));
+    m_samples->setItemDelegateForColumn(SampleCatalogModel::kNotesColumn, new SampleNotesDelegate(this));
 }
 
 // 无输入；按当前真实目录行定位备注列，返回后由原模型提交保存或保留失败草稿。
@@ -77,7 +77,7 @@ void BehaviorAnalysisWorkspace::beginSampleNotesEdit()
     {
         return;
     }
-    const QModelIndex note = m_catalog->index(m_samples->currentIndex().row(), 2); // 当前选择对应的备注单元格。
+    const QModelIndex note = m_catalog->index(m_samples->currentIndex().row(), SampleCatalogModel::kNotesColumn); // 当前选择对应的备注单元格。
     if (!note.isValid() || !(m_catalog->flags(note) & Qt::ItemIsEditable))
     {
         return; // 另一采样的失败草稿仍由重试或放弃入口处理，不借新选区改写。
@@ -161,12 +161,12 @@ void BehaviorAnalysisWorkspace::saveSampleNotes()
             {
                 using Ksword::BehaviorAnalysis::ProjectError;
                 m_noteProblem = result.error == ProjectError::WriterBusy
-                    ? sourceText(QStringLiteral("项目正在采集中或被其它写入占用，请稍后重试。"))
+                    ? sourceText(QStringLiteral("项目正在监控中或被其它程序写入，请稍后重试。"))
                     : result.error == ProjectError::StaleRevision
-                    ? sourceText(QStringLiteral("备注或采样已更新，请放弃草稿并重新读取后再编辑。"))
+                    ? sourceText(QStringLiteral("备注或采样已在别处更新，请放弃修改并重新读取后再编辑。"))
                     : result.error == ProjectError::InvalidArgument
                     ? sourceText(QStringLiteral("备注格式无效或超过 64 KiB，请修改后重试。"))
-                    : sourceText(QStringLiteral("保存备注失败（%1）。"))
+                    : sourceText(QStringLiteral("保存备注失败，草稿已保留，请稍后重试（%1）。"))
                         .arg(QString::fromLatin1(Ksword::BehaviorAnalysis::ProjectErrorName(result.error)));
             }
             m_catalog->setNoteEditState(m_noteEdit ? m_noteEdit->target.sample.id : QString(), false);

@@ -10,6 +10,10 @@
 #include "NativeSessionApiPane.h"
 #include "ApiTransferPresentation.h"
 #include "NativeExecutionPresentation.h"
+#include "BehaviorInputFormat.h"
+#include "WatchSiteSelector.h"
+#include "ProcessModulePickerDialog.h"
+#include "DataWriteWatchActions.h"
 #include "../../../shared/evidence/ApiNativeExecutionProjection.h"
 
 #include "../../../KswordCLI/BehaviorAnalysis/Control/OwnedDataWatchSession.h"
@@ -22,6 +26,8 @@
 #include "../UI/AsyncCleanupRegistry.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/StructuredFieldView.h"
 #include "../UI/ThemeAccentIcon.h"
@@ -36,6 +42,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -118,21 +125,22 @@ namespace
                 enrollment = &source;
             }
         }
-        document.field(QStringLiteral("线程登记来源"), enrollment
-                ? QStringLiteral("原所有者同次事件线程账") : QStringLiteral("未知"), true)
-            .field(QStringLiteral("登记时已有停点数"), enrollment
+        document.field(QStringLiteral("线程断点记录"), enrollment
+                ? QStringLiteral("来自同一事件的线程记录") : QStringLiteral("未知"), true)
+            .field(QStringLiteral("该线程加入时已停下的次数"), enrollment
                 ? QString::number(enrollment->enrolledAfterStop) : sourceText(QStringLiteral("未知")))
-            .field(QStringLiteral("事件时已登记线程数"), enrollment
+            .field(QStringLiteral("事件发生时已设断点的线程数"), enrollment
                 ? QString::number(enrollment->enrolledThreads) : sourceText(QStringLiteral("未知")));
         if (enrollment)
         {
             // 来源坐标随原文档参与搜索、复制和导出；0是已知值，不使用真假转换过滤。
-            document.field(QStringLiteral("登记来源进程实例 ID"), QString::fromStdString(enrollment->thread.identity.processInstanceId))
-                .field(QStringLiteral("登记来源线程实例 ID"), QString::fromStdString(enrollment->thread.identity.threadId))
-                .field(QStringLiteral("命中线程 TID"), QString::number(enrollment->thread.tid))
-                .field(QStringLiteral("线程创建 FILETIME"), QString::number(enrollment->thread.creationTime))
-                .field(QStringLiteral("登记来源事件序号"), QString::number(state->pending->event.serial))
-                .field(QStringLiteral("登记来源停点 ID"), QString::fromStdString(state->responsibility->stopId));
+            document.field(QStringLiteral("命中线程 TID"), QString::number(enrollment->thread.tid))
+                .field(QStringLiteral("线程启动于"), FormatProcessStartTime(enrollment->thread.creationTime))
+                .field(QStringLiteral("进程实例 ID"), QString::fromStdString(enrollment->thread.identity.processInstanceId))
+                .field(QStringLiteral("线程实例 ID"), QString::fromStdString(enrollment->thread.identity.threadId))
+                .field(QStringLiteral("线程 FILETIME"), QString::number(enrollment->thread.creationTime))
+                .field(QStringLiteral("事件序号"), QString::number(state->pending->event.serial))
+                .field(QStringLiteral("停点 ID"), QString::fromStdString(state->responsibility->stopId));
         }
     }
 
@@ -263,6 +271,16 @@ namespace
         bool prepareExecutionSite(const Ksword::Evidence::NativeExecutionSiteDraft& draft,
             const QString& projectPath); // 校验纯值后原位载入，不查询目标、不执行启动。
         void changeEvent(QEvent* event) override; // 语言变更时重译，保留输入和停点身份。
+        // targetText：当前结果对应的进程身份“进程名 (PID) · 启动于 …”；名称按 PID+创建时间缓存，避免每次刷新都查询系统。
+        QString targetText();
+        // stepWith：三个步进按钮与快捷键的共同入口；冻结当前显示的停点和所选方式，走原步进路径。
+        void stepWith(native::NativeStepMode mode);
+        // triggerShortcut：快捷键入口，只在对应按钮可用时执行，与点击按钮完全相同。
+        void triggerShortcut(WatchShortcut shortcut);
+        // browseTarget：“选择程序/模块”按钮；模块方式在已选进程中列出模块，其它方式打开文件选择框。
+        void browseTarget();
+        // updateJumpButtons：按当前结果刷新“进程详情 / 内存工作台 / 文件页定位”三个跳转按钮。
+        void updateJumpButtons();
 
         QGroupBox* m_target = nullptr; // 本端目标及关注范围参数。
         QLabel* m_imageLabel = nullptr; // 标签与路径字段配对。
@@ -343,6 +361,24 @@ namespace
         std::shared_ptr<DataWatchToolbarPort> m_toolbar; // 工具条仅观察本页已有状态并转交显式动作。
         QStringList m_emptyTargetDraft; // 构造结束时的原始目标输入，用于拒绝覆盖完整或部分草稿。
         bool m_loadingExecutionDraft = false; // 原控件逐字段载入期间只在末尾发布一次一致状态。
+        ks::ui::ParameterWorkspace* m_workspace = nullptr; // 参数/结果共享骨架，快捷键作用域与参数定位都用它。
+        WatchSiteSelector* m_siteSelector = nullptr; // 可见的“监视对象”两级选择，写回隐藏的 m_siteKind。
+        QWidget* m_imageRow = nullptr; // 程序/模块路径输入与“选择”按钮所在的行，整行显隐。
+        QLabel* m_exportEcho = nullptr; // RVA 输入的解析回显“= 0x…”。
+        QLabel* m_imageEntryEcho = nullptr; // 执行入口地址的解析回显。
+        QPushButton* m_stepInto = nullptr; // 步入一条指令。
+        QPushButton* m_stepOver = nullptr; // 步过当前调用。
+        QPushButton* m_stepOut = nullptr; // 跳出当前函数。
+        QPushButton* m_openProcess = nullptr; // 结果区：打开进程详情。
+        QPushButton* m_openAddress = nullptr; // 结果区：在内存工作台查看命中地址。
+        QPushButton* m_locateModule = nullptr; // 结果区：在文件页定位模块或程序。
+        QLabel* m_identity = nullptr; // 结果区：当前会话的进程身份。
+        ks::ui::InlineProgressStrip* m_progress = nullptr; // 内存读取与 API 采集的页内进度。
+        std::uint32_t m_nameCachePid = 0; // 进程名缓存对应的 PID。
+        std::uint64_t m_nameCacheCreation = 0; // 进程名缓存对应的创建时间。
+        QString m_nameCache; // 缓存的进程名，PID 或创建时间变化时重新查询。
+        std::string m_expandedForGroup; // 已为哪个停止组自动展开过内存分区，避免反复展开。
+        int m_conditionHelpMode = -1; // 条件说明与示例当前对应的模式（0 写入、1 执行），变化时才重建按钮。
     };
 
     // 构建单个图标动作，辅助技术名称和悬停文案由 refresh 按语言写入。
@@ -401,11 +437,27 @@ namespace
         m_exportLabel->setBuddy(m_export);
         m_widthLabel->setBuddy(m_width);
         m_conditionLabel->setBuddy(m_condition);
-        form->addRow(m_imageLabel, m_image);
+        // “选择程序/模块”紧邻路径输入；路径输入与按钮放在同一行，一起显隐。
+        m_browse = IconAction(m_target, "behavior_analysis_watch_browse", ":/Icon/process_open_folder.svg");
+        m_imageRow = new QWidget(m_target);
+        auto* imageLayout = new QHBoxLayout(m_imageRow);
+        imageLayout->setContentsMargins(0, 0, 0, 0);
+        imageLayout->setSpacing(8);
+        imageLayout->addWidget(m_image, 1);
+        imageLayout->addWidget(m_browse);
+        form->addRow(m_imageLabel, m_imageRow);
         form->addRow(m_exportLabel, m_export);
+        // RVA 输入旁的解析回显，确认输入被理解成哪个十六进制偏移。
+        m_exportEcho = new QLabel(m_target);
+        m_exportEcho->setTextFormat(Qt::PlainText);
+        ks::ui::StyleParameterSecondaryText(m_exportEcho);
+        form->addRow(m_exportEcho);
         form->addRow(m_widthLabel, m_width);
+        m_workspace = workspace;
+        // 原模式下拉只作隐藏的值来源，可见选择由 WatchSiteSelector 按用户任务分类。
         m_siteKind = new QComboBox(m_target);
-        m_siteKind->setObjectName(QStringLiteral("behavior_analysis_watch_site_kind"));
+        m_siteKind->setObjectName(QStringLiteral("behavior_analysis_watch_site_kind_value"));
+        m_siteKind->hide();
         m_siteKind->addItem(QString(), 0);
         m_siteKind->addItem(QString(), 1);
         m_siteKind->addItem(QString(), 2); // 执行模式沿用原参数区和唯一会话。
@@ -419,7 +471,13 @@ namespace
         m_siteKind->setCurrentIndex(m_siteKind->findData(8));
         m_siteKindLabel = new QLabel(m_target);
         m_siteKindLabel->setBuddy(m_siteKind);
-        form->insertRow(0, m_siteKindLabel, m_siteKind); // 先选对象来源，再填写对应实例或导出。
+        m_siteKindLabel->hide();
+        m_siteSelector = new WatchSiteSelector(m_target);
+        m_siteSelector->changed = [this] {
+            // 可见选择写回隐藏的模式值；currentIndexChanged 触发原 siteEdited 刷新。
+            m_siteKind->setCurrentIndex(m_siteKind->findData(m_siteSelector->Kind()));
+        };
+        form->insertRow(0, m_siteSelector); // 先选监视对象，再填写对应进程、程序或地址。
         m_privateFields = new PrivateAddressWatchFields(m_target);
         m_privateFields->changed = [this]
         {
@@ -440,7 +498,9 @@ namespace
         }
         m_stepLabel = new QLabel(m_target);
         m_stepLabel->setBuddy(m_stepMode);
-        form->addRow(m_stepLabel, m_stepMode);
+        // 步进改由“步入/步过/跳出”三个按钮直接选择；下拉只保留为内部状态，不再显示。
+        m_stepMode->hide();
+        m_stepLabel->hide();
         // 映像入口只保存用户草稿；编辑不改变当前绑定，也不放行目标。
         m_imageEntry = new QLineEdit(m_target);
         m_imageEntry->setObjectName(QStringLiteral("behavior_analysis_watch_image_entry"));
@@ -448,8 +508,23 @@ namespace
         m_imageEntryLabel = new QLabel(m_target);
         m_imageEntryLabel->setBuddy(m_imageEntry);
         form->addRow(m_imageEntryLabel, m_imageEntry);
+        m_imageEntryEcho = new QLabel(m_target);
+        m_imageEntryEcho->setTextFormat(Qt::PlainText);
+        ks::ui::StyleParameterSecondaryText(m_imageEntryEcho);
+        form->addRow(m_imageEntryEcho);
+        // 停下后才适用的两个改绑动作紧跟在执行入口下方，不占用固定底栏。
+        auto* rebind = new QWidget(m_target);
+        auto* rebindFlow = new ks::ui::FlowLayout(rebind, 0, 8, 8);
+        m_followExecution = IconAction(rebind, "behavior_analysis_watch_follow_execution", ":/Icon/desktop_switch.svg");
+        m_followImageExecution = IconAction(rebind, "behavior_analysis_watch_follow_image_execution", ":/Icon/rxpf_change.svg");
+        rebindFlow->addWidget(m_followExecution);
+        rebindFlow->addWidget(m_followImageExecution);
+        ks::ui::NormalizeToolbarLayout(rebindFlow);
+        form->addRow(rebind);
         ks::ui::StyleParameterSection(m_target);
         workspace->parameters()->addWidget(m_target);
+        // 开发者选项默认折叠在监视参数之后，普通用户不会误选只适用于测试程序的方式。
+        workspace->parameters()->addWidget(ks::ui::FoldParameterSection(m_siteSelector->DeveloperSection(), false));
         m_rangePane = new PrivateExecutionRangePane(workspace);
         workspace->parameters()->addWidget(m_rangePane);
         m_rangePane->addRange = [this](std::uint64_t base, std::uint64_t bytes) {
@@ -515,31 +590,30 @@ namespace
         auto* controls = new QWidget(footer); // 固定动作支持窄窗换行，不让普通按钮挤出参数栏。
         auto* actionFlow = new ks::ui::FlowLayout(controls, 0, 8, 8);
         workspace->actions()->addWidget(controls);
-        m_browse = IconAction(footer, "behavior_analysis_watch_browse", ":/Icon/process_open_folder.svg");
+        // 固定底栏只放启动、暂停、继续、步进和结束；其它动作留在各自的分区或结果区。
         m_start = IconAction(footer, "behavior_analysis_watch_start", ":/Icon/process_start.svg");
         m_continue = IconAction(footer, "behavior_analysis_watch_continue", ":/Icon/process_resume.svg");
         m_pause = IconAction(footer, "behavior_analysis_watch_pause", ":/Icon/process_suspend.svg");
         m_step = IconAction(footer, "behavior_analysis_watch_step", ":/Icon/behavior_analysis_step.svg");
+        m_step->hide(); // 旧的“按下拉方式步进”按钮只保留资格计算，界面改用三个步进按钮。
+        m_stepInto = IconAction(footer, "behavior_analysis_watch_step_into", ":/Icon/behavior_analysis_step_into.svg");
+        m_stepOver = IconAction(footer, "behavior_analysis_watch_step_over", ":/Icon/behavior_analysis_step_over.svg");
+        m_stepOut = IconAction(footer, "behavior_analysis_watch_step_out", ":/Icon/behavior_analysis_step_out.svg");
         m_cancelStep = IconAction(footer, "behavior_analysis_watch_cancel_step", ":/Icon/behavior_analysis_cancel_step.svg");
-        m_followExecution = IconAction(footer, "behavior_analysis_watch_follow_execution", ":/Icon/desktop_switch.svg");
-        m_followImageExecution = IconAction(footer, "behavior_analysis_watch_follow_image_execution", ":/Icon/behavior_analysis_step.svg");
         m_close = IconAction(footer, "behavior_analysis_watch_close", ":/Icon/process_stop.svg");
         ks::ui::ApplyFlatButtonTheme(m_start, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
-        for (auto* button : {m_browse, m_start, m_followExecution, m_followImageExecution, m_pause, m_continue, m_step, m_cancelStep, m_close})
+        ks::ui::ApplyFlatButtonTheme(m_close, ks::ui::FlatButtonTone::Danger, ks::ui::FlatButtonAppearance::Solid);
+        for (auto* button : {m_start, m_pause, m_continue, m_stepInto, m_stepOver, m_stepOut, m_cancelStep, m_close})
         {
             actionFlow->addWidget(button);
         }
-        // 保存动作先有已有正文；悬停释义、归档资格及原owner链路均沿用下方接线。
-        m_saveExecution = new QPushButton(sourceText(QStringLiteral("保存原生停点证据")), footer);
-        ks::i18n::LanguageManager::instance().bindToolTip(m_saveExecution, {}, QStringLiteral("保存真实执行观测或映像页写前/写后事务到原项目 raw-native；普通数据写停点不保存。"));
+        // 保存命中现场属于结果动作，放在结果区的跳转行；API 采集动作放进 API 分区。
+        m_saveExecution = new QPushButton(sourceText(QStringLiteral("保存命中现场")), this);
         m_saveExecution->setObjectName(QStringLiteral("behavior_analysis_watch_save_execution"));
-        actionFlow->addWidget(m_saveExecution);
-        m_captureApi = IconAction(footer, "behavior_analysis_watch_capture_api", ":/Icon/process_start.svg");
-        actionFlow->addWidget(m_captureApi);
-        m_stopApi = new QPushButton(sourceText(QStringLiteral("停止同采样 API")), footer);
-        ks::i18n::LanguageManager::instance().bindToolTip(m_stopApi, {}, QStringLiteral("停止 API 采集并排空原管道，保留原调试会话。"));
+        m_captureApi = IconAction(m_apiPane, "behavior_analysis_watch_capture_api", ":/Icon/behavior_analysis_track.svg");
+        m_stopApi = new QPushButton(sourceText(QStringLiteral("停止 API 采集")), m_apiPane);
         m_stopApi->setObjectName(QStringLiteral("behavior_analysis_watch_api_stop"));
-        actionFlow->addWidget(m_stopApi);
+        m_apiPane->AddActions({m_captureApi, m_stopApi});
         connect(m_stopApi, &QPushButton::clicked, this, [this] {
             if (m_apiCapturing && m_owner) m_owner->apiCancel.store(true);
         });
@@ -565,16 +639,69 @@ namespace
             }
             submit(Action::CaptureApi, m_result, {}, {}, {}, request);
         });
-        m_captureBinding = new CaptureExecutionBinding(workspace, actionFlow, m_toolbar, [this] { refresh(); });
+        // 采集会话绑定的动作放在自己的分区里，不再挤进固定底栏。
+        auto* bindingActions = new QWidget(workspace);
+        auto* bindingFlow = new ks::ui::FlowLayout(bindingActions, 0, 8, 8);
+        m_captureBinding = new CaptureExecutionBinding(workspace, bindingFlow, m_toolbar, [this] { refresh(); });
         workspace->parameters()->addWidget(m_captureBinding);
-        m_memoryPane->MoveExecutionActions(actionFlow);
+        workspace->parameters()->addWidget(bindingActions);
+        ks::ui::NormalizeToolbarLayout(bindingFlow);
         ks::ui::NormalizeToolbarLayout(actionFlow);
         ks::ui::NormalizeToolbarRow(workspace->actions());
+
+        // 结果区：进度行 → 状态 → 进程身份 → 跳转行 → 字段详情。
+        m_progress = new ks::ui::InlineProgressStrip(workspace);
+        results->addWidget(m_progress);
         m_status = new QLabel(workspace);
         m_status->setObjectName(QStringLiteral("behavior_analysis_watch_status"));
         m_status->setWordWrap(true);
         m_status->setTextFormat(Qt::PlainText);
         results->addWidget(m_status);
+        m_identity = new QLabel(workspace);
+        m_identity->setObjectName(QStringLiteral("behavior_analysis_watch_identity"));
+        m_identity->setWordWrap(true);
+        m_identity->setTextFormat(Qt::PlainText);
+        m_identity->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        results->addWidget(m_identity);
+        auto* jumps = new QWidget(workspace); // 结果跳转：进程详情、内存工作台、文件页定位与保存现场。
+        auto* jumpFlow = new ks::ui::FlowLayout(jumps, 0, 8, 8);
+        m_openProcess = IconAction(jumps, "behavior_analysis_watch_open_process", ":/Icon/process_details.svg");
+        m_openAddress = IconAction(jumps, "behavior_analysis_watch_open_address", ":/Icon/memwb_tab_hex.svg");
+        m_locateModule = IconAction(jumps, "behavior_analysis_watch_locate_module", ":/Icon/process_open_folder.svg");
+        m_saveExecution->setParent(jumps);
+        for (auto* button : {m_openProcess, m_openAddress, m_locateModule, m_saveExecution})
+        {
+            jumpFlow->addWidget(button);
+        }
+        ks::ui::NormalizeToolbarLayout(jumpFlow);
+        results->addWidget(jumps);
+        // 执行范围候选的结果表移到结果区，参数区只保留读取条件和范围填写；先从原分区布局摘下再加入。
+        auto* candidateResults = m_candidatesPane->ResultsWidget(); // 候选状态、来源与表格容器。
+        if (auto* owner = candidateResults->parentWidget(); owner && owner->layout())
+        {
+            owner->layout()->removeWidget(candidateResults);
+        }
+        results->addWidget(candidateResults);
+        connect(m_openProcess, &QPushButton::clicked, this, [this] {
+            if (m_result.pid && m_result.processCreationTime)
+            {
+                ks::ui::RequestOpenProcessDetail(m_result.pid, m_result.processCreationTime);
+            }
+        });
+        connect(m_openAddress, &QPushButton::clicked, this, [this] {
+            const auto address = m_openAddress->property("ksword_target_address").toULongLong(); // 刷新时记下的命中地址。
+            if (m_result.pid && m_result.processCreationTime && address)
+            {
+                ks::ui::RequestOpenProcessAddressInWorkbench(m_result.pid, m_result.processCreationTime, address);
+            }
+        });
+        connect(m_locateModule, &QPushButton::clicked, this, [this] {
+            const auto path = m_locateModule->property("ksword_target_path").toString(); // 刷新时记下的程序或模块路径。
+            if (!path.isEmpty())
+            {
+                ks::ui::RequestLocateFileInFileDock(path);
+            }
+        });
         m_fields = new ks::ui::StructuredFieldView(workspace);
         m_fields->setObjectName(QStringLiteral("behavior_analysis_watch_receipt"));
         m_fields->setValueModelProjection();
@@ -603,9 +730,9 @@ namespace
         ks::ui::BackgroundTaskRegistry::External external; // 管理器只回读 UI 已公布会话资格。
         external.running = [this] { return m_owner != nullptr; };
         m_registered = ks::ui::BackgroundTaskRegistry::instance().addExternal(
-            QStringLiteral("monitor.behavior_analysis.data_write_watch"), sourceText(QStringLiteral("写入停点")),
+            QStringLiteral("monitor.behavior_analysis.data_write_watch"), sourceText(QStringLiteral("断点调试")),
             sourceText(QStringLiteral("监控")), this, std::move(external),
-            sourceText(QStringLiteral("在写入停点页继续或关闭本次会话。")));
+            sourceText(QStringLiteral("在“断点”页继续运行或结束监控。")));
         connect(m_poll, &QTimer::timeout, this, [this] {
             // 复用原200ms展示周期，只读取值邮箱；API在途时不派发第二次原生查询。
             if (m_owner && m_work->isBusy())
@@ -620,7 +747,24 @@ namespace
             }
             submit(m_closing ? Action::Close : Action::Query); // 首次ClosePending继续沿原owner清退，最终clean才释放页面责任。
         });
-        connect(m_start, &QPushButton::clicked, this, [this] { submit(Action::Start); });
+        connect(m_start, &QPushButton::clicked, this, [this] {
+            if (!m_start->isEnabled())
+            {
+                return;
+            }
+            // 开始前确认：写明目标进程或程序，以及附加/启动的后果；确认期间页面可能被关闭。
+            const auto kind = m_siteKind->currentData().toInt(); // 点击时的监视方式。
+            PrivateAddressWatchTarget target; // 附加类方式的进程身份，只用于确认文字。
+            m_privateFields->Prepare(target, false, false);
+            const auto process = target.pid ? FormatProcessInstance(target.pid, target.creation, m_privateFields->ProcessName()) : QString();
+            const QPointer<DataWriteWatchPage> alive(this);
+            if (!ConfirmWatchStart(this, kind, m_image->text().trimmed(), process,
+                    target.pid ? m_privateFields->ProcessImagePath() : QString()) || !alive)
+            {
+                return;
+            }
+            submit(Action::Start); // submit 内部再次核对按钮资格并冻结全部参数。
+        });
         connect(m_continue, &QPushButton::clicked, this, [this] {
             if (m_captureBinding->OwnsTarget())
             {
@@ -629,7 +773,24 @@ namespace
             }
             submit(Action::Continue);
         });
-        connect(m_pause, &QPushButton::clicked, this, [this] { submit(Action::Pause, m_result); });
+        connect(m_pause, &QPushButton::clicked, this, [this] {
+            const QPointer<DataWriteWatchPage> alive(this); // 确认框期间页面可能关闭。
+            if (!m_pause->isEnabled() || !ConfirmWatchPause(this, targetText()) || !alive)
+            {
+                return;
+            }
+            submit(Action::Pause, m_result);
+        });
+        // 三个步进按钮直接对应三种方式；点击时冻结当前停点，与总览工具条走同一路径。
+        connect(m_stepInto, &QPushButton::clicked, this, [this] { stepWith(native::NativeStepMode::Into); });
+        connect(m_stepOver, &QPushButton::clicked, this, [this] { stepWith(native::NativeStepMode::OverCall); });
+        connect(m_stepOut, &QPushButton::clicked, this, [this] { stepWith(native::NativeStepMode::Out); });
+        InstallWatchDebugShortcuts(workspace, [page = QPointer<DataWriteWatchPage>(this)](WatchShortcut shortcut) {
+            if (page)
+            {
+                page->triggerShortcut(shortcut);
+            }
+        });
         connect(m_step, &QPushButton::clicked, this, [this] {
             if (m_captureBinding->OwnsTarget())
             {
@@ -649,23 +810,40 @@ namespace
             }
             submit(Action::CancelStep);
         });
-        connect(m_close, &QPushButton::clicked, this, [this] { submit(Action::Close); });
-        connect(m_followExecution, &QPushButton::clicked, this, [this] {
-            if (m_followExecution->isEnabled() && !m_work->isBusy())
+        connect(m_close, &QPushButton::clicked, this, [this] {
+            const QPointer<DataWriteWatchPage> alive(this); // 确认框期间页面可能关闭。
+            if (!m_close->isEnabled() || !ConfirmWatchClose(this, targetText()) || !alive)
             {
-                submit(Action::FollowExecution, m_result); // 点击时冻结原写入事件，不借用之后的查询状态。
+                return;
             }
+            submit(Action::Close);
+        });
+        connect(m_followExecution, &QPushButton::clicked, this, [this] {
+            const QPointer<DataWriteWatchPage> alive(this); // 确认框期间页面可能关闭。
+            if (!m_followExecution->isEnabled() || m_work->isBusy() || !ConfirmWatchRebind(this, targetText(), false) ||
+                !alive || !m_followExecution->isEnabled() || m_work->isBusy())
+            {
+                return;
+            }
+            submit(Action::FollowExecution, m_result); // 确认后冻结当时显示的写入事件，不借用之后的查询状态。
         });
         // 点击时同时冻结地址和完整停点，原worker核验身份后提交一次转换。
         connect(m_followImageExecution, &QPushButton::clicked, this, [this] {
-            bool valid = false; // 十六进制地址格式结果；区域类型及执行权限交后端核验。
-            const auto address = m_imageEntry->text().trimmed().toULongLong(&valid, 16); // 本次请求的绝对入口。
-            if (valid && address && m_followImageExecution->isEnabled() && !m_work->isBusy())
+            const auto parsed = ParseHexAddressText(m_imageEntry->text()); // 默认十六进制的绝对入口；区域类型及执行权限交后端核验。
+            const auto address = parsed.value_or(0); // 本次请求的绝对入口。
+            const QPointer<DataWriteWatchPage> alive(this); // 确认框期间页面可能关闭。
+            if (!address || !m_followImageExecution->isEnabled() || m_work->isBusy() ||
+                !ConfirmWatchRebind(this, targetText(), true) || !alive ||
+                !m_followImageExecution->isEnabled() || m_work->isBusy())
             {
-                submit(Action::FollowImageExecution, m_result, {}, {}, {}, {}, {}, address);
+                return;
             }
+            submit(Action::FollowImageExecution, m_result, {}, {}, {}, {}, {}, address);
         });
-        connect(m_imageEntry, &QLineEdit::textChanged, this, [this] { refresh(); }); // 只更新草稿资格。
+        connect(m_imageEntry, &QLineEdit::textChanged, this, [this](const QString& text) {
+            m_imageEntryEcho->setText(HexAddressEchoText(text));
+            refresh(); // 只更新草稿资格。
+        });
         connect(m_saveExecution, &QPushButton::clicked, this, [this] {
             if (m_saveExecution->isEnabled() && !m_work->isBusy())
             {
@@ -678,6 +856,9 @@ namespace
         };
         connect(m_image, &QLineEdit::textChanged, this, siteEdited);
         connect(m_export, &QLineEdit::textChanged, this, siteEdited);
+        connect(m_export, &QLineEdit::textChanged, this, [this](const QString& text) {
+            m_exportEcho->setText(HexAddressEchoText(text)); // 只在 RVA 方式显示，显隐由 refresh 决定。
+        });
         connect(m_siteKind, &QComboBox::currentIndexChanged, this, siteEdited);
         connect(m_stepMode, &QComboBox::currentIndexChanged, this, [this] { refresh(); }); // 模式变化只更新本地步进资格。
         connect(m_condition, &RuleConditionEditor::textChanged, this, [this] {
@@ -687,18 +868,7 @@ namespace
                 refresh();
             }
         });
-        connect(m_browse, &QPushButton::clicked, this, [this] {
-            const auto kind = m_siteKind->currentData().toInt(); // 普通启动只选EXE，已有模块可选DLL。
-            const bool imageAttachment = kind == 6 || kind == 7;
-            const auto path = QFileDialog::getOpenFileName(this, sourceText(kind == 8 ? QStringLiteral("选择普通 EXE") : imageAttachment
-                ? QStringLiteral("选择模块") : QStringLiteral("选择合作程序")),
-                m_image->text(), sourceText(imageAttachment
-                    ? QStringLiteral("Windows 模块 (*.exe *.dll)") : QStringLiteral("Windows 程序 (*.exe)")));
-            if (!path.isEmpty())
-            {
-                m_image->setText(path);
-            }
-        });
+        connect(m_browse, &QPushButton::clicked, this, [this] { browseTarget(); });
         if (m_toolbar)
         {
             m_toolbar->captureChanged = [page = QPointer<DataWriteWatchPage>(this)] {
@@ -713,7 +883,34 @@ namespace
                 {
                     // 聚焦只定位下一轮目标草稿；保留当前停止身份及定义表选区。
                     parameters->revealParameter(page->m_target);
-                    page->m_siteKind->setFocus(Qt::OtherFocusReason);
+                    page->m_siteSelector->FocusSelector();
+                }
+            };
+            // 定义页选好进程后预填目标进程；只写草稿，活会话或在途动作时拒绝。
+            m_toolbar->setTargetProcess = [page = QPointer<DataWriteWatchPage>(this)](std::uint32_t pid, std::uint64_t creation)
+            {
+                if (!page || page->m_owner || page->m_work->isBusy() || pid == 0 || creation == 0)
+                {
+                    return false;
+                }
+                page->m_privateFields->LoadDraft({pid, creation, 0, 0});
+                page->refresh();
+                return true;
+            };
+            // 当前项目变化只更新内存快照的默认保存位置，不打开项目文件。
+            m_toolbar->setCurrentProject = [page = QPointer<DataWriteWatchPage>(this)](const QString& manifest, const QString& title)
+            {
+                if (page)
+                {
+                    page->m_memoryPane->SetCurrentProject(manifest, title);
+                }
+            };
+            // 从定义带入时同时带入定义里的条件，页面只保留一个条件来源。
+            m_toolbar->setConditionDraft = [page = QPointer<DataWriteWatchPage>(this)](const QString& condition)
+            {
+                if (page && !page->m_owner)
+                {
+                    page->m_condition->setText(condition);
                 }
             };
             m_toolbar->prepareImageRva = [page = QPointer<DataWriteWatchPage>(this)](
@@ -728,7 +925,7 @@ namespace
                 {
                     // 显式载入会替换位置草稿，保留实例与条件；旧结果仍显示原请求身份。
                     const auto answer = QMessageBox::question(page, sourceText(QStringLiteral("载入断点定义")),
-                        sourceText(QStringLiteral("替换当前模块与位置草稿？目标实例、条件和已有结果将保留。")),
+                        sourceText(QStringLiteral("用这条断点定义替换当前填写的模块和位置？目标进程、条件和已有结果会保留。")),
                         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
                     if (answer != QMessageBox::Yes || !page || page->m_owner || page->m_work->isBusy())
                     {
@@ -765,10 +962,13 @@ namespace
                     page->m_captureBinding->Execute(action); // 原采集与独立会话入口在此分流，拒绝后不落入其它owner。
                     return;
                 }
-                // 各动作再次核对原按钮资格；工具条旧快照不会授予控制权。
+                // 各动作再次核对原按钮资格；工具条旧快照不会授予控制权。暂停与结束沿用页面上的确认框。
                 if (action == DataWatchToolbarAction::Pause && page->m_pause->isEnabled())
                 {
-                    page->submit(Action::Pause, page->m_result);
+                    if (ConfirmWatchPause(page, page->targetText()) && page && page->m_pause->isEnabled())
+                    {
+                        page->submit(Action::Pause, page->m_result);
+                    }
                 }
                 else if (action == DataWatchToolbarAction::Continue && page->m_continue->isEnabled())
                 {
@@ -780,7 +980,10 @@ namespace
                 }
                 else if (action == DataWatchToolbarAction::Close && page->m_close->isEnabled())
                 {
-                    page->submit(Action::Close);
+                    if (ConfirmWatchClose(page, page->targetText()) && page && page->m_close->isEnabled())
+                    {
+                        page->submit(Action::Close);
+                    }
                 }
                 else if (action == DataWatchToolbarAction::DumpMemory && page->m_toolbar && page->m_toolbar->state.canDump)
                 {
@@ -813,6 +1016,9 @@ namespace
             m_toolbar->prepareImageRva = {};
             m_toolbar->prepareExecutionSite = {};
             m_toolbar->focusTarget = {};
+            m_toolbar->setTargetProcess = {};
+            m_toolbar->setCurrentProject = {};
+            m_toolbar->setConditionDraft = {};
             m_toolbar->captureChanged = {};
             m_toolbar->state = {};
             if (m_toolbar->changed)
@@ -1065,6 +1271,24 @@ namespace
             m_apiTransfersShown.reset(); // 请求在途时不继续显示上一轮transfers。
             m_apiStartupShown.reset();
         }
+        // 耗时动作显示页内进度：内存读取/保存不可中途取消，API 采集可点取消停止采集。
+        if (action == Action::ReadMemory || action == Action::DumpMemory || action == Action::SaveMemory ||
+            action == Action::CaptureApi || action == Action::SaveExecution)
+        {
+            m_progress->setCancelHandler(action == Action::CaptureApi
+                ? std::function<void()>([this] {
+                    if (m_apiCapturing && m_owner)
+                    {
+                        m_owner->apiCancel.store(true); // 与“停止 API 采集”相同，只停采集，调试会话保留。
+                    }
+                })
+                : std::function<void()>());
+            m_progress->setCancelToolTip(action == Action::CaptureApi
+                ? sourceText(QStringLiteral("停止 API 采集，调试会话保持不变。")) : QString());
+            m_progress->start(sourceText(action == Action::SaveMemory ? QStringLiteral("正在保存内存快照…")
+                : action == Action::SaveExecution ? QStringLiteral("正在保存命中现场…")
+                : action == Action::CaptureApi ? QStringLiteral("正在启动 API 采集…") : QStringLiteral("正在读取内存…")));
+        }
         const auto candidatesSerial = candidates ? candidates->serial : 0; // 任务失败时解除目录该请求等待态。
         const bool explicitExceptionRetry = action == Action::Close && std::exchange(m_exceptionRetryRequested, false); // 关闭内部轮询默认false。
         const auto accepted = m_work->submitTransaction<Action, WatchResult>(action,
@@ -1229,6 +1453,7 @@ namespace
             }, [this, action](const auto& result, std::uint64_t) {
                 m_mutating = false;
                 m_apiCapturing = false;
+                m_progress->finish(); // 回执到达即结束本次页内进度。
                 m_owner->apiStartup.store(nullptr); // 完整回执接替在途快照，下一次timer不重新显示旧阶段。
                 m_apiStartupShown.reset();
                 apply(result, action);
@@ -1236,6 +1461,7 @@ namespace
             }, [this, candidatesSerial](std::exception_ptr) {
                 m_mutating = false;
                 m_apiCapturing = false;
+                m_progress->finish(); // 失败同样结束页内进度，状态栏说明原因。
                 m_owner->apiStartup.store(nullptr); // 异常保留原最终结果，不把旧阶段继续标作在途。
                 m_apiStartupShown.reset();
                 m_failed = true;
@@ -1248,6 +1474,7 @@ namespace
             });
         if (!accepted)
         {
+            m_progress->finish(); // 任务未被受理，不留下空转的进度行。
             m_apiCapturing = false;
             if (explicitExceptionRetry)
             {
@@ -1360,77 +1587,56 @@ namespace
         const bool launchDraft = siteKind == 8; // 普通启动只需文件及可选RVA，不要求PID/导出。
         const bool executionDraft = siteKind == 2 || (siteKind >= 4 && siteKind <= 8);
         const bool pageExecutionDraft = siteKind == 5; // 整页与单地址的草稿只影响下一次启动。
-        m_target->setTitle(sourceText(imageWriteDraft ? QStringLiteral("映像页写前监控") : launchDraft ? QStringLiteral("启动 EXE 并停在入口") : imageAttachmentDraft ? QStringLiteral("已有进程模块断点")
-            : privateDraft ? QStringLiteral("已有进程私有地址") : QStringLiteral("合作程序")));
+        // 可见的两级选择与隐藏模式值保持一致（定义带入、历史载入会直接改隐藏值）。
+        m_siteSelector->SetKind(siteKind);
+        m_siteSelector->SetActive(active);
+        m_target->setTitle(sourceText(imageWriteDraft ? QStringLiteral("监视映像页写入") : launchDraft ? QStringLiteral("启动程序并停在入口")
+            : imageAttachmentDraft ? QStringLiteral("模块位置断点") : privateDraft ? QStringLiteral("监视内存地址") : QStringLiteral("配合测试程序")));
         m_imageLabel->setText(sourceText(imageAttachmentDraft ? QStringLiteral("模块路径") : QStringLiteral("程序路径")));
-        m_exportLabel->setText(sourceText(launchDraft ? QStringLiteral("入口 RVA（可选）") : siteKind == 7 ? QStringLiteral("模块 RVA")
-            : imageAttachmentDraft ? QStringLiteral("精确 PE 导出名") : QStringLiteral("数据导出名")));
-        m_widthLabel->setText(sourceText(imageWriteDraft ? QStringLiteral("写关注宽度由页数决定") : QStringLiteral("关注宽度（字节）")));
-        m_siteKindLabel->setText(sourceText(QStringLiteral("数据绑定方式")));
-        m_siteKind->setItemText(0, sourceText(QStringLiteral("映像数据导出")));
-        m_siteKind->setItemText(1, sourceText(QStringLiteral("指针导出的私有区间")));
-        m_siteKind->setItemText(2, sourceText(QStringLiteral("指针导出的私有执行入口")));
-        m_siteKind->setItemText(3, sourceText(QStringLiteral("已有私有地址写关注")));
-        m_siteKind->setItemText(4, sourceText(QStringLiteral("已有私有地址执行关注")));
-        m_siteKind->setItemText(5, sourceText(QStringLiteral("已有私有页执行关注")));
-        m_siteKind->setItemText(6, sourceText(QStringLiteral("已有模块导出执行关注")));
-        m_siteKind->setItemText(7, sourceText(QStringLiteral("已有模块RVA执行关注")));
-        m_siteKind->setItemText(8, sourceText(QStringLiteral("启动 EXE 并停在入口")));
-        m_siteKind->setItemText(9, sourceText(QStringLiteral("映像页写前监控")));
-        m_export->setPlaceholderText(launchDraft ? sourceText(QStringLiteral("留空使用 PE AddressOfEntryPoint")) : QString());
+        m_exportLabel->setText(sourceText(launchDraft ? QStringLiteral("入口偏移（可选）") : siteKind == 7 ? QStringLiteral("模块内偏移（RVA）")
+            : imageAttachmentDraft ? QStringLiteral("导出函数名") : QStringLiteral("数据导出名")));
+        m_widthLabel->setText(sourceText(QStringLiteral("监视宽度（字节）")));
+        m_export->setPlaceholderText(launchDraft ? sourceText(QStringLiteral("留空使用程序入口；十六进制，可带 0x"))
+            : siteKind == 7 ? sourceText(QStringLiteral("十六进制，可带 0x")) : imageAttachmentDraft
+            ? sourceText(QStringLiteral("区分大小写，例如 CreateFileW")) : QString());
+        m_image->setPlaceholderText(imageAttachmentDraft ? sourceText(QStringLiteral("选择进程中的模块，或填写模块完整路径"))
+            : sourceText(QStringLiteral("选择 EXE，或填写完整路径")));
         m_privateFields->setVisible(privateDraft || imageAttachmentDraft);
         m_privateFields->SetPageExecutionMode(pageExecutionDraft || imageWriteDraft, imageAttachmentDraft, imageWriteDraft);
         m_privateFields->SetActive(active);
         auto* targetForm = static_cast<QFormLayout*>(m_target->layout()); // 原表单只按模式显示适用选择器。
-        targetForm->setRowVisible(m_image, !privateDraft);
+        targetForm->setRowVisible(m_imageRow, !privateDraft);
         targetForm->setRowVisible(m_export, !privateDraft);
-        m_siteKind->setToolTip(imageWriteDraft
-            ? sourceText(QStringLiteral("仅支持4KiB对齐的 MEM_IMAGE 初始 RW/RWX，暂不协调 COW 或外部改保护。不占用DR0。已支持的单内存目标标量指令包括1/2/4/8字节MOV、整数读改写、交换及1字节SETcc，可继续或步入/步过受控推进；未知指令保持写前停止。真实TF完成并重新设防后形成新Held，再继续才运行；写前不可步出，不保证跨核无窗口期。"))
-            : launchDraft
-            ? sourceText(QStringLiteral("普通 AMD64 EXE 无需合作导出。创建挂起后先由原所有者设置入口断点，再释放初始挂起；不覆盖此前 TLS/loader，API Agent 就绪单独报告。"))
-            : imageAttachmentDraft
-            ? sourceText(QStringLiteral("按目标PID、创建时间和模块绝对路径绑定执行位置；模块未加载时等待真实加载事件，核验后设点。等待期间尚无该模块的执行覆盖，可暂停或脱离。"))
-            : sourceText(QStringLiteral("私有区间模式需合作目标初始化指针后发出 Ready，并等待 Gate 许可；绑定期间不自动跟随指针变化。")) +
-            QLatin1Char('\n') + sourceText(pageExecutionDraft
-                ? QStringLiteral("整页执行关注覆盖所选私有页内的实际取指地址；使用NX异常和原生TF重新设防，不占用DR0。")
-                : QStringLiteral("私有执行使用8字节映像数据指针选择 MEM_PRIVATE EXECUTE/RX/RWX 入口，不监视数据写入；指针或区域变化将清退原绑定。")));
-        m_width->setToolTip(sourceText(imageWriteDraft
-            ? QStringLiteral("映像写范围由页数决定，不使用DR0写入宽度；页数和4KiB起点共同冻结。")
-            : pageExecutionDraft
-            ? QStringLiteral("执行关注范围由页数决定，每页4096字节；写入关注宽度不适用。")
-            : privateDraft
-            ? QStringLiteral("地址支持十进制或0x十六进制。执行关注要求私有 EXECUTE/RX/RWX，写关注要求自然对齐的私有 RW/RWX；不会修改页保护。")
-            : QStringLiteral("私有执行使用8字节映像数据指针选择 MEM_PRIVATE EXECUTE/RX/RWX 入口，不监视数据写入；指针或区域变化将清退原绑定。")));
-        m_conditionLabel->setText(sourceText(QStringLiteral("停点条件（可选）")));
-        m_stepLabel->setText(sourceText(QStringLiteral("原生步进模式")));
-        m_stepMode->setItemText(0, sourceText(QStringLiteral("步入一条机器指令")));
-        m_stepMode->setItemText(1, sourceText(QStringLiteral("越过当前调用")));
-        m_stepMode->setItemText(2, sourceText(QStringLiteral("跳出可信调用帧")));
-        m_condition->setPlaceholderText(executionDraft ? QStringLiteral("stop.tid != 0u64")
-            : QStringLiteral("stop.data.changedByteMask == 1u64")); // 执行模式不以写入字段充当进入条件。
-        m_condition->setToolTip((executionDraft
-            ? sourceText(QStringLiteral("条件仅作用于执行入口尝试；普通步进停点不重复求值。执行事件不提供 stop.data 字段；假或未知自动继续。"))
-            : sourceText(QStringLiteral("留空时在每次字节变化时停下。条件在启动时生效；假或未知时自动继续。"))) +
-            QLatin1Char('\n') + sourceText(QStringLiteral("可用字段：stop.address、stop.data.changedByteMask、stop.data.watchedBytes、stop.data.enrolledAfterStop、stop.exceptionCode、stop.firstChance、stop.pid、stop.tid、stop.thread.creationFileTime。stop.thread 下支持 rip、rax、rbx、rcx、rdx、rbp、rsi、rdi、rsp、r8 至 r15、eflags。寄存器取自命中线程的冻结快照，采集失败为未知。")));
-        m_condition->setToolTip(m_condition->toolTip() + QLatin1Char('\n') + sourceText(QStringLiteral("数值条件示例：(stop.thread.rax & 0xffu64) == 0u64、stop.thread.rip >= stop.address。位运算比较请加括号；无符号运算溢出环绕，除零为未知。")));
-        m_condition->setToolTip(m_condition->toolTip() + QLatin1Char('\n') + sourceText(QStringLiteral("线程登记字段：stop.thread.enrolledAfterStop、stop.thread.enrolledThreads。只取原所有者同次事件的强线程登记账；前者是登记时已有停点数，0 为已知值，后者是事件时已登记线程数。缺少来源为未知，不从线程创建 API 推断。示例：stop.thread.enrolledAfterStop > 0u64。")));
-        m_condition->setToolTip(m_condition->toolTip() + QLatin1Char('\n') + sourceText(QStringLiteral("v3 支持条件 ? 真分支 : 假分支；两分支须同为 bool 或 u64，只求值选中分支，未知条件返回未知。")));
-        m_condition->setToolTip(m_condition->toolTip() + QLatin1Char('\n') + sourceText(QStringLiteral("v3 的 &、^、| 也支持两个 bool 谓词，按从左到右求值两侧，不短路；bool 与 u64 混合会拒绝。")));
-        m_condition->setToolTip(m_condition->toolTip() + QLatin1Char('\n') + sourceText(QStringLiteral("v3 支持两个 bool 字段或谓词的 ==、!= 比较；任一未知即返回未知，bool 不支持大小比较。")));
-        m_condition->setToolTip(m_condition->toolTip() + QLatin1Char('\n') + sourceText(QStringLiteral("stack.Count / stack.Depth 使用同停点实际调用栈；Regex.IsMatch、Regex.AnyMatch 与 Frames.Any 的有限帧 lambda 可用于条件。缺名称或栈不完整且未命中时为 Unknown；展开查看语法与模式限制。")));
-        m_condition->setEnabled(!imageWriteDraft); // 禁用整个条件编辑器，含展开入口；不清除旧草稿。
-        if (imageWriteDraft)
+        // RVA 回显只在偏移类输入可见；导出函数名与数据导出名不是数字。
+        m_exportEcho->setText(HexAddressEchoText(m_export->text()));
+        targetForm->setRowVisible(m_exportEcho, (launchDraft || siteKind == 7) && !m_exportEcho->text().isEmpty());
+        // 写入宽度只对写入类方式有意义，其它方式整行隐藏而不是灰显。
+        targetForm->setRowVisible(m_width, !executionDraft && !imageWriteDraft);
+        // 一句话说明当前监视方式：做什么 + 前提；放在分区说明与“监视对象”悬停提示里。
+        ks::ui::SetParameterSectionDescription(m_target, WatchSiteHint(siteKind));
+        m_width->setToolTip(sourceText(QStringLiteral("一次监视的字节数；地址需要按该宽度对齐。")));
+        m_conditionLabel->setText(sourceText(QStringLiteral("停下条件（可选）")));
+        m_condition->setPlaceholderText(sourceText(QStringLiteral("留空 = 每次命中都停")));
+        m_condition->setToolTip(imageWriteDraft
+            ? sourceText(QStringLiteral("映像页写入监视暂不支持条件；已填写的条件会保留，切换方式后恢复。"))
+            : sourceText(QStringLiteral("条件为真才停下，为假或无法判断时自动继续。点“查看条件写法”了解可用字段。")));
+        // 条件说明与示例只在写入/执行模式切换时重建，避免每次刷新都重建按钮。
+        const int helpMode = executionDraft ? 1 : 0; // 0 写入类，1 执行类。
+        if (helpMode != m_conditionHelpMode)
         {
-            m_condition->setToolTip(sourceText(QStringLiteral("映像写模式暂不支持停点条件，本次请求不应用条件；原条件草稿保留，切回旧模式后恢复编辑。")));
+            m_conditionHelpMode = helpMode;
+            m_condition->setSyntaxHelp(WatchConditionHelp(executionDraft));
+            m_condition->setBasicExamples(WatchConditionExamples(executionDraft));
         }
+        m_condition->setEnabled(!imageWriteDraft); // 禁用整个条件编辑器，含展开入口；不清除旧草稿。
         if (m_conditionFailure.diagnostic)
         {
-            auto error = sourceText(QStringLiteral("停点条件无效：%1")).arg(QString::fromLatin1(m_conditionFailure.diagnostic));
-            if (const auto& at = m_conditionFailure.location)
-            {
-                error += QLatin1Char('\n') + sourceText(QStringLiteral("UTF-8 字节偏移：%1")).arg(qulonglong(at->offset));
-            }
-            m_conditionError->setText(error);
+            // 结论在前，诊断码与出错位置放在括号里，便于对照条件写法说明修改。
+            const auto code = QString::fromLatin1(m_conditionFailure.diagnostic); // 准备器诊断码。
+            const auto& at = m_conditionFailure.location; // 可选的出错字节位置。
+            m_conditionError->setText(at
+                ? sourceText(QStringLiteral("条件写法有误，请修改后再开始（%1，第 %2 个字节附近）。")).arg(code).arg(qulonglong(at->offset))
+                : sourceText(QStringLiteral("条件写法有误，请修改后再开始（%1）。")).arg(code));
         }
         m_conditionError->setVisible(!imageWriteDraft && m_conditionFailure.diagnostic != nullptr);
         m_image->setReadOnly(active);
@@ -1470,22 +1676,60 @@ namespace
         candidatesContext.fullHeld = held && m_result.group && m_result.group->state == native::GroupState::HeldComplete;
         m_candidatesPane->SetContext(candidatesContext, busy || m_work->isBusy() || m_closing || m_failed);
         m_candidatesPane->setVisible(nxSession || (!active && pageExecutionDraft));
+        m_candidatesPane->ResultsWidget()->setVisible(nxSession); // 结果区的候选表只在整页执行监视会话中显示。
         auto memoryView = m_memoryShown; // 动作资格与原读取结果身份分开。
         memoryView.busy = busy || m_work->isBusy();
         memoryView.closing = m_closing;
-        m_memoryPane->Update(memoryView, active && held && m_result.group &&
-            m_result.group->state == native::GroupState::HeldComplete, active);
+        const bool fullHeld = active && held && m_result.group &&
+            m_result.group->state == native::GroupState::HeldComplete; // 目标完全停下，可读内存。
+        m_memoryPane->Update(memoryView, fullHeld, active);
+        // 停下时给出“命中页/栈顶”快捷填入：写入监视用被监视的数据地址，其它方式用命中指令地址。
+        std::optional<std::uint64_t> hitAddress; // 命中地址，供内存快照预填。
+        if (fullHeld && m_result.breakpoint && m_result.breakpoint->writeWatchBytes && m_result.breakpoint->address)
+        {
+            hitAddress = m_result.breakpoint->address;
+        }
+        else if (fullHeld && m_result.breakpointHit && m_result.breakpointHit->address)
+        {
+            hitAddress = m_result.breakpointHit->address;
+        }
+        else if (fullHeld && m_result.registers)
+        {
+            hitAddress = m_result.registers->rip;
+        }
+        m_memoryPane->SetQuickFill(hitAddress, fullHeld && m_result.registers
+            ? std::optional<std::uint64_t>(m_result.registers->rsp) : std::nullopt);
+        // 每个新停止组只自动展开一次内存分区，用户收起后不再反复弹开。
+        if (fullHeld && m_result.group->groupId != m_expandedForGroup)
+        {
+            m_expandedForGroup = m_result.group->groupId;
+            m_memoryPane->SetSectionExpanded(true);
+        }
         m_saveExecution->setEnabled(active && !busy && !m_work->isBusy() && !m_closing &&
             !m_memoryShown.projectDirectory.empty() && !m_executionShown.blocked &&
             (native::NativeExecutionFromOwnedStop(m_result).has_value() ||
                 native::NativeImageWriteFromOwnedStop(m_result).has_value()));
+        m_saveExecution->setToolTip(m_saveExecution->isEnabled()
+            ? sourceText(QStringLiteral("把这次执行命中或映像页写入的现场保存到当前采样。"))
+            : !active ? sourceText(QStringLiteral("请先开始监控并等目标停下。"))
+            : m_memoryShown.projectDirectory.empty() ? sourceText(QStringLiteral("开始监控前在“保存到”选择项目，才能保存现场。"))
+            : m_executionShown.blocked ? sourceText(QStringLiteral("之前一次保存失败，本次监控不能继续保存。"))
+            : sourceText(QStringLiteral("只有执行命中或映像页写入可以保存；普通数据写入不保存。")));
         m_captureApi->setEnabled(active && m_result.attached && !busy && !m_work->isBusy() && !m_closing &&
             !m_failed && !m_memoryShown.projectDirectory.empty());
-        m_captureApi->setAccessibleName(sourceText(QStringLiteral("采集同采样 API")));
+        m_captureApi->setAccessibleName(sourceText(QStringLiteral("开始采集 API")));
         m_stopApi->setEnabled(m_apiCapturing && !m_closing);
+        m_stopApi->setToolTip(m_stopApi->isEnabled() ? sourceText(QStringLiteral("停止 API 采集并卸下挂钩，调试会话保持不变。"))
+            : sourceText(QStringLiteral("当前没有正在进行的 API 采集。")));
         m_captureApi->setToolTip(m_captureApi->isEnabled()
-            ? sourceText(QStringLiteral("确认另一来源实例，按所选时长采集并写入原项目与采样。"))
-            : sourceText(QStringLiteral("需要已附加的原生会话及本轮项目采样；控制操作期间不可采集。")));
+            ? sourceText(QStringLiteral("向所选来源进程注入采集组件，按设定时长采集 API，结果写入当前采样。"))
+            : !active || !m_result.attached ? sourceText(QStringLiteral("请先开始监控，调试会话附加后才能采集。"))
+            : m_memoryShown.projectDirectory.empty() ? sourceText(QStringLiteral("开始监控前在“保存到”选择项目，才能保存 API 记录。"))
+            : sourceText(QStringLiteral("正在执行其它操作，请稍候。")));
+        if (m_progress->isActive() && m_apiStartupShown)
+        {
+            m_progress->setStage(sourceText(CaptureStartupStageText(m_apiStartupShown->startup.stage)));
+        }
         const auto* imageWrite = m_result.breakpoint && m_result.breakpoint->imageWritePages && m_result.breakpoint->imageWrite
             ? &*m_result.breakpoint->imageWrite : nullptr; // 只引用同一原生结果中的冻结写事务。
         const bool imageWriteBefore = active && held && imageWrite && !imageWrite->completed; // 仅当前原Held写前事件限制控制。
@@ -1494,28 +1738,28 @@ namespace
         m_pause->setEnabled(active && !busy && !m_closing && !m_failed && native::CanPauseDataWatchSession(m_result));
         m_followExecution->setEnabled(active && held && !busy && !m_work->isBusy() && !m_closing && !m_failed &&
             native::CanFollowDataWatchPrivateExecution(m_result));
-        bool imageEntryValid = false; // 输入只参与资格；不把当前草稿投影成已经绑定的地址。
-        const auto imageEntryAddress = m_imageEntry->text().trimmed().toULongLong(&imageEntryValid, 16); // 当前入口草稿。
+        const auto imageEntryAddress = ParseHexAddressText(m_imageEntry->text()).value_or(0); // 当前入口草稿，默认十六进制。
         const bool canSelectImageEntry = active && held && m_result.group &&
             m_result.group->state == native::GroupState::HeldComplete && !imageWriteBefore &&
             ((currentImageWrite && imageWrite && imageWrite->completed) ||
                 native::CanFollowDataWatchPrivateExecution(m_result)); // 两类原写入停点都复用同一转换入口。
-        m_imageEntryLabel->setText(sourceText(QStringLiteral("精确映像执行入口")));
+        const bool showImageEntry = canSelectImageEntry || m_runImageWrite; // 执行入口行只在可切换时显示。
+        m_imageEntryLabel->setText(sourceText(QStringLiteral("执行入口地址")));
         m_imageEntry->setPlaceholderText(QStringLiteral("0x..."));
-        m_imageEntry->setToolTip(sourceText(QStringLiteral("填写十六进制绝对入口地址；不使用原写入范围起点代替执行入口。")));
-        m_imageEntryLabel->setVisible(canSelectImageEntry || m_runImageWrite);
-        m_imageEntry->setVisible(canSelectImageEntry || m_runImageWrite);
-        m_followImageExecution->setEnabled(canSelectImageEntry && imageEntryValid && imageEntryAddress &&
+        m_imageEntry->setToolTip(sourceText(QStringLiteral("十六进制，可带 0x；填写要改为监视执行的绝对地址。")));
+        targetForm->setRowVisible(m_imageEntry, showImageEntry);
+        targetForm->setRowVisible(m_imageEntryEcho, showImageEntry && !m_imageEntryEcho->text().isEmpty());
+        m_followImageExecution->setVisible(showImageEntry);
+        m_followExecution->setVisible(active && native::CanFollowDataWatchPrivateExecution(m_result));
+        m_followImageExecution->setEnabled(canSelectImageEntry && imageEntryAddress &&
             !busy && !m_work->isBusy() && !m_closing && !m_failed);
-        m_followImageExecution->setAccessibleName(sourceText(QStringLiteral("切换映像执行入口")));
-        m_followImageExecution->setToolTip(sourceText(QStringLiteral("在当前完整停点内切换到填写的映像执行入口；转换后仍保持停止，继续由单独动作提交。")));
         const bool canStep = m_continue->isEnabled() && m_result.stopReason != native::NativeStopReason::ManualPause;
         m_step->setEnabled(canStep && (!imageWriteBefore ||
             static_cast<native::NativeStepMode>(m_stepMode->currentData().toInt()) != native::NativeStepMode::Out));
-        if (auto* modes = qobject_cast<QStandardItemModel*>(m_stepMode->model()))
-        {
-            modes->item(2)->setEnabled(!imageWriteBefore); // 不改选中草稿；写前步出明确不可选。
-        }
+        // 三个步进按钮：步入/步过与继续同资格（手动暂停除外），跳出在映像写入前不可用。
+        m_stepInto->setEnabled(canStep);
+        m_stepOver->setEnabled(canStep);
+        m_stepOut->setEnabled(canStep && !imageWriteBefore);
         const bool stepping = active && m_result.step && m_result.step->state == native::NativeStepState::Running;
         m_cancelStep->setEnabled(stepping && !busy && !m_closing && !m_failed);
         m_close->setEnabled(active && !m_closing); // 在途API仍可明确关闭，由原worker串行清退。
@@ -1526,12 +1770,12 @@ namespace
             m_step->setEnabled(captureState.canStep &&
                 (static_cast<native::NativeStepMode>(m_stepMode->currentData().toInt()) != native::NativeStepMode::Out ||
                     captureState.canStepOut));
+            m_stepInto->setEnabled(captureState.canStep);
+            m_stepOver->setEnabled(captureState.canStep);
+            m_stepOut->setEnabled(captureState.canStepOut);
             m_cancelStep->setEnabled(captureState.canCancel);
-            if (auto* modes = qobject_cast<QStandardItemModel*>(m_stepMode->model()))
-            {
-                modes->item(2)->setEnabled(captureState.canStepOut); // 保留选中模式，不静默将Out换成Into。
-            }
         }
+        m_cancelStep->setVisible(m_cancelStep->isEnabled()); // 只有步进正在进行时才显示“取消步进”。
         if (m_toolbar)
         {
             DataWatchToolbarState state; // 同一次UI回投生成资格，不额外调用owner.Query。
@@ -1577,19 +1821,29 @@ namespace
             }
             if (m_result.pid)
             {
-                state.target = QStringLiteral("PID %1 · FILETIME %2").arg(m_result.pid).arg(m_result.processCreationTime);
+                state.target = targetText(); // “进程名 (PID) · 启动于 …”，FILETIME 原值另由 creationTime 字段提供。
             }
             state.canContinue = m_continue->isEnabled();
             state.canPause = m_pause->isEnabled();
             state.canStep = canStep;
             state.canStepOut = canStep && !imageWriteBefore;
             state.canCancel = m_cancelStep->isEnabled();
-            state.canDump = active && held && m_result.group && m_result.group->state == native::GroupState::HeldComplete &&
-                !busy && !m_work->isBusy() && !m_closing && !m_memoryShown.projectDirectory.empty() && !m_memoryShown.memoryArchiveBlocked;
+            // 转储还要求断点页的内存范围草稿有效；不可用时写明原因，供总览工具条悬停提示。
+            const auto rangeProblem = m_memoryPane->RangeProblem(); // 范围草稿无效的原因，有效时为空。
+            state.canDump = fullHeld && !busy && !m_work->isBusy() && !m_closing &&
+                !m_memoryShown.projectDirectory.empty() && !m_memoryShown.memoryArchiveBlocked && rangeProblem.isEmpty();
+            state.dumpBlockedReason = state.canDump ? QString()
+                : !active ? sourceText(QStringLiteral("请先在断点页开始监控。"))
+                : !fullHeld ? sourceText(QStringLiteral("目标完全停下后才能转储内存。"))
+                : busy || m_work->isBusy() || m_closing ? sourceText(QStringLiteral("正在执行其它操作，请稍候。"))
+                : m_memoryShown.projectDirectory.empty() ? sourceText(QStringLiteral("开始监控前在断点页“保存到”选择项目，才能转储。"))
+                : m_memoryShown.memoryArchiveBlocked ? sourceText(QStringLiteral("之前一次保存失败，本次监控不能继续保存。"))
+                : sourceText(QStringLiteral("先在断点页填写要转储的地址范围：%1")).arg(rangeProblem);
             state.canClose = m_close->isEnabled();
             if (m_captureBinding->OwnsTarget() && !active)
             {
                 state = captureState; // 总览和图节点只得到本轮采样及原完整线程身份。
+                state.dumpBlockedReason = sourceText(QStringLiteral("采集中的进程暂不支持从这里转储内存。"));
             }
             if (state != m_toolbar->state)
             {
@@ -1606,93 +1860,102 @@ namespace
             button->setAccessibleName(name);
             button->setToolTip(button->isEnabled() || disabled.isEmpty() ? name : disabled);
         };
-        actionHint(m_browse, sourceText(launchDraft ? QStringLiteral("选择普通 EXE") : imageAttachmentDraft ? QStringLiteral("选择模块") : QStringLiteral("选择合作程序")));
-        actionHint(m_start, sourceText(imageWriteDraft ? QStringLiteral("映像页写前监控") : launchDraft ? QStringLiteral("启动 EXE 并停在入口") : imageAttachmentDraft ? QStringLiteral("附加并设置模块执行断点")
-            : executionDraft ? QStringLiteral("启动私有执行监控") : QStringLiteral("启动写入监控")),
-            sourceText(launchDraft ? QStringLiteral("请选择普通 AMD64 EXE；入口 RVA 可留空，填写时须为非零32位指令边界；本端须无活会话。")
-                : imageWriteDraft ? QStringLiteral("需填写目标 PID、创建 FILETIME、4KiB对齐的映像页起点与正整数页数，且本端无活会话。")
-                : imageAttachmentDraft ? QStringLiteral("需填写目标 PID、创建 FILETIME、模块绝对路径及精确导出名或非零RVA，且本端无活会话。")
-                : pageExecutionDraft ? QStringLiteral("需填写目标 PID、创建 FILETIME 与4KiB对齐的私有页起点，且本端无活会话。")
-                : privateDraft ? QStringLiteral("需填写目标 PID、创建 FILETIME 与私有地址，且本端无活会话。")
-                : QStringLiteral("需选择合作程序并填写数据导出名，且本端无活会话。")));
-        actionHint(m_continue, sourceText(QStringLiteral("继续当前停点")),
-            sourceText(QStringLiteral("等待可继续的写入、执行或步进停点。")));
-        actionHint(m_pause, sourceText(QStringLiteral("主动暂停原执行会话")),
-            sourceText(QStringLiteral("需要正在运行且已武装的原生会话；已有停点、步进或恢复期间不能再次暂停。")));
-        m_followExecution->setAccessibleName(sourceText(QStringLiteral("同址私有写转执行")));
-        m_followExecution->setToolTip(sourceText(QStringLiteral("仅将当前完整写入停点的原私有 RWX 起点切换为单地址执行关注，不继续线程。沿用本轮冻结条件，仅后续真实执行命中求值；转换失败完整回滚，恢复未确认时使用关闭。")));
-        actionHint(m_step, sourceText(QStringLiteral("执行所选原生步进")),
-            sourceText(QStringLiteral("需持有当前停止事件及其线程身份。")));
-        actionHint(m_cancelStep, sourceText(QStringLiteral("取消当前原生步进")),
-            sourceText(QStringLiteral("当前没有正在运行的原生步进。")));
-        m_stepMode->setToolTip(sourceText(QStringLiteral("步进当前停止事件的线程；跳出仅支持已核验的调用帧，失败时保留停点。")));
-        if (active ? currentImageWrite : imageWriteDraft)
+        // 带快捷键的按钮在释义末尾附上当前绑定（可在快捷键管理里修改）。
+        const auto withKey = [](const QString& text, WatchShortcut shortcut) {
+            const auto keys = WatchShortcutText(shortcut); // 当前绑定的按键文字。
+            return keys.isEmpty() ? text : text + QStringLiteral("（%1）").arg(keys);
+        };
+        // 不可用时写原因：先说缺什么，再说怎么补。
+        const auto startReason = active ? sourceText(QStringLiteral("已有监控会话在运行，请先结束它。"))
+            : m_captureBinding->OwnsTarget() ? sourceText(QStringLiteral("该进程正被“监控与事件”里的采集占用，请在那里操作。"))
+            : !m_registered ? sourceText(QStringLiteral("程序正在退出，无法开始新的监控。"))
+            : launchDraft ? (QFileInfo(m_image->text().trimmed()).isAbsolute()
+                ? sourceText(QStringLiteral("入口偏移无法识别：请填写非零的十六进制偏移，或留空。"))
+                : sourceText(QStringLiteral("请选择要启动的 64 位程序。")))
+            : privateDraft ? m_privateFields->MissingReason(pageExecutionDraft || imageWriteDraft)
+            : imageAttachmentDraft ? (!captureInstanceReady ? m_privateFields->MissingReason(false, false)
+                : !QFileInfo(m_image->text().trimmed()).isAbsolute() ? sourceText(QStringLiteral("请选择进程中的模块。"))
+                : siteKind == 7 ? sourceText(QStringLiteral("请填写非零的十六进制模块内偏移（RVA）。"))
+                : sourceText(QStringLiteral("请填写导出函数名。")))
+            : !QFileInfo(m_image->text().trimmed()).isAbsolute() ? sourceText(QStringLiteral("请选择测试程序。"))
+            : sourceText(QStringLiteral("请填写数据导出名。")); // 启动按钮不可用的原因。
+        actionHint(m_browse, sourceText(imageAttachmentDraft ? QStringLiteral("从进程中选择模块") : launchDraft
+            ? QStringLiteral("选择要启动的程序") : QStringLiteral("选择测试程序")),
+            sourceText(QStringLiteral("监控进行中不能更换程序或模块。")));
+        actionHint(m_start, sourceText(imageWriteDraft || privateDraft || imageAttachmentDraft
+            ? QStringLiteral("附加到进程并开始监视") : launchDraft ? QStringLiteral("启动程序并停在入口")
+            : QStringLiteral("启动测试程序并开始监视")), startReason);
+        actionHint(m_continue, withKey(sourceText(QStringLiteral("继续运行")), WatchShortcut::Continue),
+            !active && !m_captureBinding->OwnsTarget() ? sourceText(QStringLiteral("请先开始监控。"))
+                : imageWriteBefore && !canAdvance ? sourceText(QStringLiteral("这条写入指令暂不支持受控执行，只能结束监控。"))
+                : sourceText(QStringLiteral("目标停下后才能继续。")));
+        actionHint(m_pause, sourceText(QStringLiteral("暂停进程")),
+            !active ? sourceText(QStringLiteral("请先开始监控。"))
+                : held ? sourceText(QStringLiteral("目标已经停下。"))
+                : sourceText(QStringLiteral("正在步进、收尾或恢复时不能暂停。")));
+        actionHint(m_followExecution, sourceText(QStringLiteral("改为监视执行")),
+            sourceText(QStringLiteral("目标在写入断点上停下后才能改为监视执行。")));
+        actionHint(m_followImageExecution, sourceText(QStringLiteral("切换到该执行入口")),
+            !canSelectImageEntry ? sourceText(QStringLiteral("目标在写入完成后停下时才能切换。"))
+                : sourceText(QStringLiteral("请填写十六进制执行入口地址。")));
+        const auto stepReason = !active && !m_captureBinding->OwnsTarget() ? sourceText(QStringLiteral("请先开始监控。"))
+            : m_result.stopReason == native::NativeStopReason::ManualPause ? sourceText(QStringLiteral("手动暂停后不能单步，请先继续运行到断点。"))
+            : sourceText(QStringLiteral("目标停下后才能单步。")); // 步进按钮共用的不可用原因。
+        actionHint(m_stepInto, withKey(sourceText(QStringLiteral("步入")), WatchShortcut::StepInto), stepReason);
+        actionHint(m_stepOver, withKey(sourceText(QStringLiteral("步过")), WatchShortcut::StepOver), stepReason);
+        actionHint(m_stepOut, withKey(sourceText(QStringLiteral("跳出")), WatchShortcut::StepOut),
+            imageWriteBefore ? sourceText(QStringLiteral("写入完成前不能跳出，请先步入或步过。")) : stepReason);
+        actionHint(m_step, sourceText(QStringLiteral("单步")), stepReason);
+        actionHint(m_cancelStep, sourceText(QStringLiteral("取消步进")), sourceText(QStringLiteral("当前没有进行中的步进。")));
+        if ((active ? currentImageWrite : imageWriteDraft) && m_continue->isEnabled())
         {
-            const auto hint = sourceText(QStringLiteral("已支持的单内存目标标量指令包括1/2/4/8字节MOV、整数读改写、交换及1字节SETcc，可继续或步入/步过受控推进；未知指令保持写前停止。真实TF完成并重新设防后形成新Held，再次继续才运行；写前不可步出。")); // 原控制按钮共用范围说明。
-            m_continue->setToolTip(hint);
-            m_step->setToolTip(hint);
-            m_stepMode->setToolTip(hint);
-            m_width->setToolTip(sourceText(QStringLiteral("映像写范围由页数决定，不使用硬件写入宽度。")));
+            // 映像写入前停下时，继续与单步会先受控执行这条写入指令，再在写入后停下。
+            const auto hint = sourceText(QStringLiteral("会先执行这条写入指令并在写入后再次停下；写入完成前不能跳出。"));
+            m_continue->setToolTip(withKey(sourceText(QStringLiteral("继续运行")), WatchShortcut::Continue) + QLatin1Char('\n') + hint);
         }
-        actionHint(m_close, sourceText(currentImageExecution ? QStringLiteral("脱离模块执行监控")
-            : m_runExecution ? QStringLiteral("脱离私有执行监控") : QStringLiteral("脱离写入监控")),
-            sourceText(QStringLiteral("当前没有可关闭的写入监控会话。")));
+        actionHint(m_close, sourceText(QStringLiteral("结束监控并恢复目标")),
+            m_closing ? sourceText(QStringLiteral("正在收尾，请稍候。")) : sourceText(QStringLiteral("当前没有监控会话。")));
 
         // 状态文本只观察当前控制回执。诊断码从原生返回，不以按钮状态推断。
         const auto state = m_result.status; // 忙时仍保留上次已知停点详情。
+        // 结论在前：失败类状态附带“发生了什么 + 怎么办”，原始阶段码放在末尾括号里。
+        const auto failure = NativeFailureText(m_result.stage, m_result.win32Error); // 失败时的完整说明。
+        const QString heldText = imageWrite ? sourceText(imageWrite->completed
+                ? QStringLiteral("已停下：映像页写入已完成") : QStringLiteral("已停下：即将写入映像页"))
+            : native::IsDataWatchStepStop(m_result) ? sourceText(QStringLiteral("已停下：单步完成"))
+            : m_runExecution && !currentImageExecution && m_result.breakpointHit && m_result.breakpointHit->dataChange
+                ? sourceText(QStringLiteral("已改为监视执行，目标仍停在原来的写入处"))
+            : currentImageExecution ? sourceText(QStringLiteral("已停下：执行到模块断点"))
+            : m_runExecution ? sourceText(QStringLiteral("已停下：执行到监视地址"))
+            : sourceText(QStringLiteral("已停下：监视的内存被写入")); // 停下时的具体原因。
         auto status = active && held && !m_failed && !recovery && !m_closing &&
             m_result.stopReason == native::NativeStopReason::ManualPause
-            ? sourceText(QStringLiteral("已主动暂停原执行会话"))
+            ? sourceText(QStringLiteral("已停下：手动暂停"))
             : active && !m_failed && !recovery && !m_closing && m_result.armedPause &&
                 m_result.armedPause->state == native::NativeArmedPauseState::Pending
-                ? sourceText(QStringLiteral("正在等待原执行会话暂停事件"))
-            : currentImageExecution
-            ? (m_failed || recovery ? sourceText(QStringLiteral("模块执行监控需要恢复"))
-                : state == native::NativeControlStatus::Rejected ? sourceText(QStringLiteral("模块执行监控操作被拒绝"))
-                : state == native::NativeControlStatus::Ended ? sourceText(QStringLiteral("模块执行目标已退出"))
-                : m_closing ? sourceText(QStringLiteral("正在脱离模块执行监控"))
-                : stepping ? sourceText(QStringLiteral("正在执行原生步进"))
-                : active && held && imageWrite ? sourceText(imageWrite->completed
-                    ? QStringLiteral("映像写已完成，保持新停点") : QStringLiteral("已停在映像写入之前"))
-                : active && held && native::IsDataWatchStepStop(m_result) ? sourceText(QStringLiteral("已停在原生步进事件"))
-                : active && held ? sourceText(QStringLiteral("已停在模块执行入口尝试"))
-                : active && waitingForModule ? sourceText(QStringLiteral("等待模块加载"))
-                : active && armed ? sourceText(QStringLiteral("正在等待模块执行入口"))
-                : active ? sourceText(QStringLiteral("正在绑定模块执行入口"))
-                : sourceText(QStringLiteral("模块执行监控已脱离")))
-            : m_runExecution
-            ? (m_failed || recovery ? sourceText(QStringLiteral("私有执行监控需要恢复"))
-                : state == native::NativeControlStatus::Rejected ? sourceText(QStringLiteral("私有执行监控操作被拒绝"))
-                : state == native::NativeControlStatus::Ended ? sourceText(QStringLiteral("私有执行目标已退出"))
-                : m_closing ? sourceText(QStringLiteral("正在脱离私有执行监控"))
-                : stepping ? sourceText(QStringLiteral("正在执行原生步进"))
-                : active && held && native::IsDataWatchStepStop(m_result) ? sourceText(QStringLiteral("已停在原生步进事件"))
-                : active && held && m_result.breakpointHit && m_result.breakpointHit->dataChange
-                    ? sourceText(QStringLiteral("已切换执行关注，原写入事件仍保持停止"))
-                : active && held ? sourceText(QStringLiteral("已停在私有执行入口尝试"))
-                : active && armed ? sourceText(QStringLiteral("正在等待私有执行入口"))
-                : active ? sourceText(QStringLiteral("正在绑定私有执行入口"))
-                : sourceText(QStringLiteral("私有执行监控已脱离")))
-            : m_failed || recovery ? sourceText(QStringLiteral("写入监控需要恢复"))
-            : state == native::NativeControlStatus::Rejected && !active ? sourceText(QStringLiteral("无法启动写入监控"))
-            : state == native::NativeControlStatus::Rejected ? sourceText(QStringLiteral("写入监控操作被拒绝"))
-            : state == native::NativeControlStatus::Ended ? sourceText(QStringLiteral("写入监控目标已退出"))
-            : m_closing ? sourceText(QStringLiteral("正在脱离写入监控"))
-            : stepping ? sourceText(QStringLiteral("正在执行原生步进"))
-            : active && held && imageWrite ? sourceText(imageWrite->completed
-                ? QStringLiteral("映像写已完成，保持新停点") : QStringLiteral("已停在映像写入之前"))
-            : active && held && native::IsDataWatchStepStop(m_result) ? sourceText(QStringLiteral("已停在原生步进事件"))
-            : active && held ? sourceText(QStringLiteral("已命中写入停点"))
-            : active && armed ? sourceText(QStringLiteral("正在等待写入停点"))
-            : active ? sourceText(QStringLiteral("正在绑定写入停点"))
-            : state == native::NativeControlStatus::Idle ? sourceText(QStringLiteral("写入监控未开始"))
-            : sourceText(QStringLiteral("写入监控已脱离"));
+                ? sourceText(QStringLiteral("正在暂停目标…"))
+            : m_failed || recovery ? sourceText(QStringLiteral("需要恢复。%1")).arg(failure)
+            : state == native::NativeControlStatus::Rejected && !active ? sourceText(QStringLiteral("无法开始监控。%1")).arg(failure)
+            : state == native::NativeControlStatus::Rejected ? sourceText(QStringLiteral("操作没有执行。%1")).arg(failure)
+            : state == native::NativeControlStatus::Ended ? sourceText(QStringLiteral("目标进程已退出"))
+            : m_closing ? sourceText(QStringLiteral("正在结束并恢复…"))
+            : stepping ? sourceText(QStringLiteral("正在单步…"))
+            : active && held ? heldText
+            : active && waitingForModule ? sourceText(QStringLiteral("等待模块加载…"))
+            : active && armed ? sourceText(QStringLiteral("监视中，等待命中"))
+            : active ? sourceText(QStringLiteral("正在设置断点…"))
+            : state == native::NativeControlStatus::Idle ? sourceText(QStringLiteral("未开始监控"))
+            : sourceText(QStringLiteral("监控已结束"));
         if (m_apiStartupShown)
         {
-            // 保留原native状态，在同一固定状态栏追加API来源阶段，关闭时仍显示脱离进度。
-            status += QStringLiteral(" · ") + sourceText(QStringLiteral("最后确认的启动阶段：%1"))
-                .arg(QString::fromLatin1(ks::winapi_monitor::CaptureStartupStageName(m_apiStartupShown->startup.stage)));
+            // 在同一状态行追加 API 采集阶段，结束时仍显示收尾进度。
+            status += QStringLiteral(" · ") + sourceText(QStringLiteral("API 采集：%1"))
+                .arg(sourceText(CaptureStartupStageText(m_apiStartupShown->startup.stage)));
         }
+        // 进程身份单独一行，结束后仍保留最后一次会话的目标。
+        m_identity->setText(m_result.pid ? sourceText(QStringLiteral("目标：%1")).arg(targetText()) : QString());
+        m_identity->setVisible(m_result.pid != 0);
+        updateJumpButtons();
         if (m_status->text() != status)
         {
             m_status->setText(status);
@@ -1702,72 +1965,80 @@ namespace
 
         // 字段由冻结目标与本次原生停点生成，继续和关闭后仍可检查实际写入者。
         ks::ui::FieldDocument document;
-        if (!m_executionShown.exceptionArchive.isNull())
-        {
-            document.field(QStringLiteral("原生异常历史"),
-                QString::fromStdString(Ksword::Evidence::WriteJson(m_executionShown.exceptionArchive, 2))); // 原字段视图保留完整状态JSON。
-        }
         m_captureBinding->AppendFields(document);
         if (!m_runImage.isEmpty() || m_runPrivate.pid)
         {
-            document.section(m_runImageWrite ? QStringLiteral("映像写监控回执")
-                : m_runImageAttachment || m_runSuspendedImage ? QStringLiteral("模块执行监控回执")
-                : m_runExecution ? QStringLiteral("私有执行监控回执") : QStringLiteral("写入监控回执"))
-                .field(QStringLiteral("关注宽度（字节）"), m_runExecution
-                    ? sourceText(QStringLiteral("不适用（执行入口）")) : m_runImageWrite
-                    ? sourceText(QStringLiteral("映像写范围由页数决定，不使用硬件写入宽度。")) : QString::number(m_runWidth))
-                .field(QStringLiteral("数据绑定方式"), sourceText(m_runSuspendedImage ? QStringLiteral("启动 EXE 并停在入口") : m_runPrivate.pid
-                    ? (m_runImageWrite ? QStringLiteral("映像页写前监控") : m_runImageAttachment ? (m_runImageRva ? QStringLiteral("已有模块RVA执行关注") : QStringLiteral("已有模块导出执行关注"))
-                        : m_runPrivate.rangeBytes ? QStringLiteral("已有私有页执行关注")
-                        : m_runExecution ? QStringLiteral("已有私有地址执行关注") : QStringLiteral("已有私有地址写关注"))
-                    : m_runExecution ? QStringLiteral("指针导出的私有执行入口")
-                    : m_runIndirect ? QStringLiteral("指针导出的私有区间") : QStringLiteral("映像数据导出")))
-                .field(QStringLiteral("本次停点条件"), m_runCondition.isEmpty() ? sourceText(QStringLiteral("未设置")) : m_runCondition)
-                .field(QStringLiteral("PID"), m_result.pid ? QString::number(m_result.pid) : QStringLiteral("—"))
-                .field(QStringLiteral("进程创建 FILETIME"), m_result.processCreationTime ? QString::number(m_result.processCreationTime) : QStringLiteral("—"))
-                .field(QStringLiteral("诊断阶段"), QString::fromLatin1(m_result.stage))
-                .field(QStringLiteral("Win32 错误"), QString::number(m_result.win32Error));
-            if (m_runPrivate.pid)
+            // 本次监控：先写监视方式、目标和结果，原始阶段码与 FILETIME 放到后面的技术信息。
+            const int runKind = m_runSuspendedImage ? 8 : m_runPrivate.pid
+                ? (m_runImageWrite ? 9 : m_runImageAttachment ? (m_runImageRva ? 7 : 6) : m_runPrivate.rangeBytes ? 5 : m_runExecution ? 4 : 3)
+                : m_runExecution ? 2 : m_runIndirect ? 1 : 0; // 本次实际提交的监视方式。
+            document.section(QStringLiteral("本次监控"))
+                .field(QStringLiteral("监视方式"), WatchSiteHint(runKind))
+                .field(QStringLiteral("状态"), NativeStatusText(m_result.status))
+                .field(QStringLiteral("目标"), m_result.pid ? targetText() : QStringLiteral("—"))
+                .field(QStringLiteral("停下条件"), m_runCondition.isEmpty() ? sourceText(QStringLiteral("未设置（每次命中都停）")) : m_runCondition);
+            if (m_result.status == native::NativeControlStatus::Rejected ||
+                m_result.status == native::NativeControlStatus::RecoveryRequired)
             {
-                document.field(QStringLiteral("请求目标 PID"), QString::number(m_runPrivate.pid))
-                    .field(QStringLiteral("请求创建 FILETIME"), QString::number(m_runPrivate.creation));
-                if (!m_runImageAttachment)
-                {
-                    document.field(m_runImageWrite ? QStringLiteral("映像页起点") : QStringLiteral("私有地址"), QStringLiteral("0x%1").arg(m_runPrivate.address, 0, 16));
-                }
+                document.field(QStringLiteral("失败原因"), NativeFailureText(m_result.stage, m_result.win32Error));
+            }
+            if (!m_runExecution && !m_runImageWrite)
+            {
+                document.field(QStringLiteral("监视宽度（字节）"), QString::number(m_runWidth));
+            }
+            if (m_runPrivate.pid && !m_runImageAttachment)
+            {
+                document.field(m_runImageWrite ? QStringLiteral("映像页起始地址") : QStringLiteral("监视地址"),
+                    QStringLiteral("0x%1").arg(m_runPrivate.address, 0, 16));
             }
             if (!m_runImage.isEmpty())
             {
                 document.field(m_runImageAttachment ? QStringLiteral("模块路径") : QStringLiteral("程序路径"), m_runImage)
-                    .field(m_runSuspendedImage ? QStringLiteral("入口 RVA（可选）") : m_runImageRva ? QStringLiteral("模块 RVA") : QStringLiteral("数据导出名"),
-                        m_runSuspendedImage && m_runExport.isEmpty() ? sourceText(QStringLiteral("PE AddressOfEntryPoint")) : m_runExport);
+                    .field(m_runSuspendedImage ? QStringLiteral("入口偏移") : m_runImageRva ? QStringLiteral("模块内偏移（RVA）") : QStringLiteral("导出名"),
+                        m_runSuspendedImage && m_runExport.isEmpty() ? sourceText(QStringLiteral("程序入口")) : m_runExport);
             }
+            // 技术信息：原始阶段码、Win32 码与请求时的 FILETIME，复制和导出时完整保留。
+            document.section(QStringLiteral("本次监控的技术信息"))
+                .field(QStringLiteral("诊断阶段"), QString::fromLatin1(m_result.stage))
+                .field(QStringLiteral("Win32 错误"), QString::number(m_result.win32Error))
+                .field(QStringLiteral("进程 FILETIME"), m_result.processCreationTime ? QString::number(m_result.processCreationTime) : QStringLiteral("—"));
+            if (m_runPrivate.pid)
+            {
+                document.field(QStringLiteral("请求目标 PID"), QString::number(m_runPrivate.pid))
+                    .field(QStringLiteral("请求目标 FILETIME"), QString::number(m_runPrivate.creation));
+            }
+        }
+        if (!m_executionShown.exceptionArchive.isNull())
+        {
+            document.field(QStringLiteral("异常记录（技术信息）"),
+                QString::fromStdString(Ksword::Evidence::WriteJson(m_executionShown.exceptionArchive, 2))); // 原字段视图保留完整状态JSON。
         }
         if (waitingForModule)
         {
             // 待加载是当前绑定事实，不能以零地址冒充已装断点或覆盖范围。
-            document.field(QStringLiteral("模块绑定状态"), sourceText(QStringLiteral("等待模块加载；设点成功前没有执行覆盖。")));
+            document.field(QStringLiteral("模块断点"), sourceText(QStringLiteral("等待模块加载；加载前不会命中。")));
         }
         if (const auto& binding = m_result.breakpoint; binding && binding->address)
         {
-            document.field(binding->imageWritePages ? QStringLiteral("映像页起点") : QStringLiteral("关注地址"),
+            document.field(binding->imageWritePages ? QStringLiteral("映像页起始地址") : QStringLiteral("断点地址"),
                     QStringLiteral("0x%1").arg(binding->address, 0, 16))
-                .field(QStringLiteral("已登记线程数"), QString::number(binding->enrolledThreads));
+                .field(QStringLiteral("已设置断点的线程数"), QString::number(binding->enrolledThreads));
             if (currentImageExecution)
             {
                 document.field(QStringLiteral("模块基址"), QStringLiteral("0x%1").arg(binding->moduleBase, 0, 16))
-                    .field(QStringLiteral("模块 RVA"), QStringLiteral("0x%1").arg(binding->rva, 0, 16));
+                    .field(QStringLiteral("模块内偏移（RVA）"), QStringLiteral("0x%1").arg(binding->rva, 0, 16));
                 if (binding->imageSha256)
                 {
-                    document.field(QStringLiteral("已核验装载文件 SHA-256"), QString::fromStdString(*binding->imageSha256));
+                    document.field(QStringLiteral("已确认的模块文件 SHA-256"), QString::fromStdString(*binding->imageSha256));
                 }
             }
             if (binding->rangeBytes)
             {
-                // 范围是绑定起点，命中地址来自下方原生事件，两者不要求相等。
-                document.field(binding->imageWritePages ? QStringLiteral("写关注范围（字节）") : QStringLiteral("执行关注范围（字节）"), QString::number(binding->rangeBytes))
-                    .field(binding->imageWritePages ? QStringLiteral("写关注机制") : QStringLiteral("执行关注机制"), sourceText(binding->imageWritePages
-                        ? QStringLiteral("页保护写异常／原生TF重新设防（不占用DR0）") : QStringLiteral("NX页异常／原生TF重新设防")));
+                // 范围是绑定起点，命中地址来自下方事件，两者不要求相等。
+                document.field(binding->imageWritePages ? QStringLiteral("写入监视范围（字节）") : QStringLiteral("执行监视范围（字节）"), QString::number(binding->rangeBytes))
+                    .field(QStringLiteral("监视方法"), sourceText(binding->imageWritePages
+                        ? QStringLiteral("临时撤销页的写权限，写入时停下后恢复（不占用硬件断点）")
+                        : QStringLiteral("临时撤销页的执行权限，执行时停下后恢复")));
             }
             if (binding->pointerExportAddress || binding->explicitPrivateAddress || binding->imageWritePages)
             {
@@ -1785,13 +2056,12 @@ namespace
         if (const auto& launch = m_launchShown)
         {
             // 启动与API分别展示真实里程碑；入口武装不意味着此前TLS/loader已受监控。
-            document.section(QStringLiteral("挂起启动回执"))
-                .field(QStringLiteral("创建时挂起"), launch->createdSuspended ? QStringLiteral("是") : QStringLiteral("否"), true)
-                .field(QStringLiteral("首次恢复前所有者已附加"), launch->ownerAttachedBeforeResume ? QStringLiteral("是") : QStringLiteral("否"), true)
-                .field(QStringLiteral("首次恢复前入口已武装"), launch->breakpointArmedBeforeResume ? QStringLiteral("是") : QStringLiteral("否"), true)
-                .field(QStringLiteral("初始挂起已释放"), launch->initialSuspendReleased ? QStringLiteral("是") : QStringLiteral("否"), true)
-                .field(QStringLiteral("最早 TLS/loader 覆盖"), sourceText(QStringLiteral("未覆盖")))
-                .field(QStringLiteral("API Agent 就绪"), sourceText(QStringLiteral("未知")))
+            document.section(QStringLiteral("启动过程"))
+                .field(QStringLiteral("以挂起方式创建"), launch->createdSuspended ? QStringLiteral("是") : QStringLiteral("否"), true)
+                .field(QStringLiteral("运行前已附加调试"), launch->ownerAttachedBeforeResume ? QStringLiteral("是") : QStringLiteral("否"), true)
+                .field(QStringLiteral("运行前已设好入口断点"), launch->breakpointArmedBeforeResume ? QStringLiteral("是") : QStringLiteral("否"), true)
+                .field(QStringLiteral("已开始运行"), launch->initialSuspendReleased ? QStringLiteral("是") : QStringLiteral("否"), true)
+                .field(QStringLiteral("入口之前的 TLS 与加载器代码"), sourceText(QStringLiteral("不在监视范围内")))
                 .field(QStringLiteral("诊断阶段"), QString::fromLatin1(launch->stage))
                 .field(QStringLiteral("Win32 错误"), QString::number(launch->win32Error));
         }
@@ -1814,23 +2084,24 @@ namespace
         if (!m_runCondition.isEmpty())
         {
             const auto& report = m_conditionReport; // 与冻结条件原文对应的三个真实计数。
-            document.section(QStringLiteral("停点条件回执"))
-                .field(QStringLiteral("真／假／未知次数"), QStringLiteral("%1 / %2 / %3")
+            document.section(QStringLiteral("停下条件结果"))
+                .field(QStringLiteral("真／假／无法判断次数"), QStringLiteral("%1 / %2 / %3")
                     .arg(report.trueCount).arg(report.falseCount).arg(report.unknownCount));
             if (const auto& decision = report.last)
             {
                 const auto truth = decision->evaluation.truth; // 从求值器返回，不由继续状态推断。
-                document.field(QStringLiteral("最近条件结论"), truth == rules::Truth::True ? sourceText(QStringLiteral("条件为真，命中停点"))
-                    : truth == rules::Truth::False ? sourceText(QStringLiteral("条件为假")) : sourceText(QStringLiteral("条件未知")))
+                document.field(QStringLiteral("最近一次结果"), truth == rules::Truth::True ? sourceText(QStringLiteral("条件为真，已停下"))
+                    : truth == rules::Truth::False ? sourceText(QStringLiteral("条件为假，已自动继续"))
+                    : sourceText(QStringLiteral("无法判断，已自动继续")))
                     .field(QStringLiteral("条件事件序号"), QString::number(decision->event.serial))
                     .field(QStringLiteral("条件停止组"), QString::fromStdString(decision->groupId))
                     .field(QStringLiteral("条件求值时修订"), QString::number(decision->stateRevision));
                 if (decision->evaluation.fault != rules::EvaluationFault::None)
                 {
-                    document.field(QStringLiteral("条件求值故障"), decision->evaluation.fault == rules::EvaluationFault::Budget
-                        ? sourceText(QStringLiteral("超出求值预算"))
+                    document.field(QStringLiteral("条件计算出错"), decision->evaluation.fault == rules::EvaluationFault::Budget
+                        ? sourceText(QStringLiteral("条件太复杂，超出计算上限；请简化条件"))
                         : decision->evaluation.fault == rules::EvaluationFault::DivisionByZero
-                            ? sourceText(QStringLiteral("除数为零，条件未知")) : sourceText(QStringLiteral("求值输入无效")));
+                            ? sourceText(QStringLiteral("除数为零，结果无法判断")) : sourceText(QStringLiteral("条件引用的数据不可用")));
                     // 完整故障ID区分正则预算、输入和数值失败；名称仍来自共享求值器。
                     const auto fault = rules::EvaluationFaultId(decision->evaluation.fault); // 借用静态UTF-8诊断名。
                     document.field(QStringLiteral("诊断阶段"),
@@ -1838,8 +2109,8 @@ namespace
                 }
                 if (decision->failureStage || decision->release == native::ReleaseResult::Continued)
                 {
-                    document.field(QStringLiteral("自动继续回执"), decision->failureStage
-                        ? sourceText(QStringLiteral("继续未确认")) : sourceText(QStringLiteral("已自动继续")));
+                    document.field(QStringLiteral("自动继续"), decision->failureStage
+                        ? sourceText(QStringLiteral("未能确认已继续，请点“结束并恢复”")) : sourceText(QStringLiteral("已自动继续")));
                     if (decision->failureStage)
                     {
                         // 清退会更新主诊断，条件区仍保留这笔自动继续的原始失败信息。
@@ -1852,16 +2123,16 @@ namespace
         if (const auto& pause = m_result.armedPause)
         {
             // 主动中断回执独立于断点命中；被真实命中抢先时仍保留原暂停请求结果。
-            document.section(QStringLiteral("主动暂停回执"))
+            document.section(QStringLiteral("手动暂停"))
                 .field(QStringLiteral("请求 ID"), QString::fromStdString(pause->request.requestId))
-                .field(QStringLiteral("主动暂停状态"), sourceText(
-                    pause->state == native::NativeArmedPauseState::Pending ? QStringLiteral("等待暂停事件") :
-                    pause->state == native::NativeArmedPauseState::Held ? QStringLiteral("已主动暂停") :
-                    pause->state == native::NativeArmedPauseState::Preempted ? QStringLiteral("真实事件先于主动暂停") :
-                    pause->state == native::NativeArmedPauseState::Cancelled ? QStringLiteral("暂停请求已取消") :
+                .field(QStringLiteral("暂停结果"), sourceText(
+                    pause->state == native::NativeArmedPauseState::Pending ? QStringLiteral("正在暂停") :
+                    pause->state == native::NativeArmedPauseState::Held ? QStringLiteral("已暂停") :
+                    pause->state == native::NativeArmedPauseState::Preempted ? QStringLiteral("暂停前先命中了断点") :
+                    pause->state == native::NativeArmedPauseState::Cancelled ? QStringLiteral("暂停已取消") :
                     pause->state == native::NativeArmedPauseState::Ended ? QStringLiteral("目标已退出") :
                     pause->state == native::NativeArmedPauseState::RecoveryRequired ? QStringLiteral("需要恢复") :
-                    QStringLiteral("暂停请求被拒绝")))
+                    QStringLiteral("暂停被拒绝")))
                 .field(QStringLiteral("诊断阶段"), QString::fromLatin1(pause->stage))
                 .field(QStringLiteral("Win32 错误"), QString::number(pause->win32Error));
             if (pause->event)
@@ -1871,23 +2142,23 @@ namespace
         }
         if (const auto& follow = m_result.executionFollow; !m_runImageWrite && follow)
         {
-            document.section(QStringLiteral("同址写转执行回执"))
+            document.section(QStringLiteral("改为监视执行"))
                 .field(QStringLiteral("请求 ID"), QString::fromStdString(follow->request.stop.requestId))
-                .field(QStringLiteral("转换已确认"), follow->converted ? QStringLiteral("是") : QStringLiteral("否"), true)
-                .field(QStringLiteral("失败回滚已确认"), follow->rollbackComplete ? QStringLiteral("是") : QStringLiteral("否"), true)
+                .field(QStringLiteral("已改为监视执行"), follow->converted ? QStringLiteral("是") : QStringLiteral("否"), true)
+                .field(QStringLiteral("失败后已恢复原断点"), follow->rollbackComplete ? QStringLiteral("是") : QStringLiteral("否"), true)
                 .field(QStringLiteral("诊断阶段"), QString::fromLatin1(follow->stage))
                 .field(QStringLiteral("Win32 错误"), QString::number(follow->win32Error))
-                .field(QStringLiteral("关注地址"), QStringLiteral("0x%1").arg(follow->request.address, 0, 16));
-            document.note(QStringLiteral("转换本身不是执行证据，原写入事件不会变成执行入口尝试。"));
+                .field(QStringLiteral("监视地址"), QStringLiteral("0x%1").arg(follow->request.address, 0, 16));
+            document.note(QStringLiteral("改为监视执行只改变断点；原来的写入事件仍按写入记录。"));
         }
         if (const auto& follow = m_result.imageExecutionFollow)
         {
             // 读取本次原事务，不用后续编辑或原写入事件冒充执行命中。
             const auto& stop = follow->request.stop; // 原转换请求的授权来源，不从当前停止组补入。
-            document.section(QStringLiteral("映像执行入口转换回执"))
+            document.section(QStringLiteral("切换执行入口"))
                 .field(QStringLiteral("请求 ID"), QString::fromStdString(stop.requestId))
-                .field(QStringLiteral("转换已确认"), follow->converted ? QStringLiteral("是") : QStringLiteral("否"), true)
-                .field(QStringLiteral("失败回滚已确认"), follow->rollbackComplete ? QStringLiteral("是") : QStringLiteral("否"), true)
+                .field(QStringLiteral("已切换"), follow->converted ? QStringLiteral("是") : QStringLiteral("否"), true)
+                .field(QStringLiteral("失败后已恢复原断点"), follow->rollbackComplete ? QStringLiteral("是") : QStringLiteral("否"), true)
                 .field(QStringLiteral("诊断阶段"), QString::fromLatin1(follow->stage))
                 .field(QStringLiteral("Win32 错误"), QString::number(follow->win32Error))
                 .field(QStringLiteral("原绑定地址"), QStringLiteral("0x%1").arg(follow->previousAddress, 0, 16))
@@ -1911,9 +2182,9 @@ namespace
             }
             else
             {
-                document.field(QStringLiteral("关注地址"), QStringLiteral("0x%1").arg(follow->request.address, 0, 16));
+                document.field(QStringLiteral("监视地址"), QStringLiteral("0x%1").arg(follow->request.address, 0, 16));
             }
-            document.note(QStringLiteral("转换本身不是执行证据，原写入事件不会变成执行入口尝试。"));
+            document.note(QStringLiteral("改为监视执行只改变断点；原来的写入事件仍按写入记录。"));
         }
         if (m_lastImageWriteStop)
         {
@@ -1939,18 +2210,19 @@ namespace
             }
             if (hit && hit->dataChange)
             {
-                document.section(QStringLiteral("最近写入停点"))
+                document.section(QStringLiteral("最近一次写入命中"))
                     .field(QStringLiteral("变化字节掩码"), QString::number(hit->dataChange->changedByteMask));
             }
             else if (hit)
             {
-                document.section(QStringLiteral("最近执行入口尝试"))
+                document.section(QStringLiteral("最近一次执行命中"))
                     .field(QStringLiteral("指令地址"), QStringLiteral("0x%1").arg(hit->address, 0, 16));
             }
             if (thread != threads.end())
             {
                 document.field(QStringLiteral("命中线程 TID"), QString::number(thread->tid))
-                    .field(QStringLiteral("线程创建 FILETIME"), QString::number(thread->creationTime));
+                    .field(QStringLiteral("线程启动于"), FormatProcessStartTime(thread->creationTime))
+                    .field(QStringLiteral("线程 FILETIME"), QString::number(thread->creationTime));
             }
             AppendThreadEnrollment(document, &*m_lastStop); // 最近命中只读自己的冻结来源，不能拿当前step补值。
             if (m_lastStop->stack != m_result.stack)
@@ -1961,7 +2233,7 @@ namespace
         if (const auto& step = m_result.step)
         {
             // 回执始终属于实际提交的请求；地址为机器指令坐标，不冒充源码行。
-            document.section(QStringLiteral("原生步进回执"));
+            document.section(QStringLiteral("单步结果"));
             AppendNativeStepFields(document, *step); // 三种控制入口共用实际回执字段，避免独立维护过期投影。
             const bool sameEvent = step->observedEvent && step->stopGroupId && m_result.pending &&
                 m_result.group && *step->observedEvent == m_result.pending->event &&
@@ -1974,22 +2246,22 @@ namespace
         }
         if (m_result.breakpoint && !m_result.breakpoint->imageWritePages && !m_result.breakpoint->executionRanges.empty())
         {
-            document.section(QStringLiteral("已纳入执行范围"));
+            document.section(QStringLiteral("已监视的执行范围"));
             for (const auto& range : m_result.breakpoint->executionRanges)
             {
-                document.field(QStringLiteral("范围起点 / 字节数 / 分配基址"),
+                document.field(QStringLiteral("起点 / 字节数 / 分配基址"),
                     QStringLiteral("0x%1 / %2 / 0x%3").arg(range.base, 0, 16).arg(range.bytes)
                         .arg(range.allocationBase, 0, 16));
             }
         }
         if (const auto& added = m_result.executionRange; !m_runImageWrite && added)
         {
-            document.section(QStringLiteral("执行范围纳入回执"))
+            document.section(QStringLiteral("追加执行范围"))
                 .field(QStringLiteral("请求 ID"), QString::fromStdString(added->request.stop.requestId))
                 .field(QStringLiteral("新范围起点"), QStringLiteral("0x%1").arg(added->request.address, 0, 16))
                 .field(QStringLiteral("范围字节数"), QString::number(added->request.bytes))
-                .field(QStringLiteral("范围已纳入"), added->added ? QStringLiteral("是") : QStringLiteral("否"), true)
-                .field(QStringLiteral("新增范围回滚完整"), added->rollbackComplete ? QStringLiteral("是") : QStringLiteral("否"), true)
+                .field(QStringLiteral("已加入监视"), added->added ? QStringLiteral("是") : QStringLiteral("否"), true)
+                .field(QStringLiteral("失败后已撤回"), added->rollbackComplete ? QStringLiteral("是") : QStringLiteral("否"), true)
                 .field(QStringLiteral("诊断阶段"), QString::fromLatin1(added->stage))
                 .field(QStringLiteral("Win32 错误"), QString::number(added->win32Error));
         }
@@ -2022,31 +2294,29 @@ namespace
         }
         if (const auto observed = native::NativeExecutionFromOwnedStop(m_result))
         {
-            document.section(QStringLiteral("当前执行观测"))
-                .field(QStringLiteral("执行观测类型"), observed->kind == native::NativeExecutionKind::InstructionCompleted
-                    ? QStringLiteral("单指令已完成") : QStringLiteral("执行入口尝试"), true)
+            document.section(QStringLiteral("当前执行命中"))
+                .field(QStringLiteral("命中类型"), observed->kind == native::NativeExecutionKind::InstructionCompleted
+                    ? QStringLiteral("单条指令已执行") : QStringLiteral("即将执行监视地址"), true)
                 .field(QStringLiteral("指令地址"), QStringLiteral("0x%1").arg(observed->instructionAddress, 0, 16))
-                .field(QStringLiteral("原生事件序号"), QString::number(observed->event.serial));
+                .field(QStringLiteral("事件序号"), QString::number(observed->event.serial));
         }
         if (m_executionShown.receipt || !m_executionShown.result)
         {
-            document.section(QStringLiteral("原生停点证据归档回执"))
-                .field(QStringLiteral("项目结果"), QString::fromLatin1(m_executionShown.result.detail))
-                .field(QStringLiteral("Win32 错误"), QString::number(m_executionShown.result.nativeError))
-                .field(QStringLiteral("同事件原坐标"), m_executionShown.duplicate ? QStringLiteral("是") : QStringLiteral("否"), true)
-                .field(QStringLiteral("停点证据追加停止"), m_executionShown.blocked ? QStringLiteral("是") : QStringLiteral("否"), true);
+            document.section(QStringLiteral("命中现场保存结果"))
+                .field(QStringLiteral("结果"), ProjectFailureText(m_executionShown.result))
+                .field(QStringLiteral("同一事件已保存过"), m_executionShown.duplicate ? QStringLiteral("是") : QStringLiteral("否"), true)
+                .field(QStringLiteral("已停止继续保存"), m_executionShown.blocked ? QStringLiteral("是") : QStringLiteral("否"), true);
             if (m_executionShown.duplicate && m_executionShown.blockedFailure)
             {
                 const auto& failure = *m_executionShown.blockedFailure; // 原成功坐标与后续坏尾原因同时可查。
-                document.field(QStringLiteral("首次停点证据阻断"), QString::fromLatin1(failure.result.detail))
-                    .field(QStringLiteral("Win32 错误"), QString::number(failure.result.nativeError));
+                document.field(QStringLiteral("首次保存失败原因"), ProjectFailureText(failure.result));
                 if (failure.receipt)
                 {
-                    document.field(QStringLiteral("阻断段号"), QString::number(failure.receipt->ordinal));
+                    document.field(QStringLiteral("失败段号"), QString::number(failure.receipt->ordinal));
                     for (const auto* boundary : {&failure.receipt->raw.written, &failure.receipt->raw.flushed})
                     {
                         document.field(boundary == &failure.receipt->raw.written
-                                ? QStringLiteral("停点证据阻断写入坐标") : QStringLiteral("停点证据阻断刷盘坐标"),
+                                ? QStringLiteral("失败时写入位置") : QStringLiteral("失败时落盘位置"),
                             *boundary ? QStringLiteral("%1 / %2 / %3").arg((*boundary)->byteOffset)
                                 .arg((*boundary)->blockOrdinal).arg((*boundary)->lastSequence) : QStringLiteral("未取得"));
                     }
@@ -2054,17 +2324,17 @@ namespace
             }
             if (const auto& observed = m_executionShown.observation)
             {
-                document.field(QStringLiteral("后端实例 ID"), QString::fromStdString(observed->event.backendInstanceId))
-                    .field(QStringLiteral("原生事件序号"), QString::number(observed->event.serial))
-                    .field(QStringLiteral("PID"), QString::number(observed->pid))
-                    .field(QStringLiteral("创建 FILETIME"), QString::number(observed->processCreationFileTime))
+                document.field(QStringLiteral("进程"), FormatProcessInstance(observed->pid, observed->processCreationFileTime))
                     .field(QStringLiteral("线程 TID"), QString::number(observed->thread.tid))
-                    .field(QStringLiteral("线程创建 FILETIME"), QString::number(observed->thread.creationTime));
+                    .field(QStringLiteral("后端实例 ID"), QString::fromStdString(observed->event.backendInstanceId))
+                    .field(QStringLiteral("事件序号"), QString::number(observed->event.serial))
+                    .field(QStringLiteral("进程 FILETIME"), QString::number(observed->processCreationFileTime))
+                    .field(QStringLiteral("线程 FILETIME"), QString::number(observed->thread.creationTime));
             }
             if (const auto& observed = m_executionShown.imageWriteObservation)
             {
                 const auto& write = observed->write; // 使用点击保存时冻结的写事务，不读取后续停点。
-                document.section(QStringLiteral("已归档映像写事务"))
+                document.section(QStringLiteral("已保存的映像页写入"))
                     .field(QStringLiteral("后端实例 ID"), QString::fromStdString(observed->event.backendInstanceId))
                     .field(QStringLiteral("原生事件序号"), QString::number(observed->event.serial))
                     .field(QStringLiteral("PID"), QString::number(observed->pid))
@@ -2085,12 +2355,12 @@ namespace
             }
             if (const auto& saved = m_executionShown.receipt)
             {
-                document.field(QStringLiteral("raw-native 段号"), QString::number(saved->ordinal))
-                    .field(QStringLiteral("同步回读核验"), saved->verified ? QStringLiteral("是") : QStringLiteral("否"), true)
+                document.field(QStringLiteral("采样数据段号"), QString::number(saved->ordinal))
+                    .field(QStringLiteral("已重新读取确认"), saved->verified ? QStringLiteral("是") : QStringLiteral("否"), true)
                     .field(QStringLiteral("SHA-256"), QString::fromStdString(saved->sha256));
                 for (const auto* boundary : {&saved->raw.written, &saved->raw.flushed})
                 {
-                    document.field(boundary == &saved->raw.written ? QStringLiteral("原生证据写入坐标") : QStringLiteral("原生证据刷盘坐标"),
+                    document.field(boundary == &saved->raw.written ? QStringLiteral("写入位置") : QStringLiteral("落盘位置"),
                         *boundary ? QStringLiteral("%1 / %2 / %3").arg((*boundary)->byteOffset)
                             .arg((*boundary)->blockOrdinal).arg((*boundary)->lastSequence) : QStringLiteral("未取得"));
                 }
@@ -2104,8 +2374,134 @@ namespace
         QWidget::changeEvent(event);
         if (event->type() == QEvent::LanguageChange && m_work)
         {
+            m_conditionHelpMode = -1; // 条件说明与示例按新语言重建。
+            m_siteSelector->Retranslate();
             refresh();
         }
+    }
+
+    // 进程名按 PID + 创建时间缓存：同一实例只查询一次，换实例时重新查询。
+    QString DataWriteWatchPage::targetText()
+    {
+        if (!m_result.pid)
+        {
+            return QString();
+        }
+        if (m_nameCachePid != m_result.pid || m_nameCacheCreation != m_result.processCreationTime)
+        {
+            m_nameCachePid = m_result.pid;
+            m_nameCacheCreation = m_result.processCreationTime;
+            m_nameCache = SameInstanceProcessName(m_result.pid, m_result.processCreationTime);
+        }
+        return FormatProcessInstance(m_result.pid, m_result.processCreationTime, m_nameCache);
+    }
+
+    // 三个步进按钮与快捷键共用：采集会话占用时交给采集绑定，否则冻结当前停点走原步进路径。
+    void DataWriteWatchPage::stepWith(native::NativeStepMode mode)
+    {
+        auto* button = mode == native::NativeStepMode::Into ? m_stepInto
+            : mode == native::NativeStepMode::OverCall ? m_stepOver : m_stepOut; // 与方式对应的按钮。
+        if (!button->isEnabled())
+        {
+            return;
+        }
+        if (m_captureBinding->OwnsTarget())
+        {
+            m_captureBinding->Execute(mode == native::NativeStepMode::Into ? DataWatchToolbarAction::Into
+                : mode == native::NativeStepMode::OverCall ? DataWatchToolbarAction::OverCall : DataWatchToolbarAction::Out);
+            return;
+        }
+        {
+            const QSignalBlocker blocked(m_stepMode); // 同步内部方式草稿，不触发额外刷新。
+            m_stepMode->setCurrentIndex(m_stepMode->findData(static_cast<int>(mode)));
+        }
+        submit(Action::Step, m_result, mode); // 与总览工具条相同：显式传入当前停点和方式。
+    }
+
+    // 快捷键只在对应按钮可用时生效，行为与点击按钮完全相同。
+    void DataWriteWatchPage::triggerShortcut(WatchShortcut shortcut)
+    {
+        switch (shortcut)
+        {
+        case WatchShortcut::Continue:
+            if (m_continue->isEnabled())
+            {
+                m_continue->click();
+            }
+            break;
+        case WatchShortcut::StepOver:
+            stepWith(native::NativeStepMode::OverCall);
+            break;
+        case WatchShortcut::StepInto:
+            stepWith(native::NativeStepMode::Into);
+            break;
+        case WatchShortcut::StepOut:
+            stepWith(native::NativeStepMode::Out);
+            break;
+        }
+    }
+
+    // 模块方式且已选进程：在该进程已加载的模块里选；否则打开文件选择框。
+    void DataWriteWatchPage::browseTarget()
+    {
+        const auto kind = m_siteKind->currentData().toInt(); // 当前监视方式。
+        const bool imageAttachment = kind == 6 || kind == 7;
+        PrivateAddressWatchTarget process; // 已选进程，只取 PID 与创建时间。
+        if (imageAttachment && m_privateFields->Prepare(process, false, false))
+        {
+            const QPointer<DataWriteWatchPage> alive(this); // 模态选择窗期间页面可能关闭。
+            const auto picked = PickProcessModule(this, process.pid, process.creation,
+                QFileInfo(m_image->text().trimmed()).fileName());
+            if (alive && picked && !m_owner)
+            {
+                m_image->setText(picked->modulePath);
+            }
+            return;
+        }
+        const auto path = QFileDialog::getOpenFileName(this, sourceText(imageAttachment ? QStringLiteral("选择模块文件")
+            : kind == 8 ? QStringLiteral("选择要启动的程序") : QStringLiteral("选择测试程序")),
+            m_image->text(), sourceText(imageAttachment
+                ? QStringLiteral("Windows 模块 (*.exe *.dll)") : QStringLiteral("Windows 程序 (*.exe)")));
+        if (!path.isEmpty())
+        {
+            m_image->setText(path);
+        }
+    }
+
+    // 跳转按钮只依赖当前结果：进程身份、命中地址与程序/模块路径；缺少哪项就禁用哪个并写原因。
+    void DataWriteWatchPage::updateJumpButtons()
+    {
+        const bool hasProcess = m_result.pid && m_result.processCreationTime; // 是否有可跳转的进程实例。
+        std::uint64_t address = 0; // 命中地址：执行命中取指令地址，写入命中取监视地址。
+        if (m_result.breakpointHit && m_result.breakpointHit->address)
+        {
+            address = m_result.breakpointHit->address;
+        }
+        else if (m_result.registers)
+        {
+            address = m_result.registers->rip;
+        }
+        else if (m_result.breakpoint && m_result.breakpoint->address)
+        {
+            address = m_result.breakpoint->address;
+        }
+        const auto path = !m_runImage.isEmpty() ? m_runImage : QString(); // 本次监控的程序或模块路径。
+        m_openAddress->setProperty("ksword_target_address", QVariant::fromValue<qulonglong>(address));
+        m_locateModule->setProperty("ksword_target_path", path);
+        m_openProcess->setEnabled(hasProcess);
+        m_openAddress->setEnabled(hasProcess && address != 0);
+        m_locateModule->setEnabled(!path.isEmpty());
+        m_openProcess->setAccessibleName(sourceText(QStringLiteral("进程详情")));
+        m_openProcess->setToolTip(hasProcess ? sourceText(QStringLiteral("打开目标进程的详情窗口。"))
+            : sourceText(QStringLiteral("开始监控后可用。")));
+        m_openAddress->setAccessibleName(sourceText(QStringLiteral("在内存工作台查看")));
+        m_openAddress->setToolTip(m_openAddress->isEnabled()
+            ? sourceText(QStringLiteral("在内存工作台打开命中地址 0x%1。")).arg(QString::number(address, 16))
+            : sourceText(QStringLiteral("命中后可用。")));
+        m_locateModule->setAccessibleName(sourceText(QStringLiteral("在文件页定位")));
+        m_locateModule->setToolTip(m_locateModule->isEnabled()
+            ? sourceText(QStringLiteral("在文件页定位 %1。")).arg(QFileInfo(path).fileName())
+            : sourceText(QStringLiteral("启动程序或模块断点后可用。")));
     }
 }
 

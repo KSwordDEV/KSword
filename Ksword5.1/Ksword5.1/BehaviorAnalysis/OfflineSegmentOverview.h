@@ -19,7 +19,10 @@ class QDialog;
 class QLabel;
 class QLineEdit;
 class QButtonGroup;
+class QMenu;
+class QModelIndex;
 class QPushButton;
+class QShortcut;
 class QStackedWidget;
 class QTableView;
 class QTimer;
@@ -30,6 +33,7 @@ namespace ks::ui
 {
     class AsyncOperation;
     class FlowLayout;
+    class InlineProgressStrip;
     class ResultTableHost;
     class StructuredFieldView;
     struct FieldDocument;
@@ -75,6 +79,15 @@ namespace ks::behavior_analysis
         std::function<void()> openBreakpointPage; // 工作台负责切换到已经登记的全局断点页。
         std::function<void()> activateOverview; // 浮窗的归档动作受理后定位共用总览。
         std::function<bool(const Ksword::Evidence::NativeExecutionSiteDraft&)> prepareExecutionDraft; // 将已核验来源交给统一断点编辑页准备草稿，不覆盖原编辑器。
+        // 空态面板的三个入口由工作台接线；未接线时对应按钮隐藏，不显示无效入口。
+        std::function<void()> requestCreateProject; // “新建项目”：调用工作台已有的新建项目流程。
+        std::function<void()> requestOpenProject; // “打开项目”：调用工作台已有的打开项目流程。
+        std::function<void()> requestShowSamples; // “查看采样”：切到项目页的采样列表。
+        // “仅 ETW（单个提供程序）”监控入口：只记录一个 ETW 提供程序的事件，不注入目标。
+        // 入参 pid/creationTime：开始面板选中的进程（PID + 启动时间，用于确认 PID 没有被复用）；
+        //      provider：ETW 提供程序 GUID；processName：进程名，只用于状态文字。
+        // 返回：已提交后台会话时为 true；条件不满足时返回 false，原因写进开始面板状态行。
+        bool startEtwOnlyCapture(quint32 pid, quint64 creationTime, const QUuid& provider, const QString& processName);
         // 接入现有写入/执行owner的动作端口，不创建采集器或第二个原生控制器。
         void setNativeWatchToolbar(std::shared_ptr<DataWatchToolbarPort> toolbar);
         void setProcessGroupToolbar(std::shared_ptr<ProcessGroupToolbarPort> toolbar); // 复用显式集合的暂停/恢复入口。
@@ -146,7 +159,54 @@ namespace ks::behavior_analysis
         void updateSelectedObjectActions(); // 当前快照/owner不匹配时禁用，保留用户选择来源。
         // 按动作自然宽度、当前屏幕工作区计算浮窗尺寸下限。不改内嵌栏布局。
         void fitFloatingActionToolbar();
-        void startLive();
+        // —— 页内会话工具行与空态（OfflineSegmentOverview.SessionBar.cpp）——
+        // 创建页内常用会话动作行；返回行控件，由构造函数放在归档工具行下方。
+        QWidget* createSessionBar();
+        // 刷新会话行文字、挂起计数和调试工具条按钮状态；不查询现场。
+        void updateSessionBar();
+        // 创建“没有打开采样”空态面板；返回面板，由构造函数放进证据页。
+        QWidget* createEmptyState(QWidget* parent);
+        // 按当前项目与采样状态切换空态面板和事件区的显隐及按钮文字。
+        void updateEmptyState();
+        // 用户点击页内按钮或快捷键时显示/隐藏浮动调试工具条；visible 为目标状态。
+        void setDebugToolbarVisible(bool visible);
+        // 快捷键入口：显示调试工具条并把键盘焦点移到第一个可用按钮。
+        void focusDebugToolbar();
+        // 打开会话详情窗口，显示当前监控状态、网络状态和目标进程。
+        void showSessionDetails();
+        // 列出当前采样中由本次监控接管的进程（“名称（PID）”）；suspended 返回其中已挂起的数量。
+        QStringList captureMemberLabels(int* suspended = nullptr) const;
+        // 高危会话动作的统一确认；返回用户是否确认。action 是按钮文字，risk 写后果与恢复方法。
+        bool confirmSessionAction(const QString& action, const QString& headline, const QString& risk);
+        // —— 事件跳转（OfflineSegmentOverview.Navigation.cpp）——
+        // 向菜单追加“转到进程 / 文件页定位 / 注册表 / 服务 / 内存工作台”等动作；返回追加的动作数。
+        int addEventNavigationActions(QMenu& menu, const SegmentRow& row);
+        // 事件行的全部跳转：本组的进程/文件/注册表/服务跳转 + API/回调记录的 PID 与地址跳转 + 命中规则入口；返回动作数。
+        int addEventRowActions(QMenu& menu, const SegmentRow& row);
+        // 命中规则入口：“在规则管理中查看”“查看原规则”；多条命中时用子菜单列出。返回动作数。
+        int addBehaviorRuleActions(QMenu& menu, const SegmentRow& row);
+        // 双击事件行：打开该行所属进程的详情；没有 PID 时打开字段详情。
+        void openEventRowProcess(const SegmentRow& row, const QModelIndex& index);
+        // 创建详情区上方的“转到”按钮行；返回行控件。
+        QWidget* createTargetActions(QWidget* parent);
+        // 按当前选中记录更新“转到”按钮的可见性与说明。
+        void updateTargetActions();
+        // 把事件行的进程转成对象工具条可用的冻结目标；没有 PID 与启动时间时返回空。
+        std::shared_ptr<const PropagationObjectContext> rowObjectContext(const SegmentRow& row) const;
+        // —— 时间筛选（OfflineSegmentOverview.TimeRange.cpp）——
+        // 把时间刻度转成输入框文字：FILETIME 显示本地时间，QPC 保留原始计数。
+        QString formatTimeBound(const QString& clockKey, quint64 value) const;
+        // 解析输入框文字为时间刻度；支持本地时间、相对开始秒数（+秒）以及拖选留下的精确值。
+        bool parseTimeBound(const QString& clockKey, const QString& text, bool start, std::optional<quint64>& bound) const;
+        // 返回当前快照中指定时钟最早的刻度，用于“+秒”换算；没有记录时返回空。
+        std::optional<quint64> earliestClockValue(const QString& clockKey) const;
+        // 瀑布拖选后填入输入框，同时记住精确刻度，避免显示到毫秒造成的误差。
+        void setTimeDraft(const QString& clockKey, std::optional<quint64> low, std::optional<quint64> high);
+        // 判断输入框是否仍是已应用范围的显示文字，供“恢复实时”决定是否清空草稿。
+        bool timeDraftMatchesApplied() const;
+        // —— 读取状态 ——
+        // 生成当前读取状态的完整技术说明（路径、字节、段号、错误码），供“读取详情”按钮展示。
+        QString archiveStatusDetail(bool live, bool mixed, bool callback) const;
         void stopLive();
         void refreshLive(bool final = false);
         void finishLive(const LiveEtwReceipt& result);
@@ -221,7 +281,30 @@ namespace ks::behavior_analysis
         SegmentWaterfall* m_waterfall = nullptr; // 来源为已显示记录的被动时间视图。
         BehaviorAnalysisPropagationGraph* m_propagation = nullptr; // 同采样全部保留关系的传播图，与原包详情联动。
         QPointer<QDialog> m_propagationWindow; // 总览拥有的独立图窗，隐藏时保留相机和选择。
-        QPushButton* m_fullscreenGraph = nullptr; // 总览工具行中明确的全屏关系图入口。
+        QPushButton* m_fullscreenGraph = nullptr; // 会话行里的“关系图”入口，打开独立关系图窗口。
+        QWidget* m_sessionBar = nullptr; // 页内常用会话动作行：开始、添加、暂停、继续、结束、恢复实时、关系图、会话详情。
+        QPushButton* m_sessionDetails = nullptr; // “会话详情”：查看当前监控状态与目标进程。
+        QPushButton* m_debugToolbarToggle = nullptr; // “调试工具条”：手动显示或隐藏浮动调试工具条。
+        QShortcut* m_debugToolbarShortcut = nullptr; // 登记到快捷键目录的“聚焦调试工具条”快捷键。
+        QLabel* m_suspendedStatus = nullptr; // 会话行末尾的挂起状态，如“已挂起 2 个进程”。
+        QWidget* m_emptyState = nullptr; // 没有打开采样时替代事件区的空态面板。
+        QLabel* m_emptyTitle = nullptr; // 空态标题。
+        QLabel* m_emptyText = nullptr; // 空态说明（下一步做什么）。
+        QPushButton* m_emptyPrimary = nullptr; // 空态主动作：开始监控或新建项目。
+        QPushButton* m_emptySecondary = nullptr; // 空态次动作：查看采样或打开项目。
+        QWidget* m_evidenceBody = nullptr; // 瀑布、事件表与详情所在的分隔区，空态时隐藏。
+        QWidget* m_targetActions = nullptr; // 详情区上方的“转到”按钮行。
+        QPushButton* m_targetMenuButton = nullptr; // “转到…”按钮，菜单内容随当前记录生成。
+        ks::ui::InlineProgressStrip* m_readProgress = nullptr; // 读取采样的页内进度行，带取消。
+        quint64 m_readProgressRun = 0; // 当前读取占用的进度轮次，迟到的收尾不会隐藏新一轮进度。
+        QPushButton* m_archiveMenuButton = nullptr; // “更多”菜单：打开单独的采样数据文件等低频动作。
+        QToolButton* m_statusDetails = nullptr; // 读取状态旁的“读取详情”按钮，展开完整技术说明。
+        QString m_statusDetailText; // 最近一次读取状态的完整技术说明，按需在弹窗中显示。
+        quint32 m_latestOsError = 0; // 最新读取失败时的 Win32 错误码，零表示未知。
+        std::optional<quint64> m_exactStart; // 瀑布拖选写入的精确起点，输入框文字未改动时优先使用。
+        std::optional<quint64> m_exactEnd; // 瀑布拖选写入的精确终点（不含）。
+        QString m_exactStartText; // 与 m_exactStart 对应的输入框文字。
+        QString m_exactEndText; // 与 m_exactEnd 对应的输入框文字。
         QTableView* m_table = nullptr; // 事件列表的真实焦点控件。
         QWidget* m_categories = nullptr; // 唯一类别图标行，含完整业务及归档原始类别。
         QButtonGroup* m_categoryButtons = nullptr; // 非互斥多选；空选表示全部。
@@ -243,16 +326,19 @@ namespace ks::behavior_analysis
         QLineEdit* m_end = nullptr; // 时间终点草稿。
         QPushButton* m_apply = nullptr; // 提交时间草稿。
         QPushButton* m_reset = nullptr; // 清空时间过滤。
-        QPushButton* m_open = nullptr; // 打开独立 Stored 文件。
         QPushButton* m_retry = nullptr; // 重读上一次请求的文件。
-        QPushButton* m_cancel = nullptr; // 取消归档读取并保留当前显示。
         QPushButton* m_earlierWindow = nullptr; // 查看当前三路原序号边界以前的记录。
         QPushButton* m_laterWindow = nullptr; // 返回上一个成功打开的较近窗口。
         QPushButton* m_latestWindow = nullptr; // 查看同一采样的最近窗口。
         QLabel* m_status = nullptr; // 最新读取回执及可读范围。
         QLabel* m_filterStatus = nullptr; // 结果数量或时间草稿错误。
+        QWidget* m_ruleFailureBar = nullptr; // 行为规则没有运行时的提示行：原因 + 打开规则管理 + 重新读取。
+        QLabel* m_ruleFailureText = nullptr; // 规则没有运行的真实原因。
+        QPushButton* m_ruleManagerButton = nullptr; // “打开规则管理”，调用 RequestShowBehaviorRule(空 ID)。
+        QPushButton* m_ruleRetryButton = nullptr; // “重新读取”，与工具行的重新读取同一入口。
         QLabel* m_objectStatus = nullptr; // 通过菜单显式查看的对象证据。
         OfflineObjectEvidence* m_objects = nullptr; // 当前证据的可导航对象引用。
+        ObjectContextMenu* m_objectMenu = nullptr; // 对象证据菜单（证据面板持有），关系图节点菜单借它填“对象证据”子菜单。
         QToolButton* m_archiveRelationToggle = nullptr; // 归档关系区的可聚焦展开入口。
         QWidget* m_archiveRelationPanel = nullptr; // 仅在归档窗口内显示的关系浏览区。
         QLabel* m_archiveRelationStatus = nullptr; // 空窗口、操作提示或隐藏原行的反馈。
@@ -309,10 +395,6 @@ namespace ks::behavior_analysis
         QSet<quint16> m_filterCategories; // 当前选中的实际归档类别。
         ks::ui::AsyncOperation* m_liveOperation = nullptr; // 原生会话只在后台启动和收尾。
         QTimer* m_liveTimer = nullptr; // 有新事件时发布同一总览快照。
-        QLineEdit* m_pidInput = nullptr; // 本次启动的目标 PID 草稿。
-        QLineEdit* m_providerInput = nullptr; // 本次启动的 ETW provider GUID 草稿。
-        QPushButton* m_startLive = nullptr; // 真实采样入口。
-        QPushButton* m_stopLive = nullptr; // 请求收尾或重试同一所有者的清退。
         QPushButton* m_followLive = nullptr; // 只恢复视图跟随。
         QPushButton* m_captureArchive = nullptr; // 打开原监控所写归档，与当前项目浏览选择无关。
         QPushButton* m_breakpointPage = nullptr; // 打开全局断点定义，不改变活动会话。

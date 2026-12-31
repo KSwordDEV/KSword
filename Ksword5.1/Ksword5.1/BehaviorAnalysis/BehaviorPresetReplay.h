@@ -10,6 +10,7 @@ namespace ks::behavior_analysis
         QString label; // 规则库的默认释义，缺省时使用规则 ID。
         QString labelZh; // 规则库的可选简体中文释义。
         quint64 matches = 0; // 当前核验窗口中该规则的命中数。
+        QString ruleId; // 规则 ID，供“在规则管理中查看”定位。
     };
 
     struct PresetReplayRequest
@@ -46,7 +47,16 @@ namespace ks::behavior_analysis
 
     // 在线程池读取单段或冻结采样，仅将已严格核验的 API 观测提交给当前规则库。
     PresetReplayResult ReadBehaviorPresets(const PresetReplayRequest& request, const CancelCheck& isCanceled);
-    // 在 UI 线程格式化完整回执或部分读取状态，语言切换时沿用同一个值结果。
-    QString FormatBehaviorPresets(const PresetReplayResult& result);
+
+    // FormatPresetVerifiedPrefix：
+    // - 作用：采样只有前一部分可分析时，返回给用户看的一句话（结论在前，原因短句在括号里）；
+    // - 入参 result：一次分析的回执；调用方只在 firstUnverifiedSegment 非零时调用；
+    // - 返回：当前语言文字，只在 UI 线程调用。
     QString FormatPresetVerifiedPrefix(const PresetReplayResult& result);
+
+    // PresetReplaySegmentText：
+    // - 作用：返回采样数据的确认范围（第几段已确认、第几段起未确认及原始终止码），只放进“技术信息”；
+    // - 入参 result：一次分析的回执；
+    // - 返回：当前语言文字；整份采样都已确认时返回“已确认到第 N 段”。
+    QString PresetReplaySegmentText(const PresetReplayResult& result);
 }

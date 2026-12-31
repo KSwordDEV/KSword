@@ -6,6 +6,7 @@
 
 class QLabel;
 class QLineEdit;
+class QPoint;
 class QPushButton;
 class QSpinBox;
 class QStandardItemModel;
@@ -31,6 +32,8 @@ namespace ks::behavior_analysis
         void ReadNotQueued(std::uint64_t serial);
         // 按当前唯一选中原调用及明确输入准备纯值范围；成功才替换out，不提交AddRange。
         bool PrepareSelectedDraft(Ksword::BehaviorAnalysis::Detection::PrivateExecutionRangeDraft& out);
+        // ResultsWidget：返回状态、来源与候选表所在的容器；宿主可把它加入结果区（会被重新设置父对象）。
+        QWidget* ResultsWidget() const { return m_resultsBox; }
 
         std::function<void(const NativeExecutionCandidatesRequest&)> requestRead; // 宿主接原worker/new action。
         std::function<void(const Ksword::BehaviorAnalysis::Detection::PrivateExecutionRangeDraft&, const QString&)> draftReady; // 冻结草稿及来源，宿主仅SetDraft。
@@ -57,6 +60,10 @@ namespace ks::behavior_analysis
         void DispatchDraft();
         // 返回唯一选中行号或-1；不依赖currentIndex充当选中状态。
         int SelectedRow() const;
+        // ShowTableMenu：候选表右键菜单（填入范围、在内存工作台查看、复制范围），菜单显式使用主题样式。
+        void ShowTableMenu(const QPoint& position);
+        // FillFromRow：双击或菜单“填入范围”：填入整段并交给追加范围分区；不满足条件时只填入本分区。
+        void FillFromRow();
         // 检查已显示页与本轮目录/sample/目标及原回执项目ID一致，不授予现场控制权。
         bool CurrentPage() const;
         // 同一scope、完整snapshot和原坐标才允许继续使用旧输入；仅重读同一页不丢弃草稿。
@@ -86,5 +93,6 @@ namespace ks::behavior_analysis
         QLabel* m_draftSource = nullptr; // 输入归属的原调用坐标，切行时仍保留旧草稿身份。
         QLabel* m_eligibility = nullptr; // 说明本轮NX/完整Held、身份和范围依赖。
         ks::ui::StructuredFieldView* m_fields = nullptr; // 单一规范字段源，折叠显示并保留复制/导出。
+        QWidget* m_resultsBox = nullptr; // 状态、来源与候选表所在容器，可由宿主移到结果区。
     };
 }

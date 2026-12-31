@@ -2,12 +2,14 @@
 #include "ExecutionGroupPage.h"
 #include "ExecutionGroupFields.h"
 #include "ExecutionGroupSiteEditor.h"
+#include "GroupControlPresentation.h"
 #include "PrivateExecutionRangePane.h"
 #include "NativeSessionApiPane.h"
 #include "ProcessGroupMemoryPane.h"
 #include "../Framework/BackgroundTaskRegistry.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/ResultTableHost.h"
+#include "../UI/StructuredFieldView.h"
 #include "../UI/ThemeStatusRole.h"
 
 #include <QCheckBox>
@@ -15,6 +17,7 @@
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QTimer>
 #include <QUuid>
@@ -25,7 +28,24 @@ namespace ks::behavior_analysis
     namespace native = execution_group_native;
     using ks::i18n::sourceText;
 
-    // 工作台显式转交纯值草稿；只追加目录，不覆盖编辑器或启动任何原生会话。
+    namespace
+    {
+        // SameInstance：判断成员是否是列表中的同一进程（PID + 启动时间）。
+        bool SameInstance(const native::ExecutionGroupMember& member, const native::ExecutionGroupSite& site)
+        {
+            return member.site.pid == site.pid && member.site.creationFileTime == site.creationFileTime;
+        }
+
+        // WriteBeforeAdvanceBlocked：映像页写入停在写入前且指令无法受控推进时，不能继续。
+        bool WriteBeforeAdvanceBlocked(const native::ExecutionGroupMember& member)
+        {
+            const auto& binding = member.control.breakpoint; // 同一成员的写前推进范围。
+            return binding && binding->imageWritePages && binding->imageWrite &&
+                !binding->imageWrite->completed && !binding->imageWrite->advanceSupported;
+        }
+    }
+
+    // 工作台转交从采样带入的成员；只追加列表，不覆盖表单或启动任何会话。
     bool ExecutionGroupPage::AddEvidenceDraft(const Ksword::Evidence::NativeExecutionSiteDraft& draft)
     {
         if (m_session ||
@@ -33,14 +53,14 @@ namespace ks::behavior_analysis
         {
             return false;
         }
-        native::ExecutionGroupSite site; // 无旧owner、条件或停止令牌的新参数站点。
+        native::ExecutionGroupSite site; // 无旧会话、条件或停下记录的新成员。
         site.pid = draft.pid;
         site.creationFileTime = draft.creationFileTime;
         site.address = draft.address;
         site.rangeBytes = draft.rangeBytes;
-        auto rows = m_model->sites; // 原目录成功追加后才一次发布，原表单保持不变。
+        auto rows = m_model->sites; // 成功追加后才一次发布，表单保持不变。
         rows.push_back(std::move(site));
-        std::erase_if(m_evidenceDrafts, [&](const auto& origin) // 淘汰已移除站点来源，存储始终有界。
+        std::erase_if(m_evidenceDrafts, [&](const auto& origin) // 淘汰已移除成员的来源，存储有界。
         {
             return std::none_of(m_model->sites.begin(), m_model->sites.end(), [&](const auto& existing)
             {
@@ -49,6 +69,7 @@ namespace ks::behavior_analysis
             });
         });
         m_evidenceDrafts.push_back(draft);
+        RememberName(draft.pid, draft.creationFileTime);
         m_model->Replace(std::move(rows));
         m_members->selectRow(m_model->rowCount() - 1);
         m_inputError.clear();
@@ -57,10 +78,10 @@ namespace ks::behavior_analysis
         return true;
     }
 
-    // 输入all范围开关，返回点击时全部所选行；不从当前第一行推断批次。
+    // 输入 all 范围开关，返回点击时全部所选行；不从第一行推断批次。
     std::vector<int> ExecutionGroupPage::Selected(bool all) const
     {
-        std::vector<int> rows; // 行号仅在GUI本次操作中定位冻结目录，不传给worker。
+        std::vector<int> rows; // 行号只在本次操作中定位固定目录，不传给后台。
         if (all)
         {
             for (int row = 0; row < m_model->rowCount(); ++row)
@@ -74,27 +95,62 @@ namespace ks::behavior_analysis
             {
                 rows.push_back(index.row());
             }
-            std::sort(rows.begin(), rows.end()); // 按冻结目录顺序提交显式子集。
+            std::sort(rows.begin(), rows.end()); // 按目录顺序提交所选子集。
         }
         return rows;
     }
 
-    // 输入加入/替换语义，完整校验单站点再变更草稿；活集合始终不可重配置。
+    // RememberName：记入进程名与映像路径；表单已知时直接使用，否则核对启动时间后读取一次。
+    void ExecutionGroupPage::RememberName(std::uint32_t pid, std::uint64_t creationFileTime, const QString& knownName,
+        const QString& knownPath)
+    {
+        auto& name = m_model->names[{pid, creationFileTime}]; // 名称表项，已有名称时不重复读取。
+        if (!knownName.isEmpty())
+        {
+            name = knownName;
+        }
+        else if (name.isEmpty())
+        {
+            name = LookupProcessName(pid, creationFileTime);
+        }
+        if (!knownPath.isEmpty())
+        {
+            m_model->paths[{pid, creationFileTime}] = knownPath; // 映像路径，用于右键定位。
+        }
+    }
+
+    // DescribeRows：确认框目标清单，每行“进程名 (PID) · 启动于 …”。
+    QStringList ExecutionGroupPage::DescribeRows(const std::vector<int>& rows) const
+    {
+        QStringList lines; // 目标清单。
+        for (const int row : rows)
+        {
+            if (row < 0 || row >= static_cast<int>(m_model->sites.size()))
+            {
+                continue;
+            }
+            const auto& site = m_model->sites.at(row);
+            lines.append(ProcessIdentityText(m_model->NameOf(site.pid, site.creationFileTime), site.pid, site.creationFileTime));
+        }
+        return lines;
+    }
+
+    // 输入加入/替换方式，完整校验表单再修改列表；已开始的集合不可重新配置。
     void ExecutionGroupPage::AddSite(bool replace)
     {
         if (m_session)
         {
             return;
         }
-        const auto selected = Selected(); // 替换必须是明确唯一行。
+        const auto selected = Selected(); // 替换必须是唯一选中行。
         if (replace && selected.size() != 1)
         {
             return;
         }
-        native::ExecutionGroupSite site; // editor只有全字段和条件成功时才给出冻结值。
+        native::ExecutionGroupSite site; // 表单全部字段和条件通过后才给出固定值。
         if (m_editor->Prepare(site, m_inputError))
         {
-            auto rows = m_model->sites; // 原草稿在失败时保持不变。
+            auto rows = m_model->sites; // 失败时原列表保持不变。
             const auto duplicate = std::find_if(rows.begin(), rows.end(), [&](const auto& existing)
             {
                 return existing.pid == site.pid;
@@ -102,11 +158,12 @@ namespace ks::behavior_analysis
             const bool sameRow = replace && duplicate != rows.end() && std::distance(rows.begin(), duplicate) == selected.front();
             if (duplicate != rows.end() && !sameRow)
             {
-                m_inputError = sourceText(QStringLiteral("同一 PID 只能加入一个执行站点。"));
+                m_inputError = sourceText(QStringLiteral("这个进程已在列表中，每个进程只能设一个断点位置。"));
             }
             else
             {
-                const int changedRow = replace ? selected.front() : static_cast<int>(rows.size()); // 修改后选中完整新站点。
+                RememberName(site.pid, site.creationFileTime, m_editor->ProcessName(), m_editor->ProcessImagePath());
+                const int changedRow = replace ? selected.front() : static_cast<int>(rows.size()); // 修改后选中新项。
                 if (replace)
                 {
                     rows.at(changedRow) = std::move(site);
@@ -124,10 +181,10 @@ namespace ks::behavior_analysis
         Detail();
     }
 
-    // 显式载入唯一选中草稿；不从实际断点绑定反推期望散列，不改变保存的目录。
+    // 载入唯一选中项；不从实际断点反推期望散列，不改变已保存的列表。
     void ExecutionGroupPage::LoadSite()
     {
-        const auto selected = Selected(); // 选择变化只展示详情，只有本动作会覆盖编辑表单。
+        const auto selected = Selected(); // 选择变化只显示详情，只有本动作会覆盖表单。
         if (m_session || selected.size() != 1)
         {
             return;
@@ -137,14 +194,14 @@ namespace ks::behavior_analysis
         Render();
     }
 
-    // 移除未启动目录全部所选行，失败/活集合的原成员不会被删除以掩盖责任。
+    // 移除未开始列表中全部所选行；已开始集合的成员不会被删除以掩盖收尾责任。
     void ExecutionGroupPage::RemoveSites()
     {
         if (m_session)
         {
             return;
         }
-        const auto selected = Selected(); // 删除前冻结全部行，反向删除避免索引漂移。
+        const auto selected = Selected(); // 删除前冻结全部行，倒序删除避免索引漂移。
         auto rows = m_model->sites;
         for (auto row = selected.rbegin(); row != selected.rend(); ++row)
         {
@@ -156,108 +213,154 @@ namespace ks::behavior_analysis
         Detail();
     }
 
-    // 输入当前表单和明确授权，追加唯一新实例；编辑不改变已有成员、停点和旧结果来源。
+    // 输入当前表单，确认后把新进程追加到本轮集合；已有成员、停下记录与旧结果不变。
     void ExecutionGroupPage::AppendMember()
     {
         if (!m_session || !m_append->isEnabled())
         {
             return;
         }
-        native::ExecutionGroupSite site; // 原editor统一校验完整身份、站点、期望散列和条件。
+        native::ExecutionGroupSite site; // 表单统一校验身份、位置、期望散列和条件。
         if (!m_editor->Prepare(site, m_inputError))
         {
             Render();
             return;
         }
-        ExecutionGroupRequest request; // 表单、授权和集合身份按值冻结，不借列表选择补新目标。
+        RememberName(site.pid, site.creationFileTime, m_editor->ProcessName(), m_editor->ProcessImagePath());
+
+        // 追加会附加新进程，确认框写明目标与后果；确认即视为授权。
+        GroupConfirmText confirm; // 确认框文字。
+        confirm.windowTitle = sourceText(QStringLiteral("追加到集合"));
+        confirm.headline = sourceText(QStringLiteral("把这个进程追加到正在运行的集合？"));
+        confirm.actionTitle = sourceText(QStringLiteral("附加并追加"));
+        confirm.targets = QStringList{ProcessIdentityText(m_model->NameOf(site.pid, site.creationFileTime), site.pid, site.creationFileTime)};
+        confirm.risk = sourceText(QStringLiteral("KSword 会以调试方式附加该进程并设置断点；命中时进程停下、界面无响应，直到继续。停止集合控制时恢复运行并解除调试。"));
+        const QPointer<ExecutionGroupPage> guard(this); // 模态确认期间页面可能被关闭。
+        const bool confirmed = ConfirmGroupAction(this, confirm);
+        if (!guard || !confirmed || !m_session || !m_append->isEnabled())
+        {
+            return;
+        }
+        ExecutionGroupRequest request; // 表单、授权和集合身份按值冻结，不借列表选择补目标。
         request.command = ExecutionGroupCommand::AppendMembers;
         request.sites.push_back(std::move(site));
-        request.authorized = m_authorized->isChecked();
+        request.authorized = true; // 用户已在确认框中允许控制。
         request.collectionId = m_shown.result.collectionId;
         m_inputError = m_session->Submit(std::move(request)) ? QString() :
-            sourceText(QStringLiteral("本端会话未受理操作，请刷新后重试。"));
-        Poll(); // 仅投影已公布状态，不在GUI执行原生附加。
+            sourceText(QStringLiteral("上一个操作还没结束，请稍后重试。"));
+        Poll(); // 只显示已公布状态，不在界面线程附加。
     }
 
-    // 用户显式Start，冻结目录、授权和共同sampleId；所有原生owner在同一worker创建。
+    // 用户确认后开始：冻结列表、授权与共同采样；全部会话在同一后台线程创建。
     void ExecutionGroupPage::Start()
     {
         if (!m_start->isEnabled())
         {
             return;
         }
-        ExecutionGroupRequest request; // 不读取之后的参数框、选择或授权变化。
+        GroupConfirmText confirm; // 确认框文字。
+        const auto rows = Selected(true); // 全部成员。
+        confirm.windowTitle = sourceText(QStringLiteral("开始监控"));
+        confirm.headline = sourceText(QStringLiteral("附加这 %1 个进程并设置断点？")).arg(rows.size());
+        confirm.actionTitle = sourceText(QStringLiteral("附加并开始"));
+        confirm.targets = DescribeRows(rows);
+        confirm.risk = sourceText(QStringLiteral("KSword 会以调试方式附加这些进程并在指定位置设置断点；命中时进程停下、界面无响应，直到继续。停止集合控制时恢复运行并解除调试。"));
+        const QPointer<ExecutionGroupPage> guard(this); // 模态确认期间页面可能被关闭。
+        const bool confirmed = ConfirmGroupAction(this, confirm);
+        if (!guard || !confirmed || m_session)
+        {
+            return;
+        }
+        ExecutionGroupRequest request; // 不读取之后的参数框或选择变化。
         request.command = ExecutionGroupCommand::Start;
         request.sites = m_model->sites;
-        request.authorized = m_authorized->isChecked();
+        request.authorized = true; // 用户已在确认框中允许控制。
         request.sampleId = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
-        request.projectDirectory = m_projectDirectory->text().toStdWString(); // 参数冻结后交原worker持唯一写租约。
+        request.projectDirectory = m_projectDirectory->text().toStdWString(); // 开始时冻结，交后台持唯一写租约。
         request.openExistingProject = m_openProject->isChecked();
-        request.holdPeersOnHit = m_holdPeersOnHit->isChecked(); // Start后只读核心冻结策略，不热改会话。
-        request.autoSaveExecution = m_autoSaveExecution->isChecked(); // 与目录一起冻结，原worker附加前核验。
-        m_session = std::make_unique<ExecutionGroupSession>(); // 唯一本端会话，项目准备完成后才附加。
+        request.holdPeersOnHit = m_holdPeersOnHit->isChecked(); // 开始后只读，不热改会话。
+        request.autoSaveExecution = m_autoSaveExecution->isChecked(); // 与目录一起冻结，后台附加前核对。
+        m_session = std::make_unique<ExecutionGroupSession>(); // 唯一本页会话，项目准备完成后才附加。
         m_shown = {};
-        m_inputError = m_session->Submit(std::move(request)) ? QString() : sourceText(QStringLiteral("本端会话未受理操作，请刷新后重试。"));
+        m_inputError = m_session->Submit(std::move(request)) ? QString()
+            : sourceText(QStringLiteral("后台没有接受开始请求，请稍后重试。"));
         m_poll->start();
         Poll();
     }
 
-    // 输入已解析范围，将唯一选中成员的完整当前停点按值交原worker；失败保留范围和站点草稿。
+    // 输入已解析范围，确认后把唯一选中成员的当前停下记录交后台；失败保留范围与列表。
     void ExecutionGroupPage::AddRange(std::uint64_t address, std::uint64_t bytes)
     {
         if (!m_session || m_shown.busy || m_shown.closing || m_shown.retired)
         {
             return;
         }
-        const auto selected = Selected(); // 只在点击当下定位单成员，不在worker中保存行索引。
+        const auto selected = Selected(); // 只在点击当下定位单个成员。
         if (selected.size() != 1)
         {
             return;
         }
-        const auto& site = m_model->sites.at(selected.front()); // PID和创建时间共同确定列表原成员。
-        const auto member = std::find_if(m_shown.result.members.begin(), m_shown.result.members.end(), [&](const auto& item)
-        {
-            return item.site.pid == site.pid && item.site.creationFileTime == site.creationFileTime;
-        });
-        if (member == m_shown.result.members.end() || !native::OwnedExecutionGroup::CanAddRangeMember(*member))
+        const auto site = m_model->sites.at(selected.front()); // PID 和启动时间共同确定成员（值副本，确认期间不失效）。
+        GroupConfirmText confirm; // 确认框文字。
+        confirm.windowTitle = sourceText(QStringLiteral("追加执行范围"));
+        confirm.headline = sourceText(QStringLiteral("把 0x%1 起 %2 字节加入执行监控？")).arg(address, 0, 16).arg(bytes);
+        confirm.actionTitle = sourceText(QStringLiteral("加入范围"));
+        confirm.targets = DescribeRows(selected);
+        confirm.risk = sourceText(QStringLiteral("这些页会被临时设为不可执行，目标执行到这里时停下；停止集合控制时恢复。追加本身不会继续目标。"));
+        const QPointer<ExecutionGroupPage> guard(this); // 模态确认期间页面可能被关闭。
+        const bool confirmed = ConfirmGroupAction(this, confirm);
+        if (!guard || !confirmed || !m_session || m_shown.busy || m_shown.closing || m_shown.retired)
         {
             return;
         }
-        ExecutionGroupRequest request; // 独立AddRange动作，不复用Start也不提交Continue。
+        // 确认后按最新结果定位成员，复制当前停下记录。
+        const auto member = std::find_if(m_shown.result.members.begin(), m_shown.result.members.end(), [&](const auto& item)
+        {
+            return SameInstance(item, site);
+        });
+        if (member == m_shown.result.members.end() || !native::OwnedExecutionGroup::CanAddRangeMember(*member))
+        {
+            m_inputError = sourceText(QStringLiteral("确认期间成员不再处于可追加范围的停下状态，没有执行。"));
+            Render();
+            return;
+        }
+        ExecutionGroupRequest request; // 独立的追加范围动作，不提交继续。
         request.command = ExecutionGroupCommand::AddRange;
         request.stops.push_back(member->control);
         request.rangeAddress = address;
         request.rangeBytes = bytes;
-        m_inputError = m_session->Submit(std::move(request)) ? QString() : sourceText(QStringLiteral("本端会话未受理操作，请刷新后重试。"));
-        Poll(); // 只投影已公布状态，不在GUI线程查询目标。
+        m_inputError = m_session->Submit(std::move(request)) ? QString()
+            : sourceText(QStringLiteral("上一个操作还没结束，请稍后重试。"));
+        Poll();
     }
 
-    // 输入当前单选和来源草稿，输出冻结请求；模态确认期间清退或换集合后不派发旧请求。
+    // 输入当前单选和来源设置，输出冻结请求；确认期间集合关闭或更换时不派发旧请求。
     void ExecutionGroupPage::CaptureApi()
     {
         if (!m_captureApi->isEnabled() || !m_session)
         {
             return;
         }
-        const auto rows = Selected(); // 参数确认前固定目标身份，确认后不会换成后来选择的成员。
+        const auto rows = Selected(); // 确认前固定目标身份。
         if (rows.size() != 1)
         {
             return;
         }
-        const auto& site = m_model->sites.at(rows.front()); // 仅以强实例从显示回执定位原成员。
+        const auto& site = m_model->sites.at(rows.front()); // 以 PID + 启动时间定位成员。
         const auto member = std::find_if(m_shown.result.members.begin(), m_shown.result.members.end(), [&](const auto& item) {
-            return item.site.pid == site.pid && item.site.creationFileTime == site.creationFileTime;
+            return SameInstance(item, site);
         });
         if (member == m_shown.result.members.end())
         {
             return;
         }
-        ExecutionGroupRequest request; // 所有输入值在显示确认前冻结，不向worker传控件。
+        ExecutionGroupRequest request; // 显示确认前冻结全部输入，不向后台传控件。
         request.command = ExecutionGroupCommand::CaptureApi;
         request.sessions.push_back({member->owner, member->control});
-        const auto collection = m_shown.result.collectionId; // 模态期间发生清退或新集合时拒绝旧请求。
+        const auto collection = m_shown.result.collectionId; // 确认期间关闭或新建集合时拒绝旧请求。
+        const QPointer<ExecutionGroupPage> guard(this); // 模态确认期间页面可能被关闭。
         if (!m_apiPane->Prepare({member->control.pid, member->control.processCreationTime, member->control.attached}, request.api) ||
-            !m_apiPane->Confirm(request.api))
+            !m_apiPane->Confirm(request.api) || !guard)
         {
             return;
         }
@@ -265,35 +368,36 @@ namespace ks::behavior_analysis
         {
             return;
         }
-        m_inputError = m_session->Submit(std::move(request)) ? QString() : sourceText(QStringLiteral("本端会话未受理操作，请刷新后重试。"));
-        Poll(); // 实际owner/来源及全集排除由共享服务在原worker再核对。
+        m_inputError = m_session->Submit(std::move(request)) ? QString()
+            : sourceText(QStringLiteral("上一个操作还没结束，请稍后重试。"));
+        Poll(); // 实际来源与成员由共享服务在后台再次核对。
     }
 
-    // 输入读/保存动作；读取只冻结唯一完整停点，保存只冻结原已读字节，不因当前选择改变来源。
+    // 输入读/保存动作；读取只冻结唯一成员的当前停下记录，保存只冻结已读出的字节。
     void ExecutionGroupPage::Memory(bool save)
     {
         if (!m_session || m_shown.busy || m_shown.closing || m_shown.retired)
         {
             return;
         }
-        ExecutionGroupRequest request; // 原worker处理全部读取和writer调用，GUI不打开目标。
+        ExecutionGroupRequest request; // 后台处理全部读取和写入，界面不打开目标。
         request.command = save ? ExecutionGroupCommand::SaveMemory : ExecutionGroupCommand::ReadMemory;
         if (save)
         {
-            request.memorySource = m_shown.archive.memory.capture; // 即使已选另一成员也保存原读取，而非隐式重读。
+            request.memorySource = m_shown.archive.memory.capture; // 保存原读取结果，即使已选中另一成员。
         }
         else
         {
-            const auto rows = Selected(); // 读取必须有唯一明确原成员。
+            const auto rows = Selected(); // 读取必须有唯一成员。
             if (rows.size() != 1)
             {
                 return;
             }
-            const auto& site = m_model->sites.at(rows.front()); // 使用强实例定位显示回执。
+            const auto& site = m_model->sites.at(rows.front());
             const auto member = std::find_if(m_shown.result.members.begin(), m_shown.result.members.end(), [&](const auto& item) {
-                return item.site.pid == site.pid && item.site.creationFileTime == site.creationFileTime;
+                return SameInstance(item, site);
             });
-            ProcessGroupRequest prepared; // 复用共享范围解析，不创建暂停集合或项目。
+            ProcessGroupRequest prepared; // 复用共享范围解析，不创建进程集合或项目。
             if (member == m_shown.result.members.end() || !m_memoryPane->PrepareNative(member->control, prepared))
             {
                 return;
@@ -302,51 +406,78 @@ namespace ks::behavior_analysis
             request.rangeAddress = prepared.memory->plan.range.base;
             request.rangeBytes = prepared.memory->plan.range.length;
         }
-        m_inputError = m_session->Submit(std::move(request)) ? QString() : sourceText(QStringLiteral("本端会话未受理操作，请刷新后重试。"));
+        m_inputError = m_session->Submit(std::move(request)) ? QString()
+            : sourceText(QStringLiteral("上一个操作还没结束，请稍后重试。"));
         Poll();
     }
 
-    // 输入动作和明确范围，复制当前显示的完整NativeControlResult vector；不重造stop token。
+    // 输入动作和范围；暂停/继续先确认，确认后按最新结果复制完整控制快照，不重造停下记录。
     void ExecutionGroupPage::Submit(ExecutionGroupCommand command, bool all, native::NativeStepMode mode)
     {
         if (!m_session || m_shown.busy || m_shown.closing || m_shown.retired)
         {
             return;
         }
-        ExecutionGroupRequest request; // 所有控制依据点击时冻结值，后台不借控件。
+        ExecutionGroupRequest request; // 所有控制依据点击时冻结的值，后台不借控件。
         request.command = command;
         request.all = all;
         request.mode = mode;
-        if (command != ExecutionGroupCommand::Query)
+        const auto selected = command == ExecutionGroupCommand::Query ? std::vector<int>() : Selected(all); // 操作范围。
+        if (command != ExecutionGroupCommand::Query && (selected.empty() ||
+            ((command == ExecutionGroupCommand::Step || command == ExecutionGroupCommand::CancelStep ||
+                command == ExecutionGroupCommand::SaveExecution) && selected.size() != 1)))
         {
-            const auto selected = Selected(all); // Continue接受全集/明确子集；Step和Cancel只接受唯一成员。
-            if (selected.empty() || ((command == ExecutionGroupCommand::Step || command == ExecutionGroupCommand::CancelStep ||
-                command == ExecutionGroupCommand::SaveExecution) && selected.size() != 1))
+            return;
+        }
+
+        // 暂停与继续：确认框写明目标和后果；单步、取消单步、保存和刷新不弹确认。
+        const bool confirmable = command == ExecutionGroupCommand::Pause || command == ExecutionGroupCommand::Continue;
+        if (confirmable)
+        {
+            GroupConfirmText confirm; // 确认框文字。
+            const auto count = static_cast<qulonglong>(selected.size()); // 目标数量。
+            confirm.targets = DescribeRows(selected);
+            if (command == ExecutionGroupCommand::Pause)
+            {
+                confirm.windowTitle = sourceText(QStringLiteral("暂停进程"));
+                confirm.headline = sourceText(QStringLiteral("暂停 %1 个成员？")).arg(count);
+                confirm.actionTitle = sourceText(QStringLiteral("暂停进程"));
+                confirm.risk = sourceText(QStringLiteral("正在运行的成员会停下，界面无响应，直到继续；已停下的成员保持原状。"));
+            }
+            else
+            {
+                confirm.windowTitle = sourceText(QStringLiteral("继续运行"));
+                confirm.headline = sourceText(QStringLiteral("继续 %1 个成员？")).arg(count);
+                confirm.actionTitle = sourceText(QStringLiteral("继续运行"));
+                confirm.risk = sourceText(QStringLiteral("已停下的成员从停下的位置接着运行，停下时的现场会改变，不能撤销；仍在运行的成员跳过。"));
+            }
+            const QPointer<ExecutionGroupPage> guard(this); // 模态确认期间页面可能被关闭。
+            const bool confirmed = ConfirmGroupAction(this, confirm);
+            if (!guard || !confirmed || !m_session || m_shown.busy || m_shown.closing || m_shown.retired)
             {
                 return;
             }
-            for (const auto row : selected)
+        }
+
+        // 逐成员核对资格并复制完整控制快照；任一不符时整批不提交。
+        for (const auto row : selected)
+        {
+            const auto& site = m_model->sites.at(row); // 完整身份定位，不单凭 PID 或 TID 授控制权。
+            const auto member = std::find_if(m_shown.result.members.begin(), m_shown.result.members.end(), [&](const auto& item)
             {
-                const auto& site = m_model->sites.at(row); // 完整身份定位，不单独凭PID或TID授控制权。
-                const auto member = std::find_if(m_shown.result.members.begin(), m_shown.result.members.end(), [&](const auto& item)
-                {
-                    return item.site.pid == site.pid && item.site.creationFileTime == site.creationFileTime;
-                });
-                if (member == m_shown.result.members.end())
-                {
-                    return; // 不从历史或站点草稿重建缺失成员的活会话。
-                }
-                bool eligible = ExecutionGroupCanStep(*member, mode); // 写前按请求模式核对，不借用Continue资格允许步出。
+                return SameInstance(item, site);
+            });
+            bool eligible = member != m_shown.result.members.end(); // 不从历史或列表重建缺失成员的会话。
+            if (eligible)
+            {
+                eligible = ExecutionGroupCanStep(*member, mode); // 按请求模式核对，不借继续资格允许跳出。
                 if (command == ExecutionGroupCommand::Pause)
                 {
                     eligible = native::OwnedExecutionGroup::CanPauseMember(*member);
                 }
                 else if (command == ExecutionGroupCommand::Continue)
                 {
-                    eligible = native::OwnedExecutionGroup::CanContinueMember(*member);
-                    const auto& binding = member->control.breakpoint; // 同一冻结成员的写前推进范围。
-                    eligible = eligible && !(binding && binding->imageWritePages && binding->imageWrite &&
-                        !binding->imageWrite->completed && !binding->imageWrite->advanceSupported);
+                    eligible = native::OwnedExecutionGroup::CanContinueMember(*member) && !WriteBeforeAdvanceBlocked(*member);
                 }
                 else if (command == ExecutionGroupCommand::CancelStep)
                 {
@@ -355,32 +486,61 @@ namespace ks::behavior_analysis
                 else if (command == ExecutionGroupCommand::SaveExecution)
                 {
                     eligible = m_shown.archive.writerHeld && (native::NativeExecutionFromOwnedStop(member->control).has_value() ||
-                        native::NativeImageWriteFromOwnedStop(member->control).has_value()); // 归档器保持写事务的独立种类。
+                        native::NativeImageWriteFromOwnedStop(member->control).has_value()); // 写入事务保持独立种类。
                 }
                 else if (command == ExecutionGroupCommand::Step && member->control.stopReason == native::NativeStopReason::ManualPause)
                 {
-                    eligible = false; // 手动暂停不借用原执行命中或旧step的步进资格。
-                }
-                if (!eligible)
-                {
-                    return; // 任一无资格不提交整批，已复制的临时vector不产生副作用。
-                }
-                if (command == ExecutionGroupCommand::Pause || command == ExecutionGroupCommand::Continue ||
-                    command == ExecutionGroupCommand::SaveExecution)
-                {
-                    request.sessions.push_back({member->owner, member->control}); // 完整owner和显示快照，不从PID补票。
-                }
-                else
-                {
-                    request.stops.push_back(member->control); // Step/Cancel保留原完整事件、线程、修订和步进请求。
+                    eligible = false; // 手动暂停不借断点命中或旧单步的单步资格。
                 }
             }
+            if (!eligible)
+            {
+                if (confirmable)
+                {
+                    m_inputError = sourceText(QStringLiteral("确认期间有成员状态变化，没有执行。刷新状态后重新操作。"));
+                    Render();
+                }
+                return; // 已复制的临时数组不产生副作用。
+            }
+            if (command == ExecutionGroupCommand::Pause || command == ExecutionGroupCommand::Continue ||
+                command == ExecutionGroupCommand::SaveExecution)
+            {
+                request.sessions.push_back({member->owner, member->control}); // 完整会话身份与显示快照。
+            }
+            else
+            {
+                request.stops.push_back(member->control); // 单步/取消保留原事件、线程、修订和单步请求。
+            }
         }
-        m_inputError = m_session->Submit(std::move(request)) ? QString() : sourceText(QStringLiteral("本端会话未受理操作，请刷新后重试。"));
+        m_inputError = m_session->Submit(std::move(request)) ? QString()
+            : sourceText(QStringLiteral("上一个操作还没结束，请稍后重试。"));
         Poll();
     }
 
-    // GUI只读取已公布状态；原后台250ms单在途Query处理条件并保留原始操作回执。
+    // 关闭集合会恢复运行并解除调试，确认后请求后台收尾；操作进行中也允许请求关闭。
+    void ExecutionGroupPage::CloseGroup()
+    {
+        if (!m_session || !m_close->isEnabled())
+        {
+            return;
+        }
+        GroupConfirmText confirm; // 确认框文字。
+        confirm.windowTitle = sourceText(QStringLiteral("停止集合控制"));
+        confirm.headline = sourceText(QStringLiteral("停止控制这个执行组？"));
+        confirm.actionTitle = sourceText(QStringLiteral("停止集合控制"));
+        confirm.targets = DescribeRows(Selected(true));
+        confirm.risk = sourceText(QStringLiteral("断点会被移除，停下的进程恢复运行并解除调试；进行中的 API 采集会被取消。停止后不能再操作这些进程。"));
+        const QPointer<ExecutionGroupPage> guard(this); // 模态确认期间页面可能被关闭。
+        const bool confirmed = ConfirmGroupAction(this, confirm);
+        if (!guard || !confirmed || !m_session)
+        {
+            return;
+        }
+        m_session->Close(); // 不释放当前后台线程。
+        Poll();
+    }
+
+    // 界面只读取已公布状态；后台按周期查询并保留原始操作结果。
     void ExecutionGroupPage::Poll()
     {
         if (!m_session)
@@ -388,8 +548,8 @@ namespace ks::behavior_analysis
             return;
         }
         m_session->SetCpuToken(ks::ui::BackgroundTaskRegistry::instance().cpuToken(
-            QStringLiteral("monitor.behavior_analysis.execution_group"))); // 原任务计量身份传给下一轮worker，不复制采样器。
-        const auto snapshot = m_session->Read(); // 不枚举进程、不查询原生所有者。
+            QStringLiteral("monitor.behavior_analysis.execution_group"))); // 任务计量身份交给下一轮后台。
+        const auto snapshot = m_session->Read(); // 不枚举进程、不查询调试会话。
         const bool changed = snapshot.revision != m_shown.revision;
         m_shown = snapshot;
         if (changed)
@@ -400,198 +560,7 @@ namespace ks::behavior_analysis
         Render();
         if (snapshot.retired)
         {
-            m_poll->stop(); // 仅原Close clean后停止投影，未决责任不能因隐藏页面消失。
+            m_poll->stop(); // 收尾完成后才停止刷新。
         }
-    }
-
-    // 依据同一显示快照计算全部所选资格；无资格时原生诊断和条件字段提供原因。
-    void ExecutionGroupPage::Render()
-    {
-        const bool editable = !m_session; // 清退结束仍展示旧结果，显式返回草稿才允许变更。
-        const bool ready = m_session && !m_shown.busy && !m_shown.closing && !m_shown.retired;
-        const auto selected = Selected(); // 所有资格按完整多选范围评估。
-        const auto release = [&](const std::vector<int>& rows)
-        {
-            return !rows.empty() && std::all_of(rows.begin(), rows.end(), [&](int row)
-            {
-                const auto& site = m_model->sites.at(row);
-                return std::any_of(m_shown.result.members.begin(), m_shown.result.members.end(), [&](const auto& member)
-                {
-                    return member.site.pid == site.pid && member.site.creationFileTime == site.creationFileTime &&
-                        native::OwnedExecutionGroup::CanContinueMember(member) &&
-                        !(member.control.breakpoint && member.control.breakpoint->imageWritePages &&
-                            member.control.breakpoint->imageWrite && !member.control.breakpoint->imageWrite->completed &&
-                            !member.control.breakpoint->imageWrite->advanceSupported); // 全集逐成员限制写前推进。
-                });
-            });
-        };
-        bool cancellable = false; // 取消针对原步进请求，不能用当前普通停点替代。
-        bool stepAllowed = false; // 手动暂停只允许Continue，本批不开放ManualPause步进。
-        bool stepOutAllowed = false; // 写前不支持步出，写后由原owner继续核对普通模式。
-        bool rangeAllowed = false; // 完整NX Held支持独立追加，ManualPause无需步进资格。
-        bool saveAllowed = false; // 执行事件保存与Continue资格分开，ManualPause没有执行证据。
-        bool apiAllowed = false; // 来源采集不依赖精确停点，必须有本轮writer和仍附加的原成员。
-        bool memoryAllowed = false; // 完整Held可读取，包括主动暂停；不要求执行证据或条件真值。
-        QString rangeTarget; // 明确当前追加目标；未单选时不沿用上一成员身份。
-        if (selected.size() == 1)
-        {
-            const auto& site = m_model->sites.at(selected.front());
-            cancellable = std::any_of(m_shown.result.members.begin(), m_shown.result.members.end(), [&](const auto& member)
-            {
-                return member.site.pid == site.pid && member.site.creationFileTime == site.creationFileTime &&
-                    native::OwnedExecutionGroup::MatchesStep(member.control, member.control);
-            });
-            stepAllowed = std::any_of(m_shown.result.members.begin(), m_shown.result.members.end(), [&](const auto& member)
-            {
-                return member.site.pid == site.pid && member.site.creationFileTime == site.creationFileTime &&
-                    ExecutionGroupCanStep(member, native::NativeStepMode::Into);
-            });
-            const auto member = std::find_if(m_shown.result.members.begin(), m_shown.result.members.end(), [&](const auto& item)
-            {
-                return item.site.pid == site.pid && item.site.creationFileTime == site.creationFileTime;
-            });
-            if (member != m_shown.result.members.end())
-            {
-                rangeAllowed = native::OwnedExecutionGroup::CanAddRangeMember(*member);
-                stepOutAllowed = ExecutionGroupCanStep(*member, native::NativeStepMode::Out);
-                saveAllowed = m_shown.archive.writerHeld && (native::NativeExecutionFromOwnedStop(member->control).has_value() ||
-                    native::NativeImageWriteFromOwnedStop(member->control).has_value()); // 不使用执行证据伪装映像写。
-                apiAllowed = m_shown.archive.writerHeld && member->control.attached;
-                memoryAllowed = native::OwnedExecutionGroup::Matches(member->control, member->control);
-                rangeTarget = sourceText(QStringLiteral("追加目标：PID %1 / 创建 FILETIME %2 / 停点 %3"))
-                    .arg(site.pid).arg(site.creationFileTime)
-                    .arg(member->control.responsibility ? QString::fromStdString(member->control.responsibility->stopId) : QStringLiteral("—"));
-            }
-        }
-        const auto pause = [&](const std::vector<int>& rows) // 主动暂停核对活执行绑定，不要求旧stop。
-        {
-            return !rows.empty() && std::all_of(rows.begin(), rows.end(), [&](int row)
-            {
-                const auto& site = m_model->sites.at(row);
-                return std::any_of(m_shown.result.members.begin(), m_shown.result.members.end(), [&](const auto& member)
-                {
-                    return member.site.pid == site.pid && member.site.creationFileTime == site.creationFileTime &&
-                        native::OwnedExecutionGroup::CanPauseMember(member);
-                });
-            });
-        };
-        const bool appendable = ready && native::OwnedExecutionGroup::CanAppendMembers(m_shown.result); // 核心与界面共用资格。
-        m_editor->setEnabled(editable || appendable); // 活集合只允许编辑待追加表单，原成员不被重配。
-        m_projectSection->setEnabled(editable); // 目录编辑不重定向已产生的结果或writer。
-        m_holdPeersOnHit->setEnabled(editable); // 联停策略只在Start冻结，不给活集合暗中换策略。
-        m_autoSaveExecution->setEnabled(editable); // 策略属于本轮采样，不热更新writer或结果身份。
-        m_authorized->setEnabled(editable || appendable);
-        m_append->setEnabled(appendable && m_authorized->isChecked());
-        m_add->setEnabled(editable);
-        m_replace->setEnabled(editable && selected.size() == 1);
-        m_load->setEnabled(editable && selected.size() == 1);
-        m_remove->setEnabled(editable && !selected.empty());
-        const bool archiveReady = !m_autoSaveExecution->isChecked() || !m_projectDirectory->text().isEmpty(); // 自动归档须有明确目录。
-        m_start->setEnabled(m_registered && editable && !m_model->sites.empty() && m_authorized->isChecked() && archiveReady);
-        m_newDraft->setEnabled(m_session && m_shown.retired);
-        m_pauseAll->setEnabled(ready && pause(Selected(true)));
-        m_pauseSelected->setEnabled(ready && pause(selected));
-        m_continueAll->setEnabled(ready && release(Selected(true)));
-        m_continueSelected->setEnabled(ready && release(selected));
-        for (auto* button : {m_into, m_over})
-        {
-            button->setEnabled(ready && stepAllowed);
-        }
-        m_out->setEnabled(ready && stepOutAllowed);
-        m_cancel->setEnabled(ready && cancellable);
-        m_save->setEnabled(ready && saveAllowed); // 允许同事件重放，原归档器返回旧段坐标不重复写。
-        m_captureApi->setEnabled(ready && apiAllowed);
-        m_stopApi->setEnabled(m_session && m_shown.apiCapturing && !m_shown.closing);
-        m_apiPane->setEnabled(ready && apiAllowed); // 编辑仅形成草稿，不改写旧采集来源。
-        const auto& memory = m_shown.archive.memory; // 保存来源与当前选中成员分别判断。
-        m_memoryPane->SetSharedAvailable(ready && memoryAllowed, ready && m_shown.archive.writerHeld &&
-            !memory.appendBlocked && memory.capture && memory.capture->snapshot && memory.capture->snapshot->round &&
-            !memory.capture->snapshot->round->pages.empty());
-        m_query->setEnabled(ready);
-        m_close->setEnabled(m_session && !m_shown.retired); // 在途动作时仍允许请求清退。
-        m_rangeTarget->setVisible(m_session && !m_shown.retired);
-        m_rangeTarget->setText(rangeTarget);
-        m_rangePane->setVisible(m_session && !m_shown.retired);
-        m_rangePane->SetAvailable(ready && rangeAllowed,
-            ready && rangeAllowed ? QString() : sourceText(QStringLiteral("请选择一个持有完整 NX 停点的成员；追加操作不继续目标。")));
-        QString status = ExecutionGroupStateText(m_shown.result.state); // 状态依据完整组，未回读不显示成功。
-        if (m_session && !m_shown.revision)
-        {
-            status = sourceText(QStringLiteral("正在等待成员回执"));
-        }
-        if (m_shown.observedFileTime)
-        {
-            status += sourceText(QStringLiteral(" · 回读 FILETIME %1")).arg(m_shown.observedFileTime);
-        }
-        if (m_shown.busy)
-        {
-            status += sourceText(QStringLiteral(" · 操作进行中"));
-        }
-        if (m_shown.closing && !m_shown.retired)
-        {
-            status += sourceText(QStringLiteral(" · 原所有者清退未确认，保留恢复责任"));
-        }
-        if (m_shown.result.operation)
-        {
-            const auto& operation = *m_shown.result.operation; // 组准入不冒充全部成员成功。
-            status += QStringLiteral(" / %1 / Win32 %2").arg(QString::fromLatin1(operation.stage)).arg(operation.win32Error);
-        }
-        if (m_shown.failed)
-        {
-            status += sourceText(QStringLiteral(" · 后台执行失败，保留上次回执")) + QStringLiteral(" / ") + QString::fromStdString(m_shown.diagnostic);
-        }
-        if (!m_shown.archive.setup || (m_shown.archive.saved && !m_shown.archive.saved->status))
-        {
-            const auto& failure = !m_shown.archive.setup ? m_shown.archive.setup : m_shown.archive.saved->status; // 存储失败不冒充控制失败。
-            status += QLatin1Char('\n') + sourceText(QStringLiteral("执行观察归档")) + QStringLiteral(" / %1 / Win32 %2")
-                .arg(QString::fromLatin1(failure.detail)).arg(failure.nativeError);
-        }
-        if (m_shown.archive.memberSetup && !*m_shown.archive.memberSetup)
-        {
-            const auto& failure = *m_shown.archive.memberSetup; // 新成员定义失败单列，不掩盖已有成员状态。
-            status += QLatin1Char('\n') + sourceText(QStringLiteral("追加表单目标到本轮集合")) + QStringLiteral(" / %1 / Win32 %2")
-                .arg(QString::fromLatin1(failure.detail)).arg(failure.nativeError);
-        }
-        if (m_shown.archive.autoSaveStopped)
-        {
-            status += QLatin1Char('\n') + sourceText(QStringLiteral("自动保存已停止；原控制状态不变，请查看归档回执。"));
-        }
-        else if (editable && !archiveReady)
-        {
-            status += QLatin1Char('\n') + sourceText(QStringLiteral("自动保存执行观察需要项目目录。"));
-        }
-        if (!m_registered)
-        {
-            status += sourceText(QStringLiteral(" · 后台所有者登记冲突"));
-        }
-        if (!m_inputError.isEmpty())
-        {
-            status += QLatin1Char('\n') + m_inputError;
-        }
-        m_status->setText(status);
-        ks::ui::ApplyStatusRole(m_status, m_shown.failed || (m_shown.result.operation && m_shown.result.operation->win32Error)
-            ? ks::ui::StatusRole::Error : ks::ui::StatusRole::Info);
-    }
-
-    void ExecutionGroupPage::Detail()
-    {
-        auto document = ExecutionGroupDocument(m_shown, m_model->sites, Selected()); // 同一规范文档参与搜索、复制和导出。
-        for (const auto row : Selected()) // 手动替换站点后不再冒用不匹配的旧来源。
-        {
-            const auto& site = m_model->sites.at(row); // 明确所选目录身份，不按首行代表全集。
-            for (const auto& origin : m_evidenceDrafts)
-            {
-                if (site.pid == origin.pid && site.creationFileTime == origin.creationFileTime &&
-                    site.address == origin.address && site.rangeBytes == origin.rangeBytes)
-                {
-                    document.section(QStringLiteral("草稿证据来源"))
-                        .field(QStringLiteral("projectId"), QString::fromStdString(origin.projectId))
-                        .field(QStringLiteral("sampleId"), QString::fromStdString(origin.sampleId))
-                        .field(QStringLiteral("raw-native"), QString::number(origin.nativeOrdinal))
-                        .field(QStringLiteral("SHA256"), QString::fromStdString(origin.nativeSha256));
-                }
-            }
-        }
-        m_fields->setDocument(document);
     }
 }

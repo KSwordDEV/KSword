@@ -1,9 +1,14 @@
 #include "BehaviorAnalysisBreakpointPage.h"
 #include "RuleConditionEditor.h"
+#include "BehaviorInputFormat.h"
+#include "DataWriteWatchActions.h"
+#include "ProcessModulePickerDialog.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Control/NativeStopCondition.h"
 
 #include "OfflineProjectReader.h"
+#include "../Framework/DestructiveActionConfirmation.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
@@ -18,7 +23,10 @@
 
 #include <QAbstractTableModel>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
+#include <QGuiApplication>
+#include <QMenu>
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -247,10 +255,36 @@ public:
         case 1:
             return displayLocation(*draft);
         case 2:
-            return draft->enabled ? sourceText(QStringLiteral("已启用")) : sourceText(QStringLiteral("已禁用"));
+        {
+            // 保存状态：与项目中已保存的定义比较；停用的定义额外标注。
+            const auto saved = saveState(*draft); // 已保存 / 已修改 / 未保存。
+            return draft->enabled ? saved : sourceText(QStringLiteral("%1 · 已停用")).arg(saved);
+        }
         default:
             return {};
         }
+    }
+
+    // 输入项目中已保存的定义，作为“已保存/已修改/未保存”的比较基准；只刷新状态列。
+    void setBaseline(const std::vector<BreakpointDefinition>& baseline)
+    {
+        m_baseline = baseline;
+        if (rowCount() > 0)
+        {
+            emit dataChanged(index(0, 2), index(rowCount() - 1, 2));
+        }
+    }
+
+    // 返回一行草稿相对项目的保存状态文字。
+    QString saveState(const BreakpointDefinition& draft) const
+    {
+        if (std::find(m_baseline.begin(), m_baseline.end(), draft) != m_baseline.end())
+        {
+            return sourceText(QStringLiteral("已保存"));
+        }
+        const bool known = !draft.breakpointDefinitionId.empty() && std::any_of(m_baseline.begin(), m_baseline.end(),
+            [&](const BreakpointDefinition& saved) { return saved.breakpointDefinitionId == draft.breakpointDefinitionId; });
+        return known ? sourceText(QStringLiteral("已修改，未保存")) : sourceText(QStringLiteral("未保存"));
     }
 
     // 返回指定水平栏的本地化标签。垂直表头和其它角色沿用 Qt 默认实现。
@@ -265,7 +299,7 @@ public:
             case 1:
                 return sourceText(QStringLiteral("断点位置"));
             case 2:
-                return sourceText(QStringLiteral("草稿状态"));
+                return sourceText(QStringLiteral("保存状态"));
             }
         }
         return QAbstractTableModel::headerData(section, orientation, role);
@@ -281,7 +315,7 @@ public:
     static QString displayLocation(const BreakpointDefinition& draft)
     {
         return DefinitionKind(draft) == LocationKind::Rva
-            ? sourceText(QStringLiteral("RVA %1")).arg(LocationText(draft))
+            ? sourceText(QStringLiteral("偏移 %1")).arg(LocationText(draft))
             : sourceText(QStringLiteral("符号 %1")).arg(LocationText(draft));
     }
 
@@ -351,6 +385,7 @@ public:
 
 private:
     std::vector<BreakpointDefinition> m_rows; // 只包含用户已提交到列表的断点定义草稿。
+    std::vector<BreakpointDefinition> m_baseline; // 项目中已保存的定义，用于计算保存状态列。
 };
 
 BehaviorAnalysisBreakpointPage::BehaviorAnalysisBreakpointPage(QWidget* parent)
@@ -415,9 +450,22 @@ void BehaviorAnalysisBreakpointPage::createForm()
     form->addRow(m_editTarget);
     m_editIdentity = StatusLabel(m_form);
     form->addRow(m_editIdentity);
-    form->addRow(m_moduleLabel, m_module);
+    // 模块名可手填，也可从运行中的进程里选；选择只填写文件名，不附加调试。
+    auto* moduleRow = new QWidget(m_form);
+    auto* moduleLayout = new QHBoxLayout(moduleRow);
+    moduleLayout->setContentsMargins(0, 0, 0, 0);
+    moduleLayout->setSpacing(8);
+    m_pickModule = IconButton(moduleRow, QStringLiteral(":/Icon/process_list.svg"));
+    moduleLayout->addWidget(m_module, 1);
+    moduleLayout->addWidget(m_pickModule);
+    form->addRow(m_moduleLabel, moduleRow);
     form->addRow(m_kindLabel, m_kind);
     form->addRow(m_locationLabel, m_location);
+    // RVA 输入旁的解析回显，确认输入被理解成哪个十六进制偏移。
+    m_locationEcho = StatusLabel(m_form);
+    ks::ui::StyleParameterSecondaryText(m_locationEcho);
+    form->addRow(m_locationEcho);
+    connect(m_pickModule, &QPushButton::clicked, this, &BehaviorAnalysisBreakpointPage::pickModuleFromProcess);
     form->addRow(m_conditionLabel, m_condition);
     form->addRow(m_enabled);
     m_workspace->parameters()->addWidget(m_form);
@@ -471,11 +519,19 @@ void BehaviorAnalysisBreakpointPage::createList()
     tools->addWidget(m_prepareLive);
     tools->addStretch();
     m_openPending = IconButton(toolbar, QStringLiteral(":/Icon/process_refresh.svg"));
+    m_openPending->setObjectName(QStringLiteral("behavior_analysis_breakpoint_load_pending"));
     m_save = IconButton(toolbar, QStringLiteral(":/Icon/disk_save.svg"), ks::ui::FlatButtonTone::Accent);
+    // 没有打开项目时显示“打开项目”，跳到“项目”子页；有项目后隐藏。
+    m_openProject = new QPushButton(toolbar);
+    m_openProject->setObjectName(QStringLiteral("behavior_analysis_breakpoint_open_project"));
+    tools->addWidget(m_openProject);
     tools->addWidget(m_openPending);
     tools->addWidget(m_save);
     ks::ui::NormalizeToolbarRow(tools);
     m_results->addWidget(toolbar);
+    connect(m_openProject, &QPushButton::clicked, this, [] {
+        ks::ui::RequestFocusRegisteredPage(QStringLiteral("monitor"), QStringLiteral("monitor.behavior_analysis.samples"));
+    });
 
     // 明确区分本页实际能验证的状态和草稿列表中的启用意图。
     m_activation = StatusLabel(m_workspace);
@@ -510,6 +566,8 @@ void BehaviorAnalysisBreakpointPage::createList()
     connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged,
         this, &BehaviorAnalysisBreakpointPage::updateControls);
     connect(m_table, &QTableView::doubleClicked, this, &BehaviorAnalysisBreakpointPage::editSelection);
+    m_table->setContextMenuPolicy(Qt::CustomContextMenu); // 右键菜单提供编辑、删除、在进程中启用与复制。
+    connect(m_table, &QTableView::customContextMenuRequested, this, &BehaviorAnalysisBreakpointPage::showTableMenu);
     connect(m_edit, &QPushButton::clicked, this, &BehaviorAnalysisBreakpointPage::editSelection);
     connect(m_remove, &QPushButton::clicked, this, &BehaviorAnalysisBreakpointPage::removeSelection);
     connect(m_prepareLive, &QPushButton::clicked, this, &BehaviorAnalysisBreakpointPage::prepareLiveSelection);
@@ -518,14 +576,13 @@ void BehaviorAnalysisBreakpointPage::createList()
 }
 
 // 输入原控制页的草稿端口；刷新按钮资格，不启动查询、调试器或第二份常驻会话。
-void BehaviorAnalysisBreakpointPage::setLivePreparation(
-    std::function<bool(const QString&, std::uint32_t, const QString&, const QString&)> prepare)
+void BehaviorAnalysisBreakpointPage::setLivePreparation(LivePreparation prepare)
 {
     m_livePreparation = std::move(prepare);
     updateControls();
 }
 
-// 输入当前列表单选，冻结定义再打开选择器；成功后控制页继续收集真实PID与创建时间。
+// 输入当前列表单选：先选目标进程，在其已加载模块中按定义的模块名自动匹配，再带入实时调试区。
 void BehaviorAnalysisBreakpointPage::prepareLiveSelection()
 {
     const auto rows = m_table->selectionModel()->selectedRows(); // 不使用仍未提交的表单输入。
@@ -536,17 +593,17 @@ void BehaviorAnalysisBreakpointPage::prepareLiveSelection()
     {
         return;
     }
-    const auto definition = *selected; // 文件选择器会进入事件循环，不能跨越它持有模型行指针。
+    const auto definition = *selected; // 选择窗会进入事件循环，不能跨越它持有模型行指针。
     const auto project = m_project; // 冻结已保存定义的真正项目，不采用选择器返回后的新上下文。
     const auto* location = std::get_if<BreakpointRva>(&definition.location); // 调试符号不冒充PE导出。
     if (!location || !location->rva)
     {
         return;
     }
-    const QPointer<BehaviorAnalysisBreakpointPage> alive(this); // 文件选择器期间工作台可被关闭。
-    const auto path = QFileDialog::getOpenFileName(this, sourceText(QStringLiteral("选择已加载模块")),
-        QString::fromStdString(definition.module.name), sourceText(QStringLiteral("Windows 模块 (*.exe *.dll)")));
-    if (!alive || path.isEmpty())
+    const auto rva = location->rva; // 选择窗期间复制 RVA 值，不再引用 definition 内部。
+    const QPointer<BehaviorAnalysisBreakpointPage> alive(this); // 选择窗期间工作台可被关闭。
+    const auto picked = PickProcessModule(this, 0, 0, QString::fromStdString(definition.module.name));
+    if (!alive || !picked)
     {
         return;
     }
@@ -555,17 +612,91 @@ void BehaviorAnalysisBreakpointPage::prepareLiveSelection()
     {
         return; // 选择模块期间项目或定义已变化，不能将旧位置标为新项目的定义。
     }
-    // 文件名是定义的模块选择条件；实际是否装载及RVA是否可执行由原native准入判断。
-    if (QFileInfo(path).fileName().compare(QString::fromStdString(definition.module.name), Qt::CaseInsensitive) != 0)
+    // 模块文件名是定义的匹配条件；实际是否装载及 RVA 是否可执行由开始监控时的准入判断。
+    if (QFileInfo(picked->modulePath).fileName().compare(QString::fromStdString(definition.module.name), Qt::CaseInsensitive) != 0)
     {
-        ks::ui::OpenThemedTextMessage(this, QMessageBox::Warning, sourceText(QStringLiteral("模块选择不匹配")),
-            sourceText(QStringLiteral("所选文件名与断点定义的模块名不同，请重新选择。")));
+        ks::ui::OpenThemedTextMessage(this, QMessageBox::Warning, sourceText(QStringLiteral("模块不匹配")),
+            sourceText(QStringLiteral("所选模块 %1 与断点定义的模块 %2 不同。请选择同名模块，或先修改断点定义。"))
+                .arg(picked->moduleName, QString::fromStdString(definition.module.name)));
         return;
     }
     if (m_livePreparation)
     {
-        m_livePreparation(path, location->rva, QString::fromStdString(definition.breakpointDefinitionId), project.manifestPath);
+        // 定义里的条件一并带入，实时调试区只保留这一个条件来源。
+        const auto condition = definition.condition
+            ? QString::fromStdString(definition.condition->source) : QString(); // 定义保存的条件原文。
+        m_livePreparation(picked->modulePath, rva, QString::fromStdString(definition.breakpointDefinitionId),
+            project.manifestPath, picked->pid, picked->creation, condition);
     }
+}
+
+// 选进程 → 列出模块 → 选模块：只把模块文件名填入表单，RVA 仍由用户填写。
+void BehaviorAnalysisBreakpointPage::pickModuleFromProcess()
+{
+    if (m_saving || m_project.id.isEmpty())
+    {
+        return;
+    }
+    const QPointer<BehaviorAnalysisBreakpointPage> alive(this); // 选择窗期间页面可能关闭。
+    const auto picked = PickProcessModule(this, 0, 0, TrimDefinition(m_module->text()).toString());
+    if (!alive || !picked || picked->moduleName.isEmpty())
+    {
+        return;
+    }
+    m_module->setText(picked->moduleName);
+    m_location->setFocus(Qt::OtherFocusReason);
+}
+
+// 右键菜单显式使用不透明主题样式；动作与工具栏按钮共用同一实现和可用条件。
+void BehaviorAnalysisBreakpointPage::showTableMenu(const QPoint& position)
+{
+    const auto index = m_table->indexAt(position); // 右键所在行。
+    if (index.isValid())
+    {
+        m_table->selectionModel()->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    }
+    const auto* draft = index.isValid() ? m_drafts->draftAt(index.row()) : nullptr; // 右键所在定义。
+    QMenu menu(this);
+    menu.setStyleSheet(KswordTheme::ContextMenuStyle());
+    auto* edit = menu.addAction(sourceText(QStringLiteral("编辑")));
+    edit->setEnabled(m_edit->isEnabled() && draft);
+    auto* live = menu.addAction(sourceText(QStringLiteral("在进程中启用…")));
+    live->setEnabled(m_prepareLive->isEnabled() && draft);
+    auto* copy = menu.addAction(sourceText(QStringLiteral("复制模块名和位置")));
+    copy->setEnabled(draft != nullptr);
+    menu.addSeparator();
+    auto* remove = menu.addAction(sourceText(QStringLiteral("删除")));
+    remove->setEnabled(m_remove->isEnabled() && draft);
+    const auto copyText = draft ? QStringLiteral("%1 %2").arg(QString::fromStdString(draft->module.name),
+        BreakpointDraftModel::displayLocation(*draft)) : QString(); // 菜单打开前冻结复制内容。
+    const auto* chosen = menu.exec(m_table->viewport()->mapToGlobal(position));
+    if (chosen == edit)
+    {
+        editSelection();
+    }
+    else if (chosen == live)
+    {
+        prepareLiveSelection();
+    }
+    else if (chosen == copy)
+    {
+        QGuiApplication::clipboard()->setText(copyText);
+    }
+    else if (chosen == remove)
+    {
+        removeSelection();
+    }
+}
+
+// 当前项目变化时通知工作台，实时调试区据此把内存快照默认保存到同一项目。
+void BehaviorAnalysisBreakpointPage::notifyProjectChanged()
+{
+    if (m_notifiedManifest == m_project.manifestPath || !projectChanged)
+    {
+        return;
+    }
+    m_notifiedManifest = m_project.manifestPath;
+    projectChanged(m_project.manifestPath, m_project.title);
 }
 
 void BehaviorAnalysisBreakpointPage::changeEvent(QEvent* event)
@@ -610,6 +741,7 @@ void BehaviorAnalysisBreakpointPage::acceptProject(ProjectContext project)
     if (!m_saving && sameProject && project.definitions == m_project.definitions)
     {
         m_project = std::move(project);
+        notifyProjectChanged();
         m_pendingProject.reset();
         if (m_revisionStale)
         {
@@ -645,6 +777,8 @@ void BehaviorAnalysisBreakpointPage::loadProject(ProjectContext project)
     m_saveError = ProjectError::None;
     m_saved = false;
     m_drafts->replaceRows(m_project.definitions);
+    m_drafts->setBaseline(m_project.definitions); // 保存状态列以刚载入的项目定义为基准。
+    notifyProjectChanged();
     // 回读可能按稳定 ID 重排列表，因此不能恢复上一次的行号。
     for (int row = 0; selected && row < m_drafts->rowCount(); ++row)
     {
@@ -698,6 +832,40 @@ void BehaviorAnalysisBreakpointPage::saveProject()
     {
         reportError(Feedback::PendingEdit);
         return;
+    }
+    // 保存会删掉项目里已有的定义时先确认：列出将被删除的定义，说明保存后无法从页面恢复。
+    QStringList removed; // 将从项目中删除的已保存定义。
+    for (const auto& saved : m_project.definitions)
+    {
+        const bool kept = std::any_of(m_drafts->rows().begin(), m_drafts->rows().end(), [&](const BreakpointDefinition& row) {
+            return !saved.breakpointDefinitionId.empty() && row.breakpointDefinitionId == saved.breakpointDefinitionId;
+        });
+        if (!kept)
+        {
+            removed.push_back(QStringLiteral("%1 %2").arg(QString::fromStdString(saved.module.name),
+                BreakpointDraftModel::displayLocation(saved)));
+        }
+    }
+    if (!removed.isEmpty())
+    {
+        const auto revision = m_project.revisionId; // 确认期间项目若被刷新则放弃本次保存。
+        const QPointer<BehaviorAnalysisBreakpointPage> alive(this); // 确认框期间页面可能关闭。
+        ks::ui::DestructiveConfirmRequest confirm; // 统一高危确认框文字。
+        confirm.windowTitle = sourceText(QStringLiteral("保存断点"));
+        confirm.headline = sourceText(QStringLiteral("保存后，项目“%1”中的 %2 条断点定义会被删除。"))
+            .arg(m_project.title).arg(removed.size());
+        confirm.actionTitle = sourceText(QStringLiteral("删除并保存"));
+        confirm.targetDescription = removed.mid(0, 10).join(QLatin1Char('\n'));
+        confirm.riskDescription = sourceText(QStringLiteral("删除的定义保存后无法在此页恢复；已有采样不受影响。"));
+        if (removed.size() > 10)
+        {
+            confirm.detailedText = removed.join(QLatin1Char('\n'));
+        }
+        if (!ks::ui::confirmDestructiveAction(this, confirm) || !alive || m_saving ||
+            m_project.revisionId != revision || !hasDraftChanges())
+        {
+            return;
+        }
     }
     SaveRequest request{m_project.manifestPath, m_project.id.toStdString(),
         m_project.revisionId.toStdString(), m_drafts->rows()}; // 固定原项目，后续切换不改变目标。
@@ -769,33 +937,38 @@ void BehaviorAnalysisBreakpointPage::retranslate()
     const QSignalBlocker blocker(m_kind); // 切换语言时不改变录入值或草稿身份。
     if (m_kind->count() == 0)
     {
-        m_kind->addItem(sourceText(QStringLiteral("模块内 RVA")), static_cast<int>(LocationKind::Rva));
-        m_kind->addItem(sourceText(QStringLiteral("调试符号")), static_cast<int>(LocationKind::Symbol));
+        m_kind->addItem(sourceText(QStringLiteral("模块内偏移（RVA）")), static_cast<int>(LocationKind::Rva));
+        m_kind->addItem(sourceText(QStringLiteral("调试符号（暂不支持在进程中启用）")), static_cast<int>(LocationKind::Symbol));
     }
     else
     {
-        m_kind->setItemText(0, sourceText(QStringLiteral("模块内 RVA")));
-        m_kind->setItemText(1, sourceText(QStringLiteral("调试符号")));
+        m_kind->setItemText(0, sourceText(QStringLiteral("模块内偏移（RVA）")));
+        m_kind->setItemText(1, sourceText(QStringLiteral("调试符号（暂不支持在进程中启用）")));
     }
 
     // 标签、按钮及定位选项保留原对象和选项索引，避免语言切换打断编辑。
     m_moduleLabel->setText(sourceText(QStringLiteral("模块文件名")));
-    m_conditionLabel->setText(sourceText(QStringLiteral("断点条件（可选）")));
-    m_condition->setPlaceholderText(QStringLiteral("stop.tid != 0u64"));
-    m_condition->setToolTip(sourceText(QStringLiteral("条件随采样冻结，激活时使用原生停点字段；留空为无条件，手填冲突会拒绝附加。")));
-    m_module->setPlaceholderText(sourceText(QStringLiteral("输入文件名，例如示例.exe")));
+    m_conditionLabel->setText(sourceText(QStringLiteral("停下条件（可选）")));
+    m_condition->setPlaceholderText(sourceText(QStringLiteral("留空 = 每次命中都停")));
+    m_condition->setToolTip(sourceText(QStringLiteral("条件为真才停下，为假或无法判断时自动继续。在进程中启用时会一并带入。")));
+    m_condition->setSyntaxHelp(WatchConditionHelp(true));
+    m_condition->setBasicExamples(WatchConditionExamples(true));
+    m_module->setPlaceholderText(sourceText(QStringLiteral("例如 example.dll；也可点右侧按钮从进程中选择")));
+    m_pickModule->setAccessibleName(sourceText(QStringLiteral("从进程中选择模块")));
+    m_pickModule->setToolTip(sourceText(QStringLiteral("选择运行中的进程，从它已加载的模块里选一个，只填写模块文件名。")));
     m_kindLabel->setText(sourceText(QStringLiteral("定位方式")));
-    m_enabled->setText(sourceText(QStringLiteral("在草稿中启用")));
-    m_enabled->setToolTip(sourceText(QStringLiteral("只记录定义的启用状态。")));
+    m_enabled->setText(sourceText(QStringLiteral("启用此断点")));
+    m_enabled->setToolTip(sourceText(QStringLiteral("停用的断点仍保存在项目中，但不能在进程中启用。")));
     m_edit->setAccessibleName(sourceText(QStringLiteral("编辑所选断点")));
     m_remove->setAccessibleName(sourceText(QStringLiteral("删除所选断点")));
-    m_prepareLive->setAccessibleName(m_embedded ? sourceText(QStringLiteral("准备所选 RVA 断点"))
-        : sourceText(QStringLiteral("在实时控制页准备所选RVA断点")));
-    m_clear->setAccessibleName(sourceText(QStringLiteral("放弃表单编辑")));
-    m_save->setAccessibleName(sourceText(QStringLiteral("保存项目断点")));
-    m_openPending->setAccessibleName(sourceText(QStringLiteral("载入项目断点")));
+    m_prepareLive->setAccessibleName(sourceText(QStringLiteral("在进程中启用")));
+    m_clear->setAccessibleName(sourceText(QStringLiteral("清空表单")));
+    m_save->setAccessibleName(sourceText(QStringLiteral("保存到项目")));
+    m_openPending->setAccessibleName(sourceText(QStringLiteral("载入项目中的断点")));
     m_openPending->setToolTip(m_openPending->accessibleName());
-    m_activation->setText(sourceText(QStringLiteral("原生断点状态：未绑定。")));
+    m_openProject->setText(sourceText(QStringLiteral("打开项目")));
+    m_openProject->setToolTip(sourceText(QStringLiteral("转到“项目”页新建或打开项目；断点定义保存在项目里。")));
+    m_activation->setText(sourceText(QStringLiteral("实时调试：未开始。")));
     ks::ui::ApplyStatusRole(m_activation, ks::ui::StatusRole::Idle);
     m_drafts->retranslate();
     updateControls();
@@ -810,81 +983,95 @@ void BehaviorAnalysisBreakpointPage::updateControls()
     const auto selection = m_table->selectionModel()->selectedRows(); // 独立于编辑对象的单选。
     const bool selected = !selection.isEmpty(); // 当前列表动作是否有明确对象。
     const bool editable = !m_saving && !m_project.id.isEmpty(); // 必须先有可定位的项目，写入时冻结输入。
-    m_form->setTitle(editing ? sourceText(QStringLiteral("编辑断点")) : sourceText(QStringLiteral("新增断点")));
+    m_form->setTitle(editing ? sourceText(QStringLiteral("编辑断点")) : sourceText(QStringLiteral("新建断点")));
     m_editTarget->setText(editing ? sourceText(QStringLiteral("正在编辑：%1 · %2"))
         .arg(QString::fromStdString(original->module.name), BreakpointDraftModel::displayLocation(*original)) : QString());
     m_editTarget->setVisible(editing);
     const auto identity = original ? IdentityText(*original) : QString(); // 显示所载入定义的精确定位附加资料。
     m_editIdentity->setText(identity);
     m_editIdentity->setVisible(!identity.isEmpty());
-    m_locationLabel->setText(symbol ? sourceText(QStringLiteral("精确符号")) : sourceText(QStringLiteral("十六进制 RVA")));
+    m_locationLabel->setText(symbol ? sourceText(QStringLiteral("符号名")) : sourceText(QStringLiteral("模块内偏移（RVA）")));
     m_location->setPlaceholderText(symbol
-        ? sourceText(QStringLiteral("输入符号名称")) : sourceText(QStringLiteral("例如 0x1234")));
+        ? sourceText(QStringLiteral("输入符号名称")) : sourceText(QStringLiteral("十六进制，可带 0x，例如 1A2B")));
+    const auto echo = symbol ? QString() : HexAddressEchoText(m_location->text()); // RVA 解析回显。
+    m_locationEcho->setText(echo);
+    m_locationEcho->setVisible(!echo.isEmpty());
 
-    // 主动作说明如何提交定义。工具按钮可由辅助技术及 tooltip 读出具体动作。
-    m_commit->setText(editing ? sourceText(QStringLiteral("更新草稿")) : sourceText(QStringLiteral("加入草稿")));
-    m_commit->setToolTip(sourceText(QStringLiteral("校验当前表单并写入断点草稿列表。")));
-    m_clear->setToolTip(sourceText(QStringLiteral("清除表单，保留已加入列表的草稿。")));
+    // 主动作说明如何提交定义；不可用时写原因。
+    const auto lockedReason = m_saving ? sourceText(QStringLiteral("正在保存，请稍候。"))
+        : sourceText(QStringLiteral("请先在“项目”页打开项目。")); // 表单整体不可用的原因。
+    m_commit->setText(editing ? sourceText(QStringLiteral("更新列表")) : sourceText(QStringLiteral("加入列表")));
     m_form->setEnabled(editable);
     m_commit->setEnabled(editable);
     m_clear->setEnabled(editable && (editing || hasFormChanges()));
     m_edit->setEnabled(editable && selected);
     m_remove->setEnabled(editable && selected);
+    m_commit->setToolTip(editable ? sourceText(QStringLiteral("检查填写内容并加入下方列表；保存到项目后才生效。")) : lockedReason);
+    m_clear->setToolTip(m_clear->isEnabled() ? sourceText(QStringLiteral("清空表单；已加入列表的断点不受影响。"))
+        : !editable ? lockedReason : sourceText(QStringLiteral("表单是空的。")));
     const auto* liveDefinition = selected ? m_drafts->draftAt(selection.front().row()) : nullptr;
     const auto* liveRva = liveDefinition ? std::get_if<BreakpointRva>(&liveDefinition->location) : nullptr;
+    const bool liveSaved = liveDefinition && !liveDefinition->breakpointDefinitionId.empty() &&
+        std::find(m_project.definitions.begin(), m_project.definitions.end(), *liveDefinition) != m_project.definitions.end();
     m_prepareLive->setEnabled(!m_saving && m_livePreparation && liveRva && liveRva->rva &&
-        liveDefinition->enabled && !liveDefinition->breakpointDefinitionId.empty() &&
-        std::find(m_project.definitions.begin(), m_project.definitions.end(), *liveDefinition) != m_project.definitions.end());
+        liveDefinition->enabled && liveSaved);
     m_prepareLive->setToolTip(m_prepareLive->isEnabled()
-        ? (m_embedded ? sourceText(QStringLiteral("选择同名模块后填入目标参数，再核对进程实例并显式附加。原生附加会核对固定映像散列。"))
-            : sourceText(QStringLiteral("选择同名模块后带入实时控制页；固定映像散列由原生附加核对实际装载文件，再武装断点。")))
-        : sourceText(QStringLiteral("请选择已保存并启用的非零RVA定义。调试符号尚不支持此入口。")));
-    m_edit->setToolTip(selected ? m_edit->accessibleName() : sourceText(QStringLiteral("请先选择一条草稿。")));
-    m_remove->setToolTip(selected ? m_remove->accessibleName() : sourceText(QStringLiteral("请先选择一条草稿。")));
+        ? sourceText(QStringLiteral("选择运行中的进程，自动找到同名模块并带入下方实时调试区；不会立即设置断点。"))
+        : !liveDefinition ? sourceText(QStringLiteral("请先在列表中选择一条断点。"))
+        : !liveRva ? sourceText(QStringLiteral("调试符号断点暂不支持在进程中启用。"))
+        : !liveRva->rva ? sourceText(QStringLiteral("偏移为 0 的断点不能启用。"))
+        : !liveDefinition->enabled ? sourceText(QStringLiteral("这条断点已停用，编辑后勾选“启用此断点”。"))
+        : !liveSaved ? sourceText(QStringLiteral("请先保存到项目，再在进程中启用。"))
+        : lockedReason);
+    m_edit->setToolTip(selected ? m_edit->accessibleName() : !editable ? lockedReason
+        : sourceText(QStringLiteral("请先在列表中选择一条断点。")));
+    m_remove->setToolTip(selected ? sourceText(QStringLiteral("从列表删除；保存到项目后才会从项目中删除。")) : !editable ? lockedReason
+        : sourceText(QStringLiteral("请先在列表中选择一条断点。")));
+    m_pickModule->setEnabled(editable);
 
     // 空列表及行数独立于校验回执。失败时不隐藏现有有效草稿。
     const int count = m_drafts->rowCount(); // 草稿实际数量。
     m_summary->setVisible(!m_project.id.isEmpty());
-    m_summary->setText(count == 0 ? sourceText(QStringLiteral("暂无断点草稿。填写位置后加入草稿。"))
-        : sourceText(QStringLiteral("%1 条断点草稿")).arg(count));
+    m_summary->setText(count == 0 ? sourceText(QStringLiteral("暂无断点。填写模块和位置后点“加入列表”。"))
+        : sourceText(QStringLiteral("%1 条断点")).arg(count));
     QString message; // 根据当前语言生成最近动作的文字回执。
     StatusRole role = StatusRole::Error; // 校验类回执默认显示失败色。
     switch (m_feedback)
     {
     case Feedback::InvalidModule:
-        message = sourceText(QStringLiteral("请输入有效的模块文件名，无需目录路径。"));
+        message = sourceText(QStringLiteral("请输入模块文件名（不含目录），例如 example.dll。"));
         break;
     case Feedback::InvalidRva:
-        message = sourceText(QStringLiteral("请输入 1 至 8 位十六进制 RVA，可带 0x 前缀。"));
+        message = sourceText(QStringLiteral("请输入 1–8 位十六进制偏移，可带 0x。"));
         break;
     case Feedback::InvalidSymbol:
-        message = sourceText(QStringLiteral("请输入单行调试符号，最多 512 个 UTF-8 字节。"));
+        message = sourceText(QStringLiteral("请输入一行符号名称，最多 512 字节。"));
         break;
     case Feedback::Duplicate:
-        message = sourceText(QStringLiteral("相同模块和位置的断点草稿已存在。"));
+        message = sourceText(QStringLiteral("列表里已有相同模块和位置的断点。"));
         break;
     case Feedback::InvalidCondition:
-        message = sourceText(QStringLiteral("断点条件无效：%1")).arg(m_conditionDiagnostic);
+        message = sourceText(QStringLiteral("条件写法有误：%1")).arg(m_conditionDiagnostic);
         break;
     case Feedback::Limit:
-        message = sourceText(QStringLiteral("每个项目最多保存 %1 条断点定义。"))
+        message = sourceText(QStringLiteral("每个项目最多保存 %1 条断点。"))
             .arg(static_cast<int>(kProjectBreakpointLimit));
         break;
     case Feedback::PendingEdit:
-        message = sourceText(QStringLiteral("请先提交或放弃表单中的修改。"));
+        message = sourceText(QStringLiteral("请先把表单里的修改加入列表，或清空表单。"));
         role = StatusRole::Warning;
         break;
     // 以下三个结果来自模型修改成功，页首的原生状态仍保持独立。
     case Feedback::Added:
-        message = sourceText(QStringLiteral("已加入断点草稿。"));
+        message = sourceText(QStringLiteral("已加入列表，记得保存到项目。"));
         role = StatusRole::Success;
         break;
     case Feedback::Updated:
-        message = sourceText(QStringLiteral("已更新断点草稿。"));
+        message = sourceText(QStringLiteral("已更新列表中的断点，记得保存到项目。"));
         role = StatusRole::Success;
         break;
     case Feedback::Removed:
-        message = sourceText(QStringLiteral("已删除断点草稿。"));
+        message = sourceText(QStringLiteral("已从列表删除，保存到项目后生效。"));
         role = StatusRole::Success;
         break;
     case Feedback::None:
@@ -904,9 +1091,11 @@ void BehaviorAnalysisBreakpointPage::updateProjectControls()
     const bool conflicted = m_pendingProject && m_project.matches(*m_pendingProject); // 同项目定义已变。
     const bool draftChanged = hasDraftChanges(); // 已加入列表但未保存的改动。
     const bool formChanged = hasFormChanges(); // 尚未提交到列表的表单值。
-    m_projectLabel->setText(ready ? sourceText(QStringLiteral("断点所属项目：%1\n%2"))
-        .arg(m_project.title, m_project.manifestPath) : sourceText(QStringLiteral("请在“项目”中打开项目。")));
+    m_projectLabel->setText(ready ? sourceText(QStringLiteral("项目：%1\n%2"))
+        .arg(m_project.title, m_project.manifestPath)
+        : sourceText(QStringLiteral("还没有打开项目。断点定义保存在项目里，请先打开项目。")));
     m_projectLabel->setToolTip(ready ? m_projectLabel->text() + QLatin1Char('\n') + m_project.revisionId : QString());
+    m_openProject->setVisible(!ready);
     m_save->setEnabled(ready && !m_saving && draftChanged && !formChanged && !m_revisionStale && !conflicted);
     m_openPending->setVisible(m_pendingProject.has_value());
     m_openPending->setEnabled(!m_saving);
@@ -915,40 +1104,40 @@ void BehaviorAnalysisBreakpointPage::updateProjectControls()
     StatusRole role = StatusRole::Idle; // 用共享语义色显示运行与冲突。
     if (m_saving)
     {
-        status = sourceText(QStringLiteral("正在保存项目断点…"));
+        status = sourceText(QStringLiteral("正在保存到项目…"));
         role = StatusRole::Info;
     }
     else if (conflicted)
     {
-        status = sourceText(QStringLiteral("项目中的断点已更新。当前草稿已保留，请确认后载入新定义。"));
+        status = sourceText(QStringLiteral("项目中的断点已被更新。你的修改仍保留，确认后可载入新版本。"));
         role = StatusRole::Warning;
     }
     else if (m_revisionStale)
     {
-        status = sourceText(QStringLiteral("项目修订已变更。请在“项目”中重新读取项目，草稿已保留。"));
+        status = sourceText(QStringLiteral("项目已被其它操作修改。请在“项目”页重新读取，修改仍保留。"));
         role = StatusRole::Warning;
     }
     else if (m_saveError != ProjectError::None)
     {
         status = m_saveError == ProjectError::WriterBusy
-            ? sourceText(QStringLiteral("项目正在写入。草稿已保留，请稍后重试。"))
-            : sourceText(QStringLiteral("无法保存项目断点（%1）。草稿已保留。"))
-                .arg(QString::fromLatin1(ProjectErrorName(m_saveError)));
+            ? sourceText(QStringLiteral("项目正被其它操作写入，修改已保留，请稍后再试。"))
+            : sourceText(QStringLiteral("保存失败：%1 修改已保留。")).arg(sourceText(ProjectErrorText(m_saveError)))
+                + QStringLiteral("（%1）").arg(QString::fromLatin1(ProjectErrorName(m_saveError)));
         role = StatusRole::Error;
     }
     else if (formChanged)
     {
-        status = sourceText(QStringLiteral("请先提交或放弃表单中的修改。"));
+        status = sourceText(QStringLiteral("表单中有尚未加入列表的修改。"));
         role = StatusRole::Warning;
     }
     else if (draftChanged)
     {
-        status = sourceText(QStringLiteral("断点草稿尚未保存到项目。"));
+        status = sourceText(QStringLiteral("列表有修改，尚未保存到项目。"));
         role = StatusRole::Warning;
     }
     else if (m_saved)
     {
-        status = sourceText(QStringLiteral("已保存项目断点。"));
+        status = sourceText(QStringLiteral("已保存到项目。"));
         role = StatusRole::Success;
     }
 
@@ -959,15 +1148,16 @@ void BehaviorAnalysisBreakpointPage::updateProjectControls()
         {
             status += QLatin1Char('\n');
         }
-        status += sourceText(QStringLiteral("待载入项目：%1")).arg(m_pendingProject->title);
+        status += sourceText(QStringLiteral("待载入的项目：%1")).arg(m_pendingProject->title);
     }
     m_openPending->setToolTip(m_pendingProject
-        ? sourceText(QStringLiteral("载入项目断点：%1")).arg(m_pendingProject->manifestPath) : m_openPending->accessibleName());
+        ? sourceText(QStringLiteral("载入项目“%1”中的断点。")).arg(m_pendingProject->title) : m_openPending->accessibleName());
     m_projectStatus->setText(status);
     m_projectStatus->setVisible(!status.isEmpty());
     ks::ui::ApplyStatusRole(m_projectStatus, role);
-    m_save->setToolTip(m_save->isEnabled() ? sourceText(QStringLiteral("保存到项目：%1")).arg(m_project.manifestPath)
-        : (status.isEmpty() ? m_projectLabel->text() : status));
+    m_save->setToolTip(m_save->isEnabled() ? sourceText(QStringLiteral("保存到项目：%1")).arg(m_project.title)
+        : !ready ? sourceText(QStringLiteral("请先在“项目”页打开项目。"))
+        : !status.isEmpty() ? status : sourceText(QStringLiteral("没有需要保存的修改。")));
 }
 
 bool BehaviorAnalysisBreakpointPage::hasFormChanges() const
@@ -1147,8 +1337,8 @@ void BehaviorAnalysisBreakpointPage::commitForm()
             const auto diagnostic = Ksword::BehaviorAnalysis::Rules::ExpressionErrorId(prepared.error); // 静态ID来自原准备器。
             m_conditionDiagnostic = QString::fromLatin1(diagnostic.data(), static_cast<qsizetype>(diagnostic.size()));
             // 保存失败保留共享准备器的行、UTF-8字节列及绝对偏移，便于返回完整草稿定位。
-            m_conditionDiagnostic += QLatin1Char(' ') + sourceText(QStringLiteral("位置：第%1行，UTF-8字节列%2，偏移%3"))
-                .arg(prepared.location.line).arg(prepared.location.byteColumn).arg(prepared.location.offset);
+            m_conditionDiagnostic += sourceText(QStringLiteral("（第 %1 行第 %2 个字节附近）"))
+                .arg(prepared.location.line).arg(prepared.location.byteColumn);
             reportError(Feedback::InvalidCondition, m_condition);
             return;
         }

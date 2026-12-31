@@ -16,7 +16,7 @@ namespace ks::behavior_analysis
         if (receipt.isEmpty())
         {
             document.section(QStringLiteral("自动接管概览"))
-                .field(QStringLiteral("接管回执状态"), QStringLiteral("尚无自动接管回执"), true);
+                .field(QStringLiteral("接管记录状态"), QStringLiteral("还没有自动接管记录"), true);
             return document;
         }
 
@@ -27,7 +27,7 @@ namespace ks::behavior_analysis
         if (groups.empty())
         {
             document.section(QStringLiteral("自动接管概览"))
-                .field(QStringLiteral("接管回执状态"), QStringLiteral("接管回执格式不可用"), true);
+                .field(QStringLiteral("接管记录状态"), QStringLiteral("接管记录格式无法识别"), true);
         }
 
         // 每个来源或准入形成可折叠节点；PID只作摘要，完整创建代次仍保留在节点字段中。
@@ -60,8 +60,8 @@ namespace ks::behavior_analysis
         }
 
         // 完整JSON折叠保留，独有字段和未来扩展仍能被同一文档搜索、复制与导出。
-        document.section(QStringLiteral("自动接管回执"))
-            .field(QStringLiteral("原始回执 JSON"), receipt);
+        document.section(QStringLiteral("原始记录"))
+            .field(QStringLiteral("原始 JSON"), receipt);
         document.nodes.last().initiallyExpanded = false;
         return document;
     }

@@ -14,7 +14,7 @@
 
 namespace ks::behavior_analysis
 {
-    // 导航：浮动工具条→添加监控对象；参数执行弹窗借用同一个ParameterWorkspace及模式草稿。
+    // 导航：行为分析→监控与事件→会话行“添加目标”；参数执行弹窗借用同一个ParameterWorkspace及模式草稿。
     void OfflineSegmentOverview::showAddTarget()
     {
         if (!m_startPanel || !m_apiCapture || !m_apiCapture->targetSubmissionDisabledReason().isEmpty())
@@ -30,7 +30,7 @@ namespace ks::behavior_analysis
         auto* dialog = new QDialog(this); // 只承载已有面板，不创建另一个业务owner或参数副本。
         m_startPanelWindow = dialog;
         dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setWindowTitle(ks::i18n::sourceText(QStringLiteral("添加监控对象")));
+        dialog->setWindowTitle(ks::i18n::sourceText(QStringLiteral("添加目标")));
         ks::ui::StyleSecondaryManagerWindow(dialog); // 保留原参数工作区，不由详情框架重排执行面板。
         auto* layout = new QVBoxLayout(dialog); // 外层等边留白由二级窗口入口负责。
         ks::ui::StyleSecondaryContentLayout(layout);

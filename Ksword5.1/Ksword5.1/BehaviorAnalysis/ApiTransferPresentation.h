@@ -11,6 +11,9 @@ namespace Ksword::BehaviorAnalysis::Detection
     struct ApiContextTransferLink;
 }
 
+class QMenu;
+class QWidget;
+
 namespace ks::ui
 {
     struct FieldDocument;
@@ -19,6 +22,16 @@ namespace ks::ui
 namespace ks::behavior_analysis
 {
     struct SegmentApiClue;
+    struct SegmentRow;
+
+    // AppendApiClueJumpActions：
+    // - 作用：在右键菜单末尾追加这条 API 记录可跳转的目标：打开源进程/目标进程详情（PID + 启动时间），
+    //   在内存工作台查看写入地址、请求的线程入口、APC 例程、请求的指令地址或内存基址；
+    // - 入参 menu：调用方已设置 ContextMenuStyle 的菜单；row：选中记录（需带 archivedApi）；
+    //   addSeparator：为 true 时先加分隔线；
+    // - 返回：追加的动作数；没有可跳转目标时返回 0 且不加分隔线。
+    // 调用方式：详情或事件表的右键菜单构造完成后调用；点击时使用弹菜单时冻结的值，不再读表格。
+    int AppendApiClueJumpActions(QMenu& menu, const SegmentRow& row, bool addSeparator = true);
 
     // 将已解码 API 参数加入当前详情文档；输入不含现场句柄，输出供显示、复制及导出共用。
     void AppendApiTransferFields(ks::ui::FieldDocument& document, const SegmentApiClue& clue);

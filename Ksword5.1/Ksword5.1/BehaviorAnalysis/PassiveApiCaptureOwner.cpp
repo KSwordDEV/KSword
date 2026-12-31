@@ -756,6 +756,16 @@ std::optional<project::ApiTransferControl::MemberState> PassiveApiCaptureOwner::
     return m_transferControl->ReadMemberState(pid, creationTime);
 }
 
+// 与 transferMember 同一资格门：只在原worker运行且未停止时返回已发布成员的纯内存副本。
+std::vector<project::ApiTransferControl::MemberState> PassiveApiCaptureOwner::transferMembers() const
+{
+    if (!m_transferControl || m_stop.load() || !m_running.load())
+    {
+        return {};
+    }
+    return m_transferControl->ReadMembers();
+}
+
 // GUI只发布成员意图；同一原worker校验实例并承担暂停、恢复及清退，不创建第二个owner。
 bool PassiveApiCaptureOwner::requestTransferMember(const project::ApiTransferControl::MemberState& expected,
     project::ApiTransferControl::MemberAction action)

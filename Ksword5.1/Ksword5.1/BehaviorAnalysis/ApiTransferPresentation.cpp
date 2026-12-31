@@ -1,27 +1,48 @@
 #include "ApiTransferPresentation.h"
+#include "BehaviorRuleText.h"
 #include "OfflineSegmentReader.h"
+#include "../Internationalization/LanguageManager.h"
+#include "../UI/MainWindowNavigation.h"
 #include "../UI/StructuredFieldView.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Detection/ApiTransferChain.h"
 #include "../../../shared/evidence/ApiTransferSourceView.h"
 #include "../../../shared/evidence/ApiSectionMapProjection.h"
+
+#include <QAction>
+#include <QMenu>
+
 #include <string_view>
 
 namespace ks::behavior_analysis
 {
 namespace
 {
-    // 输入有效位、所需位、原数值及进制，返回字段文本；缺位统一未知，有效零值原样保留。
+    using ks::i18n::sourceText;
+
+    // OptionalApiValue：有效位齐全时显示数值（16 进制带 0x），缺位显示“未知”，有效零值原样保留。
     QString OptionalApiValue(std::uint64_t flags, std::uint64_t required, std::uint64_t value, int radix = 10)
     {
-        // flags 为原包有效位，required 为当前字段所需位，value 为原值，radix 为显示进制。
         if ((flags & required) != required)
         {
             return QStringLiteral("未知");
         }
-        return QString::number(value, radix);
+        return radix == 16 ? HexText(value) : QString::number(value);
     }
 
-    // 将共享结果枚举转换为可翻译源文本；未知结果保留未知，不按 API 名称推断成功。
+    // StartedAt：FILETIME 显示为“启动于 本地时间”；0 显示未知。
+    QString StartedAt(std::uint64_t filetime)
+    {
+        return filetime == 0 ? sourceText(QStringLiteral("未知"))
+            : sourceText(QStringLiteral("启动于 %1")).arg(FiletimeLocalText(filetime));
+    }
+
+    // OptionalStartedAt：有效位齐全时显示启动时间，否则显示未知。
+    QString OptionalStartedAt(std::uint64_t flags, std::uint64_t required, std::uint64_t filetime)
+    {
+        return (flags & required) == required ? StartedAt(filetime) : sourceText(QStringLiteral("未知"));
+    }
+
+    // OutcomeText：调用结果；未知不按 API 名称推断成功。
     QString OutcomeText(Ksword::Evidence::ApiInjectionOutcome outcome)
     {
         using Outcome = Ksword::Evidence::ApiInjectionOutcome;
@@ -38,7 +59,28 @@ namespace
         }
     }
 
-    // 输入两份冻结JSON字符串，追加共享来源摘要；解析失败时不改写原始JSON字段。
+    // RecordCoordinate：证据坐标写成“记录 #序号（第 N 段）”，缺失时为未知。
+    QString RecordCoordinate(const Ksword::BehaviorAnalysis::Detection::EvidenceRef& evidence)
+    {
+        if (!evidence.raw)
+        {
+            return sourceText(QStringLiteral("未知"));
+        }
+        return sourceText(QStringLiteral("记录 #%1（第 %2 段）")).arg(evidence.raw->sequence).arg(evidence.raw->segmentOrdinal);
+    }
+
+    // AppendTechnical：在文档末尾追加默认折叠的“技术信息”分区。
+    void AppendTechnical(ks::ui::FieldDocument& document, const QList<QPair<QString, QString>>& fields)
+    {
+        document.section(QStringLiteral("技术信息"));
+        for (const auto& [name, value] : fields)
+        {
+            document.field(name, value);
+        }
+        document.nodes.last().initiallyExpanded = false;
+    }
+
+    // 两份冻结来源原文先显示共享摘要，再把原始 JSON 收进一个折叠分区（只出现一次）。
     void AppendApiTransferSourceSummary(ks::ui::FieldDocument& document,
         const QString& networkTraffic, const QString& agentEtw)
     {
@@ -48,186 +90,196 @@ namespace
             {
                 return Ksword::Evidence::JsonValue::makeNull();
             }
-            const auto utf8 = text.toUtf8(); // 仅为本次只读投影借用UTF-8字节。
+            const auto utf8 = text.toUtf8(); // 只读借用的 UTF-8。
             const auto parsed = Ksword::Evidence::ParseJson(
                 std::string_view(utf8.constData(), static_cast<std::size_t>(utf8.size())));
             return parsed.ok() ? parsed.value : Ksword::Evidence::JsonValue::makeNull();
         };
-        const auto groups = Ksword::Evidence::BuildApiTransferSourceView(
-            parse(networkTraffic), parse(agentEtw));
+        const auto groups = Ksword::Evidence::BuildApiTransferSourceView(parse(networkTraffic), parse(agentEtw));
         for (const auto& group : groups)
         {
             auto& section = document.section(QString::fromWCharArray(group.name));
             for (const auto& field : group.fields)
             {
                 section.field(QString::fromWCharArray(field.name),
-                    QString::fromUtf8(field.value.data(), static_cast<int>(field.value.size())),
-                    field.translate);
+                    QString::fromUtf8(field.value.data(), static_cast<int>(field.value.size())), field.translate);
             }
         }
+        if (networkTraffic.isEmpty() && agentEtw.isEmpty())
+        {
+            return;
+        }
+        document.section(QStringLiteral("原始记录"));
+        if (!networkTraffic.isEmpty())
+        {
+            document.field(QStringLiteral("网络原始记录"), networkTraffic);
+        }
+        if (!agentEtw.isEmpty())
+        {
+            document.field(QStringLiteral("ETW 原始记录"), agentEtw);
+        }
+        document.nodes.last().initiallyExpanded = false;
     }
+
+    // JumpTarget：右键菜单冻结的一条跳转目标。
+    struct JumpTarget
+    {
+        QString text; // 菜单文字（已翻译）。
+        quint32 pid = 0; // 目标进程 PID。
+        quint64 creation = 0; // 进程启动时间（FILETIME），0 表示按 PID 打开。
+        std::optional<quint64> address; // 有值时跳到内存工作台的地址，否则打开进程详情。
+    };
 }
 
-    // 只投影当前行的版本化源字段；缺有效位的值不显示零，原始输入句柄不授予对象操作资格。
+    // 跨进程写入/创建线程的调用参数；缺有效位的值显示未知，句柄只作原始参数。
     void AppendApiTransferFields(ks::ui::FieldDocument& document, const SegmentApiClue& clue)
     {
         if (!clue.apiTransfer)
         {
             return;
         }
-        const auto& fields = *clue.apiTransfer; // 当前原包中已完成格式核验的字段。
+        const auto& fields = *clue.apiTransfer; // 同一记录已核验的字段。
         using namespace Ksword::Evidence;
-        document.section(QStringLiteral("API 转移参数"))
+        document.section(QStringLiteral("跨进程调用参数"))
             .field(QStringLiteral("调用结果"), OutcomeText(clue.apiTransferOutcome), true)
-            .field(QStringLiteral("API 输入句柄"), QString::number(fields.inputHandle, 16))
-            .field(QStringLiteral("调用进入 QPC"), QString::number(fields.enterQpc))
-            .field(QStringLiteral("调用返回 QPC"), QString::number(fields.returnQpc));
+            .field(QStringLiteral("传入句柄"), HexText(fields.inputHandle));
 
-        // 身份来自同次调用窗口的查询，单独显示前后是否稳定，不替代采样的规范对象引用。
+        // 进程与线程：PID + 启动时间。
         if (fields.flags & ApiInjectionActorIdentity)
         {
-            document.field(QStringLiteral("源进程创建 FILETIME"), QString::number(fields.actorCreationFileTime));
+            document.field(QStringLiteral("源进程"), StartedAt(fields.actorCreationFileTime));
         }
         if (fields.flags & ApiInjectionTargetIdentity)
         {
-            document.field(QStringLiteral("API 目标 PID"), QString::number(fields.targetPid))
-                .field(QStringLiteral("目标进程创建 FILETIME"), QString::number(fields.targetCreationFileTime))
-                .field(QStringLiteral("目标身份前后稳定"),
+            document.field(QStringLiteral("目标 PID"), QString::number(fields.targetPid))
+                .field(QStringLiteral("目标进程"), StartedAt(fields.targetCreationFileTime))
+                .field(QStringLiteral("调用前后目标未变"),
                     fields.flags & ApiInjectionTargetStable ? QStringLiteral("是") : QStringLiteral("否"), true);
         }
         if (fields.flags & ApiInjectionThreadIdentity)
         {
-            document.field(QStringLiteral("API 返回线程 TID"), QString::number(fields.targetTid))
-                .field(QStringLiteral("返回线程创建 FILETIME"), QString::number(fields.targetThreadCreationFileTime));
+            document.field(QStringLiteral("返回的线程 TID"), QString::number(fields.targetTid))
+                .field(QStringLiteral("返回的线程"), StartedAt(fields.targetThreadCreationFileTime));
         }
 
-        // 写入请求与实际完成量分别保留；线程入口是请求值，不能作为已经执行的结论。
+        // 写入请求与实际完成量分开；线程入口是请求值。
         if (fields.operation == ApiInjectionOperation::MemoryWrite)
         {
             document.field(QStringLiteral("请求写入字节数"), QString::number(fields.requestedBytes));
         }
         if (fields.flags & ApiInjectionAddress)
         {
-            document.field(QStringLiteral("API 写入起始地址"), QString::number(fields.address, 16));
+            document.field(QStringLiteral("写入地址"), HexText(fields.address));
         }
         if (fields.flags & ApiInjectionCompletedLength)
         {
-            document.field(QStringLiteral("实际完成写入字节数"), QString::number(fields.completedBytes));
+            document.field(QStringLiteral("实际写入字节数"), QString::number(fields.completedBytes));
         }
         if (fields.flags & ApiInjectionStartAddress)
         {
-            document.field(QStringLiteral("请求线程入口地址"), QString::number(fields.startAddress, 16));
+            document.field(QStringLiteral("请求的线程入口"), HexText(fields.startAddress));
         }
-        document.note(QStringLiteral("字段来自本次 API 调用；请求线程入口不代表实际执行。"));
-        const auto mapping = BuildApiWriteMappingView(clue.apiWriteMapping); // 只追加同包映射事实，不改变对象菜单资格。
+        const auto mapping = BuildApiWriteMappingView(clue.apiWriteMapping); // 同一记录的写入映射观察。
         if (mapping)
         {
-            auto& section = document.section(QString::fromWCharArray(mapping->name)); // 仍写入原共享详情文档。
+            auto& section = document.section(QString::fromWCharArray(mapping->name));
             for (const auto& field : mapping->fields)
             {
                 section.field(QString::fromWCharArray(field.name), QString::fromStdString(field.value), field.translate);
             }
         }
+        AppendTechnical(document, {
+            {QStringLiteral("调用进入 QPC"), QString::number(fields.enterQpc)},
+            {QStringLiteral("调用返回 QPC"), QString::number(fields.returnQpc)},
+            {QStringLiteral("源进程创建 FILETIME"), QString::number(fields.actorCreationFileTime)},
+            {QStringLiteral("目标进程创建 FILETIME"), QString::number(fields.targetCreationFileTime)},
+            {QStringLiteral("判断范围"), sourceText(QStringLiteral("以上是这次调用的参数和返回值；线程入口是请求值，是否执行需看执行记录。"))}});
     }
 
-    // 输入为归档行已解码的 AAAP1，输出共享字段文档；不创建对象或控制资格。
+    // APC 入队参数：入队结果只说明系统是否接收请求。
     void AppendApiApcFields(ks::ui::FieldDocument& document, const SegmentApiClue& clue)
     {
         if (!clue.apiApc)
         {
             return;
         }
-        const auto& fields = *clue.apiApc; // AAAP1字段值均来自同一完整原包，旧档扩展字段为零。
+        const auto& fields = *clue.apiApc; // 同一记录的 APC 字段，旧记录扩展字段为零。
         using namespace Ksword::Evidence;
         const auto outcome = clue.apcOutcome == ApiApcQueueOutcome::Accepted ? QStringLiteral("接受入队")
-            : clue.apcOutcome == ApiApcQueueOutcome::Failed ? QStringLiteral("失败") : QStringLiteral("未知"); // 只说明返回语义。
+            : clue.apcOutcome == ApiApcQueueOutcome::Failed ? QStringLiteral("失败") : QStringLiteral("未知"); // 入队结果。
         document.section(QStringLiteral("APC 入队参数"))
             .field(QStringLiteral("APC 入队结果"), outcome, true)
-            .field(QStringLiteral("APC 操作类型"), QString::number(static_cast<std::uint64_t>(fields.operation)))
-            .field(QStringLiteral("APC 字段有效位"), QString::number(fields.flags, 16))
-            .field(QStringLiteral("API 输入线程句柄"), QString::number(fields.inputThreadHandle, 16))
-            .field(QStringLiteral("调用进入 QPC"), QString::number(fields.enterQpc))
-            .field(QStringLiteral("调用返回 QPC"), QString::number(fields.returnQpc));
-
-        // 缺有效位的身份显示未知；合法零请求地址和参数仍按原值展示。
-        const auto identity = [&](std::uint64_t flag, std::uint64_t value) {
-            return fields.flags & flag ? QString::number(value) : QStringLiteral("未知");
-        }; // 输入有效位及原值，输出规范字段值；未知值由共享文档本地化。
-        document.field(QStringLiteral("源进程创建 FILETIME"), identity(ApiApcActorIdentity, fields.actorCreationFileTime), true)
-            .field(QStringLiteral("API 目标 PID"), identity(ApiApcTargetIdentity, fields.targetPid), true)
-            .field(QStringLiteral("目标进程创建 FILETIME"), identity(ApiApcTargetIdentity, fields.targetCreationFileTime), true)
-            .field(QStringLiteral("APC 目标线程 TID"), identity(ApiApcThreadIdentity, fields.targetTid), true)
-            .field(QStringLiteral("目标线程创建 FILETIME"), identity(ApiApcThreadIdentity, fields.targetThreadCreationFileTime), true)
-            .field(QStringLiteral("请求 APC 例程地址"), fields.flags & ApiApcRoutineAddress
-                ? QString::number(fields.routineAddress, 16) : QStringLiteral("未知"), true)
-            .field(QStringLiteral("目标身份前后稳定"), fields.flags & ApiApcTargetStable
+            .field(QStringLiteral("传入线程句柄"), HexText(fields.inputThreadHandle))
+            .field(QStringLiteral("源进程"), OptionalStartedAt(fields.flags, ApiApcActorIdentity, fields.actorCreationFileTime))
+            .field(QStringLiteral("目标 PID"), OptionalApiValue(fields.flags, ApiApcTargetIdentity, fields.targetPid), true)
+            .field(QStringLiteral("目标进程"), OptionalStartedAt(fields.flags, ApiApcTargetIdentity, fields.targetCreationFileTime))
+            .field(QStringLiteral("目标线程 TID"), OptionalApiValue(fields.flags, ApiApcThreadIdentity, fields.targetTid), true)
+            .field(QStringLiteral("目标线程"), OptionalStartedAt(fields.flags, ApiApcThreadIdentity, fields.targetThreadCreationFileTime))
+            .field(QStringLiteral("请求的 APC 例程"), OptionalApiValue(fields.flags, ApiApcRoutineAddress, fields.routineAddress, 16), true)
+            .field(QStringLiteral("调用前后目标未变"), fields.flags & ApiApcTargetStable
                 ? QStringLiteral("是") : QStringLiteral("否"), true);
 
-        // QueueUserAPC 只有 data；NT 的额外参数不凭协议中的保留零伪造成 Win32 参数。
+        // QueueUserAPC 只有 data 参数；NT 接口才有参数 2/3。
         const bool native = clue.api == QLatin1String("NtQueueApcThread") ||
             clue.api == QLatin1String("NtQueueApcThreadEx") ||
-            clue.api == QLatin1String("NtQueueApcThreadEx2"); // 原生入口都有参数2/3。
-        document.field(QStringLiteral("APC 参数 1"), QString::number(fields.argument1, 16));
+            clue.api == QLatin1String("NtQueueApcThreadEx2"); // 是否 NT 接口。
+        document.field(QStringLiteral("APC 参数 1"), HexText(fields.argument1));
         if (clue.api == QLatin1String("QueueUserAPC2") || clue.api == QLatin1String("NtQueueApcThreadEx2"))
         {
-            // 有效位区分原始零flags与旧Agent未采集；不从接受入队推断投递方式已生效。
-            document.field(QStringLiteral("APC 调度标志"), identity(ApiApcQueueFlags, fields.queueFlags), true);
+            document.field(QStringLiteral("APC 调度标志"), OptionalApiValue(fields.flags, ApiApcQueueFlags, fields.queueFlags, 16), true);
         }
         if (clue.api == QLatin1String("NtQueueApcThreadEx") || clue.api == QLatin1String("NtQueueApcThreadEx2"))
         {
-            document.field(QStringLiteral("APC Reserve 句柄"), QString::number(fields.reserveHandle, 16), true);
+            document.field(QStringLiteral("APC Reserve 句柄"), HexText(fields.reserveHandle));
         }
-        document
-            .field(QStringLiteral("APC 参数 2"), native ? QString::number(fields.argument2, 16) : QStringLiteral("不适用"), true)
-            .field(QStringLiteral("APC 参数 3"), native ? QString::number(fields.argument3, 16) : QStringLiteral("不适用"), true)
-            .note(QStringLiteral("接受入队不证明 APC 已投递或执行；请求例程地址不是实际执行地址。"));
+        document.field(QStringLiteral("APC 参数 2"), native ? HexText(fields.argument2) : QStringLiteral("不适用"), !native)
+            .field(QStringLiteral("APC 参数 3"), native ? HexText(fields.argument3) : QStringLiteral("不适用"), !native);
+        AppendTechnical(document, {
+            {QStringLiteral("APC 操作类型"), QString::number(static_cast<std::uint64_t>(fields.operation))},
+            {QStringLiteral("APC 字段有效位"), HexText(fields.flags)},
+            {QStringLiteral("调用进入 QPC"), QString::number(fields.enterQpc)},
+            {QStringLiteral("调用返回 QPC"), QString::number(fields.returnQpc)},
+            {QStringLiteral("判断范围"), sourceText(QStringLiteral("接受入队表示系统接收了请求；APC 是否投递和执行需看执行记录。"))}});
     }
 
-    // 调用方传入唯一文档 document 和已核验行 clue；追加十五个 AACT1 字段及结果，无返回值。
+    // 线程上下文请求：IP/SP/ContextFlags 都是请求值。
     void AppendApiContextFields(ks::ui::FieldDocument& document, const SegmentApiClue& clue)
     {
         if (!clue.apiContext)
         {
             return;
         }
-        const auto& fields = *clue.apiContext; // 同一原包中的请求参数，不是线程当前寄存器。
+        const auto& fields = *clue.apiContext; // 同一记录的请求参数。
         using namespace Ksword::Evidence;
         const auto outcome = clue.contextOutcome == ApiContextOutcome::Accepted ? QStringLiteral("接受请求")
-            : clue.contextOutcome == ApiContextOutcome::Failed ? QStringLiteral("失败") : QStringLiteral("未知"); // 仅原 API 返回。
-
-        // 句柄和 CONTEXT 指针仅作为原输入显示，不解引用、不注册对象角色。
-        document.section(QStringLiteral("线程上下文请求参数"))
-            .field(QStringLiteral("上下文请求结果"), outcome, true)
-            .field(QStringLiteral("上下文操作类型"), QString::number(static_cast<std::uint64_t>(fields.operation)))
-            .field(QStringLiteral("上下文字段有效位"), QString::number(fields.flags, 16))
-            .field(QStringLiteral("API 输入线程句柄"), QString::number(fields.inputThreadHandle, 16))
-            .field(QStringLiteral("输入 CONTEXT 地址"), QString::number(fields.inputContextAddress, 16))
-            .field(QStringLiteral("调用进入 QPC"), QString::number(fields.enterQpc))
-            .field(QStringLiteral("调用返回 QPC"), QString::number(fields.returnQpc));
-
-        // 身份缺位即未知；稳定标记只有在进程和线程身份均存在时才解释。
+            : clue.contextOutcome == ApiContextOutcome::Failed ? QStringLiteral("失败") : QStringLiteral("未知"); // 调用返回。
         const bool identitiesKnown = (fields.flags & (ApiContextTargetIdentity | ApiContextThreadIdentity)) ==
-            (ApiContextTargetIdentity | ApiContextThreadIdentity); // 是否具备稳定性复核的完整身份。
+            (ApiContextTargetIdentity | ApiContextThreadIdentity); // 进程和线程身份是否齐全。
         const auto stable = !identitiesKnown ? QStringLiteral("未知") : fields.flags & ApiContextTargetStable
-            ? QStringLiteral("是") : QStringLiteral("否"); // 前后复核状态，不是长期身份保证。
-        document.field(QStringLiteral("源进程创建 FILETIME"), OptionalApiValue(fields.flags, ApiContextActorIdentity, fields.actorCreationFileTime), true)
-            .field(QStringLiteral("API 目标 PID"), OptionalApiValue(fields.flags, ApiContextTargetIdentity, fields.targetPid), true)
-            .field(QStringLiteral("目标进程创建 FILETIME"), OptionalApiValue(fields.flags, ApiContextTargetIdentity, fields.targetCreationFileTime), true)
-            .field(QStringLiteral("上下文目标线程 TID"), OptionalApiValue(fields.flags, ApiContextThreadIdentity, fields.targetTid), true)
-            .field(QStringLiteral("目标线程创建 FILETIME"), OptionalApiValue(fields.flags, ApiContextThreadIdentity, fields.targetThreadCreationFileTime), true)
-            .field(QStringLiteral("目标身份前后稳定"), stable, true);
-
-        // ABI 是源端固定的请求布局；Flags 和控制寄存器分别按自己的有效位显示。
-        document.field(QStringLiteral("请求 CONTEXT ABI（位）"), QString::number(fields.contextArchitecture))
-            .field(QStringLiteral("请求 ContextFlags"), OptionalApiValue(fields.flags, ApiContextFlags, fields.contextFlags, 16), true)
-            .field(QStringLiteral("请求指令指针 IP"), OptionalApiValue(fields.flags, ApiContextControlRegisters, fields.requestedIp, 16), true)
-            .field(QStringLiteral("请求栈指针 SP"), OptionalApiValue(fields.flags, ApiContextControlRegisters, fields.requestedSp, 16), true)
-            .field(QStringLiteral("上下文已生效"), QStringLiteral("未知"), true)
-            .field(QStringLiteral("上下文请求后的执行"), QStringLiteral("未知"), true)
-            .note(QStringLiteral("IP、SP、ContextFlags 和 ABI 仅描述请求；接受请求不证明上下文已生效或发生执行。输入句柄和 CONTEXT 地址不授予对象身份。"));
+            ? QStringLiteral("是") : QStringLiteral("否"); // 调用前后是否未变。
+        document.section(QStringLiteral("线程上下文请求"))
+            .field(QStringLiteral("请求结果"), outcome, true)
+            .field(QStringLiteral("传入线程句柄"), HexText(fields.inputThreadHandle))
+            .field(QStringLiteral("传入 CONTEXT 地址"), HexText(fields.inputContextAddress))
+            .field(QStringLiteral("源进程"), OptionalStartedAt(fields.flags, ApiContextActorIdentity, fields.actorCreationFileTime))
+            .field(QStringLiteral("目标 PID"), OptionalApiValue(fields.flags, ApiContextTargetIdentity, fields.targetPid), true)
+            .field(QStringLiteral("目标进程"), OptionalStartedAt(fields.flags, ApiContextTargetIdentity, fields.targetCreationFileTime))
+            .field(QStringLiteral("目标线程 TID"), OptionalApiValue(fields.flags, ApiContextThreadIdentity, fields.targetTid), true)
+            .field(QStringLiteral("目标线程"), OptionalStartedAt(fields.flags, ApiContextThreadIdentity, fields.targetThreadCreationFileTime))
+            .field(QStringLiteral("调用前后目标未变"), stable, true)
+            .field(QStringLiteral("请求的 ContextFlags"), OptionalApiValue(fields.flags, ApiContextFlags, fields.contextFlags, 16), true)
+            .field(QStringLiteral("请求的指令地址 IP"), OptionalApiValue(fields.flags, ApiContextControlRegisters, fields.requestedIp, 16), true)
+            .field(QStringLiteral("请求的栈地址 SP"), OptionalApiValue(fields.flags, ApiContextControlRegisters, fields.requestedSp, 16), true);
+        AppendTechnical(document, {
+            {QStringLiteral("上下文操作类型"), QString::number(static_cast<std::uint64_t>(fields.operation))},
+            {QStringLiteral("上下文字段有效位"), HexText(fields.flags)},
+            {QStringLiteral("请求 CONTEXT 位数"), QString::number(fields.contextArchitecture)},
+            {QStringLiteral("调用进入 QPC"), QString::number(fields.enterQpc)},
+            {QStringLiteral("调用返回 QPC"), QString::number(fields.returnQpc)},
+            {QStringLiteral("判断范围"), sourceText(QStringLiteral("IP、SP 和 ContextFlags 是请求值；上下文是否生效、之后是否执行需看执行记录。"))}});
     }
 
-    // 输入已核验行，向既有FieldDocument追加唯一节映射文档；布局/复制/导出继续沿共享宿主。
+    // 节映射：沿用共享字段视图，与 Light 显示一致。
     void AppendApiSectionMapFields(ks::ui::FieldDocument& document, const SegmentApiClue& clue)
     {
         if (!clue.apiSectionMap)
@@ -235,9 +287,9 @@ namespace
             return;
         }
         const auto source = Ksword::Evidence::ApiSectionMapSourceDocument(
-            *clue.apiSectionMap, clue.apiSectionMapReturn, clue.sectionMapOutcome, clue.apiSectionMapPacket); // 原值唯一来源。
-        const auto group = Ksword::Evidence::BuildApiSectionMapSourceView(source); // 与Light共用缺失值/状态语义。
-        auto& section = document.section(QString::fromWCharArray(group.name)); // 复用当前结构化字段视图。
+            *clue.apiSectionMap, clue.apiSectionMapReturn, clue.sectionMapOutcome, clue.apiSectionMapPacket); // 原值来源。
+        const auto group = Ksword::Evidence::BuildApiSectionMapSourceView(source); // 共享字段视图。
+        auto& section = document.section(QString::fromWCharArray(group.name));
         for (const auto& field : group.fields)
         {
             section.field(QString::fromWCharArray(field.name),
@@ -245,7 +297,7 @@ namespace
         }
     }
 
-    // AAIM1只追加到现有详情规范源，不改变布局、对象菜单、设断或跟随策略。
+    // 内存分配/保护/释放/解除映射：请求、输出和返回分开显示，地址带 0x。
     void AppendApiMemoryLifecycleFields(ks::ui::FieldDocument& document, const SegmentApiClue& clue)
     {
         if (!clue.apiMemoryLifecycle)
@@ -253,177 +305,258 @@ namespace
             return;
         }
         using namespace Ksword::Evidence;
-        const auto& f = *clue.apiMemoryLifecycle; // 同一完整原包的字段和独立有效位。
-        const auto eventType = ApiMemoryLifecycleEventType(f); // 稳定机器类型，不提升成执行证据。
-        const bool unmap = f.operation == ApiMemoryOperation::Unmap; // 解除映射只有原输入基址，没有字节范围或保护输入输出。
+        const auto& f = *clue.apiMemoryLifecycle; // 同一记录的字段与有效位。
+        const auto eventType = ApiMemoryLifecycleEventType(f); // 内部事件类型（技术信息）。
+        const bool unmap = f.operation == ApiMemoryOperation::Unmap; // 解除映射只有输入基址。
         const auto kind = f.operation == ApiMemoryOperation::Allocate ? QStringLiteral("分配") :
-            f.operation == ApiMemoryOperation::Protect ? QStringLiteral("保护变更") :
+            f.operation == ApiMemoryOperation::Protect ? QStringLiteral("修改保护") :
             f.operation == ApiMemoryOperation::Free ? QStringLiteral("释放请求") :
-            unmap ? QStringLiteral("解除映射请求") : QStringLiteral("未知"); // 原API种类，不把新操作默认归为Free。
-        document.section(QStringLiteral("API 内存生命周期"))
-            .field(QStringLiteral("内存操作类型"), kind, true)
-            .field(QStringLiteral("生命周期事件类型"), QString::fromLatin1(eventType.data(), eventType.size()))
-            .field(QStringLiteral("内存字段有效位"), QString::number(f.flags, 16))
-            .field(QStringLiteral("源调用 ABI（位）"), QString::number(f.pointerBits))
-            .field(QStringLiteral("来源会话 ID"), QString::number(clue.memorySourceSession))
-            .field(QStringLiteral("API 输入进程句柄"), QString::number(f.inputProcessHandle, 16));
-
-        // 身份只用原查询有效位；当前进程和远程进程均按同一强实例链显示。
+            unmap ? QStringLiteral("解除映射请求") : QStringLiteral("未知"); // 操作种类。
         const auto stable = !(f.flags & ApiMemoryTargetIdentity) ? QStringLiteral("未知") :
-            f.flags & ApiMemoryTargetStable ? QStringLiteral("是") : QStringLiteral("否"); // 调用前后复核状态。
-        document.field(QStringLiteral("源进程创建 FILETIME"), OptionalApiValue(f.flags, ApiMemoryActorIdentity, f.actorCreationFileTime), true)
-            .field(QStringLiteral("API 目标 PID"), OptionalApiValue(f.flags, ApiMemoryTargetIdentity, f.targetPid), true)
-            .field(QStringLiteral("目标进程创建 FILETIME"), OptionalApiValue(f.flags, ApiMemoryTargetIdentity, f.targetCreationFileTime), true)
-            .field(QStringLiteral("目标身份前后稳定"), stable, true)
-            .field(unmap ? QStringLiteral("解除映射输入基址") : QStringLiteral("请求内存基址"),
+            f.flags & ApiMemoryTargetStable ? QStringLiteral("是") : QStringLiteral("否"); // 调用前后是否未变。
+        document.section(QStringLiteral("内存操作"))
+            .field(QStringLiteral("操作"), kind, true)
+            .field(QStringLiteral("传入进程句柄"), HexText(f.inputProcessHandle))
+            .field(QStringLiteral("源进程"), OptionalStartedAt(f.flags, ApiMemoryActorIdentity, f.actorCreationFileTime))
+            .field(QStringLiteral("目标 PID"), OptionalApiValue(f.flags, ApiMemoryTargetIdentity, f.targetPid), true)
+            .field(QStringLiteral("目标进程"), OptionalStartedAt(f.flags, ApiMemoryTargetIdentity, f.targetCreationFileTime))
+            .field(QStringLiteral("调用前后目标未变"), stable, true)
+            .field(unmap ? QStringLiteral("解除映射的基址") : QStringLiteral("请求的基址"),
                 OptionalApiValue(f.flags, ApiMemoryRequestedBase, f.requestedBase, 16), true);
         if (!unmap)
         {
-            // NtUnmapViewOfSection没有长度参数或输出范围，不能把保留零展示成解除映射字节数。
-            document.field(QStringLiteral("请求内存字节数"), OptionalApiValue(f.flags, ApiMemoryRequestedBytes, f.requestedBytes), true)
-                .field(QStringLiteral("实际输出内存基址"), OptionalApiValue(f.flags, ApiMemoryOutputBase, f.outputBase, 16), true)
-                .field(QStringLiteral("实际输出内存字节数"), OptionalApiValue(f.flags, ApiMemoryOutputBytes, f.outputBytes), true);
+            // 解除映射没有长度参数，不把保留零显示成字节数。
+            document.field(QStringLiteral("请求的字节数"), OptionalApiValue(f.flags, ApiMemoryRequestedBytes, f.requestedBytes), true)
+                .field(QStringLiteral("实际返回的基址"), OptionalApiValue(f.flags, ApiMemoryOutputBase, f.outputBase, 16), true)
+                .field(QStringLiteral("实际返回的字节数"), OptionalApiValue(f.flags, ApiMemoryOutputBytes, f.outputBytes), true);
         }
-
-        // 操作专属参数不借零值伪造成其它API输入；oldProtection有效性与值分列。
         if (f.operation == ApiMemoryOperation::Allocate)
         {
-            document.field(QStringLiteral("分配类型 AllocationType"), QString::number(f.allocationType, 16));
+            document.field(QStringLiteral("分配类型"), HexText(f.allocationType));
         }
         if (f.operation == ApiMemoryOperation::Allocate || f.operation == ApiMemoryOperation::Protect)
         {
-            document.field(QStringLiteral("请求内存保护"), QString::number(f.newProtection, 16));
+            document.field(QStringLiteral("请求的内存保护"), HexText(f.newProtection));
         }
         else if (f.operation == ApiMemoryOperation::Free)
         {
-            document.field(QStringLiteral("释放类型 FreeType"), QString::number(f.freeType, 16));
+            document.field(QStringLiteral("释放类型"), HexText(f.freeType));
         }
         if (!unmap)
         {
-            document.field(QStringLiteral("旧保护有效"), f.flags & ApiMemoryOldProtection ? QStringLiteral("是") : QStringLiteral("否"), true)
-                .field(QStringLiteral("原内存保护"), OptionalApiValue(f.flags, ApiMemoryOldProtection, f.oldProtection, 16), true);
+            document.field(QStringLiteral("原内存保护"), OptionalApiValue(f.flags, ApiMemoryOldProtection, f.oldProtection, 16), true);
         }
-        // Unmap与其它操作共用原返回文档；成功状态也不补造已解除映射的实际范围。
-        document.field(QStringLiteral("原返回有效"), f.returnValid ? QStringLiteral("是") : QStringLiteral("否"), true)
-            .field(QStringLiteral("原 NTSTATUS"), QString::number(static_cast<std::uint32_t>(f.status), 16))
-            .field(QStringLiteral("调用进入 QPC"), f.enterQpc ? QString::number(f.enterQpc) : QStringLiteral("未知"), true)
-            .field(QStringLiteral("调用返回 QPC"), f.returnQpc ? QString::number(f.returnQpc) : QStringLiteral("未知"), true)
-            .field(QStringLiteral("分配代次"), QStringLiteral("未知"), true)
-            .field(unmap ? QStringLiteral("实际解除映射范围") : QStringLiteral("实际释放范围"), QStringLiteral("未知"), true)
-            .note(unmap ? QStringLiteral("解除映射仅记录原输入基址及返回；实际解除映射范围、分配代次、后续执行与因果未知，不提供私有 NX 范围草稿。") :
-                QStringLiteral("内存生命周期仅记录原请求及返回；释放全区、分配代次、后续执行与因果未知。"));
+        // 返回状态：AAIM3/4 保存的是 Win32 错误码，更早的版本保存 NTSTATUS。
+        QString status; // 返回状态文字。
+        if (!f.returnValid)
+        {
+            status = sourceText(QStringLiteral("未知"));
+        }
+        else if (f.encodingVersion >= 3)
+        {
+            status = f.flags & ApiMemoryWin32Succeeded ? sourceText(QStringLiteral("成功"))
+                : sourceText(QStringLiteral("失败（Win32 错误 %1）")).arg(static_cast<std::uint32_t>(f.status));
+        }
+        else
+        {
+            status = NtStatusText(static_cast<std::uint32_t>(f.status));
+        }
+        document.field(QStringLiteral("返回状态"), status);
+        AppendTechnical(document, {
+            {QStringLiteral("内部事件类型"), QString::fromLatin1(eventType.data(), static_cast<qsizetype>(eventType.size()))},
+            {QStringLiteral("内存字段有效位"), HexText(f.flags)},
+            {QStringLiteral("调用方位数"), QString::number(f.pointerBits)},
+            {QStringLiteral("来源会话 ID"), QString::number(clue.memorySourceSession)},
+            {QStringLiteral("调用进入 QPC"), f.enterQpc ? QString::number(f.enterQpc) : sourceText(QStringLiteral("未知"))},
+            {QStringLiteral("调用返回 QPC"), f.returnQpc ? QString::number(f.returnQpc) : sourceText(QStringLiteral("未知"))},
+            {QStringLiteral("判断范围"), unmap
+                ? sourceText(QStringLiteral("只记录解除映射的基址和返回状态；实际范围和之后的执行需看其它记录。"))
+                : sourceText(QStringLiteral("只记录这次内存请求和返回；实际释放范围和之后的执行需看其它记录。"))}});
     }
 
-    // 输入 document 为原文档、candidates 为累计数、latest 为可空最近 APC 回执；追加正文，无返回值。
+    // 写入后 APC 入队的候选：累计次数与最近一对记录。
     void AppendApiApcProgress(ks::ui::FieldDocument& document, std::uint64_t candidates,
         const Ksword::BehaviorAnalysis::Detection::ApiApcTransferLink* latest)
     {
-        document.section(QStringLiteral("APC 转移候选"))
-            .field(QStringLiteral("累计候选数"), QString::number(candidates));
+        document.section(QStringLiteral("写入后 APC 入队（候选）"))
+            .field(QStringLiteral("累计次数"), QString::number(candidates));
         if (latest)
         {
-            // 输入 evidence 为回执原坐标，输出定位文本；不从当前选择或活动段补造坐标。
-            const auto coordinate = [](const Ksword::BehaviorAnalysis::Detection::EvidenceRef& evidence)
-            {
-                if (!evidence.raw)
-                {
-                    return QStringLiteral("未知");
-                }
-                return QStringLiteral("raw/%1 #%2").arg(evidence.raw->segmentOrdinal).arg(evidence.raw->sequence);
-            };
-            document.field(QStringLiteral("写入原包"), coordinate(latest->write), true)
-                .field(QStringLiteral("APC 入队原包"), coordinate(latest->queue), true)
-                .field(QStringLiteral("来源 PID"), QString::number(latest->actorPid))
-                .field(QStringLiteral("源进程创建 FILETIME"), QString::number(latest->actorCreationFileTime))
-                .field(QStringLiteral("API 目标 PID"), QString::number(latest->targetPid))
-                .field(QStringLiteral("目标进程创建 FILETIME"), QString::number(latest->targetCreationFileTime));
-
-            // 线程、写入范围和例程均来自同一不可变候选，不触发现场查询或提升角色。
-            document.field(QStringLiteral("APC 目标线程 TID"), QString::number(latest->targetTid))
-                .field(QStringLiteral("目标线程创建 FILETIME"), QString::number(latest->targetThreadCreationFileTime))
-                .field(QStringLiteral("API 写入起始地址"), QString::number(latest->writtenAddress, 16))
-                .field(QStringLiteral("实际完成写入字节数"), QString::number(latest->writtenBytes))
-                .field(QStringLiteral("请求 APC 例程地址"), QString::number(latest->requestedRoutineAddress, 16));
+            document.field(QStringLiteral("写入记录"), RecordCoordinate(latest->write))
+                .field(QStringLiteral("APC 入队记录"), RecordCoordinate(latest->queue))
+                .field(QStringLiteral("源进程 PID"), QString::number(latest->actorPid))
+                .field(QStringLiteral("源进程"), StartedAt(latest->actorCreationFileTime))
+                .field(QStringLiteral("目标 PID"), QString::number(latest->targetPid))
+                .field(QStringLiteral("目标进程"), StartedAt(latest->targetCreationFileTime))
+                .field(QStringLiteral("目标线程 TID"), QString::number(latest->targetTid))
+                .field(QStringLiteral("目标线程"), StartedAt(latest->targetThreadCreationFileTime))
+                .field(QStringLiteral("写入地址"), HexText(latest->writtenAddress))
+                .field(QStringLiteral("实际写入字节数"), QString::number(latest->writtenBytes))
+                .field(QStringLiteral("请求的 APC 例程"), HexText(latest->requestedRoutineAddress));
         }
-        document.note(QStringLiteral("接受入队不证明 APC 已投递或执行；请求例程地址不是实际执行地址。"));
+        document.note(QStringLiteral("接受入队表示系统接收了请求；APC 是否投递和执行需看执行记录。"));
     }
 
-    // document 为唯一正文，candidates 为累计数，latest 为可空最近回执；仅投影请求，无返回值。
+    // 写入后修改线程上下文的候选：累计次数与最近一对记录。
     void AppendApiContextProgress(ks::ui::FieldDocument& document, std::uint64_t candidates,
         const Ksword::BehaviorAnalysis::Detection::ApiContextTransferLink* latest)
     {
-        document.section(QStringLiteral("上下文转移候选"))
-            .field(QStringLiteral("累计候选数"), QString::number(candidates));
+        document.section(QStringLiteral("写入后修改线程上下文（候选）"))
+            .field(QStringLiteral("累计次数"), QString::number(candidates));
         if (latest)
         {
-            // 输入 evidence 为原回执坐标，返回定位文本；不从当前活动段推断缺失坐标。
-            const auto coordinate = [](const Ksword::BehaviorAnalysis::Detection::EvidenceRef& evidence)
-            {
-                if (!evidence.raw)
-                {
-                    return QStringLiteral("未知");
-                }
-                return QStringLiteral("raw/%1 #%2").arg(evidence.raw->segmentOrdinal).arg(evidence.raw->sequence);
-            };
-            document.field(QStringLiteral("写入原包"), coordinate(latest->write), true)
-                .field(QStringLiteral("上下文请求原包"), coordinate(latest->context), true)
-                .field(QStringLiteral("来源 PID"), QString::number(latest->actorPid))
-                .field(QStringLiteral("源进程创建 FILETIME"), QString::number(latest->actorCreationFileTime))
-                .field(QStringLiteral("API 目标 PID"), QString::number(latest->targetPid))
-                .field(QStringLiteral("目标进程创建 FILETIME"), QString::number(latest->targetCreationFileTime));
-
-            // 请求 IP/SP/ABI 保持请求语义，不能据此设置 contextApplied 或升级强图角色。
-            document.field(QStringLiteral("上下文目标线程 TID"), QString::number(latest->targetTid))
-                .field(QStringLiteral("目标线程创建 FILETIME"), QString::number(latest->targetThreadCreationFileTime))
-                .field(QStringLiteral("API 写入起始地址"), QString::number(latest->writtenAddress, 16))
-                .field(QStringLiteral("实际完成写入字节数"), QString::number(latest->writtenBytes))
-                .field(QStringLiteral("请求指令指针 IP"), QString::number(latest->requestedIp, 16))
-                .field(QStringLiteral("请求栈指针 SP"), QString::number(latest->requestedSp, 16))
-                .field(QStringLiteral("请求 CONTEXT ABI（位）"), QString::number(latest->contextArchitecture));
+            document.field(QStringLiteral("写入记录"), RecordCoordinate(latest->write))
+                .field(QStringLiteral("上下文请求记录"), RecordCoordinate(latest->context))
+                .field(QStringLiteral("源进程 PID"), QString::number(latest->actorPid))
+                .field(QStringLiteral("源进程"), StartedAt(latest->actorCreationFileTime))
+                .field(QStringLiteral("目标 PID"), QString::number(latest->targetPid))
+                .field(QStringLiteral("目标进程"), StartedAt(latest->targetCreationFileTime))
+                .field(QStringLiteral("目标线程 TID"), QString::number(latest->targetTid))
+                .field(QStringLiteral("目标线程"), StartedAt(latest->targetThreadCreationFileTime))
+                .field(QStringLiteral("写入地址"), HexText(latest->writtenAddress))
+                .field(QStringLiteral("实际写入字节数"), QString::number(latest->writtenBytes))
+                .field(QStringLiteral("请求的指令地址 IP"), HexText(latest->requestedIp))
+                .field(QStringLiteral("请求的栈地址 SP"), HexText(latest->requestedSp))
+                .field(QStringLiteral("请求 CONTEXT 位数"), QString::number(latest->contextArchitecture));
         }
-        document.field(QStringLiteral("上下文已生效"), QStringLiteral("未知"), true)
-            .field(QStringLiteral("上下文请求后的执行"), QStringLiteral("未知"), true)
-            .note(QStringLiteral("IP、SP、ContextFlags 和 ABI 仅描述请求；接受请求不证明上下文已生效或发生执行。输入句柄和 CONTEXT 地址不授予对象身份。"));
+        document.note(QStringLiteral("IP、SP 和 ContextFlags 是请求值；上下文是否生效、之后是否执行需看执行记录。"));
     }
 
-    // 活采工作线程已完成串链，UI 仅从不可变回执格式化最后一对同采样原包。
+    // 写入后创建线程的候选：累计次数、最近一对记录，以及同采样网络/ETW 摘要（原文折叠一次）。
     void AppendApiTransferProgress(ks::ui::FieldDocument& document, std::uint64_t candidates,
         std::uint64_t evictedWrites, const Ksword::BehaviorAnalysis::Detection::ApiTransferLink* latest,
         const QString& networkTraffic, const QString& agentEtw)
     {
-        document.section(QStringLiteral("API 转移候选"))
-            .field(QStringLiteral("累计候选数"), QString::number(candidates))
-            .field(QStringLiteral("已淘汰写入数"), QString::number(evictedWrites));
+        document.section(QStringLiteral("写入后创建线程（候选）"))
+            .field(QStringLiteral("累计次数"), QString::number(candidates))
+            .field(QStringLiteral("超出缓存未关联的写入"), QString::number(evictedWrites));
         if (latest)
         {
-            // 双方定位始终来自最近候选，不使用当前列表选择或当前活动段替换。
-            const auto coordinate = [](const Ksword::BehaviorAnalysis::Detection::EvidenceRef& evidence)
-            {
-                return QStringLiteral("raw/%1 #%2").arg(evidence.raw->segmentOrdinal).arg(evidence.raw->sequence);
-            };
-            document.field(QStringLiteral("写入原包"), coordinate(latest->write))
-                .field(QStringLiteral("线程创建原包"), coordinate(latest->threadCreate))
-                .field(QStringLiteral("来源 PID"), QString::number(latest->actorPid))
-                .field(QStringLiteral("源进程创建 FILETIME"), QString::number(latest->actorCreationFileTime))
-                .field(QStringLiteral("API 目标 PID"), QString::number(latest->targetPid))
-                .field(QStringLiteral("目标进程创建 FILETIME"), QString::number(latest->targetCreationFileTime))
-                .field(QStringLiteral("API 写入起始地址"), QString::number(latest->writtenAddress, 16))
-                .field(QStringLiteral("实际完成写入字节数"), QString::number(latest->writtenBytes))
-                .field(QStringLiteral("请求线程入口地址"), QString::number(latest->requestedStartAddress, 16));
+            document.field(QStringLiteral("写入记录"), RecordCoordinate(latest->write))
+                .field(QStringLiteral("创建线程记录"), RecordCoordinate(latest->threadCreate))
+                .field(QStringLiteral("源进程 PID"), QString::number(latest->actorPid))
+                .field(QStringLiteral("源进程"), StartedAt(latest->actorCreationFileTime))
+                .field(QStringLiteral("目标 PID"), QString::number(latest->targetPid))
+                .field(QStringLiteral("目标进程"), StartedAt(latest->targetCreationFileTime))
+                .field(QStringLiteral("写入地址"), HexText(latest->writtenAddress))
+                .field(QStringLiteral("实际写入字节数"), QString::number(latest->writtenBytes))
+                .field(QStringLiteral("请求的线程入口"), HexText(latest->requestedStartAddress));
         }
-        document.note(QStringLiteral("候选仅关联实际写入与后续创建请求，不证明实际执行。"));
-
-        // 先追加共享可读摘要，再追加原JSON；两者都来自同一冻结回执，互不覆盖。
+        document.note(QStringLiteral("候选只表示先写入、后请求创建线程；线程是否执行需看执行记录。"));
         AppendApiTransferSourceSummary(document, networkTraffic, agentEtw);
+    }
 
-        // 网络与ETW是同一worker发布的独立来源文档；空文本表示当前回执没有该来源。
-        if (!networkTraffic.isEmpty())
+    // 右键跳转：进程按 PID + 启动时间打开；地址在目标进程的内存工作台打开。
+    int AppendApiClueJumpActions(QMenu& menu, const SegmentRow& row, bool addSeparator)
+    {
+        if (!row.archivedApi)
         {
-            document.field(QStringLiteral("同采样网络回执"), networkTraffic);
+            return 0;
         }
-        if (!agentEtw.isEmpty())
+        using namespace Ksword::Evidence;
+        const auto& clue = *row.archivedApi; // 同一记录的 API 字段。
+        QList<JumpTarget> targets; // 冻结的跳转目标。
+        // 1) 源进程：包头 PID + 已采到的启动时间。
+        if (row.pid && *row.pid != 0)
         {
-            document.field(QStringLiteral("同采样 ETW 回执"), agentEtw);
+            quint64 creation = row.processCreationFileTime.value_or(0); // 源进程启动时间。
+            if (clue.apiTransfer && (clue.apiTransfer->flags & ApiInjectionActorIdentity))
+            {
+                creation = clue.apiTransfer->actorCreationFileTime;
+            }
+            targets.append({creation ? sourceText(QStringLiteral("打开源进程（PID %1）")).arg(*row.pid)
+                : sourceText(QStringLiteral("按 PID 打开源进程 %1")).arg(*row.pid), *row.pid, creation, std::nullopt});
         }
+        // 2) 目标进程及其地址：按各协议的有效位取值。
+        quint32 targetPid = 0; // 目标 PID。
+        quint64 targetCreation = 0; // 目标启动时间。
+        QList<QPair<QString, quint64>> addresses; // 菜单文字与地址。
+        if (clue.apiTransfer && (clue.apiTransfer->flags & ApiInjectionTargetIdentity))
+        {
+            const auto& f = *clue.apiTransfer; // 写入/创建线程字段。
+            targetPid = static_cast<quint32>(f.targetPid);
+            targetCreation = f.targetCreationFileTime;
+            if (f.flags & ApiInjectionAddress)
+            {
+                addresses.append({sourceText(QStringLiteral("在内存工作台查看写入地址 %1")).arg(HexText(f.address)), f.address});
+            }
+            if (f.flags & ApiInjectionStartAddress)
+            {
+                addresses.append({sourceText(QStringLiteral("在内存工作台查看请求的线程入口 %1")).arg(HexText(f.startAddress)), f.startAddress});
+            }
+        }
+        else if (clue.apiApc && (clue.apiApc->flags & ApiApcTargetIdentity))
+        {
+            const auto& f = *clue.apiApc; // APC 字段。
+            targetPid = static_cast<quint32>(f.targetPid);
+            targetCreation = f.targetCreationFileTime;
+            if (f.flags & ApiApcRoutineAddress)
+            {
+                addresses.append({sourceText(QStringLiteral("在内存工作台查看 APC 例程 %1")).arg(HexText(f.routineAddress)), f.routineAddress});
+            }
+        }
+        else if (clue.apiContext && (clue.apiContext->flags & ApiContextTargetIdentity))
+        {
+            const auto& f = *clue.apiContext; // 上下文字段。
+            targetPid = static_cast<quint32>(f.targetPid);
+            targetCreation = f.targetCreationFileTime;
+            if (f.flags & ApiContextControlRegisters)
+            {
+                addresses.append({sourceText(QStringLiteral("在内存工作台查看请求的指令地址 %1")).arg(HexText(f.requestedIp)), f.requestedIp});
+            }
+        }
+        else if (clue.apiMemoryLifecycle && (clue.apiMemoryLifecycle->flags & ApiMemoryTargetIdentity))
+        {
+            const auto& f = *clue.apiMemoryLifecycle; // 内存操作字段。
+            targetPid = static_cast<quint32>(f.targetPid);
+            targetCreation = f.targetCreationFileTime;
+            if (f.flags & ApiMemoryOutputBase)
+            {
+                addresses.append({sourceText(QStringLiteral("在内存工作台查看返回的基址 %1")).arg(HexText(f.outputBase)), f.outputBase});
+            }
+            else if (f.flags & ApiMemoryRequestedBase)
+            {
+                addresses.append({sourceText(QStringLiteral("在内存工作台查看请求的基址 %1")).arg(HexText(f.requestedBase)), f.requestedBase});
+            }
+        }
+        if (targetPid != 0)
+        {
+            targets.append({sourceText(QStringLiteral("打开目标进程（PID %1）")).arg(targetPid), targetPid, targetCreation, std::nullopt});
+            for (const auto& [text, address] : addresses)
+            {
+                targets.append({text, targetPid, targetCreation, address});
+            }
+        }
+        if (targets.isEmpty())
+        {
+            return 0;
+        }
+        if (addSeparator)
+        {
+            menu.addSeparator();
+        }
+        // 3) 菜单项：点击时使用冻结值；进程已退出或 PID 被复用时由目标页拒绝。
+        for (const auto& target : targets)
+        {
+            auto* action = menu.addAction(target.text); // 菜单项。
+            const auto frozen = target; // 冻结的目标。
+            QObject::connect(action, &QAction::triggered, &menu, [frozen]()
+            {
+                if (frozen.address)
+                {
+                    ks::ui::RequestOpenProcessAddressInWorkbench(frozen.pid, frozen.creation, *frozen.address);
+                }
+                else
+                {
+                    ks::ui::RequestOpenProcessDetail(frozen.pid, frozen.creation);
+                }
+            });
+            if (target.address && target.creation == 0)
+            {
+                action->setEnabled(false);
+                action->setToolTip(sourceText(QStringLiteral("缺少目标进程启动时间，无法确认是同一进程")));
+            }
+        }
+        return static_cast<int>(targets.size());
     }
 }

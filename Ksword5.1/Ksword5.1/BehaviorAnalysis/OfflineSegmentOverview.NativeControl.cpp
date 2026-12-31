@@ -25,32 +25,35 @@ namespace ks::behavior_analysis
             DataWatchToolbarAction action; // 固定原生操作，不依赖按钮索引或翻译文本。
             const char* name; // 稳定对象名，供工具条查找当前动作。
             const char* icon; // 项目主题SVG资源。
-            QString text; // 使用QStringLiteral登记可翻译的动作名称。
+            QString text; // ≤8 字的动作名称（可翻译源文）。
+            bool showText; // 图标与其它动作相近时保留文字，避免混淆。
         };
+        // 断点命中后的调试动作：继续运行、单步、转储与停止控制；名称用调试器常见说法。
         const std::array kNativeActions{
-            NativeActionEntry{DataWatchToolbarAction::Pause, "behavior_analysis_native_pause", ":/Icon/process_pause.svg", QStringLiteral("主动暂停原执行会话")},
-            NativeActionEntry{DataWatchToolbarAction::Continue, "behavior_analysis_native_continue", ":/Icon/process_start.svg", QStringLiteral("继续原生停点")},
-            NativeActionEntry{DataWatchToolbarAction::OverCall, "behavior_analysis_native_over", ":/Icon/behavior_analysis_step_over.svg", QStringLiteral("逐过程（机器指令步过）")},
-            NativeActionEntry{DataWatchToolbarAction::Into, "behavior_analysis_native_into", ":/Icon/behavior_analysis_step_into.svg", QStringLiteral("逐语句（机器指令步入）")},
-            NativeActionEntry{DataWatchToolbarAction::Out, "behavior_analysis_native_out", ":/Icon/behavior_analysis_step_out.svg", QStringLiteral("跳出可信调用帧")},
-            NativeActionEntry{DataWatchToolbarAction::CancelStep, "behavior_analysis_native_cancel_step", ":/Icon/behavior_analysis_cancel_step.svg", QStringLiteral("取消原生步进")},
-            NativeActionEntry{DataWatchToolbarAction::DumpMemory, "behavior_analysis_native_memory_dump", ":/Icon/behavior_analysis_memory_dump.svg", QStringLiteral("转储当前停点内存范围")},
-            NativeActionEntry{DataWatchToolbarAction::Close, "behavior_analysis_native_detach", ":/Icon/behavior_analysis_untrack.svg", QStringLiteral("脱离写入／执行监控")}
+            NativeActionEntry{DataWatchToolbarAction::Pause, "behavior_analysis_native_pause", ":/Icon/process_pause.svg", QStringLiteral("暂停运行"), false},
+            NativeActionEntry{DataWatchToolbarAction::Continue, "behavior_analysis_native_continue", ":/Icon/process_start.svg", QStringLiteral("继续运行"), true},
+            NativeActionEntry{DataWatchToolbarAction::OverCall, "behavior_analysis_native_over", ":/Icon/behavior_analysis_step_over.svg", QStringLiteral("单步跳过"), false},
+            NativeActionEntry{DataWatchToolbarAction::Into, "behavior_analysis_native_into", ":/Icon/behavior_analysis_step_into.svg", QStringLiteral("单步进入"), false},
+            NativeActionEntry{DataWatchToolbarAction::Out, "behavior_analysis_native_out", ":/Icon/behavior_analysis_step_out.svg", QStringLiteral("单步跳出"), false},
+            NativeActionEntry{DataWatchToolbarAction::CancelStep, "behavior_analysis_native_cancel_step", ":/Icon/behavior_analysis_cancel_step.svg", QStringLiteral("取消单步"), false},
+            NativeActionEntry{DataWatchToolbarAction::DumpMemory, "behavior_analysis_native_memory_dump", ":/Icon/behavior_analysis_memory_dump.svg", QStringLiteral("转储内存"), true},
+            NativeActionEntry{DataWatchToolbarAction::Close, "behavior_analysis_native_detach", ":/Icon/process_stop.svg", QStringLiteral("停止控制"), true}
         };
         struct GroupActionEntry
         {
             ProcessGroupToolbarAction action; // 与原集合页按钮一一对应。
             const char* name; // 稳定对象名。
             const char* icon; // 统一主题资源。
-            QString text; // 动作明确说明全集或原集合表选区。
+            QString text; // 动作名称，写明作用范围（集合全部或所选成员）。
         };
+        // 进程集合的动作图标与会话动作相近，全部保留文字。
         const std::array kGroupActions{
-            GroupActionEntry{ProcessGroupToolbarAction::PauseAll, "behavior_analysis_global_pause", ":/Icon/process_suspend.svg", QStringLiteral("全局暂停（本集合）")},
-            GroupActionEntry{ProcessGroupToolbarAction::ContinueAll, "behavior_analysis_global_continue", ":/Icon/behavior_analysis_global_continue.svg", QStringLiteral("全局继续（本集合）")},
-            GroupActionEntry{ProcessGroupToolbarAction::PauseSelected, "behavior_analysis_selected_pause", ":/Icon/process_pause.svg", QStringLiteral("暂停集合选中成员")},
-            GroupActionEntry{ProcessGroupToolbarAction::ContinueSelected, "behavior_analysis_selected_continue", ":/Icon/process_start.svg", QStringLiteral("继续集合选中成员")},
-            GroupActionEntry{ProcessGroupToolbarAction::Recover, "behavior_analysis_group_recover", ":/Icon/process_refresh.svg", QStringLiteral("重试原集合继续票据")},
-            GroupActionEntry{ProcessGroupToolbarAction::Close, "behavior_analysis_group_detach", ":/Icon/process_stop.svg", QStringLiteral("清退本集合原生控制")}
+            GroupActionEntry{ProcessGroupToolbarAction::PauseAll, "behavior_analysis_global_pause", ":/Icon/process_suspend.svg", QStringLiteral("暂停集合")},
+            GroupActionEntry{ProcessGroupToolbarAction::ContinueAll, "behavior_analysis_global_continue", ":/Icon/behavior_analysis_global_continue.svg", QStringLiteral("继续集合")},
+            GroupActionEntry{ProcessGroupToolbarAction::PauseSelected, "behavior_analysis_selected_pause", ":/Icon/process_pause.svg", QStringLiteral("暂停所选成员")},
+            GroupActionEntry{ProcessGroupToolbarAction::ContinueSelected, "behavior_analysis_selected_continue", ":/Icon/process_start.svg", QStringLiteral("继续所选成员")},
+            GroupActionEntry{ProcessGroupToolbarAction::Recover, "behavior_analysis_group_recover", ":/Icon/process_refresh.svg", QStringLiteral("重试继续")},
+            GroupActionEntry{ProcessGroupToolbarAction::Close, "behavior_analysis_group_detach", ":/Icon/process_stop.svg", QStringLiteral("停止集合控制")}
         };
     }
 
@@ -126,7 +129,15 @@ namespace ks::behavior_analysis
         {
             auto* button = new QPushButton(m_actionStrip); // 只创建UI动作，原owner位于写入停点页。
             button->setObjectName(QString::fromLatin1(entry.name));
-            KswordTheme::ApplyStandardIconButtonMetrics(button);
+            if (entry.showText)
+            {
+                button->setText(sourceText(entry.text)); // 易混动作保留文字。
+                button->setIconSize(KswordTheme::StandardIconSize());
+            }
+            else
+            {
+                KswordTheme::ApplyStandardIconButtonMetrics(button);
+            }
             ks::ui::SetThemeButtonIcon(button, QIcon(QString::fromLatin1(entry.icon)));
             actions->addWidget(button);
             m_nativeWatchButtons.push_back(button);
@@ -155,6 +166,7 @@ namespace ks::behavior_analysis
     }
 
     // 输入原页面已发布值，输出按钮资格与明确作用对象；不枚举线程或访问调试器。
+    // 可用时悬停写“做什么 + 后果”，不可用时写原因和下一步。
     void OfflineSegmentOverview::updateNativeWatchToolbar()
     {
         if (!m_nativeWatch)
@@ -163,40 +175,76 @@ namespace ks::behavior_analysis
         }
         const auto& state = m_nativeWatch->state; // 与原页面同一回投代次的控制资格。
         const bool sameSample = controlSampleMatchesSelection(state.projectDirectory, m_projectId, state.sampleId); // 原生项目以原目录核验。
+        const bool mismatch = !sameSample && state.active && !state.projectDirectory.isEmpty() && !state.sampleId.isEmpty(); // 正在看别的采样。
         for (qsizetype index = 0; index < m_nativeWatchButtons.size(); ++index)
         {
             const auto& entry = kNativeActions[static_cast<std::size_t>(index)];
             auto* button = m_nativeWatchButtons.at(index); // 保留原QPushButton与浮窗宿主关系。
-            bool enabled = false;
+            bool enabled = false; // 原页面发布的动作资格。
+            QString description; // 可用时的“做什么 + 后果”。
+            QString blocked; // 会话已开始但该动作暂不可用的原因。
             switch (entry.action)
             {
-            case DataWatchToolbarAction::Pause: enabled = state.canPause; break;
-            case DataWatchToolbarAction::Continue: enabled = state.canContinue; break;
+            case DataWatchToolbarAction::Pause:
+                enabled = state.canPause;
+                description = sourceText(QStringLiteral("暂停运行：让正在调试的目标停在当前位置。"));
+                blocked = sourceText(QStringLiteral("目标已经停下。"));
+                break;
+            case DataWatchToolbarAction::Continue:
+                enabled = state.canContinue;
+                description = sourceText(QStringLiteral("继续运行：从断点继续执行，直到下一次命中。"));
+                blocked = sourceText(QStringLiteral("目标没有停在断点上。"));
+                break;
+            case DataWatchToolbarAction::OverCall:
+                enabled = state.canStep;
+                description = sourceText(QStringLiteral("单步跳过：执行一条指令，遇到函数调用时整段执行完。"));
+                blocked = sourceText(QStringLiteral("目标没有停在断点上。"));
+                break;
             case DataWatchToolbarAction::Into:
-            case DataWatchToolbarAction::OverCall: enabled = state.canStep; break;
-            case DataWatchToolbarAction::Out: enabled = state.canStepOut; break;
-            case DataWatchToolbarAction::CancelStep: enabled = state.canCancel; break;
-            case DataWatchToolbarAction::DumpMemory: enabled = state.canDump; break;
-            case DataWatchToolbarAction::Close: enabled = state.canClose; break;
+                enabled = state.canStep;
+                description = sourceText(QStringLiteral("单步进入：执行一条指令，遇到函数调用时进入。"));
+                blocked = sourceText(QStringLiteral("目标没有停在断点上。"));
+                break;
+            case DataWatchToolbarAction::Out:
+                enabled = state.canStepOut;
+                description = sourceText(QStringLiteral("单步跳出：运行到当前函数返回。"));
+                blocked = sourceText(QStringLiteral("当前位置无法单步跳出。"));
+                break;
+            case DataWatchToolbarAction::CancelStep:
+                enabled = state.canCancel;
+                description = sourceText(QStringLiteral("取消单步：放弃正在进行的单步。"));
+                blocked = sourceText(QStringLiteral("没有正在进行的单步。"));
+                break;
+            case DataWatchToolbarAction::DumpMemory:
+                enabled = state.canDump;
+                description = sourceText(QStringLiteral("转储内存：按断点页填写的地址和大小读取内存并保存到采样；读不到的页会跳过。"));
+                blocked = sourceText(QStringLiteral("先在断点页填写要转储的内存地址和大小，并等目标停在断点上。"));
+                break;
+            case DataWatchToolbarAction::Close:
+                enabled = state.canClose;
+                description = sourceText(QStringLiteral("停止控制：结束对目标的断点控制，目标继续运行。"));
+                blocked = sourceText(QStringLiteral("没有需要结束的调试控制。"));
+                break;
             }
             enabled = enabled && sameSample; // 禁用提示与点击资格一致，历史选择不会保留旧按钮的可执行外观。
             const auto name = sourceText(entry.text); // 语言切换只更新文本，不更换控制目标。
-            auto hint = name + QLatin1Char('\n') + sourceText(QStringLiteral("作用于断点编辑页显示的原采集或独立会话，不随总览选区改变。"));
-            if (!state.target.isEmpty())
+            if (entry.showText)
             {
-                hint += QLatin1Char('\n') + state.target;
+                button->setText(name);
             }
-            if (entry.action == DataWatchToolbarAction::DumpMemory)
+            QString hint = enabled ? description : name; // 可用写动作说明，不可用先写动作名。
+            if (state.pid)
             {
-                hint += QLatin1Char('\n') + sourceText(QStringLiteral("使用写入停点页的内存起点和字节数，读取后保存到本会话项目采样；缺页保留部分结果。"));
+                hint += QLatin1Char('\n') + sourceText(QStringLiteral("目标：PID %1（断点页当前会话）")).arg(state.pid);
             }
-            if (!sameSample && state.active && !state.projectDirectory.isEmpty() && !state.sampleId.isEmpty())
+            if (mismatch)
             {
-                hint += QLatin1Char('\n') + sourceText(QStringLiteral("当前显示的采样与活动会话不匹配，请返回当前活动采样后操作。"));
+                hint += QLatin1Char('\n') + sourceText(QStringLiteral("正在查看的不是当前监控的采样；点“恢复实时”回到当前监控后再操作。"));
             }
             else if (!enabled)
             {
-                hint += QLatin1Char('\n') + sourceText(QStringLiteral("请先在断点编辑页选择活动采集成员或建立独立会话，并等待对应的真实控制状态。"));
+                hint += QLatin1Char('\n') + (state.active ? blocked
+                    : sourceText(QStringLiteral("先在断点页启动调试会话，命中断点后可用。")));
             }
             button->setAccessibleName(name);
             button->setToolTip(hint);
@@ -226,9 +274,9 @@ namespace ks::behavior_analysis
         auto* actions = static_cast<ks::ui::FlowLayout*>(m_actionStrip->layout()); // 与浮出状态共用同一动作带。
         for (const auto& entry : kGroupActions)
         {
-            auto* button = new QPushButton(m_actionStrip); // 按钮不持有原生设备或进程句柄。
+            auto* button = new QPushButton(sourceText(entry.text), m_actionStrip); // 图标与会话动作相近，保留文字。
             button->setObjectName(QString::fromLatin1(entry.name));
-            KswordTheme::ApplyStandardIconButtonMetrics(button);
+            button->setIconSize(KswordTheme::StandardIconSize());
             ks::ui::SetThemeButtonIcon(button, QIcon(QString::fromLatin1(entry.icon)));
             actions->addWidget(button);
             m_processGroupButtons.push_back(button);
@@ -271,17 +319,18 @@ namespace ks::behavior_analysis
             const auto& entry = kGroupActions[slot];
             auto* button = m_processGroupButtons.at(index);
             const auto name = sourceText(entry.text);
-            auto hint = name + QLatin1Char('\n') + sourceText(QStringLiteral("作用于进程集合页已核验的实例；选中范围来自该页成员表。"));
+            button->setText(name); // 语言切换时同步按钮文字。
+            auto hint = name + QLatin1Char('\n') + sourceText(QStringLiteral("作用于“进程集合”页的成员；“所选成员”指该页表格里选中的行。"));
             const bool selected = entry.action == ProcessGroupToolbarAction::PauseSelected ||
                 entry.action == ProcessGroupToolbarAction::ContinueSelected;
             hint += QLatin1Char('\n') + (selected ? state.selected : state.target);
             if (!sameSample && !state.projectId.isEmpty() && !state.sampleId.isEmpty())
             {
-                hint += QLatin1Char('\n') + sourceText(QStringLiteral("当前显示的采样与活动会话不匹配，请返回当前活动采样后操作。"));
+                hint += QLatin1Char('\n') + sourceText(QStringLiteral("正在查看的不是当前监控的采样；点“恢复实时”回到当前监控后再操作。"));
             }
             else if (!state.enabled[slot])
             {
-                hint += QLatin1Char('\n') + sourceText(QStringLiteral("请先配置并核验进程集合；继续操作需持有对应成员的完整停止令牌。"));
+                hint += QLatin1Char('\n') + sourceText(QStringLiteral("先在“进程集合”页建好集合并确认成员；“继续”只对被这个集合暂停的成员可用。"));
             }
             button->setAccessibleName(name);
             button->setToolTip(hint);

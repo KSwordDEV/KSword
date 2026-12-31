@@ -2,6 +2,7 @@
 #include "NativeExecutionPresentation.h"
 #include "ApiTransferPresentation.h"
 #include "OfflineSegmentReader.h"
+#include "BehaviorInputFormat.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Project/ProjectNativeExecution.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Control/NativeStep.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Control/NativeDebugOwner.h"
@@ -63,6 +64,7 @@ void AppendNativeStepFields(ks::ui::FieldDocument& document,
 {
     using ks::i18n::sourceText;
     document.field(QStringLiteral("请求 ID"), QString::fromStdString(step.request.release.requestId))
+        .field(QStringLiteral("单步状态"), sourceText(NativeStepStateText(step.state)))
         .field(QStringLiteral("步进状态码"), QString::number(static_cast<int>(step.state)))
         .field(QStringLiteral("诊断阶段"), QString::fromLatin1(step.stage))
         .field(QStringLiteral("Win32 错误"), QString::number(step.win32Error))
@@ -102,17 +104,18 @@ void AppendNativeImageWriteFields(ks::ui::FieldDocument& document,
         return text.isEmpty() ? sourceText(QStringLiteral("无字节")) : text;
     };
 
-    document.section(QStringLiteral("最近映像写事务"))
-        .field(QStringLiteral("PID"), QString::number(state.pid))
-        .field(QStringLiteral("创建 FILETIME"), QString::number(state.processCreationTime))
+    document.section(QStringLiteral("最近一次映像页写入"))
+        .field(QStringLiteral("进程"), FormatProcessInstance(state.pid, state.processCreationTime))
+        .field(QStringLiteral("进程 FILETIME"), QString::number(state.processCreationTime))
         .field(QStringLiteral("写事务序号"), QString::number(write.sequence))
         .field(QStringLiteral("映像写阶段"), sourceText(write.completed
             ? QStringLiteral("写后字节已读取") : QStringLiteral("写入之前")))
         .field(QStringLiteral("指令地址"), QStringLiteral("0x%1").arg(write.instructionAddress, 0, 16))
         .field(QStringLiteral("写故障地址"), QStringLiteral("0x%1").arg(write.faultAddress, 0, 16))
         .field(QStringLiteral("写入线程 TID"), QString::number(write.tid))
-        .field(QStringLiteral("写入线程创建 FILETIME"), QString::number(write.threadCreation))
-        .field(QStringLiteral("受控推进可用"), write.advanceSupported ? QStringLiteral("是") : QStringLiteral("否"), true)
+        .field(QStringLiteral("写入线程启动于"), FormatProcessStartTime(write.threadCreation))
+        .field(QStringLiteral("写入线程 FILETIME"), QString::number(write.threadCreation))
+        .field(QStringLiteral("可以受控执行这条写入"), write.advanceSupported ? QStringLiteral("是") : QStringLiteral("否"), true)
         .field(QStringLiteral("指令解码错误"), QString::number(write.decodeError));
 
     // 观察的真实事件坐标随同字节一起复制和导出，后续停点不会替它改写来源。
@@ -328,7 +331,7 @@ ks::ui::FieldDocument NativeExecutionDocument(const Ksword::Evidence::JsonValue&
         ? QStringLiteral("恢复线程执行一致性候选") : restore ? QStringLiteral("上下文恢复请求执行一致性候选")
         : callback ? QStringLiteral("回调进入前观察一致性候选") : QStringLiteral("API 与原生执行一致性候选");
     document.note(imageLoadJournal
-        ? QStringLiteral("保留原装载事件与观察关闭状态；日志完整性不代表当前映像映射或内容版本已确认。")
+        ? QStringLiteral("保留原装载事件与观察关闭状态；当前映像映射和内容版本需另行确认。")
         : exception ? QStringLiteral("异常历史保留原始事件与栈；继续回执单独保存，不构成执行观察或执行站点。") : imageWrite
         ? sourceText(QStringLiteral("当前记录：%1。写入阶段与字节均来自归档；历史不授予实时控制权。"))
             .arg(NativeExecutionObservationText(source))

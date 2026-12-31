@@ -2,6 +2,7 @@
 
 #include "ExecutionGroupSession.h"
 #include "../../../shared/evidence/ApiNativeExecutionProjection.h"
+#include <QStringList>
 #include <QWidget>
 
 class QCheckBox;
@@ -9,6 +10,7 @@ class QEvent;
 class QGroupBox;
 class QLabel;
 class QLineEdit;
+class QPoint;
 class QPushButton;
 class QTimer;
 namespace ks::ui { class TableActionTableView; class StructuredFieldView; }
@@ -21,73 +23,79 @@ namespace ks::behavior_analysis
     class NativeSessionApiPane;
     class ProcessGroupMemoryPane;
 
-    // 独立执行集合参数/管理页；不借用暂停集合或旧档案的控制权。
+    // 执行组页：给多个进程各设一个执行断点，统一开始、暂停、继续和单步；不借用进程集合或旧采样的控制权。
     class ExecutionGroupPage final : public QWidget
     {
     public:
         explicit ExecutionGroupPage(QWidget* parent); // 创建共享布局与导航内容，不自动附加。
-        ~ExecutionGroupPage() override; // 非阻塞请求原worker清退，退出租约持续保活。
-        bool AddEvidenceDraft(const Ksword::Evidence::NativeExecutionSiteDraft& draft); // 加入未启动目录且保留输入；失败不改变原集合。
+        ~ExecutionGroupPage() override; // 非阻塞请求后台关闭，退出租约持续保活。
+        bool AddEvidenceDraft(const Ksword::Evidence::NativeExecutionSiteDraft& draft); // 加入待开始列表且保留表单；失败不改变原集合。
 
     protected:
-        void changeEvent(QEvent* event) override; // 语言更新保留目录、草稿、选择和原票据。
+        void changeEvent(QEvent* event) override; // 语言更新保留列表、表单、选择和操作记录。
 
     private:
-        void AddSite(bool replace); // 冻结当前单站点表单，显式加入或替换草稿选中项。
-        void LoadSite(); // 显式载入唯一选中的完整草稿，不以列表选择覆盖未保存表单。
-        void RemoveSites(); // 仅从未启动目录移除点击时选中行。
-        void Start(); // 在原worker上创建并启动唯一集合。
-        void AppendMember(); // 冻结当前完整表单、授权与集合ID，将新实例追加到原集合。
-        void AddRange(std::uint64_t address, std::uint64_t bytes); // 冻结单选成员的完整停点，将范围交原worker追加。
-        void CaptureApi(); // 冻结单选原成员及另一来源，确认后交本端原worker采集。
-        void Memory(bool save); // 读取当前唯一成员范围，或保存冻结的原读取字节；不Continue。
+        void AddSite(bool replace); // 校验当前表单，加入或替换列表中选中的一项。
+        void LoadSite(); // 把唯一选中项载回表单，不以列表选择覆盖未保存的表单。
+        void RemoveSites(); // 仅从未开始的列表移除点击时选中的行。
+        void Start(); // 弹确认框，确认后在后台创建并开始唯一集合。
+        void AppendMember(); // 弹确认框，确认后把表单中的新进程追加到本轮集合。
+        void AddRange(std::uint64_t address, std::uint64_t bytes); // 把范围追加给唯一选中且已停下的成员。
+        void CaptureApi(); // 冻结唯一选中成员及另一来源，确认后由后台采集。
+        void Memory(bool save); // 读取当前唯一成员的范围，或保存已读出的字节；不继续目标。
         void Submit(ExecutionGroupCommand command, bool all = false,
-            execution_group_native::NativeStepMode mode = execution_group_native::NativeStepMode::Into); // 复制原生完整快照入队。
-        void Poll(); // 只复制worker已公布值；不在UI执行Query。
-        void Render(); // 状态和全部按钮资格来自同一已显示回执。
-        void Detail(); // 统一字段文档，选择改变只更新展示。
-        std::vector<int> Selected(bool all = false) const; // 返回完整所选行序列，不借首行代表批次。
+            execution_group_native::NativeStepMode mode = execution_group_native::NativeStepMode::Into); // 复制完整快照入队。
+        void CloseGroup(); // 弹确认框后请求关闭集合。
+        void Poll(); // 只复制后台已公布值；不在 UI 线程查询。
+        void Render(); // 状态、按钮资格与灰显原因来自同一份已显示结果。
+        void RenderHints(const std::vector<int>& selected); // 写入各按钮的悬停说明与不可用原因。
+        void Detail(); // 统一字段文档，选择改变只更新显示。
+        void ShowMemberMenu(const QPoint& position); // 成员表右键菜单。
+        // 记入成员进程名与映像路径：优先用表单已知值，否则核对启动时间后读取一次；只在点击时调用。
+        void RememberName(std::uint32_t pid, std::uint64_t creationFileTime, const QString& knownName = {},
+            const QString& knownPath = {});
+        QStringList DescribeRows(const std::vector<int>& rows) const; // 确认框目标清单。
+        std::vector<int> Selected(bool all = false) const; // 返回完整所选行，不借首行代表批次。
 
-        ExecutionGroupSiteEditor* m_editor = nullptr; // 独立单站点输入草稿。
-        PrivateExecutionRangePane* m_rangePane = nullptr; // 活集合独立范围草稿，复用单目标页面组件。
-        NativeSessionApiPane* m_apiPane = nullptr; // 原参数正文中复用来源身份和有限时长，不另建页面。
-        ProcessGroupMemoryPane* m_memoryPane = nullptr; // 复用原停点范围输入，隐藏重复项目字段。
-        QPushButton* m_captureApi = nullptr; // 固定动作栏的同采样采集入口，所属原成员在点击时冻结。
-        QPushButton* m_stopApi = nullptr; // 独立停止只取消本次API，不关闭原集合。
-        QLabel* m_rangeTarget = nullptr; // 明确本次追加动作的真实实例和停点，与Start草稿分开。
-        ExecutionGroupMemberModel* m_model = nullptr; // Start冻结的明确成员目录，无固定成员上限。
-        ks::ui::TableActionTableView* m_members = nullptr; // 多选管理表，操作条None。
-        ks::ui::StructuredFieldView* m_fields = nullptr; // 所选成员和全部操作回执的唯一字段源。
-        QCheckBox* m_authorized = nullptr; // 对完整目录的显式控制授权。
-        QGroupBox* m_projectSection = nullptr; // Start之前可编辑，原结果使用worker中的真实项目身份。
-        QLineEdit* m_projectDirectory = nullptr; // 可选项目路径草稿；空值不创建项目。
-        QCheckBox* m_openProject = nullptr; // 明确打开已有项目并创建新sample，不猜目录用途。
-        QCheckBox* m_holdPeersOnHit = nullptr; // 下一轮Start策略草稿，活集合使用已冻结值。
-        QCheckBox* m_autoSaveExecution = nullptr; // 下一轮自动保存草稿，运行中禁改，不与手动保存资格混用。
-        QLabel* m_status = nullptr; // 草稿错误、回读时间、清退责任分层显示。
-        QPushButton* m_add = nullptr; // 加入下一站点。
-        QPushButton* m_replace = nullptr; // 用完整输入替换选中草稿行。
-        QPushButton* m_load = nullptr; // 将保存的完整成员草稿载回编辑器。
-        QPushButton* m_remove = nullptr; // 移除选中草稿成员。
-        QPushButton* m_start = nullptr; // 开始原生集合。
-        QPushButton* m_append = nullptr; // 显式将表单中的新实例追加到本轮集合，不替换旧成员。
-        QPushButton* m_newDraft = nullptr; // clean之后显式返回目录草稿。
-        QPushButton* m_pauseAll = nullptr; // 固定全集在原执行owner内主动暂停。
-        QPushButton* m_pauseSelected = nullptr; // 明确所选子集在原执行owner内主动暂停。
-        QPushButton* m_continueAll = nullptr; // 全部固定成员当前票据继续。
-        QPushButton* m_continueSelected = nullptr; // 全部所选成员当前票据继续。
+        ExecutionGroupSiteEditor* m_editor = nullptr; // 断点位置表单。
+        PrivateExecutionRangePane* m_rangePane = nullptr; // 已开始集合的追加范围表单，复用单目标页面组件。
+        NativeSessionApiPane* m_apiPane = nullptr; // 同一采样的 API 采集来源与时长。
+        ProcessGroupMemoryPane* m_memoryPane = nullptr; // 停下时读取内存的范围表单。
+        QPushButton* m_captureApi = nullptr; // 采集 API，所属成员在点击时冻结。
+        QPushButton* m_stopApi = nullptr; // 只停止本次 API 采集，不关闭集合。
+        QLabel* m_rangeTarget = nullptr; // 追加范围的目标成员，与待开始列表分开。
+        ExecutionGroupMemberModel* m_model = nullptr; // 开始时固定的成员目录。
+        ks::ui::TableActionTableView* m_members = nullptr; // 多选成员表，操作条 None。
+        ks::ui::StructuredFieldView* m_fields = nullptr; // 所选成员与操作结果的唯一字段源。
+        QGroupBox* m_projectSection = nullptr; // “保存位置”分区，开始前可编辑。
+        QLineEdit* m_projectDirectory = nullptr; // 可选项目文件夹；空值不创建项目。
+        QCheckBox* m_openProject = nullptr; // 打开已有项目并新建采样。
+        QCheckBox* m_holdPeersOnHit = nullptr; // 下一轮开始时的“命中后暂停其他成员”策略。
+        QCheckBox* m_autoSaveExecution = nullptr; // 下一轮开始时的自动保存策略，运行中不可改。
+        QLabel* m_status = nullptr; // 结论在前的状态行，问题逐行列出。
+        QPushButton* m_add = nullptr; // 加入列表。
+        QPushButton* m_replace = nullptr; // 用表单替换选中项。
+        QPushButton* m_load = nullptr; // 把选中项载回表单。
+        QPushButton* m_remove = nullptr; // 移除选中项。
+        QPushButton* m_start = nullptr; // 开始监控。
+        QPushButton* m_append = nullptr; // 把表单中的新进程追加到本轮集合。
+        QPushButton* m_newDraft = nullptr; // 集合关闭并收尾后返回编辑。
+        QPushButton* m_pauseAll = nullptr; // 暂停全部成员。
+        QPushButton* m_pauseSelected = nullptr; // 暂停选中成员。
+        QPushButton* m_continueAll = nullptr; // 继续全部已停下成员。
+        QPushButton* m_continueSelected = nullptr; // 继续选中的已停下成员。
         QPushButton* m_into = nullptr; // 唯一选中成员步入。
-        QPushButton* m_over = nullptr; // 唯一选中成员步过调用。
+        QPushButton* m_over = nullptr; // 唯一选中成员步过。
         QPushButton* m_out = nullptr; // 唯一选中成员跳出。
-        QPushButton* m_cancel = nullptr; // 唯一选中成员原步进请求取消。
-        QPushButton* m_save = nullptr; // 显式保存唯一成员当前执行事件，不继续目标。
-        QPushButton* m_query = nullptr; // 请求原worker状态回读。
-        QPushButton* m_close = nullptr; // 关闭新动作准入并清退原owner。
-        QTimer* m_poll = nullptr; // 已公布值展示定时器，不承担原生采样。
-        std::unique_ptr<ExecutionGroupSession> m_session; // clean前不替换的本端原生会话。
-        ExecutionGroupSessionSnapshot m_shown; // 用户当前实际看到的完整结果，动作据此冻结。
-        QString m_inputError; // 输入或入队失败，不覆盖原生结果。
-        std::vector<Ksword::Evidence::NativeExecutionSiteDraft> m_evidenceDrafts; // 当前目录的原证据来源，不授控制权。
-        bool m_registered = false; // 单例常驻所有者登记准入。
+        QPushButton* m_cancel = nullptr; // 取消唯一选中成员正在进行的单步。
+        QPushButton* m_save = nullptr; // 保存唯一选中成员当前的断点命中现场，不继续目标。
+        QPushButton* m_query = nullptr; // 刷新成员状态。
+        QPushButton* m_close = nullptr; // 关闭集合：恢复运行并解除调试。
+        QTimer* m_poll = nullptr; // 只展示已公布值，不承担采样。
+        std::unique_ptr<ExecutionGroupSession> m_session; // 收尾完成前不替换的本页会话。
+        ExecutionGroupSessionSnapshot m_shown; // 用户当前看到的完整结果，动作据此冻结。
+        QString m_inputError; // 输入或提交失败的提示，不覆盖后台结果。
+        std::vector<Ksword::Evidence::NativeExecutionSiteDraft> m_evidenceDrafts; // 从采样带入的成员来源，不授控制权。
+        bool m_registered = false; // 后台任务中心登记结果。
     };
 }

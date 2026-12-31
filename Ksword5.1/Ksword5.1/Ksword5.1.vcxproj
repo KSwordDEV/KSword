@@ -596,6 +596,35 @@
     <ClCompile Include="BehaviorAnalysis\OfflineSegmentBehavior.cpp" />
     <ClCompile Include="BehaviorAnalysis\OfflineSegmentBehaviorPresentation.cpp" />
     <ClCompile Include="BehaviorAnalysis\SegmentEventPresentation.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisPropagationText.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisPropagationLegend.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisPropagationMenu.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisPropagationItems.cpp" />
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.Navigation.cpp" />
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.SessionBar.cpp" />
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentOverview.TimeRange.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisProjectProblem.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisNewProjectDialog.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisWorkspace.Pages.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisStartPanel.Target.cpp" />
+    <ClCompile Include="BehaviorAnalysis\PassiveApiCaptureErrorText.cpp" />
+    <ClCompile Include="BehaviorAnalysis\PassiveApiCaptureSessionDetails.cpp" />
+    <ClCompile Include="BehaviorAnalysis\GroupControlPresentation.cpp" />
+    <ClCompile Include="BehaviorAnalysis\ProcessGroupPresentation.cpp" />
+    <ClCompile Include="BehaviorAnalysis\ExecutionGroupPageRender.cpp" />
+    <ClCompile Include="BehaviorAnalysis\NetworkTrafficPacketModel.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorRuleText.cpp" />
+    <ClCompile Include="BehaviorAnalysis\ApiBehaviorRulesCatalog.cpp" />
+    <ClCompile Include="BehaviorAnalysis\ApiBehaviorRulesManager.Actions.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorRuleDraftJsonEdit.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorRuleTrialPage.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorRuleHitsModel.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorRuleHitsPage.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorInputFormat.cpp" />
+    <ClCompile Include="BehaviorAnalysis\DataWriteWatchActions.cpp" />
+    <ClCompile Include="BehaviorAnalysis\WatchSiteSelector.cpp" />
+    <ClCompile Include="BehaviorAnalysis\ProcessModulePickerDialog.cpp" />
+    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisStartPanel.Etw.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentBodies.cpp" />
     <ClCompile Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentFormat.cpp" />
@@ -1392,6 +1421,28 @@
     <ClInclude Include="BehaviorAnalysis\CallbackArchivePresentation.h" />
     <ClInclude Include="BehaviorAnalysis\ApiTransferPresentation.h" />
     <ClInclude Include="BehaviorAnalysis\ApiHandoffPresentation.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisPropagationText.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisPropagationLegend.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisPropagationMenu.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisPropagationItems.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisProjectProblem.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisNewProjectDialog.h" />
+    <ClInclude Include="BehaviorAnalysis\PassiveApiCaptureErrorText.h" />
+    <ClInclude Include="BehaviorAnalysis\GroupControlPresentation.h" />
+    <ClInclude Include="BehaviorAnalysis\ProcessGroupPresentation.h" />
+    <ClInclude Include="BehaviorAnalysis\NetworkTrafficPacketModel.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorRuleText.h" />
+    <ClInclude Include="BehaviorAnalysis\ApiBehaviorRulesCatalog.h" />
+    <ClInclude Include="BehaviorAnalysis\ApiBehaviorRulesManagerView.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorRuleDraftJsonEdit.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorRuleTrialPage.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorRuleHitsModel.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorRuleHitsPage.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisWorkspaceNavigation.h" />
+    <ClInclude Include="BehaviorAnalysis\BehaviorInputFormat.h" />
+    <ClInclude Include="BehaviorAnalysis\DataWriteWatchActions.h" />
+    <ClInclude Include="BehaviorAnalysis\WatchSiteSelector.h" />
+    <ClInclude Include="BehaviorAnalysis\ProcessModulePickerDialog.h" />
     <ClInclude Include="..\..\shared\evidence\ApiHandoffReceiptView.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\NetworkEvidenceArchive.h" />
     <ClInclude Include="..\..\KswordCLI\BehaviorAnalysis\Archive\SegmentInspection.h" />
@@ -2152,6 +2203,9 @@
   <Target Name="CopyBehaviorAnalysisApiRules" AfterTargets="Build">
     <Copy SourceFiles="$(MSBuildProjectDirectory)\profiles\behavior_analysis_api_rules.json"
           DestinationFolder="$(TargetDir)profiles\" SkipUnchangedFiles="true" />
+    <!-- 同一份规则另存为出厂默认，规则管理页的“恢复默认规则”从这里还原，用户改过正式规则也能回到发行原版。 -->
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\profiles\behavior_analysis_api_rules.json"
+          DestinationFiles="$(TargetDir)profiles\behavior_analysis_api_rules.default.json" SkipUnchangedFiles="true" />
   </Target>
   <!-- 三端共享同一栈规则源文件及相对发布路径，不维护第二份配置。 -->
   <Target Name="CopyBehaviorAnalysisStackBehaviorRules" AfterTargets="Build">
@@ -2805,6 +2859,7 @@
     <ClCompile Include="UI\PageTours\PageTourTable.DiskEditor.cpp" />
     <ClCompile Include="UI\PageTours\PageTourTable.Memory.cpp" />
     <ClCompile Include="UI\PageTours\PageTourTable.Lab.cpp" />
+    <ClCompile Include="UI\PageTours\PageTourTable.BehaviorAnalysis.cpp" />
     <ClCompile Include="MainWindow.PageTour.cpp" />
     <ClCompile Include="FileDock\FileMetadataEditorForms.cpp" />
     <ClCompile Include="ServerDock\ServiceDock.PropertiesForm.cpp" />

@@ -1,6 +1,7 @@
 #include "../Framework.h"
 #include "PrivateExecutionCandidatesPane.h"
 #include "PrivateExecutionCandidatesFields.h"
+#include "BehaviorInputFormat.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/StructuredFieldView.h"
 
@@ -28,8 +29,8 @@ namespace ks::behavior_analysis
         const auto selected = keepSelection ? SelectedRow() : -1; // 仅同页语言变化保留行索引。
         const QSignalBlocker blocked(m_table->selectionModel()); // 重建期间不发布半成品选择/草稿来源。
         m_model->removeRows(0, m_model->rowCount());
-        m_model->setHorizontalHeaderLabels({sourceText(QStringLiteral("原调用 / 段:记录")),
-            sourceText(QStringLiteral("实际输出范围")), sourceText(QStringLiteral("候选状态 / Free"))});
+        m_model->setHorizontalHeaderLabels({sourceText(QStringLiteral("调用 / 段:记录")),
+            sourceText(QStringLiteral("实际范围")), sourceText(QStringLiteral("状态 / 释放"))});
         m_read->setAccessibleName(sourceText(QStringLiteral("读取候选"))); // 纯图标动作的名称也随语言更新。
         if (m_shown && m_shown->page)
         {
@@ -77,13 +78,11 @@ namespace ks::behavior_analysis
         }
         if (m_attempt && m_shown && m_attempt != m_shown)
         {
-            document.section(QStringLiteral("最近候选读取失败"));
+            document.section(QStringLiteral("最近一次读取失败"));
+            document.field(QStringLiteral("结果"), ProjectFailureText(m_attempt->result));
             document.field(QStringLiteral("项目目录"), QString::fromStdWString(m_attempt->context.projectDirectory));
             document.field(QStringLiteral("采样 ID"), QString::fromStdString(m_attempt->context.sampleId));
-            document.field(QStringLiteral("候选截止段"), QString::number(m_attempt->request.throughOrdinal));
-            document.field(QStringLiteral("阶段"), QString::fromLatin1(m_attempt->result.detail));
-            document.field(QStringLiteral("状态"), QString::fromLatin1(Ksword::BehaviorAnalysis::ProjectErrorName(m_attempt->result.error)));
-            document.field(QStringLiteral("Win32 错误"), QString::number(m_attempt->result.nativeError));
+            document.field(QStringLiteral("读到第几段"), QString::number(m_attempt->request.throughOrdinal));
         }
         m_fields->setDocument(document);
         Render();
@@ -98,27 +97,26 @@ namespace ks::behavior_analysis
         m_read->setEnabled(bound && idle);
         m_next->setEnabled(current && idle && m_shown->page->nextAfter.has_value());
 
-        QString status = sourceText(QStringLiteral("尚未读取候选；请选择截止段并显式读取。")); // 初始态不画成空结果。
+        QString status = sourceText(QStringLiteral("尚未读取候选。选好读到第几段后点“读取候选”。")); // 初始态不画成空结果。
         if (m_pending)
         {
-            status = sourceText(QStringLiteral("正在读取已提交前缀 1–%1；保留原结果和草稿。"))
+            status = sourceText(QStringLiteral("正在读取第 1–%1 段…已显示的结果和填写的范围会保留。"))
                 .arg(m_pending->throughOrdinal);
         }
         else if (m_attempt && (!m_attempt->result || m_attempt != m_shown))
         {
-            status = sourceText(QStringLiteral("候选读取失败：%1 / %2 / Win32 %3。保留旧结果，请重读或重试翻页。"))
-                .arg(QString::fromLatin1(Ksword::BehaviorAnalysis::ProjectErrorName(m_attempt->result.error)),
-                    QString::fromLatin1(m_attempt->result.detail)).arg(m_attempt->result.nativeError);
+            status = sourceText(QStringLiteral("读取候选失败：%1 已显示的结果保留，可以重试。"))
+                .arg(ProjectFailureText(m_attempt->result));
         }
         else if (m_shown && m_shown->page)
         {
             const auto& page = *m_shown->page; // 此处所有计数都是旧结果自己的已核验前缀。
-            status = sourceText(QStringLiteral("本页 %1 行；前缀范围候选 %2，Free 请求 %3，损坏 AAIM1 %4，旧格式 %5。"))
+            status = sourceText(QStringLiteral("本页 %1 条；范围候选共 %2 条，释放请求 %3 条，无法解析的记录 %4 条，旧格式记录 %5 条。"))
                 .arg(page.rows.size()).arg(page.rangeCandidateCount).arg(page.freeRequestCount)
                 .arg(page.malformedLifecycleCount).arg(page.legacyLifecycleCount);
             if (page.rows.empty())
             {
-                status += QLatin1Char('\n') + sourceText(QStringLiteral("读取成功，当前页没有合法 AAIM1 调用；缺口计数仍按原前缀保留。"));
+                status += QLatin1Char('\n') + sourceText(QStringLiteral("读取成功，这一页没有可用的内存调用记录。"));
             }
         }
         if (!m_notice.isEmpty())
@@ -131,25 +129,24 @@ namespace ks::behavior_analysis
         {
             const auto& page = *m_shown->page; // 不把新截止段值贴到旧页的来源说明上。
             constexpr std::uint64_t epoch = 116444736000000000ULL; // FILETIME到Unix毫秒的固定纪元差。
-            const auto completed = m_shown->readFileTime >= epoch ?
-                QDateTime::fromMSecsSinceEpoch(static_cast<qint64>((m_shown->readFileTime - epoch) / 10000), QTimeZone::utc())
-                    .toString(Qt::ISODateWithMs) : sourceText(QStringLiteral("未知"));
-            auto source = sourceText(QStringLiteral("结果来源：%1\n项目 %2 / 采样 %3 / 截止段 %4 / 读取完成 %5"))
+            const auto completed = m_shown->readFileTime >= epoch
+                ? FormatProcessStartTime(m_shown->readFileTime) : sourceText(QStringLiteral("未知")); // 本地时间。
+            auto source = sourceText(QStringLiteral("结果来源：%1\n项目 %2 / 采样 %3 / 读到第 %4 段 / 读取于 %5"))
                 .arg(QString::fromStdWString(m_shown->context.projectDirectory), QString::fromStdString(page.scope.projectId),
                     QString::fromStdString(page.scope.sampleId)).arg(page.throughOrdinal).arg(completed);
             if (!current)
             {
-                source += QLatin1Char('\n') + sourceText(QStringLiteral("旧结果与本轮绑定不同，仅供查看。"));
+                source += QLatin1Char('\n') + sourceText(QStringLiteral("这是上一次监控的结果，只能查看。"));
             }
             if (static_cast<std::uint64_t>(m_through->value()) != page.throughOrdinal)
             {
-                source += QLatin1Char('\n') + sourceText(QStringLiteral("截止段草稿已改变；已显示结果与下一页仍属于原截止段。"));
+                source += QLatin1Char('\n') + sourceText(QStringLiteral("段数已修改；已显示的结果和下一页仍按原段数读取。"));
             }
             m_source->setText(source);
         }
         else
         {
-            m_source->setText(sourceText(QStringLiteral("待读来源：%1 / 采样 %2"))
+            m_source->setText(sourceText(QStringLiteral("将从这里读取：%1 / 采样 %2"))
                 .arg(QString::fromStdWString(m_context.projectDirectory), QString::fromStdString(m_context.sampleId)));
         }
 
@@ -166,30 +163,30 @@ namespace ks::behavior_analysis
         m_load->setEnabled(eligible && row->wholeRangeDraft.has_value());
         m_prepare->setEnabled(eligible && DraftMatchesSelection());
 
-        auto eligibility = sourceText(QStringLiteral("本轮目标 PID %1 / 创建 FILETIME %2。准备草稿要求本轮 NX 完整 Held、相同目标强实例及实际输出内的整页范围；Free 实际释放和分配代次未知。"))
-            .arg(m_context.target.pid).arg(m_context.target.creationFileTime); // 描述当前目标和明确动作前提。
-        eligibility += QLatin1Char('\n') + sourceText(QStringLiteral("当前 NX：%1；完整 Held：%2；目标已附加：%3。"))
+        auto eligibility = sourceText(QStringLiteral("本轮目标：%1。追加范围需要目标在整页执行监视中完全停下，候选属于同一进程，范围在实际分配内并按整页对齐。"))
+            .arg(FormatProcessInstance(m_context.target.pid, m_context.target.creationFileTime)); // 描述当前目标和明确动作前提。
+        eligibility += QLatin1Char('\n') + sourceText(QStringLiteral("整页执行监视：%1；完全停下：%2；已附加：%3。"))
             .arg(sourceText(m_context.nxBinding ? QStringLiteral("是") : QStringLiteral("否")),
                 sourceText(m_context.fullHeld ? QStringLiteral("是") : QStringLiteral("否")),
                 sourceText(m_context.target.attached ? QStringLiteral("是") : QStringLiteral("否")));
         if (row && !target)
         {
-            eligibility += QLatin1Char('\n') + sourceText(QStringLiteral("选中候选的目标 PID 与创建 FILETIME 必须匹配本轮原调试目标。"));
+            eligibility += QLatin1Char('\n') + sourceText(QStringLiteral("选中候选的目标进程与本轮调试目标不同。"));
         }
         if (fields && fields->operation == Ksword::Evidence::ApiMemoryOperation::Unmap)
         {
-            eligibility += QLatin1Char('\n') + sourceText(QStringLiteral("解除映射请求没有实际输出范围，不能准备私有 NX 范围草稿。"));
+            eligibility += QLatin1Char('\n') + sourceText(QStringLiteral("解除映射的调用没有输出范围，不能用来追加。"));
         }
         m_eligibility->setText(eligibility);
         if (m_draftPage && m_draftOrigin)
         {
-            m_draftSource->setText(sourceText(QStringLiteral("子范围草稿来源：采样 %1 / 原段 %2 / 记录 %3；切换选择不会改写此来源。"))
+            m_draftSource->setText(sourceText(QStringLiteral("范围来自：采样 %1 / 第 %2 段第 %3 条；切换选择不会改写来源。"))
                 .arg(QString::fromStdString(m_draftPage->page->scope.sampleId))
                 .arg(m_draftOrigin->segmentOrdinal).arg(m_draftOrigin->sequence));
         }
         else
         {
-            m_draftSource->setText(sourceText(QStringLiteral("尚未绑定子范围草稿；选中原调用后明确填写或填入整段。")));
+            m_draftSource->setText(sourceText(QStringLiteral("尚未填写范围。选中一条候选后填写，或双击该行。")));
         }
     }
 

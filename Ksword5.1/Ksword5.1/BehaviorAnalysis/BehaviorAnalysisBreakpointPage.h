@@ -11,6 +11,7 @@ class QEvent;
 class QGroupBox;
 class QLabel;
 class QLineEdit;
+class QPoint;
 class QPushButton;
 class QTableView;
 class QVBoxLayout;
@@ -31,6 +32,11 @@ namespace ks::behavior_analysis
     class BehaviorAnalysisBreakpointPage final : public QWidget
     {
     public:
+        // LivePreparation：把已保存的 RVA 定义带入实时调试区。
+        // 参数依次为：模块完整路径、RVA、定义 ID、项目清单路径、目标 PID、目标创建时间、定义里保存的条件原文；
+        // 返回草稿是否被接收（不表示已设断点）。
+        using LivePreparation = std::function<bool(const QString&, std::uint32_t, const QString&, const QString&,
+            std::uint32_t, std::uint64_t, const QString&)>;
         // 自动创建参数区、固定动作区及草稿表。parent 为工作台的页签宿主。
         explicit BehaviorAnalysisBreakpointPage(QWidget* parent = nullptr);
         // 统一断点页传入共享参数骨架；本控件仅承载定义列表，表单加入同一滚动正文。
@@ -41,8 +47,9 @@ namespace ks::behavior_analysis
         // 工作台在异步打开/刷新成功后交付已核验快照，本页据此载入定义。
         void setProjectContext(const ProjectSnapshot& snapshot);
         std::function<void(const QString&, const QString&)> projectDefinitionsSaved; // 已保存的清单路径和项目 UUID。
-        // 工作台连接原控制页：输入模块路径、RVA及定义ID，返回草稿是否被接收，不表示已设断点。
-        void setLivePreparation(std::function<bool(const QString&, std::uint32_t, const QString&, const QString&)> prepare);
+        std::function<void(const QString&, const QString&)> projectChanged; // 当前项目变化：清单路径与标题，空串表示没有项目。
+        // 工作台连接原控制页：输入模块路径、RVA、定义ID、项目、目标进程与条件，返回草稿是否被接收，不表示已设断点。
+        void setLivePreparation(LivePreparation prepare);
         // 仅为同项目历史草稿返回本页已接收的清单路径；不读取文件、不切换待载项目或改写定义。
         QString executionDraftProjectPath(const QString& projectId) const
         {
@@ -91,6 +98,9 @@ namespace ks::behavior_analysis
         void prepareLiveSelection(); // 冻结所选RVA定义、选择模块并送入原控制页，不创建新owner。
         void commitForm();       // 校验并提交表单，失败时保持模型和当前输入。
         void reportError(Feedback feedback, QWidget* field = nullptr); // 显示原因，按需定位字段。
+        void pickModuleFromProcess(); // 选进程 → 列出模块 → 选模块，把模块文件名填入表单。
+        void showTableMenu(const QPoint& position); // 定义表右键菜单：编辑、删除、在进程中启用、复制。
+        void notifyProjectChanged(); // 把当前项目的清单路径与标题通知工作台。
 
         ks::ui::ParameterWorkspace* m_workspace = nullptr; // 共享滚动参数区及固定动作框架。
         QVBoxLayout* m_results = nullptr; // 独立页使用框架结果区，嵌入页使用自身列表正文。
@@ -125,7 +135,11 @@ namespace ks::behavior_analysis
         QPushButton* m_edit = nullptr; // 明确用所选定义填入表单。
         QPushButton* m_remove = nullptr; // 明确删除列表中的所选定义。
         QPushButton* m_prepareLive = nullptr; // 将所选模块RVA定义带入已有进程执行草稿。
-        std::function<bool(const QString&, std::uint32_t, const QString&, const QString&)> m_livePreparation; // 模块/RVA/定义/原项目的纯UI端口。
+        LivePreparation m_livePreparation; // 模块/RVA/定义/原项目/目标进程/条件的纯UI端口。
+        QPushButton* m_pickModule = nullptr; // 表单内“从进程选择模块”。
+        QLabel* m_locationEcho = nullptr; // RVA 输入的解析回显“= 0x…”。
+        QPushButton* m_openProject = nullptr; // 没有打开项目时的“打开项目”入口。
+        QString m_notifiedManifest; // 上次通知工作台的项目清单路径，避免重复通知。
         QPushButton* m_save = nullptr; // 保存当前项目的整个断点草稿。
         QPushButton* m_openPending = nullptr; // 显式处理待切换项目或已保存的新修订。
         QLabel* m_projectLabel = nullptr; // 保存目标的项目标题、路径和基准修订。

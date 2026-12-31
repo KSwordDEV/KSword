@@ -1,18 +1,22 @@
 #include "../Framework.h"
 #include "BehaviorAnalysisStartPanel.h"
 
-#include "../UI/CodeEditorWidget.h"
-#include "../UI/ParameterWorkspace.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/CodeEditorWidget.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/MainWindowNavigation.h"
+#include "../UI/ParameterWorkspace.h"
+#include "../UI/ProcessSelector.h"
 #include "../UI/ThemeAccentIcon.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../theme.h"
 #include "../Internationalization/LanguageManager.h"
-#include "../ksword/process/process.h"
 
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -20,35 +24,56 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QStackedWidget>
 #include <QRadioButton>
+#include <QStackedWidget>
 #include <QVBoxLayout>
-#include <QSignalBlocker>
-#include <QCompleter>
-#include <QEvent>
 
 namespace ks::behavior_analysis
 {
     namespace
     {
-        // 输入业务枚举，返回与五份模式草稿对应的固定索引；不依赖显示文字。
+        using ks::i18n::sourceText;
+
+        // 输入业务枚举，返回与各模式草稿对应的固定索引；不依赖显示文字。
         constexpr std::size_t KindIndex(const AnalysisStartKind kind)
         {
             return static_cast<std::size_t>(kind);
         }
 
-        // 无输入；返回五种互斥起点的原文，构造和语言切换共用同一显示顺序。
-        const std::array<QString, 5>& StartModeNames()
+        // StartModeText：一种监控方式的名称、释义和是否涉及注入或执行。
+        struct StartModeText
         {
-            static const std::array<QString, 5> names{ // 各索引与AnalysisStartKind及独立草稿固定对应。
-                QStringLiteral("PE 启动"), QStringLiteral("附加进程"), QStringLiteral("PowerShell 指令"),
-                QStringLiteral("Shellcode"), QStringLiteral("已有线程 TID")};
-            return names;
+            QString name; // 单选按钮文字（中文源文）。
+            QString hint; // 按钮下方的一句释义（中文源文）。
+            bool risky = false; // 会注入监控组件或在目标中执行代码时为 true，释义用危险语气。
+        };
+
+        // 无输入；返回各监控方式的原文，构造和语言切换共用同一显示顺序。
+        const std::array<StartModeText, kAnalysisStartKindCount>& StartModeTexts()
+        {
+            static const std::array<StartModeText, kAnalysisStartKindCount> texts{{ // 索引与 AnalysisStartKind 一致。
+                {QStringLiteral("启动程序"), QStringLiteral("启动一个程序，从入口开始记录它的行为。"), false},
+                {QStringLiteral("附加到进程"), QStringLiteral("向正在运行的进程注入监控组件后开始记录。"), true},
+                {QStringLiteral("运行 PowerShell"), QStringLiteral("用 PowerShell 执行一段指令，并记录它的行为。"), false},
+                {QStringLiteral("执行 Shellcode"), QStringLiteral("把输入的字节写进目标进程并新建线程执行，同时记录。"), true},
+                {QStringLiteral("跟踪已有线程"), QStringLiteral("向线程所属进程注入监控组件，重点记录这个线程。"), true},
+                {QStringLiteral("连接已加载组件"), QStringLiteral("连接已自行加载监控组件的进程，不会注入。"), false},
+                {QStringLiteral("跟随 API 日志"), QStringLiteral("读取 APIMonitor 写出的日志文件，不连接目标进程。"), false},
+                {QStringLiteral("仅 ETW（单个提供程序）"), QStringLiteral("只记录这一个提供程序的事件，不注入目标。"), false},
+            }};
+            return texts;
         }
 
+        // NeedsProcess：该方式是否需要在“目标进程”里选一个正在运行的进程。
+        bool NeedsProcess(AnalysisStartKind kind)
+        {
+            return kind == AnalysisStartKind::AttachProcess || kind == AnalysisStartKind::Shellcode
+                || kind == AnalysisStartKind::ExistingThread || kind == AnalysisStartKind::CooperativeProcess
+                || kind == AnalysisStartKind::JsonlFollow || kind == AnalysisStartKind::EtwProvider;
+        }
     }
 
-    // 导航：行为分析→启动监控／添加目标；参数执行页复用同一工作区，回调只交付值。
+    // 导航：行为分析 › 监控与事件 › 开始监控；参数执行页复用同一工作区，回调只交付值。
     BehaviorAnalysisStartPanel::BehaviorAnalysisStartPanel(QWidget* parent)
         : QWidget(parent)
     {
@@ -57,28 +82,44 @@ namespace ks::behavior_analysis
         auto& language = ks::i18n::LanguageManager::instance(); // 当前GUI线程的文案绑定入口。
         root->setContentsMargins(0, 0, 0, 0);
         m_workspace = new ks::ui::ParameterWorkspace(this, 440); // 参数独立滚动，开始动作固定。
-        m_workspace->useStackedLayout(); // 结果只有状态摘要，不给空白结果面占据半屏。
+        m_workspace->useStackedLayout(); // 结果只有状态摘要与启动进度，不给空白结果面占据半屏。
         root->addWidget(m_workspace);
         m_status = new QLabel(this); // 状态摘要只占内容高度，结果区其余空间不作空白填充。
         m_status->setObjectName(QStringLiteral("behavior_analysis_start_status"));
         m_status->setWordWrap(true);
         m_status->setTextFormat(Qt::PlainText);
+        m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
         m_status->hide();
         m_workspace->results()->addWidget(m_status);
+        m_startupProgress = new ks::ui::InlineProgressStrip(this); // 启动的 9 个步骤，可取消。
+        m_startupProgress->setShowDelay(0);
+        m_workspace->results()->addWidget(m_startupProgress);
         m_workspace->results()->parentWidget()->hide();
-        m_processOperation = new ks::ui::AsyncOperation(this);
+        m_threadOperation = new ks::ui::AsyncOperation(this);
 
-        auto* modes = new QGroupBox(this); // 圆形单选表达五种起点互斥，方形复选表达可选项。
-        auto* modeLayout = new QVBoxLayout(modes); // 起点选项按自然高度排列。
-        const auto& modeNames = StartModeNames(); // 显示顺序与公开枚举固定对应。
-        ks::ui::StyleParameterSection(modes);
-        for (std::size_t index = 0; index < modeNames.size(); ++index)
+        // “监控方式”分区：单选按钮表达互斥起点，每项下方一句释义写明风险。
+        m_modeSection = new QGroupBox(this);
+        m_modeSection->setProperty("ks_tour_target", QStringLiteral("behavior_analysis_start_modes"));
+        auto* modeLayout = new QVBoxLayout(m_modeSection); // 起点选项按自然高度排列。
+        ks::ui::StyleParameterSection(m_modeSection);
+        auto* modeGroup = new QButtonGroup(this); // 显式互斥，避免布局层级影响自动互斥。
+        modeGroup->setExclusive(true);
+        const auto& modeTexts = StartModeTexts(); // 显示顺序与公开枚举固定对应。
+        for (std::size_t index = 0; index < modeTexts.size(); ++index)
         {
-            auto* radio = new QRadioButton(modeNames[index], modes); // 首帧即有正文，不依赖空key绑定。
+            auto* radio = new QRadioButton(sourceText(modeTexts[index].name), m_modeSection); // 首帧即有正文。
             radio->setObjectName(QStringLiteral("behavior_analysis_start_mode_%1").arg(index));
             m_modeButtons[index] = radio;
-            radio->setToolTip(modeNames[index]); // 原生单选保持文字语义，悬停同时说明所选起点。
+            modeGroup->addButton(radio, static_cast<int>(index));
             modeLayout->addWidget(radio);
+            auto* hint = new QLabel(m_modeSection); // 释义缩进在按钮下方，窄窗自动换行。
+            hint->setWordWrap(true);
+            hint->setTextFormat(Qt::PlainText);
+            hint->setContentsMargins(24, 0, 0, 4);
+            ks::ui::StyleParameterSecondaryText(hint, modeTexts[index].risky
+                ? ks::ui::ParameterTextTone::Danger : ks::ui::ParameterTextTone::Secondary);
+            m_modeHints[index] = hint;
+            modeLayout->addWidget(hint);
             m_drafts[index].kind = static_cast<AnalysisStartKind>(index);
             connect(radio, &QRadioButton::toggled, this, [this, index](const bool checked)
             {
@@ -90,9 +131,38 @@ namespace ks::behavior_analysis
                 }
             });
         }
-        m_workspace->parameters()->addWidget(modes);
+        m_workspace->parameters()->addWidget(m_modeSection);
 
-        m_modePages = new QStackedWidget(this); // 页内控件常驻，模式间编辑草稿互不覆盖。
+        // “目标进程”分区：共享进程选择器带出 PID、启动时间、名称和路径；线程方式另有线程列表。
+        m_processSection = new QGroupBox(this);
+        auto* processLayout = new QVBoxLayout(m_processSection); // 选择器、线程行与提示自上而下。
+        m_processSelector = new ks::ui::ProcessSelector(m_processSection);
+        m_processSelector->setObjectName(QStringLiteral("behavior_analysis_start_process"));
+        processLayout->addWidget(m_processSelector);
+        auto* threadRow = new QWidget(m_processSection); // 线程下拉与刷新按钮同行。
+        auto* threadLayout = new QHBoxLayout(threadRow);
+        threadLayout->setContentsMargins(0, 0, 0, 0);
+        m_threadSelector = new QComboBox(threadRow);
+        m_threadSelector->setObjectName(QStringLiteral("behavior_analysis_start_thread_id"));
+        m_threadSelector->setEditable(true); // 列表读不到时仍可直接输入 TID。
+        m_threadSelector->setInsertPolicy(QComboBox::NoInsert);
+        m_threadRefresh = new QPushButton(threadRow);
+        ks::ui::SetThemeButtonIcon(m_threadRefresh, QIcon(QStringLiteral(":/Icon/process_refresh.svg")));
+        KswordTheme::ApplyStandardIconButtonMetrics(m_threadRefresh);
+        threadLayout->addWidget(m_threadSelector, 1);
+        threadLayout->addWidget(m_threadRefresh);
+        ks::ui::NormalizeToolbarRow(threadLayout);
+        processLayout->addWidget(threadRow);
+        m_threadHint = new QLabel(m_processSection); // 线程列表读取结果或失败原因。
+        m_threadHint->setWordWrap(true);
+        m_threadHint->setTextFormat(Qt::PlainText);
+        ks::ui::StyleParameterSecondaryText(m_threadHint);
+        processLayout->addWidget(m_threadHint);
+        ks::ui::StyleParameterSection(m_processSection);
+        m_workspace->parameters()->addWidget(m_processSection);
+
+        // 各模式专属参数：控件常驻，模式间编辑草稿互不覆盖。
+        m_modePages = new QStackedWidget(this);
         auto* pe = new QWidget(m_modePages); // PE专属参数保留独立控件草稿。
         auto* peForm = new QFormLayout(pe); // 窄窗换行，字段不传播硬最小宽度。
         peForm->setContentsMargins(0, 0, 0, 0);
@@ -106,12 +176,11 @@ namespace ks::behavior_analysis
         m_browse = new QPushButton(peRow);
         ks::ui::SetThemeButtonIcon(m_browse, QIcon(QStringLiteral(":/Icon/process_open_folder.svg")));
         KswordTheme::ApplyStandardIconButtonMetrics(m_browse);
-        m_browse->setToolTip(ks::i18n::sourceText(QStringLiteral("选择可执行文件"))); // 复用已有原文，初始显示当前语言的图标释义。
         peRowLayout->addWidget(m_executable, 1);
         peRowLayout->addWidget(m_browse);
-        peForm->addRow(QStringLiteral("可执行文件"), peRow);
-        language.bindText(peForm->labelForField(peRow), {}, QStringLiteral("可执行文件"));
-        m_peWithArguments = new QCheckBox(QStringLiteral("使用命令行参数"), pe);
+        peForm->addRow(QStringLiteral("程序"), peRow);
+        language.bindText(peForm->labelForField(peRow), {}, QStringLiteral("程序"));
+        m_peWithArguments = new QCheckBox(pe);
         m_peWithArguments->setObjectName(QStringLiteral("behavior_analysis_start_with_arguments"));
         auto* arguments = new QWidget(pe); // 未启用参数时整行隐藏，仍保留输入草稿。
         auto* argumentsLayout = new QVBoxLayout(arguments); // 参数行内容布局。
@@ -125,9 +194,9 @@ namespace ks::behavior_analysis
         auto* peOptions = new QWidget(pe); // PE可选启动策略。
         auto* peOptionsLayout = new QVBoxLayout(peOptions); // 各可选项自然排列。
         peOptionsLayout->setContentsMargins(0, 0, 0, 0);
-        m_peAdministrator = new QCheckBox(QStringLiteral("以管理员身份运行"), peOptions);
-        m_peExplorerParent = new QCheckBox(QStringLiteral("使用 Explorer 作为父进程"), peOptions);
-        m_peHoldAtStart = new QCheckBox(QStringLiteral("启动时保持挂起"), peOptions);
+        m_peAdministrator = new QCheckBox(peOptions);
+        m_peExplorerParent = new QCheckBox(peOptions);
+        m_peHoldAtStart = new QCheckBox(peOptions);
         m_peAdministrator->setObjectName(QStringLiteral("behavior_analysis_start_administrator"));
         m_peExplorerParent->setObjectName(QStringLiteral("behavior_analysis_start_explorer_parent"));
         m_peHoldAtStart->setObjectName(QStringLiteral("behavior_analysis_start_hold"));
@@ -148,9 +217,9 @@ namespace ks::behavior_analysis
         auto* powershellOptionsLayout = new QVBoxLayout(powershellOptions); // 可选权限和启动停点与指令分开。
         ks::ui::StyleParameterSection(powershellOptions);
         language.bindText(powershellOptions, {}, QStringLiteral("PowerShell 选项"));
-        m_psAdministrator = new QCheckBox(QStringLiteral("以管理员身份运行"), powershellOptions);
-        m_psExplorerParent = new QCheckBox(QStringLiteral("使用 Explorer 作为父进程"), powershellOptions);
-        m_psHoldAtStart = new QCheckBox(QStringLiteral("启动时保持挂起"), powershellOptions);
+        m_psAdministrator = new QCheckBox(powershellOptions);
+        m_psExplorerParent = new QCheckBox(powershellOptions);
+        m_psHoldAtStart = new QCheckBox(powershellOptions);
         m_psAdministrator->setObjectName(QStringLiteral("behavior_analysis_start_ps_administrator"));
         m_psExplorerParent->setObjectName(QStringLiteral("behavior_analysis_start_ps_explorer_parent"));
         m_psHoldAtStart->setObjectName(QStringLiteral("behavior_analysis_start_ps_hold"));
@@ -159,7 +228,6 @@ namespace ks::behavior_analysis
         powershellOptionsLayout->addWidget(m_psHoldAtStart);
         powershellLayout->addWidget(powershellOptions);
         auto* commandEditor = new CodeEditorWidget(powershellPage); // 共享编辑器保留查找、复制及撤销。
-        commandEditor->setPlaceholderText(QStringLiteral("输入 PowerShell 指令"));
         powershellLayout->addWidget(commandEditor, 1);
         m_command = commandEditor;
         m_command->setObjectName(QStringLiteral("behavior_analysis_start_powershell"));
@@ -171,57 +239,46 @@ namespace ks::behavior_analysis
         shellcodeLayout->setContentsMargins(0, 0, 0, 0);
         m_shellcode = new CodeEditorWidget(shellcodePage);
         m_shellcode->setMinimumHeight(200);
-        m_shellcode->setPlaceholderText(QStringLiteral("输入十六进制字节，例如：48 89 5C 24 08"));
         shellcodeLayout->addWidget(m_shellcode, 1);
-        m_shellcodeWholeProcess = new QCheckBox(QStringLiteral("监控整个进程（默认仅监控新线程）"), shellcodePage);
+        m_shellcodeWholeProcess = new QCheckBox(shellcodePage);
         m_shellcodeWholeProcess->setObjectName(QStringLiteral("behavior_analysis_start_whole_process"));
         m_shellcode->setObjectName(QStringLiteral("behavior_analysis_start_shellcode"));
         shellcodeLayout->addWidget(m_shellcodeWholeProcess);
         m_modePages->addWidget(shellcodePage);
 
-        auto* threadPage = new QWidget(m_modePages); // 只收集TID，不在UI线程查询所属进程。
-        auto* threadForm = new QFormLayout(threadPage); // TID保留原输入草稿，所属实例由后端解析。
-        threadForm->setContentsMargins(0, 0, 0, 0);
-        threadForm->setRowWrapPolicy(QFormLayout::WrapAllRows);
-        m_threadId = new QLineEdit(threadPage);
-        m_threadId->setObjectName(QStringLiteral("behavior_analysis_start_thread_id"));
-        m_threadId->setMaxLength(10);
-        threadForm->addRow(QStringLiteral("线程 TID"), m_threadId);
-        language.bindText(threadForm->labelForField(m_threadId), {}, QStringLiteral("线程 TID"));
+        auto* threadPage = new QWidget(m_modePages); // 线程在上方“目标进程”分区选择，此页不再重复输入。
+        new QVBoxLayout(threadPage);
         m_modePages->addWidget(threadPage);
-        m_workspace->parameters()->addWidget(m_modePages);
 
-        // 进程选择器只服务现有进程与 Shellcode 两种模式，候选快照异步刷新。
-        m_processSection = new QGroupBox(QStringLiteral("目标进程"), this);
-        auto* processSectionLayout = new QVBoxLayout(m_processSection); // 候选输入与显式刷新入口。
-        m_processSelector = new QComboBox(m_processSection);
-        m_processSelector->setObjectName(QStringLiteral("behavior_analysis_start_process"));
-        m_processSelector->setEditable(true);
-        m_processSelector->setInsertPolicy(QComboBox::NoInsert);
-        m_processSelector->setMinimumContentsLength(8);
-        m_processSelector->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-        auto* processCompleter = new QCompleter(m_processSelector->model(), m_processSelector); // 按名称或PID包含匹配。
-        processCompleter->setCompletionMode(QCompleter::PopupCompletion);
-        processCompleter->setFilterMode(Qt::MatchContains);
-        processCompleter->setCaseSensitivity(Qt::CaseInsensitive);
-        m_processSelector->setCompleter(processCompleter);
-        processSectionLayout->addWidget(m_processSelector);
-        auto* refresh = new QPushButton(m_processSection); // 显式重读当前进程候选，忙时仅保留一个任务。
-        refresh->setObjectName(QStringLiteral("behavior_analysis_start_process_refresh"));
-        ks::ui::SetThemeButtonIcon(refresh, QIcon(QStringLiteral(":/Icon/process_refresh.svg")));
-        KswordTheme::ApplyStandardIconButtonMetrics(refresh);
-        refresh->setToolTip(ks::i18n::sourceText(QStringLiteral("刷新进程列表"))); // 真实图标按钮首帧即具有可读释义。
-        processSectionLayout->addWidget(refresh, 0, Qt::AlignLeft);
-        connect(refresh, &QPushButton::clicked, this, [this]()
-        {
-            if (!m_processOperation->isInFlight())
-            {
-                refreshProcessCandidates();
-            }
-        });
-        language.bindText(m_processSection, {}, QStringLiteral("目标进程"));
-        m_workspace->parameters()->insertWidget(1, m_processSection);
-        ks::ui::StyleParameterSection(m_processSection);
+        auto* cooperativePage = new QWidget(m_modePages); // 连接模式只需上方选进程。
+        new QVBoxLayout(cooperativePage);
+        m_modePages->addWidget(cooperativePage);
+
+        auto* jsonlPage = new QWidget(m_modePages); // 跟随模式：日志文件与会话 ID。
+        auto* jsonlForm = new QFormLayout(jsonlPage);
+        jsonlForm->setContentsMargins(0, 0, 0, 0);
+        jsonlForm->setRowWrapPolicy(QFormLayout::WrapAllRows);
+        auto* jsonlRow = new QWidget(jsonlPage); // 路径与选择按钮同行。
+        auto* jsonlRowLayout = new QHBoxLayout(jsonlRow);
+        jsonlRowLayout->setContentsMargins(0, 0, 0, 0);
+        m_jsonlPath = new QLineEdit(jsonlRow);
+        m_jsonlPath->setObjectName(QStringLiteral("behavior_analysis_start_jsonl"));
+        m_jsonlPath->setReadOnly(true);
+        m_jsonlBrowse = new QPushButton(jsonlRow);
+        ks::ui::SetThemeButtonIcon(m_jsonlBrowse, QIcon(QStringLiteral(":/Icon/process_open_folder.svg")));
+        KswordTheme::ApplyStandardIconButtonMetrics(m_jsonlBrowse);
+        jsonlRowLayout->addWidget(m_jsonlPath, 1);
+        jsonlRowLayout->addWidget(m_jsonlBrowse);
+        jsonlForm->addRow(QStringLiteral("日志文件"), jsonlRow);
+        language.bindText(jsonlForm->labelForField(jsonlRow), {}, QStringLiteral("日志文件"));
+        m_jsonlSession = new QLineEdit(jsonlPage);
+        m_jsonlSession->setObjectName(QStringLiteral("behavior_analysis_start_jsonl_session"));
+        m_jsonlSession->setMaxLength(20);
+        jsonlForm->addRow(QStringLiteral("会话 ID"), m_jsonlSession);
+        language.bindText(jsonlForm->labelForField(m_jsonlSession), {}, QStringLiteral("会话 ID"));
+        m_modePages->addWidget(jsonlPage);
+        m_modePages->addWidget(createEtwProviderPage(m_modePages)); // 仅 ETW：提供程序选择页（实现见 .Etw.cpp）。
+        m_workspace->parameters()->addWidget(m_modePages);
 
         // 每模式可选字段只在其参数组中显示；标准主题负责复选框状态和底色。
         m_drafts[KindIndex(AnalysisStartKind::PortableExecutable)].withArguments = false;
@@ -233,72 +290,103 @@ namespace ks::behavior_analysis
         });
         connect(m_browse, &QPushButton::clicked, this, [this]()
         {
-            const QString path = QFileDialog::getOpenFileName(this, ks::i18n::sourceText(QStringLiteral("选择可执行文件")),
-                m_executable->text(), ks::i18n::sourceText(QStringLiteral("可执行文件 (*.exe);;所有文件 (*.*)"))); // 取消不改路径。
+            const QString path = QFileDialog::getOpenFileName(this, sourceText(QStringLiteral("选择要启动的程序")),
+                m_executable->text(), sourceText(QStringLiteral("可执行文件 (*.exe);;所有文件 (*.*)"))); // 取消不改路径。
             if (!path.isEmpty())
             {
                 m_executable->setText(path);
             }
         });
-
-        m_start = new QPushButton(this);
-        m_start->setObjectName(QStringLiteral("behavior_analysis_start_submit"));
-        ks::ui::SetThemeButtonIcon(m_start, QIcon(QStringLiteral(":/Icon/process_start.svg")));
-        m_start->setToolTip(QStringLiteral("开始监控"));
-        KswordTheme::ApplyStandardIconButtonMetrics(m_start);
-        ks::ui::ApplyFlatButtonTheme(m_start, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
-        m_workspace->actions()->addWidget(m_start);
-        m_workspace->actions()->addStretch();
-        connect(m_start, &QPushButton::clicked, this, [this]()
+        connect(m_jsonlBrowse, &QPushButton::clicked, this, [this]()
         {
-            saveCurrentDraft();
-            const auto kind = selectedKind(); // 点击时已载入的唯一模式。
-            AnalysisStartDraft value = m_drafts[KindIndex(kind)]; // 宿主回调接收冻结值，不借用可变控件。
-            if (startRequested)
+            const QString path = QFileDialog::getOpenFileName(this, sourceText(QStringLiteral("选择 API 日志文件")),
+                m_jsonlPath->text(), sourceText(QStringLiteral("API 日志 (*.jsonl)")), nullptr, QFileDialog::ReadOnly);
+            if (!path.isEmpty())
             {
-                startRequested(value);
+                m_jsonlPath->setText(path);
+                m_jsonlPath->setToolTip(path);
             }
         });
 
-        connect(m_processSelector, qOverload<int>(&QComboBox::activated), this, [this](const int)
+        // 固定动作栏：带文字的“开始监控”主按钮，旁边是状态行和恢复入口。
+        m_start = new QPushButton(this);
+        m_start->setObjectName(QStringLiteral("behavior_analysis_start_submit"));
+        ks::ui::SetThemeButtonIcon(m_start, QIcon(QStringLiteral(":/Icon/process_start.svg")));
+        ks::ui::ApplyFlatButtonTheme(m_start, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
+        m_reason = new QLabel(this); // 不可用原因或草稿缺项，直接写在按钮旁。
+        m_reason->setObjectName(QStringLiteral("behavior_analysis_start_reason"));
+        m_reason->setWordWrap(true);
+        m_reason->setTextFormat(Qt::PlainText);
+        m_openProject = new QPushButton(this);
+        m_openProject->setObjectName(QStringLiteral("behavior_analysis_start_open_project"));
+        ks::ui::SetThemeButtonIcon(m_openProject, QIcon(QStringLiteral(":/Icon/process_open_folder.svg")));
+        m_recovery = new QPushButton(this);
+        m_recovery->setObjectName(QStringLiteral("behavior_analysis_start_recovery"));
+        ks::ui::SetThemeButtonIcon(m_recovery, QIcon(QStringLiteral(":/Icon/process_refresh.svg")));
+        m_workspace->actions()->addWidget(m_start);
+        m_workspace->actions()->addWidget(m_reason, 1);
+        m_workspace->actions()->addWidget(m_openProject);
+        m_workspace->actions()->addWidget(m_recovery);
+        connect(m_start, &QPushButton::clicked, this, [this]() { submit(); });
+        connect(m_openProject, &QPushButton::clicked, this, [this]()
         {
-            saveCurrentDraft();
+            ks::ui::RequestFocusRegisteredPage(QStringLiteral("monitor"), QStringLiteral("monitor.behavior_analysis.samples"));
         });
-        // 复选项定点绑定双语；热切换不改变任何已选值和编辑草稿。
-        language.bindText(m_peWithArguments, {}, QStringLiteral("使用命令行参数"));
-        for (auto* option : {m_peAdministrator, m_psAdministrator})
+        connect(m_recovery, &QPushButton::clicked, this, [this]()
         {
-            language.bindText(option, {}, QStringLiteral("以管理员身份运行"));
-            language.bindToolTip(option, {}, QStringLiteral("以管理员身份运行"));
-        }
-        for (auto* option : {m_peExplorerParent, m_psExplorerParent})
+            if (m_recoveryAction == StartRecoveryAction::RetryCleanup && retryCleanupRequested)
+            {
+                retryCleanupRequested();
+            }
+            else if (m_recoveryAction == StartRecoveryAction::OpenBackgroundTasks)
+            {
+                openBackgroundTasks();
+            }
+        });
+        m_startupProgress->setCancelHandler([this]()
         {
-            language.bindText(option, {}, QStringLiteral("使用 Explorer 作为父进程"));
-            language.bindToolTip(option, {}, QStringLiteral("使用 Explorer 作为父进程"));
-        }
-        for (auto* option : {m_peHoldAtStart, m_psHoldAtStart})
+            if (cancelStartRequested)
+            {
+                cancelStartRequested();
+            }
+        });
+
+        // 目标或线程变化：清掉上次点击的缺项提示；线程方式下重新读取线程列表。
+        connect(m_processSelector->comboBox(), &QComboBox::currentTextChanged, this, [this](const QString&)
         {
-            language.bindText(option, {}, QStringLiteral("启动时保持挂起"));
-            language.bindToolTip(option, {}, QStringLiteral("启动时保持挂起"));
-        }
-        language.bindText(m_shellcodeWholeProcess, {}, QStringLiteral("监控整个进程（默认仅监控新线程）"));
-        language.bindToolTip(m_shellcodeWholeProcess, {}, QStringLiteral("监控整个进程（默认仅监控新线程）"));
+            m_localProblem.clear();
+            updateFooter();
+            if (m_activeKind == AnalysisStartKind::ExistingThread)
+            {
+                refreshThreadCandidates();
+            }
+        });
+        connect(m_threadRefresh, &QPushButton::clicked, this, [this]() { refreshThreadCandidates(); });
+        connect(m_threadSelector, &QComboBox::currentTextChanged, this, [this](const QString&)
+        {
+            m_localProblem.clear();
+            updateFooter();
+        });
         m_modeButtons[0]->setChecked(true);
         restoreDraft(AnalysisStartKind::PortableExecutable);
         updateModePresentation();
         m_workspace->finish();
         retranslate();
-        refreshProcessCandidates();
     }
 
     BehaviorAnalysisStartPanel::~BehaviorAnalysisStartPanel()
     {
-        m_processOperation->close(); // 在QObject子控件析构前拒绝后台投递。
+        m_threadOperation->close(); // 在QObject子控件析构前拒绝后台投递。
+        if (m_etwProviderOperation)
+        {
+            m_etwProviderOperation->close(); // 提供程序枚举同样不再回投到已销毁的面板。
+        }
     }
 
+    // 从当前控件冻结最新值，不依赖上次切换时缓存。
     AnalysisStartDraft BehaviorAnalysisStartPanel::draft() const
     {
-        AnalysisStartDraft value = m_drafts[KindIndex(m_activeKind)]; // 从当前控件冻结最新值，不依赖上次切换时缓存。
+        AnalysisStartDraft value = m_drafts[KindIndex(m_activeKind)];
         value.kind = m_activeKind;
         if (m_activeKind == AnalysisStartKind::PortableExecutable)
         {
@@ -320,152 +408,159 @@ namespace ks::behavior_analysis
         {
             value.shellcode = m_shellcode->text();
             value.monitorWholeProcess = m_shellcodeWholeProcess->isChecked();
-            captureSelectedProcess(value);
-        }
-        else if (m_activeKind == AnalysisStartKind::AttachProcess)
-        {
-            captureSelectedProcess(value);
         }
         else if (m_activeKind == AnalysisStartKind::ExistingThread)
         {
-            bool converted = false; // TID按十进制解析，非法草稿保留控件原文供用户修正。
-            value.tid = m_threadId->text().trimmed().toUInt(&converted, 10);
+            // 选中列表项时用项里的 TID；否则把输入文字按十进制解析，非法输入保留原文供修正。
+            const int row = m_threadSelector->currentIndex(); // 当前选中的线程行。
+            bool converted = false;
+            if (row >= 0 && m_threadSelector->currentText() == m_threadSelector->itemText(row))
+            {
+                value.tid = m_threadSelector->itemData(row).toUInt(&converted);
+            }
+            else
+            {
+                value.tid = m_threadSelector->currentText().trimmed().toUInt(&converted, 10);
+            }
             if (!converted)
             {
                 value.tid = 0;
             }
         }
+        else if (m_activeKind == AnalysisStartKind::JsonlFollow)
+        {
+            value.jsonlPath = m_jsonlPath->text();
+            bool converted = false; // 会话 ID 按十进制解析。
+            value.sessionId = m_jsonlSession->text().trimmed().toULongLong(&converted, 10);
+            if (!converted)
+            {
+                value.sessionId = 0;
+            }
+        }
+        else if (m_activeKind == AnalysisStartKind::EtwProvider)
+        {
+            captureEtwProvider(value);
+        }
+        if (NeedsProcess(m_activeKind))
+        {
+            captureSelectedProcess(value);
+        }
         return value;
     }
 
+    // 运行中“添加目标”只能用启动、附加、Shellcode、线程四类方式；其余单选按钮禁用并说明原因。
     void BehaviorAnalysisStartPanel::setAddingTarget(const bool adding)
     {
         m_addingTarget = adding;
-        const QString action = ks::i18n::sourceText(adding ? QStringLiteral("添加目标") : QStringLiteral("开始监控")); // 图标动作的可访问名称和释义。
-        m_start->setAccessibleName(action);
-        m_start->setToolTip(m_submissionReason.isEmpty() ? action : m_submissionReason);
+        const QString addOnly = sourceText(QStringLiteral("监控进行中只能添加启动、附加、Shellcode 或线程目标。"));
+        for (const auto kind : {AnalysisStartKind::CooperativeProcess, AnalysisStartKind::JsonlFollow, AnalysisStartKind::EtwProvider})
+        {
+            auto* radio = m_modeButtons[KindIndex(kind)]; // 运行中不能追加的方式。
+            radio->setEnabled(!adding);
+            radio->setToolTip(adding ? addOnly : QString());
+        }
+        m_start->setText(sourceText(adding ? QStringLiteral("添加目标") : QStringLiteral("开始监控")));
+        updateFooter();
     }
 
     void BehaviorAnalysisStartPanel::addCaptureOptions(QWidget* options)
     {
         if (options != nullptr && m_workspace != nullptr)
         {
+            m_captureOptions = options;
             m_workspace->parameters()->addWidget(options);
             options->show(); // 借用原控件，只改变宿主；原信号、数据和owner继续生效。
             m_workspace->finish();
+            updateModePresentation();
         }
     }
 
     void BehaviorAnalysisStartPanel::setSubmissionEnabled(const bool enabled, QString reason)
     {
-        if (m_start == nullptr)
-        {
-            return;
-        }
-        m_start->setEnabled(enabled);
+        m_submissionEnabled = enabled;
         m_submissionReason = std::move(reason);
-        m_start->setToolTip(m_submissionReason.isEmpty() ? m_start->accessibleName() : m_submissionReason);
+        updateFooter();
     }
 
     void BehaviorAnalysisStartPanel::setStatusText(QString text)
     {
-        if (m_status == nullptr)
+        if (m_status == nullptr || m_status->text() == text)
         {
             return;
         }
         m_status->setText(std::move(text));
         m_status->setVisible(!m_status->text().isEmpty());
         auto* result = m_workspace->results()->parentWidget(); // 摘要按自然高度显示，不保留空白结果栏。
+        result->setVisible(!m_status->text().isEmpty() || m_startupProgress->isActive());
         result->setMaximumHeight(result->sizeHint().height());
-        result->setVisible(!m_status->text().isEmpty());
+    }
+
+    void BehaviorAnalysisStartPanel::setProjectAvailable(const bool available)
+    {
+        if (m_projectAvailable != available)
+        {
+            m_projectAvailable = available;
+            updateFooter();
+        }
+    }
+
+    void BehaviorAnalysisStartPanel::setRecoveryAction(const StartRecoveryAction action)
+    {
+        if (m_recoveryAction != action)
+        {
+            m_recoveryAction = action;
+            updateFooter();
+        }
+    }
+
+    // 启动进度：total 为 0 时结束进度行；否则显示“第 step/total 步：stage”。
+    void BehaviorAnalysisStartPanel::setStartupProgress(int step, int total, const QString& stage, bool cancelable)
+    {
+        auto* result = m_workspace->results()->parentWidget(); // 进度与状态共用结果区。
+        if (total <= 0)
+        {
+            if (m_startupProgress->isActive())
+            {
+                m_startupProgress->finish();
+            }
+            result->setVisible(!m_status->text().isEmpty());
+            result->setMaximumHeight(result->sizeHint().height());
+            return;
+        }
+        if (!m_startupProgress->isActive())
+        {
+            m_startupProgress->start(stage, total);
+        }
+        m_startupProgress->setCancelToolTip(cancelable ? sourceText(QStringLiteral("停止这次启动，已做的准备会被撤销。")) : QString());
+        m_startupProgress->setStage(sourceText(QStringLiteral("第 %1/%2 步：%3")).arg(step).arg(total).arg(stage));
+        m_startupProgress->setProgress(step, total);
+        result->setVisible(true);
+        result->setMaximumHeight(result->sizeHint().height());
     }
 
     void BehaviorAnalysisStartPanel::saveCurrentDraft()
     {
         m_drafts[KindIndex(m_activeKind)] = draft();
-        m_processFilters[KindIndex(m_activeKind)] = m_processSelector->currentText();
     }
 
+    // 恢复指定模式的草稿：控件常驻保留文本与撤销历史，只恢复共享的进程选择。
     void BehaviorAnalysisStartPanel::restoreDraft(const AnalysisStartKind kind)
     {
         m_activeKind = kind;
+        m_localProblem.clear();
         m_modePages->setCurrentIndex(pageIndex(kind));
-        const auto& value = m_drafts[KindIndex(kind)]; // 此模式上次保存的目标强身份。
-        // 各模式控件常驻，保留原文本、光标、撤销历史和非法未提交草稿；只恢复共享的进程选择器。
-        if (kind == AnalysisStartKind::AttachProcess || kind == AnalysisStartKind::Shellcode)
+        const auto& value = m_drafts[KindIndex(kind)]; // 此模式上次保存的目标。
+        if (NeedsProcess(kind) && value.pid != 0)
         {
-            const QSignalBlocker blocker(m_processSelector); // 恢复身份不触发业务选择回调。
-            m_processSelector->setCurrentIndex(-1);
-            m_processSelector->setEditText(m_processFilters[KindIndex(kind)]);
-            for (int row = 0; row < m_processSelector->count(); ++row)
-            {
-                const bool samePid = m_processSelector->itemData(row).toUInt() == value.pid; // PID和代次须同时一致。
-                const bool sameCreation = m_processSelector->itemData(row, Qt::UserRole + 3).toULongLong()
-                    == value.processCreation;
-                if (value.pid != 0 && value.processCreation != 0 && samePid && sameCreation)
-                {
-                    m_processSelector->setCurrentIndex(row);
-                    break;
-                }
-            }
+            m_processSelector->setPidText(value.pid);
         }
-    }
-
-    void BehaviorAnalysisStartPanel::refreshProcessCandidates()
-    {
-        using Records = std::vector<ks::process::ProcessRecord>; // 复用既有进程记录，不另造同步枚举器。
-        m_processOperation->submit<int, Records>(0,
-            [](const int&, const ks::ui::AsyncOperationToken&)
-            {
-                return ks::process::EnumerateProcesses(ks::process::ProcessEnumStrategy::Auto);
-            },
-            [this](const Records& records, std::uint64_t)
-            {
-                applyProcessCandidates(records);
-                return true;
-            },
-            [this](std::exception_ptr)
-            {
-                m_processSelector->setToolTip(ks::i18n::sourceText(QStringLiteral("读取进程列表失败，请刷新重试。")));
-            });
-    }
-
-    void BehaviorAnalysisStartPanel::applyProcessCandidates(std::vector<ks::process::ProcessRecord> records)
-    {
-        if (m_processSelector == nullptr)
+        if (kind == AnalysisStartKind::ExistingThread)
         {
-            return;
+            refreshThreadCandidates();
         }
-        saveCurrentDraft(); // 异步返回前用户仍可编辑，先保存此刻选择和过滤文字。
-        const QSignalBlocker blocker(m_processSelector); // 模型替换期间不产生隐式目标选择。
-        m_processSelector->clear();
-        for (const auto& record : records)
+        if (kind == AnalysisStartKind::EtwProvider && !m_etwProvidersRequested)
         {
-            const QString name = QString::fromStdString(record.processName); // 已采进程名。
-            const QString text = QStringLiteral("%1  (PID %2)").arg(name).arg(record.pid); // 候选显示值。
-            m_processSelector->addItem(text, QVariant::fromValue(record.pid));
-            const int row = m_processSelector->count() - 1; // 当前候选的模型行。
-            m_processSelector->setItemData(row, name, Qt::UserRole + 1);
-            m_processSelector->setItemData(row, QVariant::fromValue<qulonglong>(record.creationTime100ns), Qt::UserRole + 3);
-        }
-        m_processSelector->setCurrentIndex(-1);
-        restoreDraft(m_activeKind);
-    }
-
-    void BehaviorAnalysisStartPanel::captureSelectedProcess(AnalysisStartDraft& target) const
-    {
-        const int row = m_processSelector->currentIndex(); // 仅匹配候选显示文字时读取其强身份。
-        if (row < 0 || m_processSelector->currentText() != m_processSelector->itemText(row))
-        {
-            target.pid = 0;
-            target.processCreation = 0;
-            return;
-        }
-        target.pid = m_processSelector->itemData(row).toUInt();
-        target.processCreation = m_processSelector->itemData(row, Qt::UserRole + 3).toULongLong();
-        if (target.processCreation == 0)
-        {
-            target.pid = 0; // 不把缺失创建身份的候选提升为可执行目标。
+            refreshEtwProviders(); // 首次切到“仅 ETW”时读取一次提供程序列表。
         }
     }
 
@@ -479,9 +574,24 @@ namespace ks::behavior_analysis
             page->setSizePolicy(QSizePolicy::Ignored,
                 index == pageIndex(kind) ? QSizePolicy::Preferred : QSizePolicy::Ignored);
         }
-        m_modePages->setVisible(kind != AnalysisStartKind::AttachProcess); // 附加模式只显示目标选择区，不保留空白页高度。
-        m_processSection->setVisible(kind == AnalysisStartKind::AttachProcess
-            || kind == AnalysisStartKind::Shellcode);
+        // 只有启动程序、PowerShell、Shellcode、跟随日志有专属参数页；其余只显示目标选择区。
+        m_modePages->setVisible(kind == AnalysisStartKind::PortableExecutable || kind == AnalysisStartKind::PowerShell
+            || kind == AnalysisStartKind::Shellcode || kind == AnalysisStartKind::JsonlFollow
+            || kind == AnalysisStartKind::EtwProvider);
+        m_processSection->setVisible(NeedsProcess(kind));
+        const bool thread = kind == AnalysisStartKind::ExistingThread; // 线程行只在线程方式下出现。
+        m_threadSelector->parentWidget()->setVisible(thread);
+        m_threadHint->setVisible(thread && !m_threadHint->text().isEmpty());
+        if (m_captureOptions != nullptr)
+        {
+            // 跟随日志只读取文件、“仅 ETW”只订阅一个提供程序，都不使用时限、网络、ETW 和自动跟踪选项。
+            const bool follow = kind == AnalysisStartKind::JsonlFollow; // 是否为跟随日志方式。
+            const bool etwOnly = kind == AnalysisStartKind::EtwProvider; // 是否为“仅 ETW”方式。
+            m_captureOptions->setEnabled(!follow && !etwOnly);
+            m_captureOptions->setToolTip(follow ? sourceText(QStringLiteral("跟随 API 日志时不使用这些选项。"))
+                : etwOnly ? sourceText(QStringLiteral("“仅 ETW”方式不使用这些选项。")) : QString());
+        }
+        updateFooter();
     }
 
     AnalysisStartKind BehaviorAnalysisStartPanel::selectedKind() const
@@ -491,31 +601,60 @@ namespace ks::behavior_analysis
 
     int BehaviorAnalysisStartPanel::pageIndex(const AnalysisStartKind kind)
     {
-        switch (kind)
-        {
-        case AnalysisStartKind::PortableExecutable: return 0;
-        case AnalysisStartKind::AttachProcess: return 1;
-        case AnalysisStartKind::PowerShell: return 2;
-        case AnalysisStartKind::Shellcode: return 3;
-        case AnalysisStartKind::ExistingThread: return 4;
-        }
-        return 0;
+        return static_cast<int>(KindIndex(kind)); // 堆叠页按枚举顺序加入。
     }
 
     // 无输入输出；刷新既有控件文案及悬停释义，不修改所选模式、草稿或执行状态。
     void BehaviorAnalysisStartPanel::retranslate()
     {
-        const auto& modeNames = StartModeNames(); // 热切换沿同一原文源解析，避免用已翻译结果二次查词。
-        // index仅定位现有单选控件；刷新文字不会触发toggled或改写独立草稿。
-        for (std::size_t index = 0; index < modeNames.size(); ++index)
+        const auto& modeTexts = StartModeTexts(); // 热切换沿同一原文源解析，避免用已翻译结果二次查词。
+        m_modeSection->setTitle(sourceText(QStringLiteral("监控方式")));
+        for (std::size_t index = 0; index < modeTexts.size(); ++index)
         {
-            const QString text = ks::i18n::sourceText(modeNames[index]); // 当前语言下此起点的可读名称。
-            m_modeButtons[index]->setText(text);
-            m_modeButtons[index]->setToolTip(text);
+            m_modeButtons[index]->setText(sourceText(modeTexts[index].name));
+            m_modeHints[index]->setText(sourceText(modeTexts[index].hint));
         }
-        m_command->setPlaceholderText(ks::i18n::sourceText(QStringLiteral("输入 PowerShell 指令")));
-        m_shellcode->setPlaceholderText(ks::i18n::sourceText(QStringLiteral("输入十六进制字节，例如：48 89 5C 24 08")));
+        m_processSection->setTitle(sourceText(QStringLiteral("目标进程")));
+        m_processSelector->comboBox()->setToolTip(sourceText(QStringLiteral("输入进程名或 PID，再从下拉候选中选中目标进程。")));
+        m_threadSelector->setToolTip(sourceText(QStringLiteral("从所选进程的线程中选择，也可以直接输入 TID。")));
+        m_threadRefresh->setToolTip(sourceText(QStringLiteral("重新读取所选进程的线程列表")));
+        m_threadRefresh->setAccessibleName(m_threadRefresh->toolTip());
+        m_browse->setToolTip(sourceText(QStringLiteral("选择要启动的程序")));
+        m_browse->setAccessibleName(m_browse->toolTip());
+        m_jsonlBrowse->setToolTip(sourceText(QStringLiteral("选择 API 日志文件")));
+        m_jsonlBrowse->setAccessibleName(m_jsonlBrowse->toolTip());
+        m_jsonlSession->setPlaceholderText(sourceText(QStringLiteral("日志里记录的会话 ID（十进制）")));
+        m_peWithArguments->setText(sourceText(QStringLiteral("附带命令行参数")));
+        for (auto* option : {m_peAdministrator, m_psAdministrator})
+        {
+            option->setText(sourceText(QStringLiteral("以管理员身份运行")));
+            option->setToolTip(sourceText(QStringLiteral("以管理员权限启动目标，会弹出系统授权提示。")));
+        }
+        for (auto* option : {m_peExplorerParent, m_psExplorerParent})
+        {
+            option->setText(sourceText(QStringLiteral("使用 Explorer 作为父进程")));
+            option->setToolTip(sourceText(QStringLiteral("让 explorer.exe 成为父进程，与用户双击启动一致。")));
+        }
+        for (auto* option : {m_peHoldAtStart, m_psHoldAtStart})
+        {
+            option->setText(sourceText(QStringLiteral("启动后保持暂停")));
+            option->setToolTip(sourceText(QStringLiteral("监控就绪后目标保持暂停，点“继续全部成员”后才运行。")));
+        }
+        m_shellcodeWholeProcess->setText(sourceText(QStringLiteral("记录整个进程（默认只记录新建的线程）")));
+        m_shellcodeWholeProcess->setToolTip(m_shellcodeWholeProcess->text());
+        m_command->setPlaceholderText(sourceText(QStringLiteral("输入 PowerShell 指令")));
+        m_shellcode->setPlaceholderText(sourceText(QStringLiteral("输入十六进制字节，例如：48 89 5C 24 08")));
+        m_etwProvider->setToolTip(sourceText(QStringLiteral("输入提供程序名称或 GUID 搜索，再从下拉中选一个。")));
+        if (m_etwProvider->lineEdit())
+        {
+            m_etwProvider->lineEdit()->setPlaceholderText(sourceText(QStringLiteral("搜索提供程序名称或 GUID")));
+        }
+        m_etwProviderRefresh->setToolTip(sourceText(QStringLiteral("重新读取系统中的 ETW 提供程序")));
+        m_etwProviderRefresh->setAccessibleName(m_etwProviderRefresh->toolTip());
+        m_openProject->setText(sourceText(QStringLiteral("打开项目")));
+        m_openProject->setToolTip(sourceText(QStringLiteral("转到项目页新建或打开项目，监控结果保存在项目里。")));
         setAddingTarget(m_addingTarget);
+        updateModePresentation();
     }
 
     void BehaviorAnalysisStartPanel::changeEvent(QEvent* event)

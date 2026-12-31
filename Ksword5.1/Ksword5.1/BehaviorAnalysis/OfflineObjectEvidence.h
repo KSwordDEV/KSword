@@ -5,6 +5,7 @@
 #include <QList>
 #include <QUuid>
 #include <QWidget>
+#include <functional>
 #include <optional>
 
 class QBoxLayout;
@@ -51,6 +52,8 @@ namespace ks::behavior_analysis
         QUuid sampleId; // 事件归属的实际采样。
         std::optional<quint64> eventOrdinal; // 事件规范序号，零有效。
         std::optional<quint64> recordSequence; // 归档段内记录序号，零有效。
+        std::optional<quint32> sourcePid; // 可选：事件记录头里的进程 PID，只显示在标题里，不参与对象推断。
+        QString sourceProcessName; // 可选：同一记录已匹配的进程名；空值不现场补全。
 
         bool operator==(const EvidenceGraphEvent&) const = default;
     };
@@ -69,7 +72,18 @@ namespace ks::behavior_analysis
         bool operator==(const EvidenceGraphSnapshot&) const = default;
     };
 
-    // 总览底部证据图。对象节点是可独立聚焦及读取的原生按钮。
+    // 节点上显示的已核验身份：由宿主的对象字典解析，不从事件头 PID 推断。
+    struct EvidenceObjectLabel
+    {
+        quint32 pid = 0; // 进程 PID（线程节点为所属进程 PID）。
+        quint32 tid = 0; // 线程 TID；进程节点为 0。
+        QString processName; // 采样里记录的进程名，可为空。
+    };
+
+    // 宿主提供的解析函数：输入采样内对象引用，返回已核验身份；解析不到返回空。只查内存，不读盘。
+    using EvidenceObjectResolver = std::function<std::optional<EvidenceObjectLabel>(const ArchivedObjectObservation&)>;
+
+    // 行为分析→监控与事件→详情区“相关对象”。对象节点是可独立聚焦及读取的原生按钮。
     class OfflineObjectEvidence final : public QWidget
     {
     public:
@@ -78,6 +92,15 @@ namespace ks::behavior_analysis
 
         // 在 GUI 线程提交已核验且仍属当前请求代次的事件。按完整对象身份保留焦点。
         void setEvidence(const EvidenceGraphSnapshot& snapshot);
+
+        // setObjectResolver：
+        // - 作用：登记把采样内对象编号解析成“PID · 进程名”的函数，节点据此显示可读身份；
+        // - 调用：宿主创建后调用一次；对象字典更新后调用 refreshObjectLabels；
+        // - 入参 resolver：GUI 线程调用、只查内存的解析函数；传空时节点只显示角色与“身份未确认”；
+        // - 返回：无。内部编号只保留在对象菜单的复制和导出里。
+        void setObjectResolver(EvidenceObjectResolver resolver);
+        // 重新解析当前节点的显示身份（对象字典变化后调用），不改变节点和焦点。
+        void refreshObjectLabels();
 
     protected:
         // 子按钮的鼠标和菜单键事件共用同一个冻结对象；方向键只切焦点。
@@ -92,6 +115,7 @@ namespace ks::behavior_analysis
             ArchivedObjectObservation object; // 节点的实际采样、种类和编号。
             unsigned roles = 0; // 同一对象可在当前事件承担多个有证据的角色。
             QPushButton* button = nullptr; // 由证据图持有并保留对象身份。
+            std::optional<EvidenceObjectLabel> label; // 宿主解析出的 PID 与进程名；空值显示“身份未确认”。
         };
 
         // 根据当前宽度调整节点方向，并更新可见文字和无障碍名称。
@@ -103,6 +127,7 @@ namespace ks::behavior_analysis
         EvidenceGraphSnapshot m_snapshot; // 最后提交的事件和值范围。
         QList<Node> m_nodes; // 按角色顺序排列的唯一对象节点。
         ObjectContextMenu* m_menu; // 归工作台持有的共享菜单。
+        EvidenceObjectResolver m_resolver; // 可选：宿主的对象编号 → PID 与进程名解析。
         QLabel* m_eventLabel = nullptr; // 图的实际事件节点。
         QLabel* m_stateLabel = nullptr; // 未选择或无可画关系时的说明。
         QBoxLayout* m_nodeLayout = nullptr; // 同一组按钮随宽度横排或纵排。

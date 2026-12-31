@@ -2,8 +2,10 @@
 #include "BehaviorAnalysisBreakpointWorkspace.h"
 #include "BehaviorAnalysisBreakpointPage.h"
 #include "../../../shared/evidence/ApiNativeExecutionProjection.h"
+#include "../Internationalization/LanguageManager.h"
 #include "../UI/ParameterWorkspace.h"
 
+#include <QLabel>
 #include <QPointer>
 #include <QSplitter>
 #include <QVBoxLayout>
@@ -20,6 +22,20 @@ namespace ks::behavior_analysis
         auto* workspace = new ks::ui::ParameterWorkspace(this, 420); // 保留共享窄窗自适应与主题准备。
         root->addWidget(workspace);
 
+        // 参数区顶部固定一行步骤说明和一句结构说明，帮助第一次打开时找到起点。
+        auto* steps = new QLabel(workspace);
+        steps->setObjectName(QStringLiteral("behavior_analysis_breakpoint_steps"));
+        steps->setWordWrap(true);
+        steps->setTextFormat(Qt::PlainText);
+        steps->setText(ks::i18n::sourceText(QStringLiteral("① 选进程或程序 → ② 选位置 → ③ 开始 → ④ 停下后查看或继续")));
+        auto* layoutHint = new QLabel(workspace);
+        layoutHint->setWordWrap(true);
+        layoutHint->setTextFormat(Qt::PlainText);
+        layoutHint->setText(ks::i18n::sourceText(QStringLiteral("结果区上方是项目里保存的断点定义，下方是正在进行的调试；选中定义点“在进程中启用”即可带入下方。")));
+        ks::ui::StyleParameterSecondaryText(layoutHint);
+        workspace->parameterHeader()->addWidget(steps);
+        workspace->parameterHeader()->addWidget(layoutHint);
+
         // 定义表与实时状态按上下职责分区，用户可调整比例；不再嵌套两个参数巨页。
         auto* results = new QSplitter(Qt::Vertical, workspace); // 仅分配结果高度，不产生第二层滚动正文。
         results->setObjectName(QStringLiteral("behavior_analysis_breakpoint_results"));
@@ -35,11 +51,31 @@ namespace ks::behavior_analysis
         results->setStretchFactor(1, 2);
         workspace->results()->addWidget(results, 1);
 
-        // 定义准备沿原端口交给同一个控制器；文件选择期间销毁页面时不留下悬空回调。
+        // 定义准备沿原端口交给同一个控制器：先载入模块位置，再预填目标进程与定义条件；选择窗期间销毁页面时不留下悬空回调。
         m_definitions->setLivePreparation([page = QPointer<BehaviorAnalysisBreakpointWorkspace>(this)](
-            const QString& module, std::uint32_t rva, const QString& definitionId, const QString& projectPath) {
-            return page && page->prepareImageRva(module, rva, definitionId, projectPath);
+            const QString& module, std::uint32_t rva, const QString& definitionId, const QString& projectPath,
+            std::uint32_t pid, std::uint64_t creation, const QString& condition) {
+            if (!page || !page->prepareImageRva(module, rva, definitionId, projectPath))
+            {
+                return false;
+            }
+            if (page && page->m_toolbar->setTargetProcess)
+            {
+                page->m_toolbar->setTargetProcess(pid, creation);
+            }
+            if (page && page->m_toolbar->setConditionDraft)
+            {
+                page->m_toolbar->setConditionDraft(condition);
+            }
+            return true;
         });
+        // 当前项目变化时，实时调试区的内存快照默认保存到同一项目。
+        m_definitions->projectChanged = [toolbar = m_toolbar](const QString& manifest, const QString& title) {
+            if (toolbar->setCurrentProject)
+            {
+                toolbar->setCurrentProject(manifest, title);
+            }
+        };
         workspace->finish(); // 所有分区已经就绪，统一进行首帧主题及输入几何准备。
     }
 

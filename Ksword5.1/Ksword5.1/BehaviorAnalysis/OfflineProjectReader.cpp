@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cstdint>
 
+#include <windows.h>
+
 namespace ks::behavior_analysis
 {
 namespace
@@ -20,21 +22,122 @@ namespace
     using Ksword::Evidence::JsonType;
     namespace project = Ksword::BehaviorAnalysis;
 
-    // 将共享项目读侧的错误映射到目录既有状态，file 是显示用的相对路径。
+    // ReasonFromWin32 作用：把打开文件时的 Win32 错误码归到项目页能解释的原因。
+    // 入参 error：GetLastError() 的值；返回：对应的细分原因，未知码返回 None。
+    ReadReason ReasonFromWin32(quint32 error)
+    {
+        switch (error)
+        {
+        case ERROR_FILE_NOT_FOUND:
+        case ERROR_PATH_NOT_FOUND:
+            return ReadReason::NotFound;
+        case ERROR_ACCESS_DENIED:
+            return ReadReason::AccessDenied;
+        case ERROR_SHARING_VIOLATION:
+        case ERROR_LOCK_VIOLATION:
+            return ReadReason::InUse;
+        default:
+            return ReadReason::None;
+        }
+    }
+
+    // ProbeOpenError 作用：QFile 打不开时，用只读、全共享方式再试一次，取得真实 Win32 错误码。
+    // 调用方式：仅在打开失败后调用；不写入、不保留句柄。
+    // 入参 path：要探测的绝对路径；返回：失败时的 Win32 错误码，探测成功打开时返回 0。
+    quint32 ProbeOpenError(const QString& path)
+    {
+        const std::wstring nativePath = QDir::toNativeSeparators(path).toStdWString(); // CreateFileW 使用的本机路径。
+        const HANDLE handle = ::CreateFileW(nativePath.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL, nullptr); // 只为取得错误码，立即关闭。
+        if (handle == INVALID_HANDLE_VALUE)
+        {
+            return static_cast<quint32>(::GetLastError());
+        }
+        ::CloseHandle(handle);
+        return 0;
+    }
+
+    // 将共享项目读侧的错误映射到目录既有状态与细分原因，file 是显示用的相对路径。
+    // 入参 result：共享项目文档的回执（含原生错误码）；返回：带原因和原生码的读取问题。
     ReadProblem ProjectProblem(project::ProjectResult result, const QString& file)
     {
+        ReadProblem problem{ReadStatus::Unavailable, file}; // 默认按“无法读取”处理。
+        problem.nativeError = result.nativeError;
         switch (result.error)
         {
         case project::ProjectError::Unsupported:
-            return {ReadStatus::Unsupported, file};
+            problem.status = ReadStatus::Unsupported;
+            problem.reason = ReadReason::VersionTooNew;
+            break;
         case project::ProjectError::Corrupt:
+            problem.status = ReadStatus::Invalid;
+            problem.reason = ReadReason::Corrupt;
+            break;
         case project::ProjectError::StaleRevision:
+            problem.status = ReadStatus::Invalid;
+            problem.reason = ReadReason::Changed;
+            break;
         case project::ProjectError::LimitExceeded:
+            problem.status = ReadStatus::Invalid;
+            problem.reason = ReadReason::TooLarge;
+            break;
         case project::ProjectError::UnsafePath:
-            return {ReadStatus::Invalid, file};
+            problem.status = ReadStatus::Invalid;
+            problem.reason = ReadReason::Link;
+            break;
+        case project::ProjectError::RecoveryRequired:
+            problem.status = ReadStatus::Invalid;
+            problem.reason = ReadReason::Interrupted;
+            break;
+        // 以下几类仍属“暂时无法读取”，只细分原因，状态保持 Unavailable。
+        case project::ProjectError::AlreadyExists:
+            problem.reason = ReadReason::FolderExists;
+            break;
+        case project::ProjectError::NotFound:
+            problem.reason = ReadReason::NotFound;
+            break;
+        case project::ProjectError::WriterBusy:
+        case project::ProjectError::AlreadyOpen:
+            problem.reason = ReadReason::InUse;
+            break;
+        case project::ProjectError::ReadOnly:
+            problem.reason = ReadReason::AccessDenied;
+            break;
         default:
-            return {ReadStatus::Unavailable, file};
+            problem.reason = ReasonFromWin32(result.nativeError);
+            break;
         }
+        return problem;
+    }
+
+    // PathProblem 作用：路径某一级不是普通本地文件或文件夹时，判断具体原因。
+    // 入参 info：出问题的那一级路径；directory：这一级应是文件夹还是文件；file：显示用相对路径。
+    // 返回：不存在、链接或格式异常三种之一。
+    ReadProblem PathProblem(const QFileInfo& info, bool directory, const QString& file)
+    {
+        ReadProblem problem{ReadStatus::Unavailable, file}; // 默认按不存在处理。
+        if (!info.exists() && !info.isSymLink())
+        {
+            problem.reason = ReadReason::NotFound;
+        }
+        else if (info.isSymLink() || info.isJunction())
+        {
+            problem.status = ReadStatus::Invalid;
+            problem.reason = ReadReason::Link;
+        }
+        else if (directory ? !info.isDir() : !info.isFile())
+        {
+            problem.status = ReadStatus::Invalid;
+            problem.reason = ReadReason::Corrupt;
+        }
+        else
+        {
+            // 规范路径与所选路径不一致：通常是 subst 盘符、短文件名或其它别名路径。
+            problem.status = ReadStatus::Invalid;
+            problem.reason = ReadReason::Link;
+        }
+        return problem;
     }
 
     // A1 离线元数据格式的读取配额，与已发布目录分页一致。
@@ -117,9 +220,11 @@ namespace
         for (qsizetype index = 0; index < parts.size(); ++index)
         {
             path += QLatin1Char('/') + parts.at(index);
-            if (!IsDirectPath(QFileInfo(path), index + 1 < parts.size()))
+            const QFileInfo info(path); // 当前这一级的文件系统身份。
+            const bool directory = index + 1 < parts.size(); // 中间级必须是文件夹，最后一级必须是文件。
+            if (!IsDirectPath(info, directory))
             {
-                return { ReadStatus::Unavailable, relativeFile };
+                return PathProblem(info, directory, relativeFile);
             }
         }
 
@@ -127,18 +232,29 @@ namespace
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly))
         {
-            return { ReadStatus::Unavailable, relativeFile };
+            ReadProblem problem{ReadStatus::Unavailable, relativeFile}; // 打不开时补上真实的 Win32 原因。
+            problem.nativeError = ProbeOpenError(path);
+            problem.reason = ReasonFromWin32(problem.nativeError);
+            return problem;
         }
         const QByteArray bytes = file.read(kDocumentLimit + 1); // 保留原文供散列和验证。
         if (file.error() != QFileDevice::NoError)
         {
             return { ReadStatus::Unavailable, relativeFile };
         }
-        if (bytes.size() > kDocumentLimit || bytes.startsWith("\xef\xbb\xbf") || bytes.contains('\r')
-            || (!expectedHash.isEmpty() && QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()
-                != expectedHash.toLatin1()))
+        // 超限、换行/BOM 被改、散列不符分别报告，项目页据此给出不同的处理建议。
+        if (bytes.size() > kDocumentLimit)
         {
-            return { ReadStatus::Invalid, relativeFile };
+            return { ReadStatus::Invalid, relativeFile, ReadReason::TooLarge };
+        }
+        if (bytes.startsWith("\xef\xbb\xbf") || bytes.contains('\r'))
+        {
+            return { ReadStatus::Invalid, relativeFile, ReadReason::LineEnding };
+        }
+        if (!expectedHash.isEmpty() && QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()
+            != expectedHash.toLatin1())
+        {
+            return { ReadStatus::Invalid, relativeFile, ReadReason::HashMismatch };
         }
 
         // 公共纯值解析器拒绝重复键、溢出和浮点；独立检查 UTF-8 编码。
@@ -146,7 +262,7 @@ namespace
         const QString decoded = decoder.decode(bytes);
         if (decoder.hasError() || decoded.isEmpty())
         {
-            return { ReadStatus::Invalid, relativeFile };
+            return { ReadStatus::Invalid, relativeFile, ReadReason::LineEnding };
         }
         Ksword::Evidence::JsonLimits limits;
         limits.maxDepth = 32;
@@ -157,7 +273,7 @@ namespace
         auto parsed = Ksword::Evidence::ParseJson(std::string_view(bytes.constData(), bytes.size()), limits);
         if (!parsed.ok() || !parsed.value.asObject())
         {
-            return { ReadStatus::Invalid, relativeFile };
+            return { ReadStatus::Invalid, relativeFile, ReadReason::Corrupt };
         }
         document = std::move(parsed.value);
         return {};
@@ -172,6 +288,23 @@ namespace
         return selection.fileName().compare(QLatin1String("project.ksaproj"), Qt::CaseInsensitive) == 0
             && path.size() >= 3 && path.at(1) == u':' && path.at(2) == u'/'
             && IsDirectPath(QFileInfo(path), true);
+    }
+
+    // RootProblem 作用：ResolveRoot 失败后说明具体原因（选错文件、非本地磁盘、链接或不存在）。
+    // 入参 manifestPath：用户选择的清单路径；file：显示用文件名；返回：带原因的读取问题。
+    ReadProblem RootProblem(const QString& manifestPath, const QString& file)
+    {
+        const QFileInfo selection(manifestPath); // 用户选择的清单。
+        const auto path = selection.absoluteDir().absolutePath(); // 清单所在的项目文件夹。
+        if (selection.fileName().compare(QLatin1String("project.ksaproj"), Qt::CaseInsensitive) != 0)
+        {
+            return { ReadStatus::Invalid, file, ReadReason::WrongFile };
+        }
+        if (path.size() < 3 || path.at(1) != u':' || path.at(2) != u'/')
+        {
+            return { ReadStatus::Unavailable, file, ReadReason::NotLocal };
+        }
+        return PathProblem(QFileInfo(path), true, file);
     }
 
     // 提取目录记录与描述文件共用的五个原始字段。
@@ -216,7 +349,8 @@ namespace
 }
 
 // 只读目录快照沿主清单的引用读取，不扫描样本目录或抢占写者。
-ProjectSnapshot ReadProjectCatalog(const QString& manifestPath, const CancelCheck& isCanceled)
+ProjectSnapshot ReadProjectCatalog(const QString& manifestPath, const CancelCheck& isCanceled,
+    const ReadProgress& progress)
 {
     const auto headFile = QStringLiteral("project.ksaproj"); // 生产写者的正式发布指针。
     ProjectSnapshot snapshot;
@@ -224,7 +358,7 @@ ProjectSnapshot ReadProjectCatalog(const QString& manifestPath, const CancelChec
     QDir root;
     if (!ResolveRoot(manifestPath, root))
     {
-        snapshot.problem = { ReadStatus::Unavailable, headFile };
+        snapshot.problem = RootProblem(manifestPath, headFile);
         return snapshot;
     }
     JsonValue head; // 整次读取只绑定第一次读取的清单代次。
@@ -235,7 +369,7 @@ ProjectSnapshot ReadProjectCatalog(const QString& manifestPath, const CancelChec
     }
     if (Text(head, "kind") != QLatin1String("behavior-analysis-project"))
     {
-        snapshot.problem = { ReadStatus::Invalid, headFile };
+        snapshot.problem = { ReadStatus::Invalid, headFile, ReadReason::WrongFile };
         return snapshot;
     }
 
@@ -252,7 +386,7 @@ ProjectSnapshot ReadProjectCatalog(const QString& manifestPath, const CancelChec
         || feature != project::kOfflineProjectFeature || Text(head, "producer") != QLatin1String("KswordCLI")
         || Text(head, "storagePolicy") != QLatin1String("local-ntfs-offline-metadata"))
     {
-        snapshot.problem = { ReadStatus::Unsupported, headFile };
+        snapshot.problem = { ReadStatus::Unsupported, headFile, ReadReason::VersionTooNew };
         return snapshot;
     }
 
@@ -268,7 +402,7 @@ ProjectSnapshot ReadProjectCatalog(const QString& manifestPath, const CancelChec
         || !reference || !Number(*reference, "generation", catalogGeneration) || !catalogGeneration
         || catalogGeneration > snapshot.generation || !IsHash(catalogHash))
     {
-        snapshot.problem = { ReadStatus::Invalid, headFile };
+        snapshot.problem = { ReadStatus::Invalid, headFile, ReadReason::Corrupt };
         return snapshot;
     }
 
@@ -286,7 +420,7 @@ ProjectSnapshot ReadProjectCatalog(const QString& manifestPath, const CancelChec
         if (!info || info->projectId != snapshot.id.toStdString() || info->generation != snapshot.generation ||
             info->revisionId != snapshot.revisionId.toStdString() || !info->settings.breakpointDefinitions)
         {
-            snapshot.problem = {ReadStatus::Invalid, headFile};
+            snapshot.problem = {ReadStatus::Invalid, headFile, ReadReason::Changed};
             return snapshot;
         }
         snapshot.breakpointDefinitions = *info->settings.breakpointDefinitions;
@@ -309,12 +443,16 @@ ProjectSnapshot ReadProjectCatalog(const QString& manifestPath, const CancelChec
         || !Number(catalog, "sampleCount", sampleCount) || sampleCount > kSampleLimit
         || !pages || pages->size() != (sampleCount + kSamplesPerPage - 1) / kSamplesPerPage)
     {
-        snapshot.problem = { ReadStatus::Invalid, catalogFile };
+        snapshot.problem = { ReadStatus::Invalid, catalogFile, ReadReason::Corrupt };
         return snapshot;
     }
 
     QSet<QString> sampleIds; // 整个目录中禁止重复或跨页冲突的采样 ID。
     snapshot.samples.reserve(static_cast<qsizetype>(sampleCount));
+    if (progress)
+    {
+        progress(0, static_cast<qint64>(sampleCount)); // 先报告总数，页内进度从 0 开始。
+    }
     for (std::size_t pageIndex = 0; pageIndex < pages->size(); ++pageIndex)
     {
         std::string hash;
@@ -322,7 +460,7 @@ ProjectSnapshot ReadProjectCatalog(const QString& manifestPath, const CancelChec
         const auto pageFile = catalogFolder + QString::number(pageId) + QStringLiteral(".json");
         if (!(*pages)[pageIndex].tryGetString(hash) || !IsHash(QString::fromStdString(hash)))
         {
-            snapshot.problem = { ReadStatus::Invalid, catalogFile };
+            snapshot.problem = { ReadStatus::Invalid, catalogFile, ReadReason::Corrupt };
             break;
         }
         JsonValue page;
@@ -334,8 +472,12 @@ ProjectSnapshot ReadProjectCatalog(const QString& manifestPath, const CancelChec
         const auto expectedRows = std::min(kSamplesPerPage, sampleCount - pageIndex * kSamplesPerPage);
         if (!AppendPage(page, snapshot.id, catalogGeneration, pageId, expectedRows, sampleIds, snapshot.samples))
         {
-            snapshot.problem = { ReadStatus::Invalid, pageFile };
+            snapshot.problem = { ReadStatus::Invalid, pageFile, ReadReason::Corrupt };
             break;
+        }
+        if (progress)
+        {
+            progress(static_cast<qint64>(snapshot.samples.size()), static_cast<qint64>(sampleCount)); // 每读完一页报告一次。
         }
     }
     if (snapshot.problem.status != ReadStatus::Ready)
@@ -379,9 +521,10 @@ ProjectSnapshot ReadProjectCatalog(const QString& manifestPath, const CancelChec
 }
 
 // 由显式创建请求调用。清单提交后释放写租约，再读回项目及目录，返回真实回执。
-ProjectSnapshot CreateProjectCatalog(const QString& manifestPath, const CancelCheck& isCanceled)
+ProjectSnapshot CreateProjectCatalog(const QString& manifestPath, const CancelCheck& isCanceled,
+    const ReadProgress& progress)
 {
-    const QFileInfo manifest(manifestPath); // 原生选择器提交的项目清单路径。
+    const QFileInfo manifest(manifestPath); // 新建项目对话框给出的项目清单路径。
     const QDir directory = manifest.absoluteDir(); // 用户输入的新项目文件夹。
     {
         ProjectSnapshot failure; // 失败时不发布新项目身份。
@@ -391,9 +534,20 @@ ProjectSnapshot CreateProjectCatalog(const QString& manifestPath, const CancelCh
             return failure;
         }
         const QFileInfo folder(directory.absolutePath()); // 已存在的文件夹、文件或链接均不能复用。
-        if (folder.exists() || folder.isSymLink() || folder.isJunction())
+        if (folder.isSymLink() || folder.isJunction())
         {
-            failure.problem = {ReadStatus::Invalid, directory.absolutePath()};
+            failure.problem = {ReadStatus::Invalid, directory.absolutePath(), ReadReason::Link};
+            return failure;
+        }
+        if (folder.exists())
+        {
+            failure.problem = {ReadStatus::Invalid, directory.absolutePath(), ReadReason::FolderExists};
+            return failure;
+        }
+        const auto path = directory.absolutePath(); // 只接受带盘符的本地路径。
+        if (path.size() < 3 || path.at(1) != u':' || path.at(2) != u'/')
+        {
+            failure.problem = {ReadStatus::Unavailable, path, ReadReason::NotLocal};
             return failure;
         }
 
@@ -406,7 +560,9 @@ ProjectSnapshot CreateProjectCatalog(const QString& manifestPath, const CancelCh
             return failure;
         }
     }
-    return ReadProjectCatalog(manifestPath, isCanceled);
+    auto snapshot = ReadProjectCatalog(manifestPath, isCanceled, progress); // 读回刚建成的项目。
+    snapshot.created = true; // 文件夹已建成：读取失败时重试应改为打开，不能再次新建。
+    return snapshot;
 }
 
 // 目录行绑定描述文件，描述文件再绑定冻结的配置快照。
@@ -417,10 +573,14 @@ SampleDetails ReadSampleDetails(const SampleRequest& request, const CancelCheck&
     const auto folder = QStringLiteral("samples/%1/").arg(expected.id);
     const auto descriptionFile = folder + QStringLiteral("sample.json");
     QDir root;
-    if (!ResolveRoot(request.manifestPath, root) || !IsId(expected.id) || !IsId(expected.snapshotId)
-        || !IsHash(expected.descriptionHash))
+    if (!ResolveRoot(request.manifestPath, root))
     {
-        result.problem = { ReadStatus::Unavailable, descriptionFile };
+        result.problem = RootProblem(request.manifestPath, descriptionFile);
+        return result;
+    }
+    if (!IsId(expected.id) || !IsId(expected.snapshotId) || !IsHash(expected.descriptionHash))
+    {
+        result.problem = { ReadStatus::Invalid, descriptionFile, ReadReason::Corrupt };
         return result;
     }
 
@@ -434,7 +594,7 @@ SampleDetails ReadSampleDetails(const SampleRequest& request, const CancelCheck&
         || Text(description, "producer") != QLatin1String("KswordCLI")
         || Text(description, "status") != QLatin1String("not-collected"))
     {
-        result.problem = { ReadStatus::Unsupported, descriptionFile };
+        result.problem = { ReadStatus::Unsupported, descriptionFile, ReadReason::VersionTooNew };
         return result;
     }
     SampleSummary actual; // 核对目录摘要没有被不同采样的描述替换。
@@ -445,7 +605,7 @@ SampleDetails ReadSampleDetails(const SampleRequest& request, const CancelCheck&
         || !IsNull(description, "requestedBackend") || !IsNull(description, "actualBackend")
         || !IsNull(description, "initialTarget"))
     {
-        result.problem = { ReadStatus::Invalid, descriptionFile };
+        result.problem = { ReadStatus::Invalid, descriptionFile, ReadReason::Corrupt };
         return result;
     }
 
@@ -466,7 +626,7 @@ SampleDetails ReadSampleDetails(const SampleRequest& request, const CancelCheck&
         || !IsHash(Text(snapshot, "revisionHash")) || !IsHash(result.configurationHash)
         || !IsText(result.configurationTitle, 1024) || !IsText(result.configurationNotes, 64 * 1024, true))
     {
-        result.problem = { ReadStatus::Invalid, snapshotFile };
+        result.problem = { ReadStatus::Invalid, snapshotFile, ReadReason::Corrupt };
     }
     else if (config && config->find(project::kBreakpointDefinitionsKey))
     {
@@ -488,7 +648,7 @@ SampleDetails ReadSampleDetails(const SampleRequest& request, const CancelCheck&
             frozen.info.descriptionHash != expected.descriptionHash.toStdString() ||
             !frozen.frozenSettings.breakpointDefinitions)
         {
-            result.problem = {ReadStatus::Invalid, snapshotFile};
+            result.problem = {ReadStatus::Invalid, snapshotFile, ReadReason::Changed};
         }
         else
         {
