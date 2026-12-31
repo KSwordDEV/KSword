@@ -2,10 +2,10 @@
 
 // ============================================================
 // DetailLayoutHost.Keyboard.cpp
-// 作用：列表页详情的两个键盘动作（目前只有启用自适应详情的进程列表登记这两个快捷键）。
+// 作用：列表页详情的两个键盘动作（每个启用自适应详情的列表页都登记这两个快捷键，作用域“列表页”）。
 // - toggleDetailsFromShortcut：快捷键 detail.toggle（默认 Ctrl+I）。右侧面板在展开与收起为把手之间切换；
-//   下方折叠时展开或收起下方详情。
-// - switchDetailFocusFromShortcut：快捷键 detail.focus（默认 Ctrl+Shift+I）。在列表与详情之间移动键盘焦点。
+//   下方折叠时展开或收起下方详情。面板当时属于别的列表页时，这次按键只把面板交接给本页（收起时顺带展开）。
+// - switchDetailFocusFromShortcut：快捷键 detail.focus（默认 Ctrl+Shift+I）。在列表与详情之间移动键盘焦点，并认领面板。
 //   右侧面板是独立顶层窗口，Tab 链与无鼠标模式的分区都进不去；除了鼠标点进面板，只有这个动作会激活面板窗口，
 //   并把焦点放进正文；普通的选中刷新仍以不激活方式显示面板。焦点在面板里时再按一次回到主窗口表格；下方折叠时在表格与下方详情之间移动。
 // 约束：
@@ -115,6 +115,20 @@ namespace ks::ui
         }
         if (m_sideActive)
         {
+            // 面板当时属于别的列表页：这次按键只把面板交接给本页（不切换收起状态；收起为把手时直接展开，用户要看的是本页详情）。
+            if (claimSidePanel())
+            {
+                if (m_sidePanelCollapsed)
+                {
+                    setSidePanelCollapsed(false);
+                }
+                else
+                {
+                    syncSidePanelWindow(false);
+                }
+                return;
+            }
+
             // 右侧面板承载详情：展开 ↔ 收起为把手（写回设置并播放滑动动画）。从主窗口展开时面板不激活，焦点留在表格。
             // 焦点在面板里时按下“收起”：先把活动窗口与焦点交回主窗口表格，面板随后滑回隐藏，焦点不会悬空。
             DetailSidePanel* const panel = adaptiveSidePanel(); // panel：当前右侧面板（可能尚未创建）。
@@ -147,6 +161,16 @@ namespace ks::ui
         }
         if (m_sideActive)
         {
+            // ---- 先认领面板：面板当时属于别的列表页时立即交接给本页（不滑动），之后的焦点移动作用于本页面板 ----
+            if (claimSidePanel())
+            {
+                const QPointer<DetailLayoutHost> self(this); // self：同步面板过程中复核宿主仍然存在。
+                syncSidePanelWindow(false);
+                if (self.isNull())
+                {
+                    return;
+                }
+            }
             DetailSidePanel* panel = adaptiveSidePanel(); // panel：当前右侧面板（可能尚未创建或已收起为把手）。
 
             // ---- 焦点在面板里：交回主窗口表格，面板保持展开 ----

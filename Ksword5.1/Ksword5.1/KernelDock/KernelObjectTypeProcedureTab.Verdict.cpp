@@ -235,11 +235,14 @@ void KernelObjectTypeProcedureTab::installVerdictPanels(QVBoxLayout* rootLayout)
     // 主题切换后按判定列重新给高危行着底色；颜色没变时共享实现直接返回。
     ks::ui::InstallVerdictRowTintRefresh(m_table, kVerdictColumn);
 
-    // 说明条与摘要行放在表格下方；说明条默认隐藏，只在选中被标出的行时出现。
+    // 说明条放在表格下方；默认隐藏，只在选中被标出的行时出现。
     m_guidanceStrip = new ks::ui::VerdictGuidanceStrip(this);
-    m_summaryLine = new ks::ui::CollectionSummaryLine(this);
     rootLayout->addWidget(m_guidanceStrip, 0);
-    rootLayout->addWidget(m_summaryLine, 0);
+
+    // 摘要行不进页面布局：浮在方法指针表视口底部（覆盖层），指针靠近时淡出，摘要起点处出现 ⓘ 图标，
+    // 悬停查看、单击复制完整摘要（含 toolTip 里的诊断细节）。文字由摘要刷新写入，覆盖层随文字重排。
+    m_summaryLine = new ks::ui::CollectionSummaryLine(m_table);
+    ks::ui::AttachCollectionSummaryOverlay(m_summaryLine, m_table);
 
     // 选中变化：按新的当前行刷新说明条（正常、未见异常的行会把说明条隐藏）。
     connect(m_table, &QTableWidget::itemSelectionChanged, this, [this]() {

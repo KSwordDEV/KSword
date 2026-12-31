@@ -751,6 +751,11 @@ void DriverDock::initializeKernelModuleTab()
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_moduleTable, m_moduleEvidenceDetailEditor, m_kernelModulePage,
         moduleSplitter, m_moduleTable, m_moduleEvidenceDetailEditor);
+    // 自适应详情：条件满足时模块证据详情显示在主窗口右侧面板（标题“详情 · 内核模块”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_moduleEvidenceDetailEditor,
+        QStringLiteral("driver.kernel_modules"),
+        QStringLiteral("内核模块"));
     // 统一列表骨架：判定徽章列、带计数筛选标签、选中说明条与页底摘要行（说明条只在选中被标出的模块时出现）。
     initializeModuleVerdictUi();
     addNavigationPage(m_tabWidget,m_kernelModulePage,"kernel_modules",QIcon(":/Icon/process_list.svg"));

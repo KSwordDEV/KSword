@@ -7,6 +7,7 @@
 // Navigation changes focus only; editing and business execution keep their own validation.
 // 教程面板相关成员函数（提示、打开、翻页、关闭、定位）在 MouselessNavigationTutorial.cpp。
 #include "./FlatButtonTheme.h"
+#include "./ItemViewContextMenu.h"
 #include "./NavigationHighlight.h"
 #include "./FlowLayout.h"
 #include "./PrimaryPageStyle.h"
@@ -617,26 +618,24 @@ void ks::ui::MouselessNavigation::hideKeyTips()
     m_tipPrefix.clear();
 }
 
+// contextMenu 作用：菜单键打开焦点控件的右键菜单。入参 focus：当前焦点控件；返回：focus 为空时 false，否则 true。
 bool ks::ui::MouselessNavigation::contextMenu(QWidget* focus)
 {
-    if (!focus) return false;
-    QWidget* target = focus;
-    QPoint position = focus->rect().center();
-    if (auto* view = qobject_cast<QAbstractItemView*>(focus))
+    if (!focus)
     {
-        const QPointer<QAbstractItemView> alive(view);
-        target = view->viewport();
-        if (view->currentIndex().isValid())
-        {
-            view->scrollTo(view->currentIndex());
-            if (!alive) return true;
-            target = view->viewport();
-            position = view->visualRect(view->currentIndex()).center();
-        }
-        else position = QPoint(-1, -1); // No current row means a background menu, never an arbitrary row.
+        return false;
     }
-    QContextMenuEvent menu(QContextMenuEvent::Keyboard, position, target->mapToGlobal(position));
-    QApplication::sendEvent(target, &menu);
+    // 表格与树：交给共享实现（滚到当前格、当前列隐藏时退到第一个可见列；没有当前行时按空白处，不挑任意行）。
+    // 右侧详情面板的“更多操作”按钮使用同一个函数，两处菜单落点规则一致。
+    if (auto* const view = qobject_cast<QAbstractItemView*>(focus))
+    {
+        OpenItemViewContextMenuAtCurrent(view);
+        return true;
+    }
+    // 其它控件：在控件中心发送键盘原因的菜单事件。
+    const QPoint position = focus->rect().center(); // position：菜单事件在控件里的坐标。
+    QContextMenuEvent menuEvent(QContextMenuEvent::Keyboard, position, focus->mapToGlobal(position));
+    QApplication::sendEvent(focus, &menuEvent);
     return true;
 }
 

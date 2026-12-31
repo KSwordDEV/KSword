@@ -221,15 +221,18 @@ void KernelPatchHookAuditTab::installVerdictPanels(QVBoxLayout* rootLayout)
     // 主题切换后按判定列重新给高危 / 可疑行着底色；颜色没变时共享实现直接返回。
     ks::ui::InstallVerdictRowTintRefresh(m_resultTable, ColVerdict);
 
-    // 说明条与摘要行放在表格下方；说明条默认隐藏，只在选中被标出的结果行时出现。
+    // 说明条放在表格下方；默认隐藏，只在选中被标出的结果行时出现。
     m_guidanceStrip = new ks::ui::VerdictGuidanceStrip(this);
-    m_summaryLine = new ks::ui::CollectionSummaryLine(this);
+    rootLayout->addWidget(m_guidanceStrip, 0);
+
+    // 摘要行不进页面布局：浮在统一结果表视口底部（覆盖层），指针靠近时淡出，摘要起点处出现 ⓘ 图标，
+    // 悬停查看、单击复制完整摘要（含 toolTip 里的问题明细）。先写空闲文字再接入，首次布局即按文字定宽。
+    m_summaryLine = new ks::ui::CollectionSummaryLine(m_resultTable);
     // 本页不自动审计：初始提示沿用原状态标签的空闲文字。
     m_summaryLine->setIdleText(kernelText(
         "kernel.patch_hook_audit.status.idle",
         QStringLiteral("就绪：点击开始审计")));
-    rootLayout->addWidget(m_guidanceStrip, 0);
-    rootLayout->addWidget(m_summaryLine, 0);
+    ks::ui::AttachCollectionSummaryOverlay(m_summaryLine, m_resultTable);
 
     // 选中变化：按新的当前行刷新说明条。
     connect(m_resultTable, &QTableWidget::itemSelectionChanged, this, [this]() {

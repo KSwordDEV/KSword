@@ -1256,6 +1256,12 @@ void HardwareR0EvidencePage::initializeUi()
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_evidenceTable, m_detailEditor, this);
     splitter->addWidget(detailPanel);
+    // 自适应详情：条件满足时证据详情显示在主窗口右侧面板（标题“详情 · 底层硬件检查”），否则仍在下方折叠。
+    // 放在详情面板加入分隔器之后，宿主此时能看到完整的“表格 + 详情”结构。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_detailEditor,
+        QStringLiteral("hardware.r0_evidence"),
+        QStringLiteral("底层硬件检查"));
 
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);

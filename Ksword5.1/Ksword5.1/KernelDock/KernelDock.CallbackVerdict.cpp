@@ -4,17 +4,19 @@
 // KernelDock.CallbackVerdict.cpp
 // 作用：内核审计 › 回调遍历页接入统一列表骨架（通用部分见 KernelDock.HookVerdict.cpp）：
 // - 判定列只加在“回调列表”；本轮 Minifilter 回调树不接判定，树为当前页签时隐藏筛选标签与说明条，
-//   摘要行保留（显示行数一段不写，树是另一种范围）；
-// - 筛选标签放在搜索框右侧；说明条与摘要行插在结果区与手动移除面板之间；
+//   摘要行保留并随页签移到树的底部（显示行数一段不写，树是另一种范围）；
+// - 筛选标签放在搜索框右侧；说明条插在结果区与手动移除面板之间，摘要行浮在当前结果视图底部（覆盖层）；
 // - 工具栏状态标签只保留复制、打开目录、安全移除等操作回执（为空时隐藏），采集状态改由摘要行显示；
 // - 摘要行的不完整原因：响应截断、快照没有通过一致性校验、当前不支持与查询失败的行数。
 // ============================================================
 
 #include "KernelDock.h"
 #include "KernelCallbackVerdict.h"
+#include "../UI/CollectionSummaryOverlay.h"
 
 #include "../../../shared/driver/KswordArkCallbackIoctl.h"
 
+#include <QAbstractItemView>
 #include <QBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -64,15 +66,26 @@ void KernelDockVerdictAccess::initializeCallbackEnumPage(KernelDock& dock, const
         });
     }
 
-    // 说明条与摘要行：结果区（布局第 0 项）之后、手动移除面板之前；用固定下标，与移除面板的创建先后无关。
+    // 说明条：结果区（布局第 0 项）之后、手动移除面板之前；用固定下标，与移除面板的创建先后无关。
+    // 摘要行已由 installPage 浮在回调列表底部（覆盖层），不进布局。
     dock.m_callbackEnumLayout->insertWidget(1, state->guidanceStrip.data(), 0);
-    dock.m_callbackEnumLayout->insertWidget(2, state->summaryLine.data(), 0);
 
-    // 页签切换：Minifilter 回调树为当前页签时隐藏筛选标签，摘要行改写显示行数，说明条随之隐藏。
+    // moveSummaryOverlay：按当前页签把摘要覆盖层挂到回调列表或 Minifilter 回调树底部。
+    // 调用方式：moveSummaryOverlay(dock, state)；首次接入与页签切换时调用，宿主未变时覆盖层不做事。
+    const auto moveSummaryOverlay = [](KernelDock& targetDock, KernelVerdictPageState& targetState) {
+        QAbstractItemView* host = targetDock.m_callbackEnumTable; // host：覆盖层的新宿主，默认回调列表。
+        if (callbackTreeCurrent(targetDock, targetState))
+        {
+            host = targetDock.m_minifilterCallbackTree;
+        }
+        ks::ui::SetCollectionSummaryOverlayHost(targetState.summaryLine.data(), host);
+    };
+
+    // 页签切换：Minifilter 回调树为当前页签时隐藏筛选标签，摘要行移到树的底部并改写显示行数，说明条随之隐藏。
     if (resultTabs != nullptr)
     {
         KernelDock* dockPointer = &dock;
-        QObject::connect(resultTabs, &QTabWidget::currentChanged, state, [dockPointer]() {
+        QObject::connect(resultTabs, &QTabWidget::currentChanged, state, [dockPointer, moveSummaryOverlay]() {
             KernelVerdictPageState* currentState = pageState(*dockPointer, KernelVerdictPage::CallbackEnum);
             if (currentState == nullptr)
             {
@@ -82,10 +95,12 @@ void KernelDockVerdictAccess::initializeCallbackEnumPage(KernelDock& dock, const
             {
                 currentState->filterBar->setVisible(!callbackTreeCurrent(*dockPointer, *currentState));
             }
+            moveSummaryOverlay(*dockPointer, *currentState);
             refreshSummary(*dockPointer, KernelVerdictPage::CallbackEnum);
             refreshGuidance(*dockPointer, KernelVerdictPage::CallbackEnum);
         });
         state->filterBar->setVisible(!callbackTreeCurrent(dock, *state));
+        moveSummaryOverlay(dock, *state);
     }
     refreshSummary(dock, KernelVerdictPage::CallbackEnum);
 }

@@ -868,12 +868,15 @@ void DriverIntegrityVerdictPages::installPageSkeleton(
     ks::ui::NormalizeToolbarRow(filterRow);
     pageLayout->insertLayout(std::min(1, pageLayout->count()), filterRow);
 
-    // ---- 说明条与采集摘要行：放在结果区下方，说明条默认隐藏 ----
+    // ---- 说明条放在结果区下方，默认隐藏 ----
     ks::ui::VerdictGuidanceStrip* guidanceStrip = new ks::ui::VerdictGuidanceStrip(pageWidget);
-    ks::ui::CollectionSummaryLine* summaryLine = new ks::ui::CollectionSummaryLine(pageWidget);
-    summaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示风险判定。")));
     pageLayout->addWidget(guidanceStrip, 0);
-    pageLayout->addWidget(summaryLine, 0);
+
+    // ---- 采集摘要行：浮在本页证据表视口底部（覆盖层，不进页面布局），指针靠近时淡出，
+    //      摘要起点处出现 ⓘ 图标，悬停查看、单击复制完整摘要；先写空闲文字再接入 ----
+    ks::ui::CollectionSummaryLine* summaryLine = new ks::ui::CollectionSummaryLine(table);
+    summaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示风险判定。")));
+    ks::ui::AttachCollectionSummaryOverlay(summaryLine, table);
 
     // 记录控件指针，计数、摘要与说明条刷新时按页取用。
     if (integrityPage)

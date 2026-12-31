@@ -198,18 +198,31 @@ void MonitorDock::initializeArkRiskVerdictUi(QHBoxLayout* filterRow, QVBoxLayout
     }
     m_arkRiskVerdictFilterBar = new ks::ui::ResultFilterBar(m_arkRiskCenterPage);
     m_arkRiskVerdictFilterBar->setFilters(filters);
-    // 老用户默认：只看高风险（评分 >= 50），现在叫“需关注”；先选中再连信号，避免启动时多投影一次。
+    // 老用户默认：只看高风险（原“仅高风险”），现在叫“需关注”（可疑与高危）；先选中再连信号，避免启动时多投影一次。
     m_arkRiskVerdictFilterBar->setCurrentFilter(attentionFilterId);
     filterRow->addWidget(m_arkRiskVerdictFilterBar);
     filterRow->addStretch(1);
     ks::ui::NormalizeToolbarRow(filterRow);
 
-    // ---- 说明条与采集摘要行：放在结果区下方，说明条默认隐藏 ----
+    // ---- 说明条：放在结果区下方，默认隐藏 ----
     m_arkRiskGuidanceStrip = new ks::ui::VerdictGuidanceStrip(m_arkRiskCenterPage);
-    m_arkRiskSummaryLine = new ks::ui::CollectionSummaryLine(m_arkRiskCenterPage);
-    m_arkRiskSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示风险判定。")));
     pageLayout->addWidget(m_arkRiskGuidanceStrip, 0);
-    pageLayout->addWidget(m_arkRiskSummaryLine, 0);
+
+    // ---- 采集摘要行：浮在风险表视口底部（覆盖层，不进页面布局），指针靠近时淡出，
+    //      摘要起点处出现 ⓘ 图标，悬停查看、单击复制完整摘要；表格尚未创建时退回页底一行 ----
+    QWidget* const summaryParent = m_arkRiskTable != nullptr
+        ? static_cast<QWidget*>(m_arkRiskTable)
+        : m_arkRiskCenterPage; // summaryParent：摘要行的父控件，正常情况下就是风险表。
+    m_arkRiskSummaryLine = new ks::ui::CollectionSummaryLine(summaryParent);
+    m_arkRiskSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示风险判定。")));
+    if (m_arkRiskTable != nullptr)
+    {
+        ks::ui::AttachCollectionSummaryOverlay(m_arkRiskSummaryLine, m_arkRiskTable);
+    }
+    else
+    {
+        pageLayout->addWidget(m_arkRiskSummaryLine, 0);
+    }
 
     // 筛选变化：沿用原有的延迟投影重建表格；计数在投影完成时一起刷新，这里先更新摘要的显示行数。
     connect(m_arkRiskVerdictFilterBar, &ks::ui::ResultFilterBar::currentFilterChanged, this, [this]() {

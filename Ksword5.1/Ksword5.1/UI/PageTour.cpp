@@ -459,7 +459,7 @@ namespace ks::ui
             steps.append(step);
         }
 
-        // ---- 列表页：页面带可见筛选标签时追加筛选标签、判定列、原因与建议三步 ----
+        // ---- 列表页：页面带可见筛选标签时追加筛选标签、判定列、原因与建议三步（原因与建议已关闭时不追加最后一步） ----
         AppendListSkeletonTourSteps(steps, FindVisibleListFilterBar(lookupScope), lookupScope);
 
         // ---- 创建引导：救援实例不写进度；结束后统计中止次数并自动释放 ----

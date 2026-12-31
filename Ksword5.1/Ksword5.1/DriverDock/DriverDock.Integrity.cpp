@@ -271,6 +271,11 @@ void DriverDock::initializeIntegrityTab()
     // 显式登记分隔器两个直接面板：页面根布局随后会在分隔器下方追加说明条与摘要行。
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_integrityTable, m_integrityDetailEdit, m_integrityPage, splitter, m_integrityTable, m_integrityDetailEdit);
+    // 自适应详情：条件满足时完整性证据详情显示在主窗口右侧面板（标题“详情 · 驱动完整性”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_integrityDetailEdit,
+        QStringLiteral("driver.integrity"),
+        QStringLiteral("驱动完整性"));
 
     addNavigationPage(m_tabWidget,m_integrityPage,"integrity",QIcon(QStringLiteral(":/Icon/process_critical.svg")));
 

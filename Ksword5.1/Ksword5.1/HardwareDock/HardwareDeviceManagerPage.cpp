@@ -1031,6 +1031,11 @@ void HardwareDeviceManagerPage::initializeUi()
     // 已有 splitter 的两个直接面板由页面明确声明，避免误接管外层布局。
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_deviceTree, m_detailEditor, this, m_splitter, m_deviceTree, m_detailEditor);
+    // 自适应详情：条件满足时设备详情显示在主窗口右侧面板（标题“详情 · 设备管理”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_detailEditor,
+        QStringLiteral("hardware.device_manager"),
+        QStringLiteral("设备管理"));
     m_splitter->setStretchFactor(0, 4);
     m_splitter->setStretchFactor(1, 1);
 }

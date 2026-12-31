@@ -1170,7 +1170,7 @@ private:
     QLineEdit* m_arkRiskFilterEdit = nullptr; // 风险中心全字段过滤框。
     ks::ui::ResultFilterBar* m_arkRiskVerdictFilterBar = nullptr; // 风险中心判定筛选标签（默认“需关注”）。
     ks::ui::VerdictGuidanceStrip* m_arkRiskGuidanceStrip = nullptr; // 被标出行的原因/建议说明条。
-    ks::ui::CollectionSummaryLine* m_arkRiskSummaryLine = nullptr; // 页底采集摘要行（本页唯一的状态文字）。
+    ks::ui::CollectionSummaryLine* m_arkRiskSummaryLine = nullptr; // 采集摘要行，浮在风险表底部（覆盖层，本页唯一的状态文字）。
     ks::ui::InlineProgressStrip* m_arkRiskProgressStrip = nullptr; // 风险中心刷新时的逐来源进度行。
     QTableView* m_arkRiskTable = nullptr; // 风险中心结果表。
     ks::ui::StructuredFieldView* m_arkRiskDetailEdit = nullptr; // 风险中心详情文本，使用统一只读代码编辑器。

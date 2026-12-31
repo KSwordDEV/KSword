@@ -2334,6 +2334,11 @@ void MonitorDock::initializeArkRiskCenterTab()
 
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_arkRiskTable, m_arkRiskDetailEdit, m_arkRiskCenterPage);
+    // 自适应详情：条件满足时风险详情显示在主窗口右侧面板（标题“详情 · ARK 风险中心”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_arkRiskDetailEdit,
+        QStringLiteral("monitor.ark_risk"),
+        QStringLiteral("ARK 风险中心"));
 
     // 判定筛选标签（工具栏第二行，默认“需关注”）、说明条与采集摘要行（结果区下方）、表头列菜单。
     initializeArkRiskVerdictUi(filterRow, pageLayout);

@@ -2412,6 +2412,12 @@ void KernelDock::initializeCallbackEnumTab()
             m_callbackEnumTable,
             m_callbackEnumDetailEditor,
             m_callbackEnumPage);
+    // 自适应详情：条件满足时回调详情显示在主窗口右侧面板（标题“详情 · 回调遍历”），否则仍在下方折叠；
+    // 回调列表与 Minifilter 回调树切换时宿主只换数据视图，面板跟随同一宿主。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_callbackEnumDetailEditor,
+        QStringLiteral("kernel.audit.callbacks"),
+        QStringLiteral("回调遍历"));
 
     // 统一列表骨架（判定列只加在回调列表）；须在首次刷新之前、手动移除面板创建之前接入。
     KernelDockVerdictAccess::initializeCallbackEnumPage(*this, static_cast<int>(CallbackEnumColumn::Verdict), callbackViewTabs);

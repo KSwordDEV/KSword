@@ -138,7 +138,7 @@ namespace ksword::memory_dock
     {
         ks::ui::ResultFilterBar* filterBar = nullptr;         // filterBar：带计数筛选标签，页面构建时创建，属于页面控件树。
         ks::ui::VerdictGuidanceStrip* guidanceStrip = nullptr; // guidanceStrip：选中被标出的行时显示的原因/建议条。
-        ks::ui::CollectionSummaryLine* summaryLine = nullptr;  // summaryLine：页底采集摘要行，本页唯一的采集状态显示。
+        ks::ui::CollectionSummaryLine* summaryLine = nullptr;  // summaryLine：采集摘要行，浮在证据表底部（覆盖层），本页唯一的采集状态显示。
         EvidenceVerdictTally tally;      // tally：当前结果的判定计数。
         EvidencePartialFacts partial;    // partial：当前结果的不完整事实。
         QDateTime sampledAt;             // sampledAt：当前结果的采集完成时间。

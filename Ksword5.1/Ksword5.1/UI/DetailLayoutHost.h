@@ -29,6 +29,7 @@ class QAbstractItemDelegate;
 class QAbstractItemModel;
 class QDialog;
 class QEvent;
+class QPoint;
 class QSplitter;
 class QToolButton;
 class QTreeWidgetItem;
@@ -37,7 +38,9 @@ class QWidget;
 namespace ks::ui
 {
     class DetailSidePanel;
+    class DetailSidePanelOwnership; // 右侧面板单一所有者协调器（DetailLayoutHost.SidePanelOwner.cpp），需要读写宿主私有状态。
     class EmbeddedRowDelegate;
+    enum class FlatButtonTone; // 按钮语义色（FlatButtonTheme.h 定义，底层类型 int）；这里只点名，不引入整份按钮主题头。
 
     // 页面明确给出三个布局对象，宿主不猜测祖先、不替换业务主面板。
     struct DetailPaneBinding
@@ -47,10 +50,32 @@ namespace ks::ui
         QWidget* detailPane = nullptr; // 直接承载原详情编辑器的完整详情槽。
     };
 
+    // DetailQuickActionState：右侧详情面板里一个快捷操作按钮此刻的状态，由页面按“面板正在显示的对象”求值。
+    struct DetailQuickActionState
+    {
+        bool visible = true; // visible：是否显示（对当前对象没有意义的动作隐藏；整排都隐藏时按钮行收起）。
+        bool enabled = true; // enabled：是否可点；禁用时 toolTip 必须写明原因。
+        QString toolTip;     // toolTip：悬停提示（做什么 + 后果或前提；禁用时写原因）；为空时显示按钮文字。
+    };
+
+    // DetailQuickAction：右侧详情面板标题行下方的一个快捷操作（页面经 DetailLayoutHost::setQuickActions 登记）。
+    // 只在右侧面板里显示：表格下方与下方折叠详情里都不放按钮。
+    struct DetailQuickAction
+    {
+        QString id;                                    // id：稳定动作 ID（如 "process.list.details"），按钮重建与点击查找都按它匹配，同一页内不可重复。
+        QString iconPath;                              // iconPath：qrc 单色图标路径；同一排不同动作不得共用图标。
+        std::function<QString()> text;                 // text：按钮文字（动词短语），每次刷新时求值，跟随当前语言。
+        FlatButtonTone tone{};                         // tone：语义色；值初始化即 Neutral，结束、删除这类动作用 Danger（统一排在最后）。
+        std::function<DetailQuickActionState()> state; // state：按当前对象求显隐、可用与提示；为空时始终显示且可用。
+        std::function<void()> trigger;                 // trigger：点击时调用；页面应先冻结面板对象，再调用原有处理函数。
+    };
+
     // DetailLayoutHost：单个页面的详情布局控制器。
     // 调用方式：页面完成表格和 CodeEditorWidget 创建后交给 DetailLayoutRegistry 注册。
     class DetailLayoutHost final : public QObject
     {
+        friend class DetailSidePanelOwnership; // 协调器按分隔器把输入映射到宿主，并在交接时同步各宿主的面板。
+
     public:
         // 构造函数：记录视图、详情编辑器和页面宿主，在页面构造结束后延迟建立统一分隔器。
         // 入参 tableView/detailEditor/ownerWidget：数据视图、原详情控件和页面宿主。
@@ -104,15 +129,32 @@ namespace ks::ui
 
         // setAdaptiveSidePanel：页面选择“自适应详情”，只在全局方案为“下方折叠”时生效：
         // 主窗口未最大化、屏幕右侧放得下面板且用户未关闭时，详情在主窗口右侧外伸出的面板里显示；否则保持下方折叠。
-        // pageKey：持久化键，如 "process.list"（不含 / 或 \）。调用：登记宿主后调用一次。
-        // 实现：DetailLayoutHost.Adaptive.cpp；收起/关闭状态在登记时读取，只在用户操作时写回。
+        // pageKey：页面键，如 "process.list"（不含 / 或 \），用于身份与诊断；
+        // titleSource：页面名的中文原文（语言包已有词条，如 "进程列表"），面板标题显示为“详情 · 页面名”，显示时按当前语言翻译。
+        // 调用：登记宿主后调用一次（推荐经 DetailLayoutRegistry::enableAdaptiveSidePanel）；详情槽里除被镜像的字段视图 /
+        // 编辑器外还有其它可见内容的页面不会进入右侧（结构护栏），保持下方折叠。
+        // 实现：DetailLayoutHost.Adaptive.cpp；收起/关闭是全部列表页共享的一份状态（DetailLayout/sidePanelCollapsed、
+        // DetailLayout/sidePanelClosed），首帧前读取，只在用户操作且值变化时写回，一处改动所有宿主立即跟随。
         // 右侧面板接管期间：行点击与 showDetailsForIndex 都只更新面板内容，不改变面板的收起状态；
         // 面板已收起为把手时页面主动请求不会自动展开，由用户点把手展开（推广到调用 showDetailsForIndex 的页面前需复核）。
-        // 限制：面板只在所属页面可见时出现，但两个启用自适应的页面同时可见（例如并排停靠）时，
-        // 两个宿主会在主窗口右缘同一位置各建一个面板且互不协调；推广到多个页面前需先补单面板仲裁规则。
-        void setAdaptiveSidePanel(const QString& pageKey);
+        // 多个页面：每个主窗口同一时刻只显示一个面板，属于“所有者”宿主——最近一次被用户点击、按键或获得焦点的可见列表页
+        // （实现：DetailLayoutHost.SidePanelOwner.cpp）。其它处于右侧子状态的宿主保持表格占满、不显示面板，布局不跳动；
+        // 所有者被切走、销毁或不再符合条件时，下一轮事件循环由最近使用的其它可见列表页不带滑动地接管，没有时面板滑回。
+        void setAdaptiveSidePanel(const QString& pageKey, const QString& titleSource = QString());
         // sidePanelActive：详情当前是否由主窗口右侧外伸面板承载（此时下方详情槽与箭头栏隐藏）。
         bool sidePanelActive() const { return m_sideActive; }
+
+        // setQuickActions：登记右侧详情面板标题行下方的快捷操作按钮（只在右侧面板里显示）。
+        // actions：动作列表，按登记顺序排列，Danger 语义色的动作统一排在最后；
+        // moreHandler：末尾“更多操作”按钮的处理函数，入参为按钮左下角的全局坐标；为空时在表格当前行打开该页原有的右键菜单
+        //      （点击时才读取当前表格，页面换表后仍然有效）。表格没有当前行时“更多操作”不可用。
+        // 调用：登记宿主后调用一次，可重复调用替换；页面在自己的“当前行刷新”入口末尾调用 refreshQuickActions。
+        // 实现：DetailLayoutHost.Actions.cpp；按钮行是 UI/DetailQuickActionStrip，面板创建时取用本宿主登记的动作。
+        void setQuickActions(QList<DetailQuickAction> actions,
+            std::function<void(const QPoint& anchorGlobal)> moreHandler = {});
+        // refreshQuickActions：按页面当前对象重新求各按钮的文字、显隐、可用与提示（值未变化时不改控件）；
+        // 面板尚未创建时什么都不做（面板创建时会求一次）。
+        void refreshQuickActions();
 
         // clearEmbeddedDetails：移除所有行内详情并恢复原行高及delegate。
         void clearEmbeddedDetails();
@@ -178,7 +220,7 @@ namespace ks::ui
         // ---- 自适应右侧面板（实现：DetailLayoutHost.Adaptive.cpp） ----
         // sidePresentationWanted：此刻是否应由右侧面板承载详情（含用户关闭状态）；无副作用。
         bool sidePresentationWanted() const;
-        // sideConditionsMet：窗口条件是否允许右侧面板；ignoreClosed 为 true 时不看用户关闭状态（供“在右侧显示”按钮判断）。
+        // sideConditionsMet：结构条件与窗口条件是否都允许右侧面板；ignoreClosed 为 true 时不看用户关闭状态（供“在右侧显示”按钮判断）。
         bool sideConditionsMet(bool ignoreClosed) const;
         // adaptiveHostWindow：页面所在顶层窗口；只有无边框主窗口返回非空，ADS 浮动容器等返回空。
         QWidget* adaptiveHostWindow() const;
@@ -198,20 +240,49 @@ namespace ks::ui
         // refreshAdaptivePresentation：重新判断右侧/下方；需要换布局时走 applyScheme，否则只同步面板。
         void refreshAdaptivePresentation();
         // scheduleSidePanelSync / syncSidePanelWindow：排队 / 立即按当前状态显示、收起或移除面板窗口。
+        // 只有所在主窗口的面板所有者才显示面板；所有者显示时立即隐藏其它宿主的面板，交接时不播放滑动。
         void scheduleSidePanelSync();
         void syncSidePanelWindow(bool animate);
         // updateSideReopenButton：箭头栏右端“在右侧显示详情”按钮的创建与显隐。
         void updateSideReopenButton();
-        // setSidePanelCollapsed / setSidePanelClosed：用户收起/展开、关闭/重新打开面板；变化时写回设置。
+
+        // ---- 右侧面板单一所有者与共享状态（实现：DetailLayoutHost.SidePanelOwner.cpp） ----
+        // sideStructureAllowed：与窗口状态无关的结构条件——启用自适应、方案为下方折叠、详情开启、（不看 ignoreClosed 时）
+        // 用户未关闭、页面在无边框主窗口里、详情槽里可见的内容恰好是被镜像的控件（结构护栏）。
+        bool sideStructureAllowed(bool ignoreClosed) const;
+        // sidePanelOwnerCandidate：本宿主此刻能否成为所在主窗口的面板所有者（布局完成 + 结构条件 + 页面可见）。
+        // 最大化、最小化、右侧放不下对同一主窗口的宿主都相同，不参与判断：这些状态下所有权保持不变。
+        bool sidePanelOwnerCandidate() const;
+        // enrollSidePanelOwnership：启用自适应后登记到协调器（加入最近使用顺序；首次登记时安装应用级输入过滤器）。
+        void enrollSidePanelOwnership();
+        // claimSidePanel：用户输入（点击、按键、焦点进入本页分隔器）或详情快捷键认领面板；本宿主可以拥有时立即成为所有者。
+        // 返回：true 表示所有权刚交给本宿主（调用方可立即同步面板）。
+        bool claimSidePanel();
+        // noteSidePanelShown：页面非自发显示（切页签/Dock）；下一轮事件循环若当前所有者已不可见，由本宿主认领。
+        void noteSidePanelShown();
+        // releaseSidePanel：本宿主是所有者时放弃所有权，下一轮事件循环从最近使用顺序里重新决定所有者。
+        void releaseSidePanel();
+        // holdsSidePanel：本宿主此刻是否是所在主窗口的面板所有者；没有有效所有者时排队决议，本次返回 false。
+        bool holdsSidePanel();
+        // hideOtherSidePanels：立即隐藏同一主窗口里其它宿主正在显示的面板或把手；返回是否隐藏过（即这是一次交接）。
+        bool hideOtherSidePanels(QWidget* window);
+        // adoptSharedSidePanelState：把全部列表页共享的收起/关闭状态复制到本宿主（首次调用时在首帧前读取设置）。
+        void adoptSharedSidePanelState();
+        // setSidePanelCollapsed / setSidePanelClosed：用户收起/展开、关闭/重新打开面板；改的是共享状态，
+        // 值变化时写回设置，并让所有启用自适应的宿主立即跟随（关闭时全部回到下方折叠，重新打开时全部恢复）。
         void setSidePanelCollapsed(bool collapsed);
         void setSidePanelClosed(bool closed);
-        // writeSidePanelSetting：按键模板（含 %1 = 页面键）写入布尔设置；救援实例与未变化时不写。
-        void writeSidePanelSetting(const QString& keyPattern, bool value) const;
 
-        // ---- 详情键盘动作（实现：DetailLayoutHost.Keyboard.cpp；快捷键由 Adaptive.cpp 创建） ----
-        // toggleDetailsFromShortcut：右侧面板在展开与收起为把手之间切换，下方折叠时展开或收起下方详情。
+        // ---- 右侧面板快捷操作（实现：DetailLayoutHost.Actions.cpp） ----
+        // attachQuickActionsToPanel：把本宿主登记的快捷操作交给面板的按钮行（面板创建时、setQuickActions 时调用）；
+        // 页面没有登记时按钮行只有“更多操作”（表格有右键菜单且选中一行时显示）。入参 panel：本宿主的右侧面板（可为空）。
+        void attachQuickActionsToPanel(DetailSidePanel* panel);
+
+        // ---- 详情键盘动作（实现：DetailLayoutHost.Keyboard.cpp；快捷键由 Adaptive.cpp 创建，作用域“列表页”） ----
+        // toggleDetailsFromShortcut：右侧面板在展开与收起为把手之间切换，下方折叠时展开或收起下方详情；
+        // 面板当时属于别的列表页时先交接给本页（不切换收起状态，收起为把手时直接展开）。
         void toggleDetailsFromShortcut();
-        // switchDetailFocusFromShortcut：在列表与详情之间移动键盘焦点；程序只在这里主动激活右侧面板（收起时先展开），
+        // switchDetailFocusFromShortcut：在列表与详情之间移动键盘焦点；先认领面板，程序只在这里主动激活右侧面板（收起时先展开），
         // 焦点已在面板里时交回主窗口表格；下方折叠时在表格与下方详情之间移动（收起时先展开）。
         void switchDetailFocusFromShortcut();
 
@@ -321,11 +392,13 @@ namespace ks::ui
         bool m_hostUiInitializationScheduled = false;   // m_hostUiInitializationScheduled：页面构造结束后的延迟初始化是否已排队。
         bool m_indicatorRefreshScheduled = false;       // 合并当前可见视口的指示器刷新。
         bool m_embeddedIndicatorsDirty = true;          // 隐藏视图只记录脏状态，Show首帧前安装delegate。
-        QString m_adaptivePageKey;                      // 自适应右侧面板的持久化页面键；为空表示页面未启用。
+        QString m_adaptivePageKey;                      // 自适应右侧面板的页面键；为空表示页面未启用。
+        QString m_sidePanelTitleSource;                 // 面板标题里页面名的中文原文（“详情 · 页面名”）；为空时只显示“详情”。
         QPointer<QObject> m_adaptiveObserver;           // 观察页面/顶层窗口/屏幕并持有右侧面板的子对象（Adaptive.cpp）。
         QPointer<QObject> m_bottomMotion;               // 下方详情动画状态子对象（Motion.cpp）。
+        QPointer<QObject> m_quickActions;               // 右侧面板快捷操作登记子对象（Actions.cpp）；为空表示页面没有登记。
         bool m_sideActive = false;                      // 右侧面板当前是否承载详情；切换不推进 m_bindingGeneration。
-        bool m_sidePanelClosed = false;                 // 用户已关闭右侧面板（持久化），之后保持下方折叠。
-        bool m_sidePanelCollapsed = false;              // 用户已把右侧面板收起为把手（持久化）。
+        bool m_sidePanelClosed = false;                 // 共享状态副本：用户已关闭右侧面板（全部列表页共用并持久化），之后保持下方折叠。
+        bool m_sidePanelCollapsed = false;              // 共享状态副本：用户已把右侧面板收起为把手（全部列表页共用并持久化）。
     };
 }

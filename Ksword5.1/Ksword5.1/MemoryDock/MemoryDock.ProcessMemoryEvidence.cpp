@@ -544,6 +544,11 @@ void MemoryDock::initializeProcessMemoryEvidenceTab()
         m_processMemoryEvidenceTable,
         m_processMemoryEvidenceDetailEditor,
         m_tabProcessMemoryEvidence);
+    // 自适应详情：条件满足时证据详情显示在主窗口右侧面板（标题“详情 · 进程内存证据”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_processMemoryEvidenceDetailEditor,
+        QStringLiteral("memory.process_evidence"),
+        QStringLiteral("进程内存证据"));
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
 

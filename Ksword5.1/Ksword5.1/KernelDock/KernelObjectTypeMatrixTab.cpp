@@ -238,6 +238,12 @@ void KernelObjectTypeMatrixTab::initializeUi()
     rootLayout->addWidget(m_detailEditor, 1);
 
     ks::ui::DetailLayoutRegistry::registerStructuredHost(m_table, m_detailEditor, this);
+    // 自适应详情：条件满足时类型详情显示在主窗口右侧面板（标题“详情 · 对象类型”），否则仍在下方折叠。
+    // 本页没有自建分隔器，宿主首次布局时创建；面板与快捷键在分隔器就绪后才生效。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_detailEditor,
+        QStringLiteral("kernel.object.types"),
+        QStringLiteral("对象类型"));
 }
 
 void KernelObjectTypeMatrixTab::initializeConnections()

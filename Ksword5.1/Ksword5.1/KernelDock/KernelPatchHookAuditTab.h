@@ -231,7 +231,7 @@ private:
     QTableWidget* m_resultTable = nullptr;      // m_resultTable：统一结果表。
     ks::ui::ResultFilterBar* m_verdictFilterBar = nullptr;   // m_verdictFilterBar：带计数的判定筛选标签（取代原风险下拉框）。
     ks::ui::VerdictGuidanceStrip* m_guidanceStrip = nullptr; // m_guidanceStrip：选中结果行时的“原因 / 建议”说明条。
-    ks::ui::CollectionSummaryLine* m_summaryLine = nullptr;  // m_summaryLine：页底采集摘要行，本页唯一的采集状态显示。
+    ks::ui::CollectionSummaryLine* m_summaryLine = nullptr;  // m_summaryLine：采集摘要行，浮在结果表底部（覆盖层），本页唯一的采集状态显示。
     QVector<ks::ui::VerdictCellFilter> m_verdictFilters;     // m_verdictFilters：与筛选标签一一对应的判定单元格谓词。
 
     QTimer* m_filterTimer = nullptr;

@@ -5647,6 +5647,18 @@
     <ClInclude Include="UI\CollectionSummaryOverlay.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="UI\CollectionSummaryOverlayIcon.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\DetailSideGrabTab.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\DetailQuickActionStrip.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\ItemViewContextMenu.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="MonitorDock\ArkRiskDriverSweep.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -6095,6 +6107,24 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="UI\CollectionSummaryOverlayLayout.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\CollectionSummaryOverlayIcon.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\DetailLayoutHost.SidePanelOwner.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\DetailLayoutHost.Actions.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\DetailSideGrabTab.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\DetailQuickActionStrip.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\ItemViewContextMenu.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="MonitorDock\ArkRiskDriverSweep.cpp">

@@ -853,7 +853,7 @@ private:
     ks::ui::StructuredFieldView* m_moduleEvidenceDetailEditor = nullptr; // 模块证据详情编辑器。
     ks::ui::ResultFilterBar* m_moduleVerdictFilterBar = nullptr;   // 内核模块判定筛选标签（带计数）。
     ks::ui::VerdictGuidanceStrip* m_moduleGuidanceStrip = nullptr; // 选中被标出模块时显示的“原因 / 建议”说明条。
-    ks::ui::CollectionSummaryLine* m_moduleSummaryLine = nullptr;  // 内核模块页底采集摘要行（本页唯一的采集状态显示）。
+    ks::ui::CollectionSummaryLine* m_moduleSummaryLine = nullptr;  // 内核模块采集摘要行，浮在模块表底部（覆盖层，本页唯一的采集状态显示）。
 
     // ModuleEvidenceInterruption：最近一次模块证据刷新没有正常结束的原因，摘要行据此标注“不完整”。
     enum class ModuleEvidenceInterruption : int

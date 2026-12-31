@@ -271,6 +271,11 @@ namespace
         ks::ui::ResultTableHost::ensure(m_hitsTable)->bindModel(m_hitsModel, {{0, QStringLiteral("record")},
             {1, QStringLiteral("api")}, {2, QStringLiteral("category")}, {3, QStringLiteral("behaviors")}}, hitsCapabilities);
         m_details = ks::ui::DetailLayoutRegistry::registerStructuredHost(m_hitsTable, m_fields, this, splitter, tables, m_fields);
+        // 自适应详情：条件满足时命中详情显示在主窗口右侧面板（标题“详情 · 规则命中”），否则仍在下方折叠。
+        ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+            m_fields,
+            QStringLiteral("monitor.behavior.rule_hits"),
+            QStringLiteral("规则命中"));
 
         // 5) 信号：选择、双击、按钮与后台状态。
         m_worker = new ks::ui::AsyncOperation(this);
