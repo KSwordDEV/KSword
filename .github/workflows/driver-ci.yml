@@ -96,7 +96,8 @@ jobs:
           done
 
           driver=false
-          if [[ "$changed" == '__all__' ]] || printf '%s\n' "$changed" | grep -Eq "$driver_re"; then
+          # 用 here-string 喂给 grep：管道写法在改动清单很长时会触发 Broken pipe，pipefail 下误判为未命中。
+          if [[ "$changed" == '__all__' ]] || grep -Eq -- "$driver_re" <<< "$changed"; then
             driver=true
           fi
           echo "driver=$driver" >> "$GITHUB_OUTPUT"
