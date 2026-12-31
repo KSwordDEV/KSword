@@ -51,6 +51,10 @@ namespace ks::monitor
         int failedCount = 0;              // failedCount：传输或协议失败的查询数。
         int truncatedCount = 0;           // truncatedCount：R0 响应被截断的模块数。
         int noticeRowCount = 0;           // noticeRowCount：只到提示级、留在驱动完整性页的行数。
+        // unverifiableRowCount / unverifiableDriverCount：驱动对象已引用、但某项检查没做成的证据行数与涉及的驱动数
+        // （行上带不可用、查询失败、DynData 缺失、截断或布局未验证位，例如 KLDR 对齐因 DynData 缺失无法比对）。
+        int unverifiableRowCount = 0;
+        int unverifiableDriverCount = 0;
         qint64 elapsedMs = 0;             // elapsedMs：整轮采集耗时（毫秒），写进日志与来源状态原文。
         ksword::ark::IoResult firstFailureIo; // firstFailureIo：第一次传输失败的结果，来源整体失败时作为状态。
         std::vector<ArkRiskDriverSweepRow> rows; // rows：判定达到可疑或高危的证据行。
@@ -59,7 +63,8 @@ namespace ks::monitor
         // 调用方式：采集结束后调用；返回 true 表示来源可视为查询成功。
         bool anyQuerySucceeded() const;
 
-        // partial 作用：查询成功但覆盖不完整——有查询失败、驱动对象引用失败、响应截断，或一个驱动对象都没引用到。
+        // partial 作用：查询成功但覆盖不完整——有查询失败、驱动对象引用失败、响应截断、已引用驱动上有检查没做成的行，
+        // 或一个驱动对象都没引用到（没有同名驱动对象的模块不算）。
         // 调用方式：采集结束后调用；返回 true 时来源状态标记为不完整。
         bool partial() const;
     };

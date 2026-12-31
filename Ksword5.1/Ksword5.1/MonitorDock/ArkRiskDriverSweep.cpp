@@ -43,6 +43,15 @@ namespace ks::monitor
         // （DriverObject、KLDR 两行、28 个派遣、FastIo、StartIo 与少量设备），512 行足够；被截断时按默认预算重查。
         constexpr unsigned long kSweepFirstPassMaxRows = 512UL;
 
+        // kUnverifiableRowMask：表示“这一项检查没做成”的风险位（不可用、查询失败、DynData 缺失、截断、布局未验证），
+        // 与判定表里定为“无法检查”的位相同。驱动对象已引用时行上出现任一位，来源就标为不完整。
+        constexpr std::uint32_t kUnverifiableRowMask =
+            evidence::ArkRiskBits::kDriverUnavailable
+            | evidence::ArkRiskBits::kDriverQueryFailed
+            | evidence::ArkRiskBits::kDriverDynDataUnavailable
+            | evidence::ArkRiskBits::kDriverTruncated
+            | evidence::ArkRiskBits::kDriverLayoutUnverified;
+
         // kEnumerateAttempts：EnumDeviceDrivers 扩容重试的次数上限，避免模块数持续变化时无限循环。
         constexpr int kEnumerateAttempts = 4;
 
@@ -202,6 +211,8 @@ namespace ks::monitor
             const LoadedModuleName& loadedModule,
             const ksword::ark::DriverIntegrityResult& queried)
         {
+            // driverHasUnverifiable：本驱动是否有检查没做成的行（只计一次驱动数）。
+            bool driverHasUnverifiable = false;
             for (const ksword::ark::DriverIntegrityEvidenceEntry& row : queried.entries)
             {
                 if (row.riskFlags == 0U)
@@ -212,6 +223,13 @@ namespace ks::monitor
                 {
                     // 同一 KLDR 条目的第二行：判定与 PS_LOADED_MODULES 行相同，不重复入列也不重复计数。
                     continue;
+                }
+                if ((row.riskFlags & kUnverifiableRowMask) != 0U)
+                {
+                    // 驱动对象已引用但这一项检查没做成（不论这一行最终判成什么）：来源要标为不完整，
+                    // 不能把“没查成”当成“查过且干净”。
+                    ++result.unverifiableRowCount;
+                    driverHasUnverifiable = true;
                 }
                 // verdict：与驱动完整性页同一张判定表（判定表下限与分数判定取更严重者）。
                 const evidence::ArkRiskVerdict verdict = evidence::ClassifyArkDriverIntegrityRow(
@@ -233,6 +251,10 @@ namespace ks::monitor
                 sweepRow.verdict = verdict;
                 result.rows.push_back(std::move(sweepRow));
             }
+            if (driverHasUnverifiable)
+            {
+                ++result.unverifiableDriverCount;
+            }
         }
 
         // appendStatusCount 作用：向状态原文追加一个“键=值”字段（键为小写英文，不进界面翻译）。
@@ -253,10 +275,12 @@ namespace ks::monitor
 
     bool ArkRiskDriverSweepResult::partial() const
     {
-        // 查询失败、引用失败、响应截断，或查询都成功却一个驱动对象都没引用到，都说明覆盖不完整。
+        // 查询失败、引用失败、响应截断、已引用驱动上有检查没做成的行，或查询都成功却一个驱动对象都没引用到，
+        // 都说明覆盖不完整（没有同名驱动对象的模块属正常，不在这里计）。
         return failedCount > 0
             || referenceFailedCount > 0
             || truncatedCount > 0
+            || unverifiableRowCount > 0
             || (anyQuerySucceeded() && resolvedCount == 0);
     }
 
@@ -386,6 +410,8 @@ namespace ks::monitor
         appendStatusCount(io.message, "reference_failed=", sweep.referenceFailedCount);
         appendStatusCount(io.message, "failed=", sweep.failedCount);
         appendStatusCount(io.message, "truncated=", sweep.truncatedCount);
+        appendStatusCount(io.message, "unverifiable_rows=", sweep.unverifiableRowCount);
+        appendStatusCount(io.message, "unverifiable_drivers=", sweep.unverifiableDriverCount);
         appendStatusCount(io.message, "attention_rows=", static_cast<long long>(sweep.rows.size()));
         appendStatusCount(io.message, "notice_rows=", sweep.noticeRowCount);
         appendStatusCount(io.message, "elapsed_ms=", sweep.elapsedMs);

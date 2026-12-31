@@ -1856,6 +1856,7 @@ namespace
     // - 调用方式：采集线程在 CPU 来源查询成功后调用；这是 CPU / IDT 证据进入风险中心的唯一入口；
     // - 处理：判定来自共享判定表；低风险行与“检查没做成”的行不入列——后者多是同一协议顺带返回的
     //   模块视图行（目标为 0），与 CPU 无关，在驱动完整性页的“只查 CPU”结果里仍可查看；
+    //   CPU 相关的行没查成时由 cpuIntegrityHasUnverifiableRows 把来源标为不完整；
     // - 入参 entries：条目列表；result：CPU 完整性查询结果；返回：无。
     void appendCpuIntegrity(std::vector<MonitorDock::ArkRiskCenterEntry>& entries, const ksword::ark::DriverIntegrityResult& result)
     {
@@ -1874,6 +1875,37 @@ namespace
             }
             appendDriverIntegrityEntry(entries, QStringLiteral("CPU Integrity"), row, verdict, QString());
         }
+    }
+
+    // cpuIntegrityHasUnverifiableRows：
+    // - 作用：判断 CPU 完整性结果里是否有 CPU 相关的检查没做成（控制寄存器、描述符表、MSR、IDT、GDT 行上带
+    //   不可用、查询失败、DynData 缺失、截断或布局未验证位，例如某个 IDT 项读取失败）；
+    // - 调用方式：采集线程记录“CPU 完整性”来源后调用，返回 true 时把来源标为不完整，不把“没查成”当成“查过且干净”；
+    // - 处理：同一协议顺带返回的模块视图行（目标为 0）与 CPU 无关，不计；
+    // - 入参 result：CPU 完整性查询结果；返回：true 表示有 CPU 相关的检查没做成。
+    bool cpuIntegrityHasUnverifiableRows(const ksword::ark::DriverIntegrityResult& result)
+    {
+        // unverifiableMask：表示“这一项检查没做成”的风险位，与判定表里定为“无法检查”的位相同。
+        constexpr std::uint32_t unverifiableMask =
+            evidence::ArkRiskBits::kDriverUnavailable
+            | evidence::ArkRiskBits::kDriverQueryFailed
+            | evidence::ArkRiskBits::kDriverDynDataUnavailable
+            | evidence::ArkRiskBits::kDriverTruncated
+            | evidence::ArkRiskBits::kDriverLayoutUnverified;
+        for (const auto& row : result.entries)
+        {
+            // cpuClass：本行是否属于 CPU 相关的证据类。
+            const bool cpuClass = row.evidenceClass == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_CPU_CONTROL
+                || row.evidenceClass == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_DESCRIPTOR_TABLE
+                || row.evidenceClass == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_MSR_ENTRY
+                || row.evidenceClass == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_IDT_HANDLER
+                || row.evidenceClass == KSWORD_ARK_DRIVER_INTEGRITY_CLASS_GDT_DESCRIPTOR;
+            if (cpuClass && (row.riskFlags & unverifiableMask) != 0U)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     void appendInlineHooks(std::vector<MonitorDock::ArkRiskCenterEntry>& entries, const ksword::ark::KernelInlineHookScanResult& result)
@@ -2192,8 +2224,9 @@ MonitorDock::ArkRiskCollection MonitorDock::collectArkRiskEntries(
         recordSource(QStringLiteral("CPU Integrity"), QStringLiteral("Driver"), cpu.io.ok, cpu.unsupported, cpu.io);
         if (cpu.io.ok)
         {
-            // 响应被截断时覆盖不完整。
-            collection.sources.back().partial = (cpu.flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_TRUNCATED) != 0U;
+            // 响应被截断，或 CPU 相关的某项检查没做成（例如某个 IDT 项读取失败）时覆盖不完整。
+            collection.sources.back().partial = (cpu.flags & KSWORD_ARK_DRIVER_INTEGRITY_RISK_TRUNCATED) != 0U
+                || cpuIntegrityHasUnverifiableRows(cpu);
             appendCpuIntegrity(collection.entries, cpu);
         }
         reportSourceDone();
