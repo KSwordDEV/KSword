@@ -33,6 +33,8 @@ $textSources = @(
     "$textApp/UI/CodeEditorWidget.cpp", "$textApp/UI/CodeTextEdit.cpp", "$textApp/UI/CodeEditorFileSession.cpp",
     "$textApp/UI/StructuredFieldView.cpp", "$textApp/UI/FieldDocument.cpp", "$textApp/UI/TypedSyntaxDocument.cpp", "$textApp/UI/DetailLayoutHost.cpp", "$textApp/UI/DetailLayoutHost.Binding.cpp",
     "$textApp/UI/DetailLayoutHost.Compatibility.cpp", "$textApp/UI/EmbeddedRowDelegate.cpp",
+    # 本测试不链接右侧外伸面板与下方动画源文件，用空实现补齐宿主的四个成员。
+    'tools/detail_layout_inactive_adapters.cpp',
     "$textApp/UI/MemoryWorkbench/MemoryRowCanvas.cpp", "$textApp/UI/MemoryWorkbench/WorkbenchTextView.cpp", "$textApp/UI/MemoryWorkbench/HexCanvasFormat.cpp",
     "$textApp/UI/FlowLayout.cpp", "$textApp/UI/ThemeStatusRole.cpp", "$textApp/UI/ThemeControlGlyphs.cpp", "$textApp/UI/SmoothScrollSupport.cpp", "$textApp/UI/FlatButtonTheme.cpp", "$textApp/UI/ThemeBinding.cpp", "$textApp/UI/ThemeAccentIcon.cpp",
     "$textApp/Internationalization/LanguageManager.cpp", 'shared/evidence/memory_workbench/MemoryTextDecode.cpp',

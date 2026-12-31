@@ -3,6 +3,7 @@
 #include "../Ksword5.1/Ksword5.1/UI/DetailLayoutRegistry.h"
 #include "../Ksword5.1/Ksword5.1/UI/CodeEditorWidget.h"
 #include "../Ksword5.1/Ksword5.1/UI/StructuredFieldView.h"
+#include "../Ksword5.1/Ksword5.1/UI/UiAnimationGate.h"
 
 #include <QApplication>
 #include <QDialog>
@@ -923,6 +924,8 @@ int main(int argc, char* argv[])
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     QApplication application(argc, argv);
     application.setQuitOnLastWindowClosed(false);
+    // 箭头展开/收起在动画开启时是逐帧过渡；本夹具断言点击后立即落定的显隐，关闭界面动画走瞬时路径。
+    ks::ui::SetGlobalUiAnimationsEnabled(false);
     if (argc > 1 && QString::fromUtf8(argv[1]) == QStringLiteral("--registry-reentry-only"))
     {
         registryReentry();

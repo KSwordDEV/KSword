@@ -59,6 +59,8 @@ namespace ks::ui
             {"registry.new_tab", "新建注册表位置页", "registry", "Ctrl+T"},
             {"registry.apply", "应用注册表修改", "registry", "Ctrl+S"},
             {"process.terminate", "结束选中进程", "process", "Alt+E"},
+            {"detail.toggle", "展开或收起当前行详情", "process", "Ctrl+I"},
+            {"detail.focus", "在列表与详情之间切换焦点", "process", "Ctrl+Shift+I"},
             {"debug.step", "内存调试单步", "debug", "F7"},
             {"debug.continue", "内存调试继续", "debug", "F9"},
             {"debug.pause", "内存调试暂停", "debug", "F12"}

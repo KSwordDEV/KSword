@@ -1,8 +1,10 @@
 // 详情卡片宽度/滚动回归：运行真实投影与分栏实现，检查静止收敛和字段裁切。
+#include "UI/DetailCardPane.h"
 #include "UI/DetailPresentation.h"
 #include "UI/StructuredFieldView.h"
 #include "UI/ThemeBinding.h"
 #include "UI/DetailFieldProjectionWidgets.h"
+#include "UI/MainSurfaceStyle.h"
 #include "theme.h"
 #include <QApplication>
 #include <QDir>
@@ -14,6 +16,7 @@
 #include <QPaintEvent>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QTextDocument>
 #include <QThreadPool>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -201,7 +204,9 @@ namespace
             {
                 continue;
             }
-            QLabel natural; // 独立原生测量器，不继承被测控件的固定高度，避免断言自证。
+            // 独立测量器，不继承被测控件的固定高度，避免断言自证；
+            // 换行规则与生产值标签相同（词边界优先，放不下时任意位置断开）。
+            ks::ui::detail_cards::ValueLabel natural(nullptr);
             natural.setFont(label->font());
             natural.setWordWrap(true);
             natural.setTextFormat(Qt::PlainText);
@@ -217,6 +222,21 @@ namespace
                     projection->width(), qPrintable(label->text()), label->height(), needed);
             }
             check(label->height() >= needed, "visible field text is clipped");
+            if (label->property("ksword_detail_field_value").toBool())
+            {
+                // 窄宽度下无空格的长值必须在标签宽度内换行：内部文档最宽一行不得超出可用宽度。
+                (void)label->heightForWidth(label->width()); // 让生产标签完成本轮排版并套用换行规则。
+                const auto* valueDocument = label->findChild<QTextDocument*>(); // 生产标签的内部文档。
+                const bool fits = !valueDocument
+                    || valueDocument->idealWidth() <= label->contentsRect().width() + 1; // 最宽一行在可用宽度内。
+                if (!fits)
+                {
+                    std::fprintf(stderr, "OVERFLOW width=%d text=%s ideal=%.1f available=%d\n",
+                        projection->width(), qPrintable(label->text()), valueDocument->idealWidth(),
+                        label->contentsRect().width());
+                }
+                check(fits, "visible value text overflows its width");
+            }
             // 自身高度足够仍可能被上层表单/虚拟卡片截断；视口裁剪则属于正常滚动。
             for (QWidget* ancestor = label->parentWidget(); ancestor && ancestor != scroll->widget();
                 ancestor = ancestor->parentWidget())
@@ -234,6 +254,35 @@ namespace
             }
             values.append(bounds);
         }
+    }
+
+    // 输入卡片详情根控件；返回其中的全宽摘要头，找不到时返回 nullptr。
+    QWidget* findSummaryHeader(QWidget* root)
+    {
+        if (!root)
+        {
+            return nullptr;
+        }
+        for (QWidget* child : root->findChildren<QWidget*>())
+        {
+            if (child->property("ksword_detail_header").toBool())
+            {
+                return child;
+            }
+        }
+        return nullptr;
+    }
+
+    // 输入摘要头中的文字标签；返回其内部文档最宽一行是否在标签可用宽度内。
+    bool labelTextFits(QLabel* label)
+    {
+        if (!label)
+        {
+            return false;
+        }
+        (void)label->heightForWidth(label->width()); // 让生产标签完成本轮排版并套用换行规则。
+        const auto* labelDocument = label->findChild<QTextDocument*>(); // 可选中标签的内部文档。
+        return !labelDocument || labelDocument->idealWidth() <= label->contentsRect().width() + 1;
     }
 }
 
@@ -277,9 +326,9 @@ int main(int argc, char** argv)
     ScrollPaintEvents scrollPaint(projection); // 真实事件诊断，不调用grab强制绘制。
     application.installEventFilter(&scrollPaint);
 
-    // 围绕单/双列临界点以及截图宽度往返，避免只验证初次布局。
+    // 围绕单/双列临界点以及截图宽度往返，避免只验证初次布局；360/340/320 对应右侧详情面板的窄宽度。
     if (!scrollPaintOnly)
-    for (int width : {916, 670, 666, 665, 664, 663, 662, 661, 660, 659, 658, 650, 648, 644, 800, 920, 1100, 480, 916})
+    for (int width : {916, 670, 666, 665, 664, 663, 662, 661, 660, 659, 658, 650, 648, 644, 800, 920, 1100, 480, 360, 340, 320, 916})
     {
         window.resize(width, 570);
         settle(350);
@@ -460,6 +509,11 @@ int main(int argc, char** argv)
     mixed.section(QStringLiteral("Object header / service dependency summary"));
     mixed.field(QStringLiteral("Address"), QStringLiteral("0xFFFF800012345678"));
     mixed.field(QStringLiteral("Type"), QStringLiteral("Token"));
+    // 无空格的长路径与哈希：窄宽度下必须在值标签内任意位置换行，不能被右侧裁掉。
+    const QString longPath = QStringLiteral(
+        "C:\\Windows\\System32\\DriverStore\\FileRepository\\ksword_long_unbroken_package_amd64_0123456789abcdef\\svchost.exe");
+    mixed.field(QStringLiteral("Image path"), longPath);
+    mixed.field(QStringLiteral("SHA256"), QStringLiteral("E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"));
     mixed.note(QStringLiteral("Evidence note: a complete full-width explanation with enough text to wrap over multiple lines. ").repeated(5));
     mixed.section(QStringLiteral("All TokenInformationClass Snapshot with a deliberately long heading to exercise title wrapping"));
     for (int index = 0; index < 24; ++index)
@@ -483,7 +537,7 @@ int main(int argc, char** argv)
         palette.setColor(QPalette::PlaceholderText, KswordTheme::TextSecondaryColor());
         application.setPalette(palette);
         ks::ui::RefreshWidgetThemeBindings();
-        for (int width : {480, 665, 916})
+        for (int width : {340, 480, 665, 916})
         {
             window.resize(width, 570);
             settle(400);
@@ -510,6 +564,143 @@ int main(int argc, char** argv)
         }
     }
     window.hide();
+
+    // 值标签在 setText 之后再改对齐或重建内部文本控件，仍保持任意位置换行，不退回按词换行。
+    {
+        const QString unbroken = QStringLiteral("0123456789ABCDEF").repeated(8); // 无任何换行机会的长值（如哈希）。
+        ks::ui::detail_cards::ValueLabel wrapped(nullptr); // 被测值标签，与卡片字段值同样配置。
+        wrapped.setWordWrap(true);
+        wrapped.setTextFormat(Qt::PlainText);
+        wrapped.setTextInteractionFlags(Qt::TextSelectableByMouse);
+        wrapped.setText(unbroken);
+        wrapped.resize(120, 40);
+        const int expected = wrapped.heightForWidth(120); // 任意位置换行后的多行高度。
+        check(expected > wrapped.fontMetrics().height() * 2, "unbroken value wraps anywhere");
+        wrapped.setAlignment(Qt::AlignRight | Qt::AlignTop);
+        check(wrapped.heightForWidth(120) == expected, "value label keeps anywhere wrap after an alignment change");
+        wrapped.setTextInteractionFlags(Qt::NoTextInteraction);
+        wrapped.setTextInteractionFlags(Qt::TextSelectableByMouse);
+        check(wrapped.heightForWidth(120) == expected, "value label keeps anywhere wrap after its text control is rebuilt");
+    }
+
+    // 列表页卡片详情：安装后摘要头随标题显隐，镜像随原视图同步文档与摘要，换对象时卡片滚回顶部。
+    QWidget paneWindow; // 模拟主窗口中的列表页详情区。
+    auto* paneLayout = new QVBoxLayout(&paneWindow); // 详情区零留白根布局。
+    paneLayout->setContentsMargins(0, 0, 0, 0);
+    auto* paneSource = new ks::ui::StructuredFieldView(&paneWindow); // 列表页详情的规范文档源。
+    paneLayout->addWidget(paneSource);
+    paneSource->setDocument(document);
+    check(ks::ui::InstallDetailCardPane(paneSource), "card pane installs on a plain field view");
+    check(!ks::ui::InstallDetailCardPane(paneSource), "card pane installs only once");
+    check(ks::ui::HasDetailCardPane(paneSource), "installed card pane is found again");
+    check(!ks::ui::HasDetailCardPane(source), "plain projection is not reported as a card pane");
+    check(paneSource->parentWidget() == &paneWindow, "card pane keeps the field view in its original parent");
+    QWidget mirrorWindow; // 模拟主窗口右侧伸出的详情面板。
+    mirrorWindow.setProperty("ksword_main_surface_hierarchy", true); // 与右侧详情面板相同的主工作区层级标记。
+    auto* mirrorLayout = new QVBoxLayout(&mirrorWindow); // 面板正文零留白根布局。
+    mirrorLayout->setContentsMargins(0, 0, 0, 0);
+    QPointer<QWidget> mirrorRoot = ks::ui::CreateDetailCardMirror(paneSource, &mirrorWindow); // 被测镜像。
+    check(bool(mirrorRoot), "card pane mirror is created");
+    check(ks::ui::CreateDetailCardMirror(source, &mirrorWindow) == nullptr, "mirror requires an installed card pane");
+    if (mirrorRoot)
+    {
+        mirrorLayout->addWidget(mirrorRoot);
+    }
+    paneWindow.resize(340, 520);
+    mirrorWindow.resize(360, 520);
+    paneWindow.show();
+    mirrorWindow.show();
+    settle(400);
+    QWidget* paneHeader = findSummaryHeader(paneSource); // 原视图的摘要头。
+    QWidget* mirrorHeader = findSummaryHeader(mirrorRoot); // 镜像的摘要头。
+    check(paneHeader && !paneHeader->isVisible(), "empty summary hides the header");
+    check(mirrorHeader && !mirrorHeader->isVisible(), "empty summary hides the mirror header");
+    // 取色来源：普通窗口里的卡片视图沿用窗口底色；带主工作区层级标记的窗口里使用数据面色（与表格同层）。
+    check(ks::ui::DetailCanvasColor(paneHeader) == KswordTheme::WindowColor(),
+        "card pane outside the main surface keeps the window canvas");
+    check(ks::ui::DetailCanvasColor(mirrorHeader) == ks::ui::MainWindowSurfaceColors().content,
+        "card pane in a main-surface window uses the data surface");
+    ks::ui::DetailCardSummary summary; // 与进程页同形的摘要：名称 · PID、映像路径、判定。
+    summary.identityKey = QStringLiteral("p:1234");
+    summary.title = QStringLiteral("svchost.exe  \u00B7  PID 1234");
+    summary.subtitle = longPath;
+    summary.verdictText = QStringLiteral("Suspicious");
+    summary.verdictLevel = ks::ui::VerdictLevel::Suspicious;
+    ks::ui::SetDetailCardSummary(paneSource, summary);
+    settle(250);
+    check(paneHeader && paneHeader->isVisible(), "summary title shows the header");
+    check(mirrorHeader && mirrorHeader->isVisible(), "mirror header follows the summary");
+    QLabel* mirrorTitle = mirrorHeader
+        ? mirrorHeader->findChild<QLabel*>(QStringLiteral("ksword_detail_summary_title")) : nullptr; // 镜像标题。
+    check(mirrorTitle && mirrorTitle->text() == summary.title, "mirror header shows the same title");
+    QLabel* paneSubtitle = paneHeader
+        ? paneHeader->findChild<QLabel*>(QStringLiteral("ksword_detail_summary_subtitle")) : nullptr; // 原视图副标题。
+    check(paneSubtitle && paneSubtitle->isVisible(), "summary subtitle is shown");
+    check(labelTextFits(paneSubtitle), "long subtitle overflows the summary header");
+    QLabel* paneVerdict = paneHeader
+        ? paneHeader->findChild<QLabel*>(QStringLiteral("ksword_detail_summary_verdict")) : nullptr; // 摘要头判定。
+    check(paneVerdict && paneVerdict->isVisible() && paneVerdict->text() == summary.verdictText,
+        "summary verdict is shown");
+
+    // 同一对象的周期刷新保留阅读位置；换对象时原视图与镜像都滚回顶部。
+    auto* paneScroll = paneSource->findChild<QScrollArea*>(); // 原视图卡片正文滚动区。
+    auto* mirrorScroll = mirrorRoot ? mirrorRoot->findChild<QScrollArea*>() : nullptr; // 镜像卡片正文滚动区。
+    check(paneScroll && mirrorScroll, "card pane and mirror own a card scroll area");
+    if (paneScroll && mirrorScroll)
+    {
+        paneScroll->verticalScrollBar()->setValue(paneScroll->verticalScrollBar()->maximum());
+        mirrorScroll->verticalScrollBar()->setValue(mirrorScroll->verticalScrollBar()->maximum());
+        settle(200);
+        check(paneScroll->verticalScrollBar()->value() > 0 && mirrorScroll->verticalScrollBar()->value() > 0,
+            "card pane and mirror can scroll");
+        ks::ui::SetDetailCardSummary(paneSource, summary);
+        check(paneScroll->verticalScrollBar()->value() > 0, "same identity keeps the reading position");
+        summary.identityKey = QStringLiteral("p:5678");
+        summary.title = QStringLiteral("explorer.exe  \u00B7  PID 5678");
+        ks::ui::SetDetailCardSummary(paneSource, summary);
+        check(paneScroll->verticalScrollBar()->value() == 0, "identity change scrolls the card pane to the top");
+        check(mirrorScroll->verticalScrollBar()->value() == 0, "identity change scrolls the mirror to the top");
+    }
+
+    // 镜像随原视图文档同步；换对象时两处摘要头各自等自己的卡片显示新文档后再切换；窄宽度下长值不被裁切。
+    paneSource->setDocument(mixed);
+    const QString previousTitle = summary.title; // 上一个对象（卡片仍在显示）的标题。
+    summary.identityKey = QStringLiteral("p:9000");
+    summary.title = QStringLiteral("lsass.exe  \u00B7  PID 9000");
+    ks::ui::SetDetailCardSummary(paneSource, summary);
+    QLabel* paneTitle = paneHeader
+        ? paneHeader->findChild<QLabel*>(QStringLiteral("ksword_detail_summary_title")) : nullptr; // 原视图标题。
+    check(paneTitle && paneTitle->text() == previousTitle, "card pane header waits for the new cards");
+    check(mirrorTitle && mirrorTitle->text() == previousTitle, "mirror header waits for the new cards");
+    settle(400);
+    check(paneTitle && paneTitle->text() == summary.title, "card pane header switches with the new cards");
+    check(mirrorTitle && mirrorTitle->text() == summary.title, "mirror header switches with the new cards");
+    auto* mirrorView = qobject_cast<ks::ui::StructuredFieldView*>(mirrorRoot.data()); // 镜像的规范文档持有者。
+    check(mirrorView && mirrorView->document() == paneSource->document(), "mirror follows the source document");
+    checkRows(paneSource);
+    if (mirrorRoot)
+    {
+        checkRows(mirrorRoot);
+    }
+
+    // 没有对象时摘要头隐藏；镜像销毁后原视图继续更新，不访问已销毁的镜像。
+    summary = ks::ui::DetailCardSummary();
+    ks::ui::SetDetailCardSummary(paneSource, summary);
+    settle(100);
+    check(paneHeader && !paneHeader->isVisible(), "cleared summary hides the header");
+    check(mirrorHeader && !mirrorHeader->isVisible(), "cleared summary hides the mirror header");
+    delete mirrorRoot.data();
+    paneSource->setDocument(document);
+    summary.identityKey = QStringLiteral("p:4");
+    summary.title = QStringLiteral("System  \u00B7  PID 4");
+    ks::ui::SetDetailCardSummary(paneSource, summary);
+    // 新文档的卡片尚未显示：摘要头保持上一次（无对象）的隐藏状态，不提前显示新标题。
+    check(paneHeader && !paneHeader->isVisible(), "summary waits for the new object's cards");
+    settle(200);
+    check(paneHeader && paneHeader->isVisible(), "card pane keeps updating after its mirror is destroyed");
+    check(paneTitle && paneTitle->text() == summary.title, "card pane header shows the new object with its cards");
+    paneWindow.hide();
+    mirrorWindow.hide();
     QThreadPool::globalInstance()->waitForDone();
     std::printf("DETAIL_CARD_RESIZE_CHECKS=%d FAILURES=%d\n", checks, failures);
     return failures ? 1 : 0;

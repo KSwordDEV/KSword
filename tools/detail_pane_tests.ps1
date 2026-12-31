@@ -30,7 +30,12 @@ $detailSources = @(
     "$detailApp/UI/FlowLayout.cpp", "$detailApp/UI/ThemeStatusRole.cpp", "$detailApp/UI/ThemeControlGlyphs.cpp",
     "$detailApp/UI/SmoothScrollSupport.cpp", "$detailApp/UI/FlatButtonTheme.cpp", "$detailApp/UI/ThemeBinding.cpp", "$detailApp/UI/ThemeAccentIcon.cpp", "$detailApp/Internationalization/LanguageManager.cpp",
     # 编辑器与字段视图共用的页内进度行（按需创建）及其阶段计数格式化。
-    "$detailApp/UI/InlineProgressStrip.cpp", "$detailApp/UI/ProgressStripSlot.cpp", "$detailApp/UI/CollectionSummaryLine.cpp"
+    "$detailApp/UI/InlineProgressStrip.cpp", "$detailApp/UI/ProgressStripSlot.cpp", "$detailApp/UI/CollectionSummaryLine.cpp",
+    # 自适应右侧面板、详情键盘动作与下方展开动画：Binding.cpp 直接调用面板与动画，面板的快捷键回调进入键盘动作；面板依赖帧节拍、动画开关与主工作区配色。
+    "$detailApp/UI/DetailLayoutHost.Adaptive.cpp", "$detailApp/UI/DetailLayoutHost.Keyboard.cpp", "$detailApp/UI/DetailLayoutHost.Motion.cpp", "$detailApp/UI/DetailSidePanel.cpp",
+    "$detailApp/UI/FeatureNavigatorMotion.cpp", "$detailApp/UI/UiAnimationGate.cpp", "$detailApp/UI/MainSurfaceStyle.cpp",
+    # 夹具从不启用右侧面板：卡片镜像两个入口用“未安装卡片视图”适配，快捷键登记表用“不登记”适配，不拉入整条卡片投影链与运行时控制目录。
+    'tools/detail_pane_side_adapters.cpp'
 )
 $detailMoc = Join-Path $detailOutput 'detail_pane_moc_CodeEditorWidget.cpp'
 & (Join-Path $detailQt 'bin/moc.exe') (Join-Path $detailRepository "$detailApp/UI/CodeEditorWidget.h") -o $detailMoc
@@ -47,7 +52,8 @@ $detailSources += $detailProgressMoc
 $detailObjects = @()
 $detailHeaders = @('UI/DetailLayoutHost.h', 'UI/DetailLayoutRegistry.h', 'UI/CodeEditorWidget.h',
     'UI/CodeTextEdit.h', 'UI/StructuredFieldView.h', 'UI/InlineProgressStrip.h', 'UI/ProgressStripSlot.h',
-    'theme.h', 'SettingsDock/AppearanceSettings.h')
+    'UI/DetailSidePanel.h', 'UI/DetailCardPane.h', 'UI/FeatureNavigatorMotion.h', 'UI/UiAnimationGate.h',
+    'UI/MainSurfaceStyle.h', 'UI/ShortcutRegistry.h', 'theme.h', 'SettingsDock/AppearanceSettings.h')
 $detailHeaderTime = ($detailHeaders | ForEach-Object {
     (Get-Item -LiteralPath (Join-Path $detailRepository ($detailApp + '/' + $_))).LastWriteTimeUtc
 } | Sort-Object -Descending | Select-Object -First 1)

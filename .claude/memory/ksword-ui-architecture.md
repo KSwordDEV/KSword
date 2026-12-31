@@ -595,6 +595,17 @@ KSword 主程序位于 `Ksword5.1/Ksword5.1`（Qt 6.9.3 Widgets + Qt Advanced Do
 
 - 2026-10-25 分区标题默认值：GroupBoxStyle统一普通/参数/设置/弹窗/详情的卡片内部标题与字号预留；组框layout归零，QSS独占正文padding。独立卡片左右16、标题left16/top10；embedded借外卡16、left0/top0，区内8/参数分区16，无标题top4保留。StylePrimaryGroup已绑定后改变参数角色也要替换同一ThemeBinding回调；字体事件沿现有队列且!m_applying。默认组框可忽略完整共享GLOBAL_DIALOG_THEME/DETAIL_FRAMEWORK根块，但残余业务QSS仍阻止接管。不要再从finish/Fold写layout标题top22/8。热键/钩子的程序快捷键复用唯一WindowGlobalHotkeyTab首显后台枚举，PE Accelerator资源与R0注册热键保持分表，不能用资源填充掩盖驱动失败。详见docs/UI分区标题与热键页面修复-20261025.md；启动法律正文独立legalFont13，其余字号不变。
 
+- 2026-12-31 自适应详情（进程列表页试点，未编译）：
+  - 窗口右侧外伸的详情面板只是 BottomCollapsed 的子状态（`m_sideActive`），不是新的 DetailDisplayScheme；侧/底切换绝不推进 `m_bindingGeneration`（否则 prepareHostUi 的代次不变式判定被重绑而提前退出）。页面用 `setAdaptiveSidePanel(pageKey)` 选择，状态存 QSettings `DetailLayout/<pageKey>/sidePanelClosed|sidePanelCollapsed`（持久化清单 `qs_detail_layout`）。
+  - 面板 `UI/DetailSidePanel` 是主窗口（不是页面）的 Qt::Tool 子窗口：挂在页面下会被主窗口 QSS 的透明规则波及。自己画不透明底；显示不激活、不 raise。窗口最大化/最小化以 `IsZoomed/IsIconic` 为准（Qt 状态拖拽还原后会陈旧）。
+  - Alt+F4 在面板上是 WM_CLOSE，转交主窗口；顶层 Tool 窗口绝不能 ignore QCloseEvent（Qt 6 quit() 逐个关闭顶层窗口，有一个拒绝就中止退出，救援实例会退不出去）。
+  - 下方展开/收起动画（`DetailLayoutHost.Motion.cpp`）复用 FeatureNavigatorMotion；目标高度必须与 QSplitter 的取整一致（表格份额四舍五入，余数给详情），否则结束时跳 1px。同步布局回调可能删掉宿主，动画引擎与 applyBottomStrategy 在回调后都要先确认对象仍存活。
+  - `DetailLayoutHost.Binding.cpp` 新调用的任何类外成员，都要在 `tools/test_detail_layout_first_frame.py` 的 BUSINESS_ADAPTERS 加同签名“不启用”桩（CI 会跑），本地只编 Binding 的脚本链接 `tools/detail_layout_inactive_adapters.cpp`。
+  - 列表详情卡片化：`UI/DetailCardPane`（原视图原地改成摘要头 + 卡片，镜像给外伸面板）；值标签改为可在任意处换行（`ValueLabel`，影响所有详情弹窗）。
+  - 采集摘要覆盖层：`UI/CollectionSummaryOverlay`，摘要行与 ⓘ 是表格视图（不是视口）的兄弟子控件；底色在 Paint 事件里画（背景图模式下主窗口 QSS 会把 QLabel 背景强制透明）。
+  - 键盘入口：外伸面板与把手在别的顶层窗口里，Tab 链和无鼠标模式都进不去（后者只遍历活动窗口、跳过子顶层窗口）；把手不取焦点，面板被鼠标点中会成为活动窗口。展开/收起走快捷键 `detail.toggle`（Ctrl+I，作用域 `process`：与“结束选中进程”同处生效，作用域不同则快捷键管理查不出冲突），挂两处：分隔器（WidgetWithChildrenShortcut）与面板窗口（WindowShortcut），关自动重复。侧栏在“展开 ↔ 把手”之间切换，下方折叠时切换下方详情。进面板内容走第二个快捷键 `detail.focus`（Ctrl+Shift+I，同一作用域与挂法）：主窗口按下时先展开把手、排队到按键处理后 `activateWindow` 面板并聚焦正文里第一个 Tab 可达控件（沿焦点链找，正文没有就落到“收起”按钮）；面板里再按一次激活主窗口、焦点回表格；下方折叠时在表格与下方详情间切换。程序只在这个动作里主动 activateWindow 面板（鼠标点进面板也会让它成为活动窗口），选中刷新照旧不激活。判断“焦点在面板里”用 `QApplication::activeWindow() == panel`，不用 `QWidget::isActiveWindow()`（Tool 窗口在样式开启共享激活时会随父窗口报告活动）。F6/Shift+F6 已被无鼠标模式“下一个/上一个操作区域”占用（作用域 navigation，与所有作用域都算重叠），别用。面板成为活动窗口后无鼠标模式照常工作（它的 navigationWindow 取活动窗口）。快捷键创建在 Adaptive.cpp，动作在 Keyboard.cpp，两者都不进首帧夹具；首帧夹具只编 DetailLayoutHost.cpp/Binding.cpp/Compatibility.cpp，新代码别放进这三个文件。
+  - 本地 `tools/detail_pane_tests.ps1` 本来就链接不过（缺 AsyncOperation.cpp、CodeEditorWidget.State/Export.cpp 等）；登记表桩在 `detail_pane_side_adapters.cpp`，补齐其它源文件前别把它当回归证据。
+
 ## 入口与提示的清晰度（2026-12-30 全工程排查后）
 
 - 图标按钮只有动作通用（刷新、复制、搜索、关闭、导出）时才可以不带文字；同一行不同动作不得共用图标，播放/暂停/停止图标只表示开始/暂停/停止。给图标按钮补文字时去掉 `ApplyCompactIconButtonMetrics`/`ApplyStandardIconButtonMetrics`，`QToolButton` 另设 `ToolButtonTextBesideIcon`，行宽可能超出时换 `FlowLayout`。

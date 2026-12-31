@@ -162,14 +162,14 @@ namespace process_progress_strips
         }
 
         // createSignatureFillStrip 作用：创建进程列表页的签名校验进度行与它的停滞计时器。
-        // 传入：page 为进程列表页；pageLayout 为页主布局；anchor 为页底摘要行。
+        // 传入：page 为进程列表页；pageLayout 为页主布局；anchor 为判定说明条。
         // 传出：新建的进度行（默认隐藏，不占位）。
         ks::ui::InlineProgressStrip* createSignatureFillStrip(
             QWidget* page,
             QBoxLayout* pageLayout,
             QWidget* anchor)
         {
-            // 进度行：标记属性用于后续查找；放在摘要行正下方，找不到摘要行时追加到页尾。
+            // 进度行：标记属性用于后续查找；放在判定说明条正下方，找不到说明条时追加到页尾。
             auto* const strip = new ks::ui::InlineProgressStrip(page);
             strip->setProperty(kSignatureFillProperty, kSignatureFillMarkerValue);
             const int insertIndex = insertionIndexAfter(pageLayout, anchor, kSignatureFillProperty);

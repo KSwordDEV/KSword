@@ -32,7 +32,9 @@ $cardSources = @(
     'UI/TabHierarchyTransition.cpp', 'UI/SmoothScrollSupport.cpp',
     'UI/FlowLayout.cpp', 'Internationalization/LanguageManager.cpp',
     # 字段视图的页内进度行（大文档投影时按需创建）及其阶段计数格式化。
-    'UI/InlineProgressStrip.cpp', 'UI/ProgressStripSlot.cpp', 'UI/CollectionSummaryLine.cpp'
+    'UI/InlineProgressStrip.cpp', 'UI/ProgressStripSlot.cpp', 'UI/CollectionSummaryLine.cpp',
+    # 列表页卡片详情（摘要头 + 卡片 + 镜像）及摘要头判定文字的取色。
+    'UI/DetailCardPane.cpp', 'UI/VerdictPresentation.cpp'
 )
 $cardIncludes = @(('/I' + $cardRoot), ('/I' + $cardApp), ('/external:I' + (Join-Path $VcRoot 'include'))) # 编译器与项目头搜索路径。
 foreach ($cardModule in @('', 'QtCore', 'QtGui', 'QtWidgets', 'QtSvg', 'QtConcurrent', 'QtOpenGLWidgets', 'QtOpenGL')) {

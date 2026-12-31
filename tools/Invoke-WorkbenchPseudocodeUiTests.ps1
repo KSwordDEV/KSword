@@ -49,6 +49,8 @@ $cPageSources = @(
     "$cPageApp/UI/CodeEditorWidget.cpp", "$cPageApp/UI/CodeEditorWidget.Export.cpp", "$cPageApp/UI/CodeTextEdit.cpp", "$cPageApp/UI/CodeEditorFileSession.cpp",
     "$cPageApp/UI/StructuredFieldView.cpp", "$cPageApp/UI/FieldTreeModel.cpp", "$cPageApp/UI/FieldDocument.cpp", "$cPageApp/UI/TypedSyntaxDocument.cpp", "$cPageApp/UI/DetailLayoutHost.cpp", "$cPageApp/UI/DetailLayoutHost.Binding.cpp",
     "$cPageApp/UI/DetailLayoutHost.Compatibility.cpp", "$cPageApp/UI/EmbeddedRowDelegate.cpp",
+    # 本测试不链接右侧外伸面板与下方动画源文件，用空实现补齐宿主的四个成员。
+    'tools/detail_layout_inactive_adapters.cpp',
     "$cPageApp/UI/FlowLayout.cpp", "$cPageApp/UI/ThemeStatusRole.cpp", "$cPageApp/UI/ThemeControlGlyphs.cpp",
     "$cPageApp/UI/SmoothScrollSupport.cpp", "$cPageApp/UI/FlatButtonTheme.cpp", "$cPageApp/UI/ThemeBinding.cpp", "$cPageApp/UI/ThemeAccentIcon.cpp",
     "$cPageApp/UI/PrimaryPageStyle.cpp", "$cPageApp/UI/MainSurfaceStyle.cpp", "$cPageApp/UI/PageControlStyle.cpp",
