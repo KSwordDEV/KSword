@@ -259,7 +259,7 @@ bool OfflineSegmentOverview::openSegment(const QString& path, std::optional<Samp
             }; // 读档与全历史传播投影使用同一取消令牌，不再开第二个后台任务。
             token.reportProgress(0, 0, QStringLiteral("读取采样数据"), 0, 2); // 阶段 1/2：逐段读取并校验。
             // 已读条数随读取推进上报；总量未知，进度行显示忙碌条加“已读 N 条”。阶段沿用上一次。
-            const ReadProgress rowsRead = [&token](quint64 rows) {
+            const OfflineReadProgress rowsRead = [&token](quint64 rows) {
                 token.reportProgress(static_cast<qint64>(rows), 0);
             };
             auto result = ReadOfflineSegment(requested.path, canceled,

@@ -10,7 +10,7 @@ namespace ks::behavior_analysis
 {
 // 主流读取完成后复用正式网络读侧，不启动采集、不取得writer或目标进程控制权。
 void AppendOfflineNetworkReplay(SegmentSnapshot& snapshot, const SampleRequest& expected,
-    const CancelCheck& isCanceled, quint64 maxSegments, const SegmentRowWindow& window, ReadProgressCounter* progress)
+    const CancelCheck& isCanceled, quint64 maxSegments, const SegmentRowWindow& window, OfflineReadProgressCounter* progress)
 {
     namespace project = Ksword::BehaviorAnalysis;
     if (snapshot.end == SegmentEnd::Canceled || snapshot.end == SegmentEnd::WrongSample || isCanceled())

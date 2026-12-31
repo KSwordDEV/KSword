@@ -7,21 +7,21 @@
 
 namespace ks::behavior_analysis
 {
-    // ReadProgress：离线读取的进度回调。
+    // OfflineReadProgress：离线读取的进度回调。
     // - 参数 rowsRead：本次读取已经核验过的记录条数（各来源累计，含最近窗口以外的记录）；
     // - 调用线程：读取所在的工作线程，回调里不得访问 QObject，由调用方自行转交界面；
     // - 回调只用于显示，不能借它取消读取；取消仍只看读取函数的 CancelCheck。
-    using ReadProgress = std::function<void(quint64 rowsRead)>;
+    using OfflineReadProgress = std::function<void(quint64 rowsRead)>;
 
-    // ReadProgressCounter：把逐块累加的已读条数按步长节流后交给 ReadProgress。
+    // OfflineReadProgressCounter：把逐块累加的已读条数按步长节流后交给 OfflineReadProgress。
     // 调用方式：ReadOfflineSegment 在栈上创建一个实例，把指针传给各读取路径；
     //          各路径在每个已核验块的回调开头调用 add(本块条数)，读取结束前调用 flush()。
     // 只在单个工作线程内使用，没有加锁。
-    class ReadProgressCounter final
+    class OfflineReadProgressCounter final
     {
     public:
         // 构造：callback 可为空，空时 add/flush 只计数不回调。
-        explicit ReadProgressCounter(ReadProgress callback)
+        explicit OfflineReadProgressCounter(OfflineReadProgress callback)
             : m_callback(std::move(callback))
         {
         }
@@ -60,7 +60,7 @@ namespace ks::behavior_analysis
 
     private:
         static constexpr quint64 kReportStep = 512; // 每读 512 条回调一次，界面侧另有约 100ms 合并。
-        ReadProgress m_callback; // 调用方提供的进度回调，可为空。
+        OfflineReadProgress m_callback; // 调用方提供的进度回调，可为空。
         quint64 m_rows = 0; // 已累计的记录条数。
         quint64 m_reported = 0; // 最近一次回调时的条数。
     };

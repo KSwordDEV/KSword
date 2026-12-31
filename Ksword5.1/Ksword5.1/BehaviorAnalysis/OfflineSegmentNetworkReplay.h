@@ -9,5 +9,5 @@ namespace ks::behavior_analysis
 // progress 可选：每个已核验的网络包计 1 条读取进度，不影响取消与发布判定。
 void AppendOfflineNetworkReplay(SegmentSnapshot& snapshot, const SampleRequest& expected,
     const CancelCheck& isCanceled, quint64 maxSegments, const SegmentRowWindow& window,
-    ReadProgressCounter* progress = nullptr);
+    OfflineReadProgressCounter* progress = nullptr);
 }

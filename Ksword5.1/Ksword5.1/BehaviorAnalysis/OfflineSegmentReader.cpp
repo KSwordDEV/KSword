@@ -484,7 +484,7 @@ namespace
 // progress 可选：每个已核验块按条数累加到读取进度，不影响取消与发布判定。
 SegmentSnapshot ReadStandalone(const QString& path, const CancelCheck& isCanceled, const SampleRequest* expected,
     bool* qtLive = nullptr, bool* callback = nullptr, const SegmentRowWindow& window = {},
-    ReadProgressCounter* progress = nullptr)
+    OfflineReadProgressCounter* progress = nullptr)
 {
     SegmentSnapshot snapshot; // 只有通过实际检查的数据才发布。
     snapshot.path = path;
@@ -867,7 +867,7 @@ void FinishProjectReplay(const SampleRequest& expected, std::deque<SegmentRow>& 
 // 同一采样的连续 Qt raw 文件逐段整体验证，找不到下一段时只报告已验证的中间前缀。
 SegmentSnapshot ReadQtRawReplay(const QString& path, const CancelCheck& isCanceled, const SampleRequest& expected,
     const project::ProjectDocument& document, const std::string& sampleId, quint64 maxSegments,
-    const SegmentRowWindow& window, ReadProgressCounter* progress = nullptr)
+    const SegmentRowWindow& window, OfflineReadProgressCounter* progress = nullptr)
 {
     SegmentSnapshot snapshot; // 返回页只拥有已验证的文件信息及观测行。
     snapshot.path = path;
@@ -1014,7 +1014,7 @@ SegmentSnapshot ReadQtRawReplay(const QString& path, const CancelCheck& isCancel
 SegmentSnapshot ReadApiFollowReplay(const QString& path, const CancelCheck& isCanceled, const SampleRequest& expected,
     const project::ProjectDocument& document, const std::string& sampleId, quint64 maxSegments,
     SegmentProjection projection, bool& mixedEtw, const SegmentRowWindow& window, replay_detail::ApiCursor* cursor,
-    ReadProgressCounter* progress = nullptr)
+    OfflineReadProgressCounter* progress = nullptr)
 {
     Ksword::BehaviorAnalysis::Rules::ApiPresetLoadCache behaviorRules;
     const auto behaviorDatabase = PrepareBehaviorDatabase(cursor, behaviorRules);
@@ -1247,7 +1247,7 @@ SegmentSnapshot ReadApiFollowReplay(const QString& path, const CancelCheck& isCa
 SegmentSnapshot ReadEtwReplay(const QString& path, const CancelCheck& isCanceled, const SampleRequest& expected,
     const project::ProjectDocument& document, const std::string& sampleId, quint64 maxSegments,
     project::ProjectEvidenceLane lane, const SegmentRowWindow& window, replay_detail::EtwCursor* cursor,
-    ReadProgressCounter* progress = nullptr)
+    OfflineReadProgressCounter* progress = nullptr)
 {
     Ksword::BehaviorAnalysis::Rules::ApiPresetLoadCache behaviorRules;
     const auto behaviorDatabase = PrepareBehaviorDatabase(cursor, behaviorRules);
@@ -1521,7 +1521,7 @@ void AddMixedEtwReplay(SegmentSnapshot& api, SegmentSnapshot etw)
 // 读取已登记采样的回调首批。整段与冻结描述同时通过才返回可展示的快照。
 SegmentSnapshot ReadCallbackReplay(const QString& path, const CancelCheck& isCanceled, const SampleRequest& expected,
     const project::ProjectDocument& document, const std::string& sampleId, const SegmentRowWindow& window,
-    ReadProgressCounter* progress = nullptr)
+    OfflineReadProgressCounter* progress = nullptr)
 {
     SegmentSnapshot snapshot; // 失败和取消都只返回本次请求状态。
     snapshot.path = path;
@@ -1599,7 +1599,7 @@ SegmentSnapshot ReadCallbackReplay(const QString& path, const CancelCheck& isCan
 // progress 可选：转交给实际执行读取的各条路径，累计本次读取已核验的记录条数。
 SegmentSnapshot ReadProjectReplay(const QString& path, const CancelCheck& isCanceled, const SampleRequest& expected,
     quint64 maxSegments, SegmentProjection projection, const SegmentRowWindow& window, replay_detail::State* state,
-    ReadProgressCounter* progress = nullptr)
+    OfflineReadProgressCounter* progress = nullptr)
 {
     SegmentSnapshot snapshot; // 仅发布连续通过验证的归档前缀或失败回执。
     snapshot.path = path;
@@ -1824,9 +1824,9 @@ void ProjectIncrementalBehavior(SegmentSnapshot& snapshot, const CancelCheck& is
 // 项目请求进入多段只读回放；独立文件完整核验后按原序号返回有界窗口。
 SegmentSnapshot ReadOfflineSegment(const QString& path, const CancelCheck& isCanceled, const SampleRequest* expected,
     quint64 maxProjectSegments, SegmentProjection projection, const SegmentRowWindow& window,
-    const std::shared_ptr<OfflineSegmentReadSession>& session, const ReadProgress& progress)
+    const std::shared_ptr<OfflineSegmentReadSession>& session, const OfflineReadProgress& progress)
 {
-    ReadProgressCounter counter(progress); // 本次读取的已核验条数，各路径按块累加；回调为空时只计数。
+    OfflineReadProgressCounter counter(progress); // 本次读取的已核验条数，各路径按块累加；回调为空时只计数。
     std::unique_lock<std::mutex> sessionLock;
     std::optional<replay_detail::State> staged;
     if (session && expected && !maxProjectSegments && projection == SegmentProjection::Overview && window.latest())

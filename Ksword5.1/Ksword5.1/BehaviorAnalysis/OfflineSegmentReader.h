@@ -367,5 +367,5 @@ namespace ks::behavior_analysis
     SegmentSnapshot ReadOfflineSegment(const QString& path, const CancelCheck& isCanceled,
         const SampleRequest* expected = nullptr, quint64 maxProjectSegments = 0,
         SegmentProjection projection = SegmentProjection::Overview, const SegmentRowWindow& window = {},
-        const std::shared_ptr<OfflineSegmentReadSession>& session = {}, const ReadProgress& progress = {});
+        const std::shared_ptr<OfflineSegmentReadSession>& session = {}, const OfflineReadProgress& progress = {});
 }
