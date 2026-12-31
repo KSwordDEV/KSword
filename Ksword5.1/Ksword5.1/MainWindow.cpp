@@ -8331,6 +8331,28 @@ void MainWindow::initMenus()
                 });
         });
 
+    // 本页引导：重看当前页面的逐页引导（忽略已记录进度）；实现见 MainWindow.PageTour.cpp。
+    // Shift+F1 在菜单收起时也可用（窗口级快捷键），独立窗口沿用同一绑定；当前页没有引导时菜单项禁用。
+    QAction* const pageTourAction = m_optionsMenu->addAction(QStringLiteral("本页引导"));
+    languageManager.bindText(pageTourAction, QStringLiteral("menu.page_tour"), QStringLiteral("本页引导"));
+    pageTourAction->setToolTip(QStringLiteral("重新查看当前页面的简短介绍"));
+    pageTourAction->setShortcut(QKeySequence(QStringLiteral("Shift+F1")));
+    pageTourAction->setShortcutContext(Qt::WindowShortcut);
+    addAction(pageTourAction);
+    ks::ui::ShortcutRegistry::instance().bindAction(
+        QStringLiteral("app.page_tour"), QStringLiteral("重看本页引导"), QStringLiteral("application"), pageTourAction);
+    connect(pageTourAction, &QAction::triggered, this, [this]()
+        {
+            QTimer::singleShot(0, this, [this]()
+                {
+                    startCurrentPageTour(true);
+                });
+        });
+    connect(m_optionsMenu, &QMenu::aboutToShow, this, [this, pageTourAction]()
+        {
+            pageTourAction->setEnabled(currentPageHasTour());
+        });
+
     m_optionsMenu->addSeparator();
 
     QAction* const licenseAction = m_optionsMenu->addAction(QStringLiteral("许可证"));
@@ -8561,6 +8583,7 @@ void MainWindow::initMenus()
     settingsAction->setObjectName(QStringLiteral("ksMenuSettingsAction"));
     pluginAction->setObjectName(QStringLiteral("ksMenuPluginManagerAction"));
     featureTourAction->setObjectName(QStringLiteral("ksMenuFeatureTourAction"));
+    pageTourAction->setObjectName(QStringLiteral("ks_menu_page_tour_action"));
     kernelHookWizardAction->setObjectName(QStringLiteral("ksMenuKernelHookWizardAction"));
     rescueAction->setObjectName(QStringLiteral("ksMenuRescueAction"));
     secureDeskAction->setObjectName(QStringLiteral("ksMenuSecureDeskAction"));

@@ -5008,6 +5008,15 @@
     <ClInclude Include="UI\PersistenceManagerPageState.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="UI\PageTour.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\PageTourListSteps.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\PageTours\PageTourTables.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp">
@@ -5095,9 +5104,6 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="MainWindow.FirstRunTour.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="MainWindow.ListPageTour.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="FileDock\IrpBuilderCatalog.cpp">
@@ -5332,6 +5338,45 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="UI\FeatureNavigatorTrackOrder.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\PageTour.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\PageTourListSteps.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\PageTours\PageTourTable.Process.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\PageTours\PageTourTable.Kernel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\PageTours\PageTourTable.FileRegistryHandle.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\PageTours\PageTourTable.MonitorScannerMinidump.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\PageTours\PageTourTable.NetworkServicePrivilege.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\PageTours\PageTourTable.StartupDriverHardware.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\PageTours\PageTourTable.Misc.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\PageTours\PageTourTable.DiskEditor.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\PageTours\PageTourTable.Memory.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\PageTours\PageTourTable.Lab.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="MainWindow.PageTour.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>

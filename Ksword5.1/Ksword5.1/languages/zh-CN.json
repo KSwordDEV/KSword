@@ -8,6 +8,7 @@
   "text_direction": "ltr",
   "fallback": "en-US",
   "translations": {
+    "menu.page_tour": "本页引导",
     "minidump.status.parse_cancelled": "已停止解析，可重新解析或选择其它文件。",
     "menu.feature_tour": "新手引导",
     "menu.feature_navigator": "功能目录",
@@ -8031,6 +8032,13 @@
     "notification.copy.log_template": "%1\n%2\n%3\n文件：%4\n函数：%5\nGUID：%6"
   },
   "source_translations": {
+    "Shift+F1": "Shift+F1",
+    "[PageTour] create tour=%1 replay=%2 steps=%3": "[PageTour] create tour=%1 replay=%2 steps=%3",
+    "[PageTour] finish tour=%1 outcome=%2": "[PageTour] finish tour=%1 outcome=%2",
+    "[PageTour] save failed tour=%1 error=%2": "[PageTour] save failed tour=%1 error=%2",
+    "本页引导": "本页引导",
+    "重新查看当前页面的简短介绍": "重新查看当前页面的简短介绍",
+    "重看本页引导": "重看本页引导",
     "退出前可在此页取消。崩溃、强制结束、注销或关机时不会执行，下次打开此页仍会看到它们。": "退出前可在此页取消。崩溃、强制结束、注销或关机时不会执行，下次打开此页仍会看到它们。",
     "其他 KSword 主程序实例仍在运行时，主程序的项可能被跳过。": "其他 KSword 主程序实例仍在运行时，主程序的项可能被跳过。",
     "%1 个移到回收站": "%1 个移到回收站",

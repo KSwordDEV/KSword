@@ -8,6 +8,7 @@
   "text_direction": "ltr",
   "fallback": "zh-CN",
   "translations": {
+    "menu.page_tour": "Page tour",
     "minidump.status.parse_cancelled": "Parsing stopped. Parse again or choose another file.",
     "menu.feature_tour": "Feature tour",
     "menu.feature_navigator": "Catalog",
@@ -8031,6 +8032,13 @@
     "notification.copy.log_template": "%1\n%2\n%3\nFile: %4\nFunction: %5\nGUID: %6"
   },
   "source_translations": {
+    "Shift+F1": "Shift+F1",
+    "[PageTour] create tour=%1 replay=%2 steps=%3": "[PageTour] create tour=%1 replay=%2 steps=%3",
+    "[PageTour] finish tour=%1 outcome=%2": "[PageTour] finish tour=%1 outcome=%2",
+    "[PageTour] save failed tour=%1 error=%2": "[PageTour] save failed tour=%1 error=%2",
+    "本页引导": "Page tour",
+    "重新查看当前页面的简短介绍": "Show this page's short tour again",
+    "重看本页引导": "Replay page tour",
     "退出前可在此页取消。崩溃、强制结束、注销或关机时不会执行，下次打开此页仍会看到它们。": "You can cancel here before exit. It won't run after a crash, forced close, sign-out or shutdown; the items will still be listed next time.",
     "其他 KSword 主程序实例仍在运行时，主程序的项可能被跳过。": "Main program items may be skipped while another KSword main program instance is running.",
     "%1 个移到回收站": "%1 moved to the Recycle Bin",

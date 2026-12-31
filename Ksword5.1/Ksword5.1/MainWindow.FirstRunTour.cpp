@@ -5,7 +5,7 @@
 // MainWindow.FirstRunTour.cpp
 // 作用：首次运行引导（tourId "firstRun"）的主窗口侧接线。
 // - initFeatureTours：创建引导状态、首次运行引导对象；非救援实例另装事件中继、
-//   自动弹出定时器与列表页检测钩子（列表页小引导的实现见 MainWindow.ListPageTour.cpp）；
+//   自动弹出定时器与逐页引导检测钩子（逐页引导的实现见 MainWindow.PageTour.cpp 与 UI/PageTour）；
 // - 自动弹出：只给真正首次使用的新用户（启动时无布局文件且无侧栏设置，与侧栏默认展开同一判定），
 //   并且“尚未看过 + 此刻安全 + 用户不忙”时开始；资格登记进设置，首次使用期间重启后仍有效，
 //   走完或跳过后清除；老用户升级后不自动弹出。不安全就等下一次窗口激活，
@@ -14,12 +14,12 @@
 // - 首页步骤需要欢迎页在前：准备动作切到欢迎页，结束或跳过后切回原页签；
 // - 跳过与完成都由 SpotlightTour 写入 GuideProgress，不会每次启动重复弹出。
 // 链式顺序（只对真正首次使用的用户）：先自动打开无鼠标教程（tourId "mouseless"，版本 1），
-//   教程走完或点“稍后再学”后约 0.8 秒开始整体引导（"firstRun"），列表页小引导照旧在整体引导走完后按页面触发；
+//   教程走完或点“稍后再学”后约 0.8 秒开始整体引导（"firstRun"），逐页引导在整体引导走完后按页面触发；
 // - 无鼠标一段的结束：走完与“稍后再学”都写 Guides/mouseless（清除资格）并接着放整体引导；
 //   退出等待期间窗口仍可操作，这时点的“稍后再学”照样记录，只是不再接着放整体引导；
 //   “选项 › 新手引导”让位时按中止处理，不写进度、资格保留；本次运行之后手动打开的教程走完或跳过时补写；
 // - 两段共用同一个调度入口与安全/忙碌检查，任一引导显示时另一段不打开，也不叠加；
-//   占着位置的引导结束后（首次运行引导走完或跳过、列表页小引导结束、手动打开的教程关闭）都重排一次检查。
+//   占着位置的引导结束后（首次运行引导走完或跳过、逐页引导结束、手动打开的教程关闭）都重排一次检查。
 // 约束：目标定位只读控件状态，不创建任何惰性 Dock；救援实例不自动弹出，也不写入进度。
 // ============================================================
 
@@ -27,6 +27,7 @@
 #include "UI/FeatureNavigator.h"
 #include "UI/GlobalUiSearch.h"
 #include "UI/MouselessNavigation.h"
+#include "UI/PageTour.h"
 #include "Framework/CustomTitleBar.h"
 #include "include/ads/DockAreaTabBar.h"
 #include "include/ads/DockAreaTitleBar.h"
@@ -55,7 +56,7 @@ namespace
     constexpr int kNavigatorPanelMinWidth = 120;
 
     // FeatureTourEventRelay：只观察、不拦截的事件中继。
-    // - 安装在主窗口与列表页筛选标签上，把 Show / WindowActivate 转给主窗口回调；
+    // - 安装在主窗口上，把 Show / WindowActivate 转给主窗口回调；
     // - 不声明 Q_OBJECT：只重写虚函数 eventFilter，不需要信号槽与元对象；
     // - 调用：new FeatureTourEventRelay(mainWindow, callback)，再对被观察对象 installEventFilter。
     class FeatureTourEventRelay final : public QObject
@@ -192,20 +193,15 @@ void MainWindow::initFeatureTours()
             lockedState->lastTourFinishedMs = lockedState->clock.elapsed();
             if (outcome == ks::ui::SpotlightOutcome::Skipped)
             {
-                // 跳过：本次运行内不再自动弹出列表页小引导。
+                // 跳过：本次运行内不再自动弹出逐页引导。
                 lockedState->firstRunSkippedThisSession = true;
                 lockedState->firstRunCompletedThisSession = false;
             }
             else if (outcome == ks::ui::SpotlightOutcome::Completed)
             {
-                // 走完：清除跳过标记并记下“已走完”（列表页小引导只在走完后自动弹出）；
-                // 若是菜单重播，允许下次打开列表页时再看一次小引导。
+                // 走完：清除跳过标记并记下“已走完”（逐页引导只在走完后自动弹出）。
                 lockedState->firstRunSkippedThisSession = false;
                 lockedState->firstRunCompletedThisSession = true;
-                if (lockedState->firstRunReplay)
-                {
-                    lockedState->listPageReplayArmed = true;
-                }
             }
             restoreDockAfterFeatureTour();
 
@@ -393,19 +389,7 @@ void MainWindow::initFeatureTours()
         });
     state.autoStartTimer = autoStartTimer;
 
-    // 列表页检查定时器：同样单次触发，每次新请求重新计时。
-    auto* const listCheckTimer = new QTimer(this);
-    listCheckTimer->setSingleShot(true);
-    connect(listCheckTimer, &QTimer::timeout, this, [this, weakState]()
-        {
-            if (!weakState.expired())
-            {
-                maybeStartListPageTour();
-            }
-        });
-    state.listCheckTimer = listCheckTimer;
-
-    // ---- 事件中继：主窗口首次显示/每次激活触发自动弹出检查，筛选标签显示触发列表页检查 ----
+    // ---- 事件中继：主窗口首次显示/每次激活触发自动弹出检查，激活同时检查逐页引导 ----
     auto* const relay = new FeatureTourEventRelay(this, [this, weakState](QObject* watched, const QEvent::Type type)
         {
             const std::shared_ptr<MainWindowFeatureTourState> lockedState = weakState.lock();
@@ -422,38 +406,19 @@ void MainWindow::initFeatureTours()
                     scheduleFirstRunTourAutoStart(tour::kFirstShowAutoStartDelayMs);
                     return;
                 }
-                // 每次激活（含关闭模态框后回到主窗口）都重试两种引导。
+                // 每次激活（含关闭模态框后回到主窗口）都重试首次引导与逐页引导。
                 if (type == QEvent::WindowActivate)
                 {
                     scheduleFirstRunTourAutoStart(tour::kActivateAutoStartDelayMs);
-                    scheduleListPageTourCheck(tour::kListPageCheckDelayMs);
+                    schedulePageTourCheck(tour::kPageTourCheckDelayMs);
                 }
-                return;
-            }
-            // 其他被观察对象只有列表页筛选标签：它显示说明用户打开了列表页（含 Dock 内部切页）。
-            if (type == QEvent::Show)
-            {
-                scheduleListPageTourCheck(tour::kListPageCheckDelayMs);
             }
         });
     state.eventRelay = relay;
     installEventFilter(relay);
 
-    // ---- 三个列表页 Dock：页签变为可见时检查一次（Dock 对象已创建，内容可能仍是惰性占位） ----
-    for (ads::CDockWidget* const dock : {m_dockProcess, m_dockStartup, m_dockDriver})
-    {
-        if (dock == nullptr)
-        {
-            continue;
-        }
-        connect(dock, &ads::CDockWidget::visibilityChanged, this, [this, weakState](const bool visible)
-            {
-                if (visible && !weakState.expired())
-                {
-                    scheduleListPageTourCheck(tour::kListPageCheckDelayMs);
-                }
-            });
-    }
+    // ---- 逐页引导：Dock 切换、Dock 内切页时检查当前页（实现见 MainWindow.PageTour.cpp） ----
+    initPageTours();
 
     // ---- 功能目录收起时再检查一次：新用户首次展开的浮层开着时引导让位，用户收起浮层后接着开始 ----
     // 不需要自动弹出时 scheduleFirstRunTourAutoStart 立即返回，不起定时器。
@@ -700,15 +665,15 @@ void MainWindow::maybeAutoStartFirstRunTour()
     {
         return;
     }
-    // 2) 已有引导在显示：不叠加。首次运行引导走完或跳过时会自己重排检查；列表页小引导的结束处理不会，
+    // 2) 已有引导在显示：不叠加。首次运行引导走完或跳过时会自己重排检查；逐页引导的结束处理不会，
     //    这里挂一次性连接，它结束后再排一次检查，仍待打开的一段不必等下一次窗口激活（重复挂上的检查会合并）。
     if (isAnyFeatureTourRunning())
     {
-        if (!state->listPageTour.isNull() && state->listPageTour->isRunning())
+        if (!state->pageTour.isNull() && state->pageTour->isRunning())
         {
             // weakState：一次性连接只捕获弱引用，主窗口析构进入成员销毁阶段后回调自动变成空操作。
             const std::weak_ptr<MainWindowFeatureTourState> weakState = state;
-            connect(state->listPageTour.data(), &ks::ui::SpotlightTour::finished, this,
+            connect(state->pageTour.data(), &ks::ui::SpotlightTour::finished, this,
                 [this, weakState](const ks::ui::SpotlightOutcome)
                 {
                     const std::shared_ptr<MainWindowFeatureTourState> lockedState = weakState.lock();
@@ -784,14 +749,14 @@ void MainWindow::startFirstRunTour(const bool replay)
         return;
     }
 
-    // 列表页小引导正在显示：自动弹出时让位，菜单重播时中止它（中止不写进度）。
-    if (!state->listPageTour.isNull() && state->listPageTour->isRunning())
+    // 逐页引导正在显示：自动弹出时让位，菜单重播时中止它（中止不写进度）。
+    if (!state->pageTour.isNull() && state->pageTour->isRunning())
     {
         if (!replay)
         {
             return;
         }
-        state->listPageTour->abort();
+        state->pageTour->abort();
     }
 
     // 菜单重播时无鼠标教程开着：先按中止关掉它（不写完成标记，本次不再自动打开），两者不叠加，也不会点了没反应。
@@ -945,15 +910,15 @@ bool MainWindow::isFeatureTourAutoStartBlocked() const
 
 bool MainWindow::isAnyFeatureTourRunning() const
 {
-    // 输入：无；返回：首次运行引导或列表页小引导任一正在显示时为 true。
+    // 输入：无；返回：首次运行引导或任一逐页引导（主窗口或独立窗口）正在显示时为 true。
     const std::shared_ptr<MainWindowFeatureTourState> state = m_featureTourState;
     if (!state)
     {
         return false;
     }
     const bool firstRunRunning = !state->firstRunTour.isNull() && state->firstRunTour->isRunning();
-    const bool listPageRunning = !state->listPageTour.isNull() && state->listPageTour->isRunning();
-    return firstRunRunning || listPageRunning;
+    const bool pageTourRunning = !state->pageTour.isNull() && state->pageTour->isRunning();
+    return firstRunRunning || pageTourRunning || ks::ui::IsAnyPageTourRunning();
 }
 
 void MainWindow::abortFeatureToursForShutdown()
@@ -970,16 +935,16 @@ void MainWindow::abortFeatureToursForShutdown()
     {
         state->autoStartTimer->stop();
     }
-    if (!state->listCheckTimer.isNull())
+    if (!state->pageCheckTimer.isNull())
     {
-        state->listCheckTimer->stop();
+        state->pageCheckTimer->stop();
     }
     if (!state->firstRunTour.isNull() && state->firstRunTour->isRunning())
     {
         state->firstRunTour->abort();
     }
-    if (!state->listPageTour.isNull() && state->listPageTour->isRunning())
+    if (!state->pageTour.isNull() && state->pageTour->isRunning())
     {
-        state->listPageTour->abort();
+        state->pageTour->abort();
     }
 }

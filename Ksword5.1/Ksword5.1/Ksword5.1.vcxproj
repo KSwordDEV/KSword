@@ -2220,6 +2220,9 @@
     <ClInclude Include="UI\PersistenceManagerDialog.h" />
     <ClInclude Include="UI\PersistenceManagerText.h" />
     <ClInclude Include="UI\PersistenceManagerPageState.h" />
+    <ClInclude Include="UI\PageTour.h" />
+    <ClInclude Include="UI\PageTourListSteps.h" />
+    <ClInclude Include="UI\PageTours\PageTourTables.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp" />
@@ -2251,7 +2254,6 @@
     <ClCompile Include="ksword\startup\startup_hidden_task_api.cpp" />
     <ClCompile Include="ksword\startup\startup_hidden_task_security.cpp" />
     <ClCompile Include="MainWindow.FirstRunTour.cpp" />
-    <ClCompile Include="MainWindow.ListPageTour.cpp" />
     <ClCompile Include="FileDock\IrpBuilderCatalog.cpp" />
     <ClCompile Include="FileDock\IrpBuilderFormat.cpp" />
     <ClCompile Include="FileDock\IrpBuilderPage.cpp" />
@@ -2330,6 +2332,19 @@
     <ClCompile Include="MainWindow.PersistenceManager.cpp" />
     <ClCompile Include="UI\MouselessNavigationTutorial.cpp" />
     <ClCompile Include="UI\FeatureNavigatorTrackOrder.cpp" />
+    <ClCompile Include="UI\PageTour.cpp" />
+    <ClCompile Include="UI\PageTourListSteps.cpp" />
+    <ClCompile Include="UI\PageTours\PageTourTable.Process.cpp" />
+    <ClCompile Include="UI\PageTours\PageTourTable.Kernel.cpp" />
+    <ClCompile Include="UI\PageTours\PageTourTable.FileRegistryHandle.cpp" />
+    <ClCompile Include="UI\PageTours\PageTourTable.MonitorScannerMinidump.cpp" />
+    <ClCompile Include="UI\PageTours\PageTourTable.NetworkServicePrivilege.cpp" />
+    <ClCompile Include="UI\PageTours\PageTourTable.StartupDriverHardware.cpp" />
+    <ClCompile Include="UI\PageTours\PageTourTable.Misc.cpp" />
+    <ClCompile Include="UI\PageTours\PageTourTable.DiskEditor.cpp" />
+    <ClCompile Include="UI\PageTours\PageTourTable.Memory.cpp" />
+    <ClCompile Include="UI\PageTours\PageTourTable.Lab.cpp" />
+    <ClCompile Include="MainWindow.PageTour.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>
