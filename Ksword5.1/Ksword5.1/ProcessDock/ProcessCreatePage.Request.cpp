@@ -5,6 +5,7 @@
 #include "../UI/EnumValueCombo.h"
 #include "../UI/FlagMaskEditor.h"
 #include "../UI/NumericValueEdit.h"
+#include "../UI/ProcessSelector.h"
 #include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
 
@@ -17,6 +18,7 @@
 #include <QStringList>
 #include <QTableWidget>
 
+#include <limits>
 #include <utility>
 
 // ============================================================
@@ -48,6 +50,49 @@ namespace
             *valueOut = parseOk ? value : 0;
         }
         return parseOk;
+    }
+
+    // readProcessSelectorPid 作用：读取进程选择器中的候选 PID、手输 PID 或唯一进程名。
+    // 输入与原数值框保持一致，支持十进制、0x 前缀和留空等于 0。
+    bool readProcessSelectorPid(const ks::ui::ProcessSelector* const selector, quint64* const valueOut)
+    {
+        if (valueOut != nullptr)
+        {
+            *valueOut = 0;
+        }
+        if (selector == nullptr)
+        {
+            return true;
+        }
+
+        const QString input = selector->inputText();
+        if (input.isEmpty())
+        {
+            return true;
+        }
+
+        const std::uint32_t resolvedPid = selector->resolvedSinglePid();
+        if (resolvedPid != 0U)
+        {
+            if (valueOut != nullptr)
+            {
+                *valueOut = resolvedPid;
+            }
+            return true;
+        }
+
+        // ProcessSelector 直接输入路径可按候选名解析；数字仍经过原数值解析器和 uint32 范围检查。
+        const ks::ui::ParameterNumber parsed = ks::ui::ParseParameterNumber(input, 10);
+        if (!parsed.ok || parsed.negative || parsed.overflow
+            || parsed.magnitude > std::numeric_limits<std::uint32_t>::max())
+        {
+            return false;
+        }
+        if (valueOut != nullptr)
+        {
+            *valueOut = parsed.magnitude;
+        }
+        return true;
     }
 
     // readFlags 作用：读取位标志编辑器的值；原始值框正在显示非法文字时视为失败。
@@ -521,7 +566,7 @@ bool ProcessCreatePage::buildTokenPrivilegeRequest(
 
     // 2) 来源 PID 与访问权限：解析规则与旧页面一致（十进制，0x 开头按十六进制）。
     quint64 pidValue = 0;
-    if (!readNumber(m_tokenSourcePidEdit, &pidValue))
+    if (!readProcessSelectorPid(m_tokenSourceProcessSelector, &pidValue))
     {
         return failBuild(QStringLiteral("Token 模式 source PID 解析失败。"));
     }
@@ -592,7 +637,10 @@ void ProcessCreatePage::resetForm()
     clearEdits({ m_piProcessHandleEdit, m_piThreadHandleEdit, m_piPidEdit, m_piTidEdit });
 
     // 5) 令牌：来源 PID 清空，访问权限恢复默认掩码，特权动作全部保持。
-    clearEdits({ m_tokenSourcePidEdit });
+    if (m_tokenSourceProcessSelector != nullptr)
+    {
+        m_tokenSourceProcessSelector->setPidText(0U);
+    }
     if (m_tokenAccessEditor != nullptr)
     {
         m_tokenAccessEditor->setValue(process_create_catalog::kDefaultTokenDesiredAccess);

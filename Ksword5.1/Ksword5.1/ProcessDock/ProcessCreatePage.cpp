@@ -11,6 +11,7 @@
 #include "../UI/NumericValueEdit.h"
 #include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ProcessSelector.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../theme.h"
 
@@ -282,11 +283,23 @@ QGroupBox* ProcessCreatePage::buildTokenSourceSection()
         QStringLiteral("从指定进程取得令牌，用它的身份启动新进程"),
         &form);
 
-    // 1) 来源进程 PID：默认十进制，留空等于 0。
-    m_tokenSourcePidEdit = createNumberEdit(form, kUInt32Maximum);
+    // 1) 来源进程 PID：使用共享进程选择器；仍可直接输入十进制 PID 或 0x 前缀值。
+    m_tokenSourceProcessSelector = new ks::ui::ProcessSelector(form);
+    m_tokenSourceProcessSelector->setObjectName(QStringLiteral("process_create_token_source_selector"));
+    if (QComboBox* const sourcePidCombo = m_tokenSourceProcessSelector->comboBox())
+    {
+        sourcePidCombo->setObjectName(QStringLiteral("process_create_token_source_pid"));
+        sourcePidCombo->setToolTip(ks::i18n::sourceText(
+            QStringLiteral("令牌来源进程，可从列表选择或直接输入 PID")));
+        if (sourcePidCombo->lineEdit() != nullptr)
+        {
+            sourcePidCombo->lineEdit()->setPlaceholderText(
+                ks::i18n::sourceText(QStringLiteral("选择进程或输入 PID")));
+        }
+    }
     form->addField(
         QStringLiteral("来源进程 PID"),
-        m_tokenSourcePidEdit,
+        m_tokenSourceProcessSelector,
         QStringLiteral("需要有权限打开该进程的令牌"));
 
     // 2) 令牌访问权限：位标志勾选；0 时由后端使用默认访问掩码。
