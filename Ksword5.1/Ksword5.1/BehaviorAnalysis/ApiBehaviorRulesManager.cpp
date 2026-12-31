@@ -598,8 +598,6 @@ namespace
         }
     }
 
-    }
-
     // 组装详情：名称/说明/分类/条件/来源在前，规则 ID 与摘要收进折叠的技术信息。
     ks::ui::FieldDocument ApiBehaviorRulesManager::ruleDocument(const RuleRow& row) const
     {
@@ -691,7 +689,6 @@ namespace
         ks::ui::ApplyStatusRole(m_status, m_statusRole);
         ks::ui::ApplyStatusRole(m_jsonStatus, m_statusRole);
     }
-}
 }
 
 namespace ks::behavior_analysis

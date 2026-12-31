@@ -4265,7 +4265,8 @@ namespace apimon
                     !fields.requestedBase || !fields.requestedBytes || fields.requestedBase > UINTPTR_MAX ||
                     fields.requestedBytes > UINTPTR_MAX - fields.requestedBase) { WriteHookLastError(saved); return; }
                 if (GetProcessId(process) != pid_ || ks::winapi_monitor::transferProcessCreation(process) != creation_) {
-                    ReportExecutableMappingIssue(ERROR_INVALID_HANDLE, fields.requestedBase, fields.requestedBytes);
+                    // 上面已确认 requestedBytes 不超过 UINTPTR_MAX，x86 下转换为 SIZE_T 不会截断。
+                    ReportExecutableMappingIssue(ERROR_INVALID_HANDLE, fields.requestedBase, static_cast<SIZE_T>(fields.requestedBytes));
                     WriteHookLastError(saved); return;
                 }
                 if (!config.imageProtectionSelfOwnerEnabled && pid_ == GetCurrentProcessId()) {
@@ -4324,7 +4325,8 @@ namespace apimon
                         fields.outputBase != base_ || fields.outputBytes != bytes_ ||
                         span.base < fields.outputBase || span.base - fields.outputBase > fields.outputBytes ||
                         span.bytes > fields.outputBytes - (span.base - fields.outputBase)) {
-                        ReportExecutableMappingIssue(ERROR_INVALID_DATA, span.base, span.bytes); continue;
+                        // span 来自页对齐后的本进程地址范围，长度不超过 UINTPTR_MAX，x86 下转换为 SIZE_T 不会截断。
+                        ReportExecutableMappingIssue(ERROR_INVALID_DATA, span.base, static_cast<SIZE_T>(span.bytes)); continue;
                     }
                     (void)Send(span, 0);
                 }

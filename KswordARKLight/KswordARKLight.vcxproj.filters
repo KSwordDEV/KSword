@@ -336,6 +336,7 @@
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeExplicitMemorySite.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPage.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPageContent.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteMonitor.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPageCow.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeMappingAdmissionLedger.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteInstruction.cpp"><Filter>Features\BehaviorAnalysis</Filter></ClCompile>

@@ -229,6 +229,7 @@
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeExplicitMemorySite.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPage.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPageContent.cpp" />
+    <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteMonitor.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativePrivateExecutionPageCow.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeMappingAdmissionLedger.cpp" />
     <ClCompile Include="..\KswordCLI\BehaviorAnalysis\Control\NativeImageWriteInstruction.cpp" />

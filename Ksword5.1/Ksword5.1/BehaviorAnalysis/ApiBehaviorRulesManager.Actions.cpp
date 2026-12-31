@@ -413,6 +413,7 @@ namespace
         {
             status(QStringLiteral("无法打开浏览器。可在详情里复制原规则链接。"), {}, false, ks::ui::StatusRole::Warning);
         }
+    }
 
     // 定位规则：先查规则文件，再查来源规则；目录未就绪时记住请求。
     bool ApiBehaviorRulesManager::selectRule(const QString& ruleId)

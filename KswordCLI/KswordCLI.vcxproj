@@ -1238,8 +1238,9 @@
     <Copy SourceFiles="$(MSBuildProjectDirectory)\..\tools\behavior_analysis_rules\stack-behavior-rules.json"
           DestinationFolder="$(TargetDir)profiles\" SkipUnchangedFiles="true" />
   </Target>
-  <!-- 读取器修复可显式复用已核准正式包；默认构建仍执行原发布入口。 -->
-  <Target Name="CopyBehaviorAnalysisSourceRules" AfterTargets="Build" Condition="'$(KswordPreserveSourceRuleRelease)' != 'true'">
+  <!-- 来源规则发布包需要许可审查材料与规则库存，这两样没有并入本仓库，生成器的核对值也已过期；
+       因此默认不生成，显式传 /p:KswordBuildSourceRuleRelease=true 且备齐材料时才运行。 -->
+  <Target Name="CopyBehaviorAnalysisSourceRules" AfterTargets="Build" Condition="'$(KswordBuildSourceRuleRelease)' == 'true' And '$(KswordPreserveSourceRuleRelease)' != 'true'">
     <!-- 冻结研究IR不能整包发行；只部署生成器核准的默认包及其完整资料。 -->
     <Exec Command="python -B &quot;$(MSBuildProjectDirectory)\..\tools\behavior_analysis_rules\rule_sources\release_sources.py&quot; --profiles &quot;$(TargetDir)profiles&quot;" />
   </Target>
