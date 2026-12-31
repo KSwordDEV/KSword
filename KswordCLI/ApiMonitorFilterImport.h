@@ -21,7 +21,9 @@ inline ImportedApiFilters loadApiFilters(const std::filesystem::path& path, std:
         throw std::invalid_argument("filter file changed during read");
     if (original) *original = data;
     if(data.size()>=3 && data.compare(0,3,"\xef\xbb\xbf")==0)data.erase(0,3);
-    JsonLimits limits;limits.maxTotalBytes=4u*1024u*1024u;
+    // 用户选择的过滤文件：从外来输入上限档出发，再把输入总量收紧到 4 MiB。
+    JsonLimits limits=UntrustedJsonLimits();
+    limits.maxTotalBytes=4u*1024u*1024u;
     const auto parsed=ParseJson(data,limits);
     if(!parsed.ok())throw std::invalid_argument("invalid or oversized filter JSON");
     std::uint64_t version=0;const auto* versionValue=parsed.value.find("version");

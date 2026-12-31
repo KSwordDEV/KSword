@@ -2188,7 +2188,9 @@ SessionLoadResult LoadSession(std::string_view text) {
     }
 
     // ---- header ----
-    const JsonParseResult headerParse = ParseJson(lines[0]);
+    // 会话文件来自磁盘，按外来输入的 Q-12 上限逐行解析。
+    const JsonLimits lineLimits = UntrustedJsonLimits(); // lineLimits：每一行共用的解析上限。
+    const JsonParseResult headerParse = ParseJson(lines[0], lineLimits);
     result.jsonStatus = headerParse.status;
     if (!headerParse.ok() || headerParse.value.asObject() == nullptr) {
         result.status = SessionLoadStatus::MissingHeader;
@@ -2258,7 +2260,7 @@ SessionLoadResult LoadSession(std::string_view text) {
             result.failedLineIndex = index;
             break;
         }
-        const JsonParseResult lineParse = ParseJson(lines[index]);
+        const JsonParseResult lineParse = ParseJson(lines[index], lineLimits);
         if (!lineParse.ok() || lineParse.value.asObject() == nullptr) {
             result.jsonStatus = lineParse.status;
             result.failedLineIndex = index;

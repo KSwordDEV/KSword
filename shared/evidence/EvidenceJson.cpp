@@ -706,6 +706,19 @@ const char* JsonParseStatusName(JsonParseStatus status) noexcept {
     return "Syntax";
 }
 
+// UntrustedJsonLimits：返回读外来文件用的 Q-12 上限档（取值见头文件说明）。
+// 调用方式：JsonLimits limits = UntrustedJsonLimits(); 无参数。
+JsonLimits UntrustedJsonLimits() noexcept {
+    JsonLimits limits;                                    // limits：从缺省值出发逐项收紧。
+    limits.maxDepth = 64U;                                // 嵌套深度上限。
+    limits.maxStringBytes = 1u << 20;                     // 单个字符串 1 MiB。
+    limits.maxContainerItems = 1u << 20;                  // 单个数组/对象成员上限。
+    limits.maxTotalNodes = 1u << 19;                      // 524,288 个节点。
+    limits.maxTotalBytes = 32u * 1024u * 1024u;           // 32 MiB 输入。
+    limits.maxEstimatedNodeBytes = 64u * 1024u * 1024u;   // nodes * sizeof(JsonValue) 的预算。
+    return limits;
+}
+
 JsonParseResult ParseJson(std::string_view text, const JsonLimits& limits) {
     // 只有调用者明确提供的输入预算生效；实际语法/UTF-8/整数验证由增量解析器完成。
     if (limits.maxTotalBytes != 0U && text.size() > limits.maxTotalBytes) {
