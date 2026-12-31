@@ -2,6 +2,8 @@
 
 #include <QSignalBlocker>
 #include "../UI/AsyncOperation.h"
+#include "../UI/EnumValueCombo.h"
+#include "../UI/NumericValueEdit.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
 
@@ -257,7 +259,8 @@ void ServiceDock::applyGeneralTabChanges()
 
     const ServiceEntry selectedEntry = m_serviceList[static_cast<std::size_t>(serviceIndex)];
     const auto detailRevision = m_detailRevision;
-    const DWORD targetStartType = static_cast<DWORD>(m_generalStartTypeCombo->currentData().toULongLong());
+    // targetStartType：启动类型下拉框当前选项的数值（SERVICE_AUTO_START / DEMAND_START / DISABLED）。
+    const DWORD targetStartType = static_cast<DWORD>(m_generalStartTypeCombo->value());
     const bool targetDelayedAutoStart = m_generalDelayedAutoCheck->isChecked();
     const QString displayNameText = m_generalDisplayNameEdit->text().trimmed();
     const QString descriptionText = m_generalDescriptionEdit->toPlainText().trimmed();
@@ -367,12 +370,30 @@ void ServiceDock::applyRecoveryTabChanges()
         return;
     }
 
+    // resetDaysValid / restartMinutesValid：天数与分钟输入框是否为范围内的十进制整数。
+    bool resetDaysValid = false;
+    bool restartMinutesValid = false;
+    const quint64 resetDays = m_recoveryResetDaysEdit->value(&resetDaysValid);
+    const quint64 restartMinutes = m_recoveryRestartMinutesEdit->value(&restartMinutesValid);
+    // restartMinutesUsed：重启等待一行只在有“重新启动服务”动作时显示，隐藏时不拦截提交。
+    const bool restartMinutesUsed = !m_recoveryRestartMinutesEdit->isHidden();
+    if (!resetDaysValid || (restartMinutesUsed && !restartMinutesValid))
+    {
+        QMessageBox::warning(this, QStringLiteral("服务管理"),
+            QStringLiteral("恢复页的天数或分钟数无效，请按字段下方提示修改。"));
+        return;
+    }
+
     ServiceRecoverySettings settings;
-    settings.firstActionType = static_cast<SC_ACTION_TYPE>(m_recoveryFirstActionCombo->currentData().toInt());
-    settings.secondActionType = static_cast<SC_ACTION_TYPE>(m_recoverySecondActionCombo->currentData().toInt());
-    settings.subsequentActionType = static_cast<SC_ACTION_TYPE>(m_recoverySubsequentActionCombo->currentData().toInt());
-    settings.resetPeriodDays = m_recoveryResetDaysSpin->value();
-    settings.restartDelayMinutes = m_recoveryRestartMinutesSpin->value();
+    settings.firstActionType = static_cast<SC_ACTION_TYPE>(m_recoveryFirstActionCombo->value());
+    settings.secondActionType = static_cast<SC_ACTION_TYPE>(m_recoverySecondActionCombo->value());
+    settings.subsequentActionType = static_cast<SC_ACTION_TYPE>(m_recoverySubsequentActionCombo->value());
+    settings.resetPeriodDays = static_cast<int>(resetDays);
+    // 隐藏且不合法的重启等待沿用结构体默认值（1 分钟），合法时照常提交输入值。
+    if (restartMinutesValid)
+    {
+        settings.restartDelayMinutes = static_cast<int>(restartMinutes);
+    }
     settings.failureActionsFlag = m_recoveryFailureActionsFlagCheck->isChecked();
     settings.rebootMessageText = m_recoveryRebootMessageEdit->text().trimmed();
     settings.programPathText = m_recoveryProgramEdit->text().trimmed();

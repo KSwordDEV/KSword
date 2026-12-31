@@ -2,6 +2,7 @@
 #include "PrivilegeAccountPages.h"
 #include "PrivilegeAccountSupport.h"
 #include "../UI/PageControlStyle.h"
+#include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/SegmentedControl.h"
@@ -153,11 +154,16 @@ namespace
             auto* heading = label(this, "privilege.workbench.rights.account_panel", QStringLiteral("账户权限查询"));
             ks::ui::StylePrimarySectionTitle(heading);
             m_leftWorkspace->parameters()->addWidget(heading);
-            m_account = new QLineEdit(this);
+            // accountForm：账户查询的字段表单，只有“账户”一行，说明写明可填的身份类型。
+            auto* accountForm = new ks::ui::ParameterForm(this);
+            m_account = new QLineEdit(accountForm);
             m_account->setObjectName(QStringLiteral("privilege_rights_account_input"));
             m_account->setPlaceholderText(privilegeText("privilege.workbench.rights.account_input",
                 QStringLiteral("账户名或 SID（用户、组、服务身份）")));
-            m_leftWorkspace->parameters()->addWidget(m_account);
+            accountForm->addField(QStringLiteral("账户"), m_account,
+                QStringLiteral("用户、组或服务身份的名称或 SID，按回车沿用上次查询范围"));
+            m_leftWorkspace->parameters()->addWidget(accountForm);
+            m_accountForm = accountForm;
 
             // 两种查询保留文字和释义，在同一固定操作行并排显示。
             auto* actions = new QWidget(this); // 固定执行区，独立于参数滚动正文。
@@ -218,14 +224,18 @@ namespace
             auto* heading = label(this, "privilege.workbench.rights.right_panel", QStringLiteral("权限分配反查"));
             ks::ui::StylePrimarySectionTitle(heading);
             m_rightWorkspace->parameters()->addWidget(heading);
-            m_right = new QComboBox(this);
+            // rightForm：权限反查的字段表单；说明行显示当前所选权限的含义，后台读出说明前先显示操作提示。
+            auto* rightForm = new ks::ui::ParameterForm(this);
+            m_right = new QComboBox(rightForm);
             m_right->setObjectName(QStringLiteral("privilege_rights_right_input"));
             m_right->setEditable(true);
             m_right->addItems(rightsCatalog());
             ks::ui::StylePrimaryCombo(m_right);
-            m_rightWorkspace->parameters()->addWidget(m_right);
-            m_description = label(this, "privilege.workbench.rights.await_right", QStringLiteral("选择权限后查询直接分配账户。"));
-            m_rightWorkspace->parameters()->addWidget(m_description);
+            m_rightRow = rightForm->addField(QStringLiteral("权限"), m_right,
+                privilegeText("privilege.workbench.rights.await_right", QStringLiteral("选择权限后查询直接分配账户。")));
+            m_rightWorkspace->parameters()->addWidget(rightForm);
+            // 左右两个工作流的标签列等宽，宽窗并排时字段起点对齐。
+            ks::ui::ParameterForm::alignLabelColumns({ m_accountForm, rightForm });
             m_queryRight = button(this, "privilege.workbench.rights.query_right", QStringLiteral("权限 → 已分配账户"));
             m_queryRight->setObjectName(QStringLiteral("privilege_rights_query_assigned"));
             describeButton(m_queryRight, "privilege.workbench.rights.right_tip", QStringLiteral("只反查右侧当前权限的直接分配账户和组。"));
@@ -313,7 +323,8 @@ namespace
             {
                 for (const Row& row : result.rows)
                     m_right->setItemData(m_right->findText(row.name), row.detail, Qt::ToolTipRole);
-                m_description->setText(m_right->currentData(Qt::ToolTipRole).toString());
+                // 权限字段的说明行改为当前权限的说明；目录外的输入没有说明时隐藏说明行。
+                m_rightRow->setHelpText(m_right->currentData(Qt::ToolTipRole).toString());
             });
         }
 
@@ -336,7 +347,8 @@ namespace
         ValueTable* m_accounts = nullptr; // 当前权限的直接分配对象。
         QLabel* m_leftStatus = nullptr; // 账户侧独立状态。
         QLabel* m_rightStatus = nullptr; // 权限侧独立状态。
-        QLabel* m_description = nullptr; // 所选权限说明。
+        ks::ui::ParameterForm* m_accountForm = nullptr; // 账户查询字段表单，用于与权限表单对齐标签列。
+        ks::ui::ParameterFieldRow* m_rightRow = nullptr; // 权限字段行，说明行显示所选权限的说明。
         QLabel* m_target = nullptr; // 变更目标预览。
         QPushButton* m_queryDirect = nullptr; // 查询账户自身。
         QPushButton* m_queryGroups = nullptr; // 查询自身及组。
@@ -362,7 +374,8 @@ namespace
     {
         invalidateLatestRows(this, "assigned_accounts");
         if (!clearRows(m_accounts)) return;
-        m_description->setText(m_right->currentData(Qt::ToolTipRole).toString());
+        // 切换权限时说明行跟随当前权限的说明。
+        m_rightRow->setHelpText(m_right->currentData(Qt::ToolTipRole).toString());
         m_rightStatus->setText(privilegeText("privilege.workbench.rights.await_right",
             QStringLiteral("选择权限后查询直接分配账户。")));
         ks::ui::ApplyStatusRole(m_rightStatus, ks::ui::StatusRole::Idle);

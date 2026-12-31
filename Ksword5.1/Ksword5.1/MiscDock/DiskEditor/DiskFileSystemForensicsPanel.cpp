@@ -3,6 +3,9 @@
 #include "DiskRawFileTransfer.h"
 #include "DiskRawPeAnalysisDialog.h"
 #include "../../UI/InlineProgressStrip.h"
+#include "../../UI/NumericValueEdit.h"
+#include "../../UI/ParameterForm.h"
+#include "../../UI/ParameterWorkspace.h"
 #include <QList>
 #include "../../UI/ToolbarMetrics.h"
 #include "../../UI/PrimaryPageStyle.h"
@@ -31,6 +34,7 @@
 #include <QFileDialog>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
@@ -244,27 +248,6 @@ namespace
         case 7: return entry.evidenceText;
         default: return {};
         }
-    }
-
-    bool parseUnsignedAddress(
-        const QString& text,
-        std::uint64_t& valueOut)
-    {
-        QString normalized = text.trimmed();
-        int base = 10;
-        if (normalized.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive))
-        {
-            normalized = normalized.mid(2);
-            base = 16;
-        }
-        bool ok = false;
-        const qulonglong parsed = normalized.toULongLong(&ok, base);
-        if (!ok)
-        {
-            return false;
-        }
-        valueOut = parsed;
-        return true;
     }
 
     bool supportsRawBrowser(
@@ -563,38 +546,56 @@ namespace ks::misc
         extentLayout->addWidget(m_extentTable, 1);
         rootLayout->addWidget(extentGroup, 2);
 
+        // ---------------- 簇号反查分区 ----------------
+        // 卷与簇号两个参数改用共享字段行（标签 + 一行说明），反查按钮单独一行放在字段下方，
+        // 进度行与结果表跟在表单之后；表单只取自然高度，剩余高度留给结果表。
         auto* reverseGroup = new QGroupBox(
             QStringLiteral("按卷簇号反查文件流"),
             this);
         auto* reverseLayout = new QVBoxLayout(reverseGroup);
-        auto* reverseToolbar = new QGridLayout();
+        // reverseForm：簇号反查的参数表单，归 reverseGroup 所有。
+        auto* reverseForm = new ks::ui::ParameterForm(reverseGroup);
+        // kReverseFieldMaximumWidth：字段最大宽度（逻辑像素），能放下完整卷 GUID 路径，
+        // 宽窗口下不把短输入拉满整行。
+        constexpr int kReverseFieldMaximumWidth = 480;
+        reverseForm->setMaximumFieldWidth(kReverseFieldMaximumWidth);
+        reverseLayout->addWidget(reverseForm);
+        // 本分组与上方四个取证分组同为独立卡片（内含结果表），不在参数框架内，
+        // 不套用 StyleParameterSection 的嵌入式分区外观，组框样式继续由标准主题统一接管；
+        // 分区说明只需要分组已有纵向布局，插在表单上方。
+        ks::ui::SetParameterSectionDescription(reverseGroup,
+            QStringLiteral("查出占用指定簇的文件流，只读查询，不改动卷"));
+
+        // m_volumePathEdit：要查询的卷，默认 C:；接受盘符、\\.\ 设备路径或 \\?\Volume{GUID}\ 形式。
         m_volumePathEdit = new QLineEdit(
             QStringLiteral("C:"),
-            reverseGroup);
+            reverseForm);
         m_volumePathEdit->setPlaceholderText(
             QStringLiteral("卷路径，例如 C: 或 \\\\?\\Volume{GUID}\\"));
-        m_clusterEdit = new QLineEdit(
-            QStringLiteral("0"),
-            reverseGroup);
-        m_clusterEdit->setPlaceholderText(
-            QStringLiteral("LCN，支持十进制或 0x"));
+        reverseForm->addField(QStringLiteral("卷"), m_volumePathEdit,
+            QStringLiteral("要查询的卷，例如 C: 或卷 GUID 路径"));
+
+        // m_clusterEdit：逻辑簇号（LCN）。与原解析一致：不带 0x 按十进制（前导 0 也按十进制），
+        // 0x 前缀按十六进制；留空或格式不对时字段下方显示校验说明，点击反查仍会弹出提示。
+        m_clusterEdit = new ks::ui::NumericValueEdit(reverseForm, 10);
+        m_clusterEdit->setValue(0);
+        reverseForm->addField(QStringLiteral("簇号"), m_clusterEdit,
+            QStringLiteral("卷内逻辑簇号（LCN），按十进制，0x 开头按十六进制"));
+
+        // m_reverseButton：执行反查；单独占一行并保持自然宽度，不随输入框拉伸。
         m_reverseButton = new QPushButton(
             QStringLiteral("反查占用文件"),
-            reverseGroup);
+            reverseForm);
         m_reverseButton->setToolTip(QStringLiteral("根据卷簇号（LCN）反查是哪个文件占用了该簇"));
         m_reverseButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
-        reverseToolbar->addWidget(
-            new QLabel(QStringLiteral("卷"), reverseGroup),
-            0,
-            0);
-        reverseToolbar->addWidget(m_volumePathEdit, 0, 1);
-        reverseToolbar->addWidget(
-            new QLabel(QStringLiteral("簇号"), reverseGroup),
-            0,
-            2);
-        reverseToolbar->addWidget(m_clusterEdit, 0, 3);
-        reverseToolbar->addWidget(m_reverseButton, 0, 4);
-        reverseLayout->addLayout(reverseToolbar);
+        // reverseActionRow：按钮所在的整行容器；combineFields 不追加伸展项，
+        // 这里补一个尾部伸展，让按钮保持自然宽度并靠起始侧，而不是被拉宽到整行。
+        QWidget* reverseActionRow = ks::ui::ParameterForm::combineFields({ m_reverseButton }, -1, reverseForm);
+        if (auto* reverseActionLayout = qobject_cast<QHBoxLayout*>(reverseActionRow->layout()))
+        {
+            reverseActionLayout->addStretch(1);
+        }
+        reverseForm->addWideField(reverseActionRow);
         // 反查由系统在卷内部完成，总量未知，显示忙碌进度与用时，默认隐藏。
         m_reverseProgressStrip = new ks::ui::InlineProgressStrip(reverseGroup);
         reverseLayout->addWidget(m_reverseProgressStrip);
@@ -608,8 +609,8 @@ namespace ks::misc
         reverseLayout->addWidget(m_reverseTable, 1);
         rootLayout->addWidget(reverseGroup, 1);
 
-        // 五个取证子区各自保留栅格；只规范已确认的动作和单行参数。
-        for (QGridLayout* toolbar : { probeToolbar, rawToolbar, deletedToolbar, extentToolbar, reverseToolbar })
+        // 前四个取证子区各自保留栅格，只规范已确认的动作和单行参数；簇号反查已改用共享字段行。
+        for (QGridLayout* toolbar : { probeToolbar, rawToolbar, deletedToolbar, extentToolbar })
         {
             toolbar->setHorizontalSpacing(8);
             toolbar->setVerticalSpacing(8);
@@ -622,7 +623,9 @@ namespace ks::misc
             ks::ui::NormalizeToolbarControl(control);
         }
         // 明确的路径/簇号字段补实底；普通取证动作与危险擦除保留不同语义色。
-        for (QLineEdit* field : {m_rawPathEdit, m_filePathEdit, m_volumePathEdit, m_clusterEdit})
+        // standaloneFields：需要独立输入底面的单行输入框（簇号框是 NumericValueEdit，同属 QLineEdit）。
+        const QList<QLineEdit*> standaloneFields { m_rawPathEdit, m_filePathEdit, m_volumePathEdit, m_clusterEdit };
+        for (QLineEdit* field : standaloneFields)
         {
             ks::ui::StyleStandaloneInput(field);
         }
@@ -1247,8 +1250,10 @@ namespace ks::misc
         {
             return;
         }
-        std::uint64_t cluster = 0;
-        if (!parseUnsignedAddress(m_clusterEdit->text(), cluster))
+        // clusterValid：簇号框文本是否合法（十进制，0x 前缀按十六进制）；cluster：要反查的逻辑簇号。
+        bool clusterValid = false;
+        const std::uint64_t cluster = m_clusterEdit->value(&clusterValid);
+        if (!clusterValid)
         {
             QMessageBox::warning(
                 this,

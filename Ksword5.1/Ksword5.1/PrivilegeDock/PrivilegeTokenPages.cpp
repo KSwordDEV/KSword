@@ -669,13 +669,21 @@ namespace
         explicit TokenComparePage(QWidget* parent) : QWidget(parent)
         {
             auto* layout = new QVBoxLayout(this);
+            // targetSection：“对比对象”分区，A、B 两侧各一张单字段表单并排，比较后在字段下方显示已锁定的进程身份。
+            auto* targetSection = new QGroupBox(ks::i18n::sourceText(QStringLiteral("对比对象")), this);
+            auto* targetLayout = new QVBoxLayout(targetSection);
+            ks::ui::StyleParameterSection(targetSection);
+            ks::ui::SetParameterSectionDescription(targetSection,
+                QStringLiteral("选择两个进程，按 PID 与创建时间锁定后逐项对比"));
+            // selectors：两侧表单的横向容器，宽度平分；sideForms：A、B 两侧的字段表单。
             auto* selectors = new QHBoxLayout;
+            selectors->setContentsMargins(0, 0, 0, 0);
+            selectors->setSpacing(24);
+            ks::ui::ParameterForm* sideForms[2]{};
             for (int side = 0; side < 2; ++side)
             {
-                auto* form = new QVBoxLayout;
-                form->addWidget(new QLabel(side == 0 ? text("privilege.workbench.tokens.process_a", QStringLiteral("进程 A"))
-                    : text("privilege.workbench.tokens.process_b", QStringLiteral("进程 B")), this));
-                m_process[side] = new QComboBox(this);
+                sideForms[side] = new ks::ui::ParameterForm(targetSection);
+                m_process[side] = new QComboBox(sideForms[side]);
                 // 两侧进程选择器使用同一底面和箭头状态，保持比较列对齐。
                 ks::ui::StylePrimaryCombo(m_process[side]);
                 m_process[side]->setObjectName(side == 0 ? QStringLiteral("privilege_token_pid_a") : QStringLiteral("privilege_token_pid_b"));
@@ -685,11 +693,14 @@ namespace
                 m_process[side]->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
                 ks::ui::NormalizeToolbarControl(m_process[side]);
                 m_process[side]->lineEdit()->setPlaceholderText(text("privilege.workbench.tokens.pid_hint", QStringLiteral("选择进程或输入 PID")));
-                form->addWidget(m_process[side]);
-                m_identity[side] = new QLabel(this);
-                m_identity[side]->setWordWrap(true);
-                form->addWidget(m_identity[side]);
-                selectors->addLayout(form, 1);
+                sideForms[side]->addField(side == 0 ? text("privilege.workbench.tokens.process_a", QStringLiteral("进程 A"))
+                    : text("privilege.workbench.tokens.process_b", QStringLiteral("进程 B")), m_process[side],
+                    QStringLiteral("令牌来源进程，可从列表选择或直接输入 PID"));
+                // 身份行：整行次级说明，比较完成前没有内容，整行隐藏。
+                m_identityRow[side] = sideForms[side]->addNote(QString());
+                m_identity[side] = qobject_cast<QLabel*>(m_identityRow[side]->field());
+                m_identityRow[side]->setVisible(false);
+                selectors->addWidget(sideForms[side], 1);
                 connect(m_process[side], &QComboBox::currentIndexChanged, this, [this, side](int)
                 {
                     m_anchor[side] = 0;
@@ -701,7 +712,10 @@ namespace
                     m_snapshots[side] = {};
                 });
             }
-            layout->addLayout(selectors);
+            targetLayout->addLayout(selectors);
+            // 两侧标签列等宽，A、B 字段起点对齐。
+            ks::ui::ParameterForm::alignLabelColumns({ sideForms[0], sideForms[1] });
+            layout->addWidget(targetSection);
             auto* bar = new QHBoxLayout;
             m_refresh = new QPushButton(text("privilege.workbench.tokens.compare", QStringLiteral("刷新并对比")), this);
             m_refresh->setObjectName(QStringLiteral("privilege_token_compare"));
@@ -831,8 +845,13 @@ namespace
                     }
                     else if (actual) m_anchor[side] = actual;
                     m_snapshots[side] = snapshot;
-                    m_identity[side]->setText(QStringLiteral("PID %1 | %2\n%3").arg(pids[side]).arg(actual)
-                        .arg(metadata.value(QStringLiteral("imagePath")).toString()));
+                    if (m_identity[side] != nullptr)
+                    {
+                        m_identity[side]->setText(QStringLiteral("PID %1 | %2\n%3").arg(pids[side]).arg(actual)
+                            .arg(metadata.value(QStringLiteral("imagePath")).toString()));
+                    }
+                    // 比较后显示身份行，说明本次结果锁定的是哪个进程实例。
+                    m_identityRow[side]->setVisible(true);
                     const QString detail = errorText(snapshot);
                     if (!detail.isEmpty()) errors.append(QStringLiteral("%1: %2").arg(side == 0 ? QStringLiteral("A") : QStringLiteral("B")).arg(detail));
                     m_process[side]->setEnabled(true);
@@ -856,7 +875,8 @@ namespace
             m_table->setQuery(m_search->text().trimmed());
         }
         QComboBox* m_process[2]{};
-        QLabel* m_identity[2]{};
+        QLabel* m_identity[2]{}; // m_identity：A、B 两侧身份行的文字标签（整行说明的字段本身）。
+        ks::ui::ParameterFieldRow* m_identityRow[2]{}; // m_identityRow：A、B 两侧身份行句柄，比较前隐藏。
         quint64 m_anchor[2]{};
         QJsonObject m_snapshots[2];
         QPushButton *m_refresh = nullptr, *m_processRefresh = nullptr;

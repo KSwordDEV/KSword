@@ -5,6 +5,8 @@
 #include "../UI/PageControlStyle.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"
+#include "../UI/NumericValueEdit.h"
 #include "../UI/VisibleTableWidget.h"
 
 #include "Internationalization/LanguageManager.h"
@@ -132,31 +134,9 @@ namespace
             .arg(bytes.size());
     }
 
-    // parseOffset 作用：解析十进制或 0x 前缀的十六进制文件偏移。
-    // 参数 text：用户输入；offsetOut：成功时的无符号偏移；返回值：是否有效。
-    bool parseOffset(const QString& text, std::uint64_t& offsetOut)
-    {
-        QString normalized = text.trimmed(); // normalized：去除首尾空白后的偏移文本。
-        int base = 10; // base：Qt 数值转换所用进制。
-        if (normalized.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive))
-        {
-            normalized.remove(0, 2);
-            base = 16;
-        }
-
-        bool ok = false; // ok：数值转换是否完整成功。
-        const qulonglong value = normalized.toULongLong(&ok, base); // value：解析出的文件偏移。
-        if (!ok || normalized.isEmpty())
-        {
-            return false;
-        }
-        offsetOut = static_cast<std::uint64_t>(value);
-        return true;
-    }
-
     // editorOffsetText 作用：按偏移框占位符“0x00000000”的写法格式化文件偏移。
     // 调用方式：填入分析页偏移、生成按钮悬停提示时调用。
-    // 参数 offset：文件偏移；返回值：“0x”+ 大写十六进制数字，parseOffset 可直接解析。
+    // 参数 offset：文件偏移；返回值：“0x”+ 大写十六进制数字，偏移框按 0x 前缀识别为十六进制。
     QString editorOffsetText(const std::uint64_t offset)
     {
         // hexDigits：不带前缀的大写十六进制数字；前缀保持小写 x，与占位符一致。
@@ -336,54 +316,76 @@ void ScannerDock::buildUi()
     parameterScroll->setWidget(parameterBody);
     editorLayout->addWidget(parameterScroll, 1);
 
-    // editForm：只收集等长替换所需的偏移与新字节，不提供插入/删除入口。
-    auto* editGroup = new QGroupBox(m_editorPage); // 参数与确认动作分区，但继续在同页完整显示。
+    // ---------- 分区 1：替换参数 ----------
+    // 只收集等长替换所需的偏移与新字节，不提供插入/删除入口；每个字段下方一行释义。
+    auto* editGroup = new QGroupBox(m_editorPage); // editGroup：替换参数分区，标题沿用语言包键。
     ks::i18n::LanguageManager::instance().bindText(editGroup,
         QStringLiteral("scanner.edit.parameters"), QStringLiteral("替换参数"));
-    auto* editForm = new QFormLayout(editGroup);
-    editForm->setHorizontalSpacing(16);
-    editForm->setVerticalSpacing(8);
-    editForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    editForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    editForm->setRowWrapPolicy(QFormLayout::WrapAllRows);
-    m_offsetLabel = new QLabel(m_editorPage);
-    m_offsetEdit = new QLineEdit(m_editorPage);
+    auto* editGroupLayout = new QVBoxLayout(editGroup); // editGroupLayout：分区纵向布局，四边留白由共享分区样式拥有。
+    ks::ui::StyleParameterSection(editGroup);
+    ks::ui::SetParameterSectionDescription(editGroup, QStringLiteral("按文件偏移等长覆盖原有字节"));
+    auto* editForm = new ks::ui::ParameterForm(editGroup); // editForm：偏移与替换字节两行字段。
+    editGroupLayout->addWidget(editForm);
+    // 单栏页面较宽，限制字段最大宽度，避免短输入被拉满整行。
+    editForm->setMaximumFieldWidth(720);
+
+    // 偏移框：默认十进制，0x 开头按十六进制，与原先的解析规则一致；必填，范围不额外收窄。
+    m_offsetEdit = new ks::ui::NumericValueEdit(editForm, 10);
     // 逐页引导目标：文件偏移输入框
     m_offsetEdit->setProperty("ks_tour_target", QStringLiteral("ks_scanner_offset"));
     m_offsetEdit->setPlaceholderText(QStringLiteral("0x00000000"));
-    m_replacementLabel = new QLabel(m_editorPage);
-    m_replacementEdit = new QLineEdit(m_editorPage);
+    m_replacementEdit = new QLineEdit(editForm);
     // 逐页引导目标：替换字节输入框
     m_replacementEdit->setProperty("ks_tour_target", QStringLiteral("ks_scanner_replacement"));
     m_replacementEdit->setPlaceholderText(QStringLiteral("90 90 90 90"));
 
-    // offsetRow：偏移框占满剩余宽度，右侧紧跟“填入分析页当前偏移”图标按钮。
-    // 按钮沿用分析页前后翻页按钮的写法：紧凑方形 + 中性实底，由整行统一控件高度。
-    auto* offsetRow = new QHBoxLayout();
-    offsetRow->setContentsMargins(0, 0, 0, 0);
-    m_fillAnalysisOffsetButton = new QPushButton(m_editorPage);
+    // “填入分析页当前偏移”图标按钮：紧凑方形 + 中性实底，与偏移框合成一个字段并统一行高。
+    m_fillAnalysisOffsetButton = new QPushButton(editForm);
     m_fillAnalysisOffsetButton->setObjectName(QStringLiteral("scanner_fill_analysis_offset"));
     m_fillAnalysisOffsetButton->setIcon(QIcon(QStringLiteral(":/Icon/window_picker_target.svg")));
     KswordTheme::ApplyCompactIconButtonMetrics(m_fillAnalysisOffsetButton);
     ks::ui::ApplyFlatButtonTheme(m_fillAnalysisOffsetButton,
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
-    offsetRow->addWidget(m_offsetEdit, 1);
-    offsetRow->addWidget(m_fillAnalysisOffsetButton, 0);
-    ks::ui::NormalizeToolbarRow(offsetRow); // 同时统一偏移框高度，替代原先单独的 NormalizeToolbarControl。
-    editForm->addRow(m_offsetLabel, offsetRow);
-    editForm->addRow(m_replacementLabel, m_replacementEdit);
-    ks::ui::NormalizeToolbarControl(m_replacementEdit);
-    ks::ui::StyleParameterSection(editGroup);
+    // offsetField：偏移框占据剩余宽度，按钮紧跟在右侧。
+    QWidget* offsetField = ks::ui::ParameterForm::combineFields(
+        { m_offsetEdit, m_fillAnalysisOffsetButton }, 0, editForm);
+    // 标签文字在 retranslateUi 中按语言包键写入；这里先用中文源文建立行，再保存标签指针。
+    ks::ui::ParameterFieldRow* offsetRow = editForm->addField(
+        QStringLiteral("文件偏移"),
+        offsetField,
+        QStringLiteral("起始位置，按十进制读取，0x 开头按十六进制；按钮填入分析页位置"));
+    m_offsetLabel = offsetRow->label();
+    ks::ui::ParameterFieldRow* replacementRow = editForm->addField(
+        QStringLiteral("替换字节（十六进制）"),
+        m_replacementEdit,
+        QStringLiteral("十六进制字节，可用空格分隔；字节数须与原内容相同"));
+    m_replacementLabel = replacementRow->label();
     editGroup->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     parameterLayout->addWidget(editGroup);
 
-    m_backupCheckBox = new QCheckBox(m_editorPage);
-    m_backupCheckBox->setChecked(true);
-    parameterLayout->addWidget(m_backupCheckBox);
+    // ---------- 分区 2：写入前确认 ----------
+    // 备份与风险确认属于写入前的核对，单独成区；风险确认行用危险语气写明后果。
+    auto* safetyGroup = new QGroupBox(QStringLiteral("写入前确认"), m_editorPage); // safetyGroup：备份与风险确认分区。
+    auto* safetyGroupLayout = new QVBoxLayout(safetyGroup); // safetyGroupLayout：分区纵向布局。
+    ks::ui::StyleParameterSection(safetyGroup);
+    ks::ui::SetParameterSectionDescription(safetyGroup, QStringLiteral("应用前核对备份方式与修改风险"));
+    auto* safetyForm = new ks::ui::ParameterForm(safetyGroup); // safetyForm：两个整行复选框字段。
+    safetyGroupLayout->addWidget(safetyForm);
 
-    m_riskCheckBox = new QCheckBox(m_editorPage);
+    m_backupCheckBox = new QCheckBox(safetyForm);
+    m_backupCheckBox->setChecked(true);
+    safetyForm->addWideField(
+        m_backupCheckBox,
+        QStringLiteral("在同目录另存带时间戳的副本，不覆盖以前的备份"));
+
+    m_riskCheckBox = new QCheckBox(safetyForm);
     m_riskCheckBox->setChecked(false);
-    parameterLayout->addWidget(m_riskCheckBox);
+    ks::ui::ParameterFieldRow* riskRow = safetyForm->addWideField(
+        m_riskCheckBox,
+        QStringLiteral("勾选后才能应用；确认后会直接改写原文件"));
+    riskRow->setRisky(true);
+    safetyGroup->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    parameterLayout->addWidget(safetyGroup);
     parameterLayout->addStretch();
     ks::ui::StyleParameterFields(parameterBody); // 风险原勾选对象保持可见，并按实际宽度换行。
 
@@ -1037,8 +1039,10 @@ void ScannerDock::beginPatch()
         return;
     }
 
-    std::uint64_t offset = 0;
-    if (!parseOffset(m_offsetEdit->text(), offset))
+    // offsetValid / offset：偏移框按“默认十进制、0x 开头十六进制”解析；留空或无法识别时拒绝。
+    bool offsetValid = false;
+    const std::uint64_t offset = static_cast<std::uint64_t>(m_offsetEdit->value(&offsetValid));
+    if (!offsetValid)
     {
         QMessageBox::warning(
             this,

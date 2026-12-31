@@ -40,6 +40,8 @@ namespace ks::ui
     class HexView;
     template<typename RowT> class FlatTableModel;
     class AsyncOperation;
+    // NumericValueEdit：参数页共用的数值输入框，顶部读取偏移使用它（默认十六进制）。
+    class NumericValueEdit;
 }
 
 namespace ks::misc
@@ -228,13 +230,6 @@ namespace ks::misc
         // - 返回展示文本。
         static QString severityText(DiskStructureSeverity severity);
 
-        // parseAddressText：
-        // - 解析十进制或 0x 十六进制地址；
-        // - text 为输入文本；
-        // - valueOut 为输出数值；
-        // - 返回 true 表示解析成功。
-        static bool parseAddressText(const QString& text, std::uint64_t& valueOut);
-
         // setControlsEnabledForBusy：
         // - 根据后台任务状态启禁用按钮；
         // - busy 为 true 时表示正在读/写/刷新；
@@ -252,7 +247,7 @@ namespace ks::misc
         QPushButton* m_readButton = nullptr;        // m_readButton：读取当前范围按钮。
         QPushButton* m_writeButton = nullptr;       // m_writeButton：写回当前缓冲按钮。
         QPushButton* m_partitionStartButton = nullptr; // m_partitionStartButton：跳到当前分区起始。
-        QLineEdit* m_offsetEdit = nullptr;          // m_offsetEdit：读取起始偏移。
+        ks::ui::NumericValueEdit* m_offsetEdit = nullptr; // m_offsetEdit：读取起始偏移；不带 0x 也按十六进制解析，value(&ok) 取值。
         QSpinBox* m_lengthSpin = nullptr;           // m_lengthSpin：读取长度。
         QCheckBox* m_readOnlyCheck = nullptr;       // m_readOnlyCheck：只读保护开关。
         QCheckBox* m_requireAlignedCheck = nullptr; // m_requireAlignedCheck：写入扇区对齐保护。

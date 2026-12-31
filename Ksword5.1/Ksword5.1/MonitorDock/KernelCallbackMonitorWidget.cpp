@@ -14,6 +14,8 @@
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/ParameterForm.h"
+#include "../UI/FlagMaskEditor.h"
 #include "../theme.h"
 
 #include <QAbstractTableModel>
@@ -643,38 +645,46 @@ void KernelCallbackMonitorWidget::initializeUi()
     // 逐页引导目标：采集设置区（类别、最大行数与采集按钮）
     controlPanel->setProperty("ks_tour_target", QStringLiteral("ks_kernel_callback_settings"));
     ks::ui::StylePrimaryToolbar(controlPanel);
-    QGridLayout* controlLayout = new QGridLayout(controlPanel);
+    // controlLayout：采集设置表单 → 采集动作行 → 状态行，自上而下排列。
+    QVBoxLayout* controlLayout = new QVBoxLayout(controlPanel);
     controlLayout->setContentsMargins(6, 6, 6, 6);
-    controlLayout->setHorizontalSpacing(8);
-    controlLayout->setVerticalSpacing(6);
-    controlLayout->addWidget(new QLabel(QStringLiteral("采集类别"), controlPanel), 0, 0);
-    m_processCheck = new QCheckBox(QStringLiteral("进程"), controlPanel);
-    m_threadCheck = new QCheckBox(QStringLiteral("线程"), controlPanel);
-    m_imageCheck = new QCheckBox(QStringLiteral("镜像"), controlPanel);
-    m_registryCheck = new QCheckBox(QStringLiteral("注册表"), controlPanel);
-    m_objectCheck = new QCheckBox(QStringLiteral("对象"), controlPanel);
-    m_fileCheck = new QCheckBox(QStringLiteral("文件（高频）"), controlPanel);
-    m_processCheck->setChecked(true);
-    m_threadCheck->setChecked(true);
-    m_imageCheck->setChecked(true);
-    m_registryCheck->setChecked(true);
-    m_objectCheck->setChecked(true);
-    m_fileCheck->setChecked(false);
-    controlLayout->addWidget(m_processCheck, 0, 1);
-    controlLayout->addWidget(m_threadCheck, 0, 2);
-    controlLayout->addWidget(m_imageCheck, 0, 3);
-    controlLayout->addWidget(m_registryCheck, 0, 4);
-    controlLayout->addWidget(m_objectCheck, 0, 5);
-    controlLayout->addWidget(m_fileCheck, 0, 6);
+    controlLayout->setSpacing(6);
 
-    controlLayout->addWidget(new QLabel(QStringLiteral("最大行数"), controlPanel), 1, 0);
-    m_maxRowsSpin = new QSpinBox(controlPanel);
+    // settingsForm：采集类别与最大行数两行字段，每行下方一行释义；
+    // 工具带横跨整页，限制字段最大宽度，避免数值框被拉满整行。
+    ks::ui::ParameterForm* settingsForm = new ks::ui::ParameterForm(controlPanel);
+    settingsForm->setMaximumFieldWidth(640);
+
+    // 采集类别：位标志编辑器的取值就是下发给驱动的类别掩码；原始数值对使用者没有意义，隐藏原始值行。
+    m_categoryEditor = new ks::ui::FlagMaskEditor(settingsForm);
+    m_categoryEditor->setFlags({
+        { KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_PROCESS, QStringLiteral("进程"), QStringLiteral("进程创建与退出") },
+        { KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_THREAD, QStringLiteral("线程"), QStringLiteral("线程创建与退出") },
+        { KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_IMAGE, QStringLiteral("镜像"), QStringLiteral("模块映像加载") },
+        { KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_REGISTRY, QStringLiteral("注册表"), QStringLiteral("注册表读写操作") },
+        { KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_OBJECT, QStringLiteral("对象"), QStringLiteral("进程、线程句柄的打开与复制") },
+        { KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_MINIFILTER, QStringLiteral("文件（高频）"), QStringLiteral("文件系统读写操作，事件量很大") }
+    });
+    m_categoryEditor->setRawEditVisible(false);
+    // 默认勾选与改造前一致：除文件外的五类。
+    m_categoryEditor->setValue(KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_CORE);
+    settingsForm->addField(
+        QStringLiteral("采集类别"),
+        m_categoryEditor,
+        QStringLiteral("勾选要记录的回调类别；文件事件量很大，默认不勾选"));
+
+    // 最大行数：范围、步长与默认值保持原样；数值变化时立即裁掉最早的事件。
+    m_maxRowsSpin = new QSpinBox(settingsForm);
     m_maxRowsSpin->setRange(1000, 100000);
     m_maxRowsSpin->setSingleStep(1000);
     m_maxRowsSpin->setValue(20000);
     ks::ui::StyleStandaloneInput(m_maxRowsSpin);
     ks::ui::NormalizeToolbarControl(m_maxRowsSpin);
-    controlLayout->addWidget(m_maxRowsSpin, 1, 1, 1, 2);
+    settingsForm->addField(
+        QStringLiteral("最大行数"),
+        m_maxRowsSpin,
+        QStringLiteral("表格最多保留的事件条数，超出后移除最早的事件"));
+    controlLayout->addWidget(settingsForm);
     m_startButton = createCallbackIconButton(
         controlPanel,
         QStringLiteral(":/Icon/process_start.svg"),
@@ -715,9 +725,9 @@ void KernelCallbackMonitorWidget::initializeUi()
     buttonLayout->addWidget(m_exportButton);
     buttonLayout->addStretch(1);
     ks::ui::NormalizeToolbarRow(buttonLayout);
-    controlLayout->addLayout(buttonLayout, 1, 3, 1, 4);
+    controlLayout->addLayout(buttonLayout);
     m_statusLabel = new QLabel(QStringLiteral("● 空闲"), controlPanel);
-    controlLayout->addWidget(m_statusLabel, 2, 0, 1, 7);
+    controlLayout->addWidget(m_statusLabel);
     m_rootLayout->addWidget(controlPanel, 0);
 
     QWidget* filterPanel = new QWidget(this);
@@ -971,14 +981,17 @@ void KernelCallbackMonitorWidget::showEventContextMenu(const QPoint& position)
 
 unsigned long KernelCallbackMonitorWidget::selectedCategoryMask() const
 {
-    unsigned long mask = 0UL;
-    if (m_processCheck->isChecked()) mask |= KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_PROCESS;
-    if (m_threadCheck->isChecked()) mask |= KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_THREAD;
-    if (m_imageCheck->isChecked()) mask |= KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_IMAGE;
-    if (m_registryCheck->isChecked()) mask |= KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_REGISTRY;
-    if (m_objectCheck->isChecked()) mask |= KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_OBJECT;
-    if (m_fileCheck->isChecked()) mask |= KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_MINIFILTER;
-    return mask;
+    // selectedCategoryMask：
+    // - 作用：返回勾选的采集类别掩码（KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_* 组合）；
+    // - 调用方式：startCapture 下发采集请求前调用；
+    // - 返回：只保留六个已登记类别的位，未勾选任何类别时为 0。
+    if (m_categoryEditor == nullptr)
+    {
+        return 0UL;
+    }
+    // knownBits：六个已登记类别的并集；原始值行已隐藏，这里再按已登记位收口一次。
+    const quint64 knownBits = m_categoryEditor->knownMask();
+    return static_cast<unsigned long>(m_categoryEditor->value() & knownBits);
 }
 
 void KernelCallbackMonitorWidget::startCapture()
@@ -1304,12 +1317,10 @@ void KernelCallbackMonitorWidget::updateActionState()
     m_pauseButton->setToolTip(ks::i18n::sourceText(paused
         ? QStringLiteral("继续把后台事件提交到表格")
         : QStringLiteral("暂停事件入表，后台继续读取")));
-    const QList<QCheckBox*> categoryChecks{
-        m_processCheck, m_threadCheck, m_imageCheck, m_registryCheck, m_objectCheck, m_fileCheck
-    };
-    for (QCheckBox* checkBox : categoryChecks)
+    // 采集运行中不能改类别：整个类别编辑器置灰，停止后恢复。
+    if (m_categoryEditor != nullptr)
     {
-        checkBox->setEnabled(!running);
+        m_categoryEditor->setEnabled(!running);
     }
 }
 

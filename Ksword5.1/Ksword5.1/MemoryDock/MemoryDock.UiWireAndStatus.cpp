@@ -5,6 +5,8 @@
 #include "../UI/TableContextMenu.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/SecondaryPageLayout.h"
+#include "../UI/ParameterForm.h" // ks::ui::ParameterForm：扫描设置对话框的字段行表单。
+#include "../UI/ParameterWorkspace.h" // ks::ui::SetParameterSectionDescription：分区说明行。
 #include <QGroupBox>
 #include "SystemMemoryAuditPage.h"
 #include "../UI/X64DbgNavigation.h"
@@ -359,16 +361,23 @@ void MemoryDock::initializeConnections()
         ks::ui::StyleSecondaryWindow(&dialog);
         auto* rootLayout = new QVBoxLayout(&dialog);
         ks::ui::StyleSecondaryContentLayout(rootLayout);
-        // 扫描参数留在同一表单，底部确认区与参数区域分离。
+        // 扫描参数分区：二级窗口细线标题 + 一句说明 + 字段行表单，底部确认区与参数区域分离。
         auto* scanSection = new QGroupBox(QStringLiteral("扫描参数"), &dialog);
+        // scanSectionLayout：分区布局，只承载字段表单。
+        auto* scanSectionLayout = new QVBoxLayout(scanSection);
         ks::ui::StyleSecondarySection(scanSection);
-        QFormLayout* formLayout = new QFormLayout(scanSection);
+        ks::ui::SetParameterSectionDescription(scanSection, QStringLiteral("调整内存搜索的速度与资源占用"));
+        // scanForm：字段行表单，标签在左、字段在右，每行带一句说明；窄窗口自动改为标签在上。
+        auto* scanForm = new ks::ui::ParameterForm(scanSection);
+        scanSectionLayout->addWidget(scanForm);
 
-        QSpinBox* threadSpin = new QSpinBox(&dialog);
+        // threadSpin：扫描线程数，取值范围与当前值保持原样。
+        QSpinBox* threadSpin = new QSpinBox(scanForm);
         threadSpin->setRange(1, 32);
         threadSpin->setValue(static_cast<int>(m_scanThreadCount));
 
-        QSpinBox* chunkSpin = new QSpinBox(&dialog);
+        // chunkSpin：每次读取的块大小（KB），取值范围与当前值保持原样。
+        QSpinBox* chunkSpin = new QSpinBox(scanForm);
         chunkSpin->setRange(64, 16384);
         chunkSpin->setValue(static_cast<int>(m_scanChunkSizeKB));
         chunkSpin->setSuffix(" KB");
@@ -384,9 +393,11 @@ void MemoryDock::initializeConnections()
         buttonLayout->addWidget(cancelButton);
         ks::ui::NormalizeToolbarRow(buttonLayout);
 
-        formLayout->addRow("扫描线程数", threadSpin);
-        formLayout->addRow("读取块大小", chunkSpin);
-        ks::ui::StyleSecondaryForm(formLayout);
+        // 两个字段加入表单，每行一句说明写明作用与单位。
+        scanForm->addField(QStringLiteral("扫描线程数"), threadSpin,
+            QStringLiteral("同时扫描内存的线程数，增加可提速但更占 CPU"));
+        scanForm->addField(QStringLiteral("读取块大小"), chunkSpin,
+            QStringLiteral("每次从目标进程读取的内存量，单位 KB"));
         rootLayout->addWidget(scanSection);
         rootLayout->addStretch(1);
         ks::ui::StyleSecondaryFooter(footer);

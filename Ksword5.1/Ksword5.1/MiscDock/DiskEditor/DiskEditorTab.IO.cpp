@@ -3,6 +3,7 @@
 #include "DiskEditorFormat.h"
 #include "../../UI/AsyncOperation.h"
 #include "../../UI/MemoryWorkbench/HexView.h"
+#include "../../UI/NumericValueEdit.h"
 #include "../../Framework/PrivilegeElevationPrompt.h"
 #include "../../SettingsDock/AppearanceSettings.h"
 #include "../../../../shared/driver/KswordArkStorageForensicsIoctl.h"
@@ -47,11 +48,13 @@ namespace ks::misc
                 : QStringLiteral("读取失败：未选择磁盘。"));
             return;
         }
-        std::uint64_t offset = 0; // offset：用户明确指定的字节偏移。
-        if (!parseAddressText(m_offsetEdit->text(), offset))
+        bool offsetValid = false; // offsetValid：偏移框文本是否合法（不带 0x 也按十六进制）。
+        const std::uint64_t offset = m_offsetEdit->value(&offsetValid); // offset：用户明确指定的字节偏移。
+        if (!offsetValid)
         {
+            // 提示与解析规则一致：偏移框默认十六进制，0x 前缀可写可不写。
             QMessageBox::warning(this, QStringLiteral("磁盘编辑"),
-                QStringLiteral("偏移格式无效，请输入十进制或 0x 十六进制。"));
+                QStringLiteral("偏移格式无效，请输入十六进制数，可带 0x 前缀。"));
             return;
         }
         DiskCapturedRange captured; // captured：整个操作使用同一冻结设备与访问层。

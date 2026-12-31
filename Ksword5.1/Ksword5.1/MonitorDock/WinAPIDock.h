@@ -41,7 +41,7 @@ class WinAPIEventTimeline;
 class WinAPIEventTableModel;
 class WinAPIEventFilterModel;
 class WinAPIParameterEditor;
-namespace ks::ui { class StructuredFieldView; class DetailLayoutHost; class HexView; class ParameterWorkspace; }
+namespace ks::ui { class StructuredFieldView; class DetailLayoutHost; class HexView; class ParameterWorkspace; class NumericValueEdit; class EnumValueCombo; }
 
 class QTreeWidget;
 class QCheckBox;
@@ -225,7 +225,7 @@ private:
     QPushButton* m_processRefreshButton = nullptr;     // m_processRefreshButton：刷新进程列表按钮。
     QLabel* m_processStatusLabel = nullptr;            // m_processStatusLabel：进程下拉框匹配/选择状态文本。
 
-    QLineEdit* m_manualPidEdit = nullptr;              // m_manualPidEdit：手动输入 PID 的高级兜底文本框。
+    ks::ui::NumericValueEdit* m_manualPidEdit = nullptr; // m_manualPidEdit：手动输入 PID（默认十进制，0x 开头按十六进制，留空用下拉选择）。
     QLineEdit* m_agentDllPathEdit = nullptr;           // m_agentDllPathEdit：Agent DLL 路径文本框。
     QPushButton* m_browseAgentDllButton = nullptr;     // m_browseAgentDllButton：浏览 DLL 按钮。
     QCheckBox* m_hookFileCheck = nullptr;              // m_hookFileCheck：是否启用文件 API 监控。
@@ -252,11 +252,11 @@ private:
     QPlainTextEdit* m_rawDenyListEdit = nullptr;       // m_rawDenyListEdit：用户额外 Raw 黑名单，多行编辑，独立于内置默认黑名单。
     QLineEdit* m_fakeModuleEdit = nullptr;             // m_fakeModuleEdit：Fake Success 精确匹配模块名。
     QLineEdit* m_fakeApiEdit = nullptr;                // m_fakeApiEdit：Fake Success 精确匹配导出 API 名。
-    QComboBox* m_fakeReturnTypeCombo = nullptr;        // m_fakeReturnTypeCombo：Fake Success 返回值模板。
-    QLineEdit* m_fakeReturnValueEdit = nullptr;        // m_fakeReturnValueEdit：Fake Success 标量返回值。
-    QComboBox* m_fakeLastErrorKindCombo = nullptr;     // m_fakeLastErrorKindCombo：Fake Success 是否设置 LastError/WSAError。
-    QLineEdit* m_fakeLastErrorValueEdit = nullptr;     // m_fakeLastErrorValueEdit：Fake Success 错误码数值。
-    QLineEdit* m_fakeX86StackBytesEdit = nullptr;      // x86 Fake 的可选 ret N 字节数。
+    ks::ui::EnumValueCombo* m_fakeReturnTypeCombo = nullptr;    // m_fakeReturnTypeCombo：Fake Success 返回值模板，选项的 Qt::UserRole 保存 INI 令牌。
+    QLineEdit* m_fakeReturnValueEdit = nullptr;                 // m_fakeReturnValueEdit：Fake Success 标量返回值（接受 -1，保留文本输入）。
+    ks::ui::EnumValueCombo* m_fakeLastErrorKindCombo = nullptr; // m_fakeLastErrorKindCombo：Fake Success 是否设置 LastError/WSAError，Qt::UserRole 保存令牌。
+    ks::ui::NumericValueEdit* m_fakeLastErrorValueEdit = nullptr; // m_fakeLastErrorValueEdit：Fake Success 错误码数值，0～0xFFFFFFFF。
+    ks::ui::NumericValueEdit* m_fakeX86StackBytesEdit = nullptr;  // m_fakeX86StackBytesEdit：x86 Fake 的可选 ret N 字节数，留空按已知签名计算。
     QCheckBox* m_fakeRawFallbackCheck = nullptr;       // m_fakeRawFallbackCheck：是否允许 Fake Success 对未强类型 API 使用 Raw 标量返回桩。
     QPushButton* m_fakeAddRuleButton = nullptr;        // m_fakeAddRuleButton：把输入区内容应用到规则表。
     QPushButton* m_fakeRemoveRuleButton = nullptr;     // m_fakeRemoveRuleButton：删除规则表当前选中行。

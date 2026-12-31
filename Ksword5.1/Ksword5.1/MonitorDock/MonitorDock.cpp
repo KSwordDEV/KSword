@@ -9,6 +9,9 @@
 #include "EtwCaptureArchiveProgress.h"
 #include "EtwCaptureParameterPanel.h"
 #include "../UI/EnumValueCombo.h"
+#include "../UI/ParameterForm.h"
+#include "../UI/ParameterWorkspace.h"
+#include "../UI/FlowLayout.h"
 #include "../UI/InlineProgressStrip.h"
 #include "../Framework/BackgroundTaskRegistry.h"
 #include "../Framework/DestructiveActionConfirmation.h"
@@ -59,6 +62,7 @@
 #include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
+#include <QGroupBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -5780,20 +5784,41 @@ void MonitorDock::initializeWmiTab()
     // 事件类表先设置为可收敛尺寸策略，具体高度由 updateWmiSubscribePanelCompactLayout 动态计算。
     m_wmiEventClassTable->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
-    QHBoxLayout* whereLayout = new QHBoxLayout();
-    whereLayout->setContentsMargins(0, 0, 0, 0);
-    whereLayout->setSpacing(4);
-    whereLayout->addWidget(new QLabel(QStringLiteral("WHERE模板"), m_wmiSubscribePanel));
+    // wmiWhereForm：WHERE 模板与 WHERE 子句两行字段，标签列对齐，窄栏自动改为标签在上。
+    ks::ui::ParameterForm* wmiWhereForm = new ks::ui::ParameterForm(m_wmiSubscribePanel);
 
-    m_wmiWhereTemplateCombo = new QComboBox(m_wmiSubscribePanel);
-    ks::ui::StylePrimaryCombo(m_wmiWhereTemplateCombo);
-    m_wmiWhereTemplateCombo->addItem(QStringLiteral("空模板"), QString());
-    m_wmiWhereTemplateCombo->addItem(QStringLiteral("powershell"), QStringLiteral("TargetInstance.Name LIKE '%powershell%'"));
-    m_wmiWhereTemplateCombo->addItem(QStringLiteral("PID>1000"), QStringLiteral("TargetInstance.ProcessId > 1000"));
-    m_wmiWhereTemplateCombo->addItem(QStringLiteral("Session=0"), QStringLiteral("TargetInstance.SessionId = 0"));
-    whereLayout->addWidget(m_wmiWhereTemplateCombo, 1);
+    // WHERE 模板：命名取值下拉框，每个模板的说明就是它会追加的 WQL 条件（显示在字段下方）；
+    // 追加的条件文本仍保存在选项的 Qt::UserRole，模板切换处理沿用 itemData(index) 读取。
+    auto* whereTemplateCombo = new ks::ui::EnumValueCombo(wmiWhereForm);
+    whereTemplateCombo->setRawInputAllowed(false);
+    whereTemplateCombo->setValueDisplayRadix(0);
+    // addWhereTemplate：追加一个模板选项。输入：value 序号；label 名称；description 说明；whereText 追加的条件。
+    const auto addWhereTemplate = [whereTemplateCombo](
+        const qint64 value,
+        const QString& label,
+        const QString& description,
+        const QString& whereText)
+    {
+        whereTemplateCombo->addOption(value, label, description);
+        whereTemplateCombo->setItemData(whereTemplateCombo->count() - 1, whereText, Qt::UserRole);
+    };
+    addWhereTemplate(0, QStringLiteral("空模板"),
+        QStringLiteral("选择模板会把条件追加到下方 WHERE 子句"), QString());
+    addWhereTemplate(1, QStringLiteral("powershell"),
+        QStringLiteral("TargetInstance.Name LIKE '%powershell%'"),
+        QStringLiteral("TargetInstance.Name LIKE '%powershell%'"));
+    addWhereTemplate(2, QStringLiteral("PID>1000"),
+        QStringLiteral("TargetInstance.ProcessId > 1000"),
+        QStringLiteral("TargetInstance.ProcessId > 1000"));
+    addWhereTemplate(3, QStringLiteral("Session=0"),
+        QStringLiteral("TargetInstance.SessionId = 0"),
+        QStringLiteral("TargetInstance.SessionId = 0"));
+    ks::ui::StylePrimaryCombo(whereTemplateCombo);
+    m_wmiWhereTemplateCombo = whereTemplateCombo;
+    // 不传说明：字段下方直接显示当前模板的说明（追加的条件）。
+    wmiWhereForm->addField(QStringLiteral("WHERE模板"), whereTemplateCombo);
 
-    auto* whereEditor = new CodeTextEdit(m_wmiSubscribePanel);
+    auto* whereEditor = new CodeTextEdit(wmiWhereForm);
     whereEditor->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
     whereEditor->setLineNumbersVisible(false);
     whereEditor->setCompactMode(true);
@@ -5807,6 +5832,11 @@ void MonitorDock::initializeWmiTab()
     m_wmiWhereEditor->setStyleSheet(blueInputStyle());
     // 保持单行输入并压缩高度，给类列表与结果表留出更多可视行。
     m_wmiWhereEditor->setFixedHeight(24);
+    // WHERE 子句：订阅时拼到每个所选事件类的查询后面（SELECT * FROM 类 WHERE 子句）。
+    wmiWhereForm->addField(
+        QStringLiteral("WHERE子句"),
+        m_wmiWhereEditor,
+        QStringLiteral("可选的 WQL 条件，追加到每个所选事件类；留空不过滤"));
 
     QWidget* wmiSubscribeToolbar = new QWidget(m_wmiSubscribePanel);
     ks::ui::StylePrimaryToolbar(wmiSubscribeToolbar);
@@ -5855,8 +5885,7 @@ void MonitorDock::initializeWmiTab()
 
     m_wmiSubscribeLayout->addWidget(wmiClassToolbar);
     m_wmiSubscribeLayout->addWidget(m_wmiEventClassTable, 1);
-    m_wmiSubscribeLayout->addLayout(whereLayout);
-    m_wmiSubscribeLayout->addWidget(m_wmiWhereEditor, 0);
+    m_wmiSubscribeLayout->addWidget(wmiWhereForm, 0);
     m_wmiSubscribeLayout->addWidget(wmiSubscribeToolbar, 0);
     // 初始化时先按“紧凑高度”收敛事件类表，防止首帧就出现多余滚动条。
     updateWmiSubscribePanelCompactLayout();
@@ -6424,136 +6453,131 @@ const MonitorDock::EtwSimpleFilterUiState& MonitorDock::etwSimpleFilterUi(const 
 QWidget* MonitorDock::createEtwSimpleFilterPanel(const EtwFilterStage stage, QWidget* parentWidget)
 {
     EtwSimpleFilterUiState& uiState = etwSimpleFilterUi(stage);
-    uiState.panelWidget = new QWidget(parentWidget);
-    QVBoxLayout* rootLayout = new QVBoxLayout(uiState.panelWidget);
-    rootLayout->setContentsMargins(4, 4, 4, 4);
+    // sectionGroup：本阶段简易筛选的参数分区；标题区分前置/后置，分区说明写明该阶段的后果。
+    QGroupBox* sectionGroup = new QGroupBox(
+        stage == EtwFilterStage::Pre ? QStringLiteral("简易前置筛选") : QStringLiteral("简易后置筛选"),
+        parentWidget);
+    uiState.panelWidget = sectionGroup;
+    // rootLayout：分区纵向布局，四边留白由共享分区样式拥有。
+    QVBoxLayout* rootLayout = new QVBoxLayout(sectionGroup);
     rootLayout->setSpacing(6);
+    ks::ui::StyleParameterSection(sectionGroup);
+    // semanticHintLabel：分区说明；前置筛选会永久丢弃未命中事件，用危险语气显示。
+    QLabel* semanticHintLabel = ks::ui::SetParameterSectionDescription(
+        sectionGroup,
+        stage == EtwFilterStage::Pre
+            ? QStringLiteral("前置筛选会主动排除未命中事件；这些事件不会进入全量归档或表格。")
+            : QStringLiteral("后置筛选只改变显示结果；完整事件仍保留在磁盘归档中。"));
+    if (stage == EtwFilterStage::Pre && semanticHintLabel != nullptr)
+    {
+        ks::ui::SetParameterSecondaryTextTone(semanticHintLabel, ks::ui::ParameterTextTone::Danger);
+    }
 
+    // headerLayout：启用开关与清空按钮，作用于本分区全部条件。
     QHBoxLayout* headerLayout = new QHBoxLayout();
     headerLayout->setContentsMargins(0, 0, 0, 0);
     headerLayout->setSpacing(6);
-    QLabel* titleLabel = new QLabel(
-        stage == EtwFilterStage::Pre ? QStringLiteral("简易前置筛选") : QStringLiteral("简易后置筛选"),
-        uiState.panelWidget);
-    titleLabel->setStyleSheet(
-        QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::PrimaryBlueHex));
-    uiState.enabledCheck = new QCheckBox(QStringLiteral("启用"), uiState.panelWidget);
+    uiState.enabledCheck = new QCheckBox(QStringLiteral("启用"), sectionGroup);
     uiState.enabledCheck->setChecked(true);
     uiState.clearButton = new QPushButton(
         QIcon(QStringLiteral(":/Icon/log_clear.svg")),
         QStringLiteral("清空"),
-        uiState.panelWidget);
+        sectionGroup);
     ks::ui::ApplyFlatButtonTheme(uiState.clearButton, ks::ui::FlatButtonTone::Neutral,
         ks::ui::FlatButtonAppearance::Solid);
-    headerLayout->addWidget(titleLabel);
     headerLayout->addWidget(uiState.enabledCheck);
     headerLayout->addStretch(1);
     headerLayout->addWidget(uiState.clearButton);
     ks::ui::NormalizeToolbarRow(headerLayout);
     rootLayout->addLayout(headerLayout);
 
-    QLabel* semanticHintLabel = new QLabel(uiState.panelWidget);
-    semanticHintLabel->setWordWrap(true);
-    semanticHintLabel->setText(stage == EtwFilterStage::Pre
-        ? QStringLiteral("前置筛选会主动排除未命中事件；这些事件不会进入全量归档或表格。")
-        : QStringLiteral("后置筛选只改变显示结果；完整事件仍保留在磁盘归档中。"));
-    semanticHintLabel->setStyleSheet(
-        QStringLiteral("color:%1;font-size:12px;").arg(KswordTheme::TextSecondaryHex()));
-    rootLayout->addWidget(semanticHintLabel);
-
-    QGridLayout* fieldGrid = new QGridLayout();
-    fieldGrid->setContentsMargins(0, 0, 0, 0);
-    fieldGrid->setHorizontalSpacing(8);
-    fieldGrid->setVerticalSpacing(4);
-    int fieldIndex = 0;
-    const auto addTextField = [this, &fieldGrid, &fieldIndex, &uiState](
+    // fieldForm：全部条件字段；每个字段下方一行释义，写明匹配方式与留空含义。
+    // PID、事件 ID、端口接受列表与范围，保留文本输入，按原规则解析。
+    ks::ui::ParameterForm* fieldForm = new ks::ui::ParameterForm(sectionGroup);
+    // addTextField：创建一个文本条件框并登记为一行字段。
+    // 输入：labelText 标签；placeholderText 占位提示；helpText 释义；editOut 输出的输入框指针。
+    const auto addTextField = [fieldForm](
         const QString& labelText,
         const QString& placeholderText,
+        const QString& helpText,
         QLineEdit*& editOut) {
-        QWidget* cellWidget = new QWidget(uiState.panelWidget);
-        QVBoxLayout* cellLayout = new QVBoxLayout(cellWidget);
-        cellLayout->setContentsMargins(0, 0, 0, 0);
-        cellLayout->setSpacing(2);
-        QLabel* label = new QLabel(labelText, cellWidget);
-        editOut = new QLineEdit(cellWidget);
+        editOut = new QLineEdit(fieldForm);
         editOut->setPlaceholderText(placeholderText);
         editOut->setStyleSheet(blueInputStyle());
         ks::ui::StyleSearchField(editOut);
-        cellLayout->addWidget(label);
-        cellLayout->addWidget(editOut);
-        fieldGrid->addWidget(cellWidget, fieldIndex / 2, fieldIndex % 2);
-        ++fieldIndex;
+        fieldForm->addField(labelText, editOut, helpText);
     };
 
-    addTextField(QStringLiteral("关联PID"), QStringLiteral("多个PID用逗号或分号分隔"), uiState.pidEdit);
-    addTextField(QStringLiteral("进程名"), QStringLiteral("不区分大小写，包含匹配"), uiState.processNameEdit);
-    addTextField(QStringLiteral("文件路径"), QStringLiteral("当前/旧/新路径，允许空格"), uiState.filePathEdit);
-    addTextField(QStringLiteral("事件ID"), QStringLiteral("多个ID用逗号或分号分隔"), uiState.eventIdEdit);
-    addTextField(QStringLiteral("事件名"), QStringLiteral("不区分大小写，包含匹配"), uiState.eventNameEdit);
-    addTextField(QStringLiteral("注册表路径"), QStringLiteral("键路径或值名"), uiState.registryPathEdit);
-    addTextField(QStringLiteral("网络地址"), QStringLiteral("IPv4、CIDR或地址范围"), uiState.networkAddressEdit);
-    addTextField(QStringLiteral("网络端口"), QStringLiteral("端口或端口范围"), uiState.networkPortEdit);
-    addTextField(QStringLiteral("状态"), QStringLiteral("状态码或结果文本"), uiState.statusEdit);
-    fieldGrid->setColumnStretch(0, 1);
-    fieldGrid->setColumnStretch(1, 1);
-    rootLayout->addLayout(fieldGrid);
+    addTextField(QStringLiteral("关联PID"), QStringLiteral("多个PID用逗号或分号分隔"),
+        QStringLiteral("按进程 PID 筛选，可写 100-200 这样的范围；留空不限"), uiState.pidEdit);
+    addTextField(QStringLiteral("进程名"), QStringLiteral("不区分大小写，包含匹配"),
+        QStringLiteral("进程名包含任一关键词即命中，不区分大小写；留空不限"), uiState.processNameEdit);
+    addTextField(QStringLiteral("文件路径"), QStringLiteral("当前/旧/新路径，允许空格"),
+        QStringLiteral("当前、旧或新路径包含任一关键词即命中；留空不限"), uiState.filePathEdit);
+    addTextField(QStringLiteral("事件ID"), QStringLiteral("多个ID用逗号或分号分隔"),
+        QStringLiteral("按事件 ID 筛选，可写 10-12 这样的范围；留空不限"), uiState.eventIdEdit);
+    addTextField(QStringLiteral("事件名"), QStringLiteral("不区分大小写，包含匹配"),
+        QStringLiteral("事件名包含任一关键词即命中；留空不限"), uiState.eventNameEdit);
+    addTextField(QStringLiteral("注册表路径"), QStringLiteral("键路径或值名"),
+        QStringLiteral("键路径或值名包含任一关键词即命中；留空不限"), uiState.registryPathEdit);
+    addTextField(QStringLiteral("网络地址"), QStringLiteral("IPv4、CIDR或地址范围"),
+        QStringLiteral("按 IPv4 地址、CIDR 或地址范围筛选；留空不限"), uiState.networkAddressEdit);
+    addTextField(QStringLiteral("网络端口"), QStringLiteral("端口或端口范围"),
+        QStringLiteral("按端口筛选，可写 1000-2000 这样的范围；留空不限"), uiState.networkPortEdit);
+    addTextField(QStringLiteral("状态"), QStringLiteral("状态码或结果文本"),
+        QStringLiteral("状态码或结果文本包含任一关键词即命中；留空不限"), uiState.statusEdit);
 
-    QLabel* providerLabel = new QLabel(QStringLiteral("Provider来源"), uiState.panelWidget);
-    providerLabel->setStyleSheet(QStringLiteral("font-weight:600;"));
-    rootLayout->addWidget(providerLabel);
-    QGridLayout* providerGrid = new QGridLayout();
-    providerGrid->setContentsMargins(0, 0, 0, 0);
-    providerGrid->setHorizontalSpacing(8);
-    providerGrid->setVerticalSpacing(2);
-    int providerIndex = 0;
+    // providerChoices：预设来源复选框，按可用宽度自动换行，作为一行字段。
+    QWidget* providerChoices = new QWidget(fieldForm);
+    auto* providerFlow = new ks::ui::FlowLayout(providerChoices, 0, 12, 4);
     for (const EtwPresetProviderDescriptor& descriptor : etwPresetProviderDescriptorList())
     {
-        QCheckBox* checkBox = new QCheckBox(descriptor.providerNameText, uiState.panelWidget);
+        QCheckBox* checkBox = new QCheckBox(descriptor.providerNameText, providerChoices);
         checkBox->setToolTip(QStringLiteral("[%1] %2").arg(
             descriptor.categoryText,
             descriptor.providerNameText));
         uiState.providerCheckList.push_back({ descriptor.providerNameText, checkBox });
-        providerGrid->addWidget(checkBox, providerIndex / 2, providerIndex % 2);
-        ++providerIndex;
+        providerFlow->addWidget(checkBox);
     }
-    providerGrid->setColumnStretch(0, 1);
-    providerGrid->setColumnStretch(1, 1);
-    rootLayout->addLayout(providerGrid);
-    uiState.customProviderEdit = new QLineEdit(uiState.panelWidget);
+    fieldForm->addField(
+        QStringLiteral("Provider来源"),
+        providerChoices,
+        QStringLiteral("按勾选的来源筛选；都不勾选时不限来源"));
+    uiState.customProviderEdit = new QLineEdit(fieldForm);
     uiState.customProviderEdit->setPlaceholderText(
         QStringLiteral("自定义Provider：名称或GUID，多值用逗号/分号分隔"));
     uiState.customProviderEdit->setStyleSheet(blueInputStyle());
     ks::ui::StyleSearchField(uiState.customProviderEdit);
-    rootLayout->addWidget(uiState.customProviderEdit);
+    fieldForm->addField(
+        QStringLiteral("自定义Provider"),
+        uiState.customProviderEdit,
+        QStringLiteral("补充来源名称或 GUID，多个用逗号或分号分隔"));
 
-    QLabel* actionLabel = new QLabel(QStringLiteral("行为"), uiState.panelWidget);
-    actionLabel->setStyleSheet(QStringLiteral("font-weight:600;"));
-    rootLayout->addWidget(actionLabel);
-    QGridLayout* actionGrid = new QGridLayout();
-    actionGrid->setContentsMargins(0, 0, 0, 0);
-    actionGrid->setHorizontalSpacing(8);
-    actionGrid->setVerticalSpacing(2);
-    int actionIndex = 0;
+    // actionChoices：预设行为复选框，同样按宽度换行。
+    QWidget* actionChoices = new QWidget(fieldForm);
+    auto* actionFlow = new ks::ui::FlowLayout(actionChoices, 0, 12, 4);
     for (const QString& actionText : etwSimpleActionList())
     {
-        QCheckBox* checkBox = new QCheckBox(actionText, uiState.panelWidget);
+        QCheckBox* checkBox = new QCheckBox(actionText, actionChoices);
         uiState.actionCheckList.push_back({ actionText, checkBox });
-        actionGrid->addWidget(checkBox, actionIndex / 5, actionIndex % 5);
-        ++actionIndex;
+        actionFlow->addWidget(checkBox);
     }
-    for (int column = 0; column < 5; ++column)
-    {
-        actionGrid->setColumnStretch(column, 1);
-    }
-    rootLayout->addLayout(actionGrid);
-    uiState.customActionEdit = new QLineEdit(uiState.panelWidget);
+    fieldForm->addField(
+        QStringLiteral("行为"),
+        actionChoices,
+        QStringLiteral("按勾选的行为类别筛选；都不勾选时不限行为"));
+    uiState.customActionEdit = new QLineEdit(fieldForm);
     uiState.customActionEdit->setPlaceholderText(
         QStringLiteral("自定义行为，多值用逗号/分号分隔"));
     uiState.customActionEdit->setStyleSheet(blueInputStyle());
     ks::ui::StyleSearchField(uiState.customActionEdit);
-    rootLayout->addWidget(uiState.customActionEdit);
+    fieldForm->addField(
+        QStringLiteral("自定义行为"),
+        uiState.customActionEdit,
+        QStringLiteral("补充行为名称关键词，多个用逗号或分号分隔"));
+    rootLayout->addWidget(fieldForm);
 
-    uiState.stateLabel = new QLabel(QStringLiteral("简易筛选：无条件"), uiState.panelWidget);
+    uiState.stateLabel = new QLabel(QStringLiteral("简易筛选：无条件"), sectionGroup);
     uiState.stateLabel->setWordWrap(true);
     ks::ui::ApplyStatusRole(uiState.stateLabel, ks::ui::StatusRole::Idle);
     rootLayout->addWidget(uiState.stateLabel);

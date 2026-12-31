@@ -3,6 +3,8 @@
 #include "WinAPIEventTableModel.h"
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/ThemeItemForeground.h"
+#include "../UI/NumericValueEdit.h"
+#include "../UI/EnumValueCombo.h"
 // ParameterWorkspace.h：预填伪造规则后把规则分区滚动到可见位置。
 #include "../UI/ParameterWorkspace.h"
 

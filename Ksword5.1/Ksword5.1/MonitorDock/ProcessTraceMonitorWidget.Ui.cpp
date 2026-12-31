@@ -7,6 +7,7 @@
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/ThemeAccentIcon.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/NumericValueEdit.h"
 
 // ============================================================
 // ProcessTraceMonitorWidget.Ui.cpp
@@ -242,7 +243,9 @@ void ProcessTraceMonitorWidget::initializeUi()
     availableHeaderLayout->addWidget(m_addSelectedButton, 0);
     availableHeaderLayout->addWidget(new QLabel(QStringLiteral("手动 PID"), m_availablePanel), 0);
 
-    m_manualPidEdit = new QLineEdit(m_availablePanel);
+    // 手动 PID：共享数值输入框，默认十进制、0x 开头按十六进制；PID 0 不是有效目标，下限为 1。
+    m_manualPidEdit = new ks::ui::NumericValueEdit(m_availablePanel, 10);
+    m_manualPidEdit->setRange(1, 0xFFFFFFFFULL);
     m_manualPidEdit->setPlaceholderText(QStringLiteral("输入十进制或 0x 十六进制 PID"));
     ks::ui::StyleStandaloneInput(m_manualPidEdit);
     m_manualPidEdit->setMinimumWidth(120);

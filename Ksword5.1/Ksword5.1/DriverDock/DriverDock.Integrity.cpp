@@ -1,5 +1,6 @@
 #include "../UI/AsyncOperation.h"
 #include "../UI/StructuredFieldView.h"
+#include "../UI/NumericValueEdit.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PrimaryPageStyle.h"
@@ -237,28 +238,6 @@ namespace
         return new NumericItem(text, value);
     }
 
-    bool parseAddressText(const QString& text, std::uint64_t& valueOut)
-    {
-        // 输入：用户输入的模块基址。
-        // 处理：一律按十六进制解析，0x 前缀可写可不写，与模块表显示的基址进制一致；
-        //       空文本解析为 0（表示不限定模块）。
-        // 返回：true 表示解析成功。
-        // hexText：去掉首尾空白和可选 0x 前缀后的十六进制数字。
-        QString hexText = text.trimmed();
-        if (hexText.isEmpty())
-        {
-            valueOut = 0;
-            return true;
-        }
-        if (hexText.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive))
-        {
-            hexText = hexText.mid(2);
-        }
-        bool ok = false;
-        valueOut = hexText.toULongLong(&ok, 16);
-        return ok;
-    }
-
     ks::ui::FieldDocument detailText(const ksword::ark::DriverIntegrityEvidenceEntry& row)
     {
         // 输入：完整性证据行。
@@ -348,7 +327,10 @@ void DriverDock::initializeIntegrityTab()
     m_integrityDriverNameEdit->setProperty("ks_tour_target", QStringLiteral("ks_driver_integrity_target"));
     m_integrityDriverNameEdit->setPlaceholderText(
         driverText("driver.integrity.form.driver_name.placeholder", QStringLiteral("\\Driver\\Name（可选）")));
-    m_integrityModuleBaseEdit = new QLineEdit(m_integrityPage);
+    // 模块基址用共享数值输入框：默认十六进制（0x 可省略），留空为 0 表示不限定模块；
+    // 无法识别时输入框底边显示错误细线，查询时仍在状态栏给出原有提示。
+    m_integrityModuleBaseEdit = new ks::ui::NumericValueEdit(m_integrityPage, 16);
+    m_integrityModuleBaseEdit->setAllowEmpty(true, 0);
     m_integrityModuleBaseEdit->setPlaceholderText(
         driverText("driver.integrity.form.module_base.placeholder", QStringLiteral("十六进制基址（可选）")));
     // 基址按十六进制解析；占位文字较短，完整规则放在悬停说明里。
@@ -496,14 +478,20 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly, const bool from
     // targetNameEdit / targetBaseEdit：本次请求实际读取的名称框与基址框，由发起页决定。
     QLineEdit* const targetNameEdit =
         fromModuleCrossView ? m_moduleCrossViewDriverNameEdit : m_integrityDriverNameEdit;
-    QLineEdit* const targetBaseEdit =
+    ks::ui::NumericValueEdit* const targetBaseEdit =
         fromModuleCrossView ? m_moduleCrossViewModuleBaseEdit : m_integrityModuleBaseEdit;
-    // driverNameText / moduleBaseText：去掉首尾空白后的名称与基址输入。
+    // driverNameText：去掉首尾空白后的名称输入。
     const QString driverNameText = targetNameEdit != nullptr ? targetNameEdit->text().trimmed() : QString();
-    const QString moduleBaseText = targetBaseEdit != nullptr ? targetBaseEdit->text().trimmed() : QString();
 
+    // moduleBase / moduleBaseValid：基址框的值及其合法性；基址框按十六进制解析（0x 可省略），
+    // 留空为 0 表示不限定模块，规则与原来相同，由共享数值输入框统一解析。
     std::uint64_t moduleBase = 0;
-    if (!parseAddressText(moduleBaseText, moduleBase))
+    bool moduleBaseValid = true;
+    if (targetBaseEdit != nullptr)
+    {
+        moduleBase = targetBaseEdit->value(&moduleBaseValid);
+    }
+    if (!moduleBaseValid)
     {
         // 基址无法识别时提示写在发起查询的那一页。
         if (fromModuleCrossView)

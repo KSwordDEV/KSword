@@ -23,6 +23,9 @@
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"
+#include "../UI/EnumValueCombo.h"
+#include "../UI/NumericValueEdit.h"
 #include "../UI/ThemeBinding.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ToolbarMetrics.h"
@@ -715,6 +718,8 @@ namespace ks::window::dwmctl
             containerLayout->addWidget(buildBooleanGroup(container));
             containerLayout->addWidget(buildFrameGroup(container));
             containerLayout->addWidget(buildAccentGroup(container));
+            // 预设、框架扩展与合成特性三张表单共用同一标签列宽，字段左缘对齐。
+            ks::ui::ParameterForm::alignLabelColumns(m_parameterForms);
             containerLayout->addStretch(1);
 
             scrollArea->setWidget(container);
@@ -726,9 +731,14 @@ namespace ks::window::dwmctl
         QGroupBox* buildPresetGroup(QWidget* parent)
         {
             QGroupBox* group = makeGroup(parent, "window.dwm.group.preset", "一键预设");
-            QHBoxLayout* layout = new QHBoxLayout(group);
+            QVBoxLayout* layout = new QVBoxLayout(group);
+            ks::ui::SetParameterSectionDescription(group, QStringLiteral("一次写入一组常用的 DWM 属性"));
+            // form：预设表单，下拉框与“应用预设”按钮排在同一行。
+            ks::ui::ParameterForm* form = new ks::ui::ParameterForm(group);
+            layout->addWidget(form);
+            m_parameterForms.append(form);
 
-            m_presetCombo = new QComboBox(group);
+            m_presetCombo = new QComboBox(form);
             // 逐页引导目标：一键预设下拉框。
             m_presetCombo->setProperty("ks_tour_target", QStringLiteral("ks_window_dwm_preset"));
             m_presetCombo->addItem(uiText("window.dwm.preset.dark_round", "暗色标题栏 + 标准圆角"));
@@ -736,10 +746,13 @@ namespace ks::window::dwmctl
             m_presetCombo->addItem(uiText("window.dwm.preset.mica", "云母背景 + 暗色标题栏"));
             m_presetCombo->addItem(uiText("window.dwm.preset.acrylic", "亚克力背景 + 系统圆角"));
             m_presetCombo->addItem(uiText("window.dwm.preset.no_animation", "关闭过渡动画并排除桌面透视"));
-            layout->addWidget(m_presetCombo, 1);
 
-            QPushButton* applyButton = makeButton(group, "window.dwm.action.apply_preset", "应用预设");
-            layout->addWidget(applyButton, 0);
+            QPushButton* applyButton = makeButton(form, "window.dwm.action.apply_preset", "应用预设");
+            // 下拉框占据剩余宽度，应用按钮紧跟其后；每个预设写入名称里列出的两项属性。
+            form->addField(
+                QStringLiteral("预设"),
+                ks::ui::ParameterForm::combineFields({ m_presetCombo, applyButton }, 0, form),
+                QStringLiteral("点“应用预设”后立即写入所选组合里的两项属性"));
             connect(applyButton, &QPushButton::clicked, this, [this]() {
                 applySelectedPreset();
             });
@@ -910,15 +923,13 @@ namespace ks::window::dwmctl
         {
             QGroupBox* group = makeGroup(
                 parent, "window.dwm.group.frame", "框架扩展、模糊与过渡");
-            QGridLayout* grid = new QGridLayout(group);
-            grid->setHorizontalSpacing(8);
-            grid->setVerticalSpacing(4);
-
-            QLabel* marginHint = makeLabel(
-                group, "window.dwm.frame.margin_hint",
-                "DwmExtendFrameIntoClientArea 把玻璃边框向客户区延伸，四个边距填 -1 表示整窗玻璃。");
-            marginHint->setWordWrap(true);
-            grid->addWidget(marginHint, 0, 0, 1, 5);
+            QVBoxLayout* layout = new QVBoxLayout(group);
+            layout->setSpacing(8);
+            ks::ui::SetParameterSectionDescription(group, QStringLiteral("把玻璃边框延伸进客户区，并控制窗口背后的模糊"));
+            // form：边距、模糊与过渡三组；每组动作按钮紧跟在它的字段下方。
+            ks::ui::ParameterForm* form = new ks::ui::ParameterForm(group);
+            layout->addWidget(form);
+            m_parameterForms.append(form);
 
             // 语义键与文案成对书写：i18n 抽取按“相邻字面量对”识别，拆成两个数组会串位。
             struct MarginField
@@ -932,52 +943,69 @@ namespace ks::window::dwmctl
                 { "window.dwm.frame.right", "右" },
                 { "window.dwm.frame.bottom", "下" },
             } };
+            // marginWidgets：四个边距各自的短标签与数值框，排成一行作为一个字段。
+            QList<QWidget*> marginWidgets;
             for (int index = 0; index < 4; ++index)
             {
-                grid->addWidget(
-                    makeLabel(group, marginFields[index].key, marginFields[index].label), 1, index);
-                m_marginSpins[index] = new QSpinBox(group);
+                marginWidgets << makeLabel(form, marginFields[index].key, marginFields[index].label);
+                m_marginSpins[index] = new QSpinBox(form);
                 m_marginSpins[index]->setRange(-1, 4096);
                 m_marginSpins[index]->setValue(0);
-                grid->addWidget(m_marginSpins[index], 2, index);
+                marginWidgets << m_marginSpins[index];
             }
+            // marginRow：边距行，接口名只放在悬停提示里；数值框可填负数，保留原 QSpinBox。
+            ks::ui::ParameterFieldRow* marginRow = form->addField(
+                QStringLiteral("延伸边距"),
+                ks::ui::ParameterForm::combineFields(marginWidgets, -1, form),
+                QStringLiteral("四边向客户区延伸的像素，四边都填 -1 表示整窗玻璃"));
+            marginRow->setToolTip(QStringLiteral("DwmExtendFrameIntoClientArea"));
 
-            QPushButton* applyMarginButton = makeButton(group, "window.dwm.action.apply_margin", "应用边距");
-            QPushButton* fullGlassButton = makeButton(group, "window.dwm.action.full_glass", "整窗玻璃");
-            QPushButton* resetMarginButton = makeButton(group, "window.dwm.action.reset_margin", "重置边距");
-            grid->addWidget(applyMarginButton, 2, 4);
-            grid->addWidget(fullGlassButton, 3, 4);
+            QPushButton* applyMarginButton = makeButton(form, "window.dwm.action.apply_margin", "应用边距");
+            QPushButton* fullGlassButton = makeButton(form, "window.dwm.action.full_glass", "整窗玻璃");
+            QPushButton* resetMarginButton = makeButton(form, "window.dwm.action.reset_margin", "重置边距");
+            // marginActions：边距的三个动作，栏宽不足时换行。
+            QWidget* marginActions = new QWidget(form);
+            auto* marginActionLayout = new ks::ui::FlowLayout(marginActions, 0, 8, 8);
+            marginActionLayout->addWidget(applyMarginButton);
+            marginActionLayout->addWidget(fullGlassButton);
+            marginActionLayout->addWidget(resetMarginButton);
+            form->addWideField(marginActions);
 
-            QHBoxLayout* blurLayout = new QHBoxLayout();
             m_blurTransitionCheck = new QCheckBox(
-                uiText("window.dwm.frame.blur_transition", "最大化时过渡"), group);
+                uiText("window.dwm.frame.blur_transition", "最大化时过渡"), form);
             bindUiText(m_blurTransitionCheck, "window.dwm.frame.blur_transition", "最大化时过渡");
-            QPushButton* blurOnButton = makeButton(group, "window.dwm.action.blur_on", "启用模糊");
-            QPushButton* blurOffButton = makeButton(group, "window.dwm.action.blur_off", "关闭模糊");
-            blurLayout->addWidget(m_blurTransitionCheck, 0);
-            blurLayout->addWidget(blurOnButton, 0);
-            blurLayout->addWidget(blurOffButton, 0);
-            blurLayout->addWidget(resetMarginButton, 0);
-            blurLayout->addStretch(1);
-            grid->addLayout(blurLayout, 3, 0, 1, 4);
+            // blurRow：模糊选项行，接口名只放在悬停提示里。
+            ks::ui::ParameterFieldRow* blurRow = form->addWideField(m_blurTransitionCheck,
+                QStringLiteral("启用模糊时附带此项，窗口最大化后配色随之过渡"));
+            blurRow->setToolTip(QStringLiteral("DwmEnableBlurBehindWindow"));
+            QPushButton* blurOnButton = makeButton(form, "window.dwm.action.blur_on", "启用模糊");
+            QPushButton* blurOffButton = makeButton(form, "window.dwm.action.blur_off", "关闭模糊");
+            // blurActions：模糊的两个动作。
+            QWidget* blurActions = new QWidget(form);
+            auto* blurActionLayout = new ks::ui::FlowLayout(blurActions, 0, 8, 8);
+            blurActionLayout->addWidget(blurOnButton);
+            blurActionLayout->addWidget(blurOffButton);
+            form->addWideField(blurActions);
 
-            QHBoxLayout* transitionLayout = new QHBoxLayout();
             QPushButton* invalidateIconicButton =
-                makeButton(group, "window.dwm.action.invalidate_iconic", "作废静态缩略图缓存");
+                makeButton(form, "window.dwm.action.invalidate_iconic", "作废静态缩略图缓存");
             ks::i18n::LanguageManager::instance().bindToolTip(invalidateIconicButton,
                 QStringLiteral("window.dwm.action.invalidate_iconic_tip"), QString::fromUtf8(
                 "DwmInvalidateIconicBitmaps：丢弃 DWM 为该窗口缓存的静态缩略图与实时预览位图，强制下次重新采集。"
                 "实测仅对本进程窗口有效，跨进程调用返回 E_INVALIDARG。"));
             QPushButton* transitionOwnedButton =
-                makeButton(group, "window.dwm.action.transition_owned", "触发属主窗口重定位过渡");
+                makeButton(form, "window.dwm.action.transition_owned", "触发属主窗口重定位过渡");
             ks::i18n::LanguageManager::instance().bindToolTip(transitionOwnedButton,
                 QStringLiteral("window.dwm.action.transition_owned_tip"), QString::fromUtf8(
                 "DwmTransitionOwnedWindow：让 DWM 对该窗口播放一次 REPOSITION 过渡动画，可用于验证过渡是否被禁用。"
                 "实测仅对本进程窗口有效，跨进程调用返回 E_INVALIDARG。"));
-            transitionLayout->addWidget(invalidateIconicButton, 0);
-            transitionLayout->addWidget(transitionOwnedButton, 0);
-            transitionLayout->addStretch(1);
-            grid->addLayout(transitionLayout, 4, 0, 1, 5);
+            // transitionActions：过渡与缩略图缓存的两个动作，只对本进程窗口有效（见悬停提示）。
+            QWidget* transitionActions = new QWidget(form);
+            auto* transitionActionLayout = new ks::ui::FlowLayout(transitionActions, 0, 8, 8);
+            transitionActionLayout->addWidget(invalidateIconicButton);
+            transitionActionLayout->addWidget(transitionOwnedButton);
+            form->addWideField(transitionActions,
+                QStringLiteral("这两项只对本程序自己的窗口有效，其它窗口会返回参数错误"));
 
             connect(invalidateIconicButton, &QPushButton::clicked, this, [this]() {
                 if (!targetAlive())
@@ -1034,58 +1062,73 @@ namespace ks::window::dwmctl
         {
             QGroupBox* group = makeGroup(
                 parent, "window.dwm.group.accent", "窗口合成特性（SetWindowCompositionAttribute，未公开接口）");
-            QGridLayout* grid = new QGridLayout(group);
-            grid->setHorizontalSpacing(8);
-            grid->setVerticalSpacing(4);
+            QVBoxLayout* layout = new QVBoxLayout(group);
+            layout->setSpacing(8);
+            ks::ui::SetParameterSectionDescription(group, QStringLiteral("未公开接口，不同系统版本的效果可能不同"));
+            // form：合成状态、着色、透明度与标志位四个字段，以及两组动作按钮。
+            ks::ui::ParameterForm* form = new ks::ui::ParameterForm(group);
+            layout->addWidget(form);
+            m_parameterForms.append(form);
 
-            QLabel* accentHint = makeLabel(
-                group, "window.dwm.accent.hint",
-                "该接口未被微软文档化，不同版本行为存在差异；亚克力状态在部分版本会造成拖动窗口时卡顿。");
-            accentHint->setWordWrap(true);
-            grid->addWidget(accentHint, 0, 0, 1, 4);
-
-            grid->addWidget(makeLabel(group, "window.dwm.accent.state", "合成状态"), 1, 0);
-            m_accentStateCombo = new QComboBox(group);
+            // 合成状态是有限取值：命名取值下拉框，只能从列表选择，选项后附十进制编号。
+            m_accentStateCombo = new ks::ui::EnumValueCombo(form);
             // 逐页引导目标：窗口合成状态下拉框（未公开接口）。
             m_accentStateCombo->setProperty("ks_tour_target", QStringLiteral("ks_window_dwm_accent_state"));
-            m_accentStateCombo->addItem(uiText("window.dwm.accent.disabled", "ACCENT_DISABLED (关闭)"), QVariant(0u));
-            m_accentStateCombo->addItem(uiText("window.dwm.accent.gradient", "ACCENT_ENABLE_GRADIENT (纯色)"), QVariant(1u));
-            m_accentStateCombo->addItem(uiText("window.dwm.accent.transparent_gradient", "ACCENT_ENABLE_TRANSPARENTGRADIENT (半透明)"), QVariant(2u));
-            m_accentStateCombo->addItem(uiText("window.dwm.accent.blur", "ACCENT_ENABLE_BLURBEHIND (模糊)"), QVariant(3u));
-            m_accentStateCombo->addItem(uiText("window.dwm.accent.acrylic", "ACCENT_ENABLE_ACRYLICBLURBEHIND (亚克力)"), QVariant(4u));
-            m_accentStateCombo->addItem(uiText("window.dwm.accent.host_backdrop", "ACCENT_ENABLE_HOSTBACKDROP (宿主背景)"), QVariant(5u));
-            m_accentStateCombo->setCurrentIndex(4);
-            grid->addWidget(m_accentStateCombo, 1, 1, 1, 3);
+            m_accentStateCombo->setRawInputAllowed(false);
+            m_accentStateCombo->setValueDisplayRadix(10);
+            m_accentStateCombo->addOption(0, QStringLiteral("关闭合成效果"), QStringLiteral("不应用任何合成效果"));
+            m_accentStateCombo->addOption(1, QStringLiteral("纯色填充"), QStringLiteral("用着色颜色填充窗口背景"));
+            m_accentStateCombo->addOption(2, QStringLiteral("半透明填充"), QStringLiteral("用带透明度的着色颜色填充窗口背景"));
+            m_accentStateCombo->addOption(3, QStringLiteral("背景模糊"), QStringLiteral("模糊窗口后方的内容"));
+            m_accentStateCombo->addOption(4, QStringLiteral("亚克力背景"), QStringLiteral("模糊并叠加着色，部分版本拖动窗口时会卡顿"));
+            m_accentStateCombo->addOption(5, QStringLiteral("宿主背景"), QStringLiteral("使用宿主提供的背景"));
+            m_accentStateCombo->setValue(4);
+            // accentStateRow：合成状态行，说明行跟随当前选项；常量名只放在悬停提示里。
+            ks::ui::ParameterFieldRow* accentStateRow = form->addField(QStringLiteral("合成状态"), m_accentStateCombo);
+            accentStateRow->setToolTip(QStringLiteral("ACCENT_STATE"));
 
-            grid->addWidget(makeLabel(group, "window.dwm.accent.tint", "着色"), 2, 0);
-            m_accentColorButton = new QPushButton(group);
+            m_accentColorButton = new QPushButton(form);
             m_accentColorButton->setFixedWidth(52);
-            grid->addWidget(m_accentColorButton, 2, 1);
-            grid->addWidget(makeLabel(group, "window.dwm.accent.alpha", "透明度"), 2, 2);
-            m_accentAlphaSlider = new ks::ui::ThemedSlider(Qt::Horizontal, group);
+            form->addField(QStringLiteral("着色"), m_accentColorButton,
+                QStringLiteral("填充与亚克力背景使用的颜色，点击按钮选择"));
+            m_accentAlphaSlider = new ks::ui::ThemedSlider(Qt::Horizontal, form);
             m_accentAlphaSlider->setRange(0, 255);
             m_accentAlphaSlider->setValue(160);
-            grid->addWidget(m_accentAlphaSlider, 2, 3);
+            form->addField(QStringLiteral("透明度"), m_accentAlphaSlider,
+                QStringLiteral("着色的不透明度，0 完全透明，255 完全不透明"));
 
-            grid->addWidget(makeLabel(group, "window.dwm.accent.flags", "标志位"), 3, 0);
-            m_accentFlagsSpin = new QSpinBox(group);
-            m_accentFlagsSpin->setRange(0, 0x7FFFFFFF);
-            m_accentFlagsSpin->setValue(2);
-            m_accentFlagsSpin->setToolTip(uiText(
+            // m_accentFlagsEdit：标志位，十进制，0x 开头按十六进制；范围与原数值框相同，默认 2。
+            m_accentFlagsEdit = new ks::ui::NumericValueEdit(form, 10);
+            m_accentFlagsEdit->setRange(0, 0x7FFFFFFF);
+            m_accentFlagsEdit->setValue(2);
+            m_accentFlagsEdit->setToolTip(uiText(
                 "window.dwm.accent.flags_tip",
                 "常见取值：0 不绘制边框，2 绘制全部边框。该字段同样没有公开文档。"));
-            grid->addWidget(m_accentFlagsSpin, 3, 1);
+            form->addField(QStringLiteral("标志位"), m_accentFlagsEdit,
+                QStringLiteral("常见取值 0 不绘制边框、2 绘制全部边框，十进制，0x 开头按十六进制"));
 
-            QPushButton* applyAccentButton = makeButton(group, "window.dwm.action.apply_accent", "应用合成特性");
-            QPushButton* darkColorsOnButton = makeButton(group, "window.dwm.action.dark_colors_on", "启用暗色配色");
-            QPushButton* darkColorsOffButton = makeButton(group, "window.dwm.action.dark_colors_off", "关闭暗色配色");
-            grid->addWidget(applyAccentButton, 3, 2);
-            grid->addWidget(darkColorsOnButton, 4, 2);
-            grid->addWidget(darkColorsOffButton, 4, 3);
+            QPushButton* applyAccentButton = makeButton(form, "window.dwm.action.apply_accent", "应用合成特性");
+            // accentActions：按上面四个字段下发合成特性。
+            QWidget* accentActions = new QWidget(form);
+            auto* accentActionLayout = new ks::ui::FlowLayout(accentActions, 0, 8, 8);
+            accentActionLayout->addWidget(applyAccentButton);
+            form->addWideField(accentActions);
+
+            QPushButton* darkColorsOnButton = makeButton(form, "window.dwm.action.dark_colors_on", "启用暗色配色");
+            QPushButton* darkColorsOffButton = makeButton(form, "window.dwm.action.dark_colors_off", "关闭暗色配色");
+            // darkColorActions：暗色配色开关，与上面四个字段无关，单独成行。
+            QWidget* darkColorActions = new QWidget(form);
+            auto* darkColorActionLayout = new ks::ui::FlowLayout(darkColorActions, 0, 8, 8);
+            darkColorActionLayout->addWidget(darkColorsOnButton);
+            darkColorActionLayout->addWidget(darkColorsOffButton);
+            // darkColorRow：暗色配色行，属性名只放在悬停提示里。
+            ks::ui::ParameterFieldRow* darkColorRow = form->addWideField(darkColorActions,
+                QStringLiteral("让目标窗口改用暗色配色，与上面的合成状态无关"));
+            darkColorRow->setToolTip(QStringLiteral("WCA_USEDARKMODECOLORS"));
 
             m_accentStatusLabel = new QLabel(uiText("window.dwm.status.unread", "未读取"), group);
             m_accentStatusLabel->setWordWrap(true);
-            grid->addWidget(m_accentStatusLabel, 4, 0, 1, 2);
+            layout->addWidget(m_accentStatusLabel);
 
             updateAccentColorButton();
             connect(m_accentColorButton, &QPushButton::clicked, this, [this]() {
@@ -1468,9 +1511,15 @@ namespace ks::window::dwmctl
             applyBlurBehind(false);
             if (m_accentStateCombo != nullptr)
             {
-                m_accentStateCombo->setCurrentIndex(0);
+                // 恢复默认时界面同步回“关闭”（取值 0）。
+                m_accentStateCombo->setValue(0);
             }
-            applyAccentState(0);
+            // restoreFlags：恢复默认按标志位框当前值下发（与原逻辑一致）；
+            // 输入不合法时 value() 返回 0，关闭合成效果照常执行，不被标志位输入挡住。
+            const DWORD restoreFlags = m_accentFlagsEdit != nullptr
+                ? static_cast<DWORD>(m_accentFlagsEdit->value())
+                : 0u;
+            applyAccentState(0, restoreFlags);
             requestFrameChange();
             readAllAttributes(false);
             refreshDiagnostics();
@@ -1582,13 +1631,34 @@ namespace ks::window::dwmctl
             {
                 return;
             }
-            applyAccentState(m_accentStateCombo->currentData().toUInt());
+            // flagsValid / accentFlags：标志位输入是否合法及其数值；输入框不存在时按 0 下发（与原逻辑一致）。
+            bool flagsValid = true;
+            DWORD accentFlags = 0u;
+            if (m_accentFlagsEdit != nullptr)
+            {
+                accentFlags = static_cast<DWORD>(m_accentFlagsEdit->value(&flagsValid));
+            }
+            if (!flagsValid)
+            {
+                // 标志位无法识别或超出范围时不下发，避免按上一次的值悄悄提交。
+                const QString message = ks::i18n::sourceText(
+                    QStringLiteral("标志位无法识别，请填写 0 到 2147483647 之间的整数。"));
+                appendLog(message);
+                if (m_accentStatusLabel != nullptr)
+                {
+                    m_accentStatusLabel->setText(message);
+                }
+                return;
+            }
+            // 下拉框只允许列表项，取值恒为 0~5 的 ACCENT_STATE。
+            applyAccentState(static_cast<DWORD>(m_accentStateCombo->value()), accentFlags);
         }
 
         // applyAccentState：
-        // - 作用：以指定 ACCENT_STATE 调用 SetWindowCompositionAttribute；
-        // - 传入 accentState：ACCENT_STATE 枚举值。
-        void applyAccentState(DWORD accentState)
+        // - 作用：以指定 ACCENT_STATE 与标志位调用 SetWindowCompositionAttribute；
+        // - 调用方式：applyAccentPolicy 校验标志位后调用；恢复默认时以 ACCENT_DISABLED 调用；
+        // - 传入 accentState：ACCENT_STATE 枚举值；传入 accentFlags：ACCENT_POLICY 标志位。
+        void applyAccentState(DWORD accentState, DWORD accentFlags)
         {
             if (!targetAlive())
             {
@@ -1609,9 +1679,7 @@ namespace ks::window::dwmctl
 
             AccentPolicyData policy{};
             policy.accentState = accentState;
-            policy.accentFlags = m_accentFlagsSpin != nullptr
-                ? static_cast<DWORD>(m_accentFlagsSpin->value())
-                : 0u;
+            policy.accentFlags = accentFlags;
             const int alpha = m_accentAlphaSlider != nullptr ? m_accentAlphaSlider->value() : 255;
             policy.gradientColor =
                 (static_cast<DWORD>(alpha) << 24)
@@ -2089,14 +2157,15 @@ namespace ks::window::dwmctl
 
         QCheckBox* m_frameChangeCheck = nullptr;       // 写入后是否强制重算边框。
         QComboBox* m_presetCombo = nullptr;            // 一键预设选择。
+        QList<ks::ui::ParameterForm*> m_parameterForms; // 左侧参数表单（预设/框架扩展/合成特性），用于对齐标签列。
 
         std::array<QSpinBox*, 4> m_marginSpins{ nullptr, nullptr, nullptr, nullptr }; // 玻璃边距四边。
         QCheckBox* m_blurTransitionCheck = nullptr;    // 模糊是否随最大化过渡。
 
-        QComboBox* m_accentStateCombo = nullptr;       // ACCENT_STATE 选择。
+        ks::ui::EnumValueCombo* m_accentStateCombo = nullptr; // ACCENT_STATE 选择，每个选项带一句说明。
         QPushButton* m_accentColorButton = nullptr;    // 合成着色取色按钮。
         QSlider* m_accentAlphaSlider = nullptr;        // 合成着色透明度。
-        QSpinBox* m_accentFlagsSpin = nullptr;         // ACCENT_POLICY 标志位。
+        ks::ui::NumericValueEdit* m_accentFlagsEdit = nullptr; // ACCENT_POLICY 标志位（十进制，0x 开头按十六进制）。
         QLabel* m_accentStatusLabel = nullptr;         // 合成特性状态。
         QColor m_accentColor{ 32, 32, 32 };            // 合成着色当前颜色。
 

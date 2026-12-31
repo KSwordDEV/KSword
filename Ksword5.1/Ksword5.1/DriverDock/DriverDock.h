@@ -39,6 +39,7 @@ namespace ks::ui { class AsyncOperation; }
 namespace ks::ui { class AsyncOperation; class AsyncOperationToken; }
 namespace ks::ui { class ResultFilterBar; class VerdictGuidanceStrip; class CollectionSummaryLine; }
 namespace ks::ui { class InlineProgressStrip; } // 页面内进度行（服务刷新、模块证据、模块 Dump）。
+namespace ks::ui { class NumericValueEdit; } // 共享数值输入框（完整性与 Cross-View 页的模块基址）。
 
 // Qt 前置声明：减少头文件编译耦合。
 class QCheckBox;
@@ -962,7 +963,7 @@ private:
     QVBoxLayout* m_moduleCrossViewLayout = nullptr;   // 模块 Cross-View 主布局。
     QHBoxLayout* m_moduleCrossViewToolLayout = nullptr; // 模块 Cross-View 工具栏布局。
     QLineEdit* m_moduleCrossViewDriverNameEdit = nullptr; // 本页要对比的 \Driver\Name 输入框。
-    QLineEdit* m_moduleCrossViewModuleBaseEdit = nullptr; // 本页要对比的模块基址输入框（十六进制）。
+    ks::ui::NumericValueEdit* m_moduleCrossViewModuleBaseEdit = nullptr; // 本页要对比的模块基址输入框（默认十六进制，留空为 0）。
     QPushButton* m_moduleCrossViewFillFromSelectionButton = nullptr; // 从驱动列表选中项填入本页目标。
     QPushButton* m_moduleCrossViewRefreshButton = nullptr; // 刷新按钮。
     QLabel* m_moduleCrossViewStatusLabel = nullptr;    // 状态标签。
@@ -974,7 +975,7 @@ private:
     QVBoxLayout* m_integrityLayout = nullptr;         // 完整性页主布局。
     QHBoxLayout* m_integrityToolLayout = nullptr;     // 完整性页工具栏布局。
     QLineEdit* m_integrityDriverNameEdit = nullptr;   // 可选 \Driver\Name 输入框。
-    QLineEdit* m_integrityModuleBaseEdit = nullptr;   // 可选模块基址输入框。
+    ks::ui::NumericValueEdit* m_integrityModuleBaseEdit = nullptr; // 可选模块基址输入框（默认十六进制，留空为 0）。
     QPushButton* m_integrityFillFromSelectionButton = nullptr; // 从当前选择填充 DriverObject 名称。
     QPushButton* m_integrityRefreshButton = nullptr;  // 查询 DriverObject/LDR/FastIo/CPU 证据。
     QPushButton* m_integrityCpuOnlyButton = nullptr;  // 查询 CPU entry evidence。

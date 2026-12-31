@@ -1,6 +1,8 @@
 #pragma once
 
 namespace ks::monitor { class MonitorCanonicalExport; }
+// NumericValueEdit：手动 PID 输入使用的共享数值输入框（默认十进制，0x 开头按十六进制）。
+namespace ks::ui { class NumericValueEdit; }
 
 // ============================================================
 // ProcessTraceMonitorWidget.h
@@ -400,7 +402,7 @@ private:
     QPushButton* m_availableRefreshButton = nullptr;     // m_availableRefreshButton：刷新进程列表按钮。
     QPushButton* m_createTargetButton = nullptr;         // m_createTargetButton：创建并挂起监控目标按钮。
     QPushButton* m_addSelectedButton = nullptr;          // m_addSelectedButton：添加选中进程按钮。
-    QLineEdit* m_manualPidEdit = nullptr;                // m_manualPidEdit：手动输入 PID 框。
+    ks::ui::NumericValueEdit* m_manualPidEdit = nullptr; // m_manualPidEdit：手动输入 PID 框，默认十进制，0x 开头按十六进制。
     QPushButton* m_addManualPidButton = nullptr;         // m_addManualPidButton：按 PID 添加按钮。
     QLabel* m_availableStatusLabel = nullptr;            // m_availableStatusLabel：可选进程状态文本。
     QTableWidget* m_availableTable = nullptr;            // m_availableTable：当前系统进程表。

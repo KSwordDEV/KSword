@@ -8,6 +8,7 @@
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableRowFilterSupport.h"
+#include "../UI/EnumValueCombo.h"
 #include "../theme.h"
 
 using namespace service_dock_detail;
@@ -818,12 +819,9 @@ void ServiceDock::syncToolbarStateWithSelection(const bool preserveEdits)
     if (preserveEdits) return;
     if (!m_detailUiSyncInProgress && m_generalStartTypeCombo != nullptr)
     {
-        const QSignalBlocker blocker(m_generalStartTypeCombo);
-        const int generalStartTypeIndex = m_generalStartTypeCombo->findData(static_cast<qulonglong>(selectedEntry.startTypeValue));
-        if (generalStartTypeIndex >= 0)
-        {
-            m_generalStartTypeCombo->setCurrentIndex(generalStartTypeIndex);
-        }
+        // 常规页启动类型跟随列表刷新；不在三项可写类型中时保持原选择（setValue 返回 false 不改动）。
+        // 不屏蔽信号：下拉框的说明行与风险标记靠自身信号刷新，信号只会同步延迟启动一行的显隐。
+        m_generalStartTypeCombo->setValue(static_cast<qint64>(selectedEntry.startTypeValue));
     }
 
     const QSignalBlocker startTypeBlocker(m_startTypeCombo);

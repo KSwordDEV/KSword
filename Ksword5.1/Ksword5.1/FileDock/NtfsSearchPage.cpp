@@ -5,6 +5,8 @@
 #include "../UI/AsyncOperation.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/PageControlStyle.h"
+#include "../UI/EnumValueCombo.h" // ks::ui::EnumValueCombo：结果类型的命名取值与选项说明
+#include "../UI/ParameterForm.h" // ks::ui::ParameterForm：磁盘与搜索条件的字段行与一行说明
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ResultTableHost.h"
@@ -170,33 +172,68 @@ NtfsSearchPage::NtfsSearchPage(QWidget* parent) : QWidget(parent), m_state(std::
     ks::ui::StyleWorkspacePage(this, 0);
     ks::ui::StyleWorkspaceContentFrame(this, 6);
 
-    auto* indexGroup = new QGroupBox(this); bind(indexGroup, "1. 选择磁盘");
+    // indexGroup：第一步“选择磁盘”分区；说明行写明首次搜索会读取整盘文件列表、需要管理员权限。
+    auto* indexGroup = new QGroupBox(this);
+    bind(indexGroup, "1. 选择磁盘");
     auto* indexLayout = new QVBoxLayout(indexGroup);
-    s.volume = new QComboBox(indexGroup);
+    ks::ui::StyleParameterSection(indexGroup);
+    ks::ui::SetParameterSectionDescription(indexGroup,
+        QStringLiteral("首次搜索会先读取所选磁盘的文件列表，以后可直接搜索。需要管理员权限；仅支持本地 NTFS 磁盘。"));
+    // indexForm：磁盘字段行；字段与说明由共享表单排版，窄栏时标签自动移到字段上方。
+    auto* indexForm = new ks::ui::ParameterForm(indexGroup);
+    indexLayout->addWidget(indexForm);
+    // volume：要搜索的本地 NTFS 磁盘，itemData 为卷根路径；discover：重新查询磁盘列表，与下拉框同排。
+    s.volume = new QComboBox(indexForm);
     s.volume->setObjectName(QStringLiteral("ntfs_volume"));
     s.volume->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     s.volume->setMinimumContentsLength(6);
     s.volume->addItem(text("正在查询 NTFS 卷…"), QString());
-    auto* volumeLabel = new QLabel(indexGroup); bind(volumeLabel, "搜索磁盘："); volumeLabel->setBuddy(s.volume);
-    indexLayout->addWidget(volumeLabel); indexLayout->addWidget(s.volume);
-    s.discover = new QPushButton(indexGroup); bind(s.discover, "刷新磁盘列表"); indexLayout->addWidget(s.discover);
-    auto* scope = new QLabel(indexGroup); bind(scope, "首次搜索会先读取所选磁盘的文件列表，以后可直接搜索。需要管理员权限；仅支持本地 NTFS 磁盘。");
-    scope->setWordWrap(true); indexLayout->addWidget(scope);
-    ks::ui::StyleParameterSection(indexGroup); workspace->parameters()->addWidget(indexGroup);
+    s.discover = new QPushButton(indexForm);
+    bind(s.discover, "刷新磁盘列表");
+    indexForm->addField(
+        QStringLiteral("搜索磁盘"),
+        ks::ui::ParameterForm::combineFields({ s.volume, s.discover }, 0, indexForm),
+        QStringLiteral("只列出本机 NTFS 磁盘，插入新磁盘后点刷新"));
+    workspace->parameters()->addWidget(indexGroup);
 
-    auto* searchGroup = new QGroupBox(this); bind(searchGroup, "2. 搜索文件");
+    // searchGroup：第二步“搜索文件”分区（关键词、匹配方式与结果类型）。
+    auto* searchGroup = new QGroupBox(this);
+    bind(searchGroup, "2. 搜索文件");
     auto* searchLayout = new QVBoxLayout(searchGroup);
-    auto* queryLabel = new QLabel(searchGroup); bind(queryLabel, "文件名或关键词："); searchLayout->addWidget(queryLabel);
-    s.query = new QLineEdit(searchGroup); s.query->setObjectName(QStringLiteral("ntfs_query"));
-    queryLabel->setBuddy(s.query); s.query->setClearButtonEnabled(true);
-    ks::i18n::LanguageManager::instance().bindPlaceholder(s.query, sourceKey("例如：报告、.pdf"), QStringLiteral("例如：报告、.pdf")); ks::ui::StyleSearchField(s.query); searchLayout->addWidget(s.query);
-    auto* queryHint = new QLabel(searchGroup); bind(queryHint, "默认查找名称中包含关键词的文件。不区分大小写；留空可浏览全部文件。"); queryHint->setWordWrap(true); searchLayout->addWidget(queryHint);
-    s.fullPath = new QCheckBox(searchGroup); bind(s.fullPath, "搜索完整路径（含文件夹名）"); searchLayout->addWidget(s.fullPath);
-    s.wildcard = new QCheckBox(searchGroup); bind(s.wildcard, "使用通配符（例如 *.log、报告?.docx）"); searchLayout->addWidget(s.wildcard);
-    auto* typeLabel = new QLabel(searchGroup); bind(typeLabel, "结果类型："); searchLayout->addWidget(typeLabel);
-    s.searchType = new QComboBox(searchGroup); typeLabel->setBuddy(s.searchType); s.searchType->addItems({text("文件和目录"), text("仅文件"), text("仅目录")});
-    for (int i = 0; i < 3; ++i) { const char* labels[] = {"文件和目录", "仅文件", "仅目录"}; ks::i18n::LanguageManager::instance().bindComboBoxItem(s.searchType, i, sourceKey(labels[i]), QString::fromUtf8(labels[i])); } searchLayout->addWidget(s.searchType);
-    ks::ui::StyleParameterSection(searchGroup); workspace->parameters()->addWidget(searchGroup);
+    ks::ui::StyleParameterSection(searchGroup);
+    ks::ui::SetParameterSectionDescription(searchGroup,
+        QStringLiteral("输入关键词查找文件，按 Enter 也可开始搜索"));
+    auto* searchForm = new ks::ui::ParameterForm(searchGroup);
+    searchLayout->addWidget(searchForm);
+    // query：关键词；默认按名称包含匹配，留空列出全部。
+    s.query = new QLineEdit(searchForm);
+    s.query->setObjectName(QStringLiteral("ntfs_query"));
+    s.query->setClearButtonEnabled(true);
+    ks::i18n::LanguageManager::instance().bindPlaceholder(s.query, sourceKey("例如：报告、.pdf"), QStringLiteral("例如：报告、.pdf"));
+    ks::ui::StyleSearchField(s.query);
+    searchForm->addField(
+        QStringLiteral("文件名或关键词"),
+        s.query,
+        QStringLiteral("名称包含关键词即匹配，不区分大小写；留空列出全部"));
+    // fullPath / wildcard：两个匹配方式开关，各占一行并带一行说明。
+    s.fullPath = new QCheckBox(searchForm);
+    bind(s.fullPath, "搜索完整路径（含文件夹名）");
+    searchForm->addWideField(s.fullPath, QStringLiteral("关键词按完整路径匹配，可包含文件夹名"));
+    s.wildcard = new QCheckBox(searchForm);
+    bind(s.wildcard, "使用通配符（例如 *.log、报告?.docx）");
+    searchForm->addWideField(s.wildcard, QStringLiteral("整个名称需符合模式，* 代表任意多个字符，? 代表一个字符"));
+    // searchType：结果类型，选项顺序即取值（0 文件和目录，1 仅文件，2 仅目录），搜索按 currentIndex() 读取。
+    auto* searchType = new ks::ui::EnumValueCombo(searchForm);
+    searchType->setRawInputAllowed(false);
+    searchType->setValueDisplayRadix(0);
+    searchType->addOption(0, QStringLiteral("文件和目录"), QStringLiteral("同时列出匹配的文件和目录"));
+    searchType->addOption(1, QStringLiteral("仅文件"), QStringLiteral("只列出匹配的文件"));
+    searchType->addOption(2, QStringLiteral("仅目录"), QStringLiteral("只列出匹配的目录"));
+    s.searchType = searchType;
+    searchForm->addField(QStringLiteral("结果类型"), searchType);
+    // 两个分区共用同一标签列宽。
+    ks::ui::ParameterForm::alignLabelColumns({ indexForm, searchForm });
+    workspace->parameters()->addWidget(searchGroup);
     s.workflowHint = new QLabel(this); s.workflowHint->setObjectName(QStringLiteral("ntfs_workflow_hint")); s.workflowHint->setWordWrap(true); s.workflowHint->setTextFormat(Qt::PlainText);
     workspace->parameters()->addWidget(s.workflowHint);
 
@@ -208,6 +245,8 @@ NtfsSearchPage::NtfsSearchPage(QWidget* parent) : QWidget(parent), m_state(std::
     auto* note = new QLabel(maintenance); bind(note, "文件列表来自 MFT，更新使用 USN 变更日志，不创建或修改日志。最多显示 50,000 条搜索结果，匹配总数另行显示。硬链接可按各名称搜索。"); note->setWordWrap(true); maintenanceLayout->addWidget(note);
     s.indexDetails = new QLabel(maintenance); s.indexDetails->setWordWrap(true); s.indexDetails->setTextFormat(Qt::PlainText); s.indexDetails->setTextInteractionFlags(Qt::TextSelectableByMouse); maintenanceLayout->addWidget(s.indexDetails);
     ks::ui::StyleParameterSection(maintenance); workspace->parameters()->addWidget(ks::ui::FoldParameterSection(maintenance));
+    // 低频的维护分区默认折叠；收起时在标题后提示分区里能做什么。
+    ks::ui::SetFoldParameterSectionSummary(maintenance, QStringLiteral("更新或重新加载文件列表"));
     workspace->parameters()->addStretch();
     s.search = new QPushButton(this); s.search->setObjectName(QStringLiteral("ntfs_search")); bind(s.search, "扫描并搜索"); ks::ui::ApplyFlatButtonTheme(s.search, ks::ui::FlatButtonTone::Accent);
     s.cancel = new QPushButton(this); bind(s.cancel, "停止");

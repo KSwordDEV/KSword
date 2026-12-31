@@ -17,7 +17,13 @@ class QLineEdit;
 class QPushButton;
 class QTableWidget;
 class QTableView;
-namespace ks::ui { template<typename RowT> class FlatTableModel; class InlineProgressStrip; }
+namespace ks::ui
+{
+    template<typename RowT> class FlatTableModel;
+    class InlineProgressStrip;
+    // NumericValueEdit：参数页共用的数值输入框，簇号反查的簇号字段使用它（默认十进制）。
+    class NumericValueEdit;
+}
 class QAction;
 class QToolButton;
 
@@ -109,7 +115,7 @@ namespace ks::misc
         QTableView* m_extentTable = nullptr;
         ks::ui::FlatTableModel<PhysicalFileExtent>* m_extentModel = nullptr;
         QLineEdit* m_volumePathEdit = nullptr;
-        QLineEdit* m_clusterEdit = nullptr;
+        ks::ui::NumericValueEdit* m_clusterEdit = nullptr; // m_clusterEdit：要反查的逻辑簇号，十进制，0x 前缀按十六进制。
         QPushButton* m_reverseButton = nullptr;
         QTableView* m_reverseTable = nullptr;
         ks::ui::FlatTableModel<ReverseClusterEntry>* m_reverseModel = nullptr;

@@ -1,6 +1,7 @@
 #include "BugcheckGuardPage.h"
 #include "../../UI/PrimaryPageStyle.h"
 #include "../../UI/ParameterWorkspace.h"
+#include "../../UI/ParameterForm.h"     // 实验性控制分区的字段行与说明行。
 #include "../../UI/ToolbarMetrics.h"
 #include "../../UI/AsyncOperation.h"
 #include "../../UI/AsyncCleanupRegistry.h"
@@ -31,7 +32,9 @@
 namespace
 {
     enum class BugcheckBody { Warning, Persistence, Control, Delay, Acknowledge,
-        TryIgnore, Screenshot, Refresh, Enable, Status, Waiting };
+        TryIgnore, Screenshot, Refresh, Enable, Status, Waiting,
+        // 以下为分区说明与字段说明行，顺序必须与 kBugcheckBody 末尾一致。
+        ControlNote, DelayHelp, AcknowledgeHelp, TryIgnoreHelp, ScreenshotHelp };
     struct BugcheckBodyEntry { const char* target; const char* key; const char* source; };
     constexpr BugcheckBodyEntry kBugcheckBody[] = {
         {"ks_bugcheck_warning", "misc.experimental.bugcheck.warning", "⚠ 这个功能不能修好蓝屏，只能在蓝屏前暂停几秒。"
@@ -40,23 +43,55 @@ namespace
                 "即使如此，电脑仍可能马上蓝屏、死机或丢失数据。只在测试机上使用。"},
         {"ks_bugcheck_persistence", "misc.experimental.bugcheck.persistence", "开启后持续拦截：尝试继续运行时保留 Hook，后续触发仍会拦截，直到手动关闭。仅暂停模式仍会在暂停后进入蓝屏。"},
         {"ks_bugcheck_control", "misc.experimental.bugcheck.control.title", "实验性控制"},
-        {"ks_bugcheck_delay", "misc.experimental.bugcheck.delay", "蓝屏前暂停："},
+        // 字段标签改由 ParameterForm 创建：不带冒号的源文，按源文翻译，objectName 保持原值。
+        {"ks_bugcheck_delay", "", "蓝屏前暂停"},
         {"ks_bugcheck_acknowledge", "misc.experimental.bugcheck.ack", "我已保存工作，并知道电脑仍可能立即蓝屏或丢失数据"},
         {"ks_bugcheck_try_ignore", "misc.experimental.bugcheck.try_ignore", "暂停后尝试继续运行（仅关闭 HVCI 时可用，极危险）"},
         {"ks_bugcheck_screenshot", "misc.experimental.bugcheck.screenshot", "蓝屏前尝试截图（仅关闭 HVCI 时可用）"},
         {"ks_bugcheck_refresh", "misc.experimental.bugcheck.refresh", "刷新状态"},
         {"ks_bugcheck_enable", "misc.experimental.bugcheck.switch", "拦截开关"},
         {"ks_bugcheck_status", "misc.experimental.bugcheck.status.title", "当前状态"},
-        {"ks_bugcheck_waiting", "misc.experimental.bugcheck.status.waiting", "正在读取状态…"}
+        {"ks_bugcheck_waiting", "misc.experimental.bugcheck.status.waiting", "正在读取状态…"},
+        // 分区说明：写明这些设置何时生效。
+        {"ks_bugcheck_control_note", "", "设置暂停秒数与蓝屏后的处理，打开“拦截开关”时生效"},
+        // 字段说明行：单位与范围、确认的作用、两个选项的后果。
+        {"ks_bugcheck_delay_help", "", "单位为秒，至少 1 秒且没有上限，设得太长电脑会一直卡住"},
+        {"ks_bugcheck_acknowledge_help", "", "勾选后才能打开拦截开关，关闭拦截不需要勾选"},
+        {"ks_bugcheck_try_ignore_help", "", "强行继续后仍可能马上再次蓝屏、死机或损坏数据"},
+        {"ks_bugcheck_screenshot_help", "", "触发时模拟按下 Win+PrintScreen，系统卡住时不会成功"}
     };
     const BugcheckBodyEntry& bugcheckBodyEntry(BugcheckBody id)
     {
         return kBugcheckBody[static_cast<int>(id)];
     }
+    // bugcheckBodySource：
+    // - 作用：返回某条正文的中文源文（调用点文本），供 ParameterForm 标签与说明行使用；
+    // - 传入：id 为正文编号；传出：中文源文。
+    QString bugcheckBodySource(BugcheckBody id)
+    {
+        return QString::fromUtf8(bugcheckBodyEntry(id).source);
+    }
+    // bugcheckBodyText：
+    // - 作用：返回当前语言下的正文；带语义键的按键翻译，键为空的按源文翻译；
+    // - 传入：id 为正文编号；传出：当前语言文本。
     QString bugcheckBodyText(BugcheckBody id)
     {
         const auto& entry = bugcheckBodyEntry(id);
-        return ks::i18n::text(QString::fromLatin1(entry.key), QString::fromUtf8(entry.source));
+        if (*entry.key == '\0')
+        {
+            return ks::i18n::sourceText(bugcheckBodySource(id));
+        }
+        return ks::i18n::text(QString::fromLatin1(entry.key), bugcheckBodySource(id));
+    }
+    // tagBugcheckLabel：
+    // - 作用：给 ParameterForm 创建的标签或说明行设置稳定 objectName，让全局搜索仍能定位；
+    // - 传入：label 为目标标签（可为空，空时跳过）；id 为该标签文字的编号；传出：无。
+    void tagBugcheckLabel(QLabel* label, BugcheckBody id)
+    {
+        if (label != nullptr)
+        {
+            label->setObjectName(QString::fromLatin1(bugcheckBodyEntry(id).target));
+        }
     }
 
     bool sendWinPrintScreen()
@@ -189,7 +224,7 @@ namespace ks::misc
     QVector<ks::ui::PageSearchBodyText> BugcheckGuardPage::coldSearchBody()
     {
         QVector<ks::ui::PageSearchBodyText> body;
-        body.reserve(11);
+        body.reserve(16);
         const auto append = [&body](BugcheckBody id, const QStringList& groups = {}, bool mnemonic = false)
         {
             body.append({bugcheckBodyText(id), QString::fromLatin1(bugcheckBodyEntry(id).target), groups, mnemonic});
@@ -198,9 +233,16 @@ namespace ks::misc
         append(BugcheckBody::Persistence);
         append(BugcheckBody::Control);
         const QStringList control{bugcheckBodyText(BugcheckBody::Control)};
+        // 控制分区按真实创建顺序：分区说明 → 暂停秒数标签与说明 → 三个复选框及各自说明。
+        append(BugcheckBody::ControlNote, control);
         append(BugcheckBody::Delay, control);
-        for (const auto id : {BugcheckBody::Acknowledge, BugcheckBody::TryIgnore, BugcheckBody::Screenshot})
-            append(id, control, true);
+        append(BugcheckBody::DelayHelp, control);
+        append(BugcheckBody::Acknowledge, control, true);
+        append(BugcheckBody::AcknowledgeHelp, control);
+        append(BugcheckBody::TryIgnore, control, true);
+        append(BugcheckBody::TryIgnoreHelp, control);
+        append(BugcheckBody::Screenshot, control, true);
+        append(BugcheckBody::ScreenshotHelp, control);
         append(BugcheckBody::Refresh, {}, true);
         append(BugcheckBody::Enable, {}, true);
         append(BugcheckBody::Status);
@@ -313,11 +355,19 @@ namespace ks::misc
         // 控制与回执采用同一轻边界，风险提示仍保留自己的语义颜色。
         ks::ui::StylePrimaryGroup(controlGroup);
         bindBody(controlGroup, BugcheckBody::Control);
+        // controlLayout：分区布局，先放分区说明，再放字段表单。
         auto* controlLayout = new QVBoxLayout(controlGroup);
-        auto* delayLayout = new QHBoxLayout();
-        m_delayLabel = new QLabel(controlGroup);
-        bindBody(m_delayLabel, BugcheckBody::Delay);
-        m_delaySpin = new QSpinBox(controlGroup);
+        tagBugcheckLabel(
+            ks::ui::SetParameterSectionDescription(
+                controlGroup, bugcheckBodySource(BugcheckBody::ControlNote)),
+            BugcheckBody::ControlNote);
+        // controlForm：暂停秒数、风险确认与两个附加选项的字段表单，每行下方带一句说明。
+        auto* controlForm = new ks::ui::ParameterForm(controlGroup);
+        controlLayout->addWidget(controlForm);
+
+        // 暂停秒数：下限与默认值沿用原设置，上限为 int 最大值（驱动不限制上限）。
+        // 原悬停提示的内容已写进说明行，不再重复设置提示。
+        m_delaySpin = new QSpinBox(controlForm);
         m_delaySpin->setRange(
             static_cast<int>(KSWORD_ARK_BUGCHECK_GUARD_MIN_DELAY_SECONDS),
             std::numeric_limits<int>::max());
@@ -326,22 +376,24 @@ namespace ks::misc
             m_delaySpin,
             QStringLiteral("misc.experimental.bugcheck.delay.suffix"),
             QStringLiteral(" 秒"));
-        m_delaySpin->setToolTip(
-            ks::i18n::text(
-                QStringLiteral("misc.experimental.bugcheck.delay.tooltip"),
-                QStringLiteral(
-                    "没有 30 秒上限。时间设得很长时，电脑会一直卡在蓝屏流程里。")));
-        delayLayout->addWidget(m_delayLabel);
-        delayLayout->addWidget(m_delaySpin);
-        delayLayout->addStretch(1);
-        ks::ui::NormalizeToolbarRow(delayLayout);
-        controlLayout->addLayout(delayLayout);
+        ks::ui::ParameterFieldRow* const delayRow = controlForm->addField(
+            bugcheckBodySource(BugcheckBody::Delay),
+            m_delaySpin,
+            bugcheckBodySource(BugcheckBody::DelayHelp)); // delayRow：暂停秒数字段行。
+        m_delayLabel = delayRow->label();
+        tagBugcheckLabel(m_delayLabel, BugcheckBody::Delay);
+        tagBugcheckLabel(delayRow->helpLabel(), BugcheckBody::DelayHelp);
 
-        m_acknowledgeCheck = new QCheckBox(controlGroup);
+        // 风险确认：勾选后才允许打开拦截开关（见 updateButtons / enableGuard）。
+        m_acknowledgeCheck = new QCheckBox(controlForm);
         bindBody(m_acknowledgeCheck, BugcheckBody::Acknowledge);
-        controlLayout->addWidget(m_acknowledgeCheck);
+        tagBugcheckLabel(
+            controlForm->addWideField(
+                m_acknowledgeCheck,
+                bugcheckBodySource(BugcheckBody::AcknowledgeHelp))->helpLabel(),
+            BugcheckBody::AcknowledgeHelp);
 
-        m_tryIgnoreErrorCheck = new QCheckBox(controlGroup);
+        m_tryIgnoreErrorCheck = new QCheckBox(controlForm);
         // 该选项文案标注“极危险”，默认不勾选，需用户主动开启。
         m_tryIgnoreErrorCheck->setChecked(false);
         bindBody(m_tryIgnoreErrorCheck, BugcheckBody::TryIgnore);
@@ -351,9 +403,14 @@ namespace ks::misc
                 QStringLiteral(
                     "开启“内存完整性（HVCI）”时不可用。关闭后强行继续也可能马上再次蓝屏、"
                     "死机或损坏数据。")));
-        controlLayout->addWidget(m_tryIgnoreErrorCheck);
+        // tryIgnoreRow：尝试继续运行字段行，标记风险后说明行使用危险语气。
+        ks::ui::ParameterFieldRow* const tryIgnoreRow = controlForm->addWideField(
+            m_tryIgnoreErrorCheck,
+            bugcheckBodySource(BugcheckBody::TryIgnoreHelp));
+        tryIgnoreRow->setRisky(true);
+        tagBugcheckLabel(tryIgnoreRow->helpLabel(), BugcheckBody::TryIgnoreHelp);
 
-        m_screenshotOnTriggerCheck = new QCheckBox(controlGroup);
+        m_screenshotOnTriggerCheck = new QCheckBox(controlForm);
         bindBody(m_screenshotOnTriggerCheck, BugcheckBody::Screenshot);
         m_screenshotOnTriggerCheck->setToolTip(
             ks::i18n::text(
@@ -361,7 +418,11 @@ namespace ks::misc
                 QStringLiteral(
                     "这里只是模拟 Win+PrintScreen。系统已经卡住时不会成功，"
                     "也无法确认截图是否保存。")));
-        controlLayout->addWidget(m_screenshotOnTriggerCheck);
+        tagBugcheckLabel(
+            controlForm->addWideField(
+                m_screenshotOnTriggerCheck,
+                bugcheckBodySource(BugcheckBody::ScreenshotHelp))->helpLabel(),
+            BugcheckBody::ScreenshotHelp);
 
 
         auto* actionLayout = workspace->actions();

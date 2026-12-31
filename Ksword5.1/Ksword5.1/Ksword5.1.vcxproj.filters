@@ -5017,6 +5017,12 @@
     <ClInclude Include="UI\PageTours\PageTourTables.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="FileDock\FileMetadataEditorForms.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="NetworkDock\NetworkArpEntryDialog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp">
@@ -5377,6 +5383,15 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="MainWindow.PageTour.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="FileDock\FileMetadataEditorForms.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ServerDock\ServiceDock.PropertiesForm.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="NetworkDock\NetworkArpEntryDialog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>

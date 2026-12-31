@@ -20,6 +20,8 @@
 #include "../UI/PageControlStyle.h"
 #include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/NumericValueEdit.h"
+#include "../UI/EnumValueCombo.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/SegmentedControl.h"
 #include "../UI/PrimaryPageStyle.h"
@@ -195,8 +197,11 @@ void WinAPIDock::initializeUi()
     ks::ui::ApplyStatusRole(m_processStatusLabel, ks::ui::StatusRole::Idle);
     m_processStatusLabel->setWordWrap(true);
 
-    // 指定 PID 与进程下拉同属“选目标”：非空时优先于下拉选择，只接受十进制非零 PID。
-    m_manualPidEdit = new QLineEdit(m_processPanel);
+    // 指定 PID 与进程下拉同属“选目标”：非空时优先于下拉选择；共享数值输入框默认十进制、
+    // 0x 开头按十六进制，范围 1～0xFFFFFFFF，留空合法（表示使用上方下拉选择）。
+    m_manualPidEdit = new ks::ui::NumericValueEdit(m_processPanel, 10);
+    m_manualPidEdit->setRange(1, 0xFFFFFFFFULL);
+    m_manualPidEdit->setAllowEmpty(true, 0);
     m_manualPidEdit->setPlaceholderText(QStringLiteral("留空则使用上方选择"));
     m_manualPidEdit->setStyleSheet(blueInputStyle());
 
@@ -209,7 +214,7 @@ void WinAPIDock::initializeUi()
     targetSection.form->addField(
         QStringLiteral("目标 PID（高级）"),
         m_manualPidEdit,
-        QStringLiteral("十进制 PID，填写后优先于上方选择；用于候选里找不到的进程"));
+        QStringLiteral("十进制 PID，0x 开头按十六进制；填写后优先于上方选择"));
     targetSection.form->addWideField(m_processStatusLabel);
     workspace->parameters()->addWidget(targetSection.group);
 
@@ -496,13 +501,16 @@ void WinAPIDock::initializeUi()
     QVBoxLayout* const fakeSuccessLayout = fakeSection.layout;
 
     // 控件按表单阅读顺序创建，键盘 Tab 顺序与显示顺序一致。
+    // 返回模板与错误码类型改用命名取值下拉框（选项带说明，只能选列表项）；
+    // 错误码值与 32 位栈清理字节改用共享数值输入框（默认十进制，0x 开头按十六进制）。
+    // 返回值仍是文本输入：它需要接受 -1 这类按补码写入的负数，共享数值框只接受非负数。
     m_fakeModuleEdit = new QLineEdit(fakeSuccessPanel);
     m_fakeApiEdit = new QLineEdit(fakeSuccessPanel);
-    m_fakeReturnTypeCombo = new QComboBox(fakeSuccessPanel);
+    m_fakeReturnTypeCombo = new ks::ui::EnumValueCombo(fakeSuccessPanel);
     m_fakeReturnValueEdit = new QLineEdit(fakeSuccessPanel);
-    m_fakeLastErrorKindCombo = new QComboBox(fakeSuccessPanel);
-    m_fakeLastErrorValueEdit = new QLineEdit(fakeSuccessPanel);
-    m_fakeX86StackBytesEdit = new QLineEdit(fakeSuccessPanel);
+    m_fakeLastErrorKindCombo = new ks::ui::EnumValueCombo(fakeSuccessPanel);
+    m_fakeLastErrorValueEdit = new ks::ui::NumericValueEdit(fakeSuccessPanel, 10);
+    m_fakeX86StackBytesEdit = new ks::ui::NumericValueEdit(fakeSuccessPanel, 10);
     m_fakeRawFallbackCheck = new QCheckBox(QStringLiteral("Raw 导出也可 Fake（只伪造标量返回值）"), fakeSuccessPanel);
 
     // 精确匹配规则写在字段释义行里，悬停提示不再重复同一句话。
@@ -511,7 +519,12 @@ void WinAPIDock::initializeUi()
     m_fakeReturnValueEdit->setPlaceholderText(QStringLiteral("0 / 1 / 0x0 / 0xFFFFFFFFFFFFFFFF"));
     m_fakeLastErrorValueEdit->setPlaceholderText(QStringLiteral("0 表示 ERROR_SUCCESS"));
     m_fakeReturnValueEdit->setText(QStringLiteral("0"));
+    // 错误码值：必填，范围 0～0xFFFFFFFF，默认 0（与“添加规则”时的校验一致）。
+    m_fakeLastErrorValueEdit->setRange(0, 0xFFFFFFFFULL);
     m_fakeLastErrorValueEdit->setText(QStringLiteral("0"));
+    // 32 位栈清理字节：留空合法（按已知签名计算），填写时范围 0～65532，4 的倍数在添加规则时再检查。
+    m_fakeX86StackBytesEdit->setRange(0, 65532);
+    m_fakeX86StackBytesEdit->setAllowEmpty(true, 0);
     m_fakeModuleEdit->setStyleSheet(blueInputStyle());
     m_fakeApiEdit->setStyleSheet(blueInputStyle());
     m_fakeReturnValueEdit->setStyleSheet(blueInputStyle());
@@ -520,19 +533,49 @@ void WinAPIDock::initializeUi()
     m_fakeX86StackBytesEdit->setPlaceholderText(QStringLiteral("留空：已知签名自动计算"));
     m_fakeX86StackBytesEdit->setToolTip(QStringLiteral("仅用于 32 位 Fake：留空时使用已知 API 签名；未知导出必须填写。stdcall 填写参数占用的栈字节数，cdecl 填 0；不支持 fastcall 或浮点/结构返回。"));
 
-    m_fakeReturnTypeCombo->addItem(QStringLiteral("Scalar / RAX"), QStringLiteral("scalar"));
-    m_fakeReturnTypeCombo->addItem(QStringLiteral("BOOL"), QStringLiteral("bool"));
-    m_fakeReturnTypeCombo->addItem(QStringLiteral("HANDLE / PVOID"), QStringLiteral("handle"));
-    m_fakeReturnTypeCombo->addItem(QStringLiteral("DWORD / UINT / int"), QStringLiteral("dword"));
-    m_fakeReturnTypeCombo->addItem(QStringLiteral("NTSTATUS"), QStringLiteral("ntstatus"));
-    m_fakeReturnTypeCombo->addItem(QStringLiteral("HRESULT"), QStringLiteral("hresult"));
-    m_fakeReturnTypeCombo->addItem(QStringLiteral("LSTATUS"), QStringLiteral("lstatus"));
-    m_fakeReturnTypeCombo->addItem(QStringLiteral("SOCKET / int (WSA)"), QStringLiteral("socket"));
+    // 返回模板：选项数值只是列表序号，写入规则的 INI 令牌仍保存在每个选项的 Qt::UserRole 里，
+    // comboCurrentDataText 读取 currentData() 时得到与改造前相同的令牌；选项文字不附数值。
+    // addFakeTokenOption：追加一个命名选项，并把 INI 令牌写入该选项的 Qt::UserRole。
+    // 输入：combo 目标下拉框；value 选项序号；label/description 中文源文或类型名；token 写入规则的令牌。
+    const auto addFakeTokenOption = [](
+        ks::ui::EnumValueCombo* const combo,
+        const qint64 value,
+        const QString& label,
+        const QString& description,
+        const QString& token)
+    {
+        combo->addOption(value, label, description);
+        combo->setItemData(combo->count() - 1, token, Qt::UserRole);
+    };
+    m_fakeReturnTypeCombo->setRawInputAllowed(false);
+    m_fakeReturnTypeCombo->setValueDisplayRadix(0);
+    addFakeTokenOption(m_fakeReturnTypeCombo, 0, QStringLiteral("Scalar / RAX"),
+        QStringLiteral("通用整数返回值"), QStringLiteral("scalar"));
+    addFakeTokenOption(m_fakeReturnTypeCombo, 1, QStringLiteral("BOOL"),
+        QStringLiteral("TRUE/FALSE 类返回值"), QStringLiteral("bool"));
+    addFakeTokenOption(m_fakeReturnTypeCombo, 2, QStringLiteral("HANDLE / PVOID"),
+        QStringLiteral("句柄或指针类返回值"), QStringLiteral("handle"));
+    addFakeTokenOption(m_fakeReturnTypeCombo, 3, QStringLiteral("DWORD / UINT / int"),
+        QStringLiteral("32 位整数返回值"), QStringLiteral("dword"));
+    addFakeTokenOption(m_fakeReturnTypeCombo, 4, QStringLiteral("NTSTATUS"),
+        QStringLiteral("内核状态码返回值"), QStringLiteral("ntstatus"));
+    addFakeTokenOption(m_fakeReturnTypeCombo, 5, QStringLiteral("HRESULT"),
+        QStringLiteral("COM 结果码返回值"), QStringLiteral("hresult"));
+    addFakeTokenOption(m_fakeReturnTypeCombo, 6, QStringLiteral("LSTATUS"),
+        QStringLiteral("注册表 API 错误码返回值"), QStringLiteral("lstatus"));
+    addFakeTokenOption(m_fakeReturnTypeCombo, 7, QStringLiteral("SOCKET / int (WSA)"),
+        QStringLiteral("套接字 API 返回值"), QStringLiteral("socket"));
     m_fakeReturnTypeCombo->setStyleSheet(blueInputStyle());
 
-    m_fakeLastErrorKindCombo->addItem(QStringLiteral("不修改 LastError"), QStringLiteral("none"));
-    m_fakeLastErrorKindCombo->addItem(QStringLiteral("SetLastError"), QStringLiteral("win32"));
-    m_fakeLastErrorKindCombo->addItem(QStringLiteral("WSASetLastError"), QStringLiteral("wsa"));
+    // 错误码类型：同样只能选列表项，令牌保存在 Qt::UserRole；默认第一项“不修改 LastError”。
+    m_fakeLastErrorKindCombo->setRawInputAllowed(false);
+    m_fakeLastErrorKindCombo->setValueDisplayRadix(0);
+    addFakeTokenOption(m_fakeLastErrorKindCombo, 0, QStringLiteral("不修改 LastError"),
+        QStringLiteral("保留调用前的线程错误码"), QStringLiteral("none"));
+    addFakeTokenOption(m_fakeLastErrorKindCombo, 1, QStringLiteral("SetLastError"),
+        QStringLiteral("返回前写入 Win32 错误码"), QStringLiteral("win32"));
+    addFakeTokenOption(m_fakeLastErrorKindCombo, 2, QStringLiteral("WSASetLastError"),
+        QStringLiteral("返回前写入 Winsock 错误码"), QStringLiteral("wsa"));
     m_fakeLastErrorKindCombo->setStyleSheet(blueInputStyle());
     m_fakeRawFallbackCheck->setChecked(false);
     // Fake Raw 开关保留悬停释义，与同区其它复选框一致。
@@ -553,10 +596,12 @@ void WinAPIDock::initializeUi()
         QStringLiteral("返回模板"),
         m_fakeReturnTypeCombo,
         QStringLiteral("只影响结果显示；只伪造返回值，不写输出参数"));
-    fakeForm->addField(
+    // 返回值替代原 API 的结果、直接改变目标程序看到的行为：标签用风险色标出。
+    ks::ui::ParameterFieldRow* const fakeReturnValueRow = fakeForm->addField(
         QStringLiteral("返回值"),
         m_fakeReturnValueEdit,
         QStringLiteral("十进制或 0x 十六进制，可填 -1；默认 0"));
+    fakeReturnValueRow->setRisky(true);
     fakeForm->addField(
         QStringLiteral("错误码类型"),
         m_fakeLastErrorKindCombo,
@@ -564,7 +609,7 @@ void WinAPIDock::initializeUi()
     fakeForm->addField(
         QStringLiteral("错误码值"),
         m_fakeLastErrorValueEdit,
-        QStringLiteral("0 到 0xFFFFFFFF；错误码类型为“不修改”时不使用"));
+        QStringLiteral("十进制或 0x 十六进制，0 到 0xFFFFFFFF；类型为“不修改”时不使用"));
     fakeForm->addField(
         QStringLiteral("32 位栈清理字节"),
         m_fakeX86StackBytesEdit,

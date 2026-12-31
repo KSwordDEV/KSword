@@ -52,7 +52,11 @@ def main() -> None:
         # 身份启动页与存储控制器研究窗共用的字段行表单、表单按类型接线的三种取值控件，
         # 以及位标志编辑器用的流式布局。
         'UI/ParameterForm.cpp', 'UI/EnumValueCombo.cpp', 'UI/FlagMaskEditor.cpp',
-        'UI/NumericValueEdit.cpp', 'UI/FlowLayout.cpp')]
+        'UI/NumericValueEdit.cpp', 'UI/FlowLayout.cpp',
+        # 令牌对比、快照、权限分配与访问诊断页的参数分区（分区样式、分区说明）与参数工作区；
+        # 分区说明与次级文字在 Sections，结果空态在 Results，三者同属参数工作区。
+        'UI/ParameterWorkspace.cpp', 'UI/ParameterWorkspace.Sections.cpp',
+        'UI/ParameterWorkspace.Results.cpp')]
     # 多个页面各自登记共用源码时可能重复；按首次出现保留一份，避免同一对象重复编译和链接。
     files = list(dict.fromkeys(files))
     # 页内进度行声明 Q_OBJECT，元对象同样从真实头文件生成。
@@ -116,7 +120,8 @@ def main() -> None:
             if msvc and file.name in ('CodeEditorWidget.cpp', 'CodeTextEdit.cpp', 'CodeEditorFileSession.cpp', 'StructuredFieldView.cpp', 'TypedSyntaxDocument.cpp',
                                       'LanguageManager.cpp', 'ThemeControlGlyphs.cpp', 'PrivilegeSnapshotPage.cpp',
                                       'ParameterForm.cpp', 'EnumValueCombo.cpp', 'FlagMaskEditor.cpp',
-                                      'NumericValueEdit.cpp', 'FlowLayout.cpp'):
+                                      'NumericValueEdit.cpp', 'FlowLayout.cpp', 'ParameterWorkspace.cpp',
+                                      'ParameterWorkspace.Sections.cpp', 'ParameterWorkspace.Results.cpp'):
                 # 既有公共组件沿用生产 /W3；本次拆分与页面保持 /W4 /WX。
                 compile_flags = [flag for flag in compile_flags if flag not in ('/W4', '/WX')]
                 compile_flags += ['/W3']

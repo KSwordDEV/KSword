@@ -2223,6 +2223,8 @@
     <ClInclude Include="UI\PageTour.h" />
     <ClInclude Include="UI\PageTourListSteps.h" />
     <ClInclude Include="UI\PageTours\PageTourTables.h" />
+    <ClInclude Include="FileDock\FileMetadataEditorForms.h" />
+    <ClInclude Include="NetworkDock\NetworkArpEntryDialog.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp" />
@@ -2345,6 +2347,9 @@
     <ClCompile Include="UI\PageTours\PageTourTable.Memory.cpp" />
     <ClCompile Include="UI\PageTours\PageTourTable.Lab.cpp" />
     <ClCompile Include="MainWindow.PageTour.cpp" />
+    <ClCompile Include="FileDock\FileMetadataEditorForms.cpp" />
+    <ClCompile Include="ServerDock\ServiceDock.PropertiesForm.cpp" />
+    <ClCompile Include="NetworkDock\NetworkArpEntryDialog.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>

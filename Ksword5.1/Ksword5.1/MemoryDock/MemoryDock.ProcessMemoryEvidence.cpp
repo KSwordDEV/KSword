@@ -1,6 +1,8 @@
 #include "MemoryDock.Internal.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h" // ks::ui::ParameterForm：扫描范围分区的字段行表单。
+#include "../UI/NumericValueEdit.h" // ks::ui::NumericValueEdit：采样起止地址输入。
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
@@ -376,64 +378,67 @@ void MemoryDock::initializeProcessMemoryEvidenceTab()
     m_processMemoryEvidenceStatusLabel->setWordWrap(true);
     workspace->results()->addWidget(m_processMemoryEvidenceStatusLabel);
 
-    // 扫描范围的标签和值逐行配对，避免多列字段挤占地址输入宽度。
+    // 扫描范围分区：起止地址、单次页数上限与区域类型，只影响下一次采集。
     QGroupBox* scopeGroup = new QGroupBox(QStringLiteral("扫描范围"), m_tabProcessMemoryEvidence);
     // 逐页引导目标：“进程内存证据”页的扫描范围分区。
     scopeGroup->setProperty("ks_tour_target", QStringLiteral("ks_memory_process_evidence_scope"));
-    // 范围条件和证据表分区，避免输入区与表格背景连成一片。
+    // scopeLayout：分区布局，只承载字段表单；标题、分隔线和留白由共享分区入口管理。
+    QVBoxLayout* scopeLayout = new QVBoxLayout(scopeGroup);
     ks::ui::StyleParameterSection(scopeGroup);
-    QGridLayout* scopeLayout = new QGridLayout(scopeGroup);
-    scopeLayout->setContentsMargins(10, 8, 10, 8);
-    scopeLayout->setHorizontalSpacing(8);
-    scopeLayout->setVerticalSpacing(6);
+    ks::ui::SetParameterSectionDescription(scopeGroup,
+        QStringLiteral("限定采样的地址区间、页数和区域类型"));
+    // scopeForm：字段行表单，标签在左、字段在右，每行带一句说明。
+    ks::ui::ParameterForm* scopeForm = new ks::ui::ParameterForm(scopeGroup);
+    scopeLayout->addWidget(scopeForm);
 
-    m_processMemoryEvidenceStartEdit = new QLineEdit(scopeGroup);
-    m_processMemoryEvidenceStartEdit->setClearButtonEnabled(true);
-    m_processMemoryEvidenceStartEdit->setPlaceholderText(QStringLiteral("留空从进程最低地址开始"));
-    m_processMemoryEvidenceStartEdit->setToolTip(QStringLiteral("采样起始虚拟地址。无前缀按十六进制解释，也可显式写 0x 前缀。"));
-    m_processMemoryEvidenceStartEdit->setStyleSheet(buildBlueInputStyle());
+    // 起止地址：地址输入默认十六进制，0x 前缀同样按十六进制；留空表示进程地址空间的边界。
+    // 成员按 QLineEdit 保存，采集时转换回 NumericValueEdit 读取数值。
+    auto* scopeStartEdit = new ks::ui::NumericValueEdit(scopeForm, 16);
+    scopeStartEdit->setAllowEmpty(true, 0);
+    scopeStartEdit->setClearButtonEnabled(true);
+    scopeStartEdit->setPlaceholderText(QStringLiteral("留空从进程最低地址开始"));
+    scopeStartEdit->setToolTip(QStringLiteral("采样起始虚拟地址。无前缀按十六进制解释，也可显式写 0x 前缀。"));
+    m_processMemoryEvidenceStartEdit = scopeStartEdit;
+    scopeForm->addField(QStringLiteral("起始地址"), scopeStartEdit,
+        QStringLiteral("采样起点，无前缀按十六进制，留空从最低地址开始"));
 
-    m_processMemoryEvidenceEndEdit = new QLineEdit(scopeGroup);
-    m_processMemoryEvidenceEndEdit->setClearButtonEnabled(true);
-    m_processMemoryEvidenceEndEdit->setPlaceholderText(QStringLiteral("留空到进程最高地址结束"));
-    m_processMemoryEvidenceEndEdit->setToolTip(QStringLiteral("采样结束虚拟地址。无前缀按十六进制解释，也可显式写 0x 前缀。"));
-    m_processMemoryEvidenceEndEdit->setStyleSheet(buildBlueInputStyle());
+    // scopeEndEdit：采样结束地址输入框，默认十六进制，留空表示到最高地址。
+    auto* scopeEndEdit = new ks::ui::NumericValueEdit(scopeForm, 16);
+    scopeEndEdit->setAllowEmpty(true, 0);
+    scopeEndEdit->setClearButtonEnabled(true);
+    scopeEndEdit->setPlaceholderText(QStringLiteral("留空到进程最高地址结束"));
+    scopeEndEdit->setToolTip(QStringLiteral("采样结束虚拟地址。无前缀按十六进制解释，也可显式写 0x 前缀。"));
+    m_processMemoryEvidenceEndEdit = scopeEndEdit;
+    scopeForm->addField(QStringLiteral("结束地址"), scopeEndEdit,
+        QStringLiteral("采样终点，无前缀按十六进制，留空到最高地址结束"));
 
-    m_processMemoryEvidenceFilterEdit = new QLineEdit(scopeGroup);
+    // 最大行数：取值范围与默认值保持原样。
+    m_processMemoryEvidenceMaxRowsSpin = new QSpinBox(scopeForm);
+    m_processMemoryEvidenceMaxRowsSpin->setRange(32, 8192);
+    m_processMemoryEvidenceMaxRowsSpin->setValue(512);
+    m_processMemoryEvidenceMaxRowsSpin->setToolTip(QStringLiteral("单次采样最大页数"));
+    scopeForm->addField(QStringLiteral("最大行数"), m_processMemoryEvidenceMaxRowsSpin,
+        QStringLiteral("单次最多采样的页数，达到后停止"));
+
+    // 仅映像区域：采集阶段就跳过私有与映射区域；addWideField 会把复选框移入表单。
+    scopeForm->addWideField(m_processMemoryEvidenceImageOnlyCheck,
+        QStringLiteral("只采集 exe/dll 映像区域，跳过私有与映射区域"));
+    workspace->parameters()->addWidget(scopeGroup);
+
+    // 结果筛选行：文本过滤与“仅显示风险项”只改变当前表格显示，不重新采集。
+    m_processMemoryEvidenceFilterEdit = new QLineEdit(m_tabProcessMemoryEvidence);
     m_processMemoryEvidenceFilterEdit->setClearButtonEnabled(true);
     m_processMemoryEvidenceFilterEdit->setPlaceholderText(QStringLiteral("过滤映射文件 / 风险文本"));
     m_processMemoryEvidenceFilterEdit->setToolTip(QStringLiteral("按映射文件路径、风险描述或证据说明实时过滤已采样的行"));
     m_processMemoryEvidenceFilterEdit->setStyleSheet(buildBlueInputStyle());
     ks::ui::StyleSearchField(m_processMemoryEvidenceFilterEdit);
-
-    m_processMemoryEvidenceMaxRowsSpin = new QSpinBox(scopeGroup);
-    m_processMemoryEvidenceMaxRowsSpin->setRange(32, 8192);
-    m_processMemoryEvidenceMaxRowsSpin->setValue(512);
-    m_processMemoryEvidenceMaxRowsSpin->setToolTip(QStringLiteral("单次采样最大页数"));
-
-    // 四个字段名做成正式标签，统一次级文字色，避免和输入内容抢视觉焦点。
-    QLabel* startFieldLabel = new QLabel(QStringLiteral("起始地址"), scopeGroup);
-    QLabel* endFieldLabel = new QLabel(QStringLiteral("结束地址"), scopeGroup);
-    QLabel* maxRowsFieldLabel = new QLabel(QStringLiteral("最大行数"), scopeGroup);
-    QLabel* filterFieldLabel = new QLabel(QStringLiteral("文本过滤"), scopeGroup);
-    for (QLabel* fieldLabel : { startFieldLabel, endFieldLabel, maxRowsFieldLabel, filterFieldLabel })
-    {
-        fieldLabel->setStyleSheet(QStringLiteral("color:%1;").arg(KswordTheme::TextSecondaryHex()));
-    }
-
-    // 原 2x2 横排改成标签在上、输入在下；过滤和范围均保持原信号对象。
-    scopeLayout->addWidget(startFieldLabel, 0, 0);
-    scopeLayout->addWidget(m_processMemoryEvidenceStartEdit, 1, 0);
-    scopeLayout->addWidget(endFieldLabel, 2, 0);
-    scopeLayout->addWidget(m_processMemoryEvidenceEndEdit, 3, 0);
-    scopeLayout->addWidget(maxRowsFieldLabel, 4, 0);
-    scopeLayout->addWidget(m_processMemoryEvidenceMaxRowsSpin, 5, 0);
-    scopeLayout->addWidget(filterFieldLabel, 6, 0);
-    scopeLayout->addWidget(m_processMemoryEvidenceFilterEdit, 7, 0);
-    scopeLayout->addWidget(m_processMemoryEvidenceRiskOnlyCheck, 8, 0);
-    scopeLayout->addWidget(m_processMemoryEvidenceImageOnlyCheck, 9, 0);
-    scopeLayout->setColumnStretch(0, 1);
-    workspace->parameters()->addWidget(scopeGroup);
+    // evidenceFilterRow：过滤框占据剩余宽度，风险开关紧随其后。
+    QHBoxLayout* evidenceFilterRow = new QHBoxLayout();
+    evidenceFilterRow->setContentsMargins(0, 0, 0, 0);
+    evidenceFilterRow->addWidget(m_processMemoryEvidenceFilterEdit, 1);
+    evidenceFilterRow->addWidget(m_processMemoryEvidenceRiskOnlyCheck);
+    ks::ui::NormalizeToolbarRow(evidenceFilterRow);
+    workspace->results()->addLayout(evidenceFilterRow);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_tabProcessMemoryEvidence);
     workspace->results()->addWidget(splitter, 1);
@@ -554,15 +559,20 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
         return;
     }
 
-    std::uint64_t startAddress = 0ULL;
-    std::uint64_t endAddress = 0ULL;
-    if (m_processMemoryEvidenceStartEdit != nullptr)
+    // 起止地址由共享数值输入框解析：留空或内容无效时 value() 返回 0，
+    // 与原来“解析失败保持 0”一致，0 表示使用进程地址空间的最低/最高边界。
+    std::uint64_t startAddress = 0ULL; // startAddress：采样起点，0 表示从最低地址开始。
+    std::uint64_t endAddress = 0ULL;   // endAddress：采样终点，0 表示到最高地址结束。
+    // scopeStartEdit / scopeEndEdit：成员按 QLineEdit 保存，这里转换回实际的数值输入框。
+    const auto* scopeStartEdit = qobject_cast<const ks::ui::NumericValueEdit*>(m_processMemoryEvidenceStartEdit);
+    const auto* scopeEndEdit = qobject_cast<const ks::ui::NumericValueEdit*>(m_processMemoryEvidenceEndEdit);
+    if (scopeStartEdit != nullptr)
     {
-        parseAddressText(m_processMemoryEvidenceStartEdit->text().trimmed(), startAddress);
+        startAddress = scopeStartEdit->value();
     }
-    if (m_processMemoryEvidenceEndEdit != nullptr)
+    if (scopeEndEdit != nullptr)
     {
-        parseAddressText(m_processMemoryEvidenceEndEdit->text().trimmed(), endAddress);
+        endAddress = scopeEndEdit->value();
     }
 
     const std::uint32_t maxRows = m_processMemoryEvidenceMaxRowsSpin != nullptr

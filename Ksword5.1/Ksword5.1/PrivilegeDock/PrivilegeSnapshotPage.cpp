@@ -2,6 +2,9 @@
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ToolbarMetrics.h"
+#include "../UI/NumericValueEdit.h"
+#include "../UI/ParameterForm.h"
+#include "../UI/ParameterWorkspace.h"
 #include "PrivilegeSnapshotModel.h"
 #include "PrivilegeAccountPages.h"
 #include "PrivilegeTokenPages.h"
@@ -22,6 +25,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFutureWatcher>
+#include <QGroupBox>
 #include <QHeaderView>
 #include <QElapsedTimer>
 #include <QItemSelectionModel>
@@ -336,20 +340,30 @@ namespace ks::privilege
             {
                 setObjectName(QStringLiteral("privilege_snapshot_page"));
                 auto* layout = new QVBoxLayout(this);
-                auto* selectors = new QHBoxLayout;
-                m_includeToken = new QCheckBox(snapshotText(QStringLiteral("包含所选进程令牌")), this);
+                // scopeSection / scopeForm：“采集范围”分区；令牌开关一行，PID 只在包含令牌时显示。
+                auto* scopeSection = new QGroupBox(snapshotText(QStringLiteral("采集范围")), this);
+                auto* scopeLayout = new QVBoxLayout(scopeSection);
+                ks::ui::StyleParameterSection(scopeSection);
+                ks::ui::SetParameterSectionDescription(scopeSection,
+                    QStringLiteral("账号、组与权限分配每次都会采集，进程令牌可选"));
+                auto* scopeForm = new ks::ui::ParameterForm(scopeSection);
+                scopeLayout->addWidget(scopeForm);
+                m_includeToken = new QCheckBox(snapshotText(QStringLiteral("包含所选进程令牌")), scopeForm);
                 m_includeToken->setChecked(true);
-                m_pid = new QSpinBox(this);
-                // 快照 PID 是独立参数，尺寸与数值前景一起交给共享输入主题。
+                // 快照 PID：十进制整数，范围与默认值沿用原输入框（1 ~ INT_MAX，默认当前进程）。
+                m_pid = new ks::ui::NumericValueEdit(scopeForm, 10);
                 ks::ui::StyleStandaloneInput(m_pid);
-                m_pid->setRange(1, INT_MAX);
-                m_pid->setValue(static_cast<int>(GetCurrentProcessId()));
-                selectors->addWidget(m_includeToken);
-                selectors->addWidget(new QLabel(QStringLiteral("PID"), this));
-                selectors->addWidget(m_pid);
-                selectors->addStretch();
-                ks::ui::NormalizeToolbarRow(selectors);
-                layout->addLayout(selectors);
+                m_pid->setRange(1, static_cast<quint64>(INT_MAX));
+                m_pid->setValue(static_cast<quint64>(GetCurrentProcessId()));
+                scopeForm->addWideField(m_includeToken,
+                    QStringLiteral("同时读取该进程的令牌字段，用于对比令牌变化"));
+                m_pidRow = scopeForm->addField(QStringLiteral("PID"), m_pid,
+                    QStringLiteral("要读取令牌的进程 ID，十进制"));
+                connect(m_includeToken, &QCheckBox::toggled, this, [this](const bool checked) {
+                    // 不包含令牌时 PID 不参与采集，整行隐藏。
+                    m_pidRow->setVisible(checked);
+                });
+                layout->addWidget(scopeSection);
                 auto* toolbar = new QHBoxLayout;
                 // baselineButton：“采集设为基线”按钮，供逐页引导定位。
                 QPushButton* const baselineButton =
@@ -522,8 +536,17 @@ namespace ks::privilege
             void startCapture(bool baseline)
             {
                 if (m_busy) return;
-                const DWORD pid = static_cast<DWORD>(m_pid->value());
                 const bool includeToken = m_includeToken->isChecked();
+                // pidValid / pidValue：PID 输入框是否为范围内的十进制整数及其数值；只有包含令牌时才要求合法。
+                bool pidValid = false;
+                const quint64 pidValue = m_pid->value(&pidValid);
+                if (includeToken && !pidValid)
+                {
+                    m_status->setText(snapshotText(QStringLiteral("请输入有效的非零 PID。")));
+                    return;
+                }
+                // 不包含令牌时 PID 不参与采集；输入不合法时沿用当前进程 PID，保持原有“始终有一个 PID”的约定。
+                const DWORD pid = pidValid ? static_cast<DWORD>(pidValue) : GetCurrentProcessId();
                 const auto translator = ks::i18n::LanguageManager::instance().sourceTextSnapshot();
                 const QPointer<SnapshotPage> alive(this);
                 m_status->setText(snapshotText(QStringLiteral("正在采集权限快照…")));
@@ -867,7 +890,8 @@ namespace ks::privilege
             bool m_busy = false, m_filterRunning = false, m_filterDirty = false, m_applyingProjection = false, m_modelPublishing = false;
             QVector<QPushButton*> m_buttons;
             QCheckBox* m_includeToken = nullptr;
-            QSpinBox* m_pid = nullptr;
+            ks::ui::NumericValueEdit* m_pid = nullptr; // m_pid：令牌来源进程 PID（十进制，1 ~ INT_MAX）。
+            ks::ui::ParameterFieldRow* m_pidRow = nullptr; // m_pidRow：PID 整行，不包含令牌时隐藏。
             QLineEdit* m_search = nullptr;
             QLabel* m_status = nullptr;
             ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：采集、加载与保存期间显示阶段与用时。

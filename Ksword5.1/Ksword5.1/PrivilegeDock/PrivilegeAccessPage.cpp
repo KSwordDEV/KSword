@@ -5,6 +5,8 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/FlagMaskEditor.h"
+#include "../UI/NumericValueEdit.h"
 #include "PrivilegeAccessBackend.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../Internationalization/LanguageManager.h"
@@ -46,6 +48,76 @@ namespace
 {
     using namespace access;
     using namespace access::detail;
+
+    // accessMaskOptions：
+    // - 作用：按对象类型列出访问掩码编辑器的命名权限位（通用位、标准位与该类对象的专用位）；
+    // - 调用方式：页面创建掩码编辑器及切换对象类型时调用，结果交给 FlagMaskEditor::setFlags；
+    // - 传入：kind 当前对象类型（文件、注册表项或服务）；
+    // - 传出：选项列表，标签为中文源文，悬停提示为 WDK 常量名；列表外的位由编辑器原样保留。
+    QList<ks::ui::FlagMaskOption> accessMaskOptions(const ObjectKind kind)
+    {
+        // options：返回的选项列表；add 追加一项，mask 为位掩码，label 为中文标签，tip 为常量名提示。
+        QList<ks::ui::FlagMaskOption> options;
+        const auto add = [&options](const DWORD mask, const QString& label, const QString& tip)
+        {
+            ks::ui::FlagMaskOption option;
+            option.mask = static_cast<quint64>(mask);
+            option.label = label;
+            option.toolTip = tip;
+            options.push_back(option);
+        };
+
+        // 通用位：评估时按对象类型映射到具体权限。
+        add(GENERIC_READ, QStringLiteral("通用读取"), QStringLiteral("GENERIC_READ"));
+        add(GENERIC_WRITE, QStringLiteral("通用写入"), QStringLiteral("GENERIC_WRITE"));
+        add(GENERIC_EXECUTE, QStringLiteral("通用执行"), QStringLiteral("GENERIC_EXECUTE"));
+        add(GENERIC_ALL, QStringLiteral("全部访问"), QStringLiteral("GENERIC_ALL"));
+
+        // 标准权限位：所有对象类型共用同一组含义。
+        add(DELETE, QStringLiteral("删除"), QStringLiteral("DELETE"));
+        add(READ_CONTROL, QStringLiteral("读取安全描述符"), QStringLiteral("READ_CONTROL"));
+        add(WRITE_DAC, QStringLiteral("修改权限"), QStringLiteral("WRITE_DAC"));
+        add(WRITE_OWNER, QStringLiteral("修改所有者"), QStringLiteral("WRITE_OWNER"));
+
+        // 文件与目录：同一位在目录上表示列出、添加或遍历。
+        if (kind == ObjectKind::File)
+        {
+            add(SYNCHRONIZE, QStringLiteral("同步"), QStringLiteral("SYNCHRONIZE"));
+            add(FILE_READ_DATA, QStringLiteral("读取数据"), QStringLiteral("FILE_READ_DATA / FILE_LIST_DIRECTORY"));
+            add(FILE_WRITE_DATA, QStringLiteral("写入数据"), QStringLiteral("FILE_WRITE_DATA / FILE_ADD_FILE"));
+            add(FILE_APPEND_DATA, QStringLiteral("追加数据"), QStringLiteral("FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY"));
+            add(FILE_READ_EA, QStringLiteral("读取扩展属性"), QStringLiteral("FILE_READ_EA"));
+            add(FILE_WRITE_EA, QStringLiteral("写入扩展属性"), QStringLiteral("FILE_WRITE_EA"));
+            add(FILE_EXECUTE, QStringLiteral("执行或遍历"), QStringLiteral("FILE_EXECUTE / FILE_TRAVERSE"));
+            add(FILE_DELETE_CHILD, QStringLiteral("删除子项"), QStringLiteral("FILE_DELETE_CHILD"));
+            add(FILE_READ_ATTRIBUTES, QStringLiteral("读取属性"), QStringLiteral("FILE_READ_ATTRIBUTES"));
+            add(FILE_WRITE_ATTRIBUTES, QStringLiteral("写入属性"), QStringLiteral("FILE_WRITE_ATTRIBUTES"));
+        }
+        // 注册表项：视图位（KEY_WOW64_*）使用独立的“注册表视图”字段，这里不列出。
+        else if (kind == ObjectKind::Registry)
+        {
+            add(KEY_QUERY_VALUE, QStringLiteral("查询值"), QStringLiteral("KEY_QUERY_VALUE"));
+            add(KEY_SET_VALUE, QStringLiteral("设置值"), QStringLiteral("KEY_SET_VALUE"));
+            add(KEY_CREATE_SUB_KEY, QStringLiteral("创建子键"), QStringLiteral("KEY_CREATE_SUB_KEY"));
+            add(KEY_ENUMERATE_SUB_KEYS, QStringLiteral("枚举子键"), QStringLiteral("KEY_ENUMERATE_SUB_KEYS"));
+            add(KEY_NOTIFY, QStringLiteral("通知"), QStringLiteral("KEY_NOTIFY"));
+            add(KEY_CREATE_LINK, QStringLiteral("创建符号链接"), QStringLiteral("KEY_CREATE_LINK"));
+        }
+        // 服务：服务对象的专用控制与查询权限。
+        else
+        {
+            add(SERVICE_QUERY_CONFIG, QStringLiteral("查询服务配置"), QStringLiteral("SERVICE_QUERY_CONFIG"));
+            add(SERVICE_CHANGE_CONFIG, QStringLiteral("修改服务配置"), QStringLiteral("SERVICE_CHANGE_CONFIG"));
+            add(SERVICE_QUERY_STATUS, QStringLiteral("查询状态"), QStringLiteral("SERVICE_QUERY_STATUS"));
+            add(SERVICE_ENUMERATE_DEPENDENTS, QStringLiteral("枚举依赖服务"), QStringLiteral("SERVICE_ENUMERATE_DEPENDENTS"));
+            add(SERVICE_START, QStringLiteral("启动服务"), QStringLiteral("SERVICE_START"));
+            add(SERVICE_STOP, QStringLiteral("停止服务"), QStringLiteral("SERVICE_STOP"));
+            add(SERVICE_PAUSE_CONTINUE, QStringLiteral("暂停/继续"), QStringLiteral("SERVICE_PAUSE_CONTINUE"));
+            add(SERVICE_INTERROGATE, QStringLiteral("询问状态"), QStringLiteral("SERVICE_INTERROGATE"));
+            add(SERVICE_USER_DEFINED_CONTROL, QStringLiteral("发送自定义控制"), QStringLiteral("SERVICE_USER_DEFINED_CONTROL"));
+        }
+        return options;
+    }
 
     // 页面只收集输入、派发采集任务和展示值快照；后台不捕获窗口。
     class AccessPage final : public QWidget
@@ -129,11 +201,21 @@ namespace
             m_preset->addItem(text("privilege.workbench.access.preset.custom", "自定义掩码"));
             form->addField(text("privilege.workbench.access.operation", "请求权限"), m_preset,
                 ks::i18n::sourceText(QStringLiteral("选择预设会填入下方的访问掩码。选择自定义时保留当前值。")));
-            m_mask = new QLineEdit(hex(GENERIC_READ), this);
-            ks::ui::StyleStandaloneInput(m_mask);
-            m_mask->setObjectName(QStringLiteral("privilege_access_mask"));
+            // 访问掩码：按对象类型列出命名权限位，勾选与原始值双向同步，列表外的位原样保留。
+            m_mask = new ks::ui::FlagMaskEditor(form);
+            m_mask->setObjectName(QStringLiteral("privilege_access_mask_flags"));
+            m_mask->setMaximum(0xFFFFFFFFull, 8);
+            m_mask->setFlags(accessMaskOptions(ObjectKind(m_kind->currentData().toInt())));
+            m_mask->setValue(GENERIC_READ);
+            if (ks::ui::NumericValueEdit* const rawMask = m_mask->rawEdit())
+            {
+                // rawMask：编辑器内的原始值输入框；沿用原掩码输入框的对象名，自动化检查仍按原名称找到掩码输入。
+                // 进制沿用掩码编辑器的统一规则（十六进制显示与输入，0x 可省略），与文件安全页的掩码框一致，
+                // 勾选权限位后原始值仍显示为 0x 形式。
+                rawMask->setObjectName(QStringLiteral("privilege_access_mask"));
+            }
             form->addField(ks::i18n::sourceText(QStringLiteral("访问掩码")), m_mask,
-                ks::i18n::sourceText(QStringLiteral("评估使用这里的数值。请输入非零的 32 位整数，可用十进制或带 0x 前缀的十六进制。")));
+                ks::i18n::sourceText(QStringLiteral("评估使用这里的掩码；勾选权限位，或直接输入十六进制数值。")));
             workspace->parameters()->addWidget(form);
 
             auto* actions = new QVBoxLayout;
@@ -203,7 +285,13 @@ namespace
             // 选择器刷新候选时内部屏蔽信号，刷新本身不会作废结果。
             connect(m_processSelector->comboBox(), &QComboBox::editTextChanged, this, [this]() { invalidate(); });
             connect(m_path, &QLineEdit::textChanged, this, [this]() { invalidate(); });
-            connect(m_mask, &QLineEdit::textChanged, this, [this]() { invalidate(); });
+            // 掩码的勾选、原始值输入与预设写入都会改变数值；原始框的每次文字变化也让旧评估作废，
+            // 与原掩码输入框的 textChanged 行为一致（输入到一半的非法文字同样作废旧结果）。
+            connect(m_mask, &ks::ui::FlagMaskEditor::valueChanged, this, [this]() { invalidate(); });
+            if (ks::ui::NumericValueEdit* const rawMask = m_mask->rawEdit())
+            {
+                connect(rawMask, &QLineEdit::textChanged, this, [this]() { invalidate(); });
+            }
             connect(m_view, &QComboBox::currentIndexChanged, this, [this]() { invalidate(); });
             connect(m_kind, &QComboBox::currentIndexChanged, this, [this]()
             {
@@ -212,7 +300,11 @@ namespace
             });
             connect(m_preset, &QComboBox::currentIndexChanged, this, [this]()
             {
-                if (m_preset->currentData().isValid()) m_mask->setText(hex(DWORD(m_preset->currentData().toULongLong())));
+                // 预设项保存掩码数值；“自定义掩码”没有数据，保留当前值。
+                if (m_preset->currentData().isValid())
+                {
+                    m_mask->setValue(static_cast<quint64>(DWORD(m_preset->currentData().toULongLong())));
+                }
                 invalidate();
             });
             connect(m_assess, &QPushButton::clicked, this, [this]() { assess(); });
@@ -248,6 +340,12 @@ namespace
             const auto kind = ObjectKind(m_kind->currentData().toInt());
             m_browse->setEnabled(kind == ObjectKind::File);
             m_viewRow->setVisible(kind == ObjectKind::Registry);
+            // 掩码编辑器按对象类型换一组命名权限位；数值保持不变，不属于新类型的位按未列出的位保留。
+            // 构造期首次调用时编辑器尚未创建，由创建处直接写入当前类型的权限位。
+            if (m_mask != nullptr)
+            {
+                m_mask->setFlags(accessMaskOptions(kind));
+            }
             if (kind == ObjectKind::File)
                 m_pathRow->setHelpText(text("privilege.workbench.access.hint.file", "输入本地磁盘绝对路径；目录可直接输入。拒绝网络路径、设备路径和命名数据流。"));
             else if (kind == ObjectKind::Registry)
@@ -278,10 +376,9 @@ namespace
             // pid：选择器解析出的单个进程 PID；选中候选、纯数字或唯一同名进程时有值，
             // 其它情况为 0，沿用下方原有的“请输入有效 PID”提示。
             const std::uint32_t pid = m_processSelector->resolvedSinglePid();
-            bool maskValid = false;
-            const QString entered = m_mask->text().trimmed();
-            const qulonglong mask = entered.toULongLong(&maskValid,
-                entered.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive) ? 16 : 10);
+            // maskValid / mask：掩码编辑器原始框是否合法，以及当前掩码数值（含未列出的位）。
+            const bool maskValid = m_mask->isValid();
+            const quint64 mask = m_mask->value();
             request.kind = ObjectKind(m_kind->currentData().toInt());
             request.path = m_path->text().trimmed();
             if (pid == 0 || !maskValid || mask == 0 || mask > MAXDWORD
@@ -431,7 +528,7 @@ namespace
         QComboBox* m_view = nullptr; // 明确注册表视图选择。
         ks::ui::ParameterFieldRow* m_viewRow = nullptr; // 注册表视图整行。
         QComboBox* m_preset = nullptr; // 常用访问请求预设。
-        QLineEdit* m_mask = nullptr; // 用户输入的访问掩码。
+        ks::ui::FlagMaskEditor* m_mask = nullptr; // 访问掩码编辑器：命名权限位 + 原始值，构造期创建前为空。
         QPushButton* m_assess = nullptr; // 描述符采集入口。
         QPushButton* m_probe = nullptr; // 锚点一致时启用的实际打开入口。
         QPushButton* m_cancel = nullptr; // 当前后台任务取消入口。

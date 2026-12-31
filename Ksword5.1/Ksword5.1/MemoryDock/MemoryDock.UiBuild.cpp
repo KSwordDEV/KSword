@@ -56,7 +56,7 @@ namespace
         Equal, Greater, Less, Between, Changed, Unchanged, Increased, Decreased,
         ValueA, ValueB, CompareConditionCaption, CompareValueCaption,
         BackendUser, BackendDriver, BackendHvm, BackendDdma, BackendCaption, Status,
-        RangeGroup
+        RangeGroup, BackendGroup
     };
     struct MemorySearchTextEntry
     {
@@ -109,7 +109,9 @@ namespace
         {"ks_memory_search_backend", "DDMA（磁盘 DMA）", false},
         {"ks_memory_search_backend_caption", "访问后端", false},
         {"ks_memory_search_status", "就绪", false},
-        {"ks_memory_search_range_group", "搜索范围", false}
+        {"ks_memory_search_range_group", "搜索范围", false},
+        // 读取方式分区标题：承载访问后端下拉与 DDMA 通道状态。
+        {"ks_memory_search_backend_group", "读取方式", false}
     };
     constexpr char kMemorySearchBackendHintTarget[] = "ks_memory_search_backend_hint";
     constexpr char kMemorySearchTableTarget[] = "ks_memory_search_table";
@@ -911,15 +913,23 @@ QWidget* MemoryDock::createBackendSelector(
     QComboBox*& comboOut,
     QLabel*& hintOut)
 {
-    QWidget* container = new QWidget(parent);
-    QHBoxLayout* layout = new QHBoxLayout(container);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(6);
+    // 输入：parent 为分区父控件；comboOut / hintOut 输出访问后端下拉与 DDMA 通道状态提示。
+    // 处理：创建“读取方式”参数分区（共享分区样式 + 一句说明 + 字段行表单），
+    //       下拉放在带说明的字段行里，通道状态提示占下方整行。
+    // 返回：分区控件，由调用方加入参数区布局。
+    QGroupBox* section = new QGroupBox(memorySearchSource(MemorySearchText::BackendGroup), parent);
+    section->setObjectName(memorySearchTarget(MemorySearchText::BackendGroup));
+    // sectionLayout：分区布局，只承载字段表单；标题、分隔线和留白由共享分区入口管理。
+    QVBoxLayout* sectionLayout = new QVBoxLayout(section);
+    ks::ui::StyleParameterSection(section);
+    ks::ui::SetParameterSectionDescription(section, QStringLiteral("选择读取目标进程内存的通道"));
+    // form：字段行表单，标签列可与同页其它分区对齐。
+    ks::ui::ParameterForm* form = new ks::ui::ParameterForm(section);
+    sectionLayout->addWidget(form);
 
-    comboOut = new QComboBox(container);
-    // 内存后端是明确的操作条件，完整底面和同高控件便于识别可切换状态。
+    comboOut = new QComboBox(form);
+    // 内存后端是明确的操作条件，完整底面便于识别可切换状态。
     ks::ui::StylePrimaryCombo(comboOut);
-    ks::ui::NormalizeToolbarControl(comboOut);
     // 条目顺序必须与 MemoryAccessBackend 枚举一致，界面按索引直接转换。
     comboOut->addItem(memorySearchSource(MemorySearchText::BackendUser));
     comboOut->addItem(memorySearchSource(MemorySearchText::BackendDriver));
@@ -927,14 +937,17 @@ QWidget* MemoryDock::createBackendSelector(
     comboOut->addItem(memorySearchSource(MemorySearchText::BackendDdma));
     comboOut->setToolTip(
         QStringLiteral("R3：受句柄权限限制，不能读内核和物理地址。\nR0：经驱动，可读内核和物理地址，受 SLAT 约束。\nHVM：不经内存管理器，与 R0 结果不同即内存管理器被挂钩。\nDDMA：借磁盘扇区中转，不受 SLAT 约束，较慢；需先配置。"));
+    // backendRow：访问后端字段行；标签沿用页面搜索登记的对象名。
+    ks::ui::ParameterFieldRow* backendRow = form->addField(
+        memorySearchSource(MemorySearchText::BackendCaption), comboOut,
+        QStringLiteral("读取内存的通道，默认 R3，各通道区别见悬停提示"));
+    backendRow->label()->setObjectName(memorySearchTarget(MemorySearchText::BackendCaption));
 
-    hintOut = new QLabel(container);
+    // DDMA 通道状态提示：文字与颜色由 refreshBackendSelectors 按会话可用性填写。
+    hintOut = new QLabel(form);
     hintOut->setWordWrap(true);
     hintOut->setTextInteractionFlags(Qt::TextSelectableByMouse);
-
-    layout->addWidget(new QLabel(memorySearchSource(MemorySearchText::BackendCaption), container));
-    layout->addWidget(comboOut);
-    layout->addWidget(hintOut, 1);
+    form->addWideField(hintOut);
 
     // 选中 DDMA 但通道尚未就绪时，refreshBackendSelectors 会把选择弹回标准通道
     // 并在提示里说明缺哪一步；它内部用 QSignalBlocker 改索引，不会递归触发。
@@ -942,7 +955,7 @@ QWidget* MemoryDock::createBackendSelector(
         refreshBackendSelectors();
         });
 
-    return container;
+    return section;
 }
 
 void MemoryDock::refreshBackendSelectors()
@@ -1330,14 +1343,17 @@ QVector<ks::ui::PageSearchBodyText> MemoryDock::coldMemorySearchBody()
         append(id, compare);
     // ValueB is explicitly hidden in the initial Equal mode. Disabled range
     // inputs and scan actions stay revealable and retain their original texts.
+    // 访问后端下拉、通道状态与标签都位于“读取方式”分区内。
+    append(MemorySearchText::BackendGroup);
+    const QStringList backend{text(MemorySearchText::BackendGroup)};
     for (const auto id : {MemorySearchText::BackendUser, MemorySearchText::BackendDriver,
-        MemorySearchText::BackendHvm, MemorySearchText::BackendDdma}) append(id);
+        MemorySearchText::BackendHvm, MemorySearchText::BackendDdma}) append(id, backend);
     QString reason;
     const bool ddmaUsable = ksword::memory_backend::isDdmaUsable(
         ksword::memory_backend::currentDdmaSession(), &reason);
     body.append({ks::i18n::sourceText(memorySearchBackendHint(ddmaUsable, reason)),
-        QString::fromLatin1(kMemorySearchBackendHintTarget), {}, false});
-    append(MemorySearchText::BackendCaption);
+        QString::fromLatin1(kMemorySearchBackendHintTarget), backend, false});
+    append(MemorySearchText::BackendCaption, backend);
     for (const auto id : {MemorySearchText::FirstScan, MemorySearchText::NextScan,
         MemorySearchText::Reset, MemorySearchText::Cancel}) append(id);
     for (const auto& header : memorySearchHeaders())
@@ -1557,14 +1573,22 @@ void MemoryDock::initializeMemorySearchTab()
     compareValueBRow->setVisible(false);
     workspace->parameters()->addWidget(compareGroup);
 
-    // 只在本页将访问后端横条转为纵向，其他专业编辑器工具条保持原布局。
+    // 读取方式分区：访问后端下拉与 DDMA 通道状态，由共享参数分区承载。
     QWidget* backendSelector = createBackendSelector(
         m_tabSearch, m_searchBackendCombo, m_searchBackendHintLabel);
     m_searchBackendCombo->setObjectName(memorySearchTarget(MemorySearchText::BackendUser));
     m_searchBackendHintLabel->setObjectName(QString::fromLatin1(kMemorySearchBackendHintTarget));
-    backendSelector->layout()->itemAt(0)->widget()->setObjectName(memorySearchTarget(MemorySearchText::BackendCaption));
-    static_cast<QHBoxLayout*>(backendSelector->layout())->setDirection(QBoxLayout::TopToBottom);
     workspace->parameters()->addWidget(backendSelector);
+
+    // 四个分区共用同一标签列宽：下拉加入字段行后，其父控件就是读取方式分区的表单。
+    // backendForm：读取方式分区内的字段表单；取不到时只对齐其余三个分区。
+    auto* backendForm = dynamic_cast<ks::ui::ParameterForm*>(m_searchBackendCombo->parentWidget());
+    QList<ks::ui::ParameterForm*> searchForms{ conditionForm, rangeForm, compareForm };
+    if (backendForm != nullptr)
+    {
+        searchForms.append(backendForm);
+    }
+    ks::ui::ParameterForm::alignLabelColumns(searchForms);
 
     m_searchResultTable = new MemoryTableView(m_tabSearch);
     m_searchResultTable->setObjectName(QString::fromLatin1(kMemorySearchTableTarget));

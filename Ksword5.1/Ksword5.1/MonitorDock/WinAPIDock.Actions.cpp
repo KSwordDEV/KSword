@@ -26,6 +26,8 @@
 #include "../UI/AsyncUiDispatcher.h"
 #include "../UI/AsyncCleanupRegistry.h"
 #include "../UI/ThemeStatusRole.h"
+#include "../UI/NumericValueEdit.h"
+#include "../UI/EnumValueCombo.h"
 #include "../theme.h"
 
 // ============================================================
@@ -892,13 +894,18 @@ bool WinAPIDock::currentSelectedPid(std::uint32_t* pidOut) const
     }
     *pidOut = 0;
 
-    if (m_manualPidEdit != nullptr)
+    // 手动 PID 非空时优先：共享数值框按“默认十进制、0x 开头十六进制”解析，范围 1～0xFFFFFFFF；
+    // 填了但不合法时不再回落到下拉选择，与改造前“非空即只看手动 PID”的规则一致。
+    if (m_manualPidEdit != nullptr && m_manualPidEdit->hasInput())
     {
-        const QString manualPidText = m_manualPidEdit->text().trimmed();
-        if (!manualPidText.isEmpty())
+        bool manualPidValid = false;
+        const quint64 manualPidValue = m_manualPidEdit->value(&manualPidValid);
+        if (!manualPidValid)
         {
-            return tryParseUint32Text(manualPidText, pidOut);
+            return false;
         }
+        *pidOut = static_cast<std::uint32_t>(manualPidValue);
+        return true;
     }
 
     if (m_processCombo == nullptr)
@@ -1168,8 +1175,8 @@ void WinAPIDock::addFakeSuccessRuleFromInputs()
     const QString lastErrorKindDisplay = m_fakeLastErrorKindCombo != nullptr
         ? m_fakeLastErrorKindCombo->currentText().trimmed()
         : lastErrorKindToken;
-    const QString lastErrorValueText = m_fakeLastErrorValueEdit != nullptr ? m_fakeLastErrorValueEdit->text().trimmed() : QStringLiteral("0");
-    const QString stackBytesText = m_fakeX86StackBytesEdit != nullptr ? m_fakeX86StackBytesEdit->text().trimmed() : QString();
+    // stackBytesEntered：32 位栈清理字节是否填写；留空表示按已知签名计算，规则表对应单元格为空。
+    const bool stackBytesEntered = m_fakeX86StackBytesEdit != nullptr && m_fakeX86StackBytesEdit->hasInput();
 
     if (moduleText.isEmpty() || apiText.isEmpty())
     {
@@ -1189,19 +1196,28 @@ void WinAPIDock::addFakeSuccessRuleFromInputs()
         return;
     }
 
-    quint64 parsedLastErrorValue = 0;
-    if (!parseFakeUnsigned64(lastErrorValueText, &parsedLastErrorValue) || parsedLastErrorValue > 0xFFFFFFFFULL)
+    // 错误码值：共享数值框已限定 0～0xFFFFFFFF；留空或无法识别时同样拒绝，提示文字保持不变。
+    bool lastErrorValueValid = m_fakeLastErrorValueEdit == nullptr;
+    const quint64 parsedLastErrorValue = m_fakeLastErrorValueEdit != nullptr
+        ? m_fakeLastErrorValueEdit->value(&lastErrorValueValid)
+        : 0ULL;
+    if (!lastErrorValueValid || parsedLastErrorValue > 0xFFFFFFFFULL)
     {
         QMessageBox::warning(this, QStringLiteral("Fake Success"), QStringLiteral("错误码必须是 0 到 0xFFFFFFFF。"));
         return;
     }
 
+    // 32 位栈清理字节：数值框已限定 0～65532；这里补查 4 的倍数，留空时不写入。
     quint64 parsedStackBytes = 0;
-    if (!stackBytesText.isEmpty() && (!parseFakeUnsigned64(stackBytesText, &parsedStackBytes)
-            || parsedStackBytes > 65532 || parsedStackBytes % 4 != 0))
+    if (stackBytesEntered)
     {
-        QMessageBox::warning(this, QStringLiteral("Fake Success"), QStringLiteral("32 位栈清理字节数必须留空，或填写 0 到 65532 的 4 的倍数。"));
-        return;
+        bool stackBytesValid = false;
+        parsedStackBytes = m_fakeX86StackBytesEdit->value(&stackBytesValid);
+        if (!stackBytesValid || parsedStackBytes > 65532 || parsedStackBytes % 4 != 0)
+        {
+            QMessageBox::warning(this, QStringLiteral("Fake Success"), QStringLiteral("32 位栈清理字节数必须留空，或填写 0 到 65532 的 4 的倍数。"));
+            return;
+        }
     }
 
     const auto normalizedKey = [](QString moduleValue, QString apiValue) -> QString {
@@ -1247,7 +1263,7 @@ void WinAPIDock::addFakeSuccessRuleFromInputs()
     m_fakeRuleTable->setItem(row, FakeRuleColumnLastErrorKind, lastErrorKindItem);
     m_fakeRuleTable->setItem(row, FakeRuleColumnLastErrorValue, lastErrorValueItem);
     m_fakeRuleTable->setItem(row, FakeRuleColumnX86StackBytes,
-        createReadOnlyItem(stackBytesText.isEmpty() ? QString() : QString::number(parsedStackBytes)));
+        createReadOnlyItem(stackBytesEntered ? QString::number(parsedStackBytes) : QString()));
     m_fakeRuleTable->selectRow(row);
 
     if (m_fakeRuleStatusLabel != nullptr)

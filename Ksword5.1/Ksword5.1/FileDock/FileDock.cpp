@@ -17,6 +17,8 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/ParameterForm.h" // ks::ui::ParameterForm：ADS 页 Zone.Identifier 分区的字段行与说明
+#include "../UI/NumericValueEdit.h" // 权限编辑：读取访问掩码原始值框的文字用于报错
+#include "FileMetadataEditorForms.h" // 基础属性、ADS、EA 与权限编辑的参数分区构建
 #include "../UI/AsyncOperation.h"
 #include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：目录解析与误删扫描的页内进度行
 #include "../UI/EnumValueCombo.h" // 暂存快照识别命名取值下拉框的当前取值
@@ -8313,52 +8315,8 @@ namespace
             QThreadPool::globalInstance()->start(task);
         }
 
-        DWORD maskFromSecurityPreset(const int presetIndex)
-        {
-            // 用途：把权限预设下拉框映射为 Windows 文件访问掩码。
-            // 输入：presetIndex 为 QComboBox 当前索引。
-            // 处理：优先覆盖常见文件安全页语义，减少用户手工拼位需求。
-            // 返回：FILE_* / 标准权限组合掩码。
-            switch (presetIndex)
-            {
-            case 0:
-                return FILE_GENERIC_READ;
-            case 1:
-                return FILE_GENERIC_WRITE;
-            case 2:
-                return FILE_GENERIC_READ | FILE_GENERIC_WRITE;
-            case 3:
-                return FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
-            case 4:
-                return FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
-            case 5:
-                return FILE_ALL_ACCESS;
-            default:
-                return FILE_GENERIC_READ;
-            }
-        }
-
-        DWORD maskFromSecurityChecks(
-            QCheckBox* readCheck,
-            QCheckBox* writeCheck,
-            QCheckBox* executeCheck,
-            QCheckBox* deleteCheck,
-            QCheckBox* writeDacCheck,
-            QCheckBox* writeOwnerCheck)
-        {
-            // 用途：把高级复选框合成为访问掩码。
-            // 输入：各权限复选框控件，可为空。
-            // 处理：只采纳勾选的权限位；未勾选时返回 0。
-            // 返回：访问掩码。
-            DWORD mask = 0;
-            if (readCheck != nullptr && readCheck->isChecked()) mask |= FILE_GENERIC_READ;
-            if (writeCheck != nullptr && writeCheck->isChecked()) mask |= FILE_GENERIC_WRITE;
-            if (executeCheck != nullptr && executeCheck->isChecked()) mask |= FILE_GENERIC_EXECUTE;
-            if (deleteCheck != nullptr && deleteCheck->isChecked()) mask |= DELETE;
-            if (writeDacCheck != nullptr && writeDacCheck->isChecked()) mask |= WRITE_DAC;
-            if (writeOwnerCheck != nullptr && writeOwnerCheck->isChecked()) mask |= WRITE_OWNER;
-            return mask;
-        }
+        // 权限预设到访问掩码的换算已移到 FileMetadataEditorForms.cpp 的 SecurityPresetAccessMask，
+        // 由“权限编辑”分区在切换预设时直接写入位标志编辑器，换算规则与旧版一致。
 
         DWORD inheritanceFlagsFromCombo(const int inheritIndex)
         {
@@ -11238,20 +11196,15 @@ namespace
             installValueTableCopyMenu(table);
             workspace->results()->addWidget(table, 1);
 
-            QGridLayout* editorLayout = new QGridLayout();
-            QLineEdit* nameEdit = new QLineEdit(page);
-            nameEdit->setPlaceholderText(QStringLiteral("例如 Zone.Identifier"));
-            QComboBox* formatCombo = new QComboBox(page);
-            formatCombo->addItems(QStringList{ QStringLiteral("文本 UTF-8"), QStringLiteral("十六进制") });
-            QCheckBox* removeCheck = new QCheckBox(QStringLiteral("删除该数据流"), page);
-            auto* dataEdit = new CodeTextEdit(page);
-            dataEdit->setMaximumHeight(120);
-            editorLayout->addWidget(new QLabel(QStringLiteral("流名称"), page), 0, 0);
-            editorLayout->addWidget(nameEdit, 0, 1);
-            editorLayout->addWidget(formatCombo, 0, 2);
-            editorLayout->addWidget(removeCheck, 0, 3);
-            editorLayout->addWidget(dataEdit, 1, 0, 1, 4);
-            layout->addLayout(editorLayout);
+            // streamEditor：数据流编辑分区（流名称 / 内容格式 / 删除 / 内容），字段行与说明由共享表单排版；
+            //               勾选“删除”时格式与内容两行隐藏。下方变量沿用原名，暂存与读取逻辑不变。
+            const ks::fileui::MetadataBinaryEditorForm streamEditor = ks::fileui::CreateMetadataBinaryEditorSection(
+                page, ks::fileui::MetadataBinaryEditorKind::Stream);
+            QLineEdit* nameEdit = streamEditor.nameEdit;
+            QComboBox* formatCombo = streamEditor.formatCombo;
+            QCheckBox* removeCheck = streamEditor.removeCheck;
+            CodeTextEdit* dataEdit = streamEditor.dataEdit;
+            layout->addWidget(streamEditor.group);
 
             // ---------------- Zone.Identifier 下载来源分区 ----------------
             // zoneSection：下载来源记录分区（标题 + 用途说明 + 字段表单）；
@@ -11284,6 +11237,8 @@ namespace
             zoneSection.form->addWideField(
                 ks::ui::ParameterForm::combineFields({ buildZoneButton }, -1, zoneSection.form));
             layout->addWidget(zoneSection.group);
+            // 数据流编辑与下载来源两个分区共用同一标签列宽。
+            ks::ui::ParameterForm::alignLabelColumns({ streamEditor.form, zoneSection.form });
 
             QPushButton* refreshButton = new QPushButton(QStringLiteral("刷新数据流"), page);
             QPushButton* loadButton = new QPushButton(QStringLiteral("读取选中流"), page);
@@ -11418,22 +11373,16 @@ namespace
             installValueTableCopyMenu(table);
             workspace->results()->addWidget(table, 1);
 
-            QLineEdit* nameEdit = new QLineEdit(page);
-            nameEdit->setPlaceholderText(QStringLiteral("EA 名称，最长 255 字节"));
-            QComboBox* formatCombo = new QComboBox(page);
-            formatCombo->addItems(QStringList{ QStringLiteral("文本 UTF-8"), QStringLiteral("十六进制") });
-            QCheckBox* needEaCheck = new QCheckBox(QStringLiteral("FILE_NEED_EA"), page);
-            QCheckBox* removeCheck = new QCheckBox(QStringLiteral("删除该 EA"), page);
-            auto* dataEdit = new CodeTextEdit(page);
-            dataEdit->setMaximumHeight(120);
-            QHBoxLayout* header = new QHBoxLayout();
-            header->addWidget(nameEdit, 1);
-            header->addWidget(formatCombo);
-            header->addWidget(needEaCheck);
-            header->addWidget(removeCheck);
-            ks::ui::NormalizeToolbarRow(header);
-            layout->addLayout(header);
-            layout->addWidget(dataEdit);
+            // eaEditor：EA 编辑分区（EA 名称 / 值格式 / 必需扩展属性 / 删除 / 值），字段行与说明由共享表单排版；
+            //           勾选“删除”时格式、必需开关与值三行隐藏。下方变量沿用原名，暂存与读取逻辑不变。
+            const ks::fileui::MetadataBinaryEditorForm eaEditor = ks::fileui::CreateMetadataBinaryEditorSection(
+                page, ks::fileui::MetadataBinaryEditorKind::ExtendedAttribute);
+            QLineEdit* nameEdit = eaEditor.nameEdit;
+            QComboBox* formatCombo = eaEditor.formatCombo;
+            QCheckBox* needEaCheck = eaEditor.needEaCheck;
+            QCheckBox* removeCheck = eaEditor.removeCheck;
+            CodeTextEdit* dataEdit = eaEditor.dataEdit;
+            layout->addWidget(eaEditor.group);
 
             QPushButton* refreshButton = new QPushButton(QStringLiteral("刷新 EA"), page);
             QPushButton* loadButton = new QPushButton(QStringLiteral("读取选中 EA"), page);
@@ -12325,7 +12274,8 @@ namespace
             // 只滚动本页，不再把页面的最小高度传给外层 Tab 窗口。
             QWidget* const content = ks::ui::EnablePageInnerScroll(page);
             QVBoxLayout* layout = new QVBoxLayout(content);
-            layout->setSpacing(10);
+            // 分区之间的留白大于分区内的行距，标题与说明承担层级。
+            layout->setSpacing(16);
 
             QLabel* targetLabel = new QLabel(
                 m_batchMode
@@ -12338,55 +12288,28 @@ namespace
             targetLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
             layout->addWidget(targetLabel);
 
-            QLabel* hintLabel = new QLabel(
-                ks::i18n::sourceText(QStringLiteral(
-                    "时间按本地时区显示，精确到毫秒；只有勾选“修改”的时间字段才会写入。")) +
-                QLatin1Char('\n') +
-                ks::i18n::sourceText(QStringLiteral(
-                    "属性编辑只开放可直接切换的位，目录、重解析点、压缩、加密、稀疏等结构性属性始终保留。")) +
-                QLatin1Char('\n') +
-                ks::i18n::sourceText(QStringLiteral(
-                    "本页按钮只会暂存修改。窗口底部“保存全部修改”是唯一写入入口。")),
+            // stageNote：本页只暂存，写入入口在窗口底部；使用参数区次级文字样式。
+            QLabel* stageNote = new QLabel(
+                QStringLiteral("本页按钮只会暂存修改。窗口底部“保存全部修改”是唯一写入入口。"),
                 page);
-            hintLabel->setWordWrap(true);
-            layout->addWidget(hintLabel);
+            stageNote->setWordWrap(true);
+            ks::ui::StyleParameterSecondaryText(stageNote);
+            layout->addWidget(stageNote);
 
-            QGroupBox* timeGroup = new QGroupBox(QStringLiteral("文件时间"), page);
-            // 逐页引导目标：文件时间分组。
-            timeGroup->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_times"));
-            QGridLayout* timeLayout = new QGridLayout(timeGroup);
-            timeLayout->setColumnStretch(2, 1);
-            timeLayout->addWidget(new QLabel(QStringLiteral("写入"), timeGroup), 0, 0);
-            timeLayout->addWidget(new QLabel(QStringLiteral("字段"), timeGroup), 0, 1);
-            timeLayout->addWidget(new QLabel(QStringLiteral("本地时间（含毫秒）"), timeGroup), 0, 2);
+            // basicForm：“文件时间”与“可编辑文件属性”两个参数分区（字段行 + 一行说明）。
+            const ks::fileui::MetadataBasicPropertiesForm basicForm =
+                ks::fileui::CreateMetadataBasicPropertiesSections(content, m_batchMode);
+            // 逐页引导目标：文件时间分组与可编辑文件属性分组（沿用原目标名）。
+            basicForm.timeGroup->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_times"));
+            basicForm.attributeGroup->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_attributes"));
 
-            const std::array<QString, 4> timeNames{
-                QStringLiteral("创建时间"),
-                QStringLiteral("最后访问时间"),
-                QStringLiteral("最后写入时间"),
-                QStringLiteral("元数据变更时间（ChangeTime）")
-            };
-            // 0 在 FileBasicInformation 的“设置”语义中表示保持不变，故不允许选择恰好为
-            // FILETIME epoch 的 1601-01-01 00:00:00 UTC；从次日开始可避免时区换算后落到 0。
-            const QDateTime minimumDateTime(QDate(1601, 1, 2), QTime(0, 0));
-            const QDateTime maximumDateTime(QDate(9999, 12, 31), QTime(23, 59, 59, 999));
-            for (std::size_t timeIndex = 0; timeIndex < timeNames.size(); ++timeIndex)
+            // 时间字段：登记到详情窗口，勾选“修改”后在已读取快照且空闲时才可编辑。
+            for (std::size_t timeIndex = 0; timeIndex < basicForm.timeChecks.size(); ++timeIndex)
             {
-                QCheckBox* modifyCheck = new QCheckBox(QStringLiteral("修改"), timeGroup);
-                QDateTimeEdit* dateTimeEdit = new QDateTimeEdit(timeGroup);
-                dateTimeEdit->setCalendarPopup(true);
-                dateTimeEdit->setDisplayFormat(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
-                dateTimeEdit->setMinimumDateTime(minimumDateTime);
-                dateTimeEdit->setMaximumDateTime(maximumDateTime);
-                dateTimeEdit->setEnabled(false);
+                QCheckBox* const modifyCheck = basicForm.timeChecks[timeIndex];
+                QDateTimeEdit* const dateTimeEdit = basicForm.timeEdits[timeIndex];
                 m_metadataTimeChecks[timeIndex] = modifyCheck;
                 m_metadataTimeEdits[timeIndex] = dateTimeEdit;
-                timeLayout->addWidget(modifyCheck, static_cast<int>(timeIndex) + 1, 0);
-                timeLayout->addWidget(
-                    new QLabel(timeNames[timeIndex], timeGroup),
-                    static_cast<int>(timeIndex) + 1,
-                    1);
-                timeLayout->addWidget(dateTimeEdit, static_cast<int>(timeIndex) + 1, 2);
                 connect(modifyCheck, &QCheckBox::toggled, dateTimeEdit,
                     [this, dateTimeEdit](const bool checked)
                     {
@@ -12394,31 +12317,15 @@ namespace
                             checked && m_metadataHasSnapshot && !m_metadataEditorBusy);
                     });
             }
-            layout->addWidget(timeGroup);
+            layout->addWidget(basicForm.timeGroup);
 
-            QGroupBox* attributeGroup = new QGroupBox(QStringLiteral("可编辑文件属性"), page);
-            // 逐页引导目标：可编辑文件属性分组。
-            attributeGroup->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_attributes"));
-            QGridLayout* attributeLayout = new QGridLayout(attributeGroup);
-            const std::array<QString, 6> attributeNames{
-                QStringLiteral("只读（READONLY）"),
-                QStringLiteral("隐藏（HIDDEN）"),
-                QStringLiteral("系统（SYSTEM）"),
-                QStringLiteral("存档（ARCHIVE）"),
-                QStringLiteral("临时（TEMPORARY）"),
-                QStringLiteral("不建内容索引（NOT_CONTENT_INDEXED）")
-            };
+            // 属性位：登记到详情窗口；用户亲手切换（非半选、非回填快照）时记为已改动。
             for (std::size_t attributeIndex = 0;
-                 attributeIndex < attributeNames.size();
+                 attributeIndex < basicForm.attributeChecks.size();
                  ++attributeIndex)
             {
-                QCheckBox* attributeCheck =
-                    new QCheckBox(attributeNames[attributeIndex], attributeGroup);
+                QCheckBox* const attributeCheck = basicForm.attributeChecks[attributeIndex];
                 m_metadataAttributeChecks[attributeIndex] = attributeCheck;
-                attributeLayout->addWidget(
-                    attributeCheck,
-                    static_cast<int>(attributeIndex / 2),
-                    static_cast<int>(attributeIndex % 2));
                 connect(attributeCheck, &QCheckBox::checkStateChanged, this,
                     [this, attributeIndex](const Qt::CheckState state)
                     {
@@ -12428,7 +12335,7 @@ namespace
                         }
                     });
             }
-            layout->addWidget(attributeGroup);
+            layout->addWidget(basicForm.attributeGroup);
             layout->addStretch(1);
             // 此页是明确的编辑参数区，共享输入负责网格字段和长选项，保留原暂存事务。
             ks::ui::StyleParameterFields(page);
@@ -12570,7 +12477,14 @@ namespace
         QWidget* buildSecurityTab()
         {
             QWidget* page = new QWidget(this);
-            QVBoxLayout* layout = new QVBoxLayout(page);
+            // 安全页接入共享 ParameterWorkspace：权限编辑参数独立滚动，
+            // 刷新/删除/应用固定在动作栏，ACE 列表与详情占结果栏。页根四边 6px 留白只由这一层负责。
+            QVBoxLayout* pageLayout = new QVBoxLayout(page);
+            pageLayout->setContentsMargins(6, 6, 6, 6);
+            pageLayout->setSpacing(6);
+            auto* workspace = new ks::ui::ParameterWorkspace(page, 500);
+            pageLayout->addWidget(workspace, 1);
+            QVBoxLayout* layout = workspace->results();
 
             const QString nativePath = QDir::toNativeSeparators(m_filePath);
             ks::ui::FieldDocument baseContent;
@@ -12585,94 +12499,39 @@ namespace
             baseContent.note(QStringLiteral("应用 ACE 使用 Windows 安全 API 写 DACL，失败会保留错误码。"));
             baseContent.note(QStringLiteral("删除选中 ACE 只删除非继承 DACL 中精确匹配的当前 ACE。"));
 
-            QGroupBox* operationGroup = new QGroupBox(QStringLiteral("权限编辑"), page);
-            // 逐页引导目标：权限编辑分组。
-            operationGroup->setProperty("ks_tour_target", QStringLiteral("ks_file_security_editor"));
-            QGridLayout* operationLayout = new QGridLayout(operationGroup);
+            // aceEditor：“权限编辑”参数分区（账户 / 动作 / 预设 / 权限位 / 继承），字段行与说明由共享表单排版；
+            //            切换预设按旧版规则重写权限掩码，文件目标隐藏“继承”行。
+            const ks::fileui::SecurityAceEditorForm aceEditor = ks::fileui::CreateSecurityAceEditorSection(
+                page, info.isDir());
+            // 逐页引导目标：权限编辑分组（沿用原目标名）。
+            aceEditor.group->setProperty("ks_tour_target", QStringLiteral("ks_file_security_editor"));
+            workspace->parameters()->addWidget(aceEditor.group);
+            QLineEdit* accountEdit = aceEditor.accountEdit;
+            ks::ui::EnumValueCombo* accessModeCombo = aceEditor.accessModeCombo;
+            ks::ui::EnumValueCombo* inheritanceCombo = aceEditor.inheritanceCombo;
+            ks::ui::FlagMaskEditor* accessMaskEditor = aceEditor.accessMaskEditor;
 
-            QLineEdit* accountEdit = new QLineEdit(operationGroup);
-            accountEdit->setPlaceholderText(QStringLiteral("账户或 SID，例如 BUILTIN\\Administrators / Everyone / S-1-5-32-544"));
-            accountEdit->setStyleSheet(buildBlueInputStyle());
-
-            QComboBox* accessModeCombo = new QComboBox(operationGroup);
-            accessModeCombo->setStyleSheet(buildBlueInputStyle());
-            accessModeCombo->addItem(QStringLiteral("允许：添加/合并"), static_cast<int>(GRANT_ACCESS));
-            accessModeCombo->addItem(QStringLiteral("允许：替换该主体权限"), static_cast<int>(SET_ACCESS));
-            accessModeCombo->addItem(QStringLiteral("拒绝：添加/合并"), static_cast<int>(DENY_ACCESS));
-
-            QComboBox* presetCombo = new QComboBox(operationGroup);
-            presetCombo->setStyleSheet(buildBlueInputStyle());
-            presetCombo->addItems(QStringList{
-                QStringLiteral("读取"),
-                QStringLiteral("写入"),
-                QStringLiteral("读取 + 写入"),
-                QStringLiteral("读取 + 执行"),
-                QStringLiteral("修改"),
-                QStringLiteral("完全控制") });
-            presetCombo->setCurrentIndex(4);
-
-            QLineEdit* customMaskEdit = new QLineEdit(operationGroup);
-            customMaskEdit->setPlaceholderText(QStringLiteral("可选自定义 Mask，如 0x001F01FF；留空使用预设/复选框"));
-            customMaskEdit->setStyleSheet(buildBlueInputStyle());
-
-            QComboBox* inheritanceCombo = new QComboBox(operationGroup);
-            inheritanceCombo->setStyleSheet(buildBlueInputStyle());
-            inheritanceCombo->addItems(QStringList{
-                QStringLiteral("仅当前对象"),
-                QStringLiteral("目录和文件继承"),
-                QStringLiteral("仅文件继承"),
-                QStringLiteral("仅目录继承") });
-
-            QCheckBox* readCheck = new QCheckBox(QStringLiteral("读"), operationGroup);
-            QCheckBox* writeCheck = new QCheckBox(QStringLiteral("写"), operationGroup);
-            QCheckBox* executeCheck = new QCheckBox(QStringLiteral("执行"), operationGroup);
-            QCheckBox* deleteCheck = new QCheckBox(QStringLiteral("删除"), operationGroup);
-            QCheckBox* writeDacCheck = new QCheckBox(QStringLiteral("改 DACL"), operationGroup);
-            QCheckBox* writeOwnerCheck = new QCheckBox(QStringLiteral("改所有者"), operationGroup);
-
-            QPushButton* applyAceButton = new QPushButton(QStringLiteral("应用 ACE"), operationGroup);
+            QPushButton* applyAceButton = new QPushButton(QStringLiteral("应用 ACE"), page);
             // 逐页引导目标：应用 ACE 按钮。
             applyAceButton->setProperty("ks_tour_target", QStringLiteral("ks_file_security_apply_ace"));
-            QPushButton* deleteAceButton = new QPushButton(QStringLiteral("删除选中 ACE"), operationGroup);
-            QPushButton* refreshButton = new QPushButton(QStringLiteral("刷新权限"), operationGroup);
+            QPushButton* deleteAceButton = new QPushButton(QStringLiteral("删除选中 ACE"), page);
+            QPushButton* refreshButton = new QPushButton(QStringLiteral("刷新权限"), page);
             applyAceButton->setToolTip(
                 QStringLiteral("按上面选择的账户和权限，给该文件新增一条访问控制规则（ACE）"));
             deleteAceButton->setToolTip(
                 QStringLiteral("删除列表中选中的那条文件访问控制规则（ACE）"));
             ks::ui::ApplyFlatButtonTheme(applyAceButton, ks::ui::FlatButtonTone::Accent);
             ks::ui::ApplyFlatButtonTheme(deleteAceButton, ks::ui::FlatButtonTone::Danger);
-            refreshButton->setStyleSheet(buildBlueButtonStyle());
 
-            // ACL 表单采用网格布局，动作保留原强调/危险色并统一高度和留白。
-            operationLayout->setHorizontalSpacing(8);
-            operationLayout->setVerticalSpacing(8);
-            ks::ui::NormalizeToolbarControl(applyAceButton);
-            ks::ui::NormalizeToolbarControl(deleteAceButton);
-            ks::ui::NormalizeToolbarControl(refreshButton);
-
-            operationLayout->addWidget(new QLabel(QStringLiteral("主体"), operationGroup), 0, 0);
-            operationLayout->addWidget(accountEdit, 0, 1, 1, 5);
-            operationLayout->addWidget(new QLabel(QStringLiteral("动作"), operationGroup), 1, 0);
-            operationLayout->addWidget(accessModeCombo, 1, 1);
-            operationLayout->addWidget(new QLabel(QStringLiteral("预设"), operationGroup), 1, 2);
-            operationLayout->addWidget(presetCombo, 1, 3);
-            operationLayout->addWidget(new QLabel(QStringLiteral("继承"), operationGroup), 1, 4);
-            operationLayout->addWidget(inheritanceCombo, 1, 5);
-            operationLayout->addWidget(new QLabel(QStringLiteral("权限位"), operationGroup), 2, 0);
-            operationLayout->addWidget(readCheck, 2, 1);
-            operationLayout->addWidget(writeCheck, 2, 2);
-            operationLayout->addWidget(executeCheck, 2, 3);
-            operationLayout->addWidget(deleteCheck, 2, 4);
-            operationLayout->addWidget(writeDacCheck, 2, 5);
-            operationLayout->addWidget(writeOwnerCheck, 3, 1);
-            operationLayout->addWidget(new QLabel(QStringLiteral("Mask"), operationGroup), 4, 0);
-            operationLayout->addWidget(customMaskEdit, 4, 1, 1, 3);
-            operationLayout->addWidget(applyAceButton, 4, 4);
-            operationLayout->addWidget(deleteAceButton, 4, 5);
-            operationLayout->addWidget(refreshButton, 5, 5);
-            layout->addWidget(operationGroup, 0);
+            // 动作栏：刷新与删除选中在左，暂存新 ACE 的主动作在右，与 ADS / EA 页一致。
+            workspace->actions()->addWidget(refreshButton);
+            workspace->actions()->addWidget(deleteAceButton);
+            workspace->actions()->addStretch(1);
+            workspace->actions()->addWidget(applyAceButton);
+            ks::ui::NormalizeToolbarRow(workspace->actions());
 
             QLabel* statusLabel = new QLabel(QStringLiteral("● 正在读取安全描述符..."), page);
+            statusLabel->setWordWrap(true);
             statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
             layout->addWidget(statusLabel, 0);
 
@@ -12716,22 +12575,6 @@ namespace
             splitter->setStretchFactor(1, 2);
             layout->addWidget(splitter, 1);
 
-            const auto syncChecksFromPreset = [this, presetCombo, readCheck, writeCheck, executeCheck, deleteCheck, writeDacCheck, writeOwnerCheck]()
-                {
-                    const DWORD presetMask = maskFromSecurityPreset(presetCombo->currentIndex());
-                    readCheck->setChecked((presetMask & FILE_GENERIC_READ) == FILE_GENERIC_READ);
-                    writeCheck->setChecked((presetMask & FILE_GENERIC_WRITE) == FILE_GENERIC_WRITE);
-                    executeCheck->setChecked((presetMask & FILE_GENERIC_EXECUTE) == FILE_GENERIC_EXECUTE);
-                    deleteCheck->setChecked((presetMask & DELETE) != 0);
-                    writeDacCheck->setChecked((presetMask & WRITE_DAC) != 0);
-                    writeOwnerCheck->setChecked((presetMask & WRITE_OWNER) != 0);
-                };
-            syncChecksFromPreset();
-            connect(presetCombo, &QComboBox::currentIndexChanged, this, [syncChecksFromPreset](int)
-                {
-                    syncChecksFromPreset();
-                });
-
             const auto refreshSecurityUi = [this, aceTable, detailEditor, statusLabel, baseContent, nativePath]()
                 {
                     if (aceTable != nullptr)
@@ -12757,35 +12600,19 @@ namespace
                 accountEdit,
                 accessModeCombo,
                 inheritanceCombo,
-                customMaskEdit,
-                readCheck,
-                writeCheck,
-                executeCheck,
-                deleteCheck,
-                writeDacCheck,
-                writeOwnerCheck,
+                accessMaskEditor,
                 statusLabel]()
                 {
                     if (!ensurePendingPatchesForStaging()) return;
-                    DWORD accessMask = maskFromSecurityChecks(
-                        readCheck,
-                        writeCheck,
-                        executeCheck,
-                        deleteCheck,
-                        writeDacCheck,
-                        writeOwnerCheck);
-                    const QString customMaskText = customMaskEdit->text().trimmed();
-                    if (!customMaskText.isEmpty())
+                    // 原始值框文字不合法时拒绝暂存（位标志编辑器保留的是上一次合法值，不能静默沿用）。
+                    if (!accessMaskEditor->isValid())
                     {
-                        bool parseOk = false;
-                        const qulonglong parsedMask = customMaskText.toULongLong(&parseOk, 0);
-                        if (!parseOk || parsedMask > 0xFFFFFFFFULL)
-                        {
-                            QMessageBox::warning(this, QStringLiteral("权限编辑"), QStringLiteral("自定义 Mask 格式无效：%1").arg(customMaskText));
-                            return;
-                        }
-                        accessMask = static_cast<DWORD>(parsedMask);
+                        QMessageBox::warning(this, QStringLiteral("权限编辑"),
+                            QStringLiteral("自定义 Mask 格式无效：%1").arg(accessMaskEditor->rawEdit()->text().trimmed()));
+                        return;
                     }
+                    // accessMask：位标志编辑器的当前值（预设、逐位勾选与原始值框共用，上限 0xFFFFFFFF）。
+                    const DWORD accessMask = static_cast<DWORD>(accessMaskEditor->value());
 
                     if (accountEdit->text().trimmed().isEmpty() || accessMask == 0U)
                     {
@@ -12798,8 +12625,8 @@ namespace
                         ks::file::metadata::SecurityAcePatch ace;
                         ace.trustee = accountEdit->text().trimmed();
                         ace.accessMask = accessMask;
-                        ace.accessMode = static_cast<DWORD>(accessModeCombo->currentData().toInt());
-                        ace.inheritance = inheritanceFlagsFromCombo(inheritanceCombo->currentIndex());
+                        ace.accessMode = static_cast<DWORD>(accessModeCombo->value());
+                        ace.inheritance = inheritanceFlagsFromCombo(static_cast<int>(inheritanceCombo->value()));
                         patch.security.aceChanges.push_back(ace);
                     }
                     if (statusLabel != nullptr)
@@ -12856,8 +12683,8 @@ namespace
                 });
 
             QMetaObject::invokeMethod(page, refreshSecurityUi, Qt::QueuedConnection);
-            // 此页是明确的编辑参数区，共享输入负责网格字段和长选项，保留原暂存事务。
-            ks::ui::StyleParameterFields(page);
+            // 参数、结果与固定动作栏由共享工作区统一完成底色、行高与圆角；结果栏的详情文字视图单独登记。
+            workspace->finish();
             ks::ui::StyleWorkspaceTextViews(page);
             return page;
         }

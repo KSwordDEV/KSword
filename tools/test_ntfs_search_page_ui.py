@@ -104,6 +104,15 @@ class CodeTextEdit : public QPlainTextEdit { public: using QPlainTextEdit::QPlai
         for name in ("ThemeBinding", "FlatButtonTheme", "PageTabFocusStyle", "TablePresentation", "ThemeStatusRole",
                      "ResultTableHost", "AsyncOperation"):
             sources.append(APP / "UI" / f"{name}.cpp")
+        # 磁盘与搜索条件使用共享字段行表单：分区说明/折叠摘要、字段行、表单按类型接线的三种取值控件，
+        # 以及位标志编辑器用的流式布局都使用生产实现；三种取值控件声明 Q_OBJECT，元对象从真实头文件生成。
+        for name in ("ParameterWorkspace.Sections", "ParameterForm", "EnumValueCombo", "FlagMaskEditor",
+                     "NumericValueEdit", "FlowLayout"):
+            sources.append(APP / "UI" / f"{name}.cpp")
+        for value_header in ("EnumValueCombo", "FlagMaskEditor", "NumericValueEdit"):
+            value_moc = work / f"moc_{value_header}.cpp"
+            subprocess.run([str(moc), str(APP / "UI" / f"{value_header}.h"), "-o", str(value_moc)], check=True)
+            sources.append(value_moc)
         coordinator = (APP / "UI/UiCommitCoordinator.cpp").read_text(encoding="utf-8-sig")
         if os.name != "nt":
             # The actual coordinator already offers an input probe. Only its

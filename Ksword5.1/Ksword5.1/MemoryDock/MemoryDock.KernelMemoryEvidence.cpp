@@ -1,6 +1,8 @@
 #include "MemoryDock.Internal.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h" // ks::ui::ParameterForm：扫描参数分区的字段行表单。
+#include "../UI/NumericValueEdit.h" // ks::ui::NumericValueEdit：非模块范围起止地址输入。
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
@@ -512,54 +514,76 @@ void MemoryDock::initializeKernelMemoryEvidenceTab()
     m_kernelMemoryEvidenceStatusLabel->setWordWrap(true);
     workspace->results()->addWidget(m_kernelMemoryEvidenceStatusLabel);
 
-    // 扫描参数按单列分组，开关和非模块扫描范围保留完整的显式配置。
+    // 扫描参数分区：返回行数上限与可选的非模块执行范围，只影响下一次刷新。
     QGroupBox* evidenceScanParamGroup = new QGroupBox(QStringLiteral("扫描参数"), m_tabKernelMemoryEvidence);
     // 逐页引导目标：“内核内存证据”页的扫描参数分区。
     evidenceScanParamGroup->setProperty("ks_tour_target", QStringLiteral("ks_memory_kernel_evidence_params"));
-    // 参数标题和分隔线由共享框架管理，查询结果保留原伸缩空间。
+    // evidenceScanParamLayout：分区布局，只承载字段表单；标题、分隔线和留白由共享分区入口管理。
+    QVBoxLayout* evidenceScanParamLayout = new QVBoxLayout(evidenceScanParamGroup);
     ks::ui::StyleParameterSection(evidenceScanParamGroup);
-    QGridLayout* evidenceScanParamLayout = new QGridLayout(evidenceScanParamGroup);
-    evidenceScanParamLayout->setContentsMargins(8, 6, 8, 6);
-    evidenceScanParamLayout->setHorizontalSpacing(8);
-    evidenceScanParamLayout->setVerticalSpacing(6);
+    ks::ui::SetParameterSectionDescription(evidenceScanParamGroup,
+        QStringLiteral("设置下一次刷新的采集范围和行数上限"));
+    // evidenceScanParamForm：字段行表单，标签在左、字段在右，每行带一句说明。
+    ks::ui::ParameterForm* evidenceScanParamForm = new ks::ui::ParameterForm(evidenceScanParamGroup);
+    evidenceScanParamLayout->addWidget(evidenceScanParamForm);
 
-    m_kernelMemoryEvidenceRiskOnlyCheck = new QCheckBox(QStringLiteral("仅显示风险项"), evidenceScanParamGroup);
-    m_kernelMemoryEvidenceRiskOnlyCheck->setChecked(true);
-    m_kernelMemoryEvidenceRiskOnlyCheck->setToolTip(QStringLiteral("只显示驱动判定 riskFlags 非零的证据行"));
-
-    m_kernelMemoryEvidenceIncludeNonModuleCheck = new QCheckBox(QStringLiteral("包含非模块执行范围"), evidenceScanParamGroup);
-    m_kernelMemoryEvidenceIncludeNonModuleCheck->setToolTip(QStringLiteral("需要填写起止地址；不会默认扫描全内核地址空间。"));
-
-    // 起止 VA 只在勾选“包含非模块执行范围”时参与查询，占位符给出典型内核地址写法。
-    m_kernelMemoryEvidenceStartEdit = new QLineEdit(evidenceScanParamGroup);
-    m_kernelMemoryEvidenceStartEdit->setPlaceholderText(QStringLiteral("0xFFFFF80000000000"));
-    m_kernelMemoryEvidenceStartEdit->setToolTip(QStringLiteral("非模块执行范围扫描的起始虚拟地址，勾选后必填"));
-    m_kernelMemoryEvidenceStartEdit->setMinimumWidth(150);
-    m_kernelMemoryEvidenceStartEdit->setStyleSheet(buildBlueInputStyle());
-
-    m_kernelMemoryEvidenceEndEdit = new QLineEdit(evidenceScanParamGroup);
-    m_kernelMemoryEvidenceEndEdit->setPlaceholderText(QStringLiteral("0xFFFFF80001000000"));
-    m_kernelMemoryEvidenceEndEdit->setToolTip(QStringLiteral("非模块执行范围扫描的结束虚拟地址，必须大于起始地址"));
-    m_kernelMemoryEvidenceEndEdit->setMinimumWidth(150);
-    m_kernelMemoryEvidenceEndEdit->setStyleSheet(buildBlueInputStyle());
-
-    m_kernelMemoryEvidenceMaxRowsSpin = new QSpinBox(evidenceScanParamGroup);
+    // 最大行数：取值范围与默认值沿用驱动协议常量。
+    m_kernelMemoryEvidenceMaxRowsSpin = new QSpinBox(evidenceScanParamForm);
     m_kernelMemoryEvidenceMaxRowsSpin->setRange(16, static_cast<int>(KSWORD_ARK_MEMORY_EVIDENCE_HARD_MAX_ROWS));
     m_kernelMemoryEvidenceMaxRowsSpin->setValue(static_cast<int>(KSWORD_ARK_MEMORY_EVIDENCE_DEFAULT_MAX_ROWS));
     m_kernelMemoryEvidenceMaxRowsSpin->setToolTip(QStringLiteral("最大返回行数"));
+    evidenceScanParamForm->addField(QStringLiteral("最大行数"), m_kernelMemoryEvidenceMaxRowsSpin,
+        QStringLiteral("单次刷新最多返回的证据行数"));
 
-    // 每组地址独占一行，开关始终展开；过滤输入保留原占位说明和业务连接。
-    evidenceScanParamLayout->addWidget(m_kernelMemoryEvidenceRiskOnlyCheck, 0, 0);
-    evidenceScanParamLayout->addWidget(m_kernelMemoryEvidenceIncludeNonModuleCheck, 1, 0);
-    evidenceScanParamLayout->addWidget(new QLabel(QStringLiteral("起始 VA"), evidenceScanParamGroup), 2, 0);
-    evidenceScanParamLayout->addWidget(m_kernelMemoryEvidenceStartEdit, 3, 0);
-    evidenceScanParamLayout->addWidget(new QLabel(QStringLiteral("结束 VA"), evidenceScanParamGroup), 4, 0);
-    evidenceScanParamLayout->addWidget(m_kernelMemoryEvidenceEndEdit, 5, 0);
-    evidenceScanParamLayout->addWidget(new QLabel(QStringLiteral("最大行数"), evidenceScanParamGroup), 6, 0);
-    evidenceScanParamLayout->addWidget(m_kernelMemoryEvidenceMaxRowsSpin, 7, 0);
-    evidenceScanParamLayout->addWidget(m_kernelMemoryEvidenceFilterEdit, 8, 0);
-    evidenceScanParamLayout->setColumnStretch(0, 1);
+    // 非模块执行范围开关：默认关闭，勾选后才显示并要求填写起止地址。
+    m_kernelMemoryEvidenceIncludeNonModuleCheck = new QCheckBox(QStringLiteral("包含非模块执行范围"), evidenceScanParamForm);
+    m_kernelMemoryEvidenceIncludeNonModuleCheck->setToolTip(QStringLiteral("需要填写起止地址；不会默认扫描全内核地址空间。"));
+    evidenceScanParamForm->addWideField(m_kernelMemoryEvidenceIncludeNonModuleCheck,
+        QStringLiteral("额外扫描下方地址区间内不属于模块的执行页"));
+
+    // 起止 VA：地址输入默认十六进制，0x 前缀同样按十六进制；占位符给出典型内核地址写法。
+    // 成员按 QLineEdit 保存，刷新时转换回 NumericValueEdit 读取数值。
+    auto* nonModuleStartEdit = new ks::ui::NumericValueEdit(evidenceScanParamForm, 16);
+    nonModuleStartEdit->setPlaceholderText(QStringLiteral("0xFFFFF80000000000"));
+    nonModuleStartEdit->setToolTip(QStringLiteral("非模块执行范围扫描的起始虚拟地址，勾选后必填"));
+    m_kernelMemoryEvidenceStartEdit = nonModuleStartEdit;
+    // nonModuleStartRow：起始 VA 字段行，按开关显隐。
+    ks::ui::ParameterFieldRow* nonModuleStartRow = evidenceScanParamForm->addField(
+        QStringLiteral("起始 VA"), nonModuleStartEdit,
+        QStringLiteral("非模块范围的起点，无前缀按十六进制"));
+
+    // nonModuleEndEdit：结束 VA 输入框，默认十六进制，勾选开关后必填。
+    auto* nonModuleEndEdit = new ks::ui::NumericValueEdit(evidenceScanParamForm, 16);
+    nonModuleEndEdit->setPlaceholderText(QStringLiteral("0xFFFFF80001000000"));
+    nonModuleEndEdit->setToolTip(QStringLiteral("非模块执行范围扫描的结束虚拟地址，必须大于起始地址"));
+    m_kernelMemoryEvidenceEndEdit = nonModuleEndEdit;
+    // nonModuleEndRow：结束 VA 字段行，按开关显隐。
+    ks::ui::ParameterFieldRow* nonModuleEndRow = evidenceScanParamForm->addField(
+        QStringLiteral("结束 VA"), nonModuleEndEdit,
+        QStringLiteral("非模块范围的终点，必须大于起始 VA"));
+
+    // 起止地址只在勾选开关后参与查询：未勾选时整行隐藏，勾选后再显示。
+    nonModuleStartRow->setVisible(false);
+    nonModuleEndRow->setVisible(false);
+    connect(m_kernelMemoryEvidenceIncludeNonModuleCheck, &QCheckBox::toggled, evidenceScanParamForm,
+        [nonModuleStartRow, nonModuleEndRow](const bool checked)
+        {
+            nonModuleStartRow->setVisible(checked);
+            nonModuleEndRow->setVisible(checked);
+        });
     workspace->parameters()->addWidget(evidenceScanParamGroup);
+
+    // 结果筛选行：关键字过滤与“仅显示风险项”只改变当前表格显示，不重新采集。
+    m_kernelMemoryEvidenceRiskOnlyCheck = new QCheckBox(QStringLiteral("仅显示风险项"), m_tabKernelMemoryEvidence);
+    m_kernelMemoryEvidenceRiskOnlyCheck->setChecked(true);
+    m_kernelMemoryEvidenceRiskOnlyCheck->setToolTip(QStringLiteral("只显示驱动判定 riskFlags 非零的证据行"));
+    // evidenceFilterRow：过滤框占据剩余宽度，风险开关紧随其后。
+    QHBoxLayout* evidenceFilterRow = new QHBoxLayout();
+    evidenceFilterRow->setContentsMargins(0, 0, 0, 0);
+    evidenceFilterRow->addWidget(m_kernelMemoryEvidenceFilterEdit, 1);
+    evidenceFilterRow->addWidget(m_kernelMemoryEvidenceRiskOnlyCheck);
+    ks::ui::NormalizeToolbarRow(evidenceFilterRow);
+    workspace->results()->addLayout(evidenceFilterRow);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_tabKernelMemoryEvidence);
     workspace->results()->addWidget(splitter, 1);
@@ -629,8 +653,21 @@ void MemoryDock::refreshKernelMemoryEvidenceAsync()
     if (m_kernelMemoryEvidenceIncludeNonModuleCheck != nullptr &&
         m_kernelMemoryEvidenceIncludeNonModuleCheck->isChecked())
     {
-        const bool startOk = parseAddressText(m_kernelMemoryEvidenceStartEdit != nullptr ? m_kernelMemoryEvidenceStartEdit->text().trimmed() : QString(), startAddress);
-        const bool endOk = parseAddressText(m_kernelMemoryEvidenceEndEdit != nullptr ? m_kernelMemoryEvidenceEndEdit->text().trimmed() : QString(), endAddress);
+        // 起止地址由共享数值输入框解析（无前缀按十六进制，0x 前缀同样按十六进制）；
+        // 留空或内容无效时 value() 报告不合法，与原来的解析失败处理一致。
+        // nonModuleStartEdit / nonModuleEndEdit：成员按 QLineEdit 保存，这里转换回实际的数值输入框。
+        const auto* nonModuleStartEdit = qobject_cast<const ks::ui::NumericValueEdit*>(m_kernelMemoryEvidenceStartEdit);
+        const auto* nonModuleEndEdit = qobject_cast<const ks::ui::NumericValueEdit*>(m_kernelMemoryEvidenceEndEdit);
+        bool startOk = false; // startOk：起始地址是否合法。
+        bool endOk = false;   // endOk：结束地址是否合法。
+        if (nonModuleStartEdit != nullptr)
+        {
+            startAddress = nonModuleStartEdit->value(&startOk);
+        }
+        if (nonModuleEndEdit != nullptr)
+        {
+            endAddress = nonModuleEndEdit->value(&endOk);
+        }
         if (!startOk || !endOk || startAddress >= endAddress)
         {
             // 参数校验失败直接退出采集态：此处尚未置灰按钮，只需还原忙标志并提示。

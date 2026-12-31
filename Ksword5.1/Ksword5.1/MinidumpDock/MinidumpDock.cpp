@@ -17,6 +17,7 @@
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/InlineProgressStrip.h"     // 解析链的页内阶段进度行。
 #include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下，不扩充 MinidumpDock.h 成员。
+#include "../UI/ParameterForm.h"           // 来源工具带的“转储文件 / 符号路径”字段行。
 
 #include "../Framework.h"
 #include "CrashHistory.h"
@@ -198,32 +199,6 @@ namespace
     }
 
 
-    // dumpInputStyle / dumpButtonStyle 作用：
-    // - 给本页的输入框与按钮套上与其它 Dock 一致的主题外观；
-    // - 颜色一律取自 KswordTheme 的动态 token（展开为 palette(...) 字面量），
-    //   由 Qt 在每次绘制时按控件当前调色板求值，主题切换能同步生效。
-    QString dumpInputStyle()
-    {
-        return QStringLiteral(
-            "QLineEdit{"
-            "  border:1px solid %2;"
-            "  border-radius:4px;"
-            "  background:%3;"
-            "  color:%4;"
-            "  padding:2px 6px;"
-            "}"
-            "QLineEdit:focus{ border:1px solid %1; }")
-            .arg(KswordTheme::PrimaryBlueHex)
-            .arg(KswordTheme::BorderHex())
-            .arg(KswordTheme::SurfaceHex())
-            .arg(KswordTheme::TextPrimaryHex());
-    }
-
-    QString dumpButtonStyle()
-    {
-        return KswordTheme::ThemedButtonStyle();
-    }
-
     // defaultDumpDirectory 作用：给文件选择器一个有意义的起始目录。
     // 优先系统蓝屏小型转储目录，其次 Windows 目录（MEMORY.DMP 所在），
     // 都不存在时回退用户主目录；返回本地风格路径。
@@ -309,28 +284,26 @@ void MinidumpDock::buildUi()
     rootLayout->setContentsMargins(8, 8, 8, 8);
     rootLayout->setSpacing(0); // 来源、诊断状态与结果Tab连成同宽头部。
 
-    // pathLayout：路径输入与全部动作按钮排在同一行。
-    auto* sourceToolbar = new QWidget(this); // 转储与符号来源集中在结果上方，不挤占各结果页工具栏。
+    // sourceToolbar：转储与符号来源集中在结果上方，不挤占各结果页工具栏。
+    auto* sourceToolbar = new QWidget(this);
     auto* sourceLayout = new QVBoxLayout(sourceToolbar);
     sourceLayout->setContentsMargins(6, 4, 6, 6);
     sourceLayout->setSpacing(8);
-    auto* pathLayout = new QHBoxLayout();
-    pathLayout->setSpacing(6);
-    m_pathLabel = new QLabel(this);
-    m_pathLabel->setObjectName(initialBodyObjectName(InitialBodyText::PathLabel));
-    m_pathEdit = new QLineEdit(this);
+    // sourceForm：“转储文件”“符号路径”两行字段，标签列对齐，每行下方一行释义；窄窗自动改为标签在上。
+    auto* sourceForm = new ks::ui::ParameterForm(sourceToolbar);
+    m_pathEdit = new QLineEdit(sourceForm);
     m_pathEdit->setObjectName(initialBodyObjectName(InitialBodyText::PathPlaceholder));
     m_pathEdit->setClearButtonEnabled(true);
-    m_browseButton = new QPushButton(this);
+    m_browseButton = new QPushButton(sourceForm);
     m_browseButton->setObjectName(initialBodyObjectName(InitialBodyText::Browse));
-    m_systemDirButton = new QPushButton(this);
+    m_systemDirButton = new QPushButton(sourceForm);
     m_systemDirButton->setObjectName(initialBodyObjectName(InitialBodyText::SystemDirectory));
     // 崩溃历史只读系统日志，不依赖转储文件，与浏览/系统转储同属“来源”一组。
-    m_crashHistoryButton = new QPushButton(this);
+    m_crashHistoryButton = new QPushButton(sourceForm);
     m_crashHistoryButton->setObjectName(initialBodyObjectName(InitialBodyText::CrashHistory));
-    m_parseButton = new QPushButton(this);
+    m_parseButton = new QPushButton(sourceForm);
     m_parseButton->setObjectName(initialBodyObjectName(InitialBodyText::Parse));
-    m_exportButton = new QPushButton(this);
+    m_exportButton = new QPushButton(sourceForm);
     m_exportButton->setObjectName(initialBodyObjectName(InitialBodyText::Export));
     // 图标：含义简单的按钮用标准图标表达，文字配合悬停释义。
     m_browseButton->setIcon(style()->standardIcon(QStyle::SP_DialogOpenButton));
@@ -340,45 +313,35 @@ void MinidumpDock::buildUi()
     m_exportButton->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
     m_exportButton->setEnabled(false);
 
-    // 主题化：此前这些控件用的是 Qt 默认外观，和其它 Dock 的蓝色主题对不上。
-    const QString inputStyle = dumpInputStyle();
-    const QString buttonStyle = dumpButtonStyle();
-    m_pathEdit->setStyleSheet(inputStyle);
-    for (QPushButton* const actionButton :
-        { m_browseButton, m_systemDirButton, m_crashHistoryButton, m_parseButton, m_exportButton })
-    {
-        actionButton->setStyleSheet(buttonStyle);
-    }
-
-    pathLayout->addWidget(m_pathLabel);
-    pathLayout->addWidget(m_pathEdit, 1);
-    pathLayout->addWidget(m_browseButton);
-    pathLayout->addWidget(m_systemDirButton);
-    pathLayout->addWidget(m_crashHistoryButton);
-    pathLayout->addWidget(m_parseButton);
-    pathLayout->addWidget(m_exportButton);
-    ks::ui::NormalizeToolbarRow(pathLayout);
-    sourceLayout->addLayout(pathLayout);
+    // pathField：路径输入占据剩余宽度，来源与解析/导出按钮紧跟在右侧，行高由表单统一。
+    QWidget* pathField = ks::ui::ParameterForm::combineFields(
+        { m_pathEdit, m_browseButton, m_systemDirButton, m_crashHistoryButton, m_parseButton, m_exportButton },
+        0,
+        sourceForm);
+    // 标签文字与语言包键共用初始正文定义；标签由表单创建，保留原 objectName 供冷搜索定位。
+    ks::ui::ParameterFieldRow* pathRow = sourceForm->addField(
+        initialBodyText(InitialBodyText::PathLabel),
+        pathField,
+        QStringLiteral("要解析的转储文件路径；解析过程只读，不修改文件"));
+    m_pathLabel = pathRow->label();
+    m_pathLabel->setObjectName(initialBodyObjectName(InitialBodyText::PathLabel));
 
     // 符号路径行：默认路径覆盖不到"自己编译出来的驱动"这种最常见的自查场景——
     // 它的 .pdb 通常躺在构建输出目录里，既不在转储旁边也不在系统符号缓存里。
     // 没有这个入口，本项目自己的驱动崩溃就永远只能看到 模块+偏移。
-    QHBoxLayout* const symbolLayout = new QHBoxLayout();
-    symbolLayout->setContentsMargins(0, 0, 0, 0);
-    symbolLayout->setSpacing(6);
-    m_symbolPathLabel = new QLabel(this);
-    m_symbolPathLabel->setObjectName(initialBodyObjectName(InitialBodyText::SymbolLabel));
-    m_symbolPathEdit = new QLineEdit(this);
+    m_symbolPathEdit = new QLineEdit(sourceForm);
     m_symbolPathEdit->setObjectName(initialBodyObjectName(InitialBodyText::SymbolPlaceholder));
     m_symbolPathEdit->setClearButtonEnabled(true);
-    m_symbolPathEdit->setStyleSheet(inputStyle);
-    // 文件路径和符号路径采用普通参数输入，不套搜索语义或改变加载时机。
+    // 文件路径和符号路径采用普通参数输入，不套搜索语义或改变加载时机；外观由标准输入主题唯一拥有。
     ks::ui::StyleStandaloneInput(m_pathEdit);
     ks::ui::StyleStandaloneInput(m_symbolPathEdit);
-    symbolLayout->addWidget(m_symbolPathLabel);
-    symbolLayout->addWidget(m_symbolPathEdit, 1);
-    ks::ui::NormalizeToolbarRow(symbolLayout);
-    sourceLayout->addLayout(symbolLayout);
+    ks::ui::ParameterFieldRow* symbolRow = sourceForm->addField(
+        initialBodyText(InitialBodyText::SymbolLabel),
+        m_symbolPathEdit,
+        QStringLiteral("PDB 所在目录；修改后需重新解析才生效"));
+    m_symbolPathLabel = symbolRow->label();
+    m_symbolPathLabel->setObjectName(initialBodyObjectName(InitialBodyText::SymbolLabel));
+    sourceLayout->addWidget(sourceForm);
     ks::ui::StylePrimaryToolbar(sourceToolbar);
     rootLayout->addWidget(sourceToolbar);
     // 解析是当前页面的主动作，来源选择和导出使用同一中性操作底面。

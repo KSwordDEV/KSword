@@ -8,8 +8,10 @@
 #include "../../Internationalization/LanguageManager.h"
 #include "../../Framework/DestructiveActionConfirmation.h"
 #include "../../UI/ProcessSelector.h"   // 添加规则对话框里的进程选择器。
-#include "../../UI/ToolbarMetrics.h"    // NormalizeToolbarRow：目标行、选择进程行等高对齐。
 #include "../../UI/FlatButtonTheme.h"   // ApplyFlatButtonTheme：浏览/填入图标按钮的中性实底。
+#include "../../UI/ParameterForm.h"     // 添加规则对话框的字段行与说明行。
+#include "../../UI/ParameterWorkspace.h" // SetParameterSectionDescription：分区说明行。
+#include "../../UI/EnumValueCombo.h"    // 读取/写入/枚举的处理方式下拉框。
 
 #include <QAction>
 #include <QCheckBox>
@@ -21,8 +23,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFormLayout>
-#include <QHBoxLayout>
+#include <QGroupBox>
 #include <QIcon>
 #include <QLineEdit>
 #include <QMenu>
@@ -224,46 +225,65 @@ namespace ks::misc
         dialogValue.setStyleSheet(buildOpaqueDialogStyle(dialogValue.objectName()));
         dialogValue.setWindowTitle(QStringLiteral("添加剪贴板保护规则"));
         ks::ui::StyleSecondaryWindow(&dialogValue);
-        // 初始尺寸：目标行带浏览按钮、选择进程行带刷新和填入按钮，加宽加高后路径和候选文字不至于挤成一截。
-        dialogValue.resize(700, 430);
+        // 初始尺寸：两个分区各带说明行，加高后通常无需滚动；窄窗口时正文改为滚动。
+        dialogValue.resize(700, 600);
 
         QVBoxLayout* const rootLayout = new QVBoxLayout(&dialogValue);
         ks::ui::StyleSecondaryContentLayout(rootLayout);
-        QFormLayout* const formLayout = new QFormLayout();
 
-        QRadioButton* const byNameRadio = new QRadioButton(QStringLiteral("按进程名（例如 notepad.exe）"), &dialogValue);
-        QRadioButton* const byPathRadio = new QRadioButton(QStringLiteral("按完整路径"), &dialogValue);
+        // content：正文容器，分区之间留 24px，区内行距由 ParameterForm 负责；随后交给二级窗口滚动容器。
+        QWidget* const content = new QWidget(&dialogValue);
+        QVBoxLayout* const contentLayout = new QVBoxLayout(content);
+        contentLayout->setContentsMargins(0, 0, 0, 0);
+        contentLayout->setSpacing(24);
+
+        // createSection：
+        // - 作用：创建一个二级窗口分区（标题 + 说明行 + 字段表单）并加入正文；
+        // - 传入：title 分区标题中文源文；description 分区说明中文源文；
+        // - 传出：分区内的字段表单。
+        const auto createSection = [content, contentLayout](const QString& title, const QString& description) {
+            QGroupBox* const section = new QGroupBox(title, content); // section：分区外框。
+            QVBoxLayout* const sectionLayout = new QVBoxLayout(section); // sectionLayout：说明行与表单的纵向布局。
+            ks::ui::StyleSecondarySection(section);
+            ks::ui::SetParameterSectionDescription(section, description);
+            ks::ui::ParameterForm* const form = new ks::ui::ParameterForm(section); // form：分区内的字段表单。
+            sectionLayout->addWidget(form);
+            contentLayout->addWidget(section);
+            return form;
+        };
+
+        // ===== 匹配目标：匹配方式、目标、从进程填入、规则名 =====
+        ks::ui::ParameterForm* const targetForm = createSection(
+            QStringLiteral("匹配目标"),
+            QStringLiteral("规则按进程名或完整路径套用到程序"));
+
+        // 两个单选同属一个组合容器，仍然互斥；默认按进程名匹配。
+        QRadioButton* const byNameRadio = new QRadioButton(QStringLiteral("按进程名（例如 notepad.exe）"), targetForm);
+        QRadioButton* const byPathRadio = new QRadioButton(QStringLiteral("按完整路径"), targetForm);
         byNameRadio->setChecked(true);
-        // 匹配方式属于同一组选项，单行排布让目标与三种行为保持同屏。
-        auto* matchModes = new QHBoxLayout();
-        matchModes->setSpacing(12);
-        matchModes->addWidget(byNameRadio);
-        matchModes->addWidget(byPathRadio);
-        matchModes->addStretch(1);
-        rootLayout->addLayout(matchModes);
+        targetForm->addField(
+            QStringLiteral("匹配方式"),
+            ks::ui::ParameterForm::combineFields({ byNameRadio, byPathRadio }, -1, targetForm),
+            QStringLiteral("按进程名会匹配所有同名程序，按完整路径只匹配该位置的程序"));
 
-        QLineEdit* const targetEdit = new QLineEdit(&dialogValue);
+        QLineEdit* const targetEdit = new QLineEdit(targetForm);
         targetEdit->setPlaceholderText(QStringLiteral("例如 notepad.exe 或 C:\\Windows\\notepad.exe"));
 
         // browseButton：纯图标浏览按钮，打开系统文件选择器挑选 .exe；只在“按完整路径”时可用。
-        QPushButton* const browseButton = new QPushButton(&dialogValue);
+        QPushButton* const browseButton = new QPushButton(targetForm);
         KswordTheme::ApplyCompactIconButtonMetrics(browseButton);
         ks::ui::ApplyFlatButtonTheme(browseButton, ks::ui::FlatButtonTone::Neutral,
             ks::ui::FlatButtonAppearance::Solid);
         browseButton->setIcon(QIcon(QStringLiteral(":/Icon/settings_background_browse.svg")));
         browseButton->setAccessibleName(ks::i18n::sourceText(QStringLiteral("选择程序文件")));
 
-        // targetRow：目标输入框占满剩余宽度，浏览按钮固定在右侧；两者等高对齐。
-        QWidget* const targetRow = new QWidget(&dialogValue);
-        QHBoxLayout* const targetRowLayout = new QHBoxLayout(targetRow);
-        targetRowLayout->setContentsMargins(0, 0, 0, 0);
-        targetRowLayout->addWidget(targetEdit, 1);
-        targetRowLayout->addWidget(browseButton, 0);
-        ks::ui::NormalizeToolbarRow(targetRowLayout);
-        formLayout->addRow(QStringLiteral("目标："), targetRow);
+        // targetFieldRow：目标输入框占满剩余宽度，浏览按钮固定在右侧；说明行随匹配方式切换。
+        ks::ui::ParameterFieldRow* const targetFieldRow = targetForm->addField(
+            QStringLiteral("目标"),
+            ks::ui::ParameterForm::combineFields({ targetEdit, browseButton }, 0, targetForm));
 
         // processSelector：从正在运行的进程里挑一个，再按匹配方式把进程名或完整路径填进目标框。
-        ks::ui::ProcessSelector* const processSelector = new ks::ui::ProcessSelector(&dialogValue);
+        ks::ui::ProcessSelector* const processSelector = new ks::ui::ProcessSelector(targetForm);
         if (QComboBox* const selectorCombo = processSelector->comboBox())
         {
             if (selectorCombo->lineEdit() != nullptr)
@@ -277,29 +297,31 @@ namespace ks::misc
         const QString fillToolTipText = ks::i18n::sourceText(
             QStringLiteral("按当前匹配方式填入选中进程的名称或路径")); // fillToolTipText：填入按钮的释义。
         QPushButton* const fillButton = new QPushButton(
-            QIcon(QStringLiteral(":/Icon/plus.svg")), QString(), &dialogValue);
+            QIcon(QStringLiteral(":/Icon/plus.svg")), QString(), targetForm);
         KswordTheme::ApplyCompactIconButtonMetrics(fillButton);
         ks::ui::ApplyFlatButtonTheme(fillButton, ks::ui::FlatButtonTone::Neutral,
             ks::ui::FlatButtonAppearance::Solid);
         fillButton->setToolTip(fillToolTipText);
         fillButton->setAccessibleName(fillToolTipText);
 
-        // pickerRow：选择器占满剩余宽度（自带刷新按钮），填入按钮固定在右侧。
-        QWidget* const pickerRow = new QWidget(&dialogValue);
-        QHBoxLayout* const pickerRowLayout = new QHBoxLayout(pickerRow);
-        pickerRowLayout->setContentsMargins(0, 0, 0, 0);
-        pickerRowLayout->addWidget(processSelector, 1);
-        pickerRowLayout->addWidget(fillButton, 0);
-        ks::ui::NormalizeToolbarRow(pickerRowLayout);
-        formLayout->addRow(QStringLiteral("选择进程："), pickerRow);
+        // 选择器占满剩余宽度（自带刷新按钮），填入按钮固定在右侧。
+        targetForm->addField(
+            QStringLiteral("选择进程"),
+            ks::ui::ParameterForm::combineFields({ processSelector, fillButton }, 0, targetForm),
+            QStringLiteral("从运行中的进程挑选，点加号按匹配方式填入目标"));
 
-        // updateBrowseState：按匹配方式切换浏览按钮的可用状态与释义；按进程名匹配时不需要选文件。
-        const auto updateBrowseState = [byPathRadio, browseButton]() {
+        // updateBrowseState：按匹配方式切换浏览按钮的可用状态与释义，并改写目标行的说明；
+        // 按进程名匹配时不需要选文件。
+        const auto updateBrowseState = [byPathRadio, browseButton, targetFieldRow]() {
             const bool pathMode = byPathRadio->isChecked(); // pathMode：当前是否按完整路径匹配。
             browseButton->setEnabled(pathMode);
             browseButton->setToolTip(pathMode
                 ? ks::i18n::sourceText(QStringLiteral("选择程序文件"))
                 : ks::i18n::sourceText(QStringLiteral("选“按完整路径”后可以选择程序文件")));
+            // 说明行写明当前方式下目标的写法；匹配均不区分大小写，完整路径按结尾部分匹配。
+            targetFieldRow->setHelpText(pathMode
+                ? QStringLiteral("填写完整路径，也可只写路径末尾部分，不区分大小写")
+                : QStringLiteral("填写进程文件名，不区分大小写"));
         };
         updateBrowseState();
         QObject::connect(byPathRadio, &QRadioButton::toggled, &dialogValue, [updateBrowseState](bool) {
@@ -373,26 +395,56 @@ namespace ks::misc
             targetEdit->setText(QDir::toNativeSeparators(candidatePath));
         });
 
-        QLineEdit* const nameEdit = new QLineEdit(&dialogValue);
-        formLayout->addRow(QStringLiteral("规则名："), nameEdit);
+        // nameEdit：规则名，留空时提交时用目标文字代替。
+        QLineEdit* const nameEdit = new QLineEdit(targetForm);
+        targetForm->addField(
+            QStringLiteral("规则名"),
+            nameEdit,
+            QStringLiteral("显示在规则表中，留空时使用目标文字"));
 
-        const auto buildActionCombo = [&dialogValue]() {
-            QComboBox* const comboValue = new QComboBox(&dialogValue);
-            comboValue->addItem(QStringLiteral("允许"), 0);
-            comboValue->addItem(QStringLiteral("拦截"), 1);
-            comboValue->addItem(QStringLiteral("仅记录"), 2);
+        // ===== 处理方式：读取、写入、枚举三类剪贴板操作 =====
+        ks::ui::ParameterForm* const actionForm = createSection(
+            QStringLiteral("处理方式"),
+            QStringLiteral("分别设置程序读取、写入、查询剪贴板格式时的处理"));
+
+        // buildActionCombo：
+        // - 作用：创建一个“允许 / 拦截 / 仅记录”命名取值下拉框，取值 0/1/2 与驱动规则一致；
+        // - 传入：无（父控件为处理方式表单）；传出：新建的下拉框。
+        const auto buildActionCombo = [actionForm]() {
+            ks::ui::EnumValueCombo* const comboValue = new ks::ui::EnumValueCombo(actionForm); // comboValue：处理方式下拉框。
+            comboValue->setRawInputAllowed(false);
+            comboValue->setValueDisplayRadix(0);
+            comboValue->addOption(0, QStringLiteral("允许"), QStringLiteral("照常放行"));
+            comboValue->addOption(1, QStringLiteral("拦截"), QStringLiteral("阻止这次访问"));
+            comboValue->addOption(2, QStringLiteral("仅记录"), QStringLiteral("照常放行，访问事件标为仅记录"));
             return comboValue;
         };
-        QComboBox* const readCombo = buildActionCombo();
-        QComboBox* const writeCombo = buildActionCombo();
-        QComboBox* const enumCombo = buildActionCombo();
-        readCombo->setCurrentIndex(1);
-        formLayout->addRow(QStringLiteral("读取："), readCombo);
-        formLayout->addRow(QStringLiteral("写入："), writeCombo);
-        formLayout->addRow(QStringLiteral("枚举："), enumCombo);
-        ks::ui::StyleSecondaryForm(formLayout, 104);
-        rootLayout->addLayout(formLayout);
-        rootLayout->addStretch(1);
+        ks::ui::EnumValueCombo* const readCombo = buildActionCombo();   // readCombo：读取剪贴板内容的处理方式。
+        ks::ui::EnumValueCombo* const writeCombo = buildActionCombo();  // writeCombo：写入剪贴板的处理方式。
+        ks::ui::EnumValueCombo* const enumCombo = buildActionCombo();   // enumCombo：查询剪贴板格式的处理方式。
+        // 默认值沿用原对话框：读取为“拦截”，写入与枚举为“允许”。
+        readCombo->setValue(1);
+        // 三行各写明对应的剪贴板操作；悬停提示列出被管控的系统函数。
+        actionForm->addField(
+            QStringLiteral("读取"),
+            readCombo,
+            QStringLiteral("程序取出剪贴板内容时的处理方式"))->setToolTip(
+                QStringLiteral("GetClipboardData / IDataObject::GetData"));
+        actionForm->addField(
+            QStringLiteral("写入"),
+            writeCombo,
+            QStringLiteral("程序把内容放入剪贴板时的处理方式"))->setToolTip(
+                QStringLiteral("SetClipboardData / EmptyClipboard / OleSetClipboard"));
+        actionForm->addField(
+            QStringLiteral("枚举"),
+            enumCombo,
+            QStringLiteral("程序查询剪贴板有哪些格式时的处理方式"))->setToolTip(
+                QStringLiteral("EnumClipboardFormats / IsClipboardFormatAvailable / GetPriorityClipboardFormat"));
+
+        // 两个分区共用同一标签列宽，正文末尾留伸展空间，窄窗口时整体滚动。
+        ks::ui::ParameterForm::alignLabelColumns({ targetForm, actionForm });
+        contentLayout->addStretch(1);
+        rootLayout->addWidget(ks::ui::CreateSecondaryFormScroll(content, &dialogValue), 1);
 
         QDialogButtonBox* const buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialogValue);
         ks::ui::StyleSecondaryButtonBox(buttonBox);
@@ -417,9 +469,10 @@ namespace ks::misc
         newRule.targetKind = byNameRadio->isChecked() ? 2U : 3U;
         newRule.targetImage = targetText;
         newRule.ruleName = nameEdit->text().trimmed().isEmpty() ? targetText : nameEdit->text().trimmed();
-        newRule.readAction = static_cast<quint32>(readCombo->currentData().toUInt());
-        newRule.writeAction = static_cast<quint32>(writeCombo->currentData().toUInt());
-        newRule.enumAction = static_cast<quint32>(enumCombo->currentData().toUInt());
+        // 三个下拉框只能选列表项，取值恒为 0/1/2。
+        newRule.readAction = static_cast<quint32>(readCombo->value());
+        newRule.writeAction = static_cast<quint32>(writeCombo->value());
+        newRule.enumAction = static_cast<quint32>(enumCombo->value());
         m_rules.push_back(newRule);
 
         refreshRuleTable();

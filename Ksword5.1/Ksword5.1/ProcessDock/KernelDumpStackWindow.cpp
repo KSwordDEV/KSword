@@ -6,6 +6,7 @@
 #include "../UI/DetailDialogChrome.h"
 #include "../UI/DetailPresentation.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/NumericValueEdit.h"
 #include "../UI/PageTour.h" // 逐页首次引导：内核转储调用栈窗口登记引导宿主。
 #include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
@@ -137,16 +138,22 @@ void ShowKernelDumpStackWindow(QWidget* parent, const ThreadStackTarget& target)
         QStringLiteral("目标线程"),
         QStringLiteral("只分析转储时刻的线程。使用当前行的 PID 和 TID 时核验创建时间；更换编号后仅核验转储内的 PID 和 TID。"),
         &threadForm);
-    auto* pid = new QLineEdit(QString::number(target.processId), threadGroup); // 可指定旧转储中的其他进程。
-    auto* tid = new QLineEdit(QString::number(target.threadId), threadGroup); // 使用转储内的 Windows TID。
+    // pid：转储中的进程 ID，默认十进制（0x 开头按十六进制），可指定旧转储中的其他进程。
+    auto* pid = new ks::ui::NumericValueEdit(threadGroup, 10);
+    pid->setRange(1, 0xFFFFFFFFull);
+    pid->setValue(target.processId);
+    // tid：转储中的 Windows 线程 ID，进制规则与 PID 相同。
+    auto* tid = new ks::ui::NumericValueEdit(threadGroup, 10);
+    tid->setRange(1, 0xFFFFFFFFull);
+    tid->setValue(target.threadId);
     threadForm->addField(
         QStringLiteral("PID"),
         pid,
-        QStringLiteral("转储中的进程 ID（十进制），默认取当前行"));
+        QStringLiteral("转储中的进程 ID，十进制，0x 开头按十六进制，默认取当前行"));
     threadForm->addField(
         QStringLiteral("TID"),
         tid,
-        QStringLiteral("转储中的线程 ID（十进制），默认取当前行"));
+        QStringLiteral("转储中的线程 ID，十进制，0x 开头按十六进制，默认取当前行"));
 
     // 两个分区的标签列取同一宽度，字段左边对齐。
     ks::ui::ParameterForm::alignLabelColumns({ dumpForm, threadForm });
@@ -193,9 +200,11 @@ void ShowKernelDumpStackWindow(QWidget* parent, const ThreadStackTarget& target)
     {
         ThreadStackRequest request; // 在执行时冻结全部输入和目标身份。
         request.dumpPath = dump->text().toStdWString();
-        request.processId = pid->text().toUInt();
-        request.threadId = tid->text().toUInt();
-        if (request.dumpPath.empty() || !request.processId || !request.threadId)
+        bool pidOk = false; // pidOk：PID 文本是否合法且在 1..0xFFFFFFFF 范围内。
+        bool tidOk = false; // tidOk：TID 文本是否合法且在 1..0xFFFFFFFF 范围内。
+        request.processId = static_cast<std::uint32_t>(pid->value(&pidOk));
+        request.threadId = static_cast<std::uint32_t>(tid->value(&tidOk));
+        if (request.dumpPath.empty() || !pidOk || !tidOk || !request.processId || !request.threadId)
         {
             state->setText(QStringLiteral("请填写转储路径、PID 和 TID。"));
             ks::ui::ApplyStatusRole(state, ks::ui::StatusRole::Warning);

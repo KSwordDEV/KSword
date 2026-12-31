@@ -1,5 +1,6 @@
 #include "../UI/KeyboardItemActivation.h"
 #include "../UI/StructuredFieldView.h"
+#include "../UI/NumericValueEdit.h"
 #include "../UI/TableRowFilterSupport.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/PageControlStyle.h"
@@ -1334,7 +1335,9 @@ void DriverDock::initializeModuleCrossViewTab()
         driverText(
             "driver.cross_view.form.driver_name.tooltip",
             QStringLiteral("要对比的驱动对象名。驱动名和模块基址至少填写一项。")));
-    m_moduleCrossViewModuleBaseEdit = new QLineEdit(m_moduleCrossViewPage);
+    // 模块基址用共享数值输入框：默认十六进制（0x 可省略），留空为 0，与完整性页同一规则。
+    m_moduleCrossViewModuleBaseEdit = new ks::ui::NumericValueEdit(m_moduleCrossViewPage, 16);
+    m_moduleCrossViewModuleBaseEdit->setAllowEmpty(true, 0);
     m_moduleCrossViewModuleBaseEdit->setPlaceholderText(
         driverText("driver.cross_view.form.module_base.placeholder", QStringLiteral("十六进制基址")));
     // 基址解析规则与完整性页相同，沿用同一条悬停说明。

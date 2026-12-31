@@ -8,6 +8,9 @@
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/PageControlStyle.h"
+#include "../UI/EnumValueCombo.h"
+#include "../UI/NumericValueEdit.h"
+#include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ResultTableHost.h"
@@ -152,10 +155,10 @@ struct ProcessNetworkPage::State {
     std::shared_ptr<Controller> controller;
     ks::ui::AsyncOperation *captureOperation = nullptr, *connectionOperation = nullptr, *policyOperation = nullptr, *policyListOperation = nullptr, *exportOperation = nullptr;
     QPushButton *start = nullptr, *stop = nullptr, *fullMonitor = nullptr, *refresh = nullptr, *disconnect = nullptr, *pcap = nullptr, *dump = nullptr, *hostBlock = nullptr, *internetBlock = nullptr, *applyLimit = nullptr, *refreshRules = nullptr, *removeRule = nullptr;
-    QComboBox* backend = nullptr;
+    ks::ui::EnumValueCombo* backend = nullptr;   // backend：策略后端，0 为防火墙、1 为驱动 WFP。
     QLineEdit* host = nullptr;
     QCheckBox* globalHost = nullptr;
-    QSpinBox* rateLimit = nullptr;
+    ks::ui::NumericValueEdit* rateLimit = nullptr; // rateLimit：上行上限，十进制，单位 KiB/s。
     QLabel *targetLabel = nullptr, *rateLabel = nullptr, *captureStatus = nullptr, *connectionStatus = nullptr, *policyStatus = nullptr, *actionStatus = nullptr;
     QTabWidget* tabs = nullptr;
     QTableView *packets = nullptr, *connections = nullptr, *rules = nullptr;
@@ -191,26 +194,59 @@ ProcessNetworkPage::ProcessNetworkPage(const ks::process::ProcessRecord& target,
     auto* scopeNote = translated(new QLabel(scope), "速率来自进程采样；报文和连接均限定当前进程实例。开始捕获后可切换页面，停止或关闭本页会释放本页的捕获订阅。"); scopeNote->setWordWrap(true); scopeLayout->addWidget(scopeNote);
     s.fullMonitor = translated(new QPushButton(scope), "打开完整网络监控"); scopeLayout->addWidget(s.fullMonitor);
     ks::ui::StyleParameterSection(scope); workspace->parameters()->addWidget(scope);
-    auto* policy = translated(new QGroupBox(this), "主机屏蔽与联网控制"); auto* policyLayout = new QVBoxLayout(policy);
+    // 1) “主机屏蔽与联网控制”分区：策略后端、主机与全局开关各占一行并带说明，执行按钮排在表单末尾。
+    auto* policy = translated(new QGroupBox(this), "主机屏蔽与联网控制");
+    auto* policyLayout = new QVBoxLayout(policy); // policyLayout：分区内布局，说明行插在最上方。
     // 逐页引导目标：“主机屏蔽与联网控制”分区。
     policy->setProperty("ks_tour_target", QStringLiteral("ks_process_network_policy"));
-    s.backend = new QComboBox(policy); s.backend->addItems({T("防火墙"), T("驱动 WFP")}); policyLayout->addWidget(s.backend);
-    ks::i18n::LanguageManager::instance().bindComboBoxItem(s.backend, 0, sourceKey("防火墙"), QStringLiteral("防火墙"));
-    ks::i18n::LanguageManager::instance().bindComboBoxItem(s.backend, 1, sourceKey("驱动 WFP"), QStringLiteral("驱动 WFP"));
-    auto* policyNote = translated(new QLabel(policy), "防火墙按程序路径匹配同映像全部实例；驱动规则按当前进程实例匹配。全局主机规则会影响所有程序。"); policyNote->setWordWrap(true); policyLayout->addWidget(policyNote);
-    s.host = new QLineEdit(policy); s.host->setPlaceholderText(T("主机名、IP 或 CIDR")); policyLayout->addWidget(s.host);
+    ks::ui::StyleParameterSection(policy);
+    ks::ui::SetParameterSectionDescription(policy, QStringLiteral("屏蔽指定主机，或阻止当前程序联网"));
+    // policyForm：主机屏蔽字段表单，只取自然高度。
+    auto* policyForm = new ks::ui::ParameterForm(policy);
+    policyLayout->addWidget(policyForm);
+    // backend：策略后端；取值 1 表示驱动 WFP，与 applyHostBlock/updateButtons 中的 currentIndex() == 1 对应。
+    s.backend = new ks::ui::EnumValueCombo(policyForm);
+    s.backend->setRawInputAllowed(false);
+    s.backend->setValueDisplayRadix(0);
+    s.backend->addOption(0, QStringLiteral("防火墙"), QStringLiteral("按程序路径匹配，同一映像的全部实例都受影响"));
+    s.backend->addOption(1, QStringLiteral("驱动 WFP"), QStringLiteral("按当前进程实例匹配，需要驱动已加载"));
+    policyForm->addField(QStringLiteral("策略后端"), s.backend);
+    // host：要屏蔽的远程主机草稿；选中报文或连接时自动填入其远端地址。
+    s.host = new QLineEdit(policyForm);
+    s.host->setPlaceholderText(T("主机名、IP 或 CIDR"));
     ks::i18n::LanguageManager::instance().bindPlaceholder(s.host, sourceKey("主机名、IP 或 CIDR"), QStringLiteral("主机名、IP 或 CIDR"));
-    s.globalHost = translated(new QCheckBox(policy), "对所有程序屏蔽该主机"); policyLayout->addWidget(s.globalHost);
-    s.hostBlock = translated(new QPushButton(policy), "屏蔽主机"); policyLayout->addWidget(s.hostBlock);
-    s.internetBlock = translated(new QPushButton(policy), "阻止当前程序联网"); policyLayout->addWidget(s.internetBlock);
-    ks::ui::ApplyFlatButtonTheme(s.hostBlock, ks::ui::FlatButtonTone::Danger); ks::ui::ApplyFlatButtonTheme(s.internetBlock, ks::ui::FlatButtonTone::Danger);
-    ks::ui::StyleParameterSection(policy); workspace->parameters()->addWidget(policy);
-    auto* limit = translated(new QGroupBox(this), "带宽限制"); auto* limitLayout = new QVBoxLayout(limit);
-    auto* limitLabel = translated(new QLabel(limit), "上行上限（KiB/s）："); limitLayout->addWidget(limitLabel);
-    s.rateLimit = new QSpinBox(limit); s.rateLimit->setRange(1, 1000000); s.rateLimit->setValue(1024); limitLabel->setBuddy(s.rateLimit); limitLayout->addWidget(s.rateLimit);
-    auto* limitNote = translated(new QLabel(limit), "Windows QoS 对同一路径的程序实例限制上行，不挂起进程，也不限制下行。可在策略页移除限制。"); limitNote->setWordWrap(true); limitLayout->addWidget(limitNote);
-    s.applyLimit = translated(new QPushButton(limit), "应用上行限制"); limitLayout->addWidget(s.applyLimit);
-    ks::ui::StyleParameterSection(limit); workspace->parameters()->addWidget(limit); workspace->parameters()->addStretch();
+    policyForm->addField(QStringLiteral("主机"), s.host, QStringLiteral("要屏蔽的远程主机，选中报文或连接时自动填入"));
+    // globalHost：勾选后主机规则作用于所有程序，而非仅当前进程或映像。
+    s.globalHost = translated(new QCheckBox(policyForm), "对所有程序屏蔽该主机");
+    policyForm->addWideField(s.globalHost, QStringLiteral("规则会影响本机所有程序，请谨慎勾选"));
+    // hostBlock / internetBlock：按当前参数执行屏蔽，均为危险动作。
+    s.hostBlock = translated(new QPushButton(policyForm), "屏蔽主机");
+    s.internetBlock = translated(new QPushButton(policyForm), "阻止当前程序联网");
+    ks::ui::ApplyFlatButtonTheme(s.hostBlock, ks::ui::FlatButtonTone::Danger);
+    ks::ui::ApplyFlatButtonTheme(s.internetBlock, ks::ui::FlatButtonTone::Danger);
+    policyForm->addWideField(ks::ui::ParameterForm::combineFields({ s.hostBlock, s.internetBlock }, -1, policyForm));
+    workspace->parameters()->addWidget(policy);
+
+    // 2) “带宽限制”分区：上行上限一行，执行按钮排在表单末尾。
+    auto* limit = translated(new QGroupBox(this), "带宽限制");
+    auto* limitLayout = new QVBoxLayout(limit); // limitLayout：分区内布局，说明行插在最上方。
+    ks::ui::StyleParameterSection(limit);
+    ks::ui::SetParameterSectionDescription(limit, QStringLiteral("通过 Windows QoS 限制同一路径程序的上行速度"));
+    // limitForm：带宽限制字段表单。
+    auto* limitForm = new ks::ui::ParameterForm(limit);
+    limitLayout->addWidget(limitForm);
+    // rateLimit：上行上限，范围 1..1000000 KiB/s，默认 1024，与原数值框一致。
+    s.rateLimit = new ks::ui::NumericValueEdit(limitForm, 10);
+    s.rateLimit->setRange(1, 1000000);
+    s.rateLimit->setUnitSuffix(QStringLiteral("KiB/s"));
+    s.rateLimit->setValue(1024);
+    limitForm->addField(QStringLiteral("上行上限"), s.rateLimit, QStringLiteral("单位 KiB/s，不挂起进程，不限制下行，可在策略页移除"));
+    s.applyLimit = translated(new QPushButton(limitForm), "应用上行限制");
+    limitForm->addWideField(ks::ui::ParameterForm::combineFields({ s.applyLimit }, -1, limitForm));
+    workspace->parameters()->addWidget(limit);
+    workspace->parameters()->addStretch();
+    // 两个分区的标签列取同一宽度，字段左边对齐。
+    ks::ui::ParameterForm::alignLabelColumns({ policyForm, limitForm });
     s.start = translated(new QPushButton(this), "开始捕获"); s.stop = translated(new QPushButton(this), "停止捕获");
     // 逐页引导目标：“开始捕获”按钮。
     s.start->setProperty("ks_tour_target", QStringLiteral("ks_process_network_start"));
@@ -255,6 +291,8 @@ ProcessNetworkPage::ProcessNetworkPage(const ks::process::ProcessRecord& target,
     connect(s.globalHost, &QCheckBox::toggled, this, [this] { updateButtons(); });
     connect(s.backend, &QComboBox::currentIndexChanged, this, [this] { updateButtons(); });
     connect(s.host, &QLineEdit::textChanged, this, [this] { updateButtons(); });
+    // 上行上限合法性翻转时刷新“应用上行限制”的可用状态。
+    connect(s.rateLimit, &ks::ui::NumericValueEdit::validityChanged, this, [this] { updateButtons(); });
     for (auto* operation : {s.captureOperation, s.connectionOperation, s.policyOperation, s.policyListOperation, s.exportOperation}) operation->setStateChangedCallback([this] { updateButtons(); });
     s.timer = new QTimer(this); s.timer->setInterval(200); connect(s.timer, &QTimer::timeout, this, [this] {
         pollPackets();
@@ -378,8 +416,16 @@ void ProcessNetworkPage::applyHostBlock(const bool wholeProcess)
 void ProcessNetworkPage::applyRateLimit()
 {
     auto& s = *m_state; if (s.policyOperation->isBusy()) return;
+    // rateValid：上行上限文本是否合法（十进制、1..1000000 KiB/s）；不合法时不提交策略。
+    bool rateValid = false;
+    // rateKiB：本次提交的上行上限，单位 KiB/s。
+    const quint64 rateKiB = s.rateLimit->value(&rateValid);
+    if (!rateValid)
+    {
+        return;
+    }
     struct Request { Target target; std::uint64_t bytes; };
-    s.policyOperation->submitTransaction<Request, Result>({s.target, static_cast<std::uint64_t>(s.rateLimit->value()) * 1024},
+    s.policyOperation->submitTransaction<Request, Result>({s.target, static_cast<std::uint64_t>(rateKiB) * 1024},
         [](const Request& request) {
             const auto valid = Controller::validateTarget(request.target); if (!valid.success) return valid;
             ks::r3::network::QosPolicy policy; policy.applicationPath = request.target.imagePath; policy.outboundBytesPerSecond = request.bytes;
@@ -456,7 +502,7 @@ void ProcessNetworkPage::updateButtons()
         if (auto* item = model->item(1)) item->setEnabled(s.driverAvailable);
     }
     s.backend->setToolTip(backendAvailable ? QString() : T("所选策略后端当前不可用，请检查管理员权限、服务或驱动状态后刷新策略。"));
-    s.hostBlock->setEnabled(!busy && backendAvailable && !s.host->text().trimmed().isEmpty() && (s.globalHost->isChecked() || policyTarget)); s.internetBlock->setEnabled(!busy && backendAvailable && policyTarget); s.applyLimit->setEnabled(!busy && s.qosAvailable && identified && !s.target.imagePath.empty());
+    s.hostBlock->setEnabled(!busy && backendAvailable && !s.host->text().trimmed().isEmpty() && (s.globalHost->isChecked() || policyTarget)); s.internetBlock->setEnabled(!busy && backendAvailable && policyTarget); s.applyLimit->setEnabled(!busy && s.qosAvailable && identified && !s.target.imagePath.empty() && s.rateLimit->isValid());
     const int selected = s.connections->currentIndex().row();
     const bool closeable = selected >= 0 && selected < s.connectionModel->rowCount() && ks::r3::network::ConnectionCanClose(s.connectionModel->rows[static_cast<std::size_t>(selected)]);
     s.disconnect->setEnabled(!busy && closeable); s.disconnect->setToolTip(closeable ? QString() : T("选择可关闭的 IPv4 TCP 连接。IPv6 或 UDP 可通过主机屏蔽或联网阻断控制。"));

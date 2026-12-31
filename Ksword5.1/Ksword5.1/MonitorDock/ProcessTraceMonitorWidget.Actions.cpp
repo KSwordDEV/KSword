@@ -9,6 +9,9 @@
 #include "../Framework/PrivilegeElevationPrompt.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/ThemeStatusRole.h"
+#include "../UI/NumericValueEdit.h"
+#include "../UI/ParameterForm.h"
+#include "../UI/ParameterWorkspace.h"
 
 // ============================================================
 // ProcessTraceMonitorWidget.Actions.cpp
@@ -33,6 +36,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QItemSelectionModel>
@@ -342,36 +346,42 @@ namespace
         ks::ui::StyleSecondaryWindow(&dialog);
         ks::ui::StyleSecondaryContentLayout(rootLayout);
 
-        QFormLayout* formLayout = new QFormLayout();
-        formLayout->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-        formLayout->setHorizontalSpacing(10);
-        formLayout->setVerticalSpacing(8);
+        // targetSection：“启动目标”分区，标题 + 一行用途说明 + 字段表单（二级窗口细线标题样式）。
+        QGroupBox* targetSection = new QGroupBox(QStringLiteral("启动目标"), &dialog);
+        QVBoxLayout* targetSectionLayout = new QVBoxLayout(targetSection);
+        ks::ui::StyleSecondarySection(targetSection);
+        ks::ui::SetParameterSectionDescription(
+            targetSection,
+            QStringLiteral("创建后保持挂起并加入监控目标，随后选择恢复或终止"));
+        // targetForm：字段表单只取自然高度，窄窗口自动改为“标签在上”。
+        ks::ui::ParameterForm* targetForm = new ks::ui::ParameterForm(targetSection);
+        targetSectionLayout->addWidget(targetForm);
 
-        QLineEdit* imagePathEdit = new QLineEdit(&dialog);
+        // imagePathEdit / browseButton：程序路径输入与浏览按钮合成一个字段，行高由表单统一。
+        QLineEdit* imagePathEdit = new QLineEdit(targetForm);
         imagePathEdit->setPlaceholderText(QStringLiteral("选择要创建的可执行文件"));
         imagePathEdit->setClearButtonEnabled(true);
+        QPushButton* browseButton = new QPushButton(QStringLiteral("浏览…"), targetForm);
+        targetForm->addField(
+            QStringLiteral("程序路径"),
+            ks::ui::ParameterForm::combineFields({ imagePathEdit, browseButton }, 0, targetForm),
+            QStringLiteral("要启动的可执行文件，工作目录取程序所在目录"));
 
-        QPushButton* browseButton = new QPushButton(QStringLiteral("浏览…"), &dialog);
-        QHBoxLayout* imagePathLayout = new QHBoxLayout();
-        imagePathLayout->setContentsMargins(0, 0, 0, 0);
-        imagePathLayout->setSpacing(6);
-        imagePathLayout->addWidget(imagePathEdit, 1);
-        imagePathLayout->addWidget(browseButton, 0);
-
-        QWidget* imagePathWidget = new QWidget(&dialog);
-        imagePathWidget->setLayout(imagePathLayout);
-        formLayout->addRow(QStringLiteral("程序路径:"), imagePathWidget);
-
-        QLineEdit* argumentEdit = new QLineEdit(&dialog);
+        // argumentEdit：命令行参数原样传给目标进程，留空表示不带参数。
+        QLineEdit* argumentEdit = new QLineEdit(targetForm);
         argumentEdit->setPlaceholderText(QStringLiteral("将按原样传递给目标进程"));
         argumentEdit->setClearButtonEnabled(true);
-        formLayout->addRow(QStringLiteral("进程参数（可选）"), argumentEdit);
+        targetForm->addField(
+            QStringLiteral("进程参数"),
+            argumentEdit,
+            QStringLiteral("原样传给目标进程的命令行参数，可留空"));
 
-        QCheckBox* runAsAdministratorCheck = new QCheckBox(QStringLiteral("以管理员运行"), &dialog);
-        formLayout->addRow(QString(), runAsAdministratorCheck);
-        rootLayout->addLayout(formLayout);
-        ks::ui::StyleSecondaryForm(formLayout);
-        ks::ui::NormalizeToolbarRow(imagePathLayout);
+        // runAsAdministratorCheck：整行复选框，说明写明不勾选时的权限。
+        QCheckBox* runAsAdministratorCheck = new QCheckBox(QStringLiteral("以管理员运行"), targetForm);
+        targetForm->addWideField(
+            runAsAdministratorCheck,
+            QStringLiteral("不勾选时以普通权限创建"));
+        rootLayout->addWidget(targetSection);
         rootLayout->addStretch(1);
 
         QDialogButtonBox* buttonBox = new QDialogButtonBox(&dialog);
@@ -814,8 +824,10 @@ void ProcessTraceMonitorWidget::addManualProcessByPid()
         return;
     }
 
-    std::uint32_t pidValue = 0;
-    if (!tryParseUint32Text(m_manualPidEdit->text(), &pidValue))
+    // pidValid / pidValue：输入框按“默认十进制、0x 开头十六进制”解析，范围 1～0xFFFFFFFF；留空或越界时拒绝。
+    bool pidValid = false;
+    const std::uint32_t pidValue = static_cast<std::uint32_t>(m_manualPidEdit->value(&pidValid));
+    if (!pidValid)
     {
         QMessageBox::information(this, QStringLiteral("添加监控目标"), QStringLiteral("请输入有效的 PID。"));
         return;

@@ -1,5 +1,6 @@
 #include "NetworkDock.NavigationData.h"
 #include "NetworkDock.InternalCommon.h"
+#include "NetworkArpEntryDialog.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
@@ -1765,83 +1766,22 @@ void NetworkDock::addArpCacheEntry()
         << "[NetworkDock] 用户触发新增ARP缓存项。"
         << eol;
 
-    bool ok = false;
-    const QString ipText = QInputDialog::getText(
-        this,
-        QStringLiteral("新增ARP"),
-        QStringLiteral("IPv4地址:"),
-        QLineEdit::Normal,
-        QString(),
-        &ok).trimmed();
-    if (!ok || ipText.isEmpty())
+    // 三项参数在同一个对话框里填写并就地校验；返回 true 时 IPv4、MAC 与接口索引都已合法。
+    network_arp_dialog::ArpEntryRequest entryRequest; // entryRequest：对话框确认后的已校验参数。
+    if (!network_arp_dialog::ExecAddArpEntryDialog(this, &entryRequest))
     {
-        kLogEvent event;
-        dbg << event
-            << "[NetworkDock] 新增ARP取消：未输入IPv4地址。"
+        dbg << startEvent
+            << "[NetworkDock] 新增ARP取消：用户关闭了参数对话框。"
             << eol;
         return;
     }
 
-    const QString macText = QInputDialog::getText(
-        this,
-        QStringLiteral("新增ARP"),
-        QStringLiteral("MAC地址(AA-BB-CC-DD-EE-FF):"),
-        QLineEdit::Normal,
-        QString(),
-        &ok).trimmed();
-    if (!ok || macText.isEmpty())
-    {
-        kLogEvent event;
-        dbg << event
-            << "[NetworkDock] 新增ARP取消：未输入MAC地址。"
-            << eol;
-        return;
-    }
-
-    const int interfaceIndex = QInputDialog::getInt(
-        this,
-        QStringLiteral("新增ARP"),
-        QStringLiteral("接口索引(ifIndex):"),
-        1,
-        1,
-        INT_MAX,
-        1,
-        &ok);
-    if (!ok)
-    {
-        kLogEvent event;
-        dbg << event
-            << "[NetworkDock] 新增ARP取消：未输入接口索引。"
-            << eol;
-        return;
-    }
-
-    std::uint32_t ipHostOrder = 0;
-    if (!tryParseIpv4Text(ipText, ipHostOrder))
-    {
-        kLogEvent event;
-        warn << event
-            << "[NetworkDock] 新增ARP失败：IPv4格式非法, ip="
-            << ipText.toStdString()
-            << eol;
-        QMessageBox::warning(this, QStringLiteral("新增ARP"), QStringLiteral("IPv4 地址格式不正确。"));
-        return;
-    }
-
-    std::vector<std::uint8_t> macBytes;
-    std::string macParseErrorText;
-    if (!ks::network::TryParseMacAddressText(macText.toStdString(), &macBytes, &macParseErrorText))
-    {
-        kLogEvent event;
-        warn << event
-            << "[NetworkDock] 新增ARP失败：MAC格式非法, mac="
-            << macText.toStdString()
-            << ", reason="
-            << macParseErrorText
-            << eol;
-        QMessageBox::warning(this, QStringLiteral("新增ARP"), QStringLiteral("MAC 地址格式不正确。"));
-        return;
-    }
+    // ipText / macText / ipHostOrder / macBytes / interfaceIndex：沿用原变量名，供下方写入与日志使用。
+    const QString ipText = entryRequest.ipText;
+    const QString macText = entryRequest.macText;
+    const std::uint32_t ipHostOrder = entryRequest.ipv4HostOrder;
+    const std::vector<std::uint8_t>& macBytes = entryRequest.macBytes;
+    const std::uint32_t interfaceIndex = entryRequest.interfaceIndex;
 
     MIB_IPNETROW row{};
     row.dwIndex = static_cast<DWORD>(interfaceIndex);
@@ -1878,6 +1818,8 @@ void NetworkDock::addArpCacheEntry()
     info << event
         << "[NetworkDock] 新增ARP成功, ip="
         << ipText.toStdString()
+        << ", mac="
+        << macText.toStdString()
         << ", interfaceIndex="
         << interfaceIndex
         << eol;

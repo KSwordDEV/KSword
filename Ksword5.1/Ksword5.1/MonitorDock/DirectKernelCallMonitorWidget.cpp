@@ -11,6 +11,8 @@
 #include "../UI/ThemeBinding.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/ParameterForm.h"
+#include "../UI/ParameterWorkspace.h"
 
 // ============================================================
 // DirectKernelCallMonitorWidget.cpp
@@ -363,15 +365,21 @@ void DirectKernelCallMonitorWidget::initializeUi()
 
     m_controlPanel = new QWidget(this);
     ks::ui::StylePrimaryToolbar(m_controlPanel);
-    QGridLayout* controlLayout = new QGridLayout(m_controlPanel);
+    // controlLayout：采集设置（两列字段表单）→ 采集动作行 → 映射与运行状态行，自上而下排列。
+    QVBoxLayout* controlLayout = new QVBoxLayout(m_controlPanel);
     controlLayout->setContentsMargins(6, 6, 6, 6);
-    controlLayout->setHorizontalSpacing(6);
-    controlLayout->setVerticalSpacing(6);
+    controlLayout->setSpacing(6);
+
+    // targetForm：采集对象（目标进程、全局采集、解析调用地址）；
+    // limitsForm：容量设置（最大行数、缓冲区）。两表单宽窗并排、窄窗按原顺序回到单列。
+    ks::ui::ParameterForm* targetForm = new ks::ui::ParameterForm(m_controlPanel);
+    ks::ui::ParameterForm* limitsForm = new ks::ui::ParameterForm(m_controlPanel);
+    limitsForm->setMaximumFieldWidth(240);
 
     // 目标进程：与 WinAPI 页同款候选下拉（名称/PID/路径可搜），首次显示时后台载入候选；
     // 仍可直接输入一个或多个 PID，解释规则见 selectedTargetPidSet。
-    controlLayout->addWidget(new QLabel(QStringLiteral("目标进程"), m_controlPanel), 0, 0);
-    m_targetProcessSelector = new ks::ui::ProcessSelector(m_controlPanel);
+    // 选择器自带 objectName（monitor_process_selector，首次引导目标），直接作为字段加入表单。
+    m_targetProcessSelector = new ks::ui::ProcessSelector(targetForm);
     if (QComboBox* const targetCombo = m_targetProcessSelector->comboBox())
     {
         targetCombo->setToolTip(ks::i18n::sourceText(
@@ -382,34 +390,55 @@ void DirectKernelCallMonitorWidget::initializeUi()
                 QStringLiteral("选择进程或输入 PID，多个用逗号分隔")));
         }
     }
-    controlLayout->addWidget(m_targetProcessSelector, 0, 1, 1, 3);
+    targetForm->addField(
+        QStringLiteral("目标进程"),
+        m_targetProcessSelector,
+        QStringLiteral("选择进程或输入 PID，多个用逗号分隔；留空时需勾选全局采集"));
 
-    m_globalCaptureCheck = new QCheckBox(QStringLiteral("全局采集"), m_controlPanel);
+    // 全局采集：事件量风险写在释义行，并以危险语气显示。
+    m_globalCaptureCheck = new QCheckBox(QStringLiteral("全局采集"), targetForm);
     m_globalCaptureCheck->setToolTip(QStringLiteral("采集全系统 syscall 事件，事件量可能很大"));
-    controlLayout->addWidget(m_globalCaptureCheck, 0, 4);
+    ks::ui::ParameterFieldRow* globalCaptureRow = targetForm->addWideField(
+        m_globalCaptureCheck,
+        QStringLiteral("记录全系统的系统调用，事件量很大"));
+    globalCaptureRow->setRisky(true);
 
-    m_resolveAddressCheck = new QCheckBox(QStringLiteral("解析调用地址"), m_controlPanel);
+    m_resolveAddressCheck = new QCheckBox(QStringLiteral("解析调用地址"), targetForm);
     m_resolveAddressCheck->setChecked(true);
     m_resolveAddressCheck->setToolTip(QStringLiteral("关联用户调用栈并只读检查 syscall 桩，识别直接调用、疑似间接调用和 SysWhispers 兼容形态"));
-    controlLayout->addWidget(m_resolveAddressCheck, 0, 5);
+    targetForm->addWideField(
+        m_resolveAddressCheck,
+        QStringLiteral("关联用户调用栈并检查调用桩，识别直接调用"));
 
-    controlLayout->addWidget(new QLabel(QStringLiteral("最大行数"), m_controlPanel), 1, 0);
-    m_maxRowsSpin = new QSpinBox(m_controlPanel);
+    // 最大行数：范围、步长与默认值保持原样；超出时裁掉最早的事件。
+    m_maxRowsSpin = new QSpinBox(limitsForm);
     m_maxRowsSpin->setRange(1000, 20000);
     m_maxRowsSpin->setSingleStep(1000);
     m_maxRowsSpin->setValue(12000);
     ks::ui::StyleStandaloneInput(m_maxRowsSpin);
     ks::ui::NormalizeToolbarControl(m_maxRowsSpin);
-    controlLayout->addWidget(m_maxRowsSpin, 1, 1);
+    limitsForm->addField(
+        QStringLiteral("最大行数"),
+        m_maxRowsSpin,
+        QStringLiteral("表格最多保留的事件条数，超出后移除最早的事件"));
 
-    controlLayout->addWidget(new QLabel(QStringLiteral("缓冲区(KB)"), m_controlPanel), 1, 2);
-    m_bufferSizeSpin = new QSpinBox(m_controlPanel);
+    // 缓冲区：开始采集时写入采集会话属性，运行中由 updateActionState 置灰。
+    m_bufferSizeSpin = new QSpinBox(limitsForm);
     m_bufferSizeSpin->setRange(64, 4096);
     m_bufferSizeSpin->setSingleStep(64);
     m_bufferSizeSpin->setValue(512);
     ks::ui::StyleStandaloneInput(m_bufferSizeSpin);
     ks::ui::NormalizeToolbarControl(m_bufferSizeSpin);
-    controlLayout->addWidget(m_bufferSizeSpin, 1, 3);
+    limitsForm->addField(
+        QStringLiteral("缓冲区(KB)"),
+        m_bufferSizeSpin,
+        QStringLiteral("采集会话每个缓冲区的大小，单位 KB；开始后不能修改"));
+
+    // 两个表单先按阅读顺序加入，再交给共享两列排布；标签列整体对齐。
+    controlLayout->addWidget(targetForm);
+    controlLayout->addWidget(limitsForm);
+    ks::ui::ArrangeParameterColumns(controlLayout, { targetForm }, { limitsForm }, 300);
+    ks::ui::ParameterForm::alignLabelColumns({ targetForm, limitsForm });
 
     m_reloadMapButton = createIconButton(
         m_controlPanel,
@@ -451,16 +480,21 @@ void DirectKernelCallMonitorWidget::initializeUi()
     buttonLayout->addWidget(m_exportButton);
     buttonLayout->addStretch(1);
     ks::ui::NormalizeToolbarRow(buttonLayout);
-    controlLayout->addLayout(buttonLayout, 1, 4, 1, 2);
+    controlLayout->addLayout(buttonLayout);
 
+    // statusLayout：映射状态与运行状态并排显示在动作行下方。
+    QHBoxLayout* statusLayout = new QHBoxLayout();
+    statusLayout->setContentsMargins(0, 0, 0, 0);
+    statusLayout->setSpacing(8);
     m_mapStatusLabel = new QLabel(QStringLiteral("syscall 映射：待解析"), m_controlPanel);
     ks::ui::ApplyStatusRole(m_mapStatusLabel, ks::ui::StatusRole::Idle);
-    controlLayout->addWidget(m_mapStatusLabel, 2, 0, 1, 3);
+    statusLayout->addWidget(m_mapStatusLabel, 1);
 
     m_statusLabel = new QLabel(QStringLiteral("● 空闲"), m_controlPanel);
     m_statusLabel->setWordWrap(true);
     ks::ui::ApplyStatusRole(m_statusLabel, ks::ui::StatusRole::Idle);
-    controlLayout->addWidget(m_statusLabel, 2, 3, 1, 3);
+    statusLayout->addWidget(m_statusLabel, 1);
+    controlLayout->addLayout(statusLayout);
     m_rootLayout->addWidget(m_controlPanel, 0);
 
     m_filterPanel = new QWidget(this);

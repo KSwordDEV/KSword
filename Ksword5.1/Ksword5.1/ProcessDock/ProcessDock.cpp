@@ -25,6 +25,8 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/TablePresentation.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"        // 复制令牌、虚拟化处置地址对话框的字段行。
+#include "../UI/NumericValueEdit.h"     // 来源 PID、客户线性地址的数值输入。
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/PageTour.h" // 逐页首次引导：进程列表设置窗口登记引导宿主。
@@ -16553,8 +16555,6 @@ void ProcessDock::continueHvmProcessDispositionAction(const unsigned long operat
     const QString hvmName = ks::settings::hvmDisplayNameLabel(ks::settings::loadAppearanceSettings().hvmDisplayName);
     if (manualAddress)
     {
-    const QString defaultAddress = QStringLiteral("0x%1")
-        .arg(guestLinearAddress, 0, 16);
     /*
      * 自建对话框而不是 QInputDialog::getText。
      *
@@ -16572,16 +16572,36 @@ void ProcessDock::continueHvmProcessDispositionAction(const unsigned long operat
     QVBoxLayout* const addressLayout = new QVBoxLayout(&addressDialog);
     ks::ui::StyleSecondaryWindow(&addressDialog);
     ks::ui::StyleSecondaryContentLayout(addressLayout);
-    QLabel* const addressHint = new QLabel(
-        // 整串一行：跨行拼接会被 i18n 审计按分段逐条要词条。
-        ks::i18n::sourceText(QStringLiteral("输入该进程内一个会被执行到的客户线性地址（十六进制）。\n处置作用在这个地址所在的整页上。若这一页在处置期间从未被执行，拒绝就不会发生——那和成功在外面看不出区别。\n默认值是主模块入口点，对刚启动的进程有效。")),
+    // addressSection：“目标地址”分区；说明行写明处置以整页为单位，字段由 ParameterForm 排版。
+    QGroupBox* const addressSection = new QGroupBox(
+        ks::i18n::sourceText(QStringLiteral("目标地址")),
         &addressDialog);
-    addressHint->setWordWrap(true);
-    addressHint->setMaximumWidth(520);
-    addressLayout->addWidget(addressHint);
-    QLineEdit* const addressEdit = new QLineEdit(defaultAddress, &addressDialog);
+    QVBoxLayout* const addressSectionLayout = new QVBoxLayout(addressSection); // addressSectionLayout：分区内布局，说明行插在最上方。
+    ks::ui::StyleSecondarySection(addressSection);
+    ks::ui::SetParameterSectionDescription(
+        addressSection,
+        QStringLiteral("处置作用在这个地址所在的整页上"));
+    ks::ui::ParameterForm* const addressForm = new ks::ui::ParameterForm(addressSection); // addressForm：地址字段表单。
+    addressSectionLayout->addWidget(addressForm);
+    // addressEdit：客户线性地址，默认十六进制（0x 可省略，与原先的解析规则一致），必须非零。
+    ks::ui::NumericValueEdit* const addressEdit = new ks::ui::NumericValueEdit(addressSection, 16);
+    addressEdit->setRange(1, std::numeric_limits<quint64>::max());
+    addressEdit->setValue(guestLinearAddress);
     addressEdit->selectAll();
-    addressLayout->addWidget(addressEdit);
+    addressForm->addField(
+        ks::i18n::sourceText(QStringLiteral("客户线性地址")),
+        addressEdit,
+        QStringLiteral("该进程内会被执行到的地址，十六进制；默认入口点适合刚启动的进程"));
+    addressSection->setMaximumWidth(560);
+    addressLayout->addWidget(addressSection);
+    // addressCaveat：处置可能“静默不生效”的提醒，放在分区下方，自动换行并限宽，避免撑宽对话框。
+    QLabel* const addressCaveat = new QLabel(
+        ks::i18n::sourceText(QStringLiteral("这一页在处置期间从未被执行时不会拒绝，外面看起来和成功一样。")),
+        &addressDialog);
+    addressCaveat->setWordWrap(true);
+    addressCaveat->setMaximumWidth(560);
+    ks::ui::StyleParameterSecondaryText(addressCaveat, ks::ui::ParameterTextTone::Warning);
+    addressLayout->addWidget(addressCaveat);
     QDialogButtonBox* const addressButtons = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
         &addressDialog);
@@ -16594,12 +16614,9 @@ void ProcessDock::continueHvmProcessDispositionAction(const unsigned long operat
     {
         return;
     }
-    const QString addressText = addressEdit->text();
+    // addressParsed：地址文本是否合法（十六进制、非零、未超出 64 位）。
     bool addressParsed = false;
-    guestLinearAddress =
-        addressText.trimmed().startsWith(QStringLiteral("0x"), Qt::CaseInsensitive)
-            ? addressText.trimmed().mid(2).toULongLong(&addressParsed, 16)
-            : addressText.trimmed().toULongLong(&addressParsed, 16);
+    guestLinearAddress = addressEdit->value(&addressParsed);
     if (!addressParsed || guestLinearAddress == 0ULL)
     {
         QMessageBox::warning(
@@ -18395,13 +18412,21 @@ void ProcessDock::executeCopyProcessTokenAction()
     summary->setTextFormat(Qt::PlainText);
     summary->setWordWrap(true);
     bodyLayout->addWidget(summary);
+    // section：“令牌来源”分区，标题下一行说明分区用途，字段由 ParameterForm 排版。
     auto* section = new QGroupBox(ks::i18n::sourceText(QStringLiteral("令牌来源")), body);
+    auto* sectionLayout = new QVBoxLayout(section); // sectionLayout：分区内布局，说明行插在最上方。
     ks::ui::StyleSecondarySection(section);
-    auto* form = new QFormLayout(section);
-    auto* sourceEdit = new QLineEdit(section);
+    ks::ui::SetParameterSectionDescription(section, QStringLiteral("目标进程将改用这个进程的主令牌"));
+    auto* form = new ks::ui::ParameterForm(section); // form：来源 PID 字段表单。
+    sectionLayout->addWidget(form);
+    // sourceEdit：来源进程 PID，默认十进制，0x 开头按十六进制；0 与目标进程自身不可用。
+    auto* sourceEdit = new ks::ui::NumericValueEdit(section, 10);
+    sourceEdit->setRange(1, std::numeric_limits<std::uint32_t>::max());
     sourceEdit->setMaximumWidth(280);
-    form->addRow(ks::i18n::sourceText(QStringLiteral("来源进程 PID")), sourceEdit);
-    ks::ui::StyleSecondaryForm(form, 120);
+    form->addField(
+        ks::i18n::sourceText(QStringLiteral("来源进程 PID")),
+        sourceEdit,
+        QStringLiteral("提供令牌的进程 ID，十进制，0x 开头按十六进制，不能是目标自身"));
     bodyLayout->addWidget(section);
     auto* hint = new QLabel(ks::i18n::sourceText(QStringLiteral("目标将与来源共享主令牌，后续令牌修改可能影响双方。已有句柄和线程模拟令牌不会随之更新；此操作不会自动恢复原令牌。")), body);
     hint->setWordWrap(true);
@@ -18412,9 +18437,10 @@ void ProcessDock::executeCopyProcessTokenAction()
     ks::ui::StyleSecondaryButtonBox(buttons);
     ks::ui::ApplyFlatButtonTheme(apply, ks::ui::FlatButtonTone::Danger);
     layout->addWidget(buttons);
+    // validate：按当前来源 PID 决定“复制令牌”是否可用；PID 不合法、为 0 或与任一目标相同时禁用。
     const auto validate = [sourceEdit, apply, targets]() {
         bool valid = false;
-        const auto pid = parseUInt32WithDefault(sourceEdit->text(), 0U, &valid);
+        const auto pid = static_cast<std::uint32_t>(sourceEdit->value(&valid));
         valid = valid && pid != 0U && std::none_of(targets.begin(), targets.end(), [pid](const ProcessActionTarget& target) {
             return target.record.pid == pid;
         });
@@ -18428,7 +18454,8 @@ void ProcessDock::executeCopyProcessTokenAction()
     dialog.resize(520, 320);
     sourceEdit->setFocus();
     if (dialog.exec() != QDialog::Accepted) return;
-    const auto sourcePid = parseUInt32WithDefault(sourceEdit->text(), 0U);
+    // sourcePid：确认时冻结的来源 PID；“复制令牌”只在合法时可点，此处直接取值。
+    const auto sourcePid = static_cast<std::uint32_t>(sourceEdit->value());
 
     // Prefer the real enumeration identity so R0-only sources need no user-mode query handle.
     std::uint64_t sourceCreationTime = 0ULL;

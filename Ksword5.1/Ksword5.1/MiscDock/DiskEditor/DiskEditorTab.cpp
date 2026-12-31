@@ -10,7 +10,7 @@
 #include "../../UI/ToolbarMetrics.h"
 #include "DiskEditorFormat.h"
 #include "../../UI/CodeEditorWidget.h"
-#include "../../../../shared/evidence/NumericTextParse.h"
+#include "../../UI/NumericValueEdit.h"
 #include "../../SettingsDock/AppearanceSettings.h"
 #include "../../Framework/PrivilegeElevationPrompt.h"
 #include "../../UI/TableInteractionSupport.h"
@@ -341,10 +341,18 @@ namespace ks::misc
         ks::ui::ApplyFlatButtonTheme(m_writeButton, ks::ui::FlatButtonTone::Danger,
             ks::ui::FlatButtonAppearance::Solid);
 
-        m_offsetEdit = new QLineEdit(m_toolbarWidget);
-        m_offsetEdit->setPlaceholderText(QStringLiteral("偏移，例如 0x0000000000000000"));
-        m_offsetEdit->setText(QStringLiteral("0x0000000000000000"));
+        // offsetHelpText：读取偏移的进制说明，同时用作偏移框的悬停提示与保护行右侧的说明文字。
+        const QString offsetHelpText = QStringLiteral("偏移是磁盘内的字节位置，不带 0x 也按十六进制");
+
+        // 读取偏移：地址类数值，页面所有回填都写成 0x 形式，手工输入不带 0x 时也按十六进制解析。
+        // 本页会写盘：照着框里的样子清空重打 100000，若按十进制读会落到磁盘另一个位置，
+        // 所以默认进制固定为 16（与原 ParseNumericText 十六进制默认一致，0x 前缀恒为十六进制）。
+        // 默认值 0 按 16 位十六进制补零显示，占位提示由输入框自己写出进制规则。
+        m_offsetEdit = new ks::ui::NumericValueEdit(m_toolbarWidget, 16);
+        m_offsetEdit->setHexDigits(16);
+        m_offsetEdit->setValue(0);
         m_offsetEdit->setMinimumWidth(190);
+        m_offsetEdit->setToolTip(offsetHelpText);
         // 磁盘读取参数属于工作台外部表单，专业 HEX 视图继续维护自身输入行为。
         ks::ui::StyleStandaloneInput(m_offsetEdit);
 
@@ -364,6 +372,12 @@ namespace ks::misc
         m_requireAlignedCheck->setEnabled(false);
         m_requireAlignedCheck->setToolTip(QStringLiteral("所有访问层都由 R0 强制按逻辑扇区对齐，界面不能关闭此保护"));
 
+        // offsetHelpLabel：偏移进制说明，占用保护行右侧的剩余宽度，不为它再加一行；
+        // 可换行，窄窗口下折行而不撑出横向滚动，颜色由共享次级文字绑定拥有。
+        auto* offsetHelpLabel = new QLabel(offsetHelpText, m_toolbarWidget);
+        offsetHelpLabel->setWordWrap(true);
+        ks::ui::StyleParameterSecondaryText(offsetHelpLabel);
+
         m_toolbarLayout->addWidget(new QLabel(QStringLiteral("磁盘"), m_toolbarWidget), 0);
         m_toolbarLayout->addWidget(m_diskCombo, 2);
         m_toolbarLayout->addWidget(new QLabel(QStringLiteral("访问层"), m_toolbarWidget), 0);
@@ -378,7 +392,7 @@ namespace ks::misc
         rangeLayout->addWidget(m_writeButton, 0);
         protectionLayout->addWidget(m_readOnlyCheck, 0);
         protectionLayout->addWidget(m_requireAlignedCheck, 0);
-        protectionLayout->addStretch(1);
+        protectionLayout->addWidget(offsetHelpLabel, 1);
         ks::ui::NormalizeToolbarRow(m_toolbarLayout);
         ks::ui::NormalizeToolbarRow(rangeLayout);
         ks::ui::NormalizeToolbarRow(protectionLayout);
@@ -576,7 +590,7 @@ namespace ks::misc
             },
             [this](const std::uint64_t absoluteOffset)
             {
-                m_offsetEdit->setText(HexOffsetText(absoluteOffset));
+                m_offsetEdit->setValue(absoluteOffset);
                 readCurrentRangeAsync(QStringLiteral("文件系统取证跳转读取"));
             },
             parent);
@@ -596,8 +610,10 @@ namespace ks::misc
         host.currentReadRange = [this]() -> std::pair<std::uint64_t, std::uint64_t>
         {
             // 与拆分前相同：顶部偏移无效时回退到已加载缓冲的起点，长度取读取长度。
-            std::uint64_t offset = 0;
-            if (!parseAddressText(m_offsetEdit->text(), offset))
+            // offsetValid：偏移框文本是否合法（不带 0x 也按十六进制）；offset：解析出的字节偏移。
+            bool offsetValid = false;
+            std::uint64_t offset = m_offsetEdit->value(&offsetValid);
+            if (!offsetValid)
             {
                 offset = m_loadedBaseOffset;
             }
@@ -628,7 +644,7 @@ namespace ks::misc
         host.setStatus = [this](const QString& text) { m_statusLabel->setText(text); };
         host.jumpToOffset = [this](const std::uint64_t absoluteOffset)
         {
-            m_offsetEdit->setText(HexOffsetText(absoluteOffset));
+            m_offsetEdit->setValue(absoluteOffset);
             readCurrentRangeAsync(QStringLiteral("搜索结果跳转读取"));
         };
         host.refreshStructureAfterWrite = [this]()
@@ -705,7 +721,7 @@ namespace ks::misc
                 appendLog(QStringLiteral("未选择分区，无法跳转到分区起点。"));
                 return;
             }
-            m_offsetEdit->setText(HexOffsetText(partition->offsetBytes));
+            m_offsetEdit->setValue(partition->offsetBytes);
             readCurrentRangeAsync(QStringLiteral("读取当前分区起点"));
         });
 
@@ -774,7 +790,7 @@ namespace ks::misc
                 return;
             }
             const std::uint64_t offset = item->data(Qt::UserRole).toULongLong();
-            m_offsetEdit->setText(HexOffsetText(offset));
+            m_offsetEdit->setValue(offset);
             readCurrentRangeAsync(QStringLiteral("结构字段跳转读取"));
         });
 
@@ -789,7 +805,7 @@ namespace ks::misc
                 return;
             }
             const std::uint64_t offset = item->data(Qt::UserRole).toULongLong();
-            m_offsetEdit->setText(HexOffsetText(offset));
+            m_offsetEdit->setValue(offset);
             readCurrentRangeAsync(QStringLiteral("卷映射跳转读取"));
         });
         // “搜索/镜像/扫描”子页的按钮、命中表跳转等连接由 DiskRangeToolsPanel 自己完成。
@@ -1155,7 +1171,7 @@ namespace ks::misc
             }
         }
 
-        m_offsetEdit->setText(HexOffsetText(selected->offsetBytes));
+        m_offsetEdit->setValue(selected->offsetBytes);
         m_partitionDetailLabel->setText(
             QStringLiteral(
                 "名称：%1\n"
@@ -1424,27 +1440,6 @@ namespace ks::misc
         case DiskStructureSeverity::Info: break;
         }
         return QStringLiteral("信息");
-    }
-
-    bool DiskEditorTab::parseAddressText(const QString& text, std::uint64_t& valueOut)
-    {
-        // 本页三个输入框（偏移、范围起点、范围长度）的默认值与所有回填都由
-        // hexOffsetText 产生，形如 0x0000000000000000，界面上从头到尾只有
-        // 十六进制。所以无前缀时必须也按十六进制解释：照着框里原有的样子清空
-        // 重打一个 100000，按十进制读会变成 0x186A0，落到磁盘上另一个位置——
-        // 而这一页是**会写盘的**，读错位置只是看错数据，写错位置会毁数据。
-        // 原先这里与 MemoryDock 是同一份"先十进制、失败再十六进制"的写法，
-        // 那条回退只对含 a–f 的串生效，纯数字串永远走不到。
-        valueOut = 0ULL;
-        const auto parsed = ksword::evidence::ParseNumericText(
-            text.trimmed().toStdString(),
-            ksword::evidence::NumericTextDefaultRadix::Hexadecimal);
-        if (!parsed.ok)
-        {
-            return false;
-        }
-        valueOut = parsed.value;
-        return true;
     }
 
     void DiskEditorTab::setControlsEnabledForBusy(const bool busy)

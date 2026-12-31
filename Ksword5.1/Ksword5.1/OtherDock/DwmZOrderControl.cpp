@@ -3,6 +3,9 @@
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"
+#include "../UI/EnumValueCombo.h"
+#include "../UI/NumericValueEdit.h"
 #include "DwmZOrderClient.h"
 #include "WindowInputClient.h"
 #include "../Internationalization/LanguageManager.h"
@@ -82,44 +85,43 @@ namespace ks::dwm_order
                 }
                 setFont(body);
                 auto* layout = new QVBoxLayout(this);
-                auto* hint = new QLabel(this);
-                hint->setWordWrap(true);
-                Bind(hint, "window.dwm_order.hint", "可跨 Band 调整合成遮挡顺序；鼠标命中、焦点和原始 Band 不变。持续保持一次作用于一个窗口，切换目标时恢复上一个窗口。");
-                layout->addWidget(hint);
+                // 分区说明一行写明本分区改什么、不改什么；持续保持的细节写在复选框的说明行。
+                ks::ui::SetParameterSectionDescription(this,
+                    QStringLiteral("跨 Band 调整画面遮挡顺序，鼠标命中、焦点与原 Band 不变"));
                 auto* support = new QLabel(this);
                 support->setWordWrap(true);
                 Bind(support, "window.dwm_order.support", "适配范围：Windows 11 24H2 x64；Windows 10 的 19041 系列 DWM x64（实验性，待实机验证）。具体组件版本须通过完整特征校验。");
+                ks::ui::StyleParameterSecondaryText(support);
                 layout->addWidget(support);
-                // 标签与输入保留配对；窄页按表单实际宽度换行，不挤掉句柄字段。
-                auto* form = new QFormLayout;
-                form->setRowWrapPolicy(QFormLayout::WrapLongRows);
-                form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-                form->setHorizontalSpacing(12);
-                form->setVerticalSpacing(8);
-                auto* orderLabel = new QLabel(this);
-                Bind(orderLabel, "window.dwm_order.position", "合成位置");
-                order_ = new QComboBox(this);
-                const char* keys[] = {"window.dwm_order.front", "window.dwm_order.back", "window.dwm_order.before", "window.dwm_order.after"};
-                const char* names[] = {"移到合成最前", "移到合成最后", "紧邻参照窗口之前", "紧邻参照窗口之后"};
-                for (int i = 0; i < 4; ++i)
-                {
-                    order_->addItem(Text(keys[i], names[i]), i);
-                    ks::i18n::LanguageManager::instance().bindComboBoxItem(order_, i,
-                        QString::fromLatin1(keys[i]), QString::fromUtf8(names[i]));
-                }
-                form->addRow(orderLabel, order_);
-                auto* referenceLabel = new QLabel(this);
-                Bind(referenceLabel, "window.dwm_order.reference", "参照窗口 HWND");
-                reference_ = new QLineEdit(this);
-                ks::i18n::LanguageManager::instance().bindPlaceholder(reference_,
-                    QStringLiteral("window.dwm_order.reference_hint"), QStringLiteral("十六进制 0x1234 或十进制句柄"));
-                reference_->setEnabled(false);
-                form->addRow(referenceLabel, reference_);
-                layout->addLayout(form);
-                maintain_ = new QCheckBox(this);
+                // form：合成位置、参照窗口与持续保持三行；窄页按表单实际宽度改为标签在上。
+                auto* form = new ks::ui::ParameterForm(this);
+                order_ = new ks::ui::EnumValueCombo(form);
+                // 只能从列表选择，取值即 Position 枚举（0~3），与原下拉框的条目数据一致；不显示数值。
+                order_->setRawInputAllowed(false);
+                order_->setValueDisplayRadix(0);
+                order_->addOption(static_cast<qint64>(Position::Front),
+                    QStringLiteral("移到合成最前"), QStringLiteral("画面排到所有窗口前面，点击与焦点不变"));
+                order_->addOption(static_cast<qint64>(Position::Back),
+                    QStringLiteral("移到合成最后"), QStringLiteral("画面排到所有窗口后面，点击与焦点不变"));
+                order_->addOption(static_cast<qint64>(Position::Before),
+                    QStringLiteral("紧邻参照窗口之前"), QStringLiteral("画面排在参照窗口的紧前面"));
+                order_->addOption(static_cast<qint64>(Position::After),
+                    QStringLiteral("紧邻参照窗口之后"), QStringLiteral("画面排在参照窗口的紧后面"));
+                // 说明行跟随当前选项。
+                form->addField(QStringLiteral("合成位置"), order_);
+                // reference_：参照窗口句柄，十进制，0x 开头按十六进制（与原解析规则一致）；必填且不能为 0。
+                reference_ = new ks::ui::NumericValueEdit(form, 10);
+                reference_->setRange(1, ~quint64(0));
+                // referenceRow_：只在“紧邻参照窗口之前/之后”时显示，其它位置不需要参照窗口。
+                referenceRow_ = form->addField(QStringLiteral("参照窗口 HWND"), reference_,
+                    QStringLiteral("同一桌面上另一个顶层窗口的句柄，十进制，0x 开头按十六进制"));
+                referenceRow_->setVisible(false);
+                maintain_ = new QCheckBox(form);
                 Bind(maintain_, "window.dwm_order.maintain", "持续保持，直到恢复或目标窗口关闭");
                 maintain_->setChecked(true);
-                layout->addWidget(maintain_);
+                form->addWideField(maintain_,
+                    QStringLiteral("一次只保持一个窗口，切换目标时恢复上一个窗口"));
+                layout->addWidget(form);
                 auto* actions = new ks::ui::FlowLayout(nullptr, 0, 8, 8);
                 apply_ = MakeButton("window.dwm_order.apply", "应用 DWM 顺序");
                 query_ = MakeButton("window.dwm_order.query", "读取画面顺序");
@@ -142,10 +144,13 @@ namespace ks::dwm_order
                 identityOk_ = CaptureWindow(expected.hwnd, identity_, identityError_)
                     && identity_.processId == expected.processId && identity_.threadId == expected.threadId
                     && identity_.processCreated == expected.processCreated;
-                connect(order_, &QComboBox::currentIndexChanged, this, [this] { reference_->setEnabled(!busy_ && order_->currentIndex() >= 2); });
+                // 位置变化时只切换参照窗口行的显隐，不触发任何系统操作。
+                connect(order_, &QComboBox::currentIndexChanged, this, [this] { SyncReferenceRow(); });
                 connect(apply_, &QPushButton::clicked, this, [this] { Start(Action::Apply); });
                 connect(query_, &QPushButton::clicked, this, [this] { Start(Action::Query); });
                 connect(restore_, &QPushButton::clicked, this, [this] { Start(Action::Restore); });
+                // 按初始合成位置同步一次参照窗口行（默认“移到合成最前”，该行隐藏）。
+                SyncReferenceRow();
             }
 
         private:
@@ -162,6 +167,17 @@ namespace ks::dwm_order
                 return button;
             }
 
+            // SyncReferenceRow：
+            // - 作用：只在“紧邻参照窗口之前/之后”时显示参照窗口行，其它位置直接隐藏；
+            // - 调用方式：构造末尾与合成位置变化时调用；
+            // - 输入/输出：无，读取 order_ 当前取值。
+            void SyncReferenceRow()
+            {
+                // position：当前选中的合成位置。
+                const auto position = static_cast<Position>(order_->value());
+                referenceRow_->setVisible(position == Position::Before || position == Position::After);
+            }
+
             void Busy(bool busy)
             {
                 busy_ = busy;
@@ -169,7 +185,8 @@ namespace ks::dwm_order
                 for (auto* button : {apply_, query_, restore_}) button->setEnabled(!busy);
                 order_->setEnabled(!busy);
                 maintain_->setEnabled(!busy);
-                reference_->setEnabled(!busy && order_->currentIndex() >= 2);
+                // 执行期间参照窗口框与其它参数一起暂不可编辑；是否显示仍由合成位置决定。
+                reference_->setEnabled(!busy);
             }
 
             void Start(Action action)
@@ -183,13 +200,13 @@ namespace ks::dwm_order
                 Request request;
                 request.action = action;
                 request.target = identity_;
-                request.position = static_cast<Position>(order_->currentData().toUInt());
+                request.position = static_cast<Position>(order_->value());
                 request.maintain = maintain_->isChecked() ? 1u : 0u;
                 if (action == Action::Apply && (request.position == Position::Before || request.position == Position::After))
                 {
-                    const QString input = reference_->text().trimmed();
+                    // parsed / hwnd：参照窗口句柄是否合法及其数值；空、无法识别或为 0 时 parsed 为 false。
                     bool parsed = false;
-                    const auto hwnd = input.toULongLong(&parsed, input.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive) ? 16 : 10);
+                    const auto hwnd = reference_->value(&parsed);
                     std::uint32_t error = 0;
                     if (!parsed || !hwnd || hwnd == identity_.hwnd || !CaptureWindow(hwnd, request.reference, error))
                     {
@@ -264,8 +281,9 @@ namespace ks::dwm_order
             std::uint32_t identityError_ = 0;
             bool identityOk_ = false;
             bool busy_ = false;
-            QComboBox* order_ = nullptr;
-            QLineEdit* reference_ = nullptr;
+            ks::ui::EnumValueCombo* order_ = nullptr;          // order_：合成位置，每个选项带一句说明。
+            ks::ui::NumericValueEdit* reference_ = nullptr;    // reference_：参照窗口句柄输入框。
+            ks::ui::ParameterFieldRow* referenceRow_ = nullptr; // referenceRow_：参照窗口行，按合成位置显隐。
             QCheckBox* maintain_ = nullptr;
             QPushButton* apply_ = nullptr;
             QPushButton* query_ = nullptr;
