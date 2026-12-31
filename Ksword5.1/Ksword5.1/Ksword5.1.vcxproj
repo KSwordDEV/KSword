@@ -592,6 +592,7 @@
     <ClCompile Include="BehaviorAnalysis\SegmentEtwFilterProjection.cpp" />
     <ClCompile Include="BehaviorAnalysis\OfflineSegmentNetworkReplay.cpp" />
     <ClCompile Include="BehaviorAnalysis\OfflineSegmentProcessNames.cpp" />
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentObjects.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisDebugToolbar.cpp" />
     <ClCompile Include="BehaviorAnalysis\OfflineSegmentBehavior.cpp" />
     <ClCompile Include="BehaviorAnalysis\OfflineSegmentBehaviorPresentation.cpp" />
@@ -1415,6 +1416,8 @@
     <ClInclude Include="BehaviorAnalysis\SegmentEtwFilterProjection.h" />
     <ClInclude Include="BehaviorAnalysis\OfflineSegmentNetworkReplay.h" />
     <ClInclude Include="BehaviorAnalysis\OfflineSegmentProcessNames.h" />
+    <ClInclude Include="BehaviorAnalysis\OfflineSegmentObjects.h" />
+    <ClInclude Include="BehaviorAnalysis\OfflineSegmentReadProgress.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisDebugToolbar.h" />
     <ClInclude Include="BehaviorAnalysis\OfflineSegmentBehavior.h" />
     <ClInclude Include="BehaviorAnalysis\OfflineSegmentBehaviorPresentation.h" />

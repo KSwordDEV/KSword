@@ -1136,6 +1136,9 @@ static ProjectResult ReadMemorySnapshotImpl(const ProjectDocument& project, std:
         (expected && matched != expected->size()) || (expectedBoundary && !checked.VerifiedBoundary(*expectedBoundary)))
         return Failure(ProjectError::Corrupt, "memorySnapshotSemanticOrBoundary");
     decoder.snapshot.boundary = *checked.checked;
+    // 段头已过 CRC 与身份核对；保存时间直接取写入方在段头里记录的 UTC FILETIME，缺失时保持 0。
+    decoder.snapshot.segmentCreatedUtc100ns = checked.segment.framing.header
+        ? checked.segment.framing.header->createdUtc100ns : 0;
     if (!decoder.snapshot.imageFollowIndex.isNull()) {
         std::uint64_t previousRound = 0;
         if (!GetSnapshotNumber(decoder.snapshot.plan, "previousRoundOrdinal", previousRound) || previousRound >= ordinal)
@@ -1247,5 +1250,74 @@ ProjectResult SelectMemorySnapshotBytes(const ArchivedMemorySnapshot& snapshot, 
         if (next == end) { out = std::move(bytes); return {}; }
     }
     return Failure(ProjectError::RecoveryRequired, "memoryExportUnvisitedRange");
+}
+
+// 只读段头探测最新段号：先倍增找到第一个不存在的段号上界，再在 (已存在, 不存在) 区间二分。
+ProjectResult FindLatestMemorySnapshotOrdinal(const ProjectDocument& project, std::string_view sampleId,
+    std::uint64_t& latest, std::uint64_t limit)
+{
+    latest = 0;
+    const auto* info = project.Info(); // 已打开项目的身份，读请求用它核对登记采样。
+    if (!info) {
+        return Failure(ProjectError::NotOpen, "project");
+    }
+    if (limit == 0) {
+        return {};
+    }
+
+    // probe：判断某个段号的段文件是否存在。
+    // - 入参 ordinal：要探测的段号；出参 exists：段头扫描能打开文件时为 true；
+    // - 返回：只有“不存在”以外的错误才返回失败，例如权限不足或项目目录被改动。
+    const auto probe = [&](std::uint64_t ordinal, bool& exists) -> ProjectResult {
+        exists = false;
+        archive::RawEvidenceScanResult scanned; // 只承载段头扫描回执，不读取正文。
+        ProjectRawEvidenceRead read; // 段头范围的只读请求，走项目登记的固定路径。
+        read.projectId = info->projectId;
+        read.sampleId = sampleId;
+        read.ordinal = ordinal;
+        read.endOffset = archive::kSegmentHeaderBytes; // 只扫描 96 字节段头。
+        read.lane = ProjectEvidenceLane::MemorySnapshots;
+        const auto status = project.ReadRawEvidenceSegment(read, scanned);
+        if (!status) {
+            return status.error == ProjectError::NotFound ? ProjectResult{} : status;
+        }
+        exists = true;
+        return {};
+    };
+
+    // 第一步：倍增探测 1、2、4……，found 记录最后一个存在的段号，missing 记录第一个不存在的段号。
+    std::uint64_t found = 0; // 已确认存在的最大段号。
+    std::uint64_t missing = 0; // 已确认不存在的最小段号；0 表示还没遇到。
+    for (std::uint64_t ordinal = 1; ; ordinal = ordinal > limit / 2 ? limit : ordinal * 2) {
+        bool exists = false; // 本次探测结果。
+        if (const auto status = probe(ordinal, exists); !status) {
+            return status;
+        }
+        if (!exists) {
+            missing = ordinal;
+            break;
+        }
+        found = ordinal;
+        if (ordinal == limit) {
+            latest = limit; // 达到探测上限，按上限返回。
+            return {};
+        }
+    }
+
+    // 第二步：在 (found, missing) 之间二分，找到最后一个存在的段号。
+    while (missing - found > 1) {
+        const auto middle = found + (missing - found) / 2; // 区间中点，避免加法溢出。
+        bool exists = false; // 中点段号是否存在。
+        if (const auto status = probe(middle, exists); !status) {
+            return status;
+        }
+        if (exists) {
+            found = middle;
+        } else {
+            missing = middle;
+        }
+    }
+    latest = found;
+    return {};
 }
 } // namespace Ksword::BehaviorAnalysis

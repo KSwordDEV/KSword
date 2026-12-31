@@ -2,6 +2,7 @@
 #include "OfflineSegmentFiles.h"
 #include "LiveSampleArchive.h"
 #include "OfflineSegmentNetworkReplay.h"
+#include "OfflineSegmentObjects.h"
 #include "OfflineSegmentProcessNames.h"
 #include "SegmentEtwFilterProjection.h"
 
@@ -480,8 +481,10 @@ QString SampleRawSegmentPath(const SampleRequest& sample)
 namespace
 {
 // 读取独立文件或无检查点的旧段；首条计划仅用于分派严格读取，不发布专用批次的部分结果。
+// progress 可选：每个已核验块按条数累加到读取进度，不影响取消与发布判定。
 SegmentSnapshot ReadStandalone(const QString& path, const CancelCheck& isCanceled, const SampleRequest* expected,
-    bool* qtLive = nullptr, bool* callback = nullptr, const SegmentRowWindow& window = {})
+    bool* qtLive = nullptr, bool* callback = nullptr, const SegmentRowWindow& window = {},
+    OfflineReadProgressCounter* progress = nullptr)
 {
     SegmentSnapshot snapshot; // 只有通过实际检查的数据才发布。
     snapshot.path = path;
@@ -543,6 +546,7 @@ SegmentSnapshot ReadStandalone(const QString& path, const CancelCheck& isCancele
     bool apiImport = false; // 由首条记录声明的专用导入格式。
     std::deque<SegmentRow> apiRows; // 有界最近窗口，扫描会继续验证窗口外记录。
     SegmentProcessImages stagedImages; // 全段核验通过才交出的强实例名称，不保存窗口外事件。
+    SegmentObjectDictionary stagedObjects; // 全段核验通过才交出的对象编号字典，窗口外记录也登记。
     SegmentActivitySummary stagedActivity; // 独立段与API导入的活动同样在完整核验后发布。
     quint64 eligibleRows = 0; // 本窗口上界内的真实可展示记录总数。
     bool ordinarySeen = false; // 窗口为空时也不重复将后续记录当作首条格式声明。
@@ -554,6 +558,10 @@ SegmentSnapshot ReadStandalone(const QString& path, const CancelCheck& isCancele
     const auto body = archive::ScanOpenSegmentBodies(file.handle, identity, boundary,
         [&](const archive::SegmentIdentity& checkedIdentity, const archive::BlockInfo& block,
             const std::vector<archive::DecodedRecord>& records) {
+            if (progress)
+            {
+                progress->add(records.size()); // 本块已通过封装与正文校验的记录数。
+            }
             for (std::size_t index = 0; index < records.size(); ++index)
             {
                 const auto& record = records.at(index); // 块内已校验的记录及正文。
@@ -680,6 +688,7 @@ SegmentSnapshot ReadStandalone(const QString& path, const CancelCheck& isCancele
                 const auto end = index + 1 < records.size() ? records.at(index + 1).recordOffset : block.endOffset;
                 auto row = ProjectRecord(checkedIdentity, record, end); // 不借用扫描内存。
                 RememberOfflineProcessNames(stagedImages, row); // 窗口外强报头名也先进入本段草稿。
+                RememberOfflineObject(stagedObjects, row); // 网络流里的对象编号同样先进本段草稿。
                 AddSegmentActivity(stagedActivity, row);
                 ordinarySeen = true;
                 if (!StageBehaviorRow(stagedBehavior, row, window, *behaviorDatabase, isCanceled, snapshot.etwRowsProjected)) return false;
@@ -798,6 +807,7 @@ SegmentSnapshot ReadStandalone(const QString& path, const CancelCheck& isCancele
         MergeSegmentBehaviorHistory(snapshot.behaviorHistory, stagedBehavior);
         snapshot.rowWindowAvailable = true;
         MergeOfflineProcessNames(snapshot.processImages, std::move(stagedImages));
+        MergeOfflineObjects(snapshot.objects, std::move(stagedObjects)); // 坏段不会贡献对象编号。
         MergeSegmentActivity(snapshot.activity, stagedActivity);
     }
     snapshot.hasArchivedEtw = std::any_of(snapshot.rows.cbegin(), snapshot.rows.cend(),
@@ -857,7 +867,7 @@ void FinishProjectReplay(const SampleRequest& expected, std::deque<SegmentRow>& 
 // 同一采样的连续 Qt raw 文件逐段整体验证，找不到下一段时只报告已验证的中间前缀。
 SegmentSnapshot ReadQtRawReplay(const QString& path, const CancelCheck& isCanceled, const SampleRequest& expected,
     const project::ProjectDocument& document, const std::string& sampleId, quint64 maxSegments,
-    const SegmentRowWindow& window)
+    const SegmentRowWindow& window, OfflineReadProgressCounter* progress = nullptr)
 {
     SegmentSnapshot snapshot; // 返回页只拥有已验证的文件信息及观测行。
     snapshot.path = path;
@@ -886,6 +896,10 @@ SegmentSnapshot ReadQtRawReplay(const QString& path, const CancelCheck& isCancel
             std::nullopt, snapshot.verifiedRows,
             [&](const archive::SegmentIdentity& identity, const archive::BlockInfo& block,
                 const std::vector<archive::DecodedRecord>& records) {
+                if (progress)
+                {
+                    progress->add(records.size()); // 本块已通过共享读取器校验的记录数。
+                }
                 for (std::size_t index = 0; index < records.size(); ++index)
                 {
                     if (isCanceled())
@@ -999,7 +1013,8 @@ SegmentSnapshot ReadQtRawReplay(const QString& path, const CancelCheck& isCancel
 // 从首段开始核对被动 API 标记。同一文件句柄上的投影只在整段和散列均通过后才发布。
 SegmentSnapshot ReadApiFollowReplay(const QString& path, const CancelCheck& isCanceled, const SampleRequest& expected,
     const project::ProjectDocument& document, const std::string& sampleId, quint64 maxSegments,
-    SegmentProjection projection, bool& mixedEtw, const SegmentRowWindow& window, replay_detail::ApiCursor* cursor)
+    SegmentProjection projection, bool& mixedEtw, const SegmentRowWindow& window, replay_detail::ApiCursor* cursor,
+    OfflineReadProgressCounter* progress = nullptr)
 {
     Ksword::BehaviorAnalysis::Rules::ApiPresetLoadCache behaviorRules;
     const auto behaviorDatabase = PrepareBehaviorDatabase(cursor, behaviorRules);
@@ -1038,6 +1053,10 @@ SegmentSnapshot ReadApiFollowReplay(const QString& path, const CancelCheck& isCa
         const auto read = project::ReadApiCheckpoint(document, sampleId, ordinal, ordinal > 1 ? &checkpoint : nullptr,
             checkpoint, [&](const archive::SegmentIdentity& identity, const archive::BlockInfo& block,
                  const std::vector<archive::DecodedRecord>& records) {
+                if (progress)
+                {
+                    progress->add(records.size()); // 本块已通过检查点读侧校验的 API 记录数。
+                }
                 for (std::size_t index = 0; index < records.size(); ++index)
                 {
                     if (isCanceled())
@@ -1227,7 +1246,8 @@ SegmentSnapshot ReadApiFollowReplay(const QString& path, const CancelCheck& isCa
 // 复用 ETW 检查点和原包投影，通道号同时约束检查点、实际读取路径及行锚点。
 SegmentSnapshot ReadEtwReplay(const QString& path, const CancelCheck& isCanceled, const SampleRequest& expected,
     const project::ProjectDocument& document, const std::string& sampleId, quint64 maxSegments,
-    project::ProjectEvidenceLane lane, const SegmentRowWindow& window, replay_detail::EtwCursor* cursor)
+    project::ProjectEvidenceLane lane, const SegmentRowWindow& window, replay_detail::EtwCursor* cursor,
+    OfflineReadProgressCounter* progress = nullptr)
 {
     Ksword::BehaviorAnalysis::Rules::ApiPresetLoadCache behaviorRules;
     const auto behaviorDatabase = PrepareBehaviorDatabase(cursor, behaviorRules);
@@ -1302,6 +1322,10 @@ SegmentSnapshot ReadEtwReplay(const QString& path, const CancelCheck& isCanceled
             if (isCanceled())
             {
                 return false;
+            }
+            if (progress)
+            {
+                progress->add(1); // ETW 读侧逐条交回已校验记录。
             }
             const auto& raw = std::get<archive::RawRecordV1>(record.body); // 共享校验器保证正文类型及实存载荷范围。
             if (declaredProcessStarts.contains(record.recordSequence) &&
@@ -1496,7 +1520,8 @@ void AddMixedEtwReplay(SegmentSnapshot& api, SegmentSnapshot etw)
 
 // 读取已登记采样的回调首批。整段与冻结描述同时通过才返回可展示的快照。
 SegmentSnapshot ReadCallbackReplay(const QString& path, const CancelCheck& isCanceled, const SampleRequest& expected,
-    const project::ProjectDocument& document, const std::string& sampleId, const SegmentRowWindow& window)
+    const project::ProjectDocument& document, const std::string& sampleId, const SegmentRowWindow& window,
+    OfflineReadProgressCounter* progress = nullptr)
 {
     SegmentSnapshot snapshot; // 失败和取消都只返回本次请求状态。
     snapshot.path = path;
@@ -1508,6 +1533,10 @@ SegmentSnapshot ReadCallbackReplay(const QString& path, const CancelCheck& isCan
     }
     project::ProjectCallbackEvidenceReceipt batch; // 共享读侧返回的全批回执及每条坐标。
     const auto result = project::ReadInitialCallbackEvidence(document, sampleId, batch); // 仅从只读项目句柄核验档案。
+    if (progress && result)
+    {
+        progress->add(batch.records.size()); // 回调批次整批核验后一次性计入。
+    }
     if (isCanceled())
     {
         snapshot.end = SegmentEnd::Canceled;
@@ -1567,8 +1596,10 @@ SegmentSnapshot ReadCallbackReplay(const QString& path, const CancelCheck& isCan
 }
 
 // 绑定同一个已登记采样，按证据类型分派。缺标记不等于终止，不扫描未提交的后续 raw 文件。
+// progress 可选：转交给实际执行读取的各条路径，累计本次读取已核验的记录条数。
 SegmentSnapshot ReadProjectReplay(const QString& path, const CancelCheck& isCanceled, const SampleRequest& expected,
-    quint64 maxSegments, SegmentProjection projection, const SegmentRowWindow& window, replay_detail::State* state)
+    quint64 maxSegments, SegmentProjection projection, const SegmentRowWindow& window, replay_detail::State* state,
+    OfflineReadProgressCounter* progress = nullptr)
 {
     SegmentSnapshot snapshot; // 仅发布连续通过验证的归档前缀或失败回执。
     snapshot.path = path;
@@ -1617,7 +1648,7 @@ SegmentSnapshot ReadProjectReplay(const QString& path, const CancelCheck& isCanc
         }
         auto etw = ReadEtwReplay(path, isCanceled, expected, document, sampleId, maxSegments,
             project::ProjectEvidenceLane::MixedEtw, window,
-            state ? &state->etw[project::ProjectEvidenceLane::MixedEtw] : nullptr);
+            state ? &state->etw[project::ProjectEvidenceLane::MixedEtw] : nullptr, progress);
         if (etw.end == SegmentEnd::Canceled)
         {
             return etw;
@@ -1641,7 +1672,7 @@ SegmentSnapshot ReadProjectReplay(const QString& path, const CancelCheck& isCanc
     {
         bool mixedEtw = false; // 只接受已经核验通过的 API 计划字段。
         auto api = ReadApiFollowReplay(path, isCanceled, expected, document, sampleId, maxSegments, projection, mixedEtw, window,
-            state ? &state->api : nullptr);
+            state ? &state->api : nullptr, progress);
         if (!mixedEtw && api.lastVerifiedOrdinal)
         {
             return api;
@@ -1656,7 +1687,8 @@ SegmentSnapshot ReadProjectReplay(const QString& path, const CancelCheck& isCanc
     }
 
     auto etw = ReadEtwReplay(path, isCanceled, expected, document, sampleId, maxSegments,
-        project::ProjectEvidenceLane::Primary, window, state ? &state->etw[project::ProjectEvidenceLane::Primary] : nullptr);
+        project::ProjectEvidenceLane::Primary, window, state ? &state->etw[project::ProjectEvidenceLane::Primary] : nullptr,
+        progress);
     if (etw.lastVerifiedOrdinal || etw.end == SegmentEnd::Canceled)
     {
         return etw;
@@ -1670,10 +1702,10 @@ SegmentSnapshot ReadProjectReplay(const QString& path, const CancelCheck& isCanc
     // 普通项目仅在首标记缺失时回退；混采 ETW 永远不使用这个旧档入口。
     bool qtLive = false; // 单个 Qt 计划只分派到纯 raw 项目路径。
     bool callback = false; // 回调专用计划只分派到整批读侧。
-    auto legacy = ReadStandalone(path, isCanceled, &expected, &qtLive, &callback, window); // 合法旧档同样完整核验并分页。
+    auto legacy = ReadStandalone(path, isCanceled, &expected, &qtLive, &callback, window, progress); // 合法旧档同样完整核验并分页。
     if (callback)
     {
-        return ReadCallbackReplay(path, isCanceled, expected, document, sampleId, window);
+        return ReadCallbackReplay(path, isCanceled, expected, document, sampleId, window, progress);
     }
     if (!qtLive && ((legacy.hasArchivedApi && legacy.end == SegmentEnd::Complete) || legacy.end == SegmentEnd::Unavailable))
     {
@@ -1709,7 +1741,8 @@ SegmentSnapshot ReadProjectReplay(const QString& path, const CancelCheck& isCanc
             }
         }
     }
-    return qtLive ? ReadQtRawReplay(path, isCanceled, expected, document, sampleId, maxSegments, window) : std::move(legacy);
+    return qtLive ? ReadQtRawReplay(path, isCanceled, expected, document, sampleId, maxSegments, window, progress)
+        : std::move(legacy);
 }
 } // namespace
 
@@ -1791,8 +1824,9 @@ void ProjectIncrementalBehavior(SegmentSnapshot& snapshot, const CancelCheck& is
 // 项目请求进入多段只读回放；独立文件完整核验后按原序号返回有界窗口。
 SegmentSnapshot ReadOfflineSegment(const QString& path, const CancelCheck& isCanceled, const SampleRequest* expected,
     quint64 maxProjectSegments, SegmentProjection projection, const SegmentRowWindow& window,
-    const std::shared_ptr<OfflineSegmentReadSession>& session)
+    const std::shared_ptr<OfflineSegmentReadSession>& session, const OfflineReadProgress& progress)
 {
+    OfflineReadProgressCounter counter(progress); // 本次读取的已核验条数，各路径按块累加；回调为空时只计数。
     std::unique_lock<std::mutex> sessionLock;
     std::optional<replay_detail::State> staged;
     if (session && expected && !maxProjectSegments && projection == SegmentProjection::Overview && window.latest())
@@ -1803,11 +1837,11 @@ SegmentSnapshot ReadOfflineSegment(const QString& path, const CancelCheck& isCan
     if (expected && !isCanceled())
     {
         auto snapshot = ReadProjectReplay(path, isCanceled, *expected, maxProjectSegments, projection, window,
-            staged ? &*staged : nullptr);
+            staged ? &*staged : nullptr, &counter);
         snapshot.rowWindow = window;
         if (projection == SegmentProjection::Overview)
         {
-            AppendOfflineNetworkReplay(snapshot, *expected, isCanceled, maxProjectSegments, window);
+            AppendOfflineNetworkReplay(snapshot, *expected, isCanceled, maxProjectSegments, window, &counter);
             AppendOfflineFileArtifacts(snapshot, *expected, isCanceled); // 同一次读档发布文件落地，不用GUI现场补查。
         }
         if (snapshot.ordinal && snapshot.projectId == expected->projectId && snapshot.sampleId == expected->sample.id)
@@ -1818,10 +1852,12 @@ SegmentSnapshot ReadOfflineSegment(const QString& path, const CancelCheck& isCan
         {
             if (!FinalizeArchivedEtw(snapshot, isCanceled))
             {
+                counter.flush();
                 return snapshot;
             }
             PublishSegmentBehaviorHistory(snapshot);
             ResolveOfflineProcessNames(snapshot);
+            ResolveOfflineObjectNames(snapshot); // 对象字典沿用刚补齐的同采样进程名索引。
             if (staged) ProjectIncrementalBehavior(snapshot, isCanceled, *staged);
             else ProjectOfflineSegmentBehavior(snapshot, isCanceled);
         }
@@ -1829,19 +1865,23 @@ SegmentSnapshot ReadOfflineSegment(const QString& path, const CancelCheck& isCan
             (!snapshot.mixed || !snapshot.mixed->etwFailedOrdinal) &&
             (snapshot.end == SegmentEnd::Complete || snapshot.end == SegmentEnd::IncompleteSample))
             session->state = std::move(*staged);
+        counter.flush();
         return snapshot;
     }
-    auto snapshot = ReadStandalone(path, isCanceled, expected, nullptr, nullptr, window); // 独立段完整核验后返回有界窗口。
+    auto snapshot = ReadStandalone(path, isCanceled, expected, nullptr, nullptr, window, &counter); // 独立段完整核验后返回有界窗口。
     if (projection == SegmentProjection::Overview)
     {
         if (!FinalizeArchivedEtw(snapshot, isCanceled))
         {
+            counter.flush();
             return snapshot;
         }
         PublishSegmentBehaviorHistory(snapshot);
         ResolveOfflineProcessNames(snapshot);
+        ResolveOfflineObjectNames(snapshot); // 独立段没有采样登记环境，字典只补名称。
         ProjectOfflineSegmentBehavior(snapshot, isCanceled);
     }
+    counter.flush();
     return snapshot;
 }
 }
