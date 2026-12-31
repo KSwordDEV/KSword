@@ -594,3 +594,12 @@ KSword 主程序位于 `Ksword5.1/Ksword5.1`（Qt 6.9.3 Widgets + Qt Advanced Do
 - 2026-10-25 截图布局复核：启动品牌组顶部与进度条底部统一20px，GDI+文字使用同一GenericTypographic测绘以消除额外侧向留白。StyleParameterSection共扫描37文件87处调用，DDMA之外21处构造顺序依赖由StylePrimaryGroup既有首帧主题回调补布局（当时标题top22、无标题top4；后续统一标题配方已替代layout标题边距），不加observer/timer；StyleParameterFields不得侵入StructuredFieldView、CodeEditorWidget及专业视口内部。四个Memory ParameterWorkspace页面去掉整页外层滚动，DDMA仍保留专业主体例外并把候选字段从参数grid分离，多动作行复用FlowLayout，ToolbarRowMetrics通过NormalizeToolbarLayout复用到Flow/grid并保留字号变化同高更新。StructuredFieldView工具行按宽度多行重排并保护documentOnly转移；窗口预览的不可用空态不得占固定黑图，失败占位图不得作为成功截图保存。自动列宽保留实际表头尺寸下限及Fixed/手动语义，动态表头只失效headers缓存。覆盖与验证边界见docs/UI布局扫描与修复-20261025.md，GUI仍由用户验收。
 
 - 2026-10-25 分区标题默认值：GroupBoxStyle统一普通/参数/设置/弹窗/详情的卡片内部标题与字号预留；组框layout归零，QSS独占正文padding。独立卡片左右16、标题left16/top10；embedded借外卡16、left0/top0，区内8/参数分区16，无标题top4保留。StylePrimaryGroup已绑定后改变参数角色也要替换同一ThemeBinding回调；字体事件沿现有队列且!m_applying。默认组框可忽略完整共享GLOBAL_DIALOG_THEME/DETAIL_FRAMEWORK根块，但残余业务QSS仍阻止接管。不要再从finish/Fold写layout标题top22/8。热键/钩子的程序快捷键复用唯一WindowGlobalHotkeyTab首显后台枚举，PE Accelerator资源与R0注册热键保持分表，不能用资源填充掩盖驱动失败。详见docs/UI分区标题与热键页面修复-20261025.md；启动法律正文独立legalFont13，其余字号不变。
+
+- 2026-12-31 自适应详情（进程列表页试点，未编译）：
+  - 窗口右侧外伸的详情面板只是 BottomCollapsed 的子状态（`m_sideActive`），不是新的 DetailDisplayScheme；侧/底切换绝不推进 `m_bindingGeneration`（否则 prepareHostUi 的代次不变式判定被重绑而提前退出）。页面用 `setAdaptiveSidePanel(pageKey)` 选择，状态存 QSettings `DetailLayout/<pageKey>/sidePanelClosed|sidePanelCollapsed`（持久化清单 `qs_detail_layout`）。
+  - 面板 `UI/DetailSidePanel` 是主窗口（不是页面）的 Qt::Tool 子窗口：挂在页面下会被主窗口 QSS 的透明规则波及。自己画不透明底；显示不激活、不 raise。窗口最大化/最小化以 `IsZoomed/IsIconic` 为准（Qt 状态拖拽还原后会陈旧）。
+  - Alt+F4 在面板上是 WM_CLOSE，转交主窗口；顶层 Tool 窗口绝不能 ignore QCloseEvent（Qt 6 quit() 逐个关闭顶层窗口，有一个拒绝就中止退出，救援实例会退不出去）。
+  - 下方展开/收起动画（`DetailLayoutHost.Motion.cpp`）复用 FeatureNavigatorMotion；目标高度必须与 QSplitter 的取整一致（表格份额四舍五入，余数给详情），否则结束时跳 1px。同步布局回调可能删掉宿主，动画引擎与 applyBottomStrategy 在回调后都要先确认对象仍存活。
+  - `DetailLayoutHost.Binding.cpp` 新调用的任何类外成员，都要在 `tools/test_detail_layout_first_frame.py` 的 BUSINESS_ADAPTERS 加同签名“不启用”桩（CI 会跑），本地只编 Binding 的脚本链接 `tools/detail_layout_inactive_adapters.cpp`。
+  - 列表详情卡片化：`UI/DetailCardPane`（原视图原地改成摘要头 + 卡片，镜像给外伸面板）；值标签改为可在任意处换行（`ValueLabel`，影响所有详情弹窗）。
+  - 采集摘要覆盖层：`UI/CollectionSummaryOverlay`，摘要行与 ⓘ 是表格视图（不是视口）的兄弟子控件；底色在 Paint 事件里画（背景图模式下主窗口 QSS 会把 QLabel 背景强制透明）。

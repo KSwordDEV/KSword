@@ -50,6 +50,8 @@ ASR 规则名统一用 `MiscDock/ApplicationControlAsrCatalog.h` 的微软官方
 - 已知口径差：OWNER_MISMATCH 单独、DEVICE_LOOP/ATTACHED_LOOP、CROSS_DRIVER_ATTACH、DESCRIPTOR_INVALID 在完整性页是高危，风险中心评分却是低风险；回调页把定位行降为提示、R0 SUSPICIOUS 提为可疑，与风险中心“内核回调”计数不同。改 ArkRiskScore 要用户决定并先有读数。
 - 刻意不做：线程列表、Minifilter 树判定（树页签当前时隐藏筛选条）、驱动›驱动服务、FastIo（仍用 tierOf，同 Dock 内暂不一致）。
 
+**第 6 轮：详情与摘要排版（2026-12-31，进程列表页试点，未编译）**：用户要求“非全屏时详情从窗口右侧凸出来、全屏时保持置底，两种都加动画、可折叠可永久关闭”（理由：不全屏大概率有横向空间，全屏大概率不缺竖向空间）；详情改成属性页样式；采集摘要覆盖到表格上、鼠标碰到就隐藏，末尾统一 ⓘ。用户决定三项先只在进程页做，看过再推广到其他页。实现要点见 [[ksword-ui-architecture]] 2026-12-31 条。推广前要处理：两个自适应页同时可见会各开一个面板（需单面板仲裁）；WinAPIDock 的 showDetailsForIndex 在侧栏模式下不展开已收起的面板。
+
 **约束（用户明确要求）**：不挪 Dock/页签、首页不拆内页签；“实验室”只在目录和搜索里成组；杂项只改了默认选中页（→扫描器）。见 [[ksword-ui-architecture]]。
 
 **Why:** 老用户肌肉记忆优先；新用户靠常驻目录和首次引导上手，引导不能变成常驻“牛皮藓”。
