@@ -7,6 +7,7 @@
 #include "../UI/SegmentedControl.h"
 #include "../UI/ThemedSlider.h"
 #include "../UI/SettingsPresentation.h"
+#include "../UI/VerdictGuidanceStrip.h"
 #include "../theme.h"
 
 #include <QButtonGroup>
@@ -548,6 +549,8 @@ void SettingsDock::initializeAppearanceTab()
     interactionForm->addRow(ks::settings::ui::Label(interactionGroupBox,
         QStringLiteral("settings.detail_layout.group"), QStringLiteral("详情页显示方案")), m_detailSchemeCombo);
     ks::ui::NormalizeToolbarControl(m_detailSchemeCombo);
+    // 列表下方的原因与建议说明条与详情方案同属列表显示选项，紧接其后，同样等待“应用”。
+    initializeVerdictGuidanceOption(interactionForm, interactionGroupBox);
     ks::ui::StyleSettingsForm(interactionForm, 176);
 
     // 两列使用统一自适应容器。附属开关继续在同页可见，不折叠或增加标签页。
@@ -564,4 +567,77 @@ void SettingsDock::initializeAppearanceTab()
     m_tabWidget->addTab(m_appearanceTab, QStringLiteral("外观"));
     languageManager.bindTab(m_tabWidget, m_appearanceTab, QStringLiteral("settings.tab.appearance"), QStringLiteral("外观"));
 
+}
+
+void SettingsDock::initializeVerdictGuidanceOption(QFormLayout* form, QWidget* parent)
+{
+    if (form == nullptr || parent == nullptr)
+    {
+        return;
+    }
+
+    // languageManager：语言包管理器，负责开关提示随语言切换。
+    ks::i18n::LanguageManager& languageManager = ks::i18n::LanguageManager::instance();
+
+    // 开关文字由 ToggleRow 放进左列标签，复选框本身只保留勾选位置与悬停提示，与同组开关一致。
+    m_verdictGuidanceCheckBox = new QCheckBox(parent);
+    m_verdictGuidanceCheckBox->setToolTip(
+        QStringLiteral("选中被标出的行时，在表格下方写明原因和处理建议"));
+    languageManager.bindToolTip(
+        m_verdictGuidanceCheckBox,
+        QStringLiteral("settings.verdict_guidance.visible.tooltip"),
+        QStringLiteral("选中被标出的行时，在表格下方写明原因和处理建议"));
+    ks::settings::ui::ToggleRow(form, m_verdictGuidanceCheckBox,
+        QStringLiteral("settings.verdict_guidance.visible"), QStringLiteral("在列表下方显示原因与建议"));
+
+    // 初始状态取当前全局偏好；之后 applySettingsToUi 回填时会再同步一次。
+    m_verdictGuidanceCheckBox->setChecked(ks::ui::VerdictGuidancePreference::instance().isGuidanceVisible());
+
+    // 勾选变化只标记待应用，点击“应用”后由 saveAndEmitFromUi 写入全局偏好。
+    connect(m_verdictGuidanceCheckBox, &QCheckBox::toggled, this, [this](const bool /*checkedState*/) {
+        markPendingChanges(QString());
+        });
+
+    // 说明条上的关闭按钮改动了偏好（设置窗口打开期间）：开关跟随，不产生待应用改动。
+    connect(&ks::ui::VerdictGuidancePreference::instance(),
+        &ks::ui::VerdictGuidancePreference::guidanceVisibleChanged,
+        this, [this](const bool /*visible*/) {
+            syncVerdictGuidanceCheckBox();
+        });
+}
+
+void SettingsDock::syncVerdictGuidanceCheckBox()
+{
+    if (m_verdictGuidanceCheckBox == nullptr)
+    {
+        return;
+    }
+
+    // previousApplying：调用前的回填标记；applySettingsToUi 内部嵌套调用时不能提前清掉它。
+    const bool previousApplying = m_isApplyingUiState;
+    m_isApplyingUiState = true;
+    m_verdictGuidanceCheckBox->setChecked(ks::ui::VerdictGuidancePreference::instance().isGuidanceVisible());
+    m_isApplyingUiState = previousApplying;
+}
+
+bool SettingsDock::verdictGuidanceChangePending() const
+{
+    // 开关缺失时视为没有改动，保留已生效的偏好。
+    if (m_verdictGuidanceCheckBox == nullptr)
+    {
+        return false;
+    }
+    return m_verdictGuidanceCheckBox->isChecked()
+        != ks::ui::VerdictGuidancePreference::instance().isGuidanceVisible();
+}
+
+void SettingsDock::applyVerdictGuidanceFromUi()
+{
+    if (m_verdictGuidanceCheckBox == nullptr)
+    {
+        return;
+    }
+
+    // 偏好广播会让所有列表页的说明条立即按新值显隐；值没变时不写设置也不广播。
+    ks::ui::VerdictGuidancePreference::instance().setGuidanceVisible(m_verdictGuidanceCheckBox->isChecked());
 }

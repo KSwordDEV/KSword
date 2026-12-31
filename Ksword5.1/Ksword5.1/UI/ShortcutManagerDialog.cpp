@@ -36,6 +36,7 @@ namespace ks::ui
             if (context == QStringLiteral("registry")) return i18n::sourceText(QStringLiteral("注册表编辑器"));
             if (context == QStringLiteral("memory")) return i18n::sourceText(QStringLiteral("内存工作台"));
             if (context == QStringLiteral("process")) return i18n::sourceText(QStringLiteral("进程列表"));
+            if (context == QStringLiteral("list")) return i18n::sourceText(QStringLiteral("列表页"));
             if (context == QStringLiteral("debug")) return i18n::sourceText(QStringLiteral("内存调试"));
             return context;
         }
@@ -90,7 +91,7 @@ namespace ks::ui
         StyleSearchField(m->filter);
         m->scope = new QComboBox(appPage);
         m->scope->addItem(i18n::sourceText(QStringLiteral("全部范围")), QString{});
-        for (const char* scope : {"application", "editor", "file", "registry", "memory", "process", "debug", "navigation", "system"})
+        for (const char* scope : {"application", "editor", "file", "registry", "memory", "process", "list", "debug", "navigation", "system"})
         {
             const QString value = QString::fromLatin1(scope);
             m->scope->addItem(contextText(value), value);

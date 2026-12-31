@@ -496,7 +496,9 @@ void Describe(Editor& editor, std::size_t index)
     std::wstring description = Utf8ToWide(variable.name) + L" : " + Utf8ToWide(variable.declaredType) + L"\r\n" +
         Utf8ToWide(definition);
     description += L"\r\n对应字段：" + Utf8ToWide(variable.canonicalField);
-    description += L"\r\n来源：" + Utf8ToWide(variable.source);
+    // 来源说明同样优先中文；目录缺中文时才退回英文原文。
+    const std::string_view source = variable.sourceZh.empty() ? variable.source : variable.sourceZh;
+    description += L"\r\n来源：" + Utf8ToWide(source);
     const bool callOnly = variable.declaredType == "function" || variable.declaredType == "StackFrame[]"; // 函数与Frames不是普通字段插入项。
     description += std::wstring(L"\r\n") + (!variable.available ?
         L"当前来源不提供这个变量，不能插入。" : callOnly ?

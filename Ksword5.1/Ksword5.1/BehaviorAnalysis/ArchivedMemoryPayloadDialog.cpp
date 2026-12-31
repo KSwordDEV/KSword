@@ -36,6 +36,7 @@
 #include <QSpinBox>
 #include <QStandardItemModel>
 #include <QTableView>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <limits>
 
@@ -92,6 +93,7 @@ namespace ks::behavior_analysis
             quint64 capturedBytes = 0; // 实际读到的字节数。
             quint64 unavailablePages = 0; // 读不到的页数。
             bool complete = false; // 计划范围是否全部读到。
+            quint64 savedUtc = 0; // 段头记录的保存时间（UTC FILETIME），0 表示段头没有这个值。
         };
 
         // SegmentListResult：列段结果；status 为首个失败（列到末尾时为成功）。
@@ -100,6 +102,7 @@ namespace ks::behavior_analysis
             std::vector<SegmentRow> rows; // 已核验的段，按段号升序。
             project::ProjectResult status; // 打开、身份核对或读段失败；正常读到末尾为成功。
             bool truncated = false; // 达到 4096 段上限时为 true。
+            quint64 latestOrdinal = 0; // 段头探测到的最新段号；0 表示没有段或探测失败。
         };
 
         // ListSegments：后台按段号顺序核验每一段，直到没有下一段；可随时取消，取消时返回已列出的部分。
@@ -124,6 +127,13 @@ namespace ks::behavior_analysis
                 result.status = {project::ProjectError::StaleRevision, 0, "memory-payload-sample-identity"};
                 return result;
             }
+            // 先只读段头找出最新段号：进度可以显示“第几段 / 共几段”，列完后默认选中这一段。
+            // 探测失败不阻止列段，逐段核验仍以读到不存在的段为结束。
+            std::uint64_t latest = 0; // 段头探测出的最新段号。
+            if (project::FindLatestMemorySnapshotOrdinal(document, sample.info.sampleId, latest))
+            {
+                result.latestOrdinal = latest;
+            }
             std::optional<std::uint64_t> previous; // 首段不猜序号，后段紧邻前段。
             for (quint64 ordinal = 1; ordinal <= 4096; ++ordinal)
             {
@@ -131,7 +141,8 @@ namespace ks::behavior_analysis
                 {
                     return result;
                 }
-                token.reportProgress(static_cast<qint64>(ordinal), 0, QStringLiteral("正在列出历史内存段"));
+                const auto total = ordinal <= result.latestOrdinal ? static_cast<qint64>(result.latestOrdinal) : 0; // 总量未知时显示忙碌条。
+                token.reportProgress(static_cast<qint64>(ordinal), total, QStringLiteral("正在列出历史内存段"));
                 project::ArchivedMemorySnapshot snapshot; // 当前段，读完即释放。
                 const auto status = project::ReadMemorySnapshot(document, sample.info.sampleId, ordinal, previous, snapshot);
                 if (!status)
@@ -151,6 +162,7 @@ namespace ks::behavior_analysis
                 row.capturedBytes = snapshot.capturedBytes;
                 row.unavailablePages = snapshot.unavailablePages;
                 row.complete = snapshot.completeRange;
+                row.savedUtc = snapshot.segmentCreatedUtc100ns; // 段头里的保存时间，计划里的 QPC 不换算成墙钟。
                 if (const auto* target = snapshot.plan.find("target"))
                 {
                     std::uint64_t value = 0; // 计划里的数值字段。
@@ -430,7 +442,7 @@ namespace ks::behavior_analysis
                 workspace->results()->addWidget(m_status);
                 m_segments = new ks::ui::TableActionTableView(workspace); // 段列表：选中即读。
                 m_segments->setObjectName(QStringLiteral("behavior_analysis_memory_payload_segments"));
-                m_segmentModel = new QStandardItemModel(0, 5, m_segments);
+                m_segmentModel = new QStandardItemModel(0, 6, m_segments); // 段号、保存时间、进程、起点、字节、完整性。
                 m_segments->setSelectionMode(QAbstractItemView::SingleSelection);
                 m_segments->setSelectionBehavior(QAbstractItemView::SelectRows);
                 m_segments->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -439,8 +451,8 @@ namespace ks::behavior_analysis
                 capabilities.actionBar = ks::ui::TableActionBarMode::Compact;
                 capabilities.headerClickSorting = false;
                 ks::ui::ResultTableHost::ensure(m_segments)->bindModel(m_segmentModel,
-                    {{0, QStringLiteral("ordinal")}, {1, QStringLiteral("process")}, {2, QStringLiteral("base")},
-                        {3, QStringLiteral("bytes")}, {4, QStringLiteral("complete")}}, capabilities);
+                    {{0, QStringLiteral("ordinal")}, {1, QStringLiteral("saved_at")}, {2, QStringLiteral("process")},
+                        {3, QStringLiteral("base")}, {4, QStringLiteral("bytes")}, {5, QStringLiteral("complete")}}, capabilities);
                 ks::ui::ApplyTablePresentation(m_segments);
                 workspace->results()->addWidget(m_segments, 1);
                 m_summary = new QLabel(workspace); // 本段读取摘要，一句话结论。
@@ -598,6 +610,7 @@ namespace ks::behavior_analysis
                         {
                             QList<QStandardItem*> items{
                                 new QStandardItem(QString::number(row.ordinal)),
+                                new QStandardItem(FormatProcessStartTime(row.savedUtc)), // 本地时间；段头缺值时显示“未知”。
                                 new QStandardItem(row.pid ? FormatProcessInstance(static_cast<std::uint32_t>(row.pid), row.creation)
                                     : sourceText(QStringLiteral("未知"))),
                                 new QStandardItem(QStringLiteral("0x%1").arg(QString::number(row.base, 16).toUpper())),
@@ -627,12 +640,32 @@ namespace ks::behavior_analysis
                                 : QStringLiteral("共 %1 段。选中一段即可读取。")).arg(result.rows.size()));
                         }
                         updateActions();
+                        if (!result.rows.empty())
+                        {
+                            // 默认选中最新一段；选中会触发“选中即读”，排到列段任务收尾之后，避免读取被当前任务挡住。
+                            QTimer::singleShot(0, this, [this]() { selectNewestSegment(); });
+                        }
                         return true;
                     },
                     [this](std::exception_ptr) {
                         m_progress->finish();
                         setStatus(sourceText(QStringLiteral("列出内存段时出错，请重试。")), true);
                     });
+            }
+
+            // selectNewestSegment：
+            // - 作用：列段完成后选中列表最后一行（段号最大、最新保存的一段），并滚动到可见；
+            // - 调用：列段结果回调排队调用；用户已经手动选了某一段时保持原选择；
+            // - 入参/返回：无。选中后由“选中即读”同步段号并读取。
+            void selectNewestSegment()
+            {
+                const int rows = m_segmentModel->rowCount(); // 当前列出的段数。
+                if (rows == 0 || m_segments->selectionModel()->hasSelection())
+                {
+                    return;
+                }
+                m_segments->selectRow(rows - 1);
+                m_segments->scrollTo(m_segmentModel->index(rows - 1, 0));
             }
 
             // 技术详情入口文字随展开状态切换。
@@ -755,7 +788,8 @@ namespace ks::behavior_analysis
                 m_cancel->setToolTip(sourceText(QStringLiteral("取消读取，保留上次的结果。")));
                 m_close->setText(sourceText(QStringLiteral("关闭")));
                 m_close->setToolTip(sourceText(QStringLiteral("关闭窗口。")));
-                m_segmentModel->setHorizontalHeaderLabels({sourceText(QStringLiteral("段号")), sourceText(QStringLiteral("进程")),
+                m_segmentModel->setHorizontalHeaderLabels({sourceText(QStringLiteral("段号")), sourceText(QStringLiteral("保存时间")),
+                    sourceText(QStringLiteral("进程")),
                     sourceText(QStringLiteral("起始地址")), sourceText(QStringLiteral("读到 / 计划字节")), sourceText(QStringLiteral("是否完整"))});
                 m_report->setPlaceholderText(sourceText(QStringLiteral("读取后显示读取计划、逐页诊断与校验值。")));
                 retranslateDetails();

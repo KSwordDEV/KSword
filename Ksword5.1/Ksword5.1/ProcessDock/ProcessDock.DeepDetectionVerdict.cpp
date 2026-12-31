@@ -4,7 +4,7 @@
 // ProcessDock.DeepDetectionVerdict.cpp
 // 作用：进程›深度隐藏进程检测的“进程列表”结果页接入统一列表骨架——
 //      带计数的判定筛选标签（全部 / 需关注 / 差异）、判定列、被标出进程的“原因 / 建议”说明条、
-//      页底采集摘要行，以及首页“隐藏进程（快速）”带筛选跳转。
+//      浮在进程列表底部的采集摘要覆盖层，以及首页“隐藏进程（快速）”带筛选跳转。
 // 判定规则（只读本次检测已采集的观测，不新增查询）：
 // - 隐藏：至少一种进程视图看不到（检测结果写“疑似隐藏”或只在内核枚举中出现）→ 可疑；
 //   这个 PID 的内核不一致记录按风险中心评分达到高危时提升为高危；
@@ -17,12 +17,17 @@
 // 处置动作只走表格右键菜单（复制选中行等），说明条不放按钮。
 // ============================================================
 
+#include "../UI/CollectionSummaryOverlay.h"
 #include "../UI/VerdictAdapters.h"
 #include "../UI/VerdictPresentation.h"
 
+#include <QEvent>
 #include <QItemSelectionModel>
+#include <QObject>
+#include <QPointer>
 #include <QStringList>
 #include <QVBoxLayout>
+#include <QWidget>
 
 #include <algorithm>
 #include <cstdint>
@@ -85,6 +90,54 @@ namespace
         result.verdict = Ksword::Evidence::ClassifyArkRiskVerdict(maxScore, false, noticeFlags);
         return result;
     }
+
+    // kFooterGap：说明条出现时页底区与上方结果区之间的间距（与其它列表页说明条前的布局间距一致）。
+    constexpr int kFooterGap = 6;
+
+    // FooterGapFollower：让页底区的上边距跟随说明条显隐（说明条显示时留 kFooterGap，隐藏时为 0）。
+    // - 页底区自身的显隐由检测面板按结果页控制，这里只管上边距，两者互不干扰；
+    // - 监听说明条的 ShowToParent / HideToParent：说明条自己 show/hide（选中行变化、用户关闭说明条、设置里重新开启）
+    //   都会收到，页底区随结果页隐藏时也能收到，不依赖页面在哪条路径上刷新说明条；
+    // - 挂在说明条下（随说明条释放），不使用 Q_OBJECT。
+    // 调用方式：new FooterGapFollower(footerLayout, guidanceStrip)；构造时按说明条当前状态设置一次。
+    class FooterGapFollower final : public QObject
+    {
+    public:
+        // 构造函数作用：记下页底区布局并监听说明条。入参 layout：页底区布局；strip：说明条（同时作父对象）。
+        FooterGapFollower(QVBoxLayout* layout, QWidget* strip)
+            : QObject(strip)
+            , m_layout(layout)
+        {
+            strip->installEventFilter(this);
+            applyGap(!strip->isHidden());
+        }
+
+        // eventFilter 作用：说明条显示 / 隐藏时改页底区上边距；不拦截任何事件（始终返回 false）。
+        bool eventFilter(QObject* watched, QEvent* event) override
+        {
+            if (event->type() == QEvent::ShowToParent)
+            {
+                applyGap(true);
+            }
+            else if (event->type() == QEvent::HideToParent)
+            {
+                applyGap(false);
+            }
+            return QObject::eventFilter(watched, event);
+        }
+
+    private:
+        // applyGap 作用：按说明条是否显示设置页底区上边距；布局已释放时不处理。入参 stripShown：说明条是否显示。
+        void applyGap(const bool stripShown)
+        {
+            if (!m_layout.isNull())
+            {
+                m_layout->setContentsMargins(0, stripShown ? kFooterGap : 0, 0, 0);
+            }
+        }
+
+        QPointer<QVBoxLayout> m_layout; // m_layout：页底区布局（页底区释放后自动置空）。
+    };
 }
 
 ksword::detection::ProcessDetectionPane* ProcessDock::VerdictPages::createDeepDetectionPane(
@@ -118,18 +171,31 @@ ksword::detection::ProcessDetectionPane* ProcessDock::VerdictPages::createDeepDe
     });
     state->filterBar = filterBar;
 
-    // 页底区：说明条（默认隐藏，只在选中被标出的进程时出现）与摘要行，放在结果区下方。
+    // 页底区：只放说明条（默认隐藏，只在选中被标出的进程时出现），放在结果区下方。
+    // 上边距跟随说明条：说明条显示时与结果区隔开 6px（面板根布局间距为 0），隐藏时为 0，不在结果区下方留空白带。
     auto* const footer = new QWidget(dock.m_deepDetectionShell);
     auto* const footerLayout = new QVBoxLayout(footer);
-    footerLayout->setContentsMargins(0, 6, 0, 0);
+    footerLayout->setContentsMargins(0, 0, 0, 0);
     footerLayout->setSpacing(6);
     auto* const guidanceStrip = new ks::ui::VerdictGuidanceStrip(footer);
-    auto* const summaryLine = new ks::ui::CollectionSummaryLine(footer);
-    summaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("等待检测")));
     footerLayout->addWidget(guidanceStrip, 0);
-    footerLayout->addWidget(summaryLine, 0);
+    new FooterGapFollower(footerLayout, guidanceStrip);
     state->footer = footer;
     state->guidanceStrip = guidanceStrip;
+
+    // 摘要行不进页底区：浮在进程列表视口底部（覆盖层），指针靠近时淡出，摘要起点处出现 ⓘ 图标，
+    // 悬停查看、单击复制完整摘要；切到其它结果页时随进程列表一起隐藏。没有进程列表时退回页底区。
+    auto* const summaryLine = new ks::ui::CollectionSummaryLine(
+        table != nullptr ? static_cast<QWidget*>(table) : footer);
+    summaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("等待检测")));
+    if (table != nullptr)
+    {
+        ks::ui::AttachCollectionSummaryOverlay(summaryLine, table);
+    }
+    else
+    {
+        footerLayout->addWidget(summaryLine, 0);
+    }
     state->summaryLine = summaryLine;
 
     // 检测面板：筛选标签与页底区只在“进程列表”结果页显示（面板切页时负责显隐）。

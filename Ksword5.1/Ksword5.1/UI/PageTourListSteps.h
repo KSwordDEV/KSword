@@ -23,7 +23,8 @@ namespace ks::ui
     QWidget* FindVisibleListFilterBar(QWidget* scope);
 
     // AppendListSkeletonTourSteps：
-    // - 作用：围绕筛选标签所在页面追加列表页三步：筛选标签、判定列（页面有判定列时）、原因与建议；
+    // - 作用：围绕筛选标签所在页面追加列表页三步：筛选标签、判定列（页面有判定列时）、原因与建议
+    //   （用户在说明条上或设置里关闭了原因与建议时不追加这一步）；
     // - 调用：页面引导组装完自己的步骤后调用一次；
     // - 传入 steps：要追加的步骤表；filterBar：可见的筛选标签（为空时不追加）；
     //   contentRoot：查找范围上限（所属 Dock 内容或独立窗口，可为空）；

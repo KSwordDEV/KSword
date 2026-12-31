@@ -3,21 +3,24 @@
 // ============================================================
 // KernelObjectTypeProcedureTab.Verdict.cpp
 // 作用：内核›对象命名空间›ObjectType 方法指针接入统一列表骨架——
-//      判定列、带计数筛选标签、被标出行的“原因 / 建议”说明条、页底采集摘要行，
+//      判定列、带计数筛选标签、被标出行的“原因 / 建议”说明条、浮在表格底部的采集摘要覆盖层，
 //      以及首页或功能目录带筛选跳转时切换筛选标签。
 // 判定规则（只读已采集的风险位，不新增查询）：
-// - 等级统一交给 ks::ui::integrity::verdictLevelOf(有效风险位)，与统一审计页的 ObjectType 行同一规则；
+// - 等级统一交给 ks::ui::integrity::verdictLevelOf(有效风险位)，即 shared/evidence 判定表只按风险位的判定，
+//   与统一审计页的 ObjectType 行同一规则；
 //   有效风险位见 effectiveRisk：布局没通过运行时自验证时只剩 LAYOUT_UNVERIFIED，于是整页都是“无法检查”；
 // - 高危行再按 HIDDEN_HOOK 分成“隐藏行为”与“高危”两种文字，等级都是高危，都计入需关注；
+//   判定表给出可疑的行（如单独的“目标不在可执行节”）判“可疑”，同样计入需关注；
 //   （“存在隐藏行为”在语言包里是风险文字的前缀片段，英文为小写短语，不适合作标签，这里用“隐藏行为”）；
 // - 风险位为 0：读取失败 → 无法检查；空指针或本类型做过类型内一致性检查 → 正常；其余 → 未见异常。
 // 处置动作只走原右键菜单（复制当前行 / 复制全部行 / 反汇编此处 / 在驱动页定位模块），说明条不放按钮。
-// 页底摘要行是本页唯一的采集状态显示（工具栏不再放状态文字）。
+// 摘要行（表格底部覆盖层）是本页唯一的采集状态显示（工具栏不再放状态文字）。
 // ============================================================
 
 #include "KernelDock.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/CollectionSummaryLine.h"
+#include "../UI/CollectionSummaryOverlay.h"
 #include "../UI/IntegrityRiskPresentation.h"
 #include "../UI/ResultFilterBar.h"
 #include "../UI/VerdictGuidanceStrip.h"
@@ -47,9 +50,10 @@ namespace
         NoFinding = 0,  // 风险位为 0、非空指针，本类型没有类型内一致性检查：未见异常。
         Trusted,        // 风险位为 0，且为空指针或本类型做过一致性检查：正常。
         Unverifiable,   // 读取失败、布局未通过自验证，或只带“本机做不了”的风险位：无法检查。
-        Notice,         // 其它非高危风险位（如指针不在任何已加载模块内）：提示。
-        Danger,         // 高危风险位但没有 HIDDEN_HOOK（如目标不在可执行节）：高危。
-        HiddenBehavior  // 高危且带 HIDDEN_HOOK（二级方法指针被改到别处）：隐藏行为。
+        Notice,         // 判定表给出提示的风险位（如指针不在任何已加载模块内）：提示。
+        Danger,         // 判定表给出高危但没有 HIDDEN_HOOK（如入口跳板）：高危。
+        HiddenBehavior, // 高危且带 HIDDEN_HOOK（二级方法指针被改到别处）：隐藏行为。
+        Suspicious      // 判定表给出可疑（如单独的“目标不在可执行节”）：可疑。追加在末尾，已有类别的整数值不变。
     };
 
     // kProcedureVerdictKindRole：判定单元格上保存判定类别（int）的数据角色；
@@ -68,7 +72,7 @@ namespace
     // 返回：判定类别。
     ProcedureVerdictKind procedureVerdictKindOf(const std::uint32_t effectiveRiskFlags, const std::uint32_t entryFlags)
     {
-        // level：完整性风险位的统一判定等级（只看风险位的版本不会给出“可疑”）。
+        // level：完整性风险位的统一判定等级（共享判定表只按风险位的判定，可能是提示 / 可疑 / 高危）。
         const ks::ui::VerdictLevel level = ks::ui::integrity::verdictLevelOf(effectiveRiskFlags);
         switch (level)
         {
@@ -78,8 +82,9 @@ namespace
                 ? ProcedureVerdictKind::HiddenBehavior
                 : ProcedureVerdictKind::Danger;
         case ks::ui::VerdictLevel::Suspicious:
+            // 判定表给出可疑（如单独的“目标不在可执行节”）：计入需关注，不能降成提示。
+            return ProcedureVerdictKind::Suspicious;
         case ks::ui::VerdictLevel::Notice:
-            // 只看风险位的版本不返回“可疑”；万一出现也按“提示”显示，不另造本页没有的类别。
             return ProcedureVerdictKind::Notice;
         case ks::ui::VerdictLevel::Unverifiable:
             return ProcedureVerdictKind::Unverifiable;
@@ -111,6 +116,8 @@ namespace
         case ProcedureVerdictKind::HiddenBehavior:
         case ProcedureVerdictKind::Danger:
             return ks::ui::VerdictLevel::Danger;
+        case ProcedureVerdictKind::Suspicious:
+            return ks::ui::VerdictLevel::Suspicious;
         case ProcedureVerdictKind::Notice:
             return ks::ui::VerdictLevel::Notice;
         case ProcedureVerdictKind::Unverifiable:
@@ -131,6 +138,8 @@ namespace
             return ks::i18n::sourceText(QStringLiteral("隐藏行为"));
         case ProcedureVerdictKind::Danger:
             return ks::i18n::sourceText(QStringLiteral("高危"));
+        case ProcedureVerdictKind::Suspicious:
+            return ks::i18n::sourceText(QStringLiteral("可疑"));
         case ProcedureVerdictKind::Notice:
             return ks::i18n::sourceText(QStringLiteral("提示"));
         case ProcedureVerdictKind::Unverifiable:
@@ -193,12 +202,12 @@ QWidget* KernelObjectTypeProcedureTab::createVerdictFilterBar()
         QString::fromLatin1(ks::ui::kVerdictFilterUnverifiable),
         ks::ui::VerdictLevel::Unverifiable));
 
-    // 标签：默认“全部”，与旧页面默认显示全部行一致；需关注只含隐藏行为与高危（本页没有可疑一级）。
+    // 标签：默认“全部”，与旧页面默认显示全部行一致；需关注含隐藏行为、高危与可疑（统一规则）。
     m_verdictFilterBar = new ks::ui::ResultFilterBar(this);
     m_verdictFilterBar->setFilters({
         {QString::fromLatin1(ks::ui::kVerdictFilterAll), ks::i18n::sourceText(QStringLiteral("全部")), QString()},
         {QString::fromLatin1(ks::ui::kVerdictFilterAttention), ks::i18n::sourceText(QStringLiteral("需关注")),
-            ks::i18n::sourceText(QStringLiteral("隐藏行为或高危的方法指针"))},
+            ks::i18n::sourceText(QStringLiteral("隐藏行为、高危或可疑的方法指针"))},
         {kFilterHiddenHook, ks::i18n::sourceText(QStringLiteral("隐藏行为")),
             ks::i18n::sourceText(QStringLiteral("方法指针被改到别处，只查类型地址看不出"))},
         {QString::fromLatin1(ks::ui::kVerdictFilterUnverifiable), ks::i18n::sourceText(QStringLiteral("无法检查")),
@@ -226,11 +235,14 @@ void KernelObjectTypeProcedureTab::installVerdictPanels(QVBoxLayout* rootLayout)
     // 主题切换后按判定列重新给高危行着底色；颜色没变时共享实现直接返回。
     ks::ui::InstallVerdictRowTintRefresh(m_table, kVerdictColumn);
 
-    // 说明条与摘要行放在表格下方；说明条默认隐藏，只在选中被标出的行时出现。
+    // 说明条放在表格下方；默认隐藏，只在选中被标出的行时出现。
     m_guidanceStrip = new ks::ui::VerdictGuidanceStrip(this);
-    m_summaryLine = new ks::ui::CollectionSummaryLine(this);
     rootLayout->addWidget(m_guidanceStrip, 0);
-    rootLayout->addWidget(m_summaryLine, 0);
+
+    // 摘要行不进页面布局：浮在方法指针表视口底部（覆盖层），指针靠近时淡出，摘要起点处出现 ⓘ 图标，
+    // 悬停查看、单击复制完整摘要（含 toolTip 里的诊断细节）。文字由摘要刷新写入，覆盖层随文字重排。
+    m_summaryLine = new ks::ui::CollectionSummaryLine(m_table);
+    ks::ui::AttachCollectionSummaryOverlay(m_summaryLine, m_table);
 
     // 选中变化：按新的当前行刷新说明条（正常、未见异常的行会把说明条隐藏）。
     connect(m_table, &QTableWidget::itemSelectionChanged, this, [this]() {
@@ -327,6 +339,7 @@ void KernelObjectTypeProcedureTab::refreshVerdictSummary()
     // 逐行统计判定：分项计数互不重叠，“高危”不含已单列的“隐藏行为”。
     int hiddenCount = 0;       // hiddenCount：隐藏行为（带 HIDDEN_HOOK 的高危）行数。
     int dangerCount = 0;       // dangerCount：不带 HIDDEN_HOOK 的高危行数。
+    int suspiciousCount = 0;   // suspiciousCount：可疑行数（判定表给出可疑，如单独的“目标不在可执行节”）。
     int noticeCount = 0;       // noticeCount：提示行数。
     int unverifiableCount = 0; // unverifiableCount：无法检查的行数。
     int attentionCount = 0;    // attentionCount：需关注行数（统一规则：可疑或高危）。
@@ -347,6 +360,10 @@ void KernelObjectTypeProcedureTab::refreshVerdictSummary()
         else if (kind == ProcedureVerdictKind::Danger)
         {
             ++dangerCount;
+        }
+        else if (kind == ProcedureVerdictKind::Suspicious)
+        {
+            ++suspiciousCount;
         }
         else if (kind == ProcedureVerdictKind::Notice)
         {
@@ -401,6 +418,10 @@ void KernelObjectTypeProcedureTab::refreshVerdictSummary()
     if (dangerCount > 0)
     {
         summary.breakdown << ks::i18n::sourceText(QStringLiteral("高危 %1")).arg(dangerCount);
+    }
+    if (suspiciousCount > 0)
+    {
+        summary.breakdown << ks::i18n::sourceText(QStringLiteral("可疑 %1")).arg(suspiciousCount);
     }
     if (noticeCount > 0)
     {
@@ -526,7 +547,9 @@ void KernelObjectTypeProcedureTab::refreshVerdictGuidance()
                     kernelText("kernel.object_type_proc.header.state", QStringLiteral("状态")),
                     stateText(row));
 
-            if (kind == ProcedureVerdictKind::HiddenBehavior || kind == ProcedureVerdictKind::Danger)
+            if (kind == ProcedureVerdictKind::HiddenBehavior
+                || kind == ProcedureVerdictKind::Danger
+                || kind == ProcedureVerdictKind::Suspicious)
             {
                 why = evidenceText;
                 advice = ks::i18n::sourceText(QStringLiteral("右键反汇编此处查看落点，再在驱动页定位模块核对签名。"));

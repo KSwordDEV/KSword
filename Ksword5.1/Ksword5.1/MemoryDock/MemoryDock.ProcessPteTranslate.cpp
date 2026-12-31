@@ -429,6 +429,11 @@ void MemoryDock::initializeProcessPteTranslateTab()
         m_processPteTranslateTable,
         m_processPteTranslateDetailEditor,
         m_tabProcessPteTranslate);
+    // 自适应详情：条件满足时翻译详情显示在主窗口右侧面板（标题“详情 · PTE / VA 翻译”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_processPteTranslateDetailEditor,
+        QStringLiteral("memory.pte_translate"),
+        QStringLiteral("PTE / VA 翻译"));
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
 

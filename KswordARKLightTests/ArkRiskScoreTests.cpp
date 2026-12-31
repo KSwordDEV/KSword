@@ -11,7 +11,8 @@
 // 断言条数（scripts/ksword-expected-suites.json 的 minAssertions 依据，全部无条件执行）：
 //   阈值 3、截断 5、状态行 2、提示位 8、内存 9x3、交叉视图 13x3、驱动 14x2、钩子 11、
 //   回调 16、写入审计 9、判定边界 13、判定谓词 5x3、来源分组 12+6、筛选 id 6+5x2+5x2、
-//   筛选矩阵 8x10、分组计数 8x5+2、计数累加 7、合并规则 9，合计 358。
+//   筛选矩阵 8x10、分组计数 8x5+2、计数累加 8、合并规则 9、行顺序 8，合计 367；
+//   再加判定表（ArkRiskVerdictRulesTests.cpp，同一套件）183 条，套件总计 550。
 // 每张表的行数都有 static_assert 守住，改表必须同步改上面的合计和清单。
 
 #include "TestSupport.h"
@@ -42,6 +43,7 @@ using Ksword::Evidence::ArkRiskGroupRetainedOnMerge;
 using Ksword::Evidence::ArkRiskRowCountsInGroup;
 using Ksword::Evidence::ArkRiskRowFacts;
 using Ksword::Evidence::ArkRiskRowMatchesFilter;
+using Ksword::Evidence::ArkRiskRowRanksBefore;
 using Ksword::Evidence::ArkRiskSourceGroup;
 using Ksword::Evidence::ArkRiskSourceGroupExpectedSources;
 using Ksword::Evidence::ArkRiskSourceGroupFilterId;
@@ -604,7 +606,7 @@ void TestCountsInGroup(KswordTests::Suite& suite) {
         L"group count: a status row never counts in its group");
 }
 
-// TestTally：7 条。Unavailable 不计入任何字段。
+// TestTally：8 条。Unavailable 不计入 total 与四个细分桶，只计入 unverifiable。
 void TestTally(KswordTests::Suite& suite) {
     // tally：依次累加 高危、可疑、提示、低风险、低风险、无法检查、高危。
     ArkRiskTally tally;
@@ -625,6 +627,7 @@ void TestTally(KswordTests::Suite& suite) {
     suite.expect(tally.lowRisk == 2, L"tally: two low-risk rows");
     suite.expect(tally.total == tally.danger + tally.suspicious + tally.notice + tally.lowRisk,
         L"tally: total equals the sum of the four buckets");
+    suite.expect(tally.unverifiable == 1, L"tally: the unavailable row counts only as unverifiable");
 }
 
 // MergeRow：合并规则真值表的一行。
@@ -659,7 +662,47 @@ void TestMergeRule(KswordTests::Suite& suite) {
     }
 }
 
+// ------------------------------------------------------------
+// 七、行顺序（风险中心采集结果与快照合并共用）。
+// ------------------------------------------------------------
+
+// RankRow：两行的判定与分数，以及左行是否应排在右行之前。
+struct RankRow final {
+    ArkRiskVerdict leftVerdict;   // 左行判定
+    double leftScore;             // 左行分数
+    ArkRiskVerdict rightVerdict;  // 右行判定
+    double rightScore;            // 右行分数
+    bool expectedBefore;          // 左行是否排在右行之前
+    const wchar_t* label;         // ASCII 断言标签
+};
+
+// kRankRows：先比判定再比分数；判定表下限抬上来的低分高危行必须排在高分可疑行之前。
+constexpr RankRow kRankRows[] = {
+    {ArkRiskVerdict::Danger, 53.5, ArkRiskVerdict::Suspicious, 60.0, true, L"rank: floor-raised danger row precedes a higher-score suspicious row"},
+    {ArkRiskVerdict::Suspicious, 60.0, ArkRiskVerdict::Danger, 53.5, false, L"rank: suspicious row does not precede a danger row"},
+    {ArkRiskVerdict::Suspicious, 60.0, ArkRiskVerdict::Suspicious, 50.0, true, L"rank: same verdict orders by score, higher first"},
+    {ArkRiskVerdict::Suspicious, 50.0, ArkRiskVerdict::Suspicious, 60.0, false, L"rank: same verdict, lower score does not come first"},
+    {ArkRiskVerdict::Notice, 40.0, ArkRiskVerdict::Notice, 40.0, false, L"rank: identical rows are unordered (strict weak order)"},
+    {ArkRiskVerdict::Notice, 0.0, ArkRiskVerdict::LowRisk, 45.0, true, L"rank: notice precedes low risk even with a lower score"},
+    {ArkRiskVerdict::LowRisk, 10.0, ArkRiskVerdict::Unavailable, 72.0, true, L"rank: unavailable rows sort last even with a high score"},
+    {ArkRiskVerdict::Unavailable, 72.0, ArkRiskVerdict::LowRisk, 10.0, false, L"rank: unavailable row does not precede a low-risk row"},
+};
+static_assert(std::size(kRankRows) == 8U, "rank table row count is part of the assertion total");
+
+// TestRowRanking：每行 1 条，共 8 条。
+void TestRowRanking(KswordTests::Suite& suite) {
+    for (const RankRow& row : kRankRows) {
+        // before：本行输入下左行是否排在右行之前的实测结果。
+        const bool before = ArkRiskRowRanksBefore(row.leftVerdict, row.leftScore, row.rightVerdict, row.rightScore);
+        suite.expect(before == row.expectedBefore, row.label);
+    }
+}
+
 }  // namespace
+
+// RunArkRiskVerdictRuleChecks：判定表断言（定义在 ArkRiskVerdictRulesTests.cpp），计入本套件。
+// 调用：入参 suite 为本套件；无返回值。
+void RunArkRiskVerdictRuleChecks(KswordTests::Suite& suite);
 
 // RunArkRiskScoreTests：套件入口，由 KswordARKLightTests.cpp 的 wmain 累加失败计数。
 // 调用：无入参；返回失败断言条数，0 表示全部通过。
@@ -680,6 +723,8 @@ int RunArkRiskScoreTests() {
     TestCountsInGroup(suite);
     TestTally(suite);
     TestMergeRule(suite);
+    TestRowRanking(suite);
+    RunArkRiskVerdictRuleChecks(suite);
     suite.report();
     return suite.failures();
 }

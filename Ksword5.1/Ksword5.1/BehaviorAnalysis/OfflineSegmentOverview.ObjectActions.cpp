@@ -4,6 +4,7 @@
 #include "BehaviorAnalysisPropagationText.h"
 #include "AnalysisMemoryRangeDialog.h"
 #include "DataWriteWatchPage.h"
+#include "OfflineSegmentObjects.h"
 #include "PassiveApiCapturePane.h"
 #include "../MainWindow.h"
 #include "../Framework/DestructiveActionConfirmation.h"
@@ -548,8 +549,28 @@ namespace ks::behavior_analysis
             }
             updateSelectedObjectActions();
         };
+        // 进程节点按 PID + 创建时间在采样对象字典里反查唯一编号；采样登记了机器与启动标识时才返回强对象。
+        // 线程节点没有对象字典来源，不返回。图在使用前会再次核对采样、PID 与创建时间。
+        callbacks.resolveObject = [](const PropagationObjectContext& context) -> std::optional<ObjectSelection>
+        {
+            if (!context.snapshot || context.node.tid || context.node.pid == 0 || context.node.pid > UINT32_MAX)
+            {
+                return std::nullopt;
+            }
+            const auto& objects = context.snapshot->objects; // 节点所属快照的对象字典。
+            const auto pid = static_cast<quint32>(context.node.pid); // 节点记录的进程 PID。
+            const auto objectId = FindOfflineProcessObjectId(objects, pid, context.node.processCreation); // 唯一编号。
+            if (!objectId)
+            {
+                return std::nullopt;
+            }
+            ObjectSelection subject; // 字典条目与采样环境组成的强对象。
+            subject.sample = {QUuid(context.snapshot->projectId), QUuid(context.snapshot->sampleId)};
+            subject.process = ProcessObjectRef{*objectId, objects.machineId, objects.bootId, pid, context.node.processCreation};
+            return subject.isValid() ? std::optional<ObjectSelection>(subject) : std::nullopt;
+        };
         // 节点菜单的“对象证据”使用真正的子菜单，由证据面板的同一个对象菜单填充。
-        // 该项只在 resolveObject 能把节点解析成同采样强对象时出现；读侧还没有对象字典，暂不接 resolveObject。
+        // 该项只在 resolveObject 能把节点解析成同采样强对象时出现。
         callbacks.populateEvidenceMenu = [objectMenu = QPointer<ObjectContextMenu>(m_objectMenu)](QMenu* menu,
             const ObjectMenuRef& ref)
         {

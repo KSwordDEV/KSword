@@ -27,6 +27,9 @@ def main():
         'if errorlevel 1 exit /b 1\n'
         # 教程面板成员函数拆在独立翻译单元，同样只编译不链接。
         f'cl {common} /c {includes} /I"{APP / "include/ads"}" "{APP / "UI/MouselessNavigationTutorial.cpp"}" /Fo:tutorial.obj\n'
+        'if errorlevel 1 exit /b 1\n'
+        # 无鼠标“打开菜单”与侧栏“更多操作”共用的当前行右键菜单入口，同样只编译不链接。
+        f'cl {common} /c {includes} "{APP / "UI/ItemViewContextMenu.cpp"}" /Fo:item-context-menu.obj\n'
         'exit /b %errorlevel%\n', encoding='utf-8')
     result = subprocess.run(['cmd', '/d', '/c', str(script)], cwd=work,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
