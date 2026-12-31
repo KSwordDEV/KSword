@@ -5604,6 +5604,7 @@
     <ClInclude Include="NetworkDock\NetworkArpEntryDialog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="NetworkDock\HttpsRootTrustRow.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="UI\VerdictTableSupport.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -5649,6 +5650,7 @@
     <ClInclude Include="UI\CollectionSummaryOverlay.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="UI\FeatureRiskTabMarker.h"><Filter>Header Files</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp">
@@ -6022,6 +6024,7 @@
     <ClCompile Include="NetworkDock\NetworkArpEntryDialog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="NetworkDock\HttpsRootTrustRow.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\VerdictTableSupport.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -6099,6 +6102,7 @@
     </ClCompile>
     <ClCompile Include="UI\DriverUnavailableNotice.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\ResultViewStateOverlay.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="UI\FeatureRiskTabMarker.cpp"><Filter>Source Files</Filter></ClCompile>
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>

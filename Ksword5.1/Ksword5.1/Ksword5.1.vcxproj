@@ -2736,6 +2736,7 @@
     <ClInclude Include="FileDock\FileMetadataEditorForms.h" />
     <ClInclude Include="FileDock\FileAnalysisResultWindow.h" />
     <ClInclude Include="NetworkDock\NetworkArpEntryDialog.h" />
+    <ClInclude Include="NetworkDock\HttpsRootTrustRow.h" />
     <ClInclude Include="UI\VerdictTableSupport.h" />
     <ClInclude Include="UI\VerdictAdapters.h" />
     <ClInclude Include="ServerDock\ServiceVerdict.h" />
@@ -2751,6 +2752,7 @@
     <ClInclude Include="UI\DetailSidePanel.h" />
     <ClInclude Include="UI\CollectionSummaryOverlayLayout.h" />
     <ClInclude Include="UI\CollectionSummaryOverlay.h" />
+    <ClInclude Include="UI\FeatureRiskTabMarker.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp" />
@@ -2878,6 +2880,7 @@
     <ClCompile Include="FileDock\FileAnalysisResultWindow.cpp" />
     <ClCompile Include="ServerDock\ServiceDock.PropertiesForm.cpp" />
     <ClCompile Include="NetworkDock\NetworkArpEntryDialog.cpp" />
+    <ClCompile Include="NetworkDock\HttpsRootTrustRow.cpp" />
     <ClCompile Include="UI\VerdictTableSupport.cpp" />
     <ClCompile Include="UI\VerdictAdapters.cpp" />
     <ClCompile Include="ServerDock\ServiceVerdict.cpp" />
@@ -2905,6 +2908,7 @@
     <ClCompile Include="UI\CollectionSummaryOverlayLayout.cpp" />
     <ClCompile Include="UI\DriverUnavailableNotice.cpp" />
     <ClCompile Include="UI\ResultViewStateOverlay.cpp" />
+    <ClCompile Include="UI\FeatureRiskTabMarker.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>
