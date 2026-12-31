@@ -55,6 +55,9 @@ class QEvent;
 namespace ks::ui
 {
     class AsyncOperation;
+    class EnumValueCombo;        // 启动类型、失败动作的命名取值下拉框。
+    class NumericValueEdit;      // 恢复页天数、分钟数输入框。
+    class ParameterFieldRow;     // 属性页字段行句柄，按当前选择显隐整行。
     class ResultFilterBar;       // 判定筛选标签（全部 / 需关注 / 隐藏 / 签名不可信 / 无签名）。
     class CollectionSummaryLine; // 页底采集摘要行。
     class VerdictGuidanceStrip;  // 表格下方的“原因 / 建议”说明条。
@@ -471,8 +474,9 @@ private:
     QLineEdit* m_generalDisplayNameEdit = nullptr;    // m_generalDisplayNameEdit：显示名编辑框。
     QLineEdit* m_generalBinaryPathEdit = nullptr;     // m_generalBinaryPathEdit：镜像路径只读框。
     QPlainTextEdit* m_generalDescriptionEdit = nullptr; // m_generalDescriptionEdit：描述编辑框。
-    QComboBox* m_generalStartTypeCombo = nullptr;     // m_generalStartTypeCombo：启动类型下拉框。
+    ks::ui::EnumValueCombo* m_generalStartTypeCombo = nullptr; // m_generalStartTypeCombo：启动类型下拉框（自动/手动/禁用）。
     QCheckBox* m_generalDelayedAutoCheck = nullptr;   // m_generalDelayedAutoCheck：延迟自动启动复选框。
+    ks::ui::ParameterFieldRow* m_generalDelayedAutoRow = nullptr; // m_generalDelayedAutoRow：延迟自动启动整行，仅“自动”时显示。
     QLabel* m_generalStateValueLabel = nullptr;       // m_generalStateValueLabel：当前状态标签。
     QLabel* m_generalPidValueLabel = nullptr;         // m_generalPidValueLabel：PID 标签。
     QLabel* m_generalAccountValueLabel = nullptr;     // m_generalAccountValueLabel：账户标签。
@@ -495,17 +499,25 @@ private:
     QLineEdit* m_logonPasswordEdit = nullptr;         // m_logonPasswordEdit：密码编辑框。
     QLineEdit* m_logonConfirmPasswordEdit = nullptr;  // m_logonConfirmPasswordEdit：确认密码编辑框。
     QToolButton* m_logonBrowseButton = nullptr;       // m_logonBrowseButton：浏览帐户按钮。
+    ks::ui::ParameterFieldRow* m_logonDesktopInteractRow = nullptr; // m_logonDesktopInteractRow：桌面交互整行，仅本地系统帐户时显示。
+    QWidget* m_logonCredentialsCard = nullptr;        // m_logonCredentialsCard：帐户与密码卡片，仅选择“此帐户”时显示。
     QToolButton* m_logonApplyButton = nullptr;        // m_logonApplyButton：登录页应用按钮。
     QToolButton* m_logonReloadButton = nullptr;       // m_logonReloadButton：登录页重载按钮。
 
     // 恢复页控件：
     // - 模拟 services.msc 的“恢复”页布局；
     // - 允许修改失败动作、重置周期、命令与失败动作标志。
-    QComboBox* m_recoveryFirstActionCombo = nullptr;  // m_recoveryFirstActionCombo：第一次失败动作下拉框。
-    QComboBox* m_recoverySecondActionCombo = nullptr; // m_recoverySecondActionCombo：第二次失败动作下拉框。
-    QComboBox* m_recoverySubsequentActionCombo = nullptr; // m_recoverySubsequentActionCombo：后续失败动作下拉框。
-    QSpinBox* m_recoveryResetDaysSpin = nullptr;      // m_recoveryResetDaysSpin：重置失败计数天数。
-    QSpinBox* m_recoveryRestartMinutesSpin = nullptr; // m_recoveryRestartMinutesSpin：重启服务延迟分钟。
+    ks::ui::EnumValueCombo* m_recoveryFirstActionCombo = nullptr;  // m_recoveryFirstActionCombo：第一次失败动作下拉框。
+    ks::ui::EnumValueCombo* m_recoverySecondActionCombo = nullptr; // m_recoverySecondActionCombo：第二次失败动作下拉框。
+    ks::ui::EnumValueCombo* m_recoverySubsequentActionCombo = nullptr; // m_recoverySubsequentActionCombo：后续失败动作下拉框。
+    ks::ui::NumericValueEdit* m_recoveryResetDaysEdit = nullptr;      // m_recoveryResetDaysEdit：重置失败计数天数（十进制，0~3650）。
+    ks::ui::NumericValueEdit* m_recoveryRestartMinutesEdit = nullptr; // m_recoveryRestartMinutesEdit：重启服务等待分钟（十进制，0~1440）。
+    ks::ui::ParameterFieldRow* m_recoveryRestartMinutesRow = nullptr; // m_recoveryRestartMinutesRow：重启等待整行，有“重新启动服务”时显示。
+    ks::ui::ParameterFieldRow* m_recoveryRebootMessageRow = nullptr;  // m_recoveryRebootMessageRow：重启消息整行，有“重新启动计算机”时显示。
+    ks::ui::ParameterFieldRow* m_recoveryProgramRow = nullptr;        // m_recoveryProgramRow：程序路径整行，有“运行程序”时显示。
+    ks::ui::ParameterFieldRow* m_recoveryArgumentsRow = nullptr;      // m_recoveryArgumentsRow：命令行参数整行，有“运行程序”时显示。
+    ks::ui::ParameterFieldRow* m_recoveryAppendFailCountRow = nullptr; // m_recoveryAppendFailCountRow：附加失败计数整行，有“运行程序”时显示。
+    QWidget* m_recoveryProgramCard = nullptr;         // m_recoveryProgramCard：程序卡片，没有“运行程序”与“重新启动计算机”时整块隐藏。
     QCheckBox* m_recoveryFailureActionsFlagCheck = nullptr; // m_recoveryFailureActionsFlagCheck：错误停止也执行恢复。
     QLineEdit* m_recoveryRebootMessageEdit = nullptr; // m_recoveryRebootMessageEdit：重启消息编辑框。
     QLineEdit* m_recoveryProgramEdit = nullptr;       // m_recoveryProgramEdit：程序路径编辑框。

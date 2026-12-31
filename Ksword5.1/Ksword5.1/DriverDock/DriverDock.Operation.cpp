@@ -1995,8 +1995,17 @@ void DriverDock::refreshLoadedKernelModuleRecords()
         0,
         kProgress::kIndeterminateProgress);
 
+    // 内核模块页操作进度行：模块枚举是单次系统调用，总数未知，只显示忙碌状态与用时；
+    // 枚举结果落表后由证据进度行接续显示已校验模块数。
+    const DriverPageTask moduleListProgress = beginDriverPageTask(
+        this,
+        kDriverModuleTaskProgressKey,
+        m_refreshModuleButton,
+        QStringLiteral("driver_module_list"),
+        QStringLiteral("正在枚举内核模块"));
+
     QRunnable* collectModuleTask = QRunnable::create(
-        [guardThis, requestTicket, refreshEvent, progress, progressCompleted, progressFailed]()
+        [guardThis, requestTicket, refreshEvent, progress, progressCompleted, progressFailed, moduleListProgress]()
         {
             // 后台线程只做纯数据采集：queryLoadedKernelModuleRecords 是静态成员函数，
             // 只访问 psapi 并产出值类型记录，不触碰任何 QWidget。
@@ -2017,6 +2026,7 @@ void DriverDock::refreshLoadedKernelModuleRecords()
                  requestTicket,
                  refreshEvent,
                  progress, progressCompleted, progressFailed,
+                 moduleListProgress,
                  collectSucceeded,
                  collectedModuleRecords = std::move(collectedModuleRecords),
                  collectErrorText]() mutable
@@ -2025,6 +2035,8 @@ void DriverDock::refreshLoadedKernelModuleRecords()
                     {
                         return;
                     }
+                    // 本轮枚举已返回：结束本轮进度行（较新的刷新已开始新一轮时，这里自动忽略）。
+                    finishDriverPageTask(moduleListProgress);
                     if (!isDriverDockRefreshTicketCurrent(
                         guardThis.data(),
                         kLoadedModuleRefreshTicketProperty,
@@ -2462,9 +2474,17 @@ void DriverDock::stopDriverServiceFromServiceRow(const int rowIndex)
         driverText("driver.operation.stop.starting", QStringLiteral("开始停止驱动服务（SCM）：%1"))
         .arg(serviceNameText));
 
+    // 服务页操作进度行：SCM 停止最长等待 10 秒，无法中途撤回，只显示忙碌状态与用时（不提供取消）。
+    const DriverPageTask stopProgress = beginDriverPageTask(
+        this,
+        kDriverServiceTaskProgressKey,
+        m_refreshServiceButton,
+        QStringLiteral("driver_service_stop"),
+        QStringLiteral("正在停止驱动服务"));
+
     QPointer<DriverDock> guardThis(this);
     const std::wstring serviceNameWide = toWideString(serviceNameText);
-    auto* stopTask = QRunnable::create([guardThis, serviceNameText, serviceNameWide]()
+    auto* stopTask = QRunnable::create([guardThis, serviceNameText, serviceNameWide, stopProgress]()
         {
             ks::service::ServiceStatus finalStatus{};
             std::string errorText;
@@ -2479,12 +2499,14 @@ void DriverDock::stopDriverServiceFromServiceRow(const int rowIndex)
 
             QMetaObject::invokeMethod(
                 guardThis,
-                [guardThis, serviceNameText, stopOk, finalStatus, errorText, errorCode]()
+                [guardThis, serviceNameText, stopOk, finalStatus, errorText, errorCode, stopProgress]()
                 {
                     if (guardThis == nullptr)
                     {
                         return;
                     }
+                    // 停止请求已返回：先收起进度行，再写日志或弹出权限提示。
+                    finishDriverPageTask(stopProgress);
 
                     if (stopOk)
                     {
@@ -2611,9 +2633,17 @@ void DriverDock::scUnloadAndCleanupDriver(
         .arg(serviceNameText, confirmedPath));
     m_scCleanupRunning = true;
 
+    // 服务页操作进度行：停止、删除注册与删除文件依次执行且不可逆，只显示忙碌状态与用时（不提供取消）。
+    const DriverPageTask cleanupProgress = beginDriverPageTask(
+        this,
+        kDriverServiceTaskProgressKey,
+        m_refreshServiceButton,
+        QStringLiteral("driver_service_sc_cleanup"),
+        QStringLiteral("正在卸载并清理驱动"));
+
     QPointer<DriverDock> guardThis(this);
     auto* cleanupTask = QRunnable::create(
-        [guardThis, serviceNameText, confirmedPath]()
+        [guardThis, serviceNameText, confirmedPath, cleanupProgress]()
         {
             const DriverScCleanupResult cleanupResult =
                 driverScUnloadAndCleanup(serviceNameText, confirmedPath);
@@ -2627,13 +2657,15 @@ void DriverDock::scUnloadAndCleanupDriver(
             }
             QMetaObject::invokeMethod(
                 application,
-                [guardThis, serviceNameText, cleanupResult]()
+                [guardThis, serviceNameText, cleanupResult, cleanupProgress]()
                 {
                     if (guardThis == nullptr)
                     {
                         return;
                     }
 
+                    // 清理流程已结束：先收起进度行，再弹出结果对话框。
+                    finishDriverPageTask(cleanupProgress);
                     guardThis->m_scCleanupRunning = false;
                     const QString stageText =
                         driverScCleanupStageText(cleanupResult.stage);
@@ -2811,9 +2843,17 @@ void DriverDock::forceUnloadDriverFromServiceRow(const int rowIndex, const bool 
         driverText("driver.operation.force_unload.starting", QStringLiteral("开始 R0 强制卸载：%1"))
         .arg(driverObjectNameText));
 
+    // 服务页操作进度行：内核卸载请求一经发出无法撤回，只显示忙碌状态与用时（不提供取消）。
+    const DriverPageTask unloadProgress = beginDriverPageTask(
+        this,
+        kDriverServiceTaskProgressKey,
+        m_refreshServiceButton,
+        QStringLiteral("driver_service_force_unload"),
+        QStringLiteral("正在强制卸载驱动"));
+
     QPointer<DriverDock> guardThis(this);
     const std::wstring driverObjectNameWide = driverObjectNameText.toStdWString();
-    auto* unloadTask = QRunnable::create([guardThis, driverObjectNameText, driverObjectNameWide, destructiveCleanup]()
+    auto* unloadTask = QRunnable::create([guardThis, driverObjectNameText, driverObjectNameWide, destructiveCleanup, unloadProgress]()
         {
             unsigned long cleanupFlags = KSWORD_ARK_DRIVER_UNLOAD_FLAG_DIRECT_UNLOAD_CALL;
             if (destructiveCleanup)
@@ -2829,12 +2869,14 @@ void DriverDock::forceUnloadDriverFromServiceRow(const int rowIndex, const bool 
 
             QMetaObject::invokeMethod(
                 guardThis,
-                [guardThis, driverObjectNameText, destructiveCleanup, result]()
+                [guardThis, driverObjectNameText, destructiveCleanup, result, unloadProgress]()
                 {
                     if (guardThis == nullptr)
                     {
                         return;
                     }
+                    // 卸载请求已返回：收起进度行，随后写日志并连带刷新列表。
+                    finishDriverPageTask(unloadProgress);
 
                     const QString resultLine = driverText(
                         "driver.operation.force_unload.result",
@@ -3735,15 +3777,24 @@ void DriverDock::querySelectedModuleKernelSignature()
 
     const std::uint64_t signatureTicket = ++m_moduleSignatureQueryTicket;
     const std::uint64_t evidenceTicket = m_moduleEvidenceQueryTicket;
+    // 内核模块页操作进度行：单次 R0 签名查询，只显示忙碌状态与用时；再次查询会开始新一轮。
+    const DriverPageTask signatureProgress = beginDriverPageTask(
+        this,
+        kDriverModuleTaskProgressKey,
+        m_refreshModuleButton,
+        QStringLiteral("driver_module_signature"),
+        QStringLiteral("正在查询内核签名"));
     QPointer<DriverDock> guardThis(this);
-    auto* queryTask = QRunnable::create([guardThis, moduleName, rawPath, ntPath, moduleBase, signatureTicket, evidenceTicket]()
+    auto* queryTask = QRunnable::create([guardThis, moduleName, rawPath, ntPath, moduleBase, signatureTicket, evidenceTicket, signatureProgress]()
         {
             const ksword::ark::ImageSignatureQueryResult signatureResult =
                 ksword::ark::DriverClient().queryImageSignature(ntPath.toStdWString(), moduleBase);
             QMetaObject::invokeMethod(
                 qApp,
-                [guardThis, moduleName, rawPath, ntPath, moduleBase, signatureTicket, evidenceTicket, signatureResult]()
+                [guardThis, moduleName, rawPath, ntPath, moduleBase, signatureTicket, evidenceTicket, signatureResult, signatureProgress]()
                 {
+                    // 查询已返回：无论结果是否仍对应当前选中行，都结束本轮进度行。
+                    finishDriverPageTask(signatureProgress);
                     if (guardThis.isNull() || guardThis->m_moduleSignatureQueryTicket != signatureTicket
                         || guardThis->m_moduleEvidenceQueryTicket != evidenceTicket)
                     {
@@ -3838,9 +3889,17 @@ void DriverDock::forceUnloadDriverFromModuleRow(
                 QStringLiteral("强制卸载 DriverObject")))
         .arg(moduleNameText, formatCompactAddress(moduleBaseValue)));
 
+    // 内核模块页操作进度行：内核清理请求一经发出无法撤回，只显示忙碌状态与用时（不提供取消）。
+    const DriverPageTask moduleUnloadProgress = beginDriverPageTask(
+        this,
+        kDriverModuleTaskProgressKey,
+        m_refreshModuleButton,
+        QStringLiteral("driver_module_force_unload"),
+        QStringLiteral("正在强制卸载驱动"));
+
     QPointer<DriverDock> guardThis(this);
     const std::wstring fallbackNameWide = fallbackNameText.toStdWString();
-    auto* unloadTask = QRunnable::create([guardThis, moduleNameText, moduleBaseValue, fallbackNameWide, removeCallbacksFirst, destructiveCleanup]()
+    auto* unloadTask = QRunnable::create([guardThis, moduleNameText, moduleBaseValue, fallbackNameWide, removeCallbacksFirst, destructiveCleanup, moduleUnloadProgress]()
         {
             unsigned long cleanupFlags =
                 KSWORD_ARK_DRIVER_UNLOAD_FLAG_TARGET_MODULE_BASE_PRESENT |
@@ -3863,12 +3922,14 @@ void DriverDock::forceUnloadDriverFromModuleRow(
 
             QMetaObject::invokeMethod(
                 guardThis,
-                [guardThis, moduleNameText, moduleBaseValue, removeCallbacksFirst, destructiveCleanup, result]()
+                [guardThis, moduleNameText, moduleBaseValue, removeCallbacksFirst, destructiveCleanup, result, moduleUnloadProgress]()
                 {
                     if (guardThis == nullptr)
                     {
                         return;
                     }
+                    // 清理请求已返回：收起进度行，随后写日志并连带刷新列表。
+                    finishDriverPageTask(moduleUnloadProgress);
 
                     const QString resultLine = driverText(
                         "driver.operation.module_cleanup.result",
@@ -3948,9 +4009,17 @@ void DriverDock::querySelectedDriverObjectInfo()
             driverText("driver.object.status.querying", QStringLiteral("状态：正在查询 DriverObject...")));
     }
 
+    // 对象信息页操作进度行：单次 R0 对象查询，只显示忙碌状态与用时（不提供取消）。
+    const DriverPageTask objectProgress = beginDriverPageTask(
+        this,
+        kDriverObjectTaskProgressKey,
+        m_queryObjectInfoButton,
+        QStringLiteral("driver_object_query"),
+        QStringLiteral("正在查询驱动对象"));
+
     QPointer<DriverDock> guardThis(this);
     const std::wstring driverNameWide = driverNameText.toStdWString();
-    auto* queryTask = QRunnable::create([guardThis, ticketValue, driverNameWide]()
+    auto* queryTask = QRunnable::create([guardThis, ticketValue, driverNameWide, objectProgress]()
         {
             const ksword::ark::DriverObjectQueryResult result =
                 ksword::ark::DriverClient().queryDriverObject(
@@ -3961,8 +4030,10 @@ void DriverDock::querySelectedDriverObjectInfo()
 
             QMetaObject::invokeMethod(
                 guardThis,
-                [guardThis, ticketValue, result]()
+                [guardThis, ticketValue, result, objectProgress]()
                 {
+                    // 查询已返回：先结束本轮进度行，过期票据的结果随后丢弃。
+                    finishDriverPageTask(objectProgress);
                     if (guardThis == nullptr ||
                         guardThis->m_objectInfoQueryTicket != ticketValue)
                     {
@@ -4757,6 +4828,9 @@ void DriverDock::recoverServiceFormDeliveryState()
     {
         return;
     }
+    // 结果投递被丢弃时拿不到轮次号：按操作种类结束操作页进度行，避免进度行一直显示。
+    finishDriverPageTaskOwner(this, kDriverOperateTaskProgressKey, QStringLiteral("driver_service_status"));
+    finishDriverPageTaskOwner(this, kDriverOperateTaskProgressKey, QStringLiteral("driver_service_register"));
     m_serviceFormOwnsBusy = false;
     endDriverServiceControlOperation(this);
     setDriverServiceControlButtonsEnabled(m_loadDriverButton, m_unloadDriverButton,
@@ -4795,8 +4869,16 @@ void DriverDock::refreshSelectedServiceStateToForm()
 
     using namespace ksword::driver_service_action;
     const StatusRequest request{ toWideString(serviceNameText), m_serviceFormRevision };
-    const auto finishBusy = [this]()
+    // 操作页进度行：单次 SCM 状态查询，只显示忙碌状态与用时；结果、失败与未提交都经 finishBusy 收尾。
+    const DriverPageTask statusProgress = beginDriverPageTask(
+        this,
+        kDriverOperateTaskProgressKey,
+        m_refreshStateButton,
+        QStringLiteral("driver_service_status"),
+        QStringLiteral("正在读取服务状态"));
+    const auto finishBusy = [this, statusProgress]()
     {
+        finishDriverPageTask(statusProgress);
         m_serviceFormOwnsBusy = false;
         endDriverServiceControlOperation(this);
         setDriverServiceControlButtonsEnabled(m_loadDriverButton, m_unloadDriverButton,
@@ -4912,8 +4994,16 @@ void DriverDock::registerOrUpdateDriverService()
         m_deleteServiceButton, false, m_registerOrUpdateButton, m_refreshStateButton);
     appendOperateLogLine(driverText("driver.operation.register.running",
         QStringLiteral("正在注册/更新服务 %1；提交参数已固定。")) .arg(serviceNameText));
-    const auto finishBusy = [this]()
+    // 操作页进度行：注册/更新是已接受的写入，不可取消，只显示忙碌状态与用时；全部出口经 finishBusy 收尾。
+    const DriverPageTask registerProgress = beginDriverPageTask(
+        this,
+        kDriverOperateTaskProgressKey,
+        m_refreshStateButton,
+        QStringLiteral("driver_service_register"),
+        QStringLiteral("正在注册驱动服务"));
+    const auto finishBusy = [this, registerProgress]()
     {
+        finishDriverPageTask(registerProgress);
         m_serviceFormOwnsBusy = false;
         endDriverServiceControlOperation(this);
         setDriverServiceControlButtonsEnabled(m_loadDriverButton, m_unloadDriverButton,
@@ -5044,9 +5134,16 @@ void DriverDock::loadSelectedDriverService()
     const QString binaryPathText =
         (m_binaryPathEdit == nullptr) ? QString() : m_binaryPathEdit->text().trimmed();
     const std::wstring serviceNameWide = toWideString(serviceNameText);
+    // 操作页进度行：StartService 会等待 DriverEntry 返回，无法中途撤回，只显示忙碌状态与用时。
+    const DriverPageTask loadProgress = beginDriverPageTask(
+        this,
+        kDriverOperateTaskProgressKey,
+        m_refreshStateButton,
+        QStringLiteral("driver_service_load"),
+        QStringLiteral("正在加载驱动"));
     const QPointer<DriverDock> guardThis(this);
     QRunnable* loadTask = QRunnable::create(
-        [guardThis, operationEvent, serviceNameText, binaryPathText, serviceNameWide]()
+        [guardThis, operationEvent, serviceNameText, binaryPathText, serviceNameWide, loadProgress]()
         {
             ks::service::ServiceStatus finalStatus{};
             std::string errorText;
@@ -5073,12 +5170,15 @@ void DriverDock::loadSelectedDriverService()
                  startSucceeded,
                  finalStatus,
                  errorText,
-                 errorCode]()
+                 errorCode,
+                 loadProgress]()
                 {
                     if (guardThis.isNull())
                     {
                         return;
                     }
+                    // 挂载请求已返回：先收起进度行，再处理失败提示或连带刷新。
+                    finishDriverPageTask(loadProgress);
                     endDriverServiceControlOperation(guardThis.data());
                     setDriverServiceControlButtonsEnabled(
                         guardThis->m_loadDriverButton,
@@ -5191,9 +5291,16 @@ void DriverDock::unloadSelectedDriverService()
         false, m_registerOrUpdateButton, m_refreshStateButton);
 
     const std::wstring serviceNameWide = toWideString(serviceNameText);
+    // 操作页进度行：停止请求会等待目标 DriverUnload 返回，无法中途撤回，只显示忙碌状态与用时。
+    const DriverPageTask unloadProgress = beginDriverPageTask(
+        this,
+        kDriverOperateTaskProgressKey,
+        m_refreshStateButton,
+        QStringLiteral("driver_service_unload"),
+        QStringLiteral("正在卸载驱动"));
     const QPointer<DriverDock> guardThis(this);
     QRunnable* unloadTask = QRunnable::create(
-        [guardThis, operationEvent, serviceNameText, serviceNameWide]()
+        [guardThis, operationEvent, serviceNameText, serviceNameWide, unloadProgress]()
         {
             ks::service::ServiceStatus finalStatus{};
             std::string errorText;
@@ -5219,12 +5326,15 @@ void DriverDock::unloadSelectedDriverService()
                  stopSucceeded,
                  finalStatus,
                  errorText,
-                 errorCode]()
+                 errorCode,
+                 unloadProgress]()
                 {
                     if (guardThis.isNull())
                     {
                         return;
                     }
+                    // 卸载请求已返回：先收起进度行，再处理失败提示或连带刷新。
+                    finishDriverPageTask(unloadProgress);
                     endDriverServiceControlOperation(guardThis.data());
                     setDriverServiceControlButtonsEnabled(
                         guardThis->m_loadDriverButton,
@@ -5326,9 +5436,16 @@ void DriverDock::deleteSelectedDriverService()
         false, m_registerOrUpdateButton, m_refreshStateButton);
 
     const std::wstring serviceNameWide = toWideString(serviceNameText);
+    // 操作页进度行：先停止（最长 4 秒）再删除注册，删除不可撤销，只显示忙碌状态与用时。
+    const DriverPageTask deleteProgress = beginDriverPageTask(
+        this,
+        kDriverOperateTaskProgressKey,
+        m_refreshStateButton,
+        QStringLiteral("driver_service_delete"),
+        QStringLiteral("正在删除驱动服务"));
     const QPointer<DriverDock> guardThis(this);
     QRunnable* deleteTask = QRunnable::create(
-        [guardThis, operationEvent, serviceNameText, serviceNameWide]()
+        [guardThis, operationEvent, serviceNameText, serviceNameWide, deleteProgress]()
         {
             std::string errorText;
             std::uint32_t errorCode = 0U;
@@ -5351,12 +5468,15 @@ void DriverDock::deleteSelectedDriverService()
                  serviceNameText,
                  deleteSucceeded,
                  errorText,
-                 errorCode]()
+                 errorCode,
+                 deleteProgress]()
                 {
                     if (guardThis.isNull())
                     {
                         return;
                     }
+                    // 删除请求已返回：先收起进度行，再处理失败提示或连带刷新。
+                    finishDriverPageTask(deleteProgress);
                     endDriverServiceControlOperation(guardThis.data());
                     setDriverServiceControlButtonsEnabled(
                         guardThis->m_loadDriverButton,

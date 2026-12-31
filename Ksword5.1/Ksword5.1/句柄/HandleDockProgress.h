@@ -34,4 +34,31 @@ namespace ks::handle::progress
     {
         return QStringLiteral("handle_batch_close");
     }
+
+    // exportOwner 作用：返回“导出规则命中结果”借用句柄列表进度行时的所有者标签。
+    // 传出：固定标签字符串。
+    inline QString exportOwner()
+    {
+        return QStringLiteral("handle_export_tsv");
+    }
+
+    // kObjectTypeSlot：对象类型页进度行的槽位标识，页面构造时创建在工具行下方。
+    inline constexpr const char* kObjectTypeSlot = "handle_object_type";
+
+    // objectTypeOwner 作用：返回“刷新对象类型快照”的进度行所有者标签。
+    // 传出：固定标签字符串。
+    inline QString objectTypeOwner()
+    {
+        return QStringLiteral("handle_object_type");
+    }
+
+    // kDetailSlot：对象头页进度行的槽位标识，页面构造时创建在状态文字下方。
+    inline constexpr const char* kDetailSlot = "handle_detail";
+
+    // detailOwner 作用：返回“查询句柄详情”的进度行所有者标签。
+    // 传出：固定标签字符串。
+    inline QString detailOwner()
+    {
+        return QStringLiteral("handle_detail");
+    }
 }

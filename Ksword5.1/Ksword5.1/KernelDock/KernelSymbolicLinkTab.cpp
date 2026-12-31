@@ -7,6 +7,8 @@
 #include "../UI/TableHeaderSortingSupport.h"
 #include "../UI/TableRowFilterSupport.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/InlineProgressStrip.h" // 页内进度行：枚举时在工具栏下方显示忙碌滑块。
+#include "KernelScanProgress.h"        // 页内进度代次：结果回到 UI 线程时只结束属于本轮的进度行。
 
 // ============================================================
 // KernelSymbolicLinkTab.cpp
@@ -116,6 +118,8 @@ void KernelSymbolicLinkTab::initializeUi()
     toolLayout->setSpacing(6);
 
     m_refreshButton = new QPushButton(this);
+    // 逐页引导目标：符号链接刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_symbolic_link_refresh"));
     m_refreshButton->setText(kernelText("kernel.symbolic_link.toolbar.refresh", QStringLiteral("刷新")));
     // 本页的解析边界并入刷新按钮提示，页面不再为一句说明常驻一行。
     m_refreshButton->setToolTip(kernelText("kernel.symbolic_link.toolbar.refresh.tooltip", QStringLiteral("枚举常见对象目录中的 SymbolicLink。本页只解析目标，不递归展开；目标指向 Directory 时由「目录递归」页处理。")));
@@ -132,6 +136,8 @@ void KernelSymbolicLinkTab::initializeUi()
     ks::ui::StyleSearchField(m_filterEdit);
 
     m_targetFilterEdit = new QLineEdit(this);
+    // 逐页引导目标：符号链接按目标筛选输入框。
+    m_targetFilterEdit->setProperty("ks_tour_target", QStringLiteral("ks_kernel_symbolic_link_target_filter"));
     m_targetFilterEdit->setPlaceholderText(kernelText("kernel.symbolic_link.toolbar.target_filter.placeholder", QStringLiteral("按目标路径 / DOS 候选过滤")));
     m_targetFilterEdit->setClearButtonEnabled(true);
     ks::ui::StyleSearchField(m_targetFilterEdit);
@@ -146,6 +152,11 @@ void KernelSymbolicLinkTab::initializeUi()
     toolLayout->addWidget(m_statusLabel, 0);
     ks::ui::NormalizeToolbarRow(toolLayout);
     rootLayout->addLayout(toolLayout);
+
+    // 枚举进度行：紧贴工具栏下方，默认隐藏不占位；整次枚举没有可报告的计数，显示忙碌滑块。
+    // 枚举过程不检查停止标志，因此不提供取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    rootLayout->addWidget(m_progressStrip);
 
     m_table = new ks::ui::TableActionTableView(this);
     // 目标路径检索主要用于定位与复制，收拢完整快照栏。
@@ -215,17 +226,26 @@ void KernelSymbolicLinkTab::refreshAsync()
     m_refreshButton->setEnabled(false);
     m_statusLabel->setText(kernelText("kernel.symbolic_link.status.enumerating", QStringLiteral("状态：正在枚举 SymbolicLink...")));
 
+    // 页内进度：各来源目录在一次后台调用里枚举，没有可报告的计数，显示忙碌滑块。
+    // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在枚举符号链接"),
+        0);
+
     QPointer<KernelSymbolicLinkTab> guardThis(this);
-    auto* task = QRunnable::create([guardThis]() {
+    auto* task = QRunnable::create([guardThis, progressGeneration]() {
         std::vector<KernelSymbolicLinkEntry> rows;
         QString errorText;
         const bool ok = runKernelSymbolicLinkSnapshotTask(rows, errorText);
 
-        QMetaObject::invokeMethod(qApp, [guardThis, rows = std::move(rows), errorText, ok]() mutable {
+        QMetaObject::invokeMethod(qApp, [guardThis, progressGeneration, rows = std::move(rows), errorText, ok]() mutable {
             if (guardThis == nullptr)
             {
                 return;
             }
+            // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            ksword::kernel_progress::finishStripRun(guardThis->m_progressStrip, progressGeneration);
             guardThis->applySnapshotResult(std::move(rows), errorText, ok);
         }, Qt::QueuedConnection);
     });

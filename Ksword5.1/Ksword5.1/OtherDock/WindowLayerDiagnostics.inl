@@ -45,6 +45,7 @@
 
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/StructuredFieldView.h"
+#include "../UI/NumericValueEdit.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/ThemeBinding.h"
 
@@ -993,18 +994,24 @@ namespace ks::window::layerdiag
         return out;
     }
 
-    std::optional<HWND> parseHwnd(QString text)
+    // hwndFromEdit：
+    // - 作用：读取句柄输入框的值（十进制，0x 开头按十六进制，规则由共享数值输入框统一）；
+    // - 调用方式：对比、参照快照前调用，传入对比句柄输入框；
+    // - 传入 edit：句柄输入框，可为空；
+    // - 传出：合法且非 0 的句柄；为空、无法识别或为 0 时返回 std::nullopt。
+    std::optional<HWND> hwndFromEdit(const ks::ui::NumericValueEdit* edit)
     {
-        text = text.trimmed();
-        int base = 10;
-        if (text.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive))
+        if (edit == nullptr)
         {
-            text = text.mid(2);
-            base = 16;
+            return std::nullopt;
         }
+        // ok / value：输入是否合法及其数值。
         bool ok = false;
-        const qulonglong value = text.toULongLong(&ok, base);
-        if (!ok || value == 0) return std::nullopt;
+        const quint64 value = edit->value(&ok);
+        if (!ok || value == 0)
+        {
+            return std::nullopt;
+        }
         return reinterpret_cast<HWND>(static_cast<quintptr>(value));
     }
 
@@ -1769,7 +1776,11 @@ namespace ks::window::layerdiag
             auto* compareRow = new QHBoxLayout();
             auto* compareLabel = new QLabel(uiText("window.layer.compare.hwnd", "对比 HWND:"), this);
             compareRow->addWidget(compareLabel);
-            m_compare = new QLineEdit(this);
+            // m_compare：对比句柄输入框，十进制，0x 开头按十六进制（与原解析规则一致），不接受 0。
+            m_compare = new ks::ui::NumericValueEdit(this, 10);
+            m_compare->setRange(1, ~quint64(0));
+            // 逐页引导目标：对比窗口句柄输入框。
+            m_compare->setProperty("ks_tour_target", QStringLiteral("ks_window_layer_compare"));
             m_compare->setPlaceholderText(uiText("window.layer.compare.placeholder", "0x104DE 或十进制"));
             auto* pickButton = new QPushButton(uiText("window.layer.action.pick_top_window", "取鼠标下顶层窗口"), this);
             auto* compareButton = new QPushButton(uiText("window.layer.action.compare", "对比"), this);
@@ -1786,6 +1797,8 @@ namespace ks::window::layerdiag
 
             auto* tabs = new QTabWidget(this);
             m_output = new ks::ui::StructuredFieldView(tabs);
+            // 逐页引导目标：层级诊断结果视图。
+            m_output->setProperty("ks_tour_target", QStringLiteral("ks_window_layer_output"));
             auto* operationPage = new QWidget(tabs);
             auto* operationLayout = new QVBoxLayout(operationPage);
 
@@ -2130,7 +2143,7 @@ namespace ks::window::layerdiag
 
         void compareNow()
         {
-            const std::optional<HWND> other = parseHwnd(m_compare->text());
+            const std::optional<HWND> other = hwndFromEdit(m_compare);
             if (!other.has_value()) {
                 m_status->setText(uiText("window.layer.status.invalid_compare_target", "对比 HWND 无效或已销毁。")); return;
             }
@@ -2190,7 +2203,7 @@ namespace ks::window::layerdiag
 
         std::optional<Snapshot> referenceSnapshot() const
         {
-            const std::optional<HWND> reference = parseHwnd(m_compare != nullptr ? m_compare->text() : QString());
+            const std::optional<HWND> reference = hwndFromEdit(m_compare);
             if (!reference.has_value() || *reference == m_target || ::IsWindow(*reference) == FALSE)
             {
                 return std::nullopt;
@@ -2822,7 +2835,7 @@ namespace ks::window::layerdiag
         QString m_initialClass;
         QLabel* m_status = nullptr;
         QLabel* m_rollbackStatus = nullptr;
-        QLineEdit* m_compare = nullptr;
+        ks::ui::NumericValueEdit* m_compare = nullptr; // m_compare：对比句柄输入框（共享数值输入框）。
         ks::ui::StructuredFieldView* m_output = nullptr;
         QPlainTextEdit* m_operationLog = nullptr;
         ks::ui::StructuredFieldView* m_relationships = nullptr;
@@ -2913,7 +2926,11 @@ namespace ks::window::layerdiag
         const std::optional<HWND> target = targetFromDialog(dialog);
         QTabWidget* tabs = hostTabs(dialog);
         if (!target.has_value() || tabs == nullptr) return;
-        tabs->addTab(new Page(*target, tabs), uiText("window.layer.tab.title", "层级诊断"));
+        // layerPage：注入到窗口详情对话框的层级诊断页。
+        auto* layerPage = new Page(*target, tabs);
+        // 逐页引导页 id：层级诊断（窗口详情对话框的引导宿主按此读取当前页）。
+        layerPage->setProperty("ks_page_tour_id", QStringLiteral("layer"));
+        tabs->addTab(layerPage, uiText("window.layer.tab.title", "层级诊断"));
         dialog->setProperty(kAttachedProperty, true);
     }
 

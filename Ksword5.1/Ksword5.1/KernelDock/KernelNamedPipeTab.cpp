@@ -7,6 +7,8 @@
 #include "../UI/TableRowFilterSupport.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/ThemeBinding.h"
+#include "../UI/InlineProgressStrip.h" // 页内进度行：枚举时在状态行下方显示忙碌滑块。
+#include "KernelScanProgress.h"        // 页内进度代次：结果回到 UI 线程时只结束属于本轮的进度行。
 
 #include <memory>
 
@@ -170,6 +172,8 @@ void KernelNamedPipeTab::initializeUi()
     m_toolbarLayout->setSpacing(6);
 
     m_refreshButton = new QPushButton(this);
+    // 逐页引导目标：命名管道刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_named_pipe_refresh"));
     m_refreshButton->setIcon(QIcon(":/Icon/handle_refresh.svg"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshButton);
     m_refreshButton->setToolTip(kernelText("kernel.named_pipe.toolbar.refresh.tooltip", QStringLiteral("刷新命名管道列表")));
@@ -204,6 +208,11 @@ void KernelNamedPipeTab::initializeUi()
     ks::ui::NormalizeToolbarRow(m_toolbarLayout);
     m_rootLayout->addLayout(m_toolbarLayout);
     m_rootLayout->addWidget(m_statusLabel);
+
+    // 枚举进度行：紧贴状态行下方，默认隐藏不占位；整次枚举没有可报告的计数，显示忙碌滑块。
+    // 枚举过程不检查停止标志，因此不提供取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    m_rootLayout->addWidget(m_progressStrip);
 
     m_resultTable = new ks::ui::TableActionTableView(this);
     ks::ui::SetTableActionBarMode(m_resultTable, ks::ui::TableActionBarMode::Full);
@@ -301,8 +310,15 @@ void KernelNamedPipeTab::requestRefresh(const bool forceRefresh)
     m_statusLabel->setText(kernelText("kernel.named_pipe.status.enumerating", QStringLiteral("● 正在枚举 NPFS Named Pipe 目录...")));
     m_statusLabel->setStyleSheet(QStringLiteral("color:%1;font-weight:700;").arg(KswordTheme::PrimaryBlueHex));
 
+    // 页内进度：各候选目录在一次后台调用里枚举，没有可报告的计数，显示忙碌滑块。
+    // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在枚举命名管道"),
+        0);
+
     QPointer<KernelNamedPipeTab> guardThis(this);
-    auto* refreshTask = QRunnable::create([guardThis, currentTicket]()
+    auto* refreshTask = QRunnable::create([guardThis, currentTicket, progressGeneration]()
         {
             auto snapshot = std::make_shared<KernelNamedPipeSnapshot>(runKernelNamedPipeSnapshotTask());
             if (guardThis == nullptr)
@@ -312,12 +328,14 @@ void KernelNamedPipeTab::requestRefresh(const bool forceRefresh)
 
             QMetaObject::invokeMethod(
                 guardThis,
-                [guardThis, currentTicket, snapshot]()
+                [guardThis, currentTicket, progressGeneration, snapshot]()
                 {
                     if (guardThis == nullptr)
                     {
                         return;
                     }
+                    // 结果已回到 UI 线程：结束本轮进度行（已被新一轮取代时自动忽略），后续只剩表格提交。
+                    ksword::kernel_progress::finishStripRun(guardThis->m_progressStrip, progressGeneration);
                     guardThis->applySnapshot(currentTicket, snapshot);
                 },
                 Qt::QueuedConnection);

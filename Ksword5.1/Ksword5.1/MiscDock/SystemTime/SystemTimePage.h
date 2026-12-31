@@ -25,7 +25,7 @@ class QRadioButton;
 class QShowEvent;
 class QSpinBox;
 class QTimer;
-namespace ks::ui { class AsyncOperation; }
+namespace ks::ui { class AsyncOperation; class InlineProgressStrip; }
 
 namespace ks::misc
 {
@@ -55,7 +55,10 @@ namespace ks::misc
         // initializeConnections：连接刷新、应用、恢复和定时状态查询。
         void initializeConnections();
         // refreshStatus：通过 ArkDriverClient 获取最新倍率、代次与接管状态。
-        void refreshStatus();
+        // - 调用方式：首次显示与刷新按钮传 true，定时轮询使用默认值 false；
+        // - 传入 showProgress：true 时在动作栏进度行显示读取状态，周期轮询不显示；
+        // - 返回：无，结果在 UI 线程回调里刷新界面。
+        void refreshStatus(bool showProgress = false);
         struct ControlReceipt
         {
             ksword::ark::SystemTimeQueryResult before;
@@ -65,7 +68,12 @@ namespace ks::misc
         };
         void applyQueryResult(const ksword::ark::SystemTimeQueryResult& result);
         void showAsyncFailure();
-        void runControl(std::function<ControlReceipt()> operation,
+        // runControl：把一次变速控制事务提交到后台执行，并在动作栏进度行显示阶段。
+        // - 传入 stageSource：进度行阶段文字的中文源文；operation：后台执行的控制事务；
+        //   applyReceipt：UI 线程处理回执的函数；
+        // - 返回：无；控制事务不可取消，进度行不显示取消按钮。
+        void runControl(const QString& stageSource,
+            std::function<ControlReceipt()> operation,
             std::function<void(const ControlReceipt&)> applyReceipt);
         // applyRequestedMode：执行双重确认后应用当前加速或减速倍率。
         void applyRequestedMode();
@@ -148,6 +156,9 @@ namespace ks::misc
         bool m_hypervAvailable = false; // m_hypervAvailable：Microsoft Hv 与共享 QPC 页是否同时可用。
         ks::ui::AsyncOperation* m_statusOperation = nullptr;
         ks::ui::AsyncOperation* m_controlOperation = nullptr;
+        // m_progressStrip：动作栏里的共享进度行；状态读取、变速控制与时间同步按轮次号共用。
+        ks::ui::InlineProgressStrip* m_progressStrip = nullptr;
+        bool m_initialStatusShown = false; // m_initialStatusShown：首次显示的状态读取是否已发起（之后的显示与轮询不再显示进度行）。
         bool m_statusPending = false;
         bool m_controlPending = false;
         bool m_busy = false; // m_busy：同步控制期间阻止重复操作。

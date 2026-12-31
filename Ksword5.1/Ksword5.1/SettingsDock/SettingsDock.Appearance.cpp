@@ -44,6 +44,8 @@ void SettingsDock::initializeAppearanceTab()
 
     // ===== 主题模式分组 =====
     QGroupBox* themeGroupBox = new QGroupBox(QStringLiteral("主题"), m_appearanceTab);
+    // 逐页引导目标：主题分区（主题模式与主题色）。
+    themeGroupBox->setProperty("ks_tour_target", QStringLiteral("ks_settings_theme"));
     languageManager.bindText(themeGroupBox, QStringLiteral("settings.appearance.section.theme"), QStringLiteral("主题"));
     QVBoxLayout* themeLayout = new QVBoxLayout(themeGroupBox);
     themeLayout->setSpacing(8);
@@ -187,6 +189,8 @@ void SettingsDock::initializeAppearanceTab()
 
     // ===== 窗口背景分组 =====
     QGroupBox* backgroundGroupBox = new QGroupBox(QStringLiteral("背景"), m_appearanceTab);
+    // 逐页引导目标：背景分区（主背景色与背景图）。
+    backgroundGroupBox->setProperty("ks_tour_target", QStringLiteral("ks_settings_background"));
     languageManager.bindText(backgroundGroupBox, QStringLiteral("settings.appearance.section.background"), QStringLiteral("背景"));
     QVBoxLayout* backgroundLayout = new QVBoxLayout(backgroundGroupBox);
     backgroundLayout->setSpacing(8);
@@ -553,6 +557,8 @@ void SettingsDock::initializeAppearanceTab()
         primaryColumn, secondaryColumn, m_appearanceTab, 1000, 3, 2));
     initializeAppearanceSupplement(appearanceRootLayout);
     m_appearanceTab = ks::settings::ui::ScrollPage(m_appearanceTab);
+    // 逐页引导页 id：外观（登记在实际加入页签的滚动页上）。
+    m_appearanceTab->setProperty("ks_page_tour_id", QStringLiteral("appearance"));
 
     appearanceRootLayout->addStretch();
     m_tabWidget->addTab(m_appearanceTab, QStringLiteral("外观"));

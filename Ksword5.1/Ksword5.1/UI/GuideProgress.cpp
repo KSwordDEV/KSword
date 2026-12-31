@@ -208,8 +208,10 @@ namespace ks::ui
             return false;
         }
 
-        // 有模态对话框（如崩溃转储提示、提权确认）或弹出菜单时不打断用户。
-        if (QApplication::activeModalWidget() != nullptr || QApplication::activePopupWidget() != nullptr)
+        // 有其他模态对话框（如崩溃转储提示、提权确认）或弹出菜单时不打断用户。
+        // 宿主自己就是当前模态对话框时（如用 exec() 打开的属性对话框在显示自己的逐页引导）不算打断。
+        const QWidget* const modal = QApplication::activeModalWidget(); // 当前最上层的模态窗口。
+        if ((modal != nullptr && modal != window) || QApplication::activePopupWidget() != nullptr)
         {
             return false;
         }

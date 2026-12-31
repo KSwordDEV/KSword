@@ -3,6 +3,7 @@
 #include "../theme.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/DetailDialogChrome.h"
+#include "../UI/PageTour.h"
 #include "../UI/UI_All.h"
 
 // ============================================================
@@ -15,8 +16,10 @@
 
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QPointer>
 #include <QVBoxLayout>
 #include <QTabWidget>
+#include <QVector>
 #include "../Internationalization/LanguageManager.h"
 
 namespace monitor_text_viewer
@@ -46,12 +49,23 @@ namespace monitor_text_viewer
         fields->setDocument(document.fields);
         fields->setToolTip(virtualPathText);
         auto* fieldPage = ks::ui::CreateDetailFieldProjection(fields, dialog);
+        if (fieldPage != nullptr)
+        {
+            // 逐页引导目标：字段区
+            fieldPage->setProperty("ks_tour_target", QStringLiteral("ks_monitor_event_fields"));
+            // 逐页引导页 id：字段页（只有字段页时也按这个 id 显示引导）
+            fieldPage->setProperty("ks_page_tour_id", QStringLiteral("fields"));
+        }
+        // tabs：有原始数据时的“属性 / 原始数据”页签；没有原始数据时为空，字段页直接放进窗口。
+        QTabWidget* tabs = nullptr;
         if (document.rawPayload.isEmpty()) layout->addWidget(fieldPage, 1);
         else {
-            auto* tabs = new QTabWidget(dialog);
+            tabs = new QTabWidget(dialog);
             ks::ui::StylePageTabs(tabs);
             tabs->addTab(fieldPage, ks::i18n::sourceText(QStringLiteral("属性")));
             auto* raw = new CodeEditorWidget(tabs);
+            // 逐页引导页 id：原始数据页
+            raw->setProperty("ks_page_tour_id", QStringLiteral("raw"));
             raw->setReadOnly(true);
             raw->setRawText(document.rawPayload);
             tabs->addTab(raw, ks::i18n::sourceText(QStringLiteral("原始数据")));
@@ -64,6 +78,25 @@ namespace monitor_text_viewer
         QObject::connect(buttons, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
         layout->addWidget(buttons);
         ks::ui::ApplyDetailDialogChrome(dialog);
+
+        // 逐页引导：窗口首次显示或切换“属性 / 原始数据”时检查一次，宿主键为 monitor_event_detail。
+        // tourTabs：页签的弱引用，供当前页 id 函数读取；没有页签时固定返回字段页 id。
+        const QPointer<QTabWidget> tourTabs(tabs);
+        QVector<QTabWidget*> tourTabList; // tourTabList：切页时触发检查的页签控件，没有原始数据时为空。
+        if (tabs != nullptr)
+        {
+            tourTabList.append(tabs);
+        }
+        ks::ui::InstallPageTourHost(dialog, QStringLiteral("monitor_event_detail"), tourTabList,
+            [tourTabs]() -> QString
+            {
+                // 有页签时取当前页登记的页 id；只有字段页时返回 fields。
+                if (!tourTabs.isNull())
+                {
+                    return ks::ui::PageTourIdOfTabPage(tourTabs->currentWidget());
+                }
+                return QStringLiteral("fields");
+            });
         dialog->show();
         dialog->raise();
         dialog->activateWindow();

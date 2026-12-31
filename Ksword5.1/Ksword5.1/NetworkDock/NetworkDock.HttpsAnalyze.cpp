@@ -10,11 +10,13 @@
 #include "../UI/DetailPresentation.h"
 #include "../UI/StructuredFieldView.h"
 #include "../UI/CodeTextEdit.h"
+#include "../UI/PageTour.h"
 #include "../UI/UI_All.h"
 #include "../UI/VisibleTableWidget.h"
 #include "HttpsProxyService.h"
 #include "../UI/RetainedCleanupJob.h"
 #include "../UI/AsyncUiDispatcher.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../theme.h"
 
 #include <QApplication>
@@ -139,9 +141,16 @@ namespace
             QTabWidget* tabWidget = new QTabWidget(this);
             auto* metadataSource = new ks::ui::StructuredFieldView(tabWidget);
             metadataSource->setDocument(metadata);
-            tabWidget->addTab(ks::ui::CreateDetailFieldProjection(metadataSource, tabWidget), QStringLiteral("常规信息"));
+            // generalPage：常规信息页（字段卡片），同时作为逐页引导的页面与目标。
+            QWidget* generalPage = ks::ui::CreateDetailFieldProjection(metadataSource, tabWidget);
+            // 逐页引导目标：常规信息字段区；页 id 为 general。
+            generalPage->setProperty("ks_tour_target", QStringLiteral("ks_https_detail_fields"));
+            generalPage->setProperty("ks_page_tour_id", QStringLiteral("general"));
+            tabWidget->addTab(generalPage, QStringLiteral("常规信息"));
 
             QWidget* hexPage = new QWidget(tabWidget);
+            // 逐页引导页 id：十六进制页。
+            hexPage->setProperty("ks_page_tour_id", QStringLiteral("hex"));
             QVBoxLayout* hexLayout = new QVBoxLayout(hexPage);
             hexLayout->setContentsMargins(16, 16, 16, 16);
             hexLayout->setSpacing(4);
@@ -152,6 +161,8 @@ namespace
             hexLayout->addWidget(hintLabel);
 
             ks::ui::HexView* hexEditorWidget = new ks::ui::HexView(hexPage);
+            // 逐页引导目标：原始字节十六进制视图
+            hexEditorWidget->setProperty("ks_tour_target", QStringLiteral("ks_https_detail_hex"));
             hexEditorWidget->setEditable(false);
             hexEditorWidget->setBytesPerRow(16);
             if (!parsedEntry.rawBytes.isEmpty())
@@ -166,11 +177,15 @@ namespace
             tabWidget->addTab(hexPage, QStringLiteral("十六进制"));
 
             QWidget* textPage = new QWidget(tabWidget);
+            // 逐页引导页 id：文本页。
+            textPage->setProperty("ks_page_tour_id", QStringLiteral("text"));
             QVBoxLayout* textLayout = new QVBoxLayout(textPage);
             textLayout->setContentsMargins(16, 16, 16, 16);
             textLayout->setSpacing(4);
 
             QPlainTextEdit* textEditor = new CodeTextEdit(textPage);
+            // 逐页引导目标：文本内容编辑器
+            textEditor->setProperty("ks_tour_target", QStringLiteral("ks_https_detail_text"));
             static_cast<CodeTextEdit*>(textEditor)->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
             textEditor->setReadOnly(true);
             textEditor->setLineWrapMode(QPlainTextEdit::WidgetWidth);
@@ -182,6 +197,8 @@ namespace
             rootLayout->addWidget(ks::ui::CreateDetailTabShell(tabWidget, this), 1);
             ks::ui::InstallDetailWindowFramework(this);
             ks::ui::ApplyDetailDialogChrome(this);
+            // 逐页首次引导：宿主键 https_detail，按当前页签的 ks_page_tour_id 选择该页引导。
+            ks::ui::InstallPageTourHost(this, QStringLiteral("https_detail"), {tabWidget});
         }
     };
 
@@ -559,6 +576,8 @@ void NetworkDock::initializeHttpsAnalyzeTab()
     m_httpsListenPortSpin->setToolTip(QStringLiteral("HTTPS代理监听端口。"));
 
     m_httpsStartProxyButton = new QPushButton(QStringLiteral("启动代理"), m_httpsAnalyzePage);
+    // 逐页引导目标：启动代理按钮
+    m_httpsStartProxyButton->setProperty("ks_tour_target", QStringLiteral("ks_network_https_start_proxy"));
     // 页面明确选择动作语义；颜色变化不改变确认或执行路径。
     ks::ui::ApplyFlatButtonTheme(m_httpsStartProxyButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -574,6 +593,8 @@ void NetworkDock::initializeHttpsAnalyzeTab()
     m_httpsStopProxyButton->setToolTip(QStringLiteral("停止本地 HTTPS 解析代理。"));
 
     m_httpsTrustCertButton = new QPushButton(QStringLiteral("信任证书"), m_httpsAnalyzePage);
+    // 逐页引导目标：信任证书按钮
+    m_httpsTrustCertButton->setProperty("ks_tour_target", QStringLiteral("ks_network_https_trust_cert"));
     // 页面明确选择动作语义；颜色变化不改变确认或执行路径。
     ks::ui::ApplyFlatButtonTheme(m_httpsTrustCertButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -581,6 +602,8 @@ void NetworkDock::initializeHttpsAnalyzeTab()
     m_httpsTrustCertButton->setToolTip(QStringLiteral("一键生成并信任 HTTPS 代理根证书。"));
 
     m_httpsApplyProxyButton = new QPushButton(QStringLiteral("应用系统代理"), m_httpsAnalyzePage);
+    // 逐页引导目标：应用系统代理按钮
+    m_httpsApplyProxyButton->setProperty("ks_tour_target", QStringLiteral("ks_network_https_apply_proxy"));
     // 页面明确选择动作语义；颜色变化不改变确认或执行路径。
     ks::ui::ApplyFlatButtonTheme(m_httpsApplyProxyButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -610,6 +633,10 @@ void NetworkDock::initializeHttpsAnalyzeTab()
     m_httpsAnalyzeControlLayout->addWidget(m_httpsProxyStatusLabel, 1);
     httpsToolsLayout->addLayout(m_httpsAnalyzeControlLayout);
     ks::ui::NormalizeToolbarRow(m_httpsAnalyzeControlLayout);
+    // 代理进度行：紧跟代理控制行；准备/信任根证书、启动或停止代理超过约 400ms 时显示；
+    // 证书生成由外部进程完成、停止要等会话线程退出，均无法中途撤回，不提供取消；默认隐藏不占位。
+    m_httpsProxyProgressStrip = new ks::ui::InlineProgressStrip(httpsToolbar);
+    httpsToolsLayout->addWidget(m_httpsProxyProgressStrip);
 
     QHBoxLayout* parsedFilterLayout = new QHBoxLayout();
     parsedFilterLayout->setSpacing(6);
@@ -808,6 +835,11 @@ void NetworkDock::startHttpsProxyService()
     // 这一段整体交给服务的后台线程，UI 线程只置灰按钮并显示准备中状态。
     g_httpsProxyBusyOperationActive = true;
     updateHttpsProxyStatusLabel(QStringLiteral("状态：正在准备根证书..."));
+    // 启动进度：证书准备（首次需生成）阶段显示忙碌滑块；回调返回后立即收起。
+    if (m_httpsProxyProgressStrip != nullptr)
+    {
+        m_httpsProxyProgressStrip->start(QStringLiteral("正在准备根证书"), 0);
+    }
 
     const QPointer<NetworkDock> guardedSelf(this);
     m_httpsProxyService->ensureRootCertificateAsync(
@@ -821,6 +853,11 @@ void NetworkDock::startHttpsProxyService()
             }
 
             NetworkDock* const networkDock = guardedSelf.data();
+            // 证书准备已结束：收起进度行（随后的监听启动为同步短操作，结果见状态文字）。
+            if (networkDock->m_httpsProxyProgressStrip != nullptr)
+            {
+                networkDock->m_httpsProxyProgressStrip->finish();
+            }
             if (networkDock->m_httpsProxyService == nullptr)
             {
                 networkDock->updateHttpsProxyStatusLabel(QStringLiteral("状态：HTTPS代理未启动"));
@@ -881,6 +918,11 @@ void NetworkDock::stopHttpsProxyService()
         clearHttpsSystemProxy();
     }
 
+    // 停止进度：等待会话线程退出可能耗时，显示忙碌滑块；回调返回后收起。
+    if (m_httpsProxyProgressStrip != nullptr)
+    {
+        m_httpsProxyProgressStrip->start(QStringLiteral("正在停止代理"), 0);
+    }
     const QPointer<NetworkDock> guardedSelf(this);
     m_httpsProxyService->stopAsync(
         [guardedSelf]()
@@ -889,6 +931,11 @@ void NetworkDock::stopHttpsProxyService()
             if (guardedSelf == nullptr)
             {
                 return;
+            }
+            // 代理已停止：收起进度行。
+            if (guardedSelf->m_httpsProxyProgressStrip != nullptr)
+            {
+                guardedSelf->m_httpsProxyProgressStrip->finish();
             }
             guardedSelf->updateHttpsProxyStatusLabel(QStringLiteral("状态：HTTPS代理已停止"));
         });
@@ -921,6 +968,11 @@ void NetworkDock::ensureHttpsRootCertificateTrusted()
     // 生成根证书并导入信任根同样要跑 powershell.exe，整段交给后台线程。
     g_httpsProxyBusyOperationActive = true;
     updateHttpsProxyStatusLabel(QStringLiteral("状态：正在准备根证书..."));
+    // 信任进度：生成并导入根证书由外部进程完成，无法中途撤回，不提供取消；回调返回后收起。
+    if (m_httpsProxyProgressStrip != nullptr)
+    {
+        m_httpsProxyProgressStrip->start(QStringLiteral("正在生成并信任根证书"), 0);
+    }
 
     const QPointer<NetworkDock> guardedSelf(this);
     m_httpsProxyService->ensureRootCertificateAsync(
@@ -934,6 +986,11 @@ void NetworkDock::ensureHttpsRootCertificateTrusted()
             }
 
             NetworkDock* const networkDock = guardedSelf.data();
+            // 证书处理已结束：先收起进度行，再显示结果或失败提示。
+            if (networkDock->m_httpsProxyProgressStrip != nullptr)
+            {
+                networkDock->m_httpsProxyProgressStrip->finish();
+            }
             if (!certificatePrepared)
             {
                 const QString listenAddressText = (networkDock->m_httpsProxyService != nullptr)

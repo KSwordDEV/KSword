@@ -1930,6 +1930,8 @@ void ProcessDetailWindow::initializeHotkeyTab()
 
     QHBoxLayout* topBarLayout = new QHBoxLayout();
     m_refreshHotkeyButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QStringLiteral("刷新热键"), hotkeyGroup);
+    // 逐页引导目标：进程热键页刷新按钮。
+    m_refreshHotkeyButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_hotkey_refresh"));
     m_refreshHotkeyButton->setToolTip(QStringLiteral("扫描当前进程的窗口热键、菜单快捷键、Accelerator资源、快捷方式热键和R0热键表"));
     m_editHotkeyButton = new QPushButton(
         hotkeyUiText(QStringLiteral("process.hotkey.edit"), QStringLiteral("编辑热键")),
@@ -1941,6 +1943,8 @@ void ProcessDetailWindow::initializeHotkeyTab()
     m_deleteHotkeyButton = new QPushButton(
         hotkeyUiText(QStringLiteral("process.hotkey.delete"), QStringLiteral("删除热键")),
         hotkeyGroup);
+    // 逐页引导目标：进程热键页“删除热键”按钮。
+    m_deleteHotkeyButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_hotkey_delete"));
     m_deleteHotkeyButton->setToolTip(hotkeyUiText(
         QStringLiteral("process.hotkey.delete.tooltip"),
         QStringLiteral("删除选中的窗口、快捷方式或可安全修改的 R0 RegisterHotKey 热键")));
@@ -2189,7 +2193,9 @@ void ProcessDetailWindow::editSelectedHotkey()
                 hotkeyUiText(QStringLiteral("process.hotkey.edit.window_conflict"), QStringLiteral("提示：系统报告另一个窗口使用了相同热键。")) : resultText);
         if (alive && (result.ok || result.outcomeUncertain || isR0Hotkey))
             QTimer::singleShot(0, alive, [alive] { if (alive) alive->requestAsyncHotkeyRefresh(); });
-    });
+    },
+        process_progress_strips::detail_strip_keys::kHotkey,
+        m_hotkeyStatusLabel);
 }
 
 
@@ -2364,7 +2370,9 @@ void ProcessDetailWindow::deleteSelectedHotkey()
         else QMessageBox::information(this, titleText,
             hotkeyUiText(QStringLiteral("process.hotkey.delete.success"), QStringLiteral("热键已删除。")));
         if (alive) QTimer::singleShot(0, alive, [alive] { if (alive) alive->requestAsyncHotkeyRefresh(); });
-    });
+    },
+        process_progress_strips::detail_strip_keys::kHotkey,
+        m_hotkeyStatusLabel);
 }
 void ProcessDetailWindow::showHotkeyTabAndRefresh()
 {
@@ -2450,11 +2458,19 @@ void ProcessDetailWindow::requestAsyncHotkeyRefresh(const bool refreshExisting)
     {
         m_hotkeyRefreshProgressPid = kPro.addReusable(this, "进程详情", "扫描进程热键");
     }
-    kPro.set(m_hotkeyRefreshProgressPid, "枚举窗口/菜单/资源/快捷方式", 0, 20.0f);
+    // 扫描不单独上报进度：任务卡片显示忙碌滑块，不再给固定百分比。
+    kPro.set(m_hotkeyRefreshProgressPid, "枚举窗口/菜单/资源/快捷方式", 0, kProgress::kIndeterminateProgress);
+    // 页内进度：热键页状态行下方显示忙碌滑块与用时；与热键编辑/删除事务共用一条进度行，按轮次区分。
+    const process_progress_strips::StripRun hotkeyStripRun = process_progress_strips::BeginKeyedStripRun(
+        this,
+        process_progress_strips::detail_strip_keys::kHotkey,
+        m_hotkeyStatusLabel,
+        QStringLiteral("正在扫描进程热键"),
+        0);
 
     QPointer<ProcessDetailWindow> guardThis(this);
     auto* refreshTask = QRunnable::create(
-        [guardThis, ticketValue, pidValue, creationTime, processNameText, processImagePathText]()
+        [guardThis, ticketValue, pidValue, creationTime, processNameText, processImagePathText, hotkeyStripRun]()
         {
             HotkeyInspectRefreshResult refreshResult{};
             refreshResult.processId = pidValue; refreshResult.creationTime = creationTime; refreshResult.ticket = ticketValue;
@@ -2497,8 +2513,10 @@ void ProcessDetailWindow::requestAsyncHotkeyRefresh(const bool refreshExisting)
 
             QMetaObject::invokeMethod(
                 guardThis,
-                [guardThis, ticketValue, pidValue, creationTime, refreshResult]()
+                [guardThis, ticketValue, pidValue, creationTime, refreshResult, hotkeyStripRun]()
                 {
+                    // 扫描已结束（结果可能因身份切换作废）：收起本轮进度行。
+                    process_progress_strips::FinishStripRun(hotkeyStripRun);
                     if (guardThis == nullptr || guardThis->m_hotkeyRefreshTicket != ticketValue || guardThis->m_baseRecord.pid != pidValue || guardThis->m_baseRecord.creationTime100ns != creationTime)
                     {
                         return;
@@ -2639,6 +2657,8 @@ void ProcessDetailWindow::initializeKeyboardTab()
 
     QHBoxLayout* topBarLayout = new QHBoxLayout();
     m_refreshKeyboardButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QStringLiteral("刷新键盘"), keyboardGroup);
+    // 逐页引导目标：键盘页刷新按钮。
+    m_refreshKeyboardButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_keyboard_refresh"));
     m_refreshKeyboardButton->setToolTip(QStringLiteral("扫描热键表和 WH_KEYBOARD/WH_KEYBOARD_LL 钩子链"));
     m_keyboardStatusLabel = new QLabel(QStringLiteral("● 尚未刷新"), keyboardGroup);
     m_keyboardStatusLabel->setMinimumWidth(0);
@@ -2799,17 +2819,28 @@ void ProcessDetailWindow::requestAsyncKeyboardRefresh(const bool refreshHotkeys)
     {
         m_keyboardRefreshProgressPid = kPro.addReusable(this, "进程详情", "扫描键盘");
     }
-    kPro.set(m_keyboardRefreshProgressPid, "枚举热键表和键盘钩子链", 0, 20.0f);
+    // 扫描阶段只在页内显示：任务卡片显示忙碌滑块，不再给固定百分比。
+    kPro.set(m_keyboardRefreshProgressPid, "枚举热键表和键盘钩子链", 0, kProgress::kIndeterminateProgress);
+    // 页内进度：键盘页状态行下方按“热键 / 键盘钩子链”两个阶段显示；只读扫描，不提供取消。
+    const process_progress_strips::StripRun keyboardStripRun = process_progress_strips::BeginKeyedStripRun(
+        this,
+        process_progress_strips::detail_strip_keys::kKeyboard,
+        m_keyboardStatusLabel,
+        QStringLiteral("正在扫描进程热键"),
+        0);
 
     QPointer<ProcessDetailWindow> guardThis(this);
     auto* refreshTask = QRunnable::create(
-        [guardThis, ticketValue, pidValue, creationTime, processNameText, processImagePathText, previousHotkeys]()
+        [guardThis, ticketValue, pidValue, creationTime, processNameText, processImagePathText, previousHotkeys, keyboardStripRun]()
         {
             KeyboardInspectRefreshResult refreshResult{};
             refreshResult.processId = pidValue; refreshResult.creationTime = creationTime; refreshResult.ticket = ticketValue;
             auto hotkeys = makeRetiredHotkeyRows<HotkeyInspectItem>();
             auto hooks = makeRetiredHotkeyRows<KeyboardHookInspectItem>();
             const auto beginTime = std::chrono::steady_clock::now();
+            // keyboardProgress：后台按两个阶段投递进度（复用已有热键结果时第一阶段立即结束）。
+            process_progress_strips::StripProgressRelay keyboardProgress(keyboardStripRun, 2);
+            keyboardProgress.stage(0, QStringLiteral("正在扫描进程热键"));
 
             QString diagnosticText = QStringLiteral("R3窗口/菜单/资源/.lnk + R0 win32k热键/钩子");
             const std::vector<HotkeyCandidate> hotkeyCandidates = previousHotkeys ? std::vector<HotkeyCandidate>{} : collectHotkeysForProcess(
@@ -2838,6 +2869,7 @@ void ProcessDetailWindow::requestAsyncKeyboardRefresh(const bool refreshHotkeys)
                 hotkeys->push_back(std::move(row));
             }
 
+            keyboardProgress.stage(1, QStringLiteral("正在读取键盘钩子链"));
             const std::vector<KeyboardHookCandidate> hookCandidates =
                 collectDriverKeyboardHooks(pidValue, diagnosticText);
             hooks->reserve(hookCandidates.size());
@@ -2866,8 +2898,10 @@ void ProcessDetailWindow::requestAsyncKeyboardRefresh(const bool refreshHotkeys)
 
             QMetaObject::invokeMethod(
                 guardThis,
-                [guardThis, ticketValue, pidValue, creationTime, refreshResult]()
+                [guardThis, ticketValue, pidValue, creationTime, refreshResult, keyboardStripRun]()
                 {
+                    // 扫描已结束（结果可能因身份切换作废）：收起本轮进度行。
+                    process_progress_strips::FinishStripRun(keyboardStripRun);
                     if (guardThis == nullptr || guardThis->m_keyboardRefreshTicket != ticketValue || guardThis->m_baseRecord.pid != pidValue || guardThis->m_baseRecord.creationTime100ns != creationTime)
                     {
                         return;

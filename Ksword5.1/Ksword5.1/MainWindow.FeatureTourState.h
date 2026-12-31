@@ -3,8 +3,9 @@
 // ============================================================
 // MainWindow.FeatureTourState.h
 // 作用：新手引导（聚光灯导览）在主窗口侧的运行状态与常量。
-// - 首次使用的链式顺序：无鼠标教程（tourId "mouseless"）→ 整体引导（"firstRun"）→ 列表页小引导（"listPages"）；
-// - 只由 MainWindow.FirstRunTour.cpp 与 MainWindow.ListPageTour.cpp 包含，不对其他模块公开；
+// - 首次使用的链式顺序：无鼠标教程（tourId "mouseless"）→ 整体引导（"firstRun"）→ 逐页引导（"page.<Dock 键>.<页 id>"）；
+//   原先单独的列表页小引导（"listPages"）已并入逐页引导：页面带筛选标签时逐页引导末尾追加那三步；
+// - 只由 MainWindow.FirstRunTour.cpp 与 MainWindow.PageTour.cpp 包含，不对其他模块公开；
 // - MainWindow.h 只前置声明 MainWindowFeatureTourState 并以 std::shared_ptr 持有，
 //   主窗口头文件因此不必引入引导组件；
 // - 所有异步回调（定时器、事件中继、Dock 信号、引导结束信号）都捕获 std::weak_ptr，
@@ -32,9 +33,6 @@ namespace ks::main_window_tour
     // 老用户从“选项 › 新手引导”重看。
     inline constexpr int kFirstRunTourVersion = 1;
 
-    // kListPageTourVersion：列表页小引导的步骤版本，与首次运行引导分开记录。
-    inline constexpr int kListPageTourVersion = 1;
-
     // kMouselessTourVersion：首次使用链式引导第一段（无鼠标教程）的版本，用 GuideProgress 记录。
     // 只给真正首次使用的新用户自动打开；老用户与救援实例不写这一组键。
     inline constexpr int kMouselessTourVersion = 1;
@@ -52,27 +50,21 @@ namespace ks::main_window_tour
     inline constexpr int kBusyRetryDelayMs = 4000;
     inline constexpr int kMaxBusyRetries = 10;
 
-    // kListPageCheckDelayMs：列表页显示后等待多久再检查（等待惰性页面与表格完成首次布局）。
-    inline constexpr int kListPageCheckDelayMs = 900;
+    // kPageTourCheckDelayMs：页面切换或窗口激活后等待多久再检查逐页引导（等待惰性页面与表格完成首次布局）。
+    inline constexpr int kPageTourCheckDelayMs = 900;
 
-    // kListPageContentRetryDelayMs / kMaxListPageContentRetries：页面内容仍在创建时的重试间隔与次数上限。
-    inline constexpr int kListPageContentRetryDelayMs = 700;
-    inline constexpr int kMaxListPageContentRetries = 8;
+    // kPageContentRetryDelayMs / kMaxPageContentRetries：Dock 内容仍是惰性占位时的重试间隔与次数上限。
+    inline constexpr int kPageContentRetryDelayMs = 700;
+    inline constexpr int kMaxPageContentRetries = 8;
 
-    // kListPageCooldownMs：任一引导结束后这段时间内不自动开始列表页小引导，
-    // 避免首次引导切回原页签时立刻接着弹出第二段引导。
-    inline constexpr qint64 kListPageCooldownMs = 3000;
+    // kPageTourCooldownMs：任一引导结束后这段时间内不自动开始逐页引导，
+    // 避免首次引导切回原页签、或上一页引导刚结束时立刻接着弹出下一段引导。
+    inline constexpr qint64 kPageTourCooldownMs = 3000;
 
     // FirstRunTourId：首次运行引导的标识（GuideProgress 持久化键的一部分，不能改名）。
     inline QString FirstRunTourId()
     {
         return QStringLiteral("firstRun");
-    }
-
-    // ListPageTourId：列表页小引导的标识（GuideProgress 持久化键的一部分，不能改名）。
-    inline QString ListPageTourId()
-    {
-        return QStringLiteral("listPages");
     }
 
     // MouselessTourId：无鼠标教程一段的标识（GuideProgress 持久化键 Guides/mouseless 的一部分，不能改名）。
@@ -105,36 +97,31 @@ namespace ks::main_window_tour
 struct MainWindowFeatureTourState
 {
     QPointer<ks::ui::SpotlightTour> firstRunTour;      // firstRunTour：首次运行引导（主窗口子控件，可重复播放）。
-    QPointer<ks::ui::SpotlightTour> listPageTour;      // listPageTour：列表页小引导（每次开始前按当前页面重建步骤）。
-    QPointer<QObject> eventRelay;                      // eventRelay：观察主窗口显示/激活与筛选标签显示的事件中继。
+    QPointer<ks::ui::SpotlightTour> pageTour;          // pageTour：正在显示的逐页引导（每次开始时新建，结束后自动释放）。
+    QPointer<QObject> eventRelay;                      // eventRelay：观察主窗口显示/激活的事件中继。
     QPointer<QTimer> autoStartTimer;                   // autoStartTimer：首次运行引导自动弹出检查的单次定时器。
-    QPointer<QTimer> listCheckTimer;                   // listCheckTimer：列表页小引导检查的单次定时器（合并重复请求）。
+    QPointer<QTimer> pageCheckTimer;                   // pageCheckTimer：逐页引导检查的单次定时器（合并重复请求）。
     QPointer<ads::CDockWidget> returnDock;             // returnDock：首页步骤切到欢迎页前，欢迎页所在区域的当前页签。
+    QPointer<ads::CDockWidget> lastActivatedDock;      // lastActivatedDock：最近一次切到前面或变为可见的 Dock，判断当前页时优先看它。
     QHash<QString, QPointer<QWidget>> widgetCache;     // widgetCache：按 objectName 缓存的首页目标控件，避免每次布局都全树查找。
-    QHash<const void*, QPointer<QWidget>> filterBarCache; // filterBarCache：按筛选标签控件地址登记已装事件中继的标签（值为弱引用，空表示需重新安装）。
     QElapsedTimer clock;                               // clock：状态创建后的单调计时，用于冷却判断。
     std::shared_ptr<kLogEvent> firstRunLogEvent;       // firstRunLogEvent：一次首次运行引导从开始到结束共用的日志事件。
-    std::shared_ptr<kLogEvent> listPageLogEvent;       // listPageLogEvent：一次列表页小引导从开始到结束共用的日志事件。
     std::shared_ptr<kLogEvent> mouselessLogEvent;      // mouselessLogEvent：无鼠标教程一段从自动打开到关闭共用的日志事件。
     qint64 lastTourFinishedMs = -1;                    // lastTourFinishedMs：最近一次引导结束时的 clock 读数，-1 表示本次运行尚未结束过。
     int busyRetries = 0;                               // busyRetries：因用户忙碌而推迟自动弹出的已重试次数。
-    int listPageContentRetries = 0;                    // listPageContentRetries：等待列表页内容创建的已重试次数。
+    int pageContentRetries = 0;                        // pageContentRetries：等待 Dock 内容创建（惰性占位）的已重试次数。
     bool firstShowSeen = false;                        // firstShowSeen：是否已处理过主窗口首次显示。
     bool welcomeSwitchedForTour = false;               // welcomeSwitchedForTour：本次首次运行引导是否为首页步骤切换过页签。
     bool firstRunReplay = false;                       // firstRunReplay：本次首次运行引导是否来自菜单重播。
     bool firstRunFinishedSignalled = false;            // firstRunFinishedSignalled：本次 start 期间是否已收到 finished 信号。
     bool firstRunSkippedThisSession = false;           // firstRunSkippedThisSession：本次运行内用户是否跳过了首次运行引导。
     bool firstRunCompletedThisSession = false;         // firstRunCompletedThisSession：本次运行内用户是否走完了首次运行引导（进度写入失败时也成立）。
-    bool listPageReplayArmed = false;                  // listPageReplayArmed：重播首次引导并走完后，允许下次打开列表页时再看一次小引导。
     // firstRunAutoStartEligible：首次运行引导是否有自动弹出资格；只在 initFeatureTours 里按
     // “真正首次使用（启动时无布局文件且无侧栏设置）或设置里已登记资格”算一次，本次运行内不变。
     bool firstRunAutoStartEligible = false;
     // 自动弹出“已定论”标记：GuideProgress::shouldAutoStart 一旦返回 false，本次运行内不会再变回 true
     // （已记录版本只增不减、本次已展示的标记不会清除），资格同样不变，记下后每次激活或切页都不必再读设置。
     bool firstRunAutoStartSettled = false;             // firstRunAutoStartSettled：首次运行引导本次运行内已无需自动弹出。
-    // listPageAutoStartSettled 另在“首次运行引导没有走完且不在显示”时记下：本次运行内只有菜单重播走完才会改变结论，
-    // 那条路径由 listPageReplayArmed 单独放行。
-    bool listPageAutoStartSettled = false;             // listPageAutoStartSettled：列表页小引导本次运行内已无需自动弹出（重播请求另计）。
     // mouselessAutoStartEligible：无鼠标教程一段是否有自动打开资格；与整体引导同一判定（真正首次使用或设置里已登记），
     // 只在 initFeatureTours 里算一次。
     bool mouselessAutoStartEligible = false;
@@ -192,21 +179,18 @@ namespace ks::main_window_tour
         return true;
     }
 
-    // ListPageAutoStartPending：
-    // - 作用：判断列表页小引导是否仍需自动弹出（不含重播请求），结论为否时记入 state；
-    // - 传入 state：引导运行状态；
-    // - 传出：仍需自动弹出返回 true。
-    inline bool ListPageAutoStartPending(MainWindowFeatureTourState& state)
+    // PageTourEligibleByFirstRun：
+    // - 作用：判断逐页引导此刻是否允许自动弹出（与原列表页小引导的规则相同）；
+    // - 规则：首次运行引导本次运行内走完，或本次没有跳过且设置里记录为“走完”；
+    //   跳过的用户、从未运行过首次引导的老用户都不自动弹出，只能从“选项 › 本页引导”重看；
+    // - 传入 state：引导运行状态；传出：允许时返回 true。
+    inline bool PageTourEligibleByFirstRun(const MainWindowFeatureTourState& state)
     {
-        if (state.listPageAutoStartSettled)
+        if (state.firstRunCompletedThisSession)
         {
-            return false;
+            return true;
         }
-        if (!ks::ui::GuideProgress::shouldAutoStart(ListPageTourId(), kListPageTourVersion))
-        {
-            state.listPageAutoStartSettled = true;
-            return false;
-        }
-        return true;
+        return !state.firstRunSkippedThisSession
+            && ks::ui::GuideProgress::storedOutcome(FirstRunTourId()) == QStringLiteral("completed");
     }
 }

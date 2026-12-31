@@ -26,6 +26,9 @@
 #include "MinidumpFormat.h"
 #include "UI/CodeEditorWidget.h"
 #include "UI/AsyncOperation.h"
+#include "UI/InlineProgressStrip.h"     // 结果表分批填充的页内进度行。
+#include "UI/InlineProgressStripHost.h" // 按登记名取回进度行。
+#include "UI/InlineProgressRun.h"       // 与全文报告生成共用进度行时按轮次与所有者区分。
 #include "UI/MemoryWorkbench/SnapshotWorkbenchWidget.h"
 #include "UI/PerfTrace.h"
 #include "UI/TableHeaderSortingSupport.h"
@@ -507,6 +510,12 @@ void MinidumpDock::startResultTableFill(
 
 void MinidumpDock::restoreResultProjectionStatus()
 {
+    // 当前页没有进行中的表格填充（完成、取消或切到别的页）：收起表格填充占用的结果视图进度行，
+    // 全文报告生成占用的那一轮由报告任务自己收起。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, resultViewProgressKey()))
+    {
+        ks::ui::FinishInlineProgressOwner(strip, QStringLiteral("minidump_table"));
+    }
     if (m_statusKey != QStringLiteral("minidump.status.projecting") ||
         m_projectionPreviousStatusKey.isEmpty()) return;
     m_statusKey = m_projectionPreviousStatusKey;
@@ -572,6 +581,33 @@ void MinidumpDock::continueResultTableFill()
     }
     setStatus("minidump.status.projecting", "正在更新结果视图：%1 / %2",
         {QString::number(state->nextRow), QString::number(state->totalRows)});
+    // 结果视图进度行：按真实阶段显示“已填充行 / 总行数”“已调整列 / 总列数”“已调整行高 / 总行数”；
+    // 不提供取消，停在一半的表格无法导出完整结果。表格填充开始时接管进度行，结束时由
+    // restoreResultProjectionStatus 收起。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, resultViewProgressKey()))
+    {
+        if (ks::ui::InlineProgressRunOwner(strip) != QStringLiteral("minidump_table"))
+        {
+            ks::ui::BeginInlineProgressRun(strip, QStringLiteral("minidump_table"),
+                QStringLiteral("正在填充结果表"), state->totalRows);
+        }
+        if (state->nextRow < state->totalRows)
+        {
+            strip->setStage(QStringLiteral("正在填充结果表"));
+            strip->setProgress(state->nextRow, state->totalRows);
+        }
+        else if (state->nextColumn < table->columnCount())
+        {
+            strip->setStage(QStringLiteral("正在调整结果表列宽"));
+            strip->setProgress(state->nextColumn, table->columnCount());
+        }
+        else if (state->fitRows && state->nextHeightRow < state->totalRows)
+        {
+            // 只有需要逐行调整行高的表才进入这一阶段；其余表本轮直接收尾，不显示行高阶段。
+            strip->setStage(QStringLiteral("正在调整结果表行高"));
+            strip->setProgress(state->nextHeightRow, state->totalRows);
+        }
+    }
     QElapsedTimer timer;
     timer.start();
     if (state->nextRow < state->totalRows)

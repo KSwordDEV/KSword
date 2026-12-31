@@ -15,6 +15,8 @@
 #include "../theme.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
 #include "../UI/TableInteractionSupport.h"
+#include "../UI/InlineProgressStrip.h"     // 会话启动与停止清理的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下。
 
 // ============================================================
 // WinAPIDock.Pipe.cpp
@@ -740,7 +742,9 @@ void WinAPIDock::pollSessionBackend()
                 ? QStringLiteral("已原子写入配置并复用常驻 Agent，等待其重新创建命名管道。")
                 : QStringLiteral("已原子写入配置并完成 DLL 注入，等待 Agent 创建命名管道。"));
             kPro.set(m_sessionProgressPid, backend->reusedResident.load()
-                ? "复用常驻 Agent，等待握手" : "DLL 已注入，等待 Agent 握手", 0, 45.0f);
+                ? "复用常驻 Agent，等待握手" : "DLL 已注入，等待 Agent 握手", 0, kProgress::kIndeterminateProgress);
+            // 注入或复用完成：进度行切到“等待 Hook 安装”，收到安装结果后收起。
+            setSessionProgressStage(QStringLiteral("正在等待 Agent 安装 Hook"));
         }
         else
         {
@@ -754,6 +758,8 @@ void WinAPIDock::pollSessionBackend()
             else if (!m_userRequestedStop)
                 appendInternalEvent(QStringLiteral("内部"), QStringLiteral("监控启动失败"),
                     QStringLiteral("启动未完成，请检查目标进程和管道连接状态。"), false);
+            // 启动失败后转入清理：进度行改为清理阶段，清理结束后收起。
+            setSessionProgressStage(QStringLiteral("正在清理监控会话"));
             m_stopping = true;
             backend->requestStop();
             if (!m_sessionCleanup->isCleanupRequested()) m_sessionCleanup->requestCleanup();
@@ -779,6 +785,8 @@ void WinAPIDock::pollSessionBackend()
         m_stopping = true;
         if (m_sessionCleanup->hasFailed() && m_reportedCleanupAttempt != m_sessionCleanup->attemptCount())
         {
+            // 本次清理失败：进度行收起，失败原因由下方提示框说明，用户可再次停止重试。
+            finishSessionProgress();
             m_reportedCleanupAttempt = m_sessionCleanup->attemptCount();
             QString error;
             { const std::lock_guard<std::mutex> lock(backend->pendingMutex); error = backend->cleanupError; }
@@ -791,6 +799,8 @@ void WinAPIDock::pollSessionBackend()
             m_pipeConnected.store(false);
             markCoverageStale(); m_hookState = HookState::Waiting; m_definitionMismatch = false;
             kPro.set(m_sessionProgressPid, "WinAPI 监控已停止", 0, 100.0f);
+            // 清理结束：启动或停止进度行收起。
+            finishSessionProgress();
             QString terminalError;
             { const std::lock_guard<std::mutex> lock(backend->pendingMutex); terminalError = backend->cleanupError; }
             if (backend->config.stopOnly && !terminalError.isEmpty())
@@ -1022,5 +1032,46 @@ void WinAPIDock::applyEventState(const EventRow& rowValue)
         }
         else if (rowValue.agentStatus == QStringLiteral("HooksRemoved")) m_hookState = HookState::Removed;
         if (m_hookState == HookState::Failed) kPro.set(m_sessionProgressPid, "WinAPI Hook 安装失败", 0, 100.0f);
+        // 收到 Hook 安装结果（成功、部分成功或失败）：启动阶段结束，进度行收起；停止清理中的进度行保留。
+        if (!m_stopping && (m_hookState == HookState::Active || m_hookState == HookState::Partial
+            || m_hookState == HookState::Failed || m_hookState == HookState::PauseFailed))
+        {
+            finishSessionProgress();
+        }
     }
  }
+
+void WinAPIDock::beginSessionProgress(const QString& stageSource)
+{
+    // 进度行插在会话状态文字之后；启动注入与停止清理都不能中途撤回，不提供取消按钮。
+    if (m_sessionStatusLabel == nullptr)
+    {
+        return;
+    }
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::InsertInlineProgressStripAfter(
+            this, QStringLiteral("winapi_session_progress"), m_sessionStatusLabel))
+    {
+        strip->setCancelHandler({});
+        strip->start(stageSource, 0);
+    }
+}
+
+void WinAPIDock::setSessionProgressStage(const QString& stageSource)
+{
+    // 只更新正在显示的进度行；进度行已结束时 setStage 自身会忽略。
+    if (ks::ui::InlineProgressStrip* const strip =
+            ks::ui::FindInlineProgressStrip(this, QStringLiteral("winapi_session_progress")))
+    {
+        strip->setStage(stageSource);
+    }
+}
+
+void WinAPIDock::finishSessionProgress()
+{
+    // 收起进度行；可以重复调用。
+    if (ks::ui::InlineProgressStrip* const strip =
+            ks::ui::FindInlineProgressStrip(this, QStringLiteral("winapi_session_progress")))
+    {
+        strip->finish();
+    }
+}

@@ -58,6 +58,8 @@ namespace ks::fileui
         const MetadataSection sddlSection = CreateMetadataSection(page,
             QStringLiteral("安全描述符（SDDL）"),
             QStringLiteral("可先读取当前值，修改后暂存"));
+        // 逐页引导目标：SDDL 文本分区。
+        sddlSection.group->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_sddl"));
         // sddlEdit：安全描述符的 SDDL 文本，保存事务中通过 Windows 安全 API 写入。
         auto* sddlEdit = new CodeTextEdit(sddlSection.form);
         sddlEdit->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
@@ -129,8 +131,12 @@ namespace ks::fileui
         QPushButton* loadButton = new QPushButton(QStringLiteral("读取当前 SDDL"), page);
         loadButton->setToolTip(QStringLiteral("读取第一个目标的所有者、组与 DACL"));
         QPushButton* effectiveButton = new QPushButton(QStringLiteral("检查有效权限"), page);
+        // 逐页引导目标：检查有效权限按钮。
+        effectiveButton->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_effective"));
         effectiveButton->setToolTip(QStringLiteral("计算上方账户对此文件的实际权限"));
         QPushButton* stageButton = new QPushButton(QStringLiteral("暂存安全描述符"), page);
+        // 逐页引导目标：本页暂存按钮（各元数据子页同名，同一时刻只有当前子页可见）。
+        stageButton->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_stage"));
         stageButton->setToolTip(QStringLiteral("加入待保存列表，在窗口底部统一保存"));
         ks::ui::NormalizeToolbarControl(loadButton);
         ks::ui::NormalizeToolbarControl(effectiveButton);

@@ -1,6 +1,9 @@
 #include "../UI/StructuredFieldView.h"
 #include "OtherDock.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"
+#include "../UI/FlagMaskEditor.h"
+#include "../UI/NumericValueEdit.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../theme.h"
 #include "../Internationalization/LanguageManager.h"
@@ -21,8 +24,6 @@
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/UI_All.h"
 #include <QScrollArea>
-#include <QFormLayout>
-#include <QGridLayout>
 #include <QGroupBox>
 #include <QIcon>
 #include <QLabel>
@@ -31,7 +32,6 @@
 #include <QPlainTextEdit>
 #include "../UI/CodeTextEdit.h"
 #include <QPushButton>
-#include <QSpinBox>
 #include <QStringList>
 #include <QVBoxLayout>
 
@@ -66,17 +66,6 @@ namespace
         LPSECURITY_ATTRIBUTES,
         ULONG,
         PVOID);
-
-    // AccessFlagControl：
-    // - 作用：把一个访问掩码位和弹窗里的复选框绑定；
-    // - 输入：mask 为 DESKTOP_* 或标准访问权限；
-    // - 输出：collectDesiredAccess 会按 checked 状态合成最终 dwDesiredAccess。
-    struct AccessFlagControl
-    {
-        QCheckBox* checkBox = nullptr;      // checkBox：弹窗中的参数开关。
-        ACCESS_MASK mask = 0;               // mask：对应 Win32 访问掩码。
-        QString nameText;                   // nameText：摘要中展示的权限名。
-    };
 
     // SecurityDescriptorHolder：
     // - 作用：让 SECURITY_DESCRIPTOR / ACL / LocalFree 缓冲在 CreateDesktop 调用期间保持有效；
@@ -177,20 +166,38 @@ namespace
             | WRITE_DAC;
     }
 
-    // collectDesiredAccess：
-    // - 作用：从权限复选框收集 dwDesiredAccess；
-    // - 输入：accessControls 为弹窗中所有权限项；
-    // - 输出：最终访问掩码，必要时自动补齐 READOBJECTS/WRITEOBJECTS。
-    ACCESS_MASK collectDesiredAccess(const std::vector<AccessFlagControl>& accessControls)
+    // desktopAccessFlagOptions：
+    // - 作用：列出新建桌面弹窗可勾选的 12 个访问权限位，顺序即显示顺序；
+    // - 调用方式：创建访问掩码编辑器时传给 FlagMaskEditor::setFlags，摘要也用它反查常量名；
+    // - 输入：无；
+    // - 输出：每项含掩码位、中文名称与 Win32 常量名（常量名只作为悬停提示和摘要文字）。
+    QList<ks::ui::FlagMaskOption> desktopAccessFlagOptions()
     {
-        ACCESS_MASK desiredAccess = 0;
-        for (const AccessFlagControl& control : accessControls)
-        {
-            if (control.checkBox != nullptr && control.checkBox->isChecked())
-            {
-                desiredAccess |= control.mask;
-            }
-        }
+        return {
+            { DESKTOP_CREATEWINDOW, QStringLiteral("创建窗口"), QStringLiteral("DESKTOP_CREATEWINDOW") },
+            { DESKTOP_CREATEMENU, QStringLiteral("创建菜单"), QStringLiteral("DESKTOP_CREATEMENU") },
+            { DESKTOP_ENUMERATE, QStringLiteral("枚举桌面"), QStringLiteral("DESKTOP_ENUMERATE") },
+            { DESKTOP_HOOKCONTROL, QStringLiteral("设置钩子"), QStringLiteral("DESKTOP_HOOKCONTROL") },
+            { DESKTOP_JOURNALPLAYBACK, QStringLiteral("日志回放"), QStringLiteral("DESKTOP_JOURNALPLAYBACK") },
+            { DESKTOP_JOURNALRECORD, QStringLiteral("日志录制"), QStringLiteral("DESKTOP_JOURNALRECORD") },
+            { DESKTOP_READOBJECTS, QStringLiteral("读取对象"), QStringLiteral("DESKTOP_READOBJECTS") },
+            { DESKTOP_SWITCHDESKTOP, QStringLiteral("切换桌面"), QStringLiteral("DESKTOP_SWITCHDESKTOP") },
+            { DESKTOP_WRITEOBJECTS, QStringLiteral("写入对象"), QStringLiteral("DESKTOP_WRITEOBJECTS") },
+            { READ_CONTROL, QStringLiteral("读取权限"), QStringLiteral("READ_CONTROL") },
+            { WRITE_DAC, QStringLiteral("修改权限"), QStringLiteral("WRITE_DAC") },
+            { WRITE_OWNER, QStringLiteral("修改所有者"), QStringLiteral("WRITE_OWNER") }
+        };
+    }
+
+    // completeDesiredAccess：
+    // - 作用：在访问掩码编辑器的值上补齐 dwDesiredAccess；
+    // - 调用方式：生成摘要与真正创建桌面前各调用一次，两处结果一致；
+    // - 输入：editorValue 为编辑器当前值（含用户在原始值框写入、未列出的位）；
+    // - 输出：最终访问掩码，申请读取/修改权限或修改所有者时自动补齐 READOBJECTS/WRITEOBJECTS。
+    ACCESS_MASK completeDesiredAccess(const quint64 editorValue)
+    {
+        // desiredAccess：截取到 32 位访问掩码后的结果，编辑器上限即 0xFFFFFFFF。
+        ACCESS_MASK desiredAccess = static_cast<ACCESS_MASK>(editorValue);
 
         const bool standardSecurityRequested =
             (desiredAccess & (READ_CONTROL | WRITE_DAC | WRITE_OWNER)) != 0;
@@ -203,18 +210,19 @@ namespace
 
     // accessMaskToText：
     // - 作用：把访问掩码转换成十六进制和权限名列表；
-    // - 输入：accessControls 用于反查已勾选的名称；
+    // - 输入：desiredAccess 为最终访问掩码；accessOptions 为权限位列表，悬停提示字段即常量名；
     // - 输出：弹窗摘要和日志中的可读文本。
     QString accessMaskToText(
         const ACCESS_MASK desiredAccess,
-        const std::vector<AccessFlagControl>& accessControls)
+        const QList<ks::ui::FlagMaskOption>& accessOptions)
     {
+        // nameList：desiredAccess 中已置位的权限常量名。
         QStringList nameList;
-        for (const AccessFlagControl& control : accessControls)
+        for (const ks::ui::FlagMaskOption& option : accessOptions)
         {
-            if ((desiredAccess & control.mask) != 0)
+            if ((desiredAccess & static_cast<ACCESS_MASK>(option.mask)) != 0)
             {
-                nameList << control.nameText;
+                nameList << option.toolTip;
             }
         }
         return QStringLiteral("0x%1 (%2)")
@@ -373,79 +381,84 @@ void OtherDock::showCreateDesktopDialog()
     introLabel->setWordWrap(true);
     contentLayout->addWidget(introLabel);
 
+    // ===================== 基础参数 =====================
+    // basicGroup：桌面名称、所属窗口站、堆大小与创建标志；每个字段下方一行说明。
     QGroupBox* basicGroup = new QGroupBox(QStringLiteral("基础参数"), &dialog);
-    QFormLayout* basicLayout = new QFormLayout(basicGroup);
+    QVBoxLayout* basicLayout = new QVBoxLayout(basicGroup);
+    ks::ui::StyleParameterSection(basicGroup);
+    ks::ui::SetParameterSectionDescription(basicGroup, QStringLiteral("设置新桌面的名称、堆大小与创建标志"));
+    // basicForm：基础参数字段表单，与“安全与继承”表单共用标签列宽。
+    auto* basicForm = new ks::ui::ParameterForm(basicGroup);
+    basicLayout->addWidget(basicForm);
     QLineEdit* desktopNameEdit = new QLineEdit(
         QStringLiteral("KswordDesktop_%1").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"))),
-        basicGroup);
+        basicForm);
     QLineEdit* windowStationEdit = new QLineEdit(
         queryUserObjectNameForCreateDialog(::GetProcessWindowStation()),
-        basicGroup);
-    QSpinBox* heapSizeSpin = new QSpinBox(basicGroup);
-    QCheckBox* allowOtherAccountHookCheck = new QCheckBox(QStringLiteral("DF_ALLOWOTHERACCOUNTHOOK"), basicGroup);
+        basicForm);
+    // heapSizeEdit：桌面堆大小（KB，十进制，0x 前缀按十六进制）；留空或 0 时走 CreateDesktopW 使用系统默认。
+    auto* heapSizeEdit = new ks::ui::NumericValueEdit(basicForm, 10);
+    heapSizeEdit->setRange(0, 262144);
+    heapSizeEdit->setAllowEmpty(true, 0);
+    heapSizeEdit->setUnitSuffix(QStringLiteral("KB"));
+    QCheckBox* allowOtherAccountHookCheck = new QCheckBox(QStringLiteral("允许其它帐户设置钩子"), basicForm);
     desktopNameEdit->setStyleSheet(desktopCreateInputStyle());
     windowStationEdit->setReadOnly(true);
     windowStationEdit->setStyleSheet(desktopCreateInputStyle());
-    heapSizeSpin->setRange(0, 262144);
-    heapSizeSpin->setSuffix(QStringLiteral(" KB"));
-    heapSizeSpin->setSpecialValueText(QStringLiteral("默认"));
-    heapSizeSpin->setToolTip(QStringLiteral("该桌面可用的界面内存上限，窗口很多时可调大；填 0 表示使用系统默认值"));
-    allowOtherAccountHookCheck->setToolTip(QStringLiteral("允许其它用户帐户的程序在该桌面上设置钩子；出于安全考虑通常不勾选"));
-    heapSizeSpin->setStyleSheet(desktopCreateInputStyle());
-    basicLayout->addRow(QStringLiteral("桌面名称"), desktopNameEdit);
-    basicLayout->addRow(QStringLiteral("目标窗口站"), windowStationEdit);
-    basicLayout->addRow(QStringLiteral("桌面堆大小"), heapSizeSpin);
-    basicLayout->addRow(QStringLiteral("创建标志"), allowOtherAccountHookCheck);
-    ks::ui::StyleSecondaryForm(basicLayout, 128);
-    // 保留弹窗两列布局，只统一明确的参数区；长名称和创建标志改为整行。
-    basicLayout->setRowWrapPolicy(QFormLayout::WrapAllRows);
-    ks::ui::StyleParameterSection(basicGroup);
+    heapSizeEdit->setToolTip(QStringLiteral("该桌面可用的界面内存上限，窗口很多时可调大；填 0 表示使用系统默认值"));
+    allowOtherAccountHookCheck->setToolTip(QStringLiteral("DF_ALLOWOTHERACCOUNTHOOK"));
+    heapSizeEdit->setStyleSheet(desktopCreateInputStyle());
+    basicForm->addField(QStringLiteral("桌面名称"), desktopNameEdit,
+        QStringLiteral("新桌面的名称，不能为空，也不能含斜杠或反斜杠"));
+    basicForm->addField(QStringLiteral("目标窗口站"), windowStationEdit,
+        QStringLiteral("新桌面所属的窗口站，固定为本程序当前的窗口站"));
+    // 堆大小行：超出范围或无法识别时，校验说明由 NumericValueEdit 自动显示在字段下方。
+    basicForm->addField(QStringLiteral("桌面堆大小"), heapSizeEdit,
+        QStringLiteral("界面内存上限，单位 KB，十进制；留空或填 0 使用系统默认"));
+    basicForm->addField(QStringLiteral("创建标志"), allowOtherAccountHookCheck,
+        QStringLiteral("允许其它用户帐户的程序在此桌面设置钩子，通常不勾选"));
     ks::ui::StyleParameterFields(basicGroup);
     primaryLayout->addWidget(basicGroup);
 
+    // ===================== 访问掩码 =====================
+    // accessGroup：dwDesiredAccess 位标志；列表外的位在原始值框里保留。
     QGroupBox* accessGroup = new QGroupBox(QStringLiteral("访问掩码（dwDesiredAccess）"), &dialog);
-    QGridLayout* accessLayout = new QGridLayout(accessGroup);
-    std::vector<AccessFlagControl> accessControls;
-    const std::array<std::pair<const char*, ACCESS_MASK>, 12> accessDefinitions = { {
-        { "DESKTOP_CREATEWINDOW", DESKTOP_CREATEWINDOW },
-        { "DESKTOP_CREATEMENU", DESKTOP_CREATEMENU },
-        { "DESKTOP_ENUMERATE", DESKTOP_ENUMERATE },
-        { "DESKTOP_HOOKCONTROL", DESKTOP_HOOKCONTROL },
-        { "DESKTOP_JOURNALPLAYBACK", DESKTOP_JOURNALPLAYBACK },
-        { "DESKTOP_JOURNALRECORD", DESKTOP_JOURNALRECORD },
-        { "DESKTOP_READOBJECTS", DESKTOP_READOBJECTS },
-        { "DESKTOP_SWITCHDESKTOP", DESKTOP_SWITCHDESKTOP },
-        { "DESKTOP_WRITEOBJECTS", DESKTOP_WRITEOBJECTS },
-        { "READ_CONTROL", READ_CONTROL },
-        { "WRITE_DAC", WRITE_DAC },
-        { "WRITE_OWNER", WRITE_OWNER }
-    } };
-    const ACCESS_MASK defaultAccess = desktopCreateDefaultAccess();
-    for (int i = 0; i < static_cast<int>(accessDefinitions.size()); ++i)
-    {
-        QCheckBox* checkBox = new QCheckBox(QString::fromLatin1(accessDefinitions[i].first), accessGroup);
-        checkBox->setChecked((defaultAccess & accessDefinitions[i].second) != 0);
-        accessLayout->addWidget(checkBox, i, 0);
-        accessControls.push_back(AccessFlagControl{ checkBox, accessDefinitions[i].second, checkBox->text() });
-    }
+    QVBoxLayout* accessLayout = new QVBoxLayout(accessGroup);
     ks::ui::StyleParameterSection(accessGroup);
+    ks::ui::SetParameterSectionDescription(accessGroup, QStringLiteral("决定新桌面句柄可以做哪些操作"));
+    // accessForm：只有一行访问掩码编辑器的表单。
+    auto* accessForm = new ks::ui::ParameterForm(accessGroup);
+    accessLayout->addWidget(accessForm);
+    // accessOptions：12 个可勾选的权限位，摘要也按它反查常量名。
+    const QList<ks::ui::FlagMaskOption> accessOptions = desktopAccessFlagOptions();
+    // accessEditor：访问掩码编辑器，默认值与原复选框默认勾选的组合相同。
+    auto* accessEditor = new ks::ui::FlagMaskEditor(accessForm);
+    accessEditor->setFlags(accessOptions);
+    accessEditor->setValue(desktopCreateDefaultAccess());
+    accessForm->addWideField(accessEditor,
+        QStringLiteral("原始值按十六进制；勾选读取权限、修改权限或修改所有者会自动补读写对象"));
     ks::ui::StyleParameterFields(accessGroup);
-    accessLayout->setVerticalSpacing(8);
     secondaryLayout->addWidget(accessGroup);
 
+    // ===================== 安全与继承 =====================
+    // securityGroup：私有访问、句柄继承/保留、创建后切换与自定义 SDDL。
     QGroupBox* securityGroup = new QGroupBox(QStringLiteral("安全与继承"), &dialog);
     QVBoxLayout* securityLayout = new QVBoxLayout(securityGroup);
-    QCheckBox* privateAccessCheck = new QCheckBox(QStringLiteral("其他进程不可访问（仅当前进程和继承句柄的子进程可访问）"), securityGroup);
-    QCheckBox* inheritableHandleCheck = new QCheckBox(QStringLiteral("返回句柄可继承"), securityGroup);
-    QCheckBox* keepHandleCheck = new QCheckBox(QStringLiteral("创建后在本进程保留桌面句柄"), securityGroup);
-    QCheckBox* switchAfterCreateCheck = new QCheckBox(QStringLiteral("创建成功后立即切换到该桌面"), securityGroup);
-    QCheckBox* customSddlCheck = new QCheckBox(QStringLiteral("使用自定义 SDDL 安全描述符"), securityGroup);
-    privateAccessCheck->setToolTip(QStringLiteral("限制只有本程序及其子进程能使用该桌面，其它程序无法访问"));
+    ks::ui::StyleParameterSection(securityGroup);
+    ks::ui::SetParameterSectionDescription(securityGroup, QStringLiteral("控制谁能打开新桌面，以及创建后句柄怎样保留"));
+    // securityForm：安全选项表单；自定义 SDDL 两行按当前模式显示或隐藏。
+    auto* securityForm = new ks::ui::ParameterForm(securityGroup);
+    securityLayout->addWidget(securityForm);
+    QCheckBox* privateAccessCheck = new QCheckBox(QStringLiteral("其他进程不可访问（仅当前进程和继承句柄的子进程可访问）"), securityForm);
+    QCheckBox* inheritableHandleCheck = new QCheckBox(QStringLiteral("返回句柄可继承"), securityForm);
+    QCheckBox* keepHandleCheck = new QCheckBox(QStringLiteral("创建后在本进程保留桌面句柄"), securityForm);
+    QCheckBox* switchAfterCreateCheck = new QCheckBox(QStringLiteral("创建成功后立即切换到该桌面"), securityForm);
+    QCheckBox* customSddlCheck = new QCheckBox(QStringLiteral("使用自定义 SDDL 安全描述符"), securityForm);
     inheritableHandleCheck->setToolTip(QStringLiteral("允许本程序启动的子进程继承这个桌面句柄"));
     keepHandleCheck->setToolTip(QStringLiteral("创建后不关闭句柄，保持桌面存在；取消勾选则桌面可能在无人使用时被系统回收"));
     switchAfterCreateCheck->setToolTip(QStringLiteral("创建完成后立刻切换过去（切换后原桌面窗口会暂时看不到）"));
     customSddlCheck->setToolTip(QStringLiteral("改用下方手写的 SDDL 字符串精确指定谁能访问该桌面，而不使用上面的勾选项"));
-    auto* sddlEdit = new CodeTextEdit(securityGroup);
+    auto* sddlEdit = new CodeTextEdit(securityForm);
     sddlEdit->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
     sddlEdit->setLineNumbersVisible(false);
     sddlEdit->setCompactMode(true);
@@ -453,20 +466,27 @@ void OtherDock::showCreateDesktopDialog()
     inheritableHandleCheck->setChecked(true);
     keepHandleCheck->setChecked(true);
     sddlEdit->setPlaceholderText(QStringLiteral("示例：D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)"));
-    sddlEdit->setEnabled(false);
     sddlEdit->setFixedHeight(58);
     sddlEdit->setStyleSheet(desktopCreateInputStyle());
-    securityLayout->addWidget(privateAccessCheck);
-    securityLayout->addWidget(inheritableHandleCheck);
-    securityLayout->addWidget(keepHandleCheck);
-    securityLayout->addWidget(switchAfterCreateCheck);
-    securityLayout->addWidget(customSddlCheck);
-    securityLayout->addWidget(sddlEdit);
-    ks::ui::StyleParameterSection(securityGroup);
+    securityForm->addWideField(privateAccessCheck,
+        QStringLiteral("其它程序无法按名称打开；勾选时强制保留句柄并允许继承"));
+    securityForm->addWideField(inheritableHandleCheck,
+        QStringLiteral("本程序启动的子进程可以继承这个桌面句柄"));
+    securityForm->addWideField(keepHandleCheck,
+        QStringLiteral("不勾选时创建后立即关闭句柄，无人使用的桌面会被回收"));
+    securityForm->addWideField(switchAfterCreateCheck,
+        QStringLiteral("切换后原桌面的窗口会暂时看不到，创建前会再次确认"));
+    // customSddlRow / sddlRow：私有访问模式下不使用 SDDL，两行一起隐藏；未勾选自定义时隐藏输入框。
+    ks::ui::ParameterFieldRow* customSddlRow = securityForm->addWideField(customSddlCheck,
+        QStringLiteral("用下方的 SDDL 字符串指定谁能访问此桌面"));
+    ks::ui::ParameterFieldRow* sddlRow = securityForm->addField(QStringLiteral("安全描述符"), sddlEdit,
+        QStringLiteral("按 SDDL 语法写访问规则，格式参考框内示例"));
     ks::ui::StyleParameterFields(securityGroup);
     securityLayout->setSpacing(8);
     primaryLayout->addWidget(securityGroup);
     primaryLayout->addStretch(1);
+    // 基础参数与安全选项位于同一列，两张表单的标签列等宽。
+    ks::ui::ParameterForm::alignLabelColumns({ basicForm, securityForm });
 
     // 参数摘要由本页按控件状态生成，使用统一编辑器以支持英语模式下的即时重绘。
     ks::ui::StructuredFieldView* summaryEdit = new ks::ui::StructuredFieldView(&dialog);
@@ -489,13 +509,20 @@ void OtherDock::showCreateDesktopDialog()
     rootLayout->addWidget(buttonBox);
 
     std::function<void()> updateSummary = [&]() {
-        const ACCESS_MASK desiredAccess = collectDesiredAccess(accessControls);
+        const ACCESS_MASK desiredAccess = completeDesiredAccess(accessEditor->value());
         const DWORD flags = allowOtherAccountHookCheck->isChecked() ? DF_ALLOWOTHERACCOUNTHOOK : 0;
+        // heapValid / heapSizeKb：堆大小输入是否合法及其数值（KB），0 表示使用系统默认。
+        bool heapValid = false;
+        const quint64 heapSizeKb = heapSizeEdit->value(&heapValid);
+        // heapText：摘要中的堆大小文字；输入不合法时如实写明，创建时会再次拦截。
+        const QString heapText = !heapValid
+            ? QStringLiteral("输入无效")
+            : (heapSizeKb == 0 ? QStringLiteral("系统默认") : QStringLiteral("%1 KB").arg(heapSizeKb));
         ks::ui::FieldDocument lines;
         lines.field(QStringLiteral("桌面"), QStringLiteral("%1\\%2").arg(QStringLiteral("%1").arg(windowStationEdit->text())).arg(QStringLiteral("%1").arg(desktopNameEdit->text().trimmed())));
-        lines.field(QStringLiteral("堆大小"), QStringLiteral("%1").arg(heapSizeSpin->value() == 0 ? QStringLiteral("系统默认") : heapSizeSpin->text()));
+        lines.field(QStringLiteral("堆大小"), heapText);
         lines.field(QStringLiteral("创建标志"), QStringLiteral("0x%1").arg(QStringLiteral("%1").arg(static_cast<qulonglong>(flags), 8, 16, QChar('0')).toUpper()));
-        lines.field(QStringLiteral("访问掩码"), QStringLiteral("%1").arg(accessMaskToText(desiredAccess, accessControls)));
+        lines.field(QStringLiteral("访问掩码"), QStringLiteral("%1").arg(accessMaskToText(desiredAccess, accessOptions)));
         lines.field(QStringLiteral("安全模式"), QStringLiteral("%1").arg(privateAccessCheck->isChecked()
             ? QStringLiteral("私有空 DACL，外部进程不能按名称 OpenDesktopW")
             : (customSddlCheck->isChecked() ? QStringLiteral("自定义 SDDL") : QStringLiteral("默认 Token DACL"))));
@@ -505,27 +532,31 @@ void OtherDock::showCreateDesktopDialog()
         summaryEdit->setDocument(lines);
     };
 
+    // syncSecurityOptions：
+    // - 作用：私有访问模式下强制保留并继承句柄（复选框保持勾选并灰显，表示被强制）；
+    //   该模式不使用 SDDL，自定义 SDDL 两行直接隐藏；未勾选自定义 SDDL 时隐藏输入框；
+    // - 调用方式：私有访问或自定义 SDDL 勾选变化时调用，弹窗打开前也调用一次；
+    // - 输入/输出：无，读取复选框状态并刷新摘要。
     auto syncSecurityOptions = [&]() {
         const bool privateMode = privateAccessCheck->isChecked();
         inheritableHandleCheck->setChecked(privateMode ? true : inheritableHandleCheck->isChecked());
         keepHandleCheck->setChecked(privateMode ? true : keepHandleCheck->isChecked());
         inheritableHandleCheck->setEnabled(!privateMode);
         keepHandleCheck->setEnabled(!privateMode);
-        customSddlCheck->setEnabled(!privateMode);
-        sddlEdit->setEnabled(!privateMode && customSddlCheck->isChecked());
+        customSddlRow->setVisible(!privateMode);
+        sddlRow->setVisible(!privateMode && customSddlCheck->isChecked());
         updateSummary();
     };
 
-    for (const AccessFlagControl& control : accessControls)
-    {
-        QObject::connect(control.checkBox, &QCheckBox::toggled, &dialog, [&](bool) {
-            updateSummary();
-        });
-    }
+    // 访问掩码来自复选框或原始值框，任何一处变化都刷新摘要。
+    QObject::connect(accessEditor, &ks::ui::FlagMaskEditor::valueChanged, &dialog, [&](quint64) {
+        updateSummary();
+    });
     QObject::connect(desktopNameEdit, &QLineEdit::textChanged, &dialog, [&](const QString&) {
         updateSummary();
     });
-    QObject::connect(heapSizeSpin, QOverload<int>::of(&QSpinBox::valueChanged), &dialog, [&](int) {
+    // 堆大小按文字变化刷新，输入不合法时摘要同样更新为“输入无效”。
+    QObject::connect(heapSizeEdit, &QLineEdit::textChanged, &dialog, [&](const QString&) {
         updateSummary();
     });
     QObject::connect(allowOtherAccountHookCheck, &QCheckBox::toggled, &dialog, [&](bool) {
@@ -556,6 +587,21 @@ void OtherDock::showCreateDesktopDialog()
         if (desktopName.isEmpty() || desktopName.contains(QChar('\\')) || desktopName.contains(QChar('/')))
         {
             QMessageBox::warning(&dialog, QStringLiteral("新建桌面"), QStringLiteral("桌面名称不能为空，也不能包含路径分隔符。"));
+            return;
+        }
+
+        // heapInputValid / heapSizeKb：堆大小是否合法及其数值（KB）；范围与原数值框相同，0 到 262144。
+        bool heapInputValid = false;
+        const quint64 heapSizeKb = heapSizeEdit->value(&heapInputValid);
+        if (!heapInputValid)
+        {
+            QMessageBox::warning(&dialog, QStringLiteral("新建桌面"), QStringLiteral("桌面堆大小需为 0 到 262144 之间的整数，单位 KB。"));
+            return;
+        }
+        // 访问掩码原始值框里有无法识别的文字时不创建，避免按上一次的合法值悄悄提交。
+        if (!accessEditor->isValid())
+        {
+            QMessageBox::warning(&dialog, QStringLiteral("新建桌面"), QStringLiteral("访问掩码的原始值无法识别，请改正后再创建。"));
             return;
         }
 
@@ -604,14 +650,14 @@ void OtherDock::showCreateDesktopDialog()
         securityAttributes.lpSecurityDescriptor = securityHolder.descriptor();
 
         const DWORD createFlags = allowOtherAccountHookCheck->isChecked() ? DF_ALLOWOTHERACCOUNTHOOK : 0;
-        const ACCESS_MASK desiredAccess = collectDesiredAccess(accessControls);
+        const ACCESS_MASK desiredAccess = completeDesiredAccess(accessEditor->value());
         DWORD createErrorCode = ERROR_SUCCESS;
         HDESK desktopHandle = createDesktopWithParameters(
             desktopName,
             createFlags,
             desiredAccess,
             &securityAttributes,
-            static_cast<DWORD>(heapSizeSpin->value()),
+            static_cast<DWORD>(heapSizeKb),
             createErrorCode);
         if (desktopHandle == nullptr)
         {

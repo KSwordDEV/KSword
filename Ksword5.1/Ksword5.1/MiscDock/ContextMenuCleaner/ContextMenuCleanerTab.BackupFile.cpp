@@ -245,7 +245,8 @@ bool ContextMenuCleanerTab::exportContextMenuBackupToFile(QString* pathOut,QStri
 QString ContextMenuCleanerTab::backupContextMenuToFile(const bool showSuccessMessage)
 {
     if(!beginShellAction())return {};
-    submitShellTransaction([]{
+    // 进度行阶段：整份导出要遍历七类注册表位置，较大时需要数秒。
+    submitShellTransaction(QStringLiteral("正在导出右键菜单备份"),[]{
         ShellTransactionResult result;result.stage=ShellTransactionStage::Completed;
         result.ok=exportContextMenuBackupToFile(&result.path,&result.error);return result;
     },[this,showSuccessMessage](const ShellTransactionResult& result){
@@ -297,7 +298,8 @@ void ContextMenuCleanerTab::restoreContextMenuFromFile()
         QStringLiteral("Ksword 菜单备份 (*.json)"));
     if(!alive)return;
     if(path.isEmpty()){endShellAction();return;}
-    submitShellTransaction([path]{return prepareContextMenuRestore(path);},[this,path](const ShellTransactionResult& prepared){
+    // 进度行阶段：先读取备份文件，再把当前状态另存一份。
+    submitShellTransaction(QStringLiteral("正在读取备份并另存当前状态"),[path]{return prepareContextMenuRestore(path);},[this,path](const ShellTransactionResult& prepared){
         if(!prepared.ok){QMessageBox::warning(this,QStringLiteral("恢复备份"),prepared.failureText());return;}
         // Reserve the second modal before another action can change the current snapshot.
         if(!beginShellAction())return;
@@ -315,7 +317,8 @@ void ContextMenuCleanerTab::restoreContextMenuFromFile()
                 QStringLiteral("已取消。当前状态备份保留在：\n%1").arg(QDir::toNativeSeparators(prepared.path)));return;
         }
         const auto plan=prepared.payload;const auto safetyPath=prepared.path;
-        submitShellTransaction([plan]{return applyContextMenuRestore(plan);},[this,safetyPath](const ShellTransactionResult& result){
+        // 进度行阶段：按备份写回注册表并删除当前多出的键。
+        submitShellTransaction(QStringLiteral("正在恢复右键菜单"),[plan]{return applyContextMenuRestore(plan);},[this,safetyPath](const ShellTransactionResult& result){
             const std::array<MenuArea,7> areas{MenuArea::InternetExplorer,MenuArea::Desktop,MenuArea::File,
                 MenuArea::UrlBinding,MenuArea::OpenWith,MenuArea::FormatMenu,MenuArea::ExplorerHome};
             for(const auto area:areas)if(widgetsForArea(area)->hasLoaded)refreshArea(area);

@@ -9,6 +9,8 @@
 #include "../../UI/StructuredFieldView.h"
 #include "../../UI/DetailLayoutRegistry.h"
 #include "../../UI/AsyncOperation.h"
+#include "../../UI/InlineProgressStrip.h"
+#include "../../UI/InlineProgressRun.h"
 #include "../../Internationalization/LanguageManager.h"
 #include <QElapsedTimer>
 #include <QShowEvent>
@@ -245,6 +247,11 @@ void ContextMenuCleanerTab::initializeUi()
     pageToolbarLayout->addWidget(m_latencyButton);
     pageToolbarLayout->addWidget(m_latencyStopButton);
     pageToolbarLayout->addWidget(m_latencyStatusLabel, 1);
+    // 事务进度行：放在页面工具栏同一行末尾，默认隐藏不占位；
+    // 工具栏与下方分类 Tab 连成一组，进度行不插在两者之间。
+    // 备份、恢复、删除、耗时测量共用这一条，随 settleShellTransaction 一起收尾。
+    m_shellProgressStrip = new ks::ui::InlineProgressStrip(m_pageToolbar);
+    pageToolbarLayout->addWidget(m_shellProgressStrip, 1);
     ks::ui::NormalizeToolbarRow(pageToolbarLayout);
     m_rootLayout->addWidget(m_pageToolbar);
 
@@ -341,6 +348,11 @@ void ContextMenuCleanerTab::createAreaPage(const MenuArea area)
     toolbarLayout->setContentsMargins(0, 0, 0, 0);
     toolbarLayout->setSpacing(6);
     areaWidgets->layout->addWidget(areaWidgets->toolbarWidget);
+
+    // 分类读取进度行：紧跟分类工具栏，默认隐藏不占位；
+    // 首次切到该分类与点击刷新时显示，读取短于约 400ms 不会出现。
+    areaWidgets->refreshProgress = new ks::ui::InlineProgressStrip(areaWidgets->page);
+    areaWidgets->layout->addWidget(areaWidgets->refreshProgress);
 
     areaWidgets->refreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), contextBodySource(ContextBody::Refresh), areaWidgets->toolbarWidget);
     areaWidgets->refreshButton->setObjectName(contextAreaTarget(areaIndex, "refresh"));
@@ -481,6 +493,8 @@ void ContextMenuCleanerTab::createAreaPage(const MenuArea area)
         if (!widgets->queryOperation->isInFlight() && widgets->queryPending)
         {
             widgets->queryPending = false;
+            // 读取没有回执就结束：收起本分类的读取进度行。
+            ks::ui::FinishInlineProgressOwner(widgets->refreshProgress, QStringLiteral("shell_area_refresh"));
             widgets->statusLabel->setText(ks::i18n::text(QStringLiteral("misc.async.receipt_missing"),
                 QStringLiteral("后台任务未返回有效回执，请刷新状态。")));
         }
@@ -533,6 +547,13 @@ void ContextMenuCleanerTab::refreshArea(const MenuArea area)
     widgets->queryPending = true;
     widgets->statusLabel->setText(ks::i18n::text(QStringLiteral("misc.shell.refreshing"),
         QStringLiteral("正在刷新注册表快照…")));
+    // progressRun：本次读取在分类进度行上的轮次号；整类读取是单次后台调用，不设取消按钮，
+    // 总量未知时显示忙碌滑块。新一轮读取开始后旧轮次的收尾自动忽略。
+    const quint64 progressRun = ks::ui::BeginInlineProgressRun(
+        widgets->refreshProgress,
+        QStringLiteral("shell_area_refresh"),
+        QStringLiteral("正在读取 Shell 关联项"),
+        0);
     const auto serial = m_registrySerial;
     const auto accepted = widgets->queryOperation->submit<MenuArea, QVector<ContextMenuEntry>>(
         area,
@@ -542,22 +563,31 @@ void ContextMenuCleanerTab::refreshArea(const MenuArea area)
             if (token.isCanceled()) return QVector<ContextMenuEntry>();
             return enumerateAreaSnapshot(requestedArea);
         },
-        [this, area, generation](const QVector<ContextMenuEntry>& entries, std::uint64_t)
+        [this, area, generation, progressRun](const QVector<ContextMenuEntry>& entries, std::uint64_t)
         {
             AreaWidgets* current = widgetsForArea(area);
+            // 读取已返回：按轮次号收起进度行，表格随后分批落表。
+            ks::ui::FinishInlineProgressRun(current->refreshProgress, progressRun);
             if (generation != current->refreshGeneration) return true; // Stale presentation is consumed, never left awaitingCommit.
             current->queryPending = false;
             applyAreaSnapshot(area, generation, entries);
             return true;
         },
-        [this, area](std::exception_ptr)
+        [this, area, progressRun](std::exception_ptr)
         {
             AreaWidgets* current = widgetsForArea(area);
             current->queryPending = false;
+            // 后台异常：收起本轮读取进度行。
+            ks::ui::FinishInlineProgressRun(current->refreshProgress, progressRun);
             current->statusLabel->setText(ks::i18n::text(QStringLiteral("misc.async.receipt_missing"),
                 QStringLiteral("后台任务未返回有效回执，请刷新状态。")));
         });
-    if (accepted == 0) widgets->queryPending = false;
+    if (accepted == 0)
+    {
+        widgets->queryPending = false;
+        // 读取未被接受：立即收起刚开始的进度行。
+        ks::ui::FinishInlineProgressRun(widgets->refreshProgress, progressRun);
+    }
 }
 
 void ContextMenuCleanerTab::applyAreaSnapshot(const MenuArea area, const std::uint64_t generation,
@@ -857,7 +887,7 @@ void ContextMenuCleanerTab::deleteSelectedEntries(const MenuArea area)
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (!alive) return;
     if (confirmButton != QMessageBox::Yes) { endShellAction(); return; }
-    submitShellTransaction([targets, area]() {
+    submitShellTransaction(QStringLiteral("正在删除注册表项目"), [targets, area]() {
         ShellTransactionResult result;
         if (area == MenuArea::UrlBinding && !createUrlBindingBackup(targets, &result.error))
         { result.stage = ShellTransactionStage::BackupFailed; return result; } // No target mutation before a complete published backup.
@@ -1179,6 +1209,8 @@ void ContextMenuCleanerTab::suspendShellQueries()
         widgets->queryPending = false;
         ++widgets->refreshGeneration;
         widgets->queryOperation->cancel();
+        // 读取被注册表事务暂停（事务结束后会重新排队）：收起本分类的读取进度行。
+        ks::ui::FinishInlineProgressOwner(widgets->refreshProgress, QStringLiteral("shell_area_refresh"));
         widgets->pendingSnapshot.reset();
         widgets->presentationTimer->stop();
     }
@@ -1217,11 +1249,14 @@ void ContextMenuCleanerTab::settleShellTransaction()
     m_shellReceipt.reset();
     m_shellPending = false;
     m_shellPromptActive = false;
+    // 事务已收尾：在完成回调（可能弹窗或接着提交下一段事务）之前收起事务进度行。
+    ks::ui::FinishInlineProgressOwner(m_shellProgressStrip, QStringLiteral("shell_transaction"));
     setLatencyUiRunning(m_latencyRunning.load());
     if (completed) completed(result);
 }
 
 void ContextMenuCleanerTab::submitShellTransaction(
+    const QString& stageSource,
     std::function<ShellTransactionResult()> worker,
     std::function<void(const ShellTransactionResult&)> completed)
 {
@@ -1231,6 +1266,13 @@ void ContextMenuCleanerTab::submitShellTransaction(
     m_shellPending = true;
     m_shellReceipt = receipt;
     m_shellCompletion = std::move(completed);
+    // 事务进度行：注册表写入与恢复不可中途撤回，不设取消按钮；总量未知时显示忙碌滑块。
+    // 耗时测量另有“停止测量”按钮，并由 pollLatencyProgress 补充逐条进度。
+    if (m_shellProgressStrip != nullptr)
+    {
+        m_shellProgressStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+    }
+    ks::ui::BeginInlineProgressRun(m_shellProgressStrip, QStringLiteral("shell_transaction"), stageSource, 0);
     setLatencyUiRunning(m_latencyRunning.load());
     const QPointer<ContextMenuCleanerTab> alive(this);
     std::uint64_t accepted = 0;

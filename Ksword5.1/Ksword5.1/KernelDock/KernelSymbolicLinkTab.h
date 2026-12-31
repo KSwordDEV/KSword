@@ -23,6 +23,11 @@ class QTableView;
 class QTimer;
 class QPoint;
 
+namespace ks::ui
+{
+    class InlineProgressStrip; // 页内进度行（工具栏下方），定义见 UI/InlineProgressStrip.h。
+}
+
 class KernelSymbolicLinkTab final : public QWidget
 {
 public:
@@ -73,6 +78,7 @@ private:
     QLineEdit* m_filterEdit = nullptr;
     QLineEdit* m_targetFilterEdit = nullptr;
     QLabel* m_statusLabel = nullptr;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：工具栏下方的枚举进度行（单次后台枚举，忙碌滑块），跨多次刷新复用。
     QTableView* m_table = nullptr;
     Model* m_model = nullptr;
     LinkFilter* m_proxy = nullptr;

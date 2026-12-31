@@ -4,6 +4,10 @@
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/ProcessSelector.h"
+#include "../UI/PageTour.h" // ks::ui::InstallPageTourHost：规则管理与规则编辑窗口的首次引导
+#include "../UI/ParameterForm.h" // ks::ui::ParameterForm：规则编辑窗口的字段行与一行说明
+#include "../UI/ParameterWorkspace.h" // ks::ui::SetParameterSectionDescription：规则编辑分区的用途说明
+#include "../UI/EnumValueCombo.h" // ks::ui::EnumValueCombo：差异状态的命名取值与选项说明
 
 // ============================================================
 // HandleDock.Filter.cpp
@@ -16,6 +20,9 @@
 #include "../theme.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/TableInteractionSupport.h"
+#include "../UI/InlineProgressRun.h" // ks::ui::BeginInlineProgressRun：导出命中结果借用句柄列表进度行
+#include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：句柄列表页的共享页内进度行
+#include "HandleDockProgress.h" // ks::handle::progress::kListSlot：句柄列表进度行槽位与所有者标签
 
 #include <QApplication>
 #include <QCheckBox>
@@ -27,6 +34,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
@@ -986,21 +994,59 @@ bool HandleDock::showRuleEditorDialog(
     QDialog dialog(this);
     dialog.setWindowTitle(QStringLiteral("编辑句柄筛选规则"));
     // PID 列表一行同时放输入框、进程选择器和“加入”按钮，初始宽度与规则管理窗一致，避免挤压。
-    dialog.resize(760, 360);
+    dialog.resize(760, 520);
     auto* layout = new QVBoxLayout(&dialog);
     ks::ui::StyleSecondaryWindow(&dialog);
     ks::ui::StyleSecondaryContentLayout(layout);
-    auto* formLayout = new QFormLayout();
 
-    auto* nameEdit = new QLineEdit(ruleInOut->name, &dialog);
-    auto* enabledCheck = new QCheckBox(QStringLiteral("启用此规则"), &dialog);
+    // content：对话框正文容器，分区之间留 24px，区内行距由 ParameterForm 负责；随后交给滚动容器承担窄窗滚动。
+    auto* content = new QWidget(&dialog);
+    auto* contentLayout = new QVBoxLayout(content);
+    contentLayout->setContentsMargins(0, 0, 0, 0);
+    contentLayout->setSpacing(24);
+
+    // createRuleSection：
+    // - 作用：创建一个二级窗口分区（标题 + 一行用途说明 + 字段表单）并加入正文；
+    // - 调用：本对话框依次创建“规则”“匹配条件”两个分区；
+    // - 入参：title 分区标题中文源文；description 分区说明中文源文；
+    // - 返回：分区内的字段表单。
+    const auto createRuleSection = [content, contentLayout](const QString& title, const QString& description)
+    {
+        auto* section = new QGroupBox(title, content);
+        auto* sectionLayout = new QVBoxLayout(section);
+        ks::ui::StyleSecondarySection(section);
+        ks::ui::SetParameterSectionDescription(section, description);
+        auto* form = new ks::ui::ParameterForm(section);
+        sectionLayout->addWidget(form);
+        contentLayout->addWidget(section);
+        return form;
+    };
+
+    // ruleForm：规则自身的名称与启用状态。
+    ks::ui::ParameterForm* ruleForm = createRuleSection(
+        QStringLiteral("规则"),
+        QStringLiteral("规则名称显示在规则列表中，停用后保留但不参与筛选"));
+    auto* nameEdit = new QLineEdit(ruleInOut->name, ruleForm);
+    ruleForm->addField(
+        QStringLiteral("规则名称"),
+        nameEdit,
+        QStringLiteral("不能为空，与其它规则重名时自动加编号"));
+    auto* enabledCheck = new QCheckBox(QStringLiteral("启用此规则"), ruleForm);
     enabledCheck->setChecked(ruleInOut->enabled);
-    auto* pidEdit = new QLineEdit(processIdsToText(ruleInOut->processIds), &dialog);
+    ruleForm->addWideField(enabledCheck, QStringLiteral("取消勾选可暂时停用，规则内容保持不变"));
+
+    // conditionForm：匹配条件；同一规则内的有效条件同时满足才算命中。
+    ks::ui::ParameterForm* conditionForm = createRuleSection(
+        QStringLiteral("匹配条件"),
+        QStringLiteral("同一规则内的有效条件按 AND 匹配；启用规则之间按 OR 分组展示。"));
+    auto* pidEdit = new QLineEdit(processIdsToText(ruleInOut->processIds), conditionForm);
     pidEdit->setPlaceholderText(QStringLiteral("多个 PID 使用逗号或空格分隔，留空表示不限"));
 
     // pidRowWidget：“PID 列表”这一表单行的横向容器；左侧仍是可手敲的 PID 列表，
     // 右侧是进程选择器和“加入”按钮。紧跟 pidEdit 创建，保证 Tab 键顺序是 PID 列表 → 选择器 → 加入 → 关键字。
-    auto* pidRowWidget = new QWidget(&dialog);
+    auto* pidRowWidget = new QWidget(conditionForm);
+    // 首次引导目标：PID 列表这一行。
+    pidRowWidget->setProperty("ks_tour_target", QStringLiteral("ks_handle_rule_pid_row"));
     // pidRowLayout：pidRowWidget 的横向布局；四边留白由外层表单负责，这里只排同一行。
     auto* pidRowLayout = new QHBoxLayout(pidRowWidget);
     pidRowLayout->setContentsMargins(0, 0, 0, 0);
@@ -1062,9 +1108,19 @@ bool HandleDock::showRuleEditorDialog(
     // 输入框先收到的仍是没打完的文字；回车还会传给对话框默认按钮，触发“保存”。
     connect(pidAddButton, &QPushButton::clicked, &dialog, appendSelectedPid);
 
-    auto* keywordEdit = new QLineEdit(ruleInOut->keyword, &dialog);
+    // PID 列表行：十进制 PID，保存时逐个校验（0 与超过 32 位的值都视为无效）。
+    conditionForm->addField(
+        QStringLiteral("PID 列表"),
+        pidRowWidget,
+        QStringLiteral("十进制 PID，逗号或空格分隔；留空表示不限进程"));
+
+    auto* keywordEdit = new QLineEdit(ruleInOut->keyword, conditionForm);
     keywordEdit->setPlaceholderText(QStringLiteral("不区分大小写，匹配现有句柄搜索字段"));
-    auto* typeCombo = new QComboBox(&dialog);
+    conditionForm->addField(
+        QStringLiteral("关键字"),
+        keywordEdit,
+        QStringLiteral("匹配进程名、类型、对象名、句柄值等列；留空不限"));
+    auto* typeCombo = new QComboBox(conditionForm);
     typeCombo->setEditable(true);
     typeCombo->addItem(QStringLiteral("全部类型"), QString());
     for (const QString& typeName : m_availableHandleTypeList)
@@ -1079,34 +1135,53 @@ bool HandleDock::showRuleEditorDialog(
     {
         typeCombo->setEditText(ruleInOut->typeName);
     }
-    auto* diffCombo = new QComboBox(&dialog);
-    diffCombo->addItem(QStringLiteral("全部差异"), static_cast<int>(ks::handle::FilterDiffStatus::Any));
-    diffCombo->addItem(QStringLiteral("仅用户态可见"), static_cast<int>(ks::handle::FilterDiffStatus::UserOnly));
-    diffCombo->addItem(QStringLiteral("仅内核可见"), static_cast<int>(ks::handle::FilterDiffStatus::KernelOnly));
-    diffCombo->addItem(QStringLiteral("两者均可见"), static_cast<int>(ks::handle::FilterDiffStatus::Both));
-    diffCombo->setCurrentIndex(std::max(
-        0,
-        diffCombo->findData(static_cast<int>(ruleInOut->diffStatus))));
-    auto* onlyNamedCheck = new QCheckBox(QStringLiteral("仅匹配对象名非空的句柄"), &dialog);
+    conditionForm->addField(
+        QStringLiteral("对象类型"),
+        typeCombo,
+        QStringLiteral("从列表选择或直接输入类型名；“全部类型”表示不限"));
+
+    // diffCombo：差异状态（R0 句柄表与用户态枚举的比对结果），选项说明在下拉列表悬停时显示。
+    auto* diffCombo = new ks::ui::EnumValueCombo(conditionForm);
+    // 首次引导目标：差异状态下拉框。
+    diffCombo->setProperty("ks_tour_target", QStringLiteral("ks_handle_rule_diff"));
+    diffCombo->setRawInputAllowed(false);
+    diffCombo->setValueDisplayRadix(0);
+    diffCombo->addOption(
+        static_cast<int>(ks::handle::FilterDiffStatus::Any),
+        QStringLiteral("全部差异"),
+        QStringLiteral("不按比对结果筛选"));
+    diffCombo->addOption(
+        static_cast<int>(ks::handle::FilterDiffStatus::UserOnly),
+        QStringLiteral("仅用户态可见"),
+        QStringLiteral("只有用户态枚举看到的句柄"));
+    diffCombo->addOption(
+        static_cast<int>(ks::handle::FilterDiffStatus::KernelOnly),
+        QStringLiteral("仅内核可见"),
+        QStringLiteral("只有内核句柄表看到的句柄，可能被隐藏"));
+    diffCombo->addOption(
+        static_cast<int>(ks::handle::FilterDiffStatus::Both),
+        QStringLiteral("两者均可见"),
+        QStringLiteral("用户态与内核都能看到的句柄"));
+    if (!diffCombo->setValue(static_cast<int>(ruleInOut->diffStatus)))
+    {
+        // 配置里的取值不在列表中时回到“全部差异”，与旧版 findData 失败时取第 0 项一致。
+        diffCombo->setValue(static_cast<int>(ks::handle::FilterDiffStatus::Any));
+    }
+    conditionForm->addField(
+        QStringLiteral("差异状态"),
+        diffCombo,
+        QStringLiteral("仅 Kernel HandleTable 来源会比对；其它来源请选“全部差异”"));
+
+    auto* onlyNamedCheck = new QCheckBox(QStringLiteral("仅匹配对象名非空的句柄"), conditionForm);
     onlyNamedCheck->setChecked(ruleInOut->onlyNamed);
+    conditionForm->addWideField(
+        onlyNamedCheck,
+        QStringLiteral("跳过对象名为空的句柄；未解析对象名时名称均为空"));
 
-    formLayout->addRow(QStringLiteral("规则名称"), nameEdit);
-    formLayout->addRow(QStringLiteral("状态"), enabledCheck);
-    formLayout->addRow(QStringLiteral("PID 列表"), pidRowWidget);
-    formLayout->addRow(QStringLiteral("关键字"), keywordEdit);
-    formLayout->addRow(QStringLiteral("对象类型"), typeCombo);
-    formLayout->addRow(QStringLiteral("差异状态"), diffCombo);
-    formLayout->addRow(QStringLiteral("命名条件"), onlyNamedCheck);
-    layout->addLayout(formLayout);
-    ks::ui::StyleSecondaryForm(formLayout, 110);
-
-    auto* helpLabel = new QLabel(
-        QStringLiteral("同一规则内的有效条件按 AND 匹配；启用规则之间按 OR 分组展示。"),
-        &dialog);
-    helpLabel->setWordWrap(true);
-    helpLabel->setStyleSheet(
-        QStringLiteral("color:%1;").arg(KswordTheme::TextSecondaryHex()));
-    layout->addWidget(helpLabel);
+    // 两个分区共用同一标签列宽；正文放入共享滚动容器，窄窗口时内部滚动而不挤压字段。
+    ks::ui::ParameterForm::alignLabelColumns({ ruleForm, conditionForm });
+    contentLayout->addStretch(1);
+    layout->addWidget(ks::ui::CreateSecondaryFormScroll(content, &dialog), 1);
 
     auto* buttonBox = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
@@ -1117,6 +1192,9 @@ bool HandleDock::showRuleEditorDialog(
     connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(buttonBox);
     ks::ui::StyleSecondaryButtonBox(buttonBox);
+    ks::ui::StyleSecondaryFooter(buttonBox);
+    // 首次引导：规则编辑窗口没有标签页，页 id 为空串；校验失败重新弹出时沿用同一宿主。
+    ks::ui::InstallPageTourHost(&dialog, QStringLiteral("handle_rule_editor"), {});
 
     while (dialog.exec() == QDialog::Accepted)
     {
@@ -1171,7 +1249,7 @@ bool HandleDock::showRuleEditorDialog(
             ? QString()
             : selectedType;
         ruleInOut->diffStatus = static_cast<ks::handle::FilterDiffStatus>(
-            diffCombo->currentData().toInt());
+            static_cast<int>(diffCombo->value()));
         ruleInOut->onlyNamed = onlyNamedCheck->isChecked();
         return true;
     }
@@ -1188,11 +1266,15 @@ void HandleDock::showRuleManagerDialog(const QString& initiallySelectedRuleId)
     ks::ui::StyleSecondaryContentLayout(rootLayout);
     auto* contentLayout = new QVBoxLayout();
     auto* ruleList = new QListWidget(&dialog);
+    // 首次引导目标：规则列表。
+    ruleList->setProperty("ks_tour_target", QStringLiteral("ks_handle_rule_list"));
     ruleList->setContextMenuPolicy(Qt::CustomContextMenu);
 
     // 管理动作收为紧凑顶部工具行，把原先右侧整列空间交还给规则条件。
     auto* actionLayout = new QHBoxLayout();
     auto* newButton = new QPushButton(QStringLiteral("新建"), &dialog);
+    // 首次引导目标：新建规则按钮。
+    newButton->setProperty("ks_tour_target", QStringLiteral("ks_handle_rule_new"));
     auto* editButton = new QPushButton(QStringLiteral("编辑"), &dialog);
     auto* copyButton = new QPushButton(QStringLiteral("复制"), &dialog);
     auto* deleteButton = new QPushButton(QStringLiteral("删除"), &dialog);
@@ -1374,6 +1456,8 @@ void HandleDock::showRuleManagerDialog(const QString& initiallySelectedRuleId)
     connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     rootLayout->addWidget(buttonBox);
     ks::ui::StyleSecondaryButtonBox(buttonBox);
+    // 首次引导：规则管理窗口没有标签页，页 id 为空串。
+    ks::ui::InstallPageTourHost(&dialog, QStringLiteral("handle_rule_manager"), {});
 
     if (dialog.exec() != QDialog::Accepted)
     {
@@ -1551,6 +1635,11 @@ void HandleDock::exportFilterConfiguration() const
 
 void HandleDock::settleExportReceipt(const QString& message, const bool success)
 {
+    // 导出的每个出口（成功、失败、未取得回执、未提交）都经过这里：先收起导出占用的列表进度行，
+    // 随后的结果提示框弹出时不再显示忙碌状态。
+    ks::ui::FinishInlineProgressOwner(
+        ks::ui::FindInlineProgressSlot(m_handleListPage, ks::handle::progress::kListSlot),
+        ks::handle::progress::exportOwner());
     m_exportPendingReceipt = false;
     m_exportReceiptPath.clear();
     if (m_exportResultsButton) m_exportResultsButton->setEnabled(!m_handleFilterPreparationPending && !m_handleFilterProjectionDirty && !m_exportOperation->isInFlight());
@@ -1621,6 +1710,15 @@ void HandleDock::exportRuleResults(const QString& ruleId)
     struct Result { bool committed = false; bool commitAttempted = false; QString error; std::size_t count = 0; };
     m_exportPendingReceipt = true;
     m_exportReceiptPath = filePath;
+    // 列表进度行：句柄刷新或批量关闭未占用时显示导出忙碌状态；写文件事务一经提交不提供取消，
+    // 收尾统一在 settleExportReceipt 完成。
+    if (ks::ui::InlineProgressStrip* const exportStrip =
+        ks::ui::FindInlineProgressSlot(m_handleListPage, ks::handle::progress::kListSlot);
+        exportStrip != nullptr && !exportStrip->isActive())
+    {
+        ks::ui::BeginInlineProgressRun(exportStrip, ks::handle::progress::exportOwner(),
+            QStringLiteral("正在导出命中结果"), 0);
+    }
     const auto ticket = m_exportOperation->submitTransaction<Request, Result>(std::move(request),
         [](const Request& input) {
             Result result;

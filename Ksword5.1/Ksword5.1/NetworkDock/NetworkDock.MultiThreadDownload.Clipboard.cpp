@@ -3,7 +3,9 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/SecondaryPageLayout.h"
-#include <QFormLayout>
+#include "../UI/ParameterForm.h"
+#include "../UI/ParameterWorkspace.h"
+#include <QGroupBox>
 
 #include "../SettingsDock/AppearanceSettings.h"
 #include "../theme.h"
@@ -542,37 +544,41 @@ void NetworkDock::showMultiThreadDownloadClipboardPrompt(const QString& urlText)
     promptDialog->setWindowModality(Qt::NonModal);
     promptDialog->setModal(false);
     promptDialog->setWindowTitle(QStringLiteral("检测到可下载链接"));
-    promptDialog->resize(760, 200);
+    // 初始尺寸给分区标题、说明行和两行字段留出自然高度。
+    promptDialog->resize(760, 300);
     // 弹窗背景显式填充，避免浅色模式下继承透明样式出现黑底。
     ks::ui::StyleSecondaryWindow(promptDialog);
 
     QVBoxLayout* rootLayout = new QVBoxLayout(promptDialog); // rootLayout：询问框根布局。
     ks::ui::StyleSecondaryContentLayout(rootLayout);
-    QLabel* descriptionLabel = new QLabel(
-        QStringLiteral("已在剪贴板检测到匹配后缀的下载链接，请确认 URL 与保存目录。"),
-        promptDialog); // descriptionLabel：询问框顶部说明文本。
-    descriptionLabel->setWordWrap(true);
 
-    QLabel* urlLabel = new QLabel(QStringLiteral("下载 URL:"), promptDialog); // urlLabel：URL 输入框标题标签。
-    QLineEdit* urlEdit = new QLineEdit(urlText, promptDialog); // urlEdit：可编辑确认的下载 URL 输入框。
-    urlEdit->setToolTip(QStringLiteral("确认本次要下载的 HTTP/HTTPS 链接。"));
+    // downloadSection / downloadForm：“下载任务”分区及其字段表单；分区说明沿用原顶部说明文字。
+    QGroupBox* downloadSection = new QGroupBox(QStringLiteral("下载任务"), promptDialog);
+    QVBoxLayout* downloadSectionLayout = new QVBoxLayout(downloadSection); // downloadSectionLayout：分区内布局。
+    ks::ui::StyleSecondarySection(downloadSection);
+    ks::ui::SetParameterSectionDescription(downloadSection,
+        QStringLiteral("已在剪贴板检测到匹配后缀的下载链接，请确认 URL 与保存目录。"));
+    ks::ui::ParameterForm* downloadForm = new ks::ui::ParameterForm(downloadSection);
+    downloadSectionLayout->addWidget(downloadForm);
+
+    QLineEdit* urlEdit = new QLineEdit(urlText, downloadForm); // urlEdit：可编辑确认的下载 URL 输入框。
     ks::ui::StyleStandaloneInput(urlEdit);
 
-    QLabel* saveDirLabel = new QLabel(QStringLiteral("保存目录:"), promptDialog); // saveDirLabel：保存目录输入框标题标签。
-    QLineEdit* saveDirEdit = new QLineEdit(defaultSaveDirectoryText, promptDialog); // saveDirEdit：可编辑确认的保存目录输入框。
-    saveDirEdit->setToolTip(QStringLiteral("确认下载文件保存目录。"));
+    QLineEdit* saveDirEdit = new QLineEdit(defaultSaveDirectoryText, downloadForm); // saveDirEdit：可编辑确认的保存目录输入框。
     ks::ui::StyleStandaloneInput(saveDirEdit);
-    QPushButton* browseButton = new QPushButton(promptDialog); // browseButton：保存目录浏览按钮。
+    QPushButton* browseButton = new QPushButton(downloadForm); // browseButton：保存目录浏览按钮。
     browseButton->setIcon(QIcon(":/Icon/file_find.svg"));
     KswordTheme::ApplyCompactIconButtonMetrics(browseButton);
     ks::ui::ApplyFlatButtonTheme(browseButton,
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
     browseButton->setToolTip(QStringLiteral("浏览并选择保存目录"));
 
-    QHBoxLayout* saveDirLayout = new QHBoxLayout(); // saveDirLayout：保存目录行布局（输入框+浏览按钮）。
-    saveDirLayout->addWidget(saveDirEdit, 1);
-    saveDirLayout->addWidget(browseButton);
-    ks::ui::NormalizeToolbarRow(saveDirLayout);
+    // 两个字段各带一行说明：URL 单独一行，保存目录与浏览按钮组合成一个字段。
+    downloadForm->addField(QStringLiteral("下载 URL"), urlEdit,
+        QStringLiteral("确认本次要下载的 HTTP/HTTPS 链接。"));
+    downloadForm->addField(QStringLiteral("保存目录"),
+        ks::ui::ParameterForm::combineFields({ saveDirEdit, browseButton }, 0, downloadForm),
+        QStringLiteral("确认下载文件保存目录。"));
 
     QPushButton* startButton = new QPushButton(QStringLiteral("开始下载"), promptDialog); // startButton：确认并启动下载按钮。
     startButton->setIcon(QIcon(":/Icon/process_start.svg"));
@@ -594,12 +600,7 @@ void NetworkDock::showMultiThreadDownloadClipboardPrompt(const QString& urlText)
     actionLayout->addWidget(cancelButton);
     ks::ui::NormalizeToolbarRow(actionLayout);
 
-    rootLayout->addWidget(descriptionLabel);
-    auto* inputForm = new QFormLayout();
-    inputForm->addRow(urlLabel, urlEdit);
-    inputForm->addRow(saveDirLabel, saveDirLayout);
-    ks::ui::StyleSecondaryForm(inputForm, 100);
-    rootLayout->addLayout(inputForm);
+    rootLayout->addWidget(downloadSection);
     rootLayout->addStretch(1);
     ks::ui::StyleSecondaryFooter(footer);
     rootLayout->addWidget(footer);

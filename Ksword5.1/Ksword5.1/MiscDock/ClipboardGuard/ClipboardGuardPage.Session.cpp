@@ -5,6 +5,7 @@
 #include "../../Framework/PrivilegeElevationPrompt.h"
 #include "../../Internationalization/LanguageManager.h"
 #include "../../UI/TableInteractionSupport.h"
+#include "../../UI/InlineProgressStrip.h"
 
 #include <QApplication>
 #include <QBrush>
@@ -168,26 +169,39 @@ namespace ks::misc
         m_wake.notify_all();
     }
 
-    bool ClipboardGuardRuntime::requestScan(std::vector<ClipboardGuardRule> rules, QString agentBasePath)
+    std::uint64_t ClipboardGuardRuntime::requestScan(std::vector<ClipboardGuardRule> rules, QString agentBasePath)
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
-        if (m_stopRequested.load()) return false;
+        if (m_stopRequested.load()) return 0;
         if (!m_started.load())
         {
             const std::weak_ptr<ClipboardGuardRuntime> weak = shared_from_this();
             m_cleanupLease = ks::ui::AsyncCleanupRegistry::global().acquire([weak]()
             { if (const auto runtime = weak.lock()) runtime->requestStop(); });
-            if (!m_cleanupLease) return false;
+            if (!m_cleanupLease) return 0;
             m_started.store(true);
             try { std::thread([runtime = shared_from_this()]() { runtime->run(); }).detach(); }
-            catch (...) { m_stopRequested.store(true); m_started.store(false); m_finished.store(true); m_cleanupLease.reset(); return false; }
+            catch (...) { m_stopRequested.store(true); m_started.store(false); m_finished.store(true); m_cleanupLease.reset(); return 0; }
         }
         // Only unstarted policy snapshots coalesce; an entered scan/transaction is
         // never superseded. Runtime stop is observed at safe per-target boundaries.
         m_summary.ruleCount = rules.size();
-        m_pending = ScanRequest{ std::move(rules), std::move(agentBasePath) };
+        // serial：本次请求的扫描序号；被后续请求合并时，后续扫描的完成序号同样覆盖本序号。
+        const std::uint64_t serial = ++m_requestedScanSerial;
+        m_pending = ScanRequest{ std::move(rules), std::move(agentBasePath), serial };
         m_wake.notify_all();
-        return true;
+        return serial;
+    }
+
+    ClipboardGuardRuntime::ScanProgress ClipboardGuardRuntime::scanProgress() const
+    {
+        // 各字段独立原子读取；序号与计数短暂不一致只影响一帧显示，不影响收尾判断。
+        ScanProgress value;
+        value.runningSerial = m_runningScanSerial.load();
+        value.completedSerial = m_completedScanSerial.load();
+        value.done = m_scanDone.load();
+        value.total = m_scanTotal.load();
+        return value;
     }
 
     void ClipboardGuardRuntime::run()
@@ -237,10 +251,23 @@ namespace ks::misc
 
     void ClipboardGuardRuntime::scan(const ScanRequest& request)
     {
+        // 先清零计数再登记开始序号，页面不会把上一轮的计数当成本轮进度。
+        m_scanDone.store(0);
+        m_scanTotal.store(0);
+        m_runningScanSerial.store(request.serial);
+        scanTargets(request);
+        // 无论正常结束还是遇到停止请求提前返回，都登记本轮已结束，页面据此收起进度行。
+        m_completedScanSerial.store(request.serial);
+    }
+
+    void ClipboardGuardRuntime::scanTargets(const ScanRequest& request)
+    {
         if (m_stopRequested.load()) return;
         m_agentBasePath = request.agentBasePath;
         const auto processList = ks::process::EnumerateProcesses(ks::process::ProcessEnumStrategy::Auto);
         if (m_stopRequested.load()) return;
+        // 进程总数已知：之后逐个检查时累加已开始数量，页面显示“已检查/总数”。
+        m_scanTotal.store(static_cast<std::int64_t>(processList.size()));
         std::unordered_map<quint32, QString> names;
         std::unordered_map<quint32, std::uint64_t> identities;
         for (const auto& process : processList)
@@ -256,6 +283,8 @@ namespace ks::misc
         for (const auto& process : processList)
         {
             if (m_stopRequested.load()) return;
+            // 每开始检查一个进程就计数一次（含跳过的系统进程），保证计数最终等于总数。
+            m_scanDone.fetch_add(1);
             if (process.pid == 0 || process.pid == 4 || process.pid == selfPid) continue;
             const auto* rule = findMatchingRuleIn(request.rules, process);
             if (!rule) continue;
@@ -968,11 +997,60 @@ namespace ks::misc
         if (m_statusLabel->text() != text) m_statusLabel->setText(text);
     }
 
-    void ClipboardGuardPage::refreshProcessListAndSessionsAsync()
+    std::uint64_t ClipboardGuardPage::refreshProcessListAndSessionsAsync()
     {
         if (m_runtime->hasFinished()) m_runtime = std::make_shared<ClipboardGuardRuntime>(m_inbox);
-        (void)m_runtime->requestScan(m_rules,
+        // serial：本次扫描序号；周期轮询忽略返回值，用户扫描据此判断何时收起进度行。
+        const std::uint64_t serial = m_runtime->requestScan(m_rules,
             QCoreApplication::applicationDirPath() + QStringLiteral("/APIMonitor_x64.dll"));
         updateRuntimeStatus();
+        return serial;
+    }
+
+    void ClipboardGuardPage::requestUserScan()
+    {
+        // 1) 与周期轮询走同一条扫描入口，规则快照取当前 m_rules。
+        const std::uint64_t serial = refreshProcessListAndSessionsAsync();
+        if (serial == 0 || m_scanProgressStrip == nullptr)
+        {
+            return;
+        }
+
+        // 2) 记下序号与运行时，进度行约 400ms 后才出现；扫描很快结束时不会闪现。
+        //    扫描逐个进程注入/移除保护，中途停止会留下半套会话，不提供取消按钮。
+        m_userScanSerial = serial;
+        m_userScanRuntime = m_runtime;
+        m_scanProgressStrip->start(QStringLiteral("正在扫描进程并应用规则"), 0);
+    }
+
+    void ClipboardGuardPage::pollUserScanProgress()
+    {
+        // 进度行空闲时不读取任何运行时状态，周期计时器的开销可以忽略。
+        if (m_scanProgressStrip == nullptr || !m_scanProgressStrip->isActive())
+        {
+            return;
+        }
+
+        // 运行时已被替换或已结束：这次扫描不会再有完成登记，直接收起进度行。
+        const std::shared_ptr<ClipboardGuardRuntime> runtime = m_userScanRuntime.lock();
+        if (!runtime || runtime != m_runtime || runtime->hasFinished())
+        {
+            m_scanProgressStrip->finish();
+            return;
+        }
+
+        // 完成序号追上用户扫描（含被后续请求合并的情况）：本次扫描已结束。
+        const ClipboardGuardRuntime::ScanProgress progress = runtime->scanProgress();
+        if (progress.completedSerial >= m_userScanSerial)
+        {
+            m_scanProgressStrip->finish();
+            return;
+        }
+
+        // 用户扫描（或合并了它的后续扫描）正在执行且进程总数已知：显示“已检查/总数”。
+        if (progress.runningSerial >= m_userScanSerial && progress.total > 0)
+        {
+            m_scanProgressStrip->setProgress(progress.done, progress.total);
+        }
     }
 }

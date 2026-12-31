@@ -28,6 +28,7 @@ class QTableWidget;
 class QTimer;
 class QToolButton;
 class QPoint;
+namespace ks::ui { class InlineProgressStrip; }
 
 namespace ks::misc
 {
@@ -112,12 +113,14 @@ namespace ks::misc
         QToolButton* m_audioPresetButton = nullptr;    // B：音频链路列组。
         QToolButton* m_kernelPresetButton = nullptr;   // C：R0 证据列组。
         QTableWidget* m_table = nullptr;               // 声音来源结果表。
+        ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // 工具行下方的采样进度行，只用于首次采样与手动刷新。
         QTimer* m_refreshTimer = nullptr;               // 页面可见时的自动刷新计时器。
         std::vector<SoundSourceRecord> m_records;       // 最近一次会话与历史合并缓存。
         QHash<QString, SoundSourceRecord> m_recentRecords; // 最近确认出声的记录。
         bool m_tableDirty = false;                     // Hidden results retain values until next show.
         bool m_columnsSized = false;                   // Measure initially or after a font change, not every sample.
         bool m_refreshing = false;                      // 防止并发重入刷新。
+        bool m_initialSampleRequested = false;          // 是否已发起过首次采样；之后的自动采样不再显示进度行。
         bool m_autoKernelProbeEnabled = true;           // R0 不可用后自动刷新只做 R3。
         std::uint64_t m_refreshTicket = 0;              // 防止旧后台结果覆盖新页面状态。
         ColumnPreset m_columnPreset = ColumnPreset::Overview; // 当前列布局。

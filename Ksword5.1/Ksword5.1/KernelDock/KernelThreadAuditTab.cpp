@@ -186,6 +186,10 @@ void KernelThreadAuditTab::initializeUi()
     m_suspendButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_pause.svg")), QString(), this);
     m_resumeButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_resume.svg")), QString(), this);
     m_terminateButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_terminate.svg")), QString(), this);
+    // 逐页引导目标：刷新按钮（工作队列线程页与驱动 Dock 系统线程页共用，分属不同 Dock）。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_thread_audit_refresh"));
+    // 逐页引导目标：结束线程按钮（只在系统线程页显示）。
+    m_terminateButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_thread_audit_terminate"));
     for (QPushButton* actionButton : { m_refreshButton, m_suspendButton, m_resumeButton, m_terminateButton })
     {
         KswordTheme::ApplyCompactIconButtonMetrics(actionButton);
@@ -235,6 +239,8 @@ void KernelThreadAuditTab::initializeUi()
     // 表格与 ks::ui::StructuredFieldView 由纵向 splitter 组织，详情窗口保持项目统一编辑器。
     auto* splitter = new QSplitter(Qt::Vertical, this);
     m_table = new QTableWidget(splitter);
+    // 逐页引导目标：线程列表。
+    m_table->setProperty("ks_tour_target", QStringLiteral("ks_kernel_thread_audit_table"));
     ks::ui::SetTableRowFilterBusinessOwnership(m_table, ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
     // 系统/工作队列线程的变化与地址来源需要保留完整快照栏。
     ks::ui::SetTableActionBarMode(m_table, ks::ui::TableActionBarMode::Full);

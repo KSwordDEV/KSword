@@ -3,6 +3,7 @@
 #include <QPushButton>
 #include "ProcessTraceMonitorWidget.h"
 #include "../UI/TableContextMenu.h"
+#include "../UI/InlineProgressStripHost.h" // 导出进度行登记在页面名下。
 #include "../theme.h"
 
 // ============================================================
@@ -368,6 +369,12 @@ void ProcessTraceMonitorWidget::exportVisibleRowsToTsv()
         if (!m_eventExport) {
             m_eventExport = new ks::monitor::MonitorCanonicalExport(this);
             m_eventExport->setStateChangedCallback([guard]() { if (guard) guard->updateEventExportAction(); });
+            // 导出进度行放在时间轴之后、事件表之上；配置折叠收起时仍可见。
+            if (m_eventTimelineWidget)
+            {
+                m_eventExport->setProgressStrip(ks::ui::InsertInlineProgressStripAfter(
+                    this, QStringLiteral("process_trace_export_progress"), m_eventTimelineWidget));
+            }
         }
         const bool started = m_eventExport->start(snapshot, QStringLiteral("monitor/process-trace/session-%1/retained-events").arg(snapshot->sessionGeneration), path, QString(),
             [guard](const ks::monitor::CanonicalExportOutcome& result) {

@@ -8,6 +8,7 @@
 #include <objbase.h>
 #include "../UI/AsyncOperation.h"
 #include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/FlatButtonTheme.h"
 #include "WindowEventHookTab.h"
@@ -73,6 +74,7 @@
 #include <QScreen>
 #include <QShowEvent>
 #include <QStringList>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QThread>
 #include <QVBoxLayout>
@@ -3056,6 +3058,30 @@ namespace
             strip->finish();
         }
     }
+
+    // windowDetailProgressKey 作用：“窗口详情”子页进度行的登记名（小写下划线，不进入翻译审计）。
+    // 调用方式：查询单窗口详情时创建或查找进度行；传出：固定登记名。
+    QString windowDetailProgressKey()
+    {
+        return QStringLiteral("window_detail_query_progress");
+    }
+
+    // registeredHotkeyClearProgressKey 作用：注册热键分组进度行的登记名（小写下划线，不进入翻译审计）。
+    // 调用方式：强制解除注册热键时创建或查找进度行；传出：固定登记名。
+    QString registeredHotkeyClearProgressKey()
+    {
+        return QStringLiteral("window_registered_hotkey_clear_progress");
+    }
+
+    // finishWindowDockStrip 作用：按登记名结束 WindowDock 的页内进度行；未创建时直接返回，可重复调用。
+    // 调用方式：结果回调、失败回调或投递被丢弃后的收尾处调用；传入：dock 为 WindowDock，key 为登记名；传出：无。
+    void finishWindowDockStrip(QWidget* dock, const QString& key)
+    {
+        if (ks::ui::InlineProgressStrip* strip = ks::ui::FindInlineProgressStrip(dock, key))
+        {
+            strip->finish();
+        }
+    }
 }
 
 WindowDock::WindowDock(QWidget* parent)
@@ -3367,6 +3393,11 @@ void WindowDock::clearSelectedRegisteredHotkeys()
         },
         [self](const RegisteredClearResult& result, const std::uint64_t ticket)
         {
+            // 解除回执已返回：先结束进度行，再弹出结果框。
+            if (self)
+            {
+                finishWindowDockStrip(self.data(), registeredHotkeyClearProgressKey());
+            }
             if (!self || !self->m_registeredHotkeyClearBusy ||
                 ticket != self->m_registeredHotkeyClearTicket) return true;
             int cleared = 0, skipped = result.skipped, failed = 0;
@@ -3414,6 +3445,7 @@ void WindowDock::clearSelectedRegisteredHotkeys()
         [self](std::exception_ptr)
         {
             if (!self) return;
+            finishWindowDockStrip(self.data(), registeredHotkeyClearProgressKey());
             self->m_lastRegisteredClearSummary = ks::i18n::contextText(
                 QStringLiteral("window.hotkey_hook.clear.failed"),
                 QStringLiteral("清除任务未完成，注册热键状态可能已变化。"));
@@ -3437,6 +3469,12 @@ void WindowDock::clearSelectedRegisteredHotkeys()
         return;
     }
     m_registeredHotkeyClearTicket = operationTicket;
+    // 注册热键分组的进度行（首次时插在操作行下方）：已接受的解除事务不可取消，只显示忙碌滑块与用时。
+    if (ks::ui::InlineProgressStrip* strip = ks::ui::InsertInlineProgressStripAfter(
+        this, registeredHotkeyClearProgressKey(), m_clearRegisteredHotkeysButton))
+    {
+        strip->start(QStringLiteral("正在解除注册热键"), 0);
+    }
 }
 
 void WindowDock::showEvent(QShowEvent* showEventPointer)
@@ -3479,6 +3517,8 @@ void WindowDock::initializeUi()
     headerLayout->addWidget(m_statusLabel, 1);
 
     m_refreshButton = new QPushButton(QStringLiteral("刷新数据"), m_toolBarWidget);
+    // 逐页引导目标：审计页共用的刷新数据按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_window_audit_refresh"));
     m_refreshButton->setToolTip(QStringLiteral("重新获取 Win32k、热键、消息钩子及 GPU/显示设备信息"));
     headerLayout->addWidget(m_refreshButton, 0);
     ks::ui::NormalizeToolbarControl(m_refreshButton);
@@ -3683,6 +3723,8 @@ void WindowDock::initializeUi()
         QWidget* pageHeader = makePageHeader(m_sessionPage, pageLayout, QStringLiteral("win32k GUI / Session"));
 
         QTabWidget* innerTabWidget = makeInnerTabWidget(m_sessionPage, pageHeader);
+        // 逐页引导目标：GUI/Session 页的内层分页标签栏。
+        innerTabWidget->tabBar()->setProperty("ks_tour_target", QStringLiteral("ks_window_session_tabs"));
         pageLayout->addWidget(innerTabWidget, 1);
 
         innerTabWidget->addTab(
@@ -3764,6 +3806,8 @@ void WindowDock::initializeUi()
         QWidget* pageHeader = makePageHeader(m_hotkeyHookPage, pageLayout, QStringLiteral("Hotkey / Hook"));
 
         QTabWidget* innerTabWidget = makeInnerTabWidget(m_hotkeyHookPage, pageHeader);
+        // 逐页引导目标：热键/钩子页的内层分页标签栏。
+        innerTabWidget->tabBar()->setProperty("ks_tour_target", QStringLiteral("ks_window_hotkey_tabs"));
         m_hotkeyHookInnerTabs = innerTabWidget;
         pageLayout->addWidget(innerTabWidget, 1);
 
@@ -3895,6 +3939,8 @@ void WindowDock::initializeUi()
             QVector<int>{ 0, 1 },
             QVector<int>{ 0, 1 },
             &m_clipboardTable);
+        // 逐页引导目标：剪贴板信息表。
+        m_clipboardTable->setProperty("ks_tour_target", QStringLiteral("ks_window_clipboard_table"));
         applyTransparentAuditTableBackground(m_clipboardTable);
         // 剪贴板是键值上下文，无须通用快照栏占用属性区。
         ks::ui::SetTableActionBarMode(m_clipboardTable, ks::ui::TableActionBarMode::None);
@@ -3911,6 +3957,8 @@ void WindowDock::initializeUi()
         QWidget* pageHeader = makePageHeader(m_displayPage, pageLayout, QStringLiteral("GPU / Display / Watchdog"));
 
         QTabWidget* innerTabWidget = makeInnerTabWidget(m_displayPage, pageHeader);
+        // 逐页引导目标：显示页的内层分页标签栏。
+        innerTabWidget->tabBar()->setProperty("ks_tour_target", QStringLiteral("ks_window_display_tabs"));
         pageLayout->addWidget(innerTabWidget, 1);
 
         innerTabWidget->addTab(
@@ -4545,6 +4593,8 @@ void WindowDock::reconcileWindowDetailState()
 {
     if (!m_windowDetailRefreshing.load() || m_windowDetailOperation->isBusy() || m_windowDetailOperation->isInFlight()) return;
     m_windowDetailRefreshing.store(false);
+    // 查询已结束但结果未落地（投递被丢弃）：结束详情页进度行。
+    finishWindowDockStrip(this, windowDetailProgressKey());
     updateSelectedWindowSnapshotDetail(m_windowsTable ? m_windowsTable->currentRow() : -1);
 }
 
@@ -4613,7 +4663,7 @@ void WindowDock::requestSelectedWindowRuntimeDetail()
         quint64 auditRevision = 0;
         ks::ui::FieldDocument snapshot;
     };
-    m_windowDetailOperation->submit<Request, std::shared_ptr<const ks::ui::FieldDocument>>(
+    const std::uint64_t detailTicket = m_windowDetailOperation->submit<Request, std::shared_ptr<const ks::ui::FieldDocument>>(
         Request{hwndValue, processId, threadId, auditRevision, snapshot},
         [](const Request& request, const ks::ui::AsyncOperationToken&) {
             auto detail = request.snapshot;
@@ -4627,6 +4677,8 @@ void WindowDock::requestSelectedWindowRuntimeDetail()
             const std::shared_ptr<const ks::ui::FieldDocument>& detail, std::uint64_t ticket) {
             const QPointer<WindowDock> alive(this);
             m_windowDetailRefreshing.store(false);
+            // 单窗口查询已返回：结束详情页进度行。
+            finishWindowDockStrip(this, windowDetailProgressKey());
             const int row = m_windowsTable ? m_windowsTable->currentRow() : -1;
             const auto cell = [this, row](int column) {
                 return row >= 0 ? m_windowsTable->cell(row, column).toString() : m_cachedWindowsRows.value(0).value(column);
@@ -4647,6 +4699,7 @@ void WindowDock::requestSelectedWindowRuntimeDetail()
             const QPointer<WindowDock> alive(this);
             const auto failedGeneration = m_windowDetailOperation->generation();
             m_windowDetailRefreshing.store(false);
+            finishWindowDockStrip(this, windowDetailProgressKey());
             updateSelectedWindowSnapshotDetail(m_windowsTable ? m_windowsTable->currentRow() : -1);
             if (!alive || !m_windowDetailOperation->isCurrent(failedGeneration) || !m_windowDetailEditor) return;
             const int currentRow = m_windowsTable ? m_windowsTable->currentRow() : -1;
@@ -4660,4 +4713,14 @@ void WindowDock::requestSelectedWindowRuntimeDetail()
             failure.note(QStringLiteral("后台任务发生异常。"));
             m_windowDetailEditor->setDocument(failure);
         });
+    // 控制器接受后，在“窗口详情”工具行下方显示进度行（首次时创建）：单个 HWND 的 R0 查询，
+    // 总量未知，显示忙碌滑块与用时，不提供取消。
+    if (detailTicket != 0)
+    {
+        if (ks::ui::InlineProgressStrip* strip = ks::ui::InsertInlineProgressStripAfter(
+            this, windowDetailProgressKey(), m_queryWindowDetailButton))
+        {
+            strip->start(QStringLiteral("正在查询窗口详情"), 0);
+        }
+    }
 }

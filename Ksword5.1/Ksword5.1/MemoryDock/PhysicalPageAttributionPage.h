@@ -8,7 +8,6 @@
 class QLabel;
 class QPushButton;
 class QLineEdit;
-class QProgressBar;
 class QSpinBox;
 class QTableWidget;
 #include "../UI/StructuredFieldView.h"
@@ -17,7 +16,7 @@ class MemoryAttributionChart;
 class QCheckBox;
 class QTimer;
 class MemoryConsumerEvidencePage;
-namespace ks::ui { class MetricAreaWindow; }
+namespace ks::ui { class MetricAreaWindow; class InlineProgressStrip; }
 
 class PhysicalPageAttributionPage final : public QWidget {
 public:
@@ -62,7 +61,7 @@ private:
     QCheckBox* m_exportMappings = nullptr;
     MemoryConsumerEvidencePage* m_consumerPage = nullptr;
     QLabel* m_summary = nullptr;
-    QProgressBar* m_progress = nullptr;
+    ks::ui::InlineProgressStrip* m_progress = nullptr; // 扫描、映射解析与证据导出共用的页内进度行。
     QLineEdit* m_filter = nullptr;
     QLineEdit* m_pfn = nullptr;
     ks::ui::StructuredFieldView* m_evidence = nullptr;

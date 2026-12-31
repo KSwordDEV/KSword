@@ -35,6 +35,7 @@ class QVBoxLayout;
 
 namespace ks::ui
 {
+    class FlagMaskEditor;
     class TableActionTableView;
 }
 
@@ -72,12 +73,8 @@ private:
     void recordWorkerFailure(const std::string& message, bool unsupported);
 
     QVBoxLayout* m_rootLayout = nullptr;
-    QCheckBox* m_processCheck = nullptr;
-    QCheckBox* m_threadCheck = nullptr;
-    QCheckBox* m_imageCheck = nullptr;
-    QCheckBox* m_registryCheck = nullptr;
-    QCheckBox* m_objectCheck = nullptr;
-    QCheckBox* m_fileCheck = nullptr;
+    // m_categoryEditor：采集类别位标志编辑器，取值即 KSWORD_ARK_CALLBACK_MONITOR_CATEGORY_* 组合掩码。
+    ks::ui::FlagMaskEditor* m_categoryEditor = nullptr;
     QSpinBox* m_maxRowsSpin = nullptr;
     QPushButton* m_startButton = nullptr;
     QPushButton* m_stopButton = nullptr;

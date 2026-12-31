@@ -1222,6 +1222,8 @@ void DiskMonitorPage::initializeUi()
     m_filterEdit->setClearButtonEnabled(true);
     filterLayout->addWidget(m_filterEdit, 0, 0, 1, 2);
     m_onlyActiveCheckBox = new QCheckBox(QStringLiteral("仅显示有磁盘 IO"), filters);
+    // 逐页引导目标：只显示有磁盘读写的进程复选框。
+    m_onlyActiveCheckBox->setProperty("ks_tour_target", QStringLiteral("ks_disk_monitor_only_active"));
     m_onlyActiveCheckBox->setToolTip(QStringLiteral("只显示当前采样周期读/写速率大于 0 的进程"));
     filterLayout->addWidget(m_onlyActiveCheckBox, 0, 2);
     auto* selectionActions = new QWidget(filters);
@@ -1243,6 +1245,8 @@ void DiskMonitorPage::initializeUi()
     m_splitter->setChildrenCollapsible(false);
     activityLayout->addWidget(m_splitter, 1);
     m_processTable = new ks::ui::VisibleTableWidget(this);
+    // 逐页引导目标：按进程的磁盘读写表。
+    m_processTable->setProperty("ks_tour_target", QStringLiteral("ks_disk_monitor_process_table"));
     // 磁盘采样的进程选择器不占用快照条；对比保留在下方活动证据表。
     ks::ui::SetTableActionBarMode(m_processTable, ks::ui::TableActionBarMode::None);
     configureTableWidget(m_processTable);
@@ -1282,6 +1286,8 @@ void DiskMonitorPage::initializeUi()
         QStringLiteral("磁盘活动的进程"), m_processTable));
 
     m_activityTable = new ks::ui::VisibleTableWidget(this);
+    // 逐页引导目标：文件磁盘活动表。
+    m_activityTable->setProperty("ks_tour_target", QStringLiteral("ks_disk_monitor_activity_table"));
     // 文件 I/O 现场变化值得留存对比，保留完整证据操作栏。
     ks::ui::SetTableActionBarMode(m_activityTable, ks::ui::TableActionBarMode::Full);
     configureTableWidget(m_activityTable, ActivityColumnPid);

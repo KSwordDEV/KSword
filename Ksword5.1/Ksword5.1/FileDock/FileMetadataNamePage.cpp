@@ -91,6 +91,8 @@ namespace ks::fileui
         const MetadataSection nameSection = CreateMetadataSection(page,
             QStringLiteral("名称"),
             QStringLiteral("修改文件名或 8.3 短名，只对单个目标生效"));
+        // 逐页引导目标：名称分区。
+        nameSection.group->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_name_section"));
         // renameCheck / renameEdit：是否暂存重命名与新文件名（单文件时预填当前文件名）。
         QCheckBox* renameCheck = new QCheckBox(QStringLiteral("暂存重命名"), nameSection.form);
         QLineEdit* renameEdit = new QLineEdit(nameSection.form);
@@ -264,6 +266,8 @@ namespace ks::fileui
         queryHardLinksButton->setToolTip(QStringLiteral("列出此文件在同一卷上的全部路径"));
         queryHardLinksButton->setVisible(!batchMode);
         QPushButton* stageButton = new QPushButton(QStringLiteral("暂存名称与文件系统修改"), page);
+        // 逐页引导目标：本页暂存按钮（各元数据子页同名，同一时刻只有当前子页可见）。
+        stageButton->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_stage"));
         stageButton->setToolTip(QStringLiteral("加入待保存列表，在窗口底部统一保存"));
         ks::ui::NormalizeToolbarControl(queryHardLinksButton);
         ks::ui::NormalizeToolbarControl(stageButton);

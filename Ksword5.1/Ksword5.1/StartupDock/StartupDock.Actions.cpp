@@ -5,9 +5,13 @@
 #include "../Framework/PrivilegeElevationPrompt.h"
 #include "../UI/MainWindowNavigation.h"
 
+#include <QCoreApplication>
 #include <QMetaObject>
 #include <QSaveFile>
+#include <QVBoxLayout>
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressRun.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/TableRowFilterSupport.h"
 
 using namespace startup_dock_detail;
@@ -362,6 +366,56 @@ namespace
             }
         }
         return QString();
+    }
+
+    // kStartupActionProgressSlot：启动项“操作进度行”的槽位标识（导出与批量启用/禁用/删除共用，以轮次区分）。
+    constexpr const char* kStartupActionProgressSlot = "startup_action_progress";
+
+    // ensureStartupActionProgressStrip 作用：取回（首次时创建）刷新进度行下方的操作进度行。
+    // 调用方式：在导出或批量操作提交前于 UI 线程调用；重复调用返回同一条进度行。
+    // 传入：host 为启动项页面；rootLayout 为页面根布局；anchor 为刷新进度行（进度行插在它后面）。
+    // 传出：进度行指针；host 或 rootLayout 为空时返回 nullptr，调用方需判空。
+    ks::ui::InlineProgressStrip* ensureStartupActionProgressStrip(
+        QWidget* host,
+        QVBoxLayout* rootLayout,
+        QWidget* anchor)
+    {
+        ks::ui::InlineProgressStrip* strip =
+            ks::ui::EnsureInlineProgressSlot(host, rootLayout, anchor, kStartupActionProgressSlot);
+        if (strip != nullptr)
+        {
+            // 左右留白与刷新进度行、工具行内容对齐。
+            strip->setContentsMargins(6, 0, 6, 0);
+        }
+        return strip;
+    }
+
+    // postStartupActionProgress 作用：从后台事务线程把“已处理 / 总数”排队投递回 UI 线程。
+    // 调用方式：批量操作 worker 每进入下一项前调用一次（传入已处理项数）；只携带弱指针与轮次号，不访问控件。
+    // 传入：strip 为提交时的进度行（弱指针）；run 为提交时的轮次号；done/total 为已处理项数与总项数。
+    // 传出：无；进度行已销毁、已结束或已开始新一轮时，UI 线程直接丢弃本次更新。
+    void postStartupActionProgress(
+        const QPointer<ks::ui::InlineProgressStrip>& strip,
+        const quint64 run,
+        const qint64 done,
+        const qint64 total)
+    {
+        QCoreApplication* const application = QCoreApplication::instance();
+        if (application == nullptr || run == 0)
+        {
+            return;
+        }
+        QMetaObject::invokeMethod(
+            application,
+            [strip, run, done, total]()
+            {
+                // UI 线程再判定轮次：旧批次的迟到进度不会覆盖新一轮。
+                if (ks::ui::IsInlineProgressRunCurrent(strip.data(), run))
+                {
+                    strip->setProgress(done, total);
+                }
+            },
+            Qt::QueuedConnection);
     }
 
 }
@@ -1051,6 +1105,10 @@ void StartupDock::copySelectedRow(const StartupCategory category, QTableWidget* 
 
 void StartupDock::settleExportReceipt(const QString& errorText)
 {
+    // 导出的全部出口（写入完成、失败、未提交、未取得回执）都经过这里：先结束导出那一轮进度行。
+    ks::ui::FinishInlineProgressOwner(
+        ks::ui::FindInlineProgressSlot(this, kStartupActionProgressSlot),
+        QStringLiteral("startup_export"));
     m_exportPendingReceipt = false;
     m_exportReceiptPath.clear();
     if (m_exportButton) m_exportButton->setEnabled(isCategoryProjectionReady(currentCategory()) && !m_exportOperation->isInFlight());
@@ -1131,6 +1189,12 @@ void StartupDock::exportCurrentView()
     struct Result { bool committed = false; QString error; };
     m_exportPendingReceipt = true;
     m_exportReceiptPath = outputPath;
+    // 操作进度行：写文件是已接受的事务，不提供取消，只显示忙碌状态与用时；settleExportReceipt 统一结束。
+    ks::ui::BeginInlineProgressRun(
+        ensureStartupActionProgressStrip(this, m_rootLayout, m_refreshProgressStrip),
+        QStringLiteral("startup_export"),
+        QStringLiteral("正在导出启动项"),
+        0);
     const auto ticket = m_exportOperation->submitTransaction<Request, Result>(std::move(request),
         [](const Request& input) {
             Result result;
@@ -1188,6 +1252,10 @@ void StartupDock::reportUnknownStartupAction()
 {
     const QString title = m_actionReceiptTitle;
     const QStringList targets = m_actionReceiptTargets;
+    // 回执缺失（失败回调或投递被丢弃）：按操作种类结束批量操作那一轮进度行。
+    ks::ui::FinishInlineProgressOwner(
+        ks::ui::FindInlineProgressSlot(this, kStartupActionProgressSlot),
+        QStringLiteral("startup_action"));
     m_actionPendingReceipt = false;
     m_startupActionInProgress.store(false);
     m_actionReceiptTitle.clear();
@@ -1215,16 +1283,42 @@ void StartupDock::submitStartupAction(std::vector<ks::startup::StartupEntry> ent
         QMessageBox::warning(this, title, ks::i18n::sourceText(QStringLiteral("本次启动项操作未提交，请稍后重试。")));
         return;
     }
-    struct Request { std::vector<ks::startup::StartupEntry> entries; bool remove; bool enabled; QStringList targets; } request{std::move(entries), remove, enabled, targets};
+    struct Request
+    {
+        std::vector<ks::startup::StartupEntry> entries; // entries：本次要处理的启动项快照。
+        bool remove;                                     // remove：true 为删除，false 为启用/禁用。
+        bool enabled;                                    // enabled：启用/禁用时的目标状态。
+        QStringList targets;                             // targets：与 entries 一一对应的日志目标文字。
+        QPointer<ks::ui::InlineProgressStrip> progressStrip; // progressStrip：提交时的操作进度行（弱指针，只在 UI 线程解引用）。
+        quint64 progressRun = 0;                         // progressRun：提交时的进度轮次号，迟到进度据此丢弃。
+    } request{std::move(entries), remove, enabled, targets};
     struct Result { StartupKnownActionResults known; std::vector<std::size_t> unknown; };
     const QPointer<StartupDock> guarded(this);
+    // 操作进度行：逐项执行系统写入，显示“已处理 / 总数”；事务已提交后不可取消（不显示取消按钮）。
+    // progressStrip：本次批量操作使用的操作进度行（首次时创建）。
+    ks::ui::InlineProgressStrip* const progressStrip =
+        ensureStartupActionProgressStrip(this, m_rootLayout, m_refreshProgressStrip);
+    // progressRun：本次批量操作的进度轮次号；结果、失败与未提交都按它结束进度行。
+    const quint64 progressRun = ks::ui::BeginInlineProgressRun(
+        progressStrip,
+        QStringLiteral("startup_action"),
+        remove ? QStringLiteral("正在删除启动项") : QStringLiteral("正在修改启动项状态"),
+        static_cast<qint64>(request.entries.size()));
+    request.progressStrip = progressStrip;
+    request.progressRun = progressRun;
+    const QPointer<ks::ui::InlineProgressStrip> progressGuard(progressStrip);
     const auto ticket = m_actionOperation->submitTransaction<Request, Result>(std::move(request),
         [](const Request& input) {
             Result result;
             result.known.reserve(input.entries.size());
             result.unknown.reserve(input.entries.size());
+            // totalCount：本批条目总数，与进度行的总量一致。
+            const qint64 totalCount = static_cast<qint64>(input.entries.size());
             for (std::size_t index = 0; index < input.entries.size(); ++index)
             {
+                // 每进入下一项前投递已处理项数；单项可能耗时数秒（如服务删除重试）。
+                postStartupActionProgress(input.progressStrip, input.progressRun,
+                    static_cast<qint64>(index), totalCount);
                 ks::startup::ActionResult action;
                 kLogEvent actionEvent; // 同一条目的权限告警与最终回执共用事件，便于追踪。
                 try
@@ -1268,8 +1362,10 @@ void StartupDock::submitStartupAction(std::vector<ks::startup::StartupEntry> ent
             }
             return result;
         },
-        [this, title, targets, completion = std::move(completion)](const Result& result, std::uint64_t) {
+        [this, title, targets, progressGuard, progressRun, completion = std::move(completion)](const Result& result, std::uint64_t) {
             const QPointer<StartupDock> guarded(this);
+            // 批量操作已返回回执：先结束本轮进度行，再刷新列表与弹出结果说明。
+            ks::ui::FinishInlineProgressRun(progressGuard.data(), progressRun);
             m_actionPendingReceipt = false;
             m_startupActionInProgress.store(false);
             m_actionReceiptTitle.clear();
@@ -1298,6 +1394,8 @@ void StartupDock::submitStartupAction(std::vector<ks::startup::StartupEntry> ent
     }
     else
     {
+        // 控制器拒绝提交：结束刚开始的进度行，再提示未提交。
+        ks::ui::FinishInlineProgressRun(progressGuard.data(), progressRun);
         m_startupActionInProgress.store(false);
         QMessageBox::warning(this, title, ks::i18n::sourceText(QStringLiteral("本次启动项操作未提交，请稍后重试。")));
     }

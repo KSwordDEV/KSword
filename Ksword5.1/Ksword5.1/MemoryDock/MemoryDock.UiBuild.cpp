@@ -23,6 +23,8 @@
 #include "../UI/TableRowFilterSupport.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/InlineProgressStrip.h"     // 内存搜索页扫描的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在 MemoryDock 名下，不扩充 MemoryDock.h 成员。
 
 #include <QCompleter> // 进程下拉的包含式补全需要完整类型。
 #include <QSignalBlocker>
@@ -56,7 +58,7 @@ namespace
         Equal, Greater, Less, Between, Changed, Unchanged, Increased, Decreased,
         ValueA, ValueB, CompareConditionCaption, CompareValueCaption,
         BackendUser, BackendDriver, BackendHvm, BackendDdma, BackendCaption, Status,
-        RangeGroup
+        RangeGroup, BackendGroup
     };
     struct MemorySearchTextEntry
     {
@@ -109,7 +111,9 @@ namespace
         {"ks_memory_search_backend", "DDMA（磁盘 DMA）", false},
         {"ks_memory_search_backend_caption", "访问后端", false},
         {"ks_memory_search_status", "就绪", false},
-        {"ks_memory_search_range_group", "搜索范围", false}
+        {"ks_memory_search_range_group", "搜索范围", false},
+        // 读取方式分区标题：承载访问后端下拉与 DDMA 通道状态。
+        {"ks_memory_search_backend_group", "读取方式", false}
     };
     constexpr char kMemorySearchBackendHintTarget[] = "ks_memory_search_backend_hint";
     constexpr char kMemorySearchTableTarget[] = "ks_memory_search_table";
@@ -359,6 +363,8 @@ void MemoryDock::initializeToolbar()
                 flushProcessComboDeferredCommit();
             }
             });
+    // 逐页引导目标：“进程与模块”页的目标进程选择框（引导只在该页指向它）。
+    m_processCombo->setProperty("ks_tour_target", QStringLiteral("ks_memory_target_process"));
     // 最小宽度是整条工具栏乃至整个 Dock 的横向下限：Dock 不再套外层滚动区之后，
     // 窄于这个下限的部分会被右侧直接裁掉。进程名靠可输入的过滤框和 stretch 拿到富余空间，
     // 所以这里只保留够读一个短进程名的宽度；显式最小宽度也会盖过下拉项文本撑出的 sizeHint。
@@ -909,15 +915,23 @@ QWidget* MemoryDock::createBackendSelector(
     QComboBox*& comboOut,
     QLabel*& hintOut)
 {
-    QWidget* container = new QWidget(parent);
-    QHBoxLayout* layout = new QHBoxLayout(container);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(6);
+    // 输入：parent 为分区父控件；comboOut / hintOut 输出访问后端下拉与 DDMA 通道状态提示。
+    // 处理：创建“读取方式”参数分区（共享分区样式 + 一句说明 + 字段行表单），
+    //       下拉放在带说明的字段行里，通道状态提示占下方整行。
+    // 返回：分区控件，由调用方加入参数区布局。
+    QGroupBox* section = new QGroupBox(memorySearchSource(MemorySearchText::BackendGroup), parent);
+    section->setObjectName(memorySearchTarget(MemorySearchText::BackendGroup));
+    // sectionLayout：分区布局，只承载字段表单；标题、分隔线和留白由共享分区入口管理。
+    QVBoxLayout* sectionLayout = new QVBoxLayout(section);
+    ks::ui::StyleParameterSection(section);
+    ks::ui::SetParameterSectionDescription(section, QStringLiteral("选择读取目标进程内存的通道"));
+    // form：字段行表单，标签列可与同页其它分区对齐。
+    ks::ui::ParameterForm* form = new ks::ui::ParameterForm(section);
+    sectionLayout->addWidget(form);
 
-    comboOut = new QComboBox(container);
-    // 内存后端是明确的操作条件，完整底面和同高控件便于识别可切换状态。
+    comboOut = new QComboBox(form);
+    // 内存后端是明确的操作条件，完整底面便于识别可切换状态。
     ks::ui::StylePrimaryCombo(comboOut);
-    ks::ui::NormalizeToolbarControl(comboOut);
     // 条目顺序必须与 MemoryAccessBackend 枚举一致，界面按索引直接转换。
     comboOut->addItem(memorySearchSource(MemorySearchText::BackendUser));
     comboOut->addItem(memorySearchSource(MemorySearchText::BackendDriver));
@@ -925,14 +939,17 @@ QWidget* MemoryDock::createBackendSelector(
     comboOut->addItem(memorySearchSource(MemorySearchText::BackendDdma));
     comboOut->setToolTip(
         QStringLiteral("R3：受句柄权限限制，不能读内核和物理地址。\nR0：经驱动，可读内核和物理地址，受 SLAT 约束。\nHVM：不经内存管理器，与 R0 结果不同即内存管理器被挂钩。\nDDMA：借磁盘扇区中转，不受 SLAT 约束，较慢；需先配置。"));
+    // backendRow：访问后端字段行；标签沿用页面搜索登记的对象名。
+    ks::ui::ParameterFieldRow* backendRow = form->addField(
+        memorySearchSource(MemorySearchText::BackendCaption), comboOut,
+        QStringLiteral("读取内存的通道，默认 R3，各通道区别见悬停提示"));
+    backendRow->label()->setObjectName(memorySearchTarget(MemorySearchText::BackendCaption));
 
-    hintOut = new QLabel(container);
+    // DDMA 通道状态提示：文字与颜色由 refreshBackendSelectors 按会话可用性填写。
+    hintOut = new QLabel(form);
     hintOut->setWordWrap(true);
     hintOut->setTextInteractionFlags(Qt::TextSelectableByMouse);
-
-    layout->addWidget(new QLabel(memorySearchSource(MemorySearchText::BackendCaption), container));
-    layout->addWidget(comboOut);
-    layout->addWidget(hintOut, 1);
+    form->addWideField(hintOut);
 
     // 选中 DDMA 但通道尚未就绪时，refreshBackendSelectors 会把选择弹回标准通道
     // 并在提示里说明缺哪一步；它内部用 QSignalBlocker 改索引，不会递归触发。
@@ -940,7 +957,7 @@ QWidget* MemoryDock::createBackendSelector(
         refreshBackendSelectors();
         });
 
-    return container;
+    return section;
 }
 
 void MemoryDock::refreshBackendSelectors()
@@ -1090,6 +1107,8 @@ void MemoryDock::initializeProcessModuleTab()
     ks::ui::NormalizeToolbarRow(processTopBarLayout);
 
     m_processTable = new MemoryTableView(processPanel);
+    // 逐页引导目标：“进程与模块”页的进程列表。
+    m_processTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_process_table"));
     // 这里是附加目标选择器，主进程页已有现场功能，不重复放快照栏。
     ks::ui::SetTableActionBarMode(m_processTable, ks::ui::TableActionBarMode::None);
     m_processTable->setHorizontalHeaderLabels(QStringList{ "进程名", "PID", "会话ID", "CPU(可选)", "工作集" });
@@ -1166,6 +1185,8 @@ void MemoryDock::initializeProcessModuleTab()
     ks::ui::NormalizeToolbarRow(moduleTopBarLayout);
 
     m_moduleTable = new MemoryTreeView(modulePanel);
+    // 逐页引导目标：“进程与模块”页的模块列表。
+    m_moduleTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_module_table"));
     // 模块树已有刷新/筛选与业务复制菜单，不安装重复的表格操作条。
     m_moduleTable->setProperty(ks::ui::TableActionBarModeProperty, static_cast<int>(ks::ui::TableActionBarMode::None));
     m_moduleTable->setHeaderLabels(ModuleTreeHeaders);
@@ -1220,6 +1241,8 @@ void MemoryDock::initializeMemoryRegionTab()
     actionLayout->setSpacing(6);
     m_regionRefreshButton = new QPushButton(
         QIcon(QStringLiteral(":/Icon/process_refresh.svg")), "刷新区域", m_tabRegions);
+    // 逐页引导目标：“内存区域”页的刷新区域按钮。
+    m_regionRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_region_refresh"));
     m_regionRefreshButton->setToolTip("重新枚举当前附加进程的内存区域");
     m_regionFilterEdit = new QLineEdit(m_tabRegions);
     // 区域结果过滤与扫描值/范围地址输入分开登记。
@@ -1240,6 +1263,8 @@ void MemoryDock::initializeMemoryRegionTab()
 
     // 过滤开关收进分组框，避免和动作行挤在一起。
     QGroupBox* filterGroup = new QGroupBox("过滤条件", m_tabRegions);
+    // 逐页引导目标：“内存区域”页的过滤条件分组。
+    filterGroup->setProperty("ks_tour_target", QStringLiteral("ks_memory_region_filters"));
     ks::ui::StylePrimaryGroup(filterGroup);
     QHBoxLayout* filterLayout = new QHBoxLayout(filterGroup);
     filterLayout->setSpacing(10);
@@ -1259,6 +1284,8 @@ void MemoryDock::initializeMemoryRegionTab()
     tabLayout->addWidget(filterGroup);
 
     m_regionTable = new MemoryTableView(m_tabRegions);
+    // 逐页引导目标：“内存区域”页的区域表。
+    m_regionTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_region_table"));
     // 区域清单需要前后快照排查映射变化，保留完整操作栏。
     ks::ui::SetTableActionBarMode(m_regionTable, ks::ui::TableActionBarMode::Full);
     m_regionTable->setHorizontalHeaderLabels(QStringList{
@@ -1318,14 +1345,17 @@ QVector<ks::ui::PageSearchBodyText> MemoryDock::coldMemorySearchBody()
         append(id, compare);
     // ValueB is explicitly hidden in the initial Equal mode. Disabled range
     // inputs and scan actions stay revealable and retain their original texts.
+    // 访问后端下拉、通道状态与标签都位于“读取方式”分区内。
+    append(MemorySearchText::BackendGroup);
+    const QStringList backend{text(MemorySearchText::BackendGroup)};
     for (const auto id : {MemorySearchText::BackendUser, MemorySearchText::BackendDriver,
-        MemorySearchText::BackendHvm, MemorySearchText::BackendDdma}) append(id);
+        MemorySearchText::BackendHvm, MemorySearchText::BackendDdma}) append(id, backend);
     QString reason;
     const bool ddmaUsable = ksword::memory_backend::isDdmaUsable(
         ksword::memory_backend::currentDdmaSession(), &reason);
     body.append({ks::i18n::sourceText(memorySearchBackendHint(ddmaUsable, reason)),
-        QString::fromLatin1(kMemorySearchBackendHintTarget), {}, false});
-    append(MemorySearchText::BackendCaption);
+        QString::fromLatin1(kMemorySearchBackendHintTarget), backend, false});
+    append(MemorySearchText::BackendCaption, backend);
     for (const auto id : {MemorySearchText::FirstScan, MemorySearchText::NextScan,
         MemorySearchText::Reset, MemorySearchText::Cancel}) append(id);
     for (const auto& header : memorySearchHeaders())
@@ -1545,14 +1575,22 @@ void MemoryDock::initializeMemorySearchTab()
     compareValueBRow->setVisible(false);
     workspace->parameters()->addWidget(compareGroup);
 
-    // 只在本页将访问后端横条转为纵向，其他专业编辑器工具条保持原布局。
+    // 读取方式分区：访问后端下拉与 DDMA 通道状态，由共享参数分区承载。
     QWidget* backendSelector = createBackendSelector(
         m_tabSearch, m_searchBackendCombo, m_searchBackendHintLabel);
     m_searchBackendCombo->setObjectName(memorySearchTarget(MemorySearchText::BackendUser));
     m_searchBackendHintLabel->setObjectName(QString::fromLatin1(kMemorySearchBackendHintTarget));
-    backendSelector->layout()->itemAt(0)->widget()->setObjectName(memorySearchTarget(MemorySearchText::BackendCaption));
-    static_cast<QHBoxLayout*>(backendSelector->layout())->setDirection(QBoxLayout::TopToBottom);
     workspace->parameters()->addWidget(backendSelector);
+
+    // 四个分区共用同一标签列宽：下拉加入字段行后，其父控件就是读取方式分区的表单。
+    // backendForm：读取方式分区内的字段表单；取不到时只对齐其余三个分区。
+    auto* backendForm = dynamic_cast<ks::ui::ParameterForm*>(m_searchBackendCombo->parentWidget());
+    QList<ks::ui::ParameterForm*> searchForms{ conditionForm, rangeForm, compareForm };
+    if (backendForm != nullptr)
+    {
+        searchForms.append(backendForm);
+    }
+    ks::ui::ParameterForm::alignLabelColumns(searchForms);
 
     m_searchResultTable = new MemoryTableView(m_tabSearch);
     m_searchResultTable->setObjectName(QString::fromLatin1(kMemorySearchTableTarget));
@@ -1574,15 +1612,23 @@ void MemoryDock::initializeMemorySearchTab()
     ks::ui::SetTableRowFilterBusinessOwnership(m_searchResultTable, ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
     initializeCoreProjection(CoreKind::SearchResults);
 
+    // 扫描进度行：共享细进度行替代原页内进度条，首次扫描按区域计数、再次扫描按条目计数；
+    // 停止按钮与“取消扫描”按钮走同一取消路径，进度行默认隐藏，扫描开始约 400ms 后才出现。
+    if (ks::ui::InlineProgressStrip* const scanStrip =
+            ks::ui::InstallInlineProgressStrip(this, memorySearchScanProgressKey(), workspace->results()))
+    {
+        scanStrip->setCancelHandler([this]() {
+            cancelCurrentScan();
+        });
+    }
+
+    // progressLayout：扫描状态文字所在行，扫描结束后保留本轮结果摘要。
     QHBoxLayout* progressLayout = new QHBoxLayout();
     progressLayout->setContentsMargins(0, 0, 0, 0);
     progressLayout->setSpacing(8);
-    m_scanProgressBar = new QProgressBar(m_tabSearch);
-    m_scanProgressBar->setRange(0, 100);
     m_scanStatusLabel = new QLabel(memorySearchSource(MemorySearchText::Status), m_tabSearch);
     m_scanStatusLabel->setObjectName(memorySearchTarget(MemorySearchText::Status));
-    progressLayout->addWidget(m_scanProgressBar, 1);
-    progressLayout->addWidget(m_scanStatusLabel);
+    progressLayout->addWidget(m_scanStatusLabel, 1);
     workspace->results()->addLayout(progressLayout);
     workspace->finish();
 

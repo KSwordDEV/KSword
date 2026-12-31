@@ -365,6 +365,8 @@ void NetworkDock::initializeManualRequestTab()
     const ManualSection target = createManualSection(
         QStringLiteral("请求目标"), QStringLiteral("选择协议并填写要连接的远端"), contentWidget);
     m_manualApiCombo = new QComboBox(target.form);
+    // 逐页引导目标：请求模式下拉框
+    m_manualApiCombo->setProperty("ks_tour_target", QStringLiteral("ks_network_manual_mode"));
     ks::ui::StylePrimaryCombo(m_manualApiCombo);
     m_manualApiCombo->addItem(QStringLiteral("WinSock TCP 请求"), static_cast<int>(ks::network::ManualNetworkApiKind::WinSockTcp));
     m_manualApiCombo->addItem(QStringLiteral("WinSock UDP 请求"), static_cast<int>(ks::network::ManualNetworkApiKind::WinSockUdp));
@@ -373,6 +375,8 @@ void NetworkDock::initializeManualRequestTab()
         QStringLiteral("TCP 先建立连接再收发，UDP 直接发数据报"));
 
     m_manualRemoteAddressEdit = new QLineEdit(QStringLiteral("127.0.0.1"), target.form);
+    // 逐页引导目标：远端地址输入框
+    m_manualRemoteAddressEdit->setProperty("ks_tour_target", QStringLiteral("ks_network_manual_remote"));
     target.form->addField(QStringLiteral("远端地址"), m_manualRemoteAddressEdit,
         QStringLiteral("只支持 IPv4 地址，例如 192.168.1.10"));
     m_manualRemotePortSpin = createPortSpin(target.form, 80);
@@ -526,6 +530,8 @@ void NetworkDock::initializeManualRequestTab()
     // 8) 固定执行栏：执行请求（主动作）与恢复默认参数。
     QHBoxLayout* actionButtonLayout = workspace->actions();
     m_manualExecuteButton = new QPushButton(QStringLiteral("执行请求"), m_manualRequestPage);
+    // 逐页引导目标：执行请求按钮
+    m_manualExecuteButton->setProperty("ks_tour_target", QStringLiteral("ks_network_manual_execute"));
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_manualExecuteButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);

@@ -1,6 +1,7 @@
 #include "../Framework.h"
 #include "./PortDiagnosticsPage.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/PrimaryPageStyle.h"
@@ -90,6 +91,14 @@ PortDiagnosticsPage::PortDiagnosticsPage(QWidget* parent) : QWidget(parent)
 {
     m_operation = new ks::ui::AsyncOperation(this);
     m_iconOperation = new ks::ui::AsyncOperation(this);
+    // 诊断/解除任务结束后若没有结果回调（投递丢失），这里补一道收尾：控制器空闲即收起进度行。
+    m_operation->setStateChangedCallback([this]()
+    {
+        if (m_progress != nullptr && !m_operation->isInFlight() && !m_operation->hasPending())
+        {
+            m_progress->finish();
+        }
+    });
     auto* root = new QVBoxLayout(this); // 查询、占用与绑定各自分区，保持主要结果可伸展。
     root->setContentsMargins(0, 0, 0, 0);
     auto* workspace = new ks::ui::ParameterWorkspace(this, 380); // 参数与诊断结果独立使用空间。
@@ -102,6 +111,8 @@ PortDiagnosticsPage::PortDiagnosticsPage(QWidget* parent) : QWidget(parent)
     auto* targetForm = new ks::ui::ParameterForm(targetGroup); // targetForm：端口与协议的字段行容器。
     targetLayout->addWidget(targetForm);
     m_port = new QSpinBox(targetForm);
+    // 逐页引导目标：本地端口输入框
+    m_port->setProperty("ks_tour_target", QStringLiteral("ks_network_port_number"));
     m_port->setRange(1, 65535);
     m_port->setValue(8080);
     m_port->setMinimumWidth(110);
@@ -113,7 +124,11 @@ PortDiagnosticsPage::PortDiagnosticsPage(QWidget* parent) : QWidget(parent)
     targetForm->addField(portText("协议"), m_protocol, portText("要检查的协议；IPv4 与 IPv6 都会检查"));
     m_diagnose = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), portText("诊断"), this);
     m_diagnose->setToolTip(portText("查询占用进程并检测 IPv4/IPv6 的独占绑定能力"));
+    // 逐页引导目标：诊断按钮
+    m_diagnose->setProperty("ks_tour_target", QStringLiteral("ks_network_port_diagnose"));
     m_release = new QPushButton(portText("解除占用"), this);
+    // 逐页引导目标：解除占用按钮
+    m_release->setProperty("ks_tour_target", QStringLiteral("ks_network_port_release"));
     m_release->setToolTip(portText("结束所选占用进程，影响该进程的全部任务与连接"));
     m_disconnect = new QPushButton(portText("断开 TCP"), this);
     m_disconnect->setToolTip(portText("仅断开所选 IPv4 活动 TCP 连接，不会关闭监听端口"));
@@ -130,6 +145,10 @@ PortDiagnosticsPage::PortDiagnosticsPage(QWidget* parent) : QWidget(parent)
     m_status = new QLabel(portText("输入本地端口后点击诊断。"), this);
     m_status->setWordWrap(true);
     workspace->parameters()->addWidget(m_status);
+    // 进度行：紧跟状态摘要；查询占用进程与绑定检测、解除占用后重新诊断超过约 400ms 时显示；
+    // 结束进程或断开连接提交后无法撤回，不提供取消；默认隐藏不占位。
+    m_progress = new ks::ui::InlineProgressStrip(this);
+    workspace->parameters()->addWidget(m_progress);
 
     auto* ownersGroup = new QGroupBox(portText("占用进程与端点"), this);
     auto* ownersLayout = new QVBoxLayout(ownersGroup);
@@ -303,6 +322,11 @@ PortDiagnosticsPage::~PortDiagnosticsPage()
 void PortDiagnosticsPage::setBusy(bool busy)
 {
     m_busy = busy;
+    // 诊断或解除的全部结束路径（成功、失败、取消确认）都会调用 setBusy(false)，在这里统一收起进度行。
+    if (!busy && m_progress != nullptr)
+    {
+        m_progress->finish();
+    }
     m_port->setEnabled(!busy);
     m_protocol->setEnabled(!busy);
     m_diagnose->setEnabled(!busy);
@@ -468,6 +492,8 @@ void PortDiagnosticsPage::diagnose()
         static_cast<ks::network::PortProtocol>(m_protocol->currentIndex())};
     setBusy(true);
     m_status->setText(portText("正在诊断端口 %1…").arg(request.first));
+    // 总量未知：显示忙碌滑块，覆盖占用进程查询与 IPv4/IPv6 绑定检测。
+    m_progress->start(QStringLiteral("正在查询端口占用与绑定"), 0);
     m_operation->submit<Request, ks::network::PortDiagnosticSnapshot>(request,
         [](const Request& value, const ks::ui::AsyncOperationToken&)
         {
@@ -525,6 +551,8 @@ void PortDiagnosticsPage::release(ks::network::PortReleaseAction action)
         return;
     }
     m_status->setText(portText("正在解除并重新诊断端口 %1…").arg(request.port));
+    // 确认后才开始显示：结束进程或断开连接提交后无法撤回，不提供取消。
+    m_progress->start(QStringLiteral("正在解除占用并重新诊断"), 0);
     m_operation->submit<Request, ks::network::PortReleaseResult>(request,
         [](const Request& value, const ks::ui::AsyncOperationToken& token)
         {

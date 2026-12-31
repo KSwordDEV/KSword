@@ -12,6 +12,11 @@ class QShowEvent;
 class QTableWidget;
 #include "../UI/StructuredFieldView.h"
 
+namespace ks::ui
+{
+    class InlineProgressStrip; // 页内进度行（工具栏下方），定义见 UI/InlineProgressStrip.h。
+}
+
 // VBS/HVCI 真实姿态页。
 //
 // 这一页解决的是「以为 HVCI 开着、其实没在跑」这个具体问题：策略位
@@ -72,6 +77,7 @@ private:
     QLabel* m_statusLabel = nullptr;
     QLabel* m_downgradeLabel = nullptr;
     QPushButton* m_refreshButton = nullptr;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：工具栏下方的采集进度行（安全状态 → Hyper-V 状态两阶段），跨多次刷新复用。
     QTableWidget* m_table = nullptr;
     ks::ui::StructuredFieldView* m_detailEdit = nullptr;
     bool m_firstRefreshStarted = false;

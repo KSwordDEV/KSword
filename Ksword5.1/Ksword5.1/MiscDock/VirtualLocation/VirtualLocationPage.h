@@ -23,7 +23,7 @@ class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
 class QShowEvent;
-namespace ks::ui { class StructuredFieldView; class AsyncOperation; }
+namespace ks::ui { class StructuredFieldView; class AsyncOperation; class InlineProgressStrip; }
 
 namespace ks::misc
 {
@@ -55,12 +55,19 @@ namespace ks::misc
         // initializeConnections：把按钮、下拉与数值框接到各自的处理函数。
         void initializeConnections();
 
-        // refreshStatus：同步读取位置服务状态与当前默认位置，并刷新到界面。
-        void refreshStatus();
+        // refreshStatus：后台读取位置服务状态与当前默认位置，并刷新到界面。
+        // - 调用方式：首次显示与刷新按钮传 true，之后再次显示使用默认值 false；
+        // - 传入 showProgress：true 时在动作栏进度行显示读取状态；
+        // - 返回：无，结果在 UI 线程回调里应用。
+        void refreshStatus(bool showProgress = false);
         void applyStatusSnapshot(const virtual_location::ServiceSnapshot& service,
             const virtual_location::DefaultLocationSnapshot& location);
         void showAsyncFailure();
-        void runMutation(std::function<virtual_location::OperationResult()> operation,
+        // runMutation：提交一次系统修改事务并在动作栏进度行显示阶段。
+        // - 传入 stageSource：阶段文字中文源文；operation：后台执行的修改；applyReceipt：UI 线程处理回执；
+        // - 返回：无；修改事务不可取消，进度行不显示取消按钮。
+        void runMutation(const QString& stageSource,
+            std::function<virtual_location::OperationResult()> operation,
             std::function<void(const virtual_location::OperationResult&,
                 const virtual_location::DefaultLocationSnapshot&)> applyReceipt);
         // applyVirtualLocation：把输入坐标换算到 WGS-84 后写入默认位置，并立即回读校验。
@@ -124,6 +131,9 @@ namespace ks::misc
         int m_lastCoordinateSystemIndex = 0;       // m_lastCoordinateSystemIndex：上一次选中的坐标系，用于切换时换算。
         ks::ui::AsyncOperation* m_statusOperation = nullptr;
         ks::ui::AsyncOperation* m_mutationOperation = nullptr;
+        // m_progressStrip：动作栏里的共享进度行；状态读取、系统修改与实况定位按轮次号共用。
+        ks::ui::InlineProgressStrip* m_progressStrip = nullptr;
+        bool m_initialStatusShown = false;         // m_initialStatusShown：首次显示的状态读取是否已发起。
         bool m_statusPending = false;
         bool m_mutationPending = false;
         bool m_busy = false;                       // m_busy：同步操作进行中。

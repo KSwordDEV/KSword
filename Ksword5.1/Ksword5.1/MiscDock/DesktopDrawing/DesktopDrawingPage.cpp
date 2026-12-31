@@ -1,7 +1,7 @@
 #include "DesktopDrawingPage.h"
 #include "../../UI/PrimaryPageStyle.h"
 #include "../../UI/ParameterWorkspace.h"
-#include "../../UI/ToolbarMetrics.h"
+#include "../../UI/ParameterForm.h"     // 绘制设置三个分区的字段行与说明行。
 
 #include "../../Internationalization/LanguageManager.h"
 #include "../../UI/ThemeStatusRole.h"
@@ -9,13 +9,12 @@
 #include <QApplication>
 #include <QColorDialog>
 #include <QComboBox>
-#include <QFormLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
 #include <QPixmap>
 #include <QPushButton>
-#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTimer>
@@ -26,7 +25,11 @@ namespace
     enum class DesktopDrawingBodyText
     {
         Display, Refresh, Pattern, Cross, Circle, Rectangle, Diamond, Star,
-        X, Y, Center, Size, LineWidth, Rate, Color, Start, Stop, Hotkey, Idle, DisplayChanged
+        X, Y, Center, Size, LineWidth, Rate, Color, Start, Stop, Hotkey, Idle, DisplayChanged,
+        // 以下为分区标题、分区说明与字段说明行，顺序必须与 desktopDrawingBodyEntry 的表尾一致。
+        TargetSection, TargetNote, PositionSection, PositionNote, AppearanceSection, AppearanceNote,
+        StatusSection, DisplayHelp, PatternHelp, XHelp, YHelp, CenterHelp, SizeHelp, LineWidthHelp,
+        RateHelp, ColorHelp
     };
     struct DesktopDrawingBodyEntry
     {
@@ -58,8 +61,38 @@ namespace
             {"ks_desktop_drawing_hotkey", QStringLiteral("misc.desktop_drawing.hotkey"), QStringLiteral("按 Ctrl+Alt+F10 停止绘制。"), false},
             {"ks_desktop_drawing_status", QStringLiteral("misc.desktop_drawing.idle"), QStringLiteral("尚未开始绘制。"), false},
             {"ks_desktop_drawing_status", QStringLiteral("misc.desktop_drawing.display_changed"), QStringLiteral("显示器不可用或布局已变化。请刷新显示器后重新开始。"), false},
+            // 分区标题与分区说明：没有语义键，按源文翻译。
+            {"ks_desktop_drawing_target_section", QString(), QStringLiteral("绘制目标"), false},
+            {"ks_desktop_drawing_target_note", QString(), QStringLiteral("选择画在哪台显示器上，以及画什么图案"), false},
+            {"ks_desktop_drawing_position_section", QString(), QStringLiteral("位置与尺寸"), false},
+            {"ks_desktop_drawing_position_note", QString(), QStringLiteral("设置图案中心位置与大小，单位均为物理像素"), false},
+            {"ks_desktop_drawing_appearance_section", QString(), QStringLiteral("颜色与刷新"), false},
+            {"ks_desktop_drawing_appearance_note", QString(), QStringLiteral("设置图案颜色与每秒重画的次数"), false},
+            {"ks_desktop_drawing_status_section", QString(), QStringLiteral("绘制状态"), false},
+            // 字段说明行：用途、取值范围与默认行为。
+            {"ks_desktop_drawing_display_help", QString(), QStringLiteral("接入或拔下显示器后，先刷新再选择"), false},
+            {"ks_desktop_drawing_pattern_help", QString(), QStringLiteral("在桌面上叠加绘制的标记形状"), false},
+            {"ks_desktop_drawing_x_help", QString(), QStringLiteral("从显示器左边缘起算，切换显示器时重置为中心"), false},
+            {"ks_desktop_drawing_y_help", QString(), QStringLiteral("从显示器上边缘起算，切换显示器时重置为中心"), false},
+            {"ks_desktop_drawing_center_help", QString(), QStringLiteral("把中心坐标设为所选显示器的正中"), false},
+            {"ks_desktop_drawing_size_help", QString(), QStringLiteral("图案外框的宽度，范围 16 到 1024"), false},
+            {"ks_desktop_drawing_line_width_help", QString(), QStringLiteral("范围 1 到 32"), false},
+            {"ks_desktop_drawing_rate_help", QString(), QStringLiteral("范围 5 到 120，越高越流畅也越占用处理器"), false},
+            {"ks_desktop_drawing_color_help", QString(), QStringLiteral("点击按钮选择图案颜色"), false},
         };
         return entries[static_cast<int>(id)];
+    }
+    // desktopDrawingBodyText：
+    // - 作用：返回某条正文的当前语言文本；带语义键的按键翻译，键为空的按源文翻译；
+    // - 传入：id 为正文编号；传出：当前语言文本（供冷启动搜索正文使用）。
+    QString desktopDrawingBodyText(DesktopDrawingBodyText id)
+    {
+        const auto& entry = desktopDrawingBodyEntry(id);
+        if (entry.key.isEmpty())
+        {
+            return ks::i18n::sourceText(entry.source);
+        }
+        return ks::i18n::text(entry.key, entry.source);
     }
     void bindDesktopDrawingBody(ks::i18n::LanguageManager& language, QWidget* widget,
         DesktopDrawingBodyText id)
@@ -67,6 +100,16 @@ namespace
         const auto& entry = desktopDrawingBodyEntry(id);
         widget->setObjectName(QString::fromLatin1(entry.target));
         language.bindText(widget, entry.key, entry.source);
+    }
+    // tagDesktopDrawingLabel：
+    // - 作用：给分区说明或字段说明行设置稳定 objectName，让全局搜索仍能定位；
+    // - 传入：label 为目标标签（可为空，空时跳过）；id 为该标签文字的编号；传出：无。
+    void tagDesktopDrawingLabel(QLabel* label, DesktopDrawingBodyText id)
+    {
+        if (label != nullptr)
+        {
+            label->setObjectName(QString::fromLatin1(desktopDrawingBodyEntry(id).target));
+        }
     }
     QString desktopDrawingDisplayText(const ks::misc::desktop_drawing::Display& display)
     {
@@ -101,32 +144,58 @@ namespace ks::misc
         // The caller must provide the actual fresh enumeration snapshot. An
         // assumed display/default status cannot represent the initial page.
         QVector<ks::ui::PageSearchBodyText> body;
-        body.reserve(20 + static_cast<qsizetype>(initialDisplays.size()));
-        const auto append = [&body](DesktopDrawingBodyText id)
+        body.reserve(36 + static_cast<qsizetype>(initialDisplays.size()));
+        // append：按正文编号追加一条搜索正文；groups 为所在分区标题。
+        const auto append = [&body](DesktopDrawingBodyText id, const QStringList& groups = {})
         {
             const auto& entry = desktopDrawingBodyEntry(id);
-            body.append({ks::i18n::text(entry.key, entry.source),
-                QString::fromLatin1(entry.target), {}, entry.mnemonic});
+            body.append({desktopDrawingBodyText(id),
+                QString::fromLatin1(entry.target), groups, entry.mnemonic});
         };
-        // Real QObject creation order: combo before its label, and the color
-        // button before the color label. Spin values are not search text.
-        // GlobalUiSearch skips all combo items when the real count exceeds 60.
+        // 按真实 QObject 创建顺序追加：分区标题与说明 → 字段控件 → ParameterForm 标签与说明行。
+        // 数值框的数值不是搜索正文；下拉项超过 60 个时全局搜索会跳过全部下拉项。
+        append(DesktopDrawingBodyText::TargetSection);
+        const QStringList target{desktopDrawingBodyText(DesktopDrawingBodyText::TargetSection)};
+        append(DesktopDrawingBodyText::TargetNote, target);
         if (initialDisplays.size() <= 60)
             for (const auto& display : initialDisplays)
                 body.append({ks::i18n::sourceText(desktopDrawingDisplayText(display)),
-                    QStringLiteral("ks_desktop_drawing_display_combo"), {}, false});
-        append(DesktopDrawingBodyText::Display);
-        append(DesktopDrawingBodyText::Refresh);
+                    QStringLiteral("ks_desktop_drawing_display_combo"), target, false});
+        append(DesktopDrawingBodyText::Refresh, target);
+        append(DesktopDrawingBodyText::Display, target);
+        append(DesktopDrawingBodyText::DisplayHelp, target);
         for (const auto id : {DesktopDrawingBodyText::Cross, DesktopDrawingBodyText::Circle,
-            DesktopDrawingBodyText::Rectangle, DesktopDrawingBodyText::Diamond, DesktopDrawingBodyText::Star}) append(id);
-        for (const auto id : {DesktopDrawingBodyText::Pattern, DesktopDrawingBodyText::X, DesktopDrawingBodyText::Y,
-            DesktopDrawingBodyText::Center, DesktopDrawingBodyText::Size, DesktopDrawingBodyText::LineWidth,
-            DesktopDrawingBodyText::Rate}) append(id);
+            DesktopDrawingBodyText::Rectangle, DesktopDrawingBodyText::Diamond, DesktopDrawingBodyText::Star}) append(id, target);
+        append(DesktopDrawingBodyText::Pattern, target);
+        append(DesktopDrawingBodyText::PatternHelp, target);
+        append(DesktopDrawingBodyText::PositionSection);
+        const QStringList position{desktopDrawingBodyText(DesktopDrawingBodyText::PositionSection)};
+        // 位置与尺寸分区：分区说明，随后按创建顺序列出各字段标签与说明行。
+        for (const auto id : {DesktopDrawingBodyText::PositionNote, DesktopDrawingBodyText::X,
+            DesktopDrawingBodyText::XHelp, DesktopDrawingBodyText::Y, DesktopDrawingBodyText::YHelp,
+            DesktopDrawingBodyText::Center, DesktopDrawingBodyText::CenterHelp, DesktopDrawingBodyText::Size,
+            DesktopDrawingBodyText::SizeHelp, DesktopDrawingBodyText::LineWidth,
+            DesktopDrawingBodyText::LineWidthHelp})
+        {
+            append(id, position);
+        }
+        append(DesktopDrawingBodyText::AppearanceSection);
+        const QStringList appearance{desktopDrawingBodyText(DesktopDrawingBodyText::AppearanceSection)};
+        append(DesktopDrawingBodyText::AppearanceNote, appearance);
         body.append({initialDrawingColor().name(QColor::HexRgb),
-            QStringLiteral("ks_desktop_drawing_color_button"), {}, true});
-        for (const auto id : {DesktopDrawingBodyText::Color, DesktopDrawingBodyText::Start,
-            DesktopDrawingBodyText::Stop, DesktopDrawingBodyText::Hotkey}) append(id);
-        append(initialDisplays.empty() ? DesktopDrawingBodyText::DisplayChanged : DesktopDrawingBodyText::Idle);
+            QStringLiteral("ks_desktop_drawing_color_button"), appearance, true});
+        // 颜色与刷新分区：颜色按钮之后依次是颜色标签、说明，以及刷新率标签、说明。
+        for (const auto id : {DesktopDrawingBodyText::Color, DesktopDrawingBodyText::ColorHelp,
+            DesktopDrawingBodyText::Rate, DesktopDrawingBodyText::RateHelp})
+        {
+            append(id, appearance);
+        }
+        append(DesktopDrawingBodyText::Start);
+        append(DesktopDrawingBodyText::Stop);
+        append(DesktopDrawingBodyText::StatusSection);
+        const QStringList status{desktopDrawingBodyText(DesktopDrawingBodyText::StatusSection)};
+        append(DesktopDrawingBodyText::Hotkey, status);
+        append(initialDisplays.empty() ? DesktopDrawingBodyText::DisplayChanged : DesktopDrawingBodyText::Idle, status);
         return body;
     }
 
@@ -154,39 +223,76 @@ namespace ks::misc
     {
         auto& language = ks::i18n::LanguageManager::instance();
         auto* root = new QVBoxLayout(this);
-        root->setSpacing(10);
-        ks::ui::StyleWorkspacePage(this);
+        root->setSpacing(8);
+        // 工作区自带内边距，页根不再叠加第二圈留白。
+        ks::ui::StyleWorkspacePage(this, 0);
 
-        auto* scroll = new QScrollArea(this);
-        scroll->setWidgetResizable(true);
-        scroll->setFrameShape(QFrame::NoFrame);
-        m_settings = new QWidget(scroll);
-        auto* form = new QFormLayout(m_settings);
-        form->setContentsMargins(16, 16, 16, 16);
-        ks::ui::StylePrimaryContentPanel(m_settings, false);
-        // 简短表单保持一屏可读，标签与字段使用固定间距。
-        form->setHorizontalSpacing(16);
-        form->setVerticalSpacing(8);
-        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
-        auto addRow = [&](DesktopDrawingBodyText id, QWidget* control)
+        // 参数独立滚动，开始/停止固定在动作栏，快捷键提示与绘制状态放在结果区。
+        auto* workspace = new ks::ui::ParameterWorkspace(this, 480);
+        root->addWidget(workspace, 1);
+
+        // m_settings：三个设置分区的共同容器；绘制期间整体禁用（见 setRunning）。
+        m_settings = new QWidget(workspace);
+        // 逐页引导目标：显示器、图案、位置、尺寸、颜色与刷新率组成的绘制设置面板。
+        m_settings->setProperty("ks_tour_target", QStringLiteral("ks_desktop_drawing_settings"));
+        auto* settingsLayout = new QVBoxLayout(m_settings); // settingsLayout：分区之间沿用参数区 16px 间距。
+        settingsLayout->setContentsMargins(0, 0, 0, 0);
+        settingsLayout->setSpacing(16);
+        workspace->parameters()->addWidget(m_settings);
+
+        // createSection：
+        // - 作用：创建一个参数分区（标题 + 说明行 + 字段表单）并加入设置容器；
+        // - 传入：titleId 分区标题编号；noteId 分区说明编号；
+        // - 传出：分区内的字段表单。
+        const auto createSection = [this, settingsLayout](DesktopDrawingBodyText titleId, DesktopDrawingBodyText noteId)
             {
-                auto* label = new QLabel(m_settings);
-                bindDesktopDrawingBody(language, label, id);
-                label->setBuddy(control);
-                form->addRow(label, control);
+                const auto& titleEntry = desktopDrawingBodyEntry(titleId); // titleEntry：分区标题的正文条目。
+                auto* section = new QGroupBox(titleEntry.source, m_settings); // section：分区外框。
+                section->setObjectName(QString::fromLatin1(titleEntry.target));
+                auto* sectionLayout = new QVBoxLayout(section); // sectionLayout：说明行与表单的纵向布局。
+                ks::ui::StyleParameterSection(section);
+                tagDesktopDrawingLabel(
+                    ks::ui::SetParameterSectionDescription(section, desktopDrawingBodyEntry(noteId).source),
+                    noteId);
+                auto* form = new ks::ui::ParameterForm(section); // form：分区内的字段表单。
+                sectionLayout->addWidget(form);
+                settingsLayout->addWidget(section);
+                return form;
+            };
+        // addRow：
+        // - 作用：追加一行“标签 + 字段 + 说明”，标签沿用原语义键与 objectName，说明行设置稳定 objectName；
+        // - 传入：form 所在表单；labelId 标签编号；control 字段控件；helpId 说明编号；
+        // - 传出：字段行句柄。
+        const auto addRow = [&language](ks::ui::ParameterForm* form, DesktopDrawingBodyText labelId,
+            QWidget* control, DesktopDrawingBodyText helpId)
+            {
+                ks::ui::ParameterFieldRow* row = form->addField(
+                    desktopDrawingBodyEntry(labelId).source,
+                    control,
+                    desktopDrawingBodyEntry(helpId).source); // row：新增的字段行。
+                bindDesktopDrawingBody(language, row->label(), labelId);
+                tagDesktopDrawingLabel(row->helpLabel(), helpId);
+                return row;
             };
 
-        m_displayCombo = new QComboBox(m_settings);
+        // ===== 绘制目标：显示器与图案 =====
+        ks::ui::ParameterForm* const targetForm = createSection(
+            DesktopDrawingBodyText::TargetSection, DesktopDrawingBodyText::TargetNote);
+        m_displayCombo = new QComboBox(targetForm);
         m_displayCombo->setObjectName(QStringLiteral("ks_desktop_drawing_display_combo"));
         ks::ui::StylePrimaryCombo(m_displayCombo);
         m_displayCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         m_displayCombo->setMinimumContentsLength(20);
-        addRow(DesktopDrawingBodyText::Display, m_displayCombo);
-        auto* refresh = new QPushButton(m_settings);
+        // refresh：重新枚举显示器，与显示器下拉框排在同一行。
+        auto* refresh = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QString(), targetForm);
         bindDesktopDrawingBody(language, refresh, DesktopDrawingBodyText::Refresh);
-        form->addRow(QString(), refresh);
+        addRow(
+            targetForm,
+            DesktopDrawingBodyText::Display,
+            ks::ui::ParameterForm::combineFields({ m_displayCombo, refresh }, 0, targetForm),
+            DesktopDrawingBodyText::DisplayHelp);
 
-        m_patternCombo = new QComboBox(m_settings);
+        m_patternCombo = new QComboBox(targetForm);
         m_patternCombo->setObjectName(QStringLiteral("ks_desktop_drawing_pattern_combo"));
         ks::ui::StylePrimaryCombo(m_patternCombo);
         auto addPattern = [&](desktop_drawing::Pattern pattern, DesktopDrawingBodyText id)
@@ -202,50 +308,74 @@ namespace ks::misc
         addPattern(desktop_drawing::Pattern::Diamond, DesktopDrawingBodyText::Diamond);
         addPattern(desktop_drawing::Pattern::Star, DesktopDrawingBodyText::Star);
         m_patternCombo->setCurrentIndex(4);
-        addRow(DesktopDrawingBodyText::Pattern, m_patternCombo);
+        addRow(targetForm, DesktopDrawingBodyText::Pattern, m_patternCombo, DesktopDrawingBodyText::PatternHelp);
 
-        m_xSpin = makeSpin(m_settings, 0, 0, 0);
-        m_ySpin = makeSpin(m_settings, 0, 0, 0);
-        m_sizeSpin = makeSpin(m_settings, 16, 1024, 160);
-        m_lineWidthSpin = makeSpin(m_settings, 1, 32, 3);
-        m_rateSpin = makeSpin(m_settings, 5, 120, 30);
-        addRow(DesktopDrawingBodyText::X, m_xSpin);
-        addRow(DesktopDrawingBodyText::Y, m_ySpin);
-        auto* center = new QPushButton(m_settings);
+        // ===== 位置与尺寸：中心坐标、居中按钮、图案尺寸与线宽 =====
+        // 取值范围与默认值沿用原设置；横纵坐标的范围在选择显示器后按显示器尺寸更新。
+        ks::ui::ParameterForm* const positionForm = createSection(
+            DesktopDrawingBodyText::PositionSection, DesktopDrawingBodyText::PositionNote);
+        m_xSpin = makeSpin(positionForm, 0, 0, 0);
+        addRow(positionForm, DesktopDrawingBodyText::X, m_xSpin, DesktopDrawingBodyText::XHelp);
+        m_ySpin = makeSpin(positionForm, 0, 0, 0);
+        addRow(positionForm, DesktopDrawingBodyText::Y, m_ySpin, DesktopDrawingBodyText::YHelp);
+        // center：把横纵坐标重置为所选显示器中心，按钮保持自然宽度。
+        auto* center = new QPushButton(positionForm);
         bindDesktopDrawingBody(language, center, DesktopDrawingBodyText::Center);
-        form->addRow(QString(), center);
-        addRow(DesktopDrawingBodyText::Size, m_sizeSpin);
-        addRow(DesktopDrawingBodyText::LineWidth, m_lineWidthSpin);
-        addRow(DesktopDrawingBodyText::Rate, m_rateSpin);
-        m_colorButton = new QPushButton(m_settings);
+        tagDesktopDrawingLabel(
+            positionForm->addWideField(
+                ks::ui::ParameterForm::combineFields({ center }, -1, positionForm),
+                desktopDrawingBodyEntry(DesktopDrawingBodyText::CenterHelp).source)->helpLabel(),
+            DesktopDrawingBodyText::CenterHelp);
+        m_sizeSpin = makeSpin(positionForm, 16, 1024, 160);
+        addRow(positionForm, DesktopDrawingBodyText::Size, m_sizeSpin, DesktopDrawingBodyText::SizeHelp);
+        m_lineWidthSpin = makeSpin(positionForm, 1, 32, 3);
+        addRow(positionForm, DesktopDrawingBodyText::LineWidth, m_lineWidthSpin, DesktopDrawingBodyText::LineWidthHelp);
+
+        // ===== 颜色与刷新：图案颜色与每秒重画次数 =====
+        ks::ui::ParameterForm* const appearanceForm = createSection(
+            DesktopDrawingBodyText::AppearanceSection, DesktopDrawingBodyText::AppearanceNote);
+        m_colorButton = new QPushButton(appearanceForm);
         m_colorButton->setObjectName(QStringLiteral("ks_desktop_drawing_color_button"));
         updateColorButton();
-        addRow(DesktopDrawingBodyText::Color, m_colorButton);
-        // 绘制结果在桌面上，此页保留单列表单，不创建空的结果面板。
-        ks::ui::StyleParameterFields(m_settings);
-        scroll->setWidget(m_settings);
-        root->addWidget(scroll, 1);
+        addRow(
+            appearanceForm,
+            DesktopDrawingBodyText::Color,
+            ks::ui::ParameterForm::combineFields({ m_colorButton }, -1, appearanceForm),
+            DesktopDrawingBodyText::ColorHelp);
+        m_rateSpin = makeSpin(appearanceForm, 5, 120, 30);
+        addRow(appearanceForm, DesktopDrawingBodyText::Rate, m_rateSpin, DesktopDrawingBodyText::RateHelp);
+        // 三个分区共用同一标签列宽。
+        ks::ui::ParameterForm::alignLabelColumns({ targetForm, positionForm, appearanceForm });
 
-        auto* actions = new QHBoxLayout;
-        m_startButton = new QPushButton(this);
+        // 开始/停止固定在动作栏，不随参数滚动。
+        m_startButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_start.svg")), QString(), this);
         m_stopButton = new QPushButton(this);
         bindDesktopDrawingBody(language, m_startButton, DesktopDrawingBodyText::Start);
         bindDesktopDrawingBody(language, m_stopButton, DesktopDrawingBodyText::Stop);
         m_stopButton->setEnabled(false);
-        actions->addWidget(m_startButton);
-        actions->addWidget(m_stopButton);
-        actions->addStretch();
-        ks::ui::NormalizeToolbarRow(actions);
-        root->addLayout(actions);
-        m_hotkeyLabel = new QLabel(this);
+        workspace->actions()->addWidget(m_startButton);
+        workspace->actions()->addWidget(m_stopButton);
+        workspace->actions()->addStretch(1);
+
+        // ===== 绘制状态：快捷键提示与最近一次结果 =====
+        auto* statusGroup = new QGroupBox(
+            desktopDrawingBodyEntry(DesktopDrawingBodyText::StatusSection).source, this); // statusGroup：结果区分组。
+        statusGroup->setObjectName(
+            QString::fromLatin1(desktopDrawingBodyEntry(DesktopDrawingBodyText::StatusSection).target));
+        auto* statusLayout = new QVBoxLayout(statusGroup); // statusLayout：快捷键提示与状态的纵向布局。
+        ks::ui::StyleParameterSection(statusGroup);
+        m_hotkeyLabel = new QLabel(statusGroup);
         m_hotkeyLabel->setWordWrap(true);
         bindDesktopDrawingBody(language, m_hotkeyLabel, DesktopDrawingBodyText::Hotkey);
-        root->addWidget(m_hotkeyLabel);
-        m_statusLabel = new QLabel(this);
+        statusLayout->addWidget(m_hotkeyLabel);
+        m_statusLabel = new QLabel(statusGroup);
         m_statusLabel->setWordWrap(true);
         bindDesktopDrawingBody(language, m_statusLabel, DesktopDrawingBodyText::Idle);
         ks::ui::ApplyStatusRole(m_statusLabel, ks::ui::StatusRole::Idle);
-        root->addWidget(m_statusLabel);
+        statusLayout->addWidget(m_statusLabel);
+        workspace->results()->addWidget(statusGroup);
+        workspace->results()->addStretch(1);
+        workspace->finish();
 
         connect(refresh, &QPushButton::clicked, this, &DesktopDrawingPage::refreshDisplays);
         connect(center, &QPushButton::clicked, this, &DesktopDrawingPage::updateCoordinates);

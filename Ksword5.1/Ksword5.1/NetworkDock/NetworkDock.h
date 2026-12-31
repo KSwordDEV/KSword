@@ -69,7 +69,7 @@ class NetworkFirewallPage;
 class NetworkAuditPage;
 class NetworkManualRequestForm; // 请求构造页的共享参数控件与模式显隐（NetworkDock.ManualRequestForm.h）。
 
-namespace ks::ui { class AsyncUiDispatcher; class RetainedCleanupJob; class ParameterWorkspace; }
+namespace ks::ui { class AsyncUiDispatcher; class RetainedCleanupJob; class ParameterWorkspace; class InlineProgressStrip; }
 
 namespace network_dock_detail
 {
@@ -1424,6 +1424,7 @@ private:
     QPushButton* m_networkPluginButton = nullptr; // 网络目标插件菜单按钮。
     QMenu* m_networkPluginMenu = nullptr;         // 动态发现 targets=network 的插件。
     QLabel* m_monitorStatusLabel = nullptr;      // 抓包状态标签。
+    ks::ui::InlineProgressStrip* m_trafficStartProgressStrip = nullptr; // 开始监控（检测内核数据源、回退用户态、首批数据）期间的进度行。
 
     QPushButton* m_monitorFilterToggleButton = nullptr;     // 漏斗按钮（展开/收起过滤配置）。
     QPushButton* m_addMonitorFilterGroupButton = nullptr;   // 新增规则组按钮。
@@ -1610,7 +1611,7 @@ private:
     QSpinBox* m_aliveScanTimeoutSpin = nullptr;   // ICMP超时输入框。
     QPushButton* m_startAliveScanButton = nullptr; // 启动扫描按钮。
     QPushButton* m_stopAliveScanButton = nullptr;  // 停止扫描按钮。
-    QProgressBar* m_aliveScanProgressBar = nullptr; // 扫描进度条。
+    ks::ui::InlineProgressStrip* m_aliveScanProgressStrip = nullptr; // 扫描进度行：已探测/总数、用时与停止图标，空闲时隐藏。
     QLabel* m_aliveScanStatusLabel = nullptr;     // 扫描状态标签。
     QLabel* m_aliveScanSourceLabel = nullptr;    // 已提交范围与当前编辑参数分别呈现。
     quint32 m_aliveScanSubmittedStart = 0, m_aliveScanSubmittedEnd = 0;
@@ -1633,6 +1634,7 @@ private:
     QPushButton* m_httpsApplyProxyButton = nullptr; // 应用系统代理按钮。
     QPushButton* m_httpsClearProxyButton = nullptr; // 清除系统代理按钮。
     QLabel* m_httpsProxyStatusLabel = nullptr;      // HTTPS代理状态标签。
+    ks::ui::InlineProgressStrip* m_httpsProxyProgressStrip = nullptr; // 准备/信任根证书、启动与停止代理期间的进度行。
     QLineEdit* m_httpsParsedFilterEdit = nullptr;   // HTTPS解析表关键字筛选框。
     QComboBox* m_httpsParsedEventFilterCombo = nullptr; // HTTPS解析表事件类型筛选框。
     QPushButton* m_httpsClearParsedButton = nullptr;// HTTPS解析结果清空按钮。

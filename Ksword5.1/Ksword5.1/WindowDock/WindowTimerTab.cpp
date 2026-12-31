@@ -4,6 +4,8 @@
 #include "WindowImmutableTableSupport.h"
 #include "WindowFailureLog.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/FlatButtonTheme.h"
 
@@ -48,6 +50,23 @@
 
 namespace
 {
+    // timerProgressKey 作用：返回窗口定时器页进度行的登记名（小写下划线，不进入翻译审计）。
+    // 调用方式：创建与查找进度行时调用；传出：固定登记名。
+    QString timerProgressKey()
+    {
+        return QStringLiteral("window_timer_progress");
+    }
+
+    // finishTimerProgress 作用：结束窗口定时器页的进度行；可以重复调用。
+    // 调用方式：刷新结果落表、失败或投递被丢弃时于 UI 线程调用；传入：page 为定时器页；传出：无。
+    void finishTimerProgress(QWidget* page)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(page, timerProgressKey()))
+        {
+            strip->finish();
+        }
+    }
+
     enum TimerColumn : int
     {
         ColumnObject = 0,
@@ -439,6 +458,8 @@ void WindowTimerTab::initializeUi()
     m_refreshButton = new QPushButton(
         timerText("window.timer.refresh", QStringLiteral("刷新窗口定时器")),
         this);
+    // 逐页引导目标：窗口定时器刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_window_timer_refresh"));
     m_filterEdit = new QLineEdit(this);
     ks::ui::StyleSearchField(m_filterEdit);
     m_filterEdit->setClearButtonEnabled(true);
@@ -457,6 +478,9 @@ void WindowTimerTab::initializeUi()
     m_statusLabel->setWordWrap(true);
     m_statusLabel->setStyleSheet(QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
     rootLayout->addWidget(m_statusLabel);
+    // 进度行：紧跟状态文字（与 USER 句柄页一致），读取超过约 400ms 才显示忙碌滑块与用时；
+    // 单次 R0 遍历无法中途停止，不提供取消按钮。
+    ks::ui::InstallInlineProgressStrip(this, timerProgressKey(), rootLayout);
 
     m_table = new ks::ui::ImmutableValueTable(this, {
         {QStringLiteral("window.timer.header.object"), QStringLiteral("定时器对象")},
@@ -474,6 +498,8 @@ void WindowTimerTab::initializeUi()
         {QStringLiteral("window.timer.header.countdown"), QStringLiteral("剩余时间")},
         {QStringLiteral("window.timer.header.tolerance"), QStringLiteral("容差")},
         {QStringLiteral("window.timer.header.status"), QStringLiteral("状态")} });
+    // 逐页引导目标：窗口定时器列表。
+    m_table->setProperty("ks_tour_target", QStringLiteral("ks_window_timer_table"));
     ks::ui::SetTableActionBarMode(m_table, ks::ui::TableActionBarMode::Full);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -499,6 +525,8 @@ void WindowTimerTab::reconcileRefreshState()
     if (!m_refreshing || m_refreshOperation->isBusy() || m_refreshOperation->isInFlight()) return;
     const QPointer<WindowTimerTab> alive(this);
     m_refreshing = false;
+    // 控制器已空闲但结果未落表（投递被丢弃）：结束进度行。
+    finishTimerProgress(this);
     m_refreshButton->setEnabled(true);
     if (alive && !m_refreshOperation->isBusy() && !m_refreshOperation->isInFlight())
     {
@@ -527,7 +555,7 @@ void WindowTimerTab::refreshAsync()
         QStringLiteral("状态：正在通过 R0 读取 gTimerHashTable...")));
     if (!alive) return;
     const auto trace = std::make_shared<kLogEvent>(); // 本轮采集与异常回调共享事件 GUID。
-    m_refreshOperation->submit<ks::window::SnapshotTexts, std::shared_ptr<const TimerSnapshot>>(
+    const std::uint64_t refreshTicket = m_refreshOperation->submit<ks::window::SnapshotTexts, std::shared_ptr<const TimerSnapshot>>(
         freezeSnapshotTexts(),
         [trace](const ks::window::SnapshotTexts& texts, const ks::ui::AsyncOperationToken&) {
             auto snapshot = collectTimers(texts, *trace);
@@ -541,6 +569,7 @@ void WindowTimerTab::refreshAsync()
             const QPointer<WindowTimerTab> alive(this);
             const auto failedGeneration = m_refreshOperation->generation();
             m_refreshing = false;
+            finishTimerProgress(this);
             m_refreshButton->setEnabled(true);
             if (alive && m_refreshOperation->isCurrent(failedGeneration))
             {
@@ -548,11 +577,21 @@ void WindowTimerTab::refreshAsync()
                 m_statusLabel->setText(ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")));
             }
         });
+    // 控制器接受后开始进度行：R0 遍历定时器哈希表，总量未知，显示忙碌滑块与用时。
+    if (refreshTicket != 0)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, timerProgressKey()))
+        {
+            strip->start(QStringLiteral("正在读取窗口定时器"), 0);
+        }
+    }
 }
 
 bool WindowTimerTab::applySnapshot(ks::ui::ImmutableTableSource rows, const QString& statusText, std::uint64_t ticket)
 {
     if (!m_refreshOperation->isCurrent(ticket)) return true;
+    // 本轮快照已返回：结束进度行（右键菜单打开时结果延后落表，读取本身已完成）。
+    finishTimerProgress(this);
     // 后台快照到达时先保护缓存和表格；QVector/QString 为隐式共享，
     // latest-wins 延迟不会为未打开菜单的常规路径制造深拷贝。
     const QPointer<WindowTimerTab> safeThis(this);

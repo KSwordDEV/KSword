@@ -1,4 +1,6 @@
 #include "ProcessDock.h"
+#include "ProcessProgressStrips.h"     // 来源矩阵查询的页内进度轮次句柄与后台阶段投递。
+#include "../UI/InlineProgressRun.h"   // 按槽位创建/查找页内进度行。
 #include "ProcessDockVerdictPages.h" // 判定筛选标签、判定列、说明条与页底摘要（ProcessDock.CrossViewVerdict.cpp）。
 #include "../UI/TableContextMenu.h"
 #include "../Internationalization/LanguageManager.h"
@@ -54,6 +56,8 @@
 
 namespace
 {
+    // kCrossViewRefreshStripSlot：Cross-View 页底“来源矩阵查询”进度行的槽位标识。
+    constexpr const char* kCrossViewRefreshStripSlot = "process_cross_view_refresh";
     constexpr const char* CrossViewExposureProperty = "ksword_cross_view_projection_exposed";
     bool crossViewProjectionExposed(const QTableWidget* table)
     {
@@ -684,6 +688,8 @@ void ProcessDock::initializeCrossViewPage()
     m_crossViewTopLayout->setSpacing(8);
 
     m_crossViewRefreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QString(), m_crossViewPage);
+    // 逐页引导目标：交叉视图查询按钮（进程与线程两个子页共用）。
+    m_crossViewRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_process_cross_view_refresh"));
     KswordTheme::ApplyStandardIconButtonMetrics(m_crossViewRefreshButton);
     // 刷新是独立动作，保留可辨识的中性按钮底面。
     ks::ui::ApplyFlatButtonTheme(m_crossViewRefreshButton,
@@ -706,6 +712,13 @@ void ProcessDock::initializeCrossViewPage()
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_crossViewPage);
     crossViewResultsLayout->addWidget(splitter, 1);
+
+    // 查询进度行：工具行与结果页签连成一组，进度行放在这一组之后（页底），不拆开连体结构。
+    ks::ui::EnsureInlineProgressSlot(
+        m_crossViewPage,
+        m_crossViewPageLayout,
+        crossViewResults,
+        kCrossViewRefreshStripSlot);
 
     QTabWidget* innerTabs = new QTabWidget(splitter);
     // 结果表与整条页签等宽，工具行底部接上页签；下方详情仍由原分割器管理。
@@ -850,12 +863,22 @@ void ProcessDock::refreshCrossViewAsync()
     // 页底摘要行显示“正在采集”（查询中标记已置位）。
     VerdictPages::refreshCrossView(*this);
 
+    // 页内进度：两次 R0 查询（进程、线程）按阶段显示；单次查询不能中断，不提供取消。
+    const process_progress_strips::StripRun crossViewStripRun = process_progress_strips::BeginStripRun(
+        ks::ui::FindInlineProgressSlot(m_crossViewPage, kCrossViewRefreshStripSlot),
+        QStringLiteral("正在查询进程来源"),
+        0);
+
     QPointer<ProcessDock> guardThis(this);
-    QRunnable* task = QRunnable::create([guardThis, ticket]() {
+    QRunnable* task = QRunnable::create([guardThis, ticket, crossViewStripRun]() {
+        // crossViewProgress：后台按“进程 / 线程”两个阶段投递进度。
+        process_progress_strips::StripProgressRelay crossViewProgress(crossViewStripRun, 2);
+        crossViewProgress.stage(0, QStringLiteral("正在查询进程来源"));
         QElapsedTimer queryClock; // queryClock：两次驱动查询的总耗时，写进页底摘要。
         queryClock.start();
         const ksword::ark::DriverClient client;
         ksword::ark::ProcessCrossViewResult processResult = client.queryProcessCrossView();
+        crossViewProgress.stage(1, QStringLiteral("正在查询线程来源"));
         ksword::ark::ThreadCrossViewResult threadResult = client.queryThreadCrossView();
         // 逐行判定在后台完成：与风险中心同一条链（可比较异常位 → ArkRiskScore），判定按下标与缓存行对应。
         ksword::detection::CrossViewVerdictSnapshot verdicts =
@@ -866,7 +889,9 @@ void ProcessDock::refreshCrossViewAsync()
         // 回调/菜单屏障可以复制闭包，但不再深复制两份完整证据；只在 GUI 消费一次。
         const auto pendingSnapshot = std::make_shared<std::optional<Snapshot>>(
             std::in_place, std::move(processResult), std::move(threadResult), std::move(verdicts));
-        QMetaObject::invokeMethod(qApp, [guardThis, ticket, pendingSnapshot]() mutable {
+        QMetaObject::invokeMethod(qApp, [guardThis, ticket, pendingSnapshot, crossViewStripRun]() mutable {
+            // 查询已结束：收起本轮进度行（菜单屏障只延后表格提交）。
+            process_progress_strips::FinishStripRun(crossViewStripRun);
             if (guardThis == nullptr || guardThis->m_crossViewRefreshTicket != ticket)
             {
                 return;

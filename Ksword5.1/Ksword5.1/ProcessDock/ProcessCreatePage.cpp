@@ -180,6 +180,8 @@ QGroupBox* ProcessCreatePage::buildModeSection()
 
     // 1) 创建方式：只能从列表选择；说明行跟随当前选项。
     m_methodCombo = new ks::ui::EnumValueCombo(form);
+    // 逐页引导目标：创建方式下拉框。
+    m_methodCombo->setProperty("ks_tour_target", QStringLiteral("ks_process_create_method"));
     m_methodCombo->setRawInputAllowed(false);
     m_methodCombo->setValueDisplayRadix(0);
     m_methodCombo->setOptions(process_create_catalog::CreateMethodOptions());
@@ -211,6 +213,8 @@ QGroupBox* ProcessCreatePage::buildProgramSection()
         QStringLiteral("程序与参数"),
         QStringLiteral("要启动的程序、命令行和运行环境，未勾选的项不传"),
         &form);
+    // 逐页引导目标：“程序与参数”分区。
+    group->setProperty("ks_tour_target", QStringLiteral("ks_process_create_program"));
 
     // 1) 程序路径：勾选后才显示路径行；路径行由输入框和浏览按钮组成。
     m_useApplicationNameCheck = new QCheckBox(QStringLiteral("指定程序路径"), form);
@@ -391,6 +395,8 @@ void ProcessCreatePage::buildResultArea()
         QIcon(QStringLiteral(":/Icon/process_start.svg")),
         QStringLiteral("执行创建进程"),
         m_workspace);
+    // 逐页引导目标：执行创建进程按钮。
+    m_launchButton->setProperty("ks_tour_target", QStringLiteral("ks_process_create_launch"));
     m_launchButton->setToolTip(QStringLiteral("按当前参数创建新进程"));
     ks::ui::ApplyFlatButtonTheme(m_launchButton, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
     m_resetButton = new QPushButton(

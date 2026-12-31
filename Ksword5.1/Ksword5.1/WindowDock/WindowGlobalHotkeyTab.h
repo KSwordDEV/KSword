@@ -18,6 +18,7 @@ class QShowEvent;
 class QTableWidget;
 class QTimer;
 namespace ks::ui { class AsyncOperation; }
+namespace ks::ui { class InlineProgressStrip; } // 页内进度行，定义见 UI/InlineProgressStrip.h。
 
 // WindowGlobalHotkeyTab：只读汇总全部进程可由 R3 读取的热键。
 class WindowGlobalHotkeyTab final : public QWidget
@@ -60,7 +61,8 @@ private:
 
     QLineEdit* m_filterEdit = nullptr;
     QPushButton* m_refreshButton = nullptr;
-    QPushButton* m_cancelButton = nullptr;
+    // m_progressStrip：状态文字下方的页内进度行；扫描时显示“已扫描 / 进程总数”并承载取消按钮，清除热键时显示忙碌滑块。
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr;
     QPushButton* m_clearButton = nullptr;
     QLabel* m_statusLabel = nullptr;
     ks::ui::ImmutableValueTable* m_table = nullptr;

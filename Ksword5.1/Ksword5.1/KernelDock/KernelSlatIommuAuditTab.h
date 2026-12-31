@@ -13,6 +13,11 @@ class QShowEvent;
 class QTableWidget;
 #include "../UI/StructuredFieldView.h"
 
+namespace ks::ui
+{
+    class InlineProgressStrip; // 页内进度行（采集工具行下方），定义见 UI/InlineProgressStrip.h。
+}
+
 // Guest-visible, read-only cross-view evidence for EPT/NPT hooks and IOMMU
 // configuration. It deliberately does not claim that an opaque outer SLAT is
 // clean when the guest-visible virtual and physical views agree.
@@ -49,6 +54,7 @@ private:
     QLabel* m_summaryLabel = nullptr;
     QPushButton* m_refreshButton = nullptr;
     QCheckBox* m_includeMmioCheck = nullptr;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：采集工具行下方的取证进度行（单次只读查询，忙碌滑块），跨多次刷新复用。
     QTableWidget* m_probeTable = nullptr;
     QTableWidget* m_iommuTable = nullptr;
     ks::ui::StructuredFieldView* m_detailEdit = nullptr;

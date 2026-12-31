@@ -104,7 +104,8 @@ namespace
 
 void ProcessDetailWindow::submitDetailAction(const QString& title, const kLogEvent& actionEvent,
     std::function<DetailActionResult()> action, const bool refreshModules,
-    std::function<void(const DetailActionResult&)> completed)
+    std::function<void(const DetailActionResult&)> completed,
+    const char* const progressKey, QWidget* const progressAnchor)
 {
     if (!m_detailActionOperation)
     {
@@ -135,7 +136,12 @@ void ProcessDetailWindow::submitDetailAction(const QString& title, const kLogEve
     const auto creationTime = m_baseRecord.creationTime100ns;
     const auto titleValue = title.toStdString();
     const auto exceptionText = ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")).toStdString();
-    m_detailActionOperation->submitTransaction<std::function<DetailActionResult()>, DetailActionResult>(std::move(action),
+    // 页内进度：事务后台不报告阶段，显示动作标题与忙碌滑块；已下达的动作不能撤回，不提供取消。
+    const process_progress_strips::StripRun actionStripRun = progressKey != nullptr && progressAnchor != nullptr
+        ? process_progress_strips::BeginKeyedStripRun(this, progressKey, progressAnchor, title, 0)
+        : process_progress_strips::StripRun{};
+    // actionSubmission：提交得到的请求代次；0 表示控制器拒绝（忙或已关闭）。
+    const std::uint64_t actionSubmission = m_detailActionOperation->submitTransaction<std::function<DetailActionResult()>, DetailActionResult>(std::move(action),
         [actionEvent, titleValue, pid, exceptionText](const std::function<DetailActionResult()>& work)
         {
             DetailActionResult result;
@@ -147,8 +153,10 @@ void ProcessDetailWindow::submitDetailAction(const QString& title, const kLogEve
                 << ", action=" << titleValue << ", ok=" << result.ok << ", detail=" << result.detail << eol;
             return result;
         },
-        [this, title, actionEvent, pid, creationTime, refreshModules, completed = std::move(completed)](const DetailActionResult& result, std::uint64_t)
+        [this, title, actionEvent, pid, creationTime, refreshModules, actionStripRun, completed = std::move(completed)](const DetailActionResult& result, std::uint64_t)
         {
+            // 先收起本轮进度行，再弹结果框或触发后续刷新（后续刷新会开始新一轮，不受影响）。
+            process_progress_strips::FinishStripRun(actionStripRun);
             if (pid != m_baseRecord.pid || creationTime != m_baseRecord.creationTime100ns) return true;
             const QPointer<ProcessDetailWindow> alive(this);
             // 清除请求可能已生效但读回未知时，由热键页单独给出警告，避免当作确定失败提权/报错。
@@ -158,10 +166,18 @@ void ProcessDetailWindow::submitDetailAction(const QString& title, const kLogEve
             if (alive && refreshModules && result.ok) requestAsyncModuleRefresh(true);
             return true;
         },
-        [this, title, actionEvent, exceptionText](std::exception_ptr)
-        { showActionResultMessage(title, false, exceptionText, actionEvent); },
+        [this, title, actionEvent, exceptionText, actionStripRun](std::exception_ptr)
+        {
+            process_progress_strips::FinishStripRun(actionStripRun);
+            showActionResultMessage(title, false, exceptionText, actionEvent);
+        },
         [actionEvent, titleValue](ks::ui::AsyncOperationOutcome outcome)
         { info << actionEvent << "[ProcessDetailWindow] action cleanup, action=" << titleValue << ", outcome=" << static_cast<int>(outcome) << eol; });
+    if (actionSubmission == 0)
+    {
+        // 控制器拒绝了这次提交：不会有结果回调，直接收起进度行。
+        process_progress_strips::FinishStripRun(actionStripRun);
+    }
 }
 
 void ProcessDetailWindow::executeSingleTerminateMethodAction(const std::size_t methodIndex)
@@ -192,7 +208,9 @@ void ProcessDetailWindow::executeSingleTerminateMethodAction(const std::size_t m
             [targetPid, methodIndex](std::string* detail)
             { return ks::process::TerminateMethodTable()[methodIndex].invokeMethod(targetPid, detail); }, &result.detail);
         return result;
-    });
+    }, false, {},
+        process_progress_strips::detail_strip_keys::kTerminate,
+        m_executeTerminateActionButton);
 }
 
 void ProcessDetailWindow::executeR0SuspendSelectedThreadAction()
@@ -1154,7 +1172,9 @@ void ProcessDetailWindow::executeInjectDllAction()
                 [pid, dllPath](std::string* detail) { return ks::process::InjectDllByPath(pid, dllPath.toStdString(), detail); }, &result.detail);
         }
         return result;
-    }, true);
+    }, true, {},
+        process_progress_strips::detail_strip_keys::kInject,
+        m_injectDllButton);
 }
 
 void ProcessDetailWindow::executeInjectShellcodeAction()
@@ -1190,7 +1210,9 @@ void ProcessDetailWindow::executeInjectShellcodeAction()
         result.ok = useR0Injection ? execute(&result.detail)
             : invokeProcessActionForIdentity(pid, creationTime, execute, &result.detail);
         return result;
-    });
+    }, false, {},
+        process_progress_strips::detail_strip_keys::kInject,
+        m_injectShellcodeButton);
 }
 
 QIcon ProcessDetailWindow::resolveProcessIcon(const std::string& processPath, const int iconPixelSize)
