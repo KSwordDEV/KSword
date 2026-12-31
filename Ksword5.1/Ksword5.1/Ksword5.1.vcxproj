@@ -2646,8 +2646,8 @@
     <QtMoc Include="UI\FeatureNavigator.h" />
     <QtMoc Include="UI\FeatureNavigatorContent.h" />
     <QtMoc Include="UI\VerdictGuidanceStrip.h" />
-    <QtMoc Include="UI\DriverUnavailableNotice.h" />
-    <QtMoc Include="UI\ResultViewStateOverlay.h" />
+    <ClInclude Include="UI\DriverUnavailableNotice.h" />
+    <ClInclude Include="UI\ResultViewStateOverlay.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="UI\MemoryWorkbench\AssemblyPreviewDialog.cpp" />

@@ -5350,8 +5350,8 @@
     <QtMoc Include="UI\VerdictGuidanceStrip.h">
       <Filter>Header Files</Filter>
     </QtMoc>
-    <QtMoc Include="UI\DriverUnavailableNotice.h"><Filter>Header Files</Filter></QtMoc>
-    <QtMoc Include="UI\ResultViewStateOverlay.h"><Filter>Header Files</Filter></QtMoc>
+    <ClInclude Include="UI\DriverUnavailableNotice.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="UI\ResultViewStateOverlay.h"><Filter>Header Files</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="UI\MemoryWorkbench\AssemblyPreviewDialog.cpp">
