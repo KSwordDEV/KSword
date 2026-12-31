@@ -3,6 +3,8 @@
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/CodeTextEdit.h"
 #include "../UI/DetailPresentation.h"
+#include "../UI/EnumValueCombo.h"
+#include "../UI/NumericValueEdit.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
@@ -95,6 +97,12 @@ namespace
             || normalizedText == QStringLiteral("nt authority\\localsystem");
     }
 
+}
+
+// 常规/登录/恢复页的表单构建已拆到 ServiceDock.PropertiesForm.cpp，
+// 两个文件共用的动作按钮、滚动正文与值标签配置在这里实现，声明见 ServiceDock.Internal.h。
+namespace service_dock_detail
+{
     // buildPropertyActionButton 作用：
     // - 构建属性页顶部动作按钮；
     // - 统一图标、尺寸与 tooltip 规则。
@@ -143,21 +151,10 @@ namespace
         value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         value->setTextInteractionFlags(Qt::TextSelectableByMouse);
     }
+}
 
-    // buildRecoveryActionCombo 作用：
-    // - 构建恢复动作下拉框并写入动作枚举数据；
-    // - 恢复页三组动作共用一套选项。
-    QComboBox* buildRecoveryActionCombo(QWidget* parentWidget)
-    {
-        QComboBox* comboBox = new QComboBox(parentWidget);
-        comboBox->addItem(QStringLiteral("无操作"), static_cast<int>(SC_ACTION_NONE));
-        comboBox->addItem(QStringLiteral("重新启动服务"), static_cast<int>(SC_ACTION_RESTART));
-        comboBox->addItem(QStringLiteral("运行程序"), static_cast<int>(SC_ACTION_RUN_COMMAND));
-        comboBox->addItem(QStringLiteral("重新启动计算机"), static_cast<int>(SC_ACTION_REBOOT));
-        ks::ui::StylePrimaryCombo(comboBox);
-        return comboBox;
-    }
-
+namespace
+{
     // splitRecoveryCommandText 作用：
     // - 把 FailureActions 的 command 文本拆成“程序 + 参数”；
     // - 同时识别是否附带 /fail=%1% 结尾参数。
@@ -314,280 +311,8 @@ void ServiceDock::initializeDetailTabs()
         });
 }
 
-void ServiceDock::initializeGeneralTab()
-{
-    QVBoxLayout* rootLayout = new QVBoxLayout(m_generalTabPage);
-    rootLayout->setContentsMargins(16, 12, 16, 12);
-    rootLayout->setSpacing(12);
-
-    QWidget* actionRowWidget = new QWidget(m_generalTabPage);
-    QHBoxLayout* actionRowLayout = new QHBoxLayout(actionRowWidget);
-    actionRowLayout->setContentsMargins(0, 0, 0, 0);
-    actionRowLayout->setSpacing(6);
-
-    m_generalStartButton = buildPropertyActionButton(actionRowWidget, ":/Icon/process_start.svg", QStringLiteral("启动当前服务"));
-    m_generalStopButton = buildPropertyActionButton(actionRowWidget, ":/Icon/process_terminate.svg", QStringLiteral("停止当前服务"));
-    m_generalPauseButton = buildPropertyActionButton(actionRowWidget, ":/Icon/process_pause.svg", QStringLiteral("暂停当前服务"));
-    m_generalContinueButton = buildPropertyActionButton(actionRowWidget, ":/Icon/process_resume.svg", QStringLiteral("继续当前服务"));
-    m_generalReloadButton = buildPropertyActionButton(actionRowWidget, ":/Icon/process_refresh.svg", QStringLiteral("重载当前服务属性"));
-    m_generalApplyButton = buildPropertyActionButton(actionRowWidget, ":/Icon/codeeditor_save.svg", QStringLiteral("应用常规页修改"));
-
-    actionRowLayout->addWidget(m_generalStartButton);
-    actionRowLayout->addWidget(m_generalStopButton);
-    actionRowLayout->addWidget(m_generalPauseButton);
-    actionRowLayout->addWidget(m_generalContinueButton);
-    actionRowLayout->addStretch(1);
-    actionRowLayout->addWidget(m_generalReloadButton);
-    actionRowLayout->addWidget(m_generalApplyButton);
-    ks::ui::NormalizeToolbarRow(actionRowLayout);
-    rootLayout->addWidget(actionRowWidget, 0);
-
-    // 常规配置与运行状态分成独立卡片；正文仅有这一层滚动。
-    QVBoxLayout* body = createServiceCardBody(m_generalTabPage, rootLayout);
-    QWidget* generalCard = ks::ui::CreateDetailCard(QStringLiteral("常规"), m_generalTabPage);
-    auto* formLayout = new QFormLayout();
-    ks::ui::ConfigureDetailForm(formLayout);
-    qobject_cast<QVBoxLayout*>(generalCard->layout())->addLayout(formLayout);
-    body->addWidget(generalCard);
-
-    m_generalServiceNameEdit = new QLineEdit(m_generalTabPage);
-    m_generalServiceNameEdit->setReadOnly(true);
-    m_generalDisplayNameEdit = new QLineEdit(m_generalTabPage);
-    m_generalBinaryPathEdit = new QLineEdit(m_generalTabPage);
-    m_generalBinaryPathEdit->setReadOnly(true);
-    auto* descriptionEditor = new CodeTextEdit(m_generalTabPage);
-    descriptionEditor->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
-    descriptionEditor->setLineNumbersVisible(false);
-    descriptionEditor->setCompactMode(true);
-    m_generalDescriptionEdit = descriptionEditor;
-    m_generalDescriptionEdit->setMinimumHeight(72);
-    m_generalDescriptionEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    m_generalStartTypeCombo = new QComboBox(m_generalTabPage);
-    m_generalStartTypeCombo->addItem(QStringLiteral("自动"), static_cast<qulonglong>(SERVICE_AUTO_START));
-    m_generalStartTypeCombo->addItem(QStringLiteral("手动"), static_cast<qulonglong>(SERVICE_DEMAND_START));
-    m_generalStartTypeCombo->addItem(QStringLiteral("禁用"), static_cast<qulonglong>(SERVICE_DISABLED));
-    ks::ui::StylePrimaryCombo(m_generalStartTypeCombo);
-    for (QLineEdit* input : {m_generalServiceNameEdit, m_generalDisplayNameEdit, m_generalBinaryPathEdit})
-    {
-        ks::ui::StyleStandaloneInput(input);
-    }
-    m_generalDelayedAutoCheck = new QCheckBox(QStringLiteral("延迟自动启动"), m_generalTabPage);
-    m_generalStartTypeCombo->setToolTip(
-        QStringLiteral("设置该服务的启动方式：自动=开机自启，手动=按需启动，禁用=禁止启动"));
-    m_generalDelayedAutoCheck->setToolTip(
-        QStringLiteral("开机后延迟一段时间再启动该服务，可减轻开机瞬间的负载"));
-
-    QWidget* startTypeRowWidget = new QWidget(m_generalTabPage);
-    auto* startTypeRowLayout = new ks::ui::FlowLayout(startTypeRowWidget, 0, 8, 6);
-    startTypeRowLayout->setContentsMargins(0, 0, 0, 0);
-    startTypeRowLayout->setSpacing(8);
-    startTypeRowLayout->addWidget(m_generalStartTypeCombo);
-    startTypeRowLayout->addWidget(m_generalDelayedAutoCheck);
-
-    m_generalStateValueLabel = new QLabel(QStringLiteral("-"), m_generalTabPage);
-    m_generalPidValueLabel = new QLabel(QStringLiteral("-"), m_generalTabPage);
-    m_generalAccountValueLabel = new QLabel(QStringLiteral("-"), m_generalTabPage);
-    m_generalTypeValueLabel = new QLabel(QStringLiteral("-"), m_generalTabPage);
-    m_generalErrorControlValueLabel = new QLabel(QStringLiteral("-"), m_generalTabPage);
-
-    formLayout->addRow(QStringLiteral("服务名"), m_generalServiceNameEdit);
-    formLayout->addRow(QStringLiteral("显示名"), m_generalDisplayNameEdit);
-    formLayout->addRow(QStringLiteral("路径"), m_generalBinaryPathEdit);
-    formLayout->addRow(QStringLiteral("描述"), m_generalDescriptionEdit);
-    formLayout->addRow(QStringLiteral("启动类型"), startTypeRowWidget);
-    // 宽窗将状态分成两列；收窄后恢复完整顺序，标签和值共同换行。
-    QWidget* stateCard = ks::ui::CreateDetailCard(QStringLiteral("状态"), m_generalTabPage);
-    QFormLayout* first = nullptr;
-    QFormLayout* second = nullptr;
-    ks::ui::AddDetailFieldColumns(stateCard, first, second);
-    for (QLabel* value : {m_generalStateValueLabel, m_generalPidValueLabel,
-        m_generalAccountValueLabel, m_generalTypeValueLabel, m_generalErrorControlValueLabel})
-    {
-        configureServiceValue(value);
-    }
-    first->addRow(QStringLiteral("状态"), m_generalStateValueLabel);
-    first->addRow(QStringLiteral("PID"), m_generalPidValueLabel);
-    first->addRow(QStringLiteral("账户"), m_generalAccountValueLabel);
-    second->addRow(QStringLiteral("类型"), m_generalTypeValueLabel);
-    second->addRow(QStringLiteral("错误控制"), m_generalErrorControlValueLabel);
-    body->addWidget(stateCard);
-
-    connect(m_generalStartButton, &QToolButton::clicked, this, [this]() { startSelectedService(); });
-    connect(m_generalStopButton, &QToolButton::clicked, this, [this]() { stopSelectedService(); });
-    connect(m_generalPauseButton, &QToolButton::clicked, this, [this]() { pauseSelectedService(); });
-    connect(m_generalContinueButton, &QToolButton::clicked, this, [this]() { continueSelectedService(); });
-    connect(m_generalReloadButton, &QToolButton::clicked, this, [this]() { refreshSelectedService(); });
-    connect(m_generalApplyButton, &QToolButton::clicked, this, [this]() { applyGeneralTabChanges(); });
-    connect(m_generalStartTypeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { refreshGeneralTabUiState(); });
-}
-
-void ServiceDock::initializeLogonTab()
-{
-    QVBoxLayout* rootLayout = new QVBoxLayout(m_logonTabPage);
-    rootLayout->setContentsMargins(16, 12, 16, 12);
-    rootLayout->setSpacing(12);
-
-    QWidget* actionRowWidget = new QWidget(m_logonTabPage);
-    QHBoxLayout* actionRowLayout = new QHBoxLayout(actionRowWidget);
-    actionRowLayout->setContentsMargins(0, 0, 0, 0);
-    actionRowLayout->setSpacing(6);
-    m_logonReloadButton = buildPropertyActionButton(actionRowWidget, ":/Icon/process_refresh.svg", QStringLiteral("重载登录页属性"));
-    m_logonApplyButton = buildPropertyActionButton(actionRowWidget, ":/Icon/codeeditor_save.svg", QStringLiteral("应用登录页修改"));
-    actionRowLayout->addStretch(1);
-    actionRowLayout->addWidget(m_logonReloadButton);
-    actionRowLayout->addWidget(m_logonApplyButton);
-    ks::ui::NormalizeToolbarRow(actionRowLayout);
-    rootLayout->addWidget(actionRowWidget, 0);
-
-    m_logonLocalSystemRadio = new QRadioButton(QStringLiteral("本地系统帐户"), m_logonTabPage);
-    m_logonDesktopInteractCheck = new QCheckBox(QStringLiteral("允许服务与桌面交互"), m_logonTabPage);
-    m_logonAccountRadio = new QRadioButton(QStringLiteral("此帐户"), m_logonTabPage);
-    m_logonLocalSystemRadio->setToolTip(
-        QStringLiteral("以系统内置的高权限帐户运行该服务"));
-    m_logonDesktopInteractCheck->setToolTip(
-        QStringLiteral("允许该服务在当前登录用户的桌面上显示窗口（较老的机制，现代系统通常无效）"));
-    m_logonAccountRadio->setToolTip(
-        QStringLiteral("改用下方指定的用户帐户运行该服务"));
-    m_logonAccountEdit = new QLineEdit(m_logonTabPage);
-    m_logonPasswordEdit = new QLineEdit(m_logonTabPage);
-    m_logonPasswordEdit->setEchoMode(QLineEdit::Password);
-    m_logonConfirmPasswordEdit = new QLineEdit(m_logonTabPage);
-    m_logonConfirmPasswordEdit->setEchoMode(QLineEdit::Password);
-    m_logonBrowseButton = buildPropertyActionButton(m_logonTabPage, ":/Icon/process_open_folder.svg", QStringLiteral("输入或浏览服务登录帐户"));
-
-    // 身份选项与账户凭据分别成卡片，避免单列表单把空白高度分配给每一行。
-    QVBoxLayout* body = createServiceCardBody(m_logonTabPage, rootLayout);
-    QWidget* identityCard = ks::ui::CreateDetailCard(QStringLiteral("登录"), m_logonTabPage);
-    auto* identityLayout = qobject_cast<QVBoxLayout*>(identityCard->layout());
-    identityLayout->addWidget(m_logonLocalSystemRadio);
-    identityLayout->addWidget(m_logonDesktopInteractCheck);
-    identityLayout->addWidget(m_logonAccountRadio);
-    body->addWidget(identityCard);
-    for (QLineEdit* input : {m_logonAccountEdit, m_logonPasswordEdit, m_logonConfirmPasswordEdit})
-    {
-        ks::ui::StyleStandaloneInput(input);
-    }
-
-    QFormLayout* formLayout = new QFormLayout();
-    ks::ui::ConfigureDetailForm(formLayout);
-
-    QWidget* accountRowWidget = new QWidget(m_logonTabPage);
-    QHBoxLayout* accountRowLayout = new QHBoxLayout(accountRowWidget);
-    accountRowLayout->setContentsMargins(0, 0, 0, 0);
-    accountRowLayout->setSpacing(6);
-    accountRowLayout->addWidget(m_logonAccountEdit, 1);
-    accountRowLayout->addWidget(m_logonBrowseButton, 0);
-
-    formLayout->addRow(QStringLiteral("帐户"), accountRowWidget);
-    formLayout->addRow(QStringLiteral("密码"), m_logonPasswordEdit);
-    formLayout->addRow(QStringLiteral("确认密码"), m_logonConfirmPasswordEdit);
-    QWidget* credentialsCard = ks::ui::CreateDetailCard(QStringLiteral("帐户"), m_logonTabPage);
-    qobject_cast<QVBoxLayout*>(credentialsCard->layout())->addLayout(formLayout);
-    body->addWidget(credentialsCard);
-
-    connect(m_logonLocalSystemRadio, &QRadioButton::toggled, this, [this](bool) { refreshLogonTabUiState(); });
-    connect(m_logonAccountRadio, &QRadioButton::toggled, this, [this](bool) { refreshLogonTabUiState(); });
-    connect(m_logonBrowseButton, &QToolButton::clicked, this, [this]() { browseLogonAccount(); });
-    connect(m_logonReloadButton, &QToolButton::clicked, this, [this]() { refreshSelectedService(); });
-    connect(m_logonApplyButton, &QToolButton::clicked, this, [this]() { applyLogonTabChanges(); });
-}
-
-void ServiceDock::initializeRecoveryTab()
-{
-    QVBoxLayout* rootLayout = new QVBoxLayout(m_recoveryTabPage);
-    rootLayout->setContentsMargins(16, 12, 16, 12);
-    rootLayout->setSpacing(12);
-
-    QWidget* actionRowWidget = new QWidget(m_recoveryTabPage);
-    QHBoxLayout* actionRowLayout = new QHBoxLayout(actionRowWidget);
-    actionRowLayout->setContentsMargins(0, 0, 0, 0);
-    actionRowLayout->setSpacing(6);
-    m_recoveryReloadButton = buildPropertyActionButton(actionRowWidget, ":/Icon/process_refresh.svg", QStringLiteral("重载恢复页属性"));
-    m_recoveryApplyButton = buildPropertyActionButton(actionRowWidget, ":/Icon/codeeditor_save.svg", QStringLiteral("应用恢复页修改"));
-    actionRowLayout->addStretch(1);
-    actionRowLayout->addWidget(m_recoveryReloadButton);
-    actionRowLayout->addWidget(m_recoveryApplyButton);
-    ks::ui::NormalizeToolbarRow(actionRowLayout);
-    rootLayout->addWidget(actionRowWidget, 0);
-    m_recoveryStatusLabel = new QLabel(m_recoveryTabPage);
-    m_recoveryStatusLabel->setWordWrap(true);
-    rootLayout->addWidget(m_recoveryStatusLabel, 0);
-
-    // 失败策略与恢复程序分组；双列阈值由共享详情布局按当前字体和宽度决定。
-    QVBoxLayout* body = createServiceCardBody(m_recoveryTabPage, rootLayout);
-    m_recoveryFields = body->parentWidget();
-    QWidget* failureCard = ks::ui::CreateDetailCard(QStringLiteral("恢复"), m_recoveryTabPage);
-    QFormLayout* formLayout = nullptr;
-    QFormLayout* timingForm = nullptr;
-    ks::ui::AddDetailFieldColumns(failureCard, formLayout, timingForm);
-    body->addWidget(failureCard);
-
-    m_recoveryFirstActionCombo = buildRecoveryActionCombo(m_recoveryTabPage);
-    m_recoverySecondActionCombo = buildRecoveryActionCombo(m_recoveryTabPage);
-    m_recoverySubsequentActionCombo = buildRecoveryActionCombo(m_recoveryTabPage);
-    m_recoveryResetDaysSpin = new QSpinBox(m_recoveryTabPage);
-    m_recoveryResetDaysSpin->setRange(0, 3650);
-    m_recoveryResetDaysSpin->setSuffix(QStringLiteral(" 天"));
-    m_recoveryRestartMinutesSpin = new QSpinBox(m_recoveryTabPage);
-    m_recoveryRestartMinutesSpin->setRange(0, 1440);
-    m_recoveryRestartMinutesSpin->setSuffix(QStringLiteral(" 分钟"));
-    m_recoveryFirstActionCombo->setToolTip(
-        QStringLiteral("服务第一次失败时执行的操作"));
-    m_recoverySecondActionCombo->setToolTip(
-        QStringLiteral("服务第二次失败时执行的操作"));
-    m_recoverySubsequentActionCombo->setToolTip(
-        QStringLiteral("服务第三次及以后失败时执行的操作"));
-    m_recoveryResetDaysSpin->setToolTip(
-        QStringLiteral("经过这些天没有再失败后，把失败计数清零重新计算"));
-    m_recoveryRestartMinutesSpin->setToolTip(
-        QStringLiteral("选择“重新启动服务”时，等待多久再重启"));
-    m_recoveryFailureActionsFlagCheck = new QCheckBox(QStringLiteral("启用发生错误便停止时的操作"), m_recoveryTabPage);
-    m_recoveryFailureActionsFlagCheck->setToolTip(
-        QStringLiteral("服务以错误码异常结束时也触发上面的恢复操作；不勾选则只在崩溃时触发"));
-    m_recoveryRebootMessageEdit = new QLineEdit(m_recoveryTabPage);
-    m_recoveryProgramEdit = new QLineEdit(m_recoveryTabPage);
-    m_recoveryArgumentsEdit = new QLineEdit(m_recoveryTabPage);
-    for (QLineEdit* input : {m_recoveryRebootMessageEdit, m_recoveryProgramEdit, m_recoveryArgumentsEdit})
-    {
-        ks::ui::StyleStandaloneInput(input);
-    }
-    ks::ui::StyleStandaloneInput(m_recoveryResetDaysSpin);
-    ks::ui::StyleStandaloneInput(m_recoveryRestartMinutesSpin);
-    m_recoveryAppendFailCountCheck = new QCheckBox(QStringLiteral("将失败计数附加到命令行结尾 (/fail=%1%)"), m_recoveryTabPage);
-    m_recoveryAppendFailCountCheck->setToolTip(
-        QStringLiteral("运行恢复程序时，在命令行末尾附加当前是第几次失败"));
-    m_recoveryBrowseProgramButton = buildPropertyActionButton(m_recoveryTabPage, ":/Icon/process_open_folder.svg", QStringLiteral("浏览恢复动作程序路径"));
-
-    QWidget* programRowWidget = new QWidget(m_recoveryTabPage);
-    QHBoxLayout* programRowLayout = new QHBoxLayout(programRowWidget);
-    programRowLayout->setContentsMargins(0, 0, 0, 0);
-    programRowLayout->setSpacing(6);
-    programRowLayout->addWidget(m_recoveryProgramEdit, 1);
-    programRowLayout->addWidget(m_recoveryBrowseProgramButton, 0);
-
-    formLayout->addRow(QStringLiteral("第一次失败"), m_recoveryFirstActionCombo);
-    formLayout->addRow(QStringLiteral("第二次失败"), m_recoverySecondActionCombo);
-    formLayout->addRow(QStringLiteral("后续失败"), m_recoverySubsequentActionCombo);
-    timingForm->addRow(QStringLiteral("重置失败计数"), m_recoveryResetDaysSpin);
-    timingForm->addRow(QStringLiteral("重新启动服务"), m_recoveryRestartMinutesSpin);
-    timingForm->addRow(QStringLiteral("错误停止"), m_recoveryFailureActionsFlagCheck);
-    QWidget* programCard = ks::ui::CreateDetailCard(QStringLiteral("程序"), m_recoveryTabPage);
-    auto* programForm = new QFormLayout();
-    ks::ui::ConfigureDetailForm(programForm);
-    programForm->addRow(QStringLiteral("重启消息"), m_recoveryRebootMessageEdit);
-    programForm->addRow(QStringLiteral("程序"), programRowWidget);
-    programForm->addRow(QStringLiteral("命令行参数"), m_recoveryArgumentsEdit);
-    programForm->addRow(QStringLiteral("失败计数"), m_recoveryAppendFailCountCheck);
-    qobject_cast<QVBoxLayout*>(programCard->layout())->addLayout(programForm);
-    body->addWidget(programCard);
-
-    connect(m_recoveryFirstActionCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { refreshRecoveryTabUiState(); });
-    connect(m_recoverySecondActionCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { refreshRecoveryTabUiState(); });
-    connect(m_recoverySubsequentActionCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { refreshRecoveryTabUiState(); });
-    connect(m_recoveryBrowseProgramButton, &QToolButton::clicked, this, [this]() { browseRecoveryProgramPath(); });
-    connect(m_recoveryReloadButton, &QToolButton::clicked, this, [this]() { refreshSelectedService(); });
-    connect(m_recoveryApplyButton, &QToolButton::clicked, this, [this]() { applyRecoveryTabChanges(); });
-}
+// initializeGeneralTab / initializeLogonTab / initializeRecoveryTab 及三页的显隐刷新、
+// 登录帐户选择与恢复程序浏览实现在 ServiceDock.PropertiesForm.cpp。
 
 void ServiceDock::initializeDependencyTab()
 {
@@ -606,6 +331,8 @@ void ServiceDock::initializeDependencyTab()
 
     // 列表：方向 / 名称 / 状态三列，行高按条目数在 2~6 行之间自适应，不吞掉上方字段区。
     m_dependencyJumpTree = new QTreeWidget(jumpCard);
+    // 逐页引导目标：相关服务列表
+    m_dependencyJumpTree->setProperty("ks_tour_target", QStringLiteral("ks_service_dependency_tree"));
     m_dependencyJumpTree->setColumnCount(3);
     m_dependencyJumpTree->setHeaderLabels({
         QStringLiteral("方向"),
@@ -691,85 +418,17 @@ void ServiceDock::initializeAuditTab()
     m_auditEditor = new ks::ui::StructuredFieldView(m_auditTabPage);
 
     m_auditEditor->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("未选择服务")));
-    rootLayout->addWidget(ks::ui::CreateDetailFieldProjection(m_auditEditor, m_auditTabPage), 1);
-}
-
-void ServiceDock::refreshGeneralTabUiState()
-{
-    if (m_generalStartTypeCombo == nullptr || m_generalDelayedAutoCheck == nullptr)
-    {
-        return;
-    }
-
-    const DWORD startTypeValue = static_cast<DWORD>(m_generalStartTypeCombo->currentData().toULongLong());
-    const bool autoStartType = startTypeValue == SERVICE_AUTO_START;
-    if (!autoStartType)
-    {
-        m_generalDelayedAutoCheck->setChecked(false);
-    }
-    m_generalDelayedAutoCheck->setEnabled(autoStartType);
-}
-
-void ServiceDock::refreshLogonTabUiState()
-{
-    if (m_logonLocalSystemRadio == nullptr || m_logonAccountRadio == nullptr)
-    {
-        return;
-    }
-
-    const bool useLocalSystem = m_logonLocalSystemRadio->isChecked();
-    const bool useCustomAccount = m_logonAccountRadio->isChecked();
-    m_logonDesktopInteractCheck->setEnabled(useLocalSystem);
-    if (!useLocalSystem)
-    {
-        m_logonDesktopInteractCheck->setChecked(false);
-    }
-
-    m_logonAccountEdit->setEnabled(useCustomAccount);
-    m_logonPasswordEdit->setEnabled(useCustomAccount);
-    m_logonConfirmPasswordEdit->setEnabled(useCustomAccount);
-    m_logonBrowseButton->setEnabled(useCustomAccount);
-}
-
-void ServiceDock::refreshRecoveryTabUiState()
-{
-    const auto actionTypeFromCombo = [](QComboBox* comboBox) -> SC_ACTION_TYPE
-        {
-            if (comboBox == nullptr)
-            {
-                return SC_ACTION_NONE;
-            }
-            return static_cast<SC_ACTION_TYPE>(comboBox->currentData().toInt());
-        };
-
-    const SC_ACTION_TYPE firstActionType = actionTypeFromCombo(m_recoveryFirstActionCombo);
-    const SC_ACTION_TYPE secondActionType = actionTypeFromCombo(m_recoverySecondActionCombo);
-    const SC_ACTION_TYPE subsequentActionType = actionTypeFromCombo(m_recoverySubsequentActionCombo);
-
-    const bool hasRestartAction =
-        firstActionType == SC_ACTION_RESTART
-        || secondActionType == SC_ACTION_RESTART
-        || subsequentActionType == SC_ACTION_RESTART;
-    const bool hasRunProgramAction =
-        firstActionType == SC_ACTION_RUN_COMMAND
-        || secondActionType == SC_ACTION_RUN_COMMAND
-        || subsequentActionType == SC_ACTION_RUN_COMMAND;
-    const bool hasRebootAction =
-        firstActionType == SC_ACTION_REBOOT
-        || secondActionType == SC_ACTION_REBOOT
-        || subsequentActionType == SC_ACTION_REBOOT;
-
-    m_recoveryRestartMinutesSpin->setEnabled(hasRestartAction);
-    m_recoveryProgramEdit->setEnabled(hasRunProgramAction);
-    m_recoveryArgumentsEdit->setEnabled(hasRunProgramAction);
-    m_recoveryAppendFailCountCheck->setEnabled(hasRunProgramAction);
-    m_recoveryBrowseProgramButton->setEnabled(hasRunProgramAction);
-    m_recoveryRebootMessageEdit->setEnabled(hasRebootAction);
+    // auditProjection：审计信息的字段卡片区，用户实际看到的就是这一块。
+    QWidget* auditProjection = ks::ui::CreateDetailFieldProjection(m_auditEditor, m_auditTabPage);
+    // 逐页引导目标：审计信息字段区
+    auditProjection->setProperty("ks_tour_target", QStringLiteral("ks_service_audit_view"));
+    rootLayout->addWidget(auditProjection, 1);
 }
 
 void ServiceDock::populateGeneralTab(const ServiceEntry& entry)
 {
-    const QSignalBlocker startTypeBlocker(m_generalStartTypeCombo);
+    // 启动类型下拉框不屏蔽信号：它的说明行与风险标记依赖自身信号刷新；
+    // 信号只会触发 refreshGeneralTabUiState，回填结束时还会再调用一次，结果一致。
     const QSignalBlocker delayedBlocker(m_generalDelayedAutoCheck);
 
     m_generalServiceNameEdit->setText(entry.serviceNameText);
@@ -782,8 +441,11 @@ void ServiceDock::populateGeneralTab(const ServiceEntry& entry)
     m_generalTypeValueLabel->setText(entry.serviceTypeText);
     m_generalErrorControlValueLabel->setText(entry.errorControlText);
 
-    const int startTypeIndex = m_generalStartTypeCombo->findData(static_cast<qulonglong>(entry.startTypeValue));
-    m_generalStartTypeCombo->setCurrentIndex(startTypeIndex >= 0 ? startTypeIndex : 0);
+    // 启动类型不在三项可写类型中（如驱动的引导/系统启动）时，与原逻辑一致回到第一项。
+    if (!m_generalStartTypeCombo->setValue(static_cast<qint64>(entry.startTypeValue)))
+    {
+        m_generalStartTypeCombo->setCurrentIndex(0);
+    }
     m_generalDelayedAutoCheck->setChecked(entry.delayedAutoStart);
     refreshGeneralTabUiState();
 }
@@ -812,29 +474,30 @@ void ServiceDock::populateRecoveryTab(const ServiceEntry& entry)
     const QString& errorText = snapshot->error;
     const bool queryOk = snapshot->queryOk;
 
-    const QSignalBlocker firstBlocker(m_recoveryFirstActionCombo);
-    const QSignalBlocker secondBlocker(m_recoverySecondActionCombo);
-    const QSignalBlocker subsequentBlocker(m_recoverySubsequentActionCombo);
-    const QSignalBlocker resetBlocker(m_recoveryResetDaysSpin);
-    const QSignalBlocker restartBlocker(m_recoveryRestartMinutesSpin);
+    // 动作下拉框与天数/分钟输入框不屏蔽信号：它们的说明行、风险标记和校验说明依赖自身信号刷新；
+    // 这些信号只触发 refreshRecoveryTabUiState，回填末尾还会统一调用一次。
     const QSignalBlocker flagBlocker(m_recoveryFailureActionsFlagCheck);
     const QSignalBlocker appendBlocker(m_recoveryAppendFailCountCheck);
 
-    const auto setComboByActionType = [](QComboBox* comboBox, SC_ACTION_TYPE actionType)
+    // setComboByActionType：按动作值选中选项；未知动作与原逻辑一致回到第一项“无操作”。
+    const auto setComboByActionType = [](ks::ui::EnumValueCombo* comboBox, SC_ACTION_TYPE actionType)
         {
             if (comboBox == nullptr)
             {
                 return;
             }
-            const int targetIndex = comboBox->findData(static_cast<int>(actionType));
-            comboBox->setCurrentIndex(targetIndex >= 0 ? targetIndex : 0);
+            if (!comboBox->setValue(static_cast<qint64>(actionType)))
+            {
+                comboBox->setCurrentIndex(0);
+            }
         };
 
     setComboByActionType(m_recoveryFirstActionCombo, settings.firstActionType);
     setComboByActionType(m_recoverySecondActionCombo, settings.secondActionType);
     setComboByActionType(m_recoverySubsequentActionCombo, settings.subsequentActionType);
-    m_recoveryResetDaysSpin->setValue(settings.resetPeriodDays);
-    m_recoveryRestartMinutesSpin->setValue(settings.restartDelayMinutes);
+    // 天数与分钟数超出输入范围时按原输入框的行为夹到边界值再写入。
+    m_recoveryResetDaysEdit->setValue(static_cast<quint64>(std::clamp(settings.resetPeriodDays, 0, 3650)));
+    m_recoveryRestartMinutesEdit->setValue(static_cast<quint64>(std::clamp(settings.restartDelayMinutes, 0, 1440)));
     m_recoveryFailureActionsFlagCheck->setChecked(settings.failureActionsFlag);
     m_recoveryRebootMessageEdit->setText(settings.rebootMessageText);
     m_recoveryProgramEdit->setText(settings.programPathText);
@@ -910,8 +573,8 @@ void ServiceDock::updateDetailViewsFromSelection()
         m_recoveryFirstActionCombo->setCurrentIndex(0);
         m_recoverySecondActionCombo->setCurrentIndex(0);
         m_recoverySubsequentActionCombo->setCurrentIndex(0);
-        m_recoveryResetDaysSpin->setValue(0);
-        m_recoveryRestartMinutesSpin->setValue(1);
+        m_recoveryResetDaysEdit->setValue(0);
+        m_recoveryRestartMinutesEdit->setValue(1);
         m_recoveryFailureActionsFlagCheck->setChecked(false);
         m_recoveryRebootMessageEdit->clear();
         m_recoveryProgramEdit->clear();
@@ -965,35 +628,6 @@ void ServiceDock::updateDetailViewsFromSelection()
     if (m_logonReloadButton != nullptr) { m_logonReloadButton->setEnabled(enableApplyButtons); }
     if (m_recoveryApplyButton != nullptr) { m_recoveryApplyButton->setEnabled(false); }
     if (m_recoveryReloadButton != nullptr) { m_recoveryReloadButton->setEnabled(enableApplyButtons); }
-}
-
-void ServiceDock::browseLogonAccount()
-{
-    bool ok = false;
-    const QString accountText = QInputDialog::getText(
-        this,
-        QStringLiteral("输入服务登录帐户"),
-        QStringLiteral("帐户名"),
-        QLineEdit::Normal,
-        m_logonAccountEdit->text(),
-        &ok);
-    if (ok)
-    {
-        m_logonAccountEdit->setText(accountText.trimmed());
-    }
-}
-
-void ServiceDock::browseRecoveryProgramPath()
-{
-    const QString filePath = QFileDialog::getOpenFileName(
-        this,
-        QStringLiteral("选择恢复程序"),
-        m_recoveryProgramEdit->text(),
-        QStringLiteral("可执行文件 (*.exe *.cmd *.bat *.com);;所有文件 (*.*)"));
-    if (!filePath.trimmed().isEmpty())
-    {
-        m_recoveryProgramEdit->setText(QDir::toNativeSeparators(filePath));
-    }
 }
 
 ks::ui::PageNavigationCatalog ServiceDock::navigationCatalog(const ServiceDock* existing)

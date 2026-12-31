@@ -17,6 +17,8 @@
 #include "KernelDockAtomWorker.h"
 #include "KernelDockObjectNamespaceWorker.h"
 #include "KernelDockQueryWorker.h"
+#include "KernelScanProgress.h"             // 页内进度代次：刷新结果回到 UI 线程时只结束属于本轮的进度行。
+#include "../UI/InlineProgressStripHost.h"  // 按登记名取回各页的进度行（KernelDock.cpp 构建页面时登记）。
 #include "../UI/StructuredFieldView.h"
 #include "../theme.h"
 
@@ -49,6 +51,31 @@ namespace
     QString statusLabelStyle(const QString& colorHex)
     {
         return QStringLiteral("color:%1;font-weight:600;").arg(colorHex);
+    }
+
+    // objectNamespaceProgressKey 作用：返回对象命名空间总览页进度行的登记名。
+    // 调用方式：刷新开始与结果回到 UI 线程时按此名在 m_objectNamespaceOverviewPage 名下取回；
+    //          与 KernelDock.cpp 创建进度行时使用的登记名一致，小写下划线，不进入翻译审计。
+    // 返回：登记名字符串。
+    QString objectNamespaceProgressKey()
+    {
+        return QStringLiteral("kernel_object_namespace_progress");
+    }
+
+    // atomProgressKey 作用：返回全局原子表页进度行的登记名。
+    // 调用方式：刷新开始与结束时按此名在 m_atomPage 名下取回。
+    // 返回：登记名字符串。
+    QString atomProgressKey()
+    {
+        return QStringLiteral("kernel_atom_progress");
+    }
+
+    // ntQueryProgressKey 作用：返回历史 NtQuery 页进度行的登记名。
+    // 调用方式：刷新开始与结束时按此名在 m_ntQueryPage 名下取回。
+    // 返回：登记名字符串。
+    QString ntQueryProgressKey()
+    {
+        return QStringLiteral("kernel_nt_query_progress");
     }
 
     // safeText：
@@ -222,18 +249,33 @@ void KernelDock::refreshObjectNamespaceAsync()
     m_objectNamespaceStatusLabel->setText(kernelText("kernel.runtime.object_namespace.status.refreshing", QStringLiteral("状态：刷新中...")));
     m_objectNamespaceStatusLabel->setStyleSheet(statusLabelStyle(KswordTheme::PrimaryBlueHex));
 
+    // 页内进度：整次枚举没有可报告的计数，显示忙碌滑块（约 400ms 后才出现，短刷新不闪烁）。
+    // objectNamespaceProgressStrip：总览页登记的进度行；页面尚未构建时为空，后续调用全部安全忽略。
+    ks::ui::InlineProgressStrip* const objectNamespaceProgressStrip =
+        ks::ui::FindInlineProgressStrip(m_objectNamespaceOverviewPage, objectNamespaceProgressKey());
+    // objectNamespaceProgressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t objectNamespaceProgressGeneration = ksword::kernel_progress::beginStripRun(
+        objectNamespaceProgressStrip,
+        QStringLiteral("正在枚举对象命名空间"),
+        0);
+
     QPointer<KernelDock> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, objectNamespaceProgressGeneration]() {
         std::vector<KernelObjectNamespaceEntry> resultRows;
         QString errorText;
         const bool success = runObjectNamespaceSnapshotTask(resultRows, errorText);
 
         QMetaObject::invokeMethod(
-            qApp, [guardThis, success, errorText, resultRows = std::move(resultRows)]() mutable {
+            qApp, [guardThis, success, errorText, objectNamespaceProgressGeneration, resultRows = std::move(resultRows)]() mutable {
             if (guardThis == nullptr)
             {
                 return;
             }
+
+            // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，已被新一轮取代时自动忽略。
+            ksword::kernel_progress::finishStripRun(
+                ks::ui::FindInlineProgressStrip(guardThis->m_objectNamespaceOverviewPage, objectNamespaceProgressKey()),
+                objectNamespaceProgressGeneration);
 
             guardThis->m_objectNamespaceRefreshRunning.store(false);
             guardThis->m_refreshObjectNamespaceButton->setEnabled(true);
@@ -311,18 +353,33 @@ void KernelDock::refreshAtomTableAsync()
     m_atomStatusLabel->setText(kernelText("kernel.runtime.atom.status.refreshing", QStringLiteral("状态：刷新中...")));
     m_atomStatusLabel->setStyleSheet(statusLabelStyle(KswordTheme::PrimaryBlueHex));
 
+    // 页内进度：原子表读取为单次后台任务，没有可报告的计数，显示忙碌滑块。
+    // atomProgressStrip：原子表页登记的进度行；页面尚未构建时为空，后续调用全部安全忽略。
+    ks::ui::InlineProgressStrip* const atomProgressStrip =
+        ks::ui::FindInlineProgressStrip(m_atomPage, atomProgressKey());
+    // atomProgressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t atomProgressGeneration = ksword::kernel_progress::beginStripRun(
+        atomProgressStrip,
+        QStringLiteral("正在读取全局原子表"),
+        0);
+
     QPointer<KernelDock> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, atomProgressGeneration]() {
         std::vector<KernelAtomEntry> resultRows;
         QString errorText;
         const bool success = runAtomTableSnapshotTask(resultRows, errorText);
 
         QMetaObject::invokeMethod(
-            qApp, [guardThis, success, errorText, resultRows = std::move(resultRows)]() mutable {
+            qApp, [guardThis, success, errorText, atomProgressGeneration, resultRows = std::move(resultRows)]() mutable {
             if (guardThis == nullptr)
             {
                 return;
             }
+
+            // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            ksword::kernel_progress::finishStripRun(
+                ks::ui::FindInlineProgressStrip(guardThis->m_atomPage, atomProgressKey()),
+                atomProgressGeneration);
 
             auto commitResult = [guardThis, success, errorText,
                 resultRows = std::move(resultRows)]() mutable {
@@ -390,18 +447,33 @@ void KernelDock::refreshNtQueryAsync()
     m_ntQueryStatusLabel->setText(kernelText("kernel.runtime.nt_query.status.refreshing", QStringLiteral("状态：刷新中...")));
     m_ntQueryStatusLabel->setStyleSheet(statusLabelStyle(KswordTheme::PrimaryBlueHex));
 
+    // 页内进度：NtQuery 批量查询为单次后台任务，没有可报告的计数，显示忙碌滑块。
+    // ntQueryProgressStrip：历史 NtQuery 页登记的进度行；页面尚未构建时为空，后续调用全部安全忽略。
+    ks::ui::InlineProgressStrip* const ntQueryProgressStrip =
+        ks::ui::FindInlineProgressStrip(m_ntQueryPage, ntQueryProgressKey());
+    // ntQueryProgressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t ntQueryProgressGeneration = ksword::kernel_progress::beginStripRun(
+        ntQueryProgressStrip,
+        QStringLiteral("正在执行 NtQuery 查询"),
+        0);
+
     QPointer<KernelDock> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, ntQueryProgressGeneration]() {
         std::vector<KernelNtQueryResultEntry> resultRows;
         QString errorText;
         const bool success = runNtQuerySnapshotTask(resultRows, errorText);
 
         QMetaObject::invokeMethod(
-            qApp, [guardThis, success, errorText, resultRows = std::move(resultRows)]() mutable {
+            qApp, [guardThis, success, errorText, ntQueryProgressGeneration, resultRows = std::move(resultRows)]() mutable {
             if (guardThis == nullptr)
             {
                 return;
             }
+
+            // 结果（成功或失败）已回到 UI 线程：结束本轮进度行。
+            ksword::kernel_progress::finishStripRun(
+                ks::ui::FindInlineProgressStrip(guardThis->m_ntQueryPage, ntQueryProgressKey()),
+                ntQueryProgressGeneration);
 
             guardThis->m_ntQueryRefreshRunning.store(false);
             guardThis->m_refreshNtQueryButton->setEnabled(true);

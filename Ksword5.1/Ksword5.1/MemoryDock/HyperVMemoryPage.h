@@ -7,7 +7,6 @@
 class QLabel;
 class QPushButton;
 class QLineEdit;
-class QProgressBar;
 class QTableView;
 class QTimer;
 class QShowEvent;
@@ -17,7 +16,7 @@ struct HyperViewData;
 class QTabWidget;
 class MemoryAttributionChart;
 namespace ksword::pfn { struct Scan; }
-namespace ks::ui { class MetricAreaWindow; }
+namespace ks::ui { class MetricAreaWindow; class InlineProgressStrip; }
 
 class HyperVMemoryPage final : public QWidget {
 public:
@@ -51,7 +50,8 @@ private:
     std::array<QPointer<ks::ui::MetricAreaWindow>, 4> m_metricAreaWindows;
     QLineEdit* m_filter = nullptr;
     QLabel* m_summary = nullptr;
-    QProgressBar* m_progress = nullptr;
+    ks::ui::InlineProgressStrip* m_progress = nullptr; // 采集与导出共用的页内进度行，采集按五个阶段显示。
+    int m_progressPhase = -1; // m_progressPhase：进度行上次显示的采集阶段，阶段不变时轮询不重复写入。
     MemoryAttributionChart* m_chart = nullptr;
     QTabWidget* m_tabs = nullptr;
     QTableView* m_partitions = nullptr;

@@ -365,6 +365,8 @@ void KernelIoctlAuditTab::initializeUi()
     toolbar->setContentsMargins(0, 0, 0, 0);
     headerLayout->addLayout(toolbar);
     m_refreshButton = new QPushButton(kernelText("kernel.ioctl_audit.refresh", QStringLiteral("刷新派遣表")), this);
+    // 逐页引导目标：IOCTL 派遣表刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_ioctl_audit_refresh"));
     m_refreshButton->setStyleSheet(buttonStyle());
     m_filterEdit = new QLineEdit(this);
     ks::ui::StyleSearchField(m_filterEdit);
@@ -393,6 +395,8 @@ void KernelIoctlAuditTab::initializeUi()
     resultLayout->addWidget(queryHeader);
 
     m_innerTabs = new QTabWidget(this);
+    // 逐页引导目标：四种视图页签。
+    m_innerTabs->setProperty("ks_tour_target", QStringLiteral("ks_kernel_ioctl_audit_tabs"));
     ks::ui::StyleJoinedResultTabs(m_innerTabs, queryHeader);
     m_driverPage = new QWidget(m_innerTabs);
     m_devicePage = new QWidget(m_innerTabs);

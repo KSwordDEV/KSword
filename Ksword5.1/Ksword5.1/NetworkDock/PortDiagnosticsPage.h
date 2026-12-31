@@ -10,7 +10,7 @@ class QSpinBox;
 class QComboBox;
 class QTableWidget;
 class CodeEditorWidget;
-namespace ks::ui { class AsyncOperation; }
+namespace ks::ui { class AsyncOperation; class InlineProgressStrip; }
 
 // 网络主页面的端口诊断页；查询与写操作走独立的值化后台请求，不借用页面 QObject。
 class PortDiagnosticsPage final : public QWidget
@@ -52,6 +52,7 @@ private:
     QTableWidget* m_probes = nullptr;              // 最多四条独占绑定结果。
     QLabel* m_details = nullptr;                  // 所选进程路径、远端和身份说明。
     QLabel* m_status = nullptr;                   // 诊断与动作结果摘要。
+    ks::ui::InlineProgressStrip* m_progress = nullptr; // 诊断与解除期间的进度行，紧跟状态摘要，空闲时隐藏。
     CodeEditorWidget* m_report = nullptr;          // 仅错误时出现的可复制诊断报告。
     ks::network::PortDiagnosticSnapshot m_snapshot; // 当前表格对应的完整值快照。
     bool m_hasSnapshot = false;                   // 输入变化或初次进入时禁止执行旧动作。

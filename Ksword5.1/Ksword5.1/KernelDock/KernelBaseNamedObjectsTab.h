@@ -23,6 +23,11 @@ class QPushButton;
 class QTableWidget;
 class QVBoxLayout;
 
+namespace ks::ui
+{
+    class InlineProgressStrip; // 页内进度行（工具栏下方），定义见 UI/InlineProgressStrip.h。
+}
+
 // KernelBaseNamedObjectsTab 说明：
 // - 输入：Qt parent；
 // - 处理逻辑：初始化只读表格和过滤控件，后台执行 BaseNamedObjects 快照；
@@ -89,6 +94,7 @@ private:
     QComboBox* m_typeFilterCombo = nullptr;
     QLineEdit* m_keywordFilterEdit = nullptr;
     QLabel* m_statusLabel = nullptr;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：工具栏下方的刷新进度行（单次枚举，忙碌滑块），跨多次刷新复用。
     QTableWidget* m_table = nullptr;
 
     std::vector<KernelBaseNamedObjectEntry> m_rows;

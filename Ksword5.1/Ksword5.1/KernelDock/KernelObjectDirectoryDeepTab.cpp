@@ -326,6 +326,8 @@ void KernelObjectDirectoryDeepTab::initializeUi()
 
     auto* rootPathLabel = new QLabel(kernelText("kernel.object_directory.toolbar.root_path.label", QStringLiteral("根路径:")), this);
     m_rootPathEdit = new QLineEdit(this);
+    // 逐页引导目标：目录递归起始目录输入框。
+    m_rootPathEdit->setProperty("ks_tour_target", QStringLiteral("ks_kernel_object_directory_root"));
     ks::ui::StyleStandaloneInput(m_rootPathEdit); // 对象根路径与同排查询动作使用统一控件轮廓。
     m_rootPathEdit->setText(QStringLiteral("\\"));
     m_rootPathEdit->setPlaceholderText(kernelText("kernel.object_directory.toolbar.root_path.placeholder", QStringLiteral("\\、\\Device、\\BaseNamedObjects、\\Sessions")));
@@ -339,6 +341,8 @@ void KernelObjectDirectoryDeepTab::initializeUi()
     m_maxDepthSpinBox->setToolTip(kernelText("kernel.object_directory.toolbar.max_depth.tooltip", QStringLiteral("只对 TypeName == Directory 的对象继续下钻，达到深度后停止。")));
 
     m_refreshButton = new QPushButton(kernelText("kernel.object_directory.toolbar.refresh", QStringLiteral("刷新")), this);
+    // 逐页引导目标：目录递归开始按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_object_directory_refresh"));
     ks::ui::ApplyFlatButtonTheme(m_refreshButton, ks::ui::FlatButtonTone::Neutral,
         ks::ui::FlatButtonAppearance::Solid);
     m_refreshButton->setToolTip(kernelText("kernel.object_directory.toolbar.refresh.tooltip", QStringLiteral("后台递归枚举指定 Object Manager Directory。")));

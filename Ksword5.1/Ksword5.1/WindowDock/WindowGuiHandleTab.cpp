@@ -621,7 +621,11 @@ void WindowGuiHandleTab::initializeUi()
     m_refreshButton = new QPushButton(
         guiHandleText("window.gui_handle.refresh", QStringLiteral("刷新 GUI 句柄")),
         this);
+    // 逐页引导目标：GUI 句柄刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_window_gui_handle_refresh"));
     m_typeFilterCombo = new QComboBox(this);
+    // 逐页引导目标：GUI 句柄类型筛选下拉框。
+    m_typeFilterCombo->setProperty("ks_tour_target", QStringLiteral("ks_window_gui_handle_type"));
     // 类型筛选与旁边搜索框保持同一控件层次，选项及过滤信号不变。
     ks::ui::StylePrimaryCombo(m_typeFilterCombo);
     m_typeFilterCombo->addItem(guiHandleText("window.gui_handle.filter.all", QStringLiteral("全部类型")), -1);
@@ -674,6 +678,8 @@ void WindowGuiHandleTab::initializeUi()
         {QStringLiteral("window.gui_handle.header.path"), QStringLiteral("路径")},
         {QStringLiteral("window.gui_handle.header.layout"), QStringLiteral("布局")},
         {QStringLiteral("window.gui_handle.header.status"), QStringLiteral("状态")} });
+    // 逐页引导目标：GUI 句柄对象列表。
+    m_table->setProperty("ks_tour_target", QStringLiteral("ks_window_gui_handle_table"));
     ks::ui::SetTableActionBarMode(m_table, ks::ui::TableActionBarMode::Full);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);

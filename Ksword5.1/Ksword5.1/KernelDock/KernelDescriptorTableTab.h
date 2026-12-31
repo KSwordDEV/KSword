@@ -23,6 +23,11 @@ class QTimer;
 // KernelAddressMenuActions.h：buildJumpTarget 返回的 KernelAddressJumpTarget 定义。
 #include "../UI/KernelAddressMenuActions.h"
 
+namespace ks::ui
+{
+    class InlineProgressStrip; // 页内进度行（工具栏下方），定义见 UI/InlineProgressStrip.h。
+}
+
 // KernelDescriptorTableKind：
 // - 作用：指定描述符子页仅展示 IDT 或仅展示 GDT；
 // - 使用：I/O 管理页分别创建两个实例，避免在子页内再次出现表类型下拉框。
@@ -120,6 +125,7 @@ private:
     QPushButton* m_refreshButton = nullptr; // m_refreshButton：重新读取当前描述符表。
     QPushButton* m_restoreIdtButton = nullptr; // m_restoreIdtButton：仅 IDT 页创建的启动期基线恢复按钮。
     QLabel* m_statusLabel = nullptr;        // m_statusLabel：异步查询状态和表项数量。
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：工具栏下方的刷新进度行（IDT 两阶段 / GDT 单次查询），跨多次刷新复用。
     QTimer* m_filterTimer = nullptr;
     QPersistentModelIndex m_unfilteredSelection;
     int m_unfilteredHorizontalScroll = 0;

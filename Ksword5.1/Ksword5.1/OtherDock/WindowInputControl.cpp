@@ -5,6 +5,8 @@
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"
+#include "../UI/EnumValueCombo.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ToolbarMetrics.h"
 #include <QBoxLayout>
@@ -258,22 +260,45 @@ namespace ks::window_input
                 auto* group = new QGroupBox(content);
                 Bind(group, "鼠标与键盘输入");
                 auto* input = new QVBoxLayout(group);
-                Label(group, "选择输入模式并应用。恢复只撤销本次 KSword 保存的修改，不会重置目标窗口的其他样式。", input);
-                modes_ = new QComboBox(group);
-                const char* names[] = {"不可点击（同时禁用键盘输入）", "鼠标穿透（点击落到下层窗口）", "被盖住仍可点击（原 Band 内）",
-                    "跨 UIAccess：移到最前", "跨 UIAccess：移到层内最后", "跨 UIAccess：被盖住仍可点击"};
-                for (int i = 0; i < 6; ++i)
-                {
-                    modes_->addItem(Text(names[i]), i + 1);
-                    ks::i18n::LanguageManager::instance().bindComboBoxItem(modes_, i,
-                        QString::fromUtf8(names[i]), QString::fromUtf8(names[i]));
-                }
-                input->addWidget(modes_);
-                Label(group, "跨 UIAccess 会将窗口移入 UIAccess 层，再调整真实窗口顺序；点击随原生顺序分发。遮挡点击还会持续把画面移到 DWM 最后，需要先加载 DWM 代理。", input);
-                Label(group, "原 Band 内的模式不改变窗口层级。跨 UIAccess 调整是一次操作，其他窗口之后仍可能改变顺序。恢复会还原原 Band 和置顶状态。", input);
-                Label(group, "设置在关闭本页后继续保留。退出 KSword 前请恢复；本页也可恢复全部输入设置。", input);
+                // 分区说明写明“应用/恢复”的作用范围；每种模式的效果显示在下拉框下方的说明行。
+                ks::ui::SetParameterSectionDescription(group,
+                    QStringLiteral("选择输入方式后应用；恢复只撤销本次保存的修改"));
+                // form：输入方式字段表单，另含两条常驻提醒。
+                auto* form = new ks::ui::ParameterForm(group);
+                input->addWidget(form);
+                modes_ = new ks::ui::EnumValueCombo(form);
+                // 逐页引导目标：输入模式下拉框。
+                modes_->setProperty("ks_tour_target", QStringLiteral("ks_window_input_mode"));
+                // 只能从列表选择，取值即 Mode 枚举（1~6），与原下拉框的条目数据一致；不显示数值。
+                modes_->setRawInputAllowed(false);
+                modes_->setValueDisplayRadix(0);
+                modes_->addOption(static_cast<qint64>(Mode::Disabled),
+                    QStringLiteral("不可点击（同时禁用键盘输入）"),
+                    QStringLiteral("禁用目标窗口，鼠标和键盘都无法操作它"));
+                modes_->addOption(static_cast<qint64>(Mode::ClickThrough),
+                    QStringLiteral("鼠标穿透（点击落到下层窗口）"),
+                    QStringLiteral("点击直接落到下层窗口，目标窗口画面不变"));
+                modes_->addOption(static_cast<qint64>(Mode::Covered),
+                    QStringLiteral("被盖住仍可点击（原 Band 内）"),
+                    QStringLiteral("画面持续移到最后但仍接收点击，需要先加载 DWM 代理"));
+                // 跨 UIAccess 三种模式会经 Win32k 调整真实窗口层级，标记为风险选项。
+                modes_->addOption(static_cast<qint64>(Mode::UiAccessFront),
+                    QStringLiteral("跨 UIAccess：移到最前"),
+                    QStringLiteral("移入 UIAccess 层并排到最前，可盖住该层其它窗口"), true);
+                modes_->addOption(static_cast<qint64>(Mode::UiAccessBack),
+                    QStringLiteral("跨 UIAccess：移到层内最后"),
+                    QStringLiteral("移入 UIAccess 层并排在该层其它窗口之后"), true);
+                modes_->addOption(static_cast<qint64>(Mode::UiAccessCovered),
+                    QStringLiteral("跨 UIAccess：被盖住仍可点击"),
+                    QStringLiteral("移入 UIAccess 层前端，画面持续移到最后，需要 DWM 代理"), true);
+                // 说明行跟随当前选项，不另写固定说明。
+                form->addField(QStringLiteral("输入方式"), modes_);
+                form->addNote(QStringLiteral("原 Band 内的模式不改变窗口层级。跨 UIAccess 调整是一次操作，其他窗口之后仍可能改变顺序。恢复会还原原 Band 和置顶状态。"));
+                form->addNote(QStringLiteral("设置在关闭本页后继续保留。退出 KSword 前请恢复；本页也可恢复全部输入设置。"));
                 auto* actions = new ks::ui::FlowLayout(nullptr, 0, 8, 8);
                 apply_ = new QPushButton(group);
+                // 逐页引导目标：应用输入设置按钮。
+                apply_->setProperty("ks_tour_target", QStringLiteral("ks_window_input_apply"));
                 restore_ = new QPushButton(group);
                 query_ = new QPushButton(group);
                 Bind(apply_, "应用输入设置");
@@ -320,7 +345,8 @@ namespace ks::window_input
                 modes_->setEnabled(false);
                 Render();
                 const auto identity = identity_;
-                const auto mode = static_cast<Mode>(modes_->currentData().toInt());
+                // mode：当前选中的输入方式；下拉框只允许列表项，取值恒为 1~6 的 Mode 枚举。
+                const auto mode = static_cast<Mode>(modes_->value());
                 const auto path = AgentPath();
                 auto result = std::make_shared<Result>();
                 auto* worker = QThread::create([identity, mode, path, operation, result]
@@ -370,7 +396,7 @@ namespace ks::window_input
             Result result_;
             bool busy_ = false;
             int operation_ = 0;
-            QComboBox* modes_ = nullptr;
+            ks::ui::EnumValueCombo* modes_ = nullptr; // modes_：输入方式下拉框，每个选项带一句效果说明。
             QPushButton* apply_ = nullptr;
             QPushButton* restore_ = nullptr;
             QPushButton* query_ = nullptr;

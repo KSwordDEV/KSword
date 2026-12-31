@@ -121,6 +121,18 @@ namespace
         return QStringLiteral("memory_region_refresh_progress");
     }
 
+    // processListProgressKey 作用：返回进程列表刷新进度行的登记名（插在进程表工具行下方）。
+    QString processListProgressKey()
+    {
+        return QStringLiteral("memory_process_list_progress");
+    }
+
+    // processDumpProgressKey 作用：返回进程内存导出进度行的登记名（与列表刷新各用一条，互不抢占）。
+    QString processDumpProgressKey()
+    {
+        return QStringLiteral("memory_process_dump_progress");
+    }
+
     // moduleRefreshStageSource 作用：返回模块刷新某一阶段的中文源文，进度行在界面线程翻译。
     // 传入：stage 为阶段序号（0 起）；signatures 表示本次是否校验签名。
     // 传出：阶段文字中文源文。
@@ -951,6 +963,12 @@ void MemoryDock::refreshProcessList(const bool keepSelection)
     const auto previousPid = keepSelection ? m_processCombo->currentData(Qt::UserRole).toUInt() : 0U;
     const auto generation = bumpGenerationProperty(this, kProcessRefreshGenerationProperty);
     setProperty(kProcessRefreshInFlightProperty, true);
+    // 页内进度行：插在进程表工具行下方，首次刷新时创建并复用；后台快照没有分段进度，显示忙碌滑块。
+    if (ks::ui::InlineProgressStrip* const processStrip =
+            ks::ui::InsertInlineProgressStripAfter(this, processListProgressKey(), m_processCountLabel))
+    {
+        processStrip->start(QStringLiteral("正在刷新进程列表"));
+    }
     auto prepared = ks::memory_detail::ValueStorage<PreparedProcessSnapshot>();
     prepared->selectedCreation = keepSelection ? m_processCombo->currentData(kProcessCreationTimeRole).toULongLong() : 0ULL;
     prepared->previous = m_previousCpuSamples;
@@ -962,6 +980,8 @@ void MemoryDock::refreshProcessList(const bool keepSelection)
             QMetaObject::invokeMethod(app, [owner, prepared, generation, previousPid] {
                 if (!owner || owner->property(kProcessRefreshGenerationProperty).toULongLong() != generation) { return; }
                 if (prepared->failed || !prepared->snapshot.snapshotCreated || !prepared->snapshot.enumerationStarted) {
+                    // 快照失败：先收起进度行，再按原逻辑复位在途标记并提示。
+                    finishProgressStrip(owner.data(), processListProgressKey());
                     owner->setProperty(kProcessRefreshInFlightProperty, false); owner->setProperty(kProcessRefreshPendingProperty, false);
                     if (!prepared->snapshot.snapshotCreated) { QMessageBox::warning(owner, "进程刷新", "CreateToolhelp32Snapshot 失败。"); }
                     else if (owner->m_processCountLabel) { owner->m_processCountLabel->setText(ks::i18n::packedSourceText(QStringLiteral("Memory table projection failed"))); }
@@ -974,6 +994,8 @@ void MemoryDock::refreshProcessList(const bool keepSelection)
             }, Qt::QueuedConnection);
         }
     }); } catch (...) {
+        // 后台任务未能提交：收起进度行，复位在途标记。
+        finishProgressStrip(this, processListProgressKey());
         setProperty(kProcessRefreshInFlightProperty, false); setProperty(kProcessRefreshPendingProperty, false);
         if (m_processCountLabel) { m_processCountLabel->setText(ks::i18n::packedSourceText(QStringLiteral("Memory table projection failed"))); }
     }
@@ -993,6 +1015,11 @@ void MemoryDock::commitProcessSnapshot(const std::shared_ptr<PreparedProcessSnap
     if (!owner) { return; }
     requestCoreProjection(CoreKind::Processes, false);
     if (!owner) { return; }
+    // 本轮快照已提交：没有待补刷新时收起进度行；有待补刷新时保持显示，下一轮 start() 接着沿用。
+    if (!property(kProcessRefreshPendingProperty).toBool())
+    {
+        finishProgressStrip(this, processListProgressKey());
+    }
     setProperty(kProcessRefreshInFlightProperty, false);
     if (property(kProcessRefreshPendingProperty).toBool()) {
         const auto keep = property(kProcessRefreshPendingKeepSelectionProperty).toBool();
@@ -1612,6 +1639,9 @@ void MemoryDock::detachProcess()
     m_processMemoryEvidenceRefreshTicket.fetch_add(1U);
     m_processPteTranslateRefreshInProgress.store(false);
     m_processMemoryEvidenceRefreshInProgress.store(false);
+    // 两页在途采样已作废（迟到结果按票据丢弃，不会再收起进度行），进度行在这里一并收起。
+    finishProgressStrip(this, processPteTranslateProgressKey());
+    finishProgressStrip(this, processMemoryEvidenceProgressKey());
     if (m_processPteTranslateRefreshButton != nullptr)
     {
         m_processPteTranslateRefreshButton->setEnabled(true);
@@ -1949,8 +1979,17 @@ void MemoryDock::requestDumpProcessMemoryByPid(const std::uint32_t pid, const QS
     {
         m_dumpMemoryProgressPid = kPro.addReusable(this, "内存", "Dump进程内存");
     }
-    kPro.set(m_dumpMemoryProgressPid, "准备读取内存区域", 0, 5.0f);
+    // 准备阶段还不知道总量：卡片显示忙碌滑块，不再写固定的 5%。
+    kPro.set(m_dumpMemoryProgressPid, "准备读取内存区域", 0, kProgress::kIndeterminateProgress);
     const int progressPid = m_dumpMemoryProgressPid;
+
+    // 页内进度行：插在进程表工具行下方（与列表刷新各用一条）。逐区域进度只写入全局任务卡片，
+    // 这里显示忙碌滑块与用时；导出写的是转储文件，工作函数不检查停止标记，不提供取消按钮。
+    if (ks::ui::InlineProgressStrip* const dumpStrip =
+            ks::ui::InsertInlineProgressStripAfter(this, processDumpProgressKey(), m_processCountLabel))
+    {
+        dumpStrip->start(QStringLiteral("正在导出进程内存"));
+    }
 
     QPointer<MemoryDock> guardThis(this);
     std::thread([guardThis, pid, processName, outputPath, targetProcess, creationTime,
@@ -1971,6 +2010,8 @@ void MemoryDock::requestDumpProcessMemoryByPid(const std::uint32_t pid, const QS
                 return;
             }
             guardThis->setProperty(kProcessDumpInFlightProperty, false);
+            // 成功与失败两条路径共用：先收起导出进度行，再弹出结果提示。
+            finishProgressStrip(guardThis.data(), processDumpProgressKey());
 
             if (dumpOk)
             {

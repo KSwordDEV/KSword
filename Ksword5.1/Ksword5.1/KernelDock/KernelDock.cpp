@@ -12,6 +12,7 @@
 #include "../UI/ThemeBinding.h"
 #include "../UI/ThemeAccentIcon.h"
 #include "../UI/ThemeItemForeground.h"
+#include "../UI/InlineProgressStripHost.h" // 页内进度行登记：对象命名空间、原子表、历史 NtQuery 三页的刷新进度。
 
 // ============================================================
 // KernelDock.cpp
@@ -1136,6 +1137,8 @@ void KernelDock::initializeObjectNamespaceTab()
     m_objectNamespaceToolLayout->setSpacing(6);
 
     m_refreshObjectNamespaceButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_objectNamespaceOverviewPage);
+    // 逐页引导目标：对象命名空间刷新按钮。
+    m_refreshObjectNamespaceButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_object_namespace_refresh"));
     m_refreshObjectNamespaceButton->setToolTip(kernelText("kernel.main.object_namespace.refresh.tooltip", QStringLiteral("刷新对象命名空间枚举结果")));
     m_refreshObjectNamespaceButton->setStyleSheet(blueButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshObjectNamespaceButton);
@@ -1157,12 +1160,22 @@ void KernelDock::initializeObjectNamespaceTab()
     ks::ui::NormalizeToolbarRow(m_objectNamespaceToolLayout);
     m_objectNamespaceOverviewLayout->addLayout(m_objectNamespaceToolLayout);
 
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；整次枚举没有可报告的计数，显示忙碌滑块。
+    // 枚举是一次后台调用，中途无法停止，因此不提供取消；刷新时按登记名在总览页名下取回。
+    // 登记名与 KernelDock.Runtime.cpp 的 objectNamespaceProgressKey() 保持一致。
+    ks::ui::InstallInlineProgressStrip(
+        m_objectNamespaceOverviewPage,
+        QStringLiteral("kernel_object_namespace_progress"),
+        m_objectNamespaceOverviewLayout);
+
     QSplitter* verticalSplitter = new QSplitter(Qt::Vertical, m_objectNamespaceOverviewPage);
     m_objectNamespaceOverviewLayout->addWidget(verticalSplitter, 1);
 
     QSplitter* horizontalSplitter = new QSplitter(Qt::Horizontal, verticalSplitter);
 
     m_objectNamespaceTree = new QTreeWidget(horizontalSplitter);
+    // 逐页引导目标：对象命名空间树。
+    m_objectNamespaceTree->setProperty("ks_tour_target", QStringLiteral("ks_kernel_object_namespace_tree"));
     m_objectNamespaceTree->setColumnCount(static_cast<int>(ObjectNamespaceColumn::Count));
     m_objectNamespaceTree->setHeaderLabels(QStringList{
         kernelText("kernel.main.object_namespace.header.name", QStringLiteral("名称")),
@@ -1254,6 +1267,8 @@ void KernelDock::initializeAtomTableTab()
     m_atomToolLayout->setSpacing(6);
 
     m_refreshAtomButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_atomPage);
+    // 逐页引导目标：原子表刷新按钮。
+    m_refreshAtomButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_atom_refresh"));
     m_refreshAtomButton->setToolTip(kernelText("kernel.main.atom.refresh.tooltip", QStringLiteral("刷新原子表遍历结果")));
     m_refreshAtomButton->setStyleSheet(blueButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshAtomButton);
@@ -1273,10 +1288,19 @@ void KernelDock::initializeAtomTableTab()
     ks::ui::NormalizeToolbarRow(m_atomToolLayout);
     m_atomLayout->addLayout(m_atomToolLayout);
 
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；原子表读取为单次后台任务，显示忙碌滑块。
+    // 读取过程不检查停止标志，因此不提供取消；登记名与 KernelDock.Runtime.cpp 的 atomProgressKey() 保持一致。
+    ks::ui::InstallInlineProgressStrip(
+        m_atomPage,
+        QStringLiteral("kernel_atom_progress"),
+        m_atomLayout);
+
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_atomPage);
     m_atomLayout->addWidget(splitter, 1);
 
     m_atomTable = new KernelResultTable(splitter);
+    // 逐页引导目标：原子列表。
+    m_atomTable->setProperty("ks_tour_target", QStringLiteral("ks_kernel_atom_table"));
     m_atomTable->preparationFailed = [this] {
         const QPointer<KernelDock> owner(this);
         m_atomRefreshRunning.store(false);
@@ -1353,6 +1377,8 @@ void KernelDock::initializeNtQueryTab()
     m_ntQueryToolLayout->setSpacing(6);
 
     m_refreshNtQueryButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_ntQueryPage);
+    // 逐页引导目标：历史 NtQuery 刷新按钮。
+    m_refreshNtQueryButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_nt_query_refresh"));
     m_refreshNtQueryButton->setToolTip(kernelText("kernel.main.nt_query.refresh.tooltip", QStringLiteral("刷新历史 NtQuery 信息")));
     m_refreshNtQueryButton->setStyleSheet(blueButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshNtQueryButton);
@@ -1364,6 +1390,13 @@ void KernelDock::initializeNtQueryTab()
     m_ntQueryToolLayout->addWidget(m_ntQueryStatusLabel, 1);
     ks::ui::NormalizeToolbarRow(m_ntQueryToolLayout);
     m_ntQueryLayout->addLayout(m_ntQueryToolLayout);
+
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；NtQuery 批量查询为单次后台任务，显示忙碌滑块。
+    // 查询过程不检查停止标志，因此不提供取消；登记名与 KernelDock.Runtime.cpp 的 ntQueryProgressKey() 保持一致。
+    ks::ui::InstallInlineProgressStrip(
+        m_ntQueryPage,
+        QStringLiteral("kernel_nt_query_progress"),
+        m_ntQueryLayout);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_ntQueryPage);
     m_ntQueryLayout->addWidget(splitter, 1);

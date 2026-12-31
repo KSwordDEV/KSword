@@ -353,6 +353,9 @@ switch ($Feature) {
                 Assert ($rename.data.verified -and !$rename.data.result.oldPostcheck.present -and $rename.data.result.newPostcheck.dataHex -eq '00ff225c') 'Rename value and delete source'
                 $same=(Invoke-Cli @('registry','rename-value','--key',$path,'--old-value','Renamed','--new-value','renamed','--backend','r3','--confirm','--json')) | ConvertFrom-Json
                 Assert ($same.data.unchanged -and $same.data.verified -and $same.data.result.oldPostcheck.present) 'Same-name rename must preserve data'
+                $taken=(Invoke-Cli @('registry','value','rename','--path',$path,'--old-name','Renamed','--new-name','FILE','--confirm','--json') 3) | ConvertFrom-Json
+                Assert (!$taken.data.requestSucceeded -and !$taken.data.partial -and $taken.data.win32Error -eq 183) 'Rename must refuse an existing target'
+                Assert ($taken.data.result.oldPostcheck.dataHex -eq '00ff225c' -and $taken.data.result.newPostcheck.dataHex -eq '010203ff') 'Refused rename must preserve both values'
                 $deleted=(Invoke-Cli @('registry','delete-value','--key',$path,'--value','Renamed','--backend','r3','--confirm','--json')) | ConvertFrom-Json
                 Assert ($deleted.data.verified -and !$deleted.data.result.postcheck.present) 'Delete value verification'
                 $missing=(Invoke-Cli @('registry','value','delete','--path',$path,'--name','Renamed','--confirm','--json') 3) | ConvertFrom-Json

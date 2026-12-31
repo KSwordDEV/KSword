@@ -21,6 +21,8 @@ namespace ks::ui
 {
     // KernelAddressJumpTarget：右键“反汇编此处 / 在驱动页定位模块”的冻结目标，定义见 UI/KernelAddressMenuActions.h。
     struct KernelAddressJumpTarget;
+    // InlineProgressStrip：查询头内的页内进度行，定义见 UI/InlineProgressStrip.h。
+    class InlineProgressStrip;
 }
 
 // KernelPlatformAuditTab：
@@ -103,6 +105,7 @@ private:
     QPushButton* m_columnGroupCButton = nullptr;
     QLineEdit* m_filterEdit = nullptr;
     QLabel* m_statusLabel = nullptr;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：查询头第二行的刷新进度行（审计快照 → 基线 → 模块厂商信息），跨多次刷新复用。
     std::vector<Page> m_pages;
     ksword::ark::PlatformAuditResult m_lastResult;
     std::thread m_refreshThread;

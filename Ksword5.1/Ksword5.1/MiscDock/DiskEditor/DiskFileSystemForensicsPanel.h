@@ -17,7 +17,13 @@ class QLineEdit;
 class QPushButton;
 class QTableWidget;
 class QTableView;
-namespace ks::ui { template<typename RowT> class FlatTableModel; class InlineProgressStrip; }
+namespace ks::ui
+{
+    template<typename RowT> class FlatTableModel;
+    class InlineProgressStrip;
+    // NumericValueEdit：参数页共用的数值输入框，簇号反查的簇号字段使用它（默认十进制）。
+    class NumericValueEdit;
+}
 class QAction;
 class QToolButton;
 
@@ -109,7 +115,7 @@ namespace ks::misc
         QTableView* m_extentTable = nullptr;
         ks::ui::FlatTableModel<PhysicalFileExtent>* m_extentModel = nullptr;
         QLineEdit* m_volumePathEdit = nullptr;
-        QLineEdit* m_clusterEdit = nullptr;
+        ks::ui::NumericValueEdit* m_clusterEdit = nullptr; // m_clusterEdit：要反查的逻辑簇号，十进制，0x 前缀按十六进制。
         QPushButton* m_reverseButton = nullptr;
         QTableView* m_reverseTable = nullptr;
         ks::ui::FlatTableModel<ReverseClusterEntry>* m_reverseModel = nullptr;
@@ -123,9 +129,11 @@ namespace ks::misc
         ForensicFileSystemKind m_rawFileSystem =
             ForensicFileSystemKind::Unknown;
         bool m_busy = false;
-        ks::ui::InlineProgressStrip* m_rawProgressStrip = nullptr;     // m_rawProgressStrip：原始浏览区的导出/PE 读取进度与停止。
+        ks::ui::InlineProgressStrip* m_rawProgressStrip = nullptr;     // m_rawProgressStrip：原始浏览区的导出/PE 读取进度与停止，列目录与预览也用它显示忙碌进度。
         ks::ui::InlineProgressStrip* m_deletedProgressStrip = nullptr; // m_deletedProgressStrip：删除项扫描/擦除的忙碌进度。
         ks::ui::InlineProgressStrip* m_reverseProgressStrip = nullptr; // m_reverseProgressStrip：簇号反查的忙碌进度。
+        ks::ui::InlineProgressStrip* m_probeProgressStrip = nullptr;   // m_probeProgressStrip：探测当前分区的忙碌进度。
+        ks::ui::InlineProgressStrip* m_extentProgressStrip = nullptr;  // m_extentProgressStrip：解析文件物理区间的忙碌进度。
         std::uint64_t m_rawRunGeneration = 0;                          // m_rawRunGeneration：原始读取任务代次，丢弃旧任务的迟到进度。
         DiskCancelFlag m_rawCancelFlag;                                // m_rawCancelFlag：进行中原始读取的停止标志，空表示没有任务。
         QString m_rawStageTemplate;                                    // m_rawStageTemplate：进行中原始读取的阶段文字模板。

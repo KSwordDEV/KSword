@@ -201,6 +201,8 @@ namespace ks::file
             QStringLiteral("选一个常见动作，自动填好下方参数"), form);
 
         m_presetCombo = new ks::ui::EnumValueCombo(form);
+        // 逐页引导目标：常用操作预设。
+        m_presetCombo->setProperty("ks_tour_target", QStringLiteral("ks_irp_preset"));
         m_presetCombo->setRawInputAllowed(false);
         m_presetCombo->setValueDisplayRadix(0);
         m_presetCombo->setOptions(irp::presetOptions());
@@ -221,6 +223,8 @@ namespace ks::file
 
         // 1) 路径输入 + 选择文件 + 选择目录，三者排成一行作为一个字段。
         m_pathEdit = new QLineEdit(form);
+        // 逐页引导目标：目标路径输入框。
+        m_pathEdit->setProperty("ks_tour_target", QStringLiteral("ks_irp_target_path"));
         m_pathEdit->setPlaceholderText(
             QStringLiteral("目标路径，例如 C:\\Windows 或 \\??\\C:\\Windows\\notepad.exe"));
         m_browseFileButton = createIconButton(form,
@@ -496,6 +500,8 @@ namespace ks::file
         // 2) 发送按钮：原始 IRP 发送保持危险动作配色与原确认流程。
         m_sendButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_start.svg")),
             QStringLiteral("构造并发送 IRP"), this);
+        // 逐页引导目标：构造并发送 IRP 按钮。
+        m_sendButton->setProperty("ks_tour_target", QStringLiteral("ks_irp_send"));
         m_sendButton->setToolTip(QStringLiteral("按当前参数构造 IRP 并交给驱动发送"));
         ks::ui::ApplyFlatButtonTheme(m_sendButton, ks::ui::FlatButtonTone::Danger);
 

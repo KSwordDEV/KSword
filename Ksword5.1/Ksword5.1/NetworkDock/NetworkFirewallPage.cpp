@@ -8,6 +8,7 @@
 #include "NetworkFirewallProgress.h"
 #include "NetworkFirewallRuleEditor.h"
 #include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
@@ -2611,13 +2612,15 @@ namespace
     }
 
     // deleteFirewallRulesFromSystemShared 作用：
-    // - 输入：规则名列表、成功计数输出、错误文本输出；
+    // - 输入：规则名列表、成功计数输出、错误文本输出、可选的逐条进度回调；
     // - 处理：只创建一次 INetFwPolicy2/INetFwRules，循环 Remove，避免按条数重复建 COM 对象；
+    //         每删除一条调用一次 progressCallback(已删除条数, 总条数)，回调在调用线程执行，不得访问控件；
     // - 返回：全部删除成功时 true，中途失败时立即返回并保留已删数量。
     bool deleteFirewallRulesFromSystemShared(
         const QStringList& ruleNameList,
         int* deletedCountOut,
-        QString* errorTextOut)
+        QString* errorTextOut,
+        const std::function<void(int, int)>& progressCallback = {})
     {
         if (deletedCountOut != nullptr)
         {
@@ -2644,6 +2647,8 @@ namespace
 
         HRESULT result = S_OK;
         int deletedCount = 0;
+        // totalCount：本次要删除的规则总数，供进度回调显示“已删除/总数”。
+        const int totalCount = static_cast<int>(ruleNameList.size());
         for (const QString& ruleNameText : ruleNameList)
         {
             ScopedBstr ruleNameBstr(bstrFromQString(ruleNameText));
@@ -2653,6 +2658,11 @@ namespace
                 break;
             }
             ++deletedCount;
+            // 每删完一条报告一次进度；删除不可逆，回调只用于显示，不提供中途停止。
+            if (progressCallback)
+            {
+                progressCallback(deletedCount, totalCount);
+            }
         }
 
         releaseComPointer(rulesPointer);
@@ -2672,6 +2682,45 @@ namespace
             return false;
         }
         return true;
+    }
+
+    // kFirewallLiveProgressKey：事件页“启动实时”进度行的登记名。
+    const QString kFirewallLiveProgressKey = QStringLiteral("network_firewall_live_progress");
+    // kFirewallRuleActionProgressKey：规则页新增/编辑/启停/删除规则进度行的登记名。
+    const QString kFirewallRuleActionProgressKey = QStringLiteral("network_firewall_rule_action_progress");
+
+    // startFirewallPageProgress 作用：在防火墙页登记的进度行上开始一次显示。
+    // 调用方式：UI 线程提交后台任务前调用；传入页面、登记名、中文阶段源文与总量（<= 0 为忙碌滑块）。
+    // 处理：规则串行位与“启动实时”过渡位保证同一进度行同一时刻只有一个使用者，这里不再分配轮次。
+    void startFirewallPageProgress(const QWidget* page, const QString& key, const QString& stageText, const qint64 total)
+    {
+        ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(page, key);
+        if (strip != nullptr)
+        {
+            strip->start(stageText, total);
+        }
+    }
+
+    // updateFirewallPageProgress 作用：更新防火墙页进度行的已完成量与总量；未运行时进度行自身忽略。
+    // 调用方式：后台进度经排队回投到 UI 线程后调用。
+    void updateFirewallPageProgress(const QWidget* page, const QString& key, const qint64 done, const qint64 total)
+    {
+        ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(page, key);
+        if (strip != nullptr)
+        {
+            strip->setProgress(done, total);
+        }
+    }
+
+    // finishFirewallPageProgress 作用：结束防火墙页进度行；可以重复调用。
+    // 调用方式：结果回到 UI 线程（成功、失败）或提交失败时调用。
+    void finishFirewallPageProgress(const QWidget* page, const QString& key)
+    {
+        ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(page, key);
+        if (strip != nullptr)
+        {
+            strip->finish();
+        }
     }
 }
 
@@ -2841,6 +2890,8 @@ void NetworkFirewallPage::initializeEventMonitorUi()
     eventToolbarStack->addLayout(toolbarLayout);
 
     m_refreshHistoryButton = new QPushButton(QStringLiteral("刷新历史"), m_eventMonitorPage);
+    // 逐页引导目标：刷新历史事件按钮
+    m_refreshHistoryButton->setProperty("ks_tour_target", QStringLiteral("ks_network_firewall_history"));
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_refreshHistoryButton, ks::ui::FlatButtonTone::Neutral,
         ks::ui::FlatButtonAppearance::Solid);
@@ -2848,6 +2899,8 @@ void NetworkFirewallPage::initializeEventMonitorUi()
     toolbarLayout->addWidget(m_refreshHistoryButton, 0);
 
     m_startLiveButton = new QPushButton(QStringLiteral("启动实时"), m_eventMonitorPage);
+    // 逐页引导目标：启动实时监控按钮
+    m_startLiveButton->setProperty("ks_tour_target", QStringLiteral("ks_network_firewall_live"));
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_startLiveButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -2883,6 +2936,9 @@ void NetworkFirewallPage::initializeEventMonitorUi()
     auto* eventProgressStrip = new ks::ui::InlineProgressStrip(eventToolbar);
     eventProgressStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止读取或反查，已得到的结果保留")));
     eventToolbarStack->addWidget(eventProgressStrip);
+    // “启动实时”进度行：打开防火墙引擎并订阅事件超过约 400ms 时显示；
+    // 单次系统调用无法中途停止，不提供取消；与历史刷新进度行分开，默认隐藏不占位。
+    ks::ui::InstallInlineProgressStrip(this, kFirewallLiveProgressKey, eventToolbarStack);
     m_eventProgress = std::make_unique<network_firewall_progress::EventAreaProgress>(eventProgressStrip);
     // 停止反查：清空待反查队列，后台在当前地址完成后结束，已回填的主机名保留。
     const std::weak_ptr<FirewallAsyncTaskState> weakTaskState = acquireFirewallAsyncTaskState(this);
@@ -2902,6 +2958,8 @@ void NetworkFirewallPage::initializeEventMonitorUi()
     // 证据列表保留完整高度；工具色块与画布明确分层。
     ks::ui::StyleWorkspacePage(m_eventMonitorPage);
     m_eventTable = new ks::ui::TableActionTableView(m_eventMonitorPage);
+    // 逐页引导目标：防火墙事件列表
+    m_eventTable->setProperty("ks_tour_target", QStringLiteral("ks_network_firewall_event_table"));
     // 防火墙事件保留完整取证操作栏。
     ks::ui::SetTableActionBarMode(m_eventTable, ks::ui::TableActionBarMode::Full);
     const QStringList eventHeaders = {
@@ -3041,6 +3099,8 @@ void NetworkFirewallPage::initializeRuleManagerUi()
     toolbarLayout->addWidget(m_refreshRulesButton, 0);
 
     m_addRuleButton = new QPushButton(QStringLiteral("新增"), m_ruleManagerPage);
+    // 逐页引导目标：新增规则按钮
+    m_addRuleButton->setProperty("ks_tour_target", QStringLiteral("ks_network_firewall_rule_add"));
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_addRuleButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -3067,6 +3127,8 @@ void NetworkFirewallPage::initializeRuleManagerUi()
     toolbarLayout->addWidget(m_toggleRuleButton, 0);
 
     m_deleteRuleButton = new QPushButton(QStringLiteral("删除"), m_ruleManagerPage);
+    // 逐页引导目标：删除规则按钮
+    m_deleteRuleButton->setProperty("ks_tour_target", QStringLiteral("ks_network_firewall_rule_delete"));
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_deleteRuleButton, ks::ui::FlatButtonTone::Danger,
         ks::ui::FlatButtonAppearance::Solid);
@@ -3089,12 +3151,17 @@ void NetworkFirewallPage::initializeRuleManagerUi()
     m_ruleProgressStrip = new ks::ui::InlineProgressStrip(ruleToolbar);
     m_ruleProgressStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止刷新，规则列表保持上次结果")));
     ruleToolbarStack->addWidget(m_ruleProgressStrip);
+    // 规则动作进度行：新增、编辑、启停与删除规则（逐条提交策略）期间显示；删除时显示“已删除/总数”。
+    // 策略写入提交后不可撤回，不提供取消；与规则刷新进度行分开，默认隐藏不占位。
+    ks::ui::InstallInlineProgressStrip(this, kFirewallRuleActionProgressKey, ruleToolbarStack);
     pageLayout->addWidget(ruleToolbar, 0);
 
     m_ruleSplitter = new QSplitter(Qt::Vertical, m_ruleManagerPage);
     // 证据列表保留完整高度；工具色块与画布明确分层。
     ks::ui::StyleWorkspacePage(m_ruleManagerPage);
     m_ruleTable = new ks::ui::TableActionTableView(m_ruleSplitter);
+    // 逐页引导目标：防火墙规则列表
+    m_ruleTable->setProperty("ks_tour_target", QStringLiteral("ks_network_firewall_rule_table"));
     // 规则变更具有对比意义，不能按小结果表直接隐藏。
     ks::ui::SetTableActionBarMode(m_ruleTable, ks::ui::TableActionBarMode::Full);
     const QStringList ruleHeaders = {
@@ -3505,6 +3572,8 @@ void NetworkFirewallPage::startLiveMonitor()
     {
         m_startLiveButton->setEnabled(false);
     }
+    // 启动实时进度：BFE 繁忙时打开引擎与订阅可能停顿，显示忙碌滑块；结果回到 UI 线程后收起。
+    startFirewallPageProgress(this, kFirewallLiveProgressKey, QStringLiteral("正在开启防火墙事件订阅"), 0);
 
     try
     {
@@ -3563,6 +3632,8 @@ void NetworkFirewallPage::startLiveMonitor()
                                         {
                                             return;
                                         }
+                                        // 订阅已装上：收起启动实时进度行。
+                                        finishFirewallPageProgress(pagePointer, kFirewallLiveProgressKey);
                                         if (pagePointer->m_startLiveButton != nullptr)
                                         {
                                             pagePointer->m_startLiveButton->setEnabled(false);
@@ -3621,6 +3692,8 @@ void NetworkFirewallPage::startLiveMonitor()
                     {
                         return;
                     }
+                    // 订阅未能装上：收起启动实时进度行，再显示失败原因。
+                    finishFirewallPageProgress(pagePointer, kFirewallLiveProgressKey);
                     if (pagePointer->m_startLiveButton != nullptr)
                     {
                         pagePointer->m_startLiveButton->setEnabled(true);
@@ -3636,6 +3709,8 @@ void NetworkFirewallPage::startLiveMonitor()
     catch (...)
     {
         taskState->liveTransitionInProgress.store(false);
+        // 后台线程未能创建：收起刚开始的进度行。
+        finishFirewallPageProgress(this, kFirewallLiveProgressKey);
         if (m_startLiveButton != nullptr)
         {
             m_startLiveButton->setEnabled(true);
@@ -4646,9 +4721,14 @@ NetworkFirewallPage::enumerateFirewallRulesSnapshot(QString* errorTextOut) const
     return enumerateFirewallRulesSnapshotShared(errorTextOut);
 }
 
-bool NetworkFirewallPage::addFirewallRuleEntryToSystem(
-    const FirewallRuleEntry& ruleEntry,
-    QString* errorTextOut) const
+// addFirewallRuleEntryToSystemShared 作用：
+// - 输入：新规则快照、错误文本输出；
+// - 处理：在调用线程初始化 COM，创建 INetFwRule 并写入 INetFwRules；不访问任何页面成员，
+//         后台线程与 UI 线程都可以调用；
+// - 返回：写入成功时 true，失败时通过 errorTextOut 返回错误。
+static bool addFirewallRuleEntryToSystemShared(
+    const NetworkFirewallPage::FirewallRuleEntry& ruleEntry,
+    QString* errorTextOut)
 {
     ScopedComInitialize comInitializer(COINIT_APARTMENTTHREADED);
     if (!comInitializer.succeeded())
@@ -4802,6 +4882,17 @@ bool NetworkFirewallPage::addFirewallRuleEntryToSystem(
     return true;
 }
 
+// addFirewallRuleEntryToSystem 作用：
+// - 输入：新规则快照、错误文本输出；
+// - 处理：委托给文件级的 addFirewallRuleEntryToSystemShared，保留原成员接口；
+// - 返回：写入成功时 true。
+bool NetworkFirewallPage::addFirewallRuleEntryToSystem(
+    const FirewallRuleEntry& ruleEntry,
+    QString* errorTextOut) const
+{
+    return addFirewallRuleEntryToSystemShared(ruleEntry, errorTextOut);
+}
+
 // updateFirewallRuleEntryInSystem 作用：
 // - 输入：原指纹、新规则内容、错误文本输出；
 // - 处理：委托给文件级的 updateFirewallRuleInSystemShared；规则名取自指纹首段，
@@ -4863,22 +4954,96 @@ void NetworkFirewallPage::addFirewallRule()
     // 编辑器只返回用户输入，展示文本与指纹在这里补齐，与原内嵌编辑器提交结果一致。
     FirewallRuleEntry ruleEntry = dialog.ruleEntry();
     finalizeEditedFirewallRule(ruleEntry);
-    QString errorText;
-    if (!addFirewallRuleEntryToSystem(ruleEntry, &errorText))
+    // 写入系统改为后台执行并显示进度；失败提示与成功后刷新沿用原有行为。
+    submitNewFirewallRule(ruleEntry);
+}
+
+void NetworkFirewallPage::submitNewFirewallRule(const FirewallRuleEntry& ruleEntry)
+{
+    // taskState：页面与后台任务之间的握手状态；页面析构后 owner 置空，迟到结果被丢弃。
+    const std::shared_ptr<FirewallAsyncTaskState> taskState = acquireFirewallAsyncTaskState(this);
+    if (!taskState)
     {
-        // privilegePromptHandled：权限恢复提示已展示时仅保留页面状态，不重复弹窗。
-        const bool privilegePromptHandled =
-            ks::ui::promptForPrivilegeFailure(this, QStringLiteral("新增防火墙规则"), errorText);
-        if (!privilegePromptHandled)
-        {
-            QMessageBox::warning(this, QStringLiteral("新增规则失败"), errorText);
-        }
-        setStatusText(errorText);
+        return;
+    }
+    // 新增与编辑/启停/删除共用规则串行位，避免两个策略提交交错。
+    bool expectedMutation = false;
+    if (!taskState->ruleMutationInProgress.compare_exchange_strong(expectedMutation, true))
+    {
+        // 编辑器里填好的规则这次没有写入：弹窗告知，避免只在状态栏提示而被忽略。
+        QMessageBox::warning(this, QStringLiteral("新增规则失败"), QStringLiteral("防火墙规则正在刷新，请稍候。"));
+        setStatusText(QStringLiteral("防火墙规则正在刷新，请稍候。"));
         return;
     }
 
-    setStatusText(QStringLiteral("已新增防火墙规则：%1").arg(ruleEntry.nameText));
-    refreshRulesAsync(true);
+    // 新增规则进度：INetFwRules::Add 是到防火墙服务的策略提交，提交后不可撤回，不提供取消。
+    startFirewallPageProgress(this, kFirewallRuleActionProgressKey, QStringLiteral("正在写入防火墙规则"), 0);
+
+    try
+    {
+        std::thread([taskState, ruleEntry]()
+        {
+            const AsyncWorkerScope workerScope(taskState);
+            QString errorText; // errorText：写入失败时的原因，回到 UI 线程后显示。
+            bool added = false; // added：规则是否已写入系统。
+            try
+            {
+                added = addFirewallRuleEntryToSystemShared(ruleEntry, &errorText);
+            }
+            catch (...)
+            {
+                errorText = QStringLiteral("刷新失败");
+            }
+
+            std::lock_guard<std::mutex> dispatchGuard(taskState->dispatchMutex);
+            NetworkFirewallPage* const receiver = taskState->owner;
+            if (receiver == nullptr)
+            {
+                taskState->ruleMutationInProgress.store(false);
+                return;
+            }
+            QMetaObject::invokeMethod(
+                receiver,
+                [taskState, added, errorText, ruleNameText = ruleEntry.nameText]()
+                {
+                    NetworkFirewallPage* pagePointer = nullptr;
+                    {
+                        std::lock_guard<std::mutex> stateGuard(taskState->dispatchMutex);
+                        pagePointer = taskState->owner;
+                    }
+                    taskState->ruleMutationInProgress.store(false);
+                    if (pagePointer == nullptr)
+                    {
+                        return;
+                    }
+                    // 写入已返回：先收起规则动作进度行，再提示或刷新。
+                    finishFirewallPageProgress(pagePointer, kFirewallRuleActionProgressKey);
+                    if (!added)
+                    {
+                        // privilegePromptHandled：权限恢复提示已展示时仅保留页面状态，不重复弹窗。
+                        const bool privilegePromptHandled =
+                            ks::ui::promptForPrivilegeFailure(pagePointer, QStringLiteral("新增防火墙规则"), errorText);
+                        if (!privilegePromptHandled)
+                        {
+                            QMessageBox::warning(pagePointer, QStringLiteral("新增规则失败"), errorText);
+                        }
+                        pagePointer->setStatusText(errorText);
+                        return;
+                    }
+
+                    pagePointer->setStatusText(QStringLiteral("已新增防火墙规则：%1").arg(ruleNameText));
+                    pagePointer->refreshRulesAsync(true);
+                },
+                Qt::QueuedConnection);
+        }).detach();
+    }
+    catch (...)
+    {
+        taskState->ruleMutationInProgress.store(false);
+        // 后台线程未能创建：收起刚开始的进度行。
+        finishFirewallPageProgress(this, kFirewallRuleActionProgressKey);
+        setStatusText(QStringLiteral("刷新失败"));
+    }
 }
 
 void NetworkFirewallPage::addBlockRuleFromEvidence(
@@ -4998,20 +5163,8 @@ void NetworkFirewallPage::addBlockRuleFromEvidence(
     // 编辑器只返回用户输入，展示文本与指纹在这里补齐。
     FirewallRuleEntry ruleEntry = dialog.ruleEntry();
     finalizeEditedFirewallRule(ruleEntry);
-    QString errorText;
-    if (!addFirewallRuleEntryToSystem(ruleEntry, &errorText))
-    {
-        const bool privilegePromptHandled =
-            ks::ui::promptForPrivilegeFailure(this, QStringLiteral("新增防火墙规则"), errorText);
-        if (!privilegePromptHandled)
-        {
-            QMessageBox::warning(this, QStringLiteral("新增规则失败"), errorText);
-        }
-        setStatusText(errorText);
-        return;
-    }
-    setStatusText(QStringLiteral("已新增防火墙规则：%1").arg(ruleEntry.nameText));
-    refreshRulesAsync(true);
+    // 写入系统改为后台执行并显示进度；失败提示与成功后刷新沿用原有行为。
+    submitNewFirewallRule(ruleEntry);
 }
 
 void NetworkFirewallPage::addUdpEndpointBlockRuleFromEvidence(
@@ -5071,20 +5224,8 @@ void NetworkFirewallPage::addUdpEndpointBlockRuleFromEvidence(
     // 编辑器只返回用户输入，展示文本与指纹在这里补齐。
     FirewallRuleEntry ruleEntry = dialog.ruleEntry();
     finalizeEditedFirewallRule(ruleEntry);
-    QString errorText;
-    if (!addFirewallRuleEntryToSystem(ruleEntry, &errorText))
-    {
-        const bool privilegePromptHandled =
-            ks::ui::promptForPrivilegeFailure(this, QStringLiteral("新增防火墙规则"), errorText);
-        if (!privilegePromptHandled)
-        {
-            QMessageBox::warning(this, QStringLiteral("新增规则失败"), errorText);
-        }
-        setStatusText(errorText);
-        return;
-    }
-    setStatusText(QStringLiteral("已新增防火墙规则：%1").arg(ruleEntry.nameText));
-    refreshRulesAsync(true);
+    // 写入系统改为后台执行并显示进度；失败提示与成功后刷新沿用原有行为。
+    submitNewFirewallRule(ruleEntry);
 }
 
 void NetworkFirewallPage::addTcpConnectionBlockRuleFromEvidence(
@@ -5186,21 +5327,8 @@ void NetworkFirewallPage::addTcpConnectionBlockRuleFromEvidence(
     // 编辑器只返回用户输入，展示文本与指纹在这里补齐（与 UDP 预填一致）。
     FirewallRuleEntry ruleEntry = dialog.ruleEntry();
     finalizeEditedFirewallRule(ruleEntry);
-    QString errorText;
-    if (!addFirewallRuleEntryToSystem(ruleEntry, &errorText))
-    {
-        // privilegePromptHandled：权限恢复提示已展示时只更新页面状态，不重复弹窗。
-        const bool privilegePromptHandled =
-            ks::ui::promptForPrivilegeFailure(this, QStringLiteral("新增防火墙规则"), errorText);
-        if (!privilegePromptHandled)
-        {
-            QMessageBox::warning(this, QStringLiteral("新增规则失败"), errorText);
-        }
-        setStatusText(errorText);
-        return;
-    }
-    setStatusText(QStringLiteral("已新增防火墙规则：%1").arg(ruleEntry.nameText));
-    refreshRulesAsync(true);
+    // 写入系统改为后台执行并显示进度；失败提示与成功后刷新沿用原有行为。
+    submitNewFirewallRule(ruleEntry);
 }
 
 void NetworkFirewallPage::editSelectedFirewallRule()
@@ -5252,6 +5380,9 @@ void NetworkFirewallPage::editSelectedFirewallRule()
         m_deleteRuleButton->setEnabled(false);
     }
 
+    // 编辑规则进度：定位规则并逐字段提交策略，提交后不可撤回，不提供取消。
+    startFirewallPageProgress(this, kFirewallRuleActionProgressKey, QStringLiteral("正在保存规则修改"), 0);
+
     try
     {
         std::thread([taskState,
@@ -5296,6 +5427,8 @@ void NetworkFirewallPage::editSelectedFirewallRule()
                     {
                         return;
                     }
+                    // 写入已返回：先收起规则动作进度行，再提示或刷新。
+                    finishFirewallPageProgress(pagePointer, kFirewallRuleActionProgressKey);
                     if (!updated)
                     {
                         // privilegePromptHandled：权限恢复提示已展示时仅保留页面状态，不重复弹窗。
@@ -5319,6 +5452,8 @@ void NetworkFirewallPage::editSelectedFirewallRule()
     catch (...)
     {
         taskState->ruleMutationInProgress.store(false);
+        // 后台线程未能创建：收起刚开始的进度行。
+        finishFirewallPageProgress(this, kFirewallRuleActionProgressKey);
         updateRuleActionButtons();
         setStatusText(QStringLiteral("刷新失败"));
     }
@@ -5364,6 +5499,9 @@ void NetworkFirewallPage::toggleSelectedFirewallRuleEnabled()
     }
 
     const bool targetEnabled = !selectedRuleEntryValue.enabled;
+    // 启停规则进度：定位规则并提交策略，提交后不可撤回，不提供取消。
+    startFirewallPageProgress(this, kFirewallRuleActionProgressKey,
+        targetEnabled ? QStringLiteral("正在启用规则") : QStringLiteral("正在禁用规则"), 0);
     try
     {
         std::thread([taskState,
@@ -5404,6 +5542,8 @@ void NetworkFirewallPage::toggleSelectedFirewallRuleEnabled()
                     {
                         return;
                     }
+                    // 写入已返回：先收起规则动作进度行，再提示或刷新。
+                    finishFirewallPageProgress(pagePointer, kFirewallRuleActionProgressKey);
                     if (!updated)
                     {
                         // privilegePromptHandled：权限恢复提示已展示时仅保留页面状态，不重复弹窗。
@@ -5429,6 +5569,8 @@ void NetworkFirewallPage::toggleSelectedFirewallRuleEnabled()
     catch (...)
     {
         taskState->ruleMutationInProgress.store(false);
+        // 后台线程未能创建：收起刚开始的进度行。
+        finishFirewallPageProgress(this, kFirewallRuleActionProgressKey);
         updateRuleActionButtons();
         setStatusText(QStringLiteral("刷新失败"));
     }
@@ -5514,6 +5656,10 @@ void NetworkFirewallPage::deleteSelectedFirewallRules()
         m_deleteRuleButton->setEnabled(false);
     }
 
+    // 删除规则进度：总数已知，显示“已删除/总数”；删除不可逆，不提供取消。
+    startFirewallPageProgress(this, kFirewallRuleActionProgressKey, QStringLiteral("正在删除防火墙规则"),
+        static_cast<qint64>(ruleNameList.size()));
+
     try
     {
         std::thread([taskState, ruleNameList]()
@@ -5522,9 +5668,43 @@ void NetworkFirewallPage::deleteSelectedFirewallRules()
             QString errorText;
             int deletedCount = 0;
             bool deleted = false;
+            // lastProgressTime：上次投递进度的时间，约 100ms 节流一次，最后一条总会投递。
+            std::chrono::steady_clock::time_point lastProgressTime{};
+            // deleteProgress：逐条删除后的进度回调；只携带计数，经页面握手状态排队回投到 UI 线程。
+            const auto deleteProgress = [&taskState, &lastProgressTime](const int doneCount, const int totalCount)
+            {
+                const auto nowTime = std::chrono::steady_clock::now();
+                if (doneCount != totalCount && nowTime - lastProgressTime < std::chrono::milliseconds(100))
+                {
+                    return;
+                }
+                lastProgressTime = nowTime;
+                std::lock_guard<std::mutex> progressGuard(taskState->dispatchMutex);
+                NetworkFirewallPage* const progressReceiver = taskState->owner;
+                if (progressReceiver == nullptr)
+                {
+                    return;
+                }
+                QMetaObject::invokeMethod(
+                    progressReceiver,
+                    [taskState, doneCount, totalCount]()
+                    {
+                        NetworkFirewallPage* progressPage = nullptr;
+                        {
+                            std::lock_guard<std::mutex> stateGuard(taskState->dispatchMutex);
+                            progressPage = taskState->owner;
+                        }
+                        if (progressPage != nullptr)
+                        {
+                            updateFirewallPageProgress(progressPage, kFirewallRuleActionProgressKey,
+                                static_cast<qint64>(doneCount), static_cast<qint64>(totalCount));
+                        }
+                    },
+                    Qt::QueuedConnection);
+            };
             try
             {
-                deleted = deleteFirewallRulesFromSystemShared(ruleNameList, &deletedCount, &errorText);
+                deleted = deleteFirewallRulesFromSystemShared(ruleNameList, &deletedCount, &errorText, deleteProgress);
             }
             catch (...)
             {
@@ -5552,6 +5732,8 @@ void NetworkFirewallPage::deleteSelectedFirewallRules()
                     {
                         return;
                     }
+                    // 删除已结束：先收起规则动作进度行，再提示或刷新。
+                    finishFirewallPageProgress(pagePointer, kFirewallRuleActionProgressKey);
                     if (!deleted)
                     {
                         // privilegePromptHandled：权限恢复提示已展示时仅保留页面状态，不重复弹窗。
@@ -5575,6 +5757,8 @@ void NetworkFirewallPage::deleteSelectedFirewallRules()
     catch (...)
     {
         taskState->ruleMutationInProgress.store(false);
+        // 后台线程未能创建：收起刚开始的进度行。
+        finishFirewallPageProgress(this, kFirewallRuleActionProgressKey);
         updateRuleActionButtons();
         setStatusText(QStringLiteral("刷新失败"));
     }

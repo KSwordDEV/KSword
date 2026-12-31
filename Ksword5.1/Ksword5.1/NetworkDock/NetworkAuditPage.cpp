@@ -1128,6 +1128,8 @@ void NetworkAuditPage::initializeUi()
     m_headerLayout->addWidget(m_refreshProgressStrip, 1);
 
     m_refreshButton = new QPushButton(QStringLiteral("刷新"), this);
+    // 逐页引导目标：网络分析各分区共用的刷新按钮
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_network_audit_refresh"));
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_refreshButton, ks::ui::FlatButtonTone::Neutral,
         ks::ui::FlatButtonAppearance::Solid);
@@ -1161,6 +1163,8 @@ void NetworkAuditPage::initializeUi()
     crossSearchLayout->setContentsMargins(0, 0, 0, 0);
     crossSearchLayout->setSpacing(6);
     m_crossSearchEdit = new QLineEdit(m_crossViewPage);
+    // 逐页引导目标：连接对比搜索框
+    m_crossSearchEdit->setProperty("ks_tour_target", QStringLiteral("ks_network_audit_cross_search"));
     ks::ui::StyleSearchField(m_crossSearchEdit);
     m_crossSearchEdit->setClearButtonEnabled(true);
     m_crossSearchEdit->setPlaceholderText(QStringLiteral("搜索 PID / 进程 / 端点 / 状态 / 来源 / 明细 / 摘要"));
@@ -1184,6 +1188,8 @@ void NetworkAuditPage::initializeUi()
     m_crossControlLayout->addWidget(m_crossAutoRefreshButton);
 
     m_crossTerminateButton = new QPushButton(QStringLiteral("终止 TCP"), m_crossViewPage);
+    // 逐页引导目标：终止 TCP 连接按钮
+    m_crossTerminateButton->setProperty("ks_tour_target", QStringLiteral("ks_network_audit_cross_terminate"));
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_crossTerminateButton, ks::ui::FlatButtonTone::Danger,
         ks::ui::FlatButtonAppearance::Solid);

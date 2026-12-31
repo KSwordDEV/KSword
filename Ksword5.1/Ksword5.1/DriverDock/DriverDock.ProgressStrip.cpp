@@ -8,7 +8,9 @@
 // ============================================================
 
 #include "../Framework.h"
+#include "../UI/InlineProgressRun.h"
 #include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 
 #include <QLayout>
 #include <QVBoxLayout>
@@ -60,5 +62,60 @@ namespace ksword::driver_dock_internal
         const qint64 clampedDone = std::clamp<qint64>(done, 0, total);
         const double fraction = static_cast<double>(clampedDone) / static_cast<double>(total);
         return static_cast<float>(std::min(fraction, 0.99));
+    }
+
+    DriverPageTask beginDriverPageTask(
+        QWidget* const owner,
+        const char* const key,
+        QWidget* const anchor,
+        const QString& runOwner,
+        const QString& stageSource)
+    {
+        // task：返回给调用方的进度行与轮次号；任何前置条件不满足时保持空值。
+        DriverPageTask task;
+        if (owner == nullptr || key == nullptr || anchor == nullptr)
+        {
+            return task;
+        }
+
+        // 1) 已登记则复用；首次使用时插在 anchor 所在工具行的下一行（默认隐藏，不占位）。
+        // keyText：登记名的 QString 形式，与 InlineProgressStripHost 的登记接口保持一致。
+        const QString keyText = QString::fromLatin1(key);
+        ks::ui::InlineProgressStrip* strip = ks::ui::FindInlineProgressStrip(owner, keyText);
+        if (strip == nullptr)
+        {
+            strip = ks::ui::InsertInlineProgressStripAfter(owner, keyText, anchor);
+        }
+        if (strip == nullptr)
+        {
+            return task;
+        }
+
+        // 2) 开始新一轮：总量未知显示忙碌滑块；轮次号让旧操作的迟到收尾失效。
+        task.strip = strip;
+        task.run = ks::ui::BeginInlineProgressRun(strip, runOwner, stageSource, 0);
+        return task;
+    }
+
+    void finishDriverPageTask(const DriverPageTask& task)
+    {
+        // 页面已销毁（QPointer 变空）或从未开始时直接返回；轮次不匹配由共享函数忽略。
+        if (task.strip.isNull() || task.run == 0)
+        {
+            return;
+        }
+        ks::ui::FinishInlineProgressRun(task.strip.data(), task.run);
+    }
+
+    void finishDriverPageTaskOwner(const QObject* const owner, const char* const key, const QString& runOwner)
+    {
+        // 按登记名取回进度行，只在当前轮次属于 runOwner 时结束。
+        if (owner == nullptr || key == nullptr)
+        {
+            return;
+        }
+        ks::ui::InlineProgressStrip* const strip =
+            ks::ui::FindInlineProgressStrip(owner, QString::fromLatin1(key));
+        ks::ui::FinishInlineProgressOwner(strip, runOwner);
     }
 }

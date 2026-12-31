@@ -210,6 +210,14 @@ void ProcessDetailWindow::requestAsyncActionPrivilegeRefresh()
         }
     }
 
+    // 页内进度：特权分组状态行下方显示忙碌滑块与用时；只读查询，不提供取消。
+    process_progress_strips::BeginKeyedStripRun(
+        this,
+        process_progress_strips::detail_strip_keys::kPrivilege,
+        m_actionPrivilegeStatusLabel,
+        QStringLiteral("正在读取进程特权"),
+        0);
+
     const std::uint32_t processId = m_baseRecord.pid;
     const std::uint64_t creationTime100ns = m_baseRecord.creationTime100ns;
     const std::string expectedIdentityKey = identityKey();
@@ -270,6 +278,8 @@ void ProcessDetailWindow::applyActionPrivilegeRefreshResult(
     }
 
     m_actionPrivilegeRefreshing = false;
+    // 本轮查询或应用结束：收起页内进度行（查询与应用共用同一轮次门禁，同一时间只有一轮）。
+    process_progress_strips::FinishKeyedStrip(this, process_progress_strips::detail_strip_keys::kPrivilege);
     m_actionPrivilegeReadable = refreshResult.queryOk;
     m_actionPrivilegeSnapshot = refreshResult.privileges;
     if (m_actionPrivilegeRefreshButton != nullptr)
@@ -481,6 +491,14 @@ void ProcessDetailWindow::executeApplyActionPrivileges(const bool useR0)
             privilegeCheckBox->setEnabled(false);
         }
     }
+
+    // 页内进度：逐项写入特权后再读回，显示忙碌滑块；写入请求不能中途撤回，不提供取消。
+    process_progress_strips::BeginKeyedStripRun(
+        this,
+        process_progress_strips::detail_strip_keys::kPrivilege,
+        m_actionPrivilegeStatusLabel,
+        QStringLiteral("正在应用特权修改"),
+        0);
 
     struct ApplyTaskResult
     {

@@ -8,6 +8,7 @@
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableRowFilterSupport.h"
+#include "../UI/EnumValueCombo.h"
 #include "../theme.h"
 
 using namespace service_dock_detail;
@@ -112,6 +113,8 @@ void ServiceDock::initializeToolbar()
     // 基础刷新按钮组：
     // - 全量刷新与当前服务刷新拆分，避免误触全局重扫。
     m_refreshAllButton = new QToolButton(m_toolbarWidget);
+    // 逐页引导目标：刷新全部服务按钮
+    m_refreshAllButton->setProperty("ks_tour_target", QStringLiteral("ks_service_refresh_all"));
     m_refreshAllButton->setIcon(createBlueIcon(":/Icon/process_refresh.svg", KswordTheme::CompactIconSize()));
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshAllButton);
     m_refreshAllButton->setToolTip(QStringLiteral("刷新全部服务列表"));
@@ -130,6 +133,8 @@ void ServiceDock::initializeToolbar()
     m_startButton->setToolTip(QStringLiteral("启动当前服务"));
 
     m_stopButton = new QToolButton(m_toolbarWidget);
+    // 逐页引导目标：停止服务按钮
+    m_stopButton->setProperty("ks_tour_target", QStringLiteral("ks_service_stop"));
     m_stopButton->setIcon(createBlueIcon(":/Icon/process_terminate.svg", KswordTheme::CompactIconSize()));
     KswordTheme::ApplyCompactIconButtonMetrics(m_stopButton);
     m_stopButton->setToolTip(QStringLiteral("停止当前服务（高风险动作）"));
@@ -249,6 +254,8 @@ void ServiceDock::initializeContent()
     m_serviceListPanelLayout = leftPanelLayout;
 
     m_serviceTable = createServiceTable(leftPanelWidget);
+    // 逐页引导目标：服务列表
+    m_serviceTable->setProperty("ks_tour_target", QStringLiteral("ks_service_table"));
     leftPanelLayout->addWidget(m_serviceTable, 1);
 
     QWidget* rightPanelWidget = new QWidget(m_contentSplitter);
@@ -730,12 +737,9 @@ void ServiceDock::syncToolbarStateWithSelection(const bool preserveEdits)
     if (preserveEdits) return;
     if (!m_detailUiSyncInProgress && m_generalStartTypeCombo != nullptr)
     {
-        const QSignalBlocker blocker(m_generalStartTypeCombo);
-        const int generalStartTypeIndex = m_generalStartTypeCombo->findData(static_cast<qulonglong>(selectedEntry.startTypeValue));
-        if (generalStartTypeIndex >= 0)
-        {
-            m_generalStartTypeCombo->setCurrentIndex(generalStartTypeIndex);
-        }
+        // 常规页启动类型跟随列表刷新；不在三项可写类型中时保持原选择（setValue 返回 false 不改动）。
+        // 不屏蔽信号：下拉框的说明行与风险标记靠自身信号刷新，信号只会同步延迟启动一行的显隐。
+        m_generalStartTypeCombo->setValue(static_cast<qint64>(selectedEntry.startTypeValue));
     }
 
     const QSignalBlocker startTypeBlocker(m_startTypeCombo);

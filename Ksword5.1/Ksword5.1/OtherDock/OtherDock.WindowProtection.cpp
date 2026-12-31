@@ -1,6 +1,9 @@
 #include "OtherDock.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/CodeTextEdit.h"
+#include "../UI/InlineProgressRun.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 #include "WindowCaptureProtection.h"
 #include "WindowListInteraction.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
@@ -26,6 +29,13 @@
 
 namespace
 {
+    // windowActionProgressOwner 作用：返回批量窗口操作在共享进度行上的所有者标签。
+    // 调用方式：开始、更新与结束批量窗口操作进度时调用；传出：固定标签。
+    QString windowActionProgressOwner()
+    {
+        return QStringLiteral("window_action");
+    }
+
     // formatHwndText 作用：
     // - 将 HWND 整数值格式化为大写十六进制；
     // - 调用：消息框与日志摘要中展示目标窗口。
@@ -233,10 +243,27 @@ void OtherDock::initializeWindowTransactions()
             ? QStringLiteral("操作仍在目标中执行，正在等待安全收尾…")
             : QStringLiteral("正在执行窗口操作：%1/%2")
                 .arg(progress.completed.load(std::memory_order_relaxed)).arg(progress.total));
+        // 页内进度行同步“已完成 / 总数”；只更新仍属于批量窗口操作的那一轮。
+        ks::ui::InlineProgressStrip* const strip =
+            ks::ui::FindInlineProgressStrip(this, otherDockWindowListProgressKey());
+        if (ks::ui::InlineProgressRunOwner(strip) == windowActionProgressOwner())
+        {
+            strip->setProgress(
+                static_cast<qint64>(progress.completed.load(std::memory_order_relaxed)),
+                static_cast<qint64>(progress.total));
+        }
     });
     m_windowActionOperation->setStateChangedCallback([this] {
         if (m_windowActionOperation->isBusy()) m_windowActionTimer->start();
-        else { m_windowActionTimer->stop(); m_windowActionProgress.reset(); }
+        else
+        {
+            m_windowActionTimer->stop();
+            m_windowActionProgress.reset();
+            // 事务已收尾（含回执被丢弃）：结束批量窗口操作那一轮进度行。
+            ks::ui::FinishInlineProgressOwner(
+                ks::ui::FindInlineProgressStrip(this, otherDockWindowListProgressKey()),
+                windowActionProgressOwner());
+        }
         scheduleWindowSelectionUi();
     });
 }
@@ -301,9 +328,15 @@ void OtherDock::submitWindowTransaction(const std::vector<WindowInfo>& windows, 
     }
     request.progress->total = request.targets.size();
     m_windowActionProgress = request.progress;
-    m_windowActionOperation->submitTransaction<WindowActionRequest, WindowActionReply>(std::move(request),
+    // actionTotal：本次实际下发的目标窗口数，作为页内进度行的总量。
+    const qint64 actionTotal = static_cast<qint64>(request.targets.size());
+    const std::uint64_t actionTicket = m_windowActionOperation->submitTransaction<WindowActionRequest, WindowActionReply>(std::move(request),
         runWindowAction,
         [this](const WindowActionReply& reply, std::uint64_t) {
+            // 回执已返回：先结束进度行，再刷新列表与弹出结果说明。
+            ks::ui::FinishInlineProgressOwner(
+                ks::ui::FindInlineProgressStrip(this, otherDockWindowListProgressKey()),
+                windowActionProgressOwner());
             int succeeded = 0; QStringList failures;
             for (const auto& result : reply.results) {
                 if (result.success) ++succeeded;
@@ -337,8 +370,28 @@ void OtherDock::submitWindowTransaction(const std::vector<WindowInfo>& windows, 
             }
             return true;
         }, [this](std::exception_ptr) {
+            ks::ui::FinishInlineProgressOwner(
+                ks::ui::FindInlineProgressStrip(this, otherDockWindowListProgressKey()),
+                windowActionProgressOwner());
             QMessageBox::warning(this, QStringLiteral("窗口防截图保护"), QStringLiteral("刷新失败"));
         });
+    if (actionTicket != 0)
+    {
+        // 已接受的窗口事务不可取消：进度行显示“已完成 / 总数”与用时，不提供取消按钮。
+        // actionStage：阶段源文，区分发送测试消息、开启保护与取消保护三种批量动作。
+        QString actionStage = QStringLiteral("正在发送测试消息");
+        if (!testMessage)
+        {
+            actionStage = protection
+                ? QStringLiteral("正在设置防截图保护")
+                : QStringLiteral("正在取消防截图保护");
+        }
+        ks::ui::BeginInlineProgressRun(
+            ks::ui::FindInlineProgressStrip(this, otherDockWindowListProgressKey()),
+            windowActionProgressOwner(),
+            actionStage,
+            actionTotal);
+    }
 }
 
 // WindowLayerDiagnostics.inl is intentionally included here so the feature is

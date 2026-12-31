@@ -1,5 +1,7 @@
 #include "../UI/KeyboardItemActivation.h"
 #include "MonitorCanonicalExport.h"
+#include "../UI/InlineProgressStrip.h"     // 进程候选刷新、事件筛选与导出的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下。
 #include <QPushButton>
 #include "../UI/StructuredFieldView.h"
 #include "../UI/MemoryWorkbench/HexView.h"
@@ -8,6 +10,7 @@
 #include "../UI/DetailDialogChrome.h"
 #include "WinAPIDock.h"
 #include "WinAPIEventTableModel.h"
+#include "WinAPIEventTimeline.h" // 筛选进度行插在事件时间轴之后，需要完整类型。
 #include "WinAPIDiskArchive.h"
 #include "WinAPIParameterEditor.h"
 #include "../UI/DetailLayoutHost.h"
@@ -26,6 +29,8 @@
 #include "../UI/AsyncUiDispatcher.h"
 #include "../UI/AsyncCleanupRegistry.h"
 #include "../UI/ThemeStatusRole.h"
+#include "../UI/NumericValueEdit.h"
+#include "../UI/EnumValueCombo.h"
 #include "../theme.h"
 
 // ============================================================
@@ -725,7 +730,7 @@ void WinAPIDock::initializeConnections()
     }
 }
 
-void WinAPIDock::refreshProcessListAsync()
+void WinAPIDock::refreshProcessListAsync(const bool showProgress)
 {
     if (m_processRefreshPending.exchange(true))
     {
@@ -739,6 +744,17 @@ void WinAPIDock::refreshProcessListAsync()
     }
     updateActionState();
 
+    // 进度行插在候选列表状态文字之后；首次进入页面与手动刷新显示，400ms 内完成不出现。
+    // 枚举是一次整体调用，中途无法停止，不提供取消按钮；页签重新激活的自动刷新不显示。
+    if (showProgress && m_processStatusLabel != nullptr)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::InsertInlineProgressStripAfter(
+                this, QStringLiteral("winapi_process_progress"), m_processStatusLabel))
+        {
+            strip->start(QStringLiteral("正在枚举系统进程"), 0);
+        }
+    }
+
     QPointer<WinAPIDock> guardThis(this);
     std::thread([guardThis]() {
         std::vector<ks::process::ProcessRecord> processList = collectProcessListLikeMemoryDock();
@@ -749,6 +765,12 @@ void WinAPIDock::refreshProcessListAsync()
                 return;
             }
 
+            // 刷新结束：进度行收起。
+            if (ks::ui::InlineProgressStrip* const strip =
+                    ks::ui::FindInlineProgressStrip(guardThis.data(), QStringLiteral("winapi_process_progress")))
+            {
+                strip->finish();
+            }
             guardThis->m_processRefreshPending.store(false);
             guardThis->m_lastProcessRefreshMs = QDateTime::currentMSecsSinceEpoch();
             guardThis->populateProcessSelector(processList);
@@ -892,13 +914,18 @@ bool WinAPIDock::currentSelectedPid(std::uint32_t* pidOut) const
     }
     *pidOut = 0;
 
-    if (m_manualPidEdit != nullptr)
+    // 手动 PID 非空时优先：共享数值框按“默认十进制、0x 开头十六进制”解析，范围 1～0xFFFFFFFF；
+    // 填了但不合法时不再回落到下拉选择，与改造前“非空即只看手动 PID”的规则一致。
+    if (m_manualPidEdit != nullptr && m_manualPidEdit->hasInput())
     {
-        const QString manualPidText = m_manualPidEdit->text().trimmed();
-        if (!manualPidText.isEmpty())
+        bool manualPidValid = false;
+        const quint64 manualPidValue = m_manualPidEdit->value(&manualPidValid);
+        if (!manualPidValid)
         {
-            return tryParseUint32Text(manualPidText, pidOut);
+            return false;
         }
+        *pidOut = static_cast<std::uint32_t>(manualPidValue);
+        return true;
     }
 
     if (m_processCombo == nullptr)
@@ -1168,8 +1195,8 @@ void WinAPIDock::addFakeSuccessRuleFromInputs()
     const QString lastErrorKindDisplay = m_fakeLastErrorKindCombo != nullptr
         ? m_fakeLastErrorKindCombo->currentText().trimmed()
         : lastErrorKindToken;
-    const QString lastErrorValueText = m_fakeLastErrorValueEdit != nullptr ? m_fakeLastErrorValueEdit->text().trimmed() : QStringLiteral("0");
-    const QString stackBytesText = m_fakeX86StackBytesEdit != nullptr ? m_fakeX86StackBytesEdit->text().trimmed() : QString();
+    // stackBytesEntered：32 位栈清理字节是否填写；留空表示按已知签名计算，规则表对应单元格为空。
+    const bool stackBytesEntered = m_fakeX86StackBytesEdit != nullptr && m_fakeX86StackBytesEdit->hasInput();
 
     if (moduleText.isEmpty() || apiText.isEmpty())
     {
@@ -1189,19 +1216,28 @@ void WinAPIDock::addFakeSuccessRuleFromInputs()
         return;
     }
 
-    quint64 parsedLastErrorValue = 0;
-    if (!parseFakeUnsigned64(lastErrorValueText, &parsedLastErrorValue) || parsedLastErrorValue > 0xFFFFFFFFULL)
+    // 错误码值：共享数值框已限定 0～0xFFFFFFFF；留空或无法识别时同样拒绝，提示文字保持不变。
+    bool lastErrorValueValid = m_fakeLastErrorValueEdit == nullptr;
+    const quint64 parsedLastErrorValue = m_fakeLastErrorValueEdit != nullptr
+        ? m_fakeLastErrorValueEdit->value(&lastErrorValueValid)
+        : 0ULL;
+    if (!lastErrorValueValid || parsedLastErrorValue > 0xFFFFFFFFULL)
     {
         QMessageBox::warning(this, QStringLiteral("Fake Success"), QStringLiteral("错误码必须是 0 到 0xFFFFFFFF。"));
         return;
     }
 
+    // 32 位栈清理字节：数值框已限定 0～65532；这里补查 4 的倍数，留空时不写入。
     quint64 parsedStackBytes = 0;
-    if (!stackBytesText.isEmpty() && (!parseFakeUnsigned64(stackBytesText, &parsedStackBytes)
-            || parsedStackBytes > 65532 || parsedStackBytes % 4 != 0))
+    if (stackBytesEntered)
     {
-        QMessageBox::warning(this, QStringLiteral("Fake Success"), QStringLiteral("32 位栈清理字节数必须留空，或填写 0 到 65532 的 4 的倍数。"));
-        return;
+        bool stackBytesValid = false;
+        parsedStackBytes = m_fakeX86StackBytesEdit->value(&stackBytesValid);
+        if (!stackBytesValid || parsedStackBytes > 65532 || parsedStackBytes % 4 != 0)
+        {
+            QMessageBox::warning(this, QStringLiteral("Fake Success"), QStringLiteral("32 位栈清理字节数必须留空，或填写 0 到 65532 的 4 的倍数。"));
+            return;
+        }
     }
 
     const auto normalizedKey = [](QString moduleValue, QString apiValue) -> QString {
@@ -1247,7 +1283,7 @@ void WinAPIDock::addFakeSuccessRuleFromInputs()
     m_fakeRuleTable->setItem(row, FakeRuleColumnLastErrorKind, lastErrorKindItem);
     m_fakeRuleTable->setItem(row, FakeRuleColumnLastErrorValue, lastErrorValueItem);
     m_fakeRuleTable->setItem(row, FakeRuleColumnX86StackBytes,
-        createReadOnlyItem(stackBytesText.isEmpty() ? QString() : QString::number(parsedStackBytes)));
+        createReadOnlyItem(stackBytesEntered ? QString::number(parsedStackBytes) : QString()));
     m_fakeRuleTable->selectRow(row);
 
     if (m_fakeRuleStatusLabel != nullptr)
@@ -1504,7 +1540,7 @@ void WinAPIDock::startMonitoring()
     m_hookState = HookState::Waiting; m_definitionMismatch = false;
     resetCoverageView(); m_pipeRunning.store(true); m_pipeConnected.store(false);
     if (!m_sessionProgressPid) m_sessionProgressPid = kPro.addReusable(this, "WinAPI", "准备会话");
-    kPro.set(m_sessionProgressPid, "准备命名管道连接", 0, 20.0f);
+    kPro.set(m_sessionProgressPid, "准备命名管道连接", 0, kProgress::kIndeterminateProgress);
     updateActionState(); updateStatusLabel();
     // Accepted startup is never latest-only. The retained backend serializes its
     // terminal result with STOP, even if delivery or the page disappears.
@@ -1529,9 +1565,24 @@ void WinAPIDock::startMonitoring()
             { backend->requestStop(); if (!cleanup->isCleanupRequested()) cleanup->requestCleanup(); }
         });
     if (!ticket) { backend->requestStop(); if (!cleanup->isCleanupRequested()) cleanup->requestCleanup(); m_stopping = true; }
+    // 启动已受理：页内进度行覆盖“注入 Agent、连接管道、等待 Hook 安装”，收到安装结果或清理结束后收起。
+    // 注入事务不可中途撤回，进度行不提供取消；需要中止时使用停止按钮。
+    if (ticket)
+    {
+        beginSessionProgress(QStringLiteral("正在注入 Agent 并连接管道"));
+    }
 }
 
-void WinAPIDock::stopMonitoring() { m_userRequestedStop = true; stopMonitoringInternal(false); }
+void WinAPIDock::stopMonitoring()
+{
+    m_userRequestedStop = true;
+    // 停止清理（移除 Hook、写完归档）在后台进行：清理未结束时显示进度行，清理完成后收起。
+    if (m_sessionBackend && m_sessionCleanup && !m_sessionCleanup->isComplete())
+    {
+        beginSessionProgress(QStringLiteral("正在停止监控并移除 Hook"));
+    }
+    stopMonitoringInternal(false);
+}
 
 void WinAPIDock::stopMonitoringInternal(const bool ownerClosing)
 {
@@ -1553,7 +1604,12 @@ void WinAPIDock::terminateHooksForSelectedProcess()
     }
     if (m_sessionCleanup && !m_sessionCleanup->isComplete())
     {
-        if (m_currentSessionPid == pid) stopMonitoringInternal(false);
+        if (m_currentSessionPid == pid)
+        {
+            // 重试同一目标的清理：进度行显示到清理结束。
+            beginSessionProgress(QStringLiteral("正在停止监控并移除 Hook"));
+            stopMonitoringInternal(false);
+        }
         return;
     }
     if (m_sessionOperation && m_sessionOperation->isBusy()) return;
@@ -1569,6 +1625,8 @@ void WinAPIDock::terminateHooksForSelectedProcess()
     m_currentSessionPid = pid; m_sessionGeneration.store(backend->config.generation);
     m_startupReported = true; m_stopReported = false; m_stopping = true; m_reportedCleanupAttempt = 0;
     m_pipeRunning.store(true); m_pipeConnected.store(false);
+    // 手动终止 Hook 在后台清理：显示进度行直到清理完成或失败。
+    beginSessionProgress(QStringLiteral("正在移除目标进程中的 Hook"));
     cleanup->requestCleanup();
     updateActionState(); updateStatusLabel();
 }
@@ -1592,21 +1650,59 @@ void WinAPIDock::initializeEventProjection()
         if (m_sessionBackend && m_sessionBackend->startupTerminal.load() && m_sessionBackend->diskArchive)
             QDesktopServices::openUrl(QUrl::fromLocalFile(m_sessionBackend->diskArchive->directory()));
     });
+    // refreshFilterProgress：把模型报告的真实阶段与计数写进页内筛选进度行（事件表上方）。
+    // 调用：筛选状态变化时与筛选进行中每 350ms 各调用一次；进度行未开始时先开始本轮显示。
+    const auto refreshFilterProgress = [this]() {
+        if (!m_eventModel || m_apiTimeline == nullptr)
+        {
+            return;
+        }
+        ks::ui::InlineProgressStrip* const strip = ks::ui::InsertInlineProgressStripAfter(
+            this, QStringLiteral("winapi_filter_progress"), m_apiTimeline);
+        if (strip == nullptr)
+        {
+            return;
+        }
+        // detail：当前筛选阶段（收集 / 匹配 / 写回）与计数；匹配阶段没有计数，显示忙碌滑块，
+        // 不附带阶段序号，避免进度条停在固定的阶段比例上。
+        const WinAPIEventTableModel::FilterProgressDetail detail = m_eventModel->filterProgressDetail();
+        ks::ui::AsyncProgress progress;
+        progress.done = detail.done;
+        progress.total = detail.total;
+        progress.stageSource = detail.stage == 0 ? QStringLiteral("正在收集待筛选事件")
+            : detail.stage == 1 ? QStringLiteral("正在匹配筛选条件")
+            : QStringLiteral("正在更新事件列表");
+        if (!m_filterProgressActive)
+        {
+            m_filterProgressActive = true;
+            strip->start(progress.stageSource, 0);
+        }
+        strip->setProgress(progress);
+    };
     m_filterProgressTimer = new QTimer(this);
     m_filterProgressTimer->setInterval(350);
-    connect(m_filterProgressTimer, &QTimer::timeout, this, [this]() {
+    connect(m_filterProgressTimer, &QTimer::timeout, this, [this, refreshFilterProgress]() {
         if (!m_eventModel || !m_eventModel->filterPending()) return;
-        if (!m_filterProgressPid) m_filterProgressPid = kPro.addReusable(this, "WinAPI 筛选", "筛选事件");
-        m_filterProgressActive = true;
-        kPro.set(m_filterProgressPid, "筛选事件", 0, m_eventModel->filterProgress());
+        refreshFilterProgress();
     });
-    m_eventModel->filterStateChanged = [this]() {
+    m_eventModel->filterStateChanged = [this, refreshFilterProgress]() {
         if (m_eventModel->filterPending()) {
+            refreshFilterProgress();
             if (!m_filterProgressTimer->isActive()) m_filterProgressTimer->start();
         } else {
             m_filterProgressTimer->stop();
+            // 筛选结束（完成或失败）：页内进度行收起，结果由筛选状态文字说明。
             if (m_filterProgressActive) {
-                kPro.set(m_filterProgressPid, m_eventModel->filterFailed() ? "事件筛选失败" : "事件筛选完成", 0, 100.0f);
+                if (ks::ui::InlineProgressStrip* const strip =
+                        ks::ui::FindInlineProgressStrip(this, QStringLiteral("winapi_filter_progress")))
+                {
+                    strip->finish();
+                }
+                // 筛选失败：沿用原任务卡片记录失败结果，保留原有的失败提示。
+                if (m_eventModel->filterFailed()) {
+                    if (!m_filterProgressPid) m_filterProgressPid = kPro.addReusable(this, "WinAPI 筛选", "筛选事件");
+                    kPro.set(m_filterProgressPid, "事件筛选失败", 0, 100.0f);
+                }
                 m_filterProgressActive = false;
             }
         }
@@ -1674,6 +1770,12 @@ void WinAPIDock::exportVisibleRowsToTsv()
         if (!m_eventExport) {
             m_eventExport = new ks::monitor::MonitorCanonicalExport(this);
             m_eventExport->setStateChangedCallback([guard]() { if (guard) guard->updateEventExportAction(); });
+            // 导出进度行放在事件时间轴之后、事件表之上，不打断筛选栏与结果页签的连体外观。
+            if (m_apiTimeline != nullptr)
+            {
+                m_eventExport->setProgressStrip(ks::ui::InsertInlineProgressStripAfter(
+                    this, QStringLiteral("winapi_export_progress"), m_apiTimeline));
+            }
         }
         const bool csv = path.endsWith(QStringLiteral(".csv"), Qt::CaseInsensitive);
         const bool started = m_eventExport->start(snapshot, QStringLiteral("monitor/winapi/session-%1/pid-%2/retained-events").arg(snapshot->sessionGeneration).arg(snapshot->targetPid), path, csv ? QString() : QStringLiteral("# 仅导出当前表格中的可见记录；这不是完整调用轨迹。%1").arg(snapshot->lossSummary),

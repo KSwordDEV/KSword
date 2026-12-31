@@ -10,6 +10,7 @@
 #include "../UI/ThemeAccentIcon.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/InlineProgressStrip.h"
 #include "NetworkFirewallPage.h"
 #include "NetworkAuditPage.h"
 #include "NetworkQosPage.h"
@@ -114,6 +115,8 @@ void NetworkDock::initializeTrafficMonitorTab()
     m_monitorControlLayout->setSpacing(6);
 
     m_startMonitorButton = new QPushButton(m_trafficMonitorPage);
+    // 逐页引导目标：开始监控按钮
+    m_startMonitorButton->setProperty("ks_tour_target", QStringLiteral("ks_network_traffic_start"));
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_startMonitorButton, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
     ks::ui::SetThemeButtonIcon(m_startMonitorButton, QIcon(":/Icon/process_start.svg"));
@@ -162,6 +165,16 @@ void NetworkDock::initializeTrafficMonitorTab()
     ks::ui::NormalizeToolbarRow(m_monitorControlLayout);
 
     captureToolbarLayout->addLayout(m_monitorControlLayout);
+
+    // 开始监控进度行：紧跟采集控制行；检测内核数据源、回退用户态抓包或读取首批数据超过约 400ms 时显示。
+    // 只在用户点“开始监控”时出现，运行期间的周期读取不显示；默认隐藏不占位。
+    m_trafficStartProgressStrip = new ks::ui::InlineProgressStrip(captureToolbar);
+    m_trafficStartProgressStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止启动并关闭监控")));
+    m_trafficStartProgressStrip->setCancelHandler([this]()
+    {
+        stopTrafficMonitor();
+    });
+    captureToolbarLayout->addWidget(m_trafficStartProgressStrip);
 
     // 新过滤标题栏：漏斗按钮 + 规则组管理 + 导入导出保存。
     m_monitorFilterHeaderLayout = new QHBoxLayout();
@@ -233,6 +246,8 @@ void NetworkDock::initializeTrafficMonitorTab()
 
     // 只有规则列进入同一个横纵滚动视口，管理动作与状态不随列滚走。
     m_monitorFilterPanel = new QWidget(m_trafficMonitorPage);
+    // 逐页引导目标：网络筛选器规则组区域
+    m_monitorFilterPanel->setProperty("ks_tour_target", QStringLiteral("ks_network_traffic_filter"));
     m_monitorFilterPanel->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Maximum);
     m_monitorFilterGroupHostWidget = m_monitorFilterPanel;
     ks::ui::StyleParameterCanvas(m_monitorFilterGroupHostWidget);
@@ -266,6 +281,8 @@ void NetworkDock::initializeTrafficMonitorTab()
 
     // 报文主表：展示“全部发送 UDP/TCP 包”。
     m_packetTable = new PacketMonitorTable(m_trafficMonitorPage);
+    // 逐页引导目标：报文列表
+    m_packetTable->setProperty("ks_tour_target", QStringLiteral("ks_network_traffic_table"));
     // 报文是实时主证据，保留冻结、导出和快照对比。
     ks::ui::SetTableActionBarMode(m_packetTable, ks::ui::TableActionBarMode::Full);
     m_packetTable->setHorizontalHeaderLabels({

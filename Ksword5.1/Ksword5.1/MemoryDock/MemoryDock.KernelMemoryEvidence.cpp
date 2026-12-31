@@ -1,6 +1,8 @@
 #include "MemoryDock.Internal.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h" // ks::ui::ParameterForm：扫描参数分区的字段行表单。
+#include "../UI/NumericValueEdit.h" // ks::ui::NumericValueEdit：非模块范围起止地址输入。
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/PrimaryPageStyle.h"
@@ -12,6 +14,8 @@
 #include "../UI/TableColumnAutoFit.h"
 // ks::ui::openHvmWatch / openHvmWatchOnPte：右键“HVM 监视”项复用的统一入口，与“内核可执行页”表同一套。
 #include "../UI/HvmWatchDialog.h"
+#include "../UI/InlineProgressStrip.h"     // 内核内存证据采集的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下，不扩充 MemoryDock.h 成员。
 #include "../UI/VerdictPresentation.h" // 判定等级与判定角色。
 #include "../UI/VerdictTableSupport.h" // VerdictRowRoleData：自定义模型 data() 里的判定整行淡底色与判定角色。
 
@@ -468,6 +472,13 @@ namespace
         document.field(QStringLiteral("Detail"), QStringLiteral("%1").arg(wideToQString(entry.detail)));
         return document;
     }
+
+    // kernelEvidenceProgressKey 作用：返回内核内存证据采集进度行的登记名。
+    // 传出：登记名字符串；进度行登记在 m_tabKernelMemoryEvidence 名下。
+    QString kernelEvidenceProgressKey()
+    {
+        return QStringLiteral("memory_kernel_evidence_progress");
+    }
 }
 
 QString ksword::memory_dock::KernelEvidenceGuidanceReason(
@@ -526,6 +537,8 @@ void MemoryDock::initializeKernelMemoryEvidenceTab()
 
     // 执行动作由工作区固定承载，本地筛选仍只改变当前结果视图。
     m_kernelMemoryEvidenceRefreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QStringLiteral("刷新证据"), m_tabKernelMemoryEvidence);
+    // 逐页引导目标：“内核内存证据”页的刷新证据按钮。
+    m_kernelMemoryEvidenceRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_kernel_evidence_refresh"));
     m_kernelMemoryEvidenceRefreshButton->setToolTip(QStringLiteral("刷新内核内存证据"));
     m_kernelMemoryEvidenceRefreshButton->setStyleSheet(buildBlueButtonStyle());
 
@@ -538,61 +551,85 @@ void MemoryDock::initializeKernelMemoryEvidenceTab()
 
     workspace->actions()->addWidget(m_kernelMemoryEvidenceRefreshButton);
     workspace->actions()->addStretch();
-    // verdictFilterRow：结果区顶部的判定筛选行（原状态文字的位置），筛选标签由 EvidenceVerdictPanel 插到伸缩项之前；
-    // 采集状态统一写在表格下方的摘要行。
+    // verdictFilterRow：结果区顶部的判定筛选行（原状态文字的位置）：判定筛选标签由 EvidenceVerdictPanel 插在最前，
+    // 关键字过滤框在下方加入并占据剩余宽度；采集状态统一写在表格下方的摘要行。
     QHBoxLayout* const verdictFilterRow = new QHBoxLayout();
     verdictFilterRow->setContentsMargins(0, 0, 0, 0);
-    verdictFilterRow->addStretch(1);
-    ks::ui::NormalizeToolbarRow(verdictFilterRow);
     workspace->results()->addLayout(verdictFilterRow);
+    // 采集进度行：紧跟筛选行。证据由一次驱动查询返回、没有分段进度，显示忙碌滑块与用时；
+    // 单次驱动请求无法中途停止，不提供取消按钮。
+    ks::ui::InstallInlineProgressStrip(m_tabKernelMemoryEvidence, kernelEvidenceProgressKey(), workspace->results());
 
-    // 扫描参数按单列分组，开关和非模块扫描范围保留完整的显式配置。
+    // 扫描参数分区：返回行数上限与可选的非模块执行范围，只影响下一次刷新。
     QGroupBox* evidenceScanParamGroup = new QGroupBox(QStringLiteral("扫描参数"), m_tabKernelMemoryEvidence);
-    // 参数标题和分隔线由共享框架管理，查询结果保留原伸缩空间。
+    // 逐页引导目标：“内核内存证据”页的扫描参数分区。
+    evidenceScanParamGroup->setProperty("ks_tour_target", QStringLiteral("ks_memory_kernel_evidence_params"));
+    // evidenceScanParamLayout：分区布局，只承载字段表单；标题、分隔线和留白由共享分区入口管理。
+    QVBoxLayout* evidenceScanParamLayout = new QVBoxLayout(evidenceScanParamGroup);
     ks::ui::StyleParameterSection(evidenceScanParamGroup);
-    QGridLayout* evidenceScanParamLayout = new QGridLayout(evidenceScanParamGroup);
-    evidenceScanParamLayout->setContentsMargins(8, 6, 8, 6);
-    evidenceScanParamLayout->setHorizontalSpacing(8);
-    evidenceScanParamLayout->setVerticalSpacing(6);
+    ks::ui::SetParameterSectionDescription(evidenceScanParamGroup,
+        QStringLiteral("设置下一次刷新的采集范围和行数上限"));
+    // evidenceScanParamForm：字段行表单，标签在左、字段在右，每行带一句说明。
+    ks::ui::ParameterForm* evidenceScanParamForm = new ks::ui::ParameterForm(evidenceScanParamGroup);
+    evidenceScanParamLayout->addWidget(evidenceScanParamForm);
 
-    // 旧“仅显示风险项”勾选已换成结果区顶部的判定筛选标签（默认“风险项”，同一批行）。
-    m_kernelMemoryEvidenceIncludeNonModuleCheck = new QCheckBox(QStringLiteral("包含非模块执行范围"), evidenceScanParamGroup);
-    m_kernelMemoryEvidenceIncludeNonModuleCheck->setToolTip(QStringLiteral("需要填写起止地址；不会默认扫描全内核地址空间。"));
-
-    // 起止 VA 只在勾选“包含非模块执行范围”时参与查询，占位符给出典型内核地址写法。
-    m_kernelMemoryEvidenceStartEdit = new QLineEdit(evidenceScanParamGroup);
-    m_kernelMemoryEvidenceStartEdit->setPlaceholderText(QStringLiteral("0xFFFFF80000000000"));
-    m_kernelMemoryEvidenceStartEdit->setToolTip(QStringLiteral("非模块执行范围扫描的起始虚拟地址，勾选后必填"));
-    m_kernelMemoryEvidenceStartEdit->setMinimumWidth(150);
-    m_kernelMemoryEvidenceStartEdit->setStyleSheet(buildBlueInputStyle());
-
-    m_kernelMemoryEvidenceEndEdit = new QLineEdit(evidenceScanParamGroup);
-    m_kernelMemoryEvidenceEndEdit->setPlaceholderText(QStringLiteral("0xFFFFF80001000000"));
-    m_kernelMemoryEvidenceEndEdit->setToolTip(QStringLiteral("非模块执行范围扫描的结束虚拟地址，必须大于起始地址"));
-    m_kernelMemoryEvidenceEndEdit->setMinimumWidth(150);
-    m_kernelMemoryEvidenceEndEdit->setStyleSheet(buildBlueInputStyle());
-
-    m_kernelMemoryEvidenceMaxRowsSpin = new QSpinBox(evidenceScanParamGroup);
+    // 最大行数：取值范围与默认值沿用驱动协议常量。
+    m_kernelMemoryEvidenceMaxRowsSpin = new QSpinBox(evidenceScanParamForm);
     m_kernelMemoryEvidenceMaxRowsSpin->setRange(16, static_cast<int>(KSWORD_ARK_MEMORY_EVIDENCE_HARD_MAX_ROWS));
     m_kernelMemoryEvidenceMaxRowsSpin->setValue(static_cast<int>(KSWORD_ARK_MEMORY_EVIDENCE_DEFAULT_MAX_ROWS));
     m_kernelMemoryEvidenceMaxRowsSpin->setToolTip(QStringLiteral("最大返回行数"));
+    evidenceScanParamForm->addField(QStringLiteral("最大行数"), m_kernelMemoryEvidenceMaxRowsSpin,
+        QStringLiteral("单次刷新最多返回的证据行数"));
 
-    // 每组地址独占一行，开关始终展开；过滤输入保留原占位说明和业务连接。
-    evidenceScanParamLayout->addWidget(m_kernelMemoryEvidenceIncludeNonModuleCheck, 0, 0);
-    evidenceScanParamLayout->addWidget(new QLabel(QStringLiteral("起始 VA"), evidenceScanParamGroup), 1, 0);
-    evidenceScanParamLayout->addWidget(m_kernelMemoryEvidenceStartEdit, 2, 0);
-    evidenceScanParamLayout->addWidget(new QLabel(QStringLiteral("结束 VA"), evidenceScanParamGroup), 3, 0);
-    evidenceScanParamLayout->addWidget(m_kernelMemoryEvidenceEndEdit, 4, 0);
-    evidenceScanParamLayout->addWidget(new QLabel(QStringLiteral("最大行数"), evidenceScanParamGroup), 5, 0);
-    evidenceScanParamLayout->addWidget(m_kernelMemoryEvidenceMaxRowsSpin, 6, 0);
-    evidenceScanParamLayout->addWidget(m_kernelMemoryEvidenceFilterEdit, 7, 0);
-    evidenceScanParamLayout->setColumnStretch(0, 1);
+    // 非模块执行范围开关：默认关闭，勾选后才显示并要求填写起止地址。
+    m_kernelMemoryEvidenceIncludeNonModuleCheck = new QCheckBox(QStringLiteral("包含非模块执行范围"), evidenceScanParamForm);
+    m_kernelMemoryEvidenceIncludeNonModuleCheck->setToolTip(QStringLiteral("需要填写起止地址；不会默认扫描全内核地址空间。"));
+    evidenceScanParamForm->addWideField(m_kernelMemoryEvidenceIncludeNonModuleCheck,
+        QStringLiteral("额外扫描下方地址区间内不属于模块的执行页"));
+
+    // 起止 VA：地址输入默认十六进制，0x 前缀同样按十六进制；占位符给出典型内核地址写法。
+    // 成员按 QLineEdit 保存，刷新时转换回 NumericValueEdit 读取数值。
+    auto* nonModuleStartEdit = new ks::ui::NumericValueEdit(evidenceScanParamForm, 16);
+    nonModuleStartEdit->setPlaceholderText(QStringLiteral("0xFFFFF80000000000"));
+    nonModuleStartEdit->setToolTip(QStringLiteral("非模块执行范围扫描的起始虚拟地址，勾选后必填"));
+    m_kernelMemoryEvidenceStartEdit = nonModuleStartEdit;
+    // nonModuleStartRow：起始 VA 字段行，按开关显隐。
+    ks::ui::ParameterFieldRow* nonModuleStartRow = evidenceScanParamForm->addField(
+        QStringLiteral("起始 VA"), nonModuleStartEdit,
+        QStringLiteral("非模块范围的起点，无前缀按十六进制"));
+
+    // nonModuleEndEdit：结束 VA 输入框，默认十六进制，勾选开关后必填。
+    auto* nonModuleEndEdit = new ks::ui::NumericValueEdit(evidenceScanParamForm, 16);
+    nonModuleEndEdit->setPlaceholderText(QStringLiteral("0xFFFFF80001000000"));
+    nonModuleEndEdit->setToolTip(QStringLiteral("非模块执行范围扫描的结束虚拟地址，必须大于起始地址"));
+    m_kernelMemoryEvidenceEndEdit = nonModuleEndEdit;
+    // nonModuleEndRow：结束 VA 字段行，按开关显隐。
+    ks::ui::ParameterFieldRow* nonModuleEndRow = evidenceScanParamForm->addField(
+        QStringLiteral("结束 VA"), nonModuleEndEdit,
+        QStringLiteral("非模块范围的终点，必须大于起始 VA"));
+
+    // 起止地址只在勾选开关后参与查询：未勾选时整行隐藏，勾选后再显示。
+    nonModuleStartRow->setVisible(false);
+    nonModuleEndRow->setVisible(false);
+    connect(m_kernelMemoryEvidenceIncludeNonModuleCheck, &QCheckBox::toggled, evidenceScanParamForm,
+        [nonModuleStartRow, nonModuleEndRow](const bool checked)
+        {
+            nonModuleStartRow->setVisible(checked);
+            nonModuleEndRow->setVisible(checked);
+        });
     workspace->parameters()->addWidget(evidenceScanParamGroup);
+
+    // 结果筛选：关键字过滤框加入结果区顶部的判定筛选行并占据剩余宽度，只改变当前表格显示，不重新采集。
+    // 旧“仅显示风险项”勾选已换成同一行最前面的判定筛选标签（默认“风险项”，同一批行）。
+    verdictFilterRow->addWidget(m_kernelMemoryEvidenceFilterEdit, 1);
+    ks::ui::NormalizeToolbarRow(verdictFilterRow);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_tabKernelMemoryEvidence);
     workspace->results()->addWidget(splitter, 1);
 
     m_kernelMemoryEvidenceTable = new MemoryTableView(splitter);
+    // 逐页引导目标：“内核内存证据”页的证据表。
+    m_kernelMemoryEvidenceTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_kernel_evidence_table"));
     // Hash/权限与风险变更有前后对比价值，保留完整操作栏。
     ks::ui::SetTableActionBarMode(m_kernelMemoryEvidenceTable, ks::ui::TableActionBarMode::Full);
     m_kernelMemoryEvidenceTable->setHorizontalHeaderLabels(QStringList{
@@ -667,8 +704,21 @@ void MemoryDock::refreshKernelMemoryEvidenceAsync()
     if (m_kernelMemoryEvidenceIncludeNonModuleCheck != nullptr &&
         m_kernelMemoryEvidenceIncludeNonModuleCheck->isChecked())
     {
-        const bool startOk = parseAddressText(m_kernelMemoryEvidenceStartEdit != nullptr ? m_kernelMemoryEvidenceStartEdit->text().trimmed() : QString(), startAddress);
-        const bool endOk = parseAddressText(m_kernelMemoryEvidenceEndEdit != nullptr ? m_kernelMemoryEvidenceEndEdit->text().trimmed() : QString(), endAddress);
+        // 起止地址由共享数值输入框解析（无前缀按十六进制，0x 前缀同样按十六进制）；
+        // 留空或内容无效时 value() 报告不合法，与原来的解析失败处理一致。
+        // nonModuleStartEdit / nonModuleEndEdit：成员按 QLineEdit 保存，这里转换回实际的数值输入框。
+        const auto* nonModuleStartEdit = qobject_cast<const ks::ui::NumericValueEdit*>(m_kernelMemoryEvidenceStartEdit);
+        const auto* nonModuleEndEdit = qobject_cast<const ks::ui::NumericValueEdit*>(m_kernelMemoryEvidenceEndEdit);
+        bool startOk = false; // startOk：起始地址是否合法。
+        bool endOk = false;   // endOk：结束地址是否合法。
+        if (nonModuleStartEdit != nullptr)
+        {
+            startAddress = nonModuleStartEdit->value(&startOk);
+        }
+        if (nonModuleEndEdit != nullptr)
+        {
+            endAddress = nonModuleEndEdit->value(&endOk);
+        }
         if (!startOk || !endOk || startAddress >= endAddress)
         {
             // 参数校验失败直接退出采集态：此处尚未置灰按钮，只需还原忙标志并提示。
@@ -702,6 +752,12 @@ void MemoryDock::refreshKernelMemoryEvidenceAsync()
         m_kernelMemoryEvidenceRefreshButton->setToolTip(QStringLiteral("正在采集内核内存证据，请等待本轮查询结束"));
     }
     ksword::memory_dock::EvidenceVerdictPanel::beginCollecting(*this, ksword::memory_dock::EvidencePage::KernelEvidence);
+    // 页内进度行：总量未知，显示忙碌滑块；结果回到主线程时由 commitSnapshot 收起。
+    if (ks::ui::InlineProgressStrip* const strip =
+            ks::ui::FindInlineProgressStrip(m_tabKernelMemoryEvidence, kernelEvidenceProgressKey()))
+    {
+        strip->start(QStringLiteral("正在采集内核内存证据"));
+    }
 
     const std::uint64_t ticket = m_kernelMemoryEvidenceRefreshTicket.fetch_add(1U) + 1U;
     const QPointer<MemoryDock> guardThis(this);
@@ -744,6 +800,12 @@ void MemoryDock::refreshKernelMemoryEvidenceAsync()
                     }
 
                     guardThis->m_kernelMemoryEvidenceRefreshInProgress.store(false);
+                    // 退出采集态先收起进度行，成功/失败两条路径共用。
+                    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(
+                            guardThis->m_tabKernelMemoryEvidence, kernelEvidenceProgressKey()))
+                    {
+                        strip->finish();
+                    }
                     // 退出采集态：按钮恢复可点并把 tooltip 换回常态文案，成功/失败两条路径共用。
                     if (guardThis->m_kernelMemoryEvidenceRefreshButton != nullptr)
                     {

@@ -58,7 +58,6 @@
 #include <QMetaObject>
 #include <QMetaType>
 #include <QProcess>
-#include <QProgressDialog>
 #include <QProcessEnvironment>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -790,6 +789,8 @@ namespace ks::misc
         m_appLockerXmlRead->setStateChangedCallback([guard]() {
             if (!guard || !guard->m_appLockerReadPending || guard->m_appLockerXmlRead->isBusy()) return;
             guard->m_appLockerReadPending = false;
+            // 读取没有回执就结束：收起顶部进度行上的策略读取阶段。
+            if (guard->m_toolbarProgress) guard->m_toolbarProgress->endPolicyTask();
             guard->setPolicyEditorBusy(false);
             if (guard) QMessageBox::warning(guard, QStringLiteral("编辑 AppLocker 策略"),
                 QStringLiteral("无法读取本地 AppLocker 策略。\n%1").arg(QStringLiteral("未返回额外错误信息。")));
@@ -805,7 +806,7 @@ namespace ks::misc
             if (!guard || !guard->m_wdacReadPending || guard->m_wdacXmlRead->isBusy()) return;
             guard->m_wdacReadPending = false;
             const QString path = guard->m_wdacIoPath;
-            guard->finishWdacLoadingDialog();
+            guard->finishWdacLoadingProgress();
             if (!guard) return;
             guard->setPolicyEditorBusy(false);
             if (guard) QMessageBox::warning(guard, QStringLiteral("编辑 WDAC 策略"), QStringLiteral("无法读取：%1").arg(path));
@@ -814,6 +815,8 @@ namespace ks::misc
             if (!guard || !guard->m_wdacSavePending || guard->m_wdacXmlSave->isBusy()) return;
             guard->m_wdacSavePending = false;
             const QString path = guard->m_wdacIoPath;
+            // 保存没有回执就结束：收起顶部进度行上的保存阶段。
+            if (guard->m_toolbarProgress) guard->m_toolbarProgress->endPolicyTask();
             guard->setPolicyEditorBusy(false);
             if (guard) QMessageBox::warning(guard, QStringLiteral("编辑 WDAC 策略"),
                 QStringLiteral("保存结果未能回传，请重新读取源 XML 核对实际结果：%1").arg(path));
@@ -855,14 +858,13 @@ namespace ks::misc
         }
     }
 
-    void ApplicationControlPage::finishWdacLoadingDialog()
+    void ApplicationControlPage::finishWdacLoadingProgress()
     {
-        const auto dialog = m_wdacLoadingDialog;
-        m_wdacLoadingDialog.clear();
-        if (!dialog) return;
-        QObject::disconnect(dialog.data(), nullptr, this, nullptr);
-        dialog->close();
-        if (dialog) dialog->deleteLater();
+        // 原先的独立“正在加载”对话框已改为页面顶部共享进度行；这里只结束读取阶段的显示。
+        if (m_toolbarProgress)
+        {
+            m_toolbarProgress->endPolicyTask();
+        }
     }
 
     void ApplicationControlPage::setPolicyEditorBusy(bool busy)
@@ -958,6 +960,8 @@ namespace ks::misc
         toolbarColumn->addLayout(toolbarLayout);
 
         m_refreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QStringLiteral("刷新"), m_toolbarWidget);
+        // 逐页引导目标：公共工具带上的“刷新”按钮（重新采集全部分类）。
+        m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_app_control_refresh"));
         m_refreshButton->setToolTip(QStringLiteral("重新采集 AppLocker / WDAC / Defender / 事件日志"));
         m_exportButton = new QPushButton(QIcon(QStringLiteral(":/Icon/log_export.svg")), QStringLiteral("导出 TSV"), m_toolbarWidget);
         m_exportButton->setToolTip(QStringLiteral("导出当前页主表格为 TSV"));
@@ -975,10 +979,11 @@ namespace ks::misc
         // 进度行：刷新时显示“第几步 / 共几步”并可取消，配置写入时显示忙碌状态；
         // 同一行在多次刷新、写入之间复用，显示决策由 ToolbarProgressPresenter 负责。
         m_toolbarProgressStrip = new ks::ui::InlineProgressStrip(m_toolbarWidget);
-        m_toolbarProgressStrip->setCancelToolTip(ks::i18n::displayText(
-            QStringLiteral("停止刷新，当前步骤结束后保留上次结果")));
         toolbarColumn->addWidget(m_toolbarProgressStrip);
         m_toolbarProgress = std::make_unique<application_control::ToolbarProgressPresenter>(m_toolbarProgressStrip);
+        // 刷新取消说明交给显示决策方保存：策略读写阶段使用默认说明，回到刷新时再换回这一句。
+        m_toolbarProgress->setRefreshCancelToolTip(ks::i18n::displayText(
+            QStringLiteral("停止刷新，当前步骤结束后保留上次结果")));
         m_rootLayout->addWidget(m_toolbarWidget, 0);
 
         m_tabWidget = new QTabWidget(this);
@@ -1049,6 +1054,8 @@ namespace ks::misc
         m_appLockerSummary->setMaximumHeight(160);
 
         auto* actionRow = new QWidget(page);
+        // 逐页引导目标：AppLocker 策略编辑与规则增删动作行。
+        actionRow->setProperty("ks_tour_target", QStringLiteral("ks_app_control_applocker_actions"));
         auto* actionLayout = new QHBoxLayout(actionRow);
         actionLayout->setContentsMargins(0, 0, 0, 0);
         m_appLockerEditButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_details.svg")), QStringLiteral("编辑策略…"), actionRow);
@@ -1072,6 +1079,8 @@ namespace ks::misc
         ks::ui::NormalizeToolbarRow(actionLayout);
 
         m_appLockerTable = new ks::ui::TableActionTableView(page);
+        // 逐页引导目标：AppLocker 规则表。
+        m_appLockerTable->setProperty("ks_tour_target", QStringLiteral("ks_app_control_applocker_table"));
         attachControlModel(m_appLockerTable, m_appLockerModel);
         // 执行规则增删值得保存前后策略，保留快照对比。
         ks::ui::SetTableActionBarMode(m_appLockerTable, ks::ui::TableActionBarMode::Full);
@@ -1121,6 +1130,8 @@ namespace ks::misc
         m_wdacSummary->setMaximumHeight(160);
 
         auto* actionRow = new QWidget(page);
+        // 逐页引导目标：WDAC 策略编辑、新建与删除动作行。
+        actionRow->setProperty("ks_tour_target", QStringLiteral("ks_app_control_wdac_actions"));
         auto* actionLayout = new QHBoxLayout(actionRow);
         actionLayout->setContentsMargins(0, 0, 0, 0);
         m_wdacEditButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_details.svg")), QStringLiteral("编辑策略 XML…"), actionRow);
@@ -1139,6 +1150,8 @@ namespace ks::misc
         ks::ui::NormalizeToolbarRow(actionLayout);
 
         m_policyFileTable = new ks::ui::TableActionTableView(page);
+        // 逐页引导目标：WDAC 策略文件表。
+        m_policyFileTable->setProperty("ks_tour_target", QStringLiteral("ks_app_control_wdac_table"));
         attachControlModel(m_policyFileTable, m_policyFileModel);
         // 活动 WDAC 策略列表需要对比部署前后状态。
         ks::ui::SetTableActionBarMode(m_policyFileTable, ks::ui::TableActionBarMode::Full);
@@ -1179,6 +1192,8 @@ namespace ks::misc
         m_defenderSummary->setMaximumHeight(160);
 
         auto* actionRow = new QWidget(page);
+        // 逐页引导目标：Defender 配置编辑与 ASR 规则增删动作行。
+        actionRow->setProperty("ks_tour_target", QStringLiteral("ks_app_control_defender_actions"));
         auto* actionLayout = new QHBoxLayout(actionRow);
         actionLayout->setContentsMargins(0, 0, 0, 0);
         m_defenderEditButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_details.svg")), QStringLiteral("编辑选中项…"), actionRow);
@@ -1197,6 +1212,8 @@ namespace ks::misc
         ks::ui::NormalizeToolbarRow(actionLayout);
 
         m_defenderTable = new ks::ui::TableActionTableView(page);
+        // 逐页引导目标：Defender 与 ASR 配置表。
+        m_defenderTable->setProperty("ks_tour_target", QStringLiteral("ks_app_control_defender_table"));
         attachControlModel(m_defenderTable, m_defenderModel);
         // Defender 配置摘要已有编辑入口，收拢快照动作。
         ks::ui::SetTableActionBarMode(m_defenderTable, ks::ui::TableActionBarMode::Compact);
@@ -1238,6 +1255,8 @@ namespace ks::misc
         m_platformSummary->setMaximumHeight(160);
 
         m_platformTable = new ks::ui::TableActionTableView(page);
+        // 逐页引导目标：平台安全字段表。
+        m_platformTable->setProperty("ks_tour_target", QStringLiteral("ks_app_control_platform_table"));
         attachControlModel(m_platformTable, m_platformModel);
         // 平台安全键值摘要已有统一导出，不需要独立快照栏。
         ks::ui::SetTableActionBarMode(m_platformTable, ks::ui::TableActionBarMode::None);
@@ -1300,6 +1319,8 @@ namespace ks::misc
         m_eventSummary->setMaximumHeight(150);
 
         m_eventTable = new ks::ui::TableActionTableView(page);
+        // 逐页引导目标：代码完整性事件表。
+        m_eventTable->setProperty("ks_tour_target", QStringLiteral("ks_app_control_event_table"));
         m_eventProxy = attachControlModel(m_eventTable, m_eventModel, true);
         // 事件本身是时间序列，保留复制导出并收拢重复快照。
         ks::ui::SetTableActionBarMode(m_eventTable, ks::ui::TableActionBarMode::Compact);
@@ -1329,6 +1350,8 @@ namespace ks::misc
         ks::ui::StylePrimaryContentPanel(page, false);
 
         auto* inputRow = new QWidget(page);
+        // 逐页引导目标：待诊断文件路径输入与浏览行。
+        inputRow->setProperty("ks_tour_target", QStringLiteral("ks_app_control_file_input"));
         auto* inputLayout = new QHBoxLayout(inputRow);
         inputLayout->setContentsMargins(0, 0, 0, 0);
         inputLayout->setSpacing(8);
@@ -1337,6 +1360,8 @@ namespace ks::misc
         m_filePathEdit->setPlaceholderText(QStringLiteral("输入 exe / dll / script 文件路径"));
         m_fileBrowseButton = new QPushButton(QStringLiteral("浏览…"), inputRow);
         m_fileDiagnoseButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_details.svg")), QStringLiteral("诊断"), inputRow);
+        // 逐页引导目标：“诊断”按钮。
+        m_fileDiagnoseButton->setProperty("ks_tour_target", QStringLiteral("ks_app_control_file_diagnose"));
         m_fileDiagnoseButton->setToolTip(QStringLiteral("诊断所选文件是否会被 AppLocker / WDAC / Defender 拦截"));
 
         inputLayout->addWidget(m_filePathEdit, 1);
@@ -1351,6 +1376,8 @@ namespace ks::misc
         m_fileDiagnosisSummary->setMaximumHeight(180);
 
         m_fileDiagnosisTable = new ks::ui::VisibleTableWidget(page);
+        // 逐页引导目标：文件诊断检查项结果表。
+        m_fileDiagnosisTable->setProperty("ks_tour_target", QStringLiteral("ks_app_control_file_table"));
         // 单文件诊断的少量检查项不需要冻结或跨表快照。
         ks::ui::SetTableActionBarMode(m_fileDiagnosisTable, ks::ui::TableActionBarMode::None);
         initializeTable(m_fileDiagnosisTable, true);
@@ -1603,9 +1630,16 @@ namespace ks::misc
         setPolicyEditorBusy(true);
         if (!guard) return;
         m_appLockerReadPending = true;
+        // 顶部进度行：PowerShell 读取本地策略最长约 15 秒；单次阻塞调用无法中途停止，不设取消按钮。
+        if (m_toolbarProgress)
+        {
+            m_toolbarProgress->beginPolicyTask(QStringLiteral("正在读取本地 AppLocker 策略"));
+        }
         const auto failed = [guard](std::exception_ptr) {
             if (!guard) return;
             guard->m_appLockerReadPending = false;
+            // 读取失败：收起进度行上的读取阶段。
+            if (guard->m_toolbarProgress) guard->m_toolbarProgress->endPolicyTask();
             guard->setPolicyEditorBusy(false);
             if (guard) QMessageBox::warning(guard, QStringLiteral("编辑 AppLocker 策略"),
                 QStringLiteral("无法读取本地 AppLocker 策略。\n%1").arg(QStringLiteral("未返回额外错误信息。")));
@@ -1638,6 +1672,8 @@ namespace ks::misc
             [guard](const AppLockerXmlReadResult& result, std::uint64_t) {
                 if (!guard) return true;
                 guard->m_appLockerReadPending = false;
+                // 读取已返回：在打开编辑器或弹出失败提示之前收起读取阶段。
+                if (guard->m_toolbarProgress) guard->m_toolbarProgress->endPolicyTask();
                 if (!result.ok)
                 {
                     guard->setPolicyEditorBusy(false);
@@ -1974,28 +2010,24 @@ namespace ks::misc
         setPolicyEditorBusy(true);
         if (!guard) return;
         m_wdacReadPending = true;
-        auto* progress = new QProgressDialog(QStringLiteral("正在加载…"), QStringLiteral("取消"), 0, 0, this);
-        progress->setWindowTitle(QStringLiteral("编辑 WDAC 策略"));
-        progress->setAutoClose(false);
-        progress->setAutoReset(false);
-        progress->setMinimumDuration(0);
-        progress->setWindowModality(Qt::NonModal);
-        m_wdacLoadingDialog = progress;
-        const QPointer<QProgressDialog> loading(progress);
-        connect(progress, &QProgressDialog::canceled, this, [guard, loading]() {
-            if (!guard || !guard->m_wdacReadPending || guard->m_wdacLoadingDialog != loading) return;
-            guard->m_wdacReadPending = false;
-            guard->m_wdacXmlRead->cancel();
-            if (!guard) return;
-            guard->finishWdacLoadingDialog();
-            if (guard) guard->setPolicyEditorBusy(false);
-        });
-        progress->show();
+        // 顶部进度行代替原先的独立“正在加载”对话框，取消语义不变：
+        // 丢弃这次读取、放开编辑入口，不打开编辑器。进度行约 400ms 后才出现，小文件不会闪现。
+        if (m_toolbarProgress)
+        {
+            m_toolbarProgress->beginPolicyTask(QStringLiteral("正在读取 WDAC 策略文件"), [guard]() {
+                if (!guard || !guard->m_wdacReadPending) return;
+                guard->m_wdacReadPending = false;
+                guard->m_wdacXmlRead->cancel();
+                if (!guard) return;
+                guard->finishWdacLoadingProgress();
+                if (guard) guard->setPolicyEditorBusy(false);
+            });
+        }
         if (!guard) return;
         const auto failed = [guard, sourcePath](std::exception_ptr) {
             if (!guard) return;
             guard->m_wdacReadPending = false;
-            guard->finishWdacLoadingDialog();
+            guard->finishWdacLoadingProgress();
             if (!guard) return;
             guard->setPolicyEditorBusy(false);
             if (guard) QMessageBox::warning(guard, QStringLiteral("编辑 WDAC 策略"), QStringLiteral("无法读取：%1").arg(sourcePath));
@@ -2004,7 +2036,7 @@ namespace ks::misc
             [guard, sourcePath](const WdacXmlReadResult& result, std::uint64_t) {
                 if (!guard) return true;
                 guard->m_wdacReadPending = false;
-                guard->finishWdacLoadingDialog();
+                guard->finishWdacLoadingProgress();
                 if (!guard) return true;
                 if (!result.ok)
                 {
@@ -2067,9 +2099,16 @@ namespace ks::misc
             WdacXmlSaveRequest request{sourcePath, std::move(*acceptedParts)};
             const bool shouldDeploy = *deployRequested;
             guard->m_wdacSavePending = true;
+            // 顶部进度行：校验并原子保存源 XML；已接受的保存不可撤回，不设取消按钮。
+            if (guard->m_toolbarProgress)
+            {
+                guard->m_toolbarProgress->beginPolicyTask(QStringLiteral("正在保存 WDAC 策略文件"));
+            }
             const auto failed = [guard, sourcePath](std::exception_ptr) {
                 if (!guard) return;
                 guard->m_wdacSavePending = false;
+                // 保存结果未能回传：收起进度行上的保存阶段。
+                if (guard->m_toolbarProgress) guard->m_toolbarProgress->endPolicyTask();
                 guard->setPolicyEditorBusy(false);
                 if (guard) QMessageBox::warning(guard, QStringLiteral("编辑 WDAC 策略"),
                     QStringLiteral("保存结果未能回传，请重新读取源 XML 核对实际结果：%1").arg(sourcePath));
@@ -2079,6 +2118,8 @@ namespace ks::misc
                 [guard, sourcePath, shouldDeploy](const WdacXmlSaveResult& result, std::uint64_t) {
                     if (!guard) return true;
                     guard->m_wdacSavePending = false;
+                    // 保存已返回：在部署确认或结果提示之前收起保存阶段。
+                    if (guard->m_toolbarProgress) guard->m_toolbarProgress->endPolicyTask();
                     if (result.status == WdacXmlSaveResult::Status::Saved && shouldDeploy)
                     {
                         guard->deploySavedWdacPolicy(sourcePath); // Second confirmation only after successful atomic save.
@@ -3844,10 +3885,11 @@ namespace ks::misc
     {
         QWidget::changeEvent(event);
         if (event->type() != QEvent::LanguageChange) return;
-        // 进度行的自定义取消说明是已翻译文字，语言切换时重新取当前语言。
-        if (m_toolbarProgressStrip != nullptr)
+        // 进度行的自定义取消说明是已翻译文字，语言切换时重新取当前语言；
+        // 由显示决策方在刷新显示时套用，策略读写阶段不被覆盖。
+        if (m_toolbarProgress)
         {
-            m_toolbarProgressStrip->setCancelToolTip(ks::i18n::displayText(
+            m_toolbarProgress->setRefreshCancelToolTip(ks::i18n::displayText(
                 QStringLiteral("停止刷新，当前步骤结束后保留上次结果")));
         }
         const QPointer<ApplicationControlPage> guard(this);

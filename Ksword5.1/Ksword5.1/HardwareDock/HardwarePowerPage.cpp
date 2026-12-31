@@ -3,12 +3,16 @@
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"
+#include "../UI/FlowLayout.h"
 
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../theme.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 #include "../UI/TableInteractionSupport.h"
 
 #include <QAbstractItemView>
@@ -16,7 +20,6 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
-#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -414,7 +417,28 @@ HardwarePowerPage::HardwarePowerPage(QWidget* parent)
     initializeUi();
     initializeConnections();
     m_queryOperation = new ks::ui::AsyncOperation(this);
-    m_queryOperation->setStateChangedCallback([this]() { updateControlAvailability(); });
+    // 页内进度行插在结果区状态文字下方；默认隐藏，提交后约 400ms 才显示，短操作不闪烁。
+    m_progressStrip = ks::ui::InsertInlineProgressStripAfter(
+        this,
+        QStringLiteral("hardware_power_progress"),
+        m_statusLabel);
+    m_queryOperation->setStateChangedCallback([this]()
+        {
+            // 控制器回到空闲：查询或事务已收尾（含结果被丢弃的情况），结束进度行。
+            if (m_progressStrip != nullptr && !m_queryOperation->isBusy())
+            {
+                m_progressStrip->finish();
+            }
+            updateControlAvailability();
+        });
+    // 后台阶段进度（读取电源方案 → 读取 CPU 电源快照）由控制器合并后在 UI 线程投递。
+    m_queryOperation->setProgressCallback([this](const ks::ui::AsyncProgress& progress)
+        {
+            if (m_progressStrip != nullptr)
+            {
+                m_progressStrip->setProgress(progress);
+            }
+        });
 }
 
 HardwarePowerPage::~HardwarePowerPage()
@@ -473,16 +497,18 @@ void HardwarePowerPage::initializeUi()
         schemeGroup,
         QStringLiteral("hardware.power.scheme.group"),
         QStringLiteral("Windows 电源方案"));
-    auto* schemeLayout = new QGridLayout(schemeGroup);
+    // schemeLayout：方案分区的纵向布局，依次放分区说明与字段表单。
+    auto* schemeLayout = new QVBoxLayout(schemeGroup);
     ks::ui::StyleParameterSection(schemeGroup);
-    auto* schemeLabel = new QLabel(QStringLiteral("当前/目标方案"), schemeGroup);
-    language.bindText(
-        schemeLabel,
-        QStringLiteral("hardware.power.scheme.label"),
-        QStringLiteral("当前/目标方案"));
-    m_powerSchemeCombo = new QComboBox(schemeGroup);
+    ks::ui::SetParameterSectionDescription(schemeGroup, QStringLiteral("激活一个 Windows 自带的电源方案"));
+    // schemeForm：方案字段表单，下拉框与“应用电源方案”按钮排在同一行。
+    auto* schemeForm = new ks::ui::ParameterForm(schemeGroup);
+    schemeLayout->addWidget(schemeForm);
+    m_powerSchemeCombo = new QComboBox(schemeForm);
+    // 逐页引导目标：电源方案下拉框。
+    m_powerSchemeCombo->setProperty("ks_tour_target", QStringLiteral("ks_hardware_power_scheme"));
     ks::ui::StylePrimaryCombo(m_powerSchemeCombo);
-    m_applyPowerSchemeButton = new QPushButton(QStringLiteral("应用电源方案"), schemeGroup);
+    m_applyPowerSchemeButton = new QPushButton(QStringLiteral("应用电源方案"), schemeForm);
     language.bindText(
         m_applyPowerSchemeButton,
         QStringLiteral("hardware.power.scheme.apply"),
@@ -495,16 +521,19 @@ void HardwarePowerPage::initializeUi()
     m_restoreInitialStateButton = new QPushButton(
         QStringLiteral("一键还原首次状态"),
         schemeGroup);
+    // 逐页引导目标：一键还原首次状态按钮。
+    m_restoreInitialStateButton->setProperty("ks_tour_target", QStringLiteral("ks_hardware_power_restore"));
     language.bindText(
         m_restoreInitialStateButton,
         QStringLiteral("hardware.power.restore"),
         QStringLiteral("一键还原首次状态"));
     m_restoreInitialStateButton->setToolTip(
         QStringLiteral("把功耗墙、倍频、Turbo 等所有设置一键恢复到本页刚打开时的原始状态"));
-    schemeLayout->addWidget(schemeLabel, 0, 0);
-    schemeLayout->addWidget(m_powerSchemeCombo, 1, 0);
-    schemeLayout->addWidget(m_applyPowerSchemeButton, 2, 0);
-    schemeLayout->setColumnStretch(0, 1);
+    // 下拉框占据剩余宽度，应用按钮紧跟其后；选中方案后点按钮才会激活。
+    schemeForm->addField(
+        QStringLiteral("当前/目标方案"),
+        ks::ui::ParameterForm::combineFields({ m_powerSchemeCombo, m_applyPowerSchemeButton }, 0, schemeForm),
+        QStringLiteral("选中要激活的方案，点“应用电源方案”后生效"));
     contentLayout->addWidget(schemeGroup, 0);
 
     auto* snapshotGroup = new QGroupBox(QStringLiteral("CPU 能力与当前状态"), contentWidget);
@@ -532,18 +561,21 @@ void HardwarePowerPage::initializeUi()
     workspace->results()->addWidget(snapshotGroup, 1);
 
     auto* raplGroup = new QGroupBox(QStringLiteral("RAPL 功耗墙（PL1 / PL2）"), contentWidget);
+    // 逐页引导目标：功耗墙分区。
+    raplGroup->setProperty("ks_tour_target", QStringLiteral("ks_hardware_power_limits"));
     language.bindText(
         raplGroup,
         QStringLiteral("hardware.power.rapl.group"),
         QStringLiteral("RAPL 功耗墙（PL1 / PL2）"));
-    auto* raplLayout = new QGridLayout(raplGroup);
+    // raplLayout：功耗墙分区的纵向布局，依次放分区说明、字段表单与两个应用按钮。
+    auto* raplLayout = new QVBoxLayout(raplGroup);
     ks::ui::StyleParameterSection(raplGroup);
-    auto* pl1Label = new QLabel(QStringLiteral("PL1 长时功耗"), raplGroup);
-    auto* pl2Label = new QLabel(QStringLiteral("PL2 短时功耗"), raplGroup);
-    language.bindText(pl1Label, QStringLiteral("hardware.power.rapl.pl1"), QStringLiteral("PL1 长时功耗"));
-    language.bindText(pl2Label, QStringLiteral("hardware.power.rapl.pl2"), QStringLiteral("PL2 短时功耗"));
-    m_pl1Spin = new QDoubleSpinBox(raplGroup);
-    m_pl2Spin = new QDoubleSpinBox(raplGroup);
+    ks::ui::SetParameterSectionDescription(raplGroup, QStringLiteral("设置封装长时与短时功耗上限，点“应用 PL1 / PL2”生效"));
+    // raplForm：PL1/PL2 字段表单，每项功耗值后紧跟它自己的启用与 Clamp 开关。
+    auto* raplForm = new ks::ui::ParameterForm(raplGroup);
+    raplLayout->addWidget(raplForm);
+    m_pl1Spin = new QDoubleSpinBox(raplForm);
+    m_pl2Spin = new QDoubleSpinBox(raplForm);
     for (QDoubleSpinBox* spin : { m_pl1Spin, m_pl2Spin })
     {
         spin->setDecimals(3);
@@ -551,10 +583,10 @@ void HardwarePowerPage::initializeUi()
         spin->setSingleStep(1.0);
         spin->setSuffix(QStringLiteral(" W"));
     }
-    m_pl1EnableCheck = new QCheckBox(QStringLiteral("启用 PL1"), raplGroup);
-    m_pl1ClampCheck = new QCheckBox(QStringLiteral("允许 PL1 Clamp"), raplGroup);
-    m_pl2EnableCheck = new QCheckBox(QStringLiteral("启用 PL2"), raplGroup);
-    m_pl2ClampCheck = new QCheckBox(QStringLiteral("允许 PL2 Clamp"), raplGroup);
+    m_pl1EnableCheck = new QCheckBox(QStringLiteral("启用 PL1"), raplForm);
+    m_pl1ClampCheck = new QCheckBox(QStringLiteral("允许 PL1 Clamp"), raplForm);
+    m_pl2EnableCheck = new QCheckBox(QStringLiteral("启用 PL2"), raplForm);
+    m_pl2ClampCheck = new QCheckBox(QStringLiteral("允许 PL2 Clamp"), raplForm);
     language.bindText(m_pl1EnableCheck, QStringLiteral("hardware.power.rapl.pl1_enable"), QStringLiteral("启用 PL1"));
     language.bindText(m_pl1ClampCheck, QStringLiteral("hardware.power.rapl.pl1_clamp"), QStringLiteral("允许 PL1 Clamp"));
     language.bindText(m_pl2EnableCheck, QStringLiteral("hardware.power.rapl.pl2_enable"), QStringLiteral("启用 PL2"));
@@ -568,83 +600,90 @@ void HardwarePowerPage::initializeUi()
         QStringLiteral("把上面填写的 PL1（长时）/PL2（短时）功耗上限写入 CPU，单位瓦。MSR lock 置位后本页不会尝试清除；固件、Windows 电源管理或其他调校工具可能随时重写这些值。AMD 型号相关 SMU/PBO 暂不写入。"));
     m_raisePowerLimitsButton->setToolTip(
         QStringLiteral("把功耗上限拉到平台允许的最高值，相当于解除软件功耗限制；可能升温降频，请谨慎使用"));
-    raplLayout->addWidget(pl1Label, 0, 0);
-    // PL1/PL2 各自连续排列，开关跟随本项功耗值，避免四列表单横向溢出。
-    raplLayout->addWidget(m_pl1Spin, 1, 0);
-    raplLayout->addWidget(m_pl1EnableCheck, 2, 0);
-    raplLayout->addWidget(m_pl1ClampCheck, 3, 0);
-    raplLayout->addWidget(pl2Label, 4, 0);
-    raplLayout->addWidget(m_pl2Spin, 5, 0);
-    raplLayout->addWidget(m_pl2EnableCheck, 6, 0);
-    raplLayout->addWidget(m_pl2ClampCheck, 7, 0);
-    raplLayout->addWidget(m_applyPowerLimitsButton, 8, 0);
-    raplLayout->addWidget(m_raisePowerLimitsButton, 9, 0);
+    // PL1/PL2 各自连续排列，开关跟随本项功耗值；每个字段带一行说明。
+    raplForm->addField(QStringLiteral("PL1 长时功耗"), m_pl1Spin,
+        QStringLiteral("长时间负载允许的封装功耗上限，单位瓦"));
+    raplForm->addWideField(m_pl1EnableCheck,
+        QStringLiteral("勾选后处理器按上面的 PL1 限制长时功耗"));
+    raplForm->addWideField(m_pl1ClampCheck,
+        QStringLiteral("允许降到系统请求的频率以下来守住 PL1"));
+    raplForm->addField(QStringLiteral("PL2 短时功耗"), m_pl2Spin,
+        QStringLiteral("短时突发负载允许的封装功耗上限，单位瓦"));
+    raplForm->addWideField(m_pl2EnableCheck,
+        QStringLiteral("勾选后处理器按上面的 PL2 限制短时功耗"));
+    raplForm->addWideField(m_pl2ClampCheck,
+        QStringLiteral("允许降到系统请求的频率以下来守住 PL2"));
+    // raplActions：两个应用按钮，栏宽不足时自动换行，不横向溢出。
+    auto* raplActions = new ks::ui::FlowLayout(nullptr, 0, 8, 8);
+    raplActions->addWidget(m_applyPowerLimitsButton);
+    raplActions->addWidget(m_raisePowerLimitsButton);
+    raplLayout->addLayout(raplActions);
     contentLayout->addWidget(raplGroup, 0);
 
     auto* turboGroup = new QGroupBox(QStringLiteral("Turbo 与超频倍率"), contentWidget);
     language.bindText(turboGroup, QStringLiteral("hardware.power.turbo.group"), QStringLiteral("Turbo 与超频倍率"));
-    auto* turboLayout = new QGridLayout(turboGroup);
+    // turboLayout：睿频分区的纵向布局，依次放分区说明与字段表单。
+    auto* turboLayout = new QVBoxLayout(turboGroup);
     ks::ui::StyleParameterSection(turboGroup);
-    m_turboEnableCheck = new QCheckBox(QStringLiteral("启用 Intel Turbo Boost"), turboGroup);
+    ks::ui::SetParameterSectionDescription(turboGroup, QStringLiteral("睿频开关、睿频倍率与请求倍频各自单独应用"));
+    // turboForm：三项各带自己的应用按钮，按钮与字段排在同一行，只提交本行的值。
+    auto* turboForm = new ks::ui::ParameterForm(turboGroup);
+    turboLayout->addWidget(turboForm);
+    m_turboEnableCheck = new QCheckBox(QStringLiteral("启用 Intel Turbo Boost"), turboForm);
     language.bindText(m_turboEnableCheck, QStringLiteral("hardware.power.turbo.enable"), QStringLiteral("启用 Intel Turbo Boost"));
-    m_applyTurboButton = new QPushButton(QStringLiteral("应用 Turbo 开关"), turboGroup);
+    m_applyTurboButton = new QPushButton(QStringLiteral("应用 Turbo 开关"), turboForm);
     language.bindText(m_applyTurboButton, QStringLiteral("hardware.power.turbo.apply"), QStringLiteral("应用 Turbo 开关"));
     m_applyTurboButton->setToolTip(QStringLiteral("打开或关闭 Intel 睿频加速（Turbo Boost）"));
-    auto* ratioLabel = new QLabel(QStringLiteral("全档位 Turbo Ratio"), turboGroup);
-    language.bindText(ratioLabel, QStringLiteral("hardware.power.turbo.ratio"), QStringLiteral("全档位 Turbo Ratio"));
-    m_turboRatioSpin = new QSpinBox(turboGroup);
+    m_turboRatioSpin = new QSpinBox(turboForm);
     m_turboRatioSpin->setRange(1, 255);
     m_turboRatioSpin->setSuffix(QStringLiteral(" x"));
-    m_applyTurboRatioButton = new QPushButton(QStringLiteral("应用超频倍率"), turboGroup);
+    m_applyTurboRatioButton = new QPushButton(QStringLiteral("应用超频倍率"), turboForm);
     language.bindText(m_applyTurboRatioButton, QStringLiteral("hardware.power.turbo.ratio_apply"), QStringLiteral("应用超频倍率"));
     m_applyTurboRatioButton->setToolTip(
         QStringLiteral("把设定的全核睿频倍率写入 CPU（超频操作，风险较高，可能导致不稳定或死机）"));
-    turboLayout->addWidget(m_turboEnableCheck, 0, 0);
-    turboLayout->addWidget(m_applyTurboButton, 1, 0);
-    turboLayout->addWidget(ratioLabel, 2, 0);
-    turboLayout->addWidget(m_turboRatioSpin, 3, 0);
-    turboLayout->addWidget(m_applyTurboRatioButton, 4, 0);
-    auto* requestedMultiplierLabel = new QLabel(
-        QStringLiteral("请求倍频（IA32_PERF_CTL）"),
-        turboGroup);
-    language.bindText(
-        requestedMultiplierLabel,
-        QStringLiteral("hardware.power.turbo.requested_multiplier"),
-        QStringLiteral("请求倍频（IA32_PERF_CTL）"));
-    m_requestedMultiplierSpin = new QSpinBox(turboGroup);
+    m_requestedMultiplierSpin = new QSpinBox(turboForm);
     m_requestedMultiplierSpin->setRange(1, 255);
     m_requestedMultiplierSpin->setSuffix(QStringLiteral(" x"));
     m_applyRequestedMultiplierButton = new QPushButton(
         QStringLiteral("应用请求倍频"),
-        turboGroup);
+        turboForm);
     language.bindText(
         m_applyRequestedMultiplierButton,
         QStringLiteral("hardware.power.turbo.requested_multiplier_apply"),
         QStringLiteral("应用请求倍频"));
     m_applyRequestedMultiplierButton->setToolTip(
         QStringLiteral("向 CPU 写入请求的运行倍频（IA32_PERF_CTL 寄存器）"));
-    requestedMultiplierLabel->setWordWrap(true);
-    turboLayout->addWidget(requestedMultiplierLabel, 5, 0);
-    turboLayout->addWidget(m_requestedMultiplierSpin, 6, 0);
-    turboLayout->addWidget(m_applyRequestedMultiplierButton, 7, 0);
+    // 开关行：复选框占据剩余宽度，应用按钮紧跟其后。
+    turboForm->addWideField(
+        ks::ui::ParameterForm::combineFields({ m_turboEnableCheck, m_applyTurboButton }, 0, turboForm),
+        QStringLiteral("勾选为打开睿频，取消勾选为关闭，点右侧按钮生效"));
+    // 倍率行：数值框与应用按钮同排，倍率单位为倍。
+    turboForm->addField(
+        QStringLiteral("全档位 Turbo Ratio"),
+        ks::ui::ParameterForm::combineFields({ m_turboRatioSpin, m_applyTurboRatioButton }, 0, turboForm),
+        QStringLiteral("所有睿频档位共用的倍率上限，单位为倍"));
+    // requestedMultiplierRow：请求倍频行，寄存器名只放在悬停提示里。
+    ks::ui::ParameterFieldRow* requestedMultiplierRow = turboForm->addField(
+        QStringLiteral("请求倍频"),
+        ks::ui::ParameterForm::combineFields(
+            { m_requestedMultiplierSpin, m_applyRequestedMultiplierButton }, 0, turboForm),
+        QStringLiteral("请求处理器运行的倍频，系统调度之后可能改写"));
+    requestedMultiplierRow->setToolTip(QStringLiteral("IA32_PERF_CTL"));
     contentLayout->addWidget(turboGroup, 0);
 
     auto* hwpGroup = new QGroupBox(QStringLiteral("Intel Speed Shift / HWP"), contentWidget);
     language.bindText(hwpGroup, QStringLiteral("hardware.power.hwp.group"), QStringLiteral("Intel Speed Shift / HWP"));
-    auto* hwpLayout = new QGridLayout(hwpGroup);
+    // hwpLayout：HWP 分区的纵向布局，依次放分区说明、字段表单与应用按钮。
+    auto* hwpLayout = new QVBoxLayout(hwpGroup);
     ks::ui::StyleParameterSection(hwpGroup);
-    auto* hwpMinimumLabel = new QLabel(QStringLiteral("最小性能"), hwpGroup);
-    auto* hwpMaximumLabel = new QLabel(QStringLiteral("最大性能"), hwpGroup);
-    auto* hwpDesiredLabel = new QLabel(QStringLiteral("期望性能（0=自动）"), hwpGroup);
-    auto* hwpEppLabel = new QLabel(QStringLiteral("EPP（0=性能，255=节能）"), hwpGroup);
-    language.bindText(hwpMinimumLabel, QStringLiteral("hardware.power.hwp.minimum"), QStringLiteral("最小性能"));
-    language.bindText(hwpMaximumLabel, QStringLiteral("hardware.power.hwp.maximum"), QStringLiteral("最大性能"));
-    language.bindText(hwpDesiredLabel, QStringLiteral("hardware.power.hwp.desired"), QStringLiteral("期望性能（0=自动）"));
-    language.bindText(hwpEppLabel, QStringLiteral("hardware.power.hwp.epp"), QStringLiteral("EPP（0=性能，255=节能）"));
-    m_hwpMinimumSpin = new QSpinBox(hwpGroup);
-    m_hwpMaximumSpin = new QSpinBox(hwpGroup);
-    m_hwpDesiredSpin = new QSpinBox(hwpGroup);
-    m_hwpEppSpin = new QSpinBox(hwpGroup);
+    ks::ui::SetParameterSectionDescription(hwpGroup, QStringLiteral("设置硬件自动调频的性能范围与能效偏好"));
+    // hwpForm：四个性能字段的表单，取值范围都是 0 到 255。
+    auto* hwpForm = new ks::ui::ParameterForm(hwpGroup);
+    hwpLayout->addWidget(hwpForm);
+    m_hwpMinimumSpin = new QSpinBox(hwpForm);
+    m_hwpMaximumSpin = new QSpinBox(hwpForm);
+    m_hwpDesiredSpin = new QSpinBox(hwpForm);
+    m_hwpEppSpin = new QSpinBox(hwpForm);
     for (QSpinBox* spin : { m_hwpMinimumSpin, m_hwpMaximumSpin, m_hwpDesiredSpin, m_hwpEppSpin })
     {
         spin->setRange(0, 255);
@@ -653,19 +692,24 @@ void HardwarePowerPage::initializeUi()
     language.bindText(m_applyHwpButton, QStringLiteral("hardware.power.hwp.apply"), QStringLiteral("应用到全部逻辑处理器"));
     m_applyHwpButton->setToolTip(
         QStringLiteral("把上方 Speed Shift/HWP 的最小、最大、期望性能与能效偏好应用到所有 CPU 逻辑核心"));
-    hwpLayout->addWidget(hwpMinimumLabel, 0, 0);
-    // HWP 从两组横排字段收为单列，各字段的取值范围和业务含义不变。
-    hwpLayout->addWidget(m_hwpMinimumSpin, 1, 0);
-    hwpLayout->addWidget(hwpMaximumLabel, 2, 0);
-    hwpLayout->addWidget(m_hwpMaximumSpin, 3, 0);
-    hwpDesiredLabel->setWordWrap(true);
-    hwpLayout->addWidget(hwpDesiredLabel, 4, 0);
-    hwpLayout->addWidget(m_hwpDesiredSpin, 5, 0);
-    hwpEppLabel->setWordWrap(true);
-    hwpLayout->addWidget(hwpEppLabel, 6, 0);
-    hwpLayout->addWidget(m_hwpEppSpin, 7, 0);
-    hwpLayout->addWidget(m_applyHwpButton, 8, 0);
+    // HWP 字段单列排列，各字段的取值范围和业务含义不变。
+    hwpForm->addField(QStringLiteral("最小性能"), m_hwpMinimumSpin,
+        QStringLiteral("处理器可降到的最低性能等级，0 到 255"));
+    hwpForm->addField(QStringLiteral("最大性能"), m_hwpMaximumSpin,
+        QStringLiteral("处理器可升到的最高性能等级，0 到 255"));
+    hwpForm->addField(QStringLiteral("期望性能"), m_hwpDesiredSpin,
+        QStringLiteral("希望保持的性能等级，0 表示由硬件自动选择"));
+    // eppRow：能效偏好行，寄存器字段名只放在悬停提示里。
+    ks::ui::ParameterFieldRow* eppRow = hwpForm->addField(QStringLiteral("能效偏好"), m_hwpEppSpin,
+        QStringLiteral("0 偏向性能，255 偏向节能"));
+    eppRow->setToolTip(QStringLiteral("EPP"));
+    // hwpActions：应用按钮行，栏宽不足时自动换行。
+    auto* hwpActions = new ks::ui::FlowLayout(nullptr, 0, 8, 8);
+    hwpActions->addWidget(m_applyHwpButton);
+    hwpLayout->addLayout(hwpActions);
     contentLayout->addWidget(hwpGroup, 0);
+    // 四个分区的表单共用同一标签列宽，字段左缘对齐。
+    ks::ui::ParameterForm::alignLabelColumns({ schemeForm, raplForm, turboForm, hwpForm });
 
     // 风险说明改为常驻文字：每次点击“应用”时仍会弹出确认框，
     // 不再要求先勾选确认框才能解锁按钮（重复门槛，且忘记勾选只会得到一句报错）。
@@ -681,11 +725,10 @@ void HardwarePowerPage::initializeUi()
         QStringLiteral("注意：提高功耗/倍率可能导致过热、降频、数据错误、死机或硬件寿命下降；请先保存工作并准备好恢复方案。"));
     contentLayout->insertWidget(1, riskNoticeLabel); // 风险始终位于参数前部，不收入折叠区。
 
-    // 四个调节组保持原控件与参数语义，各组按自然高度纵向排列。
-    for (QGridLayout* groupLayout : { schemeLayout, raplLayout, turboLayout, hwpLayout })
+    // 四个调节组保持原控件与参数语义，各组按自然高度纵向排列；表单与按钮行间隔 8px。
+    for (QVBoxLayout* groupLayout : { schemeLayout, raplLayout, turboLayout, hwpLayout })
     {
-        groupLayout->setHorizontalSpacing(8);
-        groupLayout->setVerticalSpacing(8);
+        groupLayout->setSpacing(8);
     }
     const QList<QWidget*> controls { m_powerSchemeCombo, m_applyPowerSchemeButton, m_refreshAllButton,
         m_restoreInitialStateButton, m_pl1Spin, m_pl2Spin, m_applyPowerLimitsButton, m_raisePowerLimitsButton,
@@ -782,16 +825,25 @@ void HardwarePowerPage::refreshAll()
         applyPowerSchemesSnapshot(result.schemes);
         applySnapshotToUi(result.cpu);
     };
-    m_queryOperation->submit<int, Result>(0, [](int, const ks::ui::AsyncOperationToken& token) {
+    const std::uint64_t refreshTicket = m_queryOperation->submit<int, Result>(0, [](int, const ks::ui::AsyncOperationToken& token) {
         Result result;
+        // 阶段 1/2：枚举 Windows 电源方案（逐项读取友好名称，可能需要数秒）。
+        token.reportProgress(0, 0, QStringLiteral("正在读取电源方案"), 0, 2);
         result.schemes = collectPowerSchemeSnapshot(&token);
         if (!token.isCanceled())
         {
+            // 阶段 2/2：经驱动读取 CPU 电源快照。
+            token.reportProgress(0, 0, QStringLiteral("正在读取 CPU 电源快照"), 1, 2);
             const ksword::ark::DriverClient client;
             result.cpu = client.queryCpuPowerState();
         }
         return result;
     }, [this, consume](const Result& result, std::uint64_t ticket) {
+        // 结果已返回：先结束进度行（右键菜单打开时结果延后落表，后台工作已完成）。
+        if (m_progressStrip != nullptr)
+        {
+            m_progressStrip->finish();
+        }
         const QPointer<HardwarePowerPage> guard(this);
         if (ks::ui::DeferTableUiCommitIfContextMenuOpen(this, QStringLiteral("hardware-power-query"),
             {m_snapshotTable}, [guard, result, consume, ticket]() {
@@ -802,6 +854,10 @@ void HardwarePowerPage::refreshAll()
         consume(result);
         return true;
     }, [this](std::exception_ptr failure) {
+        if (m_progressStrip != nullptr)
+        {
+            m_progressStrip->finish();
+        }
         m_queryPending = false;
         ksword::ark::CpuPowerResult result;
         try { if (failure) std::rethrow_exception(failure); }
@@ -809,6 +865,11 @@ void HardwarePowerPage::refreshAll()
         catch (...) {}
         applySnapshotToUi(result);
     });
+    // 已被控制器接受才开始进度行；总量未知，阶段信息由后台逐步报告。
+    if (refreshTicket != 0 && m_progressStrip != nullptr)
+    {
+        m_progressStrip->start(QStringLiteral("正在读取电源方案"), 0);
+    }
 }
 
 namespace
@@ -1115,6 +1176,11 @@ void HardwarePowerPage::restoreInitialState()
         [](int, const ks::ui::AsyncOperationToken&) {
             return ksword::ark::DriverClient().queryCpuPowerState();
         }, [this, consume](const ksword::ark::CpuPowerResult& result, std::uint64_t ticket) {
+            // 快照已返回：先结束进度行，随后弹出还原确认框。
+            if (m_progressStrip != nullptr)
+            {
+                m_progressStrip->finish();
+            }
             const QPointer<HardwarePowerPage> guard(this);
             if (ks::ui::DeferTableUiCommitIfContextMenuOpen(this,
                 QStringLiteral("hardware-power-restore-query"), {m_snapshotTable},
@@ -1126,6 +1192,10 @@ void HardwarePowerPage::restoreInitialState()
             consume(result);
             return true;
         }, [this](std::exception_ptr) {
+            if (m_progressStrip != nullptr)
+            {
+                m_progressStrip->finish();
+            }
             m_queryPending = false;
             m_restorePreparing = false;
             m_hasSnapshot = false;
@@ -1137,6 +1207,11 @@ void HardwarePowerPage::restoreInitialState()
         m_queryPending = false;
         m_restorePreparing = false;
         reportPowerTransactionUnavailable(false);
+    }
+    else if (m_progressStrip != nullptr)
+    {
+        // 还原前先读取最新 CPU 电源快照：单次驱动查询，总量未知，显示忙碌滑块。
+        m_progressStrip->start(QStringLiteral("正在读取 CPU 电源快照"), 0);
     }
     updateControlAvailability();
 }
@@ -1938,6 +2013,11 @@ void HardwarePowerPage::submitPowerTransaction(const HardwarePowerTransactionReq
     const auto ticket = m_queryOperation->submitTransaction<HardwarePowerTransactionRequest,
         HardwarePowerTransactionResult>(request, runPowerTransaction,
         [this](const HardwarePowerTransactionResult& result, std::uint64_t ticket) {
+            // 事务回执已返回：先结束进度行，再落表或弹出失败说明。
+            if (m_progressStrip != nullptr)
+            {
+                m_progressStrip->finish();
+            }
             const QPointer<HardwarePowerPage> guard(this);
             if (ks::ui::DeferTableUiCommitIfContextMenuOpen(this,
                 QStringLiteral("hardware-power-transaction"), {m_snapshotTable},
@@ -1949,6 +2029,10 @@ void HardwarePowerPage::submitPowerTransaction(const HardwarePowerTransactionReq
             consumePowerTransaction(result);
             return true;
         }, [this](std::exception_ptr) {
+            if (m_progressStrip != nullptr)
+            {
+                m_progressStrip->finish();
+            }
             m_transactionPending = false;
             reportPowerTransactionUnavailable(true);
         });
@@ -1957,7 +2041,15 @@ void HardwarePowerPage::submitPowerTransaction(const HardwarePowerTransactionReq
         m_transactionPending = false;
         reportPowerTransactionUnavailable(false);
     }
-    else m_transactionPending = true;
+    else
+    {
+        m_transactionPending = true;
+        // 电源事务（切换方案或写入 CPU 调节）已提交、不可取消：只显示忙碌状态与用时。
+        if (m_progressStrip != nullptr)
+        {
+            m_progressStrip->start(QStringLiteral("正在应用电源设置"), 0);
+        }
+    }
     updateControlAvailability();
 }
 

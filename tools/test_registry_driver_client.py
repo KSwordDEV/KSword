@@ -15,11 +15,11 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import uuid
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = ROOT / "Ksword5.1/Ksword5.1/ArkDriverClient"
+OUTPUT = ROOT / "artifacts/registry-driver-client-tests"
 
 HARNESS = r"""
 #define NOMINMAX
@@ -32,6 +32,7 @@ HARNESS = r"""
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #include "driver/KswordArkRegistryIoctl.h"
 static_assert(sizeof(unsigned long) == 4 && sizeof(wchar_t) == 2, "Windows protocol ABI required");
@@ -121,6 +122,39 @@ int main() {
         reset(); rejected(client.renameRegistryValue(key, L"v", name), error);
         reset(); rejected(client.renameRegistryKey(key, name), error);
     }
+    // Registry value names are case-insensitive: set-new-then-delete-old on the
+    // same name destroys the value, so these requests must never reach R0.
+    const std::wstring maxName(255, L'v');
+    const std::pair<std::wstring, std::wstring> sameNames[] = {
+        {L"Probe", L"Probe"}, {L"Probe", L"PROBE"}, {L"", L""},
+        {L"\u00e9t\u00e9", L"\u00c9T\u00c9"}, {maxName, std::wstring(255, L'V')}};
+    for (const auto& names : sameNames) {
+        reset(); const auto result = client.renameRegistryValue(key, names.first, names.second);
+        rejected(result, ERROR_ALREADY_EXISTS);
+        assert(result.status == KSWORD_ARK_REGISTRY_OPERATION_STATUS_ALREADY_EXISTS);
+    }
+    const std::pair<std::wstring, std::wstring> differentNames[] = {
+        {L"Probe", L"Probe2"}, {L"Probe2", L"Probe"}, {L"", L"Probe"}, {L"Probe", L""}, {maxName, std::wstring(254, L'v')}};
+    for (const auto& names : differentNames) {
+        reset(); const auto result = client.renameRegistryValue(key, names.first, names.second);
+        assert(result.io.ok && result.status == KSWORD_ARK_REGISTRY_OPERATION_STATUS_SUCCESS && calls == 1);
+        assert(lastCode == IOCTL_KSWORD_ARK_RENAME_REGISTRY_VALUE && transmitted.size() == sizeof(KSWORD_ARK_RENAME_REGISTRY_VALUE_REQUEST));
+        const auto* request = reinterpret_cast<const KSWORD_ARK_RENAME_REGISTRY_VALUE_REQUEST*>(transmitted.data());
+        assert(std::wstring(request->keyPath) == key);
+        assert(std::wstring(request->oldValueName) == names.first && std::wstring(request->newValueName) == names.second); ++cases;
+    }
+    // A driver-side refusal must stay a failure and keep its NTSTATUS for the user.
+    reset(); fillResponse = [](unsigned long, void* output, unsigned long) {
+        auto* response = static_cast<KSWORD_ARK_REGISTRY_OPERATION_RESPONSE*>(output);
+        response->version = KSWORD_ARK_REGISTRY_PROTOCOL_VERSION;
+        response->status = KSWORD_ARK_REGISTRY_OPERATION_STATUS_ALREADY_EXISTS;
+        response->lastStatus = static_cast<long>(0xC0000035UL);
+    };
+    { const auto result = client.renameRegistryValue(key, L"Probe", L"Other");
+      assert(result.status == KSWORD_ARK_REGISTRY_OPERATION_STATUS_ALREADY_EXISTS);
+      assert(result.lastStatus == static_cast<long>(0xC0000035UL));
+      assert(result.io.message.find("c0000035") != std::string::npos);
+      assert(result.io.message.find("already exists") != std::string::npos); ++cases; }
     for (const unsigned length : {4097U, 65536U}) {
         reset(); rejected(client.setRegistryValue(key, L"v", REG_BINARY,
             std::vector<std::uint8_t>(length, 0xA5)), ERROR_INSUFFICIENT_BUFFER);
@@ -259,19 +293,16 @@ def main() -> None:
         raise SystemExit(f"C++ compiler unavailable: {args.cxx}")
     environment = os.environ.copy()
     environment["PATH"] = str(Path(compiler).parent) + os.pathsep + environment.get("PATH", "")
-    temporary_root = ROOT / "work/registry-client-tests"
-    temporary_root.mkdir(parents=True, exist_ok=True)
-    temporary = temporary_root / f"case-{uuid.uuid4().hex}"
-    temporary.mkdir()
+    # 固定输出目录，只供本脚本使用；artifacts/ 已被仓库忽略，结束时整目录清除。
+    OUTPUT.mkdir(parents=True, exist_ok=True)
     try:
-        source = temporary / "regression.cpp"
-        binary = temporary / "regression.exe"
+        source = OUTPUT / "regression.cpp"
+        binary = OUTPUT / "regression.exe"
         source.write_text(production(), encoding="utf-8")
         subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "shared"), str(source), "-o", str(binary)], check=True, env=environment)
         subprocess.run([str(binary)], check=True, env=environment)
     finally:
-        if temporary.resolve().is_relative_to(temporary_root.resolve()):
-            shutil.rmtree(temporary)
+        shutil.rmtree(OUTPUT)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,12 @@
 #include "VirtualLocationPage.h"
 #include "../../UI/AsyncOperation.h"
+#include "../../UI/InlineProgressStrip.h"
+#include "../../UI/InlineProgressRun.h"
 #include <tuple>
 #include "../../UI/PrimaryPageStyle.h"
 #include "../../UI/ParameterWorkspace.h"
+#include "../../UI/ParameterForm.h"     // 虚拟坐标分区的字段行与说明行。
+#include "../../UI/EnumValueCombo.h"    // 坐标系下拉框：每个坐标系带一句说明。
 #include "../../UI/ToolbarMetrics.h"
 
 #include "../../Internationalization/LanguageManager.h"
@@ -13,7 +17,6 @@
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QEvent>
-#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -41,7 +44,10 @@ namespace
         Scope, Status, LiveFixIdle, Refresh, QueryLiveFix, Input, SystemLabel,
         PresetLabel, LatitudeLabel, LongitudeLabel, AltitudeLabel, AccuracyLabel,
         Action, ForceProvider, Apply, Clear, UseLiveFix, RestartService, Idle,
-        Wgs84, Gcj02, Bd09, NoPreset, Conversion
+        Wgs84, Gcj02, Bd09, NoPreset, Conversion,
+        // 以下为虚拟坐标分区说明、坐标系选项说明与字段说明行，顺序必须与 kVirtualLocationBody 末尾一致。
+        InputNote, Wgs84Help, Gcj02Help, Bd09Help, PresetHelp,
+        LatitudeHelp, LongitudeHelp, AltitudeHelp, AccuracyHelp
     };
     struct VirtualLocationBodyEntry
     {
@@ -59,12 +65,13 @@ namespace
         {"ks_virtual_location_refresh", "misc.virtual_location.refresh", "刷新状态", true},
         {"ks_virtual_location_query_live_fix", "misc.virtual_location.livefix.query", "读取实况定位", true},
         {"ks_virtual_location_input", "misc.virtual_location.input.title", "虚拟坐标", false},
-        {"ks_virtual_location_system_label", "misc.virtual_location.input.system", "坐标系：", false},
-        {"ks_virtual_location_preset_label", "misc.virtual_location.input.preset", "预设点：", false},
-        {"ks_virtual_location_latitude_label", "misc.virtual_location.input.latitude", "纬度：", false},
-        {"ks_virtual_location_longitude_label", "misc.virtual_location.input.longitude", "经度：", false},
-        {"ks_virtual_location_altitude_label", "misc.virtual_location.input.altitude", "海拔：", false},
-        {"ks_virtual_location_accuracy_label", "misc.virtual_location.input.accuracy", "误差半径：", false},
+        // 字段标签改由 ParameterForm 创建：不带冒号的源文，按源文翻译，objectName 保持原值。
+        {"ks_virtual_location_system_label", "", "坐标系", false},
+        {"ks_virtual_location_preset_label", "", "预设点", false},
+        {"ks_virtual_location_latitude_label", "", "纬度", false},
+        {"ks_virtual_location_longitude_label", "", "经度", false},
+        {"ks_virtual_location_altitude_label", "", "海拔", false},
+        {"ks_virtual_location_accuracy_label", "", "误差半径", false},
         {"ks_virtual_location_action", "misc.virtual_location.action.title", "操作", false},
         {"ks_virtual_location_provider_state", "misc.virtual_location.action.provider_state", "Windows 位置提供程序：尚未查询", false},
         {"ks_virtual_location_apply", "misc.virtual_location.action.apply", "应用虚拟定位", true},
@@ -76,7 +83,19 @@ namespace
         {"ksVirtualLocationSystemCombo", "", "GCJ-02（高德 / 腾讯地图坐标）", false},
         {"ksVirtualLocationSystemCombo", "", "BD-09（百度地图坐标）", false},
         {"ksVirtualLocationPresetCombo", "", "（不使用预设点）", false},
-        {"ks_virtual_location_conversion", "", "", false}
+        {"ks_virtual_location_conversion", "", "", false},
+        // 分区说明：写明坐标按哪个坐标系填写、何时写入系统。
+        {"ks_virtual_location_input_note", "", "坐标按所选坐标系填写，点击“应用虚拟定位”后写入系统", false},
+        // 坐标系选项说明：选中后显示在坐标系下方，三项共用同一个说明行。
+        {"ks_virtual_location_system_help", "", "GPS 与 Windows 使用的原始坐标，写入时不换算", false},
+        {"ks_virtual_location_system_help", "", "高德、腾讯地图使用的坐标，写入前换算为 WGS-84", false},
+        {"ks_virtual_location_system_help", "", "百度地图使用的坐标，写入前换算为 WGS-84", false},
+        // 字段说明行：单位、范围与填入方式。
+        {"ks_virtual_location_preset_help", "", "选择内置地点后自动填入经纬度和海拔", false},
+        {"ks_virtual_location_latitude_help", "", "单位为度，范围 -90 到 90，北纬为正", false},
+        {"ks_virtual_location_longitude_help", "", "单位为度，范围 -180 到 180，东经为正", false},
+        {"ks_virtual_location_altitude_help", "", "单位为米，范围 -1000 到 100000", false},
+        {"ks_virtual_location_accuracy_help", "", "单位为米，同时作为水平与海拔的误差范围", false}
     };
     const VirtualLocationBodyEntry& virtualLocationBodyEntry(VirtualLocationBodyText id)
     {
@@ -103,6 +122,29 @@ namespace
         target->setObjectName(virtualLocationBodyTarget(id));
         ks::i18n::LanguageManager::instance().bindText(target,
             QString::fromLatin1(entry.key), virtualLocationBodySource(id));
+    }
+    // tagVirtualLocationRow：
+    // - 作用：给 ParameterForm 创建的标签与说明行设置原有的稳定 objectName，让全局搜索仍能定位；
+    // - 调用方式：addField 之后立即调用；
+    // - 传入：row 为字段行句柄（可为空，空时跳过）；labelId 为标签文字编号；helpId 为说明行文字编号；
+    // - 传出：无。
+    void tagVirtualLocationRow(
+        ks::ui::ParameterFieldRow* const row,
+        const VirtualLocationBodyText labelId,
+        const VirtualLocationBodyText helpId)
+    {
+        if (row == nullptr)
+        {
+            return;
+        }
+        if (row->label() != nullptr)
+        {
+            row->label()->setObjectName(virtualLocationBodyTarget(labelId));
+        }
+        if (row->helpLabel() != nullptr)
+        {
+            row->helpLabel()->setObjectName(virtualLocationBodyTarget(helpId));
+        }
     }
     constexpr char kVirtualLocationRawSearchPrefix[] = "ks_virtual_location_diagnostics";
     constexpr double kInitialLatitude = 39.909187;
@@ -236,7 +278,7 @@ namespace ks::misc
     QVector<ks::ui::PageSearchBodyText> VirtualLocationPage::coldSearchBody()
     {
         QVector<ks::ui::PageSearchBodyText> body;
-        body.reserve(42);
+        body.reserve(51);
         const auto append = [&body](VirtualLocationBodyText id, const QStringList& groups = {})
         {
             body.append({virtualLocationBodyText(id), virtualLocationBodyTarget(id), groups,
@@ -245,10 +287,13 @@ namespace ks::misc
         append(VirtualLocationBodyText::Scope);
         append(VirtualLocationBodyText::Input);
         const QStringList input{virtualLocationBodyText(VirtualLocationBodyText::Input)};
-        append(VirtualLocationBodyText::SystemLabel, input);
+        // 虚拟坐标分区按真实创建顺序：分区说明 → 字段控件 → 字段标签 → 说明行。
+        append(VirtualLocationBodyText::InputNote, input);
         for (const auto id : {VirtualLocationBodyText::Wgs84, VirtualLocationBodyText::Gcj02,
             VirtualLocationBodyText::Bd09}) append(id, input);
-        append(VirtualLocationBodyText::PresetLabel, input);
+        append(VirtualLocationBodyText::SystemLabel, input);
+        // 坐标系说明行初始显示第一项（WGS-84）的说明。
+        append(VirtualLocationBodyText::Wgs84Help, input);
         append(VirtualLocationBodyText::NoPreset, input);
         int presetCount = 0;
         const auto* presets = virtual_location::presetLocations(&presetCount);
@@ -256,8 +301,16 @@ namespace ks::misc
             body.append({ks::i18n::text(QString::fromLatin1(presets[index].nameKey),
                 QString::fromUtf8(presets[index].nameText)),
                 virtualLocationBodyTarget(VirtualLocationBodyText::NoPreset), input, false});
-        for (const auto id : {VirtualLocationBodyText::LatitudeLabel, VirtualLocationBodyText::LongitudeLabel,
-            VirtualLocationBodyText::AltitudeLabel, VirtualLocationBodyText::AccuracyLabel}) append(id, input);
+        append(VirtualLocationBodyText::PresetLabel, input);
+        append(VirtualLocationBodyText::PresetHelp, input);
+        append(VirtualLocationBodyText::LatitudeLabel, input);
+        append(VirtualLocationBodyText::LatitudeHelp, input);
+        append(VirtualLocationBodyText::LongitudeLabel, input);
+        append(VirtualLocationBodyText::LongitudeHelp, input);
+        append(VirtualLocationBodyText::AltitudeLabel, input);
+        append(VirtualLocationBodyText::AltitudeHelp, input);
+        append(VirtualLocationBodyText::AccuracyLabel, input);
+        append(VirtualLocationBodyText::AccuracyHelp, input);
         body.append({ks::i18n::sourceText(conversionPreviewText(initialInputCoordinate(), CoordinateSystem::Wgs84)),
             virtualLocationBodyTarget(VirtualLocationBodyText::Conversion), input, false});
         append(VirtualLocationBodyText::Action);
@@ -295,6 +348,8 @@ namespace ks::misc
             if (m_statusPending && !m_statusOperation->isInFlight())
             {
                 m_statusPending = false;
+                // 状态读取没有回执就结束：收起状态读取的进度行。
+                ks::ui::FinishInlineProgressOwner(m_progressStrip, QStringLiteral("location_status"));
                 setBusy(false);
                 showAsyncFailure();
             }
@@ -303,6 +358,8 @@ namespace ks::misc
             if (m_mutationPending && !m_mutationOperation->isInFlight())
             {
                 m_mutationPending = false;
+                // 修改事务没有回执就结束：收起修改事务的进度行。
+                ks::ui::FinishInlineProgressOwner(m_progressStrip, QStringLiteral("location_change"));
                 setBusy(false);
                 showAsyncFailure();
             }
@@ -320,7 +377,10 @@ namespace ks::misc
     void VirtualLocationPage::showEvent(QShowEvent* event)
     {
         QWidget::showEvent(event);
-        refreshStatus();
+        // 只有首次显示的状态读取显示进度行；之后重新显示时的读取保持安静。
+        const bool firstStatusRead = !m_initialStatusShown;
+        m_initialStatusShown = true;
+        refreshStatus(firstStatusRead);
     }
 
     void VirtualLocationPage::changeEvent(QEvent* event)
@@ -457,71 +517,106 @@ namespace ks::misc
         auto* inputGroup = new QGroupBox(this);
         ks::ui::StylePrimaryGroup(inputGroup);
         bindVirtualLocationBody(inputGroup, VirtualLocationBodyText::Input);
-        auto* inputLayout = new QGridLayout(inputGroup);
-        inputLayout->setHorizontalSpacing(10);
-        inputLayout->setVerticalSpacing(8);
+        // inputLayout：分区布局，先放分区说明，再放字段表单。
+        auto* inputLayout = new QVBoxLayout(inputGroup);
+        QLabel* const inputNoteLabel = ks::ui::SetParameterSectionDescription(
+            inputGroup,
+            virtualLocationBodySource(VirtualLocationBodyText::InputNote)); // inputNoteLabel：分区说明行。
+        if (inputNoteLabel != nullptr)
+        {
+            inputNoteLabel->setObjectName(virtualLocationBodyTarget(VirtualLocationBodyText::InputNote));
+        }
+        // inputForm：坐标系、预设点与四个坐标数值的字段表单，每行下方带一句说明。
+        auto* inputForm = new ks::ui::ParameterForm(inputGroup);
+        inputLayout->addWidget(inputForm);
 
-        auto* systemLabel = new QLabel(inputGroup);
-        bindVirtualLocationBody(systemLabel, VirtualLocationBodyText::SystemLabel);
-        m_coordinateSystemCombo = new QComboBox(inputGroup);
+        // 坐标系：命名取值下拉框，取值 0/1/2 与原下拉框行号一致，切换时的换算逻辑按行号工作。
+        auto* coordinateSystemCombo = new ks::ui::EnumValueCombo(inputForm); // coordinateSystemCombo：带选项说明的坐标系下拉框。
+        coordinateSystemCombo->setRawInputAllowed(false);
+        coordinateSystemCombo->setValueDisplayRadix(0);
+        coordinateSystemCombo->addOption(
+            0,
+            virtualLocationBodySource(VirtualLocationBodyText::Wgs84),
+            virtualLocationBodySource(VirtualLocationBodyText::Wgs84Help));
+        coordinateSystemCombo->addOption(
+            1,
+            virtualLocationBodySource(VirtualLocationBodyText::Gcj02),
+            virtualLocationBodySource(VirtualLocationBodyText::Gcj02Help));
+        coordinateSystemCombo->addOption(
+            2,
+            virtualLocationBodySource(VirtualLocationBodyText::Bd09),
+            virtualLocationBodySource(VirtualLocationBodyText::Bd09Help));
+        m_coordinateSystemCombo = coordinateSystemCombo;
         ks::ui::StylePrimaryCombo(m_coordinateSystemCombo);
         m_coordinateSystemCombo->setObjectName(
             QStringLiteral("ksVirtualLocationSystemCombo"));
-        m_coordinateSystemCombo->addItem(virtualLocationBodySource(VirtualLocationBodyText::Wgs84));
-        m_coordinateSystemCombo->addItem(virtualLocationBodySource(VirtualLocationBodyText::Gcj02));
-        m_coordinateSystemCombo->addItem(virtualLocationBodySource(VirtualLocationBodyText::Bd09));
         language.bindToolTip(
             m_coordinateSystemCombo,
             QStringLiteral("misc.virtual_location.input.system.tooltip"),
             QStringLiteral(
                 "从国内地图复制来的坐标多半是 GCJ-02 或 BD-09；选对坐标系后会自动换算成 WGS-84 再写入系统。"));
-        inputLayout->addWidget(systemLabel, 0, 0);
-        inputLayout->addWidget(m_coordinateSystemCombo, 0, 1);
+        // 说明行留空：由当前坐标系选项的说明填充。
+        tagVirtualLocationRow(
+            inputForm->addField(
+                virtualLocationBodySource(VirtualLocationBodyText::SystemLabel),
+                m_coordinateSystemCombo),
+            VirtualLocationBodyText::SystemLabel,
+            VirtualLocationBodyText::Wgs84Help);
 
-        auto* presetLabel = new QLabel(inputGroup);
-        bindVirtualLocationBody(presetLabel, VirtualLocationBodyText::PresetLabel);
-        m_presetCombo = new QComboBox(inputGroup);
+        // 预设点：第 0 项表示不使用预设，其余各项按顺序对应内置地点。
+        m_presetCombo = new QComboBox(inputForm);
         ks::ui::StylePrimaryCombo(m_presetCombo);
         m_presetCombo->setObjectName(QStringLiteral("ksVirtualLocationPresetCombo"));
         m_presetCombo->addItem(virtualLocationBodySource(VirtualLocationBodyText::NoPreset));
-        int presetCount = 0;
+        int presetCount = 0; // presetCount：内置预设地点的数量。
         const virtual_location::PresetLocation* const presets =
-            virtual_location::presetLocations(&presetCount);
+            virtual_location::presetLocations(&presetCount); // presets：内置预设地点表。
         for (int presetIndex = 0; presetIndex < presetCount; ++presetIndex) {
             m_presetCombo->addItem(
                 ks::i18n::text(
                     QString::fromLatin1(presets[presetIndex].nameKey),
                     QString::fromUtf8(presets[presetIndex].nameText)));
         }
-        inputLayout->addWidget(presetLabel, 1, 0);
-        inputLayout->addWidget(m_presetCombo, 1, 1);
+        tagVirtualLocationRow(
+            inputForm->addField(
+                virtualLocationBodySource(VirtualLocationBodyText::PresetLabel),
+                m_presetCombo,
+                virtualLocationBodySource(VirtualLocationBodyText::PresetHelp)),
+            VirtualLocationBodyText::PresetLabel,
+            VirtualLocationBodyText::PresetHelp);
 
-        auto* latitudeLabel = new QLabel(inputGroup);
-        bindVirtualLocationBody(latitudeLabel, VirtualLocationBodyText::LatitudeLabel);
-        m_latitudeSpin = new QDoubleSpinBox(inputGroup);
+        // 纬度：取值范围、精度与默认值沿用原设置。
+        m_latitudeSpin = new QDoubleSpinBox(inputForm);
         m_latitudeSpin->setObjectName(QStringLiteral("ksVirtualLocationLatitudeSpin"));
         m_latitudeSpin->setDecimals(8);
         m_latitudeSpin->setRange(-90.0, 90.0);
         m_latitudeSpin->setSingleStep(0.0001);
         m_latitudeSpin->setValue(kInitialLatitude);
+        tagVirtualLocationRow(
+            inputForm->addField(
+                virtualLocationBodySource(VirtualLocationBodyText::LatitudeLabel),
+                m_latitudeSpin,
+                virtualLocationBodySource(VirtualLocationBodyText::LatitudeHelp)),
+            VirtualLocationBodyText::LatitudeLabel,
+            VirtualLocationBodyText::LatitudeHelp);
 
-        auto* longitudeLabel = new QLabel(inputGroup);
-        bindVirtualLocationBody(longitudeLabel, VirtualLocationBodyText::LongitudeLabel);
-        m_longitudeSpin = new QDoubleSpinBox(inputGroup);
+        // 经度：取值范围、精度与默认值沿用原设置。
+        m_longitudeSpin = new QDoubleSpinBox(inputForm);
         m_longitudeSpin->setObjectName(QStringLiteral("ksVirtualLocationLongitudeSpin"));
         m_longitudeSpin->setDecimals(8);
         m_longitudeSpin->setRange(-180.0, 180.0);
         m_longitudeSpin->setSingleStep(0.0001);
         m_longitudeSpin->setValue(kInitialLongitude);
+        tagVirtualLocationRow(
+            inputForm->addField(
+                virtualLocationBodySource(VirtualLocationBodyText::LongitudeLabel),
+                m_longitudeSpin,
+                virtualLocationBodySource(VirtualLocationBodyText::LongitudeHelp)),
+            VirtualLocationBodyText::LongitudeLabel,
+            VirtualLocationBodyText::LongitudeHelp);
 
-        inputLayout->addWidget(latitudeLabel, 2, 0);
-        inputLayout->addWidget(m_latitudeSpin, 2, 1);
-        inputLayout->addWidget(longitudeLabel, 3, 0);
-        inputLayout->addWidget(m_longitudeSpin, 3, 1);
-
-        auto* altitudeLabel = new QLabel(inputGroup);
-        bindVirtualLocationBody(altitudeLabel, VirtualLocationBodyText::AltitudeLabel);
-        m_altitudeSpin = new QDoubleSpinBox(inputGroup);
+        // 海拔：单位米，取值范围与默认值沿用原设置。
+        m_altitudeSpin = new QDoubleSpinBox(inputForm);
         m_altitudeSpin->setObjectName(QStringLiteral("ksVirtualLocationAltitudeSpin"));
         m_altitudeSpin->setDecimals(2);
         m_altitudeSpin->setRange(-1000.0, 100000.0);
@@ -532,10 +627,16 @@ namespace ks::misc
             ks::i18n::text(
                 QStringLiteral("misc.virtual_location.input.meter.suffix"),
                 QStringLiteral(" 米")));
+        tagVirtualLocationRow(
+            inputForm->addField(
+                virtualLocationBodySource(VirtualLocationBodyText::AltitudeLabel),
+                m_altitudeSpin,
+                virtualLocationBodySource(VirtualLocationBodyText::AltitudeHelp)),
+            VirtualLocationBodyText::AltitudeLabel,
+            VirtualLocationBodyText::AltitudeHelp);
 
-        auto* accuracyLabel = new QLabel(inputGroup);
-        bindVirtualLocationBody(accuracyLabel, VirtualLocationBodyText::AccuracyLabel);
-        m_accuracySpin = new QDoubleSpinBox(inputGroup);
+        // 误差半径：单位米，同时写入水平误差与海拔误差，取值范围与默认值沿用原设置。
+        m_accuracySpin = new QDoubleSpinBox(inputForm);
         m_accuracySpin->setObjectName(QStringLiteral("ksVirtualLocationAccuracySpin"));
         m_accuracySpin->setDecimals(1);
         m_accuracySpin->setRange(0.0, 100000.0);
@@ -544,21 +645,22 @@ namespace ks::misc
             ks::i18n::text(
                 QStringLiteral("misc.virtual_location.input.meter.suffix"),
                 QStringLiteral(" 米")));
+        tagVirtualLocationRow(
+            inputForm->addField(
+                virtualLocationBodySource(VirtualLocationBodyText::AccuracyLabel),
+                m_accuracySpin,
+                virtualLocationBodySource(VirtualLocationBodyText::AccuracyHelp)),
+            VirtualLocationBodyText::AccuracyLabel,
+            VirtualLocationBodyText::AccuracyHelp);
 
-        inputLayout->addWidget(altitudeLabel, 4, 0);
-        inputLayout->addWidget(m_altitudeSpin, 4, 1);
-        inputLayout->addWidget(accuracyLabel, 5, 0);
-        inputLayout->addWidget(m_accuracySpin, 5, 1);
-
-        m_conversionLabel = new QLabel(inputGroup);
+        // 换算预览：整行次级文字，颜色由参数区共享次级文字样式管理。
+        m_conversionLabel = new QLabel(inputForm);
         m_conversionLabel->setObjectName(virtualLocationBodyTarget(VirtualLocationBodyText::Conversion));
         m_conversionLabel->setWordWrap(true);
         m_conversionLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        m_conversionLabel->setStyleSheet(
-            QStringLiteral("color:%1;").arg(KswordTheme::TextSecondaryHex()));
-        inputLayout->addWidget(m_conversionLabel, 6, 0, 1, 2);
+        ks::ui::StyleParameterSecondaryText(m_conversionLabel);
+        inputForm->addWideField(m_conversionLabel);
 
-        inputLayout->setColumnStretch(1, 1);
         ks::ui::StyleParameterSection(inputGroup);
         workspace->parameters()->addWidget(inputGroup);
 
@@ -613,6 +715,10 @@ namespace ks::misc
         }
         workspace->actions()->addWidget(m_applyButton);
         workspace->actions()->addWidget(m_clearButton);
+        // 进度行：固定在动作栏里，默认隐藏不占位；状态读取、系统修改与实况定位共用，
+        // 都是不可拆分的单次请求或系统写入，不显示取消按钮。
+        m_progressStrip = new ks::ui::InlineProgressStrip(this);
+        workspace->actions()->addWidget(m_progressStrip, 1);
         workspace->actions()->addStretch(1);
         buttonLayout->addWidget(m_useLiveFixButton);
         buttonLayout->addWidget(m_restartServiceButton);
@@ -639,7 +745,7 @@ namespace ks::misc
             m_refreshButton,
             &QPushButton::clicked,
             this,
-            [this]() { refreshStatus(); });
+            [this]() { refreshStatus(true); });
         connect(
             m_liveFixButton,
             &QPushButton::clicked,
@@ -728,11 +834,19 @@ namespace ks::misc
             QStringLiteral("后台任务未返回有效回执，请刷新状态。")), true);
     }
 
-    void VirtualLocationPage::refreshStatus()
+    void VirtualLocationPage::refreshStatus(const bool showProgress)
     {
         if (m_busy) return;
         m_statusPending = true;
         setBusy(true);
+        // progressRun：本次状态读取在进度行上的轮次号；不显示进度行时为 0（收尾自动忽略）。
+        const quint64 progressRun = showProgress
+            ? ks::ui::BeginInlineProgressRun(
+                m_progressStrip,
+                QStringLiteral("location_status"),
+                QStringLiteral("正在读取位置服务状态"),
+                0)
+            : quint64(0);
         using Snapshot = std::pair<virtual_location::ServiceSnapshot, virtual_location::DefaultLocationSnapshot>;
         m_statusOperation->submit<int, Snapshot>(0,
             [](const int&, const ks::ui::AsyncOperationToken& token) {
@@ -742,14 +856,18 @@ namespace ks::misc
                 if (!token.isCanceled()) snapshot.second = virtual_location::readDefaultLocation();
                 return snapshot;
             },
-            [this](const Snapshot& snapshot, std::uint64_t) {
+            [this, progressRun](const Snapshot& snapshot, std::uint64_t) {
                 m_statusPending = false;
+                // 状态已返回：收起本轮进度行。
+                ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
                 setBusy(false);
                 applyStatusSnapshot(snapshot.first, snapshot.second);
                 return true;
             },
-            [this](std::exception_ptr) {
+            [this, progressRun](std::exception_ptr) {
                 m_statusPending = false;
+                // 后台异常：收起本轮进度行。
+                ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
                 setBusy(false);
                 showAsyncFailure();
             });
@@ -829,7 +947,8 @@ namespace ks::misc
         const GeoCoordinate wgsCoordinate = virtual_location::convertCoordinate(
             inputCoordinate(), currentCoordinateSystem(), CoordinateSystem::Wgs84);
 
-        runMutation([wgsCoordinate]() {
+        runMutation(QStringLiteral("正在写入虚拟定位"),
+            [wgsCoordinate]() {
             const auto result = virtual_location::applyDefaultLocation(wgsCoordinate);
             kLogEvent applyEvent;
             if (!result.ok) err << applyEvent << "[VirtualLocationPage] 写入系统默认位置失败。" << eol;
@@ -867,7 +986,8 @@ namespace ks::misc
         if (m_busy) {
             return;
         }
-        runMutation([]() { return virtual_location::clearDefaultLocation(); },
+        runMutation(QStringLiteral("正在清除虚拟定位"),
+            []() { return virtual_location::clearDefaultLocation(); },
             [this](const virtual_location::OperationResult& clearResult,
                 const virtual_location::DefaultLocationSnapshot&) {
                 setResultText(
@@ -900,7 +1020,8 @@ namespace ks::misc
             return;
         }
 
-        runMutation([disabled]() { return virtual_location::setLocationProviderDisabled(disabled); },
+        runMutation(QStringLiteral("正在修改位置提供程序策略"),
+            [disabled]() { return virtual_location::setLocationProviderDisabled(disabled); },
             [this, disabled](const virtual_location::OperationResult& policyResult,
                 const virtual_location::DefaultLocationSnapshot&) {
                 if (!policyResult.ok) {
@@ -926,7 +1047,8 @@ namespace ks::misc
         if (m_busy) {
             return;
         }
-        runMutation([]() { return virtual_location::restartLocationService(); },
+        runMutation(QStringLiteral("正在重启位置服务"),
+            []() { return virtual_location::restartLocationService(); },
             [this](const virtual_location::OperationResult& restartResult,
                 const virtual_location::DefaultLocationSnapshot&) {
                 setResultText(
@@ -938,6 +1060,7 @@ namespace ks::misc
     }
 
     void VirtualLocationPage::runMutation(
+        const QString& stageSource,
         std::function<virtual_location::OperationResult()> operation,
         std::function<void(const virtual_location::OperationResult&,
             const virtual_location::DefaultLocationSnapshot&)> applyReceipt)
@@ -946,6 +1069,12 @@ namespace ks::misc
         m_statusOperation->cancel();
         m_mutationPending = true;
         setBusy(true);
+        // progressRun：本次系统修改在进度行上的轮次号；写入与服务重启不可中途撤回，不设取消按钮。
+        const quint64 progressRun = ks::ui::BeginInlineProgressRun(
+            m_progressStrip,
+            QStringLiteral("location_change"),
+            stageSource,
+            0);
         using Operation = std::function<virtual_location::OperationResult()>;
         using Receipt = std::tuple<virtual_location::OperationResult,
             virtual_location::ServiceSnapshot, virtual_location::DefaultLocationSnapshot>;
@@ -956,8 +1085,10 @@ namespace ks::misc
                 const auto location = virtual_location::readDefaultLocation();
                 return Receipt{result, service, location};
             },
-            [this, applyReceipt = std::move(applyReceipt)](const Receipt& receipt, std::uint64_t) {
+            [this, progressRun, applyReceipt = std::move(applyReceipt)](const Receipt& receipt, std::uint64_t) {
                 m_mutationPending = false;
+                // 回执已到：先收起进度行，再写结论与回读结果。
+                ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
                 const QPointer<VirtualLocationPage> alive(this);
                 applyReceipt(std::get<0>(receipt), std::get<2>(receipt));
                 if (alive)
@@ -967,14 +1098,18 @@ namespace ks::misc
                 }
                 return true;
             },
-            [this](std::exception_ptr) {
+            [this, progressRun](std::exception_ptr) {
                 m_mutationPending = false;
+                // 后台异常：收起本次修改的进度行。
+                ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
                 setBusy(false);
                 showAsyncFailure();
             });
         if (accepted == 0)
         {
             m_mutationPending = false;
+            // 事务未被接受：立即收起刚开始的进度行。
+            ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
             setBusy(false);
             showAsyncFailure();
         }
@@ -992,16 +1127,25 @@ namespace ks::misc
                 QStringLiteral("misc.virtual_location.livefix.running"),
                 QStringLiteral("实况定位：正在向 Windows 位置服务请求坐标…")));
 
+        // progressRun：本次实况定位在进度行上的轮次号；WinRT 定位请求是单次阻塞调用，
+        // 超时由后台自行结束，不设取消按钮。
+        const quint64 progressRun = ks::ui::BeginInlineProgressRun(
+            m_progressStrip,
+            QStringLiteral("location_livefix"),
+            QStringLiteral("正在请求实况定位"),
+            0);
         const QPointer<VirtualLocationPage> guardThis(this);
-        std::thread([guardThis, fillInputs]() {
+        std::thread([guardThis, fillInputs, progressRun]() {
             const virtual_location::LiveFixResult fixResult =
                 virtual_location::queryLiveFix(kLiveFixTimeoutMilliseconds);
             QMetaObject::invokeMethod(
                 qApp,
-                [guardThis, fillInputs, fixResult]() {
+                [guardThis, fillInputs, fixResult, progressRun]() {
                     if (guardThis == nullptr) {
                         return;
                     }
+                    // 定位结果已回到 UI 线程：按轮次号收起进度行，再应用结果。
+                    ks::ui::FinishInlineProgressRun(guardThis->m_progressStrip, progressRun);
                     guardThis->applyLiveFixResult(fixResult, fillInputs);
                 }, Qt::QueuedConnection);
         }).detach();

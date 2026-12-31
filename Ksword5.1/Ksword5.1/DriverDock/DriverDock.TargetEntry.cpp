@@ -1,4 +1,5 @@
 #include "DriverDock.Internal.h"
+#include "../UI/NumericValueEdit.h" // 模块基址框为共享数值输入框，这里写入/读取其文字。
 #include "DriverDock.IntegrityVerdict.h"
 
 // ============================================================

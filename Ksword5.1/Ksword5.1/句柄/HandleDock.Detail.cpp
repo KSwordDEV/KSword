@@ -3,6 +3,9 @@
 #include "../ksword/log/log.h"
 #include "../theme.h"
 #include "../UI/StructuredFieldView.h"
+#include "../UI/InlineProgressRun.h" // ks::ui::BeginInlineProgressRun：对象头页详情查询进度行的轮次管理
+#include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：对象头页的共享页内进度行
+#include "HandleDockProgress.h" // ks::handle::progress::kDetailSlot：对象头页进度行槽位与所有者标签
 
 // ============================================================
 // HandleDock.Detail.cpp
@@ -24,6 +27,32 @@
 
 #include <memory>
 
+// syncHandleDetailBusyIndicators 作用：按句柄详情查询是否仍在后台执行，同步任务卡片与对象头页进度行。
+// 调用方式：requestHandleDetailRefresh 登记的控制器状态回调内调用（忙碌状态每次变化都会触发）。
+// 传入传出：无。查询只读且很快被新选择取代，不提供取消；忙碌期间被新请求接替时进度行继续显示。
+void HandleDock::syncHandleDetailBusyIndicators()
+{
+    // detailStrip：对象头页状态文字下方的进度行；页面尚未构建时为空。
+    ks::ui::InlineProgressStrip* const detailStrip =
+        ks::ui::FindInlineProgressSlot(m_objectHeaderPage, ks::handle::progress::kDetailSlot);
+    if (m_handleDetailRefreshInProgress)
+    {
+        if (m_handleDetailRefreshProgressPid > 0)
+        {
+            // 详情字段数量在查询完成前未知：卡片显示忙碌状态。
+            kPro.set(m_handleDetailRefreshProgressPid, "后台查询句柄详情", 0, kProgress::kIndeterminateProgress);
+        }
+        if (detailStrip != nullptr && ks::ui::InlineProgressRunOwner(detailStrip) != ks::handle::progress::detailOwner())
+        {
+            ks::ui::BeginInlineProgressRun(detailStrip, ks::handle::progress::detailOwner(),
+                QStringLiteral("正在查询句柄详情"), 0);
+        }
+        return;
+    }
+    // 查询结束（完成、失败、取消或被取代后空闲）：收起进度行。
+    ks::ui::FinishInlineProgressOwner(detailStrip, ks::handle::progress::detailOwner());
+}
+
 // 析构先关闭详情投递门禁，再让派生成员和子控件开始销毁。
 HandleDock::~HandleDock()
 {
@@ -44,10 +73,8 @@ void HandleDock::requestHandleDetailRefresh(const bool forceRefresh)
         m_handleDetailOperation->setStateChangedCallback([this]()
         {
             m_handleDetailRefreshInProgress = m_handleDetailOperation->isBusy();
-            if (m_handleDetailRefreshInProgress && m_handleDetailRefreshProgressPid > 0)
-            {
-                kPro.set(m_handleDetailRefreshProgressPid, "后台查询句柄详情", 0, 20.0f);
-            }
+            // 任务卡片与对象头页进度行统一在此同步：卡片显示忙碌状态，不再写固定的假百分比。
+            syncHandleDetailBusyIndicators();
         });
     }
     const HandleRow* const row = selectedHandleRow(); // 只在 UI 线程取得当前行。

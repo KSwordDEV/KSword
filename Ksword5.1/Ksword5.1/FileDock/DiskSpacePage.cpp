@@ -7,6 +7,8 @@
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/InlineProgressRun.h" // ks::ui::BeginInlineProgressRun：扫描、空间汇总与类型统计共用进度行的轮次管理
+#include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：结果区头部的共享页内进度行
 #include "../UI/PageControlStyle.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/PrimaryPageStyle.h"
@@ -57,6 +59,23 @@ QString text(const char* source) { return ks::i18n::sourceText(QString::fromUtf8
 QString sourceKey(const char* source)
 {
     return QStringLiteral("source.") + QString::fromLatin1(QCryptographicHash::hash(QByteArray(source), QCryptographicHash::Sha1).toHex().left(16));
+}
+
+// scanProgressOwner / directoryProgressOwner / extensionProgressOwner：
+// 头部进度行三种用途的所有者标签；扫描优先占用，空间汇总与类型统计只在扫描未占用时显示。
+QString scanProgressOwner()
+{
+    return QStringLiteral("disk_space_scan");
+}
+
+QString directoryProgressOwner()
+{
+    return QStringLiteral("disk_space_directory");
+}
+
+QString extensionProgressOwner()
+{
+    return QStringLiteral("disk_space_extension");
 }
 void bind(QObject* object, const char* source)
 {
@@ -389,7 +408,10 @@ struct DiskSpacePage::State {
     QTabBar *mode = nullptr, *mapMetric = nullptr;
     QPushButton *scan = nullptr, *cancel = nullptr, *up = nullptr, *locate = nullptr;
     QLabel *scanStatus = nullptr, *source = nullptr, *coverage = nullptr, *spaceStatus = nullptr, *mapPath = nullptr, *extensionStatus = nullptr;
-    QProgressBar* progress = nullptr;
+    // progress：结果区头部的共享页内进度行（替代原先的独立进度条），扫描、空间汇总与类型统计按轮次共用。
+    ks::ui::InlineProgressStrip* progress = nullptr;
+    // progressRun：进度行最近一次开始的轮次号，收尾只结束这一轮。
+    quint64 progressRun = 0;
     QTimer* progressTimer = nullptr;
     QTreeView* directories = nullptr;
     QTableView* extensions = nullptr;
@@ -450,7 +472,9 @@ DiskSpacePage::DiskSpacePage(QWidget* parent) : QWidget(parent), m_state(std::ma
     s.source = new QLabel(header); s.source->setObjectName(QStringLiteral("disk_space_source")); s.source->setTextFormat(Qt::PlainText); s.source->setWordWrap(true); headerLayout->addWidget(s.source);
     s.scanStatus = new QLabel(header); s.scanStatus->setObjectName(QStringLiteral("disk_space_status")); s.scanStatus->setTextFormat(Qt::PlainText); s.scanStatus->setWordWrap(true); s.scanStatus->setTextInteractionFlags(Qt::TextSelectableByMouse); headerLayout->addWidget(s.scanStatus);
     s.coverage = new QLabel(header); s.coverage->setObjectName(QStringLiteral("disk_space_coverage")); s.coverage->setTextFormat(Qt::PlainText); s.coverage->setWordWrap(true); ks::ui::ApplyStatusRole(s.coverage, ks::ui::StatusRole::Warning); headerLayout->addWidget(s.coverage);
-    s.progress = new QProgressBar(header); s.progress->setRange(0, 0); s.progress->hide(); headerLayout->addWidget(s.progress);
+    // 共享页内进度行：默认隐藏不占位，开始后约 400ms 才显示；取消图标与“停止”按钮执行同一动作。
+    s.progress = new ks::ui::InlineProgressStrip(header);
+    headerLayout->addWidget(s.progress);
     workspace->results()->addWidget(header);
 
     auto* toolbar = new QWidget(this); ks::ui::StylePrimaryToolbar(toolbar);
@@ -489,8 +513,11 @@ DiskSpacePage::DiskSpacePage(QWidget* parent) : QWidget(parent), m_state(std::ma
         if (!state.scanning || !state.processed || (state.cancelToken && state.cancelToken->load())) return;
         const auto done = state.processed->load(), count = state.total->load();
         state.scanText.set(state.scanStatus, "已读取 %1 / %2 条文件记录", {QString::number(done), count ? QString::number(count) : text("未知")});
-        state.progress->setRange(0, count ? 100 : 0);
-        if (count) state.progress->setValue(int(std::min<long double>(100, 100.0L * done / count)));
+        // 进度行只在本轮扫描仍占用时更新；总数未知时保持忙碌滑块。
+        if (ks::ui::IsInlineProgressRunCurrent(state.progress, state.progressRun))
+        {
+            state.progress->setProgress(static_cast<qint64>(std::min(done, count ? count : done)), static_cast<qint64>(count));
+        }
     });
     for (auto* operation : {s.scanOperation, s.spaceOperation, s.extensionOperation})
         operation->setStateChangedCallback([this] { updateButtons(); });
@@ -559,7 +586,16 @@ void DiskSpacePage::startScan()
     s.processed = std::make_shared<std::atomic<quint64>>(0); s.total = std::make_shared<std::atomic<quint64>>(0);
     Request request{s.folder->selectedPath().trimmed(), s.mode->currentIndex(), s.cancelToken, s.processed, s.total};
     const QString requestedFolder = normalizedFolder(request.folder); const int requestedMode = request.mode;
-    s.scanning = true; s.progress->setRange(0, 0); s.progress->show(); s.progressTimer->start();
+    s.scanning = true;
+    // 扫描轮次：先显示忙碌滑块，后台报告记录总数后由计时器换成“已读取/总数”；取消图标等同“停止”按钮。
+    s.progress->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+    s.progressRun = ks::ui::BeginInlineProgressRun(s.progress, scanProgressOwner(), QStringLiteral("正在扫描所选范围"), 0);
+    s.progress->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止扫描，保留上一次结果")));
+    s.progress->setCancelHandler([this]()
+        {
+            cancelOperations();
+        });
+    s.progressTimer->start();
     s.scanText.set(s.scanStatus, "正在扫描所选范围…"); ks::ui::ApplyStatusRole(s.scanStatus, ks::ui::StatusRole::Info); updateButtons();
     s.scanOperation->submit<Request, ScanResult>(std::move(request),
         [](const Request& request, const ks::ui::AsyncOperationToken& token) {
@@ -616,7 +652,9 @@ void DiskSpacePage::startScan()
         },
         [this, requestedFolder, requestedMode](const ScanResult& result, std::uint64_t generation) {
             auto& state = *m_state;
-            state.progressTimer->stop(); state.progress->hide();
+            state.progressTimer->stop();
+            // 扫描已结束（完成、失败或停止）：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(state.progress, state.progressRun);
             if (state.cancelToken->load() || (result.snapshot && result.snapshot->cancelled)) {
                 state.scanning = false;
                 state.scanText.set(state.scanStatus, "扫描已停止；保留上一次结果，点击“开始扫描”可重试。");
@@ -652,7 +690,9 @@ void DiskSpacePage::startScan()
             return submission != ks::ui::UiCommitSubmission::Deferred;
         },
         [this](std::exception_ptr) {
-            auto& state = *m_state; state.scanning = false; state.progressTimer->stop(); state.progress->hide();
+            auto& state = *m_state; state.scanning = false; state.progressTimer->stop();
+            // 后台异常：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(state.progress, state.progressRun);
             state.scanText.set(state.scanStatus, "扫描任务失败；保留上一次结果，请重新扫描。"); ks::ui::ApplyStatusRole(state.scanStatus, ks::ui::StatusRole::Error); updateButtons();
         });
 }
@@ -668,10 +708,14 @@ void DiskSpacePage::cancelOperations()
         s.spaceOperation->cancel(); restoreSpaceDirectory();
         s.spaceText.set(s.spaceStatus, "空间统计已停止；可重新选择目录或计量方式。");
         s.map->setEmptyMessage(QStringLiteral("空间统计已停止；可重新选择目录或计量方式。"));
+        // 已取消的汇总不会再有结果回调：直接收起它占用的进度行。
+        ks::ui::FinishInlineProgressOwner(s.progress, directoryProgressOwner());
     }
     if (s.extensionOperation->isBusy()) {
         s.extensionOperation->cancel();
         s.extensionText.set(s.extensionStatus, "文件类型统计已停止。"); s.extensionStatus->show();
+        // 已取消的类型统计不会再有结果回调：直接收起它占用的进度行。
+        ks::ui::FinishInlineProgressOwner(s.progress, extensionProgressOwner());
     }
     updateButtons();
 }
@@ -701,6 +745,20 @@ void DiskSpacePage::showDirectory(quint64 reference)
     s.mapPath->setText(s.selectedPath);
     s.spaceText.set(s.spaceStatus, "正在汇总空间分布…");
     s.map->setEmptyMessage(QStringLiteral("正在汇总空间分布…")); updateButtons();
+    // 空间汇总轮次：扫描未占用进度行时才显示；大目录汇总较慢时出现，取消图标等同“停止”按钮。
+    // directoryRun：本次汇总的轮次号，0 表示没有占用进度行。
+    quint64 directoryRun = 0;
+    if (ks::ui::InlineProgressRunOwner(s.progress) != scanProgressOwner())
+    {
+        s.progress->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+        directoryRun = ks::ui::BeginInlineProgressRun(s.progress, directoryProgressOwner(), QStringLiteral("正在汇总空间分布"), 0);
+        s.progressRun = directoryRun;
+        s.progress->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止汇总，保留当前显示")));
+        s.progress->setCancelHandler([this]()
+            {
+                cancelOperations();
+            });
+    }
     s.spaceOperation->submit<Request, SpaceResult>(std::move(request),
         [](const Request& request, const ks::ui::AsyncOperationToken& token) {
             SpaceResult result;
@@ -725,7 +783,9 @@ void DiskSpacePage::showDirectory(quint64 reference)
             result.map = NtfsSpaceMapWidget::prepare(std::move(mapItems));
             return result;
         },
-        [this](const SpaceResult& result, std::uint64_t generation) {
+        [this, directoryRun](const SpaceResult& result, std::uint64_t generation) {
+            // 汇总已结束：收起本轮进度行（扫描或新一轮已接管时不受影响）。
+            ks::ui::FinishInlineProgressRun(m_state->progress, directoryRun);
             const auto prepared = std::make_shared<const SpaceResult>(result);
             const auto action = [this, prepared, generation] {
                 auto& state = *m_state;
@@ -754,7 +814,9 @@ void DiskSpacePage::showDirectory(quint64 reference)
                 {ks::ui::ResultTableHost::ensure(m_state->extensions)}, action);
             return submission != ks::ui::UiCommitSubmission::Deferred;
         },
-        [this](std::exception_ptr) {
+        [this, directoryRun](std::exception_ptr) {
+            // 汇总异常：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(m_state->progress, directoryRun);
             restoreSpaceDirectory();
             m_state->spaceText.set(m_state->spaceStatus, "空间汇总失败；请重新选择目录或计量方式重试。");
             m_state->map->setEmptyMessage(QStringLiteral("空间汇总失败；请重新选择目录或计量方式重试。"));
@@ -768,6 +830,20 @@ void DiskSpacePage::loadDirectoryExtensions(quint64 reference, bool allocated)
     const auto projection = s.projection;
     struct Request { ProjectionPtr projection; quint64 reference; bool allocated; };
     s.extensionText.set(s.extensionStatus, "正在统计文件类型…"); s.extensionStatus->show();
+    // 类型统计轮次：扫描未占用进度行时才显示；递归统计大目录较慢时出现，取消图标等同“停止”按钮。
+    // extensionRun：本次统计的轮次号，0 表示没有占用进度行。
+    quint64 extensionRun = 0;
+    if (ks::ui::InlineProgressRunOwner(s.progress) != scanProgressOwner())
+    {
+        s.progress->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+        extensionRun = ks::ui::BeginInlineProgressRun(s.progress, extensionProgressOwner(), QStringLiteral("正在统计文件类型"), 0);
+        s.progressRun = extensionRun;
+        s.progress->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止统计，保留当前显示")));
+        s.progress->setCancelHandler([this]()
+            {
+                cancelOperations();
+            });
+    }
     s.extensionOperation->submit<Request, SpaceResult>({projection, reference, allocated},
         [](const Request& request, const ks::ui::AsyncOperationToken& token) {
             SpaceResult result; result.reference = request.reference;
@@ -794,7 +870,9 @@ void DiskSpacePage::loadDirectoryExtensions(quint64 reference, bool allocated)
             std::sort(result.extensions.begin(), result.extensions.end(), [allocated = request.allocated](const auto& a, const auto& b) { return allocated ? a.allocated > b.allocated : a.logical > b.logical; });
             return result;
         },
-        [this, projection, reference, allocated](const SpaceResult& result, std::uint64_t generation) {
+        [this, projection, reference, allocated, extensionRun](const SpaceResult& result, std::uint64_t generation) {
+            // 统计已结束：收起本轮进度行（扫描或新一轮已接管时不受影响）。
+            ks::ui::FinishInlineProgressRun(m_state->progress, extensionRun);
             const auto prepared = std::make_shared<const SpaceResult>(result);
             const auto action = [this, projection, reference, allocated, prepared, generation] {
                 auto& state = *m_state;
@@ -810,7 +888,9 @@ void DiskSpacePage::loadDirectoryExtensions(quint64 reference, bool allocated)
                 {ks::ui::ResultTableHost::ensure(m_state->extensions)}, action);
             return submission != ks::ui::UiCommitSubmission::Deferred;
         },
-        [this](std::exception_ptr) {
+        [this, extensionRun](std::exception_ptr) {
+            // 统计异常：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(m_state->progress, extensionRun);
             m_state->extensionText.set(m_state->extensionStatus, "文件类型统计失败；请重新选择目录或计量方式重试。");
             m_state->extensionStatus->show();
         });

@@ -1946,6 +1946,8 @@ void KernelDock::initializeShadowSsdtTab()
     m_shadowSsdtToolLayout->setSpacing(6);
 
     m_refreshShadowSsdtButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_shadowSsdtPage);
+    // 逐页引导目标：ShadowSSDT 刷新按钮。
+    m_refreshShadowSsdtButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_shadow_ssdt_refresh"));
     m_refreshShadowSsdtButton->setToolTip(kernelText("kernel.hooks.shadow.toolbar.refresh.tooltip", QStringLiteral("刷新 SSSDT/Shadow SSDT 解析结果")));
     m_refreshShadowSsdtButton->setStyleSheet(kernelHookButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshShadowSsdtButton);
@@ -1964,10 +1966,18 @@ void KernelDock::initializeShadowSsdtTab()
     ks::ui::NormalizeToolbarRow(m_shadowSsdtToolLayout);
     m_shadowSsdtLayout->addLayout(m_shadowSsdtToolLayout);
 
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；按“读取影子服务表 → 比对磁盘基线 → 解析服务项”推进，
+    // 最后一段按服务项计数。R0 查询中途无法停止，因此不提供取消。
+    // 本页只放这一条进度行，刷新时通过 findPageProgressStrip(m_shadowSsdtPage) 取回。
+    auto* shadowSsdtProgressStrip = new ks::ui::InlineProgressStrip(m_shadowSsdtPage);
+    m_shadowSsdtLayout->addWidget(shadowSsdtProgressStrip);
+
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_shadowSsdtPage);
     m_shadowSsdtLayout->addWidget(splitter, 1);
 
     m_shadowSsdtTable = new KernelResultTable(splitter);
+    // 逐页引导目标：ShadowSSDT 服务条目表。
+    m_shadowSsdtTable->setProperty("ks_tour_target", QStringLiteral("ks_kernel_shadow_ssdt_table"));
     m_shadowSsdtTable->preparationFailed = [this] {
         const QPointer<KernelDock> owner(this);
         m_shadowSsdtRefreshRunning.store(false);
@@ -2043,15 +2053,21 @@ void KernelDock::initializeInlineHookTab()
     m_inlineHookToolLayout->setSpacing(6);
 
     m_refreshInlineHookButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_inlineHookPage);
+    // 逐页引导目标：Inline Hook 开始扫描按钮。
+    m_refreshInlineHookButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_inline_hook_scan"));
     m_refreshInlineHookButton->setToolTip(kernelText("kernel.hooks.inline.toolbar.scan.tooltip", QStringLiteral("扫描内核模块导出函数 Inline Hook")));
     m_refreshInlineHookButton->setStyleSheet(kernelHookButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshInlineHookButton);
 
     m_patchInlineHookButton = new QPushButton(QIcon(":/Icon/process_terminate.svg"), kernelText("kernel.hooks.inline.toolbar.patch", QStringLiteral("NOP 摘除选中")), m_inlineHookPage);
+    // 逐页引导目标：NOP 摘除按钮。
+    m_patchInlineHookButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_inline_hook_patch"));
     m_patchInlineHookButton->setToolTip(kernelText("kernel.hooks.inline.toolbar.patch.tooltip", QStringLiteral("对当前选中 Hook 先普通请求，再经强制确认后写入 NOP")));
     m_patchInlineHookButton->setStyleSheet(kernelHookButtonStyle());
 
     m_inlineHookModuleEdit = new QLineEdit(m_inlineHookPage);
+    // 逐页引导目标：Inline Hook 扫描范围（模块名）输入框。
+    m_inlineHookModuleEdit->setProperty("ks_tour_target", QStringLiteral("ks_kernel_inline_hook_module"));
     m_inlineHookModuleEdit->setPlaceholderText(kernelText("kernel.hooks.inline.toolbar.module.placeholder", QStringLiteral("模块过滤，如 ntoskrnl.exe / win32k.sys（留空扫描全部）")));
     m_inlineHookModuleEdit->setClearButtonEnabled(true);
     ks::ui::StyleSearchField(m_inlineHookModuleEdit);
@@ -2173,6 +2189,8 @@ void KernelDock::initializeIatEatHookTab()
     m_iatEatHookToolLayout->setSpacing(6);
 
     m_refreshIatEatHookButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_iatEatHookPage);
+    // 逐页引导目标：IAT/EAT 开始扫描按钮。
+    m_refreshIatEatHookButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_iat_eat_scan"));
     m_refreshIatEatHookButton->setToolTip(kernelText("kernel.hooks.iat.toolbar.scan.tooltip", QStringLiteral("扫描内核模块 IAT/EAT Hook")));
     m_refreshIatEatHookButton->setStyleSheet(kernelHookButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshIatEatHookButton);
@@ -2188,6 +2206,8 @@ void KernelDock::initializeIatEatHookTab()
     ks::ui::StyleSearchField(m_iatEatHookFilterEdit);
 
     m_iatEatHookIncludeCombo = new QComboBox(m_iatEatHookPage);
+    // 逐页引导目标：IAT/EAT 检查范围下拉框。
+    m_iatEatHookIncludeCombo->setProperty("ks_tour_target", QStringLiteral("ks_kernel_iat_eat_scope"));
     ks::ui::StylePrimaryCombo(m_iatEatHookIncludeCombo);
     m_iatEatHookIncludeCombo->addItem(kernelText("kernel.hooks.iat.combo.suspicious_both", QStringLiteral("IAT + EAT 可疑项")), QVariant::fromValue<qulonglong>(KSWORD_ARK_KERNEL_SCAN_FLAG_INCLUDE_IMPORTS | KSWORD_ARK_KERNEL_SCAN_FLAG_INCLUDE_EXPORTS));
     m_iatEatHookIncludeCombo->addItem(kernelText("kernel.hooks.iat.combo.suspicious_iat", QStringLiteral("仅 IAT 可疑项")), QVariant::fromValue<qulonglong>(KSWORD_ARK_KERNEL_SCAN_FLAG_INCLUDE_IMPORTS));
@@ -2202,6 +2222,11 @@ void KernelDock::initializeIatEatHookTab()
     m_iatEatHookToolLayout->addWidget(m_iatEatHookIncludeCombo, 0);
     ks::ui::NormalizeToolbarRow(m_iatEatHookToolLayout);
     m_iatEatHookLayout->addLayout(m_iatEatHookToolLayout);
+
+    // 扫描进度行：紧贴工具栏下方，默认隐藏不占位；R0 扫描阶段为忙碌滑块，整理结果阶段按条目计数。
+    // 单次 R0 扫描中途无法停止，因此不提供取消；扫描时通过 findPageProgressStrip(m_iatEatHookPage) 取回。
+    auto* iatEatHookProgressStrip = new ks::ui::InlineProgressStrip(m_iatEatHookPage);
+    m_iatEatHookLayout->addWidget(iatEatHookProgressStrip);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_iatEatHookPage);
     m_iatEatHookLayout->addWidget(splitter, 1);
@@ -2286,6 +2311,8 @@ void KernelDock::initializeTimerDpcTab()
     m_timerDpcToolLayout->setSpacing(6);
 
     m_refreshTimerDpcButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_timerDpcPage);
+    // 逐页引导目标：定时器/DPC 刷新按钮。
+    m_refreshTimerDpcButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_timer_dpc_refresh"));
     m_refreshTimerDpcButton->setToolTip(kernelText("kernel.timer_dpc.refresh.tooltip", QStringLiteral("刷新每 CPU KTIMER/KDPC 快照")));
     m_refreshTimerDpcButton->setStyleSheet(kernelHookButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshTimerDpcButton);
@@ -2303,6 +2330,11 @@ void KernelDock::initializeTimerDpcTab()
     m_timerDpcToolLayout->addWidget(m_timerDpcStatusLabel, 0);
     ks::ui::NormalizeToolbarRow(m_timerDpcToolLayout);
     m_timerDpcLayout->addLayout(m_timerDpcToolLayout);
+
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；先加载动态偏移，再遍历定时器并按条目解析所属模块。
+    // R0 遍历中途无法停止，因此不提供取消；刷新时通过 findPageProgressStrip(m_timerDpcPage) 取回。
+    auto* timerDpcProgressStrip = new ks::ui::InlineProgressStrip(m_timerDpcPage);
+    m_timerDpcLayout->addWidget(timerDpcProgressStrip);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_timerDpcPage);
     m_timerDpcLayout->addWidget(splitter, 1);
@@ -2373,14 +2405,31 @@ void KernelDock::refreshShadowSsdtAsync()
         m_shadowSsdtStatusLabel->setStyleSheet(kernelHookStatusLabelStyle(KswordTheme::PrimaryBlueHex));
     }
 
+    // 页内进度：第 1 阶段 R0 读取总量未知（忙碌滑块），第 2 阶段比对服务表磁盘基线，第 3 阶段按服务项计数。
+    // shadowSsdtProgressStrip：本页唯一的进度行；页面尚未构建时为空，后续调用全部安全忽略。
+    ks::ui::InlineProgressStrip* const shadowSsdtProgressStrip =
+        ksword::kernel_progress::findPageProgressStrip(m_shadowSsdtPage);
+    // shadowSsdtProgressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t shadowSsdtProgressGeneration = ksword::kernel_progress::beginStripRun(
+        shadowSsdtProgressStrip,
+        QStringLiteral("正在读取影子服务表"),
+        0);
+    // shadowSsdtProgressRelay：工作线程侧节流投递器，分 3 个阶段，按值移入工作线程。
+    ksword::kernel_progress::ThrottledProgressRelay shadowSsdtProgressRelay(
+        shadowSsdtProgressStrip,
+        shadowSsdtProgressGeneration,
+        3);
+
     QPointer<KernelDock> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, shadowSsdtProgressRelay, shadowSsdtProgressGeneration]() mutable {
         std::vector<KernelSsdtEntry> resultRows;
         QString errorText;
         std::uint32_t totalCount = 0U;
         std::uint32_t returnedCount = 0U;
         bool success = false;
 
+        // 第 1 阶段：一次 R0 查询解析全部 SSSDT stub，期间没有可报告的计数。
+        shadowSsdtProgressRelay.report(0, 0, QStringLiteral("正在读取影子服务表"), 0);
         const ksword::ark::DriverClient driverClient;
         const ksword::ark::SsdtEnumResult enumResult = driverClient.enumerateShadowSsdt(
             KSWORD_ARK_ENUM_SSDT_FLAG_INCLUDE_UNRESOLVED);
@@ -2398,6 +2447,8 @@ void KernelDock::refreshShadowSsdtAsync()
                     break;
                 }
             }
+            // 第 2 阶段：把服务表区间与磁盘映像基线比对，涉及磁盘读取。
+            shadowSsdtProgressRelay.report(0, 0, QStringLiteral("正在比对磁盘基线"), 1);
             ks::kernel::CleanImageBaselineResult tableBaseline;
             if (enumResult.serviceTableBase != 0U
                 && enumResult.serviceCountFromTable != 0U
@@ -2413,6 +2464,10 @@ void KernelDock::refreshShadowSsdtAsync()
                         enumResult.serviceCountFromTable
                             * tableEntrySize);
             }
+            // 第 3 阶段：逐项整理服务名、模块与基线结论，进度按已处理条目数 / 返回条目总数显示。
+            // serviceTotal：本阶段总量，即 R0 返回的服务项数。
+            const qint64 serviceTotal = static_cast<qint64>(enumResult.entries.size());
+            shadowSsdtProgressRelay.report(0, serviceTotal, QStringLiteral("正在解析服务项"), 2);
             resultRows.reserve(enumResult.entries.size());
             for (const ksword::ark::SsdtEntry& sourceEntry : enumResult.entries)
             {
@@ -2420,6 +2475,11 @@ void KernelDock::refreshShadowSsdtAsync()
                     sourceEntry,
                     enumResult,
                     tableBaseline));
+                shadowSsdtProgressRelay.report(
+                    static_cast<qint64>(resultRows.size()),
+                    serviceTotal,
+                    QStringLiteral("正在解析服务项"),
+                    2);
             }
             std::sort(resultRows.begin(), resultRows.end(), [](const KernelSsdtEntry& left, const KernelSsdtEntry& right) {
                 if (left.indexResolved != right.indexResolved)
@@ -2440,7 +2500,14 @@ void KernelDock::refreshShadowSsdtAsync()
                 .arg(friendlyKernelHookIoMessage(enumResult.io.message));
         }
 
-        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, totalCount, returnedCount, resultRows = std::move(resultRows)]() mutable {
+        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, totalCount, returnedCount, shadowSsdtProgressGeneration, resultRows = std::move(resultRows)]() mutable {
+            // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            if (guardThis != nullptr)
+            {
+                ksword::kernel_progress::finishStripRun(
+                    ksword::kernel_progress::findPageProgressStrip(guardThis->m_shadowSsdtPage),
+                    shadowSsdtProgressGeneration);
+            }
             const auto deferredRows =
                 std::make_shared<std::vector<KernelSsdtEntry>>(std::move(resultRows));
             auto commitResult = [guardThis, success, errorText, totalCount, returnedCount, deferredRows]() mutable
@@ -2705,8 +2772,23 @@ void KernelDock::refreshIatEatHooksAsync()
         ? m_iatEatHookModuleEdit->text().trimmed()
         : QString();
 
+    // 页内进度：第 1 阶段 R0 扫描总量未知（忙碌滑块），第 2 阶段按返回条目逐条整理。
+    // iatEatHookProgressStrip：本页唯一的进度行；页面尚未构建时为空，后续调用全部安全忽略。
+    ks::ui::InlineProgressStrip* const iatEatHookProgressStrip =
+        ksword::kernel_progress::findPageProgressStrip(m_iatEatHookPage);
+    // iatEatHookProgressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t iatEatHookProgressGeneration = ksword::kernel_progress::beginStripRun(
+        iatEatHookProgressStrip,
+        QStringLiteral("正在扫描导入导出表"),
+        0);
+    // iatEatHookProgressRelay：工作线程侧节流投递器，分 2 个阶段，按值移入工作线程。
+    ksword::kernel_progress::ThrottledProgressRelay iatEatHookProgressRelay(
+        iatEatHookProgressStrip,
+        iatEatHookProgressGeneration,
+        2);
+
     QPointer<KernelDock> guardThis(this);
-    std::thread([guardThis, flags, moduleFilterText]() {
+    std::thread([guardThis, flags, moduleFilterText, iatEatHookProgressRelay, iatEatHookProgressGeneration]() mutable {
         std::vector<KernelIatEatHookEntry> resultRows;
         QString errorText;
         std::uint32_t totalCount = 0U;
@@ -2714,6 +2796,8 @@ void KernelDock::refreshIatEatHooksAsync()
         long lastStatus = 0;
         bool success = false;
 
+        // 第 1 阶段：一次 R0 扫描覆盖全部模块的导入/导出表，期间没有可报告的计数。
+        iatEatHookProgressRelay.report(0, 0, QStringLiteral("正在扫描导入导出表"), 0);
         const ksword::ark::DriverClient driverClient;
         const ksword::ark::KernelIatEatHookScanResult scanResult = driverClient.enumerateIatEatHooks(
             flags,
@@ -2728,9 +2812,19 @@ void KernelDock::refreshIatEatHooksAsync()
             moduleCount = scanResult.moduleCount;
             lastStatus = scanResult.lastStatus;
             resultRows.reserve(scanResult.entries.size());
+
+            // 第 2 阶段：逐条整理扫描结果，进度按已处理条目数 / 返回条目总数显示。
+            // resultTotal：本阶段总量，即 R0 返回的条目数。
+            const qint64 resultTotal = static_cast<qint64>(scanResult.entries.size());
+            iatEatHookProgressRelay.report(0, resultTotal, QStringLiteral("正在整理扫描结果"), 1);
             for (const ksword::ark::KernelIatEatHookEntry& sourceEntry : scanResult.entries)
             {
                 resultRows.push_back(convertIatEatHookEntry(sourceEntry));
+                iatEatHookProgressRelay.report(
+                    static_cast<qint64>(resultRows.size()),
+                    resultTotal,
+                    QStringLiteral("正在整理扫描结果"),
+                    1);
             }
         }
         else
@@ -2740,7 +2834,14 @@ void KernelDock::refreshIatEatHooksAsync()
                 .arg(friendlyKernelHookIoMessage(scanResult.io.message));
         }
 
-        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, resultRows = std::move(resultRows)]() mutable {
+        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, iatEatHookProgressGeneration, resultRows = std::move(resultRows)]() mutable {
+            // 扫描结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            if (guardThis != nullptr)
+            {
+                ksword::kernel_progress::finishStripRun(
+                    ksword::kernel_progress::findPageProgressStrip(guardThis->m_iatEatHookPage),
+                    iatEatHookProgressGeneration);
+            }
             const auto deferredRows =
                 std::make_shared<std::vector<KernelIatEatHookEntry>>(std::move(resultRows));
             auto commitResult = [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, deferredRows]() mutable
@@ -2827,8 +2928,26 @@ void KernelDock::refreshTimerDpcAsync()
         m_timerDpcStatusLabel->setStyleSheet(kernelHookStatusLabelStyle(KswordTheme::PrimaryBlueHex));
     }
 
+    // 页内进度：第 1 阶段 R0 遍历总量未知（忙碌滑块），第 2 阶段按条目解析所属模块。
+    // 若此前已显示“正在加载动态偏移”，这里开始新的一轮并接替它。
+    // timerDpcProgressStrip：本页唯一的进度行；页面尚未构建时为空，后续调用全部安全忽略。
+    ks::ui::InlineProgressStrip* const timerDpcProgressStrip =
+        ksword::kernel_progress::findPageProgressStrip(m_timerDpcPage);
+    // timerDpcProgressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t timerDpcProgressGeneration = ksword::kernel_progress::beginStripRun(
+        timerDpcProgressStrip,
+        QStringLiteral("正在遍历定时器"),
+        0);
+    // timerDpcProgressRelay：工作线程侧节流投递器，分 2 个阶段，按值移入工作线程。
+    ksword::kernel_progress::ThrottledProgressRelay timerDpcProgressRelay(
+        timerDpcProgressStrip,
+        timerDpcProgressGeneration,
+        2);
+
     QPointer<KernelDock> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, timerDpcProgressRelay, timerDpcProgressGeneration]() mutable {
+        // 第 1 阶段：一次 R0 查询遍历全部 CPU 的 TimerTable，期间没有可报告的计数。
+        timerDpcProgressRelay.report(0, 0, QStringLiteral("正在遍历定时器"), 0);
         const ksword::ark::DriverClient driverClient;
         const ksword::ark::KernelTimerDpcEnumResult enumResult = driverClient.enumerateKernelTimerDpc();
         std::vector<KernelTimerDpcEntry> resultRows;
@@ -2836,6 +2955,10 @@ void KernelDock::refreshTimerDpcAsync()
         {
             const KernelHookModulePathMap modulePathMap = kernelHookQueryLoadedModulePathMap();
             resultRows.reserve(enumResult.entries.size());
+            // 第 2 阶段：逐条解析 DeferredRoutine 所属模块，进度按已处理条目数 / 返回条目总数显示。
+            // timerTotal：本阶段总量，即 R0 返回的定时器条目数。
+            const qint64 timerTotal = static_cast<qint64>(enumResult.entries.size());
+            timerDpcProgressRelay.report(0, timerTotal, QStringLiteral("正在解析所属模块"), 1);
             for (const ksword::ark::KernelTimerDpcEntry& source : enumResult.entries)
             {
                 KernelTimerDpcEntry row{};
@@ -2868,10 +2991,23 @@ void KernelDock::refreshTimerDpcAsync()
                 row.detailDocument.field(QStringLiteral("标志"), QStringLiteral("0x%1").arg(QStringLiteral("%1").arg(static_cast<qulonglong>(row.flags), 8, 16, QChar('0'))));
                 row.detailDocument.field(QStringLiteral("说明"), QStringLiteral("数据由 R0 使用精确 DynData v4 布局只读遍历当前活动 TimerTable 获得；未获取私有 bucket lock，刷新期间并发增删可能导致 partial/corrupt 诊断。"), true);
                 resultRows.push_back(std::move(row));
+                // 每处理完一条就报告一次；投递器内部按约 100ms 合并，不会刷屏。
+                timerDpcProgressRelay.report(
+                    static_cast<qint64>(resultRows.size()),
+                    timerTotal,
+                    QStringLiteral("正在解析所属模块"),
+                    1);
             }
         }
 
-        QMetaObject::invokeMethod(guardThis, [guardThis, enumResult, resultRows = std::move(resultRows)]() mutable {
+        QMetaObject::invokeMethod(guardThis, [guardThis, enumResult, timerDpcProgressGeneration, resultRows = std::move(resultRows)]() mutable {
+            // 遍历结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            if (guardThis != nullptr)
+            {
+                ksword::kernel_progress::finishStripRun(
+                    ksword::kernel_progress::findPageProgressStrip(guardThis->m_timerDpcPage),
+                    timerDpcProgressGeneration);
+            }
             const auto deferredRows =
                 std::make_shared<std::vector<KernelTimerDpcEntry>>(std::move(resultRows));
             auto commitResult = [guardThis, enumResult, deferredRows]() mutable
@@ -2976,6 +3112,17 @@ void KernelDock::refreshTimerDpcAfterDynDataAsync()
     }
 
     m_timerDpcRefreshAfterDynData.store(true);
+
+    // 页内进度：定时器遍历前先完成动态偏移下发，这段时间同样显示在定时器页上（忙碌滑块）。
+    // 只在定时器遍历没有运行时开始：DynData 完成后 refreshTimerDpcAsync 会开始新的一轮接替这一轮；
+    // 遍历正在运行时保持它自己的进度行，避免两轮互相覆盖。
+    if (!m_timerDpcRefreshRunning.load())
+    {
+        ksword::kernel_progress::beginStripRun(
+            ksword::kernel_progress::findPageProgressStrip(m_timerDpcPage),
+            QStringLiteral("正在加载动态偏移"),
+            0);
+    }
     refreshDynDataAsync();
 }
 

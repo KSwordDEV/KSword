@@ -728,9 +728,14 @@ private:
 
     // ======== 操作页动作 ========
     struct DetailActionResult { bool ok = false; std::string detail; bool conflict = false; bool outcomeUncertain = false; };
+    // submitDetailAction 作用：以事务方式在后台执行一次详情动作，完成后弹出结果并可刷新模块。
+    // 传入：title 为动作标题（同时作为页内进度行的阶段文字）；actionEvent 为日志事件；action 为后台动作；
+    //      refreshModules 为成功后是否刷新模块；completed 为结果回调；
+    //      progressKey 为页内进度行登记名（为空不显示进度行）；progressAnchor 为进度行插入位置的锚点控件。
     void submitDetailAction(const QString& title, const kLogEvent& actionEvent,
         std::function<DetailActionResult()> action, bool refreshModules = false,
-        std::function<void(const DetailActionResult&)> completed = {});
+        std::function<void(const DetailActionResult&)> completed = {},
+        const char* progressKey = nullptr, QWidget* progressAnchor = nullptr);
     void executeSingleTerminateMethodAction(std::size_t methodIndex);
     // executeTerminateProcessComboAction：校验当前实例后执行有界共享方法链并复核退出。
     void executeTerminateProcessComboAction();

@@ -44,6 +44,12 @@ public:
     bool value(RegistryValueDraft* out, QString* errorOut = nullptr) const;
     bool isModified() const;
     void discardChanges();
+    // installPageTourHost：
+    // - 作用：在承载本编辑器的独立弹窗上启用逐页首次引导（宿主键 registry_value_editor，页 id 为 data/raw/compare）；
+    // - 调用：弹窗创建并放入本编辑器后调用一次：editor->installPageTourHost(dialog)；
+    // - 传入 window：承载本编辑器的弹窗（顶层窗口）；为空时什么都不做；传出：无。
+    // - 注意：内嵌在注册表 Dock 里时不要调用，主窗口已按页面目录处理逐页引导。
+    void installPageTourHost(QWidget* window);
 
 signals:
     void draftChanged();

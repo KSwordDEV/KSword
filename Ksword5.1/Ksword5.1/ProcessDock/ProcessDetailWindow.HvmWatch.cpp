@@ -20,6 +20,7 @@
 //   一条监视只覆盖一个 4 KiB 页。每个字段都按它自己的地址单独翻译、单独装。
 
 #include "ProcessDetailWindow.h"
+#include "ProcessProgressStrips.h" // 字段监视地址查询的页内进度行（登记名与轮次句柄）。
 
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../UI/HvmWatchDialog.h"
@@ -101,6 +102,14 @@ void ProcessDetailWindow::startKernelFieldWatch(const KernelFieldWatchTarget tar
         bool hasPte = false;
     };
     const WatchPreparationRequest request{processId, m_baseRecord.creationTime100ns, target};
+    // 页内进度：查询内核对象地址与字段偏移期间，状态行下方显示忙碌滑块；
+    // 查询结果回来后先收起，再弹出安装对话框（安装由对话框负责，不在这里显示进度）。
+    const process_progress_strips::StripRun watchStripRun = process_progress_strips::BeginKeyedStripRun(
+        this,
+        process_progress_strips::detail_strip_keys::kFieldWatch,
+        m_watchStatusLabel,
+        QStringLiteral("正在查询内核对象地址"),
+        0);
     m_kernelFieldWatchOperation->submit<WatchPreparationRequest, WatchPreparation>(request,
         [](const WatchPreparationRequest& value, const ks::ui::AsyncOperationToken& token)
         {
@@ -117,14 +126,17 @@ void ProcessDetailWindow::startKernelFieldWatch(const KernelFieldWatchTarget tar
             }
             return prepared;
         },
-        [this, request](const WatchPreparation& prepared, std::uint64_t)
+        [this, request, watchStripRun](const WatchPreparation& prepared, std::uint64_t)
         {
+            // 查询已结束：先收起本轮进度行，再进入安装对话框。
+            process_progress_strips::FinishStripRun(watchStripRun);
             if (request.processId != m_baseRecord.pid || request.creationTime != m_baseRecord.creationTime100ns) return true;
             applyKernelFieldWatch(prepared.detail, request.target, prepared.hasPte ? &prepared.pte : nullptr);
             return true;
         },
-        [this](std::exception_ptr)
+        [this, watchStripRun](std::exception_ptr)
         {
+            process_progress_strips::FinishStripRun(watchStripRun);
             if (m_watchStatusLabel) m_watchStatusLabel->setText(ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")));
         });
 }

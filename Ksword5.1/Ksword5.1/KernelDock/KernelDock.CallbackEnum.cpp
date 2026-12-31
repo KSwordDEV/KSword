@@ -2277,6 +2277,8 @@ void KernelDock::initializeCallbackEnumTab()
     queryHeaderLayout->addLayout(m_callbackEnumToolLayout);
 
     m_refreshCallbackEnumButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_callbackEnumPage);
+    // 逐页引导目标：回调遍历刷新按钮。
+    m_refreshCallbackEnumButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_callback_enum_refresh"));
     m_refreshCallbackEnumButton->setToolTip(kernelText("kernel.callback.enum.toolbar.refresh.tooltip", QStringLiteral("刷新回调遍历结果")));
     m_refreshCallbackEnumButton->setStyleSheet(callbackEnumButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshCallbackEnumButton);

@@ -1,4 +1,6 @@
 #include "ProcessDock.h"
+#include "ProcessProgressStrips.h"     // 线程枚举的页内进度轮次句柄与后台阶段投递。
+#include "../UI/InlineProgressRun.h"   // 按槽位创建/查找页内进度行。
 #include "../UI/TableContextMenu.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/ThemeBinding.h"
@@ -60,6 +62,8 @@
 
 namespace
 {
+    // kThreadRefreshStripSlot：线程页工具行下方“线程枚举”进度行的槽位标识。
+    constexpr const char* kThreadRefreshStripSlot = "process_thread_refresh";
     constexpr const char* ThreadProjectionExposureProperty = "ksword_thread_projection_exposed";
     bool threadProjectionExposed(const QTreeView* table)
     {
@@ -738,6 +742,8 @@ void ProcessDock::initializeThreadPage()
     m_threadTopLayout->setSpacing(8);
 
     m_threadRefreshButton = new QPushButton(QIcon(IconThreadRefresh), "", m_threadPage);
+    // 逐页引导目标：线程列表刷新按钮。
+    m_threadRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_process_thread_refresh"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_threadRefreshButton);
     m_threadRefreshButton->setToolTip("刷新系统线程列表（优先 NtQuerySystemInformation）");
     ks::ui::ApplyFlatButtonTheme(m_threadRefreshButton,
@@ -766,6 +772,8 @@ void ProcessDock::initializeThreadPage()
         QStringLiteral("线程列预设 B：地址与 R0 诊断"));
 
     m_threadScopeCombo = new QComboBox(m_threadPage);
+    // 逐页引导目标：线程类别筛选下拉框。
+    m_threadScopeCombo->setProperty("ks_tour_target", QStringLiteral("ks_process_thread_scope"));
     m_threadScopeCombo->addItem(QStringLiteral("全部线程"), static_cast<int>(ThreadScopeFilter::All));
     m_threadScopeCombo->addItem(QStringLiteral("系统线程"), static_cast<int>(ThreadScopeFilter::System));
     m_threadScopeCombo->addItem(QStringLiteral("工作线程"), static_cast<int>(ThreadScopeFilter::Worker));
@@ -802,6 +810,8 @@ void ProcessDock::initializeThreadPage()
     ks::ui::NormalizeToolbarControl(m_threadColumnPresetBButton);
     ks::ui::NormalizeToolbarRow(m_threadTopLayout);
     m_threadPageLayout->addWidget(threadToolbar);
+    // 线程枚举进度行：紧贴工具行下方，只在首次进入与手动刷新时出现，监控轮询不显示。
+    ks::ui::EnsureInlineProgressSlot(m_threadPage, m_threadPageLayout, threadToolbar, kThreadRefreshStripSlot);
 
     // 线程表格保留树视图导航/列设置，单份快照按需提供单元数据。
     m_threadTable = new QTreeView(m_threadPage);
@@ -1168,19 +1178,35 @@ void ProcessDock::requestAsyncThreadRefresh(const bool forceRefresh)
             << eol;
     }
 
+    // 页内进度：首次进入（尚无快照）与手动刷新时显示；监控轮询（非强制）不显示。
+    process_progress_strips::StripRun threadStripRun;
+    if (forceRefresh || !m_threadSnapshotReady)
+    {
+        threadStripRun = process_progress_strips::BeginStripRun(
+            ks::ui::FindInlineProgressSlot(m_threadPage, kThreadRefreshStripSlot),
+            QStringLiteral("正在枚举系统线程"),
+            0);
+    }
+
     QPointer<ProcessDock> guardThis(this);
     QRunnable* backgroundTask = QRunnable::create([
         guardThis,
+        threadStripRun,
         localTicket,
         counterGeneration,
         logicalCpuCount,
         previousThreadCounters = std::move(previousThreadCounters),
         cpuCoreUsageSnapshot = std::move(cpuCoreUsageSnapshot)]() mutable {
+        // threadProgress：把“枚举 / 合并内核信息 / 计算计数”三个阶段投递给进度行（轮询时句柄为空，不投递）。
+        process_progress_strips::StripProgressRelay threadProgress(threadStripRun, 3);
+        threadProgress.stage(0, QStringLiteral("正在枚举系统线程"));
         bool usedNtQuery = false;
         std::string diagnosticText;
         std::vector<ks::process::SystemThreadRecord> threadList =
             ks::process::EnumerateSystemThreads(&usedNtQuery, &diagnosticText);
+        threadProgress.stage(1, QStringLiteral("正在合并内核线程信息"));
         const bool r0ThreadExtensionMerged = mergeThreadR0Snapshot(threadList, &diagnosticText);
+        threadProgress.stage(2, QStringLiteral("正在计算线程计数"));
 
         const std::uint64_t currentTick100ns = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1233,11 +1259,14 @@ void ProcessDock::requestAsyncThreadRefresh(const bool forceRefresh)
 
         auto deferredThreadList =
             std::make_shared<std::vector<ks::process::SystemThreadRecord>>(std::move(threadList));
-        QMetaObject::invokeMethod(guardThis, [guardThis, localTicket, counterGeneration, usedNtQuery, r0ThreadExtensionMerged, diagnosticText, deferredThreadList, nextThreadCounters]() {
+        QMetaObject::invokeMethod(guardThis, [guardThis, threadStripRun, localTicket, counterGeneration, usedNtQuery, r0ThreadExtensionMerged, diagnosticText, deferredThreadList, nextThreadCounters]() {
             if (guardThis == nullptr)
             {
                 return;
             }
+
+            // 后台枚举已结束：收起本轮进度行（菜单屏障延后的只是表格提交，不再需要进度提示）。
+            process_progress_strips::FinishStripRun(threadStripRun);
 
             if (guardThis->m_threadRefreshTicket != localTicket)
             {

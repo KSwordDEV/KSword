@@ -1,6 +1,8 @@
 #include "MemoryDock.Internal.h"
 #include "../UI/AsyncOperation.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/InlineProgressStrip.h"     // 区域/模块内存导出的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在 MemoryDock 名下，不扩充 MemoryDock.h 成员。
 
 #include <QSaveFile>
 
@@ -8,6 +10,35 @@
 #include <limits>
 
 using namespace ksword::memory_dock_internal;
+
+namespace
+{
+    // regionDumpProgressKey 作用：返回“内存区域”页导出进度行的登记名（插在区域状态行下方）。
+    QString regionDumpProgressKey()
+    {
+        return QStringLiteral("memory_region_dump_progress");
+    }
+
+    // moduleDumpProgressKey 作用：返回模块内存导出进度行的登记名（插在模块状态行下方）。
+    QString moduleDumpProgressKey()
+    {
+        return QStringLiteral("memory_module_dump_progress");
+    }
+
+    // finishDumpStrips 作用：收起区域与模块两条导出进度行；未创建的进度行直接跳过，可以重复调用。
+    // 调用方式：导出完成、失败、取消或控制器空闲时在界面线程调用。
+    // 传入：owner 为 MemoryDock（进度行登记在它名下）。
+    void finishDumpStrips(const QObject* owner)
+    {
+        for (const QString& key : {regionDumpProgressKey(), moduleDumpProgressKey()})
+        {
+            if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(owner, key))
+            {
+                strip->finish();
+            }
+        }
+    }
+}
 
 // 后台仅返回内部原因码和接口详情；用户提示模板统一在 UI 线程翻译。
 bool MemoryDock::dumpMemoryRegionToFile(
@@ -370,6 +401,44 @@ void MemoryDock::requestDumpMemoryRegion(
     if (m_regionDumpOperation == nullptr)
     {
         m_regionDumpOperation = new ks::ui::AsyncOperation(this);
+        // 进度回调：worker 报告已写入的字节数，交给当前正在运行的那一条导出进度行。
+        m_regionDumpOperation->setProgressCallback([this](const ks::ui::AsyncProgress& progress) {
+            for (const QString& key : {regionDumpProgressKey(), moduleDumpProgressKey()})
+            {
+                ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, key);
+                if (strip != nullptr && strip->isActive())
+                {
+                    strip->setProgress(progress);
+                }
+            }
+        });
+        // 状态回调：控制器既无执行中也无待执行请求（完成、失败，或被取消的 worker 已真正返回）时收起导出进度行；
+        // 与入口“已有区域导出正在进行”的判断同一条件，取消后进度行保持到 worker 退出。
+        // 被取消的请求不会再进入 apply，只能在这里收尾。关闭控制器后不再回调。
+        m_regionDumpOperation->setStateChangedCallback([this]() {
+            if (m_regionDumpOperation == nullptr)
+            {
+                return;
+            }
+            if (!m_regionDumpOperation->isInFlight() && !m_regionDumpOperation->hasPending())
+            {
+                finishDumpStrips(this);
+                return;
+            }
+            // 执行中的请求已被取消（进度行停止按钮或右键“取消区域导出”）、worker 尚未返回：
+            // 进行中的那条进度行改为“正在停止”，文字相同时进度行内部不重复刷新。
+            if (!m_regionDumpOperation->isBusy())
+            {
+                for (const QString& key : {regionDumpProgressKey(), moduleDumpProgressKey()})
+                {
+                    ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, key);
+                    if (strip != nullptr && strip->isActive())
+                    {
+                        strip->setStage(QStringLiteral("正在停止"));
+                    }
+                }
+            }
+        });
     }
     if (m_regionDumpOperation->isInFlight() || m_regionDumpOperation->hasPending())
     {
@@ -383,6 +452,27 @@ void MemoryDock::requestDumpMemoryRegion(
     const std::uint64_t progressGeneration = kPro.beginCycle(progressPid, "准备读取内存区域");
     m_regionDumpPhase = std::make_shared<std::atomic<RegionDumpPhase>>(RegionDumpPhase::Reading);
     const auto phase = m_regionDumpPhase; // UI 和 worker 仅共享原子值状态。
+
+    // 页内进度行：模块导出插在模块状态行下方，区域导出插在区域状态行下方，首次导出时创建并复用。
+    // 按已写入字节显示百分比；停止按钮与右键“取消区域导出”同一路径，只在读取阶段有效。
+    // dumpStripAnchor：进度行插入位置的参照控件，进度行放在它所在的那一行之后。
+    QWidget* const dumpStripAnchor = moduleImage ? m_moduleStatusLabel : m_regionStatusLabel;
+    if (ks::ui::InlineProgressStrip* const dumpStrip = ks::ui::InsertInlineProgressStripAfter(
+            this, moduleImage ? moduleDumpProgressKey() : regionDumpProgressKey(), dumpStripAnchor))
+    {
+        dumpStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+        dumpStrip->setCancelHandler([this]() {
+            // 已进入提交阶段时不能再承诺保留旧文件，沿用右键菜单的同一条提示。
+            // 取消被接受时，状态回调把进度行改为“正在停止”并保持到 worker 退出。
+            if (!tryCancelMemoryRegionDump())
+            {
+                QMessageBox::information(this,
+                    ks::i18n::sourceText(QStringLiteral("导出内存区域")),
+                    ks::i18n::sourceText(QStringLiteral("该区域已进入提交阶段或已经结束，无法取消。")));
+            }
+        });
+        dumpStrip->start(moduleImage ? QStringLiteral("正在导出模块内存") : QStringLiteral("正在导出内存区域"));
+    }
 
     // 错误标题和模板在 UI 线程预先翻译，后台只产生稳定原因码和外部接口详情。
     const QHash<QString, QString> errorTexts{
@@ -429,7 +519,7 @@ void MemoryDock::requestDumpMemoryRegion(
     };
     const Request request{pid, targetProcess, creationTime, region, backend, outputPath, progressPid,
         progressGeneration, phase, ks::i18n::sourceText(QStringLiteral("正在导出内存区域")).toStdString(), moduleImage};
-    m_regionDumpOperation->submit<Request, Result>(request,
+    const std::uint64_t submittedGeneration = m_regionDumpOperation->submit<Request, Result>(request,
         [](const Request& job, const ks::ui::AsyncOperationToken& token)
         {
             Result result;
@@ -443,11 +533,16 @@ void MemoryDock::requestDumpMemoryRegion(
                         RegionDumpPhase expected = RegionDumpPhase::Reading;
                         return phase->compare_exchange_strong(expected, RegionDumpPhase::Committing);
                     },
-                    [progressPid = job.progress, generation = job.progressGeneration, step = job.readStep]
+                    [progressPid = job.progress, generation = job.progressGeneration, step = job.readStep,
+                        token, moduleExport = job.moduleImage]
                     (const std::uint64_t done, const std::uint64_t total)
                     {
                         kPro.set(progressPid, generation, step, 0,
                             static_cast<float>(static_cast<double>(done) / static_cast<double>(total) * 0.99));
+                        // 页内进度行：同一份已写入字节数经令牌投递；moduleExport 区分模块与区域导出，
+                        // 阶段文字是中文源文，界面线程再翻译。
+                        token.reportProgress(static_cast<qint64>(done), static_cast<qint64>(total),
+                            moduleExport ? QStringLiteral("正在导出模块内存") : QStringLiteral("正在导出内存区域"));
                     }, job.moduleImage);
             }
             catch (...)
@@ -468,6 +563,8 @@ void MemoryDock::requestDumpMemoryRegion(
         [this, request, backendName, errorTexts, successTitle, failureTitle, successText, failureText]
         (const Result& result, std::uint64_t)
         {
+            // 结果已回到界面线程：先收起导出进度行，再弹出结果提示。
+            finishDumpStrips(this);
             if (result.ok)
             {
                 QMessageBox::information(this, successTitle, successText.arg(request.pid)
@@ -492,6 +589,8 @@ void MemoryDock::requestDumpMemoryRegion(
         [this, progressPid, progressGeneration, failureTitle, exceptionText](std::exception_ptr)
         {
             kPro.finish(progressPid, progressGeneration, kProgressState::Failure, "区域导出失败");
+            // 后台异常同样先收起导出进度行。
+            finishDumpStrips(this);
             QMessageBox::warning(this, failureTitle, exceptionText);
         },
         [progressPid, progressGeneration, phase](const ks::ui::AsyncOperationOutcome outcome)
@@ -510,4 +609,9 @@ void MemoryDock::requestDumpMemoryRegion(
                 }
             }
         });
+    // submittedGeneration 为 0 表示控制器拒绝了本次请求（忙或已关闭），不会再有任何回调，进度行在这里收起。
+    if (submittedGeneration == 0)
+    {
+        finishDumpStrips(this);
+    }
 }

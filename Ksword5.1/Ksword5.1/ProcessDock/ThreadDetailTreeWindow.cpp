@@ -5,6 +5,8 @@
 #include "ThreadStackWindow.h"
 #include "../UI/DetailDialogChrome.h"
 #include "../UI/DetailPresentation.h"
+#include "../UI/InlineProgressStrip.h" // 读取线程字段期间的页内进度行。
+#include "../UI/PageTour.h" // 逐页首次引导：线程详细信息窗口登记引导宿主。
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/TablePresentation.h"
@@ -246,6 +248,8 @@ void ShowThreadDetailWindow(QWidget* parent, const ThreadStackTarget& target)
     // 工具带承载同一线程上的结果刷新、栈入口与五列搜索。
     auto* tools = new QHBoxLayout(); // 与字段区独立的共享工具带。
     auto* refresh = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QStringLiteral("R0 刷新"), content); // 读取字段。
+    // 逐页引导目标：线程详细信息窗口“R0 刷新”按钮。
+    refresh->setProperty("ks_tour_target", QStringLiteral("ks_thread_detail_refresh"));
     auto* stack = new QPushButton(QStringLiteral("查看调用栈"), content); // 打开同一目标的栈页。
     auto* search = new QLineEdit(content); // 只筛选已采样的值，无额外驱动请求。
     refresh->setToolTip(QStringLiteral("重新读取当前线程的只读字段"));
@@ -267,6 +271,9 @@ void ShowThreadDetailWindow(QWidget* parent, const ThreadStackTarget& target)
     status->setTextFormat(Qt::PlainText);
     status->setTextInteractionFlags(Qt::TextSelectableByMouse);
     page->addWidget(status);
+    // progress：读取线程字段期间的页内进度行，紧随状态行；单次只读查询，显示忙碌滑块且不提供取消。
+    auto* progress = new ks::ui::InlineProgressStrip(content);
+    page->addWidget(progress);
     auto* fields = new QTreeView(content); // 结构层级与五列数据共用一个只读视口。
     auto* model = new QStandardItemModel(fields); // 当前回执的唯一规范字段模型。
     model->setHorizontalHeaderLabels({ks::i18n::displayText(QStringLiteral("相对偏移")),
@@ -351,7 +358,7 @@ void ShowThreadDetailWindow(QWidget* parent, const ThreadStackTarget& target)
     });
 
     // 禁用在途刷新，保留旧表到新回执就绪；关窗后丢弃回执。
-    const auto request = [fields, model, filter, refresh, status, target, frozen]() // GUI 发起单次异步读取，无返回值。
+    const auto request = [fields, model, filter, refresh, status, progress, target, frozen]() // GUI 发起单次异步读取，无返回值。
     {
         if (!refresh->isEnabled())
         {
@@ -361,13 +368,16 @@ void ShowThreadDetailWindow(QWidget* parent, const ThreadStackTarget& target)
         status->show();
         status->setText(QStringLiteral("正在读取线程字段…"));
         ks::ui::ApplyStatusRole(status, ks::ui::StatusRole::Info);
+        // 页内进度：约 400ms 后才出现，快速读取不闪烁。
+        progress->start(QStringLiteral("正在读取线程字段"), 0);
         auto* app = QCoreApplication::instance(); // GUI 线程上的稳定投递入口。
         const QPointer<QTreeView> view(fields); // 当前窗口的树表及以下两个子对象。
         const QPointer<QStandardItemModel> treeModel(model); // 仅在 GUI 线程更新。
         const QPointer<QSortFilterProxyModel> proxy(filter); // 保留现有筛选条件。
         const QPointer<QPushButton> button(refresh); // 查询结束时恢复刷新入口。
         const QPointer<QLabel> label(status); // 当前窗口的状态展示。
-        QThreadPool::globalInstance()->start([app, view, treeModel, proxy, button, label, target, frozen]()
+        const QPointer<ks::ui::InlineProgressStrip> strip(progress); // 查询结束时收起进度行；关窗后自动变空。
+        QThreadPool::globalInstance()->start([app, view, treeModel, proxy, button, label, strip, target, frozen]()
         {
             auto layout = structure::LoadLayout(ks::threadlayout::Kind::Thread); // 按需加载精确符号分片。
             auto body = structure::ReadLiveSample(*frozen, layout); // 新正文先查询，独立于旧固定详情能力。
@@ -389,9 +399,14 @@ void ShowThreadDetailWindow(QWidget* parent, const ThreadStackTarget& target)
                 }
             }
             const auto sampledAt = QDateTime::currentDateTime(); // 固定回退完成时刻，绝不代替正文采样区间。
-            QMetaObject::invokeMethod(app, [view, treeModel, proxy, button, label, sampledAt,
+            QMetaObject::invokeMethod(app, [view, treeModel, proxy, button, label, strip, sampledAt,
                 sample = std::move(sample), layout = std::move(layout), body = std::move(body)]()
             {
+                // 本轮读取已结束：先收起进度行。
+                if (strip)
+                {
+                    strip->finish();
+                }
                 if (view && treeModel && proxy)
                 {
                     const auto root = fillTree(*treeModel, sample, layout, body); // 只展开本次新建的 R0 根。
@@ -442,5 +457,7 @@ void ShowThreadDetailWindow(QWidget* parent, const ThreadStackTarget& target)
         window->show();
     });
     request();
+    // 逐页首次引导：窗口没有标签页，页 id 为空；窗口显示或激活时检查一次。
+    ks::ui::InstallPageTourHost(dialog, QStringLiteral("thread_detail"), {});
     dialog->show();
 }

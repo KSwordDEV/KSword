@@ -7,6 +7,7 @@
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/ThemeAccentIcon.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/NumericValueEdit.h"
 
 // ============================================================
 // ProcessTraceMonitorWidget.Ui.cpp
@@ -242,7 +243,9 @@ void ProcessTraceMonitorWidget::initializeUi()
     availableHeaderLayout->addWidget(m_addSelectedButton, 0);
     availableHeaderLayout->addWidget(new QLabel(QStringLiteral("手动 PID"), m_availablePanel), 0);
 
-    m_manualPidEdit = new QLineEdit(m_availablePanel);
+    // 手动 PID：共享数值输入框，默认十进制、0x 开头按十六进制；PID 0 不是有效目标，下限为 1。
+    m_manualPidEdit = new ks::ui::NumericValueEdit(m_availablePanel, 10);
+    m_manualPidEdit->setRange(1, 0xFFFFFFFFULL);
     m_manualPidEdit->setPlaceholderText(QStringLiteral("输入十进制或 0x 十六进制 PID"));
     ks::ui::StyleStandaloneInput(m_manualPidEdit);
     m_manualPidEdit->setMinimumWidth(120);
@@ -264,6 +267,8 @@ void ProcessTraceMonitorWidget::initializeUi()
     availableLayout->addWidget(m_availableStatusLabel, 0);
 
     m_availableTable = new ks::ui::VisibleTableWidget(m_availablePanel);
+    // 逐页引导目标：可选进程表
+    m_availableTable->setProperty("ks_tour_target", QStringLiteral("ks_process_trace_available_table"));
     // 可选进程仅用于加入监控目标，复制由已有菜单提供。
     ks::ui::SetTableActionBarMode(m_availableTable, ks::ui::TableActionBarMode::None);
     m_availableTable->setColumnCount(AvailableProcessColumnCount);
@@ -388,6 +393,8 @@ void ProcessTraceMonitorWidget::initializeUi()
         m_controlPanel,
         ":/Icon/process_start.svg",
         QStringLiteral("开始监控已选择的目标进程。固定启用宽覆盖 ETW Provider，结合进程快照维护目标进程树，只保留与目标有关的事件。"));
+    // 逐页引导目标：开始监控按钮
+    m_startButton->setProperty("ks_tour_target", QStringLiteral("ks_process_trace_start"));
     m_startButton->setStyleSheet(blueButtonStyle());
     controlLayout->addWidget(m_startButton, 0);
 
@@ -547,6 +554,8 @@ void ProcessTraceMonitorWidget::initializeUi()
     // - 单独保留类型、Provider、根 PID、关系等列，便于后续筛选；
     // - Detail 列尽量保存属性摘要，便于用户再做文本二次过滤。
     m_eventTable = new ks::ui::VisibleTableWidget(this);
+    // 逐页引导目标：事件列表
+    m_eventTable->setProperty("ks_tour_target", QStringLiteral("ks_process_trace_event_table"));
     // ETW 事件是主证据，保留完整冻结/快照能力。
     ks::ui::SetTableActionBarMode(m_eventTable, ks::ui::TableActionBarMode::Full);
     m_eventTable->setColumnCount(EventColumnCount);

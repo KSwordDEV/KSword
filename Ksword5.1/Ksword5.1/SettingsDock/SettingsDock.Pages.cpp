@@ -38,6 +38,8 @@ void SettingsDock::initializeLanguageTab()
     languageManager.bindText(languageLabel, QStringLiteral("settings.language.label"), QStringLiteral("显示语言"));
     languageSelectLayout->addWidget(languageLabel, 0);
     m_languageCombo = new QComboBox(languageGroupBox);
+    // 逐页引导目标：显示语言下拉框。
+    m_languageCombo->setProperty("ks_tour_target", QStringLiteral("ks_settings_language"));
     m_languageCombo->addItem(QStringLiteral("跟随系统"), QStringLiteral("system"));
     languageManager.bindComboBoxItem(
         m_languageCombo,
@@ -70,6 +72,8 @@ void SettingsDock::initializeLanguageTab()
     languageRootLayout->addStretch();
 
     m_languageTab = ks::settings::ui::ScrollPage(m_languageTab);
+    // 逐页引导页 id：语言。
+    m_languageTab->setProperty("ks_page_tour_id", QStringLiteral("language"));
     m_tabWidget->addTab(m_languageTab, QStringLiteral("语言"));
     languageManager.bindTab(m_tabWidget, m_languageTab, QStringLiteral("settings.tab.language"), QStringLiteral("语言"));
 }
@@ -92,6 +96,8 @@ void SettingsDock::initializeStartupTab()
     auto& languageManager = ks::i18n::LanguageManager::instance();
     // ===== 启动行为分组 =====
     QGroupBox* startupGroupBox = new QGroupBox(QStringLiteral("启动行为"), m_startupTab);
+    // 逐页引导目标：启动行为分区。
+    startupGroupBox->setProperty("ks_tour_target", QStringLiteral("ks_settings_startup_behavior"));
     languageManager.bindText(startupGroupBox, QStringLiteral("settings.startup.group"), QStringLiteral("启动行为"));
     QVBoxLayout* startupLayout = new QVBoxLayout(startupGroupBox);
     startupLayout->setSpacing(8);
@@ -175,6 +181,8 @@ void SettingsDock::initializeStartupTab()
 
     // m_installTaskmgrHijackButton 作用：将 taskmgr.exe IFEO Debugger 指向当前 Ksword5.1.exe。
     m_installTaskmgrHijackButton = new QPushButton(QStringLiteral("用 Ksword 替代任务管理器"), startupGroupBox);
+    // 逐页引导目标：替代任务管理器按钮（会修改系统注册表）。
+    m_installTaskmgrHijackButton->setProperty("ks_tour_target", QStringLiteral("ks_settings_taskmgr_hijack"));
     languageManager.bindText(m_installTaskmgrHijackButton, QStringLiteral("settings.startup.taskmgr_install"), QStringLiteral("用 Ksword 替代任务管理器"));
     m_installTaskmgrHijackButton->setMinimumWidth(146);
     m_installTaskmgrHijackButton->setFixedHeight(30);
@@ -244,6 +252,8 @@ void SettingsDock::initializeStartupTab()
     startupRootLayout->addStretch();
 
     m_startupTab = ks::settings::ui::ScrollPage(m_startupTab);
+    // 逐页引导页 id：启动。
+    m_startupTab->setProperty("ks_page_tour_id", QStringLiteral("startup"));
     m_tabWidget->addTab(m_startupTab, QStringLiteral("启动"));
     languageManager.bindTab(m_tabWidget, m_startupTab, QStringLiteral("settings.tab.startup"), QStringLiteral("启动"));
 }
@@ -500,6 +510,8 @@ void SettingsDock::initializeFeaturesTab()
     m_suppressR0FeaturePromptsCheckBox = new QCheckBox(
         QStringLiteral("永远不提示 R0 功能"),
         r0PromptGroupBox);
+    // 逐页引导目标：不再提示驱动功能复选框。
+    m_suppressR0FeaturePromptsCheckBox->setProperty("ks_tour_target", QStringLiteral("ks_settings_r0_prompt"));
     languageManager.bindText(
         m_suppressR0FeaturePromptsCheckBox,
         QStringLiteral("settings.features.r0.suppress_prompts"),
@@ -556,6 +568,8 @@ void SettingsDock::initializeFeaturesTab()
     initializeBugcheckDiagnosticsControls(featuresRootLayout);
     featuresRootLayout->addStretch();
     m_featuresTab = ks::settings::ui::ScrollPage(m_featuresTab);
+    // 逐页引导页 id：功能。
+    m_featuresTab->setProperty("ks_page_tour_id", QStringLiteral("features"));
     m_tabWidget->addTab(m_featuresTab, QStringLiteral("功能"));
     languageManager.bindTab(
         m_tabWidget,

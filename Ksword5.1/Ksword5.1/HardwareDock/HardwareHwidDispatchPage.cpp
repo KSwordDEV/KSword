@@ -7,6 +7,8 @@
 #include "../UI/EnumValueCombo.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 #include "../UI/TableInteractionSupport.h"
 
 #include "../ArkDriverClient/ArkDriverClient.h"
@@ -42,6 +44,13 @@
 
 namespace
 {
+    // hwidDispatchProgressKey 作用：返回本页进度行的登记名（小写下划线，不进入翻译审计）。
+    // 调用方式：创建与查找进度行时调用；传出：固定登记名。
+    QString hwidDispatchProgressKey()
+    {
+        return QStringLiteral("hardware_hwid_dispatch_progress");
+    }
+
     // copyQStringToWide：
     // - 输入：Qt 字符串、固定宽字符缓冲区和容量；
     // - 处理：截断复制并强制 NUL 结尾；
@@ -140,6 +149,8 @@ HardwareHwidDispatchPage::HardwareHwidDispatchPage(QWidget* parent)
     initializeConnections();
     updatePlanPreview();
     m_operation = new ks::ui::AsyncOperation(this);
+    // 页内进度行插在结果区状态文字下方；查询与控制请求共用，控制器空闲时由 updateOperationControls 结束。
+    ks::ui::InsertInlineProgressStripAfter(this, hwidDispatchProgressKey(), m_statusLabel);
     m_operation->setStateChangedCallback([this]() { updateOperationControls(); });
 }
 
@@ -187,6 +198,8 @@ void HardwareHwidDispatchPage::initializeUi()
     // ===================== 选择目标驱动 =====================
     // 勾选哪个驱动，就改写哪个驱动的查询结果；下方参数按勾选的目标显示。
     QGroupBox* targetGroup = new QGroupBox(QStringLiteral("选择目标驱动"), this);
+    // 逐页引导目标：选择目标驱动分区。
+    targetGroup->setProperty("ks_tour_target", QStringLiteral("ks_hwid_targets"));
     QVBoxLayout* targetLayout = new QVBoxLayout(targetGroup);
     ks::ui::StyleParameterSection(targetGroup);
     ks::ui::SetParameterSectionDescription(targetGroup, QStringLiteral("勾选要改写查询结果的驱动"));
@@ -293,8 +306,12 @@ void HardwareHwidDispatchPage::initializeUi()
     m_refreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QStringLiteral("查询状态"), this);
     m_refreshButton->setToolTip(QStringLiteral("查询 KswordARK 驱动当前保存的 HWID Dispatch hook 状态。"));
     m_dryRunButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_details.svg")), QStringLiteral("干跑验证"), this);
+    // 逐页引导目标：干跑验证按钮。
+    m_dryRunButton->setProperty("ks_tour_target", QStringLiteral("ks_hwid_dry_run"));
     m_dryRunButton->setToolTip(QStringLiteral("只验证目标驱动对象是否可引用，不实际替换派遣函数。"));
     m_enableButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_resume.svg")), QStringLiteral("启用派遣函数"), this);
+    // 逐页引导目标：启用派遣函数按钮。
+    m_enableButton->setProperty("ks_tour_target", QStringLiteral("ks_hwid_enable"));
     // 作用域边界并入这个按钮：它是唯一真正改变系统行为的动作，说明放在这里最有机会被读到。
     m_enableButton->setToolTip(QStringLiteral("按所选目标替换 IRP_MJ_DEVICE_CONTROL 派遣函数；高风险，可能蓝屏。只改变所选设备的查询结果，不直接写入物理内存、固件或磁盘；网络选项目前仅影响 NSI/ARP 查询结果。"));
     m_disableButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_terminate.svg")), QStringLiteral("卸载全部派遣函数"), this);
@@ -423,6 +440,14 @@ void HardwareHwidDispatchPage::showBlueScreenWarningOnce()
 void HardwareHwidDispatchPage::updateOperationControls()
 {
     const bool busy = m_operation->isBusy();
+    // 控制器回到空闲：请求已收尾（含回执被丢弃的情况），结束进度行。
+    if (!busy)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, hwidDispatchProgressKey()))
+        {
+            strip->finish();
+        }
+    }
     if (m_requestPending && !busy)
     {
         m_requestPending = false;
@@ -500,6 +525,11 @@ void HardwareHwidDispatchPage::submitRequest(const bool control,
         m_requestPending = false;
         m_statusLabel->setText(QStringLiteral("状态：当前忙碌或正在退出，未接受新的 HWID Dispatch 请求。"));
         updateOperationControls();
+    }
+    else if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, hwidDispatchProgressKey()))
+    {
+        // 单次驱动请求：查询可被新请求替换，控制请求已提交不可撤回，均只显示忙碌状态与用时。
+        strip->start(control ? QStringLiteral("正在提交 Dispatch 请求") : QStringLiteral("正在查询 Dispatch 状态"), 0);
     }
 }
 

@@ -26,9 +26,9 @@
 class QComboBox;
 class QLabel;
 class CodeEditorWidget;
-class QProgressBar;
 class QPushButton;
 class QSpinBox;
+namespace ks::ui { class InlineProgressStrip; }
 
 namespace ks::misc
 {
@@ -128,7 +128,9 @@ namespace ks::misc
         QSpinBox* m_responseFrameSpin = nullptr;      // m_responseFrameSpin：响应探针的帧数。
         QComboBox* m_targetWindowCombo = nullptr;     // m_targetWindowCombo：响应探针的目标窗口。
 
-        QProgressBar* m_progressBar = nullptr;        // m_progressBar：长测试的进度提示。
+        // m_progressStrip：长测试的共享进度行（百分比 + 用时）；测量本身仍在 UI 线程执行，
+        // 测试循环里放行事件时才会刷新。
+        ks::ui::InlineProgressStrip* m_progressStrip = nullptr;
         CodeEditorWidget* m_reportEdit = nullptr;       // m_reportEdit：结果报告区。
 
         QVector<TargetWindowEntry> m_targetWindows;   // m_targetWindows：候选目标窗口快照。

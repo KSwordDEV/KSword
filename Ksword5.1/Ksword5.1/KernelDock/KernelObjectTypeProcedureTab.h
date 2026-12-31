@@ -25,6 +25,11 @@ namespace ks::ui
     class VerdictGuidanceStrip;
 }
 
+namespace ks::ui
+{
+    class InlineProgressStrip; // 页内进度行（工具栏下方），定义见 UI/InlineProgressStrip.h。
+}
+
 // KernelObjectTypeProcedureTab：
 // - 逐个对象类型读取 OBJECT_TYPE 里嵌着的八个方法指针（Dump/Open/Close/Delete/Parse/Security/QueryName/OkayToClose），
 //   并核对每个指针的归属模块与所在节（本版本不做入口跳板/内联绕行检查——协议里的 DETOUR 字段是预留的，恒为 0）；
@@ -164,6 +169,7 @@ private:
     QPushButton* m_refreshButton = nullptr;
     QLineEdit* m_filterEdit = nullptr;
     QPushButton* m_clearFilterButton = nullptr;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：工具栏下方的读取进度行（单次 R0 查询，忙碌滑块），跨多次刷新复用。
     ks::ui::ResultFilterBar* m_verdictFilterBar = nullptr;        // m_verdictFilterBar：带计数的判定筛选标签。
     ks::ui::VerdictGuidanceStrip* m_guidanceStrip = nullptr;      // m_guidanceStrip：选中被标出行时的“原因 / 建议”说明条。
     ks::ui::CollectionSummaryLine* m_summaryLine = nullptr;       // m_summaryLine：页底采集摘要行，本页唯一的采集状态显示。

@@ -4,6 +4,7 @@
 #include "../UI/AsyncOperation.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：读取记录期间的共享页内进度行
 #include "../UI/KeyboardItemActivation.h"
 #include "../UI/MainWindowNavigation.h"
 #include "../UI/PageControlStyle.h"
@@ -299,6 +300,15 @@ private:
             m_tabs->addTab(tab, L(views[n].title));
         }
         ks::ui::StyleJoinedResultTabs(m_tabs, toolbar);
+        // m_progress：状态文字上方的共享页内进度行；读取子进程期间显示忙碌滑块与用时，
+        // 取消图标与工具栏“取消”按钮执行同一动作（结束查询子进程，保留上次结果）。
+        m_progress = new ks::ui::InlineProgressStrip(this);
+        m_progress->setCancelToolTip(L("停止读取，保留上次结果"));
+        m_progress->setCancelHandler([this]()
+            {
+                cancelRunning();
+            });
+        layout->addWidget(m_progress);
         m_status = new QLabel(this);
         m_status->setTextFormat(Qt::PlainText);
         m_status->setWordWrap(true);
@@ -315,11 +325,7 @@ private:
             start(Recent);
         });
         connect(m_cancel, &QPushButton::clicked, this, [this] {
-            if (m_running < 0) return;
-            m_results[m_running].canceled = true;
-            m_running = -1;
-            m_operation->cancel();
-            updateControls();
+            cancelRunning();
         });
         connect(m_download, &QPushButton::clicked, this, [] {
             QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/Felix3322/ExplorerRecall/releases/latest")));
@@ -535,6 +541,20 @@ private:
         m_status->setText(lines.join('\n'));
     }
 
+    // cancelRunning 作用：停止当前读取（结束查询子进程），保留该列表上次的结果。
+    // 调用方式：工具栏“取消”按钮与页内进度行的取消图标共用。
+    // 传入：无；传出：无。没有正在读取的列表时直接返回。
+    void cancelRunning()
+    {
+        if (m_running < 0) return;
+        m_results[m_running].canceled = true;
+        m_running = -1;
+        m_operation->cancel();
+        // 已取消的读取不会再有结果回调：直接收起进度行。
+        if (m_progress != nullptr) m_progress->finish();
+        updateControls();
+    }
+
     void start(int view)
     {
         if (m_running >= 0) return;
@@ -543,9 +563,13 @@ private:
         pane.canceled = pane.timedOut = false;
         pane.failure.clear();
         m_running = view;
+        // 进度行：子进程查询没有可报告的总量，显示忙碌滑块；最长约 20 秒后超时返回。
+        if (m_progress != nullptr) m_progress->start(QStringLiteral("正在读取分类记录"), 0);
         updateControls();
-        m_operation->submit<Request, Snapshot>(request, query,
+        const std::uint64_t ticket = m_operation->submit<Request, Snapshot>(request, query,
             [this, view](const Snapshot& snapshot, std::uint64_t generation) {
+                // 查询已结束：先收起进度行，结果随后按表格提交节奏落地。
+                if (m_progress != nullptr) m_progress->finish();
                 auto* host = ks::ui::ResultTableHost::ensure(m_results[view].table);
                 auto submission = ks::ui::ResultTableHost::submitGroup(this, QStringLiteral("explorerRecall"),
                     {host}, [this, view, snapshot, generation] {
@@ -564,15 +588,26 @@ private:
                     });
                 return submission != ks::ui::UiCommitSubmission::Deferred;
             }, [this, view](std::exception_ptr) {
+                // 查询失败：收起进度行。
+                if (m_progress != nullptr) m_progress->finish();
                 m_results[view].failure = QStringLiteral("ExplorerRecall");
                 m_running = -1;
                 updateControls();
             });
+        if (ticket == 0)
+        {
+            // 提交被拒绝（页面正在关闭）：不会有结果回调，恢复空闲状态。
+            if (m_progress != nullptr) m_progress->finish();
+            m_running = -1;
+            updateControls();
+        }
     }
 
     std::array<ResultView, ViewCount> m_results;
     ks::ui::AsyncOperation* m_operation = nullptr;
     QTabWidget* m_tabs = nullptr;
+    // m_progress：状态文字上方的共享页内进度行，只在读取分类记录期间显示。
+    ks::ui::InlineProgressStrip* m_progress = nullptr;
     QLabel* m_status = nullptr;
     QPushButton *m_refresh = nullptr, *m_cancel = nullptr, *m_recent = nullptr, *m_download = nullptr;
     int m_running = -1;

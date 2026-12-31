@@ -9,6 +9,8 @@
 #include "WinAPIParameterEditor.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/MainWindowNavigation.h" // 覆盖表右键跳到进程详情和内存工作台。
+#include "../UI/InlineProgressStrip.h"     // 首次载入 API 定义时的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下。
 #include "../theme.h"                   // KswordTheme::ContextMenuStyle：右键菜单的不透明主题样式。
 #include <QAction>
 #include <QIcon>
@@ -85,6 +87,8 @@ QWidget* WinAPIDock::createEventRulesPanel(QWidget* parent)
     for (auto* button : {importButton, exportButton}) row->addWidget(button);
     ks::ui::NormalizeToolbarLayout(row); layout->addLayout(row);
     m_eventRulesTree = new QTreeWidget(panel); m_eventRulesTree->setColumnCount(2);
+    // 逐页引导目标：事件规则树（前置/后置筛选）
+    m_eventRulesTree->setProperty("ks_tour_target", QStringLiteral("ks_winapi_event_rules"));
     m_eventRulesTree->setHeaderLabels({QStringLiteral("前置"), QStringLiteral("后置")});
     m_eventRulesTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_eventRulesTree->header()->setSectionResizeMode(1, QHeaderView::Stretch);
@@ -311,17 +315,37 @@ void WinAPIDock::pumpEventRuleCatalog()
 void WinAPIDock::loadEventRuleDefinitions()
 {
     if (!m_coverageDispatcher) return;
+    // firstLoad：页面构造时的首次载入才显示进度行；定义文件变化触发的后台重载静默进行。
+    const bool firstLoad = m_ruleDefinitionsTicket == 0;
     const auto ticket = ++m_ruleDefinitionsTicket;
     const auto dispatcher = m_coverageDispatcher;
     const QString path = QApplication::applicationDirPath() + QStringLiteral("/profiles/api_monitor_definitions.json");
-    QThreadPool::globalInstance()->start(QRunnable::create([this, dispatcher, path, ticket]() {
+    // 进度行插在规则状态文字之后，覆盖读取与解析定义文件（最大 16 MiB）；解析是整体调用，不提供取消。
+    if (firstLoad && m_eventRulesStatus != nullptr)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::InsertInlineProgressStripAfter(
+                this, QStringLiteral("winapi_rules_progress"), m_eventRulesStatus))
+        {
+            strip->start(QStringLiteral("正在读取 API 定义与签名目录"), 0);
+        }
+    }
+    QThreadPool::globalInstance()->start(QRunnable::create([this, dispatcher, path, ticket, firstLoad]() {
         auto entries = std::make_shared<ks::monitor::WinAPIFilterCatalog>();
         auto signatures = std::make_shared<ks::monitor::WinAPISignatureCatalog>(); QFile file(path);
         const bool opened = file.open(QIODevice::ReadOnly) && file.size() <= 16 * 1024 * 1024;
         const QByteArray contents = opened ? file.readAll() : QByteArray();
         const bool ok = opened && ks::monitor::ParseWinAPIFilterCatalog(contents, entries.get());
         const bool signatureOk = opened && signatures->load(contents);
-        dispatcher->post([this, entries, signatures, signatureOk, ok, ticket]() {
+        dispatcher->post([this, entries, signatures, signatureOk, ok, ticket, firstLoad]() {
+            // 首次载入结束（即使已被后续重载替代）：进度行收起，规则树随后分片填充。
+            if (firstLoad)
+            {
+                if (ks::ui::InlineProgressStrip* const strip =
+                        ks::ui::FindInlineProgressStrip(this, QStringLiteral("winapi_rules_progress")))
+                {
+                    strip->finish();
+                }
+            }
             if (ticket != m_ruleDefinitionsTicket) return;
             m_ruleDefinitionsUnavailable = !ok;
             if (ok) queueEventRuleCatalog(entries);

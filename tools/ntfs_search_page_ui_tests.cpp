@@ -148,6 +148,8 @@ bool LanguageManager::eventFilter(QObject* object, QEvent* event) { return QObje
 LanguageManager& LanguageManager::instance() { static LanguageManager value; return value; }
 QString LanguageManager::sourceText(const QString& value) const { return value; }
 QString LanguageManager::displayText(const QString& value) const { return value; }
+// 共享页内进度行的阶段计数格式化按当前语言选择全角/半角标点；夹具固定为中文界面。
+QString LanguageManager::currentLanguageId() const { return QStringLiteral("zh-CN"); }
 void LanguageManager::bindText(QObject* object, const QString&, const QString& value)
 {
     if (auto* group = qobject_cast<QGroupBox*>(object)) group->setTitle(value);

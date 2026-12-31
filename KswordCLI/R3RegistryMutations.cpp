@@ -80,7 +80,7 @@ Result mutate(const Args& args,const std::wstring& operation) {
 }
 }
 void registerRegistryMutations() {
-    const auto notes=L"R3 only, no driver. Every operation re-reads its target. Partial or unconfirmed effects return 6. Types accept sz/REG_SZ, expand-sz/REG_EXPAND_SZ, multi-sz/REG_MULTI_SZ, dword/REG_DWORD, qword/REG_QWORD, binary/REG_BINARY, none/REG_NONE, or numeric values. --text uses strings, semicolon-separated multi-sz, or decimal/0x integers; --hex and --data-file supply raw bytes. Value rename copies then deletes and may overwrite an existing target; it is not atomic.";
+    const auto notes=L"R3 only, no driver. Every operation re-reads its target. Partial or unconfirmed effects return 6. Types accept sz/REG_SZ, expand-sz/REG_EXPAND_SZ, multi-sz/REG_MULTI_SZ, dword/REG_DWORD, qword/REG_QWORD, binary/REG_BINARY, none/REG_NONE, or numeric values. --text uses strings, semicolon-separated multi-sz, or decimal/0x integers; --hex and --data-file supply raw bytes. Value rename copies then deletes; it refuses an existing target with Win32 error 183 and is not atomic.";
     for(const auto* operation:{L"create",L"delete"}) {
         const std::wstring word=operation;
         addCommand({L"registry key "+word,L"KswordCLI.exe registry key "+word+L" --path PATH --confirm [--backend r3] [--json]",L"Apply key "+word+L" and verify target presence.",L"Required: --path, --confirm. Optional: --backend r3, --json.",notes,[word](const Args& args){return mutate(args,L"key-"+word);}});

@@ -44,6 +44,8 @@ void StartupDock::initializeEntryDetailPane()
     m_entryDetailSplitter = new QSplitter(Qt::Vertical, this);
     m_entryDetailSplitter->addWidget(m_sideTabWidget);
     m_entryDetailView = new ks::ui::StructuredFieldView(m_entryDetailSplitter);
+    // 逐页引导目标：页内条目详情。
+    m_entryDetailView->setProperty("ks_tour_target", QStringLiteral("ks_startup_entry_detail"));
     m_entryDetailSplitter->addWidget(m_entryDetailView);
     // 展开时表格与详情按 3:1 分配高度，与内核模块页一致。
     m_entryDetailSplitter->setStretchFactor(0, 3);

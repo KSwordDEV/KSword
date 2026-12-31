@@ -14,6 +14,9 @@
 #include "ProcessAffinityPersistence.h"
 #include "ProcessCpuCapacityCell.h"
 #include "ProcessBatchActionProgress.h" // 批量进程动作的页内进度行。
+#include "ProcessProgressStrips.h"      // 列表刷新、注入面筛选、虚拟化层操作的页内进度轮次句柄。
+#include "../UI/InlineProgressStrip.h"  // 页内细进度行（设置取消回调与说明）。
+#include "../UI/InlineProgressRun.h"    // 按槽位创建/查找页内进度行。
 #include "ProcessCreatePage.h"          // “创建进程”参数页（独立模块）。
 #include "ProcessDockVerdictPages.h" // 深度检测页判定骨架（同时带入 ProcessDetectionPane.h）。
 #include "ProcessDetectionSelector.h"
@@ -25,8 +28,11 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/TablePresentation.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h"        // 复制令牌、虚拟化处置地址对话框的字段行。
+#include "../UI/NumericValueEdit.h"     // 来源 PID、客户线性地址的数值输入。
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/PageTour.h" // 逐页首次引导：进程列表设置窗口登记引导宿主。
 #include <QEvent>
 #include <QDynamicPropertyChangeEvent>
 #include "../UI/TableInteractionSupport.h"
@@ -181,6 +187,46 @@
 
 namespace
 {
+    // kListRefreshStripSlot：进程列表页工具行下方“列表刷新”进度行的槽位标识。
+    constexpr const char* kListRefreshStripSlot = "process_list_refresh";
+    // kInjectionScreenStripSlot：进程列表页底部“注入面筛选”进度行的槽位标识。
+    constexpr const char* kInjectionScreenStripSlot = "process_injection_screen";
+    // kHvmActionStripSlot：进程列表页底部“虚拟化层处置/注入”进度行的槽位标识。
+    constexpr const char* kHvmActionStripSlot = "process_hvm_action";
+    // kProcessListIdleRetryMs：等待列表刷新结束时的重试间隔（毫秒）。
+    constexpr int kProcessListIdleRetryMs = 100;
+    // kInjectionScreenApplyMaxWaitRounds：注入面筛选结果最多等待的轮数（约 60 秒），超时后照常写回。
+    constexpr int kInjectionScreenApplyMaxWaitRounds = 600;
+
+    // runWhenProcessListIdle 作用：阻塞条件解除后在 UI 线程执行一次动作；仍被阻塞时按固定间隔重试。
+    // 调用方式：UI 线程调用；context 销毁后计时器自动失效，动作不再执行。
+    // 传入：context 为计时器上下文（通常是进程页）；isBlocked 返回 true 表示暂不执行；
+    //      action 为要执行的动作；remainingRounds 为剩余重试轮数，用尽后直接执行。
+    // 传出：无。
+    void runWhenProcessListIdle(
+        QObject* context,
+        std::function<bool()> isBlocked,
+        std::function<void()> action,
+        const int remainingRounds)
+    {
+        if (context == nullptr)
+        {
+            return;
+        }
+        if (remainingRounds <= 0 || !isBlocked())
+        {
+            action();
+            return;
+        }
+
+        // 仍被阻塞：下一个间隔再检查一次，轮数递减保证一定会结束。
+        QTimer::singleShot(kProcessListIdleRetryMs, context,
+            [context, isBlocked = std::move(isBlocked), action = std::move(action), remainingRounds]() mutable
+            {
+                runWhenProcessListIdle(context, std::move(isBlocked), std::move(action), remainingRounds - 1);
+            });
+    }
+
     template<typename Service>
     bool stopProcessEtwCaptureService(Service& service)
     {
@@ -5490,6 +5536,8 @@ void ProcessDock::initializeTopControls()
     m_refreshLabel = new QLabel("列表刷新:", m_processSettingsDialog);
     languageManager.bindText(m_refreshLabel, QStringLiteral("process.label.refresh_interval"), QStringLiteral("列表刷新:"));
     m_tableRefreshIntervalSpin = new QDoubleSpinBox(m_processSettingsDialog);
+    // 逐页引导目标：进程列表设置窗口里的列表刷新间隔。
+    m_tableRefreshIntervalSpin->setProperty("ks_tour_target", QStringLiteral("ks_process_list_refresh_interval"));
     m_tableRefreshIntervalSpin->setDecimals(1);
     // 范围直接取自定时器实际使用的上下限常量，避免控件和 clamp 逻辑各说一套。
     m_tableRefreshIntervalSpin->setRange(
@@ -5532,6 +5580,8 @@ void ProcessDock::initializeTopControls()
     // - 直接基于当前缓存做本地过滤，不额外触发系统查询；
     // - 切到“进程列表”页后会自动聚焦，支持直接键入搜索词。
     m_processSearchLineEdit = new QLineEdit(this);
+    // 逐页引导目标：进程列表搜索框。
+    m_processSearchLineEdit->setProperty("ks_tour_target", QStringLiteral("ks_process_list_search"));
     m_processSearchLineEdit->setClearButtonEnabled(true);
     m_processSearchLineEdit->setPlaceholderText("搜索 PID / 名称 / 路径 / 命令行 / 用户");
     m_processSearchLineEdit->setToolTip("切到进程列表页后可直接输入搜索词");
@@ -5634,6 +5684,9 @@ void ProcessDock::initializeTopControls()
     connect(settingsClose, &QPushButton::clicked, m_processSettingsDialog, &QDialog::close);
     m_processSettingsDialog->resize(620, 480);
 
+    // 逐页首次引导：设置窗口没有标签页，页 id 为空；窗口首次显示或激活时检查一次。
+    ks::ui::InstallPageTourHost(m_processSettingsDialog, QStringLiteral("process_list_settings"), {});
+
     // “选择列”入口：
     // - 列集合已经对齐任务管理器“详细信息”页，仅靠表头右键逐列勾选不便于批量增减；
     // - 这里提供与任务管理器一致的显式入口，表头右键菜单里也保留同名项。
@@ -5690,6 +5743,12 @@ void ProcessDock::initializeTopControls()
     m_controlLayout->addWidget(m_processSearchLineEdit);
     controlContainerLayout->addLayout(m_controlLayout);
     m_processPageLayout->addWidget(controlContainer);
+    // 列表刷新进度行：紧贴工具行下方，空闲时隐藏不占位；只在首次加载与用户主动刷新时出现。
+    ks::ui::EnsureInlineProgressSlot(
+        m_processListPage,
+        m_processPageLayout,
+        controlContainer,
+        kListRefreshStripSlot);
     ks::ui::StylePrimaryCombo(m_viewModeCombo);
     ks::ui::StyleStandaloneInput(m_viewModeCombo);
 }
@@ -7702,6 +7761,17 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
     m_lastRefreshStartTime = std::chrono::steady_clock::now();
     QPointer<ProcessDock> guard(this);
 
+    // 页内进度：只在首次加载与强制刷新（用户主动刷新、切换视图/列等）时显示；
+    // 周期采样（forceRefresh=false）不显示，避免每轮闪出进度行。约 400ms 后才出现，快速刷新不闪烁。
+    process_progress_strips::StripRun refreshStripRun;
+    if (forceRefresh || isFirstRefresh)
+    {
+        refreshStripRun = process_progress_strips::BeginStripRun(
+            ks::ui::FindInlineProgressSlot(m_processListPage, kListRefreshStripSlot),
+            QStringLiteral("正在枚举进程"),
+            0);
+    }
+
     {
         kLogEvent logEvent;
         info << logEvent
@@ -7726,6 +7796,7 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
     QRunnable* backgroundTask = QRunnable::create([
         cpu = ks::ui::TaskCpuScope::capture(),
         guard,
+        refreshStripRun,
         fast, detectionRevision = m_detectionRevision,
         localTicket,
         strategyIndex,
@@ -7792,6 +7863,10 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
             });
         }
 
+        // refreshProgress：把“枚举进程 / 快速检测”两个阶段投递给列表刷新进度行（周期采样时句柄为空，不投递）；
+        // 没有勾选快速检测时只有一个阶段，不显示“第几/共几”。
+        process_progress_strips::StripProgressRelay refreshProgress(refreshStripRun, fast.empty() ? 0 : 2);
+        refreshProgress.stage(0, QStringLiteral("正在枚举进程"));
         ProcessDock::RefreshResult refreshResult = ProcessDock::buildRefreshResult(
             strategyIndex,
             detailModeEnabled,
@@ -7806,7 +7881,11 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
             cpuCount, networkSnapshotValid, networkSnapshotTick, previousExitObservations);
         refreshResult.detectionRevision = detectionRevision;
         if (!fast.empty())
+        {
+            // 快速检测：运行用户在枚举方案里勾选的隐藏进程检测方法。
+            refreshProgress.stage(1, QStringLiteral("正在运行快速检测"));
             refreshResult.fastDetection = ksword::detection::summarizeProcesses(ksword::detection::RunSelected(fast));
+        }
         refreshResult.cpuCoreUsageSnapshot = std::move(cpuCoreUsageSnapshot);
         refreshResult.cpuCoreCaptureGeneration = cpuCoreCaptureGeneration;
         refreshResult.networkCaptureGeneration = networkCaptureGeneration;
@@ -7823,6 +7902,7 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
         QMetaObject::invokeMethod(guard, [
             cpu,
             guard,
+            refreshStripRun,
             localTicket,
             refreshResult = std::move(refreshResult),
             forceUiRefresh]() mutable {
@@ -7831,6 +7911,9 @@ void ProcessDock::requestAsyncRefresh(const bool forceRefresh)
             {
                 return;
             }
+
+            // 本轮刷新结束（无论结果是否被采用）都收起本轮进度行；新一轮的进度行不受影响。
+            process_progress_strips::FinishStripRun(refreshStripRun);
 
             // 只接受最新 ticket 的结果，旧结果直接丢弃。
             if (localTicket < guard->m_refreshTicket)
@@ -16403,7 +16486,18 @@ void ProcessDock::submitHvmAction(const QString& title, const ProcessActionTarge
     if (m_hvmOperation->isBusy()) return;
     const kLogEvent event;
     const auto exceptionText = ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")).toStdString();
-    m_hvmOperation->submitTransaction<std::function<HvmActionResult()>, HvmActionResult>(std::move(work),
+    // 页内进度：事务会依次持有进程身份、停止常驻、安装规则并恢复常驻，后台无法报告阶段，
+    // 显示忙碌滑块；已下达的事务不能中途撤回，不提供取消。
+    const process_progress_strips::StripRun hvmStripRun = process_progress_strips::BeginStripRun(
+        ks::ui::EnsureInlineProgressSlot(
+            m_processListPage,
+            m_processPageLayout,
+            m_processBatchActionProgress != nullptr ? m_processBatchActionProgress->stripWidget() : nullptr,
+            kHvmActionStripSlot),
+        QStringLiteral("正在执行虚拟化层操作"),
+        0);
+    // hvmSubmission：提交得到的请求代次；0 表示控制器拒绝（忙或已关闭）。
+    const std::uint64_t hvmSubmission = m_hvmOperation->submitTransaction<std::function<HvmActionResult()>, HvmActionResult>(std::move(work),
         [target, event, exceptionText](const std::function<HvmActionResult()>& action)
         {
             HvmActionResult result;
@@ -16419,12 +16513,25 @@ void ProcessDock::submitHvmAction(const QString& title, const ProcessActionTarge
                 << ", detail=" << result.detail << ", advice=" << result.advice.toStdString() << eol;
             return result;
         },
-        [this, title, event](const HvmActionResult& result, std::uint64_t)
-        { showHvmDispositionResult(title, result.ok, result.detail, result.status, event, result.advice); return true; },
-        [this, title, event, exceptionText](std::exception_ptr)
-        { showHvmDispositionResult(title, false, exceptionText, KSWORD_ARK_HVM_PROCESS_STATUS_OK, event); },
+        [this, title, event, hvmStripRun](const HvmActionResult& result, std::uint64_t)
+        {
+            // 先收起进度行，再弹出结果框，避免模态框期间进度行仍在计时。
+            process_progress_strips::FinishStripRun(hvmStripRun);
+            showHvmDispositionResult(title, result.ok, result.detail, result.status, event, result.advice);
+            return true;
+        },
+        [this, title, event, exceptionText, hvmStripRun](std::exception_ptr)
+        {
+            process_progress_strips::FinishStripRun(hvmStripRun);
+            showHvmDispositionResult(title, false, exceptionText, KSWORD_ARK_HVM_PROCESS_STATUS_OK, event);
+        },
         [event](ks::ui::AsyncOperationOutcome outcome)
         { info << event << "[ProcessDock] HVM transaction cleanup, outcome=" << static_cast<int>(outcome) << eol; });
+    if (hvmSubmission == 0)
+    {
+        // 控制器拒绝了这次提交（忙或已关闭）：不会有结果回调，直接收起进度行。
+        process_progress_strips::FinishStripRun(hvmStripRun);
+    }
 }
 
 void ProcessDock::executeHvmProcessDispositionAction(
@@ -16507,6 +16614,15 @@ void ProcessDock::executeHvmProcessDispositionAction(
      * 失败方式，不该出现在默认路径上。
      */
     if (!m_hvmPreflightOperation) m_hvmPreflightOperation = std::make_unique<ks::ui::AsyncOperation>(this);
+    // 页内进度：定位执行地址需要逐线程读取上下文，显示忙碌滑块；结果回来后先收起，再进入确认对话框。
+    const process_progress_strips::StripRun preflightStripRun = process_progress_strips::BeginStripRun(
+        ks::ui::EnsureInlineProgressSlot(
+            m_processListPage,
+            m_processPageLayout,
+            m_processBatchActionProgress != nullptr ? m_processBatchActionProgress->stripWidget() : nullptr,
+            kHvmActionStripSlot),
+        QStringLiteral("正在定位目标执行地址"),
+        0);
     m_hvmPreflightOperation->submit<ProcessActionTarget, quint64>(target,
         [](const ProcessActionTarget& value, const ks::ui::AsyncOperationToken&)
         {
@@ -16517,11 +16633,19 @@ void ProcessDock::executeHvmProcessDispositionAction(
             quint64 address = hvmProcessRunningThreadRip(value.record.pid);
             return address != 0 ? address : hvmProcessEntryPointAddress(value.record.pid);
         },
-        [this, operation, target, manualAddress](const quint64& address, std::uint64_t)
-        { continueHvmProcessDispositionAction(operation, target, manualAddress, address); return true; },
-        [this, hvmName](std::exception_ptr)
-        { const kLogEvent event; showHvmDispositionResult(hvmName, false,
-            ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")).toStdString(), 0, event); });
+        [this, operation, target, manualAddress, preflightStripRun](const quint64& address, std::uint64_t)
+        {
+            process_progress_strips::FinishStripRun(preflightStripRun);
+            continueHvmProcessDispositionAction(operation, target, manualAddress, address);
+            return true;
+        },
+        [this, hvmName, preflightStripRun](std::exception_ptr)
+        {
+            process_progress_strips::FinishStripRun(preflightStripRun);
+            const kLogEvent event;
+            showHvmDispositionResult(hvmName, false,
+                ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")).toStdString(), 0, event);
+        });
 }
 
 void ProcessDock::continueHvmProcessDispositionAction(const unsigned long operation,
@@ -16531,8 +16655,6 @@ void ProcessDock::continueHvmProcessDispositionAction(const unsigned long operat
     const QString hvmName = ks::settings::hvmDisplayNameLabel(ks::settings::loadAppearanceSettings().hvmDisplayName);
     if (manualAddress)
     {
-    const QString defaultAddress = QStringLiteral("0x%1")
-        .arg(guestLinearAddress, 0, 16);
     /*
      * 自建对话框而不是 QInputDialog::getText。
      *
@@ -16550,16 +16672,36 @@ void ProcessDock::continueHvmProcessDispositionAction(const unsigned long operat
     QVBoxLayout* const addressLayout = new QVBoxLayout(&addressDialog);
     ks::ui::StyleSecondaryWindow(&addressDialog);
     ks::ui::StyleSecondaryContentLayout(addressLayout);
-    QLabel* const addressHint = new QLabel(
-        // 整串一行：跨行拼接会被 i18n 审计按分段逐条要词条。
-        ks::i18n::sourceText(QStringLiteral("输入该进程内一个会被执行到的客户线性地址（十六进制）。\n处置作用在这个地址所在的整页上。若这一页在处置期间从未被执行，拒绝就不会发生——那和成功在外面看不出区别。\n默认值是主模块入口点，对刚启动的进程有效。")),
+    // addressSection：“目标地址”分区；说明行写明处置以整页为单位，字段由 ParameterForm 排版。
+    QGroupBox* const addressSection = new QGroupBox(
+        ks::i18n::sourceText(QStringLiteral("目标地址")),
         &addressDialog);
-    addressHint->setWordWrap(true);
-    addressHint->setMaximumWidth(520);
-    addressLayout->addWidget(addressHint);
-    QLineEdit* const addressEdit = new QLineEdit(defaultAddress, &addressDialog);
+    QVBoxLayout* const addressSectionLayout = new QVBoxLayout(addressSection); // addressSectionLayout：分区内布局，说明行插在最上方。
+    ks::ui::StyleSecondarySection(addressSection);
+    ks::ui::SetParameterSectionDescription(
+        addressSection,
+        QStringLiteral("处置作用在这个地址所在的整页上"));
+    ks::ui::ParameterForm* const addressForm = new ks::ui::ParameterForm(addressSection); // addressForm：地址字段表单。
+    addressSectionLayout->addWidget(addressForm);
+    // addressEdit：客户线性地址，默认十六进制（0x 可省略，与原先的解析规则一致），必须非零。
+    ks::ui::NumericValueEdit* const addressEdit = new ks::ui::NumericValueEdit(addressSection, 16);
+    addressEdit->setRange(1, std::numeric_limits<quint64>::max());
+    addressEdit->setValue(guestLinearAddress);
     addressEdit->selectAll();
-    addressLayout->addWidget(addressEdit);
+    addressForm->addField(
+        ks::i18n::sourceText(QStringLiteral("客户线性地址")),
+        addressEdit,
+        QStringLiteral("该进程内会被执行到的地址，十六进制；默认入口点适合刚启动的进程"));
+    addressSection->setMaximumWidth(560);
+    addressLayout->addWidget(addressSection);
+    // addressCaveat：处置可能“静默不生效”的提醒，放在分区下方，自动换行并限宽，避免撑宽对话框。
+    QLabel* const addressCaveat = new QLabel(
+        ks::i18n::sourceText(QStringLiteral("这一页在处置期间从未被执行时不会拒绝，外面看起来和成功一样。")),
+        &addressDialog);
+    addressCaveat->setWordWrap(true);
+    addressCaveat->setMaximumWidth(560);
+    ks::ui::StyleParameterSecondaryText(addressCaveat, ks::ui::ParameterTextTone::Warning);
+    addressLayout->addWidget(addressCaveat);
     QDialogButtonBox* const addressButtons = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
         &addressDialog);
@@ -16572,12 +16714,9 @@ void ProcessDock::continueHvmProcessDispositionAction(const unsigned long operat
     {
         return;
     }
-    const QString addressText = addressEdit->text();
+    // addressParsed：地址文本是否合法（十六进制、非零、未超出 64 位）。
     bool addressParsed = false;
-    guestLinearAddress =
-        addressText.trimmed().startsWith(QStringLiteral("0x"), Qt::CaseInsensitive)
-            ? addressText.trimmed().mid(2).toULongLong(&addressParsed, 16)
-            : addressText.trimmed().toULongLong(&addressParsed, 16);
+    guestLinearAddress = addressEdit->value(&addressParsed);
     if (!addressParsed || guestLinearAddress == 0ULL)
     {
         QMessageBox::warning(
@@ -16768,6 +16907,15 @@ void ProcessDock::executeHvmInjectAction(const unsigned long operation)
      * 触发，而那和成功在外面看不出区别。
      */
     if (!m_hvmPreflightOperation) m_hvmPreflightOperation = std::make_unique<ks::ui::AsyncOperation>(this);
+    // 页内进度：定位触发地址期间显示忙碌滑块；结果回来后先收起，再进入确认与注入流程。
+    const process_progress_strips::StripRun preflightStripRun = process_progress_strips::BeginStripRun(
+        ks::ui::EnsureInlineProgressSlot(
+            m_processListPage,
+            m_processPageLayout,
+            m_processBatchActionProgress != nullptr ? m_processBatchActionProgress->stripWidget() : nullptr,
+            kHvmActionStripSlot),
+        QStringLiteral("正在定位目标执行地址"),
+        0);
     m_hvmPreflightOperation->submit<ProcessActionTarget, quint64>(target,
         [](const ProcessActionTarget& value, const ks::ui::AsyncOperationToken&)
         {
@@ -16777,11 +16925,19 @@ void ProcessDock::executeHvmInjectAction(const unsigned long operation)
             const ScopedProcessActionHandle identity(raw);
             return hvmProcessRunningThreadRip(value.record.pid);
         },
-        [this, target, dllPath](const quint64& address, std::uint64_t)
-        { continueHvmInjectAction(target, dllPath, address); return true; },
-        [this, hvmName](std::exception_ptr)
-        { const kLogEvent event; showHvmDispositionResult(hvmName, false,
-            ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")).toStdString(), 0, event); });
+        [this, target, dllPath, preflightStripRun](const quint64& address, std::uint64_t)
+        {
+            process_progress_strips::FinishStripRun(preflightStripRun);
+            continueHvmInjectAction(target, dllPath, address);
+            return true;
+        },
+        [this, hvmName, preflightStripRun](std::exception_ptr)
+        {
+            process_progress_strips::FinishStripRun(preflightStripRun);
+            const kLogEvent event;
+            showHvmDispositionResult(hvmName, false,
+                ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")).toStdString(), 0, event);
+        });
 }
 
 void ProcessDock::continueHvmInjectAction(ProcessActionTarget target, QString dllPath, const quint64 triggerAddress)
@@ -17410,95 +17566,212 @@ void ProcessDock::executeScreenInjectionSurfaceAction()
         return;
     }
 
-    std::size_t screenedCount = 0;
-    std::size_t limitedCount = 0;
-    std::size_t dynamicCodeProcessCount = 0; // dynamicCodeProcessCount：筛选成功且至少有一块动态代码区域的进程数，只用于结果摘要。
-    QStringList resultLineList;
-    resultLineList.reserve(static_cast<qsizetype>(actionTargets.size()));
-
+    // ScreenTarget：后台线程只携带的值目标（不借用缓存或控件）。
+    struct ScreenTarget
+    {
+        std::string identityKey;          // identityKey：进程身份键，回到 UI 线程后按它找缓存行。
+        std::uint32_t pid = 0;            // pid：进程 ID。
+        std::uint64_t creationTime100ns = 0; // creationTime100ns：创建时间，用于防 PID 复用。
+    };
+    // ScreenOutcome：一个已筛选进程的结果。
+    struct ScreenOutcome
+    {
+        ScreenTarget target;                              // target：对应的目标。
+        Ksword::Evidence::ProcessSurfaceScreen screen;    // screen：地址空间枚举得到的计数与状态。
+    };
+    std::vector<ScreenTarget> screenTargets; // screenTargets：本次冻结的选中目标列表。
+    screenTargets.reserve(actionTargets.size());
     for (const ProcessActionTarget& actionTarget : actionTargets)
     {
-        auto cacheIt = m_cacheByIdentity.find(actionTarget.identityKey);
-        if (cacheIt == m_cacheByIdentity.end())
+        screenTargets.push_back(ScreenTarget{
+            actionTarget.identityKey,
+            actionTarget.record.pid,
+            actionTarget.record.creationTime100ns });
+    }
+
+    // 页内进度：页底进度行（批量动作进度行之后），总量为选中进程数；可取消，取消后保留已完成进程的结果。
+    ks::ui::InlineProgressStrip* const screenStrip = ks::ui::EnsureInlineProgressSlot(
+        m_processListPage,
+        m_processPageLayout,
+        m_processBatchActionProgress != nullptr ? m_processBatchActionProgress->stripWidget() : nullptr,
+        kInjectionScreenStripSlot);
+    const process_progress_strips::StripRun screenRun = process_progress_strips::BeginStripRun(
+        screenStrip,
+        QStringLiteral("正在筛选注入面"),
+        static_cast<qint64>(screenTargets.size()));
+    const process_progress_strips::RunCancelFlag cancelFlag =
+        process_progress_strips::BeginStripRunCancel(screenStrip);
+    if (screenStrip != nullptr)
+    {
+        screenStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止筛选，已完成的进程保留结果")));
+        screenStrip->setCancelHandler([cancelFlag]()
         {
-            resultLineList.push_back(QStringLiteral("PID %1: cache missing")
-                .arg(actionTarget.record.pid));
-            continue;
-        }
+            cancelFlag->store(true);
+        });
+    }
 
-        const Ksword::Evidence::ProcessSurfaceScreen screen =
-            ks::process::ScreenProcessInjectionSurface(
-                actionTarget.record.pid,
-                actionTarget.record.creationTime100ns);
-
-        cacheIt->second.record.injectionSurfaceState =
-            static_cast<std::uint32_t>(screen.state);
-        cacheIt->second.record.injectionDynamicRegions = screen.dynamicCodeRegions;
-        cacheIt->second.record.injectionWritableExecRegions =
-            screen.writableExecutableRegions;
-        cacheIt->second.record.injectionDynamicBytes = screen.dynamicCodeBytes;
-
-        if (Ksword::Evidence::SurfaceScreenCountsAreMeaningful(screen.state))
+    // 后台逐个枚举地址空间（只读，不读内存内容）；每个目标之间检查取消标记。
+    const QPointer<ProcessDock> guard(this);
+    QRunnable* screenTask = QRunnable::create([guard, screenTargets, screenRun, cancelFlag]()
+    {
+        process_progress_strips::StripProgressRelay screenProgress(screenRun, 0);
+        auto outcomes = std::make_shared<std::vector<ScreenOutcome>>(); // outcomes：已完成目标的结果。
+        outcomes->reserve(screenTargets.size());
+        const qint64 totalCount = static_cast<qint64>(screenTargets.size()); // totalCount：目标总数。
+        bool canceled = false; // canceled：用户是否在完成前停止了筛选。
+        for (const ScreenTarget& target : screenTargets)
         {
-            ++screenedCount;
-            // 只有筛选成功时计数才有意义；失败态下的 0 是“不知道”，不计入摘要。
-            if (screen.dynamicCodeRegions > 0U)
+            if (cancelFlag->load())
             {
-                ++dynamicCodeProcessCount;
+                canceled = true;
+                break;
             }
+            ScreenOutcome outcome;
+            outcome.target = target;
+            outcome.screen = ks::process::ScreenProcessInjectionSurface(
+                target.pid,
+                target.creationTime100ns);
+            outcomes->push_back(std::move(outcome));
+            screenProgress.report(static_cast<qint64>(outcomes->size()), totalCount);
         }
-        else
+
+        if (guard == nullptr)
         {
-            ++limitedCount;
+            return;
         }
-        resultLineList.push_back(QStringLiteral("PID %1: %2 dyn=%3 wx=%4")
-            .arg(actionTarget.record.pid)
-            .arg(QString::fromLatin1(
-                Ksword::Evidence::SurfaceScreenStateName(screen.state)))
-            .arg(screen.dynamicCodeRegions)
-            .arg(screen.writableExecutableRegions));
-    }
-
-    // 结果只写进“注入面”列，而默认列组都不含这一列：
-    // 筛选完成后用与表头右键勾选相同的列显隐入口把它显示出来（写入用户逐列选择并保存），
-    // 这样“恢复默认列”等既有列管理照常生效。
-    const int injectionColumnIndex = toColumnIndex(TableColumn::InjectionSurface); // injectionColumnIndex：“注入面”列的逻辑索引。
-    if (m_processTable != nullptr && m_processTable->isColumnHidden(injectionColumnIndex))
-    {
-        setProcessColumnVisible(injectionColumnIndex, true);
-    }
-
-    rebuildTable();
-
-    // 列通常排在表格最右侧，横向滚到当前行的这一格，让结果真正出现在视野里。
-    if (m_processTable != nullptr && !m_processTable->isColumnHidden(injectionColumnIndex))
-    {
-        const QModelIndex currentIndex = m_processTable->currentIndex(); // currentIndex：当前选中行的任意单元格。
-        if (currentIndex.isValid())
+        const std::size_t targetCount = screenTargets.size(); // targetCount：本次选中的目标总数。
+        QMetaObject::invokeMethod(guard, [guard, outcomes, targetCount, canceled, screenRun]()
         {
-            m_processTable->scrollTo(
-                currentIndex.siblingAtColumn(injectionColumnIndex),
-                QAbstractItemView::EnsureVisible);
-        }
-    }
+            if (guard == nullptr)
+            {
+                return;
+            }
 
-    kLogEvent actionEvent;
-    info << actionEvent
-        << "[ProcessDock] 注入面筛选完成, targets=" << actionTargets.size()
-        << ", screened=" << screenedCount
-        << ", limited=" << limitedCount
-        << ", detail=" << resultLineList.join(" | ").toStdString()
-        << eol;
+            // 本轮收尾：只结束仍属于本轮的进度行，并移除本轮取消标记。
+            if (process_progress_strips::IsStripRunCurrent(screenRun))
+            {
+                process_progress_strips::EndStripRunCancel(screenRun.strip.data());
+            }
+            process_progress_strips::FinishStripRun(screenRun);
 
-    // 进程列表页没有独立状态栏，动作结果统一写日志；这里补一条面向用户的简短摘要。
-    // “未能筛选”包含访问受限、PID 已复用、筛选失败与缓存缺失，这些进程的列里会显示对应状态词。
-    const std::size_t unscreenedCount = actionTargets.size() - screenedCount; // unscreenedCount：没有得到有效计数的进程数。
-    const QString summaryText = ks::i18n::sourceText(
-        QStringLiteral("注入面筛选完成：共 %1 个进程，%2 个有动态代码，%3 个未能筛选"))
-        .arg(static_cast<qulonglong>(actionTargets.size()))
-        .arg(static_cast<qulonglong>(dynamicCodeProcessCount))
-        .arg(static_cast<qulonglong>(unscreenedCount)); // summaryText：本次筛选的结果摘要。
-    info << actionEvent << summaryText.toStdString() << eol;
+            // applyResults：把结果写回缓存行并显示“注入面”列。
+            const auto applyResults = [guard, outcomes, targetCount, canceled]()
+            {
+                if (guard == nullptr)
+                {
+                    return;
+                }
+                std::size_t screenedCount = 0;
+                std::size_t limitedCount = 0;
+                std::size_t dynamicCodeProcessCount = 0; // dynamicCodeProcessCount：筛选成功且至少有一块动态代码区域的进程数，只用于结果摘要。
+                QStringList resultLineList;
+                resultLineList.reserve(static_cast<qsizetype>(outcomes->size()));
+                for (const ScreenOutcome& outcome : *outcomes)
+                {
+                    const Ksword::Evidence::ProcessSurfaceScreen& screen = outcome.screen;
+                    auto cacheIt = guard->m_cacheByIdentity.find(outcome.target.identityKey);
+                    if (cacheIt == guard->m_cacheByIdentity.end())
+                    {
+                        resultLineList.push_back(QStringLiteral("PID %1: cache missing")
+                            .arg(outcome.target.pid));
+                        continue;
+                    }
+
+                    cacheIt->second.record.injectionSurfaceState =
+                        static_cast<std::uint32_t>(screen.state);
+                    cacheIt->second.record.injectionDynamicRegions = screen.dynamicCodeRegions;
+                    cacheIt->second.record.injectionWritableExecRegions =
+                        screen.writableExecutableRegions;
+                    cacheIt->second.record.injectionDynamicBytes = screen.dynamicCodeBytes;
+
+                    if (Ksword::Evidence::SurfaceScreenCountsAreMeaningful(screen.state))
+                    {
+                        ++screenedCount;
+                        // 只有筛选成功时计数才有意义；失败态下的 0 是“不知道”，不计入摘要。
+                        if (screen.dynamicCodeRegions > 0U)
+                        {
+                            ++dynamicCodeProcessCount;
+                        }
+                    }
+                    else
+                    {
+                        ++limitedCount;
+                    }
+                    resultLineList.push_back(QStringLiteral("PID %1: %2 dyn=%3 wx=%4")
+                        .arg(outcome.target.pid)
+                        .arg(QString::fromLatin1(
+                            Ksword::Evidence::SurfaceScreenStateName(screen.state)))
+                        .arg(screen.dynamicCodeRegions)
+                        .arg(screen.writableExecutableRegions));
+                }
+
+                // 结果只写进“注入面”列，而默认列组都不含这一列：
+                // 筛选完成后用与表头右键勾选相同的列显隐入口把它显示出来（写入用户逐列选择并保存），
+                // 这样“恢复默认列”等既有列管理照常生效。
+                const int injectionColumnIndex = toColumnIndex(TableColumn::InjectionSurface); // injectionColumnIndex：“注入面”列的逻辑索引。
+                if (guard->m_processTable != nullptr && guard->m_processTable->isColumnHidden(injectionColumnIndex))
+                {
+                    guard->setProcessColumnVisible(injectionColumnIndex, true);
+                }
+
+                guard->rebuildTable();
+
+                // 列通常排在表格最右侧，横向滚到当前行的这一格，让结果真正出现在视野里。
+                if (guard->m_processTable != nullptr && !guard->m_processTable->isColumnHidden(injectionColumnIndex))
+                {
+                    const QModelIndex currentIndex = guard->m_processTable->currentIndex(); // currentIndex：当前选中行的任意单元格。
+                    if (currentIndex.isValid())
+                    {
+                        guard->m_processTable->scrollTo(
+                            currentIndex.siblingAtColumn(injectionColumnIndex),
+                            QAbstractItemView::EnsureVisible);
+                    }
+                }
+
+                kLogEvent actionEvent;
+                info << actionEvent
+                    << "[ProcessDock] 注入面筛选完成, targets=" << targetCount
+                    << ", processed=" << outcomes->size()
+                    << ", canceled=" << (canceled ? "true" : "false")
+                    << ", screened=" << screenedCount
+                    << ", limited=" << limitedCount
+                    << ", detail=" << resultLineList.join(" | ").toStdString()
+                    << eol;
+
+                // 进程列表页没有独立状态栏，动作结果统一写日志；这里补一条面向用户的简短摘要。
+                // “未能筛选”包含访问受限、PID 已复用、筛选失败与缓存缺失，这些进程的列里会显示对应状态词。
+                const std::size_t processedCount = outcomes->size(); // processedCount：实际完成筛选的目标数（取消时少于总数）。
+                const std::size_t unscreenedCount = processedCount - screenedCount; // unscreenedCount：没有得到有效计数的进程数。
+                const QString summaryText = ks::i18n::sourceText(
+                    QStringLiteral("注入面筛选完成：共 %1 个进程，%2 个有动态代码，%3 个未能筛选"))
+                    .arg(static_cast<qulonglong>(processedCount))
+                    .arg(static_cast<qulonglong>(dynamicCodeProcessCount))
+                    .arg(static_cast<qulonglong>(unscreenedCount)); // summaryText：本次筛选的结果摘要。
+                info << actionEvent << summaryText.toStdString() << eol;
+                if (canceled)
+                {
+                    // 取消时补一句：只有前面这些进程完成了筛选。
+                    const QString canceledText = ks::i18n::sourceText(
+                        QStringLiteral("注入面筛选已停止：已筛选 %1/%2 个进程"))
+                        .arg(static_cast<qulonglong>(processedCount))
+                        .arg(static_cast<qulonglong>(targetCount)); // canceledText：取消摘要。
+                    warn << actionEvent << canceledText.toStdString() << eol;
+                }
+            };
+
+            // isCommitBlocked：列表刷新仍在后台运行（它持有的是筛选前的缓存快照，提交时会覆盖刚写入的值），
+            // 或进程表右键菜单打开时，先不写回，等这些状态结束。
+            const auto isCommitBlocked = [guard]()
+            {
+                return guard != nullptr
+                    && (guard->m_refreshInProgress
+                        || ks::ui::IsTableUiCommitBlockedByContextMenu({ guard->m_processTable }));
+            };
+            runWhenProcessListIdle(guard.data(), isCommitBlocked, applyResults, kInjectionScreenApplyMaxWaitRounds);
+        }, Qt::QueuedConnection);
+    });
+    screenTask->setAutoDelete(true);
+    QThreadPool::globalInstance()->start(screenTask);
 }
 
 void ProcessDock::executeTerminateProcessAction()
@@ -18373,13 +18646,21 @@ void ProcessDock::executeCopyProcessTokenAction()
     summary->setTextFormat(Qt::PlainText);
     summary->setWordWrap(true);
     bodyLayout->addWidget(summary);
+    // section：“令牌来源”分区，标题下一行说明分区用途，字段由 ParameterForm 排版。
     auto* section = new QGroupBox(ks::i18n::sourceText(QStringLiteral("令牌来源")), body);
+    auto* sectionLayout = new QVBoxLayout(section); // sectionLayout：分区内布局，说明行插在最上方。
     ks::ui::StyleSecondarySection(section);
-    auto* form = new QFormLayout(section);
-    auto* sourceEdit = new QLineEdit(section);
+    ks::ui::SetParameterSectionDescription(section, QStringLiteral("目标进程将改用这个进程的主令牌"));
+    auto* form = new ks::ui::ParameterForm(section); // form：来源 PID 字段表单。
+    sectionLayout->addWidget(form);
+    // sourceEdit：来源进程 PID，默认十进制，0x 开头按十六进制；0 与目标进程自身不可用。
+    auto* sourceEdit = new ks::ui::NumericValueEdit(section, 10);
+    sourceEdit->setRange(1, std::numeric_limits<std::uint32_t>::max());
     sourceEdit->setMaximumWidth(280);
-    form->addRow(ks::i18n::sourceText(QStringLiteral("来源进程 PID")), sourceEdit);
-    ks::ui::StyleSecondaryForm(form, 120);
+    form->addField(
+        ks::i18n::sourceText(QStringLiteral("来源进程 PID")),
+        sourceEdit,
+        QStringLiteral("提供令牌的进程 ID，十进制，0x 开头按十六进制，不能是目标自身"));
     bodyLayout->addWidget(section);
     auto* hint = new QLabel(ks::i18n::sourceText(QStringLiteral("目标将与来源共享主令牌，后续令牌修改可能影响双方。已有句柄和线程模拟令牌不会随之更新；此操作不会自动恢复原令牌。")), body);
     hint->setWordWrap(true);
@@ -18390,9 +18671,10 @@ void ProcessDock::executeCopyProcessTokenAction()
     ks::ui::StyleSecondaryButtonBox(buttons);
     ks::ui::ApplyFlatButtonTheme(apply, ks::ui::FlatButtonTone::Danger);
     layout->addWidget(buttons);
+    // validate：按当前来源 PID 决定“复制令牌”是否可用；PID 不合法、为 0 或与任一目标相同时禁用。
     const auto validate = [sourceEdit, apply, targets]() {
         bool valid = false;
-        const auto pid = parseUInt32WithDefault(sourceEdit->text(), 0U, &valid);
+        const auto pid = static_cast<std::uint32_t>(sourceEdit->value(&valid));
         valid = valid && pid != 0U && std::none_of(targets.begin(), targets.end(), [pid](const ProcessActionTarget& target) {
             return target.record.pid == pid;
         });
@@ -18406,7 +18688,8 @@ void ProcessDock::executeCopyProcessTokenAction()
     dialog.resize(520, 320);
     sourceEdit->setFocus();
     if (dialog.exec() != QDialog::Accepted) return;
-    const auto sourcePid = parseUInt32WithDefault(sourceEdit->text(), 0U);
+    // sourcePid：确认时冻结的来源 PID；“复制令牌”只在合法时可点，此处直接取值。
+    const auto sourcePid = static_cast<std::uint32_t>(sourceEdit->value());
 
     // Prefer the real enumeration identity so R0-only sources need no user-mode query handle.
     std::uint64_t sourceCreationTime = 0ULL;

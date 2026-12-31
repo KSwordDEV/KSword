@@ -17,6 +17,8 @@
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/InlineProgressStrip.h"     // 解析链的页内阶段进度行。
 #include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下，不扩充 MinidumpDock.h 成员。
+#include "../UI/InlineProgressRun.h"       // 结果视图进度行被报告生成与表格填充共用，按轮次号区分。
+#include "../UI/ParameterForm.h"           // 来源工具带的“转储文件 / 符号路径”字段行。
 
 #include "../Framework.h"
 #include "CrashHistory.h"
@@ -92,6 +94,28 @@ namespace
     QString parseProgressKey()
     {
         return QStringLiteral("minidump_parse_progress");
+    }
+
+    // historyProgressKey 作用：返回“读取崩溃历史”进度行的登记名；与解析进度行分开，两者可同时显示。
+    QString historyProgressKey()
+    {
+        return QStringLiteral("minidump_history_progress");
+    }
+
+    // exportProgressKey 作用：返回“导出解析报告”进度行的登记名。
+    QString exportProgressKey()
+    {
+        return QStringLiteral("minidump_export_progress");
+    }
+
+    // finishStripByKey 作用：按登记名取回进度行并结束；未登记或已销毁时忽略，可重复调用。
+    // 传入：owner 为页面；key 为登记名。
+    void finishStripByKey(const QObject* const owner, const QString& key)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(owner, key))
+        {
+            strip->finish();
+        }
     }
 
     // kParseStageCount：解析链的阶段数：解析文件、加载符号、归属池标记、读取崩溃历史。
@@ -198,32 +222,6 @@ namespace
     }
 
 
-    // dumpInputStyle / dumpButtonStyle 作用：
-    // - 给本页的输入框与按钮套上与其它 Dock 一致的主题外观；
-    // - 颜色一律取自 KswordTheme 的动态 token（展开为 palette(...) 字面量），
-    //   由 Qt 在每次绘制时按控件当前调色板求值，主题切换能同步生效。
-    QString dumpInputStyle()
-    {
-        return QStringLiteral(
-            "QLineEdit{"
-            "  border:1px solid %2;"
-            "  border-radius:4px;"
-            "  background:%3;"
-            "  color:%4;"
-            "  padding:2px 6px;"
-            "}"
-            "QLineEdit:focus{ border:1px solid %1; }")
-            .arg(KswordTheme::PrimaryBlueHex)
-            .arg(KswordTheme::BorderHex())
-            .arg(KswordTheme::SurfaceHex())
-            .arg(KswordTheme::TextPrimaryHex());
-    }
-
-    QString dumpButtonStyle()
-    {
-        return KswordTheme::ThemedButtonStyle();
-    }
-
     // defaultDumpDirectory 作用：给文件选择器一个有意义的起始目录。
     // 优先系统蓝屏小型转储目录，其次 Windows 目录（MEMORY.DMP 所在），
     // 都不存在时回退用户主目录；返回本地风格路径。
@@ -309,28 +307,26 @@ void MinidumpDock::buildUi()
     rootLayout->setContentsMargins(8, 8, 8, 8);
     rootLayout->setSpacing(0); // 来源、诊断状态与结果Tab连成同宽头部。
 
-    // pathLayout：路径输入与全部动作按钮排在同一行。
-    auto* sourceToolbar = new QWidget(this); // 转储与符号来源集中在结果上方，不挤占各结果页工具栏。
+    // sourceToolbar：转储与符号来源集中在结果上方，不挤占各结果页工具栏。
+    auto* sourceToolbar = new QWidget(this);
     auto* sourceLayout = new QVBoxLayout(sourceToolbar);
     sourceLayout->setContentsMargins(6, 4, 6, 6);
     sourceLayout->setSpacing(8);
-    auto* pathLayout = new QHBoxLayout();
-    pathLayout->setSpacing(6);
-    m_pathLabel = new QLabel(this);
-    m_pathLabel->setObjectName(initialBodyObjectName(InitialBodyText::PathLabel));
-    m_pathEdit = new QLineEdit(this);
+    // sourceForm：“转储文件”“符号路径”两行字段，标签列对齐，每行下方一行释义；窄窗自动改为标签在上。
+    auto* sourceForm = new ks::ui::ParameterForm(sourceToolbar);
+    m_pathEdit = new QLineEdit(sourceForm);
     m_pathEdit->setObjectName(initialBodyObjectName(InitialBodyText::PathPlaceholder));
     m_pathEdit->setClearButtonEnabled(true);
-    m_browseButton = new QPushButton(this);
+    m_browseButton = new QPushButton(sourceForm);
     m_browseButton->setObjectName(initialBodyObjectName(InitialBodyText::Browse));
-    m_systemDirButton = new QPushButton(this);
+    m_systemDirButton = new QPushButton(sourceForm);
     m_systemDirButton->setObjectName(initialBodyObjectName(InitialBodyText::SystemDirectory));
     // 崩溃历史只读系统日志，不依赖转储文件，与浏览/系统转储同属“来源”一组。
-    m_crashHistoryButton = new QPushButton(this);
+    m_crashHistoryButton = new QPushButton(sourceForm);
     m_crashHistoryButton->setObjectName(initialBodyObjectName(InitialBodyText::CrashHistory));
-    m_parseButton = new QPushButton(this);
+    m_parseButton = new QPushButton(sourceForm);
     m_parseButton->setObjectName(initialBodyObjectName(InitialBodyText::Parse));
-    m_exportButton = new QPushButton(this);
+    m_exportButton = new QPushButton(sourceForm);
     m_exportButton->setObjectName(initialBodyObjectName(InitialBodyText::Export));
     // 图标：含义简单的按钮用标准图标表达，文字配合悬停释义。
     m_browseButton->setIcon(style()->standardIcon(QStyle::SP_DialogOpenButton));
@@ -340,45 +336,35 @@ void MinidumpDock::buildUi()
     m_exportButton->setIcon(style()->standardIcon(QStyle::SP_DialogSaveButton));
     m_exportButton->setEnabled(false);
 
-    // 主题化：此前这些控件用的是 Qt 默认外观，和其它 Dock 的蓝色主题对不上。
-    const QString inputStyle = dumpInputStyle();
-    const QString buttonStyle = dumpButtonStyle();
-    m_pathEdit->setStyleSheet(inputStyle);
-    for (QPushButton* const actionButton :
-        { m_browseButton, m_systemDirButton, m_crashHistoryButton, m_parseButton, m_exportButton })
-    {
-        actionButton->setStyleSheet(buttonStyle);
-    }
-
-    pathLayout->addWidget(m_pathLabel);
-    pathLayout->addWidget(m_pathEdit, 1);
-    pathLayout->addWidget(m_browseButton);
-    pathLayout->addWidget(m_systemDirButton);
-    pathLayout->addWidget(m_crashHistoryButton);
-    pathLayout->addWidget(m_parseButton);
-    pathLayout->addWidget(m_exportButton);
-    ks::ui::NormalizeToolbarRow(pathLayout);
-    sourceLayout->addLayout(pathLayout);
+    // pathField：路径输入占据剩余宽度，来源与解析/导出按钮紧跟在右侧，行高由表单统一。
+    QWidget* pathField = ks::ui::ParameterForm::combineFields(
+        { m_pathEdit, m_browseButton, m_systemDirButton, m_crashHistoryButton, m_parseButton, m_exportButton },
+        0,
+        sourceForm);
+    // 标签文字与语言包键共用初始正文定义；标签由表单创建，保留原 objectName 供冷搜索定位。
+    ks::ui::ParameterFieldRow* pathRow = sourceForm->addField(
+        initialBodyText(InitialBodyText::PathLabel),
+        pathField,
+        QStringLiteral("要解析的转储文件路径；解析过程只读，不修改文件"));
+    m_pathLabel = pathRow->label();
+    m_pathLabel->setObjectName(initialBodyObjectName(InitialBodyText::PathLabel));
 
     // 符号路径行：默认路径覆盖不到"自己编译出来的驱动"这种最常见的自查场景——
     // 它的 .pdb 通常躺在构建输出目录里，既不在转储旁边也不在系统符号缓存里。
     // 没有这个入口，本项目自己的驱动崩溃就永远只能看到 模块+偏移。
-    QHBoxLayout* const symbolLayout = new QHBoxLayout();
-    symbolLayout->setContentsMargins(0, 0, 0, 0);
-    symbolLayout->setSpacing(6);
-    m_symbolPathLabel = new QLabel(this);
-    m_symbolPathLabel->setObjectName(initialBodyObjectName(InitialBodyText::SymbolLabel));
-    m_symbolPathEdit = new QLineEdit(this);
+    m_symbolPathEdit = new QLineEdit(sourceForm);
     m_symbolPathEdit->setObjectName(initialBodyObjectName(InitialBodyText::SymbolPlaceholder));
     m_symbolPathEdit->setClearButtonEnabled(true);
-    m_symbolPathEdit->setStyleSheet(inputStyle);
-    // 文件路径和符号路径采用普通参数输入，不套搜索语义或改变加载时机。
+    // 文件路径和符号路径采用普通参数输入，不套搜索语义或改变加载时机；外观由标准输入主题唯一拥有。
     ks::ui::StyleStandaloneInput(m_pathEdit);
     ks::ui::StyleStandaloneInput(m_symbolPathEdit);
-    symbolLayout->addWidget(m_symbolPathLabel);
-    symbolLayout->addWidget(m_symbolPathEdit, 1);
-    ks::ui::NormalizeToolbarRow(symbolLayout);
-    sourceLayout->addLayout(symbolLayout);
+    ks::ui::ParameterFieldRow* symbolRow = sourceForm->addField(
+        initialBodyText(InitialBodyText::SymbolLabel),
+        m_symbolPathEdit,
+        QStringLiteral("PDB 所在目录；修改后需重新解析才生效"));
+    m_symbolPathLabel = symbolRow->label();
+    m_symbolPathLabel->setObjectName(initialBodyObjectName(InitialBodyText::SymbolLabel));
+    sourceLayout->addWidget(sourceForm);
     ks::ui::StylePrimaryToolbar(sourceToolbar);
     rootLayout->addWidget(sourceToolbar);
     // 解析是当前页面的主动作，来源选择和导出使用同一中性操作底面。
@@ -423,6 +409,46 @@ void MinidumpDock::buildUi()
             setStatus("minidump.status.parse_cancelled", "已停止解析，可重新解析或选择其它文件。");
         });
     }
+
+    // 崩溃历史读取进度行：与解析进度行分开登记，二者可同时显示；取消置位本次读取的停止标记，
+    // 后台在逐条读取事件日志之间检查，不投递部分结果，当前结果页保持不变。
+    if (ks::ui::InlineProgressStrip* const historyStrip =
+            ks::ui::InstallInlineProgressStrip(this, historyProgressKey(), sourceLayout))
+    {
+        historyStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止读取崩溃历史，保留当前结果")));
+        historyStrip->setCancelHandler([this]() {
+            if (!m_historyBusy)
+            {
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(m_asyncState->mutex);
+                if (m_asyncState->historyCancellation)
+                {
+                    m_asyncState->historyCancellation->store(true, std::memory_order_relaxed);
+                }
+            }
+            // 读取已作废：恢复入口按钮与开始读取前的状态文字，结果页保持原样。
+            m_historyBusy = false;
+            m_crashHistoryButton->setEnabled(!m_parseBusy);
+            finishStripByKey(this, historyProgressKey());
+            if (m_statusKey == QStringLiteral("minidump.status.history_loading")
+                && !m_historyPreviousStatusKey.isEmpty())
+            {
+                m_statusKey = m_historyPreviousStatusKey;
+                m_statusFallback = m_historyPreviousStatusFallback;
+                m_statusArguments = m_historyPreviousStatusArguments;
+                refreshStatus();
+            }
+        });
+    }
+
+    // 结果视图进度行：全文报告生成与结果表分批填充共用，按轮次号区分；两者都不提供取消，
+    // 停止后报告页或表格会停在未完成状态。
+    ks::ui::InstallInlineProgressStrip(this, resultViewProgressKey(), sourceLayout);
+
+    // 报告导出进度行：写入事务一旦受理不可撤回，不提供取消。
+    ks::ui::InstallInlineProgressStrip(this, exportProgressKey(), sourceLayout);
 
     // m_resultTabs：解析结果页签；具体页在 renderResult 里按数据动态挂载。
     m_resultTabs = new QTabWidget(this);
@@ -471,6 +497,34 @@ void MinidumpDock::buildUi()
     m_threadPage = createStructuredTablePage(m_threadTable, 13);
     m_memoryPage = createStructuredTablePage(m_memoryTable, 6);
     m_handlePage = createStructuredTablePage(m_handleTable, 7);
+    // 逐页引导目标：各结果页的主表格。只在所属页签显示时可见，同一 Dock 内按可见性区分不会混淆。
+    m_blameTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_blame_table"));
+    // 逐页引导目标：调用栈表
+    m_stackTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_stack_table"));
+    // 逐页引导目标：寄存器表
+    m_registerTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_register_table"));
+    // 逐页引导目标：概览表
+    m_overviewTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_overview_table"));
+    // 逐页引导目标：异常信息表
+    m_exceptionTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_exception_table"));
+    // 逐页引导目标：崩溃现场表
+    m_executionContextTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_context_table"));
+    // 逐页引导目标：流目录 / 数据布局表
+    m_streamTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_stream_table"));
+    // 逐页引导目标：模块 / 驱动表
+    m_moduleTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_module_table"));
+    // 逐页引导目标：线程表
+    m_threadTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_thread_table"));
+    // 逐页引导目标：内存区域表
+    m_memoryTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_memory_table"));
+    // 逐页引导目标：句柄表
+    m_handleTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_handle_table"));
+    // 逐页引导目标：已卸载模块表
+    m_unloadedTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_unloaded_table"));
+    // 逐页引导目标：池标记表
+    m_poolTagTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_pool_tag_table"));
+    // 逐页引导目标：崩溃历史表
+    m_crashHistoryTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_crash_history_table"));
     m_rawMemoryTabs = new QTabWidget(m_resultTabs);
     m_rawMemoryTabs->setDocumentMode(true);
     ks::ui::StylePageTabs(m_rawMemoryTabs);
@@ -919,7 +973,16 @@ void MinidumpDock::showCrashHistory()
 
     m_historyBusy = true;
     m_crashHistoryButton->setEnabled(false);
+    // 记下读取前的状态文字：用户停止读取时恢复，不留下“正在读取”的过期说明。
+    m_historyPreviousStatusKey = m_statusKey;
+    m_historyPreviousStatusFallback = m_statusFallback;
+    m_historyPreviousStatusArguments = m_statusArguments;
     setStatus("minidump.status.history_loading", "正在读取崩溃历史…");
+    // 页内进度行：查询系统事件日志（最近 30 天）没有可靠总数，显示忙碌滑块与用时。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, historyProgressKey()))
+    {
+        strip->start(QStringLiteral("正在读取系统事件日志"), 0);
+    }
 
     {
         kLogEvent historyEvent;
@@ -1014,9 +1077,10 @@ void MinidumpDock::finishCrashHistory(
     std::shared_ptr<ks::minidump::DumpParseResult> result,
     QString errorText)
 {
-    // 无论结果是否采用，读取都已结束，按钮恢复到与解析状态一致。
+    // 无论结果是否采用，读取都已结束，按钮恢复到与解析状态一致，进度行收起。
     m_historyBusy = false;
     m_crashHistoryButton->setEnabled(!m_parseBusy);
+    finishStripByKey(this, historyProgressKey());
 
     // superseded：期间开始了新解析，或显示的结果已被替换；作废时不覆盖新状态。
     const std::shared_ptr<const ks::minidump::DumpParseResult> current = m_lastResult;
@@ -1126,6 +1190,11 @@ void MinidumpDock::promptKswordRelatedCrash(const ks::minidump::DumpParseResult&
     }
 }
 
+QString MinidumpDock::resultViewProgressKey()
+{
+    return QStringLiteral("minidump_view_progress");
+}
+
 void MinidumpDock::requestReportDocument()
 {
     if (!m_lastResult) return;
@@ -1141,6 +1210,15 @@ void MinidumpDock::requestReportDocument()
         m_reportBuildOperation = std::make_unique<ks::ui::AsyncOperation>(this);
         m_reportBuildOperation->setStateChangedCallback([this]()
             {
+                // 报告生成结束（完成、失败、被替代或回投丢失）：收起报告生成占用的结果视图进度行。
+                if (!m_reportBuildOperation->isBusy())
+                {
+                    if (ks::ui::InlineProgressStrip* const strip =
+                            ks::ui::FindInlineProgressStrip(this, resultViewProgressKey()))
+                    {
+                        ks::ui::FinishInlineProgressOwner(strip, QStringLiteral("minidump_report"));
+                    }
+                }
                 if (m_reportBuildOperation->isBusy() ||
                     (m_cachedReportSource == m_lastResult && m_cachedReportDocument)) return;
                 // A dropped GUI delivery must not leave the report disabled indefinitely.
@@ -1164,7 +1242,8 @@ void MinidumpDock::requestReportDocument()
     setStatus("minidump.status.projecting", "正在更新结果视图：%1 / %2", {QStringLiteral("0"), QStringLiteral("1")});
     using Source = std::shared_ptr<const ks::minidump::DumpParseResult>;
     using Document = std::shared_ptr<const ks::ui::FieldDocument>;
-    m_reportBuildOperation->submit<Source, Document>(snapshot,
+    // reportTicket：本次报告生成的请求代次；受理后才显示进度行。
+    const std::uint64_t reportTicket = m_reportBuildOperation->submit<Source, Document>(snapshot,
         [](const Source& source, const ks::ui::AsyncOperationToken& token)
         {
             if (token.isCanceled()) return Document{};
@@ -1201,6 +1280,15 @@ void MinidumpDock::requestReportDocument()
             catch (...) {}
             setStatus("minidump.status.report_failed", "报告视图生成失败：%1；重新打开报告页可重试。", {detail});
         });
+    // 结果视图进度行：生成全文报告是一次整体构建，没有可报告的计数，显示忙碌滑块；
+    // 不提供取消，停止后报告页会停在空白不可用状态。结束时由上面的状态回调收起。
+    if (reportTicket != 0)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, resultViewProgressKey()))
+        {
+            ks::ui::BeginInlineProgressRun(strip, QStringLiteral("minidump_report"), QStringLiteral("正在生成全文报告"), 0);
+        }
+    }
 }
 
 MinidumpExportResult MinidumpDock::exportReportSnapshot(const MinidumpExportRequest& request)
@@ -1236,6 +1324,11 @@ void MinidumpDock::exportReport()
             {
                 m_exportButton->setEnabled(!m_parseBusy && m_lastResult && m_lastResult->success &&
                     !m_exportOperation->isBusy());
+                // 导出事务结束（成功、失败或回投丢失）：导出进度行收起。
+                if (!m_exportOperation->isBusy())
+                {
+                    finishStripByKey(this, exportProgressKey());
+                }
             });
     }
     const auto translator = ks::i18n::LanguageManager::instance().sourceTextSnapshot();
@@ -1249,6 +1342,8 @@ void MinidumpDock::exportReport()
         [](const MinidumpExportRequest& value) { return exportReportSnapshot(value); },
         [this, snapshot](const MinidumpExportResult& result, std::uint64_t)
         {
+            // 写入已结束：先收起进度行，再弹出结果提示。
+            finishStripByKey(this, exportProgressKey());
             if (!result.ok)
             {
                 QMessageBox::warning(this,
@@ -1273,6 +1368,8 @@ void MinidumpDock::exportReport()
         },
         [this, savePath](std::exception_ptr failure)
         {
+            // 写入失败：先收起进度行，再弹出失败提示。
+            finishStripByKey(this, exportProgressKey());
             QString detail = QString::number(ERROR_UNHANDLED_EXCEPTION);
             try { if (failure) std::rethrow_exception(failure); }
             catch (const std::exception& error) { detail = QString::fromUtf8(error.what()); }
@@ -1289,6 +1386,12 @@ void MinidumpDock::exportReport()
             translated("minidump.dialog.export_failed.body", "无法写入目标文件：%1")
                 .arg(QDir::toNativeSeparators(savePath) + QLatin1Char('\n') +
                     QString::number(ERROR_OPERATION_ABORTED)));
+    }
+    else if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, exportProgressKey()))
+    {
+        // 导出已受理：报告未缓存时先生成全文再写入文件，两步都没有可报告的计数，显示忙碌滑块；
+        // 写入事务不可撤回，不提供取消。
+        strip->start(QStringLiteral("正在写入解析报告"), 0);
     }
 }
 

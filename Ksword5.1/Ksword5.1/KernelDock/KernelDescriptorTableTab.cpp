@@ -13,6 +13,8 @@
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableRowFilterSupport.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/InlineProgressStrip.h" // 页内进度行：刷新时在工具栏下方按阶段显示。
+#include "KernelScanProgress.h"        // 页内进度代次与工作线程侧阶段投递。
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -148,12 +150,16 @@ void KernelDescriptorTableTab::initializeUi()
             idtOnly ? "kernel.descriptor.refresh.idt" : "kernel.descriptor.refresh.gdt",
             idtOnly ? QStringLiteral("刷新 IDT") : QStringLiteral("刷新 GDT")),
         this);
+    // 逐页引导目标：IDT/GDT 刷新按钮（两页同名，引导只取当前可见的那一个）。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_descriptor_refresh"));
     m_refreshButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
     if (idtOnly)
     {
         m_restoreIdtButton = new QPushButton(
             kernelText("kernel.descriptor.restore_idt", QStringLiteral("恢复选中 IDT 基线")),
             this);
+        // 逐页引导目标：恢复选中 IDT 基线按钮。
+        m_restoreIdtButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_idt_restore"));
         m_restoreIdtButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
         m_restoreIdtButton->setEnabled(false);
     }
@@ -178,6 +184,11 @@ void KernelDescriptorTableTab::initializeUi()
     toolbar->addWidget(m_statusLabel);
     ks::ui::NormalizeToolbarRow(toolbar);
     rootLayout->addLayout(toolbar);
+
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；IDT 页按“读取表项 → 比对磁盘基线”两阶段显示，
+    // GDT 页只有一次查询，显示忙碌滑块。R0 查询中途无法停止，因此不提供取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    rootLayout->addWidget(m_progressStrip);
 
     auto* splitter = new QSplitter(Qt::Vertical, this);
     m_table = new ks::ui::VisibleTableWidget(splitter);
@@ -303,8 +314,27 @@ void KernelDescriptorTableTab::refreshAsync()
         idtOnly
             ? QStringLiteral("正在按 CPU 读取 IDTR 与 IDT 表项...")
             : QStringLiteral("正在按 CPU 读取 GDTR 与 GDT 描述符...")));
+
+    // 页内进度：IDT 页分两阶段（读取表项、比对磁盘基线）；GDT 页只有一次查询，不分阶段。
+    // firstStageSource：第一阶段的中文源文，由进度行在 UI 线程翻译。
+    const QString firstStageSource = idtOnly
+        ? QStringLiteral("正在读取 IDT 表项")
+        : QStringLiteral("正在读取 GDT 描述符");
+    // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        firstStageSource,
+        0);
+    // progressRelay：工作线程侧节流投递器；IDT 页 2 个阶段，GDT 页不分阶段。
+    ksword::kernel_progress::ThrottledProgressRelay progressRelay(
+        m_progressStrip,
+        progressGeneration,
+        idtOnly ? 2 : 0);
+
     QPointer<KernelDescriptorTableTab> safeThis(this);
-    std::thread([safeThis, queryFlags]() {
+    std::thread([safeThis, queryFlags, idtOnly, firstStageSource, progressRelay, progressGeneration]() mutable {
+        // 第 1 阶段：一次 R0 查询按 CPU 读取描述符表。
+        progressRelay.report(0, 0, firstStageSource, idtOnly ? 0 : -1);
         ksword::ark::DriverClient client;
         ksword::ark::DriverIntegrityResult result = client.queryKernelCpuIntegrity(
             queryFlags,
@@ -328,6 +358,11 @@ void KernelDescriptorTableTab::refreshAsync()
                 }
             }
         }
+        // 第 2 阶段（仅 IDT 页）：把各处理例程地址与磁盘映像基线逐项比对，涉及磁盘读取。
+        if (idtOnly)
+        {
+            progressRelay.report(0, 0, QStringLiteral("正在比对磁盘基线"), 1);
+        }
         std::vector<ks::kernel::TrustedIdtBaselineResult>
             trustedIdtBaselines =
                 ks::kernel::KernelCleanImageBaseline::compareIdtHandlers(
@@ -338,11 +373,14 @@ void KernelDescriptorTableTab::refreshAsync()
         }
         QMetaObject::invokeMethod(safeThis, [
             safeThis,
+            progressGeneration,
             result = std::move(result),
             trustedIdtBaselines = std::move(trustedIdtBaselines)
         ]() mutable {
             if (safeThis != nullptr)
             {
+                // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+                ksword::kernel_progress::finishStripRun(safeThis->m_progressStrip, progressGeneration);
                 safeThis->applyResult(
                     std::move(result),
                     std::move(trustedIdtBaselines));

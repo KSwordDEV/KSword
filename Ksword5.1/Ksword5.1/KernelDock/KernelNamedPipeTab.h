@@ -30,6 +30,11 @@ class QShowEvent;
 class QVBoxLayout;
 class QHBoxLayout;
 
+namespace ks::ui
+{
+    class InlineProgressStrip; // 页内进度行（状态行下方），定义见 UI/InlineProgressStrip.h。
+}
+
 class KernelNamedPipeTab final : public QWidget
 {
 public:
@@ -130,6 +135,7 @@ private:
     QPushButton* m_detailButton = nullptr;
     QLineEdit* m_filterEdit = nullptr;
     QLabel* m_statusLabel = nullptr;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：状态行下方的枚举进度行（单次后台枚举，忙碌滑块），跨多次刷新复用。
     QTableView* m_resultTable = nullptr;
     Model* m_model = nullptr;
     PipeFilter* m_proxy = nullptr;

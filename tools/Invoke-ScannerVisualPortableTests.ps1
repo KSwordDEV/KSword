@@ -34,6 +34,22 @@ try {
         "$scannerApp/ksword/scanner/attack_path_detector.cpp", "$scannerApp/ksword/scanner/elf_scanner.cpp",
         "$scannerApp/ksword/scanner/iso9660_scanner.cpp", "$scannerApp/ksword/scanner/macho_scanner.cpp",
         "$scannerApp/ksword/file/pe_analyzer.cpp", "$scannerApp/ksword/string/string.cpp")
+    # 安全字节编辑页的字段行表单、分区说明，以及表单按类型接线的三种取值控件（流式布局已由共有对象提供）。
+    $scannerSources += @("$scannerApp/UI/ParameterForm.cpp", "$scannerApp/UI/ParameterWorkspace.Sections.cpp",
+        "$scannerApp/UI/NumericValueEdit.cpp", "$scannerApp/UI/EnumValueCombo.cpp",
+        "$scannerApp/UI/FlagMaskEditor.cpp")
+    # 三种取值控件声明 Q_OBJECT，元对象从真实头文件生成；头文件未变化时复用已生成的文件。
+    $scannerMoc = Join-Path $scannerQt 'share/qt6/bin/moc.exe'
+    foreach ($scannerValueHeader in @('EnumValueCombo', 'FlagMaskEditor', 'NumericValueEdit')) {
+        $scannerHeaderPath = "$scannerApp/UI/$scannerValueHeader.h"
+        $scannerGenerated = Join-Path $scannerOutput ('moc_' + $scannerValueHeader + '.cpp')
+        if (!(Test-Path -LiteralPath $scannerGenerated) -or
+            (Get-Item -LiteralPath $scannerHeaderPath).LastWriteTimeUtc -gt (Get-Item -LiteralPath $scannerGenerated).LastWriteTimeUtc) {
+            & $scannerMoc $scannerHeaderPath -o $scannerGenerated
+            if ($LASTEXITCODE -ne 0) { throw "moc failed for $scannerHeaderPath" }
+        }
+        $scannerSources += $scannerGenerated
+    }
     $scannerObjects = @($scannerManifest.objects | Where-Object {
         [IO.Path]::GetFileName($_) -ne 'memory_editor_ui_tests.o'
     })

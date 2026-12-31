@@ -1,5 +1,7 @@
 #include "ServiceDock.Internal.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressRun.h"
 
 #include <QCoreApplication>
 #include <QRunnable>
@@ -603,7 +605,15 @@ void ServiceDock::deleteSelectedServiceInternal(const bool deleteBinaryFile)
         this,
         "服务管理",
         actionText.toStdString() + std::string(" - ") + serviceNameText.toStdString());
-    kPro.set(progressPid, "重新验证服务身份", 0, 20.0f);
+    // 验证、停止与删除都没有可报告的总量：任务卡片显示忙碌滑块，不写固定百分比。
+    kPro.set(progressPid, "重新验证服务身份", 0, kProgress::kIndeterminateProgress);
+    // deleteStrip / deleteRun：服务动作进度行及本次删除的轮次；删除不可逆，不提供取消。
+    const QPointer<ks::ui::InlineProgressStrip> deleteStrip(serviceActionProgressStrip(this));
+    const quint64 deleteRun = ks::ui::BeginInlineProgressRun(
+        deleteStrip.data(),
+        QStringLiteral("service_delete"),
+        deleteBinaryFile ? QStringLiteral("正在删除服务及其文件") : QStringLiteral("正在删除服务"),
+        0);
 
     const kLogEvent deleteEvent;
     info << deleteEvent
@@ -622,9 +632,11 @@ void ServiceDock::deleteSelectedServiceInternal(const bool deleteBinaryFile)
             deleteBinaryFile,
             actionText,
             progressPid,
-            deleteEvent]()
+            deleteEvent,
+            deleteStrip,
+            deleteRun]()
         {
-            kPro.set(progressPid, "停止并删除服务", 0, 55.0f);
+            kPro.set(progressPid, "停止并删除服务", 0, kProgress::kIndeterminateProgress);
             const ServiceDeleteResult result = performServiceDeletion(
                 selectedEntry,
                 deleteBinaryFile);
@@ -644,9 +656,16 @@ void ServiceDock::deleteSelectedServiceInternal(const bool deleteBinaryFile)
                     actionText,
                     progressPid,
                     deleteEvent,
-                    result]()
+                    result,
+                    deleteStrip,
+                    deleteRun]()
                 {
                     pendingDeleteServiceNameSet().remove(pendingNameKeyText);
+                    // 先结束本轮进度行；随后的列表刷新使用自己的刷新进度行。
+                    if (!deleteStrip.isNull())
+                    {
+                        ks::ui::FinishInlineProgressRun(deleteStrip.data(), deleteRun);
+                    }
                     if (guardedSelf == nullptr)
                     {
                         return;

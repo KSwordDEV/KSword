@@ -187,6 +187,8 @@ namespace
         hardware_refresh_progress::createPageStrip(pageWidget, pageLayout, -1);
 
         auto* editor = new ks::ui::StructuredFieldView(pageWidget);
+        // 逐页引导目标：只读审计页的字段视图（同名控件分属不同页签，同一时刻只有一个可见）。
+        editor->setProperty("ks_tour_target", QStringLiteral("ks_hardware_audit_fields"));
         // CIM 记录和 R0 风险行可能展开为上万字段。复用后台值投影与分页模型，
         // 不在 GUI 回填、搜索或缩放时创建/测量整棵原生字段树。
         editor->setValueModelProjection();
@@ -787,6 +789,8 @@ namespace
                 QStringLiteral("搜索 Profile / 行类型 / 风险 / 地址 / FieldFlags / LastStatus / 备注"));
             ks::ui::StyleSearchField(searchEdit);
             QTableWidget* table = createDeviceAuditTable(pageWidget);
+            // 逐页引导目标：设备审计证据表（三个设备审计页共用此名，同一时刻只有一个可见）。
+            table->setProperty("ks_tour_target", QStringLiteral("ks_hardware_audit_table"));
             // USB/PCI/磁盘/网络/显示的完整 R0 证据保留跨次对比能力。
             ks::ui::SetTableActionBarMode(table, ks::ui::TableActionBarMode::Full);
 
@@ -802,6 +806,8 @@ namespace
                 pageWidget,
                 QStringLiteral("A"),
                 QStringLiteral("显示默认精简列：状态、风险、链路深度和关键对象地址。"));
+            // 逐页引导目标：A/B/C 列组切换的首个按钮。
+            groupAButton->setProperty("ks_tour_target", QStringLiteral("ks_hardware_audit_columns"));
             QPushButton* groupBButton = createColumnPresetButton(
                 pageWidget,
                 QStringLiteral("B"),
@@ -5825,6 +5831,8 @@ void HardwareDock::initializeOverviewTab()
     m_overviewSummaryLabel = new QLabel(
         ks::i18n::contextText(QStringLiteral("hardware.overview.sampling"), QStringLiteral("采样中...")),
         m_overviewPage);
+    // 逐页引导目标：硬件概览读取状态。
+    m_overviewSummaryLabel->setProperty("ks_tour_target", QStringLiteral("ks_hardware_overview_status"));
     m_overviewSummaryLabel->setStyleSheet(
         QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
     m_overviewLayout->addWidget(m_overviewSummaryLabel, 0);
@@ -5833,6 +5841,8 @@ void HardwareDock::initializeOverviewTab()
     hardware_refresh_progress::createPageStrip(m_overviewPage, m_overviewLayout, -1);
 
     m_overviewEditor = new ks::ui::StructuredFieldView(m_overviewPage);
+    // 逐页引导目标：硬件概览字段视图。
+    m_overviewEditor->setProperty("ks_tour_target", QStringLiteral("ks_hardware_overview_fields"));
     m_overviewEditor->setPresentation(ks::ui::StructuredFieldView::Presentation::Tree);
     m_overviewLayout->addWidget(m_overviewEditor, 1);
 
@@ -5859,6 +5869,8 @@ void HardwareDock::initializeUtilizationTab()
     utilizationToolLayout->setContentsMargins(0, 0, 0, 0);
     utilizationToolLayout->addStretch(1);
     m_utilizationFloatingButton = new QPushButton(m_utilizationPage);
+    // 逐页引导目标：性能悬浮窗按钮。
+    m_utilizationFloatingButton->setProperty("ks_tour_target", QStringLiteral("ks_hardware_util_floating"));
     m_utilizationFloatingButton->setIcon(QIcon(QStringLiteral(":/Icon/titlebar_restore.svg")));
     // 可选中：浮窗打开（含跟随窗口）时保持选中态，收回后恢复普通态，由 syncUtilizationFloatingButtonState 维护。
     m_utilizationFloatingButton->setCheckable(true);
@@ -5890,6 +5902,8 @@ void HardwareDock::initializeUtilizationTab()
     m_utilizationLayout->addWidget(m_utilizationBodySplitter, 1);
 
     m_utilizationSidebarList = new UtilizationSidebarList(m_utilizationPage);
+    // 逐页引导目标：左侧设备卡片列表。
+    m_utilizationSidebarList->setProperty("ks_tour_target", QStringLiteral("ks_hardware_util_sidebar"));
     m_utilizationSidebarList->setFrameShape(QFrame::NoFrame);
     m_utilizationSidebarList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     // 设备数量较多时不能继续把缩略卡片压到不可读高度，改为保留卡片高度并允许左侧独立滚动。
@@ -5908,6 +5922,8 @@ void HardwareDock::initializeUtilizationTab()
     m_utilizationBodySplitter->addWidget(m_utilizationSidebarList);
 
     m_utilizationDetailStack = new QStackedWidget(m_utilizationBodySplitter);
+    // 逐页引导目标：右侧实时图表详情区。
+    m_utilizationDetailStack->setProperty("ks_tour_target", QStringLiteral("ks_hardware_util_detail"));
     // 详情页内容由多个子页共享，不能让隐藏子页的 sizeHint 反向限制 splitter。
     configureCompressibleWidget(m_utilizationDetailStack, QSizePolicy::Ignored, QSizePolicy::Expanding);
     // 保证左侧即使被拖到较宽，右侧详情仍保留可读区域；这也是 splitter 的
@@ -7993,6 +8009,8 @@ void HardwareDock::initializeUtilizationMemorySubTab()
     memorySubLayout->addWidget(m_memoryUtilSummaryLabel, 0);
 
     m_memoryCompositionHistoryWidget = new MemoryCompositionHistoryWidget(m_utilizationMemorySubPage);
+    // 逐页引导目标：内存构成历史图。
+    m_memoryCompositionHistoryWidget->setProperty("ks_tour_target", QStringLiteral("ks_hardware_util_memory_chart"));
     configureCompressibleWidget(m_memoryCompositionHistoryWidget, QSizePolicy::Expanding, QSizePolicy::Expanding);
     memorySubLayout->addWidget(m_memoryCompositionHistoryWidget, 1);
 
@@ -8473,11 +8491,15 @@ void HardwareDock::initializeCpuTab()
     m_cpuLayout->setSpacing(6);
 
     m_cpuDetailLabel = new QLabel(QStringLiteral("温度/电压读取中..."), m_cpuPage);
+    // 逐页引导目标：温度与电压读数说明。
+    m_cpuDetailLabel->setProperty("ks_tour_target", QStringLiteral("ks_hardware_cpu_sensor"));
     m_cpuDetailLabel->setStyleSheet(
         QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
     m_cpuLayout->addWidget(m_cpuDetailLabel, 0);
 
     m_cpuDetailTable = new ks::ui::VisibleTableWidget(m_cpuPage);
+    // 逐页引导目标：逐核处理器数据表。
+    m_cpuDetailTable->setProperty("ks_tour_target", QStringLiteral("ks_hardware_cpu_table"));
     // 逐核频率温度摘要已有实时图，复制导出足够，收拢快照对比。
     ks::ui::SetTableActionBarMode(m_cpuDetailTable, ks::ui::TableActionBarMode::Compact);
     m_cpuDetailTable->setColumnCount(7);
@@ -8564,6 +8586,8 @@ void HardwareDock::initializeGpuTab()
     hardware_refresh_progress::createPageStrip(m_gpuPage, m_gpuLayout, -1);
 
     m_gpuEditor = new ks::ui::StructuredFieldView(m_gpuPage);
+    // 逐页引导目标：显卡信息字段视图。
+    m_gpuEditor->setProperty("ks_tour_target", QStringLiteral("ks_hardware_gpu_fields"));
     m_gpuEditor->setPresentation(ks::ui::StructuredFieldView::Presentation::Tree);
     m_gpuLayout->addWidget(m_gpuEditor, 1);
 
@@ -8586,6 +8610,8 @@ void HardwareDock::initializeMemoryTab()
     hardware_refresh_progress::createPageStrip(m_memoryPage, m_memoryLayout, -1);
 
     m_memoryEditor = new ks::ui::StructuredFieldView(m_memoryPage);
+    // 逐页引导目标：内存信息字段视图。
+    m_memoryEditor->setProperty("ks_tour_target", QStringLiteral("ks_hardware_memory_fields"));
     m_memoryEditor->setPresentation(ks::ui::StructuredFieldView::Presentation::Tree);
     m_memoryLayout->addWidget(m_memoryEditor, 1);
 

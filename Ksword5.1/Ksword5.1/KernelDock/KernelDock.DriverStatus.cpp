@@ -11,6 +11,8 @@
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../ksword/profile/ProfileJsonLoader.h"
+#include "KernelScanProgress.h"             // 页内进度代次：结果回到 UI 线程时只结束属于本轮的进度行。
+#include "../UI/InlineProgressStripHost.h"  // 进度行登记与按登记名取回（驱动状态页不新增成员）。
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -54,6 +56,15 @@ using ksword::kernel_dock_internal::kernelText;
 
 namespace
 {
+    // driverStatusProgressKey 作用：返回驱动状态页进度行的登记名。
+    // 调用方式：构建页面时登记、刷新开始与结束时按此名在 m_driverStatusPage 名下取回；
+    //          小写下划线，不进入翻译审计。
+    // 返回：登记名字符串。
+    QString driverStatusProgressKey()
+    {
+        return QStringLiteral("kernel_driver_status_progress");
+    }
+
     // DriverSummaryColumn and DriverCapabilityColumn keep table layout explicit.
     enum class DriverSummaryColumn : int { Name = 0, Value, Count };
     enum class DriverCapabilityColumn : int { Feature = 0, State, Policy, RequiredDyn, PresentDyn, Dependency, Reason, Count };
@@ -1257,6 +1268,8 @@ void KernelDock::initializeDriverStatusTab()
     m_driverStatusToolLayout->setSpacing(6);
 
     m_refreshDriverStatusButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QString(), m_driverStatusPage);
+    // 逐页引导目标：驱动状态刷新按钮（页面显示在驱动 Dock）。
+    m_refreshDriverStatusButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_status_refresh"));
     m_refreshDriverStatusButton->setToolTip(kernelText("kernel.driver_status.toolbar.refresh.tooltip", QStringLiteral("刷新 KswordARK 驱动状态、协议、安全策略和能力矩阵")));
     m_refreshDriverStatusButton->setStyleSheet(blueButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshDriverStatusButton);
@@ -1280,6 +1293,10 @@ void KernelDock::initializeDriverStatusTab()
     m_driverStatusToolLayout->addWidget(m_driverStatusLabel, 0);
     ks::ui::NormalizeToolbarRow(m_driverStatusToolLayout);
     m_driverStatusLayout->addLayout(m_driverStatusToolLayout);
+
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；状态与能力查询在一次后台调用里完成，显示忙碌滑块。
+    // 查询中途无法停止，因此不提供取消；刷新时按登记名在本页名下取回。
+    ks::ui::InstallInlineProgressStrip(m_driverStatusPage, driverStatusProgressKey(), m_driverStatusLayout);
 
     QSplitter* verticalSplitter = new QSplitter(Qt::Vertical, m_driverStatusPage);
     m_driverStatusLayout->addWidget(verticalSplitter, 1);
@@ -1305,6 +1322,8 @@ void KernelDock::initializeDriverStatusTab()
 
     QSplitter* lowerSplitter = new QSplitter(Qt::Horizontal, verticalSplitter);
     m_driverCapabilityTable = new ks::ui::VisibleTableWidget(lowerSplitter);
+    // 逐页引导目标：功能能力表。
+    m_driverCapabilityTable->setProperty("ks_tour_target", QStringLiteral("ks_driver_status_capabilities"));
     // 能力矩阵主要用于阅读依赖与原因，只保留紧凑复制导出。
     ks::ui::SetTableActionBarMode(m_driverCapabilityTable, ks::ui::TableActionBarMode::Compact);
     m_driverCapabilityTable->setColumnCount(static_cast<int>(DriverCapabilityColumn::Count));
@@ -1371,13 +1390,30 @@ void KernelDock::refreshDriverStatusAsync()
     m_driverStatusLabel->setText(kernelText("kernel.driver_status.status.refreshing", QStringLiteral("状态：刷新中...")));
     m_driverStatusLabel->setStyleSheet(statusLabelStyle(KswordTheme::PrimaryBlueHex));
 
+    // 页内进度：状态与能力查询在一次后台调用里完成，没有可报告的计数，显示忙碌滑块。
+    // driverStatusProgressStrip：驱动状态页登记的进度行；页面尚未构建时为空，后续调用全部安全忽略。
+    ks::ui::InlineProgressStrip* const driverStatusProgressStrip =
+        ks::ui::FindInlineProgressStrip(m_driverStatusPage, driverStatusProgressKey());
+    // driverStatusProgressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t driverStatusProgressGeneration = ksword::kernel_progress::beginStripRun(
+        driverStatusProgressStrip,
+        QStringLiteral("正在读取驱动状态"),
+        0);
+
     QPointer<KernelDock> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, driverStatusProgressGeneration]() {
         KernelDriverStatusSummary summary;
         std::vector<KernelDriverCapabilityEntry> rows;
         const bool success = queryDriverStatusSnapshot(summary, rows);
 
-        QMetaObject::invokeMethod(guardThis, [guardThis, success, summary = std::move(summary), rows = std::move(rows)]() mutable {
+        QMetaObject::invokeMethod(guardThis, [guardThis, success, driverStatusProgressGeneration, summary = std::move(summary), rows = std::move(rows)]() mutable {
+            // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            if (guardThis != nullptr)
+            {
+                ksword::kernel_progress::finishStripRun(
+                    ks::ui::FindInlineProgressStrip(guardThis->m_driverStatusPage, driverStatusProgressKey()),
+                    driverStatusProgressGeneration);
+            }
             const auto deferredSummary =
                 std::make_shared<KernelDriverStatusSummary>(std::move(summary));
             const auto deferredRows =

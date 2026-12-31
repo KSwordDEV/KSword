@@ -1046,7 +1046,6 @@ private:
     QLineEdit* m_nextScanValueEdit = nullptr;    // 再次扫描值输入框。
     QLineEdit* m_nextScanValueBEdit = nullptr;   // Between 上界输入框。
     MemoryTableView* m_searchResultTable = nullptr; // 扫描结果表格。
-    QProgressBar* m_scanProgressBar = nullptr;   // 扫描进度条。
     QLabel* m_scanStatusLabel = nullptr;         // 扫描状态文本。
 
     // ========================================================
