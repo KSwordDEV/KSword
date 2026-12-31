@@ -97,8 +97,8 @@ LightDataWatchHit DescribeHit(const NativeControlResult& result, const EventResp
     const auto origin = std::find_if(result.frozenThreads.begin(), result.frozenThreads.end(), [&](const auto& thread) {
         return thread.identity == stop.actualEventThread && thread.tid == result.pending->tid;
     });
-    return {Widen(stop.stopId) + L" · 修订 " + std::to_wstring(result.group->stateRevision) + L"\r\n停止组 " +
-        Widen(stop.groupId) + L"\r\n原生事件 " + Widen(stop.event.backendInstanceId) + L" / " + std::to_wstring(stop.event.serial),
+    return {Widen(stop.stopId) + L" · 修订 " + std::to_wstring(result.group->stateRevision) + L" · 停止组 " +
+        Widen(stop.groupId) + L" · 事件 " + Widen(stop.event.backendInstanceId) + L" / " + std::to_wstring(stop.event.serial),
         result.pending->tid, origin == result.frozenThreads.end() ? 0 : origin->creationTime,
         change ? change->changedByteMask : 0, LightDataWatchThreadEnrollment(result),
         !change.has_value(), result.breakpointHit->address};
@@ -260,8 +260,11 @@ struct LightDataWatchSession::Shared {
         if (commandCompleted) status.continuing = false;
 
         if (result.win32Error || cleanupFailed) {
-            status.diagnostic = Widen(result.stage);
-            if (result.win32Error) status.diagnostic += L" · Win32 " + std::to_wstring(result.win32Error);
+            // 结论在前，内部阶段名与 Win32 错误码放在末尾括号里。
+            status.diagnostic = cleanupFailed ? L"结束并恢复没有确认完成（阶段 " : L"最近一次操作失败（阶段 ";
+            status.diagnostic += Widen(result.stage);
+            if (result.win32Error) status.diagnostic += L"，Win32 " + std::to_wstring(result.win32Error);
+            status.diagnostic += L"）";
         } else if (commandCompleted || terminal || newStop) {
             status.diagnostic.clear();
         }
@@ -303,7 +306,7 @@ void LightDataWatchSession::Shared::Run(const LightDataWatchRequest& request, ru
     } catch (...) {
         std::lock_guard lock(mutex);
         status.state = LightDataWatchState::Failed;
-        status.diagnostic = L"本端会话初始化失败，未启动目标。";
+        status.diagnostic = L"监视没有开始：初始化失败，目标未启动也未附加。";
         status.active = false;
         changed.notify_all();
         return;
@@ -416,15 +419,15 @@ void LightDataWatchSession::Shared::Run(const LightDataWatchRequest& request, ru
                         const auto captured = archive.Latest(); // 只取得紧接Capture生成的完整capture。
                         if (!captured || captured == previous || !captured->snapshot || !captured->snapshot->round ||
                             captured->snapshot->round->pages.empty()) {
-                            dumpDiagnostic = L"本次相机转储未取得可保存的读取结果；未保存此前内存快照。";
+                            dumpDiagnostic = L"内存转储没有读到可保存的数据，未保存（之前的内存快照也没有被拿来代替）。";
                         } else {
                             archive.SaveMemory(captured); // 保留读前/读后停点及缺页，不要求completeRange为真。
                             const auto view = archive.ProjectView();
                             dumpDiagnostic = view.projectResult && view.archive && view.archive->verified && view.archiveSource == captured
-                                ? L"本次相机读取结果已保存到本会话项目。" : L"本次相机读取已完成，保存未确认；请核对内存归档回执。";
+                                ? L"内存转储已保存到项目。" : L"内存已读取，但没有确认保存成功；请查看完整记录里的保存结果。";
                         }
                         if (captured && captured != previous) {
-                            dumpDiagnostic += L"\r\n相机读取阶段：" + Widen(captured->stage) + L" · Win32 " + std::to_wstring(captured->win32Error);
+                            dumpDiagnostic += L"（读取阶段 " + Widen(captured->stage) + L"，Win32 " + std::to_wstring(captured->win32Error) + L"）";
                         }
                     }
                 }
@@ -458,7 +461,7 @@ void LightDataWatchSession::Shared::Run(const LightDataWatchRequest& request, ru
                     status.apiCapturing = false;
                     status.api = std::move(apiResult);
                     status.apiStartup.reset(); // 最终回执接替阶段，不把Ready误显示成完整区间。
-                    status.apiDiagnostic = status.api ? L"" : L"本次API采集未返回回执，不能视为完成。";
+                    status.apiDiagnostic = status.api ? L"" : L"API 采集没有返回结果，不能算作完成。";
                 }
                 Publish(std::move(result), backend->ConditionReport(), terminal,
                     command.pauseSession != nullptr || command.continueStop != nullptr || command.cancelStep != nullptr || command.memoryStop != nullptr ||
@@ -475,25 +478,25 @@ void LightDataWatchSession::Shared::Run(const LightDataWatchRequest& request, ru
                 status.displayedSession.reset();
                 status.displayedStep.reset(); // 异常撤销动作资格，已显示的历史步进回执仍独立保留。
                 status.state = LightDataWatchState::RecoveryRequired;
-                status.diagnostic = L"后台操作失败，请关闭监视并核对清退回执。";
+                status.diagnostic = L"后台操作失败；请点“结束并恢复”，再查看完整记录里的结束结果。";
                 // 自动继续调用抛出前，共享owner已登记判断及未确认释放；异常同样发布这份最新账。
                 status.condition = backend->ConditionReport();
                 status.request.condition = effectiveSource;
                 const auto& decision = status.condition.last; // 不重查目标、不重求值、不重发同事件Continue。
                 if (decision && decision->failureStage) {
                     status.nativeStage = decision->failureStage;
-                    status.diagnostic = Widen(decision->failureStage) + L" · Win32 " +
-                        std::to_wstring(decision->releaseError);
+                    status.diagnostic = L"条件判定后自动继续没有成功；请点“结束并恢复”（阶段 " + Widen(decision->failureStage) + L"，Win32 " +
+                        std::to_wstring(decision->releaseError) + L"）";
                 }
-                if (command.pauseSession) status.diagnostic = L"主动暂停操作发生异常，未确认新停止；原owner继续承担清退责任，请关闭监视并核对回执。";
-                if (command.dumpMemory) status.memoryDumpDiagnostic = L"本次相机转储发生异常，未改为保存此前内存快照；请核对归档及恢复回执。";
+                if (command.pauseSession) status.diagnostic = L"手动暂停出错，没有确认目标已停下；请点“结束并恢复”，再查看完整记录。";
+                if (command.dumpMemory) status.memoryDumpDiagnostic = L"内存转储出错，没有保存（之前的内存快照也没有被拿来代替）；请查看完整记录。";
                 if (command.api)
                 {
                     status.apiCapturing = false;
                     status.apiStartup.reset(); // 异常不延续在途状态，旧最终回执继续保留。
-                    status.apiDiagnostic = L"本次API操作发生异常，采集、清退和归档均未获完整确认；此前回执保留。";
+                    status.apiDiagnostic = L"API 采集出错，采集、卸载和保存都没有确认完成；之前的结果保留。";
                 }
-                if (command.candidates) status.candidatesDiagnostic = L"本次候选读取发生异常，旧目录及其来源身份保留，未视为空成功。";
+                if (command.candidates) status.candidatesDiagnostic = L"读取候选出错；之前的结果保留，可以重新读取。";
             }
             if (closeAttempt) RecordCleanupFailure(std::exchange(closeAttempt, 0));
         }
@@ -559,7 +562,7 @@ DWORD LightDataWatchSession::Start(LightDataWatchRequest request, rules::Prepare
         auto lease = Ui::TryAcceptBackgroundWork();
         if (!lease) return ERROR_OPERATION_ABORTED;
         auto next = std::make_shared<Shared>();
-        next->status.sessionIdentity = std::make_shared<const std::uint8_t>(0);
+        next->status.sessionIdentity = std::make_shared<const std::uint8_t>(static_cast<std::uint8_t>(0)); // 显式转换避免 int 窄化警告。
         next->status.request = request;
         next->status.active = true;
         next->status.state = LightDataWatchState::Starting;
@@ -708,7 +711,7 @@ bool LightDataWatchSession::DumpMemory(const NativeStopSnapshot& displayedStop,
         session_->queued.memoryStop = displayedStop;
         session_->queued.memoryPlan = plan;
         session_->queued.dumpMemory = true;
-        status.memoryDumpDiagnostic = L"正在读取并保存本次停点内存；范围及停点已冻结。";
+        status.memoryDumpDiagnostic = L"正在读取并保存内存。";
         status.continuing = true;
     }
     session_->changed.notify_all();
@@ -755,7 +758,7 @@ bool LightDataWatchSession::ReadExecutionCandidates(const std::shared_ptr<const 
             status.candidates->page->throughOrdinal != request.throughOrdinal)) return false;
         session_->queued.candidates = request;
         status.continuing = true;
-        status.candidatesDiagnostic = L"正在由原worker核验明确API前缀；旧目录保留，范围草稿不变。";
+        status.candidatesDiagnostic = L"正在读取私有范围候选…";
     }
     session_->changed.notify_all();
     return true;
@@ -783,7 +786,7 @@ bool LightDataWatchSession::CaptureApi(const LightDataWatchSnapshot& confirmedSe
         status.apiCheckpoint.reset(); // 新请求不沿用上一轮已提交checkpoint。
         status.apiRules.reset(); // 新请求不沿用上一轮规则回执。
         status.apiTransfers.reset(); // 新请求不沿用上一轮转移窗口。
-        status.apiDiagnostic = L"正在附加明确API来源并按冻结时长采集；停止API只取消本次采集并排空原管道。";
+        status.apiDiagnostic = L"正在注入 Agent 并采集 API；点“停止 API 采集”可以提前结束，调试会话不受影响。";
         status.continuing = true;
     }
     session_->changed.notify_all();

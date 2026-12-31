@@ -1,8 +1,13 @@
+// 进程集合页的布局模块：创建共享控件、悬停提示，并按客户区排布参数、动作与结果。
+// 不执行业务查询，也不提交原生动作。
+
 #include "ProcessGroupPageState.h"
+#include "../../Ui/AddressInput.h"
 #include "../../Ui/Controls.h"
 #include "../../Ui/Dpi.h"
 #include "../../Ui/ListViewUtil.h"
-#include "../../Ui/TextFindSupport.h"
+#include "../../Ui/MessageBar.h"
+#include "../../Ui/ProcessPicker.h"
 #include "../../Ui/Theme.h"
 #include <algorithm>
 #include <array>
@@ -11,22 +16,31 @@ namespace Ksword::Features::BehaviorAnalysis::process_group_page {
 namespace {
 using Ui::Scale;
 
-// 由CreateControls调用，输入父窗口、稳定ID和EDIT风格，返回新控件或空句柄。
-// 参数父窗口只能是共享Body，结果父窗口为页面；本函数不创建业务会话。
+// 创建单行或只读编辑框。调用：Edit(parent, id, style)；返回新控件或空句柄。
 HWND Edit(HWND parent, int id, DWORD style)
 {
     return ::CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | style,
         0, 0, 1, 1, parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), ::GetModuleHandleW(nullptr), nullptr);
 }
 
-// 由CreateControls传入页面、目标控件和静态说明，向本页tooltip登记，无返回值。
-// 静态悬停说明与控件句柄绑定，提示文本不从临时字符串借用内存。
+// 创建可折行的静态文字。调用：Label(parent, text)；返回静态控件。
+HWND Label(HWND parent, const wchar_t* text)
+{
+    const HWND label = Ui::CreateText(parent, 0, text, 0, 0, 1, 1); // 共享静态文字。
+    if (label) {
+        const LONG_PTR style = ::GetWindowLongPtrW(label, GWL_STYLE); // 只替换静态控件类型，允许折行。
+        ::SetWindowLongPtrW(label, GWL_STYLE, (style & ~static_cast<LONG_PTR>(SS_TYPEMASK)) | SS_LEFT);
+    }
+    return label;
+}
+
+// 向本页 tooltip 登记一条静态悬停说明。调用：Tip(page, control, text)；无返回值。
 void Tip(const Page& page, HWND control, const wchar_t* text)
 {
-    if (!page.tooltip) {
+    if (!page.tooltip || !control) {
         return;
     }
-    TOOLINFOW tool{sizeof(tool)}; // HWND即本页内稳定提示ID。
+    TOOLINFOW tool{sizeof(tool)}; // HWND 即本页内稳定提示 ID。
     tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
     tool.hwnd = page.hwnd;
     tool.uId = reinterpret_cast<UINT_PTR>(control);
@@ -34,17 +48,14 @@ void Tip(const Page& page, HWND control, const wchar_t* text)
     ::SendMessageW(page.tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
 }
 
-// Layout传入文字控件和可用像素宽度，返回当前字体下的自然像素高度。
-// 参数说明不靠固定单行高度裁切，函数不查询目标进程或改写控件文字。
+// 按当前字体量出文字在给定宽度下的自然高度。调用：TextHeight(control, width)；返回像素高度。
 int TextHeight(HWND control, int width)
 {
-    const int length = ::GetWindowTextLengthW(control); // 只量既有本地文本，不调用业务查询。
-    std::wstring text(static_cast<std::size_t>(length) + 1, L'\0');
-    ::GetWindowTextW(control, text.data(), length + 1);
-    RECT bounds{0, 0, width, 0}; // DT_CALCRECT输出所需自然高度。
+    const std::wstring text = Ui::ReadControlText(control); // 只量本地文字。
+    RECT bounds{0, 0, width, 0}; // DT_CALCRECT 输出。
     const HDC dc = ::GetDC(control);
     if (!dc) {
-        return Scale(48);
+        return Scale(20);
     }
     const auto prior = ::SelectObject(dc, Ui::SystemUIFont());
     ::DrawTextW(dc, text.c_str(), -1, &bounds, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
@@ -52,193 +63,236 @@ int TextHeight(HWND control, int width)
     ::ReleaseDC(control, dc);
     return (std::max)(Scale(20), static_cast<int>(bounds.bottom));
 }
+
+// 移动控件，宽高至少 1 像素。调用：Move(child, x, y, w, h)。
+void Move(HWND child, int x, int y, int w, int h)
+{
+    ::MoveWindow(child, x, y, (std::max)(1, w), (std::max)(1, h), TRUE);
+}
 } // namespace
 
-// 页根创建或尺寸变化时调用；输入本页控件，原位更新几何，无业务输出。
 void Layout(Page& page)
 {
-    RECT area{}; // 页根四边6px仅此处负责。
+    // 页根四边 6px 只由此处负责；行高与间距统一。
+    RECT area{};
     ::GetClientRect(page.hwnd, &area);
     const int edge = Scale(6); // 页根唯一外边距。
-    const int gap = Scale(8); // 相邻控件自然间隔。
-    const int row = Scale(28); // 固定动作及输入行高。
-    const int width = (std::max)(1, static_cast<int>(area.right) - 2 * edge); // 页根可用宽度。
-    const bool columns = width >= Scale(1000); // 宽窗同时观察参数和结果；窄窗上下分区。
-    const int parameterWidth = columns ? Scale(400) : width; // 宽窗限制参数宽度，结果吸收剩余空间。
-    const int bodyWidth = (std::max)(1, parameterWidth - ::GetSystemMetrics(SM_CXVSCROLL)); // 预留共享滚动条。
-    const auto move = [](HWND child, int x, int y, int w, int h) {
-        ::MoveWindow(child, x, y, (std::max)(1, w), (std::max)(1, h), TRUE);
-    };
-    const std::array actions{page.configureButton, page.pauseAll, page.pauseSelected, page.continueAll,
-        page.continueSelected, page.refresh, page.recover, page.close, page.newCollection, page.readMemory, page.saveMemory};
-    const int actionsHeight = Ui::LayoutParameterActions(actions, edge, 0, width, Scale(144), row, gap, false);
-    const int contentHeight = (std::max)(1, static_cast<int>(area.bottom) - 2 * edge - actionsHeight - gap);
+    const int gap = Scale(8); // 相邻控件间距。
+    const int row = Scale(28); // 输入与按钮行高。
+    const int width = (std::max)(1, static_cast<int>(area.right) - 2 * edge); // 可用宽度。
+    int top = edge; // 当前顶部位置（消息条在最上方）。
+    if (page.messageBar && Ui::IsMessageBarShown(page.messageBar)) {
+        Move(page.messageBar, edge, top, width, Ui::MessageBarPreferredHeight());
+        top += Ui::MessageBarPreferredHeight() + gap;
+    }
+
+    // 固定动作分三组各占一行：会话 / 控制 / 证据；状态行跟在证据组右侧。
+    const std::array session{page.configureButton, page.refresh, page.newCollection, page.close};
+    const std::array control{page.pauseAll, page.pauseSelected, page.continueAll, page.continueSelected, page.recover};
+    const std::array evidence{page.readMemory, page.saveMemory};
+    const int sessionHeight = Ui::LayoutParameterActions(session, edge, 0, width, Scale(112), row, gap, false);
+    const int controlHeight = Ui::LayoutParameterActions(control, edge, 0, width, Scale(112), row, gap, false);
+    const int evidenceHeight = Ui::LayoutParameterActionsWithStatus(evidence, page.statusLine, edge, 0, width,
+        Scale(112), row, gap, false);
+    const int actionsHeight = sessionHeight + controlHeight + evidenceHeight + 2 * gap;
+    const int contentHeight = (std::max)(1, static_cast<int>(area.bottom) - top - edge - actionsHeight - gap);
+
+    // 宽窗参数与结果并排，窄窗上下；参数宽度有上限，结果吸收剩余空间。
+    const bool columns = width >= Scale(1000);
+    const int parameterWidth = columns ? Scale(400) : width;
     const int parameterHeight = columns ? contentHeight : (std::max)(1, contentHeight * 2 / 5);
+    const int bodyWidth = (std::max)(1, parameterWidth - ::GetSystemMetrics(SM_CXVSCROLL)); // 预留滚动条。
 
-    int y = 0; // Body为独立自然高度画布，不给每行分配剩余高度。
-    const int hintHeight = TextHeight(page.hint, bodyWidth);
-    move(page.hint, 0, y, bodyWidth, hintHeight);
-    y += hintHeight + gap;
-    const auto field = [&](HWND label, HWND input) {
-        const int labelHeight = TextHeight(label, bodyWidth); // 窄窗标签独占行，避免长中文挤压输入。
-        move(label, 0, y, bodyWidth, labelHeight);
-        y += labelHeight;
-        move(input, 0, y, bodyWidth, row);
-        y += row + gap;
+    // 参数正文按自然高度逐行排列，不把剩余高度分给字段行。
+    int y = 0;
+    const int helpHeight = Ui::ParameterFoldSectionHeight(page.help, bodyWidth);
+    Move(page.help, 0, y, bodyWidth, helpHeight);
+    y += helpHeight + gap;
+    const auto labelRow = [&](HWND label) {
+        const int height = TextHeight(label, bodyWidth); // 窄窗标签独占一行。
+        Move(label, 0, y, bodyWidth, height);
+        y += height;
     };
-    field(page.pidLabel, page.pid);
-    field(page.creationLabel, page.creation);
-    move(page.identityButton, 0, y, (std::min)(bodyWidth, Scale(120)), row);
-    y += row + gap;
-    move(page.identityView, 0, y, bodyWidth, Scale(72));
-    y += Scale(72) + gap;
-    const int authorizationHeight = TextHeight(page.authorized, bodyWidth) + Scale(8);
-    move(page.authorized, 0, y, bodyWidth, authorizationHeight);
-    y += authorizationHeight + gap;
-    const std::array draftActions{page.addButton, page.removeButton}; // 草稿编辑动作不混入控制footer。
-    y += Ui::LayoutParameterActions(draftActions, 0, y, bodyWidth, Scale(120), row, gap) + gap;
-    field(page.projectLabel, page.projectDirectory);
-    field(page.memoryBaseLabel, page.memoryBase);
-    field(page.memoryBytesLabel, page.memoryBytes);
-    page.parameters.Layout(edge, edge, parameterWidth, parameterHeight, y);
-    Ui::LayoutParameterActions(actions, edge, edge + contentHeight + gap, width, Scale(144), row, gap);
+    labelRow(page.pickerLabel);
+    const int pickerHeight = Ui::ProcessPickerPreferredHeight(page.picker);
+    Move(page.picker, 0, y, (std::min)(bodyWidth, Scale(520)), pickerHeight);
+    y += pickerHeight + gap;
+    const std::array draftActions{page.addButton, page.removeButton}; // 草稿编辑动作不混入固定动作栏。
+    y += Ui::LayoutParameterActions(draftActions, 0, y, bodyWidth, Scale(112), row, gap) + gap;
+    const int authorizationHeight = TextHeight(page.authorized, bodyWidth - Scale(24)) + Scale(8);
+    Move(page.authorized, 0, y, bodyWidth, authorizationHeight);
+    y += authorizationHeight + 2 * gap; // 分区之间的留白大于区内行距。
 
+    // 新项目文件夹：输入框 + 选择按钮同行。
+    labelRow(page.projectLabel);
+    const int browseWidth = Scale(96); // 选择按钮宽度。
+    Move(page.projectDirectory, 0, y, (std::max)(1, bodyWidth - browseWidth - gap), row);
+    Move(page.browseProject, bodyWidth - browseWidth, y, browseWidth, row);
+    y += row + 2 * gap;
+
+    // 读取范围：输入框下方一行回显。
+    const auto echoField = [&](HWND label, HWND input, HWND echo) {
+        labelRow(label);
+        Move(input, 0, y, (std::min)(bodyWidth, Scale(320)), row);
+        y += row;
+        const int echoHeight = TextHeight(echo, bodyWidth);
+        Move(echo, 0, y, bodyWidth, echoHeight);
+        y += echoHeight + gap;
+    };
+    echoField(page.memoryBaseLabel, page.memoryBase, page.memoryBaseEcho);
+    echoField(page.memoryBytesLabel, page.memoryBytes, page.memoryBytesEcho);
+    page.parameters.Layout(edge, top, parameterWidth, parameterHeight, y);
+
+    // 固定动作三行，状态行在证据组右侧，不够宽时另起一行。
+    int actionY = top + contentHeight + gap;
+    Ui::LayoutParameterActions(session, edge, actionY, width, Scale(112), row, gap);
+    actionY += sessionHeight + gap;
+    Ui::LayoutParameterActions(control, edge, actionY, width, Scale(112), row, gap);
+    actionY += controlHeight + gap;
+    Ui::LayoutParameterActionsWithStatus(evidence, page.statusLine, edge, actionY, width, Scale(112), row, gap);
+
+    // 结果区：摘要 → 成员表 → 操作记录 → 详情工具 → 字段视图。
     const int resultX = columns ? edge + parameterWidth + gap : edge;
-    const int resultY = columns ? edge : edge + parameterHeight + gap;
+    const int resultY = columns ? top : top + parameterHeight + gap;
     const int resultWidth = columns ? width - parameterWidth - gap : width;
     const int resultHeight = columns ? contentHeight : contentHeight - parameterHeight - gap;
-    const int statusHeight = (std::min)(Scale(56), (std::max)(1, resultHeight / 6)); // 状态保持紧凑，主空间留给清单。
-    move(page.status, resultX, resultY, resultWidth, statusHeight);
-    const std::array textActions{page.copyDetails, page.exportDetails}; // 详情自己的工具，不改变成员表操作条模式。
-    const int toolsHeight = Ui::LayoutParameterActions(textActions, 0, 0, resultWidth, Scale(104), row, gap, false);
-    const int listY = resultY + statusHeight + gap; // 状态下方主清单的顶部。
-    const int flexibleHeight = (std::max)(2, resultHeight - statusHeight - row - toolsHeight - 4 * gap);
-    const int listHeight = (std::max)(1, flexibleHeight * 3 / 5); // 扣掉固定工具后再分配清单和正文高度。
-    move(page.members, resultX, listY, resultWidth, listHeight);
+    const int summaryHeight = (std::min)(TextHeight(page.summary, resultWidth), Scale(44));
+    Move(page.summary, resultX, resultY, resultWidth, summaryHeight);
+    const int listY = resultY + summaryHeight + gap;
+    const int fixedHeight = summaryHeight + row * 2 + gap * 4; // 摘要、操作记录行与工具行的固定高度。
+    const int flexible = (std::max)(2, resultHeight - fixedHeight);
+    const int listHeight = (std::max)(1, flexible * 2 / 5); // 成员表 40%，字段视图 60%。
+    Move(page.members, resultX, listY, resultWidth, listHeight);
     const int historyY = listY + listHeight + gap;
-    move(page.history, resultX, historyY, resultWidth, Scale(220)); // 下拉高度含popup，不扩大关闭态行高。
-    const int toolsY = historyY + row + gap; // 历史票据与详情工具分别占自然行高。
-    Ui::LayoutParameterActions(textActions, resultX, toolsY, resultWidth, Scale(104), row, gap);
-    const int detailY = toolsY + toolsHeight + gap;
-    move(page.details, resultX, detailY, resultWidth, resultY + resultHeight - detailY);
+    const int historyLabelWidth = Scale(72); // “操作记录”标签宽度。
+    Move(page.historyLabel, resultX, historyY + Scale(5), historyLabelWidth, row - Scale(5));
+    const int toolWidth = Scale(96); // 复制 / 导出按钮宽度。
+    const int comboWidth = (std::max)(1, resultWidth - historyLabelWidth - 2 * toolWidth - 3 * gap);
+    Move(page.history, resultX + historyLabelWidth + gap, historyY, comboWidth, Scale(220)); // 高度含下拉列表。
+    Move(page.copyDetails, resultX + resultWidth - 2 * toolWidth - gap, historyY, toolWidth, row);
+    Move(page.exportDetails, resultX + resultWidth - toolWidth, historyY, toolWidth, row);
+    const int detailY = historyY + row + gap;
+    Move(page.details, resultX, detailY, resultWidth, resultY + resultHeight - detailY);
 }
 
-// WM_CREATE传入本页状态，创建共享参数/结果及提示；成功返回true，失败由宿主撤回本页。
 bool CreateControls(Page& page)
 {
     if (!page.parameters.Create(page.hwnd)) {
         return false;
     }
-    const HWND body = page.parameters.Body(); // 所有参数均直接进入唯一共享滚动正文。
-    page.hint = Ui::CreateText(body, 0, L"仅控制明确授权的进程实例。配置只核验，不暂停。Held范围逐页读取不是原子进程转储；失败不转实时，不补零。", 0, 0, 1, 1);
-    page.pidLabel = Ui::CreateText(body, 0, L"目标 PID", 0, 0, 1, 1);
-    page.pid = Edit(body, kPid, ES_AUTOHSCROLL | ES_NUMBER);
-    page.creationLabel = Ui::CreateText(body, 0, L"创建 FILETIME", 0, 0, 1, 1);
-    page.creation = Edit(body, kCreation, ES_AUTOHSCROLL | ES_NUMBER);
-    page.identityButton = Ui::CreateButton(body, kIdentify, L"读取身份", 0, 0, 1, 1);
-    page.identityView = Edit(body, 0, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL);
-    page.authorized = ::CreateWindowExW(0, L"BUTTON", L"我已获得对这些进程实例的明确授权",
+    const HWND body = page.parameters.Body(); // 参数统一进入共享滚动正文。
+
+    // 页顶消息条（初始隐藏），后台会话未启动时显示原因与“重试”。
+    page.messageBar = Ui::CreateMessageBar(page.hwnd, kMessageBar, 0, 0, 1, Ui::MessageBarPreferredHeight());
+
+    // 参数：说明（默认收起）→ 目标进程 → 草稿动作 → 授权 → 项目 → 读取范围。
+    page.help = Ui::CreateParameterFoldSection(body, kHelp, L"说明",
+        L"选择进程加入集合，勾选授权后点“启动集合”。启动只核对进程身份，不会暂停进程。"
+        L"之后可以一起暂停、继续这些进程，并在进程停下时读取一段内存。读取按页进行，结果不是整个进程的原子快照。", false);
+    page.pickerLabel = Label(body, L"目标进程");
+    Ui::ProcessPickerOptions pickerOptions; // 默认排除自身与系统进程，只列出能读到启动时间的进程。
+    page.picker = Ui::CreateProcessPicker(body, kPicker, 0, 0, 1, 0, pickerOptions);
+    page.addButton = Ui::CreateButton(body, kAdd, L"加入集合", 0, 0, 1, 1);
+    page.removeButton = Ui::CreateButton(body, kRemove, L"移除所选", 0, 0, 1, 1);
+    page.authorized = ::CreateWindowExW(0, L"BUTTON", L"我已获得对这些进程的明确授权",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_MULTILINE,
         0, 0, 1, 1, body, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kAuthorized)), ::GetModuleHandleW(nullptr), nullptr);
-    page.addButton = Ui::CreateButton(body, kAdd, L"加入集合", 0, 0, 1, 1);
-    page.removeButton = Ui::CreateButton(body, kRemove, L"移除选中", 0, 0, 1, 1);
-    page.projectLabel = Ui::CreateText(body, 0, L"新项目目录（可选）", 0, 0, 1, 1);
+    page.projectLabel = Label(body, L"保存内存快照的新项目文件夹（可选）");
     page.projectDirectory = Edit(body, kProject, ES_AUTOHSCROLL);
-    page.memoryBaseLabel = Ui::CreateText(body, 0, L"起始地址（0x或十进制）", 0, 0, 1, 1);
+    page.browseProject = Ui::CreateButton(body, kBrowseProject, L"选择…", 0, 0, 1, 1);
+    page.memoryBaseLabel = Label(body, L"读取起点（十六进制）");
     page.memoryBase = Edit(body, kMemoryBase, ES_AUTOHSCROLL);
-    page.memoryBytesLabel = Ui::CreateText(body, 0, L"范围字节数（十进制）", 0, 0, 1, 1);
+    page.memoryBaseEcho = Label(body, L"");
+    page.memoryBytesLabel = Label(body, L"读取长度（字节）");
     page.memoryBytes = Edit(body, kMemoryBytes, ES_AUTOHSCROLL);
+    page.memoryBytesEcho = Label(body, L"");
+    ::SetWindowTextW(page.memoryBytes, L"4096"); // 默认读一页，用户可改。
 
-    // 共享CreateText默认为单行；本页测量过的说明和字段标签必须允许真实折行。
-    for (const auto label : {page.hint, page.pidLabel, page.creationLabel, page.projectLabel,
-        page.memoryBaseLabel, page.memoryBytesLabel}) {
-        if (label) {
-            const LONG_PTR style = ::GetWindowLongPtrW(label, GWL_STYLE); // 仅替换静态控件类型，保留可见与父子关系。
-            ::SetWindowLongPtrW(label, GWL_STYLE, (style & ~static_cast<LONG_PTR>(SS_TYPEMASK)) | SS_LEFT);
-        }
-    }
-
-    // 执行动作是页根固定控件，不嵌入参数滚动区或结果表操作条。
-    page.configureButton = Ui::CreateButton(page.hwnd, kConfigure, L"冻结并配置集合", 0, 0, 1, 1, Ui::ButtonRole::Primary);
-    page.pauseAll = Ui::CreateButton(page.hwnd, kPauseAll, L"暂停全部成员", 0, 0, 1, 1);
-    page.pauseSelected = Ui::CreateButton(page.hwnd, kPauseSelected, L"暂停选中成员", 0, 0, 1, 1);
-    page.continueAll = Ui::CreateButton(page.hwnd, kContinueAll, L"继续全部成员", 0, 0, 1, 1);
-    page.continueSelected = Ui::CreateButton(page.hwnd, kContinueSelected, L"继续选中成员", 0, 0, 1, 1);
+    // 固定动作：会话组、控制组、证据组；状态行显示不可用原因与最近结果。
+    page.configureButton = Ui::CreateButton(page.hwnd, kConfigure, L"启动集合", 0, 0, 1, 1, Ui::ButtonRole::Primary);
     page.refresh = Ui::CreateButton(page.hwnd, kRefresh, L"刷新状态", 0, 0, 1, 1);
-    page.recover = Ui::CreateButton(page.hwnd, kRecover, L"恢复原继续票据", 0, 0, 1, 1);
-    page.close = Ui::CreateButton(page.hwnd, kClose, L"关闭并清退集合", 0, 0, 1, 1, Ui::ButtonRole::Danger);
     page.newCollection = Ui::CreateButton(page.hwnd, kNewCollection, L"准备新集合", 0, 0, 1, 1);
-    page.readMemory = Ui::CreateButton(page.hwnd, kReadMemory, L"读取选中停点内存", 0, 0, 1, 1);
-    page.saveMemory = Ui::CreateButton(page.hwnd, kSaveMemory, L"保存本次内存快照", 0, 0, 1, 1);
+    page.close = Ui::CreateButton(page.hwnd, kClose, L"结束集合", 0, 0, 1, 1, Ui::ButtonRole::Danger);
+    page.pauseAll = Ui::CreateButton(page.hwnd, kPauseAll, L"暂停全部", 0, 0, 1, 1);
+    page.pauseSelected = Ui::CreateButton(page.hwnd, kPauseSelected, L"暂停所选", 0, 0, 1, 1);
+    page.continueAll = Ui::CreateButton(page.hwnd, kContinueAll, L"继续全部", 0, 0, 1, 1);
+    page.continueSelected = Ui::CreateButton(page.hwnd, kContinueSelected, L"继续所选", 0, 0, 1, 1);
+    page.recover = Ui::CreateButton(page.hwnd, kRecover, L"恢复继续", 0, 0, 1, 1);
+    page.readMemory = Ui::CreateButton(page.hwnd, kReadMemory, L"读取内存", 0, 0, 1, 1);
+    page.saveMemory = Ui::CreateButton(page.hwnd, kSaveMemory, L"保存快照", 0, 0, 1, 1);
+    page.statusLine = Ui::CreateParameterStatusLine(page.hwnd, kStatusLine);
+
+    // 结果区：摘要、成员表（进程名 / PID / 状态 / 收尾 / 路径）、操作记录、字段视图。
+    page.summary = Label(page.hwnd, L"尚未启动集合");
     page.members = Ui::CreateReportListView(page.hwnd, kMembers, 0, 0, 1, 1);
     if (page.members) {
-        const auto style = ::GetWindowLongPtrW(page.members, GWL_STYLE); // 保留共享列表主题与扩展样式，仅允许多选。
+        const auto style = ::GetWindowLongPtrW(page.members, GWL_STYLE); // 保留共享列表样式，仅允许多选。
         ::SetWindowLongPtrW(page.members, GWL_STYLE, style & ~static_cast<LONG_PTR>(LVS_SINGLESEL));
-        Ui::AddListViewColumns(page.members, {{0, Scale(88), LVCFMT_RIGHT, L"PID"},
-            {1, Scale(170), LVCFMT_LEFT, L"成员状态"}, {2, Scale(100), LVCFMT_LEFT, L"清退确认"}});
+        Ui::AddListViewColumns(page.members, {{0, Scale(150), LVCFMT_LEFT, L"进程名"},
+            {1, Scale(72), LVCFMT_RIGHT, L"PID"}, {2, Scale(140), LVCFMT_LEFT, L"状态"},
+            {3, Scale(80), LVCFMT_LEFT, L"收尾确认"}, {4, Scale(320), LVCFMT_LEFT, L"映像路径"}});
     }
+    page.historyLabel = Label(page.hwnd, L"操作记录");
     page.history = ::CreateWindowExW(0, WC_COMBOBOXW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
         CBS_DROPDOWNLIST | WS_VSCROLL, 0, 0, 1, 1, page.hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kHistory)), ::GetModuleHandleW(nullptr), nullptr);
-    page.details = Edit(page.hwnd, kDetails, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL);
-    page.status = Edit(page.hwnd, kStatus, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL);
-    page.copyDetails = Ui::CreateButton(page.hwnd, kCopyDetails, L"复制完整详情", 0, 0, 1, 1);
-    page.exportDetails = Ui::CreateButton(page.hwnd, kExportDetails, L"导出完整详情", 0, 0, 1, 1);
+    page.copyDetails = Ui::CreateButton(page.hwnd, kCopyDetails, L"复制详情", 0, 0, 1, 1);
+    page.exportDetails = Ui::CreateButton(page.hwnd, kExportDetails, L"导出详情", 0, 0, 1, 1);
+    page.details = Ui::CreateFieldListView(page.hwnd, kDetails, 0, 0, 1, 1);
+    Ui::SetFieldListEmptyText(page.details, L"选择成员查看状态与结果");
 
-    const std::array controls{page.pid, page.creation, page.identityButton, page.identityView, page.authorized,
-        page.addButton, page.removeButton, page.projectDirectory, page.memoryBase, page.memoryBytes,
-        page.configureButton, page.pauseAll, page.pauseSelected, page.continueAll, page.continueSelected,
-        page.refresh, page.recover, page.close, page.newCollection, page.readMemory, page.saveMemory,
-        page.members, page.history, page.details, page.status, page.copyDetails, page.exportDetails}; // 完整键盘目标控件集合。
+    // 全部控件必须创建成功；键盘导航子类化。
+    const std::array controls{page.picker, page.addButton, page.removeButton, page.authorized,
+        page.projectDirectory, page.browseProject, page.memoryBase, page.memoryBytes,
+        page.configureButton, page.refresh, page.newCollection, page.close, page.pauseAll, page.pauseSelected,
+        page.continueAll, page.continueSelected, page.recover, page.readMemory, page.saveMemory,
+        page.members, page.history, page.copyDetails, page.exportDetails}; // 键盘目标控件集合。
     for (const auto control : controls) {
         if (!control || !::SetWindowSubclass(control, Navigate, 1, reinterpret_cast<DWORD_PTR>(&page))) {
             return false;
         }
     }
-    for (const auto label : {page.hint, page.pidLabel, page.creationLabel, page.projectLabel,
-        page.memoryBaseLabel, page.memoryBytesLabel}) {
-        if (!label) {
+    for (const auto required : {page.messageBar, page.help, page.pickerLabel, page.projectLabel, page.memoryBaseLabel,
+        page.memoryBaseEcho, page.memoryBytesLabel, page.memoryBytesEcho, page.statusLine, page.summary,
+        page.historyLabel, page.details}) {
+        if (!required) {
             return false;
         }
     }
-    ::SendMessageW(page.pid, EM_SETLIMITTEXT, 10, 0);
-    ::SendMessageW(page.details, EM_SETLIMITTEXT, 0, 0); // 完整详情不受EDIT默认32KiB输入预算截断。
     ::SendMessageW(page.projectDirectory, EM_SETLIMITTEXT, 32767, 0);
-    for (const auto input : {page.creation, page.memoryBase, page.memoryBytes}) {
-        ::SendMessageW(input, EM_SETLIMITTEXT, 20, 0); // 数值长度与解析器的uint64边界一致。
-    }
+    ::SendMessageW(page.memoryBase, EM_SETLIMITTEXT, 40, 0); // 允许 0x 前缀与 ` 分隔符。
+    ::SendMessageW(page.memoryBytes, EM_SETLIMITTEXT, 32, 0); // 允许千位分隔符。
+
+    // 悬停提示：一句话写“做什么 + 后果或前提”。
     page.tooltip = ::CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, page.hwnd, nullptr, ::GetModuleHandleW(nullptr), nullptr);
-    Tip(page, page.identityButton, L"只读回读PID的创建FILETIME和映像路径，不附加、不暂停。");
-    Tip(page, page.pid, L"十进制进程号；加入集合后与真实创建FILETIME一起冻结。");
-    Tip(page, page.creation, L"非零十进制创建FILETIME；留空时必须先读取同PID的真实身份。");
-    Tip(page, page.authorized, L"只声明当前草稿实例的明确授权，勾选本身不配置、不暂停。");
-    Tip(page, page.memoryBase, L"非零起始地址，0x前缀按十六进制，其余按十进制；修改不改写旧结果。");
-    Tip(page, page.memoryBytes, L"非零十进制字节数；读取前复核完整停点，访问失败保留真实错误。");
-    Tip(page, page.history, L"选择原票据仅切换详情，Recover只复用本集合的原Continue票据。");
-    Tip(page, page.addButton, L"加入精确PID与创建时间草稿，同PID只保留一次。");
-    Tip(page, page.removeButton, L"只移除未冻结草稿的选中实例，不影响旧结果。");
-    Tip(page, page.configureButton, L"冻结全部实例、授权与新项目目录；先登记真实sample，再核对集合身份，不暂停。");
-    Tip(page, page.pauseAll, L"按全部冻结成员请求暂停，不宣称原子同步停住。");
-    Tip(page, page.pauseSelected, L"冻结当前全部选中实例后请求暂停，不从首行推断全组。");
-    Tip(page, page.continueAll, L"每个冻结成员必须都有当前完整停点令牌才提交整组继续。");
-    Tip(page, page.continueSelected, L"只继续点击时选中的实例，逐成员保留真实失败回执。");
-    Tip(page, page.refresh, L"只回读原集合状态，不生成暂停或继续请求。");
-    Tip(page, page.recover, L"复用所选原Continue票据请求恢复，不新增继续责任。");
-    Tip(page, page.close, L"由原owner清退；未clean保活，确认clean后归还本端项目writer。");
-    Tip(page, page.newCollection, L"只有原集合清退确认后才开放新草稿；旧结果保留至显式配置下一集合。");
-    Tip(page, page.projectDirectory, L"可选尚不存在的新目录，不占其它页面writer；留空可读，不能保存。");
-    Tip(page, page.readMemory, L"读取唯一选中完整Held成员的显式范围；同原worker前后Query，不自动Continue，不回退Live。");
-    Tip(page, page.saveMemory, L"保存显示的原capture与readContext至原sample，只写真实成功页及失败元数据；坏尾禁止跳段。");
-    Tip(page, page.copyDetails, L"复制当前完整详情，包括原成员身份、票据及内存归档来源，不从新参数重建。");
-    Tip(page, page.exportDetails, L"将同一完整详情导出为UTF-8文本；内存原字节须通过保存快照归档。");
     if (page.tooltip) {
-        ::SendMessageW(page.tooltip, TTM_SETMAXTIPWIDTH, 0, Scale(460));
+        ::SendMessageW(page.tooltip, TTM_SETMAXTIPWIDTH, 0, Scale(420));
     }
-    Ui::AttachTextFindSupport(page.details); // 同一完整文本承载搜索与原生选择复制，不造隐藏副本。
+    Tip(page, page.addButton, L"把选中的进程加入草稿；同一进程只加入一次。");
+    Tip(page, page.removeButton, L"从草稿移除成员表里选中的进程。");
+    Tip(page, page.authorized, L"确认已获授权；勾选后才能启动集合。");
+    Tip(page, page.projectDirectory, L"填写不存在的新文件夹，用于保存内存快照；留空可读取但不能保存。");
+    Tip(page, page.browseProject, L"选择上级文件夹，自动生成新的子文件夹名。");
+    Tip(page, page.memoryBase, L"十六进制地址，0x 可省略；只在所选进程停下时读取。");
+    Tip(page, page.memoryBytes, L"十进制字节数；读取失败的页会单独列出，不补零。");
+    Tip(page, page.configureButton, L"核对草稿中进程的身份并建立集合；不会暂停进程。");
+    Tip(page, page.refresh, L"重新读取各成员状态；不会暂停或继续进程。");
+    Tip(page, page.newCollection, L"集合结束后清空草稿，重新选择进程。");
+    Tip(page, page.close, L"释放对全部成员的控制并结束集合。");
+    Tip(page, page.pauseAll, L"暂停集合里的全部进程；各成员分别停下，不保证同一时刻。");
+    Tip(page, page.pauseSelected, L"只暂停成员表里选中的进程。");
+    Tip(page, page.continueAll, L"全部成员都已停下时，让它们一起继续运行。");
+    Tip(page, page.continueSelected, L"只让选中且已停下的进程继续运行。");
+    Tip(page, page.recover, L"按所选“继续”记录再次尝试继续，用于上次继续未确认时。");
+    Tip(page, page.readMemory, L"读取所选进程停下时的这段内存；不会让进程继续。");
+    Tip(page, page.saveMemory, L"把最近一次读取结果保存到新项目；保存失败后停止继续保存。");
+    Tip(page, page.history, L"选择一条操作记录，在下方查看各成员结果。");
+    Tip(page, page.copyDetails, L"复制下方全部详情，包括折叠的技术信息。");
+    Tip(page, page.exportDetails, L"把下方全部详情导出为文本文件。");
+
     Ui::SetWindowFontRecursive(page.hwnd);
     Layout(page);
-    Refresh(page);
     return true;
 }
 } // namespace Ksword::Features::BehaviorAnalysis::process_group_page

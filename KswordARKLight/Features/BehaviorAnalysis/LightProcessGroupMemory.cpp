@@ -1,5 +1,8 @@
 #include "LightProcessGroupMemory.h"
 
+#include "../../Ui/AddressInput.h"
+#include "../../Ui/TimeFormat.h"
+
 #include <algorithm>
 #include <cstring>
 #include <limits>
@@ -96,7 +99,78 @@ void AppendField(std::wstring& text, std::wstring_view field, const std::wstring
     text.push_back(L'\n');
 }
 
+// 把底层 ASCII 诊断串转成宽字符；空指针按空串处理。
+// 调用：AsciiText(read.stage)；入参 text：稳定英文阶段名；返回：逐字节扩展后的宽字符串。
+std::wstring AsciiText(const char* text)
+{
+    if (!text) {
+        return {};
+    }
+    const std::string_view view(text); // 底层阶段名只含 ASCII，逐字节扩展即可。
+    return std::wstring(view.begin(), view.end());
+}
+
+// 字节数统一写成“4,096 字节”，读者不需要换算。
+// 调用：ByteCountText(value)；入参 value：字节数；返回：带千位分隔与单位的文字。
+std::wstring ByteCountText(std::uint64_t value)
+{
+    return Ui::FormatCount(value) + L" 字节";
+}
+
 } // namespace
+
+std::wstring LightMemoryInputRejectionText(const LightMemoryInputRejection& rejection)
+{
+    // 每个阶段先写发生了什么或该怎么填，内部阶段名放在末尾括号里。
+    const wchar_t* reason = L"";
+    switch (rejection.stage) {
+    case LightMemoryInputStage::None: return {};
+    case LightMemoryInputStage::BaseEmpty: reason = L"请填写读取起点"; break;
+    case LightMemoryInputStage::BaseInvalid: reason = L"读取起点只能是十六进制地址，例如 0x7FF6A1B20000"; break;
+    case LightMemoryInputStage::BaseZero: reason = L"读取起点不能为 0"; break;
+    case LightMemoryInputStage::BytesEmpty: reason = L"请填写读取长度"; break;
+    case LightMemoryInputStage::BytesInvalid: reason = L"读取长度只能是十进制字节数"; break;
+    case LightMemoryInputStage::BytesZero: reason = L"读取长度不能为 0"; break;
+    case LightMemoryInputStage::RangeOverflow: reason = L"读取范围超出地址空间，请缩小长度"; break;
+    case LightMemoryInputStage::EpochEmpty: reason = L"无法生成本次读取编号，请重试"; break;
+    case LightMemoryInputStage::MemberNotHeld: reason = L"所选进程没有停在断点上，无法读取内存"; break;
+    }
+    return std::wstring(reason) + L"（" + AsciiText(rejection.detail) + L"）";
+}
+
+std::wstring LightProjectResultText(const project::ProjectResult& result)
+{
+    // 先按错误类别给出中文原因；成功时直接返回“成功”。
+    const wchar_t* reason = L"项目操作失败";
+    switch (result.error) {
+    case project::ProjectError::None: return L"成功";
+    case project::ProjectError::InvalidArgument: reason = L"参数无效"; break;
+    case project::ProjectError::AlreadyOpen: reason = L"项目已经打开"; break;
+    case project::ProjectError::NotOpen: reason = L"项目尚未打开"; break;
+    case project::ProjectError::NotFound: reason = L"找不到项目或文件"; break;
+    case project::ProjectError::AlreadyExists: reason = L"目标文件夹里已有项目，请换一个空文件夹"; break;
+    case project::ProjectError::ReadOnly: reason = L"项目以只读方式打开，无法写入"; break;
+    case project::ProjectError::WriterBusy: reason = L"项目正被其它页面或程序写入，请稍后重试"; break;
+    case project::ProjectError::StaleRevision: reason = L"项目已被修改，请重新打开"; break;
+    case project::ProjectError::Unsupported: reason = L"不支持的项目格式或操作"; break;
+    case project::ProjectError::RecoveryRequired: reason = L"项目需要恢复后才能继续写入"; break;
+    case project::ProjectError::UnsafePath: reason = L"路径不安全，请换一个文件夹"; break;
+    case project::ProjectError::Corrupt: reason = L"项目数据已损坏"; break;
+    case project::ProjectError::LimitExceeded: reason = L"超出项目容量限制"; break;
+    case project::ProjectError::IoError: reason = L"读写磁盘失败"; break;
+    }
+
+    // 原始错误名、内部阶段与系统错误码只放在末尾括号里，供排查使用。
+    std::wstring technical = AsciiText(project::ProjectErrorName(result.error)); // 括号内的原始错误名。
+    const std::wstring detail = AsciiText(result.detail); // 底层阶段名，可能为空。
+    if (!detail.empty()) {
+        technical += L" / " + detail;
+    }
+    if (result.nativeError) {
+        technical += L"，错误 " + std::to_wstring(result.nativeError);
+    }
+    return std::wstring(reason) + L"（" + technical + L"）";
+}
 
 bool PrepareHeldMemoryRequest(const process_group_native::ProcessGroupResult& group, const process_group_native::ProcessGroupTarget& target,
     std::string_view trackingEpoch, const std::wstring& baseText, const std::wstring& bytesText,
@@ -168,94 +242,110 @@ std::wstring FormatLightProcessGroupMemory(const process_group_native::ProcessMe
 {
     std::wstring text;
     const auto& plan = read.request.plan; // 结果保持读取时的精确请求，不借用当前输入草稿。
-    AppendField(text, L"目标 PID", std::to_wstring(plan.target.pid));
-    AppendField(text, L"创建 FILETIME", std::to_wstring(plan.target.creationFileTime100ns));
-    AppendField(text, L"范围起点", ToHex(plan.range.base));
-    AppendField(text, L"范围字节数", std::to_wstring(plan.range.length));
+
+    // 第一行先给结论：没有快照算失败，范围完整算成功，其余为部分读取。
+    std::wstring conclusion = L"读取失败";
+    if (read.snapshot) {
+        conclusion = read.snapshot->completeRange ? L"已读取全部范围" :
+            L"部分读取（" + std::to_wstring(read.snapshot->status.unavailablePages) + L" 页不可读）";
+    }
+    AppendField(text, L"读取结果", conclusion);
+
+    // 目标进程与范围：启动时间写本地时间，地址写十六进制，长度写十进制。
+    AppendField(text, L"进程 PID", std::to_wstring(plan.target.pid));
+    AppendField(text, L"进程启动时间", Ui::FormatFileTimeLocal(plan.target.creationFileTime100ns));
+    AppendField(text, L"读取起点", Ui::FormatAddress(plan.range.base));
+    AppendField(text, L"读取长度", ByteCountText(plan.range.length));
+    AppendField(text, L"读取方式", read.request.source == process_group_native::ProcessMemorySource::HeldEvent
+        ? std::wstring(L"停在断点期间读取") : std::wstring(L"实时读取"));
+    AppendField(text, L"读取前后仍停在同一断点", read.heldAtBothChecks ? std::wstring(L"是") : std::wstring(L"否"));
+
+    // 以下为技术信息：采样 ID、断点 ID 与诊断阶段，排查时使用。
     AppendField(text, L"采样 ID", std::wstring(plan.sampleId.begin(), plan.sampleId.end()));
-    AppendField(text, L"来源", read.request.source == process_group_native::ProcessMemorySource::HeldEvent
-        ? std::wstring(L"HeldEvent（原生停点期间只读采样）") : std::wstring(L"LiveRead"));
-    AppendField(text, L"读前停点", read.before
+    AppendField(text, L"进程启动时间原值", Ui::FormatFileTimeRaw(plan.target.creationFileTime100ns));
+    AppendField(text, L"读取前断点 ID", read.before
         ? std::wstring(read.before->stopId.begin(), read.before->stopId.end()) : std::wstring(L"无"));
-    AppendField(text, L"读后停点", read.after
+    AppendField(text, L"读取后断点 ID", read.after
         ? std::wstring(read.after->stopId.begin(), read.after->stopId.end()) : std::wstring(L"无"));
-    AppendField(text, L"读取前后同一停点", read.heldAtBothChecks ? std::wstring(L"是") : std::wstring(L"否"));
     for (const auto* stop : {&read.before, &read.after}) {
         if (!*stop) {
             continue; // 未取得的前后停点不能由当前owner状态补造。
         }
-        text += stop == &read.before ? L"读取前完整停点\n" : L"读取后完整停点\n";
-        AppendField(text, L"停止组 ID", std::wstring((*stop)->groupId.begin(), (*stop)->groupId.end()));
-        AppendField(text, L"后端实例 ID", std::wstring((*stop)->event.backendInstanceId.begin(), (*stop)->event.backendInstanceId.end()));
-        AppendField(text, L"原生事件序号", std::to_wstring((*stop)->event.serial));
-        AppendField(text, L"状态修订", std::to_wstring((*stop)->stateRevision));
+        text += stop == &read.before ? L"读取前断点\n" : L"读取后断点\n";
+        AppendField(text, L"  停止组 ID", std::wstring((*stop)->groupId.begin(), (*stop)->groupId.end()));
+        AppendField(text, L"  后端实例 ID", std::wstring((*stop)->event.backendInstanceId.begin(), (*stop)->event.backendInstanceId.end()));
+        AppendField(text, L"  事件序号", std::to_wstring((*stop)->event.serial));
+        AppendField(text, L"  状态修订", std::to_wstring((*stop)->stateRevision));
     }
-    AppendField(text, L"原生诊断", std::wstring(read.stage, read.stage + std::strlen(read.stage)));
-    AppendField(text, L"Win32 错误", std::to_wstring(read.win32Error));
+    AppendField(text, L"诊断阶段", AsciiText(read.stage));
+    AppendField(text, L"系统错误码", std::to_wstring(read.win32Error));
     if (!read.snapshot) return text; // 未取得快照时没有页级证据可投影。
 
+    // 采样器真实状态：拒绝、失败、成功空结果分别呈现。
     const auto& snapshot = *read.snapshot; // 成功页原字节仅存在于此快照，失败无补零。
-    const auto state = snapshot.status.state; // 投影采样器真实状态，拒绝与成功空结果分别展示。
-    const wchar_t* stateText = L"采样尚未开始";
+    const auto state = snapshot.status.state;
+    const wchar_t* stateText = L"尚未开始";
     switch (state) {
-    case memory::State::Stopped: stateText = L"采样已停止"; break;
-    case memory::State::Rejected: stateText = L"采样被拒绝"; break;
-    case memory::State::Failed: stateText = L"采样失败"; break;
-    case memory::State::Canceled: stateText = L"采样已取消"; break;
-    case memory::State::TargetExited: stateText = L"采样目标已退出"; break;
-    case memory::State::Completed: stateText = L"采样已完成"; break;
-    case memory::State::Active: stateText = L"采样进行中"; break;
+    case memory::State::Stopped: stateText = L"已停止"; break;
+    case memory::State::Rejected: stateText = L"被拒绝"; break;
+    case memory::State::Failed: stateText = L"失败"; break;
+    case memory::State::Canceled: stateText = L"已取消"; break;
+    case memory::State::TargetExited: stateText = L"目标已退出"; break;
+    case memory::State::Completed: stateText = L"已完成"; break;
+    case memory::State::Active: stateText = L"进行中"; break;
     default: break;
     }
     const auto visited = snapshot.round ? snapshot.round->pages.size() : 0; // 未访问页不能冒充读取失败页。
-    AppendField(text, L"采样状态", stateText);
-    AppendField(text, L"采样诊断阶段码", std::to_wstring(static_cast<int>(snapshot.status.issue.stage)));
-    AppendField(text, L"采样 Win32 错误", std::to_wstring(snapshot.status.issue.win32Error));
+    std::uint64_t capturedBytes = 0; // 真实成功字节总和。
+    for (const auto& page : snapshot.captured) capturedBytes += page.bytes.size();
+    AppendField(text, L"读取状态", stateText);
+    AppendField(text, L"实际读到", ByteCountText(capturedBytes));
+    AppendField(text, L"成功页数", std::to_wstring(snapshot.captured.size()));
+    AppendField(text, L"不可读页数", std::to_wstring(snapshot.status.unavailablePages));
     AppendField(text, L"计划页数", std::to_wstring(snapshot.status.plannedPages));
     AppendField(text, L"已访问页数", std::to_wstring(visited));
     AppendField(text, L"未访问页数", std::to_wstring(snapshot.status.plannedPages > visited
         ? snapshot.status.plannedPages - visited : 0));
+    AppendField(text, L"读取诊断阶段码", std::to_wstring(static_cast<int>(snapshot.status.issue.stage)));
+    AppendField(text, L"读取系统错误码", std::to_wstring(snapshot.status.issue.win32Error));
     if (snapshot.status.issue.ntStatus) {
         AppendField(text, L"NTSTATUS", ToHex(static_cast<std::uint32_t>(*snapshot.status.issue.ntStatus)));
     }
-    std::uint64_t capturedBytes = 0; // 真实成功字节总和。
-    for (const auto& page : snapshot.captured) capturedBytes += page.bytes.size();
-    AppendField(text, L"成功页数", std::to_wstring(snapshot.captured.size()));
-    AppendField(text, L"失败页数", std::to_wstring(snapshot.status.unavailablePages));
-    AppendField(text, L"实际读取字节数", std::to_wstring(capturedBytes));
-    AppendField(text, L"所选范围完整", snapshot.completeRange ? std::wstring(L"是") : std::wstring(L"否"));
-    AppendField(text, L"QPC 频率", std::to_wstring(snapshot.status.qpcFrequency));
+
+    // 计时字段与逐页状态：每页写状态、错误码与读取时刻，失败页不省略。
+    AppendField(text, L"计时频率（QPC）", std::to_wstring(snapshot.status.qpcFrequency));
     if (snapshot.round) {
-        AppendField(text, L"采样开始 QPC", std::to_wstring(snapshot.round->beginQpc));
-        AppendField(text, L"采样结束 QPC", snapshot.round->endQpc
+        AppendField(text, L"开始计时（QPC）", std::to_wstring(snapshot.round->beginQpc));
+        AppendField(text, L"结束计时（QPC）", snapshot.round->endQpc
             ? std::to_wstring(*snapshot.round->endQpc) : std::wstring(L"无"));
         for (const auto& page : snapshot.round->pages) {
-            text.append(L"采样页 " + ToHex(page.pageBase) + L"\n");
+            text.append(L"内存页 " + Ui::FormatAddress(page.pageBase) + L"\n");
             AppendField(text, L"  页状态", std::wstring(PageStateName(page.status)));
-            AppendField(text, L"  Win32 错误", std::to_wstring(page.issue.win32Error));
-            AppendField(text, L"  采样范围字节数", std::to_wstring(page.sampledRange.length));
+            AppendField(text, L"  系统错误码", std::to_wstring(page.issue.win32Error));
+            AppendField(text, L"  读取长度", ByteCountText(page.sampledRange.length));
             if (page.readQpc) {
-                AppendField(text, L"  读取 QPC",
+                AppendField(text, L"  读取时刻（QPC）",
                     ToHex(page.readQpc->begin) + L" .. " + ToHex(page.readQpc->end));
             } else {
-                AppendField(text, L"  读取 QPC", L"无");
+                AppendField(text, L"  读取时刻（QPC）", L"无");
             }
         }
     }
+
+    // 有界预览：每页最多 256 字节十六进制；完整原字节仍只在快照与归档中。
     for (const auto& page : snapshot.captured) {
-        // 有界预览：每页最多 256 字节十六进制；完整原字节仍只在快照与归档中。
         const auto preview = std::min(page.bytes.size(), kLightMemoryPreviewBytesPerPage);
         std::wstring hex;
         hex.reserve(preview * 3);
         for (std::size_t index = 0; index < preview; ++index) {
             if (index) hex.push_back(L' ');
-            static constexpr wchar_t digits[] = L"0123456789abcdef";
+            static constexpr wchar_t digits[] = L"0123456789ABCDEF";
             hex.push_back(digits[page.bytes[index] >> 4]);
             hex.push_back(digits[page.bytes[index] & 15]);
         }
-        text.append(L"成功页字节 " + ToHex(page.observation.sampledRange.base) + L"\n");
-        AppendField(text, L"  实际读取字节数", std::to_wstring(page.bytes.size()));
-        AppendField(text, L"  前 256 字节预览", hex);
+        text.append(L"已读内容 " + Ui::FormatAddress(page.observation.sampledRange.base) + L"\n");
+        AppendField(text, L"  实际读到", ByteCountText(page.bytes.size()));
+        AppendField(text, L"  前 256 字节", hex);
     }
     return text;
 }
@@ -264,35 +354,36 @@ std::wstring FormatLightProcessGroupMemoryArchive(const LightProcessGroupMemoryP
 {
     std::wstring text;
     if (!view.projectDirectory.empty() || !view.projectResult) {
-        // 无项目且从未失败时不占用篇幅；只要项目存在或有过失败，就保留完整身份与回执。
-        AppendField(text, L"项目路径", view.projectDirectory);
+        // 无项目且从未失败时不占用篇幅；只要项目存在或有过失败，就保留完整身份与结果。
+        AppendField(text, L"项目文件夹", view.projectDirectory);
+        AppendField(text, L"项目结果", LightProjectResultText(view.projectResult));
         AppendField(text, L"采样 ID", std::wstring(view.sampleId.begin(), view.sampleId.end()));
-        const std::string_view detail(view.projectResult.detail); // 原稳定ASCII诊断转换成宽字符展示。
-        AppendField(text, L"项目结果", std::wstring(detail.begin(), detail.end()));
-        AppendField(text, L"Win32 错误", std::to_wstring(view.projectResult.nativeError));
     }
     if (view.archiveBlocked) {
-        // blocked 诊断与失败回执持续保留；新的读取不得抹掉，清退后选新项目才能重新开始。
-        text.append(L"原内存段写入或回读失败，已保留现场并停止追加；新读取不清除本诊断。\n");
+        // blocked 诊断与失败结果持续保留；新的读取不会抹掉，结束后换新项目才能重新开始。
+        AppendField(text, L"保存状态", L"内存快照写入或重新读取确认失败，已停止继续保存；换一个新项目后才能再次保存");
     }
     if (!view.archive) return text;
-    const auto& receipt = *view.archive; // 保存回执与本次读取分别呈现。
+
+    // 保存记录与本次读取分开呈现；先写结论，再写来源与技术字段。
+    const auto& receipt = *view.archive;
+    AppendField(text, L"保存结果", receipt.verified ? std::wstring(L"已保存并重新读取确认") : std::wstring(L"未确认"));
     if (view.archiveSource) {
         const auto& plan = view.archiveSource->request.plan; // 归档来源独立于最新读取及当前编辑草稿。
-        AppendField(text, L"归档目标 PID", std::to_wstring(plan.target.pid));
-        AppendField(text, L"归档创建 FILETIME", std::to_wstring(plan.target.creationFileTime100ns));
-        AppendField(text, L"归档范围起点", ToHex(plan.range.base));
-        AppendField(text, L"归档范围字节数", std::to_wstring(plan.range.length));
+        AppendField(text, L"保存的进程 PID", std::to_wstring(plan.target.pid));
+        AppendField(text, L"保存的进程启动时间", Ui::FormatFileTimeLocal(plan.target.creationFileTime100ns));
+        AppendField(text, L"保存的读取起点", Ui::FormatAddress(plan.range.base));
+        AppendField(text, L"保存的读取长度", ByteCountText(plan.range.length));
     }
-    AppendField(text, L"raw-memory 段号", std::to_wstring(receipt.ordinal));
-    AppendField(text, L"实际归档字节数", std::to_wstring(receipt.capturedBytes));
-    AppendField(text, L"失败页数", std::to_wstring(receipt.unavailablePages));
-    AppendField(text, L"所选范围完整", receipt.completeRange ? std::wstring(L"是") : std::wstring(L"否"));
-    AppendField(text, L"同步回读核验", receipt.verified ? std::wstring(L"是") : std::wstring(L"否"));
+    AppendField(text, L"实际保存", ByteCountText(receipt.capturedBytes));
+    AppendField(text, L"不可读页数", std::to_wstring(receipt.unavailablePages));
+    AppendField(text, L"范围完整", receipt.completeRange ? std::wstring(L"是") : std::wstring(L"否"));
+    AppendField(text, L"采样数据段号", std::to_wstring(receipt.ordinal));
     for (const auto* boundary : {&receipt.raw.written, &receipt.raw.flushed}) {
-        const auto name = boundary == &receipt.raw.written ? L"内存写入坐标" : L"内存刷盘坐标";
-        AppendField(text, name, *boundary ? std::to_wstring((*boundary)->byteOffset) + L" / " +
-            std::to_wstring((*boundary)->blockOrdinal) + L" / " + std::to_wstring((*boundary)->lastSequence) : L"未取得");
+        const auto name = boundary == &receipt.raw.written ? L"写入位置" : L"落盘位置";
+        AppendField(text, name, *boundary ? L"偏移 " + std::to_wstring((*boundary)->byteOffset) + L" · 块 " +
+            std::to_wstring((*boundary)->blockOrdinal) + L" · 序号 " + std::to_wstring((*boundary)->lastSequence) :
+            std::wstring(L"未取得"));
     }
     AppendField(text, L"SHA-256", std::wstring(receipt.sha256.begin(), receipt.sha256.end()));
     return text;

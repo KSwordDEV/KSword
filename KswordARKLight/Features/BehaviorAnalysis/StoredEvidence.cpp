@@ -2,6 +2,7 @@
 #include "RecordedProcessNames.h"
 
 #include "../../Core/Win32Lean.h"
+#include "../../Ui/TimeFormat.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Project/ProjectApiCheckpoint.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Rules/BehaviorPresetFields.h"
 #include "../../../shared/evidence/EvidenceJson.h"
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cwchar>
 #include <deque>
 #include <iterator>
 #include <string_view>
@@ -280,31 +282,31 @@ void SetApiPacketPreview(EvidenceRecord& row, const ArchivedApiMonitorClue& clue
     // 新版包的已采字段在同一详情中单独显示，旧摘要不能把这些字段重新标成未知。
     if (row.apiProcessCreate || row.apiNativeProcessCreate)
     {
-        row.preview += L"创建身份与返回见本次 API 详情；Ready 与执行独立未知。\r\n";
+        row.preview += L"创建结果与进程信息见 API 详情；监控是否接入新进程、新进程是否执行未知。\r\n";
     }
     else if (row.apiThreadResume)
     {
-        row.preview += L"恢复前 IP、身份与原挂起计数见本次 API 详情；恢复调用不证明调度或执行。\r\n";
+        row.preview += L"恢复前 IP、目标线程与原挂起计数见 API 详情；线程之后是否执行需看执行记录。\r\n";
     }
     else if (row.apiMemoryLifecycle)
     {
-        row.preview += L"内存生命周期仅记录原请求及返回；释放全区、分配代次、后续执行与因果未知。\r\n";
+        row.preview += L"只记录本次调用的请求与返回；释放的完整范围、之后是否执行需结合其它记录判断。\r\n";
     }
     else if (row.apiContext || row.apiSectionMap)
     {
-        row.preview += L"请求与返回字段见本次 API 详情；未证明后续生效、写入、别名传播或执行。\r\n";
+        row.preview += L"请求与返回见 API 详情；是否生效、之后是否执行需看执行记录。\r\n";
     }
     else if (row.apiApc)
     {
-        row.preview += L"APC 参数见本次 API 字段；接受入队不证明投递或执行。\r\n";
+        row.preview += L"APC 参数见 API 详情；APC 是否投递或执行需看执行记录。\r\n";
     }
     else if (row.apiTransfer)
     {
-        row.preview += L"目标身份与写入范围见本次 API 字段；实际执行和跨事件归因未知。\r\n";
+        row.preview += L"目标进程与写入范围见 API 详情；是否执行、与其它事件的关系未知。\r\n";
     }
     else if (clue.clue)
     {
-        row.preview += L"目标身份、实际写入范围、执行和归因未知。\r\n";
+        row.preview += L"目标进程、实际写入范围、是否执行及与其它事件的关系未知。\r\n";
     }
     row.preview += HexPreview(bytes);
 }
@@ -488,6 +490,9 @@ EvidenceTime ReadEvidenceTime(const EvidenceRecord& row) {
         time.value = row.network->flow.observation.sourceTimestamp;
         time.domain = source.clockDomain == ks::cli::behavior_analysis::archive::NetworkTimeDomain::FileTime ?
             L"filetime-100ns" : L"qpc";
+        if (time.domain == L"qpc") {
+            time.frequencyHz = source.frequencyHz.value_or(0); // 只用来源自己声明的频率换算时长，缺失保持 0。
+        }
         time.clockId.assign(source.clockId.begin(), source.clockId.end());
         // UUID 的规范文本直接来自归档字节，不以段号或当前采样代替来源代次。
         constexpr wchar_t hex[] = L"0123456789abcdef";
@@ -523,22 +528,89 @@ bool SameEvidenceClock(const EvidenceTime& left, const EvidenceTime& right) {
             (left.clockId == right.clockId && left.sourceEpoch == right.sourceEpoch));
 }
 
-// 原始刻度与域一起进入表格，防止不同单位显示成同一种时间。
-std::wstring EvidenceTimeText(const EvidenceRecord& row) {
-    const auto time = ReadEvidenceTime(row); // 同一投影供复制/导出保留真实时间语义。
-    if (!time.value) return L"未知";
-    return std::to_wstring(*time.value) + L" · " + time.domain + (time.comparable() ? L"" : L" · 不可比较");
+// 把同一时钟下的一个时间值写成界面文字；FILETIME 换成本地时间，计时器刻度换成时长或读数。
+// 调用方：事件列（EvidenceTimeText）、瀑布图时间范围（EvidenceTimeline::rangeSummary）。
+std::wstring EvidenceTimeValueText(const EvidenceTime& clock, std::uint64_t value, std::optional<std::uint64_t> qpcBase) {
+    // 墙钟时间：0 表示来源没有记录时间，其余按该时刻所在日期的时区规则换成本地时间。
+    if (clock.domain == L"filetime-100ns") {
+        if (value == 0) {
+            return L"未记录";
+        }
+        return Ui::FormatFileTimeLocalPrecise(value);
+    }
+    // 计时器时间：有同组基准时写相对时长；没有基准时写读数，频率未知时只能写刻度并注明单位。
+    if (clock.domain == L"qpc") {
+        if (qpcBase) {
+            const auto delta = static_cast<std::int64_t>(value - *qpcBase); // 相对同组第一条的刻度差，可为负。
+            if (clock.frequencyHz != 0) {
+                return Ui::FormatQpcOffset(delta, static_cast<std::int64_t>(clock.frequencyHz));
+            }
+            return std::wstring(delta >= 0 ? L"+" : L"") + std::to_wstring(delta) + L" 个计时器刻度";
+        }
+        if (clock.frequencyHz != 0) {
+            wchar_t text[64]{}; // “计时器读数 N 秒”的格式化缓冲。
+            swprintf_s(text, L"计时器读数 %.3f 秒", static_cast<double>(value) / static_cast<double>(clock.frequencyHz));
+            return text;
+        }
+        return L"计时器刻度 " + std::to_wstring(value);
+    }
+    // 其它来源的时钟类型无法解释，只保留原值并说明。
+    return L"原始时间值 " + std::to_wstring(value) + L"（时钟类型未知）";
 }
 
-// 输出同一记录已采的原始字段；规范枚举/来源字典仍由原预览保留，不推断映射。
-std::wstring EvidenceTimeDetails(const EvidenceRecord& row) {
+// 时钟组名称只说明时间怎么读，时钟 ID 与来源代次留在技术信息里。
+std::wstring EvidenceClockName(const EvidenceTime& clock) {
+    if (!clock.comparable()) {
+        return L"时间未知，按记录顺序";
+    }
+    return clock.domain == L"qpc" ? L"计时器时间" : L"本地时间";
+}
+
+// 事件列显示本地时间；同一函数也用于整行复制，原值另见 EvidenceTimeRawText。
+std::wstring EvidenceTimeText(const EvidenceRecord& row) {
+    const auto time = ReadEvidenceTime(row); // 与瀑布图共用的时间投影。
+    if (!time.value) {
+        return L"未知";
+    }
+    return EvidenceTimeValueText(time, *time.value);
+}
+
+// 原值加单位，只给技术信息、复制与导出使用。
+std::wstring EvidenceTimeRawText(const EvidenceRecord& row) {
+    const auto time = ReadEvidenceTime(row); // 同一投影，保证与事件列对应同一个值。
+    if (!time.value) {
+        return L"未记录";
+    }
+    // 单位说明：墙钟为 100 纳秒刻度，计时器为来源计时器刻度，其它为来源自定义刻度。
+    const std::wstring unit = time.domain == L"filetime-100ns" ? L"FILETIME，100 纳秒" :
+        time.domain == L"qpc" ? L"计时器刻度" : L"来源时钟 " + time.domain;
+    return std::to_wstring(*time.value) + L"（" + unit + L"）";
+}
+
+// 技术信息：原值、时钟身份、独立接收计时器和排序资格，逐行输出。
+std::wstring EvidenceTimeTechnical(const EvidenceRecord& row) {
     const auto time = ReadEvidenceTime(row); // 选中事件时间与独立接收时间分别呈现。
-    auto text = L"事件时间：" + EvidenceTimeText(row) + L"\r\n";
-    if (!time.clockId.empty()) text += L"时钟 ID：" + time.clockId + L"\r\n";
-    if (!time.sourceEpoch.empty()) text += L"来源代次：" + time.sourceEpoch + L"\r\n";
-    if (row.receiveQpc) text += L"原始接收 QPC：" + std::to_wstring(*row.receiveQpc) + L"\r\n";
-    text += time.comparable() ? L"时间比较：仅同一时钟组内有效\r\n" : L"时间比较：原始时间或时钟身份不可比较，保留归档顺序\r\n";
+    std::wstring text = L"时间原值：" + EvidenceTimeRawText(row) + L"\r\n"; // 逐行累积的技术信息。
+    if (time.frequencyHz != 0) {
+        text += L"计时器频率：" + std::to_wstring(time.frequencyHz) + L" 次/秒\r\n";
+    }
+    if (!time.clockId.empty()) {
+        text += L"时钟 ID：" + time.clockId + L"\r\n";
+    }
+    if (!time.sourceEpoch.empty()) {
+        text += L"来源代次：" + time.sourceEpoch + L"\r\n";
+    }
+    if (row.receiveQpc) {
+        text += L"接收时计时器刻度：" + std::to_wstring(*row.receiveQpc) + L"\r\n";
+    }
+    // 排序资格：只有同一时钟组内的事件按时间排序，其余保持记录顺序。
+    text += time.comparable() ? L"排序：与同一时钟的事件按时间排序\r\n" : L"排序：缺少可比较的时间，按记录顺序排列\r\n";
     return text;
+}
+
+// 详情：先给本地时间，再附技术信息；保留旧调用方式。
+std::wstring EvidenceTimeDetails(const EvidenceRecord& row) {
+    return L"事件时间：" + EvidenceTimeText(row) + L"\r\n" + EvidenceTimeTechnical(row);
 }
 
 // 从只读输入流逐块核验完整段；首窗/最近窗只限制展示行，不限制核验范围。

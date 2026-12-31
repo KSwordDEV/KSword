@@ -27,25 +27,57 @@ constexpr UINT kCaretChanged = WM_APP + 1024; // 仅本编辑窗消费光标通�
 constexpr UINT kHighlight = WM_APP + 1025; // 当前RichEdit合并一次着色，不在原生文本变更栈中改格式。
 constexpr UINT_PTR kSyntaxSubclass = 0x4B534348; // 条件高亮子类身份，与查找、键盘辅助互不覆盖。
 enum : int { kBasic = 100, kExpand, kSource, kVariables, kInsert, kDefinition, kMembers, kDescription, kComplete,
-    kExampleText, kExampleSymbols, kExampleModules, kExampleFrames };
+    kExampleText, kExampleSymbols, kExampleModules, kExampleFrames,
+    kSyntaxHelp }; // kSyntaxHelp：展开编辑器里的“写法说明”按钮。
 
-// Light没有独立语言包；按钮与说明同时提供中文和英文，沿当前线程UI语言选择。
-const wchar_t* Label(const wchar_t* zh, const wchar_t* en)
-{
-    return PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE ? zh : en;
-}
+// 条件写法说明（断点条件）：原先塞在断点页悬停提示里的长说明移到展开编辑器，点“写法说明”后显示在右侧说明区。
+// copy-lint: long-form
+constexpr wchar_t kNativeStopSyntaxHelp[] =
+    L"写法说明（断点条件）\r\n"
+    L"\r\n"
+    L"何时计算：条件在开始时锁定；结果为“假”或“未知”时自动继续运行。写入断点的条件在字节变化时计算，"
+    L"执行断点的条件只在进入入口时计算，普通单步不使用条件；手动暂停不计算条件，也不会自动继续。\r\n"
+    L"\r\n"
+    L"可用字段：\r\n"
+    L"  stop.address：命中地址（范围断点时是实际命中的指令地址，可能不同于范围起点）\r\n"
+    L"  stop.data.changedByteMask、stop.data.watchedBytes、stop.data.enrolledAfterStop：写入断点的数据（执行断点为未知）\r\n"
+    L"  stop.exceptionCode、stop.firstChance、stop.pid、stop.tid\r\n"
+    L"  stop.thread.creationFileTime、stop.thread.enrolledAfterStop、stop.thread.enrolledThreads：线程登记信息，缺少来源时为未知\r\n"
+    L"  stop.thread.rip、rax、rbx、rcx、rdx、rbp、rsi、rdi、rsp、r8 至 r15、eflags：命中线程的寄存器，读取失败时为未知\r\n"
+    L"  stack.Count、stack.Depth：命中时的调用栈\r\n"
+    L"\r\n"
+    L"运算规则：\r\n"
+    L"  数值与位运算的优先级与 C# 相同，组合时用括号写清楚，例如 (stop.thread.rax & 0xffu64) == 0u64\r\n"
+    L"  数值带 u64 后缀，例如 stop.tid != 0u64、stop.thread.enrolledAfterStop > 0u64\r\n"
+    L"  除以零时结果为未知\r\n"
+    L"  条件 ? 值1 : 值2：两个分支类型必须相同；条件未知时不计算分支\r\n"
+    L"  布尔 &、^、| 两侧都会计算，不能混用布尔值和数值\r\n"
+    L"  布尔字段可以用 == 和 != 比较，不支持大小比较；任一侧未知则结果未知\r\n"
+    L"\r\n"
+    L"匹配调用栈：Regex.IsMatch、Regex.AnyMatch 和 $stack.Frames.Any(frame => …) 可以按函数名或模块名匹配；"
+    L"缺少名称或调用栈不完整且没有匹配到时，结果为未知。上方的示例按钮会插入常用写法。";
 
-// 原定义区的函数提示；只说明共享准备器支持的有限形态，不引入UI求值或正则编译。
+// 条件写法说明（行为规则条件）：规则按单个事件计算，字段来自“变量与函数”列表。
+// copy-lint: long-form
+constexpr wchar_t kRuleSyntaxHelp[] =
+    L"写法说明（规则条件）\r\n"
+    L"\r\n"
+    L"条件对每个事件单独计算；规则需要的字段没有记录时，结果为“未知”，不会算作命中。\r\n"
+    L"可用字段和函数见“变量与函数”（Ctrl+空格），选中一项后点“查看定义”可看类型和含义。\r\n"
+    L"\r\n"
+    L"运算规则：数值与位运算的优先级与 C# 相同，组合时用括号写清楚；数值带 u64 后缀；"
+    L"条件 ? 值1 : 值2 的两个分支类型必须相同；布尔 &、^、| 两侧都会计算。\r\n"
+    L"文本匹配：Regex.IsMatch(字段, \"模式\")；上方的示例按钮会插入常用写法。";
+
+// 正则函数的用法说明，显示在定义区；行为分析页面统一只用中文。
+// 调用：SetWindowTextW(editor.description, RegexGuide())；返回静态字符串，无需释放。
+// 内容只描述共享规则检查支持的写法，界面不做求值或正则编译。
 const wchar_t* RegexGuide()
 {
-    return Label(L"有限正则：Regex.IsMatch(textField, \"pattern\")；Regex.AnyMatch($stack.Symbols, \"System\") 或 $stack.Modules。\r\n"
-        L"帧集合仅支持 $stack.Frames.Any(frame => Regex.IsMatch(frame.Symbol, \"System\")) 这一类lambda；FunctionName等同Symbol，ModuleName等同Module，不支持任意C#。\r\n"
-        L"模式最多256 ASCII字节；支持字面量、. ^ $ () | [] [^]、范围、* + ?、\\d \\w \\s及元字符转义。回溯引用、lookaround、计数重复、非ASCII模式在准备时明确报错；匹配计入原谓词预算。\r\n"
-        L"名称只取同停点已采快照：已知帧命中为True；未命中且有缺名称、截断或展开失败时为Unknown；只有完整且逐帧名称已知的未命中才为False。",
-        L"Bounded regex: Regex.IsMatch(textField, \"pattern\"); Regex.AnyMatch($stack.Symbols, \"System\") or $stack.Modules.\r\n"
-        L"Frames support only lambdas of the form $stack.Frames.Any(frame => Regex.IsMatch(frame.Symbol, \"System\")). FunctionName aliases Symbol; ModuleName aliases Module. Arbitrary C# is unsupported.\r\n"
-        L"Patterns: at most 256 ASCII bytes; literals, . ^ $ () | [] [^], ranges, * + ?, \\d \\w \\s and escaped metacharacters. Backreferences, lookaround, counted repetitions and non-ASCII patterns are preparation errors. Matching uses the existing predicate budget.\r\n"
-        L"Names come from the captured snapshot of the same stop. A known matching frame is True. No match with missing names, truncation or unwind failure is Unknown. False requires complete capture and known names for every frame.");
+    return L"文本正则：Regex.IsMatch(文本字段, \"模式\")。栈上任一函数名或模块名匹配：Regex.AnyMatch($stack.Symbols, \"System\") 或 Regex.AnyMatch($stack.Modules, \"System\")。\r\n" // copy-lint: long-form
+        L"逐帧匹配只支持 $stack.Frames.Any(frame => Regex.IsMatch(frame.Symbol, \"System\")) 这种写法；FunctionName 与 Symbol 相同，ModuleName 与 Module 相同。\r\n" // copy-lint: long-form
+        L"模式最长 256 个 ASCII 字符，支持普通字符、. ^ $ () | [] [^]、字符范围、* + ?、\\d \\w \\s 和转义字符。反向引用、环视、{n,m} 计数和非 ASCII 字符不支持，检查规则时会报错。\r\n" // copy-lint: long-form
+        L"函数名和模块名来自同一次命中时保存的调用栈：有一帧匹配即为“是”；没有匹配但有帧缺名称、栈被截断或展开失败时为“未知”；栈完整且每帧名称都已知仍没有匹配才为“否”。"; // copy-lint: long-form
 }
 
 // 输入原静态目录，生成四个常用草稿片段；空串明确表示当前来源不具备示例资格。
@@ -393,7 +425,8 @@ HWND CreateConditionEdit(HWND parent, int id, DWORD style)
     return hwnd;
 }
 
-// 提示由窗口拥有，文字指向静态双语字符串；销毁父窗口时一同回收。
+// 提示由窗口拥有，文字由提示控件复制保存；销毁父窗口时一同回收。
+// 调用：Tip(tooltip, owner, control, L"释义")；同一控件重复调用时更新文字。
 void Tip(HWND tooltip, HWND owner, HWND control, const wchar_t* text)
 {
     TOOLINFOW info{sizeof(info)}; // 每个真实文字按钮一项释义。
@@ -438,6 +471,7 @@ struct Editor {
     HWND hwnd = nullptr, source = nullptr, members = nullptr, description = nullptr, hint = nullptr, tooltip = nullptr;
     HWND variables = nullptr, insert = nullptr, definition = nullptr, keep = nullptr, cancel = nullptr;
     std::array<HWND, 4> examples{}; // 常用语法直接放原工具行，使用原参数动作换行布局。
+    HWND syntax = nullptr; // “写法说明”按钮：在右侧说明区显示条件写法。
     std::array<std::wstring, 4> exampleText; // Tooltip借用此稳定文本，生命周期与弹窗一致。
     std::span<const rules::RuleVariableDescriptor> catalog; // 同一共享静态目录，不持有现场样本或另一变量表。
     rules::RuleVariableContext context = rules::RuleVariableContext::NativeStop;
@@ -457,15 +491,17 @@ void Describe(Editor& editor, std::size_t index)
 {
     if (index >= editor.catalog.size()) return;
     const auto& variable = editor.catalog[index]; // 所有说明来自同份RuleVariableCatalog。
+    // 行为分析页面只用中文：优先中文定义，目录缺中文时才退回英文原文。
+    const std::string_view definition = variable.descriptionZh.empty() ? variable.descriptionEn : variable.descriptionZh;
     std::wstring description = Utf8ToWide(variable.name) + L" : " + Utf8ToWide(variable.declaredType) + L"\r\n" +
-        Utf8ToWide(PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE ? variable.descriptionZh : variable.descriptionEn);
-    description += L"\r\n" + std::wstring(Label(L"绑定字段：", L"Canonical field: ")) + Utf8ToWide(variable.canonicalField);
-    description += L"\r\n" + std::wstring(Label(L"来源：", L"Source: ")) + Utf8ToWide(variable.source);
+        Utf8ToWide(definition);
+    description += L"\r\n对应字段：" + Utf8ToWide(variable.canonicalField);
+    description += L"\r\n来源：" + Utf8ToWide(variable.source);
     const bool callOnly = variable.declaredType == "function" || variable.declaredType == "StackFrame[]"; // 函数与Frames不是普通字段插入项。
-    description += L"\r\n" + std::wstring(!variable.available ?
-        Label(L"当前来源不可用；不能插入为可求值变量。", L"Unavailable in this source; cannot be inserted as a bound variable.") : callOnly ?
-        Label(L"仅用于函数调用或有限帧lambda；不是可独立求值的字段，请使用完整示例。", L"For function calls or bounded frame lambdas only; not a standalone field value. Use a complete example.") :
-        Label(L"可绑定；当前事件未提供字段时仍为未知。", L"Bindable; missing fields in the current event remain unknown."));
+    description += std::wstring(L"\r\n") + (!variable.available ?
+        L"当前来源不提供这个变量，不能插入。" : callOnly ?
+        L"只能在函数调用或逐帧匹配里使用，请参考上方示例按钮。" :
+        L"可以使用；事件里没有这个字段时结果为“未知”。");
     if (variable.declaredType == "function" || variable.name.starts_with("$stack."))
         description += L"\r\n\r\n" + std::wstring(RegexGuide()); // 目录原说明和有限语法在同一文本容器中查看。
     ::SetWindowTextW(editor.description, description.c_str());
@@ -505,7 +541,7 @@ void Members(Editor& editor, bool all = false)
             const auto& variable = editor.catalog[index]; // 不可用项也进入同一目录，保留真实结构说明。
             const auto name = Utf8ToWide(variable.name);
             if (!prefix.empty() && !name.starts_with(prefix)) continue;
-            const auto label = name + (variable.available ? L"" : Label(L"  [不可用]", L"  [unavailable]"));
+            const auto label = name + (variable.available ? L"" : L"  [不可用]"); // 不可用项在列表里直接标出。
             const auto row = ::SendMessageW(editor.members, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
             if (row >= 0) ::SendMessageW(editor.members, LB_SETITEMDATA, row, static_cast<LPARAM>(index));
         }
@@ -578,7 +614,7 @@ void Layout(Editor& editor)
     ::GetClientRect(editor.hwnd, &area);
     const int edge = Scale(8), gap = Scale(8), row = Scale(28); // 尺寸复用Light工具页度量。
     const int width = (std::max)(1, static_cast<int>(area.right) - 2 * edge);
-    const std::array actions{editor.variables, editor.insert, editor.definition,
+    const std::array actions{editor.variables, editor.insert, editor.definition, editor.syntax,
         editor.examples[0], editor.examples[1], editor.examples[2], editor.examples[3]};
     const int actionsHeight = Ui::LayoutParameterActions(actions, edge, edge, width, Scale(128), row, gap);
     const int top = edge + actionsHeight + gap;
@@ -622,14 +658,15 @@ INT_PTR CALLBACK EditorProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
         editor = reinterpret_cast<Editor*>(lp); // DialogBox调用期间由栈上的唯一Editor拥有所有草稿状态。
         editor->hwnd = hwnd;
         ::SetWindowLongPtrW(hwnd, DWLP_USER, reinterpret_cast<LONG_PTR>(editor));
+        // 窗口标题写明编辑的是哪类条件：断点条件或行为规则条件。
         ::SetWindowTextW(hwnd, editor->context == rules::RuleVariableContext::NativeStop ?
-            Label(L"停点条件 · 展开多行", L"Stop condition · multiline") :
-            Label(L"API规则条件 · 展开多行", L"API rule condition · multiline"));
-        editor->variables = Ui::CreateButton(hwnd, kVariables, Label(L"变量与函数", L"Variables / functions"), 0, 0, 1, 1);
-        editor->insert = Ui::CreateButton(hwnd, kInsert, Label(L"插入所选项", L"Insert selected"), 0, 0, 1, 1);
-        editor->definition = Ui::CreateButton(hwnd, kDefinition, Label(L"查看光标定义", L"Definition at caret"), 0, 0, 1, 1);
-        const std::array titles{Label(L"文本正则示例", L"Text regex"), Label(L"栈函数名正则示例", L"Stack symbols"),
-            Label(L"栈模块名正则示例", L"Stack modules"), Label(L"帧lambda示例", L"Frame lambda")}; // 文字区分四种插入语法。
+            L"编辑断点条件" : L"编辑规则条件");
+        editor->variables = Ui::CreateButton(hwnd, kVariables, L"变量与函数", 0, 0, 1, 1);
+        editor->insert = Ui::CreateButton(hwnd, kInsert, L"插入所选项", 0, 0, 1, 1);
+        editor->definition = Ui::CreateButton(hwnd, kDefinition, L"查看定义", 0, 0, 1, 1);
+        editor->syntax = Ui::CreateButton(hwnd, kSyntaxHelp, L"写法说明", 0, 0, 1, 1);
+        // titles 用途：四个示例按钮的文字，分别插入四种常用正则写法。
+        const std::array<const wchar_t*, 4> titles{L"文本正则", L"栈函数名正则", L"栈模块名正则", L"逐帧匹配"};
         editor->exampleText = RegexExamples(editor->catalog);
         for (std::size_t index = 0; index < editor->examples.size(); ++index)
         {
@@ -639,17 +676,19 @@ INT_PTR CALLBACK EditorProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
         const auto instance = ::GetModuleHandleW(nullptr); // 所有原生子控件属于同一弹窗和线程。
         editor->source = CreateConditionEdit(hwnd, kSource, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL);
         editor->members = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
-            LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL, 0, 0, 1, 1, hwnd, reinterpret_cast<HMENU>(kMembers), instance, nullptr);
+            LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL, 0, 0, 1, 1, hwnd,
+            reinterpret_cast<HMENU>(static_cast<UINT_PTR>(kMembers)), instance, nullptr);
         editor->description = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
             ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, 0, 0, 1, 1, hwnd,
-            reinterpret_cast<HMENU>(kDescription), instance, nullptr);
-        editor->hint = Ui::CreateText(hwnd, 0, Label(L"仅编辑草稿；保留换行和注释。Ctrl+Space查看成员，目录不代表当前事件已有值。",
-            L"Draft only; line breaks and comments are preserved. Ctrl+Space shows members. Catalog entries do not imply observed values."), 0, 0, 1, 1);
+            reinterpret_cast<HMENU>(static_cast<UINT_PTR>(kDescription)), instance, nullptr);
+        // 底部提示：修改先留在页面草稿里；列出的变量当前事件不一定有值。
+        editor->hint = Ui::CreateText(hwnd, 0,
+            L"修改会带回页面草稿，换行和注释都会保留。按 Ctrl+空格 列出可用变量；列出的变量在当前事件里不一定有值。", 0, 0, 1, 1);
         if (!editor->correction.empty()) ::SetWindowTextW(editor->hint, editor->correction.c_str());
-        editor->keep = Ui::CreateButton(hwnd, IDOK, Label(L"保留草稿并收起", L"Keep draft and close"), 0, 0, 1, 1, Ui::ButtonRole::Primary);
-        editor->cancel = Ui::CreateButton(hwnd, IDCANCEL, Label(L"取消本次编辑", L"Cancel edits"), 0, 0, 1, 1);
+        editor->keep = Ui::CreateButton(hwnd, IDOK, L"保留修改", 0, 0, 1, 1, Ui::ButtonRole::Primary);
+        editor->cancel = Ui::CreateButton(hwnd, IDCANCEL, L"取消", 0, 0, 1, 1);
         if (!editor->source || !editor->members || !editor->description || !editor->variables || !editor->insert ||
-            !editor->definition || !editor->hint || !editor->keep || !editor->cancel ||
+            !editor->definition || !editor->syntax || !editor->hint || !editor->keep || !editor->cancel ||
             std::any_of(editor->examples.begin(), editor->examples.end(), [](HWND control) { return !control; }))
         {
             ::EndDialog(hwnd, IDCANCEL); // 创建失败也不丢原条件，不交付半份编辑器。
@@ -670,14 +709,16 @@ INT_PTR CALLBACK EditorProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
         editor->tooltip = Tooltip(hwnd);
         for (std::size_t index = 0; index < editor->examples.size(); ++index)
         {
+            // 示例不可用时悬停说明原因；可用时悬停显示将插入的完整写法。
             Tip(editor->tooltip, hwnd, editor->examples[index], editor->exampleText[index].empty() ?
-                Label(L"当前来源尚未提供此示例所需的函数或字段。", L"This source does not provide the functions or fields needed by this example.") : editor->exampleText[index].c_str());
+                L"当前来源没有这个示例需要的函数或字段。" : editor->exampleText[index].c_str());
         }
-        Tip(editor->tooltip, hwnd, editor->variables, Label(L"查看当前来源的完整变量目录；不可用项保留真实说明。", L"Show this source's full catalog, including unavailable entries."));
-        Tip(editor->tooltip, hwnd, editor->insert, Label(L"将目录中的可用变量插入光标或替换选区；不会执行条件。", L"Insert a bindable variable at the caret or replace the selection; no evaluation."));
-        Tip(editor->tooltip, hwnd, editor->definition, Label(L"查看光标下变量或函数的类型、来源、可用性及有限正则说明。", L"Show variable or function type, source, availability and bounded regex help."));
-        Tip(editor->tooltip, hwnd, editor->keep, Label(L"只回写本页未应用的条件草稿，保持完整多行原文；不修改活动采样。", L"Update only the unapplied page draft, retaining multiline text; active samples are unchanged."));
-        Tip(editor->tooltip, hwnd, editor->cancel, Label(L"丢弃本次展开编辑，原条件草稿保持不变。", L"Discard changes in this dialog and retain the original draft."));
+        Tip(editor->tooltip, hwnd, editor->variables, L"列出当前来源的全部变量和函数，不可用的也会标出。");
+        Tip(editor->tooltip, hwnd, editor->insert, L"把所选变量插入光标处或替换选中文字，不会执行条件。");
+        Tip(editor->tooltip, hwnd, editor->definition, L"查看光标处变量或函数的类型、来源和用法。");
+        Tip(editor->tooltip, hwnd, editor->syntax, L"在右侧显示条件的写法：可用字段、运算规则和示例。");
+        Tip(editor->tooltip, hwnd, editor->keep, L"把修改带回页面草稿；应用之前不会影响监控。");
+        Tip(editor->tooltip, hwnd, editor->cancel, L"放弃这次修改，原来的条件保持不变。");
         Ui::SetWindowFontRecursive(hwnd);
         MONITORINFO monitor{sizeof(monitor)};
         if (::GetMonitorInfoW(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
@@ -712,8 +753,8 @@ INT_PTR CALLBACK EditorProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
             auto draft = edited == editor->initial ? editor->original : DraftText(editor->source);
             if (draft != editor->original && !WithinConditionBudget(draft))
             {
-                ::SetWindowTextW(editor->hint, Label(L"条件必须是有效UTF-8且不超过8192字节；草稿已保留，请修改或取消。",
-                    L"The condition must be valid UTF-8 and at most 8192 bytes. The draft is retained; correct it or cancel."));
+                // 超限或含无法保存的字符：窗口不关闭，修改保留在编辑框里。
+                ::SetWindowTextW(editor->hint, L"条件超过 8192 字节或含无法保存的字符，修改后再点“保留修改”，或点“取消”。");
                 Layout(*editor); // 保持原窗口与撤销历史，不关闭后重建草稿。
                 return TRUE;
             }
@@ -739,6 +780,13 @@ INT_PTR CALLBACK EditorProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
         }
         else if (LOWORD(wp) == kDefinition && !DescribeCaret(*editor))
             ::SetWindowTextW(editor->description, RegexGuide());
+        else if (LOWORD(wp) == kSyntaxHelp && HIWORD(wp) == BN_CLICKED)
+        {
+            // “写法说明”：在右侧说明区显示条件写法（断点条件与规则条件各一份），焦点回到编辑框。
+            ::SetWindowTextW(editor->description,
+                editor->context == rules::RuleVariableContext::NativeStop ? kNativeStopSyntaxHelp : kRuleSyntaxHelp);
+            ::SetFocus(editor->source);
+        }
         else if (LOWORD(wp) == kSource && HIWORD(wp) == EN_CHANGE && !editor->populating)
         {
             RequestHighlight(editor->source); // 真正正文变更后合并着色，不在格式通知中改写草稿。
@@ -790,7 +838,8 @@ void Present(InlineInput& input)
     input.setting = true;
     const bool multiline = input.source.find_first_of(L"\r\n") != std::wstring::npos;
     ::SendMessageW(input.edit, EM_SETREADONLY, multiline, 0);
-    ::SetWindowTextW(input.edit, multiline ? Label(L"多行条件草稿（展开查看原文）", L"Multiline draft (expand to edit)") : input.source.c_str());
+    // 多行条件在单行框里只显示提示，完整内容在“展开编辑…”窗口中查看和修改。
+    ::SetWindowTextW(input.edit, multiline ? L"多行条件（点“展开编辑…”查看）" : input.source.c_str());
     input.setting = false;
 }
 
@@ -830,10 +879,9 @@ LRESULT CALLBACK InputProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
     case WM_CREATE:
         // 单行几何使用多行文档模式，粘贴带换行条件时也保留完整源码，随后切到只读预览。
         input->edit = CreateConditionEdit(hwnd, kBasic, ES_MULTILINE | ES_AUTOHSCROLL | ES_AUTOVSCROLL);
-        input->expand = Ui::CreateButton(hwnd, kExpand, Label(L"展开多行…", L"Expand…"), 0, 0, 1, 1);
+        input->expand = Ui::CreateButton(hwnd, kExpand, L"展开编辑…", 0, 0, 1, 1);
         input->tooltip = Tooltip(hwnd);
-        Tip(input->tooltip, hwnd, input->expand, Label(L"基本单行 / 展开多行：保留完整条件草稿，提供变量、成员补全与定义查看。",
-            L"Basic / multiline input with full draft preservation, variables, member completion and definitions."));
+        Tip(input->tooltip, hwnd, input->expand, L"在多行窗口中编辑条件，提供变量补全和定义查看。");
         ::SendMessageW(input->edit, EM_SETLIMITTEXT, 1024 * 1024, 0);
         return input->edit && input->expand &&
             ::SetWindowSubclass(input->edit, InlineNavigate, 1, reinterpret_cast<DWORD_PTR>(input)) &&

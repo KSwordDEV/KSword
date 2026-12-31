@@ -12,8 +12,8 @@
 
 namespace Ksword::Features::BehaviorAnalysis {
 
-// 本特性三处紧凑图标动作共用原生按钮和Light主题；名称仍供辅助功能读取。
-// 图形使用系统Segoe MDL2资源，不代表已与尚缺的PPT图标逐项匹配。
+// 本特性紧凑图标动作共用的原生按钮与 Light 主题；按钮标题仍供辅助功能读取。
+// 图形使用系统自带的 Segoe MDL2 Assets 字体。
 namespace LightAnalysisIcon {
 bool Install(HWND button, const wchar_t* glyph);
 HWND Create(HWND parent, int id, const wchar_t* name, const wchar_t* glyph);
@@ -98,10 +98,13 @@ public:
     LightNativeControlToolbar& operator=(const LightNativeControlToolbar&) = delete;
     bool Create(HWND overview, std::shared_ptr<LightNativeControlPort> port);
     int Layout(int x, int y, int width, int maximumHeight); // 独立浮窗不占页内高度。
-    void SetPageVisible(bool visible); // 切页只隐藏，返回同页复显；不控制采集。
+    // 用户点“显示控制条”时调用：记住“已打开”，所在页可见时立即显示。
+    void Open();
+    // 放有“显示控制条”的页面显隐变化时调用；只在用户打开过且未隐藏时显示，不控制采集。
+    void SetPageVisible(bool visible);
     void Destroy();
     void SetRetiring(bool retiring);
-    HWND Entry(bool reverse = false) const; // 原局部键盘入口可重新显示被隐藏的工具条。
+    HWND Entry(bool reverse = false) const; // 控制条正在显示时返回键盘入口按钮；未显示时返回 nullptr，不会替用户打开。
     bool HandleCommand(WPARAM command);
 private:
     struct Impl;
@@ -109,8 +112,12 @@ private:
 };
 
 inline constexpr UINT kFocusLightNativeToolbar = WM_APP + 966;
-// 分析页只通知显示状态；不请求停止会话，也不修改控制资格。
+// 放有“显示控制条”的页面（监控与事件、断点）在显隐变化时调用，只同步控制条显隐；不停止会话，也不修改控制资格。
 void NotifyLightNativeToolbarPage(HWND page, bool visible);
+// ShowLightNativeToolbar 是页面“显示控制条”按钮的实现：沿父链找到总览并显示浮动控制条。
+// 调用方式：ShowLightNativeToolbar(page.hwnd)；入参 source：页面窗口。
+// 返回 true 表示已显示；页面不在行为分析工作区内或正在关闭时返回 false。
+bool ShowLightNativeToolbar(HWND source);
 // 原总览作为内容子页；工具条独立显示，不占用页内结果高度。
 HWND CreateLightNativeControlOverview(HWND parent, const RECT& bounds,
     std::shared_ptr<LightNativeControlPort> port,

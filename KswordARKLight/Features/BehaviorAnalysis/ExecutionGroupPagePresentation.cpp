@@ -2,19 +2,15 @@
 #include "NativeSessionApiFields.h"
 #include "ApiTransferPresentation.h"
 #include "NativeExecutionPresentation.h"
+#include "../../Ui/AddressInput.h"
 #include "../../Ui/Dpi.h"
 #include "../../Ui/ListViewUtil.h"
 #include "../../Ui/MenuUtil.h"
+#include "../../Ui/TimeFormat.h"
 #include <algorithm>
 #include <cwchar>
 
 namespace Ksword::Features::BehaviorAnalysis::execution_group_page {
-// 输入中英静态文案，按Light现有线程UI语言规则返回借用文本，不修改窗口或业务状态。
-const wchar_t* Label(const wchar_t* zh, const wchar_t* en)
-{
-    return PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE ? zh : en;
-}
-
 // 输入原成员回执，复用集合资格并限制未支持指令的写前推进；写后仍交原owner控制。
 bool CanContinue(const execution_native::ExecutionGroupMember& member)
 {
@@ -36,8 +32,11 @@ bool CanStep(const execution_native::ExecutionGroupMember& member, execution_nat
 }
 
 namespace {
-constexpr std::array<const wchar_t*, 11> kTitles{L"PID", L"创建 FILETIME", L"执行站点", L"原生阶段", L"清退确认",
-    L"后端身份", L"停止组", L"事件序号", L"状态修订", L"原生错误", L"最近操作回执"};
+// 成员表全部列：A 组 = 进程名/PID/站点/状态，B 组 = 进程名/PID/映像路径/最近操作，其余列只能从表头右键勾选。
+constexpr std::array<const wchar_t*, 11> kTitles{L"进程名", L"PID", L"站点", L"状态", L"映像路径",
+    L"最近操作", L"启动时间", L"收尾确认", L"停止组", L"事件序号", L"系统错误码"};
+constexpr std::array<bool, 11> kPresetA{true, true, true, true, false, false, false, false, false, false, false}; // A 组列。
+constexpr std::array<bool, 11> kPresetB{true, true, false, false, true, true, false, false, false, false, false}; // B 组列。
 
 std::wstring Hex(std::uint64_t value)
 {
@@ -65,20 +64,20 @@ struct BatchEligibility {
     bool Continue() const { return validContinue && needsContinue; }
 };
 
+// 一个成员本次操作的结论：先写结果短词，内部分类与阶段放括号里。
+// 调用：OutcomeText(outcome)；返回如“已停下（already-held）”“完成”“失败（阶段，错误 5）”。
 std::wstring OutcomeText(const execution_native::ExecutionGroupOutcome& outcome)
 {
-    const std::string_view disposition = outcome.disposition ? outcome.disposition : "";
-    const auto label = disposition == "already-held" ? L"已持有停点" :
-        disposition == "already-running" ? L"已运行" : L"动作回执";
-    auto text = std::wstring(label) + L" / " + Widen(disposition) +
-        (outcome.actionAttempted ? L" / 已调用原会话" : L" / 未调用原会话");
-    if (outcome.actionAttempted) {
-        text += L" / " + Widen(outcome.control.stage ? outcome.control.stage : "") +
-            L" / Win32=" + std::to_wstring(outcome.control.win32Error);
-    }
-    return text;
+    const std::string_view disposition = outcome.disposition ? outcome.disposition : ""; // 内部分类。
+    if (disposition == "already-held") return L"本来已停下，未重复暂停（already-held）";
+    if (disposition == "already-running") return L"本来在运行，未重复继续（already-running）";
+    if (!outcome.actionAttempted) return L"未执行（" + Widen(disposition) + L"）";
+    const std::wstring stage = Widen(outcome.control.stage ? outcome.control.stage : ""); // 内部阶段。
+    if (outcome.control.win32Error == 0) return stage.empty() ? std::wstring(L"完成") : L"完成（" + stage + L"）";
+    return L"失败（" + stage + L"，错误 " + std::to_wstring(outcome.control.win32Error) + L"）";
 }
 
+// 成员在最近一次操作中的结论；没有操作时写“尚无操作”。
 std::wstring MemberOutcomeText(const execution_native::ExecutionGroupResult& result,
     const execution_native::ExecutionGroupMember& member)
 {
@@ -88,20 +87,49 @@ std::wstring MemberOutcomeText(const execution_native::ExecutionGroupResult& res
         return outcome.pid == member.site.pid && outcome.creationFileTime == member.site.creationFileTime;
     });
     if (found != operation.outcomes.end()) return OutcomeText(*found);
-    return operation.admitted ? L"本次未请求此成员" : L"整批前置核对未通过";
+    return operation.admitted ? L"本次未作用于此成员" : L"整批核对未通过，未执行";
 }
 
-std::array<std::wstring, 11> Cells(const execution_native::ExecutionGroupResult& result,
+// 成员状态短词：等待模块、已停下（断点/主动暂停/单步）、运行中或内部阶段。
+// 调用：MemberStateText(member)；返回给用户看的短词。
+std::wstring MemberStateText(const execution_native::ExecutionGroupMember& member)
+{
+    const auto& state = member.control;
+    if (state.breakpoint && state.breakpoint->waitingForModule) return L"等待模块加载";
+    if (execution_native::OwnedExecutionGroup::Matches(state, state)) {
+        return state.stopReason == execution_native::NativeStopReason::ManualPause ? L"已停下（主动暂停）" :
+            state.stopReason == execution_native::NativeStopReason::NativeStep ? L"已停下（单步）" : L"已停下（断点命中）";
+    }
+    if (state.step && state.step->state == execution_native::NativeStepState::Running) return L"单步中";
+    if (state.clean && !state.attached) return L"已结束";
+    if (state.attached) return L"运行中";
+    return L"未附加（" + Widen(state.stage ? state.stage : "") + L"）";
+}
+
+// 成员表一行的全部 11 列文字（按 kTitles 顺序）。
+// 调用：Cells(page, result, member)；会查询并缓存进程名与路径。
+std::array<std::wstring, 11> Cells(Page& page, const execution_native::ExecutionGroupResult& result,
     const execution_native::ExecutionGroupMember& member)
 {
     const auto& state = member.control;
-    return {std::to_wstring(member.site.pid), std::to_wstring(member.site.creationFileTime), SiteText(member.site),
-        state.breakpoint && state.breakpoint->waitingForModule ? L"等待模块加载" :
-            Widen(state.stage ? state.stage : ""), state.clean ? L"已结清" : L"未结清",
-        Widen(member.owner.backendInstanceId), state.group ? Widen(state.group->groupId) : L"无",
+    const auto& label = ResolveProcessLabel(page, member.site.pid, member.site.creationFileTime); // 名称与路径。
+    return {label.name.empty() ? std::wstring(L"未知进程") : label.name, std::to_wstring(member.site.pid),
+        SiteText(member.site), MemberStateText(member),
+        label.path.empty() ? std::wstring(L"未读到路径") : label.path, MemberOutcomeText(result, member),
+        Ui::FormatFileTimeLocal(member.site.creationFileTime), state.clean ? L"已收尾" : L"未收尾",
+        state.group ? Widen(state.group->groupId) : L"无",
         state.responsibility ? std::to_wstring(state.responsibility->event.serial) : L"无",
-        state.group ? std::to_wstring(state.group->stateRevision) : L"无", std::to_wstring(state.win32Error),
-        MemberOutcomeText(result, member)};
+        std::to_wstring(state.win32Error)};
+}
+
+// 草稿行（尚未启动）的 11 列文字；状态写“未启动”。
+// 调用：DraftCells(page, site)；会查询并缓存进程名与路径。
+std::array<std::wstring, 11> DraftCells(Page& page, const execution_native::ExecutionGroupSite& site)
+{
+    const auto& label = ResolveProcessLabel(page, site.pid, site.creationFileTime); // 名称与路径。
+    return {label.name.empty() ? std::wstring(L"未知进程") : label.name, std::to_wstring(site.pid), SiteText(site),
+        L"未启动（下一轮）", label.path.empty() ? std::wstring(L"未读到路径") : label.path, L"尚无操作",
+        Ui::FormatFileTimeLocal(site.creationFileTime), L"", L"", L"", L""};
 }
 
 void NativeText(std::wstring& text, const execution_native::NativeControlResult& state)
@@ -141,13 +169,12 @@ void NativeText(std::wstring& text, const execution_native::NativeControlResult&
         const auto& binding = *state.breakpoint;
         if (binding.imageWritePages)
         {
-            text += Label(L"\r\n绑定用途=映像页写", L"\r\nBinding purpose=image page write");
+            text += L"\r\n绑定用途=映像页写";
             if (binding.imageWrite)
             {
                 const auto& write = *binding.imageWrite; // 写前／写后字节只来自原owner快照，不重读目标。
-                text += Label(L"\r\n[映像写事务]", L"\r\n[Image write transaction]");
-                text += write.completed ? Label(L" 写后字节已读取", L" After-write bytes captured") :
-                    Label(L" 写入之前", L" Before writing");
+                text += L"\r\n[映像写事务]";
+                text += write.completed ? L" 写后字节已读取" : L" 写入之前";
                 text += L"\r\nsequence=" + std::to_wstring(write.sequence) + L" instruction=" + Hex(write.instructionAddress) +
                     L" fault=" + Hex(write.faultAddress) + L" writeAddress=" + Hex(write.writeAddress);
                 text += L"\r\nTID=" + std::to_wstring(write.tid) + L" creation=" + std::to_wstring(write.threadCreation) +
@@ -162,11 +189,10 @@ void NativeText(std::wstring& text, const execution_native::NativeControlResult&
                         if (!result.empty()) result += L" ";
                         result += item;
                     }
-                    return result.empty() ? std::wstring(Label(L"尚未取得", L"Not captured")) : result;
+                    return result.empty() ? std::wstring(L"尚未取得") : result;
                 };
-                text += std::wstring(Label(L"\r\n写前字节=", L"\r\nBefore bytes=")) + bytes(write.before);
-                text += std::wstring(Label(L"\r\n写后字节=", L"\r\nAfter bytes=")) +
-                    (write.completed ? bytes(write.after) : Label(L"尚未取得", L"Not captured"));
+                text += L"\r\n写前字节=" + bytes(write.before);
+                text += L"\r\n写后字节=" + (write.completed ? bytes(write.after) : std::wstring(L"尚未取得"));
             }
         }
         text += binding.waitingForModule ? L"\r\n等待模块加载；设点成功前没有执行覆盖。" : L""; // 与原实际绑定字段共用详情文档。
@@ -269,14 +295,16 @@ std::wstring SiteText(const execution_native::ExecutionGroupSite& site)
 {
     if (site.imageWritePages)
     {
-        return std::wstring(Label(L"映像页写 ", L"Image page write ")) + Hex(site.address) + L" / " +
-            std::to_wstring(site.rangeBytes) + Label(L" 字节", L" bytes"); // 列表不能把写范围标成NX执行。
+        return L"映像页写 " + Hex(site.address) + L" · " + std::to_wstring(site.rangeBytes) + L" 字节"; // 列表不能把写范围标成执行。
     }
-    if (site.address) return L"私有 " + Hex(site.address) + (site.rangeBytes ? L" / " + std::to_wstring(site.rangeBytes) + L" 字节NX范围" : L" / 单地址");
-    auto text = site.modulePath + (site.rva ? L" + " + Hex(*site.rva) : L" ! " + Widen(site.exactExport)); // 路径和站点保持原身份。
+    if (site.address) return L"私有地址 " + Hex(site.address) + (site.rangeBytes ? L" · 执行范围 " + std::to_wstring(site.rangeBytes) + L" 字节" : L" · 单地址");
+    // 模块站点只显示文件名 + 偏移或导出名；完整路径在“映像路径”列与详情里。
+    const auto slash = site.modulePath.find_last_of(L"\\/"); // 文件名起点。
+    const std::wstring file = slash == std::wstring::npos ? site.modulePath : site.modulePath.substr(slash + 1);
+    auto text = file + (site.rva ? L" + " + Hex(*site.rva) : L" ! " + Widen(site.exactExport));
     if (site.imageSha256)
     {
-        text += L" / 期望 SHA256 " + Widen(site.imageSha256->substr(0, 12)) + L"…"; // 列表简写，完整值在同源正文保留。
+        text += L" · 限定散列 " + Widen(site.imageSha256->substr(0, 12)) + L"…"; // 列表简写，完整值在技术信息。
     }
     return text;
 }
@@ -286,50 +314,82 @@ std::wstring GroupStateText(execution_native::ExecutionGroupState state)
     using State = execution_native::ExecutionGroupState;
     switch (state) {
     case State::Idle: return L"未启动";
-    case State::Active: return L"采集中";
-    case State::HeldPartial: return L"部分成员持有停点";
-    case State::HeldComplete: return L"全部成员各自持有停点";
-    case State::PartialFailure: return L"部分失败，成功成员仍保留";
-    case State::RecoveryRequired: return L"恢复责任未结清";
-    case State::Closing: return L"清退中";
-    case State::Closed: return L"已关闭";
+    case State::Active: return L"运行中";
+    case State::HeldPartial: return L"部分成员已停下";
+    case State::HeldComplete: return L"全部成员已停下";
+    case State::PartialFailure: return L"部分成员失败，其余仍在运行";
+    case State::RecoveryRequired: return L"需要恢复后才能结束";
+    case State::Closing: return L"正在收尾";
+    case State::Closed: return L"已结束";
     }
     return L"未知状态";
 }
 
 std::vector<int> SelectedRows(const Page& page)
 {
-    std::vector<int> rows;
+    // 只返回成员行；成员行在前、草稿行在后，下标不超过成员数。
+    std::vector<int> rows; // 所选成员行号。
     for (int row = ListView_GetNextItem(page.members, -1, LVNI_SELECTED); row >= 0;
         row = ListView_GetNextItem(page.members, row, LVNI_SELECTED))
         if (static_cast<std::size_t>(row) < page.shown.result.members.size()) rows.push_back(row);
     return rows;
 }
 
+std::vector<std::size_t> SelectedDraftRows(const Page& page)
+{
+    // 草稿行排在成员行之后；返回它们在 page.sites 中的下标。
+    std::vector<std::size_t> drafts; // 所选草稿下标。
+    const std::size_t memberCount = page.shown.result.members.size(); // 成员行数。
+    for (int row = ListView_GetNextItem(page.members, -1, LVNI_SELECTED); row >= 0;
+        row = ListView_GetNextItem(page.members, row, LVNI_SELECTED)) {
+        const auto index = static_cast<std::size_t>(row);
+        if (index >= memberCount && index - memberCount < page.sites.size()) drafts.push_back(index - memberCount);
+    }
+    return drafts;
+}
+
 void RebuildColumns(Page& page)
 {
+    // 按 visibleColumns 重建表头；行内容在下次 Refresh 时重填。
     Ui::ScopedListViewRedrawLock lock(page.members);
     Ui::ClearListViewColumns(page.members);
     page.columns.clear();
     page.displayedRows.clear();
     for (std::size_t i = 0; i < page.visibleColumns.size(); ++i) {
         if (!page.visibleColumns[i]) continue;
-        Ui::AddListViewColumn(page.members, {static_cast<int>(page.columns.size()), Ui::Scale(i == 2 ? 260 : i == 0 ? 72 : 160), LVCFMT_LEFT, kTitles[i]});
+        const int width = i == 2 || i == 4 ? 260 : i == 1 ? 64 : i == 5 ? 200 : 130; // 站点与路径更宽。
+        Ui::AddListViewColumn(page.members, {static_cast<int>(page.columns.size()), Ui::Scale(width),
+            i == 1 ? LVCFMT_RIGHT : LVCFMT_LEFT, kTitles[i]});
         page.columns.push_back(static_cast<int>(i));
     }
 }
 
+void ApplyColumnPreset(Page& page, ColumnPreset preset)
+{
+    // A/B 预设直接替换可见列；自定义只记状态，按钮都不着色。
+    page.preset_ = preset;
+    if (preset == ColumnPreset::A) page.visibleColumns = kPresetA;
+    if (preset == ColumnPreset::B) page.visibleColumns = kPresetB;
+    ::InvalidateRect(page.columnA, nullptr, TRUE);
+    ::InvalidateRect(page.columnB, nullptr, TRUE);
+    RebuildColumns(page);
+}
+
 void HeaderMenu(Page& page, POINT point)
 {
-    // 复用共享菜单构造/追踪入口，列身份固定，不借用当前显示位置。
-    std::vector<Ui::PopupMenuItem> items;
+    // 表头右键逐列勾选；进程名列固定显示。
+    std::vector<Ui::PopupMenuItem> items; // 每列一项。
     for (std::size_t i = 0; i < kTitles.size(); ++i)
-        items.push_back({static_cast<UINT>(59000 + i), kTitles[i], false, i != 0, page.visibleColumns[i]});
+        items.push_back(Ui::MakeMenuItem(static_cast<UINT>(59000 + i), kTitles[i], i != 0, L"始终显示"));
+    for (std::size_t i = 0; i < kTitles.size(); ++i) items[i].checked = page.visibleColumns[i];
     const auto selected = Ui::ShowPopupMenuForCommand(page.hwnd, point, items);
     if (selected > 59000 && selected < 59000 + kTitles.size()) {
         const auto index = selected - 59000;
         page.visibleColumns[index] = !page.visibleColumns[index];
-        ::SendMessageW(page.preset, CB_SETCURSEL, 2, 0);
+        page.preset_ = page.visibleColumns == kPresetA ? ColumnPreset::A :
+            page.visibleColumns == kPresetB ? ColumnPreset::B : ColumnPreset::Custom;
+        ::InvalidateRect(page.columnA, nullptr, TRUE);
+        ::InvalidateRect(page.columnB, nullptr, TRUE);
         RebuildColumns(page);
         Refresh(page);
     }
@@ -337,136 +397,130 @@ void HeaderMenu(Page& page, POINT point)
 
 void RefreshText(Page& page)
 {
+    // 技术信息正文：集合身份、归档、联停、API 与内存读取的完整字段；摘要在字段视图里。
     const auto& result = page.shown.result;
-    std::wstring text = L"执行集合=" + Widen(result.collectionId) + L"\r\n来源=本端原生执行所有者逐成员回读；非原子冻结\r\n采样 FILETIME=" +
-        std::to_wstring(page.shown.observedFileTime) + L"\r\n状态=" + GroupStateText(result.state) + L" clean=" + std::to_wstring(result.clean);
+    std::wstring text = L"执行组 ID=" + Widen(result.collectionId) + L"\r\n刷新于 " +
+        Ui::FormatFileTimeLocal(page.shown.observedFileTime) + L"（各成员分别读取，不是同一时刻）\r\n状态=" +
+        GroupStateText(result.state) + L"  已收尾=" + (result.clean ? L"是" : L"否");
     if (page.shown.archive.configured || !page.shown.archive.setup)
     {
-        // 原规范JSON同时供CLI响应与Qt字段文档使用；Light复制/导出只消费这一份完整正文。
-        const auto archive = Ksword::BehaviorAnalysis::DescribeExecutionGroupArchive(page.shown.archive); // 不访问当前PID或路径草稿。
-        text += L"\r\n\r\n[执行观察归档]\r\n" + Widen(Ksword::Evidence::WriteJson(archive));
+        // 规范 JSON 同时供 CLI 与 Qt 字段文档使用；Light 复制/导出只消费这一份完整正文。
+        const auto archive = Ksword::BehaviorAnalysis::DescribeExecutionGroupArchive(page.shown.archive);
+        text += L"\r\n\r\n[保存记录]\r\n" + Widen(Ksword::Evidence::WriteJson(archive));
     }
-    text += L"\r\n命中联停策略=" + std::wstring(result.holdPeersOnHit ? L"已启用" : L"未启用");
+    text += L"\r\n命中后暂停其他成员=" + std::wstring(result.holdPeersOnHit ? L"已启用" : L"未启用");
     if (result.peerHold)
     {
-        const auto& hold = *result.peerHold; // 原触发者与每项初始Pause回执；当前是否Held仍读上方成员状态。
-        text += L"\r\n\r\n[最近命中联停回执]\r\n触发owner=" + Widen(hold.triggerOwner.backendInstanceId) +
+        const auto& hold = *result.peerHold; // 原触发者与每项初始暂停结果；当前是否停下仍读成员状态。
+        text += L"\r\n\r\n[最近一次命中联停]\r\n触发成员后端=" + Widen(hold.triggerOwner.backendInstanceId) +
             L"\r\n触发事件=" + Widen(hold.triggerEvent.backendInstanceId) + L"/" + std::to_wstring(hold.triggerEvent.serial);
         for (const auto& outcome : hold.outcomes)
         {
-            text += L"\r\n成员=" + std::to_wstring(outcome.pid) + L"/" + std::to_wstring(outcome.creationFileTime) +
-                L" 分类=" + Widen(outcome.disposition) + L" 实际调用=" + std::to_wstring(outcome.actionAttempted);
-            NativeText(text, outcome.control); // 保留每项原生错误、暂停责任和绑定，不以第一项代表全集。
+            text += L"\r\n成员=" + ProcessIdentityText(page, outcome.pid, outcome.creationFileTime) +
+                L" 分类=" + Widen(outcome.disposition) + L" 实际调用=" + (outcome.actionAttempted ? L"是" : L"否");
+            NativeText(text, outcome.control); // 保留每项原生错误与暂停责任，不以第一项代表全集。
         }
     }
     if (page.shown.archive.api)
     {
-        text += FormatLightNativeSessionApi(*page.shown.archive.api); // 完整正文沿用现有源/覆盖/归档/清退字段。
-        text += L"\r\nAPI目标原owner=" + Widen(page.shown.archive.apiOwner.backendInstanceId);
-        text += L"\r\n[API采集前原成员]";
+        text += FormatLightNativeSessionApi(*page.shown.archive.api); // 沿用现有来源/覆盖/归档字段。
+        text += L"\r\nAPI 目标成员后端=" + Widen(page.shown.archive.apiOwner.backendInstanceId);
+        text += L"\r\n[API 采集前的成员状态]";
         NativeText(text, page.shown.archive.apiBefore);
-        text += L"\r\n[API采集后原成员]";
-        NativeText(text, page.shown.archive.apiAfter); // 后置回读缺失保持空值，不以旧Held冒充。
+        text += L"\r\n[API 采集后的成员状态]";
+        NativeText(text, page.shown.archive.apiAfter); // 后置读取缺失保持空值，不以旧状态冒充。
     }
     if (page.shown.archive.memory.capture || page.shown.archive.memory.receipt)
     {
-        text += L"\r\n[停点内存读取与归档]\r\n" + Widen(Ksword::Evidence::WriteJson(
-            Ksword::BehaviorAnalysis::DescribeExecutionGroupMemory(page.shown.archive.memory))); // 同源完整正文参与查找、复制和导出。
+        text += L"\r\n[内存读取与保存]\r\n" + Widen(Ksword::Evidence::WriteJson(
+            Ksword::BehaviorAnalysis::DescribeExecutionGroupMemory(page.shown.archive.memory)));
     }
     if (page.shown.apiStartup)
     {
-        text += FormatLightNativeSessionApiProgress(*page.shown.apiStartup); // 同一250ms展示周期读取在途进度。
+        text += FormatLightNativeSessionApiProgress(*page.shown.apiStartup);
     }
     if (page.shown.apiCheckpoint && page.shown.apiRules)
     {
-        // 与写入停点共用同一份完整正文，不维护另一套字段或重求规则。
         text += FormatLightNativeSessionApiCheckpoint(*page.shown.apiCheckpoint, *page.shown.apiRules);
     }
-    const bool fields = ::SendMessageW(page.textMode, CB_GETCURSEL, 0, 0) == 0;
-    if (fields) {
-        // 草稿选择与右侧活成员分开显示；用户编辑输入不会改写此处已经保存的站点来源。
-        const auto draftIndex = ::SendMessageW(page.draft, CB_GETCURSEL, 0, 0); // 只定位保存草稿，不授活控制权。
-        if (draftIndex >= 0 && static_cast<std::size_t>(draftIndex) < page.sites.size())
+
+    // 显示方式：0 = 摘要（字段视图）、1 = 所选成员技术信息、2 = 最近操作结果。
+    const auto mode = ::SendMessageW(page.textMode, CB_GETCURSEL, 0, 0);
+    if (mode != 2) {
+        // 所选草稿：保存的站点与证据来源，编辑表单不会改写这里。
+        for (const auto draftIndex : SelectedDraftRows(page))
         {
-            const auto& site = page.sites[static_cast<std::size_t>(draftIndex)]; // 完整期望值随保存项保留。
-            text += L"\r\n\r\n选中草稿=" + std::to_wstring(site.pid) + L" / " + std::to_wstring(site.creationFileTime) +
-                L"\r\n草稿执行站点=" + SiteText(site) +
-                L"\r\n草稿期望映像 SHA256=" + (site.imageSha256 ? Widen(*site.imageSha256) : L"未指定");
-            text += L"\r\n冻结断点定义ID=" + Widen(site.definitionId); // 原草稿引用，不冒充已激活。
-            for (const auto& origin : page.evidenceDrafts) // 手动改站点后不再显示不匹配的旧来源。
+            const auto& site = page.sites[draftIndex];
+            text += L"\r\n\r\n草稿 " + ProcessIdentityText(page, site.pid, site.creationFileTime) +
+                L"\r\n站点=" + SiteText(site) +
+                L"\r\n限定映像 SHA256=" + (site.imageSha256 ? Widen(*site.imageSha256) : L"未指定");
+            text += L"\r\n断点定义 ID=" + Widen(site.definitionId);
+            for (const auto& origin : page.evidenceDrafts)
             {
                 if (site.pid == origin.pid && site.creationFileTime == origin.creationFileTime &&
                     !site.imageWritePages && site.address == origin.address && site.rangeBytes == origin.rangeBytes)
                 {
-                    text += L"\r\n[草稿证据来源]\r\nprojectId=" + Widen(origin.projectId) +
-                        L"\r\nsampleId=" + Widen(origin.sampleId) + L"\r\nraw-native=" + std::to_wstring(origin.nativeOrdinal) +
-                        L"\r\nSHA256=" + Widen(origin.nativeSha256); // 同一正文供搜索、复制和导出。
+                    text += L"\r\n[草稿来源]\r\n项目 ID=" + Widen(origin.projectId) +
+                        L"\r\n采样 ID=" + Widen(origin.sampleId) + L"\r\n采样数据段=" + std::to_wstring(origin.nativeOrdinal) +
+                        L"\r\nSHA256=" + Widen(origin.nativeSha256);
                 }
             }
         }
         if (page.shown.apiTransfers)
         {
-            // 原文本详情保留搜索、复制与导出；共享格式化器不把候选升级为执行证据。
             text += ApiTransferProgress(*page.shown.apiTransfers);
         }
+
+        // 所选成员：冻结站点、条件统计与完整原生字段。
         const auto selected = SelectedRows(page);
-        if (selected.empty()) text += L"\r\n请选择成员查看冻结站点、原生身份和完整票据。";
+        if (selected.empty() && SelectedDraftRows(page).empty()) text += L"\r\n选择成员查看完整字段。";
         for (const auto index : selected) {
             const auto& member = result.members[static_cast<std::size_t>(index)];
-            text += L"\r\n\r\n成员 " + std::to_wstring(member.site.pid) + L" / " + std::to_wstring(member.site.creationFileTime) +
-                L"\r\n冻结站点=" + SiteText(member.site) + L"\r\n冻结条件=" + member.site.conditionSource +
-                L"\r\nowner sample=" + Widen(member.owner.sampleId) + L" session=" + Widen(member.owner.sessionId) +
-                L" epoch=" + Widen(member.owner.epoch) + L" backend=" + Widen(member.owner.backendInstanceId) +
-                L"\r\n初次附加受理=" + std::to_wstring(member.attachAccepted) + L" 条件 true/false/unknown=" +
-                std::to_wstring(member.condition.trueCount) + L"/" + std::to_wstring(member.condition.falseCount) + L"/" + std::to_wstring(member.condition.unknownCount);
-            text += L"\r\n最近操作回执=" + MemberOutcomeText(result, member);
-            text += L"\r\n冻结期望映像 SHA256=" + (member.site.imageSha256 ? Widen(*member.site.imageSha256) : L"未指定"); // 与实际装载文件测量值分列。
-            text += L"\r\n已核对冻结断点定义ID=" + Widen(member.site.definitionId); // 原worker启动前已核对的sample引用。
+            text += L"\r\n\r\n成员 " + ProcessIdentityText(page, member.site.pid, member.site.creationFileTime) +
+                L"\r\n站点=" + SiteText(member.site) + L"\r\n命中条件=" + member.site.conditionSource +
+                L"\r\n后端 采样=" + Widen(member.owner.sampleId) + L" 会话=" + Widen(member.owner.sessionId) +
+                L" 代次=" + Widen(member.owner.epoch) + L" 实例=" + Widen(member.owner.backendInstanceId) +
+                L"\r\n首次附加已受理=" + (member.attachAccepted ? L"是" : L"否") + L" 条件 真/假/未知=" +
+                std::to_wstring(member.condition.trueCount) + L"/" + std::to_wstring(member.condition.falseCount) + L"/" +
+                std::to_wstring(member.condition.unknownCount);
+            text += L"\r\n最近操作=" + MemberOutcomeText(result, member);
+            text += L"\r\n限定映像 SHA256=" + (member.site.imageSha256 ? Widen(*member.site.imageSha256) : L"未指定");
+            text += L"\r\n已核对断点定义 ID=" + Widen(member.site.definitionId);
             if (member.condition.last) {
-                const auto& last = *member.condition.last; // 条件账独立于最近控制动作，关闭后也不隐藏自动继续失败。
-                text += L"\r\n最近条件 event=" + std::to_wstring(last.event.serial) + L" group=" + Widen(last.groupId) +
-                    L" revision=" + std::to_wstring(last.stateRevision) + L" truth=" + std::to_wstring(static_cast<int>(last.evaluation.truth)) +
-                    L" releaseError=" + std::to_wstring(last.releaseError);
-                text += last.evaluation.truth == Ksword::BehaviorAnalysis::Rules::Truth::True
-                    ? Label(L"\r\n最近条件结论：真", L"\r\nLatest condition result: True")
-                    : last.evaluation.truth == Ksword::BehaviorAnalysis::Rules::Truth::False
-                        ? Label(L"\r\n最近条件结论：假", L"\r\nLatest condition result: False")
-                        : Label(L"\r\n最近条件结论：未知", L"\r\nLatest condition result: Unknown");
+                const auto& last = *member.condition.last; // 条件统计独立于最近控制动作。
+                text += L"\r\n最近条件 事件=" + std::to_wstring(last.event.serial) + L" 停止组=" + Widen(last.groupId) +
+                    L" 修订=" + std::to_wstring(last.stateRevision) + L" 释放错误=" + std::to_wstring(last.releaseError);
+                text += last.evaluation.truth == Ksword::BehaviorAnalysis::Rules::Truth::True ? L"\r\n最近条件结论：真" :
+                    last.evaluation.truth == Ksword::BehaviorAnalysis::Rules::Truth::False ? L"\r\n最近条件结论：假" :
+                    L"\r\n最近条件结论：未知";
                 if (last.evaluation.fault != Ksword::BehaviorAnalysis::Rules::EvaluationFault::None) {
-                    text += std::wstring(Label(L"\r\n条件求值故障=", L"\r\nCondition evaluation fault=")) +
-                        Widen(Ksword::BehaviorAnalysis::Rules::EvaluationFaultId(last.evaluation.fault));
+                    text += L"\r\n条件求值故障=" + Widen(Ksword::BehaviorAnalysis::Rules::EvaluationFaultId(last.evaluation.fault));
                 }
-                // 三值与释放分别显示；Unknown保留、自动继续成功和释放未确认不能互相替代。
+                // 三值与释放分别显示；未知保留，自动继续成功和未确认不能互相替代。
                 if (last.failureStage) {
-                    text += std::wstring(Label(L"\r\n自动继续未确认=", L"\r\nAutomatic continuation unconfirmed=")) +
-                        Widen(last.failureStage) + L" Win32=" + std::to_wstring(last.releaseError);
+                    text += L"\r\n自动继续未确认=" + Widen(last.failureStage) + L" 错误 " + std::to_wstring(last.releaseError);
                 } else if (last.release == execution_native::ReleaseResult::Continued) {
-                    text += Label(L"\r\n已自动继续", L"\r\nAutomatically continued");
+                    text += L"\r\n已自动继续";
                 }
             }
             NativeText(text, member.control);
         }
     } else if (result.operation) {
+        // 最近一次操作：每个成员的结果与当时状态。
         const auto& operation = *result.operation;
-        text += L"\r\n\r\n最近显式操作（不被Query替换） action=" + std::to_wstring(static_cast<int>(operation.action)) +
-            L" admitted=" + std::to_wstring(operation.admitted) + L"\r\nstage=" + Widen(operation.stage ? operation.stage : "") +
-            L" Win32=" + std::to_wstring(operation.win32Error) + L"\r\n操作回执 FILETIME=" + std::to_wstring(page.shown.operationFileTime);
+        text += L"\r\n\r\n最近操作（刷新不会替换）动作码=" + std::to_wstring(static_cast<int>(operation.action)) +
+            L" 已受理=" + (operation.admitted ? L"是" : L"否") + L"\r\n阶段=" + Widen(operation.stage ? operation.stage : "") +
+            L" 错误 " + std::to_wstring(operation.win32Error) + L"\r\n操作时间 " + Ui::FormatFileTimeLocal(page.shown.operationFileTime);
         for (const auto& outcome : operation.outcomes) {
-            text += L"\r\n\r\n请求成员 " + std::to_wstring(outcome.pid) + L" / " + std::to_wstring(outcome.creationFileTime) +
-                L"\r\n成员操作结果=" + OutcomeText(outcome);
-            const auto member = std::find_if(result.members.begin(), result.members.end(), [&](const auto& item)
-            {
-                return item.site.pid == outcome.pid && item.site.creationFileTime == outcome.creationFileTime;
-            }); // 使用原集合冻结站点，不用下一轮草稿替换本次结果的期望散列。
-            if (member != result.members.end())
-            {
-                text += L"\r\n冻结期望映像 SHA256=" + (member->site.imageSha256 ? Widen(*member->site.imageSha256) : L"未指定");
-            }
+            text += L"\r\n\r\n成员 " + ProcessIdentityText(page, outcome.pid, outcome.creationFileTime) +
+                L"\r\n结果=" + OutcomeText(outcome);
             if (!outcome.actionAttempted)
-                text += L"\r\n以下为原会话回读快照；本成员未产生新的暂停或释放回执。";
+                text += L"\r\n以下为当时读取的状态；本成员没有执行新的暂停或继续。";
             NativeText(text, outcome.control);
         }
-    } else text += L"\r\n尚无显式操作回执。";
+    } else text += L"\r\n尚无操作结果。";
+
+    // 内容变化时才重写，保留选区与滚动位置。
     if (text != page.document) {
         DWORD selectionStart = 0, selectionEnd = 0;
         ::SendMessageW(page.text, EM_GETSEL, reinterpret_cast<WPARAM>(&selectionStart), reinterpret_cast<LPARAM>(&selectionEnd));
@@ -476,31 +530,39 @@ void RefreshText(Page& page)
         ::SendMessageW(page.text, EM_SETSEL, selectionStart, selectionEnd);
         ::SendMessageW(page.text, EM_LINESCROLL, 0, firstLine - ::SendMessageW(page.text, EM_GETFIRSTVISIBLELINE, 0, 0));
     }
+    RefreshSummary(page);
 }
 
 void Refresh(Page& page)
 {
+    // 记下所选与焦点行的身份（成员与草稿分开），重建后按身份恢复。
     const auto selected = SelectedRows(page);
-    const int focused = ListView_GetNextItem(page.members, -1, LVNI_FOCUSED);
-    std::optional<std::pair<std::uint32_t, std::uint64_t>> focusedIdentity;
-    if (focused >= 0 && static_cast<std::size_t>(focused) < page.shown.result.members.size()) {
-        const auto& site = page.shown.result.members[static_cast<std::size_t>(focused)].site;
-        focusedIdentity = std::pair{site.pid, site.creationFileTime};
-    }
-    std::vector<std::pair<std::uint32_t, std::uint64_t>> identities;
+    const auto selectedDrafts = SelectedDraftRows(page);
+    std::vector<std::pair<std::uint32_t, std::uint64_t>> identities; // 所选成员身份。
     for (const auto row : selected) {
         const auto& site = page.shown.result.members[static_cast<std::size_t>(row)].site;
         identities.emplace_back(site.pid, site.creationFileTime);
     }
-    page.shown = page.session.ReadStatus(); // 只复制worker快照，不查询系统或原生owner。
-    std::vector<std::vector<std::wstring>> nextRows;
+    std::vector<std::pair<std::uint32_t, std::uint64_t>> draftIdentities; // 所选草稿身份。
+    for (const auto index : selectedDrafts) {
+        draftIdentities.emplace_back(page.sites[index].pid, page.sites[index].creationFileTime);
+    }
+    page.shown = page.session.ReadStatus(); // 只复制 worker 快照，不查询系统或原生 owner。
+
+    // 成员行在前、草稿行（未启动）在后。
+    std::vector<std::vector<std::wstring>> nextRows; // 新的表格行。
     for (const auto& member : page.shown.result.members) {
-        const auto cells = Cells(page.shown.result, member);
+        const auto cells = Cells(page, page.shown.result, member);
         std::vector<std::wstring> visible;
         for (const auto column : page.columns) visible.push_back(cells[static_cast<std::size_t>(column)]);
         nextRows.push_back(std::move(visible));
     }
-    // 相同状态不重建清单，保留键盘多选锚点及列宽，不按固定成员数裁剪。
+    for (const auto& site : page.sites) {
+        const auto cells = DraftCells(page, site);
+        std::vector<std::wstring> visible;
+        for (const auto column : page.columns) visible.push_back(cells[static_cast<std::size_t>(column)]);
+        nextRows.push_back(std::move(visible));
+    }
     if (nextRows != page.displayedRows) {
         page.publishing = true;
         Ui::ScopedListViewRedrawLock lock(page.members);
@@ -510,109 +572,80 @@ void Refresh(Page& page)
             Ui::InsertListViewTextRow(page.members, nextRows[static_cast<std::size_t>(row)]);
             if (std::find(identities.begin(), identities.end(), std::pair{member.site.pid, member.site.creationFileTime}) != identities.end())
                 ListView_SetItemState(page.members, row, LVIS_SELECTED, LVIS_SELECTED);
-            if (focusedIdentity && *focusedIdentity == std::pair{member.site.pid, member.site.creationFileTime})
-                ListView_SetItemState(page.members, row, LVIS_FOCUSED, LVIS_FOCUSED);
+            ++row;
+        }
+        for (const auto& site : page.sites) {
+            Ui::InsertListViewTextRow(page.members, nextRows[static_cast<std::size_t>(row)]);
+            if (std::find(draftIdentities.begin(), draftIdentities.end(), std::pair{site.pid, site.creationFileTime}) != draftIdentities.end())
+                ListView_SetItemState(page.members, row, LVIS_SELECTED, LVIS_SELECTED);
             ++row;
         }
         page.displayedRows = std::move(nextRows);
         page.publishing = false;
     }
-    if (page.shown.identityRevision != page.identityRevision) {
-        page.identityRevision = page.shown.identityRevision;
-        page.identityPid = page.shown.identityPid;
-        page.identityCreation = page.shown.identityCreation;
-        if (page.identityPid) {
-            const auto message = L"回读 PID=" + std::to_wstring(page.identityPid) + L" creation=" + std::to_wstring(page.identityCreation) +
-                L" Win32=" + std::to_wstring(page.shown.identityError);
-            ::SetWindowTextW(page.identity, message.c_str());
-            // 不把返回较晚的身份覆盖到另一个PID或用户已填写的创建时间。
-            if (page.identityCreation && InputText(page.inputs[Pid]) == std::to_wstring(page.identityPid) && InputText(page.inputs[Creation]).empty())
-                ::SetWindowTextW(page.inputs[Creation], std::to_wstring(page.identityCreation).c_str());
-            Layout(page); // 身份回执按实际换行高度排版，保留参数滚动责任。
-        }
+
+    // 停下后预填读取起点：只在读取起点为空、单选成员且有命中地址时填写一次。
+    const auto rows = SelectedRows(page);
+    const auto* state = rows.size() == 1 ? &page.shown.result.members[static_cast<std::size_t>(rows.front())].control : nullptr;
+    if (state && state->breakpointHit && InputText(page.memoryInputs[0]).empty()) {
+        ::SetWindowTextW(page.memoryInputs[0], Ui::FormatAddress(state->breakpointHit->address).c_str());
     }
+
+    // 资格：后台状态、所选成员、授权与保存位置。
     const bool ready = page.shown.active && !page.shown.busy && !page.retiring;
     const bool controls = ready && !page.shown.closing;
-    const bool autoSave = ::SendMessageW(page.autoSaveExecution, BM_GETCHECK, 0, 0) == BST_CHECKED; // Start前的自动归档草稿。
-    const bool openProject = ::SendMessageW(page.openProject, BM_GETCHECK, 0, 0) == BST_CHECKED; // 显式已有项目模式，不能猜测路径存在性。
-    const bool directoryMissing = InputText(page.projectDirectory).empty(); // 草稿目录为空时不允许依赖项目的启动。
-    const bool archiveReady = !(autoSave || openProject) || !directoryMissing; // 与原worker附加前的Prepare约束一致。
-    const auto rows = SelectedRows(page);
+    const bool authorized = ::SendMessageW(page.authorized, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const bool autoSave = ::SendMessageW(page.autoSaveExecution, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const bool openProject = ::SendMessageW(page.openProject, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const bool archiveReady = !(autoSave || openProject) || !InputText(page.projectDirectory).empty();
     BatchEligibility all, subset;
     for (const auto& member : page.shown.result.members) all.Include(member);
     for (const auto row : rows) subset.Include(page.shown.result.members[static_cast<std::size_t>(row)]);
-    ::EnableWindow(page.start, controls && page.shown.canStart && archiveReady && !page.sites.empty() &&
-        ::SendMessageW(page.authorized, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    ::EnableWindow(page.appendMembers, controls && execution_native::OwnedExecutionGroup::CanAppendMembers(page.shown.result) &&
-        ::SendMessageW(page.authorized, BM_GETCHECK, 0, 0) == BST_CHECKED); // 原核心资格，失败清退时不扩张责任。
-    ::EnableWindow(page.identify, controls);
-    ::EnableWindow(page.projectDirectory, controls && page.shown.canStart); // 活writer不跟随路径草稿变化。
+    ::EnableWindow(page.start, controls && page.shown.canStart && archiveReady && !page.sites.empty() && authorized);
+    ::EnableWindow(page.appendMembers, controls && execution_native::OwnedExecutionGroup::CanAppendMembers(page.shown.result) && authorized);
+    ::EnableWindow(page.projectDirectory, controls && page.shown.canStart); // 运行中不跟随路径草稿变化。
     ::EnableWindow(page.openProject, controls && page.shown.canStart);
-    ::EnableWindow(page.holdPeersOnHit, controls && page.shown.canStart); // 运行中只显示Start冻结的策略。
-    ::EnableWindow(page.autoSaveExecution, controls && page.shown.canStart); // 后续参数编辑不得热改自动保存。
+    ::EnableWindow(page.useProject, controls && page.shown.canStart);
+    ::EnableWindow(page.holdPeersOnHit, controls && page.shown.canStart); // 运行中只显示启动时锁定的策略。
+    ::EnableWindow(page.autoSaveExecution, controls && page.shown.canStart);
     ::EnableWindow(page.query, !page.retiring && (!page.shown.active || (ready && !page.shown.canStart)));
-    const auto queryTitle = page.shown.active ? L"刷新原集合" : L"重试后台会话";
+    const auto queryTitle = page.shown.active ? L"刷新状态" : L"重试后台会话";
     if (InputText(page.query) != queryTitle) ::SetWindowTextW(page.query, queryTitle);
     ::EnableWindow(page.continueAll, controls && all.Continue());
     ::EnableWindow(page.continueSelected, controls && subset.Continue());
     ::EnableWindow(page.pauseAll, controls && all.Pause());
     ::EnableWindow(page.pauseSelected, controls && subset.Pause());
-    const auto* state = rows.size() == 1 ? &page.shown.result.members[static_cast<std::size_t>(rows.front())].control : nullptr;
     ::EnableWindow(page.addRange, controls && state && ::SendMessageW(page.siteMode, CB_GETCURSEL, 0, 0) != 1 &&
-        execution_native::OwnedExecutionGroup::CanAddRangeMember(
-        page.shown.result.members[static_cast<std::size_t>(rows.front())]));
-    const auto* member = state ? &page.shown.result.members[static_cast<std::size_t>(rows.front())] : nullptr; // 唯一所选原成员。
+        execution_native::OwnedExecutionGroup::CanAddRangeMember(page.shown.result.members[static_cast<std::size_t>(rows.front())]));
+    const auto* member = state ? &page.shown.result.members[static_cast<std::size_t>(rows.front())] : nullptr; // 唯一所选成员。
     ::EnableWindow(page.stepInto, controls && member && CanStep(*member, execution_native::NativeStepMode::Into));
     ::EnableWindow(page.stepOver, controls && member && CanStep(*member, execution_native::NativeStepMode::OverCall));
     ::EnableWindow(page.stepOut, controls && member && CanStep(*member, execution_native::NativeStepMode::Out));
     ::EnableWindow(page.cancelStep, controls && state && state->step && state->step->state == execution_native::NativeStepState::Running);
     ::EnableWindow(page.saveExecution, controls && state && page.shown.archive.writerHeld &&
         (execution_native::NativeExecutionFromOwnedStop(*state).has_value() ||
-            execution_native::NativeImageWriteFromOwnedStop(*state).has_value())); // 两种原证据独立归档，不把写事务升级为执行。
-    const bool apiAllowed = controls && state && page.shown.archive.writerHeld && state->attached; // 不要求目标继续或命中条件通过。
+            execution_native::NativeImageWriteFromOwnedStop(*state).has_value())); // 两种记录独立保存。
+    const bool apiAllowed = controls && state && page.shown.archive.writerHeld && state->attached;
     ::EnableWindow(page.captureApi, apiAllowed || (page.shown.apiCapturing && !page.retiring && !page.shown.closing));
-    ::SetWindowTextW(page.captureApi, page.shown.apiCapturing
-        ? Label(L"停止同采样API", L"Stop same-sample API") : Label(L"采集同采样API", L"Capture same-sample API"));
-    const bool memoryAllowed = controls && state && execution_native::OwnedExecutionGroup::Matches(*state, *state); // 条件不通过也可只读原停点。
-    ::EnableWindow(page.readMemory, memoryAllowed);
-    for (const auto input : page.memoryInputs)
-    {
-        ::EnableWindow(input, controls); // 范围是待执行草稿，不跟随后来选区重写旧结果。
-    }
-    const auto& memory = page.shown.archive.memory; // 保存资格取实际读取及本轮writer，与当前选择分开。
+    const auto apiTitle = page.shown.apiCapturing ? L"停止采集 API" : L"采集 API";
+    if (InputText(page.captureApi) != apiTitle) ::SetWindowTextW(page.captureApi, apiTitle);
+    ::EnableWindow(page.readMemory, controls && state && execution_native::OwnedExecutionGroup::Matches(*state, *state));
+    for (const auto input : page.memoryInputs) ::EnableWindow(input, controls);
+    const auto& memory = page.shown.archive.memory; // 保存取最近一次读取，与当前选择无关。
     ::EnableWindow(page.saveMemory, controls && page.shown.archive.writerHeld && !memory.appendBlocked &&
         memory.capture && memory.capture->snapshot && memory.capture->snapshot->round &&
         !memory.capture->snapshot->round->pages.empty());
-    for (const auto input : page.apiInputs)
-    {
-        ::EnableWindow(input, apiAllowed); // 草稿编辑不改变已经开始的采集身份。
-    }
+    ::EnableWindow(page.apiPicker, apiAllowed);
+    ::EnableWindow(page.apiInputs[2], apiAllowed);
     ::EnableWindow(page.close, page.shown.active && !page.shown.closedClean);
-    auto status = GroupStateText(page.shown.result.state) + L" / 成员 " + std::to_wstring(page.shown.result.members.size()) +
-        L" / 草稿 " + std::to_wstring(page.sites.size()) + (page.shown.busy ? L" / 后台处理中" : L"") +
-        (page.shown.closing ? L" / 清退未结清，可再次清退" : L"");
-    if (!page.error.empty()) status += L"\r\n" + page.error;
-    if (page.shown.canStart && !archiveReady)
-    {
-        // 明确禁用原因，不把尚未执行的归档配置错误呈现为目标控制失败。
-        status += autoSave ? L"\r\n自动保存执行观察需要项目目录。" : L"\r\n打开项目并新建采样需要项目目录。";
-    }
-    if (!page.shown.diagnostic.empty()) status += L"\r\n" + page.shown.diagnostic;
-    if (!page.shown.archive.setup || (page.shown.archive.saved && !page.shown.archive.saved->status))
-    {
-        const auto& failure = !page.shown.archive.setup ? page.shown.archive.setup : page.shown.archive.saved->status; // 存储诊断与控制结果分列。
-        status += L"\r\n执行观察归档 / " + Widen(failure.detail) + L" / Win32 " + std::to_wstring(failure.nativeError);
-    }
-    if (page.shown.archive.memberSetup && !*page.shown.archive.memberSetup)
-    {
-        const auto& failure = *page.shown.archive.memberSetup; // 与旧成员保存失败分开，不释放旧writer。
-        status += L"\r\n追加表单目标到本轮集合 / " + Widen(failure.detail) + L" / Win32 " + std::to_wstring(failure.nativeError);
-    }
-    if (page.shown.archive.autoSaveStopped)
-    {
-        status += L"\r\n自动保存已停止；原控制状态不变，请查看归档回执。";
-    }
-    if (InputText(page.status) != status) ::SetWindowTextW(page.status, status.c_str());
+    ::EnableWindow(page.remove, !SelectedDraftRows(page).empty());
+    ::EnableWindow(page.loadDraft, SelectedDraftRows(page).size() == 1);
+    UpdateStatusLine(page);
     RefreshText(page);
+    if (page.errorControl) {
+        page.parameters.Reveal(page.errorControl); // 校验失败后聚焦出错的输入框。
+        ::SetFocus(page.errorControl);
+        page.errorControl = nullptr;
+    }
 }
 }

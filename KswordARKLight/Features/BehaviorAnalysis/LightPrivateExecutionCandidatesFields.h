@@ -34,6 +34,7 @@ struct LightPrivateExecutionCandidatesContext {
     std::wstring projectDirectory; // 当前原archive路径。
     std::shared_ptr<const LightPrivateExecutionCandidatesView> view; // 最近请求及成功页共享值。
     std::wstring diagnostic; // 在途或异常诊断，不覆盖旧成功页。
+    std::uint64_t committedSegments = 0; // 当前采样已提交的 API 记录段数；候选页据此读取全部段，0 表示还没有。
 };
 
 struct LightPrivateExecutionCandidateSelection {

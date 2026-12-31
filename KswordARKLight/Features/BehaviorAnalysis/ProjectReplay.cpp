@@ -1,5 +1,7 @@
 #include "ProjectReplay.h"
 #include "RecordedProcessNames.h"
+#include "ReplayStatusText.h" // 导出结果复用读取诊断的用户文案。
+#include "../../Ui/TimeFormat.h" // 回调预览的来源时间显示为本地时间。
 
 #include "../../../KswordCLI/BehaviorAnalysis/Project/ProjectApiCheckpoint.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Project/ProjectEtwCheckpoint.h"
@@ -92,9 +94,14 @@ ProjectReplayEvidence ReadCallbackProjectReplay(const Project::ProjectDocument& 
             Archive::kRecordHeaderBytes + sizeof(event));
         row.callback = CallbackReplayObservation{event.sequence, source.inlineOffset, static_cast<std::uint32_t>(sizeof(event)),
             event.originatingProcessId, event.originatingThreadId, event.targetProcessId, event.targetThreadId, event.timeUtc100ns};
-        row.preview = L"回调上下文 PID/TID 提示：" + hint(row.callback->contextPid) + L" / " + hint(row.callback->contextTid) +
-            L"\r\n目标 PID/TID 提示：" + hint(row.callback->targetPid) + L" / " + hint(row.callback->targetTid) +
-            L"\r\n来源时间（FILETIME）：" + (event.timeUtc100ns > 0 ? std::to_wstring(event.timeUtc100ns) : L"未知") +
+        // 来源时间显示为本地时间，原值放在括号里供核对；其余字段为预览原样。
+        const auto sourceTime = event.timeUtc100ns > 0
+            ? Ui::FormatFileTimeLocalPrecise(static_cast<std::uint64_t>(event.timeUtc100ns)) +
+                L"（原值 " + std::to_wstring(event.timeUtc100ns) + L"）"
+            : std::wstring(L"未知"); // 回调来源记录的事件时间。
+        row.preview = L"回调发生时的 PID/TID（仅供参考）：" + hint(row.callback->contextPid) + L" / " + hint(row.callback->contextTid) +
+            L"\r\n目标 PID/TID（仅供参考）：" + hint(row.callback->targetPid) + L" / " + hint(row.callback->targetTid) +
+            L"\r\n来源时间：" + sourceTime +
             L"\r\n内联原包字节偏移：" + std::to_wstring(row.callback->inlineOffset) +
             L"    原包长度：" + std::to_wstring(row.callback->inlineBytes) + L" B";
     }
@@ -626,172 +633,8 @@ ProjectReplayEvidence ReadEtwProjectReplay(const Project::ProjectDocument& proje
 
 } // namespace
 
-std::wstring CallbackReplayDetails(const CallbackReplayBatch& batch) {
-    const auto ascii = [](std::string_view text) { return std::wstring(text.begin(), text.end()); };
-    const auto count = [](std::optional<std::uint64_t> value) { return value ? std::to_wstring(*value) : L"未知"; };
-    const auto& end = batch.end;
-    using Project::CallbackBatchState;
-    const wchar_t* state = L"未知";
-    switch (end.state) {
-    case CallbackBatchState::CaughtUp: state = L"已到本次快照上界"; break;
-    case CallbackBatchState::MoreAvailable: state = L"还有后续记录"; break;
-    case CallbackBatchState::SnapshotRace: state = L"快照竞态"; break;
-    case CallbackBatchState::NotRead: break;
-    }
-    return L"来源（归档声明）：" + ascii(Project::kProjectCallbackSourceId) +
-        L"    来源代次：" + ascii(batch.plan.sourceEpoch) +
-        L"\r\n来源游标（请求后 / 下次 / 快照上界）：" + std::to_wstring(batch.plan.afterSequence) + L" / " +
-        std::to_wstring(end.nextSequence) + L" / " + std::to_wstring(end.latestSequence) + L" · " + state +
-        L"\r\n原生返回 / 请求上限：" + std::to_wstring(end.returnedCount) + L" / " + std::to_wstring(batch.plan.maxRecords) +
-        L"    环覆盖丢失：" + count(end.lostBeforeFirst) + L"    环累计丢弃：" + count(end.droppedCount) +
-        L"\r\n采集覆盖：未知。PID/TID 仅是提示；进程、线程实例以及写入、执行和跨进程归因均未核验。" +
-        L"\r\nraw 段 SHA-256：" + ascii(batch.prefixSha256) + L"\r\n";
-}
-
-std::wstring ReplayDiagnosticText(const SegmentEvidence& evidence) {
-    if (evidence.diagnostic == kCallbackProjectOnly) return L"请打开此回调归档所属的工程并选择对应采样";
-    auto text = std::wstring(evidence.diagnostic.begin(), evidence.diagnostic.end()) + L" @ " +
-        std::to_wstring(evidence.failureOffset) + L" B";
-    if (evidence.systemError) text += L" (Win32 " + std::to_wstring(evidence.systemError) + L")";
-    return text;
-}
-
-static std::wstring RawCheckpointExtent(const ReplayCheckpoint& checkpoint) {
-    return L"raw/" + std::to_wstring(checkpoint.lastVerifiedOrdinal) + L" " + std::to_wstring(checkpoint.rawEnd) + L" B";
-}
-
-// 只有核验后的合作计划能够替换既有的被动 API 回放名称。
-static const wchar_t* ApiCheckpointName(const ReplayCheckpoint& checkpoint) {
-    return checkpoint.apiArchiveSource == Ksword::Evidence::ApiMonitorArchiveSource::CooperativePipe ? L"合作 API" : L"被动 API";
-}
-
-std::wstring DescribeReplayCheckpoint(const ReplayCheckpoint& checkpoint, const SegmentEvidence& evidence) {
-    if (evidence.nativeHistoryOnly)
-    {
-        const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE; // 混合原生lane不统称执行历史。
-        return chinese ? L"当前采样仅显示已核验的原生历史。" : L"This sample displays verified native history only.";
-    }
-    const bool api = checkpoint.kind == ReplayCheckpointKind::PassiveApi;
-    if (checkpoint.state == CheckpointState::Verified) {
-        auto status = api ? std::wstring(ApiCheckpointName(checkpoint)) + L" 终态检查点已验证 · " + RawCheckpointExtent(checkpoint) :
-            L"终态检查点已验证 · records/" + std::to_wstring(checkpoint.lastVerifiedOrdinal) +
-            L" " + std::to_wstring(checkpoint.recordsEnd) + L" B";
-        if (evidence.fileBytes > evidence.decodedPrefixBytes) status += L" · raw 尾部未纳入";
-        return status;
-    }
-    if (checkpoint.state == CheckpointState::Pending || checkpoint.state == CheckpointState::Partial) {
-        auto status = L"已核验至第 " + std::to_wstring(checkpoint.lastVerifiedOrdinal) + L" 段 · 第 " +
-            std::to_wstring(checkpoint.pendingOrdinal) +
-            (checkpoint.state == CheckpointState::Pending ? L" 段检查点尚未发布" : L" 段核验失败 · " + ReplayDiagnosticText(evidence));
-        if (api) status += std::wstring(L" · ") + ApiCheckpointName(checkpoint) + L" " + RawCheckpointExtent(checkpoint);
-        return status;
-    }
-    return {};
-}
-
-std::wstring DescribeReplayPreview(const ReplayCheckpoint& checkpoint, const SegmentEvidence& evidence) {
-    if (evidence.nativeHistoryOnly)
-    {
-        const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE; // 同一历史树保留异常和继续回执类型。
-        return chinese ? L" · 原生历史，原始段坐标见下方历史树"
-            : L" · Native history; original segment coordinates are shown in the history tree below";
-    }
-    std::wstring text;
-    if (checkpoint.state == CheckpointState::PreviewLimited) {
-        text = L" · 已核验首段，点击回放可读取后续段";
-    } else if (checkpoint.state == CheckpointState::NotPublished) {
-        text = evidence.apiClues ? L" · API 导入尾记已核验" : L" · 仅查看 raw 段，未发布终态检查点";
-    } else if (checkpoint.state == CheckpointState::Verified) {
-        text = L" · 首段终态检查点已核验";
-    }
-    if (checkpoint.kind == ReplayCheckpointKind::PassiveApi) {
-        text += std::wstring(L" · ") + ApiCheckpointName(checkpoint) + L" " + RawCheckpointExtent(checkpoint);
-    }
-    if (!evidence.diagnostic.empty()) text += L" · 部分可读 · " + ReplayDiagnosticText(evidence);
-    return text;
-}
-
-std::wstring DescribeMixedReplay(const ProjectReplayEvidence& evidence) {
-    const bool hasNetwork = evidence.network &&
-        (evidence.network->checkpoint.ordinal || !evidence.network->status);
-    if (!evidence.mixedEtw && !hasNetwork) return {};
-    const auto describe = [](const wchar_t* label, const wchar_t* path, const ReplayCheckpoint& checkpoint,
-                             const SegmentEvidence& raw) {
-        std::wstring text = label;
-        if (checkpoint.lastVerifiedOrdinal) {
-            text += std::wstring(L" · ") + path + L"/" + std::to_wstring(checkpoint.lastVerifiedOrdinal) + L" · " +
-                std::to_wstring(checkpoint.rawEnd) + L" B";
-        } else {
-            text += L" · 无已核验段";
-        }
-        switch (checkpoint.state) {
-        case CheckpointState::Verified: text += L" · 终态检查点已验证"; break;
-        case CheckpointState::PreviewLimited: text += L" · 已核验首段"; break;
-        case CheckpointState::Pending:
-            text += L" · 第 " + std::to_wstring(checkpoint.pendingOrdinal) + L" 段检查点尚未发布"; break;
-        case CheckpointState::Partial:
-            text += L" · 第 " + std::to_wstring(checkpoint.pendingOrdinal) + L" 段核验失败 · " + ReplayDiagnosticText(raw); break;
-        case CheckpointState::NotPublished: text += L" · 旧档未发布检查点"; break;
-        default: break;
-        }
-        if (!raw.diagnostic.empty() && checkpoint.state != CheckpointState::Partial &&
-            checkpoint.state != CheckpointState::Pending)
-        {
-            text += L" · " + ReplayDiagnosticText(raw);
-        }
-        if (raw.fileBytes > raw.decodedPrefixBytes) text += L" · 未纳入未提交尾部";
-        return text;
-    };
-    const auto primaryName = evidence.checkpoint.kind == ReplayCheckpointKind::PassiveApi ?
-        ApiCheckpointName(evidence.checkpoint) : L"主流";
-    auto text = describe(primaryName, L"raw", evidence.checkpoint, evidence.raw);
-    if (evidence.mixedEtw)
-    {
-        text += L"\r\n" + describe(L"ETW", L"raw-etw", evidence.mixedEtw->checkpoint, evidence.mixedEtw->raw);
-    }
-    return text;
-}
-
-// 网络段末记仅说明本段结束，不能替代 API/ETW 的采样终态或声明没有通信。
-std::wstring DescribeNetworkReplay(const Project::ProjectNetworkReplay& evidence)
-{
-    const auto ascii = [](std::string_view text) { return std::wstring(text.begin(), text.end()); };
-    const auto& checkpoint = evidence.checkpoint;
-    const auto state = !evidence.status ? (checkpoint.ordinal ? L"部分可读" : L"核验失败") : evidence.previewLimited ? L"预览受限" :
-        checkpoint.ordinal ? L"已核验" : L"未发布";
-    std::wstring text = L"raw-network · " + std::wstring(state) + L" · " + std::to_wstring(checkpoint.ordinal) +
-        L" / " + std::to_wstring(evidence.totalRecords);
-    if (evidence.canceled)
-    {
-        return text + L" · 读取已取消，本次窗口未发布";
-    }
-    if (checkpoint.ordinal)
-    {
-        text += L" · " + std::to_wstring(checkpoint.endOffset) + L" B · 末序号 " +
-            std::to_wstring(checkpoint.lastSequence) + L" · 窗口 " + std::to_wstring(evidence.records.size()) + L" · " +
-            ascii(checkpoint.source.sourceId) + L" · " + ascii(checkpoint.stopReason) +
-            L"\r\n最近网络段损失 · 队列丢弃 " +
-            std::to_wstring(checkpoint.loss.queueDropped) + L" · 来源缺口 " +
-            std::to_wstring(checkpoint.loss.sourceLost) + L" · 未量化来源丢失：" +
-            (checkpoint.loss.sourceLossUnquantified ? L"是" : L"否");
-        if (!evidence.totalRecords) text += L" · 已核验空网络归档，不证明目标没有通信";
-        if (checkpoint.loss.queueCounterSaturated || checkpoint.loss.sourceCounterSaturated)
-        {
-            text += L" · 损失计数已饱和";
-        }
-    }
-    else
-    {
-        text += L" · 无已核验提交（未采集或首段尚未发布）";
-    }
-    if (!evidence.status)
-    {
-        text += L"\r\n网络第 " + std::to_wstring(evidence.failedOrdinal) + L" 段核验失败 · " +
-            ascii(ReplayDiagnostic(evidence.status)) + L" · Win32 " + std::to_wstring(evidence.status.nativeError);
-    }
-    if (evidence.previewLimited) text += L" · 已达到本次预览段上限，点击回放读取后续段";
-    return text;
-}
+// 回调批次详情、读取诊断文字与各 Describe*Replay 状态文字已移到 ReplayStatusText.cpp，
+// 本文件只保留读取、校验与导出逻辑。
 
 bool IsProjectReplayManifest(const std::wstring& path) {
     const auto name = std::filesystem::path(path).filename().wstring(); // 只比较最终分量。
@@ -1006,16 +849,16 @@ std::wstring ExportArchivedFile(const ProjectReplayRequest& request, const Proje
         status = Project::ExportFileArtifact(project, request.sampleId, artifact.ordinal, destination,
             xorEncoded ? "ksword" : "", digest);
     }
-    const auto source = L"采样 " + std::wstring(request.sampleId.begin(), request.sampleId.end()) +
-        L" · raw-file/" + std::to_wstring(artifact.ordinal);
+    // 结果先写结论（成功的目标路径或失败原因），采样数据位置与内部码放在末尾。
+    const auto location = L"采样数据 raw-file/" + std::to_wstring(artifact.ordinal); // 技术信息：文件在采样里的位置。
     if (!status)
     {
-        const auto detail = ReplayDiagnostic(status);
-        return source + L" · 导出失败：" + std::wstring(detail.begin(), detail.end()) +
-            L" · Win32 " + std::to_wstring(status.nativeError);
+        auto failure = DescribeReplayDiagnostic(ReplayDiagnostic(status), 0, status.nativeError); // 失败原因与建议。
+        failure.technical = location + L"，" + failure.technical;
+        return L"导出文件失败：" + FormatReplayDiagnostic(failure);
     }
-    return source + (xorEncoded ? L" · 已按ASCII ksword循环XOR导出：" : L" · 已导出原始归档字节：") +
-        destination + L"\r\nSHA256：" + std::wstring(digest.begin(), digest.end());
+    return (xorEncoded ? L"已导出文件（内容已用“ksword”循环异或编码）：" : L"已导出文件：") +
+        destination + L"\r\nSHA-256：" + std::wstring(digest.begin(), digest.end()) + L"（" + location + L"）";
 }
 
 } // namespace Ksword::Features::BehaviorAnalysis

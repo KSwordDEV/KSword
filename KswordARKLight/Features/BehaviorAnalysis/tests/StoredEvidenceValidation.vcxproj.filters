@@ -3,7 +3,6 @@
   <ItemGroup>
     <ClCompile Include="StoredEvidenceValidation.cpp" />
     <ClCompile Include="ProjectReplayValidation.cpp" />
-    <ClCompile Include="..\..\..\..\tools\behavior_analysis_validation\light\NetworkReplayValidation.cpp" />
     <ClCompile Include="..\StoredEvidence.cpp" />
     <ClCompile Include="..\RecordedProcessNames.cpp" />
     <ClCompile Include="..\..\..\..\shared\usermode\backend\monitor\EtwEventModel.cpp" />

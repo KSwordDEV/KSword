@@ -8,6 +8,19 @@
 
 namespace Ksword::Features::BehaviorAnalysis {
 
+// 关系图节点的类型，决定画布上的颜色与图例。
+enum class RelationNodeKind {
+    Group,   // 分组（树根、关联对的父项、页面追加的“行为规则”分组）。
+    Process, // 进程或线程对象（创建者、新进程、来源进程、回调注册者等）。
+    Record,  // 一条记录（API 调用、原生执行、网络记录、落地文件）。
+    RuleHit  // 页面追加的行为规则命中。
+};
+
+// ClassifyRelationNode 按关系树节点保存的 lParam 判断节点类型。
+// 调用方式：ClassifyRelationNode(item.lParam)；只看编码，不读取节点文字或快照。
+// 页面追加的“行为规则”分组（负值）与命中叶（-1000000 以下）也能识别。
+RelationNodeKind ClassifyRelationNode(LPARAM value);
+
 // 原生底部候选树只消费已核验快照；不读取归档，不访问目标进程。
 class ApiTransferCandidateTree final {
 public:

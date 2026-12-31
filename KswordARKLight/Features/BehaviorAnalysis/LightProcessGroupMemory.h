@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 #include <memory>
 #include <optional>
 #include <string>
@@ -61,6 +62,17 @@ struct LightProcessGroupMemoryProjectView {
 bool PrepareHeldMemoryRequest(const process_group_native::ProcessGroupResult& group, const process_group_native::ProcessGroupTarget& target,
     std::string_view trackingEpoch, const std::wstring& baseText, const std::wstring& bytesText,
     process_group_native::ProcessMemorySnapshotRequest& out, LightMemoryInputRejection& rejection);
+
+// 把输入解析失败转成给用户看的中文原因，内部阶段名放在末尾括号里。
+// 调用：LightMemoryInputRejectionText(rejection)；入参 rejection：PrepareHeldMemoryRequest 输出的失败；
+// 返回：如“读取起点不能为 0（lightMemoryBaseZero）”；stage 为 None 时返回空串。
+// 断点页（DataWatchPage）与进程集合页共用，避免各页各写一套映射。
+std::wstring LightMemoryInputRejectionText(const LightMemoryInputRejection& rejection);
+
+// 把项目操作结果转成中文原因；原始错误名、内部阶段与系统错误码放在末尾括号里。
+// 调用：LightProjectResultText(result)；入参 result：ProjectDocument 系列函数的返回值；
+// 返回：成功时“成功”，失败时如“目标文件夹已存在项目（AlreadyExists / create，错误 183）”。
+std::wstring LightProjectResultText(const project::ProjectResult& result);
 
 // 成功页原字节预览的每页上限；完整原字节仍只保存在快照与归档中，预览仅用于字段文本。
 inline constexpr std::size_t kLightMemoryPreviewBytesPerPage = 256;

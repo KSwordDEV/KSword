@@ -1,7 +1,10 @@
 #include "ApiTransferCandidateTree.h"
 #include "RecordedProcessNames.h"
+#include "ReplayStatusText.h" // 原生历史与文件读取失败复用读取诊断的用户文案。
 #include "../../../KswordCLI/BehaviorAnalysis/Project/ProjectNativeExecution.h"
 
+#include "../../Ui/AddressInput.h" // 地址一律 0x 十六进制。
+#include "../../Ui/TimeFormat.h" // 进程写成“名称 (PID) · 启动于 …”。
 #include "../../Ui/Controls.h"
 #include "../../Ui/ListViewUtil.h"
 #include "../../Ui/Theme.h"
@@ -106,36 +109,57 @@ std::wstring NetworkEndpointText(NetworkFamily family, const NetworkEndpointMeta
     return ipv6 ? L"[" + std::wstring(address) + L"]:" + port : std::wstring(address) + L":" + port;
 }
 
-// 网络记录的 PID 归属等级必须原样可见，弱线索不冒充强进程实例。
+// 网络记录的进程归属方式：强实例不加说明，弱线索写明推断来源，不冒充强进程实例。
 const wchar_t* NetworkAttributionText(NetworkFlowMetadata::ProcessAttribution attribution)
 {
     switch (attribution)
     {
-    case NetworkFlowMetadata::ProcessAttribution::VerifiedInstance: return L"已核验进程实例";
-    case NetworkFlowMetadata::ProcessAttribution::EndpointTableHint: return L"端口表 PID 线索";
-    case NetworkFlowMetadata::ProcessAttribution::NativePidHint: return L"原生 PID 线索";
+    case NetworkFlowMetadata::ProcessAttribution::VerifiedInstance: return L"";
+    case NetworkFlowMetadata::ProcessAttribution::EndpointTableHint: return L"（按端口表推断）";
+    case NetworkFlowMetadata::ProcessAttribution::NativePidHint: return L"（仅 PID 线索）";
     }
-    return L"未知";
+    return L"（归属未知）";
 }
 
-// 输入已核验网络行，输出保留原 raw-network 坐标的紧凑叶标题。
-std::wstring NetworkLeafText(const EvidenceRecord& row, std::uint32_t streamKind)
+// 输入已采名称与 PID，返回节点里的进程写法“名称 (PID)”；名称缺失时写“PID n”。
+// 调用：ProcessName(L"notepad.exe", 1234)。入参：名称（可空）、PID。返回：一行文字。
+std::wstring ProcessName(const std::wstring& name, std::uint64_t processId)
+{
+    return name.empty() ? L"PID " + std::to_wstring(processId) : name + L" (" + std::to_wstring(processId) + L")";
+}
+
+// 输入名称索引与强实例，返回“名称 (PID) · 启动于 …”；启动时间为 0 时写“启动时间未知”。
+// 调用：ProcessIdentityLabel(names, pid, creation)。只读当前快照的已采资料。
+std::wstring ProcessIdentityLabel(const RecordedProcessNames& names, std::uint64_t processId, std::uint64_t creation)
+{
+    const auto name = creation ? names.name({static_cast<std::uint32_t>(processId), creation}) : std::wstring(); // 强实例才查名称。
+    return ProcessName(name, processId) + L" · " + Ui::FormatStartedAt(creation);
+}
+
+// 输入已核验网络行，输出“协议 方向 · 本地 → 远端 · 进程”叶标题；采样数据位置放在末尾括号。
+// streamKind 只参与恢复选择的定位键，不再显示。
+std::wstring NetworkLeafText(const EvidenceRecord& row, std::uint32_t /*streamKind*/)
 {
     const auto& record = *row.network;
     const auto& flow = record.flow.observation;
     const auto transport = flow.transport == NetworkTransport::Tcp ? L"TCP" : L"UDP";
     const auto family = flow.family == NetworkFamily::IPv6 ? L"IPv6" : L"IPv4";
     const auto direction = flow.direction == NetworkDirection::Outbound ? L"出站" : L"入站";
-    const std::wstring lane = record.source.sourceId.empty() ? std::wstring(L"unknown") :
-        std::wstring(record.source.sourceId.begin(), record.source.sourceId.end());
     const auto directory = row.lane == RawEvidenceLane::NetworkTraffic ? L"raw-network" :
         row.lane == RawEvidenceLane::MixedEtw ? L"raw-etw" : L"raw";
-    return L"网络来源：" + std::wstring(directory) + L" stream/" + std::to_wstring(streamKind) + L" lane/" + lane + L" segment/" +
-        std::to_wstring(record.segmentOrdinal) + L" #" +
-        std::to_wstring(record.flow.recordSequence) + L" @" + std::to_wstring(record.flow.recordOffset) + L" · " + transport + L"/" +
-        family + L" " + direction + L" · " + NetworkEndpointText(flow.family, flow.sourceField) + L" → " +
-        NetworkEndpointText(flow.family, flow.destinationField) + L" · PID " + std::to_wstring(flow.processId) +
-        L"（" + NetworkAttributionText(flow.processAttribution) + L"）";
+    std::wstring name; // 已保存的映像名，只用于展示。
+    if (record.processImage && !record.processImage->name.empty())
+    {
+        const auto& utf8 = record.processImage->name; // UTF-8 名称，按共享方式转换。
+        const int count = ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+        name.assign(static_cast<std::size_t>((std::max)(0, count)), L'\0');
+        if (count > 0) ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), name.data(), count);
+    }
+    return std::wstring(transport) + L"/" + family + L" " + direction + L" · " +
+        NetworkEndpointText(flow.family, flow.sourceField) + L" → " + NetworkEndpointText(flow.family, flow.destinationField) +
+        L" · " + ProcessName(name, flow.processId) + NetworkAttributionText(flow.processAttribution) +
+        L"（" + directory + L"/" + std::to_wstring(record.segmentOrdinal) + L" #" +
+        std::to_wstring(record.flow.recordSequence) + L"）";
 }
 
 // 输入原行，输出真实坐标，不使用当前表格下标。
@@ -156,16 +180,14 @@ NetworkKey NetworkCoordinate(const EvidenceRecord& row, std::uint32_t streamKind
         {row.lane, record.segmentOrdinal, record.flow.recordSequence, record.flow.recordOffset}};
 }
 
-// 输入双方原行与角色，输出同一 TreeView 中可定位的叶项标题。
+// 输入双方原行与角色，输出“角色：API（raw/段 #序号）”叶标题；kind 是候选类型，请求不冒充执行。
 std::wstring LeafText(const EvidenceRecord& row, bool write, int kind)
 {
-    const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE; // AACR1新标签与详情共用当前界面语言。
-    const wchar_t* role = write ? L"写入：raw/" : kind == 6 ? chinese ? L"回调进入前观察：raw/" : L"Callback pre-entry observation: raw/"
-        : kind == 5 ? chinese ? L"上下文恢复请求：raw/" : L"Context restore request: raw/"
-        : kind == 4 ? L"恢复线程请求：raw/" : kind == 3 ? L"范围请求：raw/" : kind == 2 ? L"上下文请求：raw/"
-        : kind == 1 ? L"APC 入队：raw/" : L"线程创建：raw/"; // kind 是候选类型，请求不冒充执行。
-    return std::wstring(role) + std::to_wstring(row.segmentOrdinal) + L" #" +
-        std::to_wstring(row.sequence) + L" · " + row.apiClue;
+    const wchar_t* role = write ? L"写入" : kind == 6 ? L"回调进入前观察" : kind == 5 ? L"上下文恢复请求"
+        : kind == 4 ? L"恢复线程请求" : kind == 3 ? L"内存范围请求" : kind == 2 ? L"设置上下文请求"
+        : kind == 1 ? L"APC 入队" : L"创建线程"; // 节点角色名称。
+    return std::wstring(role) + L"：" + row.apiClue + L"（raw/" + std::to_wstring(row.segmentOrdinal) + L" #" +
+        std::to_wstring(row.sequence) + L"）";
 }
 
 // 输入无损协议整数，输出无前缀大写十六进制地址；零值仍保留为零。
@@ -174,6 +196,31 @@ std::wstring HexNumber(std::uint64_t value)
     std::wostringstream text; // 独立格式化器，不改变后续叶项的数字格式。
     text << std::uppercase << std::hex << value;
     return text.str();
+}
+
+// 原生观察阶段的界面名称；未登记的阶段保留原值。
+// 调用：ObservationLabel("instruction-completed")。返回：中文阶段名。
+std::wstring ObservationLabel(const std::string& stage)
+{
+    if (stage == "instruction-completed") return L"指令执行完成";
+    if (stage == "execution-enter-attempt") return L"尝试进入执行";
+    if (stage == "image-page-write-before") return L"映像页写入前";
+    if (stage == "image-page-write-completed") return L"映像页写入完成";
+    return std::wstring(stage.begin(), stage.end());
+}
+
+// 文件落地状态的界面名称；未登记的状态保留原值。
+// 调用：FileStateLabel(file.state)。返回：中文状态。
+std::wstring FileStateLabel(const std::string& state)
+{
+    if (state == "sampled") return L"已保存";
+    if (state == "path-unavailable") return L"路径不可用";
+    if (state == "changed") return L"读取期间被修改";
+    if (state == "too-large") return L"文件过大，未保存";
+    if (state == "unreadable") return L"无法读取";
+    if (state == "reading") return L"读取未完成";
+    if (state == "failed") return L"读取失败";
+    return std::wstring(state.begin(), state.end());
 }
 
 // 输入已归档字节数组，按原顺序显示两位十六进制值；任一值非法时不拼造摘要。
@@ -206,50 +253,38 @@ std::wstring ImageWriteBytesText(const Ksword::Evidence::JsonValue* value)
 // 输入历史来源文档，输出阶段、事务号和已存字节摘要；不会查询进程或目标内存。
 std::wstring NativeObservationText(const Ksword::Evidence::NativeExecutionHistoryEntry& entry)
 {
-    const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE; // 新历史摘要沿用当前Win32界面的语言。
     const auto* native = entry.sourceDocument.find("native"); // 唯一原生现场文档。
     if (native && Ksword::BehaviorAnalysis::IsNativeImageLoadJournalDocument(*native))
     {
         // 与详情标题保持同一记录身份；卸载或关闭日志不是执行停点。
-        return chinese ? L"映像装载终态日志" : L"Image-load terminal journal";
+        return L"映像加载结束记录";
     }
     if (native && Evidence::IsNativeExceptionDocument(*native))
     {
         const auto* type = native->find("kind"); // 同格式模块的精确种类，不借执行阶段推断异常。
         std::string kind; // 原异常事实与真实继续回执分别显示。
         const bool continuation = type && type->tryGetString(kind) && kind == "native-exception-continuation-v1";
-        return continuation ? chinese ? L"原生异常继续回执" : L"Native exception continuation receipt"
-            : chinese ? L"原生异常历史" : L"Native exception history";
+        return continuation ? L"原生异常的继续处理记录" : L"原生异常历史";
     }
     const auto* observation = native ? native->find("observation") : nullptr; // 归档的观察阶段。
     std::string stage; // 不按API请求名称猜测原生观察类型。
     if (!observation || !observation->tryGetString(stage))
     {
-        return chinese ? L"独立原生观察" : L"Independent native observation";
-    }
-    if (stage == "instruction-completed")
-    {
-        return chinese ? L"已观察指令完成" : L"Instruction completion observed";
-    }
-    if (stage == "execution-enter-attempt")
-    {
-        return chinese ? L"已观察执行入口尝试" : L"Execution entry attempt observed";
+        return L"原生观察";
     }
     if (stage != "image-page-write-before" && stage != "image-page-write-completed")
     {
-        return chinese ? L"独立原生观察" : L"Independent native observation";
+        return stage == "instruction-completed" || stage == "execution-enter-attempt" ? ObservationLabel(stage) : L"原生观察";
     }
 
+    // 映像页写入：阶段、事务号、写入地址与宽度、写前写后字节。
     const auto* write = native->find("imageWrite"); // 与执行完成事实分栏保存的写事务。
     const auto* sequenceField = write ? write->find("sequence") : nullptr; // 写前与写后共同引用的事务序号。
     std::uint64_t sequence = 0; // 仅显示协议中实际存在的事务身份。
-    std::wstring text = chinese
-        ? stage == "image-page-write-before" ? L"映像页写入前" : L"映像页写入完成"
-        : stage == "image-page-write-before" ? L"Image-page write before" : L"Image-page write completed"; // 保留阶段区别。
+    std::wstring text = ObservationLabel(stage); // 保留写前/写后阶段区别。
     if (sequenceField && sequenceField->tryGetU64(sequence))
     {
-        text += chinese ? L" · 写事务 " + std::to_wstring(sequence)
-            : L" · write transaction " + std::to_wstring(sequence);
+        text += L" · 写入事务 " + std::to_wstring(sequence);
     }
 
     const auto* addressField = write ? write->find("writeAddress") : nullptr; // 只显示实际写地址，不替换成指令IP。
@@ -258,24 +293,22 @@ std::wstring NativeObservationText(const Ksword::Evidence::NativeExecutionHistor
     std::uint64_t width = 0; // 已记录宽度，未知时不显示。
     if (addressField && widthField && addressField->tryGetU64(address) && widthField->tryGetU64(width))
     {
-        text += chinese ? L" · 地址 0x" + HexNumber(address) + L" / " + std::to_wstring(width) + L" 字节"
-            : L" · address 0x" + HexNumber(address) + L" / " + std::to_wstring(width) + L" bytes";
+        text += L" · 地址 0x" + HexNumber(address) + L" / " + std::to_wstring(width) + L" 字节";
     }
 
-    const auto* supportedField = write ? write->find("advanceSupported") : nullptr; // 解码器对受控推进的原始判断。
-    bool supported = false; // 缺失字段不冒充可推进。
+    const auto* supportedField = write ? write->find("advanceSupported") : nullptr; // 解码器能否自动越过这次写入。
+    bool supported = false; // 缺失字段不冒充可越过。
     if (supportedField && supportedField->tryGetBool(supported) && !supported)
     {
         const auto* errorField = write->find("decodeError"); // 不支持时保留原始解码错误码。
         std::uint64_t error = 0; // 归档中的真实错误码。
         if (errorField && errorField->tryGetU64(error))
         {
-            text += chinese ? L" · 不支持推进（解码错误 " + std::to_wstring(error) + L"）"
-                : L" · controlled advance unsupported (decode error " + std::to_wstring(error) + L")";
+            text += L" · 无法自动越过此写入（解码错误 " + std::to_wstring(error) + L"）";
         }
         else
         {
-            text += chinese ? L" · 不支持受控推进" : L" · controlled advance unsupported";
+            text += L" · 无法自动越过此写入";
         }
     }
     else if (write)
@@ -284,11 +317,11 @@ std::wstring NativeObservationText(const Ksword::Evidence::NativeExecutionHistor
         const auto after = ImageWriteBytesText(write->find("after")); // 写后快照原值。
         if (!before.empty())
         {
-            text += chinese ? L" · 写前 " + before : L" · before " + before;
+            text += L" · 写前 " + before;
         }
         if (!after.empty())
         {
-            text += chinese ? L" · 写后 " + after : L" · after " + after;
+            text += L" · 写后 " + after;
         }
     }
     return text;
@@ -317,10 +350,39 @@ LPARAM NodeValue(HWND tree, HTREEITEM node)
 
 } // namespace
 
+// 按节点编码判断类型：负值是分组，-1000000 以下是页面追加的规则命中，正值按各角色的编码区间区分。
+RelationNodeKind ClassifyRelationNode(LPARAM value)
+{
+    constexpr LPARAM kPageBehaviorLeaf = -1000000; // 页面行为规则命中叶的编码上界（BehaviorAnalysisPage 定义）。
+    if (value <= kPageBehaviorLeaf)
+    {
+        return RelationNodeKind::RuleHit;
+    }
+    if (value <= 0)
+    {
+        return RelationNodeKind::Group; // 分类根与关联对父项。
+    }
+    // 进程创建与回调观察的三角色：0/1 为进程或线程，2 为记录。
+    if (value >= kCallbackEntryLeaf)
+    {
+        return (value - kCallbackEntryLeaf) % 3 == 2 ? RelationNodeKind::Record : RelationNodeKind::Process;
+    }
+    if (value >= kProcessCreateLeaf)
+    {
+        return (value - kProcessCreateLeaf) % 3 == 2 ? RelationNodeKind::Record : RelationNodeKind::Process;
+    }
+    // 来源进程与文件来源进程是进程对象，其余正值都是记录。
+    if (value >= kSourceLeaf)
+    {
+        return RelationNodeKind::Process;
+    }
+    return RelationNodeKind::Record;
+}
+
 // 输入现有工作台宿主与通知 ID，创建原生树；调用方用 hwnd 检查结果。
 void ApiTransferCandidateTree::Create(HWND parent, int id)
 {
-    hwnd_ = ::CreateWindowExW(0, WC_TREEVIEWW, L"写入与请求候选", WS_CHILD | WS_TABSTOP |
+    hwnd_ = ::CreateWindowExW(0, WC_TREEVIEWW, L"关系树", WS_CHILD | WS_TABSTOP |
         TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS | TVS_INFOTIP,
         0, 0, 0, 0, parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), ::GetModuleHandleW(nullptr), nullptr);
     ::SendMessageW(hwnd_, WM_SETFONT, reinterpret_cast<WPARAM>(Ui::SystemUIFont()), FALSE);
@@ -474,13 +536,14 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
                 {
                     for (auto node = actor; node; node = TreeView_GetChild(hwnd_, node))
                     {
-                        const auto value = NodeValue(hwnd_, node); // 创建对象或详情的独立角色值。
-                        const auto index = static_cast<std::size_t>((value - kProcessCreateLeaf) / 3);
-                        if (value >= kProcessCreateLeaf && index < processCreates_.size() &&
+                        // createValue：创建对象或详情的独立角色值（与外层选中节点的 value 区分，避免 C4456 遮蔽）。
+                        const auto createValue = NodeValue(hwnd_, node);
+                        const auto index = static_cast<std::size_t>((createValue - kProcessCreateLeaf) / 3);
+                        if (createValue >= kProcessCreateLeaf && index < processCreates_.size() &&
                             (TreeView_GetItemState(hwnd_, node, TVIS_EXPANDED) & TVIS_EXPANDED))
                         {
                             expandedProcessCreates.emplace(Coordinate(processCreates_[index]),
-                                static_cast<int>((value - kProcessCreateLeaf) % 3));
+                                static_cast<int>((createValue - kProcessCreateLeaf) % 3));
                         }
                     }
                 }
@@ -529,6 +592,12 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
         const auto name = processNames.name(instance); // UTF-8沿共享转换器转为原生窗口文字。
         return name.empty() ? std::wstring{} : L" · " + name;
     };
+    // 输入 PID 与启动时间，返回节点里的“名称 (PID)”；启动时间未知时不按 PID 猜名称。
+    const auto processLabel = [&processNames](std::uint64_t processId, std::uint64_t creation)
+    {
+        const auto name = creation ? processNames.name({static_cast<std::uint32_t>(processId), creation}) : std::wstring();
+        return ProcessName(name, processId);
+    };
     if (evidence)
     {
         files_ = evidence->fileArtifacts; // list只携带元数据，图更新不触发文件或进程读取。
@@ -559,10 +628,13 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
                 networkRecords_.push_back(row); // 仅复制当前不可变快照中已核验的网络行。
             }
         }
+        // 三类写入关联：标题写“调用进程 → 目标进程”，地址一律 0x 十六进制。
         for (const auto& pair : evidence->transferCandidates)
         {
             candidates_.push_back({pair.write, pair.threadCreate, 0,
-                L"来源声明候选 · PID " + std::to_wstring(pair.link.actorPid) + L" → " + std::to_wstring(pair.link.targetPid)});
+                processLabel(pair.link.actorPid, pair.link.actorCreationFileTime) + L" → " +
+                processLabel(pair.link.targetPid, pair.link.targetCreationFileTime) +
+                L" · 线程入口 " + Ui::FormatAddress(pair.link.requestedStartAddress)});
             candidates_.back().sourceIdentity = RelationSources(pair.link.write, pair.link.threadCreate); // 创建双方独立来源。
             candidates_.back().writeSha256 = pair.writeSha256; // 写入与请求分别消费共享读侧已核验摘要。
             candidates_.back().requestSha256 = pair.requestSha256;
@@ -570,9 +642,9 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
         for (const auto& pair : evidence->apcTransferCandidates)
         {
             candidates_.push_back({pair.write, pair.queue, 1,
-                L"APC 来源声明候选 · PID " + std::to_wstring(pair.link.actorPid) + L" → " +
-                std::to_wstring(pair.link.targetPid) + L" / TID " + std::to_wstring(pair.link.targetTid) +
-                L" · 请求例程 " + std::to_wstring(pair.link.requestedRoutineAddress)});
+                processLabel(pair.link.actorPid, pair.link.actorCreationFileTime) + L" → " +
+                processLabel(pair.link.targetPid, pair.link.targetCreationFileTime) + L" · TID " +
+                std::to_wstring(pair.link.targetTid) + L" · 例程 " + Ui::FormatAddress(pair.link.requestedRoutineAddress)});
             candidates_.back().sourceIdentity = RelationSources(pair.link.write, pair.link.queue); // APC请求不能借用写入方代次。
             candidates_.back().writeSha256 = pair.writeSha256; // 跨段写入保持原写入缓存提供的摘要。
             candidates_.back().requestSha256 = pair.requestSha256;
@@ -581,10 +653,11 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
         for (const auto& pair : evidence->contextTransferCandidates)
         {
             candidates_.push_back({pair.write, pair.context, 2,
-                L"上下文来源声明候选 · PID " + std::to_wstring(pair.link.actorPid) + L" → " +
-                std::to_wstring(pair.link.targetPid) + L" / TID " + std::to_wstring(pair.link.targetTid) +
-                L" · 请求 IP " + std::to_wstring(pair.link.requestedIp) + L" / SP " + std::to_wstring(pair.link.requestedSp) +
-                L" / ABI " + std::to_wstring(pair.link.contextArchitecture)});
+                processLabel(pair.link.actorPid, pair.link.actorCreationFileTime) + L" → " +
+                processLabel(pair.link.targetPid, pair.link.targetCreationFileTime) + L" · TID " +
+                std::to_wstring(pair.link.targetTid) + L" · 请求 IP " + Ui::FormatAddress(pair.link.requestedIp) +
+                L" · SP " + Ui::FormatAddress(pair.link.requestedSp) + L" · " +
+                std::to_wstring(pair.link.contextArchitecture) + L" 位"});
             candidates_.back().sourceIdentity = RelationSources(pair.link.write, pair.link.context); // 上下文双方完整来源。
             candidates_.back().writeSha256 = pair.writeSha256; // 不修改核心EvidenceRef或链匹配判据。
             candidates_.back().requestSha256 = pair.requestSha256;
@@ -595,35 +668,35 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
             row.write = candidate.write.value_or(EvidenceRecord{});
             row.request = candidate.request;
             row.kind = candidate.kind == 6 ? 15 : candidate.kind == 5 ? 14 : candidate.kind == 4 ? 9 : candidate.kind + 3; // 显式映射，AACB1不撞线程恢复根。
-            row.title = L"一致性候选 · " + candidate.request.apiClue + L" → raw-native/" +
-                std::to_wstring(candidate.nativeOrdinal) + L" #" + std::to_wstring(candidate.nativeSequence);
+            row.title = candidate.request.apiClue + L" → 原生执行（raw-native/" +
+                std::to_wstring(candidate.nativeOrdinal) + L" #" + std::to_wstring(candidate.nativeSequence) + L"）";
             const auto* sameProcess = candidate.sourceDocument.find("sameProcess"); // 与 Qt 同读规范来源，不从 PID 或标题猜测作用域。
             bool localContinuation = false; // 只有显式布尔字段才允许展示本地或跨进程标签。
             if (candidate.kind != 3 && sameProcess && sameProcess->tryGetBool(localContinuation))
             {
-                const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE; // AACB1仅标同进程观察，不能称已接续。
-                row.title = std::wstring(candidate.kind == 6 ? chinese ? L"同进程观察" : L"Same-process observation"
-                    : localContinuation ? L"本地接续" : L"跨进程请求") + L" · " + row.title;
+                // 回调进入前观察只标“同进程观察”，不称已继续执行。
+                row.title = std::wstring(candidate.kind == 6 ? L"同进程观察"
+                    : localContinuation ? L"同进程继续执行" : L"跨进程请求") + L" · " + row.title;
             }
             if (candidate.kind == 4)
             {
                 const auto* entry = candidate.sourceDocument.find("entryRequest"); // 原恢复前读取及调用返回计数。
-                const auto number = [entry](std::string_view name) { // 缺失字段保持未知，不借用原生事件回填。
+                const auto number = [entry](std::string_view name, bool hex) { // 缺失字段保持未知，不借用原生事件回填。
                     const auto* field = entry ? entry->find(name) : nullptr; // 仅消费原请求的现有字段。
                     std::uint64_t value = 0; // 当前规范字段的无损整数。
-                    return field && field->tryGetU64(value) ? std::to_wstring(value) : std::wstring(L"?");
+                    if (!field || !field->tryGetU64(value)) return std::wstring(L"未知");
+                    return hex ? Ui::FormatAddress(value) : std::to_wstring(value);
                 };
-                row.title += L" · 恢复前 IP " + number("observedIp") + L" · 原挂起计数 " + number("previousSuspendCount");
+                row.title += L" · 恢复前 IP " + number("observedIp", true) + L" · 原挂起计数 " +
+                    number("previousSuspendCount", false);
             }
             if (candidate.kind == 5)
             {
-                const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE; // 只追加真实请求阶段，保持原分支键。
-                row.title += chinese ? L" · 仅调用前请求，结果未知" : L" · Entry-only request, outcome unknown";
+                row.title += L" · 只有调用前请求，结果未知"; // 只追加真实请求阶段，保持原分支键。
             }
             if (candidate.kind == 6)
             {
-                const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE; // 只显示进入前阶段，不改独立native原文。
-                row.title += chinese ? L" · 进入前观察，执行与返回结果未知" : L" · Pre-entry observation; execution and return outcome unknown";
+                row.title += L" · 回调结果未知"; // 只显示进入前阶段，不改独立native原文。
             }
             row.execution = candidate;
             row.sourceIdentity = NativeRelationSources(candidate.sourceDocument); // 沿原规范文档保留来源代次与请求SHA。
@@ -771,18 +844,14 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
             HTREEITEM actor = nullptr; // 父进程节点独立保留，用于恢复选择和展开。
             if (succeeded && row.headerPid.value_or(0) && identities && actorCreation && targetPid && targetCreation)
             {
-                actor = Insert(hwnd_, root, L"父进程 PID " + std::to_wstring(*row.headerPid) + L" / " +
-                    std::to_wstring(actorCreation) +
-                    nameSuffix({*row.headerPid, actorCreation}), value);
-                parent = Insert(hwnd_, actor, L"子进程 PID " + std::to_wstring(targetPid) + L" / " +
-                    std::to_wstring(targetCreation) +
-                    nameSuffix({targetPid, targetCreation}), value + 1); // creator关系沿原树绘制，parent原字段留在详情。
+                actor = Insert(hwnd_, root, L"创建者：" + ProcessIdentityLabel(processNames, *row.headerPid, actorCreation),
+                    value);
+                parent = Insert(hwnd_, actor, L"新进程：" + ProcessIdentityLabel(processNames, targetPid, targetCreation),
+                    value + 1); // creator关系沿原树绘制，parent原字段留在详情。
             }
-            const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE; // 调用结果只消费本包返回值。
-            const auto leaf = Insert(hwnd_, parent, row.apiName + L" · raw/" + std::to_wstring(row.segmentOrdinal) +
-                L" #" + std::to_wstring(row.sequence) + (succeeded
-                    ? (chinese ? L" · 创建调用成功" : L" · Creation call succeeded")
-                    : (chinese ? L" · 创建调用失败" : L" · Creation call failed")), value + 2);
+            // 调用结果只消费本包返回值；采样数据位置放在末尾括号。
+            const auto leaf = Insert(hwnd_, parent, row.apiName + (succeeded ? L"：创建成功" : L"：创建失败") +
+                L"（raw/" + std::to_wstring(row.segmentOrdinal) + L" #" + std::to_wstring(row.sequence) + L"）", value + 2);
             if (selectedProcessCreate == Coordinate(row))
             {
                 TreeView_SelectItem(hwnd_, actor && selectedProcessCreateRole == 0 ? actor :
@@ -805,15 +874,15 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
     }
     if (!sources_.empty())
     {
-        const auto root = Insert(hwnd_, TVI_ROOT, L"已采来源进程 · " + std::to_wstring(sources_.size()), -13);
+        const auto root = Insert(hwnd_, TVI_ROOT, L"来源进程（" + std::to_wstring(sources_.size()) + L"）", -13);
         for (std::size_t index = 0; index < sources_.size(); ++index)
         {
             const auto& row = sources_[index]; // 路径和名称必须与归档强实例匹配，缺失保持未知。
             const auto creation = RecordedSourceCreation(row); // 名称与来源强身份分开，payload名称不提升代次。
             const auto name = RecordedSourceName(row); // 只显示与报头PID不冲突的同条已采名称。
-            const auto label = std::wstring(row.etw ? L"ETW 报头 PID " : L"PID ") +
-                std::to_wstring(row.headerPid.value_or(0)) + (name.empty() ? L" · 名称未采到" : L" · " + name) +
-                (creation ? L" · 创建 " + std::to_wstring(creation) : L" · 创建代次未知，仅来源");
+            // 节点写“名称 (PID) · 启动于 …”；来自 ETW 事件报头的来源另加说明。
+            const auto label = ProcessName(name, row.headerPid.value_or(0)) + L" · " + Ui::FormatStartedAt(creation) +
+                (row.etw ? L"（来自 ETW 事件）" : L"");
             const auto leaf = Insert(hwnd_, root, label, kSourceLeaf + static_cast<LPARAM>(index));
             if (creation && selectedSource == std::make_pair(row.headerPid.value_or(0), creation))
             {
@@ -825,23 +894,22 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
     }
     if (!callbackEntries_.empty())
     {
-        const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE; // 原观察用双语阶段标签。
-        const auto root = Insert(hwnd_, TVI_ROOT, std::wstring(chinese ? L"回调进入前观察（AACB1） · "
-            : L"Callback pre-entry observations (AACB1) · ") + std::to_wstring(callbackEntries_.size()), -17);
+        const auto root = Insert(hwnd_, TVI_ROOT, L"回调进入前观察（" + std::to_wstring(callbackEntries_.size()) + L"）", -17);
         for (std::size_t index = 0; index < callbackEntries_.size(); ++index)
         {
             const auto& row = callbackEntries_[index]; // 自持同包原文，三个角色均只读。
             const auto& fields = row.apiCallbackEntry->fields; // 注册与entry两套完整强身份各自显示。
             const auto key = callbackKey(row); // 与保存选择时使用同一规范源。
             const auto value = kCallbackEntryLeaf + static_cast<LPARAM>(index * 3);
-            const auto actor = Insert(hwnd_, root, std::wstring(chinese ? L"注册者 PID " : L"Registering PID ") +
-                std::to_wstring(fields.registeringPid) + L"/" + std::to_wstring(fields.registeringProcessCreationFileTime) +
-                L" · TID " + std::to_wstring(fields.registeringTid) + L"/" + std::to_wstring(fields.registeringThreadCreationFileTime), value);
-            const auto entry = Insert(hwnd_, actor, std::wstring(chinese ? L"进入前线程 PID " : L"Pre-entry thread PID ") +
-                std::to_wstring(fields.currentPid) + L"/" + std::to_wstring(fields.currentProcessCreationFileTime) +
-                L" · TID " + std::to_wstring(fields.currentTid) + L"/" + std::to_wstring(fields.currentThreadCreationFileTime), value + 1);
-            const auto leaf = Insert(hwnd_, entry, LeafText(row, false, 6) + L" · callback 0x" +
-                HexNumber(fields.callbackAddress) + (chinese ? L" · 执行与返回结果未知" : L" · Execution and return outcome unknown"), value + 2);
+            // 三层：注册回调的进程/线程 → 即将执行回调的进程/线程 → 观察记录。
+            const auto actor = Insert(hwnd_, root, L"注册者：" +
+                ProcessIdentityLabel(processNames, fields.registeringPid, fields.registeringProcessCreationFileTime) +
+                L" · TID " + std::to_wstring(fields.registeringTid), value);
+            const auto entry = Insert(hwnd_, actor, L"即将执行回调：" +
+                ProcessIdentityLabel(processNames, fields.currentPid, fields.currentProcessCreationFileTime) +
+                L" · TID " + std::to_wstring(fields.currentTid), value + 1);
+            const auto leaf = Insert(hwnd_, entry, LeafText(row, false, 6) + L" · 回调地址 0x" +
+                HexNumber(fields.callbackAddress) + L" · 回调结果未知", value + 2);
             if (selectedCallback == key)
             {
                 TreeView_SelectItem(hwnd_, selectedCallbackRole == 0 ? actor : selectedCallbackRole == 1 ? entry : leaf);
@@ -879,21 +947,18 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
         {
             continue;
         }
-        auto title = std::wstring(kind == 2 ? L"来源声明：写入 → 上下文请求" : kind == 1
-            ? L"来源声明：写入 → APC 入队" : L"来源声明：写入 → 线程创建") +
-            L" · 保留 " + std::to_wstring(retained) + L" / 总计 " + std::to_wstring(total) + L" · 写入淘汰 " +
-            std::to_wstring(evidence->evictedTransferWrites) + (kind == 2 ? L"（生效和执行未知）" : kind == 1
-                ? L"（不证明投递或执行）" : L"（不证明实际执行或强归因）"); // 根摘要只报告来源候选。
+        // 分组标题：写入关联写“显示 R / 共 T”，较早写入不再参与关联时附上数量；执行匹配写条数。
+        auto title = std::wstring(kind == 2 ? L"写入后设置线程上下文" : kind == 1
+            ? L"写入后 APC 入队" : L"写入后创建线程") +
+            L"（显示 " + std::to_wstring(retained) + L" / 共 " + std::to_wstring(total) + L"）" +
+            (evidence->evictedTransferWrites ? L" · 较早的 " + std::to_wstring(evidence->evictedTransferWrites) +
+                L" 次写入已不再参与关联" : std::wstring());
         if (kind >= 3)
         {
-            const wchar_t* names[]{L"线程创建", L"APC 入队", L"上下文请求", L"内存范围（映射／分配／保护）"}; // 保留稳定根编号。
-            const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE; // 新类别提供中英标签，旧根语义不改。
-            title = kind == 15 ? std::wstring(chinese ? L"回调进入前观察一致性候选（"
-                : L"Callback pre-entry observation consistency candidates (") + std::to_wstring(retained) + (chinese ? L"）" : L")")
-                : kind == 14 ? std::wstring(chinese ? L"上下文恢复请求执行一致性候选（"
-                : L"Context-restore request execution consistency candidates (") + std::to_wstring(retained) + (chinese ? L"）" : L")")
-                : kind == 9 ? L"恢复线程执行一致性候选（" + std::to_wstring(retained) + L"）"
-                : std::wstring(names[kind - 3]) + L" → 原生执行一致性候选（" + std::to_wstring(retained) + L"）";
+            const wchar_t* names[]{L"创建线程", L"APC 入队", L"设置线程上下文", L"内存范围（映射／分配／保护）"}; // 保留稳定根编号。
+            title = (kind == 15 ? std::wstring(L"回调进入前观察") : kind == 14 ? std::wstring(L"上下文恢复请求")
+                : kind == 9 ? std::wstring(L"恢复线程") : std::wstring(names[kind - 3])) +
+                L"与原生执行匹配（" + std::to_wstring(retained) + L"）";
         }
         const auto group = Insert(hwnd_, TVI_ROOT, title, -kind - 1); // 分类根身份不依赖创建顺序。
         for (std::size_t index = 0; index < candidates_.size(); ++index)
@@ -909,36 +974,39 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
             for (std::size_t side = 0; side < (pair.execution ? 3u : 2u); ++side)
             {
                 auto text = side < 2 ? LeafText(*rows[side], side == 0, kind == 15 ? 6 : kind == 14 ? 5 : kind == 9 ? 4 : kind >= 3 ? kind - 3 : kind)
-                    : L"raw-native/" + std::to_wstring(pair.execution->nativeOrdinal) + L" #" + std::to_wstring(pair.execution->nativeSequence);
+                    : std::wstring(L"原生执行"); // 叶标题：API 一侧写角色与 API，原生一侧下方补全。
                 if (pair.execution && side == 2)
                 {
+                    // 原生执行叶：阶段 · 进程 · 线程 · 指令地址（采样数据位置）。
                     const auto* native = pair.execution->sourceDocument.find("native"); // 原观察类型不与请求混合。
                     const auto* observation = native ? native->find("observation") : nullptr;
                     std::string observationKind; // execution-enter-attempt 或 instruction-completed 原值。
                     if (observation && observation->tryGetString(observationKind))
                     {
-                        text += L" · " + std::wstring(observationKind.begin(), observationKind.end());
+                        text += L"：" + ObservationLabel(observationKind);
                     }
-                    const auto number = [](const auto* object, std::string_view field) { // 原文无损数值，不从 API 请求补值。
+                    const auto number = [](const auto* object, std::string_view field, bool hex) { // 原文无损数值，不从 API 请求补值。
                         const auto* value = object ? object->find(field) : nullptr;
                         std::uint64_t decoded = 0; // 当前真实字段值。
-                        return value && value->tryGetU64(decoded) ? std::to_wstring(decoded) : std::wstring(L"?");
+                        if (!value || !value->tryGetU64(decoded)) return std::wstring(L"未知");
+                        return hex ? Ui::FormatAddress(decoded) : std::to_wstring(decoded);
                     };
-                    const auto* target = native ? native->find("target") : nullptr; // 执行事件所属进程。
                     const auto* thread = native ? native->find("thread") : nullptr; // 实际执行线程。
-                    text += L" @" + number(&pair.execution->sourceDocument, "nativeRecordOffset") +
-                        L" · PID " + number(target, "pid") + L"/" + number(target, "creationFileTime") +
-                        L" · TID " + number(thread, "tid") + L"/" + number(thread, "creationFileTime") +
-                        L" · IP " + number(native, "instructionAddress");
+                    const auto nativeTarget = RecordedNativeTarget(pair.execution->sourceDocument); // 原生目标强实例，不借来源API身份。
+                    text += L" · " + (nativeTarget.first ? processLabel(nativeTarget.first, nativeTarget.second) : std::wstring(L"进程未知")) +
+                        L" · TID " + number(thread, "tid", false) +
+                        L" · IP " + number(native, "instructionAddress", true) +
+                        L"（raw-native/" + std::to_wstring(pair.execution->nativeOrdinal) + L" #" +
+                        std::to_wstring(pair.execution->nativeSequence) + L"）";
                 }
                 if (pair.execution && side == 1 && pair.execution->kind == 3)
                 {
-                    text = L"API 请求：raw/" + std::to_wstring(pair.request.segmentOrdinal) + L" #" +
-                        std::to_wstring(pair.request.sequence) + L" · " + pair.request.apiClue;
+                    text = L"API 请求：" + pair.request.apiClue + L"（raw/" + std::to_wstring(pair.request.segmentOrdinal) +
+                        L" #" + std::to_wstring(pair.request.sequence) + L"）";
                 }
                 if (pair.execution && side == 0 && !pair.execution->write)
                 {
-                    text = L"本关联未绑定前置写入；不表示没有发生写入。";
+                    text = L"没有关联到之前的写入记录";
                 }
                 if (side < 2 && !(side == 0 && pair.execution && !pair.execution->write))
                 {
@@ -946,17 +1014,14 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
                     const auto sourceName = RecordedSourceName(record); // 来源名称只属于该行的真实来源。
                     if (!sourceName.empty())
                     {
-                        text += L" · 来源 " + sourceName;
+                        text += L" · 调用进程 " + ProcessName(sourceName, record.headerPid.value_or(0));
                     }
-                    const auto targetName = processNames.name(RecordedTargetInstance(record)); // 有效位及强身份双重限制。
+                    const auto targetInstance = RecordedTargetInstance(record); // 有效位及强身份双重限制。
+                    const auto targetName = processNames.name(targetInstance);
                     if (!targetName.empty())
                     {
-                        text += L" · 目标 " + targetName;
+                        text += L" · 目标进程 " + ProcessName(targetName, targetInstance.first);
                     }
-                }
-                else if (side == 2)
-                {
-                    text += nameSuffix(RecordedNativeTarget(pair.execution->sourceDocument)); // 原生目标不借来源API身份。
                 }
                 const auto leaf = Insert(hwnd_, node, text,
                     static_cast<LPARAM>(index * 3 + side + 1)); // 三种角色分开编码，不保存行指针。
@@ -985,7 +1050,7 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
     }
     if (evidence && !networkRecords_.empty())
     {
-        const auto group = Insert(hwnd_, TVI_ROOT, L"网络来源记录 · 保留 " + std::to_wstring(networkRecords_.size()), -9);
+        const auto group = Insert(hwnd_, TVI_ROOT, L"网络记录（显示最近 " + std::to_wstring(networkRecords_.size()) + L" 条）", -9);
         for (std::size_t index = 0; index < networkRecords_.size(); ++index)
         {
             const auto& row = networkRecords_[index];
@@ -1008,27 +1073,29 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
     if (evidence && evidence->nativeExecution.state != Ksword::Evidence::NativeHistoryState::NotRequested)
     {
         const auto& native = evidence->nativeExecution; // 独立读取状态，候选为空也不隐藏。
-        auto status = L"原生历史：已核验 " + std::to_wstring(native.verifiedNativeCount) +
-            L" 条；执行候选保留 " + std::to_wstring(native.candidates.size()) + L" / 匹配 " +
-            std::to_wstring(native.candidateCount) + L"；请求输入淘汰 " + std::to_wstring(native.evictedMaps);
+        // 状态节点：已确认条数与匹配数在前，较早请求不再参与匹配时附上数量。
+        auto status = L"原生执行历史：已确认 " + std::to_wstring(native.verifiedNativeCount) +
+            L" 条，与 API 请求匹配 " + std::to_wstring(native.candidateCount) + L" 条（显示 " +
+            std::to_wstring(native.candidates.size()) + L" 条）" +
+            (native.evictedMaps ? L" · 较早的 " + std::to_wstring(native.evictedMaps) + L" 个请求已不再参与匹配" : std::wstring());
         if (native.state == Ksword::Evidence::NativeHistoryState::Failed)
         {
-            const auto detail = std::string_view(native.problem.detail); // 项目错误阶段是静态 ASCII 文本。
-            status = L"原生历史读取失败：段 " + std::to_wstring(native.failedOrdinal) + L"；" +
-                std::wstring(detail.begin(), detail.end()) + L"；Win32 " +
-                std::to_wstring(native.problem.nativeError) + L"。已发布的其他来源结果仍保留。";
+            const auto failure = DescribeReplayDiagnostic(std::string(Ksword::BehaviorAnalysis::ProjectErrorName(native.problem.error)) +
+                "/" + native.problem.detail, 0, native.problem.nativeError); // 原错误映射成用户文案。
+            status = L"原生执行历史第 " + std::to_wstring(native.failedOrdinal) + L" 段读取失败：" +
+                FormatReplayDiagnostic(failure) + L"；其它来源的结果不受影响";
         }
         else if (native.state == Ksword::Evidence::NativeHistoryState::Canceled)
         {
-            status = L"原生历史读取已取消。";
+            status = L"原生执行历史读取已取消";
         }
         const auto statusNode = Insert(hwnd_, TVI_ROOT, status, -8); // 成功空历史与失败均有稳定状态节点。
         for (std::size_t index = 0; index < history_.size(); ++index)
         {
             const auto& entry = history_[index]; // 原生流段号及实际记录坐标不借用API原行。
-            const auto text = L"raw-native/" + std::to_wstring(entry.nativeOrdinal) + L" #" +
-                std::to_wstring(entry.nativeSequence) + L" @" + std::to_wstring(entry.nativeRecordOffset) +
-                L" · " + NativeObservationText(entry) + nameSuffix(RecordedNativeTarget(entry.sourceDocument)); // 原生强目标名。
+            const auto text = NativeObservationText(entry) + nameSuffix(RecordedNativeTarget(entry.sourceDocument)) +
+                L"（raw-native/" + std::to_wstring(entry.nativeOrdinal) + L" #" + std::to_wstring(entry.nativeSequence) +
+                L"）"; // 原生强目标名在前，采样数据位置在末尾括号。
             const auto leaf = Insert(hwnd_, statusNode, text, kHistoryLeaf + static_cast<LPARAM>(index));
             if (selectedHistory && Ksword::Evidence::SameNativeExecutionHistory(*selectedHistory, entry))
             {
@@ -1046,9 +1113,10 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
     }
     if (evidence && evidence->fileArtifactsRead)
     {
-        const auto error = std::wstring(evidence->fileArtifactError.begin(), evidence->fileArtifactError.end());
-        const auto root = Insert(hwnd_, TVI_ROOT, L"文件落地 · 已核验 " + std::to_wstring(files_.size()) +
-            (error.empty() ? L" 项" : L" 项 · 读取缺口：" + error), -12);
+        // 分组标题：已确认的文件数；文件记录读取不完整时附原因与内部码。
+        const auto error = FormatReplayDiagnostic(DescribeReplayDiagnostic(evidence->fileArtifactError, 0, 0)); // 读取缺口说明。
+        const auto root = Insert(hwnd_, TVI_ROOT, L"落地文件（" + std::to_wstring(files_.size()) + L" 个）" +
+            (error.empty() ? std::wstring() : L" · 读取不完整：" + error), -12);
         std::map<std::pair<std::uint32_t, std::uint64_t>, HTREEITEM> processes; // 仅已采进程强身份合并来源节点。
         for (std::size_t index = 0; index < files_.size(); ++index)
         {
@@ -1063,8 +1131,8 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
                 {
                     const auto processIndex = fileSourceProcesses_.size();
                     fileSourceProcesses_.push_back(identity); // 只保存raw-file核验过的强身份。
-                    position->second = Insert(hwnd_, root, L"已采源进程 PID " + std::to_wstring(source.pid) +
-                        L" · 创建 " + std::to_wstring(source.processCreation100ns) + nameSuffix(identity),
+                    position->second = Insert(hwnd_, root, L"写入文件的进程：" +
+                        ProcessIdentityLabel(processNames, source.pid, source.processCreation100ns),
                         kFileSourceProcess + static_cast<LPARAM>(processIndex));
                     if (selectedFileSourceProcess == identity) TreeView_SelectItem(hwnd_, position->second);
                 }
@@ -1077,11 +1145,11 @@ void ApiTransferCandidateTree::Publish(const SegmentEvidence* evidence, bool sam
                 if (count) ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(), static_cast<int>(value.size()), text.data(), count);
                 return text;
             };
-            const auto label = L"→ " + (file.fileName.empty() ? std::wstring(L"路径未采到") : utf8(file.fileName)) +
-                L" · sampledBytes " + std::to_wstring(file.sampledBytes) + L" · " + utf8(file.state) +
-                (file.complete ? L" · 完整" : L" · 采样缺口，不能导出") +
-                (source.processCreation100ns ? L"" : L" · 源进程创建代次未知") +
-                L" · 线程创建 " + (source.threadCreation100ns ? std::to_wstring(*source.threadCreation100ns) : L"未知");
+            // 文件叶：文件名 · 已保存字节数 · 状态 · 是否完整可导出；写入线程的启动时间原值留在详情。
+            const auto label = (file.fileName.empty() ? std::wstring(L"路径未记录") : utf8(file.fileName)) +
+                L" · 已保存 " + std::to_wstring(file.sampledBytes) + L" 字节 · " + FileStateLabel(file.state) +
+                (file.complete ? L" · 完整，可导出" : L" · 不完整，无法导出") +
+                (source.processCreation100ns ? L"" : L" · 写入进程的启动时间未知");
             const auto leaf = Insert(hwnd_, parent, label, kFileLeaf + static_cast<LPARAM>(index));
             if (selectedFile && *selectedFile == std::make_pair(file.ordinal, file.archiveSha256))
             {

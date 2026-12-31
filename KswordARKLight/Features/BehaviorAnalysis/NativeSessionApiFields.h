@@ -14,10 +14,19 @@ bool PrepareLightNativeSessionApi(const std::wstring& pid, const std::wstring& c
     const std::wstring& duration, const Ksword::BehaviorAnalysis::NativeBoundApiTarget& nativeTarget,
     Ksword::BehaviorAnalysis::NativeBoundApiRequest& out, std::wstring& reason);
 
-// 输入原页三个EDIT和原native目标，读取草稿并对冻结的来源实例显示本次确认。
-// 返回true才允许原worker派发CaptureApi；不会创建控件、sample、writer或native owner。
+// 输入原页三个EDIT（PID、启动时间原值、毫秒）和调试目标，校验后显示确认框。
+// 返回true才允许后台派发API采集；取消时返回false且reason为空。保留给仍在用手填输入的页面。
 bool CollectLightNativeSessionApi(HWND parent, HWND pid, HWND creation, HWND duration,
     const Ksword::BehaviorAnalysis::NativeBoundApiTarget& nativeTarget,
+    Ksword::BehaviorAnalysis::NativeBoundApiRequest& out, std::wstring& reason);
+
+// CollectLightNativeSessionApiFromPicker 用选进程控件和“时长（秒）”输入框准备一次 API 采集，并显示“注入 Agent 并采集”确认框。
+// 调用方式：CollectLightNativeSessionApiFromPicker(page.hwnd, page.apiPicker, page.apiDuration, target, projectDir, request, reason)；
+// 入参：parent 确认框所属窗口；processPicker 由 Ui::CreateProcessPicker 创建；durationSeconds 时长输入框（十进制秒，0 表示一直记录）；
+//       nativeTarget 当前调试目标；projectDirectory 记录写入的项目（只用于确认框说明）。
+// 出参：out 确认后的请求；reason 失败原因（中文），用户取消时为空。返回 true 表示已确认。
+bool CollectLightNativeSessionApiFromPicker(HWND parent, HWND processPicker, HWND durationSeconds,
+    const Ksword::BehaviorAnalysis::NativeBoundApiTarget& nativeTarget, const std::wstring& projectDirectory,
     Ksword::BehaviorAnalysis::NativeBoundApiRequest& out, std::wstring& reason);
 
 // 输入原worker不可变回执，返回原详情文档追加文本；不读取归档文件或当前UI条件。

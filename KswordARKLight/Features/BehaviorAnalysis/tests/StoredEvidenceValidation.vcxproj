@@ -43,7 +43,6 @@
   <ItemGroup>
     <ClCompile Include="StoredEvidenceValidation.cpp" />
     <ClCompile Include="ProjectReplayValidation.cpp" />
-    <ClCompile Include="..\..\..\..\tools\behavior_analysis_validation\light\NetworkReplayValidation.cpp" />
     <ClCompile Include="..\StoredEvidence.cpp" />
     <ClCompile Include="..\RecordedProcessNames.cpp">
       <FunctionLevelLinking>true</FunctionLevelLinking>
@@ -56,6 +55,8 @@
     <ClInclude Include="..\..\..\..\shared\evidence\ApiTransferCandidateWindow.h" />
     <ClCompile Include="..\ProjectReplay.cpp" />
     <ClCompile Include="..\NetworkReplayPresentation.cpp" />
+    <ClCompile Include="..\ReplayStatusText.cpp" />
+    <ClCompile Include="..\..\..\Ui\TimeFormat.cpp" />
     <ClCompile Include="..\..\..\..\KswordCLI\BehaviorAnalysis\Project\ProjectStorage.cpp" />
     <ClCompile Include="..\..\..\..\KswordCLI\BehaviorAnalysis\Project\ProjectDocument.cpp" />
     <ClCompile Include="..\..\..\..\KswordCLI\BehaviorAnalysis\Project\ProjectLock.cpp" />

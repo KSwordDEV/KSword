@@ -1,4 +1,5 @@
 #include "RelationshipCanvas.h"
+#include "ApiTransferCandidateTree.h" // 节点类型编码（RelationNodeKind / ClassifyRelationNode）。
 #include "LightNativeControlToolbar.h"
 
 #include "../../Ui/Controls.h"
@@ -7,7 +8,9 @@
 
 #include <windowsx.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cwchar>
 #include <iterator>
 #include <utility>
 
@@ -56,6 +59,34 @@ double NodeHeight(const std::wstring& label, HDC dc)
     return (std::clamp)(text.bottom / dpi + 20, 48.0, 112.0);
 }
 
+constexpr int kNodeKindCount = 4; // 节点类型数：分组、进程/线程、记录、规则命中。
+
+// 输入节点类型数值，返回左侧色条与图例色块的颜色；深浅主题下都与节点底色区分。
+// 调用：KindColor(node.kind)。返回：COLORREF。
+COLORREF KindColor(int kind)
+{
+    const auto& theme = Ui::AppTheme(); // 共享主题色，分组与进程跟随主题。
+    switch (kind)
+    {
+    case 0: return theme.mutedTextColor;   // 分组：灰色。
+    case 1: return theme.accentColor;      // 进程/线程：主题强调色。
+    case 3: return RGB(230, 125, 35);      // 规则命中：橙色，与事件表的行为行一致。
+    default: return RGB(50, 155, 90);      // 记录：绿色。
+    }
+}
+
+// 输入节点类型数值，返回图例文字。调用：KindLabel(1) → “进程/线程”。
+const wchar_t* KindLabel(int kind)
+{
+    switch (kind)
+    {
+    case 0: return L"分组";
+    case 1: return L"进程/线程";
+    case 3: return L"规则命中";
+    default: return L"记录";
+    }
+}
+
 } // namespace
 
 bool RelationshipCanvas::Create(HWND parent, int id, HWND sourceTree, std::function<void()> activate,
@@ -77,7 +108,7 @@ bool RelationshipCanvas::Create(HWND parent, int id, HWND sourceTree, std::funct
     {
         return false;
     }
-    if (!::CreateWindowExW(WS_EX_CONTROLPARENT, kCanvasClass, L"已发布关系画布", WS_CHILD | WS_TABSTOP | WS_CLIPCHILDREN,
+    if (!::CreateWindowExW(WS_EX_CONTROLPARENT, kCanvasClass, L"关系图", WS_CHILD | WS_TABSTOP | WS_CLIPCHILDREN,
         0, 0, 0, 0, parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, this))
     {
         return false;
@@ -148,6 +179,11 @@ std::size_t RelationshipCanvas::Project(HTREEITEM item, std::optional<std::size_
     node.item = item;
     node.parent = parent;
     node.label = NodeText(tree_, item);
+    TVITEMW stored{}; // 读取节点编码以确定类型，不解析文字。
+    stored.mask = TVIF_PARAM;
+    stored.hItem = item;
+    node.kind = TreeView_GetItem(tree_, &stored) ? static_cast<int>(ClassifyRelationNode(stored.lParam))
+        : static_cast<int>(RelationNodeKind::Record);
     node.x = depth * kColumnStep;
     node.width = kNodeWidth;
     node.height = NodeHeight(node.label, dc);
@@ -291,11 +327,12 @@ void RelationshipCanvas::Fit()
     const double inset = Ui::Scale(16);
     const double width = (std::max)(1.0, client.right - 2 * inset);
     const double chrome = fit_ ? Ui::Scale(40) : 0;
-    const double height = (std::max)(1.0, client.bottom - 2 * inset - chrome);
+    const double legend = nodes_.empty() ? 0 : Ui::Scale(32); // 左下角图例占用的高度，适应时不让节点落在图例下。
+    const double height = (std::max)(1.0, client.bottom - 2 * inset - chrome - legend);
     scale_ = nodes_.empty() ? 1 : (std::clamp)((std::min)(width / (extentX_ * dpi),
         height / (extentY_ * dpi)), kMinScale, 1.0);
     panX_ = (client.right - extentX_ * dpi * scale_) / 2;
-    panY_ = chrome + (client.bottom - chrome - extentY_ * dpi * scale_) / 2;
+    panY_ = chrome + (client.bottom - chrome - legend - extentY_ * dpi * scale_) / 2;
     fitPending_ = nodes_.empty(); // 空关系之后首次发布才适应；已有关系刷新不再回跳。
     PublishScale();
     ::InvalidateRect(hwnd_, nullptr, FALSE);
@@ -341,6 +378,10 @@ RECT RelationshipCanvas::Bounds(const Node& node) const
 
 std::optional<std::size_t> RelationshipCanvas::Hit(POINT point) const
 {
+    if (::PtInRect(&legendRect_, point))
+    {
+        return std::nullopt; // 图例盖在节点之上，点到图例不选中其下方的节点。
+    }
     for (std::size_t index = 0; index < nodes_.size(); ++index)
     {
         const auto bounds = Bounds(nodes_[index]);
@@ -431,6 +472,16 @@ void RelationshipCanvas::Paint(HDC target)
     ::GetObjectW(Ui::SystemUIFont(), sizeof(font), &font);
     font.lfHeight = static_cast<LONG>(std::lround(font.lfHeight * scale_));
     const HFONT scaledFont = ::CreateFontIndirectW(&font);
+    // 节点类型色条画刷，每次绘制创建一次，绘制结束释放。
+    std::array<HBRUSH, kNodeKindCount> kindBrushes{};
+    for (int kind = 0; kind < kNodeKindCount; ++kind)
+    {
+        kindBrushes[static_cast<std::size_t>(kind)] = ::CreateSolidBrush(KindColor(kind));
+    }
+    const HBRUSH currentFrame = ::CreateSolidBrush(theme.textColor); // 多选时标出当前节点的边框画刷。
+    const auto currentItem = TreeView_GetSelection(tree_); // 右键菜单等动作只作用于原树当前选中的节点。
+    const bool multiple = selected_.size() > 1; // 是否处于多选状态。
+    const int stripeWidth = (std::max)(2, static_cast<int>(std::lround(Ui::Scale(4) * scale_))); // 左侧色条宽度。
     for (const auto& node : nodes_)
     {
         auto bounds = Bounds(node);
@@ -445,14 +496,43 @@ void RelationshipCanvas::Paint(HDC target)
         {
             ::FrameRect(dc, &bounds, theme.accentBrush());
         }
+        // 左侧色条表示节点类型，与左下角图例对应。
+        RECT stripe = bounds; // 色条区域。
+        stripe.right = (std::min)(bounds.right, static_cast<LONG>(bounds.left + stripeWidth));
+        const auto kindIndex = static_cast<std::size_t>((std::clamp)(node.kind, 0, kNodeKindCount - 1)); // 类型下标。
+        if (kindBrushes[kindIndex])
+        {
+            ::FillRect(dc, &stripe, kindBrushes[kindIndex]);
+        }
+        // 多选时用两层文字色边框标出当前节点，说明右键操作的对象。
+        if (multiple && active && node.item && node.item == currentItem && currentFrame)
+        {
+            RECT frame = bounds; // 当前节点边框。
+            ::InflateRect(&frame, -1, -1);
+            ::FrameRect(dc, &frame, currentFrame);
+            ::InflateRect(&frame, -1, -1);
+            ::FrameRect(dc, &frame, currentFrame);
+        }
         // 极小倍率只绘节点结构，避免GDI把零高度字体回退为默认大字。
         if (scale_ >= 0.18)
         {
             const int inset = (std::max)(1, static_cast<int>(std::lround(Ui::Scale(10) * scale_)));
             ::InflateRect(&bounds, -inset, -inset);
+            bounds.left += stripeWidth; // 文字避开色条。
             Ui::DrawTextLine(dc, node.label, bounds, active ? theme.accentTextColor() : theme.textColor,
                 scaledFont ? scaledFont : Ui::SystemUIFont(), DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
         }
+    }
+    for (const auto brush : kindBrushes)
+    {
+        if (brush)
+        {
+            ::DeleteObject(brush);
+        }
+    }
+    if (currentFrame)
+    {
+        ::DeleteObject(currentFrame);
     }
     if (scaledFont)
     {
@@ -460,9 +540,12 @@ void RelationshipCanvas::Paint(HDC target)
     }
     if (nodes_.empty())
     {
-        Ui::DrawTextLine(dc, L"当前没有已发布关系", client, theme.mutedTextColor,
+        Ui::DrawTextLine(dc, L"暂无关系：打开采样后显示进程、线程与记录之间的关系", client, theme.mutedTextColor,
             Ui::SystemUIFont(), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
+    // 固定位置的说明层：多选范围与图例不随平移缩放移动。
+    PaintSelectionNote(dc, client);
+    PaintLegend(dc, client);
     if (keyboardFocus_ && ::GetFocus() == hwnd_)
     {
         RECT focus = client;
@@ -483,6 +566,122 @@ void RelationshipCanvas::Paint(HDC target)
     {
         ::DeleteDC(buffer);
     }
+}
+
+// 左下角图例：标题“图例”可点击折叠；展开时列出四种节点颜色与连线含义。不随平移缩放移动。
+void RelationshipCanvas::PaintLegend(HDC dc, const RECT& client)
+{
+    legendRect_ = {};
+    if (nodes_.empty())
+    {
+        return;
+    }
+    auto& theme = Ui::AppTheme();
+    const HFONT font = Ui::SystemUIFont(); // 图例使用未缩放的系统字体，保持可读。
+    const auto oldFont = ::SelectObject(dc, font);
+    const int pad = Ui::Scale(8), swatch = Ui::Scale(10), gap = Ui::Scale(12), spacing = Ui::Scale(4);
+    const int height = Ui::Scale(24), inset = Ui::Scale(8); // 图例高度与离画布边缘的距离。
+    // 测量一段文字的像素宽度。
+    const auto textWidth = [dc](const wchar_t* text) {
+        SIZE size{};
+        ::GetTextExtentPoint32W(dc, text, static_cast<int>(std::wcslen(text)), &size);
+        return static_cast<int>(size.cx);
+    };
+    const wchar_t* title = legendCollapsed_ ? L"图例 ▸" : L"图例 ▾"; // 折叠状态标题。
+    const wchar_t* edgeText = L"连线：上下级"; // 连线含义。
+    int width = pad + textWidth(title) + pad; // 图例总宽度。
+    if (!legendCollapsed_)
+    {
+        for (int kind = 0; kind < kNodeKindCount; ++kind)
+        {
+            width += gap + swatch + spacing + textWidth(KindLabel(kind));
+        }
+        width += gap + swatch + spacing + textWidth(edgeText);
+    }
+
+    // 位置：左下角；窄窗时截断到画布宽度，画布太矮时不画。
+    RECT box{inset, client.bottom - inset - height, inset + width, client.bottom - inset}; // 图例外框。
+    if (box.right > client.right - inset)
+    {
+        box.right = client.right - inset;
+    }
+    if (box.top < 0 || box.right <= box.left)
+    {
+        ::SelectObject(dc, oldFont);
+        return;
+    }
+    ::FillRect(dc, &box, theme.panelBrush());
+    if (const HBRUSH border = ::CreateSolidBrush(theme.borderColor))
+    {
+        ::FrameRect(dc, &box, border);
+        ::DeleteObject(border);
+    }
+
+    // 标题与各项依次排开，文字区域都截断在外框内。
+    const int middle = (box.top + box.bottom) / 2; // 色块与连线样例的纵向中线。
+    int x = box.left + pad; // 当前绘制位置。
+    Ui::DrawTextLine(dc, title, RECT{x, box.top, box.right, box.bottom}, theme.textColor, font,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    x += textWidth(title);
+    if (!legendCollapsed_)
+    {
+        for (int kind = 0; kind < kNodeKindCount && x < box.right; ++kind)
+        {
+            x += gap;
+            RECT sample{x, middle - swatch / 2, (std::min)(static_cast<LONG>(x + swatch), box.right), middle + swatch / 2}; // 色块。
+            if (const HBRUSH brush = ::CreateSolidBrush(KindColor(kind)))
+            {
+                ::FillRect(dc, &sample, brush);
+                ::DeleteObject(brush);
+            }
+            x += swatch + spacing;
+            Ui::DrawTextLine(dc, KindLabel(kind), RECT{x, box.top, box.right, box.bottom}, theme.textColor, font,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+            x += textWidth(KindLabel(kind));
+        }
+        if (x + gap + swatch < box.right)
+        {
+            // 连线样例使用与关系连线相同的画笔。
+            x += gap;
+            const auto oldPen = ::SelectObject(dc, theme.borderPen());
+            ::MoveToEx(dc, x, middle, nullptr);
+            ::LineTo(dc, x + swatch, middle);
+            ::SelectObject(dc, oldPen);
+            x += swatch + spacing;
+            Ui::DrawTextLine(dc, edgeText, RECT{x, box.top, box.right, box.bottom}, theme.textColor, font,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        }
+    }
+    legendRect_ = box;
+    ::SelectObject(dc, oldFont);
+}
+
+// 多选说明：左上角写“已选 N 个节点”，并说明右键菜单只作用于带边框的当前节点；避开右上角视图按钮。
+void RelationshipCanvas::PaintSelectionNote(HDC dc, const RECT& client)
+{
+    if (selected_.size() < 2)
+    {
+        return;
+    }
+    auto& theme = Ui::AppTheme();
+    const int inset = Ui::Scale(6), height = Ui::Scale(28), pad = Ui::Scale(8);
+    // 右边界：有视图按钮时停在按钮组左侧（与 LayoutViewControls 的计算一致）。
+    const int controlsLeft = fit_
+        ? (std::max)(inset, static_cast<int>(client.right) - inset - 3 * Ui::Scale(28) - Ui::Scale(64) - 3 * Ui::Scale(4))
+        : static_cast<int>(client.right) - inset;
+    const std::wstring text = L"已选 " + std::to_wstring(selected_.size()) +
+        L" 个节点 · 右键菜单只作用于带边框的当前节点"; // 说明文字。
+    const auto oldFont = ::SelectObject(dc, Ui::SystemUIFont());
+    SIZE size{};
+    ::GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &size);
+    RECT box{inset, inset, (std::min)(inset + static_cast<int>(size.cx) + 2 * pad, controlsLeft - Ui::Scale(4)), inset + height};
+    if (box.right > box.left)
+    {
+        ::FillRect(dc, &box, theme.panelBrush());
+        Ui::DrawTextLine(dc, text, RECT{box.left + pad, box.top, box.right - pad / 2, box.bottom}, theme.textColor,
+            Ui::SystemUIFont(), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    ::SelectObject(dc, oldFont);
 }
 
 void RelationshipCanvas::Key(WPARAM key)
@@ -635,6 +834,12 @@ LRESULT CALLBACK RelationshipCanvas::WindowProc(HWND hwnd, UINT message, WPARAM 
         ::SetFocus(hwnd);
         self->keyboardFocus_ = false;
         const POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (message == WM_LBUTTONDOWN && ::PtInRect(&self->legendRect_, point))
+        {
+            self->legendCollapsed_ = !self->legendCollapsed_; // 点击图例切换折叠，不开始平移。
+            ::InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         const auto hit = self->Hit(point);
         if (message == WM_LBUTTONDOWN && hit)
         {
@@ -755,7 +960,7 @@ LRESULT CALLBACK RelationshipCanvas::WindowProc(HWND hwnd, UINT message, WPARAM 
             reinterpret_cast<const NMHDR*>(lp)->code == TTN_GETDISPINFOW)
         {
             self->tip_ = self->hover_ ? self->nodes_[*self->hover_].label :
-                L"左键拖动空白或中键拖动以平移；滚轮围绕鼠标缩放。";
+                L"拖动空白处平移，滚轮缩放；Ctrl+点击可多选，点击图例可折叠。";
             reinterpret_cast<NMTTDISPINFOW*>(lp)->lpszText = self->tip_.data();
             return 0;
         }

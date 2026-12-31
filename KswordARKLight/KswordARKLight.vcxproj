@@ -476,6 +476,22 @@
     <ClCompile Include="Features\Monitor\MonitorFilterWindow.cpp" />
     <ClCompile Include="Features\BehaviorAnalysis\MonitorFilterProjection.cpp" />
     <ClCompile Include="Features\BehaviorAnalysis\MonitorEventMenu.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\ProcessGroupPagePresentation.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\ProcessGroupPageActions.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\ExecutionGroupPageActions.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\NetworkTrafficPageResults.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorAnalysisNavigation.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\DataWatchPresentation.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\BreakpointDefinitionDialog.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\ProjectFailureText.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\ReplayStatusText.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\ApiRecordDetailText.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\ProjectPageLayout.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\ProjectPageNotes.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorRulesCatalog.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorRulesPredicateLocator.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorRulesPage.cpp" />
+    <ClCompile Include="Features\BehaviorAnalysis\BehaviorRulesPageCommands.cpp" />
     <ClCompile Include="Features\Network\TrafficFilterPage.cpp" />
     <ClCompile Include="Features\Network\TrafficFilterPageFiles.cpp" />
     <ClCompile Include="Features\Network\TrafficFilterPageLayout.cpp" />
@@ -878,6 +894,15 @@
     <ClInclude Include="Features\Monitor\MonitorFilterWindow.h" />
     <ClInclude Include="Features\BehaviorAnalysis\MonitorFilterProjection.h" />
     <ClInclude Include="Features\BehaviorAnalysis\MonitorEventMenu.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorAnalysisNavigation.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\DataWatchPresentation.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\BreakpointDefinitionDialog.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\ProjectFailureText.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\ReplayStatusText.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\ApiRecordDetailText.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\ProjectPageState.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorRulesCatalog.h" />
+    <ClInclude Include="Features\BehaviorAnalysis\BehaviorRulesPageState.h" />
     <ClInclude Include="Features\Network\TrafficFilterPage.h" />
     <ClInclude Include="Features\Network\TrafficFilterPageState.h" />
     <ClInclude Include="Features\Network\TrafficFilterSettingsShared.h" />
@@ -1770,6 +1795,9 @@
   <Target Name="CopyBehaviorAnalysisApiRules" AfterTargets="Build">
     <Copy SourceFiles="$(MSBuildProjectDirectory)\..\Ksword5.1\Ksword5.1\profiles\behavior_analysis_api_rules.json"
           DestinationFolder="$(TargetDir)profiles\" SkipUnchangedFiles="true" />
+    <!-- 与主程序相同：另存一份出厂默认，规则页“恢复默认”从这里还原。 -->
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\Ksword5.1\Ksword5.1\profiles\behavior_analysis_api_rules.json"
+          DestinationFiles="$(TargetDir)profiles\behavior_analysis_api_rules.default.json" SkipUnchangedFiles="true" />
   </Target>
   <!-- Light独立构建同样部署原栈规则；Describe只消费入口冻结库。 -->
   <Target Name="CopyBehaviorAnalysisStackBehaviorRules" AfterTargets="Build">

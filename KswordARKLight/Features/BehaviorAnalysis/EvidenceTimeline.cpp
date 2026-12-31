@@ -76,7 +76,7 @@ bool EvidenceTimeline::create(HWND parent, int controlId, std::function<void(std
     cls.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
     cls.lpszClassName = kTimelineClass;
     if (!::RegisterClassW(&cls) && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
-    return ::CreateWindowExW(0, kTimelineClass, L"原始时间分组瀑布", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP,
+    return ::CreateWindowExW(0, kTimelineClass, L"事件时间瀑布图", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP,
         0, 0, 0, 0, parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(controlId)), instance, this) != nullptr;
 }
 
@@ -97,7 +97,7 @@ std::wstring EvidenceTimeline::laneName(std::size_t lane) const {
     case 65005: return L"网络";
     case 65006: return L"服务";
     case 65008: return L"其他事件";
-    default: return std::to_wstring(categories_[lane]);
+    default: return L"其他（类别 " + std::to_wstring(categories_[lane]) + L"）"; // 未登记的规范类别保留编号便于对照。
     }
 }
 
@@ -209,16 +209,32 @@ void EvidenceTimeline::clearTimeRange() {
     rangeTo_.reset();
 }
 
-// 状态栏显示完整身份及已应用边界，不把当前选择冒充当前范围。
+// 状态栏显示已应用的时间范围（本地时间或相对时长），不把当前选择冒充当前范围。
+// 调用方：页面摘要行；返回空串表示没有设置时间范围。
 std::wstring EvidenceTimeline::rangeSummary() const {
     if (!rangeClock_) return {};
-    auto text = L"时间范围 · " + rangeClock_->domain;
-    if (rangeClock_->domain == L"qpc") text += L" · " + rangeClock_->clockId + L" / " + rangeClock_->sourceEpoch;
-    return text + L" · [" + (rangeFrom_ ? std::to_wstring(*rangeFrom_) : L"不限") + L", " +
-        (rangeTo_ ? std::to_wstring(*rangeTo_) : L"不限") + L"] · 瀑布顶部或右键可清除";
+    // 计时器时间没有墙钟含义，以同组第一条事件为基准写相对时长；本地时间直接写日期时间。
+    std::optional<std::uint64_t> base; // 当前范围所属时钟组的最早刻度；点按组次序排列，首个命中即最早。
+    if (rangeClock_->domain == L"qpc") {
+        for (const auto& point : points_) {
+            if (point.group < groups_.size() && SameEvidenceClock(groups_[point.group].clock, *rangeClock_)) {
+                base = point.ticks;
+                break;
+            }
+        }
+    }
+    // 两端分别格式化，未设置的一端写“不限”。
+    const auto bound = [&](const std::optional<std::uint64_t>& value) {
+        return value ? EvidenceTimeValueText(*rangeClock_, *value, base) : std::wstring(L"不限");
+    };
+    std::wstring text = L"时间范围：" + bound(rangeFrom_) + L" 至 " + bound(rangeTo_); // 摘要正文。
+    if (rangeClock_->domain == L"qpc" && base) {
+        text += L"（相对该时钟第一条事件）";
+    }
+    return text + L" · 在瀑布图上右键可清除";
 }
 
-// 选中事件是范围草稿的明确锚点；取消菜单不改变状态，不可比较行禁用边界动作。
+// 选中事件是范围草稿的明确锚点；取消菜单不改变状态，不可比较行禁用边界动作并写明原因。
 void EvidenceTimeline::timeMenu(POINT screenPoint) {
     const auto selectedTime = selected_ && *selected_ < times_.size() ?
         std::optional<EvidenceTime>{times_[*selected_]} : std::nullopt; // 自持副本，不借用消息泵可能替换的数组。
@@ -226,11 +242,15 @@ void EvidenceTimeline::timeMenu(POINT screenPoint) {
     const auto revision = revision_; // 点击确认时必须仍属于打开菜单的原结果代次。
     const bool comparable = time && time->comparable();
     const bool same = comparable && rangeClock_ && SameEvidenceClock(*rangeClock_, *time);
+    // 起止边界不能交叉；同一时钟下新的起点不能晚于已设终点，反之亦然。
+    const bool canStart = comparable && (!same || !rangeTo_ || *time->value <= *rangeTo_);
+    const bool canEnd = comparable && (!same || !rangeFrom_ || *time->value >= *rangeFrom_);
+    const std::wstring noTimeReason = !time ? L"未选中事件" : L"选中事件没有可比较的时间"; // 三个边界动作共用的禁用原因。
     const auto picked = Ui::ShowPopupMenuForCommand(hwnd_, screenPoint, {
-        {1, L"以选中事件设为时间起点", false, comparable && (!same || !rangeTo_ || *time->value <= *rangeTo_)},
-        {2, L"以选中事件设为时间终点", false, comparable && (!same || !rangeFrom_ || *time->value >= *rangeFrom_)},
-        {4, L"仅显示选中事件的时钟组", false, comparable},
-        {3, L"清除时间范围", false, rangeClock_.has_value()}
+        Ui::MakeMenuItem(1, L"设为起始时间", canStart, comparable ? L"晚于当前结束时间" : noTimeReason),
+        Ui::MakeMenuItem(2, L"设为结束时间", canEnd, comparable ? L"早于当前起始时间" : noTimeReason),
+        Ui::MakeMenuItem(4, L"只看同一时钟", comparable, noTimeReason),
+        Ui::MakeMenuItem(3, L"清除时间范围", rangeClock_.has_value(), L"尚未设置时间范围")
     });
     if (!picked || revision != revision_) return;
     if (picked == 3) clearTimeRange();
@@ -302,7 +322,7 @@ void EvidenceTimeline::updateCategoryBar() {
             const auto button = LightAnalysisIcon::Create(categoryBar_, static_cast<int>(lane + 1), name.c_str(), CategoryGlyph(categories_[lane]));
             categoryButtons_.push_back(button);
             if (button) ::SetWindowSubclass(button, CategoryKey, 1, reinterpret_cast<DWORD_PTR>(this));
-            categoryTips_[lane] = name + L"：点击显示或隐藏此类别，可同时选择多个类别；不改变API、ETW或流量采集。";
+            categoryTips_[lane] = name + L"：点击显示或隐藏这类事件，可多选；只影响显示，监控照常记录。";
             TOOLINFOW tool{sizeof(tool)};
             tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
             tool.hwnd = categoryBar_;
@@ -460,11 +480,13 @@ void EvidenceTimeline::paint(HDC dc) {
         Ksword::Ui::DrawTextLine(dc, text, place, theme.textColor, Ksword::Ui::SystemUIFont(),
             alignment | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     };
-    label(L"时间范围… ↓", { Scale(8), 0, rect.right, Scale(20) });
+    // 顶部入口：点击打开时间范围菜单，与右键菜单相同。
+    label(L"时间范围 ▾", { Scale(8), 0, rect.right, Scale(20) });
     if (points_.empty()) {
-        label(L"无可绘制时间戳", { Scale(8), Scale(24), rect.right, Scale(48) });
+        label(L"没有带时间的事件", { Scale(8), Scale(24), rect.right, Scale(48) });
     } else {
-        label(rangeClock_ ? L"范围已应用 · 菜单清除" : L"分组排序 · 右键设范围", { Scale(8), Scale(19), rect.right, Scale(39) });
+        label(rangeClock_ ? L"已按时间范围筛选 · 右键可清除" : L"按时间排序 · 右键可选时间范围",
+            { Scale(8), Scale(19), rect.right, Scale(39) });
         for (std::size_t lane = 0; lane < enabled_.size(); ++lane) {
             const int x = laneX(lane, rect.right);
             const int half = ((rect.right - Scale(8)) / static_cast<int>(enabled_.size())) / 2;
@@ -474,13 +496,28 @@ void EvidenceTimeline::paint(HDC dc) {
         }
         const int radius = Scale(3);
         const int firstY = Scale(59);
-        // 每组有独立标题；未知组明确使用归档顺序，分组间距离没有时长含义。
+        // 每组有独立标题；未知组按记录顺序排列，分组间距离没有时长含义。
+        // 时钟 ID 与来源代次放在事件详情的技术信息里，标题只说明时间怎么读。
+        std::size_t qpcGroupCount = 0; // 计时器组总数；多于一个时标题加来源编号以便区分。
         for (const auto& group : groups_) {
+            if (group.clock.comparable() && group.clock.domain == L"qpc") ++qpcGroupCount;
+        }
+        std::size_t qpcGroupIndex = 0; // 当前计时器组的出现序号，从 1 开始。
+        for (std::size_t groupIndex = 0; groupIndex < groups_.size(); ++groupIndex) {
+            const auto& group = groups_[groupIndex];
+            const bool qpcGroup = group.clock.comparable() && group.clock.domain == L"qpc"; // 是否计时器时间组。
+            if (qpcGroup) ++qpcGroupIndex; // 不可见的组也要计数，编号才稳定。
             const int y = firstY + group.top - offset_;
             if (y < firstY || y > rect.bottom) continue;
-            const auto name = !group.clock.comparable() ? L"不可比较 · 归档顺序" :
-                group.clock.domain == L"qpc" ? L"QPC · " + group.clock.clockId + L" / " + group.clock.sourceEpoch :
-                std::wstring(L"FILETIME · 100ns");
+            std::wstring name = EvidenceClockName(group.clock); // 组标题正文。
+            if (qpcGroup && qpcGroupCount > 1) {
+                name += L"（来源 " + std::to_wstring(qpcGroupIndex) + L"）";
+            } else if (group.clock.comparable() && !qpcGroup) {
+                // 本地时间组写出第一条事件的时间，便于和表格对照。
+                const auto first = std::find_if(points_.begin(), points_.end(),
+                    [groupIndex](const Point& point) { return point.group == groupIndex; });
+                if (first != points_.end()) name += L" · 从 " + EvidenceTimeValueText(group.clock, first->ticks) + L" 开始";
+            }
             label(name, {Scale(4), y, rect.right - Scale(4), y + Scale(20)});
         }
         const auto first = std::lower_bound(points_.begin(), points_.end(), offset_ - radius * 2,

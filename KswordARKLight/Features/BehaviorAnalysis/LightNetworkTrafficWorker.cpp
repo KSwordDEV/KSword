@@ -1,5 +1,7 @@
 #include "LightNetworkTrafficWorker.h"
+#include "LightProcessGroupMemory.h"
 #include "NetworkReplayPresentation.h"
+#include "../../Ui/TimeFormat.h"
 
 namespace Ksword::Features::BehaviorAnalysis {
 namespace project = Ksword::BehaviorAnalysis;
@@ -20,85 +22,110 @@ std::wstring Wide(std::string_view text)
     return out;
 }
 
-// 错误分类、责任阶段和Win32值保持原始来源，成功空结果不会被格式化为失败。
+// 项目结果写成中文原因，原始错误名与阶段放在末尾括号里；成功空结果不会写成失败。
 std::wstring Issue(const project::ProjectResult& status)
 {
-    return Wide(project::ProjectErrorName(status.error)) + L" / " + Wide(status.detail) +
-        L" / Win32=" + std::to_wstring(status.nativeError) + L"\r\n";
+    return LightProjectResultText(status) + L"\r\n";
 }
 
-// 从同一冻结结果构造规范文本，当前编辑框不能重写旧结果的归属身份。
+// 抓包方式的中文名称。调用：BackendText(backend)。
+const wchar_t* BackendText(project::NetworkTrafficBackend backend)
+{
+    return backend == project::NetworkTrafficBackend::RawSocket ? L"网卡抓包（不含本机回环）" : L"Windows 防火墙（WFP）记录";
+}
+
+// 结束原因：常见原因写中文，原始值放在括号里。调用：StopReasonText(reason)。
+std::wstring StopReasonText(std::string_view reason)
+{
+    if (reason == "duration-elapsed") return L"到达设定时长（duration-elapsed）";
+    if (reason == "cancelled" || reason == "canceled") return L"手动停止（" + Wide(reason) + L"）";
+    return reason.empty() ? std::wstring(L"未记录") : Wide(reason);
+}
+
+// 是 / 否。调用：YesNo(value)。
+const wchar_t* YesNo(bool value)
+{
+    return value ? L"是" : L"否";
+}
+
+// 从同一冻结结果构造完整正文（技术信息）；当前编辑框不能重写旧结果的归属身份。
 std::wstring Present(const project::NetworkTrafficResult& result)
 {
-    const auto& request = result.request; // 点击时复制的项目、sample与目标。
-    std::wstring text = L"网络流量采集与回读\r\n项目路径：" + request.projectPath +
-        L"\r\n项目 ID：" + Wide(result.projectId) + L"\r\n采样 ID：" + Wide(request.plan.sampleId) +
-        L"\r\n网络流：raw-network / checkpoints-network\r\n操作：" +
-        (request.capture ? L"采集" : L"只读回放") + L"\r\n项目结果：" + Issue(result.opened);
+    // 先写结论与来源：项目、采样、操作。
+    const auto& request = result.request; // 点击时复制的项目、采样与目标。
+    std::wstring text = std::wstring(request.capture ? L"网络流量采集" : L"读取已保存的网络流量") +
+        L"\r\n项目：" + request.projectPath + L"\r\n项目打开：" + Issue(result.opened) +
+        L"项目 ID：" + Wide(result.projectId) + L"\r\n采样 ID：" + Wide(request.plan.sampleId) + L"\r\n";
     if (!result.opened) {
         return text;
     }
 
+    // 采集结果：结束原因、是否就绪、收尾确认与计数；空归档不等同于目标没有通信。
     if (request.capture) {
         const auto& receipt = result.receipt; // 不以非零包数掩盖启动/排空失败。
-        text += L"\r\n请求 PID：" + std::to_wstring(request.plan.pid) + L"\r\n请求创建 FILETIME：" +
-            std::to_wstring(request.plan.creationFileTime) + L"\r\n采集来源：" +
-            (request.plan.backend == project::NetworkTrafficBackend::RawSocket ? L"raw-socket" : L"existing-wfp") +
-            L"\r\n结束原因：" + Wide(receipt.reason) + L"\r\n来源就绪：" + (receipt.sourceReady ? L"true" : L"false") +
-            L"\r\n清退确认：" + (receipt.cleanupConfirmed ? L"true" : L"false") +
-            L"\r\n采集时长（毫秒）：" + std::to_wstring(request.plan.durationMs) +
-            L"\r\n已提交包数：" + std::to_wstring(receipt.packets) + L"\r\n已提交字节数：" +
-            std::to_wstring(receipt.capturedBytes) + L"\r\n队列丢弃：" + std::to_wstring(receipt.queueDropped) +
-            L"\r\n来源游标缺口：" + std::to_wstring(receipt.sourceGap) + L"\r\n不支持的记录：" +
-            std::to_wstring(receipt.unsupportedPackets) + L"\r\n覆盖率：unknown\r\n归档结果：" + Issue(receipt.status);
-        if (request.plan.backend == project::NetworkTrafficBackend::RawSocket)
-        {
-            // 与Qt使用相同来源语义，正常空归档不转换成“目标没有通信”。
-            text += L"\r\nRaw Socket 仅观察接口可见报文，不保证本机回环覆盖；来源就绪只表示采集源初始化完成，零报文不证明目标没有通信。\r\n";
+        text += L"\r\n目标进程：PID " + std::to_wstring(request.plan.pid) + L" · " +
+            Ui::FormatStartedAt(request.plan.creationFileTime) +
+            L"\r\n抓包方式：" + BackendText(request.plan.backend) +
+            L"\r\n采集时长：" + std::to_wstring(request.plan.durationMs / 1000) + L" 秒" +
+            L"\r\n结束原因：" + StopReasonText(receipt.reason) +
+            L"\r\n抓包已就绪：" + YesNo(receipt.sourceReady) +
+            L"\r\n已确认收尾：" + YesNo(receipt.cleanupConfirmed) +
+            L"\r\n已保存包数：" + std::to_wstring(receipt.packets) +
+            L"\r\n已保存字节：" + std::to_wstring(receipt.capturedBytes) +
+            L"\r\n队列丢弃：" + std::to_wstring(receipt.queueDropped) +
+            L"\r\n来源缺口：" + std::to_wstring(receipt.sourceGap) +
+            L"\r\n无法识别的包：" + std::to_wstring(receipt.unsupportedPackets) +
+            L"\r\n覆盖率：未知\r\n保存结果：" + Issue(receipt.status);
+        if (request.plan.backend == project::NetworkTrafficBackend::RawSocket) {
+            text += L"网卡抓包只看到经过网卡的包，看不到本机回环通信；没有包也可能是目标只走了回环。\r\n";
         }
         for (const auto& message : receipt.diagnostics) {
-            text += L"来源诊断：" + Wide(message) + L"\r\n";
+            text += L"抓包诊断：" + Wide(message) + L"\r\n";
         }
         if (!receipt.checkpoint.ordinal) {
             return text; // 无本次提交时不把旧段的正文标为本次采集。
         }
     }
 
-    const auto& read = result.read; // 原网络检查点及其已验证正文。
-    text += L"\r\n回读结果：" + Issue(read.status);
+    // 读取结果：段号、记录数、丢包与校验信息。
+    const auto& read = result.read; // 原网络检查点及其已校验正文。
+    text += L"\r\n读取结果：" + Issue(read.status);
     if (!read.status) {
         return text;
     }
-    text += L"网络段号：" + std::to_wstring(read.checkpoint.ordinal) + L"\r\n段末偏移：" +
-        std::to_wstring(read.checkpoint.endOffset) + L"\r\n末记录序号：" + std::to_wstring(read.checkpoint.lastSequence) +
-        L"\r\nSHA-256：" + Wide(read.checkpoint.sha256) + L"\r\n请求 PID：" + std::to_wstring(read.checkpoint.requestedPid) +
-        L"\r\n请求创建 FILETIME：" + std::to_wstring(read.checkpoint.requestedCreation) +
-        L"\r\n来源 ID：" + Wide(read.checkpoint.source.sourceId) + L"\r\n来源时钟 ID：" +
-        Wide(read.checkpoint.source.clockId) + L"\r\n启动 ID：" + Wide(read.checkpoint.source.bootId) +
-        L"\r\n结束原因：" + Wide(read.checkpoint.stopReason) + L"\r\n段内包数：" + std::to_wstring(read.totalRecords) +
-        L"\r\n显示记录数：" + std::to_wstring(read.records.size()) + L"\r\n";
-    // 正文核验通过仍可能包含已知或未量化丢失，历史阅读不能拿成功状态掩盖来源缺口。
-    text += L"队列丢弃：" + std::to_wstring(read.checkpoint.loss.queueDropped) +
-        L"\r\n来源游标缺口：" + std::to_wstring(read.checkpoint.loss.sourceLost) +
-        L"\r\n存在未量化来源丢失：" + (read.checkpoint.loss.sourceLossUnquantified ? L"是" : L"否") + L"\r\n";
-    // 同一检查点的接管成员窗口独立展示，不与某个报文的弱PID线索拼成强进程归属。
-    for (const auto& target : read.checkpoint.targetWindows)
-    {
-        text += L"\r\n网络采集目标窗口\r\nPID：" + std::to_wstring(target.pid) +
-            L"\r\n创建 FILETIME：" + std::to_wstring(target.creationFileTime) +
-            L"\r\n根目标：" + (target.root ? L"true" : L"false") +
-            L"\r\n准入 FILETIME：" + std::to_wstring(target.startUtc) +
-            L"\r\n窗口截止 FILETIME：" + (target.endUtc ? std::to_wstring(target.endUtc) : L"尚未关闭") +
-            L"\r\n结束原因：" + Wide(target.endReason) + L"\r\n";
+    text += L"段号：" + std::to_wstring(read.checkpoint.ordinal) +
+        L"\r\n段内记录：" + std::to_wstring(read.totalRecords) + L" 条，显示 " + std::to_wstring(read.records.size()) + L" 条" +
+        L"\r\n队列丢弃：" + std::to_wstring(read.checkpoint.loss.queueDropped) +
+        L"\r\n来源缺口：" + std::to_wstring(read.checkpoint.loss.sourceLost) +
+        L"\r\n存在无法计数的丢失：" + YesNo(read.checkpoint.loss.sourceLossUnquantified) +
+        L"\r\n结束原因：" + StopReasonText(read.checkpoint.stopReason) +
+        L"\r\n请求的进程：PID " + std::to_wstring(read.checkpoint.requestedPid) + L" · " +
+        Ui::FormatStartedAt(read.checkpoint.requestedCreation) +
+        L"\r\n\r\n技术信息\r\n段末偏移：" + std::to_wstring(read.checkpoint.endOffset) +
+        L"\r\n末记录序号：" + std::to_wstring(read.checkpoint.lastSequence) +
+        L"\r\nSHA-256：" + Wide(read.checkpoint.sha256) +
+        L"\r\n来源 ID：" + Wide(read.checkpoint.source.sourceId) +
+        L"\r\n来源时钟 ID：" + Wide(read.checkpoint.source.clockId) +
+        L"\r\n启动 ID：" + Wide(read.checkpoint.source.bootId) + L"\r\n";
+
+    // 采集目标窗口：每个目标进程被纳入与结束的时间，独立于单个包的 PID 线索。
+    for (const auto& target : read.checkpoint.targetWindows) {
+        text += L"\r\n采集目标：PID " + std::to_wstring(target.pid) + L" · " + Ui::FormatStartedAt(target.creationFileTime) +
+            (target.root ? L" · 根目标" : L"") +
+            L"\r\n纳入时间：" + Ui::FormatFileTimeLocalPrecise(target.startUtc) +
+            L"\r\n结束时间：" + (target.endUtc ? Ui::FormatFileTimeLocalPrecise(target.endUtc) : std::wstring(L"尚未结束")) +
+            L"\r\n结束原因：" + StopReasonText(target.endReason) + L"\r\n";
     }
+
+    // 每条记录：序号、偏移、进程归属与详情。
     for (const auto& record : read.records) {
-        const auto attribution = record.flow.observation.processAttribution; // 标签保留弱PID线索语义。
+        const auto attribution = record.flow.observation.processAttribution; // 标签保留弱 PID 线索语义。
         text += L"\r\n记录序号：" + std::to_wstring(record.flow.recordSequence) + L"  偏移：" +
-            std::to_wstring(record.flow.recordOffset) + L"\r\nPID 归属：" +
-            (attribution == archive::NetworkFlowMetadata::ProcessAttribution::VerifiedInstance ? L"verified-instance" :
-                attribution == archive::NetworkFlowMetadata::ProcessAttribution::NativePidHint ? L"native-pid-hint" : L"endpoint-table-hint") +
+            std::to_wstring(record.flow.recordOffset) + L"\r\n进程归属：" +
+            (attribution == archive::NetworkFlowMetadata::ProcessAttribution::VerifiedInstance ? L"已确认进程" :
+                attribution == archive::NetworkFlowMetadata::ProcessAttribution::NativePidHint ? L"PID 线索" : L"端点表线索") +
             L"\r\n来源标志：" + (record.flow.observation.packetSourceFlags ?
-                std::to_wstring(*record.flow.observation.packetSourceFlags) : L"unknown") +
+                std::to_wstring(*record.flow.observation.packetSourceFlags) : std::wstring(L"未知")) +
             L"\r\n" + NetworkReplayDetails(record) + L"\r\n";
     }
     return text;

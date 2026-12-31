@@ -37,12 +37,20 @@
 #include "../../Ui/MenuUtil.h"
 #include "../../Ui/ExportUtil.h"
 #include "../../Ui/EntityNavigation.h"
+#include "../../Ui/ConfirmAction.h"
+#include "../../Ui/MessageBar.h"
+#include "../../Ui/TimeFormat.h"
+#include "../../Ui/LoadingOverlay.h"
+#include "../../Ui/AddressInput.h"
+#include "BehaviorAnalysisNavigation.h"
+#include "ProjectFailureText.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Rules/BehaviorPresets.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Rules/SandboxEventProjection.h"
 #include "../../../shared/usermode/backend/process/ProcessControls.h"
 #include "../../../shared/usermode/backend/process/ProcessEnumerator.h"
 #include "../../../shared/usermode/backend/process/ProcessNavigationIdentity.h"
 #include <cwctype>
+#include <cwchar>
 
 #include <commdlg.h>
 #include <objbase.h>
@@ -89,9 +97,15 @@ enum ControlId {
     kRelationshipCanvas, kRelationshipFit, kRelationshipActualSize, // 只读关系视口及文字视角入口。
     kPreviousWindow, kNextWindow, kLatestWindow, // 同采样按各来源原序号翻页，不创建采集。
     kMemoryPayload, // 原采样动作区的归档载荷工具，不持有采集owner。
-    kNetworkExportPcap, kNetworkExportJson // 现有详情的精确网络原记录导出，不新增页面。
+    kNetworkExportPcap, kNetworkExportJson, // 现有详情的精确网络原记录导出，不新增页面。
+    kMessageBar,          // 最近操作结果消息条。
+    kMessageRetryOpen,    // 消息条动作：按同一路径重试打开项目/读取采样。
+    kMessageReselect,     // 消息条动作：重新选择项目。
+    kShowControlBar,      // “显示控制条”：打开浮动控制条（L2 的 ShowLightNativeToolbar）。
+    kReadOverlay,         // 读取采样时覆盖结果区的遮罩（带取消）。
+    kCancelRead           // 遮罩上的“取消读取”。
 };
-static_assert(kNetworkExportJson <= MAXWORD, "WM_COMMAND carries control IDs in its low word");
+static_assert(kCancelRead <= MAXWORD, "WM_COMMAND carries control IDs in its low word");
 using Ui::Scale;
 
 using ApiFamilyGroups = std::map<std::wstring, std::vector<std::size_t>>;
@@ -303,6 +317,9 @@ struct Page {
     HWND projection = nullptr;
     HWND details = nullptr;
     HWND status = nullptr;
+    HWND messageBar = nullptr;     // 最近一次操作的结果（失败 > 进行中 > 完成），不再追加到详情末尾。
+    HWND showControlBar = nullptr; // “显示控制条”按钮：控制条不再自动弹出，由用户手动打开。
+    HWND readOverlay = nullptr;    // 读取采样时覆盖事件表的遮罩，带“取消读取”。
     EvidenceTimeline timeline;
     ApiTransferCandidateTree transferTree; // 当前回放的写入与创建来源声明候选。
     RelationshipCanvas relationshipCanvas; // 原树节点的可拖动缩放投影，不拥有第二份对象身份。
@@ -346,12 +363,19 @@ struct Page {
     std::optional<ReplayPrefixWatermarks> replayPrefixAttempt; // 当前已打开采样各路已尝试的上界，失败不逐轮重试。
     std::optional<NativeLiveProject> project;
     std::vector<ProjectReplayChoice> choices; // 只在确认前保存目录草稿。
-    std::wstring requestStatus = L"新建或打开工程后，可以查看已有采样或开始新一轮扫描。";
+    std::wstring requestStatus = L"新建或打开项目后，可以查看已有采样或开始监控。";
     std::wstring snapshotStatus;
     std::wstring liveInputError;
     std::wstring displayedStatus;
     std::wstring diagnosticStatus; // 详细读档和开发诊断留在原详情，不占主状态栏。
-    std::wstring networkExportStatus; // 最近一次网络导出回执自带冻结来源，仅进入固定状态区，不属于证据正文。
+    std::wstring networkExportStatus; // 最近一次网络导出结果，显示在消息条，不属于事件详情。
+    std::wstring reportedInputError;   // 已报告到消息条的输入/启动错误，避免每次刷新状态重复弹出。
+    std::wstring reportedExportStatus; // 已报告到消息条的网络导出结果。
+    std::wstring reportedLocateStatus; // 已报告到消息条的定位失败原因。
+    std::wstring failedCatalogPath;    // 最近一次打开/新建失败的路径（新建时为目标文件夹），供“重试”使用。
+    bool failedCatalogCreate = false;  // 最近一次项目失败是否“新建项目”。
+    bool lastFailureIsCatalog = false; // 最近一次失败是项目打开/新建（true）还是采样读取（false）。
+    bool projectEmptyShown = false;    // 读取遮罩当前是否显示“还没有打开项目”空态。
     std::wstring displayedEmpty;
     std::wstring displayedDetails;
     std::optional<std::size_t> selected;
@@ -381,6 +405,44 @@ struct Page {
 void FileContextMenu(Page& page, POINT point, bool selectedInCanvas = false);
 // 菜单与详情传入冻结的采样和原记录；选择目的地后交既有异步槽，失败保留旧详情。
 void ExportNetworkRecord(Page& page, ProjectReplayRequest sample, EvidenceRecord record, bool pcap);
+
+// 在页内消息条显示最近一次操作的结果（lg1-3），不再把结果追加到详情末尾。
+// 调用：ReportResult(page, Ui::MessageLevel::Error, L"打开项目失败：…", kMessageRetryOpen, L"重试")。
+// 入参 level：结果级别；text：一行结果文字（空串忽略）；actionId/actionText：可选动作按钮（0 表示不显示）。
+// 规则：失败消息正在显示时，普通“进行中/提示”不覆盖它（失败 > 进行中 > 完成）；同一条文字重复报告不重复弹出。
+// 返回：无。
+void ReportResult(Page& page, Ui::MessageLevel level, const std::wstring& text, int actionId = 0,
+    const std::wstring& actionText = {})
+{
+    if (!page.messageBar || text.empty()) return;
+    Ui::MessageLevel shownLevel = Ui::MessageLevel::Info; // 当前正在显示的级别。
+    const bool shown = Ui::GetMessageBarLevel(page.messageBar, shownLevel);
+    // 已有失败消息时，进行中的提示不覆盖它。
+    if (shown && shownLevel == Ui::MessageLevel::Error && level == Ui::MessageLevel::Info) return;
+    Ui::MessageBarContent content; // 本次要显示的消息条内容。
+    content.level = level;
+    content.text = text;
+    content.actionCommandId = actionId;
+    content.actionText = actionText;
+    Ui::ShowMessageBar(page.messageBar, content);
+}
+
+// 进程/线程的一行显示文字（“PID 1234 · 启动于 …”），定义在节点菜单附近。
+std::wstring TargetIdentityText(std::uint32_t pid, std::uint64_t creation);
+
+// 把“读取失败/操作失败”之类的状态串按关键词映射到消息条级别。
+// 调用：ResultLevelOf(L"导出失败：…")；入参 text：状态文字；返回：Error/Warning/Success/Info。
+Ui::MessageLevel ResultLevelOf(const std::wstring& text)
+{
+    // 关键词按“失败 > 注意 > 完成”的顺序判断。
+    if (text.find(L"失败") != std::wstring::npos || text.find(L"无法") != std::wstring::npos ||
+        text.find(L"错误") != std::wstring::npos || text.find(L"不能") != std::wstring::npos ||
+        text.find(L"找不到") != std::wstring::npos) return Ui::MessageLevel::Error;
+    if (text.find(L"未接收") != std::wstring::npos || text.find(L"请") == 0) return Ui::MessageLevel::Warning;
+    if (text.find(L"已导出") != std::wstring::npos || text.find(L"已保存") != std::wstring::npos ||
+        text.find(L"完成") != std::wstring::npos) return Ui::MessageLevel::Success;
+    return Ui::MessageLevel::Info;
+}
 
 const Snapshot* DisplayedArchive(const Page& page) {
     const auto* archive = page.samplePreview ? page.samplePreview.get() : page.snapshot.get();
@@ -414,7 +476,7 @@ const Snapshot* BrowsableArchive(const Page& page) {
     return archive && !archive->evidenceGroups.empty() ? archive : nullptr;
 }
 
-constexpr wchar_t kRelationshipCoverage[] = L"证据关系 · 当前回放未核验进程／线程关系及执行链。";
+constexpr wchar_t kRelationshipCoverage[] = L"关系图只包含已记录的创建、写入和执行关系；没有记录的进程或线程关系不会显示。";
 
 bool ApiMode(const Page& page) { return ::SendMessageW(page.liveApi, BM_GETCHECK, 0, 0) == BST_CHECKED; }
 bool CooperativeMode(const Page& page) { return ::SendMessageW(page.apiSource, CB_GETCURSEL, 0, 0) == 1; }
@@ -449,7 +511,7 @@ std::wstring WindowText(HWND control) {
 bool ReadApiDuration(HWND input, DWORD& milliseconds)
 {
     const auto text = WindowText(input); // 可编辑整秒草稿；预设与自定义走同一无损解析。
-    if (text == L"持续采集") { milliseconds = 0; return true; }
+    if (text == L"一直监控") { milliseconds = 0; return true; } // 与时长下拉框第一项文字一致。
     if (text.empty() || text.size() > 7 || (text.size() > 1 && text.front() == L'0')) return false;
     std::uint64_t seconds = 0;
     for (const auto character : text) {
@@ -547,20 +609,12 @@ std::wstring RecordName(const EvidenceRecord& row) {
 }
 
 std::wstring ApiFamilyLabel(std::wstring_view family) {
-    if (family == L"callback-entry")
-    {
-        const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE; // 内部AACB1观察不冒充注册API导出。
-        return chinese ? L"回调进入前观察（AACB1）" : L"Callback pre-entry observation (AACB1)";
-    }
+    if (family == L"callback-entry") return L"回调进入前"; // 只用中文，不显示内部协议名（lg1-12、lg1-32）。
     if (family == L"memory-write") return L"内存写入";
     if (family == L"thread-create") return L"线程创建";
     if (family == L"apc-queue") return L"APC 入队";
     if (family == L"thread-context") return L"线程上下文";
-    if (family == L"context-restore-request")
-    {
-        const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE; // 仅新增AACR1类别标签，不改旧标签。
-        return chinese ? L"上下文恢复请求（AACR1）" : L"Context restore request (AACR1)";
-    }
+    if (family == L"context-restore-request") return L"上下文恢复请求"; // 只用中文，不显示内部协议名。
     // 恢复请求与实际执行分别呈现，零旧挂起计数不显示为失败。
     if (family == L"thread-resume")
     {
@@ -612,15 +666,15 @@ std::wstring ApiFamilyLabel(std::wstring_view family) {
 }
 
 std::wstring ClassificationSummary(const ApiFamilyGroups& families, std::uint64_t verifiedApiClues) {
-    if (families.empty()) return L"敏感 API 分类：此预览窗口无已核验线索。";
-    std::wstring summary = L"敏感 API 分类（当前预览窗口）：";
+    if (families.empty()) return L"敏感 API：当前显示的范围里没有。";
+    std::wstring summary = L"敏感 API（当前显示的范围）：";
     std::size_t shown = 0;
     for (const auto& [family, rows] : families) {
         if (shown) summary += L" / ";
         summary += ApiFamilyLabel(family) + L" " + std::to_wstring(rows.size());
         shown += rows.size();
     }
-    if (verifiedApiClues > shown) summary += L" · 已核验线索共 " + std::to_wstring(verifiedApiClues) + L" 条";
+    if (verifiedApiClues > shown) summary += L" · 共 " + std::to_wstring(verifiedApiClues) + L" 条";
     return summary;
 }
 
@@ -899,7 +953,7 @@ Snapshot Load(const std::wstring& path, const std::optional<ProjectReplayRequest
                 record.callback ? WideAscii(Ksword::BehaviorAnalysis::kProjectCallbackSourceId) :
                 record.network ? L"网络 · " + WideAscii(record.network->source.sourceId) :
                 record.etw ? WideAscii(record.etw->providerId) : snapshot.mixedStatus.empty() ? Number(record.sourceDictionaryId) :
-                record.lane == RawEvidenceLane::MixedEtw ? std::wstring(L"ETW · 归档记录") : std::wstring(L"被动 API · 归档记录");
+                record.lane == RawEvidenceLane::MixedEtw ? std::wstring(L"ETW 记录") : std::wstring(L"API 记录");
         const auto* image = MonitorRecordedImage(record); // 网络、ETW报头和API各自保留强身份边界。
         const auto processName = RecordedSourceName(record); // 同条弱payload可展示，但不能赋予创建代次。
         const auto processPath = image ? Utf8ToWide(image->imagePath) : std::wstring{}; // 路径参与既有全文筛选。
@@ -942,22 +996,19 @@ Snapshot Load(const std::wstring& path, const std::optional<ProjectReplayRequest
     return snapshot;
 }
 
-// 树标题优先使用已求值的原规则名称；旧规则无名称时保留双语释义，不重新读取规则库。
-const std::string& BehaviorSummary(const Rules::ApiPresetBehavior& behavior, LANGID language)
+// 树标题优先使用规则的中文名称；没有中文时用原名称（lg1-32：行为分析界面只用中文）。
+// 调用：BehaviorSummary(behavior, language)；language 参数保留以兼容调用方，不再参与选择。
+const std::string& BehaviorSummary(const Rules::ApiPresetBehavior& behavior, LANGID /*language*/)
 {
-    if (PRIMARYLANGID(language) == LANG_CHINESE && !behavior.titleZh.empty())
+    if (!behavior.titleZh.empty())
     {
         return behavior.titleZh;
     }
-    if (!behavior.title.empty())
-    {
-        return behavior.title;
-    }
-    if (PRIMARYLANGID(language) == LANG_CHINESE && !behavior.summaryZh.empty())
+    if (!behavior.summaryZh.empty())
     {
         return behavior.summaryZh;
     }
-    return behavior.summary.empty() ? behavior.summaryZh : behavior.summary;
+    return behavior.title.empty() ? behavior.summary : behavior.title;
 }
 
 // 树中只存稳定坐标；发布新快照前仍可读取旧行为选择，不依赖当前表格行号。
@@ -1037,8 +1088,7 @@ void ProjectBehaviorTree(Page& page, const Snapshot* archive, const BehaviorTree
         }
         if (!page.behaviorGroup)
         {
-            page.behaviorGroup = insert(TVI_ROOT,
-                PRIMARYLANGID(page.behaviorLanguage) == LANG_CHINESE ? L"行为规则" : L"Behavior Rules", kBehaviorGroup);
+            page.behaviorGroup = insert(TVI_ROOT, L"命中的行为规则", kBehaviorGroup); // 只用中文（lg1-32）。
         }
         for (const auto& behavior : behaviors)
         {
@@ -1128,9 +1178,14 @@ void Layout(Page& page) {
         apiActions.push_back(page.liveResumeTransfer);
     }
     if (api) apiActions.push_back(page.memoryPayload);
+    // “显示控制条”只在工作区里出现：监控设置（API）和采样事件两种视图的动作行末尾各放一个。
+    const bool showControlBar = page.workspace && (!page.liveView || api);
+    if (showControlBar && api) apiActions.push_back(page.showControlBar);
+    ::ShowWindow(page.showControlBar, showControlBar ? SW_SHOWNA : SW_HIDE);
     const int apiActionHeight = Ui::LayoutParameterActions(apiActions, inset, inset, width, actionWidth, height, gap, false);
     std::vector<HWND> archiveActions{page.switchView, page.retry};
     if (page.workspace && HasCurrentApiSession(page)) archiveActions.push_back(page.liveFollow);
+    if (showControlBar && !page.liveView) archiveActions.push_back(page.showControlBar);
     if (ActiveApiArchive(page))
         archiveActions.insert(archiveActions.end(), {page.livePauseAll, page.liveResumeTransfer, page.liveStop});
     const auto* archive = page.liveView ? nullptr : DisplayedArchive(page);
@@ -1178,8 +1233,10 @@ void Layout(Page& page) {
     const int relationWidth = detailBesideRelations ? (width - gap) * 3 / 5 : width;
     const int relationActionsHeight = showRelations && showCandidates ? Ui::LayoutParameterActions(visibleRelationActions,
         inset, 0, relationWidth, Scale(128), height, gap, false) : 0;
+    // messageHeight：最近操作结果消息条占用的高度（隐藏时为 0），放在状态行正上方。
+    const int messageHeight = page.messageBar && Ui::IsMessageBarShown(page.messageBar) ? Ui::MessageBarPreferredHeight() + gap : 0;
     const int bottom = (std::max)(inset, static_cast<int>(area.bottom) - inset - statusHeight);
-    const int bodyHeight = (std::max)(0, bottom - resultTop);
+    const int bodyHeight = (std::max)(0, bottom - messageHeight - resultTop);
     const int bodyGap = (std::min)(gap, bodyHeight / (showRelations && !detailBesideRelations ? 4 : 3));
     const int graphChromeHeight = showRelations && showCandidates ? relationActionsHeight + bodyGap : 0;
     const int available = (std::max)(0, bodyHeight - graphChromeHeight -
@@ -1378,6 +1435,8 @@ void Layout(Page& page) {
     };
     moveBody(page.timeline.hwnd(), inset, resultTop, timelineWidth, listHeight);
     moveBody(page.list.hwnd(), mainX, resultTop, mainRight - mainX, listHeight);
+    // 读取遮罩与事件表同位置同大小，盖住正在被替换的结果。
+    moveBody(page.readOverlay, mainX, resultTop, mainRight - mainX, listHeight);
     const int profile = tableWidth >= Scale(630) ? 2 : tableWidth >= Scale(390) ? 1 : 0;
     if (page.columnProfile != profile && page.list.hwnd()) {
         page.columnProfile = profile;
@@ -1386,9 +1445,10 @@ void Layout(Page& page) {
             : std::array{64, 120, 120, 100, 100, 156, 200, 140};
         const int columns = static_cast<int>(widths.size());
         for (int column = 0; column < columns; ++column) {
-            const int width = Scale(widths[static_cast<std::size_t>(column)]);
+            // columnWidth：本列按 DPI 缩放后的宽度（不与外层布局宽度 width 同名，避免 C4456 遮蔽）。
+            const int columnWidth = Scale(widths[static_cast<std::size_t>(column)]);
             ListView_SetColumnWidth(page.list.hwnd(), column, column == 3 || column == 4 ?
-                (std::max)(width, ListView_GetStringWidth(page.list.hwnd(), L"4294967295") + Scale(24)) : width);
+                (std::max)(columnWidth, ListView_GetStringWidth(page.list.hwnd(), L"4294967295") + Scale(24)) : columnWidth);
             // PID/TID始终为完整uint32十进制预留实测文字宽度，窄窗保留表格水平滚动。
         }
     }
@@ -1436,6 +1496,10 @@ void Layout(Page& page) {
     const int detailInset = networkActionsHeight ? networkActionsHeight + gap : 0; // 正文仍由原编辑器独立滚动。
     moveBody(page.details, detailX, detailTop + detailInset, right - detailX, detailHeight - detailInset);
     move(page.status, inset, bottom, width, statusHeight);
+    if (messageHeight > 0) {
+        // 消息条紧贴状态行上方，宽度与状态行一致。
+        move(page.messageBar, inset, bottom - messageHeight, width, Ui::MessageBarPreferredHeight());
+    }
     if (page.workspace)
     {
         // 项目动作只属于顶层项目页；行为分析只保留采集、统一事件表及其详情。
@@ -1507,93 +1571,48 @@ const ApiRuleDetails* RuleDetailsForRecord(const RuleSnapshot& snapshot, const E
     return nullptr; // 表外行不在当前规则结果范围时保持未知。
 }
 
-// 菜单消息泵前冻结实际记录及规则全文；不借用随后可能替换的Page选择或草稿。
-std::wstring FrozenMonitorEventDetails(const Page& page, const EvidenceRecord& record)
+// 事件详情里“结论”之外的补充：目标进程、API 模块、原始参数/返回摘要、ETW 已解码字段。
+// 调用：EventDetailExtras(record, conclusion, technical)；入参 record：事件记录；
+//      conclusion：追加到详情首屏的结论字段（目标进程等）；technical：追加到“技术信息”段。
+// 原先独立的事件详情窗口已删除（lg1-27），这些内容并入本页详情区。
+void EventDetailExtras(const EvidenceRecord& record, std::wstring& conclusion, std::wstring& technical)
 {
-    std::wstring text; // 独立只读窗口、复制和导出共用的完整文档。
-    const auto* evidence = DisplayedEvidence(page);
-    if (evidence && evidence->identity)
-    {
-        text = L"项目：" + WideAscii(evidence->identity->projectId) + L"\r\n采样：" + WideAscii(evidence->identity->sampleId) + L"\r\n";
-    }
-    const auto* archive = page.liveView ? nullptr : DisplayedArchive(page);
-    if (archive) text += L"归档：" + archive->path + L"\r\n";
-    text += L"来源坐标：" + RawLocation(record) + L"\r\n" + RecordName(record) + L"\r\n" + EvidenceTimeDetails(record);
-    const auto pid = record.callback ? std::to_wstring(record.callback->targetPid) :
-        record.network ? std::to_wstring(record.network->flow.observation.processId) : Number(record.headerPid);
-    const auto tid = record.callback ? std::to_wstring(record.callback->targetTid) : Number(record.headerTid);
-    text += L"\r\nPID：" + pid + L"\r\nTID：" + tid +
-        L"\r\n文件字节偏移：" + std::to_wstring(record.offset) + L"\r\n";
-    if (record.lane != RawEvidenceLane::NetworkTraffic)
-    {
-        text += L"块号：" + std::to_wstring(record.blockOrdinal) + L"\r\n类型：" + std::to_wstring(record.type) +
-            L"\r\n格式版本：" + std::to_wstring(record.schemaVersion) + L"\r\n标志：" + std::to_wstring(record.flags) +
-            L"\r\n负载字节：" + std::to_wstring(record.payloadBytes) + L"\r\n";
-    }
-    if (!record.apiName.empty())
-    {
-        text += L"API 模块：" + record.apiModule + L"\r\n源流水号：" + std::to_wstring(record.apiSourceSequence) + L"\r\n";
-        if (!record.apiFamily.empty()) text += L"API 分类：" + record.apiFamily + L"\r\n";
-    }
-    if (const auto* image = MonitorRecordedImage(record))
-    {
-        text += L"已采来源名称：" + Utf8ToWide(image->name) + L"\r\n创建代次：" + std::to_wstring(image->creationFileTime) + L"\r\n";
-        if (!image->imagePath.empty())
-        {
-            text += L"已采映像：" + Utf8ToWide(image->imagePath) + L"\r\n"; // 只有ETW报头名称时不补造路径。
-        }
-    }
-    else if (const auto name = RecordedSourceName(record); !name.empty())
-    {
-        text += L"本条来源名称：" + name + L"\r\n"; // 弱payload名称不附加创建代次。
-    }
-    const auto targetInstance = RecordedTargetInstance(record); // 同包目标身份，与上方来源独立。
+    // 同一条记录里的目标进程（如创建、注入的对象），与上方来源进程分开显示。
+    const auto targetInstance = RecordedTargetInstance(record); // 同包目标身份。
     if (record.targetProcessImage && record.targetProcessImage->pid == targetInstance.first &&
         record.targetProcessImage->creationFileTime == targetInstance.second)
     {
-        text += L"已采目标名称：" + Utf8ToWide(record.targetProcessImage->name) + L"\r\n已采目标映像：" +
-            Utf8ToWide(record.targetProcessImage->imagePath) + L"\r\n";
+        conclusion += L"目标进程：" + Ui::FormatProcessIdentity(Utf8ToWide(record.targetProcessImage->name),
+            record.targetProcessImage->pid, record.targetProcessImage->creationFileTime) + L"\r\n";
+        if (!record.targetProcessImage->imagePath.empty())
+        {
+            conclusion += L"目标映像路径：" + Utf8ToWide(record.targetProcessImage->imagePath) + L"\r\n";
+        }
     }
-    text += ApiTransferDetails(record); // 共用现有同包结构化API参数、返回、调用栈及预算详情。
-    text += L"\r\n" + record.apiDetailText + L"\r\n" + record.apiResultText;
-    text += L"\r\n" + (record.network ? NetworkReplayDetails(*record.network) : record.preview);
+    if (!record.apiName.empty() && !record.apiModule.empty()) conclusion += L"API 模块：" + record.apiModule + L"\r\n";
+    if (record.headerTid) conclusion += L"线程：TID " + std::to_wstring(*record.headerTid) + L"\r\n";
+
+    // 原始参数/返回摘要与 ETW 已解码字段只放技术信息。
+    if (!record.apiDetailText.empty()) technical += L"原始参数：" + record.apiDetailText + L"\r\n";
+    if (!record.apiResultText.empty()) technical += L"原始返回：" + record.apiResultText + L"\r\n";
     if (record.etwFilterEvent)
     {
-        const auto& event = *record.etwFilterEvent; // 同条已解码事件，报头与正文保持原始来源。
-        text += L"\r\n\r\nETW Provider：" + event.providerText + L"\r\nEvent ID：" + std::to_wstring(event.eventId) +
-            L"\r\nVersion：" + std::to_wstring(event.version) + L"\r\nLevel：" + std::to_wstring(event.level) +
-            L"\r\nOpcode：" + std::to_wstring(event.opcode) + L"\r\nTask：" + std::to_wstring(event.task) +
-            L"\r\nKeyword：" + std::to_wstring(event.keyword) + L"\r\n" + event.summary + L"\r\nETW 已解码字段\r\n";
-        for (const auto& [name, value] : record.etwFilterEvent->dataFields)
+        const auto& event = *record.etwFilterEvent; // 同条已解码事件。
+        technical += L"ETW 提供程序：" + event.providerText + L"\r\n事件 ID：" + std::to_wstring(event.eventId) +
+            L"    版本：" + std::to_wstring(event.version) + L"    级别：" + std::to_wstring(event.level) +
+            L"    操作码：" + std::to_wstring(event.opcode) + L"    任务：" + std::to_wstring(event.task) +
+            L"    关键字：0x" + [&event] {
+                wchar_t buffer[24]{}; // 关键字的十六进制文字。
+                ::swprintf_s(buffer, L"%llX", static_cast<unsigned long long>(event.keyword));
+                return std::wstring(buffer);
+            }() + L"\r\n";
+        if (!event.summary.empty()) technical += event.summary + L"\r\n";
+        technical += L"ETW 已解码字段：\r\n";
+        for (const auto& [name, value] : event.dataFields)
         {
-            text += name + L"：" + value + L"\r\n"; // 只消费原TDH结果，不重开Provider或当前进程。
-        }
-        text += L"\r\nETW 筛选投影\r\n";
-        for (const auto& [name, value] : event.filterFields)
-        {
-            text += WideAscii(name) + L"：" + value + L"\r\n"; // 原筛选别名也可核对，不以摘要替代原字段。
+            technical += name + L"：" + value + L"\r\n";
         }
     }
-    const auto* rules = page.liveView && page.liveProjection ? RuleDetailsForRecord(*page.liveProjection, record) :
-        archive ? RuleDetailsForRecord(*archive, record) : nullptr;
-    const auto* projection = page.liveView && page.liveProjection ?
-        static_cast<const NativeLiveRuleProjection*>(&*page.liveProjection) : static_cast<const NativeLiveRuleProjection*>(archive);
-    if (projection)
-    {
-        text += L"\r\n规则集：" + projection->rulePresetSet + L"\r\nSHA-256：" + projection->ruleSourceSha256;
-        if (!projection->ruleConfigError.empty()) text += L"\r\n" + projection->ruleConfigError;
-    }
-    if (rules)
-    {
-        if (!rules->grouped.empty())
-        {
-            text += L"\r\n规则 ID（汇总）：" + Utf8ToWide(rules->grouped) + L"\r\n规则 ID（细分）：" + Utf8ToWide(rules->byCategory);
-        }
-        text += L"\r\n" + ApiBehaviorDetails(rules->behaviors, PRIMARYLANGID(page.behaviorLanguage) == LANG_CHINESE);
-        if (!rules->diagnostics.isNull()) text += L"\r\n" + Utf8ToWide(Ksword::Evidence::WriteJson(rules->diagnostics, 2));
-    }
-    if (const auto original = OriginalRuleInput(record)) text += L"\r\n" + OriginalRuleInputText(*original);
-    return text;
 }
 
 // 从当前归档行生成底部证据标签，返回空串表示没有受支持的来源分类。
@@ -1644,59 +1663,64 @@ void UpdateDetails(Page& page) {
         return;
     }
     const auto* record = SelectedRecord(page);
-    std::wstring text;
+    std::wstring text;       // 详情首屏：结论字段在前。
+    std::wstring technical;  // “技术信息”段：采样 ID、坐标、原始值和 JSON 原文，放在详情末尾。
     if (page.liveView) {
+        // 实时视图：选中记录时先写事件本身，再写命中的规则；会话身份与序号进技术信息。
         if (const auto* evidence = DisplayedEvidence(page); evidence && evidence->identity) {
             const auto& identity = *evidence->identity;
-            text = identity.projectId.empty() ? L"实时会话 " + WideAscii(identity.sampleId) :
-                L"项目 " + WideAscii(identity.projectId) + L" · 采样 " + WideAscii(identity.sampleId);
-            text += L"\r\n\r\n";
+            technical += identity.projectId.empty() ? L"实时会话 " + WideAscii(identity.sampleId) + L"\r\n" :
+                L"项目 ID：" + WideAscii(identity.projectId) + L"\r\n采样 ID：" + WideAscii(identity.sampleId) + L"\r\n";
         }
         if (record) {
-            text += L"实时序号 " + std::to_wstring(record->sequence) + L" · 接收 QPC " + Number(record->receiveQpc);
-            if (record->rawSequence) {
-                text += L"\r\n已提交 raw 段 " + std::to_wstring(record->segmentOrdinal) + L" · 归档序号 " + Number(record->rawSequence);
-            }
-            text += L"\r\n" + EvidenceTimeDetails(*record) + L"\r\n" + record->preview;
+            text += RecordName(*record) + L"\r\n" + EvidenceTimeDetails(*record) + L"\r\n";
+            EventDetailExtras(*record, text, technical); // 目标进程、线程、原始参数与 ETW 字段。
             if (page.liveProjection)
             {
-                const auto& projection = *page.liveProjection; // 只消费worker已冻结的规则身份、命中及诊断。
+                const auto& projection = *page.liveProjection; // 只消费后台已冻结的规则身份、命中及诊断。
                 if (const auto* rules = RuleDetailsForRecord(projection, *record))
                 {
-                    text += L"\r\n" + ApiBehaviorDetails(rules->behaviors,
-                        PRIMARYLANGID(page.behaviorLanguage) == LANG_CHINESE);
+                    text += ApiBehaviorDetails(rules->behaviors) + L"\r\n";
                     if (!rules->diagnostics.isNull())
                     {
-                        text += L"\r\n" + Utf8ToWide(Ksword::Evidence::WriteJson(rules->diagnostics, 2));
+                        technical += L"规则求值诊断：\r\n" + Utf8ToWide(Ksword::Evidence::WriteJson(rules->diagnostics, 2)) + L"\r\n";
                     }
                 }
             }
+            text += L"\r\n" + record->preview + L"\r\n";
+            technical += L"实时序号：" + std::to_wstring(record->sequence) + L"\r\n接收计时器刻度：" + Number(record->receiveQpc) + L"\r\n";
+            if (record->rawSequence) {
+                technical += L"已保存到采样数据第 " + std::to_wstring(record->segmentOrdinal) + L" 段，序号 " +
+                    Number(record->rawSequence) + L"\r\n";
+            }
         } else if (ApiMode(page)) {
             if (const auto& api = page.liveStatus.api; api) {
-                text = L"本次工程 · " + api->manifestPath;
-                // JSONL继续保留原文件身份，仅展示其已有latest；两类来源都复用原详情宿主全文。
+                text = L"项目：" + api->manifestPath;
+                // JSONL 来源仍显示所跟随的文件；其它来源直接显示监控状态。
                 if (!api->explicitAttachment && !api->cooperative && !api->launched)
                 {
-                    text += L"\r\n来源文件 · " + api->sourcePath;
+                    text += L"\r\n跟随的文件：" + api->sourcePath;
                 }
                 text += L"\r\n\r\n" + FormatLiveStatus(page.liveStatus);
             }
         } else {
-            text += L"选择一条实时记录查看证据。";
+            text += L"选择一条事件查看详情。";
         }
         if (page.liveProjection)
         {
             const auto& rules = *page.liveProjection; // 零记录及零命中也保留本次规则身份/加载失败。
             if (!rules.rulePresetSet.empty())
             {
-                text += L"\r\n规则集：" + rules.rulePresetSet + L"\r\nSHA-256：" + rules.ruleSourceSha256;
+                text += L"\r\n规则集：" + rules.rulePresetSet;
+                technical += L"规则文件 SHA-256：" + rules.ruleSourceSha256 + L"\r\n";
             }
             if (!rules.ruleConfigError.empty())
             {
-                text += L"\r\n规则库加载失败：" + rules.ruleConfigError;
+                text += L"\r\n规则库读取失败，本次不显示规则命中：" + rules.ruleConfigError;
             }
         }
-        if (page.workspace && !page.diagnosticStatus.empty()) text += L"\r\n\r\n" + page.diagnosticStatus;
+        if (page.workspace && !page.diagnosticStatus.empty()) technical += page.diagnosticStatus + L"\r\n";
+        if (!technical.empty()) text += L"\r\n\r\n技术信息\r\n" + technical;
         if (text != page.displayedDetails) {
             page.displayedDetails = std::move(text);
             ::SetWindowTextW(page.details, page.displayedDetails.c_str());
@@ -1704,189 +1728,182 @@ void UpdateDetails(Page& page) {
         return;
     }
     const auto* archive = DisplayedArchive(page); // 同时拥有当前选择的原始记录和规则回执。
+    std::wstring sampleText; // 采样概况（分类、规则版本、覆盖说明）。
     if (archive && archive->evidence.identity) {
         const auto& snapshot = *archive;
         const auto& evidence = snapshot.evidence;
         const auto& identity = *evidence.identity;
-        text = (page.samplePreview ? L"选中采样预览 · 采样：" : L"当前归档 · 采样：") + WideAscii(identity.sampleId) + L"\r\n";
-        if (snapshot.callback) text += CallbackReplayDetails(*snapshot.callback);
-        else text += snapshot.classification + L"\r\n" + kRelationshipCoverage + L"\r\n";
-        if (!snapshot.checkpoint.apiStartupJson.empty())
-        {
-            // 与当前采样一起复制/导出历史回执，既不读取活PID，也不授予控制入口。
-            text += L"采集启动回执（历史）：\r\n" + Utf8ToWide(snapshot.checkpoint.apiStartupJson) + L"\r\n";
-        }
-        if (!snapshot.checkpoint.apiProcessExitJson.empty())
-        {
-            // 历史详情只消费本次核验通过的终段，不能重开旧PID补造退出原因。
-            text += L"目标退出回执（历史）：\r\n" + Utf8ToWide(snapshot.checkpoint.apiProcessExitJson) + L"\r\n";
-        }
-        if (!snapshot.checkpoint.apiTerminationJson.empty())
-        {
-            // 与CLI/Qt消费同一已核验终段，不从旧PID或当前列表反查结束依据。
-            text += L"API 终止回执（历史）：\r\n" + Utf8ToWide(snapshot.checkpoint.apiTerminationJson) + L"\r\n";
-        }
-        if (!snapshot.checkpoint.apiCaptureIntegrityJson.empty())
-        {
-            // 原详情正文承载同一规范回执，零候选与已命中均保留具体缺口而不改正向事实。
-            text += L"采集完整性（历史）：\r\n" + Utf8ToWide(snapshot.checkpoint.apiCaptureIntegrityJson) + L"\r\n";
+        // 采样概况：选中记录时放在记录之后；没有选中记录时作为首屏。
+        sampleText = (page.samplePreview ? L"采样预览\r\n" : L"当前采样\r\n");
+        if (snapshot.callback) sampleText += CallbackReplayDetails(*snapshot.callback);
+        else sampleText += snapshot.classification + L"\r\n" + kRelationshipCoverage + L"\r\n";
+        if (snapshot.sample && (evidence.apiClues || snapshot.checkpoint.kind == ReplayCheckpointKind::PassiveApi)) {
+            sampleText += L"监控覆盖：未知。规则只使用已确认保存的 API 记录。\r\n";
         }
         const bool hasRuleReplay = snapshot.apiRules.has_value() || !snapshot.rulePresetSet.empty() ||
             !snapshot.ruleConfigError.empty(); // 已加载、失败或配置诊断均需要在详情中留下状态。
-        if (snapshot.sample && (evidence.apiClues || snapshot.checkpoint.kind == ReplayCheckpointKind::PassiveApi)) {
-            text += L"采集覆盖：未知。规则使用已核验的归档 API 观测。\r\n";
-        }
         if (hasRuleReplay) {
-            const bool chinese = PRIMARYLANGID(page.behaviorLanguage) == LANG_CHINESE; // 详情语言与行为树使用同一快照。
             if (!snapshot.rulePresetSet.empty()) {
-                text += L"规则集：" + snapshot.rulePresetSet + L"\r\n";
-                text += L"SHA-256：" + snapshot.ruleSourceSha256 + L"\r\n";
+                sampleText += L"规则集：" + snapshot.rulePresetSet + L"\r\n";
+                technical += L"当前规则文件 SHA-256：" + snapshot.ruleSourceSha256 + L"\r\n";
             }
-            const auto& recordedSha = snapshot.checkpoint.recordedRuleSourceSha256; // 采集计划实际记录的内容摘要。
-            if (recordedSha.empty()) {
-                text += chinese ? L"采集规则 SHA-256：未记录\r\n" : L"Recorded rule SHA-256: not recorded\r\n";
-                text += chinese ? L"规则内容一致性：未知\r\n" : L"Rule content match: unknown\r\n";
-            } else {
-                text += chinese ? L"采集规则 SHA-256：" : L"Recorded rule SHA-256: ";
-                text += Utf8ToWide(recordedSha) + L"\r\n";
-                const bool currentShaKnown = !snapshot.ruleSourceSha256.empty(); // 加载失败或旧配置缺少摘要时不比较。
-                const auto recordedWideSha = Utf8ToWide(recordedSha); // 用同一 UTF-8 转换器比较两个摘要文本。
-                const bool sameRuleContent = currentShaKnown && recordedWideSha == snapshot.ruleSourceSha256; // 仅比较两份已存在的原始摘要。
-                std::wstring comparison; // 当前和采集 SHA 的三态内容比较结果。
-                if (!currentShaKnown) {
-                    comparison = chinese ? L"未知" : L"unknown";
-                } else if (sameRuleContent) {
-                    comparison = chinese ? L"一致" : L"Match";
-                } else {
-                    comparison = chinese ? L"不一致" : L"Mismatch";
-                }
-                text += chinese ? L"规则内容一致性：" : L"Rule content match: ";
-                text += comparison;
-                text += L"\r\n";
+            // 与监控时使用的规则比较：只比较两份都存在的摘要。
+            const auto& recordedSha = snapshot.checkpoint.recordedRuleSourceSha256; // 监控时实际记录的规则摘要。
+            std::wstring comparison = L"未知（监控时没有记录规则版本）"; // 当前规则与监控时规则的三态比较结果。
+            if (!recordedSha.empty()) {
+                technical += L"监控时规则文件 SHA-256：" + Utf8ToWide(recordedSha) + L"\r\n";
+                const bool currentShaKnown = !snapshot.ruleSourceSha256.empty(); // 规则读取失败时不比较。
+                const bool sameRuleContent = currentShaKnown && Utf8ToWide(recordedSha) == snapshot.ruleSourceSha256;
+                comparison = !currentShaKnown ? L"未知" : sameRuleContent ? L"一致" : L"已变化，命中结果按当前规则计算";
             }
+            sampleText += L"与监控时的规则：" + comparison + L"\r\n";
             if (!snapshot.ruleConfigError.empty()) {
-                text += L"规则库加载失败：" + snapshot.ruleConfigError + L"\r\n";
+                sampleText += L"规则库读取失败，本次不显示规则命中：" + snapshot.ruleConfigError + L"\r\n";
             } else if (!snapshot.apiRules) {
-                text += L"预置规则求值失败。已核验的原始记录仍可查看。\r\n";
+                sampleText += L"规则计算失败，已保存的记录仍可查看。\r\n";
             }
         }
-        if (!snapshot.callback && snapshot.evidenceGroups.empty()) text += L"当前回放窗口无可浏览的关系记录。\r\n";
-        text += L"\r\n" + std::wstring(snapshot.sample ? L"清单：" : L"归档：") + snapshot.path + L"\r\n项目：" + WideAscii(identity.projectId) +
-            L"\r\n流编号：" + std::to_wstring(identity.streamKind);
+        if (!snapshot.callback && snapshot.evidenceGroups.empty()) sampleText += L"当前显示的范围里没有可浏览的关系记录。\r\n";
+
+        // 监控记录的原始 JSON 只放技术信息，复制/导出详情时仍完整保留。
+        if (!snapshot.checkpoint.apiStartupJson.empty())
+        {
+            technical += L"监控启动记录：\r\n" + Utf8ToWide(snapshot.checkpoint.apiStartupJson) + L"\r\n";
+        }
+        if (!snapshot.checkpoint.apiProcessExitJson.empty())
+        {
+            technical += L"目标进程退出记录：\r\n" + Utf8ToWide(snapshot.checkpoint.apiProcessExitJson) + L"\r\n";
+        }
+        if (!snapshot.checkpoint.apiTerminationJson.empty())
+        {
+            technical += L"API 监控结束记录：\r\n" + Utf8ToWide(snapshot.checkpoint.apiTerminationJson) + L"\r\n";
+        }
+        if (!snapshot.checkpoint.apiCaptureIntegrityJson.empty())
+        {
+            technical += L"监控完整性：\r\n" + Utf8ToWide(snapshot.checkpoint.apiCaptureIntegrityJson) + L"\r\n";
+        }
+
+        // 采样身份、文件位置与段信息。
+        technical += L"采样 ID：" + WideAscii(identity.sampleId) + L"\r\n项目 ID：" + WideAscii(identity.projectId) + L"\r\n" +
+            (snapshot.sample ? L"项目文件：" : L"采样数据文件：") + snapshot.path + L"\r\n数据流类型：" +
+            std::to_wstring(identity.streamKind) + L"\r\n";
         // 多段采样的文件标识属于最新段，不用它描述选中的历史行。
-        if (!snapshot.mixedStatus.empty()) text += L"\r\n" + snapshot.mixedStatus;
+        if (!snapshot.mixedStatus.empty()) technical += snapshot.mixedStatus + L"\r\n";
         else if (snapshot.checkpoint.lastVerifiedOrdinal <= 1) {
-            text += L"    段号：" + std::to_wstring(identity.ordinal);
+            technical += L"段号：" + std::to_wstring(identity.ordinal) + L"\r\n";
             if (!snapshot.callback && snapshot.checkpoint.kind != ReplayCheckpointKind::PassiveApi) {
-                text += L"    段创建 FILETIME：" + std::to_wstring(evidence.createdUtc100ns) +
-                    L"\r\n文件身份（卷序列 / 文件索引 / 修改 FILETIME）：" +
-                    (evidence.fileIdentity.empty() ? L"不可用" : evidence.fileIdentity);
+                technical += L"段创建时间：" + Ui::FormatFileTimeLocal(evidence.createdUtc100ns) + L"（原值 " +
+                    Ui::FormatFileTimeRaw(evidence.createdUtc100ns) + L"）\r\n文件标识：" +
+                    (evidence.fileIdentity.empty() ? L"不可用" : evidence.fileIdentity) + L"\r\n";
             }
         }
-        if (!snapshot.networkStatus.empty()) text += L"\r\n" + snapshot.networkStatus;
-        text += L"\r\n\r\n";
+        if (!snapshot.networkStatus.empty()) sampleText += snapshot.networkStatus + L"\r\n";
     }
     if (record) {
+        // 结论字段：事件名、时间、进程、API 类别、参数摘要、命中的规则。
         text += RecordName(*record) + L"\r\n";
-        text += EvidenceTimeDetails(*record); // 历史详情与事件列/瀑布共用原始时间，不把接收刻度当墙钟。
+        text += EvidenceTimeDetails(*record); // 详情与事件列、时间线使用同一时间。
         if (!record->apiName.empty() || record->etw)
         {
-            const auto creation = RecordedSourceCreation(*record); // ETW报头和API来源分别读取已采强身份。
-            text += L"已采源进程 PID：" + std::to_wstring(record->headerPid.value_or(0)) +
-                L" · 创建代次：" + (creation ? std::to_wstring(creation) : L"未知") + L"\r\n";
-            if (const auto* image = MonitorRecordedImage(*record))
+            const auto creation = RecordedSourceCreation(*record); // 事件里记录的进程启动时间；0 表示没有记录。
+            std::wstring processName; // 事件里记录的进程名；没有时显示“未知进程”。
+            const auto* image = MonitorRecordedImage(*record); // 事件里记录的进程映像信息。
+            if (image) processName = Utf8ToWide(image->name);
+            text += L"进程：" + Ui::FormatProcessIdentity(processName.empty() ? L"未知进程" : processName,
+                record->headerPid.value_or(0), creation) + L"\r\n";
+            if (image && !image->imagePath.empty())
             {
-                text += L"已采来源名称：" + Utf8ToWide(image->name) + L"\r\n"; // 与主表共用报头/API强身份口径。
-                if (!image->imagePath.empty())
-                {
-                    text += L"已采映像：" + Utf8ToWide(image->imagePath) + L"\r\n";
-                }
+                text += L"映像路径：" + Utf8ToWide(image->imagePath) + L"\r\n";
             }
         }
-        if (page.selectedCandidate) text += L"所选原包已移出表格窗口，仍显示同一已核验证据详情。\r\n";
-        if (archive && !archive->mixedStatus.empty()) text += L"归档坐标：" + RawLocation(*record) + L"\r\n";
-        text += L"归档记录序号：" + std::to_wstring(record->sequence) +
-            L"    所属段号：" + std::to_wstring(record->segmentOrdinal);
-        if (record->lane != RawEvidenceLane::NetworkTraffic)
-        {
-            text += L"    块号：" + std::to_wstring(record->blockOrdinal);
-        }
-        text += L"    文件字节偏移：" + std::to_wstring(record->offset) + L"\r\n";
-        // 共享网络投影没有块号或Stored负载大小，不把默认零显示成原包观测。
-        if (record->lane != RawEvidenceLane::NetworkTraffic)
-        {
-            text += L"类型：" + std::to_wstring(record->type) + L"    格式版本：" + std::to_wstring(record->schemaVersion) +
-                L"    标志：" + std::to_wstring(record->flags) + L"    负载字节：" + std::to_wstring(record->payloadBytes) + L"\r\n";
-        }
+        if (page.selectedCandidate) text += L"该记录已不在当前显示范围内，详情仍来自同一份已保存的数据。\r\n";
         if (!record->apiFamily.empty()) {
-            text += L"API 分类：" + ApiFamilyLabel(record->apiFamily) + L"（" + record->apiFamily + L"）\r\n";
+            text += L"API 类别：" + ApiFamilyLabel(record->apiFamily) + L"\r\n";
+            technical += L"API 类别 ID：" + record->apiFamily + L"\r\n";
         }
-        text += ApiTransferDetails(*record); // 同一已选原包的结构化参数进入原详情文档。
-        // 窄窗隐藏图时仍可从已有可聚焦详情读取同一归档坐标。
+        if (const auto summary = ApiTransferSummary(*record); !summary.empty()) text += summary + L"\r\n";
+        EventDetailExtras(*record, text, technical); // 目标进程、线程、原始参数与 ETW 字段。
+        // 窄窗隐藏关系图时，详情里仍能读到关系。
         if (const auto relation = ArchivedRelationText(*record); !relation.empty()) {
             text += relation + L"\r\n";
         }
         if (archive) {
-            if (record->apiName.empty())
-            {
-                const auto input = OriginalRuleInput(*record); // 不因零命中或Unknown丢掉真实输入。
-                if (input)
-                {
-                    text += std::wstring(PRIMARYLANGID(page.behaviorLanguage) == LANG_CHINESE
-                        ? L"规则求值输入字段：\r\n" : L"Rule evaluation input fields:\r\n") + OriginalRuleInputText(*input) + L"\r\n";
-                }
-            }
             const auto* rules = RuleDetailsForRecord(*archive, *record); // 表内和表外详情统一按原始坐标取结果。
             if (rules) {
+                text += ApiBehaviorDetails(rules->behaviors) + L"\r\n";
                 if (!rules->grouped.empty()) {
-                    text += L"规则 ID（汇总）：" + Utf8ToWide(rules->grouped) + L"\r\n" +
+                    technical += L"规则 ID（汇总）：" + Utf8ToWide(rules->grouped) + L"\r\n" +
                         L"规则 ID（细分）：" + Utf8ToWide(rules->byCategory) + L"\r\n";
                 }
-                if (!record->apiName.empty())
-                {
-                    text += L"源流水号：" + std::to_wstring(record->apiSourceSequence) + L"\r\n";
-                }
-                text += ApiBehaviorDetails(rules->behaviors,
-                    PRIMARYLANGID(page.behaviorLanguage) == LANG_CHINESE) + L"\r\n";
                 if (!rules->diagnostics.isNull())
                 {
-                    text += (PRIMARYLANGID(page.behaviorLanguage) == LANG_CHINESE ? L"原规则求值诊断：\r\n" : L"Original rule diagnostics:\r\n") +
-                        Utf8ToWide(Ksword::Evidence::WriteJson(rules->diagnostics, 2)) + L"\r\n";
+                    technical += L"规则求值诊断：\r\n" + Utf8ToWide(Ksword::Evidence::WriteJson(rules->diagnostics, 2)) + L"\r\n";
                 }
+            }
+            if (record->apiName.empty())
+            {
+                const auto input = OriginalRuleInput(*record); // 不因零命中或“未知”丢掉真实输入。
+                if (input)
+                {
+                    technical += L"规则使用的字段：\r\n" + OriginalRuleInputText(*input) + L"\r\n";
+                }
+            }
+            if (!record->apiName.empty())
+            {
+                technical += L"API 记录流水号：" + std::to_wstring(record->apiSourceSequence) + L"\r\n";
             }
         }
         if (archive && !record->apiClue.empty())
         {
-            const auto ruleEvidence = RuleEvidenceOf(*record); // 与后台规则回放使用同一证据投影。
-            const auto api = NarrowApiText(record->apiClue); // 使用生产规则输入中的原始API名称。
-            const auto family = NarrowApiText(record->apiFamily); // 使用生产分类器产生的稳定类别ID。
+            const auto ruleEvidence = RuleEvidenceOf(*record); // 与后台规则计算使用同一份字段。
+            const auto api = NarrowApiText(record->apiClue); // 规则输入中的原始 API 名称。
+            const auto family = NarrowApiText(record->apiFamily); // 分类器产生的稳定类别 ID。
             const auto fields = Rules::ProjectApiPresetFields(api, family,
-                record->memoryWriteReturn, ruleEvidence); // 原谓词匹配器使用的本行字段。
-            const auto inputText = Rules::FormatApiPresetFields(fields); // 显示与谓词求值完全相同的已知字段。
-            const bool chinese = PRIMARYLANGID(page.behaviorLanguage) == LANG_CHINESE; // 保持详情与行为树使用同一线程语言。
-            text += chinese ? L"规则比对输入：\r\n" : L"Rule match inputs:\r\n";
-            text += Utf8ToWide(inputText) + L"\r\n";
+                record->memoryWriteReturn, ruleEvidence); // 规则条件匹配时使用的本行字段。
+            const auto inputText = Rules::FormatApiPresetFields(fields); // 与规则计算完全相同的已知字段。
+            technical += L"规则比对输入：\r\n" + Utf8ToWide(inputText) + L"\r\n";
+        }
+        text += L"\r\n" + (record->network ? NetworkReplayDetails(*record->network) : record->preview) + L"\r\n";
+
+        // 记录在采样数据中的位置与格式字段，只放技术信息。
+        if (const auto apiTechnical = ApiTransferTechnical(*record); !apiTechnical.empty()) technical += apiTechnical + L"\r\n";
+        if (archive && !archive->mixedStatus.empty()) technical += L"位置：" + RawLocation(*record) + L"\r\n";
+        technical += L"记录序号：" + std::to_wstring(record->sequence) + L"    段号：" + std::to_wstring(record->segmentOrdinal);
+        if (record->lane != RawEvidenceLane::NetworkTraffic)
+        {
+            technical += L"    块号：" + std::to_wstring(record->blockOrdinal);
+        }
+        technical += L"    文件偏移：" + std::to_wstring(record->offset) + L" 字节\r\n";
+        // 网络记录没有块号或负载大小，不把默认零显示成实际值。
+        if (record->lane != RawEvidenceLane::NetworkTraffic)
+        {
+            technical += L"类型：" + std::to_wstring(record->type) + L"    格式版本：" + std::to_wstring(record->schemaVersion) +
+                L"    标志：" + std::to_wstring(record->flags) + L"    负载：" + std::to_wstring(record->payloadBytes) + L" 字节\r\n";
         }
         if (record->eventOrdinal) {
-            text += L"来源实例字典 ID：" + Number(record->sourceDictionaryId) + L"    来源代次字典 ID：" +
-                Number(record->epochDictionaryId) + L"\r\n报头 PID：" + Number(record->headerPid) +
-                L"    报头 TID：" + Number(record->headerTid) + L"\r\n引用状态：归档字段已读取，字典、跨流记录与对象尚未解析。\r\n";
+            technical += L"事件序号：" + Number(record->eventOrdinal) + L"    来源字典 ID：" + Number(record->sourceDictionaryId) +
+                L"    来源代次 ID：" + Number(record->epochDictionaryId) + L"\r\n记录的 PID：" + Number(record->headerPid) +
+                L"    记录的 TID：" + Number(record->headerTid) + L"\r\n";
         }
-        text += L"\r\n" + (record->network ? NetworkReplayDetails(*record->network) : record->preview);
+        if (!sampleText.empty()) text += L"\r\n" + sampleText;
     } else {
-        if (archive && archive->callback && archive->evidence.rows.empty()) text += L"空批次已核验：此批次没有归档的线程创建观测。";
-        else if (archive) text += L"选择一条记录查看归档字段。";
-        else if (page.project) text += L"工程：" + page.project->manifestPath + L"\r\n选择采样查看证据，或开始新一轮扫描。";
-        else text += L"新建或打开工程后，可查看采样的分类和证据。";
+        // 没有选中记录：先给采样概况，再给下一步提示。
+        text += sampleText;
+        if (!sampleText.empty()) text += L"\r\n";
+        if (archive && archive->callback && archive->evidence.rows.empty()) text += L"该批次没有保存线程创建记录。";
+        else if (archive) text += L"选择一条事件查看详情。";
+        else if (page.project) text += L"项目：" + page.project->manifestPath + L"\r\n选择一个采样查看事件，或开始监控。";
+        else text += L"新建或打开项目后，可以查看采样里的事件。";
     }
-    if (page.workspace && !page.diagnosticStatus.empty()) text += L"\r\n\r\n" + page.diagnosticStatus;
+    if (page.workspace && !page.diagnosticStatus.empty()) technical += page.diagnosticStatus + L"\r\n";
+    if (!technical.empty()) text += L"\r\n\r\n技术信息\r\n" + technical;
     if (text != page.displayedDetails) {
         page.displayedDetails = std::move(text);
         ::SetWindowTextW(page.details, page.displayedDetails.c_str());
     }
     if (!TreeView_GetCount(page.transferTree.hwnd()))
     {
-        const auto* record = SelectedRecord(page);
+        // 关系树为空时，画布显示当前记录的引用（复用函数开头取到的 record，避免 C4456 遮蔽）。
         std::vector<std::wstring> references;
         if (record && record->eventOrdinal)
         {
@@ -1912,9 +1929,9 @@ void UpdateDetails(Page& page) {
 void ApplyFilter(Page& page);
 void UpdateLiveControls(Page& page);
 
+// 事件表只显示中文行（lg1-32：行为分析界面统一中文，不再按系统语言切换英文行）。
 void PresentArchiveRows(Page& page, const Snapshot& archive) {
-    const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE;
-    page.list.setSharedRows(!chinese && archive.presentationEnglish ? archive.presentationEnglish : archive.presentation);
+    page.list.setSharedRows(archive.presentation);
 }
 
 // 语言变化只提交已准备的事件行和行为组文字，保留原始坐标、规则结果及选择。
@@ -1934,10 +1951,9 @@ void RefreshBehaviorLanguage(Page& page)
     }
     if (page.liveView && page.liveProjection)
     {
-        const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE;
         const bool wasProjecting = page.applyingProjection;
         page.applyingProjection = true;
-        page.list.setSharedRows(!chinese && page.livePresentationEnglish ? page.livePresentationEnglish : page.liveProjection->presentation);
+        page.list.setSharedRows(page.liveProjection->presentation); // 只显示中文行。
         page.applyingProjection = wasProjecting;
         ApplyFilter(page); // 活预览与归档都只换已准备的文字，保留原包身份与筛选草稿。
     }
@@ -1979,42 +1995,45 @@ const wchar_t* TargetStageText(Ksword::BehaviorAnalysis::ApiTargetStage stage)
     case Stage::Resolving: return L"解析目标";
     case Stage::Attaching: return L"正在附加";
     case Stage::WaitingOwner: return L"准备监控";
-    case Stage::WaitingAgent: return L"等待Agent就绪";
+    case Stage::WaitingAgent: return L"等待监控组件就绪";
     case Stage::Ready: return L"就绪";
     case Stage::Failed: return L"失败";
     case Stage::Cancelled: return L"已取消";
-    case Stage::CleanupPending: return L"等待清退";
+    case Stage::CleanupPending: return L"正在收尾";
     }
     return L"未知";
 }
 
-// 输入同一requestId的原目标状态和worker寿命，返回阶段/身份/错误；终态不再承诺等待或重试。
+// 目标状态文字：输入同一请求的目标状态和监控是否仍在运行，返回“目标 #n · 阶段 · PID/TID · 收尾情况（错误码）”。
+// 调用：TargetStatusText(target, page.liveStatus.active)；终态不再承诺等待或重试。
 std::wstring TargetStatusText(const Ksword::BehaviorAnalysis::ApiTargetState& target, bool workerActive)
 {
     using Stage = Ksword::BehaviorAnalysis::ApiTargetStage;
+    // stage：显示的阶段词；监控已结束时只区分“已停止”和“收尾未确认”。
     const auto stage = !workerActive && target.stage != Stage::Failed && target.stage != Stage::Cancelled ?
-        (target.cleanupComplete ? L"已停止" : L"目标清退未确认") :
+        (target.cleanupComplete ? L"已停止" : L"收尾未确认") :
         target.stage == Stage::Ready && target.active && (!target.ownerReady || !target.agentReady) ?
-        L"等待就绪核验" : TargetStageText(target.stage);
-    std::wstring text = L"目标 #" + std::to_wstring(target.requestId) + L" · ";
+        L"等待就绪确认" : TargetStageText(target.stage);
+    std::wstring text = L"目标 #" + std::to_wstring(target.requestId) + L" · "; // 返回的状态文字。
     if (workerActive && !target.active && target.stage == Stage::Ready) text += L"已停止 · ";
     text += stage;
     if (target.target.pid) text += L" · PID " + std::to_wstring(target.target.pid);
     if (target.target.tid) text += L" / TID " + std::to_wstring(target.target.tid);
-    if (workerActive && CanContinueApiTarget(target)) text += L" · 已保留挂起，点击继续全部目标放行";
+    if (workerActive && CanContinueApiTarget(target)) text += L" · 已暂停，点“继续全部”放行";
+    // 失败或取消的请求单独说明收尾情况。
     if (!target.cleanupComplete && (target.stage == Stage::Failed || target.stage == Stage::Cancelled))
     {
-        text += L" · 目标清退未确认"; // active尚未回落时也保留失败请求的独立清退事实。
+        text += L" · 收尾未确认";
     }
     else if (workerActive && !target.cleanupComplete && !target.active && target.stage != Stage::CleanupPending)
     {
-        text += L" · 等待清退"; // 仅原worker仍在执行时沿用等待提示。
+        text += L" · 正在收尾";
     }
-    if (target.error) text += L" · Win32 " + std::to_wstring(target.error);
     if (!target.active && target.cleanupComplete && (target.stage == Stage::Failed || target.stage == Stage::Cancelled))
     {
-        text += L" · 目标已清退"; // 首错与清退成功同时保留，不退回等待Agent。
+        text += L" · 已结束并恢复";
     }
+    if (target.error) text += L"（错误 " + std::to_wstring(target.error) + L"）";
     return text;
 }
 
@@ -2041,46 +2060,46 @@ void UpdateStatus(Page& page) {
         const bool api = ApiMode(page);
         text = api == page.liveStatus.api.has_value() ? FormatLiveStatus(page.liveStatus) : std::wstring{};
         if (!targetStatus.empty()) text += L"\r\n" + targetStatus;
-        if (page.preparingTarget) text += L"\r\n正在准备目标，草稿已冻结…";
+        if (page.preparingTarget) text += L"\r\n正在准备目标，参数已锁定…";
         if (!page.liveInputError.empty()) {
             if (!text.empty()) text += L"\r\n";
             text += page.liveInputError;
         }
         if (!api && page.failedEventRowsGeneration == page.live.Generation()) {
-            text += L"\r\n事件显示投影失败，原结果保留。";
+            text += L"\r\n事件列表刷新失败，仍显示上次的结果。";
         }
-        if (text.empty()) text = !api ? L"输入自有进程 PID 和 ETW 提供程序 GUID，再开始扫描。" :
-            L"选择一种起点并填写参数；点击开始监控执行，切换起点保留草稿。";
+        if (text.empty()) text = !api ? L"选择进程和 ETW 提供程序后开始监控。" :
+            L"选择一种起点并填写参数，然后点“开始监控”；切换起点会保留已填的参数。";
         if (page.liveStopRequested && page.liveStatus.active &&
             (page.liveStatus.capture.state == LiveCaptureState::Idle || page.liveStatus.capture.state == LiveCaptureState::Running)) {
-            text += L" · 已请求停止";
+            text += L" · 正在停止";
         }
         if (page.project && !page.liveStatus.active) {
-            text += L"\r\n下次扫描写入工程 · " + page.project->manifestPath;
+            text += L"\r\n下次监控写入项目：" + page.project->manifestPath;
         }
         const auto* result = DisplayedEvidence(page);
         if (result && !result->rows.empty()) {
-            text += L"\r\n当前窗口 · 显示 " + std::to_wstring(page.visibleRecords.size()) + L" / " +
+            text += L"\r\n当前显示 " + std::to_wstring(page.visibleRecords.size()) + L" / " +
                 std::to_wstring(result->rows.size()) + L" 条";
             const auto& status = page.liveStatus.capture;
             if (result->identity && (status.sessionEpoch.empty() || result->identity->sampleId !=
                     (status.sampleId.empty() ? status.sessionEpoch : status.sampleId))) {
-                text += L" · 上次采集的结果";
+                text += L" · 上次监控的结果";
             }
-            if (!page.followLive) text += page.liveStatus.active ? L" · 展示已暂停，采集仍在后台进行" : L" · 展示已暂停";
+            if (!page.followLive) text += page.liveStatus.active ? L" · 已暂停刷新，监控仍在后台进行" : L" · 已暂停刷新";
             if (page.selected && !EventRecordVisible(page, *page.selected)) {
-                text += L" · 已选记录被筛掉";
+                text += L" · 选中的事件被筛选隐藏";
             }
-            empty = L"没有匹配的实时记录";
+            empty = L"没有符合筛选条件的事件";
         } else if (api) {
             const bool live = page.liveStatus.api ? page.liveStatus.api->cooperative || page.liveStatus.api->explicitAttachment || page.liveStatus.api->launched : LiveApiMode(page);
-            empty = live ? L"API 活采 · 工程采样" : L"被动 API 原包在停止后从工程采样回放。";
+            empty = live ? L"开始监控后，事件显示在这里" : L"停止监控后，可以在采样里查看 API 记录";
         } else if (page.liveStatus.capture.state == LiveCaptureState::Failed) {
-            empty = L"采集失败，请查看状态后重试";
+            empty = L"监控失败，查看状态栏中的原因后重试";
         } else if (page.liveStatus.active) {
-            empty = L"等待首条实时记录";
+            empty = L"等待第一条事件";
         } else {
-            empty = page.liveStatus.capture.pid ? L"本次采集没有可显示的记录" : L"尚未开始实时采集";
+            empty = page.liveStatus.capture.pid ? L"本次监控没有可显示的事件" : L"尚未开始监控";
         }
     } else if (const auto* archive = DisplayedArchive(page)) {
         const auto& result = archive->evidence;
@@ -2089,31 +2108,32 @@ void UpdateStatus(Page& page) {
             text += page.snapshotStatus;
         }
         const auto ordinal = archive->checkpoint.lastVerifiedOrdinal; // 字节范围对应的已验证段。
-        text += page.samplePreview ? L"\r\n选中采样预览  ·  显示 " : L"\r\n当前归档  ·  显示 ";
+        text += page.samplePreview ? L"\r\n采样预览 · 显示 " : L"\r\n当前采样 · 显示 ";
         text += std::to_wstring(page.visibleRecords.size()) +
-            L" / " + std::to_wstring(result.rows.size()) + L" 条预览";
+            L" / " + std::to_wstring(result.rows.size()) + L" 条";
         if (archive->mixedStatus.empty()) {
             if (ordinal > 1) {
-                text += L"  ·  已核验 " + std::to_wstring(result.lastSequence.value_or(0)) + L" 条  ·  第 " +
+                text += L" · 已确认 " + std::to_wstring(result.lastSequence.value_or(0)) + L" 条 · 第 " +
                     std::to_wstring(ordinal) + L" 段";
             }
-            text += L"  ·  帧记录 " + std::to_wstring(result.records) +
-                L"  ·  帧前缀 " + std::to_wstring(result.framedBytes) + L" / " + std::to_wstring(result.fileBytes) +
-                L" B  ·  解码前缀 " + std::to_wstring(result.decodedPrefixBytes) + L" B";
+            // 读取进度的原始计数，只用于排查。
+            text += L" · 记录 " + std::to_wstring(result.records) +
+                L" · 已读 " + std::to_wstring(result.framedBytes) + L" / " + std::to_wstring(result.fileBytes) +
+                L" 字节 · 已解码 " + std::to_wstring(result.decodedPrefixBytes) + L" 字节";
         }
         if (page.selected && !EventRecordVisible(page, *page.selected)) {
-            text += L"  ·  已选记录被筛掉";
+            text += L" · 选中的事件被筛选隐藏";
         }
-        if (page.selectedCandidate) text += L"  ·  所选原包已移出表格窗口";
+        if (page.selectedCandidate) text += L" · 选中的事件不在当前页";
         if (result.opaqueOptionalRecords || result.opaqueRequiredRecords) {
-            text += L"  ·  不透明：可选 " + std::to_wstring(result.opaqueOptionalRecords) + L" / 必需 " +
+            text += L" · 无法解析的记录：可选 " + std::to_wstring(result.opaqueOptionalRecords) + L" / 必需 " +
                 std::to_wstring(result.opaqueRequiredRecords);
         }
         if (!archive->networkStatus.empty()) text += L"\r\n" + archive->networkStatus;
         if (!page.samplePreview && (archive->sample || !archive->windowReadFailed)) {
-            text += L"\r\n来源序号窗口 · " + std::to_wstring((std::max)(std::size_t{1}, page.windowVisits.size()));
-            if (page.replayWindowPaused) text += L" · 视图跟随已暂停，返回最近窗口可恢复";
-            if (!archive->windowRows.HasEarlier(result.rows)) text += L" · 已核验范围内没有更早窗口";
+            text += L"\r\n第 " + std::to_wstring((std::max)(std::size_t{1}, page.windowVisits.size())) + L" 页（由新到旧）";
+            if (page.replayWindowPaused) text += L" · 已暂停跟随最新，点“最新”恢复";
+            if (!archive->windowRows.HasEarlier(result.rows)) text += L" · 没有更早的事件";
         }
     }
     if (!page.liveView) {
@@ -2133,21 +2153,22 @@ void UpdateStatus(Page& page) {
         }
         if (page.project && text.find(page.project->manifestPath) == std::wstring::npos) {
             if (!text.empty()) text += L"\r\n";
-            text += L"工程 · " + page.project->manifestPath;
+            text += L"项目：" + page.project->manifestPath;
         }
-        empty = !archive ? (page.project ? L"选择采样或开始新一轮扫描" : L"尚未打开工程") : archive->evidence.rows.empty() ?
-            (archive->callback ? L"空批次已核验 · 没有线程创建观测" :
-                archive->evidence.diagnostic.empty() ? L"此归档段没有记录" : L"已读前缀没有可显示记录") : L"没有匹配的记录";
+        // empty：事件表空态文字，区分未打开、成功但为空、筛选后为空。
+        empty = !archive ? (page.project ? L"选择一个采样，或开始监控" : L"尚未打开项目") : archive->evidence.rows.empty() ?
+            (archive->callback ? L"该批次没有线程创建记录" :
+                archive->evidence.diagnostic.empty() ? L"该采样没有事件" : L"已读取的部分没有可显示的事件") : L"没有符合筛选条件的事件";
         if (!archive && page.currentApiView) {
             text += L"\r\n" + FormatLiveStatus(page.liveStatus);
-            empty = page.showNewApiSample ? L"等待本次采样首段发布" : page.requestedSample ?
-                L"正在读取本次采样；尚无可显示的已核验归档" : L"本次采集未发布可回放归档，请查看详情";
+            empty = page.showNewApiSample ? L"等待本次采样保存第一批数据" : page.requestedSample ?
+                L"正在读取本次采样…" : L"本次监控没有保存可查看的数据，原因见详情";
         }
         if (page.liveStatus.active) {
-            text += page.liveStatus.cleanupPending ? L"\r\n实时采集等待清退重试 · 返回实时视图处理" : page.liveStatus.api ?
-                (page.liveStatus.api->launched ? L"\r\nEXE 启动采集在后台运行" : page.liveStatus.api->explicitAttachment ? L"\r\n显式 API 附加在后台运行" :
-                    page.liveStatus.api->cooperative ? L"\r\n合作 Agent 会话在后台运行" : L"\r\n被动 API 文件跟随在后台运行") :
-                L"\r\n实时会话 · PID " + std::to_wstring(page.liveStatus.capture.pid) + L" · 在后台运行";
+            text += page.liveStatus.cleanupPending ? L"\r\n监控收尾失败，等待重试：回到监控设置处理" : page.liveStatus.api ?
+                (page.liveStatus.api->launched ? L"\r\n启动程序的监控正在后台运行" : page.liveStatus.api->explicitAttachment ? L"\r\n附加进程的监控正在后台运行" :
+                    page.liveStatus.api->cooperative ? L"\r\n已装载组件的监控正在后台运行" : L"\r\n跟随文件的监控正在后台运行") :
+                L"\r\n监控正在后台运行 · PID " + std::to_wstring(page.liveStatus.capture.pid);
         }
     }
     const auto timeRange = page.timeline.rangeSummary(); // 已应用范围随原结果显示，不随选中行静默变化。
@@ -2167,48 +2188,45 @@ void UpdateStatus(Page& page) {
         }
         else if (page.liveStatus.cleanupPending)
         {
-            text = L"等待清退重试";
+            text = L"收尾失败，等待重试";
         }
         else if (page.liveStatus.api && (!page.liveStatus.api->failure.empty() || page.liveStatus.api->cleanupInProgress ||
             (!page.liveStatus.active && page.liveStatus.api->cleanupUnconfirmed)))
         {
-            // 摘要直接消费已发布首错与恢复事实，完整JSON继续由原详情编辑器承担。
-            const auto& api = *page.liveStatus.api; // 本轮已冻结回执，不取用户正在编辑的下一轮草稿。
-            // 首错原文已在diagnosticStatus中；摘要只说明实际故障，不把内部英文阶段/JSON铺回工作区。
-            const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE; // 摘要沿当前界面语言显示。
+            // 摘要只说明结论；首个错误原文与完整记录在详情的“技术信息”里。
+            const auto& api = *page.liveStatus.api; // 本轮已冻结的监控状态，不取用户正在编辑的下一轮参数。
             if (!api.failure.empty())
             {
-                text = chinese ? L"API监控未完成，请查看详情" : L"API monitoring incomplete; see details";
+                text = L"API 监控未完成，原因见详情";
             }
             else if (api.cleanupInProgress)
             {
-                text = chinese ? L"正在停止" : L"Stopping";
+                text = L"正在停止";
             }
             else
             {
-                text = chinese ? L"API监控未完成" : L"API monitoring incomplete";
+                text = L"API 监控未完成";
             }
-            // 清退范围仍由同一终态快照决定，原始首错及诊断全文只保留在详情。
+            // 收尾情况由同一终态快照决定。
             if (api.cleanupInProgress)
             {
-                text += chinese ? L" · 正在清退本次监控" : L" · Cleaning up this monitoring session";
+                text += L" · 正在收尾";
             }
             else if (!page.liveStatus.active)
             {
                 if (api.cleanupUnconfirmed)
                 {
-                    text += chinese ? L" · 本次监控清退未确认，暂不能再次开始" :
-                        L" · Session cleanup unconfirmed; cannot start again yet";
+                    text += L" · 收尾未确认，暂时不能再次开始监控";
                 }
                 else if (api.cleanupComplete || api.launchCleanupComplete == true)
                 {
-                    text += chinese ? L" · 本次监控清退已确认" : L" · Session cleanup confirmed";
+                    text += L" · 已结束并恢复";
                 }
-            } // 未开始承担责任的参数/工程失败不冒充已经完成清退。
+            } // 尚未开始监控就失败的参数/项目错误不显示收尾结果。
         }
         else if (page.liveStatus.capture.state == LiveCaptureState::Failed)
         {
-            text = L"采集失败，请查看详情后重试";
+            text = L"监控失败，原因见详情";
         }
         else if (page.liveStatus.active)
         {
@@ -2222,29 +2240,29 @@ void UpdateStatus(Page& page) {
                     target.stage == Ksword::BehaviorAnalysis::ApiTargetStage::CleanupPending;
             }); // 后加目标Ready不能隐藏先前请求失败，详情仍列出全部请求。
             text = failed != targets.end() ? TargetStatusText(*failed, page.liveStatus.active) : page.liveStopRequested ? L"正在停止" : !targets.empty() ? TargetStatusText(targets.back(), page.liveStatus.active) :
-                awaitingAgent ? L"等待就绪核验" : L"正在运行";
+                awaitingAgent ? L"等待就绪确认" : L"正在监控";
         }
         else
         {
-            text = page.liveStatus.capture.state == LiveCaptureState::Idle ? L"尚未开始" : L"已停止";
+            text = page.liveStatus.capture.state == LiveCaptureState::Idle ? L"尚未开始监控" : L"已停止";
         }
         text += L" · 事件 " + std::to_wstring(page.visibleRecords.size());
         const auto* shown = page.liveView ? nullptr : DisplayedArchive(page);
         if (shown && (!shown->sample || !SameLiveReplaySample(*shown->sample, page.liveStatus)))
-            text = L"历史归档 · " + text; // 当前采集状态和历史事件数分别标识，历史选择不变成活动sample。
+            text = L"历史采样 · " + text; // 当前监控状态与历史事件数分别标识。
         if (shown && shown->sample && !page.samplePreview) {
-            if (page.windowReadError) text = L"窗口读取失败，保留原结果；可重读 · " + text;
-            else if (page.requestedWindows && page.task->running()) text = L"正在读取窗口 · " + text;
-            text += L" · 来源窗口 " + std::to_wstring((std::max)(std::size_t{1}, page.windowVisits.size()));
-            if (page.replayWindowPaused) text += L" · 跟随已暂停";
+            if (page.windowReadError) text = L"读取失败，仍显示上次的结果，可点“重新读取” · " + text;
+            else if (page.requestedWindows && page.task->running()) text = L"正在读取 · " + text;
+            text += L" · 第 " + std::to_wstring((std::max)(std::size_t{1}, page.windowVisits.size())) + L" 页";
+            if (page.replayWindowPaused) text += L" · 已暂停跟随最新";
         }
         if (page.selected && !EventRecordVisible(page, *page.selected)) {
-            text += L" · 所选原包被当前筛选或时间范围隐藏，详情保留";
+            text += L" · 选中的事件被筛选隐藏，详情仍保留";
         } else if (page.selectedCandidate) {
-            text += L" · 所选原包在窗口外，Enter／双击可定位";
+            text += L" · 选中的事件不在当前页，按 Enter 或双击定位";
         }
         if (page.liveStatus.api && page.liveStatus.api->heldMembers && *page.liveStatus.api->heldMembers)
-            text += L" · 已暂停成员 " + std::to_wstring(*page.liveStatus.api->heldMembers);
+            text += L" · 已暂停 " + std::to_wstring(*page.liveStatus.api->heldMembers) + L" 个进程";
         if (page.workspace->projectStatus != page.requestStatus || page.workspace->catalogBusy != page.catalogBusy)
         {
             page.workspace->projectStatus = page.requestStatus;
@@ -2253,19 +2271,48 @@ void UpdateStatus(Page& page) {
         }
         if (changed) UpdateDetails(page);
     }
-    // 导出属于独立动作；在诊断正文投影之后发布，避免成功、失败或进度改变原记录详情。
-    if (!page.networkExportStatus.empty())
+    // 空态（lg1-26）：没有打开项目、也没有显示任何采样时，事件区给出“新建项目/打开项目”入口。
+    const bool noProject = page.readOverlay && !page.project && !page.liveView && !page.catalogBusy &&
+        !(page.task && page.task->running()) && DisplayedArchive(page) == nullptr;
+    if (noProject && !page.projectEmptyShown)
     {
-        text += L"\r\n" + page.networkExportStatus;
+        Ui::OverlayEmptyState emptyState; // 空态内容。
+        emptyState.message = L"还没有打开项目";
+        emptyState.detail = L"项目保存每次监控的采样。新建一个项目，或打开已有项目查看采样。";
+        emptyState.actions = {{kCreateProject, L"新建项目", L"选择一个新文件夹，在里面新建项目。"},
+            {kOpen, L"打开项目", L"打开已有的行为分析项目。"}};
+        Ui::ShowLoadingOverlayEmptyState(page.readOverlay, emptyState);
+        page.projectEmptyShown = true;
     }
-    if (!page.rawLocateStatus.empty()) text += L" · " + page.rawLocateStatus;
+    else if (!noProject && page.projectEmptyShown)
+    {
+        Ui::SetLoadingOverlay(page.readOverlay, false);
+        page.projectEmptyShown = false;
+    }
+    // 最近操作结果进消息条（输入/启动错误、网络导出结果、定位失败原因），各自只在内容变化时报告一次，
+    // 不再拼进状态行或详情末尾。
+    if (page.liveInputError != page.reportedInputError)
+    {
+        page.reportedInputError = page.liveInputError;
+        if (!page.liveInputError.empty()) ReportResult(page, ResultLevelOf(page.liveInputError), page.liveInputError);
+    }
+    if (page.networkExportStatus != page.reportedExportStatus)
+    {
+        page.reportedExportStatus = page.networkExportStatus;
+        if (!page.networkExportStatus.empty()) ReportResult(page, ResultLevelOf(page.networkExportStatus), page.networkExportStatus);
+    }
+    if (page.rawLocateStatus != page.reportedLocateStatus)
+    {
+        page.reportedLocateStatus = page.rawLocateStatus;
+        if (!page.rawLocateStatus.empty()) ReportResult(page, Ui::MessageLevel::Warning, page.rawLocateStatus);
+    }
     if (text != page.displayedStatus) {
         page.displayedStatus = std::move(text);
         ::SetWindowTextW(page.status, page.displayedStatus.c_str());
     }
     if (const auto* evidence = DisplayedEvidence(page); evidence && !evidence->rows.empty() &&
         page.visibleRecords.empty() && SemanticEventsOnly(page)) {
-        empty = L"当前筛选没有语义命中。勾选 API、ETW 或流量可查看对应来源的普通事件。";
+        empty = L"当前只显示命中规则的事件，没有命中。勾选 API、ETW 或流量可查看全部事件。";
     }
     if (empty != page.displayedEmpty) {
         page.displayedEmpty = std::move(empty);
@@ -2914,8 +2961,7 @@ void PresentResults(Page& page, bool refreshLive = false, const Snapshot* previo
     if (!refreshLive) RefreshEvidenceNavigation(page, previousArchive);
     ListView_SetItemState(page.list.hwnd(), -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
     if (page.liveView && evidence && page.liveProjection) {
-        const bool chinese = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE;
-        page.list.setSharedRows(!chinese && page.livePresentationEnglish ? page.livePresentationEnglish : page.liveProjection->presentation);
+        page.list.setSharedRows(page.liveProjection->presentation); // 只显示中文行。
     } else if (archive) {
         PresentArchiveRows(page, *archive);
     } else {
@@ -2933,7 +2979,7 @@ void PresentResults(Page& page, bool refreshLive = false, const Snapshot* previo
     UpdateLiveControls(page); // 历史或当前归档一经发布就同步动作资格，不等下一轮采集进度。
 }
 
-constexpr auto kLegacyApiFollowStatus = L"旧版被动 API 跟随归档未发布检查点，无可回放的记录。";
+constexpr auto kLegacyApiFollowStatus = L"这个旧版采样没有完整保存，没有可查看的事件。";
 
 void ResetSamplePreview(Page& page) {
     if (page.readCanceled) page.readCanceled->store(true, std::memory_order_release);
@@ -2965,10 +3011,19 @@ void ClearChoices(Page& page) {
 }
 
 // 显示读取失败及原请求，当前证据表和已选详情仍属于上次成功发布。
+// 读取失败：状态里保留完整原因与请求，消息条给出一行结论和“重试”（lg1-3、lg1-4）。
+// 调用：ShowReadFailure(page, L"后台读取失败")；入参 detail：失败原因（已是用户文案）。
 void ShowReadFailure(Page& page, const std::wstring& detail) {
-    page.requestStatus = L"读取失败：" + detail + L" · " + page.requestPath;
-    if (page.requestedSample) page.requestStatus += L" · " + WideAscii(page.requestedSample->sampleId);
-    if (DisplayedArchive(page)) page.requestStatus += L"（保留当前归档）";
+    page.requestStatus = L"读取失败：" + detail + L"\r\n位置：" + page.requestPath;
+    if (page.requestedSample) page.requestStatus += L"\r\n采样 ID：" + WideAscii(page.requestedSample->sampleId);
+    const bool keepsPrevious = DisplayedArchive(page) != nullptr; // 是否仍显示上次的结果。
+    if (keepsPrevious) page.requestStatus += L"\r\n仍显示上次的结果。";
+    page.lastFailureIsCatalog = false;
+    if (page.readOverlay) Ui::SetLoadingOverlay(page.readOverlay, false);
+    // 消息条只取第一行原因，完整内容在详情“技术信息”里。
+    const auto firstLine = detail.substr(0, detail.find(L'\r')); // 原因的第一行。
+    ReportResult(page, Ui::MessageLevel::Error, L"读取失败：" + firstLine + (keepsPrevious ? L"（仍显示上次的结果）" : L""),
+        page.requestPath.empty() ? 0 : kMessageRetryOpen, L"重试");
     UpdateStatus(page);
 }
 
@@ -2988,15 +3043,55 @@ void UpdateProjectControls(Page& page) {
 }
 
 // 发布已提交的项目目录。不同项目的回放各自保有身份。
+// 项目打开/新建失败：按原因映射成“发生了什么 + 能做什么”，写进工作区供项目页显示，并在本页消息条提示（lg1-4）。
+// 调用：ShowCatalogFailure(page, description, path, creating)；入参 description：映射后的失败描述；
+//      path：失败的项目路径或新建目录；creating：是否新建。
+void ShowCatalogFailure(Page& page, const ProjectFailureDescription& description, const std::wstring& path, bool creating)
+{
+    const auto text = FormatProjectFailure(description); // 一行失败文案（内部码在末尾括号里）。
+    page.failedCatalogPath = path;
+    page.failedCatalogCreate = creating;
+    page.lastFailureIsCatalog = true;
+    page.requestStatus = (creating ? L"新建项目失败：" : L"打开项目失败：") + text + L"\r\n位置：" + path;
+    if (page.workspace)
+    {
+        page.workspace->projectFailure = text;
+        page.workspace->projectFailurePath = path;
+        page.workspace->projectFailureCanRetry = description.canRetry;
+        page.workspace->projectFailureCreating = creating;
+        RefreshBehaviorAnalysisProjectPage(page.workspace);
+    }
+    ReportResult(page, Ui::MessageLevel::Error, (creating ? L"新建项目失败：" : L"打开项目失败：") + text,
+        description.canRetry ? kMessageRetryOpen : kMessageReselect, description.canRetry ? L"重试" : L"重新选择");
+    UpdateStatus(page);
+}
+
+// 项目打开/新建成功后清除上次的失败提示。
+void ClearCatalogFailure(Page& page)
+{
+    page.failedCatalogPath.clear();
+    if (page.workspace && !page.workspace->projectFailure.empty())
+    {
+        page.workspace->projectFailure.clear();
+        page.workspace->projectFailurePath.clear();
+        page.workspace->projectFailureCanRetry = false;
+        page.workspace->projectFailureCreating = false;
+    }
+    if (page.lastFailureIsCatalog && page.messageBar) Ui::HideMessageBar(page.messageBar);
+    page.lastFailureIsCatalog = false;
+}
+
 void PresentCatalog(Page& page, ProjectReplayCatalog catalog, bool created = false, bool preserveView = false) {
     page.catalogBusy = false;
     UpdateProjectControls(page);
     if (!catalog.diagnostic.empty()) {
-        auto failure = WideAscii(catalog.diagnostic); // 共用只读目录的失败原因。
-        if (catalog.systemError) failure += L" (Win32 " + std::to_wstring(catalog.systemError) + L")";
-        ShowReadFailure(page, failure);
+        // 失败路径：新建时报告目标文件夹，打开时报告项目文件。
+        const auto path = created ? std::filesystem::path(catalog.manifestPath).parent_path().wstring() : catalog.manifestPath;
+        ShowCatalogFailure(page, DescribeProjectFailure(catalog.diagnostic, catalog.systemError, created),
+            path.empty() ? page.requestPath : path, created);
         return;
     }
+    ClearCatalogFailure(page);
     PublishProjectBreakpointCatalog(page.hwnd, catalog); // 仅向明确宿主发布此轮后台读取的定义，含成功空项目。
     if (page.workspace)
     {
@@ -3027,13 +3122,13 @@ void PresentCatalog(Page& page, ProjectReplayCatalog catalog, bool created = fal
         page.requestPath = page.project->manifestPath;
         page.requestedSample.reset();
     }
-    page.requestStatus = (created ? L"已新建工程 · " : catalog.recoveredPrevious ? L"已读取上次有效工程目录 · " : L"已打开工程 · ") +
+    page.requestStatus = (created ? L"已新建项目：" : catalog.recoveredPrevious ? L"已打开项目（使用上次完整保存的目录）：" : L"已打开项目：") +
         page.project->manifestPath;
     if (catalog.choices.empty()) {
         if (!preserveView) ResetSamplePreview(page);
         for (HWND control : {page.sampleChoice, page.replaySample, page.cancelChoice}) ::ShowWindow(control, SW_HIDE);
         Layout(page);
-        page.requestStatus += L"\r\n工程尚无采样，请开始新一轮扫描。";
+        page.requestStatus += L"\r\n项目里还没有采样，可以开始监控。";
         if (!page.liveView) PresentResults(page);
         else UpdateStatus(page);
         UpdateProjectControls(page);
@@ -3057,7 +3152,7 @@ void PresentCatalog(Page& page, ProjectReplayCatalog catalog, bool created = fal
     for (HWND control : {page.sampleChoice, page.replaySample, page.cancelChoice}) {
         ::ShowWindow(control, page.liveView || page.workspace ? SW_HIDE : SW_SHOW);
     }
-    page.requestStatus += L"\r\n选择采样即可预览，点击回放可继续读取。";
+    page.requestStatus += L"\r\n选择一个采样即可预览，点“查看采样”读取全部事件。";
     if (!page.liveView) PresentResults(page);
     else UpdateStatus(page);
     UpdateProjectControls(page);
@@ -3073,7 +3168,7 @@ bool PublishSnapshot(Page& page, Snapshot loaded, const std::optional<WindowNavi
             current->evidence.identity != loaded.evidence.identity ||
             (!current->evidence.fileIdentity.empty() && current->evidence.fileIdentity != loaded.evidence.fileIdentity))
         {
-            ShowReadFailure(page, L"独立段文件身份已改变，保留当前窗口；请点击最近窗口重新读取。");
+            ShowReadFailure(page, L"采样数据文件已被替换，请点“最新”重新读取。");
             return false;
         }
     }
@@ -3093,7 +3188,7 @@ bool PublishSnapshot(Page& page, Snapshot loaded, const std::optional<WindowNavi
             std::none_of(loaded.evidence.rows.begin(), loaded.evidence.rows.end(), [&](const auto& row) {
                 return CoordinateOf(row) == locate.coordinate;
             })) {
-            ShowReadFailure(page, L"未在原采样的已核验窗口找到目标原包；保留当前窗口和依据详情，可重读原定位请求。");
+            ShowReadFailure(page, L"在该采样已确认的数据里找不到这条事件。");
             return false;
         }
     }
@@ -3102,14 +3197,14 @@ bool PublishSnapshot(Page& page, Snapshot loaded, const std::optional<WindowNavi
     if (passiveApi && loaded.checkpoint.state == CheckpointState::NotPublished) {
         page.requestStatus = kLegacyApiFollowStatus;
         if (loaded.sample) page.requestStatus += L" · " + WideAscii(loaded.sample->sampleId);
-        if (DisplayedArchive(page)) page.requestStatus += L"（保留当前归档）";
+        if (DisplayedArchive(page)) page.requestStatus += L"（仍显示上次的结果）";
         if (!loaded.networkStatus.empty()) page.requestStatus += L"\r\n" + loaded.networkStatus;
         UpdateStatus(page);
         return false;
     }
     if (!mixed && !loaded.checkpoint.lastVerifiedOrdinal && loaded.checkpoint.state == CheckpointState::Pending) {
-        page.requestStatus = passiveApi ? L"等待被动 API 第 1 段检查点发布，可重读。" :
-            L"等待第 1 段检查点发布，可重读。";
+        page.requestStatus = passiveApi ? L"API 记录的第一批数据还在保存，稍后点“重新读取”。" :
+            L"第一批数据还在保存，稍后点“重新读取”。";
         if (passiveApi && loaded.sample) page.requestStatus += L" · " + WideAscii(loaded.sample->sampleId);
         if (!loaded.networkStatus.empty()) page.requestStatus += L"\r\n" + loaded.networkStatus;
         UpdateStatus(page);
@@ -3177,20 +3272,20 @@ bool PublishSnapshot(Page& page, Snapshot loaded, const std::optional<WindowNavi
     const auto& result = page.snapshot->evidence;
     const auto& checkpoint = page.snapshot->checkpoint; // 最新段的检查点和后续归档状态。
     if (mixed) {
-        page.snapshotStatus = L"混采回放 · " + WideAscii(result.identity->sampleId) + L"\r\n" + page.snapshot->mixedStatus;
+        page.snapshotStatus = L"多来源采样 · " + WideAscii(result.identity->sampleId) + L"\r\n" + page.snapshot->mixedStatus;
     } else if (page.snapshot->callback) {
-        page.snapshotStatus = L"KSword 回调批次已核验 · 采集覆盖未知";
+        page.snapshotStatus = L"回调记录已确认 · 监控覆盖未知";
     } else if (auto status = DescribeReplayCheckpoint(checkpoint, result); !status.empty()) {
         page.snapshotStatus = std::move(status);
     } else if (checkpoint.state == CheckpointState::NotPublished) {
-        page.snapshotStatus = L"未发布终态检查点 · 仅查看 raw 段";
+        page.snapshotStatus = L"采样没有完整结束，只显示已保存的数据";
         if (!result.diagnostic.empty()) page.snapshotStatus += L" · " + ReplayDiagnosticText(result);
     } else if (!result.diagnostic.empty()) {
-        page.snapshotStatus = (result.diagnostic == "view.scanLimit" ? L"预览范围受限：" : L"部分归档可读：") + ReplayDiagnosticText(result);
+        page.snapshotStatus = (result.diagnostic == "view.scanLimit" ? L"只显示了一部分：" : L"部分数据可读：") + ReplayDiagnosticText(result);
     } else {
-        page.snapshotStatus = result.opaqueRequiredRecords ? L"只读归档 · 包含无法解释的必需记录" : L"只读归档 · 段内扫描完成";
+        page.snapshotStatus = result.opaqueRequiredRecords ? L"已读取，有部分记录无法解析" : L"已读取全部数据";
     }
-    if (!mixed) page.snapshotStatus += L" · #" + std::to_wstring(result.identity->ordinal) + L" · " + WideAscii(result.identity->sampleId);
+    if (!mixed) page.snapshotStatus += L" · 第 " + std::to_wstring(result.identity->ordinal) + L" 段 · " + WideAscii(result.identity->sampleId);
     page.requestStatus.clear();
     if (!page.liveView) {
         if (navigation && navigation->locate) {
@@ -3254,9 +3349,19 @@ void Open(Page& page, std::wstring path, std::optional<ProjectReplayRequest> sam
     page.requestedSample = std::move(sample);
     ::EnableWindow(page.retry, TRUE);
     page.requestStatus = L"正在读取：" + page.requestPath;
-    if (page.requestedSample) page.requestStatus += L" · " + WideAscii(page.requestedSample->sampleId);
+    if (page.requestedSample) page.requestStatus += L"\r\n采样 ID：" + WideAscii(page.requestedSample->sampleId);
     if (page.readCanceled) page.readCanceled->store(true, std::memory_order_release);
     const auto canceled = page.readCanceled = std::make_shared<std::atomic_bool>(false);
+    // 用户主动打开/翻页时在事件区显示读取遮罩和“取消读取”（lg1-24）；后台跟随最新数据时不打扰。
+    if (page.readOverlay && !followPrefix)
+    {
+        Ui::OverlayProgress progress; // 遮罩上的进度说明。
+        progress.stageName = navigation ? L"读取这一页的事件" : L"读取采样";
+        progress.cancelCommandId = kCancelRead;
+        progress.cancelText = L"取消读取";
+        Ui::ShowLoadingOverlayProgress(page.readOverlay, progress);
+        page.projectEmptyShown = false; // 遮罩内容已换成读取进度。
+    }
     if (!navigation && (!followPrefix || !page.readSession))
     {
         page.readSession = CreateProjectReplayReadSession(); // 用户显式完整重读不复用旧成功前缀。
@@ -3267,16 +3372,20 @@ void Open(Page& page, std::wstring path, std::optional<ProjectReplayRequest> sam
                 [canceled] { return canceled->load(std::memory_order_acquire); }, window, readSession);
         },
         [&page, canceled, navigation](std::uint64_t, std::optional<LoadResult>&& loaded, std::exception_ptr error) {
-            if (canceled->load(std::memory_order_acquire)) return;
+            if (canceled->load(std::memory_order_acquire)) {
+                UpdateStatus(page); // 被取消或被新请求替换：只恢复按钮资格，不发布结果。
+                return;
+            }
+            if (page.readOverlay) Ui::SetLoadingOverlay(page.readOverlay, false);
             if (error || !loaded) {
                 page.windowReadError = navigation.has_value();
-                ShowReadFailure(page, L"后台读取失败");
+                ShowReadFailure(page, L"读取过程中出现内部错误");
             } else {
                 auto snapshot = std::get<Snapshot>(std::move(*loaded));
                 if (snapshot.canceled) return;
                 if (navigation && snapshot.windowReadFailed) {
                     page.windowReadError = true;
-                    ShowReadFailure(page, L"窗口前缀核验未完成，请重试；保留当前窗口。\r\n" +
+                    ShowReadFailure(page, L"这一页的数据还没有确认完整，请重试。\r\n" +
                         (snapshot.evidence.diagnostic.empty() ? std::wstring{} : ReplayDiagnosticText(snapshot.evidence)) +
                         L"\r\n" + snapshot.mixedStatus + L"\r\n" + snapshot.networkStatus);
                 } else if (PublishSnapshot(page, std::move(snapshot), navigation)) {
@@ -3299,7 +3408,7 @@ void LocateArchivedRecord(Page& page, const EvidenceRecord& row) {
         UpdateStatus(page);
     };
     if (page.catalogBusy || !page.task || page.task->running()) {
-        refuse(L"读取尚未结束，保留原包详情；完成后可再次明确定位");
+        refuse(L"正在读取，读取完成后再定位这条事件。");
         return;
     }
     const auto lane = static_cast<std::size_t>(row.lane);
@@ -3311,7 +3420,7 @@ void LocateArchivedRecord(Page& page, const EvidenceRecord& row) {
         !archive->checkpoint.lastVerifiedOrdinal || archive->checkpoint.state == CheckpointState::NotPublished ||
         archive->checkpoint.state == CheckpointState::NotChecked || !row.segmentOrdinal || !row.sequence ||
         lane >= archive->window.beforeSequence.size()) {
-        refuse(L"此来源未提供完整项目检查点及原包身份，仅保留只读详情，不能跨窗口定位");
+        refuse(L"这条事件所在的数据没有完整保存，只能查看详情，不能跳到它所在的页。");
         return;
     }
     WindowNavigation navigation{page.windowVisits, false};
@@ -3383,16 +3492,29 @@ void OpenCatalog(Page& page, std::wstring path, bool create = false, std::option
         page.requestPath = create ? (std::filesystem::path(path) / L"project.ksaproj").wstring() : path;
         page.requestedSample.reset();
     }
-    page.requestStatus = (create ? L"正在新建工程 · " : L"正在读取工程 · ") + page.requestPath;
+    page.requestStatus = (create ? L"正在新建项目：" : L"正在读取项目：") + page.requestPath;
+    // 读取项目期间事件区显示遮罩（lg1-24）；项目读取很快，不提供取消。
+    if (page.readOverlay && !preserveView)
+    {
+        Ui::SetLoadingOverlay(page.readOverlay, true, create ? L"正在新建项目…" : L"正在读取项目…");
+        page.projectEmptyShown = false; // 遮罩内容已换成读取提示，空态逻辑不要把它隐藏。
+    }
     UpdateProjectControls(page);
     UpdateStatus(page);
+    // failurePath：失败时报告的位置（新建时是所选文件夹，打开时是项目文件）。
+    auto failurePath = path;
     page.task->request([path = std::move(path), create]() -> LoadResult {
             return create ? CreateProjectReplayCatalog(path) : ReadProjectReplayCatalog(path);
-        }, [&page, create, preserveView, navigation, replay = std::move(replay)](std::uint64_t, std::optional<LoadResult>&& loaded, std::exception_ptr error) {
+        }, [&page, create, preserveView, navigation, failurePath = std::move(failurePath), replay = std::move(replay)](std::uint64_t, std::optional<LoadResult>&& loaded, std::exception_ptr error) {
+            if (page.readOverlay) Ui::SetLoadingOverlay(page.readOverlay, false);
             if (error || !loaded) {
                 page.catalogBusy = false;
                 UpdateProjectControls(page);
-                ShowReadFailure(page, create ? L"后台创建工程失败" : L"后台读取工程失败");
+                ProjectFailureDescription failure; // 后台任务异常时的失败描述。
+                failure.summary = create ? L"新建项目时出现内部错误" : L"读取项目时出现内部错误";
+                failure.advice = L"重试；仍然失败时请重新选择项目";
+                failure.canRetry = true;
+                ShowCatalogFailure(page, failure, failurePath, create);
                 return;
             }
             PresentCatalog(page, std::get<ProjectReplayCatalog>(std::move(*loaded)), create, preserveView);
@@ -3421,17 +3543,16 @@ void Browse(Page& page) {
     dialog.hwndOwner = ::GetAncestor(page.hwnd, GA_ROOT);
     dialog.lpstrFile = path.data();
     dialog.nMaxFile = static_cast<DWORD>(path.size());
-    dialog.lpstrFilter = L"BehaviorAnalysis 工程\0project.ksaproj\0独立归档段（诊断）\0*.ksaseg\0";
+    dialog.lpstrFilter = L"行为分析项目\0project.ksaproj\0单个采样数据文件（排查用）\0*.ksaseg\0";
     dialog.nFilterIndex = 1;
-    dialog.lpstrTitle = L"打开 BehaviorAnalysis 工程";
+    dialog.lpstrTitle = L"打开行为分析项目";
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_DONTADDTORECENT;
     if (::GetOpenFileNameW(&dialog)) {
         if (IsProjectReplayManifest(path.data())) OpenCatalog(page, path.data());
         else Open(page, path.data());
     }
     else if (const DWORD error = ::CommDlgExtendedError()) {
-        page.requestStatus = L"文件选择失败（" + std::to_wstring(error) + L"）";
-        UpdateStatus(page);
+        ReportResult(page, Ui::MessageLevel::Error, L"无法打开文件选择窗口（错误 " + std::to_wstring(error) + L"）");
     }
 }
 
@@ -3442,12 +3563,51 @@ void BrowseNewProject(Page& page) {
     dialog.hwndOwner = ::GetAncestor(page.hwnd, GA_ROOT);
     dialog.lpstrFile = path.data();
     dialog.nMaxFile = static_cast<DWORD>(path.size());
-    dialog.lpstrTitle = L"新建 BehaviorAnalysis 工程（输入新文件夹名称）";
+    dialog.lpstrTitle = L"新建行为分析项目（输入新文件夹名称）";
     dialog.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_DONTADDTORECENT;
     if (::GetSaveFileNameW(&dialog)) OpenCatalog(page, path.data(), true);
     else if (const DWORD error = ::CommDlgExtendedError()) {
-        page.requestStatus = L"工程位置选择失败（" + std::to_wstring(error) + L"）";
-        UpdateStatus(page);
+        ReportResult(page, Ui::MessageLevel::Error, L"无法打开文件夹选择窗口（错误 " + std::to_wstring(error) + L"）");
+    }
+}
+
+// 消息条“重试”：最近失败的是项目打开/新建就按同一路径重试，否则重新读取上次请求的采样。
+// 调用：RetryFailedRequest(page)；无返回值。
+void RetryFailedRequest(Page& page)
+{
+    if (page.retiring || page.catalogBusy) return;
+    if (page.lastFailureIsCatalog && !page.failedCatalogPath.empty())
+    {
+        OpenCatalog(page, page.failedCatalogPath, page.failedCatalogCreate);
+        return;
+    }
+    if (page.requestPath.empty()) return;
+    if (!page.requestedSample && IsProjectReplayManifest(page.requestPath)) OpenCatalog(page, page.requestPath);
+    else Open(page, page.requestPath, page.requestedSample, false, page.requestedWindows);
+}
+
+// 遮罩上的“取消读取”：通知后台读取停止，保留上次的结果。
+// 调用：CancelRead(page)；无返回值。
+void CancelRead(Page& page)
+{
+    if (page.readCanceled) page.readCanceled->store(true, std::memory_order_release);
+    if (page.readOverlay) Ui::SetLoadingOverlay(page.readOverlay, false);
+    page.requestedWindows.reset();
+    page.requestStatus = DisplayedArchive(page) ? L"已取消读取，仍显示上次的结果。" : L"已取消读取。";
+    ReportResult(page, Ui::MessageLevel::Info, page.requestStatus);
+    UpdateStatus(page);
+}
+
+// 命中详情/菜单“在行为规则中查看”：切到“行为规则”页签并选中该规则（lg1-7）。
+// 调用：ShowRuleInRulesPage(page, ruleId)；入参 ruleId：规则 ID（UTF-8）。失败时在消息条说明原因。
+void ShowRuleInRulesPage(Page& page, const std::string& ruleId)
+{
+    if (ruleId.empty()) return;
+    const bool activated = ActivateBehaviorAnalysisTab(page.hwnd, kBehaviorAnalysisTabRules); // 是否已切到规则页。
+    const HWND rules = activated ? BehaviorAnalysisTabPage(page.hwnd, kBehaviorAnalysisTabRules, true) : nullptr;
+    if (!rules || !ShowBehaviorAnalysisRule(rules, ruleId))
+    {
+        ReportResult(page, Ui::MessageLevel::Warning, L"在行为规则页找不到规则 " + Utf8ToWide(ruleId) + L"，规则库可能已更换。");
     }
 }
 
@@ -3460,13 +3620,13 @@ void BrowseApi(Page& page) {
     dialog.lpstrFile = path.data();
     dialog.nMaxFile = static_cast<DWORD>(path.size());
     dialog.lpstrFilter = launched ? L"程序 (*.exe)\0*.exe\0" : L"API JSONL\0*.jsonl\0";
-    dialog.lpstrTitle = launched ? L"选择普通 AMD64 EXE" : L"选择已授权的本地 API JSONL";
+    dialog.lpstrTitle = launched ? L"选择要启动的 64 位程序" : L"选择要跟随的 API 记录文件（JSONL）";
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | OFN_DONTADDTORECENT;
     if (::GetOpenFileNameW(&dialog)) {
         ::SetWindowTextW(launched ? page.apiExecutable : page.apiPath, path.data());
         page.liveInputError.clear();
     } else if (const DWORD error = ::CommDlgExtendedError()) {
-        page.liveInputError = L"文件选择失败（" + std::to_wstring(error) + L"）";
+        page.liveInputError = L"无法打开文件选择窗口（错误 " + std::to_wstring(error) + L"）";
     }
     UpdateStatus(page);
 }
@@ -3511,25 +3671,25 @@ void PreviewSelectedSample(Page& page) {
             const bool mixed = preview && !preview->mixedStatus.empty();
             const bool passiveApi = preview && !mixed && preview->checkpoint.kind == ReplayCheckpointKind::PassiveApi;
             if (preview && preview->evidence.diagnostic == "replaySelectionLimit") {
-                page.requestStatus = L"采样 " + sample + L" 的 raw 段超过预览上限，请点击回放。";
+                page.requestStatus = L"采样 " + sample + L" 太大，无法快速预览，请点“查看采样”。";
             } else if (passiveApi && preview->checkpoint.state == CheckpointState::NotPublished) {
                 page.requestStatus = std::wstring(kLegacyApiFollowStatus) + L" · " + sample;
             } else if (preview && !mixed && preview->checkpoint.state == CheckpointState::Pending) {
-                page.requestStatus = L"采样 " + sample + (passiveApi ? L" 的被动 API 首段检查点尚未发布，可点击回放重试。" :
-                    L" 的首段检查点尚未发布，可点击回放重试。");
+                page.requestStatus = L"采样 " + sample + (passiveApi ? L" 的 API 记录还在保存，可以点“查看采样”重试。" :
+                    L" 的第一批数据还在保存，可以点“查看采样”重试。");
             } else if (!preview || !preview->evidence.identity ||
                 (!mixed && !preview->evidence.diagnostic.empty() && preview->evidence.rows.empty())) {
                 page.requestStatus = L"无法预览采样 " + sample;
                 if (!preview || preview->evidence.diagnostic != kUnsupportedRawSource) {
-                    page.requestStatus += L"，请点击回放重试。";
+                    page.requestStatus += L"，可以点“查看采样”重试。";
                 }
                 if (preview) page.requestStatus += mixed ? L"\r\n" + preview->mixedStatus : L" · " + ReplayDiagnosticText(preview->evidence);
             } else {
                 page.requestStatus = L"快速预览 · " + sample;
                 if (mixed) {
-                    page.requestStatus += L" · 混采\r\n" + preview->mixedStatus;
+                    page.requestStatus += L" · 多来源\r\n" + preview->mixedStatus;
                 } else if (preview->callback) {
-                    page.requestStatus += L" · KSword 回调批次已核验 · 采集覆盖未知";
+                    page.requestStatus += L" · 回调记录已确认 · 监控覆盖未知";
                 } else {
                     page.requestStatus += DescribeReplayPreview(preview->checkpoint, preview->evidence);
                 }
@@ -3676,13 +3836,13 @@ void UpdateLiveMode(Page& page) {
     for (const auto control : {page.apiDurationLabel, page.apiDuration}) {
         ::ShowWindow(control, !page.targetPopup && page.liveView && api && !file ? SW_SHOW : SW_HIDE);
     }
-    ::SendMessageW(page.apiPid, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(file ? L"归档源 PID" : L"目标 PID"));
+    ::SendMessageW(page.apiPid, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(file ? L"文件里记录的 PID" : L"输入进程名或 PID"));
     ::ShowWindow(page.liveApi, page.liveView ? SW_SHOW : SW_HIDE);
     for (const auto source : {page.apiOnly, page.etwOnly, page.networkOnly}) ::ShowWindow(source, SW_SHOWNA);
     ::EnableWindow(page.filter, TRUE);
-    ::SetWindowTextW(page.liveStart, file ? L"开始跟随" : L"开始采集");
+    ::SetWindowTextW(page.liveStart, file ? L"开始跟随文件" : L"开始监控");
     ::SetWindowTextW(page.liveFollow, api || (!page.liveView && page.liveStatus.api) ?
-        (page.liveStatus.active ? L"返回当前采样" : L"返回最近采样") : page.followLive ? L"暂停跟随" : L"恢复实时");
+        (page.liveStatus.active ? L"返回当前采样" : L"返回最近采样") : page.followLive ? L"暂停刷新" : L"恢复刷新");
 }
 
 void UpdateLiveControls(Page& page) {
@@ -3731,11 +3891,11 @@ void UpdateLiveControls(Page& page) {
         page.shellcode, page.wholeProcess, page.existingTid}) enable(control, editTarget);
     for (const auto mode : page.startModes) enable(mode, editTarget);
     enable(page.apiArgumentText, editTarget && Checked(page.apiArguments));
-    ::SetWindowTextW(page.liveStart, ApiMode(page) ? (busy ? L"添加目标" : L"开始监控") : L"开始采集");
+    ::SetWindowTextW(page.liveStart, ApiMode(page) ? (busy ? L"添加目标…" : L"开始监控") : L"开始监控");
     enable(page.autoTransfer, !busy && !page.retiring);
     enable(page.apiNetworkTraffic, ApiMode(page) && LiveApiMode(page) && !busy && !page.retiring);
     enable(page.apiCaptureAgentEtw, ApiMode(page) && LiveApiMode(page) && !busy && !page.retiring); // 不清除禁用草稿。
-    const wchar_t* stopText = retry ? L"重试清退" : L"停止采集";
+    const wchar_t* stopText = retry ? L"重试收尾" : L"停止监控";
     wchar_t current[32]{};
     ::GetWindowTextW(page.liveStop, current, static_cast<int>(std::size(current)));
     if (std::wstring_view(current) != stopText) ::SetWindowTextW(page.liveStop, stopText);
@@ -3744,9 +3904,9 @@ void UpdateLiveControls(Page& page) {
     if (page.targetSubmit) {
         enable(page.targetSubmit, canAdd && page.targetGeneration == page.live.Generation() &&
             page.targetSample == page.liveStatus.capture.sampleId);
-        const std::wstring latest = targets.empty() ? L"来源和筛选沿用此采样；选择目标后显式添加。" : TargetStatusText(targets.back(), page.liveStatus.active);
+        const std::wstring latest = targets.empty() ? L"沿用本次监控的筛选设置；选择目标后点“添加目标”，会先确认。" : TargetStatusText(targets.back(), page.liveStatus.active);
         const auto text = L"采样 " + WideAscii(page.targetSample) + L"\r\n" +
-            (page.preparingTarget ? std::wstring(L"正在准备冻结目标…") : !page.liveInputError.empty() ? page.liveInputError : latest);
+            (page.preparingTarget ? std::wstring(L"正在确认目标…") : !page.liveInputError.empty() ? page.liveInputError : latest);
         if (WindowText(page.targetStatus) != text) ::SetWindowTextW(page.targetStatus, text.c_str());
     }
     if (page.targetSource && page.workspace && page.workspace->controlPort) {
@@ -3754,7 +3914,7 @@ void UpdateLiveControls(Page& page) {
         const auto* archive = DisplayedArchive(page); // 选择切换通知原工具条重读资格，不新增刷新任务。
         state.sampleId = !page.liveView && archive && archive->sample ? archive->sample->sampleId : std::string{};
         state.enabled[static_cast<std::size_t>(LightNativeControlAction::AddTarget)] = canAdd;
-        state.scope = canControl ? L"当前采样 " + WideAscii(page.liveStatus.capture.sampleId) : L"需要当前工程中可添加目标的活动采样。";
+        state.scope = canControl ? L"当前采样 " + WideAscii(page.liveStatus.capture.sampleId) : L"需要当前项目中正在进行的监控才能添加目标。";
         if (!targets.empty()) state.scope += L"\r\n" + TargetStatusText(targets.back(), page.liveStatus.active);
         PublishSelectedThreadControls(page, state); // 只读所选线程事实，不在周期刷新中Query。
         page.workspace->controlPort->Publish(page.targetSource, std::move(state));
@@ -3786,8 +3946,8 @@ LRESULT CALLBACK TargetPopupProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) 
     if (!page) return ::DefWindowProcW(hwnd, message, wp, lp);
     switch (message) {
     case WM_CREATE:
-        page->targetSubmit = Ui::CreateButton(hwnd, IDOK, L"添加到此采样", 0, 0, 1, 1, Ui::ButtonRole::Primary);
-        page->targetClose = Ui::CreateButton(hwnd, IDCANCEL, L"关闭并保留草稿", 0, 0, 1, 1);
+        page->targetSubmit = Ui::CreateButton(hwnd, IDOK, L"添加目标…", 0, 0, 1, 1, Ui::ButtonRole::Primary);
+        page->targetClose = Ui::CreateButton(hwnd, IDCANCEL, L"关闭", 0, 0, 1, 1);
         page->targetStatus = Ui::CreateText(hwnd, 0, L"", 0, 0, 1, 1);
         ::SetWindowSubclass(page->targetSubmit, NavigateControls, 1, reinterpret_cast<DWORD_PTR>(page));
         ::SetWindowSubclass(page->targetClose, NavigateControls, 1, reinterpret_cast<DWORD_PTR>(page));
@@ -3850,7 +4010,7 @@ void OpenTargetPopup(Page& page) {
 
 void SetLiveFollow(Page& page, bool enabled) {
     page.followLive = enabled;
-    if (!ApiMode(page)) ::SetWindowTextW(page.liveFollow, enabled ? L"暂停跟随" : L"恢复实时");
+    if (!ApiMode(page)) ::SetWindowTextW(page.liveFollow, enabled ? L"暂停刷新" : L"恢复刷新");
 }
 
 void ReplayLiveApi(Page& page);
@@ -3945,7 +4105,8 @@ void RefreshLive(Page& page) {
 
 void ToggleView(Page& page, bool refreshStatus = true, bool currentApi = false) {
     if (!page.liveView && !page.project) {
-        page.requestStatus = L"请先新建或打开工程，再开始新一轮扫描。";
+        page.requestStatus = L"需要先新建或打开项目，才能开始监控。";
+        ReportResult(page, Ui::MessageLevel::Warning, page.requestStatus, kCreateProject, L"新建项目");
         UpdateStatus(page);
         return;
     }
@@ -3960,7 +4121,7 @@ void ToggleView(Page& page, bool refreshStatus = true, bool currentApi = false) 
         page.samplePreview ? page.previewSelection : page.historySelection;
     const int showLive = page.liveView ? SW_SHOW : SW_HIDE;
     const int showHistory = page.liveView ? SW_HIDE : SW_SHOW;
-    ::SetWindowTextW(page.switchView, page.liveView ? L"查看归档" : L"采集设置");
+    ::SetWindowTextW(page.switchView, page.liveView ? L"查看采样" : L"监控设置");
     for (const auto control : {page.createProject, page.open, page.retry, page.capability}) {
         ::ShowWindow(control, showHistory);
     }
@@ -4099,15 +4260,15 @@ void StartPreparedApi(Page& page, NativeLiveRequest request, Ksword::BehaviorAna
         request.project->manifestPath != page.project->manifestPath || request.project->projectId != page.project->projectId ||
         request.project->revisionId != page.project->revisionId)
     {
-        page.liveInputError = L"目标准备期间分析会话或工程已改变，请重新提交。";
+        page.liveInputError = L"确认目标期间监控或项目已经变化，请重新点“开始监控”。";
     }
     else if (adding && !DisplayedApiSession(page))
     {
-        page.liveInputError = L"当前显示的是历史采样，请返回当前采样后重新添加目标。";
+        page.liveInputError = L"当前显示的是历史采样，请先点“返回当前采样”再添加目标。";
     }
     else if (adding)
     {
-        if (!page.live.SubmitApiTarget(generation, std::move(target))) page.liveInputError = L"原采样已停止或不再接受添加目标。";
+        if (!page.live.SubmitApiTarget(generation, std::move(target))) page.liveInputError = L"监控已经停止，不能再添加目标。";
         else page.liveInputError.clear(); // 受理只表示Queued，Ready取原worker typed回执。
     }
     else
@@ -4116,12 +4277,12 @@ void StartPreparedApi(Page& page, NativeLiveRequest request, Ksword::BehaviorAna
             request.api->initialTarget = std::move(target); // Process/Thread/shellcode都纳入集合；PE/PS由共享启动器纳入同一根实例。
         if (!::SetTimer(page.hwnd, kLiveDisplayTimer, kLiveDisplayIntervalMs, nullptr))
         {
-            page.liveInputError = L"无法创建实时显示计时器，请重试。";
+            page.liveInputError = L"无法创建界面刷新计时器，请重试。";
         }
         else
         {
             const auto error = page.live.Start(std::move(request));
-            if (error) page.liveInputError = L"无法开始监控 · Win32 " + std::to_wstring(error);
+            if (error) page.liveInputError = L"无法开始监控，请重试（错误 " + std::to_wstring(error) + L"）。";
             else
             {
                 page.liveInputError.clear();
@@ -4136,6 +4297,55 @@ void StartPreparedApi(Page& page, NativeLiveRequest request, Ksword::BehaviorAna
     RefreshLive(page);
     UpdateLiveControls(page);
     UpdateStatus(page);
+}
+
+// 起点确认（lg1-1）：附加已有进程、注入 shellcode、追踪已有线程，以及监控进行中添加任何目标，都在交给后台前确认。
+// 首次“启动程序/PowerShell 命令”是用户自己选的新程序，不再额外确认。
+// 调用：ConfirmStartTarget(page, target, adding)；入参 target：已解析出 PID + 启动时间的目标；adding：是否运行中添加。
+// 返回：用户确认（或无需确认）为 true。
+bool ConfirmStartTarget(Page& page, const Ksword::BehaviorAnalysis::ApiTargetRequest& target, bool adding)
+{
+    using Kind = Ksword::BehaviorAnalysis::ApiTargetKind;
+    const bool launching = target.kind == Kind::LaunchImage || target.kind == Kind::PowerShell; // 是否启动新程序。
+    if (launching && !adding) return true;
+    Ui::ConfirmActionRequest request; // 确认框内容。
+    // 目标行：进程、线程、程序或命令。
+    if (launching) {
+        request.targets.push_back({target.kind == Kind::PowerShell ? L"命令" : L"程序",
+            target.kind == Kind::PowerShell ? target.powerShellCommand : target.executable});
+    } else {
+        request.targets.push_back({L"进程", TargetIdentityText(target.target.pid, target.target.processCreation)});
+    }
+    if (target.kind == Kind::Thread) {
+        request.targets.push_back({L"线程", L"TID " + std::to_wstring(target.target.tid)});
+    }
+    // 动作、后果与能否撤销。
+    if (target.kind == Kind::Shellcode) {
+        request.title = L"注入 shellcode";
+        request.targets.push_back({L"字节数", std::to_wstring(target.shellcode.size())});
+        request.consequence = std::wstring(L"会把这段 shellcode 写入目标进程并创建线程执行，可能改变或破坏目标进程。") +
+            (target.wholeProcess ? L"之后监控整个进程。" : L"之后只监控注入的线程。");
+        request.reversibility = L"代码执行后不能撤销。";
+        request.verificationText = L"我确认要在该进程中执行这段代码";
+    } else if (target.kind == Kind::Thread) {
+        request.title = L"追踪线程";
+        request.consequence = L"会向该线程所在的进程装载监控组件，记录该线程的 API 调用。";
+        request.reversibility = L"可以用“停止监控”结束。";
+    } else if (launching) {
+        request.title = L"添加目标";
+        request.consequence = L"会启动该程序并加入正在进行的监控，程序会实际运行。";
+        request.reversibility = L"可以用“停止监控”结束；程序已经做的事不能撤销。";
+    } else {
+        request.title = L"附加进程";
+        request.consequence = L"会向该进程装载监控组件并记录它的 API 调用，进程可能变慢。";
+        request.reversibility = L"可以用“停止监控”结束。";
+    }
+    if (adding) {
+        request.heading = L"把该目标加入正在进行的监控？";
+        request.targets.push_back({L"采样", WideAscii(page.liveStatus.capture.sampleId)});
+    }
+    request.confirmText = request.title;
+    return Ui::ConfirmAction(page.targetPopup ? page.targetPopup : page.hwnd, request);
 }
 
 // 五种起点的唯一提交入口：UI先冻结草稿，原异步槽只做身份/字节解析，再回原worker执行。
@@ -4154,7 +4364,7 @@ void SubmitStartDraft(Page& page)
     const bool adding = live.active;
     if (page.targetPopup && (!adding || page.targetGeneration != page.live.Generation() ||
         page.targetSample != live.capture.sampleId)) {
-        page.liveInputError = L"弹窗所属采样已停止或切换，请关闭后重新打开。";
+        page.liveInputError = L"这个窗口对应的监控已经停止或切换，请关闭后重新打开。";
         UpdateLiveControls(page);
         return;
     }
@@ -4162,7 +4372,7 @@ void SubmitStartDraft(Page& page)
     if (adding && (!page.live.ApiControlAvailable() || !DisplayedApiSession(page) || !live.api || live.api->manifestPath != page.project->manifestPath ||
         (!live.capture.projectId.empty() && live.capture.projectId != page.project->projectId)))
     {
-        page.liveInputError = L"当前工程与活动采样不一致，请返回正在监控的工程。";
+        page.liveInputError = L"当前打开的项目不是正在监控的项目，请先回到正在监控的项目。";
         UpdateStatus(page);
         return;
     }
@@ -4218,19 +4428,19 @@ void SubmitStartDraft(Page& page)
     const bool durationValid = ReadApiDuration(page.apiDuration, duration);
     const auto network = ::SendMessageW(page.apiNetworkTraffic, CB_GETCURSEL, 0, 0);
     page.liveInputError.clear();
-    if (!durationValid || network < 0 || network > 2) page.liveInputError = L"请选择有效时限与采集来源。";
+    if (!durationValid || network < 0 || network > 2) page.liveInputError = L"请选择有效的监控时长和网络流量选项。";
     api.durationMs = duration;
     if (network == 1) api.networkTraffic = Ksword::BehaviorAnalysis::NetworkTrafficBackend::RawSocket;
     if (network == 2) api.networkTraffic = Ksword::BehaviorAnalysis::NetworkTrafficBackend::ExistingWfp;
     if (!adding)
     { // 追加仅使用原采样冻结的来源与筛选，当前配置不替换正在采集的策略。
         const auto filters = Monitor::ApiMonitorLightFilters()->Read(); // 已载入的正式配置快照，无UI磁盘读取。
-        if (filters->revision && !filters->valid) page.liveInputError = L"请在筛选器载入有效API配置。";
+        if (filters->revision && !filters->valid) page.liveInputError = L"API 筛选设置有误：请在“监控筛选”里修正或重新导入。";
         if (filters->revision) api.preFilter = filters->rules.pre;
         if (api.captureAgentEtw)
         {
             const auto etwFilters = Monitor::SharedMonitorEtwFilters(); // 原Pre快照保留来源不变。
-            if (!etwFilters) page.liveInputError = L"打开 ETW 筛选重试…";
+            if (!etwFilters) page.liveInputError = L"ETW 筛选设置还没有读取：打开“监控筛选”后重试。";
             else api.etwAcceptRecord = etwFilters->preFilter();
         }
         if (api.networkTraffic)
@@ -4246,20 +4456,21 @@ void SubmitStartDraft(Page& page)
     if (!page.liveInputError.empty()) { UpdateStatus(page); return; }
     page.preparingTarget = true;
     page.filterEdits->request([target, shellcode] {
-        if (target->kind == Kind::LaunchImage) return target->executable.empty() ? std::wstring(L"请选择PE文件。") : std::wstring{};
-        if (target->kind == Kind::PowerShell) return target->powerShellCommand.empty() ? std::wstring(L"请输入PowerShell指令。") : std::wstring{};
+        if (target->kind == Kind::LaunchImage) return target->executable.empty() ? std::wstring(L"请先选择要启动的程序。") : std::wstring{};
+        if (target->kind == Kind::PowerShell) return target->powerShellCommand.empty() ? std::wstring(L"请输入 PowerShell 命令。") : std::wstring{};
         if (target->kind == Kind::Thread)
         {
             std::uint32_t error = 0;
             if (!Ksword::BehaviorAnalysis::ResolveApiTargetThread(target->target.tid, target->target, error))
-                return L"TID解析失败 · Win32 " + std::to_wstring(error);
+                return L"找不到该线程，请确认 TID 正确且线程仍在运行（错误 " + std::to_wstring(error) + L"）";
         }
         else
         {
-            if (target->target.pid <= 4 || target->target.pid == ::GetCurrentProcessId()) return std::wstring(L"请选择其它已运行进程。 ");
+            if (target->target.pid <= 4 || target->target.pid == ::GetCurrentProcessId()) return std::wstring(L"不能选择系统进程或 KSword 自身，请选择其它进程。");
             ks::r3::process::ProcessIdentityEvidence identity;
             const auto creation = ks::r3::process::QueryProcessCreationTimeR3(target->target.pid, target->target.processCreation, &identity);
-            if (!creation) return L"进程身份读取失败或已变化 · Win32 " + std::to_wstring(identity.openError ? identity.openError : identity.timeError);
+            if (!creation) return L"无法确认该进程：进程可能已退出，或 PID 已被其它进程使用（错误 " +
+                std::to_wstring(identity.openError ? identity.openError : identity.timeError) + L"）";
             target->target.processCreation = creation;
         }
         if (target->kind == Kind::Shellcode)
@@ -4275,7 +4486,7 @@ void SubmitStartDraft(Page& page)
                     continue;
                 }
                 const int digit = c >= L'0' && c <= L'9' ? c - L'0' : c >= L'a' && c <= L'f' ? c - L'a' + 10 : c >= L'A' && c <= L'F' ? c - L'A' + 10 : -1;
-                if (digit < 0) return std::wstring(L"shellcode包含非十六进制字符。 ");
+                if (digit < 0) return std::wstring(L"shellcode 只能包含十六进制数字 0-9、A-F，可带空格和 0x 前缀。");
                 if (high < 0) high = digit;
                 else
                 {
@@ -4283,189 +4494,71 @@ void SubmitStartDraft(Page& page)
                     high = -1;
                 }
             }
-            if (high >= 0 || target->shellcode.empty()) return std::wstring(L"请输入完整shellcode字节，不能保留半字节。 ");
+            if (high >= 0 || target->shellcode.empty()) return std::wstring(L"shellcode 不完整：十六进制数字的个数必须是偶数。");
         }
         return std::wstring{};
     }, [&page, target, request = std::move(request), adding, generation, navigation](std::uint64_t, std::optional<std::wstring>&& result, std::exception_ptr error) mutable {
         page.preparingTarget = false;
         if (error || !result || !result->empty())
         {
-            page.liveInputError = result && !result->empty() ? *result : L"目标准备失败，草稿已保留。";
+            page.liveInputError = result && !result->empty() ? *result : L"确认目标失败，填写的参数保留，可以重试。";
             UpdateLiveControls(page);
             UpdateStatus(page);
             return;
         }
         request.pid = target->target.pid;
         request.api->creationFileTime = target->target.processCreation;
+        // 目标已确定（PID + 启动时间），交给后台之前确认附加、注入、追踪已有线程和运行中添加目标（lg1-1）。
+        const HWND owner = page.hwnd; // 确认框期间页面可能关闭，返回后核对。
+        const auto expected = reinterpret_cast<LONG_PTR>(&page);
+        page.apiConfirming = true;
+        UpdateLiveControls(page);
+        const bool confirmed = ConfirmStartTarget(page, *target, adding);
+        if (!::IsWindow(owner) || ::GetWindowLongPtrW(owner, GWLP_USERDATA) != expected) return;
+        page.apiConfirming = false;
+        if (!confirmed || page.retiring)
+        {
+            ReportResult(page, Ui::MessageLevel::Info, L"已取消，填写的参数保留。");
+            UpdateLiveControls(page);
+            UpdateStatus(page);
+            return;
+        }
         StartPreparedApi(page, std::move(request), std::move(*target), adding, generation, navigation);
     });
     if (!page.filterEdits->running()) page.preparingTarget = false; // 关闭协调器拒收时允许保留草稿后重试。
     UpdateLiveControls(page);
 }
 
+// “开始监控”入口：API 起点统一交给 SubmitStartDraft（附加、注入、追踪已有线程和运行中添加目标会先确认，lg1-1）；
+// 这里只处理“只记录一个 ETW 提供程序”的监控。原先 API 分支（含旧的附加确认框）在 API 模式下已提前返回，永远执行不到，已删除。
+// 调用：StartLive(page)；无返回值，失败原因写入 liveInputError 并显示在消息条。
 void StartLive(Page& page) {
     if (page.liveView && ApiMode(page)) { SubmitStartDraft(page); return; }
     if (!page.liveView || page.retiring || page.liveStatus.active || page.apiConfirming || !page.project) return;
     constexpr GUID kSysmonProvider{0x5770385f, 0xc22a, 0x43e0, {0xbf, 0x4c, 0x06, 0xf5, 0x69, 0x8f, 0xfb, 0xd9}};
-    NativeLiveRequest request;
-    request.project = page.project; // 在确认框前冻结项目与修订，不能由嵌套消息循环换绑。
-    const bool api = ApiMode(page);
-    HWND pidBox = api ? page.apiPid : page.livePid;
-    const auto pid = ReadPositiveDecimal(pidBox, 10);
-    request.pid = api && LaunchApiMode(page) ? 0 : pid <= MAXDWORD ? static_cast<DWORD>(pid) : 0;
+    NativeLiveRequest request; // 本次 ETW 监控请求，点击时冻结项目与参数。
+    request.project = page.project;
+    const auto pid = ReadPositiveDecimal(page.livePid, 10); // 用户输入的进程 PID。
+    request.pid = pid <= MAXDWORD ? static_cast<DWORD>(pid) : 0;
     page.liveInputError.clear();
-    const auto source = ::SendMessageW(page.apiSource, CB_GETCURSEL, 0, 0); // 当前草稿只能选择一种来源。
-    if (api && (source < 0 || source > 4)) {
-        page.liveInputError = L"请选择一种 API 起点；各起点只能提交当前选中的一项。";
-    } else if (api && LaunchApiMode(page)) {
-        const bool powershell = PowerShellLaunchMode(page);
-        const int length = ::GetWindowTextLengthW(page.apiExecutable); // 只冻结独立路径，不读取隐藏PID输入。
-        const auto command = WindowText(page.apiPowerShellCommand);
-        if (!powershell && !length)
-        {
-            page.liveInputError = L"请选择已授权的普通 AMD64 EXE。";
-            ::SetFocus(page.apiExecutableBrowse);
-        }
-        else if (powershell && command.empty())
-        {
-            page.liveInputError = L"请输入 PowerShell 指令。";
-            ::SetFocus(page.apiPowerShellCommand);
-        }
-        else
-        {
-            request.api.emplace();
-            request.api->launched = true;
-            request.api->powerShellCommand = powershell ? command : std::wstring{};
-            if (!powershell)
-            {
-                request.api->executable.resize(static_cast<std::size_t>(length) + 1);
-                request.api->executable.resize(static_cast<std::size_t>(::GetWindowTextW(page.apiExecutable,
-                    request.api->executable.data(), length + 1)));
-            }
-            request.api->launchArguments = (!powershell && Checked(page.apiArguments)) ? WindowText(page.apiArgumentText) : std::wstring{};
-            request.api->launchAdministrator = Checked(page.apiAdministrator);
-            request.api->launchExplorerParent = Checked(page.apiExplorerParent);
-            request.api->holdAtStart = Checked(page.apiHoldAtStart);
-            request.api->autoTransfer = ::SendMessageW(page.autoTransfer, BM_GETCHECK, 0, 0) == BST_CHECKED;
-            DWORD duration = 0;
-            if (!ReadApiDuration(page.apiDuration, duration))
-            {
-                page.liveInputError = L"请选择采集时限；0 表示持续采集，有限区间从 Ready 起算。";
-            }
-            else
-            {
-                request.api->durationMs = static_cast<DWORD>(duration);
-            }
-        }
-    } else if (!request.pid) {
-        page.liveInputError = L"请输入有效的十进制 PID。";
-        ::SetFocus(pidBox);
-    } else if (api && LiveApiMode(page)) {
-        const auto creation = ReadPositiveDecimal(page.apiCreation);
-        if (!creation) {
-            page.liveInputError = L"请填写目标实例的创建 FILETIME（十进制）。";
-            ::SetFocus(page.apiCreation);
-        } else {
-            request.api = NativeLiveApiSource{{}, 0, creation, CooperativeMode(page)};
-            request.api->explicitAttachment = AttachmentMode(page); // 不带文件/session，保持草稿但不提交隐藏字段。
-            request.api->autoTransfer = ::SendMessageW(page.autoTransfer, BM_GETCHECK, 0, 0) == BST_CHECKED;
-            DWORD duration = 0;
-            if (!ReadApiDuration(page.apiDuration, duration)) {
-                page.liveInputError = L"请选择采集时限；0 表示持续采集，有限区间从 Ready 起算。";
-            } else {
-                request.api->durationMs = static_cast<DWORD>(duration);
-            }
-            if (request.pid <= 4 || request.pid == ::GetCurrentProcessId()) {
-                page.liveInputError = L"请选择其他已运行目标的有效 PID 与创建 FILETIME。";
-            }
-        }
-    } else if (api) {
-        const auto session = ReadPositiveDecimal(page.apiSession), creation = ReadPositiveDecimal(page.apiCreation);
-        const int length = ::GetWindowTextLengthW(page.apiPath);
-        if (!session || !creation || !length) {
-            page.liveInputError = L"请选择授权 JSONL，并填写源会话 ID 和创建 FILETIME（十进制）。";
-            ::SetFocus(!session ? page.apiSession : !creation ? page.apiCreation : page.apiBrowse);
-        } else {
-            std::wstring path(static_cast<std::size_t>(length) + 1, L'\0');
-            path.resize(static_cast<std::size_t>(::GetWindowTextW(page.apiPath, path.data(), length + 1)));
-            request.api = NativeLiveApiSource{std::move(path), session, creation};
-        }
+    // 参数校验：PID 与提供程序 GUID 都必须有效。
+    if (!request.pid) {
+        page.liveInputError = L"请输入有效的进程 PID（十进制）。";
+        ::SetFocus(page.livePid);
     } else if (!ReadLiveProvider(page.liveProvider, request.provider) || !request.provider) {
-        page.liveInputError = L"请输入有效的 ETW 提供程序 GUID，以将本次扫描写入工程。";
+        page.liveInputError = L"请输入有效的 ETW 提供程序 GUID。";
         ::SetFocus(page.liveProvider);
     } else if (::IsEqualGUID(*request.provider, kSysmonProvider)) {
-        page.liveInputError = L"BehaviorAnalysis 不支持 Sysmon ETW 提供程序。";
+        page.liveInputError = L"不支持 Sysmon 提供程序，请改用其它提供程序。";
         ::SetFocus(page.liveProvider);
-    }
-    if (page.liveInputError.empty() && request.api && LiveApiMode(page))
-    {
-        // 在已有实例确认框前冻结来源；后端在原worker、同一sample中启动与关闭网络。
-        request.api->captureAgentEtw = ::SendMessageW(page.apiCaptureAgentEtw, BM_GETCHECK, 0, 0) == BST_CHECKED; // 仅三种活API来源提交。
-        const auto networkSource = ::SendMessageW(page.apiNetworkTraffic, CB_GETCURSEL, 0, 0); // 三值来源草稿。
-        using Backend = Ksword::BehaviorAnalysis::NetworkTrafficBackend; // 使用共享定义，不重复声明后端枚举。
-        if (networkSource == 1)
-        {
-            request.api->networkTraffic = Backend::RawSocket;
-        }
-        else if (networkSource == 2)
-        {
-            request.api->networkTraffic = Backend::ExistingWfp;
-        }
-        else if (networkSource != 0)
-        {
-            page.liveInputError = L"请选择网络采集来源：不采集、raw-socket 或 existing-wfp。";
-            ::SetFocus(page.apiNetworkTraffic);
-        }
     }
     if (!page.liveInputError.empty()) {
         UpdateStatus(page);
         return;
     }
-    if (request.api) {
-        const auto filters = Monitor::ApiMonitorLightFilters()->Read(); // 仅复制共享值，不在UI线程读取文件。
-        if (filters->revision && !filters->valid) {
-            page.liveInputError = L"API筛选配置读取失败，请在筛选器中导入有效配置。";
-            UpdateStatus(page);
-            return;
-        }
-        if (filters->revision) request.api->preFilter = filters->rules.pre;
-        if (request.api->captureAgentEtw) {
-            const auto etwFilters = Monitor::SharedMonitorEtwFilters(); // 开始请求冻结，后续编辑不影响本轮Pre。
-            if (!etwFilters) {
-                page.liveInputError = L"打开 ETW 筛选重试…";
-                UpdateStatus(page);
-                return;
-            }
-            request.api->etwAcceptRecord = etwFilters->preFilter();
-        }
-        if (request.api->networkTraffic) {
-            const auto groups = Network::SharedTrafficFilterSettings()->active; // 明确应用的规则冻结到本轮，不随草稿变化。
-            request.api->networkAcceptPacket = [groups](const ks::network::PacketRecord& packet) {
-                return groups.empty() || std::any_of(groups.begin(), groups.end(), [&packet](const auto& group) {
-                    return ks::r3::monitor::MatchesTrafficFilter(packet, group);
-                });
-            };
-        }
-    }
-    if (request.api && request.api->explicitAttachment) {
-        // 系统确认框复用本端现有交互；仅授予本次冻结实例，关闭页面后不访问原Page。
-        const HWND owner = page.hwnd; // 模态期间可能关闭的原生页句柄。
-        const auto* expected = &page; // HWND复用时也必须仍是同一页面对象。
-        const auto prompt = L"向 PID " + std::to_wstring(request.pid) + L"、创建 FILETIME " +
-            std::to_wstring(request.api->creationFileTime) + L" 的已运行实例装载匹配架构的产品 Agent 并采集 API？\r\n"
-            L"停止时恢复 Hook 并排空管道；Agent 按现有策略驻留到目标退出。";
-        page.apiConfirming = true;
-        const int answer = ::MessageBoxW(owner, prompt.c_str(), L"确认显式 API 附加", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION);
-        if (!::IsWindow(owner) || ::GetWindowLongPtrW(owner, GWLP_USERDATA) != reinterpret_cast<LONG_PTR>(expected)) return;
-        page.apiConfirming = false;
-        if (answer != IDYES || page.retiring || page.liveStatus.active || !page.project ||
-            page.project->manifestPath != request.project->manifestPath ||
-            page.project->projectId != request.project->projectId ||
-            page.project->revisionId != request.project->revisionId) return;
-        request.api->attachmentConfirmed = true; // worker仍重新核验创建时间及存活状态。
-    }
+    // 启动刷新计时器后交给后台开始监控。
     if (!::SetTimer(page.hwnd, kLiveDisplayTimer, kLiveDisplayIntervalMs, nullptr)) {
-        page.liveInputError = L"无法创建实时显示计时器，请重试。";
+        page.liveInputError = L"无法创建界面刷新计时器，请重试。";
     } else {
         const DWORD error = page.live.Start(std::move(request));
         if (!error) {
@@ -4475,12 +4568,12 @@ void StartLive(Page& page) {
             page.currentApiView.reset();
             page.showNewApiSample = page.workspace && page.liveView && page.live.ReadStatus().api.has_value();
             SetLiveFollow(page, true);
-            // Keep the last successful result until this request publishes its own projection.
+            // 在本次请求发布自己的结果前，保留上一次的结果。
             RefreshLive(page);
             return;
         }
         ::KillTimer(page.hwnd, kLiveDisplayTimer);
-        page.liveInputError = L"无法开始采集（Win32 " + std::to_wstring(error) + L"），请重试。";
+        page.liveInputError = L"无法开始监控，请重试（错误 " + std::to_wstring(error) + L"）。";
     }
     UpdateStatus(page);
 }
@@ -4557,12 +4650,16 @@ LRESULT CALLBACK NavigateControls(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UIN
 }
 
 bool CreateControls(Page& page) {
-    page.createProject = Ui::CreateButton(page.hwnd, kCreateProject, L"新建工程…", 0, 0, 0, 0, Ui::ButtonRole::Primary);
-    page.open = Ui::CreateButton(page.hwnd, kOpen, L"打开工程…", 0, 0, 0, 0);
-    page.retry = Ui::CreateButton(page.hwnd, kRetry, L"重读上次路径", 0, 0, 0, 0);
-    page.memoryPayload = Ui::CreateButton(page.hwnd, kMemoryPayload,
-        PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE ? L"内存载荷…" : L"Memory payload…", 0, 0, 0, 0);
-    page.switchView = Ui::CreateButton(page.hwnd, kSwitchView, L"采集设置", 0, 0, 0, 0);
+    page.createProject = Ui::CreateButton(page.hwnd, kCreateProject, L"新建项目…", 0, 0, 0, 0, Ui::ButtonRole::Primary);
+    page.open = Ui::CreateButton(page.hwnd, kOpen, L"打开项目…", 0, 0, 0, 0);
+    page.retry = Ui::CreateButton(page.hwnd, kRetry, L"重新读取", 0, 0, 0, 0);
+    page.memoryPayload = Ui::CreateButton(page.hwnd, kMemoryPayload, L"内存载荷…", 0, 0, 0, 0);
+    page.switchView = Ui::CreateButton(page.hwnd, kSwitchView, L"监控设置", 0, 0, 0, 0);
+    // 最近操作结果消息条（初始隐藏）、读取遮罩、“显示控制条”按钮。
+    page.messageBar = Ui::CreateMessageBar(page.hwnd, kMessageBar, 0, 0, 1, Ui::MessageBarPreferredHeight());
+    page.readOverlay = Ui::CreateLoadingOverlay(page.hwnd, kReadOverlay, RECT{0, 0, 1, 1});
+    page.showControlBar = Ui::CreateButton(page.hwnd, kShowControlBar, L"显示控制条", 0, 0, 0, 0);
+    if (!page.messageBar || !page.readOverlay || !page.showControlBar) return false;
     page.livePid = MakeEdit(page.hwnd, kLivePid, ES_AUTOHSCROLL | ES_NUMBER);
     page.liveProvider = MakeEdit(page.hwnd, kLiveProvider, ES_AUTOHSCROLL);
     page.liveApi = ::CreateWindowExW(0, L"BUTTON", L"API 采样", WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX,
@@ -4572,15 +4669,16 @@ bool CreateControls(Page& page) {
     const HWND apiBody = page.apiParameters.Body(); // API 参数的唯一正文宿主，复用共享滚动/主题。
     page.apiSource = ::CreateWindowExW(0, WC_COMBOBOXW, L"API 来源", WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
         0, 0, 0, 0, apiBody, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kApiSource)), ::GetModuleHandleW(nullptr), nullptr);
-    if (!page.apiSource || ::SendMessageW(page.apiSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"JSONL 跟随")) != 0 ||
-        ::SendMessageW(page.apiSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"合作已装载")) != 1 ||
-        ::SendMessageW(page.apiSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"显式附加")) != 2 ||
-        ::SendMessageW(page.apiSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"启动EXE并采集")) != 3 ||
-        ::SendMessageW(page.apiSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"PowerShell指令")) != 4 ||
-        ::SendMessageW(page.apiSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"shellcode")) != 5 ||
-        ::SendMessageW(page.apiSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"已有TID")) != 6) return false;
+    if (!page.apiSource || ::SendMessageW(page.apiSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"跟随 JSONL 文件")) != 0 ||
+        ::SendMessageW(page.apiSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"已装载监控组件的进程")) != 1 ||
+        ::SendMessageW(page.apiSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"附加已有进程")) != 2 ||
+        ::SendMessageW(page.apiSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"启动程序")) != 3 ||
+        ::SendMessageW(page.apiSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"PowerShell 命令")) != 4 ||
+        ::SendMessageW(page.apiSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"注入 shellcode")) != 5 ||
+        ::SendMessageW(page.apiSource, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"追踪已有线程")) != 6) return false;
     ::SendMessageW(page.apiSource, CB_SETCURSEL, 3, 0); // 正式启动页默认PE，其它模式互斥且保留独立草稿。
-    const std::array<const wchar_t*, 5> modeNames{L"启动 PE 文件", L"附加已有进程", L"PowerShell 指令", L"shellcode 注入", L"追踪已有 TID"};
+    // modeNames：五种起点单选的文字（动词短语）。
+    const std::array<const wchar_t*, 5> modeNames{L"启动程序", L"附加进程", L"PowerShell 命令", L"注入 shellcode", L"追踪线程"};
     for (std::size_t index = 0; index < page.startModes.size(); ++index)
     {
         page.startModes[index] = ::CreateWindowExW(0, L"BUTTON", modeNames[index],
@@ -4594,24 +4692,24 @@ bool CreateControls(Page& page) {
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kApiPid)), ::GetModuleHandleW(nullptr), nullptr);
     page.processRefresh = Ui::CreateButton(apiBody, kProcessRefresh, L"刷新进程列表", 0, 0, 0, 0);
     page.shellcode = MakeEdit(apiBody, kShellcode, ES_MULTILINE | WS_VSCROLL | ES_AUTOVSCROLL);
-    page.wholeProcess = ::CreateWindowExW(0, L"BUTTON", L"监控整个程序（默认仅此shellcode线程）",
+    page.wholeProcess = ::CreateWindowExW(0, L"BUTTON", L"监控整个进程（默认只监控注入的线程）",
         WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 0, 0, apiBody,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kWholeProcess)), ::GetModuleHandleW(nullptr), nullptr);
     page.existingTid = MakeEdit(apiBody, kExistingTid, ES_AUTOHSCROLL | ES_NUMBER);
-    page.shellcodeLabel = Ui::CreateText(apiBody, 0, L"shellcode 十六进制字节", 0, 0, 0, 0);
-    page.tidLabel = Ui::CreateText(apiBody, 0, L"已有线程 TID", 0, 0, 0, 0);
+    page.shellcodeLabel = Ui::CreateText(apiBody, 0, L"shellcode（十六进制字节）", 0, 0, 0, 0);
+    page.tidLabel = Ui::CreateText(apiBody, 0, L"线程 TID", 0, 0, 0, 0);
     if (!page.processRefresh || !page.shellcode || !page.wholeProcess || !page.existingTid || !page.shellcodeLabel || !page.tidLabel) return false;
     page.apiSession = MakeEdit(apiBody, kApiSession, ES_AUTOHSCROLL | ES_NUMBER);
     page.apiCreation = MakeEdit(apiBody, kApiCreation, ES_AUTOHSCROLL | ES_NUMBER);
-    page.autoTransfer = ::CreateWindowExW(0, L"BUTTON", L"自动接管跨进程私有执行目标",
+    page.autoTransfer = ::CreateWindowExW(0, L"BUTTON", L"自动跟踪注入到其它进程的代码",
         WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 0, 0, apiBody,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kAutoTransfer)), ::GetModuleHandleW(nullptr), nullptr);
-    page.apiBrowse = Ui::CreateButton(apiBody, kApiBrowse, L"选择授权 JSONL…", 0, 0, 0, 0);
+    page.apiBrowse = Ui::CreateButton(apiBody, kApiBrowse, L"选择 JSONL 文件…", 0, 0, 0, 0);
     page.apiPath = MakeEdit(apiBody, kApiPath, ES_AUTOHSCROLL | ES_READONLY);
     page.apiExecutable = MakeEdit(apiBody, kApiExecutable, ES_AUTOHSCROLL | ES_READONLY);
-    page.apiExecutableBrowse = Ui::CreateButton(apiBody, kApiExecutableBrowse, L"选择 EXE…", 0, 0, 0, 0);
-    page.apiExecutableLabel = Ui::CreateText(apiBody, 0, L"启动 EXE", 0, 0, 0, 0);
-    page.apiArguments = ::CreateWindowExW(0, L"BUTTON", L"携带命令行参数",
+    page.apiExecutableBrowse = Ui::CreateButton(apiBody, kApiExecutableBrowse, L"选择程序…", 0, 0, 0, 0);
+    page.apiExecutableLabel = Ui::CreateText(apiBody, 0, L"要启动的程序", 0, 0, 0, 0);
+    page.apiArguments = ::CreateWindowExW(0, L"BUTTON", L"附带命令行参数",
         WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 0, 0, apiBody,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kApiArguments)), ::GetModuleHandleW(nullptr), nullptr);
     page.apiArgumentText = MakeEdit(apiBody, kApiArgumentText, ES_AUTOHSCROLL);
@@ -4621,79 +4719,82 @@ bool CreateControls(Page& page) {
     page.apiExplorerParent = ::CreateWindowExW(0, L"BUTTON", L"使用 Explorer 作为父进程",
         WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 0, 0, apiBody,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kApiExplorerParent)), ::GetModuleHandleW(nullptr), nullptr);
-    page.apiHoldAtStart = ::CreateWindowExW(0, L"BUTTON", L"启动后保持挂起，不自动继续",
+    page.apiHoldAtStart = ::CreateWindowExW(0, L"BUTTON", L"启动后先暂停主线程",
         WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 0, 0, apiBody,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kApiHoldAtStart)), ::GetModuleHandleW(nullptr), nullptr);
     page.apiPowerShellLabel = Ui::CreateText(apiBody, 0, L"PowerShell 命令", 0, 0, 0, 0);
     page.apiPowerShellCommand = MakeEdit(apiBody, kApiPowerShellCommand, ES_MULTILINE | WS_VSCROLL | ES_AUTOVSCROLL);
-    page.apiSourceLabel = Ui::CreateText(apiBody, 0, L"启动监控 / 添加目标", 0, 0, 0, 0);
+    page.apiSourceLabel = Ui::CreateText(apiBody, 0, L"监控起点", 0, 0, 0, 0);
     page.apiPidLabel = Ui::CreateText(apiBody, 0, L"进程（输入 PID 或名称筛选）", 0, 0, 0, 0);
-    page.apiCreationLabel = Ui::CreateText(apiBody, 0, L"进程创建 FILETIME", 0, 0, 0, 0);
-    page.apiSessionLabel = Ui::CreateText(apiBody, 0, L"来源会话 ID（仅 JSONL）", 0, 0, 0, 0);
-    page.apiPathLabel = Ui::CreateText(apiBody, 0, L"本地 API JSONL", 0, 0, 0, 0);
+    page.apiCreationLabel = Ui::CreateText(apiBody, 0, L"进程启动时间（FILETIME 原值）", 0, 0, 0, 0);
+    page.apiSessionLabel = Ui::CreateText(apiBody, 0, L"会话 ID（JSONL 文件里的会话）", 0, 0, 0, 0);
+    page.apiPathLabel = Ui::CreateText(apiBody, 0, L"JSONL 文件", 0, 0, 0, 0);
     // 在原参数画布创建时限选择器；零持续，有限时长交给原会话从Ready后计算。
-    page.apiDurationLabel = Ui::CreateText(apiBody, 0, L"采集时限（秒，0 为持续）", 0, 0, 0, 0);
+    page.apiDurationLabel = Ui::CreateText(apiBody, 0, L"监控时长（秒，0 表示一直监控）", 0, 0, 0, 0);
     page.apiDuration = ::CreateWindowExW(0, WC_COMBOBOXW, L"", WS_CHILD | WS_TABSTOP | CBS_DROPDOWN | CBS_HASSTRINGS,
         0, 0, 0, 0, apiBody, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kApiDuration)), ::GetModuleHandleW(nullptr), nullptr);
     if (!page.apiDuration) return false;
     ::SendMessageW(page.apiDuration, CB_LIMITTEXT, 7, 0); // 任意整秒草稿，乘1000前核验DWORD界。
     for (const DWORD seconds : {0UL, 1UL, 5UL, 10UL, 30UL, 60UL, 120UL, 300UL, 600UL, 1800UL, 3600UL, 86400UL}) {
-        const std::wstring label = seconds == 0 ? L"持续采集" : std::to_wstring(seconds); // 单位来自可见标签。
+        const std::wstring label = seconds == 0 ? L"一直监控" : std::to_wstring(seconds); // 单位来自可见标签。
         const auto index = ::SendMessageW(page.apiDuration, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
         if (index == CB_ERR || index == CB_ERRSPACE ||
             ::SendMessageW(page.apiDuration, CB_SETITEMDATA, index, seconds * 1000) == CB_ERR) return false;
     }
     ::SendMessageW(page.apiDuration, CB_SETCURSEL, 0, 0);
     // 原参数正文中的网络选择器只保存草稿，默认不启用；两个采集来源不做隐式回退。
-    page.apiNetworkTrafficLabel = Ui::CreateText(apiBody, 0, L"网络采集", 0, 0, 0, 0);
+    page.apiNetworkTrafficLabel = Ui::CreateText(apiBody, 0, L"网络流量", 0, 0, 0, 0);
     page.apiNetworkTraffic = ::CreateWindowExW(0, WC_COMBOBOXW, L"", WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
         0, 0, 0, 0, apiBody, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kApiNetworkTraffic)), ::GetModuleHandleW(nullptr), nullptr);
+    // 三个选项的下标对应原采集方式：0 不记录、1 原始套接字、2 已有 WFP。
     if (!page.apiNetworkTraffic || !page.apiNetworkTrafficLabel ||
-        ::SendMessageW(page.apiNetworkTraffic, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"不采集")) != 0 ||
-        ::SendMessageW(page.apiNetworkTraffic, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"raw-socket")) != 1 ||
-        ::SendMessageW(page.apiNetworkTraffic, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"existing-wfp")) != 2)
+        ::SendMessageW(page.apiNetworkTraffic, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"不记录")) != 0 ||
+        ::SendMessageW(page.apiNetworkTraffic, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"原始套接字抓包")) != 1 ||
+        ::SendMessageW(page.apiNetworkTraffic, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"使用已有 WFP 过滤")) != 2)
     {
         return false;
     }
     ::SendMessageW(page.apiNetworkTraffic, CB_SETCURSEL, 0, 0);
-    page.apiCaptureAgentEtw = ::CreateWindowExW(0, L"BUTTON", L"采集同采样 ETW（全部 Provider + Agent）",
+    page.apiCaptureAgentEtw = ::CreateWindowExW(0, L"BUTTON", L"同时记录 ETW 事件",
         WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 0, 0, apiBody,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kApiCaptureAgentEtw)), ::GetModuleHandleW(nullptr), nullptr); // 复用原生参数主题。
     if (page.apiCaptureAgentEtw)
     {
         ::SendMessageW(page.apiCaptureAgentEtw, BM_SETCHECK, BST_CHECKED, 0); // 默认订阅完整ETW Provider目录与Agent来源。
     }
-    page.liveStart = Ui::CreateButton(page.hwnd, kLiveStart, L"开始采集", 0, 0, 0, 0, Ui::ButtonRole::Primary);
-    page.liveStop = Ui::CreateButton(page.hwnd, kLiveStop, L"停止采集", 0, 0, 0, 0);
-    page.liveFollow = Ui::CreateButton(page.hwnd, kLiveFollow, L"暂停跟随", 0, 0, 0, 0);
-    page.previousWindow = Ui::CreateButton(page.hwnd, kPreviousWindow, L"上一窗口", 0, 0, 0, 0);
-    page.nextWindow = Ui::CreateButton(page.hwnd, kNextWindow, L"下一窗口", 0, 0, 0, 0);
-    page.latestWindow = Ui::CreateButton(page.hwnd, kLatestWindow, L"最近窗口", 0, 0, 0, 0);
-    page.livePauseAll = Ui::CreateButton(page.hwnd, kLivePauseAll, L"暂停全部成员", 0, 0, 0, 0);
-    page.liveResumeTransfer = Ui::CreateButton(page.hwnd, kLiveResumeTransfer, L"继续全部目标", 0, 0, 0, 0);
-    page.actions = Ui::CreateText(page.hwnd, 0, L"工程", 0, 0, 0, 0);
-    page.capability = Ui::CreateText(page.hwnd, 0, L"一个工程可保存多次行为采样。", 0, 0, 0, 0);
+    page.liveStart = Ui::CreateButton(page.hwnd, kLiveStart, L"开始监控", 0, 0, 0, 0, Ui::ButtonRole::Primary);
+    // 停止监控、暂停全部会影响全部目标进程，用危险样式区分（lg1-2）。
+    page.liveStop = Ui::CreateButton(page.hwnd, kLiveStop, L"停止监控", 0, 0, 0, 0, Ui::ButtonRole::Danger);
+    page.liveFollow = Ui::CreateButton(page.hwnd, kLiveFollow, L"暂停刷新", 0, 0, 0, 0);
+    // 翻页：更早 = 往前读一页；返回 = 回到上一次看的那页；最新 = 回到最新数据并恢复跟随（lg1-17）。
+    page.previousWindow = Ui::CreateButton(page.hwnd, kPreviousWindow, L"更早", 0, 0, 0, 0);
+    page.nextWindow = Ui::CreateButton(page.hwnd, kNextWindow, L"返回", 0, 0, 0, 0);
+    page.latestWindow = Ui::CreateButton(page.hwnd, kLatestWindow, L"最新", 0, 0, 0, 0);
+    page.livePauseAll = Ui::CreateButton(page.hwnd, kLivePauseAll, L"暂停全部", 0, 0, 0, 0, Ui::ButtonRole::Danger);
+    page.liveResumeTransfer = Ui::CreateButton(page.hwnd, kLiveResumeTransfer, L"继续全部", 0, 0, 0, 0);
+    page.actions = Ui::CreateText(page.hwnd, 0, L"项目", 0, 0, 0, 0);
+    page.capability = Ui::CreateText(page.hwnd, 0, L"一个项目可以保存多次监控的采样。", 0, 0, 0, 0);
     page.categories = page.timeline.createCategoryBar(page.hwnd, kCategories);
-    page.filterLabel = Ui::CreateText(page.hwnd, 0, L"筛选记录", 0, 0, 0, 0);
+    page.filterLabel = Ui::CreateText(page.hwnd, 0, L"筛选事件", 0, 0, 0, 0);
     page.filter = MakeEdit(page.hwnd, kFilter, ES_AUTOHSCROLL);
-    page.monitorFilters = Ui::CreateButton(page.hwnd, kMonitorFilters, L"筛选器…", 0, 0, 0, 0);
+    page.monitorFilters = Ui::CreateButton(page.hwnd, kMonitorFilters, L"监控筛选…", 0, 0, 0, 0);
     page.etwOnly = ::CreateWindowExW(0, L"BUTTON", L"ETW", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
         0, 0, 0, 0, page.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEtwOnly)), ::GetModuleHandleW(nullptr), nullptr);
     page.apiOnly = ::CreateWindowExW(0, L"BUTTON", L"API", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
         0, 0, 0, 0, page.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kApiOnly)), ::GetModuleHandleW(nullptr), nullptr);
     page.networkOnly = ::CreateWindowExW(0, L"BUTTON", L"流量", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
         0, 0, 0, 0, page.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kNetworkOnly)), ::GetModuleHandleW(nullptr), nullptr);
-    page.evidenceFamilyLabel = Ui::CreateText(page.hwnd, 0, L"关系分组", 0, 0, 0, 0);
+    page.evidenceFamilyLabel = Ui::CreateText(page.hwnd, 0, L"按类别浏览", 0, 0, 0, 0);
     page.evidenceFamily = ::CreateWindowExW(0, WC_COMBOBOXW, L"",
         WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
         0, 0, 0, 0, page.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEvidenceFamily)),
         ::GetModuleHandleW(nullptr), nullptr);
-    page.evidenceRecordLabel = Ui::CreateText(page.hwnd, 0, L"组内记录", 0, 0, 0, 0);
+    page.evidenceRecordLabel = Ui::CreateText(page.hwnd, 0, L"类别中的事件", 0, 0, 0, 0);
     page.evidenceRecord = ::CreateWindowExW(0, WC_COMBOBOXW, L"",
         WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
         0, 0, 0, 0, page.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEvidenceRecord)),
         ::GetModuleHandleW(nullptr), nullptr);
-    page.locateEvidence = Ui::CreateButton(page.hwnd, kLocateEvidence, L"定位原始记录", 0, 0, 0, 0);
+    page.locateEvidence = Ui::CreateButton(page.hwnd, kLocateEvidence, L"定位事件", 0, 0, 0, 0);
     if (!page.switchView || !page.livePid || !page.liveProvider || !page.liveStart || !page.liveStop || !page.liveFollow ||
         !page.previousWindow || !page.nextWindow || !page.latestWindow || !page.memoryPayload ||
         !page.livePauseAll || !page.liveResumeTransfer ||
@@ -4715,23 +4816,24 @@ bool CreateControls(Page& page) {
     }
     ::SendMessageW(page.livePid, EM_SETLIMITTEXT, 11, 0);
     ::SendMessageW(page.liveProvider, EM_SETLIMITTEXT, 39, 0);
-    ::SendMessageW(page.livePid, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"自有进程 PID"));
+    ::SendMessageW(page.livePid, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"进程 PID"));
     ::SendMessageW(page.liveProvider, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"ETW 提供程序 GUID"));
     ::SendMessageW(page.apiPid, EM_SETLIMITTEXT, 11, 0);
     ::SendMessageW(page.apiSession, EM_SETLIMITTEXT, 21, 0);
     ::SendMessageW(page.apiCreation, EM_SETLIMITTEXT, 21, 0);
-    ::SendMessageW(page.apiSession, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"源会话 ID"));
-    ::SendMessageW(page.apiCreation, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"创建 FILETIME"));
-    ::SendMessageW(page.apiPath, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"未选择 JSONL"));
-    ::SendMessageW(page.apiExecutable, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"未选择 EXE"));
-    ::SendMessageW(page.apiArgumentText, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"可选参数；关闭复选框时保留草稿但不提交"));
+    ::SendMessageW(page.apiSession, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"会话 ID"));
+    ::SendMessageW(page.apiCreation, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"启动时间（FILETIME 原值）"));
+    ::SendMessageW(page.apiPath, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"未选择文件"));
+    ::SendMessageW(page.apiExecutable, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"未选择程序"));
+    ::SendMessageW(page.apiArgumentText, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"命令行参数（可选）"));
     ::SendMessageW(page.apiPowerShellCommand, EM_SETLIMITTEXT, 20000, 0);
     UpdateLiveMode(page);
     ::EnableWindow(page.retry, FALSE);
     ::EnableWindow(page.categories, FALSE);
-    for (const auto source : {page.apiOnly, page.etwOnly, page.networkOnly}) ::SendMessageW(source, BM_SETCHECK, BST_UNCHECKED, 0);
+    // 来源筛选默认全勾：打开采样先看到全部事件，取消勾选后只看命中规则的事件（lg1-26）。
+    for (const auto source : {page.apiOnly, page.etwOnly, page.networkOnly}) ::SendMessageW(source, BM_SETCHECK, BST_CHECKED, 0);
     ::SendMessageW(page.filter, EM_SETLIMITTEXT, 256, 0);
-    ::SendMessageW(page.filter, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"筛选记录"));
+    ::SendMessageW(page.filter, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(L"输入文字筛选事件"));
     if (!page.timeline.create(page.hwnd, kTimeline, [&page](std::size_t index) {
         SelectRecord(page, index); // 详情选择直接消费瀑布原行，不依赖 ListView 是否发送状态变化通知。
         SetListSelection(page, index, true);
@@ -4740,7 +4842,7 @@ bool CreateControls(Page& page) {
     // 同一事件表固定八列；命中语义紧随原包，不另造第二张表或覆盖原始操作。
     std::vector<Ui::ListViewColumn> eventColumns{
         {0, 72, LVCFMT_RIGHT, L"编号"},
-        {1, 152, LVCFMT_LEFT, L"时间（原始刻度 / 域）"},
+        {1, 152, LVCFMT_LEFT, L"时间"},
         {2, 152, LVCFMT_LEFT, L"进程名"},
         {3, 100, LVCFMT_RIGHT, L"PID"},
         {4, 100, LVCFMT_RIGHT, L"TID"},
@@ -4761,8 +4863,8 @@ bool CreateControls(Page& page) {
     } // 空态在事件正文内折行，不把长诊断裁成单行或覆盖下方关系区。
     ::SetWindowPos(page.projection, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     page.details = MakeEdit(page.hwnd, kDetails, ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL);
-    page.networkExportPcap = Ui::CreateButton(page.hwnd, kNetworkExportPcap, L"导出记录 PCAP…", 0, 0, 0, 0);
-    page.networkExportJson = Ui::CreateButton(page.hwnd, kNetworkExportJson, L"导出记录 JSONL…", 0, 0, 0, 0);
+    page.networkExportPcap = Ui::CreateButton(page.hwnd, kNetworkExportPcap, L"导出 PCAP…", 0, 0, 0, 0);
+    page.networkExportJson = Ui::CreateButton(page.hwnd, kNetworkExportJson, L"导出 JSONL…", 0, 0, 0, 0);
     if (!page.networkExportPcap || !page.networkExportJson)
     {
         return false; // Light保留文字动作及现有主题外壳，不新建详情窗或替换原文本控件。
@@ -4778,7 +4880,7 @@ bool CreateControls(Page& page) {
         WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
         0, 0, 0, 0, page.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSampleChoice)),
         ::GetModuleHandleW(nullptr), nullptr);
-    page.replaySample = Ui::CreateButton(page.hwnd, kReplaySample, L"回放采样", 0, 0, 0, 0, Ui::ButtonRole::Primary);
+    page.replaySample = Ui::CreateButton(page.hwnd, kReplaySample, L"查看采样", 0, 0, 0, 0, Ui::ButtonRole::Primary);
     page.cancelChoice = Ui::CreateButton(page.hwnd, kCancelChoice, L"取消选择", 0, 0, 0, 0);
     if (!page.sampleChoice || !page.replaySample || !page.cancelChoice) return false;
     ::ShowWindow(page.replaySample, SW_HIDE);
@@ -4788,11 +4890,12 @@ bool CreateControls(Page& page) {
     page.tooltip = ::CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, page.hwnd, nullptr,
         ::GetModuleHandleW(nullptr), nullptr);
-    AddButtonTip(page.tooltip, page.hwnd, page.networkExportPcap, L"核验当前详情的原项目、采样、段号和记录序号后导出全部保留字节。PCAP需要原FILETIME与IP报文；不适用时可选择JSONL。请选择网络历史记录，已有导出完成后可重试；取消或失败保留原详情。");
-    AddButtonTip(page.tooltip, page.hwnd, page.networkExportJson, L"选择网络历史记录，将精确原记录导出为JSONL，保留原始坐标、来源、捕获状态、损失及全部已存字节。已有导出完成后可重试；不导出截短预览。");
+    AddButtonTip(page.tooltip, page.hwnd, page.networkExportPcap, L"把选中的网络记录导出为 PCAP，可用 Wireshark 打开；需要记录里有完整 IP 报文。");
+    AddButtonTip(page.tooltip, page.hwnd, page.networkExportJson, L"把选中的网络记录连同来源和全部已保存字节导出为 JSONL。");
+    AddButtonTip(page.tooltip, page.hwnd, page.showControlBar, L"显示浮动控制条，切换页面时也能继续、单步或暂停。");
     page.transferTree.Create(page.hwnd, kTransferCandidates);
     if (!page.transferTree.hwnd()) return false;
-    page.relationshipFit = Ui::CreateButton(page.hwnd, kRelationshipFit, L"适应当前关系", 0, 0, 0, 0);
+    page.relationshipFit = Ui::CreateButton(page.hwnd, kRelationshipFit, L"适应窗口", 0, 0, 0, 0);
     page.relationshipActualSize = Ui::CreateButton(page.hwnd, kRelationshipActualSize, L"100%", 0, 0, 0, 0);
     if (!page.relationshipFit || !page.relationshipActualSize) return false;
     if (!page.relationshipCanvas.Create(page.hwnd, kRelationshipCanvas, page.transferTree.hwnd(),
@@ -4804,73 +4907,65 @@ bool CreateControls(Page& page) {
             ::SetWindowTextW(page.relationshipActualSize, label.c_str());
         })) return false;
     if (!page.relationshipCanvas.AttachViewControls(page.relationshipFit, page.relationshipActualSize)) return false;
-    page.prepareExecutionAddress = Ui::CreateButton(page.hwnd, kPrepareExecutionAddress, L"准备地址草稿", 0, 0, 0, 0);
-    page.prepareExecutionRange = Ui::CreateButton(page.hwnd, kPrepareExecutionRange, L"准备范围草稿", 0, 0, 0, 0);
+    page.prepareExecutionAddress = Ui::CreateButton(page.hwnd, kPrepareExecutionAddress, L"在此地址设断点…", 0, 0, 0, 0);
+    page.prepareExecutionRange = Ui::CreateButton(page.hwnd, kPrepareExecutionRange, L"在此范围设断点…", 0, 0, 0, 0);
     if (!page.prepareExecutionAddress || !page.prepareExecutionRange) return false;
-    ::EnableWindow(page.prepareExecutionAddress, FALSE); // 无原生来源时不提供虚假可用入口。
+    ::EnableWindow(page.prepareExecutionAddress, FALSE); // 没有执行记录时不可用。
     ::EnableWindow(page.prepareExecutionRange, FALSE);
-    AddButtonTip(page.tooltip, page.hwnd, page.transferTree.hwnd(), L"选择叶项只查看依据详情。Enter或双击定位真实原包；窗口外原包沿同采样异步读取，成功后可返回原窗口，不清除筛选及时间范围。");
-    AddButtonTip(page.tooltip, page.hwnd, page.prepareExecutionAddress, L"将当前私有执行观察的原进程实例与实际指令地址载入断点编辑草稿；显式开始前不附加目标。");
-    AddButtonTip(page.tooltip, page.hwnd, page.prepareExecutionRange, L"将包含实际指令的原已纳入 NX 范围载入断点编辑草稿；不扩大范围，显式开始时重新核对现场资格。");
-    AddButtonTip(page.tooltip, page.hwnd, page.relationshipFit, L"适应当前已发布关系窗口的实际范围，缩放下限1%；不补画窗口外样本，不重读归档或改变所选对象。");
-    AddButtonTip(page.tooltip, page.hwnd, page.relationshipActualSize, L"显示当前比例；单击恢复100%，保持画布中心位置。空白左键或任意位置中键拖动平移；滚轮每格以鼠标为锚点缩放1.2倍，范围1%至400%。");
-    AddButtonTip(page.tooltip, page.hwnd, page.createProject, L"在指定的新文件夹中建立一个行为分析工程");
-    AddButtonTip(page.tooltip, page.hwnd, page.open, L"打开已有行为分析工程");
-    AddButtonTip(page.tooltip, page.hwnd, page.retry, L"按上次请求的路径和采样身份重读；原包定位失败时沿冻结的原始坐标重试，不改用当前选择。");
-    AddButtonTip(page.tooltip, page.hwnd, page.timeline.hwnd(), L"按原始时间域分组，同组内升序；未知时钟保持归档顺序。点击顶部或右键，以当前选中事件设置闭区间起止、仅看同组或清除范围。上下键定位同一原始记录，筛选不改变历史来源。");
-    AddButtonTip(page.tooltip, page.hwnd, page.replaySample, L"从首段开始核验并回放当前采样的可读范围");
-    AddButtonTip(page.tooltip, page.hwnd, page.cancelChoice, L"取消采样预览并回到当前工程");
-    AddButtonTip(page.tooltip, page.hwnd, page.categories, L"按文件、注册表、内存、线程、进程、网络和服务等行为类别筛选；类别与API／ETW／流量来源彼此独立。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiOnly, L"保留全部语义命中及其原始行，叠加API来源的普通事件；可与其他来源同时勾选，只筛选当前查看，不启停采集。");
-    AddButtonTip(page.tooltip, page.hwnd, page.etwOnly, L"保留全部语义命中及其原始行，叠加ETW来源的普通事件；可与其他来源同时勾选，只筛选当前查看，不启停采集。");
-    AddButtonTip(page.tooltip, page.hwnd, page.networkOnly, L"保留全部语义命中及其原始行，叠加网络来源的普通事件；可与其他来源同时勾选，只筛选当前查看，不启停采集。");
-    AddButtonTip(page.tooltip, page.hwnd, page.evidenceRecord, L"API分组按模块和API名称去重，每项定位当前窗口中最近一条原始调用；其它调用仍可从事件表和历史窗口查看。");
-    AddButtonTip(page.tooltip, page.hwnd, page.locateEvidence, L"定位所选组内条目的真实原包。API条目指向该API当前窗口中最近一条调用，不代表行为命中或异常。");
-    AddButtonTip(page.tooltip, page.hwnd, page.monitorFilters, L"打开API Monitor／ETW／流量规则窗口，复用各监控页配置及原格式导入导出。");
-    AddButtonTip(page.tooltip, page.hwnd, page.evidenceFamily, L"浏览当前回放窗口的未解析候选和来源上下文。分组独立于表格筛选。");
-    AddButtonTip(page.tooltip, page.hwnd, page.evidenceRecord, L"按实际归档顺序倒排，可选择该组的任意一条原始记录。");
-    AddButtonTip(page.tooltip, page.hwnd, page.locateEvidence, L"查看所选原始记录。筛选隐藏该行时仍显示详情。");
-    AddButtonTip(page.tooltip, page.hwnd, page.switchView, L"在当前工程中开始新一轮被动扫描，或返回工程目录");
-    AddButtonTip(page.tooltip, page.hwnd, page.livePid, L"输入自有进程的十进制 PID");
-    AddButtonTip(page.tooltip, page.hwnd, page.liveProvider, L"输入 ETW 提供程序 GUID 以观察指定进程并将记录归档");
-    AddButtonTip(page.tooltip, page.hwnd, page.liveStop, L"停止观察并清退本次采集会话，可重试失败的清退");
-    const bool chineseControlTips = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE; // 两个会话控制提示共用当前界面语言。
-    AddButtonTip(page.tooltip, page.hwnd, page.livePauseAll, chineseControlTips ?
-        L"请求暂停本采样自动接管的全部执行目标；仅在自动接管已开启且采样未停止时可用。实际是否暂停见目标状态，其他事件继续采集。" :
-        L"Request a pause for all execution targets automatically managed by this sample. Requires automatic management and an active sample. Check target status for completion; other event collection continues.");
-    AddButtonTip(page.tooltip, page.hwnd, page.liveResumeTransfer, chineseControlTips ?
-        L"继续本采样全部目标，归还本轮为用户保留的挂起。实际恢复由采集线程处理，其他来源造成的暂停保持不变。" :
-        L"Continue all targets in this sample and release suspensions retained for this run. The capture thread applies the request; suspensions from other sources remain.");
-    AddButtonTip(page.tooltip, page.hwnd, page.liveApi, L"选中时使用 API 来源；未选中时使用 ETW");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiSource, L"选择一个起点；EXE和PowerShell由原worker启动并附加Agent，实际实例和启动缺口保留在回执。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiArguments, L"只在选中时提交PE参数，取消勾选仍保留原参数草稿。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiAdministrator, L"请求管理员身份启动；由共享启动器核验真实令牌，默认关闭。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiExplorerParent, L"通过原生创建属性选择Explorer父进程，默认关闭。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiHoldAtStart, L"Agent就绪后保留入口主线程，等待本轮显式继续，默认关闭。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiPowerShellCommand, L"保留多行脚本原文，仅在明确开始时冻结并交共享启动器编码。");
-    AddButtonTip(page.tooltip, page.hwnd, page.processRefresh, L"后台调用原进程枚举器；下拉项保留PID与进程创建时间，开始前重新核验。");
-    AddButtonTip(page.tooltip, page.hwnd, page.wholeProcess, L"未勾选时仅监控本次创建的shellcode线程；勾选后明确扩为所属进程。");
-    AddButtonTip(page.tooltip, page.hwnd, page.shellcode, L"输入原始十六进制字节，可含空白与0x前缀；先完成监控准备，再由原worker放行。");
-    AddButtonTip(page.tooltip, page.hwnd, page.existingTid, L"输入已有TID，点击开始时后台解析所属进程及进程/线程创建代次，失败保留草稿。");
-    for (const auto mode : page.startModes) AddButtonTip(page.tooltip, page.hwnd, mode, L"切换起点只编辑草稿；点击开始监控或添加目标才执行。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiExecutableBrowse, L"选择普通 AMD64 EXE；开始后自动创建并采集，不需要手填PID或另行附加。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiExecutable, L"本次待启动EXE的独立路径；原JSONL和已有实例草稿保留，实际PID与创建时间见回执。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiSession, L"填写来源声明中的源会话 ID（十进制）");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiCreation, L"填写源进程或活采目标的创建 FILETIME（十进制）；与 PID 一起冻结实例。");
-    AddButtonTip(page.tooltip, page.hwnd, page.autoTransfer, L"在已覆盖的线程创建、APC和上下文调用前自动解析私有范围并设防；执行命中保存后自动继续，失败单独报告。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiPid, L"填写明确授权目标或 JSONL 来源的十进制 PID，创建时间不匹配时拒绝采集。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiBrowse, L"选择明确授权的本地 API JSONL；切到活采时保留文件草稿但不提交它。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiDuration, L"从 Agent Ready 与覆盖核验通过后计时；0 表示持续采集，正数为有限秒数。可输入 0 至 4294967 秒。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiNetworkTraffic, L"与 API 使用同一采样和写入线程；自动接管时在调用放行前追加目标，根进程退出后继续采集。报文归属仍为 PID 线索，不解密 HTTPS。JSONL 跟随不启用。");
-    AddButtonTip(page.tooltip, page.hwnd, page.apiCaptureAgentEtw, L"与 API 使用同一采样，沿现有 ETW 配置订阅全部 Provider 和 Agent；启动时冻结前置规则，JSONL 跟随不启用。");
-    AddButtonTip(page.tooltip, page.hwnd, page.liveStart, L"按当前项目和来源开始采集；显式附加先确认精确实例。活采时限从 Ready 起算，0 为持续。");
-    AddButtonTip(page.tooltip, page.hwnd, page.liveFollow, L"返回原控制器的当前或最近 API 采样并续读已发布归档；首段未发布时等待，不打开上轮采样。ETW 模式暂停或恢复结果更新。");
-    AddButtonTip(page.tooltip, page.hwnd, page.previousWindow, L"按当前未筛选原行的每来源最小 sequence 排他向前读取，各来源保留自己的最近配额；暂停视图跟随但继续采集。窗口不是全局时间区间。");
-    AddButtonTip(page.tooltip, page.hwnd, page.nextWindow, L"返回上一次实际成功请求的窗口；各来源沿各自上界读取，失败或取消不推进窗口栈。");
-    AddButtonTip(page.tooltip, page.hwnd, page.latestWindow, L"清空各来源序号上界并读取最近窗口；读取成功后恢复当前同采样归档的视图跟随，不重新启动采集。");
-    AddButtonTip(page.tooltip, page.hwnd, page.memoryPayload, PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE ?
-        L"冻结本次显示采样，异步读取指定raw-memory段或完整子范围，再导出原字节。未采集或缺页会显示诊断，不读取活PID。" :
-        L"Freeze the displayed sample, read a raw-memory ordinal or complete subrange asynchronously, then export its original bytes. Missing archives or pages show diagnostics; no live PID is read.");
+    // 悬停提示：一句话说明“做什么 + 前提/后果”。
+    AddButtonTip(page.tooltip, page.hwnd, page.transferTree.hwnd(), L"选中节点查看详情；按 Enter 或双击定位到对应事件。");
+    AddButtonTip(page.tooltip, page.hwnd, page.prepareExecutionAddress, L"把这次执行的进程和指令地址填进断点页，在断点页确认后才生效。");
+    AddButtonTip(page.tooltip, page.hwnd, page.prepareExecutionRange, L"把包含这条指令的内存范围填进断点页，在断点页确认后才生效。");
+    AddButtonTip(page.tooltip, page.hwnd, page.relationshipFit, L"缩放关系图，让当前显示的全部节点放进窗口。");
+    AddButtonTip(page.tooltip, page.hwnd, page.relationshipActualSize, L"当前缩放比例；点击恢复 100%。拖动空白处平移，滚轮缩放。");
+    AddButtonTip(page.tooltip, page.hwnd, page.createProject, L"选择一个新文件夹，在里面新建行为分析项目。");
+    AddButtonTip(page.tooltip, page.hwnd, page.open, L"打开已有的行为分析项目。");
+    AddButtonTip(page.tooltip, page.hwnd, page.retry, L"按上次的项目和采样重新读取一次。");
+    AddButtonTip(page.tooltip, page.hwnd, page.timeline.hwnd(), L"按时间排列事件；右键可以只看某段时间或清除时间范围。");
+    AddButtonTip(page.tooltip, page.hwnd, page.replaySample, L"读取所选采样的全部事件。");
+    AddButtonTip(page.tooltip, page.hwnd, page.cancelChoice, L"取消采样预览，回到当前项目。");
+    AddButtonTip(page.tooltip, page.hwnd, page.categories, L"按文件、注册表、内存、线程、进程、网络、服务等类别筛选事件。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiOnly, L"显示 API 记录；全部取消勾选时只显示命中规则的事件。只影响显示。");
+    AddButtonTip(page.tooltip, page.hwnd, page.etwOnly, L"显示 ETW 事件；全部取消勾选时只显示命中规则的事件。只影响显示。");
+    AddButtonTip(page.tooltip, page.hwnd, page.networkOnly, L"显示网络流量；全部取消勾选时只显示命中规则的事件。只影响显示。");
+    AddButtonTip(page.tooltip, page.hwnd, page.monitorFilters, L"打开 API、ETW、流量的筛选设置，与各监控页共用同一份设置。");
+    AddButtonTip(page.tooltip, page.hwnd, page.evidenceFamily, L"按类别浏览当前页的事件，与事件表的筛选互不影响。");
+    AddButtonTip(page.tooltip, page.hwnd, page.evidenceRecord, L"该类别中的事件，按时间从新到旧排列。");
+    AddButtonTip(page.tooltip, page.hwnd, page.locateEvidence, L"在事件表中选中所选事件；被筛选隐藏时仍显示详情。");
+    AddButtonTip(page.tooltip, page.hwnd, page.switchView, L"切换到监控设置，或回到采样的事件列表。");
+    AddButtonTip(page.tooltip, page.hwnd, page.livePid, L"要监控的进程 PID（十进制）。");
+    AddButtonTip(page.tooltip, page.hwnd, page.liveProvider, L"要记录的 ETW 提供程序 GUID。");
+    AddButtonTip(page.tooltip, page.hwnd, page.liveStop, L"停止本次监控，恢复目标进程；会先确认。收尾失败时可以再点一次重试。");
+    AddButtonTip(page.tooltip, page.hwnd, page.livePauseAll, L"暂停本次监控自动跟踪的全部目标；会先确认。其它事件继续记录。");
+    AddButtonTip(page.tooltip, page.hwnd, page.liveResumeTransfer, L"让本次监控暂停的全部目标继续运行；会先确认。");
+    AddButtonTip(page.tooltip, page.hwnd, page.liveApi, L"选中时监控 API 调用；取消时只记录一个 ETW 提供程序。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiSource, L"选择从哪里开始监控。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiArguments, L"勾选后启动时带上命令行参数；取消勾选会保留已填的参数。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiAdministrator, L"以管理员权限启动程序，默认关闭。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiExplorerParent, L"让程序看起来由资源管理器启动，默认关闭。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiHoldAtStart, L"程序启动并开始监控后先暂停主线程，点“继续全部”再运行；默认关闭。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiPowerShellCommand, L"要执行的 PowerShell 命令，可以多行。");
+    AddButtonTip(page.tooltip, page.hwnd, page.processRefresh, L"重新读取进程列表。开始监控前会再次核对所选进程。");
+    AddButtonTip(page.tooltip, page.hwnd, page.wholeProcess, L"不勾选时只监控注入的线程；勾选后监控整个进程。");
+    AddButtonTip(page.tooltip, page.hwnd, page.shellcode, L"十六进制字节，可以带空格和 0x 前缀。会注入到所选进程并执行。");
+    AddButtonTip(page.tooltip, page.hwnd, page.existingTid, L"要追踪的线程 TID；开始时会查出它所属的进程。");
+    for (const auto mode : page.startModes) AddButtonTip(page.tooltip, page.hwnd, mode, L"切换起点只改参数，点“开始监控”才会执行。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiExecutableBrowse, L"选择要启动的 64 位程序，开始后自动启动并监控。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiExecutable, L"要启动的程序；实际 PID 与启动时间见监控状态。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiSession, L"JSONL 文件里记录的会话 ID（十进制）。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiCreation, L"进程启动时间的 FILETIME 原值（十进制），与 PID 一起确定进程。");
+    AddButtonTip(page.tooltip, page.hwnd, page.autoTransfer, L"目标往其它进程写入代码并创建线程时，自动在那段代码上设断点并继续监控。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiPid, L"输入 PID 或进程名筛选，再从列表里选择进程。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiBrowse, L"选择要跟随的 API 记录文件（JSONL）。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiDuration, L"从监控就绪开始计时，0 表示一直监控，最多 4294967 秒。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiNetworkTraffic, L"同时记录目标进程的网络流量，保存在同一个采样里；不解密 HTTPS。");
+    AddButtonTip(page.tooltip, page.hwnd, page.apiCaptureAgentEtw, L"同时记录 ETW 事件，保存在同一个采样里；使用“监控筛选”里的 ETW 设置。");
+    AddButtonTip(page.tooltip, page.hwnd, page.liveStart, L"按所选起点开始监控，结果保存到当前项目；附加、注入和追踪会先确认。");
+    AddButtonTip(page.tooltip, page.hwnd, page.liveFollow, L"回到正在进行或最近一次监控的采样；只记录 ETW 时暂停或恢复刷新。");
+    AddButtonTip(page.tooltip, page.hwnd, page.previousWindow, L"往前读取一页更早的事件；翻页期间暂停跟随最新数据，监控不受影响。");
+    AddButtonTip(page.tooltip, page.hwnd, page.nextWindow, L"回到上一次查看的那一页。");
+    AddButtonTip(page.tooltip, page.hwnd, page.latestWindow, L"读取最新的事件，并恢复自动跟随。");
+    AddButtonTip(page.tooltip, page.hwnd, page.memoryPayload, L"查看并导出该采样里保存的内存内容；只读取已保存的数据。");
     for (HWND child : {page.createProject, page.open, page.switchView, page.retry, page.sampleChoice, page.replaySample, page.cancelChoice,
         page.previousWindow, page.nextWindow, page.latestWindow, page.memoryPayload,
         page.liveApi, page.livePid, page.liveProvider, page.apiSource, page.apiPid, page.apiSession, page.apiCreation, page.apiDuration, page.apiBrowse, page.apiPath,
@@ -4943,13 +5038,15 @@ std::optional<Ksword::BehaviorAnalysis::ApiTargetIdentity> SelectedTreeObject(co
 // 输入原控制器成员快照，输出用户状态；意图接纳与实际Held/清退始终分开。
 std::wstring MemberStatusText(const Ksword::BehaviorAnalysis::ApiTransferControl::MemberState& member)
 {
-    std::wstring text = member.cleanupPending ? L"正在清退追踪" :
-        member.awaitingRequest ? L"等待新的真实请求恢复追踪" : member.pausePending ? L"暂停正在应用" :
-        member.heldComplete ? L"当前成员已完整挂起" : member.held ? L"当前成员部分挂起" :
-        member.tracking ? L"当前成员正在追踪" : L"当前成员未追踪";
-    if (member.requestRevision > member.appliedRevision) text += L" · 成员操作等待应用";
-    if (member.error) text += L" · 请求错误 " + std::to_wstring(member.error);
-    if (member.nativeError) text += L" · 原生错误 " + std::to_wstring(member.nativeError);
+    // 结论在前：收尾、暂停、追踪；错误码放末尾括号（lg1-13）。
+    std::wstring text = member.cleanupPending ? L"正在恢复" :
+        member.awaitingRequest ? L"等待下一次调用后恢复追踪" : member.pausePending ? L"正在暂停" :
+        member.heldComplete ? L"已暂停" : member.held ? L"部分线程已暂停" :
+        member.tracking ? L"正在追踪" : L"未追踪";
+    if (member.requestRevision > member.appliedRevision) text += L" · 操作正在应用";
+    if (member.error || member.nativeError) {
+        text += L"（错误 " + std::to_wstring(member.error ? member.error : member.nativeError) + L"）";
+    }
     if (!member.active) text = L"已停止 · " + text;
     return text;
 }
@@ -4960,53 +5057,57 @@ std::wstring ThreadTrackingStatusText(const std::optional<Ksword::BehaviorAnalys
     using Control = Ksword::BehaviorAnalysis::ApiTransferControl;
     if (state && state->trackingControlSupported)
     {
-        std::wstring text = state->tracking ? L"此线程正在追踪。" : state->trackingExcluded ?
-            L"此线程已取消追踪。" : L"线程追踪范围尚未就绪。"; // 未Ready与实际排除分开显示。
+        std::wstring text = state->tracking ? L"正在追踪该线程" : state->trackingExcluded ?
+            L"已取消追踪该线程" : L"线程追踪还没有就绪"; // 未就绪与已取消分开显示。
         if (state->requestRevision != state->appliedRevision && !state->error && !state->trackingError)
         {
-            text += L" · 线程操作等待原采集线程应用。";
+            text += L" · 操作正在应用";
         }
-        text += L" · " + WideAscii(state->trackingStage) + L" · " + std::to_wstring(state->trackingError);
+        if (state->trackingError) {
+            text += L"（" + WideAscii(state->trackingStage) + L"，错误 " + std::to_wstring(state->trackingError) + L"）";
+        }
         if (state->sourceScopeIncomplete)
         {
-            // 不完整标记仅说明保留边界，原应用修订与阶段仍决定前置过滤及原生撤槽的实际状态。
-            text += L" · 线程范围仍有边界：进程级 NX／映像页保护不能逐线程撤销，与排除窗口重叠的无 TID 记录范围未知，采集仍为部分结果。Agent 与原生线程范围的实际应用状态见修订及阶段。";
+            // 取消线程追踪后，进程级保护无法逐线程撤销，记录范围仍可能包含该线程。
+            text += L" · 取消追踪后仍可能记录到该线程的部分事件";
         }
-        return text; // 菜单仍用can字段，不从阶段文本猜测资格。
+        return text; // 菜单资格仍按 can 字段判断，不从文字推断。
     }
-    std::wstring text = L"线程级取消追踪／继续追踪尚未提供。"; // 取消线程追踪不能回退到整进程清退。
-    text += L" · " + WideAscii(state ? state->trackingStage : Control::kThreadTrackingStage) +
-        L" · ERROR_NOT_SUPPORTED (" + std::to_wstring(state ? state->trackingError : Control::kThreadTrackingError) + L")";
-    const auto recovery = state ? state->recovery : Control::ThreadRecovery::ReselectCurrentOwner; // 仅消费原worker责任状态。
+    // 不支持线程级追踪控制：只说明结论与可用的恢复方式，阶段与错误码放末尾括号。
+    std::wstring text = L"该线程不支持单独取消追踪";
+    const auto recovery = state ? state->recovery : Control::ThreadRecovery::ReselectCurrentOwner; // 可用的恢复方式。
     if (recovery == Control::ThreadRecovery::AwaitCleanup)
     {
-        text += L" · 线程暂停责任正在清退。";
+        text += L" · 正在恢复该线程";
     }
     else if (recovery == Control::ThreadRecovery::ResumeOwnedSuspend)
     {
-        text += L" · 恢复此线程的本轮自有暂停"; // 菜单11始终按canResume核验，不能释放外部暂停。
+        text += L" · 可以用“恢复线程”取消本次监控的暂停";
     }
     else if (recovery == Control::ThreadRecovery::ReselectCurrentOwner)
     {
-        text += L" · 原线程状态已变化，请重新选择操作。";
+        text += L" · 线程状态已变化，请重新选择操作";
     }
-    text += L" · 打开此线程实例详情"; // 菜单3独立保留已采强实例，退出或旧owner不冒充当前控制。
+    text += L"（" + WideAscii(state ? state->trackingStage : Control::kThreadTrackingStage) + L"，错误 " +
+        std::to_wstring(state ? state->trackingError : Control::kThreadTrackingError) + L"）";
     return text;
 }
 
 // 输入原worker线程事实，返回实际票据与错误；不从stage字符串推导动作资格。
 std::wstring ThreadStatusText(const std::optional<Ksword::BehaviorAnalysis::ApiTransferControl::ThreadState>& state)
 {
-    if (!state) return L"等待原采集线程核验所选线程。 · " + ThreadTrackingStatusText(state);
-    std::wstring text = state->exited ? L"线程已退出，保留历史结果。" :
-        state->cleanupPending ? L"线程暂停责任正在清退。" :
-        !state->active ? L"原线程控制会话已结束或身份已变化。" :
-        state->error ? L"线程控制未完成，请查看阶段与错误。" :
-        state->requestRevision != state->appliedRevision ? L"线程操作等待原采集线程应用。" :
-        state->suspendOwned ? L"线程已有本轮自有暂停；恢复只归还这一次暂停。" : L"线程当前没有本轮自有暂停。";
-    text += L" · 线程控制阶段：" + WideAscii(state->stage) + L" · 错误 " + std::to_wstring(state->error) +
-        L" · 首次错误 " + std::to_wstring(state->firstError); // 保留真实阶段及历史错误，不宣称请求已完成。
-    text += L" · " + ThreadTrackingStatusText(state); // 树、画布、事件工作台和工具条显示同一能力缺口。
+    if (!state) return L"正在确认该线程";
+    // 结论在前；阶段与错误码放末尾括号。
+    std::wstring text = state->exited ? L"线程已退出，可查看已保存的数据" :
+        state->cleanupPending ? L"正在恢复该线程" :
+        !state->active ? L"该线程的监控已结束" :
+        state->error ? L"线程操作没有完成" :
+        state->requestRevision != state->appliedRevision ? L"操作正在应用" :
+        state->suspendOwned ? L"本次监控已暂停该线程；“恢复线程”只取消这一次暂停" : L"本次监控没有暂停该线程";
+    if (state->error || state->firstError) {
+        text += L"（" + WideAscii(state->stage) + L"，错误 " + std::to_wstring(state->error ? state->error : state->firstError) + L"）";
+    }
+    text += L" · " + ThreadTrackingStatusText(state); // 树、画布、事件页和控制条显示同一追踪状态。
     return text;
 }
 
@@ -5056,15 +5157,16 @@ void QuerySelectedThread(Page& page)
 void PublishSelectedThreadControls(const Page& page, LightNativeControlState& state)
 {
     const auto target = SelectedThreadControl(page); // 明确选择之外的成员不能使按钮启用。
-    state.threadScope = L"请在当前采样传播树明确选择活动强线程；历史、缺失创建代次或原owner变化时不可控制。";
+    state.threadScope = L"请在关系图里选择一个正在监控的线程；历史采样或没有记录启动时间的线程不能控制。";
     if (!target) return;
     const auto thread = page.live.ReadApiThread(*target); // 两项资格与状态使用同次原worker快照。
     state.enabled[static_cast<std::size_t>(LightNativeControlAction::PauseThread)] = thread && thread->canPause;
     state.enabled[static_cast<std::size_t>(LightNativeControlAction::ResumeThread)] = thread && thread->canResume;
-    state.threadScope = L"PID " + std::to_wstring(target->pid) + L" / " + std::to_wstring(target->processCreation) +
-        L" · TID " + std::to_wstring(target->tid) + L" / " + std::to_wstring(target->threadCreation) +
-        L"\r\n采样 " + WideAscii(target->sampleId) + L" · owner " + WideAscii(target->sessionId) + L" / " +
-        WideAscii(target->epoch) + L" / " + WideAscii(target->backendInstanceId) + L"\r\n" + ThreadStatusText(thread);
+    // 线程范围：进程与线程用“PID/TID · 启动于”显示，监控会话标识放最后一行（排查用）。
+    state.threadScope = L"进程：" + TargetIdentityText(target->pid, target->processCreation) +
+        L"\r\n线程：TID " + std::to_wstring(target->tid) + L" · " + Ui::FormatStartedAt(target->threadCreation) +
+        L"\r\n" + ThreadStatusText(thread) + L"\r\n采样 " + WideAscii(target->sampleId) + L" · 监控会话 " +
+        WideAscii(target->sessionId) + L" / " + WideAscii(target->epoch) + L" / " + WideAscii(target->backendInstanceId);
 }
 
 // 原工具条回调冻结当前已发布选择，原owner再校验完整身份及typed资格后只发布意图。
@@ -5073,9 +5175,10 @@ void SubmitSelectedThread(Page& page, bool paused)
     const auto target = SelectedThreadControl(page); // 点击不重建owner或将线程操作回退为进程动作。
     using Action = Ksword::BehaviorAnalysis::ApiTransferControl::ThreadAction;
     const bool accepted = target && page.live.SetApiThreadAction(*target, paused ? Action::Pause : Action::Resume);
-    page.requestStatus = accepted ? L"线程操作已提交，等待原采集线程应用。" : L"原线程状态已变化，请重新选择操作。";
+    ReportResult(page, accepted ? Ui::MessageLevel::Info : Ui::MessageLevel::Warning,
+        accepted ? L"已提交，正在应用到该线程。" : L"线程状态已经变化，请重新选择操作。");
     UpdateLiveControls(page);
-    UpdateStatus(page); // 受理与实际票据状态分别显示，不把请求成功当作线程已经运行。
+    UpdateStatus(page); // 受理与实际状态分别显示，不把请求成功当作线程已经运行。
 }
 
 // 页内原节拍调用，无I/O；只在同采样原owner仍承认该已采强实例时显示活状态。
@@ -5091,7 +5194,7 @@ std::wstring SelectedMemberStatus(const Page& page)
     {
         const auto target = SelectedThreadControl(page); // 线程显示自己的票据，不能沿用整进程Held状态。
         return L"TID " + std::to_wstring(object->tid) + L" · " + (target ? ThreadStatusText(page.live.ReadApiThread(*target)) :
-            std::wstring(L"该线程未获当前原owner授权，保留历史结果。"));
+            std::wstring(L"该线程不在正在进行的监控中，可查看已保存的数据"));
     }
     return member ? L"PID " + std::to_wstring(object->pid) + L" · " + MemberStatusText(*member) : std::wstring{};
 }
@@ -5184,13 +5287,24 @@ void ExportObjectDump(Page& page) {
     const auto verify = page.live.ApiMemberReadVerifier(draft.member);
     if (!archive || archive->sample != sample || draft.generation != page.live.Generation() ||
         !SameLiveReplaySample(sample, page.live.ReadStatus()) || !verify || !verify()) {
-        ::SetWindowTextW(draft.status, L"原采样或活动成员已变化，请关闭并重新选择对象。");
+        ::SetWindowTextW(draft.status, L"显示的采样或该进程的监控状态已变化，请关闭后重新选择。");
         return;
     }
     Memory::DriverMemoryReadRequest request;
     std::wstring error;
-    if (!Memory::ParseReadRequest(std::to_wstring(target.pid), WindowText(draft.address),
-        WindowText(draft.length), request, error)) {
+    // 统一输入规则（lg1-19）：地址一律十六进制（0x 可省），长度一律十进制；先按共享规则解析，再交给内存读取请求。
+    std::uint64_t address = 0, length = 0; // 解析后的起始地址与读取长度。
+    Ui::AddressParseOptions addressOptions; // 起始地址的解析规则。
+    addressOptions.fieldName = L"起始地址";
+    Ui::CountParseOptions lengthOptions; // 读取长度的解析规则。
+    lengthOptions.fieldName = L"读取长度";
+    if (!Ui::ParseAddressText(WindowText(draft.address), address, &error, addressOptions) ||
+        !Ui::ParseDecimalCount(WindowText(draft.length), length, &error, lengthOptions)) {
+        ::SetWindowTextW(draft.status, error.c_str());
+        return;
+    }
+    if (!Memory::ParseReadRequest(std::to_wstring(target.pid), Ui::FormatAddress(address),
+        std::to_wstring(length), request, error)) {
         ::SetWindowTextW(draft.status, error.c_str());
         return;
     }
@@ -5199,7 +5313,7 @@ void ExportObjectDump(Page& page) {
     const HWND hwnd = page.hwnd, dialog = draft.hwnd;
     const auto expected = reinterpret_cast<LONG_PTR>(&page);
     Ui::TextExportDestination destination;
-    const auto chosen = Ui::ChooseTextExportDestination(dialog, L"memory-range.bin", L"导出现场内存原字节",
+    const auto chosen = Ui::ChooseTextExportDestination(dialog, L"memory-range.bin", L"导出进程内存",
         L"二进制文件 (*.bin)\0*.bin\0所有文件\0*.*\0", L"bin", destination, &error);
     if (!::IsWindow(hwnd) || ::GetWindowLongPtrW(hwnd, GWLP_USERDATA) != expected ||
         !page.dumpDraft || page.dumpDraft->hwnd != dialog) return;
@@ -5209,12 +5323,12 @@ void ExportObjectDump(Page& page) {
     }
     if (!verify() || page.retiring || page.filterEdits->running()) return;
     ::EnableWindow(page.dumpDraft->submit, FALSE);
-    ::SetWindowTextW(page.dumpDraft->status, L"正在核验强实例并读取指定范围…");
+    ::SetWindowTextW(page.dumpDraft->status, L"正在确认进程并读取内存…");
     page.filterEdits->request([target, request, backend, verify, destination, sample] {
         using ks::r3::common::UniqueHandle;
         UniqueHandle process, threadProcess, thread;
         std::wstring failure;
-        if (!verify()) return std::wstring(L"活动owner已变化，未导出。");
+        if (!verify()) return std::wstring(L"该进程的监控状态已变化，没有导出。");
         if (!ks::r3::process_detail::OpenVerifiedProcessActionTarget(target.pid, target.processCreation,
             SYNCHRONIZE | (backend == 0 ? PROCESS_VM_READ : 0), process, failure)) return failure;
         if (target.tid && !ks::r3::process_detail::OpenVerifiedThreadActionTarget(target.pid, target.processCreation,
@@ -5223,39 +5337,44 @@ void ExportObjectDump(Page& page) {
             return ::WaitForSingleObject(process.get(), 0) == WAIT_TIMEOUT &&
                 (!target.tid || ::WaitForSingleObject(thread.get(), 0) == WAIT_TIMEOUT) && verify();
         };
-        if (!alive()) return std::wstring(L"现场强实例已退出或owner已变化，未导出。");
+        if (!alive()) return std::wstring(L"进程已退出或监控状态已变化，没有导出。");
         std::vector<std::uint8_t> bytes;
         if (backend == 1) {
             Memory::DriverMemoryClient client; // 既有ArkDriverClient门面，不引入原始IOCTL或新驱动。
             auto result = client.ReadMemoryVerified(request, target.processCreation); // 内核读取同时核验菜单冻结的原强实例。
-            if (!result.success || result.bytes.size() != request.length) return L"R0范围读取不完整，未导出：" + result.statusText;
+            if (!result.success || result.bytes.size() != request.length) return L"内核读取没有读全，没有导出：" + result.statusText;
             bytes = std::move(result.bytes);
         } else {
             bytes.resize(request.length);
             SIZE_T read = 0;
             if (!::ReadProcessMemory(process.get(), reinterpret_cast<const void*>(static_cast<std::uintptr_t>(request.address)),
                 bytes.data(), bytes.size(), &read) || read != bytes.size())
-                return L"R3范围读取不完整，未导出 · Win32 " + std::to_wstring(::GetLastError()) + L" · 已读 " + std::to_wstring(read);
+            {
+                const DWORD readError = ::GetLastError(); // 读取失败的 Win32 错误码，先取出再拼文字。
+                return L"用户态读取没有读全，没有导出：已读 " + std::to_wstring(read) + L" 字节，可改用内核读取（错误 " +
+                    std::to_wstring(readError) + L"）";
+            }
         }
-        if (!alive()) return std::wstring(L"读取期间现场强实例或owner已变化，未导出。");
+        if (!alive()) return std::wstring(L"读取期间进程退出或监控状态变化，没有导出。");
         const auto description = L"sample=" + WideAscii(sample.sampleId) + L" PID=" + std::to_wstring(target.pid) +
             L" creation=" + std::to_wstring(target.processCreation) + L" TID=" + std::to_wstring(target.tid) +
             L" threadCreation=" + std::to_wstring(target.threadCreation) + L" address=" + std::to_wstring(request.address) +
             L" bytes=" + std::to_wstring(bytes.size()) + (backend == 0 ? L" R3" : L" R0");
         if (Ui::WriteBinaryToDestination(destination, bytes, L"行为分析现场内存范围", description, &failure) != Ui::SaveTextFileResult::Saved)
             return failure;
-        return L"已导出原字节 · " + std::to_wstring(bytes.size()) + L" 字节 · " + destination.path.data();
+        return L"已导出 " + std::to_wstring(bytes.size()) + L" 字节：" + destination.path.data();
     }, [&page, dialog](std::uint64_t, std::optional<std::wstring>&& result, std::exception_ptr exception) {
-        page.requestStatus = exception || !result ? L"内存范围导出失败，请重新读取。" : *result;
+        // 结果同时显示在导出窗口状态行和本页消息条。
+        const std::wstring text = exception || !result ? std::wstring(L"导出内存失败，请重试。") : *result;
         if (page.dumpDraft && page.dumpDraft->hwnd == dialog) {
-            ::SetWindowTextW(page.dumpDraft->status, page.requestStatus.c_str());
+            ::SetWindowTextW(page.dumpDraft->status, text.c_str());
             ::EnableWindow(page.dumpDraft->submit, !page.retiring);
         }
-        UpdateStatus(page);
+        ReportResult(page, ResultLevelOf(text), text);
     });
     if (!page.filterEdits->running() && page.dumpDraft) {
         ::EnableWindow(page.dumpDraft->submit, !page.retiring);
-        ::SetWindowTextW(page.dumpDraft->status, L"后台任务未接收，请稍后重新提交。");
+        ::SetWindowTextW(page.dumpDraft->status, L"上一次导出还在进行，请稍后重试。");
     }
 }
 
@@ -5291,22 +5410,23 @@ LRESULT CALLBACK ObjectDumpProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     case WM_CREATE: {
         if (!draft.parameters.Create(hwnd)) return -1;
         const auto body = draft.parameters.Body();
-        const auto summary = L"现场范围 · 采样 " + WideAscii(draft.sample.sampleId) + L"\r\nPID " + std::to_wstring(draft.target.pid) +
-            L" · 创建 " + std::to_wstring(draft.target.processCreation) + (draft.target.tid ? L"\r\n线程 TID " +
-            std::to_wstring(draft.target.tid) + L" · 创建 " + std::to_wstring(draft.target.threadCreation) : L"");
+        // summary：导出对象（进程/线程以“PID · 启动于”显示），读取的是正在运行的进程内存。
+        const auto summary = L"读取正在运行的进程内存 · 采样 " + WideAscii(draft.sample.sampleId) + L"\r\n进程：" +
+            TargetIdentityText(draft.target.pid, draft.target.processCreation) + (draft.target.tid ? L"\r\n线程：TID " +
+            std::to_wstring(draft.target.tid) + L" · " + Ui::FormatStartedAt(draft.target.threadCreation) : std::wstring{});
         draft.summary = Ui::CreateText(body, 0, summary, 0, 0, 1, 1);
-        const std::array labels{L"起始地址（十六进制，可带0x）", L"字节长度（沿用内存范围单次上限）", L"读取方式"};
+        const std::array labels{L"起始地址（十六进制，0x 可省）", L"读取长度（字节，十进制）", L"读取方式"};
         for (std::size_t i = 0; i < labels.size(); ++i) draft.labels[i] = Ui::CreateText(body, 0, labels[i], 0, 0, 1, 1);
         draft.address = MakeEdit(body, 61001, ES_AUTOHSCROLL);
         draft.length = MakeEdit(body, 61002, ES_AUTOHSCROLL);
         ::SetWindowTextW(draft.length, L"4096");
         draft.backend = ::CreateWindowExW(0, WC_COMBOBOXW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-            0, 0, 1, 1, body, reinterpret_cast<HMENU>(61003), ::GetModuleHandleW(nullptr), nullptr);
-        ::SendMessageW(draft.backend, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"R3 · ReadProcessMemory"));
-        ::SendMessageW(draft.backend, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"R0 · KSword驱动"));
+            0, 0, 1, 1, body, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(61003)), ::GetModuleHandleW(nullptr), nullptr);
+        ::SendMessageW(draft.backend, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"用户态读取（ReadProcessMemory）"));
+        ::SendMessageW(draft.backend, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"内核读取（KSword 驱动）"));
         ::SendMessageW(draft.backend, CB_SETCURSEL, 0, 0);
-        draft.status = Ui::CreateText(hwnd, 0, L"填写范围后显式导出。读取不完整时保留失败原因。", 0, 0, 1, 1);
-        draft.submit = Ui::CreateButton(hwnd, IDOK, L"读取并导出原字节", 0, 0, 1, 1, Ui::ButtonRole::Primary);
+        draft.status = Ui::CreateText(hwnd, 0, L"填写起始地址和长度后点“读取并导出”。", 0, 0, 1, 1);
+        draft.submit = Ui::CreateButton(hwnd, IDOK, L"读取并导出…", 0, 0, 1, 1, Ui::ButtonRole::Primary);
         draft.close = Ui::CreateButton(hwnd, IDCANCEL, L"关闭", 0, 0, 1, 1);
         for (const auto control : {draft.address, draft.length, draft.backend, draft.submit, draft.close})
             ::SetWindowSubclass(control, ObjectDumpNavigate, 1, reinterpret_cast<DWORD_PTR>(page));
@@ -5356,6 +5476,89 @@ void OpenObjectDump(Page& page, const ProjectReplayRequest& sample,
 }
 
 // 普通来源、API原包和原生历史共用对象菜单；菜单期间只保留值，不借用会刷新的节点。
+// 进程/线程的显示文字：“PID 1234 · 启动于 …”（节点身份里没有进程名）。
+// 调用：TargetIdentityText(pid, creation)；返回一行文字。
+std::wstring TargetIdentityText(std::uint32_t pid, std::uint64_t creation)
+{
+    return L"PID " + std::to_wstring(pid) + L" · " + Ui::FormatStartedAt(creation);
+}
+
+// 关系图节点“暂停/恢复/取消追踪”前确认（lg1-2）。
+// 调用：ConfirmNodeAction(page, action, object)；入参 action：10 暂停、11 恢复、12 取消追踪；object：节点的进程/线程身份。
+// 返回：用户确认为 true。
+bool ConfirmNodeAction(Page& page, int action, const Ksword::BehaviorAnalysis::ApiTargetIdentity& object)
+{
+    const bool thread = object.tid != 0; // true：线程节点；false：进程节点。
+    Ui::ConfirmActionRequest request;    // 确认框内容。
+    request.targets.push_back({L"进程", TargetIdentityText(object.pid, object.processCreation)});
+    if (thread) request.targets.push_back({L"线程", L"TID " + std::to_wstring(object.tid) + L" · " + Ui::FormatStartedAt(object.threadCreation)});
+    if (action == 10)
+    {
+        request.title = thread ? L"暂停线程" : L"暂停进程";
+        request.consequence = thread ? L"该线程会停止执行，直到恢复；进程的其它线程不受影响。" :
+            L"该进程的所有线程会停止执行，窗口可能失去响应，直到恢复。";
+        request.reversibility = L"可以在同一菜单里选“恢复”。";
+    }
+    else if (action == 11)
+    {
+        request.title = thread ? L"恢复线程" : L"恢复进程";
+        request.consequence = L"本次监控暂停的执行会继续，目标会接着运行可能有害的代码。";
+        request.reversibility = L"可以再次暂停。";
+        request.risk = Ui::ConfirmRisk::Normal;
+    }
+    else
+    {
+        request.title = L"取消追踪";
+        request.consequence = thread ? L"之后不再记录该线程的新事件，已保存的事件保留。" :
+            L"之后不再记录该进程的新事件，已保存的事件保留。";
+        request.reversibility = L"可以在同一菜单里选“继续追踪”。";
+        request.risk = Ui::ConfirmRisk::Normal;
+    }
+    request.confirmText = request.title;
+    return Ui::ConfirmAction(page.hwnd, request);
+}
+
+// “暂停全部/继续全部”前确认（lg1-2）。
+// 调用：ConfirmPauseAll(page, pause)；入参 pause：true 暂停、false 继续。返回：用户确认为 true。
+bool ConfirmPauseAll(Page& page, bool pause)
+{
+    const auto targets = page.live.ReadApiTargets(); // 本次监控登记的目标。
+    Ui::ConfirmActionRequest request;                // 确认框内容。
+    request.title = pause ? L"暂停全部" : L"继续全部";
+    request.heading = pause ? L"暂停本次监控的全部目标？" : L"让本次监控暂停的全部目标继续运行？";
+    request.targets.push_back({L"采样", WideAscii(page.liveStatus.capture.sampleId)});
+    if (page.liveStatus.capture.pid)
+    {
+        request.targets.push_back({L"起始进程", TargetIdentityText(page.liveStatus.capture.pid, page.liveStatus.capture.creationFileTime)});
+    }
+    request.targets.push_back({L"目标数", std::to_wstring(targets.size())});
+    request.consequence = pause ? L"自动跟踪到的目标会停止执行，窗口可能失去响应；其它事件继续记录。" :
+        L"被暂停的目标（包括启动时先暂停的主线程）会继续执行。";
+    request.reversibility = pause ? L"可以点“继续全部”恢复。" : L"可以再点“暂停全部”。";
+    request.risk = pause ? Ui::ConfirmRisk::High : Ui::ConfirmRisk::Normal;
+    request.confirmText = request.title;
+    return Ui::ConfirmAction(page.hwnd, request);
+}
+
+// “停止监控”前确认（lg1-2）；只剩收尾重试时不再确认。
+// 调用：ConfirmStopMonitoring(page, status)；入参 status：点击时读到的监控状态。返回：可以继续停止为 true。
+bool ConfirmStopMonitoring(Page& page, const NativeLiveSnapshot& status)
+{
+    if (status.cleanupPending && !status.active) return true; // 重试收尾只做恢复，不需要确认。
+    Ui::ConfirmActionRequest request; // 确认框内容。
+    request.title = L"停止监控";
+    request.heading = L"停止本次监控？";
+    request.targets.push_back({L"采样", WideAscii(status.capture.sampleId)});
+    if (status.capture.pid)
+    {
+        request.targets.push_back({L"起始进程", TargetIdentityText(status.capture.pid, status.capture.creationFileTime)});
+    }
+    request.consequence = L"不再记录新事件，已记录的事件保留在采样里；本次监控暂停的目标会恢复运行。";
+    request.reversibility = L"停止后不能接着这次继续，需要重新开始监控。";
+    request.confirmText = L"停止监控";
+    return Ui::ConfirmAction(page.hwnd, request);
+}
+
 void ObjectContextMenu(Page& page, POINT point)
 {
     using Control = Ksword::BehaviorAnalysis::ApiTransferControl;
@@ -5381,48 +5584,56 @@ void ObjectContextMenu(Page& page, POINT point)
     const auto threadTarget = SelectedThreadControl(page);
     const auto thread = threadTarget ? page.live.ReadApiThread(*threadTarget) : std::nullopt;
     const auto readVerifier = member ? page.live.ApiMemberReadVerifier(*member) : std::function<bool()>{};
-    std::wstring state = !object->processCreation ? L"源进程创建代次未知，仅可查看归档" :
-        !member ? L"该实例不是当前采样的可控成员" : object->tid ? ThreadStatusText(thread) : MemberStatusText(*member);
-    if (object->tid)
+    // controlReason：暂停/恢复/追踪类动作整体不可用时的原因（菜单里灰显项后面显示）。
+    const std::wstring controlReason = !object->processCreation ? L"没有记录启动时间，只能查看已保存的数据" :
+        !member ? L"该进程不在正在进行的监控中" : object->tid && !thread ? L"正在确认该线程" :
+        object->tid && thread->exited ? L"线程已退出" : object->tid && !thread->active ? L"该线程的监控已结束" : L"当前状态不允许";
+    // state：菜单末尾的一行当前状态（只读）。
+    std::wstring state = !object->processCreation ? L"没有记录启动时间，只能查看已保存的数据" :
+        !member ? L"不在正在进行的监控中" : object->tid ? ThreadStatusText(thread) : MemberStatusText(*member);
+    if (object->tid && thread && thread->active && !thread->exited)
     {
-        // 原生菜单只显示短能力摘要，完整阶段与恢复说明从可达的菜单14回到工作台状态区。
-        state = !object->processCreation ? L"源进程创建代次未知，仅可查看归档" :
-            !member ? L"该实例不是当前采样的可控成员" : !thread ? L"等待原采集线程核验所选线程。" :
-            thread->exited ? L"线程已退出，保留历史结果。" : thread->cleanupPending ? L"线程暂停责任正在清退。" :
-            !thread->active ? L"原线程控制会话已结束或身份已变化。" : L"查看操作状态";
-        state += thread && thread->trackingControlSupported ?
-            (thread->tracking ? L" · 此线程正在追踪。" : L" · 此线程已取消追踪。") : L" · 线程级取消追踪／继续追踪尚未提供。";
+        state = thread->cleanupPending ? L"正在恢复该线程" : thread->trackingControlSupported ?
+            (thread->tracking ? L"正在追踪该线程" : L"已取消追踪该线程") : L"正在监控该线程";
     }
-    const auto action = Ui::ShowPopupMenuForCommand(hwnd, point, {
-        {1, L"查看原归档详情", false, row || history || execution},
-        {2, L"打开此进程实例详情", false, object->processCreation != 0},
-        {3, L"打开此线程实例详情", false, object->processCreation && object->tid && object->threadCreation},
-        {4, object->tid ? L"导出此线程所在进程的内存范围（R3 / R0）" : L"导出此进程内存范围（R3 / R0）", false,
-            readVerifier && readVerifier() && (!object->tid || object->threadCreation)},
-        {0, L"", true},
-        {10, object->tid ? L"暂停此线程" : L"暂停此进程成员", false,
-            processActions ? member && member->canPause : thread && thread->canPause},
-        {11, object->tid ? L"恢复此线程的本轮自有暂停" : L"恢复此进程成员", false,
-            processActions ? member && member->canResume : thread && thread->canResume},
-        {12, object->tid ? L"取消追踪此线程" : L"取消追踪此进程成员", false, processActions ? member && member->canStopTracking :
-            thread && thread->canStopTracking},
-        {13, object->tid ? L"继续追踪此线程" : L"继续追踪此进程成员", false, processActions ? member && member->canResumeTracking :
-            thread && thread->canResumeTracking},
-        {14, L"查看操作状态", false, object->tid != 0}, // 禁用项的原因也提供键盘可达入口，无需悬停。
-        {0, state, false, false}});
+    const bool canPause = processActions ? member && member->canPause : thread && thread->canPause;
+    const bool canResume = processActions ? member && member->canResume : thread && thread->canResume;
+    const bool canStopTracking = processActions ? member && member->canStopTracking : thread && thread->canStopTracking;
+    const bool canResumeTracking = processActions ? member && member->canResumeTracking : thread && thread->canResumeTracking;
+    const bool canDump = readVerifier && readVerifier() && (!object->tid || object->threadCreation); // 能否导出内存。
+    std::vector<Ui::PopupMenuItem> items; // 节点菜单项（lg1-33：短动词，灰显写原因）。
+    items.push_back(Ui::MakeMenuItem(1, L"查看详情", row || history || execution, L"该节点没有已保存的记录"));
+    items.push_back(Ui::MakeMenuItem(2, L"打开进程详情", object->pid != 0, L"该节点没有进程"));
+    items.push_back(Ui::MakeMenuItem(3, L"打开线程详情", object->processCreation && object->tid && object->threadCreation,
+        object->tid ? L"没有记录线程启动时间" : L"该节点不是线程"));
+    items.push_back(Ui::MakeMenuItem(4, L"导出内存…", canDump, L"该进程不在正在进行的监控中，或已退出"));
+    items.push_back({0, L"", true});
+    items.push_back(Ui::MakeMenuItem(10, object->tid ? L"暂停线程…" : L"暂停进程…", canPause, controlReason));
+    items.push_back(Ui::MakeMenuItem(11, object->tid ? L"恢复线程…" : L"恢复进程…", canResume, controlReason));
+    items.push_back(Ui::MakeMenuItem(12, L"取消追踪…", canStopTracking,
+        object->tid && thread && !thread->trackingControlSupported ? L"线程暂不支持取消追踪" : controlReason));
+    items.push_back(Ui::MakeMenuItem(13, L"继续追踪", canResumeTracking,
+        object->tid && thread && !thread->trackingControlSupported ? L"线程暂不支持继续追踪" : controlReason));
+    if (object->tid) items.push_back({14, L"查看操作状态"});
+    items.push_back({0, L"", true});
+    items.push_back(Ui::MakeDisabledMenuItem(0, L"状态：" + state, {}));
+    const auto action = Ui::ShowPopupMenuForCommand(hwnd, point, items);
     if (!::IsWindow(hwnd) || ::GetWindowLongPtrW(hwnd, GWLP_USERDATA) != expected || page.retiring) return;
     if (!action) return;
+    // 暂停、恢复、取消追踪会改变目标进程的运行，执行前确认（lg1-2）。
+    if (action >= 10 && action <= 12 && !ConfirmNodeAction(page, static_cast<int>(action), *object)) return;
+    if (!::IsWindow(hwnd) || ::GetWindowLongPtrW(hwnd, GWLP_USERDATA) != expected || page.retiring) return;
     const auto* current = DisplayedArchive(page); // 菜单泵消息后的当前来源必须仍是同份采样。
     if (!current || current->sample != sample)
     {
-        page.requestStatus = L"采样已切换，请在当前节点重新选择操作。";
+        ReportResult(page, Ui::MessageLevel::Warning, L"显示的采样已经切换，请在当前节点上重新操作。");
     }
     else if (action == 14)
     {
         // 保留菜单打开时的强线程及owner，回读最新typed事实；不对新owner补齐旧请求。
         const auto latest = generation == page.live.Generation() && threadTarget && SameLiveReplaySample(sample, page.live.ReadStatus())
             ? page.live.ReadApiThread(*threadTarget) : std::nullopt;
-        page.requestStatus = latest ? ThreadStatusText(latest) : state + L" · " + ThreadTrackingStatusText(std::nullopt);
+        ReportResult(page, Ui::MessageLevel::Info, latest ? ThreadStatusText(latest) : state + L" · " + ThreadTrackingStatusText(std::nullopt));
     }
     else if (action == 1)
     {
@@ -5437,23 +5648,23 @@ void ObjectContextMenu(Page& page, POINT point)
     }
     else if (action == 2)
     {
-        Ksword::Core::NavigationRequest request; // 原进程页面负责再次核验精确创建代次。
-        request.target = Ksword::Core::NavigationTarget::ProcessDetails;
-        request.entity.kind = Ksword::Core::EntityKind::Process;
-        request.entity.id = object->pid;
-        request.entity.creationTime100ns = object->processCreation;
-        const bool routed = Ui::RequestEntityNavigation(hwnd, request);
+        // 有启动时间时按“PID + 启动时间”打开（PID 被复用会被拒绝）；没有时按 PID 打开并提示（lg1-7）。
+        const bool routed = Ui::RequestOpenProcessDetails(hwnd, object->pid, object->processCreation);
         if (!::IsWindow(hwnd) || ::GetWindowLongPtrW(hwnd, GWLP_USERDATA) != expected) return;
-        page.requestStatus = routed ? L"已请求打开原进程实例详情。" : L"原进程实例详情不可用，请查看已归档详情。";
+        if (!routed) {
+            ReportResult(page, Ui::MessageLevel::Error, L"无法打开进程详情：该进程已退出，或 PID 已被其它进程使用。");
+        } else if (!object->processCreation) {
+            ReportResult(page, Ui::MessageLevel::Info, L"该节点没有记录进程启动时间，已按 PID 打开；PID 可能已被其它进程复用。");
+        }
     }
     else if (action == 3)
     {
         const auto* source = history ? &history->sourceDocument : execution ? &execution->sourceDocument : nullptr;
-        const auto archived = L"[历史归档 · 采样 " + WideAscii(sample.sampleId) + L"]\r\n" +
-            (source ? NativeExecutionDetails(*source) : std::wstring(L"无已采线程文档。"));
+        const auto archived = L"[已保存的数据 · 采样 " + WideAscii(sample.sampleId) + L"]\r\n" +
+            (source ? NativeExecutionDetails(*source) : std::wstring(L"没有保存该线程的执行记录。"));
         const bool opened = OpenThreadInstance(hwnd, *object, archived);
         if (!::IsWindow(hwnd) || ::GetWindowLongPtrW(hwnd, GWLP_USERDATA) != expected) return;
-        page.requestStatus = opened ? L"已打开原线程实例详情；历史字段与现场核验分别显示。" : L"原线程实例详情不可用。";
+        if (!opened) ReportResult(page, Ui::MessageLevel::Error, L"无法打开线程详情：该线程可能已退出。");
     }
     else if (action == 4 && member && generation == page.live.Generation() && SameLiveReplaySample(sample, page.live.ReadStatus()))
     {
@@ -5463,7 +5674,8 @@ void ObjectContextMenu(Page& page, POINT point)
     {
         const bool accepted = generation == page.live.Generation() && SameLiveReplaySample(sample, page.live.ReadStatus()) &&
             page.live.SetApiThreadAction(*threadTarget, action == 10 ? Control::ThreadAction::Pause : Control::ThreadAction::Resume);
-        page.requestStatus = accepted ? L"线程操作已提交，等待原采集线程应用。" : L"原线程状态已变化，请重新选择操作。";
+        ReportResult(page, accepted ? Ui::MessageLevel::Info : Ui::MessageLevel::Warning,
+            accepted ? L"已提交，正在应用到该线程。" : L"线程状态已经变化，请重新选择操作。");
     }
     else if ((action == 12 || action == 13) && !processActions && threadTarget)
     {
@@ -5471,7 +5683,8 @@ void ObjectContextMenu(Page& page, POINT point)
         const auto latest = page.live.ReadApiThread(*threadTarget);
         const bool accepted = generation == page.live.Generation() && SameLiveReplaySample(sample, page.live.ReadStatus()) &&
             latest && latest->requestTracking && latest->requestTracking(action == 13);
-        page.requestStatus = accepted ? L"线程操作已提交，等待原采集线程应用。" : L"原线程状态已变化，请重新选择操作。";
+        ReportResult(page, accepted ? Ui::MessageLevel::Info : Ui::MessageLevel::Warning,
+            accepted ? L"已提交，正在应用到该线程。" : L"线程状态已经变化，请重新选择操作。");
     }
     else if (action >= 10 && action <= 13 && processActions && member)
     {
@@ -5479,7 +5692,8 @@ void ObjectContextMenu(Page& page, POINT point)
             action == 12 ? Control::MemberAction::StopTracking : Control::MemberAction::ResumeTracking;
         const bool accepted = generation == page.live.Generation() &&
             SameLiveReplaySample(sample, page.live.ReadStatus()) && page.live.SetApiMemberAction(*member, intent);
-        page.requestStatus = accepted ? L"成员操作已提交，等待原采集线程应用。" : L"原成员状态已变化，请重新选择操作。";
+        ReportResult(page, accepted ? Ui::MessageLevel::Info : Ui::MessageLevel::Warning,
+            accepted ? L"已提交，正在应用到该进程。" : L"进程状态已经变化，请重新选择操作。");
     }
     UpdateLiveControls(page); // 菜单受理后立即撤销上一轮资格，等待原worker回投。
     UpdateStatus(page);
@@ -5500,7 +5714,7 @@ void ExportNetworkRecord(Page& page, ProjectReplayRequest sample, EvidenceRecord
     Ui::TextExportDestination destination; // 共享选择器返回纯路径，不交后台任何控件句柄。
     std::wstring error; // 取消不改旧状态，失败显示原原因。
     const auto chosen = Ui::ChooseTextExportDestination(hwnd, name.c_str(), // 区分用户取消、选择失败与有效目的地。
-        pcap ? L"导出此网络记录为 PCAP" : L"导出此网络记录为 JSONL",
+        pcap ? L"导出网络记录为 PCAP" : L"导出网络记录为 JSONL",
         pcap ? L"PCAP (*.pcap)\0*.pcap\0所有文件\0*.*\0" : L"JSONL (*.jsonl)\0*.jsonl\0所有文件\0*.*\0",
         pcap ? L"pcap" : L"jsonl", destination, &error); // 不隐式改格式。
     if (!::IsWindow(hwnd) || ::GetWindowLongPtrW(hwnd, GWLP_USERDATA) != expected)
@@ -5527,10 +5741,10 @@ void ExportNetworkRecord(Page& page, ProjectReplayRequest sample, EvidenceRecord
         return ExportNetworkReplayRecord(sample, ordinal, sequence, pcap, destination); // 只读重开并导出原记录全部字节。
     }, [&page](std::uint64_t, std::optional<std::wstring>&& result, std::exception_ptr exception)
     {
-        page.networkExportStatus = exception || !result ? L"network-record-export-worker-exception" : *result;
-        UpdateStatus(page); // 回执只更新固定状态区，不进入诊断正文或改写详情、选区及草稿。
+        page.networkExportStatus = exception || !result ? L"导出网络记录失败，请重试。" : *result;
+        UpdateStatus(page); // 结果进消息条，不改写详情、选区及草稿。
     });
-    page.networkExportStatus = page.filterEdits->running() ? L"正在核验并导出网络原记录…" : L"后台任务未接收，请稍后重新提交。";
+    page.networkExportStatus = page.filterEdits->running() ? L"正在导出网络记录…" : L"上一次导出还在进行，请稍后重试。";
     UpdateStatus(page);
 }
 
@@ -5568,33 +5782,50 @@ void FileContextMenu(Page& page, POINT point, bool selectedInCanvas)
     const HWND hwnd = page.hwnd;
     const auto expected = reinterpret_cast<LONG_PTR>(&page);
     const bool available = file.complete && !page.retiring && !page.filterEdits->running();
-    const auto action = Ui::ShowPopupMenuForCommand(hwnd, point, {
-        {1, L"导出原始归档字节…", false, available},
-        {2, L"循环 XOR 导出（ASCII ksword）…", false, available},
-        {0, file.complete ? L"从本采样raw-file导出" : L"文件采样存在缺口，无法导出", false, false}});
+    // exportReason：导出不可用时的原因；filePath：事件里记录的完整路径（未记录时为空）。
+    const std::wstring exportReason = !file.complete ? L"该文件没有完整保存" : L"上一次导出还在进行";
+    const std::wstring filePath = Utf8ToWide(file.observation.path);
+    std::vector<Ui::PopupMenuItem> items; // 文件节点菜单（lg1-7、lg1-34）。
+    items.push_back(Ui::MakeMenuItem(3, L"在文件页定位", !filePath.empty(), L"没有记录该文件的路径"));
+    items.push_back(Ui::MakeMenuItem(4, L"复制路径", !filePath.empty(), L"没有记录该文件的路径"));
+    items.push_back({0, L"", true});
+    items.push_back(Ui::MakeMenuItem(1, L"导出保存的文件…", available, exportReason));
+    items.push_back(Ui::MakeMenuItem(2, L"导出为编码文件（异或 ksword）…", available, exportReason));
+    const auto action = Ui::ShowPopupMenuForCommand(hwnd, point, items);
     if (!::IsWindow(hwnd) || ::GetWindowLongPtrW(hwnd, GWLP_USERDATA) != expected) return;
+    if (action == 3)
+    {
+        // 定位的是磁盘上当前同路径的文件，可能已被修改或删除。
+        if (!Ui::RequestLocateFile(hwnd, filePath))
+            ReportResult(page, Ui::MessageLevel::Error, L"无法在文件页定位：文件可能已被删除或移动。");
+        return;
+    }
+    if (action == 4)
+    {
+        Ui::CopyTextToClipboard(hwnd, filePath, L"文件路径");
+        return;
+    }
     if (!action || !available || page.retiring || page.filterEdits->running()) return;
     Ui::TextExportDestination destination; // 仅借用共享保存路径选择器，不调用文本写入器。
     const auto name = L"file-artifact-" + std::to_wstring(file.ordinal) + (action == 2 ? L".xor" : L".bin");
     std::wstring error; // 取消与失败保留各自状态，不写入空文件。
-    const auto choice = Ui::ChooseTextExportDestination(hwnd, name.c_str(), L"导出本采样文件归档",
-        L"归档字节\0*.bin;*.xor\0所有文件\0*.*\0", action == 2 ? L"xor" : L"bin", destination, &error);
+    const auto choice = Ui::ChooseTextExportDestination(hwnd, name.c_str(), L"导出保存的文件",
+        L"导出的文件\0*.bin;*.xor\0所有文件\0*.*\0", action == 2 ? L"xor" : L"bin", destination, &error);
     if (!::IsWindow(hwnd) || ::GetWindowLongPtrW(hwnd, GWLP_USERDATA) != expected) return;
     if (choice != Ui::SaveTextFileResult::Saved)
     {
-        if (choice == Ui::SaveTextFileResult::Failed) page.requestStatus = error;
-        UpdateStatus(page);
+        if (choice == Ui::SaveTextFileResult::Failed) ReportResult(page, Ui::MessageLevel::Error, L"无法选择保存位置：" + error);
         return;
     }
     if (page.retiring || page.filterEdits->running()) return;
     const std::wstring path(destination.path.data()); // 冻结保存目标，后台不持有任何控件句柄。
-    page.requestStatus = L"正在从已归档文件证据导出…";
-    UpdateStatus(page);
+    ReportResult(page, Ui::MessageLevel::Info, L"正在导出保存的文件…");
     page.filterEdits->request([sample, file, path, xorEncoded = action == 2] {
         return ExportArchivedFile(sample, file, path, xorEncoded);
     }, [&page](std::uint64_t, std::optional<std::wstring>&& result, std::exception_ptr exception) {
-        page.requestStatus = exception || !result ? L"文件归档导出失败。" : *result;
-        UpdateStatus(page);
+        // 导出结果（成功路径或失败原因）进消息条。
+        const std::wstring text = exception || !result ? std::wstring(L"导出文件失败，请重试。") : *result;
+        ReportResult(page, ResultLevelOf(text), text);
     });
 }
 
@@ -5648,9 +5879,8 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
                 page->liveStatus = page->live.ReadStatus();
                 if (!HasCurrentApiSession(*page) || page->liveStatus.capture.projectId != projectId ||
                     page->liveStatus.capture.sampleId != sampleId) return false; // 不把旧恢复动作改投下一轮采样。
-                const HWND analysis = Ui::WorkspaceHostPage(page->workspace->host, 2, true);
-                if (!analysis || !Ui::ActivateWorkspaceHostTab(analysis, 1) ||
-                    !Ui::ActivateWorkspaceHostTab(page->workspace->host, 2)) return false;
+                // 导航已摊平：页签 2（监控与事件）就是本页，直接切过去（不再有内层页签）。
+                if (!ActivateBehaviorAnalysisTab(page->hwnd, kBehaviorAnalysisTabMonitor)) return false;
                 ReplayLiveApi(*page); // 与原“返回当前/最近采样”按钮共用导航和单个读取槽，断点页保持原对象与草稿。
                 return true;
             };
@@ -5731,7 +5961,9 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     }
     case WM_ERASEBKGND: return 1;
     case WM_DRAWITEM:
-        if (wp == kCreateProject || wp == kReplaySample || wp == kLiveStart || wp == kMonitorFilters) {
+        // 主动作与危险动作（停止监控、暂停全部）是自绘按钮，在这里登记绘制。
+        if (wp == kCreateProject || wp == kReplaySample || wp == kLiveStart || wp == kMonitorFilters ||
+            wp == kLiveStop || wp == kLivePauseAll) {
             Ui::DrawThemedButton(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp));
             return TRUE;
         }
@@ -5787,21 +6019,36 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (!index) return 0;
         const auto record = evidence->rows[*index]; // 菜单消息循环期间新回放仍可发布，不借用其内存。
         const auto row = page->list.rows()[displayIndex];
-        auto details = FrozenMonitorEventDetails(*page, record); // 菜单打开前固定，不读取菜单返回后的同号行。
         if (IsMonitorSemanticRow(row) && hit.iSubItem >= 5) hit.iSubItem = 5; // 跨列语义的单元格复制使用完整正文。
         const auto networkSample = NetworkExportSample(*page); // 菜单循环前冻结结果归属，不借用之后目录选择。
+        // targets：该行可跳转的对象（进程、地址、文件、注册表、服务）与命中的规则 ID。
+        auto targets = CollectMonitorEventTargets(record);
+        const ApiRuleDetails* ruleDetails = nullptr; // 该行的规则命中（历史采样或实时视图）。
+        if (const auto* archive = DisplayedArchive(*page); archive && !page->liveView) ruleDetails = RuleDetailsForRecord(*archive, record);
+        else if (page->liveView && page->liveProjection) ruleDetails = RuleDetailsForRecord(*page->liveProjection, record);
+        if (ruleDetails) targets.ruleIds = ApiBehaviorRuleIds(ruleDetails->behaviors);
         const auto expected = reinterpret_cast<LONG_PTR>(page);
-        const auto action = ShowMonitorEventMenu(hwnd, point, record, row, hit.iSubItem,
+        const auto menu = ShowMonitorEventMenu(hwnd, point, record, row, hit.iSubItem,
             !page->retiring && !page->filterEdits->running(),
-            networkSample.has_value() && !page->retiring && !page->filterEdits->running());
+            networkSample.has_value() && !page->retiring && !page->filterEdits->running(), targets);
         if (!::IsWindow(hwnd) || ::GetWindowLongPtrW(hwnd, GWLP_USERDATA) != expected) return 0;
+        const auto action = menu.action; // 需要本页继续处理的动作。
+        if (action == MonitorEventAction::Message)
+        {
+            // 跳转失败或需要提示的结果进消息条。
+            ReportResult(*page, menu.messageIsError ? Ui::MessageLevel::Error : Ui::MessageLevel::Info, menu.message);
+            return 0;
+        }
         if (action == MonitorEventAction::Details)
         {
-            if (!ShowMonitorEventDetails(hwnd, L"事件详细信息 · " + RawLocation(record), std::move(details)))
-            {
-                page->requestStatus = L"创建事件详情失败，原结果保留；可重新打开菜单重试。";
-                UpdateStatus(*page);
-            }
+            // 详情统一显示在本页详情区（不再另开窗口）：选中该行并把焦点交给详情。
+            SelectRecord(*page, *index);
+            ::SetFocus(page->details);
+            return 0;
+        }
+        if (action == MonitorEventAction::ShowRule)
+        {
+            ShowRuleInRulesPage(*page, menu.ruleId);
             return 0;
         }
         if (action == MonitorEventAction::None || page->retiring || page->filterEdits->running()) return 0;
@@ -5821,6 +6068,23 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        // “下次监控不再记录”会改写下次监控的采集设置（与“API 监控”页共用），先确认（lg1-30）。
+        if (action == MonitorEventAction::RejectFunction || action == MonitorEventAction::RejectModule)
+        {
+            const bool moduleScope = action == MonitorEventAction::RejectModule; // true：整个模块；false：单个函数。
+            Ui::ConfirmActionRequest request; // 确认框内容。
+            request.title = moduleScope ? L"不再记录此模块" : L"不再记录此函数";
+            request.heading = moduleScope ? L"下次监控不再记录模块 " + record.apiModule + L" 的调用？" :
+                L"下次监控不再记录 " + record.apiName + L"？";
+            request.targets = {{L"模块", record.apiModule}};
+            if (!moduleScope) request.targets.push_back({L"函数", record.apiName});
+            request.consequence = L"之后开始的监控不会采集这些调用，规则也无法再命中它们；本次采样里已保存的记录不受影响。"
+                L"这条设置同样作用于“API 监控”页。";
+            request.reversibility = L"可以在“监控筛选”里删除这条规则恢复记录。";
+            request.confirmText = L"不再记录";
+            request.risk = Ui::ConfirmRisk::Normal;
+            if (!Ui::ConfirmAction(hwnd, request)) return 0;
+        }
         const auto store = Monitor::ApiMonitorLightFilters(); // 与独立API页同一版本、同一原文件。
         page->filterEdits->request([store, record, action] {
             store->Load(); // 首次目录尚未打开时也读取原cfg，不在UI线程访问磁盘。
@@ -5830,14 +6094,57 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             const bool module = action == MonitorEventAction::HideModule || action == MonitorEventAction::RejectModule;
             Monitor::EditLightApiFilterRule(rules, record.apiModule, module ? L"" : record.apiName, pre, true);
             return store->Save(std::move(rules), snapshot->revision);
-        }, [page](std::uint64_t, std::optional<std::wstring>&& result, std::exception_ptr error) {
-            page->requestStatus = error || !result ? L"筛选规则保存失败，原结果保留；可重新打开菜单重试。" :
-                result->empty() ? L"规则已保存；后置仅隐藏显示，前置用于下一轮采集。" : *result;
+        }, [page, action](std::uint64_t, std::optional<std::wstring>&& result, std::exception_ptr error) {
+            // 保存结果进消息条：隐藏类只影响显示，“不再记录”从下次监控开始生效。
+            const bool rejected = action == MonitorEventAction::RejectFunction || action == MonitorEventAction::RejectModule;
+            if (error || !result) {
+                ReportResult(*page, Ui::MessageLevel::Error, L"筛选规则保存失败，显示保持不变；可以重新打开菜单重试。");
+            } else if (!result->empty()) {
+                ReportResult(*page, Ui::MessageLevel::Error, L"筛选规则保存失败：" + *result);
+            } else {
+                ReportResult(*page, Ui::MessageLevel::Success, rejected ? L"已保存：下次监控不再记录这些调用。" :
+                    L"已隐藏这些记录（只影响显示，可在“监控筛选”里恢复）。");
+            }
             ApplyFilter(*page);
         });
         return 0;
     }
     case WM_COMMAND:
+        // 消息条显示/隐藏后重新布局，让结果区让出或收回高度。
+        if (LOWORD(wp) == kMessageBar && HIWORD(wp) == Ui::kMessageBarVisibilityChanged)
+        {
+            Layout(*page);
+            return 0;
+        }
+        // 消息条动作：重试打开项目/读取采样、重新选择项目。
+        if (LOWORD(wp) == kMessageRetryOpen && HIWORD(wp) == BN_CLICKED)
+        {
+            Ui::HideMessageBar(page->messageBar);
+            RetryFailedRequest(*page);
+            return 0;
+        }
+        if (LOWORD(wp) == kMessageReselect && HIWORD(wp) == BN_CLICKED)
+        {
+            Ui::HideMessageBar(page->messageBar);
+            if (!page->retiring && !page->catalogBusy)
+            {
+                if (page->failedCatalogCreate) BrowseNewProject(*page);
+                else Browse(*page);
+            }
+            return 0;
+        }
+        // “显示控制条”：控制条不再自动弹出，由用户手动打开。
+        if (LOWORD(wp) == kShowControlBar && HIWORD(wp) == BN_CLICKED)
+        {
+            if (!ShowLightNativeToolbar(hwnd)) ReportResult(*page, Ui::MessageLevel::Warning, L"控制条暂时不能显示，请稍后重试。");
+            return 0;
+        }
+        // 读取遮罩上的“取消读取”：取消本轮读取，保留上次的结果。
+        if (LOWORD(wp) == kCancelRead && HIWORD(wp) == BN_CLICKED)
+        {
+            CancelRead(*page);
+            return 0;
+        }
         if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) == kRelationshipFit)
         {
             page->relationshipCanvas.Fit();
@@ -5895,14 +6202,15 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             bool prepared = false;
             if (draft && page->workspace)
             {
-                const HWND pane = Ui::WorkspaceHostPage(page->workspace->host, 3, true);
+                // 断点页签（ID 3）含义不变，通过导航常量取页面。
+                const HWND pane = BehaviorAnalysisTabPage(page->hwnd, kBehaviorAnalysisTabBreakpoints, true);
                 prepared = PrepareDataWatchEvidenceDraft(ProjectBreakpointEditor(pane), *draft);
-                if (prepared) Ui::ActivateWorkspaceHostTab(page->workspace->host, 3);
+                if (prepared) ActivateBehaviorAnalysisTab(page->hwnd, kBehaviorAnalysisTabBreakpoints);
             }
             if (draft && !prepared)
             {
-                page->requestStatus = L"断点编辑未接收草稿：请核对当前会话或取消的替换操作。";
-                UpdateStatus(*page);
+                ReportResult(*page, Ui::MessageLevel::Warning,
+                    L"断点页没有接收这条断点：断点页可能正在编辑另一条断点，请先保存或取消后重试。");
             }
             return 0;
         }
@@ -5923,9 +6231,7 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             case kMemoryPayload:
                 if (const auto sample = PayloadSample(*page)) {
                     if (!ShowArchivedMemoryPayloadWindow(hwnd, *sample)) {
-                        page->requestStatus = PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE ?
-                            L"无法打开内存载荷工具；原采样结果保留。" : L"Could not open the memory payload tool; sample results retained.";
-                        UpdateStatus(*page);
+                        ReportResult(*page, Ui::MessageLevel::Error, L"无法打开内存载荷窗口，请重试。");
                     }
                 }
                 return 0;
@@ -5965,6 +6271,8 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             case kLiveResumeTransfer:
                 if (DisplayedApiSession(*page) && page->liveStatus.api && !page->liveStopRequested)
                 {
+                    // 暂停/继续会作用于本次监控的全部目标进程，执行前确认（lg1-2）。
+                    if (!ConfirmPauseAll(*page, LOWORD(wp) == kLivePauseAll)) return 0;
                     page->live.SetApiTransferPaused(LOWORD(wp) == kLivePauseAll);
                     RefreshLive(*page); // 即时展示已发布意图，生效及Held仍等待原worker回执。
                 }
@@ -5974,6 +6282,8 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
                 {
                     const auto current = page->live.ReadStatus(); // 点击核对原请求生命周期，不以历史sample取得或阻止清退资格。
                     if ((!current.active && !current.cleanupPending) || (page->liveStopRequested && !current.cleanupPending)) return 0;
+                    // 停止会结束本次监控并恢复目标进程，执行前确认（lg1-2）。
+                    if (!ConfirmStopMonitoring(*page, current)) return 0;
                 }
                 page->liveStopRequested = true;
                 page->live.Stop();
@@ -6093,8 +6403,9 @@ LRESULT CALLBACK PageProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
                 const auto index = EventRecordIndex(*page, page->list.visibleIndexes()[static_cast<std::size_t>(position)]);
                 if (index)
                 {
-                    const auto record = DisplayedEvidence(*page)->rows[*index];
-                    ShowMonitorEventDetails(hwnd, L"事件详细信息 · " + RawLocation(record), FrozenMonitorEventDetails(*page, record));
+                    // 详情统一显示在本页详情区：双击/回车选中该行并把焦点交给详情（lg1-27）。
+                    SelectRecord(*page, *index);
+                    ::SetFocus(page->details);
                 }
             }
             return 0;
@@ -6207,6 +6518,11 @@ HWND CreateBehaviorAnalysisExecutionWorkspace(HWND parent, const RECT& bounds) {
 
 void ChooseBehaviorAnalysisProject(HWND analysis, bool create) {
     ::SendMessageW(analysis, WM_COMMAND, MAKEWPARAM(create ? kCreateProject : kOpen, BN_CLICKED), 0);
+}
+
+// 项目页“重试”：交给本页按最近一次失败的路径重试（与消息条“重试”同一入口）。
+void RetryBehaviorAnalysisProject(HWND analysis) {
+    ::SendMessageW(analysis, WM_COMMAND, MAKEWPARAM(kMessageRetryOpen, BN_CLICKED), 0);
 }
 
 void ReplayBehaviorAnalysisProjectSample(HWND analysis, const ProjectReplayRequest& request) {

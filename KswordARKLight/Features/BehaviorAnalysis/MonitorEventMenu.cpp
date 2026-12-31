@@ -1,188 +1,246 @@
 #include "MonitorEventMenu.h"
+#include "ApiTransferPresentation.h"
+#include "RecordedProcessNames.h"
+#include "../../Ui/AddressInput.h"
+#include "../../Ui/EntityNavigation.h"
 #include "../../Ui/ExportUtil.h"
 #include "../../Ui/MenuUtil.h"
-#include "../../Ui/Controls.h"
-#include "../../Ui/Dpi.h"
-#include "../../Ui/ParameterWorkspace.h"
-#include "../../Ui/TextFindSupport.h"
-#include "../../Ui/Theme.h"
+#include "../../../shared/usermode/backend/process/ProcessControls.h"
+
 #include <algorithm>
 #include <array>
-#include <memory>
+#include <cwctype>
+
+// 监控与事件页的事件表右键菜单（lg1-6、lg1-25、lg1-30）：
+// 复制、跳转到进程/内存/文件/注册表/网络/服务在菜单内完成，筛选规则编辑、导出、详情和“在行为规则中查看”交回页面。
 
 namespace Ksword::Features::BehaviorAnalysis {
+namespace {
 
-MonitorEventAction ShowMonitorEventMenu(HWND owner, POINT point, const EvidenceRecord& record,
-    const Ui::VirtualListRow& row, int column, bool canEdit, bool canExportNetwork) {
-    std::vector<Ui::PopupMenuItem> items{{11, L"查看详细信息…"}, {1, L"复制单元格"}, {2, L"复制整行"}};
-    // 共享菜单外壳负责不透明底色及各状态文字，详情对只读历史和正在保存筛选规则时仍然可用。
+// 菜单命令 ID（只在本菜单内使用）。
+enum MenuCommand : UINT {
+    kCmdDetails = 1, kCmdCopyCell, kCmdCopyRow, kCmdCopyPid, kCmdCopyPath,
+    kCmdOpenProcess, kCmdOpenNetwork, kCmdLocateImage, kCmdLocateFile, kCmdOpenRegistry, kCmdOpenService,
+    kCmdHideFunction, kCmdHideModule, kCmdRejectFunction, kCmdRejectModule,
+    kCmdHideEtwProvider, kCmdHideEtwEvent, kCmdExportPcap, kCmdExportJson,
+    kCmdOpenMemoryFirst = 100, // 内存地址跳转：100 + 地址下标。
+    kCmdShowRuleFirst = 200    // 在行为规则中查看：200 + 规则下标。
+};
+constexpr std::size_t kMaxMenuAddresses = 4; // 菜单里最多列出的地址个数。
+constexpr std::size_t kMaxMenuRules = 6;     // 菜单里最多列出的规则个数。
+
+// 在 ETW 解码字段里按候选名称找第一个非空值。
+// 调用：EtwField(record, {L"FileName", L"OpenPath"})；入参 names：候选字段名（不区分大小写）。
+// 返回：字段值；没有时为空串。
+std::wstring EtwField(const EvidenceRecord& record, std::initializer_list<const wchar_t*> names)
+{
+    if (!record.etwFilterEvent) return {};
+    for (const auto* name : names) {
+        for (const auto& [key, value] : record.etwFilterEvent->dataFields) {
+            if (!value.empty() && ::lstrcmpiW(key.c_str(), name) == 0) return value;
+        }
+    }
+    return {};
+}
+
+// 把内核注册表路径（\REGISTRY\MACHINE\…）换成注册表页使用的 HKEY_… 写法；其它写法原样返回。
+// 调用：NormalizeRegistryPath(L"\\REGISTRY\\MACHINE\\SOFTWARE")；返回 L"HKEY_LOCAL_MACHINE\\SOFTWARE"。
+std::wstring NormalizeRegistryPath(const std::wstring& path)
+{
+    // 前缀对照表：内核写法 → 注册表根键名。
+    static const std::array<std::pair<const wchar_t*, const wchar_t*>, 2> prefixes{{
+        {L"\\REGISTRY\\MACHINE", L"HKEY_LOCAL_MACHINE"},
+        {L"\\REGISTRY\\USER", L"HKEY_USERS"},
+    }};
+    for (const auto& [kernel, root] : prefixes) {
+        const std::size_t length = ::lstrlenW(kernel); // 前缀长度。
+        if (path.size() >= length && ::CompareStringOrdinal(path.c_str(), static_cast<int>(length), kernel,
+                static_cast<int>(length), TRUE) == CSTR_EQUAL) {
+            return root + path.substr(length);
+        }
+    }
+    return path;
+}
+
+// 把 UTF-8 文本转成宽字符串（空串直接返回）。
+std::wstring Wide(const std::string& text)
+{
+    return text.empty() ? std::wstring{} : ks::r3::process::Utf8ToWide(text);
+}
+
+} // namespace
+
+MonitorEventTargets CollectMonitorEventTargets(const EvidenceRecord& record)
+{
+    MonitorEventTargets targets; // 返回的可跳转对象。
+    // 进程：事件报头里的 PID 与记录的启动时间、映像。
+    targets.processId = record.headerPid.value_or(0);
+    targets.processCreation100ns = RecordedSourceCreation(record);
+    if (const auto* image = MonitorRecordedImage(record)) {
+        targets.processName = Wide(image->name);
+        targets.imagePath = Wide(image->imagePath);
+    }
+    // 文件、注册表、服务：只从 ETW 已解码字段里取，没有就留空。
+    targets.filePath = EtwField(record, {L"FileName", L"OpenPath", L"FilePath"});
+    targets.registryKey = NormalizeRegistryPath(EtwField(record, {L"KeyName", L"KeyPath", L"RelativeName"}));
+    targets.serviceName = EtwField(record, {L"ServiceName"});
+    targets.network = record.network.has_value();
+    // 地址：API 记录里带进程身份的地址（写入、线程入口等）。
+    for (const auto& address : ApiTransferAddresses(record)) {
+        if (targets.addresses.size() >= kMaxMenuAddresses) break;
+        targets.addresses.push_back({address.label, address.address, address.processId});
+    }
+    return targets;
+}
+
+MonitorEventMenuResult ShowMonitorEventMenu(HWND owner, POINT point, const EvidenceRecord& record,
+    const Ui::VirtualListRow& row, int column, bool canEdit, bool canExportNetwork, const MonitorEventTargets& targets)
+{
+    using Ui::MakeMenuItem;
+    const Ui::PopupMenuItem separator{0, L"", true}; // 分隔线。
+    const bool hasProcess = targets.processId != 0;   // 事件是否带进程。
+    const std::wstring copyPath = !targets.filePath.empty() ? targets.filePath : targets.imagePath; // “复制路径”复制的内容。
+    std::vector<Ui::PopupMenuItem> items; // 菜单项（按“查看 → 跳转 → 复制 → 筛选 → 导出”分组）。
+
+    // 查看。
+    items.push_back({kCmdDetails, L"查看详情"});
+    for (std::size_t index = 0; index < targets.ruleIds.size() && index < kMaxMenuRules; ++index) {
+        items.push_back({static_cast<UINT>(kCmdShowRuleFirst + index),
+            L"在行为规则中查看 " + Wide(targets.ruleIds[index])});
+    }
+    items.push_back(separator);
+
+    // 跳转到其它页面。
+    items.push_back(MakeMenuItem(kCmdOpenProcess, L"打开进程详情", hasProcess, L"该事件没有进程"));
+    for (std::size_t index = 0; index < targets.addresses.size(); ++index) {
+        const auto& address = targets.addresses[index];
+        items.push_back(MakeMenuItem(static_cast<UINT>(kCmdOpenMemoryFirst + index),
+            L"在内存页打开 " + Ui::FormatAddress(address.address) + (address.label.empty() ? L"" : L"（" + address.label + L"）"),
+            address.processId != 0, L"不知道该地址属于哪个进程"));
+    }
+    items.push_back(MakeMenuItem(kCmdOpenNetwork, L"查看该进程的网络连接", hasProcess && targets.network,
+        hasProcess ? L"该事件不是网络记录" : L"该事件没有进程"));
+    items.push_back(MakeMenuItem(kCmdLocateImage, L"在文件页定位映像", !targets.imagePath.empty(), L"该事件没有记录映像路径"));
+    if (!targets.filePath.empty()) items.push_back({kCmdLocateFile, L"在文件页定位文件"});
+    if (!targets.registryKey.empty()) items.push_back({kCmdOpenRegistry, L"在注册表页打开"});
+    if (!targets.serviceName.empty()) items.push_back({kCmdOpenService, L"在服务页打开"});
+    items.push_back(separator);
+
+    // 复制。
+    items.push_back(MakeMenuItem(kCmdCopyCell, L"复制单元格",
+        column >= 0 && static_cast<std::size_t>(column) < row.cells.size(), L"没有选中单元格"));
+    items.push_back({kCmdCopyRow, L"复制整行"});
+    items.push_back(MakeMenuItem(kCmdCopyPid, L"复制 PID", hasProcess, L"该事件没有进程"));
+    items.push_back(MakeMenuItem(kCmdCopyPath, L"复制路径", !copyPath.empty(), L"该事件没有记录路径"));
+
+    // 筛选规则：隐藏只影响显示；“不再记录”写入下次监控的设置（页面会先确认）。
+    const std::wstring busyReason = L"上一条筛选规则正在保存"; // 规则保存中时的禁用原因。
     if (!record.apiName.empty() && !record.apiModule.empty()) {
-        items.push_back({3, L"后置隐藏函数", false, canEdit});
-        items.push_back({4, L"后置隐藏模块", false, canEdit});
-        items.push_back({5, L"前置拒收函数", false, canEdit});
-        items.push_back({6, L"前置拒收模块", false, canEdit});
+        items.push_back(separator);
+        items.push_back(MakeMenuItem(kCmdHideFunction, L"隐藏此函数的记录", canEdit, busyReason));
+        items.push_back(MakeMenuItem(kCmdHideModule, L"隐藏此模块的记录", canEdit, busyReason));
+        items.push_back(MakeMenuItem(kCmdRejectFunction, L"下次监控不再记录此函数…", canEdit, busyReason));
+        items.push_back(MakeMenuItem(kCmdRejectModule, L"下次监控不再记录此模块…", canEdit, busyReason));
     }
     if (record.etw) {
-        // 身份来自冻结原行；动作回到独立ETW页的原屏蔽入口。
-        items.push_back({7, L"屏蔽此 Provider", false, canEdit});
-        items.push_back({8, L"屏蔽此 Provider 的事件 ID", false, canEdit});
+        items.push_back(separator);
+        items.push_back(MakeMenuItem(kCmdHideEtwProvider, L"隐藏此提供程序的事件", canEdit, busyReason));
+        items.push_back(MakeMenuItem(kCmdHideEtwEvent, L"隐藏同类事件", canEdit, busyReason));
     }
-    if (record.network && record.lane == RawEvidenceLane::NetworkTraffic)
-    {
-        // 单条原记录独立于规则编辑；零坐标不允许降级成最新段或首批预览。
-        const bool available = canExportNetwork && record.segmentOrdinal && record.sequence; // 本次冻结行的导出资格。
-        items.push_back({9, L"导出此网络记录为 PCAP…", false, available});
-        items.push_back({10, L"导出此网络记录为 JSONL…", false, available});
+
+    // 导出单条网络记录。
+    if (record.network && record.lane == RawEvidenceLane::NetworkTraffic) {
+        const bool exportable = canExportNetwork && record.segmentOrdinal && record.sequence; // 该行能否导出。
+        const std::wstring reason = canExportNetwork ? L"该记录还没有保存到采样里" : L"正在导出上一条记录";
+        items.push_back(separator);
+        items.push_back(MakeMenuItem(kCmdExportPcap, L"导出为 PCAP…", exportable, reason));
+        items.push_back(MakeMenuItem(kCmdExportJson, L"导出为 JSONL…", exportable, reason));
     }
-    const auto selected = Ui::ShowPopupMenuForCommand(owner, point, items); // 原生菜单运行期间只持有值副本。
-    if (selected == 1 && column >= 0 && static_cast<std::size_t>(column) < row.cells.size()) {
+
+    const auto selected = Ui::ShowPopupMenuForCommand(owner, point, items); // 用户选中的命令；0 表示取消。
+    MonitorEventMenuResult result; // 返回给页面的结果。
+
+    // 规则与地址跳转（区间命令）。
+    if (selected >= kCmdShowRuleFirst && selected < kCmdShowRuleFirst + kMaxMenuRules) {
+        result.action = MonitorEventAction::ShowRule;
+        result.ruleId = targets.ruleIds[selected - kCmdShowRuleFirst];
+        return result;
+    }
+    if (selected >= kCmdOpenMemoryFirst && selected < kCmdOpenMemoryFirst + kMaxMenuAddresses) {
+        const auto& address = targets.addresses[selected - kCmdOpenMemoryFirst];
+        if (!Ui::RequestOpenProcessMemory(owner, address.processId, address.address)) {
+            result.action = MonitorEventAction::Message;
+            result.message = L"无法打开内存页：进程 " + std::to_wstring(address.processId) + L" 可能已退出。";
+            result.messageIsError = true;
+        }
+        return result;
+    }
+
+    // 其余单项命令。
+    switch (selected) {
+    case kCmdDetails: result.action = MonitorEventAction::Details; break;
+    case kCmdCopyCell:
         Ui::CopyTextToClipboard(owner, row.cells[static_cast<std::size_t>(column)], L"事件单元格");
-    } else if (selected == 2) {
-        std::wstring text; // 同一原行全部字段，不从筛选后的相邻行拼接。
+        break;
+    case kCmdCopyRow: {
+        std::wstring text; // 同一行全部字段的制表符文本。
         Ui::AppendTsvRow(text, row.cells, row.cells.size());
         Ui::CopyTextToClipboard(owner, text, L"事件整行");
-    }
-    switch (selected) {
-    case 3: return MonitorEventAction::HideFunction;
-    case 4: return MonitorEventAction::HideModule;
-    case 5: return MonitorEventAction::RejectFunction;
-    case 6: return MonitorEventAction::RejectModule;
-    case 7: return MonitorEventAction::HideEtwProvider;
-    case 8: return MonitorEventAction::HideEtwEvent;
-    case 9: return MonitorEventAction::ExportNetworkPcap;
-    case 10: return MonitorEventAction::ExportNetworkJsonLines;
-    case 11: return MonitorEventAction::Details;
-    default: return MonitorEventAction::None;
-    }
-}
-
-namespace {
-constexpr wchar_t kDetailClass[] = L"KswordLight.BehaviorAnalysis.EventDetails";
-enum : int { kFind = 1, kCopy, kExport, kClose };
-
-struct EventDetailWindow {
-    std::wstring text; // 唯一冻结文档，显示、搜索、复制和导出使用同一份正文。
-    HWND edit = nullptr; // Light无Qt依赖，复用原生文本及TextFindSupport外壳。
-    bool ownedByWindow = false; // CreateWindow失败时仍由调用者释放状态，避免双删或创建前泄漏。
-    std::array<HWND, 4> actions{}; // 固定自然高度底栏，不随正文滚动。
-};
-
-// 原生详情窗口只消费冻结字符串；输入窗口消息，输出标准Win32结果，不读取采集owner或活体对象。
-LRESULT CALLBACK EventDetailProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
-{
-    auto* state = reinterpret_cast<EventDetailWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    if (message == WM_NCCREATE)
-    {
-        state = static_cast<EventDetailWindow*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
-        ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
-    }
-    if (!state) return ::DefWindowProcW(hwnd, message, wp, lp);
-    switch (message)
-    {
-    case WM_CREATE:
-    {
-        state->edit = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", nullptr,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
-            0, 0, 0, 0, hwnd, nullptr, ::GetModuleHandleW(nullptr), nullptr);
-        if (!state->edit) return -1;
-        // 原生EDIT默认长度限制不能截断规则来源、调用栈或ETW字段；先扩限再装入唯一正文。
-        ::SendMessageW(state->edit, EM_SETLIMITTEXT, 0x7ffffffe, 0);
-        ::SetWindowTextW(state->edit, state->text.c_str());
-        state->actions = {Ui::CreateButton(hwnd, kFind, L"查找…", 0, 0, 0, 0),
-            Ui::CreateButton(hwnd, kCopy, L"复制全部", 0, 0, 0, 0),
-            Ui::CreateButton(hwnd, kExport, L"导出…", 0, 0, 0, 0),
-            Ui::CreateButton(hwnd, kClose, L"关闭", 0, 0, 0, 0)};
-        if (std::any_of(state->actions.begin(), state->actions.end(), [](HWND button) { return !button; })) return -1;
-        Ui::AttachTextFindSupport(state->edit); // 原生文本统一查找，不引入Qt或第三方编辑器依赖。
-        const HWND tooltip = ::CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
-            0, 0, 0, 0, hwnd, nullptr, ::GetModuleHandleW(nullptr), nullptr);
-        constexpr const wchar_t* tips[]{L"在冻结文档中查找（Ctrl+F）", L"复制本窗口的完整冻结文档", L"导出本窗口的完整冻结文档", L"关闭此详情，不改变事件选择"};
-        for (std::size_t index = 0; tooltip && index < state->actions.size(); ++index)
-        {
-            TOOLINFOW tool{sizeof(tool)};
-            tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
-            tool.hwnd = hwnd;
-            tool.uId = reinterpret_cast<UINT_PTR>(state->actions[index]);
-            tool.lpszText = const_cast<wchar_t*>(tips[index]);
-            ::SendMessageW(tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
-        }
-        Ui::SetWindowFontRecursive(hwnd);
-        return 0;
-    }
-    case WM_SIZE:
-    {
-        RECT client{};
-        ::GetClientRect(hwnd, &client);
-        const int edge = Ui::Scale(6); // 只有页根负责四边等宽留白。
-        const int inner = (std::max)(1, static_cast<int>(client.right) - edge * 2);
-        const int actionsHeight = Ui::LayoutParameterActions(state->actions, edge, 0, inner,
-            Ui::Scale(96), Ui::Scale(28), Ui::Scale(8), false);
-        const int actionsY = (std::max)(edge, static_cast<int>(client.bottom) - edge - actionsHeight);
-        ::MoveWindow(state->edit, edge, edge, inner, (std::max)(0, actionsY - edge * 2), TRUE);
-        Ui::LayoutParameterActions(state->actions, edge, actionsY, inner, Ui::Scale(96), Ui::Scale(28), Ui::Scale(8));
-        return 0;
-    }
-    case WM_COMMAND:
-        if (LOWORD(wp) == kFind) Ui::OpenTextFindSupport(state->edit);
-        else if (LOWORD(wp) == kCopy) Ui::CopyTextToClipboard(hwnd, state->text, L"事件详细信息");
-        else if (LOWORD(wp) == kExport)
-        {
-            const auto document = state->text; // 保存对话框有消息泵；父页关闭后仍由本次栈值持有原文。
-            std::wstring error; // 导出失败不覆盖被冻结的证据正文。
-            const auto saved = Ui::SaveUtf8TextFileWithDialog(hwnd, L"BehaviorAnalysis-event.txt", L"导出事件详细信息",
-                L"文本文件 (*.txt)\0*.txt\0所有文件 (*.*)\0*.*\0", L"txt", document, &error);
-            if (saved == Ui::SaveTextFileResult::Failed && ::IsWindow(hwnd))
-            {
-                ::MessageBoxW(hwnd, error.c_str(), L"导出失败", MB_OK | MB_ICONERROR);
-            }
-        }
-        else if (LOWORD(wp) == kClose) ::DestroyWindow(hwnd);
-        return 0;
-    case WM_ERASEBKGND:
-    {
-        RECT client{};
-        ::GetClientRect(hwnd, &client);
-        ::FillRect(reinterpret_cast<HDC>(wp), &client, Ui::AppTheme().windowBrush());
-        return 1;
-    }
-    case WM_CTLCOLOREDIT:
-    case WM_CTLCOLORSTATIC:
-        ::SetTextColor(reinterpret_cast<HDC>(wp), Ui::AppTheme().textColor);
-        ::SetBkColor(reinterpret_cast<HDC>(wp), Ui::AppTheme().panelColor);
-        return reinterpret_cast<LRESULT>(Ui::AppTheme().panelBrush()); // 独立不透明文本底，不继承父页透明背景。
-    case WM_NCDESTROY:
-        ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        if (state->ownedByWindow) delete state;
         break;
     }
-    return ::DefWindowProcW(hwnd, message, wp, lp);
-}
-}
-
-bool ShowMonitorEventDetails(HWND owner, std::wstring title, std::wstring text)
-{
-    WNDCLASSW cls{}; // 复用Light原生窗口生命周期和共享文本/底栏组件，不创建第二份业务模型。
-    cls.lpfnWndProc = EventDetailProc;
-    cls.hInstance = ::GetModuleHandleW(nullptr);
-    cls.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
-    cls.lpszClassName = kDetailClass;
-    if (!::RegisterClassW(&cls) && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
-    MONITORINFO monitor{sizeof(monitor)};
-    if (!::GetMonitorInfoW(::MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
-    const int width = (std::min)(Ui::Scale(820), static_cast<int>(monitor.rcWork.right - monitor.rcWork.left));
-    const int height = (std::min)(Ui::Scale(580), static_cast<int>(monitor.rcWork.bottom - monitor.rcWork.top));
-    auto state = std::make_unique<EventDetailWindow>();
-    state->text = std::move(text);
-    // 创建过程仍由unique_ptr持有；成功后才移交窗口，CreateWindow前置失败同样自动清理。
-    const HWND window = ::CreateWindowExW(WS_EX_CONTROLPARENT, kDetailClass, title.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-        monitor.rcWork.left + (monitor.rcWork.right - monitor.rcWork.left - width) / 2,
-        monitor.rcWork.top + (monitor.rcWork.bottom - monitor.rcWork.top - height) / 2,
-        width, height, owner, nullptr, cls.hInstance, state.get());
-    if (!window) return false;
-    state->ownedByWindow = true;
-    state.release();
-    ::ShowWindow(window, SW_SHOWNORMAL);
-    return true;
+    case kCmdCopyPid: Ui::CopyTextToClipboard(owner, std::to_wstring(targets.processId), L"事件 PID"); break;
+    case kCmdCopyPath: Ui::CopyTextToClipboard(owner, copyPath, L"事件路径"); break;
+    case kCmdOpenProcess:
+        // 有启动时间时按“PID + 启动时间”打开，PID 已被复用会被拒绝；没有启动时间时按 PID 打开并提示。
+        if (!Ui::RequestOpenProcessDetails(owner, targets.processId, targets.processCreation100ns)) {
+            result.action = MonitorEventAction::Message;
+            result.message = L"无法打开进程详情：该进程已退出，或 PID 已被其它进程使用。";
+            result.messageIsError = true;
+        } else if (targets.processCreation100ns == 0) {
+            result.action = MonitorEventAction::Message;
+            result.message = L"该事件没有记录进程启动时间，已按 PID 打开；PID 可能已被其它进程复用。";
+        }
+        break;
+    case kCmdOpenNetwork:
+        if (!Ui::RequestOpenNetworkConnections(owner, targets.processId)) {
+            result.action = MonitorEventAction::Message;
+            result.message = L"无法打开网络连接页。";
+            result.messageIsError = true;
+        }
+        break;
+    case kCmdLocateImage:
+    case kCmdLocateFile:
+        if (!Ui::RequestLocateFile(owner, selected == kCmdLocateImage ? targets.imagePath : targets.filePath)) {
+            result.action = MonitorEventAction::Message;
+            result.message = L"无法在文件页定位：文件可能已被删除或移动。";
+            result.messageIsError = true;
+        }
+        break;
+    case kCmdOpenRegistry:
+        if (!Ui::RequestOpenRegistryKey(owner, targets.registryKey)) {
+            result.action = MonitorEventAction::Message;
+            result.message = L"无法在注册表页打开该键：键可能已被删除。";
+            result.messageIsError = true;
+        }
+        break;
+    case kCmdOpenService:
+        if (!Ui::RequestOpenService(owner, targets.serviceName)) {
+            result.action = MonitorEventAction::Message;
+            result.message = L"无法在服务页打开：找不到服务 " + targets.serviceName + L"。";
+            result.messageIsError = true;
+        }
+        break;
+    case kCmdHideFunction: result.action = MonitorEventAction::HideFunction; break;
+    case kCmdHideModule: result.action = MonitorEventAction::HideModule; break;
+    case kCmdRejectFunction: result.action = MonitorEventAction::RejectFunction; break;
+    case kCmdRejectModule: result.action = MonitorEventAction::RejectModule; break;
+    case kCmdHideEtwProvider: result.action = MonitorEventAction::HideEtwProvider; break;
+    case kCmdHideEtwEvent: result.action = MonitorEventAction::HideEtwEvent; break;
+    case kCmdExportPcap: result.action = MonitorEventAction::ExportNetworkPcap; break;
+    case kCmdExportJson: result.action = MonitorEventAction::ExportNetworkJsonLines; break;
+    default: break;
+    }
+    return result;
 }
 
 } // namespace Ksword::Features::BehaviorAnalysis

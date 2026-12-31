@@ -25,8 +25,8 @@ HWND CreateMonitorFeaturePage(HWND parent, const RECT& bounds) {
         [](HWND host, const RECT& pageBounds) { return CreateEtwMonitorPage(host, pageBounds); } });
     tabs.push_back({ 2, L"内核回调监控", L"R0 回调事件、状态和独立读取游标。",
         [](HWND host, const RECT& pageBounds) { return CreateCallbackMonitorPage(host, pageBounds); } });
-    // 外层目录增加执行集合；原工作台继续保留自身端口与owner。
-    tabs.push_back({ 3, L"行为分析", L"采集和回放证据，控制显式进程集合。",
+    // 行为分析工作台：项目、监控与事件、网络流量、断点、进程集合、执行组、行为规则七个页签。
+    tabs.push_back({ 3, L"行为分析", L"监控进程行为、设置断点并保存采样，在同一项目里查看和对比。",
         [](HWND host, const RECT& pageBounds) {
             return Ksword::Features::BehaviorAnalysis::CreateBehaviorAnalysisExecutionWorkspace(host, pageBounds);
         } });

@@ -114,67 +114,72 @@ using Ui::Scale;
 constexpr std::size_t kGroupBegin = static_cast<std::size_t>(Action::PauseAll);
 constexpr std::size_t kGroupEnd = static_cast<std::size_t>(Action::CloseGroup);
 constexpr std::size_t kPause = static_cast<std::size_t>(Action::Pause);
+// 控制条按钮的显示与键盘顺序：断点会话（图标）→ 监控目标 → 进程集合（文字）。枚举 ID 与控制路由不变。
 constexpr std::array kWatchOrder{Action::Pause, Action::Continue, Action::StepInto, Action::StepOverCall,
-    Action::StepOut, Action::CancelStep, Action::Detach, Action::DumpMemory, Action::AddTarget,
-    Action::PauseThread, Action::ResumeThread}; // 视觉/键盘顺序，枚举ID及控制路由不迁移。
+    Action::StepOut, Action::CancelStep, Action::Detach, Action::DumpMemory,
+    Action::AddTarget, Action::PauseThread, Action::ResumeThread,
+    Action::PauseAll, Action::PauseSelected, Action::ContinueAll, Action::ContinueSelected, Action::Recover, Action::CloseGroup};
 constexpr wchar_t kFloatClass[] = L"KswordLight.BehaviorAnalysisNativeToolbarFloat";
 constexpr int kFirstAction = 58600, kPin = 58620, kHide = 58621, kScope = 58622;
+// 按钮名称（图标按钮的辅助功能名称，文字按钮的显示文字）；按枚举顺序排列。
 constexpr std::array<const wchar_t*, kLightNativeControlActions> kLabels{
-    L"继续停点", L"步入 Into", L"步过 OverCall", L"跳出 Out", L"取消步进", L"脱离监控",
-    L"暂停本集合", L"暂停集合所选", L"继续本集合", L"继续集合所选", L"恢复原继续票据", L"关闭本集合", L"内存转储", L"主动暂停", L"添加目标",
-    L"暂停选中线程", L"恢复选中线程"};
+    L"继续", L"单步进入", L"单步越过", L"单步跳出", L"取消单步", L"结束并恢复",
+    L"暂停集合", L"暂停所选", L"继续集合", L"继续所选", L"恢复继续", L"结束集合", L"内存转储", L"暂停", L"添加目标",
+    L"暂停线程", L"恢复线程"};
+// 悬停释义：一句话说明做什么和后果；按枚举顺序排列。
 constexpr std::array<const wchar_t*, kLightNativeControlActions> kDescriptions{
-    L"继续当前会话中已确认暂停的目标；使用原断点页当前选中的停止位置。", L"让当前停止的线程执行一条机器指令；使用已确认的停止位置。",
-    L"让当前停止的线程执行到本次函数调用之后；使用已确认的停止位置。", L"从当前线程的调用栈返回上一层；映像写入前的暂停不支持此操作。",
-    L"请求取消当前单步操作；结果由原监控会话确认。", L"结束当前写入或执行监控，并释放本轮监控资源。",
-    L"暂停本集合全部冻结成员，不作用于整系统。", L"暂停原集合页成员表中全部所选实例。",
-    L"继续本集合中已确认暂停的成员。", L"仅继续原集合页成员表中所选且已确认暂停的实例。",
-    L"恢复原集合页当前选中的继续请求，不另发新请求。", L"结束本集合监控，并释放本轮监控资源。",
-    L"按原写入或执行页指定的内存起点及范围，读取当前已暂停目标并保存到本会话项目；缺页如实保留部分结果，读取失败不保存旧快照。",
-    L"只暂停当前执行监控已经接入并设防的进程实例，不暂停系统其它进程。暂停完成后才能继续或转储内存；本次手动暂停不支持单步。采集与归档不因隐藏工具条而停止。",
-    L"打开同采样添加目标弹窗，复用原五种起点及未提交草稿；点击添加才交给原采集所有者。",
-    L"只暂停当前总览明确选中、且监控会话已核对身份的线程，不暂停整个进程或其它线程。",
-    L"只解除本轮对选中线程增加的一次挂起；保留其它原因造成的暂停，操作被接受不代表线程已经运行。"};
+    L"让已停下的目标继续运行。",
+    L"执行一条指令后停下，遇到调用会进入函数。",
+    L"执行完当前调用后停下。",
+    L"执行到当前函数返回上一层后停下；映像页写入前不可用。",
+    L"取消正在进行的单步。",
+    L"移除断点并脱离目标，停下的线程会恢复运行。",
+    L"暂停进程集合里的全部进程。",
+    L"暂停进程集合页里选中的进程。",
+    L"继续进程集合里已暂停的进程。",
+    L"继续进程集合页里选中且已暂停的进程。",
+    L"重新执行上次没完成的继续，不另发新请求。",
+    L"结束进程集合的监控并恢复全部进程。",
+    L"按断点页填写的起点和长度读取停下目标的内存，并保存到项目。",
+    L"暂停已接入的目标进程，停下后可继续或转储内存。",
+    L"向当前监控添加目标进程。",
+    L"只暂停总览中选中的线程。",
+    L"只撤销本次对选中线程的暂停。"};
+// 图标字形（Segoe MDL2 Assets）；nullptr 表示该动作含义较复杂，用文字按钮。
 constexpr std::array<const wchar_t*, kLightNativeControlActions> kGlyphs{
-    L"\uE768", L"\uE8AB", L"\uE893", L"\uE8AC", L"\uE711", L"\uE8D5",
-    L"\uE769", L"\uE769", L"\uE768", L"\uE768", L"\uE777", L"\uE71A", L"\uE722", L"\uE769", L"\uE710",
-    L"\uE769", L"\uE768"};
-// 总览线程动作与添加目标借用同一原页面端口，不改变原集合/停点动作的所有者。
+    L"\uE768", L"\uE8AB", L"\uE893", L"\uE8AC", L"\uE711", L"\uE71A",
+    nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, L"\uE74E", L"\uE769", L"\uE710",
+    nullptr, nullptr};
+
+// TargetAction 判断动作是否交给监控页（添加目标、线程暂停/恢复），不改变集合与断点动作的归属。
 bool TargetAction(Action action) {
     return action == Action::AddTarget || action == Action::PauseThread || action == Action::ResumeThread;
 }
+// GroupAction 判断动作是否交给进程集合页。
 bool GroupAction(Action action) {
     const auto index = static_cast<std::size_t>(action);
     return index >= kGroupBegin && index <= kGroupEnd;
 }
-// 输入原提示行，输出已知提示的普通语言；仅整行相等才替换，路径和对象身份原样保留。
-std::wstring PlainControlText(std::wstring text) {
-    constexpr std::pair<const wchar_t*, const wchar_t*> terms[]{
-        {L"只请求原写入/执行owner暂停当前已附加实例；受理不代表已停止。", L"请求当前写入或执行监控暂停已接入的目标；操作被接受不代表目标已经停止。"},
-        {L"原owner尚未实际附加目标。", L"监控会话尚未实际接入目标。"},
-        {L"已有在途控制、读取或API操作。", L"已有控制、读取或API操作等待完成。"},
-        {L"原暂停请求Pending，等待实际回执，不重复暂停。", L"暂停请求等待处理，尚未确认停止，请勿重复暂停。"},
-        {L"需要原绑定Armed，且没有Held停点、运行中步进或恢复责任。", L"需要目标已接入并设防，且没有已暂停目标、单步操作或恢复操作等待完成。"},
-        {L"当前可请求pause/N；ManualPause可继续及转储，本批不提供步进或执行观测保存。", L"当前可请求暂停；手动暂停后可以继续或转储内存，不支持单步或执行观察保存。"},
-        {L"采集成员绑定由原采集worker处理；暂停与清退使用原采集入口。", L"采集线程负责接入成员；暂停与结束监控请使用原采集入口。"},
-        {L"范围来自原写入/执行页的内存起点及范围字节；相机冻结后读取并保存本次结果。", L"按原写入或执行页指定的内存起点及范围读取并保存本次结果。"},
-        {L"本会话内存归档已阻断，请核对原页归档回执。", L"本会话无法继续归档内存，请查看原页的归档结果。"},
-        {L"需原会话当前完整Held停点，且无在途控制或清退。", L"需要当前会话中已确认的完整暂停位置，且没有控制或清退操作等待完成。"},
-        {L"主动暂停已受理，等待原生停止事件（Pending）", L"暂停请求已接受，等待实际停止事件"},
-        {L"已主动暂停（ManualPause），可继续或读取完整停点内存", L"已手动暂停，可以继续或读取当前暂停目标的内存"}};
-    std::size_t at = 0; // 逐行检查，不在路径、函数名或标识符内部替换词段。
-    while (at < text.size()) {
+// ClusterEnd 判断动作是否为一段的最后一个按钮（其后多留间距，把三段分开）。
+bool ClusterEnd(Action action) {
+    return action == Action::DumpMemory || action == Action::ResumeThread || action == Action::CloseGroup;
+}
+// TextButton 判断动作是否以文字按钮显示。
+bool TextButton(Action action) {
+    return kGlyphs[static_cast<std::size_t>(action)] == nullptr;
+}
+// SplitLines 把多行文字按 \r\n 拆成行，跳过空行；用于把作用范围放进菜单。
+std::vector<std::wstring> SplitLines(const std::wstring& text) {
+    std::vector<std::wstring> lines; // lines 用途：拆出的非空行。
+    std::size_t at = 0; // at 用途：当前行的起点。
+    while (at <= text.size()) {
         const auto end = text.find(L"\r\n", at);
-        auto length = (end == std::wstring::npos ? text.size() : end) - at;
-        for (const auto& [from, to] : terms) {
-            if (std::wstring_view(text).substr(at, length) != from) continue;
-            text.replace(at, length, to);
-            length = std::char_traits<wchar_t>::length(to);
-            break;
-        }
-        at += length + 2;
+        const auto line = text.substr(at, end == std::wstring::npos ? std::wstring::npos : end - at);
+        if (!line.empty()) lines.push_back(line);
+        if (end == std::wstring::npos) break;
+        at = end + 2;
     }
-    return text;
+    return lines;
 }
 }
 
@@ -245,7 +250,8 @@ LightNativeControlState LightNativeControlPort::Read(bool group) const {
         state.canDump = false;
         state.canStepOut = false;
         if (!state.projectId.empty() && !state.sampleId.empty()) {
-            const std::wstring reason = L"当前显示的采样与活动会话不匹配，请返回当前活动采样后操作。"; // 已发布归属才提示返回，未建会话保持原原因。
+            // reason 用途：已发布采样归属时才提示返回；尚未建立会话时保留原页面给出的原因。
+            const std::wstring reason = L"正在查看的采样不是当前监控的采样，请先回到当前采样再操作。";
             state.scope += L"\r\n" + reason;
             state.pauseHint = reason;
             state.dumpHint = reason;
@@ -289,20 +295,21 @@ void LightNativeControlPort::Notify() {
 }
 
 struct LightNativeControlToolbar::Impl {
-    HWND overview = nullptr, body = nullptr, floating = nullptr, tooltip = nullptr;
-    HWND pinButton = nullptr, hideButton = nullptr, scopeButton = nullptr;
-    std::array<HWND, kLightNativeControlActions> buttons{};
-    std::array<std::wstring, kLightNativeControlActions> tips;
-    std::wstring watchText;
-    std::shared_ptr<LightNativeControlPort> port;
-    std::shared_ptr<std::function<void()>> observer;
-    bool retiring = false, destroying = false, pinned = false, pageVisible = false, userHidden = false;
-    POINT position{};
-    bool positioned = false;
-    std::array<std::wstring, 3> chromeTips;
+    HWND overview = nullptr, body = nullptr, floating = nullptr, tooltip = nullptr; // 总览、浮窗（同一窗口）与提示窗。
+    HWND pinButton = nullptr, hideButton = nullptr, scopeButton = nullptr; // 作用范围、置顶、隐藏三个窗口按钮。
+    std::array<HWND, kLightNativeControlActions> buttons{}; // 按动作枚举索引的按钮句柄。
+    std::array<std::wstring, kLightNativeControlActions> tips; // 每个按钮当前的悬停释义（提示窗借用其缓冲）。
+    std::wstring watchText; // 断点会话的作用范围原文，作用范围菜单使用。
+    std::shared_ptr<LightNativeControlPort> port; // 同一工作区的控制端口。
+    std::shared_ptr<std::function<void()>> observer; // 端口状态变化时刷新按钮。
+    bool retiring = false, destroying = false, pinned = false, pageVisible = false; // 页面关闭中、销毁中、置顶、所在页可见。
+    bool userHidden = true; // 用户还没打开控制条，或打开后又隐藏了；默认不显示。
+    POINT position{}; // 浮窗屏幕位置（用户拖动后记住）。
+    bool positioned = false; // 是否已有确定的位置。
+    std::array<std::wstring, 3> chromeTips; // 作用范围、置顶、隐藏三个按钮的悬停释义。
 
     std::vector<HWND> NavigationOrder() const {
-        std::vector<HWND> order;
+        std::vector<HWND> order; // order 用途：键盘 Tab 顺序。
         for (const auto action : kWatchOrder) {
             if (const HWND button = buttons[static_cast<std::size_t>(action)]) order.push_back(button);
         }
@@ -319,8 +326,7 @@ struct LightNativeControlToolbar::Impl {
     }
 
     void Show() {
-        if (!floating || retiring || !pageVisible || !::IsWindowVisible(overview)) return;
-        userHidden = false;
+        if (!floating || retiring || userHidden || !pageVisible || !::IsWindowVisible(overview)) return;
         if (!positioned) SizeWindow(); // 首次真正显示时再取已完成布局的总览位置。
         ::ShowWindow(floating, SW_SHOWNOACTIVATE);
     }
@@ -342,12 +348,19 @@ struct LightNativeControlToolbar::Impl {
                     LightAnalysisIcon::SetChecked(self->pinButton, self->pinned);
                     ::SetWindowPos(self->floating, self->pinned ? HWND_TOPMOST : HWND_NOTOPMOST,
                         0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    ::SetWindowTextW(self->pinButton, self->pinned ? L"取消工具条置顶" : L"工具条置顶");
+                    ::SetWindowTextW(self->pinButton, self->pinned ? L"取消置顶" : L"置顶控制条");
                     self->Refresh();
                 } else if (id == kScope) {
                     RECT anchor{};
                     ::GetWindowRect(self->scopeButton, &anchor);
-                    Ui::ShowPopupMenuForCommand(hwnd, {anchor.left, anchor.bottom}, {{1, self->watchText, false, false}});
+                    // items 用途：把作用范围逐行列成不可点的菜单项，便于完整阅读。
+                    std::vector<Ui::PopupMenuItem> items;
+                    UINT nextId = 1; // nextId 用途：菜单项编号（都不可点，仅用于区分）。
+                    for (const auto& line : SplitLines(self->watchText)) {
+                        items.push_back({nextId++, line, false, false});
+                    }
+                    if (items.empty()) items.push_back({1, L"断点页还没有开始监视", false, false});
+                    Ui::ShowPopupMenuForCommand(hwnd, {anchor.left, anchor.bottom}, items);
                 }
                 else if (!self->retiring && id >= kFirstAction && id < kFirstAction + static_cast<int>(kLightNativeControlActions)) {
                     self->port->Submit(static_cast<Action>(id - kFirstAction));
@@ -357,7 +370,7 @@ struct LightNativeControlToolbar::Impl {
             }
             break;
         case WM_SIZE:
-            if (hwnd == self->floating) self->Arrange();
+            if (hwnd == self->floating) self->ArrangeButtons(true);
             return 0;
         case WM_CLOSE:
             if (hwnd == self->floating) { self->Hide(); return 0; }
@@ -449,23 +462,42 @@ struct LightNativeControlToolbar::Impl {
         return hideButton;
     }
 
-    // 固定单排；独立工具窗不按页面宽度换行，也不占用结果区高度。
-    void Arrange() {
+    // ButtonWidth 返回按钮宽度：图标按钮为正方形，文字按钮按当前字体测量文字后加左右留白。
+    // 入参 button：按钮句柄；icon：是否图标按钮；row：行高。返回像素宽度。
+    static int ButtonWidth(HWND button, bool icon, int row) {
+        if (icon) return row;
+        // text 用途：按钮当前文字。
+        wchar_t text[64]{};
+        const int length = ::GetWindowTextW(button, text, static_cast<int>(std::size(text)));
+        const HDC dc = ::GetDC(button);
+        if (!dc) return Scale(88);
+        const auto prior = ::SelectObject(dc, Ui::SystemUIFont());
+        SIZE extent{}; // extent 用途：文字实际像素尺寸。
+        ::GetTextExtentPoint32W(dc, text, length, &extent);
+        ::SelectObject(dc, prior);
+        ::ReleaseDC(button, dc);
+        return (std::max)(row, static_cast<int>(extent.cx) + Scale(20));
+    }
+
+    // ArrangeButtons 计算（move=true 时同时摆放）单排按钮位置，返回内容总宽度。
+    // 三段动作之间多留一段间距；独立浮窗不随页面宽度换行，也不占结果区高度。
+    int ArrangeButtons(bool move) {
         const int edge = Scale(6), gap = Scale(4), row = Scale(28);
-        int x = Scale(18);
+        int x = Scale(18); // x 用途：下一个按钮的左边；左侧 18 像素是拖动区。
         for (const auto action : kWatchOrder) {
             const HWND button = buttons[static_cast<std::size_t>(action)];
             if (!button) continue;
-            ::MoveWindow(button, x, edge, row, row, TRUE);
-            x += row + gap;
-            if (action == Action::Detach || action == Action::AddTarget) x += gap;
+            const int width = ButtonWidth(button, !TextButton(action), row);
+            if (move) ::MoveWindow(button, x, edge, width, row, TRUE);
+            x += width + gap;
+            if (ClusterEnd(action)) x += 2 * gap;
         }
         x += gap;
         for (const HWND button : {scopeButton, pinButton, hideButton}) {
-            if (button) ::MoveWindow(button, x, edge, row, row, TRUE);
+            if (button && move) ::MoveWindow(button, x, edge, row, row, TRUE);
             x += row + gap;
         }
-        if (tooltip) {
+        if (move && tooltip) {
             for (std::size_t index = 0; index < buttons.size(); ++index) {
                 if (!buttons[index]) continue;
                 TOOLINFOW tool{sizeof(tool)};
@@ -476,12 +508,13 @@ struct LightNativeControlToolbar::Impl {
                 ::SendMessageW(tooltip, TTM_NEWTOOLRECTW, 0, reinterpret_cast<LPARAM>(&tool));
             }
         }
+        return x + Scale(6);
     }
 
     void SizeWindow() {
         if (!floating) return;
-        const int row = Scale(28), gap = Scale(4);
-        const int windowWidth = Scale(18) + static_cast<int>(kWatchOrder.size() + 3) * (row + gap) + 3 * gap + Scale(6);
+        const int row = Scale(28);
+        const int windowWidth = ArrangeButtons(false); // 文字按钮宽度随文字变化，先测量再定窗口宽。
         const int windowHeight = row + Scale(12);
         MONITORINFO monitor{sizeof(monitor)};
         if (!::GetMonitorInfoW(::MonitorFromWindow(positioned ? floating : overview, MONITOR_DEFAULTTONEAREST), &monitor)) return;
@@ -493,7 +526,7 @@ struct LightNativeControlToolbar::Impl {
             std::clamp(y, static_cast<int>(monitor.rcWork.top),
             (std::max)(static_cast<int>(monitor.rcWork.top), static_cast<int>(monitor.rcWork.bottom) - windowHeight))};
         ::SetWindowPos(floating, nullptr, position.x, position.y, windowWidth, windowHeight, SWP_NOZORDER | SWP_NOACTIVATE);
-        Arrange();
+        ArrangeButtons(true);
     }
 
     void SetTip(HWND control, std::wstring& storage, std::wstring value, bool add) {
@@ -516,45 +549,52 @@ struct LightNativeControlToolbar::Impl {
     void Refresh() {
         if (!body || !port) return;
         const auto watch = port->Read(false), group = port->Read(true), targets = port->ReadTargets();
-        const std::wstring nextWatch = watch.scope.empty() ? L"断点编辑：尚无实时会话" : watch.scope;
-        const std::wstring nextGroup = group.scope.empty() ? L"本集合：请先在集合页配置实例" : group.scope;
-        watchText = PlainControlText(nextWatch);
+        // nextWatch/nextGroup 用途：两个作用范围的显示文字；页面还没发布时给出用户能理解的原因。
+        const std::wstring nextWatch = watch.scope.empty() ? L"断点页还没有开始监视" : watch.scope;
+        const std::wstring nextGroup = group.scope.empty() ? L"进程集合还没有配置进程" : group.scope;
+        watchText = nextWatch;
+        bool relabeled = false; // relabeled 用途：文字按钮的文字是否变化（变化后要重新测量宽度）。
         for (std::size_t index = 0; index < buttons.size(); ++index) {
             if (!buttons[index]) continue;
-            const bool preferExecution = static_cast<Action>(index) == Action::PauseAll && watch.attached;
-            const bool isGroup = GroupAction(static_cast<Action>(index)) && !preferExecution;
-            const bool thread = static_cast<Action>(index) == Action::PauseThread || static_cast<Action>(index) == Action::ResumeThread;
-            const auto& state = TargetAction(static_cast<Action>(index)) ? targets : isGroup ? group : watch;
-            const bool dump = static_cast<Action>(index) == Action::DumpMemory;
-            const bool pause = static_cast<Action>(index) == Action::Pause || preferExecution;
-            const bool stepOut = static_cast<Action>(index) == Action::StepOut;
+            const auto action = static_cast<Action>(index);
+            // preferExecution 用途：断点目标已接入时，“暂停集合”按原规则只暂停断点目标。
+            const bool preferExecution = action == Action::PauseAll && watch.attached;
+            const bool isGroup = GroupAction(action) && !preferExecution;
+            const bool thread = action == Action::PauseThread || action == Action::ResumeThread;
+            const auto& state = TargetAction(action) ? targets : isGroup ? group : watch;
+            const bool dump = action == Action::DumpMemory;
+            const bool pause = action == Action::Pause || preferExecution;
+            const bool stepOut = action == Action::StepOut;
             const bool enabled = !retiring && state.enabled[preferExecution ? kPause : index] &&
                 (!dump || state.canDump) && (!stepOut || state.canStepOut) && (!pause || state.canPause);
             if (::IsWindowEnabled(buttons[index]) != static_cast<BOOL>(enabled)) ::EnableWindow(buttons[index], enabled);
-            if (static_cast<Action>(index) == Action::PauseAll) {
-                const auto label = preferExecution ? L"暂停本端会话" : kLabels[index];
+            if (action == Action::PauseAll) {
+                const auto label = preferExecution ? L"暂停断点目标" : kLabels[index];
                 wchar_t current[64]{};
                 ::GetWindowTextW(buttons[index], current, static_cast<int>(std::size(current)));
-                if (std::wstring_view(current) != label) ::SetWindowTextW(buttons[index], label);
+                if (std::wstring_view(current) != label) {
+                    ::SetWindowTextW(buttons[index], label);
+                    relabeled = true;
+                }
             }
-            std::wstring tip = std::wstring(kLabels[index]) + L"\r\n" + kDescriptions[preferExecution ? kPause : index];
-            tip += L"\r\n" + (thread ? targets.threadScope : static_cast<Action>(index) == Action::AddTarget ? targets.scope : isGroup ? nextGroup : nextWatch);
-            if (dump) tip += L"\r\n" + (watch.dumpHint.empty() ? L"需要当前项目、已确认暂停的目标及有效内存范围。" : watch.dumpHint);
-            if (pause) tip += L"\r\n" + (watch.pauseHint.empty() ?
-                L"需要目标已经接入并设防，且当前没有暂停、单步或恢复操作尚待完成。" : watch.pauseHint);
-            if (static_cast<Action>(index) == Action::PauseAll) tip += preferExecution
-                ? L"\r\n只操作当前已接入的执行监控目标；不可操作时不会改为暂停整个集合。"
-                : L"\r\n作用于原集合页的全部成员。";
-            if (!thread && static_cast<Action>(index) != Action::AddTarget) tip += isGroup ? L"\r\n范围来自原集合页，与历史图选区无关。" :
-                L"\r\n范围来自当前断点编辑或采集会话；查看历史记录不会获得控制该对象的权限。";
-            if (!enabled && !thread) tip += L"\r\n当前不可操作：请核对目标、停止位置及是否仍有操作等待完成。";
-            tip = PlainControlText(std::move(tip));
+            // tip 用途：按钮悬停释义：动作说明 + 作用范围 + 不可用原因。
+            std::wstring tip = std::wstring(kLabels[index]) + L"：" + kDescriptions[preferExecution ? kPause : index];
+            const std::wstring& scope = thread ? targets.threadScope : action == Action::AddTarget ? targets.scope : isGroup ? nextGroup : nextWatch;
+            if (!scope.empty()) tip += L"\r\n" + scope;
+            if (dump) tip += L"\r\n" + (watch.dumpHint.empty() ? std::wstring(L"需要打开项目、目标已停下并填写内存范围。") : watch.dumpHint);
+            if (pause) tip += L"\r\n" + (watch.pauseHint.empty() ? std::wstring(L"需要目标已接入并在等待命中。") : watch.pauseHint);
+            if (preferExecution) tip += L"\r\n断点目标已接入，这个按钮只暂停断点目标，不暂停整个集合。";
+            if (!enabled && !thread && !pause && !dump) {
+                tip += isGroup ? L"\r\n当前不可用：进程集合没有可操作的进程。" : L"\r\n当前不可用：没有停下的目标，或有操作尚未完成。";
+            }
             if (tips[index] != tip) SetTip(buttons[index], tips[index], std::move(tip), tips[index].empty());
         }
+        if (relabeled) SizeWindow();
+        // chrome 用途：作用范围、置顶、隐藏三个窗口按钮的悬停释义。
         const std::array<std::wstring, 3> chrome{
-            PlainControlText(L"当前作用范围\r\n" + nextWatch + L"\r\n" + (targets.scope.empty() ? L"尚未选择采集目标" : targets.scope)),
-            pinned ? L"取消置顶；不改变监控状态" : L"工具条置顶；不改变监控状态",
-            L"隐藏工具条（Esc）；采集和归档继续。切回分析页或使用原工具条键盘入口可重新显示。"};
+            L"当前作用范围\r\n" + nextWatch + L"\r\n" + (targets.scope.empty() ? std::wstring(L"尚未选择监控目标") : targets.scope),
+            pinned ? L"取消置顶；不影响监控" : L"置顶控制条；不影响监控",
+            L"隐藏控制条（Esc），监控和记录照常进行。"};
         const std::array handles{scopeButton, pinButton, hideButton};
         for (std::size_t index = 0; index < handles.size(); ++index) {
             if (chromeTips[index] != chrome[index]) SetTip(handles[index], chromeTips[index], chrome[index], chromeTips[index].empty());
@@ -575,23 +615,24 @@ bool LightNativeControlToolbar::Create(HWND overview, std::shared_ptr<LightNativ
     type.hInstance = ::GetModuleHandleW(nullptr);
     type.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
     type.hbrBackground = Ui::AppTheme().windowBrush();
-    for (const auto name : {kFloatClass}) {
-        type.lpszClassName = name;
-        if (!::RegisterClassW(&type) && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
-    }
+    type.lpszClassName = kFloatClass;
+    if (!::RegisterClassW(&type) && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
     self.body = self.floating = ::CreateWindowExW(WS_EX_CONTROLPARENT | WS_EX_TOOLWINDOW, kFloatClass,
-        L"行为分析控制", WS_POPUP | WS_CLIPCHILDREN,
+        L"行为分析控制条", WS_POPUP | WS_CLIPCHILDREN,
         0, 0, 1, 1, ::GetAncestor(overview, GA_ROOT), nullptr, type.hInstance, &self);
     if (!self.body) return false;
     for (std::size_t index = 0; index < self.buttons.size(); ++index) {
-        // 集合页已从真实导航撤销，工具条不再创建指向旧集合选区的动作。
-        if (GroupAction(static_cast<Action>(index))) continue;
-        self.buttons[index] = LightAnalysisIcon::Create(self.body, kFirstAction + static_cast<int>(index), kLabels[index], kGlyphs[index]);
+        const auto action = static_cast<Action>(index);
+        const int id = kFirstAction + static_cast<int>(index);
+        // 含义简单的动作用图标（带悬停释义），集合与线程动作用文字按钮，避免同一图标表示多种范围。
+        self.buttons[index] = TextButton(action)
+            ? Ui::CreateButton(self.body, id, kLabels[index], 0, 0, 1, 1)
+            : LightAnalysisIcon::Create(self.body, id, kLabels[index], kGlyphs[index]);
         if (!self.buttons[index] || !::SetWindowSubclass(self.buttons[index], Impl::Navigate, 1, reinterpret_cast<DWORD_PTR>(&self))) return false;
     }
     self.scopeButton = LightAnalysisIcon::Create(self.body, kScope, L"当前作用范围", L"\uE946");
-    self.pinButton = LightAnalysisIcon::Create(self.body, kPin, L"工具条置顶开关", L"\uE718");
-    self.hideButton = LightAnalysisIcon::Create(self.body, kHide, L"隐藏工具条", L"\uE711");
+    self.pinButton = LightAnalysisIcon::Create(self.body, kPin, L"置顶控制条", L"\uE718");
+    self.hideButton = LightAnalysisIcon::Create(self.body, kHide, L"隐藏控制条", L"\uE921");
     for (const HWND button : {self.scopeButton, self.pinButton, self.hideButton}) {
         if (!button || !::SetWindowSubclass(button, Impl::Navigate, 1, reinterpret_cast<DWORD_PTR>(&self))) return false;
     }
@@ -602,8 +643,8 @@ bool LightNativeControlToolbar::Create(HWND overview, std::shared_ptr<LightNativ
     self.observer = std::make_shared<std::function<void()>>([&self] { self.Refresh(); });
     self.port->Observe(self.observer);
     Ui::SetWindowFontRecursive(self.body);
-    self.Refresh();
     self.SizeWindow();
+    self.Refresh();
     return true;
 }
 
@@ -611,12 +652,20 @@ int LightNativeControlToolbar::Layout(int, int, int, int) {
     return 0; // 无页内工具条、作用域行或“浮出”占位。
 }
 
+void LightNativeControlToolbar::Open() {
+    auto& self = *impl_;
+    self.userHidden = false;
+    self.Show();
+}
+
 void LightNativeControlToolbar::SetPageVisible(bool visible) {
     auto& self = *impl_;
-    const bool returning = visible && !self.pageVisible;
     self.pageVisible = visible;
-    if (!visible) { if (self.floating) ::ShowWindow(self.floating, SW_HIDE); }
-    else if (returning || !self.userHidden) self.Show();
+    if (!visible) {
+        if (self.floating) ::ShowWindow(self.floating, SW_HIDE);
+    } else {
+        self.Show(); // Show 自行检查“用户已打开且未隐藏”，切回页面不会替用户打开。
+    }
 }
 
 void LightNativeControlToolbar::Destroy() {
@@ -634,10 +683,11 @@ void LightNativeControlToolbar::SetRetiring(bool retiring) {
     impl_->retiring = retiring;
     impl_->Refresh();
     if (retiring && impl_->floating) ::ShowWindow(impl_->floating, SW_HIDE);
-    else if (!impl_->userHidden) impl_->Show();
+    else impl_->Show();
 }
 HWND LightNativeControlToolbar::Entry(bool reverse) const {
-    impl_->Show();
+    // 只有控制条正在显示时才提供键盘入口；未打开时不替用户显示。
+    if (!impl_->floating || !::IsWindowVisible(impl_->floating)) return nullptr;
     return impl_->Entry(reverse);
 }
 bool LightNativeControlToolbar::HandleCommand(WPARAM) {
@@ -646,22 +696,16 @@ bool LightNativeControlToolbar::HandleCommand(WPARAM) {
 
 namespace {
 constexpr wchar_t kOverviewClass[] = L"KswordLight.BehaviorAnalysisControlOverview";
-constexpr UINT kAnalysisPageVisibility = WM_APP + 967, kRefreshToolbarVisibility = WM_APP + 968;
+// kAnalysisPageVisibility：页面显隐通知；kRefreshToolbarVisibility：延后重算显隐；kShowToolbar：页面请求显示控制条。
+constexpr UINT kAnalysisPageVisibility = WM_APP + 967, kRefreshToolbarVisibility = WM_APP + 968, kShowToolbar = WM_APP + 969;
 struct Overview {
-    HWND hwnd = nullptr, content = nullptr;
-    HWND analysisPage = nullptr;
-    bool analysisShown = false;
-    std::vector<HWND> visibilityHosts;
-    LightNativeControlToolbar toolbar;
-    std::shared_ptr<LightNativeControlPort> port;
-    std::function<HWND(HWND, const RECT&)> createContent;
+    HWND hwnd = nullptr, content = nullptr; // 总览窗口与内部工作区。
+    std::vector<HWND> controlPages; // 放有“显示控制条”的页面（监控与事件、断点）；任一可见时控制条才能显示。
+    std::vector<HWND> visibilityHosts; // 已订阅显隐变化的祖先窗口。
+    LightNativeControlToolbar toolbar; // 唯一浮动控制条。
+    std::shared_ptr<LightNativeControlPort> port; // 同一工作区的控制端口。
+    std::function<HWND(HWND, const RECT&)> createContent; // 内部工作区工厂。
 };
-
-void RefreshToolbarVisibility(Overview& page) {
-    page.toolbar.SetPageVisible(page.analysisShown && ::IsWindow(page.analysisPage) &&
-        ::IsWindowVisible(page.analysisPage) && ::IsWindowVisible(page.hwnd) &&
-        !::IsIconic(::GetAncestor(page.hwnd, GA_ROOT)));
-}
 
 LRESULT CALLBACK VisibilityProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
     // 分析页仍向直接宿主发送原局部导航消息；穿过嵌套Tab返回唯一工具条。
@@ -674,6 +718,35 @@ LRESULT CALLBACK VisibilityProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, U
     }
     if (message == WM_NCDESTROY) ::RemoveWindowSubclass(hwnd, VisibilityProc, id);
     return result;
+}
+
+// RegisterControlPage 记录一个放有“显示控制条”的页面，并订阅它到总览之间的祖先窗口显隐变化。
+// 入参 page：总览状态；source：页面窗口。
+void RegisterControlPage(Overview& page, HWND source) {
+    if (!::IsWindow(source)) return;
+    std::erase_if(page.controlPages, [](HWND item) { return !::IsWindow(item); });
+    if (std::find(page.controlPages.begin(), page.controlPages.end(), source) == page.controlPages.end()) {
+        page.controlPages.push_back(source);
+    }
+    // 覆盖内部工作区切页时子页本身收不到显隐消息的路径。
+    for (HWND host = ::GetParent(source); host; host = ::GetParent(host)) {
+        if (host == page.hwnd || std::find(page.visibilityHosts.begin(), page.visibilityHosts.end(), host) != page.visibilityHosts.end()) continue;
+        if (::SetWindowSubclass(host, VisibilityProc, reinterpret_cast<UINT_PTR>(page.hwnd), reinterpret_cast<DWORD_PTR>(page.hwnd)))
+            page.visibilityHosts.push_back(host);
+    }
+}
+
+void RefreshToolbarVisibility(Overview& page) {
+    // anyPage 用途：是否有放着“显示控制条”的页面正在显示。
+    bool anyPage = false;
+    for (const HWND source : page.controlPages) {
+        if (::IsWindow(source) && ::IsWindowVisible(source)) {
+            anyPage = true;
+            break;
+        }
+    }
+    page.toolbar.SetPageVisible(anyPage && ::IsWindowVisible(page.hwnd) &&
+        !::IsIconic(::GetAncestor(page.hwnd, GA_ROOT)));
 }
 
 void LayoutOverview(Overview& page) {
@@ -711,16 +784,15 @@ LRESULT CALLBACK OverviewProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     }
     case WM_SIZE: LayoutOverview(*page); return 0;
     case kAnalysisPageVisibility:
-        page->analysisPage = reinterpret_cast<HWND>(lp);
-        page->analysisShown = wp != 0;
-        // 输入真实分析页祖先链；仅订阅这些宿主，覆盖内部工作区隐藏而子页未收消息的路径。
-        for (HWND host = ::GetParent(page->analysisPage); host; host = ::GetParent(host)) {
-            if (host == hwnd || std::find(page->visibilityHosts.begin(), page->visibilityHosts.end(), host) != page->visibilityHosts.end()) continue;
-            if (::SetWindowSubclass(host, VisibilityProc, reinterpret_cast<UINT_PTR>(hwnd), reinterpret_cast<DWORD_PTR>(hwnd)))
-                page->visibilityHosts.push_back(host);
-        }
+        RegisterControlPage(*page, reinterpret_cast<HWND>(lp));
         ::PostMessageW(hwnd, kRefreshToolbarVisibility, 0, 0); // ShowWindow完成后再读真实祖先可见性。
         return 0;
+    case kShowToolbar:
+        // 用户点了“显示控制条”：先登记页面并按当前可见性同步，再打开控制条。
+        RegisterControlPage(*page, reinterpret_cast<HWND>(lp));
+        RefreshToolbarVisibility(*page);
+        page->toolbar.Open();
+        return 1;
     case WM_SHOWWINDOW:
         ::PostMessageW(hwnd, kRefreshToolbarVisibility, 0, 0);
         break;
@@ -756,16 +828,28 @@ LRESULT CALLBACK OverviewProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     }
     return ::DefWindowProcW(hwnd, message, wp, lp);
 }
-}
 
-void NotifyLightNativeToolbarPage(HWND source, bool visible) {
+// FindOverview 沿父链找到浮动控制条总览窗口；找不到返回 nullptr。
+HWND FindOverview(HWND source) {
     for (auto host = ::GetParent(source); host; host = ::GetParent(host)) {
         wchar_t name[96]{};
         if (::GetClassNameW(host, name, static_cast<int>(std::size(name))) && std::wstring_view(name) == kOverviewClass) {
-            ::SendMessageW(host, kAnalysisPageVisibility, visible, reinterpret_cast<LPARAM>(source));
-            return;
+            return host;
         }
     }
+    return nullptr;
+}
+}
+
+void NotifyLightNativeToolbarPage(HWND source, bool visible) {
+    if (const HWND host = FindOverview(source)) {
+        ::SendMessageW(host, kAnalysisPageVisibility, visible, reinterpret_cast<LPARAM>(source));
+    }
+}
+
+bool ShowLightNativeToolbar(HWND source) {
+    const HWND host = FindOverview(source); // host 用途：包住本页面的总览窗口。
+    return host && ::SendMessageW(host, kShowToolbar, 0, reinterpret_cast<LPARAM>(source)) != 0;
 }
 
 HWND CreateLightNativeControlOverview(HWND parent, const RECT& bounds, std::shared_ptr<LightNativeControlPort> port,

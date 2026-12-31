@@ -182,13 +182,30 @@ struct EvidenceTime {
     std::wstring domain; // filetime-100ns、qpc 或尚未解析的来源域标签。
     std::wstring clockId; // 只消费网络归档的实际来源时钟声明。
     std::wstring sourceEpoch; // 来源代次；QPC 比较必须与 clockId 同时存在。
+    std::uint64_t frequencyHz = 0; // 网络来源声明的计时器频率（每秒刻度数）；0 表示未知，只用于把刻度换算成时长。
     bool comparable() const; // 返回是否具备当前排序器支持的时间域与完整身份。
 };
 
 EvidenceTime ReadEvidenceTime(const EvidenceRecord& row); // 输入原行，返回拥有型原始时间，不读取现场。
 bool SameEvidenceClock(const EvidenceTime& left, const EvidenceTime& right); // FILETIME 共墙钟，QPC 严格同身份。
-std::wstring EvidenceTimeText(const EvidenceRecord& row); // 供事件列及复制导出使用的原始时间与域。
-std::wstring EvidenceTimeDetails(const EvidenceRecord& row); // 详情保留比较资格、原始时钟与独立接收刻度。
+std::wstring EvidenceTimeText(const EvidenceRecord& row); // 事件列文字：本地时间（带毫秒）；只有计时器刻度时显示计时器读数。
+std::wstring EvidenceTimeDetails(const EvidenceRecord& row); // 详情：“事件时间：…”一行加技术信息（原值、时钟、排序资格）。
+
+// EvidenceTimeValueText 把同一时钟下的一个时间值写成界面文字。
+// 调用方式：EvidenceTimeValueText(clock, value) 或 EvidenceTimeValueText(clock, value, groupFirstTicks)。
+// 入参：clock 为 ReadEvidenceTime 的结果（决定时钟类型与频率）；value 为该时钟下的原始值；
+//       qpcBase 只对计时器时间有效，给出时返回相对它的时长（“+12.345 毫秒”）。
+// 返回：本地时间“yyyy-MM-dd HH:mm:ss.fff”、相对时长、计时器读数，或注明时钟未知的原始值。
+std::wstring EvidenceTimeValueText(const EvidenceTime& clock, std::uint64_t value,
+    std::optional<std::uint64_t> qpcBase = std::nullopt);
+// EvidenceClockName 返回时钟组的界面名称：“本地时间”“计时器时间”或“时间未知，按记录顺序”。
+// 调用方式：EvidenceClockName(ReadEvidenceTime(row))；只读，不查询现场。
+std::wstring EvidenceClockName(const EvidenceTime& clock);
+// EvidenceTimeRawText 返回时间原值及单位（如“133…（FILETIME，100 纳秒）”），只用于技术信息、复制与导出。
+std::wstring EvidenceTimeRawText(const EvidenceRecord& row);
+// EvidenceTimeTechnical 返回时间的技术信息多行文本（原值、时钟 ID、来源代次、接收计时器、能否参与排序），
+// 每行以“\r\n”结尾；调用方把它放进详情末尾的“技术信息”段落。
+std::wstring EvidenceTimeTechnical(const EvidenceRecord& row);
 
 inline constexpr std::size_t kEvidenceRows = 4096;
 inline constexpr auto kUnsupportedRawSource = "unsupported/rawSource";

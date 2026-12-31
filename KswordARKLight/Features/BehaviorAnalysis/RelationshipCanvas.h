@@ -41,6 +41,7 @@ private:
         std::wstring label; // 原树完整文字，只用于绘制和tooltip。
         double x = 0, y = 0; // 96DPI逻辑世界坐标，与设备像素分开。
         double width = 0, height = 0; // 使用现有系统字体测量的节点尺寸。
+        int kind = 2; // 节点类型（RelationNodeKind 的数值：0 分组、1 进程/线程、2 记录、3 规则命中），决定左侧色条颜色。
     };
 
     // 递归复制原树父子结构并按叶子分行；不推断新的传播关系。
@@ -63,6 +64,10 @@ private:
     void Hover(POINT point);
     // 键盘只处理画布导航和原有节点激活，不登记全局快捷键。
     void Key(WPARAM key);
+    // 在左下角绘制图例（节点颜色与连线含义），记录其位置供点击折叠；不随平移缩放移动。
+    void PaintLegend(HDC dc, const RECT& client);
+    // 多选时在左上角写明选中数量与操作范围（右键菜单只作用于当前节点）。
+    void PaintSelectionNote(HDC dc, const RECT& client);
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp);
 
     HWND hwnd_ = nullptr, tree_ = nullptr, tooltip_ = nullptr; // 窗口均由原生父子生命周期管理。
@@ -81,6 +86,8 @@ private:
     bool fitPending_ = true, dragging_ = false, keyboardFocus_ = false; // 仅首次有效尺寸/关系就绪前等待适应。
     UINT dragButton_ = 0; // 区分空白左键与中键，防止其它松键提前结束平移。
     POINT dragPoint_{}; // 上一条拖动消息的客户区坐标。
+    bool legendCollapsed_ = false; // 图例是否折叠为一个小标签；点击图例切换。
+    RECT legendRect_{}; // 最近一次绘制的图例位置（客户区坐标），用于点击命中；未绘制时为空矩形。
 };
 
 } // namespace Ksword::Features::BehaviorAnalysis

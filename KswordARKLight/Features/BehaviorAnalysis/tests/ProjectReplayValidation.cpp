@@ -443,7 +443,7 @@ void VerifyCallbackReplay(Project::ProjectDocument& writer, const fs::path& root
             !row.receiveQpc && row.apiClue.empty() && !row.etw && !row.network, "callback IDs stay hints and FILETIME is not QPC");
         Check(result.callback->prefixSha256 == written.prefixSha256 && result.callback->plan.sourceEpoch == kSourceEpoch &&
             result.callback->end.lostBeforeFirst == 0 && !result.callback->end.droppedCount &&
-            Light::CallbackReplayDetails(*result.callback).find(L"采集覆盖：未知") != std::wstring::npos,
+            Light::CallbackReplayDetails(*result.callback).find(L"监控覆盖：未知") != std::wstring::npos,
             "known zero loss and absent cumulative count do not establish coverage");
 
         const auto verifiedEmpty = Light::ReadProjectReplay(request(empty), mode);

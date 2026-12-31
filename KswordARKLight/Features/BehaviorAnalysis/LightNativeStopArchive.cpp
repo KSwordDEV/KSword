@@ -297,53 +297,73 @@ std::wstring FormatLightNativeExecution(const LightNativeExecutionView& view)
     if (!view.receipt && view.result) {
         return exceptionText; // 未保存执行也必须显示异常coverage和明确未归档状态。
     }
-    const std::string_view detail(view.result.detail); // 稳定ASCII诊断不翻译为成功。
-    std::wstring text = exceptionText + L"\r\n原生停点证据归档回执\r\n诊断：" + std::wstring(detail.begin(), detail.end());
-    text += L"\r\nWin32：" + std::to_wstring(view.result.nativeError);
-    text += view.blocked ? L"\r\n停点证据追加停止：是" : L"\r\n停点证据追加停止：否";
-    text += view.duplicate ? L"\r\n同事件原坐标：是" : L"\r\n同事件原坐标：否";
+    const std::string_view detail(view.result.detail); // 后端稳定诊断，只放在括号里，不翻译成成功。
+    // hex 用途：把地址格式化成“0x7FF6…”，界面上的地址一律十六进制。
+    const auto hex = [](std::uint64_t value) {
+        wchar_t buffer[24]{};
+        swprintf_s(buffer, L"0x%llX", static_cast<unsigned long long>(value));
+        return std::wstring(buffer);
+    };
+    // started 用途：把启动时间原值格式化成本地时间；原值另放在技术信息里。
+    const auto started = [](std::uint64_t value) {
+        if (!value) return std::wstring(L"启动时间未知");
+        FILETIME utc{static_cast<DWORD>(value & 0xFFFFFFFFull), static_cast<DWORD>(value >> 32)};
+        SYSTEMTIME universal{}, local{};
+        if (!::FileTimeToSystemTime(&utc, &universal) || !::SystemTimeToTzSpecificLocalTime(nullptr, &universal, &local)) {
+            return std::wstring(L"启动时间未知");
+        }
+        wchar_t buffer[48]{};
+        swprintf_s(buffer, L"启动于 %04u-%02u-%02u %02u:%02u:%02u", static_cast<unsigned>(local.wYear), static_cast<unsigned>(local.wMonth),
+            static_cast<unsigned>(local.wDay), static_cast<unsigned>(local.wHour), static_cast<unsigned>(local.wMinute),
+            static_cast<unsigned>(local.wSecond));
+        return std::wstring(buffer);
+    };
+    // 结论在前：保存到了哪一段，或为什么没保存。
+    std::wstring text = exceptionText + L"\r\n\r\n停点证据：";
+    if (view.receipt && view.result) {
+        text += (view.duplicate ? L"这个事件之前已保存（第 " : L"已保存到第 ") + std::to_wstring(view.receipt->ordinal) +
+            (view.duplicate ? L" 段）" : L" 段");
+    } else {
+        text += L"没有保存（" + std::wstring(detail.begin(), detail.end()) + L"，Win32 " + std::to_wstring(view.result.nativeError) + L"）";
+    }
+    if (view.blocked) text += L"\r\n之前的保存失败，已停止继续保存停点证据。";
     if (view.duplicate && view.blockedFailure) {
-        const auto& failure = *view.blockedFailure; // 旧成功坐标不能遮蔽后来停止追加的真实原因。
+        const auto& failure = *view.blockedFailure; // 旧的成功位置不能遮住后来停止保存的真实原因。
         const std::string_view reason(failure.result.detail);
-        text += L"\r\n首次停点证据阻断：" + std::wstring(reason.begin(), reason.end()) +
-            L" / Win32 " + std::to_wstring(failure.result.nativeError);
+        text += L"\r\n第一次保存失败的原因：" + std::wstring(reason.begin(), reason.end()) +
+            L"（Win32 " + std::to_wstring(failure.result.nativeError) + L"）";
         if (failure.receipt) {
-            text += L"\r\n阻断段号：" + std::to_wstring(failure.receipt->ordinal);
+            text += L"\r\n失败时的段号：" + std::to_wstring(failure.receipt->ordinal);
             for (const auto* boundary : {&failure.receipt->raw.written, &failure.receipt->raw.flushed}) {
-                text += boundary == &failure.receipt->raw.written
-                    ? L"\r\n停点证据阻断写入坐标：" : L"\r\n停点证据阻断刷盘坐标：";
+                text += boundary == &failure.receipt->raw.written ? L"\r\n失败时的写入位置：" : L"\r\n失败时的刷盘位置：";
                 text += *boundary ? std::to_wstring((*boundary)->byteOffset) + L" / " +
-                    std::to_wstring((*boundary)->blockOrdinal) + L" / " + std::to_wstring((*boundary)->lastSequence) : L"未取得";
+                    std::to_wstring((*boundary)->blockOrdinal) + L" / " + std::to_wstring((*boundary)->lastSequence) : std::wstring(L"未取得");
             }
         }
     }
     if (view.observation) {
-        const auto& event = *view.observation; // 当前UI停点可改变，归档来源仍绑定原事件。
-        text += L"\r\n原生事件：" + std::wstring(event.event.backendInstanceId.begin(), event.event.backendInstanceId.end()) +
-            L" / " + std::to_wstring(event.event.serial);
-        text += L"\r\n目标 PID：" + std::to_wstring(event.pid) + L" / " + std::to_wstring(event.processCreationFileTime);
-        text += L"\r\n执行线程 TID：" + std::to_wstring(event.thread.tid) + L" / " + std::to_wstring(event.thread.creationTime);
+        const auto& event = *view.observation; // 界面上的停点可能已变，保存的来源仍绑定原事件。
         text += event.kind == process_group_native::NativeExecutionKind::InstructionCompleted
-            ? L"\r\n观测：单指令已完成" : L"\r\n观测：执行入口尝试";
-        text += L"\r\n指令地址：" + std::to_wstring(event.instructionAddress);
+            ? L"\r\n内容：单步执行完成" : L"\r\n内容：执行到断点入口";
+        text += L" · 指令地址 " + hex(event.instructionAddress);
+        text += L"\r\n进程：PID " + std::to_wstring(event.pid) + L" · " + started(event.processCreationFileTime);
+        text += L"\r\n线程：TID " + std::to_wstring(event.thread.tid) + L" · " + started(event.thread.creationTime);
+        text += L"\r\n事件编号：" + std::wstring(event.event.backendInstanceId.begin(), event.event.backendInstanceId.end()) +
+            L" / " + std::to_wstring(event.event.serial);
     }
     if (view.imageWriteObservation) {
-        const auto& event = *view.imageWriteObservation; // 原事件身份与写字节均来自保存时冻结的owner快照。
-        const auto& write = event.write; // 写前与写后分别归档，保留其事务序号。
-        text += L"\r\n映像写事务归档\r\n原生事件：" +
-            std::wstring(event.event.backendInstanceId.begin(), event.event.backendInstanceId.end()) +
-            L" / " + std::to_wstring(event.event.serial);
-        text += L"\r\n目标 PID：" + std::to_wstring(event.pid) + L" / " + std::to_wstring(event.processCreationFileTime);
-        text += L"\r\n写入线程 TID：" + std::to_wstring(event.thread.tid) + L" / " + std::to_wstring(event.thread.creationTime);
-        text += L"\r\n写事务序号：" + std::to_wstring(write.sequence);
-        text += write.completed ? L"\r\n阶段：写后字节已读取" : L"\r\n阶段：写入之前";
-        text += L"\r\n指令地址：" + std::to_wstring(write.instructionAddress) +
-            L" · 故障地址：" + std::to_wstring(write.faultAddress);
-        text += write.advanceSupported ? L"\r\n实际写入地址：" + std::to_wstring(write.writeAddress) : L"\r\n实际写入地址：未知";
+        const auto& event = *view.imageWriteObservation; // 事件身份与写入字节都来自保存时的快照。
+        const auto& write = event.write; // 写入前与写入后分别保存，保留各自的序号。
+        text += write.completed ? L"\r\n内容：映像页写入（写入后）" : L"\r\n内容：映像页写入（写入前）";
+        text += L" · 写入序号 " + std::to_wstring(write.sequence);
+        text += L"\r\n进程：PID " + std::to_wstring(event.pid) + L" · " + started(event.processCreationFileTime);
+        text += L"\r\n线程：TID " + std::to_wstring(event.thread.tid) + L" · " + started(event.thread.creationTime);
+        text += L"\r\n指令地址：" + hex(write.instructionAddress) + L" · 写保护故障地址：" + hex(write.faultAddress);
+        text += write.advanceSupported ? L"\r\n实际写入地址：" + hex(write.writeAddress) : std::wstring(L"\r\n实际写入地址：未知");
         const auto appendBytes = [&](const wchar_t* label, const std::vector<std::uint8_t>& bytes) {
-            text += label; // 原字节顺序完整呈现，未采或写前阶段不伪造值。
+            text += label; // 按原顺序显示字节，没有读到的不补值。
             if (bytes.empty()) {
-                text += L"未知/无可用字节";
+                text += L"无";
                 return;
             }
             wchar_t value[4]{}; // 暂存一个大写十六进制字节。
@@ -353,20 +373,21 @@ std::wstring FormatLightNativeExecution(const LightNativeExecutionView& view)
             }
         };
         if (write.advanceSupported) {
-            appendBytes(L"\r\n写前字节：", write.before);
-            if (write.completed) appendBytes(L"\r\n写后字节：", write.after);
+            appendBytes(L"\r\n写入前字节：", write.before);
+            if (write.completed) appendBytes(L"\r\n写入后字节：", write.after);
         }
-        text += L"\r\n此记录是映像页写事务，不是执行进入或单步完成证据。";
+        text += L"\r\n事件编号：" + std::wstring(event.event.backendInstanceId.begin(), event.event.backendInstanceId.end()) +
+            L" / " + std::to_wstring(event.event.serial);
+        text += L"\r\n这条记录是映像页写入，用来说明数据被改写；要说明代码被执行，请保存执行断点的停点证据。";
     }
     if (view.receipt) {
-        const auto& receipt = *view.receipt; // 写入/刷盘/核验分别呈现。
-        text += L"\r\nraw-native 段号：" + std::to_wstring(receipt.ordinal);
-        text += receipt.verified ? L"\r\n同步回读核验：是" : L"\r\n同步回读核验：否";
+        const auto& receipt = *view.receipt; // 写入、刷盘、确认分别显示。
+        text += receipt.verified ? L"\r\n保存后已重新读取确认" : L"\r\n保存后没有重新读取确认";
         text += L"\r\nSHA-256：" + std::wstring(receipt.sha256.begin(), receipt.sha256.end());
         for (const auto* boundary : {&receipt.raw.written, &receipt.raw.flushed}) {
-            text += boundary == &receipt.raw.written ? L"\r\n写入坐标：" : L"\r\n刷盘坐标：";
+            text += boundary == &receipt.raw.written ? L"\r\n写入位置：" : L"\r\n刷盘位置：";
             text += *boundary ? std::to_wstring((*boundary)->byteOffset) + L" / " +
-                std::to_wstring((*boundary)->blockOrdinal) + L" / " + std::to_wstring((*boundary)->lastSequence) : L"未取得";
+                std::to_wstring((*boundary)->blockOrdinal) + L" / " + std::to_wstring((*boundary)->lastSequence) : std::wstring(L"未取得");
         }
     }
     return text;
