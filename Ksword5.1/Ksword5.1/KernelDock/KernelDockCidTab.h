@@ -32,6 +32,11 @@ class QTimer;
 class CodeEditorWidget;
 class QHBoxLayout;
 
+namespace ks::ui
+{
+    class InlineProgressStrip; // 页内进度行（工具栏下方），定义见 UI/InlineProgressStrip.h。
+}
+
 class KernelDockCidTab final : public QWidget
 {
 public:
@@ -209,6 +214,7 @@ private:
     QPushButton* m_refreshButton = nullptr;
     QLineEdit* m_filterEdit = nullptr;
     QLabel* m_statusLabel = nullptr;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：工具栏下方的刷新进度行（进程交叉视图 → 线程交叉视图 → CID 表三阶段），跨多次刷新复用。
     QTableWidget* m_table = nullptr;
     ks::ui::StructuredFieldView* m_detailEditor = nullptr;
     QTimer* m_filterTimer = nullptr;

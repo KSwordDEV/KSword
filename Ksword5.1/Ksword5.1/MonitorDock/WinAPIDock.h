@@ -41,7 +41,7 @@ class WinAPIEventTimeline;
 class WinAPIEventTableModel;
 class WinAPIEventFilterModel;
 class WinAPIParameterEditor;
-namespace ks::ui { class StructuredFieldView; class DetailLayoutHost; class HexView; class ParameterWorkspace; }
+namespace ks::ui { class StructuredFieldView; class DetailLayoutHost; class HexView; class ParameterWorkspace; class NumericValueEdit; class EnumValueCombo; }
 
 class QTreeWidget;
 class QCheckBox;
@@ -134,7 +134,9 @@ private:
     void updateStatusLabel();
     QString eventLossSummary();
 
-    void refreshProcessListAsync();
+    // refreshProcessListAsync：后台刷新进程候选；showProgress 为 true 时显示页内进度行
+    // （首次进入与手动刷新），页签重新激活触发的自动刷新传 false。
+    void refreshProcessListAsync(bool showProgress = true);
     void populateProcessSelector(const std::vector<ks::process::ProcessRecord>& processList);
     void updateProcessSelectorStatus();
     bool currentSelectedPid(std::uint32_t* pidOut) const;
@@ -146,6 +148,13 @@ private:
     void terminateHooksForSelectedProcess();
     QString freezeSessionOptions() const;
     void pollSessionBackend();
+    // beginSessionProgress：会话启动或停止清理开始时显示页内进度行（插在会话状态文字之后，不可取消）。
+    // 入参 stageSource：阶段中文源文；无返回。实现见 WinAPIDock.Pipe.cpp。
+    void beginSessionProgress(const QString& stageSource);
+    // setSessionProgressStage：进度行仍在显示时切换阶段文字；未显示时忽略。
+    void setSessionProgressStage(const QString& stageSource);
+    // finishSessionProgress：启动完成、失败或清理结束时收起进度行；可重复调用。
+    void finishSessionProgress();
 
     void appendInternalEvent(const QString& categoryText, const QString& apiText, const QString& detailText, bool success = true);
     QString fakeSuccessRulesIniText() const;
@@ -225,7 +234,7 @@ private:
     QPushButton* m_processRefreshButton = nullptr;     // m_processRefreshButton：刷新进程列表按钮。
     QLabel* m_processStatusLabel = nullptr;            // m_processStatusLabel：进程下拉框匹配/选择状态文本。
 
-    QLineEdit* m_manualPidEdit = nullptr;              // m_manualPidEdit：手动输入 PID 的高级兜底文本框。
+    ks::ui::NumericValueEdit* m_manualPidEdit = nullptr; // m_manualPidEdit：手动输入 PID（默认十进制，0x 开头按十六进制，留空用下拉选择）。
     QLineEdit* m_agentDllPathEdit = nullptr;           // m_agentDllPathEdit：Agent DLL 路径文本框。
     QPushButton* m_browseAgentDllButton = nullptr;     // m_browseAgentDllButton：浏览 DLL 按钮。
     QCheckBox* m_hookFileCheck = nullptr;              // m_hookFileCheck：是否启用文件 API 监控。
@@ -252,11 +261,11 @@ private:
     QPlainTextEdit* m_rawDenyListEdit = nullptr;       // m_rawDenyListEdit：用户额外 Raw 黑名单，多行编辑，独立于内置默认黑名单。
     QLineEdit* m_fakeModuleEdit = nullptr;             // m_fakeModuleEdit：Fake Success 精确匹配模块名。
     QLineEdit* m_fakeApiEdit = nullptr;                // m_fakeApiEdit：Fake Success 精确匹配导出 API 名。
-    QComboBox* m_fakeReturnTypeCombo = nullptr;        // m_fakeReturnTypeCombo：Fake Success 返回值模板。
-    QLineEdit* m_fakeReturnValueEdit = nullptr;        // m_fakeReturnValueEdit：Fake Success 标量返回值。
-    QComboBox* m_fakeLastErrorKindCombo = nullptr;     // m_fakeLastErrorKindCombo：Fake Success 是否设置 LastError/WSAError。
-    QLineEdit* m_fakeLastErrorValueEdit = nullptr;     // m_fakeLastErrorValueEdit：Fake Success 错误码数值。
-    QLineEdit* m_fakeX86StackBytesEdit = nullptr;      // x86 Fake 的可选 ret N 字节数。
+    ks::ui::EnumValueCombo* m_fakeReturnTypeCombo = nullptr;    // m_fakeReturnTypeCombo：Fake Success 返回值模板，选项的 Qt::UserRole 保存 INI 令牌。
+    QLineEdit* m_fakeReturnValueEdit = nullptr;                 // m_fakeReturnValueEdit：Fake Success 标量返回值（接受 -1，保留文本输入）。
+    ks::ui::EnumValueCombo* m_fakeLastErrorKindCombo = nullptr; // m_fakeLastErrorKindCombo：Fake Success 是否设置 LastError/WSAError，Qt::UserRole 保存令牌。
+    ks::ui::NumericValueEdit* m_fakeLastErrorValueEdit = nullptr; // m_fakeLastErrorValueEdit：Fake Success 错误码数值，0～0xFFFFFFFF。
+    ks::ui::NumericValueEdit* m_fakeX86StackBytesEdit = nullptr;  // m_fakeX86StackBytesEdit：x86 Fake 的可选 ret N 字节数，留空按已知签名计算。
     QCheckBox* m_fakeRawFallbackCheck = nullptr;       // m_fakeRawFallbackCheck：是否允许 Fake Success 对未强类型 API 使用 Raw 标量返回桩。
     QPushButton* m_fakeAddRuleButton = nullptr;        // m_fakeAddRuleButton：把输入区内容应用到规则表。
     QPushButton* m_fakeRemoveRuleButton = nullptr;     // m_fakeRemoveRuleButton：删除规则表当前选中行。
@@ -364,9 +373,9 @@ private:
     std::atomic_bool m_pipeConnected{ false };             // m_pipeConnected：是否已成功连上 Agent 管道。
     QTimer* m_uiFlushTimer = nullptr;                      // m_uiFlushTimer：批量刷新事件表的定时器。
     int m_sessionProgressPid = 0;                          // m_sessionProgressPid：kPro 任务卡片 ID。
-    int m_filterProgressPid = 0;
-    QTimer* m_filterProgressTimer = nullptr;
-    bool m_filterProgressActive = false;
+    int m_filterProgressPid = 0;                           // m_filterProgressPid：筛选失败时记录结果的 kPro 卡片 ID；进行中进度改由页内进度行显示。
+    QTimer* m_filterProgressTimer = nullptr;               // m_filterProgressTimer：筛选进行中每 350ms 刷新一次页内进度行计数。
+    bool m_filterProgressActive = false;                   // m_filterProgressActive：页内筛选进度行是否已开始本轮显示。
     std::uint32_t m_currentSessionPid = 0;                 // m_currentSessionPid：当前监控中的目标 PID。
     std::uint32_t m_residentAgentPid = 0;                  // m_residentAgentPid：已成功注入且仍可能常驻 Agent 的 PID。
     std::uint64_t m_residentAgentCreationTime100ns = 0;    // m_residentAgentCreationTime100ns：常驻 Agent 所属进程实例的创建时间，防 PID 复用。

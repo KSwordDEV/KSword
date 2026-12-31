@@ -11,6 +11,7 @@
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/UI_All.h"
+#include "../UI/InlineProgressStrip.h" // 页内进度行：应用规则到驱动时在状态行下方显示忙碌滑块。
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/ProcessSelector.h" // 进程选择器：保护目标、信任项和 Minifilter 白名单用它代替手敲 PID。
 
@@ -2066,6 +2067,8 @@ private:
         m_globalEnabledCheck = new QCheckBox(kernelText("kernel.callback.intercept.toolbar.global_enabled", QStringLiteral("全局启用")), scrollContent);
         m_globalEnabledCheck->setChecked(true);
         m_applyButton = new QPushButton(kernelText("kernel.callback.intercept.toolbar.apply", QStringLiteral("应用")), scrollContent);
+        // 逐页引导目标：应用规则按钮。
+        m_applyButton->setProperty("ks_tour_target", QStringLiteral("ks_callback_intercept_apply"));
         m_reloadStateButton = new QPushButton(kernelText("kernel.callback.intercept.toolbar.reload_state", QStringLiteral("重新加载驱动状态")), scrollContent);
         m_importButton = new QPushButton(kernelText("kernel.callback.intercept.toolbar.import", QStringLiteral("导入配置")), scrollContent);
         m_exportButton = new QPushButton(kernelText("kernel.callback.intercept.toolbar.export", QStringLiteral("导出配置")), scrollContent);
@@ -2099,6 +2102,11 @@ private:
         m_statusLabel->setStyleSheet(QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
         rootLayout->addWidget(m_statusLabel, 0);
 
+        // 应用进度行：紧贴状态行下方，默认隐藏不占位；写入规则、按需启动 Minifilter 并读取驱动状态
+        // 在一次后台事务里完成，显示忙碌滑块。写入事务不可撤回，因此不提供取消。
+        m_applyProgressStrip = new ks::ui::InlineProgressStrip(scrollContent);
+        rootLayout->addWidget(m_applyProgressStrip, 0);
+
         auto* mainSplitter = new QSplitter(Qt::Horizontal, scrollContent);
         rootLayout->addWidget(mainSplitter, 1);
 
@@ -2130,6 +2138,8 @@ private:
         groupLayout->addLayout(groupButtonLayout, 0);
 
         m_groupTable = new ks::ui::VisibleTableWidget(groupPane);
+        // 逐页引导目标：规则组表。
+        m_groupTable->setProperty("ks_tour_target", QStringLiteral("ks_callback_intercept_groups"));
         // 规则组为可编辑配置，页面已有导入导出，不需要快照栏。
         ks::ui::SetTableActionBarMode(m_groupTable, ks::ui::TableActionBarMode::None);
         m_groupTable->setColumnCount(static_cast<int>(GroupColumn::Count));
@@ -2183,6 +2193,8 @@ private:
         rightLayout->addWidget(ruleHeader, 0);
 
         m_ruleTabWidget = new QTabWidget(rightPane);
+        // 逐页引导目标：按回调类型分页的拦截规则页签。
+        m_ruleTabWidget->setProperty("ks_tour_target", QStringLiteral("ks_callback_intercept_rule_tabs"));
         ks::ui::StyleJoinedResultTabs(m_ruleTabWidget, ruleHeader);
         rightLayout->addWidget(m_ruleTabWidget, 1);
 
@@ -2793,11 +2805,15 @@ private:
         auto* pidLabel = new QLabel(kernelText("kernel.callback.intercept.minifilter.pid_allowlist", QStringLiteral("PID 白名单")), tabPage);
         pidLabel->setStyleSheet(QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextPrimaryHex()));
         m_minifilterBypassPidEdit = new QLineEdit(tabPage);
+        // 逐页引导目标：PID 白名单输入框。
+        m_minifilterBypassPidEdit->setProperty("ks_tour_target", QStringLiteral("ks_callback_intercept_bypass_pid"));
         m_minifilterBypassPidEdit->setPlaceholderText(kernelText("kernel.callback.intercept.minifilter.input_placeholder", QStringLiteral("输入 PID，支持 1234 / 0x4D2；多个 PID 用空格、逗号或换行分隔")));
         applyRuleLineEditStyle(m_minifilterBypassPidEdit);
         m_minifilterBypassAddButton = new QPushButton(kernelText("kernel.callback.intercept.minifilter.add", QStringLiteral("添加")), tabPage);
         m_minifilterBypassRemoveButton = new QPushButton(kernelText("kernel.callback.intercept.minifilter.remove_selected", QStringLiteral("移除选中")), tabPage);
         m_minifilterBypassApplyButton = new QPushButton(kernelText("kernel.callback.intercept.minifilter.apply", QStringLiteral("应用到驱动")), tabPage);
+        // 逐页引导目标：PID 白名单应用到驱动按钮。
+        m_minifilterBypassApplyButton->setProperty("ks_tour_target", QStringLiteral("ks_callback_intercept_bypass_apply"));
         m_minifilterBypassClearButton = new QPushButton(kernelText("kernel.callback.intercept.minifilter.clear_apply", QStringLiteral("清空并应用")), tabPage);
         m_minifilterBypassRefreshButton = new QPushButton(kernelText("kernel.callback.intercept.minifilter.refresh", QStringLiteral("从驱动刷新")), tabPage);
 
@@ -3320,6 +3336,8 @@ private:
 
         // 4) 结果区第一张表：当前草稿中的保护规则（勾选列可直接启停）。
         m_processProtectRuleTable = new ks::ui::VisibleTableWidget(tabPage);
+        // 逐页引导目标：进程保护规则表。
+        m_processProtectRuleTable->setProperty("ks_tour_target", QStringLiteral("ks_callback_intercept_protect_rules"));
         // 保护规则属于编辑配置，保留页面应用/刷新动作。
         ks::ui::SetTableActionBarMode(m_processProtectRuleTable, ks::ui::TableActionBarMode::None);
         m_processProtectRuleTable->setColumnCount(static_cast<int>(ProcessProtectRuleColumn::Count));
@@ -6956,6 +6974,13 @@ private:
         };
         const quint64 acceptedEditRevision = m_editRevision;
         m_runtimeQuery->cancel(); // Old read receipts cannot overwrite this write's post-check.
+
+        // 页内进度：写入规则 →（按需）启动 Minifilter → 读取驱动状态，整体是一次后台事务，没有可报告的计数。
+        // 控制事务同一时刻只有一个（入口已检查 isBusy），进度行只服务本动作；成功、失败与提交失败都会结束它。
+        if (m_applyProgressStrip != nullptr)
+        {
+            m_applyProgressStrip->start(QStringLiteral("正在应用规则"), 0);
+        }
         const auto ticket = m_controlOperation->submitTransaction<Request, Result>(
             Request{blobBytes, hasActiveMinifilterRule(configDocument)},
             [](const Request& value) {
@@ -6972,6 +6997,11 @@ private:
                 return result;
             },
             [this, configDocument, blobBytes, acceptedEditRevision](const Result& result, std::uint64_t) {
+                // 事务回执已回到 UI 线程：先结束进度行，避免下面的提示框弹出时进度仍在转动。
+                if (m_applyProgressStrip != nullptr)
+                {
+                    m_applyProgressStrip->finish();
+                }
                 const auto& applyResult = result.apply;
                 if (!applyResult.ok)
                 {
@@ -7020,8 +7050,23 @@ private:
                 }
                 updateStatusLabel();
                 return true;
-            }, [this](std::exception_ptr) { controlOperationFailed(); });
-        if (ticket == 0) updateControlActions();
+            }, [this](std::exception_ptr) {
+                // 后台事务异常：结束进度行后沿用原有失败处理。
+                if (m_applyProgressStrip != nullptr)
+                {
+                    m_applyProgressStrip->finish();
+                }
+                controlOperationFailed();
+            });
+        if (ticket == 0)
+        {
+            // 提交失败（忙或已关闭）：事务没有开始，立即结束进度行。
+            if (m_applyProgressStrip != nullptr)
+            {
+                m_applyProgressStrip->finish();
+            }
+            updateControlActions();
+        }
     }
 
     void importConfigFromFile()
@@ -7232,6 +7277,7 @@ private:
     QPushButton* m_importButton = nullptr;
     QPushButton* m_exportButton = nullptr;
     QLabel* m_statusLabel = nullptr;
+    ks::ui::InlineProgressStrip* m_applyProgressStrip = nullptr; // m_applyProgressStrip：状态行下方的“应用规则”进度行（一次写入事务，忙碌滑块，不可取消）。
     QPushButton* m_addGroupButton = nullptr;
     QPushButton* m_removeGroupButton = nullptr;
     QPushButton* m_renameGroupButton = nullptr;

@@ -260,7 +260,7 @@ void ServiceDock::updateSummaryText()
     int crossCheckSkippedCount = 0;   // crossCheckSkippedCount：没有完成注册表交叉检查的服务数。
     int attentionHiddenByToggles = 0; // attentionHiddenByToggles：符合当前判定筛选、却被开关藏起的需关注服务数。
     bool runningToggleHides = false;  // runningToggleHides：“运行中”开关是否藏起了需关注服务。
-    bool autoStartToggleHides = false; // autoStartToggleHides：“自动启动”开关是否藏起了需关注服务。
+    bool autoStartToggleHides = false; // autoStartToggleHides：“仅自动启动”开关是否藏起了需关注服务。
 
     // runningOnly/autoStartOnly：两个状态开关的当前勾选，用于统计被它们藏起的需关注服务。
     const bool runningOnly = m_runningOnlyButton != nullptr && m_runningOnlyButton->isChecked();
@@ -402,7 +402,7 @@ void ServiceDock::updateSummaryText()
         // 与判定列“文件不存在”同一措辞（英文也保持一致），用户能把计数与判定对上。
         summary.breakdown << ks::i18n::sourceText(QStringLiteral("文件不存在 %1")).arg(fileMissingCount);
     }
-    // 勾选“运行中 / 自动启动”藏起了需关注服务：写明条数和开关名，不替用户改开关。
+    // 勾选“运行中 / 仅自动启动”藏起了需关注服务：写明条数和开关名，不替用户改开关。
     if (attentionHiddenByToggles > 0)
     {
         // toggleNames：藏起需关注服务的开关名，与工具栏开关文字相同。
@@ -413,7 +413,7 @@ void ServiceDock::updateSummaryText()
         }
         if (autoStartToggleHides)
         {
-            toggleNames << ks::i18n::sourceText(QStringLiteral("自动启动"));
+            toggleNames << ks::i18n::sourceText(QStringLiteral("仅自动启动"));
         }
         summary.breakdown << ks::i18n::sourceText(QStringLiteral("%1 项需关注因勾选“%2”未显示"))
             .arg(QString::number(attentionHiddenByToggles), toggleNames.join(QStringLiteral(" / ")));

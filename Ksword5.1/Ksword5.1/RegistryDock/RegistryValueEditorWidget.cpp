@@ -15,6 +15,7 @@ const ks::ui::PageNavigationTabDefinition kRegistryValueNavigation[] = {
 #include "../UI/MemoryWorkbench/HexView.h"
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/PageTour.h" // ks::ui::InstallPageTourHost：值编辑弹窗的逐页首次引导
 #include "../Internationalization/LanguageManager.h"
 #include "../theme.h"
 
@@ -263,6 +264,8 @@ RegistryValueEditorWidget::RegistryValueEditorWidget(QWidget* parent) : QWidget(
     m_tabs->setMinimumSize(0, 0);
     m_tabs->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     m_typedPages = new QStackedWidget(m_tabs);
+    // 逐页引导页 id：值编辑弹窗（宿主键 registry_value_editor）按标签页的这一属性判断当前页。
+    m_typedPages->setProperty("ks_page_tour_id", QStringLiteral("data"));
     auto* textPage = new QWidget(m_typedPages);
     auto* textLayout = new QVBoxLayout(textPage);
     textLayout->setContentsMargins(0, 0, 0, 0);
@@ -319,6 +322,8 @@ RegistryValueEditorWidget::RegistryValueEditorWidget(QWidget* parent) : QWidget(
     m_navigationTabs.add(kRegistryValueNavigation[0], m_tabs, m_typedPages);
 
     auto* rawPage = new QWidget(m_tabs);
+    // 逐页引导页 id：原始字节页。
+    rawPage->setProperty("ks_page_tour_id", QStringLiteral("raw"));
     auto* rawLayout = new QVBoxLayout(rawPage);
     rawLayout->setContentsMargins(0, 0, 0, 0);
     auto* fileTools = new QHBoxLayout;
@@ -350,6 +355,8 @@ RegistryValueEditorWidget::RegistryValueEditorWidget(QWidget* parent) : QWidget(
     m_navigationTabs.add(kRegistryValueNavigation[1], m_tabs, rawPage);
 
     auto* comparePage = new QWidget(m_tabs);
+    // 逐页引导页 id：修改对照页。
+    comparePage->setProperty("ks_page_tour_id", QStringLiteral("compare"));
     auto* compareLayout = new QVBoxLayout(comparePage);
     compareLayout->setContentsMargins(0, 0, 0, 0);
     auto* compareSplit = new QSplitter(Qt::Vertical, comparePage);
@@ -999,6 +1006,17 @@ ks::ui::PageNavigationCatalog RegistryValueEditorWidget::navigationCatalog(const
 QWidget* RegistryValueEditorWidget::activateNavigationDescriptor(const QString& id)
 {
     return m_navigationTabs.activate(id, navigationCatalog(this));
+}
+
+void RegistryValueEditorWidget::installPageTourHost(QWidget* window)
+{
+    // 输入：承载本编辑器的弹窗；处理：以编辑方式标签页为切页来源登记逐页引导宿主；返回：无。
+    if (window == nullptr || m_tabs == nullptr)
+    {
+        return;
+    }
+    // 三个标签页在构造时已登记页 id（data / raw / compare），宿主按当前标签页取 id。
+    ks::ui::InstallPageTourHost(window, QStringLiteral("registry_value_editor"), { m_tabs });
 }
 namespace { const bool kRegistryValueNavigationRegistered =
     ks::ui::RegisterTypedPageNavigationCatalog<RegistryValueEditorWidget>(QStringLiteral("registry.value_editor")); }

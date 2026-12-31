@@ -578,7 +578,8 @@ ContextMenuCleanerTab::ShellTransactionResult ContextMenuCleanerTab::restoreUrlB
 void ContextMenuCleanerTab::restoreLastUrlBindingBackup()
 {
     if (!beginShellAction()) return;
-    submitShellTransaction([]() { return restoreUrlBindingBackupValue(); },
+    submitShellTransaction(QStringLiteral("正在恢复 URL 绑定"),
+        []() { return restoreUrlBindingBackupValue(); },
         [this](const ShellTransactionResult& result) {
         refreshArea(MenuArea::UrlBinding);
         if (result.stage != ShellTransactionStage::Completed || !result.error.isEmpty())

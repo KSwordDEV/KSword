@@ -285,6 +285,8 @@ void SettingsDock::initializeMcpTab()
         QApplication::clipboard()->setText(m_mcpInstallPromptViewer->text()); // 只复制规范正文。
     });
     refreshMcpInstallPrompt();
+    // 逐页引导页 id：MCP（objectName settings_mcp_page 保持不变，页 id 用动态属性登记）。
+    m_mcpTab->setProperty("ks_page_tour_id", QStringLiteral("mcp"));
     m_tabWidget->addTab(m_mcpTab, QStringLiteral("MCP"));
     language.bindTab(m_tabWidget, m_mcpTab, QStringLiteral("settings.tab.mcp"), QStringLiteral("MCP"));
 

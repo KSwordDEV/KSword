@@ -255,7 +255,9 @@ void ProcessDetailWindow::executeTerminateProcessComboAction()
     }
 
         return DetailActionResult{processExited, actionDetailStream.str()};
-    });
+    }, false, {},
+        process_progress_strips::detail_strip_keys::kTerminate,
+        m_executeTerminateActionButton);
 }
 
 void ProcessDetailWindow::executeSetPriorityActionById(const int priorityActionId)

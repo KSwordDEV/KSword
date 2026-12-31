@@ -27,6 +27,7 @@ namespace ks::ui
 {
     class BinaryOverviewBar;
     class InlineProgressStrip;
+    class NumericValueEdit;
     class SnapshotWorkbenchWidget;
 }
 
@@ -190,10 +191,10 @@ private:
     bool m_analysisArchitectureInitialized = false;
     bool m_analysisLoading = false;
 
-    QLabel* m_offsetLabel = nullptr; // m_offsetLabel：文件偏移字段标题。
-    QLineEdit* m_offsetEdit = nullptr; // m_offsetEdit：十进制/十六进制文件偏移。
+    QLabel* m_offsetLabel = nullptr; // m_offsetLabel：文件偏移字段标题（由字段行表单创建，语言切换时改写文字）。
+    ks::ui::NumericValueEdit* m_offsetEdit = nullptr; // m_offsetEdit：文件偏移，默认十进制，0x 开头按十六进制。
     QPushButton* m_fillAnalysisOffsetButton = nullptr; // m_fillAnalysisOffsetButton：把分析页当前偏移填进偏移框的图标按钮。
-    QLabel* m_replacementLabel = nullptr; // m_replacementLabel：替换字节字段标题。
+    QLabel* m_replacementLabel = nullptr; // m_replacementLabel：替换字节字段标题（由字段行表单创建）。
     QLineEdit* m_replacementEdit = nullptr; // m_replacementEdit：十六进制替换内容。
     QCheckBox* m_backupCheckBox = nullptr; // m_backupCheckBox：是否保留时间戳备份。
     QCheckBox* m_riskCheckBox = nullptr; // m_riskCheckBox：最终确认前的风险核对。

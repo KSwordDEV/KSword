@@ -488,6 +488,8 @@ void KernelDock::initializeSsdtTab()
     m_ssdtToolLayout->setSpacing(6);
 
     m_refreshSsdtButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_ssdtPage);
+    // 逐页引导目标：SSDT 刷新按钮。
+    m_refreshSsdtButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_ssdt_refresh"));
     m_refreshSsdtButton->setToolTip(kernelText("kernel.ssdt.toolbar.refresh.tooltip", QStringLiteral("刷新 SSDT 遍历结果")));
     m_refreshSsdtButton->setStyleSheet(blueButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshSsdtButton);
@@ -498,6 +500,8 @@ void KernelDock::initializeSsdtTab()
             "kernel.ssdt.toolbar.restore",
             QStringLiteral("恢复选中槽位")),
         m_ssdtPage);
+    // 逐页引导目标：SSDT 恢复选中槽位按钮。
+    m_restoreSsdtButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_ssdt_restore"));
     m_restoreSsdtButton->setToolTip(ssdtRestoreToolTip());
     m_restoreSsdtButton->setStyleSheet(blueButtonStyle());
     m_restoreSsdtButton->setEnabled(false);

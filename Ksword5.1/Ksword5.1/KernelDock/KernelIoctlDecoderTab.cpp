@@ -272,6 +272,8 @@ void KernelIoctlDecoderTab::initializeUi()
         &inputForm);
 
     m_codeEdit = new QLineEdit(inputGroup);
+    // 逐页引导目标：控制码输入框。
+    m_codeEdit->setProperty("ks_tour_target", QStringLiteral("ks_kernel_ioctl_code"));
     // 解码输入与四个只读结果均为普通字段，位图的专业绘制与独立横向滚动保留。
     ks::ui::StyleStandaloneInput(m_codeEdit);
     m_codeEdit->setClearButtonEnabled(true);
@@ -300,6 +302,8 @@ void KernelIoctlDecoderTab::initializeUi()
         kernelText("kernel.ioctl_decoder.group.fields", QStringLiteral("控制码字段")),
         QStringLiteral("按 CTL_CODE 宏拆出四段，只读；括号内为十进制值"),
         &fieldForm);
+    // 逐页引导目标：控制码字段分区。
+    decoderGroup->setProperty("ks_tour_target", QStringLiteral("ks_kernel_ioctl_fields"));
 
     // createOutputEdit 统一生成不可编辑结果框，避免四个字段出现不一致的主题状态。
     const auto createOutputEdit = [decoderGroup]() -> QLineEdit*

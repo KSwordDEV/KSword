@@ -317,6 +317,23 @@ jobs:
             throw 'HVM control-arithmetic unit tests failed.'
           }
 
+      # 驱动重命名注册表值是“写新名、删旧名”，同名请求会删掉整个值。这里用记录式
+      # 假传输编译生产客户端：被拒绝的请求不发 IOCTL，驱动的拒绝状态原样传给调用方。
+      - name: Run R0 registry client regressions
+        run: python -B tools/test_registry_driver_client.py
+
+      - name: Run R3 registry rename fixture
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath |
+            Select-Object -First 1
+          if (-not $vsPath) { throw 'Could not locate the x64 MSVC toolset.' }
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+          # 注册表 API 全部替换为假实现，不改动真实键；检查目标被占用或无法确认时不写入也不删除。
+          cmd /c "`"$vcvars`" >nul && python -B tools\test_ksword_cli_r3_registry.py"
+          if ($LASTEXITCODE -ne 0) { throw 'R3 registry rename fixture failed.' }
+
       - name: Run captured navigation identity regressions
         shell: pwsh
         run: |

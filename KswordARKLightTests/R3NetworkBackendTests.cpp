@@ -162,6 +162,21 @@ int RunR3BackendTests() {
         const auto renamed = ks::r3::registry::RenameRegistryValue(testKey, L"original", L"renamed");
         suite.expect(renamed.success && !ks::r3::registry::ReadRegistryValue(testKey, L"original").success, L"registry value rename preserves copy/delete semantics");
         suite.expect(ks::r3::registry::ReadRegistryValue(testKey, L"renamed").data == payload, L"renamed value payload retained");
+        // 新名称已被另一个值占用时必须拒绝，两个值都保持原样；大小写不同也算占用。
+        const std::vector<std::uint8_t> occupiedPayload = {0x01, 0x02};
+        suite.expect(ks::r3::registry::WriteRegistryValue(testKey, L"occupied", REG_BINARY, occupiedPayload).success, L"own occupied target written");
+        for (const std::wstring& target : {std::wstring(L"occupied"), std::wstring(L"OCCUPIED")}) {
+            const auto refused = ks::r3::registry::RenameRegistryValue(testKey, L"renamed", target);
+            suite.expect(!refused.success && !refused.partial && refused.win32Error == ERROR_ALREADY_EXISTS && !refused.statusText.empty(), L"registry value rename refuses an existing target");
+            const auto occupied = ks::r3::registry::ReadRegistryValue(testKey, L"occupied");
+            suite.expect(occupied.success && occupied.valueType == REG_BINARY && occupied.data == occupiedPayload, L"refused rename keeps the existing target");
+            suite.expect(ks::r3::registry::ReadRegistryValue(testKey, L"renamed").data == payload, L"refused rename keeps the source value");
+        }
+        // 默认值未设置时可以作为目标；设置之后同样算占用。
+        suite.expect(ks::r3::registry::RenameRegistryValue(testKey, L"occupied", L"").success, L"unset default value accepts a rename");
+        const auto refusedDefault = ks::r3::registry::RenameRegistryValue(testKey, L"renamed", L"");
+        suite.expect(!refusedDefault.success && refusedDefault.win32Error == ERROR_ALREADY_EXISTS, L"set default value refuses a rename");
+        suite.expect(ks::r3::registry::ReadRegistryValue(testKey, L"").data == occupiedPayload, L"refused rename keeps the default value");
         suite.expect(ks::r3::registry::DeleteRegistryValue(testKey, L"renamed").success, L"own temporary value deleted");
         suite.expect(ks::r3::registry::DeleteRegistryKey(testKey).success, L"own temporary key cleaned up");
     }

@@ -3,6 +3,7 @@
 #include "../UI/PageControlStyle.h"
 #include "../UI/DetailDialogChrome.h"
 #include "../UI/DetailPresentation.h"
+#include "../UI/PageTour.h"
 #include "../UI/StructuredFieldView.h"
 
 #include "../UI/MemoryWorkbench/HexView.h"
@@ -190,10 +191,17 @@ namespace network_dock_detail
                     ? QStringLiteral("R0 WFP ALE 流事件不包含 packet payload") : buildPayloadAsciiPreviewText(packetRecord));
                 auto* metadataSource = new ks::ui::StructuredFieldView(detailTabWidget);
                 metadataSource->setDocument(metadata);
-                detailTabWidget->addTab(ks::ui::CreateDetailFieldProjection(metadataSource, detailTabWidget), QStringLiteral("常规信息"));
+                // generalPage：常规信息页（字段卡片），同时作为逐页引导的页面与目标。
+                QWidget* generalPage = ks::ui::CreateDetailFieldProjection(metadataSource, detailTabWidget);
+                // 逐页引导目标：常规信息字段区；页 id 为 general。
+                generalPage->setProperty("ks_tour_target", QStringLiteral("ks_packet_detail_fields"));
+                generalPage->setProperty("ks_page_tour_id", QStringLiteral("general"));
+                detailTabWidget->addTab(generalPage, QStringLiteral("常规信息"));
 
                 // 十六进制页：统一复用 ks::ui::HexView，功能与内存/文件模块保持一致。
                 QWidget* hexPage = new QWidget(detailTabWidget);
+                // 逐页引导页 id：十六进制页。
+                hexPage->setProperty("ks_page_tour_id", QStringLiteral("hex"));
                 QVBoxLayout* hexPageLayout = new QVBoxLayout(hexPage);
                 hexPageLayout->setContentsMargins(16, 16, 16, 16);
                 hexPageLayout->setSpacing(4);
@@ -208,6 +216,8 @@ namespace network_dock_detail
                 hexPageLayout->addWidget(hexHintLabel);
 
                 ks::ui::HexView* hexEditorWidget = new ks::ui::HexView(hexPage);
+                // 逐页引导目标：报文字节十六进制视图
+                hexEditorWidget->setProperty("ks_tour_target", QStringLiteral("ks_packet_detail_hex"));
                 hexEditorWidget->setEditable(false);
                 hexEditorWidget->setBytesPerRow(16);
                 if (!packetRecord.packetBytes.empty())
@@ -229,6 +239,8 @@ namespace network_dock_detail
                 rootLayout->addWidget(ks::ui::CreateDetailTabShell(detailTabWidget, this), 1);
                 ks::ui::InstallDetailWindowFramework(this);
                 ks::ui::ApplyDetailDialogChrome(this);
+                // 逐页首次引导：宿主键 packet_detail，按当前页签的 ks_page_tour_id 选择该页引导。
+                ks::ui::InstallPageTourHost(this, QStringLiteral("packet_detail"), {detailTabWidget});
             }
         };
     }

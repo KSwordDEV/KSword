@@ -3,14 +3,62 @@
 #include "RegistryWorkbenchAccess.h"
 #include "RegistryValueTransactions.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressRun.h" // ks::ui::EnsureInlineProgressSlot：键/值变更与文档操作共用的进度行
+#include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：共享页内进度行
 
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPointer>
+#include <QPushButton> // 命令按钮作为进度行锚点传入（QPushButton* → QWidget* 需要完整类型）
 #include <QTableWidget>
 #include <QTreeWidget>
 #include <QTimer>
+#include <QVBoxLayout>
+
+namespace
+{
+    // kMutationProgressSlot：编辑页命令行下方进度行的槽位标识，与文档操作（备份/导出/导入）共用同一条进度行。
+    constexpr const char* kMutationProgressSlot = "registry_document";
+    // kMutationProgressOwner：新建子键、读取完整值、重命名值/键这一类单次变更的所有者标签。
+    const QString kMutationProgressOwner = QStringLiteral("registry_mutation");
+
+    // beginMutationProgress 作用：在编辑页命令行下方的进度行开始一轮键/值变更（总量未知，显示忙碌滑块）。
+    // 调用方式：RegistryDock 成员函数提交读取或事务前在 UI 线程调用；收尾由 finishMutationProgress 完成
+    //           （updatePendingChanges 在 m_applyingChanges 复位后统一调用）。
+    // 传入：page / layout 为编辑页及其根布局；commandButton 为命令行中的按钮（进度行插在命令行下方）；
+    //       stageSource 为阶段中文源文。
+    // 传出：无；页面尚未构建完成时不显示进度。键/值变更不能中途停止，不提供取消。
+    void beginMutationProgress(QWidget* page, QVBoxLayout* layout, QWidget* commandButton, const QString& stageSource)
+    {
+        // commandRow：命令行容器，即按钮的父控件，它是编辑页布局的直接项。
+        QWidget* const commandRow = commandButton != nullptr ? commandButton->parentWidget() : nullptr;
+        // 命令行尚未创建时只查找已有进度行，避免把进度行追加到状态栏之后。
+        ks::ui::InlineProgressStrip* const strip = commandRow != nullptr
+            ? ks::ui::EnsureInlineProgressSlot(page, layout, commandRow, kMutationProgressSlot)
+            : ks::ui::FindInlineProgressSlot(page, kMutationProgressSlot);
+        if (strip == nullptr)
+        {
+            return;
+        }
+        // currentOwner：进度行当前的所有者；备份、导出、导入等文档操作占用时不抢占，只接管空闲或值列表读取。
+        const QString currentOwner = ks::ui::InlineProgressRunOwner(strip);
+        if (strip->isActive() && currentOwner != kMutationProgressOwner
+            && currentOwner != QStringLiteral("registry_value_list"))
+        {
+            return;
+        }
+        ks::ui::BeginInlineProgressRun(strip, kMutationProgressOwner, stageSource, 0);
+    }
+
+    // finishMutationProgress 作用：进度行仍属于键/值变更时收起它；文档操作已接管时不受影响。
+    // 传入：page 为编辑页。传出：无。
+    void finishMutationProgress(QWidget* page)
+    {
+        ks::ui::FinishInlineProgressOwner(ks::ui::FindInlineProgressSlot(page, kMutationProgressSlot),
+            kMutationProgressOwner);
+    }
+}
 
 ks::ui::AsyncOperation& RegistryDock::legacyMutationOperation()
 {
@@ -30,6 +78,7 @@ ks::ui::AsyncOperation& RegistryDock::legacyMutationOperation()
 
 void RegistryDock::finishLegacyMutation()
 {
+    // 变更进度行由随后的 updatePendingChanges 在 m_applyingChanges 复位后收起（本函数被夹具原样编译，不直接引用控件）。
     m_applyingChanges = false;
     updatePendingChanges();
     updateStatusBar(QStringLiteral("状态: 就绪"));
@@ -87,6 +136,7 @@ void RegistryDock::createSubKey()
     m_legacyMutationReceipt = false;
     updatePendingChanges();
     updateStatusBar(QStringLiteral("正在处理，请稍候…"));
+    beginMutationProgress(m_registryEditorPage, m_registryEditorLayout, m_importButton, QStringLiteral("正在检查子键"));
     operation.submit<Request, Result>({path, context}, [](const Request& request, const ks::ui::AsyncOperationToken&) {
         Result result;
         result.ok = RegistryWorkbenchAccess::keyExists(request.path, request.context, &result.exists, &result.error);
@@ -139,6 +189,7 @@ void RegistryDock::renameSelectedObject()
         m_legacyMutationReceipt = false;
         updatePendingChanges();
         updateStatusBar(QStringLiteral("正在处理，请稍候…"));
+        beginMutationProgress(m_registryEditorPage, m_registryEditorLayout, m_importButton, QStringLiteral("正在读取原值"));
         operation.submit<ReadRequest, ReadResult>({path, oldName, context},
             [](const ReadRequest& request, const ks::ui::AsyncOperationToken&) {
                 ReadResult result;
@@ -149,6 +200,8 @@ void RegistryDock::renameSelectedObject()
                 // Do not enter a modal loop while the controller is applying its own completion.
                 QTimer::singleShot(0, this, [this, path, oldName, context, read] {
                     const QPointer<RegistryDock> alive(this);
+                    // 读取已结束：输入新名称的对话框弹出前先收起读取进度行。
+                    finishMutationProgress(m_registryEditorPage);
                     if (!read.ok || !read.original.exists || !read.original.complete)
                     {
                         finishLegacyMutation();
@@ -169,6 +222,7 @@ void RegistryDock::renameSelectedObject()
                     struct Result { bool renamed = false; RegistryValueRenameResult receipt; };
                     m_legacyMutationReceipt = false;
                     updateStatusBar(QStringLiteral("正在处理，请稍候…"));
+                    beginMutationProgress(m_registryEditorPage, m_registryEditorLayout, m_importButton, QStringLiteral("正在重命名值"));
                     const auto ticket = legacyMutationOperation().submitTransaction<Request, Result>({path, oldName, newName, read.original, context},
                         [](const Request& request) {
                             Result result;
@@ -217,6 +271,8 @@ void RegistryDock::renameSelectedObject()
     m_legacyMutationReceipt = false;
     updatePendingChanges();
     updateStatusBar(QStringLiteral("正在处理，请稍候…"));
+    // 重命名键需要复制整棵子树再删除原键，大子树可能耗时数秒；事务进行中不能停止。
+    beginMutationProgress(m_registryEditorPage, m_registryEditorLayout, m_importButton, QStringLiteral("正在重命名键"));
     const auto ticket = operation.submitTransaction<Request, Result>({path, newName, context}, [](const Request& request) {
         Result result;
         result.renamed = RegistryWorkbenchAccess::renameKey(request.path, request.newName, request.context, &result.newPath, &result.error);
@@ -257,4 +313,21 @@ void RegistryDock::deleteSearchResultKey(const QString& inputPath,
     document.keys.append({path, true, {}});
     document.operationOrder.append({RegistryDocumentOperation::Kind::Key, 0});
     previewRegistryDocument(document, QStringLiteral("删除子树预览"), context.useR0);
+}
+
+// beginLegacyMutationProgress 作用：在编辑页命令行下方的进度行开始一轮键/值读取或变更（忙碌滑块，不提供取消）。
+// 调用方式：RegistryDock_Themed.cpp 调用 readLegacyValue 之前在 UI 线程调用；
+//           readLegacyValue / finishLegacyMutation 被夹具原样编译，进度行不能写在这两个函数里。
+// 传入：stageSource 为阶段中文源文。传出：无；文档操作占用进度行时不抢占。
+void RegistryDock::beginLegacyMutationProgress(const QString& stageSource)
+{
+    beginMutationProgress(m_registryEditorPage, m_registryEditorLayout, m_importButton, stageSource);
+}
+
+// finishLegacyMutationProgress 作用：进度行仍属于键/值变更时收起它；文档操作已接管时不受影响。
+// 调用方式：updatePendingChanges 在没有变更进行（m_applyingChanges 为 false）时调用，可重复调用。
+// 传入传出：无。
+void RegistryDock::finishLegacyMutationProgress()
+{
+    finishMutationProgress(m_registryEditorPage);
 }

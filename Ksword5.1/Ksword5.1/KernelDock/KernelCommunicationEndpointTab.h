@@ -25,6 +25,11 @@ class QTableWidget;
 class QTableWidgetItem;
 class QTimer;
 
+namespace ks::ui
+{
+    class InlineProgressStrip; // 页内进度行（工具栏下方），定义见 UI/InlineProgressStrip.h。
+}
+
 class KernelCommunicationEndpointTab final : public QWidget
 {
 public:
@@ -61,6 +66,7 @@ private:
     QPushButton* m_refreshButton = nullptr;
     QLineEdit* m_filterEdit = nullptr;
     QLabel* m_statusLabel = nullptr;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：工具栏下方的刷新进度行（根目录 → RPC Control 两阶段），跨多次刷新复用。
     QTableWidget* m_table = nullptr;
     QTimer* m_filterTimer = nullptr;
     std::array<QTableWidgetItem*, 5> m_diagnosticItems{};

@@ -561,8 +561,8 @@ void PoolAllocationAnalysisWidget::pollJobs() {
     }
     if(!m_readJob&&!m_resolveJob&&(!m_projectionJob||m_projectionJob->done.load(std::memory_order_acquire))&&
         (!isVisible()||m_publishedVersion==m_projectionVersion) && !m_areaJob)m_poll->stop();
-    // 回放已结束且表格已发布（或没有结果可发布）：本次分析完成，进度行收起。
-    if (!m_readJob && (!m_result || m_publishedVersion == m_projectionVersion)) {
+    // 回放已结束、表格已发布（或没有结果可发布）且没有符号解析在进行：本次操作完成，进度行收起。
+    if (!m_readJob && !m_resolveJob && (!m_result || m_publishedVersion == m_projectionVersion)) {
         if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, poolProgressKey())) {
             if (strip->isActive()) {
                 strip->finish();
@@ -657,6 +657,12 @@ void PoolAllocationAnalysisWidget::resolveStack() {
             job->done.store(true, std::memory_order_release);
         }).detach();
     } catch (...) { job->done.store(true, std::memory_order_release); }
+    // 进度行：本地符号解析不报告逐帧进度，显示忙碌滑块与用时；停止按钮与“取消分析”同一路径。
+    // 解析只在没有回放任务时开始，进度行此时空闲，不会打断 ETL 分析的阶段显示。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, poolProgressKey()))
+    {
+        strip->start(QStringLiteral("正在解析本地符号"));
+    }
     m_poll->start(); updateSummary(); updateControls();
 }
 void PoolAllocationAnalysisWidget::updateControls() {

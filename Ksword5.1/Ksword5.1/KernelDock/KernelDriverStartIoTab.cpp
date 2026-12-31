@@ -88,6 +88,8 @@ void KernelDriverStartIoTab::initializeUi()
     m_refreshButton = new QPushButton(
         kernelText("kernel.start_io.refresh", QStringLiteral("刷新 StartIo")),
         this);
+    // 逐页引导目标：DriverStartIo 刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_start_io_refresh"));
     m_refreshButton->setStyleSheet(buttonStyle());
     m_filterEdit = new QLineEdit(this);
     ks::ui::StyleSearchField(m_filterEdit);

@@ -543,6 +543,12 @@ private:
     // 传出：无。
     void requestHandleDetailRefresh(bool forceRefresh);
 
+    // syncHandleDetailBusyIndicators 作用：
+    // - 按句柄详情查询是否仍在后台执行，同步任务卡片（忙碌状态）与对象头页进度行。
+    // 调用方法：requestHandleDetailRefresh 登记的控制器状态回调内调用。
+    // 传入传出：无。
+    void syncHandleDetailBusyIndicators();
+
     // applyHandleDetailRefreshResult 作用：
     // - 在主线程应用句柄详情异步结果；
     // - 回填详情表和状态文本。

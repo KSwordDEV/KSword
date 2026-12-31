@@ -357,6 +357,8 @@ namespace
         addTargetKindOptions(widgets.kindCombo);
         form->addField(QStringLiteral("匹配方式"), widgets.kindCombo);
         widgets.targetEdit = new QLineEdit(owner);
+        // 逐页引导目标：进程保护目标输入框。
+        widgets.targetEdit->setProperty("ks_tour_target", QStringLiteral("ks_callback_intercept_protect_target"));
         widgets.targetEdit->setPlaceholderText(
             kernelText("kernel.callback.intercept.process_protect.target_placeholder",
                 QStringLiteral("受保护目标：映像名 notepad.exe / PID 1234 / 完整路径 C:\\Windows\\notepad.exe")));
@@ -557,6 +559,8 @@ namespace
             kernelText("kernel.callback.intercept.process_protect.ux.apply_tip",
                 QStringLiteral("把开关、规则和信任项一次下发到驱动")),
             ks::ui::FlatButtonTone::Accent);
+        // 逐页引导目标：进程保护应用到驱动按钮。
+        widgets.applyButton->setProperty("ks_tour_target", QStringLiteral("ks_callback_intercept_protect_apply"));
 
         // 2) 刷新：只读取驱动当前配置与计数。
         widgets.refreshButton = createPageButton(

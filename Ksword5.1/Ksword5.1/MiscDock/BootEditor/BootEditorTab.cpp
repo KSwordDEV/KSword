@@ -1,6 +1,8 @@
 #include "BootEditorTab.h"
 #include "BootEditorSearchText.h"
 #include "../../UI/AsyncOperation.h"
+#include "../../UI/InlineProgressStrip.h"
+#include "../../UI/InlineProgressRun.h"
 #include "../../Internationalization/LanguageManager.h"
 #include "../../UI/TableContextMenu.h"
 #include "../../UI/FlowLayout.h"
@@ -211,10 +213,20 @@ BootEditorTab::BootEditorTab(QWidget* parent)
     // - 状态栏保持 initializeUi 写入的“尚未加载”，语义与真实状态一致。
     initializeUi();
     initializeConnections();
+
+    // 进度行：插在顶部工具栏下方，默认隐藏不占位；左右留白与底部状态行一致。
+    // 只读枚举与 bcdedit 命令批次共用这一条，各自用轮次号收尾，旧轮次不会隐藏新轮次。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    m_progressStrip->setContentsMargins(16, 0, 16, 0);
+    const int toolbarIndex = m_rootLayout->indexOf(m_toolbarWidget);
+    m_rootLayout->insertWidget(toolbarIndex >= 0 ? toolbarIndex + 1 : 0, m_progressStrip, 0);
+
     m_commandOperation = new ks::ui::AsyncOperation(this);
     m_commandOperation->setStateChangedCallback([this]() {
         if (m_commandPending && !m_commandOperation->isInFlight())
         {
+            // 命令批次未返回回执就结束：按所有者收起本批次的进度行。
+            ks::ui::FinishInlineProgressOwner(m_progressStrip, QStringLiteral("boot_command"));
             setBcdCommandBusy(false);
             m_statusLabel->setText(ks::i18n::text(QStringLiteral("misc.async.receipt_missing"), QStringLiteral("后台任务未返回有效回执，请刷新状态。")));
         }
@@ -268,6 +280,8 @@ void BootEditorTab::initializeToolbar()
 {
     // 顶部工具栏主要承载“高频全局操作”。
     m_toolbarWidget = new QWidget(this);
+    // 逐页引导目标：顶部引导项操作工具栏（导出、导入、删除、设为默认等）。
+    m_toolbarWidget->setProperty("ks_tour_target", QStringLiteral("ks_boot_toolbar"));
     // 控件间距 8px、行距 6px；宽度不够时整项换到下一行，按钮文字不被裁切。
     m_toolbarLayout = new ks::ui::FlowLayout(m_toolbarWidget, 0, 8, 6);
     m_toolbarLayout->setContentsMargins(16, 12, 16, 12);

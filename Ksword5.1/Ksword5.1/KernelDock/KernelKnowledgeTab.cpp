@@ -6,6 +6,8 @@
 #include "../UI/ThemeBinding.h"
 #include "../UI/StructuredFieldView.h"
 #include "../UI/DetailPresentation.h"
+#include "../UI/InlineProgressStrip.h" // 页内进度行：采集专题证据时在文章工具行下方显示忙碌滑块。
+#include "KernelScanProgress.h"        // 页内进度代次：只结束属于本轮采集的进度行。
 
 #include "KernelKnowledgeCatalog.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
@@ -154,6 +156,8 @@ void KernelKnowledgeTab::initializeUi()
     directoryLayout->setSpacing(6);
 
     m_searchEdit = new QLineEdit(directoryPanel);
+    // 逐页引导目标：专题搜索框。
+    m_searchEdit->setProperty("ks_tour_target", QStringLiteral("ks_kernel_knowledge_search"));
     // 知识目录树筛选保留后续加载的具体提示和条目过滤。
     ks::ui::StyleSearchField(m_searchEdit);
     m_searchEdit->setClearButtonEnabled(true);
@@ -173,6 +177,8 @@ void KernelKnowledgeTab::initializeUi()
     directoryLayout->addLayout(filterLayout);
 
     m_topicTree = new QTreeWidget(directoryPanel);
+    // 逐页引导目标：专题目录树。
+    m_topicTree->setProperty("ks_tour_target", QStringLiteral("ks_kernel_knowledge_topics"));
     m_topicTree->setColumnCount(2);
     m_topicTree->setRootIsDecorated(true);
     m_topicTree->setUniformRowHeights(true);
@@ -217,6 +223,8 @@ void KernelKnowledgeTab::initializeUi()
     m_evidenceButton = new QToolButton(articlePanel);
     m_evidenceButton->setIcon(QIcon(QStringLiteral(":/Icon/process_refresh.svg")));
     m_routeButton = new QToolButton(articlePanel);
+    // 逐页引导目标：打开相关页按钮。
+    m_routeButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_knowledge_route"));
     m_routeButton->setIcon(QIcon(QStringLiteral(":/Icon/process_details.svg")));
     m_referenceButton = new QToolButton(articlePanel);
     m_referenceButton->setIcon(QIcon(QStringLiteral(":/Icon/codeeditor_open.svg")));
@@ -238,6 +246,11 @@ void KernelKnowledgeTab::initializeUi()
     }
     ks::ui::NormalizeToolbarRow(articleToolLayout);
     articleLayout->addLayout(articleToolLayout);
+
+    // 证据采集进度行：紧贴文章工具行下方，默认隐藏不占位；采集是一次只读查询，显示忙碌滑块。
+    // 查询中途无法停止，因此不提供取消；切换专题时旧结果被丢弃，进度行随之结束。
+    m_evidenceProgressStrip = new ks::ui::InlineProgressStrip(articlePanel);
+    articleLayout->addWidget(m_evidenceProgressStrip, 0);
 
     m_articleView = new QTextBrowser(articlePanel);
     m_articleView->setOpenExternalLinks(false);
@@ -541,6 +554,8 @@ void KernelKnowledgeTab::showTopic(const int topicIndex)
     if (topicIndex < 0 || topicIndex >= static_cast<int>(topicCatalog.size()))
     {
         ++m_evidenceGeneration;
+        // 旧专题的采集结果将被丢弃：同时结束它的进度行，避免空白文章下仍显示“正在采集”。
+        ksword::kernel_progress::finishStripRun(m_evidenceProgressStrip, m_evidenceProgressGeneration);
         m_currentTopicIndex = -1;
         m_currentRouteId.clear();
         m_currentReferenceUrl.clear();
@@ -561,6 +576,8 @@ void KernelKnowledgeTab::showTopic(const int topicIndex)
     if (m_currentTopicIndex != topicIndex)
     {
         ++m_evidenceGeneration;
+        // 切换专题后旧采集结果不再展示：同时结束它的进度行。
+        ksword::kernel_progress::finishStripRun(m_evidenceProgressStrip, m_evidenceProgressGeneration);
     }
     m_currentTopicIndex = topicIndex;
     const TopicDefinition& topic = topicCatalog[static_cast<std::size_t>(topicIndex)];
@@ -722,8 +739,16 @@ void KernelKnowledgeTab::collectCurrentEvidence()
     m_evidenceButton->setEnabled(false);
     m_evidenceButton->setToolTip(uiText("evidence.collecting"));
 
+    // 页内进度：一次只读查询，没有可报告的计数，显示忙碌滑块（约 400ms 后才出现）。
+    // progressGeneration：本轮代次，同时记在成员里，切换专题时据此结束旧进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_evidenceProgressStrip,
+        QStringLiteral("正在采集专题证据"),
+        0);
+    m_evidenceProgressGeneration = progressGeneration;
+
     QPointer<KernelKnowledgeTab> guard(this);
-    std::thread([guard, generation, topicId, topicTitle]() mutable
+    std::thread([guard, generation, progressGeneration, topicId, topicTitle]() mutable
     {
         auto result = ksword::ark::DriverClient().queryResearchTopic(topicId);
         if (guard.isNull())
@@ -732,9 +757,15 @@ void KernelKnowledgeTab::collectCurrentEvidence()
         }
         QMetaObject::invokeMethod(
             qApp,
-            [guard, generation, topicId, topicTitle, result = std::move(result)]() mutable
+            [guard, generation, progressGeneration, topicId, topicTitle, result = std::move(result)]() mutable
             {
-                if (guard.isNull() || guard->m_evidenceGeneration != generation)
+                if (guard.isNull())
+                {
+                    return;
+                }
+                // 结果已回到 UI 线程：无论是否过期都结束属于本轮的进度行（已被新一轮取代时自动忽略）。
+                ksword::kernel_progress::finishStripRun(guard->m_evidenceProgressStrip, progressGeneration);
+                if (guard->m_evidenceGeneration != generation)
                 {
                     return;
                 }

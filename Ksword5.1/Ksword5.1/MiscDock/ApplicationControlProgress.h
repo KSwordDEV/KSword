@@ -5,8 +5,8 @@
 // 作用：
 // 1) 应用控制页的进度显示辅助：刷新阶段、文件诊断阶段的中文源文与阶段数；
 // 2) RefreshRunFlag：一次后台刷新的取消标记，由 UI 线程置位、后台线程在阶段之间读取；
-// 3) ToolbarProgressPresenter：决定页面顶部进度行当前显示“配置写入”还是“刷新阶段”，
-//    两者同时进行时优先显示配置写入，写入结束后无闪烁地切回刷新阶段；
+// 3) ToolbarProgressPresenter：决定页面顶部进度行当前显示“配置写入”“策略编辑读写”还是“刷新阶段”，
+//    同时进行时按 写入 > 策略编辑读写 > 刷新 的优先级显示，结束后无闪烁地切回下一项；
 // 4) 本模块不访问业务数据，也不调用 PowerShell，只驱动共享 InlineProgressStrip。
 //
 // 调用方式：
@@ -76,12 +76,25 @@ namespace ks::misc::application_control
         // endMutation：一次配置写入结束；若刷新仍在进行，进度行切回刷新阶段且不隐藏。
         void endMutation();
 
+        // beginPolicyTask：开始一次策略编辑流程中的后台读写（读取本地策略、读取或保存策略文件）。
+        // - 传入 stageSource：直接显示的阶段文字中文源文（如“正在读取 WDAC 策略文件”）；
+        //   cancelHandler：可选的取消动作，非空时显示取消按钮（UI 线程，最多一次）；
+        // - 同一时刻只有一个策略编辑流程，重复调用视为重新开始。
+        void beginPolicyTask(const QString& stageSource, std::function<void()> cancelHandler = {});
+        // endPolicyTask：策略编辑的后台读写结束（完成、取消或失败）；没有写入与刷新时隐藏进度行。
+        void endPolicyTask();
+
+        // setRefreshCancelToolTip：设置刷新取消按钮的说明（已翻译文字）；
+        // 进入刷新显示时套用，策略读写阶段改用默认说明；语言切换时由页面重新传入。
+        void setRefreshCancelToolTip(const QString& toolTip);
+
     private:
         // Mode：进度行当前展示的内容。
         enum class Mode
         {
             None,      // None：进度行隐藏。
             Refresh,   // Refresh：显示刷新阶段（可取消）。
+            Task,      // Task：显示策略编辑的后台读写（按需可取消）。
             Mutation   // Mutation：显示配置写入（不可取消）。
         };
 
@@ -98,5 +111,9 @@ namespace ks::misc::application_control
         int m_mutationCount = 0;                       // m_mutationCount：仍在进行的配置写入数量。
         bool m_refreshActive = false;                  // m_refreshActive：是否有刷新正在进行。
         bool m_refreshCanceling = false;               // m_refreshCanceling：本次刷新是否已请求取消。
+        QString m_refreshCancelToolTip;                // m_refreshCancelToolTip：刷新取消按钮的说明（已翻译），空表示默认说明。
+        std::function<void()> m_taskCancelHandler;     // m_taskCancelHandler：策略读写的取消动作，空表示不可取消。
+        QString m_taskStage;                           // m_taskStage：策略读写阶段文字的中文源文。
+        bool m_taskActive = false;                     // m_taskActive：是否有策略编辑的后台读写正在进行。
     };
 }

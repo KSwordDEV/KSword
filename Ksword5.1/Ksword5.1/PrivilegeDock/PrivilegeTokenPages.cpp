@@ -7,6 +7,8 @@
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/ImmutableValueTable.h"
 #include "../UI/ThemeStatusRole.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressRun.h"
 #include "../ksword/process/process_run_as.h"
 
 #include <TlHelp32.h>
@@ -669,13 +671,21 @@ namespace
         explicit TokenComparePage(QWidget* parent) : QWidget(parent)
         {
             auto* layout = new QVBoxLayout(this);
+            // targetSection：“对比对象”分区，A、B 两侧各一张单字段表单并排，比较后在字段下方显示已锁定的进程身份。
+            auto* targetSection = new QGroupBox(ks::i18n::sourceText(QStringLiteral("对比对象")), this);
+            auto* targetLayout = new QVBoxLayout(targetSection);
+            ks::ui::StyleParameterSection(targetSection);
+            ks::ui::SetParameterSectionDescription(targetSection,
+                QStringLiteral("选择两个进程，按 PID 与创建时间锁定后逐项对比"));
+            // selectors：两侧表单的横向容器，宽度平分；sideForms：A、B 两侧的字段表单。
             auto* selectors = new QHBoxLayout;
+            selectors->setContentsMargins(0, 0, 0, 0);
+            selectors->setSpacing(24);
+            ks::ui::ParameterForm* sideForms[2]{};
             for (int side = 0; side < 2; ++side)
             {
-                auto* form = new QVBoxLayout;
-                form->addWidget(new QLabel(side == 0 ? text("privilege.workbench.tokens.process_a", QStringLiteral("进程 A"))
-                    : text("privilege.workbench.tokens.process_b", QStringLiteral("进程 B")), this));
-                m_process[side] = new QComboBox(this);
+                sideForms[side] = new ks::ui::ParameterForm(targetSection);
+                m_process[side] = new QComboBox(sideForms[side]);
                 // 两侧进程选择器使用同一底面和箭头状态，保持比较列对齐。
                 ks::ui::StylePrimaryCombo(m_process[side]);
                 m_process[side]->setObjectName(side == 0 ? QStringLiteral("privilege_token_pid_a") : QStringLiteral("privilege_token_pid_b"));
@@ -685,11 +695,14 @@ namespace
                 m_process[side]->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
                 ks::ui::NormalizeToolbarControl(m_process[side]);
                 m_process[side]->lineEdit()->setPlaceholderText(text("privilege.workbench.tokens.pid_hint", QStringLiteral("选择进程或输入 PID")));
-                form->addWidget(m_process[side]);
-                m_identity[side] = new QLabel(this);
-                m_identity[side]->setWordWrap(true);
-                form->addWidget(m_identity[side]);
-                selectors->addLayout(form, 1);
+                sideForms[side]->addField(side == 0 ? text("privilege.workbench.tokens.process_a", QStringLiteral("进程 A"))
+                    : text("privilege.workbench.tokens.process_b", QStringLiteral("进程 B")), m_process[side],
+                    QStringLiteral("令牌来源进程，可从列表选择或直接输入 PID"));
+                // 身份行：整行次级说明，比较完成前没有内容，整行隐藏。
+                m_identityRow[side] = sideForms[side]->addNote(QString());
+                m_identity[side] = qobject_cast<QLabel*>(m_identityRow[side]->field());
+                m_identityRow[side]->setVisible(false);
+                selectors->addWidget(sideForms[side], 1);
                 connect(m_process[side], &QComboBox::currentIndexChanged, this, [this, side](int)
                 {
                     m_anchor[side] = 0;
@@ -701,7 +714,10 @@ namespace
                     m_snapshots[side] = {};
                 });
             }
-            layout->addLayout(selectors);
+            targetLayout->addLayout(selectors);
+            // 两侧标签列等宽，A、B 字段起点对齐。
+            ks::ui::ParameterForm::alignLabelColumns({ sideForms[0], sideForms[1] });
+            layout->addWidget(targetSection);
             auto* bar = new QHBoxLayout;
             m_refresh = new QPushButton(text("privilege.workbench.tokens.compare", QStringLiteral("刷新并对比")), this);
             m_refresh->setObjectName(QStringLiteral("privilege_token_compare"));
@@ -718,6 +734,10 @@ namespace
             bar->addWidget(m_search, 1); bar->addWidget(copy);
             ks::ui::NormalizeToolbarRow(bar);
             layout->addLayout(bar);
+            // 进度行：读取进程列表或两个令牌超过约 400ms 时显示阶段与用时；
+            // 令牌读取是单次系统调用序列，无法中途停止，不提供取消；默认隐藏不占位。
+            m_progress = new ks::ui::InlineProgressStrip(this);
+            layout->addWidget(m_progress);
             auto* legend = new QLabel(text("privilege.workbench.tokens.legend", QStringLiteral("SID 和权限属性按原始值对比；布尔值 1=是、0=否。完整性 RID：4096=低、8192=中、12288=高、16384=SYSTEM。不可读字段保留为未知。")), this);
             legend->setWordWrap(true); layout->addWidget(legend);
             m_table = valueTable(this, { TableHeader(QStringLiteral("privilege.workbench.tokens.field"), QStringLiteral("字段")),
@@ -764,8 +784,16 @@ namespace
             m_refresh->setEnabled(false);
             for (auto* process : m_process) process->setEnabled(false);
             const DWORD left = selectedPid(0), right = selectedPid(1);
-            async(this, []() { return processList(false); }, [this, left, right](const QJsonObject& result)
+            // listRun：读取进程列表的进度轮次（首次进入与手动更新都会显示）。
+            const quint64 listRun = ks::ui::BeginInlineProgressRun(
+                m_progress,
+                QStringLiteral("token_processes"),
+                QStringLiteral("正在读取进程列表"),
+                0);
+            async(this, []() { return processList(false); }, [this, left, right, listRun](const QJsonObject& result)
             {
+                // 列表已返回：先结束本轮进度行。
+                ks::ui::FinishInlineProgressRun(m_progress, listRun);
                 for (int side = 0; side < 2; ++side)
                 {
                     const DWORD wanted = side == 0 ? left : right;
@@ -809,12 +837,42 @@ namespace
             m_busy = true; m_refresh->setEnabled(false); m_processRefresh->setEnabled(false);
             m_status->setText(text("privilege.workbench.tokens.loading", QStringLiteral("正在查询两个进程的令牌...")));
             ks::ui::ApplyStatusRole(m_status, ks::ui::StatusRole::Info);
-            async(this, [a, b]()
+            // compareRun：本次对比的进度轮次；分两个阶段（令牌 A、令牌 B）显示。
+            const quint64 compareRun = ks::ui::BeginInlineProgressRun(
+                m_progress,
+                QStringLiteral("token_compare"),
+                QStringLiteral("正在读取令牌 A"),
+                0);
+            ks::ui::AsyncProgress firstStage; // firstStage：第 1 阶段（共 2 阶段）的进度描述。
+            firstStage.stageSource = QStringLiteral("正在读取令牌 A");
+            firstStage.stageIndex = 0;
+            firstStage.stageCount = 2;
+            m_progress->setProgress(firstStage);
+            // strip：后台只携带弱引用与轮次号，阶段更新回到 UI 线程后再核对。
+            const QPointer<ks::ui::InlineProgressStrip> strip(m_progress);
+            async(this, [a, b, strip, compareRun]()
             {
-                return QJsonObject{ { QStringLiteral("a"), ks::privilege::captureTokenSnapshot(a) },
-                    { QStringLiteral("b"), ks::privilege::captureTokenSnapshot(b) } };
-            }, [this, a, b, ea = expected[0], eb = expected[1]](const QJsonObject& result)
+                const QJsonObject snapshotA = ks::privilege::captureTokenSnapshot(a); // snapshotA：进程 A 的令牌快照。
+                // 令牌 A 读完：投递第 2 阶段；页面已关闭或轮次已变时 UI 线程丢弃该更新。
+                QMetaObject::invokeMethod(qApp, [strip, compareRun]()
+                {
+                    if (strip.isNull() || !ks::ui::IsInlineProgressRunCurrent(strip.data(), compareRun))
+                    {
+                        return;
+                    }
+                    ks::ui::AsyncProgress secondStage; // secondStage：第 2 阶段（共 2 阶段）的进度描述。
+                    secondStage.stageSource = QStringLiteral("正在读取令牌 B");
+                    secondStage.stageIndex = 1;
+                    secondStage.stageCount = 2;
+                    strip->setProgress(secondStage);
+                }, Qt::QueuedConnection);
+                const QJsonObject snapshotB = ks::privilege::captureTokenSnapshot(b); // snapshotB：进程 B 的令牌快照。
+                return QJsonObject{ { QStringLiteral("a"), snapshotA },
+                    { QStringLiteral("b"), snapshotB } };
+            }, [this, a, b, ea = expected[0], eb = expected[1], compareRun](const QJsonObject& result)
             {
+                // 两个令牌都已返回：先结束本轮进度行。
+                ks::ui::FinishInlineProgressRun(m_progress, compareRun);
                 const DWORD pids[2]{a, b};
                 const quint64 expectedValues[2]{ea, eb};
                 QStringList errors;
@@ -831,8 +889,13 @@ namespace
                     }
                     else if (actual) m_anchor[side] = actual;
                     m_snapshots[side] = snapshot;
-                    m_identity[side]->setText(QStringLiteral("PID %1 | %2\n%3").arg(pids[side]).arg(actual)
-                        .arg(metadata.value(QStringLiteral("imagePath")).toString()));
+                    if (m_identity[side] != nullptr)
+                    {
+                        m_identity[side]->setText(QStringLiteral("PID %1 | %2\n%3").arg(pids[side]).arg(actual)
+                            .arg(metadata.value(QStringLiteral("imagePath")).toString()));
+                    }
+                    // 比较后显示身份行，说明本次结果锁定的是哪个进程实例。
+                    m_identityRow[side]->setVisible(true);
                     const QString detail = errorText(snapshot);
                     if (!detail.isEmpty()) errors.append(QStringLiteral("%1: %2").arg(side == 0 ? QStringLiteral("A") : QStringLiteral("B")).arg(detail));
                     m_process[side]->setEnabled(true);
@@ -856,7 +919,8 @@ namespace
             m_table->setQuery(m_search->text().trimmed());
         }
         QComboBox* m_process[2]{};
-        QLabel* m_identity[2]{};
+        QLabel* m_identity[2]{}; // m_identity：A、B 两侧身份行的文字标签（整行说明的字段本身）。
+        ks::ui::ParameterFieldRow* m_identityRow[2]{}; // m_identityRow：A、B 两侧身份行句柄，比较前隐藏。
         quint64 m_anchor[2]{};
         QJsonObject m_snapshots[2];
         QPushButton *m_refresh = nullptr, *m_processRefresh = nullptr;
@@ -864,6 +928,7 @@ namespace
         QLineEdit* m_search = nullptr;
         ValueTable* m_table = nullptr;
         QLabel* m_status = nullptr;
+        ks::ui::InlineProgressStrip* m_progress = nullptr; // m_progress：进程列表读取与令牌对比共用的进度行。
         bool m_loaded = false, m_busy = false, m_listBusy = false;
     };
 
@@ -1004,6 +1069,8 @@ namespace
             auto* layout = new QVBoxLayout(this);
             auto* bar = new QHBoxLayout;
             m_refresh = new QPushButton(text("privilege.workbench.sessions.refresh", QStringLiteral("刷新登录会话")), this);
+            // 逐页引导目标：刷新登录会话按钮
+            m_refresh->setProperty("ks_tour_target", QStringLiteral("ks_privilege_sessions_refresh"));
             m_search = new QLineEdit(this);
             m_search->setPlaceholderText(text("privilege.workbench.sessions.search", QStringLiteral("搜索账号、SID 或登录 LUID")));
             m_search->setObjectName(QStringLiteral("privilege_logon_account_search"));
@@ -1013,6 +1080,9 @@ namespace
             bar->addWidget(m_refresh); bar->addWidget(m_search, 1); bar->addWidget(all); bar->addWidget(sidCopy);
             ks::ui::NormalizeToolbarRow(bar);
             layout->addLayout(bar);
+            // 进度行：查询登录会话并逐个读取进程令牌超过约 400ms 时显示；查询无法中途停止，不提供取消。
+            m_progress = new ks::ui::InlineProgressStrip(this);
+            layout->addWidget(m_progress);
             auto* note = new QLabel(text("privilege.workbench.sessions.note", QStringLiteral("进程按令牌 AuthenticationId 关联登录 LUID。终端会话编号仅用于显示；无法读取令牌的进程单独标明。选中登录会话筛选进程，双击进程打开详情。")), this);
             note->setWordWrap(true); layout->addWidget(note);
             auto* split = new QSplitter(Qt::Vertical, this);
@@ -1132,8 +1202,16 @@ namespace
             if (!requestOwner) return;
             ks::ui::ApplyStatusRole(m_status, ks::ui::StatusRole::Info);
             if (!requestOwner) return;
-            async(this, []() { return prepareSessions(sessionsSnapshot()); }, [this](const SessionsValue& result)
+            // sessionsRun：本次会话查询的进度轮次（首次进入与手动刷新都会显示）。
+            const quint64 sessionsRun = ks::ui::BeginInlineProgressRun(
+                m_progress,
+                QStringLiteral("sessions_refresh"),
+                QStringLiteral("正在读取登录会话与进程令牌"),
+                0);
+            async(this, []() { return prepareSessions(sessionsSnapshot()); }, [this, sessionsRun](const SessionsValue& result)
             {
+                // 查询已返回：先结束本轮进度行。
+                ks::ui::FinishInlineProgressRun(m_progress, sessionsRun);
                 const QPointer<QWidget> alive(this);
                 retireTokenValue(std::move(m_data)); m_data = result;
                 ++m_dataRevision;
@@ -1209,6 +1287,7 @@ namespace
         QLineEdit *m_search = nullptr, *m_processSearch = nullptr;
         ValueTable *m_sessions = nullptr, *m_processes = nullptr;
         QLabel *m_status = nullptr, *m_selectedLabel = nullptr;
+        ks::ui::InlineProgressStrip* m_progress = nullptr; // m_progress：刷新登录会话期间的进度行，位于工具行下方。
         SessionsValue m_data = std::make_shared<const SessionData>();
         quint64 m_summaryRevision = 0, m_dataRevision = 0;
         QString m_selected, m_pendingAccount;
@@ -1320,6 +1399,8 @@ namespace
                 QStringLiteral("程序会立即运行，请只启动可信的程序"),
                 &targetForm);
             m_image = new QLineEdit(this);
+            // 逐页引导目标：要启动的程序路径输入框
+            m_image->setProperty("ks_tour_target", QStringLiteral("ks_privilege_launch_image"));
             // 身份启动字段属于普通参数输入，复用共享尺寸和热主题，不接管启动逻辑。
             ks::ui::StyleStandaloneInput(m_image);
             m_image->setPlaceholderText(text("privilege.workbench.launch.image_hint", QStringLiteral("可执行文件的完整路径（.exe）")));
@@ -1354,6 +1435,8 @@ namespace
                 QStringLiteral("以所选身份的环境在当前桌面启动，实际身份以启动后的令牌为准"),
                 &identityForm);
             m_mode = new QComboBox(this);
+            // 逐页引导目标：请求身份下拉框
+            m_mode->setProperty("ks_tour_target", QStringLiteral("ks_privilege_launch_identity"));
             ks::ui::StylePrimaryCombo(m_mode);
             m_mode->addItem(text("privilege.workbench.launch.standard", QStringLiteral("普通用户（未提升）")), static_cast<int>(ks::process::RunAsIdentity::StandardUser));
             m_mode->addItem(text("privilege.workbench.launch.admin", QStringLiteral("管理员（Windows UAC）")), static_cast<int>(ks::process::RunAsIdentity::Administrator));
@@ -1391,6 +1474,10 @@ namespace
             launchActions->addWidget(m_baseline);
             workspace->actions()->addLayout(launchActions, 1);
             workspace->results()->addWidget(m_refresh, 0, Qt::AlignLeft);
+            // 进度行：检查身份、启动程序并读取令牌或刷新令牌超过约 400ms 时显示；
+            // 进程创建开始后无法撤回，不提供取消；默认隐藏不占位。
+            m_progress = new ks::ui::InlineProgressStrip(this);
+            workspace->results()->addWidget(m_progress);
             for (QPushButton* action : {m_launch, m_availability, m_baseline, m_refresh})
             {
                 ks::ui::NormalizeToolbarControl(action);
@@ -1469,14 +1556,22 @@ namespace
         {
             if (m_busy) return;
             busy(true);
+            // availabilityRun：身份可用性检查的进度轮次（首次进入与手动检查都会显示）。
+            const quint64 availabilityRun = ks::ui::BeginInlineProgressRun(
+                m_progress,
+                QStringLiteral("launch_availability"),
+                QStringLiteral("正在检查身份可用性"),
+                0);
             async(this, []()
             {
                 const auto available = ks::process::QueryRunAsAvailability();
                 return QJsonObject{ { QStringLiteral("standard"), available.standardUser },
                     { QStringLiteral("admin"), available.administrator }, { QStringLiteral("system"), available.system },
                     { QStringLiteral("ti"), available.trustedInstaller } };
-            }, [this](const QJsonObject& available)
+            }, [this, availabilityRun](const QJsonObject& available)
             {
+                // 检查已返回：先结束本轮进度行。
+                ks::ui::FinishInlineProgressRun(m_progress, availabilityRun);
                 const bool states[4]{available.value(QStringLiteral("standard")).toBool(), available.value(QStringLiteral("admin")).toBool(),
                     available.value(QStringLiteral("system")).toBool(), available.value(QStringLiteral("ti")).toBool()};
                 auto* model = qobject_cast<QStandardItemModel*>(m_mode->model());
@@ -1523,9 +1618,17 @@ namespace
             busy(true);
             m_status->setText(text("privilege.workbench.launch.starting", QStringLiteral("正在启动程序并读取实际子进程令牌...")));
             ks::ui::ApplyStatusRole(m_status, ks::ui::StatusRole::Info);
+            // launchRun：启动程序并读取子进程令牌的进度轮次；进程创建后不可撤回，不提供取消。
+            const quint64 launchRun = ks::ui::BeginInlineProgressRun(
+                m_progress,
+                QStringLiteral("launch_start"),
+                QStringLiteral("正在启动程序并读取令牌"),
+                0);
             async(this, [image, arguments, identity]() { return launchAndCapture(image, arguments, identity); },
-                [this, baseline](const QJsonObject& result)
+                [this, baseline, launchRun](const QJsonObject& result)
                 {
+                    // 启动与令牌读取已返回：先结束本轮进度行。
+                    ks::ui::FinishInlineProgressRun(m_progress, launchRun);
                     m_results[baseline ? 1 : 0] = result;
                     busy(false);
                     if (!result.value(QStringLiteral("success")).toBool())
@@ -1555,6 +1658,12 @@ namespace
             if (m_busy || !m_results[0].value(QStringLiteral("success")).toBool()) return;
             const QJsonObject a = m_results[0], b = m_results[1];
             busy(true);
+            // refreshRun：按启动时身份重新读取令牌的进度轮次。
+            const quint64 refreshRun = ks::ui::BeginInlineProgressRun(
+                m_progress,
+                QStringLiteral("launch_refresh"),
+                QStringLiteral("正在刷新已启动进程令牌"),
+                0);
             async(this, [a, b]()
             {
                 QJsonArray updated;
@@ -1590,8 +1699,10 @@ namespace
                     result.insert(QStringLiteral("snapshot"), snapshot); updated.append(result);
                 }
                 return QJsonObject{ { QStringLiteral("updated"), updated } };
-            }, [this](const QJsonObject& result)
+            }, [this, refreshRun](const QJsonObject& result)
             {
+                // 令牌已重新读取：先结束本轮进度行。
+                ks::ui::FinishInlineProgressRun(m_progress, refreshRun);
                 const auto updated = result.value(QStringLiteral("updated")).toArray();
                 m_results[0] = updated.at(0).toObject(); m_results[1] = updated.at(1).toObject();
                 busy(false); render();
@@ -1655,6 +1766,7 @@ namespace
         QCheckBox* m_differences = nullptr;
         ValueTable* m_table = nullptr;
         QLabel *m_status = nullptr, *m_identity = nullptr;
+        ks::ui::InlineProgressStrip* m_progress = nullptr; // m_progress：身份检查、启动与令牌刷新共用的进度行，位于结果区顶部。
         QJsonObject m_results[2];
         QString m_lastImage, m_lastArguments;
         bool m_loaded = false, m_busy = false, m_available = false, m_standardAvailable = false;

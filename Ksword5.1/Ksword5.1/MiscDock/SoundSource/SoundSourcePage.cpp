@@ -5,6 +5,7 @@
 #include "../../UI/PrimaryPageStyle.h"
 #include "../../UI/TableInteractionSupport.h"
 #include "../../UI/MainWindowNavigation.h"
+#include "../../UI/InlineProgressStrip.h"
 #include "../../Internationalization/LanguageManager.h"
 
 #include "../../theme.h"
@@ -353,6 +354,11 @@ namespace ks::misc
         ks::ui::NormalizeToolbarRow(toolbarLayout);
         overviewLayout->addLayout(toolbarLayout);
 
+        // 采样进度行：放在工具行下方，默认隐藏不占位；只在首次采样与手动刷新时出现，
+        // 自动刷新的周期采样不显示，短于约 400ms 的采样也不会闪现。
+        m_progressStrip = new ks::ui::InlineProgressStrip(this);
+        overviewLayout->addWidget(m_progressStrip);
+
         m_summaryLabel = new QLabel(
             soundSourceBodySource(SoundSourceBodyText::Summary),
             this);
@@ -473,6 +479,15 @@ namespace ks::misc
         m_statusLabel->setText(QStringLiteral("正在连续采样 Core Audio 会话峰值…"));
         const std::uint64_t ticket = ++m_refreshTicket;
 
+        // showProgress：只有首次采样与用户手动刷新才显示进度行，周期采样保持安静。
+        // 单次采样是一个不可拆分的后台调用，不提供取消；总量未知时显示忙碌滑块。
+        const bool showProgress = manualRequest || !m_initialSampleRequested;
+        m_initialSampleRequested = true;
+        if (showProgress && m_progressStrip != nullptr)
+        {
+            m_progressStrip->start(QStringLiteral("正在采样声音来源"), 0);
+        }
+
         SoundSourceScanOptions options;
         options.processIdFilter = m_processIdFilter;
         options.expectedCreationTime100ns = m_expectedCreationTime100ns;
@@ -515,6 +530,11 @@ namespace ks::misc
 
         m_refreshing = false;
         m_refreshButton->setEnabled(true);
+        // 本轮采样结果已到：收起进度行（周期采样没有显示进度行，finish 可重复调用）。
+        if (m_progressStrip != nullptr)
+        {
+            m_progressStrip->finish();
+        }
         if (result.kernelAttempted && !result.kernelAvailable)
         {
             // 自动刷新不重复触发 R0 不可用提示；用户点击刷新时仍可显式重试。

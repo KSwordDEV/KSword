@@ -2,11 +2,14 @@
 #include "PrivilegeAccountPages.h"
 #include "PrivilegeAccountSupport.h"
 #include "../UI/PageControlStyle.h"
+#include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/SegmentedControl.h"
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/ToolbarMetrics.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressRun.h"
 #include "../theme.h"
 #include <QAction>
 #include <QComboBox>
@@ -153,11 +156,16 @@ namespace
             auto* heading = label(this, "privilege.workbench.rights.account_panel", QStringLiteral("账户权限查询"));
             ks::ui::StylePrimarySectionTitle(heading);
             m_leftWorkspace->parameters()->addWidget(heading);
-            m_account = new QLineEdit(this);
+            // accountForm：账户查询的字段表单，只有“账户”一行，说明写明可填的身份类型。
+            auto* accountForm = new ks::ui::ParameterForm(this);
+            m_account = new QLineEdit(accountForm);
             m_account->setObjectName(QStringLiteral("privilege_rights_account_input"));
             m_account->setPlaceholderText(privilegeText("privilege.workbench.rights.account_input",
                 QStringLiteral("账户名或 SID（用户、组、服务身份）")));
-            m_leftWorkspace->parameters()->addWidget(m_account);
+            accountForm->addField(QStringLiteral("账户"), m_account,
+                QStringLiteral("用户、组或服务身份的名称或 SID，按回车沿用上次查询范围"));
+            m_leftWorkspace->parameters()->addWidget(accountForm);
+            m_accountForm = accountForm;
 
             // 两种查询保留文字和释义，在同一固定操作行并排显示。
             auto* actions = new QWidget(this); // 固定执行区，独立于参数滚动正文。
@@ -194,6 +202,10 @@ namespace
             views->addWidget(m_leftSearch, 1);
             ks::ui::NormalizeToolbarRow(views);
             m_leftWorkspace->results()->addLayout(views);
+            // 账户侧进度行：查询权限（含组递归）或核对、写入直接权限超过约 400ms 时显示；
+            // LSA 调用开始后无法中途停止，不提供取消；默认隐藏不占位。
+            m_leftProgress = new ks::ui::InlineProgressStrip(this);
+            m_leftWorkspace->results()->addWidget(m_leftProgress);
             m_rights = makeTable(this, {
                 TableHeader(QStringLiteral("privilege.workbench.rights.right"), QStringLiteral("权限名称")),
                 TableHeader(QStringLiteral("privilege.workbench.rights.source_sid"), QStringLiteral("来源 SID")),
@@ -218,14 +230,18 @@ namespace
             auto* heading = label(this, "privilege.workbench.rights.right_panel", QStringLiteral("权限分配反查"));
             ks::ui::StylePrimarySectionTitle(heading);
             m_rightWorkspace->parameters()->addWidget(heading);
-            m_right = new QComboBox(this);
+            // rightForm：权限反查的字段表单；说明行显示当前所选权限的含义，后台读出说明前先显示操作提示。
+            auto* rightForm = new ks::ui::ParameterForm(this);
+            m_right = new QComboBox(rightForm);
             m_right->setObjectName(QStringLiteral("privilege_rights_right_input"));
             m_right->setEditable(true);
             m_right->addItems(rightsCatalog());
             ks::ui::StylePrimaryCombo(m_right);
-            m_rightWorkspace->parameters()->addWidget(m_right);
-            m_description = label(this, "privilege.workbench.rights.await_right", QStringLiteral("选择权限后查询直接分配账户。"));
-            m_rightWorkspace->parameters()->addWidget(m_description);
+            m_rightRow = rightForm->addField(QStringLiteral("权限"), m_right,
+                privilegeText("privilege.workbench.rights.await_right", QStringLiteral("选择权限后查询直接分配账户。")));
+            m_rightWorkspace->parameters()->addWidget(rightForm);
+            // 左右两个工作流的标签列等宽，宽窗并排时字段起点对齐。
+            ks::ui::ParameterForm::alignLabelColumns({ m_accountForm, rightForm });
             m_queryRight = button(this, "privilege.workbench.rights.query_right", QStringLiteral("权限 → 已分配账户"));
             m_queryRight->setObjectName(QStringLiteral("privilege_rights_query_assigned"));
             describeButton(m_queryRight, "privilege.workbench.rights.right_tip", QStringLiteral("只反查右侧当前权限的直接分配账户和组。"));
@@ -240,6 +256,9 @@ namespace
             m_rightSearch->setPlaceholderText(privilegeText("privilege.workbench.rights.search", QStringLiteral("搜索权限、账户或 SID")));
             ks::ui::StyleSearchField(m_rightSearch);
             m_rightWorkspace->results()->addWidget(m_rightSearch);
+            // 权限侧进度行：反查已分配账户（逐个解析 SID）超过约 400ms 时显示；无法中途停止，不提供取消。
+            m_rightProgress = new ks::ui::InlineProgressStrip(this);
+            m_rightWorkspace->results()->addWidget(m_rightProgress);
             m_accounts = makeTable(this, {
                 TableHeader(QStringLiteral("privilege.workbench.groups.account"), QStringLiteral("账户")), QStringLiteral("SID"),
                 TableHeader(QStringLiteral("privilege.workbench.rights.right"), QStringLiteral("权限名称"))});
@@ -313,7 +332,8 @@ namespace
             {
                 for (const Row& row : result.rows)
                     m_right->setItemData(m_right->findText(row.name), row.detail, Qt::ToolTipRole);
-                m_description->setText(m_right->currentData(Qt::ToolTipRole).toString());
+                // 权限字段的说明行改为当前权限的说明；目录外的输入没有说明时隐藏说明行。
+                m_rightRow->setHelpText(m_right->currentData(Qt::ToolTipRole).toString());
             });
         }
 
@@ -336,7 +356,12 @@ namespace
         ValueTable* m_accounts = nullptr; // 当前权限的直接分配对象。
         QLabel* m_leftStatus = nullptr; // 账户侧独立状态。
         QLabel* m_rightStatus = nullptr; // 权限侧独立状态。
-        QLabel* m_description = nullptr; // 所选权限说明。
+        ks::ui::InlineProgressStrip* m_leftProgress = nullptr; // m_leftProgress：账户侧查询与直接权限变更的进度行。
+        ks::ui::InlineProgressStrip* m_rightProgress = nullptr; // m_rightProgress：权限侧反查已分配账户的进度行。
+        quint64 m_leftRun = 0; // m_leftRun：账户侧最近一次进度轮次，输入变化作废查询时据此结束进度行。
+        quint64 m_rightRun = 0; // m_rightRun：权限侧最近一次进度轮次，切换权限作废查询时据此结束进度行。
+        ks::ui::ParameterForm* m_accountForm = nullptr; // 账户查询字段表单，用于与权限表单对齐标签列。
+        ks::ui::ParameterFieldRow* m_rightRow = nullptr; // 权限字段行，说明行显示所选权限的说明。
         QLabel* m_target = nullptr; // 变更目标预览。
         QPushButton* m_queryDirect = nullptr; // 查询账户自身。
         QPushButton* m_queryGroups = nullptr; // 查询自身及组。
@@ -351,6 +376,8 @@ namespace
     void RightsPage::invalidateAccount()
     {
         invalidateLatestRows(this, "rights");
+        // 作废的账户查询不会再回调，在这里结束它的进度行（旧轮次时该调用不生效）。
+        ks::ui::FinishInlineProgressRun(m_leftProgress, m_leftRun);
         if (!clearRows(m_rights)) return;
         m_leftStatus->setText(privilegeText("privilege.workbench.rights.await_account",
             QStringLiteral("输入账户后选择查询范围。")));
@@ -361,8 +388,11 @@ namespace
     void RightsPage::invalidateRight()
     {
         invalidateLatestRows(this, "assigned_accounts");
+        // 作废的反查不会再回调，在这里结束它的进度行（旧轮次时该调用不生效）。
+        ks::ui::FinishInlineProgressRun(m_rightProgress, m_rightRun);
         if (!clearRows(m_accounts)) return;
-        m_description->setText(m_right->currentData(Qt::ToolTipRole).toString());
+        // 切换权限时说明行跟随当前权限的说明。
+        m_rightRow->setHelpText(m_right->currentData(Qt::ToolTipRole).toString());
         m_rightStatus->setText(privilegeText("privilege.workbench.rights.await_right",
             QStringLiteral("选择权限后查询直接分配账户。")));
         ks::ui::ApplyStatusRole(m_rightStatus, ks::ui::StatusRole::Idle);
@@ -390,11 +420,20 @@ namespace
         m_leftStatus->setText(privilegeText("privilege.workbench.rights.querying_account",
             QStringLiteral("正在查询账户：%1")).arg(account));
         ks::ui::ApplyStatusRole(m_leftStatus, ks::ui::StatusRole::Info);
+        // m_leftRun / progressRun：本次账户权限查询的进度轮次；含组模式要递归解析本地组，可能较慢。
+        m_leftRun = ks::ui::BeginInlineProgressRun(
+            m_leftProgress,
+            QStringLiteral("rights_account"),
+            includeGroups ? QStringLiteral("正在汇总账户及其组权限") : QStringLiteral("正在查询账户直接权限"),
+            0);
+        const quint64 progressRun = m_leftRun;
         runLatestAccountRows(this, "rights", [account, includeGroups]()
         {
             return includeGroups ? queryAccountAndGroupRights(account) : queryRights(account);
-        }, [this, account, includeGroups](const RowsResult& result)
+        }, [this, account, includeGroups, progressRun](const RowsResult& result)
         {
+            // 先结束本轮进度；轮次已被更新的查询取代时该调用不生效。
+            ks::ui::FinishInlineProgressRun(m_leftProgress, progressRun);
             publishRights(result, account, includeGroups);
         });
     }
@@ -448,6 +487,8 @@ namespace
         if (!rightsCatalog().contains(right))
         {
             invalidateLatestRows(this, "assigned_accounts");
+            // 作废的反查不会再回调，在这里结束它的进度行。
+            ks::ui::FinishInlineProgressRun(m_rightProgress, m_rightRun);
             showResult(m_rightStatus, {{}, privilegeText("privilege.workbench.rights.invalid_right",
                 QStringLiteral("请选择目录中的有效权限名称。"))});
             return;
@@ -455,9 +496,18 @@ namespace
         m_rightStatus->setText(privilegeText("privilege.workbench.rights.querying_right",
             QStringLiteral("正在反查权限：%1")).arg(right));
         ks::ui::ApplyStatusRole(m_rightStatus, ks::ui::StatusRole::Info);
+        // m_rightRun / progressRun：本次反查的进度轮次；枚举分配后逐个解析账户名。
+        m_rightRun = ks::ui::BeginInlineProgressRun(
+            m_rightProgress,
+            QStringLiteral("rights_assigned"),
+            QStringLiteral("正在反查已分配账户"),
+            0);
+        const quint64 progressRun = m_rightRun;
         runLatestAccountRows(this, "assigned_accounts", [right]() { return assignedAccounts(right); },
-            [this, right](const RowsResult& result)
+            [this, right, progressRun](const RowsResult& result)
         {
+            // 先结束本轮进度；轮次已被更新的查询取代时该调用不生效。
+            ks::ui::FinishInlineProgressRun(m_rightProgress, progressRun);
             if (!fillTable(m_accounts, result.rows)) return;
             if (!filterTable(m_accounts, m_rightSearch->text())) return;
             m_rightStatus->setText(privilegeText("privilege.workbench.rights.right_complete",
@@ -477,10 +527,21 @@ namespace
         if (account.isEmpty() || !rightsCatalog().contains(right)) return;
         invalidateLatestRows(this, "rights");
         invalidateLatestRows(this, "assigned_accounts");
+        // 两侧作废的查询不会再回调：右侧进度行在这里结束，左侧由下面的核对轮次顶替。
+        ks::ui::FinishInlineProgressRun(m_rightProgress, m_rightRun);
         setEnabled(false);
+        // previewRun：核对账户当前直接权限的进度轮次，确认框弹出前结束。
+        m_leftRun = ks::ui::BeginInlineProgressRun(
+            m_leftProgress,
+            QStringLiteral("rights_preview"),
+            QStringLiteral("正在核对当前直接权限"),
+            0);
+        const quint64 previewRun = m_leftRun;
         runAccountRows(this, [account, right]() { return previewDirectRight(account, right); },
-            [this, right, add](const RowsResult& preview)
+            [this, right, add, previewRun](const RowsResult& preview)
         {
+            // 核对结束：先收起进度行，避免确认框期间仍在计时。
+            ks::ui::FinishInlineProgressRun(m_leftProgress, previewRun);
             const QPointer<RightsPage> alive(this); // 弹窗和 enabled 回调可能关闭页面。
             setEnabled(true);
             if (!alive) return;
@@ -507,9 +568,18 @@ namespace
             if (!alive) return;
             const QString sid = identity.sid; // 后台仅使用已确认的稳定 SID。
             setEnabled(false);
+            // writeRun：写入直接权限并回读的进度轮次；写入提交后不可中途停止，不提供取消。
+            m_leftRun = ks::ui::BeginInlineProgressRun(
+                m_leftProgress,
+                QStringLiteral("rights_write"),
+                QStringLiteral("正在写入权限分配"),
+                0);
+            const quint64 writeRun = m_leftRun;
             runAccountRows(this, [sid, right, add]() { return writeDirectRight(sid, right, add); },
-                [this, sid, right](const RowsResult& result)
+                [this, sid, right, writeRun](const RowsResult& result)
             {
+                // 写入与回读结束：先收起本轮进度行，随后的刷新会开始新的轮次。
+                ks::ui::FinishInlineProgressRun(m_leftProgress, writeRun);
                 const QPointer<RightsPage> owner(this); // 写后回读先确认宿主。
                 setEnabled(true);
                 if (!owner) return;

@@ -2,7 +2,11 @@
 #include "DiskFileSystemForensicsPanel.h"
 #include "DiskRawFileTransfer.h"
 #include "DiskRawPeAnalysisDialog.h"
+#include "../../UI/InlineProgressRun.h"
 #include "../../UI/InlineProgressStrip.h"
+#include "../../UI/NumericValueEdit.h"
+#include "../../UI/ParameterForm.h"
+#include "../../UI/ParameterWorkspace.h"
 #include <QList>
 #include "../../UI/ToolbarMetrics.h"
 #include "../../UI/PrimaryPageStyle.h"
@@ -31,6 +35,7 @@
 #include <QFileDialog>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
@@ -57,6 +62,22 @@ namespace
         return QStringLiteral("0x%1")
             .arg(static_cast<qulonglong>(value), 16, 16, QChar('0'))
             .toUpper();
+    }
+
+    // rawListProgressOwner：
+    // - 作用：原始浏览区进度行用于“列出目录 / 上级目录”时的所有者标签（只用于轮次协商，不显示）；
+    // - 传出：小写下划线形式的标签。
+    QString rawListProgressOwner()
+    {
+        return QStringLiteral("disk_forensics_raw_list");
+    }
+
+    // rawPreviewProgressOwner：
+    // - 作用：原始浏览区进度行用于“预览前 4 KiB”时的所有者标签（只用于轮次协商，不显示）；
+    // - 传出：小写下划线形式的标签。
+    QString rawPreviewProgressOwner()
+    {
+        return QStringLiteral("disk_forensics_raw_preview");
     }
 
     QTableWidgetItem* readOnlyItem(const QString& text)
@@ -246,27 +267,6 @@ namespace
         }
     }
 
-    bool parseUnsignedAddress(
-        const QString& text,
-        std::uint64_t& valueOut)
-    {
-        QString normalized = text.trimmed();
-        int base = 10;
-        if (normalized.startsWith(QStringLiteral("0x"), Qt::CaseInsensitive))
-        {
-            normalized = normalized.mid(2);
-            base = 16;
-        }
-        bool ok = false;
-        const qulonglong parsed = normalized.toULongLong(&ok, base);
-        if (!ok)
-        {
-            return false;
-        }
-        valueOut = parsed;
-        return true;
-    }
-
     bool supportsRawBrowser(
         const ks::misc::ForensicFileSystemKind kind)
     {
@@ -348,8 +348,9 @@ namespace ks::misc
         {
             m_rawCancelFlag->store(true, std::memory_order_release);
         }
-        // 三条进度行随本页销毁；先结束计时器，避免销毁过程中再刷新。
-        for (ks::ui::InlineProgressStrip* strip : { m_rawProgressStrip, m_deletedProgressStrip, m_reverseProgressStrip })
+        // 五条进度行随本页销毁；先结束计时器，避免销毁过程中再刷新。
+        for (ks::ui::InlineProgressStrip* strip : { m_rawProgressStrip, m_deletedProgressStrip, m_reverseProgressStrip,
+            m_probeProgressStrip, m_extentProgressStrip })
         {
             if (strip != nullptr)
             {
@@ -372,6 +373,8 @@ namespace ks::misc
         m_probeButton = new QPushButton(
             QStringLiteral("探测当前分区"),
             probeGroup);
+        // 逐页引导目标：探测当前分区按钮（“文件系统取证”页引导）。
+        m_probeButton->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_fs_probe"));
         m_probeButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
         m_probeSummaryLabel = new QLabel(
             QStringLiteral(
@@ -382,6 +385,9 @@ namespace ks::misc
         probeToolbar->addWidget(m_probeButton, 0, 0);
         probeToolbar->addWidget(m_probeSummaryLabel, 0, 1);
         probeLayout->addLayout(probeToolbar);
+        // 探测需要读取并解析分区前部元数据，总量未知：忙碌进度与用时，默认隐藏。
+        m_probeProgressStrip = new ks::ui::InlineProgressStrip(probeGroup);
+        probeLayout->addWidget(m_probeProgressStrip);
         m_probeTable = createTable(probeGroup, {
             QStringLiteral("字段"),
             QStringLiteral("值"),
@@ -475,6 +481,8 @@ namespace ks::misc
             QStringLiteral("首个物理偏移"),
             QStringLiteral("区段")
             }, rawCell, m_rawModel);
+        // 逐页引导目标：原始目录与文件列表（“文件系统取证”页引导）。
+        m_rawTable->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_fs_raw_table"));
         // 原始目录浏览已有专用预览/导出动作，不添加重复操作栏。
         ks::ui::SetTableActionBarMode(m_rawTable, ks::ui::TableActionBarMode::None);
         rawLayout->addWidget(m_rawTable, 1);
@@ -491,6 +499,8 @@ namespace ks::misc
         m_deletedEraseButton = new QPushButton(
             QStringLiteral("安全擦除选中精确区间"),
             deletedGroup);
+        // 逐页引导目标：区间擦除按钮（“文件系统取证”页引导的写盘风险提示）。
+        m_deletedEraseButton->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_fs_deleted_erase"));
         m_deletedEraseButton->setEnabled(false);
         m_deletedScanButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
         m_deletedEraseButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
@@ -543,6 +553,9 @@ namespace ks::misc
         extentToolbar->addWidget(m_fileBrowseButton, 0, 1);
         extentToolbar->addWidget(m_extentButton, 0, 2);
         extentLayout->addLayout(extentToolbar);
+        // 碎片多的大文件区间较多，系统查询总量未知：忙碌进度与用时，默认隐藏。
+        m_extentProgressStrip = new ks::ui::InlineProgressStrip(extentGroup);
+        extentLayout->addWidget(m_extentProgressStrip);
         m_extentTable = createValueTable<PhysicalFileExtent>(extentGroup, {
             QStringLiteral("磁盘"),
             QStringLiteral("文件偏移"),
@@ -557,38 +570,56 @@ namespace ks::misc
         extentLayout->addWidget(m_extentTable, 1);
         rootLayout->addWidget(extentGroup, 2);
 
+        // ---------------- 簇号反查分区 ----------------
+        // 卷与簇号两个参数改用共享字段行（标签 + 一行说明），反查按钮单独一行放在字段下方，
+        // 进度行与结果表跟在表单之后；表单只取自然高度，剩余高度留给结果表。
         auto* reverseGroup = new QGroupBox(
             QStringLiteral("按卷簇号反查文件流"),
             this);
         auto* reverseLayout = new QVBoxLayout(reverseGroup);
-        auto* reverseToolbar = new QGridLayout();
+        // reverseForm：簇号反查的参数表单，归 reverseGroup 所有。
+        auto* reverseForm = new ks::ui::ParameterForm(reverseGroup);
+        // kReverseFieldMaximumWidth：字段最大宽度（逻辑像素），能放下完整卷 GUID 路径，
+        // 宽窗口下不把短输入拉满整行。
+        constexpr int kReverseFieldMaximumWidth = 480;
+        reverseForm->setMaximumFieldWidth(kReverseFieldMaximumWidth);
+        reverseLayout->addWidget(reverseForm);
+        // 本分组与上方四个取证分组同为独立卡片（内含结果表），不在参数框架内，
+        // 不套用 StyleParameterSection 的嵌入式分区外观，组框样式继续由标准主题统一接管；
+        // 分区说明只需要分组已有纵向布局，插在表单上方。
+        ks::ui::SetParameterSectionDescription(reverseGroup,
+            QStringLiteral("查出占用指定簇的文件流，只读查询，不改动卷"));
+
+        // m_volumePathEdit：要查询的卷，默认 C:；接受盘符、\\.\ 设备路径或 \\?\Volume{GUID}\ 形式。
         m_volumePathEdit = new QLineEdit(
             QStringLiteral("C:"),
-            reverseGroup);
+            reverseForm);
         m_volumePathEdit->setPlaceholderText(
             QStringLiteral("卷路径，例如 C: 或 \\\\?\\Volume{GUID}\\"));
-        m_clusterEdit = new QLineEdit(
-            QStringLiteral("0"),
-            reverseGroup);
-        m_clusterEdit->setPlaceholderText(
-            QStringLiteral("LCN，支持十进制或 0x"));
+        reverseForm->addField(QStringLiteral("卷"), m_volumePathEdit,
+            QStringLiteral("要查询的卷，例如 C: 或卷 GUID 路径"));
+
+        // m_clusterEdit：逻辑簇号（LCN）。与原解析一致：不带 0x 按十进制（前导 0 也按十进制），
+        // 0x 前缀按十六进制；留空或格式不对时字段下方显示校验说明，点击反查仍会弹出提示。
+        m_clusterEdit = new ks::ui::NumericValueEdit(reverseForm, 10);
+        m_clusterEdit->setValue(0);
+        reverseForm->addField(QStringLiteral("簇号"), m_clusterEdit,
+            QStringLiteral("卷内逻辑簇号（LCN），按十进制，0x 开头按十六进制"));
+
+        // m_reverseButton：执行反查；单独占一行并保持自然宽度，不随输入框拉伸。
         m_reverseButton = new QPushButton(
             QStringLiteral("反查占用文件"),
-            reverseGroup);
+            reverseForm);
         m_reverseButton->setToolTip(QStringLiteral("根据卷簇号（LCN）反查是哪个文件占用了该簇"));
         m_reverseButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
-        reverseToolbar->addWidget(
-            new QLabel(QStringLiteral("卷"), reverseGroup),
-            0,
-            0);
-        reverseToolbar->addWidget(m_volumePathEdit, 0, 1);
-        reverseToolbar->addWidget(
-            new QLabel(QStringLiteral("簇号"), reverseGroup),
-            0,
-            2);
-        reverseToolbar->addWidget(m_clusterEdit, 0, 3);
-        reverseToolbar->addWidget(m_reverseButton, 0, 4);
-        reverseLayout->addLayout(reverseToolbar);
+        // reverseActionRow：按钮所在的整行容器；combineFields 不追加伸展项，
+        // 这里补一个尾部伸展，让按钮保持自然宽度并靠起始侧，而不是被拉宽到整行。
+        QWidget* reverseActionRow = ks::ui::ParameterForm::combineFields({ m_reverseButton }, -1, reverseForm);
+        if (auto* reverseActionLayout = qobject_cast<QHBoxLayout*>(reverseActionRow->layout()))
+        {
+            reverseActionLayout->addStretch(1);
+        }
+        reverseForm->addWideField(reverseActionRow);
         // 反查由系统在卷内部完成，总量未知，显示忙碌进度与用时，默认隐藏。
         m_reverseProgressStrip = new ks::ui::InlineProgressStrip(reverseGroup);
         reverseLayout->addWidget(m_reverseProgressStrip);
@@ -602,8 +633,8 @@ namespace ks::misc
         reverseLayout->addWidget(m_reverseTable, 1);
         rootLayout->addWidget(reverseGroup, 1);
 
-        // 五个取证子区各自保留栅格；只规范已确认的动作和单行参数。
-        for (QGridLayout* toolbar : { probeToolbar, rawToolbar, deletedToolbar, extentToolbar, reverseToolbar })
+        // 前四个取证子区各自保留栅格，只规范已确认的动作和单行参数；簇号反查已改用共享字段行。
+        for (QGridLayout* toolbar : { probeToolbar, rawToolbar, deletedToolbar, extentToolbar })
         {
             toolbar->setHorizontalSpacing(8);
             toolbar->setVerticalSpacing(8);
@@ -616,7 +647,9 @@ namespace ks::misc
             ks::ui::NormalizeToolbarControl(control);
         }
         // 明确的路径/簇号字段补实底；普通取证动作与危险擦除保留不同语义色。
-        for (QLineEdit* field : {m_rawPathEdit, m_filePathEdit, m_volumePathEdit, m_clusterEdit})
+        // standaloneFields：需要独立输入底面的单行输入框（簇号框是 NumericValueEdit，同属 QLineEdit）。
+        const QList<QLineEdit*> standaloneFields { m_rawPathEdit, m_filePathEdit, m_volumePathEdit, m_clusterEdit };
+        for (QLineEdit* field : standaloneFields)
         {
             ks::ui::StyleStandaloneInput(field);
         }
@@ -804,6 +837,8 @@ namespace ks::misc
         m_probeButton->setEnabled(false);
         m_probeSummaryLabel->setText(
             QStringLiteral("正在探测 %1 ...").arg(selection->displayText));
+        // 探测接口不报告总量也不支持中途停止：忙碌进度与用时，不提供停止。
+        m_probeProgressStrip->start(QStringLiteral("正在探测分区文件系统"), 0);
         QPointer<DiskFileSystemForensicsPanel> safeThis(this);
         std::thread([safeThis, selectionValue = *selection]()
         {
@@ -856,6 +891,9 @@ namespace ks::misc
             QStringLiteral("正在解析 %1 的原始目录 %2 ...")
                 .arg(selection.displayText)
                 .arg(path));
+        // 大目录可能需要数秒：复用原始浏览区进度行显示忙碌进度；列目录接口不支持中途停止。
+        (void)ks::ui::BeginInlineProgressRun(m_rawProgressStrip, rawListProgressOwner(),
+            QStringLiteral("正在读取原始目录"), 0);
         QPointer<DiskFileSystemForensicsPanel> safeThis(this);
         std::thread(
             [safeThis, selection, fileSystem, path]()
@@ -931,6 +969,9 @@ namespace ks::misc
             QStringLiteral("正在读取 %1 的前 %2 字节 ...")
                 .arg(entry.fullPath)
                 .arg(previewLength));
+        // 读取前需要先在元数据中定位文件，深层路径可能较慢：复用原始浏览区进度行，不提供停止。
+        (void)ks::ui::BeginInlineProgressRun(m_rawProgressStrip, rawPreviewProgressOwner(),
+            QStringLiteral("正在读取文件开头"), 0);
         QPointer<DiskFileSystemForensicsPanel> safeThis(this);
         std::thread(
             [safeThis,
@@ -1213,6 +1254,8 @@ namespace ks::misc
 
         m_busy = true;
         m_extentButton->setEnabled(false);
+        // 区间查询由系统一次完成，总量未知且不可中途停止：忙碌进度与用时，不提供停止。
+        m_extentProgressStrip->start(QStringLiteral("正在解析文件物理区间"), 0);
         QPointer<DiskFileSystemForensicsPanel> safeThis(this);
         std::thread([safeThis, filePath]()
         {
@@ -1241,8 +1284,10 @@ namespace ks::misc
         {
             return;
         }
-        std::uint64_t cluster = 0;
-        if (!parseUnsignedAddress(m_clusterEdit->text(), cluster))
+        // clusterValid：簇号框文本是否合法（十进制，0x 前缀按十六进制）；cluster：要反查的逻辑簇号。
+        bool clusterValid = false;
+        const std::uint64_t cluster = m_clusterEdit->value(&clusterValid);
+        if (!clusterValid)
         {
             QMessageBox::warning(
                 this,
@@ -1470,6 +1515,8 @@ namespace ks::misc
             return;
         }
 
+        // 结果真正提交时才结束忙碌进度（右键菜单延后期间保持显示）。
+        m_probeProgressStrip->finish();
         m_busy = false;
         m_probeButton->setEnabled(true);
         m_probeTable->setRowCount(0);
@@ -1557,6 +1604,8 @@ namespace ks::misc
             return;
         }
 
+        // 结果真正提交时才结束本轮列目录进度（右键菜单延后期间保持显示）。
+        (void)ks::ui::FinishInlineProgressOwner(m_rawProgressStrip, rawListProgressOwner());
         m_busy = false;
         m_rawModel->clearRows();
         m_rawPreviewButton->setEnabled(false);
@@ -1600,6 +1649,8 @@ namespace ks::misc
     void DiskFileSystemForensicsPanel::applyRawReadResult(
         RawFileReadResult result)
     {
+        // 预览读取结束：先收起进度行，再显示结果或失败提示。
+        (void)ks::ui::FinishInlineProgressOwner(m_rawProgressStrip, rawPreviewProgressOwner());
         m_busy = false;
         m_rawListButton->setEnabled(m_rawSelection.has_value());
         m_rawUpButton->setEnabled(
@@ -1705,6 +1756,8 @@ namespace ks::misc
             return;
         }
 
+        // 结果真正提交时才结束忙碌进度（右键菜单延后期间保持显示），失败提示弹出前已收起。
+        m_extentProgressStrip->finish();
         m_busy = false;
         m_extentButton->setEnabled(true);
         m_extentModel->clearRows();

@@ -15,7 +15,6 @@
 #include "../UI/PageNavigationTabCatalog.h"
 #include <QPointer>
 #include <QStringList>
-class QProgressDialog;
 
 #include <cstdint>
 #include <array>
@@ -174,8 +173,11 @@ namespace ks::misc
         void showWdacPolicyEditor(const QString& sourcePath, const QString& originalXml);
         void deploySavedWdacPolicy(const QString& sourcePath);
         void setPolicyEditorBusy(bool busy);
-        void finishWdacLoadingDialog();
-        QPointer<QProgressDialog> m_wdacLoadingDialog;
+        // finishWdacLoadingProgress：
+        // - 作用：结束 WDAC 源文件读取在顶部进度行上的显示（完成、取消或失败时调用）；
+        // - 调用方式：读取回执、失败回调、取消按钮与无回执收尾处调用，可重复调用；
+        // - 传入/传出：无。
+        void finishWdacLoadingProgress();
         ks::ui::AsyncOperation* m_wdacXmlRead = nullptr;
         ks::ui::AsyncOperation* m_wdacXmlSave = nullptr;
         bool m_policyEditorBusy = false; // One accepted editor flow reserves the existing mutation gate.

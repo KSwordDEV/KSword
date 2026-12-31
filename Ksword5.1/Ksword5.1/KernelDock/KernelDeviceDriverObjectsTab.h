@@ -28,6 +28,11 @@ class QTableWidgetItem;
 class QTimer;
 class QVBoxLayout;
 
+namespace ks::ui
+{
+    class InlineProgressStrip; // 页内进度行（筛选行下方），定义见 UI/InlineProgressStrip.h。
+}
+
 // ============================================================
 // KernelDeviceDriverObjectsTab
 // 作用：
@@ -180,6 +185,7 @@ private:
     QPushButton* m_refreshButton = nullptr;       // m_refreshButton：刷新按钮。
     QPushButton* m_exportButton = nullptr;        // m_exportButton：导出按钮。
     QLabel* m_statusLabel = nullptr;              // m_statusLabel：状态标签。
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：筛选行下方的刷新进度行（单次枚举，忙碌滑块），跨多次刷新复用。
     QComboBox* m_directoryFilterCombo = nullptr;   // m_directoryFilterCombo：目录过滤器。
     QComboBox* m_typeFilterCombo = nullptr;        // m_typeFilterCombo：对象类型过滤器。
     QLineEdit* m_keywordEdit = nullptr;           // m_keywordEdit：关键字过滤框。

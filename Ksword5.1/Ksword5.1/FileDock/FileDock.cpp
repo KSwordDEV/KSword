@@ -17,8 +17,11 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/ParameterForm.h" // ks::ui::ParameterForm：ADS 页 Zone.Identifier 分区的字段行与说明
+#include "../UI/NumericValueEdit.h" // 权限编辑：读取访问掩码原始值框的文字用于报错
+#include "FileMetadataEditorForms.h" // 基础属性、ADS、EA 与权限编辑的参数分区构建
 #include "../UI/AsyncOperation.h"
 #include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：目录解析与误删扫描的页内进度行
+#include "../UI/InlineProgressRun.h" // ks::ui::BeginInlineProgressRun：面板文件操作与属性页读取共用进度行的轮次管理
 #include "../UI/EnumValueCombo.h" // 暂存快照识别命名取值下拉框的当前取值
 #include "../UI/FlagMaskEditor.h" // 暂存快照识别位标志编辑器的当前数值
 #include "FileMetadataPages.h" // 元数据编辑四个参数子页（名称、Shell、安全描述符、PE）
@@ -30,6 +33,7 @@
 #include "../UI/StructuredFieldView.h"
 #include "../UI/DetailDialogChrome.h"
 #include "../UI/DetailPresentation.h"
+#include "../UI/PageTour.h" // ks::ui::InstallPageTourHost：文件属性窗口的逐页首次引导
 #include "DriverFileSystemParser.h"
 #include "IrpFileSystemParser.h"
 #include "IrpDirectoryComparison.h"
@@ -5298,6 +5302,144 @@ namespace
         return host->findChild<ks::ui::InlineProgressStrip*>(objectName, Qt::FindDirectChildrenOnly);
     }
 
+    // kPanelOperationProgressSlot：面板文件操作（复制/移动、删除、取得所有权、右键哈希/熵值、
+    // 新建/重命名/完整性、复制短文件名）共用的进度行槽位标识；每个面板一条，
+    // 插在目录解析进度行之后、状态栏之前，首次使用时创建，同一时刻由最近发起的操作占用。
+    constexpr const char* kPanelOperationProgressSlot = "file_panel_operation";
+
+    // ensurePanelOperationStrip 作用：取回或创建面板的文件操作进度行。
+    // 调用方式：发起面板文件操作前在 UI 线程调用；重复调用返回同一条进度行。
+    // 传入：panelRoot 为面板根容器；panelLayout 为面板主布局。
+    // 传出：进度行指针；面板尚未初始化时返回 nullptr（调用方需判空）。
+    ks::ui::InlineProgressStrip* ensurePanelOperationStrip(QWidget* panelRoot, QBoxLayout* panelLayout)
+    {
+        if (panelRoot == nullptr || panelLayout == nullptr)
+        {
+            return nullptr;
+        }
+        // anchorStrip：目录解析进度行；操作进度行紧随其后，保证位于状态栏上方。
+        QWidget* const anchorStrip = findProgressStrip(panelRoot, kManualParseProgressName);
+        return ks::ui::EnsureInlineProgressSlot(panelRoot, panelLayout, anchorStrip, kPanelOperationProgressSlot);
+    }
+
+    // updateInlineRunProgress 作用：在 UI 线程把后台进度写入仍属于本轮的进度行。
+    // 调用方式：后台经调度器投递回 UI 线程后调用；本轮已结束或已被新操作接管时直接丢弃。
+    // 传入：strip 为进度行弱引用；run 为本轮轮次号；done/total 为已完成量与总量（total<=0 为忙碌滑块）。
+    // 传出：无。
+    void updateInlineRunProgress(const QPointer<ks::ui::InlineProgressStrip>& strip, const quint64 run,
+        const qint64 done, const qint64 total)
+    {
+        if (strip.isNull() || !ks::ui::IsInlineProgressRunCurrent(strip.data(), run))
+        {
+            return;
+        }
+        strip->setProgress(done, total);
+    }
+
+    // updateInlineRunStage 作用：在 UI 线程更新仍属于本轮的进度行阶段文字。
+    // 调用方式：阶段切换回到 UI 线程后调用；旧轮次直接丢弃。
+    // 传入：strip 为进度行弱引用；run 为本轮轮次号；stageSource 为阶段中文源文。
+    // 传出：无。
+    void updateInlineRunStage(const QPointer<ks::ui::InlineProgressStrip>& strip, const quint64 run,
+        const QString& stageSource)
+    {
+        if (strip.isNull() || !ks::ui::IsInlineProgressRunCurrent(strip.data(), run))
+        {
+            return;
+        }
+        strip->setStage(stageSource);
+    }
+
+    // finishInlineRun 作用：结束仍属于本轮的进度行；旧轮次的收尾不会隐藏新操作，可以重复调用。
+    // 调用方式：成功、失败、取消的收尾处在 UI 线程调用。
+    // 传入：strip 为进度行弱引用；run 为本轮轮次号。
+    // 传出：无。
+    void finishInlineRun(const QPointer<ks::ui::InlineProgressStrip>& strip, const quint64 run)
+    {
+        if (!strip.isNull())
+        {
+            ks::ui::FinishInlineProgressRun(strip.data(), run);
+        }
+    }
+
+    // kDetailCollectStripTargetProperty：属性窗口采集进度行上的动态属性名，
+    // 记录该进度行服务的内容视图地址，只用于比较、从不解引用。
+    constexpr const char* kDetailCollectStripTargetProperty = "ks_file_detail_collect_target";
+
+    // ensureDetailCollectStrip 作用：取回或创建紧贴在内容视图上方的采集进度行。
+    // 调用方式：属性窗口各页发起后台读取前在 UI 线程调用；同一视图重复调用返回同一条进度行。
+    // 传入：contentWidget 为结果视图（字段视图、表格等），其父控件需使用盒布局。
+    // 传出：进度行指针；父控件没有盒布局时返回 nullptr（调用方需判空，此时只是不显示进度）。
+    ks::ui::InlineProgressStrip* ensureDetailCollectStrip(QWidget* contentWidget)
+    {
+        if (contentWidget == nullptr)
+        {
+            return nullptr;
+        }
+        // anchorWidget：进度行在布局里的定位控件。字段视图被详情框架换成卡片宿主后，原视图成为宿主下的
+        // 隐藏子控件，此时改以卡片宿主定位，进度行仍位于卡片上方且多次读取复用同一条。
+        QWidget* anchorWidget = contentWidget;
+        QWidget* const projectionHost = contentWidget->parentWidget();
+        if (projectionHost != nullptr
+            && contentWidget->property("ksword_detail_projection_source").toBool()
+            && projectionHost->property("ksword_detail_projection").toBool())
+        {
+            anchorWidget = projectionHost;
+        }
+        // host：定位控件的父控件，进度行与定位控件同级。
+        QWidget* const host = anchorWidget->parentWidget();
+        if (host == nullptr)
+        {
+            return nullptr;
+        }
+        // targetKey：内容视图地址，仅作为匹配键。
+        const qulonglong targetKey = static_cast<qulonglong>(reinterpret_cast<quintptr>(contentWidget));
+        const QList<ks::ui::InlineProgressStrip*> strips =
+            host->findChildren<ks::ui::InlineProgressStrip*>(QString(), Qt::FindDirectChildrenOnly);
+        for (ks::ui::InlineProgressStrip* strip : strips)
+        {
+            if (strip != nullptr && strip->property(kDetailCollectStripTargetProperty).toULongLong() == targetKey)
+            {
+                return strip;
+            }
+        }
+        auto* const layout = qobject_cast<QBoxLayout*>(host->layout());
+        if (layout == nullptr)
+        {
+            return nullptr;
+        }
+        // contentIndex：定位控件在布局中的位置；进度行插在它前面，找不到时追加到末尾。
+        const int contentIndex = layout->indexOf(anchorWidget);
+        auto* const strip = new ks::ui::InlineProgressStrip(host);
+        strip->setProperty(kDetailCollectStripTargetProperty, targetKey);
+        layout->insertWidget(contentIndex >= 0 ? contentIndex : layout->count(), strip, 0);
+        return strip;
+    }
+
+    // DetailCollectRun 作用：属性窗口一轮后台读取占用的进度行与轮次号，按值捕获进后台任务。
+    struct DetailCollectRun
+    {
+        QPointer<ks::ui::InlineProgressStrip> strip; // strip：进度行弱引用，只在 UI 线程解引用。
+        quint64 run = 0;                             // run：本轮轮次号；0 表示没有可用的进度行。
+    };
+
+    // beginDetailCollectRun 作用：在内容视图上方的进度行开始一轮后台读取。
+    // 调用方式：提交后台任务前在 UI 线程调用；结果回到 UI 线程后用 finishInlineRun 收尾。
+    // 传入：contentWidget 为结果视图；owner 为本轮所有者标签；stageSource 为阶段中文源文；
+    //       total 为总量，<= 0 表示总量未知（忙碌滑块）。
+    // 传出：本轮进度行与轮次号；无法创建进度行时 strip 为空、run 为 0。
+    DetailCollectRun beginDetailCollectRun(QWidget* contentWidget, const QString& owner,
+        const QString& stageSource, const qint64 total)
+    {
+        DetailCollectRun collectRun;
+        collectRun.strip = ensureDetailCollectStrip(contentWidget);
+        if (!collectRun.strip.isNull())
+        {
+            collectRun.run = ks::ui::BeginInlineProgressRun(collectRun.strip.data(), owner, stageSource, total);
+        }
+        return collectRun;
+    }
+
     // 统一按钮样式，保持与主界面蓝色主题一致。
     QString buildBlueButtonStyle()
     {
@@ -5627,18 +5769,8 @@ namespace
             "QFrame#FileMetadataSaveBar{background:%1;border-top:1px solid %3;}"
             "QScrollArea#FileDetailNavigationScroll{background:%1;border:none;}"
             "QScrollArea#FileDetailNavigationScroll QWidget#qt_scrollarea_viewport{background:%1;}"
-            "QDialog#FileDetailDialogRoot QPushButton{border-radius:5px;padding:0 10px;}"
-            "QDialog#FileDetailDialogRoot QProgressBar{"
-            "  background:%6;"
-            "  color:%2;"
-            "  border:1px solid %3;"
-            "  border-radius:3px;"
-            "  text-align:center;"
-            "}"
-            "QDialog#FileDetailDialogRoot QProgressBar::chunk{"
-            "  background:%5;"
-            "  border-radius:2px;"
-            "}")
+            // 进度显示统一使用共享页内进度行，细轨道由标准主题绘制，这里不再覆盖 QProgressBar 外观。
+            "QDialog#FileDetailDialogRoot QPushButton{border-radius:5px;padding:0 10px;}")
             .arg(KswordTheme::WindowColorHex())
             .arg(KswordTheme::TextPrimaryHex())
             .arg(KswordTheme::BorderHex())
@@ -6482,7 +6614,10 @@ namespace
             rootLayout->addWidget(navigationScroll);
             rootLayout->addWidget(m_tabWidget, 1);
 
-            m_tabWidget->addTab(buildGeneralTab(), QStringLiteral("常规信息"));
+            // 常规信息页直接创建（不经过懒加载占位），在这里登记逐页引导页 id。
+            QWidget* const generalPage = buildGeneralTab();
+            generalPage->setProperty("ks_page_tour_id", QStringLiteral("general"));
+            m_tabWidget->addTab(generalPage, QStringLiteral("常规信息"));
             m_tabWidget->addTab(buildDeferredTab(QStringLiteral("metadata")), QStringLiteral("元数据编辑"));
             m_tabWidget->addTab(buildDeferredTab(QStringLiteral("reparse")), QStringLiteral("重解析点 / 符号链接"));
             m_tabWidget->addTab(buildDeferredTab(QStringLiteral("security")), QStringLiteral("安全与权限"));
@@ -6662,6 +6797,15 @@ namespace
             // 统一框架接管真实页面与后续懒加载子控件，业务仍保留原 Tab 和异步数据源。
             ks::ui::InstallDetailWindowFramework(this);
             applyThemeStyle();
+
+            // 逐页首次引导：外层 Tab 切页触发检查；元数据页的内层 Tab 在 buildMetadataEditorTabs 里通知宿主。
+            // tourGuard：窗口弱引用，宿主随窗口销毁，函数里仍按弱引用判空。
+            const QPointer<FileDetailDialog> tourGuard(this);
+            ks::ui::InstallPageTourHost(this, QStringLiteral("file_detail"), { m_tabWidget },
+                [tourGuard]() -> QString
+                {
+                    return tourGuard.isNull() ? QString() : tourGuard->currentPageTourId();
+                });
         }
 
         ~FileDetailDialog() override
@@ -7456,12 +7600,17 @@ namespace
             const quint64 generation = ++m_generalR3LoadGeneration;
             const QString path = m_filePath;
             refreshGeneralTab();
+            // generalRun：常规页字段上方的页内进度行（用户态读取阶段）；读取很快时不会显示。
+            const DetailCollectRun generalRun = beginDetailCollectRun(m_generalPropertyView,
+                QStringLiteral("file_detail_general"), QStringLiteral("正在读取文件信息"), 0);
             const QPointer<FileDetailDialog> guardThis(this);
-            QThreadPool::globalInstance()->start(QRunnable::create([guardThis, path, generation]()
+            QThreadPool::globalInstance()->start(QRunnable::create([guardThis, path, generation, generalRun]()
                 {
                     const auto snapshot = readGeneralFileSnapshot(path);
-                    QMetaObject::invokeMethod(qApp, [guardThis, path, generation, snapshot]()
+                    QMetaObject::invokeMethod(qApp, [guardThis, path, generation, snapshot, generalRun]()
                         {
+                            // 用户态读取已结束：收起本阶段进度行，驱动阶段由 startR0FileInfoLoad 另起一轮。
+                            finishInlineRun(generalRun.strip, generalRun.run);
                             if (guardThis == nullptr || guardThis->m_filePath != path ||
                                 guardThis->m_generalR3LoadGeneration != generation) return;
                             guardThis->m_generalR3Document = snapshot.document;
@@ -7533,17 +7682,20 @@ namespace
             m_generalPropertyView->setDocument(doc);
         }
 
+        // startHashCalculation 作用：启动单文件多算法后台流式哈希计算。
+        // 调用方式：哈希页“计算常用哈希”按钮点击时调用。
+        // 传入：textEditorWidget 为结果字段视图；progressStrip 为页内进度行（按已读字节显示百分比，
+        //       取消按钮在两个读块之间生效）；startButton 为开始按钮，运行期间禁用。
+        // 传出：无；结果通过 QueuedConnection 回填 UI，并在结束时收起进度行。
         void startHashCalculation(
             ks::ui::StructuredFieldView* textEditorWidget,
-            QProgressBar* progressBar,
-            QPushButton* startButton,
-            QPushButton* cancelButton)
+            ks::ui::InlineProgressStrip* progressStrip,
+            QPushButton* startButton)
         {
             // 用途：启动多算法后台流式计算。
             // 处理：每块读取后检查取消标记并异步更新进度。
             // 返回：无；结果通过 QueuedConnection 回填 UI。
-            if (textEditorWidget == nullptr || progressBar == nullptr ||
-                startButton == nullptr || cancelButton == nullptr)
+            if (textEditorWidget == nullptr || progressStrip == nullptr || startButton == nullptr)
             {
                 return;
             }
@@ -7555,23 +7707,29 @@ namespace
             m_hashCancelRequested->store(false);
 
             startButton->setEnabled(false);
-            cancelButton->setEnabled(true);
-            cancelButton->setText(QStringLiteral("取消"));
-            progressBar->setValue(0);
             ks::ui::FieldDocument loading;
             loading.note(QStringLiteral("正在计算常用哈希，请等待..."));
             loading.field(QStringLiteral("目标"), QDir::toNativeSeparators(m_filePath));
             textEditorWidget->setDocument(loading);
 
+            // hashRun：本轮进度行轮次号；进度行按已读字节换算百分比，取消动作复用哈希取消标记。
+            progressStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+            const quint64 hashRun = ks::ui::BeginInlineProgressRun(progressStrip, QStringLiteral("file_detail_hash"),
+                QStringLiteral("正在计算常用哈希"), 0);
+            progressStrip->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止计算，不显示未完成的摘要")));
+            progressStrip->setCancelHandler([this]()
+                {
+                    requestHashCancel();
+                });
+
             const QString filePathSnapshot = m_filePath;
             const auto cancelFlag = m_hashCancelRequested;
             QPointer<FileDetailDialog> guardThis(this);
             QPointer<ks::ui::StructuredFieldView> editorGuard(textEditorWidget);
-            QPointer<QProgressBar> progressGuard(progressBar);
+            QPointer<ks::ui::InlineProgressStrip> progressGuard(progressStrip);
             QPointer<QPushButton> startGuard(startButton);
-            QPointer<QPushButton> cancelGuard(cancelButton);
 
-            auto* task = QRunnable::create([guardThis, editorGuard, progressGuard, startGuard, cancelGuard, filePathSnapshot, cancelFlag]()
+            auto* task = QRunnable::create([guardThis, editorGuard, progressGuard, startGuard, filePathSnapshot, cancelFlag, hashRun]()
                 {
                     HashCalculationResult result{};
                     const auto beginTime = std::chrono::steady_clock::now();
@@ -7616,16 +7774,17 @@ namespace
                             if (shouldReport)
                             {
                                 lastProgressTime = nowTime;
-                                const int progressValue = result.totalBytes > 0
-                                    ? static_cast<int>((result.readBytes * 1000LL) / result.totalBytes)
-                                    : 1000;
+                                // readBytes / totalBytes：已读字节与文件总字节，交给进度行换算百分比。
+                                const qint64 readBytes = result.readBytes;
+                                const qint64 totalBytes = result.totalBytes;
                                 QMetaObject::invokeMethod(
                                     qApp,
-                                    [guardThis, progressGuard, progressValue]()
+                                    [guardThis, progressGuard, hashRun, readBytes, totalBytes]()
                                     {
-                                        if (guardThis != nullptr && progressGuard != nullptr)
+                                        if (guardThis != nullptr)
                                         {
-                                            progressGuard->setValue(std::min(progressValue, 1000));
+                                            updateInlineRunProgress(progressGuard, hashRun,
+                                                std::min(readBytes, totalBytes), totalBytes);
                                         }
                                     },
                                     Qt::QueuedConnection);
@@ -7645,21 +7804,16 @@ namespace
 
                     QMetaObject::invokeMethod(
                         qApp,
-                        [guardThis, editorGuard, progressGuard, startGuard, cancelGuard, result]()
+                        [guardThis, editorGuard, progressGuard, startGuard, hashRun, result]()
                         {
-                            if (guardThis == nullptr || editorGuard == nullptr ||
-                                progressGuard == nullptr || startGuard == nullptr ||
-                                cancelGuard == nullptr)
+                            // 计算已结束（完成、失败或取消）：先收起本轮进度行。
+                            finishInlineRun(progressGuard, hashRun);
+                            if (guardThis == nullptr || editorGuard == nullptr || startGuard == nullptr)
                             {
                                 return;
                             }
 
                             startGuard->setEnabled(true);
-                            cancelGuard->setEnabled(false);
-                            cancelGuard->setText(QStringLiteral("取消"));
-                            progressGuard->setValue(result.totalBytes > 0
-                                ? static_cast<int>((result.readBytes * 1000LL) / result.totalBytes)
-                                : 1000);
 
                             const double elapsedSeconds = std::max(0.001, static_cast<double>(result.elapsedMs) / 1000.0);
                             const double speedMiB = (static_cast<double>(result.readBytes) / (1024.0 * 1024.0)) / elapsedSeconds;
@@ -7688,18 +7842,16 @@ namespace
             QThreadPool::globalInstance()->start(task);
         }
 
-        void requestHashCancel(QPushButton* cancelButton)
+        // requestHashCancel 作用：设置哈希取消标记（单文件与批量哈希共用）。
+        // 调用方式：哈希页进度行的取消按钮点击时调用。
+        // 传入：无；传出：无，后台线程在下一次块边界观察该标记。
+        void requestHashCancel()
         {
             // 用途：设置哈希取消标记。
             // 返回：无；后台线程在下一次块边界观察该标记。
             if (m_hashCancelRequested != nullptr)
             {
                 m_hashCancelRequested->store(true);
-            }
-            if (cancelButton != nullptr)
-            {
-                cancelButton->setEnabled(false);
-                cancelButton->setText(QStringLiteral("正在取消..."));
             }
         }
 
@@ -7908,7 +8060,7 @@ namespace
             const QPointer<QTableView> tableGuard(table);
             const QPointer<QLabel> statusGuard(statusLabel);
             const QPointer<QPushButton> refreshGuard(refreshButton);
-            const QPointer<QProgressBar> progressGuard(m_usageScanProgressBar);
+            const QPointer<ks::ui::InlineProgressStrip> progressGuard(m_usageScanProgressStrip);
             m_usageScanCancelRequested->store(true);
             const auto cancel = m_usageScanCancelRequested = std::make_shared<std::atomic_bool>(false);
             m_usageScanInProgress = true;
@@ -7919,20 +8071,32 @@ namespace
             if (!owner || !tableGuard || !statusGuard) return;
             statusLabel->setText(QStringLiteral("● 正在扫描文件占用..."));
             if (!owner || !tableGuard) return;
+            // usageRun：本轮进度行轮次号；停止时置位本轮取消标记并恢复按钮，后台结果随后被丢弃。
+            quint64 usageRun = 0;
             if (progressGuard)
             {
-                progressGuard->setRange(0, 100);
-                progressGuard->setValue(0);
-                progressGuard->setFormat(QStringLiteral("%p%"));
+                usageRun = ks::ui::BeginInlineProgressRun(progressGuard.data(), QStringLiteral("file_detail_usage"),
+                    QStringLiteral("正在扫描文件占用"), 100);
+                progressGuard->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止扫描，列表保留上次结果")));
+                progressGuard->setCancelHandler([owner, statusGuard, refreshGuard, cancel, progressGuard, usageRun]()
+                    {
+                        cancel->store(true);
+                        finishInlineRun(progressGuard, usageRun);
+                        if (!owner) return;
+                        owner->m_usageScanInProgress = false;
+                        if (statusGuard) statusGuard->setText(QStringLiteral("● 已停止扫描文件占用。"));
+                        if (refreshGuard) refreshGuard->setEnabled(true);
+                    });
             }
             const QString path = m_filePath;
-            QThreadPool::globalInstance()->start(QRunnable::create([owner, tableGuard, statusGuard, refreshGuard, progressGuard, cancel, path]()
+            QThreadPool::globalInstance()->start(QRunnable::create([owner, tableGuard, statusGuard, refreshGuard, progressGuard, cancel, path, usageRun]()
                 {
                     const QFileInfo info(path);
                     if (!info.exists())
                     {
-                        QMetaObject::invokeMethod(qApp, [owner, tableGuard, statusGuard, refreshGuard, cancel]()
+                        QMetaObject::invokeMethod(qApp, [owner, tableGuard, statusGuard, refreshGuard, progressGuard, cancel, usageRun]()
                             {
+                                finishInlineRun(progressGuard, usageRun);
                                 if (!owner || !tableGuard || !statusGuard || !refreshGuard || cancel->load()) return;
                                 owner->m_usageScanInProgress = false;
                                 propertyTableModel(tableGuard)->setSnapshot(ks::fileui::makePropertyTableSnapshot(),
@@ -7947,12 +8111,17 @@ namespace
                     }
                     auto scanResult = filedock::handleusage::scanHandleUsageByPaths({info.absoluteFilePath()}, 0, true,
                         [cancel]() { return cancel->load(); },
-                        [owner, progressGuard, cancel](const QString&, float progress)
+                        [owner, progressGuard, cancel, usageRun](const QString&, float progress)
                             {
                                 if (cancel->load()) return;
                                 const int percentage = static_cast<int>(std::clamp(progress, 0.0f, 100.0f));
-                                QMetaObject::invokeMethod(qApp, [owner, progressGuard, cancel, percentage]()
-                                    { if (owner && progressGuard && !cancel->load()) progressGuard->setValue(percentage); }, Qt::QueuedConnection);
+                                QMetaObject::invokeMethod(qApp, [owner, progressGuard, cancel, percentage, usageRun]()
+                                    {
+                                        if (owner && !cancel->load())
+                                        {
+                                            updateInlineRunProgress(progressGuard, usageRun, percentage, 100);
+                                        }
+                                    }, Qt::QueuedConnection);
                             });
                     if (cancel->load()) return;
                     auto rows = ks::fileui::makePropertyTableSnapshot();
@@ -7981,10 +8150,12 @@ namespace
                     const auto summary = std::shared_ptr<filedock::handleusage::HandleUsageScanResult>(
                         new filedock::handleusage::HandleUsageScanResult(std::move(scanResult)),
                         [](auto* value) { QThreadPool::globalInstance()->start(QRunnable::create([value]() { delete value; })); });
-                    QMetaObject::invokeMethod(qApp, [owner, tableGuard, statusGuard, refreshGuard, progressGuard, cancel, rows, summary]()
+                    QMetaObject::invokeMethod(qApp, [owner, tableGuard, statusGuard, refreshGuard, progressGuard, cancel, rows, summary, usageRun]()
                         {
+                            // 扫描已结束：收起本轮进度行（被新一轮接管时不受影响）。
+                            finishInlineRun(progressGuard, usageRun);
                             if (!owner || !tableGuard || !statusGuard || !refreshGuard || cancel->load()) return;
-                            propertyTableModel(tableGuard)->setSnapshot(rows, [owner, tableGuard, statusGuard, refreshGuard, progressGuard, cancel, summary]()
+                            propertyTableModel(tableGuard)->setSnapshot(rows, [owner, tableGuard, statusGuard, refreshGuard, cancel, summary]()
                                 {
                                     if (!owner || !tableGuard || !statusGuard || !refreshGuard || cancel->load()) return;
                                     QString status = QStringLiteral("● 扫描完成 %1 ms | 总句柄:%2 | 文件句柄:%3 | 命中:%4")
@@ -7994,7 +8165,6 @@ namespace
                                     if (!summary->diagnosticText.trimmed().isEmpty()) status += QStringLiteral(" | 存在诊断；详情已写入日志。");
                                     statusGuard->setText(status);
                                     if (!owner) return;
-                                    if (progressGuard) progressGuard->setValue(100);
                                     if (refreshGuard) refreshGuard->setEnabled(true);
                                 });
                             if (!owner || cancel->load()) return;
@@ -8037,8 +8207,11 @@ namespace
             }
 
             const std::uint64_t loadGeneration = ++m_generalR0LoadGeneration;
+            // r0Run：常规页字段上方的页内进度行（驱动查询阶段）；单次驱动请求，不提供取消。
+            const DetailCollectRun r0Run = beginDetailCollectRun(m_generalPropertyView,
+                QStringLiteral("file_detail_general"), QStringLiteral("正在读取驱动文件信息"), 0);
             QPointer<FileDetailDialog> guardThis(this);
-            auto* task = QRunnable::create([guardThis, info, ntPathText, loadGeneration]()
+            auto* task = QRunnable::create([guardThis, info, ntPathText, loadGeneration, r0Run]()
                 {
                     if (guardThis == nullptr)
                     {
@@ -8049,8 +8222,10 @@ namespace
                         FileDetailDialog::queryR0FileInfo(info, ntPathText);
                     QMetaObject::invokeMethod(
                         qApp,
-                        [guardThis, r0Info, loadGeneration]()
+                        [guardThis, r0Info, loadGeneration, r0Run]()
                         {
+                            // 驱动查询已结束：收起本轮进度行。
+                            finishInlineRun(r0Run.strip, r0Run.run);
                             if (guardThis == nullptr ||
                                 guardThis->m_generalR0LoadGeneration != loadGeneration)
                             {
@@ -8272,7 +8447,10 @@ namespace
             QPointer<ks::ui::StructuredFieldView> editorGuard(detailEditor);
             QPointer<QLabel> statusGuard(statusLabel);
             const auto generation = ++m_securityLoadGeneration;
-            auto* task = QRunnable::create([guardThis, tableGuard, editorGuard, statusGuard, baseContent, nativePath, generation]()
+            // securityRun：状态文字上方的页内进度行；账户名解析在域环境可能较慢，读取只读但为单次系统调用链，不提供取消。
+            const DetailCollectRun securityRun = beginDetailCollectRun(statusLabel,
+                QStringLiteral("file_detail_security"), QStringLiteral("正在读取安全描述符"), 0);
+            auto* task = QRunnable::create([guardThis, tableGuard, editorGuard, statusGuard, baseContent, nativePath, generation, securityRun]()
                 {
                     if (guardThis == nullptr)
                     {
@@ -8281,8 +8459,10 @@ namespace
                     const FileSecuritySnapshot snapshot = FileDetailDialog::loadFileSecuritySnapshot(nativePath);
                     QMetaObject::invokeMethod(
                         qApp,
-                        [guardThis, tableGuard, editorGuard, statusGuard, baseContent, snapshot, generation]()
+                        [guardThis, tableGuard, editorGuard, statusGuard, baseContent, snapshot, generation, securityRun]()
                         {
+                            // 读取已结束：收起本轮进度行（较新的刷新已接管时不受影响）。
+                            finishInlineRun(securityRun.strip, securityRun.run);
                             if (guardThis != nullptr)
                             {
                                 guardThis->populateSecurityWidgets(
@@ -8300,52 +8480,8 @@ namespace
             QThreadPool::globalInstance()->start(task);
         }
 
-        DWORD maskFromSecurityPreset(const int presetIndex)
-        {
-            // 用途：把权限预设下拉框映射为 Windows 文件访问掩码。
-            // 输入：presetIndex 为 QComboBox 当前索引。
-            // 处理：优先覆盖常见文件安全页语义，减少用户手工拼位需求。
-            // 返回：FILE_* / 标准权限组合掩码。
-            switch (presetIndex)
-            {
-            case 0:
-                return FILE_GENERIC_READ;
-            case 1:
-                return FILE_GENERIC_WRITE;
-            case 2:
-                return FILE_GENERIC_READ | FILE_GENERIC_WRITE;
-            case 3:
-                return FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
-            case 4:
-                return FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
-            case 5:
-                return FILE_ALL_ACCESS;
-            default:
-                return FILE_GENERIC_READ;
-            }
-        }
-
-        DWORD maskFromSecurityChecks(
-            QCheckBox* readCheck,
-            QCheckBox* writeCheck,
-            QCheckBox* executeCheck,
-            QCheckBox* deleteCheck,
-            QCheckBox* writeDacCheck,
-            QCheckBox* writeOwnerCheck)
-        {
-            // 用途：把高级复选框合成为访问掩码。
-            // 输入：各权限复选框控件，可为空。
-            // 处理：只采纳勾选的权限位；未勾选时返回 0。
-            // 返回：访问掩码。
-            DWORD mask = 0;
-            if (readCheck != nullptr && readCheck->isChecked()) mask |= FILE_GENERIC_READ;
-            if (writeCheck != nullptr && writeCheck->isChecked()) mask |= FILE_GENERIC_WRITE;
-            if (executeCheck != nullptr && executeCheck->isChecked()) mask |= FILE_GENERIC_EXECUTE;
-            if (deleteCheck != nullptr && deleteCheck->isChecked()) mask |= DELETE;
-            if (writeDacCheck != nullptr && writeDacCheck->isChecked()) mask |= WRITE_DAC;
-            if (writeOwnerCheck != nullptr && writeOwnerCheck->isChecked()) mask |= WRITE_OWNER;
-            return mask;
-        }
+        // 权限预设到访问掩码的换算已移到 FileMetadataEditorForms.cpp 的 SecurityPresetAccessMask，
+        // 由“权限编辑”分区在切换预设时直接写入位标志编辑器，换算规则与旧版一致。
 
         DWORD inheritanceFlagsFromCombo(const int inheritIndex)
         {
@@ -8809,11 +8945,21 @@ namespace
             const QPointer<FileDetailDialog> dialogGuard(this);
             const QPointer<QLabel> stateGuard(stateLabel), hintGuard(hintLabel);
             const QPointer<ks::ui::StructuredFieldView> evidenceGuard(evidenceEditor);
+            // signatureRun：签名概览里状态文字上方的页内进度行，先显示嵌入/目录签名校验，再显示驱动签名查询；
+            // 两步都是单次系统调用，不提供取消。
+            const DetailCollectRun signatureRun = beginDetailCollectRun(stateLabel,
+                QStringLiteral("file_detail_signature"), QStringLiteral("正在校验数字签名"), 0);
             auto* task = QRunnable::create([pageGuard, dialogGuard, stateGuard, hintGuard, values, evidenceGuard,
-                filePathSnapshot, ntPathSnapshot]()
+                filePathSnapshot, ntPathSnapshot, signatureRun]()
                 {
                     const auto signature = ks::file::metadata::inspectSignature(filePathSnapshot);
                     if (pageGuard == nullptr) return;
+                    QMetaObject::invokeMethod(qApp, [signatureRun]()
+                        {
+                            // 用户态校验完成，进入驱动签名查询阶段。
+                            updateInlineRunStage(signatureRun.strip, signatureRun.run,
+                                QStringLiteral("正在读取驱动签名信息"));
+                        }, Qt::QueuedConnection);
                     QMetaObject::invokeMethod(qApp, [pageGuard, dialogGuard, stateGuard, hintGuard, values, signature]()
                         {
                             if (pageGuard == nullptr || stateGuard == nullptr || hintGuard == nullptr) return;
@@ -8856,8 +9002,10 @@ namespace
                     else
                         evidence = signatureEvidenceDocument(ksword::ark::DriverClient().queryImageSignature(ntPathSnapshot.toStdWString()));
                     if (pageGuard == nullptr) return;
-                    QMetaObject::invokeMethod(qApp, [pageGuard, dialogGuard, evidenceGuard, evidence]()
+                    QMetaObject::invokeMethod(qApp, [pageGuard, dialogGuard, evidenceGuard, evidence, signatureRun]()
                         {
+                            // 两步都已结束：收起本轮进度行。
+                            finishInlineRun(signatureRun.strip, signatureRun.run);
                             if (pageGuard != nullptr && dialogGuard != nullptr && evidenceGuard != nullptr)
                                 evidenceGuard->setDocument(evidence);
                         }, Qt::QueuedConnection);
@@ -8894,7 +9042,10 @@ namespace
             textEditorWidget->setDocument(loading);
             if (!guardThis || !editorGuard) return;
             const QString filePathSnapshot = m_filePath;
-            auto* task = QRunnable::create([guardThis, editorGuard, filePathSnapshot, cancel]()
+            // peRun：PE 字段上方的页内进度行；解析结果整份发布，不提供取消（关闭窗口时后台自行停止）。
+            const DetailCollectRun peRun = beginDetailCollectRun(textEditorWidget,
+                QStringLiteral("file_detail_pe"), QStringLiteral("正在解析 PE 结构"), 0);
+            auto* task = QRunnable::create([guardThis, editorGuard, filePathSnapshot, cancel, peRun]()
                 {
                     if (cancel->load()) return;
                     const auto peDocument = std::shared_ptr<const ks::ui::FieldDocument>(
@@ -8903,8 +9054,10 @@ namespace
                     if (cancel->load()) return;
                     QMetaObject::invokeMethod(
                         qApp,
-                        [guardThis, editorGuard, peDocument, filePathSnapshot, cancel]()
+                        [guardThis, editorGuard, peDocument, filePathSnapshot, cancel, peRun]()
                         {
+                            // 解析已结束：收起本轮进度行。
+                            finishInlineRun(peRun.strip, peRun.run);
                             if (guardThis != nullptr && editorGuard != nullptr && !cancel->load() && guardThis->m_filePath == filePathSnapshot)
                             {
                                 editorGuard->setDocument(*peDocument);
@@ -9151,7 +9304,10 @@ namespace
             detailEditor->setDocument(loading);
             if (!guardThis || !tableGuard || !statusGuard || !detailGuard) return;
             const QString filePathSnapshot = m_filePath;
-            auto* task = QRunnable::create([guardThis, tableGuard, statusGuard, detailGuard, filePathSnapshot, cancel]()
+            // dependencyRun：状态文字上方的页内进度行；导入表解析整份发布，不提供取消（关闭窗口时后台自行停止）。
+            const DetailCollectRun dependencyRun = beginDetailCollectRun(statusLabel,
+                QStringLiteral("file_detail_dependency"), QStringLiteral("正在读取依赖 DLL"), 0);
+            auto* task = QRunnable::create([guardThis, tableGuard, statusGuard, detailGuard, filePathSnapshot, cancel, dependencyRun]()
                 {
                     const auto beginTime = std::chrono::steady_clock::now();
                     const file_dock_detail::PeDependencyResult result =
@@ -9186,8 +9342,10 @@ namespace
                         [](file_dock_detail::PeDependencyResult* value) { QThreadPool::globalInstance()->start(QRunnable::create([value]() { delete value; })); });
                     QMetaObject::invokeMethod(
                         qApp,
-                        [guardThis, tableGuard, statusGuard, detailGuard, resultSnapshot, rows, document, elapsedMs, cancel, filePathSnapshot]()
+                        [guardThis, tableGuard, statusGuard, detailGuard, resultSnapshot, rows, document, elapsedMs, cancel, filePathSnapshot, dependencyRun]()
                         {
+                            // 解析已结束：收起本轮进度行。
+                            finishInlineRun(dependencyRun.strip, dependencyRun.run);
                             if (guardThis == nullptr || tableGuard == nullptr ||
                                 statusGuard == nullptr || detailGuard == nullptr || cancel->load() || guardThis->m_filePath != filePathSnapshot)
                             {
@@ -9379,14 +9537,25 @@ namespace
                 ks::i18n::sourceText(QStringLiteral("● 正在后台读取文件元数据...")));
             const std::uint64_t operationGeneration = ++m_metadataOperationGeneration;
             const QStringList filePathSnapshots = m_filePaths;
+            // metadataRun：状态文字上方的页内进度行，按目标数显示“已读取/总数”；读取不可中途停止，不提供取消。
+            const DetailCollectRun metadataRun = beginDetailCollectRun(m_metadataStatusLabel,
+                QStringLiteral("file_detail_metadata_read"), QStringLiteral("正在读取文件元数据"),
+                static_cast<qint64>(filePathSnapshots.size()));
             QPointer<FileDetailDialog> guardThis(this);
-            auto* task = QRunnable::create([guardThis, filePathSnapshots, operationGeneration]()
+            auto* task = QRunnable::create([guardThis, filePathSnapshots, operationGeneration, metadataRun]()
                 {
                     QList<ks::file::metadata::FileSnapshot> snapshots;
                     snapshots.reserve(filePathSnapshots.size());
                     for (const QString& filePath : filePathSnapshots)
                     {
                         snapshots.push_back(ks::file::metadata::readFileSnapshot(filePath));
+                        // 页内进度：每读完一个目标报告一次已读取数量。
+                        QMetaObject::invokeMethod(qApp,
+                            [metadataRun, doneCount = snapshots.size(), totalCount = filePathSnapshots.size()]()
+                            {
+                                updateInlineRunProgress(metadataRun.strip, metadataRun.run,
+                                    static_cast<qint64>(doneCount), static_cast<qint64>(totalCount));
+                            }, Qt::QueuedConnection);
                     }
                     FileDetailDialog* targetDialog = guardThis.data();
                     if (targetDialog == nullptr)
@@ -9395,8 +9564,10 @@ namespace
                     }
                     QMetaObject::invokeMethod(
                         targetDialog,
-                        [guardThis, snapshots, filePathSnapshots, operationGeneration]()
+                        [guardThis, snapshots, filePathSnapshots, operationGeneration, metadataRun]()
                         {
+                            // 读取已结束：收起本轮进度行。
+                            finishInlineRun(metadataRun.strip, metadataRun.run);
                             if (guardThis == nullptr ||
                                 guardThis->m_metadataOperationGeneration != operationGeneration)
                             {
@@ -9698,8 +9869,20 @@ namespace
             if (owner == nullptr || outputGuard == nullptr || state == nullptr) return;
             updatePendingSaveUi();
             if (owner == nullptr || outputGuard == nullptr || state == nullptr) return;
+            // readRun：输出区上方的页内进度行（ADS、EA、Shell 属性等读取共用）；读取只读，
+            // 停止后结果按“已取消”处理，原输出内容保持不变。
+            const DetailCollectRun readRun = beginDetailCollectRun(output,
+                QStringLiteral("file_detail_metadata_stream"), QStringLiteral("正在读取元数据内容"), 0);
+            if (!readRun.strip.isNull())
+            {
+                readRun.strip->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止读取，保留当前内容")));
+                readRun.strip->setCancelHandler([cancel]()
+                    {
+                        cancel->store(true);
+                    });
+            }
             metadataReadPool().start(QRunnable::create(
-                [owner, outputGuard, state, cancel, generation, paths, path, followTarget, work = std::move(work), apply = std::move(apply)]()
+                [owner, outputGuard, state, cancel, generation, paths, path, followTarget, readRun, work = std::move(work), apply = std::move(apply)]()
                 {
                     auto result = std::shared_ptr<MetadataReadValue>(new MetadataReadValue(), [](MetadataReadValue* value)
                         { QThreadPool::globalInstance()->start(QRunnable::create([value]() { delete value; })); });
@@ -9719,8 +9902,10 @@ namespace
                         }
                     }
                     QMetaObject::invokeMethod(qApp,
-                        [owner, outputGuard, state, cancel, generation, paths, result, apply]()
+                        [owner, outputGuard, state, cancel, generation, paths, result, apply, readRun]()
                         {
+                            // 后台读取已结束（完成、失败或停止）：收起本轮进度行。
+                            finishInlineRun(readRun.strip, readRun.run);
                             if (owner == nullptr || outputGuard == nullptr || state == nullptr || state->generation != generation) return;
                             if (cancel->load() || owner->m_filePaths != paths)
                             {
@@ -10364,6 +10549,17 @@ namespace
             updatePendingSaveUi();
         }
 
+        // beginSaveProgressRun 作用：在底部统一保存栏正上方的页内进度行开始一轮（签名预检或保存写入）。
+        // 调用方式：saveAllPendingChanges / continueSaveAfterSignaturePreflight 提交后台任务前调用。
+        // 传入：stageSource 为阶段中文源文；总量未知，显示忙碌滑块。
+        // 传出：本轮进度行与轮次号；保存栏尚未创建时 strip 为空、run 为 0。
+        DetailCollectRun beginSaveProgressRun(const QString& stageSource)
+        {
+            // saveBar：保存栏框架（“保存全部修改”按钮的父控件），进度行插在它上方。
+            QWidget* const saveBar = m_saveAllButton != nullptr ? m_saveAllButton->parentWidget() : nullptr;
+            return beginDetailCollectRun(saveBar, QStringLiteral("file_detail_save"), stageSource, 0);
+        }
+
         void saveAllPendingChanges()
         {
             if (m_transactionBusy || m_stagingSnapshotBusy || metadataReadBusy())
@@ -10384,43 +10580,38 @@ namespace
             m_savePreflightCancel = cancel;
             const quint64 generation = ++m_savePreflightGeneration;
             setTransactionBusy(true);
-            auto* progress = new QDialog(this);
-            progress->setAttribute(Qt::WA_DeleteOnClose, true);
-            progress->setWindowTitle(ks::i18n::sourceText(QStringLiteral("数字签名")));
-            progress->setWindowModality(Qt::NonModal);
-            auto* progressLayout = new QVBoxLayout(progress);
-            auto* progressText = new QLabel(ks::i18n::text(
-                QStringLiteral("driver.signature.pending.detail"),
-                QStringLiteral("数字签名信任链等待后台验证。")), progress);
-            progressText->setWordWrap(true);
-            progressLayout->addWidget(progressText);
-            auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, progress);
-            progressLayout->addWidget(buttons);
-            connect(buttons, &QDialogButtonBox::rejected, progress, &QDialog::reject);
-            connect(progress, &QDialog::finished, this, [this, cancel](int)
-                {
-                    if (m_savePreflightCancel != cancel) return;
-                    cancel->store(true);
-                    ++m_savePreflightGeneration;
-                    m_savePreflightCancel.reset();
-                    setTransactionBusy(false);
-                });
+            // preflightRun：保存栏正上方的页内进度行（替代原先的等待弹窗），签名预检只读，可停止；
+            // 停止后保持暂存内容不变，不进入确认和写入。
+            const DetailCollectRun preflightRun = beginSaveProgressRun(QStringLiteral("正在检查数字签名"));
+            if (!preflightRun.strip.isNull())
+            {
+                preflightRun.strip->setCancelToolTip(ks::i18n::displayText(
+                    QStringLiteral("停止签名检查，暂存内容保持不变")));
+                preflightRun.strip->setCancelHandler([this, cancel, preflightRun]()
+                    {
+                        finishInlineRun(preflightRun.strip, preflightRun.run);
+                        if (m_savePreflightCancel != cancel) return;
+                        cancel->store(true);
+                        ++m_savePreflightGeneration;
+                        m_savePreflightCancel.reset();
+                        setTransactionBusy(false);
+                    });
+            }
             const QPointer<FileDetailDialog> guardThis(this);
-            const QPointer<QDialog> progressGuard(progress);
-            progress->show();
             QThreadPool::globalInstance()->start(QRunnable::create(
-                [guardThis, progressGuard, patches, cancel, generation]()
+                [guardThis, preflightRun, patches, cancel, generation]()
                 {
                     const auto preflight = inspectSaveSignatures(patches, cancel,
                         [](const QString& path) { return ks::file::metadata::inspectSignature(path); });
                     QMetaObject::invokeMethod(qApp,
-                        [guardThis, progressGuard, patches, cancel, generation, preflight]() mutable
+                        [guardThis, preflightRun, patches, cancel, generation, preflight]() mutable
                         {
+                            // 预检已结束：收起本轮进度行（已停止或被新一轮接管时不受影响）。
+                            finishInlineRun(preflightRun.strip, preflightRun.run);
                             if (guardThis == nullptr ||
                                 guardThis->m_savePreflightGeneration != generation ||
                                 guardThis->m_savePreflightCancel != cancel) return;
                             guardThis->m_savePreflightCancel.reset();
-                            if (progressGuard != nullptr) progressGuard->close();
                             if (guardThis == nullptr) return;
                             guardThis->setTransactionBusy(false);
                             if (guardThis != nullptr && !cancel->load() && !preflight.cancelled)
@@ -10558,10 +10749,12 @@ namespace
             ks::file::metadata::TransactionOptions options;
             options.createBackup = m_backupBeforeSaveCheck != nullptr &&
                 m_backupBeforeSaveCheck->isChecked();
+            // saveRun：保存栏上方的页内进度行；已确认的写入事务包含备份与回读，不能中途停止，不提供取消。
+            const DetailCollectRun saveRun = beginSaveProgressRun(QStringLiteral("正在保存修改"));
             QPointer<FileDetailDialog> guardThis(this);
             const auto pendingPatches = m_pendingPatches;
             const auto originalPaths = m_filePaths;
-            auto* task = QRunnable::create([guardThis, patches, options, pendingPatches, originalPaths]()
+            auto* task = QRunnable::create([guardThis, patches, options, pendingPatches, originalPaths, saveRun]()
                 {
                     const ks::file::metadata::TransactionResult result =
                         ks::file::metadata::executeTransaction(patches, options);
@@ -10573,8 +10766,10 @@ namespace
                     // the queued GUI callback may dereference the dialog guard.
                     QMetaObject::invokeMethod(
                         qApp,
-                        [guardThis, result, updatedPending, updatedPaths, rows]()
+                        [guardThis, result, updatedPending, updatedPaths, rows, saveRun]()
                         {
+                            // 写入事务已结束：收起本轮进度行。
+                            finishInlineRun(saveRun.strip, saveRun.run);
                             if (guardThis == nullptr) return;
                             guardThis->m_pendingPatches = updatedPending;
                             guardThis->m_filePaths = updatedPaths;
@@ -10612,6 +10807,30 @@ namespace
             QThreadPool::globalInstance()->start(task);
         }
 
+        // currentPageTourId：
+        // - 作用：返回逐页首次引导使用的当前页 id（外层页 id；元数据页返回内层子页 id）；
+        // - 调用：由 InstallPageTourHost 的当前页函数调用，只读控件状态，不创建页面；
+        // - 传入：无；传出：页 id，尚未创建或无法判断时返回空串。
+        QString currentPageTourId() const
+        {
+            if (m_tabWidget == nullptr)
+            {
+                return QString();
+            }
+            // outerId：外层当前页登记的页 id（常规信息、元数据编辑、哈希等）。
+            const QString outerId = ks::ui::PageTourIdOfTabPage(m_tabWidget->currentWidget());
+            if (outerId == QStringLiteral("metadata") && !m_metadataTabs.isNull() && m_metadataTabs->isVisible())
+            {
+                // innerId：元数据页内层当前子页的页 id（基础属性、名称、ADS 等）。
+                const QString innerId = ks::ui::PageTourIdOfTabPage(m_metadataTabs->currentWidget());
+                if (!innerId.isEmpty())
+                {
+                    return innerId;
+                }
+            }
+            return outerId;
+        }
+
         QWidget* buildDeferredTab(const QString& lazyKey)
         {
             // 用途：创建文件属性窗口的轻量占位页。
@@ -10619,6 +10838,8 @@ namespace
             // 返回：首次切换到该页时由 activateDeferredTab 替换为真实页面。
             QWidget* page = new QWidget(this);
             page->setProperty("ks_file_detail_lazy_key", lazyKey);
+            // 逐页引导页 id 与懒加载键相同；真实页面替换占位页时会转交这一属性。
+            page->setProperty("ks_page_tour_id", lazyKey);
             QVBoxLayout* layout = new QVBoxLayout(page);
             QLabel* loadingLabel = new QLabel(page);
             loadingLabel->setWordWrap(true);
@@ -10765,6 +10986,8 @@ namespace
                     }
 
                     ks::ui::ScopedWidgetThemePreparation prepareTheme(tabGuard.data());
+                    // 逐页引导页 id 随占位页转交给真实页面，替换后仍能按 id 找到该页的引导。
+                    realPage->setProperty("ks_page_tour_id", placeholderGuard->property("ks_page_tour_id"));
                     const QString titleText = tabGuard->tabText(tabIndex);
                     realPage->setProperty("ks_file_detail_page_key", lazyKey);
                     // 编辑表单由共享详情框架按页面内部用途适配；禁止在整个 Tab 外再套滚动区。
@@ -10794,6 +11017,8 @@ namespace
                 : QFileInfo(m_filePath).fileName();
             QWidget* header = ks::ui::CreateDetailSummaryHeader(this, title,
                 QDir::toNativeSeparators(m_filePath), QIcon(QStringLiteral(":/Icon/process_details.svg")));
+            // 逐页引导目标：窗口顶部的目标文件摘要。
+            header->setProperty("ks_tour_target", QStringLiteral("ks_file_detail_header"));
             const QPointer<QLabel> imageGuard(qobject_cast<QLabel*>(header->layout()->itemAt(0)->widget()));
             const QPointer<FileDetailDialog> guardThis(this);
             const QString path = m_filePath;
@@ -10857,16 +11082,33 @@ namespace
             const QPointer<QTableView> tableGuard(table);
             const QPointer<QLabel> summaryGuard(summary);
             const QPointer<FileDetailRowsModel> modelGuard(m_generalBatchRowsModel);
-            QThreadPool::globalInstance()->start(QRunnable::create([guardThis, tableGuard, summaryGuard, modelGuard, paths, cancel]()
+            // generalRun：批量列表上方的页内进度行，按目标数显示“已读取/总数”；读取结果整批提交，不提供取消。
+            const DetailCollectRun generalRun = beginDetailCollectRun(table,
+                QStringLiteral("file_detail_general_batch"), QStringLiteral("正在读取文件信息"),
+                static_cast<qint64>(paths.size()));
+            QThreadPool::globalInstance()->start(QRunnable::create([guardThis, tableGuard, summaryGuard, modelGuard, paths, cancel, generalRun]()
                 {
                     auto rows = makeFileDetailRows();
                     rows->reserve(paths.size());
                     quint64 totalSize = 0;
                     int directoryCount = 0;
                     int fileCount = 0;
+                    // lastReportTime：上次投递进度的时间，按约 100ms 节流，避免逐项投递占满事件队列。
+                    auto lastReportTime = std::chrono::steady_clock::now();
                     for (const QString& path : paths)
                     {
                         if (cancel->load()) return;
+                        const auto nowTime = std::chrono::steady_clock::now();
+                        if (std::chrono::duration_cast<std::chrono::milliseconds>(nowTime - lastReportTime).count() >= 100)
+                        {
+                            lastReportTime = nowTime;
+                            QMetaObject::invokeMethod(qApp,
+                                [generalRun, doneCount = rows->size(), totalCount = paths.size()]()
+                                {
+                                    updateInlineRunProgress(generalRun.strip, generalRun.run,
+                                        static_cast<qint64>(doneCount), static_cast<qint64>(totalCount));
+                                }, Qt::QueuedConnection);
+                        }
                         const QFileInfo info(path);
                         const bool exists = info.exists();
                         if (exists && info.isDir()) ++directoryCount;
@@ -10885,8 +11127,10 @@ namespace
                             exists ? QStringLiteral("可访问") : QStringLiteral("不存在或不可访问") });
                     }
                     QMetaObject::invokeMethod(qApp,
-                        [guardThis, tableGuard, summaryGuard, modelGuard, paths, cancel, rows, totalSize, directoryCount, fileCount]()
+                        [guardThis, tableGuard, summaryGuard, modelGuard, paths, cancel, rows, totalSize, directoryCount, fileCount, generalRun]()
                         {
+                            // 读取已结束：收起本轮进度行（新一轮已开始时不受影响）。
+                            finishInlineRun(generalRun.strip, generalRun.run);
                             const auto commitSnapshot =
                                 [guardThis, tableGuard, summaryGuard, modelGuard, paths, cancel, rows, totalSize, directoryCount, fileCount]()
                                 {
@@ -11186,6 +11430,8 @@ namespace
             QVBoxLayout* layout = workspace->parameters();
             QTableView* table = createPropertyTable(page, QStringList{
                 QStringLiteral("目标"), QStringLiteral("数据流"), QStringLiteral("字节数") }, QStringLiteral("file-detail-ads"));
+            // 逐页引导目标：数据流列表。
+            table->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_ads_table"));
             ks::ui::SetTableActionBarMode(table, ks::ui::TableActionBarMode::Compact);
             table->setSelectionBehavior(QAbstractItemView::SelectRows);
             table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -11193,20 +11439,15 @@ namespace
             installValueTableCopyMenu(table);
             workspace->results()->addWidget(table, 1);
 
-            QGridLayout* editorLayout = new QGridLayout();
-            QLineEdit* nameEdit = new QLineEdit(page);
-            nameEdit->setPlaceholderText(QStringLiteral("例如 Zone.Identifier"));
-            QComboBox* formatCombo = new QComboBox(page);
-            formatCombo->addItems(QStringList{ QStringLiteral("文本 UTF-8"), QStringLiteral("十六进制") });
-            QCheckBox* removeCheck = new QCheckBox(QStringLiteral("删除该数据流"), page);
-            auto* dataEdit = new CodeTextEdit(page);
-            dataEdit->setMaximumHeight(120);
-            editorLayout->addWidget(new QLabel(QStringLiteral("流名称"), page), 0, 0);
-            editorLayout->addWidget(nameEdit, 0, 1);
-            editorLayout->addWidget(formatCombo, 0, 2);
-            editorLayout->addWidget(removeCheck, 0, 3);
-            editorLayout->addWidget(dataEdit, 1, 0, 1, 4);
-            layout->addLayout(editorLayout);
+            // streamEditor：数据流编辑分区（流名称 / 内容格式 / 删除 / 内容），字段行与说明由共享表单排版；
+            //               勾选“删除”时格式与内容两行隐藏。下方变量沿用原名，暂存与读取逻辑不变。
+            const ks::fileui::MetadataBinaryEditorForm streamEditor = ks::fileui::CreateMetadataBinaryEditorSection(
+                page, ks::fileui::MetadataBinaryEditorKind::Stream);
+            QLineEdit* nameEdit = streamEditor.nameEdit;
+            QComboBox* formatCombo = streamEditor.formatCombo;
+            QCheckBox* removeCheck = streamEditor.removeCheck;
+            CodeTextEdit* dataEdit = streamEditor.dataEdit;
+            layout->addWidget(streamEditor.group);
 
             // ---------------- Zone.Identifier 下载来源分区 ----------------
             // zoneSection：下载来源记录分区（标题 + 用途说明 + 字段表单）；
@@ -11239,10 +11480,14 @@ namespace
             zoneSection.form->addWideField(
                 ks::ui::ParameterForm::combineFields({ buildZoneButton }, -1, zoneSection.form));
             layout->addWidget(zoneSection.group);
+            // 数据流编辑与下载来源两个分区共用同一标签列宽。
+            ks::ui::ParameterForm::alignLabelColumns({ streamEditor.form, zoneSection.form });
 
             QPushButton* refreshButton = new QPushButton(QStringLiteral("刷新数据流"), page);
             QPushButton* loadButton = new QPushButton(QStringLiteral("读取选中流"), page);
             QPushButton* stageButton = new QPushButton(QStringLiteral("暂存 ADS 操作"), page);
+            // 逐页引导目标：本页暂存按钮（各元数据子页同名，同一时刻只有当前子页可见）。
+            stageButton->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_stage"));
             workspace->actions()->addWidget(refreshButton);
             workspace->actions()->addWidget(loadButton);
             workspace->actions()->addStretch(1);
@@ -11362,6 +11607,8 @@ namespace
             QTableView* table = createPropertyTable(page, QStringList{
                 QStringLiteral("目标"), QStringLiteral("EA 名称"),
                 QStringLiteral("字节数"), QStringLiteral("值预览") }, QStringLiteral("file-detail-ea"));
+            // 逐页引导目标：EA 扩展属性列表。
+            table->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_ea_table"));
             ks::ui::SetTableActionBarMode(table, ks::ui::TableActionBarMode::Compact);
             table->setSelectionBehavior(QAbstractItemView::SelectRows);
             table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -11369,26 +11616,22 @@ namespace
             installValueTableCopyMenu(table);
             workspace->results()->addWidget(table, 1);
 
-            QLineEdit* nameEdit = new QLineEdit(page);
-            nameEdit->setPlaceholderText(QStringLiteral("EA 名称，最长 255 字节"));
-            QComboBox* formatCombo = new QComboBox(page);
-            formatCombo->addItems(QStringList{ QStringLiteral("文本 UTF-8"), QStringLiteral("十六进制") });
-            QCheckBox* needEaCheck = new QCheckBox(QStringLiteral("FILE_NEED_EA"), page);
-            QCheckBox* removeCheck = new QCheckBox(QStringLiteral("删除该 EA"), page);
-            auto* dataEdit = new CodeTextEdit(page);
-            dataEdit->setMaximumHeight(120);
-            QHBoxLayout* header = new QHBoxLayout();
-            header->addWidget(nameEdit, 1);
-            header->addWidget(formatCombo);
-            header->addWidget(needEaCheck);
-            header->addWidget(removeCheck);
-            ks::ui::NormalizeToolbarRow(header);
-            layout->addLayout(header);
-            layout->addWidget(dataEdit);
+            // eaEditor：EA 编辑分区（EA 名称 / 值格式 / 必需扩展属性 / 删除 / 值），字段行与说明由共享表单排版；
+            //           勾选“删除”时格式、必需开关与值三行隐藏。下方变量沿用原名，暂存与读取逻辑不变。
+            const ks::fileui::MetadataBinaryEditorForm eaEditor = ks::fileui::CreateMetadataBinaryEditorSection(
+                page, ks::fileui::MetadataBinaryEditorKind::ExtendedAttribute);
+            QLineEdit* nameEdit = eaEditor.nameEdit;
+            QComboBox* formatCombo = eaEditor.formatCombo;
+            QCheckBox* needEaCheck = eaEditor.needEaCheck;
+            QCheckBox* removeCheck = eaEditor.removeCheck;
+            CodeTextEdit* dataEdit = eaEditor.dataEdit;
+            layout->addWidget(eaEditor.group);
 
             QPushButton* refreshButton = new QPushButton(QStringLiteral("刷新 EA"), page);
             QPushButton* loadButton = new QPushButton(QStringLiteral("读取选中 EA"), page);
             QPushButton* stageButton = new QPushButton(QStringLiteral("暂存 EA 操作"), page);
+            // 逐页引导目标：本页暂存按钮（各元数据子页同名，同一时刻只有当前子页可见）。
+            stageButton->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_stage"));
             workspace->actions()->addWidget(refreshButton);
             workspace->actions()->addWidget(loadButton);
             workspace->actions()->addStretch(1);
@@ -12274,7 +12517,8 @@ namespace
             // 只滚动本页，不再把页面的最小高度传给外层 Tab 窗口。
             QWidget* const content = ks::ui::EnablePageInnerScroll(page);
             QVBoxLayout* layout = new QVBoxLayout(content);
-            layout->setSpacing(10);
+            // 分区之间的留白大于分区内的行距，标题与说明承担层级。
+            layout->setSpacing(16);
 
             QLabel* targetLabel = new QLabel(
                 m_batchMode
@@ -12287,53 +12531,28 @@ namespace
             targetLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
             layout->addWidget(targetLabel);
 
-            QLabel* hintLabel = new QLabel(
-                ks::i18n::sourceText(QStringLiteral(
-                    "时间按本地时区显示，精确到毫秒；只有勾选“修改”的时间字段才会写入。")) +
-                QLatin1Char('\n') +
-                ks::i18n::sourceText(QStringLiteral(
-                    "属性编辑只开放可直接切换的位，目录、重解析点、压缩、加密、稀疏等结构性属性始终保留。")) +
-                QLatin1Char('\n') +
-                ks::i18n::sourceText(QStringLiteral(
-                    "本页按钮只会暂存修改。窗口底部“保存全部修改”是唯一写入入口。")),
+            // stageNote：本页只暂存，写入入口在窗口底部；使用参数区次级文字样式。
+            QLabel* stageNote = new QLabel(
+                QStringLiteral("本页按钮只会暂存修改。窗口底部“保存全部修改”是唯一写入入口。"),
                 page);
-            hintLabel->setWordWrap(true);
-            layout->addWidget(hintLabel);
+            stageNote->setWordWrap(true);
+            ks::ui::StyleParameterSecondaryText(stageNote);
+            layout->addWidget(stageNote);
 
-            QGroupBox* timeGroup = new QGroupBox(QStringLiteral("文件时间"), page);
-            QGridLayout* timeLayout = new QGridLayout(timeGroup);
-            timeLayout->setColumnStretch(2, 1);
-            timeLayout->addWidget(new QLabel(QStringLiteral("写入"), timeGroup), 0, 0);
-            timeLayout->addWidget(new QLabel(QStringLiteral("字段"), timeGroup), 0, 1);
-            timeLayout->addWidget(new QLabel(QStringLiteral("本地时间（含毫秒）"), timeGroup), 0, 2);
+            // basicForm：“文件时间”与“可编辑文件属性”两个参数分区（字段行 + 一行说明）。
+            const ks::fileui::MetadataBasicPropertiesForm basicForm =
+                ks::fileui::CreateMetadataBasicPropertiesSections(content, m_batchMode);
+            // 逐页引导目标：文件时间分组与可编辑文件属性分组（沿用原目标名）。
+            basicForm.timeGroup->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_times"));
+            basicForm.attributeGroup->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_attributes"));
 
-            const std::array<QString, 4> timeNames{
-                QStringLiteral("创建时间"),
-                QStringLiteral("最后访问时间"),
-                QStringLiteral("最后写入时间"),
-                QStringLiteral("元数据变更时间（ChangeTime）")
-            };
-            // 0 在 FileBasicInformation 的“设置”语义中表示保持不变，故不允许选择恰好为
-            // FILETIME epoch 的 1601-01-01 00:00:00 UTC；从次日开始可避免时区换算后落到 0。
-            const QDateTime minimumDateTime(QDate(1601, 1, 2), QTime(0, 0));
-            const QDateTime maximumDateTime(QDate(9999, 12, 31), QTime(23, 59, 59, 999));
-            for (std::size_t timeIndex = 0; timeIndex < timeNames.size(); ++timeIndex)
+            // 时间字段：登记到详情窗口，勾选“修改”后在已读取快照且空闲时才可编辑。
+            for (std::size_t timeIndex = 0; timeIndex < basicForm.timeChecks.size(); ++timeIndex)
             {
-                QCheckBox* modifyCheck = new QCheckBox(QStringLiteral("修改"), timeGroup);
-                QDateTimeEdit* dateTimeEdit = new QDateTimeEdit(timeGroup);
-                dateTimeEdit->setCalendarPopup(true);
-                dateTimeEdit->setDisplayFormat(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
-                dateTimeEdit->setMinimumDateTime(minimumDateTime);
-                dateTimeEdit->setMaximumDateTime(maximumDateTime);
-                dateTimeEdit->setEnabled(false);
+                QCheckBox* const modifyCheck = basicForm.timeChecks[timeIndex];
+                QDateTimeEdit* const dateTimeEdit = basicForm.timeEdits[timeIndex];
                 m_metadataTimeChecks[timeIndex] = modifyCheck;
                 m_metadataTimeEdits[timeIndex] = dateTimeEdit;
-                timeLayout->addWidget(modifyCheck, static_cast<int>(timeIndex) + 1, 0);
-                timeLayout->addWidget(
-                    new QLabel(timeNames[timeIndex], timeGroup),
-                    static_cast<int>(timeIndex) + 1,
-                    1);
-                timeLayout->addWidget(dateTimeEdit, static_cast<int>(timeIndex) + 1, 2);
                 connect(modifyCheck, &QCheckBox::toggled, dateTimeEdit,
                     [this, dateTimeEdit](const bool checked)
                     {
@@ -12341,29 +12560,15 @@ namespace
                             checked && m_metadataHasSnapshot && !m_metadataEditorBusy);
                     });
             }
-            layout->addWidget(timeGroup);
+            layout->addWidget(basicForm.timeGroup);
 
-            QGroupBox* attributeGroup = new QGroupBox(QStringLiteral("可编辑文件属性"), page);
-            QGridLayout* attributeLayout = new QGridLayout(attributeGroup);
-            const std::array<QString, 6> attributeNames{
-                QStringLiteral("只读（READONLY）"),
-                QStringLiteral("隐藏（HIDDEN）"),
-                QStringLiteral("系统（SYSTEM）"),
-                QStringLiteral("存档（ARCHIVE）"),
-                QStringLiteral("临时（TEMPORARY）"),
-                QStringLiteral("不建内容索引（NOT_CONTENT_INDEXED）")
-            };
+            // 属性位：登记到详情窗口；用户亲手切换（非半选、非回填快照）时记为已改动。
             for (std::size_t attributeIndex = 0;
-                 attributeIndex < attributeNames.size();
+                 attributeIndex < basicForm.attributeChecks.size();
                  ++attributeIndex)
             {
-                QCheckBox* attributeCheck =
-                    new QCheckBox(attributeNames[attributeIndex], attributeGroup);
+                QCheckBox* const attributeCheck = basicForm.attributeChecks[attributeIndex];
                 m_metadataAttributeChecks[attributeIndex] = attributeCheck;
-                attributeLayout->addWidget(
-                    attributeCheck,
-                    static_cast<int>(attributeIndex / 2),
-                    static_cast<int>(attributeIndex % 2));
                 connect(attributeCheck, &QCheckBox::checkStateChanged, this,
                     [this, attributeIndex](const Qt::CheckState state)
                     {
@@ -12373,7 +12578,7 @@ namespace
                         }
                     });
             }
-            layout->addWidget(attributeGroup);
+            layout->addWidget(basicForm.attributeGroup);
             layout->addStretch(1);
             // 此页是明确的编辑参数区，共享输入负责网格字段和长选项，保留原暂存事务。
             ks::ui::StyleParameterFields(page);
@@ -12388,8 +12593,11 @@ namespace
             // 子页都已带页内滚动壳；再隔离一次 Tab 自身的最小高度，
             // 防止懒加载页首次构造时把外层详情窗口撑大（issue #176）。
             ks::ui::IsolateMinimumSize(tabs);
+            // basicPage：基础属性子页直接创建（不经过懒加载占位），在这里登记逐页引导页 id。
+            QWidget* const basicPage = buildMetadataBasicPropertiesPage(tabs);
+            basicPage->setProperty("ks_page_tour_id", QStringLiteral("metadata_basic"));
             tabs->addTab(
-                buildMetadataBasicPropertiesPage(tabs),
+                basicPage,
                 ks::i18n::sourceText(QStringLiteral("基础属性")));
             tabs->addTab(buildDeferredTab(QStringLiteral("metadata_ntfs")),
                 ks::i18n::sourceText(QStringLiteral("MFT 取证")));
@@ -12402,6 +12610,12 @@ namespace
             connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](const int tabIndex)
                 {
                     activateDeferredTab(tabs, tabIndex);
+                });
+            // 内层 Tab 不在逐页引导宿主登记的 Tab 列表里：切换子页时主动通知宿主检查一次。
+            m_metadataTabs = tabs;
+            connect(tabs, &QTabWidget::currentChanged, this, [this](int)
+                {
+                    ks::ui::NotifyPageTourHostPageChanged(this);
                 });
             return tabs;
         }
@@ -12419,6 +12633,8 @@ namespace
             QHBoxLayout* actionLayout = new QHBoxLayout();
             m_metadataRefreshButton = new QPushButton(QStringLiteral("重新读取"), page);
             m_metadataApplyButton = new QPushButton(QStringLiteral("暂存基础修改"), page);
+            // 逐页引导目标：暂存基础修改按钮。
+            m_metadataApplyButton->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_stage_basic"));
             actionLayout->addStretch(1);
             actionLayout->addWidget(m_metadataRefreshButton);
             actionLayout->addWidget(m_metadataApplyButton);
@@ -12504,7 +12720,14 @@ namespace
         QWidget* buildSecurityTab()
         {
             QWidget* page = new QWidget(this);
-            QVBoxLayout* layout = new QVBoxLayout(page);
+            // 安全页接入共享 ParameterWorkspace：权限编辑参数独立滚动，
+            // 刷新/删除/应用固定在动作栏，ACE 列表与详情占结果栏。页根四边 6px 留白只由这一层负责。
+            QVBoxLayout* pageLayout = new QVBoxLayout(page);
+            pageLayout->setContentsMargins(6, 6, 6, 6);
+            pageLayout->setSpacing(6);
+            auto* workspace = new ks::ui::ParameterWorkspace(page, 500);
+            pageLayout->addWidget(workspace, 1);
+            QVBoxLayout* layout = workspace->results();
 
             const QString nativePath = QDir::toNativeSeparators(m_filePath);
             ks::ui::FieldDocument baseContent;
@@ -12519,95 +12742,46 @@ namespace
             baseContent.note(QStringLiteral("应用 ACE 使用 Windows 安全 API 写 DACL，失败会保留错误码。"));
             baseContent.note(QStringLiteral("删除选中 ACE 只删除非继承 DACL 中精确匹配的当前 ACE。"));
 
-            QGroupBox* operationGroup = new QGroupBox(QStringLiteral("权限编辑"), page);
-            QGridLayout* operationLayout = new QGridLayout(operationGroup);
+            // aceEditor：“权限编辑”参数分区（账户 / 动作 / 预设 / 权限位 / 继承），字段行与说明由共享表单排版；
+            //            切换预设按旧版规则重写权限掩码，文件目标隐藏“继承”行。
+            const ks::fileui::SecurityAceEditorForm aceEditor = ks::fileui::CreateSecurityAceEditorSection(
+                page, info.isDir());
+            // 逐页引导目标：权限编辑分组（沿用原目标名）。
+            aceEditor.group->setProperty("ks_tour_target", QStringLiteral("ks_file_security_editor"));
+            workspace->parameters()->addWidget(aceEditor.group);
+            QLineEdit* accountEdit = aceEditor.accountEdit;
+            ks::ui::EnumValueCombo* accessModeCombo = aceEditor.accessModeCombo;
+            ks::ui::EnumValueCombo* inheritanceCombo = aceEditor.inheritanceCombo;
+            ks::ui::FlagMaskEditor* accessMaskEditor = aceEditor.accessMaskEditor;
 
-            QLineEdit* accountEdit = new QLineEdit(operationGroup);
-            accountEdit->setPlaceholderText(QStringLiteral("账户或 SID，例如 BUILTIN\\Administrators / Everyone / S-1-5-32-544"));
-            accountEdit->setStyleSheet(buildBlueInputStyle());
-
-            QComboBox* accessModeCombo = new QComboBox(operationGroup);
-            accessModeCombo->setStyleSheet(buildBlueInputStyle());
-            accessModeCombo->addItem(QStringLiteral("允许：添加/合并"), static_cast<int>(GRANT_ACCESS));
-            accessModeCombo->addItem(QStringLiteral("允许：替换该主体权限"), static_cast<int>(SET_ACCESS));
-            accessModeCombo->addItem(QStringLiteral("拒绝：添加/合并"), static_cast<int>(DENY_ACCESS));
-
-            QComboBox* presetCombo = new QComboBox(operationGroup);
-            presetCombo->setStyleSheet(buildBlueInputStyle());
-            presetCombo->addItems(QStringList{
-                QStringLiteral("读取"),
-                QStringLiteral("写入"),
-                QStringLiteral("读取 + 写入"),
-                QStringLiteral("读取 + 执行"),
-                QStringLiteral("修改"),
-                QStringLiteral("完全控制") });
-            presetCombo->setCurrentIndex(4);
-
-            QLineEdit* customMaskEdit = new QLineEdit(operationGroup);
-            customMaskEdit->setPlaceholderText(QStringLiteral("可选自定义 Mask，如 0x001F01FF；留空使用预设/复选框"));
-            customMaskEdit->setStyleSheet(buildBlueInputStyle());
-
-            QComboBox* inheritanceCombo = new QComboBox(operationGroup);
-            inheritanceCombo->setStyleSheet(buildBlueInputStyle());
-            inheritanceCombo->addItems(QStringList{
-                QStringLiteral("仅当前对象"),
-                QStringLiteral("目录和文件继承"),
-                QStringLiteral("仅文件继承"),
-                QStringLiteral("仅目录继承") });
-
-            QCheckBox* readCheck = new QCheckBox(QStringLiteral("读"), operationGroup);
-            QCheckBox* writeCheck = new QCheckBox(QStringLiteral("写"), operationGroup);
-            QCheckBox* executeCheck = new QCheckBox(QStringLiteral("执行"), operationGroup);
-            QCheckBox* deleteCheck = new QCheckBox(QStringLiteral("删除"), operationGroup);
-            QCheckBox* writeDacCheck = new QCheckBox(QStringLiteral("改 DACL"), operationGroup);
-            QCheckBox* writeOwnerCheck = new QCheckBox(QStringLiteral("改所有者"), operationGroup);
-
-            QPushButton* applyAceButton = new QPushButton(QStringLiteral("应用 ACE"), operationGroup);
-            QPushButton* deleteAceButton = new QPushButton(QStringLiteral("删除选中 ACE"), operationGroup);
-            QPushButton* refreshButton = new QPushButton(QStringLiteral("刷新权限"), operationGroup);
+            QPushButton* applyAceButton = new QPushButton(QStringLiteral("应用 ACE"), page);
+            // 逐页引导目标：应用 ACE 按钮。
+            applyAceButton->setProperty("ks_tour_target", QStringLiteral("ks_file_security_apply_ace"));
+            QPushButton* deleteAceButton = new QPushButton(QStringLiteral("删除选中 ACE"), page);
+            QPushButton* refreshButton = new QPushButton(QStringLiteral("刷新权限"), page);
             applyAceButton->setToolTip(
                 QStringLiteral("按上面选择的账户和权限，给该文件新增一条访问控制规则（ACE）"));
             deleteAceButton->setToolTip(
                 QStringLiteral("删除列表中选中的那条文件访问控制规则（ACE）"));
             ks::ui::ApplyFlatButtonTheme(applyAceButton, ks::ui::FlatButtonTone::Accent);
             ks::ui::ApplyFlatButtonTheme(deleteAceButton, ks::ui::FlatButtonTone::Danger);
-            refreshButton->setStyleSheet(buildBlueButtonStyle());
 
-            // ACL 表单采用网格布局，动作保留原强调/危险色并统一高度和留白。
-            operationLayout->setHorizontalSpacing(8);
-            operationLayout->setVerticalSpacing(8);
-            ks::ui::NormalizeToolbarControl(applyAceButton);
-            ks::ui::NormalizeToolbarControl(deleteAceButton);
-            ks::ui::NormalizeToolbarControl(refreshButton);
-
-            operationLayout->addWidget(new QLabel(QStringLiteral("主体"), operationGroup), 0, 0);
-            operationLayout->addWidget(accountEdit, 0, 1, 1, 5);
-            operationLayout->addWidget(new QLabel(QStringLiteral("动作"), operationGroup), 1, 0);
-            operationLayout->addWidget(accessModeCombo, 1, 1);
-            operationLayout->addWidget(new QLabel(QStringLiteral("预设"), operationGroup), 1, 2);
-            operationLayout->addWidget(presetCombo, 1, 3);
-            operationLayout->addWidget(new QLabel(QStringLiteral("继承"), operationGroup), 1, 4);
-            operationLayout->addWidget(inheritanceCombo, 1, 5);
-            operationLayout->addWidget(new QLabel(QStringLiteral("权限位"), operationGroup), 2, 0);
-            operationLayout->addWidget(readCheck, 2, 1);
-            operationLayout->addWidget(writeCheck, 2, 2);
-            operationLayout->addWidget(executeCheck, 2, 3);
-            operationLayout->addWidget(deleteCheck, 2, 4);
-            operationLayout->addWidget(writeDacCheck, 2, 5);
-            operationLayout->addWidget(writeOwnerCheck, 3, 1);
-            operationLayout->addWidget(new QLabel(QStringLiteral("Mask"), operationGroup), 4, 0);
-            operationLayout->addWidget(customMaskEdit, 4, 1, 1, 3);
-            operationLayout->addWidget(applyAceButton, 4, 4);
-            operationLayout->addWidget(deleteAceButton, 4, 5);
-            operationLayout->addWidget(refreshButton, 5, 5);
-            layout->addWidget(operationGroup, 0);
+            // 动作栏：刷新与删除选中在左，暂存新 ACE 的主动作在右，与 ADS / EA 页一致。
+            workspace->actions()->addWidget(refreshButton);
+            workspace->actions()->addWidget(deleteAceButton);
+            workspace->actions()->addStretch(1);
+            workspace->actions()->addWidget(applyAceButton);
+            ks::ui::NormalizeToolbarRow(workspace->actions());
 
             QLabel* statusLabel = new QLabel(QStringLiteral("● 正在读取安全描述符..."), page);
+            statusLabel->setWordWrap(true);
             statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
             layout->addWidget(statusLabel, 0);
 
             QSplitter* splitter = new QSplitter(Qt::Vertical, page);
             QTableWidget* aceTable = new ks::ui::VisibleTableWidget(splitter);
+            // 逐页引导目标：访问控制条目表。
+            aceTable->setProperty("ks_tour_target", QStringLiteral("ks_file_security_ace_table"));
             // 单文件 ACL 的编辑表已有专门权限动作，仅保留紧凑复制/导出。
             ks::ui::SetTableActionBarMode(aceTable, ks::ui::TableActionBarMode::Compact);
             aceTable->setColumnCount(9);
@@ -12644,22 +12818,6 @@ namespace
             splitter->setStretchFactor(1, 2);
             layout->addWidget(splitter, 1);
 
-            const auto syncChecksFromPreset = [this, presetCombo, readCheck, writeCheck, executeCheck, deleteCheck, writeDacCheck, writeOwnerCheck]()
-                {
-                    const DWORD presetMask = maskFromSecurityPreset(presetCombo->currentIndex());
-                    readCheck->setChecked((presetMask & FILE_GENERIC_READ) == FILE_GENERIC_READ);
-                    writeCheck->setChecked((presetMask & FILE_GENERIC_WRITE) == FILE_GENERIC_WRITE);
-                    executeCheck->setChecked((presetMask & FILE_GENERIC_EXECUTE) == FILE_GENERIC_EXECUTE);
-                    deleteCheck->setChecked((presetMask & DELETE) != 0);
-                    writeDacCheck->setChecked((presetMask & WRITE_DAC) != 0);
-                    writeOwnerCheck->setChecked((presetMask & WRITE_OWNER) != 0);
-                };
-            syncChecksFromPreset();
-            connect(presetCombo, &QComboBox::currentIndexChanged, this, [syncChecksFromPreset](int)
-                {
-                    syncChecksFromPreset();
-                });
-
             const auto refreshSecurityUi = [this, aceTable, detailEditor, statusLabel, baseContent, nativePath]()
                 {
                     if (aceTable != nullptr)
@@ -12685,35 +12843,19 @@ namespace
                 accountEdit,
                 accessModeCombo,
                 inheritanceCombo,
-                customMaskEdit,
-                readCheck,
-                writeCheck,
-                executeCheck,
-                deleteCheck,
-                writeDacCheck,
-                writeOwnerCheck,
+                accessMaskEditor,
                 statusLabel]()
                 {
                     if (!ensurePendingPatchesForStaging()) return;
-                    DWORD accessMask = maskFromSecurityChecks(
-                        readCheck,
-                        writeCheck,
-                        executeCheck,
-                        deleteCheck,
-                        writeDacCheck,
-                        writeOwnerCheck);
-                    const QString customMaskText = customMaskEdit->text().trimmed();
-                    if (!customMaskText.isEmpty())
+                    // 原始值框文字不合法时拒绝暂存（位标志编辑器保留的是上一次合法值，不能静默沿用）。
+                    if (!accessMaskEditor->isValid())
                     {
-                        bool parseOk = false;
-                        const qulonglong parsedMask = customMaskText.toULongLong(&parseOk, 0);
-                        if (!parseOk || parsedMask > 0xFFFFFFFFULL)
-                        {
-                            QMessageBox::warning(this, QStringLiteral("权限编辑"), QStringLiteral("自定义 Mask 格式无效：%1").arg(customMaskText));
-                            return;
-                        }
-                        accessMask = static_cast<DWORD>(parsedMask);
+                        QMessageBox::warning(this, QStringLiteral("权限编辑"),
+                            QStringLiteral("自定义 Mask 格式无效：%1").arg(accessMaskEditor->rawEdit()->text().trimmed()));
+                        return;
                     }
+                    // accessMask：位标志编辑器的当前值（预设、逐位勾选与原始值框共用，上限 0xFFFFFFFF）。
+                    const DWORD accessMask = static_cast<DWORD>(accessMaskEditor->value());
 
                     if (accountEdit->text().trimmed().isEmpty() || accessMask == 0U)
                     {
@@ -12726,8 +12868,8 @@ namespace
                         ks::file::metadata::SecurityAcePatch ace;
                         ace.trustee = accountEdit->text().trimmed();
                         ace.accessMask = accessMask;
-                        ace.accessMode = static_cast<DWORD>(accessModeCombo->currentData().toInt());
-                        ace.inheritance = inheritanceFlagsFromCombo(inheritanceCombo->currentIndex());
+                        ace.accessMode = static_cast<DWORD>(accessModeCombo->value());
+                        ace.inheritance = inheritanceFlagsFromCombo(static_cast<int>(inheritanceCombo->value()));
                         patch.security.aceChanges.push_back(ace);
                     }
                     if (statusLabel != nullptr)
@@ -12784,8 +12926,8 @@ namespace
                 });
 
             QMetaObject::invokeMethod(page, refreshSecurityUi, Qt::QueuedConnection);
-            // 此页是明确的编辑参数区，共享输入负责网格字段和长选项，保留原暂存事务。
-            ks::ui::StyleParameterFields(page);
+            // 参数、结果与固定动作栏由共享工作区统一完成底色、行高与圆角；结果栏的详情文字视图单独登记。
+            workspace->finish();
             ks::ui::StyleWorkspaceTextViews(page);
             return page;
         }
@@ -12864,17 +13006,16 @@ namespace
                 QVBoxLayout* layout = new QVBoxLayout(page);
                 QHBoxLayout* toolbar = new QHBoxLayout();
                 QPushButton* startButton = new QPushButton(QStringLiteral("批量计算哈希"), page);
-                QPushButton* cancelButton = new QPushButton(QStringLiteral("取消"), page);
-                cancelButton->setEnabled(false);
+                // 逐页引导目标：开始计算哈希按钮（批量模式与单文件模式同名，同一时刻只存在一种）。
+                startButton->setProperty("ks_tour_target", QStringLiteral("ks_file_hash_start"));
                 QLabel* statusLabel = new QLabel(QStringLiteral("● 等待开始批量哈希"), page);
                 toolbar->addWidget(startButton);
-                toolbar->addWidget(cancelButton);
                 toolbar->addWidget(statusLabel, 1);
                 ks::ui::NormalizeToolbarRow(toolbar);
                 layout->addLayout(toolbar);
-                QProgressBar* progress = new QProgressBar(page);
-                progress->setRange(0, m_filePaths.size());
-                progress->setValue(0);
+                // progress：共享页内进度行，替代原先的独立进度条与“取消”按钮；
+                // 按文件数显示“已完成/总数”，取消图标在读块之间停止，已完成的行保留结果。
+                auto* progress = new ks::ui::InlineProgressStrip(page);
                 layout->addWidget(progress);
                 QTableView* table = new ks::ui::TableActionTableView(page);
                 ks::ui::SetTableActionBarMode(table, ks::ui::TableActionBarMode::Compact);
@@ -12896,32 +13037,34 @@ namespace
                 }
                 table->setSortingEnabled(true);
                 layout->addWidget(table, 1);
-                connect(cancelButton, &QPushButton::clicked, this, [this, cancelButton]()
-                    {
-                        if (m_hashCancelRequested != nullptr)
-                            m_hashCancelRequested->store(true);
-                        cancelButton->setEnabled(false);
-                    });
                 connect(startButton, &QPushButton::clicked, this,
-                    [this, table, model, progress, statusLabel, startButton, cancelButton]()
+                    [this, table, model, progress, statusLabel, startButton]()
                     {
                         m_hashCancelRequested = std::make_shared<std::atomic_bool>(false);
                         const auto cancelRequested = m_hashCancelRequested;
                         const QStringList paths = m_filePaths;
                         const quint64 generation = model->resetPaths(paths);
                         startButton->setEnabled(false);
-                        cancelButton->setEnabled(true);
-                        progress->setValue(0);
                         statusLabel->setText(QStringLiteral("● 正在后台计算批量哈希..."));
+                        // batchHashRun：本轮进度行轮次号；按文件数显示，取消复用哈希取消标记。
+                        progress->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+                        const quint64 batchHashRun = ks::ui::BeginInlineProgressRun(progress,
+                            QStringLiteral("file_detail_batch_hash"), QStringLiteral("正在计算批量哈希"),
+                            static_cast<qint64>(paths.size()));
+                        progress->setCancelToolTip(ks::i18n::displayText(
+                            QStringLiteral("停止计算，已完成的文件保留结果")));
+                        progress->setCancelHandler([this]()
+                            {
+                                requestHashCancel();
+                            });
                         QPointer<QTableView> tableGuard(table);
                         QPointer<BatchHashRowsModel> modelGuard(model);
-                        QPointer<QProgressBar> progressGuard(progress);
+                        QPointer<ks::ui::InlineProgressStrip> progressGuard(progress);
                         QPointer<QLabel> statusGuard(statusLabel);
                         QPointer<QPushButton> startGuard(startButton);
-                        QPointer<QPushButton> cancelGuard(cancelButton);
                         auto* task = QRunnable::create(
-                            [tableGuard, modelGuard, progressGuard, statusGuard, startGuard, cancelGuard,
-                             cancelRequested, paths, generation]()
+                            [tableGuard, modelGuard, progressGuard, statusGuard, startGuard,
+                             cancelRequested, paths, generation, batchHashRun]()
                             {
                                 int completed = 0;
                                 for (qsizetype row = 0; row < paths.size(); ++row)
@@ -12972,16 +13115,19 @@ namespace
                                     }
                                     ++completed;
                                     QMetaObject::invokeMethod(qApp,
-                                        [tableGuard, modelGuard, progressGuard, row, completed, stateText, hashValues, errorText, generation]()
+                                        [tableGuard, modelGuard, progressGuard, row, completed, stateText, hashValues, errorText, generation, batchHashRun, totalCount = paths.size()]()
                                         {
                                             if (tableGuard == nullptr || modelGuard == nullptr || modelGuard->generation() != generation) return;
                                             modelGuard->setResult(row, stateText, hashValues, errorText);
-                                            if (progressGuard != nullptr) progressGuard->setValue(completed);
+                                            updateInlineRunProgress(progressGuard, batchHashRun,
+                                                completed, static_cast<qint64>(totalCount));
                                         }, Qt::QueuedConnection);
                                 }
                                 QMetaObject::invokeMethod(qApp,
-                                    [statusGuard, modelGuard, startGuard, cancelGuard, cancelRequested, completed, paths, generation]()
+                                    [statusGuard, modelGuard, startGuard, progressGuard, cancelRequested, completed, paths, generation, batchHashRun]()
                                     {
+                                        // 本轮已结束（完成或取消）：收起进度行；新一轮已开始时不受影响。
+                                        finishInlineRun(progressGuard, batchHashRun);
                                         if (statusGuard == nullptr || modelGuard == nullptr || modelGuard->generation() != generation) return;
                                         statusGuard->setText(cancelRequested->load()
                                             ? QStringLiteral("● 批量哈希已取消，完成 %1 / %2。")
@@ -12989,7 +13135,6 @@ namespace
                                             : QStringLiteral("● 批量哈希完成，共处理 %1 项。")
                                                 .arg(completed));
                                         if (startGuard != nullptr) startGuard->setEnabled(true);
-                                        if (cancelGuard != nullptr) cancelGuard->setEnabled(false);
                                     }, Qt::QueuedConnection);
                             });
                         task->setAutoDelete(true);
@@ -13003,18 +13148,17 @@ namespace
 
             QHBoxLayout* toolbarLayout = new QHBoxLayout();
             QPushButton* startButton = new QPushButton(QStringLiteral("计算常用哈希"), page);
-            QPushButton* cancelButton = new QPushButton(QStringLiteral("取消"), page);
-            cancelButton->setEnabled(false);
+            // 逐页引导目标：开始计算哈希按钮。
+            startButton->setProperty("ks_tour_target", QStringLiteral("ks_file_hash_start"));
             toolbarLayout->addWidget(startButton, 0);
-            toolbarLayout->addWidget(cancelButton, 0);
             toolbarLayout->addStretch(1);
             ks::ui::NormalizeToolbarRow(toolbarLayout);
             layout->addLayout(toolbarLayout);
 
-            QProgressBar* progressBar = new QProgressBar(page);
-            progressBar->setRange(0, 1000);
-            progressBar->setValue(0);
-            layout->addWidget(progressBar, 0);
+            // hashProgressStrip：共享页内进度行，替代原先的独立进度条与“取消”按钮；
+            // 计算期间按已读字节显示百分比，取消图标在两个读块之间停止计算。
+            auto* hashProgressStrip = new ks::ui::InlineProgressStrip(page);
+            layout->addWidget(hashProgressStrip, 0);
 
             auto* textEditorWidget = new ks::ui::StructuredFieldView(page);
             layout->addWidget(textEditorWidget, 1);
@@ -13026,13 +13170,9 @@ namespace
                 "可用 PowerShell Get-FileHash 对比 MD5、SHA1、SHA256、SHA384、SHA512。\n"));
             textEditorWidget->setDocument(explanation);
 
-            connect(startButton, &QPushButton::clicked, this, [this, textEditorWidget, progressBar, startButton, cancelButton]()
+            connect(startButton, &QPushButton::clicked, this, [this, textEditorWidget, hashProgressStrip, startButton]()
                 {
-                    startHashCalculation(textEditorWidget, progressBar, startButton, cancelButton);
-                });
-            connect(cancelButton, &QPushButton::clicked, this, [this, cancelButton]()
-                {
-                    requestHashCancel(cancelButton);
+                    startHashCalculation(textEditorWidget, hashProgressStrip, startButton);
                 });
             return page;
         }
@@ -13079,11 +13219,15 @@ namespace
 
             QHBoxLayout* toolbarLayout = new QHBoxLayout();
             QPushButton* refreshButton = new QPushButton(QStringLiteral("刷新占用"), page);
+            // 逐页引导目标：刷新占用按钮。
+            refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_file_usage_refresh"));
             refreshButton->setIcon(QIcon(QStringLiteral(":/Icon/handle_refresh.svg")));
             refreshButton->setIconSize(QSize(16, 16));
             refreshButton->setToolTip(QStringLiteral("重新扫描当前文件或目录的占用句柄"));
 
             QPushButton* closeHandleButton = new QPushButton(QStringLiteral("关闭句柄（R3）"), page);
+            // 逐页引导目标：关闭句柄按钮（代表同一行的关闭句柄与结束进程动作）。
+            closeHandleButton->setProperty("ks_tour_target", QStringLiteral("ks_file_usage_close_handle"));
             closeHandleButton->setIcon(QIcon(QStringLiteral(":/Icon/handle_close.svg")));
             closeHandleButton->setIconSize(QSize(16, 16));
             closeHandleButton->setToolTip(QStringLiteral("校验选中记录后，从用户态关闭该远程文件句柄"));
@@ -13119,14 +13263,16 @@ namespace
             layout->addLayout(toolbarLayout);
             layout->addWidget(statusLabel, 0);
 
-            QProgressBar* usageProgressBar = new QProgressBar(page);
-            usageProgressBar->setRange(0, 100);
-            usageProgressBar->setValue(0);
-            usageProgressBar->setFormat(QStringLiteral("%p%"));
-            m_usageScanProgressBar = usageProgressBar;
-            layout->addWidget(usageProgressBar, 0);
+            // usageProgressStrip：共享页内进度行，替代原先常驻的独立进度条；
+            // 扫描期间按扫描器报告的百分比显示，可随时停止（只读扫描，停止后保留上次结果）。
+            auto* usageProgressStrip = new ks::ui::InlineProgressStrip(page);
+            usageProgressStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+            m_usageScanProgressStrip = usageProgressStrip;
+            layout->addWidget(usageProgressStrip, 0);
 
             QTableView* table = createPropertyTable(page, {QStringLiteral("PID"), QStringLiteral("进程名"), QStringLiteral("Handle"), QStringLiteral("GrantedAccess"), QStringLiteral("对象/路径"), QStringLiteral("命中目标"), QStringLiteral("枚举来源")}, QStringLiteral("file-detail-usage"));
+            // 逐页引导目标：占用列表。
+            table->setProperty("ks_tour_target", QStringLiteral("ks_file_usage_table"));
             ks::ui::SetTableActionBarMode(table, ks::ui::TableActionBarMode::None);
             table->setSelectionMode(QAbstractItemView::SingleSelection);
             installUsageCopyMenu(table);
@@ -13249,11 +13395,17 @@ namespace
             view->setDocument(loading);
             const QPointer<ks::ui::StructuredFieldView> viewGuard(view);
             const QPointer<FileDetailDialog> dialogGuard(this);
-            auto* task = QRunnable::create([viewGuard, dialogGuard, collect]()
+            // nativeRun：字段视图上方的页内进度行（重解析点、文件对象、存储与过滤驱动等页共用此入口）；
+            // 采集为单次系统或驱动请求，不提供取消。
+            const DetailCollectRun nativeRun = beginDetailCollectRun(view,
+                QStringLiteral("file_detail_native"), QStringLiteral("正在读取属性信息"), 0);
+            auto* task = QRunnable::create([viewGuard, dialogGuard, collect, nativeRun]()
                 {
                     const ks::ui::FieldDocument document = collect();
-                    QMetaObject::invokeMethod(qApp, [dialogGuard, viewGuard, document]()
+                    QMetaObject::invokeMethod(qApp, [dialogGuard, viewGuard, document, nativeRun]()
                         {
+                            // 采集已结束：收起本轮进度行。
+                            finishInlineRun(nativeRun.strip, nativeRun.run);
                             if (dialogGuard != nullptr && viewGuard != nullptr) viewGuard->setDocument(document);
                         }, Qt::QueuedConnection);
                 });
@@ -13865,6 +14017,8 @@ namespace
             QWidget* content = new QWidget(scroll);
             QVBoxLayout* contentLayout = new QVBoxLayout(content);
             QGroupBox* summary = new QGroupBox(ks::i18n::sourceText(QStringLiteral("签名概览")), content);
+            // 逐页引导目标：签名概览分组。
+            summary->setProperty("ks_tour_target", QStringLiteral("ks_file_signature_summary"));
             QVBoxLayout* summaryLayout = new QVBoxLayout(summary);
             QLabel* state = new QLabel(ks::i18n::sourceText(QStringLiteral("正在验证签名...")), summary);
             state->setTextFormat(Qt::PlainText);
@@ -13902,6 +14056,8 @@ namespace
             contentLayout->addWidget(summary);
 
             QToolButton* toggle = new QToolButton(content);
+            // 逐页引导目标：展开详细信息与原始证据的按钮。
+            toggle->setProperty("ks_tour_target", QStringLiteral("ks_file_signature_details"));
             toggle->setText(ks::i18n::sourceText(QStringLiteral("详细信息与原始证据")));
             toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
             toggle->setCheckable(true);
@@ -13982,6 +14138,8 @@ namespace
             QVBoxLayout* tableLayout = new QVBoxLayout(tablePane);
             tableLayout->setContentsMargins(0, 0, 0, 0);
             QTableView* table = createPropertyTable(tablePane, {QStringLiteral("DLL 名称"), QStringLiteral("函数名 / Ordinal"), QStringLiteral("Hint"), QStringLiteral("导入方式"), QStringLiteral("Thunk/IAT RVA"), QStringLiteral("诊断")}, QStringLiteral("file-detail-dependency"));
+            // 逐页引导目标：依赖 DLL 列表。
+            table->setProperty("ks_tour_target", QStringLiteral("ks_file_dependency_table"));
             // PE 依赖来自静态文件解析，通用现场快照/对比不适用。
             ks::ui::SetTableActionBarMode(table, ks::ui::TableActionBarMode::Compact);
             table->setMinimumHeight(0);
@@ -14056,6 +14214,8 @@ namespace
             QVBoxLayout* layout = new QVBoxLayout(page);
             QHBoxLayout* searchBar = new QHBoxLayout();
             QLineEdit* query = new QLineEdit(page);
+            // 逐页引导目标：查找字符串输入框。
+            query->setProperty("ks_tour_target", QStringLiteral("ks_file_strings_query"));
             query->setClearButtonEnabled(true);
             query->setPlaceholderText(ks::i18n::sourceText(QStringLiteral("查找字符串；留空扫描全部")));
             ks::ui::StyleSearchField(query);
@@ -14078,13 +14238,17 @@ namespace
             options->addWidget(new QLabel(ks::i18n::sourceText(QStringLiteral("最小长度")), page));
             options->addWidget(minimumLength);
             QPushButton* scan = new QPushButton(ks::i18n::sourceText(QStringLiteral("查找 / 扫描全文件")), page);
-            QPushButton* cancel = new QPushButton(ks::i18n::sourceText(QStringLiteral("取消")), page);
-            cancel->setEnabled(false);
+            // 逐页引导目标：查找 / 扫描全文件按钮。
+            scan->setProperty("ks_tour_target", QStringLiteral("ks_file_strings_scan"));
             options->addWidget(scan);
-            options->addWidget(cancel);
             options->addStretch();
             ks::ui::NormalizeToolbarRow(options);
             layout->addLayout(options);
+            // stringsProgress：共享页内进度行，替代原先的“取消”按钮与状态文字里的字节计数；
+            // 按已扫描字节显示百分比，取消图标在读块之间停止，已找到的命中照常显示。
+            auto* stringsProgress = new ks::ui::InlineProgressStrip(page);
+            stringsProgress->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+            layout->addWidget(stringsProgress);
             QLabel* status = new QLabel(page);
             status->setTextFormat(Qt::PlainText);
             status->setWordWrap(true);
@@ -14109,17 +14273,12 @@ namespace
                 {
                     if (control->cancel != nullptr) control->cancel->store(true);
                 });
-            connect(cancel, &QPushButton::clicked, page, [control]()
-                {
-                    if (control->cancel != nullptr) control->cancel->store(true);
-                });
             const QString path = m_filePath;
-            const QPointer<QWidget> pageGuard(page);
             const QPointer<QTableView> tableGuard(table);
             const QPointer<QLabel> statusGuard(status);
-            const QPointer<QPushButton> cancelGuard(cancel);
+            const QPointer<ks::ui::InlineProgressStrip> progressGuard(stringsProgress);
             const auto launch = [query, regex, caseSensitive, encoding, minimumLength, control, path,
-                pageGuard, tableGuard, statusGuard, cancelGuard]()
+                tableGuard, statusGuard, progressGuard]()
                 {
                     if (control->cancel != nullptr) control->cancel->store(true);
                     const quint64 generation = ++control->generation;
@@ -14130,7 +14289,8 @@ namespace
                         if (!expression.isValid())
                         {
                             const QString error = expression.errorString();
-                            cancelGuard->setEnabled(false);
+                            // 旧扫描已置取消标记，本次不会启动：收起进度行。
+                            if (progressGuard) progressGuard->finish();
                             propertyTableModel(tableGuard)->setSnapshot(ks::fileui::makePropertyTableSnapshot(),
                                 [tableGuard, statusGuard, generation, control, error]()
                                 {
@@ -14147,17 +14307,29 @@ namespace
                     const int minimum = minimumLength->value(), mode = encoding->currentIndex();
                     propertyTableModel(tableGuard)->invalidateRequest();
                     statusGuard->setText(ks::i18n::sourceText(QStringLiteral("正在扫描整个文件...")));
-                    cancelGuard->setEnabled(true);
+                    // stringsRun：本轮进度行轮次号；取消图标置位本轮取消标记，结果回来后收起进度行。
+                    quint64 stringsRun = 0;
+                    if (progressGuard)
+                    {
+                        stringsRun = ks::ui::BeginInlineProgressRun(progressGuard.data(), QStringLiteral("file_detail_strings"),
+                            QStringLiteral("正在扫描字符串"), 0);
+                        progressGuard->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止扫描，已找到的命中照常显示")));
+                        progressGuard->setCancelHandler([cancelRequested]()
+                            {
+                                cancelRequested->store(true);
+                            });
+                    }
                     auto* task = QRunnable::create([path, queryText, useRegex, sensitive, minimum, mode,
-                        cancelRequested, generation, control, pageGuard, tableGuard, statusGuard, cancelGuard]()
+                        cancelRequested, generation, control, tableGuard, statusGuard, progressGuard, stringsRun]()
                         {
-                            const auto progress = [generation, control, pageGuard, statusGuard](qint64 bytes, qint64 total)
+                            const auto progress = [generation, control, progressGuard, stringsRun](qint64 bytes, qint64 total)
                                 {
-                                    QMetaObject::invokeMethod(qApp, [generation, control, statusGuard, bytes, total]()
+                                    QMetaObject::invokeMethod(qApp, [generation, control, progressGuard, stringsRun, bytes, total]()
                                         {
-                                            if (statusGuard != nullptr && generation == control->generation)
-                                                statusGuard->setText(ks::i18n::sourceText(QStringLiteral("正在扫描：%1 / %2 字节"))
-                                                    .arg(bytes).arg(total));
+                                            if (generation == control->generation)
+                                            {
+                                                updateInlineRunProgress(progressGuard, stringsRun, std::min(bytes, total), total);
+                                            }
                                         }, Qt::QueuedConnection);
                                 };
                             const auto result = extractPrintableStringsPreview(path, queryText, useRegex, sensitive,
@@ -14170,14 +14342,15 @@ namespace
                                     {{Qt::UserRole, match.offset}}});
                             const auto resultSnapshot = std::shared_ptr<PrintableStringsPreview>(new PrintableStringsPreview(result),
                                 [](PrintableStringsPreview* value) { QThreadPool::globalInstance()->start(QRunnable::create([value]() { delete value; })); });
-                            QMetaObject::invokeMethod(qApp, [resultSnapshot, rows, generation, control, tableGuard, statusGuard, cancelGuard]()
+                            QMetaObject::invokeMethod(qApp, [resultSnapshot, rows, generation, control, tableGuard, statusGuard, progressGuard, stringsRun]()
                                 {
-                                    if (tableGuard == nullptr || statusGuard == nullptr || cancelGuard == nullptr
+                                    // 扫描已结束（完成或取消）：收起本轮进度行，新一轮已开始时不受影响。
+                                    finishInlineRun(progressGuard, stringsRun);
+                                    if (tableGuard == nullptr || statusGuard == nullptr
                                         || generation != control->generation) return;
-                                    propertyTableModel(tableGuard)->setSnapshot(rows, [resultSnapshot, generation, control, tableGuard, statusGuard, cancelGuard]()
+                                    propertyTableModel(tableGuard)->setSnapshot(rows, [resultSnapshot, generation, control, tableGuard, statusGuard]()
                                     {
-                                        if (!tableGuard || !statusGuard || !cancelGuard || generation != control->generation) return;
-                                        cancelGuard->setEnabled(false);
+                                        if (!tableGuard || !statusGuard || generation != control->generation) return;
                                     QString summary = ks::i18n::sourceText(QStringLiteral("已扫描 %1 / %2 字节；命中 %3 条，显示 %4 条。"))
                                         .arg(resultSnapshot->scannedBytes).arg(resultSnapshot->fileBytes).arg(resultSnapshot->matchedCount).arg(resultSnapshot->matches.size());
                                     if (resultSnapshot->cancelled) summary.prepend(ks::i18n::sourceText(QStringLiteral("已取消。")));
@@ -14297,6 +14470,8 @@ namespace
             QVBoxLayout* layout = new QVBoxLayout(page);
             QHBoxLayout* jumpBar = new QHBoxLayout();
             QLineEdit* offsetEdit = new QLineEdit(page);
+            // 逐页引导目标：文件偏移输入框。
+            offsetEdit->setProperty("ks_tour_target", QStringLiteral("ks_file_hex_offset"));
             ks::ui::StyleStandaloneInput(offsetEdit);
             offsetEdit->setPlaceholderText(ks::i18n::sourceText(QStringLiteral("文件偏移：0x 十六进制或十进制")));
             offsetEdit->setClearButtonEnabled(true);
@@ -14326,6 +14501,7 @@ namespace
             status->setTextFormat(Qt::PlainText);
             status->setWordWrap(true);
             layout->addWidget(status);
+            // 逐页引导目标：只读十六进制工作台（沿用共享控件自带的 objectName：memory_snapshot_editor）。
             auto* editor = new ks::ui::SnapshotWorkbenchWidget(page);
             editor->setAddressKind(ks::ui::SnapshotAddressKind::FileOffset);
             editor->setEditable(false);
@@ -14452,6 +14628,7 @@ namespace
         QString m_initialTabKey; // 外部入口指定的初始页；usage 入口会自动扫描。
         QWidget* m_tabNavigation = nullptr; // 文件属性左侧导航容器。
         QTabWidget* m_tabWidget = nullptr; // 继续承载现有的页面与懒加载机制。
+        QPointer<QTabWidget> m_metadataTabs; // 元数据页内层 Tab（懒加载后才存在），逐页引导据此判断当前子页。
         QButtonGroup* m_tabNavigationButtonGroup = nullptr; // 保证左侧导航单选。
         QVector<QToolButton*> m_tabNavigationButtons; // 与 Tab 索引一一对应，供切页时同步选中态。
         ks::ui::StructuredFieldView* m_generalPropertyView = nullptr; // 直接呈现字段快照，不依赖文本编辑器。
@@ -14496,7 +14673,7 @@ namespace
         std::shared_ptr<std::atomic_bool> m_peReadCancel;
         std::shared_ptr<std::atomic_bool> m_dependencyReadCancel;
         std::shared_ptr<std::atomic_bool> m_usageScanCancelRequested; // 文件占用扫描取消标记，关闭属性窗时置位。
-        QProgressBar* m_usageScanProgressBar = nullptr; // 属性页文件占用扫描的阶段进度条。
+        ks::ui::InlineProgressStrip* m_usageScanProgressStrip = nullptr; // 属性页文件占用扫描的共享页内进度行（百分比 + 停止）。
         bool m_usageScanInProgress = false; // 属性页占用扫描是否仍在后台执行。
         bool m_usageCloseInProgress = false; // R0 关闭期间禁止重入动作和覆盖所选快照。
         bool m_usageRetryAfterR0Start = false; // R3 回落结果是否等待下一次 R0 启动成功后重扫。
@@ -14580,6 +14757,34 @@ namespace
         int failures = 0;
         bool canceled = false;
     };
+
+    // pollFileAnalysisPercent 作用：在 UI 线程按 100ms 读取后台写入的百分比并更新页内进度行。
+    // 调用方式：右键哈希/熵值与新建/重命名/完整性写入提交后调用一次；
+    //           本轮结束（finish 或被新操作接管）后计时器自行停止并释放。
+    // 传入：strip 为进度行弱引用；run 为本轮轮次号；progress 为后台共享的取消与百分比状态。
+    // 传出：无；strip 为空或 run 为 0 时不创建计时器。
+    void pollFileAnalysisPercent(const QPointer<ks::ui::InlineProgressStrip>& strip, const quint64 run,
+        const std::shared_ptr<FileAnalysisProgress>& progress)
+    {
+        if (strip.isNull() || run == 0 || !progress)
+        {
+            return;
+        }
+        // pollTimer：挂在进度行下的轮询计时器，进度行销毁时一并释放。
+        auto* const pollTimer = new QTimer(strip.data());
+        pollTimer->setInterval(100);
+        QObject::connect(pollTimer, &QTimer::timeout, strip.data(), [pollTimer, strip, run, progress]()
+            {
+                if (strip.isNull() || !ks::ui::IsInlineProgressRunCurrent(strip.data(), run))
+                {
+                    pollTimer->stop();
+                    pollTimer->deleteLater();
+                    return;
+                }
+                strip->setProgress(std::clamp(progress->percent.load(), 0, 100), 100);
+            });
+        pollTimer->start();
+    }
 
     bool sameFileAnalysisIdentity(const BY_HANDLE_FILE_INFORMATION& before,
         const BY_HANDLE_FILE_INFORMATION& after)
@@ -16119,6 +16324,11 @@ void FileDock::initializePanel(FilePanelWidgets& panel, const QString& titleText
     // - 编辑页：点击空白热区后切换，按 Enter 跳转。
     panel.pathStack = new QStackedWidget(panel.navWidget);
     panel.pathStack->setMinimumWidth(260);
+    // 逐页引导目标：地址栏。只给左侧面板命名，左右两栏同时可见时引导定位才唯一。
+    if (&panel == &m_leftPanel)
+    {
+        panel.pathStack->setProperty("ks_tour_target", QStringLiteral("ks_file_left_path"));
+    }
 
     panel.breadcrumbWidget = new QWidget(panel.pathStack);
     panel.breadcrumbWidget->setObjectName(QStringLiteral("EmbeddedBreadcrumbWidget"));
@@ -16184,6 +16394,11 @@ void FileDock::initializePanel(FilePanelWidgets& panel, const QString& titleText
     panel.sortModeCombo->addItems(QStringList{ QStringLiteral("名称"), QStringLiteral("大小"), QStringLiteral("修改时间"), QStringLiteral("类型") });
 
     panel.readModeCombo = new QComboBox(panel.toolWidget);
+    // 逐页引导目标：目录读取方式。只给左侧面板命名，理由同地址栏。
+    if (&panel == &m_leftPanel)
+    {
+        panel.readModeCombo->setProperty("ks_tour_target", QStringLiteral("ks_file_left_read_mode"));
+    }
     panel.readModeCombo->setStyleSheet(buildBlueInputStyle());
     ks::ui::StylePrimaryCombo(panel.readModeCombo);
     panel.readModeCombo->addItems(QStringList{
@@ -16243,6 +16458,11 @@ void FileDock::initializePanel(FilePanelWidgets& panel, const QString& titleText
     panel.manualProxyModel->setFilterKeyColumn(static_cast<int>(ManualModelColumn::Name));
 
     panel.fileViewStack = new QStackedWidget(panel.rootWidget);
+    // 逐页引导目标：文件列表区。只给左侧面板命名，理由同地址栏。
+    if (&panel == &m_leftPanel)
+    {
+        panel.fileViewStack->setProperty("ks_tour_target", QStringLiteral("ks_file_left_list"));
+    }
     panel.fileViewStack->setMinimumWidth(0);
     panel.fileViewStack->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
 
@@ -18596,6 +18816,8 @@ void FileDock::initializeRecoveryPage()
     toolLayout->setSpacing(6);
 
     m_recoveryVolumeCombo = new QComboBox(toolWidget);
+    // 逐页引导目标：要扫描的 NTFS 卷。
+    m_recoveryVolumeCombo->setProperty("ks_tour_target", QStringLiteral("ks_file_recovery_volume"));
     m_recoveryVolumeCombo->setStyleSheet(buildBlueInputStyle());
     ks::ui::StylePrimaryCombo(m_recoveryVolumeCombo);
     m_recoveryVolumeCombo->setToolTip(QStringLiteral("选择要扫描误删文件的 NTFS 卷。"));
@@ -18606,10 +18828,14 @@ void FileDock::initializeRecoveryPage()
     KswordTheme::ApplyCompactIconButtonMetrics(m_recoveryRefreshButton);
 
     m_recoveryScanButton = new QPushButton(QIcon(":/Icon/log_track.svg"), QStringLiteral("扫描误删"), toolWidget);
+    // 逐页引导目标：扫描误删按钮。
+    m_recoveryScanButton->setProperty("ks_tour_target", QStringLiteral("ks_file_recovery_scan"));
     m_recoveryScanButton->setToolTip(QStringLiteral("解析 NTFS MFT，扫描删除项"));
     m_recoveryScanButton->setStyleSheet(buildBlueButtonStyle());
 
     m_recoveryExportButton = new QPushButton(QIcon(":/Icon/log_export.svg"), QStringLiteral("恢复选中"), toolWidget);
+    // 逐页引导目标：恢复选中按钮。
+    m_recoveryExportButton->setProperty("ks_tour_target", QStringLiteral("ks_file_recovery_export"));
     m_recoveryExportButton->setToolTip(QStringLiteral(
         "支持 Resident 与完整非驻留数据；非驻留文件必须导出到其它卷，恢复前后都会复核卷位图。"));
     m_recoveryExportButton->setStyleSheet(buildBlueButtonStyle());
@@ -19133,6 +19359,18 @@ void FileDock::refreshRecoveryVolumeList()
         m_recoveryStatusLabel->setText(QStringLiteral("正在刷新..."));
     }
 
+    // 卷探测在空光驱、断线网络盘上可能等待数秒：借用误删扫描进度行显示忙碌滑块。
+    // 扫描或恢复正在占用进度行时不抢占；卷探测不可中途停止，不提供取消按钮。
+    if (!m_recoveryScanInProgress && !m_recoveryRecoverInProgress)
+    {
+        if (ks::ui::InlineProgressStrip* const volumeStrip =
+            findProgressStrip(m_fileRecoveryPage, kRecoveryScanProgressName))
+        {
+            volumeStrip->setCancelHandler({});
+            volumeStrip->start(QStringLiteral("正在查找 NTFS 卷"), 0);
+        }
+    }
+
     const QPointer<FileDock> guardedSelf(this);
     QThreadPool::globalInstance()->start(
         [guardedSelf, requestGeneration]()
@@ -19167,6 +19405,16 @@ void FileDock::refreshRecoveryVolumeList()
                     if (currentGeneration != requestGeneration)
                     {
                         return;
+                    }
+
+                    // 最新一轮探测已结束：扫描与恢复都未占用进度行时收起卷探测的忙碌提示。
+                    if (!dock->m_recoveryScanInProgress && !dock->m_recoveryRecoverInProgress)
+                    {
+                        if (ks::ui::InlineProgressStrip* const volumeStrip =
+                            findProgressStrip(dock->m_fileRecoveryPage, kRecoveryScanProgressName))
+                        {
+                            volumeStrip->finish();
+                        }
                     }
 
                     // commitVolumeList：卷列表落地动作，直接提交与弹层收起后的回投共用同一份实现。
@@ -19280,6 +19528,8 @@ void FileDock::scanDeletedFilesForRecoveryAsync()
         findProgressStrip(m_fileRecoveryPage, kRecoveryScanProgressName));
     if (!recoveryStrip.isNull())
     {
+        // 进度行与“恢复选中”共用：扫描不支持中途停止，开始前清除恢复留下的取消动作。
+        recoveryStrip->setCancelHandler({});
         recoveryStrip->start(QStringLiteral("准备误删扫描"), 100);
     }
     // dispatcher：页面投递门禁。收尾回调可能在线程池或 Qt 丢弃队列的线程执行，
@@ -19490,15 +19740,56 @@ void FileDock::recoverDeletedFileEntriesAsync(const QString& sourceVolume,
     const int progressPid = kPro.add(this, "文件恢复", "恢复选中");
     kPro.set(progressPid, "准备恢复", 0, 5.0f);
 
+    // recoverStrip：与误删扫描共用的页内进度行（扫描与恢复互斥，同一时刻只有一方使用），按整体百分比显示；
+    // recoverCancel：取消标记，只在两个文件之间检查，已导出的文件保留在输出目录。
+    const QPointer<ks::ui::InlineProgressStrip> recoverStrip(
+        findProgressStrip(m_fileRecoveryPage, kRecoveryScanProgressName));
+    const auto recoverCancel = std::make_shared<std::atomic_bool>(false);
+    if (!recoverStrip.isNull())
+    {
+        recoverStrip->start(QStringLiteral("正在恢复误删文件"), 100);
+        recoverStrip->setCancelToolTip(ks::i18n::displayText(QStringLiteral("恢复完当前文件后停止，已导出的文件保留")));
+        recoverStrip->setCancelHandler([recoverCancel]()
+            {
+                recoverCancel->store(true);
+            });
+    }
+
     QPointer<FileDock> safeThis(this);
     const auto dispatcher = m_uiDispatcher;
-    std::thread([safeThis, dispatcher, progressPid, volumeRoot, exportDir, selectedItems]() {
+    std::thread([safeThis, dispatcher, progressPid, volumeRoot, exportDir, selectedItems, recoverStrip, recoverCancel]() {
         int successCount = 0;
         QStringList failTextList;
         QSet<QString> reservedTargetPathSet;
+        // lastStripPercent：上次投递到页内进度行的整体百分比，按整数节流，避免逐块投递占满事件队列。
+        auto lastStripPercent = std::make_shared<int>(-1);
+        // postRecoverPercent：在工作线程把整体百分比投递回 UI 线程更新进度行（只在百分比变化时投递）。
+        const auto postRecoverPercent = [dispatcher, recoverStrip, lastStripPercent](const int percentValue)
+        {
+            if (percentValue <= *lastStripPercent)
+            {
+                return;
+            }
+            *lastStripPercent = percentValue;
+            dispatcher->post([recoverStrip, percentValue]()
+                {
+                    if (!recoverStrip.isNull() && recoverStrip->isActive())
+                    {
+                        recoverStrip->setProgress(percentValue, 100);
+                    }
+                });
+        };
+        // recoverStoppedCount：用户停止时尚未处理的文件数；0 表示全部处理完。
+        std::size_t recoverStoppedCount = 0;
 
         for (std::size_t index = 0; index < selectedItems.size(); ++index)
         {
+            // 两个文件之间检查取消：当前文件已完整导出，剩余文件不再处理。
+            if (recoverCancel->load())
+            {
+                recoverStoppedCount = selectedItems.size() - index;
+                break;
+            }
             const ks::file::NtfsDeletedFileEntry& deletedItem = selectedItems[index];
             QString exportName = deletedItem.fileName.trimmed();
             if (exportName.isEmpty())
@@ -19516,7 +19807,7 @@ void FileDock::recoverDeletedFileEntriesAsync(const QString& sourceVolume,
                 deletedItem,
                 targetPath,
                 errorText,
-                [progressPid, index, itemCount = selectedItems.size()](
+                [progressPid, index, itemCount = selectedItems.size(), postRecoverPercent](
                     const int itemPercent,
                     const QString& stageText) {
                     const float completedItemRatio =
@@ -19532,6 +19823,8 @@ void FileDock::recoverDeletedFileEntriesAsync(const QString& sourceVolume,
                         stageText.toStdString(),
                         0,
                         mappedProgress);
+                    // 页内进度行显示 0~100 的整体百分比（不含卡片的 5% 起点偏移）。
+                    postRecoverPercent(static_cast<int>((completedItemRatio + currentItemRatio) * 100.0f));
                 });
             if (ok)
             {
@@ -19545,14 +19838,31 @@ void FileDock::recoverDeletedFileEntriesAsync(const QString& sourceVolume,
             const float progress = 5.0f
                 + (static_cast<float>(index + 1) / static_cast<float>(selectedItems.size())) * 90.0f;
             kPro.set(progressPid, "恢复处理中", 0, progress);
+            postRecoverPercent(static_cast<int>(
+                (static_cast<float>(index + 1) / static_cast<float>(selectedItems.size())) * 100.0f));
         }
 
         dispatcher->post(
-            [safeThis, progressPid, successCount, failTextList]() {
+            [safeThis, progressPid, successCount, failTextList, recoverStrip, recoverStoppedCount]() {
+                // 恢复已结束：收起页内进度行并清除本次的取消动作，避免下一次扫描沿用。
+                if (!recoverStrip.isNull())
+                {
+                    recoverStrip->finish();
+                    recoverStrip->setCancelHandler({});
+                    recoverStrip->setCancelToolTip(QString());
+                }
                 if (safeThis.isNull())
                 {
                     kPro.set(progressPid, "界面已关闭", 0, 100.0f);
                     return;
+                }
+                if (recoverStoppedCount > 0U)
+                {
+                    kLogEvent stopEvent;
+                    info << stopEvent
+                        << "[FileDock] 恢复已按用户要求停止, skipped="
+                        << recoverStoppedCount
+                        << eol;
                 }
 
                 safeThis->m_recoveryRecoverInProgress = false;
@@ -19566,9 +19876,15 @@ void FileDock::recoverDeletedFileEntriesAsync(const QString& sourceVolume,
                     safeThis->m_recoveryExportButton->setEnabled(true);
                 }
 
-                const QString summaryText = QStringLiteral("恢复完成：成功 %1，失败 %2。")
-                    .arg(successCount)
-                    .arg(failTextList.size());
+                // 用户中途停止时改用带“未处理数”的整句，避免被误读为全部处理完。
+                const QString summaryText = recoverStoppedCount > 0U
+                    ? QStringLiteral("恢复已停止：成功 %1，失败 %2，未处理 %3。")
+                        .arg(successCount)
+                        .arg(failTextList.size())
+                        .arg(static_cast<qulonglong>(recoverStoppedCount))
+                    : QStringLiteral("恢复完成：成功 %1，失败 %2。")
+                        .arg(successCount)
+                        .arg(failTextList.size());
                 safeThis->m_recoveryStatusLabel->setText(summaryText);
 
                 if (failTextList.empty())
@@ -20300,35 +20616,42 @@ void FileDock::showPanelContextMenu(FilePanelWidgets& panel, const QPoint& local
         if (m_fileAnalysisOperation == nullptr) m_fileAnalysisOperation = new ks::ui::AsyncOperation(this);
         if (m_fileAnalysisOperation->isInFlight()) return;
         const bool hash = selectedAction == hashAction;
-        const QString title = ks::i18n::displayText(hash ? QStringLiteral("计算哈希值") : QStringLiteral("计算熵值"));
         const auto progress = std::make_shared<FileAnalysisProgress>();
-        auto* dialog = new QProgressDialog(title, ks::i18n::displayText(QStringLiteral("取消")), 0, 100, this);
-        dialog->setWindowTitle(title);
-        dialog->setWindowModality(Qt::NonModal);
-        dialog->setAutoClose(false);
-        dialog->setAutoReset(false);
-        dialog->setMinimumDuration(0);
-        dialog->setValue(0);
-        auto* timer = new QTimer(dialog);
-        timer->setInterval(100);
-        connect(timer, &QTimer::timeout, dialog, [dialog, progress]()
+        // analysisStrip / analysisRun：面板状态栏上方的页内进度行与本轮轮次号，替代原先的弹出进度窗口；
+        // 只读计算，取消在读块之间生效，已算完的文件结果照常写入日志。
+        const QPointer<ks::ui::InlineProgressStrip> analysisStrip(
+            ensurePanelOperationStrip(panel.rootWidget, panel.rootLayout));
+        quint64 analysisRun = 0;
+        if (!analysisStrip.isNull())
         {
-            const int percent = progress->percent.load();
-            if (!progress->cancel.load() && dialog->value() != percent) dialog->setValue(percent);
-        });
-        connect(dialog, &QProgressDialog::canceled, dialog, [progress]() { progress->cancel.store(true); });
-        const QPointer<QProgressDialog> guard(dialog);
-        m_fileAnalysisOperation->submit<FileAnalysisRequest, FileAnalysisResult>(
+            analysisStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+            analysisRun = ks::ui::BeginInlineProgressRun(analysisStrip.data(), QStringLiteral("file_analysis"),
+                hash ? QStringLiteral("正在计算哈希值") : QStringLiteral("正在计算熵值"), 100);
+            analysisStrip->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止计算，已算完的结果保留在日志中")));
+            analysisStrip->setCancelHandler([progress]()
+                {
+                    progress->cancel.store(true);
+                });
+        }
+        const std::uint64_t analysisTicket = m_fileAnalysisOperation->submit<FileAnalysisRequest, FileAnalysisResult>(
             { menuPaths, panel.panelNameText, hash, progress }, analyzeMenuFiles,
-            [guard](const FileAnalysisResult&, std::uint64_t)
-            { if (guard) guard->deleteLater(); return true; },
-            [guard](std::exception_ptr)
+            [analysisStrip, analysisRun](const FileAnalysisResult&, std::uint64_t)
+            {
+                finishInlineRun(analysisStrip, analysisRun);
+                return true;
+            },
+            [analysisStrip, analysisRun](std::exception_ptr)
             {
                 kLogEvent event; warn << event << "[FileDock] file analysis worker failed" << eol;
-                if (guard) guard->deleteLater();
+                finishInlineRun(analysisStrip, analysisRun);
             });
-        timer->start();
-        dialog->show();
+        if (analysisTicket == 0)
+        {
+            // 提交被拒绝（页面正在关闭）：不会有结果回调，直接收起进度行。
+            finishInlineRun(analysisStrip, analysisRun);
+            return;
+        }
+        pollFileAnalysisPercent(analysisStrip, analysisRun, progress);
         return;
     }
     if (selectedAction == signAction)
@@ -20571,17 +20894,41 @@ void FileDock::copySelectedItemShortName(FilePanelWidgets& panel)
     const auto paths = selectedPaths(panel);
     if (paths.empty()) return;
     if (!m_shortNameOperation) m_shortNameOperation = new ks::ui::AsyncOperation(this);
+    // shortNameStrip / shortNameRun：面板状态栏上方的页内进度行与本轮轮次号；
+    // 多选大量路径时才会超过显示延迟，查询只读，可随时停止且不改写剪贴板。
+    const QPointer<ks::ui::InlineProgressStrip> shortNameStrip(
+        ensurePanelOperationStrip(panel.rootWidget, panel.rootLayout));
+    quint64 shortNameRun = 0;
+    if (!shortNameStrip.isNull())
+    {
+        shortNameStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+        shortNameRun = ks::ui::BeginInlineProgressRun(shortNameStrip.data(), QStringLiteral("file_short_name"),
+            QStringLiteral("正在查询短文件名"), 0);
+        shortNameStrip->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止查询，剪贴板保持不变")));
+        shortNameStrip->setCancelHandler([this, shortNameStrip, shortNameRun]()
+            {
+                QObject::disconnect(m_shortNameClipboardConnection);
+                if (m_shortNameOperation != nullptr) m_shortNameOperation->cancel();
+                finishInlineRun(shortNameStrip, shortNameRun);
+            });
+    }
     QObject::disconnect(m_shortNameClipboardConnection);
     m_shortNameClipboardConnection = connect(QApplication::clipboard(), &QClipboard::dataChanged,
-        m_shortNameOperation, [this]() { m_shortNameOperation->cancel(); });
+        m_shortNameOperation, [this, shortNameStrip, shortNameRun]()
+        {
+            m_shortNameOperation->cancel();
+            // 剪贴板已被别处改写：本次查询作废，同时收起进度行。
+            finishInlineRun(shortNameStrip, shortNameRun);
+        });
     const QString panelName = panel.panelNameText;
-    m_shortNameOperation->submit<std::vector<QString>, FileShortNameResult>(paths,
+    const std::uint64_t shortNameTicket = m_shortNameOperation->submit<std::vector<QString>, FileShortNameResult>(paths,
         [](const std::vector<QString>& targets, const ks::ui::AsyncOperationToken& token)
         {
             return queryFileShortNames(targets, queryShortPathText, [&token]() { return token.isCanceled(); });
         },
-        [this, panelName, count = paths.size()](const FileShortNameResult& result, std::uint64_t)
+        [this, panelName, count = paths.size(), shortNameStrip, shortNameRun](const FileShortNameResult& result, std::uint64_t)
         {
+            finishInlineRun(shortNameStrip, shortNameRun);
             QObject::disconnect(m_shortNameClipboardConnection);
             if (!result.canceled) QApplication::clipboard()->setText(result.text);
             kLogEvent event;
@@ -20589,11 +20936,17 @@ void FileDock::copySelectedItemShortName(FilePanelWidgets& panel)
                 << ", count=" << count << ", shortNameHitCount=" << result.hits << ", fallbackCount=" << result.fallbacks << eol;
             return true;
         },
-        [this](std::exception_ptr)
+        [this, shortNameStrip, shortNameRun](std::exception_ptr)
         {
+            finishInlineRun(shortNameStrip, shortNameRun);
             QObject::disconnect(m_shortNameClipboardConnection);
             kLogEvent event; warn << event << "[FileDock] short-name query failed" << eol;
         });
+    if (shortNameTicket == 0)
+    {
+        // 提交被拒绝：不会有结果回调，直接收起进度行。
+        finishInlineRun(shortNameStrip, shortNameRun);
+    }
 }
 
 void FileDock::copySelectedItems(FilePanelWidgets& panel)
@@ -20684,6 +21037,26 @@ void FileDock::transferSelectedItemsToOppositePanel(FilePanelWidgets& sourcePane
     kPro.set(progressPid, moveItems ? "准备移动" : "准备复制", 0, 5.0f);
     m_transferInProgress = true;
 
+    // transferStrip / transferRun：源面板状态栏上方的页内进度行与本轮轮次号，按项数显示“已处理/总数”。
+    // transferCancel：取消标记，只在两项之间检查；每一项都是整项事务复制，停止后已完成的项保留、未开始的项不处理。
+    const QPointer<ks::ui::InlineProgressStrip> transferStrip(
+        ensurePanelOperationStrip(sourcePanel.rootWidget, sourcePanel.rootLayout));
+    quint64 transferRun = 0;
+    const auto transferCancel = std::make_shared<std::atomic_bool>(false);
+    if (!transferStrip.isNull())
+    {
+        transferStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+        transferRun = ks::ui::BeginInlineProgressRun(transferStrip.data(), QStringLiteral("file_transfer"),
+            moveItems ? QStringLiteral("正在移动文件") : QStringLiteral("正在复制文件"),
+            static_cast<qint64>(selectedItemPaths.size()));
+        transferStrip->setCancelToolTip(ks::i18n::displayText(
+            QStringLiteral("处理完当前项后停止，已完成的项目保留")));
+        transferStrip->setCancelHandler([transferCancel]()
+            {
+                transferCancel->store(true);
+            });
+    }
+
     const bool sourceWasLeftPanel = &sourcePanel == &m_leftPanel;
     const QString targetDirectoryPath = targetPanel->currentPath;
     const QString sourcePanelNameText = sourcePanel.panelNameText;
@@ -20700,14 +21073,32 @@ void FileDock::transferSelectedItemsToOppositePanel(FilePanelWidgets& sourcePane
             targetPanelNameText,
             sourceWasLeftPanel,
             moveItems,
-            progressPid]()
+            progressPid,
+            transferStrip,
+            transferRun,
+            transferCancel]()
         {
             QStringList errorLines;
             const QDir workerTargetDir(targetDirectoryPath);
             const std::size_t totalCount = selectedItemPaths.size();
+            // processedCount：实际处理过的项数；取消时用于日志说明停在第几项。
+            std::size_t processedCount = 0;
 
             for (std::size_t i = 0; i < totalCount; ++i)
             {
+                // 两项之间检查取消：当前项已整项完成，后续项保持原状。
+                if (transferCancel->load())
+                {
+                    break;
+                }
+                processedCount = i + 1;
+                // 页内进度：开始处理第 i 项前报告已处理的项数（跳过的项同样计入）。
+                dispatcher->post(
+                    [transferStrip, transferRun, i, totalCount]()
+                    {
+                        updateInlineRunProgress(transferStrip, transferRun,
+                            static_cast<qint64>(i), static_cast<qint64>(totalCount));
+                    });
                 const QString sourcePath = selectedItemPaths[i];
                 QFileInfo sourceInfo(sourcePath);
                 if (isPathReparsePoint(sourcePath))
@@ -20797,6 +21188,8 @@ void FileDock::transferSelectedItemsToOppositePanel(FilePanelWidgets& sourcePane
                         });
                 }
             }
+            // transferStopped：是否因用户取消而提前结束（仍有未处理的项）。
+            const bool transferStopped = transferCancel->load() && processedCount < totalCount;
             dispatcher->post(
                 [safeThis,
                     errorLines = std::move(errorLines),
@@ -20805,9 +21198,15 @@ void FileDock::transferSelectedItemsToOppositePanel(FilePanelWidgets& sourcePane
                     sourceWasLeftPanel,
                     moveItems,
                     progressPid,
-                    totalCount]()
+                    totalCount,
+                    transferStrip,
+                    transferRun,
+                    transferStopped,
+                    processedCount]()
                 {
                     kPro.set(progressPid, moveItems ? "移动完成" : "复制完成", 0, 100.0f);
+                    // 收起本轮页内进度行（新操作已接管时不受影响）。
+                    finishInlineRun(transferStrip, transferRun);
                     if (safeThis.isNull())
                     {
                         return;
@@ -20815,6 +21214,16 @@ void FileDock::transferSelectedItemsToOppositePanel(FilePanelWidgets& sourcePane
 
                     FileDock* const dock = safeThis.data();
                     dock->m_transferInProgress = false;
+                    if (transferStopped)
+                    {
+                        kLogEvent stopEvent;
+                        info << stopEvent
+                            << "[FileDock] 跨面板文件传输已按用户要求停止, processed="
+                            << processedCount
+                            << ", totalCount="
+                            << totalCount
+                            << eol;
+                    }
                     FilePanelWidgets& completedSourcePanel = sourceWasLeftPanel
                         ? dock->m_leftPanel
                         : dock->m_rightPanel;
@@ -20904,21 +21313,29 @@ void FileDock::submitFileMutation(FilePanelWidgets& panel, std::vector<QString> 
     const auto progress = std::make_shared<FileAnalysisProgress>();
     const QString title = ks::i18n::displayText(kind == 3 ? QStringLiteral("设置文件完整性") : displayText);
     const int progressPid = kPro.add(this, "文件", title.toStdString());
-    auto* dialog = new QProgressDialog(title, ks::i18n::displayText(QStringLiteral("取消")), 0, 100, this);
-    dialog->setWindowTitle(title);
-    dialog->setWindowModality(Qt::NonModal);
-    dialog->setAutoClose(false); dialog->setAutoReset(false); dialog->setMinimumDuration(0); dialog->setValue(0);
-    auto* timer = new QTimer(dialog); timer->setInterval(100);
-    connect(timer, &QTimer::timeout, dialog, [dialog, progress]()
-    { const int value = progress->percent.load(); if (!progress->cancel.load() && dialog->value() != value) dialog->setValue(value); });
-    connect(dialog, &QProgressDialog::canceled, dialog, [progress]() { progress->cancel.store(true); });
-    const QPointer<QProgressDialog> guard(dialog);
+    // mutationStrip / mutationRun：面板状态栏上方的页内进度行与本轮轮次号，替代原先的弹出进度窗口。
+    // 取消沿用原有含义：只在两个目标之间停止，已写入的目标保留。
+    const QPointer<ks::ui::InlineProgressStrip> mutationStrip(
+        ensurePanelOperationStrip(panel.rootWidget, panel.rootLayout));
+    quint64 mutationRun = 0;
+    if (!mutationStrip.isNull())
+    {
+        mutationStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+        mutationRun = ks::ui::BeginInlineProgressRun(mutationStrip.data(), QStringLiteral("file_mutation"),
+            kind == 3 ? QStringLiteral("正在设置文件完整性") : QStringLiteral("正在写入文件更改"), 100);
+        mutationStrip->setCancelToolTip(ks::i18n::displayText(QStringLiteral("处理完当前项后停止，已写入的项目保留")));
+        mutationStrip->setCancelHandler([progress]()
+            {
+                progress->cancel.store(true);
+            });
+    }
     const std::uint64_t acceptedTicket = m_fileMutationOperation->submitTransaction<FileMutationRequest, FileMutationResult>(
         { kind, std::move(paths), destination, panel.panelNameText, static_cast<DWORD>(integrityRid), progress, progressPid },
         runFileMutation,
-        [this, guard, left, kind, displayText, directory, directoryGeneration, progressPid](const FileMutationResult& result, std::uint64_t)
+        [this, mutationStrip, mutationRun, left, kind, displayText, directory, directoryGeneration, progressPid](const FileMutationResult& result, std::uint64_t)
         {
-            if (guard) guard->deleteLater();
+            // 写入已结束：先收起页内进度行，随后的结果提示框弹出时不再显示忙碌状态。
+            finishInlineRun(mutationStrip, mutationRun);
             FilePanelWidgets& target = left ? m_leftPanel : m_rightPanel;
             const QPointer<FileDock> refreshOwner(this);
             const auto refresh = [refreshOwner, left, directory, directoryGeneration]()
@@ -20952,25 +21369,35 @@ void FileDock::submitFileMutation(FilePanelWidgets& panel, std::vector<QString> 
                 QMessageBox::information(this, QStringLiteral("设置文件完整性"), summary);
             return true;
         },
-        [guard, progressPid](std::exception_ptr)
+        [mutationStrip, mutationRun, progressPid](std::exception_ptr)
         {
-            if (guard) guard->deleteLater();
+            finishInlineRun(mutationStrip, mutationRun);
             kPro.set(progressPid, "失败", 0, 100.0f);
             kLogEvent event; warn << event << "[FileDock] file mutation worker failed" << eol;
         },
-        [progressPid](const ks::ui::AsyncOperationOutcome outcome)
+        [progressPid, dispatcher = m_uiDispatcher, mutationStrip, mutationRun](const ks::ui::AsyncOperationOutcome outcome)
         {
             // Value-only fallback for rejection, failed launch or lost UI delivery.
             // A worker's real terminal result is never overwritten by this cleanup.
             if (outcome != ks::ui::AsyncOperationOutcome::Applied)
+            {
                 kPro.finish(progressPid, kProgressState::Failure, "失败");
+                // 收尾可能不在 UI 线程：收起进度行投递回 UI 线程执行；页面已关闭时投递被丢弃。
+                if (dispatcher)
+                {
+                    dispatcher->post([mutationStrip, mutationRun]()
+                        {
+                            finishInlineRun(mutationStrip, mutationRun);
+                        });
+                }
+            }
         });
     if (acceptedTicket == 0)
     {
-        if (guard) guard->deleteLater();
+        finishInlineRun(mutationStrip, mutationRun);
         return; // Shutdown admission rejected: no write was accepted or entered.
     }
-    if (guard) { timer->start(); guard->show(); }
+    pollFileAnalysisPercent(mutationStrip, mutationRun, progress);
 }
 
 void FileDock::deleteSelectedItem(FilePanelWidgets& panel)
@@ -21119,6 +21546,18 @@ void FileDock::deleteSelectedItemsWithMode(FilePanelWidgets& panel, const FileDe
     kPro.set(progressPid, "删除开始", 0, 5.0f);
     setProperty(kFileDeleteInProgressProperty, true);
 
+    // deleteStrip / deleteRun：面板状态栏上方的页内进度行与本轮轮次号，按目标完成比例显示百分比。
+    // 删除不可撤销且驱动批量请求不能中途拆开，因此不提供取消按钮。
+    const QPointer<ks::ui::InlineProgressStrip> deleteStrip(
+        ensurePanelOperationStrip(panel.rootWidget, panel.rootLayout));
+    quint64 deleteRun = 0;
+    if (!deleteStrip.isNull())
+    {
+        deleteStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+        deleteRun = ks::ui::BeginInlineProgressRun(deleteStrip.data(), QStringLiteral("file_delete"),
+            QStringLiteral("正在删除所选项目"), 100);
+    }
+
     // 删除整体放在后台线程：moveToTrash 走 Shell IFileOperation（每项固定几十毫秒），
     // 递归展开还要走完整棵树，多选或删大目录时同步执行会把事件循环占死数秒到数分钟，
     // 连 kPro 进度条都刷不出来。写法与同文件的 transferSelectedItemsToOppositePanel 保持一致。
@@ -21128,12 +21567,13 @@ void FileDock::deleteSelectedItemsWithMode(FilePanelWidgets& panel, const FileDe
     const auto dispatcher = m_uiDispatcher;
 
     QThreadPool::globalInstance()->start(
-        [guardedSelf, dispatcher, paths, panelNameText, modeNameText, mode, sourceWasLeftPanel, progressPid]()
+        [guardedSelf, dispatcher, paths, panelNameText, modeNameText, mode, sourceWasLeftPanel, progressPid,
+            deleteStrip, deleteRun]()
         {
             // 进度按整数百分比节流：大目录会产生上万次回调，逐次 post 会把主线程事件队列打爆。
             int lastProgressBucket = 5;
             const auto progressReporter =
-                [&lastProgressBucket, dispatcher, progressPid](const float progress)
+                [&lastProgressBucket, dispatcher, progressPid, deleteStrip, deleteRun](const float progress)
                 {
                     const int bucket = static_cast<int>(progress);
                     if (bucket <= lastProgressBucket)
@@ -21141,10 +21581,14 @@ void FileDock::deleteSelectedItemsWithMode(FilePanelWidgets& panel, const FileDe
                         return;
                     }
                     lastProgressBucket = bucket;
+                    // stripPercent：把批量删除回调的 5~95 区间换算为页内进度行的 0~100。
+                    const qint64 stripPercent = static_cast<qint64>(
+                        std::clamp((progress - 5.0f) / 90.0f * 100.0f, 0.0f, 100.0f));
                     dispatcher->post(
-                        [progressPid, progress]()
+                        [progressPid, progress, deleteStrip, deleteRun, stripPercent]()
                         {
                             kPro.set(progressPid, "删除处理中", 0, progress);
+                            updateInlineRunProgress(deleteStrip, deleteRun, stripPercent, 100);
                         });
                 };
 
@@ -21157,9 +21601,13 @@ void FileDock::deleteSelectedItemsWithMode(FilePanelWidgets& panel, const FileDe
                     mode,
                     sourceWasLeftPanel,
                     progressPid,
-                    originalCount = paths.size()]()
+                    originalCount = paths.size(),
+                    deleteStrip,
+                    deleteRun]()
                 {
                     kPro.set(progressPid, "删除完成", 0, 100.0f);
+                    // 先收起页内进度行，随后的汇总提示框弹出时不再显示忙碌状态。
+                    finishInlineRun(deleteStrip, deleteRun);
                     if (guardedSelf.isNull())
                     {
                         return;
@@ -22626,11 +23074,24 @@ void FileDock::takeOwnershipSelectedItems(FilePanelWidgets& panel)
     const int progressPid = kPro.add(this, "文件", "取得所有权");
     kPro.set(progressPid, "准备执行", 0, 5.0f);
 
+    // ownershipStrip / ownershipRun：面板状态栏上方的页内进度行与本轮轮次号，按路径数显示“已处理/总数”。
+    // 所有权修改不会自动还原，因此不提供取消按钮。
+    const QPointer<ks::ui::InlineProgressStrip> ownershipStrip(
+        ensurePanelOperationStrip(panel.rootWidget, panel.rootLayout));
+    quint64 ownershipRun = 0;
+    if (!ownershipStrip.isNull())
+    {
+        ownershipStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+        ownershipRun = ks::ui::BeginInlineProgressRun(ownershipStrip.data(), QStringLiteral("file_take_ownership"),
+            QStringLiteral("正在取得所有权"), static_cast<qint64>(paths.size()));
+    }
+
     const bool leftPanelRequest = (&panel == &m_leftPanel);
     const QString panelNameText = panel.panelNameText;
     QPointer<FileDock> safeThis(this);
     const auto dispatcher = m_uiDispatcher;
-    std::thread([safeThis, dispatcher, paths, progressPid, leftPanelRequest, panelNameText]()
+    std::thread([safeThis, dispatcher, paths, progressPid, leftPanelRequest, panelNameText,
+        ownershipStrip, ownershipRun]()
     {
         QStringList errorDetails;
         for (std::size_t index = 0; index < paths.size(); ++index)
@@ -22645,12 +23106,21 @@ void FileDock::takeOwnershipSelectedItems(FilePanelWidgets& panel)
 
             const float progress = 5.0f + (static_cast<float>(index + 1) / static_cast<float>(paths.size())) * 90.0f;
             kPro.set(progressPid, "处理中", 0, progress);
+            // 页内进度：本项处理完成后报告已处理的路径数。
+            dispatcher->post(
+                [ownershipStrip, ownershipRun, doneCount = index + 1, totalCount = paths.size()]()
+                {
+                    updateInlineRunProgress(ownershipStrip, ownershipRun,
+                        static_cast<qint64>(doneCount), static_cast<qint64>(totalCount));
+                });
         }
         kPro.set(progressPid, "完成", 0, 100.0f);
 
         dispatcher->post(
-            [safeThis, progressPid, leftPanelRequest, panelNameText, paths, errorDetails]()
+            [safeThis, progressPid, leftPanelRequest, panelNameText, paths, errorDetails, ownershipStrip, ownershipRun]()
             {
+                // 收起本轮页内进度行（新操作已接管时不受影响）。
+                finishInlineRun(ownershipStrip, ownershipRun);
                 if (safeThis.isNull())
                 {
                     kPro.set(progressPid, "界面已关闭", 0, 100.0f);

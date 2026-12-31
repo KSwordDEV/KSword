@@ -5,6 +5,8 @@
 #include "KernelDockCidTab.h"
 #include "KernelDock.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/InlineProgressStrip.h" // 页内进度行：刷新时在工具栏下方按三个查询阶段显示。
+#include "KernelScanProgress.h"        // 页内进度代次与工作线程侧阶段投递。
 
 // ============================================================
 // KernelDockCidTab.cpp
@@ -192,6 +194,8 @@ void KernelDockCidTab::initializeUi()
     m_toolbarLayout->setSpacing(6);
 
     m_refreshButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), this);
+    // 逐页引导目标：CID 表刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_cid_refresh"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshButton);
     m_refreshButton->setToolTip(kernelText("kernel.cid.toolbar.refresh.tooltip", QStringLiteral("刷新 CID / cross-view 证据")));
     m_refreshButton->setStyleSheet(blueButtonStyle());
@@ -209,6 +213,11 @@ void KernelDockCidTab::initializeUi()
     m_toolbarLayout->addWidget(m_statusLabel, 0);
     ks::ui::NormalizeToolbarRow(m_toolbarLayout);
     rootLayout->addLayout(m_toolbarLayout);
+
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；按“进程交叉视图 → 线程交叉视图 → CID 表”三个阶段显示。
+    // 每个阶段都是一次 R0 查询，中途无法停止，因此不提供取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    rootLayout->addWidget(m_progressStrip);
 
     m_table = new ks::ui::VisibleTableWidget(this);
     ks::ui::SetTableRowFilterBusinessOwnership(m_table, ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
@@ -245,6 +254,8 @@ void KernelDockCidTab::initializeUi()
     rootLayout->addWidget(m_table, 1);
 
     m_detailEditor = new ks::ui::StructuredFieldView(this);
+    // 逐页引导目标：CID 对象详情区。
+    m_detailEditor->setProperty("ks_tour_target", QStringLiteral("ks_kernel_cid_detail"));
 
     m_detailEditor->setDocument(ks::ui::FieldDocument{}.note(kernelText("kernel.cid.detail.initial", QStringLiteral("请选择一条 cross-view 记录查看详情。"))));
     rootLayout->addWidget(m_detailEditor, 1);
@@ -290,14 +301,32 @@ void KernelDockCidTab::refreshAsync()
     m_statusLabel->setText(kernelText("kernel.cid.status.refreshing", QStringLiteral("状态：刷新中...")));
     m_statusLabel->setStyleSheet(statusLabelStyle(KswordTheme::PrimaryBlueHex));
 
+    // 页内进度：三个阶段各是一次 R0 查询，没有逐项计数，按阶段比例显示。
+    // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在读取进程交叉视图"),
+        0);
+    // progressRelay：工作线程侧节流投递器，分 3 个阶段，按值移入工作线程。
+    ksword::kernel_progress::ThrottledProgressRelay progressRelay(
+        m_progressStrip,
+        progressGeneration,
+        3);
+
     QPointer<KernelDockCidTab> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, progressRelay, progressGeneration]() mutable {
         std::vector<CidEvidenceRow> rows;
         QString errorText;
 
         const ksword::ark::DriverClient client;
+        // 第 1 阶段：进程多源交叉视图。
+        progressRelay.report(0, 0, QStringLiteral("正在读取进程交叉视图"), 0);
         const ksword::ark::ProcessCrossViewResult processResult = client.queryProcessCrossView();
+        // 第 2 阶段：线程多源交叉视图。
+        progressRelay.report(0, 0, QStringLiteral("正在读取线程交叉视图"), 1);
         const ksword::ark::ThreadCrossViewResult threadResult = client.queryThreadCrossView();
+        // 第 3 阶段：R0 CID 表原始枚举。
+        progressRelay.report(0, 0, QStringLiteral("正在枚举 CID 表"), 2);
         const ksword::ark::CidTableAuditResult cidTableResult = client.enumCidTable();
         const bool processOk = processResult.io.ok;
         const bool threadOk = threadResult.io.ok;
@@ -463,11 +492,14 @@ void KernelDockCidTab::refreshAsync()
             return;
         }
 
-        QMetaObject::invokeMethod(contextObject, [guardThis, rows = std::move(rows), errorText, processOk, threadOk, cidOk, cidSummary]() mutable {
+        QMetaObject::invokeMethod(contextObject, [guardThis, progressGeneration, rows = std::move(rows), errorText, processOk, threadOk, cidOk, cidSummary]() mutable {
             if (guardThis == nullptr)
             {
                 return;
             }
+
+            // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            ksword::kernel_progress::finishStripRun(guardThis->m_progressStrip, progressGeneration);
 
             auto applySnapshot = [
                 guardThis,

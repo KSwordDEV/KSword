@@ -1,6 +1,8 @@
 #include "MemoryDock.Internal.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ParameterForm.h" // ks::ui::ParameterForm：翻译参数分区的字段行表单。
+#include "../UI/NumericValueEdit.h" // ks::ui::NumericValueEdit：起始虚拟地址输入。
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/StructuredFieldView.h"
 #include "../UI/AdaptivePageScroll.h" // ks::ui::EnablePageInnerScroll：页内滚动壳。
@@ -9,6 +11,8 @@
 #include "../UI/DetailLayoutRegistry.h"
 #include "../UI/TableColumnAutoFit.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/InlineProgressStrip.h"     // PTE / VA 采样的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在 MemoryDock 名下，不扩充 MemoryDock.h 成员。
 
 // 分层工具条用到的 Qt 控件在这里显式补齐：Internal.h 虽然已经聚合了同名头，
 // 但那份聚合头是多人共用的，本页面不依赖它的收录清单，避免它增删条目时被连累。
@@ -274,9 +278,11 @@ QVector<ks::ui::PageSearchBodyText> MemoryDock::coldProcessPteSearchBody()
     append(PteSearchText::Parameters);
     const QStringList parameters{ks::i18n::sourceText(pteSearchSource(PteSearchText::Parameters))};
     for (const auto id : {PteSearchText::Address, PteSearchText::AddressPlaceholder,
-        PteSearchText::PageCount, PteSearchText::RiskOnly}) append(id, parameters);
+        PteSearchText::PageCount}) append(id, parameters);
     append(PteSearchText::Refresh);
     append(PteSearchText::Status);
+    // “仅风险项”只筛选当前结果，位于结果区顶部的筛选行，不属于翻译参数分组。
+    append(PteSearchText::RiskOnly);
     for (const auto& header : pteTranslateHeaders())
         body.append({ks::i18n::sourceText(header), QString::fromLatin1(kPteTableSearchTarget), {}, false});
     body += ks::ui::ColdCompactTableActionBody(QString::fromLatin1(kPteActionsSearchPrefix));
@@ -329,58 +335,67 @@ void MemoryDock::initializeProcessPteTranslateTab()
     workspace->actions()->addStretch();
     m_processPteTranslateStatusLabel->setWordWrap(true);
     workspace->results()->addWidget(m_processPteTranslateStatusLabel);
+    // 采样进度行：紧跟状态文字，登记在 MemoryDock 名下，分离进程时由 ProcessRegion 一并收起。
+    // 工作线程不报告逐页进度，显示忙碌滑块与用时；采样不检查停止标记，不提供取消按钮。
+    ks::ui::InstallInlineProgressStrip(this, processPteTranslateProgressKey(), workspace->results());
 
-    // 第二层：采样参数分组，起点 VA 与采样页数各配一个文字标签，
-    // 避免用户对着一个孤零零的“VA”缩写猜它到底要填什么。
+    // 翻译参数分区：目标进程只读行、起始虚拟地址与采样页数，只影响下一次刷新。
     QGroupBox* translateParameterGroup = new QGroupBox(pteSearchSource(PteSearchText::Parameters), m_tabProcessPteTranslate);
     translateParameterGroup->setObjectName(pteSearchTarget(PteSearchText::Parameters));
+    // translateParameterLayout：分区布局，只承载字段表单；标题、分隔线和留白由共享分区入口管理。
+    QVBoxLayout* translateParameterLayout = new QVBoxLayout(translateParameterGroup);
     ks::ui::StyleParameterSection(translateParameterGroup);
-    QGridLayout* translateParameterLayout = new QGridLayout(translateParameterGroup);
-    translateParameterLayout->setContentsMargins(10, 8, 10, 8);
-    translateParameterLayout->setHorizontalSpacing(8);
-    translateParameterLayout->setVerticalSpacing(6);
-
-    // 参数名统一走次级文字色（动态 token，主题切换能跟随），与输入内容拉开主次。
-    const QString parameterCaptionStyle =
-        QStringLiteral("color:%1;").arg(KswordTheme::TextSecondaryHex());
+    ks::ui::SetParameterSectionDescription(translateParameterGroup,
+        QStringLiteral("选择从哪个地址开始、连续翻译多少页"));
+    // translateParameterForm：字段行表单，标签在左、字段在右，每行带一句说明。
+    ks::ui::ParameterForm* translateParameterForm = new ks::ui::ParameterForm(translateParameterGroup);
+    translateParameterLayout->addWidget(translateParameterForm);
 
     // 目标进程只读行：翻译对象是 Dock 当前附加的进程，放在参数最前面让用户先确认对象。
     // 文字与颜色由 updateProcessPteTranslateTargetDisplay 按附加状态填写。
-    m_processPteTranslateTargetLabel = new QLabel(translateParameterGroup);
+    m_processPteTranslateTargetLabel = new QLabel(translateParameterForm);
     m_processPteTranslateTargetLabel->setWordWrap(true);
     m_processPteTranslateTargetLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_processPteTranslateTargetLabel->setToolTip(QStringLiteral("翻译使用内存页上方附加的进程；换进程请重新附加"));
+    translateParameterForm->addWideField(m_processPteTranslateTargetLabel,
+        QStringLiteral("翻译上方附加的进程，换进程请重新附加"));
 
-    QLabel* addressCaption = new QLabel(pteSearchSource(PteSearchText::Address), translateParameterGroup);
-    addressCaption->setObjectName(pteSearchTarget(PteSearchText::Address));
-    addressCaption->setStyleSheet(parameterCaptionStyle);
-
-    m_processPteTranslateAddressEdit = new QLineEdit(translateParameterGroup);
-    m_processPteTranslateAddressEdit->setObjectName(pteSearchTarget(PteSearchText::AddressPlaceholder));
-    m_processPteTranslateAddressEdit->setClearButtonEnabled(true);
-    m_processPteTranslateAddressEdit->setPlaceholderText(pteSearchSource(PteSearchText::AddressPlaceholder));
+    // 起始虚拟地址：地址输入默认十六进制，0x 前缀同样按十六进制；留空使用工作台当前地址。
+    // 占位符由 updateProcessPteTranslateTargetDisplay 写出工作台地址；成员按 QLineEdit 保存。
+    auto* translateAddressEdit = new ks::ui::NumericValueEdit(translateParameterForm, 16);
+    translateAddressEdit->setAllowEmpty(true, 0);
+    translateAddressEdit->setObjectName(pteSearchTarget(PteSearchText::AddressPlaceholder));
+    translateAddressEdit->setClearButtonEnabled(true);
+    translateAddressEdit->setPlaceholderText(pteSearchSource(PteSearchText::AddressPlaceholder));
     // 占位符已写明留空时的取值，提示里保留地址格式示例。
-    m_processPteTranslateAddressEdit->setToolTip(QStringLiteral("采样起点虚拟地址，例如 0x7FF6...；留空则使用内存工作台当前地址"));
-    m_processPteTranslateAddressEdit->setStyleSheet(buildBlueInputStyle());
+    translateAddressEdit->setToolTip(QStringLiteral("采样起点虚拟地址，例如 0x7FF6...；留空则使用内存工作台当前地址"));
+    m_processPteTranslateAddressEdit = translateAddressEdit;
+    // addressRow：起始虚拟地址字段行；标签沿用页面搜索登记的对象名。
+    ks::ui::ParameterFieldRow* addressRow = translateParameterForm->addField(
+        pteSearchSource(PteSearchText::Address), translateAddressEdit,
+        QStringLiteral("采样起点，无前缀按十六进制，留空用工作台当前地址"));
+    addressRow->label()->setObjectName(pteSearchTarget(PteSearchText::Address));
 
-    QLabel* pageCountCaption = new QLabel(pteSearchSource(PteSearchText::PageCount), translateParameterGroup);
-    pageCountCaption->setObjectName(pteSearchTarget(PteSearchText::PageCount));
-    pageCountCaption->setStyleSheet(parameterCaptionStyle);
-
-    m_processPteTranslatePageCountSpin = new QSpinBox(translateParameterGroup);
+    // 采样页数：取值范围与默认值保持原样。
+    m_processPteTranslatePageCountSpin = new QSpinBox(translateParameterForm);
     m_processPteTranslatePageCountSpin->setRange(1, 256);
     m_processPteTranslatePageCountSpin->setValue(16);
     m_processPteTranslatePageCountSpin->setToolTip(QStringLiteral("每次采样的页数上限"));
-
-    // 目标进程在首行；地址和值分行，让完整地址在参数栏中获得全部可用宽度。
-    translateParameterLayout->addWidget(m_processPteTranslateTargetLabel, 0, 0);
-    translateParameterLayout->addWidget(addressCaption, 1, 0);
-    translateParameterLayout->addWidget(m_processPteTranslateAddressEdit, 2, 0);
-    translateParameterLayout->addWidget(pageCountCaption, 3, 0);
-    translateParameterLayout->addWidget(m_processPteTranslatePageCountSpin, 4, 0);
-    translateParameterLayout->addWidget(m_processPteTranslateRiskOnlyCheck, 5, 0);
-    translateParameterLayout->setColumnStretch(0, 1);
+    // pageCountRow：采样页数字段行；标签沿用页面搜索登记的对象名。
+    ks::ui::ParameterFieldRow* pageCountRow = translateParameterForm->addField(
+        pteSearchSource(PteSearchText::PageCount), m_processPteTranslatePageCountSpin,
+        QStringLiteral("从起始地址所在页起连续翻译的页数"));
+    pageCountRow->label()->setObjectName(pteSearchTarget(PteSearchText::PageCount));
     workspace->parameters()->addWidget(translateParameterGroup);
+
+    // 结果筛选行：“仅风险项”只改变当前表格显示，不重新采样。
+    // pteFilterRow：结果区顶部的筛选行。
+    QHBoxLayout* pteFilterRow = new QHBoxLayout();
+    pteFilterRow->setContentsMargins(0, 0, 0, 0);
+    pteFilterRow->addWidget(m_processPteTranslateRiskOnlyCheck);
+    pteFilterRow->addStretch(1);
+    ks::ui::NormalizeToolbarRow(pteFilterRow);
+    workspace->results()->addLayout(pteFilterRow);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_tabProcessPteTranslate);
     workspace->results()->addWidget(splitter, 1);
@@ -550,14 +565,21 @@ void MemoryDock::refreshProcessPteTranslateAsync()
     }
 
     // 按钮与状态已在函数入口统一置位，此处不再重复下发，直接取采样参数。
-    std::uint64_t baseAddress = 0ULL;
-    const QString addressText = m_processPteTranslateAddressEdit != nullptr
-        ? m_processPteTranslateAddressEdit->text().trimmed() : QString();
+    std::uint64_t baseAddress = 0ULL; // baseAddress：本次采样的起始虚拟地址。
+    // translateAddressEdit：成员按 QLineEdit 保存，这里转换回实际的数值输入框。
+    const auto* translateAddressEdit = qobject_cast<const ks::ui::NumericValueEdit*>(m_processPteTranslateAddressEdit);
+    // addressEmpty：地址框没有内容（只有空白或分隔符也算空），此时借用工作台插入点。
+    const bool addressEmpty = translateAddressEdit == nullptr || !translateAddressEdit->hasInput();
     // 明确输入必须解析成功；仅空输入才借用当前工作台插入点，不回退旧页缓存或地址零。
-    const auto workbenchAddress = addressText.isEmpty()
+    const auto workbenchAddress = addressEmpty
         ? workbenchFocusAddress() : std::optional<std::uint64_t>();
-    const bool hasAddress = addressText.isEmpty()
-        ? workbenchAddress.has_value() : parseAddressText(addressText, baseAddress);
+    bool addressValid = false; // addressValid：明确输入的地址是否合法（无前缀按十六进制）。
+    if (!addressEmpty)
+    {
+        baseAddress = translateAddressEdit->value(&addressValid);
+    }
+    const bool hasAddress = addressEmpty
+        ? workbenchAddress.has_value() : addressValid;
     if (!hasAddress)
     {
         // 本次没有启动采样任务，立即恢复按钮和状态；复制句柄随局部租约正常关闭。
@@ -583,6 +605,12 @@ void MemoryDock::refreshProcessPteTranslateAsync()
     const std::uint32_t pageCount = m_processPteTranslatePageCountSpin != nullptr
         ? static_cast<std::uint32_t>(m_processPteTranslatePageCountSpin->value())
         : 16U;
+
+    // 页内进度行：参数校验已通过、即将启动采样线程；总量按工作线程实际返回为准，这里显示忙碌滑块。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, processPteTranslateProgressKey()))
+    {
+        strip->start(QStringLiteral("正在解析页表"));
+    }
 
     const std::uint64_t ticket = m_processPteTranslateRefreshTicket.fetch_add(1U) + 1U;
     const std::uint64_t attachmentGeneration = m_processAttachmentGeneration.load();
@@ -682,6 +710,17 @@ void MemoryDock::refreshProcessPteTranslateAsync()
                     if (guardThis->m_processPteTranslateRefreshButton != nullptr)
                     {
                         guardThis->m_processPteTranslateRefreshButton->setEnabled(true);
+                    }
+
+                    // 进度行只由本轮收起：票据已被分离进程或新一轮采样抬高时，进度行归新一轮所有，
+                    // 分离时 ProcessRegion 已经收起过，这里不能把新一轮的进度行提前隐藏。
+                    if (ticket == guardThis->m_processPteTranslateRefreshTicket.load())
+                    {
+                        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(
+                                guardThis.data(), processPteTranslateProgressKey()))
+                        {
+                            strip->finish();
+                        }
                     }
 
                     if (ticket != guardThis->m_processPteTranslateRefreshTicket.load() ||

@@ -49,6 +49,14 @@ class QVBoxLayout;
 class QHBoxLayout;
 class QPoint;
 
+// otherDockWindowListProgressKey 作用：窗口管理页“页内进度行”的登记名（小写下划线，不进入翻译审计）。
+// 调用方式：OtherDock 各实现文件创建或查找进度行时调用；手动刷新窗口列表与批量窗口操作共用，以轮次区分。
+// 传出：固定登记名。
+inline QString otherDockWindowListProgressKey()
+{
+    return QStringLiteral("window_list_progress");
+}
+
 // ============================================================
 // OtherDock
 // 说明：

@@ -3052,13 +3052,24 @@ void ProcessDetailWindow::requestAsyncThreadInspectRefresh()
     {
         m_threadInspectRefreshProgressPid = kPro.addReusable(this, "进程详情", "刷新线程细节");
     }
-    kPro.set(m_threadInspectRefreshProgressPid, "扫描线程信息", 0, 20.0f);
+    // 线程总数在枚举前未知：任务卡片显示忙碌滑块，不再给固定百分比。
+    kPro.set(m_threadInspectRefreshProgressPid, "扫描线程信息", 0, kProgress::kIndeterminateProgress);
+    // 页内进度：线程页状态行下方按“内核扩展 / 逐线程读取”两个阶段显示；与 PDB 字段采样共用一条进度行。
+    const process_progress_strips::StripRun threadStripRun = process_progress_strips::BeginKeyedStripRun(
+        this,
+        process_progress_strips::detail_strip_keys::kThread,
+        m_threadInspectStatusLabel,
+        QStringLiteral("正在读取内核线程扩展"),
+        0);
 
     const std::uint32_t pidValue = m_baseRecord.pid;
     const std::uint64_t creationTime = m_baseRecord.creationTime100ns;
     QPointer<ProcessDetailWindow> guardThis(this);
-    auto* refreshTask = QRunnable::create([guardThis, pidValue, creationTime, ticketValue]()
+    auto* refreshTask = QRunnable::create([guardThis, pidValue, creationTime, ticketValue, threadStripRun]()
         {
+            // threadProgress：后台按两个阶段投递进度，逐线程读取阶段带已读取线程数。
+            process_progress_strips::StripProgressRelay threadProgress(threadStripRun, 2);
+            threadProgress.stage(0, QStringLiteral("正在读取内核线程扩展"));
             ThreadInspectRefreshResult refreshResult{};
             refreshResult.processId = pidValue;
             refreshResult.creationTime100ns = creationTime;
@@ -3123,6 +3134,8 @@ void ProcessDetailWindow::requestAsyncThreadInspectRefresh()
                 refreshResult.diagnosticText += QStringLiteral("OpenProcess读取TEB失败(%1)").arg(GetLastError());
             }
 
+            // 第二阶段：逐线程读取时间、TEB、起始地址与寄存器摘要。
+            threadProgress.stage(1, QStringLiteral("正在读取线程上下文"));
             HANDLE snapshotHandle = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
             if (snapshotHandle == INVALID_HANDLE_VALUE)
             {
@@ -3384,8 +3397,10 @@ void ProcessDetailWindow::requestAsyncThreadInspectRefresh()
 
             QMetaObject::invokeMethod(
                 qApp,
-                [guardThis, refreshResult = std::move(refreshResult), ticketValue]()
+                [guardThis, refreshResult = std::move(refreshResult), ticketValue, threadStripRun]()
                 {
+                    // 后台读取已结束：收起本轮进度行（表格落表由表格自身的准备状态呈现）。
+                    process_progress_strips::FinishStripRun(threadStripRun);
                     if (guardThis == nullptr || guardThis->m_threadInspectRefreshTicket != ticketValue)
                     {
                         return;
@@ -3406,6 +3421,8 @@ void ProcessDetailWindow::applyThreadInspectResult(const std::uint64_t ticket,
         m_threadInspectRefreshing = false;
         if (m_refreshThreadInspectButton) m_refreshThreadInspectButton->setEnabled(true);
         updateThreadInspectStatusLabel(QStringLiteral("线程缓存已过期，请先刷新线程列表。"), false);
+        // 本轮已结束（结果作废）：任务卡片同样收起，避免忙碌滑块一直停留。
+        kPro.set(m_threadInspectRefreshProgressPid, "线程细节刷新完成", 0, 100.0f);
         return;
     }
     const QPointer<ProcessDetailWindow> alive(this);
@@ -3433,6 +3450,8 @@ void ProcessDetailWindow::applyThreadInspectResult(const std::uint64_t ticket,
         alive->m_threadInspectRefreshing = false;
         if (alive->m_refreshThreadInspectButton) alive->m_refreshThreadInspectButton->setEnabled(true);
         if (alive) alive->updateThreadInspectStatusLabel(error, false);
+        // 表格准备失败也是本轮结束：任务卡片收起，避免忙碌滑块一直停留。
+        if (alive) kPro.set(alive->m_threadInspectRefreshProgressPid, "线程细节刷新完成", 0, 100.0f);
     };
     rebuildThreadInspectTable();
 }
@@ -3615,10 +3634,17 @@ void ProcessDetailWindow::requestAsyncSelectedThreadRuntimeSample()
     m_threadRuntimeSampleOutput->setDocument(fieldNotice(QStringLiteral(
         "正在后台执行 thread_detail PDB deep runtime 字段采样...\n"
         "请求只包含 TID/PID/offset/size，不提交 ETHREAD 地址。")));
+    // 页内进度：与线程细节刷新共用线程页进度行，按轮次区分；单个线程的只读采样，不提供取消。
+    const process_progress_strips::StripRun sampleStripRun = process_progress_strips::BeginKeyedStripRun(
+        this,
+        process_progress_strips::detail_strip_keys::kThread,
+        m_threadInspectStatusLabel,
+        QStringLiteral("正在采样线程字段"),
+        0);
 
     QPointer<ProcessDetailWindow> guardThis(this);
     auto* sampleTask = QRunnable::create(
-        [guardThis, ticketValue, processId, threadId, selectedRow]()
+        [guardThis, ticketValue, processId, threadId, selectedRow, sampleStripRun]()
         {
             const auto beginTime = std::chrono::steady_clock::now();
             ks::ui::FieldDocument document;
@@ -3695,8 +3721,10 @@ void ProcessDetailWindow::requestAsyncSelectedThreadRuntimeSample()
 
             QMetaObject::invokeMethod(
                 qApp,
-                [guardThis, ticketValue, threadId, selectedRow, outputDocument, elapsedMs]()
+                [guardThis, ticketValue, threadId, selectedRow, outputDocument, elapsedMs, sampleStripRun]()
                 {
+                    // 本轮采样已结束：收起本轮进度行（若期间开始了线程刷新，新一轮不受影响）。
+                    process_progress_strips::FinishStripRun(sampleStripRun);
                     if (guardThis == nullptr || guardThis->m_threadRuntimeSampleTicket != ticketValue)
                     {
                         return;
@@ -3767,7 +3795,15 @@ void ProcessDetailWindow::requestAsyncTokenRefresh()
     {
         m_tokenRefreshProgressPid = kPro.addReusable(this, "进程详情", "刷新令牌信息");
     }
-    kPro.set(m_tokenRefreshProgressPid, "读取令牌字段", 0, 20.0f);
+    // 后台逐项读取令牌信息，不单独上报进度：任务卡片显示忙碌滑块，不再给固定百分比。
+    kPro.set(m_tokenRefreshProgressPid, "读取令牌字段", 0, kProgress::kIndeterminateProgress);
+    // 页内进度：令牌页状态行下方显示忙碌滑块与用时；只读查询，不提供取消。
+    process_progress_strips::BeginKeyedStripRun(
+        this,
+        process_progress_strips::detail_strip_keys::kToken,
+        m_tokenStatusLabel,
+        QStringLiteral("正在读取令牌信息"),
+        0);
 
     const std::uint32_t pidValue = m_baseRecord.pid;
     QPointer<ProcessDetailWindow> guardThis(this);
@@ -4874,7 +4910,15 @@ void ProcessDetailWindow::requestAsyncKernelCallbackRefresh()
     {
         m_kernelCallbackRefreshProgressPid = kPro.addReusable(this, "进程详情", "读取内核回调表");
     }
-    kPro.set(m_kernelCallbackRefreshProgressPid, "打开目标进程", 0, 15.0f);
+    // 后台不单独上报进度：任务卡片显示忙碌滑块，不再给固定百分比。
+    kPro.set(m_kernelCallbackRefreshProgressPid, "打开目标进程", 0, kProgress::kIndeterminateProgress);
+    // 页内进度：回调表页状态行下方显示忙碌滑块与用时；只读查询，不提供取消。
+    process_progress_strips::BeginKeyedStripRun(
+        this,
+        process_progress_strips::detail_strip_keys::kKernelCallback,
+        m_kernelCallbackStatusLabel,
+        QStringLiteral("正在读取内核回调表"),
+        0);
 
     QPointer<ProcessDetailWindow> guardThis(this);
     QRunnable* refreshTask = QRunnable::create([guardThis, pidValue, ticketValue]()
@@ -5203,6 +5247,8 @@ void ProcessDetailWindow::applyKernelCallbackRefreshResult(
     const KernelCallbackRefreshResult& refreshResult)
 {
     m_kernelCallbackRefreshing = false;
+    // 本轮回调表读取结束：收起页内进度行（同一时间只有一轮读取）。
+    process_progress_strips::FinishKeyedStrip(this, process_progress_strips::detail_strip_keys::kKernelCallback);
     if (m_refreshKernelCallbackButton != nullptr)
     {
         m_refreshKernelCallbackButton->setEnabled(true);
@@ -5374,23 +5420,32 @@ void ProcessDetailWindow::requestAsyncPebRefresh()
         m_pebRefreshProgressPid = kPro.addReusable(this, "进程详情", "刷新PEB信息");
     }
     kPro.set(m_pebRefreshProgressPid, "读取PEB与地址空间", 0, 20.0f);
+    // 页内进度：PEB 页状态行下方显示当前步骤（与任务卡片同一组步骤文字）；只读查询，不提供取消。
+    const process_progress_strips::StripRun pebStripRun = process_progress_strips::BeginKeyedStripRun(
+        this,
+        process_progress_strips::detail_strip_keys::kPeb,
+        m_pebStatusLabel,
+        QStringLiteral("读取PEB与地址空间"),
+        0);
 
     const std::uint32_t pidValue = m_baseRecord.pid;
     QPointer<ProcessDetailWindow> guardThis(this);
-    auto* refreshTask = QRunnable::create([guardThis, pidValue, ticketValue]()
+    auto* refreshTask = QRunnable::create([guardThis, pidValue, ticketValue, pebStripRun]()
         {
             FieldRefreshResult refreshResult{};
             const auto beginTime = std::chrono::steady_clock::now();
-            const auto progressDispatcher = [guardThis, ticketValue](const QString& stepText, const float progressValue)
+            const auto progressDispatcher = [guardThis, ticketValue, pebStripRun](const QString& stepText, const float progressValue)
                 {
                     QMetaObject::invokeMethod(
                 qApp,
-                        [guardThis, ticketValue, stepText, progressValue]()
+                        [guardThis, ticketValue, stepText, progressValue, pebStripRun]()
                         {
                             if (guardThis == nullptr || guardThis->m_pebRefreshTicket != ticketValue)
                             {
                                 return;
                             }
+                            // 页内进度行同步显示当前步骤（步骤文字为中文源文，由进度行翻译）。
+                            process_progress_strips::SetStripRunStage(pebStripRun, stepText);
                             if (guardThis->m_pebRefreshProgressPid != 0)
                             {
                                 kPro.set(
@@ -5919,6 +5974,9 @@ void ProcessDetailWindow::requestAsyncPebRefresh()
 void ProcessDetailWindow::applyTokenRefreshResult(const FieldRefreshResult& refreshResult)
 {
     m_tokenRefreshing = false;
+    // 本轮令牌刷新结束：收起页内进度行（令牌页同一时间只有一轮刷新；令牌开关页的进度行一并收起）。
+    process_progress_strips::FinishKeyedStrip(this, process_progress_strips::detail_strip_keys::kToken);
+    process_progress_strips::FinishKeyedStrip(this, process_progress_strips::detail_strip_keys::kTokenSwitch);
     if (m_refreshTokenButton != nullptr)
     {
         m_refreshTokenButton->setEnabled(true);
@@ -5938,6 +5996,8 @@ void ProcessDetailWindow::applyTokenRefreshResult(const FieldRefreshResult& refr
 void ProcessDetailWindow::applyPebRefreshResult(const FieldRefreshResult& refreshResult)
 {
     m_pebRefreshing = false;
+    // 本轮 PEB 刷新结束：收起页内进度行（PEB 页同一时间只有一轮刷新）。
+    process_progress_strips::FinishKeyedStrip(this, process_progress_strips::detail_strip_keys::kPeb);
     if (m_refreshPebButton != nullptr)
     {
         m_refreshPebButton->setEnabled(true);
@@ -6385,7 +6445,15 @@ void ProcessDetailWindow::requestAsyncSectionRefresh()
     {
         m_sectionInfoRefreshProgressPid = kPro.addReusable(this, "进程详情", "查询 Section/ControlArea");
     }
-    kPro.set(m_sectionInfoRefreshProgressPid, QStringLiteral("查询 PID=%1 的 Section/ControlArea").arg(processId).toStdString(), 0, 5.0f);
+    // 单次驱动查询不报告进度：任务卡片显示忙碌滑块，不再给固定百分比。
+    kPro.set(m_sectionInfoRefreshProgressPid, QStringLiteral("查询 PID=%1 的 Section/ControlArea").arg(processId).toStdString(), 0, kProgress::kIndeterminateProgress);
+    // 页内进度：报告下方的进度行（构建页面时已登记）；单次驱动查询不能中断，不提供取消。
+    process_progress_strips::BeginKeyedStripRun(
+        this,
+        process_progress_strips::detail_strip_keys::kSection,
+        m_sectionInfoStatusLabel,
+        QStringLiteral("正在查询节对象信息"),
+        0);
 
     auto* refreshTask = QRunnable::create(
         [guardThis, ticketValue, processId]()
@@ -6704,6 +6772,8 @@ void ProcessDetailWindow::requestAsyncSectionRefresh()
 void ProcessDetailWindow::applySectionRefreshResult(const SectionRefreshResult& refreshResult)
 {
     m_sectionInfoRefreshing = false;
+    // 本轮 Section 查询结束：收起页内进度行（同一时间只有一轮查询）。
+    process_progress_strips::FinishKeyedStrip(this, process_progress_strips::detail_strip_keys::kSection);
     if (m_refreshSectionInfoButton != nullptr)
     {
         m_refreshSectionInfoButton->setEnabled(true);

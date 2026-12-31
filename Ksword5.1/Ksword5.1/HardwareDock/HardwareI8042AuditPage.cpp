@@ -7,6 +7,8 @@
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/InlineProgressStrip.h"
+#include "HardwareRefreshProgress.h"
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -145,6 +147,8 @@ void HardwareI8042AuditPage::initializeUi()
         QIcon(QStringLiteral(":/Icon/process_refresh.svg")),
         QString(),
         this);
+    // 逐页引导目标：i8042 审计刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_hardware_i8042_refresh"));
     m_refreshButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
     m_columnGroupAButton = new QPushButton(QStringLiteral("A"), this);
     m_columnGroupBButton = new QPushButton(QStringLiteral("B"), this);
@@ -168,8 +172,12 @@ void HardwareI8042AuditPage::initializeUi()
     toolbar->addWidget(m_statusLabel);
     ks::ui::NormalizeToolbarRow(toolbar);
     rootLayout->addLayout(toolbar);
+    // 工具行下方的页内进度行：默认隐藏，查询超过约 400ms 才显示。
+    hardware_refresh_progress::createPageStrip(this, rootLayout, -1);
 
     m_table = new ks::ui::VisibleTableWidget(this);
+    // 逐页引导目标：i8042 审计结果表。
+    m_table->setProperty("ks_tour_target", QStringLiteral("ks_hardware_i8042_table"));
     // 端点完整性属于可重复现场采集，保留快照对比入口。
     ks::ui::SetTableActionBarMode(m_table, ks::ui::TableActionBarMode::Full);
     m_table->setColumnCount(ColumnCount);
@@ -303,6 +311,11 @@ void HardwareI8042AuditPage::refreshAsync()
     m_statusLabel->setText(i8042Text(
         "hardware.i8042.status.refreshing",
         QStringLiteral("状态：正在验证映像描述符并读取只读端点...")));
+    // 单次 R0 只读查询：总量未知，显示忙碌滑块与用时；结果落表前结束。
+    if (ks::ui::InlineProgressStrip* const strip = hardware_refresh_progress::findPageStrip(this))
+    {
+        strip->start(QStringLiteral("正在读取 i8042 审计数据"), 0);
+    }
 
     {
         const std::lock_guard lock(m_refreshMutex);
@@ -310,6 +323,10 @@ void HardwareI8042AuditPage::refreshAsync()
         {
             m_refreshRunning = false;
             m_refreshButton->setEnabled(true);
+            if (ks::ui::InlineProgressStrip* const strip = hardware_refresh_progress::findPageStrip(this))
+            {
+                strip->finish();
+            }
             return;
         }
         QCoreApplication* const application = QCoreApplication::instance();
@@ -345,6 +362,11 @@ void HardwareI8042AuditPage::refreshAsync()
 void HardwareI8042AuditPage::applyResult(
     ksword::ark::I8042AuditResult result)
 {
+    // 查询已返回：结束进度行（右键菜单打开时结果延后落表，查询本身已完成）。
+    if (ks::ui::InlineProgressStrip* const strip = hardware_refresh_progress::findPageStrip(this))
+    {
+        strip->finish();
+    }
     if (ks::ui::IsTableUiCommitBlockedByContextMenu({ m_table }))
     {
         const QPointer<HardwareI8042AuditPage> safeThis(this);

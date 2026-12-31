@@ -4,7 +4,11 @@
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/InlineProgressRun.h" // ks::ui::BeginInlineProgressRun：卷查询、文件列表与搜索共用进度行的轮次管理
+#include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：结果区头部的共享页内进度行
 #include "../UI/PageControlStyle.h"
+#include "../UI/EnumValueCombo.h" // ks::ui::EnumValueCombo：结果类型的命名取值与选项说明
+#include "../UI/ParameterForm.h" // ks::ui::ParameterForm：磁盘与搜索条件的字段行与一行说明
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ResultTableHost.h"
@@ -55,6 +59,24 @@ void bind(QObject* object, const char* source)
 {
     ks::i18n::LanguageManager::instance().bindText(object, sourceKey(source), QString::fromUtf8(source));
 }
+
+// indexProgressOwner / searchProgressOwner / volumeProgressOwner：
+// 头部进度行三种用途的所有者标签；文件列表加载优先占用，搜索与卷查询只在进度行空闲或属于自己时显示。
+QString indexProgressOwner()
+{
+    return QStringLiteral("ntfs_index");
+}
+
+QString searchProgressOwner()
+{
+    return QStringLiteral("ntfs_search");
+}
+
+QString volumeProgressOwner()
+{
+    return QStringLiteral("ntfs_volumes");
+}
+
 struct StatusText {
     QString source;
     QStringList arguments;
@@ -143,7 +165,10 @@ struct NtfsSearchPage::State {
     QCheckBox *fullPath = nullptr, *wildcard = nullptr;
     QLineEdit* query = nullptr;
     QLabel *indexStatus = nullptr, *searchStatus = nullptr, *workflowHint = nullptr, *resultSource = nullptr, *indexDetails = nullptr, *coverageHint = nullptr;
-    QProgressBar* progress = nullptr;
+    // progress：结果区头部的共享页内进度行（替代原先的独立进度条），卷查询、文件列表与搜索按轮次共用。
+    ks::ui::InlineProgressStrip* progress = nullptr;
+    // progressRun：进度行最近一次开始的轮次号，文件列表进度只写入这一轮。
+    quint64 progressRun = 0;
     QTimer* progressTimer = nullptr;
     QTableView* results = nullptr;
     SearchModel* searchModel = nullptr;
@@ -170,33 +195,68 @@ NtfsSearchPage::NtfsSearchPage(QWidget* parent) : QWidget(parent), m_state(std::
     ks::ui::StyleWorkspacePage(this, 0);
     ks::ui::StyleWorkspaceContentFrame(this, 6);
 
-    auto* indexGroup = new QGroupBox(this); bind(indexGroup, "1. 选择磁盘");
+    // indexGroup：第一步“选择磁盘”分区；说明行写明首次搜索会读取整盘文件列表、需要管理员权限。
+    auto* indexGroup = new QGroupBox(this);
+    bind(indexGroup, "1. 选择磁盘");
     auto* indexLayout = new QVBoxLayout(indexGroup);
-    s.volume = new QComboBox(indexGroup);
+    ks::ui::StyleParameterSection(indexGroup);
+    ks::ui::SetParameterSectionDescription(indexGroup,
+        QStringLiteral("首次搜索会先读取所选磁盘的文件列表，以后可直接搜索。需要管理员权限；仅支持本地 NTFS 磁盘。"));
+    // indexForm：磁盘字段行；字段与说明由共享表单排版，窄栏时标签自动移到字段上方。
+    auto* indexForm = new ks::ui::ParameterForm(indexGroup);
+    indexLayout->addWidget(indexForm);
+    // volume：要搜索的本地 NTFS 磁盘，itemData 为卷根路径；discover：重新查询磁盘列表，与下拉框同排。
+    s.volume = new QComboBox(indexForm);
     s.volume->setObjectName(QStringLiteral("ntfs_volume"));
     s.volume->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     s.volume->setMinimumContentsLength(6);
     s.volume->addItem(text("正在查询 NTFS 卷…"), QString());
-    auto* volumeLabel = new QLabel(indexGroup); bind(volumeLabel, "搜索磁盘："); volumeLabel->setBuddy(s.volume);
-    indexLayout->addWidget(volumeLabel); indexLayout->addWidget(s.volume);
-    s.discover = new QPushButton(indexGroup); bind(s.discover, "刷新磁盘列表"); indexLayout->addWidget(s.discover);
-    auto* scope = new QLabel(indexGroup); bind(scope, "首次搜索会先读取所选磁盘的文件列表，以后可直接搜索。需要管理员权限；仅支持本地 NTFS 磁盘。");
-    scope->setWordWrap(true); indexLayout->addWidget(scope);
-    ks::ui::StyleParameterSection(indexGroup); workspace->parameters()->addWidget(indexGroup);
+    s.discover = new QPushButton(indexForm);
+    bind(s.discover, "刷新磁盘列表");
+    indexForm->addField(
+        QStringLiteral("搜索磁盘"),
+        ks::ui::ParameterForm::combineFields({ s.volume, s.discover }, 0, indexForm),
+        QStringLiteral("只列出本机 NTFS 磁盘，插入新磁盘后点刷新"));
+    workspace->parameters()->addWidget(indexGroup);
 
-    auto* searchGroup = new QGroupBox(this); bind(searchGroup, "2. 搜索文件");
+    // searchGroup：第二步“搜索文件”分区（关键词、匹配方式与结果类型）。
+    auto* searchGroup = new QGroupBox(this);
+    bind(searchGroup, "2. 搜索文件");
     auto* searchLayout = new QVBoxLayout(searchGroup);
-    auto* queryLabel = new QLabel(searchGroup); bind(queryLabel, "文件名或关键词："); searchLayout->addWidget(queryLabel);
-    s.query = new QLineEdit(searchGroup); s.query->setObjectName(QStringLiteral("ntfs_query"));
-    queryLabel->setBuddy(s.query); s.query->setClearButtonEnabled(true);
-    ks::i18n::LanguageManager::instance().bindPlaceholder(s.query, sourceKey("例如：报告、.pdf"), QStringLiteral("例如：报告、.pdf")); ks::ui::StyleSearchField(s.query); searchLayout->addWidget(s.query);
-    auto* queryHint = new QLabel(searchGroup); bind(queryHint, "默认查找名称中包含关键词的文件。不区分大小写；留空可浏览全部文件。"); queryHint->setWordWrap(true); searchLayout->addWidget(queryHint);
-    s.fullPath = new QCheckBox(searchGroup); bind(s.fullPath, "搜索完整路径（含文件夹名）"); searchLayout->addWidget(s.fullPath);
-    s.wildcard = new QCheckBox(searchGroup); bind(s.wildcard, "使用通配符（例如 *.log、报告?.docx）"); searchLayout->addWidget(s.wildcard);
-    auto* typeLabel = new QLabel(searchGroup); bind(typeLabel, "结果类型："); searchLayout->addWidget(typeLabel);
-    s.searchType = new QComboBox(searchGroup); typeLabel->setBuddy(s.searchType); s.searchType->addItems({text("文件和目录"), text("仅文件"), text("仅目录")});
-    for (int i = 0; i < 3; ++i) { const char* labels[] = {"文件和目录", "仅文件", "仅目录"}; ks::i18n::LanguageManager::instance().bindComboBoxItem(s.searchType, i, sourceKey(labels[i]), QString::fromUtf8(labels[i])); } searchLayout->addWidget(s.searchType);
-    ks::ui::StyleParameterSection(searchGroup); workspace->parameters()->addWidget(searchGroup);
+    ks::ui::StyleParameterSection(searchGroup);
+    ks::ui::SetParameterSectionDescription(searchGroup,
+        QStringLiteral("输入关键词查找文件，按 Enter 也可开始搜索"));
+    auto* searchForm = new ks::ui::ParameterForm(searchGroup);
+    searchLayout->addWidget(searchForm);
+    // query：关键词；默认按名称包含匹配，留空列出全部。
+    s.query = new QLineEdit(searchForm);
+    s.query->setObjectName(QStringLiteral("ntfs_query"));
+    s.query->setClearButtonEnabled(true);
+    ks::i18n::LanguageManager::instance().bindPlaceholder(s.query, sourceKey("例如：报告、.pdf"), QStringLiteral("例如：报告、.pdf"));
+    ks::ui::StyleSearchField(s.query);
+    searchForm->addField(
+        QStringLiteral("文件名或关键词"),
+        s.query,
+        QStringLiteral("名称包含关键词即匹配，不区分大小写；留空列出全部"));
+    // fullPath / wildcard：两个匹配方式开关，各占一行并带一行说明。
+    s.fullPath = new QCheckBox(searchForm);
+    bind(s.fullPath, "搜索完整路径（含文件夹名）");
+    searchForm->addWideField(s.fullPath, QStringLiteral("关键词按完整路径匹配，可包含文件夹名"));
+    s.wildcard = new QCheckBox(searchForm);
+    bind(s.wildcard, "使用通配符（例如 *.log、报告?.docx）");
+    searchForm->addWideField(s.wildcard, QStringLiteral("整个名称需符合模式，* 代表任意多个字符，? 代表一个字符"));
+    // searchType：结果类型，选项顺序即取值（0 文件和目录，1 仅文件，2 仅目录），搜索按 currentIndex() 读取。
+    auto* searchType = new ks::ui::EnumValueCombo(searchForm);
+    searchType->setRawInputAllowed(false);
+    searchType->setValueDisplayRadix(0);
+    searchType->addOption(0, QStringLiteral("文件和目录"), QStringLiteral("同时列出匹配的文件和目录"));
+    searchType->addOption(1, QStringLiteral("仅文件"), QStringLiteral("只列出匹配的文件"));
+    searchType->addOption(2, QStringLiteral("仅目录"), QStringLiteral("只列出匹配的目录"));
+    s.searchType = searchType;
+    searchForm->addField(QStringLiteral("结果类型"), searchType);
+    // 两个分区共用同一标签列宽。
+    ks::ui::ParameterForm::alignLabelColumns({ indexForm, searchForm });
+    workspace->parameters()->addWidget(searchGroup);
     s.workflowHint = new QLabel(this); s.workflowHint->setObjectName(QStringLiteral("ntfs_workflow_hint")); s.workflowHint->setWordWrap(true); s.workflowHint->setTextFormat(Qt::PlainText);
     workspace->parameters()->addWidget(s.workflowHint);
 
@@ -208,6 +268,8 @@ NtfsSearchPage::NtfsSearchPage(QWidget* parent) : QWidget(parent), m_state(std::
     auto* note = new QLabel(maintenance); bind(note, "文件列表来自 MFT，更新使用 USN 变更日志，不创建或修改日志。最多显示 50,000 条搜索结果，匹配总数另行显示。硬链接可按各名称搜索。"); note->setWordWrap(true); maintenanceLayout->addWidget(note);
     s.indexDetails = new QLabel(maintenance); s.indexDetails->setWordWrap(true); s.indexDetails->setTextFormat(Qt::PlainText); s.indexDetails->setTextInteractionFlags(Qt::TextSelectableByMouse); maintenanceLayout->addWidget(s.indexDetails);
     ks::ui::StyleParameterSection(maintenance); workspace->parameters()->addWidget(ks::ui::FoldParameterSection(maintenance));
+    // 低频的维护分区默认折叠；收起时在标题后提示分区里能做什么。
+    ks::ui::SetFoldParameterSectionSummary(maintenance, QStringLiteral("更新或重新加载文件列表"));
     workspace->parameters()->addStretch();
     s.search = new QPushButton(this); s.search->setObjectName(QStringLiteral("ntfs_search")); bind(s.search, "扫描并搜索"); ks::ui::ApplyFlatButtonTheme(s.search, ks::ui::FlatButtonTone::Accent);
     s.cancel = new QPushButton(this); bind(s.cancel, "停止");
@@ -216,7 +278,8 @@ NtfsSearchPage::NtfsSearchPage(QWidget* parent) : QWidget(parent), m_state(std::
     s.indexStatus = new QLabel(text("尚未建立索引"), this); s.indexStatus->setWordWrap(true);
     s.indexStatus->setObjectName(QStringLiteral("ntfs_index_status"));
     s.indexStatus->setTextFormat(Qt::PlainText); s.indexStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    s.progress = new QProgressBar(this); s.progress->setRange(0, 100); s.progress->setValue(0); s.progress->hide();
+    // 共享页内进度行：默认隐藏不占位，开始后约 400ms 才显示；取消图标与“停止”按钮执行同一动作。
+    s.progress = new ks::ui::InlineProgressStrip(this);
 
     auto* resultGroup = new QWidget(this);
     auto* resultGroupLayout = new QVBoxLayout(resultGroup);
@@ -237,6 +300,8 @@ NtfsSearchPage::NtfsSearchPage(QWidget* parent) : QWidget(parent), m_state(std::
     s.locate = new QPushButton(searchPage); bind(s.locate, "打开所在文件夹"); searchBar->addWidget(s.locate); ks::ui::NormalizeToolbarRow(searchBar); resultLayout->addWidget(searchToolbar);
     auto* resultHint = new QLabel(searchPage); bind(resultHint, "双击结果可在文件管理中定位；也可选中一行后点击“打开所在文件夹”。"); resultHint->setWordWrap(true); resultLayout->addWidget(resultHint);
     s.results = new ks::ui::TableActionTableView(searchPage); s.searchModel = new SearchModel(s.results);
+    // 逐页引导目标：搜索结果表。
+    s.results->setProperty("ks_tour_target", QStringLiteral("ks_ntfs_results"));
     configureTable(s.results, s.searchModel, {"name", "path", "type", "logical", "allocated"});
     s.results->setColumnWidth(0, 200); s.results->setColumnWidth(1, 400); s.results->setColumnWidth(3, 130); resultLayout->addWidget(s.results, 1);
 
@@ -251,8 +316,11 @@ NtfsSearchPage::NtfsSearchPage(QWidget* parent) : QWidget(parent), m_state(std::
         if (state.cancelToken && state.cancelToken->load()) return;
         const quint64 count = state.processed->load(), total = state.total->load();
         state.indexText.set(state.indexStatus, "已读取 %1 / %2 条文件记录", {QString::number(count), QString::number(total)});
-        state.progress->setRange(0, total ? 100 : 0);
-        if (total) state.progress->setValue(int(std::min<long double>(100, 100.0L * count / total)));
+        // 进度行只在本轮文件列表加载仍占用时更新；总数未知时保持忙碌滑块。
+        if (ks::ui::IsInlineProgressRunCurrent(state.progress, state.progressRun))
+        {
+            state.progress->setProgress(static_cast<qint64>(std::min(count, total ? total : count)), static_cast<qint64>(total));
+        }
     });
     connect(s.discover, &QPushButton::clicked, this, &NtfsSearchPage::discoverVolumes);
     connect(s.build, &QPushButton::clicked, this, [this] { startIndex(false); });
@@ -269,6 +337,8 @@ NtfsSearchPage::NtfsSearchPage(QWidget* parent) : QWidget(parent), m_state(std::
         auto& state = *m_state;
         if (!state.discovering && !state.indexing) {
             state.searchOperation->cancel();
+            // 已取消的搜索不会再有结果回调：直接收起它占用的进度行。
+            ks::ui::FinishInlineProgressOwner(state.progress, searchProgressOwner());
         }
         updateButtons();
     });
@@ -293,6 +363,14 @@ void NtfsSearchPage::discoverVolumes()
         ks::ui::ApplyStatusRole(s.indexStatus, ks::ui::StatusRole::Info);
     }
     updateButtons();
+    // 卷查询轮次：空光驱或断线网络盘可能让查询等待数秒；单次系统查询，不提供取消。
+    // volumeRun：本次卷查询的轮次号，0 表示进度行正被其它任务占用。
+    quint64 volumeRun = 0;
+    if (!s.progress->isActive())
+    {
+        s.progress->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+        volumeRun = ks::ui::BeginInlineProgressRun(s.progress, volumeProgressOwner(), QStringLiteral("正在查询 NTFS 卷"), 0);
+    }
     using Volumes = QVector<QPair<QString, QString>>;
     s.volumeOperation->submit<int, Volumes>(0,
         [](int, const ks::ui::AsyncOperationToken& token) {
@@ -321,8 +399,10 @@ void NtfsSearchPage::discoverVolumes()
 #endif
             return volumes;
         },
-        [this](const Volumes& volumes, std::uint64_t) {
+        [this, volumeRun](const Volumes& volumes, std::uint64_t) {
             auto& state = *m_state;
+            // 卷查询已结束：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(state.progress, volumeRun);
             const QString selected = state.volume->currentData().toString();
             state.volume->clear();
             for (const auto& volume : volumes) state.volume->addItem(volume.first, volume.second);
@@ -338,8 +418,10 @@ void NtfsSearchPage::discoverVolumes()
             }
             updateButtons(); return true;
         },
-        [this](std::exception_ptr) {
+        [this, volumeRun](std::exception_ptr) {
             auto& state = *m_state; state.discovering = false;
+            // 卷查询失败：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(state.progress, volumeRun);
             state.volumeMessage = QStringLiteral("卷查询失败，请刷新重试");
             state.volume->clear(); state.volume->addItem(ks::i18n::sourceText(state.volumeMessage), QString());
             state.indexText.set(state.indexStatus, "磁盘查询失败；请点击“刷新磁盘列表”重试。");
@@ -365,6 +447,8 @@ void NtfsSearchPage::cancelOperations()
     if (s.searchOperation->isBusy()) {
         s.searchOperation->cancel();
         s.searchText.set(s.searchStatus, "搜索已停止；可修改条件后重新搜索。");
+        // 已取消的搜索不会再有结果回调：直接收起它占用的进度行。
+        ks::ui::FinishInlineProgressOwner(s.progress, searchProgressOwner());
     }
     updateButtons();
 }
@@ -433,6 +517,8 @@ void NtfsSearchPage::startIndex(bool incremental)
     auto& s = *m_state;
     if (s.indexing || s.discovering || s.volume->currentData().toString().isEmpty()) return;
     s.searchOperation->cancel();
+    // 被取消的搜索不会再回调：先收起它占用的进度行，随后由文件列表加载接管。
+    ks::ui::FinishInlineProgressOwner(s.progress, searchProgressOwner());
     struct Request {
         QString volume;
         Index::Snapshot previous;
@@ -446,7 +532,17 @@ void NtfsSearchPage::startIndex(bool incremental)
     Request request{s.volume->currentData().toString(), incremental && s.snapshot ? s.snapshot : Index::Snapshot(),
         s.cancelToken, s.processed, s.total};
     s.indexing = true; s.incremental = incremental; s.indexFailed = false;
-    s.progress->setRange(0, 0); s.progress->show(); s.progressTimer->start();
+    // 文件列表轮次：先显示忙碌滑块，后台报告记录总数后由计时器换成“已读取/总数”；
+    // 取消图标等同“停止”按钮，停止后保留上一次可用文件列表。
+    s.progress->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+    s.progressRun = ks::ui::BeginInlineProgressRun(s.progress, indexProgressOwner(),
+        incremental ? QStringLiteral("正在更新文件列表") : QStringLiteral("正在读取磁盘文件列表"), 0);
+    s.progress->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止读取，保留上一次可用文件列表")));
+    s.progress->setCancelHandler([this]()
+        {
+            cancelOperations();
+        });
+    s.progressTimer->start();
     s.indexText.set(s.indexStatus, incremental ? "正在更新文件列表…" : "正在读取磁盘文件列表，完成后自动搜索…");
     ks::ui::ApplyStatusRole(s.indexStatus, ks::ui::StatusRole::Info);
     updateUnavailableResults("正在准备文件列表；完成后会自动按当前关键词搜索。"); updateButtons();
@@ -464,7 +560,9 @@ void NtfsSearchPage::startIndex(bool incremental)
         },
         [this](const Result& result, std::uint64_t) {
             auto& state = *m_state;
-            state.indexing = false; state.progressTimer->stop(); state.progress->hide();
+            state.indexing = false; state.progressTimer->stop();
+            // 文件列表加载已结束（完成、失败或停止）：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(state.progress, state.progressRun);
             if ((result.snapshot && result.snapshot->cancelled) || (state.cancelToken && state.cancelToken->load())) {
                 state.indexText.set(state.indexStatus, state.snapshot ? "已停止；保留上一次可用文件列表。" : "扫描已停止；点击“扫描并搜索”可重试。");
                 ks::ui::ApplyStatusRole(state.indexStatus, ks::ui::StatusRole::Idle);
@@ -489,7 +587,9 @@ void NtfsSearchPage::startIndex(bool incremental)
             startSearch(); updateButtons(); return true;
         },
         [this](std::exception_ptr) {
-            auto& state = *m_state; state.indexing = false; state.progressTimer->stop(); state.progress->hide();
+            auto& state = *m_state; state.indexing = false; state.progressTimer->stop();
+            // 后台异常：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(state.progress, state.progressRun);
             state.indexFailed = true;
             state.indexText.set(state.indexStatus, state.snapshot ? "加载任务失败；保留上一次文件列表，可重新扫描磁盘。"
                 : "文件列表加载失败；请检查管理员权限与磁盘状态，再点击“扫描并搜索”重试。");
@@ -506,6 +606,19 @@ void NtfsSearchPage::startSearch()
     struct Request { Index::Snapshot snapshot; QString query; bool fullPath, wildcard; int type; };
     Request request{s.snapshot, s.query->text(), s.fullPath->isChecked(), s.wildcard->isChecked(), s.searchType->currentIndex()};
     s.searchText.set(s.searchStatus, "正在搜索索引…");
+    // 搜索轮次：内存搜索，完整路径或通配符搜索数百万条记录时才会超过显示延迟；
+    // 取消图标等同“停止”按钮，停止后保留上一次结果。searchRun 为 0 表示进度行正被其它任务占用。
+    quint64 searchRun = 0;
+    if (!s.progress->isActive() || ks::ui::InlineProgressRunOwner(s.progress) == searchProgressOwner())
+    {
+        s.progress->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+        searchRun = ks::ui::BeginInlineProgressRun(s.progress, searchProgressOwner(), QStringLiteral("正在搜索文件列表"), 0);
+        s.progress->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止搜索，保留上一次结果")));
+        s.progress->setCancelHandler([this]()
+            {
+                cancelOperations();
+            });
+    }
     s.searchOperation->submit<Request, SearchResult>(std::move(request),
         [](const Request& request, const ks::ui::AsyncOperationToken& token) {
             SearchResult result;
@@ -548,7 +661,9 @@ void NtfsSearchPage::startSearch()
             });
             return result;
         },
-        [this](const SearchResult& result, std::uint64_t generation) {
+        [this, searchRun](const SearchResult& result, std::uint64_t generation) {
+            // 搜索已结束（完成或停止）：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(m_state->progress, searchRun);
             if (result.cancelled) return true;
             const auto prepared = std::make_shared<const SearchResult>(result);
             const auto action = [this, prepared, generation] {
@@ -563,7 +678,12 @@ void NtfsSearchPage::startSearch()
                 {ks::ui::ResultTableHost::ensure(m_state->results)}, action);
             return submission != ks::ui::UiCommitSubmission::Deferred;
         },
-        [this](std::exception_ptr) { m_state->searchText.set(m_state->searchStatus, "搜索失败，请重试"); });
+        [this, searchRun](std::exception_ptr)
+        {
+            // 搜索失败：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(m_state->progress, searchRun);
+            m_state->searchText.set(m_state->searchStatus, "搜索失败，请重试");
+        });
 }
 
 void NtfsSearchPage::locateSelected()

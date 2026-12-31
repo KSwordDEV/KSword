@@ -124,6 +124,9 @@ private:
     void cancelResultTableFills();
     void restoreResultProjectionStatus();
     QTableWidget* currentResultTable() const;
+    // resultViewProgressKey 作用：返回“结果视图”进度行的登记名；全文报告生成与结果表分批填充共用，
+    // 按 InlineProgressRun 轮次号区分。调用方式：FindInlineProgressStrip(this, resultViewProgressKey())。
+    static QString resultViewProgressKey();
 
     // promptKswordRelatedCrash 作用：解析结果指向 KSword 自身组件时引导上报。
     // 参数 result：解析结果；返回值：无。
@@ -242,6 +245,9 @@ private:
     QString m_projectionPreviousStatusKey;
     QString m_projectionPreviousStatusFallback;
     QStringList m_projectionPreviousStatusArguments;
+    QString m_historyPreviousStatusKey;          // m_historyPreviousStatusKey：开始读取崩溃历史前的状态键，停止读取时恢复。
+    QString m_historyPreviousStatusFallback;     // m_historyPreviousStatusFallback：上述状态的中文源文。
+    QStringList m_historyPreviousStatusArguments; // m_historyPreviousStatusArguments：上述状态的占位符参数。
     bool m_buildingResultCatalog = false;
     bool m_buildingRawMemoryCatalog = false;
     std::unique_ptr<ks::ui::AsyncOperation> m_exportOperation;

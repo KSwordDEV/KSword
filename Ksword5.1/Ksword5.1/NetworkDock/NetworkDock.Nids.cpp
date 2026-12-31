@@ -389,6 +389,8 @@ void NetworkDock::initializeNidsTab()
 
     QLabel* severityFilterLabel = new QLabel(QStringLiteral("等级:"), m_nidsPage);
     m_nidsSeverityFilterCombo = new QComboBox(m_nidsPage);
+    // 逐页引导目标：告警等级下拉框
+    m_nidsSeverityFilterCombo->setProperty("ks_tour_target", QStringLiteral("ks_network_nids_severity"));
     ks::ui::StylePrimaryCombo(m_nidsSeverityFilterCombo);
     ks::ui::StyleStandaloneInput(m_nidsSeverityFilterCombo);
     m_nidsSeverityFilterCombo->addItem(QStringLiteral("全部"), static_cast<int>(ks::network::NidsAlertSeverity::Low));
@@ -409,6 +411,8 @@ void NetworkDock::initializeNidsTab()
     // NIDS 只分析流量监控抓到的报文；未抓包时用这个按钮直达流量监控页并开始抓包。
     // 显示/隐藏由 updateNidsStatusLabel() 按 m_monitorRunning 统一刷新。
     m_nidsStartCaptureButton = new QPushButton(m_nidsPage);
+    // 逐页引导目标：开始流量监控按钮（已在抓包时隐藏，引导会跳过这一步）
+    m_nidsStartCaptureButton->setProperty("ks_tour_target", QStringLiteral("ks_network_nids_start_capture"));
     ks::ui::ApplyFlatButtonTheme(m_nidsStartCaptureButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
     // 与流量监控页“开始监控”相同的主题图标入口，强调底色上的图标保持可读。
@@ -435,6 +439,8 @@ void NetworkDock::initializeNidsTab()
     ks::ui::NormalizeToolbarRow(m_nidsControlLayout);
 
     m_nidsAlertTable = new ks::ui::TableActionTableView(m_nidsPage);
+    // 逐页引导目标：告警列表
+    m_nidsAlertTable->setProperty("ks_tour_target", QStringLiteral("ks_network_nids_alert_table"));
     ks::ui::SetTableActionBarMode(m_nidsAlertTable, ks::ui::TableActionBarMode::Full);
     m_nidsAlertModel = new NidsAlertModel(this, {
         QStringLiteral("时间"),

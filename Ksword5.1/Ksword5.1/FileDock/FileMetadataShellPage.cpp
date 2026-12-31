@@ -109,8 +109,12 @@ namespace ks::fileui
 
         // ---------------- 固定动作栏 ----------------
         QPushButton* loadButton = new QPushButton(QStringLiteral("读取当前值"), page);
+        // 逐页引导目标：读取当前值按钮。
+        loadButton->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_load"));
         loadButton->setToolTip(QStringLiteral("读取第一个目标的当前值并填入各字段"));
         QPushButton* stageButton = new QPushButton(QStringLiteral("暂存 Shell 属性"), page);
+        // 逐页引导目标：本页暂存按钮（各元数据子页同名，同一时刻只有当前子页可见）。
+        stageButton->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_stage"));
         stageButton->setToolTip(QStringLiteral("加入待保存列表，在窗口底部统一保存"));
         ks::ui::NormalizeToolbarControl(loadButton);
         ks::ui::NormalizeToolbarControl(stageButton);

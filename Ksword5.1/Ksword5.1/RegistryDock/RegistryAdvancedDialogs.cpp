@@ -9,8 +9,10 @@
 #include "RegistryValueEditorWidget.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：离线 Hive 请求期间的共享页内进度行
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/ThemeStatusRole.h"
+#include "../UI/PageTour.h" // ks::ui::InstallPageTourHost：键权限与离线 Hive 窗口的首次引导
 #include "../UI/UI_All.h"
 
 #include <QCloseEvent>
@@ -342,6 +344,8 @@ namespace
             auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
             m_refresh = buttons->addButton(trText(QStringLiteral("重新读取")), QDialogButtonBox::ActionRole);
             m_apply = buttons->addButton(trText(QStringLiteral("应用 DACL")), QDialogButtonBox::ActionRole);
+            // 首次引导目标：应用 DACL 按钮。
+            m_apply->setProperty("ks_tour_target", QStringLiteral("ks_registry_permission_apply"));
             ks::ui::NormalizeToolbarControl(m_refresh);
             ks::ui::NormalizeToolbarControl(m_apply);
             ks::ui::NormalizeToolbarControl(buttons->button(QDialogButtonBox::Close));
@@ -361,6 +365,8 @@ namespace
                     setStatus(m_status, trText(QStringLiteral("权限操作未取得完整回执；请重新读取。")), ks::ui::StatusRole::Warning);
                 }
             });
+            // 首次引导：本窗口没有标签页，页 id 为空串。
+            ks::ui::InstallPageTourHost(this, QStringLiteral("registry_key_permissions"), {});
             reload();
         }
         ~PermissionsDialog() override { m_operation->close(); }
@@ -535,7 +541,11 @@ namespace
             layout->addWidget(notice);
             auto* tools = new QHBoxLayout;
             m_open = new QPushButton(trText(QStringLiteral("打开 Hive")), this);
+            // 首次引导目标：打开 Hive 按钮。
+            m_open->setProperty("ks_tour_target", QStringLiteral("ks_registry_hive_open"));
             m_save = new QPushButton(trText(QStringLiteral("另存副本")), this);
+            // 首次引导目标：另存副本按钮。
+            m_save->setProperty("ks_tour_target", QStringLiteral("ks_registry_hive_save"));
             m_newKey = new QPushButton(trText(QStringLiteral("新建子键")), this);
             m_deleteKey = new QPushButton(trText(QStringLiteral("删除空键")), this);
             tools->addWidget(m_open);
@@ -588,6 +598,10 @@ namespace
             split->setStretchFactor(0, 1);
             split->setStretchFactor(1, 3);
             layout->addWidget(split, 1);
+            // 共享页内进度行：打开（复制工作副本并加载）、另存、分页读取与写入期间显示忙碌滑块与用时；
+            // 这些请求涉及会话生命周期，中途停止会留下不一致的工作副本，不提供取消。
+            m_progress = new ks::ui::InlineProgressStrip(this);
+            layout->addWidget(m_progress);
             m_status = new QLabel(this);
             m_status->setTextFormat(Qt::PlainText);
             m_status->setWordWrap(true);
@@ -626,6 +640,8 @@ namespace
             updateControls();
             setStatus(m_status, trText(QStringLiteral("尚未加载 Hive；RegLoadAppKey 的 ACL 限制会原样报告，不接管权限。")), ks::ui::StatusRole::Info);
             ks::ui::applyResponsiveWindowGeometry(this, parent, QSize(1080, 740), QSize(560, 420));
+            // 首次引导：本窗口没有标签页，页 id 为空串。
+            ks::ui::InstallPageTourHost(this, QStringLiteral("registry_offline_hive"), {});
         }
         ~OfflineHiveDialog() override
         {
@@ -718,8 +734,20 @@ namespace
                 if (guard) finishIdle();
             });
         }
+        // hiveStageText 作用：按离线 Hive 请求类型给出进度行的阶段中文源文。
+        // 调用方式：submit() 显示进度行前调用。传入：action 为请求类型；传出：阶段源文。
+        static QString hiveStageText(const hive::Action action)
+        {
+            if (action == hive::Action::Open) return QStringLiteral("正在打开 Hive 工作副本");
+            if (action == hive::Action::SaveCopy) return QStringLiteral("正在另存 Hive 副本");
+            if (action == hive::Action::Keys) return QStringLiteral("正在读取子键");
+            if (action == hive::Action::Values || action == hive::Action::ReadValue) return QStringLiteral("正在读取值");
+            return QStringLiteral("正在写入工作副本");
+        }
         void finishWithoutReceipt()
         {
+            // 未取得回执也表示请求已结束：收起进度行。
+            if (m_progress != nullptr) m_progress->finish();
             m_busy = false;
             m_recoveryNeeded = true;
             m_afterIdle.clear();
@@ -731,15 +759,20 @@ namespace
             if (!ready()) return false;
             auto reservation = m_session->reserve();
             if (!reservation) { pollCleanup(); return false; }
+            // stageSource：本次请求的阶段文字，必须在 value 移入 command 之前读取请求类型。
+            const QString stageSource = hiveStageText(value.action);
             const Command command{m_session->native(),std::move(reservation),std::move(value)};
             m_busy = true;
             m_receipt = false;
             updateControls();
             setStatus(m_status, trText(QStringLiteral("正在处理离线 Hive…")), ks::ui::StatusRole::Info);
+            if (m_progress != nullptr) m_progress->start(stageSource, 0);
             auto accepted = [this, apply = std::move(apply)](const hive::Result& result, std::uint64_t) {
                 m_receipt = true;
                 auto receipt = std::make_shared<const hive::Result>(result);
                 QTimer::singleShot(0, this, [this, receipt = std::move(receipt), apply]() {
+                    // 请求已完成：先收起进度行，再应用结果（可能弹出提示或发起下一次请求）。
+                    if (m_progress != nullptr) m_progress->finish();
                     m_snapshot = receipt->snapshot;
                     m_busy = false;
                     const QPointer<OfflineHiveDialog> guard(this);
@@ -757,7 +790,19 @@ namespace
                     [](const Command& frozen) { return hive::execute(*frozen.native,frozen.request); },std::move(accepted),std::move(failed))
                 : m_operation->submit<Command,hive::Result>(command,
                     [](const Command& frozen,const ks::ui::AsyncOperationToken&) { return hive::execute(*frozen.native,frozen.request); },std::move(accepted),std::move(failed));
-            if (!ticket) { m_busy = false; m_receipt = true; setStatus(m_status,winError(ERROR_OPERATION_ABORTED),ks::ui::StatusRole::Warning);pollCleanup();updateControls(); }
+            if (!ticket)
+            {
+                // 提交被拒绝：不会有结果回调，收起进度行。
+                if (m_progress != nullptr)
+                {
+                    m_progress->finish();
+                }
+                m_busy = false;
+                m_receipt = true;
+                setStatus(m_status, winError(ERROR_OPERATION_ABORTED), ks::ui::StatusRole::Warning);
+                pollCleanup();
+                updateControls();
+            }
             return ticket != 0;
         }
         bool nativeOk(const hive::Result& result)
@@ -927,6 +972,8 @@ namespace
             ks::ui::StyleSecondaryWindow(dialog);auto* layout=new QVBoxLayout(dialog);ks::ui::StyleSecondaryContentLayout(layout);
             auto* editor=new RegistryValueEditorWidget(dialog);editor->setValue(trText(QStringLiteral("离线 Hive"))+QLatin1Char('\\')+path,original.name,
                 create?REG_SZ:original.type,create?QByteArray(2,'\0'):original.raw,create);layout->addWidget(editor,1);
+            // 逐页首次引导：离线 Hive 值弹窗与在线值弹窗共用值编辑器的引导（宿主键 registry_value_editor）。
+            editor->installPageTourHost(dialog);
             auto* buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel,dialog);RegistryValueDraft draft;
             connect(buttons,&QDialogButtonBox::accepted,dialog,[&]{QString error;if(editor->value(&draft,&error))dialog->accept();else warning(dialog,trText(QStringLiteral("草稿无效")),error);});
             connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::reject);ks::ui::StyleSecondaryButtonBox(buttons);ks::ui::StyleSecondaryFooter(buttons);layout->addWidget(buttons);
@@ -1045,6 +1092,8 @@ namespace
         QTreeWidget* m_tree=nullptr;
         QTableWidget* m_values=nullptr;
         QLabel* m_source=nullptr;
+        // m_progress：状态文字上方的共享页内进度行；离线 Hive 请求串行执行，同一时刻只服务一个请求。
+        ks::ui::InlineProgressStrip* m_progress = nullptr;
         QLabel* m_status=nullptr;
         QPushButton* m_open=nullptr;
         QPushButton* m_save=nullptr;

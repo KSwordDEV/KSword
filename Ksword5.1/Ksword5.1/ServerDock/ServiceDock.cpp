@@ -4,6 +4,8 @@
 #include "../UI/AsyncCleanupRegistry.h"
 #include "../UI/TableRowFilterSupport.h"
 #include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
+#include "../UI/InlineProgressRun.h"
 #include "../Internationalization/LanguageManager.h"
 #include <QHideEvent>
 #include <QVariant>
@@ -16,15 +18,30 @@ namespace
     // 说明：下划线命名不进入翻译审计；取消后的收尾据此显示“已停止”，不误报为异常。
     constexpr const char* kRefreshCancelRequestedProperty = "service_refresh_cancel_requested";
 
+    // kServiceActionProgressKey：“服务动作”进度行的登记名（启停、删除、单条刷新、写配置、导出共用）。
+    const QString kServiceActionProgressKey = QStringLiteral("service_action_progress");
+
     // findRefreshProgressStrip 作用：查找服务页根部的刷新进度行（每页只有一条）。
     // 调用方式：findRefreshProgressStrip(dock)；传入服务页，返回进度行，未创建时返回 nullptr。
+    // 说明：服务动作进度行同为服务页的直接子控件，这里按登记名把它排除，只返回刷新进度行。
     ks::ui::InlineProgressStrip* findRefreshProgressStrip(QWidget* dock)
     {
         if (dock == nullptr)
         {
             return nullptr;
         }
-        return dock->findChild<ks::ui::InlineProgressStrip*>(QString(), Qt::FindDirectChildrenOnly);
+        // actionStrip：服务动作进度行，不参与列表刷新。
+        const ks::ui::InlineProgressStrip* const actionStrip = ks::ui::FindInlineProgressStrip(dock, kServiceActionProgressKey);
+        const QList<ks::ui::InlineProgressStrip*> strips =
+            dock->findChildren<ks::ui::InlineProgressStrip*>(QString(), Qt::FindDirectChildrenOnly);
+        for (ks::ui::InlineProgressStrip* const strip : strips)
+        {
+            if (strip != actionStrip)
+            {
+                return strip;
+            }
+        }
+        return nullptr;
     }
 
     // finishRefreshProgressStrip 作用：结束服务刷新进度行；可以重复调用。
@@ -35,6 +52,15 @@ namespace
         {
             strip->finish();
         }
+    }
+}
+
+namespace service_dock_detail
+{
+    ks::ui::InlineProgressStrip* serviceActionProgressStrip(const QWidget* dock)
+    {
+        // 只按登记名查服务页的直接子对象，未创建或已销毁时返回 nullptr。
+        return ks::ui::FindInlineProgressStrip(dock, kServiceActionProgressKey);
     }
 }
 
@@ -74,6 +100,13 @@ ServiceDock::ServiceDock(QWidget* parent)
             refreshProgressStrip->setProgress(progress);
         });
 
+    // 服务动作进度行：紧跟刷新进度行，启停（含等待状态稳定）、删除、单条刷新、写配置与导出共用；
+    // 这些动作提交后无法安全撤回，不提供取消；默认隐藏不占位，各动作按轮次号结束自己的显示。
+    if (m_rootLayout != nullptr)
+    {
+        ks::ui::InstallInlineProgressStrip(this, kServiceActionProgressKey, m_rootLayout, 2);
+    }
+
     initializeConnections();
     syncToolbarStateWithSelection();
 
@@ -97,6 +130,8 @@ void ServiceDock::reconcileExportReceipt()
     if (m_exportPendingReceipt && !m_exportOperation->isInFlight())
     {
         m_exportPendingReceipt = false;
+        // 导出未返回有效回执：按所有者收起导出进度行（其它服务动作正在显示时不受影响）。
+        ks::ui::FinishInlineProgressOwner(serviceActionProgressStrip(this), QStringLiteral("service_export"));
         QMessageBox::warning(this, QStringLiteral("服务管理"), ks::i18n::sourceText(QStringLiteral("导出未返回有效回执，请检查目标文件后再重试。")));
     }
 }
@@ -246,7 +281,8 @@ void ServiceDock::requestAsyncRefresh(const bool forceRefresh)
             enumerateServiceList(result.rows.get(), &result.errorText, shouldStop);
             if (shouldStop()) { result.stopped = true; return result; }
             result.success = result.errorText.trimmed().isEmpty();
-            kPro.set(input.progressPid, input.sortProgress.toUtf8().constData(), 0, 88.0f);
+            // 排序阶段没有可报告的总量：任务卡片保持忙碌滑块，不写固定百分比。
+            kPro.set(input.progressPid, input.sortProgress.toUtf8().constData(), 0, kProgress::kIndeterminateProgress);
             token.reportProgress(0, 0, QStringLiteral("整理服务列表数据"));
             std::sort(result.rows->begin(), result.rows->end(), [](const ServiceEntry& left, const ServiceEntry& right) {
                 const int display = QString::compare(left.displayNameText, right.displayNameText, Qt::CaseInsensitive);

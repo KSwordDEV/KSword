@@ -1605,6 +1605,8 @@ void NetworkDock::initializeMultiThreadDownloadTab()
     downloadGroupLayout->addWidget(downloadForm);
 
     m_multiDownloadUrlEdit = new QLineEdit(downloadForm);
+    // 逐页引导目标：下载地址输入框
+    m_multiDownloadUrlEdit->setProperty("ks_tour_target", QStringLiteral("ks_network_download_url"));
     m_multiDownloadUrlEdit->setPlaceholderText(QStringLiteral("输入 http/https 下载地址"));
     m_multiDownloadUrlEdit->setToolTip(QStringLiteral("仅支持 HTTP/HTTPS 下载。"));
 
@@ -1630,6 +1632,8 @@ void NetworkDock::initializeMultiThreadDownloadTab()
     m_multiDownloadThreadCountSpin->setToolTip(QStringLiteral("下载开始前可调整线程数，默认 16。"));
 
     m_multiDownloadStartButton = new QPushButton(m_multiThreadDownloadPage);
+    // 逐页引导目标：开始下载按钮
+    m_multiDownloadStartButton->setProperty("ks_tour_target", QStringLiteral("ks_network_download_start"));
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_multiDownloadStartButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -1709,6 +1713,8 @@ void NetworkDock::initializeMultiThreadDownloadTab()
     workspace->parameters()->addWidget(ks::ui::FoldParameterSection(captureSettingsGroup));
 
     m_multiDownloadTaskTable = new ks::ui::TableActionTableView(m_multiThreadDownloadPage);
+    // 逐页引导目标：下载任务列表
+    m_multiDownloadTaskTable->setProperty("ks_tour_target", QStringLiteral("ks_network_download_tasks"));
     // Same Compact host contract: all canonical rows remain available to copy/export.
     ks::ui::SetTableActionBarMode(m_multiDownloadTaskTable, ks::ui::TableActionBarMode::Compact);
     m_multiDownloadTaskModel = new MultiThreadDownloadTaskModel(m_multiDownloadTaskTable);

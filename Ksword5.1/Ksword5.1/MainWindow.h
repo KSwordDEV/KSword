@@ -1031,9 +1031,9 @@ private:
     std::size_t m_nextDeferredDockIndex = 0;          // m_nextDeferredDockIndex：下一个待补载 Dock 队列索引。
     std::vector<ads::CDockWidget*> m_deferredDockLoadQueue; // m_deferredDockLoadQueue：显示后依次补载的 Dock 队列。
 
-    // ---------- 新手引导（实现见 MainWindow.FirstRunTour.cpp / MainWindow.ListPageTour.cpp） ----------
+    // ---------- 新手引导（实现见 MainWindow.FirstRunTour.cpp / MainWindow.PageTour.cpp） ----------
     // initFeatureTours：创建引导状态与首次运行引导；非救援实例另按 m_featureFirstRunSession 登记自动弹出资格
-    //   （只给新用户），并安装自动弹出与列表页检测钩子。
+    //   （只给新用户），并安装自动弹出与逐页引导检测钩子。
     // 调用方式：构造函数末尾调用一次；菜单重播发现尚未创建时也会补调，重复调用直接返回。
     void initFeatureTours();
     // configureFirstRunTourSteps：组装首次运行引导的全部步骤；入参为引导对象，目标定位只读控件、不创建惰性页面。
@@ -1057,18 +1057,25 @@ private:
     // abortFeatureToursForShutdown：关闭主窗口、保存布局前中止正在显示的引导并停止检查定时器（中止不写进度）。
     // 调用方式：closeEvent 在 saveDockLayoutToConfig 之前调用；引导未创建时直接返回。
     void abortFeatureToursForShutdown();
-    // scheduleListPageTourCheck：延迟检查列表页小引导；contentRetry=false 表示新的触发，会清零等待重试计数。
-    void scheduleListPageTourCheck(int delayMilliseconds, bool contentRetry = false);
-    // maybeStartListPageTour：进程列表、启动项或内核模块页可见且满足条件时开始列表页小引导。
-    void maybeStartListPageTour();
-    // findVisibleListPageFilterBar：在已创建的三个列表页里找当前可见的筛选标签；contentPendingOut 报告是否仍有页面在创建。
-    QWidget* findVisibleListPageFilterBar(bool* contentPendingOut);
-    // replayListPageTour：手动重播，优先利用可见列表，没有时打开进程列表。
+    // initPageTours：创建逐页引导检查定时器，接上 Dock 区切换、Dock 可见与 Dock 内切页的触发（只在非救援实例调用）。
+    void initPageTours();
+    // schedulePageTourCheck：延迟检查逐页引导；contentRetry=false 表示新的触发，会清零等待重试计数。
+    void schedulePageTourCheck(int delayMilliseconds, bool contentRetry = false);
+    // maybeStartPageTour：当前页有引导、用户走完过首次引导、此刻安全且不忙时开始该页引导。
+    void maybeStartPageTour();
+    // startCurrentPageTour：开始当前页引导；replay=true 表示从“选项 › 本页引导”重看（忽略进度）；返回是否已开始。
+    bool startCurrentPageTour(bool replay);
+    // resolveCurrentTourPage：找出用户正在看的 Dock 与页面（只读目录值，不创建惰性页面）；
+    // 传出 dock/key/pageId/content；Dock 内容仍是惰性占位时 contentPendingOut 为 true；找不到返回 false。
+    bool resolveCurrentTourPage(ads::CDockWidget** dockOut, QString* keyOut, QString* pageIdOut,
+        QWidget** contentOut, bool* contentPendingOut);
+    // hookPageTourNavigationSignals：给 Dock 内容里的标签页与堆叠页接上切页触发（每个控件只接一次）。
+    void hookPageTourNavigationSignals(QWidget* content);
+    // currentPageHasTour：当前页是否有逐页引导（“本页引导”菜单项据此启用或禁用）。
+    bool currentPageHasTour();
+    // replayListPageTour：“选项 › 列表页引导”手动重播：当前页是列表页时重看本页引导（含列表步骤），
+    // 否则先打开进程列表再重看；仍找不到列表时提示用户。
     void replayListPageTour();
-    // startListPageTour：围绕可见筛选标签所在页面开始列表页小引导。
-    void startListPageTour(QWidget* filterBar, bool manualReplay = false);
-    // configureListPageTourSteps：按页面实际控件（筛选标签、判定列、说明条）组装列表页小引导步骤。
-    void configureListPageTourSteps(ks::ui::SpotlightTour* listPageTour, QWidget* filterBar);
     // m_featureTourState：新手引导运行状态；保持为最后一个成员，析构时最先释放，异步回调随之失效。
     std::shared_ptr<MainWindowFeatureTourState> m_featureTourState;
 };

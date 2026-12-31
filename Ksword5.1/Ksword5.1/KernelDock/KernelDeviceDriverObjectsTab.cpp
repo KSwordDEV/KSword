@@ -10,6 +10,8 @@
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableRowFilterSupport.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/InlineProgressStrip.h" // 页内进度行：刷新时在筛选行下方显示忙碌滑块。
+#include "KernelScanProgress.h"        // 页内进度代次：结果回到 UI 线程时只结束属于本轮的进度行。
 
 // ============================================================
 // KernelDeviceDriverObjectsTab.cpp
@@ -177,6 +179,8 @@ void KernelDeviceDriverObjectsTab::initializeUi()
     toolbarLayout->setSpacing(6);
 
     m_refreshButton = new QPushButton(kernelText("kernel.device_driver.toolbar.refresh", QStringLiteral("刷新")), m_toolbarWidget);
+    // 逐页引导目标：设备与驱动刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_device_driver_refresh"));
     m_refreshButton->setStyleSheet(blueButtonStyle());
     m_refreshButton->setToolTip(kernelText("kernel.device_driver.toolbar.refresh.tooltip", QStringLiteral("重新枚举 \\Device、\\Driver、\\FileSystem 等对象目录")));
     m_exportButton = new QPushButton(kernelText("kernel.device_driver.toolbar.export", QStringLiteral("导出 TSV")), m_toolbarWidget);
@@ -199,6 +203,8 @@ void KernelDeviceDriverObjectsTab::initializeUi()
     filterLayout->setSpacing(6);
 
     m_directoryFilterCombo = new QComboBox(m_filterWidget);
+    // 逐页引导目标：设备与驱动按目录筛选下拉框。
+    m_directoryFilterCombo->setProperty("ks_tour_target", QStringLiteral("ks_kernel_device_driver_directory"));
     ks::ui::StylePrimaryCombo(m_directoryFilterCombo);
     m_directoryFilterCombo->setEditable(false);
     m_directoryFilterCombo->setMinimumWidth(190);
@@ -221,6 +227,11 @@ void KernelDeviceDriverObjectsTab::initializeUi()
     filterLayout->addWidget(m_keywordEdit, 1);
     ks::ui::NormalizeToolbarRow(filterLayout);
     m_rootLayout->addWidget(m_filterWidget, 0);
+
+    // 刷新进度行：放在工具栏与筛选行之后、表格之前，默认隐藏不占位；
+    // 整次目录枚举没有可报告的计数，显示忙碌滑块；枚举过程不检查停止标志，因此不提供取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    m_rootLayout->addWidget(m_progressStrip, 0);
 
     m_tableWidget = new ks::ui::VisibleTableWidget(this);
     ks::ui::SetTableRowFilterBusinessOwnership(m_tableWidget, ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
@@ -315,8 +326,15 @@ void KernelDeviceDriverObjectsTab::refreshAsync()
     }
     updateStatusText();
 
+    // 页内进度：\Device、\Driver 等目录在一次后台调用里枚举，没有可报告的计数，显示忙碌滑块。
+    // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在枚举设备与驱动对象"),
+        0);
+
     QPointer<KernelDeviceDriverObjectsTab> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, progressGeneration]() {
         std::vector<KernelDeviceDriverObjectEntry> resultRows;
         QString errorText;
         const bool success = runKernelDeviceDriverObjectsSnapshotTask(resultRows, errorText);
@@ -327,12 +345,14 @@ void KernelDeviceDriverObjectsTab::refreshAsync()
             return;
         }
 
-        QMetaObject::invokeMethod(contextObject, [guardThis, success, errorText, resultRows = std::move(resultRows)]() mutable {
+        QMetaObject::invokeMethod(contextObject, [guardThis, success, errorText, progressGeneration, resultRows = std::move(resultRows)]() mutable {
             if (guardThis == nullptr)
             {
                 return;
             }
 
+            // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            ksword::kernel_progress::finishStripRun(guardThis->m_progressStrip, progressGeneration);
             guardThis->m_refreshRunning.store(false);
             if (guardThis->m_refreshButton != nullptr)
             {

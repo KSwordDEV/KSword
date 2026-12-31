@@ -2,6 +2,8 @@
 #include "DiskEditorTab.h"
 #include "../../UI/TableContextMenu.h"
 #include "../../UI/AsyncOperation.h"
+#include "../../UI/InlineProgressRun.h"
+#include "../../UI/InlineProgressStrip.h"
 #include <QList>
 #include "../../UI/PageControlStyle.h"
 #include "../../UI/PrimaryPageStyle.h"
@@ -10,7 +12,7 @@
 #include "../../UI/ToolbarMetrics.h"
 #include "DiskEditorFormat.h"
 #include "../../UI/CodeEditorWidget.h"
-#include "../../../../shared/evidence/NumericTextParse.h"
+#include "../../UI/NumericValueEdit.h"
 #include "../../SettingsDock/AppearanceSettings.h"
 #include "../../Framework/PrivilegeElevationPrompt.h"
 #include "../../UI/TableInteractionSupport.h"
@@ -259,6 +261,8 @@ namespace ks::misc
             if (m_writeTransactionPending && !m_writeOperation->isInFlight())
             {
                 finishWriteTransactionUi();
+                // 事务未经结果回调就结束：同样收起写回进度。
+                finishPageProgress(PageProgressKind::Write);
                 invalidateCapturedRange();
                 setControlsEnabledForBusy(false);
                 appendLog(QStringLiteral("写回未通过完整验证，请重新读取磁盘。"));
@@ -270,6 +274,63 @@ namespace ks::misc
     DiskEditorTab::~DiskEditorTab()
     {
         m_writeOperation->close();
+        // 页面关闭：结束进度行的计时器，后台迟到的回投由 QPointer 丢弃。
+        if (m_progressStrip != nullptr)
+        {
+            m_progressStrip->finish();
+        }
+    }
+
+    QString DiskEditorTab::pageProgressOwner(const PageProgressKind kind)
+    {
+        // 所有者标签只用于进度行的轮次协商，不显示给用户。
+        switch (kind)
+        {
+        case PageProgressKind::Enumerate:
+            return QStringLiteral("disk_editor_enumerate");
+        case PageProgressKind::Read:
+            return QStringLiteral("disk_editor_read");
+        case PageProgressKind::Write:
+            return QStringLiteral("disk_editor_write");
+        case PageProgressKind::Structure:
+            return QStringLiteral("disk_editor_structure");
+        }
+        return QStringLiteral("disk_editor_structure");
+    }
+
+    void DiskEditorTab::beginPageProgress(const PageProgressKind kind)
+    {
+        if (m_progressStrip == nullptr)
+        {
+            return;
+        }
+
+        // stageSource：本轮阶段文字（中文源文，进度行显示前统一翻译）。
+        QString stageSource;
+        switch (kind)
+        {
+        case PageProgressKind::Enumerate:
+            stageSource = QStringLiteral("正在枚举磁盘");
+            break;
+        case PageProgressKind::Read:
+            stageSource = QStringLiteral("正在读取磁盘数据");
+            break;
+        case PageProgressKind::Write:
+            stageSource = QStringLiteral("正在写入并校验磁盘");
+            break;
+        case PageProgressKind::Structure:
+            stageSource = QStringLiteral("正在解析磁盘结构");
+            break;
+        }
+
+        // 后台接口都不报告总量且不支持中途停止：忙碌滑块 + 用时，不提供取消。
+        (void)ks::ui::BeginInlineProgressRun(m_progressStrip, pageProgressOwner(kind), stageSource, 0);
+    }
+
+    void DiskEditorTab::finishPageProgress(const PageProgressKind kind)
+    {
+        // 只结束本种类自己的轮次：枚举或写回之后接着开始的结构解析不会被提前隐藏。
+        (void)ks::ui::FinishInlineProgressOwner(m_progressStrip, pageProgressOwner(kind));
     }
 
     void DiskEditorTab::initializeUi()
@@ -279,6 +340,12 @@ namespace ks::misc
         ks::ui::StyleWorkspacePage(this);
 
         initializeToolbar();
+
+        // 工具栏下方的共用进度行：默认隐藏不占位，耗时超过约 400ms 才出现，
+        // 说明枚举/读取/写回/结构解析进行中时工具栏为何暂不可用。
+        m_progressStrip = new ks::ui::InlineProgressStrip(this);
+        m_rootLayout->addWidget(m_progressStrip, 0);
+
         initializeLayoutPanels();
 
         m_statusLabel = new QLabel(QStringLiteral("状态：正在枚举磁盘..."), this);
@@ -308,6 +375,8 @@ namespace ks::misc
         m_rootLayout->addWidget(m_toolbarWidget, 0);
 
         m_diskCombo = new QComboBox(m_toolbarWidget);
+        // 逐页引导目标：磁盘选择框（“结构解析”页引导的选择磁盘步骤）。
+        m_diskCombo->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_select"));
         m_diskCombo->setMinimumWidth(300);
         // 设备与后端都是当前任务的输入条件，独立底面避免和导航标签混淆。
         ks::ui::StylePrimaryCombo(m_diskCombo);
@@ -322,6 +391,9 @@ namespace ks::misc
         m_readButton = new QPushButton(QStringLiteral("读取"), m_toolbarWidget);
         m_writeButton = new QPushButton(QStringLiteral("写回"), m_toolbarWidget);
         m_partitionStartButton = new QPushButton(QStringLiteral("跳到分区起点"), m_toolbarWidget);
+        // 逐页引导目标：读取按钮（“结构解析”页引导）与写回按钮（“卷映射”页引导的写回风险提示）。
+        m_readButton->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_read"));
+        m_writeButton->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_write"));
         m_readButton->setToolTip(QStringLiteral("读取当前偏移/长度处的磁盘数据到十六进制视图"));
         m_writeButton->setToolTip(QStringLiteral("把十六进制视图中修改过的数据写回磁盘原位置（会覆盖原数据，操作危险）"));
         m_partitionStartButton->setToolTip(QStringLiteral("把读取偏移跳转到所选分区的起始扇区"));
@@ -336,10 +408,18 @@ namespace ks::misc
         ks::ui::ApplyFlatButtonTheme(m_writeButton, ks::ui::FlatButtonTone::Danger,
             ks::ui::FlatButtonAppearance::Solid);
 
-        m_offsetEdit = new QLineEdit(m_toolbarWidget);
-        m_offsetEdit->setPlaceholderText(QStringLiteral("偏移，例如 0x0000000000000000"));
-        m_offsetEdit->setText(QStringLiteral("0x0000000000000000"));
+        // offsetHelpText：读取偏移的进制说明，同时用作偏移框的悬停提示与保护行右侧的说明文字。
+        const QString offsetHelpText = QStringLiteral("偏移是磁盘内的字节位置，不带 0x 也按十六进制");
+
+        // 读取偏移：地址类数值，页面所有回填都写成 0x 形式，手工输入不带 0x 时也按十六进制解析。
+        // 本页会写盘：照着框里的样子清空重打 100000，若按十进制读会落到磁盘另一个位置，
+        // 所以默认进制固定为 16（与原 ParseNumericText 十六进制默认一致，0x 前缀恒为十六进制）。
+        // 默认值 0 按 16 位十六进制补零显示，占位提示由输入框自己写出进制规则。
+        m_offsetEdit = new ks::ui::NumericValueEdit(m_toolbarWidget, 16);
+        m_offsetEdit->setHexDigits(16);
+        m_offsetEdit->setValue(0);
         m_offsetEdit->setMinimumWidth(190);
+        m_offsetEdit->setToolTip(offsetHelpText);
         // 磁盘读取参数属于工作台外部表单，专业 HEX 视图继续维护自身输入行为。
         ks::ui::StyleStandaloneInput(m_offsetEdit);
 
@@ -359,6 +439,12 @@ namespace ks::misc
         m_requireAlignedCheck->setEnabled(false);
         m_requireAlignedCheck->setToolTip(QStringLiteral("所有访问层都由 R0 强制按逻辑扇区对齐，界面不能关闭此保护"));
 
+        // offsetHelpLabel：偏移进制说明，占用保护行右侧的剩余宽度，不为它再加一行；
+        // 可换行，窄窗口下折行而不撑出横向滚动，颜色由共享次级文字绑定拥有。
+        auto* offsetHelpLabel = new QLabel(offsetHelpText, m_toolbarWidget);
+        offsetHelpLabel->setWordWrap(true);
+        ks::ui::StyleParameterSecondaryText(offsetHelpLabel);
+
         m_toolbarLayout->addWidget(new QLabel(QStringLiteral("磁盘"), m_toolbarWidget), 0);
         m_toolbarLayout->addWidget(m_diskCombo, 2);
         m_toolbarLayout->addWidget(new QLabel(QStringLiteral("访问层"), m_toolbarWidget), 0);
@@ -373,7 +459,7 @@ namespace ks::misc
         rangeLayout->addWidget(m_writeButton, 0);
         protectionLayout->addWidget(m_readOnlyCheck, 0);
         protectionLayout->addWidget(m_requireAlignedCheck, 0);
-        protectionLayout->addStretch(1);
+        protectionLayout->addWidget(offsetHelpLabel, 1);
         ks::ui::NormalizeToolbarRow(m_toolbarLayout);
         ks::ui::NormalizeToolbarRow(rangeLayout);
         ks::ui::NormalizeToolbarRow(protectionLayout);
@@ -419,6 +505,8 @@ namespace ks::misc
         leftLayout->addWidget(m_partitionTable, 0);
 
         m_hexEditor = new ks::ui::HexView(leftPanel);
+        // 逐页引导目标：十六进制区（“卷映射”页引导）。
+        m_hexEditor->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_hex"));
         m_hexEditor->setEditable(false);
         m_hexEditor->setBytesPerRow(16);
         leftLayout->addWidget(m_hexEditor, 1);
@@ -435,6 +523,8 @@ namespace ks::misc
         ks::ui::StylePrimaryContentPanel(rightPanel, false);
 
         QGroupBox* diskSummaryGroup = new QGroupBox(QStringLiteral("磁盘摘要"), rightPanel);
+        // 逐页引导目标：磁盘摘要分区（“健康/能力”页引导）。
+        diskSummaryGroup->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_summary"));
         ks::ui::StylePrimaryGroup(diskSummaryGroup);
         QVBoxLayout* diskSummaryLayout = new QVBoxLayout(diskSummaryGroup);
         m_diskSummaryLabel = new QLabel(QStringLiteral("等待磁盘枚举..."), diskSummaryGroup);
@@ -497,6 +587,8 @@ namespace ks::misc
             QStringLiteral("等级"),
             QStringLiteral("说明")
             });
+        // 逐页引导目标：结构字段表（“结构解析”页引导）。
+        m_structureTable->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_structure_table"));
         // 解析出的字段映射是静态磁盘结构，不需要冻结对比栏。
         ks::ui::SetTableActionBarMode(m_structureTable, ks::ui::TableActionBarMode::None);
         structureLayout->addWidget(m_structureTable, 1);
@@ -514,6 +606,8 @@ namespace ks::misc
             QStringLiteral("起始偏移"),
             QStringLiteral("长度")
             });
+        // 逐页引导目标：卷映射表（“卷映射”页引导）。
+        m_volumeTable->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_volume_table"));
         // 所选磁盘的卷映射小表是定位信息，隐藏重复工具条。
         ks::ui::SetTableActionBarMode(m_volumeTable, ks::ui::TableActionBarMode::None);
         volumeLayout->addWidget(m_volumeTable, 1);
@@ -529,6 +623,8 @@ namespace ks::misc
             QStringLiteral("等级"),
             QStringLiteral("说明")
             });
+        // 逐页引导目标：健康与能力表（“健康/能力”页引导）。
+        m_healthTable->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_health_table"));
         // 健康与能力键值摘要不需要快照对比栏。
         ks::ui::SetTableActionBarMode(m_healthTable, ks::ui::TableActionBarMode::None);
         healthLayout->addWidget(m_healthTable, 1);
@@ -561,7 +657,7 @@ namespace ks::misc
             },
             [this](const std::uint64_t absoluteOffset)
             {
-                m_offsetEdit->setText(HexOffsetText(absoluteOffset));
+                m_offsetEdit->setValue(absoluteOffset);
                 readCurrentRangeAsync(QStringLiteral("文件系统取证跳转读取"));
             },
             parent);
@@ -581,8 +677,10 @@ namespace ks::misc
         host.currentReadRange = [this]() -> std::pair<std::uint64_t, std::uint64_t>
         {
             // 与拆分前相同：顶部偏移无效时回退到已加载缓冲的起点，长度取读取长度。
-            std::uint64_t offset = 0;
-            if (!parseAddressText(m_offsetEdit->text(), offset))
+            // offsetValid：偏移框文本是否合法（不带 0x 也按十六进制）；offset：解析出的字节偏移。
+            bool offsetValid = false;
+            std::uint64_t offset = m_offsetEdit->value(&offsetValid);
+            if (!offsetValid)
             {
                 offset = m_loadedBaseOffset;
             }
@@ -613,7 +711,7 @@ namespace ks::misc
         host.setStatus = [this](const QString& text) { m_statusLabel->setText(text); };
         host.jumpToOffset = [this](const std::uint64_t absoluteOffset)
         {
-            m_offsetEdit->setText(HexOffsetText(absoluteOffset));
+            m_offsetEdit->setValue(absoluteOffset);
             readCurrentRangeAsync(QStringLiteral("搜索结果跳转读取"));
         };
         host.refreshStructureAfterWrite = [this]()
@@ -690,7 +788,7 @@ namespace ks::misc
                 appendLog(QStringLiteral("未选择分区，无法跳转到分区起点。"));
                 return;
             }
-            m_offsetEdit->setText(HexOffsetText(partition->offsetBytes));
+            m_offsetEdit->setValue(partition->offsetBytes);
             readCurrentRangeAsync(QStringLiteral("读取当前分区起点"));
         });
 
@@ -759,7 +857,7 @@ namespace ks::misc
                 return;
             }
             const std::uint64_t offset = item->data(Qt::UserRole).toULongLong();
-            m_offsetEdit->setText(HexOffsetText(offset));
+            m_offsetEdit->setValue(offset);
             readCurrentRangeAsync(QStringLiteral("结构字段跳转读取"));
         });
 
@@ -774,7 +872,7 @@ namespace ks::misc
                 return;
             }
             const std::uint64_t offset = item->data(Qt::UserRole).toULongLong();
-            m_offsetEdit->setText(HexOffsetText(offset));
+            m_offsetEdit->setValue(offset);
             readCurrentRangeAsync(QStringLiteral("卷映射跳转读取"));
         });
         // “搜索/镜像/扫描”子页的按钮、命中表跳转等连接由 DiskRangeToolsPanel 自己完成。
@@ -794,6 +892,8 @@ namespace ks::misc
         {
             m_statusLabel->setText(forceRefresh ? QStringLiteral("状态：正在刷新磁盘列表...") : QStringLiteral("状态：正在枚举磁盘..."));
         }
+        // 打开页面的首次枚举与手动刷新都显示进度行（枚举完成会接着结构解析，进度行连续显示）。
+        beginPageProgress(PageProgressKind::Enumerate);
 
         QPointer<DiskEditorTab> safeThis(this);
         std::thread([safeThis]()
@@ -828,6 +928,7 @@ namespace ks::misc
                         {
                             safeThis->m_busy = false;
                             safeThis->setControlsEnabledForBusy(false);
+                            safeThis->finishPageProgress(PageProgressKind::Enumerate);
                         }
                     },
                     Qt::QueuedConnection);
@@ -896,6 +997,8 @@ namespace ks::misc
             rebuildStructureTable();
             rebuildVolumeTable();
             rebuildHealthTable();
+            // 失败时先收起进度行，再弹出提权/失败提示，避免提示期间仍显示“正在枚举”。
+            finishPageProgress(PageProgressKind::Enumerate);
             (void)ks::ui::promptForPrivilegeFailure(this, QStringLiteral("枚举物理磁盘"), errorText);
             m_statusLabel->setText(QStringLiteral("状态：磁盘枚举失败：%1").arg(errorText));
             appendLog(QStringLiteral("磁盘枚举失败：%1").arg(errorText));
@@ -908,6 +1011,8 @@ namespace ks::misc
         {
             refreshStructureReportAsync(QStringLiteral("枚举完成自动解析"));
         }
+        // 枚举这一轮收尾：结构解析已接手进度行时这里不做任何事，未接手时收起进度行。
+        finishPageProgress(PageProgressKind::Enumerate);
     }
 
     const DiskDeviceInfo* DiskEditorTab::currentDisk() const
@@ -1140,7 +1245,7 @@ namespace ks::misc
             }
         }
 
-        m_offsetEdit->setText(HexOffsetText(selected->offsetBytes));
+        m_offsetEdit->setValue(selected->offsetBytes);
         m_partitionDetailLabel->setText(
             QStringLiteral(
                 "名称：%1\n"
@@ -1200,6 +1305,8 @@ namespace ks::misc
 
         m_busy = true;
         setControlsEnabledForBusy(true);
+        // 自动解析（枚举后、切换磁盘、写回后）与手动刷新都显示进度行；只由用户操作触发，没有定时轮询。
+        beginPageProgress(PageProgressKind::Structure);
         m_statusLabel->setText(QStringLiteral("状态：正在解析磁盘结构..."));
         appendLog(QStringLiteral("%1：读取前部 %2 用于结构解析。")
             .arg(reasonText)
@@ -1274,6 +1381,8 @@ namespace ks::misc
             return;
         }
 
+        // 结果真正提交时才收起进度行（右键菜单延后期间保持显示），失败提示弹出前已收起。
+        finishPageProgress(PageProgressKind::Structure);
         if (!errorText.isEmpty())
         {
             (void)ks::ui::promptForPrivilegeFailure(this, QStringLiteral("解析物理磁盘结构"), errorText);
@@ -1409,27 +1518,6 @@ namespace ks::misc
         case DiskStructureSeverity::Info: break;
         }
         return QStringLiteral("信息");
-    }
-
-    bool DiskEditorTab::parseAddressText(const QString& text, std::uint64_t& valueOut)
-    {
-        // 本页三个输入框（偏移、范围起点、范围长度）的默认值与所有回填都由
-        // hexOffsetText 产生，形如 0x0000000000000000，界面上从头到尾只有
-        // 十六进制。所以无前缀时必须也按十六进制解释：照着框里原有的样子清空
-        // 重打一个 100000，按十进制读会变成 0x186A0，落到磁盘上另一个位置——
-        // 而这一页是**会写盘的**，读错位置只是看错数据，写错位置会毁数据。
-        // 原先这里与 MemoryDock 是同一份"先十进制、失败再十六进制"的写法，
-        // 那条回退只对含 a–f 的串生效，纯数字串永远走不到。
-        valueOut = 0ULL;
-        const auto parsed = ksword::evidence::ParseNumericText(
-            text.trimmed().toStdString(),
-            ksword::evidence::NumericTextDefaultRadix::Hexadecimal);
-        if (!parsed.ok)
-        {
-            return false;
-        }
-        valueOut = parsed.value;
-        return true;
     }
 
     void DiskEditorTab::setControlsEnabledForBusy(const bool busy)

@@ -20,6 +20,8 @@
 #include "../UI/StructuredFieldView.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/DetailLayoutRegistry.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 
 #include <QAction>
 #include <QCheckBox>
@@ -66,6 +68,33 @@
 
 namespace
 {
+    // deviceProgressKey 作用：返回设备管理页进度行的登记名（小写下划线，不进入翻译审计）。
+    // 调用方式：创建、查找进度行时调用；传出：固定登记名。
+    QString deviceProgressKey()
+    {
+        return QStringLiteral("hardware_device_progress");
+    }
+
+    // startDeviceProgress 作用：开始设备管理页进度行的一次忙碌显示（枚举、卸载、删除驱动包三者互斥）。
+    // 调用方式：后台线程启动前于 UI 线程调用；传入：page 为设备管理页，stageSource 为阶段中文源文；传出：无。
+    void startDeviceProgress(QWidget* page, const QString& stageSource)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(page, deviceProgressKey()))
+        {
+            strip->start(stageSource, 0);
+        }
+    }
+
+    // finishDeviceProgress 作用：结束设备管理页进度行；可以重复调用。
+    // 调用方式：结果回到 UI 线程后、弹出对话框或落表前调用；传入：page 为设备管理页；传出：无。
+    void finishDeviceProgress(QWidget* page)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(page, deviceProgressKey()))
+        {
+            strip->finish();
+        }
+    }
+
     // DeviceTreeColumn：
     // - 作用：定义设备树表格列索引；
     // - 处理逻辑：插入和更新节点时统一引用；
@@ -908,6 +937,8 @@ HardwareDeviceManagerPage::HardwareDeviceManagerPage(QWidget* parent)
     : QWidget(parent)
 {
     initializeUi();
+    // 页内进度行插在标题/状态工具行下方；默认隐藏，后台任务超过约 400ms 才显示。
+    ks::ui::InsertInlineProgressStripAfter(this, deviceProgressKey(), m_statusLabel);
     initializeConnections();
     refreshDevicesAsync(false);
 }
@@ -939,6 +970,8 @@ void HardwareDeviceManagerPage::initializeUi()
     headerLayout->addWidget(m_showAllDevicesCheck, 0);
 
     m_showProblemOnlyCheck = new QCheckBox(QStringLiteral("只显示异常设备"), this);
+    // 逐页引导目标：只显示异常设备复选框。
+    m_showProblemOnlyCheck->setProperty("ks_tour_target", QStringLiteral("ks_hardware_device_problem_only"));
     m_showProblemOnlyCheck->setToolTip(QStringLiteral("仅显示 HasProblem 或 CM_PROB 非 0 的设备节点，并保留其父级路径。"));
     headerLayout->addWidget(m_showProblemOnlyCheck, 0);
 
@@ -960,6 +993,8 @@ void HardwareDeviceManagerPage::initializeUi()
     m_rootLayout->addWidget(m_splitter, 1);
 
     m_deviceTree = new QTreeWidget(m_splitter);
+    // 逐页引导目标：设备树。
+    m_deviceTree->setProperty("ks_tour_target", QStringLiteral("ks_hardware_device_tree"));
     m_deviceTree->setColumnCount(ColumnCount);
     m_deviceTree->setHeaderLabels({
         QStringLiteral("Name"),
@@ -987,6 +1022,8 @@ void HardwareDeviceManagerPage::initializeUi()
     m_splitter->addWidget(m_deviceTree);
 
     m_detailEditor = new ks::ui::StructuredFieldView(m_splitter);
+    // 逐页引导目标：设备详情。
+    m_detailEditor->setProperty("ks_tour_target", QStringLiteral("ks_hardware_device_detail"));
 
     m_detailEditor->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("选择一个设备查看详细属性。")));
     m_splitter->addWidget(m_detailEditor);
@@ -1112,6 +1149,8 @@ void HardwareDeviceManagerPage::refreshDevicesAsync(const bool forceRefresh)
     {
         m_showAllDevicesCheck->setEnabled(false);
     }
+    // SetupAPI/CfgMgr 枚举总数事先未知（显示全部设备时可能需要数秒）：忙碌滑块与用时。
+    startDeviceProgress(this, QStringLiteral("正在枚举设备"));
 
     QPointer<HardwareDeviceManagerPage> safeThis(this);
     std::thread([safeThis, includeAllDevices]()
@@ -1150,6 +1189,8 @@ void HardwareDeviceManagerPage::applyDeviceSnapshot(
     DeviceSnapshot snapshot,
     const bool includeAllDevices)
 {
+    // 枚举已返回：结束进度行（右键菜单打开时结果延后落表，后台工作已完成）。
+    finishDeviceProgress(this);
     if (ks::ui::IsItemViewUiCommitBlockedByContextMenu({m_deviceTree}))
     {
         const QPointer<HardwareDeviceManagerPage> safeThis(this);
@@ -1618,6 +1659,8 @@ void HardwareDeviceManagerPage::uninstallSelectedDevice()
     {
         m_showAllDevicesCheck->setEnabled(false);
     }
+    // 设备卸载由类安装程序执行，无法中途撤回：只显示忙碌状态与用时（不提供取消）。
+    startDeviceProgress(this, QStringLiteral("正在卸载设备"));
 
     const QPointer<HardwareDeviceManagerPage> safeThis(this);
     std::thread([applicationContext, safeThis, targetInstanceIdText]()
@@ -1644,6 +1687,8 @@ void HardwareDeviceManagerPage::uninstallSelectedDevice()
                 }
 
                 HardwareDeviceManagerPage* const pagePointer = safeThis.data();
+                // 卸载请求已返回：先收起进度行，再弹出结果或权限提示。
+                finishDeviceProgress(pagePointer);
                 pagePointer->m_refreshing.store(false);
                 if (pagePointer->m_refreshButton != nullptr)
                 {
@@ -1764,6 +1809,8 @@ void HardwareDeviceManagerPage::deleteSelectedDeviceDriverPackage()
     {
         m_showAllDevicesCheck->setEnabled(false);
     }
+    // 驱动程序包删除由 Driver Store 执行，无法中途撤回：只显示忙碌状态与用时（不提供取消）。
+    startDeviceProgress(this, QStringLiteral("正在删除驱动程序包"));
 
     const QPointer<HardwareDeviceManagerPage> safeThis(this);
     std::thread([applicationContext, safeThis, oemInfName]()
@@ -1790,6 +1837,8 @@ void HardwareDeviceManagerPage::deleteSelectedDeviceDriverPackage()
                 }
 
                 HardwareDeviceManagerPage* const pagePointer = safeThis.data();
+                // 删除请求已返回：先收起进度行，再弹出结果或权限提示。
+                finishDeviceProgress(pagePointer);
                 pagePointer->m_refreshing.store(false);
                 if (pagePointer->m_refreshButton != nullptr)
                 {

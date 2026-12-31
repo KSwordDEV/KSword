@@ -53,6 +53,11 @@
 #include <string>     // std::string：日志与 Win32 文本桥接。
 #include <utility>    // std::pair：详情页键值构造。
 
+namespace ks::ui
+{
+    class InlineProgressStrip; // 服务动作进度行，完整定义见 UI/InlineProgressStrip.h。
+}
+
 namespace service_dock_detail
 {
     // RegistryServiceSnapshot 作用：
@@ -105,6 +110,27 @@ namespace service_dock_detail
     // createReadOnlyItem 作用：
     // - 构造不可编辑、带 tooltip 的表格项。
     QTableWidgetItem* createReadOnlyItem(const QString& textValue);
+
+    // buildPropertyActionButton 作用：
+    // - 构建详情属性页顶部的图标动作按钮（统一图标、尺寸、中性实底与悬停释义）；
+    // - 调用方式：常规/登录/恢复/依存关系页创建动作按钮时调用；
+    // - 入参：parentWidget 父控件；iconPath 图标资源路径；toolTipText 悬停释义中文源文；
+    // - 返回：新建的按钮，归 parentWidget 所有。
+    QToolButton* buildPropertyActionButton(
+        QWidget* parentWidget,
+        const char* iconPath,
+        const QString& toolTipText);
+
+    // createServiceCardBody 作用：
+    // - 为服务编辑页创建唯一的纵向滚动正文，顶部动作行保持固定；
+    // - 入参：page 业务页；root 页根布局（滚动区会加入其中）；
+    // - 返回：正文的纵向布局，调用方向其中加入详情卡片。
+    QVBoxLayout* createServiceCardBody(QWidget* page, QVBoxLayout* root);
+
+    // configureServiceValue 作用：
+    // - 把只读值标签约束在当前列内，长文本按窗口宽度换行、可选中复制；
+    // - 入参：value 需要配置的值标签；无返回值。
+    void configureServiceValue(QLabel* value);
 
     // winErrorText 作用：
     // - 把 Win32 错误码转换为可读字符串。
@@ -170,4 +196,9 @@ namespace service_dock_detail
         ServiceDock::ServiceEntry* entryOut,
         QString* errorTextOut,
         ks::service::ServiceRecord* scmRecordOut = nullptr);
+
+    // serviceActionProgressStrip 作用：取回服务页“服务动作”进度行（启停、删除、单条刷新、写配置、导出共用）。
+    // 调用方式：在 UI 线程调用；返回的进度行配合 ks::ui::BeginInlineProgressRun 等轮次函数使用。
+    // 入参：dock 为服务页；返回：进度行，未创建时为 nullptr（调用方必须判空）。
+    ks::ui::InlineProgressStrip* serviceActionProgressStrip(const QWidget* dock);
 }

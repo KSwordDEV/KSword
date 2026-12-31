@@ -9,6 +9,8 @@
 #include "../UI/IntegrityRiskPresentation.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/InlineProgressStrip.h" // 页内进度行：读取方法指针时在工具栏下方显示忙碌滑块。
+#include "KernelScanProgress.h"        // 页内进度代次：结果回到 UI 线程时只结束属于本轮的进度行。
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -93,6 +95,8 @@ void KernelObjectTypeProcedureTab::initializeUi()
     m_refreshButton = new QPushButton(
         kernelText("kernel.object_type_proc.refresh", QStringLiteral("刷新方法指针")),
         this);
+    // 逐页引导目标：方法指针刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_object_procedure_refresh"));
     m_refreshButton->setStyleSheet(buttonStyle());
     m_filterEdit = new QLineEdit(this);
     ks::ui::StyleSearchField(m_filterEdit);
@@ -113,6 +117,11 @@ void KernelObjectTypeProcedureTab::initializeUi()
     toolbar->addStretch(1);
     ks::ui::NormalizeToolbarRow(toolbar);
     rootLayout->addLayout(toolbar);
+
+    // 读取进度行：紧贴工具栏下方，默认隐藏不占位；翻页在驱动客户端内部完成，没有可报告的计数，显示忙碌滑块。
+    // 单次查询无法中途停止，因此不提供取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    rootLayout->addWidget(m_progressStrip);
 
     m_table = new ks::ui::VisibleTableWidget(this);
     // 对象方法指针属于完整性证据，需要保存前后地址。
@@ -170,8 +179,16 @@ void KernelObjectTypeProcedureTab::refreshAsync()
     m_refreshButton->setEnabled(false);
     // 摘要行切到“正在采集”；上一轮的表格与计数保持到新结果提交。
     refreshVerdictSummary();
+
+    // 页内进度：一次 R0 查询读取全部对象类型，没有可报告的计数，显示忙碌滑块。
+    // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在读取方法指针"),
+        0);
+
     QPointer<KernelObjectTypeProcedureTab> safeThis(this);
-    std::thread([safeThis]() {
+    std::thread([safeThis, progressGeneration]() {
         Snapshot snapshot;
         // 翻页由 ArkDriverClient 封装内部完成；layoutState 等响应级字段随结果一起带回。
         const ksword::ark::ObjectTypeProceduresResult result =
@@ -214,9 +231,11 @@ void KernelObjectTypeProcedureTab::refreshAsync()
         {
             return;
         }
-        QMetaObject::invokeMethod(safeThis, [safeThis, snapshot = std::move(snapshot)]() mutable {
+        QMetaObject::invokeMethod(safeThis, [safeThis, progressGeneration, snapshot = std::move(snapshot)]() mutable {
             if (safeThis != nullptr)
             {
+                // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+                ksword::kernel_progress::finishStripRun(safeThis->m_progressStrip, progressGeneration);
                 safeThis->applySnapshot(std::move(snapshot));
             }
         }, Qt::QueuedConnection);

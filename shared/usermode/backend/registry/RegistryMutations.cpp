@@ -96,6 +96,19 @@ RegistryOperationResult RenameRegistryValue(const std::wstring& path, const std:
         read.statusText = L"WinAPI rename value unchanged (case-insensitive name).";
         return read;
     }
+    // RegSetValueExW 会直接覆盖同名的已有值，所以写入前先确认新名称没有被占用。
+    // 只有明确返回“不存在”才继续；无法确认时返回查询错误，不写入也不删除。
+    // 检查与写入不是原子的：其它程序在这中间新建同名值时仍会被覆盖。
+    RegistryOperationResult target = ReadRegistryValue(path, newName);
+    if (target.success || target.win32Error == ERROR_MORE_DATA) {
+        result.win32Error = ERROR_ALREADY_EXISTS;
+        result.statusText = L"WinAPI rename value refused: a value with the new name already exists; nothing was changed.";
+        return result;
+    }
+    if (target.win32Error != ERROR_FILE_NOT_FOUND) {
+        target.statusText = L"WinAPI rename value refused: cannot check the new name; nothing was changed. " + target.statusText;
+        return target;
+    }
     RegistryOperationResult write = WriteRegistryValue(path, newName, read.valueType, read.data);
     if (!write.success) {
         return write;

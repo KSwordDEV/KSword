@@ -1,5 +1,6 @@
 #include "BootEditorTab.h"
 #include "../../UI/AsyncOperation.h"
+#include "../../UI/InlineProgressRun.h"
 #include "../../Internationalization/LanguageManager.h"
 #include "../../Framework/PrivilegeElevationPrompt.h"
 #include "../../Framework/DestructiveActionConfirmation.h"
@@ -614,6 +615,13 @@ void BootEditorTab::queueBcdPlan(BcdCommandPlan plan)
     setProperty(kEnumPendingGenerationProperty, QVariant());
     setProperty(kEnumReadyResultProperty, QVariant());
     setBcdCommandBusy(true);
+    // progressRun：本批次在共享进度行上的轮次号；写入类命令不可中途停止，不设取消按钮。
+    // 批次 worker 不持令牌，无法报告逐条进度，按总量未知显示忙碌滑块。
+    const quint64 progressRun = ks::ui::BeginInlineProgressRun(
+        m_progressStrip,
+        QStringLiteral("boot_command"),
+        QStringLiteral("正在执行引导配置命令"),
+        0);
     struct StepReceipt { BcdPlannedCommand command; BcdCommandResult result; bool success = false; bool tolerated = false; bool optional = false; };
     struct Receipt { std::vector<StepReceipt> steps; BcdCommandResult finalEnum; bool success = true; bool hasEnum = false; };
     const auto accepted = m_commandOperation->submitTransaction<BcdCommandPlan, Receipt>(plan,
@@ -679,8 +687,10 @@ void BootEditorTab::queueBcdPlan(BcdCommandPlan plan)
             }
             return receipt;
         },
-        [this, plan](const Receipt& receipt, std::uint64_t) {
+        [this, plan, progressRun](const Receipt& receipt, std::uint64_t) {
             const QPointer<BootEditorTab> alive(this);
+            // 回执已到：在可能弹出的结果提示之前收起本批次的进度行。
+            ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
             for (const auto& step : receipt.steps)
             {
                 appendCommandLog(QStringLiteral("bcdedit %1").arg(step.command.args.join(' ')), step.result);
@@ -712,12 +722,16 @@ void BootEditorTab::queueBcdPlan(BcdCommandPlan plan)
             setBcdCommandBusy(false);
             return true;
         },
-        [this](std::exception_ptr) {
+        [this, progressRun](std::exception_ptr) {
+            // 后台异常：收起本批次进度行，保留当前列表。
+            ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
             setBcdCommandBusy(false);
             m_statusLabel->setText(ks::i18n::text(QStringLiteral("misc.async.receipt_missing"), QStringLiteral("后台任务未返回有效回执，请刷新状态。")));
         });
     if (accepted == 0)
     {
+        // 批次未被接受：立即收起刚开始的进度行。
+        ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
         setBcdCommandBusy(false);
         m_statusLabel->setText(ks::i18n::text(QStringLiteral("misc.async.receipt_missing"), QStringLiteral("后台任务未返回有效回执，请刷新状态。")));
     }
@@ -949,8 +963,15 @@ BootEditorTab::BcdCommandResult BootEditorTab::runBcdEdit(
             const QPointer<BootEditorTab> guardedSelf(this);
             const QStringList requestArgumentList = argumentList;
             const int requestTimeoutMs = timeoutMs;
+            // progressRun：本次只读枚举在共享进度行上的轮次号；单次 bcdedit 调用无法中途停止，不设取消。
+            // 首次显示与手动刷新都走这里；短于约 400ms 的枚举不会显示进度行。
+            const quint64 progressRun = ks::ui::BeginInlineProgressRun(
+                m_progressStrip,
+                QStringLiteral("boot_enum"),
+                QStringLiteral("正在读取引导配置"),
+                0);
             QThreadPool::globalInstance()->start(
-                [guardedSelf, requestGeneration, requestArgumentList, requestTimeoutMs]()
+                [guardedSelf, requestGeneration, requestArgumentList, requestTimeoutMs, progressRun]()
                 {
                     // 后台线程只做纯数据采集，产出可跨线程搬运的值类型。
                     const QVariantMap collectedResultMap =
@@ -963,12 +984,14 @@ BootEditorTab::BcdCommandResult BootEditorTab::runBcdEdit(
                     }
                     QMetaObject::invokeMethod(
                         appInstance,
-                        [guardedSelf, requestGeneration, collectedResultMap]()
+                        [guardedSelf, requestGeneration, collectedResultMap, progressRun]()
                         {
                             if (guardedSelf == nullptr)
                             {
                                 return;
                             }
+                            // 枚举已返回：按轮次号收起进度行；若命令批次已接管进度行，旧轮次收尾自动忽略。
+                            ks::ui::FinishInlineProgressRun(guardedSelf->m_progressStrip, progressRun);
                             const quint64 currentPendingGeneration =
                                 guardedSelf->property(kEnumPendingGenerationProperty).toULongLong();
                             if (currentPendingGeneration != requestGeneration)

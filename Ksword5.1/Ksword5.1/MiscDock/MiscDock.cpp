@@ -1013,6 +1013,8 @@ void MiscDock::initializeBugcheckPlaceholder()
     // openSettingsButton：请求 MainWindow 打开设置并定位到蓝屏诊断分组。
     auto* const openSettingsButton = new QPushButton(
         QIcon(QStringLiteral(":/Icon/process_settings.svg")), QString(), panel);
+    // 逐页引导目标：未安装说明页上的“打开设置”按钮。
+    openSettingsButton->setProperty("ks_tour_target", QStringLiteral("ks_misc_bugcheck_open_settings"));
     languageManager.bindText(openSettingsButton,
         QStringLiteral("misc.bugcheck_diagnostics.open_settings"), QStringLiteral("打开设置"));
     languageManager.bindToolTip(openSettingsButton,

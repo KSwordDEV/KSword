@@ -337,6 +337,8 @@ NetworkQosPage::NetworkQosPage(QWidget *parent) : QWidget(parent)
     const QosSection target = createQosSection(new QGroupBox(QStringLiteral("策略对象"), this),
                                                QStringLiteral("选择这条策略作用于哪些程序"));
     m_scope = new QComboBox(target.form);
+    // 逐页引导目标：策略应用范围下拉框
+    m_scope->setProperty("ks_tour_target", QStringLiteral("ks_network_qos_scope"));
     m_scope->addItems({L("指定应用映像（所有实例）"), L("全部应用")});
     target.form->addField(QStringLiteral("应用范围"), m_scope, QStringLiteral("指定映像时匹配该程序的全部实例"));
     m_path = new QLineEdit(target.form);
@@ -426,6 +428,8 @@ NetworkQosPage::NetworkQosPage(QWidget *parent) : QWidget(parent)
     work->parameters()->addStretch();
     ks::ui::ArrangeParameterColumns(work->parameters(), {target.group, action.group}, {conditionsFold}, 300);
     m_save = new QPushButton(this);
+    // 逐页引导目标：保存策略按钮
+    m_save->setProperty("ks_tour_target", QStringLiteral("ks_network_qos_save"));
     bind(m_save, "network.qos.save", "保存策略");
     ks::ui::ApplyFlatButtonTheme(m_save, ks::ui::FlatButtonTone::Accent);
     auto *fresh = new QPushButton(this);
@@ -460,6 +464,8 @@ NetworkQosPage::NetworkQosPage(QWidget *parent) : QWidget(parent)
     m_progress = new ks::ui::InlineProgressStrip(this);
     work->results()->addWidget(m_progress);
     m_table = new QTableView(this);
+    // 逐页引导目标：现有策略列表
+    m_table->setProperty("ks_tour_target", QStringLiteral("ks_network_qos_table"));
     m_model = new Model(m_table);
     m_table->setModel(m_model);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);

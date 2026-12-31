@@ -570,6 +570,8 @@ void HandleDock::initializeHandleListTab()
 
     // 刷新按钮采用“图标+tooltip”模式，符合简短语义按钮图标化规范。
     m_refreshButton = new QPushButton(m_handleListPage);
+    // 逐页引导目标：刷新句柄列表按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_handle_refresh"));
     m_refreshButton->setIcon(QIcon(":/Icon/handle_refresh.svg"));
     m_refreshButton->setIconSize(QSize(16, 16));
     m_refreshButton->setFixedSize(28, 28);
@@ -577,6 +579,8 @@ void HandleDock::initializeHandleListTab()
     m_refreshButton->setStyleSheet(buildBlueButtonStyle(true));
 
     m_manageFilterButton = new QPushButton(QStringLiteral("管理规则"), m_handleListPage);
+    // 逐页引导目标：管理筛选规则按钮。
+    m_manageFilterButton->setProperty("ks_tour_target", QStringLiteral("ks_handle_manage_rules"));
     m_manageFilterButton->setToolTip(QStringLiteral("新建、编辑、复制、启停和排序句柄筛选规则。"));
     m_manageFilterButton->setStyleSheet(buildBlueButtonStyle(false));
 
@@ -598,6 +602,8 @@ void HandleDock::initializeHandleListTab()
     m_returnSavedFilterButton->setVisible(false);
 
     m_enumModeCombo = new QComboBox(m_handleListPage);
+    // 逐页引导目标：句柄枚举来源。
+    m_enumModeCombo->setProperty("ks_tour_target", QStringLiteral("ks_handle_enum_mode"));
     m_enumModeCombo->setToolTip(QStringLiteral("选择句柄枚举来源。内核句柄表一次只能查一个进程，需先用“只看此进程”选定。"));
     m_enumModeCombo->setStyleSheet(buildComboAndSpinStyle());
     ks::ui::StylePrimaryCombo(m_enumModeCombo);
@@ -697,9 +703,15 @@ void HandleDock::initializeObjectHeaderTab()
         QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
     // 直接保存查询结果的规范文档，卡片共享搜索/复制/导出，不再构造隐藏键值树。
     m_objectHeaderLayout->addWidget(m_handleDetailStatusLabel);
+    // 对象头页进度行：紧随状态文字，句柄详情查询超过显示延迟时出现（忙碌滑块与用时）。
+    ks::ui::EnsureInlineProgressSlot(m_objectHeaderPage, m_objectHeaderLayout, m_handleDetailStatusLabel,
+        ks::handle::progress::kDetailSlot);
     m_handleDetailFields = new ks::ui::StructuredFieldView(m_objectHeaderPage);
-    m_objectHeaderLayout->addWidget(
-        ks::ui::CreateDetailFieldProjection(m_handleDetailFields, m_objectHeaderPage), 1);
+    // headerProjection：对象头字段的卡片投影（共享搜索/复制/导出），也是逐页引导目标。
+    QWidget* const headerProjection =
+        ks::ui::CreateDetailFieldProjection(m_handleDetailFields, m_objectHeaderPage);
+    headerProjection->setProperty("ks_tour_target", QStringLiteral("ks_handle_header_fields"));
+    m_objectHeaderLayout->addWidget(headerProjection, 1);
 
     m_navigationTabs.add(kHandleDockNavigation[1], m_tabWidget, m_objectHeaderPage, QIcon(":/Icon/process_critical.svg"));
     // Object Header 页只做只读证据展示，不承载关闭/修改类动作；页面职责挂到页签提示上，不再占用版面。
@@ -720,6 +732,8 @@ void HandleDock::initializeObjectTypeTab()
     m_objectTypeToolLayout->setSpacing(6);
 
     m_refreshObjectTypeButton = new QPushButton(m_objectTypePage);
+    // 逐页引导目标：刷新对象类型按钮。
+    m_refreshObjectTypeButton->setProperty("ks_tour_target", QStringLiteral("ks_handle_type_refresh"));
     m_refreshObjectTypeButton->setIcon(QIcon(":/Icon/handle_refresh.svg"));
     m_refreshObjectTypeButton->setIconSize(QSize(16, 16));
     m_refreshObjectTypeButton->setFixedSize(28, 28);
@@ -744,12 +758,17 @@ void HandleDock::initializeObjectTypeTab()
     ks::ui::NormalizeToolbarRow(m_objectTypeToolLayout);
 
     m_objectTypeTable = new QTreeWidget(m_objectTypePage);
+    // 逐页引导目标：对象类型表。
+    m_objectTypeTable->setProperty("ks_tour_target", QStringLiteral("ks_handle_type_table"));
     m_objectTypeDetailFields = new ks::ui::StructuredFieldView(m_objectTypePage);
     // 类型清单和字段详情沿用原有树与右键复制，不新增表格操作栏。
     initializeObjectTypeTable();
     installReadOnlyTreeCopyMenu(m_objectTypeTable);
 
     m_objectTypeLayout->addLayout(m_objectTypeToolLayout);
+    // 对象类型页进度行：紧随工具行（此时布局末尾即工具行之后），刷新快照期间显示忙碌滑块与用时。
+    ks::ui::EnsureInlineProgressSlot(m_objectTypePage, m_objectTypeLayout, nullptr,
+        ks::handle::progress::kObjectTypeSlot);
     m_objectTypeLayout->addWidget(m_objectTypeTable, 3);
     m_objectTypeLayout->addWidget(
         ks::ui::CreateDetailFieldProjection(m_objectTypeDetailFields, m_objectTypePage), 2);
@@ -1144,6 +1163,10 @@ void HandleDock::requestObjectTypeRefreshAsync(const bool forceRefresh)
     }
     // 对象类型数量在采集完成前未知：任务卡片显示忙碌滑块，不再停在固定的 20%。
     kPro.set(m_objectTypeRefreshProgressPid, "后台采集对象类型", 0, kProgress::kIndeterminateProgress);
+    // 页内进度行：对象类型页工具行下方显示忙碌滑块；采集为一次系统查询，不提供取消。
+    ks::ui::BeginInlineProgressRun(
+        ks::ui::FindInlineProgressSlot(m_objectTypePage, ks::handle::progress::kObjectTypeSlot),
+        ks::handle::progress::objectTypeOwner(), QStringLiteral("正在读取对象类型"), 0);
 
     QPointer<HandleDock> guardThis(this);
     auto* refreshTask = QRunnable::create([guardThis, currentTicket]()
@@ -1349,6 +1372,11 @@ void HandleDock::applyObjectTypeRefreshResult(
     {
         return;
     }
+
+    // 采集已结束：收起对象类型页进度行（结果可能因右键菜单延期落地，进度行不必等待）。
+    ks::ui::FinishInlineProgressOwner(
+        ks::ui::FindInlineProgressSlot(m_objectTypePage, ks::handle::progress::kObjectTypeSlot),
+        ks::handle::progress::objectTypeOwner());
 
     const QList<QAbstractItemView*> affectedViews{
         m_objectTypeTable,

@@ -9,7 +9,12 @@
 #include "EtwCaptureArchiveProgress.h"
 #include "EtwCaptureParameterPanel.h"
 #include "../UI/EnumValueCombo.h"
+#include "../UI/ParameterForm.h"
+#include "../UI/ParameterWorkspace.h"
+#include "../UI/FlowLayout.h"
 #include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h" // WMI/ETW 操作进度行登记在页面名下。
+#include "../UI/InlineProgressRun.h"       // 同一进度行多次使用时的轮次号，丢弃迟到的旧更新。
 #include "../Framework/BackgroundTaskRegistry.h"
 #include "../Framework/DestructiveActionConfirmation.h"
 #include "../UI/CompleteExport.h"
@@ -59,6 +64,7 @@
 #include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
+#include <QGroupBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -131,6 +137,75 @@
 
 namespace
 {
+    // beginMonitorPageProgress：
+    // - 作用：在 WMI/ETW 页内某个控件所在行之后创建或取回进度行，并开始新的一轮显示；
+    // - 入参 owner：登记进度行的页面；key：登记名；anchor：插入锚点控件；ownerTag：本轮所有者标签；
+    //   stageSource：阶段中文源文；total：总量，<= 0 显示忙碌滑块；
+    // - 返回：本轮轮次号；找不到可插入的布局时返回 0，此时只是不显示进度，业务照常进行。
+    quint64 beginMonitorPageProgress(
+        QWidget* const owner,
+        const QString& key,
+        QWidget* const anchor,
+        const QString& ownerTag,
+        const QString& stageSource,
+        const qint64 total)
+    {
+        ks::ui::InlineProgressStrip* const strip = ks::ui::InsertInlineProgressStripAfter(owner, key, anchor);
+        if (strip == nullptr)
+        {
+            return 0;
+        }
+        return ks::ui::BeginInlineProgressRun(strip, ownerTag, stageSource, total);
+    }
+
+    // updateMonitorPageProgress：
+    // - 作用：给定轮次仍是当前轮次时更新阶段文字与计数，迟到的旧轮次更新直接丢弃；
+    // - 入参 owner/key：登记位置；run：轮次号；stageSource：阶段源文，空表示不变；done/total：计数。
+    void updateMonitorPageProgress(
+        const QWidget* const owner,
+        const QString& key,
+        const quint64 run,
+        const QString& stageSource,
+        const qint64 done,
+        const qint64 total)
+    {
+        ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(owner, key);
+        if (strip == nullptr || !ks::ui::IsInlineProgressRunCurrent(strip, run))
+        {
+            return;
+        }
+        if (!stageSource.isEmpty())
+        {
+            strip->setStage(stageSource);
+        }
+        strip->setProgress(done, total);
+    }
+
+    // finishMonitorPageProgress：
+    // - 作用：给定轮次仍是当前轮次时结束进度行；旧轮次的收尾不会隐藏新一轮；
+    // - 入参 owner/key：登记位置；run：轮次号。
+    void finishMonitorPageProgress(const QWidget* const owner, const QString& key, const quint64 run)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(owner, key))
+        {
+            ks::ui::FinishInlineProgressRun(strip, run);
+        }
+    }
+
+    // pageRowWidget：
+    // - 作用：沿父控件链找到直接属于 page 的那一层控件（例如某个工具栏整体），
+    //   让进度行插在整条工具栏之后，而不是插进工具栏内部；
+    // - 入参 page：页面；widget：工具栏内的任一控件；
+    // - 返回：直接子控件；widget 不在 page 内时返回 nullptr。
+    QWidget* pageRowWidget(const QWidget* const page, QWidget* widget)
+    {
+        while (widget != nullptr && widget->parentWidget() != page)
+        {
+            widget = widget->parentWidget();
+        }
+        return widget;
+    }
+
     QString etwProviderDisplayName(const QString& providerGuid, const QString& fallback, const int opcode = -1)
     {
         // 多个经典类别共享事件类 GUID，须结合 opcode 区分调度、磁盘及性能子类。
@@ -5755,6 +5830,8 @@ void MonitorDock::initializeWmiTab()
     ks::ui::NormalizeToolbarRow(m_wmiEventClassControlLayout);
 
     m_wmiEventClassTable = new ks::ui::VisibleTableWidget(m_wmiSubscribePanel);
+    // 逐页引导目标：WMI 事件类勾选表
+    m_wmiEventClassTable->setProperty("ks_tour_target", QStringLiteral("ks_wmi_event_classes"));
     ks::ui::SetTableActionBarMode(m_wmiEventClassTable, ks::ui::TableActionBarMode::None);
     m_wmiEventClassTable->setColumnCount(3);
     m_wmiEventClassTable->setHorizontalHeaderLabels(QStringList{
@@ -5778,20 +5855,41 @@ void MonitorDock::initializeWmiTab()
     // 事件类表先设置为可收敛尺寸策略，具体高度由 updateWmiSubscribePanelCompactLayout 动态计算。
     m_wmiEventClassTable->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
-    QHBoxLayout* whereLayout = new QHBoxLayout();
-    whereLayout->setContentsMargins(0, 0, 0, 0);
-    whereLayout->setSpacing(4);
-    whereLayout->addWidget(new QLabel(QStringLiteral("WHERE模板"), m_wmiSubscribePanel));
+    // wmiWhereForm：WHERE 模板与 WHERE 子句两行字段，标签列对齐，窄栏自动改为标签在上。
+    ks::ui::ParameterForm* wmiWhereForm = new ks::ui::ParameterForm(m_wmiSubscribePanel);
 
-    m_wmiWhereTemplateCombo = new QComboBox(m_wmiSubscribePanel);
-    ks::ui::StylePrimaryCombo(m_wmiWhereTemplateCombo);
-    m_wmiWhereTemplateCombo->addItem(QStringLiteral("空模板"), QString());
-    m_wmiWhereTemplateCombo->addItem(QStringLiteral("powershell"), QStringLiteral("TargetInstance.Name LIKE '%powershell%'"));
-    m_wmiWhereTemplateCombo->addItem(QStringLiteral("PID>1000"), QStringLiteral("TargetInstance.ProcessId > 1000"));
-    m_wmiWhereTemplateCombo->addItem(QStringLiteral("Session=0"), QStringLiteral("TargetInstance.SessionId = 0"));
-    whereLayout->addWidget(m_wmiWhereTemplateCombo, 1);
+    // WHERE 模板：命名取值下拉框，每个模板的说明就是它会追加的 WQL 条件（显示在字段下方）；
+    // 追加的条件文本仍保存在选项的 Qt::UserRole，模板切换处理沿用 itemData(index) 读取。
+    auto* whereTemplateCombo = new ks::ui::EnumValueCombo(wmiWhereForm);
+    whereTemplateCombo->setRawInputAllowed(false);
+    whereTemplateCombo->setValueDisplayRadix(0);
+    // addWhereTemplate：追加一个模板选项。输入：value 序号；label 名称；description 说明；whereText 追加的条件。
+    const auto addWhereTemplate = [whereTemplateCombo](
+        const qint64 value,
+        const QString& label,
+        const QString& description,
+        const QString& whereText)
+    {
+        whereTemplateCombo->addOption(value, label, description);
+        whereTemplateCombo->setItemData(whereTemplateCombo->count() - 1, whereText, Qt::UserRole);
+    };
+    addWhereTemplate(0, QStringLiteral("空模板"),
+        QStringLiteral("选择模板会把条件追加到下方 WHERE 子句"), QString());
+    addWhereTemplate(1, QStringLiteral("powershell"),
+        QStringLiteral("TargetInstance.Name LIKE '%powershell%'"),
+        QStringLiteral("TargetInstance.Name LIKE '%powershell%'"));
+    addWhereTemplate(2, QStringLiteral("PID>1000"),
+        QStringLiteral("TargetInstance.ProcessId > 1000"),
+        QStringLiteral("TargetInstance.ProcessId > 1000"));
+    addWhereTemplate(3, QStringLiteral("Session=0"),
+        QStringLiteral("TargetInstance.SessionId = 0"),
+        QStringLiteral("TargetInstance.SessionId = 0"));
+    ks::ui::StylePrimaryCombo(whereTemplateCombo);
+    m_wmiWhereTemplateCombo = whereTemplateCombo;
+    // 不传说明：字段下方直接显示当前模板的说明（追加的条件）。
+    wmiWhereForm->addField(QStringLiteral("WHERE模板"), whereTemplateCombo);
 
-    auto* whereEditor = new CodeTextEdit(m_wmiSubscribePanel);
+    auto* whereEditor = new CodeTextEdit(wmiWhereForm);
     whereEditor->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
     whereEditor->setLineNumbersVisible(false);
     whereEditor->setCompactMode(true);
@@ -5805,6 +5903,11 @@ void MonitorDock::initializeWmiTab()
     m_wmiWhereEditor->setStyleSheet(blueInputStyle());
     // 保持单行输入并压缩高度，给类列表与结果表留出更多可视行。
     m_wmiWhereEditor->setFixedHeight(24);
+    // WHERE 子句：订阅时拼到每个所选事件类的查询后面（SELECT * FROM 类 WHERE 子句）。
+    wmiWhereForm->addField(
+        QStringLiteral("WHERE子句"),
+        m_wmiWhereEditor,
+        QStringLiteral("可选的 WQL 条件，追加到每个所选事件类；留空不过滤"));
 
     QWidget* wmiSubscribeToolbar = new QWidget(m_wmiSubscribePanel);
     ks::ui::StylePrimaryToolbar(wmiSubscribeToolbar);
@@ -5814,6 +5917,8 @@ void MonitorDock::initializeWmiTab()
 
     // 订阅控制保留在右侧面板内，形成“配置+控制”一体区，减少纵向重复占位。
     m_wmiStartSubscribeButton = new QPushButton(QIcon(":/Icon/process_start.svg"), QString(), m_wmiSubscribePanel);
+    // 逐页引导目标：开始订阅按钮
+    m_wmiStartSubscribeButton->setProperty("ks_tour_target", QStringLiteral("ks_wmi_start"));
     m_wmiStartSubscribeButton->setToolTip(QStringLiteral("开始订阅"));
     ks::ui::ApplyFlatButtonTheme(m_wmiStartSubscribeButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -5851,8 +5956,7 @@ void MonitorDock::initializeWmiTab()
 
     m_wmiSubscribeLayout->addWidget(wmiClassToolbar);
     m_wmiSubscribeLayout->addWidget(m_wmiEventClassTable, 1);
-    m_wmiSubscribeLayout->addLayout(whereLayout);
-    m_wmiSubscribeLayout->addWidget(m_wmiWhereEditor, 0);
+    m_wmiSubscribeLayout->addWidget(wmiWhereForm, 0);
     m_wmiSubscribeLayout->addWidget(wmiSubscribeToolbar, 0);
     // 初始化时先按“紧凑高度”收敛事件类表，防止首帧就出现多余滚动条。
     updateWmiSubscribePanelCompactLayout();
@@ -5868,6 +5972,8 @@ void MonitorDock::initializeWmiTab()
 
     // 结果表。
     m_wmiEventTable = new ks::ui::VisibleTableWidget(m_wmiPage);
+    // 逐页引导目标：WMI 事件结果表
+    m_wmiEventTable->setProperty("ks_tour_target", QStringLiteral("ks_wmi_event_table"));
     ks::ui::SetTableActionBarMode(m_wmiEventTable, ks::ui::TableActionBarMode::Full);
     m_wmiEventTable->setColumnCount(5);
     m_wmiEventTable->setHorizontalHeaderLabels(QStringList{
@@ -6127,6 +6233,8 @@ void MonitorDock::initializeEtwTab()
     etwPresetLayout->addLayout(etwPresetHeaderLayout);
 
     m_etwPresetProviderList = new QListWidget(etwPresetWidget);
+    // 逐页引导目标：常用事件来源模板列表
+    m_etwPresetProviderList->setProperty("ks_tour_target", QStringLiteral("ks_etw_preset_providers"));
     m_etwPresetProviderList->setAlternatingRowColors(true);
     m_etwPresetProviderList->setMinimumHeight(180);
     etwPresetLayout->addWidget(m_etwPresetProviderList, 1);
@@ -6268,6 +6376,8 @@ void MonitorDock::initializeEtwTab()
 
     // ETW 控制按钮挪到折叠栏外（父控件改为 m_etwPage），避免折叠页过高。
     m_etwStartButton = new QPushButton(QIcon(":/Icon/process_start.svg"), QString(), m_etwPage);
+    // 逐页引导目标：开始监听按钮
+    m_etwStartButton->setProperty("ks_tour_target", QStringLiteral("ks_etw_start"));
     m_etwStartButton->setToolTip(QStringLiteral("开始监听"));
     ks::ui::ApplyFlatButtonTheme(m_etwStartButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -6336,6 +6446,8 @@ void MonitorDock::initializeEtwTab()
 
     // 结果表。
     m_etwEventTable = new ks::ui::TableActionTableView(m_etwPage);
+    // 逐页引导目标：ETW 事件列表
+    m_etwEventTable->setProperty("ks_tour_target", QStringLiteral("ks_etw_event_table"));
     auto* etwEventModel = new EtwEventTableModel(&m_etwCapturedRows, m_etwEventTable);
     m_etwEventTable->setModel(etwEventModel);
     m_etwEventTable->installEventFilter(this);
@@ -6412,136 +6524,131 @@ const MonitorDock::EtwSimpleFilterUiState& MonitorDock::etwSimpleFilterUi(const 
 QWidget* MonitorDock::createEtwSimpleFilterPanel(const EtwFilterStage stage, QWidget* parentWidget)
 {
     EtwSimpleFilterUiState& uiState = etwSimpleFilterUi(stage);
-    uiState.panelWidget = new QWidget(parentWidget);
-    QVBoxLayout* rootLayout = new QVBoxLayout(uiState.panelWidget);
-    rootLayout->setContentsMargins(4, 4, 4, 4);
+    // sectionGroup：本阶段简易筛选的参数分区；标题区分前置/后置，分区说明写明该阶段的后果。
+    QGroupBox* sectionGroup = new QGroupBox(
+        stage == EtwFilterStage::Pre ? QStringLiteral("简易前置筛选") : QStringLiteral("简易后置筛选"),
+        parentWidget);
+    uiState.panelWidget = sectionGroup;
+    // rootLayout：分区纵向布局，四边留白由共享分区样式拥有。
+    QVBoxLayout* rootLayout = new QVBoxLayout(sectionGroup);
     rootLayout->setSpacing(6);
+    ks::ui::StyleParameterSection(sectionGroup);
+    // semanticHintLabel：分区说明；前置筛选会永久丢弃未命中事件，用危险语气显示。
+    QLabel* semanticHintLabel = ks::ui::SetParameterSectionDescription(
+        sectionGroup,
+        stage == EtwFilterStage::Pre
+            ? QStringLiteral("前置筛选会主动排除未命中事件；这些事件不会进入全量归档或表格。")
+            : QStringLiteral("后置筛选只改变显示结果；完整事件仍保留在磁盘归档中。"));
+    if (stage == EtwFilterStage::Pre && semanticHintLabel != nullptr)
+    {
+        ks::ui::SetParameterSecondaryTextTone(semanticHintLabel, ks::ui::ParameterTextTone::Danger);
+    }
 
+    // headerLayout：启用开关与清空按钮，作用于本分区全部条件。
     QHBoxLayout* headerLayout = new QHBoxLayout();
     headerLayout->setContentsMargins(0, 0, 0, 0);
     headerLayout->setSpacing(6);
-    QLabel* titleLabel = new QLabel(
-        stage == EtwFilterStage::Pre ? QStringLiteral("简易前置筛选") : QStringLiteral("简易后置筛选"),
-        uiState.panelWidget);
-    titleLabel->setStyleSheet(
-        QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::PrimaryBlueHex));
-    uiState.enabledCheck = new QCheckBox(QStringLiteral("启用"), uiState.panelWidget);
+    uiState.enabledCheck = new QCheckBox(QStringLiteral("启用"), sectionGroup);
     uiState.enabledCheck->setChecked(true);
     uiState.clearButton = new QPushButton(
         QIcon(QStringLiteral(":/Icon/log_clear.svg")),
         QStringLiteral("清空"),
-        uiState.panelWidget);
+        sectionGroup);
     ks::ui::ApplyFlatButtonTheme(uiState.clearButton, ks::ui::FlatButtonTone::Neutral,
         ks::ui::FlatButtonAppearance::Solid);
-    headerLayout->addWidget(titleLabel);
     headerLayout->addWidget(uiState.enabledCheck);
     headerLayout->addStretch(1);
     headerLayout->addWidget(uiState.clearButton);
     ks::ui::NormalizeToolbarRow(headerLayout);
     rootLayout->addLayout(headerLayout);
 
-    QLabel* semanticHintLabel = new QLabel(uiState.panelWidget);
-    semanticHintLabel->setWordWrap(true);
-    semanticHintLabel->setText(stage == EtwFilterStage::Pre
-        ? QStringLiteral("前置筛选会主动排除未命中事件；这些事件不会进入全量归档或表格。")
-        : QStringLiteral("后置筛选只改变显示结果；完整事件仍保留在磁盘归档中。"));
-    semanticHintLabel->setStyleSheet(
-        QStringLiteral("color:%1;font-size:12px;").arg(KswordTheme::TextSecondaryHex()));
-    rootLayout->addWidget(semanticHintLabel);
-
-    QGridLayout* fieldGrid = new QGridLayout();
-    fieldGrid->setContentsMargins(0, 0, 0, 0);
-    fieldGrid->setHorizontalSpacing(8);
-    fieldGrid->setVerticalSpacing(4);
-    int fieldIndex = 0;
-    const auto addTextField = [this, &fieldGrid, &fieldIndex, &uiState](
+    // fieldForm：全部条件字段；每个字段下方一行释义，写明匹配方式与留空含义。
+    // PID、事件 ID、端口接受列表与范围，保留文本输入，按原规则解析。
+    ks::ui::ParameterForm* fieldForm = new ks::ui::ParameterForm(sectionGroup);
+    // addTextField：创建一个文本条件框并登记为一行字段。
+    // 输入：labelText 标签；placeholderText 占位提示；helpText 释义；editOut 输出的输入框指针。
+    const auto addTextField = [fieldForm](
         const QString& labelText,
         const QString& placeholderText,
+        const QString& helpText,
         QLineEdit*& editOut) {
-        QWidget* cellWidget = new QWidget(uiState.panelWidget);
-        QVBoxLayout* cellLayout = new QVBoxLayout(cellWidget);
-        cellLayout->setContentsMargins(0, 0, 0, 0);
-        cellLayout->setSpacing(2);
-        QLabel* label = new QLabel(labelText, cellWidget);
-        editOut = new QLineEdit(cellWidget);
+        editOut = new QLineEdit(fieldForm);
         editOut->setPlaceholderText(placeholderText);
         editOut->setStyleSheet(blueInputStyle());
         ks::ui::StyleSearchField(editOut);
-        cellLayout->addWidget(label);
-        cellLayout->addWidget(editOut);
-        fieldGrid->addWidget(cellWidget, fieldIndex / 2, fieldIndex % 2);
-        ++fieldIndex;
+        fieldForm->addField(labelText, editOut, helpText);
     };
 
-    addTextField(QStringLiteral("关联PID"), QStringLiteral("多个PID用逗号或分号分隔"), uiState.pidEdit);
-    addTextField(QStringLiteral("进程名"), QStringLiteral("不区分大小写，包含匹配"), uiState.processNameEdit);
-    addTextField(QStringLiteral("文件路径"), QStringLiteral("当前/旧/新路径，允许空格"), uiState.filePathEdit);
-    addTextField(QStringLiteral("事件ID"), QStringLiteral("多个ID用逗号或分号分隔"), uiState.eventIdEdit);
-    addTextField(QStringLiteral("事件名"), QStringLiteral("不区分大小写，包含匹配"), uiState.eventNameEdit);
-    addTextField(QStringLiteral("注册表路径"), QStringLiteral("键路径或值名"), uiState.registryPathEdit);
-    addTextField(QStringLiteral("网络地址"), QStringLiteral("IPv4、CIDR或地址范围"), uiState.networkAddressEdit);
-    addTextField(QStringLiteral("网络端口"), QStringLiteral("端口或端口范围"), uiState.networkPortEdit);
-    addTextField(QStringLiteral("状态"), QStringLiteral("状态码或结果文本"), uiState.statusEdit);
-    fieldGrid->setColumnStretch(0, 1);
-    fieldGrid->setColumnStretch(1, 1);
-    rootLayout->addLayout(fieldGrid);
+    addTextField(QStringLiteral("关联PID"), QStringLiteral("多个PID用逗号或分号分隔"),
+        QStringLiteral("按进程 PID 筛选，可写 100-200 这样的范围；留空不限"), uiState.pidEdit);
+    addTextField(QStringLiteral("进程名"), QStringLiteral("不区分大小写，包含匹配"),
+        QStringLiteral("进程名包含任一关键词即命中，不区分大小写；留空不限"), uiState.processNameEdit);
+    addTextField(QStringLiteral("文件路径"), QStringLiteral("当前/旧/新路径，允许空格"),
+        QStringLiteral("当前、旧或新路径包含任一关键词即命中；留空不限"), uiState.filePathEdit);
+    addTextField(QStringLiteral("事件ID"), QStringLiteral("多个ID用逗号或分号分隔"),
+        QStringLiteral("按事件 ID 筛选，可写 10-12 这样的范围；留空不限"), uiState.eventIdEdit);
+    addTextField(QStringLiteral("事件名"), QStringLiteral("不区分大小写，包含匹配"),
+        QStringLiteral("事件名包含任一关键词即命中；留空不限"), uiState.eventNameEdit);
+    addTextField(QStringLiteral("注册表路径"), QStringLiteral("键路径或值名"),
+        QStringLiteral("键路径或值名包含任一关键词即命中；留空不限"), uiState.registryPathEdit);
+    addTextField(QStringLiteral("网络地址"), QStringLiteral("IPv4、CIDR或地址范围"),
+        QStringLiteral("按 IPv4 地址、CIDR 或地址范围筛选；留空不限"), uiState.networkAddressEdit);
+    addTextField(QStringLiteral("网络端口"), QStringLiteral("端口或端口范围"),
+        QStringLiteral("按端口筛选，可写 1000-2000 这样的范围；留空不限"), uiState.networkPortEdit);
+    addTextField(QStringLiteral("状态"), QStringLiteral("状态码或结果文本"),
+        QStringLiteral("状态码或结果文本包含任一关键词即命中；留空不限"), uiState.statusEdit);
 
-    QLabel* providerLabel = new QLabel(QStringLiteral("Provider来源"), uiState.panelWidget);
-    providerLabel->setStyleSheet(QStringLiteral("font-weight:600;"));
-    rootLayout->addWidget(providerLabel);
-    QGridLayout* providerGrid = new QGridLayout();
-    providerGrid->setContentsMargins(0, 0, 0, 0);
-    providerGrid->setHorizontalSpacing(8);
-    providerGrid->setVerticalSpacing(2);
-    int providerIndex = 0;
+    // providerChoices：预设来源复选框，按可用宽度自动换行，作为一行字段。
+    QWidget* providerChoices = new QWidget(fieldForm);
+    auto* providerFlow = new ks::ui::FlowLayout(providerChoices, 0, 12, 4);
     for (const EtwPresetProviderDescriptor& descriptor : etwPresetProviderDescriptorList())
     {
-        QCheckBox* checkBox = new QCheckBox(descriptor.providerNameText, uiState.panelWidget);
+        QCheckBox* checkBox = new QCheckBox(descriptor.providerNameText, providerChoices);
         checkBox->setToolTip(QStringLiteral("[%1] %2").arg(
             descriptor.categoryText,
             descriptor.providerNameText));
         uiState.providerCheckList.push_back({ descriptor.providerNameText, checkBox });
-        providerGrid->addWidget(checkBox, providerIndex / 2, providerIndex % 2);
-        ++providerIndex;
+        providerFlow->addWidget(checkBox);
     }
-    providerGrid->setColumnStretch(0, 1);
-    providerGrid->setColumnStretch(1, 1);
-    rootLayout->addLayout(providerGrid);
-    uiState.customProviderEdit = new QLineEdit(uiState.panelWidget);
+    fieldForm->addField(
+        QStringLiteral("Provider来源"),
+        providerChoices,
+        QStringLiteral("按勾选的来源筛选；都不勾选时不限来源"));
+    uiState.customProviderEdit = new QLineEdit(fieldForm);
     uiState.customProviderEdit->setPlaceholderText(
         QStringLiteral("自定义Provider：名称或GUID，多值用逗号/分号分隔"));
     uiState.customProviderEdit->setStyleSheet(blueInputStyle());
     ks::ui::StyleSearchField(uiState.customProviderEdit);
-    rootLayout->addWidget(uiState.customProviderEdit);
+    fieldForm->addField(
+        QStringLiteral("自定义Provider"),
+        uiState.customProviderEdit,
+        QStringLiteral("补充来源名称或 GUID，多个用逗号或分号分隔"));
 
-    QLabel* actionLabel = new QLabel(QStringLiteral("行为"), uiState.panelWidget);
-    actionLabel->setStyleSheet(QStringLiteral("font-weight:600;"));
-    rootLayout->addWidget(actionLabel);
-    QGridLayout* actionGrid = new QGridLayout();
-    actionGrid->setContentsMargins(0, 0, 0, 0);
-    actionGrid->setHorizontalSpacing(8);
-    actionGrid->setVerticalSpacing(2);
-    int actionIndex = 0;
+    // actionChoices：预设行为复选框，同样按宽度换行。
+    QWidget* actionChoices = new QWidget(fieldForm);
+    auto* actionFlow = new ks::ui::FlowLayout(actionChoices, 0, 12, 4);
     for (const QString& actionText : etwSimpleActionList())
     {
-        QCheckBox* checkBox = new QCheckBox(actionText, uiState.panelWidget);
+        QCheckBox* checkBox = new QCheckBox(actionText, actionChoices);
         uiState.actionCheckList.push_back({ actionText, checkBox });
-        actionGrid->addWidget(checkBox, actionIndex / 5, actionIndex % 5);
-        ++actionIndex;
+        actionFlow->addWidget(checkBox);
     }
-    for (int column = 0; column < 5; ++column)
-    {
-        actionGrid->setColumnStretch(column, 1);
-    }
-    rootLayout->addLayout(actionGrid);
-    uiState.customActionEdit = new QLineEdit(uiState.panelWidget);
+    fieldForm->addField(
+        QStringLiteral("行为"),
+        actionChoices,
+        QStringLiteral("按勾选的行为类别筛选；都不勾选时不限行为"));
+    uiState.customActionEdit = new QLineEdit(fieldForm);
     uiState.customActionEdit->setPlaceholderText(
         QStringLiteral("自定义行为，多值用逗号/分号分隔"));
     uiState.customActionEdit->setStyleSheet(blueInputStyle());
     ks::ui::StyleSearchField(uiState.customActionEdit);
-    rootLayout->addWidget(uiState.customActionEdit);
+    fieldForm->addField(
+        QStringLiteral("自定义行为"),
+        uiState.customActionEdit,
+        QStringLiteral("补充行为名称关键词，多个用逗号或分号分隔"));
+    rootLayout->addWidget(fieldForm);
 
-    uiState.stateLabel = new QLabel(QStringLiteral("简易筛选：无条件"), uiState.panelWidget);
+    uiState.stateLabel = new QLabel(QStringLiteral("简易筛选：无条件"), sectionGroup);
     uiState.stateLabel->setWordWrap(true);
     ks::ui::ApplyStatusRole(uiState.stateLabel, ks::ui::StatusRole::Idle);
     rootLayout->addWidget(uiState.stateLabel);
@@ -9450,20 +9557,31 @@ void MonitorDock::refreshWmiProvidersAsync()
     {
         m_wmiProviderRefreshProgressPid = kPro.addReusable(this, "监控", "刷新WMI Provider");
     }
-    kPro.set(m_wmiProviderRefreshProgressPid, "开始枚举WMI Provider", 0, 10.0f);
+    kPro.set(m_wmiProviderRefreshProgressPid, "开始枚举WMI Provider", 0, kProgress::kIndeterminateProgress);
+
+    // 页内进度行：放在 WMI 顶部配置区之后（配置区折叠时仍可见）。首次进入与手动刷新都会显示；
+    // WMI 查询是整体阻塞调用，不提供取消。progressRun 用于丢弃迟到的旧轮次更新。
+    const quint64 progressRun = beginMonitorPageProgress(
+        m_wmiPage,
+        QStringLiteral("wmi_provider_progress"),
+        m_wmiTopConfigPanel,
+        QStringLiteral("wmi_provider"),
+        QStringLiteral("正在连接 WMI 服务"),
+        0);
 
     QPointer<MonitorDock> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, progressRun]() {
         std::vector<WmiProviderEntry> providers;
         QString errorText;
 
         if (!initCom(&errorText))
         {
-            QMetaObject::invokeMethod(qApp, [guardThis, errorText]() {
+            QMetaObject::invokeMethod(qApp, [guardThis, errorText, progressRun]() {
                 if (guardThis == nullptr)
                 {
                     return;
                 }
+                finishMonitorPageProgress(guardThis->m_wmiPage, QStringLiteral("wmi_provider_progress"), progressRun);
                 guardThis->m_wmiProviderStatusLabel->setText(QStringLiteral("● 初始化失败"));
                 ks::ui::ApplyStatusRole(guardThis->m_wmiProviderStatusLabel, ks::ui::StatusRole::Error);
                 if (guardThis->m_wmiProviderRefreshProgressPid != 0)
@@ -9482,11 +9600,12 @@ void MonitorDock::refreshWmiProvidersAsync()
         if (!connectWmi(&service, &errorText) || service == nullptr)
         {
             ::CoUninitialize();
-            QMetaObject::invokeMethod(qApp, [guardThis, errorText]() {
+            QMetaObject::invokeMethod(qApp, [guardThis, errorText, progressRun]() {
                 if (guardThis == nullptr)
                 {
                     return;
                 }
+                finishMonitorPageProgress(guardThis->m_wmiPage, QStringLiteral("wmi_provider_progress"), progressRun);
                 guardThis->m_wmiProviderStatusLabel->setText(QStringLiteral("● 连接失败"));
                 ks::ui::ApplyStatusRole(guardThis->m_wmiProviderStatusLabel, ks::ui::StatusRole::Error);
                 if (guardThis->m_wmiProviderRefreshProgressPid != 0)
@@ -9500,6 +9619,15 @@ void MonitorDock::refreshWmiProvidersAsync()
             }, Qt::QueuedConnection);
             return;
         }
+
+        // 已连上 WMI：进度行切到“查询 Provider”阶段。
+        QMetaObject::invokeMethod(qApp, [guardThis, progressRun]() {
+            if (guardThis != nullptr)
+            {
+                updateMonitorPageProgress(guardThis->m_wmiPage, QStringLiteral("wmi_provider_progress"), progressRun,
+                    QStringLiteral("正在查询 WMI Provider"), 0, 0);
+            }
+        }, Qt::QueuedConnection);
 
         CComPtr<IEnumWbemClassObject> enumerator;
         const HRESULT queryResult = service->ExecQuery(
@@ -9548,6 +9676,15 @@ void MonitorDock::refreshWmiProvidersAsync()
             }
         }
 
+        // Provider 已列出：进度行切到“统计事件类”阶段。
+        QMetaObject::invokeMethod(qApp, [guardThis, progressRun]() {
+            if (guardThis != nullptr)
+            {
+                updateMonitorPageProgress(guardThis->m_wmiPage, QStringLiteral("wmi_provider_progress"), progressRun,
+                    QStringLiteral("正在统计 WMI 事件类"), 0, 0);
+            }
+        }, Qt::QueuedConnection);
+
         int classCount = 0;
         CComPtr<IEnumWbemClassObject> classEnum;
         const HRESULT classQueryResult = service->ExecQuery(
@@ -9578,14 +9715,16 @@ void MonitorDock::refreshWmiProvidersAsync()
 
         ::CoUninitialize();
 
-        QMetaObject::invokeMethod(qApp, [guardThis, providers]() {
-            const auto commitProviders = [guardThis, providers]()
+        QMetaObject::invokeMethod(qApp, [guardThis, providers, progressRun]() {
+            const auto commitProviders = [guardThis, providers, progressRun]()
             {
                 if (guardThis == nullptr)
                 {
                     return;
                 }
 
+                // 结果写入表格（菜单打开时会延后到这里）：进度行收起。
+                finishMonitorPageProgress(guardThis->m_wmiPage, QStringLiteral("wmi_provider_progress"), progressRun);
                 guardThis->m_wmiProviders = providers;
                 guardThis->m_wmiProviderModel->removeRows(0, guardThis->m_wmiProviderModel->rowCount());
 
@@ -9662,8 +9801,28 @@ void MonitorDock::refreshWmiEventClassesAsync()
 
     m_wmiEventClassTable->setRowCount(0);
 
+    // 页内进度行：表格已清空，进度行把“正在读取”与“结果为空”区分开；放在顶部配置区之后。
+    // 枚举事件类是整体阻塞调用，不提供取消。progressRun 用于丢弃迟到的旧轮次收尾。
+    const quint64 progressRun = beginMonitorPageProgress(
+        m_wmiPage,
+        QStringLiteral("wmi_class_progress"),
+        m_wmiTopConfigPanel,
+        QStringLiteral("wmi_class"),
+        QStringLiteral("正在读取 WMI 事件类"),
+        0);
+    // finishOnFailure：COM 初始化或连接失败时回到界面线程收起进度行（失败原因已写入日志）。
+    const auto finishOnFailure = [progressRun](const QPointer<MonitorDock>& owner)
+    {
+        QMetaObject::invokeMethod(qApp, [owner, progressRun]() {
+            if (owner != nullptr)
+            {
+                finishMonitorPageProgress(owner->m_wmiPage, QStringLiteral("wmi_class_progress"), progressRun);
+            }
+        }, Qt::QueuedConnection);
+    };
+
     QPointer<MonitorDock> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, progressRun, finishOnFailure]() {
         std::vector<QString> classes;
         QString errorText;
 
@@ -9674,6 +9833,7 @@ void MonitorDock::refreshWmiEventClassesAsync()
                 << "[MonitorDock] WMI事件类刷新失败：COM初始化失败, error="
                 << errorText.toStdString()
                 << eol;
+            finishOnFailure(guardThis);
             return;
         }
 
@@ -9686,6 +9846,7 @@ void MonitorDock::refreshWmiEventClassesAsync()
                 << "[MonitorDock] WMI事件类刷新失败：连接失败, error="
                 << errorText.toStdString()
                 << eol;
+            finishOnFailure(guardThis);
             return;
         }
 
@@ -9732,14 +9893,16 @@ void MonitorDock::refreshWmiEventClassesAsync()
 
         ::CoUninitialize();
 
-        QMetaObject::invokeMethod(qApp, [guardThis, classes]() {
-            const auto commitClasses = [guardThis, classes]()
+        QMetaObject::invokeMethod(qApp, [guardThis, classes, progressRun]() {
+            const auto commitClasses = [guardThis, classes, progressRun]()
             {
                 if (guardThis == nullptr)
                 {
                     return;
                 }
 
+                // 事件类写入表格（菜单打开时会延后到这里）：进度行收起。
+                finishMonitorPageProgress(guardThis->m_wmiPage, QStringLiteral("wmi_class_progress"), progressRun);
                 guardThis->m_wmiEventClassTable->setRowCount(static_cast<int>(classes.size()));
                 for (int row = 0; row < static_cast<int>(classes.size()); ++row)
                 {
@@ -9803,6 +9966,8 @@ void MonitorDock::applyWmiProviderFilter()
 void MonitorDock::applyWmiEventFilter()
 {
     if (!m_wmiEventTable) return;
+    // createdProjection：本次调用是否首次创建筛选对象，用于只登记一次进度行。
+    const bool createdProjection = m_wmiFilterProjection == nullptr;
     if (!m_wmiFilterProjection)
         m_wmiFilterProjection = new ks::monitor::EventFilterProjection(m_wmiEventTable,
             [this](int row) {
@@ -9830,6 +9995,17 @@ void MonitorDock::applyWmiEventFilter()
                         followLatest();
                 }
             });
+    // 筛选进度行：只在刚创建筛选对象时登记一次，插在 WMI 结果筛选栏整体之后、结果表之上。
+    if (createdProjection && m_wmiFilterProjection && m_wmiEventFilterStatusLabel)
+    {
+        // filterBar：筛选状态文字所在的、直接属于 WMI 页的筛选栏控件，避免插进筛选栏内部。
+        QWidget* const filterBar = pageRowWidget(m_wmiPage, m_wmiEventFilterStatusLabel);
+        if (filterBar != nullptr)
+        {
+            m_wmiFilterProjection->setProgressStrip(ks::ui::InsertInlineProgressStripAfter(
+                m_wmiPage, QStringLiteral("wmi_filter_progress"), filterBar));
+        }
+    }
     ks::monitor::EventFilterSpec spec;
     spec.patterns = {m_wmiEventGlobalFilterEdit ? m_wmiEventGlobalFilterEdit->text().trimmed() : QString(),
         m_wmiEventProviderFilterEdit ? m_wmiEventProviderFilterEdit->text().trimmed() : QString(),
@@ -9930,7 +10106,28 @@ void MonitorDock::startWmiSubscription()
     {
         m_wmiSubscribeProgressPid = kPro.addReusable(this, "监控", "WMI订阅");
     }
-    kPro.set(m_wmiSubscribeProgressPid, "建立WMI订阅", 0, 10.0f);
+    kPro.set(m_wmiSubscribeProgressPid, "建立WMI订阅", 0, kProgress::kIndeterminateProgress);
+
+    // 页内进度行：只覆盖“初始化 COM → 连接服务 → 逐类建立订阅”的启动过程，订阅建立后收起；
+    // 取消等同于停止订阅，后台在逐类订阅之间检查停止标记。progressRun 用于丢弃迟到的旧轮次更新。
+    const quint64 progressRun = beginMonitorPageProgress(
+        m_wmiPage,
+        QStringLiteral("wmi_subscribe_progress"),
+        m_wmiTopConfigPanel,
+        QStringLiteral("wmi_subscribe"),
+        QStringLiteral("正在初始化 WMI 连接"),
+        0);
+    if (ks::ui::InlineProgressStrip* const strip =
+            ks::ui::FindInlineProgressStrip(m_wmiPage, QStringLiteral("wmi_subscribe_progress")))
+    {
+        if (ks::ui::IsInlineProgressRunCurrent(strip, progressRun))
+        {
+            strip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止建立 WMI 订阅")));
+            strip->setCancelHandler([this]() {
+                stopWmiSubscription();
+            });
+        }
+    }
 
     m_wmiSubscribeStatusLabel->setText(QStringLiteral("● 订阅中"));
     ks::ui::ApplyStatusRole(m_wmiSubscribeStatusLabel, ks::ui::StatusRole::Info);
@@ -9952,7 +10149,7 @@ void MonitorDock::startWmiSubscription()
     m_wmiProgressPosted.store(false);
 
     QPointer<MonitorDock> guardThis(this);
-    m_wmiSubscribeThread = std::make_unique<std::thread>([guardThis, classList, whereClause, generation, archive, cleanupLease]() {
+    m_wmiSubscribeThread = std::make_unique<std::thread>([guardThis, classList, whereClause, generation, archive, cleanupLease, progressRun]() {
         struct ArchiveSeal final
         {
             std::shared_ptr<ks::monitor::WmiEventArchive> archive;
@@ -9961,11 +10158,12 @@ void MonitorDock::startWmiSubscription()
         QString errorText;
         if (!initCom(&errorText))
         {
-            QMetaObject::invokeMethod(qApp, [guardThis, errorText, generation]() {
+            QMetaObject::invokeMethod(qApp, [guardThis, errorText, generation, progressRun]() {
                 if (guardThis == nullptr || guardThis->m_wmiCaptureGeneration.load() != generation)
                 {
                     return;
                 }
+                finishMonitorPageProgress(guardThis->m_wmiPage, QStringLiteral("wmi_subscribe_progress"), progressRun);
                 guardThis->m_wmiSubscribeRunning.store(false);
                 guardThis->m_wmiSubscribeStatusLabel->setText(QString("● 初始化失败: %1").arg(errorText));
                 ks::ui::ApplyStatusRole(guardThis->m_wmiSubscribeStatusLabel, ks::ui::StatusRole::Error);
@@ -9978,23 +10176,26 @@ void MonitorDock::startWmiSubscription()
             return;
         }
 
-        QMetaObject::invokeMethod(qApp, [guardThis, generation]() {
+        QMetaObject::invokeMethod(qApp, [guardThis, generation, progressRun]() {
             if (guardThis == nullptr || guardThis->m_wmiCaptureGeneration.load() != generation)
             {
                 return;
             }
-            kPro.set(guardThis->m_wmiSubscribeProgressPid, "WMI COM初始化完成", 0, 20.0f);
+            kPro.set(guardThis->m_wmiSubscribeProgressPid, "WMI COM初始化完成", 0, kProgress::kIndeterminateProgress);
+            updateMonitorPageProgress(guardThis->m_wmiPage, QStringLiteral("wmi_subscribe_progress"), progressRun,
+                QStringLiteral("正在连接 WMI 服务"), 0, 0);
         }, Qt::QueuedConnection);
 
         CComPtr<IWbemServices> service;
         if (!connectWmi(&service, &errorText) || service == nullptr)
         {
             ::CoUninitialize();
-            QMetaObject::invokeMethod(qApp, [guardThis, errorText, generation]() {
+            QMetaObject::invokeMethod(qApp, [guardThis, errorText, generation, progressRun]() {
                 if (guardThis == nullptr || guardThis->m_wmiCaptureGeneration.load() != generation)
                 {
                     return;
                 }
+                finishMonitorPageProgress(guardThis->m_wmiPage, QStringLiteral("wmi_subscribe_progress"), progressRun);
                 guardThis->m_wmiSubscribeRunning.store(false);
                 guardThis->m_wmiSubscribeStatusLabel->setText(QString("● 连接失败: %1").arg(errorText));
                 ks::ui::ApplyStatusRole(guardThis->m_wmiSubscribeStatusLabel, ks::ui::StatusRole::Error);
@@ -10012,7 +10213,7 @@ void MonitorDock::startWmiSubscription()
             {
                 return;
             }
-            kPro.set(guardThis->m_wmiSubscribeProgressPid, "WMI服务连接成功", 0, 30.0f);
+            kPro.set(guardThis->m_wmiSubscribeProgressPid, "WMI服务连接成功", 0, kProgress::kIndeterminateProgress);
         }, Qt::QueuedConnection);
 
         struct ClassEnum
@@ -10030,11 +10231,11 @@ void MonitorDock::startWmiSubscription()
                 break;
             }
 
-            const float setupProgressValue = 30.0f
-                + (classList.empty()
-                    ? 0.0f
-                    : (static_cast<float>(classIndex + 1) * 15.0f / static_cast<float>(classList.size())));
-            QMetaObject::invokeMethod(qApp, [guardThis, setupProgressValue, className, generation]() {
+            // doneClasses/totalClasses：已处理与待订阅的事件类数量，页内进度行显示真实计数；
+            // 全局任务卡片只显示当前类名，不再换算成固定区间的百分比。
+            const qint64 doneClasses = static_cast<qint64>(classIndex);
+            const qint64 totalClasses = static_cast<qint64>(classList.size());
+            QMetaObject::invokeMethod(qApp, [guardThis, className, generation, progressRun, doneClasses, totalClasses]() {
                 if (guardThis == nullptr || guardThis->m_wmiCaptureGeneration.load() != generation)
                 {
                     return;
@@ -10043,7 +10244,9 @@ void MonitorDock::startWmiSubscription()
                     guardThis->m_wmiSubscribeProgressPid,
                     QString("建立订阅: %1").arg(className).toStdString(),
                     0,
-                    setupProgressValue);
+                    kProgress::kIndeterminateProgress);
+                updateMonitorPageProgress(guardThis->m_wmiPage, QStringLiteral("wmi_subscribe_progress"), progressRun,
+                    QStringLiteral("正在建立事件订阅"), doneClasses, totalClasses);
             }, Qt::QueuedConnection);
 
             QString query = QStringLiteral("SELECT * FROM %1").arg(className);
@@ -10081,11 +10284,12 @@ void MonitorDock::startWmiSubscription()
         if (enums.empty())
         {
             ::CoUninitialize();
-            QMetaObject::invokeMethod(qApp, [guardThis, generation]() {
+            QMetaObject::invokeMethod(qApp, [guardThis, generation, progressRun]() {
                 if (guardThis == nullptr || guardThis->m_wmiCaptureGeneration.load() != generation)
                 {
                     return;
                 }
+                finishMonitorPageProgress(guardThis->m_wmiPage, QStringLiteral("wmi_subscribe_progress"), progressRun);
                 guardThis->m_wmiSubscribeRunning.store(false);
                 guardThis->m_wmiSubscribeStatusLabel->setText(QStringLiteral("● 未建立任何有效订阅"));
                 ks::ui::ApplyStatusRole(guardThis->m_wmiSubscribeStatusLabel, ks::ui::StatusRole::Error);
@@ -10098,12 +10302,14 @@ void MonitorDock::startWmiSubscription()
             return;
         }
 
-        QMetaObject::invokeMethod(qApp, [guardThis, generation]() {
+        QMetaObject::invokeMethod(qApp, [guardThis, generation, progressRun]() {
             if (guardThis == nullptr || guardThis->m_wmiCaptureGeneration.load() != generation)
             {
                 return;
             }
-            kPro.set(guardThis->m_wmiSubscribeProgressPid, "WMI订阅已建立", 0, 45.0f);
+            kPro.set(guardThis->m_wmiSubscribeProgressPid, "WMI订阅已建立", 0, kProgress::kIndeterminateProgress);
+            // 订阅已建立、开始接收事件：启动进度行收起，持续接收不再占用进度行。
+            finishMonitorPageProgress(guardThis->m_wmiPage, QStringLiteral("wmi_subscribe_progress"), progressRun);
         }, Qt::QueuedConnection);
 
         std::size_t eventCount = 0;
@@ -10225,7 +10431,8 @@ void MonitorDock::startWmiSubscription()
                     QMetaObject::invokeMethod(qApp, [guardThis, generation]() {
                         if (guardThis == nullptr || guardThis->m_wmiCaptureGeneration.load() != generation) return;
                         guardThis->m_wmiProgressPosted.store(false);
-                        kPro.set(guardThis->m_wmiSubscribeProgressPid, "WMI事件接收中", 0, guardThis->m_wmiLatestProgress.load());
+                        // 持续接收没有终点，卡片显示忙碌状态，不再用事件数换算假百分比。
+                        kPro.set(guardThis->m_wmiSubscribeProgressPid, "WMI事件接收中", 0, kProgress::kIndeterminateProgress);
                     }, Qt::QueuedConnection);
             }
         }
@@ -10239,11 +10446,13 @@ void MonitorDock::startWmiSubscription()
         }
         ::CoUninitialize();
 
-        QMetaObject::invokeMethod(qApp, [guardThis, generation]() {
+        QMetaObject::invokeMethod(qApp, [guardThis, generation, progressRun]() {
             if (guardThis == nullptr || guardThis->m_wmiCaptureGeneration.load() != generation)
             {
                 return;
             }
+            // 订阅线程已退出：若启动进度行仍在（例如启动途中被停止），一并收起。
+            finishMonitorPageProgress(guardThis->m_wmiPage, QStringLiteral("wmi_subscribe_progress"), progressRun);
             guardThis->m_wmiSubscribeRunning.store(false);
             // Keep the timer alive until every accepted mirror row has drained.
             guardThis->flushWmiPendingRows();
@@ -10270,6 +10479,12 @@ void MonitorDock::startWmiSubscription()
 
 void MonitorDock::stopWmiSubscription()
 {
+    // 用户停止：订阅启动进度行立即收起（之后迟到的阶段更新会因轮次已结束被丢弃）。
+    if (ks::ui::InlineProgressStrip* const strip =
+            ks::ui::FindInlineProgressStrip(m_wmiPage, QStringLiteral("wmi_subscribe_progress")))
+    {
+        ks::ui::FinishInlineProgressOwner(strip, QStringLiteral("wmi_subscribe"));
+    }
     stopWmiSubscriptionInternal(false);
 }
 
@@ -10558,6 +10773,12 @@ void MonitorDock::exportWmiRowsToTsv()
     {
         m_wmiTableExport = new ks::monitor::MonitorCanonicalExport(this);
         m_wmiTableExport->setStateChangedCallback([guard]() { if (guard) guard->updateWmiExportAction(); });
+        // 导出进度行放在 WMI 顶部配置区之后（导出按钮所在配置区折叠时仍可见）；准备阶段可停止。
+        if (m_wmiTopConfigPanel != nullptr)
+        {
+            m_wmiTableExport->setProgressStrip(ks::ui::InsertInlineProgressStripAfter(
+                m_wmiPage, QStringLiteral("wmi_export_progress"), m_wmiTopConfigPanel));
+        }
     }
     applyWmiEventFilter();
     if (!guard) return;
@@ -10824,10 +11045,20 @@ void MonitorDock::refreshEtwProvidersAsync()
     {
         m_etwCaptureProgressPid = kPro.addReusable(this, "监控", "刷新ETW Provider");
     }
-    kPro.set(m_etwCaptureProgressPid, "调用TdhEnumerateProviders", 0, 10.0f);
+    kPro.set(m_etwCaptureProgressPid, "调用TdhEnumerateProviders", 0, kProgress::kIndeterminateProgress);
+
+    // 页内进度行：放在 ETW 配置折叠区之后（折叠时仍可见），首次进入与手动刷新都会显示；
+    // 系统枚举是整体调用，不提供取消。progressRun 用于丢弃迟到的旧轮次收尾。
+    const quint64 progressRun = beginMonitorPageProgress(
+        m_etwPage,
+        QStringLiteral("etw_provider_progress"),
+        m_etwCollapseHostWidget,
+        QStringLiteral("etw_provider"),
+        QStringLiteral("正在枚举 ETW Provider"),
+        0);
 
     QPointer<MonitorDock> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, progressRun]() {
         std::vector<EtwProviderEntry> providers;
 
         ULONG bufferSize = 0;
@@ -10853,12 +11084,14 @@ void MonitorDock::refreshEtwProvidersAsync()
             }
         }
 
-        QMetaObject::invokeMethod(qApp, [guardThis, providers, status]() {
+        QMetaObject::invokeMethod(qApp, [guardThis, providers, status, progressRun]() {
             if (guardThis == nullptr)
             {
                 return;
             }
 
+            // 枚举结果已回到界面线程：进度行收起，列表随后同步填充。
+            finishMonitorPageProgress(guardThis->m_etwPage, QStringLiteral("etw_provider_progress"), progressRun);
             guardThis->m_etwProviders = providers;
             guardThis->m_etwProviderList->clear();
 
@@ -10925,10 +11158,20 @@ void MonitorDock::refreshEtwSessionsAsync()
     {
         m_etwSessionRefreshProgressPid = kPro.addReusable(this, "监控", "刷新ETW会话");
     }
-    kPro.set(m_etwSessionRefreshProgressPid, "枚举系统活动 ETW 会话", 0, 10.0f);
+    kPro.set(m_etwSessionRefreshProgressPid, "枚举系统活动 ETW 会话", 0, kProgress::kIndeterminateProgress);
+
+    // 页内进度行：与“结束会话 / 刷新缓冲区”共用同一条会话进度行，按轮次号区分；
+    // 单次 QueryAllTraces 调用不提供取消。
+    const quint64 progressRun = beginMonitorPageProgress(
+        m_etwPage,
+        QStringLiteral("etw_session_progress"),
+        m_etwCollapseHostWidget,
+        QStringLiteral("etw_session_refresh"),
+        QStringLiteral("正在枚举 ETW 会话"),
+        0);
 
     QPointer<MonitorDock> guardThis(this);
-    std::thread([guardThis, requestTicket]() {
+    std::thread([guardThis, requestTicket, progressRun]() {
         std::vector<EtwSessionEntry> sessionList;
         constexpr ULONG querySessionCapacity = 128;
         constexpr ULONG traceNameChars = 1024;
@@ -11017,7 +11260,12 @@ void MonitorDock::refreshEtwSessionsAsync()
             }
         }
 
-        QMetaObject::invokeMethod(qApp, [guardThis, requestTicket, sessionList = std::move(sessionList), queryStatus]() {
+        QMetaObject::invokeMethod(qApp, [guardThis, requestTicket, sessionList = std::move(sessionList), queryStatus, progressRun]() {
+            // 本轮查询已结束：即使结果被更新的请求替代也收起本轮进度行（轮次号保护新一轮不被隐藏）。
+            if (guardThis != nullptr)
+            {
+                finishMonitorPageProgress(guardThis->m_etwPage, QStringLiteral("etw_session_progress"), progressRun);
+            }
             if (guardThis == nullptr ||
                 guardThis->m_etwSessionRefreshTicket.load(std::memory_order_relaxed) != requestTicket)
             {
@@ -11191,15 +11439,35 @@ void MonitorDock::stopSelectedEtwSessions()
     {
         m_etwSessionRefreshProgressPid = kPro.addReusable(this, "监控", "结束ETW会话");
     }
-    kPro.set(m_etwSessionRefreshProgressPid, "停止选中的 ETW 会话", 0, 10.0f);
+    kPro.set(m_etwSessionRefreshProgressPid, "停止选中的 ETW 会话", 0, kProgress::kIndeterminateProgress);
+
+    // 页内进度行：逐个结束会话并显示“已处理/总数”；结束会话不可撤销，不提供取消。
+    const quint64 progressRun = beginMonitorPageProgress(
+        m_etwPage,
+        QStringLiteral("etw_session_progress"),
+        m_etwCollapseHostWidget,
+        QStringLiteral("etw_session_stop"),
+        QStringLiteral("正在结束 ETW 会话"),
+        static_cast<qint64>(sessionNameList.size()));
 
     QPointer<MonitorDock> guardThis(this);
-    std::thread([guardThis, sessionNameList, sessionModeByName, sessionGuidByName]() {
+    std::thread([guardThis, sessionNameList, sessionModeByName, sessionGuidByName, progressRun]() {
         int successCount = 0;
         QStringList failureTextList;
+        // processedCount/totalCount：已处理与待处理的会话数，每处理一个回投一次计数。
+        qint64 processedCount = 0;
+        const qint64 totalCount = static_cast<qint64>(sessionNameList.size());
 
         for (const QString& sessionNameText : sessionNameList)
         {
+            QMetaObject::invokeMethod(qApp, [guardThis, progressRun, processedCount, totalCount]() {
+                if (guardThis != nullptr)
+                {
+                    updateMonitorPageProgress(guardThis->m_etwPage, QStringLiteral("etw_session_progress"), progressRun,
+                        QString(), processedCount, totalCount);
+                }
+            }, Qt::QueuedConnection);
+            ++processedCount;
             const std::wstring sessionNameWide = sessionNameText.toStdWString();
             constexpr std::size_t nameCapacity = 1024;
             constexpr std::size_t fileCapacity = 1024;
@@ -11229,12 +11497,14 @@ void MonitorDock::stopSelectedEtwSessions()
             }
         }
 
-        QMetaObject::invokeMethod(qApp, [guardThis, sessionNameList, successCount, failureTextList]() {
+        QMetaObject::invokeMethod(qApp, [guardThis, sessionNameList, successCount, failureTextList, progressRun]() {
             if (guardThis == nullptr)
             {
                 return;
             }
 
+            // 全部会话处理完毕：收起本轮进度行；随后的会话列表刷新会开始新一轮。
+            finishMonitorPageProgress(guardThis->m_etwPage, QStringLiteral("etw_session_progress"), progressRun);
             if (guardThis->m_etwSessionStatusLabel != nullptr)
             {
                 if (failureTextList.isEmpty())
@@ -11409,14 +11679,34 @@ void MonitorDock::flushSelectedEtwSessions()
         ks::ui::ApplyStatusRole(m_etwSessionStatusLabel, ks::ui::StatusRole::Info);
     }
 
+    // 页内进度行：逐个刷新所选会话的缓冲区并显示“已处理/总数”；刷新请求发出后无法撤回，不提供取消。
+    const quint64 progressRun = beginMonitorPageProgress(
+        m_etwPage,
+        QStringLiteral("etw_session_progress"),
+        m_etwCollapseHostWidget,
+        QStringLiteral("etw_session_flush"),
+        QStringLiteral("正在刷新会话缓冲区"),
+        static_cast<qint64>(selectedSessions.size()));
+
     QPointer<MonitorDock> guardThis(this);
-    std::thread([guardThis, selectedSessions, sessionGuidByName]() {
+    std::thread([guardThis, selectedSessions, sessionGuidByName, progressRun]() {
         int successCount = 0;
         QStringList failureTextList;
+        // processedCount/totalCount：已处理与待处理的会话数，每处理一个回投一次计数。
+        qint64 processedCount = 0;
+        const qint64 totalCount = static_cast<qint64>(selectedSessions.size());
 
         // ControlTrace 的输出结构须预留会话名及日志路径，私有会话还需原始模式。
         for (const auto& session : selectedSessions)
         {
+            QMetaObject::invokeMethod(qApp, [guardThis, progressRun, processedCount, totalCount]() {
+                if (guardThis != nullptr)
+                {
+                    updateMonitorPageProgress(guardThis->m_etwPage, QStringLiteral("etw_session_progress"), progressRun,
+                        QString(), processedCount, totalCount);
+                }
+            }, Qt::QueuedConnection);
+            ++processedCount;
             const std::wstring sessionNameWide = session.first.toStdWString();
             constexpr std::size_t nameCapacity = 1024;
             constexpr std::size_t fileCapacity = 1024;
@@ -11447,11 +11737,14 @@ void MonitorDock::flushSelectedEtwSessions()
         }
 
         QMetaObject::invokeMethod(qApp,
-            [guardThis, selectedSessions, successCount, failureTextList]() {
+            [guardThis, selectedSessions, successCount, failureTextList, progressRun]() {
             if (guardThis == nullptr)
             {
                 return;
             }
+
+            // 全部会话处理完毕：收起本轮进度行。
+            finishMonitorPageProgress(guardThis->m_etwPage, QStringLiteral("etw_session_progress"), progressRun);
 
             if (guardThis->m_etwSessionStatusLabel != nullptr)
             {
@@ -12736,7 +13029,28 @@ void MonitorDock::startEtwCapture()
     {
         m_etwCaptureProgressPid = kPro.addReusable(this, "监控", "ETW监听");
     }
-    kPro.set(m_etwCaptureProgressPid, "准备ETW实时会话", 0, 10.0f);
+    kPro.set(m_etwCaptureProgressPid, "准备ETW实时会话", 0, kProgress::kIndeterminateProgress);
+
+    // 页内进度行：插在 ETW 控制栏之后，只覆盖“启动会话 → 启用 Provider → 打开事件流”，
+    // 开始接收事件后收起；取消等同于停止监听，后台在逐个启用 Provider 之间检查停止标记。
+    const quint64 progressRun = beginMonitorPageProgress(
+        m_etwPage,
+        QStringLiteral("etw_capture_progress"),
+        pageRowWidget(m_etwPage, m_etwCaptureStatusLabel),
+        QStringLiteral("etw_capture"),
+        QStringLiteral("正在启动 ETW 会话"),
+        0);
+    if (ks::ui::InlineProgressStrip* const strip =
+            ks::ui::FindInlineProgressStrip(m_etwPage, QStringLiteral("etw_capture_progress")))
+    {
+        if (ks::ui::IsInlineProgressRunCurrent(strip, progressRun))
+        {
+            strip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止启动 ETW 监听")));
+            strip->setCancelHandler([this]() {
+                stopEtwCapture();
+            });
+        }
+    }
 
     m_etwCaptureStatusLabel->setText(QStringLiteral("● 监听中"));
     ks::ui::ApplyStatusRole(m_etwCaptureStatusLabel, ks::ui::StatusRole::Info);
@@ -12775,19 +13089,40 @@ void MonitorDock::startEtwCapture()
 
     QPointer<MonitorDock> guardThis(this);
     m_etwCaptureThread = std::make_unique<std::thread>(
-        [guardThis, selectedProviders, legacyKernelEnableFlags, traceLevel, keywordMask, bufferSizeKb, minBuffer, maxBuffer]() {
+        [guardThis, selectedProviders, legacyKernelEnableFlags, traceLevel, keywordMask, bufferSizeKb, minBuffer, maxBuffer, progressRun]() {
         if (guardThis == nullptr)
         {
             return;
         }
 
-        const auto reportStopped = [guardThis]()
+        // postCaptureProgress：从采集线程回投启动阶段到界面线程；stageSource 为阶段中文源文，
+        // done/total 为计数（total <= 0 表示忙碌滑块）；finish 为 true 时直接收起本轮进度行。
+        const auto postCaptureProgress = [guardThis, progressRun](
+            const QString& stageSource, const qint64 done, const qint64 total, const bool finish)
         {
-            QMetaObject::invokeMethod(qApp, [guardThis]() {
+            QMetaObject::invokeMethod(qApp, [guardThis, progressRun, stageSource, done, total, finish]() {
                 if (guardThis == nullptr)
                 {
                     return;
                 }
+                if (finish)
+                {
+                    finishMonitorPageProgress(guardThis->m_etwPage, QStringLiteral("etw_capture_progress"), progressRun);
+                    return;
+                }
+                updateMonitorPageProgress(guardThis->m_etwPage, QStringLiteral("etw_capture_progress"), progressRun,
+                    stageSource, done, total);
+            }, Qt::QueuedConnection);
+        };
+
+        const auto reportStopped = [guardThis, progressRun]()
+        {
+            QMetaObject::invokeMethod(qApp, [guardThis, progressRun]() {
+                if (guardThis == nullptr)
+                {
+                    return;
+                }
+                finishMonitorPageProgress(guardThis->m_etwPage, QStringLiteral("etw_capture_progress"), progressRun);
                 const bool wasPaused = guardThis->m_etwCapturePaused.load();
                 const std::uint64_t pauseEnd100ns = guardThis->m_etwTimelinePauseTime100ns;
                 guardThis->m_etwCaptureRunning.store(false);
@@ -12868,6 +13203,7 @@ void MonitorDock::startEtwCapture()
         if (startStatus != ERROR_SUCCESS)
         {
             guardThis->finishEtwArchiveSession();
+            postCaptureProgress(QString(), 0, 0, true);
             QMetaObject::invokeMethod(qApp, [guardThis, startStatus]() {
                 if (guardThis == nullptr)
                 {
@@ -12900,8 +13236,11 @@ void MonitorDock::startEtwCapture()
             reportStopped();
             return;
         }
-        kPro.set(guardThis->m_etwCaptureProgressPid, "启用Provider", 0, 30.0f);
+        kPro.set(guardThis->m_etwCaptureProgressPid, "启用Provider", 0, kProgress::kIndeterminateProgress);
 
+        // enabledIndex/providerTotal：已处理与待启用的 Provider 数，进度行显示真实计数。
+        qint64 enabledIndex = 0;
+        const qint64 providerTotal = static_cast<qint64>(selectedProviders.size());
         int enableSuccessCount = legacyKernelEnableFlags != 0 ? 1 : 0;
         for (const ProviderSelection& provider : selectedProviders)
         {
@@ -12909,6 +13248,8 @@ void MonitorDock::startEtwCapture()
             {
                 break;
             }
+            postCaptureProgress(QStringLiteral("正在启用 ETW Provider"), enabledIndex, providerTotal, false);
+            ++enabledIndex;
 
             const ULONG enableStatus = ::EnableTraceEx2(
                 sessionHandle,
@@ -12941,6 +13282,7 @@ void MonitorDock::startEtwCapture()
             ::ControlTraceW(sessionHandle, loggerNamePtr, properties, EVENT_TRACE_CONTROL_STOP);
             guardThis->m_etwSessionHandle.store(0);
             guardThis->finishEtwArchiveSession();
+            postCaptureProgress(QString(), 0, 0, true);
             QMetaObject::invokeMethod(qApp, [guardThis]() {
                 if (guardThis == nullptr)
                 {
@@ -12958,6 +13300,7 @@ void MonitorDock::startEtwCapture()
         }
 
         // 打开实时消费句柄并进入 ProcessTrace 阻塞读取。
+        postCaptureProgress(QStringLiteral("正在打开实时事件流"), 0, 0, false);
         EVENT_TRACE_LOGFILEW logFile{};
         logFile.LoggerName = loggerNamePtr;
         logFile.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
@@ -12972,6 +13315,7 @@ void MonitorDock::startEtwCapture()
             guardThis->finishEtwArchiveSession();
 
             const ULONG lastError = ::GetLastError();
+            postCaptureProgress(QString(), 0, 0, true);
             QMetaObject::invokeMethod(qApp, [guardThis, lastError]() {
                 if (guardThis == nullptr)
                 {
@@ -13009,7 +13353,9 @@ void MonitorDock::startEtwCapture()
             reportStopped();
             return;
         }
-        kPro.set(guardThis->m_etwCaptureProgressPid, "ETW事件接收中", 0, 55.0f);
+        kPro.set(guardThis->m_etwCaptureProgressPid, "ETW事件接收中", 0, kProgress::kIndeterminateProgress);
+        // 启动完成、开始接收事件：启动进度行收起，持续监听不再占用进度行。
+        postCaptureProgress(QString(), 0, 0, true);
 
         const ULONG processStatus = ::ProcessTrace(&traceHandle, 1, nullptr, nullptr);
         const ULONG eventsLost = logFile.EventsLost;
@@ -13095,6 +13441,12 @@ void MonitorDock::startEtwCapture()
 
 void MonitorDock::stopEtwCapture()
 {
+    // 用户停止：监听启动进度行立即收起（之后迟到的阶段更新因轮次已结束被丢弃）。
+    if (ks::ui::InlineProgressStrip* const strip =
+            ks::ui::FindInlineProgressStrip(m_etwPage, QStringLiteral("etw_capture_progress")))
+    {
+        ks::ui::FinishInlineProgressOwner(strip, QStringLiteral("etw_capture"));
+    }
     stopEtwCaptureInternal(false);
 }
 

@@ -184,6 +184,8 @@ namespace ks::fileui
         const MetadataSection resourceSection = CreateMetadataSection(page,
             QStringLiteral("PE 资源"),
             QStringLiteral("替换或删除可执行文件中的一个资源"));
+        // 逐页引导目标：PE 资源分区。
+        resourceSection.group->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_pe_resource"));
         // resourcePreset：常用资源预设，选择后自动填写类型、名称与数据格式。
         QComboBox* resourcePreset = new QComboBox(resourceSection.form);
         resourcePreset->addItems(QStringList{
@@ -243,6 +245,8 @@ namespace ks::fileui
         const MetadataSection signatureSection = CreateMetadataSection(page,
             QStringLiteral("数字签名"),
             QStringLiteral("清除后文件不再带有嵌入式签名"));
+        // 逐页引导目标：清除数字签名分区。
+        signatureSection.group->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_signature"));
         QCheckBox* clearSignatureCheck = new QCheckBox(
             QStringLiteral("保存时清除嵌入式 Authenticode 签名（Catalog 签名不会被删除）"), signatureSection.form);
         ks::ui::ParameterFieldRow* signatureRow = signatureSection.form->addWideField(clearSignatureCheck,
@@ -296,6 +300,8 @@ namespace ks::fileui
         workspace->setResultsPlaceholder(
             QStringLiteral("本页按钮只会暂存修改。窗口底部“保存全部修改”是唯一写入入口。"));
         QPushButton* stageButton = new QPushButton(QStringLiteral("暂存重解析点 / PE / 签名操作"), page);
+        // 逐页引导目标：本页暂存按钮（各元数据子页同名，同一时刻只有当前子页可见）。
+        stageButton->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_stage"));
         stageButton->setToolTip(QStringLiteral("加入待保存列表，在窗口底部统一保存"));
         ks::ui::NormalizeToolbarControl(stageButton);
         workspace->actions()->addStretch(1);

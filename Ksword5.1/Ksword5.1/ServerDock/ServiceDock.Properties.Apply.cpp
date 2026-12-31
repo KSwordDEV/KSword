@@ -2,6 +2,10 @@
 
 #include <QSignalBlocker>
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressRun.h"
+#include "../UI/EnumValueCombo.h"
+#include "../UI/NumericValueEdit.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
 
@@ -257,7 +261,8 @@ void ServiceDock::applyGeneralTabChanges()
 
     const ServiceEntry selectedEntry = m_serviceList[static_cast<std::size_t>(serviceIndex)];
     const auto detailRevision = m_detailRevision;
-    const DWORD targetStartType = static_cast<DWORD>(m_generalStartTypeCombo->currentData().toULongLong());
+    // targetStartType：启动类型下拉框当前选项的数值（SERVICE_AUTO_START / DEMAND_START / DISABLED）。
+    const DWORD targetStartType = static_cast<DWORD>(m_generalStartTypeCombo->value());
     const bool targetDelayedAutoStart = m_generalDelayedAutoCheck->isChecked();
     const QString displayNameText = m_generalDisplayNameEdit->text().trimmed();
     const QString descriptionText = m_generalDescriptionEdit->toPlainText().trimmed();
@@ -367,12 +372,30 @@ void ServiceDock::applyRecoveryTabChanges()
         return;
     }
 
+    // resetDaysValid / restartMinutesValid：天数与分钟输入框是否为范围内的十进制整数。
+    bool resetDaysValid = false;
+    bool restartMinutesValid = false;
+    const quint64 resetDays = m_recoveryResetDaysEdit->value(&resetDaysValid);
+    const quint64 restartMinutes = m_recoveryRestartMinutesEdit->value(&restartMinutesValid);
+    // restartMinutesUsed：重启等待一行只在有“重新启动服务”动作时显示，隐藏时不拦截提交。
+    const bool restartMinutesUsed = !m_recoveryRestartMinutesEdit->isHidden();
+    if (!resetDaysValid || (restartMinutesUsed && !restartMinutesValid))
+    {
+        QMessageBox::warning(this, QStringLiteral("服务管理"),
+            QStringLiteral("恢复页的天数或分钟数无效，请按字段下方提示修改。"));
+        return;
+    }
+
     ServiceRecoverySettings settings;
-    settings.firstActionType = static_cast<SC_ACTION_TYPE>(m_recoveryFirstActionCombo->currentData().toInt());
-    settings.secondActionType = static_cast<SC_ACTION_TYPE>(m_recoverySecondActionCombo->currentData().toInt());
-    settings.subsequentActionType = static_cast<SC_ACTION_TYPE>(m_recoverySubsequentActionCombo->currentData().toInt());
-    settings.resetPeriodDays = m_recoveryResetDaysSpin->value();
-    settings.restartDelayMinutes = m_recoveryRestartMinutesSpin->value();
+    settings.firstActionType = static_cast<SC_ACTION_TYPE>(m_recoveryFirstActionCombo->value());
+    settings.secondActionType = static_cast<SC_ACTION_TYPE>(m_recoverySecondActionCombo->value());
+    settings.subsequentActionType = static_cast<SC_ACTION_TYPE>(m_recoverySubsequentActionCombo->value());
+    settings.resetPeriodDays = static_cast<int>(resetDays);
+    // 隐藏且不合法的重启等待沿用结构体默认值（1 分钟），合法时照常提交输入值。
+    if (restartMinutesValid)
+    {
+        settings.restartDelayMinutes = static_cast<int>(restartMinutes);
+    }
     settings.failureActionsFlag = m_recoveryFailureActionsFlagCheck->isChecked();
     settings.rebootMessageText = m_recoveryRebootMessageEdit->text().trimmed();
     settings.programPathText = m_recoveryProgramEdit->text().trimmed();
@@ -491,6 +514,8 @@ void ServiceDock::reconcileConfigReceipt()
     if (m_configPendingReceipt && !m_configOperation->isInFlight())
     {
         m_configPendingReceipt = false;
+        // 配置事务未返回有效回执：按所有者收起写配置进度行（其它服务动作正在显示时不受影响）。
+        ks::ui::FinishInlineProgressOwner(serviceActionProgressStrip(this), QStringLiteral("service_config"));
         showConfigReceipt(ks::i18n::sourceText(QStringLiteral("服务配置未返回有效回执，请重载以核实当前配置；不会自动重试写入。")), ks::ui::StatusRole::Warning);
     }
     updateConfigUiState();
@@ -507,10 +532,18 @@ bool ServiceDock::submitConfigWrite(ConfigWriteRequest request)
     const int progressPid = request.progressPid;
     const QString finishedText = ks::i18n::sourceText(QStringLiteral("服务配置写入及回读已结束"));
     m_configPendingReceipt = true;
+    // configRun：写入服务配置并回读的进度轮次；事务提交后不可撤回，不提供取消。
+    const quint64 configRun = ks::ui::BeginInlineProgressRun(
+        serviceActionProgressStrip(this),
+        QStringLiteral("service_config"),
+        QStringLiteral("正在写入服务配置"),
+        0);
     const auto ticket = m_configOperation->submitTransaction<ConfigWriteRequest, ConfigWriteResult>(std::move(request),
         [](const ConfigWriteRequest& input) { return executeConfigWrite(input); },
-        [this, kind, revision, serviceName, failureText, progressPid](const ConfigWriteResult& result, std::uint64_t) {
+        [this, kind, revision, serviceName, failureText, progressPid, configRun](const ConfigWriteResult& result, std::uint64_t) {
             m_configPendingReceipt = false;
+            // 写入与回读已返回：先结束本轮进度行，再应用结果与提示。
+            ks::ui::FinishInlineProgressRun(serviceActionProgressStrip(this), configRun);
             const QPointer<ServiceDock> guarded(this);
             const bool sameSelection = serviceName.compare(selectedServiceName(), Qt::CaseInsensitive) == 0;
             const bool applyOwnDetail = sameSelection && revision == m_detailRevision;
@@ -564,8 +597,10 @@ bool ServiceDock::submitConfigWrite(ConfigWriteRequest request)
             }
             return true;
         },
-        [this, progressPid](std::exception_ptr) {
+        [this, progressPid, configRun](std::exception_ptr) {
             m_configPendingReceipt = false;
+            // 事务异常：先结束本轮进度行。
+            ks::ui::FinishInlineProgressRun(serviceActionProgressStrip(this), configRun);
             updateConfigUiState();
             if (progressPid) kPro.finish(progressPid, kProgressState::Failure, "配置结果未知");
             showConfigReceipt(ks::i18n::sourceText(QStringLiteral("服务配置未返回有效回执，请重载以核实当前配置；不会自动重试写入。")), ks::ui::StatusRole::Warning);
@@ -576,6 +611,8 @@ bool ServiceDock::submitConfigWrite(ConfigWriteRequest request)
     if (!ticket)
     {
         m_configPendingReceipt = false;
+        // 事务未被受理：收起刚开始的进度行。
+        ks::ui::FinishInlineProgressRun(serviceActionProgressStrip(this), configRun);
         updateConfigUiState();
         showConfigReceipt(ks::i18n::sourceText(QStringLiteral("宿主正在关闭或已有配置事务，服务配置未提交。")), ks::ui::StatusRole::Warning);
         return false;

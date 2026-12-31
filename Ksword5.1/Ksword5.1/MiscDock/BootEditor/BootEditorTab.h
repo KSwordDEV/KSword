@@ -36,6 +36,7 @@ namespace ks::ui
 {
     class AsyncOperation;
     class FlowLayout;
+    class InlineProgressStrip;
     class ParameterWorkspace;
 }
 
@@ -236,6 +237,8 @@ private:
 
     // ===================== 首轮加载状态 =====================
     ks::ui::AsyncOperation* m_commandOperation = nullptr;
+    // m_progressStrip：工具栏下方的共享进度行；只读枚举与 bcdedit 命令批次按轮次号共用，空闲时隐藏不占位。
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr;
     bool m_commandPending = false;
     bool m_firstShowHandled = false;        // m_firstShowHandled：是否已在首次可见时排队过首轮 BCD 枚举。
 };

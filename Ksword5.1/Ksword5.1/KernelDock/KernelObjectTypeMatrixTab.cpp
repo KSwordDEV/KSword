@@ -13,6 +13,8 @@
 // ============================================================
 
 #include "KernelDockQueryWorker.h"
+#include "KernelScanProgress.h"        // 页内进度代次与工作线程侧阶段投递。
+#include "../UI/InlineProgressStrip.h" // 页内进度行：刷新时在工具栏下方按阶段显示。
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../UI/StructuredFieldView.h"
 #include "../UI/DetailLayoutRegistry.h"
@@ -177,6 +179,8 @@ void KernelObjectTypeMatrixTab::initializeUi()
     toolbarLayout->setSpacing(6);
 
     m_refreshButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), this);
+    // 逐页引导目标：对象类型刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_object_type_refresh"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshButton);
     m_refreshButton->setToolTip(kernelText("kernel.object_type.toolbar.refresh.tooltip", QStringLiteral("刷新对象类型统计")));
     m_refreshButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
@@ -194,6 +198,11 @@ void KernelObjectTypeMatrixTab::initializeUi()
     toolbarLayout->addWidget(m_statusLabel, 0);
     ks::ui::NormalizeToolbarRow(toolbarLayout);
     rootLayout->addLayout(toolbarLayout);
+
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；按“读取对象类型 → 读取对象类型表”两个阶段显示。
+    // 两个阶段各是一次查询，中途无法停止，因此不提供取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    rootLayout->addWidget(m_progressStrip);
 
     m_table = new ks::ui::VisibleTableWidget(this);
     // 类型定义与数量摘要保留复制导出，将完整快照操作收拢。
@@ -259,13 +268,30 @@ void KernelObjectTypeMatrixTab::refreshAsync()
     m_statusLabel->setText(kernelText("kernel.object_type.status.refreshing", QStringLiteral("状态：刷新中...")));
     m_statusLabel->setStyleSheet(statusLabelStyle(KswordTheme::PrimaryBlueHex));
 
+    // 页内进度：两个阶段各是一次查询，没有逐项计数，按阶段比例显示。
+    // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在读取对象类型"),
+        0);
+    // progressRelay：工作线程侧节流投递器，分 2 个阶段，按值移入工作线程。
+    ksword::kernel_progress::ThrottledProgressRelay progressRelay(
+        m_progressStrip,
+        progressGeneration,
+        2);
+
     QPointer<KernelObjectTypeMatrixTab> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, progressRelay, progressGeneration]() mutable {
+        // 第 1 阶段：R3 读取对象类型统计。
+        progressRelay.report(0, 0, QStringLiteral("正在读取对象类型"), 0);
         std::vector<KernelObjectTypeEntry> rows;
         QString errorText;
         const bool r3Success = runKernelTypeSnapshotTask(rows, errorText);
         R0SnapshotState r0State{};
         r0State.attempted = true;
+
+        // 第 2 阶段：R0 读取对象类型表槽位，用于地址与索引核对。
+        progressRelay.report(0, 0, QStringLiteral("正在读取对象类型表"), 1);
 
         /*
          * Keep the GUI R0 snapshot on the address/index evidence path. Names
@@ -371,11 +397,13 @@ void KernelObjectTypeMatrixTab::refreshAsync()
             return;
         }
 
-        QMetaObject::invokeMethod(contextObject, [guardThis, rows = std::move(rows), r0State = std::move(r0State), errorText, success]() mutable {
+        QMetaObject::invokeMethod(contextObject, [guardThis, progressGeneration, rows = std::move(rows), r0State = std::move(r0State), errorText, success]() mutable {
             if (guardThis == nullptr)
             {
                 return;
             }
+            // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            ksword::kernel_progress::finishStripRun(guardThis->m_progressStrip, progressGeneration);
             guardThis->applyRefreshResult(std::move(rows), std::move(r0State), errorText, success);
         }, Qt::QueuedConnection);
     }).detach();
