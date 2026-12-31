@@ -15,6 +15,7 @@
 #include "CKS/CksPage.h"
 #include "./ThemeCheckPage.h"
 #include "Experimental/BugcheckGuardPage.h"
+#include "BugcheckDiagnosticsPlaceholder.h" // 蓝屏诊断未安装说明页：本次安装、自动安装与当前状态。
 #include "DiskEditor/DiskEditorTab.h"
 #include "RenderBenchmark/RenderBenchmarkPage.h"
 #include "DesktopDrawing/DesktopDrawingPage.h"
@@ -983,58 +984,22 @@ void MiscDock::initializeBugcheckPlaceholder()
         return;
     }
 
-    // 说明页与“快捷键管理”导航页同构：共享页根、无描边内容面、分区标题和主动作按钮。
-    ks::i18n::LanguageManager& languageManager = ks::i18n::LanguageManager::instance();
-    m_bugcheckPlaceholderWidget = new QWidget(m_bugcheckGuardHostWidget);
-    m_bugcheckPlaceholderWidget->setObjectName(QStringLiteral("ksMiscBugcheckPlaceholder"));
-    auto* const placeholderLayout = new QVBoxLayout(m_bugcheckPlaceholderWidget);
-    ks::ui::StyleWorkspacePage(m_bugcheckPlaceholderWidget, 6);
-    placeholderLayout->setSpacing(16);
-
-    // panel：承载标题、一句用途说明和“打开设置”按钮的内容面。
-    auto* const panel = new QWidget(m_bugcheckPlaceholderWidget);
-    ks::ui::StylePrimaryContentPanel(panel, false);
-    auto* const panelLayout = new QVBoxLayout(panel);
-    panelLayout->setContentsMargins(16, 16, 16, 16);
-    panelLayout->setSpacing(8);
-
-    // titleLabel：沿用页签标题词条，说明页与页签名称一致。
-    auto* const titleLabel = new QLabel(panel);
-    languageManager.bindText(titleLabel,
-        QStringLiteral("misc.bugcheck_diagnostics.tab"), QStringLiteral("蓝屏诊断"));
-    ks::ui::StylePrimarySectionTitle(titleLabel);
-    panelLayout->addWidget(titleLabel);
-
-    // hintLabel：一句话说明此页做什么，以及需要先在设置中安装。
-    auto* const hintLabel = new QLabel(panel);
-    hintLabel->setWordWrap(true);
-    languageManager.bindText(hintLabel,
-        QStringLiteral("misc.bugcheck_diagnostics.placeholder"),
-        QStringLiteral("此页可在系统蓝屏前暂停几秒并尝试截图，使用前需在设置的“功能”页安装蓝屏诊断。"));
-    panelLayout->addWidget(hintLabel);
-
-    // openSettingsButton：请求 MainWindow 打开设置并定位到蓝屏诊断分组。
-    auto* const openSettingsButton = new QPushButton(
-        QIcon(QStringLiteral(":/Icon/process_settings.svg")), QString(), panel);
-    // 逐页引导目标：未安装说明页上的“打开设置”按钮。
-    openSettingsButton->setProperty("ks_tour_target", QStringLiteral("ks_misc_bugcheck_open_settings"));
-    languageManager.bindText(openSettingsButton,
-        QStringLiteral("misc.bugcheck_diagnostics.open_settings"), QStringLiteral("打开设置"));
-    languageManager.bindToolTip(openSettingsButton,
-        QStringLiteral("misc.bugcheck_diagnostics.open_settings.tooltip"),
-        QStringLiteral("打开设置并定位到蓝屏诊断分组"));
-    ks::ui::ApplyFlatButtonTheme(openSettingsButton,
-        ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
-    panelLayout->addWidget(openSettingsButton, 0, Qt::AlignLeft);
-
-    placeholderLayout->addWidget(panel);
-    placeholderLayout->addStretch(1);
-    connect(openSettingsButton, &QPushButton::clicked, this, [this]()
+    // 说明页（标题、风险提示、当前状态、“本次安装”“驱动安装时自动安装蓝屏诊断”“打开设置”）
+    // 在 BugcheckDiagnosticsPlaceholder 中实现，安装逻辑与设置页共用同一份实现；
+    // “打开设置”仍经本 Dock 的 bugcheckSettingsRequested 信号交给 MainWindow 定位到蓝屏诊断分组。
+    const QPointer<MiscDock> guardedSelf(this); // guardedSelf：说明页回调时确认本 Dock 仍存在。
+    m_bugcheckPlaceholderWidget = new ks::misc::BugcheckDiagnosticsPlaceholder(
+        [guardedSelf]()
         {
+            if (guardedSelf.isNull())
+            {
+                return;
+            }
             kLogEvent openSettingsEvent;
             info << openSettingsEvent << "[MiscDock] 蓝屏诊断说明页请求打开设置。" << eol;
-            emit bugcheckSettingsRequested();
-        });
+            emit guardedSelf->bugcheckSettingsRequested();
+        },
+        m_bugcheckGuardHostWidget);
 }
 
 void MiscDock::initializeDisableDsePage()

@@ -1837,6 +1837,7 @@
     <QtMoc Include="MiscDock\DiskEditor\DiskMapWidget.h" />
     <QtMoc Include="MiscDock\MiscDock.h" />
     <QtMoc Include="MiscDock\ClipboardGuard\ClipboardGuardPage.h" />
+    <ClInclude Include="MiscDock\BugcheckDiagnosticsPlaceholder.h" />
     <ClInclude Include="MinidumpDock\DumpAnalyzer.h" />
     <ClInclude Include="MinidumpDock\DumpByteView.h" />
     <ClInclude Include="MinidumpDock\DumpBugCheckText.h" />
@@ -1958,6 +1959,9 @@
     <ClInclude Include="ProcessDock\ThreadSettingsR3.h" />
     <QtMoc Include="ProcessDock\ProcessDock.h" />
     <QtMoc Include="SettingsDock\SettingsDock.h" />
+    <ClInclude Include="SettingsDock\SettingsWindowFrame.h" />
+    <ClInclude Include="SettingsDock\BugcheckDiagnosticsActions.h" />
+    <ClInclude Include="SettingsDock\TaskmgrReplacementStatus.h" />
     <QtMoc Include="UI\CodeEditorWidget.h" />
     <QtMoc Include="UI\AsyncLogTextView.h" />
     <QtMoc Include="UI\StructuredFieldView.h" />
@@ -2745,6 +2749,8 @@
     <ClInclude Include="KernelDock\KernelDockVerdictUi.h" />
     <ClInclude Include="KernelDock\KernelHookVerdict.h" />
     <ClInclude Include="KernelDock\KernelCallbackVerdict.h" />
+    <ClInclude Include="KernelDock\KernelAlpcQueryRequest.h" />
+    <ClInclude Include="KernelDock\KernelAlpcHandlePicker.h" />
     <ClInclude Include="MemoryDock\MemoryEvidenceVerdict.h" />
     <ClInclude Include="MemoryDock\MemoryDock.EvidenceVerdict.h" />
     <ClInclude Include="ProcessDock\ProcessCrossViewVerdict.h" />
@@ -2821,6 +2827,7 @@
     <ClCompile Include="MiscDock\ApplicationControlRuleDialogs.cpp" />
     <ClCompile Include="MiscDock\ApplicationControlProgress.cpp" />
     <ClCompile Include="MiscDock\ApplicationControlPageProgress.cpp" />
+    <ClCompile Include="MiscDock\BugcheckDiagnosticsPlaceholder.cpp" />
     <ClCompile Include="DriverDock\DriverDock.OperatePage.cpp" />
     <ClCompile Include="DriverDock\DriverDock.ProgressStrip.cpp" />
     <ClCompile Include="KernelDock\KernelScanProgress.cpp" />
@@ -2830,6 +2837,9 @@
     <ClCompile Include="HardwareDock\HardwareRefreshProgress.cpp" />
     <ClCompile Include="OnlineScan\VirusTotalProgressStrip.cpp" />
     <ClCompile Include="SettingsDock\TaskmgrHijackFeedback.cpp" />
+    <ClCompile Include="SettingsDock\SettingsWindowFrame.cpp" />
+    <ClCompile Include="SettingsDock\BugcheckDiagnosticsActions.cpp" />
+    <ClCompile Include="SettingsDock\TaskmgrReplacementStatus.cpp" />
     <ClCompile Include="UI\ProgressStripSlot.cpp" />
     <ClCompile Include="UI\TableActionProgress.cpp" />
     <ClCompile Include="UI\FeatureNavigatorFirstRun.cpp" />
@@ -2900,6 +2910,9 @@
     <ClCompile Include="KernelDock\KernelObjectTypeProcedureTab.Verdict.cpp" />
     <ClCompile Include="KernelDock\KernelPatchHookAuditScan.cpp" />
     <ClCompile Include="KernelDock\KernelPatchHookAuditTab.Verdict.cpp" />
+    <ClCompile Include="KernelDock\KernelAlpcQueryRequest.cpp" />
+    <ClCompile Include="KernelDock\KernelAlpcHandlePicker.cpp" />
+    <ClCompile Include="KernelDock\KernelDockIpcTab.AlpcJump.cpp" />
     <ClCompile Include="MemoryDock\MemoryEvidenceVerdict.cpp" />
     <ClCompile Include="MemoryDock\MemoryDock.EvidenceVerdict.cpp" />
     <ClCompile Include="ProcessDock\ProcessDock.CrossViewVerdict.cpp" />

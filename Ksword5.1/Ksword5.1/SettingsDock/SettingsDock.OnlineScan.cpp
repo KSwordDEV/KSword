@@ -21,12 +21,13 @@ void SettingsDock::initializeOnlineScanTab()
     QVBoxLayout* rootLayout = new QVBoxLayout(m_onlineScanTab);
     ks::ui::StyleSecondaryContentLayout(rootLayout);
 
+    // hintLabel：说明这里的 Key 给谁用；右键子菜单现名“VirusTotal”，ThreatBook 没有入口，所以页面只留 VirusTotal。
     QLabel* hintLabel = new QLabel(
-        QStringLiteral("在线扫描模块会在运行时从本设置读取 API Key。当前右键“上传到沙箱”仅接入 VirusTotal；ThreatBook 暂不显示入口。"),
+        QStringLiteral("右键菜单里的“VirusTotal”会用这里的 API Key 查询或上传文件；没有填写时会先提示配置。"),
         m_onlineScanTab);
     hintLabel->setWordWrap(true);
     ks::i18n::LanguageManager& languageManager = ks::i18n::LanguageManager::instance();
-    languageManager.bindText(hintLabel, QStringLiteral("settings.online.hint"), QStringLiteral("在线扫描模块会在运行时从本设置读取 API Key。当前右键“上传到沙箱”仅接入 VirusTotal；ThreatBook 暂不显示入口。"));
+    languageManager.bindText(hintLabel, QStringLiteral("settings.online.hint"), QStringLiteral("右键菜单里的“VirusTotal”会用这里的 API Key 查询或上传文件；没有填写时会先提示配置。"));
     rootLayout->addWidget(hintLabel, 0);
 
     // keyGroupBox 作用：集中放置两个在线扫描服务的密钥输入框。
@@ -61,6 +62,9 @@ void SettingsDock::initializeOnlineScanTab()
 
     ks::ui::StyleSettingsForm(formLayout);
     ks::settings::ui::Section(keyGroupBox);
+    // ThreatBook 目前没有任何右键入口：隐藏整行（标签与输入框一起），输入框和存储逻辑保留，
+    // 已保存的 Key 仍随“保存”原样写回，不会因为隐藏而被清空。
+    formLayout->setRowVisible(m_threatBookApiKeyEdit, false);
     rootLayout->addWidget(keyGroupBox, 0);
 
     QLabel* storageHintLabel = new QLabel(

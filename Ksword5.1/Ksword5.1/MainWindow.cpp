@@ -27,6 +27,8 @@
 #include "../../shared/rescue/SosHotkeyLauncher.h"
 #include "Framework/PrivilegeElevationPrompt.h"
 #include "MinidumpDock/DumpAutoCheck.h"
+#include "SettingsDock/SettingsWindowFrame.h"         // 设置窗口：关闭确认、底栏三按钮、按页 id 切换。
+#include "SettingsDock/BugcheckDiagnosticsActions.h"  // 蓝屏诊断会话通知：杂项说明页安装后同步入口状态。
 #include <QMenu>
 #include <QAction>
 #include <QAbstractScrollArea>
@@ -9031,9 +9033,10 @@ void MainWindow::showLicenseFromMenu()
 
     licenseDialog.exec();
 }
-void MainWindow::showSettingsPanelFromMenu(bool showLanguageTab)
+void MainWindow::showSettingsPanelFromMenu(bool showLanguageTab, const QString& initialPageId)
 {
-    QDialog settingsDialog(this);
+    // settingsDialog：设置窗口；关闭（取消、标题栏关闭、Esc）时若有未应用改动会先询问应用/放弃/继续编辑。
+    ks::settings::SettingsWindowDialog settingsDialog(this);
     settingsDialog.setWindowTitle(QStringLiteral("设置"));
     // 设置页已由SettingsPresentation管理自适应布局，保留该共享设置框架。
     settingsDialog.setProperty("ksword_detail_keep_layout", true);
@@ -9047,6 +9050,8 @@ void MainWindow::showSettingsPanelFromMenu(bool showLanguageTab)
 
     // 每页内容自己滚动，导航和底部操作留在原位；每次打开仍读取当前配置。
     auto* settingsPanel = new SettingsDock(&settingsDialog);
+    // 窗口跟随面板的待应用信号记录未应用改动，供关闭确认与“确定”按钮使用。
+    settingsDialog.attachPanel(settingsPanel);
     // 本次会话状态独立于设置的应用/取消；多个设置窗口也接收同一状态源。
     connect(settingsPanel, &SettingsDock::mcpServiceEnabledRequested,
         this, &MainWindow::setMcpServiceEnabled);
@@ -9065,6 +9070,11 @@ void MainWindow::showSettingsPanelFromMenu(bool showLanguageTab)
     if (showLanguageTab)
     {
         settingsPanel->showLanguageSettingsTab();
+    }
+    // initialPageId 非空时切到对应页（如在线扫描页）；页 id 不存在时保持默认页。
+    if (!initialPageId.isEmpty())
+    {
+        (void)ks::settings::SelectSettingsPage(settingsPanel, initialPageId);
     }
     connect(
         settingsPanel,
@@ -9112,32 +9122,31 @@ void MainWindow::showSettingsPanelFromMenu(bool showLanguageTab)
         });
     dialogLayout.addWidget(settingsPanel, 1);
 
-    // 固定操作栏不放入滚动区域，保证“应用/取消”始终可见。
-    auto* footer = new QWidget(&settingsDialog); // 操作区用一条中性边界与内容分开。
-    footer->setFont(settingsPanel->font()); // 底部动作与设置正文共用阅读字号。
-    auto* actionLayout = new QHBoxLayout(footer);
-    actionLayout->addStretch(1);
-    auto* cancelButton = new QPushButton(QStringLiteral("取消"), &settingsDialog);
-    auto* applyButton = new QPushButton(QStringLiteral("应用"), &settingsDialog);
-    auto& languageManager = ks::i18n::LanguageManager::instance();
-    languageManager.bindText(cancelButton, QStringLiteral("common.cancel"), QStringLiteral("取消"));
-    languageManager.bindText(applyButton, QStringLiteral("settings.apply"), QStringLiteral("应用"));
-    languageManager.bindToolTip(applyButton, QStringLiteral("settings.apply.tooltip"), QStringLiteral("应用当前设置改动"));
-    cancelButton->setMinimumWidth(72);
-    applyButton->setMinimumWidth(72);
-    applyButton->setEnabled(false);
-    actionLayout->addWidget(cancelButton);
-    actionLayout->addWidget(applyButton);
-    ks::ui::NormalizeToolbarRow(actionLayout);
-    ks::ui::StyleSecondaryFooter(footer);
-    ks::ui::ApplyFlatButtonTheme(applyButton, ks::ui::FlatButtonTone::Accent);
-    dialogLayout.addWidget(footer);
-
-    connect(applyButton, &QPushButton::clicked, settingsPanel, &SettingsDock::applySettings);
-    connect(cancelButton, &QPushButton::clicked, &settingsDialog, &QDialog::reject);
-    connect(settingsPanel, &SettingsDock::pendingChangesChanged, applyButton, &QPushButton::setEnabled);
+    // 固定操作栏不放入滚动区域，保证“取消 / 应用 / 确定”和未应用提示始终可见；
+    // 底栏的创建、按钮动作与关闭确认统一由 SettingsWindowFrame 负责。
+    dialogLayout.addWidget(ks::settings::CreateSettingsWindowFooter(&settingsDialog, settingsPanel));
 
     settingsDialog.exec();
+}
+
+void MainWindow::showOnlineScanSettings()
+{
+    // 已有设置窗口在显示：直接切到在线扫描页并把窗口提到前面，不再叠开第二个。
+    const QList<SettingsDock*> openPanels = findChildren<SettingsDock*>();
+    for (SettingsDock* const openPanel : openPanels)
+    {
+        QWidget* const openWindow = openPanel != nullptr ? openPanel->window() : nullptr;
+        if (openWindow != nullptr && openWindow != this && openWindow->isVisible())
+        {
+            (void)ks::settings::SelectSettingsPage(openPanel, QStringLiteral("online_scan"));
+            openWindow->raise();
+            openWindow->activateWindow();
+            return;
+        }
+    }
+
+    // 没有打开的设置窗口：打开一个并直接定位到在线扫描页。
+    showSettingsPanelFromMenu(false, QStringLiteral("online_scan"));
 }
 
 void MainWindow::toggleLogOutputWindow()
@@ -10660,6 +10669,27 @@ void MainWindow::updateBugcheckDiagnosticsEntryVisibility()
             {
                 m_miscWidget->setProperty("ksword_misc_bugcheck_settings_linked", true);
             }
+
+            // 说明页上的“本次安装”“驱动安装时自动安装蓝屏诊断”与设置页共用同一实现；
+            // 完成后经会话通知回到这里，按设置页信号的同一方式更新本次状态与页签正文。
+            ks::settings::bugcheck::setSessionObserver(this,
+                [owner](const ks::settings::bugcheck::SessionEvent event, const bool autoInstallEnabled)
+            {
+                if (!owner)
+                {
+                    return;
+                }
+                if (event == ks::settings::bugcheck::SessionEvent::AutoInstallChanged)
+                {
+                    owner->m_currentAppearanceSettings.bugcheckDiagnosticsAutoInstallEnabled = autoInstallEnabled;
+                    owner->updateBugcheckDiagnosticsEntryVisibility();
+                    return;
+                }
+                // InstalledForSession：当前驱动里已安装，显示真实页面并上传判定卡片资源。
+                owner->m_bugcheckDiagnosticsInstalledForSession = true;
+                owner->updateBugcheckDiagnosticsEntryVisibility();
+                queueBugcheckVerdictResourceUpload();
+            });
         }
         // 页签始终可见、不删除；自动安装取消后已构造页面仍能安全析构。
         m_miscWidget->setBugcheckDiagnosticsVisible(shouldShowEntry);

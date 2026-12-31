@@ -23,6 +23,7 @@
 #include "../UI/InlineProgressRun.h" // ks::ui::BeginInlineProgressRun：导出命中结果借用句柄列表进度行
 #include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：句柄列表页的共享页内进度行
 #include "HandleDockProgress.h" // ks::handle::progress::kListSlot：句柄列表进度行槽位与所有者标签
+#include "../KernelDock/KernelAlpcQueryRequest.h" // ksword::kernel_ipc::RequestOpenAlpcQuery：右键“在 ALPC 查询中打开”
 
 #include <QApplication>
 #include <QCheckBox>
@@ -1957,6 +1958,10 @@ void HandleDock::showHandleTableContextMenu(const QPoint& localPosition)
     std::uint64_t focusProcessCreationTimeSnapshot = 0; // focusProcessCreationTimeSnapshot：弹菜单前冻结的进程创建时间，点击时核对身份。
     HandleRow objectHeaderTarget{};             // objectHeaderTarget：弹菜单前冻结的本行句柄身份，点击“查看对象头”时按它找回行。
     bool objectHeaderTargetReady = false;       // objectHeaderTargetReady：是否成功冻结了本行句柄身份。
+    QAction* openAlpcQueryAction = nullptr;     // openAlpcQueryAction：“在 ALPC 查询中打开”，只对 ALPC 端口句柄出现。
+    std::uint32_t alpcQueryProcessId = 0;       // alpcQueryProcessId：弹菜单前冻结的本行 PID。
+    std::uint64_t alpcQueryProcessCreationTime = 0; // alpcQueryProcessCreationTime：弹菜单前冻结的进程创建时间，点击时核对 PID 是否被复用。
+    std::uint64_t alpcQueryHandleValue = 0;     // alpcQueryHandleValue：弹菜单前冻结的本行句柄值。
     HandleRow closeTarget{};
     if (itemKind == ks::handle::HandleTreeItemKind::LoadMore)
     {
@@ -2036,6 +2041,23 @@ void HandleDock::showHandleTableContextMenu(const QPoint& localPosition)
             ? ks::i18n::sourceText(QStringLiteral("切到 Object Header 页，查看这个句柄的对象头。"))
             : ks::i18n::sourceText(QStringLiteral("结果正在更新，暂时读不到这一行。请稍后再试。")));
         menu.setToolTipsVisible(true);
+
+        // “在 ALPC 查询中打开”：只对 ALPC 端口句柄出现（与详情页自动做 ALPC 查询同一判定）。
+        // 弹菜单前冻结 PID、进程创建时间与句柄值，点击后按这份身份跳到内核 › IPC › ALPC 页预填并查询。
+        if (selectedRow != nullptr
+            && selectedRow->processId != 0U
+            && selectedRow->handleValue != 0U
+            && ksword::kernel_ipc::IsAlpcPortTypeName(selectedRow->typeName))
+        {
+            alpcQueryProcessId = selectedRow->processId;
+            alpcQueryProcessCreationTime = selectedRow->processCreationTime;
+            alpcQueryHandleValue = selectedRow->handleValue;
+            openAlpcQueryAction = menu.addAction(
+                QIcon(QStringLiteral(":/Icon/file_nav_forward.svg")),
+                ks::i18n::sourceText(QStringLiteral("在 ALPC 查询中打开")));
+            openAlpcQueryAction->setToolTip(
+                ks::i18n::sourceText(QStringLiteral("切到内核 › IPC › ALPC 页，填入这个句柄的进程和句柄值并查询")));
+        }
 
         gotoTypeAction = menu.addAction(QIcon(":/Icon/process_tree.svg"), QStringLiteral("转到对象类型"));
         refreshAction = menu.addAction(QIcon(":/Icon/handle_refresh.svg"), QStringLiteral("刷新"));
@@ -2276,6 +2298,33 @@ void HandleDock::showHandleTableContextMenu(const QPoint& localPosition)
         if (m_tabWidget != nullptr && m_objectHeaderPage != nullptr)
         {
             m_tabWidget->setCurrentWidget(m_objectHeaderPage);
+        }
+        return;
+    }
+    if (selectedAction == openAlpcQueryAction)
+    {
+        // 进程身份核对：能读到该 PID 当前的创建时间且与弹菜单时冻结的不同，说明 PID 已被另一个进程复用，拒绝跳转。
+        // 读不到（受保护进程或进程已退出）时照常跳转，由 ALPC 查询自己报告结果。
+        if (alpcQueryProcessCreationTime != 0U)
+        {
+            std::uint64_t liveCreationTime = 0U; // liveCreationTime：点击时该 PID 当前进程实例的创建时间。
+            if (ks::process::QueryProcessCreationTimeByPid(alpcQueryProcessId, &liveCreationTime)
+                && liveCreationTime != alpcQueryProcessCreationTime)
+            {
+                // 状态文字含“失败”时 updateHandleStatusLabel 会改用警告色，提示用户本次没有生效。
+                updateHandleStatusLabel(
+                    ks::i18n::sourceText(QStringLiteral("● 打开 ALPC 查询失败：PID %1 已换成另一个进程，请刷新后再选择。"))
+                        .arg(alpcQueryProcessId),
+                    false);
+                return;
+            }
+        }
+        // 跳转与预填都是排队完成的，菜单关闭后才切到内核页。
+        if (!ksword::kernel_ipc::RequestOpenAlpcQuery(alpcQueryProcessId, alpcQueryHandleValue))
+        {
+            updateHandleStatusLabel(
+                ks::i18n::sourceText(QStringLiteral("● 打开 ALPC 查询失败：没能切到内核页，请稍后重试。")),
+                false);
         }
         return;
     }

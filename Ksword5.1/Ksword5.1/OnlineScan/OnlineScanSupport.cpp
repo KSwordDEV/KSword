@@ -6,6 +6,7 @@
 #include "../Internationalization/LanguageManager.h"
 #include "../theme.h"
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QCryptographicHash>
 #include <QClipboard>
@@ -19,7 +20,9 @@
 #include <QJsonParseError>
 #include <QLabel>
 #include <QMessageBox>
+#include <QMetaObject>
 #include <QNetworkReply>
+#include <QPointer>
 #include <QPushButton>
 #include <QSettings>
 #include <QVBoxLayout>
@@ -52,6 +55,54 @@ namespace
             previewText = previewText.left(4096) + QStringLiteral(" ...");
         }
         return previewText;
+    }
+
+    // kOpenOnlineScanSettingsSlot 作用：
+    // - 主窗口公开槽的名字，按名字排队调用，不需要包含 MainWindow.h；
+    // - kOpenOnlineScanSettingsSignature 是同一个槽的完整签名，用于先确认主窗口确实提供这个入口。
+    constexpr const char* kOpenOnlineScanSettingsSlot = "showOnlineScanSettings";
+    constexpr const char* kOpenOnlineScanSettingsSignature = "showOnlineScanSettings()";
+
+    // findOnlineScanSettingsHost 作用：
+    // - 找到能打开“设置 -> 在线扫描”页的主窗口；
+    // - 先看调用控件所在的顶层窗口（Dock 停靠时就是主窗口），
+    //   再遍历全部顶层窗口（Dock 浮动或从独立结果窗口发起时走这里）；
+    // - 按类名识别主窗口，并核对它确实有 showOnlineScanSettings() 槽，没有就当作找不到。
+    // 调用方式：弹出“API Key 未配置”提示前调用一次，决定是否显示“打开设置”按钮。
+    // 入参 contextWidget：发起扫描的控件或弹窗父窗口，可为空。
+    // 返回：可接收跳转的主窗口；找不到时返回 nullptr。
+    QWidget* findOnlineScanSettingsHost(QWidget* contextWidget)
+    {
+        // hasSettingsSlot：判断候选窗口是否是主窗口且提供打开在线扫描设置的槽。
+        const auto hasSettingsSlot = [](QWidget* candidate) -> bool
+            {
+                if (candidate == nullptr || !candidate->inherits("MainWindow"))
+                {
+                    return false;
+                }
+                return candidate->metaObject()->indexOfMethod(kOpenOnlineScanSettingsSignature) >= 0;
+            };
+
+        // 1) 调用控件所在的顶层窗口本身就是主窗口。
+        if (contextWidget != nullptr)
+        {
+            // contextTopLevel：调用控件所在的顶层窗口。
+            QWidget* const contextTopLevel = contextWidget->window();
+            if (hasSettingsSlot(contextTopLevel))
+            {
+                return contextTopLevel;
+            }
+        }
+
+        // 2) 遍历全部顶层窗口，取第一个符合条件的主窗口。
+        for (QWidget* topLevelWidget : QApplication::topLevelWidgets())
+        {
+            if (hasSettingsSlot(topLevelWidget))
+            {
+                return topLevelWidget;
+            }
+        }
+        return nullptr;
     }
 }
 
@@ -209,12 +260,91 @@ QString ks::online_scan::calculateSha256Hex(const QString& filePath, QString* er
     return QString::fromLatin1(sha256Hasher.result().toHex());
 }
 
-void ks::online_scan::showMissingApiKeyDialog(QWidget* parentWidget, const QString& serviceName)
+void ks::online_scan::showMissingApiKeyDialog(
+    QWidget* parentWidget,
+    const QString& serviceName,
+    const QString& settingsPathText)
 {
-    QMessageBox::information(
-        parentWidget,
-        QStringLiteral("在线扫描 API Key 未配置"),
-        QStringLiteral("%1 API Key 为空。\n\n请在“设置 -> 在线扫描”中填写 API Key，保存后重新上传文件。").arg(serviceName));
+    // settingsHost：能打开在线扫描设置页的主窗口；找不到时提示框只保留文字说明。
+    QWidget* const settingsHost = findOnlineScanSettingsHost(parentWidget);
+    // settingsHostGuard：弹窗期间主窗口被销毁时自动置空，点击后不会访问已释放的窗口。
+    const QPointer<QWidget> settingsHostGuard(settingsHost);
+
+    // settingsPathLine：可选的设置文件路径行，便于确认 KSword 读的是哪一份设置。
+    const QString trimmedSettingsPath = settingsPathText.trimmed();
+    const QString settingsPathLine = trimmedSettingsPath.isEmpty()
+        ? QString()
+        : ks::i18n::sourceText(QStringLiteral("设置文件：%1"))
+            .arg(QDir::toNativeSeparators(trimmedSettingsPath));
+
+    // dialog：在线扫描统一的提示框，主题由全局消息框主题器接管。
+    QMessageBox dialog(parentWidget);
+    dialog.setIcon(QMessageBox::Information);
+    dialog.setWindowTitle(ks::i18n::sourceText(QStringLiteral("在线扫描 API Key 未配置")));
+
+    // 找不到主窗口：保留原来的文字说明，让用户自己去设置里填写。
+    if (settingsHost == nullptr)
+    {
+        QString fallbackText = ks::i18n::sourceText(QStringLiteral(
+            "%1 API Key 为空。\n\n请在“设置 -> 在线扫描”中填写 API Key，保存后重新上传文件。"))
+            .arg(serviceName);
+        if (!settingsPathLine.isEmpty())
+        {
+            fallbackText += QStringLiteral("\n\n") + settingsPathLine;
+        }
+        dialog.setText(fallbackText);
+        dialog.setStandardButtons(QMessageBox::Ok);
+        dialog.exec();
+        return;
+    }
+
+    // 找到主窗口：先说明发生了什么，再给出“打开设置”这一步。
+    dialog.setText(
+        ks::i18n::sourceText(QStringLiteral("还没有填写 %1 API Key，无法上传文件。")).arg(serviceName));
+    QString guideText = ks::i18n::sourceText(QStringLiteral(
+        "点“打开设置”填写 API Key 并保存，然后重新上传文件。"));
+    if (!settingsPathLine.isEmpty())
+    {
+        guideText += QStringLiteral("\n\n") + settingsPathLine;
+    }
+    dialog.setInformativeText(guideText);
+
+    // openSettingsButton/closeButton 作用：主动作是“打开设置”，Esc 只关闭提示。
+    QPushButton* const openSettingsButton = dialog.addButton(
+        ks::i18n::sourceText(QStringLiteral("打开设置")),
+        QMessageBox::AcceptRole);
+    QPushButton* const closeButton = dialog.addButton(
+        ks::i18n::sourceText(QStringLiteral("关闭")),
+        QMessageBox::RejectRole);
+    openSettingsButton->setToolTip(
+        ks::i18n::sourceText(QStringLiteral("打开设置窗口并切到“在线扫描”页")));
+    closeButton->setToolTip(
+        ks::i18n::sourceText(QStringLiteral("关闭提示，本次不上传文件")));
+    dialog.setDefaultButton(openSettingsButton);
+    dialog.setEscapeButton(closeButton);
+    dialog.exec();
+
+    // 用户选择打开设置：提示框关闭后再排队调用主窗口的槽，避免在模态循环里切换窗口。
+    if (dialog.clickedButton() != openSettingsButton)
+    {
+        return;
+    }
+    // invokeQueued：排队调用是否成功；主窗口在弹窗期间被销毁时 settingsHostGuard 已置空。
+    const bool invokeQueued = !settingsHostGuard.isNull()
+        && QMetaObject::invokeMethod(
+            settingsHostGuard.data(),
+            kOpenOnlineScanSettingsSlot,
+            Qt::QueuedConnection);
+    if (!invokeQueued)
+    {
+        // 排队失败时退回文字说明，用户仍能按原路径自己打开设置。
+        QMessageBox::information(
+            parentWidget,
+            ks::i18n::sourceText(QStringLiteral("在线扫描 API Key 未配置")),
+            ks::i18n::sourceText(QStringLiteral(
+                "%1 API Key 为空。\n\n请在“设置 -> 在线扫描”中填写 API Key，保存后重新上传文件。"))
+                .arg(serviceName));
+    }
 }
 
 bool ks::online_scan::confirmSampleUpload(
