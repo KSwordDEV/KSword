@@ -3,10 +3,16 @@
 // KernelPatchHookAuditTab.h
 // 作用：统一内核修改审计页声明——将 Inline Hook、IAT/EAT、SSDT、
 // ObjectType 方法指针和驱动完整性审计合并在一张表中按风险等级展示。
+// 实现分三个文件：KernelPatchHookAuditTab.cpp（界面、填表、筛选、跳转）、
+// KernelPatchHookAuditScan.cpp（后台子扫描）、KernelPatchHookAuditTab.Verdict.cpp（统一列表骨架）。
 
 #include <QWidget>
+#include <QDateTime>
+#include <QElapsedTimer>
 #include <QPersistentModelIndex>
+#include <QVector>
 #include "KernelServiceAuditUi.h"
+#include "../UI/VerdictPresentation.h"
 
 #include <atomic>
 #include <cstdint>
@@ -14,17 +20,20 @@
 #include <vector>
 
 class QComboBox;
-class QLabel;
 class QLineEdit;
 class QPoint;
 class QPushButton;
 class QShowEvent;
 class QTableWidget;
 class QTimer;
+class QVBoxLayout;
 
 namespace ks::ui
 {
+    class CollectionSummaryLine;
     class InlineProgressStrip;
+    class ResultFilterBar;
+    class VerdictGuidanceStrip;
 }
 
 // KernelPatchHookAuditTab — 统一内核修改审计页。
@@ -44,11 +53,36 @@ public:
     // 析构：通知后台线程尽快退出。
     ~KernelPatchHookAuditTab() override;
 
+    // applyVerdictFilter：
+    // - 作用：带筛选跳转（KernelDock::applyNavigationFilter 的 "audit.unified"）切换判定筛选标签；
+    // - 调用方式：Dock 按 objectName "ksKernelPatchHookAuditTab" 找到本页再调用；
+    // - 入参 filterId：筛选 id（all / attention / notice / unverifiable）；
+    // - 返回：id 不认识时返回 false，且不清空搜索词与类别；认识时清空搜索词、类别回到“全部类别”，
+    //   再切换标签并重新筛选，切换成功返回 true；
+    // - 只筛选已有结果，从不启动审计。
+    bool applyVerdictFilter(const QString& filterId);
+
 protected:
-    // showEvent：首次显示时初始化状态提示文本。
+    // showEvent：首次绘制前消费本页主题绑定。
     void showEvent(QShowEvent* event) override;
 
 private:
+    // AuditColumn：结果表格逻辑列号；判定列追加在最后，显示时移到“类别”右侧。
+    enum AuditColumn : int
+    {
+        ColCategory = 0,    // 检测类别列。
+        ColModule,          // 模块列。
+        ColTarget,          // 目标标识列。
+        ColAddress,         // 当前地址列。
+        ColExpected,        // 期望地址列。
+        ColRisk,            // 风险等级列（Critical/Warning/Info 原文，导出时保留）。
+        ColCurrentBytes,    // 当前字节列。
+        ColBaselineBytes,   // 基线字节列。
+        ColDetail,          // 详情列。
+        ColVerdict,         // 判定列（统一判定等级）。
+        ColCount
+    };
+
     // AuditEntry — 统一审计结果条目。
     // 不同检测类型的发现被转化为统一格式在同一张表中展示。
     struct AuditEntry
@@ -62,6 +96,10 @@ private:
         QString detail;                 // detail：补充说明。
         QString currentBytes;           // currentBytes：当前字节十六进制（如适用）。
         QString baselineBytes;          // baselineBytes：基线字节十六进制（如适用）。
+        std::uint32_t hookStatus = 0;   // hookStatus：Inline/IAT/EAT 行的 KSWORD_ARK_KERNEL_HOOK_STATUS_*，其它类别为 0。
+        std::uint32_t riskFlags = 0;    // riskFlags：ObjectType/驱动完整性行的 KSWORD_ARK_DRIVER_INTEGRITY_RISK_*，其它类别为 0。
+        ks::kernel::audit::Ownership ownership = ks::kernel::audit::Ownership::Unknown; // ownership：SSDT/ShadowSSDT 行的服务归属。
+        ks::ui::VerdictLevel verdictLevel = ks::ui::VerdictLevel::NotChecked; // verdictLevel：后台线程按原始字段算出的统一判定。
     };
 
     // RowJumpPlan — 右键菜单或双击时冻结的一行跳转信息。
@@ -108,7 +146,43 @@ private:
     void populateTable();
     void applyFilter(bool allowDeferred = true);
 
-    // --- 各子扫描函数（static，不访问成员，可在后台线程安全调用）---
+    // ---- 判定骨架（实现在 KernelPatchHookAuditTab.Verdict.cpp）----
+
+    // verdictLevelForEntry：
+    // - 作用：按条目原始字段算统一判定等级（风险列为 Critical 的行恒为高危，保证需关注包含全部 Critical）；
+    // - 调用方式：后台线程在全部子扫描结束后对每条结果调用一次；纯函数，不读主题与语言；
+    // - 入参 entry：审计条目；返回：判定等级。
+    static ks::ui::VerdictLevel verdictLevelForEntry(const AuditEntry& entry);
+    // createVerdictFilterBar：
+    // - 作用：创建判定筛选标签（全部 / 需关注 / 提示 / 无法检查），连接筛选变化到 applyFilter；
+    // - 调用方式：initializeUi 搭筛选行时调用一次；返回：筛选标签控件，父对象为本页。
+    QWidget* createVerdictFilterBar();
+    // installVerdictPanels：
+    // - 作用：给判定列装着色文字委托、移动显示位置、挂主题切换重新着色，并在表格下方加入说明条与摘要行；
+    // - 调用方式：initializeUi 在结果表加入根布局之后调用一次；入参 rootLayout：本页根布局。
+    void installVerdictPanels(QVBoxLayout* rootLayout);
+    // applyEntryVerdict：
+    // - 作用：写一行的判定单元格与整行判定底色；
+    // - 调用方式：populateTable 在关闭排序、填完该行后调用；入参 tableRow：行号；entry：该行条目。
+    void applyEntryVerdict(int tableRow, const AuditEntry& entry);
+    // verdictFilterActive：当前判定标签是否在筛选（不是“全部”）；applyFilter 计入“筛选生效”状态。
+    bool verdictFilterActive() const;
+    // verdictRowVisible：
+    // - 作用：判断某行是否属于当前判定标签；入参 tableRow：行号；返回 true 表示接受。
+    bool verdictRowVisible(int tableRow) const;
+    // refreshVerdictSummary：
+    // - 作用：刷新标签计数（类别下拉框范围内全部行，不受文字搜索影响）与页底采集摘要行；
+    // - 调用方式：initializeUi 末尾（首帧计数为 0）、applyFilter 末尾、审计开始与阶段完成时调用；
+    //   审计进行中摘要行附带 m_stageSummaryText 的阶段文字。
+    void refreshVerdictSummary();
+    // refreshVerdictGuidance：按当前选中行刷新“原因 / 建议”说明条；选中变化与重新填表后调用。
+    void refreshVerdictGuidance();
+    // entryForRow：
+    // - 作用：按表格行号取回与该行显示一致的条目（第 0 列下标 + “目标”“当前地址”两列核对）；
+    // - 返回：条目指针；行号无效或表格与数据不一致时返回 nullptr；下一次结果提交后失效。
+    const AuditEntry* entryForRow(int tableRow) const;
+
+    // --- 各子扫描函数（static，不访问成员，可在后台线程安全调用；实现在 KernelPatchHookAuditScan.cpp）---
 
     // scanInlineHooks：扫描 Inline Hook，可疑项追加到 out。
     static void scanInlineHooks(
@@ -150,14 +224,15 @@ private:
     static int riskSortKey(const QString& risk);
 
     // --- UI 控件 ---
-    QLabel* m_statusLabel = nullptr;            // m_statusLabel：扫描状态文字。
-    QLabel* m_summaryLabel = nullptr;           // m_summaryLabel：汇总计数。
     QLineEdit* m_filterEdit = nullptr;          // m_filterEdit：文本过滤输入。
-    QComboBox* m_riskFilterCombo = nullptr;     // m_riskFilterCombo：风险等级过滤。
     QComboBox* m_categoryFilterCombo = nullptr; // m_categoryFilterCombo：类别过滤。
     QPushButton* m_scanButton = nullptr;        // m_scanButton：开始审计。
     QPushButton* m_cancelButton = nullptr;      // m_cancelButton：取消审计。
     QTableWidget* m_resultTable = nullptr;      // m_resultTable：统一结果表。
+    ks::ui::ResultFilterBar* m_verdictFilterBar = nullptr;   // m_verdictFilterBar：带计数的判定筛选标签（取代原风险下拉框）。
+    ks::ui::VerdictGuidanceStrip* m_guidanceStrip = nullptr; // m_guidanceStrip：选中结果行时的“原因 / 建议”说明条。
+    ks::ui::CollectionSummaryLine* m_summaryLine = nullptr;  // m_summaryLine：页底采集摘要行，本页唯一的采集状态显示。
+    QVector<ks::ui::VerdictCellFilter> m_verdictFilters;     // m_verdictFilters：与筛选标签一一对应的判定单元格谓词。
 
     QTimer* m_filterTimer = nullptr;
     QPersistentModelIndex m_unfilteredSelection;
@@ -169,10 +244,16 @@ private:
     // --- 数据 ---
     std::vector<AuditEntry> m_allEntries;       // m_allEntries：全量审计结果。
     std::shared_ptr<std::atomic_bool> m_cancelFlag; // m_cancelFlag：后台取消标志。
-    bool m_firstShown = false;                  // m_firstShown：首次显示标记。
     bool m_scanning = false;                    // m_scanning：扫描进行中标记。
+    bool m_hasResult = false;                   // m_hasResult：是否已完成过至少一轮审计（含取消与部分失败）。
+    bool m_lastCancelled = false;               // m_lastCancelled：最近一轮是否被取消。
+    std::vector<ks::kernel::audit::QueryIssue> m_lastIssues; // m_lastIssues：最近一轮的查询失败与覆盖缺口。
+    QDateTime m_sampledAt;                      // m_sampledAt：最近一轮审计完成的时间。
+    qint64 m_lastElapsedMs = -1;                // m_lastElapsedMs：最近一轮审计耗时毫秒，未知时为 -1。
+    QElapsedTimer m_auditTimer;                 // m_auditTimer：本轮审计计时器，开始审计时启动。
 
     // --- 页内进度 ---
     ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：状态行下方的阶段进度行，跨多次审计复用。
     std::vector<int> m_stageFindingCounts;      // m_stageFindingCounts：已完成子扫描各自的可疑项数量，下标即阶段序号，-1 表示该阶段未跑完。
+    QString m_stageSummaryText;                 // m_stageSummaryText：扫描中摘要行附带的阶段文字（已翻译，如“已完成：Inline Hook 发现 3 项”），开始审计时清空。
 };

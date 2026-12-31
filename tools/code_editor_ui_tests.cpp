@@ -413,6 +413,48 @@ namespace
             "readonly streaming logs preserve append order and bounded-document semantics");
     }
 
+    // 模拟大文件分段载入中断。必须保留原文档本身，重新写回文本无法还原编辑历史。
+    void checkInterruptedOpenHistory()
+    {
+        CodeTextEdit editor;
+        editor.setPlainText(QStringLiteral("before\u00a0open"));
+        editor.moveCursor(QTextCursor::End);
+        editor.insertPlainText(QStringLiteral("!"));
+        editor.document()->setModified(false);
+        editor.insertPlainText(QStringLiteral("?"));
+        editor.undo();
+        const QPointer<QTextDocument> original = editor.document();
+        require(original->isUndoAvailable() && original->isRedoAvailable(), "test starts with both history stacks");
+
+        {
+            CodeTextEdit::InactiveDocument saved;
+            editor.exchangeLoadDocument(saved);
+            require(original && editor.document() != original.data() && editor.document()->isEmpty(),
+                "loading into another empty document retains the original");
+            editor.document()->setUndoRedoEnabled(false);
+            editor.insertPlainText(QStringLiteral("partial load"));
+            editor.document()->setUndoRedoEnabled(true);
+            editor.exchangeLoadDocument(saved);
+        }
+        flushEvents();
+        require(editor.document() == original.data() && !original->isModified()
+            && original->toRawText() == QStringLiteral("before\u00a0open!"), "cancel restores the same unmodified document");
+        editor.redo();
+        require(original->toRawText() == QStringLiteral("before\u00a0open!?"), "redo survives canceled open");
+        editor.undo();
+        editor.undo();
+        require(original->toRawText() == QStringLiteral("before\u00a0open"), "undo survives canceled open");
+
+        {
+            CodeTextEdit::InactiveDocument saved;
+            editor.exchangeLoadDocument(saved);
+            editor.setPlainText(QStringLiteral("replacement"));
+        }
+        flushEvents();
+        require(!original && !editor.document()->isUndoAvailable() && !editor.document()->isRedoAvailable()
+            && editor.toPlainText() == QStringLiteral("replacement"), "a committed load releases the previous document");
+    }
+
     void checkOwnedFileSessions()
     {
         QTemporaryDir fixtures(QDir(outputDirectory).filePath(QStringLiteral("owned-files-XXXXXX")));
@@ -601,6 +643,7 @@ int main(int argc, char** argv)
     std::cerr << "Syntax/theme/streaming checks\n";
     checkSyntaxThemeAndStreaming();
     std::cerr << "File session checks\n";
+    checkInterruptedOpenHistory();
     checkOwnedFileSessions();
     std::cerr << "Compact single-line checks\n";
     checkCompactSingleLine();

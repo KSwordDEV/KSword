@@ -603,3 +603,5 @@ KSword 主程序位于 `Ksword5.1/Ksword5.1`（Qt 6.9.3 Widgets + Qt Advanced Do
 - 动作结果要显示在触发它的页面，只写日志等于没有反馈。查询被上限截断、缺少前提或部分无法比对时，状态行用警告色写明原因和下一步。
 - 提示只写代码真正保证的后果：即时写入模式下不能写“已暂存”，只记得最近一次文件时不能承诺“可删除”。
 - 菜单分组标题用禁用的菜单项；`QMenu::addSection` 的文字在本项目样式下画不出来。
+- 改带键文字时先看取文函数：`kernelText`/`driverText` 走 `contextText`，英文只读语言包的 `context_translations`；同一个键写进 `translations` 不会生效，审计也不报错。改完核对代码原文、zh-CN 与 en-US 的占位符是否一致，占位符变多而英文没更新时，新增的数值会直接丢失。
+- `FlowLayout::insertWidget(index, widget)` 用于往已建好的换行工具行中间插入筛选标签。

@@ -18,6 +18,7 @@
 #include "../UI/MemoryWorkbench/WorkbenchContinuation.h"
 #include "MemoryAccessBackend.h" // 访问后端枚举与 DDMA 会话：按值出现在成员与返回类型里。
 #include "TamperDetectionPage.h" // ksword::memory_dock::TamperDetectionPage：按值出现在成员指针与模块同步调用里。
+#include "MemoryEvidenceVerdict.h" // ksword::memory_dock::EvidenceVerdictState：三个证据页的判定骨架状态，按值出现在成员里。
 
 #include "../UI/PageNavigationCatalog.h"
 #include <QVector>     // QVector：保存反汇编解码结果行。
@@ -176,6 +177,8 @@ public:
     static ks::ui::PageNavigationCatalog navigationCatalog(const MemoryDock* existing = nullptr,
         bool includeColdSearchBody = true);
     QWidget* activateNavigationDescriptor(const QString& id);
+    // applyNavigationFilter：带筛选跳转到三个证据页时切换判定筛选；必须公开，导航注册按 requires 自动检测（实现在 MemoryDock.EvidenceVerdict.cpp）。
+    bool applyNavigationFilter(const QString& pageId, const QString& filterId);
     std::function<void(const QString&)> openPoolModuleDetails;
 
 protected:
@@ -311,6 +314,7 @@ public:
         bool locked = false;                // WorkingSet 是否锁定。
         bool largePage = false;             // WorkingSet 是否大页。
         bool bad = false;                   // WorkingSet 是否坏页。
+        bool workingSetOk = false;          // QueryWorkingSetEx 是否成功：区分“页未驻留”与“查询失败”。
         QString mappedFilePath;             // 映射文件路径。
         QString riskText;                   // 风险摘要。
         QString detailText;                 // 详情文本。
@@ -529,7 +533,7 @@ private:
         std::shared_ptr<const std::vector<ProcessEntry>> processes;
         std::shared_ptr<const std::vector<ModuleEntry>> modules;
         std::shared_ptr<const std::vector<RegionEntry>> regions;
-        QString filter, languageId, statusTemplate;
+        QString filter, languageId, statusTemplate, verdictFilter; // verdictFilter：证据页当前判定筛选 id，参与 sameCoreRequest 比较。
         ks::i18n::SourceTextSnapshot language;
         std::uint32_t pid = 0;
         std::uint64_t target = 0, localeGeneration = 0;
@@ -1051,9 +1055,7 @@ private:
 
     QWidget* m_tabKernelExecutableMemory = nullptr;    // Tab7 页面容器。
     QPushButton* m_kernelExecutableRefreshButton = nullptr; // 刷新按钮。
-    QCheckBox* m_kernelExecutableRiskOnlyCheck = nullptr;   // 仅风险项过滤。
     QLineEdit* m_kernelExecutableModuleFilterEdit = nullptr; // 模块路径过滤输入框。
-    QLabel* m_kernelExecutableStatusLabel = nullptr;         // 刷新状态标签。
     MemoryTableView* m_kernelExecutableTable = nullptr;         // 可执行页扫描表。
     ks::ui::StructuredFieldView* m_kernelExecutableDetailEditor = nullptr; // 详情编辑器。
 
@@ -1063,13 +1065,11 @@ private:
 
     QWidget* m_tabKernelMemoryEvidence = nullptr;            // Tab8 页面容器。
     QPushButton* m_kernelMemoryEvidenceRefreshButton = nullptr; // 内核内存证据刷新按钮。
-    QCheckBox* m_kernelMemoryEvidenceRiskOnlyCheck = nullptr; // 仅显示 riskFlags 非零记录。
     QCheckBox* m_kernelMemoryEvidenceIncludeNonModuleCheck = nullptr; // 是否显式包含非模块执行范围扫描。
     QLineEdit* m_kernelMemoryEvidenceFilterEdit = nullptr;   // Owner/detail 本地过滤框。
     QLineEdit* m_kernelMemoryEvidenceStartEdit = nullptr;    // 非模块扫描起始地址。
     QLineEdit* m_kernelMemoryEvidenceEndEdit = nullptr;      // 非模块扫描结束地址。
     QSpinBox* m_kernelMemoryEvidenceMaxRowsSpin = nullptr;   // 单次最大返回行数。
-    QLabel* m_kernelMemoryEvidenceStatusLabel = nullptr;     // 查询状态标签。
     MemoryTableView* m_kernelMemoryEvidenceTable = nullptr;     // 证据结果表格。
     ks::ui::StructuredFieldView* m_kernelMemoryEvidenceDetailEditor = nullptr; // 证据详情编辑器。
 
@@ -1093,15 +1093,15 @@ private:
 
     QWidget* m_tabProcessMemoryEvidence = nullptr;              // Tab10 页面容器。
     QPushButton* m_processMemoryEvidenceRefreshButton = nullptr; // 刷新按钮。
-    QCheckBox* m_processMemoryEvidenceRiskOnlyCheck = nullptr;    // 仅风险项过滤。
     QCheckBox* m_processMemoryEvidenceImageOnlyCheck = nullptr;   // 仅映像区域。
     QLineEdit* m_processMemoryEvidenceStartEdit = nullptr;        // 起始地址。
     QLineEdit* m_processMemoryEvidenceEndEdit = nullptr;          // 结束地址。
     QLineEdit* m_processMemoryEvidenceFilterEdit = nullptr;       // 文本过滤。
     QSpinBox* m_processMemoryEvidenceMaxRowsSpin = nullptr;       // 最大行数。
-    QLabel* m_processMemoryEvidenceStatusLabel = nullptr;         // 状态标签。
     MemoryTableView* m_processMemoryEvidenceTable = nullptr;         // 证据结果表。
     ks::ui::StructuredFieldView* m_processMemoryEvidenceDetailEditor = nullptr; // 详情编辑器。
+    std::array<ksword::memory_dock::EvidenceVerdictState, ksword::memory_dock::kEvidencePageCount> m_evidenceVerdict{}; // 三个证据页（下标见 EvidencePage）的筛选条、摘要行、说明条与结果事实。
+    friend class ksword::memory_dock::EvidenceVerdictPanel; // 判定骨架胶水（MemoryDock.EvidenceVerdict.cpp）直接读写上面三页的缓存与控件。
 
     // ========================================================
     // Tab11：系统内存审计

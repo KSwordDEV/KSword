@@ -23,6 +23,7 @@ metadata:
 - startup：all/attention/untrusted/hidden/image_hijack。
 - driver/kernel_modules：all/attention/invalid_signature/suspicious_evidence/unverifiable。
 - monitor/ark-risk：all/attention/cross_view/hooks/callbacks/driver_integrity/memory（2026-12-30 第 2 轮）。默认“需关注”=老“仅高风险”（评分≥50）同一批行。
+- 第 5 轮新接（每页都收 all/attention，多数收 unverifiable）：service/service.general：hidden/untrusted/unsigned；driver/integrity：flagged；driver/module_cross_view：mismatch；process/cross_view：anomaly（默认）；process/deep_detection：differences；kernel/audit.inline：unresolved/disk_diff；audit.iat：import_redirect/export_redirect；audit.callbacks：unresolved；object.procedures：hidden_hook；audit.unified：notice；memory 三页：risk_items（默认）及 writable_exec/code_page、rwx/nonmodule_exec、private_exec。目前只有首页传筛选 id，这些新 id 还没有调用方。
 新列表页接骨架照这几个 `*.Verdict.cpp` 抄。“隐藏”作名词时用语境词条 `verdict.hidden`（源串“隐藏”英文是动词 Hide）。
 
 **风险中心与首页共用一份快照**（第 2 轮）：评分/判定/分组/筛选/合并规则在 `shared/evidence/ArkRiskScore`（测试 `KswordARKLightTests/ArkRiskScoreTests.cpp`）；快照仓在 `MonitorDock/MonitorDock.ArkRiskSnapshot.cpp`（泄漏单例，按发布序号取最新，取消的一轮只覆盖采到的分组）；页面骨架在 `MonitorDock.ArkRiskVerdict.cpp`。首页无驱动时发布 `driverUnavailable` 空快照，不触发全局 R0 弹框。阈值只在 ArkRiskScore.h（高危 70、可疑 50），别在页面里再写 50/70。三个新补的风险位（类映像内存、私有可执行、PID 字段不一致）只给“提示”、0 分，等用户实测读数再决定是否计入需关注。
@@ -40,9 +41,18 @@ ASR 规则名统一用 `MiscDock/ApplicationControlAsrCatalog.h` 的微软官方
 - 持久化内容管理器：工具菜单“后台任务”正下方（`ksMenuPersistenceManagerAction`），`UI/PersistenceManager*` + Qt-free 的 `ksword/persist/`（清单 → 定位 → 只读探测 → 扫描 → 删除/退出时删除）。**新增任何会在本机留下东西的写入点（QSettings、注册表、AppData/Temp/exe 目录文件、服务、证书、计划任务、ETW 会话、Run 键等），必须同步加进 `persist_catalog*.cpp`**，否则用户看不到。删除只认清单允许根下、重新扫描复核过的那一份；文件只进回收站，失败不降级为永久删除；退出队列只在内存里，由 `main.cpp` 的 `ExitDeletionGuard`（在 `KswordApplication` 之前构造）执行，救援实例跳过。清单套件 `PersistCatalogTests` 在 KswordARKLightTests；CI 的 arklight 路径过滤已含 `ksword/persist/`。
 - 共享组件新增：`confirmDestructiveAction(QWidget*, const DestructiveConfirmRequest&)`（不记住选择的重载）；表格属性 `ksword_table_export_disabled` 让共享右键菜单不出现“导出”。
 
+**第 5 轮：骨架第一批铺开 11 页（2026-12-30，未编译）**：
+- 共享接口（新页照抄）：`UI/VerdictTableSupport`（`ApplyVerdictCell`、`ApplyVerdictRowTint`、`InstallVerdictRowTintRefresh`、`CountVerdictCellFilters`、`VerdictRowMatchesFilter`、给自定义模型用的 `VerdictRowRoleData`）；`VerdictPresentation` 的 `VerdictCellFilter` 谓词（`MakeAll/Attention/LevelVerdictCellFilter`）；`UI/VerdictAdapters`（ArkRiskVerdict→VerdictLevel，与风险中心同表）；`integrity::verdictLevelOf(flags[, confidence])`（Tier 高危位仍为高危，带置信度时与 ArkRiskScore 取更严重者）。
+- `KernelResultTable`：`setVerdictColumn/setVerdictFilters/setCurrentVerdictFilter` + `projectionPublished` 回调；行在工作线程由工厂建，**底色只能在 `Model::data` 绘制时求值**，工作线程里不许碰主题函数。MemoryDock 的 `CoreReadOnlyModel` 同理（`extraCell` 在 GUI 线程、`extraMatches` 在工作线程）。
+- 超过 1000 行的 Dock 头文件（DriverDock.h、ProcessDock.h、KernelDock.h、MemoryDock.h）都是靠“一个 friend/嵌套辅助类 + 一个 shared_ptr 状态成员”净零接入的：`DriverIntegrityVerdictPages`、`ProcessDock::VerdictPages`、`KernelDockVerdictAccess`、`ksword::memory_dock::EvidenceVerdictPanel`。再接新页沿用这些类，别往头文件里加成员。
+- KernelDock 的 `applyNavigationFilter` 在 `KernelDock.NavigationFilter.cpp`，按 objectName `ksKernelObjectTypeProcedureTab`/`ksKernelPatchHookAuditTab` 转发到页签的 `applyVerdictFilter`；ObjectType 页在惰性页里，没建好时筛选会被丢掉（目前没有调用方传它）。
+- 列表页引导按筛选标签控件地址登记（一个 Dock 里可有多条），从当前可见的那条开始。
+- 已知口径差：OWNER_MISMATCH 单独、DEVICE_LOOP/ATTACHED_LOOP、CROSS_DRIVER_ATTACH、DESCRIPTOR_INVALID 在完整性页是高危，风险中心评分却是低风险；回调页把定位行降为提示、R0 SUSPICIOUS 提为可疑，与风险中心“内核回调”计数不同。改 ArkRiskScore 要用户决定并先有读数。
+- 刻意不做：线程列表、Minifilter 树判定（树页签当前时隐藏筛选条）、驱动›驱动服务、FastIo（仍用 tierOf，同 Dock 内暂不一致）。
+
 **约束（用户明确要求）**：不挪 Dock/页签、首页不拆内页签；“实验室”只在目录和搜索里成组；杂项只改了默认选中页（→扫描器）。见 [[ksword-ui-architecture]]。
 
 **Why:** 老用户肌肉记忆优先；新用户靠常驻目录和首次引导上手，引导不能变成常驻“牛皮藓”。
 **How to apply:** 新增页要进目录就改 `UI/FeatureCatalog.cpp` 精选表并写 summary；新列表页的判定筛选沿用上面的 id 命名并实现 `applyNavigationFilter`；新的耗时操作用 InlineProgressStrip，能安全停的才给取消。
 
-**未做（后续）**：其余约 55 页逐页接骨架（先给 `integrity::Tier`/ResultColors 做 VerdictLevel 适配）。已知遗留：历史快照行的签名文字“历史快照”被判成“无法检查”；检测行按 PID 匹配时整行标红但判定列可能写“可信”。另有首页网络类、阶段 4 演示快照、列表页引导单独重放入口。编译只靠 CI 验证，GUI 未实机验收（用户自测）。
+**未做（后续）**：其余约 40 页逐页接骨架（适配层第 5 轮已做好）。已知遗留：历史快照行的签名文字“历史快照”被判成“无法检查”；检测行按 PID 匹配时整行标红但判定列可能写“可信”。另有首页网络类、阶段 4 演示快照、列表页引导单独重放入口。编译只靠 CI 验证，GUI 未实机验收（用户自测）。

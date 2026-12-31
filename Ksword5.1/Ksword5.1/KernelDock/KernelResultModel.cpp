@@ -6,6 +6,7 @@
 #include "../UI/TableHeaderSortingSupport.h"
 #include "../theme.h"
 #include "../UI/UiCommitCoordinator.h"
+#include <QBrush>
 #include <QItemSelectionModel>
 #include <QScrollBar>
 #include <QLineEdit>
@@ -36,6 +37,8 @@ public:
     std::shared_ptr<const KernelResultProjection> values;
     std::vector<std::unique_ptr<QTableWidgetItem>> headers;
     std::function<void(int, Qt::SortOrder)> sortRequest;
+    // verdictColumn：判定列逻辑列号（-1 表示没有判定列）；data() 据此在界面线程给整行返回判定淡底色。
+    int verdictColumn = -1;
     int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() || !values ? 0 : static_cast<int>(values->order.size()); }
     int columnCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : static_cast<int>(headers.size()); }
     QTableWidgetItem* item(int row, int column) const
@@ -44,7 +47,22 @@ public:
         return values->source->rows[values->order[row]][column].get();
     }
     QVariant data(const QModelIndex& index, int role) const override
-    { const auto* cell = item(index.row(), index.column()); return index.isValid() && cell ? cell->data(role) : QVariant{}; }
+    {
+        // 判定淡底色：设置了判定列时，背景角色按该行判定单元格的等级在绘制时取当前主题颜色；
+        // 只有高危/可疑着色，其它行沿用单元格自己的底色（如分隔行的浅底），主题切换后随重绘自动更新。
+        // 这里运行在界面线程，工作线程上的行工厂不写判定底色。
+        if (role == Qt::BackgroundRole && verdictColumn >= 0 && index.isValid())
+        {
+            // rowTint：该行判定等级对应的当前主题底色；无效表示该行不着判定底色。
+            const QColor rowTint = ks::ui::VerdictRowTint(ks::ui::VerdictLevelOfCell(item(index.row(), verdictColumn)));
+            if (rowTint.isValid())
+            {
+                return QVariant(QBrush(rowTint));
+            }
+        }
+        const auto* cell = item(index.row(), index.column());
+        return index.isValid() && cell ? cell->data(role) : QVariant{};
+    }
     Qt::ItemFlags flags(const QModelIndex& index) const override
     { const auto* cell = item(index.row(), index.column()); return cell ? cell->flags() : Qt::NoItemFlags; }
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override
@@ -89,6 +107,12 @@ struct KernelResultTable::State
     Qt::SortOrder sortOrder = Qt::AscendingOrder;
     quint64 revision = 0, content = 0, acceptedContent = 0;
     bool dirty = true, forceDisabled = false, locked = false;
+    // verdictFilters：页面的全部判定筛选（谓词只按值捕获，每次 request 复制一份交给工作线程）。
+    QVector<ks::ui::VerdictCellFilter> verdictFilters;
+    // verdictFilterId：当前判定筛选 id；为空或找不到时按“全部”处理。
+    QString verdictFilterId;
+    // verdictColumn：判定列逻辑列号（-1 表示没有判定列），工作线程按它读取判定单元格。
+    int verdictColumn = -1;
 };
 KernelResultTable::KernelResultTable(QWidget* parent) : TableActionTableView(parent), m_values(new Model(this)), m_state(std::make_unique<State>())
 {
@@ -141,6 +165,66 @@ void KernelResultTable::prepare(std::size_t rows, Factory factory, QString query
 }
 void KernelResultTable::setFilterEdit(QLineEdit* edit) { m_state->filterEdit = edit; }
 void KernelResultTable::filter(QString query) { m_state->query = std::move(query); request(); }
+
+void KernelResultTable::setVerdictColumn(const int column)
+{
+    // 输入：判定列逻辑列号（负数表示没有判定列）。
+    // 处理：同时记到模型（界面线程绘制判定底色）与状态（下次 request 的工作线程计数），立即重绘一次。
+    // 返回：无；计数要等下一次投影发布才更新。
+    const int normalizedColumn = column >= 0 ? column : -1; // normalizedColumn：规范后的判定列。
+    m_values->verdictColumn = normalizedColumn;
+    m_state->verdictColumn = normalizedColumn;
+    viewport()->update();
+}
+
+int KernelResultTable::verdictColumn() const
+{
+    // 输入：无。返回：当前判定列，未设置时为 -1。
+    return m_state->verdictColumn;
+}
+
+void KernelResultTable::setVerdictFilters(QVector<ks::ui::VerdictCellFilter> filters)
+{
+    // 输入：页面的全部判定筛选。
+    // 处理：只保存到状态，下一次 request 复制给工作线程；不在这里触发投影。
+    // 返回：无。
+    m_state->verdictFilters = std::move(filters);
+}
+
+void KernelResultTable::setCurrentVerdictFilter(const QString& id)
+{
+    // 输入：要切换到的判定筛选 id。
+    // 处理：保存后重新投影；源表已发布过时只重算筛选、计数与排序，不重新跑行工厂；
+    //       第一次 prepare 之前没有行工厂也没有源表，request 直接返回，只保存 id。
+    // 返回：无。
+    m_state->verdictFilterId = id;
+    request();
+}
+
+QString KernelResultTable::currentVerdictFilter() const
+{
+    // 输入：无。返回：当前判定筛选 id。
+    return m_state->verdictFilterId;
+}
+
+QHash<QString, int> KernelResultTable::verdictFilterCounts() const
+{
+    // 输入：无。返回：最近一次发布的各筛选计数；第一次发布前为空表。
+    return m_values->values ? m_values->values->filterCounts : QHash<QString, int>();
+}
+
+int KernelResultTable::acceptedRowCount() const
+{
+    // 输入：无。返回：最近一次发布时同时通过文字搜索与判定筛选的数据行数；第一次发布前为 0。
+    return m_values->values ? m_values->values->acceptedRows : 0;
+}
+
+int KernelResultTable::sourceRowCount() const
+{
+    // 输入：无。返回：最近一次发布的源表数据行总数（分隔行不计）；第一次发布前为 0。
+    return m_values->values ? m_values->values->dataRows : 0;
+}
+
 void KernelResultTable::request()
 {
     auto& state = *m_state;
@@ -163,11 +247,21 @@ void KernelResultTable::request()
         Qt::SortOrder order;
         QString query;
         std::shared_ptr<const KernelResultProjection> previous;
+        // filters：判定筛选的副本（谓词只按值捕获），工作线程只读。
+        QVector<ks::ui::VerdictCellFilter> filters;
+        // filterId：当前判定筛选 id。
+        QString filterId;
+        // verdictColumn：判定列逻辑列号（-1 表示没有判定列）。
+        int verdictColumn = -1;
     };
     Request input{state.dirty ? state.factory : Factory{}, state.source,
         ks::i18n::LanguageManager::instance().sourceTextSnapshot(), ksword::kernel_dock_internal::ResultColors::capture(), state.count, columnCount(), state.searchRole,
         state.sortColumn, state.sortOrder, state.query,
         state.content == state.acceptedContent ? m_values->values : std::shared_ptr<const KernelResultProjection>{}};
+    // 判定筛选：复制筛选定义、当前筛选 id 与判定列，工作线程只读这份副本。
+    input.filters = state.verdictFilters;
+    input.filterId = state.verdictFilterId;
+    input.verdictColumn = state.verdictColumn;
     state.operation->submit<Request, std::shared_ptr<const KernelResultProjection>>(std::move(input),
         [](const Request& input, const ks::ui::AsyncOperationToken& token) {
             ksword::kernel_dock_internal::ResultTextScope scope(input.texts);
@@ -183,16 +277,47 @@ void KernelResultTable::request()
             auto result = std::make_shared<KernelResultProjection>(); result->source = std::move(source);
             result->language = input.texts.languageId();
             result->order.reserve(static_cast<qsizetype>(result->source->rows.size()));
+            // currentFilter：当前判定筛选；id 为空或找不到时为空指针，按“全部”处理。
+            const ks::ui::VerdictCellFilter* currentFilter = ks::ui::FindVerdictCellFilter(input.filters, input.filterId);
+            // hasVerdictColumn：判定列是否落在源表列范围内；复用的源表不会重新跑行工厂，所以按源表列数判断。
+            const bool hasVerdictColumn = input.verdictColumn >= 0 && input.verdictColumn < result->source->columns;
+            // 每个筛选的计数先置 0，筛选标签对没有命中的筛选也显示 0。
+            for (const ks::ui::VerdictCellFilter& verdictFilter : input.filters)
+            {
+                result->filterCounts.insert(verdictFilter.id, 0);
+            }
             bool deferredMatch = false;
             for (int row = 0; row < static_cast<int>(result->source->rows.size()); ++row)
             {
                 if ((row & 127) == 0 && token.isCanceled()) return std::shared_ptr<const KernelResultProjection>{};
                 result->order.push_back(row);
                 if (row == result->source->separator) continue;
+                // verdictCell：本行的判定单元格；没有判定列时为空，谓词按“未检查”判断。
+                const QTableWidgetItem* verdictCell = hasVerdictColumn
+                    ? result->source->rows[row][input.verdictColumn].get()
+                    : nullptr;
+                // 计数覆盖整张源表的数据行，不受文字搜索影响（分隔行已在上面跳过）。
+                ++result->dataRows;
+                for (const ks::ui::VerdictCellFilter& verdictFilter : input.filters)
+                {
+                    if (!verdictFilter.accepts || verdictFilter.accepts(verdictCell))
+                    {
+                        ++result->filterCounts[verdictFilter.id];
+                    }
+                }
                 const auto* first = result->source->rows[row][0].get();
                 bool match = input.query.isEmpty();
                 if (first && !match) for (const auto& field : first->data(input.role).toStringList())
                     if (field.contains(input.query, Qt::CaseInsensitive)) { match = true; break; }
+                // 文字匹配之外再叠加当前判定筛选；两者都通过的行才显示，并计入“显示 M 项”。
+                if (match && currentFilter != nullptr && currentFilter->accepts && !currentFilter->accepts(verdictCell))
+                {
+                    match = false;
+                }
+                if (match)
+                {
+                    ++result->acceptedRows;
+                }
                 if (!match) result->excluded.insert(row);
                 else if (result->source->separator >= 0 && row > result->source->separator) deferredMatch = true;
             }
@@ -270,6 +395,15 @@ void KernelResultTable::publish(std::shared_ptr<const KernelResultProjection> re
     if (!alive || revision != m_state->revision) return;
     auto ready = std::move(m_state->ready);
     if (ready) ready();
+    // 持久回调：每次投影成功发布后（一次性的 ready 之后）通知页面刷新筛选计数、摘要行与说明条。
+    // ready 可能销毁表格或发起新一轮投影：表格已销毁或已有更新的投影时不再通知，留给那一轮发布。
+    if (!alive || revision != m_state->revision) return;
+    // published：先复制一份再调用，回调里重新赋值 projectionPublished 也不会影响本次调用。
+    const std::function<void()> published = projectionPublished;
+    if (published)
+    {
+        published();
+    }
 }
 
 class KernelMinifilterTree::Model final : public QAbstractItemModel

@@ -1,8 +1,11 @@
 #include "IntegrityRiskPresentation.h"
 
+#include "VerdictPresentation.h"
+#include "VerdictTableSupport.h"
 #include "../ArkDriverClient/ArkDriverTypes.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../theme.h"
+#include "../../../shared/evidence/ArkRiskScore.h"
 
 #include <QBrush>
 #include <QColor>
@@ -40,6 +43,15 @@ namespace
     constexpr quint32 kHiddenHookBit =
         static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_HIDDEN_HOOK);
     constexpr quint32 kLayoutUnverifiedBit =
+        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_LAYOUT_UNVERIFIED);
+
+    // kUnverifiableMask：“这一项检查在本机做不了”的风险位集合（不可用、查询失败、DynData 缺失、截断、布局未验证）。
+    // 这些位只说明没有检查成功，不能当作证据；verdictLevelOf 只剩这些位时给出“无法检查”。
+    constexpr quint32 kUnverifiableMask =
+        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_UNAVAILABLE) |
+        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_QUERY_FAILED) |
+        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_DYNDATA_UNAVAILABLE) |
+        static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_TRUNCATED) |
         static_cast<quint32>(KSWORD_ARK_DRIVER_INTEGRITY_RISK_LAYOUT_UNVERIFIED);
 
     // kOrdinaryRiskBits：除 HIDDEN_HOOK 之外的全部已知位，按位值升序，也是风险文字里的出现顺序。
@@ -357,5 +369,96 @@ namespace ks::ui::integrity
             row,
             tierOf(riskFlags),
             riskFlags == 0U ? QString() : tooltipText(riskFlags));
+    }
+
+    // ---- 列表骨架接入用的判定接口（只增不改；tierOf/applyRowHighlight 保持原样）----
+
+    quint32 unverifiableRiskMask()
+    {
+        // 输入：无。处理：返回文件内常量。返回：“本机做不了这一项检查”的风险位集合。
+        return kUnverifiableMask;
+    }
+
+    VerdictLevel verdictLevelOf(const quint32 riskFlags)
+    {
+        // 输入：完整性风险位。
+        // 处理：按 0 → Danger 位 → 做不了以外的位 → 只剩做不了的位 的顺序判断；
+        //       Danger 位与 tierOf 共用 kDangerMask，老用户看到的红色行仍是高危。
+        // 返回：界面判定等级（纯函数，工作线程可调用）。
+        if (riskFlags == 0U)
+        {
+            return VerdictLevel::Trusted;
+        }
+        if ((riskFlags & kDangerMask) != 0U)
+        {
+            return VerdictLevel::Danger;
+        }
+        // 模块未解析、CPU 保护位关闭、方法指针落在核心模块外、未识别的残余位等：值得看一眼，归“提示”。
+        if ((riskFlags & ~kUnverifiableMask) != 0U)
+        {
+            return VerdictLevel::Notice;
+        }
+        // 只剩做不了的位：检查没有成功，归“无法检查”（不计入需关注）。
+        return VerdictLevel::Unverifiable;
+    }
+
+    VerdictLevel verdictLevelOf(const quint32 riskFlags, const quint32 confidence)
+    {
+        // 输入：完整性风险位与该行置信度。
+        // 处理：先按风险位分级，再用 shared/evidence 的统一评分判定（阈值只在 ArkRiskScore.h），
+        //       评分判定为高危/可疑时与风险位分级比较，取更严重的一个。
+        // 返回：界面判定等级（纯函数，工作线程可调用）。
+        const VerdictLevel flagLevel = verdictLevelOf(riskFlags); // flagLevel：只看风险位的分级。
+
+        // scoreVerdict：与风险中心同一套评分与判定（驱动完整性行没有状态行与提示位）。
+        const Ksword::Evidence::ArkRiskVerdict scoreVerdict = Ksword::Evidence::ClassifyArkRiskVerdict(
+            Ksword::Evidence::ArkDriverIntegrityRiskScore(riskFlags, confidence), false, 0U);
+
+        // scoreLevel：评分判定只在高危/可疑时参与比较；其余结论交给风险位分级（它更细，含“无法检查”）。
+        VerdictLevel scoreLevel = VerdictLevel::NotChecked;
+        if (scoreVerdict == Ksword::Evidence::ArkRiskVerdict::Danger)
+        {
+            scoreLevel = VerdictLevel::Danger;
+        }
+        else if (scoreVerdict == Ksword::Evidence::ArkRiskVerdict::Suspicious)
+        {
+            scoreLevel = VerdictLevel::Suspicious;
+        }
+        return VerdictSeverityRank(scoreLevel) > VerdictSeverityRank(flagLevel) ? scoreLevel : flagLevel;
+    }
+
+    void applyRiskVerdictRow(
+        QTableWidget* const table,
+        const int row,
+        const int verdictColumn,
+        const quint32 riskFlags,
+        const VerdictLevel level,
+        const QString& verdictText,
+        const QString& detailText)
+    {
+        // 输入：表格、行号、判定列、该行风险位、判定等级、已翻译的判定文字与可选悬停说明。
+        // 处理：写判定单元格、按等级设整行淡底色（只有高危/可疑着色），再统一每格的悬停说明；不改前景色。
+        // 返回：无。调用前请暂停表格排序，否则改到排序列会让行号失效。
+        if (table == nullptr || row < 0 || row >= table->rowCount())
+        {
+            return;
+        }
+
+        // rowToolTip：该行每个单元格的悬停说明；detailText 为空时用风险位说明，风险位为 0 时清空。
+        const QString rowToolTip = !detailText.isEmpty()
+            ? detailText
+            : (riskFlags == 0U ? QString() : tooltipText(riskFlags));
+        ApplyVerdictCell(table, row, verdictColumn, level, verdictText, rowToolTip);
+        ApplyVerdictRowTint(table, row, level);
+
+        // 统一悬停说明：值没变就不写，复用行上残留的旧说明会被替换或清空。
+        for (int column = 0; column < table->columnCount(); ++column)
+        {
+            QTableWidgetItem* const item = table->item(row, column); // item：该行第 column 列的单元格，可能为空。
+            if (item != nullptr && item->toolTip() != rowToolTip)
+            {
+                item->setToolTip(rowToolTip);
+            }
+        }
     }
 }

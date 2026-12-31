@@ -1,4 +1,6 @@
 #include "DriverDock.Internal.h"
+// 带筛选跳转到“驱动完整性”“Module Cross-View”两页时转交它们的共用骨架。
+#include "DriverDock.IntegrityVerdict.h"
 
 // ============================================================
 // DriverDock.ModuleVerdict.cpp
@@ -599,7 +601,19 @@ void DriverDock::refreshModuleActionFooter()
 
 bool DriverDock::applyNavigationFilter(const QString& pageId, const QString& filterId)
 {
-    // 只有“内核模块”页有判定筛选；其他页只完成跳转。
+    // 驱动完整性与 Module Cross-View 两页的判定筛选由共用骨架处理（DriverDock.IntegrityVerdict.cpp）：
+    // 两页没有页内搜索框，只切换筛选标签并刷新计数与摘要；不认识的 id 返回 false，页面保持原样。
+    if (pageId == QStringLiteral("integrity"))
+    {
+        return DriverIntegrityVerdictPages::applyNavigationFilter(
+            *this, DriverIntegrityVerdictPage::Integrity, filterId);
+    }
+    if (pageId == QStringLiteral("module_cross_view"))
+    {
+        return DriverIntegrityVerdictPages::applyNavigationFilter(
+            *this, DriverIntegrityVerdictPage::CrossView, filterId);
+    }
+    // 其余页里只有“内核模块”页有判定筛选；其他页只完成跳转。
     if (pageId != QStringLiteral("kernel_modules") || m_moduleVerdictFilterBar == nullptr)
     {
         return false;

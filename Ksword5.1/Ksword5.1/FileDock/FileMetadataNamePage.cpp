@@ -9,6 +9,11 @@
 // ============================================================
 
 #include "FileMetadataPages.h"
+#include "../Internationalization/LanguageManager.h"
+#include <QVariant>
+#include <QUuid>
+#include <algorithm>
+#include <array>
 
 #include "../UI/CodeTextEdit.h"
 #include "../UI/EnumValueCombo.h"
@@ -32,6 +37,40 @@ namespace ks::fileui
 {
     namespace
     {
+        static std::array<QString, 4> objectIdFieldNames()
+        {
+            return {QStringLiteral("对象 GUID"), QStringLiteral("原始卷 GUID"),
+                QStringLiteral("原始对象 GUID"), QStringLiteral("域 GUID")};
+        }
+
+        static void reorderNtfsGuid(QByteArray& bytes)
+        {
+            // Windows stores the first three GUID fields little endian and the
+            // final eight bytes in their original order.
+            std::reverse(bytes.begin(), bytes.begin() + 4);
+            std::reverse(bytes.begin() + 4, bytes.begin() + 6);
+            std::reverse(bytes.begin() + 6, bytes.begin() + 8);
+        }
+
+        static QString ntfsGuidText(QByteArray bytes)
+        {
+            Q_ASSERT(bytes.size() == 16);
+            reorderNtfsGuid(bytes);
+            return QUuid::fromRfc4122(bytes).toString(QUuid::WithoutBraces);
+        }
+
+        static QByteArray ntfsGuidBytes(QString text)
+        {
+            text = text.trimmed();
+            if (text.startsWith(QLatin1Char('{')) && text.endsWith(QLatin1Char('}'))) text = text.mid(1, text.size() - 2);
+            static const QRegularExpression guid(QStringLiteral(
+                "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"));
+            if (!guid.match(text).hasMatch()) return {};
+            QByteArray bytes = QUuid(text).toRfc4122();
+            reorderNtfsGuid(bytes);
+            return bytes;
+        }
+
         // 对象 ID 操作取值：与原下拉框的索引一致，保存时按此写入补丁。
         constexpr qint64 kObjectIdKeep = 0;   // kObjectIdKeep：不修改对象 ID。
         constexpr qint64 kObjectIdSet = 1;    // kObjectIdSet：写入下方填写的对象 ID。
@@ -115,6 +154,7 @@ namespace ks::fileui
             QStringLiteral("写入下方填写的对象 ID"));
         objectIdAction->addOption(kObjectIdRemove, QStringLiteral("删除 Object ID"),
             QStringLiteral("删除后快捷方式可能找不到移动后的文件"), true);
+        objectIdAction->addOption(3, QStringLiteral("设置 Object ID（GUID）"));
         objectIdAction->setValue(kObjectIdKeep);
         objectIdSection.form->addField(QStringLiteral("操作"), objectIdAction);
         // objectIdEdit：要写入的对象 ID 十六进制，仅“设置”时显示。
@@ -123,6 +163,22 @@ namespace ks::fileui
         ks::ui::ParameterFieldRow* objectIdValueRow = objectIdSection.form->addField(
             QStringLiteral("对象 ID 值"), objectIdEdit,
             QStringLiteral("64 字节时依次为对象 ID、出生卷、出生对象与域 ID"));
+
+        const auto guidNames = objectIdFieldNames();
+        std::array<QLineEdit*, 4> objectGuids{};
+        std::array<ks::ui::ParameterFieldRow*, 4> guidRows{};
+        auto* editExtendedId = new QCheckBox(QStringLiteral("同时修改扩展 GUID"), objectIdSection.form);
+        auto* extendedRow = objectIdSection.form->addWideField(editExtendedId,
+            QStringLiteral("若修改扩展数据，请填写全部三个扩展 GUID。"));
+        for (std::size_t i = 0; i < objectGuids.size(); ++i)
+        {
+            objectGuids[i] = new QLineEdit(objectIdSection.form);
+            objectGuids[i]->setMaxLength(38);
+            guidRows[i] = objectIdSection.form->addField(guidNames[i], objectGuids[i]);
+        }
+        auto* loadObjectId = new QPushButton(QStringLiteral("读取当前 Object ID"), objectIdSection.form);
+        loadObjectId->setEnabled(!batchMode);
+        objectIdSection.form->addWideField(loadObjectId);
 
         // ---------------- 分区 4：硬链接（仅单个目标可用） ----------------
         const MetadataSection linkSection = CreateMetadataSection(page,
@@ -157,7 +213,7 @@ namespace ks::fileui
         // refreshRows：按批量模式、两个勾选框与对象 ID 操作刷新各行可见性。
         const auto refreshRows = [batchMode, renameCheck, shortNameCheck, objectIdAction,
             renameCheckRow, renameRow, shortNameCheckRow, shortNameRow, nameBatchNote,
-            objectIdValueRow, hardLinksRow, linkBatchNote]()
+            objectIdValueRow, hardLinksRow, linkBatchNote, guidRows, extendedRow, editExtendedId]()
             {
                 renameCheckRow->setVisible(!batchMode);
                 renameRow->setVisible(!batchMode && renameCheck->isChecked());
@@ -165,6 +221,11 @@ namespace ks::fileui
                 shortNameRow->setVisible(!batchMode && shortNameCheck->isChecked());
                 nameBatchNote->setVisible(batchMode);
                 objectIdValueRow->setVisible(objectIdAction->value() == kObjectIdSet);
+                const bool guidMode = objectIdAction->value() == 3;
+                extendedRow->setVisible(guidMode);
+                guidRows[0]->setVisible(guidMode);
+                for (std::size_t i = 1; i < guidRows.size(); ++i)
+                    guidRows[i]->setVisible(guidMode && editExtendedId->isChecked());
                 hardLinksRow->setVisible(!batchMode);
                 linkBatchNote->setVisible(batchMode);
             };
@@ -173,6 +234,8 @@ namespace ks::fileui
         QObject::connect(shortNameCheck, &QCheckBox::toggled, page, [refreshRows](bool) { refreshRows(); });
         QObject::connect(objectIdAction, &ks::ui::EnumValueCombo::valueChanged, page,
             [refreshRows](qint64) { refreshRows(); });
+
+        QObject::connect(editExtendedId, &QCheckBox::toggled, page, [refreshRows](bool) { refreshRows(); });
 
         // ---------------- 结果区：暂存状态 + 现有硬链接 ----------------
         // stageStatus：暂存后的状态文字；linkResultGroup / hardLinkQueryResult：硬链接枚举结果。
@@ -185,6 +248,11 @@ namespace ks::fileui
         hardLinkQueryResult->setText(QStringLiteral("-"));
         workspace->results()->addWidget(stageStatus);
         workspace->results()->addWidget(linkResultGroup);
+        auto* objectIdResult = new QLabel(page);
+        objectIdResult->setTextFormat(Qt::PlainText);
+        objectIdResult->setWordWrap(true);
+        objectIdResult->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        workspace->results()->addWidget(objectIdResult);
         workspace->results()->addStretch(1);
         workspace->setResultsPlaceholder(batchMode
             ? QStringLiteral("本页按钮只会暂存修改。窗口底部“保存全部修改”是唯一写入入口。")
@@ -235,6 +303,45 @@ namespace ks::fileui
             });
 
         // 暂存：与原页面相同的校验与补丁字段，批量模式下名称与硬链接保持不修改。
+        QObject::connect(loadObjectId, &QPushButton::clicked, owner,
+            [runRead, currentFilePath, loadObjectId, objectIdResult, objectIdAction, objectGuids, objectIdEdit, guidNames, workspace]()
+            {
+                const QString path = currentFilePath();
+                runRead(objectIdResult, loadObjectId, path,
+                    [path](const auto&)
+                    {
+                        FileMetadataReadValue result;
+                        result.bytes = ks::file::metadata::readObjectId(path, &result.error);
+                        return result;
+                    },
+                    [objectIdResult, objectIdAction, objectGuids, objectIdEdit, guidNames, workspace](const FileMetadataReadValue& result, QObject*)
+                    {
+                        workspace->setResultsReady(true);
+                        if (result.error != ERROR_SUCCESS || (result.bytes.size() != 16 && result.bytes.size() != 64))
+                        {
+                            objectIdResult->setText(ks::i18n::sourceText(QStringLiteral("未取得当前 Object ID。Win32 错误 %1")).arg(result.error));
+                            return false;
+                        }
+                        const bool draftEmpty = objectIdEdit->text().isEmpty()
+                            && std::all_of(objectGuids.cbegin(), objectGuids.cend(), [](const auto* item) { return item->text().isEmpty(); });
+                        QStringList lines;
+                        for (qsizetype offset = 0; offset < result.bytes.size(); offset += 16)
+                        {
+                            const auto i = static_cast<std::size_t>(offset / 16);
+                            const QString value = ntfsGuidText(result.bytes.mid(offset, 16));
+                            lines << ks::i18n::sourceText(guidNames[i]) + QStringLiteral("  ") + value;
+                            if (draftEmpty && (objectIdAction->value() == 0 || objectIdAction->value() == 3))
+                                objectGuids[i]->setText(value);
+                        }
+                        if (draftEmpty) {
+                                objectGuids[0]->setProperty("ks_metadata_draft_file", QVariant::fromValue<qulonglong>(result.identity.fileIndex));
+                                objectGuids[0]->setProperty("ks_metadata_draft_volume", QVariant::fromValue<quint32>(result.identity.volumeSerialNumber));
+                            }
+                        objectIdResult->setText(lines.join(QLatin1Char('\n')));
+                        return false;
+                    }, false);
+            });
+        const auto matchesDraftTarget = context.matchesDraftTarget;
         const auto ensurePendingPatches = context.ensurePendingPatches;
         const auto forEachPendingPatch = context.forEachPendingPatch;
         const auto updatePendingSaveUi = context.updatePendingSaveUi;
@@ -242,7 +349,7 @@ namespace ks::fileui
             [owner, batchMode, ensurePendingPatches, forEachPendingPatch, updatePendingSaveUi,
              renameCheck, renameEdit, shortNameCheck, shortNameEdit, caseSensitiveCombo,
              compressionCombo, sparseCombo, encryptionCombo, integrityCombo, objectIdAction,
-             objectIdEdit, hardLinksEdit, stageStatus, workspace]()
+             objectIdEdit, objectGuids, editExtendedId, matchesDraftTarget, hardLinksEdit, stageStatus, workspace]()
             {
                 // 补丁尚未就绪时详情窗口会读取目标快照，完成后自动再次点击本按钮。
                 if (!ensurePendingPatches())
@@ -251,20 +358,47 @@ namespace ks::fileui
                 }
 
                 // 对象 ID：仅“设置”时解析并校验长度（16 或 64 字节）。
-                const qint64 objectIdMode = objectIdAction->value();
                 QByteArray objectIdBytes;
-                if (objectIdMode == kObjectIdSet)
+                const qint64 objectIdMode = objectIdAction->value();
+                if (objectIdMode == kObjectIdSet || objectIdMode == 3)
                 {
-                    bool objectIdOk = false;
-                    objectIdBytes = ParseMetadataHexText(objectIdEdit->text(), &objectIdOk);
-                    if (!objectIdOk || (objectIdBytes.size() != 16 && objectIdBytes.size() != 64))
+                    if (batchMode)
                     {
-                        QMessageBox::warning(owner, QStringLiteral("Object ID"),
-                            QStringLiteral("Object ID 必须是 16 字节或完整 64 字节十六进制。"));
+                        QMessageBox::warning(owner, QStringLiteral("Object ID"), ks::i18n::sourceText(
+                            QStringLiteral("对象 ID 在卷内必须唯一。请对单个文件设置。")));
+                        return;
+                    }
+                    if (objectIdMode == 3)
+                    {
+                        if (!matchesDraftTarget(objectGuids[0]))
+                        {
+                            QMessageBox::warning(owner, QStringLiteral("Object ID"),
+                                ks::i18n::sourceText(QStringLiteral("草稿对应的文件身份已变化，请重新打开属性窗口。")));
+                            return;
+                        }
+                        const std::size_t count = editExtendedId->isChecked() ? objectGuids.size() : 1;
+                        for (std::size_t i = 0; i < count; ++i)
+                        {
+                            const QByteArray bytes = ntfsGuidBytes(objectGuids[i]->text());
+                            if (bytes.isEmpty()) break;
+                            objectIdBytes += bytes;
+                        }
+                        if (objectIdBytes.size() != static_cast<qsizetype>(16 * count)) objectIdBytes.clear();
+                    }
+                    else
+                    {
+                        QString hex = objectIdEdit->text();
+                        hex.remove(QRegularExpression(QStringLiteral("[\\s:_-]")));
+                        static const QRegularExpression validHex(QStringLiteral("^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{128})$"));
+                        if (validHex.match(hex).hasMatch()) objectIdBytes = QByteArray::fromHex(hex.toLatin1());
+                    }
+                    if (objectIdBytes.isEmpty() || objectIdBytes.first(16) == QByteArray(16, '\0'))
+                    {
+                        QMessageBox::warning(owner, QStringLiteral("Object ID"), ks::i18n::sourceText(
+                            QStringLiteral("请输入有效的非零对象 GUID，或 16 / 64 字节十六进制。扩展 GUID 须一并填写。")));
                         return;
                     }
                 }
-
                 // 硬链接：按行拆分，忽略空行。
                 const QStringList hardLinkPaths = hardLinksEdit->toPlainText()
                     .split(QRegularExpression(QStringLiteral("[\\r\\n]+")), Qt::SkipEmptyParts);
@@ -285,9 +419,12 @@ namespace ks::fileui
                             : MetadataChangeStateFromCombo(sparseCombo);
                         patch.encryption = MetadataChangeStateFromCombo(encryptionCombo);
                         patch.integrityStream = MetadataChangeStateFromCombo(integrityCombo);
-                        patch.objectId.update = objectIdMode != kObjectIdKeep;
-                        patch.objectId.remove = objectIdMode == kObjectIdRemove;
-                        patch.objectId.objectId = objectIdBytes;
+                        if (objectIdMode != kObjectIdKeep)
+                        {
+                            patch.objectId.update = true;
+                            patch.objectId.remove = objectIdMode == kObjectIdRemove;
+                            patch.objectId.objectId = objectIdBytes;
+                        }
                         patch.hardLinkPaths = batchMode ? QStringList() : hardLinkPaths;
                     });
                 updatePendingSaveUi();

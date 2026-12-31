@@ -55,6 +55,11 @@ namespace ks::file::metadata
         std::array<LARGE_INTEGER, 4> timeValue{};
         bool updateAttributes = false;
         DWORD editableAttributes = 0U;
+        // Limits an attribute edit to explicitly selected bits. A legacy
+        // complete update has updateAttributes set and leaves this mask zero.
+        DWORD attributeMask = 0U;
+
+        void mergeAttributes(DWORD touchedMask, DWORD desiredFlags);
     };
 
     struct ShellPropertyPatch
@@ -124,6 +129,23 @@ namespace ks::file::metadata
         bool update = false;
         bool remove = false;
         QByteArray rawBuffer;
+        QByteArray expectedPreviousRaw; // Nonempty for a typed retarget of an existing link.
+    };
+
+    enum class ReparsePathKind
+    {
+        Junction,
+        AbsoluteSymlink,
+        RelativeSymlink
+    };
+
+    struct ReparsePathInfo
+    {
+        ReparsePathKind kind = ReparsePathKind::Junction;
+        QString target;
+        QString substituteName;
+        QString printName;
+        bool editable = false;
     };
 
     struct PeResourcePatch
@@ -256,6 +278,12 @@ namespace ks::file::metadata
         const QString& trustee,
         DWORD* accessMaskOut);
     [[nodiscard]] QByteArray readRawReparseData(const QString& filePath, DWORD* errorOut = nullptr);
+    // Decode known Windows name surrogates. Unknown tags return ERROR_NOT_SUPPORTED.
+    [[nodiscard]] DWORD parseReparsePath(const QByteArray& rawBuffer, ReparsePathInfo& out);
+    // Builds a patch for the exact existing link. Keeps the tag and relative flag.
+    // An unchanged target succeeds with out.update=false.
+    [[nodiscard]] DWORD buildReparsePathPatch(
+        const QByteArray& existingRaw, const QString& target, ReparsePatch& out);
     [[nodiscard]] QByteArray readObjectId(const QString& filePath, DWORD* errorOut = nullptr);
     [[nodiscard]] QStringList enumerateHardLinks(const QString& filePath, DWORD* errorOut = nullptr);
     [[nodiscard]] QByteArray readPeResource(

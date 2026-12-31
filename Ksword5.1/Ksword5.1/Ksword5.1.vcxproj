@@ -2222,6 +2222,17 @@
     <ClInclude Include="UI\PersistenceManagerDialog.h" />
     <ClInclude Include="UI\PersistenceManagerText.h" />
     <ClInclude Include="UI\PersistenceManagerPageState.h" />
+    <ClInclude Include="UI\VerdictTableSupport.h" />
+    <ClInclude Include="UI\VerdictAdapters.h" />
+    <ClInclude Include="ServerDock\ServiceVerdict.h" />
+    <ClInclude Include="DriverDock\DriverDock.IntegrityVerdict.h" />
+    <ClInclude Include="KernelDock\KernelDockVerdictUi.h" />
+    <ClInclude Include="KernelDock\KernelHookVerdict.h" />
+    <ClInclude Include="KernelDock\KernelCallbackVerdict.h" />
+    <ClInclude Include="MemoryDock\MemoryEvidenceVerdict.h" />
+    <ClInclude Include="MemoryDock\MemoryDock.EvidenceVerdict.h" />
+    <ClInclude Include="ProcessDock\ProcessCrossViewVerdict.h" />
+    <ClInclude Include="ProcessDock\ProcessDockVerdictPages.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp" />
@@ -2332,6 +2343,24 @@
     <ClCompile Include="MainWindow.PersistenceManager.cpp" />
     <ClCompile Include="UI\MouselessNavigationTutorial.cpp" />
     <ClCompile Include="UI\FeatureNavigatorTrackOrder.cpp" />
+    <ClCompile Include="UI\VerdictTableSupport.cpp" />
+    <ClCompile Include="UI\VerdictAdapters.cpp" />
+    <ClCompile Include="ServerDock\ServiceVerdict.cpp" />
+    <ClCompile Include="ServerDock\ServiceDock.Verdict.cpp" />
+    <ClCompile Include="DriverDock\DriverDock.IntegrityVerdict.cpp" />
+    <ClCompile Include="DriverDock\DriverDock.CrossViewVerdict.cpp" />
+    <ClCompile Include="KernelDock\KernelHookVerdict.cpp" />
+    <ClCompile Include="KernelDock\KernelCallbackVerdict.cpp" />
+    <ClCompile Include="KernelDock\KernelDock.HookVerdict.cpp" />
+    <ClCompile Include="KernelDock\KernelDock.CallbackVerdict.cpp" />
+    <ClCompile Include="KernelDock\KernelDock.NavigationFilter.cpp" />
+    <ClCompile Include="KernelDock\KernelObjectTypeProcedureTab.Verdict.cpp" />
+    <ClCompile Include="KernelDock\KernelPatchHookAuditScan.cpp" />
+    <ClCompile Include="KernelDock\KernelPatchHookAuditTab.Verdict.cpp" />
+    <ClCompile Include="MemoryDock\MemoryEvidenceVerdict.cpp" />
+    <ClCompile Include="MemoryDock\MemoryDock.EvidenceVerdict.cpp" />
+    <ClCompile Include="ProcessDock\ProcessDock.CrossViewVerdict.cpp" />
+    <ClCompile Include="ProcessDock\ProcessDock.DeepDetectionVerdict.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>

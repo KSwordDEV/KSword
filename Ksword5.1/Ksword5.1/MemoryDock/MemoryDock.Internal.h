@@ -9,6 +9,7 @@
 // ============================================================
 
 #include "MemoryDock.h"
+#include "MemoryDock.EvidenceVerdict.h" // 三个证据页的判定骨架胶水：页面构建、扫描提交与投影发布都要调用。
 #include "../theme.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
 #include "../ArkDriverClient/ArkDriverClient.h"

@@ -111,7 +111,7 @@ struct MainWindowFeatureTourState
     QPointer<QTimer> listCheckTimer;                   // listCheckTimer：列表页小引导检查的单次定时器（合并重复请求）。
     QPointer<ads::CDockWidget> returnDock;             // returnDock：首页步骤切到欢迎页前，欢迎页所在区域的当前页签。
     QHash<QString, QPointer<QWidget>> widgetCache;     // widgetCache：按 objectName 缓存的首页目标控件，避免每次布局都全树查找。
-    QHash<const void*, QPointer<QWidget>> filterBarCache; // filterBarCache：按 Dock 缓存的列表页筛选标签控件。
+    QHash<const void*, QPointer<QWidget>> filterBarCache; // filterBarCache：按筛选标签控件地址登记已装事件中继的标签（值为弱引用，空表示需重新安装）。
     QElapsedTimer clock;                               // clock：状态创建后的单调计时，用于冷却判断。
     std::shared_ptr<kLogEvent> firstRunLogEvent;       // firstRunLogEvent：一次首次运行引导从开始到结束共用的日志事件。
     std::shared_ptr<kLogEvent> listPageLogEvent;       // listPageLogEvent：一次列表页小引导从开始到结束共用的日志事件。

@@ -134,6 +134,23 @@ namespace ksword::driver_dock_internal
     // 同时证据可疑的模块也不会漏计。
     constexpr int ModuleSignatureOutcomeRole = Qt::UserRole + 44;
 
+    // ===== 驱动完整性页与 Module Cross-View 页（列表骨架见 DriverDock.IntegrityVerdict.h）=====
+    // 判定列都追加在逻辑列最后（不改动原列号），显示时移到第一列右侧。
+    constexpr int IntegrityVerdictColumn = 8;     // IntegrityVerdictColumn：完整性表判定列。
+    constexpr int CrossViewVerdictColumn = 7;     // CrossViewVerdictColumn：Cross-View 表判定列。
+    constexpr int CrossViewTableColumnCount = 8;  // CrossViewTableColumnCount：Cross-View 表总列数。
+    // IntegrityCacheIndexRole：两张表第 0 列单元格保存的 m_driverIntegrityCache 下标（qulonglong），
+    // 详情区、说明条与右键菜单据此找回该行证据。
+    constexpr int IntegrityCacheIndexRole = Qt::UserRole + 1;
+
+    // 完整性证据文字工具（定义在 DriverDock.CrossViewVerdict.cpp），完整性表与 Cross-View 表共用：
+    // - integrityEntryStatusText：单条证据的 entryStatus → 短状态文字，未知值保留数字；
+    // - integritySourceText：KSWORD_ARK_DRIVER_INTEGRITY_SOURCE_* 位集合 → 来源摘要；
+    // - integritySummaryText：一行证据的摘要（风险、状态、来源与截断后的 R0 说明），供“说明/Detail”列显示。
+    QString integrityEntryStatusText(std::uint32_t statusValue);
+    QString integritySourceText(std::uint32_t sourceMask);
+    QString integritySummaryText(const ksword::ark::DriverIntegrityEvidenceEntry& row);
+
     // DriverDock 内部工具：输入 UI/Win32 数据，返回格式化文本或操作状态。
     std::wstring toWideString(const QString& textValue);
     QTableWidgetItem* createReadOnlyItem(const QString& textValue);

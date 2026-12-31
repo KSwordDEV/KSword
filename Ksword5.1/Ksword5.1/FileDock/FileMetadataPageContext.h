@@ -54,6 +54,7 @@ namespace ks::fileui
         QByteArray bytes;            // bytes：读取到的原始字节，供暂存时直接复用。
         QString name;                // name：对象名称（如数据流名），部分页面使用。
         int format = -1;             // format：文本格式，0 为 UTF-8 文本，1 为十六进制，-1 未指定。
+        ks::file::metadata::FileIdentity identity;
         bool needEa = false;         // needEa：EA 是否带 NEED_EA 标志，仅 EA 页面使用。
     };
 
@@ -76,6 +77,7 @@ namespace ks::fileui
         bool batchMode = false;
         // currentFilePath：返回当前第一个目标的完整路径（保存后可能因重命名而变化）。
         std::function<QString()> currentFilePath;
+        std::function<bool(const QWidget*)> matchesDraftTarget;
         // ensurePendingPatches：确认暂存补丁已就绪；返回 false 时详情窗口会在后台读取
         // 目标快照，完成后自动再次点击触发暂存的按钮，调用方此时应直接返回。
         std::function<bool()> ensurePendingPatches;
