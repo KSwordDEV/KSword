@@ -8333,6 +8333,8 @@ void MainWindow::initMenus()
 
     // 本页引导：重看当前页面的逐页引导（忽略已记录进度）；实现见 MainWindow.PageTour.cpp。
     // Shift+F1 在菜单收起时也可用（窗口级快捷键），独立窗口沿用同一绑定；当前页没有引导时菜单项禁用。
+    // 动作与快捷键共用同一个 QAction：只在菜单展开期间按当前页禁用，菜单收起后立即恢复启用，
+    // 避免切到有引导的页面后 Shift+F1 仍然失效；当前页没有引导时触发会直接返回。
     QAction* const pageTourAction = m_optionsMenu->addAction(QStringLiteral("本页引导"));
     languageManager.bindText(pageTourAction, QStringLiteral("menu.page_tour"), QStringLiteral("本页引导"));
     pageTourAction->setToolTip(QStringLiteral("重新查看当前页面的简短介绍"));
@@ -8351,6 +8353,10 @@ void MainWindow::initMenus()
     connect(m_optionsMenu, &QMenu::aboutToShow, this, [this, pageTourAction]()
         {
             pageTourAction->setEnabled(currentPageHasTour());
+        });
+    connect(m_optionsMenu, &QMenu::aboutToHide, this, [pageTourAction]()
+        {
+            pageTourAction->setEnabled(true);
         });
 
     m_optionsMenu->addSeparator();

@@ -10,6 +10,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPointer>
+#include <QPushButton> // 命令按钮作为进度行锚点传入（QPushButton* → QWidget* 需要完整类型）
 #include <QTableWidget>
 #include <QTreeWidget>
 #include <QTimer>
