@@ -1264,7 +1264,8 @@ public:
         return Handle(copied);
     }
 
-    DWORD SubmitSectionMapObservation(DWORD sourcePid, std::uint64_t sourceCreation,
+    // packetSourcePid/packetSourceCreation：本包来源进程的 PID 与创建时间，区别于成员 sourcePid/sourceCreation（原主来源）。
+    DWORD SubmitSectionMapObservation(DWORD packetSourcePid, std::uint64_t packetSourceCreation,
         const m::ApiMonitorEventPacket& packet, const Detection::EvidenceRef& evidence)
     {
         if (!automaticTransfers || closing || cancel.load()) return ERROR_SUCCESS;
@@ -1275,13 +1276,13 @@ public:
         constexpr std::uint64_t required = Evidence::ApiSectionMapReturnActorIdentity |
             Evidence::ApiSectionMapReturnTargetIdentity | Evidence::ApiSectionMapReturnTargetStable;
         const auto& fields = *mapping.returned;
-        if (sourcePid != packet.pid || !sourceCreation || (fields.flags & required) != required ||
-            fields.actorCreationFileTime != sourceCreation || fields.targetPid > MAXDWORD || !fields.targetPid ||
-            fields.targetPid == sourcePid || !fields.targetCreationFileTime) return ERROR_INVALID_DATA;
+        if (packetSourcePid != packet.pid || !packetSourceCreation || (fields.flags & required) != required ||
+            fields.actorCreationFileTime != packetSourceCreation || fields.targetPid > MAXDWORD || !fields.targetPid ||
+            fields.targetPid == packetSourcePid || !fields.targetCreationFileTime) return ERROR_INVALID_DATA;
 
         ApiExplicitTargets::ApiProcessObservation source;
         source.packet = packet;
-        source.sourceCreation = sourceCreation;
+        source.sourceCreation = packetSourceCreation;
         source.evidence = evidence;
         source.targetPid = static_cast<DWORD>(fields.targetPid);
         source.targetCreation = fields.targetCreationFileTime;
@@ -1730,13 +1731,13 @@ public:
     void RecordNativeProcessCreateEvidence(Transfer& transfer)
     {
         if (!transfer.processCreation) return;
-        const auto& request = transfer.request; // 该请求创建时冻结的完整身份，不能借当前目标补齐。
-        const auto* observation = nativeProcessCreates.Find(transfer.source, request.sourceCreation,
-            request.operationId);
+        const auto& transferRequest = transfer.request; // 该请求创建时冻结的完整身份，不能借当前目标补齐。
+        const auto* observation = nativeProcessCreates.Find(transfer.source, transferRequest.sourceCreation,
+            transferRequest.operationId);
         if (!observation) return; // Win32创建及尚未收到ANPC1的请求均不伪造原NT观察。
-        const auto session = SourceSession(transfer.source, request.sourceCreation); // 同一capture的实际会话。
+        const auto session = SourceSession(transfer.source, transferRequest.sourceCreation); // 同一capture的实际会话。
         const bool matches = (!session || session == observation->sourceSession) &&
-            ApiNativeProcessCreateRequestMatches(*observation, transfer.source, request);
+            ApiNativeProcessCreateRequestMatches(*observation, transfer.source, transferRequest);
         transfer.nativeProcessCreateConflict = transfer.nativeProcessCreateConflict || observation->conflict || !matches;
         transfer.nativeProcessCreateEvidence = V::makeObject({
             {"sourceDocument", Evidence::ApiNativeProcessCreateSourceDocument(observation->fields)},
@@ -1781,8 +1782,9 @@ public:
                 fields->targetThreadCreationFileTime == r.targetThreadCreation && r.creationFlagsKnown &&
                 fields->creationFlags == r.creationFlags &&
                 ((fields->flags & Evidence::ApiProcessCreateMonitorSuspended) != 0) == m::monitorSuspendedProcessCreate(r);
-        } else if (const auto fields = Evidence::ReadApiNativeProcessCreateFields(packet)) {
-            matches = matches && ApiNativeProcessCreateRequestMatches({*fields, packet.sessionIdentity, original.conflict},
+        } else if (const auto nativeFields = Evidence::ReadApiNativeProcessCreateFields(packet)) {
+            // nativeFields：NT 原生创建进程字段；上一分支的 fields 是 Win32 创建进程字段。
+            matches = matches && ApiNativeProcessCreateRequestMatches({*nativeFields, packet.sessionIdentity, original.conflict},
                 transfer.source, r);
         } else matches = false;
         transfer.processCreateArchiveConflict = transfer.processCreateArchiveConflict || !matches;
@@ -2237,8 +2239,9 @@ public:
                 !std::all_of(module.sha256, module.sha256 + 64, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }) ||
                 !std::wmemchr(module.path, 0, std::size(module.path)) || wcsncmp(module.path, L"\\\\?\\", 4)) return ERROR_INVALID_DATA;
             USHORT machine = 0, native = 0;
+            // 条件表达式结果为 int（USHORT 提升），module.machine 是 DWORD；先转成 DWORD 再比较，值域非负故结果不变。
             if (!IsWow64Process2(target.get(), &machine, &native) || native != IMAGE_FILE_MACHINE_AMD64 ||
-                (machine == IMAGE_FILE_MACHINE_UNKNOWN ? IMAGE_FILE_MACHINE_AMD64 : machine) != module.machine) return ERROR_NOT_SUPPORTED;
+                static_cast<DWORD>(machine == IMAGE_FILE_MACHINE_UNKNOWN ? IMAGE_FILE_MACHINE_AMD64 : machine) != module.machine) return ERROR_NOT_SUPPORTED;
             Handle file(CreateFileW(module.path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
             if (!file) return GetLastError();
             char hash[65]{};
@@ -2688,11 +2691,12 @@ public:
         return false;
     }
     // 输入已提交请求与同owner最新回读，输出真实步进终态；真实执行事件必须先经原Observe归档。
-    void ObserveExecutionStep(PendingExecution& pending, const n::ExecutionGroupMember& member)
+    // executionEntry：待处理的执行控制条目（区别于成员 pending 管道挂起标志）。
+    void ObserveExecutionStep(PendingExecution& executionEntry, const n::ExecutionGroupMember& member)
     {
-        auto& state = pending.state; // 本修订回执，保留原请求及实测step。
+        auto& state = executionEntry.state; // 本修订回执，保留原请求及实测step。
         const auto& actual = member.control; // 原worker无条件回读，不从显示票据补造完成状态。
-        if (!pending.stepRequest || !actual.step || actual.step->request != *pending.stepRequest)
+        if (!executionEntry.stepRequest || !actual.step || actual.step->request != *executionEntry.stepRequest)
         {
             state.completed = true;
             state.error = ERROR_INVALID_STATE;
@@ -2763,22 +2767,24 @@ public:
     {
         m::CaptureIntervalScope timing(workerTiming[6]);
         if (!control || closing || cancel.load()) return;
-        for (auto& request : control->TakeExecutionRequests()) {
-            const auto key = std::make_pair(request.displayed.owner.backendInstanceId, request.revision);
-            PendingExecution pending;
-            pending.state.request = std::move(request);
-            pendingExecutions.insert_or_assign(key, std::move(pending));
+        // takenRequest：本轮取出的执行控制请求；newEntry：为它新建的待处理条目。
+        for (auto& takenRequest : control->TakeExecutionRequests()) {
+            const auto key = std::make_pair(takenRequest.displayed.owner.backendInstanceId, takenRequest.revision);
+            PendingExecution newEntry;
+            newEntry.state.request = std::move(takenRequest);
+            pendingExecutions.insert_or_assign(key, std::move(newEntry));
         }
         if (pendingExecutions.empty()) return;
         current = group.QueryCachedWithoutCondition();
         for (auto it = pendingExecutions.begin(); it != pendingExecutions.end();) {
-            auto& pending = it->second;
-            auto& state = pending.state;
-            const auto& request = state.request;
-            const auto& displayed = request.displayed;
+            // executionEntry：当前待处理条目；executionRequest：条目冻结的原请求（均区别于同名成员）。
+            auto& executionEntry = it->second;
+            auto& state = executionEntry.state;
+            const auto& executionRequest = state.request;
+            const auto& displayed = executionRequest.displayed;
             const auto& backend = displayed.owner.backendInstanceId; // owner与修订分别标识实例及本次请求。
-            const bool stepping = ApiTransferControl::IsExecutionStep(request.action); // 三种步进共用原owner入口。
-            const bool cancelling = request.action == ApiTransferControl::ExecutionAction::CancelStep;
+            const bool stepping = ApiTransferControl::IsExecutionStep(executionRequest.action); // 三种步进共用原owner入口。
+            const bool cancelling = executionRequest.action == ApiTransferControl::ExecutionAction::CancelStep;
             const auto member = std::find_if(current.members.begin(), current.members.end(), [&](const auto& value) {
                 return value.owner == displayed.owner && value.site.pid == displayed.control.pid &&
                     value.site.creationFileTime == displayed.control.processCreationTime;
@@ -2789,11 +2795,11 @@ public:
             if (member == current.members.end() ||
                 !TrackingAllowed(displayed.control.pid, displayed.control.processCreationTime)) {
                 finish(ERROR_INVALID_STATE, "execution-control-owner-unavailable");
-            } else if ((stepping || cancelling) && pending.admitted) {
-                ObserveExecutionStep(pending, *member); // Running不终结；完成、取消及真实新停点按原回执核对。
+            } else if ((stepping || cancelling) && executionEntry.admitted) {
+                ObserveExecutionStep(executionEntry, *member); // Running不终结；完成、取消及真实新停点按原回执核对。
             } else if (member->control.clean || member->control.firstRecoveryFailure) {
                 finish(ERROR_INVALID_STATE, "execution-control-owner-unavailable");
-            } else if (GetTickCount64() - pending.started > 15000) {
+            } else if (GetTickCount64() - executionEntry.started > 15000) {
                 finish(ERROR_TIMEOUT, "execution-control-timeout"); // 保留暂停责任，交给显式Resume或Close。
             } else if (stepping || cancelling) {
                 const auto& actual = member->control; // 所有控制只使用请求中冻结的完整displayed。
@@ -2807,7 +2813,7 @@ public:
                     (cancelling && (!displayed.control.step || !actual.step ||
                         !n::OwnedExecutionGroup::MatchesStep(displayed.control, actual)))) {
                     finish(ERROR_INVALID_STATE, "execution-step-stale-token");
-                } else if (request.action == ApiTransferControl::ExecutionAction::StepOut && imageWriteBefore) {
+                } else if (executionRequest.action == ApiTransferControl::ExecutionAction::StepOut && imageWriteBefore) {
                     finish(ERROR_NOT_SUPPORTED, "execution-step-out-unavailable"); // 沿现有canStepOut，不为写前停点另造步出。
                 } else if (stepping && (TargetPaused(member->site.pid, member->site.creationFileTime) ||
                     BootstrapRetainsSuspend(*member) || AdmissionRetainsPause(*member) ||
@@ -2829,8 +2835,8 @@ public:
                         state.stage = "execution-step-awaiting-source";
                     } else {
                         explicitExecutionOwners.insert(backend); // 先保留后派发，Observe/普通Resume不能消费新步进停点。
-                        const auto mode = request.action == ApiTransferControl::ExecutionAction::StepOver ? n::NativeStepMode::OverCall :
-                            request.action == ApiTransferControl::ExecutionAction::StepOut ? n::NativeStepMode::Out : n::NativeStepMode::Into;
+                        const auto mode = executionRequest.action == ApiTransferControl::ExecutionAction::StepOver ? n::NativeStepMode::OverCall :
+                            executionRequest.action == ApiTransferControl::ExecutionAction::StepOut ? n::NativeStepMode::Out : n::NativeStepMode::Into;
                         if (stepping && imageWrite) imageWrites.at(backend).continueAttempted = true;
                         current = cancelling ? group.CancelStep(displayed.control) : group.Step(displayed.control, mode);
                         if (stepping && imageWrite) RecordImageWriteRelease(displayed, current);
@@ -2849,17 +2855,17 @@ public:
                             finish(op && op->win32Error ? op->win32Error : updated != current.members.end() && updated->control.win32Error
                                 ? updated->control.win32Error : ERROR_INVALID_STATE, "execution-step-rejected");
                         } else {
-                            pending.admitted = true;
-                            pending.stepRequest = updated->control.step->request;
+                            executionEntry.admitted = true;
+                            executionEntry.stepRequest = updated->control.step->request;
                             state.step = updated->control.step; // 受理与完成分别发布；下一轮按原回执确认终态。
                             state.stage = cancelling ? "execution-step-cancel-pending" : "execution-step-running";
                         }
                     }
                 }
-            } else if (request.action == ApiTransferControl::ExecutionAction::Resume) {
+            } else if (executionRequest.action == ApiTransferControl::ExecutionAction::Resume) {
                 if (!FullyHeld(member->control) || !n::OwnedExecutionGroup::Matches(displayed.control, member->control)) {
                     finish(ERROR_INVALID_STATE, "execution-resume-stale-stop");
-                } else if (request.exceptionDisposition != n::ExceptionDisposition::Default &&
+                } else if (executionRequest.exceptionDisposition != n::ExceptionDisposition::Default &&
                     member->control.stopReason != n::NativeStopReason::BreakpointException) {
                     finish(ERROR_INVALID_PARAMETER, "execution-disposition-requires-breakpoint-exception");
                 } else if (TargetPaused(member->site.pid, member->site.creationFileTime) || BootstrapRetainsSuspend(*member) ||
@@ -2881,7 +2887,7 @@ public:
                     } else if (!SourceReady(member->site.pid, member->site.creationFileTime)) {
                         state.stage = "execution-resume-awaiting-source";
                     } else {
-                        current = ContinueSavedEntries(std::span(&displayed, 1), false, request.exceptionDisposition);
+                        current = ContinueSavedEntries(std::span(&displayed, 1), false, executionRequest.exceptionDisposition);
                         const auto& op = current.operation;
                         if (op) for (const auto& outcome : op->outcomes) {
                             if (outcome.actionAttempted && outcome.pid == displayed.control.pid &&
@@ -2893,7 +2899,7 @@ public:
                         const bool released = op && op->admitted && std::any_of(op->outcomes.begin(), op->outcomes.end(), [&](const auto& out) {
                             return out.actionAttempted && out.pid == displayed.control.pid &&
                                 out.creationFileTime == displayed.control.processCreationTime && out.control.release &&
-                                out.control.release->exceptionDisposition == request.exceptionDisposition &&
+                                out.control.release->exceptionDisposition == executionRequest.exceptionDisposition &&
                                 out.control.release->receipt && out.control.release->receipt->result == n::ReleaseResult::Continued;
                         });
                         finish(released ? ERROR_SUCCESS : op && op->win32Error ? op->win32Error : ERROR_INVALID_STATE,
@@ -2903,14 +2909,14 @@ public:
                 }
             } else {
                 const char* mismatch = nullptr;
-                if (!pending.admitted) {
+                if (!executionEntry.admitted) {
                     if (!BindSessionMatches(displayed.control, member->control, &mismatch)) {
                         finish(ERROR_INVALID_STATE, mismatch ? mismatch : "execution-bind-stale-session");
                     } else if (BootstrapRetainsSuspend(*member) ||
                         (explicitTargets && explicitTargets->RetainsPause(*member)) || AdmissionRetainsPause(*member)) {
                         finish(ERROR_BUSY, "execution-bind-independent-pause-retained");
                     } else {
-                        pending.admitted = true;
+                        executionEntry.admitted = true;
                         explicitExecutionOwners.insert(backend); // 必须早于Observe，异步暂停期间也不自动继续。
                         state.stage = "execution-bind-awaiting-held";
                         if (!FullyHeld(member->control)) {
@@ -2923,7 +2929,7 @@ public:
                                 !updated->control.armedPause) {
                                 finish(current.operation && current.operation->win32Error ? current.operation->win32Error : ERROR_INVALID_STATE,
                                     "execution-bind-pause-rejected");
-                            } else pending.pauseRequestId = updated->control.armedPause->request.requestId;
+                            } else executionEntry.pauseRequestId = updated->control.armedPause->request.requestId;
                         }
                     }
                 }
@@ -2931,12 +2937,12 @@ public:
                 else if (FullyHeld(member->control)) {
                     if (!BindSessionMatches(displayed.control, member->control, &mismatch)) {
                         finish(ERROR_INVALID_STATE, mismatch ? mismatch : "execution-bind-stale-session");
-                    } else if (!pending.pauseRequestId.empty() && (!member->control.armedPause ||
-                        member->control.armedPause->request.requestId != pending.pauseRequestId)) {
+                    } else if (!executionEntry.pauseRequestId.empty() && (!member->control.armedPause ||
+                        member->control.armedPause->request.requestId != executionEntry.pauseRequestId)) {
                         finish(ERROR_INVALID_STATE, "execution-bind-pause-changed");
                     } else {
                         const n::ExecutionGroupSessionEntry held{member->owner, member->control};
-                        current = group.BindImageExecution(held, request.modulePath, request.rva, request.exactExport);
+                        current = group.BindImageExecution(held, executionRequest.modulePath, executionRequest.rva, executionRequest.exactExport);
                         const auto updated = std::find_if(current.members.begin(), current.members.end(), [&](const auto& value) {
                             return value.owner == displayed.owner;
                         });
@@ -3358,7 +3364,8 @@ public:
         }
     }
     // 原认证来源交付完整AAIM包；只将相关目标传给其原owner，包未封段时不伪造归档坐标。
-    V ObserveSourceMappingLifecycle(DWORD sourcePid, std::uint64_t sourceCreation,
+    // packetSourcePid/packetSourceCreation：本包来源进程的 PID 与创建时间，区别于成员 sourcePid/sourceCreation（原主来源）。
+    V ObserveSourceMappingLifecycle(DWORD packetSourcePid, std::uint64_t packetSourceCreation,
         const m::ApiMonitorEventPacket& packet)
     {
         const auto fields = Evidence::ReadApiMemoryLifecycleFields(packet); // 仅借严格解码的强目标字段路由。
@@ -3371,7 +3378,7 @@ public:
         {
             if (member.site.pid != fields->targetPid || member.site.creationFileTime != fields->targetCreationFileTime)
                 continue;
-            const auto receipt = group.ObserveMappingLifecycle(member.owner, sourcePid, sourceCreation,
+            const auto receipt = group.ObserveMappingLifecycle(member.owner, packetSourcePid, packetSourceCreation,
                 packet.sessionIdentity, packet); // 身份/来源/原包仍由原owner独立核验，失败只撤资格不授新范围。
             const auto count = [&](std::uint64_t& value) // 计数溢出不是历史淘汰或分析门槛。
             {
@@ -3384,8 +3391,8 @@ public:
             if (receipt.imageWriteCoverageLost && receipt.accepted && !receipt.duplicate) count(mappingProtectionCoverageLossEvents);
             auto ownerReceipt = V::makeObject({
                 {"backendInstanceId", V::makeString(member.owner.backendInstanceId)},
-                {"sourcePid", V::makeUInt(sourcePid)},
-                {"sourceCreationFileTime", V::makeString(std::to_string(sourceCreation))},
+                {"sourcePid", V::makeUInt(packetSourcePid)},
+                {"sourceCreationFileTime", V::makeString(std::to_string(packetSourceCreation))},
                 {"sourceSessionIdentity", V::makeString(std::to_string(packet.sessionIdentity))},
                 {"sourceTid", V::makeUInt(packet.tid)},
                 {"operationId", V::makeString(std::to_string(packet.operationId))},
@@ -3424,8 +3431,8 @@ public:
         if (ownerReceipts.empty()) return V::makeNull();
         auto receipt = V::makeObject({
             {"kind", V::makeString("mapping-lifecycle-owner-receipt-v1")},
-            {"sourcePid", V::makeUInt(sourcePid)},
-            {"sourceCreationFileTime", V::makeString(std::to_string(sourceCreation))},
+            {"sourcePid", V::makeUInt(packetSourcePid)},
+            {"sourceCreationFileTime", V::makeString(std::to_string(packetSourceCreation))},
             {"sourceSessionIdentity", V::makeString(std::to_string(packet.sessionIdentity))},
             {"sourceTid", V::makeUInt(packet.tid)},
             {"operationId", V::makeString(std::to_string(packet.operationId))},
@@ -3652,8 +3659,9 @@ public:
             RevokeWindowHook(transfer, reason);
         };
         auto binding = transfer.windowHookSharedPages ? member->control.observationImageSite : member->control.breakpoint;
-        if (transfer.windowHookSharedPages) for (const auto& original : member->control.observationImageSites)
-            if (original.requestId == transfer.windowHookSiteId) { binding = original; break; }
+        // candidateSite：owner 已登记的共享页观察站点，按 windowHookSiteId 挑出本 Hook 的那一项。
+        if (transfer.windowHookSharedPages) for (const auto& candidateSite : member->control.observationImageSites)
+            if (candidateSite.requestId == transfer.windowHookSiteId) { binding = candidateSite; break; }
         if (transfer.windowHookSharedPages && !binding && transfer.initialImageOwnerIdentity) {
             fail(ERROR_INVALID_STATE, "window-hook-owned-entry-retired"); return;
         }
@@ -3807,8 +3815,8 @@ public:
             if (!member->control.clean) {
                 // Archive an owned entry before Close restores/continues it; a failed write retains that event.
                 const auto held = n::NativeExecutionFromOwnedStop(member->control);
-                const auto saved = observed.find(member->owner.backendInstanceId);
-                if (held && (saved == observed.end() || saved->second != held->event)) continue;
+                const auto savedEvent = observed.find(member->owner.backendInstanceId); // 该owner已归档的事件坐标。
+                if (held && (savedEvent == observed.end() || savedEvent->second != held->event)) continue;
                 const auto owner = member->owner;
                 if (transfer.windowHookReusedObservation && !closing && !cancel.load()) {
                     if (held && WindowHookEntryMatches(transfer, member->owner, *held) &&
@@ -3857,8 +3865,8 @@ public:
         if (pendingExecutionAppend && pendingExecutionAppend->imageWrite &&
             pendingExecutionAppend->member.owner == member.owner) return true;
         if (const auto write = n::NativeImageWriteFromOwnedStop(member.control)) {
-            const auto saved = imageWrites.find(member.owner.backendInstanceId);
-            if (saved == imageWrites.end() || saved->second.savedEvent != write->event) return true;
+            const auto savedWrite = imageWrites.find(member.owner.backendInstanceId); // 该owner的写停点归档进度。
+            if (savedWrite == imageWrites.end() || savedWrite->second.savedEvent != write->event) return true;
         }
         if (pendingExecutionAppend && pendingExecutionAppend->windowHook &&
             pendingExecutionAppend->member.owner == member.owner) return true;
@@ -3868,8 +3876,8 @@ public:
         })) return false;
         const auto held = n::NativeExecutionFromOwnedStop(member.control);
         if (!held) return false;
-        const auto saved = observed.find(member.owner.backendInstanceId);
-        return saved == observed.end() || saved->second != held->event;
+        const auto savedEvent = observed.find(member.owner.backendInstanceId); // 该owner已归档的事件坐标。
+        return savedEvent == observed.end() || savedEvent->second != held->event;
     }
     WindowHookEntryRelease* WindowHookReleaseFor(const n::ExecutionGroupSessionEntry& displayed)
     {
@@ -3994,9 +4002,9 @@ public:
     {
         const auto write = n::NativeImageWriteFromOwnedStop(displayed.control);
         if (!write) return true;
-        const auto saved = imageWrites.find(displayed.owner.backendInstanceId);
-        return saved != imageWrites.end() && saved->second.savedEvent == write->event &&
-            !saved->second.failure && !saved->second.continueAttempted;
+        const auto savedWrite = imageWrites.find(displayed.owner.backendInstanceId); // 该owner的写停点归档进度。
+        return savedWrite != imageWrites.end() && savedWrite->second.savedEvent == write->event &&
+            !savedWrite->second.failure && !savedWrite->second.continueAttempted;
     }
     void RecordImageWriteRelease(const n::ExecutionGroupSessionEntry& displayed, const n::ExecutionGroupResult& result)
     {
@@ -4053,10 +4061,10 @@ public:
             selected.push_back(displayed);
         }
         if (selected.empty() || (all && selected.size() != entries.size())) {
-            auto rejected = current;
-            rejected.operation = n::ExecutionGroupOperation{n::ExecutionGroupAction::Continue, false,
+            auto rejectedResult = current; // 以当前回读为底、标记本次Continue被保留拒绝的结果。
+            rejectedResult.operation = n::ExecutionGroupOperation{n::ExecutionGroupAction::Continue, false,
                 "window-hook-release-retained", ERROR_IO_PENDING, {}};
-            return rejected;
+            return rejectedResult;
         }
         for (auto* entry : releases) {
             entry->submitAttempted = true;
@@ -4128,8 +4136,8 @@ public:
         if (!held || !held->binding || !held->binding->independentImageEntry ||
             !WindowHookEntryMatches(transfer, owner, *held)) return false;
         auto* entry = WindowHookReleaseFor({owner, member->control});
-        const auto saved = observed.find(owner.backendInstanceId);
-        if (!entry || entry->entry.isNull() || saved == observed.end() || saved->second != held->event) return false;
+        const auto savedEvent = observed.find(owner.backendInstanceId); // 该owner已归档的事件坐标。
+        if (!entry || entry->entry.isNull() || savedEvent == observed.end() || savedEvent->second != held->event) return false;
         if (const auto* reason = SavedEntryPolicyExclusion(*member, *held, &transfer)) {
             RecordContinueExclusion(*member, reason); return false;
         }
@@ -4307,18 +4315,19 @@ public:
             }
         }
     }
-    void RecordThreadApiEvidence(DWORD sourcePid, std::uint64_t sourceCreation,
+    // packetSourcePid/packetSourceCreation：本包来源进程的 PID 与创建时间，区别于成员 sourcePid/sourceCreation（原主来源）。
+    void RecordThreadApiEvidence(DWORD packetSourcePid, std::uint64_t packetSourceCreation,
         const m::ApiMonitorEventPacket& packet, const Detection::EvidenceRef* committed = nullptr)
     {
         if (Evidence::ReadApiWindowHookFields(packet)) {
-            RecordWindowHookPacket(sourcePid, sourceCreation, packet, committed); return;
+            RecordWindowHookPacket(packetSourcePid, packetSourceCreation, packet, committed); return;
         }
         if (!committed) {
-            ObserveNativeProcessCreatePacket(packet, sourceCreation); // kind7不是线程调度，独立保留原NT创建来源。
-            RecordColdResumeReturn(sourcePid, sourceCreation, packet); // CREATE释放只需原强线程成功恢复，不依赖可读IP。
+            ObserveNativeProcessCreatePacket(packet, packetSourceCreation); // kind7不是线程调度，独立保留原NT创建来源。
+            RecordColdResumeReturn(packetSourcePid, packetSourceCreation, packet); // CREATE释放只需原强线程成功恢复，不依赖可读IP。
         } // 终批严格回读只补历史，不重新消费创建/恢复控制来源。
         if (const auto restore = Evidence::ReadApiContextRestoreFields(packet)) {
-            RecordContextRestoreEvidence(sourcePid, sourceCreation, packet, *restore);
+            RecordContextRestoreEvidence(packetSourcePid, packetSourceCreation, packet, *restore);
             return;
         }
         const auto returned = ReadApiTransferThreadReturn(packet);
@@ -4327,14 +4336,14 @@ public:
         for (auto& transfer : transfers)
         {
             if (transfer.request.kind != static_cast<DWORD>(returned->kind) ||
-                transfer.source != sourcePid || transfer.request.sourceCreation != sourceCreation ||
+                transfer.source != packetSourcePid || transfer.request.sourceCreation != packetSourceCreation ||
                 !packet.operationId || packet.operationId != transfer.request.operationId || transfer.threadApiConflict)
             {
                 continue;
             }
-            const auto expectedSession = SourceSession(sourcePid, sourceCreation); // 原capture保留的实际会话，清退不换代。
+            const auto expectedSession = SourceSession(packetSourcePid, packetSourceCreation); // 原capture保留的实际会话，清退不换代。
             if ((transfer.threadApiPacket && std::memcmp(&*transfer.threadApiPacket, &packet, sizeof(packet)) != 0) ||
-                packet.pid != sourcePid || packet.tid != transfer.request.sourceTid || !packet.sessionIdentity ||
+                packet.pid != packetSourcePid || packet.tid != transfer.request.sourceTid || !packet.sessionIdentity ||
                 (expectedSession && packet.sessionIdentity != expectedSession) ||
                 (transfer.sourceSession && packet.sessionIdentity != transfer.sourceSession))
             {
@@ -4359,7 +4368,7 @@ public:
             transfer.threadApiOutcomeKnown = outcome != Evidence::ApiInjectionOutcome::Unknown;
             transfer.threadApiCallFailed = outcome == Evidence::ApiInjectionOutcome::Failed;
             transfer.threadApiSucceeded = outcome == Evidence::ApiInjectionOutcome::Succeeded;
-            const bool strong = ApiTransferThreadIdentityMatches(sourcePid, sourceCreation,
+            const bool strong = ApiTransferThreadIdentityMatches(packetSourcePid, packetSourceCreation,
                 transfer.request, packet, *returned);
             transfer.threadApiStrong = transfer.threadApiSucceeded && strong;
             transfer.threadApiExecutionEligible = transfer.threadApiStrong && returned->executionEligible;
@@ -4406,8 +4415,8 @@ public:
             transfer.threadApiCreation = creation;
             transfer.threadApiEvidence = V::makeObject({
                 {"operationId", V::makeString(std::to_string(packet.operationId))},
-                {"sourcePid", V::makeUInt(sourcePid)},
-                {"sourceCreationFileTime", V::makeString(std::to_string(sourceCreation))},
+                {"sourcePid", V::makeUInt(packetSourcePid)},
+                {"sourceCreationFileTime", V::makeString(std::to_string(packetSourceCreation))},
                 {"targetPid", V::makeUInt(fields->targetPid)},
                 {"targetCreationFileTime", V::makeString(std::to_string(fields->targetCreationFileTime))},
                 {"targetTid", V::makeUInt(tid)},
@@ -4466,22 +4475,24 @@ public:
             captureScope->ThreadTrackingAllowed(source.targetPid, source.targetCreation, 0, 0) &&
             (!threadControl || threadControl->TrackingAllowed(source.targetPid, source.targetCreation, 0, 0));
     }
-    void RecordContextRestoreEvidence(DWORD sourcePid, std::uint64_t sourceCreation,
+    // packetSourcePid/packetSourceCreation：本包来源进程的 PID 与创建时间，区别于成员 sourcePid/sourceCreation（原主来源）。
+    void RecordContextRestoreEvidence(DWORD packetSourcePid, std::uint64_t packetSourceCreation,
         const m::ApiMonitorEventPacket& packet, const Evidence::ApiContextRestoreFieldsV1& fields)
     {
-        constexpr auto control = Evidence::ApiContextRestoreContextFlags | Evidence::ApiContextRestoreControlRegisters |
+        // requiredFlags：上下文恢复包必须同时带齐的字段位（区别于成员 control 控制意图对象）。
+        constexpr auto requiredFlags = Evidence::ApiContextRestoreContextFlags | Evidence::ApiContextRestoreControlRegisters |
             Evidence::ApiContextRestoreEnterQpc;
         for (auto& transfer : transfers) {
             const auto& r = transfer.request;
             if (r.kind != static_cast<DWORD>(m::TransferHandoffKind::ContextRestore) ||
-                transfer.source != sourcePid || r.sourceCreation != sourceCreation ||
+                transfer.source != packetSourcePid || r.sourceCreation != packetSourceCreation ||
                 r.operationId != packet.operationId || transfer.threadApiConflict) continue;
             const std::wstring body(packet.detailText, Evidence::kApiContextRestoreTextLength);
-            const bool identity = fields.currentPid == sourcePid && fields.currentProcessCreationFileTime == sourceCreation &&
+            const bool identity = fields.currentPid == packetSourcePid && fields.currentProcessCreationFileTime == packetSourceCreation &&
                 fields.currentTid == r.sourceTid && fields.currentThreadCreationFileTime == r.sourceThreadCreation &&
-                r.targetPid == sourcePid && r.targetCreation == sourceCreation &&
+                r.targetPid == packetSourcePid && r.targetCreation == packetSourceCreation &&
                 r.targetTid == fields.currentTid && r.targetThreadCreation == fields.currentThreadCreationFileTime;
-            const bool requestMatches = identity && (fields.flags & control) == control &&
+            const bool requestMatches = identity && (fields.flags & requiredFlags) == requiredFlags &&
                 fields.contextArchitecture == 64 && fields.requestedIp == r.address &&
                 (!fields.requestedUtc || fields.requestedUtc == r.requestedUtc);
             if (!requestMatches || (!transfer.restoreRequestBody.empty() && transfer.restoreRequestBody != body)) {
@@ -4541,17 +4552,18 @@ public:
             const auto* member = Member(transfer.request); // 原entry-only路径仍核当前原代；四类返回使用已冻结的命中当次核验。
             if (!member || CheckTransferMapping(transfer, *member, false)) return;
         }
-        const auto saved = transfer.pendingThreadEntries.find({transfer.threadApiTid, transfer.threadApiCreation});
-        if (saved == transfer.pendingThreadEntries.end())
+        // savedEntries：返回线程名下已保存的原生入口事实。
+        const auto savedEntries = transfer.pendingThreadEntries.find({transfer.threadApiTid, transfer.threadApiCreation});
+        if (savedEntries == transfer.pendingThreadEntries.end())
         {
             transfer.pendingThreadEntries.clear(); // 已知返回线程后，其它强线程的事实不再占本请求的等待账。
             return;
         }
-        const auto first = std::find_if(saved->second.begin(), saved->second.end(), [&](const auto& entry) {
+        const auto first = std::find_if(savedEntries->second.begin(), savedEntries->second.end(), [&](const auto& entry) {
             return entryRequest || (entry.observedQpc && entry.qpcFrequency &&
                 *entry.observedQpc >= transfer.threadApiEnterQpc);
         }); // 原生观察可发生在API返回之前；不把returnQpc当目的执行的下界。
-        if (first == saved->second.end()) {
+        if (first == savedEntries->second.end()) {
             transfer.pendingThreadEntries.clear(); // 明确更早或缺时钟的事件不能占住本事务；后续新事件仍可独立进入。
             return;
         }
@@ -4591,9 +4603,10 @@ public:
                 const auto savedEvent = observed.find(member.owner.backendInstanceId);
                 const auto entry = observedEntries.find(member.owner.backendInstanceId);
                 if (savedEvent == observed.end() || savedEvent->second != execution.event || entry == observedEntries.end()) continue;
-                auto& saved = transfer.pendingThreadEntries[{execution.thread.tid, execution.thread.creationTime}];
-                if (std::none_of(saved.begin(), saved.end(), [&](const auto& value) { return value.eventSerial == execution.event.serial; }))
-                    saved.push_back({execution.event.serial, execution.observedQpc, execution.qpcFrequency, entry->second});
+                // savedEntries：该线程名下已保存的原生入口事实，同一事件只登记一次。
+                auto& savedEntries = transfer.pendingThreadEntries[{execution.thread.tid, execution.thread.creationTime}];
+                if (std::none_of(savedEntries.begin(), savedEntries.end(), [&](const auto& value) { return value.eventSerial == execution.event.serial; }))
+                    savedEntries.push_back({execution.event.serial, execution.observedQpc, execution.qpcFrequency, entry->second});
                 AssociateArchivedThreadEntry(transfer);
                 continue;
             }
@@ -4844,9 +4857,9 @@ public:
         for (const auto& member : current.members) {
             if (!ProtectionCleanupPending(member, pid, creation)) continue;
             const auto write = n::NativeImageWriteFromOwnedStop(member.control);
-            const auto saved = imageWrites.find(member.owner.backendInstanceId);
-            if (write && saved != imageWrites.end() && saved->second.savedEvent == write->event &&
-                !saved->second.failure && !saved->second.continueAttempted && n::OwnedExecutionGroup::CanContinueMember(member))
+            const auto savedWrite = imageWrites.find(member.owner.backendInstanceId); // 该owner的写停点归档进度。
+            if (write && savedWrite != imageWrites.end() && savedWrite->second.savedEvent == write->event &&
+                !savedWrite->second.failure && !savedWrite->second.continueAttempted && n::OwnedExecutionGroup::CanContinueMember(member))
                 writes.push_back({member.owner, member.control});
         }
         if (!writes.empty()) current = ContinueSavedEntries(writes, false);
@@ -5187,15 +5200,16 @@ public:
     // 只归还同初始强线程的真实CREATE事件，不调用ResumeThread或消耗创建者的挂起计数。
     DWORD ReleaseColdCreateBoundary(Transfer& created, DWORD tid, std::uint64_t threadCreation)
     {
-        const auto& request = created.request; // 原kind7持有的强进程与初始线程，不重开裸PID补身份。
-        if (tid != request.targetTid || threadCreation != request.targetThreadCreation) return ERROR_INVALID_DATA;
+        // createdRequest：区别于成员 request（当前管道请求），这里是创建事务冻结的原请求。
+        const auto& createdRequest = created.request; // 原kind7持有的强进程与初始线程，不重开裸PID补身份。
+        if (tid != createdRequest.targetTid || threadCreation != createdRequest.targetThreadCreation) return ERROR_INVALID_DATA;
         if (created.processCreateArchiveConflict) return ERROR_INVALID_DATA;
         if (!created.processObservationAuthorized) return ERROR_IO_PENDING; // 先有原创建包严格归档及同实例授权。
-        if (TargetPaused(request.targetPid, request.targetCreation) || TargetRetained(request.targetPid, request.targetCreation))
+        if (TargetPaused(createdRequest.targetPid, createdRequest.targetCreation) || TargetRetained(createdRequest.targetPid, createdRequest.targetCreation))
             return m::kTransferHandoffPaused;
         if (cancel.load() || closing) return ERROR_OPERATION_ABORTED;
         current = group.QueryCachedWithoutCondition();
-        const auto* member = Member(request); // 原集合中同强目标的唯一owner，释放后必须重新取得。
+        const auto* member = Member(createdRequest); // 原集合中同强目标的唯一owner，释放后必须重新取得。
         if (!member) return created.stage == Admission::Done && created.error ? created.error : ERROR_IO_PENDING;
         if (!member->control.coldExecutionState) return ERROR_NOT_SUPPORTED;
         if (created.nativeProcessCreateConflict) return ERROR_INVALID_DATA;
@@ -5204,7 +5218,7 @@ public:
         {
             if (AdvanceColdExecution(created, *member))
                 return created.stage == Admission::Done ? created.error : ERROR_IO_PENDING;
-            member = Member(request); // 安装会替换集合快照，解除必须使用新请求集对应的releaseToken。
+            member = Member(createdRequest); // 安装会替换集合快照，解除必须使用新请求集对应的releaseToken。
             if (!member || !member->control.coldExecutionState || !created.coldCreateEntryAddress)
                 return ERROR_INVALID_STATE;
         }
@@ -5216,8 +5230,8 @@ public:
         if ((state.boundaryState != n::NativeColdBoundaryState::Retained &&
             state.boundaryState != n::NativeColdBoundaryState::Released) || !state.boundary)
             return ERROR_NOT_SUPPORTED;
-        if (state.boundary->owner != member->owner || state.boundary->pid != request.targetPid ||
-            state.boundary->processCreationTime != request.targetCreation ||
+        if (state.boundary->owner != member->owner || state.boundary->pid != createdRequest.targetPid ||
+            state.boundary->processCreationTime != createdRequest.targetCreation ||
             state.boundary->eventThread.tid != tid ||
             state.boundary->eventThread.creationTime != threadCreation) return ERROR_INVALID_DATA;
         if (state.boundaryState == n::NativeColdBoundaryState::Released)
@@ -5229,7 +5243,7 @@ public:
         if (!state.releaseToken) return ERROR_IO_PENDING;
         const auto token = *state.releaseToken; // 调用后current整体更新，不能借用旧snapshot中的token。
         current = group.ReleaseColdExecutionBoundary(token);
-        member = Member(request);
+        member = Member(createdRequest);
         if (!member || member->owner != token.owner || !member->control.coldExecutionState) return ERROR_INVALID_STATE;
         const auto& released = *member->control.coldExecutionState; // 原系统Continue返回后的实际边界回执。
         if (released.boundaryState == n::NativeColdBoundaryState::Released &&
@@ -5289,23 +5303,24 @@ public:
             Finish(transfer, ERROR_INVALID_HANDLE, "cold-create-entry-target-unavailable");
             return true;
         }
-        n::NativeColdExecutionRequest request;
-        request.owner = member.owner;
-        request.pid = transfer.request.targetPid;
-        request.processCreationTime = transfer.request.targetCreation;
-        request.kind = transfer.imageExecution || createdEntry ? n::NativeColdExecutionKind::ImageEntry : n::NativeColdExecutionKind::MemoryRange;
-        request.address = createdEntry ? cold.boundary->initialImageEntry : transfer.imageExecution ? transfer.request.address : transfer.base;
-        request.bytes = transfer.imageExecution || createdEntry ? 0 : transfer.bytes;
+        // coldRequest：提交给原owner的冷态安装请求（区别于成员 request 管道请求）。
+        n::NativeColdExecutionRequest coldRequest;
+        coldRequest.owner = member.owner;
+        coldRequest.pid = transfer.request.targetPid;
+        coldRequest.processCreationTime = transfer.request.targetCreation;
+        coldRequest.kind = transfer.imageExecution || createdEntry ? n::NativeColdExecutionKind::ImageEntry : n::NativeColdExecutionKind::MemoryRange;
+        coldRequest.address = createdEntry ? cold.boundary->initialImageEntry : transfer.imageExecution ? transfer.request.address : transfer.base;
+        coldRequest.bytes = transfer.imageExecution || createdEntry ? 0 : transfer.bytes;
         const bool submitted = !transfer.coldRequestId.empty();
         if (!submitted) transfer.coldRequestId = "auto-cold/" + std::to_string(transfer.source) + "/" +
             std::to_string(transfer.request.sourceCreation) + "/" + std::to_string(transfer.request.kind) + "/" +
             std::to_string(transfer.request.operationId) + "/" + std::to_string(transfer.request.requestedUtc);
-        request.requestId = transfer.coldRequestId;
+        coldRequest.requestId = transfer.coldRequestId;
         transfer.admittedOwner = member.owner.backendInstanceId;
-        current = submitted ? group.QueryColdExecution(request.owner, request.requestId) : group.SubmitColdExecution(request);
+        current = submitted ? group.QueryColdExecution(coldRequest.owner, coldRequest.requestId) : group.SubmitColdExecution(coldRequest);
         const auto* updated = Member(transfer.request);
-        if (!updated || updated->owner != request.owner || !updated->control.coldExecution ||
-            updated->control.coldExecution->request != request) {
+        if (!updated || updated->owner != coldRequest.owner || !updated->control.coldExecution ||
+            updated->control.coldExecution->request != coldRequest) {
             Finish(transfer, current.operation && current.operation->win32Error ? current.operation->win32Error : ERROR_INVALID_STATE,
                 "cold-install-receipt-missing");
             return true;
@@ -5336,14 +5351,14 @@ public:
         if (createdEntry)
         {
             if (!receipt.imageBindingRevision || !updated->control.breakpoint ||
-                !ImageCovered(*updated, request.address) ||
-                ImageRevision(*updated->control.breakpoint, request.address) != receipt.imageBindingRevision ||
-                VerifyArmedImage(transfer.target.get(), *updated, request.address))
+                !ImageCovered(*updated, coldRequest.address) ||
+                ImageRevision(*updated->control.breakpoint, coldRequest.address) != receipt.imageBindingRevision ||
+                VerifyArmedImage(transfer.target.get(), *updated, coldRequest.address))
             {
                 Finish(transfer, ERROR_INVALID_STATE, "cold-create-entry-not-armed");
                 return true;
             }
-            transfer.coldCreateEntryAddress = request.address;
+            transfer.coldCreateEntryAddress = coldRequest.address;
             transfer.coldCreateEntryRevision = receipt.imageBindingRevision;
             return false; // 只取得同owner的入口设防；原Resume、实际执行和Agent Ready仍各走原责任链。
         }
@@ -5427,12 +5442,13 @@ public:
             Finish(transfer, owner);
             return;
         }
-        const auto& request = transfer.request; // 创建时冻结的真实标志及初始线程，不按目标现状推断Cold资格。
-        if (m::coldProcessCreate(request))
+        // createdRequest：区别于成员 request（当前管道请求），这里是创建事务冻结的原请求。
+        const auto& createdRequest = transfer.request; // 创建时冻结的真实标志及初始线程，不按目标现状推断Cold资格。
+        if (m::coldProcessCreate(createdRequest))
         {
             if (!transfer.coldCreateEntryAddress)
             {
-                const auto* member = Member(request);
+                const auto* member = Member(createdRequest);
                 if (!member) { Finish(transfer, ERROR_INVALID_STATE); return; }
                 if (AdvanceColdExecution(transfer, *member)) return;
                 if (!transfer.coldCreateEntryAddress) { Finish(transfer, ERROR_INVALID_STATE, "cold-create-entry-not-installed"); return; }
@@ -5442,14 +5458,14 @@ public:
                 // 监控器挂起或调用方原挂起都仍挡住初始线程；先归还系统CREATE事件，
                 // 让远程Agent初始化线程可运行。只在原创建包归档、同owner入口已设防后释放。
                 if (!transfer.processObservationAuthorized) return;
-                const auto released = ReleaseColdCreateBoundary(transfer, request.targetTid, request.targetThreadCreation);
+                const auto released = ReleaseColdCreateBoundary(transfer, createdRequest.targetTid, createdRequest.targetThreadCreation);
                 if (released == ERROR_IO_PENDING || released == m::kTransferHandoffPaused) return;
                 if (released) { Finish(transfer, released, "cold-create-boundary-release-failed"); return; }
             }
             const auto session = transfer.sourceSession ? transfer.sourceSession :
-                SourceSession(transfer.source, request.sourceCreation); // 原创建capture的实际会话。
-            const auto resumed = coldResumeReturns.find(ColdResumeKey{transfer.source, request.sourceCreation, session,
-                request.targetPid, request.targetCreation, request.targetTid, request.targetThreadCreation}); // 原强初始线程的首次成功返回。
+                SourceSession(transfer.source, createdRequest.sourceCreation); // 原创建capture的实际会话。
+            const auto resumed = coldResumeReturns.find(ColdResumeKey{transfer.source, createdRequest.sourceCreation, session,
+                createdRequest.targetPid, createdRequest.targetCreation, createdRequest.targetTid, createdRequest.targetThreadCreation}); // 原强初始线程的首次成功返回。
             if (resumed != coldResumeReturns.end() && transfer.coldResumeReturn.type() == Evidence::JsonType::Null)
             {
                 if (transfer.nativeProcessCreateConflict)
@@ -5459,7 +5475,7 @@ public:
                 }
                 transfer.sourceSession = session; // 首包先于Ready时只在真实同会话返回命中后冻结，不借当前新会话重绑。
                 const auto released = transfer.coldCreateBoundaryReleased ? ERROR_SUCCESS :
-                    ReleaseColdCreateBoundary(transfer, request.targetTid, request.targetThreadCreation);
+                    ReleaseColdCreateBoundary(transfer, createdRequest.targetTid, createdRequest.targetThreadCreation);
                 // 实际 ResumeThread 回执与 CREATE 调试事件释放分开保存；不消费调用方原挂起计数。
                 transfer.coldResumeReturn = V::makeObject({
                     {"sourceSession", V::makeString(std::to_string(session))},
@@ -5559,10 +5575,11 @@ public:
         const auto* member = Member(r);
         if (!transfer.processCreation && transfer.stage == Admission::Initial && transfer.admittedOwner.empty() &&
             !transfer.initialImageOwnerIdentity && explicitTargets) {
-            if (const auto pending = explicitTargets->PendingProcessObservation(r.targetPid, r.targetCreation)) {
+            // pendingObservation：同目标尚未完成的显式进程观察请求（区别于成员 pending 管道挂起标志）。
+            if (const auto pendingObservation = explicitTargets->PendingProcessObservation(r.targetPid, r.targetCreation)) {
                 // 原显式进程观察先取得其真实scope owner。自动来源仍保留原字节/时钟，
                 // 不让较早到达的Agent内部Resume抢成线程owner，再令原job错误地BUSY。
-                transfer.initialProcessObservationRequest = pending;
+                transfer.initialProcessObservationRequest = pendingObservation;
                 return;
             }
         }
@@ -6324,12 +6341,13 @@ public:
         if (pendingExecutionAppend) return false;
         const auto before = nativeOrdinal == UINT64_MAX ? UINT64_MAX : nativeOrdinal + 1;
         auto next = before; // shared归档API接收“下一个可用号”，nativeOrdinal保留“最近成功号”。
-        const bool saved = pendingOnly ? imageLoadArchive.ResumePending(&project, sample, next, previousSequence,
+        // imageLoadsDrained：本轮映像装载归档是否全部写完（区别于成员 saved 计数）。
+        const bool imageLoadsDrained = pendingOnly ? imageLoadArchive.ResumePending(&project, sample, next, previousSequence,
             retry, !archiveStatus || nativeOrdinal == UINT64_MAX) : imageLoadArchive.DrainGroup(&project, sample,
                 next, previousSequence, group, retry, !archiveStatus || nativeOrdinal == UINT64_MAX,
                 !closing && !cancel.load() && !retry);
         if (next > before) nativeOrdinal = next - 1; // 即使后一个owner失败，前面已验证的段也只推进一次。
-        return saved;
+        return imageLoadsDrained;
     }
 
     bool DrainExceptionQueue(bool retry, bool pendingOnly = false)
@@ -6540,52 +6558,53 @@ public:
         if (ExecutionArchiveFatal()) return false; // 同一冻结的格式拒绝不可由重复写盘修复。
         if (!archiveStatus && !retry) return false;
         m::CaptureIntervalScope timing(workerTiming[1]);
-        auto& pending = *pendingExecutionAppend;
-        const auto& member = pending.member;
-        const auto* execution = &pending.execution;
-        auto& receipt = pending.receipt;
+        // appendItem：已冻结的待写原生执行项（区别于成员 pending 管道挂起标志）。
+        auto& appendItem = *pendingExecutionAppend;
+        const auto& member = appendItem.member;
+        const auto* execution = &appendItem.execution;
+        auto& receipt = appendItem.receipt;
         try {
-            if ((pending.windowHook || (execution->binding && execution->binding->independentImageEntry)) && !pending.releaseReadbackPinned) {
+            if ((appendItem.windowHook || (execution->binding && execution->binding->independentImageEntry)) && !appendItem.releaseReadbackPinned) {
                 if (!group.RetainReleaseReadback({member.owner, member.control})) {
                     archiveStatus = {ProjectError::RecoveryRequired, 0, "windowHookReleaseReadbackNotRetained"};
                     if (firstExecutionArchiveFailure) firstExecutionArchiveFailure = archiveStatus;
                     return false;
                 }
-                pending.releaseReadbackPinned = true;
+                appendItem.releaseReadbackPinned = true;
             }
-            if (!pending.chainAdvanced && (nativeOrdinal == UINT64_MAX || nativeOrdinal + 1 != pending.ordinal ||
-                previousSequence != pending.previous)) {
+            if (!appendItem.chainAdvanced && (nativeOrdinal == UINT64_MAX || nativeOrdinal + 1 != appendItem.ordinal ||
+                previousSequence != appendItem.previous)) {
                 archiveStatus = {ProjectError::RecoveryRequired, 0, "nativeExecutionFrozenCursorChanged"};
             } else if (!receipt.verified || !receipt.raw.flushed) {
-                archiveStatus = WriteNativeExecution(project, member.owner, pending.ordinal, pending.previous,
-                    member.control, receipt, pending.image, pending.windowHook ? &*pending.windowHook : nullptr,
-                    pending.appendAttempted, &pending.appendAttempted, &nativeExecutionContinuation);
+                archiveStatus = WriteNativeExecution(project, member.owner, appendItem.ordinal, appendItem.previous,
+                    member.control, receipt, appendItem.image, appendItem.windowHook ? &*appendItem.windowHook : nullptr,
+                    appendItem.appendAttempted, &appendItem.appendAttempted, &nativeExecutionContinuation);
                 if (archiveStatus && (!receipt.verified || !receipt.raw.flushed))
                     archiveStatus = {ProjectError::RecoveryRequired, 0, "nativeExecutionReadbackUnconfirmed"};
             } else archiveStatus = {};
             if (!archiveStatus) {
                 if (firstExecutionArchiveFailure) firstExecutionArchiveFailure = archiveStatus;
                 if (ExecutionArchiveFatal()) {
-                    if (pending.releaseReadbackPinned) {
+                    if (appendItem.releaseReadbackPinned) {
                         const auto key = std::make_pair(member.owner.backendInstanceId, execution->event.serial);
                         auto [position, inserted] = windowHookEntryReleases.try_emplace(key);
                         if (inserted) {
                             auto& entry = position->second;
-                            entry.owner = member.owner; entry.execution = *execution; entry.source = pending.windowHook;
+                            entry.owner = member.owner; entry.execution = *execution; entry.source = appendItem.windowHook;
                             entry.readbackPinned = true; // 仅保原Close/Query/ACK账；entry证据仍为null。
                         }
                     }
                 }
                 return false;
             }
-            if (!pending.chainAdvanced) {
+            if (!appendItem.chainAdvanced) {
                 nativeOrdinal = receipt.ordinal;
                 previousSequence = receipt.raw.flushed->lastSequence;
                 ++saved;
-                pending.chainAdvanced = true;
+                appendItem.chainAdvanced = true;
             }
-            if (pending.imageWrite) {
-                const auto& write = *pending.imageWrite;
+            if (appendItem.imageWrite) {
+                const auto& write = *appendItem.imageWrite;
                 auto& progress = imageWrites[member.owner.backendInstanceId];
                 if (progress.savedEvent != write.event) {
                     if (!progress.failure) {
@@ -6608,8 +6627,8 @@ public:
                 pendingExecutionAppend.reset();
                 return true;
             }
-            if (!pending.payloadAttempted) {
-                pending.payloadAttempted = true; // 即使目录分配失败也不重复读取/追加不明尾段。
+            if (!appendItem.payloadAttempted) {
+                appendItem.payloadAttempted = true; // 即使目录分配失败也不重复读取/追加不明尾段。
                 try { ExtractMemoryPayload(member, *execution, receipt); }
                 catch (...) { memoryIncomplete = true; }
             }
@@ -6638,17 +6657,17 @@ public:
                     {"generation", V::makeString(std::to_string(*execution->mappingGeneration))}}));
                 observedEntries[member.owner.backendInstanceId] = V::makeObject(std::move(fields));
             }
-            if (pending.windowHook || (execution->binding && execution->binding->independentImageEntry)) {
+            if (appendItem.windowHook || (execution->binding && execution->binding->independentImageEntry)) {
                 const auto key = std::make_pair(member.owner.backendInstanceId, execution->event.serial);
                 if (!windowHookEntryReleases.contains(key)) {
                     WindowHookEntryRelease entry;
                     entry.owner = member.owner; entry.execution = *execution;
-                    entry.source = pending.windowHook;
+                    entry.source = appendItem.windowHook;
                     entry.entry = observedEntries.at(member.owner.backendInstanceId);
                     windowHookEntryReleases.emplace(key, std::move(entry)); // 构造完才发布；分配失败沿原事务恢复。
                 }
                 auto& entry = windowHookEntryReleases.at(key);
-                if (!entry.eventResolved) entry.readbackPinned = pending.releaseReadbackPinned;
+                if (!entry.eventResolved) entry.readbackPinned = appendItem.releaseReadbackPinned;
             }
             observed[member.owner.backendInstanceId] = execution->event;
             if (DebugEntryTracks(member, *execution)) {
@@ -6690,19 +6709,19 @@ public:
         for (const auto& member : current.members) {
             const auto execution = n::NativeExecutionFromOwnedStop(member.control);
             if (const auto write = n::NativeImageWriteFromOwnedStop(member.control)) {
-                const auto saved = imageWrites.find(member.owner.backendInstanceId);
-                if (saved != imageWrites.end() && saved->second.savedEvent == write->event) continue;
+                const auto savedWrite = imageWrites.find(member.owner.backendInstanceId); // 该owner的写停点归档进度。
+                if (savedWrite != imageWrites.end() && savedWrite->second.savedEvent == write->event) continue;
                 if (!archiveStatus) return false;
                 if (nativeOrdinal == UINT64_MAX) {
                     archiveStatus = {ProjectError::LimitExceeded, 0, "nativeImageWriteOrdinalOverflow"};
                     return false;
                 }
-                PendingExecutionAppend pending;
-                pending.member = member; pending.imageWrite = *write;
+                PendingExecutionAppend newAppend; // 本次新冻结的写停点待写项。
+                newAppend.member = member; newAppend.imageWrite = *write;
                 const auto image = processImages.find({write->pid, write->processCreationFileTime});
-                pending.image = image == processImages.end() ? std::nullopt : image->second;
-                pending.ordinal = nativeOrdinal + 1; pending.previous = previousSequence;
-                pendingExecutionAppend = std::move(pending);
+                newAppend.image = image == processImages.end() ? std::nullopt : image->second;
+                newAppend.ordinal = nativeOrdinal + 1; newAppend.previous = previousSequence;
+                pendingExecutionAppend = std::move(newAppend);
                 if (!SavePendingExecution()) return false;
                 continue;
             }
@@ -6739,11 +6758,11 @@ public:
                     transfer.windowHookLoadEvent};
                 break; // Exactly one original owner/site belongs to this registration.
             }
-            PendingExecutionAppend pending;
-            pending.member = member; pending.execution = *execution;
-            pending.image = image == processImages.end() ? std::nullopt : image->second;
-            pending.windowHook = hookSource; pending.ordinal = nativeOrdinal + 1; pending.previous = previousSequence;
-            pendingExecutionAppend = std::move(pending); // 首次写入前冻结完整原项，失败后不能借新停点/新段。
+            PendingExecutionAppend newAppend; // 本次新冻结的执行停点待写项。
+            newAppend.member = member; newAppend.execution = *execution;
+            newAppend.image = image == processImages.end() ? std::nullopt : image->second;
+            newAppend.windowHook = hookSource; newAppend.ordinal = nativeOrdinal + 1; newAppend.previous = previousSequence;
+            pendingExecutionAppend = std::move(newAppend); // 首次写入前冻结完整原项，失败后不能借新停点/新段。
             if (!SavePendingExecution()) return false;
         }
         return true;
@@ -6754,7 +6773,7 @@ public:
         // 输入原集合最新停点，按同一原事件去重写raw-native；失败保留现场与首错。
         if (current.collectionId.empty()) return;
         {
-            m::CaptureIntervalScope timing(workerTiming[3]);
+            m::CaptureIntervalScope queryTiming(workerTiming[3]); // 单独计量原集合回读耗时；外层 timing 计量整轮 Observe。
             current = group.QueryCachedWithoutCondition(); // 条件自动Continue不能绕过本轮用户暂停保留。
         }
         ApplyAgentLoaderIdentities(); // 原CREATE可能先到；注册原对象后才决定是否为其增加执行范围。
@@ -6791,9 +6810,9 @@ public:
                 !TrackingAllowed(member.site.pid, member.site.creationFileTime) ? "target-tracking-stopped" : nullptr;
             if (policyExclusion) { RecordContinueExclusion(member, policyExclusion); continue; }
             if (const auto write = n::NativeImageWriteFromOwnedStop(member.control)) {
-                const auto saved = imageWrites.find(member.owner.backendInstanceId);
-                if (saved != imageWrites.end() && saved->second.savedEvent == write->event && !saved->second.failure &&
-                    !saved->second.continueAttempted && n::OwnedExecutionGroup::CanContinueMember(member) &&
+                const auto savedWrite = imageWrites.find(member.owner.backendInstanceId); // 该owner的写停点归档进度。
+                if (savedWrite != imageWrites.end() && savedWrite->second.savedEvent == write->event && !savedWrite->second.failure &&
+                    !savedWrite->second.continueAttempted && n::OwnedExecutionGroup::CanContinueMember(member) &&
                     (!threadControl || !threadControl->RetainsStop(write->pid, write->processCreationFileTime,
                         write->thread.tid, write->thread.creationTime, write->event)))
                     resume.push_back({member.owner, member.control});

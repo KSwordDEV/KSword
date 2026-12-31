@@ -1035,7 +1035,8 @@ CooperativeApiReceipt CaptureCooperativeApi(ProjectDocument& document, const Coo
             }
             try
             {
-            const Monitor::CaptureIntervalScope interval(out.workerTiming[3]);
+            // workerInterval：计量整段派生处理耗时；内层各 interval 分别计量单项派生耗时。
+            const Monitor::CaptureIntervalScope workerInterval(out.workerTiming[3]);
             bool transfersChanged = pendingFileArtifacts;
             if (pendingFileArtifacts) {
                 const Monitor::CaptureIntervalScope interval(out.derivedTiming[0]);

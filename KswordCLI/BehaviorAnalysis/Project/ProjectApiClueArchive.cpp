@@ -41,7 +41,8 @@ ProjectResult WriteApiClueArchiveStream(ProjectDocument& document, const SampleI
             ++count; pending.push_back(row); return pending.size() == kBatchRows ? flush() : ProjectResult{};
         });
         if (!result) return result;
-        if (const auto result = flush(); !result) return result;
+        // flushResult：写出最后一批未满 kBatchRows 的线索块的结果。
+        if (const auto flushResult = flush(); !flushResult) return flushResult;
         Evidence::JsonObject fields{{"kind", V::makeString(std::string(Evidence::kApiMonitorClueEnd))},
             {"archiveSource", V::makeString(std::string(Evidence::ApiMonitorArchiveSourceName(source)))},
             {"sourceRows", V::makeString(std::to_string(sourceRows))}, {"clueRows", V::makeString(std::to_string(count))}};

@@ -5455,7 +5455,8 @@ bool NativeDebugOwner::Impl::OnlyInFlightImageRestoration() const {
             restore.frozenBy != std::optional(eventDiagnostic_.event) ||
             restore.pid != bp.request.target.pid || restore.tid != entry.binding.monitoredTid ||
             restore.creationFileTime != entry.binding.monitoredThreadCreation || restore.address != entry.binding.address ||
-            restore.lifetimeWait != WAIT_TIMEOUT || slot == entry.slots.end() || slot->second.scopeSuspendOwned ||
+            // lifetimeWait 是 optional<uint32_t>，WAIT_TIMEOUT 是 long 常量；先转成同类型，避免 optional 比较模板里的有无符号不匹配。
+            restore.lifetimeWait != static_cast<std::uint32_t>(WAIT_TIMEOUT) || slot == entry.slots.end() || slot->second.scopeSuspendOwned ||
             slot->second.creationTime != restore.creationFileTime || slot->second.scopeOnly ||
             slot->second.followState.expectedControl != kDr0Local || slot->second.followState.alternateAddress ||
             slot->second.followState.alternateControl || context.ip != entry.binding.address ||
@@ -7360,10 +7361,11 @@ void NativeDebugOwner::Impl::ReceiveBreakpoint(const DEBUG_EVENT& event) {
                 if (error) RetireBreakpoint(error);
                 if (!bp.interruptTid && !bp.interruptRequested && !bp.retire)
                 {
-                    if (const auto error = PrepareDebugRelationshipBoundary(event, bp.initialLoaderThread.Get(),
-                        NativeDebugRelationshipCompletion::LoaderBreakpoint); error) {
+                    // boundaryError：建立调试关系停止边界的错误；外层 error 是断点安装/核对结果。
+                    if (const auto boundaryError = PrepareDebugRelationshipBoundary(event, bp.initialLoaderThread.Get(),
+                        NativeDebugRelationshipCompletion::LoaderBreakpoint); boundaryError) {
                         bp.cleanupDisposition = DBG_CONTINUE;
-                        RequireRecovery(error); return;
+                        RequireRecovery(boundaryError); return;
                     }
                     bp.awaitingAttachBreak = false;
                     bp.interruptBaseline.clear();
