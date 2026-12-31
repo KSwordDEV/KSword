@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "backend": "offline",
+  "methods": {
+    "controller.hello": {
+      "repl": "hello",
+      "paramsSchema": "request.schema.json#/$defs/hello",
+      "resultSchema": "request-message.schema.json#/$defs/helloResult",
+      "availability": "shell",
+      "state": "controller-open",
+      "effect": "read-only"
+    },
+    "controller.capabilities": {
+      "repl": "capabilities",
+      "paramsSchema": "request.schema.json#/$defs/empty",
+      "resultSchema": "request-message.schema.json#/$defs/capabilities",
+      "availability": "shell",
+      "state": "controller-open",
+      "effect": "read-only"
+    },
+    "controller.shutdown": {
+      "repl": "quit",
+      "paramsSchema": "request.schema.json#/$defs/empty",
+      "resultSchema": "request-message.schema.json#/$defs/shutdownResult",
+      "availability": "shell",
+      "state": "controller-open",
+      "effect": "controller-close"
+    },
+    "project.open": {
+      "repl": "project open",
+      "paramsSchema": "request.schema.json#/$defs/projectOpen",
+      "resultSchema": "request-message.schema.json#/$defs/projectResult",
+      "availability": "project-integration",
+      "state": "project-closed",
+      "effect": "open-project"
+    },
+    "project.query": {
+      "repl": "project status",
+      "paramsSchema": "request.schema.json#/$defs/projectIdentity",
+      "resultSchema": "request-message.schema.json#/$defs/projectResult",
+      "availability": "project-integration",
+      "state": "project-open",
+      "effect": "read-only"
+    },
+    "project.close": {
+      "repl": "project close",
+      "paramsSchema": "request.schema.json#/$defs/projectIdentity",
+      "resultSchema": "request-message.schema.json#/$defs/projectCloseResult",
+      "availability": "project-integration",
+      "state": "project-open",
+      "effect": "close-project"
+    },
+    "project.create": {
+      "repl": "project create",
+      "paramsSchema": "request.schema.json#/$defs/projectCreate",
+      "resultSchema": "request-message.schema.json#/$defs/projectResult",
+      "availability": "project-integration",
+      "state": "project-closed",
+      "effect": "create-project"
+    },
+    "project.save": {
+      "repl": "project save",
+      "paramsSchema": "request.schema.json#/$defs/projectSave",
+      "resultSchema": "request-message.schema.json#/$defs/projectResult",
+      "availability": "project-integration",
+      "state": "project-open-read-write",
+      "effect": "save-project-revision"
+    },
+    "sample.list": {
+      "repl": "sample list",
+      "paramsSchema": "request.schema.json#/$defs/sampleList",
+      "resultSchema": "request-message.schema.json#/$defs/samplePageResult",
+      "availability": "project-integration",
+      "state": "project-open",
+      "effect": "read-only"
+    },
+    "sample.query": {
+      "repl": "sample status",
+      "paramsSchema": "request.schema.json#/$defs/sampleQuery",
+      "resultSchema": "request-message.schema.json#/$defs/sampleResult",
+      "availability": "project-integration",
+      "state": "project-open",
+      "effect": "read-only"
+    },
+    "sample.create": {
+      "repl": "sample create",
+      "paramsSchema": "request.schema.json#/$defs/sampleCreate",
+      "resultSchema": "request-message.schema.json#/$defs/sampleCreateResult",
+      "availability": "project-integration",
+      "state": "project-open-read-write",
+      "effect": "create-offline-sample"
+    },
+    "sample.notes.query": {
+      "repl": "sample notes",
+      "paramsSchema": "sample-notes-method.schema.json#/$defs/queryParams",
+      "resultSchema": "sample-notes-method.schema.json#/$defs/result",
+      "availability": "project-integration",
+      "state": "project-open",
+      "effect": "read-only"
+    },
+    "sample.notes.save": {
+      "repl": "sample save-notes",
+      "paramsSchema": "sample-notes-method.schema.json#/$defs/saveParams",
+      "resultSchema": "sample-notes-method.schema.json#/$defs/result",
+      "availability": "project-integration",
+      "state": "project-open-read-write",
+      "effect": "save-sample-notes"
+    },
+    "archive.inspect": {
+      "repl": "archive inspect",
+      "paramsSchema": "archive-inspect-method.schema.json#/$defs/params",
+      "resultSchema": "archive-inspect-method.schema.json#/$defs/result",
+      "errorSchema": "archive-inspect-method.schema.json#/$defs/error",
+      "availability": "archive-inspection",
+      "state": "project-open",
+      "effect": "read-only"
+    }
+  },
+  "unsupportedGroups": ["live-operation", "archive-record-query", "rule-execution", "request-cancellation"]
+}

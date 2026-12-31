@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/action-analyze/native-exception-continuation-v1.schema.json",
+  "title": "Native exception continuation object",
+  "$comment": "Schema of the continuation field inside native-exception-continuation-v1, not the full native document. Production strict also checks enclosing owner/event/process, STATUS_BREAKPOINT for DBG_CONTINUE, canonical u64 bounds, issued=expected+1 and selected disposition. Old NOT_HANDLED receipts without release remain readable. Failed Continue preserves the original error including zero; successful Continue does not prove application recovery. This is historical evidence, never a live control token.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["disposition", "error", "continued"],
+  "properties": {
+    "disposition": {"enum": ["65538", "2147549185"]},
+    "error": {"$ref": "#/$defs/u64"},
+    "continued": {"type": "boolean"},
+    "release": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["groupId", "stopId", "requestId", "expectedStateRevision", "issuedRevision", "exceptionDisposition", "eventThread"],
+      "properties": {
+        "groupId": {"$ref": "#/$defs/uuid"},
+        "stopId": {"$ref": "#/$defs/uuid"},
+        "requestId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "expectedStateRevision": {"$ref": "#/$defs/positive"},
+        "issuedRevision": {"$ref": "#/$defs/positive"},
+        "exceptionDisposition": {"enum": ["default", "handled", "unhandled"]},
+        "eventThread": {
+          "type": "object", "additionalProperties": false,
+          "required": ["threadId", "processInstanceId"],
+          "properties": {
+            "threadId": {"$ref": "#/$defs/uuid"},
+            "processInstanceId": {"$ref": "#/$defs/uuid"}
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {"if": {"properties": {"continued": {"const": true}}}, "then": {"properties": {"error": {"const": "0"}}}},
+    {"if": {"properties": {"disposition": {"const": "65538"}}}, "then": {"required": ["release"], "properties": {"release": {"properties": {"exceptionDisposition": {"const": "handled"}}}}}},
+    {"if": {"properties": {"disposition": {"const": "2147549185"}}}, "then": {"properties": {"release": {"properties": {"exceptionDisposition": {"enum": ["default", "unhandled"]}}}}}}
+  ],
+  "$defs": {
+    "u64": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "positive": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+  }
+}

@@ -8,6 +8,7 @@
 #include <QFontInfo>
 #include <QFrame>
 #include <QKeyEvent>
+#include <QContextMenuEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPointer>
@@ -93,6 +94,7 @@ namespace
     struct CodeBlockData final : QTextBlockUserData
     {
         QVector<BracketToken> brackets;
+        QList<QPair<int, int>> nonCodeRanges; // 注释/字符串的起点和长度，供局部代码辅助共用同一次词法扫描。
         int coveredLength = 0;
         bool fullyScanned = true;
     };
@@ -224,7 +226,8 @@ protected:
         data->coveredLength = limit;
         data->fullyScanned = limit == text.size();
         const bool code = m_language != Language::PlainText;
-        const bool cpp = m_language == Language::Cpp;
+        const bool csharp = m_language == Language::CSharp; // 仅扩充展示关键字，C风格注释/普通字符串沿用现有扫描。
+        const bool cpp = m_language == Language::Cpp || csharp;
         const bool shell = m_language == Language::Shell;
         const bool xml = m_language == Language::Xml;
         int at = 0;
@@ -236,6 +239,7 @@ protected:
             const qsizetype found = QStringView(text).first(limit).indexOf(delimiter, begin);
             const int end = found < 0 ? limit : static_cast<int>(found + delimiter.size());
             setFormat(begin, end - begin, m_colors.comment);
+            data->nonCodeRanges.append({begin, end - begin}); // 注释中的变量样例不触发补全或定义命中。
             if (found < 0) setCurrentBlockState(state);
             return end;
         };
@@ -243,12 +247,15 @@ protected:
         else if (code && previousBlockState() == 2 && xml) at = commentEnd(0, QLatin1String("-->"), 2);
         else if (code && previousBlockState() == 3 && shell) at = commentEnd(0, QLatin1String("#>"), 3);
         static const QRegularExpression cppKeyword(QStringLiteral("^(?:alignas|alignof|asm|auto|bool|break|case|catch|char|class|concept|const|constexpr|consteval|constinit|continue|co_await|co_return|co_yield|decltype|default|delete|do|double|else|enum|explicit|extern|false|float|for|friend|if|inline|int|long|mutable|namespace|new|noexcept|nullptr|operator|private|protected|public|register|requires|return|short|signed|sizeof|static|static_assert|struct|switch|template|this|thread_local|throw|true|try|typedef|typename|union|unsigned|using|virtual|void|volatile|wchar_t|while)$"));
+        // CSharp展示词表独立于C++，不把本组件扩展为CLR执行器、语法检查器或PowerShell成员解析器。
+        static const QRegularExpression csharpKeyword(QStringLiteral("^(?:abstract|as|async|await|base|bool|break|byte|case|catch|char|checked|class|const|continue|decimal|default|delegate|do|double|else|enum|event|explicit|extern|false|finally|fixed|float|for|foreach|get|global|goto|if|implicit|in|init|int|interface|internal|is|lock|long|nameof|namespace|new|null|object|operator|out|override|params|partial|private|protected|public|readonly|record|ref|required|return|sbyte|sealed|set|short|sizeof|stackalloc|static|string|struct|switch|this|throw|true|try|typeof|uint|ulong|unchecked|unsafe|ushort|using|value|var|virtual|void|volatile|when|where|while|with|yield)$"));
         static const QRegularExpression shellKeyword(QStringLiteral("^(?:begin|break|case|catch|continue|do|done|else|elseif|end|esac|exit|fi|for|foreach|function|if|in|param|return|switch|then|throw|trap|try|until|while)$"), QRegularExpression::CaseInsensitiveOption);
         static const QRegularExpression literal(QStringLiteral("^(?:true|false|null)$"));
         while (at < limit)
         {
             if (code && cpp && starts(at, QLatin1String("//")))
             {
+                data->nonCodeRanges.append({at, limit - at});
                 setFormat(at, limit - at, m_colors.comment); break;
             }
             if (code && ((cpp && starts(at, QLatin1String("/*")))
@@ -264,6 +271,7 @@ protected:
             if (code && (shell || m_language == Language::Ini) && (ch == QLatin1Char('#')
                 || (m_language == Language::Ini && ch == QLatin1Char(';'))))
             {
+                data->nonCodeRanges.append({at, limit - at});
                 setFormat(at, limit - at, m_colors.comment); break;
             }
             if (code && cpp && ch == QLatin1Char('#') && text.left(at).trimmed().isEmpty())
@@ -282,11 +290,12 @@ protected:
                 while (next < limit && text.at(next).isSpace()) ++next;
                 setFormat(begin, at - begin, m_language == Language::Json && next < limit && text.at(next) == QLatin1Char(':')
                     ? m_colors.attribute : m_colors.string);
+                data->nonCodeRanges.append({begin, at - begin}); // 与真实字符串着色保持一致，不另造词法解析链。
                 continue;
             }
             if (xml && ch == QLatin1Char('<')) { insideTag = true; ++at; continue; }
             if (xml && ch == QLatin1Char('>')) { insideTag = false; ++at; continue; }
-            if (code && shell && ch == QLatin1Char('$'))
+            if (code && (shell || csharp) && ch == QLatin1Char('$')) // CSharp展示也标出宿主目录的$root，不扩展求值语法。
             {
                 const int begin = at++;
                 while (at < limit && (text.at(at).isLetterOrNumber() || text.at(at) == QLatin1Char('_') || text.at(at) == QLatin1Char(':'))) ++at;
@@ -303,7 +312,14 @@ protected:
                 const int begin = at++;
                 while (at < limit && (text.at(at).isLetterOrNumber() || text.at(at) == QLatin1Char('_') || (xml && (text.at(at) == QLatin1Char(':') || text.at(at) == QLatin1Char('-'))))) ++at;
                 const QString word = text.mid(begin, at - begin);
-                if (cpp && cppKeyword.match(word).hasMatch()) setFormat(begin, at - begin, m_colors.keyword);
+                if (cpp && (csharp ? csharpKeyword : cppKeyword).match(word).hasMatch()) setFormat(begin, at - begin, m_colors.keyword);
+                else if (csharp)
+                {
+                    int next = at; // CSharp编辑壳仅按调用外形高亮名称；不维护Regex或任何业务函数目录。
+                    while (next < limit && text.at(next).isSpace()) ++next;
+                    if (next < limit && text.at(next) == QLatin1Char('('))
+                        setFormat(begin, at - begin, m_colors.tag);
+                }
                 else if (shell && shellKeyword.match(word).hasMatch()) setFormat(begin, at - begin, m_colors.keyword);
                 else if (m_language == Language::Json && literal.match(word).hasMatch()) setFormat(begin, at - begin, m_colors.keyword);
                 else if (xml && insideTag)
@@ -316,6 +332,12 @@ protected:
                     int next = at; while (next < limit && text.at(next).isSpace()) ++next;
                     if (next < limit && text.at(next) == QLatin1Char('=')) setFormat(begin, at - begin, m_colors.attribute);
                 }
+                continue;
+            }
+            if (csharp && starts(at, QLatin1String("=>")))
+            {
+                setFormat(at, 2, m_colors.keyword); // 有限lambda沿CSharp词法展示，是否允许由宿主原准备器决定。
+                at += 2;
                 continue;
             }
             if (isOpenBracket(ch) || isCloseBracket(ch))
@@ -405,6 +427,7 @@ CodeTextEdit::CodeTextEdit(QWidget* parent) : QPlainTextEdit(parent)
 
 CodeTextEdit::~CodeTextEdit()
 {
+    m_assistance.reset(); // 先撤销补全器及排队通知，再销毁其借用的高亮和文档上下文。
     // Removing formatting during destruction is not a source edit. Suppress
     // notifications while modal owners still have input-invalidating slots.
     const QSignalBlocker editorSignals(this);
@@ -774,8 +797,13 @@ void CodeTextEdit::indentSelection(bool backwards)
     QTextCursor original = textCursor();
     if (!backwards && !original.hasSelection())
     {
+        const QString spaces(kIndentWidth - original.positionInBlock() % kIndentWidth, QLatin1Char(' ')); // 原缩进宽度不变。
+        if (!acceptsTextReplacement(original, spaces))
+        {
+            return;
+        }
         original.beginEditBlock();
-        original.insertText(QString(kIndentWidth - original.positionInBlock() % kIndentWidth, QLatin1Char(' ')));
+        original.insertText(spaces);
         if (!self) return;
         original.endEditBlock();
         if (self) setTextCursor(original);
@@ -786,6 +814,10 @@ void CodeTextEdit::indentSelection(bool backwards)
     if (original.hasSelection() && original.selectionEnd() == last.position()) last = last.previous();
     QVector<int> positions;
     for (QTextBlock block = first; block.isValid() && block.position() <= last.position(); block = block.next()) positions.push_back(block.position());
+    if (!backwards && !acceptsTextGrowth(0, positions.size() * kIndentWidth))
+    {
+        return; // 多行缩进作为一次编辑拒绝，不能只缩进前几行。
+    }
     QTextCursor edit(document()); edit.beginEditBlock();
     for (auto at = positions.crbegin(); at != positions.crend(); ++at)
     {
@@ -811,5 +843,58 @@ void CodeTextEdit::keyPressEvent(QKeyEvent* event)
         indentSelection(event->key() == Qt::Key_Backtab || event->modifiers().testFlag(Qt::ShiftModifier));
         event->accept(); return;
     }
+    const QPointer<CodeTextEdit> guard(this); // 独立文本控件的原生内容监听者可能同步关闭宿主。
+    const bool shortcut = event->modifiers().testFlag(Qt::MetaModifier)
+        || (event->modifiers().testFlag(Qt::ControlModifier) && !event->modifiers().testFlag(Qt::AltModifier)); // AltGr仍可输入文字。
+    const bool newline = event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter; // Ctrl+Enter仍可能插入换行。
+    if (!isReadOnly() && (!shortcut || newline) && !event->text().isEmpty()
+        && event->key() != Qt::Key_Backspace && event->key() != Qt::Key_Delete
+        && !acceptsTextReplacement(textCursor(), event->text()))
+    {
+        event->accept();
+        return;
+    }
     QPlainTextEdit::keyPressEvent(event);
+    if (guard && m_assistance) m_assistance->afterKeyPress(event); // 原输入及undo完成后匹配最新前缀，不能覆盖原缩进处理。
+}
+
+// 目录接口只拷贝数据，不改变文档、语言或编辑历史；无目录的旧编辑器保持原交互。
+void CodeTextEdit::setAssistanceSymbols(const QList<CodeEditorSymbol>& symbols)
+{
+    assistance().setSymbols(symbols);
+}
+
+CodeEditorAssistance& CodeTextEdit::assistance()
+{
+    if (!m_assistance) m_assistance = std::make_unique<CodeEditorAssistance>(this);
+    return *m_assistance;
+}
+
+void CodeTextEdit::insertTextAtCursor(const QString& text)
+{
+    CodeEditorAssistance::insertText(this, text); // 统一原生选区替换语义，不需启用补全目录。
+}
+
+QString CodeTextEdit::currentSymbol() const
+{
+    return m_assistance ? m_assistance->currentSymbol() : QString();
+}
+
+bool CodeTextEdit::isAssistancePosition(const int position) const
+{
+    const QTextBlock block = document()->findBlock(position); // 只读原高亮元数据，不扫描整篇文档或触发重高亮。
+    const auto* lexicalData = dynamic_cast<const CodeBlockData*>(block.userData()); // 与原括号匹配共用同一元数据类型。
+    if (!lexicalData) return effectiveSyntaxLanguage() == SyntaxLanguage::PlainText;
+    const int offset = qMax(0, position - block.position() - 1); // 光标落在刚键入的字符之后，使用其所属词法区域。
+    if (offset >= lexicalData->coveredLength && !lexicalData->fullyScanned) return false;
+    if (block.length() <= 1 && block.previous().userState() > 0) return false; // 连续块注释的空行不供补全。
+    for (const auto& range : lexicalData->nonCodeRanges)
+        if (offset >= range.first && offset < range.first + range.second) return false;
+    return true;
+}
+
+void CodeTextEdit::contextMenuEvent(QContextMenuEvent* event)
+{
+    if (m_assistance && m_assistance->enabled()) m_assistance->showContextMenu(event);
+    else QPlainTextEdit::contextMenuEvent(event); // 没有符号目录时原标准菜单完全沿用。
 }

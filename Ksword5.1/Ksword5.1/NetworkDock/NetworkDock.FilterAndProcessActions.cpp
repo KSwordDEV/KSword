@@ -52,19 +52,6 @@ namespace
         ipv6=true;return true;
     }
 
-    bool monitorAddressMatches(const QString& input,const std::vector<std::pair<std::uint32_t,std::uint32_t>>& ipv4Ranges,
-        const std::vector<ks::r3::network::NetworkAddressPrefix>& ipv6Prefixes)
-    {
-        if(ipv4Ranges.empty()&&ipv6Prefixes.empty())return true;
-        const auto text=input.trimmed();
-        if(text.contains(QLatin1Char('/')))return false;
-        std::uint32_t v4=0;
-        if(tryParseIpv4Text(text,v4))return std::any_of(ipv4Ranges.begin(),ipv4Ranges.end(),[v4](const auto& range){return v4>=range.first&&v4<=range.second;});
-        ks::r3::network::NetworkAddressPrefix address;
-        if(!ks::r3::network::ParseNetworkAddressPrefix(text.toStdWString(),address)||address.family!=6)return false;
-        return std::any_of(ipv6Prefixes.begin(),ipv6Prefixes.end(),[&address](const auto& prefix){return ks::r3::network::NetworkAddressMatchesPrefix(address,prefix);});
-    }
-
     // kMaxMonitorProcessIconExtractPerRound：
     // - 单轮后台补图标的上限；
     // - 首次刷新时系统里可能有 300+ 进程，一次全量冷查 Shell 图标会长时间占用线程池，
@@ -1436,102 +1423,33 @@ bool NetworkDock::tryCompileMonitorFilterGroups(
             continue;
         }
 
-        MonitorFilterRuleGroupCompiled compiledGroup;
-        compiledGroup.groupId = groupState->groupId;
-        compiledGroup.enabled = true;
-
+        // 只把 Qt 草稿投影为共享值，编译与匹配规则归共享后端所有。
+        ks::r3::monitor::TrafficFilterDraft draft; // 当前启用组的冻结输入。
         for (const MonitorProcessTarget& target : groupState->processTargetList)
         {
-            if (target.pid != 0)
+            draft.processes.push_back({target.pid, target.processName.toUtf8().toStdString()});
+        }
+        const std::array fieldKinds{MonitorTextRuleFieldKind::LocalAddress,
+            MonitorTextRuleFieldKind::RemoteAddress, MonitorTextRuleFieldKind::LocalPort,
+            MonitorTextRuleFieldKind::RemotePort, MonitorTextRuleFieldKind::PacketSize};
+        for (std::size_t fieldIndex = 0; fieldIndex < fieldKinds.size(); ++fieldIndex)
+        {
+            const auto* fieldState = findTextRuleField(*groupState, fieldKinds[fieldIndex]); // 原 UI 字段。
+            if (fieldState == nullptr) continue;
+            for (const auto& text : fieldState->valueList)
             {
-                compiledGroup.processIdList.push_back(target.pid);
+                draft.fields[fieldIndex].push_back(text.trimmed().toStdString());
             }
         }
-
-        const auto parseFieldList = [&](const MonitorTextRuleFieldKind fieldKind) -> bool
-            {
-                const MonitorTextRuleFieldUiState* fieldState = findTextRuleField(*groupState, fieldKind);
-                if (fieldState == nullptr)
-                {
-                    return true;
-                }
-
-                for (const QString& ruleText : fieldState->valueList)
-                {
-                    if (fieldKind == MonitorTextRuleFieldKind::LocalAddress ||
-                        fieldKind == MonitorTextRuleFieldKind::RemoteAddress)
-                    {
-                        UInt32Range range{};
-                        ks::r3::network::NetworkAddressPrefix ipv6Prefix;bool ipv6=false;
-                        QString normalizedText;
-                        if (!tryParseMonitorAddressText(ruleText, range, ipv6Prefix, ipv6, normalizedText))
-                        {
-                            errorTextOut = QStringLiteral("规则组%1 中 %2 条目无效：%3")
-                                .arg(displayIndex)
-                                .arg(fieldState->labelText)
-                                .arg(ruleText);
-                            return false;
-                        }
-                        if (fieldKind == MonitorTextRuleFieldKind::LocalAddress)
-                        {
-                            if(ipv6)compiledGroup.localIpv6PrefixList.push_back(ipv6Prefix);
-                            else compiledGroup.localAddressRangeList.push_back(range);
-                        }
-                        else
-                        {
-                            if(ipv6)compiledGroup.remoteIpv6PrefixList.push_back(ipv6Prefix);
-                            else compiledGroup.remoteAddressRangeList.push_back(range);
-                        }
-                    }
-                    else if (fieldKind == MonitorTextRuleFieldKind::LocalPort ||
-                        fieldKind == MonitorTextRuleFieldKind::RemotePort)
-                    {
-                        UInt16Range range{};
-                        QString normalizedText;
-                        if (!tryParsePortRangeText(ruleText, range, normalizedText))
-                        {
-                            errorTextOut = QStringLiteral("规则组%1 中 %2 条目无效：%3")
-                                .arg(displayIndex)
-                                .arg(fieldState->labelText)
-                                .arg(ruleText);
-                            return false;
-                        }
-                        if (fieldKind == MonitorTextRuleFieldKind::LocalPort)
-                        {
-                            compiledGroup.localPortRangeList.push_back(range);
-                        }
-                        else
-                        {
-                            compiledGroup.remotePortRangeList.push_back(range);
-                        }
-                    }
-                    else
-                    {
-                        UInt32Range range{};
-                        QString normalizedText;
-                        if (!tryParsePacketSizeToken(ruleText, range, normalizedText))
-                        {
-                            errorTextOut = QStringLiteral("规则组%1 中 %2 条目无效：%3")
-                                .arg(displayIndex)
-                                .arg(fieldState->labelText)
-                                .arg(ruleText);
-                            return false;
-                        }
-                        compiledGroup.packetSizeRangeList.push_back(range);
-                    }
-                }
-
-                return true;
-            };
-
-        if (!parseFieldList(MonitorTextRuleFieldKind::LocalAddress) ||
-            !parseFieldList(MonitorTextRuleFieldKind::RemoteAddress) ||
-            !parseFieldList(MonitorTextRuleFieldKind::LocalPort) ||
-            !parseFieldList(MonitorTextRuleFieldKind::RemotePort) ||
-            !parseFieldList(MonitorTextRuleFieldKind::PacketSize))
+        MonitorFilterRuleGroupCompiled compiledGroup; // 编译成功才进入活动规则。
+        std::string error; // 共享后端的原字段及输入诊断。
+        if (!ks::r3::monitor::CompileTrafficFilter(draft, compiledGroup, error))
         {
+            errorTextOut = QStringLiteral("规则组%1 中 %2 条目无效：%3")
+                .arg(displayIndex).arg(QStringLiteral("网络筛选器")).arg(QString::fromUtf8(error.c_str()));
             return false;
         }
+        compiledGroup.groupId = groupState->groupId;
 
         if (compiledGroup.hasAnyCondition())
         {
@@ -1644,67 +1562,8 @@ bool NetworkDock::packetMatchesMonitorFilterGroup(
     const ks::network::PacketRecord& packetRecord,
     const MonitorFilterRuleGroupCompiled& groupFilter)
 {
-    if (!groupFilter.processIdList.empty())
-    {
-        const bool processMatched = std::find(
-            groupFilter.processIdList.begin(),
-            groupFilter.processIdList.end(),
-            packetRecord.processId) != groupFilter.processIdList.end();
-        if (!processMatched)
-        {
-            return false;
-        }
-    }
-
-    if (!monitorAddressMatches(toQString(packetRecord.localAddress),groupFilter.localAddressRangeList,groupFilter.localIpv6PrefixList))return false;
-    if (!monitorAddressMatches(toQString(packetRecord.remoteAddress),groupFilter.remoteAddressRangeList,groupFilter.remoteIpv6PrefixList))return false;
-
-    if (!groupFilter.localPortRangeList.empty())
-    {
-        const bool matched = std::any_of(
-            groupFilter.localPortRangeList.begin(),
-            groupFilter.localPortRangeList.end(),
-            [localPort = packetRecord.localPort](const UInt16Range& range)
-            {
-                return localPort >= range.first && localPort <= range.second;
-            });
-        if (!matched)
-        {
-            return false;
-        }
-    }
-
-    if (!groupFilter.remotePortRangeList.empty())
-    {
-        const bool matched = std::any_of(
-            groupFilter.remotePortRangeList.begin(),
-            groupFilter.remotePortRangeList.end(),
-            [remotePort = packetRecord.remotePort](const UInt16Range& range)
-            {
-                return remotePort >= range.first && remotePort <= range.second;
-            });
-        if (!matched)
-        {
-            return false;
-        }
-    }
-
-    if (!groupFilter.packetSizeRangeList.empty())
-    {
-        const bool matched = std::any_of(
-            groupFilter.packetSizeRangeList.begin(),
-            groupFilter.packetSizeRangeList.end(),
-            [packetSize = packetRecord.totalPacketSize](const UInt32Range& range)
-            {
-                return packetSize >= range.first && packetSize <= range.second;
-            });
-        if (!matched)
-        {
-            return false;
-        }
-    }
-
-    return true;
+    // 原规则匹配已移入共享后端，Qt/Win32/CLI 不再维护不同解释路径。
+    return ks::r3::monitor::MatchesTrafficFilter(packetRecord, groupFilter);
 }
 
 bool NetworkDock::saveMonitorFilterConfigToPath(const QString& filePath, const bool showErrorDialog) const

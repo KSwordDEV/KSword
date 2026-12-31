@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "kernel-thread-notify-read-v1.schema.json",
+  "$comment": "独立strict read的archive投影。完整原wire保存在既有raw-thread-notify Stored正文；schema不替代CRC、SHA、原段链、双侧身份和游标严格校验。旧子集context保持原语义。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "stream", "segmentVerified", "legacySubset", "destinationExecutionQualified", "segmentOrdinal", "rawSequence", "inlineOffset", "recordOffset", "blockOrdinal", "endOffset", "sha256", "context", "header", "facts"],
+  "properties": {
+    "schema": {"const": "ksword-thread-notify-read-v1"},
+    "stream": {"const": "raw-thread-notify"},
+    "segmentVerified": {"const": true},
+    "legacySubset": {"type": "boolean"},
+    "destinationExecutionQualified": {"const": false},
+    "segmentOrdinal": {"$ref": "#/$defs/positive"},
+    "rawSequence": {"$ref": "#/$defs/positive"},
+    "inlineOffset": {"$ref": "#/$defs/u64"},
+    "recordOffset": {"$ref": "#/$defs/u64"},
+    "blockOrdinal": {"const": "1"},
+    "endOffset": {"$ref": "#/$defs/positive"},
+    "sha256": {"$ref": "#/$defs/sha256"},
+    "context": {"type": "object"},
+    "header": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/header"}]},
+    "facts": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/fact"}}
+  },
+  "allOf": [{
+    "if": {"properties": {"legacySubset": {"const": false}}},
+    "then": {"properties": {"context": {"$ref": "#/$defs/context"}}}
+  }],
+  "$defs": {
+    "u64": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "positive": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "i64": {"type": "string", "pattern": "^(0|-?[1-9][0-9]{0,18})$"},
+    "u32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "i32": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+    "epoch": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "loss": {"type": ["boolean", "null"]},
+    "header": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "size", "state", "returnedCount", "categoryMask", "registeredMask", "responseFlags", "reserved0", "requestedAfter", "firstAvailableSequence", "latestSequence", "nextSequence", "droppedCount", "lostBeforeFirst", "categoryRevision", "captureEpoch", "requestedEpoch"],
+      "properties": {
+        "version": {"const": 3}, "size": {"const": 6264},
+        "state": {"type": "integer", "minimum": 0, "maximum": 3},
+        "returnedCount": {"type": "integer", "minimum": 0, "maximum": 64},
+        "categoryMask": {"$ref": "#/$defs/u32"}, "registeredMask": {"$ref": "#/$defs/u32"},
+        "responseFlags": {"$ref": "#/$defs/u32"}, "reserved0": {"const": 0},
+        "requestedAfter": {"$ref": "#/$defs/u64"}, "firstAvailableSequence": {"$ref": "#/$defs/u64"},
+        "latestSequence": {"$ref": "#/$defs/u64"}, "nextSequence": {"$ref": "#/$defs/u64"},
+        "droppedCount": {"$ref": "#/$defs/u64"}, "lostBeforeFirst": {"$ref": "#/$defs/u64"},
+        "categoryRevision": {"$ref": "#/$defs/u64"},
+        "captureEpoch": {"$ref": "#/$defs/epoch"}, "requestedEpoch": {"$ref": "#/$defs/epoch"}
+      }
+    },
+    "fact": {
+      "type": "object", "additionalProperties": false,
+      "required": ["sequence", "timeUtc100ns", "receiveQpc", "qpcFrequency", "sourcePid", "sourceTid", "targetPid", "targetTid", "sourceProcessCreation", "sourceThreadCreation", "targetProcessCreation", "targetThreadCreation", "operation", "flags", "sourceStatus", "targetStatus"],
+      "properties": {
+        "sequence": {"$ref": "#/$defs/positive"}, "timeUtc100ns": {"$ref": "#/$defs/i64"},
+        "receiveQpc": {"$ref": "#/$defs/i64"}, "qpcFrequency": {"$ref": "#/$defs/i64"},
+        "sourcePid": {"$ref": "#/$defs/u32"}, "sourceTid": {"$ref": "#/$defs/u32"},
+        "targetPid": {"$ref": "#/$defs/u32"}, "targetTid": {"$ref": "#/$defs/u32"},
+        "sourceProcessCreation": {"$ref": "#/$defs/u64"}, "sourceThreadCreation": {"$ref": "#/$defs/u64"},
+        "targetProcessCreation": {"$ref": "#/$defs/u64"}, "targetThreadCreation": {"$ref": "#/$defs/u64"},
+        "operation": {"enum": [1, 2]}, "flags": {"enum": [0, 1, 2, 3]},
+        "sourceStatus": {"$ref": "#/$defs/i32"}, "targetStatus": {"$ref": "#/$defs/i32"}
+      }
+    },
+    "context": {
+      "type": "object", "additionalProperties": false,
+      "required": ["phase", "reason", "durationMs", "untilPid", "untilCreation", "cursor", "loss", "sourcePending", "error", "detail", "win32Error", "terminal", "events", "preExecutionBarrier"],
+      "properties": {
+        "phase": {"enum": ["baseline", "batch", "terminal"]}, "reason": {"type": "string", "minLength": 1},
+        "durationMs": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+        "untilPid": {"$ref": "#/$defs/u32"}, "untilCreation": {"$ref": "#/$defs/u64"},
+        "cursor": {"$ref": "#/$defs/u64"}, "loss": {"$ref": "#/$defs/loss"},
+        "sourcePending": {"$ref": "#/$defs/loss"},
+        "error": {"type": "string"}, "detail": {"type": "string"}, "win32Error": {"$ref": "#/$defs/u32"},
+        "terminal": {"type": "boolean"}, "events": {"$ref": "#/$defs/u64"}, "preExecutionBarrier": {"const": false}
+      }
+    },
+    "metadata": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "descriptionHash", "selectedCount", "semantics", "headerAvailable", "context"],
+      "properties": {
+        "kind": {"const": "kswordark-thread-notify-source-v1"}, "descriptionHash": {"$ref": "#/$defs/sha256"},
+        "selectedCount": {"$ref": "#/$defs/u64"}, "semantics": {"const": "thread-notify-observation-only"},
+        "headerAvailable": {"type": "boolean"}, "context": {"$ref": "#/$defs/context"}
+      }
+    }
+  }
+}

@@ -1026,6 +1026,12 @@ namespace ksword::ark
     {
         IoResult io;                              // io：DeviceIoControl 与协议校验状态。
         bool unsupported = false;                 // unsupported：旧驱动未注册监控 IOCTL。
+        bool lossDiagnosticsAvailable = false;    // 本版QUERY是否返回完整可选原因尾部；旧驱动保持false。
+        bool lossControlStable = false;           // 原因采样期间控制版本是否为相同偶数，不代表热计数原子成组。
+        std::uint64_t lossControlBefore = 0;       // 尾部采样开始时控制版本。
+        std::uint64_t lossControlAfter = 0;        // 尾部采样结束时控制版本。
+        std::uint64_t lifetimeLoss[KSWORD_ARK_CALLBACK_LOSS_REASON_COUNT]{}; // 驱动加载以来原因累计，START不清零。
+        std::uint64_t objectBusyLoss[KSWORD_ARK_CALLBACK_LOSS_LOCK_REASON_COUNT]{}; // 总原因中的对象Post子集，禁止重复求和。
         std::uint32_t version = 0;                // version：共享协议版本。
         std::uint32_t runtimeFlags = 0;           // runtimeFlags：CAPTURING/DROPPED/STOPPING。
         std::uint32_t categoryMask = 0;           // categoryMask：当前实际采集类别。
@@ -1061,6 +1067,15 @@ namespace ksword::ark
         std::uint64_t regionSize = 0;
         std::wstring processName;
         std::wstring path;
+    };
+
+    // CallbackProcessCreateFactResult保存同一READ IOCTL的可选v2事实；unsupported不能解释为空命令行。
+    struct CallbackProcessCreateFactResult
+    {
+        IoResult io; // 实际IO及wire严格校验结果。
+        bool unsupported = false; // 旧驱动没有v2事实能力，调用方保持Unknown。
+        KSWORD_ARK_PROCESS_CREATE_FACT_HEADER header{}; // 原回调事实或明确的缺失/跨代响应。
+        std::vector<std::uint8_t> commandLineUtf16; // 原始UTF-16LE正文，按capturedBytes计，不追加终止符。
     };
 
     // CallbackMonitorReadResult 保存一次独立游标读取及覆盖/争用诊断。

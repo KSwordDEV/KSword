@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "native-debug-thread-entry-v1.schema.json",
+  "$comment": "目的CREATE_THREAD调试停点及本owner设防结果。reportedStartAddress不是业务入口或执行证明。字段间强身份、owner、停点及armed条件由生产strict复核；历史文件不能授权活控制。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "projectId", "sampleId", "sessionId", "epoch", "backendInstanceId", "source", "historical", "observation", "target", "thread", "event", "stop", "reportedStartAddress", "mappingGeneration", "memoryType", "disposition", "admissionError", "timing"],
+  "properties": {
+    "kind": {"const": "native-debug-thread-entry-v1"},
+    "projectId": {"$ref": "#/$defs/uuid"},
+    "sampleId": {"$ref": "#/$defs/uuid"},
+    "sessionId": {"$ref": "#/$defs/uuid"},
+    "epoch": {"$ref": "#/$defs/uuid"},
+    "backendInstanceId": {"$ref": "#/$defs/uuid"},
+    "source": {"const": "native-debug-owner-create-thread"},
+    "historical": {"const": true},
+    "observation": {"const": "thread-create-stop"},
+    "target": {
+      "type": "object", "additionalProperties": false,
+      "required": ["pid", "creationFileTime", "processInstanceId"],
+      "properties": {
+        "pid": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+        "creationFileTime": {"$ref": "#/$defs/positive"},
+        "processInstanceId": {"$ref": "#/$defs/uuid"}
+      }
+    },
+    "thread": {
+      "type": "object", "additionalProperties": false,
+      "required": ["threadId", "tid", "creationFileTime"],
+      "properties": {
+        "threadId": {"$ref": "#/$defs/uuid"},
+        "tid": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+        "creationFileTime": {"$ref": "#/$defs/positive"}
+      }
+    },
+    "event": {
+      "type": "object", "additionalProperties": false,
+      "required": ["backendInstanceId", "serial"],
+      "properties": {"backendInstanceId": {"$ref": "#/$defs/uuid"}, "serial": {"$ref": "#/$defs/positive"}}
+    },
+    "stop": {
+      "type": "object", "additionalProperties": false,
+      "required": ["groupId", "stopId", "stateRevision"],
+      "properties": {"groupId": {"type": "string", "minLength": 1}, "stopId": {"type": "string", "minLength": 1}, "stateRevision": {"$ref": "#/$defs/positive"}}
+    },
+    "reportedStartAddress": {"$ref": "#/$defs/u64"},
+    "mappingGeneration": {"$ref": "#/$defs/u64"},
+    "memoryType": {"enum": [0, 131072, 262144, 16777216]},
+    "disposition": {"enum": ["armed", "address-unavailable", "unsupported", "binding-conflict", "thread-exited", "identity-unavailable", "tracking-stopped"]},
+    "admissionError": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "timing": {
+      "type": "object", "additionalProperties": false,
+      "required": ["observedQpc", "qpcFrequency"],
+      "properties": {
+        "observedQpc": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/positive"}]},
+        "qpcFrequency": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/positive"}]}
+      }
+    }
+  },
+  "allOf": [{
+    "if": {"properties": {"disposition": {"const": "armed"}}},
+    "then": {"properties": {"reportedStartAddress": {"$ref": "#/$defs/positive"}, "mappingGeneration": {"$ref": "#/$defs/positive"}, "memoryType": {"enum": [131072, 262144, 16777216]}, "admissionError": {"const": 0}}},
+    "else": {"properties": {"mappingGeneration": {"const": "0"}, "admissionError": {"minimum": 1}}}
+  }],
+  "$defs": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+    "u64": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "positive": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}
+  }
+}

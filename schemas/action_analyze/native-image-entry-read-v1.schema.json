@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/action-analyze/native-image-entry-read-v1.schema.json",
+  "title": "KSword 同事件映像入口读取观察修订 1",
+  "$comment": "native-execution-v5 的可选 imageEntryRead；旧档缺字段保持Unknown。本文描述原JSON类型；实际请求范围、返回count/bytes、BOOL/error、QPC状态及与顶层完整owner/强进程线程/event/精确入口的绑定由生产strict核验。合法不认证producer、映射连续性或CPU执行内容版本。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["revision", "owner", "event", "pid", "processCreationFileTime", "thread", "address", "requestedBytes", "transferredBytes", "bytes", "attempted", "succeeded", "nativeError", "clockState", "qpcFrequency", "beginQpc", "endQpc", "observationTiming"],
+  "properties": {
+    "revision": {"const": 1},
+    "owner": {
+      "type": "object", "additionalProperties": false,
+      "required": ["sampleId", "sessionId", "epoch", "backendInstanceId"],
+      "properties": {
+        "sampleId": {"type": "string", "minLength": 1}, "sessionId": {"type": "string", "minLength": 1},
+        "epoch": {"type": "string", "minLength": 1}, "backendInstanceId": {"type": "string", "minLength": 1}
+      }
+    },
+    "event": {
+      "type": "object", "additionalProperties": false, "required": ["backendInstanceId", "serial"],
+      "properties": {"backendInstanceId": {"type": "string", "minLength": 1}, "serial": {"$ref": "#/$defs/u64"}}
+    },
+    "pid": {"$ref": "#/$defs/u32"}, "processCreationFileTime": {"$ref": "#/$defs/u64"},
+    "thread": {
+      "type": "object", "additionalProperties": false, "required": ["threadId", "processInstanceId", "tid", "creationFileTime"],
+      "properties": {"threadId": {"type": "string", "minLength": 1}, "processInstanceId": {"type": "string", "minLength": 1},
+        "tid": {"$ref": "#/$defs/u32"}, "creationFileTime": {"$ref": "#/$defs/u64"}}
+    },
+    "address": {"$ref": "#/$defs/u64"}, "requestedBytes": {"type": "string", "pattern": "^([1-9]|1[0-6])$"}, "transferredBytes": {"$ref": "#/$defs/u64"},
+    "bytes": {"type": "array", "maxItems": 16, "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+    "attempted": {"type": "boolean"}, "succeeded": {"type": "boolean"}, "nativeError": {"$ref": "#/$defs/u32"},
+    "clockState": {"enum": ["not-attempted", "observed", "unavailable", "unordered"]},
+    "qpcFrequency": {"$ref": "#/$defs/optionalU64"}, "beginQpc": {"$ref": "#/$defs/optionalU64"}, "endQpc": {"$ref": "#/$defs/optionalU64"},
+    "observationTiming": {"const": "held-event-memory-read-not-cpu-fetch"},
+    "initialImageWindow": {
+      "$comment": "仅初始普通image；请求长度必须为min(16,region剩余)，不得与转换imageExecution/follow混用，由strict核完整绑定。旧转换字段集合不变。",
+      "type": "object", "additionalProperties": false, "required": ["regionBase", "regionBytes"],
+      "properties": {"regionBase": {"$ref": "#/$defs/u64"}, "regionBytes": {"$ref": "#/$defs/u64"}}
+    },
+    "mappingQueries": {
+      "$comment": "原强进程句柄在本次RPM前后各一次实际VirtualQueryEx。失败与不可用/逆序QPC按原值保留；几何和读取窗口关系由strict/消费者核验。同属性不认证映射实例持续性。旧档缺失不补值。",
+      "type": "object", "additionalProperties": false, "required": ["before", "after"],
+      "properties": {"before": {"$ref": "#/$defs/mappingQuery"}, "after": {"$ref": "#/$defs/mappingQuery"}}
+    }
+  },
+  "$defs": {
+    "u32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "u64": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "optionalU64": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u64"}]},
+    "mappingQuery": {
+      "type": "object", "additionalProperties": false,
+      "required": ["regionBase", "regionBytes", "allocationBase", "allocationProtection", "state", "type", "protection", "error", "succeeded", "beginQpc", "endQpc"],
+      "properties": {
+        "regionBase": {"$ref": "#/$defs/u64"}, "regionBytes": {"$ref": "#/$defs/u64"}, "allocationBase": {"$ref": "#/$defs/u64"},
+        "allocationProtection": {"$ref": "#/$defs/u32"}, "state": {"$ref": "#/$defs/u32"}, "type": {"$ref": "#/$defs/u32"},
+        "protection": {"$ref": "#/$defs/u32"}, "error": {"$ref": "#/$defs/u32"}, "succeeded": {"type": "boolean"},
+        "beginQpc": {"$ref": "#/$defs/optionalU64"}, "endQpc": {"$ref": "#/$defs/optionalU64"}
+      }
+    }
+  }
+}

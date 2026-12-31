@@ -460,6 +460,31 @@ namespace
                    << std::dec << L"\n";
     }
 
+    // 输出真实失败路径；输入经过ArkDriverClient校验的可选尾部，旧驱动明确显示不可用。
+    void printCallbackMonitorLoss(const ksword::ark::CallbackMonitorStatusResult& result)
+    {
+        std::wcout << L"loss_diagnostics=" << (result.lossDiagnosticsAvailable ? L"available" : L"unavailable") << L"\n";
+        if (!result.lossDiagnosticsAvailable)
+        {
+            return;
+        }
+        // 名称次序与共享协议的固定原因索引相同；object_busy是总原因的子集。
+        static constexpr const wchar_t* names[] = {L"publisher", L"control", L"process_read", L"thread_read",
+            L"unknown_owner", L"pre_no_memory", L"pre_control_busy", L"pre_control_changed", L"post_generation"};
+        static_assert(std::size(names) == KSWORD_ARK_CALLBACK_LOSS_REASON_COUNT);
+        std::wcout << L"loss_scope=driver_lifetime loss_control_stable=" << (result.lossControlStable ? L"true" : L"false")
+                   << L" loss_control_before=" << result.lossControlBefore << L" loss_control_after=" << result.lossControlAfter;
+        for (std::size_t index = 0; index < std::size(names); ++index)
+        {
+            std::wcout << L" loss_" << names[index] << L"=" << result.lifetimeLoss[index];
+        }
+        for (std::size_t index = 0; index < KSWORD_ARK_CALLBACK_LOSS_LOCK_REASON_COUNT; ++index)
+        {
+            std::wcout << L" object_busy_" << names[index] << L"=" << result.objectBusyLoss[index];
+        }
+        std::wcout << L"\n";
+    }
+
     // printCallbackMonitorRead emits cursor metadata and a bounded list of
     // validated callback monitor records; the caller can continue at next_sequence.
     void printCallbackMonitorRead(
@@ -1011,7 +1036,11 @@ int commandArkDriverCallbackMonitor(const int argc, wchar_t* argv[])
     {
         const auto result = client.queryCallbackMonitorStatus();
         const int rc = finishResult(L"monitor-status", result);
-        if (rc == 0) printCallbackMonitorStatus(result);
+        if (rc == 0)
+        {
+            printCallbackMonitorStatus(result);
+            printCallbackMonitorLoss(result);
+        }
         return rc;
     }
     if (subcommand == L"monitor-read")

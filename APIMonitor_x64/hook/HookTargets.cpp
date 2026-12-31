@@ -17,18 +17,43 @@
 #include "ExportCatalog.h"
 #include "RawAbiSnapshot.h"
 #include "HookCallStack.h"
+#include "ApiInjectionObservation.h"
+#include "ApiMemoryReadObservation.h"
+#include "ApiContextReadObservation.h"
+#include "ApiThreadSuspendObservation.h"
+#include "ApiApcObservation.h"
+#include "ApiContextObservation.h"
+#include "ApiContextRestoreObservation.h"
+#include "ApiThreadpoolObservation.h"
+#include "ApiLegacyThreadpoolObservation.h"
+#include "ApiVectoredHandlerObservation.h"
+#include "ApiFiberObservation.h"
+#include "ApiCallbackEntryDispatch.h"
+#include "ApiThreadTargetObservation.h"
+#include "../../shared/evidence/ApiWindowHookFields.h"
+#include "ApiNativeProcessCreateObservation.h"
+#include "ApiSectionMapObservation.h"
+#include "ApiSectionMapReturnObservation.h"
+#include "ApiMemoryLifecycleObservation.h"
+#include "../../shared/evidence/ApiThreadResumeFields.h"
+#include "../../shared/evidence/ApiProcessCreateFields.h"
 #include "../../shared/ApiMonitorInjection.h"
+#include "../../shared/ApiTransferHandoffProtocol.h"
 #ifdef _M_IX86
 #include "../../APIMonitor_x86/hook/EntryStubs.h"
 #endif
 
 #include <WinReg.h>
+#include <atomic>
+#include <map>
+#include <utility>
 #include <bcrypt.h>
 #include <evntrace.h>
 #include <evntprov.h>
 #include <ncrypt.h>
 #include <objbase.h>
 #include <psapi.h>
+#include <intrin.h>
 #include <rpc.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
@@ -216,6 +241,7 @@ namespace apimon
             InlineHookRecord hookRecord{};                          // hookRecord：Raw Hook inline patch 状态。
             void* originalAddress = nullptr;                        // originalAddress：InstallInlineHook 生成的 trampoline。
             void* entryStubAddress = nullptr;                       // entryStubAddress：动态生成的通用入口 stub。
+            std::wstring rawExclusionReason;                        // 当前真实配置/解析地址排除；不冒充安装或移除成功。
         };
 
         struct FakeSuccessRuntimeRule
@@ -1082,6 +1108,40 @@ namespace apimon
             }
         }
 
+        // 详情扩展v1：只从本次成功同步写入的原句柄查询，放不下时不发布半条路径。
+        template <std::size_t kCount>
+        void AppendCompletedWritePath(wchar_t(&detail)[kCount], HANDLE file)
+        {
+            if (::GetFileType(file) != FILE_TYPE_DISK) return;
+            wchar_t path[kCount]{};
+            const DWORD length = ::GetFinalPathNameByHandleW(file, path, static_cast<DWORD>(kCount), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            if (!length || length >= kCount) return;
+            wchar_t countText[24]{};
+            AppendUnsignedText(countText, length);
+            wchar_t suffix[kCount]{};
+            AppendWideText(suffix, L" pathChars=");
+            AppendUnsignedText(suffix, length);
+            AppendWideText(suffix, L" path=");
+            AppendWideText(suffix, path);
+            AppendWideText(suffix, L" end=1");
+            if (wcslen(suffix) != 11 + wcslen(countText) + 6 + length + 6 ||
+                wcslen(detail) + wcslen(suffix) >= kCount - 1) return;
+            FILE_ID_INFO identity{};
+            wchar_t idText[96]{};
+            if (::GetFileInformationByHandleEx(file, FileIdInfo, &identity, sizeof(identity))) {
+                AppendWideText(idText, L" volume=");
+                AppendHexText(idText, identity.VolumeSerialNumber);
+                AppendWideText(idText, L" fileId=");
+                constexpr wchar_t digits[] = L"0123456789abcdef";
+                for (const auto byte : identity.FileId.Identifier) {
+                    const wchar_t pair[]{digits[byte >> 4], digits[byte & 15], L'\0'};
+                    AppendWideText(idText, pair);
+                }
+                if (wcslen(detail) + wcslen(idText) + wcslen(suffix) < kCount - 1) AppendWideText(detail, idText);
+            }
+            AppendWideText(detail, suffix);
+        }
+
         // BuildNtObjectPathDetail 作用：
         // - 输入：Nt* OBJECT_ATTRIBUTES 与若干掩码字段；
         // - 处理：输出 path/access/share/options/disposition；
@@ -1397,16 +1457,19 @@ namespace apimon
         // or by its caller. A failed or backwards clock is explicitly absent.
         ApiCallClock BeginApiCallClock()
         {
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
+            // 前后观察现在分开持guard；计时自身仍不能进入配置的Raw时钟Hook。
+            ScopedInlineHookInternalBypass bypass;
             ApiCallClock clock;
             clock.valid = ::QueryPerformanceCounter(&clock.start) != FALSE;
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return clock;
         }
 
         ApiCallDuration EndApiCallClock(const ApiCallClock& clock)
         {
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
+            ScopedInlineHookInternalBypass bypass;
             LARGE_INTEGER end{}, frequency{};
             const bool valid = clock.valid && ::QueryPerformanceCounter(&end)
                 && ::QueryPerformanceFrequency(&frequency)
@@ -1422,7 +1485,7 @@ namespace apimon
                     result.valid = true;
                 }
             }
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return result;
         }
 
@@ -1435,18 +1498,98 @@ namespace apimon
             return bits;
         }
 
+        // 只保存无析构责任的原快照/计时值；原调用可以通过恢复上下文直接离开此栈帧。
+        static_assert(std::is_trivially_copyable_v<ks::winapi_monitor::CallStackSnapshot> &&
+            std::is_trivially_destructible_v<ks::winapi_monitor::CallStackSnapshot>);
+        struct CallbackObservationFrame
+        {
+            ks::winapi_monitor::CallStackSnapshot stack{};
+            ApiCallClock clock{};
+            bool observe = false;
+        };
+        static_assert(std::is_trivially_copyable_v<CallbackObservationFrame> &&
+            std::is_trivially_destructible_v<CallbackObservationFrame>);
+
+        // before/after仅在各自guard内执行；call无自有guard/栈TLS/拥有型C++对象跨越。
+        // 不接管未知外层：入口旁路时仍只调用原函数，返回后也不碰其TLS快照。
+        template<class Before, class Call, class After>
+        auto ObserveCallbackBoundary(Before before, Call call, After after) -> decltype(call())
+        {
+            static_assert(std::is_trivially_destructible_v<Before> &&
+                std::is_trivially_destructible_v<Call> && std::is_trivially_destructible_v<After>);
+            const DWORD entryError = ReadHookLastError();
+            const int entryWsa = ReadHookWsaError();
+            CallbackObservationFrame frame{};
+            {
+                ScopedHookGuard guard;
+                frame.observe = !guard.bypass();
+                if (frame.observe) { frame.stack = g_currentHookStack; before(); }
+            }
+            frame.clock = frame.observe ? BeginApiCallClock() : ApiCallClock{};
+            WriteHookWsaError(entryWsa); WriteHookLastError(entryError);
+            if constexpr (std::is_void_v<decltype(call())>)
+            {
+                call();
+                const DWORD error = ReadHookLastError();
+                const int wsa = ReadHookWsaError();
+                const auto duration = frame.observe ? EndApiCallClock(frame.clock) : ApiCallDuration{};
+                if (frame.observe) {
+                    ScopedHookGuard guard(false);
+                    if (!guard.bypass()) { g_currentHookStack = frame.stack; after(duration, error, wsa); }
+                }
+                WriteHookWsaError(wsa); WriteHookLastError(error);
+            }
+            else
+            {
+                static_assert(std::is_trivially_copyable_v<decltype(call())> &&
+                    std::is_trivially_destructible_v<decltype(call())>);
+                const auto result = call();
+                const DWORD error = ReadHookLastError();
+                const int wsa = ReadHookWsaError();
+                const auto duration = frame.observe ? EndApiCallClock(frame.clock) : ApiCallDuration{};
+                if (frame.observe) {
+                    ScopedHookGuard guard(false);
+                    if (!guard.bypass()) { g_currentHookStack = frame.stack; after(result, duration, error, wsa); }
+                }
+                WriteHookWsaError(wsa); WriteHookLastError(error);
+                return result;
+            }
+        }
+
+        // SendRawEventWithMetrics：经原分类门禁发送一个业务包，不创建第二条结构化队列。
+        // categoryValue/moduleName/apiName 标识事件；statusValue/detailText 为原状态及摘要。
+        // hasReturn/returnBits 和 duration 保存原返回与耗时；apiId/operationId 保留既有身份。
+        // resultKind 指明状态语义；各类可选字段仅由对应 Hook 传入，其余路径保持空指针。
         bool SendRawEventWithMetrics(const ks::winapi_monitor::EventCategory categoryValue,
             const wchar_t* moduleName, const wchar_t* apiName, const long statusValue,
             const wchar_t* detailText, const bool hasReturn, const std::uint64_t returnBits,
             const ApiCallDuration& duration, const std::uint32_t apiId = 0, const std::uint64_t operationId = 0,
-            const ks::winapi_monitor::EventResultKind resultKind = ks::winapi_monitor::EventResultKind::StatusCode)
+            const ks::winapi_monitor::EventResultKind resultKind = ks::winapi_monitor::EventResultKind::StatusCode,
+            const Ksword::Evidence::ApiInjectionFieldsV1* injectionFields = nullptr,
+            const Ksword::Evidence::ApiApcFieldsV1* apcFields = nullptr,
+            const Ksword::Evidence::ApiContextFieldsV1* contextFields = nullptr,
+            const Ksword::Evidence::ApiSectionMapFieldsV1* sectionMapFields = nullptr,
+            const Ksword::Evidence::ApiMemoryLifecycleFieldsV1* memoryFields = nullptr,
+            const Ksword::Evidence::ApiThreadResumeFieldsV1* resumeFields = nullptr, // 恢复请求只追加尾参，旧 Hook 调用位置不变。
+            const Ksword::Evidence::ApiProcessCreateFieldsV1* processFields = nullptr,
+            const Ksword::Evidence::ApiWindowHookFieldsV1* windowHookFields = nullptr,
+            const Ksword::Evidence::ApiMemoryReadFieldsV1* memoryReadFields = nullptr,
+            const Ksword::Evidence::ApiContextReadFieldsV1* contextReadFields = nullptr,
+            const Ksword::Evidence::ApiThreadSuspendFieldsV1* suspendFields = nullptr)
         {
-            if (!CategoryEnabled(categoryValue)
-                || (categoryValue == ks::winapi_monitor::EventCategory::Loader && !ActiveConfig().enableLoader)) return false;
+            const bool windowHookResponsibility = windowHookFields &&
+                (windowHookFields->flags & Ksword::Evidence::WindowHookWaitingAccepted);
+            if ((!windowHookResponsibility && !CategoryEnabled(categoryValue))
+                || (categoryValue == ks::winapi_monitor::EventCategory::Loader && !ActiveConfig().enableLoader)) {
+                if (resumeFields) RecordResumeProducerStage(apiName && wcscmp(apiName, L"NtResumeThread") == 0,
+                    Ksword::Evidence::ApiResumeProducerStage::CategoryDisabled);
+                return false;
+            }
             return SendMonitorEventRawWithMetrics(categoryValue, moduleName, apiName,
                 static_cast<std::int32_t>(statusValue), detailText,
                 hasReturn, returnBits, duration.valid, duration.ticks100ns, apiId,
-                resultKind, operationId);
+                resultKind, operationId, injectionFields, apcFields, contextFields, sectionMapFields, memoryFields, resumeFields, processFields,
+                nullptr, windowHookFields, memoryReadFields, contextReadFields, suspendFields);
         }
 
         bool SendFileEventWithReturn(const wchar_t* apiName, const long status,
@@ -1600,7 +1743,7 @@ namespace apimon
                 return 0;
             }
 
-            const DWORD previousLastError = ::GetLastError();
+            const DWORD previousLastError = ReadHookLastError();
             ScopedHookGuard guardValue(false);
             if (!guardValue.bypass())
             {
@@ -1616,16 +1759,16 @@ namespace apimon
 
             if (ruleValue->lastErrorKind == FakeSuccessLastErrorKind::Win32)
             {
-                ::SetLastError(ruleValue->lastErrorValue);
+                WriteHookLastError(ruleValue->lastErrorValue);
             }
             else if (ruleValue->lastErrorKind == FakeSuccessLastErrorKind::Wsa)
             {
-                ::SetLastError(previousLastError);
-                ::WSASetLastError(static_cast<int>(ruleValue->lastErrorValue));
+                WriteHookLastError(previousLastError);
+                WriteHookWsaError(static_cast<int>(ruleValue->lastErrorValue));
             }
             else
             {
-                ::SetLastError(previousLastError);
+                WriteHookLastError(previousLastError);
             }
 
             return ruleValue->returnValue;
@@ -1850,7 +1993,7 @@ namespace apimon
                 return;
             }
 
-            const DWORD savedError = ::GetLastError();
+            const DWORD savedError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"Raw ABI fallback target=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(bindingValue->hookRecord.targetAddress));
@@ -1890,7 +2033,7 @@ namespace apimon
                 bindingValue->procNameWide.c_str(),
                 0,
                 detailBuffer, ks::winapi_monitor::EventResultKind::EntryOnly, bindingValue->apiId);
-            ::SetLastError(savedError);
+            WriteHookLastError(savedError);
         }
 
         // EmitRawStubByte/EmitRawStubU32/EmitRawStubU64 作用：
@@ -2057,8 +2200,14 @@ namespace apimon
             }
 
             std::wstring errorText;
+            // kernel32 的真实 CreateRemoteThread 会调用 KernelBase!CreateRemoteThreadEx，
+            // 绕过 KernelBase 的同名入口，因此该 API 必须观察 kernel32 公共入口。
+            // 定义和 API 身份保持不变；coverage 仍记录真实安装地址。
+            // installModule：本次安装实际选择的模块，不重写 binding 的原模块身份。
+            const wchar_t* installModule = std::strcmp(bindingValue.procName, "CreateRemoteThread") == 0
+                ? L"kernel32.dll" : bindingValue.moduleName;
             const InlineHookInstallResult installResult = InstallInlineHook(
-                bindingValue.moduleName,
+                installModule,
                 bindingValue.procName,
                 bindingValue.hookAddress,
                 bindingValue.hookRecord,
@@ -2168,7 +2317,7 @@ namespace apimon
             {
                 if (errorTextOut != nullptr)
                 {
-                    *errorTextOut = L"CreateFileW child config failed. error=" + std::to_wstring(::GetLastError());
+                    *errorTextOut = L"CreateFileW child config failed. error=" + std::to_wstring(ReadHookLastError());
                 }
                 return false;
             }
@@ -2230,7 +2379,7 @@ namespace apimon
                 static_cast<DWORD>(configText.size() * sizeof(wchar_t)),
                 &bytesWritten,
                 nullptr);
-            const DWORD writeError = ::GetLastError();
+            const DWORD writeError = ReadHookLastError();
             ::CloseHandle(fileHandle);
 
             if (bomWriteOk == FALSE
@@ -2247,7 +2396,7 @@ namespace apimon
             }
             if (!::MoveFileExW(temporaryPath.c_str(), childConfigPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
             {
-                if (errorTextOut) *errorTextOut = L"Atomic child config commit failed. error=" + std::to_wstring(::GetLastError());
+                if (errorTextOut) *errorTextOut = L"Atomic child config commit failed. error=" + std::to_wstring(ReadHookLastError());
                 (void)::DeleteFileW(temporaryPath.c_str());
                 return false;
             }
@@ -2257,7 +2406,7 @@ namespace apimon
             }
             if (::GetFileAttributesW(childStopPath.c_str()) != INVALID_FILE_ATTRIBUTES && !::DeleteFileW(childStopPath.c_str()))
             {
-                if (errorTextOut) *errorTextOut = L"Could not remove child stop flag. error=" + std::to_wstring(::GetLastError());
+                if (errorTextOut) *errorTextOut = L"Could not remove child stop flag. error=" + std::to_wstring(ReadHookLastError());
                 return false;
             }
             return true;
@@ -2277,15 +2426,227 @@ namespace apimon
                 ks::winapi_monitor::processCreationIdentity(childProcess), errorTextOut);
         }
 
+        // 输入原API输出指针，SEH复制到纯值；无效指针不产生子进程准入请求。
+        bool CopyCreatedProcess(const PROCESS_INFORMATION* source, PROCESS_INFORMATION& destination) noexcept
+        {
+            __try
+            {
+                if (!source) return false;
+                destination = *source;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
+        bool CopyNativeCreatedProcess(const HANDLE* process, const HANDLE* thread, PROCESS_INFORMATION& out) noexcept
+        {
+            __try
+            {
+                if (!process || !thread) return false;
+                out.hProcess = *process;
+                out.hThread = *thread;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+
+        // 恢复责任先读原线程输出；进程身份或结构其它字段不可读时仍归还本方挂起。
+        HANDLE CopyCreatedThread(const PROCESS_INFORMATION* information, const HANDLE* nativeThread) noexcept
+        {
+            __try { return information ? information->hThread : nativeThread ? *nativeThread : nullptr; }
+            __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+        }
+
+        // 普通Win32创建在原调用时取得一次启动挂起；原调用方已要求挂起时不取得、不归还其计数。
+        // 原CREATE事件中的入口设防ACK后才放行装载器。入口前TLS不在Agent业务覆盖承诺内。
+        class CreatedProcessStartupHold final
+        {
+        public:
+            explicit CreatedProcessStartupHold(DWORD flags, bool supported = true) noexcept : originalFlags_(flags)
+            {
+                const auto& config = ActiveConfig();
+                added_ = supported && !(flags & (CREATE_SUSPENDED | DEBUG_PROCESS | DEBUG_ONLY_THIS_PROCESS)) &&
+                    config.enableProcess && !config.transferHandoff.pipeName.empty() && CurrentThreadTracked() &&
+                    !StopRequested() && !IsStopFlagPresent(config);
+            }
+            CreatedProcessStartupHold(const CreatedProcessStartupHold&) = delete;
+            CreatedProcessStartupHold& operator=(const CreatedProcessStartupHold&) = delete;
+            ~CreatedProcessStartupHold() noexcept
+            {
+                const DWORD saved = ReadHookLastError();
+                const int savedWsa = ReadHookWsaError();
+                ScopedInlineHookInternalBypass bypass;
+                if (thread_)
+                {
+                    // 即使认证、设防、分配或发送失败，也归还本方唯一计数；不循环Resume到零。
+                    const auto previous = g_resumeThreadOriginal ? g_resumeThreadOriginal(thread_) : ::ResumeThread(thread_);
+                    const DWORD error = previous == static_cast<DWORD>(-1) ? ReadHookLastError() :
+                        previous ? ERROR_SUCCESS : ERROR_INVALID_STATE;
+                    try {
+                        SendMonitorEvent(ks::winapi_monitor::EventCategory::Internal, L"Agent",
+                            error ? L"ChildStartupResumeFailed" : L"ChildStartupSuspendReleased", error,
+                            L"childPid=" + std::to_wstring(child_.dwProcessId) +
+                            L" childTid=" + std::to_wstring(child_.dwThreadId) +
+                            L" previousSuspendCount=" + std::to_wstring(previous));
+                    } catch (...) {}
+                    if (owned_) ::CloseHandle(thread_);
+                }
+                WriteHookWsaError(savedWsa);
+                WriteHookLastError(saved);
+            }
+            DWORD flags() const noexcept { return originalFlags_ | (added_ ? CREATE_SUSPENDED : 0); }
+            bool requested() const noexcept { return added_; }
+            void Complete(BOOL result, const PROCESS_INFORMATION* information) noexcept
+            {
+                ScopedInlineHookInternalBypass bypass;
+                if (result) RememberThread(CopyCreatedThread(information, nullptr));
+                copied_ = result && CopyCreatedProcess(information, child_);
+            }
+            void CompleteNative(NTSTATUS status, const HANDLE* process, const HANDLE* thread) noexcept
+            {
+                ScopedInlineHookInternalBypass bypass;
+                if (status < 0) return;
+                RememberThread(CopyCreatedThread(nullptr, thread));
+                PROCESS_INFORMATION child{};
+                if (!CopyNativeCreatedProcess(process, thread, child)) return;
+                // 挂起责任只依赖原成功返回线程；身份查询失败仍必须让析构归还本方计数。
+                child.dwProcessId = ::GetProcessId(child.hProcess);
+                child.dwThreadId = ::GetThreadId(child.hThread);
+                Complete(TRUE, &child);
+            }
+            const PROCESS_INFORMATION* information() const noexcept { return copied_ ? &child_ : nullptr; }
+            bool added() const noexcept { return added_ && thread_; }
+        private:
+            void RememberThread(HANDLE returned) noexcept
+            {
+                if (!added_ || thread_ || !returned) return;
+                thread_ = returned; // 复制失败仍借原返回句柄，不重开PID/TID或循环归还。
+                HANDLE duplicate = nullptr;
+                if (::DuplicateHandle(::GetCurrentProcess(), thread_, ::GetCurrentProcess(), &duplicate,
+                    0, FALSE, DUPLICATE_SAME_ACCESS)) { thread_ = duplicate; owned_ = true; }
+            }
+            DWORD originalFlags_ = 0;
+            bool added_ = false, copied_ = false, owned_ = false;
+            PROCESS_INFORMATION child_{};
+            HANDLE thread_ = nullptr;
+        };
+
+        // 输入原创建结果、原返回结构与flags，输出同包身份；查询只使用原句柄，不按PID重开对象。
+        Ksword::Evidence::ApiProcessCreateFieldsV1 ObserveCreatedProcess(BOOL result,
+            const PROCESS_INFORMATION* information, DWORD creationFlags)
+        {
+            using namespace Ksword::Evidence;
+            ApiProcessCreateFieldsV1 fields; // 缺失身份保持零，不把创建成功当作Agent就绪。
+            fields.creationFlags = creationFlags;
+            fields.actorCreationFileTime = ks::winapi_monitor::transferProcessCreation(GetCurrentProcess());
+            if (fields.actorCreationFileTime) fields.flags |= ApiProcessCreateActorIdentity;
+            PROCESS_INFORMATION child{}; // 冻结原API输出，防止后续接续改变解释对象。
+            if (!result || !CopyCreatedProcess(information, child)) return fields;
+            fields.inputProcessHandle = reinterpret_cast<std::uintptr_t>(child.hProcess);
+            fields.inputThreadHandle = reinterpret_cast<std::uintptr_t>(child.hThread);
+            if (!child.hProcess || !child.dwProcessId || GetProcessId(child.hProcess) != child.dwProcessId) return fields;
+
+            const auto creation = ks::winapi_monitor::transferProcessCreation(child.hProcess); // 原子进程对象的创建代次。
+            if (!creation) return fields;
+            fields.targetPid = child.dwProcessId;
+            fields.targetCreationFileTime = creation;
+            fields.flags |= ApiProcessCreateTargetIdentity;
+            FILETIME threadCreation{}, exit{}, kernel{}, user{}; // 原初始线程时间，不查询当前同号线程。
+            if (child.hThread && child.dwThreadId && GetThreadId(child.hThread) == child.dwThreadId &&
+                GetProcessIdOfThread(child.hThread) == child.dwProcessId &&
+                GetThreadTimes(child.hThread, &threadCreation, &exit, &kernel, &user))
+            {
+                const auto threadTime = (static_cast<std::uint64_t>(threadCreation.dwHighDateTime) << 32) |
+                    threadCreation.dwLowDateTime; // 无损合并原FILETIME。
+                if (threadTime)
+                {
+                    fields.targetTid = child.dwThreadId;
+                    fields.targetThreadCreationFileTime = threadTime;
+                    fields.flags |= ApiProcessCreateThreadIdentity;
+                }
+            }
+            return fields;
+        }
+
+        // 输入创建成功的原句柄，沿本次采样唯一worker接续；输出内部诊断，不更改CreateProcess结果。
+        std::uint64_t NextCreatedProcessOperation()
+        {
+            static std::atomic<std::uint64_t> next{1}; // 原创建包与接续请求共用操作号。
+            return next.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        void FollowCreatedProcess(const PROCESS_INFORMATION* processInfoPointer, std::uint64_t operationId,
+            const Ksword::Evidence::ApiProcessCreateFieldsV1* observed)
+        {
+            if (!CurrentThreadTracked()) return;
+            ks::winapi_monitor::TransferHandoffRequest request{}; // 复用同一认证协议，创建后请求没有执行地址。
+            request.kind = static_cast<DWORD>(ks::winapi_monitor::TransferHandoffKind::ProcessCreate);
+            if (observed)
+            {
+                // 原调用包和请求消费同一冻结身份；发送包后不再重读可被调用方其它线程改写的输出结构。
+                if (!(observed->flags & Ksword::Evidence::ApiProcessCreateTargetIdentity)) return;
+                request.targetPid = observed->targetPid;
+                request.targetCreation = observed->targetCreationFileTime;
+                request.targetTid = observed->targetTid; // v6沿用原APC1初始线程，缺身份的原字段仍为0。
+                request.targetThreadCreation = observed->targetThreadCreationFileTime;
+                request.creationFlags = observed->creationFlags; // 原创建调用的显式值，不用当前暂停状态反推。
+                request.creationFlagsKnown = 1; // 仅原observed存在才声明已知，包括显式flags=0。
+                if (observed->flags & Ksword::Evidence::ApiProcessCreateMonitorSuspended)
+                    request.reservedV6 = ks::winapi_monitor::kProcessCreateMonitorSuspend;
+            }
+            else
+            {
+                PROCESS_INFORMATION child{}; // 其它既有创建入口尚无APC1，仍核对其原返回句柄。
+                if (!CopyCreatedProcess(processInfoPointer, child) || !child.hProcess || child.dwProcessId <= 4 ||
+                    GetProcessId(child.hProcess) != child.dwProcessId) return;
+                request.targetPid = child.dwProcessId;
+                request.targetCreation = ks::winapi_monitor::transferProcessCreation(child.hProcess);
+                // 旧入口没有原创建flags；只从PROCESS_INFORMATION原线程句柄核对强对象，不重开TID。
+                if (child.hThread && child.dwThreadId && GetThreadId(child.hThread) == child.dwThreadId &&
+                    GetProcessIdOfThread(child.hThread) == child.dwProcessId)
+                {
+                    const auto threadCreation = ks::winapi_monitor::transferThreadCreation(child.hThread); // 原线程代次。
+                    if (threadCreation)
+                    {
+                        request.targetTid = child.dwThreadId;
+                        request.targetThreadCreation = threadCreation;
+                    }
+                }
+                // creationFlags/creationFlagsKnown沿零初始化保持未知，不猜CREATE_SUSPENDED。
+            }
+            request.operationId = operationId ? operationId : NextCreatedProcessOperation();
+            if (request.targetPid <= 4 || !request.targetCreation || !request.operationId) return;
+
+            ks::winapi_monitor::TransferHandoffResponse response{}; // 冷态ACK只等入口设防；析构归还产品挂起，调用方原挂起保持不变。
+            const bool queued = ks::winapi_monitor::requestTransferHandoff(ActiveConfig().transferHandoff, request, response);
+            const DWORD error = queued ? ERROR_SUCCESS : ReadHookLastError(); // 保存原交接错误供归档，外层恢复API的LastError。
+            SendMonitorEvent(ks::winapi_monitor::EventCategory::Internal, L"Agent",
+                queued ? L"AutoFollowChildQueued" : L"AutoFollowChildFailed", error,
+                TrimDetail(L"childPid=" + std::to_wstring(request.targetPid) +
+                    L" childCreation=" + std::to_wstring(request.targetCreation) +
+                    L" operationId=" + std::to_wstring(request.operationId) + L" phase=after-process-create"));
+        }
+
         // AutoInjectChildIfRequested 作用：
         // - 输入：CreateProcessW 结果和 PROCESS_INFORMATION；
         // - 处理：配置启用时为子进程写配置并注入当前 Agent；
         // - 返回：无返回值，成功/失败均以内部事件上报。
         void AutoInjectChildIfRequested(
             const BOOL createResult,
-            const PROCESS_INFORMATION* const processInfoPointer)
+            const PROCESS_INFORMATION* const processInfoPointer,
+            std::uint64_t operationId = 0,
+            const Ksword::Evidence::ApiProcessCreateFieldsV1* observed = nullptr)
         {
             const MonitorConfig& configValue = ActiveConfig();
+            // 行为分析由外部worker持有子Agent和清退责任；不走独立旧注入会话。
+            if (createResult != FALSE && !configValue.transferHandoff.pipeName.empty())
+            {
+                if (!StopRequested() && !IsStopFlagPresent(configValue)) FollowCreatedProcess(processInfoPointer, operationId, observed);
+                return;
+            }
             if (createResult == FALSE
                 || StopRequested() || IsStopFlagPresent(configValue)
                 || !configValue.autoInjectChild
@@ -2328,9 +2689,45 @@ namespace apimon
         // - 返回：无返回值，成功/失败均由内部事件反映。
         void AutoInjectChildFromCreateProcessAIfRequested(
             const BOOL createResult,
-            const PROCESS_INFORMATION* const processInfoPointer)
+            const PROCESS_INFORMATION* const processInfoPointer,
+            std::uint64_t operationId = 0,
+            const Ksword::Evidence::ApiProcessCreateFieldsV1* observed = nullptr)
         {
-            AutoInjectChildIfRequested(createResult, processInfoPointer);
+            AutoInjectChildIfRequested(createResult, processInfoPointer, operationId, observed);
+        }
+
+        // Every hooked Win32 process-creation API uses the same original-create record,
+        // optional startup hold, and same-operation handoff. The event duration remains
+        // the original API duration; handoff/Ready time is never folded into it.
+        void CompleteTrackedProcessCreate(BOOL result, const PROCESS_INFORMATION* processInformation,
+            CreatedProcessStartupHold& startup, DWORD originalFlags, const ApiCallDuration& duration,
+            DWORD lastError, const wchar_t* moduleName, const wchar_t* apiName, std::wstring detail)
+        {
+            startup.Complete(result, processInformation);
+            auto fields = ObserveCreatedProcess(result, startup.information(), originalFlags);
+            if (startup.added() && (fields.flags & Ksword::Evidence::ApiProcessCreateThreadIdentity))
+                fields.flags |= Ksword::Evidence::ApiProcessCreateMonitorSuspended;
+            const auto operationId = NextCreatedProcessOperation();
+            detail = TrimDetail(std::move(detail) + L" childPid=" + std::to_wstring(fields.targetPid));
+            if (ActiveConfig().enableProcess) {
+                SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, moduleName, apiName,
+                    result != FALSE ? 0 : static_cast<std::int32_t>(lastError), detail.c_str(), true,
+                    ApiReturnBits(result), duration, 0, operationId,
+                    ks::winapi_monitor::EventResultKind::StatusCode, nullptr, nullptr, nullptr, nullptr,
+                    nullptr, nullptr, &fields);
+            }
+            if (result && startup.requested() && (!startup.added() ||
+                !(fields.flags & Ksword::Evidence::ApiProcessCreateThreadIdentity))) {
+                SendMonitorEvent(ks::winapi_monitor::EventCategory::Internal, L"Agent",
+                    L"ChildStartupSuspendIdentityUnavailable", ERROR_INVALID_HANDLE,
+                    L"operationId=" + std::to_wstring(operationId) +
+                    L" childPid=" + std::to_wstring(fields.targetPid) +
+                    L" childTid=" + std::to_wstring(fields.targetTid) +
+                    L" suspendHandleCaptured=" + std::to_wstring(startup.added() ? 1 : 0) +
+                    L" threadIdentity=" + std::to_wstring(
+                        (fields.flags & Ksword::Evidence::ApiProcessCreateThreadIdentity) ? 1 : 0));
+            }
+            AutoInjectChildIfRequested(result, startup.information(), operationId, &fields);
         }
 
 
@@ -2342,16 +2739,9 @@ namespace apimon
         // - 返回：保持原始 NTSTATUS，不改写加载器语义。
         NTSTATUS NTAPI HookedLdrLoadDll(PWSTR searchPathPointer, PULONG dllCharacteristicsPointer, PUNICODE_STRING dllNamePointer, PHANDLE moduleHandlePointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass())
-            {
+            return ObserveCallbackBoundary([] {}, [&] {
                 return g_ldrLoadDllOriginal(searchPathPointer, dllCharacteristicsPointer, dllNamePointer, moduleHandlePointer);
-            }
-
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ldrLoadDllOriginal(searchPathPointer, dllCharacteristicsPointer, dllNamePointer, moduleHandlePointer);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD savedError = ::GetLastError();
+            }, [&](NTSTATUS statusValue, const ApiCallDuration& duration, DWORD, int) {
             if (NT_SUCCESS(statusValue))
             {
                 RetryPendingHooksFromHook();
@@ -2378,96 +2768,71 @@ namespace apimon
                 AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(module));
                 SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Loader, L"ntdll", L"LdrLoadDll", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
             }
-            ::SetLastError(savedError);
-            return statusValue;
+            });
         }
 
         HMODULE WINAPI HookedLoadLibraryA(const LPCSTR fileNamePointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass())
-            {
-                return g_loadLibraryAOriginal(fileNamePointer);
-            }
-
-            const std::wstring fileNameText = AnsiToWide(fileNamePointer);
-            const auto callClock = BeginApiCallClock();
-            HMODULE moduleHandle = g_loadLibraryAOriginal(fileNamePointer);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            wchar_t fileNameText[ks::winapi_monitor::kMaxDetailChars]{};
+            return ObserveCallbackBoundary([&] {
+                const auto text = AnsiToWide(fileNamePointer);
+                wcsncpy_s(fileNameText, text.c_str(), _TRUNCATE);
+            }, [&] { return g_loadLibraryAOriginal(fileNamePointer); },
+            [&](HMODULE moduleHandle, const ApiCallDuration& duration, DWORD lastError, int) {
             if (moduleHandle != nullptr)
             {
                 RetryPendingHooksFromHook();
             }
             SendLoaderEventIfEnabled(L"LoadLibraryA", fileNameText, moduleHandle, lastError, std::wstring(), duration);
-            ::SetLastError(lastError);
-            return moduleHandle;
+            });
         }
 
         HMODULE WINAPI HookedLoadLibraryW(const LPCWSTR fileNamePointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass())
-            {
-                return g_loadLibraryWOriginal(fileNamePointer);
-            }
-
-            const std::wstring fileNameText = SafeWideText(fileNamePointer);
-            const auto callClock = BeginApiCallClock();
-            HMODULE moduleHandle = g_loadLibraryWOriginal(fileNamePointer);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            wchar_t fileNameText[ks::winapi_monitor::kMaxDetailChars]{};
+            return ObserveCallbackBoundary([&] {
+                const auto text = SafeWideText(fileNamePointer);
+                wcsncpy_s(fileNameText, text.c_str(), _TRUNCATE);
+            }, [&] { return g_loadLibraryWOriginal(fileNamePointer); },
+            [&](HMODULE moduleHandle, const ApiCallDuration& duration, DWORD lastError, int) {
             if (moduleHandle != nullptr)
             {
                 RetryPendingHooksFromHook();
             }
             SendLoaderEventIfEnabled(L"LoadLibraryW", fileNameText, moduleHandle, lastError, std::wstring(), duration);
-            ::SetLastError(lastError);
-            return moduleHandle;
+            });
         }
 
         HMODULE WINAPI HookedLoadLibraryExA(const LPCSTR fileNamePointer, HANDLE fileHandle, DWORD flagsValue)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass())
-            {
-                return g_loadLibraryExAOriginal(fileNamePointer, fileHandle, flagsValue);
-            }
-
-            const std::wstring fileNameText = AnsiToWide(fileNamePointer);
-            const auto callClock = BeginApiCallClock();
-            HMODULE moduleHandle = g_loadLibraryExAOriginal(fileNamePointer, fileHandle, flagsValue);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            wchar_t fileNameText[ks::winapi_monitor::kMaxDetailChars]{};
+            return ObserveCallbackBoundary([&] {
+                const auto text = AnsiToWide(fileNamePointer);
+                wcsncpy_s(fileNameText, text.c_str(), _TRUNCATE);
+            }, [&] { return g_loadLibraryExAOriginal(fileNamePointer, fileHandle, flagsValue); },
+            [&](HMODULE moduleHandle, const ApiCallDuration& duration, DWORD lastError, int) {
             if (moduleHandle != nullptr)
             {
                 RetryPendingHooksFromHook();
             }
             SendLoaderEventIfEnabled(L"LoadLibraryExA", fileNameText, moduleHandle, lastError, L" flags=" + HexValue(flagsValue), duration);
-            ::SetLastError(lastError);
-            return moduleHandle;
+            });
         }
 
         HMODULE WINAPI HookedLoadLibraryExW(const LPCWSTR fileNamePointer, HANDLE fileHandle, DWORD flagsValue)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass())
-            {
-                return g_loadLibraryExWOriginal(fileNamePointer, fileHandle, flagsValue);
-            }
-
-            const std::wstring fileNameText = SafeWideText(fileNamePointer);
-            const auto callClock = BeginApiCallClock();
-            HMODULE moduleHandle = g_loadLibraryExWOriginal(fileNamePointer, fileHandle, flagsValue);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            wchar_t fileNameText[ks::winapi_monitor::kMaxDetailChars]{};
+            return ObserveCallbackBoundary([&] {
+                const auto text = SafeWideText(fileNamePointer);
+                wcsncpy_s(fileNameText, text.c_str(), _TRUNCATE);
+            }, [&] { return g_loadLibraryExWOriginal(fileNamePointer, fileHandle, flagsValue); },
+            [&](HMODULE moduleHandle, const ApiCallDuration& duration, DWORD lastError, int) {
             if (moduleHandle != nullptr)
             {
                 RetryPendingHooksFromHook();
             }
             SendLoaderEventIfEnabled(L"LoadLibraryExW", fileNameText, moduleHandle, lastError, L" flags=" + HexValue(flagsValue), duration);
-            ::SetLastError(lastError);
-            return moduleHandle;
+            });
         }
 
         HANDLE WINAPI HookedCreateFileA(LPCSTR fileNamePointer, DWORD desiredAccess, DWORD shareMode, LPSECURITY_ATTRIBUTES securityAttributes, DWORD creationDisposition, DWORD flagsAndAttributes, HANDLE templateFile)
@@ -2480,12 +2845,12 @@ namespace apimon
 
             const auto callClock = BeginApiCallClock();
             HANDLE resultHandle = g_createFileAOriginal(fileNamePointer, desiredAccess, shareMode, securityAttributes, creationDisposition, flagsAndAttributes, templateFile);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             const auto duration = EndApiCallClock(callClock);
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildFilePathDetailA(detailBuffer, fileNamePointer, desiredAccess, shareMode, creationDisposition, flagsAndAttributes, resultHandle);
             SendFileEventWithReturn(L"CreateFileA", resultHandle != INVALID_HANDLE_VALUE ? 0 : lastError, detailBuffer, resultHandle, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultHandle;
         }
 
@@ -2499,12 +2864,12 @@ namespace apimon
 
             const auto callClock = BeginApiCallClock();
             HANDLE resultHandle = g_createFileWOriginal(fileNamePointer, desiredAccess, shareMode, securityAttributes, creationDisposition, flagsAndAttributes, templateFile);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             const auto duration = EndApiCallClock(callClock);
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildFilePathDetailW(detailBuffer, fileNamePointer, desiredAccess, shareMode, creationDisposition, flagsAndAttributes, resultHandle);
             SendFileEventWithReturn(L"CreateFileW", resultHandle != INVALID_HANDLE_VALUE ? 0 : lastError, detailBuffer, resultHandle, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultHandle;
         }
 
@@ -2518,14 +2883,14 @@ namespace apimon
 
             const auto callClock = BeginApiCallClock();
             HANDLE resultHandle = g_createFile2Original(fileNamePointer, desiredAccess, shareMode, creationDisposition, createExParamsPointer);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             const auto duration = EndApiCallClock(callClock);
             const DWORD flagsValue = createExParamsPointer != nullptr ? createExParamsPointer->dwFileFlags : 0;
             const DWORD attributesValue = createExParamsPointer != nullptr ? createExParamsPointer->dwFileAttributes : 0;
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildFilePathDetailW(detailBuffer, fileNamePointer, desiredAccess, shareMode, creationDisposition, flagsValue | attributesValue, resultHandle);
             SendFileEventWithReturn(L"CreateFile2", resultHandle != INVALID_HANDLE_VALUE ? 0 : lastError, detailBuffer, resultHandle, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultHandle;
         }
 
@@ -2544,14 +2909,14 @@ namespace apimon
                 return g_readFileOriginal(fileHandle, bufferPointer, bytesToRead, bytesReadPointer, overlappedPointer);
             }
 
-            const DWORD incomingError = ::GetLastError();
+            const DWORD incomingError = ReadHookLastError();
             auto operation = BeginIo(reinterpret_cast<std::uintptr_t>(fileHandle), overlappedPointer,
                 L"KernelBase", L"ReadFile", ks::winapi_monitor::EventCategory::File, bytesToRead);
-            ::SetLastError(incomingError);
+            WriteHookLastError(incomingError);
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_readFileOriginal(fileHandle, bufferPointer, bytesToRead, bytesReadPointer, overlappedPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             DWORD transferred = 0;
             const bool transferredKnown = resultValue != FALSE && !overlappedPointer && TrySafeIoValue(bytesReadPointer, &transferred);
             FinishIo(operation, resultValue || lastError == ERROR_IO_PENDING,
@@ -2559,7 +2924,7 @@ namespace apimon
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildHandleTransferDetail(detailBuffer, fileHandle, bytesToRead, transferred, nullptr, transferredKnown);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"ReadFile", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2575,22 +2940,23 @@ namespace apimon
                 return g_writeFileOriginal(fileHandle, bufferPointer, bytesToWrite, bytesWrittenPointer, overlappedPointer);
             }
 
-            const DWORD incomingError = ::GetLastError();
+            const DWORD incomingError = ReadHookLastError();
             auto operation = BeginIo(reinterpret_cast<std::uintptr_t>(fileHandle), overlappedPointer,
                 L"KernelBase", L"WriteFile", ks::winapi_monitor::EventCategory::File, bytesToWrite);
-            ::SetLastError(incomingError);
+            WriteHookLastError(incomingError);
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_writeFileOriginal(fileHandle, bufferPointer, bytesToWrite, bytesWrittenPointer, overlappedPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             DWORD transferred = 0;
             const bool transferredKnown = resultValue != FALSE && !overlappedPointer && TrySafeIoValue(bytesWrittenPointer, &transferred);
             FinishIo(operation, resultValue || lastError == ERROR_IO_PENDING,
                 !resultValue && lastError == ERROR_IO_PENDING, resultValue ? 0 : lastError, transferred, transferredKnown);
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildHandleTransferDetail(detailBuffer, fileHandle, bytesToWrite, transferred, nullptr, transferredKnown);
+            if (transferredKnown && transferred) AppendCompletedWritePath(detailBuffer, fileHandle);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"WriteFile", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2614,14 +2980,14 @@ namespace apimon
                 return g_deviceIoControlOriginal(deviceHandle, ioControlCode, inBufferPointer, inBufferSize, outBufferPointer, outBufferSize, bytesReturnedPointer, overlappedPointer);
             }
 
-            const DWORD incomingError = ::GetLastError();
+            const DWORD incomingError = ReadHookLastError();
             auto operation = BeginIo(reinterpret_cast<std::uintptr_t>(deviceHandle), overlappedPointer,
                 L"KernelBase", L"DeviceIoControl", ks::winapi_monitor::EventCategory::File, outBufferSize);
-            ::SetLastError(incomingError);
+            WriteHookLastError(incomingError);
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_deviceIoControlOriginal(deviceHandle, ioControlCode, inBufferPointer, inBufferSize, outBufferPointer, outBufferSize, bytesReturnedPointer, overlappedPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             DWORD transferred = 0;
             const bool transferredKnown = resultValue != FALSE && !overlappedPointer && TrySafeIoValue(bytesReturnedPointer, &transferred);
             FinishIo(operation, resultValue || lastError == ERROR_IO_PENDING,
@@ -2639,7 +3005,7 @@ namespace apimon
             if (transferredKnown) AppendUnsignedText(detailBuffer, transferred);
             else AppendWideText(detailBuffer, L"unknown");
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"DeviceIoControl", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2656,11 +3022,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_moveFileExWOriginal(existingFileNamePointer, newFileNamePointer, flagsValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildTwoPathDetailW(detailBuffer, existingFileNamePointer, newFileNamePointer, flagsValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"MoveFileExW", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2671,11 +3037,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_moveFileExAOriginal(existingFileNamePointer, newFileNamePointer, flagsValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildTwoPathDetailA(detailBuffer, existingFileNamePointer, newFileNamePointer, flagsValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"MoveFileExA", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2686,11 +3052,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_copyFileWOriginal(existingFileNamePointer, newFileNamePointer, failIfExists);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildTwoPathDetailW(detailBuffer, existingFileNamePointer, newFileNamePointer, failIfExists ? 1 : 0);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"CopyFileW", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2701,42 +3067,34 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_copyFileAOriginal(existingFileNamePointer, newFileNamePointer, failIfExists);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildTwoPathDetailA(detailBuffer, existingFileNamePointer, newFileNamePointer, failIfExists ? 1 : 0);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"CopyFileA", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
         BOOL WINAPI HookedCopyFileExW(LPCWSTR existingFileNamePointer, LPCWSTR newFileNamePointer, LPPROGRESS_ROUTINE progressRoutinePointer, LPVOID dataPointer, LPBOOL cancelPointer, DWORD flagsValue)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_copyFileExWOriginal(existingFileNamePointer, newFileNamePointer, progressRoutinePointer, dataPointer, cancelPointer, flagsValue); }
-            const auto callClock = BeginApiCallClock();
-            const BOOL resultValue = g_copyFileExWOriginal(existingFileNamePointer, newFileNamePointer, progressRoutinePointer, dataPointer, cancelPointer, flagsValue);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            return ObserveCallbackBoundary([] {}, [&] {
+                return g_copyFileExWOriginal(existingFileNamePointer, newFileNamePointer, progressRoutinePointer, dataPointer, cancelPointer, flagsValue);
+            }, [&](BOOL resultValue, const ApiCallDuration& duration, DWORD lastError, int) {
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildTwoPathDetailW(detailBuffer, existingFileNamePointer, newFileNamePointer, flagsValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"CopyFileExW", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
-            return resultValue;
+            });
         }
 
         BOOL WINAPI HookedCopyFileExA(LPCSTR existingFileNamePointer, LPCSTR newFileNamePointer, LPPROGRESS_ROUTINE progressRoutinePointer, LPVOID dataPointer, LPBOOL cancelPointer, DWORD flagsValue)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_copyFileExAOriginal(existingFileNamePointer, newFileNamePointer, progressRoutinePointer, dataPointer, cancelPointer, flagsValue); }
-            const auto callClock = BeginApiCallClock();
-            const BOOL resultValue = g_copyFileExAOriginal(existingFileNamePointer, newFileNamePointer, progressRoutinePointer, dataPointer, cancelPointer, flagsValue);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            return ObserveCallbackBoundary([] {}, [&] {
+                return g_copyFileExAOriginal(existingFileNamePointer, newFileNamePointer, progressRoutinePointer, dataPointer, cancelPointer, flagsValue);
+            }, [&](BOOL resultValue, const ApiCallDuration& duration, DWORD lastError, int) {
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildTwoPathDetailA(detailBuffer, existingFileNamePointer, newFileNamePointer, flagsValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"CopyFileExA", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
-            return resultValue;
+            });
         }
 
         DWORD WINAPI HookedGetFileAttributesW(LPCWSTR fileNamePointer)
@@ -2746,11 +3104,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const DWORD resultValue = g_getFileAttributesWOriginal(fileNamePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSinglePathDetailW(detailBuffer, fileNamePointer, resultValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"GetFileAttributesW", resultValue != INVALID_FILE_ATTRIBUTES ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2761,11 +3119,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const DWORD resultValue = g_getFileAttributesAOriginal(fileNamePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSinglePathDetailA(detailBuffer, fileNamePointer, resultValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"GetFileAttributesA", resultValue != INVALID_FILE_ATTRIBUTES ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2776,11 +3134,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_getFileAttributesExWOriginal(fileNamePointer, infoLevelValue, fileInformationPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSinglePathDetailW(detailBuffer, fileNamePointer, static_cast<DWORD>(infoLevelValue));
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"GetFileAttributesExW", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2791,11 +3149,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_getFileAttributesExAOriginal(fileNamePointer, infoLevelValue, fileInformationPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSinglePathDetailA(detailBuffer, fileNamePointer, static_cast<DWORD>(infoLevelValue));
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"GetFileAttributesExA", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2806,11 +3164,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_setFileAttributesWOriginal(fileNamePointer, fileAttributes);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSinglePathDetailW(detailBuffer, fileNamePointer, fileAttributes);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"SetFileAttributesW", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2821,11 +3179,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_setFileAttributesAOriginal(fileNamePointer, fileAttributes);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSinglePathDetailA(detailBuffer, fileNamePointer, fileAttributes);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"SetFileAttributesA", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2836,7 +3194,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             HANDLE resultHandle = g_findFirstFileExWOriginal(fileNamePointer, infoLevelValue, findFileDataPointer, searchOpValue, searchFilterPointer, additionalFlags);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSinglePathDetailW(detailBuffer, fileNamePointer, additionalFlags);
             AppendWideText(detailBuffer, L" info=");
@@ -2844,7 +3202,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" search=");
             AppendUnsignedText(detailBuffer, static_cast<unsigned long long>(searchOpValue));
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"FindFirstFileExW", resultHandle != INVALID_HANDLE_VALUE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultHandle), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultHandle;
         }
 
@@ -2855,7 +3213,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             HANDLE resultHandle = g_findFirstFileExAOriginal(fileNamePointer, infoLevelValue, findFileDataPointer, searchOpValue, searchFilterPointer, additionalFlags);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSinglePathDetailA(detailBuffer, fileNamePointer, additionalFlags);
             AppendWideText(detailBuffer, L" info=");
@@ -2863,7 +3221,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" search=");
             AppendUnsignedText(detailBuffer, static_cast<unsigned long long>(searchOpValue));
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"FindFirstFileExA", resultHandle != INVALID_HANDLE_VALUE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultHandle), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultHandle;
         }
 
@@ -2874,11 +3232,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_createDirectoryWOriginal(pathNamePointer, securityAttributesPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSinglePathDetailW(detailBuffer, pathNamePointer, 0);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"CreateDirectoryW", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2889,11 +3247,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_createDirectoryAOriginal(pathNamePointer, securityAttributesPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSinglePathDetailA(detailBuffer, pathNamePointer, 0);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"CreateDirectoryA", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2904,7 +3262,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_setFileInformationByHandleOriginal(fileHandle, fileInformationClass, fileInformationPointer, bufferSize);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"handle=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(fileHandle));
@@ -2913,7 +3271,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" size=");
             AppendUnsignedText(detailBuffer, bufferSize);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"SetFileInformationByHandle", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2928,14 +3286,16 @@ namespace apimon
             const std::wstring appNameText = AnsiToWide(applicationNamePointer);
             const std::wstring commandLineText = AnsiToWide(commandLinePointer);
             const std::wstring currentDirectoryText = AnsiToWide(currentDirectoryPointer);
+            CreatedProcessStartupHold startup(creationFlags);
             const auto callClock = BeginApiCallClock();
-            const BOOL resultValue = g_createProcessAOriginal(applicationNamePointer, commandLinePointer, processAttributes, threadAttributes, inheritHandles, creationFlags, environmentPointer, currentDirectoryPointer, startupInfoPointer, processInfoPointer);
+            const BOOL resultValue = g_createProcessAOriginal(applicationNamePointer, commandLinePointer, processAttributes, threadAttributes, inheritHandles, startup.flags(), environmentPointer, currentDirectoryPointer, startupInfoPointer, processInfoPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            const DWORD childPid = (resultValue != FALSE && processInfoPointer != nullptr) ? processInfoPointer->dwProcessId : 0;
-            AutoInjectChildFromCreateProcessAIfRequested(resultValue, processInfoPointer);
-            if (ActiveConfig().enableProcess) SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"KernelBase", L"CreateProcessA", resultValue != FALSE ? 0 : static_cast<std::int32_t>(lastError), TrimDetail(L"app=" + appNameText + L" cmd=" + commandLineText + L" cwd=" + currentDirectoryText + L" flags=" + HexValue(creationFlags) + L" inherit=" + std::to_wstring(inheritHandles != FALSE) + L" childPid=" + std::to_wstring(childPid)).c_str(), true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            const DWORD lastError = ReadHookLastError();
+            CompleteTrackedProcessCreate(resultValue, processInfoPointer, startup, creationFlags, duration,
+                lastError, L"KernelBase", L"CreateProcessA",
+                L"app=" + appNameText + L" cmd=" + commandLineText + L" cwd=" + currentDirectoryText +
+                    L" flags=" + HexValue(creationFlags) + L" inherit=" + std::to_wstring(inheritHandles != FALSE));
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2950,14 +3310,16 @@ namespace apimon
             const std::wstring appNameText = SafeWideText(applicationNamePointer);
             const std::wstring commandLineText = commandLinePointer != nullptr ? std::wstring(commandLinePointer) : std::wstring();
             const std::wstring currentDirectoryText = SafeWideText(currentDirectoryPointer);
+            CreatedProcessStartupHold startup(creationFlags);
             const auto callClock = BeginApiCallClock();
-            const BOOL resultValue = g_createProcessWOriginal(applicationNamePointer, commandLinePointer, processAttributes, threadAttributes, inheritHandles, creationFlags, environmentPointer, currentDirectoryPointer, startupInfoPointer, processInfoPointer);
+            const BOOL resultValue = g_createProcessWOriginal(applicationNamePointer, commandLinePointer, processAttributes, threadAttributes, inheritHandles, startup.flags(), environmentPointer, currentDirectoryPointer, startupInfoPointer, processInfoPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            const DWORD childPid = (resultValue != FALSE && processInfoPointer != nullptr) ? processInfoPointer->dwProcessId : 0;
-            AutoInjectChildIfRequested(resultValue, processInfoPointer);
-            if (ActiveConfig().enableProcess) SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"KernelBase", L"CreateProcessW", resultValue != FALSE ? 0 : static_cast<std::int32_t>(lastError), TrimDetail(L"app=" + appNameText + L" cmd=" + commandLineText + L" cwd=" + currentDirectoryText + L" flags=" + HexValue(creationFlags) + L" inherit=" + std::to_wstring(inheritHandles != FALSE) + L" childPid=" + std::to_wstring(childPid)).c_str(), true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            const DWORD lastError = ReadHookLastError();
+            CompleteTrackedProcessCreate(resultValue, processInfoPointer, startup, creationFlags, duration,
+                lastError, L"KernelBase", L"CreateProcessW",
+                L"app=" + appNameText + L" cmd=" + commandLineText + L" cwd=" + currentDirectoryText +
+                    L" flags=" + HexValue(creationFlags) + L" inherit=" + std::to_wstring(inheritHandles != FALSE));
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -2968,13 +3330,13 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             HANDLE resultHandle = g_openProcessOriginal(desiredAccess, inheritHandle, processId);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildProcessHandleDetail(detailBuffer, nullptr, desiredAccess, processId, resultHandle);
             AppendWideText(detailBuffer, L" inherit=");
             AppendUnsignedText(detailBuffer, inheritHandle != FALSE ? 1 : 0);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"KernelBase", L"OpenProcess", resultHandle != nullptr ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultHandle), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultHandle;
         }
 
@@ -2985,25 +3347,49 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const BOOL resultValue = g_terminateProcessOriginal(processHandle, exitCode);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"process=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(processHandle));
             AppendWideText(detailBuffer, L" exit=");
             AppendUnsignedText(detailBuffer, exitCode);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"KernelBase", L"TerminateProcess", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
+
+        // 本地创建与远程调度共用调用前交接；定义在后，避免为一个入口另建同步协议。
+        void PrepareTransferExecution(std::uint64_t pid, std::uint64_t creation,
+            std::uint64_t address, ks::winapi_monitor::TransferHandoffKind kind,
+            std::uint64_t* armedThrough = nullptr, std::uint64_t* operationIdOut = nullptr,
+            HANDLE originalThread = nullptr, std::uint64_t requestOperationId = 0,
+            std::uint64_t requestedUtc = 0); // ContextRestore复用AACR1原请求号和原入口UTC。
 
         HANDLE WINAPI HookedCreateThread(LPSECURITY_ATTRIBUTES threadAttributesPointer, SIZE_T stackSize, LPTHREAD_START_ROUTINE startAddress, LPVOID parameterPointer, DWORD creationFlags, LPDWORD threadIdPointer)
         {
             ScopedHookGuard guardValue;
             if (guardValue.bypass()) { return g_createThreadOriginal(threadAttributesPointer, stackSize, startAddress, parameterPointer, creationFlags, threadIdPointer); }
+            ApiInjectionObservation observation(Ksword::Evidence::ApiInjectionOperation::ThreadCreate,
+                GetCurrentProcess(), reinterpret_cast<std::uintptr_t>(startAddress), 0);
+            std::uint64_t handoffOperationId = 0; // 与返回包共用同一操作号，后端才能绑定真实返回线程身份。
+            // 已接管来源在本进程另起线程时也交接精确入口，映像只请求复用后端既有owner。
+            // 私有代码仍沿原范围路线，映像执行资格由同一交接器及原owner核验。
+            const DWORD beforeHandoff = ReadHookLastError(); // 身份查询及交接不改变原CreateThread入参错误状态。
+            if (!ActiveConfig().transferHandoff.pipeName.empty())
+            {
+                PrepareTransferExecution(GetCurrentProcessId(),
+                    ks::winapi_monitor::transferProcessCreation(GetCurrentProcess()),
+                    reinterpret_cast<std::uintptr_t>(startAddress), ks::winapi_monitor::TransferHandoffKind::ThreadCreate,
+                    nullptr, &handoffOperationId);
+            }
+            WriteHookLastError(beforeHandoff);
             const auto callClock = BeginApiCallClock();
+            observation.MarkEntry();
             HANDLE resultHandle = g_createThreadOriginal(threadAttributesPointer, stackSize, startAddress, parameterPointer, creationFlags, threadIdPointer);
+            observation.MarkReturn();
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
+            observation.CompleteThread(resultHandle != nullptr, resultHandle);
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"start=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(startAddress));
@@ -3012,116 +3398,1360 @@ namespace apimon
             AppendWideText(detailBuffer, L" flags=");
             AppendHexText(detailBuffer, creationFlags);
             AppendWideText(detailBuffer, L" tid=");
-            AppendUnsignedText(detailBuffer, threadIdPointer != nullptr ? *threadIdPointer : 0);
+            AppendUnsignedText(detailBuffer, observation.fields().targetTid);
             AppendWideText(detailBuffer, L" handle=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(resultHandle));
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"CreateThread", resultHandle != nullptr ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultHandle), duration);
-            ::SetLastError(lastError);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"CreateThread",
+                resultHandle != nullptr ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultHandle), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode, &observation.fields());
+            WriteHookLastError(lastError);
             return resultHandle;
         }
 
+        // 输入真实查询错误和目标范围；独立报告交接缺口，不改写原内存API成功或伪造operationId。
+        void ReportExecutableMappingIssue(DWORD error, std::uint64_t address, SIZE_T bytes)
+        {
+            const DWORD savedError = ReadHookLastError(); // 诊断发包后恢复调用方原错误状态。
+            if ((ActiveConfig().transferHandoff.pipeName.empty() &&
+                ActiveConfig().imageProtectionHandoff.pipeName.empty()) || !CurrentThreadTracked())
+            {
+                WriteHookLastError(savedError);
+                return;
+            }
+            wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{}; // 只含技术范围和错误，不把失败发布为已武装。
+            swprintf_s(detail, L"nonimage-execution-unavailable address=0x%llx bytes=%llu error=%lu",
+                address, static_cast<unsigned long long>(bytes), error);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ActionAnalyze", L"TransferHandoff",
+                error, detail, true, 0, ApiCallDuration{});
+            WriteHookLastError(savedError);
+        }
+
+        // AACR1请求与原handoff共用操作号空间，耗尽后保持0，不跨协议复用编号。
+        std::uint64_t NextTransferOperationId()
+        {
+            static std::atomic<std::uint64_t> nextOperationId{1};
+            auto operationId = nextOperationId.load(std::memory_order_relaxed);
+            for (;;)
+            {
+                if (!operationId) return 0;
+                const auto next = operationId + 1;
+                if (nextOperationId.compare_exchange_weak(operationId, next,
+                    std::memory_order_relaxed, std::memory_order_relaxed)) return operationId;
+            }
+        }
+
+        // 回调模块共用原handoff编号。函数表只借用常驻函数，不捕获会话或短命对象。
+        std::uint64_t NextCallbackOperationId() noexcept { return NextTransferOperationId(); }
+
+        bool CallbackSessionEnabled() noexcept
+        {
+            return !StopRequested() && !EventsPaused() && ActiveConfig().enableThread &&
+                CurrentMonitorSessionIdentity() != 0 && !ActiveConfig().transferHandoff.pipeName.empty();
+        }
+        bool CallbackRegistrationEnabled() noexcept
+        {
+            return !g_hookReentryGuard && !IsInlineHookInternalBypassActive() &&
+                CallbackSessionEnabled() && CurrentThreadTracked();
+        }
+        bool ThreadpoolObservationEnabled(ApiThreadpoolPhase phase) noexcept
+        {
+            // Emit的OnEntry在内部bypass中执行；这里仅在模块进入观察前判定。
+            if (g_hookReentryGuard || !CallbackSessionEnabled()) return false;
+            return phase == ApiThreadpoolPhase::CallbackPreEntry || CurrentThreadTracked();
+        }
+        void RunCallbackObservation(void (*work)(void*) noexcept, void* data) noexcept
+        {
+            const DWORD error = ReadHookLastError();
+            const int wsa = ReadHookWsaError();
+            {
+                ScopedHookGuard guard(false);
+                if (!guard.bypass() && CallbackSessionEnabled() && work) work(data);
+            }
+            WriteHookWsaError(wsa); WriteHookLastError(error);
+        }
+        bool CallbackSessionsMatch(std::uint64_t registration, std::uint64_t current) noexcept
+        {
+            return registration && registration == current && registration == CurrentMonitorSessionIdentity() &&
+                CallbackSessionEnabled();
+        }
+        void ReportCallbackObservationUnknown(const wchar_t* reason,
+            const ApiCallbackTransferObservation& source, const wchar_t* api = nullptr) noexcept
+        {
+            const DWORD error = ReadHookLastError();
+            const int wsa = ReadHookWsaError();
+            static thread_local bool reporting = false;
+            if (!reporting) {
+                reporting = true;
+                try {
+                    const ScopedInlineHookInternalBypass bypass;
+                    wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{};
+                    _snwprintf_s(detail, _TRUNCATE,
+                        L"%s operation=%llu pid=%lu processCreation=%llu tid=%lu threadCreation=%llu callback=0x%llX api=%s",
+                        reason, source.operationId, source.currentPid, source.currentProcessCreation,
+                        source.currentTid, source.currentThreadCreation, source.callbackAddress, api ? api : L"Unknown");
+                    // Internal沿原队列且不受尚未发布的业务scope门禁；只报观察Unknown，
+                    // 不解释成原API或callback执行失败。诊断本身拒绝/抛异常均不再递归或重试。
+                    (void)SendMonitorEventRaw(ks::winapi_monitor::EventCategory::Internal, L"Agent", L"CallbackObservationUnknown",
+                        0, detail, ks::winapi_monitor::EventResultKind::StatusUnknown,
+                        ks::winapi_monitor::EventKind::ApiCall, source.operationId);
+                } catch (...) {}
+                reporting = false;
+            }
+            WriteHookWsaError(wsa); WriteHookLastError(error);
+        }
+        void DispatchObservedCallbackEntry(const ApiCallbackRegistrationIdentity& registration,
+            const ApiCallbackTransferObservation& entry) noexcept
+        {
+            const DWORD error = ReadHookLastError();
+            const int wsa = ReadHookWsaError();
+            // 仅在各observer的原会话/覆盖筛选通过后尝试一次；不重发AACB1或handoff。
+            if (!DispatchApiCallbackEntry(registration, entry))
+                ReportCallbackObservationUnknown(L"callback-entry-admission-unknown", entry);
+            WriteHookWsaError(wsa); WriteHookLastError(error);
+        }
+        void OnThreadpoolEntry(const ApiThreadpoolEvent& event) noexcept
+        {
+            // 不另建ScopedHookGuard：现代模块Emit已持内部bypass，不能因此丢首次池线程。
+            if (event.phase != ApiThreadpoolPhase::CallbackPreEntry || !event.objectIdentity ||
+                !CallbackSessionsMatch(event.sessionIdentity, event.currentSessionIdentity)) return;
+            ApiCallbackRegistrationIdentity registration{};
+            using Mechanism = Ksword::Evidence::ApiCallbackEntryMechanism;
+            switch (event.kind) {
+            case ApiThreadpoolKind::Work: registration.mechanism = Mechanism::ThreadpoolWork; break;
+            case ApiThreadpoolKind::Simple: registration.mechanism = Mechanism::ThreadpoolSimple; break;
+            case ApiThreadpoolKind::Timer: registration.mechanism = Mechanism::ThreadpoolTimer; break;
+            case ApiThreadpoolKind::Wait: registration.mechanism = Mechanism::ThreadpoolWait; break;
+            case ApiThreadpoolKind::Io: registration.mechanism = Mechanism::ThreadpoolIo; break;
+            default: return;
+            }
+            registration.source = event.creator;
+            registration.instanceId = event.objectIdentity;
+            registration.sessionIdentity = event.sessionIdentity;
+            DispatchObservedCallbackEntry(registration, event.actor);
+        }
+        bool StrongCallbackSource(const ApiCallbackTransferObservation& source) noexcept
+        {
+            return source.currentPid && source.currentProcessCreation && source.currentTid &&
+                source.currentThreadCreation >= source.currentProcessCreation && source.operationId &&
+                source.requestedUtc >= source.currentThreadCreation;
+        }
+        void OnThreadpoolLifecycle(const ApiThreadpoolEvent& event) noexcept
+        {
+            // CallbackPreEntry由统一Dispatch独立发AACB1，不借注册API名或目录ID发送进入事实。
+            if (!event.api || event.phase == ApiThreadpoolPhase::CallbackPreEntry ||
+                wcscmp(event.api, L"ThreadpoolCallbackEntry") == 0 || !CallbackSessionEnabled() || !CurrentThreadTracked()) return;
+            const DWORD error = ReadHookLastError();
+            const int wsa = ReadHookWsaError();
+            wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{};
+            _snwprintf_s(detail, _TRUNCATE,
+                L"phase=%u identity=%s lastError=%lu gap=%s instance=%llu session=%llu currentSession=%llu object=0x%llX callback=0x%llX "
+                L"registration=%llu/%llu actor=%llu pending=%llu/%u cancelled=%llu/%u",
+                unsigned(event.phase), StrongCallbackSource(event.creator) && StrongCallbackSource(event.actor) ? L"strong" : L"Unknown",
+                event.lastError, event.gap ? event.gap : L"none", event.objectIdentity, event.sessionIdentity, event.currentSessionIdentity,
+                static_cast<unsigned long long>(event.object), static_cast<unsigned long long>(event.callback),
+                event.creator.operationId, event.creator.requestedUtc, event.actor.operationId,
+                event.pendingWork, event.pendingWorkKnown ? 1u : 0u, event.cancelledWork,
+                event.cancelledWorkKnown ? 1u : 0u);
+            const bool entry = event.phase == ApiThreadpoolPhase::RegisterRequest ||
+                event.phase == ApiThreadpoolPhase::ScheduleRequest || event.phase == ApiThreadpoolPhase::WaitRequest ||
+                event.phase == ApiThreadpoolPhase::CancelRequest || event.phase == ApiThreadpoolPhase::CloseRequest;
+            try {
+                if (!SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"Kernel32", event.api,
+                    0, detail, event.hasReturn, event.returnBits, {}, 0, event.actor.operationId,
+                    entry ? ks::winapi_monitor::EventResultKind::EntryOnly : ks::winapi_monitor::EventResultKind::StatusUnknown))
+                    ReportCallbackObservationUnknown(L"callback-lifecycle-send-unknown", event.actor, event.api);
+            } catch (...) {
+                ReportCallbackObservationUnknown(L"callback-lifecycle-send-exception-unknown", event.actor, event.api);
+            }
+            WriteHookWsaError(wsa); WriteHookLastError(error);
+        }
+        bool LegacyThreadpoolObservationEnabled(ApiLegacyThreadpoolPhase phase) noexcept
+        {
+            if (g_hookReentryGuard || !CallbackSessionEnabled()) return false;
+            return phase == ApiLegacyThreadpoolPhase::CallbackPreEntry || CurrentThreadTracked();
+        }
+        void OnLegacyThreadpoolEntry(const ApiLegacyThreadpoolEvent& event) noexcept
+        {
+            if (event.phase != ApiLegacyThreadpoolPhase::CallbackPreEntry || !event.objectIdentity ||
+                !CallbackSessionsMatch(event.sessionIdentity, event.currentSessionIdentity)) return;
+            ApiCallbackRegistrationIdentity registration{};
+            using Mechanism = Ksword::Evidence::ApiCallbackEntryMechanism;
+            switch (event.kind) {
+            case ApiLegacyThreadpoolKind::WorkItem: registration.mechanism = Mechanism::LegacyWork; break;
+            case ApiLegacyThreadpoolKind::RegisteredWait: registration.mechanism = Mechanism::LegacyWait; break;
+            case ApiLegacyThreadpoolKind::Timer: registration.mechanism = Mechanism::LegacyTimer; break;
+            default: return;
+            }
+            registration.source = event.creator;
+            registration.instanceId = event.objectIdentity;
+            registration.sessionIdentity = event.sessionIdentity;
+            DispatchObservedCallbackEntry(registration, event.actor);
+        }
+        void OnLegacyThreadpoolLifecycle(const ApiLegacyThreadpoolEvent& event) noexcept
+        {
+            if (!event.api || event.phase == ApiLegacyThreadpoolPhase::CallbackPreEntry ||
+                wcscmp(event.api, L"LegacyThreadpoolCallbackEntry") == 0 || !CallbackSessionEnabled() || !CurrentThreadTracked()) return;
+            const DWORD error = ReadHookLastError();
+            const int wsa = ReadHookWsaError();
+            wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{};
+            _snwprintf_s(detail, _TRUNCATE,
+                L"phase=%u identity=%s lastError=%lu gap=%s instance=%llu session=%llu currentSession=%llu object=0x%llX queue=0x%llX "
+                L"registration=%llu/%llu actor=%llu generation=%u drained=%u/%u outcome=%u mode=%u",
+                unsigned(event.phase), StrongCallbackSource(event.creator) && StrongCallbackSource(event.actor) ? L"strong" : L"Unknown",
+                event.lastError, event.gap ? event.gap : L"none", event.objectIdentity, event.sessionIdentity, event.currentSessionIdentity,
+                static_cast<unsigned long long>(event.object), static_cast<unsigned long long>(event.queue),
+                event.creator.operationId, event.creator.requestedUtc, event.actor.operationId,
+                event.objectGenerationKnown ? 1u : 0u, event.callbacksDrainedKnown ? 1u : 0u,
+                event.callbacksDrained ? 1u : 0u, unsigned(event.cancelOutcome), unsigned(event.completionMode));
+            const bool entry = event.phase == ApiLegacyThreadpoolPhase::RegisterRequest ||
+                event.phase == ApiLegacyThreadpoolPhase::ScheduleRequest || event.phase == ApiLegacyThreadpoolPhase::CancelRequest;
+            try {
+                if (!SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"Kernel32", event.api,
+                    0, detail, event.hasReturn, event.returnBits, {}, 0, event.actor.operationId,
+                    entry ? ks::winapi_monitor::EventResultKind::EntryOnly : ks::winapi_monitor::EventResultKind::StatusUnknown))
+                    ReportCallbackObservationUnknown(L"callback-lifecycle-send-unknown", event.actor, event.api);
+            } catch (...) {
+                ReportCallbackObservationUnknown(L"callback-lifecycle-send-exception-unknown", event.actor, event.api);
+            }
+            WriteHookWsaError(wsa); WriteHookLastError(error);
+        }
+        void SendVectoredLifecycle(const ApiVectoredHandlerEvent& event) noexcept
+        {
+            const auto* api = event.kind == ApiVectoredHandlerKind::Exception
+                ? (event.stage == ApiVectoredHandlerStage::RemoveReturned ? L"RemoveVectoredExceptionHandler" : L"AddVectoredExceptionHandler")
+                : (event.stage == ApiVectoredHandlerStage::RemoveReturned ? L"RemoveVectoredContinueHandler" : L"AddVectoredContinueHandler");
+            wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{};
+            _snwprintf_s(detail, _TRUNCATE,
+                L"stage=%u coverage=%u identity=%s lastError=%lu instance=%llu registrationOperation=%llu registrationUtc=%llu "
+                L"registrationSession=%llu currentSession=%llu gap=%u handler=0x%llX cookie=0x%llX "
+                L"first=%lu registering=%lu/%llu/%lu/%llu current=%lu/%llu/%lu/%llu",
+                unsigned(event.stage), unsigned(event.coverage),
+                StrongCallbackSource(event.registrationSource) && StrongCallbackSource(event.source) ? L"strong" : L"Unknown",
+                event.lastError, event.instanceId, event.registrationOperationId,
+                event.registrationUtc, event.registrationSession, event.currentSession, event.sessionGap ? 1u : 0u,
+                ApiReturnBits(event.originalHandler), ApiReturnBits(event.registration), event.first,
+                event.registrationSource.currentPid, event.registrationSource.currentProcessCreation,
+                event.registrationSource.currentTid, event.registrationSource.currentThreadCreation,
+                event.source.currentPid, event.source.currentProcessCreation, event.source.currentTid,
+                event.source.currentThreadCreation);
+            const bool removal = event.stage == ApiVectoredHandlerStage::RemoveReturned;
+            try {
+                (void)SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"Kernel32", api,
+                    0, detail, true, removal ? event.removeResult : ApiReturnBits(event.registration), {}, 0,
+                    event.source.operationId, ks::winapi_monitor::EventResultKind::StatusUnknown);
+            } catch (...) {}
+        }
+        void OnVectoredEntry(const ApiVectoredHandlerEvent& event) noexcept
+        {
+            if (event.stage != ApiVectoredHandlerStage::DispatchPreEntry || event.sessionGap ||
+                event.coverage != ApiVectoredHandlerCoverage::WrappedRegistration || !event.instanceId ||
+                event.sourceSession != event.registrationSession ||
+                !CallbackSessionsMatch(event.registrationSession, event.currentSession)) return;
+            ApiCallbackRegistrationIdentity registration{};
+            registration.mechanism = event.kind == ApiVectoredHandlerKind::Exception
+                ? Ksword::Evidence::ApiCallbackEntryMechanism::VectoredException
+                : Ksword::Evidence::ApiCallbackEntryMechanism::VectoredContinue;
+            registration.source = event.registrationSource;
+            registration.instanceId = event.instanceId;
+            registration.sessionIdentity = event.registrationSession;
+            DispatchObservedCallbackEntry(registration, event.source);
+        }
+        const wchar_t* FiberOperationName(ApiFiberOperation operation) noexcept
+        {
+            switch (operation) {
+            case ApiFiberOperation::ConvertThread: return L"ConvertThreadToFiber";
+            case ApiFiberOperation::ConvertThreadEx: return L"ConvertThreadToFiberEx";
+            case ApiFiberOperation::Create: return L"CreateFiber";
+            case ApiFiberOperation::CreateEx: return L"CreateFiberEx";
+            case ApiFiberOperation::Switch: return L"SwitchToFiber";
+            case ApiFiberOperation::Delete: return L"DeleteFiber";
+            case ApiFiberOperation::ConvertToThread: return L"ConvertFiberToThread";
+            default: return nullptr; // FirstEntry只走独立AACB1，不能冒充系统导出。
+            }
+        }
+        void SendFiberLifecycle(const ApiFiberEvent& event) noexcept
+        {
+            const auto* api = FiberOperationName(event.operation);
+            if (!api) return;
+            wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{};
+            _snwprintf_s(detail, _TRUNCATE,
+                L"stage=%u coverage=%u identity=%s lastError=%lu instance=%llu registrationOperation=%llu registrationUtc=%llu "
+                L"registrationSession=%llu currentSession=%llu gap=%u fiber=0x%llX sourceFiber=0x%llX "
+                L"initialStart=0x%llX parameter=0x%llX commit=%llu reserve=%llu flags=%lu "
+                L"retired=%u resumeIp=Unknown",
+                unsigned(event.stage), unsigned(event.coverage),
+                StrongCallbackSource(event.registrationSource) && StrongCallbackSource(event.source) ? L"strong" : L"Unknown",
+                event.lastError, event.instanceId, event.creationOperationId,
+                event.creationUtc, event.registrationSession, event.currentSession, event.sessionGap ? 1u : 0u,
+                ApiReturnBits(event.fiber), ApiReturnBits(event.sourceFiber), ApiReturnBits(event.initialStart),
+                ApiReturnBits(event.parameter), static_cast<unsigned long long>(event.stackCommit),
+                static_cast<unsigned long long>(event.stackReserve), event.flags, event.retired ? 1u : 0u);
+            const bool entry = event.stage == ApiFiberStage::CallRequested;
+            const bool pointerResult = event.operation == ApiFiberOperation::Create || event.operation == ApiFiberOperation::CreateEx ||
+                event.operation == ApiFiberOperation::ConvertThread || event.operation == ApiFiberOperation::ConvertThreadEx;
+            try {
+                (void)SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"Kernel32", api,
+                    0, detail, !entry && event.resultKnown, pointerResult ? ApiReturnBits(event.fiber) : (event.result ? 1u : 0u),
+                    {}, 0, event.source.operationId, entry ? ks::winapi_monitor::EventResultKind::EntryOnly :
+                        ks::winapi_monitor::EventResultKind::StatusUnknown);
+            } catch (...) {}
+        }
+        void OnFiberEntry(const ApiFiberEvent& event) noexcept
+        {
+            if (event.stage != ApiFiberStage::CallbackPreEntry || event.operation != ApiFiberOperation::FirstEntry ||
+                event.sessionGap || event.coverage != ApiFiberCoverage::WrappedStartRoutine || !event.instanceId ||
+                event.sourceSession != event.registrationSession ||
+                !CallbackSessionsMatch(event.registrationSession, event.currentSession)) return;
+            ApiCallbackRegistrationIdentity registration{};
+            registration.mechanism = Ksword::Evidence::ApiCallbackEntryMechanism::FiberFirstEntry;
+            registration.source = event.registrationSource;
+            registration.instanceId = event.instanceId;
+            registration.sessionIdentity = event.registrationSession;
+            DispatchObservedCallbackEntry(registration, event.source);
+        }
+
+        std::atomic<bool> g_threadpoolObservationReady{false}; // 进程寿命；重试/新session不重置配置。
+        std::atomic<bool> g_threadpoolTimerExReady{false}, g_threadpoolWaitExReady{false};
+        std::atomic<bool> g_legacyThreadpoolObservationReady{false};
+        void SendCallbackCoverageGap(const wchar_t* api) noexcept
+        {
+            const DWORD error = ReadHookLastError();
+            {
+                ScopedHookGuard guard(false);
+                if (!guard.bypass() && CallbackSessionEnabled() && CurrentThreadTracked()) {
+                    try {
+                        (void)SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"Kernel32", api,
+                            0, L"coverage=Unknown gap=callback-observer-not-initialized original=passthrough",
+                            false, 0, {}, 0, 0, ks::winapi_monitor::EventResultKind::EntryOnly);
+                    } catch (...) {}
+                }
+            }
+            WriteHookLastError(error);
+        }
+        template<class Original, class Observed, class... Args>
+        auto InvokeThreadpoolHook(const wchar_t* api, Original original, Observed observed,
+            bool optionalReady, Args... args) -> decltype(original(args...))
+        {
+            const DWORD error = ReadHookLastError();
+            const bool ready = g_threadpoolObservationReady.load(std::memory_order_acquire);
+            const bool bypass = g_hookReentryGuard || IsInlineHookInternalBypassActive();
+            if (!bypass && (!ready || !optionalReady)) SendCallbackCoverageGap(api);
+            WriteHookLastError(error);
+            // 无guard/锁/拥有型句柄跨原调用，等待/关闭可同步进入用户callback。
+            if (!bypass && ready && optionalReady) return observed(args...);
+            return original(args...);
+        }
+
+        PTP_WORK WINAPI HookedCreateThreadpoolWork(PTP_WORK_CALLBACK callback, PVOID context, PTP_CALLBACK_ENVIRON environment)
+        { return InvokeThreadpoolHook(L"CreateThreadpoolWork", g_createThreadpoolWorkOriginal, &ObservedCreateThreadpoolWork, true, callback, context, environment); }
+        VOID WINAPI HookedSubmitThreadpoolWork(PTP_WORK work)
+        { return InvokeThreadpoolHook(L"SubmitThreadpoolWork", g_submitThreadpoolWorkOriginal, &ObservedSubmitThreadpoolWork, true, work); }
+        VOID WINAPI HookedWaitForThreadpoolWorkCallbacks(PTP_WORK work, BOOL cancel)
+        { return InvokeThreadpoolHook(L"WaitForThreadpoolWorkCallbacks", g_waitForThreadpoolWorkCallbacksOriginal, &ObservedWaitForThreadpoolWorkCallbacks, true, work, cancel); }
+        VOID WINAPI HookedCloseThreadpoolWork(PTP_WORK work)
+        { return InvokeThreadpoolHook(L"CloseThreadpoolWork", g_closeThreadpoolWorkOriginal, &ObservedCloseThreadpoolWork, true, work); }
+        BOOL WINAPI HookedTrySubmitThreadpoolCallback(PTP_SIMPLE_CALLBACK callback, PVOID context, PTP_CALLBACK_ENVIRON environment)
+        { return InvokeThreadpoolHook(L"TrySubmitThreadpoolCallback", g_trySubmitThreadpoolCallbackOriginal, &ObservedTrySubmitThreadpoolCallback, true, callback, context, environment); }
+        PTP_TIMER WINAPI HookedCreateThreadpoolTimer(PTP_TIMER_CALLBACK callback, PVOID context, PTP_CALLBACK_ENVIRON environment)
+        { return InvokeThreadpoolHook(L"CreateThreadpoolTimer", g_createThreadpoolTimerOriginal, &ObservedCreateThreadpoolTimer, true, callback, context, environment); }
+        VOID WINAPI HookedSetThreadpoolTimer(PTP_TIMER timer, PFILETIME due, DWORD period, DWORD window)
+        { return InvokeThreadpoolHook(L"SetThreadpoolTimer", g_setThreadpoolTimerOriginal, &ObservedSetThreadpoolTimer, true, timer, due, period, window); }
+        BOOL WINAPI HookedSetThreadpoolTimerEx(PTP_TIMER timer, PFILETIME due, DWORD period, DWORD window)
+        { return InvokeThreadpoolHook(L"SetThreadpoolTimerEx", g_setThreadpoolTimerExOriginal, &ObservedSetThreadpoolTimerEx, g_threadpoolTimerExReady, timer, due, period, window); }
+        VOID WINAPI HookedWaitForThreadpoolTimerCallbacks(PTP_TIMER timer, BOOL cancel)
+        { return InvokeThreadpoolHook(L"WaitForThreadpoolTimerCallbacks", g_waitForThreadpoolTimerCallbacksOriginal, &ObservedWaitForThreadpoolTimerCallbacks, true, timer, cancel); }
+        VOID WINAPI HookedCloseThreadpoolTimer(PTP_TIMER timer)
+        { return InvokeThreadpoolHook(L"CloseThreadpoolTimer", g_closeThreadpoolTimerOriginal, &ObservedCloseThreadpoolTimer, true, timer); }
+        PTP_WAIT WINAPI HookedCreateThreadpoolWait(PTP_WAIT_CALLBACK callback, PVOID context, PTP_CALLBACK_ENVIRON environment)
+        { return InvokeThreadpoolHook(L"CreateThreadpoolWait", g_createThreadpoolWaitOriginal, &ObservedCreateThreadpoolWait, true, callback, context, environment); }
+        VOID WINAPI HookedSetThreadpoolWait(PTP_WAIT wait, HANDLE object, PFILETIME timeout)
+        { return InvokeThreadpoolHook(L"SetThreadpoolWait", g_setThreadpoolWaitOriginal, &ObservedSetThreadpoolWait, true, wait, object, timeout); }
+        BOOL WINAPI HookedSetThreadpoolWaitEx(PTP_WAIT wait, HANDLE object, PFILETIME timeout, PVOID reserved)
+        { return InvokeThreadpoolHook(L"SetThreadpoolWaitEx", g_setThreadpoolWaitExOriginal, &ObservedSetThreadpoolWaitEx, g_threadpoolWaitExReady, wait, object, timeout, reserved); }
+        VOID WINAPI HookedWaitForThreadpoolWaitCallbacks(PTP_WAIT wait, BOOL cancel)
+        { return InvokeThreadpoolHook(L"WaitForThreadpoolWaitCallbacks", g_waitForThreadpoolWaitCallbacksOriginal, &ObservedWaitForThreadpoolWaitCallbacks, true, wait, cancel); }
+        VOID WINAPI HookedCloseThreadpoolWait(PTP_WAIT wait)
+        { return InvokeThreadpoolHook(L"CloseThreadpoolWait", g_closeThreadpoolWaitOriginal, &ObservedCloseThreadpoolWait, true, wait); }
+        PTP_IO WINAPI HookedCreateThreadpoolIo(HANDLE file, PTP_WIN32_IO_CALLBACK callback, PVOID context, PTP_CALLBACK_ENVIRON environment)
+        { return InvokeThreadpoolHook(L"CreateThreadpoolIo", g_createThreadpoolIoOriginal, &ObservedCreateThreadpoolIo, true, file, callback, context, environment); }
+        VOID WINAPI HookedStartThreadpoolIo(PTP_IO io)
+        { return InvokeThreadpoolHook(L"StartThreadpoolIo", g_startThreadpoolIoOriginal, &ObservedStartThreadpoolIo, true, io); }
+        VOID WINAPI HookedCancelThreadpoolIo(PTP_IO io)
+        { return InvokeThreadpoolHook(L"CancelThreadpoolIo", g_cancelThreadpoolIoOriginal, &ObservedCancelThreadpoolIo, true, io); }
+        VOID WINAPI HookedWaitForThreadpoolIoCallbacks(PTP_IO io, BOOL cancel)
+        { return InvokeThreadpoolHook(L"WaitForThreadpoolIoCallbacks", g_waitForThreadpoolIoCallbacksOriginal, &ObservedWaitForThreadpoolIoCallbacks, true, io, cancel); }
+        VOID WINAPI HookedCloseThreadpoolIo(PTP_IO io)
+        { return InvokeThreadpoolHook(L"CloseThreadpoolIo", g_closeThreadpoolIoOriginal, &ObservedCloseThreadpoolIo, true, io); }
+        PTP_CLEANUP_GROUP WINAPI HookedCreateThreadpoolCleanupGroup()
+        { return InvokeThreadpoolHook(L"CreateThreadpoolCleanupGroup", g_createThreadpoolCleanupGroupOriginal, &ObservedCreateThreadpoolCleanupGroup, true); }
+        VOID WINAPI HookedCloseThreadpoolCleanupGroupMembers(PTP_CLEANUP_GROUP group, BOOL cancel, PVOID context)
+        { return InvokeThreadpoolHook(L"CloseThreadpoolCleanupGroupMembers", g_closeThreadpoolCleanupGroupMembersOriginal, &ObservedCloseThreadpoolCleanupGroupMembers, true, group, cancel, context); }
+        VOID WINAPI HookedCloseThreadpoolCleanupGroup(PTP_CLEANUP_GROUP group)
+        { return InvokeThreadpoolHook(L"CloseThreadpoolCleanupGroup", g_closeThreadpoolCleanupGroupOriginal, &ObservedCloseThreadpoolCleanupGroup, true, group); }
+
+        template<class Original, class Observed, class... Args>
+        auto InvokeLegacyThreadpoolHook(const wchar_t* api, Original original, Observed observed,
+            Args... args) -> decltype(original(args...))
+        {
+            const DWORD error = ReadHookLastError();
+            const bool ready = g_legacyThreadpoolObservationReady.load(std::memory_order_acquire);
+            const bool bypass = g_hookReentryGuard || IsInlineHookInternalBypassActive();
+            if (!bypass && !ready) SendCallbackCoverageGap(api);
+            WriteHookLastError(error);
+            if (!bypass && ready) return observed(args...);
+            return original(args...);
+        }
+        BOOL WINAPI HookedQueueUserWorkItem(LPTHREAD_START_ROUTINE callback, PVOID context, ULONG flags)
+        { return InvokeLegacyThreadpoolHook(L"QueueUserWorkItem", g_queueUserWorkItemOriginal, &ObservedQueueUserWorkItem, callback, context, flags); }
+        BOOL WINAPI HookedRegisterWaitForSingleObject(PHANDLE output, HANDLE object, WAITORTIMERCALLBACK callback, PVOID context, ULONG timeout, ULONG flags)
+        { return InvokeLegacyThreadpoolHook(L"RegisterWaitForSingleObject", g_registerWaitForSingleObjectOriginal, &ObservedRegisterWaitForSingleObject, output, object, callback, context, timeout, flags); }
+        BOOL WINAPI HookedUnregisterWait(HANDLE wait)
+        { return InvokeLegacyThreadpoolHook(L"UnregisterWait", g_unregisterWaitOriginal, &ObservedUnregisterWait, wait); }
+        BOOL WINAPI HookedUnregisterWaitEx(HANDLE wait, HANDLE completion)
+        { return InvokeLegacyThreadpoolHook(L"UnregisterWaitEx", g_unregisterWaitExOriginal, &ObservedUnregisterWaitEx, wait, completion); }
+        HANDLE WINAPI HookedCreateTimerQueue()
+        { return InvokeLegacyThreadpoolHook(L"CreateTimerQueue", g_createTimerQueueOriginal, &ObservedCreateTimerQueue); }
+        BOOL WINAPI HookedCreateTimerQueueTimer(PHANDLE output, HANDLE queue, WAITORTIMERCALLBACK callback, PVOID context, DWORD due, DWORD period, ULONG flags)
+        { return InvokeLegacyThreadpoolHook(L"CreateTimerQueueTimer", g_createTimerQueueTimerOriginal, &ObservedCreateTimerQueueTimer, output, queue, callback, context, due, period, flags); }
+        BOOL WINAPI HookedChangeTimerQueueTimer(HANDLE queue, HANDLE timer, ULONG due, ULONG period)
+        { return InvokeLegacyThreadpoolHook(L"ChangeTimerQueueTimer", g_changeTimerQueueTimerOriginal, &ObservedChangeTimerQueueTimer, queue, timer, due, period); }
+        BOOL WINAPI HookedDeleteTimerQueueTimer(HANDLE queue, HANDLE timer, HANDLE completion)
+        { return InvokeLegacyThreadpoolHook(L"DeleteTimerQueueTimer", g_deleteTimerQueueTimerOriginal, &ObservedDeleteTimerQueueTimer, queue, timer, completion); }
+        BOOL WINAPI HookedDeleteTimerQueue(HANDLE queue)
+        { return InvokeLegacyThreadpoolHook(L"DeleteTimerQueue", g_deleteTimerQueueOriginal, &ObservedDeleteTimerQueue, queue); }
+        BOOL WINAPI HookedDeleteTimerQueueEx(HANDLE queue, HANDLE completion)
+        { return InvokeLegacyThreadpoolHook(L"DeleteTimerQueueEx", g_deleteTimerQueueExOriginal, &ObservedDeleteTimerQueueEx, queue, completion); }
+
+        ApiVectoredHandlerFunctions VectoredFunctions() noexcept
+        {
+            ApiVectoredHandlerFunctions functions{};
+            functions.addException = g_addVectoredExceptionHandlerOriginal;
+            functions.addContinue = g_addVectoredContinueHandlerOriginal;
+            functions.removeException = g_removeVectoredExceptionHandlerOriginal;
+            functions.removeContinue = g_removeVectoredContinueHandlerOriginal;
+            functions.nextOperationId = &NextCallbackOperationId;
+            functions.runObservation = &RunCallbackObservation;
+            functions.onRegistration = functions.onRemoval = &SendVectoredLifecycle;
+            functions.onDispatch = &OnVectoredEntry;
+            functions.onPreEntry = nullptr;
+            return functions;
+        }
+        PVOID WINAPI HookedAddVectoredExceptionHandler(ULONG first, PVECTORED_EXCEPTION_HANDLER handler)
+        {
+            const DWORD error = ReadHookLastError();
+            const bool observe = CallbackRegistrationEnabled();
+            const auto functions = VectoredFunctions();
+            WriteHookLastError(error);
+            return observe ? ObserveApiAddVectoredExceptionHandler(functions, first, handler)
+                : g_addVectoredExceptionHandlerOriginal(first, handler);
+        }
+        PVOID WINAPI HookedAddVectoredContinueHandler(ULONG first, PVECTORED_EXCEPTION_HANDLER handler)
+        {
+            const DWORD error = ReadHookLastError();
+            const bool observe = CallbackRegistrationEnabled();
+            const auto functions = VectoredFunctions();
+            WriteHookLastError(error);
+            return observe ? ObserveApiAddVectoredContinueHandler(functions, first, handler)
+                : g_addVectoredContinueHandlerOriginal(first, handler);
+        }
+        ULONG WINAPI HookedRemoveVectoredExceptionHandler(PVOID registration)
+        {
+            if (g_hookReentryGuard || IsInlineHookInternalBypassActive()) return g_removeVectoredExceptionHandlerOriginal(registration);
+            return ObserveApiRemoveVectoredExceptionHandler(VectoredFunctions(), registration);
+        }
+        ULONG WINAPI HookedRemoveVectoredContinueHandler(PVOID registration)
+        {
+            if (g_hookReentryGuard || IsInlineHookInternalBypassActive()) return g_removeVectoredContinueHandlerOriginal(registration);
+            return ObserveApiRemoveVectoredContinueHandler(VectoredFunctions(), registration);
+        }
+        ApiFiberFunctions FiberFunctions() noexcept
+        {
+            ApiFiberFunctions functions{};
+            functions.convertThread = g_convertThreadToFiberOriginal;
+            functions.convertThreadEx = g_convertThreadToFiberExOriginal;
+            functions.create = g_createFiberOriginal;
+            functions.createEx = g_createFiberExOriginal;
+            functions.switchTo = g_switchToFiberOriginal;
+            functions.deleteFiber = g_deleteFiberOriginal;
+            functions.convertToThread = g_convertFiberToThreadOriginal;
+            functions.nextOperationId = &NextCallbackOperationId;
+            functions.runObservation = &RunCallbackObservation;
+            functions.onLifecycle = &SendFiberLifecycle;
+            functions.onFirstEntry = &OnFiberEntry;
+            functions.onPreEntry = nullptr;
+            return functions;
+        }
+        LPVOID WINAPI HookedConvertThreadToFiber(LPVOID parameter)
+        {
+            const DWORD error = ReadHookLastError(); const bool observe = CallbackRegistrationEnabled();
+            const auto functions = FiberFunctions(); WriteHookLastError(error);
+            return observe ? ObserveApiConvertThreadToFiber(functions, parameter) : g_convertThreadToFiberOriginal(parameter);
+        }
+        LPVOID WINAPI HookedConvertThreadToFiberEx(LPVOID parameter, DWORD flags)
+        {
+            const DWORD error = ReadHookLastError(); const bool observe = CallbackRegistrationEnabled();
+            const auto functions = FiberFunctions(); WriteHookLastError(error);
+            return observe ? ObserveApiConvertThreadToFiberEx(functions, parameter, flags) : g_convertThreadToFiberExOriginal(parameter, flags);
+        }
+        LPVOID WINAPI HookedCreateFiber(SIZE_T size, LPFIBER_START_ROUTINE start, LPVOID parameter)
+        {
+            const DWORD error = ReadHookLastError(); const bool observe = CallbackRegistrationEnabled();
+            const auto functions = FiberFunctions(); WriteHookLastError(error);
+            return observe ? ObserveApiCreateFiber(functions, size, start, parameter) : g_createFiberOriginal(size, start, parameter);
+        }
+        LPVOID WINAPI HookedCreateFiberEx(SIZE_T commit, SIZE_T reserve, DWORD flags, LPFIBER_START_ROUTINE start, LPVOID parameter)
+        {
+            const DWORD error = ReadHookLastError(); const bool observe = CallbackRegistrationEnabled();
+            const auto functions = FiberFunctions(); WriteHookLastError(error);
+            return observe ? ObserveApiCreateFiberEx(functions, commit, reserve, flags, start, parameter)
+                : g_createFiberExOriginal(commit, reserve, flags, start, parameter);
+        }
+        VOID WINAPI HookedSwitchToFiber(LPVOID fiber)
+        {
+            if (g_hookReentryGuard || IsInlineHookInternalBypassActive()) { g_switchToFiberOriginal(fiber); return; }
+            ObserveApiSwitchToFiber(FiberFunctions(), fiber);
+        }
+        VOID WINAPI HookedDeleteFiber(LPVOID fiber)
+        {
+            if (g_hookReentryGuard || IsInlineHookInternalBypassActive()) { g_deleteFiberOriginal(fiber); return; }
+            ObserveApiDeleteFiber(FiberFunctions(), fiber);
+        }
+        BOOL WINAPI HookedConvertFiberToThread()
+        {
+            if (g_hookReentryGuard || IsInlineHookInternalBypassActive()) return g_convertFiberToThreadOriginal();
+            return ObserveApiConvertFiberToThread(FiberFunctions());
+        }
+
+        void PrepareCallbackHookObservers(std::wstring* detail) noexcept
+        {
+            if (!g_legacyThreadpoolObservationReady.load(std::memory_order_acquire)) {
+                ApiLegacyThreadpoolOriginals originals{};
+                originals.QueueWork = g_queueUserWorkItemOriginal;
+                originals.RegisterWait = g_registerWaitForSingleObjectOriginal;
+                originals.Unregister = g_unregisterWaitOriginal;
+                originals.UnregisterEx = g_unregisterWaitExOriginal;
+                originals.CreateQueue = g_createTimerQueueOriginal;
+                originals.CreateTimer = g_createTimerQueueTimerOriginal;
+                originals.ChangeTimer = g_changeTimerQueueTimerOriginal;
+                originals.DeleteTimer = g_deleteTimerQueueTimerOriginal;
+                originals.DeleteQueue = g_deleteTimerQueueOriginal;
+                originals.DeleteQueueEx = g_deleteTimerQueueExOriginal;
+                ApiLegacyThreadpoolObservers observers{};
+                observers.Enabled = &LegacyThreadpoolObservationEnabled;
+                observers.NextOperationId = &NextCallbackOperationId;
+                observers.OnEntry = &OnLegacyThreadpoolEntry;
+                observers.OnRegister = observers.OnSchedule = observers.OnLifecycle = observers.OnGap = &OnLegacyThreadpoolLifecycle;
+                if (InitializeApiLegacyThreadpoolObservation(originals, observers))
+                    g_legacyThreadpoolObservationReady.store(true, std::memory_order_release);
+                else if (detail && ActiveConfig().enableThread) {
+                    try { detail->append(L" | Legacy threadpool observation Unknown: incomplete originals or initialization unavailable; installed wrappers pass through"); }
+                    catch (...) {}
+                }
+            }
+            if (g_threadpoolObservationReady.load(std::memory_order_acquire)) return;
+            ApiThreadpoolOriginals originals{};
+            originals.CreateWork = g_createThreadpoolWorkOriginal;
+            originals.SubmitWork = g_submitThreadpoolWorkOriginal;
+            originals.WaitWork = g_waitForThreadpoolWorkCallbacksOriginal;
+            originals.CloseWork = g_closeThreadpoolWorkOriginal;
+            originals.TrySubmit = g_trySubmitThreadpoolCallbackOriginal;
+            originals.CreateTimer = g_createThreadpoolTimerOriginal;
+            originals.SetTimer = g_setThreadpoolTimerOriginal;
+            originals.WaitTimer = g_waitForThreadpoolTimerCallbacksOriginal;
+            originals.CloseTimer = g_closeThreadpoolTimerOriginal;
+            originals.SetTimerEx = g_setThreadpoolTimerExOriginal;
+            originals.CreateWait = g_createThreadpoolWaitOriginal;
+            originals.SetWait = g_setThreadpoolWaitOriginal;
+            originals.WaitWait = g_waitForThreadpoolWaitCallbacksOriginal;
+            originals.CloseWait = g_closeThreadpoolWaitOriginal;
+            originals.SetWaitEx = g_setThreadpoolWaitExOriginal;
+            originals.CreateIo = g_createThreadpoolIoOriginal;
+            originals.StartIo = g_startThreadpoolIoOriginal;
+            originals.CancelIo = g_cancelThreadpoolIoOriginal;
+            originals.WaitIo = g_waitForThreadpoolIoCallbacksOriginal;
+            originals.CloseIo = g_closeThreadpoolIoOriginal;
+            originals.CreateGroup = g_createThreadpoolCleanupGroupOriginal;
+            originals.CloseGroupMembers = g_closeThreadpoolCleanupGroupMembersOriginal;
+            originals.CloseGroup = g_closeThreadpoolCleanupGroupOriginal;
+            ApiThreadpoolObservers observers{};
+            observers.Enabled = &ThreadpoolObservationEnabled;
+            observers.NextOperationId = &NextCallbackOperationId;
+            observers.OnEntry = &OnThreadpoolEntry;
+            observers.OnRegister = observers.OnSchedule = observers.OnLifecycle = observers.OnGap = &OnThreadpoolLifecycle;
+            if (InitializeApiThreadpoolObservation(originals, observers)) {
+                g_threadpoolTimerExReady = originals.SetTimerEx != nullptr;
+                g_threadpoolWaitExReady = originals.SetWaitEx != nullptr;
+                g_threadpoolObservationReady.store(true, std::memory_order_release);
+            } else if (detail && ActiveConfig().enableThread) {
+                try { detail->append(L" | Threadpool observation Unknown: incomplete originals or initialization unavailable; installed wrappers pass through"); }
+                catch (...) {}
+            }
+        }
+
+        // 调用者的ScopedHookGuard覆盖身份查询和同步交接；ContextRestore在原API前退净guard。
+        // 输入强实例、请求入口与入口种类；Resume/ContextRestore可传原线程句柄，仅查询强身份。
+        // 可选输出ACK实际覆盖的半开终点及操作号，失败仍通过独立原包报告，原API由外层原样调用。
+        void PrepareTransferExecution(std::uint64_t pid, std::uint64_t creation,
+            std::uint64_t address, ks::winapi_monitor::TransferHandoffKind kind,
+            std::uint64_t* armedThrough, std::uint64_t* operationIdOut, HANDLE originalThread,
+            std::uint64_t requestOperationId, std::uint64_t requestedUtc)
+        {
+            if (armedThrough) *armedThrough = 0; // 未取得有效ACK时不授予范围推进依据。
+            if (operationIdOut) *operationIdOut = 0; // 无真实交接请求时不伪造原包关联键。
+            if (kind == ks::winapi_monitor::TransferHandoffKind::ContextRestore &&
+                (!requestOperationId || !originalThread || pid != GetCurrentProcessId())) return;
+            const auto& endpoint = ActiveConfig().transferHandoff;
+            if (endpoint.pipeName.empty() || !pid || pid > MAXDWORD || !creation || !address || !CurrentThreadTracked()) return;
+            const DWORD savedError = ReadHookLastError();
+            if (pid == GetCurrentProcessId())
+            {
+                // 自身映像仅接精确调度入口，范围种类不能把写入起点冒充执行地址。
+                // 自有NX可能已经去掉X位；是否为原owner页由外部准入核验，新页仍须本来可执行。
+                MEMORY_BASIC_INFORMATION memory{}; // 本地查询仅筛选，不取得页保护或线程暂停责任。
+                const auto queried = VirtualQuery(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(address)),
+                    &memory, sizeof(memory)); // 不读取调用者指针，不解码或执行目标代码。
+                const bool exactEntry = kind == ks::winapi_monitor::TransferHandoffKind::ThreadCreate ||
+                    kind == ks::winapi_monitor::TransferHandoffKind::Apc ||
+                    kind == ks::winapi_monitor::TransferHandoffKind::Context ||
+                    kind == ks::winapi_monitor::TransferHandoffKind::ThreadResume ||
+                    kind == ks::winapi_monitor::TransferHandoffKind::ContextRestore; // 恢复仍只设防输入请求IP。
+                const bool imageEntry = exactEntry && memory.Type == MEM_IMAGE;
+                if (queried != sizeof(memory) || memory.State != MEM_COMMIT ||
+                    (memory.Type != MEM_PRIVATE && memory.Type != MEM_MAPPED && !imageEntry) ||
+                    (memory.Protect & PAGE_GUARD))
+                {
+                    WriteHookLastError(savedError);
+                    return;
+                }
+                // mapped普通X/RX/RWX及原owner的NX交给主机复核；COW不按普通RW语义接管。
+                if (memory.Type == MEM_MAPPED && (memory.Protect & 0xff) == PAGE_EXECUTE_WRITECOPY)
+                {
+                    ReportExecutableMappingIssue(ERROR_NOT_SUPPORTED, address, memory.RegionSize);
+                    WriteHookLastError(savedError);
+                    return;
+                }
+            }
+            ks::winapi_monitor::TransferHandoffRequest request{};
+            request.kind = static_cast<DWORD>(kind);
+            request.targetPid = static_cast<DWORD>(pid);
+            request.targetCreation = creation;
+            request.address = address;
+            request.requestedUtc = requestedUtc; // 交给共享客户端保留；旧入口0仍由原客户端取时。
+            // 已有线程调度都保留原句柄的双强身份；APC/Context不能退成进程范围请求。
+            // ThreadCreate的线程尚未存在，仍只在原成功返回后绑定真实新线程。
+            if ((kind == ks::winapi_monitor::TransferHandoffKind::ThreadResume ||
+                kind == ks::winapi_monitor::TransferHandoffKind::ContextRestore ||
+                kind == ks::winapi_monitor::TransferHandoffKind::Apc ||
+                kind == ks::winapi_monitor::TransferHandoffKind::Context) && originalThread)
+            {
+                const DWORD targetTid = GetThreadId(originalThread); // 原恢复句柄所指的真实线程编号。
+                const auto targetThreadCreation = ks::winapi_monitor::transferThreadCreation(originalThread); // 同一原对象代次。
+                if (targetTid && targetThreadCreation && GetProcessIdOfThread(originalThread) == request.targetPid)
+                {
+                    request.targetTid = targetTid;
+                    request.targetThreadCreation = targetThreadCreation;
+                }
+            }
+            if (kind == ks::winapi_monitor::TransferHandoffKind::ContextRestore &&
+                (!request.targetTid || !request.targetThreadCreation || request.targetTid != GetCurrentThreadId()))
+            {
+                WriteHookLastError(savedError);
+                return;
+            }
+            // 非ProcessCreate的creationFlags/creationFlagsKnown及reservedV6始终沿零初始化。
+            request.operationId = requestOperationId ? requestOperationId : NextTransferOperationId();
+            if (!request.operationId) { WriteHookLastError(savedError); return; }
+            if (operationIdOut) *operationIdOut = request.operationId; // 原API结果包复用这一真实请求号。
+            ks::winapi_monitor::TransferHandoffResponse response{};
+            const bool armed = ks::winapi_monitor::requestTransferHandoff(endpoint, request, response);
+            const DWORD error = armed ? ERROR_SUCCESS : ReadHookLastError();
+            if (armedThrough && armed && response.rangeBytes && response.rangeBase <= address &&
+                response.rangeBytes <= UINT64_MAX - response.rangeBase && address - response.rangeBase < response.rangeBytes)
+            {
+                *armedThrough = response.rangeBase + response.rangeBytes; // 沿owner真实ACK，不使用交接前的合并RegionSize。
+            }
+            wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{};
+            swprintf_s(detail, L"handoff-v2 operation=%llu kind=%lu targetPid=%lu creation=%llu address=0x%llx armed=%u rangeBase=0x%llx rangeBytes=%llu error=%lu",
+                request.operationId, request.kind, request.targetPid, creation, address, armed ? 1u : 0u,
+                response.rangeBase, response.rangeBytes, error);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ActionAnalyze", L"TransferHandoff",
+                error, detail, true, armed ? 1 : 0, ApiCallDuration{}, 0, request.operationId); // 原包结构化编号与准入回执一致。
+            WriteHookLastError(savedError);
+        }
+
+        #include "ApiWindowHookHandlers.inc"
+
+        // HookedCreateRemoteThread：processHandle/startAddress 为原目标和请求入口；其余原参数原样转发。
+        // 仅采集真实返回线程身份，不解引用 threadIdPointer，也不证明该线程实际执行。
         HANDLE WINAPI HookedCreateRemoteThread(HANDLE processHandle, LPSECURITY_ATTRIBUTES threadAttributesPointer, SIZE_T stackSize, LPTHREAD_START_ROUTINE startAddress, LPVOID parameterPointer, DWORD creationFlags, LPDWORD threadIdPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_createRemoteThreadOriginal(processHandle, threadAttributesPointer, stackSize, startAddress, parameterPointer, creationFlags, threadIdPointer); }
-            const auto callClock = BeginApiCallClock();
-            HANDLE resultHandle = g_createRemoteThreadOriginal(processHandle, threadAttributesPointer, stackSize, startAddress, parameterPointer, creationFlags, threadIdPointer);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"process=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(processHandle));
-            AppendWideText(detailBuffer, L" start=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(startAddress));
-            AppendWideText(detailBuffer, L" param=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(parameterPointer));
-            AppendWideText(detailBuffer, L" flags=");
-            AppendHexText(detailBuffer, creationFlags);
-            AppendWideText(detailBuffer, L" tid=");
-            AppendUnsignedText(detailBuffer, threadIdPointer != nullptr ? *threadIdPointer : 0);
-            AppendWideText(detailBuffer, L" handle=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(resultHandle));
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"CreateRemoteThread", resultHandle != nullptr ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultHandle), duration);
-            ::SetLastError(lastError);
+            ScopedHookGuard guardValue; // 禁止观察查询及嵌套原 API 重复发业务包。
+            if (guardValue.bypass()) {
+                return g_createRemoteThreadOriginal(processHandle, threadAttributesPointer, stackSize, startAddress, parameterPointer, creationFlags, threadIdPointer);
+            }
+            // observation：冻结进程身份和原请求入口，调用后采集返回线程身份。
+            ApiInjectionObservation observation(Ksword::Evidence::ApiInjectionOperation::ThreadCreate,
+                processHandle, reinterpret_cast<std::uintptr_t>(startAddress), 0);
+            std::uint64_t handoffOperationId = 0;
+            PrepareTransferExecution(observation.fields().targetPid, observation.fields().targetCreationFileTime,
+                observation.fields().startAddress, ks::winapi_monitor::TransferHandoffKind::ThreadCreate,
+                nullptr, &handoffOperationId);
+            const auto callClock = BeginApiCallClock(); // 原调用耗时计时起点。
+            observation.MarkEntry();
+            HANDLE resultHandle = g_createRemoteThreadOriginal(processHandle, threadAttributesPointer, stackSize, startAddress, parameterPointer, creationFlags, threadIdPointer); // 原返回句柄。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原调用的耗时结果。
+            const DWORD lastError = ReadHookLastError(); // 观察完成后恢复的原调用错误状态。
+            observation.CompleteThread(resultHandle != nullptr, resultHandle);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"CreateRemoteThread",
+                resultHandle != nullptr ? 0 : lastError, L"", true, ApiReturnBits(resultHandle), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode, &observation.fields());
+            WriteHookLastError(lastError);
             return resultHandle;
+        }
+
+        // CreateRemoteThreadEx直接调用也必须先交接；输入原API参数，输出原句柄和LastError。
+        // 不读取调用者的输出指针，成功后从返回线程句柄取得真实线程身份。
+        HANDLE WINAPI HookedCreateRemoteThreadEx(HANDLE processHandle, LPSECURITY_ATTRIBUTES threadAttributes,
+            SIZE_T stackSize, LPTHREAD_START_ROUTINE startAddress, LPVOID parameterPointer, DWORD creationFlags,
+            LPPROC_THREAD_ATTRIBUTE_LIST attributeListPointer, LPDWORD threadIdPointer)
+        {
+            ScopedHookGuard guardValue; // 同名入口与内部NtCreateThreadEx只记录最外层调用。
+            if (guardValue.bypass())
+            {
+                return g_createRemoteThreadExOriginal(processHandle, threadAttributes, stackSize, startAddress,
+                    parameterPointer, creationFlags, attributeListPointer, threadIdPointer);
+            }
+            ApiInjectionObservation observation(Ksword::Evidence::ApiInjectionOperation::ThreadCreate,
+                processHandle, reinterpret_cast<std::uintptr_t>(startAddress), 0); // 固定调用双方实例与请求入口。
+            std::uint64_t handoffOperationId = 0;
+            PrepareTransferExecution(observation.fields().targetPid, observation.fields().targetCreationFileTime,
+                observation.fields().startAddress, ks::winapi_monitor::TransferHandoffKind::ThreadCreate,
+                nullptr, &handoffOperationId);
+            const auto callClock = BeginApiCallClock(); // 只计原API执行，不把布防等待并入其耗时。
+            observation.MarkEntry();
+            HANDLE resultHandle = g_createRemoteThreadExOriginal(processHandle, threadAttributes, stackSize,
+                startAddress, parameterPointer, creationFlags, attributeListPointer, threadIdPointer); // 原始返回句柄。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原API耗时。
+            const DWORD lastError = ReadHookLastError(); // 观察查询不改变调用者随后读取的错误码。
+            observation.CompleteThread(resultHandle != nullptr, resultHandle);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"CreateRemoteThreadEx",
+                resultHandle != nullptr ? 0 : lastError, L"", true, ApiReturnBits(resultHandle), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode, &observation.fields());
+            WriteHookLastError(lastError);
+            return resultHandle;
+        }
+
+        // 输入原目标句柄及实际范围，按实时回读的MEM_PRIVATE或MEM_MAPPED执行页交接，不改写真实类型。
+        // 写前请求与写后实际前缀、分配/改保护共用扫描；不接管当前Hook/助手自身所在进程。
+        void PrepareRemoteNonImageExecutableRange(HANDLE processHandle, const void* address, SIZE_T bytes,
+            ks::winapi_monitor::TransferHandoffKind kind = ks::winapi_monitor::TransferHandoffKind::ExecutableRegion)
+        {
+            const DWORD savedError = ReadHookLastError(); // 观察查询及交接不得改变原内存API的LastError。
+            if (ActiveConfig().transferHandoff.pipeName.empty() || !address || !bytes)
+            {
+                return;
+            }
+            const DWORD pid = GetProcessId(processHandle); // 从原调用的真实句柄取得目标，不接受裸PID替换。
+            if (pid)
+            {
+                auto cursor = reinterpret_cast<std::uintptr_t>(address); // 尚未检查的真实返回范围起点。
+                const auto creation = ks::winapi_monitor::transferProcessCreation(processHandle); // 全范围共用同一对象身份。
+                if (bytes > UINTPTR_MAX - cursor)
+                {
+                    WriteHookLastError(savedError);
+                    return;
+                }
+                const auto end = cursor + bytes; // 原操作实际范围的半开终点，不扫描整个目标地址空间。
+                while (creation && cursor < end)
+                {
+                    MEMORY_BASIC_INFORMATION memory{}; // 每段保护可能不同，不能只凭首地址跳过后面的执行区域。
+                    if (VirtualQueryEx(processHandle, reinterpret_cast<const void*>(cursor), &memory, sizeof(memory)) != sizeof(memory))
+                    {
+                        const DWORD queryError = ReadHookLastError(); // 真实查询失败不能静默代表范围已覆盖。
+                        ReportExecutableMappingIssue(queryError ? queryError : ERROR_INVALID_DATA, cursor, end - cursor);
+                        break;
+                    }
+                    const auto base = reinterpret_cast<std::uintptr_t>(memory.BaseAddress); // 当前区域的系统回读基址。
+                    if (!memory.RegionSize || memory.RegionSize > UINTPTR_MAX - base || base + memory.RegionSize <= cursor)
+                    {
+                        ReportExecutableMappingIssue(ERROR_INVALID_DATA, cursor, end - cursor);
+                        break;
+                    }
+                    auto next = base + memory.RegionSize; // 未发生交接时按本次查询区域单调推进。
+                    if (memory.State == MEM_COMMIT && (memory.Type == MEM_PRIVATE || memory.Type == MEM_MAPPED) && !(memory.Protect & PAGE_GUARD) &&
+                        (memory.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+                    {
+                        // mapped COW或附加保护修饰位不在本批语义内；单列错误，不把跳过冒充执行区已覆盖。
+                        if (memory.Type == MEM_MAPPED && memory.Protect != PAGE_EXECUTE &&
+                            memory.Protect != PAGE_EXECUTE_READ && memory.Protect != PAGE_EXECUTE_READWRITE)
+                        {
+                            ReportExecutableMappingIssue(ERROR_NOT_SUPPORTED, cursor,
+                                static_cast<SIZE_T>((std::min)(next, end) - cursor));
+                            cursor = next;
+                            continue;
+                        }
+                        std::uint64_t armedThrough = 0; // 同一系统区域可能只有前半段已被原owner登记。
+                        PrepareTransferExecution(pid, creation, cursor, kind, &armedThrough);
+                        if (armedThrough > cursor && armedThrough < next)
+                        {
+                            next = static_cast<std::uintptr_t>(armedThrough); // 继续检查未覆盖尾部，不跨过新出现的相邻X页。
+                        }
+                    }
+                    cursor = next; // 下一次查询采用交接后的真实拆区，直到原内存操作范围完整检查完毕。
+                }
+            }
+            WriteHookLastError(savedError);
+        }
+
+        // 分配/改保护入口先用原请求快速排除非执行操作；实际状态仍交共享扫描重新核验。
+        void PrepareRemoteExecutableRegion(HANDLE processHandle, const void* address, SIZE_T bytes, DWORD protection)
+        {
+            if (protection & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))
+            {
+                PrepareRemoteNonImageExecutableRange(processHandle, address, bytes);
+            }
+        }
+
+        // 输入同次节映射观察和原目标句柄；仅对身份稳定、成功读回的真实输出范围同步交接。
+        void PrepareObservedMappedExecution(HANDLE processHandle, const Ksword::Evidence::ApiSectionMapFieldsV1& fields)
+        {
+            if (ActiveConfig().transferHandoff.pipeName.empty() || !CurrentThreadTracked())
+            {
+                return;
+            }
+            constexpr auto required = Ksword::Evidence::ApiSectionMapTargetIdentity |
+                Ksword::Evidence::ApiSectionMapTargetStable | Ksword::Evidence::ApiSectionMapMappedBase |
+                Ksword::Evidence::ApiSectionMapMappedBytes; // 请求值不能代替成功输出或身份复核。
+            if ((fields.flags & required) != required || !fields.mappedBase || !fields.mappedBytes ||
+                fields.mappedBase > UINTPTR_MAX || fields.mappedBytes > UINTPTR_MAX ||
+                fields.mappedBytes > UINTPTR_MAX - fields.mappedBase)
+            {
+                if (!ActiveConfig().transferHandoff.pipeName.empty())
+                {
+                    ReportExecutableMappingIssue(ERROR_INVALID_DATA, fields.mappedBase, 0);
+                }
+                return;
+            }
+            // 扫描前再核对原句柄强身份，避免观察后的句柄槽替换被当作同一目标。
+            if (GetProcessId(processHandle) != fields.targetPid ||
+                ks::winapi_monitor::transferProcessCreation(processHandle) != fields.targetCreationFileTime)
+            {
+                ReportExecutableMappingIssue(ERROR_INVALID_HANDLE, fields.mappedBase, static_cast<SIZE_T>(fields.mappedBytes));
+                return;
+            }
+            // 地址不携带类型推测，主机必须再次查询真实type，不将mapped改称private。
+            PrepareRemoteNonImageExecutableRange(processHandle,
+                reinterpret_cast<const void*>(static_cast<std::uintptr_t>(fields.mappedBase)),
+                static_cast<SIZE_T>(fields.mappedBytes));
+        }
+
+        // Freeze actual MEM_IMAGE spans before the original protect call. The begin
+        // ACK registers an explicit coverage interval; only the real return closes it.
+        class ObservedImageProtectionCall final
+        {
+        public:
+            ObservedImageProtectionCall(HANDLE process, const Ksword::Evidence::ApiMemoryLifecycleFieldsV1& fields,
+                std::uint64_t operation) : operation_(operation), creation_(fields.targetCreationFileTime),
+                pid_(static_cast<DWORD>(fields.targetPid)), protection_(static_cast<DWORD>(fields.newProtection))
+            {
+                namespace e = Ksword::Evidence;
+                constexpr auto required = e::ApiMemoryTargetIdentity | e::ApiMemoryRequestedBase | e::ApiMemoryRequestedBytes;
+                const DWORD saved = ReadHookLastError();
+                const auto& config = ActiveConfig();
+                const auto& endpoint = config.imageProtectionHandoff.pipeName.empty() ? config.transferHandoff : config.imageProtectionHandoff;
+                if (endpoint.pipeName.empty() || !CurrentThreadTracked() || !operation || (fields.flags & required) != required ||
+                    !fields.requestedBase || !fields.requestedBytes || fields.requestedBase > UINTPTR_MAX ||
+                    fields.requestedBytes > UINTPTR_MAX - fields.requestedBase) { WriteHookLastError(saved); return; }
+                if (GetProcessId(process) != pid_ || ks::winapi_monitor::transferProcessCreation(process) != creation_) {
+                    ReportExecutableMappingIssue(ERROR_INVALID_HANDLE, fields.requestedBase, fields.requestedBytes);
+                    WriteHookLastError(saved); return;
+                }
+                if (!config.imageProtectionSelfOwnerEnabled && pid_ == GetCurrentProcessId()) {
+                    WriteHookLastError(saved); return; // 原强身份确为自身且冻结owner无写页责任；原保护API及返回包仍照常。
+                }
+                SYSTEM_INFO system{};
+                GetSystemInfo(&system);
+                const auto page = static_cast<std::uint64_t>(system.dwPageSize);
+                if (!page || fields.requestedBase + fields.requestedBytes > UINTPTR_MAX - (page - 1)) {
+                    WriteHookLastError(saved); return;
+                }
+                const auto begin = fields.requestedBase / page * page;
+                const auto limit = (fields.requestedBase + fields.requestedBytes + page - 1) / page * page;
+                base_ = begin; bytes_ = limit - begin;
+                // 只在控制器冻结为主映像且原句柄确为自身时提前筛选。未知/远程/显式模块范围仍交原owner。
+                const auto mainImage = config.imageProtectionSelfMainOnly && pid_ == GetCurrentProcessId()
+                    ? GetModuleHandleW(nullptr) : nullptr;
+                try {
+                    std::uint64_t previousAllocation = 0;
+                    for (auto cursor = begin; cursor < limit;) {
+                        MEMORY_BASIC_INFORMATION memory{};
+                        if (VirtualQueryEx(process, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(cursor)),
+                            &memory, sizeof(memory)) != sizeof(memory)) { spans_.clear(); break; }
+                        const auto base = reinterpret_cast<std::uintptr_t>(memory.BaseAddress);
+                        if (base > cursor || !memory.RegionSize || memory.RegionSize > UINTPTR_MAX - base || base + memory.RegionSize <= cursor) {
+                            spans_.clear(); break;
+                        }
+                        const auto end = (std::min)(limit, static_cast<std::uint64_t>(base + memory.RegionSize));
+                        const auto allocation = reinterpret_cast<std::uintptr_t>(memory.AllocationBase);
+                        if (memory.State == MEM_COMMIT && memory.Type == MEM_IMAGE &&
+                            (!mainImage || memory.AllocationBase == mainImage)) {
+                            if (!spans_.empty() && previousAllocation == allocation && spans_.back().base + spans_.back().bytes == cursor)
+                                spans_.back().bytes += end - cursor;
+                            else spans_.push_back({cursor, end - cursor});
+                            previousAllocation = allocation;
+                        } else previousAllocation = 0;
+                        cursor = end;
+                    }
+                } catch (...) { spans_.clear(); }
+                // All allocation occurs before acquiring a begin registration.
+                for (auto& span : spans_) (void)Send(span, 1);
+                WriteHookLastError(saved);
+            }
+
+            void Complete(bool succeeded, const Ksword::Evidence::ApiMemoryLifecycleFieldsV1& fields)
+            {
+                const DWORD saved = ReadHookLastError();
+                for (auto& span : spans_) {
+                    if (!span.terminalRequired) continue; // 仅原认证ACK明确未登记时省去terminal，不缓存范围或下一次保护调用。
+                    // A lost begin ACK can leave a real registration. Always try its
+                    // exact terminal phase; an unregistered operation stays rejected.
+                    if (!succeeded) { (void)Send(span, 2); continue; }
+                    constexpr auto required = Ksword::Evidence::ApiMemoryTargetStable | Ksword::Evidence::ApiMemoryOutputBase |
+                        Ksword::Evidence::ApiMemoryOutputBytes;
+                    if ((fields.flags & required) != required || fields.targetPid != pid_ || fields.targetCreationFileTime != creation_ ||
+                        fields.outputBase != base_ || fields.outputBytes != bytes_ ||
+                        span.base < fields.outputBase || span.base - fields.outputBase > fields.outputBytes ||
+                        span.bytes > fields.outputBytes - (span.base - fields.outputBase)) {
+                        ReportExecutableMappingIssue(ERROR_INVALID_DATA, span.base, span.bytes); continue;
+                    }
+                    (void)Send(span, 0);
+                }
+                WriteHookLastError(saved);
+            }
+        private:
+            struct Span { std::uint64_t base, bytes; bool terminalRequired = true; };
+            bool Send(Span& span, DWORD phase)
+            {
+                namespace m = ks::winapi_monitor;
+                const auto& config = ActiveConfig();
+                const auto& endpoint = config.imageProtectionHandoff.pipeName.empty() ? config.transferHandoff : config.imageProtectionHandoff;
+                m::TransferHandoffRequest request;
+                request.kind = static_cast<DWORD>(m::TransferHandoffKind::ImageProtection);
+                request.targetPid = pid_; request.targetCreation = creation_;
+                request.address = span.base; request.operationId = operation_;
+                m::ImageProtectionHandoffFields protection{span.bytes, protection_, phase};
+                m::TransferHandoffResponse response;
+                const bool accepted = m::requestTransferHandoff(endpoint, request, response, nullptr, &protection,
+                    phase == 1 ? &span.terminalRequired : nullptr);
+                const DWORD error = accepted ? ERROR_SUCCESS : ReadHookLastError();
+                wchar_t detail[m::kMaxDetailChars]{};
+                swprintf_s(detail, L"image-protection-handoff-v2 operation=%llu targetPid=%lu creation=%llu address=0x%llx bytes=%llu protection=%lu phase=%lu accepted=%u error=%lu terminalRequired=%u",
+                    operation_, pid_, creation_, span.base, span.bytes, protection_, phase, accepted ? 1u : 0u, error,
+                    span.terminalRequired ? 1u : 0u);
+                SendRawEventWithMetrics(m::EventCategory::Memory, L"ActionAnalyze", L"TransferHandoff",
+                    error, detail, true, accepted ? 1 : 0, ApiCallDuration{}, 0, operation_);
+                return accepted;
+            }
+            std::uint64_t operation_, creation_;
+            std::uint64_t base_ = 0, bytes_ = 0;
+            DWORD pid_, protection_;
+            std::vector<Span> spans_;
+        };
+
+        // Win32没有输出长度参数；输入原返回指针及请求长度，查询同一分配的实际视图区间。
+        // 零长度沿同一AllocationBase查到视图末尾；非零长度按系统页对齐，并逐区确认未越过映射。
+        void PrepareWin32MappedExecution(ApiSectionMapObservation& observation, HANDLE processHandle,
+            PVOID mappedBase, SIZE_T requestedBytes)
+        {
+            if (!mappedBase || ActiveConfig().transferHandoff.pipeName.empty() || !CurrentThreadTracked())
+            {
+                return;
+            }
+            const DWORD savedError = ReadHookLastError(); // 查询和同步交接不得覆盖原MapView返回错误。
+            const auto begin = reinterpret_cast<std::uintptr_t>(mappedBase); // 只采用本次成功返回地址。
+            SYSTEM_INFO system{}; // 实际系统页大小，用于成功请求的视图末页对齐。
+            GetSystemInfo(&system);
+            SIZE_T actualBytes = 0; // 仅全部区间查询成功后交给观察器作为输出事实。
+            std::uintptr_t limit = UINTPTR_MAX; // 零长度由分配边界结束，不用人为大小上限。
+            DWORD queryError = ERROR_SUCCESS; // 查询失败独立报告，不改变MapView原成功结果。
+            if (!system.dwPageSize || requestedBytes > UINTPTR_MAX - begin ||
+                (requestedBytes && begin + requestedBytes > UINTPTR_MAX - (system.dwPageSize - 1)))
+            {
+                queryError = ERROR_ARITHMETIC_OVERFLOW;
+            }
+            else if (requestedBytes)
+            {
+                limit = ((begin + requestedBytes + system.dwPageSize - 1) / system.dwPageSize) * system.dwPageSize;
+            }
+            PVOID allocationBase = nullptr; // 首区真实分配身份，后续不能跨到相邻映射。
+            auto cursor = begin; // 按系统区间单调推进，只查询本次返回视图。
+            while (!queryError && cursor < limit)
+            {
+                MEMORY_BASIC_INFORMATION memory{}; // 每区当前分配边界；不凭文件大小或请求保护猜测。
+                if (VirtualQueryEx(processHandle, reinterpret_cast<const void*>(cursor), &memory, sizeof(memory)) != sizeof(memory))
+                {
+                    queryError = ReadHookLastError();
+                    if (!queryError)
+                    {
+                        queryError = ERROR_INVALID_DATA;
+                    }
+                    break;
+                }
+                if (cursor != begin && memory.AllocationBase != allocationBase)
+                {
+                    if (requestedBytes) queryError = ERROR_INVALID_ADDRESS;
+                    break;
+                }
+                const auto regionBase = reinterpret_cast<std::uintptr_t>(memory.BaseAddress); // 原系统区域首地址。
+                if (!memory.AllocationBase || (memory.Type != MEM_MAPPED && memory.Type != MEM_IMAGE) ||
+                    (cursor == begin && reinterpret_cast<std::uintptr_t>(memory.AllocationBase) != begin) ||
+                    !memory.RegionSize || regionBase > cursor || memory.RegionSize > UINTPTR_MAX - regionBase ||
+                    regionBase + memory.RegionSize <= cursor)
+                {
+                    queryError = ERROR_INVALID_ADDRESS;
+                    break;
+                }
+                allocationBase = memory.AllocationBase;
+                // 上方已核对指针容量；显式统一uintptr_t，兼容Win32的SIZE_T与uintptr_t不同基础类型。
+                const auto regionEnd = regionBase + static_cast<std::uintptr_t>(memory.RegionSize);
+                cursor = (std::min)(limit, regionEnd);
+                actualBytes = cursor - begin;
+            }
+            // Complete只复核同一借用句柄；失败查询不置长度有效位，不能按已查前缀发布完整交接。
+            observation.Complete(true, &mappedBase, queryError ? nullptr : &actualBytes);
+            if (queryError)
+            {
+                ReportExecutableMappingIssue(queryError, begin, actualBytes);
+            }
+            else
+            {
+                PrepareObservedMappedExecution(processHandle, observation.fields());
+            }
+            WriteHookLastError(savedError);
+        }
+
+        // 写前只准备强目标的观察；不读取源缓冲区，不构造完成长度或执行证据。
+        std::uint64_t PrepareWriteObservation(const Ksword::Evidence::ApiInjectionFieldsV1& fields)
+        {
+            const DWORD savedError = ReadHookLastError();
+            const auto& endpoint = ActiveConfig().transferHandoff;
+            if (endpoint.pipeName.empty() || !(fields.flags & Ksword::Evidence::ApiInjectionTargetIdentity) ||
+                !fields.requestedBytes || !fields.address || !fields.targetCreationFileTime ||
+                fields.targetPid <= 4 || fields.targetPid > MAXDWORD || fields.targetPid == GetCurrentProcessId() ||
+                fields.targetPid == endpoint.hostPid) return 0;
+            ks::winapi_monitor::TransferHandoffRequest request{};
+            request.kind = static_cast<DWORD>(ks::winapi_monitor::TransferHandoffKind::WriteObservationPrepare);
+            request.targetPid = static_cast<DWORD>(fields.targetPid);
+            request.targetCreation = fields.targetCreationFileTime;
+            request.operationId = NextTransferOperationId();
+            if (!request.operationId) return 0;
+            ks::winapi_monitor::TransferHandoffResponse response{};
+            const bool ready = ks::winapi_monitor::requestTransferHandoff(endpoint, request, response);
+            const DWORD error = ready ? ERROR_SUCCESS : ReadHookLastError();
+            wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{};
+            swprintf_s(detail, L"write-observation-preparation operation=%llu kind=%lu targetPid=%lu creation=%llu ready=%u error=%lu",
+                request.operationId, request.kind, request.targetPid, request.targetCreation, ready ? 1u : 0u, error);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ActionAnalyze", L"TransferHandoff",
+                error, detail, true, ready ? 1 : 0, ApiCallDuration{}, 0, request.operationId);
+            WriteHookLastError(savedError);
+            return request.operationId; // 失败也沿原操作号保存；原内存API返回值及实际长度独立记录。
+        }
+
+        // 已有X页必须在原写入发生前交接，否则目标已有线程可在写后ACK前执行新字节。
+        // 这里只给请求涉及的现存private/mapped普通X区域设防，不宣称写入成功；实际完成仍由原AAIP1保存。
+        void PrepareExecutableWrite(HANDLE processHandle, const Ksword::Evidence::ApiInjectionFieldsV1& fields)
+        {
+            constexpr auto required = Ksword::Evidence::ApiInjectionTargetIdentity;
+            if ((fields.flags & required) != required || !fields.requestedBytes ||
+                static_cast<std::uint64_t>(static_cast<std::uintptr_t>(fields.address)) != fields.address ||
+                static_cast<std::uint64_t>(static_cast<SIZE_T>(fields.requestedBytes)) != fields.requestedBytes)
+            {
+                return;
+            }
+            PrepareRemoteNonImageExecutableRange(processHandle,
+                reinterpret_cast<const void*>(static_cast<std::uintptr_t>(fields.address)),
+                static_cast<SIZE_T>(fields.requestedBytes), ks::winapi_monitor::TransferHandoffKind::ExecutableWritePrepare);
+        }
+
+        // 成功写入既有执行页也须自动接管，不能要求随后一定出现改保护或新线程API。
+        // 输入安全回读的AAIP1实际长度和强身份；缺长度时保持原证据未知，不用请求长度补造。
+        void PrepareWrittenExecutableRegion(HANDLE processHandle, const Ksword::Evidence::ApiInjectionFieldsV1& fields)
+        {
+            constexpr auto required = Ksword::Evidence::ApiInjectionTargetIdentity |
+                Ksword::Evidence::ApiInjectionTargetStable | Ksword::Evidence::ApiInjectionCompletedLength;
+            if ((fields.flags & required) != required || !fields.completedBytes ||
+                fields.completedBytes > fields.requestedBytes ||
+                static_cast<std::uint64_t>(static_cast<std::uintptr_t>(fields.address)) != fields.address ||
+                static_cast<std::uint64_t>(static_cast<SIZE_T>(fields.completedBytes)) != fields.completedBytes)
+            {
+                return;
+            }
+            PrepareRemoteNonImageExecutableRange(processHandle,
+                reinterpret_cast<const void*>(static_cast<std::uintptr_t>(fields.address)),
+                static_cast<SIZE_T>(fields.completedBytes)); // 只扫描实际写入前缀，不扩大到未完成尾部。
+        }
+
+        // 直接Nt内存入口成功后调用；输入已安全读回的AAIM1值，只交接强身份稳定且输出完整的实际范围。
+        void PrepareObservedExecutableRegion(HANDLE processHandle, const Ksword::Evidence::ApiMemoryLifecycleFieldsV1& fields)
+        {
+            constexpr auto required = Ksword::Evidence::ApiMemoryTargetIdentity |
+                Ksword::Evidence::ApiMemoryTargetStable | Ksword::Evidence::ApiMemoryOutputBase |
+                Ksword::Evidence::ApiMemoryOutputBytes; // 缺输出时不能用调用前请求补造实际设防范围。
+            if ((fields.flags & required) != required || fields.status < 0 ||
+                static_cast<std::uint64_t>(static_cast<std::uintptr_t>(fields.outputBase)) != fields.outputBase ||
+                static_cast<std::uint64_t>(static_cast<SIZE_T>(fields.outputBytes)) != fields.outputBytes)
+            {
+                return;
+            }
+            PrepareRemoteExecutableRegion(processHandle,
+                reinterpret_cast<const void*>(static_cast<std::uintptr_t>(fields.outputBase)),
+                static_cast<SIZE_T>(fields.outputBytes), static_cast<DWORD>(fields.newProtection));
+        }
+
+        // 本地分配独立观察最外层调用；内层NT入口被guard跳过，必须在原返回前完成执行区交接。
+        // 输入和返回仍为VirtualAlloc原语义，当前进程伪句柄只用于真实身份查询，不表示远程分配。
+        LPVOID WINAPI HookedVirtualAlloc(LPVOID baseAddress, SIZE_T sizeValue, DWORD allocationType, DWORD protectValue)
+        {
+            const DWORD entryError = ReadHookLastError(); // 额外观察前冻结原调用应接收的错误状态。
+            ScopedHookGuard guardValue; // 原调用内部和观察查询均不重复发包。
+            if (guardValue.bypass())
+            {
+                WriteHookLastError(entryError);
+                return g_virtualAllocOriginal(baseAddress, sizeValue, allocationType, protectValue);
+            }
+            const HANDLE processHandle = ::GetCurrentProcess(); // 真实本地对象，不另开进程句柄。
+            const auto callClock = BeginApiCallClock(); // 只计原API，不计返回后的同步交接。
+            WriteHookLastError(entryError);
+            LPVOID resultPointer = g_virtualAllocOriginal(baseAddress, sizeValue, allocationType, protectValue); // 原API仅调用一次。
+            const DWORD lastError = ReadHookLastError(); // 先冻结原返回错误，再进行计时和采集。
+            const auto duration = EndApiCallClock(callClock);
+            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
+            BuildRemoteMemoryDetail(detailBuffer, processHandle, resultPointer != nullptr ? resultPointer : baseAddress,
+                static_cast<std::uint64_t>(sizeValue), allocationType, protectValue); // 复用Ex版请求/返回摘要，不伪造NT输出范围。
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"VirtualAlloc",
+                resultPointer != nullptr ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultPointer), duration);
+            if (resultPointer != nullptr)
+            {
+                PrepareRemoteExecutableRegion(processHandle, resultPointer, sizeValue, protectValue); // 真实本地强身份及原内存类型/X回读沿共享扫描。
+            }
+            WriteHookLastError(lastError);
+            return resultPointer;
+        }
+
+        // 本地改保护与Ex版共用成功后执行区扫描；既有写API仍使用共享WritePrepare屏障。
+        // 不在本调用前撤X干扰旧保护输出，不从范围起点推导执行入口。
+        BOOL WINAPI HookedVirtualProtect(LPVOID baseAddress, SIZE_T sizeValue, DWORD newProtect, PDWORD oldProtectPointer)
+        {
+            const DWORD entryError = ReadHookLastError(); // 保护器和交接前保存原API入口错误。
+            ScopedHookGuard guardValue; // 内层NT入口旁路后由本Hook保留唯一业务事实。
+            if (guardValue.bypass())
+            {
+                WriteHookLastError(entryError);
+                return g_virtualProtectOriginal(baseAddress, sizeValue, newProtect, oldProtectPointer);
+            }
+            const HANDLE processHandle = ::GetCurrentProcess(); // 当前进程身份由共享扫描从真实句柄回读。
+            ApiMemoryLifecycleObservation lifecycle(processHandle, baseAddress, sizeValue, newProtect);
+            const auto operationId = NextTransferOperationId();
+            ObservedImageProtectionCall protectionCall(processHandle, lifecycle.fields(), operationId);
+            const auto callClock = BeginApiCallClock(); // 同步交接等待不计入原调用耗时。
+            WriteHookLastError(entryError);
+            lifecycle.MarkEntry();
+            const BOOL resultValue = g_virtualProtectOriginal(baseAddress, sizeValue, newProtect, oldProtectPointer); // 全部原参数仅转发一次。
+            lifecycle.MarkReturn();
+            const DWORD lastError = ReadHookLastError(); // 失败的输出参数不读取。
+            const auto duration = EndApiCallClock(callClock);
+            DWORD oldProtect = 0; // 只有成功且安全读回才代表旧保护，零值本身不代表已采。
+            const bool oldProtectKnown = resultValue != FALSE && TrySafeIoValue(oldProtectPointer, &oldProtect);
+            SYSTEM_INFO pageInfo{};
+            GetSystemInfo(&pageInfo); // VirtualProtect的成功影响范围按系统页精确舍入，不用固定4KiB。
+            lifecycle.CompleteWin32Protect(resultValue != FALSE, lastError, oldProtect, oldProtectKnown,
+                pageInfo.dwPageSize);
+            protectionCall.Complete(resultValue != FALSE, lifecycle.fields());
+            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
+            BuildRemoteMemoryDetail(detailBuffer, processHandle, baseAddress, static_cast<std::uint64_t>(sizeValue),
+                oldProtect, newProtect);
+            AppendWideText(detailBuffer, L" oldProtectKnown=");
+            AppendUnsignedText(detailBuffer, oldProtectKnown ? 1 : 0); // 未采旧值与已知零保护分开。
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"VirtualProtect",
+                resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration,
+                0, operationId, ks::winapi_monitor::EventResultKind::StatusCode,
+                nullptr, nullptr, nullptr, nullptr, &lifecycle.fields());
+            if (resultValue != FALSE)
+            {
+                PrepareRemoteExecutableRegion(processHandle, baseAddress, sizeValue, newProtect); // 成功后重新核验，先前NX被原API替换时也重新设防。
+            }
+            WriteHookLastError(lastError);
+            return resultValue;
         }
 
         LPVOID WINAPI HookedVirtualAllocEx(HANDLE processHandle, LPVOID addressPointer, SIZE_T sizeValue, DWORD allocationType, DWORD protectValue)
         {
+            const DWORD entryError = ReadHookLastError();
+            const int entryWsa = ReadHookWsaError();
             ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_virtualAllocExOriginal(processHandle, addressPointer, sizeValue, allocationType, protectValue); }
+            if (guardValue.bypass()) {
+                WriteHookWsaError(entryWsa);
+                WriteHookLastError(entryError);
+                return g_virtualAllocExOriginal(processHandle, addressPointer, sizeValue, allocationType, protectValue);
+            }
+            ApiMemoryLifecycleObservation observation(Ksword::Evidence::ApiMemoryOperation::AllocateWin32,
+                processHandle, addressPointer, sizeValue, allocationType, protectValue);
             const auto callClock = BeginApiCallClock();
-            LPVOID resultPointer = g_virtualAllocExOriginal(processHandle, addressPointer, sizeValue, allocationType, protectValue);
+            observation.MarkEntry();
+            WriteHookWsaError(entryWsa);
+            WriteHookLastError(entryError);
+            const LPVOID resultPointer = g_virtualAllocExOriginal(processHandle, addressPointer, sizeValue, allocationType, protectValue);
+            const DWORD lastError = ReadHookLastError();
+            const int lastWsa = ReadHookWsaError();
+            observation.MarkReturn();
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            BuildRemoteMemoryDetail(detailBuffer, processHandle, resultPointer != nullptr ? resultPointer : addressPointer, static_cast<std::uint64_t>(sizeValue), allocationType, protectValue);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"VirtualAllocEx", resultPointer != nullptr ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultPointer), duration);
-            ::SetLastError(lastError);
+            observation.CompleteWin32Allocation(resultPointer, lastError);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"VirtualAllocEx",
+                resultPointer != nullptr ? 0 : lastError, L"", true, ApiReturnBits(resultPointer), duration,
+                0, NextTransferOperationId(), ks::winapi_monitor::EventResultKind::StatusCode,
+                nullptr, nullptr, nullptr, nullptr, &observation.fields());
+            if (resultPointer != nullptr)
+            {
+                PrepareRemoteExecutableRegion(processHandle, resultPointer, sizeValue, protectValue); // 成功分配才交接，返回指针和原时钟不变。
+            }
+            WriteHookWsaError(lastWsa);
+            WriteHookLastError(lastError);
             return resultPointer;
         }
 
         BOOL WINAPI HookedVirtualFreeEx(HANDLE processHandle, LPVOID addressPointer, SIZE_T sizeValue, DWORD freeType)
         {
+            const DWORD entryError = ReadHookLastError();
+            const int entryWsa = ReadHookWsaError();
             ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_virtualFreeExOriginal(processHandle, addressPointer, sizeValue, freeType); }
+            if (guardValue.bypass()) {
+                WriteHookWsaError(entryWsa);
+                WriteHookLastError(entryError);
+                return g_virtualFreeExOriginal(processHandle, addressPointer, sizeValue, freeType);
+            }
+            ApiMemoryLifecycleObservation observation(Ksword::Evidence::ApiMemoryOperation::FreeWin32,
+                processHandle, addressPointer, sizeValue, freeType, 0);
             const auto callClock = BeginApiCallClock();
+            observation.MarkEntry();
+            WriteHookWsaError(entryWsa);
+            WriteHookLastError(entryError);
             const BOOL resultValue = g_virtualFreeExOriginal(processHandle, addressPointer, sizeValue, freeType);
+            const DWORD lastError = ReadHookLastError();
+            const int lastWsa = ReadHookWsaError();
+            observation.MarkReturn();
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            BuildRemoteMemoryDetail(detailBuffer, processHandle, addressPointer, static_cast<std::uint64_t>(sizeValue), freeType, 0);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"VirtualFreeEx", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            observation.CompleteWin32Free(resultValue, lastError);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"VirtualFreeEx",
+                resultValue != FALSE ? 0 : lastError, L"", true, ApiReturnBits(resultValue), duration,
+                0, NextTransferOperationId(), ks::winapi_monitor::EventResultKind::StatusCode,
+                nullptr, nullptr, nullptr, nullptr, &observation.fields());
+            WriteHookWsaError(lastWsa);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
         BOOL WINAPI HookedVirtualProtectEx(HANDLE processHandle, LPVOID addressPointer, SIZE_T sizeValue, DWORD newProtect, PDWORD oldProtectPointer)
         {
+            const DWORD entryError = ReadHookLastError();
             ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_virtualProtectExOriginal(processHandle, addressPointer, sizeValue, newProtect, oldProtectPointer); }
+            if (guardValue.bypass()) { WriteHookLastError(entryError); return g_virtualProtectExOriginal(processHandle, addressPointer, sizeValue, newProtect, oldProtectPointer); }
+            ApiMemoryLifecycleObservation lifecycle(processHandle, addressPointer, sizeValue, newProtect);
+            const auto operationId = NextTransferOperationId();
+            ObservedImageProtectionCall protectionCall(processHandle, lifecycle.fields(), operationId);
             const auto callClock = BeginApiCallClock();
+            WriteHookLastError(entryError);
+            lifecycle.MarkEntry();
             const BOOL resultValue = g_virtualProtectExOriginal(processHandle, addressPointer, sizeValue, newProtect, oldProtectPointer);
+            lifecycle.MarkReturn();
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
+            DWORD oldProtect = 0;
+            // 复用已有页属性/完整区间预检，成功后的旧保护读取不消费已有guard。
+            const bool oldProtectKnown = resultValue != FALSE && oldProtectPointer &&
+                ReadExportMemory(oldProtectPointer, &oldProtect, sizeof(oldProtect));
+            SYSTEM_INFO pageInfo{};
+            GetSystemInfo(&pageInfo);
+            lifecycle.CompleteWin32Protect(resultValue != FALSE, lastError, oldProtect, oldProtectKnown,
+                pageInfo.dwPageSize);
+            protectionCall.Complete(resultValue != FALSE, lifecycle.fields());
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            BuildRemoteMemoryDetail(detailBuffer, processHandle, addressPointer, static_cast<std::uint64_t>(sizeValue), oldProtectPointer != nullptr ? *oldProtectPointer : 0, newProtect);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"VirtualProtectEx", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            BuildRemoteMemoryDetail(detailBuffer, processHandle, addressPointer, static_cast<std::uint64_t>(sizeValue),
+                oldProtectKnown ? oldProtect : 0, newProtect);
+            AppendWideText(detailBuffer, L" oldProtectKnown=");
+            AppendUnsignedText(detailBuffer, oldProtectKnown ? 1 : 0);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"VirtualProtectEx",
+                resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration,
+                0, operationId, ks::winapi_monitor::EventResultKind::StatusCode,
+                nullptr, nullptr, nullptr, nullptr, &lifecycle.fields());
+            if (resultValue != FALSE)
+            {
+                PrepareRemoteExecutableRegion(processHandle, addressPointer, sizeValue, newProtect); // 成功改保护后重新核对新执行范围。
+            }
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
+        // HookedWriteProcessMemory：原样转发 processHandle/baseAddress/bufferPointer/sizeValue/bytesWrittenPointer。
+        // 成功后才安全读实际写入长度，不以请求长度冒充实际写入范围。
         BOOL WINAPI HookedWriteProcessMemory(HANDLE processHandle, LPVOID baseAddress, LPCVOID bufferPointer, SIZE_T sizeValue, SIZE_T* bytesWrittenPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_writeProcessMemoryOriginal(processHandle, baseAddress, bufferPointer, sizeValue, bytesWrittenPointer); }
-            const auto callClock = BeginApiCallClock();
-            const BOOL resultValue = g_writeProcessMemoryOriginal(processHandle, baseAddress, bufferPointer, sizeValue, bytesWrittenPointer);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            BuildRemoteMemoryDetail(detailBuffer, processHandle, baseAddress, static_cast<std::uint64_t>(sizeValue), 0, 0);
-            AppendWideText(detailBuffer, L" written=");
-            AppendUnsignedText(detailBuffer, static_cast<unsigned long long>(bytesWrittenPointer != nullptr ? *bytesWrittenPointer : 0));
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"WriteProcessMemory", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            ScopedHookGuard guardValue; // 采集查询与嵌套原 API 的重入保护。
+            if (guardValue.bypass()) {
+                return g_writeProcessMemoryOriginal(processHandle, baseAddress, bufferPointer, sizeValue, bytesWrittenPointer);
+            }
+            // observation：本次写入的原目标、请求范围和前后代次。
+            ApiInjectionObservation observation(Ksword::Evidence::ApiInjectionOperation::MemoryWrite,
+                processHandle, reinterpret_cast<std::uintptr_t>(baseAddress), sizeValue);
+            const auto writeOperationId = PrepareWriteObservation(observation.fields());
+            PrepareExecutableWrite(processHandle, observation.fields()); // 先让既有X私有页NX就绪，再执行原写入。
+            const auto callClock = BeginApiCallClock(); // 原调用计时起点。
+            observation.MarkEntry();
+            const BOOL resultValue = g_writeProcessMemoryOriginal(processHandle, baseAddress, bufferPointer, sizeValue, bytesWrittenPointer); // 原 BOOL 返回。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原调用耗时。
+            const DWORD lastError = ReadHookLastError(); // 原调用 LastError，观察后恢复。
+            observation.CompleteWrite(resultValue != FALSE, bytesWrittenPointer);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"WriteProcessMemory",
+                resultValue != FALSE ? 0 : lastError, L"", true, ApiReturnBits(resultValue), duration,
+                0, writeOperationId, ks::winapi_monitor::EventResultKind::StatusCode, &observation.fields());
+            if (resultValue != FALSE)
+            {
+                PrepareWrittenExecutableRegion(processHandle, observation.fields()); // 原返回前发现既有X私有页中的新写入。
+            }
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
         BOOL WINAPI HookedReadProcessMemory(HANDLE processHandle, LPCVOID baseAddress, LPVOID bufferPointer, SIZE_T sizeValue, SIZE_T* bytesReadPointer)
         {
+            const DWORD entryError = ReadHookLastError();
+            const int entryWsa = ReadHookWsaError();
             ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_readProcessMemoryOriginal(processHandle, baseAddress, bufferPointer, sizeValue, bytesReadPointer); }
+            if (guardValue.bypass()) {
+                WriteHookWsaError(entryWsa);
+                WriteHookLastError(entryError);
+                return g_readProcessMemoryOriginal(processHandle, baseAddress, bufferPointer, sizeValue, bytesReadPointer);
+            }
+            ApiMemoryReadObservation observation(processHandle, reinterpret_cast<std::uintptr_t>(baseAddress),
+                reinterpret_cast<std::uintptr_t>(bufferPointer), sizeValue);
             const auto callClock = BeginApiCallClock();
+            observation.MarkEntry();
+            WriteHookWsaError(entryWsa);
+            WriteHookLastError(entryError);
             const BOOL resultValue = g_readProcessMemoryOriginal(processHandle, baseAddress, bufferPointer, sizeValue, bytesReadPointer);
+            const DWORD returnedError = ReadHookLastError();
+            const int returnedWsa = ReadHookWsaError();
+            observation.MarkReturn();
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            BuildRemoteMemoryDetail(detailBuffer, processHandle, baseAddress, static_cast<std::uint64_t>(sizeValue), 0, 0);
-            AppendWideText(detailBuffer, L" read=");
-            AppendUnsignedText(detailBuffer, static_cast<unsigned long long>(bytesReadPointer != nullptr ? *bytesReadPointer : 0));
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"ReadProcessMemory", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            observation.Complete(resultValue != FALSE, bytesReadPointer);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"ReadProcessMemory",
+                resultValue != FALSE ? 0 : returnedError, L"", true, ApiReturnBits(resultValue), duration,
+                0, 0, ks::winapi_monitor::EventResultKind::StatusCode,
+                nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &observation.fields());
+            WriteHookWsaError(returnedWsa);
+            WriteHookLastError(returnedError);
             return resultValue;
         }
 
@@ -3136,7 +4766,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             HANDLE resultHandle = g_openThreadOriginal(desiredAccess, inheritHandle, threadId);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"tid=");
             AppendUnsignedText(detailBuffer, threadId);
@@ -3147,152 +4777,453 @@ namespace apimon
             AppendWideText(detailBuffer, L" handle=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(resultHandle));
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"OpenThread", resultHandle != nullptr ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultHandle), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultHandle;
         }
 
         // HookedSuspendThread 作用：
         // - 输入：目标线程句柄；
-        // - 处理：记录线程挂起操作和原始挂起计数，覆盖调试/注入常见控制面；
-        // - 返回：保持 SuspendThread 返回值，并恢复 LastError。
+        // - 处理：只观察原挂起结果、旧计数和强目标身份，不授予交接或执行资格；
+        // - 返回：保持原 DWORD 返回和入口/返回错误域。
         DWORD WINAPI HookedSuspendThread(HANDLE threadHandle)
         {
+            const DWORD entryError = ReadHookLastError();
+            const int entryWsa = ReadHookWsaError();
             ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_suspendThreadOriginal(threadHandle); }
+            if (guardValue.bypass()) {
+                WriteHookWsaError(entryWsa);
+                WriteHookLastError(entryError);
+                return g_suspendThreadOriginal(threadHandle);
+            }
+            ApiThreadSuspendObservation observation(threadHandle);
             const auto callClock = BeginApiCallClock();
+            observation.MarkEntry();
+            WriteHookWsaError(entryWsa);
+            WriteHookLastError(entryError);
             const DWORD resultValue = g_suspendThreadOriginal(threadHandle);
+            const DWORD returnedError = ReadHookLastError();
+            const int returnedWsa = ReadHookWsaError();
+            observation.MarkReturn();
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"thread=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(threadHandle));
-            AppendWideText(detailBuffer, L" previous=");
-            AppendUnsignedText(detailBuffer, resultValue == static_cast<DWORD>(-1) ? 0 : resultValue);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"SuspendThread", resultValue != static_cast<DWORD>(-1) ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            observation.CompleteWin32(resultValue);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread,
+                L"KernelBase", L"SuspendThread", resultValue != MAXDWORD ? 0 : returnedError,
+                L"", true, ApiReturnBits(resultValue), duration,
+                0, 0, ks::winapi_monitor::EventResultKind::StatusCode,
+                nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                nullptr, nullptr, nullptr, nullptr, &observation.fields());
+            WriteHookWsaError(returnedWsa);
+            WriteHookLastError(returnedError);
             return resultValue;
+        }
+
+        // 输入原线程身份采集结果和恢复字段引用；输出仅合并身份/时点，不重新查询或改写已观察 IP。
+        // 稳定位显式转换，不能把通用采集器的位值直接当作 AATR1 位值。
+        void CopyThreadResumeIdentity(const ApiThreadTargetFields& identity,
+            Ksword::Evidence::ApiThreadResumeFieldsV1& fields)
+        {
+            using namespace Ksword::Evidence;
+            if (identity.flags & ThreadTargetActor)
+            {
+                fields.flags |= ApiThreadResumeActorIdentity;
+            }
+            if (identity.flags & ThreadTargetProcess)
+            {
+                fields.flags |= ApiThreadResumeTargetIdentity;
+            }
+            if (identity.flags & ThreadTargetThread)
+            {
+                fields.flags |= ApiThreadResumeThreadIdentity;
+            }
+            if (identity.flags & ThreadTargetStable)
+            {
+                fields.flags |= ApiThreadResumeTargetStable;
+            }
+            // 原句柄的真实身份和原调用 QPC 共用一份采集结果，零值不自动获得有效位。
+            fields.actorCreationFileTime = identity.actorCreationFileTime;
+            fields.targetPid = identity.targetPid;
+            fields.targetCreationFileTime = identity.targetCreationFileTime;
+            fields.targetTid = identity.targetTid;
+            fields.targetThreadCreationFileTime = identity.targetThreadCreationFileTime;
+            fields.enterQpc = identity.enterQpc;
+            fields.returnQpc = identity.returnQpc;
+            fields.inputThreadHandle = identity.inputThreadHandle;
+        }
+
+        // 输入原恢复句柄、已冻结身份及恢复字段；输出恢复前可读IP，复用原精确执行交接。
+        // 不增加暂停或线程句柄权限；未配置交接也采集 IP，读取结果不是“已经暂停/已经执行”的证明。
+        void PrepareResumedPrivateExecution(HANDLE threadHandle, const ApiThreadTargetObservation& identity,
+            Ksword::Evidence::ApiThreadResumeFieldsV1& resumeFields, std::uint64_t& handoffOperationId)
+        {
+            using namespace Ksword::Evidence;
+            handoffOperationId = 0; // 未实际提交交接时，原返回包不伪造关联编号。
+            resumeFields.contextArchitecture = sizeof(void*) * 8; // 仅表示所取 CONTEXT 的 ABI，不表示目标架构。
+            struct QueryScope {
+                DWORD savedError = ReadHookLastError();
+                HANDLE process = nullptr; // 只读架构查询句柄，持续绑定同一进程对象。
+                ~QueryScope() { if (process) ::CloseHandle(process); WriteHookLastError(savedError); }
+            } queryScope;
+            const auto unavailable = [&](ApiThreadResumeContextStatus status, DWORD error = 0) {
+                resumeFields.contextStatus = status;
+                resumeFields.contextError = error; // 观察错误不写入原调用的返回槽。
+            };
+            const auto& originalIdentity = identity.fields();
+            constexpr auto required = ThreadTargetProcess | ThreadTargetThread;
+            if ((originalIdentity.flags & required) != required) {
+                unavailable(ApiThreadResumeContextStatus::IdentityUnavailable);
+                return;
+            }
+            // GetThreadContext对当前执行线程返回的上下文不可靠；不发布这一特殊句柄的假IP。
+            if (originalIdentity.targetTid == GetCurrentThreadId())
+            {
+                unavailable(ApiThreadResumeContextStatus::CurrentThread);
+                return;
+            }
+            queryScope.process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                static_cast<DWORD>(originalIdentity.targetPid)); // 不申请上下文写入/暂停权限，不调整权限或重开线程。
+            if (!queryScope.process) {
+                unavailable(ApiThreadResumeContextStatus::ProcessOpenFailed, ReadHookLastError());
+                return;
+            }
+            const auto creation = [](const FILETIME& time) {
+                return (static_cast<std::uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+            };
+            const auto sameProcess = [&] {
+                FILETIME created{}, exited{}, kernel{}, user{};
+                if (!::GetProcessTimes(queryScope.process, &created, &exited, &kernel, &user)) {
+                    unavailable(ApiThreadResumeContextStatus::ProcessIdentityQueryFailed, ReadHookLastError());
+                    return false;
+                }
+                if (creation(created) != originalIdentity.targetCreationFileTime) {
+                    unavailable(ApiThreadResumeContextStatus::IdentityChanged);
+                    return false;
+                }
+                return true;
+            };
+            const auto sameThread = [&] {
+                const auto tid = ::GetThreadId(threadHandle); // 始终使用调用方原授权句柄。
+                if (!tid) {
+                    unavailable(ApiThreadResumeContextStatus::ThreadIdentityQueryFailed, ReadHookLastError());
+                    return false;
+                }
+                const auto pid = ::GetProcessIdOfThread(threadHandle);
+                if (!pid) {
+                    unavailable(ApiThreadResumeContextStatus::ThreadIdentityQueryFailed, ReadHookLastError());
+                    return false;
+                }
+                FILETIME created{}, exited{}, kernel{}, user{};
+                if (!::GetThreadTimes(threadHandle, &created, &exited, &kernel, &user)) {
+                    unavailable(ApiThreadResumeContextStatus::ThreadIdentityQueryFailed, ReadHookLastError());
+                    return false;
+                }
+                if (pid != originalIdentity.targetPid || tid != originalIdentity.targetTid ||
+                    creation(created) != originalIdentity.targetThreadCreationFileTime) {
+                    unavailable(ApiThreadResumeContextStatus::IdentityChanged);
+                    return false;
+                }
+                return true;
+            };
+            if (!sameProcess() || !sameThread()) return;
+            USHORT targetMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+            if (!ks::winapi_monitor::queryProcessMachine(queryScope.process, &targetMachine, nullptr)) {
+                const auto error = ReadHookLastError();
+                resumeFields.targetMachine = targetMachine; // 不支持的实际 machine 也按原值保留。
+                unavailable(ApiThreadResumeContextStatus::ArchitectureQueryFailed, error);
+                return;
+            }
+            resumeFields.targetMachine = targetMachine;
+            if (targetMachine != ks::winapi_monitor::currentMachine()) {
+                unavailable(ApiThreadResumeContextStatus::ArchitectureMismatch);
+                return; // 不将 WOW64 的 native RIP 解释成 32 位 EIP，也不发布该 RIP 的执行资格。
+            }
+            if (!g_getThreadContextOriginal) {
+                unavailable(ApiThreadResumeContextStatus::ContextApiUnavailable, ERROR_PROC_NOT_FOUND);
+                return;
+            }
+            CONTEXT context{}; // 当前 ABI 的控制寄存器，仅使用原句柄现有上下文读取权限。
+            context.ContextFlags = CONTEXT_CONTROL;
+            if (!g_getThreadContextOriginal(threadHandle, &context))
+            {
+                unavailable(ApiThreadResumeContextStatus::ContextReadFailed, ReadHookLastError());
+                return;
+            }
+            if (!sameThread() || !sameProcess()) return; // IP 仅在读取前后均匹配原强实例时发布。
+#if defined(_M_X64)
+            resumeFields.observedIp = context.Rip; // x64 恢复前观察 IP，不读取目标栈或猜测入口。
+#else
+            resumeFields.observedIp = context.Eip; // x86 仅解释本 ABI 的 IP，不猜测另一套 WOW64 上下文。
+#endif
+            resumeFields.flags |= ApiThreadResumeControlIp | ApiThreadResumeContextTargetMatched;
+            resumeFields.contextStatus = ApiThreadResumeContextStatus::Captured;
+            if (!ActiveConfig().transferHandoff.pipeName.empty() &&
+                (originalIdentity.flags & required) == required)
+            {
+                // 本地挂起线程也可从映像精确IP恢复，沿原交接复用已有owner，不从范围猜入口。
+                auto handoffIdentity = identity; // 值副本只用于前置稳定性复核，不能污染原调用后才设置的稳定位。
+                handoffIdentity.Complete(); // 保留原交接前的身份复核，不重查控制寄存器。
+                const auto& fields = handoffIdentity.fields(); // 此时点可用于准入的真实身份。
+                if ((fields.flags & ThreadTargetStable) && resumeFields.observedIp)
+                {
+                    const HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE,
+                        static_cast<DWORD>(fields.targetPid)); // 只为内存类型和原进程代次回读，不取得控制权。
+                    MEMORY_BASIC_INFORMATION memory{}; // 映像可能已由原owner撤X，实际执行资格仍由准入端确认。
+                    if (process && ks::winapi_monitor::transferProcessCreation(process) == fields.targetCreationFileTime &&
+                        VirtualQueryEx(process, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(resumeFields.observedIp)),
+                            &memory, sizeof(memory)) == sizeof(memory) &&
+                        memory.State == MEM_COMMIT && (memory.Type == MEM_PRIVATE || memory.Type == MEM_MAPPED || memory.Type == MEM_IMAGE) &&
+                        !(memory.Protect & PAGE_GUARD) &&
+                        ((memory.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) ||
+                            memory.Type == MEM_IMAGE || memory.Type == MEM_MAPPED))
+                    {
+                        PrepareTransferExecution(fields.targetPid, fields.targetCreationFileTime, resumeFields.observedIp,
+                            ks::winapi_monitor::TransferHandoffKind::ThreadResume, nullptr, &handoffOperationId, threadHandle);
+                    }
+                    if (process)
+                    {
+                        CloseHandle(process); // 查询句柄仅活在本次调用内；NX/恢复责任始终属于外部owner。
+                    }
+                }
+            }
         }
 
         // HookedResumeThread 作用：
         // - 输入：目标线程句柄；
-        // - 处理：记录线程恢复操作和原始挂起计数；
+        // - 处理：共用恢复前身份/IP观察与私有执行接管，归档 AATR1 原请求及成功返回的挂起计数；
         // - 返回：保持 ResumeThread 返回值，并恢复 LastError。
+        void RecordResumeHookEntry(bool native) noexcept
+        {
+            using Stage = Ksword::Evidence::ApiResumeProducerStage;
+            RecordResumeProducerStage(native, Stage::Entered);
+            const auto reason = CurrentInlineHookBypassReason();
+            if (reason == InlineHookBypassReason::StorageUnavailable)
+                RecordResumeProducerStage(native, Stage::StorageUnavailable);
+            else if (reason == InlineHookBypassReason::Internal)
+                RecordResumeProducerStage(native, Stage::InternalBypass);
+            else if (g_hookReentryGuard) RecordResumeProducerStage(native, Stage::Reentrant);
+            // TLS不可用时从不读取g_hookReentryGuard；入口观察不宣称原OS调用已发生。
+        }
+
         DWORD WINAPI HookedResumeThread(HANDLE threadHandle)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_resumeThreadOriginal(threadHandle); }
-            const auto callClock = BeginApiCallClock();
-            const DWORD resultValue = g_resumeThreadOriginal(threadHandle);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"thread=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(threadHandle));
-            AppendWideText(detailBuffer, L" previous=");
-            AppendUnsignedText(detailBuffer, resultValue == static_cast<DWORD>(-1) ? 0 : resultValue);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"ResumeThread", resultValue != static_cast<DWORD>(-1) ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            const DWORD entryError = ReadHookLastError(); // 在保护器和额外观察前保存原 API 应接收的错误状态。
+            const int entryWsa = ReadHookWsaError();
+            RecordResumeHookEntry(false);
+            ScopedHookGuard guardValue; // 避免身份查询、接管及原调用内部的嵌套 Hook 重复归档。
+            if (guardValue.bypass())
+            {
+                WriteHookWsaError(entryWsa);
+                WriteHookLastError(entryError);
+                return g_resumeThreadOriginal(threadHandle);
+            }
+            RecordResumeProducerStage(false, Ksword::Evidence::ApiResumeProducerStage::Observed);
+            ApiThreadTargetObservation identity(threadHandle); // 唯一的调用前进程/线程身份采集对象。
+            Ksword::Evidence::ApiThreadResumeFieldsV1 resumeFields{}; // 恢复前观察和恢复后有效输出，不表示实际执行。
+            std::uint64_t handoffOperationId = 0; // 同一次恢复交接和原返回共用现有包尾操作号。
+            PrepareResumedPrivateExecution(threadHandle, identity, resumeFields, handoffOperationId); // 同一可读 IP 供 AATR1 与原交接使用。
+            const auto callClock = BeginApiCallClock(); // 交接等待不计入原 API 耗时。
+            identity.MarkEntry();
+            WriteHookWsaError(entryWsa);
+            WriteHookLastError(entryError);
+            const DWORD resultValue = g_resumeThreadOriginal(threadHandle); // 原始 DWORD，失败值不转换成零计数。
+            const DWORD lastError = ReadHookLastError(); // 立即冻结原返回错误，后续查询和发包后恢复。
+            const int lastWsa = ReadHookWsaError();
+            identity.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 仅保存原调用时间，不计入返回后身份复核。
+            identity.Complete(); // 只有原调用前后目标身份一致才给 AATR1 稳定位。
+            CopyThreadResumeIdentity(identity.fields(), resumeFields);
+            if (resultValue != static_cast<DWORD>(-1))
+            {
+                resumeFields.previousSuspendCount = resultValue;
+                resumeFields.flags |= Ksword::Evidence::ApiThreadResumePreviousSuspendCount;
+            }
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"ResumeThread",
+                resultValue != static_cast<DWORD>(-1) ? 0 : lastError, L"", true, ApiReturnBits(resultValue), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode,
+                nullptr, nullptr, nullptr, nullptr, nullptr, &resumeFields);
+            WriteHookWsaError(lastWsa);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
         // HookedQueueUserAPC 作用：
         // - 输入：APC 函数地址、线程句柄和参数；
-        // - 处理：记录用户态 APC 排队，覆盖 QueueUserAPC 注入路径；
+        // - 处理：记录原请求和线程代次；接受入队不等于投递或执行；
         // - 返回：保持 QueueUserAPC 的 DWORD 结果并恢复 LastError。
         DWORD WINAPI HookedQueueUserAPC(PAPCFUNC apcRoutinePointer, HANDLE threadHandle, ULONG_PTR dataValue)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_queueUserAPCOriginal(apcRoutinePointer, threadHandle, dataValue); }
-            const auto callClock = BeginApiCallClock();
-            const DWORD resultValue = g_queueUserAPCOriginal(apcRoutinePointer, threadHandle, dataValue);
+            ScopedHookGuard guardValue; // 保护身份查询及原调用内部的嵌套 Hook。
+            if (guardValue.bypass()) {
+                return g_queueUserAPCOriginal(apcRoutinePointer, threadHandle, dataValue);
+            }
+            // observation：冻结 threadHandle 身份、apcRoutinePointer 和 dataValue 原请求。
+            ApiApcObservation observation(threadHandle, reinterpret_cast<std::uintptr_t>(apcRoutinePointer), dataValue);
+            std::uint64_t handoffOperationId = 0; // 请求和原入队返回沿用同一操作号，不按地址猜配对。
+            PrepareTransferExecution(observation.fields().targetPid, observation.fields().targetCreationFileTime,
+                reinterpret_cast<std::uintptr_t>(apcRoutinePointer), ks::winapi_monitor::TransferHandoffKind::Apc,
+                nullptr, &handoffOperationId, threadHandle);
+            const auto callClock = BeginApiCallClock(); // 原调用计时起点。
+            observation.MarkEntry();
+            const DWORD resultValue = g_queueUserAPCOriginal(apcRoutinePointer, threadHandle, dataValue); // 原 DWORD 返回。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原调用耗时。
+            const DWORD lastError = ReadHookLastError(); // 原调用错误状态，复核及发包后恢复。
+            observation.Complete();
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"QueueUserAPC",
+                resultValue != 0 ? 0 : lastError, L"", true, ApiReturnBits(resultValue), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode, nullptr, &observation.fields());
+            WriteHookLastError(lastError);
+            return resultValue;
+        }
+
+        // QueueUserAPC2 的特殊 APC 也可能立即投递，必须在原调用前同步交接。
+        // 保留 SDK 签名和全部原参数；AAAP1 仅记录入队请求及真实目标代次，不证明执行。
+        BOOL WINAPI HookedQueueUserAPC2(PAPCFUNC callback, HANDLE thread, ULONG_PTR data, QUEUE_USER_APC_FLAGS flags)
+        {
+            ScopedHookGuard guardValue; // 覆盖身份查询、交接及内部 Nt APC Hook，避免重复观察。
+            if (guardValue.bypass()) {
+                return g_queueUserAPC2Original(callback, thread, data, flags);
+            }
+            ApiApcObservation observation(thread, reinterpret_cast<std::uintptr_t>(callback), data,
+                0, 0, 0, static_cast<std::uint32_t>(flags)); // 原调度flags沿AAAP1保留，包括显式零。
+            std::uint64_t handoffOperationId = 0; // 特殊APC也只关联本次真实交接和原返回。
+            PrepareTransferExecution(observation.fields().targetPid, observation.fields().targetCreationFileTime,
+                reinterpret_cast<std::uintptr_t>(callback), ks::winapi_monitor::TransferHandoffKind::Apc,
+                nullptr, &handoffOperationId, thread);
+            const auto callClock = BeginApiCallClock(); // 交接等待不计入原 API 耗时。
+            observation.MarkEntry();
+            const BOOL resultValue = g_queueUserAPC2Original(callback, thread, data, flags);
+            const DWORD lastError = ReadHookLastError(); // 先冻结原调用错误，观察及发包后恢复。
+            observation.MarkReturn();
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"thread=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(threadHandle));
-            AppendWideText(detailBuffer, L" apc=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(apcRoutinePointer));
-            AppendWideText(detailBuffer, L" data=");
-            AppendHexText(detailBuffer, static_cast<std::uint64_t>(dataValue));
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"QueueUserAPC", resultValue != 0 ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            observation.Complete();
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"QueueUserAPC2",
+                resultValue != FALSE ? 0 : lastError, L"", true, ApiReturnBits(resultValue), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode, nullptr, &observation.fields());
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
         // HookedGetThreadContext 作用：
         // - 输入：线程句柄和 CONTEXT 输出缓冲；
-        // - 处理：记录线程上下文读取，便于识别调试/劫持前置动作；
-        // - 返回：保持原始 BOOL 结果，并恢复 LastError。
+        // - 处理：安全记录请求/成功输出flags和强目标，不授予目的执行；
+        // - 返回：保持原始BOOL、LastError和WSA错误。
         BOOL WINAPI HookedGetThreadContext(HANDLE threadHandle, LPCONTEXT contextPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_getThreadContextOriginal(threadHandle, contextPointer); }
-            const auto callClock = BeginApiCallClock();
-            const BOOL resultValue = g_getThreadContextOriginal(threadHandle, contextPointer);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"thread=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(threadHandle));
-            AppendWideText(detailBuffer, L" flags=");
-            AppendHexText(detailBuffer, contextPointer != nullptr ? contextPointer->ContextFlags : 0);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"GetThreadContext", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            const DWORD entryError = ReadHookLastError(); // guard和观察查询前的Win32错误。
+            const int entryWsa = ReadHookWsaError(); // 原调用即将接收的WSA错误。
+            ScopedHookGuard guardValue; // 身份查询和原函数内部Hook共用原重入保护。
+            if (guardValue.bypass()) {
+                WriteHookWsaError(entryWsa);
+                WriteHookLastError(entryError);
+                return g_getThreadContextOriginal(threadHandle, contextPointer);
+            }
+            ApiContextReadObservation observation(threadHandle, contextPointer); // 只借用原句柄和缓冲。
+            const auto callClock = BeginApiCallClock(); // 原调用耗时起点，身份采集不计入。
+            observation.MarkEntry();
+            WriteHookWsaError(entryWsa);
+            WriteHookLastError(entryError);
+            const BOOL resultValue = g_getThreadContextOriginal(threadHandle, contextPointer); // 原调用恰一次。
+            const DWORD returnedError = ReadHookLastError(); // 任何计时和输出读取前冻结原错误。
+            const int returnedWsa = ReadHookWsaError();
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原返回后的计时结果。
+            observation.Complete(resultValue != FALSE); // 失败不读取输出缓冲中的旧flags。
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread,
+                L"KernelBase", L"GetThreadContext", resultValue != FALSE ? 0 : returnedError,
+                L"", true, ApiReturnBits(resultValue), duration,
+                0, 0, ks::winapi_monitor::EventResultKind::StatusCode,
+                nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                nullptr, nullptr, nullptr, &observation.fields());
+            WriteHookWsaError(returnedWsa);
+            WriteHookLastError(returnedError);
             return resultValue;
         }
 
         // HookedSetThreadContext 作用：
         // - 输入：线程句柄和 CONTEXT 输入缓冲；
-        // - 处理：记录线程上下文写入，覆盖 SetThreadContext 注入/劫持路径；
+        // - 处理：安全采集请求上下文与目标代次，不证明请求 IP 已执行；
         // - 返回：保持原始 BOOL 结果，并恢复 LastError。
         BOOL WINAPI HookedSetThreadContext(HANDLE threadHandle, const CONTEXT* contextPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_setThreadContextOriginal(threadHandle, contextPointer); }
-            const auto callClock = BeginApiCallClock();
-            const BOOL resultValue = g_setThreadContextOriginal(threadHandle, contextPointer);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"thread=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(threadHandle));
-            AppendWideText(detailBuffer, L" flags=");
-            AppendHexText(detailBuffer, contextPointer != nullptr ? contextPointer->ContextFlags : 0);
-#if defined(_M_X64)
-            AppendWideText(detailBuffer, L" rip=");
-            AppendHexText(detailBuffer, contextPointer != nullptr ? contextPointer->Rip : 0);
-#endif
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"SetThreadContext", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            const DWORD entryError = ReadHookLastError();
+            const int entryWsa = ReadHookWsaError();
+            ScopedHookGuard guardValue; // 保护额外身份查询及嵌套原 API。
+            if (guardValue.bypass()) {
+                WriteHookWsaError(entryWsa); WriteHookLastError(entryError);
+                return g_setThreadContextOriginal(threadHandle, contextPointer);
+            }
+            ApiContextObservation observation(threadHandle, contextPointer); // 原目标及安全读取的请求快照。
+            std::uint64_t handoffOperationId = 0; // 无CONTROL交接时保持零，不把普通上下文写入补成执行请求。
+            if (Ksword::Evidence::ApiContextHasMatchedControlRequest(observation.fields()) &&
+                observation.fields().contextArchitecture == 64)
+            {
+                PrepareTransferExecution(observation.fields().targetPid, observation.fields().targetCreationFileTime,
+                    observation.fields().requestedIp, ks::winapi_monitor::TransferHandoffKind::Context,
+                    nullptr, &handoffOperationId, threadHandle);
+            }
+            const auto callClock = BeginApiCallClock(); // 原调用计时起点。
+            observation.MarkEntry();
+            WriteHookWsaError(entryWsa); WriteHookLastError(entryError);
+            const BOOL resultValue = g_setThreadContextOriginal(threadHandle, contextPointer); // 原 BOOL 返回。
+            const DWORD lastError = ReadHookLastError(); // 任何观察/计时前保留原调用错误域。
+            const int lastWsa = ReadHookWsaError();
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原调用耗时。
+            observation.Complete();
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"SetThreadContext",
+                resultValue != FALSE ? 0 : lastError, L"", true, ApiReturnBits(resultValue), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode, nullptr, nullptr, &observation.fields());
+            WriteHookWsaError(lastWsa); WriteHookLastError(lastError);
             return resultValue;
         }
 
+#if defined(_M_X64)
+        // 专用WOW64请求来源：保留x64 caller/原BOOL/错误，只有返回后的目的观察，不准备执行交接。
+        BOOL WINAPI HookedWow64SetThreadContext(HANDLE threadHandle, const WOW64_CONTEXT* contextPointer)
+        {
+            const DWORD entryError = ReadHookLastError();
+            const int entryWsa = ReadHookWsaError();
+            ScopedHookGuard guardValue;
+            if (guardValue.bypass()) {
+                WriteHookWsaError(entryWsa); WriteHookLastError(entryError);
+                return g_wow64SetThreadContextOriginal(threadHandle, contextPointer);
+            }
+            ApiContextObservation observation(threadHandle, contextPointer);
+            const auto callClock = BeginApiCallClock();
+            observation.MarkEntry();
+            WriteHookWsaError(entryWsa); WriteHookLastError(entryError);
+            const BOOL resultValue = g_wow64SetThreadContextOriginal(threadHandle, contextPointer);
+            const DWORD lastError = ReadHookLastError();
+            const int lastWsa = ReadHookWsaError();
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock);
+            observation.Complete();
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"Kernel32", L"Wow64SetThreadContext",
+                resultValue != FALSE ? 0 : lastError, L"", true, ApiReturnBits(resultValue), duration,
+                0, 0, ks::winapi_monitor::EventResultKind::StatusCode, nullptr, nullptr, &observation.fields());
+            WriteHookWsaError(lastWsa); WriteHookLastError(lastError);
+            return resultValue;
+        }
+#endif
+
         UINT WINAPI HookedWinExec(LPCSTR commandLinePointer, UINT showCommand)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_winExecOriginal(commandLinePointer, showCommand); }
-            const auto callClock = BeginApiCallClock();
-            const UINT resultValue = g_winExecOriginal(commandLinePointer, showCommand);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"cmd=");
-            AppendAnsiText(detailBuffer, commandLinePointer);
-            AppendWideText(detailBuffer, L" show=");
-            AppendUnsignedText(detailBuffer, showCommand);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Kernel32", L"WinExec", resultValue > 31 ? 0 : resultValue, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
-            return resultValue;
+            // WinExec本身不返回进程句柄；原调用中的真实创建仍须进入既有强身份/启动接续链。
+            return ObserveCallbackBoundary([] {}, [&] { return g_winExecOriginal(commandLinePointer, showCommand); },
+            [&](UINT resultValue, const ApiCallDuration& duration, DWORD, int) {
+                wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
+                AppendWideText(detailBuffer, L"cmd=");
+                AppendAnsiText(detailBuffer, commandLinePointer);
+                AppendWideText(detailBuffer, L" show=");
+                AppendUnsignedText(detailBuffer, showCommand);
+                SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Kernel32", L"WinExec", resultValue > 31 ? 0 : resultValue, detailBuffer, true, ApiReturnBits(resultValue), duration);
+            });
         }
 
         BOOL WINAPI HookedShellExecuteExW(SHELLEXECUTEINFOW* executeInfoPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_shellExecuteExWOriginal(executeInfoPointer); }
-            const auto callClock = BeginApiCallClock();
-            const BOOL resultValue = g_shellExecuteExWOriginal(executeInfoPointer);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            return ObserveCallbackBoundary([] {}, [&] { return g_shellExecuteExWOriginal(executeInfoPointer); },
+            [&](BOOL resultValue, const ApiCallDuration& duration, DWORD lastError, int) {
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"file=");
             AppendWideText(detailBuffer, executeInfoPointer != nullptr ? executeInfoPointer->lpFile : nullptr);
@@ -3303,18 +5234,13 @@ namespace apimon
             AppendWideText(detailBuffer, L" process=");
             AppendHexText(detailBuffer, executeInfoPointer != nullptr ? reinterpret_cast<std::uint64_t>(executeInfoPointer->hProcess) : 0);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Shell32", L"ShellExecuteExW", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
-            return resultValue;
+            });
         }
 
         BOOL WINAPI HookedShellExecuteExA(SHELLEXECUTEINFOA* executeInfoPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_shellExecuteExAOriginal(executeInfoPointer); }
-            const auto callClock = BeginApiCallClock();
-            const BOOL resultValue = g_shellExecuteExAOriginal(executeInfoPointer);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            return ObserveCallbackBoundary([] {}, [&] { return g_shellExecuteExAOriginal(executeInfoPointer); },
+            [&](BOOL resultValue, const ApiCallDuration& duration, DWORD lastError, int) {
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"file=");
             AppendAnsiText(detailBuffer, executeInfoPointer != nullptr ? executeInfoPointer->lpFile : nullptr);
@@ -3325,8 +5251,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" process=");
             AppendHexText(detailBuffer, executeInfoPointer != nullptr ? reinterpret_cast<std::uint64_t>(executeInfoPointer->hProcess) : 0);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Shell32", L"ShellExecuteExA", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
-            return resultValue;
+            });
         }
 
 
@@ -3340,11 +5265,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regOpenKeyWOriginal(rootKey, subKeyPointer, resultKeyPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegOpenDetail(detailBuffer, rootKey, subKeyPointer, 0);
             APIMON_REG_SEND(L"RegOpenKeyW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3355,11 +5280,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regOpenKeyAOriginal(rootKey, subKeyPointer, resultKeyPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegOpenDetailA(detailBuffer, rootKey, subKeyPointer, 0);
             APIMON_REG_SEND(L"RegOpenKeyA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3370,11 +5295,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regOpenKeyExWOriginal(rootKey, subKeyPointer, optionsValue, samDesired, resultKeyPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegOpenDetail(detailBuffer, rootKey, subKeyPointer, samDesired);
             APIMON_REG_SEND(L"RegOpenKeyExW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3385,11 +5310,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regOpenKeyExAOriginal(rootKey, subKeyPointer, optionsValue, samDesired, resultKeyPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegOpenDetailA(detailBuffer, rootKey, subKeyPointer, samDesired);
             APIMON_REG_SEND(L"RegOpenKeyExA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3400,11 +5325,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regCreateKeyWOriginal(rootKey, subKeyPointer, resultKeyPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegCreateDetail(detailBuffer, rootKey, subKeyPointer, 0, 0);
             APIMON_REG_SEND(L"RegCreateKeyW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3415,11 +5340,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regCreateKeyAOriginal(rootKey, subKeyPointer, resultKeyPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegCreateDetailA(detailBuffer, rootKey, subKeyPointer, 0, 0);
             APIMON_REG_SEND(L"RegCreateKeyA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3430,11 +5355,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regCreateKeyExWOriginal(rootKey, subKeyPointer, reservedValue, classPointer, optionsValue, samDesired, securityAttributes, resultKeyPointer, dispositionPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegCreateDetail(detailBuffer, rootKey, subKeyPointer, optionsValue, dispositionPointer != nullptr ? *dispositionPointer : 0);
             APIMON_REG_SEND(L"RegCreateKeyExW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3445,11 +5370,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regCreateKeyExAOriginal(rootKey, subKeyPointer, reservedValue, classPointer, optionsValue, samDesired, securityAttributes, resultKeyPointer, dispositionPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegCreateDetailA(detailBuffer, rootKey, subKeyPointer, optionsValue, dispositionPointer != nullptr ? *dispositionPointer : 0);
             APIMON_REG_SEND(L"RegCreateKeyExA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3460,11 +5385,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regQueryValueExWOriginal(keyHandle, valueNamePointer, reservedPointer, typePointer, dataPointer, dataSizePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegValueDetail(detailBuffer, L"hkey=", keyHandle, valueNamePointer, typePointer != nullptr ? *typePointer : 0, dataSizePointer != nullptr ? *dataSizePointer : 0);
             APIMON_REG_SEND(L"RegQueryValueExW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3475,11 +5400,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regQueryValueExAOriginal(keyHandle, valueNamePointer, reservedPointer, typePointer, dataPointer, dataSizePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegValueDetailA(detailBuffer, L"hkey=", keyHandle, valueNamePointer, typePointer != nullptr ? *typePointer : 0, dataSizePointer != nullptr ? *dataSizePointer : 0);
             APIMON_REG_SEND(L"RegQueryValueExA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3490,11 +5415,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regGetValueWOriginal(keyHandle, subKeyPointer, valueNamePointer, flagsValue, typePointer, dataPointer, dataSizePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegGetValueDetail(detailBuffer, keyHandle, subKeyPointer, valueNamePointer, flagsValue, typePointer != nullptr ? *typePointer : 0, dataSizePointer != nullptr ? *dataSizePointer : 0);
             APIMON_REG_SEND(L"RegGetValueW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3505,11 +5430,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regGetValueAOriginal(keyHandle, subKeyPointer, valueNamePointer, flagsValue, typePointer, dataPointer, dataSizePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegGetValueDetailA(detailBuffer, keyHandle, subKeyPointer, valueNamePointer, flagsValue, typePointer != nullptr ? *typePointer : 0, dataSizePointer != nullptr ? *dataSizePointer : 0);
             APIMON_REG_SEND(L"RegGetValueA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3520,11 +5445,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regSetValueExWOriginal(keyHandle, valueNamePointer, reservedValue, typeValue, dataPointer, dataSize);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegSetValueDetail(detailBuffer, keyHandle, valueNamePointer, typeValue, dataSize);
             APIMON_REG_SEND(L"RegSetValueExW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3535,11 +5460,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regSetValueExAOriginal(keyHandle, valueNamePointer, reservedValue, typeValue, dataPointer, dataSize);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegSetValueDetailA(detailBuffer, keyHandle, valueNamePointer, typeValue, dataSize);
             APIMON_REG_SEND(L"RegSetValueExA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3550,11 +5475,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regSetKeyValueWOriginal(keyHandle, subKeyPointer, valueNamePointer, typeValue, dataPointer, dataSize);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegGetValueDetail(detailBuffer, keyHandle, subKeyPointer, valueNamePointer, 0, typeValue, dataSize);
             APIMON_REG_SEND(L"RegSetKeyValueW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3565,11 +5490,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regSetKeyValueAOriginal(keyHandle, subKeyPointer, valueNamePointer, typeValue, dataPointer, dataSize);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegGetValueDetailA(detailBuffer, keyHandle, subKeyPointer, valueNamePointer, 0, typeValue, dataSize);
             APIMON_REG_SEND(L"RegSetKeyValueA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3580,11 +5505,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regDeleteValueWOriginal(keyHandle, valueNamePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegValueDetail(detailBuffer, L"hkey=", keyHandle, valueNamePointer, 0, 0);
             APIMON_REG_SEND(L"RegDeleteValueW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3595,11 +5520,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regDeleteValueAOriginal(keyHandle, valueNamePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegValueDetailA(detailBuffer, L"hkey=", keyHandle, valueNamePointer, 0, 0);
             APIMON_REG_SEND(L"RegDeleteValueA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3610,11 +5535,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regDeleteKeyWOriginal(rootKey, subKeyPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegSubKeyDetail(detailBuffer, rootKey, subKeyPointer, 0);
             APIMON_REG_SEND(L"RegDeleteKeyW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3625,11 +5550,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regDeleteKeyAOriginal(rootKey, subKeyPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegSubKeyDetailA(detailBuffer, rootKey, subKeyPointer, 0);
             APIMON_REG_SEND(L"RegDeleteKeyA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3640,11 +5565,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regDeleteKeyExWOriginal(rootKey, subKeyPointer, samDesired, reservedValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegSubKeyDetail(detailBuffer, rootKey, subKeyPointer, samDesired);
             APIMON_REG_SEND(L"RegDeleteKeyExW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3655,11 +5580,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regDeleteKeyExAOriginal(rootKey, subKeyPointer, samDesired, reservedValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegSubKeyDetailA(detailBuffer, rootKey, subKeyPointer, samDesired);
             APIMON_REG_SEND(L"RegDeleteKeyExA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3670,11 +5595,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regDeleteTreeWOriginal(rootKey, subKeyPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegSubKeyDetail(detailBuffer, rootKey, subKeyPointer, 0);
             APIMON_REG_SEND(L"RegDeleteTreeW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3685,11 +5610,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regDeleteTreeAOriginal(rootKey, subKeyPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegSubKeyDetailA(detailBuffer, rootKey, subKeyPointer, 0);
             APIMON_REG_SEND(L"RegDeleteTreeA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3700,13 +5625,13 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regCopyTreeWOriginal(rootKey, subKeyPointer, destKey);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegSubKeyDetail(detailBuffer, rootKey, subKeyPointer, 0);
             AppendWideText(detailBuffer, L" dest=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(destKey));
             APIMON_REG_SEND(L"RegCopyTreeW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3717,13 +5642,13 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regCopyTreeAOriginal(rootKey, subKeyPointer, destKey);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegSubKeyDetailA(detailBuffer, rootKey, subKeyPointer, 0);
             AppendWideText(detailBuffer, L" dest=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(destKey));
             APIMON_REG_SEND(L"RegCopyTreeA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3734,13 +5659,13 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regLoadKeyWOriginal(rootKey, subKeyPointer, fileNamePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegSubKeyDetail(detailBuffer, rootKey, subKeyPointer, 0);
             AppendWideText(detailBuffer, L" file=");
             AppendWideText(detailBuffer, fileNamePointer);
             APIMON_REG_SEND(L"RegLoadKeyW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3751,13 +5676,13 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regLoadKeyAOriginal(rootKey, subKeyPointer, fileNamePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegSubKeyDetailA(detailBuffer, rootKey, subKeyPointer, 0);
             AppendWideText(detailBuffer, L" file=");
             AppendAnsiText(detailBuffer, fileNamePointer);
             APIMON_REG_SEND(L"RegLoadKeyA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3768,14 +5693,14 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regSaveKeyWOriginal(keyHandle, fileNamePointer, securityAttributesPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"hkey=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(keyHandle));
             AppendWideText(detailBuffer, L" file=");
             AppendWideText(detailBuffer, fileNamePointer);
             APIMON_REG_SEND(L"RegSaveKeyW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3786,14 +5711,14 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regSaveKeyAOriginal(keyHandle, fileNamePointer, securityAttributesPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"hkey=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(keyHandle));
             AppendWideText(detailBuffer, L" file=");
             AppendAnsiText(detailBuffer, fileNamePointer);
             APIMON_REG_SEND(L"RegSaveKeyA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3804,7 +5729,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regRenameKeyOriginal(keyHandle, subKeyPointer, newNamePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"hkey=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(keyHandle));
@@ -3813,7 +5738,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" new=");
             AppendWideText(detailBuffer, newNamePointer);
             APIMON_REG_SEND(L"RegRenameKey", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3824,11 +5749,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regEnumKeyExWOriginal(keyHandle, indexValue, namePointer, nameLengthPointer, reservedPointer, classPointer, classLengthPointer, lastWriteTimePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegEnumKeyDetail(detailBuffer, keyHandle, indexValue, statusValue == ERROR_SUCCESS ? namePointer : nullptr, statusValue == ERROR_SUCCESS && nameLengthPointer != nullptr ? *nameLengthPointer : 0);
             APIMON_REG_SEND(L"RegEnumKeyExW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3839,11 +5764,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regEnumKeyExAOriginal(keyHandle, indexValue, namePointer, nameLengthPointer, reservedPointer, classPointer, classLengthPointer, lastWriteTimePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegEnumKeyDetailA(detailBuffer, keyHandle, indexValue, statusValue == ERROR_SUCCESS ? namePointer : nullptr, statusValue == ERROR_SUCCESS && nameLengthPointer != nullptr ? *nameLengthPointer : 0);
             APIMON_REG_SEND(L"RegEnumKeyExA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3854,13 +5779,13 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regEnumValueWOriginal(keyHandle, indexValue, valueNamePointer, valueNameLengthPointer, reservedPointer, typePointer, dataPointer, dataSizePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegValueDetail(detailBuffer, L"hkey=", keyHandle, statusValue == ERROR_SUCCESS ? valueNamePointer : nullptr, typePointer != nullptr ? *typePointer : 0, dataSizePointer != nullptr ? *dataSizePointer : 0);
             AppendWideText(detailBuffer, L" index=");
             AppendUnsignedText(detailBuffer, indexValue);
             APIMON_REG_SEND(L"RegEnumValueW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3871,13 +5796,13 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regEnumValueAOriginal(keyHandle, indexValue, valueNamePointer, valueNameLengthPointer, reservedPointer, typePointer, dataPointer, dataSizePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegValueDetailA(detailBuffer, L"hkey=", keyHandle, statusValue == ERROR_SUCCESS ? valueNamePointer : nullptr, typePointer != nullptr ? *typePointer : 0, dataSizePointer != nullptr ? *dataSizePointer : 0);
             AppendWideText(detailBuffer, L" index=");
             AppendUnsignedText(detailBuffer, indexValue);
             APIMON_REG_SEND(L"RegEnumValueA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3888,12 +5813,12 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regCloseKeyOriginal(keyHandle);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"hkey=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(keyHandle));
             APIMON_REG_SEND(L"RegCloseKey", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3924,7 +5849,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regQueryInfoKeyWOriginal(keyHandle, classPointer, classLengthPointer, reservedPointer, subKeyCountPointer, maxSubKeyLengthPointer, maxClassLengthPointer, valueCountPointer, maxValueNameLengthPointer, maxValueLengthPointer, securityDescriptorLengthPointer, lastWriteTimePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"hkey=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(keyHandle));
@@ -3933,7 +5858,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" values=");
             AppendUnsignedText(detailBuffer, valueCountPointer != nullptr ? *valueCountPointer : 0);
             APIMON_REG_SEND(L"RegQueryInfoKeyW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3964,7 +5889,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regQueryInfoKeyAOriginal(keyHandle, classPointer, classLengthPointer, reservedPointer, subKeyCountPointer, maxSubKeyLengthPointer, maxClassLengthPointer, valueCountPointer, maxValueNameLengthPointer, maxValueLengthPointer, securityDescriptorLengthPointer, lastWriteTimePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"hkey=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(keyHandle));
@@ -3973,7 +5898,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" values=");
             AppendUnsignedText(detailBuffer, valueCountPointer != nullptr ? *valueCountPointer : 0);
             APIMON_REG_SEND(L"RegQueryInfoKeyA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -3988,12 +5913,12 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regFlushKeyOriginal(keyHandle);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"hkey=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(keyHandle));
             APIMON_REG_SEND(L"RegFlushKey", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -4008,13 +5933,13 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regDeleteKeyValueWOriginal(keyHandle, subKeyPointer, valueNamePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegValueDetail(detailBuffer, L"hkey=", keyHandle, valueNamePointer, 0, 0);
             AppendWideText(detailBuffer, L" sub=");
             AppendWideText(detailBuffer, subKeyPointer);
             APIMON_REG_SEND(L"RegDeleteKeyValueW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -4029,13 +5954,13 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regDeleteKeyValueAOriginal(keyHandle, subKeyPointer, valueNamePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildRegValueDetailA(detailBuffer, L"hkey=", keyHandle, valueNamePointer, 0, 0);
             AppendWideText(detailBuffer, L" sub=");
             AppendAnsiText(detailBuffer, subKeyPointer);
             APIMON_REG_SEND(L"RegDeleteKeyValueA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -4050,7 +5975,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regConnectRegistryWOriginal(machineNamePointer, rootKey, resultKeyPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"machine=");
             AppendWideText(detailBuffer, machineNamePointer);
@@ -4059,7 +5984,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" result=");
             AppendHexText(detailBuffer, resultKeyPointer != nullptr ? reinterpret_cast<std::uint64_t>(*resultKeyPointer) : 0);
             APIMON_REG_SEND(L"RegConnectRegistryW", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -4074,7 +5999,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const LSTATUS statusValue = g_regConnectRegistryAOriginal(machineNamePointer, rootKey, resultKeyPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"machine=");
             AppendAnsiText(detailBuffer, machineNamePointer);
@@ -4083,7 +6008,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" result=");
             AppendHexText(detailBuffer, resultKeyPointer != nullptr ? reinterpret_cast<std::uint64_t>(*resultKeyPointer) : 0);
             APIMON_REG_SEND(L"RegConnectRegistryA", statusValue, detailBuffer, duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -4792,174 +6717,812 @@ namespace apimon
             return statusValue;
         }
 
-        NTSTATUS NTAPI HookedNtCreateUserProcess(PHANDLE processHandlePointer, PHANDLE threadHandlePointer, ACCESS_MASK processDesiredAccess, ACCESS_MASK threadDesiredAccess, POBJECT_ATTRIBUTES processObjectAttributesPointer, POBJECT_ATTRIBUTES threadObjectAttributesPointer, ULONG processFlags, ULONG threadFlags, PVOID processParametersPointer, PVOID createInfoPointer, PVOID attributeListPointer)
+        // 输入同次已入原队列的ANPC1强字段，输出既有kind7入队诊断；不查输出指针或授予scope。
+        // 本重载只适用于NT创建wrapper，Win32重载和原44回调/AACR1调用链保持原样。
+        void FollowCreatedProcess(const Ksword::Evidence::ApiNativeProcessCreateFieldsV1& fields)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntCreateUserProcessOriginal(processHandlePointer, threadHandlePointer, processDesiredAccess, threadDesiredAccess, processObjectAttributesPointer, threadObjectAttributesPointer, processFlags, threadFlags, processParametersPointer, createInfoPointer, attributeListPointer); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ntCreateUserProcessOriginal(processHandlePointer, threadHandlePointer, processDesiredAccess, threadDesiredAccess, processObjectAttributesPointer, threadObjectAttributesPointer, processFlags, threadFlags, processParametersPointer, createInfoPointer, attributeListPointer);
-            const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"processAccess=");
-            AppendHexText(detailBuffer, processDesiredAccess);
-            AppendWideText(detailBuffer, L" threadAccess=");
-            AppendHexText(detailBuffer, threadDesiredAccess);
-            AppendWideText(detailBuffer, L" processFlags=");
-            AppendHexText(detailBuffer, processFlags);
-            AppendWideText(detailBuffer, L" threadFlags=");
-            AppendHexText(detailBuffer, threadFlags);
-            AppendWideText(detailBuffer, L" process=");
-            AppendHexText(detailBuffer, processHandlePointer != nullptr ? reinterpret_cast<std::uint64_t>(*processHandlePointer) : 0);
-            AppendWideText(detailBuffer, L" thread=");
-            AppendHexText(detailBuffer, threadHandlePointer != nullptr ? reinterpret_cast<std::uint64_t>(*threadHandlePointer) : 0);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"ntdll", L"NtCreateUserProcess", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            const auto& config = ActiveConfig(); // 复用当前采样唯一认证端点。
+            ks::winapi_monitor::TransferHandoffRequest request{}; // 同operationId/UTC及强身份的纯值请求。
+            if (StopRequested() || IsStopFlagPresent(config) || !CurrentThreadTracked() ||
+                config.transferHandoff.pipeName.empty() || !TryBuildApiNativeProcessCreateHandoff(fields, request))
+            {
+                return;
+            }
+            ks::winapi_monitor::TransferHandoffResponse response{}; // ACK仅表示原服务端入队，Ready仍由原worker证明。
+            const bool queued = ks::winapi_monitor::requestTransferHandoff(config.transferHandoff, request, response);
+            const DWORD error = queued ? ERROR_SUCCESS : ReadHookLastError(); // 只记录内部接续结果，外层恢复原API错误。
+            SendMonitorEvent(ks::winapi_monitor::EventCategory::Internal, L"Agent",
+                queued ? L"AutoFollowChildQueued" : L"AutoFollowChildFailed", error,
+                TrimDetail(L"childPid=" + std::to_wstring(fields.targetPid) +
+                    L" childCreation=" + std::to_wstring(fields.targetCreationFileTime) +
+                    L" operationId=" + std::to_wstring(fields.operationId) + L" phase=after-native-process-create"));
+        }
+
+        // 输入按原NT ABI转发一次；输出只由观察模块在成功后安全复制，返回原NTSTATUS及错误状态。
+        NTSTATUS NTAPI HookedNtCreateUserProcess(PHANDLE processHandlePointer, PHANDLE threadHandlePointer,
+            ACCESS_MASK processDesiredAccess, ACCESS_MASK threadDesiredAccess,
+            POBJECT_ATTRIBUTES processObjectAttributesPointer, POBJECT_ATTRIBUTES threadObjectAttributesPointer,
+            ULONG processFlags, ULONG threadFlags, PVOID processParametersPointer,
+            PVOID createInfoPointer, PVOID attributeListPointer)
+        {
+            const DWORD entryError = ReadHookLastError(); // 原函数应接收的入口错误。
+            const int entryWsa = ReadHookWsaError(); // 独立冻结WSA错误。
+            std::optional<ApiNativeProcessCreateObservation> observation; // 无资源析构，不跨原调用持guard。
+            std::optional<CreatedProcessStartupHold> startup; // 仅本wrapper实际增加的初始挂起；原NT挂起请求不消费。
+            ks::winapi_monitor::CallStackSnapshot stack{}; // 调用前栈沿原队列保存。
+            {
+                ScopedHookGuard guardValue; // 只包围调用前观察，旁路时不触碰其它外层栈。
+                if (!guardValue.bypass())
+                {
+                    startup.emplace((threadFlags & Ksword::Evidence::kNtInitialThreadCreateSuspended) ? CREATE_SUSPENDED : 0,
+                        processHandlePointer && threadHandlePointer && (threadDesiredAccess & THREAD_SUSPEND_RESUME));
+                    ApiNativeProcessCreateInput input{}; // 原输入、编号和UTC同次冻结。
+                    input.processOutput = processHandlePointer;
+                    input.threadOutput = threadHandlePointer;
+                    input.attributeList = attributeListPointer;
+                    input.processFlags = processFlags;
+                    input.threadFlags = threadFlags;
+                    input.monitorSuspended = startup->requested();
+                    input.processDesiredAccess = processDesiredAccess;
+                    input.threadDesiredAccess = threadDesiredAccess;
+                    input.operationId = NextCreatedProcessOperation();
+                    FILETIME requested{}; // 请求时刻与发送时刻分别保存。
+                    ::GetSystemTimePreciseAsFileTime(&requested);
+                    input.requestedUtc = (std::uint64_t(requested.dwHighDateTime) << 32) | requested.dwLowDateTime;
+                    input.entryLastError = entryError;
+                    input.entryWsaError = entryWsa;
+                    observation.emplace(input);
+                    stack = g_currentHookStack;
+                }
+            }
+            // guard已退出；计时及纯值MarkEntry之后恢复入口错误，再且仅调用原trampoline一次。
+            const auto callClock = observation ? BeginApiCallClock() : ApiCallClock{}; // 原调用前QPC。
+            if (observation)
+            {
+                observation->MarkEntry(static_cast<std::uint64_t>(callClock.start.QuadPart), callClock.valid);
+            }
+            WriteHookWsaError(entryWsa);
+            WriteHookLastError(entryError);
+            const NTSTATUS statusValue = g_ntCreateUserProcessOriginal(processHandlePointer, threadHandlePointer,
+                processDesiredAccess, threadDesiredAccess, processObjectAttributesPointer, threadObjectAttributesPointer,
+                processFlags, threadFlags | (startup && startup->requested() ?
+                    Ksword::Evidence::kNtInitialThreadCreateSuspended : 0),
+                processParametersPointer, createInfoPointer, attributeListPointer);
+            const DWORD returnedError = ReadHookLastError(); // 必须先于任何观察查询冻结原返回错误。
+            const int returnedWsa = ReadHookWsaError(); // 不以NTSTATUS替代WSA错误。
+            const auto returnClock = observation ? BeginApiCallClock() : ApiCallClock{}; // 身份查询前的返回QPC。
+            if (startup) startup->CompleteNative(statusValue, processHandlePointer, threadHandlePointer);
+            if (observation)
+            {
+                ApiNativeProcessCreateReturn returned{}; // 原NT返回与观察查询结果独立。
+                returned.ntStatus = statusValue;
+                returned.returnQpc = static_cast<std::uint64_t>(returnClock.start.QuadPart);
+                returned.returnQpcKnown = returnClock.valid;
+                returned.lastError = returnedError;
+                returned.wsaError = returnedWsa;
+                observation->Complete(returned);
+                ScopedHookGuard guardValue(false); // 仅包围返回后存包和既有认证交接。
+                if (!guardValue.bypass() && CategoryEnabled(ks::winapi_monitor::EventCategory::Process))
+                {
+                    g_currentHookStack = stack;
+                    const auto& fields = observation->fields(); // 存包和kind7消费同一不可变观察。
+                    ApiCallDuration duration{}; // 仅用两个已冻结QPC，不计身份查询时间。
+                    LARGE_INTEGER frequency{}; // 原计时频率，失败则耗时未知。
+                    if (callClock.valid && returnClock.valid && ::QueryPerformanceFrequency(&frequency) &&
+                        frequency.QuadPart > 0 && returnClock.start.QuadPart >= callClock.start.QuadPart)
+                    {
+                        const double ticks = static_cast<double>(returnClock.start.QuadPart - callClock.start.QuadPart) *
+                            10000000.0 / static_cast<double>(frequency.QuadPart); // 转换到100ns。
+                        if (ticks >= 0.0 && ticks < 18446744073709551616.0)
+                        {
+                            duration.ticks100ns = static_cast<std::uint64_t>(ticks);
+                            duration.valid = true;
+                        }
+                    }
+                    const bool stored = SendMonitorEventRawWithMetrics(ks::winapi_monitor::EventCategory::Process,
+                        L"ntdll", L"NtCreateUserProcess", statusValue, L"ANPC1 NtCreateUserProcess", true,
+                        ApiReturnBits(statusValue), duration.valid, duration.ticks100ns, 0,
+                        ks::winapi_monitor::EventResultKind::StatusCode, fields.operationId,
+                        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &fields); // 原队列先保存ANPC1。
+                    if (stored)
+                    {
+                        FollowCreatedProcess(fields); // 先入原队列，再进原kind7异步链；不提前声明Ready。
+                    }
+                }
+            }
+            WriteHookWsaError(returnedWsa);
+            WriteHookLastError(returnedError);
             return statusValue;
         }
 
-        NTSTATUS NTAPI HookedNtCreateProcessEx(PHANDLE processHandlePointer, ACCESS_MASK desiredAccess, POBJECT_ATTRIBUTES objectAttributesPointer, HANDLE parentProcessHandle, ULONG flagsValue, HANDLE sectionHandle, HANDLE debugPortHandle, HANDLE exceptionPortHandle, BOOLEAN inJob)
+        // legacy Process 的第五参数为原 BOOLEAN；八参数原样调用，不借用 Ex 的 Flags／InJob。
+        NTSTATUS NTAPI HookedNtCreateProcess(PHANDLE processHandlePointer, ACCESS_MASK desiredAccess,
+            POBJECT_ATTRIBUTES objectAttributesPointer, HANDLE parentProcessHandle, BOOLEAN inheritObjectTable,
+            HANDLE sectionHandle, HANDLE debugPortHandle, HANDLE exceptionPortHandle)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntCreateProcessExOriginal(processHandlePointer, desiredAccess, objectAttributesPointer, parentProcessHandle, flagsValue, sectionHandle, debugPortHandle, exceptionPortHandle, inJob); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ntCreateProcessExOriginal(processHandlePointer, desiredAccess, objectAttributesPointer, parentProcessHandle, flagsValue, sectionHandle, debugPortHandle, exceptionPortHandle, inJob);
-            const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"parent=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(parentProcessHandle));
-            AppendWideText(detailBuffer, L" access=");
-            AppendHexText(detailBuffer, desiredAccess);
-            AppendWideText(detailBuffer, L" flags=");
-            AppendHexText(detailBuffer, flagsValue);
-            AppendWideText(detailBuffer, L" process=");
-            AppendHexText(detailBuffer, processHandlePointer != nullptr ? reinterpret_cast<std::uint64_t>(*processHandlePointer) : 0);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"ntdll", L"NtCreateProcessEx", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            const DWORD entryError = ReadHookLastError(); // 任何观察之前冻结原入口错误。
+            const int entryWsa = ReadHookWsaError(); // WSA 错误独立保存。
+            std::optional<ApiNativeProcessCreateObservation> observation; // 不拥有原返回句柄。
+            ks::winapi_monitor::CallStackSnapshot stack{}; // 同次原调用栈。
+            {
+                ScopedHookGuard guardValue; // 仅保护调用前身份观察，不跨原创建调用。
+                if (!guardValue.bypass())
+                {
+                    ApiNativeProcessCreateInput input{}; // 只填写本 API 实有的输入参数。
+                    input.operation = Ksword::Evidence::ApiNativeProcessCreateOperation::NtCreateProcess;
+                    input.processOutput = processHandlePointer;
+                    input.parentProcess = parentProcessHandle;
+                    input.inheritObjectTable = inheritObjectTable; // 保存原字节，不转为 bool 或 Flags。
+                    input.processDesiredAccess = desiredAccess;
+                    input.operationId = NextCreatedProcessOperation();
+                    FILETIME requested{}; // 原请求 UTC，输出观察不补造请求时刻。
+                    ::GetSystemTimePreciseAsFileTime(&requested);
+                    input.requestedUtc = (std::uint64_t(requested.dwHighDateTime) << 32) | requested.dwLowDateTime;
+                    input.entryLastError = entryError;
+                    input.entryWsaError = entryWsa;
+                    observation.emplace(input);
+                    stack = g_currentHookStack;
+                }
+            }
+            const auto callClock = observation ? BeginApiCallClock() : ApiCallClock{}; // guard 退出后的原调用前 QPC。
+            if (observation)
+            {
+                observation->MarkEntry(static_cast<std::uint64_t>(callClock.start.QuadPart), callClock.valid);
+            }
+            WriteHookWsaError(entryWsa);
+            WriteHookLastError(entryError);
+            const NTSTATUS statusValue = g_ntCreateProcessOriginal(processHandlePointer, desiredAccess,
+                objectAttributesPointer, parentProcessHandle, inheritObjectTable, sectionHandle,
+                debugPortHandle, exceptionPortHandle); // 包括旁路路径，均只调用本 API 原函数一次。
+            const DWORD returnedError = ReadHookLastError(); // 先冻结原返回错误，再执行查询。
+            const int returnedWsa = ReadHookWsaError(); // 不按 NTSTATUS 重写。
+            const auto returnClock = observation ? BeginApiCallClock() : ApiCallClock{}; // 输出读取前 QPC。
+            if (observation)
+            {
+                ApiNativeProcessCreateReturn returned{}; // 原返回与观察结果分别保存。
+                returned.ntStatus = statusValue;
+                returned.returnQpc = static_cast<std::uint64_t>(returnClock.start.QuadPart);
+                returned.returnQpcKnown = returnClock.valid;
+                returned.lastError = returnedError;
+                returned.wsaError = returnedWsa;
+                observation->Complete(returned);
+                ScopedHookGuard guardValue(false); // 仅覆盖返回后存包和既有 kind7 请求。
+                if (!guardValue.bypass() && CategoryEnabled(ks::winapi_monitor::EventCategory::Process))
+                {
+                    g_currentHookStack = stack;
+                    const auto& fields = observation->fields(); // 原返回进程强身份；无初始线程。
+                    ApiCallDuration duration{}; // 只计算原调用两端，不含输出查询。
+                    LARGE_INTEGER frequency{}; // 查询失败则保留耗时未知。
+                    if (callClock.valid && returnClock.valid && ::QueryPerformanceFrequency(&frequency) &&
+                        frequency.QuadPart > 0 && returnClock.start.QuadPart >= callClock.start.QuadPart)
+                    {
+                        const double ticks = static_cast<double>(returnClock.start.QuadPart - callClock.start.QuadPart) *
+                            10000000.0 / static_cast<double>(frequency.QuadPart);
+                        if (ticks >= 0.0 && ticks < 18446744073709551616.0)
+                        {
+                            duration.ticks100ns = static_cast<std::uint64_t>(ticks);
+                            duration.valid = true;
+                        }
+                    }
+                    const bool stored = SendMonitorEventRawWithMetrics(ks::winapi_monitor::EventCategory::Process,
+                        L"ntdll", L"NtCreateProcess", statusValue, L"ANPC1 NtCreateProcess", true,
+                        ApiReturnBits(statusValue), duration.valid, duration.ticks100ns, 0,
+                        ks::winapi_monitor::EventResultKind::StatusCode, fields.operationId,
+                        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &fields);
+                    if (stored)
+                    {
+                        FollowCreatedProcess(fields); // 先入原队列；不授 Cold、Ready 或执行资格。
+                    }
+                }
+            }
+            WriteHookWsaError(returnedWsa);
+            WriteHookLastError(returnedError);
             return statusValue;
         }
 
+        // 输入ProcessEx原参数，输出原NTSTATUS；没有初始线程，不借用UserProcess或Win32标志域。
+        NTSTATUS NTAPI HookedNtCreateProcessEx(PHANDLE processHandlePointer, ACCESS_MASK desiredAccess,
+            POBJECT_ATTRIBUTES objectAttributesPointer, HANDLE parentProcessHandle, ULONG flagsValue,
+            HANDLE sectionHandle, HANDLE debugPortHandle, HANDLE exceptionPortHandle, BOOLEAN inJob)
+        {
+            const DWORD entryError = ReadHookLastError(); // 原入口LastError。
+            const int entryWsa = ReadHookWsaError(); // 原入口WSA错误。
+            std::optional<ApiNativeProcessCreateObservation> observation; // 无自有句柄和持久guard。
+            ks::winapi_monitor::CallStackSnapshot stack{}; // 同次调用前栈。
+            {
+                ScopedHookGuard guardValue; // 调用前观察结束即退出。
+                if (!guardValue.bypass())
+                {
+                    ApiNativeProcessCreateInput input{}; // 只填写本API真实存在的进程输入。
+                    input.operation = Ksword::Evidence::ApiNativeProcessCreateOperation::NtCreateProcessEx;
+                    input.processOutput = processHandlePointer;
+                    input.parentProcess = parentProcessHandle;
+                    input.processFlags = flagsValue;
+                    input.processDesiredAccess = desiredAccess;
+                    input.operationId = NextCreatedProcessOperation();
+                    FILETIME requested{}; // 原请求UTC，不借后续发送时刻补造。
+                    ::GetSystemTimePreciseAsFileTime(&requested);
+                    input.requestedUtc = (std::uint64_t(requested.dwHighDateTime) << 32) | requested.dwLowDateTime;
+                    input.entryLastError = entryError;
+                    input.entryWsaError = entryWsa;
+                    observation.emplace(input);
+                    stack = g_currentHookStack;
+                }
+            }
+            const auto callClock = observation ? BeginApiCallClock() : ApiCallClock{}; // guard退出后的入口QPC。
+            if (observation)
+            {
+                observation->MarkEntry(static_cast<std::uint64_t>(callClock.start.QuadPart), callClock.valid);
+            }
+            WriteHookWsaError(entryWsa);
+            WriteHookLastError(entryError);
+            const NTSTATUS statusValue = g_ntCreateProcessExOriginal(processHandlePointer, desiredAccess,
+                objectAttributesPointer, parentProcessHandle, flagsValue, sectionHandle, debugPortHandle,
+                exceptionPortHandle, inJob); // 任何路径均只调用一次原函数。
+            const DWORD returnedError = ReadHookLastError(); // 原返回错误先冻结。
+            const int returnedWsa = ReadHookWsaError(); // 与NTSTATUS分别保存。
+            const auto returnClock = observation ? BeginApiCallClock() : ApiCallClock{}; // 输出查询前QPC。
+            if (observation)
+            {
+                ApiNativeProcessCreateReturn returned{}; // 原NTSTATUS成功零值保持原语义。
+                returned.ntStatus = statusValue;
+                returned.returnQpc = static_cast<std::uint64_t>(returnClock.start.QuadPart);
+                returned.returnQpcKnown = returnClock.valid;
+                returned.lastError = returnedError;
+                returned.wsaError = returnedWsa;
+                observation->Complete(returned);
+                ScopedHookGuard guardValue(false); // 返回后短guard，不跨原调用。
+                if (!guardValue.bypass() && CategoryEnabled(ks::winapi_monitor::EventCategory::Process))
+                {
+                    g_currentHookStack = stack;
+                    const auto& fields = observation->fields(); // 无线程的独立ANPC1纯值。
+                    ApiCallDuration duration{}; // 原调用耗时，不含输出观察。
+                    LARGE_INTEGER frequency{}; // QPC频率查询失败则不声明耗时。
+                    if (callClock.valid && returnClock.valid && ::QueryPerformanceFrequency(&frequency) &&
+                        frequency.QuadPart > 0 && returnClock.start.QuadPart >= callClock.start.QuadPart)
+                    {
+                        const double ticks = static_cast<double>(returnClock.start.QuadPart - callClock.start.QuadPart) *
+                            10000000.0 / static_cast<double>(frequency.QuadPart); // 100ns单位。
+                        if (ticks >= 0.0 && ticks < 18446744073709551616.0)
+                        {
+                            duration.ticks100ns = static_cast<std::uint64_t>(ticks);
+                            duration.valid = true;
+                        }
+                    }
+                    const bool stored = SendMonitorEventRawWithMetrics(ks::winapi_monitor::EventCategory::Process,
+                        L"ntdll", L"NtCreateProcessEx", statusValue, L"ANPC1 NtCreateProcessEx", true,
+                        ApiReturnBits(statusValue), duration.valid, duration.ticks100ns, 0,
+                        ks::winapi_monitor::EventResultKind::StatusCode, fields.operationId,
+                        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &fields); // 先成功进入原队列。
+                    if (stored)
+                    {
+                        FollowCreatedProcess(fields); // ProcessEx普通kind7，没有初始线程或Cold语义。
+                    }
+                }
+            }
+            WriteHookWsaError(returnedWsa);
+            WriteHookLastError(returnedError);
+            return statusValue;
+        }
+
+        // 旧 NtCreateThread 使用八参数 ABI；CONTEXT/INITIAL_TEB 是原输入，不是 start routine。
+        // 仅本架构 CONTROL 的请求初始 IP 进入既有 ThreadCreate 交接；不改写或另建目标栈。
+        NTSTATUS NTAPI HookedNtCreateThread(PHANDLE threadHandlePointer, ACCESS_MASK desiredAccess,
+            POBJECT_ATTRIBUTES objectAttributesPointer, HANDLE processHandle, PKS_CLIENT_ID clientIdPointer,
+            PCONTEXT contextPointer, PVOID initialTebPointer, BOOLEAN createSuspended)
+        {
+            const DWORD entryError = ReadHookLastError(); // 任何观察及 guard 之前的原入口状态。
+            const int entryWsa = ReadHookWsaError(); // WSA 状态独立保存，不借用 Win32 错误。
+            ScopedHookGuard guardValue; // 嵌套内部调用只保留外层；不把 Ex/RTL 原包算成本入口。
+            if (guardValue.bypass())
+            {
+                WriteHookWsaError(entryWsa);
+                WriteHookLastError(entryError);
+                return g_ntCreateThreadOriginal(threadHandlePointer, desiredAccess, objectAttributesPointer,
+                    processHandle, clientIdPointer, contextPointer, initialTebPointer, createSuspended);
+            }
+            const auto requestedIp = ReadLegacyThreadInitialIp(contextPointer); // 安全读取请求，不把指针地址当入口。
+            ApiInjectionObservation observation(Ksword::Evidence::ApiInjectionOperation::ThreadCreate,
+                processHandle, requestedIp, 0); // 原进程句柄提供强目标，未知 IP 不阻止返回身份观察。
+            std::uint64_t handoffOperationId = 0; // 只有真实交接请求才获得同操作关联号。
+            if (requestedIp)
+            {
+                PrepareTransferExecution(observation.fields().targetPid, observation.fields().targetCreationFileTime,
+                    requestedIp, ks::winapi_monitor::TransferHandoffKind::ThreadCreate,
+                    nullptr, &handoffOperationId); // 复用原 owner 准入、保存和继续路径。
+            }
+            const auto callClock = BeginApiCallClock(); // 计时不包括前面的交接准备。
+            observation.MarkEntry();
+            WriteHookWsaError(entryWsa);
+            WriteHookLastError(entryError);
+            const NTSTATUS statusValue = g_ntCreateThreadOriginal(threadHandlePointer, desiredAccess,
+                objectAttributesPointer, processHandle, clientIdPointer, contextPointer,
+                initialTebPointer, createSuspended); // 原八参和 BOOLEAN 字节不变，只调用原入口一次。
+            const DWORD returnedError = ReadHookLastError(); // 先保存原返回，之后才查询计时与输出身份。
+            const int returnedWsa = ReadHookWsaError();
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock);
+            HANDLE returnedThread = nullptr; // 只读本次 NT 成功且可读的原输出句柄。
+            KS_CLIENT_ID clientId{}; // 原 CLIENT_ID 的两个 HANDLE 只作本次独立核对。
+            const bool succeeded = NT_SUCCESS(statusValue);
+            const bool handleKnown = succeeded && TrySafeIoValue(threadHandlePointer, &returnedThread);
+            const bool clientIdKnown = succeeded && clientIdPointer && TrySafeIoValue(clientIdPointer, &clientId);
+            observation.CompleteThread(handleKnown, returnedThread); // 失败绝不查询陈旧输出。
+            auto fields = observation.fields(); // 降级只影响本次 AAIP1，不修改任何原参数或输出。
+            if (!requestedIp) fields.flags &= ~static_cast<std::uint64_t>(Ksword::Evidence::ApiInjectionStartAddress);
+            if (clientIdPointer && (!clientIdKnown ||
+                reinterpret_cast<std::uintptr_t>(clientId.UniqueProcess) != fields.targetPid ||
+                reinterpret_cast<std::uintptr_t>(clientId.UniqueThread) != fields.targetTid))
+            {
+                fields.flags &= ~static_cast<std::uint64_t>(Ksword::Evidence::ApiInjectionThreadIdentity);
+                fields.targetTid = 0;
+                fields.targetThreadCreationFileTime = 0; // 矛盾/不可读 CLIENT_ID 不补造返回线程身份。
+            }
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"NtCreateThread",
+                statusValue, L"", true, ApiReturnBits(statusValue), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode, &fields);
+            WriteHookWsaError(returnedWsa);
+            WriteHookLastError(returnedError);
+            return statusValue;
+        }
+
+        // RtlCreateUserThread输入按系统ABI原样转发：ZeroBits为ULONG，两个栈大小为按值SIZE_T。
+        // 输出仅在NT成功后安全读取；返回句柄提供强线程身份，CLIENT_ID只作同次输出核对。
+        NTSTATUS NTAPI HookedRtlCreateUserThread(HANDLE processHandle, PSECURITY_DESCRIPTOR securityDescriptorPointer,
+            BOOLEAN createSuspended, ULONG zeroBits, SIZE_T maximumStackSize, SIZE_T committedStackSize,
+            PVOID startRoutinePointer, PVOID argumentPointer, PHANDLE threadHandlePointer, PKS_CLIENT_ID clientIdPointer)
+        {
+            const DWORD entryError = ReadHookLastError(); // 观察及guard之前保存原API应接收的错误状态。
+            ScopedHookGuard guardValue; // 包含内部Nt创建入口，最外层只产生本次RTL原包。
+            if (guardValue.bypass())
+            {
+                WriteHookLastError(entryError);
+                return g_rtlCreateUserThreadOriginal(processHandle, securityDescriptorPointer, createSuspended,
+                    zeroBits, maximumStackSize, committedStackSize, startRoutinePointer, argumentPointer,
+                    threadHandlePointer, clientIdPointer);
+            }
+            ApiInjectionObservation observation(Ksword::Evidence::ApiInjectionOperation::ThreadCreate,
+                processHandle, reinterpret_cast<std::uintptr_t>(startRoutinePointer), 0); // 原目标强实例和请求入口。
+            std::uint64_t handoffOperationId = 0; // 调用前交接与同次原返回共用现有操作号。
+            PrepareTransferExecution(observation.fields().targetPid, observation.fields().targetCreationFileTime,
+                observation.fields().startAddress, ks::winapi_monitor::TransferHandoffKind::ThreadCreate,
+                nullptr, &handoffOperationId); // 沿原返回前屏障，不自行授权、Published或Continue。
+            const auto callClock = BeginApiCallClock(); // 原API耗时不包含交接等待。
+            observation.MarkEntry();
+            WriteHookLastError(entryError);
+            const NTSTATUS statusValue = g_rtlCreateUserThreadOriginal(processHandle, securityDescriptorPointer,
+                createSuspended, zeroBits, maximumStackSize, committedStackSize, startRoutinePointer,
+                argumentPointer, threadHandlePointer, clientIdPointer); // 原API仅调用一次，不替换可选输出指针。
+            const DWORD lastError = ReadHookLastError(); // 原返回错误先冻结，输出查询完成后恢复。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock);
+            HANDLE returnedThread = nullptr; // 只接受本次成功且可安全读取的原返回句柄。
+            KS_CLIENT_ID clientId{}; // 与本架构CLIENT_ID布局相同的两个HANDLE，保留真实输出位模式。
+            const bool succeeded = NT_SUCCESS(statusValue);
+            const bool handleKnown = succeeded && TrySafeIoValue(threadHandlePointer, &returnedThread);
+            const bool clientIdKnown = succeeded && clientIdPointer && TrySafeIoValue(clientIdPointer, &clientId);
+            observation.CompleteThread(handleKnown, returnedThread); // 失败或未采句柄不查询陈旧输出。
+            auto fields = observation.fields(); // 仅本调用副本允许降级，保留前后身份和原请求不变。
+            if (clientIdPointer && (!clientIdKnown ||
+                reinterpret_cast<std::uintptr_t>(clientId.UniqueProcess) != fields.targetPid ||
+                reinterpret_cast<std::uintptr_t>(clientId.UniqueThread) != fields.targetTid))
+            {
+                fields.flags &= ~static_cast<std::uint64_t>(Ksword::Evidence::ApiInjectionThreadIdentity);
+                fields.targetTid = 0;
+                fields.targetThreadCreationFileTime = 0; // 可选输出矛盾或不可读，不补造强线程身份。
+            }
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"RtlCreateUserThread",
+                statusValue, L"", true, ApiReturnBits(statusValue), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode, &fields);
+            WriteHookLastError(lastError);
+            return statusValue;
+        }
+
+        // HookedNtCreateThreadEx：保留全部原参数/返回；processHandle/startRoutinePointer 为原请求目标。
+        // threadHandlePointer 仅在 NT_SUCCESS 后安全读取，返回线程身份不证明执行。
         NTSTATUS NTAPI HookedNtCreateThreadEx(PHANDLE threadHandlePointer, ACCESS_MASK desiredAccess, POBJECT_ATTRIBUTES objectAttributesPointer, HANDLE processHandle, PVOID startRoutinePointer, PVOID argumentPointer, ULONG createFlags, SIZE_T zeroBits, SIZE_T stackSize, SIZE_T maximumStackSize, PVOID attributeListPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntCreateThreadExOriginal(threadHandlePointer, desiredAccess, objectAttributesPointer, processHandle, startRoutinePointer, argumentPointer, createFlags, zeroBits, stackSize, maximumStackSize, attributeListPointer); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ntCreateThreadExOriginal(threadHandlePointer, desiredAccess, objectAttributesPointer, processHandle, startRoutinePointer, argumentPointer, createFlags, zeroBits, stackSize, maximumStackSize, attributeListPointer);
-            const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"process=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(processHandle));
-            AppendWideText(detailBuffer, L" start=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(startRoutinePointer));
-            AppendWideText(detailBuffer, L" arg=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(argumentPointer));
-            AppendWideText(detailBuffer, L" flags=");
-            AppendHexText(detailBuffer, createFlags);
-            AppendWideText(detailBuffer, L" thread=");
-            AppendHexText(detailBuffer, threadHandlePointer != nullptr ? reinterpret_cast<std::uint64_t>(*threadHandlePointer) : 0);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"NtCreateThreadEx", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            ScopedHookGuard guardValue; // 防止采集查询及嵌套调用重复进入。
+            if (guardValue.bypass()) {
+                return g_ntCreateThreadExOriginal(threadHandlePointer, desiredAccess, objectAttributesPointer, processHandle, startRoutinePointer, argumentPointer, createFlags, zeroBits, stackSize, maximumStackSize, attributeListPointer);
+            }
+            // observation：原目标身份、请求入口与成功返回线程身份。
+            ApiInjectionObservation observation(Ksword::Evidence::ApiInjectionOperation::ThreadCreate,
+                processHandle, reinterpret_cast<std::uintptr_t>(startRoutinePointer), 0);
+            std::uint64_t handoffOperationId = 0;
+            PrepareTransferExecution(observation.fields().targetPid, observation.fields().targetCreationFileTime,
+                observation.fields().startAddress, ks::winapi_monitor::TransferHandoffKind::ThreadCreate,
+                nullptr, &handoffOperationId);
+            const auto callClock = BeginApiCallClock(); // 原调用计时起点。
+            observation.MarkEntry();
+            const NTSTATUS statusValue = g_ntCreateThreadExOriginal(threadHandlePointer, desiredAccess, objectAttributesPointer, processHandle, startRoutinePointer, argumentPointer, createFlags, zeroBits, stackSize, maximumStackSize, attributeListPointer); // 原 NTSTATUS。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原调用耗时。
+            const DWORD lastError = ReadHookLastError(); // 保留原调用实际留下的 LastError。
+            observation.CompleteThreadOutput(NT_SUCCESS(statusValue), threadHandlePointer);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"NtCreateThreadEx",
+                statusValue, L"", true, ApiReturnBits(statusValue), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode, &observation.fields());
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
+        // Allocate：原输入先冻结，原调用仅执行一次，成功后分别安全读取真实base/size。
         NTSTATUS NTAPI HookedNtAllocateVirtualMemory(HANDLE processHandle, PVOID* baseAddressPointer, ULONG_PTR zeroBits, PSIZE_T regionSizePointer, ULONG allocationType, ULONG protectValue)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntAllocateVirtualMemoryOriginal(processHandle, baseAddressPointer, zeroBits, regionSizePointer, allocationType, protectValue); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ntAllocateVirtualMemoryOriginal(processHandle, baseAddressPointer, zeroBits, regionSizePointer, allocationType, protectValue);
-            const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            BuildRemoteMemoryDetail(detailBuffer, processHandle, baseAddressPointer != nullptr ? *baseAddressPointer : nullptr, regionSizePointer != nullptr ? static_cast<std::uint64_t>(*regionSizePointer) : 0, allocationType, protectValue);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtAllocateVirtualMemory", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            ScopedHookGuard guardValue; // 避免观察查询递归。
+            if (guardValue.bypass()) {
+                return g_ntAllocateVirtualMemoryOriginal(processHandle, baseAddressPointer, zeroBits, regionSizePointer, allocationType, protectValue);
+            }
+            ApiMemoryLifecycleObservation observation(Ksword::Evidence::ApiMemoryOperation::Allocate,
+                processHandle, baseAddressPointer, regionSizePointer, allocationType, protectValue); // 原输入和强实例。
+            const auto callClock = BeginApiCallClock(); // 原调用计时。
+            observation.MarkEntry();
+            const NTSTATUS statusValue = g_ntAllocateVirtualMemoryOriginal(processHandle, baseAddressPointer, zeroBits, regionSizePointer, allocationType, protectValue); // 原返回。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原调用耗时。
+            const DWORD lastError = ReadHookLastError(); // 恢复调用方LastError。
+            observation.Complete(statusValue, baseAddressPointer, regionSizePointer);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtAllocateVirtualMemory",
+                statusValue, L"", true, ApiReturnBits(statusValue), duration, 0, NextTransferOperationId(),
+                ks::winapi_monitor::EventResultKind::StatusCode, nullptr, nullptr, nullptr, nullptr, &observation.fields());
+            if (NT_SUCCESS(statusValue))
+            {
+                PrepareObservedExecutableRegion(processHandle, observation.fields()); // 原系统调用成功后、返回前同步发现执行区域。
+            }
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
+        // Free：输入/成功输出分别冻结；实际返回零长度仍未知，不由请求size=0推算全区。
         NTSTATUS NTAPI HookedNtFreeVirtualMemory(HANDLE processHandle, PVOID* baseAddressPointer, PSIZE_T regionSizePointer, ULONG freeType)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntFreeVirtualMemoryOriginal(processHandle, baseAddressPointer, regionSizePointer, freeType); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ntFreeVirtualMemoryOriginal(processHandle, baseAddressPointer, regionSizePointer, freeType);
-            const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            BuildRemoteMemoryDetail(detailBuffer, processHandle, baseAddressPointer != nullptr ? *baseAddressPointer : nullptr, regionSizePointer != nullptr ? static_cast<std::uint64_t>(*regionSizePointer) : 0, freeType, 0);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtFreeVirtualMemory", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            ScopedHookGuard guardValue; // 避免观察查询递归。
+            if (guardValue.bypass()) {
+                return g_ntFreeVirtualMemoryOriginal(processHandle, baseAddressPointer, regionSizePointer, freeType);
+            }
+            ApiMemoryLifecycleObservation observation(Ksword::Evidence::ApiMemoryOperation::Free,
+                processHandle, baseAddressPointer, regionSizePointer, freeType, 0); // 冻结调用前释放请求。
+            const auto callClock = BeginApiCallClock(); // 原调用计时。
+            observation.MarkEntry();
+            const NTSTATUS statusValue = g_ntFreeVirtualMemoryOriginal(processHandle, baseAddressPointer, regionSizePointer, freeType); // 原返回。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原调用耗时。
+            const DWORD lastError = ReadHookLastError(); // 恢复调用方LastError。
+            observation.Complete(statusValue, baseAddressPointer, regionSizePointer);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtFreeVirtualMemory",
+                statusValue, L"", true, ApiReturnBits(statusValue), duration, 0, NextTransferOperationId(),
+                ks::winapi_monitor::EventResultKind::StatusCode, nullptr, nullptr, nullptr, nullptr, &observation.fields());
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
+        // Protect：冻结输入和newProtect，成功后独立读取系统调整范围与oldProtection。
         NTSTATUS NTAPI HookedNtProtectVirtualMemory(HANDLE processHandle, PVOID* baseAddressPointer, PSIZE_T regionSizePointer, ULONG newProtect, PULONG oldProtectPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntProtectVirtualMemoryOriginal(processHandle, baseAddressPointer, regionSizePointer, newProtect, oldProtectPointer); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ntProtectVirtualMemoryOriginal(processHandle, baseAddressPointer, regionSizePointer, newProtect, oldProtectPointer);
-            const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            BuildRemoteMemoryDetail(detailBuffer, processHandle, baseAddressPointer != nullptr ? *baseAddressPointer : nullptr, regionSizePointer != nullptr ? static_cast<std::uint64_t>(*regionSizePointer) : 0, oldProtectPointer != nullptr ? *oldProtectPointer : 0, newProtect);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtProtectVirtualMemory", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            const DWORD entryError = ReadHookLastError();
+            ScopedHookGuard guardValue; // 避免观察查询递归。
+            if (guardValue.bypass()) {
+                WriteHookLastError(entryError);
+                return g_ntProtectVirtualMemoryOriginal(processHandle, baseAddressPointer, regionSizePointer, newProtect, oldProtectPointer);
+            }
+            ApiMemoryLifecycleObservation observation(Ksword::Evidence::ApiMemoryOperation::Protect,
+                processHandle, baseAddressPointer, regionSizePointer, 0, newProtect); // 原请求范围及保护。
+            const auto operationId = NextTransferOperationId();
+            ObservedImageProtectionCall protectionCall(processHandle, observation.fields(), operationId);
+            const auto callClock = BeginApiCallClock(); // 原调用计时。
+            WriteHookLastError(entryError);
+            observation.MarkEntry();
+            const NTSTATUS statusValue = g_ntProtectVirtualMemoryOriginal(processHandle, baseAddressPointer, regionSizePointer, newProtect, oldProtectPointer); // 原返回。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原调用耗时。
+            const DWORD lastError = ReadHookLastError(); // 恢复调用方LastError。
+            observation.Complete(statusValue, baseAddressPointer, regionSizePointer, oldProtectPointer);
+            protectionCall.Complete(NT_SUCCESS(statusValue), observation.fields());
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtProtectVirtualMemory",
+                statusValue, L"", true, ApiReturnBits(statusValue), duration, 0, operationId,
+                ks::winapi_monitor::EventResultKind::StatusCode, nullptr, nullptr, nullptr, nullptr, &observation.fields());
+            if (NT_SUCCESS(statusValue))
+            {
+                PrepareObservedExecutableRegion(processHandle, observation.fields()); // 复用安全回读，不解引用base/size输出指针。
+            }
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
+        // HookedNtWriteVirtualMemory：保留全部原参数；仅成功后安全读取 bytesWrittenPointer。
+        // processHandle/baseAddress/sizeValue 只定义请求，实际范围仍须原输出证据。
         NTSTATUS NTAPI HookedNtWriteVirtualMemory(HANDLE processHandle, PVOID baseAddress, PVOID bufferPointer, SIZE_T sizeValue, PSIZE_T bytesWrittenPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntWriteVirtualMemoryOriginal(processHandle, baseAddress, bufferPointer, sizeValue, bytesWrittenPointer); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ntWriteVirtualMemoryOriginal(processHandle, baseAddress, bufferPointer, sizeValue, bytesWrittenPointer);
-            const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            BuildRemoteMemoryDetail(detailBuffer, processHandle, baseAddress, static_cast<std::uint64_t>(sizeValue), 0, 0);
-            AppendWideText(detailBuffer, L" written=");
-            AppendUnsignedText(detailBuffer, bytesWrittenPointer != nullptr ? static_cast<unsigned long long>(*bytesWrittenPointer) : 0);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtWriteVirtualMemory", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            ScopedHookGuard guardValue; // 保护观察查询及嵌套原调用。
+            if (guardValue.bypass()) {
+                return g_ntWriteVirtualMemoryOriginal(processHandle, baseAddress, bufferPointer, sizeValue, bytesWrittenPointer);
+            }
+            // observation：本次写入的目标身份、请求和实际完成长度。
+            ApiInjectionObservation observation(Ksword::Evidence::ApiInjectionOperation::MemoryWrite,
+                processHandle, reinterpret_cast<std::uintptr_t>(baseAddress), sizeValue);
+            const auto writeOperationId = PrepareWriteObservation(observation.fields());
+            PrepareExecutableWrite(processHandle, observation.fields()); // 直接NT写入也经过调用前的同一屏障。
+            const auto callClock = BeginApiCallClock(); // 原调用计时起点。
+            observation.MarkEntry();
+            const NTSTATUS statusValue = g_ntWriteVirtualMemoryOriginal(processHandle, baseAddress, bufferPointer, sizeValue, bytesWrittenPointer); // 原 NTSTATUS。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原调用耗时。
+            const DWORD lastError = ReadHookLastError(); // 原调用实际留下的错误状态。
+            observation.CompleteWrite(NT_SUCCESS(statusValue), bytesWrittenPointer);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtWriteVirtualMemory",
+                statusValue, L"", true, ApiReturnBits(statusValue), duration,
+                0, writeOperationId, ks::winapi_monitor::EventResultKind::StatusCode, &observation.fields());
+            if (NT_SUCCESS(statusValue))
+            {
+                PrepareWrittenExecutableRegion(processHandle, observation.fields()); // 直接NT入口复用同一实际范围交接。
+            }
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
         NTSTATUS NTAPI HookedNtReadVirtualMemory(HANDLE processHandle, PVOID baseAddress, PVOID bufferPointer, SIZE_T sizeValue, PSIZE_T bytesReadPointer)
         {
+            const DWORD entryError = ReadHookLastError();
+            const int entryWsa = ReadHookWsaError();
             ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntReadVirtualMemoryOriginal(processHandle, baseAddress, bufferPointer, sizeValue, bytesReadPointer); }
+            if (guardValue.bypass()) {
+                WriteHookWsaError(entryWsa);
+                WriteHookLastError(entryError);
+                return g_ntReadVirtualMemoryOriginal(processHandle, baseAddress, bufferPointer, sizeValue, bytesReadPointer);
+            }
+            ApiMemoryReadObservation observation(processHandle, reinterpret_cast<std::uintptr_t>(baseAddress),
+                reinterpret_cast<std::uintptr_t>(bufferPointer), sizeValue);
             const auto callClock = BeginApiCallClock();
+            observation.MarkEntry();
+            WriteHookWsaError(entryWsa);
+            WriteHookLastError(entryError);
             const NTSTATUS statusValue = g_ntReadVirtualMemoryOriginal(processHandle, baseAddress, bufferPointer, sizeValue, bytesReadPointer);
+            const DWORD returnedError = ReadHookLastError();
+            const int returnedWsa = ReadHookWsaError();
+            observation.MarkReturn();
             const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            BuildRemoteMemoryDetail(detailBuffer, processHandle, baseAddress, static_cast<std::uint64_t>(sizeValue), 0, 0);
-            AppendWideText(detailBuffer, L" read=");
-            AppendUnsignedText(detailBuffer, bytesReadPointer != nullptr ? static_cast<unsigned long long>(*bytesReadPointer) : 0);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtReadVirtualMemory", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            observation.Complete(NT_SUCCESS(statusValue), bytesReadPointer);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtReadVirtualMemory",
+                statusValue, L"", true, ApiReturnBits(statusValue), duration,
+                0, 0, ks::winapi_monitor::EventResultKind::StatusCode,
+                nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &observation.fields());
+            WriteHookWsaError(returnedWsa);
+            WriteHookLastError(returnedError);
             return statusValue;
         }
 
-        NTSTATUS NTAPI HookedNtMapViewOfSection(HANDLE sectionHandle, HANDLE processHandle, PVOID* baseAddressPointer, ULONG_PTR zeroBits, SIZE_T commitSize, PLARGE_INTEGER sectionOffsetPointer, PSIZE_T viewSizePointer, DWORD inheritDisposition, ULONG allocationType, ULONG protectValue)
+        // wrapper传入原调用前后冻结的QPC，返回带有效位的100ns耗时；不包含身份查询、输出读取或handoff。
+        ApiCallDuration SectionMapReturnDuration(const ApiCallClock& enter, const ApiCallClock& returned)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntMapViewOfSectionOriginal(sectionHandle, processHandle, baseAddressPointer, zeroBits, commitSize, sectionOffsetPointer, viewSizePointer, inheritDisposition, allocationType, protectValue); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ntMapViewOfSectionOriginal(sectionHandle, processHandle, baseAddressPointer, zeroBits, commitSize, sectionOffsetPointer, viewSizePointer, inheritDisposition, allocationType, protectValue);
-            const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"section=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(sectionHandle));
-            AppendWideText(detailBuffer, L" process=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(processHandle));
-            AppendWideText(detailBuffer, L" base=");
-            AppendHexText(detailBuffer, baseAddressPointer != nullptr ? reinterpret_cast<std::uint64_t>(*baseAddressPointer) : 0);
-            AppendWideText(detailBuffer, L" size=");
-            AppendUnsignedText(detailBuffer, viewSizePointer != nullptr ? static_cast<unsigned long long>(*viewSizePointer) : 0);
-            AppendWideText(detailBuffer, L" protect=");
-            AppendHexText(detailBuffer, protectValue);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtMapViewOfSection", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            ApiCallDuration duration{}; // 只有两个原时点和频率都有效时才发布耗时，零耗时仍可有效。
+            if (!enter.valid || !returned.valid || enter.start.QuadPart < 0 ||
+                returned.start.QuadPart < enter.start.QuadPart) {
+                return duration;
+            }
+            ScopedInlineHookInternalBypass bypass; // 频率查询不递归进入业务Hook。
+            LARGE_INTEGER frequency{}; // 系统真实QPC频率，不采用固定采样周期估计。
+            if (::QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0) {
+                const double ticks = static_cast<double>(returned.start.QuadPart - enter.start.QuadPart) *
+                    10000000.0 / static_cast<double>(frequency.QuadPart); // 换算为100ns单位的原调用耗时。
+                if (ticks >= 0.0 && ticks < 18446744073709551616.0) {
+                    duration.ticks100ns = static_cast<std::uint64_t>(ticks);
+                    duration.valid = true;
+                }
+            }
+            return duration;
+        }
+
+        // 原成功AASM2已入原队列后才等待；ACK只确认同操作严格归档、原目的观察及发送范围，不授执行。
+        void ConfirmMappedProcessObservation(const ApiSectionMapReturnObservation& observation)
+        {
+            const auto& fields = observation.fields();
+            constexpr auto required = Ksword::Evidence::ApiSectionMapReturnActorIdentity |
+                Ksword::Evidence::ApiSectionMapReturnTargetIdentity | Ksword::Evidence::ApiSectionMapReturnTargetStable;
+            const auto& endpoint = ActiveConfig().transferHandoff;
+            if (endpoint.pipeName.empty() || (fields.flags & required) != required ||
+                !fields.returnValid || fields.ntStatus < 0 || !observation.operationId() ||
+                fields.targetPid <= 4 || fields.targetPid > MAXDWORD || fields.targetPid == GetCurrentProcessId() ||
+                !fields.targetCreationFileTime || !CurrentThreadTracked()) return;
+            ks::winapi_monitor::TransferHandoffRequest request{};
+            request.kind = static_cast<DWORD>(ks::winapi_monitor::TransferHandoffKind::SectionObservation);
+            request.targetPid = static_cast<DWORD>(fields.targetPid);
+            request.targetCreation = fields.targetCreationFileTime;
+            request.operationId = observation.operationId();
+            ks::winapi_monitor::TransferHandoffResponse response{};
+            const bool ready = ks::winapi_monitor::requestTransferHandoff(endpoint, request, response);
+            const DWORD error = ready ? ERROR_SUCCESS : ReadHookLastError();
+            wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{};
+            swprintf_s(detail, L"section-observation operation=%llu kind=%lu targetPid=%lu creation=%llu ready=%u error=%lu",
+                request.operationId, request.kind, request.targetPid, request.targetCreation, ready ? 1u : 0u, error);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ActionAnalyze", L"TransferHandoff",
+                error, detail, true, ready ? 1 : 0, ApiCallDuration{}, 0, request.operationId);
+        }
+
+        // 原Hook入口接收普通版十参数并原样调用original一次，返回原NTSTATUS；成功后分别读取三个真实输出槽。
+        // section/process为原输入柄，base/offset/size为原调用槽，其余ABI参数只透传，不重建输出或对象身份。
+        NTSTATUS NTAPI HookedNtMapViewOfSection(HANDLE sectionHandle, HANDLE processHandle,
+            PVOID* baseAddressPointer, ULONG_PTR zeroBits, SIZE_T commitSize, PLARGE_INTEGER sectionOffsetPointer,
+            PSIZE_T viewSizePointer, DWORD inheritDisposition, ULONG allocationType, ULONG protectValue)
+        {
+            const DWORD entryError = ReadHookLastError(); // 在任何新增guard/查询之前冻结入口Win32错误。
+            const int entryWsa = ReadHookWsaError(); // 独立冻结入口WSA错误，不拿它代替NTSTATUS。
+            NTSTATUS statusValue{}; // 唯一原调用的NT返回值。
+            DWORD lastError = entryError; // 唯一原调用返回后立即冻结的Win32错误。
+            int wsaError = entryWsa; // 唯一原调用返回后立即冻结的WSA错误。
+            {
+                ScopedHookGuard guardValue; // 先结束递归guard，再在最外层恢复原调用错误状态。
+                if (guardValue.bypass()) {
+                    WriteHookWsaError(entryWsa);
+                    WriteHookLastError(entryError);
+                    statusValue = g_ntMapViewOfSectionOriginal(sectionHandle, processHandle, baseAddressPointer,
+                        zeroBits, commitSize, sectionOffsetPointer, viewSizePointer, inheritDisposition, allocationType, protectValue);
+                    lastError = ReadHookLastError();
+                    wsaError = ReadHookWsaError();
+                } else {
+                    ApiSectionMapReturnInput input{}; // 只借用本次原调用参数槽，操作号来自既有共享空间。
+                    input.section = sectionHandle;
+                    input.process = processHandle;
+                    input.base = baseAddressPointer;
+                    input.offset = sectionOffsetPointer;
+                    input.size = viewSizePointer;
+                    input.protection = protectValue;
+                    input.operationId = NextTransferOperationId();
+                    input.entryLastError = entryError;
+                    input.entryWsaError = entryWsa;
+                    ApiSectionMapReturnObservation observation(input); // 调用前请求与独立目标身份的本次快照。
+                    auto reference = CaptureMonitorSectionReference(sectionHandle, input.operationId); // 同operation、原trampoline前pin；失败仍调用原API。
+                    const auto enter = BeginApiCallClock(); // 原调用进入QPC及查询有效位，合法零值不丢失。
+                    observation.MarkEntry(static_cast<std::uint64_t>(enter.start.QuadPart), enter.valid && enter.start.QuadPart >= 0);
+                    WriteHookWsaError(entryWsa);
+                    WriteHookLastError(entryError);
+                    statusValue = g_ntMapViewOfSectionOriginal(sectionHandle, processHandle, baseAddressPointer,
+                        zeroBits, commitSize, sectionOffsetPointer, viewSizePointer, inheritDisposition, allocationType, protectValue);
+                    lastError = ReadHookLastError();
+                    wsaError = ReadHookWsaError();
+                    const auto returned = BeginApiCallClock(); // 原返回QPC先于输出读取及目标复核。
+                    observation.Complete({static_cast<std::int32_t>(statusValue),
+                        static_cast<std::uint64_t>(returned.start.QuadPart), returned.valid && returned.start.QuadPart >= 0,
+                        lastError, wsaError});
+                    const auto duration = SectionMapReturnDuration(enter, returned); // 不将后续观察耗时算进原调用。
+                    if (SendMonitorSectionMapReturn(observation, duration.valid, duration.ticks100ns, &reference))
+                        ConfirmMappedProcessObservation(observation);
+                    if (NT_SUCCESS(statusValue)) {
+                        const auto common = Ksword::Evidence::ProjectApiSectionMapReturnCommon(observation.fields());
+                        PrepareObservedMappedExecution(processHandle, common); // 只传公共真实范围，不授pin或别名身份。
+                    }
+                }
+            }
+            WriteHookWsaError(wsaError);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
+        // 原Hook入口接收Ex九参数并原样调用自身original一次，返回原NTSTATUS；扩展参数数组/数量仅透传。
+        // section/process和三个原输出槽含义同普通版，不复用普通版函数指针或十参数布局。
+        NTSTATUS NTAPI HookedNtMapViewOfSectionEx(HANDLE sectionHandle, HANDLE processHandle,
+            PVOID* baseAddressPointer, PLARGE_INTEGER sectionOffsetPointer, PSIZE_T viewSizePointer,
+            ULONG allocationType, ULONG protectValue, MEM_EXTENDED_PARAMETER* extendedParameters, ULONG extendedParameterCount)
+        {
+            const DWORD entryError = ReadHookLastError(); // 入口Win32错误，先于任何观察工作冻结。
+            const int entryWsa = ReadHookWsaError(); // 入口WSA错误，与Win32错误分别保存。
+            NTSTATUS statusValue{}; // 唯一Ex原调用的精确返回。
+            DWORD lastError = entryError; // Ex原返回的Win32错误，最后在guard外恢复。
+            int wsaError = entryWsa; // Ex原返回的WSA错误，不能被观察或sender覆盖。
+            {
+                ScopedHookGuard guardValue; // 本次递归控制，不改变传入的扩展参数或原输出缓冲。
+                if (guardValue.bypass()) {
+                    WriteHookWsaError(entryWsa);
+                    WriteHookLastError(entryError);
+                    statusValue = g_ntMapViewOfSectionExOriginal(sectionHandle, processHandle, baseAddressPointer,
+                        sectionOffsetPointer, viewSizePointer, allocationType, protectValue, extendedParameters, extendedParameterCount);
+                    lastError = ReadHookLastError();
+                    wsaError = ReadHookWsaError();
+                } else {
+                    ApiSectionMapReturnInput input{}; // 显式标记Ex，仍只借用本次三个原槽。
+                    input.operation = Ksword::Evidence::ApiSectionMapReturnOperation::NtMapViewOfSectionEx;
+                    input.section = sectionHandle;
+                    input.process = processHandle;
+                    input.base = baseAddressPointer;
+                    input.offset = sectionOffsetPointer;
+                    input.size = viewSizePointer;
+                    input.protection = protectValue;
+                    input.operationId = NextTransferOperationId();
+                    input.entryLastError = entryError;
+                    input.entryWsaError = entryWsa;
+                    ApiSectionMapReturnObservation observation(input); // Ex调用前的独立请求与身份快照。
+                    auto reference = CaptureMonitorSectionReference(sectionHandle, input.operationId); // Ex复用同会话账本，不改九参数ABI。
+                    const auto enter = BeginApiCallClock(); // 原Ex调用进入QPC，不包含之前的身份查询。
+                    observation.MarkEntry(static_cast<std::uint64_t>(enter.start.QuadPart), enter.valid && enter.start.QuadPart >= 0);
+                    WriteHookWsaError(entryWsa);
+                    WriteHookLastError(entryError);
+                    statusValue = g_ntMapViewOfSectionExOriginal(sectionHandle, processHandle, baseAddressPointer,
+                        sectionOffsetPointer, viewSizePointer, allocationType, protectValue, extendedParameters, extendedParameterCount);
+                    lastError = ReadHookLastError();
+                    wsaError = ReadHookWsaError();
+                    const auto returned = BeginApiCallClock(); // 返回后先冻结时点，再读取输出和复核身份。
+                    observation.Complete({static_cast<std::int32_t>(statusValue),
+                        static_cast<std::uint64_t>(returned.start.QuadPart), returned.valid && returned.start.QuadPart >= 0,
+                        lastError, wsaError});
+                    const auto duration = SectionMapReturnDuration(enter, returned); // 原调用耗时，不计后续handoff。
+                    if (SendMonitorSectionMapReturn(observation, duration.valid, duration.ticks100ns, &reference))
+                        ConfirmMappedProcessObservation(observation);
+                    if (NT_SUCCESS(statusValue)) {
+                        const auto common = Ksword::Evidence::ProjectApiSectionMapReturnCommon(observation.fields()); // 只兼容真实范围，不授对象资格。
+                        PrepareObservedMappedExecution(processHandle, common);
+                    }
+                }
+            }
+            WriteHookWsaError(wsaError);
+            WriteHookLastError(lastError);
+            return statusValue;
+        }
+
+        // 输入原processHandle及直接视图内地址；输出原NTSTATUS，只记录请求，不枚举或猜测解除范围。
         NTSTATUS NTAPI HookedNtUnmapViewOfSection(HANDLE processHandle, PVOID baseAddress)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntUnmapViewOfSectionOriginal(processHandle, baseAddress); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ntUnmapViewOfSectionOriginal(processHandle, baseAddress);
-            const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            BuildRemoteMemoryDetail(detailBuffer, processHandle, baseAddress, 0, 0, 0);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtUnmapViewOfSection", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            ScopedHookGuard guardValue; // 额外身份查询不递归采集，原API仍只调用一次。
+            if (guardValue.bypass())
+            {
+                return g_ntUnmapViewOfSectionOriginal(processHandle, baseAddress);
+            }
+            const PVOID requestedBase = baseAddress; // 直接参数的原值；观察器读本地槽，不读取目标视图内容。
+            ApiMemoryLifecycleObservation observation(Ksword::Evidence::ApiMemoryOperation::Unmap,
+                processHandle, &requestedBase, nullptr, 0, 0); // API没有size，不置RequestedBytes有效位。
+            const auto callClock = BeginApiCallClock(); // 原调用计时起点。
+            observation.MarkEntry();
+            const NTSTATUS statusValue = g_ntUnmapViewOfSectionOriginal(processHandle, baseAddress); // 保留原返回。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 身份回读不计入原API耗时。
+            const DWORD lastError = ReadHookLastError(); // 额外观察完成后恢复原LastError。
+            observation.Complete(statusValue, nullptr, nullptr);
+            // 与Map共用来源会话计数器；零编号不能参与严格失效关联，旧档不由读侧补号。
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtUnmapViewOfSection",
+                statusValue, L"", true, ApiReturnBits(statusValue), duration, 0, NextTransferOperationId(),
+                ks::winapi_monitor::EventResultKind::StatusCode, nullptr, nullptr, nullptr, nullptr, &observation.fields());
+            WriteHookLastError(lastError);
             return statusValue;
+        }
+
+        // Ex三参数独立original；只观察本次请求/返回，不查询范围、不读写目标view或执行迁移。
+        NTSTATUS NTAPI HookedNtUnmapViewOfSectionEx(HANDLE processHandle, PVOID baseAddress, ULONG flags)
+        {
+            const DWORD entryError = ReadHookLastError();
+            const int entryWsa = ReadHookWsaError();
+            NTSTATUS statusValue{};
+            DWORD lastError = entryError;
+            int wsaError = entryWsa;
+            {
+                ScopedHookGuard guardValue;
+                if (guardValue.bypass()) {
+                    WriteHookWsaError(entryWsa);
+                    WriteHookLastError(entryError);
+                    statusValue = g_ntUnmapViewOfSectionExOriginal(processHandle, baseAddress, flags);
+                    lastError = ReadHookLastError();
+                    wsaError = ReadHookWsaError();
+                } else {
+                    const PVOID requestedBase = baseAddress; // 只读取栈内直接参数槽，无长度或输出槽。
+                    ApiMemoryLifecycleObservation observation(Ksword::Evidence::ApiMemoryOperation::UnmapEx,
+                        processHandle, &requestedBase, nullptr, flags, 0);
+                    const auto operationId = NextTransferOperationId(); // 与Map相同来源会话编号空间。
+                    const auto callClock = BeginApiCallClock();
+                    observation.MarkEntry();
+                    WriteHookWsaError(entryWsa);
+                    WriteHookLastError(entryError);
+                    statusValue = g_ntUnmapViewOfSectionExOriginal(processHandle, baseAddress, flags);
+                    lastError = ReadHookLastError(); // 先冻结原返回错误状态，再进行任何额外观察。
+                    wsaError = ReadHookWsaError();
+                    observation.MarkReturn();
+                    const auto duration = EndApiCallClock(callClock);
+                    observation.Complete(statusValue, nullptr, nullptr);
+                    SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtUnmapViewOfSectionEx",
+                        statusValue, L"", true, ApiReturnBits(statusValue), duration, 0, operationId,
+                        ks::winapi_monitor::EventResultKind::StatusCode, nullptr, nullptr, nullptr, nullptr, &observation.fields());
+                }
+            }
+            WriteHookWsaError(wsaError);
+            WriteHookLastError(lastError);
+            return statusValue; // 原调用仅一次；保留失败，不模拟不支持系统上的API或回退普通Unmap。
         }
 
         NTSTATUS NTAPI HookedNtDuplicateObject(HANDLE sourceProcessHandle, HANDLE sourceHandle, HANDLE targetProcessHandle, PHANDLE targetHandlePointer, ACCESS_MASK desiredAccess, ULONG handleAttributes, ULONG optionsValue)
@@ -4986,6 +7549,62 @@ namespace apimon
             return statusValue;
         }
 
+        // FALSE 是有效的“无调试器”查询结果，不能作为 API 失败上报。
+        BOOL WINAPI HookedIsDebuggerPresent()
+        {
+            const DWORD entryLastError = ReadHookLastError();
+            ScopedHookGuard guardValue;
+            if (guardValue.bypass()) {
+                WriteHookLastError(entryLastError);
+                return g_isDebuggerPresentOriginal();
+            }
+            if (ActiveConfig().captureCallStack) CaptureApiCallerObservation(_AddressOfReturnAddress());
+            const auto callClock = BeginApiCallClock();
+            WriteHookLastError(entryLastError);
+            const BOOL resultValue = g_isDebuggerPresentOriginal();
+            const DWORD lastError = ReadHookLastError();
+            const auto duration = EndApiCallClock(callClock);
+            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
+            AppendWideText(detailBuffer, L"debuggerPresent=");
+            AppendUnsignedText(detailBuffer, resultValue != FALSE ? 1u : 0u);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"KernelBase", L"IsDebuggerPresent",
+                0, detailBuffer, true, ApiReturnBits(resultValue), duration);
+            WriteHookLastError(lastError);
+            return resultValue;
+        }
+
+        // 原调用成功且 PBOOL 安全读回后才发布 debuggerPresent，与 NT 调试查询的有效位语义一致。
+        BOOL WINAPI HookedCheckRemoteDebuggerPresent(HANDLE processHandle, PBOOL debuggerPresentPointer)
+        {
+            const DWORD entryLastError = ReadHookLastError();
+            ScopedHookGuard guardValue;
+            if (guardValue.bypass()) {
+                WriteHookLastError(entryLastError);
+                return g_checkRemoteDebuggerPresentOriginal(processHandle, debuggerPresentPointer);
+            }
+            if (ActiveConfig().captureCallStack) CaptureApiCallerObservation(_AddressOfReturnAddress());
+            const auto callClock = BeginApiCallClock();
+            WriteHookLastError(entryLastError);
+            const BOOL resultValue = g_checkRemoteDebuggerPresentOriginal(processHandle, debuggerPresentPointer);
+            const DWORD lastError = ReadHookLastError();
+            const auto duration = EndApiCallClock(callClock);
+            BOOL debuggerPresent = FALSE;
+            const bool outputValid = resultValue != FALSE && TrySafeIoValue(debuggerPresentPointer, &debuggerPresent);
+            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
+            AppendWideText(detailBuffer, L"process=");
+            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(processHandle));
+            AppendWideText(detailBuffer, L" outputValid=");
+            AppendUnsignedText(detailBuffer, outputValid ? 1u : 0u);
+            if (outputValid) {
+                AppendWideText(detailBuffer, L" debuggerPresent=");
+                AppendUnsignedText(detailBuffer, debuggerPresent != FALSE ? 1u : 0u);
+            }
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"KernelBase", L"CheckRemoteDebuggerPresent",
+                resultValue != FALSE ? 0 : static_cast<std::int32_t>(lastError), detailBuffer, true, ApiReturnBits(resultValue), duration);
+            WriteHookLastError(lastError);
+            return resultValue;
+        }
+
         // HookedNtQueryInformationProcess 作用：
         // - 输入：进程句柄、信息类和输出缓冲长度；
         // - 处理：记录直接进程信息查询，覆盖 PEB/调试/保护级别等原生查询路径；
@@ -4997,13 +7616,42 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const NTSTATUS statusValue = g_ntQueryInformationProcessOriginal(processHandle, processInformationClass, processInformationPointer, processInformationLength, returnLengthPointer);
             const auto duration = EndApiCallClock(callClock);
+            std::uint64_t debugOutputValue = 0; // 三种调试查询的成功标量；有效位关闭时不发布此占位零值。
+            bool debugOutputValid = false; // 仅原查询成功且长度、地址和安全读回均有效时置位。
+            unsigned debugOutputBits = processInformationClass == 31 ? 32u : static_cast<unsigned>(sizeof(ULONG_PTR) * 8); // 输出类型的位宽。
+            ULONG returnLength = 0; // 安全读回的可选结果长度；不可读时回退到调用输入容量。
+            const bool returnLengthValid = returnLengthPointer && TrySafeIoValue(returnLengthPointer, &returnLength); // 不直接解引用调用方指针。
+            if (statusValue >= 0 && processInformationClass == 31 && processInformationLength >= sizeof(ULONG)) {
+                ULONG outputFlags = 0; // ProcessDebugFlags 的 ULONG 输出副本。
+                debugOutputValid = TrySafeIoValue(static_cast<const ULONG*>(processInformationPointer), &outputFlags);
+                if (debugOutputValid) {
+                    debugOutputValue = outputFlags;
+                }
+            } else if (statusValue >= 0 && (processInformationClass == 7 || processInformationClass == 30) &&
+                processInformationLength >= sizeof(ULONG_PTR)) {
+                ULONG_PTR outputPointer = 0; // DebugPort 和 DebugObjectHandle 均为目标位数的指针宽度标量。
+                debugOutputValid = TrySafeIoValue(static_cast<const ULONG_PTR*>(processInformationPointer), &outputPointer);
+                if (debugOutputValid) {
+                    debugOutputValue = static_cast<std::uint64_t>(outputPointer);
+                }
+            }
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"process=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(processHandle));
             AppendWideText(detailBuffer, L" class=");
             AppendUnsignedText(detailBuffer, processInformationClass);
             AppendWideText(detailBuffer, L" size=");
-            AppendUnsignedText(detailBuffer, returnLengthPointer != nullptr ? *returnLengthPointer : processInformationLength);
+            AppendUnsignedText(detailBuffer, returnLengthValid ? returnLength : processInformationLength);
+            if (processInformationClass == 7 || processInformationClass == 30 || processInformationClass == 31) {
+                AppendWideText(detailBuffer, L" outputValid=");
+                AppendUnsignedText(detailBuffer, debugOutputValid ? 1u : 0u);
+                AppendWideText(detailBuffer, L" outputBits=");
+                AppendUnsignedText(detailBuffer, debugOutputBits);
+                if (debugOutputValid) {
+                    AppendWideText(detailBuffer, L" output=");
+                    AppendUnsignedText(detailBuffer, static_cast<unsigned long long>(debugOutputValue));
+                }
+            }
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"ntdll", L"NtQueryInformationProcess", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
             return statusValue;
         }
@@ -5032,18 +7680,51 @@ namespace apimon
 
         // HookedNtQueryVirtualMemory 作用：
         // - 输入：进程句柄、基址、信息类和输出缓冲长度；
-        // - 处理：记录原生虚拟内存查询，补齐 VirtualQueryEx/Nt 层路径；
-        // - 返回：保持原始 NTSTATUS。
+        // - 处理：记录输入容量；仅原成功后安全读取可选返回长度，未知时不补零；
+        // - 返回：保持原始NTSTATUS和Win32/WSA错误，不读取查询正文或补造目标身份。
         NTSTATUS NTAPI HookedNtQueryVirtualMemory(HANDLE processHandle, PVOID baseAddress, ULONG memoryInformationClass, PVOID memoryInformationPointer, SIZE_T memoryInformationLength, PSIZE_T returnLengthPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntQueryVirtualMemoryOriginal(processHandle, baseAddress, memoryInformationClass, memoryInformationPointer, memoryInformationLength, returnLengthPointer); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ntQueryVirtualMemoryOriginal(processHandle, baseAddress, memoryInformationClass, memoryInformationPointer, memoryInformationLength, returnLengthPointer);
-            const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            BuildRemoteMemoryDetail(detailBuffer, processHandle, baseAddress, static_cast<std::uint64_t>(returnLengthPointer != nullptr ? *returnLengthPointer : memoryInformationLength), memoryInformationClass, 0);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtQueryVirtualMemory", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            const DWORD entryError = ReadHookLastError(); // 在guard及计时之前冻结调用方Win32错误。
+            const int entryWsa = ReadHookWsaError(); // WSA与NT返回独立保留。
+            NTSTATUS statusValue{}; // 唯一原调用的实际返回。
+            DWORD returnedError = entryError; // 原返回后立即保存的Win32错误。
+            int returnedWsa = entryWsa; // 原返回后立即保存的WSA错误。
+            {
+                ScopedHookGuard guardValue; // 保持原重入控制，退出guard后才恢复原调用错误。
+                if (guardValue.bypass()) {
+                    WriteHookWsaError(entryWsa);
+                    WriteHookLastError(entryError);
+                    statusValue = g_ntQueryVirtualMemoryOriginal(processHandle, baseAddress, memoryInformationClass,
+                        memoryInformationPointer, memoryInformationLength, returnLengthPointer);
+                    returnedError = ReadHookLastError();
+                    returnedWsa = ReadHookWsaError();
+                } else {
+                    const auto callClock = BeginApiCallClock(); // 仅包围唯一原调用的原计时器。
+                    WriteHookWsaError(entryWsa);
+                    WriteHookLastError(entryError);
+                    statusValue = g_ntQueryVirtualMemoryOriginal(processHandle, baseAddress, memoryInformationClass,
+                        memoryInformationPointer, memoryInformationLength, returnLengthPointer);
+                    returnedError = ReadHookLastError();
+                    returnedWsa = ReadHookWsaError();
+                    const auto duration = EndApiCallClock(callClock); // 输出读取和发包不计入原调用耗时。
+                    SIZE_T returnedLength = 0; // 只在known时发布的真实输出，不以输入容量代替。
+                    const bool returnedLengthKnown = NT_SUCCESS(statusValue) && returnLengthPointer &&
+                        ReadExportMemory(returnLengthPointer, &returnedLength, sizeof(returnedLength)); // 复用已有guard/保护/区间及SEH读取。
+                    wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars]{}; // 复用原摘要槽，不新增协议或队列。
+                    BuildRemoteMemoryDetail(detailBuffer, processHandle, baseAddress,
+                        static_cast<std::uint64_t>(memoryInformationLength), memoryInformationClass, 0);
+                    AppendWideText(detailBuffer, L" returnLengthKnown=");
+                    AppendUnsignedText(detailBuffer, returnedLengthKnown ? 1u : 0u);
+                    if (returnedLengthKnown) {
+                        AppendWideText(detailBuffer, L" returnLength=");
+                        AppendUnsignedText(detailBuffer, static_cast<std::uint64_t>(returnedLength));
+                    }
+                    SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"ntdll", L"NtQueryVirtualMemory",
+                        statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+                }
+            }
+            WriteHookWsaError(returnedWsa);
+            WriteHookLastError(returnedError);
             return statusValue;
         }
 
@@ -5097,37 +7778,60 @@ namespace apimon
 
         // HookedNtQueueApcThread 作用：
         // - 输入：线程句柄、APC 例程和三个参数；
-        // - 处理：记录原生 APC 排队，覆盖绕过 QueueUserAPC 的注入路径；
-        // - 返回：保持原始 NTSTATUS。
+        // - 处理：记录原生 APC 入队请求及线程代次；接受不等于投递或执行；
+        // - 返回：保持原始 NTSTATUS 和调用后 LastError。
         NTSTATUS NTAPI HookedNtQueueApcThread(HANDLE threadHandle, PVOID apcRoutinePointer, PVOID argument1Pointer, PVOID argument2Pointer, PVOID argument3Pointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntQueueApcThreadOriginal(threadHandle, apcRoutinePointer, argument1Pointer, argument2Pointer, argument3Pointer); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ntQueueApcThreadOriginal(threadHandle, apcRoutinePointer, argument1Pointer, argument2Pointer, argument3Pointer);
-            const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"thread=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(threadHandle));
-            AppendWideText(detailBuffer, L" apc=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(apcRoutinePointer));
-            AppendWideText(detailBuffer, L" arg1=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(argument1Pointer));
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"NtQueueApcThread", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            ScopedHookGuard guardValue; // 保护身份查询及原 API 的嵌套调用。
+            if (guardValue.bypass()) {
+                return g_ntQueueApcThreadOriginal(threadHandle, apcRoutinePointer, argument1Pointer, argument2Pointer, argument3Pointer);
+            }
+            // observation：保存原 threadHandle、例程和三个参数位模式，不解引用参数。
+            ApiApcObservation observation(threadHandle, reinterpret_cast<std::uintptr_t>(apcRoutinePointer),
+                reinterpret_cast<std::uintptr_t>(argument1Pointer), reinterpret_cast<std::uintptr_t>(argument2Pointer),
+                reinterpret_cast<std::uintptr_t>(argument3Pointer));
+            std::uint64_t handoffOperationId = 0; // 原生APC交接号保留到同次返回包。
+            PrepareTransferExecution(observation.fields().targetPid, observation.fields().targetCreationFileTime,
+                reinterpret_cast<std::uintptr_t>(apcRoutinePointer), ks::winapi_monitor::TransferHandoffKind::Apc,
+                nullptr, &handoffOperationId, threadHandle);
+            const auto callClock = BeginApiCallClock(); // 原调用计时起点。
+            observation.MarkEntry();
+            const NTSTATUS statusValue = g_ntQueueApcThreadOriginal(threadHandle, apcRoutinePointer, argument1Pointer, argument2Pointer, argument3Pointer); // 原 NTSTATUS。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原调用耗时。
+            const DWORD lastError = ReadHookLastError(); // 原调用错误状态，复核和发包后恢复。
+            observation.Complete();
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"NtQueueApcThread",
+                statusValue, L"", true, ApiReturnBits(statusValue), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode, nullptr, &observation.fields());
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
         // HookedNtQueueApcThreadEx 作用：
         // - 输入：线程句柄、Reserve 句柄、APC 例程和三个参数；
-        // - 处理：记录扩展 APC 排队路径；
+        // - 处理：记录扩展 APC 排队路径并附带结构化目标身份；
         // - 返回：保持原始 NTSTATUS。
         NTSTATUS NTAPI HookedNtQueueApcThreadEx(HANDLE threadHandle, HANDLE reserveHandle, PVOID apcRoutinePointer, PVOID argument1Pointer, PVOID argument2Pointer, PVOID argument3Pointer)
         {
             ScopedHookGuard guardValue;
             if (guardValue.bypass()) { return g_ntQueueApcThreadExOriginal(threadHandle, reserveHandle, apcRoutinePointer, argument1Pointer, argument2Pointer, argument3Pointer); }
+            // 扩展APC也先用原线程句柄查询强实例；Reserve和三个参数仍原样传递。
+            ApiApcObservation observation(threadHandle, reinterpret_cast<std::uintptr_t>(apcRoutinePointer),
+                reinterpret_cast<std::uintptr_t>(argument1Pointer), reinterpret_cast<std::uintptr_t>(argument2Pointer),
+                reinterpret_cast<std::uintptr_t>(argument3Pointer),
+                reinterpret_cast<std::uintptr_t>(reserveHandle)); // 本轮冻结目标身份，不读取参数正文。
+            std::uint64_t handoffOperationId = 0; // Reserve不参与替代身份，仍以同操作号关联返回。
+            PrepareTransferExecution(observation.fields().targetPid, observation.fields().targetCreationFileTime,
+                reinterpret_cast<std::uintptr_t>(apcRoutinePointer), ks::winapi_monitor::TransferHandoffKind::Apc,
+                nullptr, &handoffOperationId, threadHandle);
             const auto callClock = BeginApiCallClock();
+            observation.MarkEntry();
             const NTSTATUS statusValue = g_ntQueueApcThreadExOriginal(threadHandle, reserveHandle, apcRoutinePointer, argument1Pointer, argument2Pointer, argument3Pointer);
+            observation.MarkReturn();
             const auto duration = EndApiCallClock(callClock);
+            const DWORD lastError = ReadHookLastError(); // 身份观察和发包后恢复原调用错误值。
+            observation.Complete();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"thread=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(threadHandle));
@@ -5137,47 +7841,127 @@ namespace apimon
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(apcRoutinePointer));
             AppendWideText(detailBuffer, L" arg1=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(argument1Pointer));
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"NtQueueApcThreadEx", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"NtQueueApcThreadEx", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode, nullptr, &observation.fields());
+            WriteHookLastError(lastError);
+            return statusValue;
+        }
+
+        NTSTATUS NTAPI HookedNtQueueApcThreadEx2(HANDLE threadHandle, HANDLE reserveHandle, ULONG apcFlags,
+            PVOID apcRoutinePointer, PVOID argument1Pointer, PVOID argument2Pointer, PVOID argument3Pointer)
+        {
+            ScopedHookGuard guardValue;
+            if (guardValue.bypass()) {
+                return g_ntQueueApcThreadEx2Original(threadHandle, reserveHandle, apcFlags,
+                    apcRoutinePointer, argument1Pointer, argument2Pointer, argument3Pointer);
+            }
+            // Ex2可直接请求特殊APC，不经过Win32包装器；所有原参数在调用前冻结，原样转发。
+            ApiApcObservation observation(threadHandle, reinterpret_cast<std::uintptr_t>(apcRoutinePointer),
+                reinterpret_cast<std::uintptr_t>(argument1Pointer), reinterpret_cast<std::uintptr_t>(argument2Pointer),
+                reinterpret_cast<std::uintptr_t>(argument3Pointer),
+                reinterpret_cast<std::uintptr_t>(reserveHandle), apcFlags);
+            std::uint64_t handoffOperationId = 0; // Ex2沿原通用尾记关联，不增加协议字段。
+            PrepareTransferExecution(observation.fields().targetPid, observation.fields().targetCreationFileTime,
+                reinterpret_cast<std::uintptr_t>(apcRoutinePointer), ks::winapi_monitor::TransferHandoffKind::Apc,
+                nullptr, &handoffOperationId, threadHandle);
+            const auto callClock = BeginApiCallClock();
+            observation.MarkEntry();
+            const NTSTATUS statusValue = g_ntQueueApcThreadEx2Original(threadHandle, reserveHandle, apcFlags,
+                apcRoutinePointer, argument1Pointer, argument2Pointer, argument3Pointer);
+            const DWORD lastError = ReadHookLastError();
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock);
+            observation.Complete();
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"NtQueueApcThreadEx2",
+                statusValue, L"", true, ApiReturnBits(statusValue), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode, nullptr, &observation.fields());
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
         // HookedNtSuspendThread 作用：
         // - 输入：线程句柄和可选旧挂起计数输出；
-        // - 处理：记录 Nt 层线程挂起；
-        // - 返回：保持原始 NTSTATUS。
+        // - 处理：原成功后安全读取旧计数；空、不可读和失败各自保留未知；
+        // - 返回：保持原始 NTSTATUS 和错误域，不挂起或恢复额外线程。
         NTSTATUS NTAPI HookedNtSuspendThread(HANDLE threadHandle, PULONG previousSuspendCountPointer)
         {
+            const DWORD entryError = ReadHookLastError();
+            const int entryWsa = ReadHookWsaError();
             ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntSuspendThreadOriginal(threadHandle, previousSuspendCountPointer); }
+            if (guardValue.bypass()) {
+                WriteHookWsaError(entryWsa);
+                WriteHookLastError(entryError);
+                return g_ntSuspendThreadOriginal(threadHandle, previousSuspendCountPointer);
+            }
+            ApiThreadSuspendObservation observation(threadHandle, previousSuspendCountPointer);
             const auto callClock = BeginApiCallClock();
+            observation.MarkEntry();
+            WriteHookWsaError(entryWsa);
+            WriteHookLastError(entryError);
             const NTSTATUS statusValue = g_ntSuspendThreadOriginal(threadHandle, previousSuspendCountPointer);
+            const DWORD returnedError = ReadHookLastError();
+            const int returnedWsa = ReadHookWsaError();
+            observation.MarkReturn();
             const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"thread=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(threadHandle));
-            AppendWideText(detailBuffer, L" previous=");
-            AppendUnsignedText(detailBuffer, previousSuspendCountPointer != nullptr ? *previousSuspendCountPointer : 0);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"NtSuspendThread", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            observation.CompleteNative(statusValue >= 0);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread,
+                L"ntdll", L"NtSuspendThread", statusValue,
+                L"", true, ApiReturnBits(statusValue), duration,
+                0, 0, ks::winapi_monitor::EventResultKind::StatusCode,
+                nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                nullptr, nullptr, nullptr, nullptr, &observation.fields());
+            WriteHookWsaError(returnedWsa);
+            WriteHookLastError(returnedError);
             return statusValue;
         }
 
         // HookedNtResumeThread 作用：
         // - 输入：线程句柄和可选旧挂起计数输出；
-        // - 处理：记录 Nt 层线程恢复；
-        // - 返回：保持原始 NTSTATUS。
+        // - 处理：共用恢复前身份/IP观察及原交接，成功且安全读取输出才声明旧挂起计数；
+        // - 返回：保持原始 NTSTATUS 和 LastError，不改变原句柄权限或暂停计数。
         NTSTATUS NTAPI HookedNtResumeThread(HANDLE threadHandle, PULONG previousSuspendCountPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntResumeThreadOriginal(threadHandle, previousSuspendCountPointer); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ntResumeThreadOriginal(threadHandle, previousSuspendCountPointer);
-            const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"thread=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(threadHandle));
-            AppendWideText(detailBuffer, L" previous=");
-            AppendUnsignedText(detailBuffer, previousSuspendCountPointer != nullptr ? *previousSuspendCountPointer : 0);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"NtResumeThread", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            const DWORD entryError = ReadHookLastError(); // 原 NT 调用应接收的入口错误状态，观察查询不能改写。
+            const int entryWsa = ReadHookWsaError();
+            RecordResumeHookEntry(true);
+            ScopedHookGuard guardValue; // 保护额外查询和原调用内部的嵌套 Hook。
+            if (guardValue.bypass())
+            {
+                WriteHookWsaError(entryWsa);
+                WriteHookLastError(entryError);
+                return g_ntResumeThreadOriginal(threadHandle, previousSuspendCountPointer);
+            }
+            RecordResumeProducerStage(true, Ksword::Evidence::ApiResumeProducerStage::Observed);
+            ApiThreadTargetObservation identity(threadHandle); // 同一身份对象供前置交接和返回后复核。
+            Ksword::Evidence::ApiThreadResumeFieldsV1 resumeFields{}; // 原恢复请求及独立有效位。
+            std::uint64_t handoffOperationId = 0; // 与恢复前IP交接共用原包尾操作号。
+            PrepareResumedPrivateExecution(threadHandle, identity, resumeFields, handoffOperationId); // 未配置自动交接也保留可读 IP。
+            const auto callClock = BeginApiCallClock(); // 原 NT 调用计时起点，不含前置交接等待。
+            identity.MarkEntry();
+            WriteHookWsaError(entryWsa);
+            WriteHookLastError(entryError);
+            const NTSTATUS statusValue = g_ntResumeThreadOriginal(threadHandle, previousSuspendCountPointer); // 原 NTSTATUS。
+            const DWORD lastError = ReadHookLastError(); // 紧接原调用保存返回错误，最后原样恢复。
+            const int lastWsa = ReadHookWsaError();
+            identity.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原 NT 调用耗时。
+            // 可选输出只在原调用成功且安全读回时解释；失败指针不能让记录器追加一次访问异常。
+            ULONG previousSuspendCount = 0; // 成功读回的原旧挂起计数，不是当前暂停状态。
+            const bool previousKnown = NT_SUCCESS(statusValue) &&
+                TrySafeIoValue(previousSuspendCountPointer, &previousSuspendCount); // 不为nullptr或不可读输出补零。
+            identity.Complete(); // 原调用后重新核对进程与线程代次，前置副本的稳定位不回流。
+            CopyThreadResumeIdentity(identity.fields(), resumeFields);
+            if (previousKnown)
+            {
+                resumeFields.previousSuspendCount = previousSuspendCount;
+                resumeFields.flags |= Ksword::Evidence::ApiThreadResumePreviousSuspendCount;
+            }
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"NtResumeThread",
+                statusValue, L"", true, ApiReturnBits(statusValue), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode,
+                nullptr, nullptr, nullptr, nullptr, nullptr, &resumeFields);
+            WriteHookWsaError(lastWsa);
+            WriteHookLastError(lastError);
             return statusValue;
         }
 
@@ -5187,42 +7971,153 @@ namespace apimon
         // - 返回：保持原始 NTSTATUS。
         NTSTATUS NTAPI HookedNtGetContextThread(HANDLE threadHandle, PCONTEXT contextPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntGetContextThreadOriginal(threadHandle, contextPointer); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ntGetContextThreadOriginal(threadHandle, contextPointer);
-            const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"thread=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(threadHandle));
-            AppendWideText(detailBuffer, L" flags=");
-            AppendHexText(detailBuffer, contextPointer != nullptr ? contextPointer->ContextFlags : 0);
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"NtGetContextThread", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            const DWORD entryError = ReadHookLastError(); // 额外观察前的调用方Win32错误。
+            const int entryWsa = ReadHookWsaError(); // 额外观察前的调用方WSA错误。
+            ScopedHookGuard guardValue; // 原有Hook重入与内部查询保护。
+            if (guardValue.bypass()) {
+                WriteHookWsaError(entryWsa);
+                WriteHookLastError(entryError);
+                return g_ntGetContextThreadOriginal(threadHandle, contextPointer);
+            }
+            ApiContextReadObservation observation(threadHandle, contextPointer); // 当前ABI的原输入请求。
+            const auto callClock = BeginApiCallClock(); // 原trampoline独立耗时。
+            observation.MarkEntry();
+            WriteHookWsaError(entryWsa);
+            WriteHookLastError(entryError);
+            const NTSTATUS statusValue = g_ntGetContextThreadOriginal(threadHandle, contextPointer); // 原调用恰一次。
+            const DWORD returnedError = ReadHookLastError(); // 先保存原调用全部错误域。
+            const int returnedWsa = ReadHookWsaError();
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原返回后的计时结果。
+            observation.Complete(statusValue >= 0); // NT失败不解引用旧输出，包括非空坏指针。
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread,
+                L"ntdll", L"NtGetContextThread", statusValue,
+                L"", true, ApiReturnBits(statusValue), duration,
+                0, 0, ks::winapi_monitor::EventResultKind::StatusCode,
+                nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                nullptr, nullptr, nullptr, &observation.fields());
+            WriteHookWsaError(returnedWsa);
+            WriteHookLastError(returnedError);
             return statusValue;
         }
 
         // HookedNtSetContextThread 作用：
         // - 输入：线程句柄和 CONTEXT 输入缓冲；
-        // - 处理：记录 Nt 层上下文写入；
-        // - 返回：保持原始 NTSTATUS。
+        // - 处理：安全采集 Nt 层请求上下文及目标代次，不证明请求 IP 执行；
+        // - 返回：保持原始 NTSTATUS 和调用后 LastError。
         NTSTATUS NTAPI HookedNtSetContextThread(HANDLE threadHandle, PCONTEXT contextPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ntSetContextThreadOriginal(threadHandle, contextPointer); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ntSetContextThreadOriginal(threadHandle, contextPointer);
-            const auto duration = EndApiCallClock(callClock);
-            wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-            AppendWideText(detailBuffer, L"thread=");
-            AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(threadHandle));
-            AppendWideText(detailBuffer, L" flags=");
-            AppendHexText(detailBuffer, contextPointer != nullptr ? contextPointer->ContextFlags : 0);
-#if defined(_M_X64)
-            AppendWideText(detailBuffer, L" rip=");
-            AppendHexText(detailBuffer, contextPointer != nullptr ? contextPointer->Rip : 0);
-#endif
-            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"NtSetContextThread", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
+            const DWORD entryError = ReadHookLastError();
+            const int entryWsa = ReadHookWsaError();
+            ScopedHookGuard guardValue; // 保护观察查询及原调用内部 Hook。
+            if (guardValue.bypass()) {
+                WriteHookWsaError(entryWsa); WriteHookLastError(entryError);
+                return g_ntSetContextThreadOriginal(threadHandle, contextPointer);
+            }
+            ApiContextObservation observation(threadHandle, contextPointer); // 原身份与安全读取的请求快照。
+            std::uint64_t handoffOperationId = 0; // 仅真实CONTROL交接生成关联号。
+            if (Ksword::Evidence::ApiContextHasMatchedControlRequest(observation.fields()) &&
+                observation.fields().contextArchitecture == 64)
+            {
+                PrepareTransferExecution(observation.fields().targetPid, observation.fields().targetCreationFileTime,
+                    observation.fields().requestedIp, ks::winapi_monitor::TransferHandoffKind::Context,
+                    nullptr, &handoffOperationId, threadHandle);
+            }
+            const auto callClock = BeginApiCallClock(); // 原调用计时起点。
+            observation.MarkEntry();
+            WriteHookWsaError(entryWsa); WriteHookLastError(entryError);
+            const NTSTATUS statusValue = g_ntSetContextThreadOriginal(threadHandle, contextPointer); // 原 NTSTATUS。
+            const DWORD lastError = ReadHookLastError();
+            const int lastWsa = ReadHookWsaError();
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(callClock); // 原调用耗时。
+            observation.Complete();
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"ntdll", L"NtSetContextThread",
+                statusValue, L"", true, ApiReturnBits(statusValue), duration,
+                0, handoffOperationId, ks::winapi_monitor::EventResultKind::StatusCode, nullptr, nullptr, &observation.fields());
+            WriteHookWsaError(lastWsa); WriteHookLastError(lastError);
             return statusValue;
+        }
+
+        // 两个恢复入口生产独立AACR1请求，仅对强身份CONTROL请求IP提交ContextRestore设防。
+        // 必须在guard前保存原入口错误和请求时点；原函数在全部自有资源析构后仅调用一次。
+        NTSTATUS NTAPI HookedNtContinue(PCONTEXT contextPointer, BOOLEAN testAlert)
+        {
+            const DWORD entryError = ReadHookLastError();
+            const int entryWsaError = ReadHookWsaError();
+            FILETIME requestedTime{};
+            // 与线程创建、接收核验和AACR1发送使用相同精度，避免新线程入口落在粗粒度时钟旧刻度。
+            ::GetSystemTimePreciseAsFileTime(&requestedTime);
+            LARGE_INTEGER requestedQpc{};
+            const bool qpcValid = ::QueryPerformanceCounter(&requestedQpc) && requestedQpc.QuadPart > 0;
+            {
+                ScopedHookGuard guardValue;
+                if (!guardValue.bypass() && CategoryEnabled(ks::winapi_monitor::EventCategory::Thread) &&
+                    !StopRequested() && !EventsPaused() && CurrentThreadTracked())
+                {
+                    ApiContextRestoreRequestInput input{};
+                    input.operation = Ksword::Evidence::ApiContextRestoreOperation::NtContinue;
+                    input.context = contextPointer;
+                    input.operationId = NextTransferOperationId();
+                    input.entryLastError = entryError;
+                    input.requestedUtc = (static_cast<std::uint64_t>(requestedTime.dwHighDateTime) << 32) |
+                        requestedTime.dwLowDateTime;
+                    input.enterQpc = qpcValid ? static_cast<std::uint64_t>(requestedQpc.QuadPart) : 0;
+                    const ApiContextRestoreObservation observation(input);
+                    const auto& fields = observation.fields();
+                    if (observation.hasStrongCurrentIdentity() && input.operationId &&
+                        (fields.flags & Ksword::Evidence::ApiContextRestoreControlRegisters) && CurrentThreadTracked())
+                    {
+                        PrepareTransferExecution(fields.currentPid, fields.currentProcessCreationFileTime,
+                            fields.requestedIp, ks::winapi_monitor::TransferHandoffKind::ContextRestore,
+                            nullptr, nullptr, GetCurrentThread(), fields.operationId, fields.requestedUtc);
+                    }
+                    (void)SendMonitorContextRestoreRequest(observation);
+                }
+            }
+            WriteHookWsaError(entryWsaError);
+            WriteHookLastError(entryError);
+            // NtContinue失败可返回原NTSTATUS；已发请求仍Unknown，不生成返回或耗时包。
+            return g_ntContinueOriginal(contextPointer, testAlert);
+        }
+
+        VOID NTAPI HookedRtlRestoreContext(PCONTEXT contextPointer, PEXCEPTION_RECORD exceptionRecord)
+        {
+            const DWORD entryError = ReadHookLastError();
+            const int entryWsaError = ReadHookWsaError();
+            FILETIME requestedTime{};
+            ::GetSystemTimePreciseAsFileTime(&requestedTime);
+            LARGE_INTEGER requestedQpc{};
+            const bool qpcValid = ::QueryPerformanceCounter(&requestedQpc) && requestedQpc.QuadPart > 0;
+            {
+                ScopedHookGuard guardValue;
+                if (!guardValue.bypass() && CategoryEnabled(ks::winapi_monitor::EventCategory::Thread) &&
+                    !StopRequested() && !EventsPaused() && CurrentThreadTracked())
+                {
+                    ApiContextRestoreRequestInput input{};
+                    input.operation = Ksword::Evidence::ApiContextRestoreOperation::RtlRestoreContext;
+                    input.context = contextPointer;
+                    input.operationId = NextTransferOperationId();
+                    input.entryLastError = entryError;
+                    input.requestedUtc = (static_cast<std::uint64_t>(requestedTime.dwHighDateTime) << 32) |
+                        requestedTime.dwLowDateTime;
+                    input.enterQpc = qpcValid ? static_cast<std::uint64_t>(requestedQpc.QuadPart) : 0;
+                    const ApiContextRestoreObservation observation(input);
+                    const auto& fields = observation.fields();
+                    if (observation.hasStrongCurrentIdentity() && input.operationId &&
+                        (fields.flags & Ksword::Evidence::ApiContextRestoreControlRegisters) && CurrentThreadTracked())
+                    {
+                        PrepareTransferExecution(fields.currentPid, fields.currentProcessCreationFileTime,
+                            fields.requestedIp, ks::winapi_monitor::TransferHandoffKind::ContextRestore,
+                            nullptr, nullptr, GetCurrentThread(), fields.operationId, fields.requestedUtc);
+                    }
+                    (void)SendMonitorContextRestoreRequest(observation);
+                }
+            }
+            WriteHookWsaError(entryWsaError);
+            WriteHookLastError(entryError);
+            // ExceptionRecord原样交给原函数；输入IP不能冒充longjmp/unwind之后的最终取指。
+            g_rtlRestoreContextOriginal(contextPointer, exceptionRecord);
         }
 
         // HookedSocket 作用：
@@ -5236,8 +8131,8 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const SOCKET resultSocket = g_socketOriginal(addressFamily, socketType, protocolValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD savedWin32 = ::GetLastError();
-            const int savedWsa = ::WSAGetLastError();
+            const DWORD savedWin32 = ReadHookLastError();
+            const int savedWsa = ReadHookWsaError();
             const int errorValue = resultSocket != INVALID_SOCKET ? 0 : savedWsa;
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"af=");
@@ -5249,7 +8144,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" socket=");
             AppendHexText(detailBuffer, static_cast<std::uint64_t>(resultSocket));
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Network, L"Ws2_32", L"socket", errorValue, detailBuffer, true, ApiReturnBits(resultSocket), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
+            WriteHookWsaError(savedWsa); WriteHookLastError(savedWin32);
             return resultSocket;
         }
 
@@ -5264,8 +8159,8 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const SOCKET resultSocket = g_wsaSocketWOriginal(addressFamily, socketType, protocolValue, protocolInfoPointer, groupValue, flagsValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD savedWin32 = ::GetLastError();
-            const int savedWsa = ::WSAGetLastError();
+            const DWORD savedWin32 = ReadHookLastError();
+            const int savedWsa = ReadHookWsaError();
             const int errorValue = resultSocket != INVALID_SOCKET ? 0 : savedWsa;
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"af=");
@@ -5279,7 +8174,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" socket=");
             AppendHexText(detailBuffer, static_cast<std::uint64_t>(resultSocket));
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Network, L"Ws2_32", L"WSASocketW", errorValue, detailBuffer, true, ApiReturnBits(resultSocket), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
+            WriteHookWsaError(savedWsa); WriteHookLastError(savedWin32);
             return resultSocket;
         }
 
@@ -5294,8 +8189,8 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const SOCKET resultSocket = g_wsaSocketAOriginal(addressFamily, socketType, protocolValue, protocolInfoPointer, groupValue, flagsValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD savedWin32 = ::GetLastError();
-            const int savedWsa = ::WSAGetLastError();
+            const DWORD savedWin32 = ReadHookLastError();
+            const int savedWsa = ReadHookWsaError();
             const int errorValue = resultSocket != INVALID_SOCKET ? 0 : savedWsa;
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"af=");
@@ -5309,7 +8204,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" socket=");
             AppendHexText(detailBuffer, static_cast<std::uint64_t>(resultSocket));
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Network, L"Ws2_32", L"WSASocketA", errorValue, detailBuffer, true, ApiReturnBits(resultSocket), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
+            WriteHookWsaError(savedWsa); WriteHookLastError(savedWin32);
             return resultSocket;
         }
 
@@ -5319,21 +8214,16 @@ namespace apimon
         // - 返回：保持 closesocket 的 int 结果，并在失败时恢复 WSA 错误码。
         int WSAAPI HookedCloseSocket(SOCKET socketValue)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_closeSocketOriginal(socketValue); }
-            const auto callClock = BeginApiCallClock();
-            const int resultValue = g_closeSocketOriginal(socketValue);
-            const auto duration = EndApiCallClock(callClock);
-            const int savedWsa = ::WSAGetLastError();
-            const DWORD savedWin32 = ::GetLastError();
+            // SO_LINGER可使关闭进入阻塞Winsock等待，APC不能跨越本Hook的拥有型guard。
+            return ObserveCallbackBoundary([] {}, [&] { return g_closeSocketOriginal(socketValue); },
+            [&](int resultValue, const ApiCallDuration& duration, DWORD, int savedWsa) {
             const int errorValue = resultValue == 0 ? 0 : savedWsa;
             if (resultValue == 0) RetireIoResource(socketValue);
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"socket=");
             AppendHexText(detailBuffer, static_cast<std::uint64_t>(socketValue));
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Network, L"Ws2_32", L"closesocket", errorValue, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
-            return resultValue;
+            });
         }
 
         // HookedShutdown 作用：
@@ -5347,8 +8237,8 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const int resultValue = g_shutdownOriginal(socketValue, howValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD savedWin32 = ::GetLastError();
-            const int savedWsa = ::WSAGetLastError();
+            const DWORD savedWin32 = ReadHookLastError();
+            const int savedWsa = ReadHookWsaError();
             const int errorValue = resultValue == 0 ? 0 : savedWsa;
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"socket=");
@@ -5356,23 +8246,14 @@ namespace apimon
             AppendWideText(detailBuffer, L" how=");
             AppendUnsignedText(detailBuffer, static_cast<unsigned long long>(howValue));
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Network, L"Ws2_32", L"shutdown", errorValue, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
+            WriteHookWsaError(savedWsa); WriteHookLastError(savedWin32);
             return resultValue;
         }
 
         int WSAAPI HookedConnect(SOCKET socketValue, const sockaddr* namePointer, int nameLength)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass())
-            {
-                return g_connectOriginal(socketValue, namePointer, nameLength);
-            }
-
-            const auto callClock = BeginApiCallClock();
-            const int resultValue = g_connectOriginal(socketValue, namePointer, nameLength);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD savedWin32 = ::GetLastError();
-            const int savedWsa = ::WSAGetLastError();
+            return ObserveCallbackBoundary([] {}, [&] { return g_connectOriginal(socketValue, namePointer, nameLength); },
+            [&](int resultValue, const ApiCallDuration& duration, DWORD, int savedWsa) {
             const int errorValue = resultValue == 0 ? 0 : savedWsa;
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSocketDetail(detailBuffer, L"connect", socketValue, 0, 0, 0, namePointer, nameLength);
@@ -5382,8 +8263,7 @@ namespace apimon
                 L"connect",
                 errorValue,
                 detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
-            return resultValue;
+            });
         }
 
         int WSAAPI HookedWSAConnect(SOCKET socketValue, const sockaddr* namePointer, int nameLength, LPWSABUF callerDataPointer, LPWSABUF calleeDataPointer, LPQOS socketQosPointer, LPQOS groupQosPointer)
@@ -5392,17 +8272,9 @@ namespace apimon
             (void)calleeDataPointer;
             (void)socketQosPointer;
             (void)groupQosPointer;
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass())
-            {
+            return ObserveCallbackBoundary([] {}, [&] {
                 return g_wsaConnectOriginal(socketValue, namePointer, nameLength, callerDataPointer, calleeDataPointer, socketQosPointer, groupQosPointer);
-            }
-
-            const auto callClock = BeginApiCallClock();
-            const int resultValue = g_wsaConnectOriginal(socketValue, namePointer, nameLength, callerDataPointer, calleeDataPointer, socketQosPointer, groupQosPointer);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD savedWin32 = ::GetLastError();
-            const int savedWsa = ::WSAGetLastError();
+            }, [&](int resultValue, const ApiCallDuration& duration, DWORD, int savedWsa) {
             const int errorValue = resultValue == 0 ? 0 : savedWsa;
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSocketDetail(detailBuffer, L"connect", socketValue, 0, 0, 0, namePointer, nameLength);
@@ -5412,24 +8284,14 @@ namespace apimon
                 L"WSAConnect",
                 errorValue,
                 detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
-            return resultValue;
+            });
         }
 
         int WSAAPI HookedSend(SOCKET socketValue, const char* bufferPointer, int bufferLength, int flagsValue)
         {
             (void)bufferPointer;
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass())
-            {
-                return g_sendOriginal(socketValue, bufferPointer, bufferLength, flagsValue);
-            }
-
-            const auto callClock = BeginApiCallClock();
-            const int resultValue = g_sendOriginal(socketValue, bufferPointer, bufferLength, flagsValue);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD savedWin32 = ::GetLastError();
-            const int savedWsa = ::WSAGetLastError();
+            return ObserveCallbackBoundary([] {}, [&] { return g_sendOriginal(socketValue, bufferPointer, bufferLength, flagsValue); },
+            [&](int resultValue, const ApiCallDuration& duration, DWORD, int savedWsa) {
             const int errorValue = resultValue >= 0 ? 0 : savedWsa;
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSocketDetail(detailBuffer, L"send", socketValue, static_cast<std::uint64_t>(bufferLength < 0 ? 0 : bufferLength), resultValue, static_cast<DWORD>(flagsValue));
@@ -5439,31 +8301,25 @@ namespace apimon
                 L"send",
                 errorValue,
                 detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
-            return resultValue;
+            });
         }
 
         int WSAAPI HookedWSASend(SOCKET socketValue, LPWSABUF buffersPointer, DWORD bufferCount, LPDWORD bytesSentPointer, DWORD flagsValue, LPWSAOVERLAPPED overlappedPointer, LPWSAOVERLAPPED_COMPLETION_ROUTINE completionRoutinePointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass())
-            {
-                return g_wsaSendOriginal(socketValue, buffersPointer, bufferCount, bytesSentPointer, flagsValue, overlappedPointer, completionRoutinePointer);
-            }
-
-            const DWORD incomingWin32 = ::GetLastError();
-            const int incomingWsa = ::WSAGetLastError();
-            const std::uint64_t requestLength = SumWsaBufferLength(buffersPointer, bufferCount);
+            std::uint64_t requestLength = 0;
+            IoSubmissionReference submission{};
+            LPWSAOVERLAPPED_COMPLETION_ROUTINE replacement = nullptr;
+            return ObserveCallbackBoundary([&] {
+            requestLength = SumWsaBufferLength(buffersPointer, bufferCount);
             auto operation = BeginIo(socketValue, overlappedPointer, L"Ws2_32", L"WSASend",
                 ks::winapi_monitor::EventCategory::Network, requestLength, completionRoutinePointer != nullptr);
-            auto replacement = reinterpret_cast<LPWSAOVERLAPPED_COMPLETION_ROUTINE>(PrepareIoCallback(operation, nullptr, completionRoutinePointer));
+            replacement = reinterpret_cast<LPWSAOVERLAPPED_COMPLETION_ROUTINE>(PrepareIoCallback(operation, nullptr, completionRoutinePointer));
             if (completionRoutinePointer && !replacement) operation.reset();
-            ::WSASetLastError(incomingWsa); ::SetLastError(incomingWin32);
-            const auto callClock = BeginApiCallClock();
-            const int resultValue = g_wsaSendOriginal(socketValue, buffersPointer, bufferCount, bytesSentPointer, flagsValue, overlappedPointer, replacement ? replacement : completionRoutinePointer);
-            const auto duration = EndApiCallClock(callClock);
-            const int savedWsa = ::WSAGetLastError();
-            const DWORD savedWin32 = ::GetLastError();
+            submission = IoSubmissionKey(operation);
+            }, [&] {
+                return g_wsaSendOriginal(socketValue, buffersPointer, bufferCount, bytesSentPointer, flagsValue, overlappedPointer, replacement ? replacement : completionRoutinePointer);
+            }, [&](int resultValue, const ApiCallDuration& duration, DWORD, int savedWsa) {
+            const auto operation = FindIoSubmission(submission);
             const int errorValue = resultValue == 0 ? 0 : savedWsa;
             DWORD sentValue = 0;
             const bool sentKnown = resultValue == 0 && !overlappedPointer && TrySafeIoValue(bytesSentPointer, &sentValue);
@@ -5477,24 +8333,15 @@ namespace apimon
                 L"WSASend",
                 errorValue,
                 detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
-            return resultValue;
+            });
         }
 
         int WSAAPI HookedSendTo(SOCKET socketValue, const char* bufferPointer, int bufferLength, int flagsValue, const sockaddr* toPointer, int toLength)
         {
             (void)bufferPointer;
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass())
-            {
+            return ObserveCallbackBoundary([] {}, [&] {
                 return g_sendToOriginal(socketValue, bufferPointer, bufferLength, flagsValue, toPointer, toLength);
-            }
-
-            const auto callClock = BeginApiCallClock();
-            const int resultValue = g_sendToOriginal(socketValue, bufferPointer, bufferLength, flagsValue, toPointer, toLength);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD savedWin32 = ::GetLastError();
-            const int savedWsa = ::WSAGetLastError();
+            }, [&](int resultValue, const ApiCallDuration& duration, DWORD, int savedWsa) {
             const int errorValue = resultValue >= 0 ? 0 : savedWsa;
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSocketDetail(detailBuffer, L"sendto", socketValue, static_cast<std::uint64_t>(bufferLength < 0 ? 0 : bufferLength), resultValue, static_cast<DWORD>(flagsValue), toPointer, toLength);
@@ -5504,24 +8351,14 @@ namespace apimon
                 L"sendto",
                 errorValue,
                 detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
-            return resultValue;
+            });
         }
 
         int WSAAPI HookedRecv(SOCKET socketValue, char* bufferPointer, int bufferLength, int flagsValue)
         {
             (void)bufferPointer;
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass())
-            {
-                return g_recvOriginal(socketValue, bufferPointer, bufferLength, flagsValue);
-            }
-
-            const auto callClock = BeginApiCallClock();
-            const int resultValue = g_recvOriginal(socketValue, bufferPointer, bufferLength, flagsValue);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD savedWin32 = ::GetLastError();
-            const int savedWsa = ::WSAGetLastError();
+            return ObserveCallbackBoundary([] {}, [&] { return g_recvOriginal(socketValue, bufferPointer, bufferLength, flagsValue); },
+            [&](int resultValue, const ApiCallDuration& duration, DWORD, int savedWsa) {
             const int errorValue = resultValue >= 0 ? 0 : savedWsa;
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSocketDetail(detailBuffer, L"recv", socketValue, static_cast<std::uint64_t>(bufferLength < 0 ? 0 : bufferLength), resultValue, static_cast<DWORD>(flagsValue));
@@ -5531,31 +8368,25 @@ namespace apimon
                 L"recv",
                 errorValue,
                 detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
-            return resultValue;
+            });
         }
 
         int WSAAPI HookedWSARecv(SOCKET socketValue, LPWSABUF buffersPointer, DWORD bufferCount, LPDWORD bytesReceivedPointer, LPDWORD flagsPointer, LPWSAOVERLAPPED overlappedPointer, LPWSAOVERLAPPED_COMPLETION_ROUTINE completionRoutinePointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass())
-            {
-                return g_wsaRecvOriginal(socketValue, buffersPointer, bufferCount, bytesReceivedPointer, flagsPointer, overlappedPointer, completionRoutinePointer);
-            }
-
-            const DWORD incomingWin32 = ::GetLastError();
-            const int incomingWsa = ::WSAGetLastError();
-            const std::uint64_t requestLength = SumWsaBufferLength(buffersPointer, bufferCount);
+            std::uint64_t requestLength = 0;
+            IoSubmissionReference submission{};
+            LPWSAOVERLAPPED_COMPLETION_ROUTINE replacement = nullptr;
+            return ObserveCallbackBoundary([&] {
+            requestLength = SumWsaBufferLength(buffersPointer, bufferCount);
             auto operation = BeginIo(socketValue, overlappedPointer, L"Ws2_32", L"WSARecv",
                 ks::winapi_monitor::EventCategory::Network, requestLength, completionRoutinePointer != nullptr);
-            auto replacement = reinterpret_cast<LPWSAOVERLAPPED_COMPLETION_ROUTINE>(PrepareIoCallback(operation, nullptr, completionRoutinePointer));
+            replacement = reinterpret_cast<LPWSAOVERLAPPED_COMPLETION_ROUTINE>(PrepareIoCallback(operation, nullptr, completionRoutinePointer));
             if (completionRoutinePointer && !replacement) operation.reset();
-            ::WSASetLastError(incomingWsa); ::SetLastError(incomingWin32);
-            const auto callClock = BeginApiCallClock();
-            const int resultValue = g_wsaRecvOriginal(socketValue, buffersPointer, bufferCount, bytesReceivedPointer, flagsPointer, overlappedPointer, replacement ? replacement : completionRoutinePointer);
-            const auto duration = EndApiCallClock(callClock);
-            const int savedWsa = ::WSAGetLastError();
-            const DWORD savedWin32 = ::GetLastError();
+            submission = IoSubmissionKey(operation);
+            }, [&] {
+                return g_wsaRecvOriginal(socketValue, buffersPointer, bufferCount, bytesReceivedPointer, flagsPointer, overlappedPointer, replacement ? replacement : completionRoutinePointer);
+            }, [&](int resultValue, const ApiCallDuration& duration, DWORD, int savedWsa) {
+            const auto operation = FindIoSubmission(submission);
             const int errorValue = resultValue == 0 ? 0 : savedWsa;
             DWORD receivedValue = 0, flagsValue = 0;
             const bool receivedKnown = resultValue == 0 && !overlappedPointer && TrySafeIoValue(bytesReceivedPointer, &receivedValue);
@@ -5570,24 +8401,15 @@ namespace apimon
                 L"WSARecv",
                 errorValue,
                 detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
-            return resultValue;
+            });
         }
 
         int WSAAPI HookedRecvFrom(SOCKET socketValue, char* bufferPointer, int bufferLength, int flagsValue, sockaddr* fromPointer, int* fromLengthPointer)
         {
             (void)bufferPointer;
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass())
-            {
+            return ObserveCallbackBoundary([] {}, [&] {
                 return g_recvFromOriginal(socketValue, bufferPointer, bufferLength, flagsValue, fromPointer, fromLengthPointer);
-            }
-
-            const auto callClock = BeginApiCallClock();
-            const int resultValue = g_recvFromOriginal(socketValue, bufferPointer, bufferLength, flagsValue, fromPointer, fromLengthPointer);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD savedWin32 = ::GetLastError();
-            const int savedWsa = ::WSAGetLastError();
+            }, [&](int resultValue, const ApiCallDuration& duration, DWORD, int savedWsa) {
             const int errorValue = resultValue >= 0 ? 0 : savedWsa;
             const int fromLength = fromLengthPointer != nullptr ? *fromLengthPointer : 0;
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
@@ -5598,8 +8420,7 @@ namespace apimon
                 L"recvfrom",
                 errorValue,
                 detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
-            return resultValue;
+            });
         }
 
         int WSAAPI HookedBind(SOCKET socketValue, const sockaddr* namePointer, int nameLength)
@@ -5613,8 +8434,8 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const int resultValue = g_bindOriginal(socketValue, namePointer, nameLength);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD savedWin32 = ::GetLastError();
-            const int savedWsa = ::WSAGetLastError();
+            const DWORD savedWin32 = ReadHookLastError();
+            const int savedWsa = ReadHookWsaError();
             const int errorValue = resultValue == 0 ? 0 : savedWsa;
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildSocketDetail(detailBuffer, L"bind", socketValue, 0, 0, 0, namePointer, nameLength);
@@ -5624,7 +8445,7 @@ namespace apimon
                 L"bind",
                 errorValue,
                 detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
+            WriteHookWsaError(savedWsa); WriteHookLastError(savedWin32);
             return resultValue;
         }
 
@@ -5639,8 +8460,8 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const int resultValue = g_listenOriginal(socketValue, backlogValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD savedWin32 = ::GetLastError();
-            const int savedWsa = ::WSAGetLastError();
+            const DWORD savedWin32 = ReadHookLastError();
+            const int savedWsa = ReadHookWsaError();
             const int errorValue = resultValue == 0 ? 0 : savedWsa;
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             detailBuffer[0] = L'\0';
@@ -5654,23 +8475,14 @@ namespace apimon
                 L"listen",
                 errorValue,
                 detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
+            WriteHookWsaError(savedWsa); WriteHookLastError(savedWin32);
             return resultValue;
         }
 
         SOCKET WSAAPI HookedAccept(SOCKET socketValue, sockaddr* addressPointer, int* addressLengthPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass())
-            {
-                return g_acceptOriginal(socketValue, addressPointer, addressLengthPointer);
-            }
-
-            const auto callClock = BeginApiCallClock();
-            const SOCKET resultSocket = g_acceptOriginal(socketValue, addressPointer, addressLengthPointer);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD savedWin32 = ::GetLastError();
-            const int savedWsa = ::WSAGetLastError();
+            return ObserveCallbackBoundary([] {}, [&] { return g_acceptOriginal(socketValue, addressPointer, addressLengthPointer); },
+            [&](SOCKET resultSocket, const ApiCallDuration& duration, DWORD, int savedWsa) {
             const int errorValue = resultSocket != INVALID_SOCKET ? 0 : savedWsa;
             const int addressLength = addressLengthPointer != nullptr ? *addressLengthPointer : 0;
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
@@ -5681,8 +8493,7 @@ namespace apimon
                 L"accept",
                 errorValue,
                 detailBuffer, true, ApiReturnBits(resultSocket), duration);
-            ::WSASetLastError(savedWsa); ::SetLastError(savedWin32);
-            return resultSocket;
+            });
         }
 
 
@@ -5748,7 +8559,7 @@ namespace apimon
             const wchar_t* const detailText)
         {
             SendRawEventWithStatus(categoryValue, moduleName, apiName, resultValue != FALSE ? 0 : lastError, detailText);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
         }
 
 
@@ -5807,12 +8618,9 @@ namespace apimon
 
         FARPROC WINAPI HookedGetProcAddress(HMODULE moduleHandle, LPCSTR procNamePointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_getProcAddressOriginal(moduleHandle, procNamePointer); }
-            const auto callClock = BeginApiCallClock();
-            const FARPROC resultPointer = g_getProcAddressOriginal(moduleHandle, procNamePointer);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            // 转发导出解析可能加载尚未加载的DLL，同样不能跨其DLL/TLS回调持guard。
+            return ObserveCallbackBoundary([] {}, [&] { return g_getProcAddressOriginal(moduleHandle, procNamePointer); },
+            [&](FARPROC resultPointer, const ApiCallDuration& duration, DWORD lastError, int) {
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"module=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(moduleHandle));
@@ -5821,17 +8629,14 @@ namespace apimon
             AppendWideText(detailBuffer, L" address=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(resultPointer));
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Loader, L"Kernel32", L"GetProcAddress", resultPointer != nullptr ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultPointer), duration);
-            ::SetLastError(lastError);
-            return resultPointer;
+            });
         }
 
         NTSTATUS NTAPI HookedLdrGetProcedureAddress(HMODULE moduleHandle, PANSI_STRING procNamePointer, WORD ordinalValue, PVOID* functionPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_ldrGetProcedureAddressOriginal(moduleHandle, procNamePointer, ordinalValue, functionPointer); }
-            const auto callClock = BeginApiCallClock();
-            const NTSTATUS statusValue = g_ldrGetProcedureAddressOriginal(moduleHandle, procNamePointer, ordinalValue, functionPointer);
-            const auto duration = EndApiCallClock(callClock);
+            return ObserveCallbackBoundary([] {}, [&] {
+                return g_ldrGetProcedureAddressOriginal(moduleHandle, procNamePointer, ordinalValue, functionPointer);
+            }, [&](NTSTATUS statusValue, const ApiCallDuration& duration, DWORD, int) {
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"module=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(moduleHandle));
@@ -5842,7 +8647,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" address=");
             AppendHexText(detailBuffer, functionPointer != nullptr ? reinterpret_cast<std::uint64_t>(*functionPointer) : 0);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Loader, L"ntdll", L"LdrGetProcedureAddress", statusValue, detailBuffer, true, ApiReturnBits(statusValue), duration);
-            return statusValue;
+            });
         }
 
         // HookedReg*Transacted/Restore/Unload/Notify 作用：补齐 advapi32 注册表变体；返回原始 LSTATUS。
@@ -5886,54 +8691,49 @@ namespace apimon
         {
             ScopedHookGuard guard;
             if (guard.bypass()) return g_createProcessAsUserWOriginal(tokenHandle, applicationNamePointer, commandLinePointer, processAttributes, threadAttributes, inheritHandles, creationFlags, environmentPointer, currentDirectoryPointer, startupInfoPointer, processInformationPointer);
+            CreatedProcessStartupHold startup(creationFlags);
             const auto callClock = BeginApiCallClock();
-            const BOOL result = g_createProcessAsUserWOriginal(tokenHandle, applicationNamePointer, commandLinePointer, processAttributes, threadAttributes, inheritHandles, creationFlags, environmentPointer, currentDirectoryPointer, startupInfoPointer, processInformationPointer);
+            const BOOL result = g_createProcessAsUserWOriginal(tokenHandle, applicationNamePointer, commandLinePointer, processAttributes, threadAttributes, inheritHandles, startup.flags(), environmentPointer, currentDirectoryPointer, startupInfoPointer, processInformationPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            AutoInjectChildIfRequested(result, processInformationPointer);
-            if (ActiveConfig().enableProcess)
-            {
-                wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-                { AppendWideText(detailBuffer, L"token="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(tokenHandle)); AppendWideText(detailBuffer, L" app="); AppendWideText(detailBuffer, applicationNamePointer); AppendWideText(detailBuffer, L" cmd="); AppendWideText(detailBuffer, commandLinePointer); AppendWideText(detailBuffer, L" flags="); AppendHexText(detailBuffer, creationFlags); AppendWideText(detailBuffer, L" childPid="); AppendUnsignedText(detailBuffer, processInformationPointer != nullptr ? processInformationPointer->dwProcessId : 0); }
-                SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Advapi32", L"CreateProcessAsUserW", result ? 0 : lastError, detailBuffer, true, ApiReturnBits(result), duration);
-            }
-            ::SetLastError(lastError);
+            const DWORD lastError = ReadHookLastError();
+            CompleteTrackedProcessCreate(result, processInformationPointer, startup, creationFlags, duration,
+                lastError, L"Advapi32", L"CreateProcessAsUserW",
+                L"token=" + HexValue(reinterpret_cast<std::uint64_t>(tokenHandle)) + L" app=" + SafeWideText(applicationNamePointer) +
+                    L" cmd=" + SafeWideText(commandLinePointer) + L" flags=" + HexValue(creationFlags));
+            WriteHookLastError(lastError);
             return result;
         }
         BOOL WINAPI HookedCreateProcessAsUserA(HANDLE tokenHandle, LPCSTR applicationNamePointer, LPSTR commandLinePointer, LPSECURITY_ATTRIBUTES processAttributes, LPSECURITY_ATTRIBUTES threadAttributes, BOOL inheritHandles, DWORD creationFlags, LPVOID environmentPointer, LPCSTR currentDirectoryPointer, LPSTARTUPINFOA startupInfoPointer, LPPROCESS_INFORMATION processInformationPointer)
         {
             ScopedHookGuard guard;
             if (guard.bypass()) return g_createProcessAsUserAOriginal(tokenHandle, applicationNamePointer, commandLinePointer, processAttributes, threadAttributes, inheritHandles, creationFlags, environmentPointer, currentDirectoryPointer, startupInfoPointer, processInformationPointer);
+            CreatedProcessStartupHold startup(creationFlags);
             const auto callClock = BeginApiCallClock();
-            const BOOL result = g_createProcessAsUserAOriginal(tokenHandle, applicationNamePointer, commandLinePointer, processAttributes, threadAttributes, inheritHandles, creationFlags, environmentPointer, currentDirectoryPointer, startupInfoPointer, processInformationPointer);
+            const BOOL result = g_createProcessAsUserAOriginal(tokenHandle, applicationNamePointer, commandLinePointer, processAttributes, threadAttributes, inheritHandles, startup.flags(), environmentPointer, currentDirectoryPointer, startupInfoPointer, processInformationPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            AutoInjectChildIfRequested(result, processInformationPointer);
-            if (ActiveConfig().enableProcess)
-            {
-                wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-                { AppendWideText(detailBuffer, L"token="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(tokenHandle)); AppendWideText(detailBuffer, L" app="); AppendAnsiText(detailBuffer, applicationNamePointer); AppendWideText(detailBuffer, L" cmd="); AppendAnsiText(detailBuffer, commandLinePointer); AppendWideText(detailBuffer, L" flags="); AppendHexText(detailBuffer, creationFlags); AppendWideText(detailBuffer, L" childPid="); AppendUnsignedText(detailBuffer, processInformationPointer != nullptr ? processInformationPointer->dwProcessId : 0); }
-                SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Advapi32", L"CreateProcessAsUserA", result ? 0 : lastError, detailBuffer, true, ApiReturnBits(result), duration);
-            }
-            ::SetLastError(lastError);
+            const DWORD lastError = ReadHookLastError();
+            CompleteTrackedProcessCreate(result, processInformationPointer, startup, creationFlags, duration,
+                lastError, L"Advapi32", L"CreateProcessAsUserA",
+                L"token=" + HexValue(reinterpret_cast<std::uint64_t>(tokenHandle)) + L" app=" + AnsiToWide(applicationNamePointer) +
+                    L" cmd=" + AnsiToWide(commandLinePointer) + L" flags=" + HexValue(creationFlags));
+            WriteHookLastError(lastError);
             return result;
         }
         BOOL WINAPI HookedCreateProcessWithTokenW(HANDLE tokenHandle, DWORD logonFlags, LPCWSTR applicationNamePointer, LPWSTR commandLinePointer, DWORD creationFlags, LPVOID environmentPointer, LPCWSTR currentDirectoryPointer, LPSTARTUPINFOW startupInfoPointer, LPPROCESS_INFORMATION processInformationPointer)
         {
             ScopedHookGuard guard;
             if (guard.bypass()) return g_createProcessWithTokenWOriginal(tokenHandle, logonFlags, applicationNamePointer, commandLinePointer, creationFlags, environmentPointer, currentDirectoryPointer, startupInfoPointer, processInformationPointer);
+            CreatedProcessStartupHold startup(creationFlags);
             const auto callClock = BeginApiCallClock();
-            const BOOL result = g_createProcessWithTokenWOriginal(tokenHandle, logonFlags, applicationNamePointer, commandLinePointer, creationFlags, environmentPointer, currentDirectoryPointer, startupInfoPointer, processInformationPointer);
+            const BOOL result = g_createProcessWithTokenWOriginal(tokenHandle, logonFlags, applicationNamePointer, commandLinePointer, startup.flags(), environmentPointer, currentDirectoryPointer, startupInfoPointer, processInformationPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            AutoInjectChildIfRequested(result, processInformationPointer);
-            if (ActiveConfig().enableProcess)
-            {
-                wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-                { AppendWideText(detailBuffer, L"token="); AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(tokenHandle)); AppendWideText(detailBuffer, L" logonFlags="); AppendHexText(detailBuffer, logonFlags); AppendWideText(detailBuffer, L" app="); AppendWideText(detailBuffer, applicationNamePointer); AppendWideText(detailBuffer, L" cmd="); AppendWideText(detailBuffer, commandLinePointer); AppendWideText(detailBuffer, L" childPid="); AppendUnsignedText(detailBuffer, processInformationPointer != nullptr ? processInformationPointer->dwProcessId : 0); }
-                SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Advapi32", L"CreateProcessWithTokenW", result ? 0 : lastError, detailBuffer, true, ApiReturnBits(result), duration);
-            }
-            ::SetLastError(lastError);
+            const DWORD lastError = ReadHookLastError();
+            CompleteTrackedProcessCreate(result, processInformationPointer, startup, creationFlags, duration,
+                lastError, L"Advapi32", L"CreateProcessWithTokenW",
+                L"token=" + HexValue(reinterpret_cast<std::uint64_t>(tokenHandle)) + L" logonFlags=" + HexValue(logonFlags) +
+                    L" app=" + SafeWideText(applicationNamePointer) + L" cmd=" + SafeWideText(commandLinePointer) +
+                    L" flags=" + HexValue(creationFlags));
+            WriteHookLastError(lastError);
             return result;
         }
 
@@ -6075,7 +8875,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const HANDLE resultHandle = g_createToolhelp32SnapshotOriginal(flagsValue, processId);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"flags=");
             AppendHexText(detailBuffer, flagsValue);
@@ -6084,7 +8884,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" snapshot=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(resultHandle));
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Kernel32", L"CreateToolhelp32Snapshot", resultHandle != INVALID_HANDLE_VALUE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultHandle), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultHandle;
         }
 
@@ -6103,7 +8903,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const DWORD resultValue = g_getModuleFileNameWOriginal(moduleHandle, fileNamePointer, sizeValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"module=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(moduleHandle));
@@ -6112,7 +8912,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" path=");
             AppendWideText(detailBuffer, resultValue != 0 ? fileNamePointer : nullptr, resultValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Loader, L"Kernel32", L"GetModuleFileNameW", resultValue != 0 ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -6123,7 +8923,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const DWORD resultValue = g_getModuleFileNameAOriginal(moduleHandle, fileNamePointer, sizeValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"module=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(moduleHandle));
@@ -6132,7 +8932,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" path=");
             if (resultValue != 0) { AppendAnsiText(detailBuffer, fileNamePointer, resultValue); }
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Loader, L"Kernel32", L"GetModuleFileNameA", resultValue != 0 ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -6151,12 +8951,9 @@ namespace apimon
         // - 返回：保持原始 HINSTANCE 语义，<=32 视作失败并恢复 LastError。
         HINSTANCE WINAPI HookedShellExecuteW(HWND windowHandle, LPCWSTR operationPointer, LPCWSTR filePointer, LPCWSTR parametersPointer, LPCWSTR directoryPointer, INT showCommand)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_shellExecuteWOriginal(windowHandle, operationPointer, filePointer, parametersPointer, directoryPointer, showCommand); }
-            const auto callClock = BeginApiCallClock();
-            const HINSTANCE resultValue = g_shellExecuteWOriginal(windowHandle, operationPointer, filePointer, parametersPointer, directoryPointer, showCommand);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            return ObserveCallbackBoundary([] {}, [&] {
+                return g_shellExecuteWOriginal(windowHandle, operationPointer, filePointer, parametersPointer, directoryPointer, showCommand);
+            }, [&](HINSTANCE resultValue, const ApiCallDuration& duration, DWORD lastError, int) {
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"op=");
             AppendWideText(detailBuffer, operationPointer);
@@ -6167,18 +8964,14 @@ namespace apimon
             AppendWideText(detailBuffer, L" cwd=");
             AppendWideText(detailBuffer, directoryPointer);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Shell32", L"ShellExecuteW", reinterpret_cast<INT_PTR>(resultValue) > 32 ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
-            return resultValue;
+            });
         }
 
         HINSTANCE WINAPI HookedShellExecuteA(HWND windowHandle, LPCSTR operationPointer, LPCSTR filePointer, LPCSTR parametersPointer, LPCSTR directoryPointer, INT showCommand)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_shellExecuteAOriginal(windowHandle, operationPointer, filePointer, parametersPointer, directoryPointer, showCommand); }
-            const auto callClock = BeginApiCallClock();
-            const HINSTANCE resultValue = g_shellExecuteAOriginal(windowHandle, operationPointer, filePointer, parametersPointer, directoryPointer, showCommand);
-            const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            return ObserveCallbackBoundary([] {}, [&] {
+                return g_shellExecuteAOriginal(windowHandle, operationPointer, filePointer, parametersPointer, directoryPointer, showCommand);
+            }, [&](HINSTANCE resultValue, const ApiCallDuration& duration, DWORD lastError, int) {
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"op=");
             AppendAnsiText(detailBuffer, operationPointer);
@@ -6189,26 +8982,24 @@ namespace apimon
             AppendWideText(detailBuffer, L" cwd=");
             AppendAnsiText(detailBuffer, directoryPointer);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Shell32", L"ShellExecuteA", reinterpret_cast<INT_PTR>(resultValue) > 32 ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
-            return resultValue;
+            });
         }
 
         BOOL WINAPI HookedCreateProcessWithLogonW(LPCWSTR userNamePointer, LPCWSTR domainPointer, LPCWSTR passwordPointer, DWORD logonFlags, LPCWSTR applicationNamePointer, LPWSTR commandLinePointer, DWORD creationFlags, LPVOID environmentPointer, LPCWSTR currentDirectoryPointer, LPSTARTUPINFOW startupInfoPointer, LPPROCESS_INFORMATION processInformationPointer)
         {
             ScopedHookGuard guard;
             if (guard.bypass()) return g_createProcessWithLogonWOriginal(userNamePointer, domainPointer, passwordPointer, logonFlags, applicationNamePointer, commandLinePointer, creationFlags, environmentPointer, currentDirectoryPointer, startupInfoPointer, processInformationPointer);
+            CreatedProcessStartupHold startup(creationFlags);
             const auto callClock = BeginApiCallClock();
-            const BOOL result = g_createProcessWithLogonWOriginal(userNamePointer, domainPointer, passwordPointer, logonFlags, applicationNamePointer, commandLinePointer, creationFlags, environmentPointer, currentDirectoryPointer, startupInfoPointer, processInformationPointer);
+            const BOOL result = g_createProcessWithLogonWOriginal(userNamePointer, domainPointer, passwordPointer, logonFlags, applicationNamePointer, commandLinePointer, startup.flags(), environmentPointer, currentDirectoryPointer, startupInfoPointer, processInformationPointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
-            AutoInjectChildIfRequested(result, processInformationPointer);
-            if (ActiveConfig().enableProcess)
-            {
-                wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
-                { AppendWideText(detailBuffer, L"user="); AppendWideText(detailBuffer, domainPointer); AppendWideText(detailBuffer, L"\\"); AppendWideText(detailBuffer, userNamePointer); AppendWideText(detailBuffer, L" logonFlags="); AppendHexText(detailBuffer, logonFlags); AppendWideText(detailBuffer, L" app="); AppendWideText(detailBuffer, applicationNamePointer); AppendWideText(detailBuffer, L" cmd="); AppendWideText(detailBuffer, commandLinePointer); AppendWideText(detailBuffer, L" childPid="); AppendUnsignedText(detailBuffer, processInformationPointer != nullptr ? processInformationPointer->dwProcessId : 0); }
-                SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Advapi32", L"CreateProcessWithLogonW", result ? 0 : lastError, detailBuffer, true, ApiReturnBits(result), duration);
-            }
-            ::SetLastError(lastError);
+            const DWORD lastError = ReadHookLastError();
+            CompleteTrackedProcessCreate(result, processInformationPointer, startup, creationFlags, duration,
+                lastError, L"Advapi32", L"CreateProcessWithLogonW",
+                L"user=" + SafeWideText(domainPointer) + L"\\" + SafeWideText(userNamePointer) +
+                    L" logonFlags=" + HexValue(logonFlags) + L" app=" + SafeWideText(applicationNamePointer) +
+                    L" cmd=" + SafeWideText(commandLinePointer) + L" flags=" + HexValue(creationFlags));
+            WriteHookLastError(lastError);
             return result;
         }
 
@@ -6235,34 +9026,30 @@ namespace apimon
 
         HRESULT WINAPI HookedURLDownloadToFileW(LPUNKNOWN callerPointer, LPCWSTR urlPointer, LPCWSTR fileNamePointer, DWORD reservedValue, LPBINDSTATUSCALLBACK callbackPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_urlDownloadToFileWOriginal(callerPointer, urlPointer, fileNamePointer, reservedValue, callbackPointer); }
-            const auto callClock = BeginApiCallClock();
-            const HRESULT resultValue = g_urlDownloadToFileWOriginal(callerPointer, urlPointer, fileNamePointer, reservedValue, callbackPointer);
-            const auto duration = EndApiCallClock(callClock);
+            return ObserveCallbackBoundary([] {}, [&] {
+                return g_urlDownloadToFileWOriginal(callerPointer, urlPointer, fileNamePointer, reservedValue, callbackPointer);
+            }, [&](HRESULT resultValue, const ApiCallDuration& duration, DWORD, int) {
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"url=");
             AppendWideText(detailBuffer, urlPointer);
             AppendWideText(detailBuffer, L" file=");
             AppendWideText(detailBuffer, fileNamePointer);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Network, L"Urlmon", L"URLDownloadToFileW", resultValue, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            return resultValue;
+            });
         }
 
         HRESULT WINAPI HookedURLDownloadToFileA(LPUNKNOWN callerPointer, LPCSTR urlPointer, LPCSTR fileNamePointer, DWORD reservedValue, LPBINDSTATUSCALLBACK callbackPointer)
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { return g_urlDownloadToFileAOriginal(callerPointer, urlPointer, fileNamePointer, reservedValue, callbackPointer); }
-            const auto callClock = BeginApiCallClock();
-            const HRESULT resultValue = g_urlDownloadToFileAOriginal(callerPointer, urlPointer, fileNamePointer, reservedValue, callbackPointer);
-            const auto duration = EndApiCallClock(callClock);
+            return ObserveCallbackBoundary([] {}, [&] {
+                return g_urlDownloadToFileAOriginal(callerPointer, urlPointer, fileNamePointer, reservedValue, callbackPointer);
+            }, [&](HRESULT resultValue, const ApiCallDuration& duration, DWORD, int) {
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"url=");
             AppendAnsiText(detailBuffer, urlPointer);
             AppendWideText(detailBuffer, L" file=");
             AppendAnsiText(detailBuffer, fileNamePointer);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Network, L"Urlmon", L"URLDownloadToFileA", resultValue, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            return resultValue;
+            });
         }
 
         // HookedCryptoLifecycle 作用：记录密钥导入/导出/销毁以及 CNG 密钥创建导入销毁；不记录密钥内容。
@@ -6278,14 +9065,10 @@ namespace apimon
 
         void WINAPI HookedCoUninitialize()
         {
-            ScopedHookGuard guardValue;
-            if (guardValue.bypass()) { g_coUninitializeOriginal(); return; }
-            const auto callClock = BeginApiCallClock();
-            g_coUninitializeOriginal();
-            const DWORD savedError = ::GetLastError();
-            const auto duration = EndApiCallClock(callClock);
+            ObserveCallbackBoundary([] {}, [&] { g_coUninitializeOriginal(); },
+            [&](const ApiCallDuration& duration, DWORD, int) {
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Com, L"Ole32", L"CoUninitialize", 0, L"", false, 0, duration);
-            ::SetLastError(savedError);
+            });
         }
 
         // HookedThirdBatchProcess 作用：
@@ -6301,11 +9084,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const BOOLEAN resultValue = g_createSymbolicLinkWOriginal(linkPointer, targetPointer, flagsValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildTwoPathDetailW(detailBuffer, linkPointer, targetPointer, flagsValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"CreateSymbolicLinkW", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -6316,11 +9099,11 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const BOOLEAN resultValue = g_createSymbolicLinkAOriginal(linkPointer, targetPointer, flagsValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             BuildTwoPathDetailA(detailBuffer, linkPointer, targetPointer, flagsValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"CreateSymbolicLinkA", resultValue != FALSE ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -6331,7 +9114,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const DWORD resultValue = g_getFinalPathNameByHandleWOriginal(fileHandle, filePathPointer, filePathSize, flagsValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"file=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(fileHandle));
@@ -6340,7 +9123,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" path=");
             if (resultValue != 0 && resultValue < filePathSize) { AppendWideText(detailBuffer, filePathPointer, resultValue); }
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"GetFinalPathNameByHandleW", resultValue != 0 ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -6351,7 +9134,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const DWORD resultValue = g_getFinalPathNameByHandleAOriginal(fileHandle, filePathPointer, filePathSize, flagsValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"file=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(fileHandle));
@@ -6360,7 +9143,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" path=");
             if (resultValue != 0 && resultValue < filePathSize) { AppendAnsiText(detailBuffer, filePathPointer, resultValue); }
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::File, L"KernelBase", L"GetFinalPathNameByHandleA", resultValue != 0 ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -6392,7 +9175,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const DWORD resultValue = g_waitForSingleObjectOriginal(handleValue, millisecondsValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"handle=");
             AppendHexText(detailBuffer, reinterpret_cast<std::uint64_t>(handleValue));
@@ -6401,7 +9184,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" result=");
             AppendHexText(detailBuffer, resultValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"WaitForSingleObject", resultValue != WAIT_FAILED ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -6412,7 +9195,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const DWORD resultValue = g_waitForMultipleObjectsOriginal(countValue, handlesPointer, waitAll, millisecondsValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"count=");
             AppendUnsignedText(detailBuffer, countValue);
@@ -6423,7 +9206,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" result=");
             AppendHexText(detailBuffer, resultValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Thread, L"KernelBase", L"WaitForMultipleObjects", resultValue != WAIT_FAILED ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -6438,7 +9221,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const DWORD resultValue = g_getEnvironmentVariableWOriginal(namePointer, bufferPointer, sizeValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"name=");
             AppendWideText(detailBuffer, namePointer);
@@ -6447,7 +9230,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" resultLen=");
             AppendUnsignedText(detailBuffer, resultValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"KernelBase", L"GetEnvironmentVariableW", resultValue != 0 ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -6458,7 +9241,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const DWORD resultValue = g_getEnvironmentVariableAOriginal(namePointer, bufferPointer, sizeValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"name=");
             AppendAnsiText(detailBuffer, namePointer);
@@ -6467,7 +9250,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" resultLen=");
             AppendUnsignedText(detailBuffer, resultValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"KernelBase", L"GetEnvironmentVariableA", resultValue != 0 ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -6480,7 +9263,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const DWORD resultValue = g_expandEnvironmentStringsWOriginal(sourcePointer, destinationPointer, sizeValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"src=");
             AppendWideText(detailBuffer, sourcePointer);
@@ -6489,7 +9272,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" resultLen=");
             AppendUnsignedText(detailBuffer, resultValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"KernelBase", L"ExpandEnvironmentStringsW", resultValue != 0 ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -6500,7 +9283,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const DWORD resultValue = g_expandEnvironmentStringsAOriginal(sourcePointer, destinationPointer, sizeValue);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"src=");
             AppendAnsiText(detailBuffer, sourcePointer);
@@ -6509,7 +9292,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" resultLen=");
             AppendUnsignedText(detailBuffer, resultValue);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"KernelBase", L"ExpandEnvironmentStringsA", resultValue != 0 ? 0 : lastError, detailBuffer, true, ApiReturnBits(resultValue), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return resultValue;
         }
 
@@ -6573,7 +9356,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const TRACEHANDLE traceHandle = g_openTraceWOriginal(logFilePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"logfile=");
             AppendWideText(detailBuffer, logFilePointer != nullptr ? logFilePointer->LogFileName : nullptr);
@@ -6582,7 +9365,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" trace=");
             AppendHexText(detailBuffer, traceHandle);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Advapi32", L"OpenTraceW", traceHandle != INVALID_PROCESSTRACE_HANDLE ? 0 : lastError, detailBuffer, true, ApiReturnBits(traceHandle), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return traceHandle;
         }
 
@@ -6593,7 +9376,7 @@ namespace apimon
             const auto callClock = BeginApiCallClock();
             const TRACEHANDLE traceHandle = g_openTraceAOriginal(logFilePointer);
             const auto duration = EndApiCallClock(callClock);
-            const DWORD lastError = ::GetLastError();
+            const DWORD lastError = ReadHookLastError();
             wchar_t detailBuffer[ks::winapi_monitor::kMaxDetailChars] = {};
             AppendWideText(detailBuffer, L"logfile=");
             AppendAnsiText(detailBuffer, logFilePointer != nullptr ? logFilePointer->LogFileName : nullptr);
@@ -6602,7 +9385,7 @@ namespace apimon
             AppendWideText(detailBuffer, L" trace=");
             AppendHexText(detailBuffer, traceHandle);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Process, L"Advapi32", L"OpenTraceA", traceHandle != INVALID_PROCESSTRACE_HANDLE ? 0 : lastError, detailBuffer, true, ApiReturnBits(traceHandle), duration);
-            ::SetLastError(lastError);
+            WriteHookLastError(lastError);
             return traceHandle;
         }
 
@@ -6843,6 +9626,131 @@ namespace apimon
         #include "ApiServiceSecurityExtraCaptureFormatters.inc"
         #include "ApiGuiObjectCaptureFormatters.inc"
         #include "ApiGuiDrawingCaptureFormatters.inc"
+        // MapViewOfFile原签名；输入节句柄/访问/偏移/长度，输出原返回指针和LastError，内层NtMap由guard旁路。
+        LPVOID WINAPI HookedMapViewOfFile(HANDLE mappingHandle, DWORD desiredAccess, DWORD offsetHigh,
+            DWORD offsetLow, SIZE_T bytesToMap)
+        {
+            const DWORD entryError = ReadHookLastError(); // 原调用接收的错误状态。
+            ScopedHookGuard guardValue; // 全次包装只保留最外层原调用及一次交接。
+            if (guardValue.bypass())
+            {
+                WriteHookLastError(entryError);
+                return g_mapViewOfFileOriginal(mappingHandle, desiredAccess, offsetHigh, offsetLow, bytesToMap);
+            }
+            PVOID requestedBase = nullptr; // 本API没有基址请求，保留明确零值。
+            LARGE_INTEGER offset{}; // 合并高低偏移的原始64位位模式。
+            offset.QuadPart = static_cast<LONGLONG>((static_cast<std::uint64_t>(offsetHigh) << 32) | offsetLow);
+            const HANDLE process = GetCurrentProcess(); // 原映射属于当前进程，不接受外部PID替换。
+            ApiSectionMapObservation observation(mappingHandle, process, &requestedBase, &bytesToMap, &offset, 0);
+            const auto clock = BeginApiCallClock(); // 只计原API，不包含返回后的交接等待。
+            observation.MarkEntry();
+            WriteHookLastError(entryError);
+            LPVOID result = g_mapViewOfFileOriginal(mappingHandle, desiredAccess, offsetHigh, offsetLow, bytesToMap); // 原调用仅一次。
+            const DWORD savedError = ReadHookLastError(); // 在计时、格式化、查询前冻结原错误。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(clock); // 原调用耗时。
+            PrepareWin32MappedExecution(observation, process, result, bytesToMap);
+            wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{}; // 保留原访问参数摘要。
+            CaptureMapViewOfFile(detail, mappingHandle, desiredAccess, offsetHigh, offsetLow, bytesToMap, result);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"MapViewOfFile",
+                result ? 0 : savedError, detail, true, ApiReturnBits(result), duration);
+            WriteHookLastError(savedError);
+            return result;
+        }
+
+        // MapViewOfFileEx保留指定基址和全部原参数；成功后按真实返回视图交接，不把请求hint当成输出。
+        LPVOID WINAPI HookedMapViewOfFileEx(HANDLE mappingHandle, DWORD desiredAccess, DWORD offsetHigh,
+            DWORD offsetLow, SIZE_T bytesToMap, LPVOID baseAddress)
+        {
+            const DWORD entryError = ReadHookLastError(); // 原入口错误状态，观察之后恢复。
+            ScopedHookGuard guardValue; // 阻止内部MapView/NtMap重复观察。
+            if (guardValue.bypass())
+            {
+                WriteHookLastError(entryError);
+                return g_mapViewOfFileExOriginal(mappingHandle, desiredAccess, offsetHigh, offsetLow, bytesToMap, baseAddress);
+            }
+            LARGE_INTEGER offset{}; // 原节偏移位模式，不读取节对象内容。
+            offset.QuadPart = static_cast<LONGLONG>((static_cast<std::uint64_t>(offsetHigh) << 32) | offsetLow);
+            const HANDLE process = GetCurrentProcess(); // 本API固定当前进程。
+            ApiSectionMapObservation observation(mappingHandle, process, &baseAddress, &bytesToMap, &offset, 0);
+            const auto clock = BeginApiCallClock(); // 同步交接不计入原调用耗时。
+            observation.MarkEntry();
+            WriteHookLastError(entryError);
+            LPVOID result = g_mapViewOfFileExOriginal(mappingHandle, desiredAccess, offsetHigh, offsetLow, bytesToMap, baseAddress); // 原参数仅转发一次。
+            const DWORD savedError = ReadHookLastError(); // 原返回错误不能被后续查询覆盖。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(clock); // 原调用时间区间。
+            PrepareWin32MappedExecution(observation, process, result, bytesToMap);
+            wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{}; // 保留原访问/hint及返回基址摘要。
+            CaptureMapViewOfFileEx(detail, mappingHandle, desiredAccess, offsetHigh, offsetLow, bytesToMap, baseAddress, result);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"MapViewOfFileEx",
+                result ? 0 : savedError, detail, true, ApiReturnBits(result), duration);
+            WriteHookLastError(savedError);
+            return result;
+        }
+
+        // MapViewOfFile3输入原目标句柄及扩展参数；process为空表示当前进程，原调用仍接收原值。
+        PVOID WINAPI HookedMapViewOfFile3(HANDLE mapping, HANDLE process, PVOID base, ULONG64 offset,
+            SIZE_T size, ULONG allocation, ULONG protection, MEM_EXTENDED_PARAMETER* parameters, ULONG count)
+        {
+            const DWORD entryError = ReadHookLastError(); // 观察前保存原错误。
+            ScopedHookGuard guardValue; // 不让内层NtMap重复发包或交接。
+            if (guardValue.bypass())
+            {
+                WriteHookLastError(entryError);
+                return g_mapViewOfFile3Original(mapping, process, base, offset, size, allocation, protection, parameters, count);
+            }
+            const HANDLE target = process ? process : GetCurrentProcess(); // 只为原API规定的空句柄语义归一化观察目标。
+            LARGE_INTEGER sectionOffset{}; // 原节偏移位模式。
+            sectionOffset.QuadPart = static_cast<LONGLONG>(offset);
+            ApiSectionMapObservation observation(mapping, target, &base, &size, &sectionOffset, protection);
+            const auto clock = BeginApiCallClock(); // 原调用计时，不包含保护交接。
+            observation.MarkEntry();
+            WriteHookLastError(entryError);
+            PVOID result = g_mapViewOfFile3Original(mapping, process, base, offset, size, allocation, protection, parameters, count); // 全部原参数仅调用一次。
+            const DWORD savedError = ReadHookLastError(); // 先保存原错误再查询成功视图。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(clock); // 原调用耗时。
+            PrepareWin32MappedExecution(observation, target, result, size);
+            wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{}; // 原参数摘要不解引用扩展参数数组。
+            CaptureMapViewOfFile3(detail, mapping, process, base, offset, size, allocation, protection, parameters, count, result);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"MapViewOfFile3",
+                result ? 0 : savedError, detail, true, ApiReturnBits(result), duration);
+            WriteHookLastError(savedError);
+            return result;
+        }
+
+        // MapViewOfFileFromApp保留ULONG访问及ULONG64偏移签名；当前进程成功视图沿相同强身份扫描。
+        PVOID WINAPI HookedMapViewOfFileFromApp(HANDLE mapping, ULONG access, ULONG64 offset, SIZE_T size)
+        {
+            const DWORD entryError = ReadHookLastError(); // 原API入口错误。
+            ScopedHookGuard guardValue; // 当前外层独占本次业务观察。
+            if (guardValue.bypass())
+            {
+                WriteHookLastError(entryError);
+                return g_mapViewOfFileFromAppOriginal(mapping, access, offset, size);
+            }
+            const HANDLE process = GetCurrentProcess(); // 原API固定当前进程映射。
+            PVOID base = nullptr; // 无显式基址参数，记录原请求零值。
+            LARGE_INTEGER sectionOffset{}; // 节偏移完整位模式。
+            sectionOffset.QuadPart = static_cast<LONGLONG>(offset);
+            ApiSectionMapObservation observation(mapping, process, &base, &size, &sectionOffset, 0);
+            const auto clock = BeginApiCallClock(); // 原调用计时。
+            observation.MarkEntry();
+            WriteHookLastError(entryError);
+            PVOID result = g_mapViewOfFileFromAppOriginal(mapping, access, offset, size); // 原调用仅一次。
+            const DWORD savedError = ReadHookLastError(); // 返回错误在后续观察前冻结。
+            observation.MarkReturn();
+            const auto duration = EndApiCallClock(clock); // 同步交接不占用API耗时。
+            PrepareWin32MappedExecution(observation, process, result, size);
+            wchar_t detail[ks::winapi_monitor::kMaxDetailChars]{}; // 原访问、偏移及长度摘要。
+            CaptureMapViewOfFileFromApp(detail, mapping, access, offset, size, result);
+            SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Memory, L"KernelBase", L"MapViewOfFileFromApp",
+                result ? 0 : savedError, detail, true, ApiReturnBits(result), duration);
+            WriteHookLastError(savedError);
+            return result;
+        }
+
 #include "ApiMonitorWrappers.inc"
 #include "ApiMonitorBindings.inc"
 
@@ -6879,21 +9787,25 @@ namespace apimon
             return NormalizeModuleNameForMatch(moduleName) == L"ntdll";
         }
 
-        bool MatchesRawDenyPattern(const std::string& procName, const std::wstring& patternText)
+        // 输入已转换并小写化的导出名及原规则；返回精确或尾随*前缀匹配，不分配字符串。
+        bool MatchesRawDenyPattern(const std::wstring& lowerProcName, const std::wstring& patternText)
         {
-            if (procName.empty() || patternText.empty())
+            if (lowerProcName.empty() || patternText.empty())
             {
                 return false;
             }
 
-            const std::wstring lowerProcName = ToLowerWide(AnsiToWide(procName.c_str()));
-            std::wstring lowerPattern = ToLowerWide(patternText);
-            if (!lowerPattern.empty() && lowerPattern.back() == L'*')
+            const bool prefix = patternText.back() == L'*'; // 仅尾部一个*沿用原前缀语义。
+            const auto length = patternText.size() - (prefix ? 1 : 0); // 不把*单独解释为全匹配。
+            if (!length || lowerProcName.size() < length || (!prefix && lowerProcName.size() != length))
             {
-                lowerPattern.pop_back();
-                return !lowerPattern.empty() && StartsWithWide(lowerProcName, lowerPattern);
+                return false;
             }
-            return lowerProcName == lowerPattern;
+            // 名称已在调用者转换一次；规则直接比较小写字符，不逐规则复制名称和正文。
+            return std::equal(patternText.begin(), patternText.begin() + length, lowerProcName.begin(),
+                [](wchar_t pattern, wchar_t name) {
+                    return static_cast<wchar_t>(::towlower(pattern)) == name;
+                });
         }
 
         std::vector<std::wstring> SplitRawDenyPatternText(const wchar_t* const patternText)
@@ -6952,11 +9864,14 @@ namespace apimon
         bool IsRawDeniedByConfig(const std::string& procName)
         {
             const MonitorConfig& configValue = ActiveConfig();
+            // 同一个导出只经过一次CP_ACP转换，用户规则及默认规则共用原名称值。
+            // 不跨导出、安装批次或会话缓存策略，关闭默认规则后仍即时使用用户列表。
+            const auto lowerProcName = ToLowerWide(AnsiToWide(procName.c_str()));
             if (configValue.rawUseDefaultDenyList)
             {
                 for (const std::wstring& patternText : DefaultRawDenyPatterns())
                 {
-                    if (MatchesRawDenyPattern(procName, patternText))
+                    if (MatchesRawDenyPattern(lowerProcName, patternText))
                     {
                         return true;
                     }
@@ -6968,13 +9883,78 @@ namespace apimon
             // - 下方自定义规则仍然用于兜底 Raw Hook，便于临时压制某个目标进程的噪声 API。
             for (const std::wstring& patternText : configValue.rawDenyList)
             {
-                if (MatchesRawDenyPattern(procName, patternText))
+                if (MatchesRawDenyPattern(lowerProcName, patternText))
                 {
                     return true;
                 }
             }
             return false;
         }
+
+        struct RawProviderReference
+        {
+            HMODULE module = nullptr;
+            explicit RawProviderReference(const void* address)
+            {
+                // Ordinary loader reference, not PIN: policy inspection alone
+                // must not change the provider's eventual FreeLibrary lifetime.
+                HMODULE borrowed = nullptr;
+                if (::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                    reinterpret_cast<LPCWSTR>(address), &borrowed)) module = borrowed;
+            }
+            ~RawProviderReference() { if (module) (void)::FreeLibrary(module); }
+            RawProviderReference(RawProviderReference&& other) noexcept
+                : module(std::exchange(other.module, nullptr)) {}
+            RawProviderReference(const RawProviderReference&) = delete;
+            RawProviderReference& operator=(const RawProviderReference&) = delete;
+        };
+
+        // This index belongs to one installation/retry pass. Never cache a bare
+        // target across module discovery or sessions. Add all exclusions before
+        // looking up aliases, so export/module enumeration order cannot admit one.
+        struct RawExcludedTargets
+        {
+            struct Origin { std::uintptr_t module; std::string api; };
+            std::map<std::uintptr_t, Origin> targets;
+            std::map<HMODULE, RawProviderReference> providerReferences;
+            // 同一安装批次已由配置目录PIN的模块只枚举一次；发现阶段复用名称，
+            // 不跨批次保留导出或解析地址，策略关闭时仍由原发现入口正常枚举。
+            std::map<HMODULE, std::vector<std::string>> configuredExports;
+
+            HMODULE HoldProvider(void* target)
+            {
+                MEMORY_BASIC_INFORMATION memory{};
+                if (!target || !::VirtualQuery(target, &memory, sizeof(memory)) || memory.Type != MEM_IMAGE)
+                    return nullptr;
+                const auto existing = providerReferences.find(static_cast<HMODULE>(memory.AllocationBase));
+                // 已有普通loader引用使该映像在整个批次内有效；同模块其它导出无需
+                // 再执行GetModuleHandleEx/FreeLibrary。未持有时仍沿原API核验并取得引用。
+                if (existing != providerReferences.end()) return existing->first;
+                RawProviderReference reference(target);
+                const auto module = reference.module;
+                if (module) providerReferences.try_emplace(module, std::move(reference));
+                return module;
+            }
+
+            void Add(std::uintptr_t target, std::uintptr_t module, const std::string& api)
+            {
+                if (!target || !IsRawDeniedByConfig(api)) return;
+                const auto found = targets.find(target);
+                if (found == targets.end()) targets.emplace(target, Origin{module, api});
+                else if (module < found->second.module || (module == found->second.module && api < found->second.api))
+                    found->second = Origin{module, api}; // stable reason even if aliases enumerate in reverse order
+            }
+
+            std::wstring Reason(std::uintptr_t target) const
+            {
+                const auto found = targets.find(target);
+                if (found == targets.end()) return {};
+                wchar_t coordinates[112]{};
+                swprintf_s(coordinates, L"Raw alias resolves to excluded export; target=%p module=%p api=",
+                    reinterpret_cast<void*>(target), reinterpret_cast<void*>(found->second.module));
+                return coordinates + AnsiToWide(found->second.api.c_str());
+            }
+        };
 
         bool ExportNameLooksHookable(const std::string& procName)
         {
@@ -7047,15 +10027,103 @@ namespace apimon
 
 
 
+        // 安装取消谓词由原安装/补装作用域调用，无输入；返回本次会话是否应停止。
+        // 内存停止请求立即生效；磁盘标记每线程最多每50ms检查一次，避免每个绑定的
+        // 安装检查都生成文件ETW事件。外部标记检查仍比原worker的250ms轮询更及时。
         bool HookSessionStopping()
         {
-            if(StopRequested())return true;
-            if(IsStopFlagPresent(ActiveConfig())){RequestStop();return true;}
+            if (StopRequested())
+            {
+                return true;
+            }
+
+            constexpr ULONGLONG probeIntervalMs = 50; // 同一安装线程的磁盘查询最小间隔。
+            thread_local ULONGLONG lastProbeAt = 0; // 仅缓存上次查询时刻，不缓存跨会话停止结论。
+            const auto now = ::GetTickCount64(); // 单调时钟只决定查询频率，不参与事件时间。
+            if (lastProbeAt != 0 && now - lastProbeAt < probeIntervalMs)
+            {
+                return false;
+            }
+            lastProbeAt = now;
+            if (IsStopFlagPresent(ActiveConfig()))
+            {
+                RequestStop();
+                return true;
+            }
             return false;
         }
 
-        bool TryInstallRawHookBinding(RawHookBinding& bindingValue)
+        RawExcludedTargets CollectRawExcludedTargets()
         {
+            RawExcludedTargets excluded;
+            if (!ActiveConfig().rawUseDefaultDenyList && ActiveConfig().rawDenyList.empty()) return excluded;
+            std::unordered_set<HMODULE> scanned;
+            std::unordered_set<HMODULE> providers;
+            const auto native = ::GetModuleHandleW(L"ntdll.dll");
+            for (const auto& moduleName : ActiveConfig().rawModuleList)
+            {
+                if (HookInstallationCancelled()) return excluded;
+                const auto module = ::GetModuleHandleW(moduleName.c_str());
+                if (!module || module == native || !scanned.insert(module).second) continue;
+                auto& exports = excluded.configuredExports[module];
+                // Configured Raw modules retain their existing PIN contract.
+                if (!EnumerateNamedExports(module, &exports)) {
+                    excluded.configuredExports.erase(module);
+                    continue;
+                }
+                for (const auto& api : exports)
+                {
+                    if (HookInstallationCancelled()) return excluded;
+                    auto* target = ResolveInlineHookTarget(reinterpret_cast<void*>(::GetProcAddress(module, api.c_str())));
+                    if (!target) continue; // the installer uses the same resolver and retains its real failure
+                    const auto provider = excluded.HoldProvider(target);
+                    if (!provider) continue;
+                    excluded.Add(reinterpret_cast<std::uintptr_t>(target), reinterpret_cast<std::uintptr_t>(module), api);
+                    if (provider != native) providers.insert(provider);
+                }
+            }
+            // Only inspect providers of the configured exports, not arbitrary
+            // process modules. This also finds GetLastError when raw_modules
+            // contains ws2_32 alone and its import jump resolves into KernelBase.
+            for (const auto provider : providers)
+            {
+                if (HookInstallationCancelled()) return excluded;
+                if (!scanned.insert(provider).second) continue;
+                std::vector<std::string> exports;
+                // The index's ordinary references span this read, discovery and
+                // all binding attempts; destroying it releases only those loans.
+                if (!EnumerateNamedExportsBorrowed(provider, &exports)) continue;
+                for (const auto& api : exports)
+                {
+                    if (HookInstallationCancelled()) return excluded;
+                    if (!IsRawDeniedByConfig(api)) continue;
+                    auto* target = ResolveInlineHookTarget(reinterpret_cast<void*>(::GetProcAddress(provider, api.c_str())));
+                    if (target && excluded.HoldProvider(target))
+                        excluded.Add(reinterpret_cast<std::uintptr_t>(target), reinterpret_cast<std::uintptr_t>(provider), api);
+                }
+            }
+            return excluded;
+        }
+
+        bool TryInstallRawHookBinding(RawHookBinding& bindingValue, const RawExcludedTargets& excluded)
+        {
+            const auto module = ::GetModuleHandleW(bindingValue.moduleName.c_str());
+            const auto target = bindingValue.hookRecord.installed ? bindingValue.hookRecord.targetAddress
+                : module ? ResolveInlineHookTarget(reinterpret_cast<void*>(::GetProcAddress(module, bindingValue.procName.c_str()))) : nullptr;
+            bindingValue.rawExclusionReason = excluded.Reason(reinterpret_cast<std::uintptr_t>(target));
+            if (IsRawDeniedByConfig(bindingValue.procName) && bindingValue.rawExclusionReason.empty())
+                bindingValue.rawExclusionReason = L"export excluded by Raw configuration";
+            if (!bindingValue.rawExclusionReason.empty())
+            {
+                if (bindingValue.hookRecord.installed && !UninstallInlineHook(&bindingValue.hookRecord))
+                {
+                    // Keep Installed and the actual restore error until a retry
+                    // really removes it. Never publish a false RuleExcluded ACK.
+                    bindingValue.hookRecord.lastFailure = bindingValue.rawExclusionReason + L"; removal pending: " + bindingValue.hookRecord.lastFailure;
+                    return true;
+                }
+                return false;
+            }
             if (!CategoryEnabled(bindingValue.categoryValue)) return bindingValue.hookRecord.installed;
             if (bindingValue.hookRecord.installed || bindingValue.hookRecord.permanentlyDisabled)
             {
@@ -7131,7 +10199,31 @@ namespace apimon
             return true;
         }
 
-        void DiscoverRawHookBindingsForLoadedModules()
+        // 仅记录已PIN配置模块的目录是否枚举完整；不保存解析目标或策略借用引用。
+        // 活配置在原会话内不可变，新会话／暂停卸钩成功时显式清空。
+        struct RawDiscoveryProgress
+        {
+            using Modules = std::vector<std::pair<std::wstring, HMODULE>>;
+            Modules modules;
+            bool complete = false;
+
+            bool Reusable(const Modules& loaded) const
+            {
+                if (!complete || modules != loaded) return false;
+                for (const auto& entry : RawBindings())
+                    if (entry && !entry->hookRecord.installed && !entry->hookRecord.permanentlyDisabled &&
+                        entry->rawExclusionReason.empty() && CategoryEnabled(entry->categoryValue)) return false;
+                return true;
+            }
+        };
+
+        RawDiscoveryProgress& RawDiscoveryState()
+        {
+            static auto* const state = new RawDiscoveryProgress;
+            return *state;
+        }
+
+        bool DiscoverRawHookBindingsForLoadedModules(const RawExcludedTargets& excluded)
         {
             const MonitorConfig& configValue = ActiveConfig();
             if (!configValue.enableRawFallback)
@@ -7139,9 +10231,10 @@ namespace apimon
                 for (const auto& module : configValue.rawModuleList)
                     g_rawCoverageObservations[MakeRawHookKey(module, "*")] = MakeCoverageRow(module.c_str(), L"*", HookKind::Raw,
                         CoverageState::CategoryDisabled, L"Raw monitoring disabled");
-                return;
+                return true;
             }
 
+            bool complete = true;
             constexpr std::size_t kMaxRawExportsPerModule = 768;
             std::vector<std::string> exportNameList;
             for (const std::wstring& moduleName : configValue.rawModuleList)
@@ -7166,13 +10259,16 @@ namespace apimon
                     continue;
                 }
                 g_rawCoverageObservations.erase(moduleKey);
-                if (!EnumerateNamedExports(moduleHandle, &exportNameList))
+                const auto catalog = excluded.configuredExports.find(moduleHandle);
+                const auto* exportNames = catalog != excluded.configuredExports.end() ? &catalog->second : &exportNameList;
+                if (catalog == excluded.configuredExports.end() && !EnumerateNamedExports(moduleHandle, &exportNameList))
                 {
+                    complete = false; // 读取失败仍需在下轮按同一真实模块重试。
                     continue;
                 }
 
                 std::size_t acceptedCount = 0;
-                for (const std::string& exportName : exportNameList)
+                for (const std::string& exportName : *exportNames)
                 {
                     const auto observationKey = MakeRawHookKey(moduleName, exportName);
                     const auto observationApi = AnsiToWide(exportName.c_str());
@@ -7199,8 +10295,17 @@ namespace apimon
                             HookKind::Raw, CoverageState::RuleExcluded, L"Raw target resolves into excluded native runtime (ntdll)");
                         continue;
                     }
+                    const auto aliasReason = excluded.Reason(reinterpret_cast<std::uintptr_t>(ResolveInlineHookTarget(
+                        reinterpret_cast<void*>(::GetProcAddress(moduleHandle, exportName.c_str())))));
+                    if (!aliasReason.empty())
+                    {
+                        g_rawCoverageObservations[observationKey] = MakeCoverageRow(moduleName.c_str(), observationApi.c_str(),
+                            HookKind::Raw, CoverageState::RuleExcluded, aliasReason.c_str());
+                        continue;
+                    }
                     if (acceptedCount >= kMaxRawExportsPerModule)
                     {
+                        complete = false;
                         g_rawCoverageObservations[observationKey] = MakeCoverageRow(moduleName.c_str(), observationApi.c_str(),
                             HookKind::Raw, CoverageState::RetryableFailure, L"waiting for next installation batch");
                         continue;
@@ -7225,18 +10330,54 @@ namespace apimon
                     ++acceptedCount;
                 }
             }
+            return complete;
         }
 
-        bool InstallRawFallbackHooks()
+        // 输入为本轮安装耗时的可选接收器；单位毫秒，只作启动诊断，不授予覆盖资格。
+        struct RawInstallationTiming
+        {
+            ULONGLONG exclusionsMs = 0; // 原始导出及别名排除索引耗时。
+            ULONGLONG discoveryMs = 0; // 已加载模块的实际导出发现耗时。
+            ULONGLONG installationMs = 0; // 原始绑定与跳板准备耗时。
+        };
+
+        // 安装和补装共用此入口；timing为空时维持原调用，返回是否存在已安装绑定。
+        bool InstallRawFallbackHooks(RawInstallationTiming* timing = nullptr)
         {
             const MonitorConfig& configValue = ActiveConfig();
             if (!configValue.enableRawFallback)
             {
-                DiscoverRawHookBindingsForLoadedModules();
+                DiscoverRawHookBindingsForLoadedModules(RawExcludedTargets{});
                 return false;
             }
 
-            DiscoverRawHookBindingsForLoadedModules();
+            RawDiscoveryProgress::Modules loadedModules;
+            loadedModules.reserve(configValue.rawModuleList.size());
+            for (const auto& name : configValue.rawModuleList)
+                loadedModules.emplace_back(name, ::GetModuleHandleW(name.c_str()));
+            auto& progress = RawDiscoveryState();
+            // 初装始终执行；补装仅在目录完整、已PIN模块不变且无可重试绑定时跳过。
+            // 新模块、批量导出上限、失败安装以及commit回滚都会恢复原完整扫描。
+            if (timing == nullptr && progress.Reusable(loadedModules))
+                return std::any_of(RawBindings().begin(), RawBindings().end(), [](const auto& entry) {
+                    return entry && entry->hookRecord.installed;
+                });
+            progress.complete = false;
+            const auto exclusionsStarted = ::GetTickCount64(); // 本次索引开始的单调时钟。
+            const auto excluded = CollectRawExcludedTargets();
+            const auto discoveryStarted = ::GetTickCount64(); // 同时作为上一阶段的结束时点。
+            if (timing != nullptr)
+            {
+                timing->exclusionsMs = discoveryStarted - exclusionsStarted;
+            }
+            if (HookInstallationCancelled()) return false; // incomplete index must never admit an alias
+            const auto discoveryComplete = DiscoverRawHookBindingsForLoadedModules(excluded);
+
+            const auto installationStarted = ::GetTickCount64(); // 发现结束后才计绑定安装。
+            if (timing != nullptr)
+            {
+                timing->discoveryMs = installationStarted - discoveryStarted;
+            }
 
             bool installedAny = false;
             APIMON_DIAG_MARK("raw-begin",RawBindings().size(),0);
@@ -7250,13 +10391,21 @@ namespace apimon
                 {
                     continue;
                 }
-                installedAny = TryInstallRawHookBinding(*bindingPointer) || installedAny;
+                installedAny = TryInstallRawHookBinding(*bindingPointer, excluded) || installedAny;
 #if KSWORD_APIMON_DIAGNOSTICS
                 if ((++diagnosticIndex % 256) == 0)
                     APIMON_DIAG_MARK("raw-progress",diagnosticIndex,IsStopFlagPresent(ActiveConfig()) ? 1 : 0);
 #endif
             }
             APIMON_DIAG_MARK("raw-end",RawBindings().size(),0);
+            if (timing != nullptr)
+            {
+                timing->installationMs = ::GetTickCount64() - installationStarted;
+            }
+            if (!HookInstallationCancelled()) {
+                progress.modules = std::move(loadedModules);
+                progress.complete = discoveryComplete;
+            }
             return installedAny;
         }
 
@@ -7272,10 +10421,49 @@ namespace apimon
             for (auto& entry : entries) (void)entry.release();
             entries.clear();
             RawHookKeys().clear();
+            RawDiscoveryState() = {}; // 新会话及恢复监控必须重新发现，不能沿用旧安装目录。
             return true;
         }
 
 #include "ApiCoverageReporting.inc"
+
+        void AnnotateCallbackHookCoverage()
+        {
+            // Installed仅指入口补丁；完整观察初始化失败不得据此声称注册/entry可用。
+            static const char* const modern[] = {
+                "CreateThreadpoolWork", "SubmitThreadpoolWork", "WaitForThreadpoolWorkCallbacks", "CloseThreadpoolWork",
+                "TrySubmitThreadpoolCallback", "CreateThreadpoolTimer", "SetThreadpoolTimer", "SetThreadpoolTimerEx",
+                "WaitForThreadpoolTimerCallbacks", "CloseThreadpoolTimer", "CreateThreadpoolWait", "SetThreadpoolWait",
+                "SetThreadpoolWaitEx", "WaitForThreadpoolWaitCallbacks", "CloseThreadpoolWait", "CreateThreadpoolIo",
+                "StartThreadpoolIo", "CancelThreadpoolIo", "WaitForThreadpoolIoCallbacks", "CloseThreadpoolIo",
+                "CreateThreadpoolCleanupGroup", "CloseThreadpoolCleanupGroupMembers", "CloseThreadpoolCleanupGroup"};
+            static const char* const legacy[] = {
+                "QueueUserWorkItem", "RegisterWaitForSingleObject", "UnregisterWait", "UnregisterWaitEx",
+                "CreateTimerQueue", "CreateTimerQueueTimer", "ChangeTimerQueueTimer", "DeleteTimerQueueTimer",
+                "DeleteTimerQueue", "DeleteTimerQueueEx"};
+            constexpr wchar_t marker[] = L"callback observation Unknown; entry hook only, original passthrough";
+            for (auto& binding : g_bindings) {
+                if (!binding.hookRecord->installed) continue;
+                const auto matches = [&](const auto& names) {
+                    return std::any_of(std::begin(names), std::end(names), [&](const char* name) {
+                        return std::strcmp(binding.procName, name) == 0;
+                    });
+                };
+                bool gap = false, owned = false;
+                if (matches(modern)) {
+                    owned = true;
+                    gap = !g_threadpoolObservationReady.load(std::memory_order_acquire) ||
+                        (std::strcmp(binding.procName, "SetThreadpoolTimerEx") == 0 && !g_threadpoolTimerExReady.load()) ||
+                        (std::strcmp(binding.procName, "SetThreadpoolWaitEx") == 0 && !g_threadpoolWaitExReady.load());
+                } else if (matches(legacy)) {
+                    owned = true;
+                    gap = !g_legacyThreadpoolObservationReady.load(std::memory_order_acquire);
+                }
+                if (!owned) continue;
+                if (gap && binding.hookRecord->lastFailure.empty()) binding.hookRecord->lastFailure = marker;
+                else if (!gap && binding.hookRecord->lastFailure == marker) binding.hookRecord->lastFailure.clear();
+            }
+        }
 
         // RetryPendingHooksUnlocked 作用：
         // - 输入：detailTextOut 可选，用于接收本轮仍无法安装的 Hook 诊断；
@@ -7298,7 +10486,9 @@ namespace apimon
             (void)InstallFakeSuccessHooks(detailTextOut);
             (void)InstallRawFallbackHooks();
             RetryExtensionHooks();
+            PrepareCallbackHookObservers(detailTextOut); // 所有trampoline已准备，入口仍在batch中待启用。
             (void)batch.commit();
+            AnnotateCallbackHookCoverage();
             PublishConfiguredCoverage();
         }
 
@@ -7337,6 +10527,8 @@ namespace apimon
         bool hasEnabledCategory = false;
         bool installedAny = false;
         std::wstring failureText;
+        const auto typedStarted = ::GetTickCount64(); // 原强类型绑定准备的起始时点。
+        RawInstallationTiming rawTiming; // 本次安装的原始绑定三个阶段，不跨会话累计。
         g_coverageRemovalInProgress = false;
         g_removedCoverageRows.clear();
         g_rawCoverageObservations.clear();
@@ -7351,7 +10543,9 @@ namespace apimon
             || (ActiveConfig().fakeSuccessEnabled && !FakeSuccessRules().empty())
             || hasEnabledCategory;
         if(!HookInstallationCancelled())installedAny = InstallFakeSuccessHooks(&failureText) || installedAny;
-        if(!HookInstallationCancelled())installedAny = InstallRawFallbackHooks() || installedAny;
+        const auto typedFinished = ::GetTickCount64(); // Fake准备结束，随后进入原始绑定。
+        if(!HookInstallationCancelled())installedAny = InstallRawFallbackHooks(&rawTiming) || installedAny;
+        const auto rawFinished = ::GetTickCount64(); // 原始绑定结束，剩余为剪贴板与回调准备。
         // tier2：win32u 层剪贴板深度防御。只有 enableClipboard 打开、且策略里
         // 至少一个方向是 BLOCK 时才会真正装上任何东西，函数内部自行判定，
         // 这里无条件调用即可（与上面两行同一惯例）。
@@ -7359,10 +10553,24 @@ namespace apimon
         {
             SyncClipboardWin32uHooks();
         }
+        PrepareCallbackHookObservers(&failureText);
+        const auto commitStarted = ::GetTickCount64(); // 回调准备完成，测量原批次提交。
         const bool committed=batch.commit();
+        const auto commitFinished = ::GetTickCount64(); // 提交返回不替代实际覆盖检查。
+        AnnotateCallbackHookCoverage();
         installedAny=HasActiveInlineHookEntries();
         if(!committed)failureText+=L" | batch entry changed, cancelled or thread context unsafe; retry required";
         PublishConfiguredCoverage();
+        const auto coverageFinished = ::GetTickCount64(); // 覆盖发布结束，不含管道送达时间。
+        wchar_t timingDetail[256]{}; // 原Agent诊断包的有界正文，不创建新传输通道。
+        swprintf_s(timingDetail,
+            L"unit=ms typed=%llu rawExclusions=%llu rawDiscovery=%llu rawInstall=%llu observers=%llu commit=%llu coverage=%llu total=%llu",
+            typedFinished - typedStarted, rawTiming.exclusionsMs, rawTiming.discoveryMs,
+            rawTiming.installationMs, commitStarted - rawFinished, commitFinished - commitStarted,
+            coverageFinished - commitFinished, coverageFinished - typedStarted);
+        // 此时没有补丁冻结区；诊断沿已认证原包流归档，Ready仍由安装和完整快照决定。
+        SendMonitorEventRaw(ks::winapi_monitor::EventCategory::Internal, L"Agent",
+            L"HookInstallTiming", 0, timingDetail);
         if(HookInstallationCancelled())return false;
         if (!hasEnabledCategory)
         {
@@ -7386,12 +10594,12 @@ namespace apimon
         return installedAny;
     }
 
-    bool UninstallConfiguredHooks()
+    bool UninstallConfiguredHooks(std::wstring* failure)
     {
         const std::lock_guard<std::mutex> lock(g_hookOperationMutex);
         ScopedInlineHookInternalBypass hookOperationBypassScope;
         g_coverageRemovalInProgress = true;
-        if(!RestoreAllInlineHookEntries())return false;
+        if(!RestoreAllInlineHookEntries(failure))return false;
         bool removed = true;
         for (HookBinding& binding : g_bindings)
             removed = UninstallInlineHook(binding.hookRecord) && removed;
@@ -7400,6 +10608,7 @@ namespace apimon
         removed = UninstallFakeSuccessHooks() && removed;
         removed = UninstallAllClipboardWin32uHooks() && removed;
         if (removed) UninstallAllClipboardDataObjectVTableHooks();
+        if (!removed && failure && failure->empty()) *failure=L"configured hook reference removal still pending";
         PublishConfiguredCoverage();
         return removed;
     }

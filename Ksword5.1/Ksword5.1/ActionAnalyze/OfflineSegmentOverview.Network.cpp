@@ -1,0 +1,127 @@
+#include "OfflineSegmentOverview.h"
+
+#include "../Internationalization/LanguageManager.h"
+#include "../UI/StructuredFieldView.h"
+
+#include <QHostAddress>
+#include <algorithm>
+
+namespace ks::action_analyze
+{
+namespace
+{
+    namespace archive = ks::cli::action_analyze::archive;
+    using ks::i18n::sourceText;
+
+    // 按原生地址字段解码网络字节序；端口缺失时只显示地址。
+    QString EndpointText(archive::NetworkFamily family, const archive::NetworkEndpointMetadata& endpoint)
+    {
+        QHostAddress address; // 面向显示的标准 IPv4 或 IPv6 地址。
+        if (family == archive::NetworkFamily::IPv4)
+        {
+            quint32 ipv4 = 0; // 将四个网络顺序字节折叠为 IPv4 值。
+            for (std::size_t index = 0; index < 4; ++index)
+            {
+                ipv4 = (ipv4 << 8) | endpoint.address[index];
+            }
+            address.setAddress(ipv4);
+        }
+        else
+        {
+            Q_IPV6ADDR ipv6{}; // 内存中的 16 个地址字节保持在线顺序。
+            std::copy(endpoint.address.cbegin(), endpoint.address.cend(), ipv6.c);
+            address.setAddress(ipv6);
+        }
+        if (!endpoint.port)
+        {
+            return address.toString();
+        }
+        return family == archive::NetworkFamily::IPv6
+            ? QStringLiteral("[%1]:%2").arg(address.toString()).arg(*endpoint.port)
+            : QStringLiteral("%1:%2").arg(address.toString()).arg(*endpoint.port);
+    }
+
+    // 将底层捕获状态映射为可见文案，保留未知原始长度的情况。
+    QString CaptureState(archive::NetworkPayloadState state)
+    {
+        switch (state)
+        {
+        case archive::NetworkPayloadState::MetadataOnly:
+            return sourceText(QStringLiteral("仅网络元数据"));
+        case archive::NetworkPayloadState::NoPayload:
+            return sourceText(QStringLiteral("已证实无通信载荷"));
+        case archive::NetworkPayloadState::Complete:
+            return sourceText(QStringLiteral("已保留完整通信字节"));
+        case archive::NetworkPayloadState::Truncated:
+            return sourceText(QStringLiteral("已保留部分通信字节"));
+        case archive::NetworkPayloadState::Captured:
+            return sourceText(QStringLiteral("已保留通信字节，原始长度未知"));
+        }
+        return {};
+    }
+
+    // 输入归档采集层，输出当前记录中字节的真实口径；IP包不冒充应用负载或解密后的HTTPS。
+    QString CaptureLayerText(archive::NetworkCaptureLayer layer)
+    {
+        switch (layer)
+        {
+        case archive::NetworkCaptureLayer::FlowMetadata:
+            return sourceText(QStringLiteral("流元数据"));
+        case archive::NetworkCaptureLayer::TransportPayload:
+            return sourceText(QStringLiteral("传输层负载"));
+        case archive::NetworkCaptureLayer::IpPacket:
+            return sourceText(QStringLiteral("IP 包"));
+        case archive::NetworkCaptureLayer::LinkFrame:
+            return sourceText(QStringLiteral("链路帧"));
+        }
+        return sourceText(QStringLiteral("未知"));
+    }
+}
+
+// 使用共享详情文档展示网络端点及采集状态，不输出归档内部定位值。
+void OfflineSegmentOverview::appendNetworkEvidence(ks::ui::FieldDocument& document, const SegmentNetworkEvidence& evidence)
+{
+    const auto& flow = evidence.flow.observation; // 经共享归档检查的端点与方向。
+    const auto& capture = evidence.flow.capture; // 原始、采集方及保留范围各自独立。
+    const auto outbound = flow.direction == archive::NetworkDirection::Outbound; // 以记录的方向为准。
+    document.section(QStringLiteral("网络证据"))
+        .field(QStringLiteral("协议"), flow.transport == archive::NetworkTransport::Tcp ? QStringLiteral("TCP") : QStringLiteral("UDP"))
+        .field(QStringLiteral("方向"), outbound ? QStringLiteral("出站") : QStringLiteral("入站"))
+        .field(QStringLiteral("源端点"), EndpointText(flow.family, flow.sourceField))
+        .field(QStringLiteral("目的端点"), EndpointText(flow.family, flow.destinationField))
+        .field(QStringLiteral("网络采集层"), CaptureLayerText(capture.layer))
+        .field(QStringLiteral("归档载荷状态"), CaptureState(capture.state))
+        .field(QStringLiteral("归档保留字节数"), QString::number(capture.capturedLength))
+        .field(QStringLiteral("来源采集字节数"), QString::number(capture.producerCapturedLength));
+
+    // 只显示进程名称；本地映像路径及创建时间继续保留在原始证据中。
+    document.field(QStringLiteral("进程"), evidence.processImage && !evidence.processImage->name.empty()
+        ? QString::fromStdString(evidence.processImage->name) : sourceText(QStringLiteral("名称未采集")));
+
+    // 来源声明与独立验证分栏，未分类记录不参与 API 或 ETW 专属条件。
+    if (flow.etw)
+    {
+        const auto verified = evidence.sourceTrust == archive::NetworkSourceTrust::MatchedVerifiedBinding;
+        document.field(QStringLiteral("事件来源"), verified ? QStringLiteral("ETW（已验证来源绑定）") : QStringLiteral("ETW（归档声明，来源未验证）"));
+    }
+    else if (!evidence.source.sourceId.empty())
+    {
+        // Raw Socket/WFP已有独立绑定，不再因缺少ETW描述符被错误展示为未知来源。
+        document.field(QStringLiteral("事件来源"), sourceText(QStringLiteral("网络监控")));
+    }
+    else
+    {
+        document.field(QStringLiteral("事件来源"), QStringLiteral("未知来源"));
+    }
+}
+
+// 在当前网络记录的可读端点及协议中匹配用户的关键字。
+bool OfflineSegmentOverview::matchesNetworkKeyword(const SegmentNetworkEvidence& evidence, const QString& keyword)
+{
+    const auto& flow = evidence.flow.observation; // 已验证的端点及记录中的 PID。
+    const auto protocol = flow.transport == archive::NetworkTransport::Tcp ? QStringLiteral("TCP") : QStringLiteral("UDP");
+    return protocol.contains(keyword, Qt::CaseInsensitive) || QString::number(flow.processId).contains(keyword)
+        || EndpointText(flow.family, flow.sourceField).contains(keyword, Qt::CaseInsensitive)
+        || EndpointText(flow.family, flow.destinationField).contains(keyword, Qt::CaseInsensitive);
+}
+}

@@ -24,11 +24,13 @@ namespace apimon
 #endif
         thread_local std::uint32_t g_inlineHookInternalBypassDepth = 0; // g_inlineHookInternalBypassDepth：HookEngine 内部操作重入屏蔽深度。
         thread_local HookInstallStopCheck g_installStopCheck = nullptr;
+        std::atomic_bool g_inlineHookProcessDetaching{false};
 
         // Loader callbacks can still enter patched APIs after this thread's static TLS is freed.
         // Do not call a TLS getter or another monitored API while checking its availability.
         bool HookThreadStorageAvailable() noexcept
         {
+            if (g_inlineHookProcessDetaching.load()) return false;
 #ifdef _M_IX86
             auto** slots = reinterpret_cast<void**>(__readfsdword(0x2C));
 #else
@@ -285,15 +287,49 @@ namespace apimon
             return true;
         }
 
-        unsigned char* AllocateNear(const void* target)
+        // 输入已解码入口、覆盖长度及ENDBR前缀，返回满足每条相对寻址约束的页；失败返回空。
+        unsigned char* AllocateNear(const void* target, std::size_t patchSize, std::size_t prefix,
+            const std::vector<InstructionDescription>& instructions)
         {
             APIMON_DIAG_ADD(NearCalls,1);
             APIMON_DIAG_SCOPE(NearTicks);
 #ifdef _M_IX86
             (void)target;
+            (void)patchSize;
+            (void)prefix;
+            (void)instructions;
             return detail::AllocateCodePage();
 #else
-            return detail::AllocateNearAddress(target,&HookInstallationCancelled);
+            const auto source = reinterpret_cast<std::uintptr_t>(target); // 原入口地址。
+            std::int64_t lowest = 0; // 跳板页首允许的最小地址。
+            std::int64_t highest = INT64_MAX - 4096; // 跳板页首允许的最大地址。
+            // referenced为原引用目标，nextOffset为搬移后下一IP相对页首的偏移；收窄交集。
+            const auto constrain = [&](std::uintptr_t referenced, std::size_t nextOffset) {
+                const auto origin = static_cast<std::int64_t>(referenced) - static_cast<std::int64_t>(nextOffset); // 零位移页首。
+                lowest = (std::max)(lowest, origin - INT32_MAX);
+                highest = (std::min)(highest, origin - static_cast<std::int64_t>(INT32_MIN));
+            };
+            std::size_t from = 0; // 原指令偏移。
+            std::size_t to = prefix; // 搬移后指令偏移，包含保留的ENDBR。
+            for (const auto& instruction : instructions) {
+                const auto emitted = RelocatedSize(instruction); // 短分支扩展后的长度。
+                const auto referenced = source + from + instruction.length + instruction.relativeDisplacement; // 原分支/数据目标。
+                if (instruction.flow == ControlFlow::Call || instruction.flow == ControlFlow::Jump || instruction.flow == ControlFlow::Conditional) {
+                    if (referenced < source || referenced >= source + patchSize) {
+                        constrain(referenced, to + emitted);
+                    }
+                } else if (instruction.ripRelative) {
+                    constrain(referenced, to + instruction.length);
+                }
+                from += instruction.length;
+                to += emitted;
+            }
+            // 入口跳至页首+1024，位移方向与上方搬移指令相反；单独约束避免中继越界。
+            lowest = (std::max)(lowest, static_cast<std::int64_t>(source + 5) + INT32_MIN - 1024);
+            highest = (std::min)(highest, static_cast<std::int64_t>(source + 5) + INT32_MAX - 1024);
+            if (lowest > highest) return nullptr;
+            return detail::AllocateNearAddress(target, &HookInstallationCancelled,
+                static_cast<std::uintptr_t>(lowest), static_cast<std::uintptr_t>(highest) + 4096);
 #endif
         }
 
@@ -370,7 +406,10 @@ namespace apimon
             applied.assign(entries.size(),0);
             // Keep the original protection until a failed restore has actually
             // succeeded. A later pass must not mistake temporary RWX for it.
-            if (!RetryProtectionRestores()) return false;
+            if (!RetryProtectionRestores()) {
+                if (failure) *failure = L"previous page protection restoration still pending";
+                return false;
+            }
             if(entries.empty())return true;
             struct Page { unsigned char* address; DWORD old=0; bool changed=false; };
             SYSTEM_INFO info{};::GetSystemInfo(&info);const auto pageSize=static_cast<std::uintptr_t>(info.dwPageSize);
@@ -386,18 +425,32 @@ namespace apimon
             const auto restorePages=[&]{bool ok=true;for(auto& page:pages)if(page.changed){DWORD ignored=0;if(::VirtualProtect(page.address,pageSize,page.old,&ignored))page.changed=false;else ok=false;}return ok;};
             const auto retainFailedRestores=[&]{for(const auto& page:pages)if(page.changed)g_pendingProtectionRestores.push_back({page.address,pageSize,page.old});};
             for(auto& page:pages){
-                if(!::VirtualProtect(page.address,pageSize,PAGE_EXECUTE_READWRITE,&page.old)){restorePages();retainFailedRestores();return false;}
+                if(!::VirtualProtect(page.address,pageSize,PAGE_EXECUTE_READWRITE,&page.old)){
+                    const DWORD error = ::GetLastError();
+                    if (failure) {
+                        MEMORY_BASIC_INFORMATION memory{};
+                        (void)::VirtualQuery(page.address, &memory, sizeof(memory));
+                        wchar_t text[256]{};
+                        swprintf_s(text, L"page protection failed address=%p error=%lu state=0x%lX type=0x%lX allocation=%p", page.address, error, memory.State, memory.Type, memory.AllocationBase);
+                        *failure = text;
+                    }
+                    restorePages();retainFailedRestores();return false;
+                }
                 page.changed=true;
             }
             ScopedOtherThreadsSuspender suspended;
             const bool contexts=suspended.CaptureContexts();
             bool all=contexts;
+            std::size_t firstFailedEntry=entries.size();
+            unsigned firstFailedReason=0;
             if(contexts){
                 for(std::size_t i=0;i<entries.size();++i){
                     auto* entry=entries[i];unsigned char current[32]{};
                     const auto& expected=restore?entry->patched:entry->original;
-                    if(!suspended.AllowsPatch(entry->target,entry->size)||!SafeRead(entry->target,current,entry->size)
-                        ||std::memcmp(current,expected.data(),entry->size)!=0){all=false;continue;}
+                    const unsigned reason = !suspended.AllowsPatch(entry->target,entry->size) ? 1u :
+                        !SafeRead(entry->target,current,entry->size) ? 2u :
+                        std::memcmp(current,expected.data(),entry->size)!=0 ? 3u : 0u;
+                    if(reason){all=false;if(firstFailedEntry==entries.size()){firstFailedEntry=i;firstFailedReason=reason;}continue;}
                     std::memcpy(entry->target,(restore?entry->original:entry->patched).data(),entry->size);
                     applied[i]=1;
                 }
@@ -407,7 +460,12 @@ namespace apimon
             suspended.Resume();
             if (failure) {
                 if (!contexts) *failure=suspended.FailureText();
-                else if (!all) *failure=L"batch entry changed or thread in patch region; retry required";
+                else if (!all) {
+                    wchar_t text[192]{};
+                    swprintf_s(text, L"entry restoration pending address=%p bytes=%zu reason=%u (1=thread-in-entry,2=unreadable,3=bytes-changed)",
+                        entries[firstFailedEntry]->target, entries[firstFailedEntry]->size, firstFailedReason);
+                    *failure=text;
+                }
                 else if (!protectedAgain) *failure=L"page protection restore failed; retry required";
             }
             retainFailedRestores();
@@ -489,13 +547,25 @@ namespace apimon
 
     }
 
+    InlineHookBypassReason CurrentInlineHookBypassReason() noexcept
+    {
+        if (g_inlineHookProcessDetaching.load()) return InlineHookBypassReason::Internal;
+        if (!HookThreadStorageAvailable()) return InlineHookBypassReason::StorageUnavailable;
+        return g_inlineHookInternalBypassDepth ? InlineHookBypassReason::Internal : InlineHookBypassReason::None;
+    }
+
     bool IsInlineHookInternalBypassActive()
     {
         // IsInlineHookInternalBypassActive 作用：
         // - 输入：无；
         // - 处理：读取当前线程 HookEngine 内部操作深度；
         // - 返回：深度大于 0 返回 true。
-        return !HookThreadStorageAvailable() || g_inlineHookInternalBypassDepth != 0;
+        return CurrentInlineHookBypassReason() != InlineHookBypassReason::None;
+    }
+
+    void BeginInlineHookProcessDetach() noexcept
+    {
+        g_inlineHookProcessDetaching.store(true);
     }
 
     ScopedInlineHookInternalBypass::ScopedInlineHookInternalBypass()
@@ -579,14 +649,15 @@ namespace apimon
     ScopedHookInstallCancellation::ScopedHookInstallCancellation(HookInstallStopCheck check) : previous(g_installStopCheck) {g_installStopCheck=check;}
     ScopedHookInstallCancellation::~ScopedHookInstallCancellation(){g_installStopCheck=previous;}
     bool HookInstallationCancelled(){return g_installStopCheck&&g_installStopCheck();}
-    bool RestoreAllInlineHookEntries(){
+    bool RestoreAllInlineHookEntries(std::wstring* failure){
         ScopedInlineHookInternalBypass bypass;
         const std::lock_guard<std::recursive_mutex> lock(g_engineMutex);
-        if(g_pendingBatch)return false;
+        if(failure)failure->clear();
+        if(g_pendingBatch){if(failure)*failure=L"installation batch still pending";return false;}
         std::vector<EntryPatch*> active;active.reserve(g_activeEntries.size());
         for(const auto& entry:g_activeEntries)active.push_back(entry.second);
         std::vector<unsigned char> applied;
-        const bool success=ApplyPatchEntries(active,true,applied);
+        const bool success=ApplyPatchEntries(active,true,applied,failure);
         for(std::size_t i=0;i<active.size();++i)if(applied[i]){
             active[i]->active=false;active[i]->references=0;active[i]->bulkRestored=true;
             g_activeEntries.erase(reinterpret_cast<std::uintptr_t>(active[i]->target));
@@ -596,6 +667,20 @@ namespace apimon
     bool HasActiveInlineHookEntries(){
         const std::lock_guard<std::recursive_mutex> lock(g_engineMutex);
         return std::any_of(g_activeEntries.begin(),g_activeEntries.end(),[](const auto& entry){return !entry.second->pending;});
+    }
+
+    void* ResolveInlineHookTarget(void* exportAddress)
+    {
+        ScopedInlineHookInternalBypass bypass;
+        const std::lock_guard<std::recursive_mutex> lock(g_engineMutex);
+        std::size_t offset = 0;
+        const wchar_t* reason = nullptr;
+        auto* entry = static_cast<unsigned char*>(ResolveJumpStub(exportAddress, &offset, &reason));
+        if (!entry) return nullptr;
+        unsigned char bytes[4]{};
+        const auto readable = ReadCode(entry, bytes, sizeof(bytes));
+        if (!readable) return nullptr;
+        return entry + (readable == sizeof(bytes) && std::memcmp(bytes, kLandingPad, sizeof(bytes)) == 0 ? 4 : 0);
     }
 
     bool IsNativeRuntimeHookTarget(void* exportAddress)
@@ -657,7 +742,13 @@ namespace apimon
             if(p->pending&&g_pendingBatch)g_pendingBatch->references.push_back({p,hookOut});
             return InlineHookInstallResult::Installed;
         }
-        unsigned char* allocation = AllocateNear(target);
+        const std::size_t prefix = endbr ? 4 : 0;
+        std::memmove(saved, saved + prefix, readable - prefix); readable -= prefix;
+        std::vector<InstructionDescription> instructions;
+        instructions.reserve(32);
+        auto patchSize = CalculatePatchSize(saved, readable, 5, &instructions, &failureOffset, &reason);
+        if (!patchSize) return fail(reason, target, failureOffset, true);
+        unsigned char* allocation = AllocateNear(target, patchSize, prefix, instructions);
         if(HookInstallationCancelled()){
             if(allocation)detail::ReleaseCodePage(allocation);
             return fail(L"installation cancelled",target,0,false);
@@ -665,12 +756,10 @@ namespace apimon
         const bool usesNearRelay = allocation != nullptr;
         if (!allocation) allocation = static_cast<unsigned char*>(::VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
         if (!allocation) return fail(L"trampoline allocation failed", target, 0, false);
-        const std::size_t prefix = endbr ? 4 : 0;
-        std::memmove(saved, saved + prefix, readable - prefix); readable -= prefix;
-        std::vector<InstructionDescription> instructions;
-        instructions.reserve(32);
-        const std::size_t required = usesNearRelay ? 5 : kAbsoluteJumpSize;
-        const auto patchSize = CalculatePatchSize(saved, readable, required, &instructions, &failureOffset, &reason);
+        if (!usesNearRelay) {
+            instructions.clear();
+            patchSize = CalculatePatchSize(saved, readable, kAbsoluteJumpSize, &instructions, &failureOffset, &reason);
+        }
         if (!patchSize)
         { detail::ReleaseCodePage(allocation); return fail(reason, target, failureOffset, true); }
         const auto following = g_activeEntries.lower_bound(reinterpret_cast<std::uintptr_t>(target));

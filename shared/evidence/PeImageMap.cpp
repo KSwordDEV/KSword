@@ -11,11 +11,15 @@ namespace {
 constexpr std::uint16_t kDosSignature = 0x5A4DU;          // 'MZ'
 constexpr std::uint32_t kNtSignature = 0x00004550U;       // 'PE\0\0'
 constexpr std::uint16_t kOptionalMagicPe32Plus = 0x020BU;
+constexpr std::uint16_t kOptionalMagicPe32 = 0x010BU;
+constexpr std::uint16_t kMachineI386 = 0x014CU;
+constexpr std::uint64_t kPe32AddressEnd = 0x100000000ULL;
 
 constexpr std::uint64_t kDosHeaderSize = 0x40U;
 constexpr std::uint64_t kElfanewOffset = 0x3CU;
 constexpr std::uint64_t kFileHeaderSize = 20U;
 constexpr std::uint64_t kOptionalHeader64MinSize = 112U;  // 到 NumberOfRvaAndSizes 为止
+constexpr std::uint64_t kOptionalHeader32MinSize = 96U;
 constexpr std::uint64_t kDataDirectoryEntrySize = 8U;
 constexpr std::uint64_t kSectionHeaderSize = 40U;
 
@@ -290,6 +294,8 @@ const char* PeParseStatusName(PeParseStatus status) noexcept {
     case PeParseStatus::SectionTableExceedsHeaders: return "SectionTableExceedsHeaders";
     case PeParseStatus::InvalidSizeOfImage:        return "InvalidSizeOfImage";
     case PeParseStatus::InvalidAlignment:          return "InvalidAlignment";
+    case PeParseStatus::MachineOptionalMagicMismatch: return "MachineOptionalMagicMismatch";
+    case PeParseStatus::ImageAddressRangeOverflow: return "ImageAddressRangeOverflow";
     }
     return "EmptyInput";
 }
@@ -354,6 +360,7 @@ const char* DvrtStatusName(DvrtStatus status) noexcept {
     case DvrtStatus::TableUnbacked:           return "TableUnbacked";
     case DvrtStatus::UnsupportedVersion:      return "UnsupportedVersion";
     case DvrtStatus::Malformed:               return "Malformed";
+    case DvrtStatus::UnsupportedArchitecture: return "UnsupportedArchitecture";
     }
     return "NotPresent";
 }
@@ -370,6 +377,7 @@ bool DvrtExtentFullyBounded(DvrtStatus status) noexcept {
     case DvrtStatus::TableUnbacked:
     case DvrtStatus::UnsupportedVersion:
     case DvrtStatus::Malformed:
+    case DvrtStatus::UnsupportedArchitecture:
         return false;
     }
     return false;
@@ -697,9 +705,17 @@ void MarkWholeImageNotComparable(PeImageMap& map) {
 }
 
 // I-03：按 .reloc 目录把映像从 preferredImageBase 归一化到 loadedBase。
+std::uint64_t ImageRelocationDelta(const PeHeaderFacts& header, std::uint64_t loadedBase) noexcept {
+    if (header.pointerWidth == 32U) {
+        return static_cast<std::uint32_t>(static_cast<std::uint32_t>(loadedBase) -
+            static_cast<std::uint32_t>(header.preferredImageBase));
+    }
+    return loadedBase - header.preferredImageBase;
+}
+
 void ApplyRelocations(PeImageMap& map) {
     RelocationReport& report = map.relocation;
-    report.delta = map.loadedBase - map.header.preferredImageBase;
+    report.delta = ImageRelocationDelta(map.header, map.loadedBase);
 
     // 后面要按条目校验"目标是否有文件字节支撑"，先把集合归一化，让相邻区间合并，
     // 否则跨两个相邻 raw 支撑区的目标会被误判成无支撑。
@@ -809,7 +825,9 @@ void ApplyRelocations(PeImageMap& map) {
                 continue;
             }
 
-            if (type == kRelDir64 || type == kRelHighLow) {
+            // I386复用原HIGHLOW路径；DIR64在PE32中只能落明确不支持，
+            // 不可跨8字节改写32位目标。既有PE32+的支持集合保持。
+            if (type == kRelHighLow || (type == kRelDir64 && map.header.pointerWidth != 32U)) {
                 const std::uint32_t width = (type == kRelDir64) ? 8U : 4U;
                 if (targetRva64 + width > static_cast<std::uint64_t>(imageSize)) {
                     ++report.entriesOutOfRange;
@@ -1063,12 +1081,55 @@ void ParseDynamicRelocations(PeImageMap& map) {
     }
     const std::uint32_t loadConfigRva = map.header.loadConfigDirectoryRva;
     const std::uint32_t loadConfigSize = map.header.loadConfigDirectorySize;
+    if (map.header.pointerWidth == 32U && ((loadConfigRva == 0U) != (loadConfigSize == 0U))) {
+        declareUnbounded(DvrtStatus::LoadConfigUnusable);
+        return;
+    }
     if (loadConfigRva == 0U || loadConfigSize == 0U) {
         declareNotPresent();
         return;
     }
     report.loadConfigRva = OptionalU64::of(loadConfigRva);
     report.loadConfigDeclaredSize = OptionalU64::of(loadConfigSize);
+    if (map.header.pointerWidth == 32U) {
+        // IMAGE_LOAD_CONFIG_DIRECTORY32：DynamicValueRelocTable=120，
+        // CHPEMetadataPointer=124，TableOffset=136，TableSection=140。
+        // 只确认这些字段是否实际存在/为0，不复制x64 DVRT解析器。
+        if (loadConfigSize < 4U || !SpanIsRawBacked(map, loadConfigRva, 4U)) {
+            declareUnbounded(DvrtStatus::LoadConfigUnusable);
+            return;
+        }
+        std::uint32_t extent = 0U;
+        if (!ReadU32(map.image.data(), map.image.size(), loadConfigRva, extent) ||
+            extent < 4U || extent > loadConfigSize ||
+            !SpanIsRawBacked(map, loadConfigRva, extent)) {
+            declareUnbounded(DvrtStatus::LoadConfigUnusable);
+            return;
+        }
+        report.loadConfigStructSize = OptionalU64::of(extent);
+        // 声明截在字段内部时不能把半字段读成缺席。
+        if ((extent > 120U && extent < 124U) || (extent > 124U && extent < 128U) ||
+            (extent > 136U && extent < 142U)) {
+            declareUnbounded(DvrtStatus::LoadConfigUnusable);
+            return;
+        }
+        std::uint32_t directTable = 0U, chpe = 0U, relativeTable = 0U;
+        std::uint16_t tableSection = 0U;
+        const auto base = static_cast<std::uint64_t>(loadConfigRva);
+        if ((extent >= 124U && !ReadU32(map.image.data(), map.image.size(), base + 120U, directTable)) ||
+            (extent >= 128U && !ReadU32(map.image.data(), map.image.size(), base + 124U, chpe)) ||
+            (extent >= 142U && (!ReadU32(map.image.data(), map.image.size(), base + 136U, relativeTable) ||
+                !ReadU16(map.image.data(), map.image.size(), base + 140U, tableSection)))) {
+            declareUnbounded(DvrtStatus::LoadConfigUnusable);
+            return;
+        }
+        if (directTable || chpe || relativeTable || tableSection) {
+            declareUnbounded(DvrtStatus::UnsupportedArchitecture);
+            return;
+        }
+        declareNotPresent();
+        return;
+    }
     if (static_cast<std::uint64_t>(loadConfigSize) < kLoadConfigMinSizeForDvrt) {
         // 目录声明的结构体短于 DVRT 字段出现的那个版本 —— 确实没有 DVRT。
         declareNotPresent();
@@ -1242,12 +1303,11 @@ void ParseDynamicRelocations(PeImageMap& map) {
     }
 }
 
-} // namespace
-
-PeImageMap BuildPeImageMap(const std::uint8_t* fileBytes,
-                           std::size_t fileSize,
-                           std::uint64_t loadedBase,
-                           const PeMapOptions& options) {
+// Internal construction stage. Only the complete builder can expose an image.
+PeImageMap ParseImageHeader(const std::uint8_t* fileBytes,
+                            std::size_t fileSize,
+                            std::uint64_t loadedBase,
+                            const PeMapOptions& options) {
     if (fileBytes == nullptr || fileSize == 0U) {
         return MakeFailure(PeParseStatus::EmptyInput, "pe.parse.emptyInput", fileSize, loadedBase);
     }
@@ -1300,7 +1360,8 @@ PeImageMap BuildPeImageMap(const std::uint8_t* fileBytes,
     }
 
     const std::uint64_t optionalOffset = fileHeaderOffset + kFileHeaderSize;
-    if (sizeOfOptionalHeader < kOptionalHeader64MinSize) {
+    if (sizeOfOptionalHeader < 2U || optionalOffset > fileSize ||
+        sizeOfOptionalHeader > static_cast<std::uint64_t>(fileSize) - optionalOffset) {
         return MakeFailure(PeParseStatus::TruncatedOptionalHeader, "pe.parse.truncatedOptionalHeader",
                            fileSize, loadedBase);
     }
@@ -1309,11 +1370,19 @@ PeImageMap BuildPeImageMap(const std::uint8_t* fileBytes,
         return MakeFailure(PeParseStatus::TruncatedOptionalHeader, "pe.parse.truncatedOptionalHeader",
                            fileSize, loadedBase);
     }
-    if (optionalMagic != kOptionalMagicPe32Plus) {
-        // 本层只承诺 PE64。PE32 需要另一套字段偏移，不在本轮范围内 —— 明确拒绝
-        // 好过按 64 位偏移去读 32 位头。
+    if (optionalMagic != kOptionalMagicPe32Plus && optionalMagic != kOptionalMagicPe32) {
         return MakeFailure(PeParseStatus::UnsupportedOptionalMagic, "pe.parse.unsupportedOptionalMagic",
                            fileSize, loadedBase);
+    }
+    const bool pe32 = optionalMagic == kOptionalMagicPe32;
+    if ((pe32 && machine != kMachineI386) || (!pe32 && machine == kMachineI386)) {
+        return MakeFailure(PeParseStatus::MachineOptionalMagicMismatch,
+            "pe.parse.machineOptionalMagicMismatch", fileSize, loadedBase);
+    }
+    const auto fixedOptionalBytes = pe32 ? kOptionalHeader32MinSize : kOptionalHeader64MinSize;
+    if (sizeOfOptionalHeader < fixedOptionalBytes) {
+        return MakeFailure(PeParseStatus::TruncatedOptionalHeader, "pe.parse.truncatedOptionalHeader",
+            fileSize, loadedBase);
     }
 
     PeHeaderFacts header;
@@ -1322,22 +1391,30 @@ PeImageMap BuildPeImageMap(const std::uint8_t* fileBytes,
     header.fileCharacteristics = fileCharacteristics;
     header.timeDateStamp = timeDateStamp;
     header.ntHeadersFileOffset = ntOffset;
+    header.optionalMagic = optionalMagic;
+    header.pointerWidth = pe32 ? 32U : 64U;
+    std::uint32_t preferredImageBase32 = 0U;
+    const bool imageBaseOk = pe32
+        ? ReadU32(fileBytes, fileSize, optionalOffset + 28U, preferredImageBase32)
+        : ReadU64(fileBytes, fileSize, optionalOffset + 24U, header.preferredImageBase);
+    if (pe32) header.preferredImageBase = preferredImageBase32;
 
     const bool optionalOk =
         ReadU32(fileBytes, fileSize, optionalOffset + 16U, header.entryPointRva) &&
-        ReadU64(fileBytes, fileSize, optionalOffset + 24U, header.preferredImageBase) &&
+        imageBaseOk &&
         ReadU32(fileBytes, fileSize, optionalOffset + 32U, header.sectionAlignment) &&
         ReadU32(fileBytes, fileSize, optionalOffset + 36U, header.fileAlignment) &&
         ReadU32(fileBytes, fileSize, optionalOffset + 56U, header.sizeOfImage) &&
         ReadU32(fileBytes, fileSize, optionalOffset + 60U, header.sizeOfHeaders) &&
         ReadU32(fileBytes, fileSize, optionalOffset + 64U, header.checkSum) &&
-        ReadU32(fileBytes, fileSize, optionalOffset + 108U, header.numberOfRvaAndSizes);
+        ReadU32(fileBytes, fileSize, optionalOffset + (pe32 ? 92U : 108U), header.numberOfRvaAndSizes);
     if (!optionalOk) {
         return MakeFailure(PeParseStatus::TruncatedOptionalHeader, "pe.parse.truncatedOptionalHeader",
                            fileSize, loadedBase);
     }
 
-    const std::uint64_t directoryBase = optionalOffset + kOptionalHeader64MinSize;
+    const std::uint64_t directoryBase = optionalOffset + fixedOptionalBytes;
+    header.dataDirectoryFileOffset = directoryBase;
     // I-02：NumberOfRvaAndSizes 是文件自己声明的，必须再用**可选头的实际长度**卡一道。
     // 只校验 SizeOfOptionalHeader >= 112 是不够的：声明 SizeOfOptionalHeader=112、
     // NumberOfRvaAndSizes=16 时，目录项落在 112 字节之后 —— 那里已经是节表字节。
@@ -1345,7 +1422,7 @@ PeImageMap BuildPeImageMap(const std::uint8_t* fileBytes,
     // 决定了哪些字节会被改写、哪些范围被标不可比较。读取本身有边界检查所以不会
     // 越界，但解析器绝不能采信一个从未校验过的偏移。
     const std::uint32_t directoryRoom = static_cast<std::uint32_t>(
-        (static_cast<std::uint64_t>(sizeOfOptionalHeader) - kOptionalHeader64MinSize) /
+        (static_cast<std::uint64_t>(sizeOfOptionalHeader) - fixedOptionalBytes) /
         kDataDirectoryEntrySize);
     const std::uint32_t directoryCount =
         std::min<std::uint32_t>({header.numberOfRvaAndSizes, 16U, directoryRoom});
@@ -1387,6 +1464,13 @@ PeImageMap BuildPeImageMap(const std::uint8_t* fileBytes,
                            fileSize, loadedBase);
     }
     // 对齐值非法说明整个头都不可信 —— 节偏移的所有推导都建立在它们之上。
+    if ((pe32 && (loadedBase >= kPe32AddressEnd ||
+            header.sizeOfImage > kPe32AddressEnd - loadedBase ||
+            header.sizeOfImage > kPe32AddressEnd - header.preferredImageBase)) ||
+        (!pe32 && header.sizeOfImage > UINT64_MAX - loadedBase)) {
+        return MakeFailure(PeParseStatus::ImageAddressRangeOverflow,
+            "pe.parse.imageAddressRangeOverflow", fileSize, loadedBase);
+    }
     if (!IsPowerOfTwo(header.sectionAlignment) || !IsPowerOfTwo(header.fileAlignment) ||
         header.fileAlignment < 512U || header.fileAlignment > 65536U ||
         header.sectionAlignment < header.fileAlignment) {
@@ -1413,6 +1497,24 @@ PeImageMap BuildPeImageMap(const std::uint8_t* fileBytes,
     map.header = header;
     map.loadedBase = loadedBase;
     map.fileSize = fileSize;
+    return map;
+}
+} // namespace
+
+PeParseStatus InspectPeHeader(const std::uint8_t* fileBytes, std::size_t fileSize,
+                              std::uint64_t loadedBase, PeHeaderFacts& out, const PeMapOptions& options) {
+    const auto parsed = ParseImageHeader(fileBytes, fileSize, loadedBase, options);
+    out = parsed.header;
+    return parsed.status;
+}
+
+PeImageMap BuildPeImageMap(const std::uint8_t* fileBytes,
+                           std::size_t fileSize,
+                           std::uint64_t loadedBase,
+                           const PeMapOptions& options) {
+    auto map = ParseImageHeader(fileBytes, fileSize, loadedBase, options);
+    if (!map.valid()) return map;
+    const auto& header = map.header;
     map.image.assign(static_cast<std::size_t>(header.sizeOfImage), 0U);
 
     // 头部：文件里可能比 SizeOfHeaders 短（截断样本），按实际可读长度复制。
@@ -1442,7 +1544,7 @@ PeImageMap BuildPeImageMap(const std::uint8_t* fileBytes,
     if (options.applyRelocations) {
         ApplyRelocations(map);
     } else {
-        map.relocation.delta = loadedBase - header.preferredImageBase;
+        map.relocation.delta = ImageRelocationDelta(header, loadedBase);
         map.relocation.status = (map.relocation.delta == 0U) ? RelocationStatus::NotNeeded
                                                              : RelocationStatus::DirectoryMissing;
         if (map.relocation.delta != 0U) {

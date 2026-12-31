@@ -2371,6 +2371,39 @@ KswordARKHvmResidentVmExitDispatchBody(
         Context->Resource->ExitReasonCount[basicReason] += 1UL;
     }
     /*
+     * An interrupted temporary grant must not reach another guest instruction
+     * or an injected NMI handler.  Restore while the originating VMCS is still
+     * current, before nested reflection can select a different guest's VMCS.
+     * A second EPT violation retains its existing overlapping-grant refusal;
+     * only the real monitor-trap path may report instruction completion.
+     */
+    if (Context->EptTransient.Armed &&
+        basicReason != KSW_VMX_EXIT_MONITOR_TRAP &&
+        basicReason != KSW_VMX_EXIT_EPT_VIOLATION) {
+        /* Revoke the exact saved leaf and its cached grant before changing controls. */
+        handled = KswordARKHvmEptRestoreTransient(
+            Context->Runtime,
+            &Context->EptTransient);
+        /* Disable our one-instruction trap only after the restriction is effective. */
+        if (handled) {
+            /* The unrelated exit does not authorize a later instruction's MTF. */
+            handled = KswordARKHvmExitSetMonitorTrap(FALSE);
+        }
+        /* An interrupted access is not proof that its original instruction retired. */
+        Context->DebugPendingMask = 0UL;
+        /* A future grant must bind its own actual thread rather than inherit this one. */
+        Context->DebugPendingTeb = 0ULL;
+        /* Restoration or control failure must not resume with an unverified grant. */
+        if (!handled) {
+            /* Existing teardown retains a failed restoration record until VMXOFF. */
+            handled = KswordARKHvmResidentDeactivateCurrent(Context, 0UL, TRUE);
+            /* Preserve the existing verified native-return or fatal continuation. */
+            return handled ? KSW_HVM_EXIT_ACTION_DEVIRTUALIZE : KSW_HVM_EXIT_ACTION_FATAL;
+        }
+        /* Successful cancellation does not service the exit that interrupted the grant. */
+        handled = FALSE;
+    }
+    /*
      * Route an L2 exit before anything else services it.
      *
      * While L2 runs, every field this handler reads describes L2, not the

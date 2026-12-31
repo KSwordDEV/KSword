@@ -153,4 +153,12 @@ KswordARKHvmPhysWindowWriteQword(
     _In_ ULONGLONG Value
     );
 
+/* 输入当前CPU专用物理窗口及来宾VA，输出实际GPA；四级页表逐层读取，不分配、不锁定用户页。 */
+NTSTATUS
+KswordARKHvmTranslateGuestLinear(
+    _Inout_ KSW_HVM_PHYS_WINDOW* Window,
+    _In_ ULONGLONG LinearAddress,
+    _Out_ ULONGLONG* GuestPhysical
+    );
+
 EXTERN_C_END

@@ -34,6 +34,7 @@ namespace
     unsigned int checks = 0;
     bool kernelTransport = false;
     bool closeAtStop = false;
+    bool processGateMode = false;
     constexpr unsigned char knownCode[]{0x48,0xB8,0x00,0x01,0,0,0,0,0,0, 0x48,0xFF,0xC0, 0x48,0x89,0x01, 0xC3};
     void check(bool condition, const char* description)
     {
@@ -49,6 +50,7 @@ namespace
         request.size = sizeof(request); request.operation = operation;
         request.sessionId = current.sessionId; request.stopId = staleStop ? staleStop : current.stopId;
         request.flags = KSWORD_ARK_HVM_NOATTACH_CONFIRMED | (kernelTransport ? KSWORD_ARK_KERNEL_NOATTACH_HOOK_ACK : KSWORD_ARK_HVM_NOATTACH_ALLOW_NESTED);
+        if (processGateMode) request.flags |= KSWORD_ARK_HVM_NOATTACH_PROCESS_USER_GATE;
         request.processId = pid; request.threadId = tid; request.address = address; request.breakpointId = id;
         if (operation == KSWORD_ARK_HVM_NOATTACH_SET_GPR) { request.registerMask = 1; request.registers.rax = rax; }
         KSWORD_ARK_HVM_NOATTACH_RESPONSE response{};
@@ -97,17 +99,26 @@ namespace
         while (!InterlockedCompareExchange(&shared->quit, 0, 0)) { InterlockedIncrement64(&shared->heartbeat); Sleep(1); }
         return 0;
     }
-    int target(const wchar_t* name)
+    // Ordinary compiled .text provides a countable instruction; no generated code is used in gate mode.
+    __declspec(noinline) void gateIncrement(volatile LONG64* value)
+    {
+        InterlockedIncrement64(value);
+    }
+    int target(const wchar_t* name, bool gateTarget = false)
     {
         Handle mapping(OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name));
         if (!mapping.value) return 2;
         auto* shared = static_cast<Shared*>(MapViewOfFile(mapping.value, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Shared)));
         if (!shared) return 3;
-        void* executable = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        void* executable = gateTarget ? reinterpret_cast<void*>(&gateIncrement) :
+            VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
         if (!executable) return 4;
-        std::memcpy(executable, knownCode, sizeof(knownCode));
         DWORD old = 0;
-        if (!VirtualProtect(executable, 4096, PAGE_EXECUTE_READ, &old) || !FlushInstructionCache(GetCurrentProcess(), executable, sizeof(knownCode))) return 5;
+        if (!gateTarget)
+        {
+            std::memcpy(executable, knownCode, sizeof(knownCode));
+            if (!VirtualProtect(executable, 4096, PAGE_EXECUTE_READ, &old) || !FlushInstructionCache(GetCurrentProcess(), executable, sizeof(knownCode))) return 5;
+        }
         using Function = void (*)(unsigned long long*);
         Function function = nullptr; std::memcpy(&function, &executable, sizeof(function));
         Handle other(CreateThread(nullptr, 0, heartbeat, shared, 0, nullptr));
@@ -116,7 +127,8 @@ namespace
         InterlockedExchange(&shared->ready, 1);
         while (!InterlockedCompareExchange(&shared->quit, 0, 0))
         {
-            if (InterlockedCompareExchange(&shared->command, 0, 0) == 1)
+            if (gateTarget) gateIncrement(reinterpret_cast<volatile LONG64*>(&shared->value));
+            else if (InterlockedCompareExchange(&shared->command, 0, 0) == 1)
             {
                 function(&shared->value);
                 InterlockedExchange(&shared->command, 0);
@@ -125,19 +137,113 @@ namespace
             SwitchToThread();
         }
         WaitForSingleObject(other.value, 3000);
-        VirtualFree(executable, 0, MEM_RELEASE); UnmapViewOfFile(shared);
+        if (!gateTarget) VirtualFree(executable, 0, MEM_RELEASE);
+        UnmapViewOfFile(shared);
         return 0;
+    }
+
+    void processGateScenario(HANDLE child, Shared* shared)
+    {
+        constexpr auto scope = KSWORD_ARK_HVM_NOATTACH_SCOPE_PROCESS_USER_GATE;
+        constexpr auto synchronized = KSWORD_ARK_HVM_NOATTACH_PROCESS_GATE_SYNCHRONIZED;
+        check(control(KSWORD_ARK_HVM_NOATTACH_OPEN, 0, 0, shared->pid, shared->tid), "explicit flag4 OPEN succeeds");
+        check((current.capabilities & (KSWORD_ARK_HVM_NOATTACH_CAP_PROCESS_USER_GATE | scope)) ==
+              (KSWORD_ARK_HVM_NOATTACH_CAP_PROCESS_USER_GATE | scope), "support and selected process scope are distinct advertised bits");
+        check((current.capabilities & synchronized) == 0, "running OPEN does not claim a synchronized stop");
+        check(control(KSWORD_ARK_HVM_NOATTACH_QUERY) && !(current.capabilities & synchronized), "read-only QUERY does not synchronize a running session");
+        const auto running = shared->heartbeat;
+        const auto mainRunning = shared->value;
+        Sleep(100);
+        check(shared->heartbeat > running && shared->value > mainRunning, "both ordinary target counters run before PAUSE");
+        check(control(KSWORD_ARK_HVM_NOATTACH_PAUSE), "process PAUSE requests a real rendezvous");
+        stopped(KSWORD_ARK_HVM_NOATTACH_STOP_FETCH);
+        check((current.capabilities & synchronized) != 0, "PAUSE reports synchronized process scope");
+        const auto heldOther = shared->heartbeat;
+        const auto heldMain = shared->value;
+        Sleep(100);
+        check(shared->heartbeat == heldOther && shared->value == heldMain, "both user counters stay held after synchronized PAUSE");
+        check(control(KSWORD_ARK_HVM_NOATTACH_CONTINUE), "explicit CONTINUE releases both ordinary user threads");
+        check(wait([&]() { return shared->heartbeat > heldOther && shared->value > heldMain; }, 3000),
+              "both ordinary counters advance after explicit CONTINUE");
+        check(control(KSWORD_ARK_HVM_NOATTACH_PAUSE), "PAUSE again before installing the count instruction stop");
+        stopped(KSWORD_ARK_HVM_NOATTACH_STOP_FETCH);
+
+        // Locate the actual compiler-emitted LOCK INC [RCX], instead of assuming an instruction offset.
+        unsigned char text[32]{};
+        SIZE_T read = 0;
+        check(ReadProcessMemory(child, reinterpret_cast<void*>(shared->code), text, sizeof(text), &read) && read == sizeof(text),
+              "ordinary compiled counter text is readable");
+        unsigned long long increment = 0;
+        for (SIZE_T offset = 0; offset + 4 <= sizeof(text); ++offset)
+        {
+            if (text[offset] == 0xF0 && text[offset + 1] == 0x48 && text[offset + 2] == 0xFF && text[offset + 3] == 0x01)
+            { increment = shared->code + offset; break; }
+        }
+        check(increment != 0, "compiled counter contains the exact four-byte LOCK INC instruction");
+        check(control(KSWORD_ARK_HVM_NOATTACH_RUN_TO, increment), "run-to releases counters until the ordinary count instruction");
+        stopped(KSWORD_ARK_HVM_NOATTACH_STOP_BREAKPOINT);
+        check(current.rip == increment, "primary thread stops before the ordinary increment");
+        check(!(current.capabilities & synchronized) && control(KSWORD_ARK_HVM_NOATTACH_QUERY) && !(current.capabilities & synchronized),
+              "QUERY cannot add synchronization to a breakpoint stop reached from running");
+        check(control(KSWORD_ARK_HVM_NOATTACH_PAUSE) && (current.capabilities & synchronized), "resynchronize the exact breakpoint stop");
+        const auto beforeStep = shared->value;
+        const auto otherBeforeStep = shared->heartbeat;
+        check(control(KSWORD_ARK_HVM_NOATTACH_STEP), "only the selected primary thread receives the step exception");
+        stopped(KSWORD_ARK_HVM_NOATTACH_STOP_STEP);
+        check(current.rip == increment + 4 && shared->value == beforeStep + 1 && shared->heartbeat == otherBeforeStep,
+              "exactly the primary count instruction retires while the second counter stays held");
+        const auto stepQualification = current.capabilities & synchronized;
+        check(control(KSWORD_ARK_HVM_NOATTACH_QUERY) && (current.capabilities & synchronized) == stepQualification,
+              "read-only QUERY preserves the actual synchronization qualification after STEP");
+        check(control(KSWORD_ARK_HVM_NOATTACH_PAUSE) && (current.capabilities & synchronized), "explicit PAUSE synchronizes the new stop");
+        check(control(KSWORD_ARK_HVM_NOATTACH_ADD_BREAKPOINT, increment), "register ordinary text mapping for the stale protection check");
+        unsigned long breakpoint = 0;
+        for (ULONG index = 0; index < current.breakpointCount; ++index)
+            if (current.breakpoints[index].address == increment) breakpoint = current.breakpoints[index].id;
+        check(breakpoint != 0, "mapping check has an explicit driver-assigned breakpoint ID");
+        const auto stop = current.stopId;
+        DWORD oldProtection = 0;
+        check(VirtualProtectEx(child, reinterpret_cast<void*>(increment), 1, PAGE_READONLY, &oldProtection) != FALSE,
+              "owned stopped ordinary text changes protection without modifying bytes");
+        try
+        {
+            check(control(KSWORD_ARK_HVM_NOATTACH_QUERY), "QUERY observes mapping invalidation");
+            bool stale = false;
+            for (ULONG index = 0; index < current.breakpointCount; ++index)
+                if (current.breakpoints[index].id == breakpoint) stale = (current.breakpoints[index].flags & KSWORD_ARK_HVM_NOATTACH_BP_STALE) != 0;
+            check(stale && current.stopId == stop, "invalid mapping remains visible as STALE with the original stop");
+            check(!control(KSWORD_ARK_HVM_NOATTACH_CONTINUE) && current.stopId == stop && current.state == KSWORD_ARK_HVM_NOATTACH_STOPPED,
+                  "STALE refuses CONTINUE without consuming the stop");
+        }
+        catch (...)
+        {
+            DWORD ignored = 0;
+            if (!VirtualProtectEx(child, reinterpret_cast<void*>(increment), 1, oldProtection, &ignored))
+                std::fprintf(stderr, "RECOVERY_REQUIRED: owned text protection restoration failed\n");
+            throw;
+        }
+        DWORD ignored = 0;
+        check(VirtualProtectEx(child, reinterpret_cast<void*>(increment), 1, oldProtection, &ignored) != FALSE,
+              "restore the owned ordinary text protection before release");
+        check(control(KSWORD_ARK_HVM_NOATTACH_REMOVE_BREAKPOINT, 0, breakpoint), "explicitly remove the STALE breakpoint by ID");
+        check(control(KSWORD_ARK_HVM_NOATTACH_CONTINUE), "CONTINUE succeeds after explicit stale retirement");
+        const auto continued = shared->heartbeat;
+        check(wait([&]() { return shared->heartbeat > continued && shared->value > beforeStep + 1; }, 3000),
+              "both ordinary user counters resume after CONTINUE");
     }
 }
 
 int wmain(int argc, wchar_t** argv)
 {
     if (argc == 3 && std::wcscmp(argv[1], L"--target") == 0) return target(argv[2]);
+    if (argc == 3 && std::wcscmp(argv[1], L"--process-gate-target") == 0) return target(argv[2], true);
     if (argc != 3 || (std::wcscmp(argv[1], L"--vm-confirmed") != 0 && std::wcscmp(argv[1], L"--kernel-vm-confirmed") != 0 &&
                      std::wcscmp(argv[1], L"--query-only") != 0 && std::wcscmp(argv[1], L"--kernel-query-only") != 0 &&
                      std::wcscmp(argv[1], L"--kernel-close-stopped-vm-confirmed") != 0 &&
-                     std::wcscmp(argv[1], L"--close-stopped-vm-confirmed") != 0))
-    { std::fprintf(stderr, "Use in the selected test VM: --vm-confirmed | --kernel-vm-confirmed | --query-only | --kernel-query-only <absolute backend DLL>\n"); return 2; }
+                     std::wcscmp(argv[1], L"--close-stopped-vm-confirmed") != 0 &&
+                     std::wcscmp(argv[1], L"--process-gate-vm-confirmed") != 0))
+    { std::fprintf(stderr, "Use in the selected test VM: --vm-confirmed | --kernel-vm-confirmed | --query-only | --kernel-query-only | --process-gate-vm-confirmed <absolute backend DLL>\n"); return 2; }
+    processGateMode = std::wcscmp(argv[1], L"--process-gate-vm-confirmed") == 0;
     kernelTransport = std::wcsstr(argv[1], L"kernel") != nullptr;
     closeAtStop = std::wcsstr(argv[1], L"close-stopped") != nullptr;
     HMODULE module = LoadLibraryExW(argv[2], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
@@ -152,7 +258,7 @@ int wmain(int argc, wchar_t** argv)
     if (!mapping.value) return 5;
     auto* shared = static_cast<Shared*>(MapViewOfFile(mapping.value, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Shared)));
     if (!shared) return 6;
-    std::wstring command = L"\"" + std::wstring(path) + L"\" --target \"" + name + L"\"";
+    std::wstring command = L"\"" + std::wstring(path) + (processGateMode ? L"\" --process-gate-target \"" : L"\" --target \"") + name + L"\"";
     STARTUPINFOW startup{}; startup.cb = sizeof(startup); PROCESS_INFORMATION process{};
     if (!CreateProcessW(path, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) return 7;
     Handle child(process.hProcess), childThread(process.hThread);
@@ -162,6 +268,9 @@ int wmain(int argc, wchar_t** argv)
         check(wait([shared]() { return InterlockedCompareExchange(&shared->ready, 0, 0) != 0; }), "self-owned x64 target publishes identity/code");
         noDebugObject(child.value);
         opened = true; // An uncertain OPEN ACK still requires QUERY/CLOSE recovery.
+        if (processGateMode) processGateScenario(child.value, shared);
+        else
+        {
         check(control(KSWORD_ARK_HVM_NOATTACH_OPEN, 0, 0, shared->pid, shared->tid), "selected independent backend opens in selected VM");
         std::printf("MECHANISM=%s\n", kernelTransport ? "KERNEL_TF_DR" :
             (current.capabilities & KSWORD_ARK_HVM_NOATTACH_CAP_VMX_TF) ? "VMX_TF_EPT" : "VMX_MTF_EPT");
@@ -217,6 +326,7 @@ int wmain(int argc, wchar_t** argv)
             codeBytes == sizeof(actualCode) && std::memcmp(actualCode, knownCode, sizeof(actualCode)) == 0,
             "target executable bytes remain unchanged");
         noDebugObject(child.value);
+        }
         passed = true;
     }
     catch (const std::exception&) {}

@@ -179,7 +179,7 @@ namespace ks::minidump
                 return BugCheckCategory::Memory;
             case 0xC0000374u: // STATUS_HEAP_CORRUPTION
             case 0xC0000409u: // STATUS_STACK_BUFFER_OVERRUN
-            case 0xC0000602u: // STATUS_FAIL_FAST_EXCEPTION
+            case 0xC0000606u: // STATUS_STRICT_CFG_VIOLATION；通用快速失败602不据异常码归入安全检查。
                 return BugCheckCategory::Security;
             case 0xC0000135u: // STATUS_DLL_NOT_FOUND
             case 0xC0000138u: // STATUS_ORDINAL_NOT_FOUND
@@ -212,11 +212,16 @@ namespace ks::minidump
                     QStringLiteral("重点检查最近改动过的缓冲区拷贝、数组下标与 realloc 之后的旧指针使用。"),
                 };
             case 0xC0000409u:
-            case 0xC0000602u:
                 return {
-                    QStringLiteral("这是主动终止而非被动崩溃：参数 1 的 fast-fail 子码说明了触发的具体安全检查。"),
+                    QStringLiteral("核对原始异常参数 0 的快速失败子码，并结合调用栈确认实际终止路径。"),
                     QStringLiteral("子码为栈 cookie 检查失败时，查栈上缓冲区的写入长度计算。"),
                     QStringLiteral("子码为 CFG/间接调用检查失败时，查函数指针是否被覆盖或指向非法目标。"),
+                };
+            case 0xC0000602u:
+                // 通用快速失败的调用方可提供自己的异常记录，不套用__fastfail的首参数协议。
+                return {
+                    QStringLiteral("核对快速失败的调用路径与应用记录；本异常码不规定 FAST_FAIL_* 子码。"),
+                    QStringLiteral("保留原始异常参数，结合终止前的线程栈和已有错误记录排查原因。"),
                 };
             case 0xC00000FDu:
                 return {

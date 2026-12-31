@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/action-analyze/native-stack-vector-write-v1.schema.json",
+  "title": "Original native stack vector write evidence revision 1",
+  "$comment": "Optional independent vector container revision 1. Input pre.vectorWriteRevision selects legacy 1 or operand-region 2 semantics; the scalar decoder revision is unchanged. Strict decoder rebuilds decoded receipt and before/after from original pre/post blocks, then recomputes every result field. Ordered replay starts with no frames and checks every slot against the original ledger. Source null remains unverified; a write never proves malicious intent or RET transfer.",
+  "type": "object", "additionalProperties": false,
+  "required": ["revision", "input", "result"],
+  "properties": {
+    "revision": {"const": "1"},
+    "input": {"$ref": "#/$defs/input"},
+    "result": {"$ref": "#/$defs/result"}
+  },
+  "$defs": {
+    "u64": {"$ref": "native-stack-instruction-v1.schema.json#/$defs/u64"},
+    "u32": {"$ref": "native-stack-instruction-v1.schema.json#/$defs/u32"},
+    "event": {"$ref": "native-stack-instruction-v1.schema.json#/$defs/event"},
+    "hex": {"type": "string", "pattern": "^(?:[0-9a-f]{2})*$"},
+    "gap": {"enum": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"]},
+    "window": {
+      "type": "object", "additionalProperties": false,
+      "required": ["event", "requestId", "address", "bytes", "complete"],
+      "properties": {
+        "event": {"$ref": "#/$defs/event"}, "requestId": {"type": "string"},
+        "address": {"$ref": "#/$defs/u64"}, "bytes": {"$ref": "#/$defs/hex"}, "complete": {"type": "boolean"}
+      }
+    },
+    "source": {
+      "type": "object", "additionalProperties": false,
+      "required": ["event", "registerIndex", "bytes", "complete"],
+      "properties": {
+        "event": {"$ref": "#/$defs/event"}, "registerIndex": {"$ref": "#/$defs/u32"},
+        "bytes": {"$ref": "#/$defs/hex"}, "complete": {"type": "boolean"}
+      }
+    },
+    "decoded": {
+      "type": "object", "additionalProperties": false,
+      "required": ["event", "registers", "fetch", "writeAddress", "nextIp", "writeBytes", "error", "decodeGap", "kind", "sourceRegisterIndex"],
+      "properties": {
+        "event": {"$ref": "#/$defs/event"}, "registers": {"$ref": "native-stack-instruction-v1.schema.json#/$defs/registers"},
+        "fetch": {
+          "type": "object", "additionalProperties": false, "required": ["address", "bytes", "length"],
+          "properties": {
+            "address": {"$ref": "#/$defs/u64"}, "bytes": {"$ref": "native-stack-instruction-v1.schema.json#/$defs/hex15"},
+            "length": {"$ref": "native-stack-instruction-v1.schema.json#/$defs/instructionCount"}
+          }
+        },
+        "writeAddress": {"$ref": "#/$defs/u64"}, "nextIp": {"$ref": "#/$defs/u64"},
+        "writeBytes": {"$ref": "#/$defs/u32"}, "error": {"$ref": "#/$defs/u32"},
+        "decodeGap": {"enum": ["0", "1", "2", "3", "4", "5", "6", "7"]},
+        "kind": {"enum": ["0", "1", "2"]}, "sourceRegisterIndex": {"$ref": "#/$defs/u32"}
+      }
+    },
+    "input": {
+      "type": "object", "additionalProperties": false,
+      "required": ["pre", "post", "semanticVersion", "effectDecoderRevision", "decoded", "before", "after", "source"],
+      "properties": {
+        "pre": {"allOf": [{"$ref": "native-stack-instruction-v2.schema.json#/$defs/pre"}, {"required": ["vectorWriteRevision"]}]},
+        "post": {"$ref": "native-stack-instruction-v2.schema.json#/$defs/post"},
+        "semanticVersion": {"const": "2"}, "effectDecoderRevision": {"enum": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"]},
+        "decoded": {"$ref": "#/$defs/decoded"},
+        "before": {"type": "array", "items": {"$ref": "#/$defs/window"}},
+        "after": {"type": "array", "items": {"$ref": "#/$defs/window"}},
+        "source": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/source"}]},
+        "operandReadCapture": {"$ref": "native-stack-instruction-v2.schema.json#/$defs/operandReadCapture"}
+      }
+    },
+    "plan": {
+      "type": "object", "additionalProperties": false,
+      "required": ["gap", "address", "nextIp", "bytes", "sourceRegisterIndex", "decoderError"],
+      "properties": {
+        "gap": {"$ref": "#/$defs/gap"}, "address": {"$ref": "#/$defs/u64"}, "nextIp": {"$ref": "#/$defs/u64"},
+        "bytes": {"$ref": "#/$defs/u64"}, "sourceRegisterIndex": {"$ref": "#/$defs/u32"}, "decoderError": {"$ref": "#/$defs/u32"}
+      }
+    },
+    "change": {
+      "type": "object", "additionalProperties": false, "required": ["offset", "before", "after"],
+      "properties": {"offset": {"$ref": "#/$defs/u64"}, "before": {"$ref": "#/$defs/u32"}, "after": {"$ref": "#/$defs/u32"}}
+    },
+    "store": {
+      "type": "object", "additionalProperties": false,
+      "required": ["fromEvent", "completedEvent", "address", "before", "after", "changes", "actualStoreCompleted", "sourceVerified", "expectedFromSource"],
+      "properties": {
+        "fromEvent": {"$ref": "#/$defs/event"}, "completedEvent": {"$ref": "#/$defs/event"}, "address": {"$ref": "#/$defs/u64"},
+        "before": {"$ref": "#/$defs/hex"}, "after": {"$ref": "#/$defs/hex"},
+        "changes": {"type": "array", "items": {"$ref": "#/$defs/change"}},
+        "actualStoreCompleted": {"type": "boolean"}, "sourceVerified": {"type": "boolean"},
+        "expectedFromSource": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/hex"}]}
+      }
+    },
+    "slot": {
+      "type": "object", "additionalProperties": false,
+      "required": ["frame", "gap", "address", "bytes", "before", "after", "frameAliveAtWrite"],
+      "properties": {
+        "frame": {"$ref": "native-stack-instruction-v1.schema.json#/$defs/frame"}, "gap": {"$ref": "#/$defs/gap"},
+        "address": {"$ref": "#/$defs/u64"}, "bytes": {"$ref": "#/$defs/u64"},
+        "before": {"$ref": "#/$defs/hex"}, "after": {"$ref": "#/$defs/hex"}, "frameAliveAtWrite": {"type": "boolean"}
+      }
+    },
+    "result": {
+      "type": "object", "additionalProperties": false,
+      "required": ["gap", "originalDecoderError", "plan", "store", "slots"],
+      "properties": {
+        "gap": {"$ref": "#/$defs/gap"}, "originalDecoderError": {"$ref": "#/$defs/u32"}, "plan": {"$ref": "#/$defs/plan"},
+        "store": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/store"}]},
+        "slots": {"type": "array", "items": {"$ref": "#/$defs/slot"}}
+      }
+    }
+  }
+}

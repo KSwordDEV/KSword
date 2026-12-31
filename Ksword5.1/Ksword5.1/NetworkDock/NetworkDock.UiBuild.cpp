@@ -9,6 +9,7 @@
 #include "../UI/ThemeBinding.h"
 #include "../UI/ThemeAccentIcon.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../MonitorDock/MonitorDockFilterPanelLease.h"
 #include "../UI/FlowLayout.h"
 #include "../UI/InlineProgressStrip.h"
 #include "NetworkFirewallPage.h"
@@ -18,10 +19,105 @@
 #include "../Internationalization/LanguageManager.h"
 
 #include <QFrame>
+#include <QHelpEvent>
+#include <QPainter>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QToolTip>
 
 using namespace network_dock_detail;
+
+namespace
+{
+    // 单行过滤摘要直接读取原QLabel文本；原状态更新和语言绑定无需维护第二份文案。
+    class TrafficFilterSummaryLabel final : public QLabel
+    {
+    public:
+        // 输入原页父对象，输出可压缩宽度的摘要；完整内容通过悬停保留。
+        explicit TrafficFilterSummaryLabel(QWidget* parent) : QLabel(parent)
+        {
+            setWordWrap(false);
+            setMinimumWidth(0);
+            setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        }
+
+    protected:
+        // 输入原生绘制事件，仅省略当前可用宽度外的摘要，不改写真实已应用规则文本。
+        void paintEvent(QPaintEvent*) override
+        {
+            QPainter painter(this); // 当前摘要表面，底色仍由原共享工具带负责。
+            painter.setPen(palette().color(isEnabled() ? QPalette::Active : QPalette::Disabled, QPalette::WindowText));
+            painter.drawText(contentsRect(), Qt::AlignLeft | Qt::AlignVCenter,
+                fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width()));
+        }
+
+        // 输入原生悬停事件，展示原状态链刚发布的完整摘要；返回是否消费本事件。
+        bool event(QEvent* event) override
+        {
+            if (event->type() == QEvent::ToolTip)
+            {
+                const auto* help = static_cast<QHelpEvent*>(event); // 只使用当前标签自己的悬停位置。
+                QToolTip::showText(help->globalPos(), text(), this);
+                return true;
+            }
+            return QLabel::event(event);
+        }
+    };
+}
+
+// 只借原ParameterWorkspace中筛选职责的三块，原采集按钮、表格与时间轴继续留在网络页。
+QWidget* NetworkDock::borrowTrafficFilterPanel(QDialog* dialog, QWidget* parent)
+{
+    if (!dialog || !m_trafficMonitorWorkspace || !m_monitorFilterPanel ||
+        m_monitorFilterPanel->property("ksword_filter_borrowed").toBool())
+    {
+        return nullptr;
+    }
+    QWidget* scroll = m_monitorFilterPanel->parentWidget(); // 从规则正文定位原滚动区，保留同一滚动对象。
+    while (scroll && !qobject_cast<QScrollArea*>(scroll))
+    {
+        scroll = scroll->parentWidget();
+    }
+    auto* header = m_trafficMonitorWorkspace->parameterHeader()->parentWidget(); // 原管理/文件/状态全部保留。
+    if (!scroll || header->property("ksword_filter_borrowed").toBool())
+    {
+        return nullptr;
+    }
+    auto* lease = new ks::monitor::FilterPanelLease(this, dialog, parent); // 不创建网络监控或规则业务owner。
+    if (!lease->borrow(header) || !lease->borrow(scroll) || !lease->borrow(m_applyMonitorFilterButton, true))
+    {
+        delete lease; // 部分借用失败也由同一归位账恢复。
+        return nullptr;
+    }
+    // 借用壳默认等分正文；仅将本页的原页头设为零伸缩，规则滚动区继续取得余量。
+    auto* borrowedLayout = qobject_cast<QVBoxLayout*>(header->parentWidget()->layout()); // 本次借用的真实正文布局。
+    if (borrowedLayout)
+    {
+        borrowedLayout->setStretch(borrowedLayout->indexOf(header), 0);
+    }
+    return lease;
+}
+
+// 返回已应用而不是尚未编译的草稿；匹配继续使用共享TrafficFilter实现。
+std::vector<ks::r3::monitor::TrafficFilterGroup> NetworkDock::trafficFilterSnapshot() const
+{
+    return m_activeMonitorFilterGroupList;
+}
+
+// 使用原编译组和共享匹配函数；调用方可冻结filters后在工作线程匹配，不访问Dock实例。
+bool NetworkDock::matchesTrafficFilter(const std::vector<ks::r3::monitor::TrafficFilterGroup>& filters,
+    const ks::network::PacketRecord& packet)
+{
+    if (filters.empty())
+    {
+        return true;
+    }
+    return std::any_of(filters.begin(), filters.end(), [&](const auto& group)
+    {
+        return group.enabled && ks::r3::monitor::MatchesTrafficFilter(packet, group);
+    });
+}
+
 void NetworkDock::initializeUi()
 {
     m_rootLayout = new QVBoxLayout(this);
@@ -229,19 +325,28 @@ void NetworkDock::initializeTrafficMonitorTab()
     ks::ui::SetThemeButtonIcon(m_clearMonitorFilterButton, QIcon(":/Icon/log_clear.svg"));
     m_clearMonitorFilterButton->setToolTip(QStringLiteral("清空全部规则组配置"));
 
-    m_monitorFilterHeaderLayout->addWidget(m_monitorFilterToggleButton);
-    m_monitorFilterHeaderLayout->addWidget(filterTitleLabel);
-    m_monitorFilterHeaderLayout->addWidget(m_addMonitorFilterGroupButton);
+    // 管理入口及已应用摘要共用一条自然高度工具行；窄窗由共享FlowLayout换行，不撑高页头。
+    auto* filterTools = new ks::ui::FlowLayout(nullptr, 0, 8, 6); // 保留原按钮、连接和文件格式。
+    filterTools->addWidget(m_monitorFilterToggleButton);
+    filterTools->addWidget(filterTitleLabel);
+    filterTools->addWidget(m_addMonitorFilterGroupButton);
+    for (auto* button : {m_saveMonitorFilterButton, m_importMonitorFilterButton, // 原文件管理按钮，保留其释义。
+        m_exportMonitorFilterButton, m_clearMonitorFilterButton})
+    {
+        filterTools->addWidget(button);
+    }
+    m_monitorFilterStateLabel = new TrafficFilterSummaryLabel(m_trafficMonitorPage); // 不再另占底部一行。
+    m_monitorFilterStateLabel->setText(QStringLiteral("当前过滤：无"));
+    filterTools->addExpandingWidget(m_monitorFilterStateLabel, 140);
+    ks::ui::NormalizeToolbarLayout(filterTools);
+    m_monitorFilterHeaderLayout->addLayout(filterTools, 1);
+    m_monitorFilterHeaderLayout->setContentsMargins(0, 0, 0, 0);
     workspace->actions()->addWidget(m_applyMonitorFilterButton);
     ks::ui::NormalizeToolbarRow(workspace->actions());
-    m_monitorFilterHeaderLayout->addStretch(1);
-    ks::ui::NormalizeToolbarRow(m_monitorFilterHeaderLayout);
-    workspace->parameterHeader()->addLayout(m_monitorFilterHeaderLayout);
-    auto* filterFiles = new ks::ui::FlowLayout(nullptr, 0, 8, 6);
-    for (auto* button : {m_saveMonitorFilterButton, m_importMonitorFilterButton, m_exportMonitorFilterButton, m_clearMonitorFilterButton}) {
-        filterFiles->addWidget(button); ks::ui::NormalizeToolbarControl(button);
-    }
-    workspace->parameterHeader()->addLayout(filterFiles);
+    auto* filterHeader = workspace->parameterHeader(); // 原ParameterWorkspace拥有此页头，借出后仍限制自然高度。
+    filterHeader->setContentsMargins(0, 0, 0, 6);
+    filterHeader->addLayout(m_monitorFilterHeaderLayout);
+    filterHeader->parentWidget()->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Maximum);
     workspace->results()->addWidget(captureToolbar);
 
     // 只有规则列进入同一个横纵滚动视口，管理动作与状态不随列滚走。
@@ -255,12 +360,6 @@ void NetworkDock::initializeTrafficMonitorTab()
     m_monitorFilterGroupHostLayout->setContentsMargins(0, 0, 0, 0);
     m_monitorFilterGroupHostLayout->setSpacing(16);
     m_monitorFilterGroupHostLayout->setSizeConstraint(QLayout::SetMinimumSize);
-
-    m_monitorFilterStateLabel = new QLabel(QStringLiteral("当前过滤：无"), m_trafficMonitorPage);
-    m_monitorFilterStateLabel->setWordWrap(true);
-    m_monitorFilterStateLabel->setMinimumWidth(0);
-    m_monitorFilterStateLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    workspace->parameterHeader()->addWidget(m_monitorFilterStateLabel);
 
     workspace->parameters()->addWidget(m_monitorFilterPanel);
     workspace->parameters()->addStretch();

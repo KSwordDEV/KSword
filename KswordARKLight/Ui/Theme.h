@@ -23,6 +23,8 @@ public:
     HBRUSH windowBrush() const;
     HBRUSH panelBrush() const;
     HBRUSH accentBrush() const;
+    // 根据当前强调底色选择对比度更高的黑/白文字，兼容深浅及自定义强调色。
+    COLORREF accentTextColor() const;
     HBRUSH dangerBrush() const;
     // One-pixel border pen shared by every panel frame; creating it per paint
     // cost a GDI object per panel per frame.

@@ -588,9 +588,9 @@ namespace ks::minidump::detail
                         : QStringLiteral("%1 (%2)").arg(Hex(pageStatus), statusName) });
             }
         }
-        else if ((code == 0xC0000409u || code == 0xC0000602u) && parameterCount >= 1)
+        else if (code == 0xC0000409u && parameterCount >= 1)
         {
-            // fast-fail：参数 0 的子码才说明触发了哪条安全检查。
+            // 仅按__fastfail的异常格式解码参数0；其它异常（含0xC0000602）沿通用支路保留原参数。
             const std::uint64_t failFastCode = record.ExceptionInformation[0];
             const QString failFastText = FastFailCodeText(failFastCode);
             result.exceptionInfo.push_back({ QStringLiteral("fast-fail 子码"),
@@ -598,8 +598,7 @@ namespace ks::minidump::detail
                     ? QStringLiteral("%1（未收录的子码）").arg(Hex(failFastCode))
                     : QStringLiteral("%1  —  %2").arg(Hex(failFastCode), failFastText) });
             result.exceptionInfo.push_back({ QStringLiteral("性质"),
-                QStringLiteral("这是进程主动终止，不是被动崩溃：安全检查发现状态已被破坏，"
-                    "为避免继续执行造成更大危害而立即退出。") });
+                QStringLiteral("这是原始异常报告的快速失败子码；仅凭子码不能认证安全检查失败、栈破坏或实际写入来源。") });
         }
         else if (IsCppException(code) && parameterCount >= 2)
         {

@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/action-analyze/native-destination-store-comparison-v1.schema.json",
+  "title": "KSword 原生store与目的入口实际字节比较",
+  "$comment": "destinationStoreByteComparison来自同一次strict循环。store/entry保留原始物理坐标、owner、目标及线程。逐字节相等不授予内容或映射连续性。",
+  "type": "object", "additionalProperties": false,
+  "required": ["revision", "basis", "entryReadState", "entryRead", "comparisons"],
+  "properties": {
+    "revision": {"const": 1},
+    "basis": {"const": "archived-native-store-after-vs-held-entry-rpm"},
+    "entryReadState": {"enum": ["missing", "resource-failure", "query-failed", "read-failed", "complete", "partial"]},
+    "entryRead": {"oneOf": [{"type": "null"}, {"$ref": "native-execution-entry-read-v1.schema.json"}]},
+    "comparisons": {
+      "type": "array", "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["store", "entry", "storeAddress", "storeBytes", "entryRead", "overlapAddress", "overlapBytes", "comparedBytes", "matchedBytes", "mismatchedBytes", "fullStoreCovered", "status", "entryReadSucceeded", "supersededByOrdinal", "sameContentVersionVerified", "mappingContinuityVerified", "bytesAtCpuFetchVerified", "sourceAuthenticated", "causalityConfirmed"],
+        "properties": {
+          "store": {"type": "object"}, "entry": {"type": "object"},
+          "storeAddress": {"$ref": "#/$defs/u64"},
+          "storeBytes": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+          "entryRead": {"$ref": "native-execution-entry-read-v1.schema.json"},
+          "overlapAddress": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u64"}]}, "overlapBytes": {"$ref": "#/$defs/u64"},
+          "comparedBytes": {"$ref": "#/$defs/u64"}, "matchedBytes": {"$ref": "#/$defs/u64"}, "mismatchedBytes": {"$ref": "#/$defs/u64"},
+          "fullStoreCovered": {"type": "boolean"}, "entryReadSucceeded": {"type": "boolean"},
+          "status": {"enum": ["match", "mismatch", "partial-match", "read-failed", "query-failed", "read-empty", "superseded-by-observed-store"]},
+          "supersededByOrdinal": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u64"}]},
+          "sameContentVersionVerified": {"const": false}, "mappingContinuityVerified": {"const": false},
+          "bytesAtCpuFetchVerified": {"const": false}, "sourceAuthenticated": {"const": false}, "causalityConfirmed": {"const": false}
+        }
+      }
+    }
+  },
+  "$defs": {"u64": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"}}
+}

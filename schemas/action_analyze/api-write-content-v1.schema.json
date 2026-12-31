@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ksword.local/schemas/action-analyze/api-write-content-v1.schema.json",
+  "title": "AWC1 same-call post-write target read",
+  "$comment": "Optional 40-byte trailer at detailText byte 528, ending before KST1 byte 568. Original AAIP1 and MW1 retain their layouts. Native packet validation additionally binds outcome, strong identity, actual write length and timestamps.",
+  "type": "object", "additionalProperties": false,
+  "required": ["revision", "basis", "status", "requestedBytes", "transferredBytes", "nativeError", "bytes", "observedQpc", "qpcFrequency", "captureLimit", "inputBufferVerified"],
+  "properties": {
+    "revision": {"const": 1}, "basis": {"const": "post-write-target-rpm"},
+    "status": {"enum": ["call-failed", "length-unknown", "identity-unknown", "invalid-range", "observed", "read-failed", "identity-changed"]},
+    "requestedBytes": {"type": "string", "pattern": "^([0-9]|1[0-2])$"},
+    "transferredBytes": {"type": "string", "pattern": "^([0-9]|1[0-2])$"},
+    "nativeError": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "bytes": {"type": "array", "maxItems": 12, "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+    "observedQpc": {"$ref": "#/$defs/optionalU64"}, "qpcFrequency": {"$ref": "#/$defs/optionalU64"},
+    "captureLimit": {"const": 12}, "inputBufferVerified": {"const": false}
+  },
+  "$defs": {
+    "u64": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+    "optionalU64": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/u64"}]}
+  }
+}

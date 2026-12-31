@@ -18,9 +18,9 @@
         };
         struct ExtensionErrors
         {
-            DWORD win32 = ::GetLastError();
-            int wsa = ::WSAGetLastError();
-            void Restore() const { ::WSASetLastError(wsa); ::SetLastError(win32); }
+            DWORD win32 = ReadHookLastError();
+            int wsa = ReadHookWsaError();
+            void Restore() const { WriteHookWsaError(wsa); WriteHookLastError(win32); }
         };
         void RecordExtensionCall(ExtensionContext* context, DWORD error, SOCKET socket, LPOVERLAPPED ov,
             DWORD bytes, const wchar_t* parameters, bool hasReturn, std::uint64_t returnBits,
@@ -80,19 +80,20 @@
         int WSAAPI DispatchWSARecvMsg(ExtensionContext* context, SOCKET socket, LPWSAMSG message,
             LPDWORD bytes, LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE callback)
         {
-            ScopedHookGuard guard;
             const auto original = reinterpret_cast<WSARecvMsgFn>(context->original);
-            if (guard.bypass()) return original(socket, message, bytes, ov, callback);
-            const ExtensionErrors incoming;
+            IoSubmissionReference submission{};
+            LPWSAOVERLAPPED_COMPLETION_ROUTINE replacement = nullptr;
+            return ObserveCallbackBoundary([&] {
             const auto description = SafeIoValue(message);
             auto op = BeginIo(socket, ov, L"Mswsock", L"WSARecvMsg", ks::winapi_monitor::EventCategory::Network,
                 SumWsaBufferLength(description.lpBuffers, description.dwBufferCount), callback != nullptr);
-            auto replacement = reinterpret_cast<LPWSAOVERLAPPED_COMPLETION_ROUTINE>(PrepareIoCallback(op, nullptr, callback));
+            replacement = reinterpret_cast<LPWSAOVERLAPPED_COMPLETION_ROUTINE>(PrepareIoCallback(op, nullptr, callback));
             if (callback && !replacement) op.reset();
-            incoming.Restore();
-            const auto callClock = BeginApiCallClock();
-            const int result = original(socket, message, bytes, ov, replacement ? replacement : callback);
-            const ExtensionErrors saved; const auto duration = EndApiCallClock(callClock); const DWORD error = result == 0 ? 0 : saved.wsa;
+            submission = IoSubmissionKey(op);
+            }, [&] { return original(socket, message, bytes, ov, replacement ? replacement : callback); },
+            [&](int result, const ApiCallDuration& duration, DWORD, int wsa) {
+            const auto op = FindIoSubmission(submission);
+            const DWORD error = result == 0 ? 0 : wsa;
             DWORD transferred = 0;
             const bool bytesKnown = result == 0 && !ov && TrySafeIoValue(bytes, &transferred);
             FinishIo(op, result == 0 || error == WSA_IO_PENDING, result != 0 && error == WSA_IO_PENDING, error, transferred, bytesKnown);
@@ -102,50 +103,51 @@
             if (flagsKnown) _snwprintf_s(parameters, _TRUNCATE, L"message=%p flags=0x%lX callback=%p", message, output.dwFlags, callback);
             else _snwprintf_s(parameters, _TRUNCATE, L"message=%p flags=unknown callback=%p", message, callback);
             RecordExtensionCall(context, error, socket, ov, transferred, parameters, true, ApiReturnBits(result), duration, bytesKnown);
-            saved.Restore(); return result;
+            });
         }
         int WSAAPI DispatchWSASendMsg(ExtensionContext* context, SOCKET socket, LPWSAMSG message, DWORD flags,
             LPDWORD bytes, LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE callback)
         {
-            ScopedHookGuard guard;
             const auto original = reinterpret_cast<WSASendMsgFn>(context->original);
-            if (guard.bypass()) return original(socket, message, flags, bytes, ov, callback);
-            const ExtensionErrors incoming;
+            IoSubmissionReference submission{};
+            LPWSAOVERLAPPED_COMPLETION_ROUTINE replacement = nullptr;
+            return ObserveCallbackBoundary([&] {
             const auto description = SafeIoValue(message);
             auto op = BeginIo(socket, ov, L"Mswsock", L"WSASendMsg", ks::winapi_monitor::EventCategory::Network,
                 SumWsaBufferLength(description.lpBuffers, description.dwBufferCount), callback != nullptr);
-            auto replacement = reinterpret_cast<LPWSAOVERLAPPED_COMPLETION_ROUTINE>(PrepareIoCallback(op, nullptr, callback));
+            replacement = reinterpret_cast<LPWSAOVERLAPPED_COMPLETION_ROUTINE>(PrepareIoCallback(op, nullptr, callback));
             if (callback && !replacement) op.reset();
-            incoming.Restore();
-            const auto callClock = BeginApiCallClock();
-            const int result = original(socket, message, flags, bytes, ov, replacement ? replacement : callback);
-            const ExtensionErrors saved; const auto duration = EndApiCallClock(callClock); const DWORD error = result == 0 ? 0 : saved.wsa;
+            submission = IoSubmissionKey(op);
+            }, [&] { return original(socket, message, flags, bytes, ov, replacement ? replacement : callback); },
+            [&](int result, const ApiCallDuration& duration, DWORD, int wsa) {
+            const auto op = FindIoSubmission(submission);
+            const DWORD error = result == 0 ? 0 : wsa;
             DWORD transferred = 0;
             const bool bytesKnown = result == 0 && !ov && TrySafeIoValue(bytes, &transferred);
             FinishIo(op, result == 0 || error == WSA_IO_PENDING, result != 0 && error == WSA_IO_PENDING, error, transferred, bytesKnown);
             wchar_t parameters[160]{};
             _snwprintf_s(parameters, _TRUNCATE, L"message=%p flags=0x%lX callback=%p", message, flags, callback);
             RecordExtensionCall(context, error, socket, ov, transferred, parameters, true, ApiReturnBits(result), duration, bytesKnown);
-            saved.Restore(); return result;
+            });
         }
         BOOL WSAAPI DispatchTransmitFile(ExtensionContext* context, SOCKET socket, HANDLE file, DWORD length,
             DWORD perSend, LPOVERLAPPED ov, LPTRANSMIT_FILE_BUFFERS buffers, DWORD flags)
         {
-            ScopedHookGuard guard;
             const auto original = reinterpret_cast<TransmitFileFn>(context->original);
-            if (guard.bypass()) return original(socket, file, length, perSend, ov, buffers, flags);
-            const ExtensionErrors incoming;
+            IoSubmissionReference submission{};
+            return ObserveCallbackBoundary([&] {
             auto op = BeginIo(socket, ov, L"Mswsock", L"TransmitFile", ks::winapi_monitor::EventCategory::Network, length);
-            incoming.Restore();
-            const auto callClock = BeginApiCallClock();
-            const BOOL result = original(socket, file, length, perSend, ov, buffers, flags);
-            const ExtensionErrors saved; const auto duration = EndApiCallClock(callClock); const DWORD error = result ? 0 : saved.wsa;
+            submission = IoSubmissionKey(op);
+            }, [&] { return original(socket, file, length, perSend, ov, buffers, flags); },
+            [&](BOOL result, const ApiCallDuration& duration, DWORD, int wsa) {
+            const auto op = FindIoSubmission(submission);
+            const DWORD error = result ? 0 : wsa;
             const DWORD transferred = 0; // No reliable byte count is exposed by this entry point.
             FinishIo(op, result || error == WSA_IO_PENDING, !result && error == WSA_IO_PENDING, error, transferred, false);
             wchar_t parameters[160]{};
             _snwprintf_s(parameters, _TRUNCATE, L"file=%p length=%lu perSend=%lu buffers=%p flags=0x%lX", file, length, perSend, buffers, flags);
             RecordExtensionCall(context, error, socket, ov, transferred, parameters, true, ApiReturnBits(result), duration, false);
-            saved.Restore(); return result;
+            });
         }
         std::uint64_t TransmitPacketLength(LPTRANSMIT_PACKETS_ELEMENT packets, DWORD count)
         {
@@ -156,22 +158,22 @@
         BOOL WSAAPI DispatchTransmitPackets(ExtensionContext* context, SOCKET socket, LPTRANSMIT_PACKETS_ELEMENT packets,
             DWORD count, DWORD sendSize, LPOVERLAPPED ov, DWORD flags)
         {
-            ScopedHookGuard guard;
             const auto original = reinterpret_cast<TransmitPacketsFn>(context->original);
-            if (guard.bypass()) return original(socket, packets, count, sendSize, ov, flags);
-            const ExtensionErrors incoming;
+            IoSubmissionReference submission{};
+            return ObserveCallbackBoundary([&] {
             const auto length = TransmitPacketLength(packets, count);
             auto op = BeginIo(socket, ov, L"Mswsock", L"TransmitPackets", ks::winapi_monitor::EventCategory::Network, length);
-            incoming.Restore();
-            const auto callClock = BeginApiCallClock();
-            const BOOL result = original(socket, packets, count, sendSize, ov, flags);
-            const ExtensionErrors saved; const auto duration = EndApiCallClock(callClock); const DWORD error = result ? 0 : saved.wsa;
+            submission = IoSubmissionKey(op);
+            }, [&] { return original(socket, packets, count, sendSize, ov, flags); },
+            [&](BOOL result, const ApiCallDuration& duration, DWORD, int wsa) {
+            const auto op = FindIoSubmission(submission);
+            const DWORD error = result ? 0 : wsa;
             const DWORD transferred = 0; // No reliable byte count is exposed by this entry point.
             FinishIo(op, result || error == WSA_IO_PENDING, !result && error == WSA_IO_PENDING, error, transferred, false);
             wchar_t parameters[160]{};
             _snwprintf_s(parameters, _TRUNCATE, L"packets=%p count=%lu sendSize=%lu flags=0x%lX", packets, count, sendSize, flags);
             RecordExtensionCall(context, error, socket, ov, transferred, parameters, true, ApiReturnBits(result), duration, false);
-            saved.Restore(); return result;
+            });
         }
         VOID WSAAPI DispatchGetAcceptExSockaddrs(ExtensionContext* context, PVOID buffer, DWORD receiveLength,
             DWORD localLength, DWORD remoteLength, sockaddr** local, LPINT localSize, sockaddr** remote, LPINT remoteSize)
@@ -288,26 +290,28 @@
             LPVOID outBufferPointer, DWORD outBufferSize, LPDWORD bytesReturnedPointer,
             LPWSAOVERLAPPED overlappedPointer, LPWSAOVERLAPPED_COMPLETION_ROUTINE completionRoutinePointer)
         {
-            ScopedHookGuard guard;
-            if (guard.bypass()) return g_wsaIoctlOriginal(socketValue, ioControlCode, inBufferPointer, inBufferSize,
-                outBufferPointer, outBufferSize, bytesReturnedPointer, overlappedPointer, completionRoutinePointer);
-            const ExtensionErrors incoming;
-            const bool discover = ioControlCode == SIO_GET_EXTENSION_FUNCTION_POINTER && inBufferSize >= sizeof(GUID);
-            const GUID guid = discover ? SafeIoValue(static_cast<GUID*>(inBufferPointer)) : GUID{};
+            bool discover = false;
+            GUID guid{};
+            IoSubmissionReference submission{};
+            LPWSAOVERLAPPED_COMPLETION_ROUTINE replacement = nullptr;
+            return ObserveCallbackBoundary([&] {
+            discover = ioControlCode == SIO_GET_EXTENSION_FUNCTION_POINTER && inBufferSize >= sizeof(GUID);
+            guid = discover ? SafeIoValue(static_cast<GUID*>(inBufferPointer)) : GUID{};
             auto op = BeginIo(socketValue, overlappedPointer, L"Ws2_32", L"WSAIoctl", ks::winapi_monitor::EventCategory::Network,
                 outBufferSize, completionRoutinePointer != nullptr);
             if (discover && op) {
                 auto* discovery = new(std::nothrow) ExtensionDiscovery{guid, outBufferPointer, outBufferSize, bytesReturnedPointer};
                 if (discovery) { op->observerContext = discovery; op->completionObserver = &DiscoverCompletedIoctl; }
             }
-            auto replacement = reinterpret_cast<LPWSAOVERLAPPED_COMPLETION_ROUTINE>(PrepareIoCallback(op, nullptr, completionRoutinePointer));
+            replacement = reinterpret_cast<LPWSAOVERLAPPED_COMPLETION_ROUTINE>(PrepareIoCallback(op, nullptr, completionRoutinePointer));
             if (completionRoutinePointer && !replacement) op.reset();
-            incoming.Restore();
-            const auto callClock = BeginApiCallClock();
-            const int result = g_wsaIoctlOriginal(socketValue, ioControlCode, inBufferPointer, inBufferSize,
-                outBufferPointer, outBufferSize, bytesReturnedPointer, overlappedPointer, replacement ? replacement : completionRoutinePointer);
-            const auto duration = EndApiCallClock(callClock);
-            const ExtensionErrors saved; const DWORD error = result == 0 ? 0 : saved.wsa;
+            submission = IoSubmissionKey(op);
+            }, [&] {
+                return g_wsaIoctlOriginal(socketValue, ioControlCode, inBufferPointer, inBufferSize,
+                    outBufferPointer, outBufferSize, bytesReturnedPointer, overlappedPointer, replacement ? replacement : completionRoutinePointer);
+            }, [&](int result, const ApiCallDuration& duration, DWORD, int wsa) {
+            const auto op = FindIoSubmission(submission);
+            const DWORD error = result == 0 ? 0 : wsa;
             DWORD returned = 0;
             // WSAIoctl documents a valid byte count on immediate success even with OVERLAPPED.
             const bool returnedKnown = result == 0 && TrySafeIoValue(bytesReturnedPointer, &returned);
@@ -322,5 +326,5 @@
                 static_cast<unsigned long long>(socketValue), ioControlCode, inBufferPointer, inBufferSize, outBufferPointer,
                 outBufferSize, returnedText, overlappedPointer, completionRoutinePointer);
             SendRawEventWithMetrics(ks::winapi_monitor::EventCategory::Network, L"Ws2_32", L"WSAIoctl", error, detail, true, ApiReturnBits(result), duration);
-            saved.Restore(); return result;
+            });
         }

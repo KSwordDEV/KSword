@@ -12,9 +12,7 @@ void AppendWideText(wchar_t (&out)[ks::winapi_monitor::kMaxDetailChars], const w
 void AppendHexText(wchar_t (&out)[ks::winapi_monitor::kMaxDetailChars], std::uint64_t value) {
     wchar_t tmp[32]; swprintf_s(tmp, L"%llx", static_cast<unsigned long long>(value)); wcscat_s(out, tmp);
 }
-struct ScopedHookGuard { bool bypass() const { return false; } };
-int BeginApiCallClock() { return 1; }
-int EndApiCallClock(int) { return 2; }
+#include "tools/api_monitor/fixtures/GeneratedWrapperCompat.h"
 static int events = 0; static int lastCategory = 0; static std::uint64_t lastReturn = 0; static bool hadDuration = false;
 static int lastStatus = -1; static std::uint32_t lastApiId = 1; static std::uint64_t lastOperationId = 1;
 static ks::winapi_monitor::EventResultKind lastKind = ks::winapi_monitor::EventResultKind::StatusCode;

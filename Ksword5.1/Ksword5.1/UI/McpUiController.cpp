@@ -24,6 +24,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QUuid>
+#include <QVariant>
 #include <QWidget>
 #include <cmath>
 
@@ -554,6 +555,13 @@ QJsonObject McpUiController::describe(QObject* object, const QString& parentId)
         type = QStringLiteral("label");
         name = label->text();
         actions.append(QStringLiteral("read_text"));
+        // 仅投影历史模块明确登记的固定只读值；不开放任意QObject属性或执行反射调用。
+        if (label->objectName() == QStringLiteral("aa_archive_read_status"))
+        {
+            const auto diagnostics = label->property("ksword_archive_read_diagnostics").value<QJsonObject>(); // GUI原回执快照。
+            node.insert(QStringLiteral("archive_read"), diagnostics.isEmpty()
+                ? QJsonValue(QJsonValue::Null) : QJsonValue(diagnostics));
+        }
     }
     else if (auto* group = qobject_cast<QGroupBox*>(object))
     {

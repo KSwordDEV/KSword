@@ -19,7 +19,7 @@ namespace apimon
     void OnProcessAttach(HMODULE moduleHandle);
 
     // OnProcessDetach：
-    // - 作用：在 DLL_PROCESS_DETACH 时发出停止信号；
+    // - 作用：在 DLL_PROCESS_DETACH 时发出停止信号，不等待worker，不承诺卸钩或送达ACK；
     // - 调用：只允许由 dllmain.cpp 调用。
     void OnProcessDetach();
 
@@ -38,6 +38,7 @@ namespace apimon
     // - 调用：后台线程与 Hook 层可据此减少额外处理。
     bool StopRequested();
     bool EventsPaused();
+    bool CurrentThreadTracked(); // 原发送/交接链共用强线程范围，保留调用者LastError。
 
     // RequestStop：
     // - 作用：设置全局停止标志；

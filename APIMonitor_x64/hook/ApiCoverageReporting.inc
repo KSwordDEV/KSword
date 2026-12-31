@@ -22,14 +22,24 @@
             if (!::GetProcAddress(image, api)) return CoverageState::ExportMissing;
             return record.permanentlyDisabled ? CoverageState::Unsupported : CoverageState::RetryableFailure;
         }
+        CoverageState StateForRawHook(const RawHookBinding& binding)
+        {
+            if (!binding.hookRecord.installed && !binding.rawExclusionReason.empty()) return CoverageState::RuleExcluded;
+            return StateForHook(binding.hookRecord, binding.moduleName.c_str(), binding.procName.c_str(),
+                ActiveConfig().enableRawFallback && CategoryEnabled(binding.categoryValue));
+        }
+        const wchar_t* RawCoverageDetail(const RawHookBinding& binding)
+        {
+            return !binding.hookRecord.installed && !binding.rawExclusionReason.empty()
+                ? binding.rawExclusionReason.c_str() : binding.hookRecord.lastFailure.c_str();
+        }
         void CaptureRemovedRawCoverage()
         {
             for (const auto& row : RawBindings()) if (row)
             {
                 g_rawCoverageObservations.erase(MakeRawHookKey(row->moduleName, row->procName));
                 g_removedCoverageRows.push_back(MakeCoverageRow(row->moduleName.c_str(), row->procNameWide.c_str(),
-                    HookKind::Raw, StateForHook(row->hookRecord, row->moduleName.c_str(), row->procName.c_str(),
-                        ActiveConfig().enableRawFallback && CategoryEnabled(row->categoryValue)), row->hookRecord.lastFailure.c_str(), &row->hookRecord));
+                    HookKind::Raw, StateForRawHook(*row), RawCoverageDetail(*row), &row->hookRecord));
             }
         }
         void CaptureRemovedFakeCoverage()
@@ -59,9 +69,7 @@
             {
                 actualRawKeys.insert(MakeRawHookKey(binding->moduleName, binding->procName));
                 rows.push_back(MakeCoverageRow(binding->moduleName.c_str(), binding->procNameWide.c_str(), HookKind::Raw,
-                    StateForHook(binding->hookRecord, binding->moduleName.c_str(), binding->procName.c_str(),
-                        ActiveConfig().enableRawFallback && CategoryEnabled(binding->categoryValue)),
-                    binding->hookRecord.lastFailure.c_str(), &binding->hookRecord));
+                    StateForRawHook(*binding), RawCoverageDetail(*binding), &binding->hookRecord));
             }
             for (const auto& observation : g_rawCoverageObservations)
                 if (!actualRawKeys.count(observation.first)) rows.push_back(observation.second);

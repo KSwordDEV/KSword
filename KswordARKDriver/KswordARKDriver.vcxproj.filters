@@ -1,6 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003" ToolsVersion="4.0">
   <ItemGroup>
+    <ClCompile Include="src\features\callback\callback_thread_evidence.c"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\features\callback\thread_gate.c"><Filter>Source Files\Features\Callback</Filter></ClCompile>
+    <ClCompile Include="src\features\callback\thread_gate_notify.c"><Filter>Source Files\Features\Callback</Filter></ClCompile>
+    <ClCompile Include="src\features\callback\thread_gate_control.c"><Filter>Source Files\Features\Callback</Filter></ClCompile>
+    <ClCompile Include="src\features\callback\thread_gate_image.c"><Filter>Source Files\Features\Callback</Filter></ClCompile>
+    <ClCompile Include="src\features\callback\thread_gate_ioctl.c"><Filter>Source Files\Features\Callback</Filter></ClCompile>
+    <ClInclude Include="src\features\callback\thread_gate.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="src\features\callback\thread_gate_internal.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="..\shared\driver\KswordArkThreadGateIoctl.h"><Filter>Header Files</Filter></ClInclude>
+    <ClCompile Include="src\features\callback\callback_object_evidence.c"><Filter>Source Files\Features\Callback</Filter></ClCompile>
+    <ClCompile Include="src\features\callback\callback_object_read.c"><Filter>Source Files\Features\Callback</Filter></ClCompile>
+    <ClInclude Include="..\shared\driver\KswordArkObjectHandleIoctl.h"><Filter>Header Files</Filter></ClInclude>
     <Filter Include="Source Files">
       <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
       <Extensions>cpp;c;cc;cxx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
@@ -178,6 +190,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\features\network\network_internal.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\features\network\network_traffic.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\features\network\network_inventory.h">
@@ -745,6 +760,15 @@
     <ClCompile Include="src\features\callback\callback_monitor.c">
       <Filter>Source Files\Features\Callback</Filter>
     </ClCompile>
+    <ClCompile Include="src\features\callback\callback_monitor_loss.c">
+      <Filter>Source Files\Features\Callback</Filter>
+    </ClCompile>
+    <ClCompile Include="src\features\callback\callback_monitor_publish.c">
+      <Filter>Source Files\Features\Callback</Filter>
+    </ClCompile>
+    <ClCompile Include="src\features\callback\callback_process_evidence.c">
+      <Filter>Source Files\Features\Callback</Filter>
+    </ClCompile>
     <ClCompile Include="src\features\callback\callback_monitor_ioctl.c">
       <Filter>Source Files\Features\Callback</Filter>
     </ClCompile>
@@ -925,6 +949,8 @@
     <ClCompile Include="src\features\hvm\hvm_debug.c"><Filter>Source Files\Features\HVM</Filter></ClCompile>
     <ClCompile Include="src\features\hvm\hvm_noattach.c"><Filter>Source Files\Features\HVM</Filter></ClCompile>
     <ClCompile Include="src\features\hvm\hvm_noattach_exit.c"><Filter>Source Files\Features\HVM</Filter></ClCompile>
+    <ClCompile Include="src\features\hvm\hvm_noattach_process_gate.c"><Filter>Source Files\Features\HVM</Filter></ClCompile>
+    <ClCompile Include="src\features\hvm\hvm_noattach_mapping_root.c"><Filter>Source Files\Features\HVM</Filter></ClCompile>
     <ClCompile Include="src\features\hvm\hvm_noattach_boundary.c"><Filter>Source Files\Features\HVM</Filter></ClCompile>
     <ClCompile Include="src\features\hvm\hvm_noattach_breakpoints.c"><Filter>Source Files\Features\HVM</Filter></ClCompile>
     <ClCompile Include="src\features\hvm\hvm_noattach_commands.c"><Filter>Source Files\Features\HVM</Filter></ClCompile>
@@ -1327,6 +1353,9 @@
     </ClCompile>
     <ClCompile Include="src\features\network\network_managed.c"><Filter>Source Files\Features\Network</Filter></ClCompile>
     <ClCompile Include="src\features\network\network_traffic.c">
+      <Filter>Source Files\Features\Network</Filter>
+    </ClCompile>
+    <ClCompile Include="src\features\network\network_traffic_loopback.c">
       <Filter>Source Files\Features\Network</Filter>
     </ClCompile>
     <ClCompile Include="src\features\keyboard\keyboard_query.c">

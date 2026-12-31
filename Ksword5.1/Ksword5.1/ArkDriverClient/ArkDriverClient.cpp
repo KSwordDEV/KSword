@@ -3,6 +3,7 @@
 #include "ArkDriverError.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -22,6 +23,7 @@ namespace ksword::ark
     namespace
     {
         constexpr unsigned long kDefaultShareMode = FILE_SHARE_READ | FILE_SHARE_WRITE;
+        std::atomic_bool g_r0DisabledForProcess{false}; // 仅启动入口置true；正常程序默认能力不变。
 
         // g_r0NotificationMutex：串行化全局 handler、去重时间与在途回调计数。
         std::mutex g_r0NotificationMutex;
@@ -259,6 +261,16 @@ namespace ksword::ark
         }
     }
 
+    void DriverClient::disableR0ForProcess() noexcept
+    {
+        g_r0DisabledForProcess.store(true, std::memory_order_release);
+    }
+
+    bool DriverClient::r0DisabledForProcess() noexcept
+    {
+        return g_r0DisabledForProcess.load(std::memory_order_acquire);
+    }
+
     void DriverClient::setR0UnavailableHandler(R0UnavailableHandler handler)
     {
         std::lock_guard<std::mutex> lock(g_r0NotificationMutex);
@@ -341,6 +353,11 @@ namespace ksword::ark
 
     DriverHandle DriverClient::open(const unsigned long desiredAccess) const
     {
+        if (r0DisabledForProcess())
+        {
+            ::SetLastError(ERROR_ACCESS_DISABLED_BY_POLICY);
+            return {};
+        }
         DriverHandle handle(::CreateFileW(
             KSWORD_ARK_LOG_WIN32_PATH,
             desiredAccess,
@@ -360,6 +377,11 @@ namespace ksword::ark
 
     DriverHandle DriverClient::openSilently(const unsigned long desiredAccess) const
     {
+        if (r0DisabledForProcess())
+        {
+            ::SetLastError(ERROR_ACCESS_DISABLED_BY_POLICY);
+            return {};
+        }
         return DriverHandle(::CreateFileW(
             KSWORD_ARK_LOG_WIN32_PATH,
             desiredAccess,
@@ -372,6 +394,11 @@ namespace ksword::ark
 
     DriverHandle DriverClient::openOverlapped(const unsigned long desiredAccess) const
     {
+        if (r0DisabledForProcess())
+        {
+            ::SetLastError(ERROR_ACCESS_DISABLED_BY_POLICY);
+            return {};
+        }
         DriverHandle handle(::CreateFileW(
             KSWORD_ARK_LOG_WIN32_PATH,
             desiredAccess,
@@ -397,6 +424,10 @@ namespace ksword::ark
         const unsigned long outputBytes,
         DriverHandle* const existingHandle) const
     {
+        if (r0DisabledForProcess())
+        {
+            return makeWin32IoResult(false, ERROR_ACCESS_DISABLED_BY_POLICY, 0, "R0 disabled for this process");
+        }
         DriverHandle localHandle;
         DriverHandle* activeHandle = existingHandle;
         if (activeHandle == nullptr)
@@ -442,6 +473,11 @@ namespace ksword::ark
         OVERLAPPED* const overlapped) const
     {
         AsyncIoResult result{};
+        if (r0DisabledForProcess())
+        {
+            result.win32Error = ERROR_ACCESS_DISABLED_BY_POLICY;
+            return result;
+        }
         if (!handle.isValid())
         {
             result.issued = false;

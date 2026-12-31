@@ -1,6 +1,7 @@
 #pragma once
 #include "pch.h"
 #include "../../shared/WinApiMonitorProtocol.h"
+#include <type_traits>
 
 namespace apimon
 {
@@ -32,6 +33,13 @@ namespace apimon
         void* observerContext = nullptr;
     };
     using IoToken = std::shared_ptr<IoOperation>;
+    // 跨可回调原调用只保留平凡键；原tracker持有尚未提交的对象，不借OVERLAPPED重认领。
+    struct IoSubmissionReference { std::uint64_t id = 0, session = 0; };
+    static_assert(std::is_trivially_copyable_v<IoSubmissionReference> &&
+        std::is_trivially_destructible_v<IoSubmissionReference>);
+    inline IoSubmissionReference IoSubmissionKey(const IoToken& op) noexcept
+    { return op ? IoSubmissionReference{op->id, op->session} : IoSubmissionReference{}; }
+    IoToken FindIoSubmission(IoSubmissionReference reference) noexcept;
     IoToken BeginIo(std::uintptr_t resource, LPOVERLAPPED overlapped,
         const wchar_t* module, const wchar_t* api, ks::winapi_monitor::EventCategory category,
         std::uint64_t requested, bool callbackExpected = false) noexcept;

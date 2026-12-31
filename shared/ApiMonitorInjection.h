@@ -2,6 +2,8 @@
 #include "ApiMonitorPlatform.h"
 #include <TlHelp32.h>
 #include "ApiMonitorRemoteExports.h"
+#include <functional>
+#include <new>
 
 namespace ks::winapi_monitor
 {
@@ -244,7 +246,8 @@ namespace ks::winapi_monitor
     }
 
     inline bool injectAgentNative(DWORD pid, const std::wstring& path, std::wstring* error,
-        std::uint64_t expectedCreation = 0, HANDLE cancelEvent = nullptr)
+        std::uint64_t expectedCreation = 0, HANDLE cancelEvent = nullptr,
+        const std::function<DWORD(HANDLE, HANDLE)>& onLoaderThread = {})
     {
         if (error) error->clear();
         HANDLE process = ::OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ, FALSE, pid);
@@ -383,6 +386,12 @@ namespace ks::winapi_monitor
             ::CloseHandle(process);
             return platformFailure(error, L"CreateRemoteThread Agent loader", code);
         }
+        DWORD identityError = ERROR_SUCCESS;
+        if (onLoaderThread) {
+            try { identityError = onLoaderThread(process, thread); }
+            catch (const std::bad_alloc&) { identityError = ERROR_NOT_ENOUGH_MEMORY; }
+            catch (...) { identityError = ERROR_GEN_FAILURE; }
+        }
         HANDLE waits[] = {thread, cancelEvent};
         const DWORD wait = cancelEvent ? ::WaitForMultipleObjects(2, waits, FALSE, 10000) : ::WaitForSingleObject(thread, 10000);
         DWORD loaderExitCode = 0;
@@ -430,11 +439,13 @@ namespace ks::winapi_monitor
             ::VirtualFreeEx(process, remotePacket, 0, MEM_RELEASE);
         }
         ::CloseHandle(thread);
-        if (!loaded)
+        if (!loaded || identityError)
         {
+            if (loaded && identityError) failure = identityError;
             if (error != nullptr)
             {
-                *error = L"remote Agent load failed or timed out; error=" + std::to_wstring(failure);
+                *error = (loaded && identityError ? L"Agent loader identity notification failed; error=" :
+                    L"remote Agent load failed or timed out; error=") + std::to_wstring(failure);
                 if (wait == WAIT_OBJECT_0)
                 {
                     *error += L"; loaderThreadExit=";
@@ -454,7 +465,8 @@ namespace ks::winapi_monitor
         return true;
     }
     inline bool injectAgent(DWORD pid, const std::wstring& path, std::wstring* error,
-        HANDLE cancelEvent = nullptr, std::uint64_t expectedCreation = 0)
+        HANDLE cancelEvent = nullptr, std::uint64_t expectedCreation = 0,
+        const std::function<DWORD(HANDLE, HANDLE)>& onLoaderThread = {})
     {
         if (error) error->clear();
         HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -470,6 +482,6 @@ namespace ks::winapi_monitor
         const DWORD saved = ::GetLastError(); ::CloseHandle(process);
         if (!valid) { ::SetLastError(saved); return false; }
         if (image != machine) return platformFailure(error, L"Agent DLL does not match target architecture", ERROR_BAD_EXE_FORMAT);
-        return injectAgentNative(pid, path, error, creation, cancelEvent);
+        return injectAgentNative(pid, path, error, creation, cancelEvent, onLoaderThread);
     }
 }

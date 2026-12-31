@@ -110,7 +110,7 @@ KswordArkProcessCreateNotifyEx(
         monitorInput.SessionId = KswordArkGetProcessSessionIdSafe(Process);
         monitorInput.ProcessName = &initiatorPath;
         monitorInput.Path = &targetPath;
-        KswordArkCallbackMonitorPublish(&monitorInput);
+        KswordArkCallbackMonitorPublishProcessCreate(&monitorInput, Process, CreateInfo); // 原对象/原回调参数同步冻结，不表示最终成功。
     }
 
     matchStatus = KswordArkCallbackMatchRule(

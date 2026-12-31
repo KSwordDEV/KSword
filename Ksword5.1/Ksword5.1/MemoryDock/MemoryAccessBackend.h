@@ -212,11 +212,12 @@ namespace ksword::memory_backend
 
     // readVirtual：
     // - 输入：后端、DDMA 会话、目标 PID（0 表示内核地址空间）、虚拟地址与长度、
-    //   是否要求 HVM 私有窗口（仅影响 HVM，默认 false）；
+    //   是否要求 HVM 私有窗口（仅影响 HVM，默认 false）、可选原进程创建时间；
     // - 处理：标准后端直接调 R0 虚拟读；DDMA 后端逐页走 VA → PA 翻译再 DMA，
     //   翻译不出物理页时停止并返回失败，不用零值伪造不可读内容；
     //   HVM 严格读取逐片要求并核验 usedDirectWindow；回退分片即使报告成功也
     //   不采纳其数据，且不自动改走 R0。
+    //   标准R0收到非零创建时间时使用既有verified读取且不请求补零，旧驱动不支持则失败。
     // - 返回：AccessOutcome，DDMA 或 HVM 严格读取失败时 data 仅保留真实读取的前缀，
     //   bytesDone 表示完成数量，partial 表示已完成部分。
     AccessOutcome readVirtual(
@@ -225,7 +226,8 @@ namespace ksword::memory_backend
         std::uint32_t processId,
         std::uint64_t virtualAddress,
         std::uint64_t lengthBytes,
-        bool requireHvmDirectWindow = false);
+        bool requireHvmDirectWindow = false,
+        std::uint64_t expectedCreationTime100ns = 0);
 
     // writeVirtual：
     // - 输入：后端、DDMA 会话、目标 PID（0 表示内核地址空间）、虚拟地址、待写

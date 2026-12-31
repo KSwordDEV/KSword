@@ -215,8 +215,9 @@ KswordARKHvmNestedWriteGpr(
  * 4-level IA-32e paging.  A guest using either gets a clean refusal rather than
  * a walk under the wrong structure format.
  */
-static NTSTATUS
-KswordARKHvmNestedTranslateGuestLinear(
+/* 嵌套操作数和no-attach执行边界共用此走表器，输入窗口/VA，成功输出当前VMCS地址空间的GPA。 */
+NTSTATUS
+KswordARKHvmTranslateGuestLinear(
     _Inout_ KSW_HVM_PHYS_WINDOW* Window,
     _In_ ULONGLONG LinearAddress,
     _Out_ ULONGLONG* GuestPhysical
@@ -323,7 +324,7 @@ KswordARKHvmNestedAccessGuestQword(
     }
     /* Resolve both pages before a write so a missing second page changes neither. */
     for (part = 0UL; part < count; ++part) {
-        status = KswordARKHvmNestedTranslateGuestLinear(
+        status = KswordARKHvmTranslateGuestLinear(
             Window, LinearAddress + offset, &physical[part]);
         if (!NT_SUCCESS(status)) { return status; }
         offset += bytes[part];
@@ -548,6 +549,24 @@ KswordARKHvmNestedDecodeOperand(
 }
 
 #else
+
+/* 非AMD64构建不读取VMCS或截断来宾物理地址，明确报告不支持。 */
+NTSTATUS
+KswordARKHvmTranslateGuestLinear(
+    _Inout_ KSW_HVM_PHYS_WINDOW* Window,
+    _In_ ULONGLONG LinearAddress,
+    _Out_ ULONGLONG* GuestPhysical
+    )
+{
+    /* 当前体系结构没有此物理窗口走表路径。 */
+    UNREFERENCED_PARAMETER(Window);
+    /* 不尝试将64位来宾VA转换为宿主指针。 */
+    UNREFERENCED_PARAMETER(LinearAddress);
+    /* 失败输出明确为空，不保留调用方的旧GPA。 */
+    *GuestPhysical = 0ULL;
+    /* 与AMD64走表器的架构拒绝使用相同状态。 */
+    return STATUS_NOT_SUPPORTED;
+}
 
 UCHAR
 KswordARKHvmNestedReadGpr(

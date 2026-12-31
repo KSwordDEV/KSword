@@ -51,6 +51,7 @@
 #include <QRunnable>
 #include <QScrollBar>
 #include <QThreadPool>
+#include <QThread>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
@@ -99,6 +100,8 @@
 
 namespace
 {
+    QPointer<WinAPIDock> rawCaptureSettingsOwner; // GUI线程登记的原配置owner；销毁自动归空，不新增扫描或生命周期观察器。
+
     // normalizeRawListForSessionConfig：
     // - 输入：Raw 配置的多行编辑文本；
     // - 处理：把换行替换为分号，保持会话 INI 每项只有一行，同时保留 Agent 支持的列表分隔语义；
@@ -515,6 +518,7 @@ namespace
 
 void WinAPIDock::initializeConnections()
 {
+    initializeRawCaptureOptions(); // 原控件初值完成后恢复持久草稿，再连接编辑信号保存。
     if (m_processCombo != nullptr)
     {
         connect(m_processCombo, &QComboBox::currentIndexChanged, this, [this](const int) {
@@ -1320,6 +1324,92 @@ void WinAPIDock::removeSelectedFakeSuccessRule()
     updateActionState();
 }
 
+std::map<std::wstring, std::wstring> WinAPIDock::savedRawCaptureOptions()
+{
+    // 输入为原应用设置位置；只读四项观察值，未打开WinAPI页也不会创建会话或改用户目标。
+    std::map<std::wstring, std::wstring> options{
+        {L"enable_raw_fallback", L"1"}, {L"raw_use_default_denylist", L"1"},
+        {L"raw_modules", ks::winapi_monitor::kDefaultRawHookModules}, {L"raw_denylist", L""}};
+    const QString root = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation); // 原监控设置目录。
+    if (root.isEmpty())
+    {
+        return options;
+    }
+    QSettings settings(QDir(root).filePath(QStringLiteral("api-monitor-view.ini")), QSettings::IniFormat); // 原设置文件。
+    settings.beginGroup(QStringLiteral("raw_capture")); // 与R0/视图字段隔离，仅保存四项观察草稿。
+    options[L"enable_raw_fallback"] = settings.value(QStringLiteral("enable_raw_fallback"), true).toBool() ? L"1" : L"0";
+    options[L"raw_use_default_denylist"] = settings.value(QStringLiteral("raw_use_default_denylist"), true).toBool() ? L"1" : L"0";
+    options[L"raw_modules"] = settings.value(QStringLiteral("raw_modules"),
+        QString::fromWCharArray(ks::winapi_monitor::kDefaultRawHookModules)).toString().toStdWString();
+    options[L"raw_denylist"] = settings.value(QStringLiteral("raw_denylist"), QString()).toString().toStdWString();
+    return options;
+}
+
+std::map<std::wstring, std::wstring> WinAPIDock::rawCaptureOptions() const
+{
+    // 输入为当前原控件草稿；返回四键拥有型值，显式关闭和空列表不被默认值覆盖。
+    return {
+        {L"enable_raw_fallback", m_rawFallbackCheck && m_rawFallbackCheck->isChecked() ? L"1" : L"0"},
+        {L"raw_use_default_denylist", m_rawDefaultDenyListCheck && m_rawDefaultDenyListCheck->isChecked() ? L"1" : L"0"},
+        {L"raw_modules", normalizeRawListForSessionConfig(m_rawModuleListEdit ?
+            m_rawModuleListEdit->toPlainText() : defaultRawHookModulesText()).toStdWString()},
+        {L"raw_denylist", normalizeRawListForSessionConfig(m_rawDenyListEdit ?
+            m_rawDenyListEdit->toPlainText() : QString()).toStdWString()}};
+}
+
+std::map<std::wstring, std::wstring> WinAPIDock::freezeRawCaptureOptions()
+{
+    // ActionAnalyze在GUI线程构造owner时调用；优先冻结活控件，保存失败也不把本轮选择退回旧磁盘值。
+    Q_ASSERT(qApp && QThread::currentThread() == qApp->thread());
+    if (rawCaptureSettingsOwner)
+    {
+        return rawCaptureSettingsOwner->rawCaptureOptions();
+    }
+    return savedRawCaptureOptions();
+}
+
+void WinAPIDock::saveRawCaptureOptions() const
+{
+    const auto options = rawCaptureOptions(); // 从同一规范化入口取值，保存草稿与实际会话发布保持一致。
+    const QString root = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation); // 原设置目录。
+    if (root.isEmpty() || !QDir().mkpath(root))
+    {
+        return; // 沿现有视图设置保存语义；本轮冻结仍优先读取活控件。
+    }
+    QSettings settings(QDir(root).filePath(QStringLiteral("api-monitor-view.ini")), QSettings::IniFormat); // 原设置文件。
+    settings.beginGroup(QStringLiteral("raw_capture"));
+    for (const auto& [key, value] : options) // 只写四项Raw值，不覆盖现有R0或其它视图字段。
+    {
+        settings.setValue(QString::fromStdWString(key), QString::fromStdWString(value));
+    }
+    settings.sync(); // 控件每次编辑即保存，启动取消不会回写已冻结的采集请求。
+}
+
+void WinAPIDock::initializeRawCaptureOptions()
+{
+    const auto options = savedRawCaptureOptions(); // 首次默认true；读取先于信号连接，不因初始化反写设置。
+    m_rawFallbackCheck->setChecked(options.at(L"enable_raw_fallback") == L"1");
+    m_rawDefaultDenyListCheck->setChecked(options.at(L"raw_use_default_denylist") == L"1");
+    m_rawModuleListEdit->setPlainText(QString::fromStdWString(options.at(L"raw_modules")));
+    m_rawDenyListEdit->setPlainText(QString::fromStdWString(options.at(L"raw_denylist")));
+    rawCaptureSettingsOwner = this; // 仅已完成初始化的原owner可提供当前草稿，后台从不访问此QPointer。
+
+    // 原四项均为即时会话草稿，没有另一个Apply/Cancel事务；变更只保存，执行仍需原启动动作。
+    connect(m_rawFallbackCheck, &QCheckBox::toggled, this, [this]() {
+        saveRawCaptureOptions();
+    });
+    connect(m_rawDefaultDenyListCheck, &QCheckBox::toggled, this, [this]() {
+        saveRawCaptureOptions();
+    });
+    // 列表与开关共用保存入口，清空文本也形成显式空列表，不回填默认。
+    connect(m_rawModuleListEdit, &QPlainTextEdit::textChanged, this, [this]() {
+        saveRawCaptureOptions();
+    });
+    connect(m_rawDenyListEdit, &QPlainTextEdit::textChanged, this, [this]() {
+        saveRawCaptureOptions();
+    });
+}
+
 QString WinAPIDock::freezeSessionOptions() const
 {
     QString options;
@@ -1340,12 +1430,10 @@ QString WinAPIDock::freezeSessionOptions() const
     outputStream << "enable_clipboard=" << ((m_hookClipboardCheck != nullptr && m_hookClipboardCheck->isChecked()) ? 1 : 0) << '\n';
     outputStream << "auto_inject_child=" << ((m_autoInjectChildCheck != nullptr && m_autoInjectChildCheck->isChecked()) ? 1 : 0) << '\n';
     outputStream << "capture_call_stack=" << ((m_captureCallStackCheck != nullptr && m_captureCallStackCheck->isChecked()) ? 1 : 0) << '\n';
-    outputStream << "enable_raw_fallback=" << ((m_rawFallbackCheck != nullptr && m_rawFallbackCheck->isChecked()) ? 1 : 0) << '\n';
-    outputStream << "raw_use_default_denylist=" << ((m_rawDefaultDenyListCheck != nullptr && m_rawDefaultDenyListCheck->isChecked()) ? 1 : 0) << '\n';
-    outputStream << "raw_modules=" << normalizeRawListForSessionConfig(
-        m_rawModuleListEdit != nullptr ? m_rawModuleListEdit->toPlainText() : defaultRawHookModulesText()) << '\n';
-    outputStream << "raw_denylist=" << normalizeRawListForSessionConfig(
-        m_rawDenyListEdit != nullptr ? m_rawDenyListEdit->toPlainText() : QString()) << '\n';
+    for (const auto& [key, value] : rawCaptureOptions()) // 普通监控与ActionAnalyze共用四项控件冻结及列表规范化入口。
+    {
+        outputStream << QString::fromStdWString(key) << '=' << QString::fromStdWString(value) << '\n';
+    }
     outputStream << "fake_success_enabled=" << ((m_fakeRuleTable != nullptr && m_fakeRuleTable->rowCount() > 0) ? 1 : 0) << '\n';
     outputStream << "fake_success_raw_fallback=" << ((m_fakeRawFallbackCheck != nullptr && m_fakeRawFallbackCheck->isChecked()) ? 1 : 0) << '\n';
     outputStream << "fake_success_rules=" << fakeSuccessRulesIniText() << '\n';

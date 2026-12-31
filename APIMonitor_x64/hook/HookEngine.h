@@ -34,16 +34,25 @@ namespace apimon
         struct State;
         std::unique_ptr<State> state;
     };
-    bool RestoreAllInlineHookEntries();
+    bool RestoreAllInlineHookEntries(std::wstring* failure = nullptr);
     bool HasActiveInlineHookEntries();
     // IsInlineHookInternalBypassActive 作用：
     // - 输入：无；
     // - 处理：查询当前线程是否处于 HookEngine 自身安装/卸载 inline hook 的内部区间；
     // - 返回：true 表示 HookedXXX wrapper 应直接调用原始 trampoline，避免安装阶段自触发递归。
     bool IsInlineHookInternalBypassActive();
+    // Called at the start of DLL_PROCESS_DETACH, before CRT/static cleanup can
+    // reenter patched APIs. Never unpatches code or waits under the loader lock.
+    void BeginInlineHookProcessDetach() noexcept;
+    // 不访问TLS getter的入口资格；Resume诊断区分TLS已退休与真实内部旁路。
+    enum class InlineHookBypassReason { None, StorageUnavailable, Internal };
+    InlineHookBypassReason CurrentInlineHookBypassReason() noexcept;
 
     // Raw policy follows forwarders and jump stubs so aliases cannot bypass the ntdll exclusion.
     bool IsNativeRuntimeHookTarget(void* exportAddress);
+    // Same resolved patch address used by installation, including ENDBR and active entries.
+    // No hook is installed. Callers retaining the address must retain its image lifetime.
+    void* ResolveInlineHookTarget(void* exportAddress);
 
     class ScopedInlineHookInternalBypass final
     {
@@ -66,6 +75,29 @@ namespace apimon
     private:
         bool m_entered = false; // m_entered：记录构造是否成功进入 bypass，防止异常路径下错误递减。
     };
+
+    // 仅包装产品自己的错误槽访问。旁路在叶函数返回前结束，绝不跨原API或用户callback。
+    // guard只读TEB/TLS并改本线程深度，不调用WinAPI，进入/退出不会改写待保存的错误。
+    inline DWORD ReadHookLastError() noexcept
+    {
+        const ScopedInlineHookInternalBypass bypass;
+        return ::GetLastError();
+    }
+    inline int ReadHookWsaError() noexcept
+    {
+        const ScopedInlineHookInternalBypass bypass;
+        return ::WSAGetLastError();
+    }
+    inline void WriteHookLastError(DWORD error) noexcept
+    {
+        const ScopedInlineHookInternalBypass bypass;
+        ::SetLastError(error);
+    }
+    inline void WriteHookWsaError(int error) noexcept
+    {
+        const ScopedInlineHookInternalBypass bypass;
+        ::WSASetLastError(error);
+    }
 
     enum class InlineHookInstallResult
     {

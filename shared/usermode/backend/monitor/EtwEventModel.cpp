@@ -7,6 +7,20 @@
 namespace ks::r3::monitor {
 namespace {
 
+bool SamePropertyName(std::wstring_view left, std::wstring_view right) {
+    return std::ranges::equal(left, right, [](wchar_t a, wchar_t b) {
+        const auto lower = [](wchar_t c) { return c >= L'A' && c <= L'Z' ? c + (L'a' - L'A') : c; };
+        return lower(a) == lower(b);
+    });
+}
+
+const std::wstring* ScalarProperty(const EtwEvent& event, std::wstring_view key) {
+    for (const auto& [name, value] : event.dataFields) {
+        if (SamePropertyName(name, key)) return &value;
+    }
+    return nullptr;
+}
+
 std::wstring SanitizeTsvCell(std::wstring value) {
     for (wchar_t& character : value) {
         if (character == L'\t' || character == L'\r' || character == L'\n') {
@@ -35,6 +49,39 @@ void AppendTsvEventRow(std::wstring& output, const EtwEvent& eventRow) {
 }
 
 } // namespace
+
+bool IsEtwImageEvent(const EtwEvent& event) {
+    const auto resource = event.filterFields.find("resource_type");
+    return (resource != event.filterFields.end() && resource->second == L"映像") ||
+        ((event.eventId == 5 || event.eventId == 6) &&
+            SamePropertyName(event.providerText, L"{22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716}"));
+}
+
+std::optional<std::wstring_view> EtwImageProcessName(const EtwEvent& event) {
+    if (!IsEtwImageEvent(event)) return std::nullopt;
+    if (const auto* name = ScalarProperty(event, L"processname")) return *name;
+    const auto& fields = event.filterFields;
+    const auto name = fields.find("header_process_name");
+    const auto creation = fields.find("header_process_creation");
+    const auto target = fields.find("target_pid");
+    if (!event.processId || name == fields.end() || creation == fields.end() ||
+        creation->second.empty() || creation->second == L"0" ||
+        (target != fields.end() && target->second != std::to_wstring(event.processId))) return std::nullopt;
+    return name->second;
+}
+
+void NormalizeEtwImageAliases(EtwEvent& event) {
+    if (!IsEtwImageEvent(event)) return;
+    const auto name = EtwImageProcessName(event); // 只借原属性或独立报头键，清理普通别名不会使视图失效。
+    event.filterFields.erase("process_name");
+    if (name) event.filterFields.insert_or_assign("process_name", std::wstring(*name));
+    for (const auto key : {L"filename", L"imageloaded", L"imagename", L"imagefilename", L"path"}) {
+        if (const auto* path = ScalarProperty(event, key)) {
+            event.filterFields.insert_or_assign("image_path", *path);
+            break;
+        }
+    }
+}
 
 EtwEventModel::EtwEventModel(const std::size_t maxRows)
     : maxRows_(maxRows == 0 ? 1 : maxRows) {}

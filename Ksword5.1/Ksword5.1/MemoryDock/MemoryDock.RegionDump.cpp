@@ -121,11 +121,16 @@ bool MemoryDock::dumpMemoryRegionToFile(
             return !moduleRegions.empty();
         }
         MEMORY_BASIC_INFORMATION current{}; // 重新查询该地址，拒绝已释放/拆分/合并/改保护的区域。
+        const auto expectedBase = region.dumpRegion
+            ? reinterpret_cast<std::uintptr_t>(region.dumpRegion->BaseAddress) : region.baseAddress; // 子范围不冒充VQE边界。
+        const auto expectedSize = region.dumpRegion ? region.dumpRegion->RegionSize : region.regionSize;
         if (::VirtualQueryEx(processHandle, reinterpret_cast<LPCVOID>(region.baseAddress),
                 &current, sizeof(current)) != sizeof(current)
-            || reinterpret_cast<std::uintptr_t>(current.BaseAddress) != region.baseAddress
-            || current.RegionSize != region.regionSize || current.Protect != region.protect
-            || current.State != region.state || current.Type != region.type)
+            || reinterpret_cast<std::uintptr_t>(current.BaseAddress) != expectedBase
+            || current.RegionSize != expectedSize || current.Protect != region.protect
+            || current.State != region.state || current.Type != region.type
+            || (region.dumpRegion && (current.AllocationBase != region.dumpRegion->AllocationBase ||
+                current.AllocationProtect != region.dumpRegion->AllocationProtect)))
         {
             errorTextOut = QStringLiteral("region_changed");
             return false;
@@ -216,7 +221,7 @@ bool MemoryDock::dumpMemoryRegionToFile(
                 reinterpret_cast<std::uintptr_t>(segment.BaseAddress) + segment.RegionSize - address);
         }
         const AccessOutcome outcome = readVirtual(backend, unusedSession, pid,
-            region.baseAddress + offset, length);
+            region.baseAddress + offset, length, false, creationTime); // R0使用原强实例verified读取，R3保留原查询/存活复核。
         if (!checkTarget() || !checkRegion(moduleSegment))
         {
             return false;
@@ -333,6 +338,82 @@ void MemoryDock::requestDumpProcessModule(
         }
     }
     requestDumpMemoryRegion(pid, safeName, target, creationTime, range, backend, true);
+}
+
+// 已附加的强身份通过后，冻结独立查询/同步租约并转交共享区域导出器。
+void MemoryDock::requestDumpProcessRange(
+    const std::uint32_t pid,
+    const std::uint64_t creationTime,
+    const std::uint64_t base,
+    const std::uint64_t bytes,
+    const ksword::memory_backend::MemoryAccessBackend backend)
+{
+    const QString title = ks::i18n::sourceText(QStringLiteral("导出内存区域"));
+    if (pid == 0U || creationTime == 0U || base == 0U || bytes == 0U
+        || bytes > std::numeric_limits<std::uint64_t>::max() - base
+        || bytes > static_cast<std::uint64_t>(std::numeric_limits<qint64>::max()))
+    {
+        QMessageBox::warning(this, title,
+            ks::i18n::sourceText(QStringLiteral("区域范围无效或尚未提交，无法导出。")));
+        return;
+    }
+
+    FILETIME attachedCreated{}, attachedExited{}, attachedKernel{}, attachedUser{}; // 当前附加句柄的进程时间快照。
+    if (m_attachedPid != pid || m_attachedProcessHandle == nullptr
+        || ::GetProcessId(m_attachedProcessHandle) != pid
+        || !::GetProcessTimes(m_attachedProcessHandle, &attachedCreated, &attachedExited,
+            &attachedKernel, &attachedUser)
+        || ((static_cast<std::uint64_t>(attachedCreated.dwHighDateTime) << 32U)
+            | attachedCreated.dwLowDateTime) != creationTime)
+    {
+        QMessageBox::warning(this, title,
+            ks::i18n::sourceText(QStringLiteral("目标进程已改变，请重新选择区域。")));
+        return;
+    }
+
+    const DWORD access = PROCESS_QUERY_INFORMATION | SYNCHRONIZE // worker 复核身份与进程存活。
+        | (backend == ksword::memory_backend::MemoryAccessBackend::UserMode ? PROCESS_VM_READ : 0U);
+    const HANDLE handle = ::OpenProcess(access, FALSE, pid); // 独立导出租约，不借用附加句柄。
+    if (handle == nullptr)
+    {
+        const DWORD error = ::GetLastError(); // 保留打开失败的原生原因。
+        QMessageBox::warning(this, title, ks::i18n::sourceText(
+            QStringLiteral("无法打开目标进程（Win32=%1）。")).arg(error));
+        return;
+    }
+    const std::shared_ptr<void> target(handle, [](void* value) { ::CloseHandle(value); }); // 后台导出期间持有的句柄租约。
+    FILETIME leaseCreated{}, leaseExited{}, leaseKernel{}, leaseUser{}; // 独立租约的强身份快照。
+    if (::GetProcessId(handle) != pid
+        || !::GetProcessTimes(handle, &leaseCreated, &leaseExited, &leaseKernel, &leaseUser)
+        || ((static_cast<std::uint64_t>(leaseCreated.dwHighDateTime) << 32U)
+            | leaseCreated.dwLowDateTime) != creationTime)
+    {
+        QMessageBox::warning(this, title,
+            ks::i18n::sourceText(QStringLiteral("目标进程已退出或身份已改变，导出已取消。")));
+        return;
+    }
+
+    MEMORY_BASIC_INFORMATION information{}; // 查询真实 VQE 元数据并拒绝不完整区域范围。
+    if (::VirtualQueryEx(handle, reinterpret_cast<LPCVOID>(base), &information,
+            sizeof(information)) != sizeof(information)
+        || reinterpret_cast<std::uintptr_t>(information.BaseAddress) > base
+        || base - reinterpret_cast<std::uintptr_t>(information.BaseAddress) >= information.RegionSize
+        || bytes > information.RegionSize - (base - reinterpret_cast<std::uintptr_t>(information.BaseAddress))
+        || information.State != MEM_COMMIT)
+    {
+        QMessageBox::warning(this, title,
+            ks::i18n::sourceText(QStringLiteral("区域范围无效或尚未提交，无法导出。")));
+        return;
+    }
+
+    RegionEntry range{}; // 保存原范围及真实 VQE 元数据，moduleImage=false 不扩展为映像。
+    range.baseAddress = base;
+    range.regionSize = bytes;
+    range.protect = information.Protect;
+    range.state = information.State;
+    range.type = information.Type;
+    range.dumpRegion = information; // 导出只读取请求子范围，逐块仍核对原完整区域身份及属性。
+    requestDumpMemoryRegion(pid, m_attachedProcessName, target, creationTime, range, backend, false);
 }
 
 // 菜单入口只负责固定范围、选路径和提交共享异步任务，真正读取在上述静态函数中执行。

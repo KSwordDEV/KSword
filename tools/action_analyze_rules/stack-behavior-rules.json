@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "profile": "stack-behavior-analysis-v1",
+  "rules": [
+    {"id": "ks.stack.exhaustion.v1", "eventType": "exception.observed", "when": "exception.code == 0xc00000fdu64", "finding": "stack-exhaustion-diagnostic", "confidence": "medium"},
+    {"id": "ks.stack.guard-page.v1", "eventType": "exception.observed", "when": "exception.code == 0x80000001u64", "finding": "guard-page-observed", "confidence": "low"},
+    {"id": "ks.stack.fast-fail.v1", "eventType": "exception.observed", "when": "exception.code == 0xc0000409u64 && isKnown(exception.fastFailSubcode)", "finding": "fast-fail-reported", "confidence": "medium"},
+    {"id": "ks.stack.protection.v1", "eventType": "protection.failure-observed", "when": "mitigation.outcome == \"enforced\" || mitigation.outcome == \"audit-violation\"", "finding": "protection-failure-observed", "confidence": "high"},
+    {"id": "ks.stack.range.v1", "eventType": "stack.snapshot", "when": "stack.outsideDeclaredRange == true", "finding": "stack-range-anomaly-candidate", "confidence": "low"},
+    {"id": "ks.stack.slot-write.v1", "eventType": "stack.slot-write-observed", "when": "stack.slotWrite.actual == true", "finding": "return-slot-write-observed", "confidence": "high"},
+    {"id": "ks.stack.invalid-transfer.v1", "eventType": "control-flow.transfer-observed", "when": "controlFlow.actualOrCandidate == \"actual\"", "finding": "invalid-control-transfer-observed", "confidence": "high"},
+    {"id": "ks.stack.return-mismatch.v1", "eventType": "control-flow.transfer-observed", "when": "controlFlow.returnAddressMismatch == true", "finding": "return-address-mismatch-observed", "confidence": "medium"},
+    {"id": "ks.stack.guard-outside-envelope.v1", "eventType": "exception.observed", "when": "exception.code == 0x80000001u64 && stack.guardOutsideAllocationEnvelope == true", "finding": "guard-outside-stack-envelope", "confidence": "medium"},
+    {"id": "ks.stack.write-fault-context.v1", "eventType": "exception.observed", "when": "exception.code == 0xc0000005u64 && exception.accessKind == \"write\" && stack.faultWithinCommittedRange == true", "finding": "write-fault-in-committed-stack", "confidence": "low"},
+    {"id": "ks.stack.second-chance-after-continue.v1", "eventType": "exception.observed", "when": "exception.sameThreadAfterContinuation == true && exception.repeatedSecondChance == true", "finding": "second-chance-after-accepted-continuation", "confidence": "medium"},
+    {"id": "ks.stack.fast-fail-initial-cfg.v1", "eventType": "exception.observed", "when": "exception.code == 0xc0000409u64 && exception.fastFailSubcode == 10u64 && mitigation.initialCfgEnabled == true", "finding": "fast-fail-with-initial-cfg-policy", "confidence": "low"},
+    {"id": "ks.stack.exhaustion-context.v1", "eventType": "exception.observed", "when": "exception.code == 0xc00000fdu64 && stack.outsideDeclaredRange == false && exception.ipMatchesAddress == true", "finding": "stack-exhaustion-with-context", "confidence": "medium"},
+    {"id": "ks.stack.saved-address-content.v1", "eventType": "stack.slot-content-observed", "when": "stack.savedAddressContentChanged == true", "finding": "saved-address-content-changed", "confidence": "high"},
+    {"id": "ks.stack.return-slot-content.v1", "eventType": "stack.slot-content-observed", "when": "stack.returnSlotContentChanged == true", "finding": "return-slot-content-changed", "confidence": "high"},
+    {"id": "ks.stack.selected-immutable-bytes.v1", "eventType": "stack.selected-address-write-observed", "when": "stack.selected.constraintViolated == true", "finding": "selected-stack-declaration-violated", "confidence": "high"},
+    {"id": "ks.stack.sp-outside-envelope.v1", "eventType": "exception.observed", "when": "stack.spWithinAllocationEnvelope == false", "finding": "stack-pointer-outside-observed-envelope", "confidence": "medium"},
+    {"id": "ks.stack.guard-within-envelope.v1", "eventType": "exception.observed", "when": "exception.code == 0x80000001u64 && stack.guardWithinAllocationEnvelope == true && stack.spWithinAllocationEnvelope == true", "finding": "guard-within-observed-stack-envelope", "confidence": "low"},
+    {"id": "ks.stack.exhaustion-below-limit.v1", "eventType": "exception.observed", "when": "exception.code == 0xc00000fdu64 && stack.spBelowCommitLimit == true && stack.spWithinAllocationEnvelope == true", "finding": "stack-exhaustion-below-commit-limit", "confidence": "medium"}
+  ],
+  "limitations": ["A numeric exception code is not proof of a protection check.", "API call stacks are not exception stacks or arbitrary CPU writes.", "Missing source, stack lifetime, or transfer evidence remains unknown.", "No rule attributes external input or malicious intent.", "AllocationBase-to-StackBase is an observed address envelope, not proof of reservation continuity.", "Accepted NOT_HANDLED continuation and later same-thread exceptions do not prove application recovery.", "Initial policy flags are not event-time policy or authenticated protection failure.", "Selected stack address rules compare complete qualified DR0 after bytes with a prior explicit expected value; semantic object life, instruction write range, other-thread coverage and actual overflow remain unknown."]
+}

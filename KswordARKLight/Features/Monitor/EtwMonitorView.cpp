@@ -1,5 +1,6 @@
 #include "../../../shared/usermode/backend/process/EventProcessImagePath.h"
 #include "EtwMonitorView.h"
+#include "MonitorFilterWindow.h"
 
 #include "../../Ui/Controls.h"
 #include "../../Ui/EntityNavigation.h"
@@ -39,6 +40,10 @@ constexpr int kCategoryComboId = 52008;
 constexpr int kLevelComboId = 52009;
 constexpr UINT kLocalFilterMessage = WM_APP + 63;
 constexpr UINT kExternalProcessFilterMessage = WM_APP + 64;
+constexpr UINT kExternalFilterDialogMessage = WM_APP + 67; // 与session完成和图标回调保持独立。
+constexpr UINT kEtwMenuBlockProvider = 52620; // 屏蔽原Provider身份。
+constexpr UINT kEtwMenuBlockEvent = 52621; // 屏蔽原Provider+ID身份。
+constexpr UINT kEtwMenuClearExclusions = 52622; // 恢复独立屏蔽层。
 constexpr UINT kSessionControlMessage = WM_APP + 65;
 constexpr UINT kIconsReadyMessage = WM_APP + 66;
 constexpr UINT_PTR kEventFlushTimerId = 52061;
@@ -377,6 +382,9 @@ LRESULT EtwMonitorView::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return 1;
         }
         return 0;
+    case kExternalFilterDialogMessage:
+        openFilterDialog();
+        return 1;
     case WM_CTLCOLORSTATIC: {
         HDC dc = reinterpret_cast<HDC>(wParam);
         ::SetBkMode(dc, TRANSPARENT);
@@ -384,6 +392,10 @@ LRESULT EtwMonitorView::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         return reinterpret_cast<LRESULT>(Ksword::Ui::AppTheme().windowBrush());
     }
     case WM_DESTROY:
+        if (filterTooltip_) {
+            ::DestroyWindow(filterTooltip_);
+            filterTooltip_ = nullptr;
+        }
         iconLoader_.reset();
         ::KillTimer(hwnd_, kEventFlushTimerId);
         if (localFilterTask_) {
@@ -410,6 +422,23 @@ void EtwMonitorView::createControls() {
     filterButton_ = Ksword::Ui::CreateButton(hwnd_, kFilterButtonId, L"筛选器...", 180, 12, 96, 28);
     clearButton_ = Ksword::Ui::CreateButton(hwnd_, kClearButtonId, L"清空", 282, 12, 78, 28);
     exportButton_ = Ksword::Ui::CreateButton(hwnd_, kExportButtonId, L"导出...", 366, 12, 88, 28);
+    filterTooltip_ = ::CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
+        0, 0, 0, 0, hwnd_, nullptr, ::GetModuleHandleW(nullptr), nullptr);
+    const std::pair<HWND, const wchar_t*> tooltips[]{
+        {startButton_, L"按已确认的订阅范围和前置规则开始同一个ETW会话。"},
+        {stopButton_, L"停止当前会话并保留已收到的事件。"},
+        {filterButton_, L"打开原ETW筛选器，编辑前后置规则并导入或导出原Qt配置。"},
+        {clearButton_, L"清空当前页面已保留的事件列表。"},
+        {exportButton_, L"导出当前可见事件，保留当前筛选后的显示顺序。"}
+    };
+    for (const auto& [control, text] : tooltips) {
+        TOOLINFOW tip{sizeof(tip)};
+        tip.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        tip.hwnd = hwnd_;
+        tip.uId = reinterpret_cast<UINT_PTR>(control);
+        tip.lpszText = const_cast<wchar_t*>(text);
+        ::SendMessageW(filterTooltip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tip));
+    }
     statusText_ = Ksword::Ui::CreateText(hwnd_, 0, L"ETW 已停止。筛选器在弹窗中配置。", 470, 18, 520, 22);
     categoryCombo_ = ::CreateWindowExW(0, WC_COMBOBOXW, L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
@@ -597,13 +626,58 @@ bool EtwMonitorView::pollRetirement() {
 
 void EtwMonitorView::openFilterDialog() {
     EtwFilterState editedState = filterModel_.state();
-    EtwFilterDialog dialog(hwnd_, editedState);
-    if (dialog.showModal(editedState)) {
-        filterModel_.setState(editedState);
-        updateStatusText(session_->controller.running()
-            ? L"筛选器已更新；重新开始 ETW 后对 Provider 生效。"
-            : L"筛选器已更新。");
+    if (ShowEtwFilterDialog(hwnd_, editedState)) {
+        std::wstring error; // 原独立窗和嵌入编辑器使用同一应用路径。
+        if (!applyFilterState(editedState, error)) {
+            updateStatusText(error);
+        }
     }
+}
+
+EtwAppliedFilterSnapshot EtwMonitorView::appliedFilterSnapshot() const {
+    return {filterModel_.state(), exclusions_, filterRevision_};
+}
+
+bool EtwMonitorView::applyFilterState(const EtwFilterState& state, std::wstring& error) {
+    // 原controller验证并原子替换规则；失败时保留owner的旧配置。
+    if (!session_->controller.setFilterConfig(state.config, error)) {
+        return false;
+    }
+    filterModel_.setState(state);
+    ++filterRevision_;
+    ++localFilterGeneration_;
+    filteredThroughSequence_ = firstEventSequence_;
+    visibleEventIndexes_.clear();
+    requestLocalFilter(localFilterQuery_);
+    updateStatusText(session_->controller.running()
+        ? L"前置规则对新事件生效，后置已刷新显示；订阅范围/PID/级别更改在重新开始后生效。"
+        : L"筛选器已更新；后置规则只隐藏显示，已有事件仍保留。");
+    return true;
+}
+
+// 屏蔽身份来自请求时冻结的原事件，沿原详细规则解释器叠加AND谓词。
+void EtwMonitorView::excludeSelectedEvent(bool providerOnly) {
+    EtwEvent row;
+    if (!selectedEvent(&row)) {
+        return;
+    }
+    excludeEvent(row.providerText, providerOnly ? -1 : row.eventId);
+}
+
+bool EtwMonitorView::excludeEvent(const std::wstring& providerGuid, int eventId) {
+    ks::r3::monitor::EtwFilterConfig exclusion; // 原右键规则模型，不合并进用户草稿。
+    if (!ks::r3::monitor::MakeEtwEventExclusion(providerGuid, eventId, exclusion)) {
+        updateStatusText(L"所选事件的 Provider/ID 无效，未更改筛选。");
+        return false;
+    }
+    exclusions_.push_back(std::move(exclusion));
+    ++filterRevision_;
+    ++localFilterGeneration_;
+    filteredThroughSequence_ = firstEventSequence_;
+    visibleEventIndexes_.clear();
+    requestLocalFilter(localFilterQuery_);
+    updateStatusText(L"已隐藏所选 Provider/事件 ID；可通过“恢复屏蔽事件”撤销，原事件仍保留。");
+    return true;
 }
 
 void EtwMonitorView::enqueueEventFromWorker(const EtwEvent& eventRow) {
@@ -732,7 +806,10 @@ void EtwMonitorView::requestLocalFilter(std::wstring query) {
     // A text query is no longer the only way to narrow the list: "only file
     // events at warning level" is a valid filter with an empty query, and it
     // must not take the show-everything shortcut below.
-    const bool structuredActive = categoryFilter_ != EtwCategory::All || levelFilter_ > 0;
+    const auto config = filterModel_.state().config; // 冻结本次后置规则，后台不访问页面。
+    const bool structuredActive = categoryFilter_ != EtwCategory::All || levelFilter_ > 0 ||
+        !config.postSimple.fields.empty() || !config.postSimple.providers.empty() ||
+        !config.postSimple.actions.empty() || !config.postGroups.empty() || !exclusions_.empty();
     if (localFilterQuery_.empty() && !structuredActive) {
         visibleEventIndexes_.resize(eventRows_.size());
         for (std::size_t index = 0; index < visibleEventIndexes_.size(); ++index) {
@@ -759,7 +836,7 @@ void EtwMonitorView::requestLocalFilter(std::wstring query) {
     const int categoryFilter = static_cast<int>(categoryFilter_);
     const int levelFilter = levelFilter_;
     localFilterTask_->request(
-        [snapshot, generation, useRegex, firstSequence, categoryFilter, levelFilter,
+        [snapshot, generation, useRegex, firstSequence, categoryFilter, levelFilter, config, exclusions = exclusions_,
             query = localFilterQuery_]() mutable {
             EtwEventFilterResult result{};
             result.generation = generation;
@@ -782,6 +859,12 @@ void EtwMonitorView::requestLocalFilter(std::wstring query) {
             result.visibleSequences.reserve(snapshot->size());
             for (std::size_t index = 0; index < snapshot->size(); ++index) {
                 const EtwEvent& row = *(*snapshot)[index];
+                if (!ks::r3::monitor::EventMatchesEtwConfig(row, config, true) ||
+                    !std::all_of(exclusions.begin(), exclusions.end(), [&](const auto& exclusion) {
+                        return ks::r3::monitor::EventMatchesEtwConfig(row, exclusion, true);
+                    })) {
+                    continue;
+                }
                 if (!EtwLevelFilterMatches(result.levelFilter, row.level)) {
                     continue;
                 }
@@ -858,14 +941,8 @@ void EtwMonitorView::appendEventsToView(std::vector<EtwEvent> events) {
         for (auto& index : visibleEventIndexes_) index -= trimmed;
     }
     ++eventGeneration_;
-    if (localFilterQuery_.empty()) {
-        visibleEventIndexes_.resize(eventRows_.size());
-        for (std::size_t index = 0; index < visibleEventIndexes_.size(); ++index) {
-            visibleEventIndexes_[index] = index;
-        }
-    } else {
-        requestLocalFilter(localFilterQuery_);
-    }
+    // 所有新增事件均走同一个投影入口，不能因文本为空跳过分类/后置规则。
+    requestLocalFilter(localFilterQuery_);
     commitEventProjection(anchor);
 }
 
@@ -1209,6 +1286,9 @@ void EtwMonitorView::showEventContextMenu(POINT screenPoint) {
     HMENU eventMenu = ::CreatePopupMenu();
     if (eventMenu) {
         ::AppendMenuW(eventMenu, MF_STRING | (hasSelection ? 0U : MF_GRAYED), kEtwMenuDetail, L"详细信息");
+        ::AppendMenuW(eventMenu, MF_STRING | (hasSelection ? 0U : MF_GRAYED), kEtwMenuBlockProvider, L"屏蔽此 Provider");
+        ::AppendMenuW(eventMenu, MF_STRING | (hasSelection ? 0U : MF_GRAYED), kEtwMenuBlockEvent, L"屏蔽此 Provider / 事件 ID");
+        ::AppendMenuW(eventMenu, MF_STRING | (exclusions_.empty() ? MF_GRAYED : 0U), kEtwMenuClearExclusions, L"恢复屏蔽事件");
         ::AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(eventMenu), L"事件");
     }
     HMENU investigationMenu = ::CreatePopupMenu();
@@ -1251,6 +1331,20 @@ void EtwMonitorView::showEventContextMenu(POINT screenPoint) {
     ::DestroyMenu(menu);
 
     switch (command) {
+    case kEtwMenuBlockProvider:
+        excludeSelectedEvent(true);
+        break;
+    case kEtwMenuBlockEvent:
+        excludeSelectedEvent(false);
+        break;
+    case kEtwMenuClearExclusions:
+        exclusions_.clear();
+        ++filterRevision_;
+        ++localFilterGeneration_;
+        filteredThroughSequence_ = firstEventSequence_;
+        visibleEventIndexes_.clear();
+        requestLocalFilter(localFilterQuery_);
+        break;
     case kEtwMenuDetail:
         openSelectedEventDetail();
         break;
@@ -1305,6 +1399,76 @@ HWND CreateEtwMonitorPage(HWND parent, const RECT& bounds) {
 bool RequestEtwMonitorProcessFilter(HWND page, const DWORD processId) {
     return page && processId != 0 &&
         ::SendMessageW(page, kExternalProcessFilterMessage, static_cast<WPARAM>(processId), 0) != 0;
+}
+
+bool RequestEtwMonitorFilterDialog(HWND page) {
+    return page && ::SendMessageW(page, kExternalFilterDialogMessage, 0, 0) != 0;
+}
+
+std::function<bool(const EVENT_RECORD&)> EtwAppliedFilterSnapshot::preFilter() const {
+    return [frozen = state](const EVENT_RECORD& record) {
+        // Provider订阅目录沿同采样全量策略；这里仅冻结原Pre规则。
+        const auto row = ks::r3::monitor::DecodeEtwRecordSnapshot(record, frozen);
+        return ks::r3::monitor::EventMatchesEtwConfig(row, frozen.config, false);
+    };
+}
+
+bool EtwAppliedFilterSnapshot::matchesPost(const EtwEvent& row) const {
+    if (!ks::r3::monitor::EventMatchesEtwConfig(row, state.config, true)) {
+        return false;
+    }
+    for (const auto& exclusion : exclusions) {
+        if (!ks::r3::monitor::EventMatchesEtwConfig(row, exclusion, true)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// facade先验证真实页面身份，防止嵌入编辑器晚于原owner销毁后访问无关窗口。
+static EtwMonitorView* EtwFilterOwner(HWND page) {
+    wchar_t type[64]{}; // 原owner窗口类名。
+    if (::GetClassNameW(page, type, static_cast<int>(std::size(type))) == 0 ||
+        std::wstring_view(type) != kEtwMonitorViewClass) {
+        return nullptr;
+    }
+    return reinterpret_cast<EtwMonitorView*>(::GetWindowLongPtrW(page, GWLP_USERDATA));
+}
+
+std::optional<EtwAppliedFilterSnapshot> ReadEtwMonitorFilters(HWND page) {
+    const auto* view = EtwFilterOwner(page); // 调用者与owner同在UI线程。
+    return view ? std::optional{view->appliedFilterSnapshot()} : std::nullopt;
+}
+
+std::uint64_t ReadEtwMonitorFilterRevision(HWND page) {
+    const auto* view = EtwFilterOwner(page); // 原owner不存在时不复制或合成规则。
+    return view ? view->filterRevision() : 0;
+}
+
+HWND CreateEtwMonitorFilterPage(HWND page, HWND parent, const RECT& bounds) {
+    const auto snapshot = ReadEtwMonitorFilters(page); // 首次草稿来自原owner的已应用值。
+    if (!snapshot) {
+        return nullptr;
+    }
+    return CreateEtwFilterPage(parent, bounds, snapshot->state,
+        [page, parent](const EtwFilterState& state, std::wstring& error) {
+            auto* view = EtwFilterOwner(page); // 每次提交重新核对原窗口身份。
+            if (!view) {
+                error = L"打开 ETW 筛选重试…";
+                return false;
+            }
+            if (!view->applyFilterState(state, error)) {
+                return false;
+            }
+            // 原owner已应用后通知三路工具窗，由它转交AA刷新Post显示。
+            ::PostMessageW(::GetAncestor(parent, GA_ROOT), kMonitorFiltersChangedMessage, 0, 0);
+            return true;
+        });
+}
+
+bool RequestEtwMonitorEventExclusion(HWND page, const std::wstring& providerGuid, int eventId) {
+    auto* view = EtwFilterOwner(page); // 原页面和AA使用同一屏蔽所有者。
+    return view && view->excludeEvent(providerGuid, eventId);
 }
 
 } // namespace Ksword::Features::Monitor

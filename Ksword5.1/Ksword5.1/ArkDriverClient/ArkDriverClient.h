@@ -4,6 +4,8 @@
 #include "ArkDriverTypes.h"
 #include "ArkStructureSampling.h"
 #include "ArkThreadStackCapture.h"
+#include "../../../shared/driver/KswordArkObjectHandleIoctl.h" // 原READ v4唯一通信声明。
+#include "../../../shared/driver/KswordArkThreadGateIoctl.h" // 首次执行持有仅使用这份共享wire。
 
 #include <functional>
 #include <array>
@@ -31,6 +33,10 @@ namespace ksword::ark
     class DriverClient
     {
     public:
+        // 在任何工作线程/设备句柄创建前选择本进程纯R3模式；不可重新开启，也不改变系统驱动状态。
+        static void disableR0ForProcess() noexcept;
+        static bool r0DisabledForProcess() noexcept;
+
         WindowBandResult controlWindowBand(KSWORD_ARK_WINDOW_BAND_REQUEST request) const;
         // setR0UnavailableHandler：
         // - 为整个 R0 客户端注册一个“控制设备不存在”的 UI 通知入口；
@@ -412,6 +418,18 @@ namespace ksword::ark
         CallbackMonitorStatusResult queryCallbackMonitorStatus(DriverHandle& handle) const;
         CallbackMonitorReadResult readCallbackMonitor(std::uint64_t afterSequence, unsigned long maxRecords = KSWORD_ARK_CALLBACK_MONITOR_DEFAULT_READ_RECORDS) const;
         CallbackMonitorReadResult readCallbackMonitor(DriverHandle& handle, std::uint64_t afterSequence, unsigned long maxRecords = KSWORD_ARK_CALLBACK_MONITOR_DEFAULT_READ_RECORDS) const;
+        // sequence=0先读真实源代次；正序号须传回同代次，保留旧驱动unsupported及原生缺失状态。
+        CallbackProcessCreateFactResult readCallbackProcessCreateFact(const std::array<std::uint8_t, 16>& expectedEpoch, std::uint64_t sequence) const;
+        CallbackProcessCreateFactResult readCallbackProcessCreateFact(DriverHandle& handle, const std::array<std::uint8_t, 16>& expectedEpoch, std::uint64_t sequence) const;
+        // 原已打开设备的只读v3线程事实；不启动监控、不加载驱动，输出只在完整wire校验后发布。
+        IoResult readCallbackThreadNotify(DriverHandle& handle, const KSWORD_ARK_THREAD_NOTIFY_REQUEST& request,
+            KSWORD_ARK_THREAD_NOTIFY_RESPONSE& output) const;
+        // 操作原文件绑定的持有会话；输出真实原生计数/NTSTATUS，不自动加载驱动或重试OPEN。
+        IoResult controlThreadGate(DriverHandle& handle, const KSWORD_ARK_THREAD_GATE_REQUEST& request,
+            KSWORD_ARK_THREAD_GATE_RESPONSE& output) const;
+        // 已打开设备的只读v4句柄完成事实；不改变类别或加载驱动，只输出完整有效响应。
+        IoResult readCallbackObjectHandle(DriverHandle& handle, const KSWORD_ARK_OBJECT_HANDLE_REQUEST& request,
+            KSWORD_ARK_OBJECT_HANDLE_RESPONSE& output) const;
         RegistryReadResult readRegistryValue(const std::wstring& kernelKeyPath, const std::wstring& valueName, unsigned long maxDataBytes = KSWORD_ARK_REGISTRY_DATA_MAX_BYTES) const;
         RegistryEnumResult enumerateRegistryKey(const std::wstring& kernelKeyPath, unsigned long flags = KSWORD_ARK_REGISTRY_ENUM_FLAG_INCLUDE_SUBKEYS | KSWORD_ARK_REGISTRY_ENUM_FLAG_INCLUDE_VALUES) const;
         RegistryOperationResult setRegistryValue(const std::wstring& kernelKeyPath, const std::wstring& valueName, std::uint32_t valueType, const std::vector<std::uint8_t>& data) const;

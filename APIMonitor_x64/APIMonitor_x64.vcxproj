@@ -156,9 +156,51 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="..\shared\WinApiMonitorProtocol.h" />
+    <ClInclude Include="..\shared\evidence\ActionAnalyzeEtwProvider.h" />
     <ClInclude Include="framework.h" />
     <ClInclude Include="hook\HookEngine.h" />
     <ClInclude Include="hook\HookTargets.h" />
+    <ClInclude Include="hook\ApiInjectionObservation.h" />
+    <ClInclude Include="hook\ApiWriteMappingObservation.h" />
+    <ClInclude Include="..\shared\evidence\ApiWriteMappingFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiWriteContentFields.h" />
+    <ClInclude Include="hook\ApiApcObservation.h" />
+    <ClInclude Include="..\shared\evidence\ApiApcFields.h" />
+    <ClInclude Include="hook\ApiThreadTargetObservation.h" />
+    <ClInclude Include="hook\ApiThreadProcessSnapshot.h" />
+    <ClInclude Include="hook\ApiWindowHookHandlers.inc" />
+    <ClInclude Include="..\shared\evidence\ApiWindowHookFields.h" />
+    <ClInclude Include="..\shared\ApiWindowHookModule.h" />
+    <ClInclude Include="hook\ApiNativeProcessCreateObservation.h" />
+    <ClInclude Include="hook\ApiSectionMapReturnObservation.h" />
+    <ClInclude Include="hook\ApiSectionReferencePin.h" />
+    <ClInclude Include="..\shared\ApiSectionReferenceProtocol.h" />
+    <ClInclude Include="..\shared\ApiSectionReferenceNative.h" />
+    <ClInclude Include="hook\ApiContextObservation.h" />
+    <ClInclude Include="hook\ApiContextRestoreObservation.h" />
+    <ClInclude Include="hook\ApiCallbackTransferObservation.h" />
+    <ClInclude Include="hook\ApiThreadpoolObservation.h" />
+    <ClInclude Include="hook\ApiLegacyThreadpoolObservation.h" />
+    <ClInclude Include="hook\ApiVectoredHandlerObservation.h" />
+    <ClInclude Include="hook\ApiFiberObservation.h" />
+    <ClInclude Include="hook\ApiCallbackEntryDispatch.h" />
+    <ClInclude Include="..\shared\evidence\ApiCallbackEntryFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiContextRestoreFields.h" />
+    <ClInclude Include="hook\ApiSectionMapObservation.h" />
+    <ClInclude Include="hook\ApiMemoryLifecycleObservation.h" />
+    <ClInclude Include="hook\ApiMemoryReadObservation.h" />
+    <ClInclude Include="hook\ApiContextReadObservation.h" />
+    <ClInclude Include="hook\ApiThreadSuspendObservation.h" />
+    <ClInclude Include="..\shared\evidence\ApiContextFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiThreadResumeFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiProcessCreateFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiNativeProcessCreateFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiSectionMapFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiSectionMapReturnFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiMemoryLifecycleFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiMemoryReadFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiContextReadFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiThreadSuspendFields.h" />
     <ClInclude Include="hook\ClipboardGuardCommon.h" />
     <ClInclude Include="hook\ClipboardGuardHook.h" />
     <ClInclude Include="hook\ClipboardGuardVTableHook.h" />
@@ -166,6 +208,7 @@
     <ClInclude Include="MonitorAgent.h" />
     <ClInclude Include="core\MonitorConfig.h" />
     <ClInclude Include="core\MonitorPipe.h" />
+    <ClInclude Include="core\PendingMonitorPackets.h" />
     <ClInclude Include="pch.h" />
     <ClInclude Include="WinApiMonitorProtocol.h" />
   </ItemGroup>
@@ -173,6 +216,31 @@
     <ClCompile Include="dllmain.cpp" />
     <ClCompile Include="hook\HookEngine.cpp" />
     <ClCompile Include="hook\HookTargets.cpp" />
+    <ClCompile Include="hook\ApiCallerObservation.cpp" />
+    <ClInclude Include="hook\ApiCallerObservation.h" />
+    <ClInclude Include="..\shared\evidence\ApiCallerSnapshot.h" />
+    <ClCompile Include="hook\ApiInjectionObservation.cpp" />
+    <ClCompile Include="hook\ApiWriteMappingObservation.cpp" />
+    <ClCompile Include="hook\ApiApcObservation.cpp" />
+    <ClCompile Include="hook\ApiThreadTargetObservation.cpp" />
+    <ClCompile Include="hook\ApiNativeProcessCreateObservation.cpp" />
+    <ClCompile Include="hook\ApiSectionMapReturnObservation.cpp" />
+    <ClCompile Include="hook\ApiSectionReferencePin.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\shared\usermode\backend\Common.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="hook\ApiContextObservation.cpp" />
+    <ClCompile Include="hook\ApiContextRestoreObservation.cpp" />
+    <ClCompile Include="hook\ApiCallbackTransferObservation.cpp" />
+    <ClCompile Include="hook\ApiThreadpoolObservation.cpp" />
+    <ClCompile Include="hook\ApiLegacyThreadpoolObservation.cpp" />
+    <ClCompile Include="hook\ApiVectoredHandlerObservation.cpp" />
+    <ClCompile Include="hook\ApiFiberObservation.cpp" />
+    <ClCompile Include="hook\ApiCallbackEntryDispatch.cpp" />
+    <ClCompile Include="hook\ApiSectionMapObservation.cpp" />
+    <ClCompile Include="hook\ApiMemoryLifecycleObservation.cpp" />
     <ClCompile Include="hook\ClipboardGuardCommon.cpp" />
     <ClCompile Include="hook\ClipboardGuardHook.cpp" />
     <ClCompile Include="hook\ClipboardGuardVTableHook.cpp" />
@@ -231,7 +299,7 @@
     <ClInclude Include="..\shared\ApiMonitorInjection.h" />
   </ItemGroup>
   <ItemGroup><ClInclude Include="..\shared\ApiMonitorRemoteExports.h" /></ItemGroup>
-  <ItemGroup><ClInclude Include="..\shared\ApiMonitorInjectionProtocol.h" /></ItemGroup>
+  <ItemGroup><ClInclude Include="..\shared\ApiMonitorInjectionProtocol.h" /><ClInclude Include="..\shared\ApiTransferHandoffProtocol.h" /></ItemGroup>
   <ItemGroup><ClInclude Include="hook\NearAllocation.h" /><ClInclude Include="hook\ThreadPatchGuard.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="hook\CodePageAllocator.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="hook\RawAbiSnapshot.h" /><ClInclude Include="hook\HookCallStack.h" /><ClInclude Include="..\shared\ApiMonitorCallStack.h" /></ItemGroup>

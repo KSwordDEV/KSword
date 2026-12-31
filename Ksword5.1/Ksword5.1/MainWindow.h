@@ -149,11 +149,18 @@ public slots:
     // 调用方式：进程页右键菜单“跳转到内存操作”调用。
     // 入参 pid：目标进程 PID。
     void focusMemoryDockByPid(quint32 pid);
+    // requestAnalysisMemoryDump：传播图将实时强身份和原始范围交给 MemoryDock 区域导出。
+    // 参数 pid/creationTime：当前进程强身份；base/bytes：原始范围；kernel：true 固定 R0，false 固定 R3。
+    // 调用方法：传播图仅在当前对象具备操作资格时调用；历史对象不得据此获得操作权。
+    // 返回：无；无效请求由 MemoryDock 的原区域导出提示流程拒绝。
+    void requestAnalysisMemoryDump(quint32 pid, quint64 creationTime, quint64 base, quint64 bytes, bool kernel);
     // focusMemoryDockDdmaPage：打开内存 Dock 并切到 DDMA 子页。
     // 右上角的 DDMA 指示灯点击后走这里——常驻虚扇区的登记与解除都在那个页面上。
     void focusMemoryDockDdmaPage();
     void focusNetworkDockByPids(const QString& pidListText);
     void startNetworkMonitorByPid(const quint32 pid);
+    // 行为分析借用既有流量筛选UI时取原owner；只惰性初始化，不切页、不开始抓包。
+    NetworkDock* networkFilterOwner();
     void focusWindowDockByPids(const QString& pidListText);
 
     // openProcessDetailByPid 作用：

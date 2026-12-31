@@ -14,6 +14,7 @@
 #include "../Features/Registry/RegistryFeature.h"
 #include "../Features/Window/WindowFeature.h"
 #include "../Ui/Controls.h"
+#include "../Ui/DetailLayoutHost.h"
 #include "../Ui/AsyncTask.h"
 #include "../Ui/Dpi.h"
 #include "../Ui/EntityNavigation.h"
@@ -48,6 +49,7 @@ constexpr int kEvidenceJsonRawMenuId = 1101;
 constexpr int kEvidenceTsvPrivacyMenuId = 1102;
 constexpr int kEvidenceDiffMenuId = 1103;
 constexpr int kEvidenceClearMenuId = 1104;
+constexpr int kDetailDisplayMenuId = 1110; // Four stable global detail-position choices.
 // 外壳层的尺寸一律以 96 DPI 的 DIP 书写，取值时再按当前 DPI 换算成像素。
 // 保留 Dips 常量、另给访问函数，是为了让"逻辑尺寸"和"物理尺寸"在代码里一眼
 // 分得开：写死像素在 Per-Monitor V2 下会直接错位。
@@ -556,6 +558,14 @@ LRESULT MainWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         if (id == kCloseRetryId) { retryClosing(); return 0; }
         if (id == kCloseCancelId) { cancelClosing(); return 0; }
         if (closePhase_ != ClosePhase::Open) return 0;
+        if (id >= kDetailDisplayMenuId && id <= kDetailDisplayMenuId + 3) {
+            const auto scheme = static_cast<Ksword::Ui::DetailDisplayScheme>(id - kDetailDisplayMenuId);
+            const bool saved = Ksword::Ui::SetGlobalDetailDisplayScheme(scheme);
+            Ksword::Ui::UpdateDetailDisplayMenu(detailDisplayMenu_, kDetailDisplayMenuId);
+            if (!saved && statusText_) ::SetWindowTextW(statusText_, PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE ?
+                L"无法保存详情位置；仍使用原方案。" : L"Could not save the detail position; previous choice retained.");
+            return 0;
+        }
         if (id >= kWindowMenuDockBaseId && id < kWindowMenuDockBaseId + static_cast<int>(modules_.size())) {
             toggleModuleDock(id - kWindowMenuDockBaseId);
             return 0;
@@ -596,6 +606,10 @@ LRESULT MainWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         }
         break;
     case WM_INITMENUPOPUP:
+        if (reinterpret_cast<HMENU>(wParam) == detailDisplayMenu_) {
+            Ksword::Ui::UpdateDetailDisplayMenu(detailDisplayMenu_, kDetailDisplayMenuId);
+            return 0;
+        }
         if (reinterpret_cast<HMENU>(wParam) == windowMenu_) {
             rebuildWindowMenuChecks();
             return 0;
@@ -657,6 +671,12 @@ void MainWindow::createMenuBar() {
 
     for (int index = 0; index < static_cast<int>(modules_.size()); ++index) {
         ::AppendMenuW(windowMenu_, MF_STRING | MF_CHECKED, kWindowMenuDockBaseId + index, modules_[index].title.c_str());
+    }
+    detailDisplayMenu_ = Ksword::Ui::CreateDetailDisplayMenu(kDetailDisplayMenuId);
+    if (detailDisplayMenu_) {
+        ::AppendMenuW(windowMenu_, MF_SEPARATOR, 0, nullptr);
+        ::AppendMenuW(windowMenu_, MF_POPUP, reinterpret_cast<UINT_PTR>(detailDisplayMenu_),
+            PRIMARYLANGID(::GetThreadUILanguage()) == LANG_CHINESE ? L"详细信息位置" : L"Detail position");
     }
     ::AppendMenuW(mainMenu_, MF_POPUP, reinterpret_cast<UINT_PTR>(windowMenu_), L"窗口");
     ::AppendMenuW(mainMenu_, MF_STRING, kNavigationPaletteMenuId, L"导航");

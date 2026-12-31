@@ -1,4 +1,5 @@
 #include "WinAPIDock.h"
+#include "MonitorDockFilterPanelLease.h"
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/ToolbarMetrics.h"
@@ -68,6 +69,7 @@ QString filterCategoryLabel(const QString& category)
 QWidget* WinAPIDock::createEventRulesPanel(QWidget* parent)
 {
     auto* panel = new QWidget(parent);
+    m_eventRulesPanel = panel; // 保存唯一规则UI，不为行为分析重建第二棵树。
     auto* layout = new QVBoxLayout(panel); layout->setContentsMargins(0, 0, 0, 0); layout->setSpacing(6);
     auto* row = new ks::ui::FlowLayout(nullptr, 0, 8, 8);
     const auto help = [panel, row](const QString& tip) {
@@ -123,6 +125,28 @@ QWidget* WinAPIDock::createEventRulesPanel(QWidget* parent)
         if (!path.isEmpty() && (!m_eventRulesValid || !m_eventRules->exportFile(path))) m_eventRulesStatus->setText(QStringLiteral("导出失败：配置无效或无法写入。"));
     });
     refreshEventRulesPanel(); loadEventRuleDefinitions(); return panel;
+}
+
+// 输入弹窗生命周期及Tab宿主，成功返回仅含原筛选UI的临时外壳。
+QWidget* WinAPIDock::borrowEventFilterPanel(QDialog* dialog, QWidget* parent)
+{
+    if (!dialog || !m_eventRulesPanel || m_eventRulesPanel->property("ksword_filter_borrowed").toBool())
+    {
+        return nullptr;
+    }
+    auto* lease = new ks::monitor::FilterPanelLease(this, dialog, parent); // 原业务仍由本Dock持有。
+    if (!lease->borrow(m_eventRulesPanel))
+    {
+        delete lease;
+        return nullptr;
+    }
+    return lease;
+}
+
+// 不查询控件；调用方在GUI线程冻结后可让同一快照参与AA的前置及后置判断。
+std::shared_ptr<const ks::monitor::WinAPIFilterSnapshot> WinAPIDock::eventFilterSnapshot() const
+{
+    return m_eventRulesValid && m_eventRules ? m_eventRules->snapshot() : nullptr;
 }
 
 void WinAPIDock::applyEventRule(const QString& rawModule, const QString& rawFunction, bool pre, bool enabled)

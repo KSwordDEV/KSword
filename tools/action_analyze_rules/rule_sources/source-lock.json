@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "sources": [
+    {
+      "id": "sigma",
+      "version": "635f1c3ae68b35600caa2868b03edf44345e2ffb",
+      "release": null,
+      "url": "https://codeload.github.com/SigmaHQ/sigma/zip/635f1c3ae68b35600caa2868b03edf44345e2ffb",
+      "sha256": "dbd15012d76b9ad73081ef8e571e8036827219772fd5148fc9a8334c5ba3c439",
+      "licenseFile": "licenses/sigma.txt",
+      "licenseSha256": "4213ed7e21d9435b0aa0aa7d11016e6ab3e4664fa71738ff507306fadce79597",
+      "licenseScope": "rules: DRL-1.1"
+    },
+    {
+      "id": "yara-forge",
+      "version": "c6f27c4c2f767758efc7f6dfa6eb1fac9bc0127a",
+      "release": "20261129",
+      "url": "https://github.com/YARAHQ/yara-forge/releases/download/20261129/yara-forge-rules-full.zip",
+      "sha256": "ef65493db678bd958408c75a8c989b090463d308149e2995bc6b469fd1414e5a",
+      "licenseFile": "licenses/yara-forge.txt",
+      "licenseSha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "licenseScope": "Forge tool: GPL-3.0; rules retain individual package notices"
+    }
+  ],
+  "counts": {
+    "sigma": {
+      "converted": 504,
+      "unsupported": 3278
+    },
+    "yara-forge": {
+      "converted": 1593,
+      "unsupported": 10262
+    }
+  }
+}

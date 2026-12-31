@@ -3766,9 +3766,8 @@
         "scope": "targets"
       },
       "wrapper": {
-        "kind": "generated",
-        "capture_handler": "CaptureCreateRemoteThreadEx",
-        "policy": "handle"
+        "kind": "special",
+        "handler": "HookedCreateRemoteThreadEx"
       }
     },
     {
@@ -4027,9 +4026,8 @@
         "scope": "targets"
       },
       "wrapper": {
-        "kind": "generated",
-        "capture_handler": "CaptureVirtualAlloc",
-        "policy": "handle"
+        "kind": "special",
+        "handler": "HookedVirtualAlloc"
       }
     },
     {
@@ -4143,9 +4141,8 @@
         "scope": "targets"
       },
       "wrapper": {
-        "kind": "generated",
-        "capture_handler": "CaptureVirtualProtect",
-        "policy": "bool"
+        "kind": "special",
+        "handler": "HookedVirtualProtect"
       }
     },
     {
@@ -4700,9 +4697,8 @@
         "scope": "targets"
       },
       "wrapper": {
-        "kind": "generated",
-        "capture_handler": "CaptureMapViewOfFile",
-        "policy": "handle"
+        "kind": "special",
+        "handler": "HookedMapViewOfFile"
       }
     },
     {
@@ -4778,9 +4774,8 @@
         "scope": "targets"
       },
       "wrapper": {
-        "kind": "generated",
-        "capture_handler": "CaptureMapViewOfFileEx",
-        "policy": "handle"
+        "kind": "special",
+        "handler": "HookedMapViewOfFileEx"
       }
     },
     {
@@ -17990,6 +17985,99 @@
       }
     },
     {
+      "id": 1047,
+      "module": "ntdll.dll",
+      "export": "NtCreateProcess",
+      "category": "Process",
+      "architectures": [
+        "x86",
+        "x64"
+      ],
+      "calling_convention": "NTAPI",
+      "return_type": "NTSTATUS",
+      "parameters": [
+        {
+          "name": "processHandlePointer",
+          "type": "PHANDLE",
+          "direction": "out",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "desiredAccess",
+          "type": "ACCESS_MASK",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "objectAttributesPointer",
+          "type": "POBJECT_ATTRIBUTES",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "parentProcessHandle",
+          "type": "HANDLE",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "inheritObjectTable",
+          "type": "BOOLEAN",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "sectionHandle",
+          "type": "HANDLE",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "debugPortHandle",
+          "type": "HANDLE",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "exceptionPortHandle",
+          "type": "HANDLE",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        }
+      ],
+      "return": {
+        "success": "handler",
+        "error_source": "handler"
+      },
+      "binding": {
+        "type_alias": "NtCreateProcessFn",
+        "record": "g_ntCreateProcessHook",
+        "original": "g_ntCreateProcessOriginal",
+        "hook": "HookedNtCreateProcess",
+        "scope": "targets"
+      },
+      "wrapper": {
+        "kind": "special",
+        "handler": "HookedNtCreateProcess"
+      }
+    },
+    {
       "id": 282,
       "module": "ntdll.dll",
       "export": "NtCreateProcessEx",
@@ -18088,6 +18176,99 @@
       "wrapper": {
         "kind": "special",
         "handler": "HookedNtCreateProcessEx"
+      }
+    },
+    {
+      "id": 1048,
+      "module": "ntdll.dll",
+      "export": "NtCreateThread",
+      "category": "Thread",
+      "architectures": [
+        "x86",
+        "x64"
+      ],
+      "calling_convention": "NTAPI",
+      "return_type": "NTSTATUS",
+      "parameters": [
+        {
+          "name": "threadHandlePointer",
+          "type": "PHANDLE",
+          "direction": "out",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "desiredAccess",
+          "type": "ACCESS_MASK",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "objectAttributesPointer",
+          "type": "POBJECT_ATTRIBUTES",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "processHandle",
+          "type": "HANDLE",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "clientIdPointer",
+          "type": "PKS_CLIENT_ID",
+          "direction": "out",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "threadContextPointer",
+          "type": "PCONTEXT",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "initialTebPointer",
+          "type": "PVOID",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "createSuspended",
+          "type": "BOOLEAN",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        }
+      ],
+      "return": {
+        "success": "handler",
+        "error_source": "handler"
+      },
+      "binding": {
+        "type_alias": "NtCreateThreadFn",
+        "record": "g_ntCreateThreadHook",
+        "original": "g_ntCreateThreadOriginal",
+        "hook": "HookedNtCreateThread",
+        "scope": "targets"
+      },
+      "wrapper": {
+        "kind": "special",
+        "handler": "HookedNtCreateThread"
       }
     },
     {
@@ -18670,6 +18851,107 @@
       }
     },
     {
+      "id": 1044,
+      "module": "ntdll.dll",
+      "export": "NtMapViewOfSectionEx",
+      "category": "Memory",
+      "architectures": [
+        "x86",
+        "x64"
+      ],
+      "calling_convention": "NTAPI",
+      "return_type": "NTSTATUS",
+      "parameters": [
+        {
+          "name": "sectionHandle",
+          "type": "HANDLE",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "processHandle",
+          "type": "HANDLE",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "baseAddressPointer",
+          "type": "PVOID*",
+          "direction": "inout",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "sectionOffsetPointer",
+          "type": "PLARGE_INTEGER",
+          "direction": "inout",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "viewSizePointer",
+          "type": "PSIZE_T",
+          "direction": "inout",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "allocationType",
+          "type": "ULONG",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "protectValue",
+          "type": "ULONG",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "extendedParameters",
+          "type": "MEM_EXTENDED_PARAMETER*",
+          "direction": "inout",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "extendedParameterCount",
+          "type": "ULONG",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        }
+      ],
+      "return": {
+        "success": "handler",
+        "error_source": "handler"
+      },
+      "binding": {
+        "type_alias": "NtMapViewOfSectionExFn",
+        "record": "g_ntMapViewOfSectionExHook",
+        "original": "g_ntMapViewOfSectionExOriginal",
+        "hook": "HookedNtMapViewOfSectionEx",
+        "scope": "targets"
+      },
+      "wrapper": {
+        "kind": "special",
+        "handler": "HookedNtMapViewOfSectionEx"
+      }
+    },
+    {
       "id": 290,
       "module": "ntdll.dll",
       "export": "NtUnmapViewOfSection",
@@ -18713,6 +18995,29 @@
         "kind": "special",
         "handler": "HookedNtUnmapViewOfSection"
       }
+    },
+    {
+      "id": 1045,
+      "module": "ntdll.dll",
+      "export": "NtUnmapViewOfSectionEx",
+      "category": "Memory",
+      "architectures": ["x86", "x64"],
+      "calling_convention": "NTAPI",
+      "return_type": "NTSTATUS",
+      "parameters": [
+        {"name": "processHandle", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "baseAddress", "type": "PVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "flags", "type": "ULONG", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {
+        "type_alias": "NtUnmapViewOfSectionExFn",
+        "record": "g_ntUnmapViewOfSectionExHook",
+        "original": "g_ntUnmapViewOfSectionExOriginal",
+        "hook": "HookedNtUnmapViewOfSectionEx",
+        "scope": "targets"
+      },
+      "wrapper": {"kind": "special", "handler": "HookedNtUnmapViewOfSectionEx"}
     },
     {
       "id": 291,
@@ -19300,6 +19605,91 @@
       "wrapper": {
         "kind": "special",
         "handler": "HookedNtQueueApcThreadEx"
+      }
+    },
+    {
+      "id": 994,
+      "module": "ntdll.dll",
+      "export": "NtQueueApcThreadEx2",
+      "category": "Thread",
+      "architectures": [
+        "x86",
+        "x64"
+      ],
+      "calling_convention": "NTAPI",
+      "return_type": "NTSTATUS",
+      "parameters": [
+        {
+          "name": "threadHandle",
+          "type": "HANDLE",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "reserveHandle",
+          "type": "HANDLE",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "apcFlags",
+          "type": "ULONG",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "apcRoutinePointer",
+          "type": "PVOID",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "argument1Pointer",
+          "type": "PVOID",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "argument2Pointer",
+          "type": "PVOID",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "argument3Pointer",
+          "type": "PVOID",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        }
+      ],
+      "return": {
+        "success": "handler",
+        "error_source": "handler"
+      },
+      "binding": {
+        "type_alias": "NtQueueApcThreadEx2Fn",
+        "record": "g_ntQueueApcThreadEx2Hook",
+        "original": "g_ntQueueApcThreadEx2Original",
+        "hook": "HookedNtQueueApcThreadEx2",
+        "scope": "targets"
+      },
+      "wrapper": {
+        "kind": "special",
+        "handler": "HookedNtQueueApcThreadEx2"
       }
     },
     {
@@ -24856,8 +25246,8 @@
         "scope": "targets"
       },
       "wrapper": {
-        "kind": "generated",
-        "capture_handler": "CaptureSetWindowsHookExW",
+        "kind": "special",
+        "handler": "HookedSetWindowsHookExW",
         "policy": "handle"
       }
     },
@@ -24918,8 +25308,8 @@
         "scope": "targets"
       },
       "wrapper": {
-        "kind": "generated",
-        "capture_handler": "CaptureSetWindowsHookExA",
+        "kind": "special",
+        "handler": "HookedSetWindowsHookExA",
         "policy": "handle"
       }
     },
@@ -24956,8 +25346,8 @@
         "scope": "targets"
       },
       "wrapper": {
-        "kind": "generated",
-        "capture_handler": "CaptureUnhookWindowsHookEx",
+        "kind": "special",
+        "handler": "HookedUnhookWindowsHookEx",
         "policy": "bool"
       }
     },
@@ -39974,9 +40364,8 @@
         "scope": "targets"
       },
       "wrapper": {
-        "kind": "generated",
-        "policy": "handle",
-        "capture_handler": "CaptureMapViewOfFile3"
+        "kind": "special",
+        "handler": "HookedMapViewOfFile3"
       }
     },
     {
@@ -40142,9 +40531,8 @@
         "scope": "targets"
       },
       "wrapper": {
-        "kind": "generated",
-        "policy": "bool",
-        "capture_handler": "CaptureQueueUserAPC2"
+        "kind": "special",
+        "handler": "HookedQueueUserAPC2"
       }
     },
     {
@@ -43895,9 +44283,8 @@
         "scope": "targets"
       },
       "wrapper": {
-        "kind": "generated",
-        "policy": "handle",
-        "capture_handler": "CaptureMapViewOfFileFromApp"
+        "kind": "special",
+        "handler": "HookedMapViewOfFileFromApp"
       },
       "return": {
         "success": "handle",
@@ -55576,6 +55963,747 @@
         "success": "bool",
         "error_source": "none"
       }
+    },
+    {
+      "id": 995,
+      "module": "KernelBase.dll",
+      "export": "IsDebuggerPresent",
+      "category": "Process",
+      "architectures": [
+        "x86",
+        "x64"
+      ],
+      "calling_convention": "WINAPI",
+      "return_type": "BOOL",
+      "parameters": [],
+      "return": {
+        "success": "handler",
+        "error_source": "handler"
+      },
+      "binding": {
+        "type_alias": "IsDebuggerPresentFn",
+        "record": "g_isDebuggerPresentHook",
+        "original": "g_isDebuggerPresentOriginal",
+        "hook": "HookedIsDebuggerPresent",
+        "scope": "targets"
+      },
+      "wrapper": {
+        "kind": "special",
+        "handler": "HookedIsDebuggerPresent"
+      }
+    },
+    {
+      "id": 996,
+      "module": "KernelBase.dll",
+      "export": "CheckRemoteDebuggerPresent",
+      "category": "Process",
+      "architectures": [
+        "x86",
+        "x64"
+      ],
+      "calling_convention": "WINAPI",
+      "return_type": "BOOL",
+      "parameters": [
+        {
+          "name": "processHandle",
+          "type": "HANDLE",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "debuggerPresentPointer",
+          "type": "PBOOL",
+          "direction": "out",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        }
+      ],
+      "return": {
+        "success": "handler",
+        "error_source": "handler"
+      },
+      "binding": {
+        "type_alias": "CheckRemoteDebuggerPresentFn",
+        "record": "g_checkRemoteDebuggerPresentHook",
+        "original": "g_checkRemoteDebuggerPresentOriginal",
+        "hook": "HookedCheckRemoteDebuggerPresent",
+        "scope": "targets"
+      },
+      "wrapper": {
+        "kind": "special",
+        "handler": "HookedCheckRemoteDebuggerPresent"
+      }
+    },
+    {
+      "id": 997,
+      "module": "ntdll.dll",
+      "export": "RtlCreateUserThread",
+      "category": "Thread",
+      "architectures": [
+        "x86",
+        "x64"
+      ],
+      "calling_convention": "NTAPI",
+      "return_type": "NTSTATUS",
+      "parameters": [
+        {
+          "name": "processHandle",
+          "type": "HANDLE",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "securityDescriptorPointer",
+          "type": "PSECURITY_DESCRIPTOR",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "createSuspended",
+          "type": "BOOLEAN",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "zeroBits",
+          "type": "ULONG",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "maximumStackSize",
+          "type": "SIZE_T",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "committedStackSize",
+          "type": "SIZE_T",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "startRoutinePointer",
+          "type": "PVOID",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "argumentPointer",
+          "type": "PVOID",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "threadHandlePointer",
+          "type": "PHANDLE",
+          "direction": "out",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "clientIdPointer",
+          "type": "PKS_CLIENT_ID",
+          "direction": "out",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        }
+      ],
+      "return": {
+        "success": "handler",
+        "error_source": "handler"
+      },
+      "binding": {
+        "type_alias": "RtlCreateUserThreadFn",
+        "record": "g_rtlCreateUserThreadHook",
+        "original": "g_rtlCreateUserThreadOriginal",
+        "hook": "HookedRtlCreateUserThread",
+        "scope": "targets"
+      },
+      "wrapper": {
+        "kind": "special",
+        "handler": "HookedRtlCreateUserThread"
+      }
+    },
+    {
+      "id": 998,
+      "module": "ntdll.dll",
+      "export": "NtContinue",
+      "category": "Thread",
+      "architectures": [
+        "x86",
+        "x64"
+      ],
+      "calling_convention": "NTAPI",
+      "return_type": "NTSTATUS",
+      "parameters": [
+        {
+          "name": "contextPointer",
+          "type": "PCONTEXT",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "testAlert",
+          "type": "BOOLEAN",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        }
+      ],
+      "return": {
+        "success": "handler",
+        "error_source": "handler"
+      },
+      "binding": {
+        "type_alias": "NtContinueFn",
+        "record": "g_ntContinueHook",
+        "original": "g_ntContinueOriginal",
+        "hook": "HookedNtContinue",
+        "scope": "targets"
+      },
+      "wrapper": {
+        "kind": "special",
+        "handler": "HookedNtContinue"
+      }
+    },
+    {
+      "id": 999,
+      "module": "ntdll.dll",
+      "export": "RtlRestoreContext",
+      "category": "Thread",
+      "architectures": [
+        "x86",
+        "x64"
+      ],
+      "calling_convention": "NTAPI",
+      "return_type": "VOID",
+      "parameters": [
+        {
+          "name": "contextPointer",
+          "type": "PCONTEXT",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        },
+        {
+          "name": "exceptionRecord",
+          "type": "PEXCEPTION_RECORD",
+          "direction": "in",
+          "encoding": "none",
+          "capture": "handler",
+          "length": null
+        }
+      ],
+      "return": {
+        "success": "handler",
+        "error_source": "handler"
+      },
+      "binding": {
+        "type_alias": "RtlRestoreContextFn",
+        "record": "g_rtlRestoreContextHook",
+        "original": "g_rtlRestoreContextOriginal",
+        "hook": "HookedRtlRestoreContext",
+        "scope": "targets"
+      },
+      "wrapper": {
+        "kind": "special",
+        "handler": "HookedRtlRestoreContext"
+      }
+    },
+    {
+      "id": 1000, "module": "Kernel32.dll", "export": "CreateThreadpoolWork", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "PTP_WORK",
+      "parameters": [
+        {"name": "callback", "type": "PTP_WORK_CALLBACK", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "context", "type": "PVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "environment", "type": "PTP_CALLBACK_ENVIRON", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CreateThreadpoolWorkFn", "record": "g_createThreadpoolWorkHook", "original": "g_createThreadpoolWorkOriginal", "hook": "HookedCreateThreadpoolWork", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCreateThreadpoolWork"}
+    },
+    {
+      "id": 1001, "module": "Kernel32.dll", "export": "SubmitThreadpoolWork", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [{"name": "work", "type": "PTP_WORK", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "SubmitThreadpoolWorkFn", "record": "g_submitThreadpoolWorkHook", "original": "g_submitThreadpoolWorkOriginal", "hook": "HookedSubmitThreadpoolWork", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedSubmitThreadpoolWork"}
+    },
+    {
+      "id": 1002, "module": "Kernel32.dll", "export": "WaitForThreadpoolWorkCallbacks", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [
+        {"name": "work", "type": "PTP_WORK", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "cancel", "type": "BOOL", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "WaitForThreadpoolWorkCallbacksFn", "record": "g_waitForThreadpoolWorkCallbacksHook", "original": "g_waitForThreadpoolWorkCallbacksOriginal", "hook": "HookedWaitForThreadpoolWorkCallbacks", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedWaitForThreadpoolWorkCallbacks"}
+    },
+    {
+      "id": 1003, "module": "Kernel32.dll", "export": "CloseThreadpoolWork", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [{"name": "work", "type": "PTP_WORK", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CloseThreadpoolWorkFn", "record": "g_closeThreadpoolWorkHook", "original": "g_closeThreadpoolWorkOriginal", "hook": "HookedCloseThreadpoolWork", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCloseThreadpoolWork"}
+    },
+    {
+      "id": 1004, "module": "Kernel32.dll", "export": "TrySubmitThreadpoolCallback", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "BOOL",
+      "parameters": [
+        {"name": "callback", "type": "PTP_SIMPLE_CALLBACK", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "context", "type": "PVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "environment", "type": "PTP_CALLBACK_ENVIRON", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "TrySubmitThreadpoolCallbackFn", "record": "g_trySubmitThreadpoolCallbackHook", "original": "g_trySubmitThreadpoolCallbackOriginal", "hook": "HookedTrySubmitThreadpoolCallback", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedTrySubmitThreadpoolCallback"}
+    },
+    {
+      "id": 1005, "module": "Kernel32.dll", "export": "CreateThreadpoolTimer", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "PTP_TIMER",
+      "parameters": [
+        {"name": "callback", "type": "PTP_TIMER_CALLBACK", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "context", "type": "PVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "environment", "type": "PTP_CALLBACK_ENVIRON", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CreateThreadpoolTimerFn", "record": "g_createThreadpoolTimerHook", "original": "g_createThreadpoolTimerOriginal", "hook": "HookedCreateThreadpoolTimer", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCreateThreadpoolTimer"}
+    },
+    {
+      "id": 1006, "module": "Kernel32.dll", "export": "SetThreadpoolTimer", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [
+        {"name": "timer", "type": "PTP_TIMER", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "due", "type": "PFILETIME", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "period", "type": "DWORD", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "window", "type": "DWORD", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "SetThreadpoolTimerFn", "record": "g_setThreadpoolTimerHook", "original": "g_setThreadpoolTimerOriginal", "hook": "HookedSetThreadpoolTimer", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedSetThreadpoolTimer"}
+    },
+    {
+      "id": 1007, "module": "Kernel32.dll", "export": "SetThreadpoolTimerEx", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "BOOL",
+      "parameters": [
+        {"name": "timer", "type": "PTP_TIMER", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "due", "type": "PFILETIME", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "period", "type": "DWORD", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "window", "type": "DWORD", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "SetThreadpoolTimerExFn", "record": "g_setThreadpoolTimerExHook", "original": "g_setThreadpoolTimerExOriginal", "hook": "HookedSetThreadpoolTimerEx", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedSetThreadpoolTimerEx"}
+    },
+    {
+      "id": 1008, "module": "Kernel32.dll", "export": "WaitForThreadpoolTimerCallbacks", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [
+        {"name": "timer", "type": "PTP_TIMER", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "cancel", "type": "BOOL", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "WaitForThreadpoolTimerCallbacksFn", "record": "g_waitForThreadpoolTimerCallbacksHook", "original": "g_waitForThreadpoolTimerCallbacksOriginal", "hook": "HookedWaitForThreadpoolTimerCallbacks", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedWaitForThreadpoolTimerCallbacks"}
+    },
+    {
+      "id": 1009, "module": "Kernel32.dll", "export": "CloseThreadpoolTimer", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [{"name": "timer", "type": "PTP_TIMER", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CloseThreadpoolTimerFn", "record": "g_closeThreadpoolTimerHook", "original": "g_closeThreadpoolTimerOriginal", "hook": "HookedCloseThreadpoolTimer", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCloseThreadpoolTimer"}
+    },
+    {
+      "id": 1010, "module": "Kernel32.dll", "export": "CreateThreadpoolWait", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "PTP_WAIT",
+      "parameters": [
+        {"name": "callback", "type": "PTP_WAIT_CALLBACK", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "context", "type": "PVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "environment", "type": "PTP_CALLBACK_ENVIRON", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CreateThreadpoolWaitFn", "record": "g_createThreadpoolWaitHook", "original": "g_createThreadpoolWaitOriginal", "hook": "HookedCreateThreadpoolWait", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCreateThreadpoolWait"}
+    },
+    {
+      "id": 1011, "module": "Kernel32.dll", "export": "SetThreadpoolWait", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [
+        {"name": "wait", "type": "PTP_WAIT", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "object", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "timeout", "type": "PFILETIME", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "SetThreadpoolWaitFn", "record": "g_setThreadpoolWaitHook", "original": "g_setThreadpoolWaitOriginal", "hook": "HookedSetThreadpoolWait", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedSetThreadpoolWait"}
+    },
+    {
+      "id": 1012, "module": "Kernel32.dll", "export": "SetThreadpoolWaitEx", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "BOOL",
+      "parameters": [
+        {"name": "wait", "type": "PTP_WAIT", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "object", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "timeout", "type": "PFILETIME", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "reserved", "type": "PVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "SetThreadpoolWaitExFn", "record": "g_setThreadpoolWaitExHook", "original": "g_setThreadpoolWaitExOriginal", "hook": "HookedSetThreadpoolWaitEx", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedSetThreadpoolWaitEx"}
+    },
+    {
+      "id": 1013, "module": "Kernel32.dll", "export": "WaitForThreadpoolWaitCallbacks", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [
+        {"name": "wait", "type": "PTP_WAIT", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "cancel", "type": "BOOL", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "WaitForThreadpoolWaitCallbacksFn", "record": "g_waitForThreadpoolWaitCallbacksHook", "original": "g_waitForThreadpoolWaitCallbacksOriginal", "hook": "HookedWaitForThreadpoolWaitCallbacks", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedWaitForThreadpoolWaitCallbacks"}
+    },
+    {
+      "id": 1014, "module": "Kernel32.dll", "export": "CloseThreadpoolWait", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [{"name": "wait", "type": "PTP_WAIT", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CloseThreadpoolWaitFn", "record": "g_closeThreadpoolWaitHook", "original": "g_closeThreadpoolWaitOriginal", "hook": "HookedCloseThreadpoolWait", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCloseThreadpoolWait"}
+    },
+    {
+      "id": 1015, "module": "Kernel32.dll", "export": "CreateThreadpoolIo", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "PTP_IO",
+      "parameters": [
+        {"name": "file", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "callback", "type": "PTP_WIN32_IO_CALLBACK", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "context", "type": "PVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "environment", "type": "PTP_CALLBACK_ENVIRON", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CreateThreadpoolIoFn", "record": "g_createThreadpoolIoHook", "original": "g_createThreadpoolIoOriginal", "hook": "HookedCreateThreadpoolIo", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCreateThreadpoolIo"}
+    },
+    {
+      "id": 1016, "module": "Kernel32.dll", "export": "StartThreadpoolIo", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [{"name": "io", "type": "PTP_IO", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "StartThreadpoolIoFn", "record": "g_startThreadpoolIoHook", "original": "g_startThreadpoolIoOriginal", "hook": "HookedStartThreadpoolIo", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedStartThreadpoolIo"}
+    },
+    {
+      "id": 1017, "module": "Kernel32.dll", "export": "CancelThreadpoolIo", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [{"name": "io", "type": "PTP_IO", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CancelThreadpoolIoFn", "record": "g_cancelThreadpoolIoHook", "original": "g_cancelThreadpoolIoOriginal", "hook": "HookedCancelThreadpoolIo", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCancelThreadpoolIo"}
+    },
+    {
+      "id": 1018, "module": "Kernel32.dll", "export": "WaitForThreadpoolIoCallbacks", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [
+        {"name": "io", "type": "PTP_IO", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "cancel", "type": "BOOL", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "WaitForThreadpoolIoCallbacksFn", "record": "g_waitForThreadpoolIoCallbacksHook", "original": "g_waitForThreadpoolIoCallbacksOriginal", "hook": "HookedWaitForThreadpoolIoCallbacks", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedWaitForThreadpoolIoCallbacks"}
+    },
+    {
+      "id": 1019, "module": "Kernel32.dll", "export": "CloseThreadpoolIo", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [{"name": "io", "type": "PTP_IO", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CloseThreadpoolIoFn", "record": "g_closeThreadpoolIoHook", "original": "g_closeThreadpoolIoOriginal", "hook": "HookedCloseThreadpoolIo", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCloseThreadpoolIo"}
+    },
+    {
+      "id": 1020, "module": "Kernel32.dll", "export": "CreateThreadpoolCleanupGroup", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "PTP_CLEANUP_GROUP", "parameters": [],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CreateThreadpoolCleanupGroupFn", "record": "g_createThreadpoolCleanupGroupHook", "original": "g_createThreadpoolCleanupGroupOriginal", "hook": "HookedCreateThreadpoolCleanupGroup", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCreateThreadpoolCleanupGroup"}
+    },
+    {
+      "id": 1021, "module": "Kernel32.dll", "export": "CloseThreadpoolCleanupGroupMembers", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [
+        {"name": "group", "type": "PTP_CLEANUP_GROUP", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "cancel", "type": "BOOL", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "context", "type": "PVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CloseThreadpoolCleanupGroupMembersFn", "record": "g_closeThreadpoolCleanupGroupMembersHook", "original": "g_closeThreadpoolCleanupGroupMembersOriginal", "hook": "HookedCloseThreadpoolCleanupGroupMembers", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCloseThreadpoolCleanupGroupMembers"}
+    },
+    {
+      "id": 1022, "module": "Kernel32.dll", "export": "CloseThreadpoolCleanupGroup", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [{"name": "group", "type": "PTP_CLEANUP_GROUP", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CloseThreadpoolCleanupGroupFn", "record": "g_closeThreadpoolCleanupGroupHook", "original": "g_closeThreadpoolCleanupGroupOriginal", "hook": "HookedCloseThreadpoolCleanupGroup", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCloseThreadpoolCleanupGroup"}
+    },
+    {
+      "id": 1023, "module": "Kernel32.dll", "export": "AddVectoredExceptionHandler", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "PVOID",
+      "parameters": [
+        {"name": "first", "type": "ULONG", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "handler", "type": "PVECTORED_EXCEPTION_HANDLER", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "AddVectoredExceptionHandlerFn", "record": "g_addVectoredExceptionHandlerHook", "original": "g_addVectoredExceptionHandlerOriginal", "hook": "HookedAddVectoredExceptionHandler", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedAddVectoredExceptionHandler"}
+    },
+    {
+      "id": 1024, "module": "Kernel32.dll", "export": "AddVectoredContinueHandler", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "PVOID",
+      "parameters": [
+        {"name": "first", "type": "ULONG", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "handler", "type": "PVECTORED_EXCEPTION_HANDLER", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "AddVectoredContinueHandlerFn", "record": "g_addVectoredContinueHandlerHook", "original": "g_addVectoredContinueHandlerOriginal", "hook": "HookedAddVectoredContinueHandler", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedAddVectoredContinueHandler"}
+    },
+    {
+      "id": 1025, "module": "Kernel32.dll", "export": "RemoveVectoredExceptionHandler", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "ULONG",
+      "parameters": [{"name": "registration", "type": "PVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "RemoveVectoredExceptionHandlerFn", "record": "g_removeVectoredExceptionHandlerHook", "original": "g_removeVectoredExceptionHandlerOriginal", "hook": "HookedRemoveVectoredExceptionHandler", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedRemoveVectoredExceptionHandler"}
+    },
+    {
+      "id": 1026, "module": "Kernel32.dll", "export": "RemoveVectoredContinueHandler", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "ULONG",
+      "parameters": [{"name": "registration", "type": "PVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "RemoveVectoredContinueHandlerFn", "record": "g_removeVectoredContinueHandlerHook", "original": "g_removeVectoredContinueHandlerOriginal", "hook": "HookedRemoveVectoredContinueHandler", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedRemoveVectoredContinueHandler"}
+    },
+    {
+      "id": 1027, "module": "Kernel32.dll", "export": "ConvertThreadToFiber", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "LPVOID",
+      "parameters": [{"name": "parameter", "type": "LPVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "ConvertThreadToFiberFn", "record": "g_convertThreadToFiberHook", "original": "g_convertThreadToFiberOriginal", "hook": "HookedConvertThreadToFiber", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedConvertThreadToFiber"}
+    },
+    {
+      "id": 1028, "module": "Kernel32.dll", "export": "ConvertThreadToFiberEx", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "LPVOID",
+      "parameters": [
+        {"name": "parameter", "type": "LPVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "flags", "type": "DWORD", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "ConvertThreadToFiberExFn", "record": "g_convertThreadToFiberExHook", "original": "g_convertThreadToFiberExOriginal", "hook": "HookedConvertThreadToFiberEx", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedConvertThreadToFiberEx"}
+    },
+    {
+      "id": 1029, "module": "Kernel32.dll", "export": "CreateFiber", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "LPVOID",
+      "parameters": [
+        {"name": "size", "type": "SIZE_T", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "start", "type": "LPFIBER_START_ROUTINE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "parameter", "type": "LPVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CreateFiberFn", "record": "g_createFiberHook", "original": "g_createFiberOriginal", "hook": "HookedCreateFiber", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCreateFiber"}
+    },
+    {
+      "id": 1030, "module": "Kernel32.dll", "export": "CreateFiberEx", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "LPVOID",
+      "parameters": [
+        {"name": "commit", "type": "SIZE_T", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "reserve", "type": "SIZE_T", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "flags", "type": "DWORD", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "start", "type": "LPFIBER_START_ROUTINE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "parameter", "type": "LPVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CreateFiberExFn", "record": "g_createFiberExHook", "original": "g_createFiberExOriginal", "hook": "HookedCreateFiberEx", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCreateFiberEx"}
+    },
+    {
+      "id": 1031, "module": "Kernel32.dll", "export": "SwitchToFiber", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [{"name": "fiber", "type": "LPVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "SwitchToFiberFn", "record": "g_switchToFiberHook", "original": "g_switchToFiberOriginal", "hook": "HookedSwitchToFiber", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedSwitchToFiber"}
+    },
+    {
+      "id": 1032, "module": "Kernel32.dll", "export": "DeleteFiber", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "VOID",
+      "parameters": [{"name": "fiber", "type": "LPVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "DeleteFiberFn", "record": "g_deleteFiberHook", "original": "g_deleteFiberOriginal", "hook": "HookedDeleteFiber", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedDeleteFiber"}
+    },
+    {
+      "id": 1033, "module": "Kernel32.dll", "export": "ConvertFiberToThread", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "BOOL", "parameters": [],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "ConvertFiberToThreadFn", "record": "g_convertFiberToThreadHook", "original": "g_convertFiberToThreadOriginal", "hook": "HookedConvertFiberToThread", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedConvertFiberToThread"}
+    },
+    {
+      "id": 1034, "module": "Kernel32.dll", "export": "QueueUserWorkItem", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "BOOL",
+      "parameters": [
+        {"name": "callback", "type": "LPTHREAD_START_ROUTINE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "context", "type": "PVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "flags", "type": "ULONG", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "QueueUserWorkItemFn", "record": "g_queueUserWorkItemHook", "original": "g_queueUserWorkItemOriginal", "hook": "HookedQueueUserWorkItem", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedQueueUserWorkItem"}
+    },
+    {
+      "id": 1035, "module": "Kernel32.dll", "export": "RegisterWaitForSingleObject", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "BOOL",
+      "parameters": [
+        {"name": "output", "type": "PHANDLE", "direction": "out", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "object", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "callback", "type": "WAITORTIMERCALLBACK", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "context", "type": "PVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "timeout", "type": "ULONG", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "flags", "type": "ULONG", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "RegisterWaitForSingleObjectFn", "record": "g_registerWaitForSingleObjectHook", "original": "g_registerWaitForSingleObjectOriginal", "hook": "HookedRegisterWaitForSingleObject", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedRegisterWaitForSingleObject"}
+    },
+    {
+      "id": 1036, "module": "Kernel32.dll", "export": "UnregisterWait", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "BOOL",
+      "parameters": [{"name": "wait", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "UnregisterWaitFn", "record": "g_unregisterWaitHook", "original": "g_unregisterWaitOriginal", "hook": "HookedUnregisterWait", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedUnregisterWait"}
+    },
+    {
+      "id": 1037, "module": "Kernel32.dll", "export": "UnregisterWaitEx", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "BOOL",
+      "parameters": [
+        {"name": "wait", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "completion", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "UnregisterWaitExFn", "record": "g_unregisterWaitExHook", "original": "g_unregisterWaitExOriginal", "hook": "HookedUnregisterWaitEx", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedUnregisterWaitEx"}
+    },
+    {
+      "id": 1038, "module": "Kernel32.dll", "export": "CreateTimerQueue", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "HANDLE", "parameters": [],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CreateTimerQueueFn", "record": "g_createTimerQueueHook", "original": "g_createTimerQueueOriginal", "hook": "HookedCreateTimerQueue", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCreateTimerQueue"}
+    },
+    {
+      "id": 1039, "module": "Kernel32.dll", "export": "CreateTimerQueueTimer", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "BOOL",
+      "parameters": [
+        {"name": "output", "type": "PHANDLE", "direction": "out", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "queue", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "callback", "type": "WAITORTIMERCALLBACK", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "context", "type": "PVOID", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "due", "type": "DWORD", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "period", "type": "DWORD", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "flags", "type": "ULONG", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "CreateTimerQueueTimerFn", "record": "g_createTimerQueueTimerHook", "original": "g_createTimerQueueTimerOriginal", "hook": "HookedCreateTimerQueueTimer", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedCreateTimerQueueTimer"}
+    },
+    {
+      "id": 1040, "module": "Kernel32.dll", "export": "ChangeTimerQueueTimer", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "BOOL",
+      "parameters": [
+        {"name": "queue", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "timer", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "due", "type": "ULONG", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "period", "type": "ULONG", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "ChangeTimerQueueTimerFn", "record": "g_changeTimerQueueTimerHook", "original": "g_changeTimerQueueTimerOriginal", "hook": "HookedChangeTimerQueueTimer", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedChangeTimerQueueTimer"}
+    },
+    {
+      "id": 1041, "module": "Kernel32.dll", "export": "DeleteTimerQueueTimer", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "BOOL",
+      "parameters": [
+        {"name": "queue", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "timer", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "completion", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "DeleteTimerQueueTimerFn", "record": "g_deleteTimerQueueTimerHook", "original": "g_deleteTimerQueueTimerOriginal", "hook": "HookedDeleteTimerQueueTimer", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedDeleteTimerQueueTimer"}
+    },
+    {
+      "id": 1042, "module": "Kernel32.dll", "export": "DeleteTimerQueue", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "BOOL",
+      "parameters": [{"name": "queue", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null}],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "DeleteTimerQueueFn", "record": "g_deleteTimerQueueHook", "original": "g_deleteTimerQueueOriginal", "hook": "HookedDeleteTimerQueue", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedDeleteTimerQueue"}
+    },
+    {
+      "id": 1043, "module": "Kernel32.dll", "export": "DeleteTimerQueueEx", "category": "Thread",
+      "architectures": ["x86", "x64"], "calling_convention": "WINAPI", "return_type": "BOOL",
+      "parameters": [
+        {"name": "queue", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "completion", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "DeleteTimerQueueExFn", "record": "g_deleteTimerQueueExHook", "original": "g_deleteTimerQueueExOriginal", "hook": "HookedDeleteTimerQueueEx", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedDeleteTimerQueueEx"}
+    },
+    {
+      "id": 1046, "module": "Kernel32.dll", "export": "Wow64SetThreadContext", "category": "Thread",
+      "architectures": ["x64"], "calling_convention": "WINAPI", "return_type": "BOOL",
+      "parameters": [
+        {"name": "threadHandle", "type": "HANDLE", "direction": "in", "encoding": "none", "capture": "handler", "length": null},
+        {"name": "contextPointer", "type": "const WOW64_CONTEXT*", "direction": "in", "encoding": "none", "capture": "handler", "length": null}
+      ],
+      "return": {"success": "handler", "error_source": "handler"},
+      "binding": {"type_alias": "Wow64SetThreadContextFn", "record": "g_wow64SetThreadContextHook", "original": "g_wow64SetThreadContextOriginal", "hook": "HookedWow64SetThreadContext", "scope": "targets"},
+      "wrapper": {"kind": "special", "handler": "HookedWow64SetThreadContext"}
     }
   ]
 }

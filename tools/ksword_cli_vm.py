@@ -12,7 +12,7 @@ import time
 
 
 class Guest:
-    def __init__(self, dll, vmx, user, password):
+    def __init__(self, dll, vmx, user, password, *, tools_timeout=None):
         self.directory = os.add_dll_directory(str(Path(dll).parent))
         self.api = c.CDLL(str(dll))
         for name in ("VixJob_CheckCompletion", "VixJob_Wait", "VixJob_GetError"):
@@ -21,6 +21,13 @@ class Guest:
         self.api.Vix_GetErrorText.argtypes = [c.c_uint64, c.c_char_p]
         self.host = self.wait(self.api.VixHost_Connect(-1, 3, None, 0, None, None, 0, 0, None, None), 3010)
         self.vm = self.wait(self.api.VixHost_OpenVM(self.host, vmx.encode(), 0, 0, None, None), 3010)
+        if tools_timeout is not None:
+            # Workstation vmrun has no waitForToolsInGuest command; VIX owns this wait.
+            try:
+                self.wait(self.api.VixVM_WaitForToolsInGuest(self.vm, tools_timeout, None, None), timeout=tools_timeout + 5)
+            except Exception:
+                self.close()
+                raise
         self.wait(self.api.VixVM_LoginInGuest(self.vm, user.encode(), password.encode(), 0x08, None, None))
 
     def wait(self, job, property_id=0, timeout=60):

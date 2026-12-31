@@ -1045,7 +1045,8 @@ namespace ksword::memory_backend
         const std::uint32_t processId,
         const std::uint64_t virtualAddress,
         const std::uint64_t lengthBytes,
-        const bool requireHvmDirectWindow)
+        const bool requireHvmDirectWindow,
+        const std::uint64_t expectedCreationTime100ns)
     {
         std::unique_lock<std::recursive_mutex> transactionLock(ddmaTransactionMutex(), std::defer_lock);
         if (backend == MemoryAccessBackend::Ddma)
@@ -1094,11 +1095,13 @@ namespace ksword::memory_backend
             {
                 readFlags |= KSWORD_ARK_MEMORY_READ_FLAG_KERNEL_ADDRESS;
             }
-            const ksword::ark::VirtualMemoryReadResult result = client.readVirtualMemory(
-                processId,
-                virtualAddress,
-                static_cast<std::uint32_t>(lengthBytes),
-                readFlags);
+            // 现场Dump输入原强实例时在内核核验创建时间；普通内存工作台沿用已有读取语义。
+            // verified调用不带补零标志，失败不回退PID-only接口，范围导出器再核对完整长度。
+            const ksword::ark::VirtualMemoryReadResult result = expectedCreationTime100ns
+                ? client.readVirtualMemoryVerified(processId, expectedCreationTime100ns,
+                    virtualAddress, static_cast<std::uint32_t>(lengthBytes), 0)
+                : client.readVirtualMemory(processId, virtualAddress,
+                    static_cast<std::uint32_t>(lengthBytes), readFlags);
             if (!result.io.ok)
             {
                 outcome.failureText = QStringLiteral("虚拟内存读取失败：%1")

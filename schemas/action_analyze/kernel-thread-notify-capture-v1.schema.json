@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "kernel-thread-notify-capture-v1.schema.json",
+  "$comment": "正式CLI JSON envelope的data字段。只读借用既有driver/callback配置，有限时长不是事件容量。partial/loss及终态必须分别判断，完整窗口无报告loss也不保证系统所有事件或pre-execution。",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema", "projectId", "sampleId", "reason", "partial", "loss", "sourcePending", "terminalArchived", "segments", "events", "callbackConfigurationOwned", "serviceConfigurationOwned", "destinationExecutionQualified", "error", "detail", "win32Error", "lastArchive", "terminal"],
+  "properties": {
+    "schema": {"const": "ksword-thread-notify-capture-v1"},
+    "projectId": {"$ref": "#/$defs/uuid"}, "sampleId": {"$ref": "#/$defs/uuid"},
+    "reason": {"enum": ["not-started", "invalid-request", "sample-unavailable", "source-stream-already-present", "process-query-failed", "process-identity-conflict", "cancelled", "driver-unavailable", "capability-or-version-failed", "source-not-ready", "process-exited", "duration-elapsed", "read-or-version-failed", "source-continuity-lost", "archive-sequence-overflow", "archive-failed", "resource-failed", "processing-failed", "terminal-archive-failed", "terminal-strict-failed"]},
+    "partial": {"type": "boolean"}, "loss": {"type": ["boolean", "null"]},
+    "sourcePending": {"type": ["boolean", "null"]},
+    "terminalArchived": {"type": "boolean"},
+    "segments": {"$ref": "kernel-thread-notify-read-v1.schema.json#/$defs/u64"},
+    "events": {"$ref": "kernel-thread-notify-read-v1.schema.json#/$defs/u64"},
+    "callbackConfigurationOwned": {"const": false}, "serviceConfigurationOwned": {"const": false},
+    "destinationExecutionQualified": {"const": false},
+    "error": {"type": "string"}, "detail": {"type": "string"},
+    "win32Error": {"$ref": "kernel-thread-notify-read-v1.schema.json#/$defs/u32"},
+    "lastArchive": {
+      "type": "object", "additionalProperties": false,
+      "required": ["stream", "segmentOrdinal", "rawSequence", "inlineOffset", "sha256"],
+      "properties": {
+        "stream": {"const": "raw-thread-notify"},
+        "segmentOrdinal": {"$ref": "kernel-thread-notify-read-v1.schema.json#/$defs/u64"},
+        "rawSequence": {"$ref": "kernel-thread-notify-read-v1.schema.json#/$defs/u64"},
+        "inlineOffset": {"$ref": "kernel-thread-notify-read-v1.schema.json#/$defs/u64"},
+        "sha256": {"oneOf": [{"const": ""}, {"$ref": "kernel-thread-notify-read-v1.schema.json#/$defs/sha256"}]}
+      }
+    },
+    "terminal": {"oneOf": [{"type": "null"}, {"$ref": "kernel-thread-notify-read-v1.schema.json"}]}
+  },
+  "$defs": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}
+  }
+}

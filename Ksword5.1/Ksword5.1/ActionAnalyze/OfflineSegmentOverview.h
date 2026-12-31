@@ -1,0 +1,365 @@
+#pragma once
+
+#include "ArchivedSampleAnalysis.h"
+#include "OfflineSegmentReader.h"
+#include "OfflineObjectEvidence.h"
+#include "SegmentEventPresentation.h"
+
+#include <QSet>
+#include <QList>
+#include <QPointer>
+#include <QJsonObject>
+#include <functional>
+#include <QWidget>
+#include <memory>
+
+class QCheckBox;
+class QComboBox;
+class QDialog;
+class QLabel;
+class QLineEdit;
+class QButtonGroup;
+class QPushButton;
+class QStackedWidget;
+class QTableView;
+class QTimer;
+class QToolButton;
+class QTreeView;
+
+namespace ks::ui
+{
+    class AsyncOperation;
+    class FlowLayout;
+    class ResultTableHost;
+    class StructuredFieldView;
+    struct FieldDocument;
+}
+
+namespace ks::action_analyze
+{
+    struct PassiveApiCaptureReceipt; // 原采集发布值，导航只借用该回执，不获得控制资格。
+    class ArchiveRelationModel;
+    class SegmentTableModel;
+    class SegmentWaterfall;
+    class ActionAnalyzePropagationGraph;
+    class OverviewMonitorFilters;
+    class LiveEtwCapture;
+    class PassiveApiCapturePane;
+    class ActionAnalyzeStartPanel;
+    struct LiveEtwReceipt;
+    struct ToolbarOverviewCapabilities;
+    struct DataWatchToolbarPort;
+    struct ProcessGroupToolbarPort;
+    struct PropagationObjectContext;
+    struct PropagationObjectCapabilities;
+    enum class PropagationObjectAction;
+
+    // 行为追踪总览独立持有归档证据，项目页提供可选的身份对照。
+    class OfflineSegmentOverview final : public QWidget
+    {
+    public:
+        // 在 parent 下创建离线总览，不自动打开文件。
+        explicit OfflineSegmentOverview(QWidget* parent);
+        ~OfflineSegmentOverview() override;
+
+        // 更新下一次采样的项目清单和目录对照；不改变正在运行的采样归属。
+        void setProjectContext(const ProjectSnapshot& project, const QString& sampleId, const QString& sampleStatus);
+        // 显式从目录打开选中采样的首个原始段。返回是否已开始读取。
+        bool openSampleArchive(const SampleRequest& sample, const SampleSensitiveClue* clue = nullptr);
+        // 由工作台的新扫描入口激活参数控件，不创建采样或改动目标草稿。
+        void focusScanTarget();
+        // 工作台各页共用此状态回执；调用方只订阅读取，不控制原生会话。
+        std::function<void(const QString&)> sessionStatusChanged;
+        // 项目真实登记后通知目录按当前选择刷新；不激活项目页。
+        std::function<void(const QString&, const QString&)> liveSampleRegistered;
+        std::function<void()> openBreakpointPage; // 工作台负责切换到已经登记的全局断点页。
+        std::function<void()> activateOverview; // 浮窗的归档动作受理后定位共用总览。
+        std::function<bool(const Ksword::Evidence::NativeExecutionSiteDraft&)> prepareExecutionDraft; // 将已核验来源交给统一断点编辑页准备草稿，不覆盖原编辑器。
+        // 接入现有写入/执行owner的动作端口，不创建采集器或第二个原生控制器。
+        void setNativeWatchToolbar(std::shared_ptr<DataWatchToolbarPort> toolbar);
+        void setProcessGroupToolbar(std::shared_ptr<ProcessGroupToolbarPort> toolbar); // 复用显式集合的暂停/恢复入口。
+
+    protected:
+        // 接收语言变化，更新固定文案及当前数据显示。
+        void changeEvent(QEvent* event) override;
+        void showEvent(QShowEvent* event) override;
+
+    private:
+        // 打开文件对话框或将指定文件作为下一次后台读取请求。
+        void chooseSegment();
+        bool openSegment(const QString& path, std::optional<SampleRequest> sample = std::nullopt,
+            const SampleSensitiveClue* clue = nullptr, bool followPrefix = false,
+            const SegmentRowWindow& window = {}, std::optional<QList<SegmentRowWindow>> navigation = std::nullopt,
+            bool resumeWindowFollow = false, std::optional<SegmentRowAnchor> record = std::nullopt);
+        // 从已发布原包计算更早上界；返回空值表示没有已知更早行，不执行读取。
+        std::optional<SegmentRowWindow> earlierArchiveWindow() const;
+        void browseArchiveWindow(bool earlier); // 沿已成功请求栈前后翻页；参数为是否查看更早窗口。
+        void showLatestArchiveWindow(); // 重新读取当前所看采样的最近窗口，恢复该采样视图跟随。
+        void updateArchiveWindowControls(); // 同步导航可用性和来源序号提示，不改变过滤草稿。
+        QString archiveWindowDescription() const; // 返回已发布窗口的来源边界说明，不使用待执行请求。
+        // 显式激活图或依据叶时定位原包；窗口外复用原读槽，retained仅供已核验依据详情使用。
+        void locateArchiveRecord(SegmentRowAnchor anchor, const SegmentRow* retained = nullptr);
+        // 输入当前采样原包坐标，返回同快照保留的原行或空；调用方不跨快照借用返回指针。
+        const SegmentRow* retainedRecord(SegmentRowAnchor anchor) const;
+        void followCommittedApiPrefix(); // 在可见总览中补读当前 API 采样的已提交前缀。
+        // 无输入；当前读槽空闲且原owner已发布首段时消费待打开请求，返回是否受理读取。
+        bool openPendingStartedSample();
+        // 取消有效读取代次，继续展示上次成功提交的结果。
+        void cancelRead();
+        // 接收后台结果；frozen可拥有同一result，发布时共享正文，失败继续保留旧结果。
+        void publish(const SegmentSnapshot& result, std::shared_ptr<const SegmentSnapshot> frozen = {});
+        // 将当前请求和已发布结果的值回执挂到原状态标签；桥只读此属性，无I/O或控件重建。
+        void exposeArchiveReadDiagnostics();
+        // 原GUI终态路径调用；state区分发布/失败/取消，result只借用本次worker结果。
+        void finishArchiveReadDiagnostics(const QString& state, const SegmentSnapshot* result = nullptr);
+        // 在现有工具带加采集入口，并在同一视图应用实时快照。
+        void createLiveControls(ks::ui::FlowLayout* parameters, ks::ui::FlowLayout* actions);
+        // 用同一总览工具带切换证据视图和 API 文件采集参数，不生成新页签。
+        void createApiCaptureControls(ks::ui::FlowLayout* actions);
+        // 汇总本端实时回执；ETW 与 API 写入与数据投影各自独立。
+        void publishSessionStatus();
+        // 建立可停靠的动作带。浮出时移动同一组按钮，关闭浮窗时归位。
+        QWidget* createActionToolbar();
+        void createPropagationWindow(); // 创建唯一的独立关系图宿主；不显示窗口、不创建采样。
+        void showPropagationWindow(); // 用户点击时全屏打开同一关系图；关闭或Esc返回事件列表。
+        void toggleActionToolbar();
+        void restoreActionToolbar();
+        void updateActionToolbarText();
+        void updateNativeWatchToolbar(); // 只读取原页面回投的资格与目标身份。
+        // 图节点动作仅转交同采样原owner；输入冻结节点，输出当前发布资格，无I/O。
+        PropagationObjectCapabilities propagationCapabilities(const PropagationObjectContext& context) const;
+        void installPropagationActions(); // 接入图的原会话能力与点击复核，不创建控制器。
+        void executePropagationAction(const PropagationObjectContext& context,
+            PropagationObjectAction action, const QString& ownerSession);
+        void updateProcessGroupToolbar(); // 集合全局/选中范围均以原集合页为准。
+        void createApiSessionActions(ks::ui::FlowLayout* actions); // 浮动条转交当前活采owner。
+        void updateApiSessionActions(); // 复用原活采通知更新动作资格，不新增轮询。
+        // 总览控制仅接当前选择的同项目同采样；输入原owner归属，输出纯内存资格。
+        bool controlSampleMatchesSelection(const QString& directory, const QString& projectId, const QString& sampleId) const;
+        bool apiSessionMatchesSelection() const; // API按钮与点击复核共用当前请求的冻结采样身份。
+        void showAddTarget(); // 浮动工具条借用同一启动页，关闭后归位，不复制起点草稿。
+        void exportFileArtifact(std::shared_ptr<const SegmentSnapshot> snapshot, quint64 ordinal, bool xorEncoded); // 异步导出冻结的已归档文件。
+        QWidget* createNetworkExportActions(QWidget* parent); // 现有详情区的原记录导出动作，不新增页面。
+        void updateNetworkExportActions(); // 按已发布详情和在途任务更新入口及双语释义。
+        void exportNetworkRecord(SampleRequest sample, SegmentRow row, bool pcap); // 冻结采样及非零原始坐标，后台核验后保存完整记录。
+        void createSelectedObjectActions(ks::ui::FlowLayout* actions); // 原浮动条复用传播图选中节点及原动作桥。
+        void updateSelectedObjectActions(); // 当前快照/owner不匹配时禁用，保留用户选择来源。
+        // 按动作自然宽度、当前屏幕工作区计算浮窗尺寸下限。不改内嵌栏布局。
+        void fitFloatingActionToolbar();
+        void startLive();
+        void stopLive();
+        void refreshLive(bool final = false);
+        void finishLive(const LiveEtwReceipt& result);
+        void updateLiveControls();
+        void followLive();
+        // 输入明确owner的采样回执，返回导航是否受理；保留时间草稿，不回退到其它历史owner。
+        bool followApiSample(const PassiveApiCaptureReceipt& receipt,
+            std::uint32_t ownerPid = 0, std::uint64_t ownerCreation = 0);
+        // 打开最近一次监控已核验的归档前缀，并同步这个图标的可用性。
+        void openCapturedArchive();
+        void updateCapturedArchiveAction();
+        // 将当前会话和已显示结果投影成工具条资格，供按钮与执行入口共用。
+        ToolbarOverviewCapabilities toolbarCapabilities() const;
+        // 时间线或表格操作冻结当前窗口；后台采集继续。
+        void pauseLiveView();
+        bool liveViewInteracting() const;
+        // 输入实时值或归档不可变所有者，更新同一模型与筛选；frozen为空时才复制值入口。
+        void setActiveSnapshot(const SegmentSnapshot& result, std::shared_ptr<const SegmentSnapshot> frozen = {});
+        // 同一输入路径和段身份允许沿用类别、时间和选择。
+        void fillCategories(bool preserve);
+        // 从已发布快照生成完整时钟选项；同采样保留用户草稿及已移出窗口的原时钟身份。
+        void fillTimeClocks(bool preserve);
+        // 从草稿读取并提交半开范围，失败保留上次范围。
+        void applyTimeRange();
+        // 清除当前整组显示筛选，不移动记录选择。
+        void clearFilters();
+        // 同步有效过滤条件、表格、瀑布和稳定选中项。
+        void applyFilters();
+        // 独立弹窗借用原API/ETW/流量筛选器；关闭后按原规则更新显示，不重建业务owner。
+        void showMonitorFilters();
+        // GUI线程冻结原编译规则，返回的行谓词不读取控件或执行I/O。
+        void refreshMonitorFilters();
+        void clearMonitorExclusions(); // 清除本窗口临时屏蔽，不改写原页面已保存配置。
+        // clickedRow为右键时冻结的原行；空白处只提供筛选/复制的适用动作。
+        void showEventContextMenu(const QPoint& position, std::optional<SegmentRow> clickedRow);
+        // 根据通道、段和记录序号选择证据，表格和瀑布用同一个锚点。
+        void selectRecord(SegmentRowAnchor anchor, bool scrollTable);
+        // 输入当前快照的原生候选，清除API选区并显示同一来源文档；不执行查询或控制。
+        void selectNativeExecution(const Ksword::Evidence::ApiNativeExecutionCandidate<SegmentRow>& candidate);
+        // 输入树叶所持同采样历史，显示共享详情；不访问进程或执行控制动作。
+        void selectNativeHistory(const Ksword::Evidence::NativeExecutionHistoryEntry& observation);
+        void updateExecutionDraftActions(); // 只按当前树来源更新两种草稿资格，无I/O或现场控制。
+        void prepareSelectedExecutionDraft(bool range); // 点击时冻结当前历史来源，再交统一断点工作台准备草稿。
+        // 刷新状态和共享详情文档，不执行文件 I/O。
+        void updateText();
+        void updateDetails();
+        // 建立底部键盘可访问的引用区及共享菜单入口。
+        QWidget* createObjectEvidence(QWidget* parent);
+        // 同步选中的对象身份与归档关系提示；nullptr 清空当前记录引用。
+        void updateObjectEvidence(const SegmentRow* row, bool filteredOut = false);
+        // 发布新归档窗口的关系分组，并更新独立控件的语言。
+        void updateArchiveRelations(bool sameScope); // 同采样使用新持久快照更新已提交关系。
+        void retranslateArchiveRelations();
+        // 校验对象归属并报告当前应用的对象筛选。
+        bool matchesSample(const ArchivedObjectObservation& object) const;
+        QString objectFilterSummary() const;
+        // 将已验证的网络投影加到当前记录的共享详情文档。
+        static void appendNetworkEvidence(ks::ui::FieldDocument& document, const SegmentNetworkEvidence& evidence);
+        // 用实际网络端点和协议扩展关键字匹配。
+        static bool matchesNetworkKeyword(const SegmentNetworkEvidence& evidence, const QString& keyword);
+
+        ks::ui::AsyncOperation* m_read = nullptr; // 归档独立工作槽。
+        QJsonObject m_archiveReadRequest; // 当前归档请求的原AsyncOperation代次、冻结来源及实际时间端点。
+        QJsonObject m_archiveReadPublished; // 当前已显示归档结果的代次/来源；失败取消不借旧值宣称本次成功。
+        ks::ui::ResultTableHost* m_host = nullptr; // 紧凑表格和提交门禁。
+        ks::ui::StructuredFieldView* m_details = nullptr; // 单一记录详情文档。
+        QWidget* m_networkExportActions = nullptr; // 网络详情动作区，复用原详情宿主。
+        QPushButton* m_networkExportPcap = nullptr; // 精确单记录PCAP导出入口。
+        QPushButton* m_networkExportJson = nullptr; // 同记录JSONL导出入口，保留全部来源字段。
+        SegmentTableModel* m_model = nullptr; // 事件表的有界值模型。
+        bool m_selectedSemantic = false; // 同原包的语义行选择，过滤后恢复时不抢回原始行。
+        SegmentWaterfall* m_waterfall = nullptr; // 来源为已显示记录的被动时间视图。
+        ActionAnalyzePropagationGraph* m_propagation = nullptr; // 同采样全部保留关系的传播图，与原包详情联动。
+        QPointer<QDialog> m_propagationWindow; // 总览拥有的独立图窗，隐藏时保留相机和选择。
+        QPushButton* m_fullscreenGraph = nullptr; // 总览工具行中明确的全屏关系图入口。
+        QTableView* m_table = nullptr; // 事件列表的真实焦点控件。
+        QWidget* m_categories = nullptr; // 唯一类别图标行，含完整业务及归档原始类别。
+        QButtonGroup* m_categoryButtons = nullptr; // 非互斥多选；空选表示全部。
+        QComboBox* m_timeClock = nullptr; // 时间草稿的时钟域，显式应用后才影响当前结果。
+        QLabel* m_startLabel = nullptr; // 含起始端点的输入标签。
+        QLabel* m_endLabel = nullptr; // 不含结束端点的输入标签。
+        QWidget* m_timeBand = nullptr; // 可展开的附加时间筛选区。
+        QLineEdit* m_keyword = nullptr; // 表中编号、时间和事件的关键字。
+        QCheckBox* m_apiSource = nullptr; // 独立的 API 显示条件，仅可在来源核验后开放。
+        QCheckBox* m_etwSource = nullptr; // 独立的 ETW 显示条件，仅可在来源核验后开放。
+        QCheckBox* m_networkSource = nullptr; // 已归档流量的显示条件，不控制抓包会话。
+        QPushButton* m_more = nullptr; // 展开或收起附加时间筛选。
+        QPushButton* m_monitorFiltersButton = nullptr; // 打开原三路筛选器的独立弹窗。
+        QPointer<QDialog> m_monitorFiltersWindow; // 单个弹窗，关闭时归还原控件。
+        std::shared_ptr<OverviewMonitorFilters> m_monitorFilters; // 原owner和已编译规则，不拥有第二采集器。
+        std::function<bool(const SegmentRow&)> m_monitorRowMatches; // 同次过滤冻结的后置规则。
+        QPushButton* m_clear = nullptr; // 清除所有已应用的显示筛选。
+        QLineEdit* m_start = nullptr; // 时间起点草稿。
+        QLineEdit* m_end = nullptr; // 时间终点草稿。
+        QPushButton* m_apply = nullptr; // 提交时间草稿。
+        QPushButton* m_reset = nullptr; // 清空时间过滤。
+        QPushButton* m_open = nullptr; // 打开独立 Stored 文件。
+        QPushButton* m_retry = nullptr; // 重读上一次请求的文件。
+        QPushButton* m_cancel = nullptr; // 取消归档读取并保留当前显示。
+        QPushButton* m_earlierWindow = nullptr; // 查看当前三路原序号边界以前的记录。
+        QPushButton* m_laterWindow = nullptr; // 返回上一个成功打开的较近窗口。
+        QPushButton* m_latestWindow = nullptr; // 查看同一采样的最近窗口。
+        QLabel* m_status = nullptr; // 最新读取回执及可读范围。
+        QLabel* m_filterStatus = nullptr; // 结果数量或时间草稿错误。
+        QLabel* m_objectStatus = nullptr; // 通过菜单显式查看的对象证据。
+        OfflineObjectEvidence* m_objects = nullptr; // 当前证据的可导航对象引用。
+        QToolButton* m_archiveRelationToggle = nullptr; // 归档关系区的可聚焦展开入口。
+        QWidget* m_archiveRelationPanel = nullptr; // 仅在归档窗口内显示的关系浏览区。
+        QLabel* m_archiveRelationStatus = nullptr; // 空窗口、操作提示或隐藏原行的反馈。
+        QTreeView* m_archiveRelationTree = nullptr; // 通过真实归档坐标定位原始记录的只读树。
+        QPushButton* m_prepareExecutionAddress = nullptr; // 当前私有执行观察的单地址草稿入口。
+        QPushButton* m_prepareExecutionRange = nullptr; // 当前观察原已纳入NX范围的草稿入口。
+        ArchiveRelationModel* m_archiveRelationModel = nullptr; // 当前归档窗口的分组索引。
+        QString m_projectManifest; // 下次开始时冻结的项目清单路径。
+        QString m_projectRevision; // 已打开项目的配置修订，启动时重新核对。
+        QString m_projectId; // 已打开项目的 UUID。
+        QString m_sampleId; // 当前目录所选采样的 UUID。
+        QString m_sampleStatus; // 无段时显示的项目采样状态。
+        QString m_lastPath; // 最新读取请求路径。
+        std::optional<SampleRequest> m_lastSampleRequest; // 重试沿用已冻结的目录身份。
+        std::optional<SampleSensitiveClue> m_lastClue; // 重试仍定位本次请求的同一条证据。
+        std::optional<SegmentRowAnchor> m_lastRecordAnchor; // 原包定位和失败重试共用冻结的lane/段/序号。
+        bool m_recordMissing = false; // 最新定位未能重新核验原包，旧窗口和依据详情继续保留。
+        SegmentRowWindow m_lastRowWindow; // 重试沿用失败请求的真实边界，不跳回最近窗口。
+        QList<SegmentRowWindow> m_windowHistory; // 仅在导航发布成功后推进的较近窗口请求栈。
+        std::optional<QList<SegmentRowWindow>> m_lastWindowNavigation; // 失败后重试同一个导航意图。
+        std::optional<SampleRequest> m_activeArchiveSample; // 已发布结果的目录身份，失败的新请求不能改写导航对象。
+        bool m_lastResumeWindowFollow = false; // 最近窗口仅在成功发布后恢复跟随，重试保留该意图。
+        quint64 m_apiPrefixAttempt = 0; // 当前请求已尝试的最新 API 检查点段号。
+        bool m_allowApiPrefixFollow = false; // 取消后等用户重新打开或重读才继续跟随。
+        std::shared_ptr<OfflineSegmentReadSession> m_followReadSession; // 原单读槽的有界追加游标，无新任务或轮询。
+        bool m_clueMissing = false; // 最新完成的归档读取未重新核验所请求的证据。
+        std::shared_ptr<const SegmentSnapshot> m_snapshot; // 最后发布的段。
+        SegmentEnd m_latestEnd = SegmentEnd::Unavailable; // 最新读取结尾；可与保留结果不同。
+        bool m_latestLegacyApi = false; // 最新请求的旧跟随档缺少持久检查点。
+        QString m_latestNativeFailure; // 最新原生读失败独立于保留的旧树，首次失败也可显示精确原因。
+        quint64 m_latestOffset = 0; // 最新问题发生的位置。
+        quint64 m_latestVerifiedOrdinal = 0; // 最新请求核验通过的最后一段，独立于仍显示的旧结果。
+        quint64 m_latestFailedOrdinal = 0; // 最新请求遇到的第一个坏段。
+        std::optional<MixedArchiveReadback> m_latestMixed; // 本次请求的双通道回执，与仍显示的旧结果独立。
+        std::optional<SegmentSnapshot::NetworkReadback> m_latestNetwork; // 网络重读失败也独立显示，不借用旧成功回执。
+        quint64 m_networkPrefixAttempt = 0; // 当前sample最近已尝试读取的网络提交水位。
+        quint64 m_etwPrefixAttempt = 0; // 当前sample最近已尝试读取的配套ETW提交水位。
+        quint64 m_filePrefixAttempt = 0; // 当前sample最近已尝试读取的文件落地发布水位。
+        bool m_latestPublished = false; // 最新读取是否替换了视图。
+        bool m_reading = false; // 有有效的读取请求在途。
+        bool m_updatingSelection = false; // 表格和瀑布相互更新时防止回环。
+        bool m_invalidRange = false; // 当前提交草稿是否有错误。
+        std::optional<quint64> m_lower; // 已应用包含下界。
+        std::optional<quint64> m_upper; // 已应用不含上界。
+        QString m_timeKey; // 已应用范围的完整时钟键，QPC含clockId和sourceEpoch。
+        QString m_timeName; // 已应用时钟的来源说明，滑窗移出后仍保留结果身份。
+        std::optional<SegmentRowAnchor> m_selection; // 用户选择的实际通道和记录，过滤时可以暂不可见。
+        std::optional<SegmentRowAnchor> m_revealedRecord; // 显式定位临时揭示的精确原包，不改写用户筛选草稿。
+        std::optional<Ksword::Evidence::ApiNativeExecutionCandidate<SegmentRow>> m_nativeSelection; // 当前原生叶项的只读来源身份。
+        std::optional<Ksword::Evidence::NativeExecutionHistoryEntry> m_nativeHistorySelection; // 独立历史选择，与API候选分开。
+        std::optional<SegmentRow> m_selectedRowSnapshot; // 增量归档滑窗外仍显示的同采样选中证据。
+        std::optional<ArchivedObjectObservation> m_objectFilter; // 生效的采样内对象范围。
+        std::optional<ArchivedObjectObservation> m_viewedObject; // 用户显式查看的归档引用。
+        QSet<quint16> m_filterCategories; // 当前选中的实际归档类别。
+        ks::ui::AsyncOperation* m_liveOperation = nullptr; // 原生会话只在后台启动和收尾。
+        QTimer* m_liveTimer = nullptr; // 有新事件时发布同一总览快照。
+        QLineEdit* m_pidInput = nullptr; // 本次启动的目标 PID 草稿。
+        QLineEdit* m_providerInput = nullptr; // 本次启动的 ETW provider GUID 草稿。
+        QPushButton* m_startLive = nullptr; // 真实采样入口。
+        QPushButton* m_stopLive = nullptr; // 请求收尾或重试同一所有者的清退。
+        QPushButton* m_followLive = nullptr; // 只恢复视图跟随。
+        QPushButton* m_captureArchive = nullptr; // 打开原监控所写归档，与当前项目浏览选择无关。
+        QPushButton* m_breakpointPage = nullptr; // 打开全局断点定义，不改变活动会话。
+        std::shared_ptr<DataWatchToolbarPort> m_nativeWatch; // 与原写入停点页共用的纯UI端口。
+        QString m_nativeAnnouncedSample; // 原生owner本轮已通知目录的真实采样ID，防止每次状态更新重读项目。
+        QList<QPushButton*> m_nativeWatchButtons; // 继续、三种步进、取消与脱离的既有工具条动作。
+        std::shared_ptr<ProcessGroupToolbarPort> m_processGroupToolbar; // 集合页已有控制器的纯UI端口。
+        QList<QPushButton*> m_processGroupButtons; // 全部/所选暂停继续、原票据恢复与清退。
+        QPushButton* m_apiCaptureToggle = nullptr; // 切换总览正文到被动 API 跟随参数。
+        QPushButton* m_pauseCapture = nullptr; // 全局暂停本次采样真实接管成员。
+        QPushButton* m_continueCapture = nullptr; // 恢复同次采样的原暂停意图。
+        QPushButton* m_endCapture = nullptr; // 结束当前采样并沿原控制器收尾。
+        QPushButton* m_disconnectTargets = nullptr; // 阻断当前真实分析成员的新连接。
+        QPushButton* m_restoreTargetNetwork = nullptr; // 仅恢复本轮自有网络策略。
+        QList<QPushButton*> m_selectedObjectButtons; // 暂停/恢复、R0/R3导出、取消/继续追踪共用图动作。
+        std::shared_ptr<const PropagationObjectContext> m_selectedPropagationObject; // 点击时冻结的强实例及来源，不随历史选择改写。
+        ActionAnalyzeStartPanel* m_startPanel = nullptr; // 正式五起点面板，开始和添加对象共用。
+        QPointer<QDialog> m_startPanelWindow; // 一次只允许一个借用宿主，关闭归位原stack。
+        QPushButton* m_addTarget = nullptr; // 浮动工具条的明确添加对象入口。
+        struct PendingCaptureSample
+        {
+            SampleRequest sample; // 本次开始或返回动作冻结的实际采样，不读取目录当前选中行。
+            std::uint32_t ownerPid = 0; // 显式返回的原占用者PID；普通开始为零，沿当前请求等待。
+            std::uint64_t ownerCreation = 0; // 与PID成对绑定原占用者，迟到首段不借另一轮owner。
+        };
+        std::optional<PendingCaptureSample> m_pendingStartedSample; // 同一导航请求同时保留采样和可选强实例。
+        std::optional<PendingCaptureSample> m_apiFollowOrigin; // 显式返回后的持续追读来源，不能在首段打开后退回页面当前owner。
+        bool m_openStartedSample = false; // 只沿本次开始动作定位，不劫持历史查看。
+        ks::ui::AsyncOperation* m_fileExport = nullptr; // 文件导出单个在途任务，和当前读档槽分别承担责任。
+        bool m_fileExportBusy = false; // 避免重复点击写同一个导出目标。
+        QStackedWidget* m_captureContent = nullptr; // 两种正文共用原总览外框与工具带。
+        PassiveApiCapturePane* m_apiCapture = nullptr; // 独立的 Qt API 文件跟随所有者入口。
+        QWidget* m_actionDock = nullptr; // 内嵌工具带原位，浮出时不占用页面高度。
+        QWidget* m_actionStrip = nullptr; // 两种布局共用的真实按钮宿主。
+        QDialog* m_actionWindow = nullptr; // 只在首次浮出时创建的原生置顶窗口。
+        QPushButton* m_floatActions = nullptr; // 浮出或停靠入口，由窗口归属决定提示。
+        std::shared_ptr<LiveEtwCapture> m_live; // 后台操作和实时快照共用的会话所有者。
+        QString m_liveFeedback; // 最近一次实时请求的回执。
+        QString m_liveManifest; // 当前采样冻结的项目清单，不随项目浏览改变。
+        QString m_liveProjectId; // 当前采样的实际项目归属。
+        QString m_announcedSample; // 已通知目录刷新的真实采样，避免重复触发。
+        bool m_liveRegistered = false; // 同一个工作台拥有唯一原生任务和预览刷新。
+        bool m_liveBusy = false; // 已提交启动或清退事务。
+        bool m_liveRecovery = false; // 清退仍有未解决责任。
+        bool m_liveStopping = false; // 已请求收尾，等待真实回执。
+        bool m_followingLive = true; // 拖选或查看历史时暂停显示跟随。
+        bool m_livePreviewEnabled = false; // 用户打开正式归档后禁止实时结果回投覆盖。
+        bool m_liveHasRows = false; // 停止后仍可回到同一采样的最后窗口。
+    };
+}

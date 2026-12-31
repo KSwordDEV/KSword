@@ -11,7 +11,7 @@ namespace ks::cli {
 struct ImportedApiFilters {
     ks::winapi_monitor::CliEventFilter pre, post;
 };
-inline ImportedApiFilters loadApiFilters(const std::filesystem::path& path) {
+inline ImportedApiFilters loadApiFilters(const std::filesystem::path& path, std::string* original = nullptr) {
     using namespace Ksword::Evidence;
     std::error_code error;const auto size=std::filesystem::file_size(path,error);
     if(error || !size || size>4u*1024u*1024u)throw std::invalid_argument("filter file must be readable and 1..4 MiB");
@@ -19,6 +19,7 @@ inline ImportedApiFilters loadApiFilters(const std::filesystem::path& path) {
     std::string data(static_cast<std::size_t>(size),'\0');
     if(!file.read(data.data(),static_cast<std::streamsize>(data.size())) || file.peek()!=std::char_traits<char>::eof())
         throw std::invalid_argument("filter file changed during read");
+    if (original) *original = data;
     if(data.size()>=3 && data.compare(0,3,"\xef\xbb\xbf")==0)data.erase(0,3);
     JsonLimits limits;limits.maxTotalBytes=4u*1024u*1024u;
     const auto parsed=ParseJson(data,limits);

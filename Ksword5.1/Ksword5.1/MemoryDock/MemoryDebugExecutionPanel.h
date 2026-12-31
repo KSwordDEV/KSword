@@ -17,6 +17,7 @@ class QDialog;
 class QLineEdit;
 class QTableWidget;
 class QPushButton;
+class QTabBar;
 namespace ksword::cooperative { class Session; struct Result; }
 
 namespace ks::ui
@@ -46,11 +47,16 @@ namespace ks::ui
         void showRegisters(); // 用同一规范文档打开共享字段详情。
         void showHvmControls(); // 参数工作区承载断点草稿，当前配置使用独立结果表。
         void updateHvmControls(); // 根据实际停点更新编辑资格，保留未提交草稿。
+        QWidget* createHvmScope(); // 构造原工具带的启动范围草稿，返回共享分段宿主，不操作目标。
+        void updateHvmScopeStatus(const ksword::ark::HvmNoAttachResult& result, bool active); // 输入当前回执及所有权，更新范围事实。
         void submitHvm(KSWORD_ARK_HVM_NOATTACH_REQUEST request); // 冻结身份后后台执行扩展操作。
 
         QComboBox* backend_ = nullptr; // 原生检查、协作 VEH 与虚拟化能力边界。
         QComboBox* thread_ = nullptr; // 原生检查绑定创建时间的线程选择。
         QWidget* threadField_ = nullptr;
+        QTabBar* hvmScope_ = nullptr; // OPEN前选择单线程或进程用户执行门控，活动会话中不可改。
+        QWidget* hvmScopeField_ = nullptr; // 范围标签与共享分段宿主，只在HVM后端显示。
+        QLabel* hvmScopeStatus_ = nullptr; // 分别显示能力、实际范围和全核同步，不从STOPPED推断。
         QWidget* actions_ = nullptr;
         QToolButton* refresh_ = nullptr; // 原生刷新线程或主动连接协作组件。
         QToolButton* capture_ = nullptr; // 原生临时暂停读取现场。
@@ -85,6 +91,7 @@ namespace ks::ui
         bool connected_ = false; // 协作握手成功，不能由端点存在推断。
         bool stopped_ = false; // 协作后端最新响应证实当前停止。
         bool hvmAvailable_ = false; // 驱动只读查询证实具备实验执行能力。
+        bool hvmResponseValid_ = false; // 最近一次传输确实给出本会话响应；通信失败后不能沿用旧同步位。
         bool hvmOwnershipUncertain_ = false; // OPEN 回执丢失时先恢复身份，不能放弃潜在自有常驻。
         int fastPollBudget_ = 0; // 新暂停/单步短时加快回执查询，长期等待恢复低频，避免常驻忙轮询。
         KSWORD_ARK_HVM_NOATTACH_RESPONSE hvmResponse_{}; // 最近经协议核验的会话文档。

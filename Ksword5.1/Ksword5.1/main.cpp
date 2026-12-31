@@ -5,6 +5,7 @@
 #include "UI/PerfTrace.h"
 #include "UI/FloatingScrollbars.h"
 #include "MainWindow.h"
+#include "ActionAnalyze/ActionAnalyzeLogicHost.h"
 
 #include <QtCore/QByteArray>
 #include <QtCore/QCoreApplication>
@@ -1423,6 +1424,12 @@ int main(int argc, char* argv[])
     if (const auto registrationResult = ks::autostart::RunTaskRegistrationIfRequested())
     {
         return *registrationResult;
+    }
+
+    // 纯R3逻辑入口在环境清理之后、救援、启动设置、实例激活、提权及MainWindow/SCM初始化之前运行。
+    if (const auto logicHostResult = ks::action_analyze::RunActionAnalyzeLogicHostIfRequested(argc, argv))
+    {
+        return *logicHostResult;
     }
 
     if (const auto result = ks::recall::runProbeIfRequested(argc, argv)) return *result;

@@ -568,6 +568,7 @@ void ProcessDetailPage::RequestThreadFilter(bool rebuildRows) {
                 }
                 SetPageStatus(TabIndex::Threads, ThreadStatus, status);
             }
+            SelectRequestedThreadInstance();
         });
 }
 
@@ -971,7 +972,29 @@ void ProcessDetailPage::TerminateSelectedThreadByR0() {
         });
 }
 
-void ProcessDetailPage::ShowSelectedThreadSummary() {
+void ProcessDetailPage::SelectRequestedThreadInstance() {
+    if (!requestedThreadId_) return;
+    const auto& threads = ThreadEntries();
+    const auto found = std::find_if(threads.begin(), threads.end(), [this](const auto& thread) {
+        return thread.ownerProcessId == processId_ && thread.threadId == requestedThreadId_ &&
+            thread.identityKnown && thread.creationTime100ns == requestedThreadCreation_;
+    });
+    if (found == threads.end()) {
+        SetControlText(TabIndex::Threads, ThreadRuntimeOutput, archivedThreadDetails_ +
+            L"\r\n\r\n[现场核验]\r\n该强线程实例尚未在当前快照中核验；可能已退出、被复用或读取失败。历史字段保持归档值。");
+        return;
+    }
+    const auto index = static_cast<std::size_t>(found - threads.begin());
+    const auto visible = std::find(threadVisibleIndexes_.begin(), threadVisibleIndexes_.end(), index);
+    if (visible == threadVisibleIndexes_.end()) return;
+    HWND list = Control(TabIndex::Threads, ThreadList);
+    ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+    ListView_SetItemState(list, static_cast<int>(visible - threadVisibleIndexes_.begin()),
+        LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    ShowSelectedThreadSummary(false);
+}
+
+void ProcessDetailPage::ShowSelectedThreadSummary(bool popup) {
     HWND list = Control(TabIndex::Threads, ThreadList);
     std::size_t index = 0;
     const auto& threads = ThreadEntries();
@@ -983,8 +1006,12 @@ void ProcessDetailPage::ShowSelectedThreadSummary() {
 
     const ProcessThreadInfo& thread = threads[index];
     std::wostringstream detail;
-    detail << L"[Thread Runtime Detail]\r\n"
+    if (thread.threadId == requestedThreadId_ && thread.creationTime100ns == requestedThreadCreation_)
+        detail << archivedThreadDetails_ << L"\r\n\r\n";
+    detail << L"[现场线程快照 / Thread Runtime Detail]\r\n"
            << L"TID/PID: " << thread.threadId << L"/" << thread.ownerProcessId << L"\r\n"
+           << L"Process creation: " << expectedCreationTime100ns_ << L"\r\n"
+           << L"Thread creation: " << thread.creationTime100ns << L"\r\n"
            << L"State: " << (thread.statusText.empty() ? L"-" : thread.statusText) << L"\r\n"
            << L"Priority: " << thread.basePriority << L" (Delta " << thread.deltaPriority << L")\r\n"
            << L"Context switches: Unavailable\r\n"
@@ -997,7 +1024,7 @@ void ProcessDetailPage::ShowSelectedThreadSummary() {
            << L"当前快照没有调用栈帧数据，调用栈功能暂不可用。";
     const std::wstring detailText = detail.str();
     SetControlText(TabIndex::Threads, ThreadRuntimeOutput, detailText);
-    ::MessageBoxW(hwnd_, detailText.c_str(), L"线程详细信息", MB_OK | MB_ICONINFORMATION);
+    if (popup) ::MessageBoxW(hwnd_, detailText.c_str(), L"线程详细信息", MB_OK | MB_ICONINFORMATION);
     SetPageStatus(
         TabIndex::Threads,
         ThreadStatus,

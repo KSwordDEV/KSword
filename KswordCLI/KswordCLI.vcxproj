@@ -180,13 +180,499 @@
     <ClInclude Include="..\shared\driver\KswordArkManagedNetworkIoctl.h" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="CommandRegistry.cpp" />
+    <ClCompile Include="CommandRegistry.cpp">
+      <PreprocessorDefinitions>KSWORD_CLI_ENABLE_ACTION_ANALYZE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="R3NetworkConnections.cpp" />
     <ClCompile Include="..\shared\usermode\backend\network\Connections.cpp" />
     <ClCompile Include="..\shared\usermode\backend\network\NetworkSupport.cpp" />
     <ClInclude Include="CommandRegistry.h" />
     <ClInclude Include="..\shared\usermode\backend\network\Connections.h" />
     <ClInclude Include="..\shared\usermode\backend\network\NetworkSupport.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="ActionAnalyze\Cli\Commands.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ApiMonitorEvidenceCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ApiCoverageReplay.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ApiTargetCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ApiTargetRequestCodec.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ApiCaptureProgress.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\LaunchedTargetStdio.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\LiveSessionApi.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\AttachedApiCaptureCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ApiRuleReplayCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ApplicationExceptionCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\NetworkCaptureCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\NetworkTrafficCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Rules\BehaviorPresets.cpp" />
+    <ClCompile Include="ActionAnalyze\Rules\SourceRules.cpp" />
+    <ClCompile Include="ActionAnalyze\Rules\SourceRuleRelease.cpp" />
+    <ClInclude Include="ActionAnalyze\Rules\SourceRuleRelease.h" />
+    <ClCompile Include="ActionAnalyze\Rules\SandboxBehaviorRules.cpp" />
+    <ClInclude Include="ActionAnalyze\Rules\SandboxBehaviorRules.h" />
+    <ClInclude Include="ActionAnalyze\Rules\SourceRules.h" />
+    <ClCompile Include="ActionAnalyze\Rules\SandboxBehaviorMatch.cpp" />
+    <ClCompile Include="ActionAnalyze\Rules\SandboxBehaviorRuleValues.cpp" />
+    <ClInclude Include="ActionAnalyze\Rules\SandboxBehaviorRulesInternal.h" />
+    <ClCompile Include="ActionAnalyze\Rules\SandboxEventProjection.cpp" />
+    <ClInclude Include="ActionAnalyze\Rules\SandboxEventProjection.h" />
+    <ClCompile Include="ActionAnalyze\Rules\RuleExpression.cpp" />
+    <ClCompile Include="ActionAnalyze\Rules\BoundedRegex.cpp" />
+    <ClInclude Include="ActionAnalyze\Rules\BoundedRegex.h" />
+    <ClInclude Include="ActionAnalyze\Rules\RegexPredicate.h" />
+    <ClInclude Include="ActionAnalyze\Rules\TextCollection.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStopStackTextViews.h" />
+    <ClCompile Include="ActionAnalyze\Rules\ExpressionVariables.cpp" />
+    <ClCompile Include="ActionAnalyze\Rules\RuleVariableCatalog.cpp" />
+    <ClCompile Include="ActionAnalyze\Rules\NumericOperations.cpp" />
+    <ClCompile Include="ActionAnalyze\Rules\BehaviorPresetFields.cpp" />
+    <ClCompile Include="ActionAnalyze\Rules\ApiBehaviorObservation.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\MemoryWatch.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\DirtyMemoryCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\BreakpointCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ProcessGroupCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ExecutionGroupCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ExecutionGroupProtocol.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ExecutionGroupReport.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\OwnedExecutionGroup.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\OwnedDataWatchSession.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\SuspendedImageLaunch.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\OwnedDataWatchSessionArchive.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ProcessGroupMemoryArchive.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\ProcessGroupMemorySnapshot.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\OwnedProcessGroup.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\OwnedNetworkIsolation.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\BreakpointStepProtocol.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\BreakpointFollowProtocol.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\BreakpointRangeProtocol.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\BreakpointPauseProtocol.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\NativeExecutionJournal.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ImageWriteMonitor.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeImageWriteMonitor.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\NativeSessionApiCapture.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\NativeStopMemoryJournal.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\NativeExecutionCommand.cpp" />
+    <ClCompile Include="..\shared\evidence\ApiNativeExecutionProjection.cpp" />
+    <ClCompile Include="..\shared\evidence\ApiNativeProcessCreateProjection.cpp" />
+    <ClCompile Include="..\shared\evidence\ApiCallbackEntryProjection.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeExceptionArchive.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\NativeSectionMapCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\KernelThreadNotifyCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\KernelObjectHandleCommand.cpp"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="ActionAnalyze\Project\ProjectNativeExecution.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\NativeImageWriteProtectionDocument.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeImageWriteProtection.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectNativeException.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\NativeImageEntryFailureDocument.cpp" />
+    <ClInclude Include="ActionAnalyze\Project\NativeImageEntryFailureDocument.h" />
+    <ClCompile Include="ActionAnalyze\Project\ExecutionGroupArchive.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\SampleImageDefinition.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\NativeTransferAssociation.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\PrivateExecutionCandidates.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\PrivateExecutionCandidateCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\NativeSectionMapAssociation.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\NativeExecutionMemory.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\PassiveImageContent.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\ImageMemoryIntegrity.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\ImageHeaderDifference.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\PassiveImageBehaviorRules.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\StackBehaviorAnalysis.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\NativeExceptionContextAnalysis.cpp" />
+    <ClInclude Include="ActionAnalyze\Detection\NativeExceptionContextAnalysis.h" />
+    <ClCompile Include="ActionAnalyze\Detection\ProtectionEventProjection.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\ProcessMitigationEvent.cpp" />
+    <ClInclude Include="ActionAnalyze\Detection\ProcessMitigationEvent.h" />
+    <ClCompile Include="ActionAnalyze\Rules\ProcessMitigationRules.cpp" />
+    <ClInclude Include="ActionAnalyze\Rules\ProcessMitigationRules.h" />
+    <ClCompile Include="ActionAnalyze\Detection\StackBehaviorRules.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeDebugOwner.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeExceptionQueue.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeDeferredExecution.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeColdExecutionAdmission.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeStackInstructionFacts.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeImageWriteDecoder.cpp" />
+    <ClInclude Include="ActionAnalyze\Control\NativeImageWriteDecoder.h" />
+    <ClCompile Include="ActionAnalyze\Control\NativeStackInstructionEffects.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeStackVectorWriteEffects.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeStackStringWrite.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeStackStringLedger.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeStackStringWriteCapture.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeStackStringProjection.cpp" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStackStringWrite.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStackStringWriteCapture.h" />
+    <ClInclude Include="..\shared\evidence\NativeStackStringProjection.h" />
+    <ClCompile Include="ActionAnalyze\Control\NativeStackInstructionCapture.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeStackRuntimeFacts.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeStepRuntimeStackFacts.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeStackInstructionProjection.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeStackInstructionEffectsProjection.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeStackInstructionReplay.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectNativeStackInstruction.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeStackInstructionArchive.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeStackHistoricalProjection.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeExceptionStack.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeStopStack.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\ApiStackSymbols.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeStepRuntime.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativePrivateExecutionSite.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeExplicitMemorySite.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativePrivateExecutionPage.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativePrivateExecutionPageCow.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativePrivateExecutionPageContent.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeMappingAdmissionLedger.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeImageWriteInstruction.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeImageStringWriteInstruction.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeImageStringWriteTransaction.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeDebugAdmission.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeWriteExecutionTransition.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\OwnedBreakpointGroup.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeBreakpointImage.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeBreakpointImageIdentity.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeExecutionEvidence.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\CooperativeBreakpointGate.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\StopLedger.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\InjectionDiscovery.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\InjectionTelemetry.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\InjectionSurveyProjection.cpp" />
+    <ClCompile Include="..\shared\evidence\ObjectIdentity.cpp" />
+    <ClCompile Include="ActionAnalyze\Memory\PassiveDirtyMemory.cpp" />
+    <ClCompile Include="ActionAnalyze\Memory\SelectedMemorySnapshot.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectMemorySnapshot.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\MemorySnapshotReader.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ArchivedSourceRuleAnalysis.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\FileArtifactArchive.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\FileArtifactCapture.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\FileArtifactCodec.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\FileArtifactExport.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\FileArtifactWriter.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProcessImageIntegrityScan.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProcessImageFollowScan.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\MemorySnapshotCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ImageMemoryIntegrityCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ImageProcessScanCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ImageMappedReference.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\FileArtifactCommand.cpp" />
+    <ClCompile Include="ActionAnalyze\Memory\PassiveThreadObservation.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\LiveSession.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\PassiveApiCapture.cpp" />
+    <ClCompile Include="..\shared\evidence\PassiveApiArchiveTail.cpp" />
+    <ClCompile Include="..\shared\evidence\PassiveApiSourceDiagnosis.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\ArchivedEvidenceGraph.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\ApiTransferChain.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\EvidenceRelationTree.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\CrossProcessEvidenceGraph.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\Controller.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ProjectCommands.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\FullHistoryRuleTraversal.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ProjectSampleNotes.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ApiMemoryLifecycleProjection.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\ArchivedCapture.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\Protocol.cpp" />
+    <ClCompile Include="ActionAnalyze\Cli\Transport.cpp" />
+    <ClInclude Include="ActionAnalyze\Cli\Commands.h" />
+    <ClInclude Include="ActionAnalyze\Cli\MemoryWatch.h" />
+    <ClInclude Include="ActionAnalyze\Cli\DirtyMemoryCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\BreakpointCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ProcessGroupCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ExecutionGroupCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ExecutionGroupProtocol.h" />
+    <ClInclude Include="ActionAnalyze\Control\OwnedExecutionGroup.h" />
+    <ClInclude Include="ActionAnalyze\Control\OwnedDataWatchSession.h" />
+    <ClInclude Include="ActionAnalyze\Control\SuspendedImageLaunch.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ProcessGroupMemoryArchive.h" />
+    <ClInclude Include="ActionAnalyze\Control\ProcessGroupMemorySnapshot.h" />
+    <ClInclude Include="ActionAnalyze\Control\OwnedProcessGroup.h" />
+    <ClInclude Include="ActionAnalyze\Control\OwnedNetworkIsolation.h" />
+    <ClInclude Include="ActionAnalyze\Cli\BreakpointStepProtocol.h" />
+    <ClInclude Include="ActionAnalyze\Cli\BreakpointFollowProtocol.h" />
+    <ClInclude Include="ActionAnalyze\Cli\BreakpointRangeProtocol.h" />
+    <ClInclude Include="ActionAnalyze\Cli\BreakpointPauseProtocol.h" />
+    <ClInclude Include="ActionAnalyze\Cli\NativeExecutionJournal.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ImageWriteMonitor.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeImageWriteMonitor.h" />
+    <ClInclude Include="ActionAnalyze\Cli\NativeSessionApiCapture.h" />
+    <ClInclude Include="ActionAnalyze\Cli\NativeStopMemoryJournal.h" />
+    <ClInclude Include="ActionAnalyze\Cli\NativeExecutionCommand.h" />
+    <ClInclude Include="..\shared\evidence\ApiNativeExecutionProjection.h" />
+    <ClInclude Include="..\shared\evidence\ExceptionCallPeriod.h" />
+    <ClInclude Include="..\shared\evidence\ApiCallbackEntryProjection.h" />
+    <ClInclude Include="..\shared\evidence\ApiCallbackEntryFields.h" />
+    <ClInclude Include="..\shared\evidence\NativeExceptionArchive.h" />
+    <ClInclude Include="ActionAnalyze\Cli\NativeSectionMapCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\KernelThreadNotifyCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\KernelObjectHandleCommand.h" />
+    <ClInclude Include="ActionAnalyze\Project\KernelObjectObservation.h" />
+    <ClInclude Include="..\shared\driver\KswordArkObjectHandleIoctl.h" />
+    <ClInclude Include="..\shared\driver\KswordArkObjectHandleValidation.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectNativeExecution.h" />
+    <ClInclude Include="ActionAnalyze\Project\NativeImageWriteProtectionDocument.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeImageWriteProtection.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectNativeException.h" />
+    <ClInclude Include="ActionAnalyze\Project\NativeExceptionUnwindDocument.h" />
+    <ClInclude Include="ActionAnalyze\Project\CapturedProcessImage.h" />
+    <ClInclude Include="..\shared\evidence\CapturedProcessImage.h" />
+    <ClInclude Include="ActionAnalyze\Project\ExecutionGroupArchive.h" />
+    <ClInclude Include="ActionAnalyze\Project\SampleImageDefinition.h" />
+    <ClInclude Include="ActionAnalyze\Detection\NativeTransferAssociation.h" />
+    <ClInclude Include="ActionAnalyze\Detection\PrivateExecutionCandidates.h" />
+    <ClInclude Include="ActionAnalyze\Cli\PrivateExecutionCandidateCommand.h" />
+    <ClInclude Include="ActionAnalyze\Detection\NativeSectionMapAssociation.h" />
+    <ClInclude Include="ActionAnalyze\Detection\NativeExecutionMemory.h" />
+    <ClInclude Include="ActionAnalyze\Detection\PassiveImageContent.h" />
+    <ClInclude Include="ActionAnalyze\Detection\ImageMemoryIntegrity.h" />
+    <ClInclude Include="ActionAnalyze\Detection\ImageRuleOverlap.h" />
+    <ClInclude Include="ActionAnalyze\Detection\ImageHeaderDifference.h" />
+    <ClInclude Include="ActionAnalyze\Detection\PassiveImageBehaviorRules.h" />
+    <ClInclude Include="ActionAnalyze\Detection\StackBehaviorAnalysis.h" />
+    <ClInclude Include="ActionAnalyze\Detection\ProtectionEventProjection.h" />
+    <ClInclude Include="ActionAnalyze\Detection\StackBehaviorRules.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeDebugOwner.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeExceptionQueue.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeDeferredExecution.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeColdExecutionAdmission.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeColdExecutionTypes.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStackInstructionFacts.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStackInstructionEffects.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStackVectorWriteEffects.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStackInstructionCapture.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStackRuntimeFacts.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStackInstructionRecords.h" />
+    <ClInclude Include="..\shared\evidence\NativeStackInstructionProjection.h" />
+    <ClInclude Include="..\shared\evidence\NativeStackInstructionEffectsProjection.h" />
+    <ClInclude Include="..\shared\evidence\NativeStackInstructionReplay.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectNativeStackInstruction.h" />
+    <ClInclude Include="..\shared\evidence\NativeStackInstructionArchive.h" />
+    <ClInclude Include="..\shared\evidence\NativeStackHistoricalProjection.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeExceptionStack.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeWow64StackProbe.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStopStack.h" />
+    <ClInclude Include="ActionAnalyze\Control\ApiStackSymbols.h" />
+    <ClInclude Include="..\shared\evidence\ApiStackNames.h" />
+    <ClInclude Include="R3StackWalk.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStopCondition.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStep.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStepRuntime.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativePrivateExecutionSite.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeExplicitMemorySite.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativePrivateExecutionPage.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeMappingAdmissionLedger.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeImageWriteInstruction.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeImageStringWriteInstruction.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeImageStringWriteTransaction.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeDebugAdmission.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeDebugHelperThreads.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeWriteExecutionTransition.h" />
+    <ClInclude Include="ActionAnalyze\Control\OwnedBreakpointGroup.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeBreakpointImage.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeBreakpointImageIdentity.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeExecutionEvidence.h" />
+    <ClInclude Include="ActionAnalyze\Control\CooperativeBreakpointGate.h" />
+    <ClInclude Include="ActionAnalyze\Control\StopLedger.h" />
+    <ClInclude Include="ActionAnalyze\Detection\InjectionDiscovery.h" />
+    <ClInclude Include="ActionAnalyze\Detection\InjectionTelemetry.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ApiMonitorEvidenceCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ApiCoverageReplay.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ApiTargetCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ApiTargetRequestCodec.h" />
+    <ClInclude Include="ActionAnalyze\Project\ApiTargetImageSite.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ApiCaptureProgress.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ApiCaptureProgressProjection.h" />
+    <ClInclude Include="ActionAnalyze\Cli\LaunchedTargetStdio.h" />
+    <ClInclude Include="ActionAnalyze\Cli\LiveSessionApi.h" />
+    <ClInclude Include="ActionAnalyze\Cli\AttachedApiCaptureCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ApiRuleReplayCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ApplicationExceptionCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\NetworkCaptureCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\NetworkTrafficCommand.h" />
+    <ClInclude Include="ActionAnalyze\Rules\BehaviorPresets.h" />
+    <ClInclude Include="ActionAnalyze\Rules\RuleExpression.h" />
+    <ClInclude Include="ActionAnalyze\Rules\ExpressionVariables.h" />
+    <ClInclude Include="ActionAnalyze\Rules\RuleVariableCatalog.h" />
+    <ClInclude Include="ActionAnalyze\Rules\NumericOperations.h" />
+    <ClInclude Include="ActionAnalyze\Rules\BehaviorPresetFields.h" />
+    <ClInclude Include="ActionAnalyze\Rules\ApiBehaviorObservation.h" />
+    <ClInclude Include="..\shared\evidence\ApiMonitorClue.h" />
+    <ClInclude Include="ActionAnalyze\Detection\InjectionSurveyProjection.h" />
+    <ClInclude Include="..\shared\evidence\ObjectIdentity.h" />
+    <ClInclude Include="ActionAnalyze\Memory\PassiveDirtyMemory.h" />
+    <ClInclude Include="ActionAnalyze\Memory\SelectedMemorySnapshot.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectMemorySnapshot.h" />
+    <ClInclude Include="ActionAnalyze\Project\MemorySnapshotReader.h" />
+    <ClInclude Include="ActionAnalyze\Project\MemorySnapshotDigest.h" />
+    <ClInclude Include="ActionAnalyze\Project\ArchivedSourceRuleAnalysis.h" />
+    <ClInclude Include="ActionAnalyze\Project\FileArtifact.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProcessImageIntegrityScan.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProcessImageFollowScan.h" />
+    <ClInclude Include="ActionAnalyze\Project\FileArtifactInternal.h" />
+    <ClInclude Include="ActionAnalyze\Cli\MemorySnapshotCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ImageMemoryIntegrityCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ImageProcessScanCommand.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ImageMappedReference.h" />
+    <ClInclude Include="ActionAnalyze\Cli\FileArtifactCommand.h" />
+    <ClInclude Include="ActionAnalyze\Memory\PassiveThreadObservation.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ThreadObservationJson.h" />
+    <ClInclude Include="ActionAnalyze\Cli\LiveSession.h" />
+    <ClInclude Include="ActionAnalyze\Cli\PassiveApiCapture.h" />
+    <ClInclude Include="..\shared\evidence\PassiveApiArchiveTail.h" />
+    <ClInclude Include="..\shared\evidence\PassiveApiSourceDiagnosis.h" />
+    <ClInclude Include="ActionAnalyze\Detection\ArchivedEvidenceGraph.h" />
+    <ClInclude Include="ActionAnalyze\Detection\ApiTransferChain.h" />
+    <ClInclude Include="..\shared\evidence\ApiInjectionFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiWriteMappingFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiWriteContentFields.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ApiWriteMappingProjection.h" />
+    <ClCompile Include="ActionAnalyze\Cli\ApiWriteMappingProjection.cpp" />
+    <ClInclude Include="..\shared\evidence\ApiApcFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiContextFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiThreadResumeFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiWindowHookFields.h" />
+    <ClInclude Include="..\shared\ApiWindowHookModule.h" />
+    <ClInclude Include="..\shared\evidence\ApiProcessCreateFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiNativeProcessCreateFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiNativeProcessCreateProjection.h" />
+    <ClInclude Include="..\shared\evidence\ApiSectionMapFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiSectionMapReturnFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiSectionMapProjection.h" />
+    <ClInclude Include="..\shared\evidence\ApiMemoryLifecycleFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiMemoryReadFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiMemoryReadDocument.h" />
+    <ClInclude Include="..\shared\evidence\ApiContextReadFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiContextReadDocument.h" />
+    <ClInclude Include="..\shared\evidence\ApiThreadSuspendFields.h" />
+    <ClInclude Include="..\shared\evidence\ApiThreadSuspendDocument.h" />
+    <ClInclude Include="..\shared\evidence\ApiMemoryLifecycleDocument.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ApiMemoryLifecycleProjection.h" />
+    <ClInclude Include="ActionAnalyze\Detection\EvidenceRelationTree.h" />
+    <ClInclude Include="ActionAnalyze\Detection\CrossProcessEvidenceGraph.h" />
+    <ClInclude Include="ActionAnalyze\Cli\Controller.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ProjectCommands.h" />
+    <ClInclude Include="ActionAnalyze\Cli\FullHistoryRuleTraversal.h" />
+    <ClInclude Include="ActionAnalyze\Cli\ArchivedCapture.h" />
+    <ClInclude Include="ActionAnalyze\Cli\Protocol.h" />
+    <ClInclude Include="ActionAnalyze\Cli\Transport.h" />
+  </ItemGroup>
+  <ItemGroup Label="ActionAnalyze Archive">
+    <ClCompile Include="ActionAnalyze\Archive\RawEvidenceArchive.cpp" />
+    <ClCompile Include="ActionAnalyze\Archive\NetworkEvidenceArchive.cpp" />
+    <ClCompile Include="ActionAnalyze\Archive\SegmentBodies.cpp" />
+    <ClCompile Include="ActionAnalyze\Archive\SegmentFormat.cpp" />
+    <ClCompile Include="ActionAnalyze\Archive\SegmentInspection.cpp" />
+    <ClCompile Include="ActionAnalyze\Archive\SegmentReader.cpp" />
+    <ClCompile Include="ActionAnalyze\Archive\SegmentWriter.cpp" />
+    <ClInclude Include="ActionAnalyze\Archive\SegmentFormat.h" />
+    <ClInclude Include="ActionAnalyze\Archive\RawEvidenceArchive.h" />
+    <ClInclude Include="ActionAnalyze\Archive\NetworkEvidenceArchive.h" />
+    <ClInclude Include="ActionAnalyze\Archive\SegmentBodies.h" />
+    <ClInclude Include="ActionAnalyze\Archive\SegmentInspection.h" />
+    <ClInclude Include="ActionAnalyze\Archive\SegmentReader.h" />
+    <ClInclude Include="ActionAnalyze\Archive\SegmentWire.h" />
+    <ClInclude Include="ActionAnalyze\Archive\SegmentWriter.h" />
+  </ItemGroup>
+  <ItemGroup Label="ActionAnalyze Rules">
+    <ClCompile Include="ActionAnalyze\Rules\AnalysisRun.cpp" />
+    <ClCompile Include="ActionAnalyze\Rules\FilterAst.cpp" />
+    <ClInclude Include="ActionAnalyze\Rules\AnalysisRun.h" />
+    <ClInclude Include="ActionAnalyze\Rules\FilterAst.h" />
+  </ItemGroup>
+  <ItemGroup Label="ActionAnalyze Project">
+    <ClCompile Include="ActionAnalyze\Project\ProjectArchive.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectDocument.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectLock.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectRawEvidence.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectApiClueArchive.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\CooperativeApiCapture.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ApiTransferHandoff.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ApiSectionAliasObjects.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ApiSectionReferenceReceiver.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ApiSectionReferenceHistory.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\SectionViewContinuity.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\SectionViewContinuityReplay.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\SectionViewInvalidation.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ApiTransferEvidence.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ApiCallbackEntryAdmission.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ApiNativeProcessCreateAdmission.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ApiTransferAgentCapture.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ApiExplicitTargets.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ThreadControl.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\AttachedApiCapture.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\LaunchedApiCapture.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\NativeBoundApiCapture.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectEtwCheckpoint.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectEtwEvidence.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectEtwStream.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\CaptureTargetScope.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectApiCheckpoint.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ArchivedProcessCreationHistory.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectApiCoverage.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectCallbackEvidence.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectProcessCreateEvidence.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectProcessStartCorrelationCapture.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectProcessStartCorrelationReplay.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectProcessStartDriver.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\KernelThreadSource.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\KernelThreadGate.cpp"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="ActionAnalyze\Project\KernelThreadSourceArchive.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\KernelThreadObservationRead.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\KernelThreadObservationCapture.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\KernelObjectObservationArchive.cpp"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="ActionAnalyze\Project\KernelObjectObservationCapture.cpp"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="ActionAnalyze\Project\KernelObjectObservationProjection.cpp"><TreatWarningAsError>true</TreatWarningAsError></ClCompile>
+    <ClCompile Include="ActionAnalyze\Project\ProjectNetworkEvidence.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectNetworkRead.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\NetworkTrafficCapture.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\NetworkTrafficRead.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectStorage.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\SampleCatalog.cpp" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectDocument.h" />
+    <ClInclude Include="..\shared\evidence\ActionAnalyzeEtwProvider.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectLock.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectRawEvidence.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectRawContinuation.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectApiClueArchive.h" />
+    <ClInclude Include="ActionAnalyze\Project\CooperativeApiCapture.h" />
+    <ClInclude Include="ActionAnalyze\Project\CooperativeApiRuleReplay.h" />
+    <ClInclude Include="ActionAnalyze\Project\ApiTransferHandoff.h" />
+    <ClInclude Include="ActionAnalyze\Project\ApiSectionAliasObjects.h" />
+    <ClInclude Include="ActionAnalyze\Project\ApiSectionReferenceReceiver.h" />
+    <ClInclude Include="ActionAnalyze\Project\ApiSectionReferenceHistory.h" />
+    <ClInclude Include="ActionAnalyze\Detection\SectionViewContinuity.h" />
+    <ClInclude Include="ActionAnalyze\Detection\SectionViewContinuityReplay.h" />
+    <ClInclude Include="ActionAnalyze\Detection\SectionViewInvalidation.h" />
+    <ClInclude Include="ActionAnalyze\Project\ApiSectionReferencePresentation.h" />
+    <ClInclude Include="..\shared\ApiSectionReferenceProtocol.h" />
+    <ClInclude Include="..\shared\ApiSectionReferenceNative.h" />
+    <ClInclude Include="ActionAnalyze\Project\ApiTransferEvidence.h" />
+    <ClInclude Include="ActionAnalyze\Project\ApiCallbackEntryAdmission.h" />
+    <ClInclude Include="ActionAnalyze\Project\ApiNativeProcessCreateAdmission.h" />
+    <ClInclude Include="ActionAnalyze\Project\ApiTransferControl.h" />
+    <ClInclude Include="ActionAnalyze\Project\ApiTransferAgentCapture.h" />
+    <ClInclude Include="ActionAnalyze\Project\ApiExplicitTargets.h" />
+    <ClInclude Include="ActionAnalyze\Project\KernelThreadSource.h" />
+    <ClInclude Include="ActionAnalyze\Project\KernelThreadGate.h" />
+    <ClInclude Include="..\shared\driver\KswordArkThreadGateIoctl.h" />
+    <ClInclude Include="ActionAnalyze\Project\KernelThreadObservation.h" />
+    <ClInclude Include="ActionAnalyze\Project\ThreadControl.h" />
+    <ClInclude Include="ActionAnalyze\Project\ApiTargetAdmission.h" />
+    <ClInclude Include="..\shared\ApiTransferHandoffProtocol.h" />
+    <ClInclude Include="ActionAnalyze\Project\AttachedApiCapture.h" />
+    <ClInclude Include="ActionAnalyze\Project\LaunchedApiCapture.h" />
+    <ClInclude Include="ActionAnalyze\Project\NativeBoundApiCapture.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectEtwCheckpoint.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectEtwEvidence.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectEtwStream.h" />
+    <ClInclude Include="ActionAnalyze\Project\CaptureTargetScope.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectApiCheckpoint.h" />
+    <ClInclude Include="ActionAnalyze\Project\ArchivedProcessCreationHistory.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectApiCoverage.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectCallbackEvidence.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectProcessCreateEvidence.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectProcessStartCorrelation.h" />
+    <ClInclude Include="..\shared\driver\KswordArkProcessCreateFactValidation.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectNetworkEvidence.h" />
+    <ClInclude Include="ActionAnalyze\Project\NetworkTrafficCapture.h" />
+    <ClInclude Include="ActionAnalyze\Project\NetworkTrafficRead.h" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectStorage.h" />
+    <ClInclude Include="ActionAnalyze\Project\SampleCatalog.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
@@ -425,6 +911,7 @@
     <ClInclude Include="..\shared\driver\KswordArkModuleIoctl.h" />
     <ClInclude Include="..\shared\usermode\backend\file\FileMetadata.h" />
     <ClCompile Include="..\shared\usermode\backend\network\NetworkPolicy.cpp" />
+    <ClCompile Include="..\Ksword5.1\Ksword5.1\ksword\network\network_format_tools.cpp" />
     <ClCompile Include="..\shared\usermode\backend\network\FirewallOperations.cpp" />
     <ClInclude Include="..\shared\usermode\backend\network\FirewallOperations.h" />
     <ClCompile Include="..\Ksword5.1\Ksword5.1\ArkDriverClient\ArkDriverNetworkPolicy.cpp" />
@@ -539,9 +1026,28 @@
   <ItemGroup>
     <ClCompile Include="R3MonitorEtw.cpp" />
     <ClCompile Include="..\shared\usermode\backend\monitor\EtwSessionController.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\monitor\EtwRecordReplay.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\monitor\EtwKernelEventFacts.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\monitor\EtwKernelLifecycleDecode.cpp" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\EtwKernelLifecycleDecode.h" />
+    <ClCompile Include="..\shared\usermode\backend\monitor\EtwKernelAttribution.cpp" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\EtwKernelAttribution.h" />
+    <ClCompile Include="ActionAnalyze\Project\ProjectEtwKernelAttribution.cpp" />
+    <ClInclude Include="ActionAnalyze\Project\ProjectEtwKernelAttribution.h" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\EtwKernelEventFacts.h" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\EtwRecordReplay.h" />
+    <ClCompile Include="..\shared\usermode\backend\monitor\PassiveEtwSource.cpp" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\PassiveEtwDrainBudget.h" />
+    <ClCompile Include="..\shared\usermode\backend\monitor\KernelNetworkEvidenceProjection.cpp" />
+    <ClCompile Include="..\shared\usermode\backend\monitor\KernelFileEvidenceProjection.cpp" />
     <ClCompile Include="..\shared\usermode\backend\monitor\EtwEventModel.cpp" />
     <ClCompile Include="..\shared\usermode\backend\monitor\EtwFilterModel.cpp" />
     <ClInclude Include="..\shared\usermode\backend\monitor\EtwSessionController.h" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\PassiveEtwSource.h" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\EtwTraceProfile.h" />
+    <ClInclude Include="..\shared\evidence\ArchivedEtwContext.h" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\KernelNetworkEvidenceProjection.h" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\KernelFileEvidenceProjection.h" />
     <ClInclude Include="..\shared\usermode\backend\monitor\EtwEventModel.h" />
     <ClInclude Include="..\shared\usermode\backend\monitor\EtwFilterModel.h" />
   </ItemGroup>
@@ -702,6 +1208,8 @@
     <ClInclude Include="..\shared\ApiMonitorCliView.h" />
     <ClInclude Include="ApiMonitorSignatureCatalog.h" />
     <ClInclude Include="ApiMonitorFilterImport.h" />
+    <ClInclude Include="MonitorFilterFile.h" />
+    <ClInclude Include="..\shared\usermode\backend\monitor\TrafficFilter.h" />
   </ItemGroup>
   <ItemGroup Condition="'$(Platform)'=='x64'">
     <ProjectReference Include="..\APIMonitor_x64\APIMonitor_x64.vcxproj">
@@ -719,20 +1227,97 @@
   <ItemGroup>
     <ClCompile Include="R0ProcessTokenCopy.cpp" />
   </ItemGroup>
+  <Import Project="..\shared\usermode\ThreadLayoutPack.targets" />
+  <!-- 所有 CLI 配置均使用同一原始规则文件，包含单独构建的 Win32 目标。 -->
+  <Target Name="CopyActionAnalyzeApiRules" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\Ksword5.1\Ksword5.1\profiles\action_analyze_api_rules.json"
+          DestinationFolder="$(TargetDir)profiles\" SkipUnchangedFiles="true" />
+  </Target>
+  <!-- 栈规则直接部署同一自有源JSON；加载只在显式会话/目录入口进行。 -->
+  <Target Name="CopyActionAnalyzeStackBehaviorRules" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\tools\action_analyze_rules\stack-behavior-rules.json"
+          DestinationFolder="$(TargetDir)profiles\" SkipUnchangedFiles="true" />
+  </Target>
+  <!-- 读取器修复可显式复用已核准正式包；默认构建仍执行原发布入口。 -->
+  <Target Name="CopyActionAnalyzeSourceRules" AfterTargets="Build" Condition="'$(KswordPreserveSourceRuleRelease)' != 'true'">
+    <!-- 冻结研究IR不能整包发行；只部署生成器核准的默认包及其完整资料。 -->
+    <Exec Command="python -B &quot;$(MSBuildProjectDirectory)\..\tools\action_analyze_rules\rule_sources\release_sources.py&quot; --profiles &quot;$(TargetDir)profiles&quot;" />
+  </Target>
   <Target Name="CopyCliLayoutProfiles" AfterTargets="Build" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <PropertyGroup>
       <CliLayoutProfileRoot>$(MSBuildProjectDirectory)\..\Ksword5.1\Ksword5.1\profiles</CliLayoutProfileRoot>
     </PropertyGroup>
-    <ItemGroup>
-      <CliThreadLayoutShard Include="$(CliLayoutProfileRoot)\thread_layouts\*.tsv" />
-      <CliProcessLayoutShard Include="$(CliLayoutProfileRoot)\process_layouts\*.tsv" />
-      <CliThreadLayoutProfile Include="@(CliThreadLayoutShard);$(CliLayoutProfileRoot)\thread_layouts\*.neighbors;$(CliLayoutProfileRoot)\thread_layouts\_versions.index" />
-      <CliProcessLayoutProfile Include="@(CliProcessLayoutShard);$(CliLayoutProfileRoot)\process_layouts\*.neighbors;$(CliLayoutProfileRoot)\process_layouts\_versions.index" />
-    </ItemGroup>
-    <!-- 单独构建 CLI 时也交付与 GUI 相同的布局及版本目录，不允许静默复制空集合。 -->
-    <Error Condition="'@(CliThreadLayoutShard)'=='' Or '@(CliProcessLayoutShard)'==''" Text="Exact kernel structure layout shards are missing from the source checkout." />
-    <Error Condition="!Exists('$(CliLayoutProfileRoot)\thread_layouts\_versions.index') Or !Exists('$(CliLayoutProfileRoot)\process_layouts\_versions.index')" Text="Kernel structure version catalogs are missing from the source checkout." />
-    <Copy SourceFiles="@(CliThreadLayoutProfile)" DestinationFolder="$(TargetDir)profiles\thread_layouts" SkipUnchangedFiles="true" />
-    <Copy SourceFiles="@(CliProcessLayoutProfile)" DestinationFolder="$(TargetDir)profiles\process_layouts" SkipUnchangedFiles="true" />
+    <!-- CLI 单独构建也发布完整 v4；压缩器核验两类源布局及索引，缺失立即失败。 -->
+    <MakeDir Directories="$(TargetDir)profiles" />
+    <Exec Command="python &quot;$(MSBuildProjectDirectory)\..\tools\compress_qt_profile_json.py&quot; --file &quot;$(CliLayoutProfileRoot)\ark_dyndata_pack_v4.json&quot; --out &quot;$(TargetDir)profiles\ark_dyndata_pack_v4.json.qz&quot; --normalize-dyndata-v4" />
   </Target>
+  <ItemGroup>
+    <ClCompile Include="ActionAnalyze\Control\NativeImageStoreEvidence.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\NativeImageStoreDocument.cpp" />
+    <ClInclude Include="ActionAnalyze\Control\NativeImageStoreEvidence.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeImageWriteLayout.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeImageRangeContent.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeImageContentExecution.h" />
+    <ClInclude Include="ActionAnalyze\Project\NativeImageStoreDocument.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="ActionAnalyze\Control\NativeImageLoadEvidence.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\NativeImageLoadDocument.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeProcessMitigations.cpp" />
+    <ClCompile Include="ActionAnalyze\Rules\ApiCallerAnomaly.cpp" />
+    <ClInclude Include="ActionAnalyze\Rules\ApiCallerAnomaly.h" />
+    <ClInclude Include="..\shared\evidence\ApiCallerSnapshot.h" />
+    <ClCompile Include="ActionAnalyze\Project\NativeProcessMitigationDocument.cpp" />
+    <ClInclude Include="ActionAnalyze\Control\NativeProcessMitigations.h" />
+    <ClInclude Include="ActionAnalyze\Project\NativeProcessMitigationDocument.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeImageLoadEvidence.h" />
+    <ClInclude Include="ActionAnalyze\Project\NativeImageLoadDocument.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\shared\evidence\NativeImageLoadArchive.cpp" />
+    <ClInclude Include="..\shared\evidence\NativeImageLoadArchive.h" />
+    <ClCompile Include="ActionAnalyze\Project\ExecutionGroupImageLoadArchive.cpp" />
+    <ClInclude Include="ActionAnalyze\Project\ExecutionGroupImageLoadArchive.h" />
+  </ItemGroup>
+  <!-- P07共享归档消费与内存XCHG实际链接依赖；不改变旧测试入口。 -->
+  <ItemGroup>
+    <ClCompile Include="ActionAnalyze\Control\NativeStackMemoryExchangeEffects.cpp" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStackMemoryExchangeEffects.h" />
+    <ClCompile Include="ActionAnalyze\Project\NativeStorePropagationHistory.cpp" />
+    <ClInclude Include="ActionAnalyze\Project\NativeStorePropagationHistory.h" />
+    <ClCompile Include="ActionAnalyze\Detection\NativeStorePropagation.cpp" />
+    <ClInclude Include="ActionAnalyze\Detection\NativeStorePropagation.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="ActionAnalyze\Detection\NativeImageWriteExecutionAssociation.cpp" />
+    <ClCompile Include="ActionAnalyze\Detection\NativeImageEntryByteComparison.cpp" />
+    <ClInclude Include="ActionAnalyze\Detection\NativeImageEntryByteComparison.h" />
+    <ClInclude Include="ActionAnalyze\Detection\NativeExecutionEntryRead.h" />
+    <ClInclude Include="ActionAnalyze\Detection\NativeImageWriteExecutionAssociation.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="ActionAnalyze\Control\NativeStackSse2Effects.cpp" />
+    <ClCompile Include="..\shared\evidence\NativeStackXmmProjection.cpp" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStackXmmFacts.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStackXmmContext.h" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStackSse2Effects.h" />
+    <ClInclude Include="..\shared\evidence\NativeStackXmmProjection.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="ActionAnalyze\Control\NativeStackSlotObservation.cpp" />
+    <ClCompile Include="ActionAnalyze\Control\NativeStackSlotObservationCapture.cpp" />
+    <ClInclude Include="ActionAnalyze\Control\NativeStackSlotObservation.h" />
+    <ClCompile Include="..\shared\evidence\NativeStackSlotObservationProjection.cpp" />
+    <ClInclude Include="..\shared\evidence\NativeStackSlotObservationProjection.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="ActionAnalyze\Detection\NativeStackSlotContentBehavior.cpp" />
+    <ClInclude Include="ActionAnalyze\Detection\NativeStackSlotContentBehavior.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="ActionAnalyze\Control\NativeImageWriteContinuity.cpp" />
+    <ClCompile Include="ActionAnalyze\Project\NativeImageWriteContinuityDocument.cpp" />
+    <ClInclude Include="ActionAnalyze\Control\NativeImageWriteContinuity.h" />
+    <ClInclude Include="ActionAnalyze\Project\NativeImageWriteContinuityDocument.h" />
+  </ItemGroup>
 </Project>

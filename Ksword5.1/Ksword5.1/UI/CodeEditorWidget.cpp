@@ -61,6 +61,7 @@
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 #include <QStringConverter>
+#include <limits>
 
 #include <algorithm>
 
@@ -922,6 +923,61 @@ void CodeEditorWidget::setPlaceholderText(const QString& placeholder)
     m_editor->setPlaceholderText(ks::i18n::sourceText(m_placeholderSource));
 }
 
+// 外层传入拥有型目录并订阅两个名称信号；不需要findChild或直接操作CodeTextEdit。
+void CodeEditorWidget::setAssistanceSymbols(const QList<CodeEditorSymbol>& symbols)
+{
+    const QPointer<CodeEditorWidget> guard(this); // 辅助通知是排队触发，窗口关闭后禁止访问外壳。
+    m_editor->assistance().setCallbacks([guard](const QString& name) {
+        if (guard && !guard->m_destroying) emit guard->symbolContextChanged(name);
+    }, [guard](const QString& name) {
+        if (guard && !guard->m_destroying) emit guard->definitionRequested(name);
+    });
+    m_editor->setAssistanceSymbols(symbols);
+}
+
+void CodeEditorWidget::insertTextAtCursor(const QString& text)
+{
+    if (m_readOnlyMode) return;
+    const QPointer<CodeEditorWidget> guard(this); // 变量按钮可临时取得焦点，插入前恢复真实编辑器光标位置。
+    m_editor->setFocus(Qt::OtherFocusReason);
+    if (guard) m_editor->insertTextAtCursor(text);
+}
+
+QString CodeEditorWidget::currentSymbol() const
+{
+    return m_editor->currentSymbol(); // 定义展示与光标通知从同一份拥有型目录查询，不复制另一套词法逻辑。
+}
+
+// 外壳只转交预算并拥有提示；控件生命周期结束后排队回调由QPointer拒绝。
+void CodeEditorWidget::setMaximumEditableTextBytes(const qsizetype bytes)
+{
+    m_editor->setMaximumEditableTextBytes(bytes);
+    const QPointer<CodeEditorWidget> guard(this); // 不让核心文本控件回调保活整个业务页面。
+    m_editor->m_textLimitCallback = [guard](const qsizetype maximum)
+    {
+        if (guard && !guard->m_destroying)
+        {
+            guard->setOperationStatus(QStringLiteral("输入未应用：文本最多允许 %1 个 UTF-8 字节，原文已保留。"), {QString::number(maximum)});
+        }
+    };
+}
+
+void CodeEditorWidget::setCSharpEditingEnabled(const bool enabled)
+{
+    if (enabled)
+    {
+        if (!m_csharpEditingEnabled) m_syntaxBeforeCSharp = m_languageCombo->currentIndex();
+        m_csharpEditingEnabled = true;
+        m_languageCombo->setCurrentIndex(static_cast<int>(CodeTextEdit::SyntaxLanguage::CSharp));
+    }
+    else if (m_csharpEditingEnabled)
+    {
+        m_csharpEditingEnabled = false; // 用户手动选了另一语言时保留该选择，否则恢复原先展示语言。
+        if (m_languageCombo->currentIndex() == static_cast<int>(CodeTextEdit::SyntaxLanguage::CSharp))
+            m_languageCombo->setCurrentIndex(m_syntaxBeforeCSharp);
+    }
+}
+
 void CodeEditorWidget::appendRawText(const QString& rawText, const bool autoScroll)
 {
     // 增量追加文档，避免逐行 setPlainText 丢失选择和撤销历史。
@@ -1136,7 +1192,7 @@ void CodeEditorWidget::initializeUi()
     m_languageCombo = new QComboBox(m_toolbarWidget);
     m_languageCombo->setObjectName(QStringLiteral("code_editor_language"));
     m_languageCombo->addItems({QStringLiteral("自动"), QStringLiteral("纯文本"), QStringLiteral("JSON"),
-        QStringLiteral("XML"), QStringLiteral("C/C++"), QStringLiteral("INI"), QStringLiteral("Shell")});
+        QStringLiteral("XML"), QStringLiteral("C/C++"), QStringLiteral("INI"), QStringLiteral("Shell"), QStringLiteral("C#")});
     bindUiToolTip(m_languageCombo, QStringLiteral("语法高亮语言；切换不会改写正文。"));
     m_languageCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_languageCombo->setMinimumContentsLength(5);
@@ -1333,7 +1389,7 @@ void CodeEditorWidget::refreshUiText()
     for (const auto& binding : m_uiToolTips)
         if (binding.first) binding.first->setToolTip(ks::i18n::sourceText(binding.second));
     const QStringList languages{QStringLiteral("自动"), QStringLiteral("纯文本"), QStringLiteral("JSON"),
-        QStringLiteral("XML"), QStringLiteral("C/C++"), QStringLiteral("INI"), QStringLiteral("Shell")};
+        QStringLiteral("XML"), QStringLiteral("C/C++"), QStringLiteral("INI"), QStringLiteral("Shell"), QStringLiteral("C#")};
     for (int index = 0; index != languages.size(); ++index)
         m_languageCombo->setItemText(index, ks::i18n::sourceText(languages[index]));
     if (m_syntaxMenu) m_syntaxMenu->setTitle(ks::i18n::sourceText(QStringLiteral("语法高亮")));
@@ -1845,8 +1901,12 @@ void CodeEditorWidget::formatDocument()
     const QString formatted = applyStructuredAutoFormatIfNeeded(before);
     if (before == formatted) return;
     QTextCursor cursor(m_editor->document());
-    cursor.beginEditBlock();
     cursor.select(QTextCursor::Document);
+    if (!m_editor->acceptsTextReplacement(cursor, formatted))
+    {
+        return; // 格式化可能增加空格；先确认完整结果可以容纳，再建立一次撤销事务。
+    }
+    cursor.beginEditBlock();
     cursor.insertText(formatted);
     cursor.endEditBlock();
 }
@@ -1992,6 +2052,10 @@ void CodeEditorWidget::replaceCurrentSelection()
         cursor = m_editor->textCursor();
     }
 
+    if (!m_editor->acceptsTextReplacement(cursor, m_replaceEdit->text()))
+    {
+        return; // 不移动当前选区、不破坏原来的撤销记录。
+    }
     cursor.insertText(m_replaceEdit->text());
     m_editor->setTextCursor(cursor);
     setOperationStatus(QStringLiteral("已替换当前命中。"));
@@ -2012,6 +2076,34 @@ int CodeEditorWidget::replaceAllMatches()
     }
 
     const QString replaceText = m_replaceEdit->text();
+    QTextDocument::FindFlags flags; // 预计算与实际替换使用同一查找选项。
+    if (m_matchCaseButton->isChecked()) flags |= QTextDocument::FindCaseSensitively;
+    if (m_wholeWordButton->isChecked()) flags |= QTextDocument::FindWholeWords;
+    if (m_editor->maximumEditableTextBytes())
+    {
+        QTextCursor probe(m_editor->document()); // 只读遍历命中；拒绝不能留下前半部分已替换的文档。
+        qsizetype removedBytes = 0; // 全部命中合计移除的规范化字节数。
+        qsizetype matches = 0; // 原文不重叠命中数量，替换文本不再次加入查找。
+        while (!(probe = m_editor->document()->find(findText, probe, flags)).isNull())
+        {
+            removedBytes += CodeTextEdit::editableTextBytes(probe.selectedText(), std::numeric_limits<qsizetype>::max() - 1);
+            ++matches;
+        }
+        const auto replacementBytes = CodeTextEdit::editableTextBytes(replaceText, std::numeric_limits<qsizetype>::max() - 1);
+        if (!matches)
+        {
+            return 0;
+        }
+        if (matches && replacementBytes > std::numeric_limits<qsizetype>::max() / matches)
+        {
+            m_editor->reportTextLimit();
+            return 0;
+        }
+        if (!m_editor->acceptsTextGrowth(removedBytes, matches * replacementBytes))
+        {
+            return 0;
+        }
+    }
     QTextCursor backupCursor = m_editor->textCursor();
     QTextCursor headCursor = m_editor->textCursor();
     headCursor.movePosition(QTextCursor::Start);
@@ -2019,9 +2111,6 @@ int CodeEditorWidget::replaceAllMatches()
 
     int hitCount = 0;
     headCursor.beginEditBlock();
-    QTextDocument::FindFlags flags;
-    if (m_matchCaseButton->isChecked()) flags |= QTextDocument::FindCaseSensitively;
-    if (m_wholeWordButton->isChecked()) flags |= QTextDocument::FindWholeWords;
     while (m_editor->find(findText, flags))
     {
         QTextCursor hitCursor = m_editor->textCursor();
@@ -2325,17 +2414,24 @@ bool CodeEditorWidget::openInitialLocalFileAsync(const QString& filePath, std::f
         if (self && !self->m_initialFileRead->isBusy()
             && !self->m_initialFileTransfer->isBusy()) finish(false);
     });
-    struct Prepared { bool read = false; FileDecodeResult decoded; };
+    struct Prepared { bool read = false; bool tooLarge = false; FileDecodeResult decoded; };
+    const qint64 maximumFileBytes = m_editor->maximumEditableTextBytes()
+        ? m_editor->maximumEditableTextBytes() * 4 + 4 : 0; // UTF-32及BOM也能容纳；普通文件编辑仍沿既有不限读入。
     try
     {
         m_initialFileRead->submit<QString, Prepared>(filePath.trimmed(),
-            [](const QString& path, const ks::ui::AsyncOperationToken& token)
+            [maximumFileBytes](const QString& path, const ks::ui::AsyncOperationToken& token)
             {
                 Prepared result;
                 QFile file(path);
                 if (token.isCanceled() || !file.open(QIODevice::ReadOnly)) return result;
-                const auto bytes = file.readAll();
+                const auto bytes = maximumFileBytes ? file.read(maximumFileBytes + 1) : file.readAll();
                 if (file.error() != QFileDevice::NoError || token.isCanceled()) return result;
+                if (maximumFileBytes && bytes.size() > maximumFileBytes)
+                {
+                    result.tooLarge = true;
+                    return result;
+                }
                 result.read = true;
                 result.decoded = decodeTextFileBytesAuto(bytes); // Existing codec/BOM/newline policy.
                 return result;
@@ -2343,6 +2439,12 @@ bool CodeEditorWidget::openInitialLocalFileAsync(const QString& filePath, std::f
             [self, path = filePath.trimmed(), finish](const Prepared& result, std::uint64_t)
             {
                 if (!self) return true;
+                if (result.tooLarge || (result.read && result.decoded.success && !self->m_editor->acceptsLoadedText(result.decoded.text)))
+                {
+                    self->m_editor->reportTextLimit(); // 排队提示在finish的通用读失败状态之后更新。
+                    finish(false);
+                    return true;
+                }
                 if (!result.read || !result.decoded.success) { finish(false); return true; }
                 const auto decoded = result.decoded;
                 self->m_settingRawText = true;
@@ -2397,13 +2499,20 @@ bool CodeEditorWidget::loadLocalFile(
         return false;
     }
 
-    const QByteArray fileBytes = inputFile.readAll();
+    const qint64 maximumFileBytes = m_editor->maximumEditableTextBytes()
+        ? m_editor->maximumEditableTextBytes() * 4 + 4 : 0; // 显式短文本预算才限制读入，避免先分配大文件再拒绝。
+    const QByteArray fileBytes = maximumFileBytes ? inputFile.read(maximumFileBytes + 1) : inputFile.readAll();
     if (inputFile.error() != QFileDevice::NoError)
     {
         setOperationStatus(QStringLiteral("打开失败：无法读取文件。"));
         return false;
     }
     inputFile.close();
+    if (maximumFileBytes && fileBytes.size() > maximumFileBytes)
+    {
+        m_editor->reportTextLimit();
+        return false;
+    }
 
     const FileDecodeResult decodeResult = forceEncoding
         ? decodeTextFileBytesForced(fileBytes, forcedEncoding)
@@ -2416,6 +2525,10 @@ bool CodeEditorWidget::loadLocalFile(
     }
 
     const QString displayText = decodeResult.text;
+    if (!m_editor->acceptsLoadedText(displayText))
+    {
+        return false; // 所有校验在替换前完成，失败保留正文、路径、选区及undo。
+    }
 
     // 文件内容即将整体替换正文：工具栏大文件打开正在载入时先停止它并恢复旧文档，
     // 再停止尚未完成的分段原文载入，避免它们继续插入旧文本。

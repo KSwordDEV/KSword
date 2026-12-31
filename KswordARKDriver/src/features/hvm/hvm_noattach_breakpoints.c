@@ -151,8 +151,52 @@ NTSTATUS KswordARKHvmNoAttachPrepareBanks(KSW_HVM_RUNTIME *Runtime)
     return STATUS_SUCCESS;
 }
 
-/* pin 只读原 backing，不写入目标代码或触发主动 COW。 */
-static NTSTATUS NaProbe(ULONGLONG Address, PMDL *Descriptor, ULONGLONG *Physical)
+/* 在已附加的目标进程查询实际页属性，输出仅属于此 VA 的可见映射身份。 */
+static NTSTATUS NaReadMapping(ULONGLONG Address, KSW_NA_MAPPING *Mapping)
+{
+    /* 真实内存查询结构不从请求或旧快照重建。 */
+    MEMORY_BASIC_INFORMATION information;
+    /* 结果长度必须足够解释全部属性。 */
+    SIZE_T returned = 0U;
+    /* 使用当前已附加进程的伪句柄，不按 PID 重新打开目标。 */
+    NTSTATUS status = ZwQueryVirtualMemory(NtCurrentProcess(), (PVOID)(ULONG_PTR)Address,
+        MemoryBasicInformation, &information, sizeof(information), &returned);
+    /* 保留系统查询失败的原始状态。 */
+    if (!NT_SUCCESS(status))
+    {
+        /* 不从不完整输出提取映射。 */
+        return status;
+    }
+    /* 执行站点必须是有实际分配身份的提交页，不主动触发 guard 或无访问页面。 */
+    if (returned < sizeof(information) || information.State != MEM_COMMIT ||
+        information.AllocationBase == NULL || (information.Protect & PAGE_GUARD) != 0UL ||
+        (information.Protect & 0xFFUL) == PAGE_NOACCESS)
+    {
+        /* 未提交、解除映射或不安全属性不能沿原站点使用。 */
+        return STATUS_INVALID_ADDRESS;
+    }
+    /* 初始分配身份与当前页保护分别保存。 */
+    Mapping->AllocationBase = (ULONGLONG)(ULONG_PTR)information.AllocationBase;
+    /* MEM_IMAGE 在 COW 后仍可保持此类型，不能据此认定 PFN 未变。 */
+    Mapping->Type = information.Type;
+    /* 分配保护不由当前保护反向推断。 */
+    Mapping->AllocationProtection = information.AllocationProtect;
+    /* 当前选定页的真实保护参与同次绑定复核。 */
+    Mapping->Protection = information.Protect;
+    /* 只记录观察身份，不宣称识别所有同属性重映射。 */
+    return STATUS_SUCCESS;
+}
+
+/* 输入两次可见映射，输出是否仍是同一已观察属性；不比较未初始化填充字节。 */
+static BOOLEAN NaSameMapping(const KSW_NA_MAPPING *Left, const KSW_NA_MAPPING *Right)
+{
+    /* PFN 独立由同次 MDL 核对，此处不拿共享 backing 替代 VA 的归属。 */
+    return Left->AllocationBase == Right->AllocationBase && Left->Type == Right->Type &&
+        Left->AllocationProtection == Right->AllocationProtection && Left->Protection == Right->Protection;
+}
+
+/* pin 只读原 backing，前后核对映射，不写入代码、修改保护或主动触发 COW。 */
+static NTSTATUS NaProbe(ULONGLONG Address, PMDL *Descriptor, ULONGLONG *Physical, KSW_NA_MAPPING *Mapping)
 {
     /* 用同一 MDL 同时证明驻留和 backing 身份。 */
     PMDL mdl;
@@ -160,6 +204,16 @@ static NTSTATUS NaProbe(ULONGLONG Address, PMDL *Descriptor, ULONGLONG *Physical
     KAPC_STATE attach;
     /* 异常路径只解除成功取得的锁。 */
     NTSTATUS status = STATUS_SUCCESS;
+    /* 读前和锁页后的属性共同限定此次 backing 绑定；显式初始化异常控制流中的值副本。 */
+    KSW_NA_MAPPING before = { 0 }, after = { 0 };
+    /* 查询失败时只归还确实取得的页面锁。 */
+    BOOLEAN locked = FALSE;
+    /* 不允许普通查询或单步 pin 借用户站点访问内核地址。 */
+    if (Address == 0ULL || Address > (ULONGLONG)(ULONG_PTR)MmHighestUserAddress)
+    {
+        /* 地址验证在分配 MDL 和切换地址空间前完成。 */
+        return STATUS_INVALID_ADDRESS;
+    }
     /* 单字节 pin 不会跨页。 */
     mdl = IoAllocateMdl((PVOID)(ULONG_PTR)Address, 1UL, FALSE, FALSE, NULL);
     /* 页描述符分配失败无副作用。 */
@@ -169,24 +223,32 @@ static NTSTATUS NaProbe(ULONGLONG Address, PMDL *Descriptor, ULONGLONG *Physical
     /* 用户探测异常不能越过 attach 的归还。 */
     __try
     {
-        /* TF 路径不接管可写或带 guard 的自修改代码；MTF 仍保持原有能力。 */
-        if (g_KswordNoAttach.UseTf)
+        /* MTF 与 TF 都固定实际映射，不能只在 Query 时事后补身份。 */
+        status = NaReadMapping(Address, &before);
+        /* TF 的固定指令读取仍只接受原来支持的只读执行页。 */
+        if (NT_SUCCESS(status) && g_KswordNoAttach.UseTf &&
+            (before.Protection & 0xFFUL) != PAGE_EXECUTE &&
+            (before.Protection & 0xFFUL) != PAGE_EXECUTE_READ)
         {
-            /* 只查询已引用目标进程的当前页保护，不修改权限。 */
-            MEMORY_BASIC_INFORMATION information;
-            /* 不完整查询不能被解释为只读代码。 */
-            SIZE_T returned = 0U;
-            /* 当前地址空间已明确绑定为目标，伪句柄不会跨进程猜测。 */
-            status = ZwQueryVirtualMemory(NtCurrentProcess(), (PVOID)(ULONG_PTR)Address,
-                MemoryBasicInformation, &information, sizeof(information), &returned);
-            /* RWX、写复制、guard 及无效区域均在锁页前拒绝。 */
-            if (NT_SUCCESS(status) && (returned < sizeof(information) || information.State != MEM_COMMIT ||
-                (information.Protect & PAGE_GUARD) != 0UL ||
-                ((information.Protect & 0xFFUL) != PAGE_EXECUTE && (information.Protect & 0xFFUL) != PAGE_EXECUTE_READ)))
-            { status = STATUS_NOT_SUPPORTED; }
+            /* 不放宽原 TF 指令类别与自修改限制。 */
+            status = STATUS_NOT_SUPPORTED;
         }
         /* 只取得读权限；断点不修改用户页权限。 */
-        if (NT_SUCCESS(status)) { MmProbeAndLockPages(mdl, UserMode, IoReadAccess); }
+        if (NT_SUCCESS(status))
+        {
+            /* 同一 MDL 提供此次观察的物理 backing。 */
+            MmProbeAndLockPages(mdl, UserMode, IoReadAccess);
+            /* 只有锁页完成后才承担 MmUnlockPages 责任。 */
+            locked = TRUE;
+            /* 锁页不阻止 VA 被重新映射，必须独立回查可见身份。 */
+            status = NaReadMapping(Address, &after);
+            /* 期间发生属性变化不发布为有效站点。 */
+            if (NT_SUCCESS(status) && !NaSameMapping(&before, &after))
+            {
+                /* 不自动迁移到查询后出现的另一映射。 */
+                status = STATUS_REVISION_MISMATCH;
+            }
+        }
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -196,24 +258,42 @@ static NTSTATUS NaProbe(ULONGLONG Address, PMDL *Descriptor, ULONGLONG *Physical
     /* 无论探测结果如何都恢复调用者地址空间。 */
     KeUnstackDetachProcess(&attach);
     /* 失败的探测不拥有锁页引用。 */
-    if (!NT_SUCCESS(status)) { IoFreeMdl(mdl); return status; }
+    if (!NT_SUCCESS(status))
+    {
+        /* 锁页之后的查询失败同样必须对称解锁。 */
+        if (locked)
+        {
+            /* 未成功锁页的异常路径不调用 MmUnlockPages。 */
+            MmUnlockPages(mdl);
+        }
+        /* 描述符仅由本次失败路径释放。 */
+        IoFreeMdl(mdl);
+        /* 不改写调用方已有的映射输出。 */
+        return status;
+    }
     /* MDL 页数组提供此次 pin 的权威 PFN。 */
     *Physical = ((ULONGLONG)MmGetMdlPfnArray(mdl)[0]) << PAGE_SHIFT;
     /* 调用者明确持有或对称释放此次成功的锁页引用。 */
     *Descriptor = mdl;
+    /* 映射输出只在页锁及全部查询完成后发布。 */
+    if (Mapping != NULL)
+    {
+        /* 同一 bank 保存值副本，不持有目标用户结构指针。 */
+        *Mapping = after;
+    }
     /* 不保留目标地址空间切换。 */
     return STATUS_SUCCESS;
 }
 
 /* 新增断点保留 backing pin 到整个硬件生命周期结束。 */
-static NTSTATUS NaPin(ULONGLONG Address, ULONGLONG *Physical)
+static NTSTATUS NaPin(ULONGLONG Address, ULONGLONG *Physical, KSW_NA_MAPPING *Mapping)
 {
     /* 此路径从不读取尚未初始化的 MDL。 */
     PMDL mdl = NULL;
     /* pin 资源总量单独受会话容量约束。 */
     NTSTATUS status;
     /* 锁定与读取 PFN 由同一份 MDL 完成。 */
-    status = NaProbe(Address & ~0xFFFULL, &mdl, Physical);
+    status = NaProbe(Address & ~0xFFFULL, &mdl, Physical, Mapping);
     /* 失败不保留任何未取得的引用。 */
     if (!NT_SUCCESS(status)) { return status; }
     /* TF 单步重复使用同一已锁 backing，不能每步耗掉一条长期 pin。 */
@@ -257,7 +337,7 @@ NTSTATUS KswordARKHvmNoAttachPinStepCode(ULONGLONG Address)
     /* MTF 不需要读取用户指令；TF 在普通控制面准备固定 backing。 */
     ULONGLONG physical = 0ULL;
     /* 不在 VMX root 映射、锁定或查询用户内存。 */
-    return g_KswordNoAttach.UseTf ? NaPin(Address, &physical) : STATUS_SUCCESS;
+    return g_KswordNoAttach.UseTf ? NaPin(Address, &physical, NULL) : STATUS_SUCCESS;
 }
 
 NTSTATUS KswordARKHvmNoAttachEditBreakpoint(const KSWORD_ARK_HVM_NOATTACH_REQUEST *Request)
@@ -290,10 +370,26 @@ NTSTATUS KswordARKHvmNoAttachEditBreakpoint(const KSWORD_ARK_HVM_NOATTACH_REQUES
         /* 删除只能指定确切的驱动分配 ID。 */
         if (Request->operation == KSWORD_ARK_HVM_NOATTACH_REMOVE_BREAKPOINT &&
             old->Rows[i].id == Request->breakpointId) { found = TRUE; continue; }
-        /* 一次性消费和失效行在下一次编辑时退休。 */
-        if ((old->Disabled & (1L << i)) != 0L) { continue; }
+        /* 正常一次性消费可在编辑时退休；映射失效必须保留到按 ID 明确删除。 */
+        if ((old->Disabled & (1L << i)) != 0L && (old->Stale & (1L << i)) == 0L)
+        {
+            /* 不能把清理其它站点或新增地址当作接受旧映射变化。 */
+            continue;
+        }
         /* 复制完整不可变过滤条件。 */
-        next->Rows[next->Count++] = old->Rows[i];
+        next->Rows[next->Count] = old->Rows[i];
+        /* 站点与首次 pin 的可见映射身份一同跨 bank 保留。 */
+        next->Mappings[next->Count] = old->Mappings[i];
+        /* 数组位置变化后重建失效掩码，不复制上一 bank 的位号。 */
+        if ((old->Stale & (1L << i)) != 0L)
+        {
+            /* STALE 与 Disabled 一起保留，既不授权命中也不丢失恢复对象。 */
+            next->Stale |= 1L << next->Count;
+            /* 尚未发布的 bank 可直接构造对应禁用位。 */
+            next->Disabled |= 1L << next->Count;
+        }
+        /* 完整复制后才纳入配置数量。 */
+        ++next->Count;
     }
     /* 不存在的 ID 不产生配置发布。 */
     if (Request->operation == KSWORD_ARK_HVM_NOATTACH_REMOVE_BREAKPOINT && !found)
@@ -324,7 +420,7 @@ NTSTATUS KswordARKHvmNoAttachEditBreakpoint(const KSWORD_ARK_HVM_NOATTACH_REQUES
         /* 在尚未发布的行中建立 backing。 */
         row = &next->Rows[next->Count];
         /* 读取并固定真实物理页，不依赖历史页表缓存。 */
-        status = NaPin(Request->address, &row->physicalPage);
+        status = NaPin(Request->address, &row->physicalPage, &next->Mappings[next->Count]);
         /* pin 失败不影响旧 bank。 */
         if (!NT_SUCCESS(status)) { return status; }
         /* ID 不复用，旧删除命令不能删除新记录。 */
@@ -344,6 +440,12 @@ NTSTATUS KswordARKHvmNoAttachEditBreakpoint(const KSWORD_ARK_HVM_NOATTACH_REQUES
     /* 为每个活动页构造独立的执行权限路径。 */
     for (i = 0UL; i < next->Count; ++i)
     {
+        /* 失效行只保留身份及恢复入口，不对退休的旧 PFN 重新安装执行权限限制。 */
+        if ((next->Disabled & (1L << i)) != 0L)
+        {
+            /* 对应旧 backing 仍由会话 pin 保持到全核退出。 */
+            continue;
+        }
         /* 相邻页和普通根不接受任何原地修改。 */
         status = NaRestrictPage(runtime, next, next->Rows[i].physicalPage);
         /* 一条路径失败就保留原活动配置。 */
@@ -369,6 +471,73 @@ NTSTATUS KswordARKHvmNoAttachEditBreakpoint(const KSWORD_ARK_HVM_NOATTACH_REQUES
     return status;
 }
 
+/* 普通控制面复核一条站点的当前 VA 身份和 backing；失效行只退休，不自动重绑。 */
+static BOOLEAN NaRevalidateRow(KSW_NA_BANK *Bank, ULONG Index)
+{
+    /* 行位来自公开有界数组，不接受用户自选掩码。 */
+    LONG bit = 1L << Index;
+    /* 当前探测的 MDL 只在本函数持有，不累计临时页锁。 */
+    PMDL current = NULL;
+    /* PFN 与 VA 属性必须来自同一次成功探测。 */
+    ULONGLONG physical = 0ULL;
+    /* 保留原布防映射与当前实际映射的区分。 */
+    KSW_NA_MAPPING mapping;
+    /* 失败的查询不能被当成 backing 不变。 */
+    NTSTATUS status;
+    /* 一次性消费无需再核验；已失效行必须由显式移除解除恢复要求。 */
+    if ((InterlockedCompareExchange(&Bank->Disabled, 0L, 0L) & bit) != 0L)
+    {
+        /* 消费与映射失效使用各自的恢复语义。 */
+        return (InterlockedCompareExchange(&Bank->Stale, 0L, 0L) & bit) == 0L;
+    }
+    /* 当前 VA 可能解除映射、COW 或改保护，不能只相信旧 MDL 仍锁着的物理页。 */
+    status = NaProbe(Bank->Rows[Index].address, &current, &physical, &mapping);
+    /* 只对成功取得的临时锁进行对称释放。 */
+    if (NT_SUCCESS(status))
+    {
+        /* backing 数值已经复制，后续不再解引用 MDL。 */
+        MmUnlockPages(current);
+        /* 不将控制查询变为长期 pin 消耗。 */
+        IoFreeMdl(current);
+    }
+    /* VA 属性与 PFN 独立核对，MEM_IMAGE 的 COW 不能靠映射类型掩盖。 */
+    if (!NT_SUCCESS(status) || physical != Bank->Rows[Index].physicalPage ||
+        !NaSameMapping(&mapping, &Bank->Mappings[Index]))
+    {
+        /* 原物理页引用保留到全核退出，先公布明确的失效原因。 */
+        InterlockedOr(&Bank->Stale, bit);
+        /* 撤销旧地址命中资格，不授权此 VA 后来出现的新内容。 */
+        InterlockedOr(&Bank->Disabled, bit);
+        /* 放行动作保留原停点等待用户明确删除并重新登记。 */
+        return FALSE;
+    }
+    /* 仅证明本次控制边界上可见的映射与 backing 一致。 */
+    return TRUE;
+}
+
+/* 原停止持有期间逐站点复核，任何失效都阻止消费停点，调用方保留旧停止现场。 */
+NTSTATUS KswordARKHvmNoAttachValidateBreakpoints(VOID)
+{
+    /* 普通控制锁防止核验期间 bank 被重建。 */
+    KSW_NA_BANK *bank = &g_KswordNoAttach.Banks[InterlockedCompareExchange(&g_KswordNoAttach.ActiveBank, 0L, 0L)];
+    /* 一次调用访问所有行，让响应同时呈现多个失效站点。 */
+    BOOLEAN valid = TRUE;
+    /* 数量由预分配 bank 的实际行数限定。 */
+    ULONG index;
+    /* 不在首个失效处提前返回，避免隐藏其它同轮变化。 */
+    for (index = 0UL; index < bank->Count; ++index)
+    {
+        /* 旧失效状态与本轮新失效都要求显式恢复。 */
+        if (!NaRevalidateRow(bank, index))
+        {
+            /* 不重置原 stopId、主线程寄存器或页面保护。 */
+            valid = FALSE;
+        }
+    }
+    /* 失效后继续会漏过旧 PFN，因此返回映射修订不匹配而不是继续成功。 */
+    return valid ? STATUS_SUCCESS : STATUS_REVISION_MISMATCH;
+}
+
 VOID KswordARKHvmNoAttachQueryBreakpoints(KSWORD_ARK_HVM_NOATTACH_RESPONSE *Response)
 {
     /* 控制锁阻止此读取期间 bank 复用。 */
@@ -380,26 +549,8 @@ VOID KswordARKHvmNoAttachQueryBreakpoints(KSWORD_ARK_HVM_NOATTACH_RESPONSE *Resp
     /* 每次查询重新核对 VA/PFN，映射变化绝不默默绑定到新代码。 */
     for (i = 0UL; i < bank->Count; ++i)
     {
-        /* 只对仍有效的行进行普通内核查询。 */
-        if ((bank->Disabled & (1L << i)) == 0L)
-        {
-            /* 用户 VA 可能已解除映射，必须由可捕获异常的探测取得真实 PFN。 */
-            PMDL current = NULL;
-            /* 临时 MDL 提供这次查询的权威 backing。 */
-            ULONGLONG physical = 0ULL;
-            /* 普通控制路径只读探测，不写代码或页面保护。 */
-            NTSTATUS status = NaProbe(bank->Rows[i].address, &current, &physical);
-            /* 不在查询间累计临时页面锁。 */
-            if (NT_SUCCESS(status)) { MmUnlockPages(current); IoFreeMdl(current); }
-            /* 缺页/解除映射/重新映射都不能悄悄授权新物理页。 */
-            if (!NT_SUCCESS(status) || physical != bank->Rows[i].physicalPage)
-            {
-                /* 先标记失效原因，随后撤销命中资格。 */
-                InterlockedOr(&bank->Stale, 1L << i);
-                /* 旧物理页仍保留 pin，直到完整全核退出。 */
-                InterlockedOr(&bank->Disabled, 1L << i);
-            }
-        }
+        /* 查询与执行前核验共用一条真实映射路径，不创建第二套身份判断。 */
+        (void)NaRevalidateRow(bank, i);
         /* 所有前端消费相同的配置文档。 */
         Response->breakpoints[i] = bank->Rows[i];
         /* 消费位不伪装成断点已被物理删除。 */

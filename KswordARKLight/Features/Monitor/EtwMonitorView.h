@@ -21,6 +21,18 @@
 
 namespace Ksword::Features::Monitor {
 
+// UI线程从原owner取得的已应用值；后台只持有副本，不访问窗口或模型。
+struct EtwAppliedFilterSnapshot {
+    EtwFilterState state; // 原订阅目录及同格式前后置配置。
+    std::vector<ks::r3::monitor::EtwFilterConfig> exclusions; // 原右键后置AND屏蔽层。
+    std::uint64_t revision = 0; // 原配置或屏蔽变化时递增。
+
+    // 用原decoder和匹配器创建启动冻结的Pre谓词，不应用Post屏蔽。
+    std::function<bool(const EVENT_RECORD&)> preFilter() const;
+    // 对原解码行应用Post与原右键屏蔽；不改变归档。
+    bool matchesPost(const EtwEvent& row) const;
+};
+
 struct EtwSessionLifetime final {
     EtwSessionController controller;
     std::mutex operationMutex;
@@ -75,6 +87,14 @@ public:
     // setDeleteOnDestroy controls ownership when the facade creates the page
     // with new. Input true means WM_NCDESTROY deletes this; no value returns.
     void setDeleteOnDestroy(bool enabled);
+    // 原页面筛选弹窗公开入口；供行为分析直接复用同模型、同文件操作。
+    void openFilterDialog();
+    // 以下入口仅供UI线程调用：读取已应用值，或一次应用原编辑器输出。
+    EtwAppliedFilterSnapshot appliedFilterSnapshot() const;
+    std::uint64_t filterRevision() const { return filterRevision_; } // UI轮询只读修订，不复制全部规则。
+    bool applyFilterState(const EtwFilterState& state, std::wstring& error);
+    // 与原事件右键共用的Provider/ID屏蔽动作；id=-1表示整Provider。
+    bool excludeEvent(const std::wstring& providerGuid, int eventId);
 
 private:
     LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -84,7 +104,7 @@ private:
     void stopSession();
     void retireSession();
     bool pollRetirement();
-    void openFilterDialog();
+    void excludeSelectedEvent(bool providerOnly);
     // enqueueEventFromWorker receives ETW rows from the controller callback.
     // Input is one compact event row from the ETW worker thread; processing only
     // appends to a mutex-protected pending queue; there is no return value.
@@ -134,6 +154,7 @@ private:
     HWND startButton_ = nullptr;
     HWND stopButton_ = nullptr;
     HWND filterButton_ = nullptr;
+    HWND filterTooltip_ = nullptr; // 原筛选器及工具行文本按钮的释义宿主。
     HWND clearButton_ = nullptr;
     HWND exportButton_ = nullptr;
     HWND statusText_ = nullptr;
@@ -162,6 +183,8 @@ private:
     int eventContextColumn_ = 0;
     std::wstring eventTextScratch_;
     EtwFilterModel filterModel_;
+    std::uint64_t filterRevision_ = 1; // 不随列表查询变化，供AA识别真正配置变更。
+    std::vector<ks::r3::monitor::EtwFilterConfig> exclusions_; // 原规则谓词的独立AND屏蔽层。
     std::shared_ptr<EtwSessionLifetime> session_ = std::make_shared<EtwSessionLifetime>();
     std::shared_ptr<EtwEventInbox> inbox_ = std::make_shared<EtwEventInbox>();
     std::unique_ptr<Ksword::Ui::AsyncSnapshotTask<std::wstring>> sessionTask_;
@@ -181,5 +204,12 @@ HWND CreateEtwMonitorPage(HWND parent, const RECT& bounds);
 // RequestEtwMonitorProcessFilter focuses the local ETW event view on one PID.
 // The page may be running or stopped; the filter is retained for later events.
 bool RequestEtwMonitorProcessFilter(HWND page, DWORD processId);
+// 打开原页面筛选器，不新建第二套规则页或第二个采集会话。
+bool RequestEtwMonitorFilterDialog(HWND page);
+// UI线程的原owner facade；页面不存在时不发布默认值冒充已应用配置。
+std::optional<EtwAppliedFilterSnapshot> ReadEtwMonitorFilters(HWND page);
+std::uint64_t ReadEtwMonitorFilterRevision(HWND page);
+HWND CreateEtwMonitorFilterPage(HWND page, HWND parent, const RECT& bounds);
+bool RequestEtwMonitorEventExclusion(HWND page, const std::wstring& providerGuid, int eventId);
 
 } // namespace Ksword::Features::Monitor

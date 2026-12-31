@@ -28,14 +28,12 @@ namespace apimon
         __try { std::memcpy(destination, source, size); return true; }
         __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
-    inline bool EnumerateNamedExports(HMODULE module, std::vector<std::string>* names)
+    // Caller owns a loader reference covering this read and use of its results.
+    // Policy-only inspection must not permanently pin an otherwise unloadable image.
+    inline bool EnumerateNamedExportsBorrowed(HMODULE module, std::vector<std::string>* names)
     {
         if (!module || !names) return false;
         names->clear();
-        // A loader reference pins the image while the export catalog and hook addresses are used.
-        HMODULE pinned = nullptr;
-        if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(module), &pinned) || pinned != module) return false;
         const auto* base = reinterpret_cast<const unsigned char*>(module);
         IMAGE_DOS_HEADER dos{};
         if (!ReadExportMemory(base, &dos, sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE
@@ -73,5 +71,15 @@ namespace apimon
         result.erase(std::unique(result.begin(), result.end()), result.end());
         names->swap(result);
         return !names->empty();
+    }
+    inline bool EnumerateNamedExports(HMODULE module, std::vector<std::string>* names)
+    {
+        if (!module || !names) return false;
+        names->clear();
+        // Preserve the existing configured Raw/hook catalog's lifetime contract.
+        HMODULE pinned = nullptr;
+        if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(module), &pinned) || pinned != module) return false;
+        return EnumerateNamedExportsBorrowed(module, names);
     }
 }
