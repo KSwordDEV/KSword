@@ -319,19 +319,28 @@ QWidget* MainWindow::findVisibleListPageFilterBar(bool* const contentPendingOut)
             continue;
         }
 
-        // 每个 Dock 的筛选标签只查找一次；首次找到时装上事件中继，之后它的显示（含内部切页）会触发检查。
-        QPointer<QWidget>& cachedBar = state->filterBarCache[dock];
-        if (cachedBar.isNull())
+        // 一个 Dock 里可能有多张带筛选标签的页面（如驱动 Dock 的内核模块与完整性页）：
+        // 每次检查都列出该 Dock 已创建的全部筛选标签，给新出现的标签装上事件中继，
+        // 这样任何一页的标签显示（含内部切页）都会触发检查；只返回此刻真正可见的那一条，隐藏页面的标签不会被选中。
+        // filterBarCache 按标签控件地址登记已装中继的标签（值为弱引用）；同一地址上的新控件弱引用为空，会重新装上。
+        QWidget* visibleBar = nullptr; // visibleBar：本 Dock 中此刻可见的筛选标签。
+        const QList<QWidget*> candidateBars = content->findChildren<QWidget*>(QStringLiteral("ksResultFilterBar")); // candidateBars：本 Dock 已创建的全部筛选标签。
+        for (QWidget* const candidateBar : candidateBars)
         {
-            cachedBar = content->findChild<QWidget*>(QStringLiteral("ksResultFilterBar"));
-            if (!cachedBar.isNull() && !state->eventRelay.isNull())
+            QPointer<QWidget>& relayedBar = state->filterBarCache[candidateBar]; // relayedBar：该标签的中继登记。
+            if (relayedBar.isNull() && !state->eventRelay.isNull())
             {
-                cachedBar->installEventFilter(state->eventRelay.data());
+                candidateBar->installEventFilter(state->eventRelay.data());
+                relayedBar = candidateBar;
+            }
+            if (visibleBar == nullptr && candidateBar->isVisible() && !candidateBar->visibleRegion().isEmpty())
+            {
+                visibleBar = candidateBar;
             }
         }
-        if (!cachedBar.isNull() && cachedBar->isVisible() && !cachedBar->visibleRegion().isEmpty())
+        if (visibleBar != nullptr)
         {
-            return cachedBar.data();
+            return visibleBar;
         }
     }
     return nullptr;

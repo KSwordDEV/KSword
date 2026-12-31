@@ -50,6 +50,8 @@ ServiceDock::ServiceDock(QWidget* parent)
     m_configOperation = std::make_unique<ks::ui::AsyncOperation>(this);
     m_configOperation->setStateChangedCallback([this]() { reconcileConfigReceipt(); });
     initializeUi();
+    // 判定列、筛选标签、说明条与页底摘要行：依赖 initializeUi 创建的表格、工具栏与根布局。
+    initializeServiceVerdictUi();
 
     // 刷新进度行：放在工具栏下方，默认隐藏不占位；跨多次刷新复用同一条。
     // 冷启动逐项校验签名与读取故障操作要数十秒，期间显示阶段、用时和停止按钮。
@@ -117,12 +119,8 @@ void ServiceDock::showEvent(QShowEvent* event)
     }
 
     m_initialRefreshDone = true;
-    if (m_summaryLabel != nullptr)
-    {
-        m_summaryLabel->setText(QStringLiteral("状态：首次打开，准备加载服务列表..."));
-    }
 
-    // 延后到事件循环再触发首轮刷新，保证页面先可见后加载。
+    // 延后到事件循环再触发首轮刷新，保证页面先可见后加载；摘要行在刷新开始时切到“正在采集”。
     QTimer::singleShot(0, this, [this]()
         {
             requestAsyncRefresh(true);
@@ -174,12 +172,9 @@ void ServiceDock::reconcileRefreshState()
         // 停止时已清空排队；停止后用户再点刷新产生的新排队仍照常执行。
         const bool userCanceled = property(kRefreshCancelRequestedProperty).toBool();
         setProperty(kRefreshCancelRequestedProperty, false);
-        if (m_summaryLabel)
-        {
-            m_summaryLabel->setText(userCanceled
-                ? ks::i18n::sourceText(QStringLiteral("服务刷新已停止"))
-                : ks::i18n::sourceText(QStringLiteral("状态：服务刷新未返回有效结果，保留上次列表，请重试。")));
-        }
+        // 页底摘要：表中仍是上次结果，按停止或未返回结果分别说明。
+        m_refreshOutcome = userCanceled ? ServiceRefreshOutcome::Stopped : ServiceRefreshOutcome::Dropped;
+        updateSummaryText();
         if (m_refreshQueued) QTimer::singleShot(0, this, [this]() {
             if (!m_refreshInProgress && m_refreshQueued) requestAsyncRefresh(false);
         });
@@ -192,7 +187,8 @@ void ServiceDock::requestAsyncRefresh(const bool forceRefresh)
     if (m_refreshInProgress)
     {
         if (forceRefresh) m_refreshQueued = true;
-        if (m_summaryLabel) m_summaryLabel->setText(QStringLiteral("状态：服务刷新进行中，已排队新的请求"));
+        // 摘要行仍显示“正在采集”，并附上已记录新请求的说明。
+        updateSummaryText();
         return;
     }
     struct Request {
@@ -206,11 +202,20 @@ void ServiceDock::requestAsyncRefresh(const bool forceRefresh)
     if (!request.lease)
     {
         m_refreshQueued = false;
-        if (m_summaryLabel) m_summaryLabel->setText(ks::i18n::sourceText(QStringLiteral("状态：宿主正在关闭，服务刷新未提交。")));
+        m_refreshOutcome = ServiceRefreshOutcome::HostClosing;
+        updateSummaryText();
         return;
     }
     m_refreshInProgress = true;
     m_refreshQueued = false;
+    // 新一轮采集：摘要行切到“正在采集”，并从这里开始计时。
+    m_refreshOutcome = ServiceRefreshOutcome::Collecting;
+    m_serviceRefreshTimer.start();
+    // 上一次配置写入的回执已过时（列表即将重新读取）；仍在写入时保留“正在写入”的提示。
+    if (!m_configPendingReceipt)
+    {
+        showConfigReceipt(QString(), ks::ui::StatusRole::None);
+    }
     // 新一轮开始：清除上一轮的停止标记，并在工具栏下方显示阶段、用时与停止按钮。
     setProperty(kRefreshCancelRequestedProperty, false);
     if (ks::ui::InlineProgressStrip* refreshProgressStrip = findRefreshProgressStrip(this))
@@ -220,7 +225,7 @@ void ServiceDock::requestAsyncRefresh(const bool forceRefresh)
     m_progressPid = kPro.add(this, "服务管理", "枚举服务列表");
     // 逐项校验阶段没有可用的总数，任务卡片显示忙碌滑块，不再停在固定百分比。
     kPro.set(m_progressPid, "打开服务控制管理器", 0, kProgress::kIndeterminateProgress);
-    if (m_summaryLabel) m_summaryLabel->setText(QStringLiteral("状态：后台正在枚举服务..."));
+    updateSummaryText();
     request.progressPid = m_progressPid;
     request.readProgress = ks::i18n::sourceText(QStringLiteral("读取 Win32 服务列表"));
     request.sortProgress = ks::i18n::sourceText(QStringLiteral("整理服务列表数据"));
@@ -264,7 +269,8 @@ void ServiceDock::requestAsyncRefresh(const bool forceRefresh)
             // 后台异常：收起进度行并清除停止标记，保留上次列表。
             finishRefreshProgressStrip(this);
             setProperty(kRefreshCancelRequestedProperty, false);
-            if (m_summaryLabel) m_summaryLabel->setText(ks::i18n::sourceText(QStringLiteral("状态：服务刷新未返回有效结果，保留上次列表，请重试。")));
+            m_refreshOutcome = ServiceRefreshOutcome::Dropped;
+            updateSummaryText();
             if (queued) QTimer::singleShot(0, this, [this]() { if (!m_refreshInProgress && m_refreshQueued) requestAsyncRefresh(false); });
         },
         [pid = m_progressPid, stoppedProgress, droppedProgress](const ks::ui::AsyncOperationOutcome outcome) {
@@ -285,7 +291,8 @@ bool ServiceDock::applyRefreshResult(const ServiceRefreshResult& result, const s
         finishRefreshProgressStrip(this);
         setProperty(kRefreshCancelRequestedProperty, false);
         kPro.set(result.progressPid, ks::i18n::sourceText(QStringLiteral("服务刷新已停止")).toUtf8().constData(), 0, 100.0f);
-        if (m_summaryLabel) m_summaryLabel->setText(ks::i18n::sourceText(QStringLiteral("服务刷新已停止")));
+        m_refreshOutcome = ServiceRefreshOutcome::Stopped;
+        updateSummaryText();
         return true;
     }
     if (ks::ui::IsTableUiCommitBlockedByContextMenu({m_serviceTable}))
@@ -311,6 +318,19 @@ bool ServiceDock::applyRefreshResult(const ServiceRefreshResult& result, const s
         if (!m_serviceIndexByName.contains(key)) m_serviceIndexByName.insert(key, index);
         m_detailServiceStates.insert(key, m_serviceList[static_cast<std::size_t>(index)].currentState);
     }
+    // 页底摘要的结局在落表前确定，落表末尾的筛选刷新就能直接显示本轮摘要：
+    // - 成功：完成；
+    // - 有服务行但带错误：只有注册表交叉检查失败，服务管理器的行有效，按不完整显示（不弹框）；
+    // - 没有服务行：服务管理器枚举失败，摘要行显示失败并保留弹框。
+    // listUsable：本轮列表是否可用（成功，或只有注册表交叉检查失败）。
+    const bool listUsable = success || !m_serviceList.empty();
+    m_refreshOutcome = listUsable ? ServiceRefreshOutcome::Completed : ServiceRefreshOutcome::Failed;
+    m_refreshOutcomeText = success ? QString() : errorText;
+    if (listUsable)
+    {
+        m_serviceListSampledAt = QDateTime::currentDateTime();
+        m_serviceRefreshElapsedMs = m_serviceRefreshTimer.isValid() ? m_serviceRefreshTimer.elapsed() : -1;
+    }
     rebuildServiceTable();
     // 新列表已落表：在可能弹出的失败提示之前收起进度行。
     finishRefreshProgressStrip(this);
@@ -322,12 +342,8 @@ bool ServiceDock::applyRefreshResult(const ServiceRefreshResult& result, const s
         focusServiceByName(pendingNameText);
     }
 
-    if (success)
+    if (listUsable)
     {
-        if (m_summaryLabel != nullptr)
-        {
-            m_summaryLabel->setText(QStringLiteral("状态：服务刷新完成，共 %1 条").arg(m_serviceList.size()));
-        }
         if (m_progressPid != 0)
         {
             kPro.set(m_progressPid, "服务刷新完成", 0, 100.0f);
@@ -335,10 +351,8 @@ bool ServiceDock::applyRefreshResult(const ServiceRefreshResult& result, const s
     }
     else
     {
-        if (m_summaryLabel != nullptr)
-        {
-            m_summaryLabel->setText(QStringLiteral("状态：刷新失败，%1").arg(errorText));
-        }
+        // 摘要行已在落表时显示失败原因；服务管理器枚举失败时列表为空，仍弹框提示。
+        updateSummaryText();
         if (m_progressPid != 0)
         {
             kPro.set(m_progressPid, "服务刷新失败", 0, 100.0f);
@@ -351,6 +365,8 @@ bool ServiceDock::applyRefreshResult(const ServiceRefreshResult& result, const s
     }
 
     m_refreshInProgress = false;
+    // 页面隐藏时落表会推迟到下次显示，这里按本轮结局再刷新一次摘要与筛选计数。
+    updateSummaryText();
 
     if (m_refreshQueued)
     {

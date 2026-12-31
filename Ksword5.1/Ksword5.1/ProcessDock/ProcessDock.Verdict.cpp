@@ -21,8 +21,9 @@
 // 说明：选中“全部”以外的筛选时，列表与搜索一样切到扁平视图。周期刷新不登记任务卡片。
 //      处置动作只走原右键菜单，说明条不放按钮。
 //      签名按轮次补齐期间，摘要行下方显示“签名校验 已校验/需校验”的页内进度（同样不登记任务卡片）。
-// 首页跳转：list 页切判定筛选；deep_detection 页接受 attention，启动与首页相同的快速视图比对，
-//      并只显示有视图差异的进程。两种跳转都先清空目标页的文字搜索。
+// 首页跳转：list 页切判定筛选；deep_detection 页与 Process Cross-View 页（含两张内层页）分派给
+//      ProcessDock::VerdictPages（ProcessDockVerdictPages.h），deep_detection 的 attention 仍启动与首页相同的快速视图比对。
+//      所有跳转都先清空目标页的文字搜索。
 // 判定列：stampProcessRowVerdicts 在表格重建时用同一套规则给每行写入判定种类与等级
 //      （单元格呈现见 ProcessDock.VerdictColumn.cpp）；说明条与页内详情共用 currentProcessVerdictGuidance。
 // ============================================================
@@ -33,10 +34,9 @@
 #include "../UI/ResultFilterBar.h"
 #include "../UI/VerdictGuidanceStrip.h"
 #include "../UI/VerdictPresentation.h"
-#include "ProcessDetectionPane.h"
+#include "ProcessDockVerdictPages.h"
 #include "ProcessProgressStrips.h"
 
-#include <QCheckBox>
 #include <QItemSelectionModel>
 #include <QLineEdit>
 #include <QStringList>
@@ -57,6 +57,9 @@ namespace
     // 页 id：与 ProcessDock 导航目录登记的 id 一致（首页跳转用）。
     const QString kPageList = QStringLiteral("list");
     const QString kPageDeepDetection = QStringLiteral("deep_detection");
+    const QString kPageCrossView = QStringLiteral("cross_view");                // Process Cross-View 外层页。
+    const QString kPageCrossViewProcess = QStringLiteral("cross_view.process"); // 内层“进程”来源矩阵页。
+    const QString kPageCrossViewThread = QStringLiteral("cross_view.thread");   // 内层“线程”来源矩阵页。
 
     // ProcessSignatureClass 作用：进程映像签名的几种结论，筛选、计数与说明条共用这一份。
     enum class ProcessSignatureClass
@@ -657,10 +660,15 @@ void ProcessDock::refreshProcessActionFooter()
 
 bool ProcessDock::applyNavigationFilter(const QString& pageId, const QString& filterId)
 {
-    // 深度检测页：只接受 attention（首页“隐藏进程（快速）”）。
+    // 深度检测页：全部 / 需关注 / 差异；需关注（首页“隐藏进程（快速）”）会启动快速视图比对。
     if (pageId == kPageDeepDetection)
     {
-        return applyDeepDetectionNavigationFilter(filterId);
+        return VerdictPages::applyDeepDetectionNavigation(*this, filterId);
+    }
+    // Process Cross-View 页与两张内层页：判定筛选在两张矩阵共用的工具行上（内层页签已由目录跳转选中）。
+    if (pageId == kPageCrossView || pageId == kPageCrossViewProcess || pageId == kPageCrossViewThread)
+    {
+        return VerdictPages::applyCrossViewNavigation(*this, filterId);
     }
     // 其余页面只有进程列表页有判定筛选；别的页只完成跳转。
     if (pageId != kPageList || m_processVerdictFilterBar == nullptr)
@@ -686,29 +694,4 @@ bool ProcessDock::applyNavigationFilter(const QString& pageId, const QString& fi
         m_processSearchLineEdit->clear();
     }
     return m_processVerdictFilterBar->setCurrentFilter(filterId);
-}
-
-bool ProcessDock::applyDeepDetectionNavigationFilter(const QString& filterId)
-{
-    // 深度检测页只认 attention；页面容器缺失时同样拒绝。
-    if (filterId != kFilterAttention || m_deepDetectionShell == nullptr)
-    {
-        return false;
-    }
-    // 跳转时页签切换已创建检测面板；这里再确认一次（重复调用不会重建）。
-    ensureDetectionPane();
-    if (!m_detectionPane)
-    {
-        return false;
-    }
-    // 切到进程列表结果页、清空文字搜索，并只看有视图差异的进程：行数与首页“只在部分视图出现”的计数一致。
-    m_detectionPane->showProcessList();
-    m_detectionPane->clearProcessSearch();
-    if (m_detectionDifferencesOnlyCheck)
-    {
-        m_detectionDifferencesOnlyCheck->setChecked(true);
-    }
-    // 没有检测在运行时启动与首页相同的快速视图比对；已有检测在运行时不打断，只调整显示方式。
-    (void)m_detectionPane->runQuickViewComparison();
-    return true;
 }

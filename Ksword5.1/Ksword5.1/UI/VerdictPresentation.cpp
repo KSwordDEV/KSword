@@ -330,4 +330,113 @@ namespace ks::ui
         }
         painter->restore();
     }
+
+    // ============================================================
+    // 以下为列表骨架铺开时追加的通用接口：全部是纯函数，不读主题、不读语言，
+    // KernelResultTable 的行工厂与计数可以在工作线程调用。
+    // ============================================================
+
+    QString VerdictLevelSourceText(const VerdictLevel level)
+    {
+        // 输入：判定等级。
+        // 处理：映射成通用判定短文字的中文源串（六个词条在语言包中都已存在），不在这里翻译。
+        // 返回：中文源串；界面线程用 ks::i18n::sourceText 翻译，KernelDock 工作线程用 resultTexts 翻译。
+        switch (level)
+        {
+        case VerdictLevel::Danger:
+            return QStringLiteral("高危");
+        case VerdictLevel::Suspicious:
+            return QStringLiteral("可疑");
+        case VerdictLevel::Notice:
+            return QStringLiteral("提示");
+        case VerdictLevel::Trusted:
+            return QStringLiteral("可信");
+        case VerdictLevel::Unverifiable:
+            return QStringLiteral("无法检查");
+        case VerdictLevel::NotChecked:
+        default:
+            return QStringLiteral("待检查");
+        }
+    }
+
+    VerdictTableItem* MakeVerdictTableItem(const VerdictLevel level, const QString& text, const QString& toolTip)
+    {
+        // 输入：判定等级、已翻译的判定短文字与可选悬停说明。
+        // 处理：新建只读判定单元格，写入显示文字、判定等级与严重度排序键；不碰主题与语言。
+        // 返回：新分配的单元格，所有权交给调用方。
+        auto* const item = new VerdictTableItem(text); // item：新建的判定单元格。
+        item->setFlags(item->flags() & ~Qt::ItemIsEditable);
+        item->setData(kVerdictLevelRole, static_cast<int>(level));
+        item->setData(kVerdictSortRole, VerdictSeverityRank(level));
+
+        // 悬停说明只在非空时写入，避免给每个单元格挂一个空的提示角色。
+        if (!toolTip.isEmpty())
+        {
+            item->setToolTip(toolTip);
+        }
+        return item;
+    }
+
+    VerdictLevel VerdictLevelOfCell(const QTableWidgetItem* const cell)
+    {
+        // 输入：判定单元格（可为空）。
+        // 处理：读取 kVerdictLevelRole；单元格为空、没有该角色或值越界时统一视为“未检查”。
+        // 返回：判定等级。
+        if (cell == nullptr)
+        {
+            return VerdictLevel::NotChecked;
+        }
+        return VerdictLevelFromVariant(cell->data(kVerdictLevelRole));
+    }
+
+    VerdictCellFilter MakeAllVerdictCellFilter()
+    {
+        // 输入：无。处理：谓词留空，表示接受全部行。返回：id 为 "all" 的筛选。
+        VerdictCellFilter filter;                          // filter：要返回的“全部”筛选。
+        filter.id = QString::fromLatin1(kVerdictFilterAll);
+        return filter;
+    }
+
+    VerdictCellFilter MakeAttentionVerdictCellFilter()
+    {
+        // 输入：无。
+        // 处理：谓词按 IsAttentionVerdict 判断（只有可疑与高危计入），与首页及其它列表页同一条规则。
+        // 返回：id 为 "attention" 的筛选；谓词不捕获任何状态，可在工作线程调用。
+        VerdictCellFilter filter; // filter：要返回的“需关注”筛选。
+        filter.id = QString::fromLatin1(kVerdictFilterAttention);
+        filter.accepts = [](const QTableWidgetItem* verdictCell)
+        {
+            return IsAttentionVerdict(VerdictLevelOfCell(verdictCell));
+        };
+        return filter;
+    }
+
+    VerdictCellFilter MakeLevelVerdictCellFilter(const QString& id, const VerdictLevel level)
+    {
+        // 输入：筛选 id 与要接受的判定等级。
+        // 处理：谓词按值捕获等级，只接受判定单元格等级恰好相同的行。
+        // 返回：对应的筛选；谓词是纯函数，可在工作线程调用。
+        VerdictCellFilter filter; // filter：要返回的单一等级筛选。
+        filter.id = id;
+        filter.accepts = [level](const QTableWidgetItem* verdictCell)
+        {
+            return VerdictLevelOfCell(verdictCell) == level;
+        };
+        return filter;
+    }
+
+    const VerdictCellFilter* FindVerdictCellFilter(const QVector<VerdictCellFilter>& filters, const QString& id)
+    {
+        // 输入：页面的全部筛选与要查找的 id。
+        // 处理：按顺序比较 id；遍历常量容器不会触发隐式共享的深拷贝，返回的指针指向容器内部元素。
+        // 返回：找到的筛选；找不到时返回 nullptr，调用方按“全部”处理。
+        for (const VerdictCellFilter& filter : filters)
+        {
+            if (filter.id == id)
+            {
+                return &filter;
+            }
+        }
+        return nullptr;
+    }
 }

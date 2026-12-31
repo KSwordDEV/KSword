@@ -4,6 +4,8 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/ToolbarMetrics.h"
 #include "KernelDock.h"
+#include "KernelDockVerdictUi.h"
+#include "KernelHookVerdict.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableRowFilterSupport.h"
 #include "../UI/AsyncOperation.h"
@@ -822,6 +824,7 @@ namespace
         CurrentBytes,
         DiskBytes,
         DiskDiff,
+        Verdict, // 判定：逻辑列追加在最后，显示时移到“函数”右侧。
         Count
     };
 
@@ -836,6 +839,7 @@ namespace
         ExpectedTarget,
         TargetModule,
         Status,
+        Verdict, // 判定：逻辑列追加在最后，显示时移到“模块”右侧。
         Count
     };
 
@@ -1048,6 +1052,8 @@ namespace
             return kernelText("kernel.hooks.inline.header.disk_bytes", QStringLiteral("磁盘字节"));
         case InlineHookColumn::DiskDiff:
             return kernelText("kernel.hooks.inline.header.disk_diff", QStringLiteral("差异状态"));
+        case InlineHookColumn::Verdict:
+            return ksword::kernel_dock_internal::kernelSourceText(QStringLiteral("判定"));
         default:
             return kernelText("kernel.hooks.header.unknown", QStringLiteral("未知列"));
         }
@@ -1075,6 +1081,8 @@ namespace
             return kernelText("kernel.hooks.iat.header.target_module", QStringLiteral("目标模块"));
         case IatEatHookColumn::Status:
             return kernelText("kernel.hooks.iat.header.status", QStringLiteral("状态"));
+        case IatEatHookColumn::Verdict:
+            return ksword::kernel_dock_internal::kernelSourceText(QStringLiteral("判定"));
         default:
             return kernelText("kernel.hooks.header.unknown", QStringLiteral("未知列"));
         }
@@ -1229,6 +1237,8 @@ namespace
             return entry.diskBytesText;
         case InlineHookColumn::DiskDiff:
             return entry.diskBaselineStatusText;
+        case InlineHookColumn::Verdict:
+            return ksword::kernel_hook_verdict::InlineHookVerdictText(entry);
         default:
             return QString();
         }
@@ -1256,6 +1266,8 @@ namespace
             return kernelHookSafeText(entry.targetModuleNameText, kernelText("kernel.hooks.placeholder.not_resolved", QStringLiteral("<未解析>")));
         case IatEatHookColumn::Status:
             return entry.statusText;
+        case IatEatHookColumn::Verdict:
+            return ksword::kernel_hook_verdict::IatEatHookVerdictText(entry);
         default:
             return QString();
         }
@@ -2057,15 +2069,12 @@ void KernelDock::initializeInlineHookTab()
     m_inlineHookIncludeCombo->addItem(kernelText("kernel.hooks.inline.combo.include_clean", QStringLiteral("包含干净项")), QVariant::fromValue<qulonglong>(KSWORD_ARK_KERNEL_SCAN_FLAG_INCLUDE_INTERNAL | KSWORD_ARK_KERNEL_SCAN_FLAG_INCLUDE_CLEAN));
     m_inlineHookIncludeCombo->setToolTip(kernelText("kernel.hooks.inline.combo.tooltip", QStringLiteral("控制 R0 扫描结果返回范围，包含干净项会明显增多")));
 
-    m_inlineHookStatusLabel = new QLabel(kernelText("kernel.hooks.inline.status.waiting", QStringLiteral("状态：等待扫描")), m_inlineHookPage);
-    m_inlineHookStatusLabel->setStyleSheet(kernelHookStatusLabelStyle(KswordTheme::TextSecondaryHex()));
-
+    // 采集状态不再放工具栏：由页底摘要行显示（KernelDock.HookVerdict.cpp）。
     m_inlineHookToolLayout->addWidget(m_refreshInlineHookButton, 0);
     m_inlineHookToolLayout->addWidget(m_patchInlineHookButton, 0);
     m_inlineHookToolLayout->addWidget(m_inlineHookModuleEdit, 2);
     m_inlineHookToolLayout->addWidget(m_inlineHookFilterEdit, 2);
     m_inlineHookToolLayout->addWidget(m_inlineHookIncludeCombo, 0);
-    m_inlineHookToolLayout->addWidget(m_inlineHookStatusLabel, 0);
     ks::ui::NormalizeToolbarRow(m_inlineHookToolLayout);
     m_inlineHookLayout->addLayout(m_inlineHookToolLayout);
 
@@ -2082,7 +2091,7 @@ void KernelDock::initializeInlineHookTab()
         const QPointer<KernelDock> owner(this);
         m_inlineHookRefreshRunning.store(false);
         m_refreshInlineHookButton->setEnabled(true);
-        if (owner) m_inlineHookStatusLabel->setText(ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")));
+        if (owner) KernelDockVerdictAccess::markFailed(*this, KernelVerdictPage::InlineHook, ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")));
     };
     // 代码字节及目标跳转变化需要保留完整扫描快照。
     ks::ui::SetTableActionBarMode(m_inlineHookTable, ks::ui::TableActionBarMode::Full);
@@ -2097,7 +2106,8 @@ void KernelDock::initializeInlineHookTab()
         inlineHookColumnHeader(InlineHookColumn::Status),
         inlineHookColumnHeader(InlineHookColumn::CurrentBytes),
         inlineHookColumnHeader(InlineHookColumn::DiskBytes),
-        inlineHookColumnHeader(InlineHookColumn::DiskDiff)
+        inlineHookColumnHeader(InlineHookColumn::DiskDiff),
+        inlineHookColumnHeader(InlineHookColumn::Verdict)
         });
     prepareTable(m_inlineHookTable);
     m_inlineHookTable->horizontalHeader()->setSectionResizeMode(static_cast<int>(InlineHookColumn::Function), QHeaderView::Stretch);
@@ -2143,6 +2153,8 @@ void KernelDock::initializeInlineHookTab()
             this,
             inlineHookJumpPlanForRow(m_inlineHookTable, m_inlineHookRows, index.row()).primary);
     });
+    // 统一列表骨架：判定列、筛选标签、说明条与摘要行；须在首次扫描（第一次 prepare）之前接入。
+    KernelDockVerdictAccess::initializeInlineHookPage(*this, static_cast<int>(InlineHookColumn::Verdict));
 }
 
 void KernelDock::initializeIatEatHookTab()
@@ -2183,14 +2195,11 @@ void KernelDock::initializeIatEatHookTab()
     m_iatEatHookIncludeCombo->addItem(kernelText("kernel.hooks.iat.combo.include_clean", QStringLiteral("IAT + EAT + 干净项")), QVariant::fromValue<qulonglong>(KSWORD_ARK_KERNEL_SCAN_FLAG_INCLUDE_IMPORTS | KSWORD_ARK_KERNEL_SCAN_FLAG_INCLUDE_EXPORTS | KSWORD_ARK_KERNEL_SCAN_FLAG_INCLUDE_CLEAN));
     m_iatEatHookIncludeCombo->setToolTip(kernelText("kernel.hooks.iat.combo.tooltip", QStringLiteral("控制 R0 扫描 IAT/EAT 范围，包含干净项会明显增多")));
 
-    m_iatEatHookStatusLabel = new QLabel(kernelText("kernel.hooks.iat.status.waiting", QStringLiteral("状态：等待扫描")), m_iatEatHookPage);
-    m_iatEatHookStatusLabel->setStyleSheet(kernelHookStatusLabelStyle(KswordTheme::TextSecondaryHex()));
-
+    // 采集状态不再放工具栏：由页底摘要行显示（KernelDock.HookVerdict.cpp）。
     m_iatEatHookToolLayout->addWidget(m_refreshIatEatHookButton, 0);
     m_iatEatHookToolLayout->addWidget(m_iatEatHookModuleEdit, 2);
     m_iatEatHookToolLayout->addWidget(m_iatEatHookFilterEdit, 2);
     m_iatEatHookToolLayout->addWidget(m_iatEatHookIncludeCombo, 0);
-    m_iatEatHookToolLayout->addWidget(m_iatEatHookStatusLabel, 0);
     ks::ui::NormalizeToolbarRow(m_iatEatHookToolLayout);
     m_iatEatHookLayout->addLayout(m_iatEatHookToolLayout);
 
@@ -2202,7 +2211,7 @@ void KernelDock::initializeIatEatHookTab()
         const QPointer<KernelDock> owner(this);
         m_iatEatHookRefreshRunning.store(false);
         m_refreshIatEatHookButton->setEnabled(true);
-        if (owner) m_iatEatHookStatusLabel->setText(ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")));
+        if (owner) KernelDockVerdictAccess::markFailed(*this, KernelVerdictPage::IatEatHook, ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")));
     };
     // 导入/导出目标地址需要对比多次扫描，保留完整工具条。
     ks::ui::SetTableActionBarMode(m_iatEatHookTable, ks::ui::TableActionBarMode::Full);
@@ -2216,7 +2225,8 @@ void KernelDock::initializeIatEatHookTab()
         iatEatColumnHeader(IatEatHookColumn::CurrentTarget),
         iatEatColumnHeader(IatEatHookColumn::ExpectedTarget),
         iatEatColumnHeader(IatEatHookColumn::TargetModule),
-        iatEatColumnHeader(IatEatHookColumn::Status)
+        iatEatColumnHeader(IatEatHookColumn::Status),
+        iatEatColumnHeader(IatEatHookColumn::Verdict)
         });
     prepareTable(m_iatEatHookTable);
     m_iatEatHookTable->horizontalHeader()->setSectionResizeMode(static_cast<int>(IatEatHookColumn::Function), QHeaderView::Stretch);
@@ -2257,6 +2267,8 @@ void KernelDock::initializeIatEatHookTab()
             this,
             iatEatHookJumpTargetForRow(m_iatEatHookTable, m_iatEatHookRows, index.row()));
     });
+    // 统一列表骨架：判定列、筛选标签、说明条与摘要行；须在首次扫描（第一次 prepare）之前接入。
+    KernelDockVerdictAccess::initializeIatEatHookPage(*this, static_cast<int>(IatEatHookColumn::Verdict));
 }
 
 void KernelDock::initializeTimerDpcTab()
@@ -2511,11 +2523,8 @@ void KernelDock::refreshInlineHooksAsync()
         m_refreshInlineHookButton->setEnabled(false);
     }
     if (m_patchInlineHookButton) m_patchInlineHookButton->setEnabled(false);
-    if (m_inlineHookStatusLabel != nullptr)
-    {
-        m_inlineHookStatusLabel->setText(kernelText("kernel.hooks.inline.status.scanning", QStringLiteral("状态：Inline Hook 扫描中...")));
-        m_inlineHookStatusLabel->setStyleSheet(kernelHookStatusLabelStyle(KswordTheme::PrimaryBlueHex));
-    }
+    // 摘要行显示“正在采集”并开始计时；阶段细节由页内进度行显示。
+    KernelDockVerdictAccess::markCollecting(*this, KernelVerdictPage::InlineHook);
 
     const unsigned long flags = m_inlineHookIncludeCombo != nullptr
         ? static_cast<unsigned long>(m_inlineHookIncludeCombo->currentData().toULongLong())
@@ -2556,6 +2565,8 @@ void KernelDock::refreshInlineHooksAsync()
             KSWORD_ARK_KERNEL_HOOK_DEFAULT_MAX_ENTRIES,
             moduleFilterText.toStdWString());
         success = scanResult.io.ok;
+        const std::uint32_t responseStatus = scanResult.status;        // responseStatus：R0 响应整体状态，READ_FAILED 表示扫描没有进行。
+        const bool deviceOpenFailed = scanResult.io.deviceOpenFailed;  // deviceOpenFailed：连驱动设备都打不开（驱动未加载）。
         if (success)
         {
             const KernelHookModulePathMap modulePathMap = kernelHookQueryLoadedModulePathMap();
@@ -2587,7 +2598,7 @@ void KernelDock::refreshInlineHooksAsync()
                 .arg(friendlyKernelHookIoMessage(scanResult.io.message));
         }
 
-        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, totalCount, moduleCount, lastStatus, inlineHookProgressGeneration, resultRows = std::move(resultRows)]() mutable {
+        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, inlineHookProgressGeneration, resultRows = std::move(resultRows)]() mutable {
             // 扫描结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
             if (guardThis != nullptr)
             {
@@ -2597,7 +2608,7 @@ void KernelDock::refreshInlineHooksAsync()
             }
             const auto deferredRows =
                 std::make_shared<std::vector<KernelInlineHookEntry>>(std::move(resultRows));
-            auto commitResult = [guardThis, success, errorText, totalCount, moduleCount, lastStatus, deferredRows]() mutable
+            auto commitResult = [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, deferredRows]() mutable
             {
             std::vector<KernelInlineHookEntry>& resultRows = *deferredRows;
             if (guardThis == nullptr)
@@ -2616,24 +2627,10 @@ void KernelDock::refreshInlineHooksAsync()
                     guardThis->m_refreshInlineHookButton->setEnabled(
                         !guardThis->m_kernelActionOperations[4] || !guardThis->m_kernelActionOperations[4]->isBusy());
                 }
-                guardThis->m_inlineHookStatusLabel->setText(kernelText("kernel.hooks.inline.status.failed", QStringLiteral("状态：扫描失败")));
-                guardThis->m_inlineHookStatusLabel->setStyleSheet(kernelHookStatusLabelStyle(KswordTheme::ErrorHex()));
+                KernelDockVerdictAccess::markFailed(*guardThis, KernelVerdictPage::InlineHook,
+                    KernelDockVerdictAccess::scanFailureReason(deviceOpenFailed, errorText));
                 guardThis->m_inlineHookDetailEditor->setDocument(ks::ui::FieldDocument{}.note(errorText));
                 return;
-            }
-
-            std::size_t suspiciousCount = 0U;
-            std::size_t internalCount = 0U;
-            for (const KernelInlineHookEntry& entry : resultRows)
-            {
-                if (entry.status == KSWORD_ARK_KERNEL_HOOK_STATUS_SUSPICIOUS)
-                {
-                    ++suspiciousCount;
-                }
-                else if (entry.status == KSWORD_ARK_KERNEL_HOOK_STATUS_INTERNAL_BRANCH)
-                {
-                    ++internalCount;
-                }
             }
 
             guardThis->m_inlineHookRows = std::move(resultRows);
@@ -2649,16 +2646,14 @@ void KernelDock::refreshInlineHooksAsync()
                         !guardThis->m_kernelActionOperations[4] || !guardThis->m_kernelActionOperations[4]->isBusy());
                 }
 
-                guardThis->m_inlineHookStatusLabel->setText(
-                    kernelText("kernel.hooks.inline.status.summary", QStringLiteral("状态：模块=%1，总命中=%2，返回=%3，可疑=%4，内部跳转=%5，Last=%6"))
-                    .arg(moduleCount)
-                    .arg(totalCount)
-                    .arg(guardThis->m_inlineHookRows.size())
-                    .arg(suspiciousCount)
-                    .arg(internalCount)
-                    .arg(kernelHookFormatNtStatus(lastStatus)));
-                guardThis->m_inlineHookStatusLabel->setStyleSheet(kernelHookStatusLabelStyle(
-                    suspiciousCount == 0U ? KswordTheme::SuccessHex() : KswordTheme::ErrorHex()));
+                // 采集回执交给摘要行：扫描没有进行按失败显示，返回条数小于命中总数按不完整显示；旧状态全文作悬停说明。
+                KernelVerdictCollectReport collectReport;
+                collectReport.scanNotExecuted = responseStatus == KSWORD_ARK_KERNEL_HOOK_STATUS_READ_FAILED;
+                collectReport.lastStatusText = kernelHookFormatNtStatus(lastStatus);
+                collectReport.moduleCount = moduleCount;
+                collectReport.totalCount = totalCount;
+                collectReport.returnedCount = guardThis->m_inlineHookRows.size();
+                KernelDockVerdictAccess::markCollected(*guardThis, KernelVerdictPage::InlineHook, collectReport);
 
                 const int firstVisibleRow = guardThis->firstKernelResultRow(guardThis->m_inlineHookTable);
                 if (firstVisibleRow >= 0)
@@ -2700,11 +2695,8 @@ void KernelDock::refreshIatEatHooksAsync()
     {
         m_refreshIatEatHookButton->setEnabled(false);
     }
-    if (m_iatEatHookStatusLabel != nullptr)
-    {
-        m_iatEatHookStatusLabel->setText(kernelText("kernel.hooks.iat.status.scanning", QStringLiteral("状态：IAT/EAT 扫描中...")));
-        m_iatEatHookStatusLabel->setStyleSheet(kernelHookStatusLabelStyle(KswordTheme::PrimaryBlueHex));
-    }
+    // 摘要行显示“正在采集”并开始计时。
+    KernelDockVerdictAccess::markCollecting(*this, KernelVerdictPage::IatEatHook);
 
     const unsigned long flags = m_iatEatHookIncludeCombo != nullptr
         ? static_cast<unsigned long>(m_iatEatHookIncludeCombo->currentData().toULongLong())
@@ -2728,6 +2720,8 @@ void KernelDock::refreshIatEatHooksAsync()
             KSWORD_ARK_KERNEL_HOOK_DEFAULT_MAX_ENTRIES,
             moduleFilterText.toStdWString());
         success = scanResult.io.ok;
+        const std::uint32_t responseStatus = scanResult.status;        // responseStatus：R0 响应整体状态，READ_FAILED 表示扫描没有进行。
+        const bool deviceOpenFailed = scanResult.io.deviceOpenFailed;  // deviceOpenFailed：连驱动设备都打不开（驱动未加载）。
         if (success)
         {
             totalCount = scanResult.totalCount;
@@ -2746,10 +2740,10 @@ void KernelDock::refreshIatEatHooksAsync()
                 .arg(friendlyKernelHookIoMessage(scanResult.io.message));
         }
 
-        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, totalCount, moduleCount, lastStatus, resultRows = std::move(resultRows)]() mutable {
+        QMetaObject::invokeMethod(guardThis, [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, resultRows = std::move(resultRows)]() mutable {
             const auto deferredRows =
                 std::make_shared<std::vector<KernelIatEatHookEntry>>(std::move(resultRows));
-            auto commitResult = [guardThis, success, errorText, totalCount, moduleCount, lastStatus, deferredRows]() mutable
+            auto commitResult = [guardThis, success, errorText, totalCount, moduleCount, lastStatus, responseStatus, deviceOpenFailed, deferredRows]() mutable
             {
             std::vector<KernelIatEatHookEntry>& resultRows = *deferredRows;
             if (guardThis == nullptr)
@@ -2764,19 +2758,10 @@ void KernelDock::refreshIatEatHooksAsync()
                 {
                     guardThis->m_refreshIatEatHookButton->setEnabled(true);
                 }
-                guardThis->m_iatEatHookStatusLabel->setText(kernelText("kernel.hooks.iat.status.failed", QStringLiteral("状态：扫描失败")));
-                guardThis->m_iatEatHookStatusLabel->setStyleSheet(kernelHookStatusLabelStyle(KswordTheme::ErrorHex()));
+                KernelDockVerdictAccess::markFailed(*guardThis, KernelVerdictPage::IatEatHook,
+                    KernelDockVerdictAccess::scanFailureReason(deviceOpenFailed, errorText));
                 guardThis->m_iatEatHookDetailEditor->setDocument(ks::ui::FieldDocument{}.note(errorText));
                 return;
-            }
-
-            std::size_t suspiciousCount = 0U;
-            for (const KernelIatEatHookEntry& entry : resultRows)
-            {
-                if (entry.status == KSWORD_ARK_KERNEL_HOOK_STATUS_SUSPICIOUS)
-                {
-                    ++suspiciousCount;
-                }
             }
 
             guardThis->m_iatEatHookRows = std::move(resultRows);
@@ -2788,15 +2773,14 @@ void KernelDock::refreshIatEatHooksAsync()
                     guardThis->m_refreshIatEatHookButton->setEnabled(true);
                 }
 
-                guardThis->m_iatEatHookStatusLabel->setText(
-                    kernelText("kernel.hooks.iat.status.summary", QStringLiteral("状态：模块=%1，总命中=%2，返回=%3，可疑=%4，Last=%5"))
-                    .arg(moduleCount)
-                    .arg(totalCount)
-                    .arg(guardThis->m_iatEatHookRows.size())
-                    .arg(suspiciousCount)
-                    .arg(kernelHookFormatNtStatus(lastStatus)));
-                guardThis->m_iatEatHookStatusLabel->setStyleSheet(kernelHookStatusLabelStyle(
-                    suspiciousCount == 0U ? KswordTheme::SuccessHex() : KswordTheme::ErrorHex()));
+                // 采集回执交给摘要行：扫描没有进行按失败显示，返回条数小于命中总数按不完整显示；旧状态全文作悬停说明。
+                KernelVerdictCollectReport collectReport;
+                collectReport.scanNotExecuted = responseStatus == KSWORD_ARK_KERNEL_HOOK_STATUS_READ_FAILED;
+                collectReport.lastStatusText = kernelHookFormatNtStatus(lastStatus);
+                collectReport.moduleCount = moduleCount;
+                collectReport.totalCount = totalCount;
+                collectReport.returnedCount = guardThis->m_iatEatHookRows.size();
+                KernelDockVerdictAccess::markCollected(*guardThis, KernelVerdictPage::IatEatHook, collectReport);
 
                 const int firstVisibleRow = guardThis->firstKernelResultRow(guardThis->m_iatEatHookTable);
                 if (firstVisibleRow >= 0)
@@ -3072,7 +3056,10 @@ void KernelDock::rebuildInlineHookTable(const bool sourceChanged, std::function<
             const int rowIndex = static_cast<int>(sourceIndex);
             for (int column = 0; column < static_cast<int>(InlineHookColumn::Count); ++column)
             {
-                auto* item = new QTableWidgetItem(matchFields.at(column));
+                // 判定列用判定单元格（按严重度排序，带类别角色）；底色由结果表按判定列在绘制时给出。
+                QTableWidgetItem* item = column == static_cast<int>(InlineHookColumn::Verdict)
+                    ? ksword::kernel_hook_verdict::MakeInlineHookVerdictCell(entry)
+                    : new QTableWidgetItem(matchFields.at(column));
                 if (column == 0)
                 {
                     item->setData(Qt::UserRole, static_cast<qulonglong>(sourceIndex));
@@ -3133,7 +3120,10 @@ void KernelDock::rebuildIatEatHookTable(const bool sourceChanged, std::function<
             const int rowIndex = static_cast<int>(sourceIndex);
             for (int column = 0; column < static_cast<int>(IatEatHookColumn::Count); ++column)
             {
-                auto* item = new QTableWidgetItem(matchFields.at(column));
+                // 判定列用判定单元格（按严重度排序，带类别角色）；底色由结果表按判定列在绘制时给出。
+                QTableWidgetItem* item = column == static_cast<int>(IatEatHookColumn::Verdict)
+                    ? ksword::kernel_hook_verdict::MakeIatEatHookVerdictCell(entry)
+                    : new QTableWidgetItem(matchFields.at(column));
                 if (column == 0)
                 {
                     item->setData(Qt::UserRole, static_cast<qulonglong>(sourceIndex));
@@ -4171,21 +4161,11 @@ void KernelDock::patchSelectedInlineHookWithNop()
             .arg(kernelHookFormatNtStatus(patchResult.lastStatus))
             .arg(friendlyKernelHookIoMessage(patchResult.io.message));
 
+        // 摘除回执只写详情区（含状态与写入字节数）；成功后重新扫描，摘要行随之显示采集状态。
         if (m_inlineHookDetailEditor != nullptr)
         {
             m_inlineHookDetailEditor->setDocument(ks::ui::FieldDocument{}.note(resultText));
         }
-        if (!owner) return true;
-        if (m_inlineHookStatusLabel != nullptr)
-        {
-            m_inlineHookStatusLabel->setText(kernelText("kernel.hooks.inline.patch.status", QStringLiteral("状态：%1，写入 %2 字节"))
-                .arg(kernelHookStatusText(patchResult.status))
-                .arg(patchResult.bytesPatched));
-            if (!owner) return true;
-            m_inlineHookStatusLabel->setStyleSheet(kernelHookStatusLabelStyle(
-                patchResult.status == KSWORD_ARK_KERNEL_HOOK_STATUS_PATCHED ? KswordTheme::SuccessHex() : KswordTheme::ErrorHex()));
-        }
-
         if (!owner) return true;
         if (patchResult.status == KSWORD_ARK_KERNEL_HOOK_STATUS_PATCHED)
         {
@@ -4224,9 +4204,9 @@ void KernelDock::patchSelectedInlineHookWithNop()
             if (!operation->isCurrent(ticket)) return true;
             if (!forceAccepted)
             {
-                if (m_inlineHookStatusLabel != nullptr)
+                if (m_inlineHookDetailEditor != nullptr)
                 {
-                    m_inlineHookStatusLabel->setText(kernelText("kernel.hooks.inline.patch.force.cancelled", QStringLiteral("状态：用户取消强制 Inline Hook 摘除")));
+                    m_inlineHookDetailEditor->setDocument(ks::ui::FieldDocument{}.note(kernelText("kernel.hooks.inline.patch.force.cancelled", QStringLiteral("状态：用户取消强制 Inline Hook 摘除"))));
                 }
                 return true;
             }

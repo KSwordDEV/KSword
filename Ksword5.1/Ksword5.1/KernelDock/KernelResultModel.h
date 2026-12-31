@@ -2,11 +2,14 @@
 
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/CompleteExport.h"
+#include "../UI/VerdictPresentation.h"
 #include "../Internationalization/LanguageManager.h"
 #include <QAbstractTableModel>
 #include <QTreeView>
 #include <QTableWidgetItem>
 #include <QSet>
+#include <QHash>
+#include <QVector>
 #include <QColor>
 #include <functional>
 #include <memory>
@@ -80,6 +83,12 @@ struct KernelResultProjection
     QVector<int> order, inverse;
     QSet<int> excluded;
     QString language;
+    // filterCounts：每个判定筛选 id 在整张源表上的行数（不受文字搜索影响，分隔行不计）。
+    QHash<QString, int> filterCounts;
+    // acceptedRows：同时通过文字搜索与当前判定筛选的数据行数（分隔行不计），即“显示 M 项”。
+    int acceptedRows = 0;
+    // dataRows：源表数据行总数（分隔行不计）。
+    int dataRows = 0;
 };
 
 class KernelResultTable final : public ks::ui::TableActionTableView
@@ -104,6 +113,41 @@ public:
     void setFilterEdit(QLineEdit* edit);
     std::function<void()> preparationFailed;
     int separatorRow() const;
+
+    // ---- 列表骨架：判定列、判定筛选与计数 ----
+
+    // setVerdictColumn 作用：指定判定列（逻辑列号，-1 表示没有判定列）。
+    // 设置后 Model::data 在界面线程按该列单元格的 kVerdictLevelRole 给整行返回判定淡底色
+    // （高危/可疑才着色，其它行沿用单元格自身的底色，如分隔行），主题切换后随重绘自动更新；
+    // 工作线程上的计数与筛选也读这一列。判定单元格请在行工厂里用 ks::ui::MakeVerdictTableItem 生成。
+    void setVerdictColumn(int column);
+
+    // verdictColumn 作用：返回当前判定列（未设置时为 -1）。
+    int verdictColumn() const;
+
+    // setVerdictFilters 作用：设置全部判定筛选（通常含 "all" 与 "attention"）；在下一次 request 生效。
+    // 请在第一次 prepare 之前调用；谓词会在工作线程运行，必须只按值捕获。
+    void setVerdictFilters(QVector<ks::ui::VerdictCellFilter> filters);
+
+    // setCurrentVerdictFilter 作用：切换当前判定筛选并重新投影（复用已有源表，不重新跑行工厂）。
+    // id 为空或找不到时按“全部”处理。
+    void setCurrentVerdictFilter(const QString& id);
+
+    // currentVerdictFilter 作用：返回当前判定筛选 id。
+    QString currentVerdictFilter() const;
+
+    // verdictFilterCounts 作用：返回最近一次发布的各筛选计数（第一次发布前为空）。
+    QHash<QString, int> verdictFilterCounts() const;
+
+    // acceptedRowCount 作用：返回最近一次发布时同时通过文字搜索与判定筛选的数据行数。
+    int acceptedRowCount() const;
+
+    // sourceRowCount 作用：返回最近一次发布的源表数据行总数（分隔行不计）。
+    int sourceRowCount() const;
+
+    // projectionPublished 作用：每次投影成功发布到视图后（在一次性的 ready 回调之后）调用，界面线程。
+    // 文字搜索、判定筛选、排序与重新采集都会触发；页面在这里刷新筛选计数、摘要行与说明条。
+    std::function<void()> projectionPublished;
 private:
     class Model;
     Model* m_values;

@@ -11,12 +11,17 @@
 
 #include "../Framework.h"
 #include "../UI/PageNavigationTabCatalog.h"
+#include "../UI/ThemeStatusRole.h" // ks::ui::StatusRole：配置写入回执标签的语义状态色。
 
 #include <QWidget>
 #include <QStringList>
 #include <QHash>
+#include <QDateTime>     // QDateTime：服务列表采集完成时间（页底摘要“采集于”）。
+#include <QElapsedTimer> // QElapsedTimer：一轮服务刷新的耗时计时。
+#include <QRgb>          // QRgb：运行状态底色快照，判断主题颜色是否真的变了。
 #include "../ksword/service/service.h"
 
+#include <array>    // std::array：运行状态底色快照。
 #include <atomic>   // std::atomic_bool：后台刷新状态标记。
 #include <cstdint>  // std::uint32_t：PID 等数值字段。
 #include <memory>   // std::unique_ptr：后台线程托管。
@@ -46,7 +51,15 @@ class QTreeWidgetItem;
 class QVBoxLayout;
 class CodeEditorWidget;
 class QTimer;
-namespace ks::ui { class AsyncOperation; }
+class QEvent;
+namespace ks::ui
+{
+    class AsyncOperation;
+    class ResultFilterBar;       // 判定筛选标签（全部 / 需关注 / 隐藏 / 签名不可信 / 无签名）。
+    class CollectionSummaryLine; // 页底采集摘要行。
+    class VerdictGuidanceStrip;  // 表格下方的“原因 / 建议”说明条。
+    enum class VerdictLevel : int; // 统一判定等级（定义在 UI/VerdictPresentation.h）。
+}
 
 class ServiceDock final : public QWidget
 {
@@ -73,12 +86,24 @@ public:
     // 参数 serviceNameText：目标服务短名。
     void focusServiceByName(const QString& serviceNameText);
 
+    // applyNavigationFilter 作用：目录或首页带筛选跳转到服务页时切换判定筛选标签。
+    // - 必须是 public：PageNavigationCatalog 用 requires 检测本函数，私有成员会让登记静默失效；
+    // - 服务列表由右侧五个属性页共用，接受任意 "service." 开头的 pageId；
+    // - filterId 只接受 all / attention / hidden / untrusted / unsigned，其它返回 false 且不动搜索框；
+    // - 接受时先清空搜索框（旧搜索词不能藏起目标行），不改“运行中 / 自动启动”两个开关。
+    // 返回：筛选 id 有效并已切换（或本来就是它）时为 true。
+    bool applyNavigationFilter(const QString& pageId, const QString& filterId);
+
 protected:
     // showEvent 作用：
     // - 页面第一次显示时发起首轮服务刷新；
     // - 避免主窗口启动阶段被全量服务枚举阻塞。
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
+
+    // changeEvent 作用：主题切换时重设运行状态底色，语言切换时重写判定文字、摘要与说明。
+    // 入参 event：Qt 传入的状态变化事件；其它事件只交给基类处理。
+    void changeEvent(QEvent* event) override;
 
 public:
     // ServiceColumn：
@@ -92,7 +117,20 @@ public:
         Pid,           // Pid：关联 PID。
         Account,       // Account：启动账户。
         Risk,          // Risk：风险摘要。
+        Verdict,       // Verdict：判定（逻辑列追加在最后，显示时移到服务名右侧）。
         Count          // Count：列总数。
+    };
+
+    // ServiceSignatureState：
+    // - 作用：服务程序文件的签名结论（嵌入签名 + 系统签名目录），由后台枚举写入；
+    // - NotChecked：没有检查（读取配置失败、没有路径、文件不存在或校验没有结论）；
+    // - Trusted：签名受信任；Unsigned：没有签名且不在系统签名目录中；Untrusted：有签名但校验失败。
+    enum class ServiceSignatureState : int
+    {
+        NotChecked = 0,
+        Trusted,
+        Unsigned,
+        Untrusted
     };
 
     // SortMode：
@@ -134,6 +172,13 @@ public:
         bool registryKeyPresent = false; // registryKeyPresent：注册表 Services 根键是否存在同名项。
         bool registryScanCompleted = false; // registryScanCompleted：独立注册表扫描是否完整结束。
         bool hasRisk = false;         // hasRisk：是否命中至少一个风险标签。
+        // 以下为判定证据，全部由后台枚举采集（ServiceDock.Enumerate.cpp），界面线程只读：
+        ServiceSignatureState signatureState = ServiceSignatureState::NotChecked; // signatureState：程序文件签名结论。
+        bool configReadOk = true;          // configReadOk：服务配置是否读取成功；失败时路径为空，签名没有检查。
+        bool imageFileMissing = false;     // imageFileMissing：程序路径非空但文件不存在。
+        bool serviceDllFileMissing = false; // serviceDllFileMissing：共享进程服务配置了 ServiceDll 但文件不存在。
+        QString failureCommandText;        // failureCommandText：失败后运行的命令原文（仅 SCM 可见项查询）。
+        bool suspiciousFailureCommand = false; // suspiciousFailureCommand：失败命令含 powershell/cmd.exe/wscript/cscript/rundll32。
     };
 
     // toServiceColumn 作用：
@@ -260,6 +305,38 @@ private:
     void syncToolbarStateWithSelection(bool preserveEdits = false);
     void onServiceSelectionChanged();
     void updateDetailViewsFromSelection();
+
+    // ===================== 判定骨架（ServiceDock.Verdict.cpp） =====================
+    // ServiceRefreshOutcome：最近一轮服务刷新的结局，页底摘要据此区分采集中 / 完成 / 不完整 / 失败。
+    enum class ServiceRefreshOutcome : int
+    {
+        None = 0,    // None：还没有发起过刷新。
+        Collecting,  // Collecting：后台正在枚举。
+        Completed,   // Completed：本轮结果已落表；m_refreshOutcomeText 非空表示注册表交叉检查失败。
+        Stopped,     // Stopped：用户停止了本轮刷新，表中仍是上次结果。
+        Dropped,     // Dropped：本轮没有返回有效结果（后台异常或结果被丢弃），表中仍是上次结果。
+        HostClosing, // HostClosing：宿主正在关闭，本轮没有提交。
+        Failed       // Failed：服务管理器枚举失败；m_refreshOutcomeText 为后台错误文字。
+    };
+    // initializeServiceVerdictUi 作用：创建判定列委托、筛选标签、说明条与页底摘要行；构造函数在 initializeUi 之后调用一次。
+    void initializeServiceVerdictUi();
+    // stampServiceVerdictCell 作用：按服务记录写入或更新某行的判定单元格。
+    // 入参 rowIndex：表格行号；entry：该行的服务记录。返回：该行的判定等级（供整行底色使用）。
+    ks::ui::VerdictLevel stampServiceVerdictCell(int rowIndex, const ServiceEntry& entry);
+    // applyServiceRowBackground 作用：可疑行用判定淡底色，其余行保留运行中 / 过渡态 / 自动启动底色。
+    // 入参 rowIndex：表格行号；entry：服务记录；level：该行判定等级。界面线程调用，颜色按当前主题取值。
+    void applyServiceRowBackground(int rowIndex, const ServiceEntry& entry, ks::ui::VerdictLevel level);
+    // serviceMatchesVerdictFilter 作用：判断服务记录是否属于当前判定筛选标签；未创建筛选栏或选“全部”时返回 true。
+    bool serviceMatchesVerdictFilter(const ServiceEntry& entry) const;
+    // refreshServiceGuidance 作用：按当前选中行刷新表格下方的说明条；可信或未选中时整条隐藏。
+    void refreshServiceGuidance();
+    // scheduleServiceRowThemeRefresh 作用：调色板变化时排队一次运行状态底色重设（合并连续的调色板事件）。
+    void scheduleServiceRowThemeRefresh();
+    // refreshServiceRowTheme 作用：主题颜色变化后重设未标出行的运行状态底色；可疑行底色由共享监听负责。
+    void refreshServiceRowTheme();
+    // showConfigReceipt 作用：在工具栏标签显示配置写入回执；text 为空时清空并隐藏标签。
+    // 入参 text：已翻译的回执文字；role：语义状态（进行中 Info、成功 Success、未完整成功 Warning）。
+    void showConfigReceipt(const QString& text, ks::ui::StatusRole role);
     static ks::ui::FieldDocument buildAuditTabText(const ServiceEntry& entry, int visibleCount, const std::function<bool()>& shouldStop);
     QString buildBasicInfoText(const ServiceEntry& entry) const;
     QString buildConfigInfoText(const ServiceEntry& entry) const;
@@ -368,14 +445,17 @@ private:
     QToolButton* m_applyStartTypeButton = nullptr;  // m_applyStartTypeButton：应用启动类型修改。
     QToolButton* m_runningOnlyButton = nullptr;     // m_runningOnlyButton：仅显示运行中。
     QToolButton* m_autoStartOnlyButton = nullptr;   // m_autoStartOnlyButton：仅显示自动启动。
-    QToolButton* m_riskOnlyButton = nullptr;        // m_riskOnlyButton：仅显示高风险服务。
     QLineEdit* m_filterEdit = nullptr;              // m_filterEdit：关键词过滤输入框。
     QComboBox* m_sortCombo = nullptr;               // m_sortCombo：排序模式选择框。
     QComboBox* m_startTypeCombo = nullptr;          // m_startTypeCombo：启动类型修改选择框。
-    QLabel* m_summaryLabel = nullptr;               // m_summaryLabel：列表统计状态栏。
+    QLabel* m_configReceiptLabel = nullptr;         // m_configReceiptLabel：配置写入回执（只显示写入结果，没有回执时隐藏）。
+    ks::ui::ResultFilterBar* m_serviceVerdictFilterBar = nullptr; // m_serviceVerdictFilterBar：判定筛选标签，紧跟搜索框。
 
     // ===================== 主列表与详情 =====================
     QTableWidget* m_serviceTable = nullptr;   // m_serviceTable：服务主列表。
+    QVBoxLayout* m_serviceListPanelLayout = nullptr; // m_serviceListPanelLayout：左侧列表面板布局（表格 + 说明条）。
+    ks::ui::VerdictGuidanceStrip* m_serviceGuidanceStrip = nullptr; // m_serviceGuidanceStrip：表格下方的“原因 / 建议”说明条。
+    ks::ui::CollectionSummaryLine* m_serviceSummaryLine = nullptr;  // m_serviceSummaryLine：页底采集摘要行（本页唯一的刷新状态文字）。
     QTabWidget* m_detailTabWidget = nullptr;  // m_detailTabWidget：右侧详情页容器。
 
     QWidget* m_generalTabPage = nullptr;              // m_generalTabPage：常规属性页。
@@ -472,4 +552,13 @@ private:
     int m_progressPid = 0;                            // m_progressPid：当前进度任务 PID。
     QString m_pendingFocusServiceName;                // m_pendingFocusServiceName：跨页跳转待定位服务名。
     bool m_detailUiSyncInProgress = false;            // m_detailUiSyncInProgress：回填右侧属性页时的信号屏蔽标志。
+
+    // ===================== 页底摘要与主题 =====================
+    ServiceRefreshOutcome m_refreshOutcome = ServiceRefreshOutcome::None; // m_refreshOutcome：最近一轮刷新的结局。
+    QString m_refreshOutcomeText;                     // m_refreshOutcomeText：后台错误原文（注册表交叉检查失败或枚举失败），显示时按当前语言翻译。
+    QDateTime m_serviceListSampledAt;                 // m_serviceListSampledAt：当前表中列表的采集完成时间。
+    QElapsedTimer m_serviceRefreshTimer;              // m_serviceRefreshTimer：本轮刷新开始时启动的计时器。
+    qint64 m_serviceRefreshElapsedMs = -1;            // m_serviceRefreshElapsedMs：当前列表的采集耗时毫秒；-1 表示不显示。
+    std::array<QRgb, 3> m_appliedServiceStateTintColors{}; // m_appliedServiceStateTintColors：上次重设时的运行中 / 过渡态 / 自动启动底色。
+    bool m_serviceRowThemeRefreshScheduled = false;   // m_serviceRowThemeRefreshScheduled：运行状态底色重设是否已排队。
 };
