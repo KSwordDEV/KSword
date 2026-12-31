@@ -902,7 +902,6 @@
     <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisWorkspace.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisLogicHost.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisWorkspace.Notes.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -3221,7 +3220,6 @@
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisWorkspace.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisLogicHost.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisBreakpointPage.h"><Filter>Header Files</Filter></ClInclude>
     <QtMoc Include="BehaviorAnalysis\RuleConditionEditor.h"><Filter>Header Files</Filter></QtMoc>
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisBreakpointWorkspace.h"><Filter>Header Files</Filter></ClInclude>

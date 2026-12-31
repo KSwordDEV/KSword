@@ -1,6 +1,5 @@
 #include "../Framework.h"
 #include "PassiveApiCapturePane.h"
-#include "BehaviorAnalysisLogicHost.h"
 
 #include <QPushButton>
 #include <QTabBar>
@@ -55,12 +54,6 @@ namespace ks::behavior_analysis
                 state.networkStatus += sourceText(QStringLiteral(" · 网络控制失败 %1：%2"))
                     .arg(network.win32Error).arg(network.stage);
             }
-        }
-        if (IsBehaviorAnalysisR3LogicMode())
-        {
-            state.canDisconnect = false;
-            state.canRestoreNetwork = false;
-            state.networkStatus = ks::i18n::sourceText(QStringLiteral("R3 逻辑模式不提供网络采集或连接策略操作。"));
         }
         return state;
     }
@@ -207,7 +200,7 @@ namespace ks::behavior_analysis
     // 工具条只提交意图；实际策略、修订和清退均留在当前采样原worker。
     bool PassiveApiCapturePane::requestNetworkIsolation(bool disconnected)
     {
-        if (IsBehaviorAnalysisR3LogicMode() || !m_owner)
+        if (!m_owner)
         {
             return false;
         }

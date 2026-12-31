@@ -1,6 +1,5 @@
 #include "../Framework.h"
 #include "PassiveApiCapturePane.h"
-#include "BehaviorAnalysisLogicHost.h"
 #include <algorithm>
 #include "ApiTransferPresentation.h"
 #include "ApiHandoffPresentation.h"
@@ -492,14 +491,6 @@ void PassiveApiCapturePane::start()
 // 输入完整冻结请求；输出通过既有进度/结束回调发布，不清除用户下一轮草稿。
 void PassiveApiCapturePane::beginRequest(PassiveApiCaptureRequest request)
 {
-    if (IsBehaviorAnalysisR3LogicMode() && request.networkTraffic)
-    {
-        m_startError = sourceText(QStringLiteral("R3 逻辑模式不提供网络采集或连接策略操作。"));
-        m_failed = true;
-        updateControls();
-        if (statusChanged) statusChanged();
-        return; // 原owner/项目租约创建前拒绝；旧回执与当前草稿保留。
-    }
     // 在新采样真正登记前保留上一份回执；失败不能重写旧结果的归属。
     m_owner = std::make_shared<PassiveApiCaptureOwner>(std::move(request));
     const auto owner = m_owner; // 纯值owner进入已有清退登记，闭包不借用页面。
@@ -838,9 +829,7 @@ void PassiveApiCapturePane::updateControls()
     m_resumeTransfers->setAccessibleName(sourceText(QStringLiteral("继续全部成员")));
     m_pauseTransfers->setToolTip(sourceText(QStringLiteral("挂起当前采样的全部分析目标；实际挂起状态见会话回执。")));
     m_resumeTransfers->setToolTip(sourceText(QStringLiteral("恢复当前采样由全局暂停持有的目标，并继续追踪。")));
-    m_networkTraffic->setEnabled(live && !m_busy && !IsBehaviorAnalysisR3LogicMode()); // 逻辑宿主不开放网络来源。
-    if (IsBehaviorAnalysisR3LogicMode())
-        m_networkTraffic->setToolTip(sourceText(QStringLiteral("R3 逻辑模式不提供网络采集或连接策略操作。")));
+    m_networkTraffic->setEnabled(live && !m_busy); // 采样运行期间网络来源与其它来源参数一起冻结。
     m_captureAgentEtw->setEnabled(live && !m_busy); // 运行期间与来源参数一起冻结，切换JSONL不清除勾选。
     m_sourceHint->setText(sourceText(launched ? QStringLiteral("选择普通 AMD64 EXE，入口停止后自动附加 Agent；Ready 与覆盖核验通过才恢复主线程。此前 TLS/loader 不在覆盖范围。") :
         attached ? QStringLiteral("附加到明确的 PID 与创建 FILETIME；点击开始后确认装载。文件和外部会话 ID 不参与活采。") :

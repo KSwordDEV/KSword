@@ -445,7 +445,6 @@
     <ClCompile Include="MonitorDock\EtwArchiveCompression.cpp" />
     <ClCompile Include="MonitorDock\MonitorDock.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisWorkspace.cpp" />
-    <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisLogicHost.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisWorkspace.Notes.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisBreakpointPage.cpp" />
     <ClCompile Include="BehaviorAnalysis\RuleConditionEditor.cpp" />
@@ -1267,7 +1266,6 @@
     <ClInclude Include="MonitorDock\MonitorCanonicalExport.h" />
     <ClInclude Include="MonitorDock\MonitorNavigationSchema.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisWorkspace.h" />
-    <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisLogicHost.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisBreakpointPage.h" />
     <QtMoc Include="BehaviorAnalysis\RuleConditionEditor.h" />
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisBreakpointWorkspace.h" />
