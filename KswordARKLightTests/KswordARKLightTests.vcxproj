@@ -88,6 +88,8 @@
     <ClCompile Include="..\shared\evidence\MemoryTamperCrossView.cpp" />
     <ClCompile Include="ArkRiskScoreTests.cpp" />
     <ClCompile Include="..\shared\evidence\ArkRiskScore.cpp" />
+    <ClCompile Include="ArkRiskVerdictRulesTests.cpp" />
+    <ClCompile Include="..\shared\evidence\ArkRiskVerdictRules.cpp" />
     <ClCompile Include="HookPatchComposeTests.cpp" />
     <ClCompile Include="..\shared\evidence\HookPatchCompose.cpp" />
     <ClCompile Include="MemoryTargetSessionTests.cpp" />
@@ -189,6 +191,7 @@
     <ClInclude Include="..\shared\evidence\ImageDiff.h" />
     <ClInclude Include="..\shared\evidence\HookPatchCompose.h" />
     <ClInclude Include="..\shared\evidence\ArkRiskScore.h" />
+    <ClInclude Include="..\shared\evidence\ArkRiskVerdictRules.h" />
     <ClInclude Include="..\Ksword5.1\Ksword5.1\ksword\persist\persist_types.h" />
     <ClInclude Include="..\Ksword5.1\Ksword5.1\ksword\persist\persist_catalog.h" />
     <ClInclude Include="MemoryDiffOverlayTestSupport.h" />

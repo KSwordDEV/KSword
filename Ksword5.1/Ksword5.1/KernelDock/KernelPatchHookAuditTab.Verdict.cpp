@@ -3,21 +3,23 @@
 // ============================================================
 // KernelPatchHookAuditTab.Verdict.cpp
 // 作用：内核›内核审计›统一审计接入统一列表骨架——判定列、带计数筛选标签（取代原风险下拉框）、
-//      选中结果行时的“原因 / 建议”说明条、页底采集摘要行，以及带筛选跳转时切换筛选标签。
+//      选中结果行时的“原因 / 建议”说明条、浮在结果表底部的采集摘要覆盖层，以及带筛选跳转时切换筛选标签。
 // 判定规则（只读已采集的字段，不新增查询；后台线程在全部子扫描结束后计算）：
 // - 风险列为 Critical 的行恒为高危，保证“需关注”包含原 Critical 全部行；
 // - Inline Hook / IAT / EAT：按 R0 行状态映射（SUSPICIOUS、PATCHED → 高危；FORCE_REQUIRED、PATCH_FAILED → 可疑；
 //   INTERNAL_BRANCH → 提示；READ_FAILED、PARSE_FAILED、UNKNOWN → 无法检查）；
 // - SSDT / ShadowSSDT：服务归属意外模块 → 高危，归属无法确认 → 无法检查；
-// - ObjectType 与驱动完整性：ks::ui::integrity::verdictLevelOf(风险位)，与 ObjectType 方法指针页同一规则。
+// - ObjectType：ks::ui::integrity::verdictLevelOf(风险位)，与 ObjectType 方法指针页同一规则；
+// - 驱动完整性：子扫描按共享判定表（风险位 + 置信度 + 证据类）预先算好，与驱动›驱动完整性页、风险中心同一规则。
 // 处置动作只走原右键菜单（反汇编此处 / 转到专项页），说明条不放按钮。
-// 页底摘要行是本页唯一的采集状态显示（原状态标签与“Critical/Warning/Info”汇总标签已移除）。
+// 摘要行（结果表底部覆盖层）是本页唯一的采集状态显示（原状态标签与“Critical/Warning/Info”汇总标签已移除）。
 // ============================================================
 
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverTypes.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/CollectionSummaryLine.h"
+#include "../UI/CollectionSummaryOverlay.h"
 #include "../UI/IntegrityRiskPresentation.h"
 #include "../UI/ResultFilterBar.h"
 #include "../UI/TableRowFilterSupport.h"
@@ -135,8 +137,8 @@ namespace
 
 ks::ui::VerdictLevel KernelPatchHookAuditTab::verdictLevelForEntry(const AuditEntry& entry)
 {
-    // 风险列为 Critical 的行恒为高危：需关注至少包含原 Critical 全部行
-    // （含 CPU 写保护关闭、ObjectType 入口跳板这类不在完整性高危位里的原 Critical 行）。
+    // 风险列为 Critical 的行恒为高危：需关注至少包含 Critical 全部行
+    // （含 ObjectType 入口跳板这类不在完整性高危位里的 Critical 行；驱动完整性行的 Critical 本身就由共享判定的高危得出）。
     if (entry.riskLevel == QStringLiteral("Critical"))
     {
         return ks::ui::VerdictLevel::Danger;
@@ -161,8 +163,15 @@ ks::ui::VerdictLevel KernelPatchHookAuditTab::verdictLevelForEntry(const AuditEn
         }
         return ks::ui::VerdictLevel::Unverifiable;
     case audit::Category::ObjectType:
+        // 与 ObjectType 方法指针页同一规则（共享判定表，只看风险位）：同一条方法指针在两页的判定一致。
+        return ks::ui::integrity::verdictLevelOf(entry.riskFlags);
     case audit::Category::Integrity:
-        // 与 ObjectType 方法指针页同一规则：同一条方法指针在两页的判定一致。
+        // 驱动完整性行：子扫描已按共享判定表（风险位 + 置信度 + 证据类）算好，与完整性页同一结论；
+        // 没有预先算好的行（不应出现）退回只看风险位的共享判定。
+        if (entry.verdictLevel != ks::ui::VerdictLevel::NotChecked)
+        {
+            return entry.verdictLevel;
+        }
         return ks::ui::integrity::verdictLevelOf(entry.riskFlags);
     }
     return ks::ui::VerdictLevel::Unverifiable;
@@ -212,15 +221,18 @@ void KernelPatchHookAuditTab::installVerdictPanels(QVBoxLayout* rootLayout)
     // 主题切换后按判定列重新给高危 / 可疑行着底色；颜色没变时共享实现直接返回。
     ks::ui::InstallVerdictRowTintRefresh(m_resultTable, ColVerdict);
 
-    // 说明条与摘要行放在表格下方；说明条默认隐藏，只在选中被标出的结果行时出现。
+    // 说明条放在表格下方；默认隐藏，只在选中被标出的结果行时出现。
     m_guidanceStrip = new ks::ui::VerdictGuidanceStrip(this);
-    m_summaryLine = new ks::ui::CollectionSummaryLine(this);
+    rootLayout->addWidget(m_guidanceStrip, 0);
+
+    // 摘要行不进页面布局：浮在统一结果表视口底部（覆盖层），指针靠近时淡出，摘要起点处出现 ⓘ 图标，
+    // 悬停查看、单击复制完整摘要（含 toolTip 里的问题明细）。先写空闲文字再接入，首次布局即按文字定宽。
+    m_summaryLine = new ks::ui::CollectionSummaryLine(m_resultTable);
     // 本页不自动审计：初始提示沿用原状态标签的空闲文字。
     m_summaryLine->setIdleText(kernelText(
         "kernel.patch_hook_audit.status.idle",
         QStringLiteral("就绪：点击开始审计")));
-    rootLayout->addWidget(m_guidanceStrip, 0);
-    rootLayout->addWidget(m_summaryLine, 0);
+    ks::ui::AttachCollectionSummaryOverlay(m_summaryLine, m_resultTable);
 
     // 选中变化：按新的当前行刷新说明条。
     connect(m_resultTable, &QTableWidget::itemSelectionChanged, this, [this]() {

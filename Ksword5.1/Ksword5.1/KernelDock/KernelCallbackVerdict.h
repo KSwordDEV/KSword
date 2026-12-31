@@ -2,20 +2,20 @@
 
 // ============================================================
 // KernelCallbackVerdict.h
-// 作用：内核审计 › 回调遍历（回调列表）的判定规则、判定单元格、表格判定筛选与说明条文字。
-// 规则来源：等级取自 shared/evidence 的 ArkCallbackRiskScore + ClassifyArkRiskVerdict，
-//          输入与 ARK 风险中心 appendCallbacks 相同（状态、来源、模块基址、回调地址、字段位、可信位）。
-// 页面的四处如实修正（实现处有注释，需要用户决定后再挪进共享计分）：
-// - 私有特征扫描的定位行（只有全局/节点地址，没有回调函数地址）判“提示”，共享计分会把它算成可疑；
-// - R0 标出的归属不符（SUSPICIOUS）至少判“可疑”，共享计分没有读这个状态；
-// - 查询失败 / 当前不支持 / 截断 / 未知等状态行判“无法检查”，不参与共享计分；
-// - 未注册行是查询成功的空结果，固定判“可信”一级（风险中心按普通行计分，常见为低风险），文字仍写“未注册”。
+// 作用：内核审计 › 回调遍历（回调列表）的判定单元格、表格判定筛选与说明条文字。
+// 规则来源：类别与等级取自 shared/evidence 的 ClassifyArkCallbackRow（ArkRiskVerdictRules.h），
+//          输入与 ARK 风险中心相同（状态、来源、模块基址、回调地址、字段位、可信位），两处共用同一份规则：
+// - 私有特征扫描的定位行（只有全局/节点地址，没有回调函数地址）判“提示”；
+// - R0 标出的归属不符（SUSPICIOUS）至少判“可疑”；
+// - 查询失败 / 当前不支持 / 截断 / 未知等状态行判“无法检查”，不按分数判定；
+// - 未注册行是查询成功的空结果，固定判“可信”一级，文字仍写“未注册”。
 // 线程：Classify / VerdictText / MakeVerdictCell / VerdictFilters 是纯函数，可在工作线程调用；
 //      BuildCallbackEnumGuidance 读当前语言，只能在界面线程调用。
 // ============================================================
 
 #include "KernelDockVerdictUi.h"
 #include "../UI/VerdictPresentation.h"
+#include "../../../shared/evidence/ArkRiskVerdictRules.h"
 
 #include <QString>
 #include <QVector>
@@ -31,17 +31,11 @@ namespace ksword::kernel_callback_verdict
     // kCallbackFilterUnresolved 作用：“模块未解析”筛选 id；“无法检查”沿用 ks::ui::kVerdictFilterUnverifiable。
     inline constexpr char kCallbackFilterUnresolved[] = "unresolved";
 
-    // CallbackVerdictKind 作用：回调列表行的判定类别。
-    enum class CallbackVerdictKind : int
-    {
-        Clean = 0,         // Clean：查询成功，共享计分为低风险。
-        OwnerMismatch,     // OwnerMismatch：R0 标出回调所属模块与注册驱动不符。
-        ModuleUnresolved,  // ModuleUnresolved：有回调地址但没有匹配到已加载模块。
-        Locator,           // Locator：私有特征扫描的定位行，只有全局/节点地址，没有回调函数地址。
-        UnverifiedSource,  // UnverifiedSource：其它查询成功行，共享计分达到可疑（如私有来源且没有可信来源）。
-        NotRegistered,     // NotRegistered：查询成功，该来源没有注册项（等级为可信，不计入无法检查）。
-        Unverifiable       // Unverifiable：查询失败、当前不支持、响应截断或未知状态。
-    };
+    // CallbackVerdictKind 作用：回调列表行的判定类别，直接使用共享判定的类别枚举（与风险中心同一份）：
+    // Clean（查询成功、分数为低风险）、OwnerMismatch（R0 标出归属不符）、ModuleUnresolved（有地址无模块）、
+    // Locator（私有特征扫描定位行）、UnverifiedSource（分数达到可疑）、NotRegistered（来源为空）、
+    // Unverifiable（查询失败 / 不支持 / 截断 / 未知状态）。整数值存进判定单元格的 kCallbackVerdictKindRole。
+    using CallbackVerdictKind = Ksword::Evidence::ArkCallbackRowKind;
 
     // CallbackVerdict 作用：一行回调的判定结果。
     struct CallbackVerdict

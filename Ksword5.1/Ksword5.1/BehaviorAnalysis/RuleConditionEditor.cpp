@@ -50,6 +50,21 @@ namespace ks::behavior_analysis
             return QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size()));
         }
 
+        // FieldSourceText：
+        // - 作用：按当前界面语言取变量的来源说明，并加上“来源：”前缀；
+        // - 调用：补全定义与 F12 定义文档共用，保证两处文字一致；
+        // - 入参 field：共享目录里的变量描述；english：当前界面是否为英文；
+        // - 返回：带前缀的来源说明；目录缺中文时退回英文原文，两种都缺时返回空串。
+        QString FieldSourceText(const rules::RuleVariableDescriptor& field, bool english)
+        {
+            const std::string_view source = english || field.sourceZh.empty() ? field.source : field.sourceZh; // 当前语言的原文。
+            if (source.empty())
+            {
+                return {};
+            }
+            return sourceText(QStringLiteral("来源：%1")).arg(FromUtf8(source));
+        }
+
         // 类型名称用于代码定义展示，不引入另一套求值类型或隐式转换。
         QString TypeName(rules::FieldType type)
         {
@@ -369,7 +384,7 @@ namespace ks::behavior_analysis
             const auto summary = FromUtf8(english ? field.descriptionEn : field.descriptionZh);
             const auto type = field.declaredType.empty() ? TypeName(field.type) : FromUtf8(field.declaredType); // 函数及集合保留目录类型，不强转为string。
             const auto definition = name + QStringLiteral(" : ") + type + QLatin1Char('\n') +
-                summary + QLatin1Char('\n') + FromUtf8(field.canonicalField) + QLatin1Char('\n') + FromUtf8(field.source);
+                summary + QLatin1Char('\n') + FromUtf8(field.canonicalField) + QLatin1Char('\n') + FieldSourceText(field, english);
             const auto callOnly = field.declaredType == "function" || field.declaredType == "StackFrame[]"; // 保留函数名补全与F12，明确它不是独立字段值。
             symbols.push_back({name, type, callOnly ? summary + QLatin1Char('\n') +
                 sourceText(QStringLiteral("仅用于函数调用或有限帧 lambda；不是可独立求值的普通字段，请使用完整示例。")) : summary, definition});
@@ -470,8 +485,8 @@ namespace ks::behavior_analysis
             const auto type = field.declaredType.empty() ? TypeName(field.type) : FromUtf8(field.declaredType);
             lines << QStringLiteral("    ") + type + QLatin1Char(' ') +
                 name.mid(root.size() + 1) + QLatin1Char(';');
-            if (!field.source.empty()) {
-                lines << QStringLiteral("    // ") + FromUtf8(field.source);
+            if (const auto source = FieldSourceText(field, english); !source.isEmpty()) {
+                lines << QStringLiteral("    // ") + source; // 来源说明随界面语言切换。
             }
             if (!field.canonicalField.empty()) {
                 lines << QStringLiteral("    // ") + FromUtf8(field.canonicalField);

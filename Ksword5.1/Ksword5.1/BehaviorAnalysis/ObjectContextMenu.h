@@ -47,6 +47,13 @@ namespace ks::behavior_analysis
         Ready       // 获得已核验证据描述，仍须复核身份和文件完整性。
     };
 
+    // 采样对象字典给出的进程实例：同一条记录里的 PID 与进程创建时间。
+    struct ObjectRecordedProcess
+    {
+        quint32 pid = 0; // 进程 PID。
+        quint64 createTime100ns = 0; // 进程创建 FILETIME。
+    };
+
     struct ObjectMenuCapabilities
     {
         ObjectActionCapability viewEvidence; // 可否通过共享详情打开此对象。
@@ -57,6 +64,9 @@ namespace ks::behavior_analysis
         std::optional<ArchivedDiagnostic> archive; // 该对象选定的归档证据。
         QString processName; // 可选：调用方已采集的进程名，供“复制进程名”；空表示未采集。
         QString imagePath; // 可选：调用方已采集的映像路径，供“复制路径”；空表示未采集。
+        // 可选：仅进程对象使用。采样缺机器或启动标识、凑不成 verifiedSubject 时，
+        // 仍可据此复制 PID、打开进程详情；不授予 Dump 导出资格。
+        std::optional<ObjectRecordedProcess> recordedProcess;
     };
 
     struct ObjectMenuCallbacks

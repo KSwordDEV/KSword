@@ -124,7 +124,7 @@ public:
 
     QPointer<ks::ui::ResultFilterBar> filterBar;           // filterBar：带计数的判定筛选标签。
     QPointer<ks::ui::VerdictGuidanceStrip> guidanceStrip;  // guidanceStrip：被标出行的“原因 / 建议”说明条。
-    QPointer<ks::ui::CollectionSummaryLine> summaryLine;   // summaryLine：页底采集摘要行，本页唯一的采集状态显示。
+    QPointer<ks::ui::CollectionSummaryLine> summaryLine;   // summaryLine：采集摘要行，浮在结果表底部（覆盖层），本页唯一的采集状态显示。
     QPointer<QTabWidget> resultTabs;                       // resultTabs：回调页“回调列表 / Minifilter 回调树”页签；其它页为空。
     QStringList filterIds;                                 // filterIds：筛选标签上的 id，首页带筛选跳转只接受这些 id。
     bool collected = false;                                // collected：至少完成过一次采集。

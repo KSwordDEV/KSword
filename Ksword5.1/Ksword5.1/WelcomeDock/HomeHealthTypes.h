@@ -163,6 +163,14 @@ namespace ks::home
         DriverSignatureNoneVerified = 0x1 // 没有任何驱动得到签名结论（列表为空、全部无法检查或全部超时）。
     };
 
+    // DeepCategoryFlag 作用：五个内核类别 flags 的位含义。
+    // 说明：深度类别有两种“不完整”——来源查询失败 / 覆盖不完整，与风险中心列出了“无法检查”的行；
+    //      两者都让状态变为 Partial，卡片说明按这一位决定是否写“部分来源失败或结果不完整”。
+    enum DeepCategoryFlag : std::uint32_t
+    {
+        DeepCategorySourceIncomplete = 0x1 // 有来源失败、成功来源覆盖不完整，或取消时还有来源没查到。
+    };
+
     // HealthCategoryProgress 作用：后台线程报告的单个类别进度，只含数字。
     // - done/total：已完成量与总量，total <= 0 表示总量未知；
     // - stageIndex/stageCount：分阶段类别（启动项）当前正在执行的阶段（从 0 开始）与阶段总数，-1 表示无；

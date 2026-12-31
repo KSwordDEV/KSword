@@ -1660,6 +1660,7 @@ OfflineSegmentOverview::OfflineSegmentOverview(QWidget* parent) : QWidget(parent
     m_readProgress->setObjectName(QStringLiteral("aa_archive_read_progress"));
     m_readProgress->setCancelHandler([this]() { cancelRead(); });
     m_readProgress->setCancelToolTip(sourceText(QStringLiteral("取消读取，保留当前显示的结果。")));
+    m_readProgress->setUnknownTotalCountText(QStringLiteral("已读 %1 条")); // 总条数事先未知，读取中显示已核验条数。
     evidenceLayout->addWidget(m_readProgress);
     m_read->setProgressCallback([this](const ks::ui::AsyncProgress& progress)
     {

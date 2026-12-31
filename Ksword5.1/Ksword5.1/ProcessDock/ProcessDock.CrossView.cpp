@@ -800,6 +800,12 @@ void ProcessDock::initializeCrossViewPage()
     splitter->addWidget(m_crossViewDetailEdit);
     auto* detailHost = ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_processCrossViewTable, m_crossViewDetailEdit, m_crossViewPage, splitter, innerTabs, m_crossViewDetailEdit);
+    // 自适应详情：条件满足时记录详情显示在主窗口右侧面板（标题“详情 · Process Cross-View”），否则仍在下方折叠；
+    // 进程 / 线程两张表切换时宿主只换数据视图，面板跟随同一宿主。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_crossViewDetailEdit,
+        QStringLiteral("process.cross_view"),
+        QStringLiteral("Process Cross-View"));
     const QPointer<ks::ui::DetailLayoutHost> hostGuard(detailHost);
     connect(innerTabs, &QTabWidget::currentChanged, m_crossViewPage, [this, hostGuard](int index) {
         m_crossViewDetailEdit->setProperty("ks_cross_view_thread_selected", index == 1);

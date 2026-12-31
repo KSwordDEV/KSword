@@ -1,4 +1,5 @@
-// 详情分栏夹具的卡片镜像适配：夹具从不调用 setAdaptiveSidePanel，右侧外伸面板不会创建。
+// 详情分栏夹具的卡片镜像适配：夹具从不调用 setAdaptiveSidePanel / enableAdaptiveSidePanel，右侧外伸面板不会创建，
+// 单一所有者协调器（DetailLayoutHost.SidePanelOwner.cpp，只依赖 Qt）也不会被创建，无需另加适配。
 // DetailSidePanel.cpp 仍需链接卡片镜像的两个入口；真实实现（DetailCardPane.cpp）依赖整条
 // 卡片投影链，不属于本夹具的被测范围，这里按“来源未安装卡片视图”作答，面板走普通镜像分支。
 #include "../Ksword5.1/Ksword5.1/UI/DetailCardPane.h"

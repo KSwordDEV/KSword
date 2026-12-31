@@ -785,6 +785,8 @@ void SettingsDock::applySettingsToUi(const ks::settings::AppearanceSettings& set
         const int detailIndex = m_detailSchemeCombo->findData(static_cast<int>(settings.detailDisplayScheme));
         m_detailSchemeCombo->setCurrentIndex(detailIndex >= 0 ? detailIndex : 0);
     }
+    // 原因与建议说明条偏好不在外观配置里，按当前全局偏好回填。
+    syncVerdictGuidanceCheckBox();
 
     // 在线扫描 API Key 回填：
     // - 设置页只显示用户保存过的 Key；
@@ -1249,8 +1251,11 @@ void SettingsDock::saveAndEmitFromUi(const QString& triggerReason)
         nextSettings.unlockerShellContextMenuEnabled != m_currentAppearanceSettings.unlockerShellContextMenuEnabled;
     const bool sameScaleFactor =
         std::fabs(nextSettings.startupWindowScaleFactor - m_currentAppearanceSettings.startupWindowScaleFactor) < 0.0001;
+    // 原因与建议说明条偏好不在外观配置里，单独比较；只改了它也走完整的应用流程。
+    const bool verdictGuidanceChanged = verdictGuidanceChangePending();
 
-    if (nextSettings.themeMode == m_currentAppearanceSettings.themeMode
+    if (!verdictGuidanceChanged
+        && nextSettings.themeMode == m_currentAppearanceSettings.themeMode
         && nextSettings.customThemeColor.compare(m_currentAppearanceSettings.customThemeColor, Qt::CaseInsensitive) == 0
         && nextSettings.customMainBackgroundColor.compare(
             m_currentAppearanceSettings.customMainBackgroundColor,
@@ -1436,6 +1441,8 @@ void SettingsDock::saveAndEmitFromUi(const QString& triggerReason)
         << (!m_currentAppearanceSettings.threatBookApiKey.trimmed().isEmpty() ? "true" : "false")
         << eol;
 
+    // 外观配置保存成功后再写说明条偏好：偏好广播让所有列表页立即按新值显隐。
+    applyVerdictGuidanceFromUi();
     emit appearanceSettingsChanged(m_currentAppearanceSettings);
 
     // appearanceSettingsChanged 是直连信号，返回时全局主题已经切换完成。

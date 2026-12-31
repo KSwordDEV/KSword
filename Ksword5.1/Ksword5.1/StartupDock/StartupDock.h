@@ -340,7 +340,7 @@ private:
     QCheckBox* m_hideEmptyPathCheck = nullptr; // m_hideEmptyPathCheck：隐藏无条目注册表路径开关。
     ks::ui::ResultFilterBar* m_verdictFilterBar = nullptr; // m_verdictFilterBar：判定筛选标签（带计数）。
     ks::ui::VerdictGuidanceStrip* m_verdictGuidanceStrip = nullptr; // m_verdictGuidanceStrip：选中被标出条目时显示的“原因 / 建议”说明条。
-    ks::ui::CollectionSummaryLine* m_summaryLine = nullptr; // m_summaryLine：页底采集摘要行。
+    ks::ui::CollectionSummaryLine* m_summaryLine = nullptr; // m_summaryLine：采集摘要行，浮在当前分类表格（或注册表树）底部（覆盖层，切换分类时换宿主）。
     QDateTime m_lastRefreshFinishedAt;                      // m_lastRefreshFinishedAt：最近一次采集完成时间。
 
     // entryMatchesVerdictFilter 作用：判断条目是否满足当前判定筛选标签。

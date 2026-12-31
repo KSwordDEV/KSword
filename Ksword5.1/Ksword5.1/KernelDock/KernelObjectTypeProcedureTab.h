@@ -172,7 +172,7 @@ private:
     ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：工具栏下方的读取进度行（单次 R0 查询，忙碌滑块），跨多次刷新复用。
     ks::ui::ResultFilterBar* m_verdictFilterBar = nullptr;        // m_verdictFilterBar：带计数的判定筛选标签。
     ks::ui::VerdictGuidanceStrip* m_guidanceStrip = nullptr;      // m_guidanceStrip：选中被标出行时的“原因 / 建议”说明条。
-    ks::ui::CollectionSummaryLine* m_summaryLine = nullptr;       // m_summaryLine：页底采集摘要行，本页唯一的采集状态显示。
+    ks::ui::CollectionSummaryLine* m_summaryLine = nullptr;       // m_summaryLine：采集摘要行，浮在结果表底部（覆盖层），本页唯一的采集状态显示。
     QVector<ks::ui::VerdictCellFilter> m_verdictFilters;          // m_verdictFilters：与筛选标签一一对应的判定单元格谓词。
     QDateTime m_sampledAt;                                        // m_sampledAt：最近一次收到查询结果的时间。
     std::vector<ProcedureRow> m_rows;

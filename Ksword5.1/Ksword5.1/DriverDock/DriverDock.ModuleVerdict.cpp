@@ -5,7 +5,7 @@
 // ============================================================
 // DriverDock.ModuleVerdict.cpp
 // 作用：驱动›内核模块接入统一列表骨架——判定徽章列、带计数筛选标签、
-//      被标出模块的“原因 / 建议”说明条与页底采集摘要行，以及首页体检跳转时的筛选。
+//      被标出模块的“原因 / 建议”说明条与浮在模块表底部的采集摘要覆盖层，以及首页体检跳转时的筛选。
 // 判定规则（只读已采集的证据，不新增查询）：
 // - 证据可疑：存在未经本功能致盲的 MajorFunction 外跳，或 IAT/EAT、Inline Hook 可疑项 → 高危；
 // - 签名无效：已完成校验但信任链失败 → 可疑；
@@ -13,10 +13,11 @@
 // 判定文字只显示一个结论（证据可疑优先），签名结论另存一份：
 // “签名无效”“无法检查”两个筛选按签名结论计数，与首页驱动行的计数规则相同，同时证据可疑的模块也算在内。
 // 处置动作只走原右键菜单，说明条不放按钮。
-// 页底摘要行是本页唯一的采集状态显示（工具栏不再另放证据状态文字）。
+// 摘要行（模块表底部覆盖层）是本页唯一的采集状态显示（工具栏不再另放证据状态文字）。
 // ============================================================
 
 #include "../UI/CollectionSummaryLine.h"
+#include "../UI/CollectionSummaryOverlay.h"
 #include "../UI/ResultFilterBar.h"
 #include "../UI/VerdictGuidanceStrip.h"
 #include "../UI/VerdictPresentation.h"
@@ -199,12 +200,15 @@ void DriverDock::initializeModuleVerdictUi()
     const int filterIndex = m_kernelModuleToolLayout->indexOf(m_moduleFilterEdit);
     m_kernelModuleToolLayout->insertWidget(filterIndex + 1, m_moduleVerdictFilterBar);
 
-    // 说明条与摘要行放在详情区下方；说明条默认隐藏，只在选中被标出的模块时出现。
+    // 说明条放在详情区下方；默认隐藏，只在选中被标出的模块时出现。
     m_moduleGuidanceStrip = new ks::ui::VerdictGuidanceStrip(m_kernelModulePage);
-    m_moduleSummaryLine = new ks::ui::CollectionSummaryLine(m_kernelModulePage);
-    m_moduleSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新模块证据后显示判定。")));
     m_kernelModuleLayout->addWidget(m_moduleGuidanceStrip, 0);
-    m_kernelModuleLayout->addWidget(m_moduleSummaryLine, 0);
+
+    // 摘要行不单独占一行布局高度：浮在模块表视口底部（覆盖层，不进页面布局），指针靠近时淡出，
+    // 摘要起点处出现 ⓘ 图标，悬停查看、单击复制完整摘要。先写空闲文字再接入，首次布局即按文字定宽。
+    m_moduleSummaryLine = new ks::ui::CollectionSummaryLine(m_moduleTable);
+    m_moduleSummaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新模块证据后显示判定。")));
+    ks::ui::AttachCollectionSummaryOverlay(m_moduleSummaryLine, m_moduleTable);
 
     connect(m_moduleVerdictFilterBar, &ks::ui::ResultFilterBar::currentFilterChanged, this, [this]() {
         // 筛选变化走原有的模块过滤流程（文字筛选在后台，判定筛选在提交时叠加）。

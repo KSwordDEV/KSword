@@ -3240,6 +3240,11 @@ void NetworkFirewallPage::initializeRuleManagerUi()
 
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_ruleTable, m_ruleDetailEditor, m_ruleManagerPage);
+    // 自适应详情：条件满足时规则详情显示在主窗口右侧面板（标题“详情 · 规则管理”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_ruleDetailEditor,
+        QStringLiteral("network.firewall.rules"),
+        QStringLiteral("规则管理"));
 
     if (m_innerTabWidget != nullptr)
     {

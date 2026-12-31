@@ -5,10 +5,13 @@
 // - 从 KernelPatchHookAuditTab.cpp 原样拆出，函数全部为 static，不访问页面成员，可在后台线程调用；
 // - 每条结果除原有显示字段外，还保存判定所需的原始字段（hookStatus / ownership / riskFlags），
 //   统一判定等级由后台线程在全部子扫描结束后调用 verdictLevelForEntry 计算；
+//   驱动完整性行需要置信度与证据类（AuditEntry 不保存），在子扫描里按共享判定表预先算好，verdictLevelForEntry 沿用；
 // - 不访问语言管理器与主题：中文原因保存为源文本，显示时才翻译。
 
 #include "KernelPatchHookAuditTab.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../UI/IntegrityRiskPresentation.h"
+#include "../UI/VerdictPresentation.h"
 
 #include <QLatin1Char>
 #include <QString>
@@ -357,18 +360,27 @@ void KernelPatchHookAuditTab::scanDriverIntegrity(
         entry.category = audit::Category::Integrity;
         entry.moduleName = QString::fromStdWString(e.ownerModule);
         entry.address = e.targetAddress;
-        // 原始风险位：统一判定按完整性风险位分级（verdictLevelOf）。
+        // 原始风险位：保存给风险说明与搜索使用。
         entry.riskFlags = e.riskFlags;
 
-        // 高风险标志 Critical，其余 Warning。
-        const bool highRisk =
-            (e.riskFlags & (KSWORD_ARK_DRIVER_INTEGRITY_RISK_OUTSIDE_DRIVER_IMAGE
-                | KSWORD_ARK_DRIVER_INTEGRITY_RISK_HIDDEN_HOOK
-                | KSWORD_ARK_DRIVER_INTEGRITY_RISK_PROC_DETOUR
-                | KSWORD_ARK_DRIVER_INTEGRITY_RISK_CPU_WP_DISABLED)) != 0;
-        entry.riskLevel = highRisk
-            ? QStringLiteral("Critical")
-            : QStringLiteral("Warning");
+        // 判定在这里按共享判定表一次算好（风险位 + 置信度 + 证据类，与完整性页、风险中心同一规则）：
+        // AuditEntry 不保存置信度与证据类，verdictLevelForEntry 对完整性行直接沿用这个预先算好的等级。
+        entry.verdictLevel = ks::ui::integrity::verdictLevelOf(e.riskFlags, e.confidence, e.evidenceClass);
+
+        // 风险列文字随统一判定：高危 Critical，可疑 / 提示 Warning，其余（检查没做成、只带跨驱动挂接）Info。
+        if (entry.verdictLevel == ks::ui::VerdictLevel::Danger)
+        {
+            entry.riskLevel = QStringLiteral("Critical");
+        }
+        else if (entry.verdictLevel == ks::ui::VerdictLevel::Suspicious
+            || entry.verdictLevel == ks::ui::VerdictLevel::Notice)
+        {
+            entry.riskLevel = QStringLiteral("Warning");
+        }
+        else
+        {
+            entry.riskLevel = QStringLiteral("Info");
+        }
 
         entry.detail = QString::fromStdWString(e.detail);
         out.push_back(std::move(entry));

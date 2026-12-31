@@ -41,6 +41,9 @@
 #include "../UI/StructuredFieldView.h"
 #include "HardwareFieldDocuments.h"
 #include "../UI/PerformanceNavCard.h"
+// R0 硬件健康摘要的“风险”计数按完整性页同一张共享判定表计（只数需关注的证据）。
+#include "../UI/IntegrityRiskPresentation.h"
+#include "../UI/VerdictPresentation.h"
 
 #include <QAbstractScrollArea>
 #include <QAbstractItemView>
@@ -12852,7 +12855,11 @@ void HardwareDock::requestAsyncR0HardwareHealthRefresh()
                     {
                         ++msrEvidenceCount;
                     }
-                    if (entry.riskFlags != KSWORD_ARK_DRIVER_INTEGRITY_RISK_NONE)
+                    // highRiskCount 只数需关注（可疑 / 高危）的证据：等级来自共享判定表（风险位 + 置信度 + 证据类），
+                    // 与完整性页、风险中心同一规则；提示与检查没做成的证据不计入。
+                    if (entry.riskFlags != KSWORD_ARK_DRIVER_INTEGRITY_RISK_NONE
+                        && ks::ui::IsAttentionVerdict(ks::ui::integrity::verdictLevelOf(
+                            entry.riskFlags, entry.confidence, entry.evidenceClass)))
                     {
                         ++highRiskCount;
                     }
@@ -12864,10 +12871,11 @@ void HardwareDock::requestAsyncR0HardwareHealthRefresh()
                     {
                         ++cpuProtectionRiskCount;
                     }
+                    // 归属不明只看模块未解析与 IDT 外部 Owner；描述符异常的严重度已由共享判定计入上面的风险数
+                    // （GDT 上带查询失败时只是读取失败），不再按“归属不明”重复扣分。
                     if ((entry.riskFlags
                         & (KSWORD_ARK_DRIVER_INTEGRITY_RISK_MODULE_UNRESOLVED
-                            | KSWORD_ARK_DRIVER_INTEGRITY_RISK_IDT_NON_CORE_OWNER
-                            | KSWORD_ARK_DRIVER_INTEGRITY_RISK_DESCRIPTOR_INVALID)) != 0U)
+                            | KSWORD_ARK_DRIVER_INTEGRITY_RISK_IDT_NON_CORE_OWNER)) != 0U)
                     {
                         ++unresolvedOwnerRiskCount;
                     }

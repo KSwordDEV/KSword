@@ -15,7 +15,9 @@
 //
 // 协议值：本模块不 include shared/driver（KswordArkProcessIoctl.h 会拉进 windows.h），
 // 而是在 ArkRiskBits 里镜像需要的 KSWORD_ARK_* 常量。风险中心在
-// MonitorDock.ArkRiskCenter.cpp 里对每一个镜像值做 static_assert，协议一改就编译失败。
+// MonitorDock.ArkRiskCenter.cpp 里对每一个镜像值做 static_assert，协议一改就编译失败；
+// 判定表（ArkRiskVerdictRules）新增的镜像值由 UI/IntegrityRiskPresentation.cpp（完整性位与证据类）
+// 和 KernelDock/KernelCallbackVerdict.cpp（回调状态）做 static_assert。
 //
 // C++20、Qt-free、Win32-free，只用标准库。
 
@@ -34,7 +36,9 @@ inline constexpr double kArkRiskAttentionScore = 50.0;
 // kArkRiskDangerScore：分数达到该值即“高危”。
 inline constexpr double kArkRiskDangerScore = 70.0;
 
-// kArkCallbackMinimumScore：回调枚举行低于该分数时不进入风险列表（沿用原 risk < 20 过滤）。
+// kArkCallbackMinimumScore：回调行判定 ClassifyArkCallbackRow 计算 listInRiskCenter 时的分数线（原 risk < 20 过滤）。
+// 风险中心的回调来源按 listInRiskCenter 入列：判定达到提示，或分数达到这条线（含无法检查的行），未注册行从不入列；
+// 改这条线会直接改变风险中心与首页列出的回调行。
 inline constexpr double kArkCallbackMinimumScore = 20.0;
 
 // ------------------------------------------------------------
@@ -64,17 +68,27 @@ inline constexpr std::uint32_t kCrossViewStartAddressOutsideModule = 0x40U; // S
 inline constexpr std::uint32_t kCrossViewDanglingObject = 0x80U;            // DANGLING_OBJECT
 inline constexpr std::uint32_t kCrossViewPidFieldMismatch = 0x100U;         // PID_FIELD_MISMATCH（提示位，不加分）
 
-// 驱动 / CPU 完整性风险位（KSWORD_ARK_DRIVER_INTEGRITY_RISK_*），只列 driverScore 用到的位。
+// 驱动 / CPU 完整性风险位（KSWORD_ARK_DRIVER_INTEGRITY_RISK_*），列出计分与判定表（ArkRiskVerdictRules）用到的位。
+inline constexpr std::uint32_t kDriverUnavailable = 0x1U;                // UNAVAILABLE（判定表：无法检查）
+inline constexpr std::uint32_t kDriverQueryFailed = 0x2U;                // QUERY_FAILED（判定表：无法检查）
+inline constexpr std::uint32_t kDriverModuleUnresolved = 0x4U;           // MODULE_UNRESOLVED
 inline constexpr std::uint32_t kDriverOwnerMismatch = 0x8U;              // OWNER_MISMATCH
 inline constexpr std::uint32_t kDriverOutsideDriverImage = 0x10U;        // OUTSIDE_DRIVER_IMAGE
 inline constexpr std::uint32_t kDriverSectionMismatch = 0x20U;           // SECTION_MISMATCH
+inline constexpr std::uint32_t kDriverServiceMissing = 0x40U;            // SERVICE_MISSING
+inline constexpr std::uint32_t kDriverEmptyUnload = 0x80U;               // EMPTY_UNLOAD
+inline constexpr std::uint32_t kDriverDeviceLoop = 0x100U;               // DEVICE_LOOP
+inline constexpr std::uint32_t kDriverAttachedLoop = 0x200U;             // ATTACHED_LOOP
 inline constexpr std::uint32_t kDriverCrossDriverAttach = 0x400U;        // CROSS_DRIVER_ATTACH
+inline constexpr std::uint32_t kDriverNullPointer = 0x800U;              // NULL_POINTER
 inline constexpr std::uint32_t kDriverIdtNonCoreOwner = 0x1000U;         // IDT_NON_CORE_OWNER
 inline constexpr std::uint32_t kDriverCpuWpDisabled = 0x2000U;           // CPU_WP_DISABLED
 inline constexpr std::uint32_t kDriverCpuNxeDisabled = 0x4000U;          // CPU_NXE_DISABLED
 inline constexpr std::uint32_t kDriverCpuSmepDisabled = 0x8000U;         // CPU_SMEP_DISABLED
 inline constexpr std::uint32_t kDriverCpuSmapDisabled = 0x10000U;        // CPU_SMAP_DISABLED
 inline constexpr std::uint32_t kDriverDescriptorInvalid = 0x20000U;      // DESCRIPTOR_INVALID
+inline constexpr std::uint32_t kDriverDynDataUnavailable = 0x40000U;     // DYNDATA_UNAVAILABLE（判定表：无法检查）
+inline constexpr std::uint32_t kDriverTruncated = 0x80000U;              // TRUNCATED（判定表：无法检查）
 inline constexpr std::uint32_t kDriverIdtBaselineChanged = 0x100000U;    // IDT_BASELINE_CHANGED
 inline constexpr std::uint32_t kDriverIdtTableDiverged = 0x200000U;      // IDT_TABLE_DIVERGED
 inline constexpr std::uint32_t kDriverIdtTableRelocated = 0x400000U;     // IDT_TABLE_RELOCATED
@@ -84,6 +98,18 @@ inline constexpr std::uint32_t kDriverObjTypeProcNonCore = 0x2000000U;   // OBJT
 inline constexpr std::uint32_t kDriverProcDetour = 0x4000000U;           // PROC_DETOUR
 inline constexpr std::uint32_t kDriverLayoutUnverified = 0x8000000U;     // LAYOUT_UNVERIFIED
 
+// 驱动完整性证据类（KSWORD_ARK_DRIVER_INTEGRITY_CLASS_*），只列判定表按类区分等级时用到的值。
+inline constexpr std::uint32_t kDriverClassPsLoadedModules = 2U;         // PS_LOADED_MODULES（KLDR 对齐行）
+inline constexpr std::uint32_t kDriverClassDriverObject = 3U;            // DRIVER_OBJECT
+inline constexpr std::uint32_t kDriverClassDriverSection = 4U;           // DRIVER_SECTION（KLDR 对齐行）
+inline constexpr std::uint32_t kDriverClassMajorFunction = 5U;           // MAJOR_FUNCTION（派遣表）
+inline constexpr std::uint32_t kDriverClassFastIo = 6U;                  // FAST_IO
+inline constexpr std::uint32_t kDriverClassDeviceChain = 7U;             // DEVICE_CHAIN
+inline constexpr std::uint32_t kDriverClassIdtHandler = 12U;             // IDT_HANDLER
+inline constexpr std::uint32_t kDriverClassGdtDescriptor = 14U;          // GDT_DESCRIPTOR
+inline constexpr std::uint32_t kDriverClassStartIo = 15U;                // START_IO
+inline constexpr std::uint32_t kDriverClassInterruptObject = 16U;        // INTERRUPT_OBJECT
+
 // 内核钩子状态（KSWORD_ARK_KERNEL_HOOK_STATUS_*），只列 hookScore 用到的值。
 inline constexpr std::uint32_t kHookStatusSuspicious = 2U;      // SUSPICIOUS
 inline constexpr std::uint32_t kHookStatusInternalBranch = 3U;  // INTERNAL_BRANCH
@@ -92,7 +118,10 @@ inline constexpr std::uint32_t kHookStatusParseFailed = 5U;     // PARSE_FAILED
 inline constexpr std::uint32_t kHookStatusForceRequired = 6U;   // FORCE_REQUIRED
 
 // 回调枚举状态、来源、字段与可信标志（KSWORD_ARK_CALLBACK_*）。
+inline constexpr std::uint32_t kCallbackStatusOk = 1U;                       // ENUM_STATUS_OK（判定表）
+inline constexpr std::uint32_t kCallbackStatusNotRegistered = 2U;            // ENUM_STATUS_NOT_REGISTERED（判定表）
 inline constexpr std::uint32_t kCallbackStatusQueryFailed = 4U;              // ENUM_STATUS_QUERY_FAILED
+inline constexpr std::uint32_t kCallbackStatusSuspicious = 6U;               // ENUM_STATUS_SUSPICIOUS（判定表）
 inline constexpr std::uint32_t kCallbackSourcePrivateUnsupported = 3U;       // ENUM_SOURCE_PRIVATE_UNSUPPORTED
 inline constexpr std::uint32_t kCallbackSourcePrivatePatternScan = 4U;       // ENUM_SOURCE_PRIVATE_PATTERN_SCAN
 inline constexpr std::uint32_t kCallbackSourcePrivateNotifyArray = 5U;       // ENUM_SOURCE_PRIVATE_NOTIFY_ARRAY
@@ -132,8 +161,10 @@ double ArkMemoryRiskScore(std::uint32_t riskFlags, std::uint32_t confidence) noe
 // 返回 0..100 分。PID_FIELD_MISMATCH 不加分。
 double ArkCrossViewRiskScore(std::uint32_t anomalyFlags, std::uint32_t confidence) noexcept;
 
-// ArkDriverIntegrityRiskScore：驱动 / CPU 完整性行计分（与驱动侧评分保持一致）。
+// ArkDriverIntegrityRiskScore：驱动 / CPU 完整性行计分。
 // 调用：入参 riskFlags 为 KSWORD_ARK_DRIVER_INTEGRITY_RISK_* 位，confidence 为置信度；返回 0..100 分。
+// 分值与驱动侧 row.riskScore 并不相同；界面显示与排序都以本函数为准。
+// 行的判定等级不只看分数：用 ArkRiskVerdictRules.h 的 ClassifyArkDriverIntegrityRow（判定表下限与分数取更严重者）。
 double ArkDriverIntegrityRiskScore(std::uint32_t riskFlags, std::uint32_t confidence) noexcept;
 
 // ArkKernelHookRiskScore：内联钩子与 IAT/EAT 钩子行计分。
@@ -156,7 +187,8 @@ struct ArkCallbackScoreInput final {
 };
 
 // ArkCallbackRiskScore：回调枚举行计分（私有来源 / 模块未解析 / 无可信来源等）。
-// 调用：入参为回调行的计分字段；返回 0..100 分。低于 kArkCallbackMinimumScore 的行由调用方丢弃。
+// 调用：入参为回调行的计分字段；返回 0..100 分。
+// 行的判定等级与是否进入风险列表用 ArkRiskVerdictRules.h 的 ClassifyArkCallbackRow，不要只按分数判断。
 double ArkCallbackRiskScore(const ArkCallbackScoreInput& input) noexcept;
 
 // ArkMutationScoreInput：写入审计行里参与计分的字段（与 MutationAuditEntry 同名字段一一对应）。
@@ -213,6 +245,11 @@ bool ArkRiskVerdictIsFlagged(ArkRiskVerdict v) noexcept;
 // 调用：入参 v 为判定；返回 "Unavailable" / "LowRisk" / "Notice" / "Suspicious" / "Danger"，
 // 超出范围的值按 "Unavailable" 处理。返回值是静态字符串，无需释放。
 const char* ArkRiskVerdictName(ArkRiskVerdict v) noexcept;
+
+// ArkRiskRowRanksBefore：风险中心采集结果与快照合并共用的行顺序——先按判定（高危在前），同一判定再按分数降序。
+// 调用：入参为两行的判定与已截断分数；返回 true 表示左行排在右行之前。严格弱序，可直接交给 std::stable_sort。
+// 为什么不只按分数：判定表下限会把低分行抬到可疑或高危，只按分数排会让它们落到分数更高的可疑行后面。
+bool ArkRiskRowRanksBefore(ArkRiskVerdict leftVerdict, double leftScore, ArkRiskVerdict rightVerdict, double rightScore) noexcept;
 
 // ------------------------------------------------------------
 // 来源分组：风险中心的分组页签与首页五个深度类别一一对应。
@@ -294,10 +331,12 @@ struct ArkRiskTally final {
     int suspicious = 0;  // 可疑行数
     int notice = 0;      // 提示行数
     int lowRisk = 0;     // 低风险行数
+    int unverifiable = 0; // 无法检查的检查结果行数（非状态行的 Unavailable，例如回调来源在本机定位失败）；不计入 total
 };
 
 // AccumulateArkRiskTally：把一行判定累加进计数。
-// 调用：入参 tally 为累加目标，v 为该行判定；无返回值。Unavailable（状态行）不计入任何字段。
+// 调用：入参 tally 为累加目标，v 为该行判定；无返回值。调用方只传非状态行（状态行不是检查结果，调用前跳过）；
+// Unavailable 只计入 unverifiable，不计入 total 与四个细分桶。
 void AccumulateArkRiskTally(ArkRiskTally& tally, ArkRiskVerdict v) noexcept;
 
 // ArkRiskGroupRetainedOnMerge：发布快照时，某分组是否沿用上一份快照的结果。
