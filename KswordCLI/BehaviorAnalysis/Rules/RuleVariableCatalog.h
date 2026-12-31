@@ -16,6 +16,7 @@ struct RuleVariableDescriptor {
     std::string_view source; // 英文来源/成本说明，全部来自已有快照或同包投影。
     bool available; // 只描述当前情境是否允许绑定，不保证当前事件已采得值。
     std::string_view declaredType; // 展示类型同时覆盖未支持的FrameList/Function，不冒充可执行标量。
+    std::string_view sourceZh; // 中文来源说明，与 source 描述同一来源；界面按当前语言二选一，空值时退回英文。
 };
 
 // 使用生产NativeStop/API目录生成一次静态说明，不读现场或样本，不改变求值目录。

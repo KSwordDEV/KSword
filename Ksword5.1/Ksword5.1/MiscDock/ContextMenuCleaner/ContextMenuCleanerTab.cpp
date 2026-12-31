@@ -448,6 +448,15 @@ void ContextMenuCleanerTab::createAreaPage(const MenuArea area)
         areaWidgets->table,
         areaWidgets->detailEditor,
         areaWidgets->page);
+    // 自适应详情：条件满足时详情显示在主窗口右侧面板，否则仍在下方折叠。
+    // 七个分类页各有一个宿主：页面键按分类 id 区分（如 misc.context_menu.ie），标题为该分类的页签名。
+    // adaptivePageKey：本分类的页面键。
+    const QString adaptivePageKey = QStringLiteral("misc.context_menu.")
+        + QString::fromLatin1(kContextMenuNavigation[areaIndex].id);
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        areaWidgets->detailEditor,
+        adaptivePageKey,
+        areaTitle(area));
 
     areaWidgets->statusLabel = new QLabel(contextBodySource(ContextBody::NotRefreshed), areaWidgets->page);
     areaWidgets->statusLabel->setObjectName(contextAreaTarget(areaIndex, "status"));

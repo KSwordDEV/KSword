@@ -223,6 +223,11 @@ void KernelIoTimerTab::initializeUi()
     rootLayout->addWidget(splitter, 1);
 
     ks::ui::DetailLayoutRegistry::registerStructuredHost(m_table, m_detailEditor, this);
+    // 自适应详情：条件满足时 IoTimer 详情显示在主窗口右侧面板（标题“详情 · IoTimer”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_detailEditor,
+        QStringLiteral("kernel.object.iotimer"),
+        QStringLiteral("IoTimer"));
 
     connect(m_refreshButton, &QPushButton::clicked, this, [this]() {
         m_initialRefreshRequested = true;

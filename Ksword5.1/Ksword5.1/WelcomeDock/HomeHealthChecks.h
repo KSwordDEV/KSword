@@ -65,7 +65,8 @@ namespace ks::home
     //      并向风险中心共享快照发布“驱动不可用”（不发起查询，也不触发全局“需要启用 R0”提示）。
     // 调用方式：九路内核来源串行查询；每个类别的来源查完即通过 sink 交出该类别结果；
     //          采集结果（含取消后的部分结果）由 collectArkRiskEntries 发布到共享快照。
-    // 计数：每个类别只数本来源组的非状态行；高危/可疑计入 attention，提示计入 notice，低风险计入 counters[0]。
+    // 计数：每个类别只数本来源组的非状态行；高危/可疑计入 attention，提示计入 notice，低风险计入 counters[0]，
+    //      无法检查计入 unverifiable 并把类别记为不完整（来源本身失败时另置 DeepCategorySourceIncomplete）。
     // 入参 report：输出报告；sessionBootId：风险条目会话身份；token：取消令牌；sink：进度与单类结果回调。
     void RunDeepHealthChecks(HealthCheckReport& report, const QString& sessionBootId,
         const ks::ui::AsyncOperationToken& token, const HealthCheckSink& sink = HealthCheckSink{});

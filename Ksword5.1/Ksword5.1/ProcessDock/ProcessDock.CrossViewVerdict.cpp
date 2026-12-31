@@ -4,7 +4,7 @@
 // ProcessDock.CrossViewVerdict.cpp
 // 作用：进程›Process Cross-View 页接入统一列表骨架——
 //      带计数的判定筛选标签（全部 / 需关注 / 异常 / 无法检查）、判定列与高危 / 可疑整行淡底色、
-//      被标出记录的“原因 / 建议”说明条、页底采集摘要行，以及首页带筛选跳转。
+//      被标出记录的“原因 / 建议”说明条、浮在当前矩阵底部的采集摘要覆盖层，以及首页带筛选跳转。
 // 判定规则（只读已采集的驱动结果，不新增查询；与 ARK 风险中心、首页深度体检同一条链）：
 // - 驱动没有报告任何异常位 → 正常（可信级，不着色）；
 // - 有可比较异常位（ComparableAnomalies：缺失类异常只有两侧来源都真实查询成功才成立）
@@ -13,11 +13,12 @@
 //   → 无法检查（本页如实标出：这类行在风险中心不出行，但页面上不能显示成可信）。
 // 阈值只在 shared/evidence/ArkRiskScore.h，本页不写分数线。
 // 默认筛选“异常”：与旧“仅异常”勾选框默认勾选时的行集合完全相同。
-// 页底摘要行只描述当前显示的那张矩阵（进程或线程），是本页唯一的采集状态显示。
+// 摘要行只描述当前显示的那张矩阵（进程或线程），浮在那张矩阵底部，是本页唯一的采集状态显示。
 // 处置动作只走原右键菜单（复制当前行 / 转到进程详细信息），说明条不放按钮。
 // ============================================================
 
 #include "ProcessDetectionMethods.h"
+#include "../UI/CollectionSummaryOverlay.h"
 #include "../UI/VerdictAdapters.h"
 #include "../UI/VerdictPresentation.h"
 #include "../UI/VerdictTableSupport.h"
@@ -469,20 +470,49 @@ void ProcessDock::VerdictPages::initializeCrossViewTables(
         });
     }
 
-    // 说明条与摘要行放在结果区（工具行 + 矩阵 + 详情）下方；说明条默认隐藏，只在选中被标出的记录时出现。
+    // 说明条放在结果区（工具行 + 矩阵 + 详情）下方；默认隐藏，只在选中被标出的记录时出现。
     auto* const guidanceStrip = new ks::ui::VerdictGuidanceStrip(dock.m_crossViewPage);
-    auto* const summaryLine = new ks::ui::CollectionSummaryLine(dock.m_crossViewPage);
     dock.m_crossViewPageLayout->addWidget(guidanceStrip, 0);
-    dock.m_crossViewPageLayout->addWidget(summaryLine, 0);
     state->guidanceStrip = guidanceStrip;
-    state->summaryLine = summaryLine;
 
-    // 切换内层页签：计数、摘要与说明条改为描述新显示的矩阵。
+    // moveSummaryOverlay：把摘要覆盖层挂到当前显示的矩阵视口底部（宿主未变时覆盖层不做事）。
+    // 调用方式：moveSummaryOverlay(dock)；首次接入与切换内层页签时调用。
+    const auto moveSummaryOverlay = [](ProcessDock& targetDock) {
+        const auto& targetState = targetDock.m_crossViewVerdict;
+        if (!targetState || targetState->summaryLine == nullptr)
+        {
+            return;
+        }
+        QTableWidget* const host = crossViewThreadTableActive(targetDock)
+            ? targetDock.m_threadCrossViewTable
+            : targetDock.m_processCrossViewTable; // host：当前显示的矩阵。
+        ks::ui::SetCollectionSummaryOverlayHost(targetState->summaryLine.data(), host);
+    };
+
+    // 摘要行不进页面布局：浮在当前显示的矩阵底部（覆盖层），指针靠近时淡出，摘要起点处出现 ⓘ 图标，
+    // 悬停查看、单击复制完整摘要；切换内层页签时随之移到另一张矩阵。两张矩阵都不存在时退回页底一行。
+    QTableWidget* const firstHost = dock.m_processCrossViewTable != nullptr
+        ? dock.m_processCrossViewTable
+        : dock.m_threadCrossViewTable; // firstHost：摘要行最初的父控件，随后按当前页签改挂。
+    auto* const summaryLine = new ks::ui::CollectionSummaryLine(
+        firstHost != nullptr ? static_cast<QWidget*>(firstHost) : dock.m_crossViewPage);
+    state->summaryLine = summaryLine;
+    if (firstHost != nullptr)
+    {
+        moveSummaryOverlay(dock);
+    }
+    else
+    {
+        dock.m_crossViewPageLayout->addWidget(summaryLine, 0);
+    }
+
+    // 切换内层页签：摘要覆盖层移到新显示的矩阵，计数、摘要与说明条改为描述它。
     if (innerTabs != nullptr)
     {
-        QObject::connect(innerTabs, &QTabWidget::currentChanged, &dock, [guard](int) {
+        QObject::connect(innerTabs, &QTabWidget::currentChanged, &dock, [guard, moveSummaryOverlay](int) {
             if (guard != nullptr)
             {
+                moveSummaryOverlay(*guard);
                 refreshCrossView(*guard);
             }
         });

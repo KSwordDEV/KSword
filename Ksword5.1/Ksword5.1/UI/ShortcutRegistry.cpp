@@ -28,6 +28,20 @@ namespace ks::ui
                 return true;
             };
         }
+
+        // ListContextOverlaps 作用：判断“列表页”作用域（list，挂在各列表页表格与详情的分隔器上）是否与另一作用域同处生效。
+        // 入参 first / second：两个动作的作用域。返回：一方是 list、另一方是进程列表、文件浏览器、注册表编辑器或文本编辑器时为 true。
+        // 内存工作台不在任何列表页分隔器内，且默认同样使用 Ctrl+I，不算重叠。
+        bool ListContextOverlaps(const QString& first, const QString& second)
+        {
+            // pageContext：可能与列表页分隔器同处焦点链的页面作用域。
+            const auto pageContext = [](const QString& context) {
+                return context == QStringLiteral("process") || context == QStringLiteral("file")
+                    || context == QStringLiteral("registry") || context == QStringLiteral("editor");
+            };
+            const QString listContext = QStringLiteral("list"); // listContext：列表页作用域名。
+            return (first == listContext && pageContext(second)) || (second == listContext && pageContext(first));
+        }
     }
     void InstallCommonShortcutCatalog()
     {
@@ -59,8 +73,8 @@ namespace ks::ui
             {"registry.new_tab", "新建注册表位置页", "registry", "Ctrl+T"},
             {"registry.apply", "应用注册表修改", "registry", "Ctrl+S"},
             {"process.terminate", "结束选中进程", "process", "Alt+E"},
-            {"detail.toggle", "展开或收起当前行详情", "process", "Ctrl+I"},
-            {"detail.focus", "在列表与详情之间切换焦点", "process", "Ctrl+Shift+I"},
+            {"detail.toggle", "展开或收起当前行详情", "list", "Ctrl+I"},
+            {"detail.focus", "在列表与详情之间切换焦点", "list", "Ctrl+Shift+I"},
             {"debug.step", "内存调试单步", "debug", "F7"},
             {"debug.continue", "内存调试继续", "debug", "F9"},
             {"debug.pause", "内存调试暂停", "debug", "F12"}
@@ -266,7 +280,7 @@ namespace ks::ui
             const bool overlap = context == command.context || context == QStringLiteral("system")
                 || command.context == QStringLiteral("system") || context == QStringLiteral("application")
                 || command.context == QStringLiteral("application") || context == QStringLiteral("navigation")
-                || command.context == QStringLiteral("navigation");
+                || command.context == QStringLiteral("navigation") || ListContextOverlaps(context, command.context);
             bool matches = keys.matches(command.binding) != QKeySequence::NoMatch
                 || command.binding.matches(keys) != QKeySequence::NoMatch;
             if (overlap && !matches)

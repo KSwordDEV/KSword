@@ -135,7 +135,8 @@ namespace
         text.field(QStringLiteral("EntryStatus"), QStringLiteral("%1").arg(row.entryStatus));
         text.field(QStringLiteral("StatusFlags"), QStringLiteral("0x%1").arg(QStringLiteral("%1").arg(row.statusFlags, 8, 16, QChar('0'))));
         text.field(QStringLiteral("FieldMask"), QStringLiteral("0x%1").arg(QStringLiteral("%1").arg(row.fieldMask, 8, 16, QChar('0'))));
-        text.field(QStringLiteral("RiskScore"), QStringLiteral("%1").arg(row.riskScore));
+        // RiskScore 显示与风险中心同一套共享分数（协议里驱动自算的 row.riskScore 权重不同，不再显示）。
+        text.field(QStringLiteral("RiskScore"), ks::ui::integrity::sharedRiskScoreText(row.riskFlags, row.confidence));
         text.field(QStringLiteral("Confidence"), QStringLiteral("%1").arg(row.confidence));
         text.field(QStringLiteral("ObjectAddress"), QStringLiteral("%1").arg(hex64(row.objectAddress)));
         text.field(QStringLiteral("TargetAddress"), QStringLiteral("%1").arg(hex64(row.targetAddress)));
@@ -270,6 +271,11 @@ void DriverDock::initializeIntegrityTab()
     // 显式登记分隔器两个直接面板：页面根布局随后会在分隔器下方追加说明条与摘要行。
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_integrityTable, m_integrityDetailEdit, m_integrityPage, splitter, m_integrityTable, m_integrityDetailEdit);
+    // 自适应详情：条件满足时完整性证据详情显示在主窗口右侧面板（标题“详情 · 驱动完整性”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_integrityDetailEdit,
+        QStringLiteral("driver.integrity"),
+        QStringLiteral("驱动完整性"));
 
     addNavigationPage(m_tabWidget,m_integrityPage,"integrity",QIcon(QStringLiteral(":/Icon/process_critical.svg")));
 

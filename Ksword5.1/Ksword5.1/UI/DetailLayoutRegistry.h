@@ -12,6 +12,7 @@
 
 class CodeEditorWidget;
 class QAbstractItemView;
+class QString;
 class QWidget;
 class QSplitter;
 
@@ -45,6 +46,15 @@ namespace ks::ui
             QWidget* mainPane, QWidget* detailPane);
         static DetailLayoutHost* hostFor(StructuredFieldView* fields);
         static void prepareDataRebuild(StructuredFieldView* fields);
+
+        // enableAdaptiveSidePanel：让已登记的字段详情页选用“自适应详情”（全局方案为下方折叠、主窗口未最大化且右侧放得下时，
+        // 详情显示在主窗口右侧外伸的面板里；同一主窗口只显示最近交互的列表页的面板）。
+        // 入参 fields：已经 registerStructuredHost 登记的字段详情视图；pageKey：页面键，如 "process.list"（不含 / 或 \）；
+        //      titleSource：页面名的中文原文（语言包已有词条，如 "进程列表"），面板标题显示为“详情 · 页面名”。
+        // 返回：找到宿主并已转交时为 true；fields 尚未登记（找不到宿主）时为 false。
+        // 调用方式：页面在登记宿主（以及安装卡片视图等改动详情视图的步骤）之后调用一次；详情槽里还有字段视图以外
+        // 可见内容的页面会被结构护栏拒绝，保持下方折叠。
+        static bool enableAdaptiveSidePanel(StructuredFieldView* fields, const QString& pageKey, const QString& titleSource);
 
         // applyGlobalScheme：更新全局方案并立即重排全部仍存活页面。
         static void applyGlobalScheme(ks::settings::DetailDisplayScheme scheme);

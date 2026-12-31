@@ -3,19 +3,22 @@
 // ============================================================
 // DetailLayoutHost.Adaptive.cpp
 // 作用：列表页“自适应详情”——“下方折叠”方案里的右侧子状态（不是新的详情方案）。
-// - 判断：页面所在顶层窗口是无边框主窗口、未最大化/最小化（以原生 IsZoomed/IsIconic 为准）、
-//   所在屏幕工作区放得下主窗口右缘外侧的面板、用户没有关闭面板；
+// - 判断：结构条件（sideStructureAllowed：无边框主窗口、用户没有关闭面板、详情槽只有被镜像的控件）加窗口条件
+//   （未最大化/最小化，以原生 IsZoomed/IsIconic 为准；所在屏幕工作区放得下主窗口右缘外侧的面板）；
 // - 观察：页面显隐、主窗口移动/缩放（面板几何实时跟随，停止约 180ms 后再判断布局）、
 //   窗口状态、屏幕切换与工作区变化；
-// - 持久化：默认 QSettings 的 DetailLayout/<页面键>/sidePanelClosed、sidePanelCollapsed，
-//   登记时读取（首帧前），只在用户操作且值变化时写回，救援实例不写，退出时不写；
-// - 面板关闭后，箭头栏右端出现“在右侧显示详情”按钮；
+// - 多个列表页：每个主窗口只显示所有者宿主的面板（DetailLayoutHost.SidePanelOwner.cpp），其它处于右侧子状态的
+//   宿主保持表格占满、不显示面板；面板标题写“详情 · 页面名”；
+// - 持久化：收起 / 关闭是全部列表页共享的一份（DetailLayout/sidePanelCollapsed、sidePanelClosed，实现在
+//   SidePanelOwner.cpp），登记时读取（首帧前），只在用户操作且值变化时写回，救援实例不写，退出时不写；
+// - 面板关闭后，每个列表页箭头栏右端出现“在右侧显示详情”按钮，任一页点它都全局恢复；
+// - 快捷操作：面板创建时取用页面登记的快捷操作按钮（setQuickActions，实现在 DetailLayoutHost.Actions.cpp）；
 // - 键盘：快捷键 detail.toggle（默认 Ctrl+I）展开或收起详情，detail.focus（默认 Ctrl+Shift+I）在列表与详情之间
-//   移动焦点，都可在快捷键管理中改绑，动作实现在 DetailLayoutHost.Keyboard.cpp。面板与把手是独立顶层窗口，
-//   Tab 链与无鼠标模式都进不去，所以两个快捷键各挂两处：表格与详情所在的分隔器（主窗口活动时），
+//   移动焦点，作用域“列表页”，都可在快捷键管理中改绑，动作实现在 DetailLayoutHost.Keyboard.cpp。面板与把手是独立
+//   顶层窗口，Tab 链与无鼠标模式都进不去，所以两个快捷键各挂两处：表格与详情所在的分隔器（主窗口活动时），
 //   以及面板窗口本身（面板成为活动窗口时）。
 // 约束：
-// - 页面隐藏时只滑回面板窗口，布局保持右侧子状态，页面再次出现时不闪出下方箭头栏；
+// - 页面隐藏时布局保持右侧子状态，页面再次出现时不闪出下方箭头栏；面板由所有权决议交接或滑回；
 // - 本文件不被首帧夹具编译；Binding.cpp 只调用 sidePresentationWanted / syncSidePresentation，
 //   夹具为二者提供“未启用”桩函数。
 // ============================================================
@@ -35,7 +38,6 @@
 #include <QMainWindow>
 #include <QRect>
 #include <QScreen>
-#include <QSettings>
 #include <QShortcut>
 #include <QSize>
 #include <QSplitter>
@@ -56,16 +58,12 @@ namespace
     constexpr int kToggleBarHeight = 18;     // kToggleBarHeight：与 initializeHostUi 创建的箭头栏固定高度一致。
     constexpr int kReopenIconSize = 14;      // kReopenIconSize：箭头栏只有 18px 高，图标取 14px。
 
-    // 设置键模板：%1 为页面键；整串含“/”，不属于界面文本。
-    const char* const kClosedKeyPattern = "DetailLayout/%1/sidePanelClosed";       // 用户关闭右侧面板。
-    const char* const kCollapsedKeyPattern = "DetailLayout/%1/sidePanelCollapsed"; // 用户收起为把手。
-
     // 快捷键登记：稳定 ID、作用域与默认绑定与 InstallCommonShortcutCatalog 里的目录项一致（不一致时登记会被拒绝）。
-    // 作用域取宿主页面的真实作用域：目前只有进程列表启用自适应面板，快捷键与“结束选中进程”在同一处生效，
-    // 登记为 process 才能让快捷键管理检查两者冲突；其它页面启用自适应面板时需按页面另行登记。
+    // 作用域“列表页”（list）：所有启用自适应详情的列表页共用这两个快捷键；快捷键管理把 list 与进程列表、文件浏览器、
+    // 注册表编辑器、文本编辑器作用域算作重叠，能查出与“结束选中进程”等同处生效的快捷键冲突（内存工作台不算重叠）。
     const char* const kDetailToggleShortcutId = "detail.toggle";      // kDetailToggleShortcutId：“展开或收起当前行详情”动作 ID。
     const char* const kDetailFocusShortcutId = "detail.focus";        // kDetailFocusShortcutId：“在列表与详情之间切换焦点”动作 ID。
-    const char* const kDetailShortcutContext = "process";             // kDetailShortcutContext：两个快捷键的作用域（快捷键管理显示为“进程列表”）。
+    const char* const kDetailShortcutContext = "list";                // kDetailShortcutContext：两个快捷键的作用域（快捷键管理显示为“列表页”）。
 
     // RegisterDetailShortcut 作用：设置快捷键的生效范围并登记到快捷键登记表（登记后按用户保存的绑定改键）。
     // 入参 shortcut：已按默认绑定创建的快捷键；context：Qt 生效范围；commandId：动作 ID；title：动作标题（已有词条原文）。
@@ -301,21 +299,32 @@ namespace
 
 namespace ks::ui
 {
-    void DetailLayoutHost::setAdaptiveSidePanel(const QString& pageKey)
+    void DetailLayoutHost::setAdaptiveSidePanel(const QString& pageKey, const QString& titleSource)
     {
-        // ---- 页面键校验：不含路径分隔符，避免写到别的设置组 ----
+        // ---- 页面键校验：不含路径分隔符（键用于身份与诊断，保持与旧版设置组同一形式） ----
         const QString key = pageKey.trimmed(); // key：规范化后的页面键。
-        if (key.isEmpty() || key.contains(QLatin1Char('/')) || key.contains(QLatin1Char('\\')) || m_adaptivePageKey == key)
+        if (key.isEmpty() || key.contains(QLatin1Char('/')) || key.contains(QLatin1Char('\\')))
+        {
+            return;
+        }
+
+        // ---- 面板标题里的页面名：重复调用时也更新，已创建的面板立即改标题 ----
+        m_sidePanelTitleSource = titleSource.trimmed();
+        if (DetailSidePanel* const panel = adaptiveSidePanel())
+        {
+            panel->setContextTitle(m_sidePanelTitleSource);
+        }
+        if (m_adaptivePageKey == key)
         {
             return;
         }
         m_adaptivePageKey = key;
 
-        // ---- 首帧前读取用户上次的关闭/收起状态，面板不会先闪出再隐藏 ----
-        QSettings settings; // settings：默认设置（HKCU\Software\Ksword\Ksword5.1）。
-        m_sidePanelClosed = settings.value(QString::fromLatin1(kClosedKeyPattern).arg(key), false).toBool();
-        m_sidePanelCollapsed = settings.value(QString::fromLatin1(kCollapsedKeyPattern).arg(key), false).toBool();
+        // ---- 首帧前取得全部列表页共享的关闭/收起状态（第一次读取设置），面板不会先闪出再隐藏 ----
+        adoptSharedSidePanelState();
         ensureAdaptiveObserver();
+        // 登记到单一所有者协调器：加入最近使用顺序，之后由用户输入决定哪个列表页的详情显示在面板里。
+        enrollSidePanelOwnership();
 
         // 已完成布局（页面先显示后才登记）时立即重新判断；否则由首次 prepareHostUi 判断。
         if (isBound())
@@ -342,17 +351,13 @@ namespace ks::ui
 
     bool DetailLayoutHost::sideConditionsMet(const bool ignoreClosed) const
     {
-        // 只在页面启用自适应、全局方案为下方折叠且详情开启时考虑右侧面板。
-        if (m_adaptivePageKey.isEmpty() || m_requestedScheme != ks::settings::DetailDisplayScheme::BottomCollapsed
-            || !m_detailsEnabled)
+        // 结构条件（启用自适应、下方折叠、详情开启、未关闭、无边框主窗口、详情槽只有被镜像的控件）见 SidePanelOwner.cpp。
+        if (!sideStructureAllowed(ignoreClosed))
         {
             return false;
         }
-        if (!ignoreClosed && m_sidePanelClosed)
-        {
-            return false;
-        }
-        QWidget* const window = adaptiveHostWindow(); // window：无边框主窗口。
+        // 窗口条件：主窗口处于普通状态且所在屏幕右侧放得下面板。
+        QWidget* const window = adaptiveHostWindow(); // window：无边框主窗口（结构条件已保证非空）。
         return window != nullptr && HostWindowPresentable(window) && SideRoomAvailable(window);
     }
 
@@ -530,14 +535,35 @@ namespace ks::ui
             switch (type)
             {
             case QEvent::Show:
+                // 切换页签/Dock 换上来的页面（非自发显示）：记下，下一轮事件循环若当前所有者已不可见就由本页接管面板；
+                // 启动与托盘还原（主窗口 show() 带来的子控件显示）同样是非自发显示：启动时最后显示的可见列表页接管，
+                // 托盘还原时原所有者仍有效所以不变；最小化后还原是自发显示，不认领。
+                if (!event->spontaneous())
+                {
+                    noteSidePanelShown();
+                }
+                // 重新解析所在窗口并判断（排队，不在 Show 栈内改布局）。
+                scheduleAdaptiveRefresh(false);
+                break;
             case QEvent::ParentChange:
-                // 页面出现或换了父级（切换页签/Dock、浮动/停靠）：重新解析所在窗口并判断（排队，不在 Show 栈内改布局）。
+                // 页面换了父级（浮动/停靠）：重新解析所在窗口并判断（排队，不在 Show 栈内改布局）。
                 scheduleAdaptiveRefresh(false);
                 break;
             case QEvent::Hide:
-                // 页面隐藏：只滑回面板窗口，布局保持右侧子状态，页面再次出现时不闪出下方箭头栏。
-                if (m_sideActive)
+                // 布局保持右侧子状态，页面再次出现时不闪出下方箭头栏。
+                if (!event->spontaneous())
                 {
+                    // 切走页面（主窗口仍可见）：放弃所有权，下一轮事件循环由最近使用的其它可见列表页不滑动地接管，
+                    // 没有时面板滑回。整个主窗口被隐藏（例如隐藏到托盘）时保留所有权，恢复后照旧显示本页详情。
+                    QWidget* const hostWindow = adaptiveHostWindow(); // hostWindow：页面所在无边框主窗口（浮动时为空）。
+                    if (hostWindow == nullptr || hostWindow->isVisible())
+                    {
+                        releaseSidePanel();
+                    }
+                }
+                else if (m_sideActive)
+                {
+                    // 自发隐藏（主窗口最小化等）：按当前状态同步，面板随主窗口隐藏。
                     syncSidePanelWindow(true);
                 }
                 break;
@@ -702,6 +728,12 @@ namespace ks::ui
         // ---- 不在右侧子状态：用户关闭/换方案/关闭详情时滑回后删除；临时回到下方（放不下、浮动）时只滑回，保留镜像 ----
         if (!layoutAllows)
         {
+            // 结构上不再符合（浮动、换方案、关闭详情或面板）时放弃所有权，由其它列表页接管；
+            // 只是窗口状态（最大化、最小化、右侧放不下）时保留，恢复后本页照旧显示面板。
+            if (!sideStructureAllowed(false))
+            {
+                releaseSidePanel();
+            }
             if (panel == nullptr)
             {
                 return;
@@ -720,8 +752,10 @@ namespace ks::ui
             return;
         }
 
-        // ---- 右侧子状态：页面可见且主窗口处于普通状态时显示面板（或把手） ----
-        const bool shown = HostWindowPresentable(window) && !m_ownerWidget.isNull() && m_ownerWidget->isVisible(); // shown：此刻是否应出现。
+        // ---- 右侧子状态：本宿主是所在主窗口的面板所有者、页面可见且主窗口处于普通状态时显示面板（或把手） ----
+        // 不是所有者时面板保持隐藏，布局仍是右侧子状态（表格占满），所有权交接时不跳动。
+        const bool owned = holdsSidePanel(); // owned：本宿主此刻是否拥有所在主窗口的面板。
+        const bool shown = owned && HostWindowPresentable(window) && !m_ownerWidget.isNull() && m_ownerWidget->isVisible(); // shown：此刻是否应出现。
         if (panel != nullptr && panel->parentWidget() != window)
         {
             // 主窗口对象变了（极少见）：旧面板直接移除，按新窗口重建。
@@ -780,9 +814,20 @@ namespace ks::ui
             });
             // “收起”按钮与把手的悬停提示附上快捷键当前绑定（改绑后自动跟随）。
             panel->setToggleShortcutHint(QString::fromLatin1(kDetailToggleShortcutId));
+            // 标题行下方的快捷操作按钮行：交给本宿主登记的动作（DetailLayoutHost.Actions.cpp）；页面没有登记时只有“更多操作”。
+            attachQuickActionsToPanel(panel);
         }
+        // 标题写明正文属于哪个列表页（“详情 · 页面名”），值未变化时不重写。
+        panel->setContextTitle(m_sidePanelTitleSource);
         panel->setSource(detailWidget());
-        panel->present(window->geometry(), shown, m_sidePanelCollapsed, animate);
+        if (shown)
+        {
+            // 面板出现前按当前对象重新求一次快捷操作的显隐与可用状态（值未变化时不改控件）。
+            refreshQuickActions();
+        }
+        // 交接：所有者显示面板前立即隐藏同一主窗口里其它列表页的面板；有面板被隐藏时新面板不播放滑出，内容瞬间切换。
+        const bool handover = shown && hideOtherSidePanels(window); // handover：这次显示是否是一次交接。
+        panel->present(window->geometry(), shown, m_sidePanelCollapsed, animate && !handover);
     }
 
     void DetailLayoutHost::updateSideReopenButton()
@@ -867,52 +912,5 @@ namespace ks::ui
         }
     }
 
-    void DetailLayoutHost::setSidePanelCollapsed(const bool collapsed)
-    {
-        // 用户点击“收起”或把手：值变化时写回，然后立即滑动（点击回调里，不在 Show 栈内）。
-        if (m_sidePanelCollapsed != collapsed)
-        {
-            m_sidePanelCollapsed = collapsed;
-            writeSidePanelSetting(QString::fromLatin1(kCollapsedKeyPattern), collapsed);
-        }
-        syncSidePanelWindow(true);
-    }
-
-    void DetailLayoutHost::setSidePanelClosed(const bool closed)
-    {
-        if (m_sidePanelClosed == closed)
-        {
-            return;
-        }
-        m_sidePanelClosed = closed;
-        writeSidePanelSetting(QString::fromLatin1(kClosedKeyPattern), closed);
-        // 重新打开时直接展开，不停留在上次的把手状态。
-        if (!closed && m_sidePanelCollapsed)
-        {
-            m_sidePanelCollapsed = false;
-            writeSidePanelSetting(QString::fromLatin1(kCollapsedKeyPattern), false);
-        }
-        // 关闭：回到下方折叠，面板滑回后删除；重新打开：切回右侧面板。
-        refreshAdaptivePresentation();
-    }
-
-    void DetailLayoutHost::writeSidePanelSetting(const QString& keyPattern, const bool value) const
-    {
-        // 救援实例不写任何持久状态；值与已保存的一致时不写。
-        if (m_adaptivePageKey.isEmpty())
-        {
-            return;
-        }
-        if (qApp != nullptr && qApp->property("ksword_rescue_desktop").toBool())
-        {
-            return;
-        }
-        QSettings settings;                                  // settings：默认设置。
-        const QString key = keyPattern.arg(m_adaptivePageKey); // key：完整设置键。
-        if (settings.contains(key) && settings.value(key).toBool() == value)
-        {
-            return;
-        }
-        settings.setValue(key, value);
-    }
+    // setSidePanelCollapsed / setSidePanelClosed 改写的是全部列表页共享的状态，实现在 DetailLayoutHost.SidePanelOwner.cpp。
 }

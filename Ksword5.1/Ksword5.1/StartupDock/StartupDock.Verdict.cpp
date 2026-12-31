@@ -4,7 +4,8 @@
 // ============================================================
 // StartupDock.Verdict.cpp
 // 作用：启动项页接入统一列表骨架——判定筛选标签（带计数）、被标出条目的“原因 / 建议”说明条、
-//      页底采集摘要行（本页唯一的刷新状态文字）、主题切换后的判定配色重设，以及首页体检跳转时的筛选。
+//      浮在当前分类结果底部的采集摘要覆盖层（本页唯一的刷新状态文字）、主题切换后的判定配色重设，
+//      以及首页体检跳转时的筛选。
 // 约定：判定类别来自 StartupVerdict（与首页体检一致）；“需关注”统一由 ks::ui::IsAttentionVerdict 判断；
 //      计数按当前分类页实际列出的全部条目统计（高级注册表页与树的收录范围相同），不受文字搜索影响；
 //      “隐藏微软项”藏起的需关注条目由摘要行写明条数；处置动作只走原右键菜单，说明条不放按钮。
@@ -13,10 +14,12 @@
 // ============================================================
 
 #include "../UI/CollectionSummaryLine.h"
+#include "../UI/CollectionSummaryOverlay.h"
 #include "../UI/ResultFilterBar.h"
 #include "../UI/VerdictGuidanceStrip.h"
 #include "../UI/VerdictPresentation.h"
 
+#include <QAbstractItemView>
 #include <QColor>
 #include <QHash>
 #include <QSignalBlocker>
@@ -62,12 +65,34 @@ void StartupDock::initializeVerdictUi()
     const int filterEditIndex = m_toolbarLayout->indexOf(m_filterEdit);
     m_toolbarLayout->insertWidget(filterEditIndex + 1, m_verdictFilterBar);
 
-    // 说明条与摘要行放在分类表格下方；说明条默认隐藏，只在选中被标出的条目时出现。
+    // 说明条放在分类表格下方；默认隐藏，只在选中被标出的条目时出现。
     m_verdictGuidanceStrip = new ks::ui::VerdictGuidanceStrip(this);
-    m_summaryLine = new ks::ui::CollectionSummaryLine(this);
-    m_summaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("打开该页时加载启动项。")));
     m_rootLayout->addWidget(m_verdictGuidanceStrip, 0);
-    m_rootLayout->addWidget(m_summaryLine, 0);
+
+    // summaryHost：摘要覆盖层的宿主——当前分类表格，高级注册表页取注册表树；都不存在时为空。
+    const auto summaryHost = [this]() -> QAbstractItemView* {
+        QAbstractItemView* host = currentCategoryTable(); // host：当前分类的结果视图。
+        if (host == nullptr)
+        {
+            host = m_registryTree;
+        }
+        return host;
+    };
+
+    // 摘要行不进页面布局：浮在当前分类结果视图的视口底部（覆盖层），切换分类时随之移动；
+    // 指针靠近时淡出，摘要起点处出现 ⓘ 图标，悬停查看、单击复制完整摘要。没有结果视图时退回页底一行。
+    QAbstractItemView* const firstHost = summaryHost(); // firstHost：摘要行最初的宿主。
+    m_summaryLine = new ks::ui::CollectionSummaryLine(
+        firstHost != nullptr ? static_cast<QWidget*>(firstHost) : static_cast<QWidget*>(this));
+    m_summaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("打开该页时加载启动项。")));
+    if (firstHost != nullptr)
+    {
+        ks::ui::AttachCollectionSummaryOverlay(m_summaryLine, firstHost);
+    }
+    else
+    {
+        m_rootLayout->addWidget(m_summaryLine, 0);
+    }
 
     // 筛选变化：沿用原有的延迟重投影；计数与摘要在投影完成时一起刷新。
     connect(m_verdictFilterBar, &ks::ui::ResultFilterBar::currentFilterChanged, this, [this]() {
@@ -77,7 +102,9 @@ void StartupDock::initializeVerdictUi()
         }
         refreshVerdictSummary();
     });
-    connect(m_sideTabWidget, &QTabWidget::currentChanged, this, [this]() {
+    // 切换分类：摘要覆盖层移到新分类的结果视图（宿主未变时不做事），再刷新摘要与说明条。
+    connect(m_sideTabWidget, &QTabWidget::currentChanged, this, [this, summaryHost]() {
+        ks::ui::SetCollectionSummaryOverlayHost(m_summaryLine, summaryHost());
         refreshVerdictSummary();
         refreshActionFooter();
     });

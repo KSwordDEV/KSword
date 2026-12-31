@@ -13,24 +13,60 @@
 //   下面是无描边分组卡片；字段文档不变，搜索、复制、导出仍是完整内容；
 // - 位置：选用自适应详情（DetailLayoutHost::setAdaptiveSidePanel，键 "process.list"）——全局方案为下方折叠、
 //   主窗口未最大化且右侧屏幕放得下时，详情在主窗口右侧外伸出的面板里显示，否则保持下方折叠；
-// - 处置动作仍只在右键菜单里，详情区不放动作按钮。
+// - 快捷操作：右侧面板标题行下方有“详细信息”“打开目录”“结束进程”三个按钮和末尾“更多操作”（原右键菜单），
+//   只作用于面板正在显示的那个对象，点击时冻结目标、调用右键菜单同一套处理函数；批量处置仍用右键菜单。
+//   这些按钮只在右侧面板里出现，下方折叠详情与表格下方都不放动作按钮。
 // ============================================================
 
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/DetailCardPane.h"
 #include "../UI/DetailLayoutHost.h"
 #include "../UI/DetailLayoutRegistry.h"
+#include "../UI/FlatButtonTheme.h"
 #include "../UI/StructuredFieldView.h"
 #include "../UI/VerdictGuidanceStrip.h"
 #include "../UI/VerdictPresentation.h"
 
+#include <QFileInfo>
 #include <QItemSelectionModel>
+#include <QPoint>
+#include <QPointer>
+#include <QSet>
 #include <QSplitter>
 #include <QString>
 #include <QTableView>
 #include <QVBoxLayout>
 
 #include <string>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace
+{
+    // ProcessListDetailIdentityOf 作用：求一行在页内详情里的稳定身份键，规则与 m_processListDetailIdentity 相同：
+    // 真实进程 "p:" + PID 与创建时间（历史快照再加 ":s"）；独立检测行 "d:" + 展开键；应用聚合行 "a:" + 展开键；分类标题为空。
+    // 写成模板：表格行是 ProcessDock 的私有嵌套类型，文件内普通函数无法点名，由成员函数里的调用推导出类型。
+    // 调用方式：ProcessListDetailIdentityOf(*row)。入参 row：表格行。返回：身份键（分类标题为空串）。
+    template <typename TableRow>
+    std::string ProcessListDetailIdentityOf(const TableRow& row)
+    {
+        using RowKind = decltype(row.rowKind); // RowKind：行种类枚举（经 decltype 取得）。
+        switch (row.rowKind)
+        {
+        case RowKind::Process:
+            return std::string("p:") + row.identityKey
+                + (row.activitySnapshotActive ? std::string(":s") : std::string());
+        case RowKind::DetectionOnly:
+            return std::string("d:") + row.expansionKey.toStdString();
+        case RowKind::ApplicationAggregate:
+            return std::string("a:") + row.expansionKey.toStdString();
+        case RowKind::GroupHeader:
+            break;
+        }
+        return std::string();
+    }
+}
 
 void ProcessDock::initializeProcessListDetail()
 {
@@ -72,10 +108,248 @@ void ProcessDock::initializeProcessListDetail()
         ks::ui::InstallDetailCardPane(m_processListDetailView);
 
         // 自适应详情：放在卡片安装之后，右侧面板首次显示时据此创建卡片镜像。
-        // 主窗口未最大化、右侧屏幕放得下且用户没有关闭面板时，详情在主窗口右侧外伸出的面板里显示；
-        // 最大化或放不下时仍是下方折叠。面板的收起 / 关闭状态记在设置组 DetailLayout/process.list 下。
+        // 主窗口未最大化、右侧屏幕放得下且用户没有关闭面板时，详情在主窗口右侧外伸出的面板里显示（标题“详情 · 进程列表”）；
+        // 最大化或放不下时仍是下方折叠。面板的收起 / 关闭状态是全部列表页共享的一份（设置组 DetailLayout 下）。
         // 单击行不自动展开的约定在右侧面板里同样成立：面板只显示当前行，单击不改变它的收起状态。
-        detailHost->setAdaptiveSidePanel(QStringLiteral("process.list"));
+        ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+            m_processListDetailView,
+            QStringLiteral("process.list"),
+            QStringLiteral("进程列表"));
+
+        // ---- 右侧面板快捷操作：详细信息、打开目录、结束进程，以及末尾“更多操作”（进程原有右键菜单） ----
+        // 只作用于面板正在显示的那个对象（表格当前行，且身份等于页内详情身份）；点击时冻结目标（写右键菜单绑定的
+        // 同一组成员），调用右键菜单同一套处理函数，处理完清除冻结。ProcessDock.h 不新增成员，全部写成这里的 lambda。
+        const QPointer<ProcessDock> guard(this); // guard：回调里的页面弱指针（面板可能比页面晚释放）。
+
+        // panelRow：表格当前行，且它就是详情正在显示的对象；否则为空（例如详情还没按新的当前行刷新）。
+        const auto panelRow = [guard]() -> const ProcessTableRow*
+        {
+            if (guard.isNull() || guard->m_processTable == nullptr)
+            {
+                return nullptr;
+            }
+            QItemSelectionModel* const selectionModel = guard->m_processTable->selectionModel(); // selectionModel：进程表选择模型。
+            if (selectionModel == nullptr)
+            {
+                return nullptr;
+            }
+            const ProcessTableRow* const row = guard->processTableRowForViewIndex(selectionModel->currentIndex()); // row：当前行。
+            if (row == nullptr)
+            {
+                return nullptr;
+            }
+            const std::string rowIdentity = ProcessListDetailIdentityOf(*row); // rowIdentity：当前行的详情身份。
+            if (rowIdentity.empty() || rowIdentity != guard->m_processListDetailIdentity)
+            {
+                return nullptr;
+            }
+            return row;
+        };
+
+        // actionableRow：面板对象能否处置（真实进程或应用聚合行）；检测行、分类标题没有处置动作，整排按钮隐藏。
+        const auto actionableRow = [](const ProcessTableRow* candidateRow) -> bool
+        {
+            return candidateRow != nullptr
+                && (candidateRow->rowKind == ProcessTableRowKind::Process
+                    || candidateRow->rowKind == ProcessTableRowKind::ApplicationAggregate);
+        };
+
+        // freezePanelObject：把面板对象冻结为动作目标（与右键菜单绑定同一组成员；应用聚合行展开为全部成员）。
+        // 返回：冻结到至少一个进程时为 true；否则清除冻结并返回 false。
+        const auto freezePanelObject = [guard, panelRow]() -> bool
+        {
+            if (guard.isNull())
+            {
+                return false;
+            }
+            guard->clearContextActionBinding();
+            const ProcessTableRow* const row = panelRow(); // row：面板对象所在行。
+            if (row == nullptr)
+            {
+                return false;
+            }
+            if (row->rowKind == ProcessTableRowKind::ApplicationAggregate)
+            {
+                // 只供确认框说明“应用行已展开为多个进程”，不影响目标收集。
+                guard->m_contextActionIncludesAggregateRow = true;
+            }
+            std::unordered_set<std::string> visitedIdentitySet; // visitedIdentitySet：成员去重用的身份集合。
+            guard->appendProcessActionTargetsFromTableRow(*row, guard->m_contextActionRecords, visitedIdentitySet);
+            if (guard->m_contextActionRecords.empty())
+            {
+                guard->clearContextActionBinding();
+                return false;
+            }
+            guard->m_contextActionIdentityKey = guard->m_contextActionRecords.front().identityKey;
+            guard->m_contextActionRecord = guard->m_contextActionRecords.front().record;
+            guard->m_hasContextActionRecord = true;
+            return true;
+        };
+
+        // runOnPanelObject：冻结面板对象后调用一个原处置函数，返回后清除冻结（函数可能弹确认框，期间页面可能销毁）。
+        // 入参 handler：右键菜单调用的同一个 ProcessDock 处置成员函数。
+        const auto runOnPanelObject = [guard, freezePanelObject](void (ProcessDock::*handler)())
+        {
+            if (!freezePanelObject())
+            {
+                return;
+            }
+            (guard.data()->*handler)();
+            if (!guard.isNull())
+            {
+                guard->clearContextActionBinding();
+            }
+        };
+
+        // openPanelObjectFolder：打开面板对象的所在目录。应用行的成员通常在同一目录：按目录去重，每个目录只打开一次，
+        // 不会一次弹出多个资源管理器窗口；单个进程不做筛选。
+        const auto openPanelObjectFolder = [guard, freezePanelObject]()
+        {
+            if (!freezePanelObject())
+            {
+                return;
+            }
+            if (guard->m_contextActionIncludesAggregateRow)
+            {
+                std::vector<ProcessActionTarget> folderTargets; // folderTargets：去重后的目标（每个目录一个）。
+                QSet<QString> seenFolders;                      // seenFolders：已收录的目录（不区分大小写）。
+                for (const ProcessActionTarget& memberTarget : guard->m_contextActionRecords)
+                {
+                    const QString imagePath = QString::fromStdString(memberTarget.record.imagePath).trimmed(); // imagePath：成员映像路径。
+                    if (imagePath.isEmpty())
+                    {
+                        continue;
+                    }
+                    const QString folderKey = QFileInfo(imagePath).path().toCaseFolded(); // folderKey：所在目录的比较键。
+                    if (seenFolders.contains(folderKey))
+                    {
+                        continue;
+                    }
+                    seenFolders.insert(folderKey);
+                    folderTargets.push_back(memberTarget);
+                }
+                if (folderTargets.empty())
+                {
+                    // 成员都没有记录映像路径：只交给第一个成员，由打开目录动作报告结果。
+                    folderTargets.push_back(guard->m_contextActionRecords.front());
+                }
+                guard->m_contextActionRecords = std::move(folderTargets);
+                guard->m_contextActionIdentityKey = guard->m_contextActionRecords.front().identityKey;
+                guard->m_contextActionRecord = guard->m_contextActionRecords.front().record;
+            }
+            guard->executeOpenFolderAction();
+            if (!guard.isNull())
+            {
+                guard->clearContextActionBinding();
+            }
+        };
+
+        // openPanelObjectMenu：“更多操作”——冻结面板对象后在按钮下方弹出进程原有的右键菜单（菜单返回时自行清除冻结）。
+        // 入参 anchorGlobal：按钮左下角的全局坐标。
+        const auto openPanelObjectMenu = [guard, freezePanelObject](const QPoint& anchorGlobal)
+        {
+            if (!freezePanelObject())
+            {
+                return;
+            }
+            guard->showBoundProcessContextMenu(anchorGlobal);
+        };
+
+        // quickActions：登记顺序即显示顺序；“结束进程”是危险语义色，按钮行把它排在最后。
+        QList<ks::ui::DetailQuickAction> quickActions;
+
+        // “详细信息”：打开进程详情窗口，只对单个进程显示（应用聚合行代表多个进程，隐藏）。
+        ks::ui::DetailQuickAction detailsAction; // detailsAction：“详细信息”动作。
+        detailsAction.id = QStringLiteral("process.list.details");
+        detailsAction.iconPath = QStringLiteral(":/Icon/process_details.svg");
+        detailsAction.text = []()
+        {
+            return ks::i18n::sourceText(QStringLiteral("详细信息"));
+        };
+        detailsAction.state = [panelRow]()
+        {
+            ks::ui::DetailQuickActionState actionState; // actionState：按钮状态。
+            const ProcessTableRow* const row = panelRow(); // row：面板对象所在行。
+            actionState.visible = row != nullptr && row->rowKind == ProcessTableRowKind::Process;
+            actionState.toolTip = ks::i18n::sourceText(QStringLiteral("打开目标进程的详情窗口。"));
+            return actionState;
+        };
+        detailsAction.trigger = [runOnPanelObject]()
+        {
+            runOnPanelObject(&ProcessDock::openProcessDetailsPlaceholder);
+        };
+        quickActions.append(detailsAction);
+
+        // “打开目录”：用资源管理器打开映像所在目录；没有记录映像路径时不可用并写明原因。
+        ks::ui::DetailQuickAction folderAction; // folderAction：“打开目录”动作。
+        folderAction.id = QStringLiteral("process.list.open_folder");
+        folderAction.iconPath = QStringLiteral(":/Icon/process_open_folder.svg");
+        folderAction.text = []()
+        {
+            return ks::i18n::sourceText(QStringLiteral("打开目录"));
+        };
+        folderAction.state = [panelRow, actionableRow]()
+        {
+            ks::ui::DetailQuickActionState actionState; // actionState：按钮状态。
+            const ProcessTableRow* const row = panelRow(); // row：面板对象所在行。
+            actionState.visible = actionableRow(row);
+            const bool hasImagePath = actionState.visible && !row->record.imagePath.empty(); // hasImagePath：是否记录了映像路径。
+            actionState.enabled = hasImagePath;
+            if (hasImagePath)
+            {
+                actionState.toolTip = ks::i18n::sourceText(QStringLiteral("用 Windows 资源管理器打开所在目录"));
+            }
+            else
+            {
+                actionState.toolTip = ks::i18n::sourceText(QStringLiteral("此行没有记录映像路径"));
+            }
+            return actionState;
+        };
+        folderAction.trigger = openPanelObjectFolder;
+        quickActions.append(folderAction);
+
+        // “结束进程”：与 Alt+E、右键“R3 结束进程”同一处理函数与确认框；PID 0（系统空闲进程）不可用。
+        ks::ui::DetailQuickAction terminateAction; // terminateAction：“结束进程”动作。
+        terminateAction.id = QStringLiteral("process.list.terminate");
+        terminateAction.iconPath = QStringLiteral(":/Icon/process_terminate.svg");
+        terminateAction.tone = ks::ui::FlatButtonTone::Danger;
+        terminateAction.text = []()
+        {
+            return ks::i18n::sourceText(QStringLiteral("结束进程"));
+        };
+        terminateAction.state = [panelRow, actionableRow]()
+        {
+            ks::ui::DetailQuickActionState actionState; // actionState：按钮状态。
+            const ProcessTableRow* const row = panelRow(); // row：面板对象所在行。
+            actionState.visible = actionableRow(row);
+            // idleProcess：面板对象是 PID 0 的系统空闲进程（不能结束）。
+            const bool idleProcess = actionState.visible
+                && row->rowKind == ProcessTableRowKind::Process
+                && row->record.pid == 0U;
+            actionState.enabled = actionState.visible && !idleProcess;
+            if (idleProcess)
+            {
+                actionState.toolTip = ks::i18n::sourceText(QStringLiteral("PID 0 是系统空闲进程，不能结束"));
+            }
+            else if (actionState.visible && row->rowKind == ProcessTableRowKind::ApplicationAggregate)
+            {
+                actionState.toolTip = ks::i18n::sourceText(QStringLiteral(
+                    "结束这个应用的全部进程，未保存的数据会丢失；执行前确认，除非已勾选“不再弹出”"));
+            }
+            else
+            {
+                actionState.toolTip = ks::i18n::sourceText(QStringLiteral(
+                    "结束这个进程，未保存的数据会丢失；执行前确认，除非已勾选“不再弹出”"));
+            }
+            return actionState;
+        };
+        terminateAction.trigger = [runOnPanelObject]()
+        {
+            runOnPanelObject(&ProcessDock::executeTerminateProcessAction);
+        };
+        quickActions.append(terminateAction);
+
+        detailHost->setQuickActions(std::move(quickActions), openPanelObjectMenu);
     }
 
     // 当前行变化（键盘上下移动、Ctrl 多选切换焦点行）：刷新说明条与详情；选区变化另由判定骨架连接。
@@ -105,24 +379,11 @@ void ProcessDock::refreshProcessListDetail(const ProcessVerdictGuidance& guidanc
 
     // identity：显示对象的稳定身份键；真实进程用 PID + 创建时间（历史快照加后缀区分），
     // 独立检测行与应用聚合行用各自的展开键，分类标题与未选中为空。
+    // 规则写在 ProcessListDetailIdentityOf（右侧面板快捷操作点击时用同一规则核对当前行）。
     std::string identity;
     if (currentRow != nullptr)
     {
-        switch (currentRow->rowKind)
-        {
-        case ProcessTableRowKind::Process:
-            identity = std::string("p:") + currentRow->identityKey
-                + (currentRow->activitySnapshotActive ? std::string(":s") : std::string());
-            break;
-        case ProcessTableRowKind::DetectionOnly:
-            identity = std::string("d:") + currentRow->expansionKey.toStdString();
-            break;
-        case ProcessTableRowKind::ApplicationAggregate:
-            identity = std::string("a:") + currentRow->expansionKey.toStdString();
-            break;
-        case ProcessTableRowKind::GroupHeader:
-            break;
-        }
+        identity = ProcessListDetailIdentityOf(*currentRow);
     }
 
     // summary：卡片顶部的对象摘要；没有身份的行（分类标题、未选中）标题留空，摘要头隐藏。
@@ -178,11 +439,23 @@ void ProcessDock::refreshProcessListDetail(const ProcessVerdictGuidance& guidanc
     const ks::ui::FieldDocument document =
         buildProcessListDetailDocument(identity.empty() ? nullptr : currentRow, guidance);
     const bool identityChanged = identity != m_processListDetailIdentity;
+
+    // refreshPanelQuickActions：右侧面板快捷操作按钮按刚写入的详情身份重新求显隐与可用（面板未创建时不做任何事，
+    // 值未变化时不改控件）。两条返回路径都要调用。
+    const auto refreshPanelQuickActions = [this]()
+    {
+        if (ks::ui::DetailLayoutHost* const detailHost = ks::ui::DetailLayoutRegistry::hostFor(m_processListDetailView))
+        {
+            detailHost->refreshQuickActions();
+        }
+    };
+
     if (!identityChanged && m_processListDetailView->document() == document)
     {
         // 同一对象且字段没变：周期刷新不重设文档；摘要照常提交（图标可能刚提取完成），
         // 内容没有变化时卡片组件不重写控件。
         ks::ui::SetDetailCardSummary(m_processListDetailView, summary);
+        refreshPanelQuickActions();
         return;
     }
     // 同一对象只更新字段值（保留滚动、展开与选中）；换对象时重置显示。
@@ -190,6 +463,7 @@ void ProcessDock::refreshProcessListDetail(const ProcessVerdictGuidance& guidanc
     m_processListDetailIdentity = identity;
     // 摘要在文档之后提交：换对象时卡片随摘要身份变化滚回顶部，显示新对象的第一组字段。
     ks::ui::SetDetailCardSummary(m_processListDetailView, summary);
+    refreshPanelQuickActions();
 }
 
 ks::ui::FieldDocument ProcessDock::buildProcessListDetailDocument(

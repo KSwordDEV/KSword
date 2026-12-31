@@ -34,7 +34,7 @@
     { "name": "ADDR numeric text",   "minAssertions": 60 },
     { "name": "T memory tamper cross-view", "minAssertions": 40 },
     { "name": "DMA process op plan", "minAssertions": 35 },
-    { "name": "ARK risk score",      "minAssertions": 358 },
+    { "name": "ARK risk score",      "minAssertions": 550 },
     { "name": "HOOK patch compose",  "minAssertions": 182 },
     { "name": "MEMWB session",       "minAssertions": 184 },
     { "name": "MEMWB overlay",       "minAssertions": 202 },

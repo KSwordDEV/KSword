@@ -246,13 +246,16 @@ namespace ks::home
 
         // presentDeepCategory 作用：深度类别卡片，按风险中心判定（与风险中心同一个值）统计条目。
         // 规则：有可疑或高危 → 写“N 项高风险”并取最高等级；否则有提示 → 提示色；
-        //      覆盖不完整时结论写“检查不完整”，不显示干净结论；提示条数附在说明里。
+        //      覆盖不完整（来源失败或有“无法检查”的记录）时结论写“检查不完整”，不显示干净结论；
+        //      提示条数与无法检查条数附在说明里。
         // 入参 result：本类别结果；maxFindingLevel：本类别发现里的最高判定等级。返回：行内容。
         CategoryPresentation presentDeepCategory(const HealthCategoryResult& result,
             const ks::ui::VerdictLevel maxFindingLevel)
         {
             CategoryPresentation presentation;
-            const bool partial = result.state == HealthState::Partial; // partial：本类别覆盖是否不完整。
+            // partial：本类别覆盖是否不完整。来源状态不完整，或风险中心列出了“无法检查”的记录（例如回调来源在本机定位失败），
+            // 深度检查都会把状态记为 Partial（与首页结论“有 N 类未查完”同一个判断），不能给出绿色的干净结论。
+            const bool partial = result.state == HealthState::Partial;
             if (result.attention > 0)
             {
                 presentation.level = maxFindingLevel;
@@ -285,8 +288,14 @@ namespace ks::home
             {
                 details << tr(QStringLiteral("提示 %1")).arg(result.notice);
             }
-            if (partial)
+            if (result.unverifiable > 0)
             {
+                // 无法检查的记录单列出来，让“共 N 条”与各分项能对上。
+                details << tr(QStringLiteral("%1 个无法检查")).arg(result.unverifiable);
+            }
+            if ((result.flags & DeepCategorySourceIncomplete) != 0U)
+            {
+                // 只在来源确实失败或覆盖不完整时写；只是有“无法检查”的行时由上面的计数说明。
                 details << tr(QStringLiteral("部分来源失败或结果不完整"));
             }
             presentation.detail = details.join(QStringLiteral(" · "));

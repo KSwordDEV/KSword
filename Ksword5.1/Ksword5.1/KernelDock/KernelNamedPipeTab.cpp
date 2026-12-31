@@ -261,6 +261,11 @@ void KernelNamedPipeTab::initializeUi()
     m_rootLayout->addWidget(detailSplitter, 1);
     ks::ui::DetailLayoutRegistry::registerStructuredHost(
         m_resultTable, m_detailEdit, this, detailSplitter, m_resultTable, m_detailEdit);
+    // 自适应详情：条件满足时管道详情显示在主窗口右侧面板（标题“详情 · NamedPipe”），否则仍在下方折叠。
+    ks::ui::DetailLayoutRegistry::enableAdaptiveSidePanel(
+        m_detailEdit,
+        QStringLiteral("kernel.ipc.pipe"),
+        QStringLiteral("NamedPipe"));
     applyAdaptiveColumnWidths();
 }
 

@@ -1079,6 +1079,9 @@
     <ClCompile Include="BehaviorAnalysis\OfflineSegmentProcessNames.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="BehaviorAnalysis\OfflineSegmentObjects.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisDebugToolbar.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -3009,6 +3012,9 @@
     <ClCompile Include="..\..\shared\evidence\ArkRiskScore.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\shared\evidence\ArkRiskVerdictRules.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <QtMoc Include="Ksword5.cpp">
@@ -3394,6 +3400,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="BehaviorAnalysis\OfflineSegmentProcessNames.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\OfflineSegmentObjects.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="BehaviorAnalysis\OfflineSegmentReadProgress.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="BehaviorAnalysis\BehaviorAnalysisDebugToolbar.h">
@@ -5082,6 +5094,9 @@
     <ClInclude Include="..\..\shared\evidence\ArkRiskScore.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\shared\evidence\ArkRiskVerdictRules.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <None Include="qtvars.pro" />
@@ -5335,8 +5350,8 @@
     <QtMoc Include="UI\VerdictGuidanceStrip.h">
       <Filter>Header Files</Filter>
     </QtMoc>
-    <QtMoc Include="UI\DriverUnavailableNotice.h"><Filter>Header Files</Filter></QtMoc>
-    <QtMoc Include="UI\ResultViewStateOverlay.h"><Filter>Header Files</Filter></QtMoc>
+    <ClInclude Include="UI\DriverUnavailableNotice.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="UI\ResultViewStateOverlay.h"><Filter>Header Files</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="UI\MemoryWorkbench\AssemblyPreviewDialog.cpp">
@@ -5653,6 +5668,21 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UI\FeatureRiskTabMarker.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="UI\CollectionSummaryOverlayIcon.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\DetailSideGrabTab.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\DetailQuickActionStrip.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\ItemViewContextMenu.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="MonitorDock\ArkRiskDriverSweep.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ArkDriverClient\ArkDriverStorageCapturedRead.cpp">
@@ -6109,6 +6139,27 @@
     <ClCompile Include="UI\DriverUnavailableNotice.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\ResultViewStateOverlay.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UI\FeatureRiskTabMarker.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="UI\CollectionSummaryOverlayIcon.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\DetailLayoutHost.SidePanelOwner.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\DetailLayoutHost.Actions.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\DetailSideGrabTab.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\DetailQuickActionStrip.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\ItemViewContextMenu.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="MonitorDock\ArkRiskDriverSweep.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>

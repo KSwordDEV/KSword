@@ -458,7 +458,7 @@ private:
     QTableWidget* m_serviceTable = nullptr;   // m_serviceTable：服务主列表。
     QVBoxLayout* m_serviceListPanelLayout = nullptr; // m_serviceListPanelLayout：左侧列表面板布局（表格 + 说明条）。
     ks::ui::VerdictGuidanceStrip* m_serviceGuidanceStrip = nullptr; // m_serviceGuidanceStrip：表格下方的“原因 / 建议”说明条。
-    ks::ui::CollectionSummaryLine* m_serviceSummaryLine = nullptr;  // m_serviceSummaryLine：页底采集摘要行（本页唯一的刷新状态文字）。
+    ks::ui::CollectionSummaryLine* m_serviceSummaryLine = nullptr;  // m_serviceSummaryLine：采集摘要行，浮在服务表底部（覆盖层，本页唯一的刷新状态文字）。
     QTabWidget* m_detailTabWidget = nullptr;  // m_detailTabWidget：右侧详情页容器。
 
     QWidget* m_generalTabPage = nullptr;              // m_generalTabPage：常规属性页。

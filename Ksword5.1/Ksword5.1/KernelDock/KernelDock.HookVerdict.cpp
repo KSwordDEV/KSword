@@ -7,13 +7,15 @@
 //   高危/可疑整行淡底色由 KernelResultTable 在绘制时按判定列给出（主题切换随重绘更新，页面不另写刷新）；
 // - 带计数筛选标签：计数由 KernelResultTable 在后台按整张源表统计，不受文字搜索影响；
 // - 被标出行的“原因 / 建议”说明条：只引用已采集的字段，不放按钮，处置走原右键菜单；
-// - 页底采集摘要行：本页唯一的采集状态显示（采集中 / 完成 / 不完整 / 失败），旧工具栏状态全文放在悬停说明里；
+// - 采集摘要行（浮在结果表底部的覆盖层）：本页唯一的采集状态显示（采集中 / 完成 / 不完整 / 失败），
+//   旧工具栏状态全文放在摘要行 toolTip 里，由覆盖层的 ⓘ 图标悬停显示、单击复制；
 // - 首页带筛选跳转：清空搜索词后切换筛选标签。
 // 回调遍历页的专有部分在 KernelDock.CallbackVerdict.cpp。
 // ============================================================
 
 #include "KernelDock.h"
 #include "KernelHookVerdict.h"
+#include "../UI/CollectionSummaryOverlay.h"
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/ToolbarMetrics.h"
 
@@ -295,7 +297,7 @@ KernelVerdictPageState* KernelDockVerdictAccess::installPage(
     table->setVerdictFilters(filters);
     table->setCurrentVerdictFilter(QString::fromLatin1(ks::ui::kVerdictFilterAll));
 
-    // state：本页状态对象，挂在页面控件下；三个控件也以页面为父对象，由调用方放进布局。
+    // state：本页状态对象，挂在页面控件下；筛选标签与说明条也以页面为父对象，由调用方放进布局。
     auto* state = new KernelVerdictPageState(widget, verdictStateObjectName(page));
     state->filterBar = new ks::ui::ResultFilterBar(widget);
     state->filterBar->setFilters(definitions);
@@ -304,8 +306,12 @@ KernelVerdictPageState* KernelDockVerdictAccess::installPage(
         state->filterIds << definition.id;
     }
     state->guidanceStrip = new ks::ui::VerdictGuidanceStrip(widget);
-    state->summaryLine = new ks::ui::CollectionSummaryLine(widget);
+
+    // 摘要行不进页面布局：浮在结果表视口底部（覆盖层），指针靠近时淡出，摘要起点处出现 ⓘ 图标，
+    // 悬停查看、单击复制完整摘要。先写空闲文字再接入，覆盖层首次布局即按文字定宽。
+    state->summaryLine = new ks::ui::CollectionSummaryLine(table);
     state->summaryLine->setIdleText(ks::i18n::sourceText(QStringLiteral("刷新后显示风险判定。")));
+    ks::ui::AttachCollectionSummaryOverlay(state->summaryLine.data(), table);
 
     // dockPointer：回调里使用的 Dock 指针；页面与状态对象都是 Dock 的后代，回调不会晚于 Dock 存活。
     KernelDock* dockPointer = &dock;
@@ -658,10 +664,9 @@ void KernelDockVerdictAccess::initializeInlineHookPage(KernelDock& dock, const i
     {
         return;
     }
-    // 筛选标签单独一行；说明条与摘要行放在结果与详情分割器下方。
+    // 筛选标签单独一行；说明条放在结果与详情分割器下方（摘要行已浮在结果表底部，不进布局）。
     insertVerdictFilterRow(dock.m_inlineHookLayout, dock.m_inlineHookToolLayout, state->filterBar.data());
     dock.m_inlineHookLayout->addWidget(state->guidanceStrip.data(), 0);
-    dock.m_inlineHookLayout->addWidget(state->summaryLine.data(), 0);
     refreshSummary(dock, KernelVerdictPage::InlineHook);
 }
 
@@ -692,6 +697,5 @@ void KernelDockVerdictAccess::initializeIatEatHookPage(KernelDock& dock, const i
     }
     insertVerdictFilterRow(dock.m_iatEatHookLayout, dock.m_iatEatHookToolLayout, state->filterBar.data());
     dock.m_iatEatHookLayout->addWidget(state->guidanceStrip.data(), 0);
-    dock.m_iatEatHookLayout->addWidget(state->summaryLine.data(), 0);
     refreshSummary(dock, KernelVerdictPage::IatEatHook);
 }

@@ -394,8 +394,11 @@ namespace ksword::detection
         auto* host = ks::ui::DetailLayoutRegistry::registerStructuredHost(
             s.findings.view, s.details, this, splitter, s.tabs, s.details);
         if (host) host->setTableView(s.receipts.view);
+        // 本页不接入自适应右侧面板：详情只在“各方法运行情况 / 原始记录”结果页显示，“进程列表”结果页用
+        // setVisible(false) 隐藏详情槽；右侧面板只镜像字段视图、不看页面是否隐藏了它，接入后会在进程列表页
+        // 显示空白或上一条记录。详情保持下方折叠。
         root->addWidget(splitter, 1);
-        // 进程列表页底区（说明条与摘要行）紧接结果区，只在“进程列表”结果页显示。
+        // 进程列表页底区（说明条；摘要行浮在进程列表底部，不在这里）紧接结果区，只在“进程列表”结果页显示。
         if (processListFooter != nullptr)
         {
             root->addWidget(processListFooter);

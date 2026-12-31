@@ -5,9 +5,13 @@
 // 作用：
 // - 列表页“自适应详情”的右侧外伸面板：贴在无边框主窗口右缘外侧，上下各让开主窗口圆角；
 // - 从主窗口右缘滑出 / 滑回（按屏幕刷新率与经过时间推进，界面动画关闭时直接落定）；
-// - 收起后只留一个细把手窗口（点击重新展开）；关闭按钮由宿主改回下方折叠；
+// - 收起后只留一个细把手窗口（DetailSideGrabTab，点击重新展开）；关闭按钮由宿主改回下方折叠；
+// - 标题行写“详情 · 页面名”（setContextTitle），说明当前正文属于哪个列表页；
+// - 标题行下方是宿主登记的快捷操作按钮行（DetailQuickActionStrip，quickActionStrip 取得；页面没有登记时只有“更多操作”，表格没有右键菜单或没有当前行时整排隐藏）；
 // - 正文是页面详情的镜像：来源已安装卡片视图时用 CreateDetailCardMirror，
 //   否则用普通字段视图 / 只读文本编辑器镜像，镜像随来源同步。
+// - 同一主窗口里可能有多个启用自适应详情的宿主各持有一个面板，但同一时刻只有所有者宿主的面板显示
+//   （DetailLayoutHost.SidePanelOwner.cpp），交接时旧面板 hideNow、新面板不带动画地出现。
 // 约束：
 // - 父对象必须是主窗口而不是页面：主窗口样式表会把页面内的子孙控件改成透明；
 // - 不是 QDialog（全局弹窗主题会给每个 QDialog 安装详情框架，夹具也按 QDialog 计数）；
@@ -20,6 +24,7 @@
 #include <QMetaObject>
 #include <QPointer>
 #include <QRect>
+#include <QString>
 #include <QWidget>
 
 #include <functional>
@@ -34,6 +39,7 @@ class QVBoxLayout;
 
 namespace ks::ui
 {
+    class DetailQuickActionStrip;
     class FeatureNavigatorMotion;
 
     // DetailSidePanel：主窗口右侧外伸的详情面板窗口（同时管理收起后的把手窗口）。
@@ -69,6 +75,15 @@ namespace ks::ui
         // 来源变化时旧镜像立即移除，新镜像在下一次显示前创建。入参 source：来源控件，可为空。
         void setSource(QWidget* source);
 
+        // setContextTitle 作用：设置标题里的页面名，标题显示为“详情 · 页面名”；传空串时只显示“详情”。
+        // 入参 titleSource：页面名的中文原文（应是语言包里已有的词条），显示时经 ks::i18n::sourceText 按当前语言翻译，
+        //      语言切换时自动重新拼接。调用方式：宿主创建面板后、以及页面改换名称时调用；值未变化时不重写。
+        void setContextTitle(const QString& titleSource);
+
+        // isPresented 作用：面板窗口（含滑动途中）或收起后的把手此刻是否有任一可见。
+        // 返回：true 表示正在显示。调用方式：所有者交接时判断旧面板是否需要立即隐藏、新面板是否省去滑出动画。
+        bool isPresented() const;
+
         // present 作用：按宿主状态显示、收起或滑回面板。
         // 入参 hostGeometry：主窗口当前几何，无效矩形表示沿用上次锚点；
         //      shown：面板（或把手）此刻是否应出现；collapsed：是否只显示把手；
@@ -100,6 +115,13 @@ namespace ks::ui
         QWidget* contentFocusRoot() const
         {
             return m_body;
+        }
+
+        // quickActionStrip 作用：返回标题行下方的快捷操作按钮行（构造时创建，随面板释放，不转移所有权）。
+        // 调用方式：DetailLayoutHost.Actions.cpp 交给它本宿主登记的动作并在当前行变化时刷新。
+        DetailQuickActionStrip* quickActionStrip() const
+        {
+            return m_quickActions;
         }
 
     protected:
@@ -144,9 +166,11 @@ namespace ks::ui
         void restoreAfterClose();
 
         QWidget* m_content = nullptr;               // m_content：固定 kPanelWidth 宽的内容层，滑动时只改横向位置。
-        QLabel* m_title = nullptr;                  // m_title：标题“详情”。
+        QLabel* m_title = nullptr;                  // m_title：标题“详情”或“详情 · 页面名”。
+        QString m_contextTitleSource;               // m_contextTitleSource：标题里页面名的中文原文；为空时只显示“详情”。
         QToolButton* m_collapseButton = nullptr;    // m_collapseButton：收起为把手的按钮。
         QToolButton* m_closeButton = nullptr;       // m_closeButton：关闭面板、改回下方显示的按钮。
+        DetailQuickActionStrip* m_quickActions = nullptr; // m_quickActions：标题行下方的快捷操作按钮行（子控件）。
         QWidget* m_body = nullptr;                  // m_body：承载镜像的正文容器。
         QVBoxLayout* m_bodyLayout = nullptr;        // m_bodyLayout：正文容器布局（镜像占满）。
         QPointer<QWidget> m_tab;                    // m_tab：收起后的把手窗口（主窗口的子窗口，由本面板删除）。
@@ -155,6 +179,7 @@ namespace ks::ui
         QPointer<QWidget> m_mirror;                 // m_mirror：当前镜像根控件。
         QPointer<QWidget> m_mirrorSource;           // m_mirrorSource：当前镜像建立时对应的来源。
         QMetaObject::Connection m_sourceConnection; // m_sourceConnection：普通镜像对来源变化信号的连接。
+        QMetaObject::Connection m_actionRefreshConnection; // m_actionRefreshConnection：来源内容变化（换了当前行）时刷新快捷操作按钮行的连接。
         bool m_mirrorIsCard = false;                // m_mirrorIsCard：当前镜像是否为卡片镜像（自行同步）。
         QRect m_anchor;                             // m_anchor：最近一次主窗口几何（锚点）。
         bool m_wantTab = false;                     // m_wantTab：当前目标是否为“只显示把手”。
