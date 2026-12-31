@@ -594,3 +594,12 @@ KSword 主程序位于 `Ksword5.1/Ksword5.1`（Qt 6.9.3 Widgets + Qt Advanced Do
 - 2026-10-25 截图布局复核：启动品牌组顶部与进度条底部统一20px，GDI+文字使用同一GenericTypographic测绘以消除额外侧向留白。StyleParameterSection共扫描37文件87处调用，DDMA之外21处构造顺序依赖由StylePrimaryGroup既有首帧主题回调补布局（当时标题top22、无标题top4；后续统一标题配方已替代layout标题边距），不加observer/timer；StyleParameterFields不得侵入StructuredFieldView、CodeEditorWidget及专业视口内部。四个Memory ParameterWorkspace页面去掉整页外层滚动，DDMA仍保留专业主体例外并把候选字段从参数grid分离，多动作行复用FlowLayout，ToolbarRowMetrics通过NormalizeToolbarLayout复用到Flow/grid并保留字号变化同高更新。StructuredFieldView工具行按宽度多行重排并保护documentOnly转移；窗口预览的不可用空态不得占固定黑图，失败占位图不得作为成功截图保存。自动列宽保留实际表头尺寸下限及Fixed/手动语义，动态表头只失效headers缓存。覆盖与验证边界见docs/UI布局扫描与修复-20261025.md，GUI仍由用户验收。
 
 - 2026-10-25 分区标题默认值：GroupBoxStyle统一普通/参数/设置/弹窗/详情的卡片内部标题与字号预留；组框layout归零，QSS独占正文padding。独立卡片左右16、标题left16/top10；embedded借外卡16、left0/top0，区内8/参数分区16，无标题top4保留。StylePrimaryGroup已绑定后改变参数角色也要替换同一ThemeBinding回调；字体事件沿现有队列且!m_applying。默认组框可忽略完整共享GLOBAL_DIALOG_THEME/DETAIL_FRAMEWORK根块，但残余业务QSS仍阻止接管。不要再从finish/Fold写layout标题top22/8。热键/钩子的程序快捷键复用唯一WindowGlobalHotkeyTab首显后台枚举，PE Accelerator资源与R0注册热键保持分表，不能用资源填充掩盖驱动失败。详见docs/UI分区标题与热键页面修复-20261025.md；启动法律正文独立legalFont13，其余字号不变。
+
+## 入口与提示的清晰度（2026-12-30 全工程排查后）
+
+- 图标按钮只有动作通用（刷新、复制、搜索、关闭、导出）时才可以不带文字；同一行不同动作不得共用图标，播放/暂停/停止图标只表示开始/暂停/停止。给图标按钮补文字时去掉 `ApplyCompactIconButtonMetrics`/`ApplyStandardIconButtonMetrics`，`QToolButton` 另设 `ToolButtonTextBesideIcon`，行宽可能超出时换 `FlowLayout`。
+- `FlowLayout` 按控件首选宽度摆放：`setMaximumWidth` 和伸缩系数不起作用，输入框给最小宽度，要伸展的状态文字用 `addExpandingWidget`。放进 `QSplitter` 时要自己同步换行后的最小高度（见 `ProcessTraceMonitorWidget.Ui.cpp` 的 `WrappingToolbarHost`）。
+- 会重启自身、注入系统进程、写引导或内核的动作，执行前用 `DestructiveConfirmRequest`（无“不再弹出”）写明目标、后果和能否撤销；确认框运行期间页面可能销毁，返回后先用 `QPointer` 复核。
+- 动作结果要显示在触发它的页面，只写日志等于没有反馈。查询被上限截断、缺少前提或部分无法比对时，状态行用警告色写明原因和下一步。
+- 提示只写代码真正保证的后果：即时写入模式下不能写“已暂存”，只记得最近一次文件时不能承诺“可删除”。
+- 菜单分组标题用禁用的菜单项；`QMenu::addSection` 的文字在本项目样式下画不出来。

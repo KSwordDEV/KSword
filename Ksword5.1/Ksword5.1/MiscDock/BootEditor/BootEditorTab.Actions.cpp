@@ -255,10 +255,7 @@ void BootEditorTab::applySelectedEntryChanges()
     // - 逐项列出本次写入的启动设置及其值；
     // - 与该条目上次枚举读取到的值比较（缺省值与页面加载时的回退规则一致），标出变更项。
     {
-        const QString entryDescription = readElementValue(*entry, {QStringLiteral("description"), QStringLiteral("描述")}).trimmed();
-        const QString entryTargetText = entryDescription.isEmpty()
-            ? identifier
-            : QStringLiteral("%1 (%2)").arg(entryDescription, identifier);
+        const QString entryTargetText = entryDisplayText(*entry);
 
         QStringList settingLines;
         int changedCount = 0;
@@ -388,18 +385,82 @@ void BootEditorTab::setStandardBootForSelectedEntry()
     queueBootMenuPolicy(entry->identifierText.trimmed(), QStringLiteral("Standard"), QStringLiteral("当前项恢复标准引导"));
 }
 
+QString BootEditorTab::entryDisplayText(const BcdEntry& entry) const
+{
+    // identifier：条目标识符；description：启动菜单里显示的名称，可能为空。
+    const QString identifier = entry.identifierText.trimmed();
+    const QString description = readElementValue(entry, {QStringLiteral("description"), QStringLiteral("描述")}).trimmed();
+    if (description.isEmpty())
+    {
+        return identifier;
+    }
+    return QStringLiteral("%1 (%2)").arg(description, identifier);
+}
+
 void BootEditorTab::setSelectedAsDefaultEntry()
 {
+    if (m_commandPending)
+    {
+        return;
+    }
     const BcdEntry* entry = currentEntry();
-    if (!entry) { QMessageBox::information(this, QStringLiteral("引导编辑器"), QStringLiteral("请先选择一个引导条目。")); return; }
-    queueBcdCommand({QStringLiteral("/default"), entry->identifierText.trimmed()}, QStringLiteral("设置默认启动项"));
+    if (entry == nullptr)
+    {
+        QMessageBox::information(this, QStringLiteral("引导编辑器"), QStringLiteral("请先选择一个引导条目。"));
+        return;
+    }
+
+    // 确认框打开期间条目列表可能刷新，先复制标识符和显示名称，之后不再使用 entry。
+    const QString identifier = entry->identifierText.trimmed();
+    const QString targetText = entryDisplayText(*entry);
+
+    // 写入前确认：写明条目、生效时机和改回的办法。
+    const QPointer<BootEditorTab> alive(this);
+    const bool confirmed = ks::ui::confirmDestructiveAction(
+        this,
+        QStringLiteral("boot-editor-set-default"),
+        ks::i18n::sourceText(QStringLiteral("设为默认启动项")),
+        targetText,
+        ks::i18n::sourceText(QStringLiteral(
+            "以后每次开机都会默认启动此项，下次开机生效。要改回，请选中原来的引导项再点一次“设为默认”。")));
+    if (!alive || !confirmed)
+    {
+        return;
+    }
+    queueBcdCommand({QStringLiteral("/default"), identifier}, QStringLiteral("设置默认启动项"));
 }
 
 void BootEditorTab::addSelectedToBootSequence()
 {
+    if (m_commandPending)
+    {
+        return;
+    }
     const BcdEntry* entry = currentEntry();
-    if (!entry) { QMessageBox::information(this, QStringLiteral("引导编辑器"), QStringLiteral("请先选择一个引导条目。")); return; }
-    queueBcdCommand({QStringLiteral("/bootsequence"), entry->identifierText.trimmed(), QStringLiteral("/addfirst")}, QStringLiteral("设置下一次启动项"));
+    if (entry == nullptr)
+    {
+        QMessageBox::information(this, QStringLiteral("引导编辑器"), QStringLiteral("请先选择一个引导条目。"));
+        return;
+    }
+
+    // 确认框打开期间条目列表可能刷新，先复制标识符和显示名称，之后不再使用 entry。
+    const QString identifier = entry->identifierText.trimmed();
+    const QString targetText = entryDisplayText(*entry);
+
+    // 写入前确认：写明现在不会重启、只影响一次开机，以及取消的办法。
+    const QPointer<BootEditorTab> alive(this);
+    const bool confirmed = ks::ui::confirmDestructiveAction(
+        this,
+        QStringLiteral("boot-editor-boot-once"),
+        ks::i18n::sourceText(QStringLiteral("下一次启动使用该项")),
+        targetText,
+        ks::i18n::sourceText(QStringLiteral(
+            "电脑不会立即重启。只有下一次开机启动此项，之后恢复为默认启动项。要取消，请在“自定义命令”中执行 /deletevalue {bootmgr} bootsequence。")));
+    if (!alive || !confirmed)
+    {
+        return;
+    }
+    queueBcdCommand({QStringLiteral("/bootsequence"), identifier, QStringLiteral("/addfirst")}, QStringLiteral("设置下一次启动项"));
 }
 
 void BootEditorTab::createCopyFromSelectedEntry()

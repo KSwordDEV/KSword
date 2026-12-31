@@ -14,6 +14,7 @@
 #include <QWidget>
 
 class QHideEvent;
+class QMenu;
 class QPoint;
 class QShowEvent;
 class QStyledItemDelegate;
@@ -29,6 +30,10 @@ public:
     void setTableTextColor(const QColor& colorValue);
     // 设置实际合成底色，仅用于选中行的对比校准，不改变普通文字或背景配置。
     void setEffectiveBackgroundColor(const QColor& colorValue);
+    // 设置 HUD 右键菜单的外观，进程列表与 HUD 其余区域共用。
+    static void applyContextMenuStyle(QMenu& menu);
+    // 在菜单末尾加入“退出 HUD”，选中后结束本程序；菜单已有其它项时先加分隔线。
+    static void appendExitAction(QMenu& menu);
 
 protected:
     void showEvent(QShowEvent* event) override;

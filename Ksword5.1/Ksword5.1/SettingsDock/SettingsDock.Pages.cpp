@@ -163,11 +163,13 @@ void SettingsDock::initializeStartupTab()
     ks::settings::ui::ToggleRow(startupForm, m_unlockerShellContextMenuCheckBox,
         QStringLiteral("settings.startup.unlocker"), QStringLiteral("启用系统右键“文件解锁器”菜单"));
 
+    // taskmgrHijackHintLabel 作用：说明替代任务管理器的生效时机，以及移动或删除 KSword 前必须先恢复。
+    // 替代时写入的是当前程序的绝对路径，路径失效后系统无法打开任务管理器。
     QLabel* taskmgrHijackHintLabel = new QLabel(
-        QStringLiteral("将系统任务管理器入口切换到 Ksword。此操作需要管理员权限。"),
+        QStringLiteral("将系统任务管理器入口切换到 KSword，需要管理员权限，点击后立即生效。移动或删除 KSword 前请先点“恢复系统任务管理器”，否则任务管理器将无法打开。"),
         startupGroupBox);
     taskmgrHijackHintLabel->setWordWrap(true);
-    languageManager.bindText(taskmgrHijackHintLabel, QStringLiteral("settings.startup.taskmgr_hint"), QStringLiteral("将系统任务管理器入口切换到 Ksword。此操作需要管理员权限。"));
+    languageManager.bindText(taskmgrHijackHintLabel, QStringLiteral("settings.startup.taskmgr_hint"), QStringLiteral("将系统任务管理器入口切换到 KSword，需要管理员权限，点击后立即生效。移动或删除 KSword 前请先点“恢复系统任务管理器”，否则任务管理器将无法打开。"));
     startupLayout->addWidget(taskmgrHijackHintLabel);
 
     QHBoxLayout* taskmgrHijackButtonLayout = new QHBoxLayout();

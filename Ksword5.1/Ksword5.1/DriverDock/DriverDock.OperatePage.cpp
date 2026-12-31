@@ -13,8 +13,10 @@
 
 #include "../UI/EnumValueCombo.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/FlowLayout.h"
 #include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/ToolbarMetrics.h"
 
 #include <QGroupBox>
 
@@ -69,19 +71,20 @@ namespace
     }
 
     // createOperateActionButton：
-    // - 作用：创建动作栏中的纯图标按钮（标准 32px 尺寸、悬停释义、明确的业务色调）；
-    // - 传入：parent 父控件；iconPath 主题 SVG 路径；toolTip 已翻译释义；tone 业务色调；
-    // - 传出：按钮。点击接线仍由 DriverDock::initializeConnections 负责。
+    // - 作用：创建动作栏中的“图标 + 文字”按钮（悬停释义、明确的业务色调）；
+    // - 传入：parent 父控件；iconPath 主题 SVG 路径；text 已翻译按钮文字；toolTip 已翻译释义；
+    //         tone 业务色调；
+    // - 传出：按钮。宽度随文字变化，行高与图标尺寸由动作栏的 NormalizeToolbarLayout 统一；
+    //         点击接线仍由 DriverDock::initializeConnections 负责。
     QPushButton* createOperateActionButton(
         QWidget* parent,
         const QString& iconPath,
+        const QString& text,
         const QString& toolTip,
         const ks::ui::FlatButtonTone tone)
     {
-        auto* button = new QPushButton(parent);
-        button->setIcon(QIcon(iconPath));
+        auto* button = new QPushButton(QIcon(iconPath), text, parent);
         button->setToolTip(toolTip);
-        KswordTheme::ApplyStandardIconButtonMetrics(button);
         ks::ui::ApplyFlatButtonTheme(button, tone, ks::ui::FlatButtonAppearance::Solid);
         return button;
     }
@@ -226,31 +229,39 @@ void DriverDock::initializeOperateTab()
     // 顺序沿用旧页面：注册/更新、挂载、卸载、删除、刷新状态；注册为主动作，删除为危险动作。
     m_registerOrUpdateButton = createOperateActionButton(m_operatePage,
         QStringLiteral(":/Icon/codeeditor_save.svg"),
+        driverText("driver.form.register_update", QStringLiteral("注册/更新")),
         driverText("driver.form.register_update.tooltip", QStringLiteral("注册新服务或更新现有服务")),
         ks::ui::FlatButtonTone::Accent);
     m_loadDriverButton = createOperateActionButton(m_operatePage,
         QStringLiteral(":/Icon/process_start.svg"),
+        driverText("driver.form.load", QStringLiteral("挂载")),
         driverText("driver.form.load.tooltip", QStringLiteral("挂载（启动）驱动服务")),
         ks::ui::FlatButtonTone::Neutral);
     m_unloadDriverButton = createOperateActionButton(m_operatePage,
         QStringLiteral(":/Icon/process_pause.svg"),
+        driverText("driver.form.unload", QStringLiteral("卸载")),
         driverText("driver.form.unload.tooltip", QStringLiteral("卸载（停止）驱动服务")),
         ks::ui::FlatButtonTone::Neutral);
     // 与“清空调试输出”按钮区分；沿用项目中删除类操作（注册表值、引导项等）通用的图标。
     m_deleteServiceButton = createOperateActionButton(m_operatePage,
         QStringLiteral(":/Icon/process_terminate.svg"),
+        driverText("driver.form.delete", QStringLiteral("删除注册")),
         driverText("driver.form.delete.tooltip", QStringLiteral("删除驱动服务注册")),
         ks::ui::FlatButtonTone::Danger);
     m_refreshStateButton = createOperateActionButton(m_operatePage,
         QStringLiteral(":/Icon/process_refresh.svg"),
+        driverText("driver.form.refresh_state", QStringLiteral("刷新状态")),
         driverText("driver.form.refresh_state.tooltip", QStringLiteral("刷新当前服务状态")),
         ks::ui::FlatButtonTone::Neutral);
+    // 参数栏较窄或文字较长时按钮换行，文字保持完整；整组按钮统一行高与图标尺寸。
+    auto* actionFlow = new ks::ui::FlowLayout(nullptr, 0, 8, 8);
+    workspace->actions()->addLayout(actionFlow, 1);
     for (QPushButton* button : { m_registerOrUpdateButton, m_loadDriverButton,
              m_unloadDriverButton, m_deleteServiceButton, m_refreshStateButton })
     {
-        workspace->actions()->addWidget(button);
+        actionFlow->addWidget(button);
     }
-    workspace->actions()->addStretch(1);
+    ks::ui::NormalizeToolbarLayout(actionFlow);
 
     // ===================== 结果区：操作日志 =====================
     m_operateLogOutput = new CodeEditorWidget(m_operatePage);

@@ -1,6 +1,7 @@
 #include "WindowInputControl.h"
 #include "DwmZOrderControl.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../Framework/DestructiveActionConfirmation.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/FlowLayout.h"
@@ -139,7 +140,7 @@ namespace ks::window_input
             {"_refresh", "刷新窗口列表", true},
             {"_target_status", "尚未选择目标窗口。", false},
             {"_dwm_group", "DWM 排序代理", false},
-            {"_dwm_description", "加载当前会话的 DWM 代理后，可直接在本页调整画面顺序。加载代理本身不会改变任何窗口顺序。", false},
+            {"_dwm_description", "加载后可在本页调整窗口的画面顺序，加载本身不改变顺序。加载会把代理 DLL 注入系统进程 dwm.exe，需要管理员权限；停止保持后 DLL 仍留在 dwm.exe 中，直到注销登录。", false},
             {"_load_dwm", "加载 DWM 代理", true},
             {"_check_dwm", "检查 DWM 状态", true},
             {"_restore_all", "停止保持并恢复全部输入设置", true},
@@ -397,6 +398,9 @@ namespace ks::window_input
                 check_ = new QPushButton(dwm);
                 stop_ = new QPushButton(dwm);
                 BindInjectionBody(load_, InjectionBodyText::LoadDwm, searchTargetPrefix);
+                // 按钮文字只有动作名，悬停提示写明会注入系统进程。
+                const auto loadToolTip = QStringLiteral("把代理 DLL 注入系统进程 dwm.exe，首次加载前会先确认");
+                ks::i18n::LanguageManager::instance().bindToolTip(load_, loadToolTip, loadToolTip);
                 BindInjectionBody(check_, InjectionBodyText::CheckDwm, searchTargetPrefix);
                 BindInjectionBody(stop_, InjectionBodyText::RestoreAll, searchTargetPrefix);
                 ks::ui::ApplyFlatButtonTheme(load_, ks::ui::FlatButtonTone::Accent,
@@ -417,7 +421,8 @@ namespace ks::window_input
                 kernelStatus_->setContentsMargins(0, 8, 0, 0);
                 sections->Add(SectionPanel(win32k, sections));
                 layout->addWidget(sections);
-                connect(load_, &QPushButton::clicked, this, [this] { Start(1); });
+                // 加载按钮先检查 dwm.exe 中是否已有代理：已有时直接连接，没有时确认后再注入。
+                connect(load_, &QPushButton::clicked, this, [this] { Start(kProbeBeforeLoad); });
                 connect(check_, &QPushButton::clicked, this, [this] { Start(0); });
                 connect(stop_, &QPushButton::clicked, this, [this] { Start(2); });
                 connect(kernel_, &QPushButton::clicked, this, [this] { Start(3); });
@@ -433,6 +438,20 @@ namespace ks::window_input
             }
 
         private:
+            // 加载前的只读检查：只连接已有代理，不注入 DLL。
+            static constexpr int kProbeBeforeLoad = 4;
+
+            // ConfirmLoad：首次注入前的确认，写明目标进程、影响范围和 DLL 何时移除。
+            // 返回 true 表示用户点了加载按钮。
+            bool ConfirmLoad()
+            {
+                ks::ui::DestructiveConfirmRequest request;
+                request.actionTitle = Text("加载 DWM 代理");
+                request.targetDescription = Text("目标：当前登录会话的系统进程 dwm.exe");
+                request.riskDescription = Text("KSword 会把代理 DLL 注入 dwm.exe，需要管理员权限。注入出错时 dwm.exe 可能重启，屏幕会短暂黑屏。\n\n加载后不能单独卸载：停止保持后 DLL 仍留在 dwm.exe 中，直到注销登录。");
+                return ks::ui::confirmDestructiveAction(this, request);
+            }
+
             void Start(int operation)
             {
                 if (busy_) return;
@@ -471,6 +490,14 @@ namespace ks::window_input
                     if (operation_ == 3) { kernelResult_ = *result; hasKernel_ = true; }
                     else { result_ = *result; hasDwm_ = true; lastDwmOperation_ = operation_; }
                     Render();
+                    // 点了加载且 dwm.exe 中还没有代理：确认后才真正注入；取消时保留“尚未加载”状态。
+                    const bool needsLoad = operation_ == kProbeBeforeLoad
+                        && result->status == Status::Ok
+                        && result->dwm.response.status == dwm_order::Status::NotRunning;
+                    if (needsLoad && ConfirmLoad())
+                    {
+                        Start(1);
+                    }
                 });
                 connect(worker, &QThread::finished, worker, &QObject::deleteLater);
                 worker->start();

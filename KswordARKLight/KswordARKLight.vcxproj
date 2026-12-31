@@ -128,6 +128,7 @@
     <ClCompile Include="Features\Kernel\CallbackEnumeration.cpp" />
     <ClCompile Include="Features\Kernel\KernelCallbackEventReceiver.cpp" />
     <ClCompile Include="Features\Kernel\KernelCallbackInterceptFeature.cpp" />
+    <ClCompile Include="Features\Kernel\KernelCallbackRuleEditorDialog.cpp" />
     <ClCompile Include="Features\Kernel\KernelCatalog.cpp" />
     <ClCompile Include="Features\Kernel\KernelCommunicationEndpointFeature.cpp" />
     <ClCompile Include="Features\Kernel\KernelDeviceDriverObjectsFeature.cpp" />
@@ -344,6 +345,7 @@
     <ClInclude Include="Features\Kernel\CallbackEnumeration.h" />
     <ClInclude Include="Features\Kernel\KernelCallbackEventReceiver.h" />
     <ClInclude Include="Features\Kernel\KernelCallbackInterceptFeature.h" />
+    <ClInclude Include="Features\Kernel\KernelCallbackRuleEditorDialog.h" />
     <ClInclude Include="Features\Kernel\KernelCatalog.h" />
     <ClInclude Include="Features\Kernel\KernelCommunicationEndpointFeature.h" />
     <ClInclude Include="Features\Kernel\KernelDeviceDriverObjectsFeature.h" />

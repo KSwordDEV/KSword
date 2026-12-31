@@ -598,7 +598,7 @@ void HandleDock::initializeHandleListTab()
     m_returnSavedFilterButton->setVisible(false);
 
     m_enumModeCombo = new QComboBox(m_handleListPage);
-    m_enumModeCombo->setToolTip(QStringLiteral("选择句柄枚举来源：用户态快照、DuplicateHandle 增强解析或 R0 HandleTable。"));
+    m_enumModeCombo->setToolTip(QStringLiteral("选择句柄枚举来源。内核句柄表一次只能查一个进程，需先用“只看此进程”选定。"));
     m_enumModeCombo->setStyleSheet(buildComboAndSpinStyle());
     ks::ui::StylePrimaryCombo(m_enumModeCombo);
     m_enumModeCombo->setMinimumWidth(180);
@@ -1234,6 +1234,7 @@ void HandleDock::applyHandleRefreshResult(
     m_lastKernelHandleCount = refreshResult.kernelHandleCount;
     m_lastRefreshElapsedMs = refreshResult.elapsedMs;
     m_lastRefreshDiagnosticText = refreshResult.diagnosticText;
+    m_lastKernelTableTargetMissing = refreshResult.kernelTableTargetMissing;
     m_typeNameCacheByIndex = refreshResult.updatedTypeNameCacheByIndex;
     const bool canRenderAfterTypeMapping = !m_typeNameMapByIndexFromObjectTab.empty();
     const bool canRenderWithoutTypeMapping =
@@ -1268,6 +1269,16 @@ void HandleDock::applyHandleRefreshResult(
     updateHandleStatusLabel(statusText, false);
     if (m_statusLabel != nullptr)
     {
+        // diagnosticText：悬停提示里的诊断行；缺少目标进程时与状态行使用同一段说明。
+        QString diagnosticText = refreshResult.diagnosticText;
+        if (refreshResult.kernelTableTargetMissing)
+        {
+            diagnosticText = kernelTableTargetHintText();
+        }
+        if (diagnosticText.trimmed().isEmpty())
+        {
+            diagnosticText = QStringLiteral("无");
+        }
         m_statusLabel->setToolTip(QStringLiteral(
             "总句柄:%1\n"
             "当前显示:%2\n"
@@ -1290,9 +1301,7 @@ void HandleDock::applyHandleRefreshResult(
             .arg(refreshResult.userOnlyCount)
             .arg(refreshResult.kernelOnlyCount)
             .arg(refreshResult.bothCount)
-            .arg(refreshResult.diagnosticText.trimmed().isEmpty()
-                ? QStringLiteral("无")
-                : refreshResult.diagnosticText));
+            .arg(diagnosticText));
     }
     if (m_handleFilterPreparationPending)
         updateHandleStatusLabel(ks::i18n::sourceText(QStringLiteral("● 正在准备句柄筛选结果...")), true);

@@ -935,10 +935,42 @@ void BeginRegistryOperation(RegistryViewState& state, RegistryOperationRequest r
         });
 }
 
-bool ConfirmMutation(HWND owner, const wchar_t* action, const std::wstring& targetPath) {
-    const std::wstring prompt = std::wstring(L"该操作将修改注册表：") + action +
-        L"。\n\n目标键：" + targetPath + L"\n是否继续？";
-    return ::MessageBoxW(owner, prompt.c_str(), L"确认注册表操作", MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES;
+// ConfirmMutation 显示一次注册表修改确认。标题写动作，正文由调用方写明目标、
+// 后果和能否撤销；默认按钮为“否”，只有选择“是”才返回 true。
+bool ConfirmMutation(HWND owner, const wchar_t* title, const std::wstring& prompt) {
+    return ::MessageBoxW(owner, prompt.c_str(), title, MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES;
+}
+
+// ValueNameForPrompt 返回确认框使用的值名；空名称是键的默认值，写法与列表一致。
+std::wstring ValueNameForPrompt(const std::wstring& name) {
+    return name.empty() ? std::wstring(L"(Default)") : name;
+}
+
+// DeletePrompt 生成删除确认正文。WinAPI 模式删除键时连同整棵子树，R0 模式只能
+// 删除没有子键的键，两种情况分别说明。
+std::wstring DeletePrompt(const RegistryOperationRequest& request) {
+    if (request.kind == RegistryOperationKind::DeleteValue) {
+        return L"将删除值“" + ValueNameForPrompt(request.name) + L"”。\n\n所在键：" + request.path +
+            L"\n\n此操作无法撤销。是否删除？";
+    }
+    if (request.mode == RegistryViewMode::R0) {
+        return L"将删除键及其全部值。\n\n目标键：" + request.path +
+            L"\n\n该键含有子键时删除会失败。此操作无法撤销。是否删除？";
+    }
+    return L"将删除键及其全部子键和值。\n\n目标键：" + request.path +
+        L"\n\n此操作无法撤销。是否删除？";
+}
+
+// RenamePrompt 生成重命名确认正文，写明原名称、新名称和同名覆盖的后果。
+std::wstring RenamePrompt(const RegistryOperationRequest& request, const std::wstring& oldName) {
+    if (request.kind == RegistryOperationKind::RenameValue) {
+        return L"将把值“" + ValueNameForPrompt(oldName) + L"”重命名为“" + request.alternateName +
+            L"”。\n\n所在键：" + request.path +
+            L"\n\n新名称已存在时，原有内容会被覆盖且无法撤销。是否重命名？";
+    }
+    return L"将把键“" + oldName + L"”重命名为“" + request.alternateName +
+        L"”。\n\n目标键：" + request.path +
+        L"\n\n使用原路径的程序可能无法找到此键。是否重命名？";
 }
 
 void CreateSubKeyFromEditor(RegistryViewState& state) {
@@ -951,7 +983,8 @@ void CreateSubKeyFromEditor(RegistryViewState& state) {
     request.kind = RegistryOperationKind::CreateKey;
     request.path = ChildPath(CurrentPath(state), childName);
     request.mode = state.mode;
-    if (!ConfirmMutation(state.hwnd, L"创建子键", request.path)) {
+    const std::wstring prompt = L"将创建子键“" + childName + L"”。\n\n完整路径：" + request.path + L"\n\n是否创建？";
+    if (!ConfirmMutation(state.hwnd, L"创建子键", prompt)) {
         return;
     }
     BeginRegistryOperation(state, std::move(request));
@@ -973,7 +1006,8 @@ void DeleteSelection(RegistryViewState& state) {
         request.kind = RegistryOperationKind::DeleteValue;
         request.name = entry->name;
     }
-    if (!ConfirmMutation(state.hwnd, L"删除选中项", request.path)) {
+    const wchar_t* const title = request.kind == RegistryOperationKind::DeleteKey ? L"删除键" : L"删除值";
+    if (!ConfirmMutation(state.hwnd, title, DeletePrompt(request))) {
         return;
     }
     BeginRegistryOperation(state, std::move(request));
@@ -990,6 +1024,15 @@ void RenameSelection(RegistryViewState& state) {
         SetStatus(state, L"Rename needs a non-empty name.");
         return;
     }
+    // 注册表名称不区分大小写。R0 重命名值会先写入新名称再删除原名称，两者相同会删掉该值，
+    // 这里直接结束。重命名键没有写入后删除的步骤，只拦截完全相同的名称。
+    const BOOL ignoreCase = entry->kind == RegistryRowKind::SubKey ? FALSE : TRUE;
+    if (::CompareStringOrdinal(newName.c_str(), -1, entry->name.c_str(), -1, ignoreCase) == CSTR_EQUAL) {
+        SetStatus(state, ignoreCase
+            ? L"新名称与原名称相同（不区分大小写），未重命名。请先修改名称。"
+            : L"新名称与原名称相同，未重命名。请先修改名称。");
+        return;
+    }
     RegistryOperationRequest request{};
     request.path = CurrentPath(state);
     request.mode = state.mode;
@@ -1001,7 +1044,8 @@ void RenameSelection(RegistryViewState& state) {
         request.kind = RegistryOperationKind::RenameValue;
         request.name = entry->name;
     }
-    if (!ConfirmMutation(state.hwnd, L"重命名选中项", request.path)) {
+    const wchar_t* const title = request.kind == RegistryOperationKind::RenameKey ? L"重命名键" : L"重命名值";
+    if (!ConfirmMutation(state.hwnd, title, RenamePrompt(request, entry->name))) {
         return;
     }
     BeginRegistryOperation(state, std::move(request));
@@ -1032,7 +1076,9 @@ void WriteCurrentValue(RegistryViewState& state) {
     request.mode = state.mode;
     request.valueType = type;
     request.data = std::move(bytes);
-    if (!ConfirmMutation(state.hwnd, L"写入值", request.path)) {
+    const std::wstring prompt = L"将写入值“" + ValueNameForPrompt(request.name) + L"”。\n\n所在键：" + request.path +
+        L"\n\n同名值的原有内容会被覆盖且无法撤销。是否写入？";
+    if (!ConfirmMutation(state.hwnd, L"写入值", prompt)) {
         return;
     }
     BeginRegistryOperation(state, std::move(request));

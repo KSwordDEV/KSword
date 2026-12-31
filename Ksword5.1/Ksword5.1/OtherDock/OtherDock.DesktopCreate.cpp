@@ -4,7 +4,6 @@
 #include "../UI/CodeEditorWidget.h"
 #include "../theme.h"
 #include "../Internationalization/LanguageManager.h"
-#include "../Framework/DestructiveActionConfirmation.h"
 
 // ============================================================
 // OtherDock.DesktopCreate.cpp
@@ -443,7 +442,7 @@ void OtherDock::showCreateDesktopDialog()
     privateAccessCheck->setToolTip(QStringLiteral("限制只有本程序及其子进程能使用该桌面，其它程序无法访问"));
     inheritableHandleCheck->setToolTip(QStringLiteral("允许本程序启动的子进程继承这个桌面句柄"));
     keepHandleCheck->setToolTip(QStringLiteral("创建后不关闭句柄，保持桌面存在；取消勾选则桌面可能在无人使用时被系统回收"));
-    switchAfterCreateCheck->setToolTip(QStringLiteral("创建完成后立刻切换过去（切换后原桌面窗口会暂时看不到）"));
+    switchAfterCreateCheck->setToolTip(QStringLiteral("创建后立即切换过去，按桌面管理页的“自动切回”设置返回"));
     customSddlCheck->setToolTip(QStringLiteral("改用下方手写的 SDDL 字符串精确指定谁能访问该桌面，而不使用上面的勾选项"));
     auto* sddlEdit = new CodeTextEdit(securityGroup);
     sddlEdit->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
@@ -559,22 +558,32 @@ void OtherDock::showCreateDesktopDialog()
             return;
         }
 
-        // 勾选“创建成功后立即切换”时，在创建前确认；取消则不创建，保留对话框供用户调整。
+        // 勾选“创建成功后立即切换”时，在创建前确认并备好自动切回；
+        // 取消或准备失败都不创建，保留对话框供用户调整。
+        DesktopReturnPlan returnPlan;
         if (switchAfterCreateCheck->isChecked())
         {
+            // returnSeconds：桌面管理页“自动切回”下拉框的当前选择。
+            const int returnSeconds = selectedDesktopReturnSeconds();
             const QString stationName = windowStationEdit->text().trimmed();
             const QString targetText = stationName.isEmpty()
                 ? desktopName
                 : QStringLiteral("%1\\%2").arg(stationName, desktopName);
-            if (!ks::ui::confirmDestructiveAction(
+            if (!confirmDesktopSwitch(
                     &dialog,
-                    QStringLiteral("desktop-switch-after-create"),
                     ks::i18n::sourceText(QStringLiteral("新建并切换到桌面")),
                     targetText,
                     ks::i18n::sourceText(QStringLiteral(
                         "切换后，当前桌面上的所有窗口（包括本程序）会暂时看不到。"
-                        "新建的桌面是空的，上面不会自动启动任何程序。"))))
+                        "新建的桌面是空的，上面不会自动启动任何程序。")),
+                    returnSeconds))
             {
+                return;
+            }
+            QString returnErrorText;
+            if (!prepareDesktopReturn(returnSeconds, returnPlan, returnErrorText))
+            {
+                QMessageBox::warning(&dialog, QStringLiteral("新建桌面"), returnErrorText);
                 return;
             }
         }
@@ -665,6 +674,11 @@ void OtherDock::showCreateDesktopDialog()
         {
             switched = ::SwitchDesktop(desktopHandle) != FALSE;
             switchErrorCode = switched ? ERROR_SUCCESS : ::GetLastError();
+        }
+        if (switched)
+        {
+            // 切换成功后按确认框写明的方式计时返回。
+            startDesktopReturn(returnPlan, desktopName);
         }
         if (!shouldKeepHandle)
         {

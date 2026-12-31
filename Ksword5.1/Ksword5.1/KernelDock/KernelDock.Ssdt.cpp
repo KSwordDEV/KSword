@@ -11,6 +11,8 @@
 #include "../UI/VisibleTableWidget.h"
 
 #include "KernelDockSsdtWorker.h"
+// KernelServiceAuditUi.h：读取已加载模块范围，用来取得服务表所在映像的加载基址。
+#include "KernelServiceAuditUi.h"
 #include "KernelScanProgress.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../UI/CodeEditorWidget.h"
@@ -26,6 +28,7 @@
 #include <QAbstractItemView>
 #include <QAction>
 #include <QApplication>
+#include <QBrush>
 #include <QClipboard>
 #include <QHeaderView>
 #include <QItemSelectionModel>
@@ -47,6 +50,8 @@
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
 
+#include <cstddef>
+#include <cstdint>
 #include <thread>
 
 using ksword::kernel_dock_internal::kernelText;
@@ -148,6 +153,7 @@ namespace
         ServiceAddress,
         SlotAddress,
         Module,
+        DiskComparison,
         Count
     };
 
@@ -221,6 +227,249 @@ namespace
         target.description = descriptionParts.join(QStringLiteral(" / "));
         return target;
     }
+
+    // ssdtSlotReadyForDiskCompare：
+    // - 作用：判断一行是否同时具备内存槽值与磁盘槽值；
+    // - 入参 row：一条服务表快照行；
+    // - 返回：槽位地址有效、槽宽为 4 字节且两份字节都完整时为 true。
+    bool ssdtSlotReadyForDiskCompare(const KernelSsdtEntry& row)
+    {
+        return row.cleanBaselineAvailable
+            && row.tableEntryAddress != 0U
+            && row.tableEntrySize == sizeof(std::uint32_t)
+            && row.currentTableBytes.size() == row.tableEntrySize
+            && row.cleanTableBytes.size() == row.tableEntrySize;
+    }
+
+    // ssdtDecodeSlotTarget：
+    // - 作用：把内存中的编码槽值换算成服务例程地址；
+    // - 入参 tableBase：服务表基址；slotValue：32 位编码槽值；
+    // - 返回：服务例程地址。
+    std::uint64_t ssdtDecodeSlotTarget(const std::uint64_t tableBase, const std::uint64_t slotValue)
+    {
+        // encodedValue：高 28 位是相对表基址的有符号偏移，低 4 位是栈参数个数。
+        const std::int32_t encodedValue = static_cast<std::int32_t>(static_cast<std::uint32_t>(slotValue));
+        // routineOffset：右移去掉参数个数后的偏移。
+        const std::int64_t routineOffset = static_cast<std::int64_t>(encodedValue >> 4);
+        return tableBase + static_cast<std::uint64_t>(routineOffset);
+    }
+
+    // ssdtDiskValueText：
+    // - 作用：给磁盘槽值补上保存方式说明，避免与内存编码值直接对照时误读；
+    // - 入参 row：快照行；valueText：已格式化的磁盘槽值；
+    // - 返回：磁盘保存映像内偏移时附带说明，其余情况原样返回。
+    QString ssdtDiskValueText(const KernelSsdtEntry& row, const QString& valueText)
+    {
+        if (!row.cleanTableValueIsOffset)
+        {
+            return valueText;
+        }
+        return ks::i18n::sourceText(QStringLiteral("%1（映像内偏移）")).arg(valueText);
+    }
+
+    // refreshSsdtComparisonTexts：
+    // - 作用：让状态文本与详情里的“基线状态”“磁盘基线槽值”和最终比对结论保持一致；
+    // - 入参 row：已写入最终比对结论的快照行；
+    // - 返回：无，直接修改 row。
+    void refreshSsdtComparisonTexts(KernelSsdtEntry& row)
+    {
+        // conclusionText：状态文本最后一段使用的结论。
+        QString conclusionText = ks::i18n::sourceText(QStringLiteral("磁盘基线不可用"));
+        if (row.cleanBaselineAvailable)
+        {
+            conclusionText = row.cleanBaselineDiffers
+                ? ks::i18n::sourceText(QStringLiteral("磁盘基线差异"))
+                : ks::i18n::sourceText(QStringLiteral("磁盘基线一致"));
+        }
+
+        // statusText 各段用“ | ”连接，最后一段固定是磁盘比对结论。
+        const QString separatorText = QStringLiteral(" | ");
+        const qsizetype separatorIndex = row.statusText.lastIndexOf(separatorText);
+        if (separatorIndex >= 0)
+        {
+            row.statusText.truncate(separatorIndex + separatorText.size());
+            row.statusText.append(conclusionText);
+        }
+
+        // 详情文档由枚举阶段生成，只替换与磁盘比对有关的两项值。
+        for (ks::ui::FieldNode& node : row.detailDocument.nodes)
+        {
+            if (node.name == QStringLiteral("基线状态"))
+            {
+                node.value = row.cleanBaselineStatus;
+            }
+            else if (node.name == QStringLiteral("磁盘基线槽值"))
+            {
+                node.value = ssdtDiskValueText(row, node.value);
+            }
+        }
+    }
+
+    // ssdtRestoreToolTip：返回恢复按钮的默认悬停说明。
+    QString ssdtRestoreToolTip()
+    {
+        return kernelText(
+            "kernel.ssdt.toolbar.restore.tooltip",
+            QStringLiteral(
+                "仅当磁盘映像身份完全匹配且槽值存在差异时，按当前值比较后恢复"));
+    }
+
+    // applySsdtRestoreButtonState：
+    // - 作用：按当前选中行更新恢复按钮的可用状态与悬停说明；
+    // - 入参 button：恢复按钮；entry：当前选中行，没有选中时为空；pageIdle：没有刷新或恢复任务在运行；
+    // - 返回：无。
+    void applySsdtRestoreButtonState(
+        QPushButton* const button,
+        const KernelSsdtEntry* const entry,
+        const bool pageIdle)
+    {
+        if (button == nullptr)
+        {
+            return;
+        }
+        button->setEnabled(pageIdle && entry != nullptr && ssdtSlotCanRestore(*entry));
+        // encodingBlocked：磁盘槽值的编码不能直接写回；比对结论是“一致”的行同样不能恢复，也要说明原因。
+        const bool encodingBlocked = entry != nullptr
+            && entry->cleanTableValueIsOffset;
+        button->setToolTip(encodingBlocked ? ssdtRestoreEncodingToolTip() : ssdtRestoreToolTip());
+    }
+}
+
+void resolveSsdtDiskComparison(
+    std::vector<KernelSsdtEntry>& rows,
+    const std::uint64_t imageBase)
+{
+    // 先判断磁盘槽值的保存方式：与内存相同的编码值，或映像内偏移。
+    // readyCount：两份槽值都齐全的行数；directMatchCount / offsetMatchCount：按两种方式解释时吻合的行数。
+    std::size_t readyCount = 0U;
+    std::size_t directMatchCount = 0U;
+    std::size_t offsetMatchCount = 0U;
+    for (const KernelSsdtEntry& row : rows)
+    {
+        if (!ssdtSlotReadyForDiskCompare(row))
+        {
+            continue;
+        }
+        ++readyCount;
+        if (row.cleanTableBytes == row.currentTableBytes)
+        {
+            ++directMatchCount;
+        }
+        if (imageBase != 0U
+            && row.cleanTableValue != 0U
+            && imageBase + row.cleanTableValue
+                == ssdtDecodeSlotTarget(row.serviceTableBase, row.currentTableValue))
+        {
+            ++offsetMatchCount;
+        }
+    }
+
+    // 过半槽位吻合才认定保存方式；两种都不过半时整张表按无法比对处理，避免把编码差别报成改动。
+    const bool storedAsSlotValue = directMatchCount * 2U > readyCount;
+    const bool storedAsOffset = !storedAsSlotValue && offsetMatchCount * 2U > readyCount;
+
+    for (KernelSsdtEntry& row : rows)
+    {
+        // comparable：本行能否得出“一致”或“不同”的结论。
+        const bool comparable = ssdtSlotReadyForDiskCompare(row)
+            && (storedAsSlotValue || (storedAsOffset && row.cleanTableValue != 0U));
+        if (!comparable)
+        {
+            // 写明无法比对的原因；磁盘映像读取失败时保留原有的失败说明。
+            if (!row.indexResolved)
+            {
+                row.cleanBaselineStatus = ks::i18n::sourceText(
+                    QStringLiteral("服务索引未解析，没有可比对的槽位"));
+            }
+            else if (row.tableEntryAddress == 0U || row.tableEntrySize == 0U)
+            {
+                row.cleanBaselineStatus = ks::i18n::sourceText(
+                    QStringLiteral("驱动没有读到这一槽位，无法比对"));
+            }
+            else if (row.cleanBaselineAvailable)
+            {
+                row.cleanBaselineStatus = imageBase == 0U
+                    ? ks::i18n::sourceText(QStringLiteral("没有取得映像加载地址，无法比对"))
+                    : ks::i18n::sourceText(QStringLiteral("磁盘槽值的编码无法识别，无法比对"));
+            }
+            else if (row.cleanBaselineStatus.trimmed().isEmpty())
+            {
+                row.cleanBaselineStatus = ks::i18n::sourceText(
+                    QStringLiteral("没有取得磁盘映像，无法比对"));
+            }
+            row.cleanBaselineAvailable = false;
+            row.cleanBaselineDiffers = false;
+        }
+        else if (storedAsOffset)
+        {
+            // diskTargetAddress：磁盘映像中该服务对应的例程地址。
+            const std::uint64_t diskTargetAddress = imageBase + row.cleanTableValue;
+            row.cleanTableValueIsOffset = true;
+            row.cleanBaselineDiffers = diskTargetAddress
+                != ssdtDecodeSlotTarget(row.serviceTableBase, row.currentTableValue);
+            row.cleanBaselineStatus = row.cleanBaselineDiffers
+                ? ks::i18n::sourceText(QStringLiteral("槽位与磁盘映像指向不同的服务例程，磁盘映像指向 %1"))
+                    .arg(formatAddressHex(diskTargetAddress))
+                : ks::i18n::sourceText(QStringLiteral("槽位与磁盘映像指向同一服务例程"));
+        }
+        refreshSsdtComparisonTexts(row);
+    }
+}
+
+SsdtDiskComparisonCounts countSsdtDiskComparison(const std::vector<KernelSsdtEntry>& rows)
+{
+    // counts：逐行累加的结果。
+    SsdtDiskComparisonCounts counts;
+    for (const KernelSsdtEntry& row : rows)
+    {
+        if (!row.cleanBaselineAvailable)
+        {
+            ++counts.unavailable;
+        }
+        else if (row.cleanBaselineDiffers)
+        {
+            ++counts.differing;
+        }
+    }
+    return counts;
+}
+
+QString ssdtDiskComparisonText(const KernelSsdtEntry& entry)
+{
+    if (!entry.cleanBaselineAvailable)
+    {
+        return kernelText("kernel.ssdt.disk_compare.unavailable", QStringLiteral("无法比对"));
+    }
+    return entry.cleanBaselineDiffers
+        ? kernelText("kernel.ssdt.disk_compare.different", QStringLiteral("不同"))
+        : kernelText("kernel.ssdt.disk_compare.same", QStringLiteral("一致"));
+}
+
+QColor ssdtDiskComparisonColor(const KernelSsdtEntry& entry)
+{
+    // colors：表格在后台线程生成单元格时取冻结的主题色。
+    const ksword::kernel_dock_internal::ResultColors colors =
+        ksword::kernel_dock_internal::ResultColors::current();
+    if (!entry.cleanBaselineAvailable)
+    {
+        return colors.WarningColor();
+    }
+    return entry.cleanBaselineDiffers ? colors.ErrorColor() : colors.SuccessColor();
+}
+
+bool ssdtSlotCanRestore(const KernelSsdtEntry& entry)
+{
+    return entry.cleanBaselineAvailable
+        && entry.cleanBaselineDiffers
+        && !entry.cleanTableValueIsOffset
+        && entry.tableEntryAddress != 0U;
+}
+
+QString ssdtRestoreEncodingToolTip()
+{
+    return kernelText(
+        "kernel.ssdt.restore.encoding_mismatch.tooltip",
+        QStringLiteral("磁盘槽值是映像内偏移，与内存编码不同，不能直接写回"));
 }
 
 void KernelDock::initializeSsdtTab()
@@ -249,21 +498,20 @@ void KernelDock::initializeSsdtTab()
             "kernel.ssdt.toolbar.restore",
             QStringLiteral("恢复选中槽位")),
         m_ssdtPage);
-    m_restoreSsdtButton->setToolTip(kernelText(
-        "kernel.ssdt.toolbar.restore.tooltip",
-        QStringLiteral(
-            "仅当磁盘映像身份完全匹配且槽值存在差异时，按当前值比较后恢复")));
+    m_restoreSsdtButton->setToolTip(ssdtRestoreToolTip());
     m_restoreSsdtButton->setStyleSheet(blueButtonStyle());
     m_restoreSsdtButton->setEnabled(false);
 
     m_ssdtFilterEdit = new QLineEdit(m_ssdtPage);
-    m_ssdtFilterEdit->setPlaceholderText(kernelText("kernel.ssdt.toolbar.filter.placeholder", QStringLiteral("按索引/服务名/地址/模块筛选")));
+    m_ssdtFilterEdit->setPlaceholderText(kernelText("kernel.ssdt.toolbar.filter.placeholder", QStringLiteral("按索引/服务名/地址/模块/比对结果筛选")));
     m_ssdtFilterEdit->setToolTip(kernelText("kernel.ssdt.toolbar.filter.tooltip", QStringLiteral("输入关键字后实时过滤 SSDT 结果")));
     m_ssdtFilterEdit->setClearButtonEnabled(true);
     ks::ui::StyleSearchField(m_ssdtFilterEdit);
 
     m_ssdtStatusLabel = new QLabel(kernelText("kernel.ssdt.status.waiting", QStringLiteral("状态：等待刷新")), m_ssdtPage);
     m_ssdtStatusLabel->setStyleSheet(statusLabelStyle(KswordTheme::TextSecondaryHex()));
+    // 状态包含四项计数，窄窗口下允许截短，不撑宽页面；完整内容写在悬停提示里。
+    m_ssdtStatusLabel->setMinimumWidth(120);
 
     m_ssdtToolLayout->addWidget(m_refreshSsdtButton, 0);
     m_ssdtToolLayout->addWidget(m_restoreSsdtButton, 0);
@@ -295,8 +543,12 @@ void KernelDock::initializeSsdtTab()
         kernelText("kernel.ssdt.header.zw_address", QStringLiteral("Zw导出地址")),
         kernelText("kernel.ssdt.header.service_address", QStringLiteral("服务例程")),
         kernelText("kernel.ssdt.header.slot_address", QStringLiteral("槽位地址")),
-        kernelText("kernel.ssdt.header.module", QStringLiteral("模块"))
+        kernelText("kernel.ssdt.header.module", QStringLiteral("模块")),
+        kernelText("kernel.ssdt.header.disk_compare", QStringLiteral("与磁盘比对"))
         });
+    m_ssdtTable->horizontalHeaderItem(static_cast<int>(SsdtColumn::DiskComparison))->setToolTip(kernelText(
+        "kernel.ssdt.header.disk_compare.tooltip",
+        QStringLiteral("比较槽位与磁盘映像指向的服务例程，筛选“不同”可只看改动项")));
     m_ssdtTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_ssdtTable->setSelectionMode(QAbstractItemView::SingleSelection);
     m_ssdtTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -314,6 +566,7 @@ void KernelDock::initializeSsdtTab()
     m_ssdtTable->setColumnWidth(static_cast<int>(SsdtColumn::ServiceAddress), 180);
     m_ssdtTable->setColumnWidth(static_cast<int>(SsdtColumn::SlotAddress), 180);
     m_ssdtTable->setColumnWidth(static_cast<int>(SsdtColumn::Module), 150);
+    m_ssdtTable->setColumnWidth(static_cast<int>(SsdtColumn::DiskComparison), 110);
 
     m_ssdtDetailEditor = new ks::ui::StructuredFieldView(splitter);
 
@@ -339,14 +592,11 @@ void KernelDock::initializeSsdtTab()
     connect(ssdtFilterTimer, &QTimer::timeout, this, [this]() { rebuildSsdtTable(); });
     connect(m_ssdtTable->selectionModel(), &QItemSelectionModel::currentChanged, this, [this]() {
         showSsdtDetailByCurrentRow();
-        const KernelSsdtEntry* entry = currentSsdtEntry();
-        m_restoreSsdtButton->setEnabled(
-            entry != nullptr
-            && entry->cleanBaselineAvailable
-            && entry->cleanBaselineDiffers
-            && entry->tableEntryAddress != 0U
-            && !m_ssdtRefreshRunning.load()
-            && (!m_kernelActionOperations[2] || !m_kernelActionOperations[2]->isBusy()));
+        applySsdtRestoreButtonState(
+            m_restoreSsdtButton,
+            currentSsdtEntry(),
+            !m_ssdtRefreshRunning.load()
+                && (!m_kernelActionOperations[2] || !m_kernelActionOperations[2]->isBusy()));
     });
     connect(m_ssdtTable, &QTableView::customContextMenuRequested, this, [this](const QPoint& localPosition) {
         if (m_ssdtTable == nullptr)
@@ -484,6 +734,8 @@ void KernelDock::refreshSsdtAsync()
     m_refreshSsdtButton->setEnabled(false);
     m_ssdtStatusLabel->setText(kernelText("kernel.ssdt.status.refreshing", QStringLiteral("状态：刷新中...")));
     m_ssdtStatusLabel->setStyleSheet(statusLabelStyle(KswordTheme::PrimaryBlueHex));
+    // 清除上一轮汇总的悬停提示，刷新失败时不留下旧计数。
+    m_ssdtStatusLabel->setToolTip(QString());
 
     // 页内进度：读取服务表 → 比对磁盘基线，两阶段都是单次调用，按阶段比例显示。
     // ssdtProgressStrip：本页登记的进度行；页面尚未构建时为空，后续调用全部安全忽略。
@@ -505,6 +757,17 @@ void KernelDock::refreshSsdtAsync()
         std::vector<KernelSsdtEntry> resultRows;
         QString errorText;
         const bool success = runSsdtSnapshotTask(resultRows, errorText, &ssdtProgressRelay);
+        if (success)
+        {
+            // 磁盘上的服务表可能保存映像内偏移，取得映像加载基址后才能换算出每行的比对结论。
+            // tableBase：服务表基址，各行相同；tableModule：包含服务表的已加载映像，查不到时为空。
+            const std::uint64_t tableBase = resultRows.empty() ? 0ULL : resultRows.front().serviceTableBase;
+            const ks::kernel::audit::ModuleSnapshot loadedModules = ks::kernel::audit::QueryModules();
+            const ks::kernel::audit::ModuleRange* const tableModule = loadedModules.available
+                ? ks::kernel::audit::UniqueOwner(loadedModules, tableBase)
+                : nullptr;
+            resolveSsdtDiskComparison(resultRows, tableModule != nullptr ? tableModule->base : 0ULL);
+        }
 
         // 回到 UI 线程：以应用对象为投递目标，工作线程不读取页面指针。
         QMetaObject::invokeMethod(QCoreApplication::instance(), [guardThis, success, errorText, ssdtProgressGeneration, resultRows = std::move(resultRows)]() mutable {
@@ -551,12 +814,23 @@ void KernelDock::refreshSsdtAsync()
                     }
                 }
 
-                guardThis->m_ssdtStatusLabel->setText(
-                    kernelText("kernel.ssdt.status.summary", QStringLiteral("状态：已刷新 %1 项，未解析索引 %2 项"))
+                // comparison：与磁盘不同、无法比对的行数；无法比对的行单独计数，不算作一致。
+                const SsdtDiskComparisonCounts comparison = countSsdtDiskComparison(guardThis->m_ssdtRows);
+                // summaryText：状态栏汇总，同时写入悬停提示，窄窗口截短后仍可查看完整计数。
+                const QString summaryText =
+                    kernelText("kernel.ssdt.status.summary", QStringLiteral("状态：已刷新 %1 项，未解析索引 %2 项，与磁盘不同 %3 项，无法比对 %4 项"))
                     .arg(guardThis->m_ssdtRows.size())
-                    .arg(unresolvedCount));
+                    .arg(unresolvedCount)
+                    .arg(comparison.differing)
+                    .arg(comparison.unavailable);
+                guardThis->m_ssdtStatusLabel->setText(summaryText);
+                guardThis->m_ssdtStatusLabel->setToolTip(summaryText);
+                // allMatched：索引全部解析且每一行都与磁盘一致，此时才使用成功色。
+                const bool allMatched = unresolvedCount == 0U
+                    && comparison.differing == 0U
+                    && comparison.unavailable == 0U;
                 guardThis->m_ssdtStatusLabel->setStyleSheet(
-                    statusLabelStyle(unresolvedCount == 0U ? KswordTheme::SuccessHex() : KswordTheme::WarningHex()));
+                    statusLabelStyle(allMatched ? KswordTheme::SuccessHex() : KswordTheme::WarningHex()));
 
                 const int firstVisibleRow = guardThis->firstKernelResultRow(guardThis->m_ssdtTable);
                 if (firstVisibleRow >= 0)
@@ -596,7 +870,7 @@ void KernelDock::rebuildSsdtTable(const bool sourceChanged, std::function<void()
 
 
     const auto searchFields = [](const KernelSsdtEntry& entry) {
-        return QStringList{entry.indexResolved ? QString::number(entry.serviceIndex) : kernelText("kernel.ssdt.placeholder.unknown", QStringLiteral("<未知>")), entry.serviceNameText, formatAddressHex(entry.zwRoutineAddress), formatAddressHex(entry.serviceRoutineAddress), formatAddressHex(entry.tableEntryAddress), entry.moduleNameText};
+        return QStringList{entry.indexResolved ? QString::number(entry.serviceIndex) : kernelText("kernel.ssdt.placeholder.unknown", QStringLiteral("<未知>")), entry.serviceNameText, formatAddressHex(entry.zwRoutineAddress), formatAddressHex(entry.serviceRoutineAddress), formatAddressHex(entry.tableEntryAddress), entry.moduleNameText, ssdtDiskComparisonText(entry)};
     };
     const QString language = ks::i18n::LanguageManager::instance().currentLanguageId();
     if (!sourceChanged && m_ssdtTable->property(KernelSearchLanguageProperty).toString() == language)
@@ -627,6 +901,11 @@ void KernelDock::rebuildSsdtTable(const bool sourceChanged, std::function<void()
             auto* serviceAddressItem = new QTableWidgetItem(serviceAddressText);
             auto* slotAddressItem = new QTableWidgetItem(slotAddressText);
             auto* moduleItem = new QTableWidgetItem(safeText(entry.moduleNameText));
+            // comparisonItem：与磁盘比对结论，悬停显示依据或无法比对的原因。
+            auto* comparisonItem = new QTableWidgetItem(ssdtDiskComparisonText(entry));
+            comparisonItem->setForeground(QBrush(ssdtDiskComparisonColor(entry)));
+            comparisonItem->setToolTip(
+                ksword::kernel_dock_internal::resultTexts->displayText(entry.cleanBaselineStatus));
 
             indexItem->setFlags(indexItem->flags() & ~Qt::ItemIsEditable);
             serviceNameItem->setFlags(serviceNameItem->flags() & ~Qt::ItemIsEditable);
@@ -634,6 +913,7 @@ void KernelDock::rebuildSsdtTable(const bool sourceChanged, std::function<void()
             serviceAddressItem->setFlags(serviceAddressItem->flags() & ~Qt::ItemIsEditable);
             slotAddressItem->setFlags(slotAddressItem->flags() & ~Qt::ItemIsEditable);
             moduleItem->setFlags(moduleItem->flags() & ~Qt::ItemIsEditable);
+            comparisonItem->setFlags(comparisonItem->flags() & ~Qt::ItemIsEditable);
 
             values.setItem(rowIndex, static_cast<int>(SsdtColumn::Index), indexItem);
             values.setItem(rowIndex, static_cast<int>(SsdtColumn::ServiceName), serviceNameItem);
@@ -641,6 +921,7 @@ void KernelDock::rebuildSsdtTable(const bool sourceChanged, std::function<void()
             values.setItem(rowIndex, static_cast<int>(SsdtColumn::ServiceAddress), serviceAddressItem);
             values.setItem(rowIndex, static_cast<int>(SsdtColumn::SlotAddress), slotAddressItem);
             values.setItem(rowIndex, static_cast<int>(SsdtColumn::Module), moduleItem);
+            values.setItem(rowIndex, static_cast<int>(SsdtColumn::DiskComparison), comparisonItem);
         }, []() {}, std::move(onReady), sourceChanged, m_ssdtFilterEdit);
 }
 
@@ -650,9 +931,7 @@ void KernelDock::restoreSelectedSsdtBaseline()
         || (m_kernelActionOperations[2] && m_kernelActionOperations[2]->isBusy())) return;
     const KernelSsdtEntry* selected = currentSsdtEntry();
     if (selected == nullptr
-        || !selected->cleanBaselineAvailable
-        || !selected->cleanBaselineDiffers
-        || selected->tableEntryAddress == 0U
+        || !ssdtSlotCanRestore(*selected)
         || selected->tableEntrySize == 0U
         || selected->currentTableBytes.size() != selected->tableEntrySize
         || selected->cleanTableBytes.size() != selected->tableEntrySize)
@@ -679,10 +958,7 @@ void KernelDock::restoreSelectedSsdtBaseline()
             const bool busy = operation && operation->isBusy();
             const bool scanning = m_ssdtRefreshRunning.load();
             m_refreshSsdtButton->setEnabled(!busy && !scanning);
-            const KernelSsdtEntry* entry = currentSsdtEntry();
-            m_restoreSsdtButton->setEnabled(!busy && !scanning && entry != nullptr
-                && entry->cleanBaselineAvailable && entry->cleanBaselineDiffers
-                && entry->tableEntryAddress != 0U);
+            applySsdtRestoreButtonState(m_restoreSsdtButton, currentSsdtEntry(), !busy && !scanning);
         });
     }
     const QPointer<ks::ui::AsyncOperation> operation = slot;
@@ -898,7 +1174,7 @@ void KernelDock::showSsdtDetailByCurrentRow()
     detailText.field(QStringLiteral("表项服务地址"), QStringLiteral("%1").arg(formatAddressHex(entry->serviceRoutineAddress)));
     detailText.field(QStringLiteral("槽位地址"), QStringLiteral("%1").arg(formatAddressHex(entry->tableEntryAddress)));
     detailText.field(QStringLiteral("当前编码值"), QStringLiteral("0x%1").arg(QStringLiteral("%1").arg(static_cast<qulonglong>(entry->currentTableValue), 0, 16)));
-    detailText.field(QStringLiteral("磁盘基线值"), QStringLiteral("0x%1").arg(QStringLiteral("%1").arg(static_cast<qulonglong>(entry->cleanTableValue), 0, 16)));
+    detailText.field(QStringLiteral("磁盘基线值"), ssdtDiskValueText(*entry, QStringLiteral("0x%1").arg(QStringLiteral("%1").arg(static_cast<qulonglong>(entry->cleanTableValue), 0, 16))));
     detailText.field(QStringLiteral("基线状态"), QStringLiteral("%1").arg(safeText(entry->cleanBaselineStatus)));
     detailText.field(QStringLiteral("状态"), QStringLiteral("%1").arg(safeText(entry->statusText)));
     detailText.field(QStringLiteral("标志"), QStringLiteral("0x%1").arg(QStringLiteral("%1").arg(static_cast<unsigned int>(entry->flags), 8, 16, QChar('0'))));

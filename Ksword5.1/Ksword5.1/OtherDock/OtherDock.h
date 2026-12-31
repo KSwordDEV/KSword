@@ -12,6 +12,7 @@
 #include "../Framework.h"
 #include "../UI/PageNavigationTabCatalog.h"
 
+#include <QDeadlineTimer>
 #include <QWidget>
 #include <QSet>
 #include <QVector>
@@ -22,7 +23,7 @@
 #include <vector>      // std::vector：窗口快照容器。
 
 // Qt 前置声明：降低头文件编译耦合。
-namespace ks::ui { class AsyncOperation; }
+namespace ks::ui { class AsyncOperation; class FlowLayout; }
 namespace ks::windowlist { struct Snapshot; class SnapshotModel; }
 namespace ks::desktoplist { struct Snapshot; }
 namespace ks::window { struct WindowOperationProgress; }
@@ -127,6 +128,17 @@ public:
         bool inheritableHandle = false;     // 返回句柄是否允许子进程继承。
     };
 
+    // DesktopReturnPlan：
+    // - 作用：保存切换桌面之前备好的自动切回信息；
+    // - 用途：originalDesktop 为空表示本次不自动切回；
+    // - 生命周期：最后一个持有者释放时调用一次 CloseDesktop。
+    struct DesktopReturnPlan
+    {
+        std::shared_ptr<void> originalDesktop; // 切换前输入桌面的 HDESK，带切换和读取权限。
+        QString originalName;                  // 切换前输入桌面的名称，用于判断是否已经回到原桌面。
+        int delaySeconds = 0;                  // 切换成功后多少秒自动切回。
+    };
+
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -159,6 +171,59 @@ private:
     // - 传入：无；
     // - 传出：无，状态结果通过日志与 m_desktopStatusLabel 反馈。
     void switchToSelectedDesktop();
+
+    // selectedDesktopReturnSeconds：
+    // - 作用：读取“自动切回”下拉框当前选择的秒数；
+    // - 调用：切换桌面、新建并切换桌面的确认之前；
+    // - 传入：无；
+    // - 传出：秒数，0 表示不自动切回。
+    int selectedDesktopReturnSeconds() const;
+
+    // confirmDesktopSwitch：
+    // - 作用：切换桌面前的确认框，写明目标、窗口会暂时看不到，以及本次怎样返回；
+    // - 调用：切换到所选桌面、新建并切换到桌面共用；
+    // - 传入 dialogParent：确认框父窗口；actionTitle：确认按钮文字；targetText：窗口站\桌面名；
+    //   effectText：切换后的影响说明；returnSeconds：自动切回秒数，0 表示不自动切回；
+    // - 传出：用户点了确认按钮返回 true。
+    static bool confirmDesktopSwitch(
+        QWidget* dialogParent,
+        const QString& actionTitle,
+        const QString& targetText,
+        const QString& effectText,
+        int returnSeconds);
+
+    // prepareDesktopReturn：
+    // - 作用：在切换之前打开当前输入桌面，备好自动切回所需的句柄和名称；
+    // - 调用：确认之后、SwitchDesktop 之前；
+    // - 传入 returnSeconds：自动切回秒数，0 时不打开句柄并直接返回 true；
+    // - 传出 planOut：自动切回信息；errorTextOut：失败时给用户看的说明；返回是否可以继续切换。
+    static bool prepareDesktopReturn(int returnSeconds, DesktopReturnPlan& planOut, QString& errorTextOut);
+
+    // startDesktopReturn：
+    // - 作用：切换成功后开始计时，到时间自动切回原桌面；上一轮计时先作废；
+    // - 调用：SwitchDesktop 成功之后；
+    // - 传入 plan：prepareDesktopReturn 的结果；targetDesktopName：切换到的桌面名称；
+    // - 传出：无。
+    void startDesktopReturn(const DesktopReturnPlan& plan, const QString& targetDesktopName);
+
+    // checkDesktopReturn：
+    // - 作用：每秒检查一次；用户已回到原桌面时停止计时，到时间时切回，切回失败时继续重试；
+    // - 调用：m_desktopReturnTimer 触发；
+    // - 传入/传出：无，结果写入 m_desktopReturnLabel 和日志。
+    void checkDesktopReturn();
+
+    // finishDesktopReturn：
+    // - 作用：停止计时、关闭原桌面句柄，并在页面上留下结果说明；
+    // - 调用：已回到原桌面，或开始新一轮计时之前；
+    // - 传入 messageText：结果说明，空字符串表示隐藏说明行；
+    // - 传出：无。
+    void finishDesktopReturn(const QString& messageText);
+
+    // showDesktopReturnMessage：
+    // - 作用：更新工具行下方的自动切回说明，没有内容时隐藏该行；
+    // - 传入 messageText：说明文字；
+    // - 传出：无。
+    void showDesktopReturnMessage(const QString& messageText);
 
     // showCreateDesktopDialog：
     // - 作用：弹出“新建桌面”参数窗口，收集名称/堆大小/访问掩码/安全描述符等参数；
@@ -242,10 +307,16 @@ private:
     // 桌面管理页：枚举窗口站与桌面清单，并展示 SessionId / SID / 切换能力等上下文。
     QWidget* m_desktopPage = nullptr;             // 桌面管理页容器。
     QVBoxLayout* m_desktopPageLayout = nullptr;   // 桌面管理页主布局。
-    QHBoxLayout* m_desktopToolLayout = nullptr;   // 桌面管理工具栏布局。
+    ks::ui::FlowLayout* m_desktopToolLayout = nullptr; // 桌面管理工具栏布局，窄窗口自动换行。
     QPushButton* m_desktopRefreshButton = nullptr;// 刷新桌面列表按钮。
-    QPushButton* m_desktopSwitchButton = nullptr; // 切换到选中桌面按钮。
+    QPushButton* m_desktopSwitchButton = nullptr; // 切换到所选桌面按钮。
     QPushButton* m_desktopCreateButton = nullptr; // 新建桌面按钮，详细参数在弹窗中设置。
+    QComboBox* m_desktopReturnCombo = nullptr;    // 自动切回时间，条目数据为秒数，0 表示不自动切回。
+    QLabel* m_desktopReturnLabel = nullptr;       // 自动切回的结果说明，没有内容时隐藏。
+    QTimer* m_desktopReturnTimer = nullptr;       // 自动切回的每秒检查，仅在等待切回期间运行。
+    DesktopReturnPlan m_desktopReturnPlan;        // 正在等待切回的原桌面信息。
+    QDeadlineTimer m_desktopReturnDeadline;       // 自动切回的到期时间。
+    bool m_desktopReturnFailureLogged = false;    // 本轮切回失败是否已写过日志，避免每秒重复记录。
     QTableView* m_desktopTable = nullptr;
     QAbstractItemModel* m_desktopSourceModel = nullptr;
     QAbstractItemModel* m_desktopDisplayModel = nullptr;

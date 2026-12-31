@@ -35,7 +35,7 @@ namespace ks::ui
             {FeatureGroup::Process, "memory", "process_module", "进程与模块", "选定目标进程，查看它加载的模块", "", kNone},
             {FeatureGroup::Process, "memory", "regions", "内存区域", "查看进程内存的分布、属性和来源", "内存布局|内存页|VirtualQuery", kNone},
             // ---- 启动与服务 ----
-            {FeatureGroup::Startup, "startup", "startup.tab.overview", "启动项", "查看开机和登录时自动运行的程序", "自启动|autorun", kNone},
+            {FeatureGroup::Startup, "startup", "startup.tab.overview", "启动项", "查看开机和登录时自动运行的程序", "自启动|开机启动|开机自启|autorun|autostart", kNone},
             {FeatureGroup::Startup, "startup", "startup.tab.tasks", "计划任务", "查看按时间或条件自动运行的任务", "", kNone},
             {FeatureGroup::Startup, "startup", "startup.tab.image_hijack", "映像劫持", "检查启动程序时被换成其他程序的设置", "IFEO", kNone},
             {FeatureGroup::Startup, "startup", "startup.tab.wmi", "WMI", "查看借助 WMI 事件自动运行的项目", "", kNone},
@@ -137,11 +137,11 @@ namespace ks::ui
             {FeatureGroup::Tools, "", "ksMenuFeatureTourAction", "新手引导", "重新查看主要入口的简短介绍", "教程|tour", kNone},
             {FeatureGroup::Tools, "", "ksMenuShortcutManagerAction", "快捷键管理", "查看和修改 KSword 的快捷键", "", kNone},
             {FeatureGroup::Tools, "", "ksMenuBackgroundTasksAction", "后台任务", "查看在后台运行的任务，可暂停或停止", "", kNone},
-            {FeatureGroup::Tools, "", "ksMenuPersistenceManagerAction", "持久化内容管理", "查看 KSword 写在本机的内容，可删除或退出时删除", "清理|残留|痕迹|cleanup|leftover", kNone},
+            {FeatureGroup::Tools, "", "ksMenuPersistenceManagerAction", "KSword 留下的内容", "查看 KSword 写在本机的内容，可删除或退出时删除", "持久化|持久化内容管理|清理|残留|痕迹|cleanup|leftover|saved data", kNone},
             {FeatureGroup::Tools, "", "ksMenuRescueAction", "救援模式", "在独立桌面启动管理员实例，界面卡住时使用", "SOS", kNone},
             {FeatureGroup::Tools, "", "ksMenuSecureDeskAction", "KSword 安全桌面", "从系统安全桌面打开 KSword", "", kNone},
             {FeatureGroup::Tools, "", "ksMenuTaskbarAction", "桌面状态条", "在桌面上随时看时间、CPU 占用、网速和通知", "Taskbar|任务栏|顶部状态条", kNone},
-            {FeatureGroup::Tools, "", "ksMenuAutostartAction", "开机自启", "为 Taskbar、KSword 或 HUD 选择开机自启方式", "自启动|开机启动|autostart", kNone},
+            {FeatureGroup::Tools, "", "ksMenuAutostartAction", "KSword 开机自启", "为 Taskbar、KSword 或 HUD 选择开机自启方式", "自启动|开机启动|autostart", kNone},
             {FeatureGroup::Tools, "", "ksMenuResetLayoutAction", "重置停靠布局", "下次启动时恢复默认的页签排列", "", kNone}
         };
         return entries;

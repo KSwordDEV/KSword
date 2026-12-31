@@ -13,6 +13,7 @@
 #include "../../UI/PrimaryPageStyle.h"
 #include "../../UI/ParameterWorkspace.h"
 #include "../../UI/ToolbarMetrics.h"
+#include "../../UI/FlowLayout.h"
 #include "../../UI/FlatButtonTheme.h"
 #include "../../UI/CodeEditorWidget.h"
 
@@ -20,6 +21,7 @@
 #include "../../Internationalization/LanguageManager.h"
 #include "../../theme.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
 #include <QEvent>
@@ -60,20 +62,28 @@ namespace
             QStringLiteral("HH:mm:ss.zzz"));
     }
 
-    // makeIconButton：
-    // - 作用：创建一个纯图标按钮，含释义 tooltip；
+    // makeActionButton：
+    // - 作用：创建一个带图标和文字的动作按钮，并附上释义 tooltip；
     // - iconPath：项目 Resource/Icon/ 下的相对路径；
-    // - tooltip：悬停释义文本。
-    QPushButton* makeIconButton(
+    // - text：按钮上显示的中文动作名；
+    // - tooltip：悬停释义文本；
+    // - 不锁定尺寸，由 FlowLayout 与工具行度量统一行高并在窄窗换行。
+    QPushButton* makeActionButton(
         const QString& iconPath,
+        const QString& text,
         const QString& tooltip,
         QWidget* parent)
     {
+        // btn：新建动作按钮。
         auto* btn = new QPushButton(parent);
+        // 设置图标与初始图标尺寸。
         btn->setIcon(QIcon(QStringLiteral(":/Icon/%1").arg(iconPath)));
         btn->setIconSize(KswordTheme::StandardIconSize());
-        btn->setFixedSize(KswordTheme::StandardIconButtonSize());
+        // 设置按钮显示文字。
+        btn->setText(text);
+        // 设置悬停释义。
         btn->setToolTip(tooltip);
+        // 仅允许键盘 Tab 聚焦，与其它工具按钮保持一致。
         btn->setFocusPolicy(Qt::TabFocus);
         return btn;
     }
@@ -278,51 +288,57 @@ namespace ks::misc
         workspace->parameters()->addWidget(stateGroup);
 
         // ===================== 动作区：第一排（观察类） =====================
+        // actionRow1：观察类动作按钮所在的换行工具行。
         auto* actionRow1 = new QWidget(this);
-        auto* actionLayout1 = new QHBoxLayout(actionRow1);
-        actionLayout1->setContentsMargins(0, 0, 0, 0);
-        actionLayout1->setSpacing(8);
+        // actionLayout1：窄窗自动换行，避免按钮文字被裁剪。
+        auto* actionLayout1 = new ks::ui::FlowLayout(actionRow1, 0, 8, 8);
 
         // 查询支持按钮。
-        m_querySupportBtn = makeIconButton(
+        m_querySupportBtn = makeActionButton(
             QStringLiteral("rxpf_query_support.svg"),
+            QStringLiteral("查询支持"),
             QStringLiteral("查询 RXPF 子系统支持状态"),
             actionRow1);
         actionLayout1->addWidget(m_querySupportBtn);
 
         // 自检按钮。
-        m_selfTestBtn = makeIconButton(
+        m_selfTestBtn = makeActionButton(
             QStringLiteral("rxpf_self_test.svg"),
+            QStringLiteral("运行自检"),
             QStringLiteral("运行端到端自检（驱动自动注册→变更→模拟→验证）"),
             actionRow1);
         actionLayout1->addWidget(m_selfTestBtn);
 
         // 查询统计按钮。
-        m_queryStatsBtn = makeIconButton(
+        m_queryStatsBtn = makeActionButton(
             QStringLiteral("rxpf_query_stats.svg"),
+            QStringLiteral("查询统计"),
             QStringLiteral("查询全局模拟统计信息"),
             actionRow1);
         actionLayout1->addWidget(m_queryStatsBtn);
 
         // 拉取事件按钮。
-        m_drainEventsBtn = makeIconButton(
+        m_drainEventsBtn = makeActionButton(
             QStringLiteral("rxpf_drain_events.svg"),
+            QStringLiteral("拉取事件"),
             QStringLiteral("拉取最新模拟事件（#PF 处理记录）"),
             actionRow1);
         actionLayout1->addWidget(m_drainEventsBtn);
 
-        actionLayout1->addStretch();
+        // 统一本行控件高度，并在窄窗换行。
+        ks::ui::NormalizeToolbarLayout(actionLayout1);
         workspace->actions()->addWidget(actionRow1);
 
         // ===================== 动作区：第二排（生命周期操作） =====================
+        // actionRow2：生命周期动作按钮与保留修改复选框所在的换行工具行。
         auto* actionRow2 = new QWidget(this);
-        auto* actionLayout2 = new QHBoxLayout(actionRow2);
-        actionLayout2->setContentsMargins(0, 0, 0, 0);
-        actionLayout2->setSpacing(8);
+        // actionLayout2：窄窗自动换行，避免按钮文字被裁剪。
+        auto* actionLayout2 = new ks::ui::FlowLayout(actionRow2, 0, 8, 8);
 
         // 注册页面按钮。
-        m_registerBtn = makeIconButton(
+        m_registerBtn = makeActionButton(
             QStringLiteral("rxpf_register.svg"),
+            QStringLiteral("注册页面"),
             QStringLiteral("注册目标页面用于 #PF 模拟"),
             actionRow2);
         ks::ui::ApplyFlatButtonTheme(m_registerBtn,
@@ -331,57 +347,56 @@ namespace ks::misc
         actionLayout2->addWidget(m_registerBtn);
 
         // 变更保护按钮。
-        m_changeBtn = makeIconButton(
+        m_changeBtn = makeActionButton(
             QStringLiteral("rxpf_change.svg"),
+            QStringLiteral("变更保护"),
             QStringLiteral("将页面保护从 RX 改为 RW/NX"),
             actionRow2);
         m_changeBtn->setEnabled(false);
         actionLayout2->addWidget(m_changeBtn);
 
         // 写入数据按钮。
-        m_writeBtn = makeIconButton(
+        m_writeBtn = makeActionButton(
             QStringLiteral("rxpf_write.svg"),
+            QStringLiteral("写入数据"),
             QStringLiteral("向页面可写别名写入数据"),
             actionRow2);
         m_writeBtn->setEnabled(false);
         actionLayout2->addWidget(m_writeBtn);
 
-        // 启用模拟按钮。
-        m_emulateBtn = makeIconButton(
+        // 切换模拟按钮。
+        m_emulateBtn = makeActionButton(
             QStringLiteral("rxpf_emulate.svg"),
+            QStringLiteral("切换模拟"),
             QStringLiteral("启用/禁用此页面的指令模拟"),
             actionRow2);
         m_emulateBtn->setEnabled(false);
         actionLayout2->addWidget(m_emulateBtn);
 
         // 查询页面按钮。
-        m_queryPageBtn = makeIconButton(
+        m_queryPageBtn = makeActionButton(
             QStringLiteral("rxpf_query_page.svg"),
+            QStringLiteral("查询页面"),
             QStringLiteral("查询已注册页面的当前状态与计数器"),
             actionRow2);
         m_queryPageBtn->setEnabled(false);
         actionLayout2->addWidget(m_queryPageBtn);
 
-        // Phase G 开关：注销时跳过驱动的 Backup→page 自动恢复。
-        // checked 时 Unregister 不还原原字节 → R3 写入保留到 PTE 回 RX，
-        // 调用方必须在 PatchGuard 扫到之前自己改回去，否则必蓝屏。
-        // 默认 off（走 Phase F 安全往返路径），tooltip 明确警告。
-        m_keepModifiedToggle = makeIconButton(
-            QStringLiteral("rxpf_keep_modified.svg"),
-            QStringLiteral("保留 R3 写入字节；注销后 Backup 不自动恢复（有蓝屏风险）"),
+        // 保留修改复选框：勾选后注销时保留 R3 写入的字节，驱动不自动恢复原始内容。
+        // 写入的字节会保留到页面保护回到 RX，调用方需自行改回，否则可能蓝屏。
+        // 默认不勾选，走注销时自动恢复的安全流程；复选框文字已直接标明蓝屏风险。
+        m_keepModifiedToggle = new QCheckBox(
+            QStringLiteral("注销后保留修改（可能蓝屏）"),
             actionRow2);
-        m_keepModifiedToggle->setCheckable(true);
         m_keepModifiedToggle->setChecked(false);
-        // Accent + Flat：未勾时透明工具按钮；勾中后 FlatButtonState::Checked
-        // 会由共享主题给到强调底色，视觉提示"保留修改"这档危险模式已开。
-        ks::ui::ApplyFlatButtonTheme(m_keepModifiedToggle,
-            ks::ui::FlatButtonTone::Accent,
-            ks::ui::FlatButtonAppearance::Flat);
+        m_keepModifiedToggle->setToolTip(
+            QStringLiteral("保留 R3 写入字节；注销后 Backup 不自动恢复（有蓝屏风险）"));
         actionLayout2->addWidget(m_keepModifiedToggle);
 
-        // 注销按钮（保留原整串键 tooltip，兼容既有 i18n 词条）。
-        m_unregisterBtn = makeIconButton(
+        // 注销按钮。
+        m_unregisterBtn = makeActionButton(
             QStringLiteral("rxpf_unregister.svg"),
+            QStringLiteral("注销页面"),
             QStringLiteral("注销页面并恢复原始保护"),
             actionRow2);
         ks::ui::ApplyFlatButtonTheme(m_unregisterBtn,
@@ -390,7 +405,8 @@ namespace ks::misc
         m_unregisterBtn->setEnabled(false);
         actionLayout2->addWidget(m_unregisterBtn);
 
-        actionLayout2->addStretch();
+        // 统一本行控件高度，并在窄窗换行。
+        ks::ui::NormalizeToolbarLayout(actionLayout2);
         workspace->actions()->addWidget(actionRow2);
 
         // ===================== 结果区 =====================

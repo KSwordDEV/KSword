@@ -21,7 +21,6 @@ class QCheckBox;
 class QComboBox;
 class QFormLayout;
 class QGroupBox;
-class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -33,7 +32,12 @@ class QTableWidget;
 class QTabWidget;
 class QToolButton;
 class QVBoxLayout;
-namespace ks::ui { class AsyncOperation; class ParameterWorkspace; }
+namespace ks::ui
+{
+    class AsyncOperation;
+    class FlowLayout;
+    class ParameterWorkspace;
+}
 
 class BootEditorTab final : public QWidget
 {
@@ -127,6 +131,10 @@ private:
     // ===================== 工具函数 =====================
     int currentEntryIndex() const;
     const BcdEntry* currentEntry() const;
+    // entryDisplayText：
+    // - 作用：生成确认框里的条目名称，格式为“描述 (标识符)”，没有描述时只给标识符；
+    // - 入参 entry：要显示的引导条目；返回：显示文字。
+    QString entryDisplayText(const BcdEntry& entry) const;
     bool entryMatchesFilter(const BcdEntry& entry) const;
     QString readElementValue(const BcdEntry& entry, const QStringList& candidateKeyList) const;
     bool readElementBool(
@@ -165,7 +173,7 @@ private:
     // ===================== 顶层布局 =====================
     QVBoxLayout* m_rootLayout = nullptr;        // m_rootLayout：引导页根布局。
     QWidget* m_toolbarWidget = nullptr;         // m_toolbarWidget：顶部工具栏容器。
-    QHBoxLayout* m_toolbarLayout = nullptr;     // m_toolbarLayout：顶部工具栏布局。
+    ks::ui::FlowLayout* m_toolbarLayout = nullptr; // m_toolbarLayout：顶部工具栏布局，窄窗时换行。
     QSplitter* m_mainSplitter = nullptr;        // m_mainSplitter：右侧条目表与原始输出的垂直分割器。
     QTableWidget* m_entryTable = nullptr;       // m_entryTable：BCD 条目列表表格。
     QWidget* m_editorPane = nullptr;            // m_editorPane：共享参数与结果工作区。

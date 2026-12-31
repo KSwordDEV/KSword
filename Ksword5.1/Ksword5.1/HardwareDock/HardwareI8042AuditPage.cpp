@@ -425,6 +425,10 @@ void HardwareI8042AuditPage::appendEntry(
     const bool sameStack =
         (entry.fieldFlags &
          KSWORD_ARK_I8042_FIELD_SAME_DEVICE_STACK) != 0UL;
+    // identifiedDeviceRow：设备行只确认设备类型，没有做端点检查，结论单独命名。
+    const bool identifiedDeviceRow =
+        entry.rowKind == KSWORD_ARK_I8042_AUDIT_ROW_DEVICE &&
+        entry.verdict == KSWORD_ARK_I8042_VERDICT_AVAILABLE;
     const std::array<QString, ColumnCount> cells = {
         deviceKindText(entry.deviceKind),
         fixedWide(entry.pnpId, KSWORD_ARK_I8042_PNP_ID_CHARS),
@@ -439,7 +443,11 @@ void HardwareI8042AuditPage::appendEntry(
             KSWORD_ARK_I8042_MODULE_PATH_CHARS),
         yesNoText(executable, executablePresent),
         yesNoText(sameStack, classDoPresent),
-        verdictText(entry.verdict),
+        identifiedDeviceRow
+            ? i8042Text(
+                "hardware.i8042.verdict.device_identified",
+                QStringLiteral("已识别设备"))
+            : verdictText(entry.verdict),
         statusText(entry.status, entry.lastStatus),
         detailText(entry)
     };
@@ -453,6 +461,11 @@ void HardwareI8042AuditPage::appendEntry(
         if (entry.verdict == KSWORD_ARK_I8042_VERDICT_SUSPICIOUS)
         {
             item->setBackground(QBrush(QColor(190, 35, 45, 48)));
+        }
+        if (column == ColumnVerdict)
+        {
+            // 默认列组不显示证据列，悬停结论即可查看对应证据。
+            item->setToolTip(cells[static_cast<std::size_t>(ColumnEvidence)]);
         }
         m_table->setItem(row, column, item);
     }
@@ -624,7 +637,7 @@ QString HardwareI8042AuditPage::verdictText(
     case KSWORD_ARK_I8042_VERDICT_AVAILABLE:
         return i8042Text(
             "hardware.i8042.verdict.available",
-            QStringLiteral("证据可用（非 Clean）"));
+            QStringLiteral("检查通过（无基线对照）"));
     case KSWORD_ARK_I8042_VERDICT_SUSPICIOUS:
         return i8042Text(
             "hardware.i8042.verdict.suspicious",
@@ -632,7 +645,7 @@ QString HardwareI8042AuditPage::verdictText(
     case KSWORD_ARK_I8042_VERDICT_UNSUPPORTED:
         return i8042Text(
             "hardware.i8042.verdict.unsupported",
-            QStringLiteral("不支持 / 失败关闭"));
+            QStringLiteral("不支持，未检查端点"));
     default:
         return i8042Text(
             "hardware.i8042.value.unknown",

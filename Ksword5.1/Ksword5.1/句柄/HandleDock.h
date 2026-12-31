@@ -230,6 +230,7 @@ private:
         QString diagnosticText;                    // diagnosticText：诊断信息（失败/降级/预算等）。
         bool snapshotScopedToPid = false;          // snapshotScopedToPid：本轮快照是否只枚举单个 PID。
         std::uint32_t scopedProcessId = 0;         // scopedProcessId：单 PID 快照的目标 PID。
+        bool kernelTableTargetMissing = false;     // kernelTableTargetMissing：选了内核句柄表却没有唯一目标进程，本轮快照必为空。
     };
 
     // ObjectTypeRefreshResult 作用：
@@ -557,9 +558,17 @@ private:
     // - 统一更新句柄页状态标签文本与颜色；
     // - 在刷新中/完成态使用不同样式。
     // 调用方法：requestAsyncRefresh、applyHandleRefreshResult 调用。
-    // 传入 statusText：显示文本；refreshing：是否处于刷新中。
+    // 传入 statusText：显示文本；refreshing：是否处于刷新中；needsAttention：为 true 时直接使用警告色。
     // 传出：无。
-    void updateHandleStatusLabel(const QString& statusText, bool refreshing);
+    void updateHandleStatusLabel(const QString& statusText, bool refreshing, bool needsAttention = false);
+
+    // kernelTableTargetHintText 作用：
+    // - 返回“内核句柄表一次只能查一个进程”的原因与操作步骤；
+    // - 状态行和悬停提示共用同一段文字。
+    // 调用方法：updateHandleSummaryStatus、applyHandleRefreshResult 调用。
+    // 传入：无。
+    // 传出：已按当前界面语言翻译的提示文本。
+    static QString kernelTableTargetHintText();
 
     // updateObjectTypeStatusLabel 作用：
     // - 更新对象类型页状态标签文本与颜色；
@@ -842,6 +851,7 @@ private:
     std::size_t m_lastKernelHandleCount = 0;
     std::uint64_t m_lastRefreshElapsedMs = 0;
     QString m_lastRefreshDiagnosticText;
+    bool m_lastKernelTableTargetMissing = false; // m_lastKernelTableTargetMissing：当前快照是否因内核句柄表缺少唯一目标进程而为空。
     int m_handleSortColumn = -1;
     Qt::SortOrder m_handleSortOrder = Qt::AscendingOrder;
     std::vector<HandleObjectTypeEntry> m_objectTypeRows; // m_objectTypeRows：对象类型行缓存。

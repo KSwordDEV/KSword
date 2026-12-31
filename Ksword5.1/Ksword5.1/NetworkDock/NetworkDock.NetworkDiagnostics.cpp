@@ -7,6 +7,7 @@
 #include "../UI/ParameterForm.h"
 #include "../UI/SecondaryPageLayout.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
+#include "../Framework/DestructiveActionConfirmation.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../theme.h"
 #include "../Internationalization/LanguageManager.h"
@@ -964,19 +965,18 @@ void NetworkDock::initializeArpCacheTab()
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
     KswordTheme::ApplyCompactIconButtonMetrics(m_addArpButton);
 
-    m_removeArpButton = new QPushButton(m_arpCachePage);
+    // 删除与清空的图标、颜色相同，两个按钮都直接显示文字，宽度由 NormalizeToolbarRow 按文字计算。
+    m_removeArpButton = new QPushButton(QStringLiteral("删除所选"), m_arpCachePage);
     m_removeArpButton->setIcon(QIcon(":/Icon/log_clear.svg"));
     m_removeArpButton->setToolTip(QStringLiteral("删除选中的 ARP 缓存项"));
     ks::ui::ApplyFlatButtonTheme(m_removeArpButton,
         ks::ui::FlatButtonTone::Danger, ks::ui::FlatButtonAppearance::Solid);
-    KswordTheme::ApplyCompactIconButtonMetrics(m_removeArpButton);
 
-    m_flushArpButton = new QPushButton(m_arpCachePage);
+    m_flushArpButton = new QPushButton(QStringLiteral("清空全部"), m_arpCachePage);
     m_flushArpButton->setIcon(QIcon(":/Icon/log_clear.svg"));
     m_flushArpButton->setToolTip(QStringLiteral("清空全部 ARP 缓存"));
     ks::ui::ApplyFlatButtonTheme(m_flushArpButton,
         ks::ui::FlatButtonTone::Danger, ks::ui::FlatButtonAppearance::Solid);
-    KswordTheme::ApplyCompactIconButtonMetrics(m_flushArpButton);
 
     m_arpStatusLabel = new QLabel(QStringLiteral("状态：等待刷新"), m_arpCachePage);
     m_arpStatusLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -1942,11 +1942,7 @@ void NetworkDock::flushArpCache()
         return;
     }
 
-    kLogEvent startEvent;
-    info << startEvent
-        << "[NetworkDock] 开始清空ARP缓存。"
-        << eol;
-
+    // interfaceIndexSet：列表中出现过的网络接口，确认框的数量与实际清空范围都取自它。
     std::unordered_set<DWORD> interfaceIndexSet;
     for (int row = 0; row < m_arpTable->rowCount(); ++row)
     {
@@ -1959,9 +1955,74 @@ void NetworkDock::flushArpCache()
         }
     }
 
+    // 清空会影响列表里的每个接口且无法撤销，执行前列出条目数、接口数和后果。
+    // 列表为空时没有要清空的接口，直接走下面的刷新。
+    if (!interfaceIndexSet.empty())
+    {
+        // confirmRequest：确认框文字，全部先翻译再填入数量。
+        ks::ui::DestructiveConfirmRequest confirmRequest;
+        confirmRequest.actionTitle = ks::i18n::sourceText(QStringLiteral("清空 ARP 缓存"));
+        confirmRequest.targetDescription =
+            ks::i18n::sourceText(QStringLiteral("目标：列表中的 %1 条 ARP 缓存项，涉及 %2 个网络接口"))
+            .arg(m_arpTable->rowCount())
+            .arg(static_cast<qulonglong>(interfaceIndexSet.size()));
+        confirmRequest.riskDescription = ks::i18n::sourceText(QStringLiteral(
+            "动态项会在下次通信时重新获取；手动添加的静态项可能一并删除，需要重新添加。此操作无法撤销。"));
+
+        // guard：确认框打开期间页面可能被关闭，返回后先确认页面仍在。
+        const QPointer<NetworkDock> guard(this);
+        const bool confirmed = ks::ui::confirmDestructiveAction(this, confirmRequest);
+        if (guard.isNull())
+        {
+            return;
+        }
+        if (!confirmed)
+        {
+            return;
+        }
+    }
+
+    kLogEvent startEvent;
+    info << startEvent
+        << "[NetworkDock] 开始清空ARP缓存。"
+        << eol;
+
+    // firstFailureResult：第一个清空失败的接口错误码，全部接口都尝试清空后再统一提示。
+    DWORD firstFailureResult = NO_ERROR;
+    DWORD firstFailureInterfaceIndex = 0;
     for (DWORD interfaceIndex : interfaceIndexSet)
     {
-        FlushIpNetTable(interfaceIndex);
+        const DWORD flushResult = FlushIpNetTable(interfaceIndex);
+        if (flushResult != NO_ERROR && firstFailureResult == NO_ERROR)
+        {
+            firstFailureResult = flushResult;
+            firstFailureInterfaceIndex = interfaceIndex;
+        }
+    }
+
+    // 无论是否全部成功都重新读取列表：个别接口失败时，其它接口可能已经清空。
+    refreshArpCacheTable();
+
+    if (firstFailureResult != NO_ERROR)
+    {
+        // privilegePromptHandled：权限恢复提示已展示时仅保留错误日志。
+        const bool privilegePromptHandled =
+            ks::ui::promptForPrivilegeFailure(this, QStringLiteral("清空 ARP 缓存"), firstFailureResult);
+        kLogEvent failureEvent;
+        err << failureEvent
+            << "[NetworkDock] 清空ARP失败, interfaceIndex="
+            << firstFailureInterfaceIndex
+            << ", errorCode="
+            << firstFailureResult
+            << eol;
+        if (!privilegePromptHandled)
+        {
+            QMessageBox::warning(
+                this,
+                QStringLiteral("清空ARP"),
+                QString("FlushIpNetTable 失败，错误码=%1").arg(firstFailureResult));
+        }
+        return;
     }
 
     kLogEvent event;
@@ -1969,7 +2030,6 @@ void NetworkDock::flushArpCache()
         << "[NetworkDock] 清空ARP缓存完成, interfaceCount="
         << interfaceIndexSet.size()
         << eol;
-    refreshArpCacheTable();
 }
 
 void NetworkDock::refreshDnsCacheTable()

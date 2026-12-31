@@ -29,7 +29,6 @@ class QComboBox;
 class QCheckBox;
 class QPlainTextEdit;
 class QRadioButton;
-class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPoint;
@@ -46,7 +45,11 @@ class QTreeWidgetItem;
 class QVBoxLayout;
 class CodeEditorWidget;
 class QTimer;
-namespace ks::ui { class AsyncOperation; }
+namespace ks::ui
+{
+    class AsyncOperation;
+    class FlowLayout;
+}
 
 class ServiceDock final : public QWidget
 {
@@ -355,7 +358,7 @@ private:
     // ===================== 顶层布局 =====================
     QVBoxLayout* m_rootLayout = nullptr;      // m_rootLayout：根布局。
     QWidget* m_toolbarWidget = nullptr;       // m_toolbarWidget：顶部工具栏容器。
-    QHBoxLayout* m_toolbarLayout = nullptr;   // m_toolbarLayout：顶部工具栏布局。
+    ks::ui::FlowLayout* m_toolbarLayout = nullptr; // m_toolbarLayout：顶部工具栏布局，窄窗时换行。
     QSplitter* m_contentSplitter = nullptr;   // m_contentSplitter：左右分栏容器。
 
     // ===================== 工具栏控件 =====================

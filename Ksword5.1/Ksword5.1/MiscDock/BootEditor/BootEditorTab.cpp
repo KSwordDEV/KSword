@@ -3,6 +3,7 @@
 #include "../../UI/AsyncOperation.h"
 #include "../../Internationalization/LanguageManager.h"
 #include "../../UI/TableContextMenu.h"
+#include "../../UI/FlowLayout.h"
 #include "../../UI/PageControlStyle.h"
 #include "../../UI/PrimaryPageStyle.h"
 #include "../../UI/ParameterWorkspace.h"
@@ -24,7 +25,6 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHeaderView>
-#include <QHBoxLayout>
 #include <QIcon>
 #include <QInputDialog>
 #include <QLabel>
@@ -268,9 +268,9 @@ void BootEditorTab::initializeToolbar()
 {
     // 顶部工具栏主要承载“高频全局操作”。
     m_toolbarWidget = new QWidget(this);
-    m_toolbarLayout = new QHBoxLayout(m_toolbarWidget);
+    // 控件间距 8px、行距 6px；宽度不够时整项换到下一行，按钮文字不被裁切。
+    m_toolbarLayout = new ks::ui::FlowLayout(m_toolbarWidget, 0, 8, 6);
     m_toolbarLayout->setContentsMargins(16, 12, 16, 12);
-    m_toolbarLayout->setSpacing(6);
     ks::ui::StylePrimaryToolbar(m_toolbarWidget);
     m_rootLayout->addWidget(m_toolbarWidget);
 
@@ -297,6 +297,18 @@ void BootEditorTab::initializeToolbar()
     m_bootOnceButton = btnFactory(QStringLiteral(":/Icon/process_start.svg"), QStringLiteral("下一次启动使用该项"));
     m_copyRowButton = btnFactory(QStringLiteral(":/Icon/log_copy.svg"), QStringLiteral("复制当前行概要"));
 
+    // showButtonText：
+    // - 作用：给改动启动配置的按钮加上可见文字，图标与 tooltip 保留；
+    // - 入参 button 为目标按钮，text 为按钮文字；无返回值，宽度由工具行规则按文字计算。
+    const auto showButtonText = [](QToolButton* button, const QString& text)
+        {
+            button->setText(text);
+            button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        };
+    showButtonText(m_deleteEntryButton, QStringLiteral("删除引导项"));
+    showButtonText(m_setDefaultButton, QStringLiteral("设为默认"));
+    showButtonText(m_bootOnceButton, QStringLiteral("仅下次启动"));
+
     m_toolbarLayout->addWidget(m_refreshButton);
     m_toolbarLayout->addWidget(m_exportButton);
     m_toolbarLayout->addWidget(m_importButton);
@@ -312,7 +324,8 @@ void BootEditorTab::initializeToolbar()
     m_filterEdit->setClearButtonEnabled(true);
     m_filterEdit->setToolTip(QStringLiteral("输入关键字实时过滤引导条目"));
     ks::ui::StyleSearchField(m_filterEdit);
-    m_toolbarLayout->addWidget(m_filterEdit, 1);
+    m_filterEdit->setMinimumWidth(240); // 换行布局按最小宽度给位置，保证占位说明完整可读。
+    m_toolbarLayout->addWidget(m_filterEdit);
 
     // m_adminHintLabel：
     // - 明确提示 bcdedit 是否具备执行前提；
@@ -333,7 +346,7 @@ void BootEditorTab::initializeToolbar()
         : QStringLiteral("color:%1;font-weight:600;")
             .arg(KswordTheme::WarningColor().name(QColor::HexRgb)));
     m_toolbarLayout->addWidget(m_adminHintLabel);
-    ks::ui::NormalizeToolbarRow(m_toolbarLayout);
+    ks::ui::NormalizeToolbarLayout(m_toolbarLayout);
 }
 
 void BootEditorTab::initializeCenterPane()

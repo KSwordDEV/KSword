@@ -405,7 +405,7 @@ void MemoryDock::initializeProcessMemoryEvidenceTab()
     m_processMemoryEvidenceMaxRowsSpin = new QSpinBox(scopeGroup);
     m_processMemoryEvidenceMaxRowsSpin->setRange(32, 8192);
     m_processMemoryEvidenceMaxRowsSpin->setValue(512);
-    m_processMemoryEvidenceMaxRowsSpin->setToolTip(QStringLiteral("单次采样最大页数"));
+    m_processMemoryEvidenceMaxRowsSpin->setToolTip(QStringLiteral("最多检查多少页，每页占一行；到上限就停止，未分配的区域不计入"));
 
     // 四个字段名做成正式标签，统一次级文字色，避免和输入内容抢视觉焦点。
     QLabel* startFieldLabel = new QLabel(QStringLiteral("起始地址"), scopeGroup);
@@ -590,7 +590,12 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
             currentAddress = (currentAddress / pageSize) * pageSize;
         }
 
-        while (currentAddress < stopAddress && entries.size() < maxRows)
+        // limitReached：行数到达上限时，范围内是否还有没检查的已占用页。
+        bool limitReached = false;
+        // firstUncheckedAddress：因上限停止时，第一个没有检查的地址，供用户续扫。
+        std::uint64_t firstUncheckedAddress = 0ULL;
+
+        while (currentAddress < stopAddress && !limitReached)
         {
             MEMORY_BASIC_INFORMATION mbi{};
             if (::VirtualQueryEx(
@@ -605,7 +610,9 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
             const std::uint64_t regionBase = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
             const std::uint64_t regionSize = static_cast<std::uint64_t>(mbi.RegionSize);
             const bool regionIsImage = mbi.Type == MEM_IMAGE;
-            if (imageOnly && !regionIsImage)
+            // 未分配区域没有可供检查的页，整段跳过，把行数上限留给进程实际占用的地址。
+            const bool regionIsFree = mbi.State == MEM_FREE;
+            if (regionIsFree || (imageOnly && !regionIsImage))
             {
                 const std::uint64_t nextAddress = regionBase + regionSize;
                 if (nextAddress <= currentAddress)
@@ -617,11 +624,18 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
             }
 
             const std::uint64_t pageCount = pageSize == 0ULL ? 1ULL : std::max<std::uint64_t>(1ULL, regionSize / pageSize);
-            for (std::uint64_t pageIndex = 0; pageIndex < pageCount && entries.size() < maxRows; ++pageIndex)
+            for (std::uint64_t pageIndex = 0; pageIndex < pageCount; ++pageIndex)
             {
                 const std::uint64_t va = regionBase + (pageIndex * pageSize);
                 if (va >= stopAddress)
                 {
+                    break;
+                }
+                // 还有页要检查但行数已满：记下停止位置，由页内状态行告诉用户后面没有检查。
+                if (entries.size() >= maxRows)
+                {
+                    limitReached = true;
+                    firstUncheckedAddress = va;
                     break;
                 }
 
@@ -669,9 +683,21 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
         const auto entriesSnapshot = ks::memory_detail::ValueStorage<std::vector<ProcessMemoryEvidenceEntry>>(std::move(entries));
         QMetaObject::invokeMethod(
             qApp,
-            [guardThis, ticket, attachmentGeneration, entriesSnapshot]() {
+            [guardThis,
+             ticket,
+             attachmentGeneration,
+             entriesSnapshot,
+             maxRows,
+             limitReached,
+             firstUncheckedAddress]() {
                 if (guardThis == nullptr || ticket != guardThis->m_processMemoryEvidenceRefreshTicket.load() || attachmentGeneration != guardThis->m_processAttachmentGeneration.load()) return;
-                auto commitSnapshot = [guardThis, ticket, attachmentGeneration, entriesSnapshot]() mutable
+                auto commitSnapshot = [guardThis,
+                                       ticket,
+                                       attachmentGeneration,
+                                       entriesSnapshot,
+                                       maxRows,
+                                       limitReached,
+                                       firstUncheckedAddress]() mutable
                 {
                     if (guardThis == nullptr ||
                         ticket != guardThis->m_processMemoryEvidenceRefreshTicket.load() ||
@@ -691,13 +717,25 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
                     guardThis->showProcessMemoryEvidenceDetailByCurrentRow();
                     if (guardThis->m_processMemoryEvidenceStatusLabel != nullptr)
                     {
-                        guardThis->m_processMemoryEvidenceStatusLabel->setText(
-                            QStringLiteral("状态：采样 %1 行").arg(guardThis->m_processMemoryEvidenceCache->size()));
+                        // 因行数上限提前停止时改用警告色，并给出续扫起点；其余情况按有无结果选成功色或错误色。
+                        QString statusText = QStringLiteral("状态：采样 %1 行")
+                            .arg(guardThis->m_processMemoryEvidenceCache->size());
+                        QColor statusColor = guardThis->m_processMemoryEvidenceCache->empty()
+                            ? KswordTheme::ErrorColor()
+                            : KswordTheme::SuccessColor();
+                        if (limitReached)
+                        {
+                            const QString uncheckedAddressText =
+                                QString::number(static_cast<qulonglong>(firstUncheckedAddress), 16).toUpper();
+                            statusText = QStringLiteral("状态：已到 %1 页上限，从 0x%2 起的地址没有检查。请调大最大行数，或把起始地址改为该地址后再刷新。")
+                                .arg(maxRows)
+                                .arg(uncheckedAddressText);
+                            statusColor = KswordTheme::WarningColor();
+                        }
+                        guardThis->m_processMemoryEvidenceStatusLabel->setText(statusText);
                         guardThis->m_processMemoryEvidenceStatusLabel->setStyleSheet(QStringLiteral(
                             "color:%1; font-weight:600;")
-                            .arg(guardThis->m_processMemoryEvidenceCache->empty()
-                                ? KswordTheme::ErrorColor().name(QColor::HexRgb)
-                                : KswordTheme::SuccessColor().name(QColor::HexRgb)));
+                            .arg(statusColor.name(QColor::HexRgb)));
                     }
                 };
 

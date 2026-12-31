@@ -3,7 +3,7 @@
 // ============================================================
 // MainWindow.PersistenceManager.cpp
 // 作用：持久化内容管理窗的主窗口侧实现（MainWindow.cpp 已很大，按 MainWindow.FeatureCatalog.cpp 的拆法另开文件）。
-// - showPersistenceManagerFromMenu：工具菜单“持久化内容管理”触发，首次创建窗口，之后只显示并置前；
+// - showPersistenceManagerFromMenu：工具菜单“KSword 留下的内容”触发，首次创建窗口，之后只显示并置前；
 // - openPersistenceOwner：管理窗“到原页面处理”的导航，按清单给出的导航键打开负责该条目的页面；
 //   跳到主窗口内的页面前先隐藏管理窗（它总在主窗口之上，会盖住目标页面）。
 // 约束：只导航，不替用户执行任何删除、停驱动或改设置的动作。
@@ -74,7 +74,7 @@ void MainWindow::openPersistenceOwner(const QString& ownerKey)
         ks::plugin_host::showPluginManager(this);
         return;
     }
-    // 开机自启：打开“工具 → 开机自启”同一窗口的自启页。
+    // 开机自启：打开“工具 → KSword 开机自启”同一窗口的自启页。
     if (ownerKey == QStringLiteral("autostart"))
     {
         ks::taskbar_companion::showTaskbarIntro(this, ks::taskbar_companion::TaskbarIntroDialog::Page::Autostart);
