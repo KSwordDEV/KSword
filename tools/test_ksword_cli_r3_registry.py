@@ -1,10 +1,11 @@
 """Exercise production registry rename with API fixtures; never changes a real key."""
 from pathlib import Path
 import json
+import shutil
 import subprocess
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+OUTPUT = ROOT / 'artifacts/cli-r3-registry-tests'
 HEADER = r'''
 #pragma once
 #include <Windows.h>
@@ -54,8 +55,10 @@ int wmain(int argc,wchar_t* argv[]) {
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix='ksword-r3-registry-') as temp:
-        directory = Path(temp)
+    # 固定输出目录，只供本脚本使用；artifacts/ 已被仓库忽略，结束时整目录清除。
+    directory = OUTPUT
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
         (directory / 'mock.h').write_text(HEADER)
         source = SOURCE.replace('REGISTRY', (ROOT / 'KswordCLI/CommandRegistry.h').as_posix())
         (directory / 'fixture.cpp').write_text(source)
@@ -84,6 +87,8 @@ def main():
         denied = run('denied', 3)
         assert denied['win32Error'] == 5 and not denied['requestSucceeded'] and not denied['partial']
         print('R3_REGISTRY_FIXTURE_PASS copy/delete partial failure, same-name no-op, occupied/unreadable target refusal, exact bytes')
+    finally:
+        shutil.rmtree(directory)
 
 
 if __name__ == '__main__':
