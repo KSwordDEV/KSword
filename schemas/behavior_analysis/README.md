@@ -1,6 +1,6 @@
 # BehaviorAnalysis 机器契约草案
 
-这里是 BehaviorAnalysis 机器契约的唯一目录。当前内容包括停止组查询投影草案、基础类型与 Stored v1 子集，以及 A0.2 离线 CLI 契约。工程阶段记录见[工程推进记录](../../.claude/memory/ksword-behavior-analysis-engineering.md)。
+这里是 BehaviorAnalysis 机器契约的唯一目录。当前内容包括停止组查询投影草案、基础类型与 Stored v1 子集，以及 A0.2 离线 CLI 契约。工程阶段记录见工程推进记录。
 
 显式选择 `--backend r3` 时，CLI 还接受 `session.open/query/findings/stop/close`。省略时限可持续采集。方法目录列出会话及继承的项目方法、请求和回执定义。输出包络覆盖握手、响应、协议错误和最终回执。[R3 方法目录](live-etw-method-catalog.json) · [R3 输出包络](live-etw-message.schema.json) · [会话方法 schema](live-etw-session.schema.json) · [请求向量](vectors/live-etw-session-v1.json)
 
@@ -51,11 +51,11 @@ print(f"Passed {len(vectors['cases'])} stop-group snapshot vectors.")
 
 从仓库根目录运行 `python -B schemas/behavior_analysis/check_base_v1.py`。检查器使用本机 `jsonschema` 和 `referencing`，离线校验结构、数值边界、实例与角色、规范字节、CRC 域和可读前缀。产品互读和恢复有独立验收。[基础契约检查器](check_base_v1.py)
 
-Light 独立验证器使用仓库的 Stored v1 字节向量。本次正式 Release 构建通过，位于 `Ksword5.1/x64/Release/KswordARKLightStoredEvidenceValidation.exe` 的验证器通过 35 项 Stored 向量和 2 项 Win32 文件用例。[Light 构建与验证回执](../../docs/BehaviorAnalysis总览交互与验收.md#light-构建与验证回执)
+Light 独立验证器使用仓库的 Stored v1 字节向量。本次正式 Release 构建通过，位于 `Ksword5.1/x64/Release/KswordARKLightStoredEvidenceValidation.exe` 的验证器通过 35 项 Stored 向量和 2 项 Win32 文件用例。Light 构建与验证回执
 
 ## A0.2 离线 CLI 子集
 
-方法契约覆盖离线 shell、项目及采样方法和 `archive.inspect`。从仓库根目录运行 `python -B schemas/behavior_analysis/vectors/validate-request.py` 可校验 62 项基础、54 项项目及 37 项归档检查向量。正式 CLI 已在已登记的采样上验证归档封装检查。[方法契约](method-contract-v1.md) · [请求契约检查器](vectors/validate-request.py) · [正式 CLI 归档验证回执](../../tools/behavior_analysis_validation/cli/README.md#archive-v1-build-and-test-receipt)
+方法契约覆盖离线 shell、项目及采样方法和 `archive.inspect`。从仓库根目录运行 `python -B schemas/behavior_analysis/vectors/validate-request.py` 可校验 62 项基础、54 项项目及 37 项归档检查向量。正式 CLI 已在已登记的采样上验证归档封装检查。[方法契约](method-contract-v1.md) · [请求契约检查器](vectors/validate-request.py) · 正式 CLI 归档验证回执
 
 ## 被动 ETW 归档覆盖记录
 

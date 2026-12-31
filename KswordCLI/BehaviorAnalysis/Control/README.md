@@ -20,7 +20,7 @@
 
 每个账本保留 64 个组，每组最多 1024 个请求成员、1024 个已知附带成员和 64 条已接受释放命令。达到上限时保留已有账目，并返回 `Capacity`。如发生在恢复路径，仍可提交确切结果、读回或退出清退证据。下一步接入须核对预留失败和重复请求。冻结成员、已接受命令和历史组保留至该账本退休，历史组从未提供继续动作，重启后恢复实时控制不在本增量范围内。
 
-从仓库根目录运行 `pwsh -NoProfile -File KswordCLI/BehaviorAnalysis/Control/tests/Invoke-Validation.ps1`。隔离工程构建并直接运行 `Ksword5.1/x64/Release/BehaviorAnalysisStopLedgerValidation.exe`。测试沿用 [离线协议模型](../../../tools/trace_protocol_validation/test_protocol_model.py) 的重复命令、旧 epoch 和清理责任判据，直接编译并执行此处的 C++。构建和测试证据保存在 `.codex-build-logs/behavior-planning/behavior-analysis-cli-stop-ledger-*`。
+从仓库根目录运行 `pwsh -NoProfile -File KswordCLI/BehaviorAnalysis/Control/tests/Invoke-Validation.ps1`。隔离工程构建并直接运行 `Ksword5.1/x64/Release/BehaviorAnalysisStopLedgerValidation.exe`。测试沿用 离线协议模型 的重复命令、旧 epoch 和清理责任判据，直接编译并执行此处的 C++。构建和测试证据保存在 `.codex-build-logs/behavior-planning/behavior-analysis-cli-stop-ledger-*`。
 
 原生接入门槛是同一真实调试 owner 关联 SB02 自有夹具，验证事件采用和 Continue 唯一性、丢失回执后的读回语义、关闭交错、成员及实际目标退出。原始 OS 处置与验证仍由实际适配器提供。
 

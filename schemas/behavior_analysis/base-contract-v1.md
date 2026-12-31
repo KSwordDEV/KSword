@@ -1,6 +1,6 @@
 # A0.1 / A0.3 base contract v1
 
-This first subset gives A1 a Stored segment codec target and gives A1/A2 a common representation for primitive values, sample-local references, process and thread evidence, roles and two raw clock domains. The subset is versioned independently of the full event, project and control contracts. The applicable sources are [event identity §§2–4](../../docs/BehaviorAnalysis事件身份与协议契约.md), [storage §§2–4 and §5.2](../../docs/BehaviorAnalysis项目存储格式与恢复设计.md) and the [engineering baseline §1](../../docs/BehaviorAnalysis工程开工基线.md).
+This first subset gives A1 a Stored segment codec target and gives A1/A2 a common representation for primitive values, sample-local references, process and thread evidence, roles and two raw clock domains. The subset is versioned independently of the full event, project and control contracts. The applicable sources are event identity §§2–4, storage §§2–4 and §5.2 and the engineering baseline §1.
 
 ## Decisions and open points
 

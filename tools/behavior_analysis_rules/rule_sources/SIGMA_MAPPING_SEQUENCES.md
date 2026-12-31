@@ -14,4 +14,4 @@ python -B tools/behavior_analysis_rules/rule_sources/test_sigma_mapping_sequence
 
 测试调用真实 `yaml_subset`/`sigma_rule`/`sigma_selection`，核对预期 IR 和拒绝原因；覆盖多字段 AND、跨条目 OR、nested/compact/indentless 结构、related、冒号/引号/注释/续行、块标量隔离、重复键、类型/整数/Unicode 边界和旧单映射语义。另只读本地 pinned `sigma.zip` 两个原成员，不下载；缓存不存在时明确 skip，不静默联网。
 
-2026-12-11 集中验收通过。候选库保留原 504 条 Sigma，列表映射新增 671 条，原未消费子节点新增 99 条，共 1274 条。仍有 2508 条不支持。生产引擎在普通字段上对新增规则返回 2 真、764 假、4 未知。详见[整库记录](RESEARCH_CANDIDATE.md)。
+2026-12-11 集中验收通过。候选库保留原 504 条 Sigma，列表映射新增 671 条，原未消费子节点新增 99 条，共 1274 条。仍有 2508 条不支持。生产引擎在普通字段上对新增规则返回 2 真、764 假、4 未知。详见整库记录。

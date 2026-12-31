@@ -317,6 +317,8 @@ Copy-Item 'Ksword5.1\x64\Release\profiles\process_layouts' $profileDir -Recurse 
 Copy-Item 'Ksword5.1\x64\Release\profiles\launcher_support_manifest.json' $profileDir -Force
 Copy-Item 'Ksword5.1\x64\Release\profiles\registry_optimization_items.json' $profileDir -Force
 Copy-Item 'Ksword5.1\x64\Release\profiles\registry_optimization_assets' $profileDir -Recurse -Force
+# 行为分析的 API 规则包；主程序、Light 和 CLI 都从 exe 同目录的 profiles 读取。
+Copy-Item 'Ksword5.1\x64\Release\profiles\behavior_analysis_api_rules.json' $profileDir -Force -ErrorAction Stop
 
 $languageDir=Join-Path $stage 'languages'
 if (Test-Path $languageDir) { Remove-Item -LiteralPath $languageDir -Recurse -Force }

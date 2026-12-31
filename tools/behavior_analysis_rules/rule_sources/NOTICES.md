@@ -35,9 +35,9 @@ python -B tools/behavior_analysis_rules/rule_sources/source_notices.py `
 
 Sigma 补充资料只关联固定 Sigma commit；Forge 资料只关联实际包中匹配的原 header SHA 与上游 commit。`binding.sourceFactId` 直接沿用原研究关联键，不修改原事实清单。`upstream` 保存原仓库、commit、原路径、固定 URL、Git blob、SHA-256和字节数；`notice` 指向接收者可以离线读取的完整原文。Embee README 内的规则范围说明与 DRL 1.1全文、Avast README 内的规则范围说明均作为完整文件保存。本固定双来源包中，已留存的 Sigma 官方 DRL 1.1全文一并提供；Avast 的 `referenceTextSha256` 关联这份全文。
 
-CAPE 的根许可、打包元数据和文档声明，craiu 的根许可、README及代表规则，Signature Base 的根许可及两份代表规则也保持完整，以保留已确认的范围差异和规则内许可原文。聚合根声明与直接单规则声明并存，不用前者覆盖后者；该补充材料不选择冲突声明的优先级，不认证 README 对每条规则的权利链。CAPE/craiu 的规则适用范围、第三方权利链及 GPL `only/or-later` 仍未决，见[既有历史补证](../license_review/cape-craiu-license-binding.md)。Forge `NO LICENSE SET` 是固定构建器查找许可文件的默认哨兵；13个非零头关联77条，不等于77条无许可。新增资料均保留 `legalAssessment=not-performed`，不将2097条规则标为已许可。
+CAPE 的根许可、打包元数据和文档声明，craiu 的根许可、README及代表规则，Signature Base 的根许可及两份代表规则也保持完整，以保留已确认的范围差异和规则内许可原文。聚合根声明与直接单规则声明并存，不用前者覆盖后者；该补充材料不选择冲突声明的优先级，不认证 README 对每条规则的权利链。CAPE/craiu 的规则适用范围、第三方权利链及 GPL `only/or-later` 仍未决，见既有历史补证。Forge `NO LICENSE SET` 是固定构建器查找许可文件的默认哨兵；13个非零头关联77条，不等于77条无许可。新增资料均保留 `legalAssessment=not-performed`，不将2097条规则标为已许可。
 
-Sigma 的 source-lock 与正式 manifest 已固定到 `635f1c3ae68b35600caa2868b03edf44345e2ffb`；[既有 Sigma 历史补证](../license_review/sigma-historical-binding.md)已证明官方 DRL 1.1全文与 Sigma 历史全文同为 blob `6475b1511fb96c2d3ac9fd9c1d8340032cc30488`、1896字节。仍未决的是目标 Sigma 提交未明确指定外仓 commit、tag 或校验值，不能再表述为没有全文或历史关系。Avast 自身 README 外链未锁定 DRL 历史 commit 的边界保持，不由 Sigma 的历史证据代为解决。
+Sigma 的 source-lock 与正式 manifest 已固定到 `635f1c3ae68b35600caa2868b03edf44345e2ffb`；既有 Sigma 历史补证已证明官方 DRL 1.1全文与 Sigma 历史全文同为 blob `6475b1511fb96c2d3ac9fd9c1d8340032cc30488`、1896字节。仍未决的是目标 Sigma 提交未明确指定外仓 commit、tag 或校验值，不能再表述为没有全文或历史关系。Avast 自身 README 外链未锁定 DRL 历史 commit 的边界保持，不由 Sigma 的历史证据代为解决。
 
 当前交付状态分列如下；已有研究差额与验收直接沿用，本轮不重新生成：
 

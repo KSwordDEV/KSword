@@ -25,7 +25,7 @@
 
 已审阅解释器与模型原字节 SHA 固定在工具中；改变解释器必须重新审阅。当前来源基线提交 `79525023f5c0373a6d31bbca896db2db9b7be5f4`，内嵌版本 `2026-07-12-v31-noise-sampling-boundary`，文件 SHA `65134e89e199340e342c8e241a229eb4063653ec57bd48d69f9a597f3ba61337`。基线提交标识不认证任意后续工作树；每次生成另记实际原字节 SHA。
 
-[sandbox-rule-support.json](../../docs/behavior-analysis-planning/sandbox-rule-support.json) 记录旧转换器的范围：601条原ID中6条有兼容 `api.call` 分支，595条未转换。该目录不代表新原文引擎的支持状态。新入口直接保留601条原声明，包括JSON小数边界的原数字token；三端目录逐条显示原条件和准备诊断，运行时另外报告Unknown、不支持声明和预算耗尽。ETW复用原TDH已采标量，网络复用原归档流元字段；不采集的Security日志、外部相关性或预聚合字段不补值，Agent生命周期不替代样本业务。来源目录找不到许可文件时如实记录 `not-found-in-local-source`，不虚构许可文本。
+sandbox-rule-support.json 记录旧转换器的范围：601条原ID中6条有兼容 `api.call` 分支，595条未转换。该目录不代表新原文引擎的支持状态。新入口直接保留601条原声明，包括JSON小数边界的原数字token；三端目录逐条显示原条件和准备诊断，运行时另外报告Unknown、不支持声明和预算耗尽。ETW复用原TDH已采标量，网络复用原归档流元字段；不采集的Security日志、外部相关性或预聚合字段不补值，Agent生命周期不替代样本业务。来源目录找不到许可文件时如实记录 `not-found-in-local-source`，不虚构许可文本。
 
 ## 同源规范化和噪声前提
 

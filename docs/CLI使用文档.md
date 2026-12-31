@@ -1,14 +1,14 @@
 # KswordCLI 使用文档
 
-对象句柄完成事实：`analyze object-handle capture --project PATH --sample UUID --duration-ms N [--json]` 保存已运行对象回调的有限v4观察；`analyze object-handle read --project PATH --sample UUID --ordinal N --sha256 HEX [--at-ordinal M] [--json]` 独立核验原链。仅证明句柄对象/权限，不证明迁移或执行。前置条件、全部参数与缺口语义见[对象句柄完成事实](CLI-object-handle-source.md)。
+对象句柄完成事实：`analyze object-handle capture --project PATH --sample UUID --duration-ms N [--json]` 保存已运行对象回调的有限v4观察；`analyze object-handle read --project PATH --sample UUID --ordinal N --sha256 HEX [--at-ordinal M] [--json]` 独立核验原链。仅证明句柄对象/权限，不证明迁移或执行。前置条件、全部参数与缺口语义见对象句柄完成事实。
 
 本文档按当前命令分发器、内置 help 元数据和 `shared/driver/` 协议核对，覆盖既有 R0 命令及逐项接入的 R3 命令（2026-10-10）。R0 命令通常需要管理员权限及已加载的 KswordARK 驱动；纯 R3 命令按各项文档说明所需权限，不要求驱动。构建与发行目录见 [构建与发布](构建与发布.md)。
 
-`analyze execution-group session --project PATH [--open-project] --auto-save-execution` 在Start冻结自动保存策略，Qt／Light提供同名开关。沿原查询worker、writer与事件去重，正常查询完成条件处理后及步进回读后保存新的执行观察；不自动Continue。`executionArchive.automatic` 保留最近非空批次的原成员回执，`verifiedExecutionSaves` 计唯一成功写段；手动saved独立。首次失败以`autoSaveStopped/automaticError`报告并停止自动尝试，实际写入失败仍保留原坏尾；原控制责任不变。详见[执行集合](cli/behavior-analysis-execution-group.md#自动保存执行观察)。本扩展源码待验。
+`analyze execution-group session --project PATH [--open-project] --auto-save-execution` 在Start冻结自动保存策略，Qt／Light提供同名开关。沿原查询worker、writer与事件去重，正常查询完成条件处理后及步进回读后保存新的执行观察；不自动Continue。`executionArchive.automatic` 保留最近非空批次的原成员回执，`verifiedExecutionSaves` 计唯一成功写段；手动saved独立。首次失败以`autoSaveStopped/automaticError`报告并停止自动尝试，实际写入失败仍保留原坏尾；原控制责任不变。详见执行集合。本扩展源码待验。
 
-映像页写入现支持已识别的 SSE／VEX／非掩码 EVEX 连续存储的实际 16／32／64 字节宽度，协议和原档保留完整前后字节；标量条件不截断向量值。指令范围与尚未覆盖形式见 [BehaviorAnalysis映像写入扩展](BehaviorAnalysis映像写入扩展.md)。本段补充下文既有标量说明，构建与实测结论另列。
+映像页写入现支持已识别的 SSE／VEX／非掩码 EVEX 连续存储的实际 16／32／64 字节宽度，协议和原档保留完整前后字节；标量条件不截断向量值。指令范围与尚未覆盖形式见 BehaviorAnalysis映像写入扩展。本段补充下文既有标量说明，构建与实测结论另列。
 
-普通 `analyze api-evidence attach` 的 AMD64 Process 映像写入 owner，通过独立端点同步已观察到的自身 `VirtualProtect`／`VirtualProtectEx`／`NtProtectVirtualMemory` 成功保护变化，无需 `--auto-transfer`。该端点只服务同一来源实例的既有映像 owner，不开启后代自动接续；`transferHandoff.automaticTransfers` 独立报告实际开关。通过 `image-protection-monitoring` 准入、实际范围和首次清退判断同步结果，原 API 返回至原生冻结之间仍有覆盖窗口。源码修复待构建及现场核验；具体状态见 [三核心现状](BehaviorAnalysis三核心CLI验收现状.md)。
+普通 `analyze api-evidence attach` 的 AMD64 Process 映像写入 owner，通过独立端点同步已观察到的自身 `VirtualProtect`／`VirtualProtectEx`／`NtProtectVirtualMemory` 成功保护变化，无需 `--auto-transfer`。该端点只服务同一来源实例的既有映像 owner，不开启后代自动接续；`transferHandoff.automaticTransfers` 独立报告实际开关。通过 `image-protection-monitoring` 准入、实际范围和首次清退判断同步结果，原 API 返回至原生冻结之间仍有覆盖窗口。源码修复待构建及现场核验；具体状态见 三核心现状。
 
 ## Help 查询
 
@@ -93,7 +93,7 @@ API 过滤配置管理沿用 Qt 的 `config/winapi-filter.cfg` v1/v2：`monitor 
 
 `analyze api-evidence capture|attach|launch --filter-file PATH` 在创建采样／启动目标前冻结同一 API 配置，使用 `pre` 规则拒收普通原包入档，根与自动接管目标使用同一规则；控制、覆盖和原生接管责任保持原路径。`analyze api-evidence replay --filter-file PATH` 仅应用 `post` 隐藏规则，仍完整核验原段，不删除归档，也不重新应用 `pre`。模块允许例外只覆盖模块拒收，不能覆盖明确函数拒收。普通 `monitor api capture --filter-file PATH` 继续在自身采集与输出阶段分别应用前／后置规则。
 
-`analyze api-evidence capture|attach|launch --options-file PATH` 显式读取原 `[monitor]` INI 格式，仅导入 `enable_raw_fallback`、`raw_use_default_denylist`、`raw_modules`、`raw_denylist` 四项 Raw 观察配置及 `capture_call_stack` 一项调用栈观察布尔配置。行为分析CLI缺键默认使用专用强类型Hook，关闭全导出Raw兜底和调用栈，智能筛选仍配置为开启；需要泛导出采集时在INI中显式设置 `enable_raw_fallback=1`。本默认不覆盖GUI已有的明确选择或普通API Monitor默认；规则延后求值与批次说明见[采集成本调整](CLI-live-api-derived-after-cleanup.md)。`capture_call_stack` 仅接受 `0`（false）或 `1`（true），不接受文字 `true/false`。模块使用共享默认、额外黑名单为空；显式 `raw_use_default_denylist=0`、自定义模块／黑名单及空列表均保留。根请求实际发布该冻结值，Handoff 的全部递归 Agent 继承同一副本，归档 `rawCapture.requestedIniOptions` 同源记录实际发布的五键；该配置声明不冒充已采到栈或调用点快照，智能筛选范围仍仅适用于 Raw。其它 INI 业务选项不导入，缺失文件或非法观察选项值在采样前拒绝；不会自动读取 PID 会话 INI。四项 Raw 值不设固定字符数门槛，合作／附加／PE／PowerShell、普通 API Monitor CLI 和 Agent 读侧共用原 INI 的动态完整读取；仅接受带 BOM 的 UTF-16LE 或系统 ANSI。只从首个 `[monitor]` 分组提取四个 Raw 键及 `capture_call_stack`，同名键以首次出现为准，保留成对引号与外部空白处理的原义。文件读取和发布按平台字段分块，不截断为 4096／16384 字符或把总字节数收窄为 DWORD；分配失败、真实容器容量耗尽、解码／读写失败明确拒绝，不回退默认成功。缺键仍由原入口补默认，显式空列表和 `0` 保留；换行／NUL 与五键白名单校验保持。
+`analyze api-evidence capture|attach|launch --options-file PATH` 显式读取原 `[monitor]` INI 格式，仅导入 `enable_raw_fallback`、`raw_use_default_denylist`、`raw_modules`、`raw_denylist` 四项 Raw 观察配置及 `capture_call_stack` 一项调用栈观察布尔配置。行为分析CLI缺键默认使用专用强类型Hook，关闭全导出Raw兜底和调用栈，智能筛选仍配置为开启；需要泛导出采集时在INI中显式设置 `enable_raw_fallback=1`。本默认不覆盖GUI已有的明确选择或普通API Monitor默认；规则延后求值与批次说明见采集成本调整。`capture_call_stack` 仅接受 `0`（false）或 `1`（true），不接受文字 `true/false`。模块使用共享默认、额外黑名单为空；显式 `raw_use_default_denylist=0`、自定义模块／黑名单及空列表均保留。根请求实际发布该冻结值，Handoff 的全部递归 Agent 继承同一副本，归档 `rawCapture.requestedIniOptions` 同源记录实际发布的五键；该配置声明不冒充已采到栈或调用点快照，智能筛选范围仍仅适用于 Raw。其它 INI 业务选项不导入，缺失文件或非法观察选项值在采样前拒绝；不会自动读取 PID 会话 INI。四项 Raw 值不设固定字符数门槛，合作／附加／PE／PowerShell、普通 API Monitor CLI 和 Agent 读侧共用原 INI 的动态完整读取；仅接受带 BOM 的 UTF-16LE 或系统 ANSI。只从首个 `[monitor]` 分组提取四个 Raw 键及 `capture_call_stack`，同名键以首次出现为准，保留成对引号与外部空白处理的原义。文件读取和发布按平台字段分块，不截断为 4096／16384 字符或把总字节数收窄为 DWORD；分配失败、真实容器容量耗尽、解码／读写失败明确拒绝，不回退默认成功。缺键仍由原入口补默认，显式空列表和 `0` 保留；换行／NUL 与五键白名单校验保持。
 
 Qt 行为分析复用 MonitorDock 原 Raw 开关、智能筛选复选框及模块／额外黑名单编辑器。四项草稿由原控件信号保存到应用本地设置目录的 `api-monitor-view.ini` 的 `raw_capture` 分组，首次默认开启 Raw 与智能筛选；创建采集 owner 时在 GUI 线程优先冻结活控件，WinAPI 页尚未创建时读取同一持久设置。后台只使用冻结值，合作、附加、PE、PowerShell 与全部递归 Agent 一致继承；后续编辑不热改本轮请求，取消启动不回滚独立的 MonitorDock 草稿，也不读取 PID 会话 INI。
 
@@ -399,7 +399,7 @@ Qt／Light 的原调试会话与执行集合详情在采集结束后仍保留最
 
 自动转移监控在登记范围首次产生真实执行停点时，会在原 owner 放行前提取该范围的内存载荷。调用原集合的内存快照能力，将实际范围写入同 sample 的 `raw-memory`，不再按固定64页拆段；`transferHandoff.memoryPayloads` 保存范围、强实例、对应 `raw-native` 停点坐标、各内存段 ordinal/hash、实际读取字节和失败状态。该结果仅表示执行范围内实际读得的字节，不表示已经识别为 shellcode。部分读取、读取失败、取消及归档失败均保留真实状态，并进入采样不完整回执；原 owner 继续按原恢复责任收尾。已有内存读回与导出入口可使用目录中各段 ordinal，不将多段自动合并为一个无来源文件。
 
-映像写事务和转换后的执行绑定分别保留来源：`breakpoint.imageWrite` 继续返回原写观察，CLI 切换到执行模式（页写模式为 `false`）也不删除该只读事实。转换回执保留原停止组及写事务来源；转换本身不产生执行证据，同一 Held 中转换前的写后 TF 不能据此投影为新的执行命中。Qt 最近写事务与最近执行停点独立保留。可用的只读条件字段及 Unknown 规则见[原生映像写入条件](BehaviorAnalysis原生写入条件.md)；映像页写模式的自动 `--condition` 仍不支持，字段接线不表示已开放条件自动继续。上述源码能力尚待本轮必要构建与完整实链覆盖。
+映像写事务和转换后的执行绑定分别保留来源：`breakpoint.imageWrite` 继续返回原写观察，CLI 切换到执行模式（页写模式为 `false`）也不删除该只读事实。转换回执保留原停止组及写事务来源；转换本身不产生执行证据，同一 Held 中转换前的写后 TF 不能据此投影为新的执行命中。Qt 最近写事务与最近执行停点独立保留。可用的只读条件字段及 Unknown 规则见原生映像写入条件；映像页写模式的自动 `--condition` 仍不支持，字段接线不表示已开放条件自动继续。上述源码能力尚待本轮必要构建与完整实链覆盖。
 
 精确映像入口转换后的首次真实执行停点同样复用该通道，范围为入口所在页与绑定时冻结映像区域的交集，不自动扩到整个模块。`policy=first-execution-stop-per-image-binding`、`rangeOrigin=image-entry-page-within-bound-region` 和 `imageBindingRevision` 说明原owner的映像绑定来源；原私有NX范围仍为 `first-execution-stop-per-registered-range`。`contentObservation=execution-stop-snapshot` 明确字节采于停点，不代表写API缓冲区或写入时的完整内容。`WriteProcessMemory`／`NtWriteVirtualMemory` 的原包另存调用、请求及可读的完成范围等事实；当前没有逐次保存全部写入缓冲区，未触发执行停点的写入及被覆盖的中间版本不由该策略保留。
 
@@ -465,9 +465,9 @@ API 栈变量的 `count` 表示实际保存的帧地址数；`depth` 仅在预�
 
 规则目录、合作采集和 JSONL 跟随的规则回执另有 `sourceSha256`，对应本轮实际解析的文件原始字节。采集计划保存 `ruleSourceSha256`，后续各段沿用同一冻结计划。`replay-api-rules` 返回当前 `sourceSha256`、归档中的 `recordedSourceSha256` 和 `matchesRecordedRules`；相同版本名但内容改变时匹配值为 `false`，旧档没有摘要时后两者为 `null`。规则加载失败时摘要为空，不中止独立的原包归档；文件修改仅影响下一轮加载。
 
-`api-rule-catalog --json` 不需要项目。程序从自身目录下的 `profiles/behavior_analysis_api_rules.json` 加载规则，`profiles` 分别列出 `grouped` 和 `by-category` 的分类预置，`behaviorRules` 列出共用的附加释义，`sandboxRules` 保留六条兼容转换的 `api.call` 分支。`sandboxOriginalRules` 的 `title/titleZh/summary/summaryZh` 使用产品显示文案，`originalRule` 保留601条来源原声明、原名称和原释义，来源身份及逐条准备诊断同时保留。可选 `sandboxOriginalRules.displayText` 按来源原ID覆盖这四项显示文本，不参与条件求值；未知ID或缺少任一非空文本使校验失败。原条件及来源 `fileSha256` 保持，整个配置的 `sourceSha256` 随文案变化。原条件不逐条翻译，同一来源原ID由原文引擎优先。目录同时给出 `expressionProfile`、兼容字段名列表 `fields` 及字段类型、来源、缺值质量的 `typedFields`。缺失、超限、JSON损坏、版本不符或表达式字段不匹配时返回 `rule-profile-unavailable`，不使用替代规则。声明可装载不代表输入齐全：API、ETW和网络只提交同记录已采字段，未采字段、不支持语法和预算耗尽保持Unknown，只有确定True进入 `behaviors`。数值边界保留JSON十进制token，不改为字符串或舍入整数。旧[转换支持目录](behavior-analysis-planning/sandbox-rule-support.json)仅描述六条兼容转换，不代表原文引擎的新支持范围；字段及限制见[规则模块说明](../KswordCLI/BehaviorAnalysis/Rules/README.md)。
+`api-rule-catalog --json` 不需要项目。程序从自身目录下的 `profiles/behavior_analysis_api_rules.json` 加载规则，`profiles` 分别列出 `grouped` 和 `by-category` 的分类预置，`behaviorRules` 列出共用的附加释义，`sandboxRules` 保留六条兼容转换的 `api.call` 分支。`sandboxOriginalRules` 的 `title/titleZh/summary/summaryZh` 使用产品显示文案，`originalRule` 保留601条来源原声明、原名称和原释义，来源身份及逐条准备诊断同时保留。可选 `sandboxOriginalRules.displayText` 按来源原ID覆盖这四项显示文本，不参与条件求值；未知ID或缺少任一非空文本使校验失败。原条件及来源 `fileSha256` 保持，整个配置的 `sourceSha256` 随文案变化。原条件不逐条翻译，同一来源原ID由原文引擎优先。目录同时给出 `expressionProfile`、兼容字段名列表 `fields` 及字段类型、来源、缺值质量的 `typedFields`。缺失、超限、JSON损坏、版本不符或表达式字段不匹配时返回 `rule-profile-unavailable`，不使用替代规则。声明可装载不代表输入齐全：API、ETW和网络只提交同记录已采字段，未采字段、不支持语法和预算耗尽保持Unknown，只有确定True进入 `behaviors`。数值边界保留JSON十进制token，不改为字符串或舍入整数。旧转换支持目录仅描述六条兼容转换，不代表原文引擎的新支持范围；字段及限制见[规则模块说明](../KswordCLI/BehaviorAnalysis/Rules/README.md)。
 
-来源旁包另由目录的 `sourceRules` 返回完整准备目录、包 SHA、`loadError` 及 `inventoryUnsupportedRules`，后者是未转换库存，不算每个事件的求值失败。Sigma 仅接真实已核验 `process.start / ksword-etw-v1`；API 创建请求不代替它。`analyze memory read` 的 `sourceRuleAnalysis` 与 Qt 历史内存技术报告共用自有 YARA IR 内容判断，仅分析实际选中且完整的归档范围，缺页、预算和取消保持 Unknown；内容命中不表示执行。缓存每次读取两份文件原字节，旁包变化不会复用旧成功。详见[来源规则接入](BehaviorAnalysis来源规则接入.md)。
+来源旁包另由目录的 `sourceRules` 返回完整准备目录、包 SHA、`loadError` 及 `inventoryUnsupportedRules`，后者是未转换库存，不算每个事件的求值失败。Sigma 仅接真实已核验 `process.start / ksword-etw-v1`；API 创建请求不代替它。`analyze memory read` 的 `sourceRuleAnalysis` 与 Qt 历史内存技术报告共用自有 YARA IR 内容判断，仅分析实际选中且完整的归档范围，缺页、预算和取消保持 Unknown；内容命中不表示执行。缓存每次读取两份文件原字节，旁包变化不会复用旧成功。详见来源规则接入。
 
 v4 规则按 `all-known-true` 求值：`matches[].behaviors`、原包 `rows[].rule.behaviors`、采集进度和终态 `rules.latest.behaviors`／`rules.recentBehaviors[].behaviors` 保留同一原包的全部确定真命中，旧 `behavior` 继续保存首条兼容摘要。每条导入命中的 `source` 给出 `id/version/ruleId/fileSha256/scope`，并保留原摘要和支持／未支持事件范围等来源元数据。现有 `behaviorMatches` 仍按带行为的原包行计数，最近32行窗口内部的规则命中不另行裁剪。`sandbox.api/operation/operationName` 为本次 Strong 业务返回的精确导出名 ASCII 小写，`sandbox.details` 为截断质量前缀，缺失或不完整条件保持 Unknown；不跨事件补字段，也不由规则标题推断注入、规避、执行或样本归属。系统 ETW 未支持，自有 Agent 生命周期不替代它。
 
@@ -503,17 +503,17 @@ v4 规则按 `all-known-true` 求值：`matches[].behaviors`、原包 `rows[].ru
 
 已有进程的私有地址及模块执行入口：
 
-多实例执行集合的正式命令、站点格式和完整成员票据见[执行断点集合](cli/behavior-analysis-execution-group.md)。AAIM1 内存生命周期的只读范围目录、分页和显式草稿见[私有执行范围候选](cli/behavior-analysis-execution-candidates.md)。
+多实例执行集合的正式命令、站点格式和完整成员票据见执行断点集合。AAIM1 内存生命周期的只读范围目录、分页和显式草稿见私有执行范围候选。
 
 集合 `--sites` 的 `schemaVersion:1` 站点对象新增可选 JSON 布尔值 `imageWritePages`。例如 `{"schemaVersion":1,"sites":[{"pid":7440,"creationFileTime":"134085245678901237","address":"140698833653760","rangeBytes":"4096","imageWritePages":true}]}`（全部实例及地址须替换为真实输入）。`true` 只允许 `address/rangeBytes` 整页范围：两者为规范正十进制字符串，起点和非零长度均须4096对齐且不溢出，与 `module/rva/exactExport/imageSha256/definitionId` 互斥；原成员owner核验实际 `MEM_IMAGE` RW／RWX页。地址站点省略该字段或为 `false` 时保持原私有单地址DR0／NX范围语义。Start和 `members-append`／`control.members.append` 共用 `ReadSites`，追加仍沿原采样及原成员身份，不新增命令。
 
-集合映像页写前／写后事实可用原 `execution-save` 手动保存，或开启原 `--auto-save-execution` 后在原查询／步进回读时自动保存；两路复用原owner、原journal和同一 `raw-native` writer，严格写为 `native-image-write-v1`，不冒充执行进入或用户指令完成。要保留两阶段，先保存写前，再推进并保存新完成Held；两个event／stop独立，同owner写事务sequence关联，不补造错过的事件或未知字节。已支持单内存目标1／2／4／8字节MOV、整数读改写、交换及1字节SETcc；未知指令保持停止，真实TF完成并重新设防后新Held，再Continue才运行，写前不可Out。不覆盖任意指令、COW或目标改保护协调，不保证跨核无窗口期。完整schema及归档语义见[执行断点集合](cli/behavior-analysis-execution-group.md)；本批仅同步产品说明，控制在途构建不追建。
+集合映像页写前／写后事实可用原 `execution-save` 手动保存，或开启原 `--auto-save-execution` 后在原查询／步进回读时自动保存；两路复用原owner、原journal和同一 `raw-native` writer，严格写为 `native-image-write-v1`，不冒充执行进入或用户指令完成。要保留两阶段，先保存写前，再推进并保存新完成Held；两个event／stop独立，同owner写事务sequence关联，不补造错过的事件或未知字节。已支持单内存目标1／2／4／8字节MOV、整数读改写、交换及1字节SETcc；未知指令保持停止，真实TF完成并重新设防后新Held，再Continue才运行，写前不可Out。不覆盖任意指令、COW或目标改保护协调，不保证跨核无窗口期。完整schema及归档语义见执行断点集合；本批仅同步产品说明，控制在途构建不追建。
 
 集合成员报告的 `control.breakpoint.imageWritePages` 给出原owner实际映像页写模式，`control.breakpoint.imageWrite` 保留原写前／写后观察，不作为执行观察。完整 `stopToken.breakpoint` 携带 `imageWritePages`、可空的完整 `imageWrite`、`explicitImageAddress`、`imageBindingRevision` 和 `imageEntryBytes`（最多16项的JSON UInt字节数组），保留映像转换后的真实绑定基线，供Continue／Save核对。`imageWrite` 原样往返事务序号、指令／故障／写入地址、实际线程TID／创建时间、before／after字节、推进支持、完成状态及解码错误；集合逐字段比较当前owner观察，并保留事件、责任、停止组、修订与冻结线程强身份核验。写后Follow-image把绑定改为执行用途时，原已完成写观察仍属于同一个Held事件，后续须用新绑定票据Continue；只有另一次真实执行命中才形成执行证据。REPL应复制当前回执的完整新 `replToken`，JSONL应携带当前完整新停止票据。旧形状仍可解析，但不补造缺失写观察或绑定基线，对需要这些字段的映像停点仍拒绝；可解析不等于可控制，不把旧令牌迁移到新绑定。字段同步不代表新增运行通过结论。
 
 执行集合的模块站点尚未加载时，原成员 owner 可等待首次加载。`control.breakpoint.waitingForModule=true` 与 `installing` 表示尚无该站点执行覆盖；实际 `LOAD_DLL` 到达后完成精确路径、PE 位置、可选事件文件散列及现存线程登记才 Armed。关闭取消等待，已激活模块卸载后清退，不自动重绑；单目标入口默认行为保持。三端共用核心，本扩展源码待验。
 
-保存的断点定义可带 `condition:{"expressionProfile":"predicate-expr-v3","source":"stop.tid != 0u64"}`。通过原 `project.save` 完整settings提交后，单目标 `--definition` 和集合 `definitionId` 从本轮采样冻结配置准备条件；省略手填继承，非空须与冻结原文相同，冲突或无效规则在附加前拒绝。无条件定义省略该字段，旧五字段形状保持。详见[项目断点定义](behavior-analysis-planning/project-breakpoint-definitions.md)。
+保存的断点定义可带 `condition:{"expressionProfile":"predicate-expr-v3","source":"stop.tid != 0u64"}`。通过原 `project.save` 完整settings提交后，单目标 `--definition` 和集合 `definitionId` 从本轮采样冻结配置准备条件；省略手填继承，非空须与冻结原文相同，冲突或无效规则在附加前拒绝。无条件定义省略该字段，旧五字段形状保持。详见项目断点定义。
 
 活执行集合新增 `members-append execution/N SITES_PATH confirm COLLECTION_ID`／JSONL `control.members.append`。JSONL携带当前session、`params:{sites:PATH,confirm:true}` 与 `expected:{collectionId}`；新文件使用原站点schema，无固定成员额度，同一采样内保留原成员、停点和writer，同一PID只能登记一次。新成员附加部分失败逐项保留，不替换已有PID或自动接纳后代；原128条重放流水也覆盖本命令。Qt／Light对应“追加表单目标到本轮集合”，详见上述专项文档。
 
@@ -551,7 +551,7 @@ Qt／Light沿原归档后台读任务保存最近128条完整入口请求，独�
 
 执行集合也支持单成员 `control.execution.range.add`：`params:{address,bytes}` 用规范正十进制字符串，`expected:{collectionId,stops:[完整当前NX停点票据]}`。REPL为 `execution-range-add execution/N ADDRESS BYTES TOKENHEX`。它沿原成员owner追加明确整页范围，保留原停点和初始站点，无固定总页数额度，不继续目标；ManualPause允许追加。对齐、地址溢出、实际分配及系统资源失败分别检查。`canAddRange`、实际 `executionRanges` 和独立 `executionRange` 回执分列。该新增入口尚未实测。
 
-集合单成员另可使用 REPL `rearm execution/N TOKENHEX`／JSONL `control.execution.rearm`（`params:{}`），以及 `follow-image execution/N ADDRESS TOKENHEX`／`control.execution.follow-image`（`params:{address:"规范正十进制uint64字符串"}`）。两者携带当前hello的session、递增 `execution/N` 和 `expected:{collectionId,stops:[唯一完整当前Held stopToken]}`，REPL复制完整当前 `replToken`；不接受裸PID、旧绑定或混合操作用的 `expected.sessions`。Rearm沿原owner恢复已有私有NX页保护，仍保持Held；Follow-image沿同一个Held成员owner转换到用户明确选择的可执行MEM_IMAGE精确地址，真实映射、线程、第二活动site和回滚仍由原owner核验。`imageWritePages` 是写监控，不能冒充NX或精确映像执行。两者均不Continue／Step、不求同伴条件、不自动保存原事件；转换不改变原写入观察的含义，后续另行Continue并真实命中才形成执行停点。使用回执中的新完整票据及映像绑定基线提交后续动作；同ID只重放原结果，拒绝和清退保持原语义。完整例子见[执行断点集合](cli/behavior-analysis-execution-group.md)，本次仅源码接线，未新增运行结论。
+集合单成员另可使用 REPL `rearm execution/N TOKENHEX`／JSONL `control.execution.rearm`（`params:{}`），以及 `follow-image execution/N ADDRESS TOKENHEX`／`control.execution.follow-image`（`params:{address:"规范正十进制uint64字符串"}`）。两者携带当前hello的session、递增 `execution/N` 和 `expected:{collectionId,stops:[唯一完整当前Held stopToken]}`，REPL复制完整当前 `replToken`；不接受裸PID、旧绑定或混合操作用的 `expected.sessions`。Rearm沿原owner恢复已有私有NX页保护，仍保持Held；Follow-image沿同一个Held成员owner转换到用户明确选择的可执行MEM_IMAGE精确地址，真实映射、线程、第二活动site和回滚仍由原owner核验。`imageWritePages` 是写监控，不能冒充NX或精确映像执行。两者均不Continue／Step、不求同伴条件、不自动保存原事件；转换不改变原写入观察的含义，后续另行Continue并真实命中才形成执行停点。使用回执中的新完整票据及映像绑定基线提交后续动作；同ID只重放原结果，拒绝和清退保持原语义。完整例子见执行断点集合，本次仅源码接线，未新增运行结论。
 
 执行集合另支持 `pause execution/N all|selected TOKENHEX[,TOKENHEX...]`／JSONL `control.pause`：在各成员原执行 owner 内主动暂停，冻结完整 `pauseToken`，全部预核对后逐项提交；独立保留暂停回执。精确 `ManualPause` Held 可继续，本批拒绝步进，不能以创建执行绑定冒充主动暂停。参数及完整包络见上述执行集合文档。
 
@@ -721,7 +721,7 @@ JSONL 复用活会话包络，变更须携带 `hello.session`。`control.pause` 
 
 暂停和继续共享严格递增的 `requestId:"group/N"`；首个可用 ID 为 `group/1`，保留最近 128 个操作票据。格式合法并到达组层准入的 Pause／Continue 请求，即使因旧令牌、目标不符或状态不允许而拒绝，也固定原请求内容并占用 ID；纠正参数必须使用更大的新 `group/N`。相同 ID、相同动作及同顺序内容返回 `duplicate` 和原始 `operation`，同 ID 换内容返回 `conflict`，窗口外重放不会重新执行。`operation.ledgerResult`、`operation.stage`、`operation.win32Error` 保留首次准入结论，独立于顶层本次重放结论和当前集合状态。`members` 为本次独立回读，`operation.outcomes` 为原始不可变成员回执，两者可以不同；查询不产生动作票据。`control.recover` 用普通独立包络 ID、`params:{"requestId":"group/N"}` 指定原继续票据，不提交新停止令牌或新继续 ID；原 Continue 若被准入拒绝，Recover 返回原拒绝票据和 `readback-required`，不执行恢复。`control.query` 和 `controller.shutdown`／`control.close` 的 `params` 为空对象，无 `expected`。
 
-部分失败保留成功成员的持有状态和失败回执。Continue 在释放任何成员前核验全部所选令牌，旧令牌不会释放新代次。普通暂停的继续会恢复并脱离；下一次暂停使用新的原生所有者和令牌。显式关闭先停止新动作准入，只有 `clean:true` 才输出最终结束回执；未决时保留原会话，只接受查询、按原继续 ID 恢复或再次关闭。EOF、取消或输出断开同样先清退，未决责任仍保留原所有者和项目租约；输入仍可用时继续处理 Query／Recover／Close，实际 EOF 后不凭空建立新输入或所有者。不凭旧会话 ID 在新 CLI 中接管，不承诺所有者死亡恢复。实际验收范围见[进程集合 CLI 回执](behavior-analysis-planning/process-group-cli.md)，本批项目绑定与显式保存仅源码接入、待验，不扩展原回执范围。
+部分失败保留成功成员的持有状态和失败回执。Continue 在释放任何成员前核验全部所选令牌，旧令牌不会释放新代次。普通暂停的继续会恢复并脱离；下一次暂停使用新的原生所有者和令牌。显式关闭先停止新动作准入，只有 `clean:true` 才输出最终结束回执；未决时保留原会话，只接受查询、按原继续 ID 恢复或再次关闭。EOF、取消或输出断开同样先清退，未决责任仍保留原所有者和项目租约；输入仍可用时继续处理 Query／Recover／Close，实际 EOF 后不凭空建立新输入或所有者。不凭旧会话 ID 在新 CLI 中接管，不承诺所有者死亡恢复。实际验收范围见进程集合 CLI 回执，本批项目绑定与显式保存仅源码接入、待验，不扩展原回执范围。
 
 集合活会话提供显式目标网络控制：REPL 为 `network-disconnect PID:CREATION REVISION`／`network-restore PID:CREATION REVISION`；JSONL 为 `control.network.disconnect`／`control.network.restore`，请求携带当前 `hello.session`，使用普通非 `group/` 请求 ID，不接受 `expected`。参数仅为 `{"target":{"pid":1234,"creationFileTime":"134000000000000000"},"revision":"1"}`，`revision` 必须复制最近的 `control.networkIsolation.revision`（变更响应则直接读取 `result.revision`）。目标只能是本会话已经核验、固定的真实实例；每次到达变更准入的请求消耗当前修订，旧请求不能在恢复后重新断开。启动和登记不自动断网，网络控制不影响原调试停点或采集。
 
@@ -861,7 +861,7 @@ R3 账本为首次停止、一次新的清退重试、关闭采样和关闭项�
 
 `settings` 包含 `title` 和 `notes`。标题为 1–1024 个 UTF-8 字节。备注最多 64 KiB，可以为空，允许制表符和 LF。项目、修订及采样身份使用规范小写 UUID。`project.save` 与 `sample.create` 在写入前核对项目身份和已保存修订。身份不符返回 `project-id-mismatch`，修订过期返回 `stale-revision`。只读打开后写入返回 `project-read-only`。关闭当前项目、重新打开后使用新请求 ID 查询新快照。
 
-`project.save` 可在完整 `settings` 中携带 `breakpointDefinitions`。字段最多 64 条，显式 `[]` 表示清空。已有定义携带 `project status` 返回的 ID 和逐项修订，新增项携带 `"breakpointDefinitionId":""` 和 `"definitionRevision":"0"`。项目写入器为新项分配 ID，保存后通过 `result.settings` 返回已提交定义。升级后的项目每次保存都要提供完整定义集合。历史采样通过 `frozenSettings` 返回创建时采用的版本。定义在项目中保存声明式配置意图。 [定义字段与约束](behavior-analysis-planning/project-breakpoint-definitions.md)
+`project.save` 可在完整 `settings` 中携带 `breakpointDefinitions`。字段最多 64 条，显式 `[]` 表示清空。已有定义携带 `project status` 返回的 ID 和逐项修订，新增项携带 `"breakpointDefinitionId":""` 和 `"definitionRevision":"0"`。项目写入器为新项分配 ID，保存后通过 `result.settings` 返回已提交定义。升级后的项目每次保存都要提供完整定义集合。历史采样通过 `frozenSettings` 返回创建时采用的版本。定义在项目中保存声明式配置意图。 定义字段与约束
 
 REPL 的完整配置写法使用 `project status` 返回的 `revisionId`。把整个 JSON 对象放入一个双引号参数，内部双引号按 REPL 规则写两次。以下示例提交空定义集合，执行前把修订 UUID 换成所选项目的基准修订。
 
@@ -1544,10 +1544,10 @@ Detailed semantics: CLI-ETW内核归属.md
 
 `analyze execution correlate` adds `destinationEntryWitness` to thread-create/APC/context candidates, and the existing shared source projection exposes the same object. `entryReached` and `instructionCompleted` describe separate native observation phases. `overlapBytes` is the intersection with the API-reported actual write range, not a byte-equality result. Legacy AAIP1 has no write payload. Optional AWC1 preserves up to 12 actual post-write target RPM bytes, transferred count, immediate error and read-completion QPC/frequency on the original handle. The separate `apiWriteByteComparison` requires original write/control/session, strong process/thread and frozen machine/boot clock agreement, then compares only actual returned byte intersections. Overlapping writes, Free, Unmap, target exit and capture loss withdraw later eligibility while retaining original history. Unordered boundaries remain explicit. Byte equality does not verify content/mapping continuity, CPU fetch bytes, instruction completion or source authentication. Existing command paths and arguments are unchanged; built-in correlate help describes these outputs.
 
-Machine schemas: `schemas/behavior_analysis/native-execution-entry-read-v1.schema.json` and `schemas/behavior_analysis/native-destination-entry-witness-v1.schema.json`. Scope, pending live acceptance and the two new isolated validation modes are documented in [native destination entry](cli/behavior-analysis-native-destination-entry.md). GUI migration remains paused until all three required CLI goals pass.
+Machine schemas: `schemas/behavior_analysis/native-execution-entry-read-v1.schema.json` and `schemas/behavior_analysis/native-destination-entry-witness-v1.schema.json`. Scope, pending live acceptance and the two new isolated validation modes are documented in native destination entry. GUI migration remains paused until all three required CLI goals pass.
 `analyze execution read`, `history` and `correlate` also expose `destinationStoreByteComparison`, computed during the same strict native-prefix pass from already derived completed native-store after bytes and the later held-entry RPM prefix. It retains original store/entry coordinates and strong identities, real match/mismatch counts, coverage, failed-read status and a superseding store ordinal. Different owner/process generations do not match; later overlapping stores withdraw the older candidate without deleting prior historical comparisons. This native-store comparison is a separate source from an API MemoryWrite report and certifies neither continuous content versions nor CPU fetch-time bytes. The existing shared candidate projection uses the same immutable success snapshot; cancellation or a bad chain publishes no partial result. `analyze execution entry` provides the entry witness without inventing a preceding write.
 
-The additional machine schema is `schemas/behavior_analysis/native-destination-store-comparison-v1.schema.json`. Current user order is code first: no tests, AST, builds, live runs or executor dispatch until all code batches are ready for combined validation. [Source handoff](cli/behavior-analysis-native-destination-entry.md) records ownership and outstanding acceptance boundaries.
+The additional machine schema is `schemas/behavior_analysis/native-destination-store-comparison-v1.schema.json`. Current user order is code first: no tests, AST, builds, live runs or executor dispatch until all code batches are ready for combined validation. Source handoff records ownership and outstanding acceptance boundaries.
 ### CLI 只读规则历史快照
 
 沿现有 `analyze session --input jsonl --output jsonl --backend offline` 的 `archive.inspect` 方法，新增可选视图 `rule-history`。必须先以 `project.open access=read-only` 打开项目，不创建配置或改变原档。
@@ -1777,52 +1777,52 @@ ISA `InstructionUnsupported` 不抹除已有可比字节差异；该语义仍为
 
 `analyze breakpoint session` 新增 `--stack-watch-id`、`--stack-watch-expected`、`--stack-watch-lease-ms`、`--stack-watch-rsp-min`、`--stack-watch-rsp-max`，以及可选成对的 `--stack-watch-object-base`／`--stack-watch-object-bytes`；须结合已有强进程／线程创建身份、`--address`、`--watch-write-bytes` 和 `--project` 显式登记。会话通过 `control.stack-watch.query`／`save`／`end` 查询、保存或按原 leaseId 结束，REPL 对应 `stack-watch-status`／`stack-watch-save`／`stack-watch-end LEASE_UUID`。
 
-范围仅为事前声明的 1／2／4／8 字节栈地址及有限观察租约。普通 Continue 保留物理关注，真实写后读取与 expected 比较形成三值约束；对象语义寿命、实际写指令范围、其它线程覆盖和真实溢出保持 Unknown。历史沿正式 `analyze execution read/history` 读取 `native-selected-stack-watch-v1`，不从旧档补造声明或授予控制权。完整参数、JSONL、清退和证据边界见 [CLI 显式选定栈地址有限监测补充](CLI-selected-stack-watch-append.md)。
+范围仅为事前声明的 1／2／4／8 字节栈地址及有限观察租约。普通 Continue 保留物理关注，真实写后读取与 expected 比较形成三值约束；对象语义寿命、实际写指令范围、其它线程覆盖和真实溢出保持 Unknown。历史沿正式 `analyze execution read/history` 读取 `native-selected-stack-watch-v1`，不从旧档补造声明或授予控制权。完整参数、JSONL、清退和证据边界见 CLI 显式选定栈地址有限监测补充。
 
 ### 选定栈监测的恢复与精确 ACK 回执
 
-原 `control.stack-watch.query/save/end` 与 `controller.shutdown` 返回新增 `selectedStackEvidence`、`pendingSelectedStackEvidence` 和证据归档状态；正式历史新增 `native-selected-stack-evidence-v1`，区分原恢复操作、精确 ACK 与后续清退完成事实。实际恢复前值、提交值、可选回读、同伴自有暂停责任和 ACK 原档坐标分别保真；缺失回读保持 Unknown，退役档的历史 `recoveryPending` 不回写。字段、JSONL 路径及覆盖边界见 [选定栈监测恢复与精确 ACK 回执补充](CLI-selected-stack-recovery-append.md)。本增量尚未完成构建与运行验证，原正常生命周期通过不代表新增回执已通过。
+原 `control.stack-watch.query/save/end` 与 `controller.shutdown` 返回新增 `selectedStackEvidence`、`pendingSelectedStackEvidence` 和证据归档状态；正式历史新增 `native-selected-stack-evidence-v1`，区分原恢复操作、精确 ACK 与后续清退完成事实。实际恢复前值、提交值、可选回读、同伴自有暂停责任和 ACK 原档坐标分别保真；缺失回读保持 Unknown，退役档的历史 `recoveryPending` 不回写。字段、JSONL 路径及覆盖边界见 选定栈监测恢复与精确 ACK 回执补充。本增量尚未完成构建与运行验证，原正常生命周期通过不代表新增回执已通过。
 
 ### 内核线程v3只观察采集与严格读回
 
-新增 `analyze thread-notify capture/read` 入口。capture 仅借用原已运行的 v3 来源，不启动或停止服务、monitor，不接入 Handoff，也不授予目的执行资格；read 对正式 `raw-thread-notify` 档案执行独立严格读回。详细命令、输出路径与覆盖边界见 [内核线程v3只观察CLI补充](CLI-kernel-thread-source-append.md)。当前仅源码交付，尚待构建与运行验证。
+新增 `analyze thread-notify capture/read` 入口。capture 仅借用原已运行的 v3 来源，不启动或停止服务、monitor，不接入 Handoff，也不授予目的执行资格；read 对正式 `raw-thread-notify` 档案执行独立严格读回。详细命令、输出路径与覆盖边界见 内核线程v3只观察CLI补充。当前仅源码交付，尚待构建与运行验证。
 
 
 ## 提前接管目标的新线程执行边界（源码差额，待构建运行）
 
-`native-debug-thread-entry-v2` 携带实际已建立调试关系回执；只有精确附加完成事件实际 Continue 成功后才有资格。附加补发 CREATE、v3 来源通知及通用 Armed 不授予新线程出生屏障。v1 仍可读取，不补 live 资格；独立执行尝试及指令完成仍须各自证据。详情见 [提前接管线程边界补充](CLI-preestablished-thread-boundary-append.md)。本次仅源码释放，尚待构建与运行；没有新增正式命令或 help 变化。
+`native-debug-thread-entry-v2` 携带实际已建立调试关系回执；只有精确附加完成事件实际 Continue 成功后才有资格。附加补发 CREATE、v3 来源通知及通用 Armed 不授予新线程出生屏障。v1 仍可读取，不补 live 资格；独立执行尝试及指令完成仍须各自证据。详情见 提前接管线程边界补充。本次仅源码释放，尚待构建与运行；没有新增正式命令或 help 变化。
 
 
 ## CREATE 实际 Continue 后置证据（源码差额，待验证）
 
-新增 `native-debug-thread-continue-v1` 保存 CREATE 实际 Continue 的后置证据，引用原 v2 来源及原 owner 强对象、事件和 group-stop；原 v2 档不回改，旧档缺项保持 Unknown。事实失败与原恢复债分别保留，独立执行仍须自身证据。命令不变，本次仅源码释放，尚待构建与运行验证。详情见 [CREATE Continue 回执补充](CLI-create-thread-continue-receipt-append.md)。
+新增 `native-debug-thread-continue-v1` 保存 CREATE 实际 Continue 的后置证据，引用原 v2 来源及原 owner 强对象、事件和 group-stop；原 v2 档不回改，旧档缺项保持 Unknown。事实失败与原恢复债分别保留，独立执行仍须自身证据。命令不变，本次仅源码释放，尚待构建与运行验证。详情见 CREATE Continue 回执补充。
 
 
 ## 映像 NX 载荷范围选择修因（待验证）
 
-映像 NX 提取按本次命中的原目录项及其修订选择范围；目录追加后，旧命中仍取旧修订，不借用最新目录。原单点 DR 和私有映射范围不扩大，driver 缺失仍保留 partial。详情见 [提前接管边界 partial 原因与范围修因](CLI-preestablished-boundary-partial-root-cause.md)。本次仅源码释放，尚待范围纯值差额及 CLI 增量验证；不重采现场，没有新增正式命令或 help 变化。
+映像 NX 提取按本次命中的原目录项及其修订选择范围；目录追加后，旧命中仍取旧修订，不借用最新目录。原单点 DR 和私有映射范围不扩大，driver 缺失仍保留 partial。详情见 提前接管边界 partial 原因与范围修因。本次仅源码释放，尚待范围纯值差额及 CLI 增量验证；不重采现场，没有新增正式命令或 help 变化。
 
 
 ## 直接附加的异常前序与线程观察接续（待构建运行）
 
-显式 Process 无地址附加沿原强线程成功 Continue 回执关联后续异常前序；auto-transfer 对已认证、已归档普通跨进程线程操作的成功返回，按双强目标接续原线程观察。附加后观察不证明附加前执行或栈破坏。详情见 [直接附加异常前序](../tools/behavior_analysis_validation/native_stack_attach_closure/README.md) 与 [迁移附加观察接续](../tools/behavior_analysis_validation/native_migration_attach_closure/README.md)。本批仅源码冻结，NOT_BUILT / NOT_RUN；没有新增正式命令或 help 变化。
+显式 Process 无地址附加沿原强线程成功 Continue 回执关联后续异常前序；auto-transfer 对已认证、已归档普通跨进程线程操作的成功返回，按双强目标接续原线程观察。附加后观察不证明附加前执行或栈破坏。详情见 直接附加异常前序 与 迁移附加观察接续。本批仅源码冻结，NOT_BUILT / NOT_RUN；没有新增正式命令或 help 变化。
 
 
 ## 普通 Process 附加的初始映像完整性扫描（待合批验证）
 
-普通 Process 附加默认在原根身份核验后、Agent 配置发布前进行一次初始扫描；与独立 `image-scan-live` 复用同一主体，覆盖已加载映像及可执行分配，沿原 mapper、raw-memory 与文件参考保存结果。扫描为非原子、非持续观察，不证明精确写者或扫描间隙中的变化。完整报告由 CLI 输出，历史通过 `imageIntegrity-index` 字段定位，避免把整幅报告塞入单条索引记录。详情见 [直接附加映像完整性补充](CLI-direct-attach-image-integrity-append.md)。本次合批尚无构建或现场结论。
+普通 Process 附加默认在原根身份核验后、Agent 配置发布前进行一次初始扫描；与独立 `image-scan-live` 复用同一主体，覆盖已加载映像及可执行分配，沿原 mapper、raw-memory 与文件参考保存结果。扫描为非原子、非持续观察，不证明精确写者或扫描间隙中的变化。完整报告由 CLI 输出，历史通过 `imageIntegrity-index` 字段定位，避免把整幅报告塞入单条索引记录。详情见 直接附加映像完整性补充。本次合批尚无构建或现场结论。
 
-附加后的默认映像快照、变化历史及 analyze memory image-follow 用法见 [CLI-process-image-follow-append.md](CLI-process-image-follow-append.md)。
+附加后的默认映像快照、变化历史及 analyze memory image-follow 用法见 CLI-process-image-follow-append.md。
 
 ## 既有线程停止／恢复追踪后的普通返回观察（源码差额，待构建运行）
 
-`--auto-transfer` 对已认证并正式归档的跨进程 APC、Context、Resume 等成功返回，仍沿原双强目标线程观察链推进。若该线程先前成功的 API 观察已因停止追踪正常撤权、责任全部清退，而同一兼容共享原生 owner 仍活动，恢复追踪后的新原包坐标可建立新的观察 job；旧坐标保持幂等，旧 job 和原首错不改写。失败 job、清退未结、线程退出、owner 已清退／替换及不兼容线程绑定均不自动重试或扩围。来源与目的线程均按原包时间核停止区间，停止／恢复前的旧尾包不能趁范围重开补授资格。新 job 重新核双强对象、Agent 范围 Applied 与 owner Ready，只从新的授权时刻观察；不补录停止期间或附加前执行，不证明 APC 投递、Context 应用、目的取指或执行前屏障。详细接线见 [已有线程迁移观察覆盖闭包](../tools/behavior_analysis_validation/native_existing_thread_transfer_closure/README.md)。本批 NOT_AST / NOT_BUILD / NOT_RUN；暂无新现场结论。
+`--auto-transfer` 对已认证并正式归档的跨进程 APC、Context、Resume 等成功返回，仍沿原双强目标线程观察链推进。若该线程先前成功的 API 观察已因停止追踪正常撤权、责任全部清退，而同一兼容共享原生 owner 仍活动，恢复追踪后的新原包坐标可建立新的观察 job；旧坐标保持幂等，旧 job 和原首错不改写。失败 job、清退未结、线程退出、owner 已清退／替换及不兼容线程绑定均不自动重试或扩围。来源与目的线程均按原包时间核停止区间，停止／恢复前的旧尾包不能趁范围重开补授资格。新 job 重新核双强对象、Agent 范围 Applied 与 owner Ready，只从新的授权时刻观察；不补录停止期间或附加前执行，不证明 APC 投递、Context 应用、目的取指或执行前屏障。详细接线见 已有线程迁移观察覆盖闭包。本批 NOT_AST / NOT_BUILD / NOT_RUN；暂无新现场结论。
 
 ## 短寿命来源返回的目的观察接续
 
 `analyze api-evidence attach --auto-transfer` 接受原 Hook 的成功跨进程线程创建、APC、Context 或 Resume 返回时，若原包具备完整且稳定的目标进程／线程双创建身份，根来源和递归来源都会在原采集 worker 上立即提交当前 API 批次。仍须原 writer 刷盘、逐字节严格回读及发布检查点，之后才按真实包坐标排入原目的线程观察 job。该提交边界避免已接收返回继续滞留普通 1000ms／256包批次，直到来源先退出、来源认证关闭才错过目的观察入队。
 
-此处不重开已退休来源、不回填来源会话或身份，不改变前置筛选、原调用前事务、当前追踪意图及原包时刻的停止／恢复历史。目标仍重新核双强对象，等待 Agent 范围 Applied 和原生 owner Ready；来源自然结束不等于目标观察结束。精确入口已有前置执行监测的，继续走原独立 native 事件与执行关联；没有可读 IP 的返回只建立观察，不证明 APC 已投递、Context 已执行、首次执行或执行前屏障。归档失败、取消、清退及晚于退休才收到的尾包保留原处理，不因新检查点恢复准入。该行为增加这些成功返回的同步封批次数，不承诺实时延迟或覆盖 direct syscall／绕 Hook 调用。详细边界及必要安全消费者见 [迁移目的观察接续](../tools/behavior_analysis_validation/native_migration_destination_next/README.md)。本批仅源码，尚未构建或运行。
+此处不重开已退休来源、不回填来源会话或身份，不改变前置筛选、原调用前事务、当前追踪意图及原包时刻的停止／恢复历史。目标仍重新核双强对象，等待 Agent 范围 Applied 和原生 owner Ready；来源自然结束不等于目标观察结束。精确入口已有前置执行监测的，继续走原独立 native 事件与执行关联；没有可读 IP 的返回只建立观察，不证明 APC 已投递、Context 已执行、首次执行或执行前屏障。归档失败、取消、清退及晚于退休才收到的尾包保留原处理，不因新检查点恢复准入。该行为增加这些成功返回的同步封批次数，不承诺实时延迟或覆盖 direct syscall／绕 Hook 调用。详细边界及必要安全消费者见 迁移目的观察接续。本批仅源码，尚未构建或运行。
 
 普通PID附加的异常分析当前输出 `stackBehavior.exceptionContext.revision="3"`，从同一次原异常的 SP、TEB `StackLimit/StackBase` 和已观察 `AllocationBase` 联合给出 `spWithinAllocationEnvelope`、`spBelowStackLimit`、`guardWithinAllocationEnvelope` 与 `stackBoundaryAssessment`。`analyze execution history` 的 `native.stackBehavior.exceptionContext` 与 `analyze execution read` 的 `document.stackBehavior.exceptionContext` 保留同一正文，规则命中位于对应 `stackBehavior.ruleEvaluation`。SP离开 `[AllocationBase, StackBase)`、包络内 guard、`STATUS_STACK_OVERFLOW` 且 SP 低于 StackLimit 分别作为独立诊断；包络内 guard 不解释成栈耗尽或已确认正常增长，SP留在包络内也不认证安全。修订3中，非零 `contextError` 所伴随的IP/SP仅保留原异常中的地址原文与错误码，不作为可用寄存器参与诊断或规则，派生寄存器状态为 `readFailed`。TIB完整读回后的base/limit在后续allocation查询失败时仍保留，可判断提交范围故障关系及SP是否低于StackLimit；分配包络关系保持Unknown。TIB本身读取失败或字段缺失则不补范围，已知零值与未采值分别保留；包络关系不证明整个保留区连续、对象边界、写者、返回地址完整性或恶意。旧修订1、2与无扩展原档保持原有字段及解释，不按新修订重写。CLI无需新增参数、目标地址、源码插桩、重编或重启目标。
 

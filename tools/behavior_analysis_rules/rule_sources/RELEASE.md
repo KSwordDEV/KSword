@@ -1,8 +1,8 @@
 # 来源规则正式发布契约
 
-当前四Sigma增量已整合、统一构建并完成唯一新增差额，结果为 **SOURCE_RELEASE / PASS_SIGMA_SOURCE_RELEASE_DELTA**。正式包已为 **Sigma4＋YARA2、默认6、转换许可隔离2091**，manifest `79865b02f345a02f7cfcd76542ccaaf805a993f3feca4c390ef97673e515744a`。完整作者交付、实际结果与原证据见 [SIGMA_SOURCE_FREEZE.md](SIGMA_SOURCE_FREEZE.md)。本次文档同步直接采用已回件结果，不二验、不重新核hash或运行产品。
+当前四Sigma增量已整合、统一构建并完成唯一新增差额，结果为 **SOURCE_RELEASE / PASS_SIGMA_SOURCE_RELEASE_DELTA**。正式包已为 **Sigma4＋YARA2、默认6、转换许可隔离2091**，manifest `79865b02f345a02f7cfcd76542ccaaf805a993f3feca4c390ef97673e515744a`。完整作者交付、实际结果与原证据见 SIGMA_SOURCE_FREEZE.md。本次文档同步直接采用已回件结果，不二验、不重新核hash或运行产品。
 
-既有YARA两规则的正式加载、引擎、发布冲突及内存/ETW读回直接沿用。BlueLight/Snake两例必需全文缺失的长路径恢复也已通过：材料路径各330个UTF-16字符，各预期exit4且准确指出省略文件，空规则、不复用、不执行引擎；45份夹具已清理、54项依赖稳定。原首FAIL和 [LONG_PATH_SOURCE_FREEZE.md](LONG_PATH_SOURCE_FREEZE.md) 保留为历史记录，本批不重复验收或重开运行时NO_PATCH。
+既有YARA两规则的正式加载、引擎、发布冲突及内存/ETW读回直接沿用。BlueLight/Snake两例必需全文缺失的长路径恢复也已通过：材料路径各330个UTF-16字符，各预期exit4且准确指出省略文件，空规则、不复用、不执行引擎；45份夹具已清理、54项依赖稳定。原首FAIL和 LONG_PATH_SOURCE_FREEZE.md 保留为历史记录，本批不重复验收或重开运行时NO_PATCH。
 
 ## 归属审核与可用集合
 
@@ -21,7 +21,7 @@
 
 六条均已存在于2097条冻结IR中，四条Sigma和两条 `yara-bytes`；不增加引擎、不改AST，正式加载继续走原引擎严格准备。受审清单v2将精确来源放在每项决定及未决组中；生产读侧兼容已有v1包，不维护第二份allowlist。运行时标题和摘要追加原作者，包内IR及source保持原对象。
 
-Sigma根声明明确DRL 1.1，四份原文件无局部覆盖；留存全文具有已建立的历史blob身份。本次只批准四条精确规则。[历史补证](../license_review/sigma-historical-binding.md)中“目标根未选定外仓commit/tag/校验值”事实保持，不将其描述成Sigma显式选择外仓 `9900a...`。原YAML中的status继续保留：ZxShell、Conti、Small Sieve为test，Winnti为stable；许可批准不改变规则成熟度。
+Sigma根声明明确DRL 1.1，四份原文件无局部覆盖；留存全文具有已建立的历史blob身份。本次只批准四条精确规则。历史补证中“目标根未选定外仓commit/tag/校验值”事实保持，不将其描述成Sigma显式选择外仓 `9900a...`。原YAML中的status继续保留：ZxShell、Conti、Small Sieve为test，Winnti为stable；许可批准不改变规则成熟度。
 
 | 数量类别 | 冻结库存、材料判断与当前正式包 |
 | --- | ---: |
@@ -67,9 +67,9 @@ Embee的22条unsupported具体为dotnet7、uint16 9、filesize2、hex jump/alter
 
 ## 本批实际构建与Sigma差额结果
 
-统一builder原CLI构建exit0直接沿用；原 `baseline-rop-sigma-01` BOTH首FAIL完整保留。共享工程补入缺失实现后，仅 `baseline-rop-sigma-link-fix-01` 的Offline必要增量实际 **PASS_BUILD_ONLY / exit0**，未重CLI、规则target、样本或Agent。原进程自然退出、双流排空、4091项源码输入稳定、构建依赖和责任均已释放；原builder回件直接采用、不二验。正式输出为 `Ksword5.1/x64/Release/`，原四产物pins见 [combined-build-pins.json](../../../.codex-build-logs/behavior-analysis-image-admission-rules-monitor-batch/build-baseline-rop-sigma-link-fix-01/combined-build-pins.json)。
+统一builder原CLI构建exit0直接沿用；原 `baseline-rop-sigma-01` BOTH首FAIL完整保留。共享工程补入缺失实现后，仅 `baseline-rop-sigma-link-fix-01` 的Offline必要增量实际 **PASS_BUILD_ONLY / exit0**，未重CLI、规则target、样本或Agent。原进程自然退出、双流排空、4091项源码输入稳定、构建依赖和责任均已释放；原builder回件直接采用、不二验。正式输出为 `Ksword5.1/x64/Release/`，原四产物pins见 combined-build-pins.json。
 
-协调已合入 [SIGMA_INTEGRATION.patch](SIGMA_INTEGRATION.patch) 的头文件、独立分发及工程/filters登记，并处理CLI文档追加；本作者未直接修改这些共享文件。统一【3】GO后唯一运行的命令如下，仅记录已完成执行，不作为新的待办：
+协调已合入 SIGMA_INTEGRATION.patch 的头文件、独立分发及工程/filters登记，并处理CLI文档追加；本作者未直接修改这些共享文件。统一【3】GO后唯一运行的命令如下，仅记录已完成执行，不作为新的待办：
 
 ```powershell
 python -B tools/behavior_analysis_rules/rule_sources/validate_release.py --sigma-only
@@ -82,7 +82,7 @@ python -B tools/behavior_analysis_rules/rule_sources/validate_release.py --sigma
 - 六份物理材料缺失覆盖12项Sigma绑定，各实际exit4且准确指出唯一省略文件；来源变更以 `release-review-source-binding` 拒绝，AST变更以 `release-default-reviewed-ir-sha` 拒绝，二者实际exit4。全部8个坏包空规则、不复用、不执行引擎；各probe真实退出及双流已保存，本次没有新增首FAIL。
 - 147份测试夹具已精确清理，顶层证据和旧输出保留；60项依赖前后稳定、changedDependencies=[]，62个资源句柄释放至0、resourcesReleased=true，无目标、采集、设备写入或恢复债。
 
-原结果见 [result.json](../../../Ksword5.1/x64/Release/BehaviorAnalysisSourceReleaseValidation/sigma-reviewed-first/result.json)，执行与资源回执见 [execution.json](../../../.codex-build-logs/behavior-analysis-source-release/sigma-reviewed-first/execution.json)，同日志目录保留 `script.stdout.txt`、`script.stderr.txt`、`script.exit.json` 及原主协调/builder发送回执 `delivery.json`。此入口仅求值Sigma，YARA引擎未运行。
+原结果见 result.json，执行与资源回执见 execution.json，同日志目录保留 `script.stdout.txt`、`script.stderr.txt`、`script.exit.json` 及原主协调/builder发送回执 `delivery.json`。此入口仅求值Sigma，YARA引擎未运行。
 
 旧 `validate_release.py` 无参数契约、`validate_release_readback.py` 及长路径两例均不在本次续验中。通用工具源码预期已同步六默认和获准Sigma子集，其原目录及历史结果保留。关联正例只验证生产求值器接收已核投影和保留依据，不能替代原归档关联器或真实采集证据。
 

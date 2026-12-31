@@ -163,10 +163,9 @@ std::wstring SupportReasons(const Ksword::Evidence::JsonValue& entry) {
 // 读取正式支持目录，只做来源与范围展示，不把原始条件交给另一规则解释器。
 void AppendSupportCatalog(RuleCatalog& result, const Rules::ApiPresetDatabase& database, std::filesystem::path path) {
     if (path.empty()) {
-        auto directory = std::filesystem::path(result.path).parent_path(); // 先找发布profiles，再找仓库随附文档。
+        auto directory = std::filesystem::path(result.path).parent_path(); // 在发布 profiles 及其上级目录查找支持目录。
         for (unsigned level = 0; level < 6 && !directory.empty(); ++level) {
-            for (const auto& relative : {std::filesystem::path(L"sandbox-rule-support.json"),
-                std::filesystem::path(L"docs/behavior-analysis-planning/sandbox-rule-support.json")}) {
+            for (const auto& relative : {std::filesystem::path(L"sandbox-rule-support.json")}) {
                 std::error_code error; // 目录探测失败不替代正式加载错误。
                 const auto candidate = directory / relative;
                 if (std::filesystem::is_regular_file(candidate, error)) { path = candidate; break; }

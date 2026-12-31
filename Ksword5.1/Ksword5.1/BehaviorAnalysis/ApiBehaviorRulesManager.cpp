@@ -298,7 +298,7 @@ namespace
         }
     }
 
-    // 在发行profiles优先查找只读来源目录，再查找仓库文档；不写入该目录。
+    // 在发行 profiles 及其上级目录查找只读支持目录；不写入该目录。
     void Support(Result& result, const QString& profile)
     {
         if (!result.support.isEmpty())
@@ -308,8 +308,7 @@ namespace
         QDir directory(QFileInfo(profile).absolutePath()); // 从正式配置所在目录向上查找。
         for (int level = 0; level < 6 && result.supportPath.isEmpty(); ++level)
         {
-            for (const auto& relative : {QStringLiteral("sandbox-rule-support.json"),
-                QStringLiteral("docs/behavior-analysis-planning/sandbox-rule-support.json")})
+            for (const auto& relative : {QStringLiteral("sandbox-rule-support.json")})
             {
                 const auto candidate = directory.filePath(relative); // 实际候选文件路径。
                 if (QFileInfo(candidate).isFile())

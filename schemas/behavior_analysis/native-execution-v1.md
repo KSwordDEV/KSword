@@ -34,7 +34,7 @@
 
 ## 显式选定栈地址有限租约：native-selected-stack-watch-v1
 
-本类型与 `native-execution-v1..v5`、映像页写、异常、逐指令栈事实分别分型，复用原 `raw-native` 段、共享 ordinal、原 writer 和 strict 读回。源码状态为 SOURCE_ONLY，未构建或运行；不能以本节存在推定真实检测链通过。CLI 参数及源码交接见 [独立 UTF-8 说明](../../docs/CLI-selected-stack-watch-append.md)。
+本类型与 `native-execution-v1..v5`、映像页写、异常、逐指令栈事实分别分型，复用原 `raw-native` 段、共享 ordinal、原 writer 和 strict 读回。源码状态为 SOURCE_ONLY，未构建或运行；不能以本节存在推定真实检测链通过。CLI 参数及源码交接见 独立 UTF-8 说明。
 
 顶层严格字段为 `kind/projectId/sampleId/sessionId/epoch/backendInstanceId/source/historical/observation/sequence/target/thread/binding/declaration/lease/stack/contextRead/registers/bytes/event/timing/qualified/reason/error/recoveryPending/streamLoss/analysis`，以及经原入口核验的可选 `samplingScope`。`kind=native-selected-stack-watch-v1`，`source=native-debug-owner-selected-stack`，`historical=true`；`observation` 仅允许 `register/observed-write/retire`。64 位地址、创建时间、期限和序号均为规范十进制字符串；PID/TID、宽度、错误及事件码是 JSON UInt。字节为 UInt 数组，每项 0..255，不补齐失败尾部。
 
@@ -89,7 +89,7 @@
 
 有序历史先核完整原前缀、anchor 对应原段、独立证据序号和单调 tick；ACK 必须与该原段 ordinal/SHA/完整末边界逐项一致，同一原序号/结果不得重复追加。恢复重试保同强线程、backup 和暂停责任接续；complete 必须在 retire 后、各已记录责任结清后，只出现一次。新记录不绕过原事实抢先写档，原 writer 等待 anchor 正式保存后再追加。`retire.recoveryPending` 始终是冻结历史事实；终态前由原 writer 排空完成及 ACK，缺证/失败继续保原归档和清退责任。
 
-公开 CLI query/shutdown 返回同份 `selectedStackEvidence` 与缺证/待交付水位；原 `selectedStackArchive.selectedStackEvidenceArchive.records` 保留每份严格落盘回执。共享历史 `historyType=native-selected-stack-evidence-history`，原 `native` 完整保留。单段无前缀 Unknown；旧档没有新字段保持缺失，不生成 live 权限。公开方法、固定差额入口和 SOURCE_RELEASE 边界见 [UTF-8 追加正文](../../docs/CLI-selected-stack-recovery-append.md)。
+公开 CLI query/shutdown 返回同份 `selectedStackEvidence` 与缺证/待交付水位；原 `selectedStackArchive.selectedStackEvidenceArchive.records` 保留每份严格落盘回执。共享历史 `historyType=native-selected-stack-evidence-history`，原 `native` 完整保留。单段无前缀 Unknown；旧档没有新字段保持缺失，不生成 live 权限。公开方法、固定差额入口和 SOURCE_RELEASE 边界见 UTF-8 追加正文。
 
 ## v5 可选原执行命中映射代次
 
