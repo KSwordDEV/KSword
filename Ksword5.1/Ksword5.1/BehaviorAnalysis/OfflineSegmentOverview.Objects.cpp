@@ -1,6 +1,7 @@
 #include "OfflineSegmentOverview.h"
 #include "CallbackArchivePresentation.h"
 #include "ObjectContextMenu.h"
+#include "OfflineSegmentObjects.h"
 #include "NativeExecutionPresentation.h"
 #include "OfflineSegmentBehaviorPresentation.h"
 #include "../UI/StructuredFieldView.h"
@@ -126,9 +127,19 @@ namespace
             .arg(number("observedIp")).arg(number("previousSuspendCount"));
     }
 
-    // 返回对象类型与编号，用于筛选摘要和选中证据范围。
-    QString ObjectScopeText(const ArchivedObjectObservation& object)
+    // ObjectScopeText：
+    // - 作用：生成筛选摘要和选中证据范围里的对象说明；
+    // - 入参 object：采样内对象引用；snapshot：当前快照，可为空；
+    // - 返回：进程对象能在对象字典里解析时写“PID 1234 · 进程名”，否则写对象类型与记录编号。
+    QString ObjectScopeText(const ArchivedObjectObservation& object, const SegmentSnapshot* snapshot)
     {
+        const auto* identity = snapshot && object.kind == ArchivedObjectKind::Process
+            ? FindOfflineProcessObject(snapshot->objects, object.id) : nullptr; // 同一条记录给出的进程实例。
+        if (identity)
+        {
+            return identity->processName.isEmpty() ? QStringLiteral("PID %1").arg(identity->pid)
+                : QStringLiteral("PID %1 · %2").arg(identity->pid).arg(identity->processName);
+        }
         return object.kind == ArchivedObjectKind::Process
             ? sourceText(QStringLiteral("进程（记录编号 %1）")).arg(object.id)
             : sourceText(QStringLiteral("线程（记录编号 %1）")).arg(object.id);
@@ -1065,6 +1076,24 @@ QWidget* OfflineSegmentOverview::createObjectEvidence(QWidget* parent)
         const bool current = matchesSample(FromMenu(ref)); // 菜单阅读时只查询当前快照。
         state.viewEvidence.available = current;
         state.filterByObject.available = current;
+        // 进程对象按采样对象字典解析出 PID、名称与路径；只查内存，不读盘。
+        const auto* identity = current && ref.kind == ObjectMenuKind::Process
+            ? FindOfflineProcessObject(m_snapshot->objects, ref.objectId) : nullptr; // 同一条记录给出的进程实例。
+        if (identity)
+        {
+            state.processName = identity->processName;
+            state.imagePath = identity->imagePath;
+            state.recordedProcess = ObjectRecordedProcess{identity->pid, identity->createTime100ns};
+            // 采样登记了机器与启动标识时才凑成强身份；缺任一项时只保留上面的进程实例。
+            ObjectSelection subject; // 由字典条目和采样环境组成的强对象。
+            subject.sample = ref.sample;
+            subject.process = ProcessObjectRef{ref.objectId, m_snapshot->objects.machineId, m_snapshot->objects.bootId,
+                identity->pid, identity->createTime100ns};
+            if (subject.isValid())
+            {
+                state.verifiedSubject = subject;
+            }
+        }
         return state;
     };
     callbacks.viewEvidence = [this](const ObjectMenuRef& ref) {
@@ -1086,6 +1115,19 @@ QWidget* OfflineSegmentOverview::createObjectEvidence(QWidget* parent)
     auto* menu = new ObjectContextMenu(panel, std::move(callbacks)); // 唯一菜单处理器。
     m_objectMenu = menu; // 关系图节点菜单借同一个处理器填充“对象证据”子菜单。
     m_objects = new OfflineObjectEvidence(panel, menu);
+    // 节点身份由采样对象字典解析：进程节点显示“PID · 进程名”；线程对象编号没有来源，保持“身份未确认”。
+    m_objects->setObjectResolver([this](const ArchivedObjectObservation& object) -> std::optional<EvidenceObjectLabel> {
+        if (!matchesSample(object) || object.kind != ArchivedObjectKind::Process)
+        {
+            return std::nullopt;
+        }
+        const auto* identity = FindOfflineProcessObject(m_snapshot->objects, object.id); // 同一条记录给出的进程实例。
+        if (!identity)
+        {
+            return std::nullopt;
+        }
+        return EvidenceObjectLabel{identity->pid, 0, identity->processName};
+    });
     // 保留面板入口，让未选事件与无关系记录都有明确空态。
     layout->addWidget(m_objects);
     layout->addWidget(m_objectStatus);
@@ -1569,7 +1611,7 @@ void OfflineSegmentOverview::updateObjectEvidence(const SegmentRow* row, bool fi
             references += RowReferencesObject(record, *m_viewedObject) ? 1 : 0;
         }
         m_objectStatus->setText(sourceText(QStringLiteral("%1 · 当前窗口有 %2 条记录涉及这个对象。"))
-            .arg(ObjectScopeText(*m_viewedObject), QString::number(references)));
+            .arg(ObjectScopeText(*m_viewedObject, m_snapshot.get()), QString::number(references)));
     }
 }
 
@@ -1583,6 +1625,6 @@ bool OfflineSegmentOverview::matchesSample(const ArchivedObjectObservation& obje
 // 显示实际生效的样本内对象范围，清除筛选可恢复全部对象。
 QString OfflineSegmentOverview::objectFilterSummary() const
 {
-    return m_objectFilter ? ObjectScopeText(*m_objectFilter) : QString();
+    return m_objectFilter ? ObjectScopeText(*m_objectFilter, m_snapshot.get()) : QString();
 }
 }

@@ -82,6 +82,12 @@ namespace ks::ui
         // setValueFormat 作用：选择总量已知时右侧数值写成计数还是百分比。
         void setValueFormat(ValueFormat format);
 
+        // setUnknownTotalCountText 作用：总量未知时，用给定写法显示已完成量（例如“已读 %1 条”）。
+        // 调用方式：页面构造时调用一次；默认空，总量未知时不显示计数，已有页面行为不变。
+        // 传入：sourcePattern 为中文源文字面量，必须含一个 %1，显示时经 sourceText 翻译并填入本地化数字；
+        //      已完成量为 0 时不显示，空字符串关闭。
+        void setUnknownTotalCountText(const QString& sourcePattern);
+
         // setShowDelay 作用：调整 start() 到实际显示之间的延迟毫秒数，0 表示立即显示。
         void setShowDelay(int milliseconds);
 
@@ -133,6 +139,7 @@ namespace ks::ui
         std::function<void()> m_cancelHandler;  // m_cancelHandler：页面提供的取消动作。
         QString m_stageText;                    // m_stageText：调用方给出的阶段文字（已翻译或中文源文），显示前统一 displayText。
         QString m_cancelToolTip;                // m_cancelToolTip：自定义取消说明（已翻译）；空表示使用默认说明。
+        QString m_unknownTotalCountText;        // m_unknownTotalCountText：总量未知时的计数写法源文（含 %1）；空表示不显示计数。
         qint64 m_done = 0;                      // m_done：已完成量。
         qint64 m_total = 0;                     // m_total：总量；0 表示未知。
         int m_stageIndex = -1;                  // m_stageIndex：当前阶段序号（从 0 开始），-1 表示没有阶段信息。

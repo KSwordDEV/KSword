@@ -1,5 +1,6 @@
 #include "../Framework.h"
 #include "OfflineSegmentNetworkReplay.h"
+#include "OfflineSegmentObjects.h"
 #include "GroupControlPresentation.h"
 #include "../../../KswordCLI/BehaviorAnalysis/Project/ProjectNetworkEvidence.h"
 
@@ -9,7 +10,7 @@ namespace ks::behavior_analysis
 {
 // 主流读取完成后复用正式网络读侧，不启动采集、不取得writer或目标进程控制权。
 void AppendOfflineNetworkReplay(SegmentSnapshot& snapshot, const SampleRequest& expected,
-    const CancelCheck& isCanceled, quint64 maxSegments, const SegmentRowWindow& window)
+    const CancelCheck& isCanceled, quint64 maxSegments, const SegmentRowWindow& window, ReadProgressCounter* progress)
 {
     namespace project = Ksword::BehaviorAnalysis;
     if (snapshot.end == SegmentEnd::Canceled || snapshot.end == SegmentEnd::WrongSample || isCanceled())
@@ -42,9 +43,16 @@ void AppendOfflineNetworkReplay(SegmentSnapshot& snapshot, const SampleRequest& 
         snapshot.rows.clear();
         return;
     }
+    // 对象菜单的强身份需要机器与启动标识，只取采样登记时冻结的值，不读当前机器。
+    if (sample.samplingEnvironment)
+    {
+        snapshot.objects.machineId = QString::fromStdString(sample.samplingEnvironment->machineId);
+        snapshot.objects.bootId = QString::fromStdString(sample.samplingEnvironment->bootId);
+    }
 
     // 网络独立保留1024行，主流预先有界窗口按来源均衡裁剪，不混用三路记录序号。
     SegmentActivitySummary stagedActivity; // 每个网络段的轻量草稿，坏尾不污染先前成功摘要。
+    SegmentObjectDictionary stagedObjects; // 每个网络段的对象编号草稿，整段核验通过才并入。
     SegmentBehaviorHistory stagedBehavior;
     Ksword::BehaviorAnalysis::Rules::ApiPresetLoadCache behaviorRules;
     const auto behaviorDatabase = Ksword::BehaviorAnalysis::Rules::LoadApiPresetDatabase(behaviorRules);
@@ -71,12 +79,18 @@ void AppendOfflineNetworkReplay(SegmentSnapshot& snapshot, const SampleRequest& 
             row.processName = QString::fromStdString(packet.processImage->name);
             row.processImagePath = QString::fromStdString(packet.processImage->imagePath);
         }
+        RememberOfflineObject(stagedObjects, row); // 窗口外的包同样登记对象编号。
+        if (progress)
+        {
+            progress->add(1); // 每个已核验网络包计一条读取进度。
+        }
         if (!isCanceled()) RetainSegmentBehavior(stagedBehavior, row, window, *behaviorDatabase);
     };
     observer.verifiedSegment = [&]()
     {
         MergeSegmentActivity(snapshot.activity, stagedActivity);
         stagedActivity.clear();
+        MergeOfflineObjects(snapshot.objects, std::move(stagedObjects)); // 整段核验通过才提交对象编号，草稿随之清空。
         MergeSegmentBehaviorHistory(snapshot.behaviorHistory, stagedBehavior);
         stagedBehavior = {};
     };
