@@ -481,6 +481,16 @@ namespace ksword::ark
         {
             return result;
         }
+        // 注册表值名不区分大小写，同名（含只改大小写）时旧版驱动会先写后删，丢掉整个值。
+        // 因此不发送请求，状态与新版驱动的拒绝一致，并给出可直接显示的原因。
+        if (::CompareStringOrdinal(oldValueName.c_str(), -1, newValueName.c_str(), -1, TRUE) == CSTR_EQUAL)
+        {
+            result.status = KSWORD_ARK_REGISTRY_OPERATION_STATUS_ALREADY_EXISTS;
+            result.io.ok = false;
+            result.io.win32Error = ERROR_ALREADY_EXISTS;
+            result.io.message = "new registry value name matches the old name (case-insensitive); nothing was changed";
+            return result;
+        }
         KSWORD_ARK_RENAME_REGISTRY_VALUE_REQUEST request{};
         KSWORD_ARK_REGISTRY_OPERATION_RESPONSE response{};
         request.version = KSWORD_ARK_REGISTRY_PROTOCOL_VERSION;

@@ -69,3 +69,6 @@ R3 键重命名尚未实现，本轮不发布跳过式命令；原 R0 rename-key
 原有 create-key/delete-key/set-value/delete-value/rename-value 可用 `--backend r3` 选择同一实现：
 路径参数为 key，值参数为 value，重命名参数为 old-value/new-value，其他 R3 参数同上。
 省略 backend 或指定 r0 保留原语法、行为和输出；具体 help 同时列出两种语法。
+
+R0 的 rename-value 要求新旧名称不只是大小写不同。同名请求按参数错误返回 1，不会发送给驱动，原值保持不变；
+驱动收到同名请求时也会拒绝，返回 status=3、lastStatus=0xC0000035。R3 后端对同名请求返回 unchanged 和 0。
