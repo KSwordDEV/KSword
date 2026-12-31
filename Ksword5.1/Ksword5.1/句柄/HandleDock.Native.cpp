@@ -17,6 +17,9 @@ HandleDock::HandleRefreshResult HandleDock::buildHandleRefreshResult(const Handl
     HandleRefreshResult result{};
     result.snapshotScopedToPid = options.hasPidFilter;
     result.scopedProcessId = options.hasPidFilter ? options.pidFilter : 0U;
+    // 内核句柄表只支持单个进程：没有目标 PID 时后端直接返回空快照，这里记下原因供状态行说明。
+    result.kernelTableTargetMissing = options.enumMode == HandleEnumMode::KernelHandleTable
+        && result.scopedProcessId == 0U;
 
     // Translate the UI-facing refresh options into the shared ks::file backend contract.
     // Keyword, only-named, and diff filters remain local UI filters in HandleDock.Filter.cpp.

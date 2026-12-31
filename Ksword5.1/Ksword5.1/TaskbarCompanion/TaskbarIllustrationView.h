@@ -16,9 +16,6 @@ namespace ks::taskbar_companion
         // 构造函数：resourcePath 为 qrc 路径；maximumWidth 为最大绘制宽度（逻辑像素）。
         TaskbarIllustrationView(const QString& resourcePath, int maximumWidth, QWidget* parent = nullptr);
 
-        // setResourcePath：切换显示的 SVG，保持当前最大宽度。
-        void setResourcePath(const QString& resourcePath);
-
         // 布局查询：按 SVG 宽高比给出高度。
         bool hasHeightForWidth() const override;
         int heightForWidth(int width) const override;

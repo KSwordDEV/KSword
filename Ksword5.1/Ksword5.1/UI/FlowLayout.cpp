@@ -48,6 +48,20 @@ namespace ks::ui
         m_expandingMinimumWidths.insert(widget, std::max(1, minimumWidth));
     }
 
+    void FlowLayout::insertWidget(const int index, QWidget* const widget)
+    {
+        if (widget == nullptr)
+        {
+            return;
+        }
+        // addChildWidget 会把控件从旧布局移出，并挂到本布局所在的父控件上。
+        addChildWidget(widget);
+        // position：夹到有效范围内的插入位置。
+        const int position = std::min(std::max(index, 0), count());
+        m_items.insert(position, new QWidgetItem(widget));
+        invalidate();
+    }
+
     int FlowLayout::horizontalSpacing() const
     {
         if (m_horizontalSpacing >= 0)

@@ -1443,7 +1443,7 @@ void ProcessTraceMonitorWidget::showAvailableContextMenu(const QPoint& position)
     QMenu menu(this);
     menu.setStyleSheet(KswordTheme::ContextMenuStyle());
     QAction* addSelectedAction = menu.addAction(
-        QIcon(QStringLiteral(":/Icon/process_start.svg")),
+        QIcon(QStringLiteral(":/Icon/plus.svg")),
         QStringLiteral("加入监控目标"));
     menu.addSeparator();
     QAction* copyCurrentAction = menu.addAction(
@@ -1525,10 +1525,10 @@ void ProcessTraceMonitorWidget::showTargetContextMenu(const QPoint& position)
     ks::ui::SetTableContextActionRole(copySelectedAction, ks::ui::TableContextActionRole::CopyRows);
     menu.addSeparator();
     QAction* removeSelectedAction = menu.addAction(
-        QIcon(":/Icon/process_pause.svg"),
+        QIcon(":/Icon/rxpf_unregister.svg"),
         QStringLiteral("移除选中目标"));
     QAction* clearAllAction = menu.addAction(
-        QIcon(":/Icon/process_terminate.svg"),
+        QIcon(":/Icon/log_clear.svg"),
         QStringLiteral("清空全部目标"));
 
     const bool running = m_capture->m_captureRunning.load();

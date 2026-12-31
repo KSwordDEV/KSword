@@ -218,9 +218,11 @@ namespace ks::ui
         input.dialogName = QStringLiteral("ksMemwbAssemblyDialog");
         input.sourceName = QStringLiteral("ksMemwbAssemblySource");
         input.previewName = QStringLiteral("ksMemwbAssemblyPreview");
-        input.stageCaption = QStringLiteral("填入暂存");
-        input.hint = QStringLiteral("每行一条 Intel 指令。数字默认十六进制，十进制用 0d 前缀；覆盖长度须包含完整指令；编译只生成预览，确认无误后点“填入暂存”，由外层写事务统一写入。");
-        input.completion = QStringLiteral("预览完成：%1 字节；点“填入暂存”交给外层写事务。");
+        // 本视图也嵌在没有写入模式的快照工作台里：只有实时工作台的即时模式会立即写入目标，
+        // 暂存模式和快照缓存都只保留修改，按钮文案与说明在这几种宿主里都要成立。
+        input.stageCaption = QStringLiteral("确认修改");
+        input.hint = QStringLiteral("每行一条 Intel 指令。数字默认十六进制，十进制用 0d 前缀；覆盖长度须包含完整指令；编译只生成预览，确认无误后点“确认修改”；即时模式会立即写入目标，其它情况只暂存修改。");
+        input.completion = QStringLiteral("预览完成：%1 字节；点“确认修改”后，即时模式会立即写入目标，其它情况只暂存修改。");
         const QPointer<WorkbenchDisasmView> self(this);
         const QByteArray payload = RunAssemblyPreviewDialog(this, input, m_assembleOne, m_decodeOne);
         if (!self || payload.isEmpty()) return;

@@ -8,11 +8,13 @@
 // 作用说明：
 // 1) 单独承载桌面管理页中的 SwitchDesktop 与右键菜单逻辑；
 // 2) 与枚举逻辑拆分，控制单文件规模并保持“按 Tab 分文件”的组织方式；
-// 3) 对非当前窗口站的桌面也尝试 OpenDesktopW（直接名/带窗口站名）以提升可达性。
+// 3) 对非当前窗口站的桌面也尝试 OpenDesktopW（直接名/带窗口站名）以提升可达性；
+// 4) 切换前的确认框，以及切换后按所选时间自动切回原桌面。
 // ============================================================
 
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
 #include <QIcon>
 #include <QLabel>
 #include <QMenu>
@@ -21,6 +23,7 @@
 #include <QStringList>
 #include <QTableView>
 #include <QTableWidgetItem>
+#include <QTimer>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -137,31 +140,263 @@ namespace
         return nullptr;
     }
 
+    // kDefaultDesktopReturnSeconds：读不到“自动切回”下拉框时使用的秒数，与下拉框默认项一致。
+    constexpr int kDefaultDesktopReturnSeconds = 30;
+
+    // kDesktopReturnCheckIntervalMs：等待自动切回期间的检查间隔（毫秒）。
+    constexpr int kDesktopReturnCheckIntervalMs = 1000;
+
+    // readUserObjectName：
+    // - 作用：读取窗口站或桌面句柄的名称；
+    // - 调用：判断本程序所在桌面、判断当前输入桌面时使用；
+    // - 传入 objectHandle：窗口站或桌面句柄，由调用方负责关闭；
+    // - 返回：对象名称，句柄为空或读取失败时返回空字符串。
+    QString readUserObjectName(HANDLE objectHandle)
+    {
+        if (objectHandle == nullptr)
+        {
+            return QString();
+        }
+        wchar_t nameBuffer[256] = {};
+        DWORD neededBytes = 0;
+        if (::GetUserObjectInformationW(objectHandle, UOI_NAME, nameBuffer, sizeof(nameBuffer) - sizeof(wchar_t), &neededBytes) == FALSE)
+        {
+            return QString();
+        }
+        return QString::fromWCharArray(nameBuffer);
+    }
+
     // isCurrentThreadDesktop：
     // - 作用：判断目标桌面是否就是本程序 GUI 线程所在的桌面；
     // - 调用：切换确认前使用，切换到自身所在桌面不会让本程序窗口消失；
     // - 返回：桌面名一致且窗口站一致（或无法读取窗口站名）时返回 true。
     bool isCurrentThreadDesktop(const QString& windowStationName, const QString& desktopName)
     {
-        const auto readObjectName = [](HANDLE objectHandle) -> QString {
-            if (objectHandle == nullptr)
-            {
-                return QString();
-            }
-            wchar_t nameBuffer[256] = {};
-            DWORD neededBytes = 0;
-            if (::GetUserObjectInformationW(objectHandle, UOI_NAME, nameBuffer, sizeof(nameBuffer) - sizeof(wchar_t), &neededBytes) == FALSE)
-            {
-                return QString();
-            }
-            return QString::fromWCharArray(nameBuffer);
-        };
-        const QString ownDesktopName = readObjectName(::GetThreadDesktop(::GetCurrentThreadId()));
-        const QString ownStationName = readObjectName(::GetProcessWindowStation());
+        const QString ownDesktopName = readUserObjectName(::GetThreadDesktop(::GetCurrentThreadId()));
+        const QString ownStationName = readUserObjectName(::GetProcessWindowStation());
         return !ownDesktopName.isEmpty()
             && ownDesktopName.compare(desktopName, Qt::CaseInsensitive) == 0
             && (ownStationName.isEmpty() || ownStationName.compare(windowStationName, Qt::CaseInsensitive) == 0);
     }
+
+    // desktopReturnDelayText：
+    // - 作用：把自动切回秒数写成“30 秒”“5 分钟”；
+    // - 调用：切换确认框；
+    // - 传入 seconds：大于 0 的秒数；
+    // - 返回：已按当前界面语言翻译的时间文字。
+    QString desktopReturnDelayText(const int seconds)
+    {
+        if (seconds >= 60 && seconds % 60 == 0)
+        {
+            return ks::i18n::sourceText(QStringLiteral("%1 分钟")).arg(seconds / 60);
+        }
+        return ks::i18n::sourceText(QStringLiteral("%1 秒")).arg(seconds);
+    }
+
+    // appendWindowsErrorCode：
+    // - 作用：在说明文字后另起一行附上 Windows 错误码；
+    // - 传入 messageText：说明文字；errorCode：错误码，0 表示系统没有给出错误码；
+    // - 返回：拼好的文字，错误码为 0 时原样返回说明文字。
+    QString appendWindowsErrorCode(const QString& messageText, const DWORD errorCode)
+    {
+        if (errorCode == ERROR_SUCCESS)
+        {
+            return messageText;
+        }
+        return messageText
+            + QLatin1Char('\n')
+            + ks::i18n::sourceText(QStringLiteral("Windows 错误码：%1。")).arg(errorCode);
+    }
+}
+
+int OtherDock::selectedDesktopReturnSeconds() const
+{
+    if (m_desktopReturnCombo == nullptr)
+    {
+        return kDefaultDesktopReturnSeconds;
+    }
+    return m_desktopReturnCombo->currentData().toInt();
+}
+
+bool OtherDock::confirmDesktopSwitch(
+    QWidget* const dialogParent,
+    const QString& actionTitle,
+    const QString& targetText,
+    const QString& effectText,
+    const int returnSeconds)
+{
+    // returnText：本次怎样返回。只写已经实现的方式，不自动切回时提醒可能回不来。
+    QString returnText;
+    if (returnSeconds > 0)
+    {
+        returnText = ks::i18n::sourceText(QStringLiteral(
+            "%1后 KSword 会自动切回当前桌面。请让 KSword 保持运行，提前退出则不会切回。"))
+            .arg(desktopReturnDelayText(returnSeconds));
+    }
+    else
+    {
+        returnText = ks::i18n::sourceText(QStringLiteral(
+            "不会自动切回：切换后看不到 KSword，目标桌面上没有能切换桌面的程序时，可能无法返回。建议取消后在桌面管理页的“自动切回”中选一个时间。"));
+    }
+
+    // 返回方式每次都要让用户看到，这里使用不带“不再弹出”的确认框。
+    ks::ui::DestructiveConfirmRequest request;
+    request.actionTitle = actionTitle;
+    request.targetDescription = ks::i18n::sourceText(QStringLiteral("目标：%1")).arg(targetText);
+    request.riskDescription = effectText + QStringLiteral("\n\n") + returnText;
+    return ks::ui::confirmDestructiveAction(dialogParent, request);
+}
+
+bool OtherDock::prepareDesktopReturn(
+    const int returnSeconds,
+    DesktopReturnPlan& planOut,
+    QString& errorTextOut)
+{
+    planOut = DesktopReturnPlan{};
+    errorTextOut.clear();
+    if (returnSeconds <= 0)
+    {
+        return true;
+    }
+
+    // 切换前打开当前输入桌面：切换权限用于切回，读取权限用于取得名称。
+    const HDESK inputDesktop = ::OpenInputDesktop(
+        0,
+        FALSE,
+        DESKTOP_SWITCHDESKTOP | DESKTOP_READOBJECTS);
+    DWORD errorCode = inputDesktop != nullptr ? ERROR_SUCCESS : ::GetLastError();
+    QString inputDesktopName;
+    if (inputDesktop != nullptr)
+    {
+        // 句柄交给 shared_ptr：放弃本次切换、切回成功或窗口销毁时都只关闭一次。
+        planOut.originalDesktop = std::shared_ptr<void>(inputDesktop, [](void* handle) {
+            ::CloseDesktop(static_cast<HDESK>(handle));
+        });
+        inputDesktopName = readUserObjectName(inputDesktop);
+        if (inputDesktopName.isEmpty())
+        {
+            errorCode = ::GetLastError();
+        }
+    }
+    if (inputDesktopName.isEmpty())
+    {
+        planOut = DesktopReturnPlan{};
+        errorTextOut = appendWindowsErrorCode(
+            ks::i18n::sourceText(QStringLiteral(
+                "无法准备自动切回，操作已停止。请稍后重试，或在桌面管理页的“自动切回”中选“不自动切回”。")),
+            errorCode);
+        return false;
+    }
+
+    planOut.originalName = inputDesktopName;
+    planOut.delaySeconds = returnSeconds;
+    return true;
+}
+
+void OtherDock::startDesktopReturn(const DesktopReturnPlan& plan, const QString& targetDesktopName)
+{
+    // 能再次发起切换说明用户已经回到本程序所在桌面，上一轮计时和说明不再有效。
+    finishDesktopReturn(QString());
+
+    // 选了“不自动切回”，或者目标就是切换前的桌面时，不需要计时。
+    if (!plan.originalDesktop
+        || targetDesktopName.compare(plan.originalName, Qt::CaseInsensitive) == 0)
+    {
+        return;
+    }
+
+    m_desktopReturnPlan = plan;
+    m_desktopReturnDeadline.setRemainingTime(static_cast<qint64>(plan.delaySeconds) * 1000);
+    m_desktopReturnFailureLogged = false;
+    if (m_desktopReturnTimer == nullptr)
+    {
+        m_desktopReturnTimer = new QTimer(this);
+        m_desktopReturnTimer->setInterval(kDesktopReturnCheckIntervalMs);
+        connect(m_desktopReturnTimer, &QTimer::timeout, this, [this]() {
+            checkDesktopReturn();
+        });
+    }
+    m_desktopReturnTimer->start();
+}
+
+void OtherDock::checkDesktopReturn()
+{
+    if (!m_desktopReturnPlan.originalDesktop)
+    {
+        finishDesktopReturn(QString());
+        return;
+    }
+
+    // 先看输入桌面是否已经是原桌面：用户自己回来后停止计时，不再切换。
+    // 锁屏或 UAC 安全桌面期间可能打不开输入桌面，此时按尚未返回处理。
+    const HDESK inputDesktop = ::OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (inputDesktop != nullptr)
+    {
+        const QString inputDesktopName = readUserObjectName(inputDesktop);
+        ::CloseDesktop(inputDesktop);
+        if (inputDesktopName.compare(m_desktopReturnPlan.originalName, Qt::CaseInsensitive) == 0)
+        {
+            finishDesktopReturn(ks::i18n::sourceText(QStringLiteral("已回到原桌面，自动切回已停止。")));
+            return;
+        }
+    }
+
+    if (!m_desktopReturnDeadline.hasExpired())
+    {
+        return;
+    }
+
+    // 到时间后切回原桌面。先清零错误码，SwitchDesktop 失败时不一定会设置它。
+    ::SetLastError(ERROR_SUCCESS);
+    const BOOL returned = ::SwitchDesktop(static_cast<HDESK>(m_desktopReturnPlan.originalDesktop.get()));
+    const DWORD errorCode = returned != FALSE ? ERROR_SUCCESS : ::GetLastError();
+    if (returned != FALSE)
+    {
+        kLogEvent returnEvent;
+        info << returnEvent
+            << "[OtherDock] 已自动切回原桌面, desktop="
+            << m_desktopReturnPlan.originalName.toStdString()
+            << eol;
+        finishDesktopReturn(ks::i18n::sourceText(QStringLiteral("已按设定的时间自动切回原桌面。")));
+        return;
+    }
+
+    // 切回失败（例如正在锁屏）时保留句柄和计时，下一秒再试；页面留下说明，日志只记第一次。
+    showDesktopReturnMessage(appendWindowsErrorCode(
+        ks::i18n::sourceText(QStringLiteral("自动切回失败，KSword 会每秒重试，直到回到原桌面。")),
+        errorCode));
+    if (!m_desktopReturnFailureLogged)
+    {
+        m_desktopReturnFailureLogged = true;
+        kLogEvent returnEvent;
+        warn << returnEvent
+            << "[OtherDock] 自动切回原桌面失败，将继续重试, desktop="
+            << m_desktopReturnPlan.originalName.toStdString()
+            << ", code="
+            << errorCode
+            << eol;
+    }
+}
+
+void OtherDock::finishDesktopReturn(const QString& messageText)
+{
+    if (m_desktopReturnTimer != nullptr)
+    {
+        m_desktopReturnTimer->stop();
+    }
+    // 释放最后一个持有者，关闭原桌面句柄。
+    m_desktopReturnPlan = DesktopReturnPlan{};
+    showDesktopReturnMessage(messageText);
+}
+
+void OtherDock::showDesktopReturnMessage(const QString& messageText)
+{
+    if (m_desktopReturnLabel == nullptr)
+    {
+        return;
+    }
+    m_desktopReturnLabel->setText(messageText);
+    m_desktopReturnLabel->setVisible(!messageText.isEmpty());
 }
 
 void OtherDock::switchToSelectedDesktop()
@@ -218,16 +453,18 @@ void OtherDock::switchToSelectedDesktop()
         return;
     }
 
-    // 切换前确认：目标就是本程序所在桌面时切换不会隐藏任何窗口，不弹确认。
-    if (!isCurrentThreadDesktop(windowStationName, desktopName)
-        && !ks::ui::confirmDestructiveAction(
+    // 切换前确认：目标就是本程序所在桌面时切换不会隐藏任何窗口，不弹确认，也不需要自动切回。
+    const bool leavesOwnDesktop = !isCurrentThreadDesktop(windowStationName, desktopName);
+    const int returnSeconds = leavesOwnDesktop ? selectedDesktopReturnSeconds() : 0;
+    if (leavesOwnDesktop
+        && !confirmDesktopSwitch(
             this,
-            QStringLiteral("desktop-switch"),
             ks::i18n::sourceText(QStringLiteral("切换桌面")),
             QStringLiteral("%1\\%2").arg(windowStationName, desktopName),
             ks::i18n::sourceText(QStringLiteral(
                 "切换后，当前桌面上的所有窗口（包括本程序）会暂时看不到。"
-                "若目标是新建的空桌面，上面没有任何窗口，也不会自动启动任何程序。"))))
+                "若目标是新建的空桌面，上面没有任何窗口，也不会自动启动任何程序。")),
+            returnSeconds))
     {
         info << actionEvent
             << "[OtherDock] 用户取消切换桌面, station="
@@ -238,11 +475,26 @@ void OtherDock::switchToSelectedDesktop()
         return;
     }
 
+    // returnPlan：切换前先备好回来的句柄；准备失败时不切换，避免确认框里承诺的自动切回落空。
+    DesktopReturnPlan returnPlan;
+    QString returnErrorText;
+    if (!prepareDesktopReturn(returnSeconds, returnPlan, returnErrorText))
+    {
+        err << actionEvent
+            << "[OtherDock] 切换桌面已停止：无法准备自动切回, detail="
+            << returnErrorText.toStdString()
+            << eol;
+        m_desktopStatusLabel->setText(returnErrorText);
+        return;
+    }
+
     info << actionEvent
         << "[OtherDock] 开始切换桌面, station="
         << windowStationName.toStdString()
         << ", desktop="
         << desktopName.toStdString()
+        << ", returnSeconds="
+        << returnSeconds
         << eol;
 
     // openResult：无论是否当前窗口站，都执行两轮 OpenDesktopW 尝试。
@@ -298,6 +550,7 @@ void OtherDock::switchToSelectedDesktop()
         m_desktopStatusLabel->setText(
             QStringLiteral("切换成功：%1\\%2（方式=本进程保留句柄）")
             .arg(windowStationName, desktopName));
+        startDesktopReturn(returnPlan, desktopName);
         refreshDesktopList();
         return;
     }
@@ -333,6 +586,7 @@ void OtherDock::switchToSelectedDesktop()
     m_desktopStatusLabel->setText(
         QStringLiteral("切换成功：%1\\%2（方式=%3）")
         .arg(windowStationName, desktopName, openResult.methodText));
+    startDesktopReturn(returnPlan, desktopName);
     refreshDesktopList();
 }
 

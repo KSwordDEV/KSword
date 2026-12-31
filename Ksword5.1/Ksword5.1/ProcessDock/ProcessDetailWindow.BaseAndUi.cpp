@@ -5850,6 +5850,10 @@ void ProcessDetailWindow::initializeTokenTab()
     m_tokenDetailOutput->setDocument(fieldNotice(QStringLiteral("令牌详细信息将在此处显示。")));
     m_tokenLayout->addWidget(m_tokenDetailOutput, 1);
 
+    // 令牌开关页应用修改后也会请求令牌刷新；本页构造前完成的刷新没有控件可写。
+    // 构造时清除首刷标记，首次打开本页会自动读取一次，页面不会停在空内容。
+    m_tokenInitialRefreshStarted = false;
+
     const QString buttonStyle = buildBlueButtonStyle();
     m_refreshTokenButton->setStyleSheet(buttonStyle);
 }
@@ -6185,21 +6189,29 @@ void ProcessDetailWindow::initializeTokenSwitchTab()
     // 顶部工具栏按钮：
     // - 刷新开关：只刷新快捷开关复选框；
     // - 应用开关：提交快捷开关；
-    // - 刷新全部：触发令牌详情页“全信息类枚举”刷新。
+    // - 刷新全部令牌信息：触发“令牌”页的全信息类枚举刷新，结果显示在“令牌”页；
+    // - 三个按钮都显示文字，写入目标令牌的动作与两个刷新动作可直接区分。
     QHBoxLayout* tokenSwitchTopBarLayout = new QHBoxLayout();
-    m_refreshTokenSwitchButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), tokenSwitchContent);
-    // 逐页引导目标：令牌开关页“读取开关”按钮。
+    m_refreshTokenSwitchButton = new QPushButton(
+        QIcon(":/Icon/process_refresh.svg"),
+        QStringLiteral("刷新开关"),
+        tokenSwitchContent);
+    // 逐页引导目标：令牌开关页“刷新开关”按钮。
     m_refreshTokenSwitchButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_token_switch_refresh"));
     m_refreshTokenSwitchButton->setToolTip(QStringLiteral("刷新当前进程令牌的各项开关状态"));
-    KswordTheme::ApplyStandardIconButtonMetrics(m_refreshTokenSwitchButton);
-    m_applyTokenSwitchButton = new QPushButton(QIcon(":/Icon/process_start.svg"), QString(), tokenSwitchContent);
-    // 逐页引导目标：令牌开关页“写回令牌”按钮。
+    m_applyTokenSwitchButton = new QPushButton(
+        QIcon(":/Icon/process_start.svg"),
+        QStringLiteral("应用开关"),
+        tokenSwitchContent);
+    // 逐页引导目标：令牌开关页“应用开关”按钮。
     m_applyTokenSwitchButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_token_switch_apply"));
     m_applyTokenSwitchButton->setToolTip(QStringLiteral("把下方复选框状态写回目标进程令牌"));
-    KswordTheme::ApplyStandardIconButtonMetrics(m_applyTokenSwitchButton);
-    m_refreshTokenAllInfoButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), tokenSwitchContent);
-    m_refreshTokenAllInfoButton->setToolTip(QStringLiteral("刷新完整令牌信息（包含全部 TokenInformationClass 枚举）"));
-    KswordTheme::ApplyStandardIconButtonMetrics(m_refreshTokenAllInfoButton);
+    m_refreshTokenAllInfoButton = new QPushButton(
+        QIcon(":/Icon/process_refresh.svg"),
+        QStringLiteral("刷新全部令牌信息"),
+        tokenSwitchContent);
+    m_refreshTokenAllInfoButton->setToolTip(
+        QStringLiteral("刷新全部 TokenInformationClass 的信息，结果显示在“令牌”页"));
     m_tokenSwitchStatusLabel = new QLabel(QStringLiteral("● 尚未刷新令牌开关"), tokenSwitchContent);
     m_tokenSwitchStatusLabel->setWordWrap(true);
     m_tokenSwitchStatusLabel->setMinimumWidth(0);
@@ -6390,7 +6402,7 @@ void ProcessDetailWindow::initializeTokenSwitchTab()
     m_tokenSwitchLayout->addWidget(rawSetGroup);
 
     QLabel* tokenSwitchHintLabel = new QLabel(
-        QStringLiteral("提示：可先点“刷新全部令牌信息”查看所有 TokenInformationClass 的当前状态，再按快捷或原始模式应用。"),
+        QStringLiteral("提示：可先点“刷新全部令牌信息”，到“令牌”页查看所有 TokenInformationClass 的当前状态，再按快捷或原始模式应用。"),
         tokenSwitchContent);
     tokenSwitchHintLabel->setStyleSheet(QStringLiteral("color:%1;").arg(KswordTheme::TextSecondaryHex()));
     m_tokenSwitchLayout->addWidget(tokenSwitchHintLabel);
@@ -6838,8 +6850,15 @@ void ProcessDetailWindow::initializeConnections()
         applyTokenSwitchStates();
     });
 
-    // 令牌设置页“刷新全部信息”按钮：触发令牌详情全量刷新（含全部信息类枚举）。
+    // 令牌开关页“刷新全部令牌信息”按钮：触发令牌详情全量刷新（含全部信息类枚举）。
+    // 结果和刷新状态都显示在“令牌”页；该页还没构造时先构造，让结果有控件可写。
     connect(m_refreshTokenAllInfoButton, &QPushButton::clicked, this, [this]() {
+        const QPointer<ProcessDetailWindow> lifetime(this); // 页面构造会触发主题回调，回调可能关闭详情窗。
+        ensureTabContentInitialized(m_tokenTab);
+        if (lifetime == nullptr)
+        {
+            return;
+        }
         requestAsyncTokenRefresh();
         // 令牌刷新确实开始时，在令牌开关页状态行下方也显示进度（令牌页的进度行在另一页不可见）。
         if (m_tokenRefreshing)
@@ -6976,49 +6995,51 @@ void ProcessDetailWindow::initializeConnections()
             QStringLiteral("关闭进程保护 (0x00)"));
         noneAction->setData(0x00U);
 
-        // 与进程列表右键菜单同构：signer 列表共用，PPL(Type=1) 与 PP(Type=2) 分两组展示。
+        // 与进程列表右键菜单同构：signer 列表和菜单项文字相同，PPL(Type=1) 与 PP(Type=2) 分两组展示。
+        // 确认框直接显示菜单项文字，每一项都写明自己是 PPL 还是 PP。
         struct ProcessProtectionSignerPreset
         {
             int signerValue = 0;           // signerValue：Signer 数值。
-            const char* signerName = "";   // signerName：菜单展示名称。
-            const char* meaningText = "";  // meaningText：菜单展示释义。
+            const char* itemTextUtf8 = ""; // itemTextUtf8：菜单项文字；%1 为保护类型，%2 为保护级别。
         };
         const ProcessProtectionSignerPreset presetList[] =
         {
-            { 1, "Authenticode", "签名代码（Authenticode）" },
-            { 2, "CodeGen", "动态代码生成" },
-            { 3, "Antimalware", "反恶意软件" },
-            { 4, "Lsa", "本地安全机构" },
-            { 5, "Windows", "Windows 组件" },
-            { 6, "WinTcb", "可信计算基础（最高）" },
-            { 7, "WinSystem", "系统 signer（System 进程同级）" }
+            { 1, "%1 · Authenticode（签名代码）[%2]" },
+            { 2, "%1 · CodeGen（动态代码生成）[%2]" },
+            { 3, "%1 · Antimalware（反恶意软件）[%2]" },
+            { 4, "%1 · Lsa（本地安全机构）[%2]" },
+            { 5, "%1 · Windows（Windows 组件）[%2]" },
+            { 6, "%1 · WinTcb（可信计算基础，最高）[%2]" },
+            { 7, "%1 · WinSystem（System 进程的签名者）[%2]" }
         };
         struct ProcessProtectionTypePreset
         {
             unsigned int typeValue = 0;            // typeValue：PS_PROTECTION 类型位。
+            const char* typeName = "";             // typeName：保护类型缩写，写进每个菜单项。
             const char* sectionTextUtf8 = "";      // sectionTextUtf8：分组标题。
         };
         const ProcessProtectionTypePreset typeList[] =
         {
-            { 1U, "PPL 轻量保护（Type=1）" },
-            { 2U, "PP 完整保护（Type=2，更强）" }
+            { 1U, "PPL", "PPL 轻量保护（Type=1）" },
+            { 2U, "PP", "PP 完整保护（Type=2，更强）" }
         };
         for (const ProcessProtectionTypePreset& typeEntry : typeList)
         {
-            r0PplMenu.addSection(QString::fromUtf8(typeEntry.sectionTextUtf8));
+            // 分组标题用不可点击的菜单项显示：菜单样式把分隔线高度固定为 1px，addSection 的文字画不出来。
+            r0PplMenu.addSeparator();
+            QAction* sectionTitleAction = r0PplMenu.addAction(
+                ks::i18n::sourceText(QString::fromUtf8(typeEntry.sectionTextUtf8)));
+            sectionTitleAction->setEnabled(false);
             for (const ProcessProtectionSignerPreset& presetEntry : presetList)
             {
                 const unsigned int protectionLevel =
                     (static_cast<unsigned int>(presetEntry.signerValue) << 4U) | typeEntry.typeValue;
                 const QString protectionLevelHexText = QStringLiteral("0x%1")
-                    .arg(protectionLevel, 2, 16, QChar('0'))
-                    .toUpper();
+                    .arg(protectionLevel, 2, 16, QChar('0'));
                 QAction* presetAction = r0PplMenu.addAction(
                     buildProcessDetailR0ActionIcon(QStringLiteral(":/Icon/process_critical.svg")),
-                    QStringLiteral("%1 (%2) → %3 [%4]")
-                    .arg(QString::fromLatin1(presetEntry.signerName))
-                    .arg(presetEntry.signerValue)
-                    .arg(QString::fromUtf8(presetEntry.meaningText))
+                    ks::i18n::sourceText(QString::fromUtf8(presetEntry.itemTextUtf8))
+                    .arg(QString::fromLatin1(typeEntry.typeName))
                     .arg(protectionLevelHexText));
                 presetAction->setData(protectionLevel);
             }

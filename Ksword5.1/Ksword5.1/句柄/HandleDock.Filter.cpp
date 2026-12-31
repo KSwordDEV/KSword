@@ -802,8 +802,24 @@ void HandleDock::sortLoadedRuleRows(const int column, const Qt::SortOrder order)
     }
 }
 
+QString HandleDock::kernelTableTargetHintText()
+{
+    return ks::i18n::sourceText(QStringLiteral(
+        "内核句柄表一次只能查一个进程。请先换其它枚举来源，右键一行选“只看此进程”，再切回内核句柄表。"));
+}
+
 void HandleDock::updateHandleSummaryStatus()
 {
+    // 内核句柄表没有唯一目标进程时结果必为空：状态行直接写原因和做法，并使用警告色。
+    if (m_lastKernelTableTargetMissing)
+    {
+        updateHandleStatusLabel(
+            QStringLiteral("● ") + kernelTableTargetHintText(),
+            false,
+            true);
+        return;
+    }
+
     QString statusText = ks::i18n::sourceText(
         QStringLiteral("● 已匹配 %1 条结果 | 规则:%2 | 快照:%3"))
         .arg(m_totalRuleMatchCount)
@@ -1815,7 +1831,10 @@ void HandleDock::syncHandleTypeNamesFromObjectTypeMap()
     applyLocalHandleFilters(true);
 }
 
-void HandleDock::updateHandleStatusLabel(const QString& statusText, const bool refreshing)
+void HandleDock::updateHandleStatusLabel(
+    const QString& statusText,
+    const bool refreshing,
+    const bool needsAttention)
 {
     if (m_statusLabel == nullptr)
     {
@@ -1831,6 +1850,7 @@ void HandleDock::updateHandleStatusLabel(const QString& statusText, const bool r
     }
 
     const bool hasDiagnostic =
+        needsAttention ||
         statusText.contains(QStringLiteral("失败")) ||
         statusText.contains(QStringLiteral("预算")) ||
         statusText.contains(QStringLiteral("异常")) ||

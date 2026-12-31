@@ -256,7 +256,12 @@ private:
     void repositionToDefaultCorner();           // 非 UAC 场景把窗口贴屏幕右上
     void applyUacDetailMode(bool showUacDetails); // Phase B：切换 UAC/非 UAC 面板
     void updateButtons();
+    // showStatus：在按钮下方显示一次动作的进度或结果，error 为 true 时用错误色。
     void showStatus(const QString& status, bool error = false);
+    // clearStatus：清空并收起结果文字，离开安全桌面或换成另一个 UAC 请求时调用。
+    void clearStatus();
+    // keepInsideScreen：面板因结果文字变高后，底边超出屏幕时整体上移。
+    void keepInsideScreen();
     void launchMainOnSecureDesktop();
     void launchPowerShellOnSecureDesktop();
     void runProcessAction(int action);
@@ -273,11 +278,13 @@ private:
     QPushButton* m_terminateButton = nullptr;
     QPushButton* m_powerShellButton = nullptr;
     QPushButton* m_launchMainButton = nullptr;
+    QLabel* m_statusLabel = nullptr;           // 按钮动作的进度与结果，没有内容时隐藏
     QTimer m_refreshTimer;
     QWidget* m_dragHandle = nullptr;
     bool m_dragging = false;
     QPoint m_dragOffset;
     HWND m_positionedUacWindow = nullptr;
+    HWND m_statusUacWindow = nullptr;          // 结果文字所属的 UAC 窗口，窗口变化时清空文字
     std::atomic_bool m_scanStop{false};
     std::atomic<quint64> m_scanGeneration{0};
     std::unique_ptr<UacScanWorker> m_scanWorker;

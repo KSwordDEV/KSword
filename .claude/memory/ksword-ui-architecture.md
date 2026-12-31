@@ -603,3 +603,14 @@ KSword 主程序位于 `Ksword5.1/Ksword5.1`（Qt 6.9.3 Widgets + Qt Advanced Do
   - `DetailLayoutHost.Binding.cpp` 新调用的任何类外成员，都要在 `tools/test_detail_layout_first_frame.py` 的 BUSINESS_ADAPTERS 加同签名“不启用”桩（CI 会跑），本地只编 Binding 的脚本链接 `tools/detail_layout_inactive_adapters.cpp`。
   - 列表详情卡片化：`UI/DetailCardPane`（原视图原地改成摘要头 + 卡片，镜像给外伸面板）；值标签改为可在任意处换行（`ValueLabel`，影响所有详情弹窗）。
   - 采集摘要覆盖层：`UI/CollectionSummaryOverlay`，摘要行与 ⓘ 是表格视图（不是视口）的兄弟子控件；底色在 Paint 事件里画（背景图模式下主窗口 QSS 会把 QLabel 背景强制透明）。
+
+## 入口与提示的清晰度（2026-12-30 全工程排查后）
+
+- 图标按钮只有动作通用（刷新、复制、搜索、关闭、导出）时才可以不带文字；同一行不同动作不得共用图标，播放/暂停/停止图标只表示开始/暂停/停止。给图标按钮补文字时去掉 `ApplyCompactIconButtonMetrics`/`ApplyStandardIconButtonMetrics`，`QToolButton` 另设 `ToolButtonTextBesideIcon`，行宽可能超出时换 `FlowLayout`。
+- `FlowLayout` 按控件首选宽度摆放：`setMaximumWidth` 和伸缩系数不起作用，输入框给最小宽度，要伸展的状态文字用 `addExpandingWidget`。放进 `QSplitter` 时要自己同步换行后的最小高度（见 `ProcessTraceMonitorWidget.Ui.cpp` 的 `WrappingToolbarHost`）。
+- 会重启自身、注入系统进程、写引导或内核的动作，执行前用 `DestructiveConfirmRequest`（无“不再弹出”）写明目标、后果和能否撤销；确认框运行期间页面可能销毁，返回后先用 `QPointer` 复核。
+- 动作结果要显示在触发它的页面，只写日志等于没有反馈。查询被上限截断、缺少前提或部分无法比对时，状态行用警告色写明原因和下一步。
+- 提示只写代码真正保证的后果：即时写入模式下不能写“已暂存”，只记得最近一次文件时不能承诺“可删除”。
+- 菜单分组标题用禁用的菜单项；`QMenu::addSection` 的文字在本项目样式下画不出来。
+- 改带键文字时先看取文函数：`kernelText`/`driverText` 走 `contextText`，英文只读语言包的 `context_translations`；同一个键写进 `translations` 不会生效，审计也不报错。改完核对代码原文、zh-CN 与 en-US 的占位符是否一致，占位符变多而英文没更新时，新增的数值会直接丢失。
+- `FlowLayout::insertWidget(index, widget)` 用于往已建好的换行工具行中间插入筛选标签。

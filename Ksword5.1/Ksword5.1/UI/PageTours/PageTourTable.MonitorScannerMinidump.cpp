@@ -14,7 +14,7 @@ namespace ks::ui::page_tours
         static const QVector<PageTourRow> rows{
             // ---- 监控 › 进程定向 ----
             {"monitor", "process-trace", 1, "", "进程定向", "盯住指定进程，记录它的关键行为"},
-            {"monitor", "process-trace", 1, "ks_process_trace_available_table", "选择目标", "双击左侧进程加入监控目标，也可输入 PID 或新建挂起进程。"},
+            {"monitor", "process-trace", 1, "ks_process_trace_available_table", "选择目标", "双击左侧进程加入监控目标，也可输入 PID 或启动新程序。"},
             {"monitor", "process-trace", 1, "ks_process_trace_start", "开始监控", "加入目标后点开始才记录事件，监控期间不能增删目标。"},
             {"monitor", "process-trace", 1, "ks_process_trace_event_table", "事件列表", "双击事件查看完整字段，上方时间轴可拖动选择时间段。"},
             // ---- 监控 › 内核回调 ----

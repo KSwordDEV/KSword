@@ -8520,22 +8520,25 @@ void MainWindow::initMenus()
     sosCommand.sequence = false;
     shortcuts.define(sosCommand);
 
-    // Taskbar 入口：先打开介绍窗（示意图、形态选择、启动按钮），不再直接拉起进程。
-    QAction* const taskbarAction = m_toolsMenu->addAction(ks::i18n::sourceText(QStringLiteral("Taskbar")));
+    // 桌面状态条（Taskbar.exe）入口：先打开介绍窗（点图选形态、启动按钮），不直接拉起进程。
+    // 名称写用途而不是程序名，避免被当成 Windows 任务栏；图标与标题栏入口相同。
+    QAction* const taskbarAction = m_toolsMenu->addAction(
+        ks::ui::MakeThemeAccentIcon(QIcon(QStringLiteral(":/Icon/taskbar_entry.svg"))),
+        ks::i18n::sourceText(QStringLiteral("桌面状态条")));
     taskbarAction->setObjectName(QStringLiteral("ks_taskbar_launch_action"));
-    taskbarAction->setIcon(style()->standardIcon(QStyle::SP_ComputerIcon));
     taskbarAction->setIconVisibleInMenu(true);
-    taskbarAction->setToolTip(ks::i18n::sourceText(QStringLiteral("Taskbar 介绍、形态选择与启动")));
-    shortcuts.bindAction(QStringLiteral("app.taskbar"), QStringLiteral("打开 Taskbar"), QStringLiteral("application"), taskbarAction);
+    taskbarAction->setToolTip(ks::i18n::sourceText(QStringLiteral("在桌面上随时看时间、CPU 占用、网速和通知")));
+    shortcuts.bindAction(QStringLiteral("app.taskbar"), QStringLiteral("打开桌面状态条"), QStringLiteral("application"), taskbarAction);
     connect(taskbarAction, &QAction::triggered, this, [this]() {
         ks::taskbar_companion::showTaskbarIntro(this, ks::taskbar_companion::TaskbarIntroDialog::Page::Introduction);
     });
-    // 开机自启：同一窗口的“开机自启”页，可为 Taskbar、KSword 与 HUD 选择自启方式。
-    QAction* const autostartAction = m_toolsMenu->addAction(ks::i18n::sourceText(QStringLiteral("开机自启")));
+    // KSword 开机自启：同一窗口的“开机自启”页，可为 Taskbar、KSword 与 HUD 选择自启方式。
+    // 名称带 KSword，与列出全部自启程序的“启动项”页区分。
+    QAction* const autostartAction = m_toolsMenu->addAction(ks::i18n::sourceText(QStringLiteral("KSword 开机自启")));
     autostartAction->setIcon(style()->standardIcon(QStyle::SP_MediaPlay));
     autostartAction->setIconVisibleInMenu(true);
     autostartAction->setToolTip(ks::i18n::sourceText(QStringLiteral("为 Taskbar、KSword 或 HUD 选择开机自启方式")));
-    shortcuts.bindAction(QStringLiteral("app.autostart"), QStringLiteral("打开开机自启"), QStringLiteral("application"), autostartAction);
+    shortcuts.bindAction(QStringLiteral("app.autostart"), QStringLiteral("打开 KSword 开机自启"), QStringLiteral("application"), autostartAction);
     connect(autostartAction, &QAction::triggered, this, [this]() {
         ks::taskbar_companion::showTaskbarIntro(this, ks::taskbar_companion::TaskbarIntroDialog::Page::Autostart);
     });
@@ -8558,16 +8561,17 @@ void MainWindow::initMenus()
         m_taskManagerWindow->raise();
         m_taskManagerWindow->activateWindow();
     });
-    // 持久化内容管理：列出 KSword 自己写在本机的文件、注册表、证书等内容，可删除或登记退出时删除。
+    // KSword 留下的内容：列出 KSword 自己写在本机的文件、注册表、证书等内容，可删除或登记退出时删除。
+    // 名称不用“持久化”：启动项页用这个词指其他软件的自启手段。
     // 放在“后台任务”正下方；与后台任务窗口相互独立（管理对象不同，能否撤销也不同）。
-    QAction* const persistenceAction = m_toolsMenu->addAction(ks::i18n::sourceText(QStringLiteral("持久化内容管理")));
+    QAction* const persistenceAction = m_toolsMenu->addAction(ks::i18n::sourceText(QStringLiteral("KSword 留下的内容")));
     // 图标：扫帚，表示清理；资源别名在 Ksword5.qrc 登记。
     persistenceAction->setIcon(QIcon(QStringLiteral(":/Icon/persist_manager.svg")));
     persistenceAction->setIconVisibleInMenu(true);
     // 悬停释义须在 bindAction 之前设置（bindAction 取它作说明）。
     persistenceAction->setToolTip(ks::i18n::sourceText(QStringLiteral("查看 KSword 写在本机的文件和注册表，可删除")));
     // 登记为可改绑的应用级动作；默认不绑定按键。
-    shortcuts.bindAction(QStringLiteral("app.persistence_manager"), QStringLiteral("打开持久化内容管理"),
+    shortcuts.bindAction(QStringLiteral("app.persistence_manager"), QStringLiteral("打开 KSword 留下的内容"),
         QStringLiteral("application"), persistenceAction);
     // 触发：创建或显示管理窗。
     connect(persistenceAction, &QAction::triggered, this, [this]() {
@@ -8658,16 +8662,19 @@ void MainWindow::initMenus()
             m_featureNavigator->searchEntryWidget(), QStringLiteral("筛选功能、页面或术语"));
     }
 
-    // ======== Taskbar ========
-    // 标题栏常驻入口：与其它顶级项同一形态的文字按钮，点开介绍窗（示意图、形态、启动与开机自启）。
+    // ======== 桌面状态条（Taskbar.exe） ========
+    // 标题栏常驻入口：点开介绍窗（点图选形态、启动与开机自启）。
+    // 图标画的是“屏幕顶端一条”，名称写用途：不悬停也能看出这是什么；悬停提示只补充能看到哪些信息。
     m_taskbarEntryButton = new QToolButton(titleActionContainer);
     m_taskbarEntryButton->setObjectName(QStringLiteral("ksTaskbarEntryButton"));
-    m_taskbarEntryButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_taskbarEntryButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_taskbarEntryButton->setAutoRaise(true);
     m_taskbarEntryButton->setFixedHeight(22);
     m_taskbarEntryButton->setFocusPolicy(Qt::NoFocus);
-    m_taskbarEntryButton->setText(ks::i18n::sourceText(QStringLiteral("Taskbar")));
-    m_taskbarEntryButton->setToolTip(ks::i18n::sourceText(QStringLiteral("Taskbar 介绍、形态选择与启动")));
+    m_taskbarEntryButton->setIconSize(KswordTheme::CompactIconSize());
+    ks::ui::SetThemeButtonIcon(m_taskbarEntryButton, QIcon(QStringLiteral(":/Icon/taskbar_entry.svg")));
+    m_taskbarEntryButton->setText(ks::i18n::sourceText(QStringLiteral("桌面状态条")));
+    m_taskbarEntryButton->setToolTip(ks::i18n::sourceText(QStringLiteral("在桌面上随时看时间、CPU 占用、网速和通知")));
     connect(m_taskbarEntryButton, &QToolButton::clicked, this, [this]() {
         ks::taskbar_companion::showTaskbarIntro(this, ks::taskbar_companion::TaskbarIntroDialog::Page::Introduction);
     });
@@ -9280,7 +9287,7 @@ void MainWindow::initPrivilegeStatusButtons()
     m_uiAccessStatusButton->setToolTip(QStringLiteral("UIAccess：跨权限窗口置顶能力状态。点击后重启程序并尝试启用/关闭该能力。"));
     m_adminStatusButton->setToolTip(QStringLiteral("Admin：当前是否以管理员权限运行。非管理员时点击会以管理员身份重启程序。"));
     m_debugStatusButton->setToolTip(QStringLiteral("Debug：调试特权（SeDebugPrivilege）状态，用于访问受保护进程。点击申请该特权（需要管理员）。"));
-    m_systemStatusButton->setToolTip(QStringLiteral("System：当前是否以 LocalSystem 系统账户运行。点击查看当前身份说明。"));
+    m_systemStatusButton->setToolTip(QStringLiteral("System：当前是否以 SYSTEM 身份运行。点击可切换身份并重启 KSword。"));
     m_r0StatusButton->setToolTip(QStringLiteral("R0：KswordARK 内核驱动服务状态。点击启动或停止驱动（内核功能都依赖它）。"));
     m_hvmStatusButton->setToolTip(QStringLiteral("HVM：KSwordVM 硬件虚拟化（R-1）常驻状态。左键启动或停止常驻，右键打开 R-1 能力菜单。"));
     // 右键菜单承载写权限开关与保持自检等不适合放进单击的能力。
@@ -9367,7 +9374,9 @@ void MainWindow::initPrivilegeStatusButtons()
         refreshPrivilegeStatusButtons();
     });
 
-    // System 按钮仅展示状态，点击给出提示（普通用户态无法直接“切到 SYSTEM”）。
+    // System 按钮：
+    // - 已是 SYSTEM：仅提示当前状态；
+    // - 未以 SYSTEM 运行：确认后复制系统进程令牌启动新实例，并关闭当前窗口。
     connect(m_systemStatusButton, &QPushButton::clicked, this, [this]() {
         if (hasSystemPrivilege())
         {
@@ -9375,6 +9384,21 @@ void MainWindow::initPrivilegeStatusButtons()
         }
         else
         {
+            // genericSwitchFailureCause：多数失败步骤共用的原因与下一步做法。
+            // 缺少管理员权限的情况在检查 SeDebugPrivilege 时单独提示，这里只写其余步骤仍可能遇到的原因。
+            const QString genericSwitchFailureCause = ks::i18n::sourceText(
+                QStringLiteral("可能被安全软件拦截。请查看安全软件的拦截记录，允许 KSword 后重试。"));
+            // warnSwitchFailed：切换到 SYSTEM 失败时统一提示，当前窗口保持打开。
+            // 入参 likelyCause：这一步最可能的原因与下一步做法。
+            // 入参 errorCode：系统错误码，显示在提示末尾。
+            auto warnSwitchFailed = [this](const QString& likelyCause, DWORD errorCode) {
+                const QString message = ks::i18n::sourceText(
+                    QStringLiteral("切换到 SYSTEM 身份失败，当前窗口仍然打开。\n%1\n错误代码：%2"))
+                    .arg(likelyCause)
+                    .arg(errorCode);
+                QMessageBox::warning(this, QStringLiteral("System"), message);
+            };
+
             HANDLE hToken = NULL;          // 当前进程的令牌句柄
             LUID Luid;                     // 特权局部唯一标识符
             TOKEN_PRIVILEGES tp;           // 令牌特权结构体
@@ -9382,16 +9406,20 @@ void MainWindow::initPrivilegeStatusButtons()
             // 打开当前进程的令牌，要求调整特权与查询权限
             if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &hToken))
             {
+                const DWORD lastError = GetLastError();
                 kLogEvent logEvent;
-                err << logEvent << "OpenProcessToken failed, error: " << GetLastError() << eol;
+                err << logEvent << "OpenProcessToken failed, error: " << lastError << eol;
+                warnSwitchFailed(genericSwitchFailureCause, lastError);
                 return 1;
             }
 
             // 查找 SE_DEBUG_NAME 特权的 LUID
             if (!LookupPrivilegeValue(NULL, SE_DEBUG_NAME, &Luid))
             {
+                const DWORD lastError = GetLastError();
                 kLogEvent logEvent;
-                err << logEvent << "LookupPrivilegeValue failed, error: " << GetLastError() << eol;
+                err << logEvent << "LookupPrivilegeValue failed, error: " << lastError << eol;
+                warnSwitchFailed(genericSwitchFailureCause, lastError);
                 CloseHandle(hToken);
                 return 1;
             }
@@ -9404,20 +9432,42 @@ void MainWindow::initPrivilegeStatusButtons()
             // 调整令牌特权
             if (!AdjustTokenPrivileges(hToken, FALSE, &tp, sizeof(tp), NULL, NULL))
             {
+                const DWORD lastError = GetLastError();
                 kLogEvent logEvent;
-                err << logEvent << "AdjustTokenPrivileges failed, error: " << GetLastError() << eol;
+                err << logEvent << "AdjustTokenPrivileges failed, error: " << lastError << eol;
+                warnSwitchFailed(genericSwitchFailureCause, lastError);
                 CloseHandle(hToken);
                 return 1;
             }
             // 检查特权是否真正被启用（AdjustTokenPrivileges 可能成功但未全部分配）
             if (GetLastError() == ERROR_NOT_ALL_ASSIGNED)
             {
+                const DWORD lastError = GetLastError();
                 kLogEvent logEvent;
                 err << logEvent << "AdjustTokenPrivileges: SeDebugPrivilege not assigned" << eol;
+                warnSwitchFailed(ks::i18n::sourceText(
+                    QStringLiteral("需要管理员权限。请先用 Admin 按钮以管理员身份运行，再切换到 SYSTEM。")), lastError);
                 CloseHandle(hToken);
                 return 1;
             }
             CloseHandle(hToken);  // 特权已启用，关闭临时句柄
+
+            // 重启前确认：缺少 SeDebugPrivilege 时上面已返回，走到这里才会真正切换身份。
+            // 取消时不复制令牌、不启动新实例，当前窗口保持打开。
+            ks::ui::DestructiveConfirmRequest restartRequest;
+            restartRequest.windowTitle = ks::i18n::sourceText(QStringLiteral("以 SYSTEM 身份重启"));
+            restartRequest.headline = ks::i18n::sourceText(QStringLiteral("即将以 SYSTEM 身份重启 KSword。"));
+            restartRequest.actionTitle = ks::i18n::sourceText(QStringLiteral("以 SYSTEM 重启"));
+            restartRequest.targetDescription = ks::i18n::sourceText(QStringLiteral("目标：当前运行的 KSword（PID %1）"))
+                .arg(::GetCurrentProcessId());
+            restartRequest.riskDescription = ks::i18n::sourceText(QStringLiteral("会复制 lsass 或 winlogon 的令牌来启动新实例，安全软件可能报警。\n当前窗口随后关闭，运行中的任务和 R0 驱动会停止。\n要恢复原来的身份，请退出后重新打开 KSword。"));
+            // restartOwner：确认框运行期间主窗口可能被销毁，返回后先检查。
+            const QPointer<MainWindow> restartOwner(this);
+            const bool restartConfirmed = ks::ui::confirmDestructiveAction(this, restartRequest);
+            if (restartOwner.isNull() || !restartConfirmed)
+            {
+                return 0;
+            }
 
             // ========== 第二步：枚举进程，获取 lsass.exe 和 winlogon.exe 的 PID ==========
             DWORD idL = 0;                     // 存放 lsass.exe 的进程ID
@@ -9426,8 +9476,10 @@ void MainWindow::initPrivilegeStatusButtons()
             HANDLE hSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);  // 进程快照句柄
             if (hSnapshot == INVALID_HANDLE_VALUE)
             {
+                const DWORD lastError = GetLastError();
                 kLogEvent logEvent;
-                err << logEvent << "CreateToolhelp32Snapshot failed, error: " << GetLastError() << eol;
+                err << logEvent << "CreateToolhelp32Snapshot failed, error: " << lastError << eol;
+                warnSwitchFailed(genericSwitchFailureCause, lastError);
                 return 1;
             }
 
@@ -9460,8 +9512,10 @@ void MainWindow::initPrivilegeStatusButtons()
                 hProcess = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, idW);
             if (!hProcess)
             {
+                const DWORD lastError = GetLastError();
                 kLogEvent logEvent;
-                err << logEvent << "Failed to open target process (lsass/winlogon), error: " << GetLastError() << eol;
+                err << logEvent << "Failed to open target process (lsass/winlogon), error: " << lastError << eol;
+                warnSwitchFailed(genericSwitchFailureCause, lastError);
                 return 1;
             }
             {
@@ -9473,8 +9527,10 @@ void MainWindow::initPrivilegeStatusButtons()
             HANDLE hTokenx = NULL;           // 目标进程的令牌句柄
             if (!OpenProcessToken(hProcess, TOKEN_DUPLICATE, &hTokenx))
             {
+                const DWORD lastError = GetLastError();
                 kLogEvent logEvent;
-                err << logEvent << "OpenProcessToken on target process failed, error: " << GetLastError() << eol;
+                err << logEvent << "OpenProcessToken on target process failed, error: " << lastError << eol;
+                warnSwitchFailed(genericSwitchFailureCause, lastError);
                 CloseHandle(hProcess);
                 return 1;
             }
@@ -9483,8 +9539,10 @@ void MainWindow::initPrivilegeStatusButtons()
             HANDLE hNewToken = NULL;         // 复制得到的新令牌句柄
             if (!DuplicateTokenEx(hTokenx, MAXIMUM_ALLOWED, NULL, SecurityIdentification, TokenPrimary, &hNewToken))
             {
+                const DWORD lastError = GetLastError();
                 kLogEvent logEvent;
-                err << logEvent << "DuplicateTokenEx failed, error: " << GetLastError() << eol;
+                err << logEvent << "DuplicateTokenEx failed, error: " << lastError << eol;
+                warnSwitchFailed(genericSwitchFailureCause, lastError);
                 CloseHandle(hTokenx);
                 CloseHandle(hProcess);
                 return 1;
@@ -9496,8 +9554,10 @@ void MainWindow::initPrivilegeStatusButtons()
             std::wstring selfPath = ks::process::GetCurrentProcessPath();
             if (selfPath.empty())
             {
+                const DWORD lastError = GetLastError();
                 kLogEvent logEvent;
                 err << logEvent <<"Failed to get current process path" << eol;
+                warnSwitchFailed(genericSwitchFailureCause, lastError);
                 CloseHandle(hNewToken);
                 return 1;
             }
@@ -9530,8 +9590,10 @@ void MainWindow::initPrivilegeStatusButtons()
             if (!CreateProcessWithTokenW(hNewToken, LOGON_NETCREDENTIALS_ONLY, selfPath.c_str(), commandLineWide.data(),
                 NORMAL_PRIORITY_CLASS, NULL, NULL, &si, &pi))
             {
+                const DWORD lastError = GetLastError();
                 kLogEvent logEvent;
-                err << logEvent << "CreateProcessWithTokenW failed, error: " << GetLastError() << eol;
+                err << logEvent << "CreateProcessWithTokenW failed, error: " << lastError << eol;
+                warnSwitchFailed(genericSwitchFailureCause, lastError);
                 CloseHandle(hNewToken);
                 return 1;
             }
@@ -9977,7 +10039,20 @@ void MainWindow::refreshPrivilegeStatusButtons()
     }
     if (m_systemStatusButton != nullptr)
     {
-        m_systemStatusButton->setToolTip(systemEnabled ? "当前运行身份：LocalSystem" : "当前运行身份：非 LocalSystem");
+        // 提示写明当前身份与点击后果；非管理员无法复制系统进程令牌，单独说明前提。
+        QString systemToolTip = ks::i18n::sourceText(QStringLiteral("未以 SYSTEM 运行。切换前需要先以管理员身份运行 KSword"));
+        if (systemEnabled)
+        {
+            systemToolTip = ks::i18n::sourceText(QStringLiteral("当前运行身份：LocalSystem"));
+        }
+        else if (adminEnabled)
+        {
+            systemToolTip = ks::i18n::sourceText(QStringLiteral("未以 SYSTEM 运行。点击后以 SYSTEM 身份重启 KSword，当前窗口会关闭"));
+        }
+        if (m_systemStatusButton->toolTip() != systemToolTip)
+        {
+            m_systemStatusButton->setToolTip(systemToolTip);
+        }
     }
     if (m_r0StatusButton != nullptr)
     {

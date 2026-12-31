@@ -209,8 +209,12 @@ namespace ks::ui
                 if (!self) return;
                 if (ok)
                 {
+                    // 即时模式下此刻写入刚提交，成败由宿主状态栏给出；其余情况修改只在暂存层。
+                    const QString resultTemplate = (source && source->writesImmediately())
+                        ? QStringLiteral("已发出写入请求，结果见底部状态栏：%1 = %2（%3 个字节，地址 0x%4）")
+                        : QStringLiteral("已暂存 %1 = %2（%3 个字节，地址 0x%4）");
                     self->m_status->setMessage(HexInspectorStatusBar::Kind::Info,
-                        QStringLiteral("已暂存 %1 = %2（%3 个字节，地址 0x%4）")
+                        resultTemplate
                             .arg(row.typeName).arg(typedText.trimmed()).arg(length)
                             .arg(QString::number(editAddress,16).toUpper()));
                     return;
@@ -236,7 +240,7 @@ namespace ks::ui
         m_rows->endEdit();
         m_editRow = -1;
         refresh(true);
-        m_status->setMessage(HexInspectorStatusBar::Kind::Info, QStringLiteral("值没有变化，没有产生暂存"));
+        m_status->setMessage(HexInspectorStatusBar::Kind::Info, QStringLiteral("值没有变化，没有产生修改"));
         return true;
     }
 

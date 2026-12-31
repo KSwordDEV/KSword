@@ -7,6 +7,7 @@
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/ThemeAccentIcon.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/FlowLayout.h"
 #include "../UI/NumericValueEdit.h"
 
 // ============================================================
@@ -22,6 +23,7 @@
 #include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QEvent>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHeaderView>
@@ -44,7 +46,7 @@ namespace
 {
     // createBlueIcon：
     // - 作用：生成固定默认蓝源图，当前主题色由动态图标引擎在绘制时应用；
-    // - 调用：本页所有简单语义按钮统一使用图标代替文字。
+    // - 调用：本页纯图标按钮和带文字按钮共用。
     QIcon createBlueIcon(const char* resourcePath, const QSize& iconSize = QSize(16, 16))
     {
         const QString iconPath = QString::fromUtf8(resourcePath);
@@ -70,7 +72,7 @@ namespace
 
     // createIconButton：
     // - 作用：统一创建纯图标按钮，并强制写入 tooltip；
-    // - 调用：刷新/添加/开始/停止/导出等简单语义按钮全部复用。
+    // - 调用：刷新、开始、停止、暂停、导出、清空筛选等含义单一的按钮复用。
     QPushButton* createIconButton(
         QWidget* parentWidget,
         const char* resourcePath,
@@ -83,6 +85,67 @@ namespace
         buttonPointer->setFixedSize(QSize(28, 28));
         return buttonPointer;
     }
+
+    // createTextButton：
+    // - 作用：创建图标加文字的按钮，宽度随文字变化；
+    // - 调用：增删监控目标、启动新程序的按钮使用，与控制栏的开始、暂停、停止图标区分；
+    // - 传入：父控件、图标资源路径、按钮文字、悬停提示；传出：由父控件持有的按钮。
+    QPushButton* createTextButton(
+        QWidget* parentWidget,
+        const char* resourcePath,
+        const QString& buttonText,
+        const QString& tooltipText)
+    {
+        QPushButton* buttonPointer = new QPushButton(parentWidget);
+        buttonPointer->setIcon(createBlueIcon(resourcePath, QSize(16, 16)));
+        buttonPointer->setText(buttonText);
+        buttonPointer->setToolTip(tooltipText);
+        return buttonPointer;
+    }
+
+    // WrappingToolbarHost：
+    // - 作用：承载可换行的工具行，把当前宽度需要的高度写成最小高度；
+    // - 原因：QSplitter 不查询高度随宽度的变化，缺少最小高度时换行后的第二行会挤占表格；
+    // - 调用：创建后把 FlowLayout 装到本控件上即可。
+    class WrappingToolbarHost final : public QWidget
+    {
+    public:
+        // 构造函数：传入父控件，生命周期由父控件管理。
+        explicit WrappingToolbarHost(QWidget* parentWidget)
+            : QWidget(parentWidget)
+        {
+        }
+
+    protected:
+        // event：宽度变化、首次显示或按钮文字变化后重新计算高度；返回基类的处理结果。
+        bool event(QEvent* eventPointer) override
+        {
+            const bool handled = QWidget::event(eventPointer);
+            // eventType：本次事件的类型。
+            const QEvent::Type eventType = eventPointer->type();
+            // 隐藏期间宽度还没有由父布局确定，此时的布局请求留到显示时处理。
+            const bool needsSync = eventType == QEvent::Resize
+                || eventType == QEvent::Show
+                || (eventType == QEvent::LayoutRequest && isVisible());
+            if (needsSync)
+            {
+                syncWrappedHeight();
+            }
+            return handled;
+        }
+
+    private:
+        // syncWrappedHeight：高度没有变化时不写入，避免布局反复触发。
+        void syncWrappedHeight()
+        {
+            // wrappedHeight：当前宽度下全部控件换行后占用的高度。
+            const int wrappedHeight = heightForWidth(width());
+            if (wrappedHeight > 0 && wrappedHeight != minimumHeight())
+            {
+                setMinimumHeight(wrappedHeight);
+            }
+        }
+    };
 
 }
 
@@ -199,7 +262,7 @@ void ProcessTraceMonitorWidget::initializeUi()
 
     // 可选进程面板：
     // - 提供当前进程快照、关键词过滤与“添加到监控目标”入口；
-    // - 手动 PID 添加与过滤栏放在同一行，减少顶部纵向占用。
+    // - 手动 PID 添加与过滤栏放在同一工具行，宽度不足时整组换到下一行。
     m_availablePanel = new QWidget(m_topSplitter);
     ks::ui::StylePrimaryContentPanel(m_availablePanel, false);
     QVBoxLayout* availableLayout = new QVBoxLayout(m_availablePanel);
@@ -207,60 +270,71 @@ void ProcessTraceMonitorWidget::initializeUi()
     availableLayout->setSpacing(6);
 
     // 目标选择动作拥有一个中性工具面；搜索与手动 PID 都使用共享独立输入底色。
-    QWidget* availableToolbar = new QWidget(m_availablePanel);
+    QWidget* availableToolbar = new WrappingToolbarHost(m_availablePanel);
     ks::ui::StylePrimaryToolbar(availableToolbar);
-    QHBoxLayout* availableHeaderLayout = new QHBoxLayout(availableToolbar);
+    // 流式布局按实际宽度换行，窄窗口下按钮文字保持完整。
+    ks::ui::FlowLayout* availableHeaderLayout = new ks::ui::FlowLayout(availableToolbar, 0, 8, 6);
     availableHeaderLayout->setContentsMargins(8, 6, 8, 6);
-    availableHeaderLayout->setSpacing(6);
-    availableHeaderLayout->addWidget(new QLabel(QStringLiteral("可选进程"), m_availablePanel), 0);
+    availableHeaderLayout->addWidget(new QLabel(QStringLiteral("可选进程"), availableToolbar));
 
     m_availableFilterEdit = new QLineEdit(m_availablePanel);
     m_availableFilterEdit->setPlaceholderText(QStringLiteral("按 PID / 进程名 / 路径 / 用户过滤"));
     m_availableFilterEdit->setStyleSheet(blueInputStyle());
     ks::ui::StyleSearchField(m_availableFilterEdit);
-    m_availableFilterEdit->setMaximumWidth(320);
-    availableHeaderLayout->addWidget(m_availableFilterEdit, 1);
+    // 流式布局按控件自身宽度摆放，设最大宽度不起作用；只给出能完整显示占位提示的最小宽度。
+    m_availableFilterEdit->setMinimumWidth(260);
+    availableHeaderLayout->addWidget(m_availableFilterEdit);
 
     m_availableRefreshButton = createIconButton(
         m_availablePanel,
         ":/Icon/process_refresh.svg",
         QStringLiteral("刷新当前系统进程快照"));
     m_availableRefreshButton->setStyleSheet(blueButtonStyle());
-    availableHeaderLayout->addWidget(m_availableRefreshButton, 0);
+    availableHeaderLayout->addWidget(m_availableRefreshButton);
 
-    m_createTargetButton = createIconButton(
+    m_createTargetButton = createTextButton(
+        m_availablePanel,
+        ":/Icon/desktop_create.svg",
+        QStringLiteral("启动新程序"),
+        QStringLiteral("以挂起状态启动新程序并加入监控目标，之后可恢复或终止"));
+    m_createTargetButton->setStyleSheet(blueButtonStyle());
+    availableHeaderLayout->addWidget(m_createTargetButton);
+
+    m_addSelectedButton = createTextButton(
         m_availablePanel,
         ":/Icon/plus.svg",
-        QStringLiteral("创建并挂起监控目标"));
-    m_createTargetButton->setStyleSheet(blueButtonStyle());
-    availableHeaderLayout->addWidget(m_createTargetButton, 0);
-
-    m_addSelectedButton = createIconButton(
-        m_availablePanel,
-        ":/Icon/process_start.svg",
+        QStringLiteral("加入目标"),
         QStringLiteral("把选中的进程加入监控目标"));
     m_addSelectedButton->setStyleSheet(blueButtonStyle());
-    availableHeaderLayout->addWidget(m_addSelectedButton, 0);
-    availableHeaderLayout->addWidget(new QLabel(QStringLiteral("手动 PID"), m_availablePanel), 0);
+    availableHeaderLayout->addWidget(m_addSelectedButton);
+
+    // 手动 PID 的标签、输入框和按钮放进同一个容器，换行时保持相邻。
+    QWidget* manualPidField = new QWidget(availableToolbar);
+    QHBoxLayout* manualPidLayout = new QHBoxLayout(manualPidField);
+    manualPidLayout->setContentsMargins(0, 0, 0, 0);
+    manualPidLayout->addWidget(new QLabel(QStringLiteral("手动 PID"), manualPidField), 0);
 
     // 手动 PID：共享数值输入框，默认十进制、0x 开头按十六进制；PID 0 不是有效目标，下限为 1。
-    m_manualPidEdit = new ks::ui::NumericValueEdit(m_availablePanel, 10);
+    m_manualPidEdit = new ks::ui::NumericValueEdit(manualPidField, 10);
     m_manualPidEdit->setRange(1, 0xFFFFFFFFULL);
     m_manualPidEdit->setPlaceholderText(QStringLiteral("输入十进制或 0x 十六进制 PID"));
     ks::ui::StyleStandaloneInput(m_manualPidEdit);
     m_manualPidEdit->setMinimumWidth(120);
     m_manualPidEdit->setMaximumWidth(160);
-    availableHeaderLayout->addWidget(m_manualPidEdit, 0);
+    manualPidLayout->addWidget(m_manualPidEdit, 0);
 
-    m_addManualPidButton = createIconButton(
-        m_availablePanel,
-        ":/Icon/process_details.svg",
+    m_addManualPidButton = createTextButton(
+        manualPidField,
+        ":/Icon/plus.svg",
+        QStringLiteral("加入"),
         QStringLiteral("按输入 PID 加入监控目标"));
     m_addManualPidButton->setStyleSheet(blueButtonStyle());
-    availableHeaderLayout->addWidget(m_addManualPidButton, 0);
+    manualPidLayout->addWidget(m_addManualPidButton, 0);
+    ks::ui::NormalizeToolbarRow(manualPidLayout);
+    availableHeaderLayout->addWidget(manualPidField);
 
     availableLayout->addWidget(availableToolbar);
-    ks::ui::NormalizeToolbarRow(availableHeaderLayout);
+    ks::ui::NormalizeToolbarLayout(availableHeaderLayout);
 
     m_availableStatusLabel = new QLabel(QStringLiteral("● 等待首次刷新进程快照"), m_availablePanel);
     ks::ui::ApplyStatusRole(m_availableStatusLabel, ks::ui::StatusRole::Idle);
@@ -319,17 +393,20 @@ void ProcessTraceMonitorWidget::initializeUi()
     targetHeaderLayout->addWidget(new QLabel(QStringLiteral("监控目标"), m_targetPanel), 0);
     targetHeaderLayout->addStretch(1);
 
-    m_removeTargetButton = createIconButton(
+    // 这两个按钮只修改监控列表，提示中写明不影响进程。
+    m_removeTargetButton = createTextButton(
         m_targetPanel,
-        ":/Icon/process_pause.svg",
-        QStringLiteral("移除选中的监控目标"));
+        ":/Icon/rxpf_unregister.svg",
+        QStringLiteral("移除"),
+        QStringLiteral("从列表移除选中的目标，不影响进程本身"));
     m_removeTargetButton->setStyleSheet(blueButtonStyle());
     targetHeaderLayout->addWidget(m_removeTargetButton, 0);
 
-    m_clearTargetButton = createIconButton(
+    m_clearTargetButton = createTextButton(
         m_targetPanel,
-        ":/Icon/process_terminate.svg",
-        QStringLiteral("清空全部监控目标"));
+        ":/Icon/log_clear.svg",
+        QStringLiteral("清空全部"),
+        QStringLiteral("从列表移除全部目标，不影响进程本身"));
     m_clearTargetButton->setStyleSheet(blueButtonStyle());
     targetHeaderLayout->addWidget(m_clearTargetButton, 0);
 
@@ -377,6 +454,8 @@ void ProcessTraceMonitorWidget::initializeUi()
     m_topSplitter->addWidget(m_targetPanel);
     m_topSplitter->setStretchFactor(0, 2);
     m_topSplitter->setStretchFactor(1, 3);
+    // 可选进程侧的工具行更长，初始宽度多分一些，减少换行。
+    m_topSplitter->setSizes(QList<int>{ 580, 420 });
 
     // 控制栏：
     // - 中间说明固定采用“全量预置 Provider + 进程树辅助快照”；

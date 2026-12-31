@@ -42,6 +42,7 @@ namespace ks::ui
     class FlagMaskEditor;
     class InlineProgressStrip;
     class NumericValueEdit;
+    class ProcessSelector;
     class ParameterFieldRow;
     class ParameterForm;
     class ParameterWorkspace;
@@ -166,7 +167,7 @@ private:
 
     // ---------- 令牌来源与特权 ----------
     QWidget* m_tokenSourceSection = nullptr;             // m_tokenSourceSection：令牌来源分区（令牌模式才显示）。
-    ks::ui::NumericValueEdit* m_tokenSourcePidEdit = nullptr; // m_tokenSourcePidEdit：令牌来源 PID。
+    ks::ui::ProcessSelector* m_tokenSourceProcessSelector = nullptr; // m_tokenSourceProcessSelector：令牌来源 PID 选择器。
     ks::ui::FlagMaskEditor* m_tokenAccessEditor = nullptr;   // m_tokenAccessEditor：令牌访问掩码。
     QCheckBox* m_tokenDuplicatePrimaryCheck = nullptr;   // m_tokenDuplicatePrimaryCheck：先复制为主令牌。
     QGroupBox* m_tokenPrivilegeGroup = nullptr;          // m_tokenPrivilegeGroup：特权调整原分组（折叠摘要用）。

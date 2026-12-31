@@ -230,6 +230,9 @@
     <ClCompile Include="Features\Kernel\KernelCallbackInterceptFeature.cpp">
       <Filter>Features\Kernel</Filter>
     </ClCompile>
+    <ClCompile Include="Features\Kernel\KernelCallbackRuleEditorDialog.cpp">
+      <Filter>Features\Kernel</Filter>
+    </ClCompile>
     <ClCompile Include="Features\Kernel\KernelCatalog.cpp">
       <Filter>Features\Kernel</Filter>
     </ClCompile>
@@ -852,6 +855,9 @@
       <Filter>Features\Kernel</Filter>
     </ClInclude>
     <ClInclude Include="Features\Kernel\KernelCallbackInterceptFeature.h">
+      <Filter>Features\Kernel</Filter>
+    </ClInclude>
+    <ClInclude Include="Features\Kernel\KernelCallbackRuleEditorDialog.h">
       <Filter>Features\Kernel</Filter>
     </ClInclude>
     <ClInclude Include="Features\Kernel\KernelCatalog.h">

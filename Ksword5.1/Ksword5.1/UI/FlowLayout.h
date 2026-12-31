@@ -41,6 +41,8 @@ namespace ks::ui
         void addItem(QLayoutItem* item) override;
         // The final item can use the remaining row width and wrap when it no longer fits.
         void addExpandingWidget(QWidget* widget, int minimumWidth);
+        // insertWidget：把控件插到第 index 项之前，超出范围时放到开头或末尾；其余项的顺序与伸展设置不变。
+        void insertWidget(int index, QWidget* widget);
 
         int horizontalSpacing() const;
         int verticalSpacing() const;

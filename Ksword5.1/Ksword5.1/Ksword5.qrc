@@ -22,6 +22,8 @@
         <file alias="mcp_agent_install_prompt.txt">../../tools/ksword_mcp/agent_install_prompt.txt</file>
     </qresource>
     <qresource prefix="/Icon">
+        <!-- 桌面状态条（Taskbar.exe）入口图标：屏幕顶端一条，标题栏按钮与“工具”菜单共用。 -->
+        <file alias="taskbar_entry.svg">Resource/TaskbarIntro/taskbar_entry_icon.svg</file>
         <file alias="memwb_upper_bound.svg">Resource/Icon/arrow/arrow_to_up_line.svg</file>
         <file alias="memwb_lower_bound.svg">Resource/Icon/arrow/arrow_to_down_line.svg</file>
         <!-- 日志面板使用的图标资源（均来自 Resource/Icon 图标库） -->

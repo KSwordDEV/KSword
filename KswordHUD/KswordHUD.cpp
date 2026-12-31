@@ -2,11 +2,14 @@
 
 #include <windows.h>
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
+#include <QMenu>
 #include <QMetaObject>
 #include <QOpenGLPaintDevice>
 #include <QPainter>
@@ -18,6 +21,8 @@
 #include <QSurfaceFormat>
 
 #include <algorithm>
+// 自启条目与登录任务的标记参数
+#include "../shared/usermode/KswordAutostartLaunchGuard.h"
 // 硬件监控头文件
 #include "hGet.h"
 #include "HudProcessListPanel.h"
@@ -32,6 +37,19 @@ namespace
     constexpr int kHudCenterGap = 24;
     constexpr int kDefaultLeftWidgetBackgroundOpacityPercent = 38;
     constexpr int kDefaultRightWidgetBackgroundOpacityPercent = 45;
+    // 启动提示的停留时间：失败提示含处理方法，停留更久。
+    constexpr int kStartupHintDurationMs = 5000;
+    constexpr int kStartupHintFailureDurationMs = 15000;
+    // 启动提示底边与主屏工作区底边的距离。
+    constexpr int kStartupHintBottomMargin = 48;
+
+    // launchedByAutostart：命令行带有自启条目或登录任务的标记参数时返回 true。
+    bool launchedByAutostart()
+    {
+        const QStringList arguments = QCoreApplication::arguments();
+        return arguments.contains(QString::fromWCharArray(ks::autostart_launch::kAutostartEntryArgument))
+            || arguments.contains(QString::fromWCharArray(ks::autostart_launch::kAutostartTaskArgument));
+    }
 
     QColor parseConfigColor(const QString& colorText, const QColor& fallbackColor)
     {
@@ -269,6 +287,10 @@ KswordHUD::KswordHUD(QWidget* parent)
             &KswordHUD::LowLevelKeyboardProc,
             GetModuleHandleW(nullptr),
             0);
+        if (s_keyboardHook == nullptr) {
+            // 立即保存错误码，后续调用可能改写它。
+            m_keyboardHookError = GetLastError();
+        }
         debugOutput(s_keyboardHook != nullptr
             ? QStringLiteral("右Ctrl键盘钩子安装成功")
             : QStringLiteral("右Ctrl键盘钩子安装失败"));
@@ -278,6 +300,10 @@ KswordHUD::KswordHUD(QWidget* parent)
         hide();
         m_isVisible = false;
         debugOutput("窗口初始状态: 隐藏");
+        // 随 Windows 登录启动时不打扰用户，只有手动启动才提示。
+        if (!launchedByAutostart()) {
+            showStartupHint();
+        }
         });
 }
 
@@ -286,6 +312,7 @@ KswordHUD::~KswordHUD()
     if (s_instance == this) {
         s_instance = nullptr;
     }
+    delete m_startupHint.data();
     if (s_keyboardHook != nullptr) {
         UnhookWindowsHookEx(s_keyboardHook);
         s_keyboardHook = nullptr;
@@ -550,6 +577,74 @@ void KswordHUD::keyPressEvent(QKeyEvent* event)
     QMainWindow::keyPressEvent(event);
 }
 
+void KswordHUD::contextMenuEvent(QContextMenuEvent* event)
+{
+    // 子控件不处理的右键事件会传到这里；进程列表自带菜单，不经过此函数。
+    QMenu menu(this);
+    HudProcessListPanel::applyContextMenuStyle(menu);
+    HudProcessListPanel::appendExitAction(menu);
+    event->accept();
+    menu.exec(event->globalPos());
+}
+
+void KswordHUD::showStartupHint()
+{
+    // hotkeyReady：右 Ctrl 按键监听是否可用，决定提示内容与停留时间。
+    const bool hotkeyReady = s_keyboardHook != nullptr;
+    const QString hintText = hotkeyReady
+        ? QStringLiteral("按右 Ctrl 显示或隐藏 HUD\n在 HUD 上点右键可以退出")
+        : QStringLiteral("右 Ctrl 按键监听启动失败，HUD 无法显示\n请在任务管理器结束 KswordHUD.exe 后重新运行（错误码 %1）")
+            .arg(m_keyboardHookError);
+
+    // 提示窗不抢焦点、不拦鼠标，关闭时自行释放，也不影响程序继续运行。
+    QWidget* hintWindow = new QWidget(
+        nullptr,
+        Qt::Tool
+            | Qt::FramelessWindowHint
+            | Qt::WindowStaysOnTopHint
+            | Qt::WindowDoesNotAcceptFocus
+            | Qt::WindowTransparentForInput);
+    hintWindow->setAttribute(Qt::WA_TranslucentBackground, true);
+    hintWindow->setAttribute(Qt::WA_ShowWithoutActivating, true);
+    hintWindow->setAttribute(Qt::WA_DeleteOnClose, true);
+    hintWindow->setAttribute(Qt::WA_QuitOnClose, false);
+    hintWindow->setFocusPolicy(Qt::NoFocus);
+    hintWindow->setWindowTitle(QStringLiteral("KSword HUD"));
+
+    // 底色由内部标签绘制，配色与 HUD 右键菜单一致。
+    QVBoxLayout* hintLayout = new QVBoxLayout(hintWindow);
+    hintLayout->setContentsMargins(0, 0, 0, 0);
+    QLabel* hintLabel = new QLabel(hintText, hintWindow);
+    hintLabel->setTextFormat(Qt::PlainText);
+    hintLabel->setAlignment(Qt::AlignCenter);
+    hintLabel->setStyleSheet(QStringLiteral(
+        "QLabel{"
+        "background-color: rgba(24,28,34,236);"
+        "border: 1px solid rgba(255,255,255,28);"
+        "border-radius: 12px;"
+        "padding: 14px 22px;"
+        "color: rgba(248,250,255,245);"
+        "font-size: 11pt;"
+        "}"));
+    hintLayout->addWidget(hintLabel);
+    hintWindow->adjustSize();
+
+    // 放在主屏工作区底部居中，避开任务栏。
+    const QScreen* hintScreen = QApplication::primaryScreen();
+    if (hintScreen != nullptr) {
+        const QRect workArea = hintScreen->availableGeometry();
+        hintWindow->move(
+            workArea.center().x() - hintWindow->width() / 2,
+            workArea.bottom() - hintWindow->height() - kStartupHintBottomMargin);
+    }
+    m_startupHint = hintWindow;
+    hintWindow->show();
+    QTimer::singleShot(
+        hotkeyReady ? kStartupHintDurationMs : kStartupHintFailureDurationMs,
+        hintWindow,
+        [hintWindow]() { hintWindow->close(); });
+}
+
 bool KswordHUD::nativeEvent(const QByteArray& eventType, void* message, qintptr* result)
 {
     return QMainWindow::nativeEvent(eventType, message, result);
@@ -622,6 +717,10 @@ void KswordHUD::toggleVisibility()
         // The system compositor fades the current surface; no child grab or CPU image scaling.
         m_hideAnimation->start();
     } else {
+        // HUD 已经被唤出，启动提示不再需要。
+        if (m_startupHint != nullptr) {
+            m_startupHint->close();
+        }
         setWindowOpacity(0.0);
         show();
         raise();

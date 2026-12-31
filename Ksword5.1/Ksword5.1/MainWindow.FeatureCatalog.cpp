@@ -25,6 +25,7 @@
 
 #include <QAction>
 #include <QFileInfo>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QMenu>
 #include <QPoint>
@@ -269,6 +270,19 @@ QVector<ks::ui::UiSearchCommand> MainWindow::collectGlobalSearchCommands()
     QVector<ks::ui::UiSearchCommand> commands;
     const QString menuRoot = ks::i18n::sourceText(QStringLiteral("菜单"));
 
+    // ---- 菜单项的搜索别名：功能目录里登记了别名的条目，其 pageId 就是菜单动作的 objectName ----
+    // menuActionAliases：objectName → 别名串（竖线分隔），供下面每个菜单动作补充搜索词。
+    QHash<QString, QString> menuActionAliases;
+    for (const ks::ui::FeatureEntry& catalogEntry : ks::ui::FeatureCatalogEntries())
+    {
+        const QString catalogPageId = QString::fromLatin1(catalogEntry.pageId);
+        const QString catalogAliases = QString::fromUtf8(catalogEntry.aliases);
+        if (!catalogPageId.isEmpty() && !catalogAliases.isEmpty())
+        {
+            menuActionAliases.insert(catalogPageId, catalogAliases);
+        }
+    }
+
     // ---- 标题栏菜单项：命中后展开菜单并高亮该项，由用户确认执行 ----
     const QList<QPair<QToolButton*, QMenu*>> menus{
         {m_optionsMenuButton, m_optionsMenu},
@@ -300,6 +314,12 @@ QVector<ks::ui::UiSearchCommand> MainWindow::collectGlobalSearchCommands()
             command.title = actionTitle;
             command.pathText = menuRoot + QStringLiteral(" › ") + menuTitle + QStringLiteral(" › ") + actionTitle;
             command.searchTexts << action->toolTip();
+            // 功能目录里登记了别名的菜单项，别名也参与搜索（如搜“持久化”命中“KSword 留下的内容”）。
+            const QString actionAliases = menuActionAliases.value(action->objectName());
+            if (!actionAliases.isEmpty())
+            {
+                command.searchTexts += actionAliases.split(QLatin1Char('|'), Qt::SkipEmptyParts);
+            }
             const QPointer<QToolButton> buttonGuard(button);
             const QPointer<QMenu> menuGuard(menu);
             const QPointer<QAction> actionGuard(action);

@@ -1,11 +1,11 @@
 #pragma once
 
 // TaskbarIntroDialog.h
-// 作用：主程序里的 Taskbar 入口窗口（二级工具窗）。
-// - “认识 Taskbar”页：以示意图为主介绍 Taskbar 的样子和用途，选择形态并启动；
+// 作用：主程序里的桌面状态条（Taskbar.exe）入口窗口（二级工具窗）。
+// - “介绍与启动”页：点图选择形态并启动，再用示意图说明上面有什么；
 // - “开机自启”页：为 Taskbar、KSword 主程序和 HUD 选择自启方式，查看状态并可撤销；
-// - 固定底栏显示 Taskbar 运行状态，承载“启动 Taskbar / 切换形态”与关闭按钮。
-// 导航入口：标题栏“Taskbar”按钮、“工具”菜单中的 Taskbar 与开机自启、功能目录。
+// - 固定底栏显示 Taskbar 运行状态，承载“启动状态条 / 切换形态”与关闭按钮。
+// 导航入口：标题栏“桌面状态条”按钮、“工具”菜单中的桌面状态条与开机自启、功能目录。
 
 #include "TaskbarCompanionLauncher.h"
 
@@ -21,7 +21,6 @@ class QTabWidget;
 namespace ks::taskbar_companion
 {
     class AutostartPanel;
-    class TaskbarIllustrationView;
 
     class TaskbarIntroDialog final : public QDialog
     {
@@ -48,11 +47,11 @@ namespace ks::taskbar_companion
         void changeEvent(QEvent* event) override;
 
     private:
-        // buildIntroductionPage：创建“认识 Taskbar”页内容（放进共享表单滚动区）。
+        // buildIntroductionPage：创建“介绍与启动”页内容（放进共享表单滚动区）。
         QWidget* buildIntroductionPage();
         // buildFooter：创建固定底栏。
         QWidget* buildFooter();
-        // selectLayoutMode：输入形态；更新分段选中态、示意图和说明，并刷新底栏。
+        // selectLayoutMode：输入形态；选中对应的形态磁贴，并刷新底栏。
         void selectLayoutMode(LayoutMode mode);
         // refreshTaskbarState：读取 Taskbar 是否存在、是否运行、当前形态，更新底栏。
         void refreshTaskbarState();
@@ -61,9 +60,7 @@ namespace ks::taskbar_companion
 
         QTabWidget* m_tabs = nullptr;                    // 两个页签的容器。
         AutostartPanel* m_autostartPanel = nullptr;      // “开机自启”页。
-        QButtonGroup* m_modeGroup = nullptr;             // 形态分段按钮组，按钮 id 即形态枚举值。
-        TaskbarIllustrationView* m_modePreview = nullptr; // 所选形态的示意图。
-        QLabel* m_modeCaption = nullptr;                 // 所选形态的一句话说明。
+        QButtonGroup* m_modeGroup = nullptr;             // 形态磁贴的单选按钮组，按钮 id 即形态枚举值。
         QLabel* m_stateLabel = nullptr;                  // 底栏状态文字。
         QPushButton* m_launchButton = nullptr;           // 启动 Taskbar / 切换形态。
         LayoutMode m_selectedMode = LayoutMode::Docked;  // 当前选择的形态。

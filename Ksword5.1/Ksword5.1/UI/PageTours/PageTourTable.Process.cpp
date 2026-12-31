@@ -104,8 +104,8 @@ namespace ks::ui::page_tours
 
             // 进程详情窗 › 令牌开关
             {"process_detail", "token_switch", 1, "", "令牌开关", "查看并修改令牌的常用开关，写入后会改变进程的权限行为。"},
-            {"process_detail", "token_switch", 1, "ks_process_detail_token_switch_refresh", "读取开关", "读取令牌各项开关的当前状态。"},
-            {"process_detail", "token_switch", 1, "ks_process_detail_token_switch_apply", "写回令牌", "把下方勾选状态写入目标令牌，会改变它的权限行为。"},
+            {"process_detail", "token_switch", 1, "ks_process_detail_token_switch_refresh", "刷新开关", "读取令牌各项开关的当前状态。"},
+            {"process_detail", "token_switch", 1, "ks_process_detail_token_switch_apply", "应用开关", "把下方勾选状态写入目标令牌，会改变它的权限行为。"},
             {"process_detail", "token_switch", 1, "ks_process_detail_token_raw_group", "原始设置", "按信息类直接写入令牌，参数错误可能让进程异常。"},
 
             // 进程详情窗 › 内核证据

@@ -3729,6 +3729,11 @@ OtherDock::~OtherDock()
     {
         m_autoRefreshTimer->stop();
     }
+    // 停止等待自动切回；原桌面句柄随 m_desktopReturnPlan 释放时关闭。
+    if (m_desktopReturnTimer != nullptr)
+    {
+        m_desktopReturnTimer->stop();
+    }
 
     // 关闭本进程主动保留的新建桌面句柄，避免桌面对象在程序退出后残留引用。
     for (const CreatedDesktopRecord& desktopRecord : m_createdDesktopHandles)
@@ -4087,40 +4092,70 @@ void OtherDock::initializeUi()
         m_desktopPageLayout->setContentsMargins(0, 0, 0, 0);
         m_desktopPageLayout->setSpacing(6);
 
-        m_desktopToolLayout = new QHBoxLayout();
-        m_desktopToolLayout->setContentsMargins(0, 0, 0, 0);
-        m_desktopToolLayout->setSpacing(6);
+        // 工具行：按钮带文字，窄窗口由换行布局自动折到下一行。
+        m_desktopToolLayout = new ks::ui::FlowLayout(nullptr, 0, 8, 6);
 
         m_desktopRefreshButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_desktopPage);
         m_desktopRefreshButton->setToolTip(QStringLiteral("刷新可用桌面列表"));
         m_desktopRefreshButton->setStyleSheet(blueButtonStyle());
         m_desktopRefreshButton->setFixedWidth(32);
 
-        m_desktopSwitchButton = new QPushButton(QIcon(":/Icon/desktop_switch.svg"), QString(), m_desktopPage);
+        m_desktopSwitchButton = new QPushButton(
+            QIcon(":/Icon/desktop_switch.svg"),
+            QStringLiteral("切换到所选桌面"),
+            m_desktopPage);
         // 逐页引导目标：切换桌面按钮。
         m_desktopSwitchButton->setProperty("ks_tour_target", QStringLiteral("ks_window_desktop_switch"));
-        m_desktopSwitchButton->setToolTip(QStringLiteral("切换到选中桌面（SwitchDesktop）"));
+        m_desktopSwitchButton->setToolTip(QStringLiteral("切换到表中选中的桌面，KSword 留在当前桌面"));
         m_desktopSwitchButton->setStyleSheet(blueButtonStyle());
-        m_desktopSwitchButton->setFixedWidth(32);
 
-        m_desktopCreateButton = new QPushButton(QIcon(":/Icon/desktop_create.svg"), QString(), m_desktopPage);
+        m_desktopCreateButton = new QPushButton(
+            QIcon(":/Icon/desktop_create.svg"),
+            QStringLiteral("新建桌面"),
+            m_desktopPage);
         // 逐页引导目标：新建桌面按钮。
         m_desktopCreateButton->setProperty("ks_tour_target", QStringLiteral("ks_window_desktop_create"));
         m_desktopCreateButton->setToolTip(QStringLiteral("新建桌面：在弹出窗口中设置名称、权限、安全描述符和私有访问参数"));
         m_desktopCreateButton->setStyleSheet(blueButtonStyle());
-        m_desktopCreateButton->setFixedWidth(32);
+
+        // 自动切回：标签和下拉框放在同一个小容器里，换行时不会被拆开。
+        // 每次启动都从 30 秒开始，避免沿用上次的“不自动切回”。
+        auto* desktopReturnField = new QWidget(m_desktopPage);
+        auto* desktopReturnRow = new QHBoxLayout(desktopReturnField);
+        desktopReturnRow->setContentsMargins(0, 0, 0, 0);
+        auto* desktopReturnCaption = new QLabel(QStringLiteral("自动切回"), desktopReturnField);
+        m_desktopReturnCombo = new QComboBox(desktopReturnField);
+        m_desktopReturnCombo->addItem(QStringLiteral("30 秒"), 30);
+        m_desktopReturnCombo->addItem(QStringLiteral("5 分钟"), 300);
+        m_desktopReturnCombo->addItem(QStringLiteral("不自动切回"), 0);
+        m_desktopReturnCombo->setToolTip(QStringLiteral("切换到其它桌面后，KSword 过多久自动切回当前桌面"));
+        m_desktopReturnCombo->setStyleSheet(blueInputStyle());
+        ks::ui::StylePrimaryCombo(m_desktopReturnCombo);
+        desktopReturnCaption->setBuddy(m_desktopReturnCombo);
+        desktopReturnRow->addWidget(desktopReturnCaption);
+        desktopReturnRow->addWidget(m_desktopReturnCombo);
+        ks::ui::NormalizeToolbarRow(desktopReturnRow);
 
         m_desktopStatusLabel = new QLabel(
             QStringLiteral("支持枚举窗口站/桌面；切换会尝试“桌面名”和“窗口站\\\\桌面名”两种方式。"),
             m_desktopPage);
         m_desktopStatusLabel->setWordWrap(true);
+        // 单行状态与同排按钮等高居中；文字多行时按内容增高。
+        m_desktopStatusLabel->setMinimumHeight(28);
 
-        m_desktopToolLayout->addWidget(m_desktopRefreshButton, 0);
-        m_desktopToolLayout->addWidget(m_desktopSwitchButton, 0);
-        m_desktopToolLayout->addWidget(m_desktopCreateButton, 0);
-        m_desktopToolLayout->addWidget(m_desktopStatusLabel, 1);
-        ks::ui::NormalizeToolbarRow(m_desktopToolLayout);
+        m_desktopToolLayout->addWidget(m_desktopRefreshButton);
+        m_desktopToolLayout->addWidget(m_desktopSwitchButton);
+        m_desktopToolLayout->addWidget(m_desktopCreateButton);
+        m_desktopToolLayout->addWidget(desktopReturnField);
+        m_desktopToolLayout->addExpandingWidget(m_desktopStatusLabel, 180);
+        ks::ui::NormalizeToolbarLayout(m_desktopToolLayout);
         m_desktopPageLayout->addLayout(m_desktopToolLayout, 0);
+
+        // 自动切回的结果单独占一行：刷新桌面列表会改写状态文字，这一行不受影响。
+        m_desktopReturnLabel = new QLabel(m_desktopPage);
+        m_desktopReturnLabel->setWordWrap(true);
+        m_desktopReturnLabel->hide();
+        m_desktopPageLayout->addWidget(m_desktopReturnLabel, 0);
 
         m_desktopTable = new ks::ui::TableActionTableView(m_desktopPage);
         // 逐页引导目标：桌面列表。
@@ -4128,7 +4163,7 @@ void OtherDock::initializeUi()
         initializeDesktopTableModel();
         m_desktopTable->installEventFilter(this);
         m_desktopStatusLabel->setToolTip(m_desktopStatusLabel->text());
-        m_desktopStatusLabel->setText(QStringLiteral("未读取"));
+        m_desktopStatusLabel->setText(QStringLiteral("尚未读取桌面列表"));
         m_desktopTable->setSelectionBehavior(QAbstractItemView::SelectRows);
         m_desktopTable->setSelectionMode(QAbstractItemView::SingleSelection);
         m_desktopTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
