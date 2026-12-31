@@ -25,6 +25,7 @@
 
 #include "UI/CommandExecutionPopup.h"
 #include "UI/FeatureNavigator.h"
+#include "Internationalization/LanguageManager.h"
 #include "UI/GlobalUiSearch.h"
 #include "UI/MouselessNavigation.h"
 #include "Framework/CustomTitleBar.h"
@@ -32,7 +33,9 @@
 #include "include/ads/DockAreaTitleBar.h"
 #include "include/ads/DockAreaWidget.h"
 
+#include <QAction>
 #include <QApplication>
+#include <QMenu>
 #include <QEvent>
 #include <QLineEdit>
 #include <QList>
@@ -171,6 +174,23 @@ void MainWindow::initFeatureTours()
     const std::weak_ptr<MainWindowFeatureTourState> weakState = m_featureTourState;
     MainWindowFeatureTourState& state = *m_featureTourState;
     state.clock.start();
+
+    // 只在引导初始化时登记一次。紧跟“新手引导”，重播列表时不改首次引导设置。
+    if (m_optionsMenu != nullptr)
+    {
+        const auto actions = m_optionsMenu->actions();
+        QAction* const firstRunAction = m_optionsMenu->findChild<QAction*>(QStringLiteral("ksMenuFeatureTourAction"));
+        const qsizetype index = actions.indexOf(firstRunAction);
+        QAction* const before = index >= 0 && index + 1 < actions.size() ? actions.at(index + 1) : nullptr;
+        auto* const listTourAction = new QAction(m_optionsMenu);
+        listTourAction->setObjectName(QStringLiteral("ksMenuListPageTourAction"));
+        ks::i18n::LanguageManager::instance().bindText(listTourAction,
+            QStringLiteral("menu.list_page_tour"), QStringLiteral("列表页引导"));
+        m_optionsMenu->insertAction(before, listTourAction);
+        connect(listTourAction, &QAction::triggered, this, [this]() {
+            QTimer::singleShot(0, this, &MainWindow::replayListPageTour);
+        });
+    }
 
     // ---- 首次运行引导对象：主窗口为宿主，组件自动避开自绘标题栏；救援实例不写进度 ----
     const bool rescueDesktop = qApp != nullptr && qApp->property("ksword_rescue_desktop").toBool();

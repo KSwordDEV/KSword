@@ -17,7 +17,9 @@
 #include <QSignalBlocker>
 #include <QShowEvent>
 #include <QSyntaxHighlighter>
+#include <QPlainTextDocumentLayout>
 #include <QTextBlock>
+#include <utility>
 #include <QTextDocument>
 #include <QTextOption>
 #include <QTimer>
@@ -409,6 +411,42 @@ CodeTextEdit::~CodeTextEdit()
     const QSignalBlocker documentSignals(document());
     delete m_syntaxHighlighter;
     m_syntaxHighlighter = nullptr;
+}
+
+void CodeTextEdit::exchangeLoadDocument(InactiveDocument& inactive)
+{
+    const QSignalBlocker editorSignals(this);
+    QTextDocument* const previous = document();
+    auto next = std::move(inactive.document);
+    QSyntaxHighlighter* nextHighlighter = inactive.highlighter;
+    if (!next)
+    {
+        next = std::make_unique<QTextDocument>();
+        next->setDocumentLayout(new QPlainTextDocumentLayout(next.get()));
+        next->setDefaultFont(previous->defaultFont());
+        next->setDefaultTextOption(previous->defaultTextOption());
+        next->setDocumentMargin(previous->documentMargin());
+        next->clearUndoRedoStacks();
+        next->setModified(false);
+        nextHighlighter = new CodeSyntaxHighlighter(next.get());
+    }
+
+    // 先解除父子关系，否则 setDocument 可能销毁原文档。选区不能跨文档复用。
+    m_externalExtraSelections.clear();
+    setExtraSelections({});
+    previous->setParent(nullptr);
+    inactive.document.reset(previous);
+    inactive.highlighter = m_syntaxHighlighter;
+    m_syntaxHighlighter = nextHighlighter;
+    next->setParent(this);
+    QPlainTextEdit::setDocument(next.release());
+
+    m_effectiveSyntaxLanguage = m_syntaxLanguage == Language::Auto
+        ? detectLanguage(document()) : m_syntaxLanguage;
+    static_cast<CodeSyntaxHighlighter*>(m_syntaxHighlighter)->setLanguage(m_effectiveSyntaxLanguage);
+    refreshThemeColors();
+    updateGutterGeometry();
+    scheduleRefreshExtraSelections();
 }
 
 QFont CodeTextEdit::editorFont()

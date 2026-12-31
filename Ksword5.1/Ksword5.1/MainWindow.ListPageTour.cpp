@@ -9,9 +9,10 @@
 // - 条件：小引导未看过（或首次引导重播走完后允许再看一次）、首次运行引导已走完（跳过的、
 //   从未运行过首次引导的老用户都不自动弹出）、没有其他引导在显示、刚结束的引导已过冷却、此刻安全且用户不忙；
 // - 步骤：筛选标签 → 判定列（只在有判定列的页面）→ 选中被标出的行后表格下方的原因与建议；
-// - 查找：只在已创建的 Dock 内容里按 objectName / 视图类型查找，绝不创建惰性 Dock。
+// - 自动检查只读取已创建的 Dock。仅菜单重播时允许显式打开进程列表。
 // ============================================================
 
+#include "Internationalization/LanguageManager.h"
 #include "UI/VerdictPresentation.h"
 
 #include <QAbstractItemModel>
@@ -19,6 +20,7 @@
 #include <QApplication>
 #include <QHeaderView>
 #include <QList>
+#include <QMessageBox>
 #include <QPoint>
 #include <QRect>
 #include <QSize>
@@ -337,7 +339,33 @@ QWidget* MainWindow::findVisibleListPageFilterBar(bool* const contentPendingOut)
     return nullptr;
 }
 
-void MainWindow::startListPageTour(QWidget* const filterBar)
+void MainWindow::replayListPageTour()
+{
+    if (!m_featureTourState || m_shutdownWaiting || m_shutdownCleanupReady || isAnyFeatureTourRunning()) return;
+    if (QWidget* const bar = findVisibleListPageFilterBar(nullptr))
+    {
+        startListPageTour(bar, true);
+        return;
+    }
+
+    // 与功能目录走同一条页面导航，不改当前筛选。等菜单关闭和页面布局完成后再定位。
+    const QPointer<MainWindow> guard(this);
+    navigateToPageTarget(QStringLiteral("process"), QStringLiteral("list"), QString());
+    if (!guard) return;
+    QTimer::singleShot(tour::kListPageCheckDelayMs, this, [this]() {
+        if (!m_featureTourState || m_shutdownWaiting || m_shutdownCleanupReady || isAnyFeatureTourRunning()
+            || !isActiveWindow() || QApplication::activeModalWidget() || QApplication::activePopupWidget()) return;
+        if (QWidget* const bar = findVisibleListPageFilterBar(nullptr))
+        {
+            startListPageTour(bar, true);
+            return;
+        }
+        QMessageBox::information(this, ks::i18n::sourceText(QStringLiteral("列表页引导")),
+            ks::i18n::sourceText(QStringLiteral("请先在主窗口中打开进程列表、启动项或驱动列表，再重播引导。")));
+    });
+}
+
+void MainWindow::startListPageTour(QWidget* const filterBar, const bool manualReplay)
 {
     // 输入：可见的筛选标签；处理：首次使用时创建引导对象，按页面组装步骤后开始；返回：无。
     const std::shared_ptr<MainWindowFeatureTourState> state = m_featureTourState;
@@ -349,9 +377,7 @@ void MainWindow::startListPageTour(QWidget* const filterBar)
     // ---- 首次使用：创建引导对象并接上结束信号（之后复用）；救援实例不写进度 ----
     if (state->listPageTour.isNull())
     {
-        const bool rescueDesktop = qApp != nullptr && qApp->property("ksword_rescue_desktop").toBool();
         auto* const listPageTour = new ks::ui::SpotlightTour(this, tour::ListPageTourId());
-        listPageTour->setGuideVersion(rescueDesktop ? 0 : tour::kListPageTourVersion);
         const std::weak_ptr<MainWindowFeatureTourState> weakState = state;
         connect(listPageTour, &ks::ui::SpotlightTour::finished, this,
             [weakState, listPageTour](const ks::ui::SpotlightOutcome outcome)
@@ -387,7 +413,10 @@ void MainWindow::startListPageTour(QWidget* const filterBar)
     // ---- 收起临时面板，按当前页面重建步骤，开始并写开始日志 ----
     dismissTransientPanelsForFeatureTour();
     configureListPageTourSteps(state->listPageTour.data(), filterBar);
-    const bool replay = state->listPageReplayArmed; // 本次是否为重播后允许的再看一次。
+    // 手动重播不覆盖用户原先的完成或跳过记录，下次自动展示时恢复正常版本。
+    const bool rescueDesktop = qApp != nullptr && qApp->property("ksword_rescue_desktop").toBool();
+    state->listPageTour->setGuideVersion(manualReplay || rescueDesktop ? 0 : tour::kListPageTourVersion);
+    const bool replay = manualReplay || state->listPageReplayArmed;
     state->listPageLogEvent = std::make_shared<kLogEvent>();
     info << *state->listPageLogEvent
         << QStringLiteral("[MainWindow][Tour] start tour=%1 replay=%2")
