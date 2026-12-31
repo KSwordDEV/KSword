@@ -12,6 +12,8 @@
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/DetailLayoutRegistry.h"
 #include "../UI/TableColumnAutoFit.h"
+#include "../UI/InlineProgressStrip.h"     // 进程内存证据采集的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在 MemoryDock 名下，不扩充 MemoryDock.h 成员。
 
 #include <memory>
 #include "../UI/TableColumnAutoFit.h"
@@ -377,6 +379,10 @@ void MemoryDock::initializeProcessMemoryEvidenceTab()
     workspace->actions()->addStretch();
     m_processMemoryEvidenceStatusLabel->setWordWrap(true);
     workspace->results()->addWidget(m_processMemoryEvidenceStatusLabel);
+    // 采集进度行：紧跟状态文字，登记在 MemoryDock 名下，分离进程时由 ProcessRegion 一并收起。
+    // 遍历结束位置取决于地址空间与行数上限，没有可靠总量，显示忙碌滑块与用时；
+    // 采集线程不检查停止标记，不提供取消按钮。
+    ks::ui::InstallInlineProgressStrip(this, processMemoryEvidenceProgressKey(), workspace->results());
 
     // 扫描范围分区：起止地址、单次页数上限与区域类型，只影响下一次采集。
     QGroupBox* scopeGroup = new QGroupBox(QStringLiteral("扫描范围"), m_tabProcessMemoryEvidence);
@@ -580,6 +586,12 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
         : 512U;
     const bool imageOnly = m_processMemoryEvidenceImageOnlyCheck != nullptr && m_processMemoryEvidenceImageOnlyCheck->isChecked();
 
+    // 页内进度行：校验与句柄复制都已通过、即将启动采集线程，显示忙碌滑块与用时。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, processMemoryEvidenceProgressKey()))
+    {
+        strip->start(QStringLiteral("正在采集进程内存证据"));
+    }
+
     const std::uint64_t ticket = m_processMemoryEvidenceRefreshTicket.fetch_add(1U) + 1U;
     const std::uint64_t attachmentGeneration = m_processAttachmentGeneration.load();
     const QPointer<MemoryDock> guardThis(this);
@@ -700,6 +712,13 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
                     if (guardThis->m_processMemoryEvidenceRefreshButton != nullptr)
                     {
                         guardThis->m_processMemoryEvidenceRefreshButton->setEnabled(true);
+                    }
+                    // 本轮票据仍有效时才走到这里：收起本轮进度行（过期结果在上方已被丢弃，
+                    // 那种情况下分离进程时已经收起过）。
+                    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(
+                            guardThis.data(), processMemoryEvidenceProgressKey()))
+                    {
+                        strip->finish();
                     }
 
                     guardThis->m_processMemoryEvidenceCache = entriesSnapshot;

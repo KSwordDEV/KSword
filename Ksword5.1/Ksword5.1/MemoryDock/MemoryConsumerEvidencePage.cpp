@@ -39,6 +39,7 @@
 #include <QTemporaryDir>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <algorithm> // std::clamp：录制剩余时间夹到 0 与总时长之间。
 #include <atomic>
 #include <array>
 #include <deque>
@@ -52,6 +53,56 @@ QString L(const char* text) { return ks::i18n::packedSourceText(QString::fromUtf
 QString gpuProgressKey()
 {
     return QStringLiteral("memory_gpu_evidence_progress");
+}
+
+// poolTraceProgressKey 作用：返回池分配录制进度行的登记名（登记对象挂在页面下，进度行紧跟 GPU 进度行）。
+QString poolTraceProgressKey()
+{
+    return QStringLiteral("memory_pool_trace_progress");
+}
+
+// syncPoolTraceProgress 作用：按当前录制状态同步池分配录制进度行。
+// 调用方式：页面 150ms 轮询里调用；进度行未在运行时直接返回，空闲时不操作控件。
+// 传入：owner 为页面（进度行登记在它名下）；shuttingDown 表示正在交接给退出清理；
+//       reserving 表示元数据文件仍在预留；capture 为录制状态机；captureTimer 为录制时长计时器；
+//       durationSeconds 为本次录制时长（秒）。
+// 传出：无。录制中按已过时间/总时长显示百分比，准备与结束阶段显示忙碌滑块，全部空闲时收起。
+void syncPoolTraceProgress(const QObject* owner, const bool shuttingDown, const bool reserving,
+    const ksword::pool_trace::CaptureState& capture, const QTimer* captureTimer, const int durationSeconds)
+{
+    ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(owner, poolTraceProgressKey());
+    if (strip == nullptr || !strip->isActive())
+    {
+        return;
+    }
+    using ksword::pool_trace::Command;
+    // busy：仍有预留、命令或录制在进行；退出交接后由清理控制器接手，页面不再显示进度。
+    const bool busy = !shuttingDown && (reserving || capture.pending != Command::None || capture.recording());
+    if (!busy)
+    {
+        strip->finish();
+        return;
+    }
+    // 录制计时中：总时长已知，按已经过去的毫秒数显示进度。
+    if (capture.recording() && capture.pending == Command::None
+        && captureTimer != nullptr && captureTimer->isActive() && durationSeconds > 0)
+    {
+        const qint64 totalMs = static_cast<qint64>(durationSeconds) * 1000;
+        const qint64 remainingMs = std::clamp<qint64>(static_cast<qint64>(captureTimer->remainingTime()), 0, totalMs);
+        strip->setStage(QStringLiteral("正在录制池分配"));
+        strip->setProgress(totalMs - remainingMs, totalMs);
+        return;
+    }
+    // 查询状态、停止保存或释放实例：结束阶段没有分段进度。
+    if (capture.pending == Command::Status || capture.pending == Command::Stop || capture.pending == Command::Cancel)
+    {
+        strip->setStage(QStringLiteral("正在结束录制"));
+    }
+    else
+    {
+        strip->setStage(QStringLiteral("正在准备池分配录制"));
+    }
+    strip->setProgress(0, 0);
 }
 QString utc(std::uint64_t value)
 {
@@ -325,6 +376,12 @@ MemoryConsumerEvidencePage::MemoryConsumerEvidencePage(QWidget* parent) : QWidge
             }
         });
     }
+    // 池分配录制进度行：紧跟 GPU 进度行。录制时长已知，按已过时间显示百分比；
+    // 提前结束使用工具行里的“保存分配跟踪”按钮（会保存已录内容），进度行不另设取消按钮。
+    if (ks::ui::InlineProgressStrip* const traceStrip = ks::ui::InstallInlineProgressStrip(this, poolTraceProgressKey(), headerLayout))
+    {
+        traceStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+    }
     m_note = new QLabel(this); m_note->setWordWrap(true); headerLayout->addWidget(m_note);
     resultLayout->addWidget(resultHeader);
     m_detailTabs = new QTabWidget(this);
@@ -513,6 +570,8 @@ void MemoryConsumerEvidencePage::pollGpu()
             runTrace({QStringLiteral("-help"), QStringLiteral("advanced")}, ksword::pool_trace::Command::Help);
         }
     }
+    // 池分配录制进度行：按预留、命令与录制计时同步阶段和百分比，全部空闲后收起。
+    syncPoolTraceProgress(this, m_shuttingDown, m_traceReservation != nullptr, m_capture, m_captureTimer, m_captureDuration);
     if (!m_gpuJob || !m_gpuJob->done.load()) { return; }
     // 采集结束（完成、失败或已停止）：进度行收起后再展示结果。
     if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, gpuProgressKey()))
@@ -663,6 +722,12 @@ void MemoryConsumerEvidencePage::startTrace()
         } catch (...) {}
         reservation->done.store(true);
     }).detach(); } catch (...) { reservation->done.store(true); }
+    // 页内进度行：预留元数据与检查录制器能力的几条命令先显示忙碌滑块，
+    // 录制开始后由轮询切换为按时长的百分比，录制与保存全部结束时收起。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, poolTraceProgressKey()))
+    {
+        strip->start(QStringLiteral("正在准备池分配录制"));
+    }
 }
 void MemoryConsumerEvidencePage::appendCommandOutput(const QString& output)
 {
@@ -693,6 +758,15 @@ void MemoryConsumerEvidencePage::stopTrace()
     m_captureTimer->stop();
     if (m_capture.recording()) { runTrace(traceArguments(Action::Status, m_instance, m_output), Command::Status); }
     else { runTrace(traceArguments(Action::Cancel, m_instance, m_output), Command::Cancel); }
+    // 页内进度行：录制中提前保存时进度行已在运行，轮询会切到结束阶段；
+    // 单独“重试实例清理”时进度行已收起，这里重新开始一轮。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, poolTraceProgressKey()))
+    {
+        if (!strip->isActive() && m_capture.pending != Command::None)
+        {
+            strip->start(QStringLiteral("正在结束录制"));
+        }
+    }
 }
 void MemoryConsumerEvidencePage::traceFinished(int exitCode, bool normal)
 {

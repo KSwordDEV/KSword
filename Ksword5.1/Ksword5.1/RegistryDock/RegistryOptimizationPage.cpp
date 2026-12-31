@@ -117,6 +117,8 @@ namespace
     const QString kStateRefreshProgressOwner = QStringLiteral("registry_optimization_state");
     // kStateRefreshProgressIntervalMs：后台向 UI 投递进度的最小间隔，约 100ms 合并一次。
     constexpr qint64 kStateRefreshProgressIntervalMs = 100;
+    // kStateApplyProgressOwner：“应用优化项”动作序列借用同一进度行时的所有者标签，按“已执行/动作总数”显示。
+    const QString kStateApplyProgressOwner = QStringLiteral("registry_optimization_apply");
 
     struct VisibleStateRefreshResult
     {
@@ -1257,6 +1259,12 @@ void RegistryOptimizationPage::loadOptimizationProfile()
     m_groupTree->clear();
     m_detailText->setDocument({});
     m_profilePresentationDirty = false;
+    // 配置加载进度行：借用状态刷新进度行显示忙碌滑块（解析整份配置，没有可报告的总量）；
+    // 加载会替换整张列表，不提供取消。profileRun 为本轮轮次号。
+    ks::ui::InlineProgressStrip* const profileStrip = ks::ui::FindInlineProgressSlot(this, kStateRefreshProgressSlot);
+    const quint64 profileRun = ks::ui::BeginInlineProgressRun(profileStrip, QStringLiteral("registry_optimization_profile"),
+        QStringLiteral("正在加载优化配置"), 0);
+    const QPointer<ks::ui::InlineProgressStrip> profileStripGuard(profileStrip);
     m_profileOperation->submit<QStringList, ProfileLoadResult>(profileCandidatePaths(),
         [](const QStringList& candidates, const ks::ui::AsyncOperationToken& token) {
             ProfileLoadResult result;
@@ -1327,7 +1335,9 @@ void RegistryOptimizationPage::loadOptimizationProfile()
 
             return result;
         },
-        [this](const ProfileLoadResult& result, std::uint64_t) {
+        [this, profileStripGuard, profileRun](const ProfileLoadResult& result, std::uint64_t) {
+            // 配置读取已结束：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(profileStripGuard.data(), profileRun);
             if (!result.found)
                 updateStatusText(QStringLiteral("未找到 profiles/%1；系统优化页已加载，但没有可显示项目。")
                     .arg(QString::fromLatin1(kOptimizationProfileFileName)));
@@ -1344,7 +1354,9 @@ void RegistryOptimizationPage::loadOptimizationProfile()
             }
             return true;
         },
-        [this](std::exception_ptr failure) {
+        [this, profileStripGuard, profileRun](std::exception_ptr failure) {
+            // 配置读取失败：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(profileStripGuard.data(), profileRun);
             QString reason;
             try { if (failure) std::rethrow_exception(failure); }
             catch (const std::exception& error) { reason = QString::fromUtf8(error.what()); }
@@ -2221,6 +2233,22 @@ void RegistryOptimizationPage::beginStateApply(
     updateStatusText(QStringLiteral("系统优化：正在应用 %1 -> %2（共 %3 个动作）。")
         .arg(m_stateApplyItemName, m_stateApplyTargetLabel)
         .arg(m_stateApplyActions.size()));
+    // 动作序列进度行：借用状态刷新进度行，按“已执行/动作总数”显示；取消图标与“取消应用”按钮执行同一动作，
+    // 只在两个动作之间停止，已执行的动作不会撤销。
+    if (ks::ui::InlineProgressStrip* const applyStrip = ks::ui::FindInlineProgressSlot(this, kStateRefreshProgressSlot))
+    {
+        ks::ui::BeginInlineProgressRun(applyStrip, kStateApplyProgressOwner,
+            QStringLiteral("正在应用优化项"), m_stateApplyActions.size());
+        applyStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("执行完当前动作后停止，已执行的动作不会撤销")));
+        const QPointer<RegistryOptimizationPage> applyGuard(this);
+        applyStrip->setCancelHandler([applyGuard]() {
+            if (applyGuard == nullptr)
+            {
+                return;
+            }
+            applyGuard->cancelStateApply(QStringLiteral("用户已取消应用。"));
+        });
+    }
     QTimer::singleShot(0, this, [this]() { continueStateApply(); });
 }
 
@@ -2241,6 +2269,12 @@ void RegistryOptimizationPage::continueStateApply()
         .arg(m_stateApplyItemName, m_stateApplyTargetLabel)
         .arg(actionNumber)
         .arg(m_stateApplyActions.size()));
+    // 进度行只在仍属于本次应用时更新：显示开始本动作前已执行完的动作数。
+    if (ks::ui::InlineProgressStrip* const applyStrip = ks::ui::FindInlineProgressSlot(this, kStateRefreshProgressSlot);
+        applyStrip != nullptr && ks::ui::InlineProgressRunOwner(applyStrip) == kStateApplyProgressOwner)
+    {
+        applyStrip->setProgress(m_stateApplyNextActionIndex, m_stateApplyActions.size());
+    }
 
     if (actionRequiresExternalProcess(m_stateApplyActiveAction))
     {
@@ -2469,6 +2503,13 @@ void RegistryOptimizationPage::setApplyControlsEnabled(const bool enabled)
     }
     if (m_cancelApplyButton != nullptr) m_cancelApplyButton->setEnabled(!enabled);
     if (m_refreshStateButton != nullptr) m_refreshStateButton->setEnabled(enabled && !m_stateRefreshInProgress);
+    if (enabled)
+    {
+        // 应用控件恢复可用即表示动作序列已结束（完成或取消）：收起本次应用占用的进度行；
+        // 进度行未被应用占用（例如正在刷新状态）时不受影响。
+        ks::ui::FinishInlineProgressOwner(ks::ui::FindInlineProgressSlot(this, kStateRefreshProgressSlot),
+            kStateApplyProgressOwner);
+    }
 }
 
 bool RegistryOptimizationPage::actionRequiresExternalProcess(const QJsonObject& actionObject)

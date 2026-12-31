@@ -17,12 +17,50 @@
 #include "../UI/AsyncOperation.h"
 #include "../UI/AsyncUiDispatcher.h"
 #include "../UI/TableInteractionSupport.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
+#include "../UI/InlineProgressRun.h"
 
 using namespace network_dock_detail;
 
 namespace
 {
     constexpr quint32 kInfiniteRouteLifetime = std::numeric_limits<quint32>::max();
+
+    // kRouteProgressKey / kArpProgressKey / kDnsProgressKey：路由、ARP、DNS 页进度行的登记名。
+    const QString kRouteProgressKey = QStringLiteral("network_route_progress");
+    const QString kArpProgressKey = QStringLiteral("network_arp_progress");
+    const QString kDnsProgressKey = QStringLiteral("network_dns_progress");
+    // kRouteReadOwner / kRouteWriteOwner / kArpReadOwner / kDnsReadOwner：进度行轮次的所有者标签，
+    // 读取与写入共用同一条进度行时，各自只结束自己那一轮。
+    const QString kRouteReadOwner = QStringLiteral("route_read");
+    const QString kRouteWriteOwner = QStringLiteral("route_write");
+    const QString kArpReadOwner = QStringLiteral("arp_read");
+    const QString kDnsReadOwner = QStringLiteral("dns_read");
+
+    // beginPageProgress 作用：在页面登记的进度行上开始一轮显示（总量未知，忙碌滑块）。
+    // 调用方式：提交后台读取或写入前调用；页面未创建进度行时直接返回。
+    // 传入：page 为页面根控件；key 为登记名；owner 为本轮所有者标签；stageText 为中文阶段源文。
+    void beginPageProgress(const QWidget* page, const QString& key, const QString& owner, const QString& stageText)
+    {
+        ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(page, key);
+        if (strip != nullptr)
+        {
+            (void)ks::ui::BeginInlineProgressRun(strip, owner, stageText, 0);
+        }
+    }
+
+    // finishPageProgress 作用：当前轮次属于 owner 时结束页面进度行；其它操作正在显示时不受影响。
+    // 调用方式：结果应用、失败、取消或控制器空闲时调用；可以重复调用。
+    // 传入：page 为页面根控件；key 为登记名；owner 为要结束的所有者标签。
+    void finishPageProgress(const QWidget* page, const QString& key, const QString& owner)
+    {
+        ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(page, key);
+        if (strip != nullptr)
+        {
+            (void)ks::ui::FinishInlineProgressOwner(strip, owner);
+        }
+    }
 
     QString routeAddressText(const SOCKADDR_INET& address)
     {
@@ -598,6 +636,8 @@ void NetworkDock::initializeRouteTableTab()
     m_routeTableControlLayout->addWidget(m_routeStatusLabel, 1);
     m_routeTableLayout->addWidget(routeTableToolbar);
     ks::ui::NormalizeToolbarRow(m_routeTableControlLayout);
+    // 进度行：紧跟工具带；读取路由表或写入路由超过约 400ms 时显示，默认隐藏不占位。
+    ks::ui::InstallInlineProgressStrip(m_routeTablePage, kRouteProgressKey, m_routeTableLayout);
 
     m_routeTable = new ks::ui::VisibleTableWidget(m_routeTablePage);
     // 路由可能被增删改，保留现场快照与修改前后对比。
@@ -635,12 +675,22 @@ void NetworkDock::refreshRouteTable()
     if (m_routeReadOperation == nullptr)
     {
         m_routeReadOperation = new ks::ui::AsyncOperation(this);
+        // 读取控制器空闲（含取消、投递丢失）时收起读取进度行；控制器随页面析构先关闭，不会迟到回调。
+        m_routeReadOperation->setStateChangedCallback([this]()
+        {
+            if (!m_routeReadOperation->isInFlight() && !m_routeReadOperation->hasPending())
+            {
+                finishPageProgress(m_routeTablePage, kRouteProgressKey, kRouteReadOwner);
+            }
+        });
     }
     struct Result
     {
         DWORD status = NO_ERROR;
         std::vector<RouteRecord> records;
     };
+    // 首次进入、手动刷新与路由写入后的复核都显示读取进度；总量未知，忙碌滑块。
+    beginPageProgress(m_routeTablePage, kRouteProgressKey, kRouteReadOwner, QStringLiteral("正在读取路由表"));
     m_routeReadOperation->submit<int, Result>(0,
         [](int, const ks::ui::AsyncOperationToken& token)
         {
@@ -670,6 +720,8 @@ void NetworkDock::refreshRouteTable()
         },
         [this](const Result& result, const std::uint64_t generation)
         {
+            // 读取已返回：先收起进度行，右键菜单期间的延后提交不再计时。
+            finishPageProgress(m_routeTablePage, kRouteProgressKey, kRouteReadOwner);
             if (ks::ui::IsTableUiCommitBlockedByContextMenu({m_routeTable}))
             {
                 const auto pending = std::make_shared<Result>(result);
@@ -692,6 +744,8 @@ void NetworkDock::refreshRouteTable()
         },
         [this](std::exception_ptr)
         {
+            // 读取异常：先收起进度行，再显示失败状态。
+            finishPageProgress(m_routeTablePage, kRouteProgressKey, kRouteReadOwner);
             applyRouteTableRead({}, ERROR_NOT_ENOUGH_MEMORY);
         });
 }
@@ -843,9 +897,17 @@ void NetworkDock::submitRouteMutation(const int kind, RouteRecord original, Rout
         }
         // A dropped delivery must still reconcile the authoritative system
         // state. The accepted worker completes its transaction without GUI.
-        if (!busy) guard->refreshRouteTable();
+        if (!busy)
+        {
+            // 写入事务结束：先收起写入进度行，随后的复核读取开始自己的一轮。
+            finishPageProgress(guard->m_routeTablePage, kRouteProgressKey, kRouteWriteOwner);
+            guard->refreshRouteTable();
+        }
     };
     m_routeMutationOperation->setStateChangedCallback(updateBusy);
+    // 写入路由（含可选的持久化命令）进度：事务提交后不可中途撤回，不提供取消。
+    beginPageProgress(m_routeTablePage, kRouteProgressKey, kRouteWriteOwner,
+        kind == 0 ? QStringLiteral("正在新增路由") : kind == 1 ? QStringLiteral("正在修改路由") : QStringLiteral("正在删除路由"));
     struct Request { int kind; RouteRecord original; RouteRecord target; bool persistent; };
     struct Result { DWORD status = NO_ERROR; QString title; QString scope; QString error; };
     try
@@ -922,6 +984,11 @@ void NetworkDock::submitRouteMutation(const int kind, RouteRecord original, Rout
             },
             [guard](const Result& result, std::uint64_t)
             {
+                // 写入回执到达：先收起写入进度行，失败提示框不再计时。
+                if (guard)
+                {
+                    finishPageProgress(guard->m_routeTablePage, kRouteProgressKey, kRouteWriteOwner);
+                }
                 if (!guard || result.error.isEmpty()) return true;
                 const bool handled = !result.scope.isEmpty() && (result.status != NO_ERROR
                     ? ks::ui::promptForPrivilegeFailure(guard, result.scope, result.status)
@@ -931,6 +998,11 @@ void NetworkDock::submitRouteMutation(const int kind, RouteRecord original, Rout
             },
             [guard](std::exception_ptr)
             {
+                // 写入异常：先收起写入进度行，再提示。
+                if (guard)
+                {
+                    finishPageProgress(guard->m_routeTablePage, kRouteProgressKey, kRouteWriteOwner);
+                }
                 if (guard) QMessageBox::warning(guard, QStringLiteral("编辑路由"),
                     QStringLiteral("更新活动路由失败，错误码=%1").arg(ERROR_NOT_ENOUGH_MEMORY));
             });
@@ -999,6 +1071,8 @@ void NetworkDock::initializeArpCacheTab()
     m_arpCacheControlLayout->addWidget(m_arpStatusLabel, 1);
     m_arpCacheLayout->addWidget(arpCacheToolbar);
     ks::ui::NormalizeToolbarRow(m_arpCacheControlLayout);
+    // 进度行：紧跟工具带；读取 ARP 缓存超过约 400ms 时显示，默认隐藏不占位。
+    ks::ui::InstallInlineProgressStrip(m_arpCachePage, kArpProgressKey, m_arpCacheLayout);
 
     m_arpTable = new ks::ui::VisibleTableWidget(m_arpCachePage);
     // 四列缓存页主要用于查看和删除条目，紧凑复制/导出足够。
@@ -1074,6 +1148,8 @@ void NetworkDock::initializeDnsCacheTab()
     m_dnsCacheControlLayout->addWidget(m_dnsStatusLabel, 1);
     m_dnsCacheLayout->addWidget(dnsCacheToolbar);
     ks::ui::NormalizeToolbarRow(m_dnsCacheControlLayout);
+    // 进度行：紧跟工具带；读取 DNS 缓存超过约 400ms 时显示，默认隐藏不占位。
+    ks::ui::InstallInlineProgressStrip(m_dnsCachePage, kDnsProgressKey, m_dnsCacheLayout);
 
     m_dnsTable = new ks::ui::VisibleTableWidget(m_dnsCachePage);
     ks::ui::SetTableActionBarMode(m_dnsTable, ks::ui::TableActionBarMode::Compact);
@@ -1383,11 +1459,16 @@ void NetworkDock::initializeAliveHostScanTab()
     m_aliveScanControlLayout->addWidget(m_stopAliveScanButton);
     m_aliveScanControlLayout->addStretch();
 
-    m_aliveScanProgressBar = new QProgressBar(m_aliveScanPage);
-    m_aliveScanProgressBar->setRange(0, 100);
-    m_aliveScanProgressBar->setValue(0);
-    m_aliveScanProgressBar->setFormat(QStringLiteral("0%"));
-    workspace->results()->addWidget(m_aliveScanProgressBar);
+    // 扫描进度行：替代原常驻百分比进度条；扫描时显示“已探测/总数”与用时，空闲时隐藏不占位。
+    // 取消图标与“停止”按钮同一路径：各探测线程在下一个地址前退出，已发现的主机保留。
+    m_aliveScanProgressStrip = new ks::ui::InlineProgressStrip(m_aliveScanPage);
+    m_aliveScanProgressStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+    m_aliveScanProgressStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止扫描，已发现的主机保留")));
+    m_aliveScanProgressStrip->setCancelHandler([this]()
+    {
+        stopAliveHostScan();
+    });
+    workspace->results()->addWidget(m_aliveScanProgressStrip);
 
     m_aliveScanStatusLabel = new QLabel(QStringLiteral("状态：待机"), m_aliveScanPage);
     m_aliveScanStatusLabel->setWordWrap(true);
@@ -1671,12 +1752,22 @@ void NetworkDock::refreshArpCacheTable()
     if (m_arpReadOperation == nullptr)
     {
         m_arpReadOperation = new ks::ui::AsyncOperation(this);
+        // 读取控制器空闲（含取消、投递丢失）时收起读取进度行；控制器随页面析构先关闭。
+        m_arpReadOperation->setStateChangedCallback([this]()
+        {
+            if (!m_arpReadOperation->isInFlight() && !m_arpReadOperation->hasPending())
+            {
+                finishPageProgress(m_arpCachePage, kArpProgressKey, kArpReadOwner);
+            }
+        });
     }
     struct Result
     {
         bool success = false;
         std::vector<QStringList> rows;
     };
+    // 首次进入、手动刷新与增删后的复核都显示读取进度；总量未知，忙碌滑块。
+    beginPageProgress(m_arpCachePage, kArpProgressKey, kArpReadOwner, QStringLiteral("正在读取 ARP 缓存"));
     m_arpReadOperation->submit<int, Result>(0,
         [](int, const ks::ui::AsyncOperationToken& token)
         {
@@ -1710,6 +1801,8 @@ void NetworkDock::refreshArpCacheTable()
         },
         [this](const Result& result, const std::uint64_t generation)
         {
+            // 读取已返回：先收起进度行，右键菜单期间的延后提交不再计时。
+            finishPageProgress(m_arpCachePage, kArpProgressKey, kArpReadOwner);
             if (ks::ui::IsTableUiCommitBlockedByContextMenu({m_arpTable}))
             {
                 const auto pending = std::make_shared<Result>(result);
@@ -1732,6 +1825,8 @@ void NetworkDock::refreshArpCacheTable()
         },
         [this](std::exception_ptr)
         {
+            // 读取异常：先收起进度行，再显示失败状态。
+            finishPageProgress(m_arpCachePage, kArpProgressKey, kArpReadOwner);
             applyArpTableRead({}, false);
         });
 }
@@ -1943,12 +2038,22 @@ void NetworkDock::refreshDnsCacheTable()
     if (m_dnsReadOperation == nullptr)
     {
         m_dnsReadOperation = new ks::ui::AsyncOperation(this);
+        // 读取控制器空闲（含取消、投递丢失）时收起读取进度行；控制器随页面析构先关闭。
+        m_dnsReadOperation->setStateChangedCallback([this]()
+        {
+            if (!m_dnsReadOperation->isInFlight() && !m_dnsReadOperation->hasPending())
+            {
+                finishPageProgress(m_dnsCachePage, kDnsProgressKey, kDnsReadOwner);
+            }
+        });
     }
     struct Result
     {
         std::vector<QStringList> rows;
         QString errorText;
     };
+    // 首次进入、手动刷新与删除/清空后的复核都显示读取进度；总量未知，忙碌滑块。
+    beginPageProgress(m_dnsCachePage, kDnsProgressKey, kDnsReadOwner, QStringLiteral("正在读取 DNS 缓存"));
     m_dnsReadOperation->submit<int, Result>(0,
         [](int, const ks::ui::AsyncOperationToken& token)
         {
@@ -1998,6 +2103,8 @@ void NetworkDock::refreshDnsCacheTable()
         },
         [this](const Result& result, const std::uint64_t generation)
         {
+            // 读取已返回：先收起进度行，右键菜单期间的延后提交不再计时。
+            finishPageProgress(m_dnsCachePage, kDnsProgressKey, kDnsReadOwner);
             if (ks::ui::IsTableUiCommitBlockedByContextMenu({m_dnsTable}))
             {
                 const auto pending = std::make_shared<Result>(result);
@@ -2020,6 +2127,8 @@ void NetworkDock::refreshDnsCacheTable()
         },
         [this](std::exception_ptr)
         {
+            // 读取异常：先收起进度行，再显示失败状态。
+            finishPageProgress(m_dnsCachePage, kDnsProgressKey, kDnsReadOwner);
             applyDnsTableRead({}, QStringLiteral("状态：读取DNS缓存失败"));
         });
 }
@@ -2303,7 +2412,8 @@ void NetworkDock::startAliveHostScan()
     // 扫描期间起止框锁定，按网卡填入的下拉与按钮一并锁定。
     setAliveScanAdapterControlsEnabled(m_aliveScanAdapterCombo, m_aliveScanFillButton, false);
     m_aliveScanTable->setRowCount(0);
-    m_aliveScanProgressBar->setValue(0);
+    // 总量已知：进度行显示“已探测/总数”，超过约 400ms 才出现。
+    m_aliveScanProgressStrip->start(QStringLiteral("正在探测存活主机"), static_cast<qint64>(hostCount));
     m_aliveScanStatusLabel->setText(QString("状态：正在扫描 %1 个主机").arg(hostCount));
     m_startAliveScanButton->setEnabled(false);
     m_stopAliveScanButton->setEnabled(true);
@@ -2312,6 +2422,7 @@ void NetworkDock::startAliveHostScan()
     {
         m_aliveScanProgressPid = kPro.addReusable(this, "网络", "存活主机扫描");
     }
+    // 任务卡片沿用已有的真实百分比：开始时为 0，随探测进度更新。
     kPro.set(m_aliveScanProgressPid, "开始ICMP探测", 0, 0.0f);
 
     m_aliveScanRunning.store(true);
@@ -2431,8 +2542,10 @@ void NetworkDock::startAliveHostScan()
                                         guardThis->appendAliveHostRow(ipText, true, rttMs, detailText);
                                     }
                                     const int progressValue = ks::network::CalculateIntegerProgressPercent(doneCount, totalCount);
-                                    guardThis->m_aliveScanProgressBar->setValue(progressValue);
-                                    guardThis->m_aliveScanProgressBar->setFormat(QString("%1%").arg(progressValue));
+                                    // 进度行写入真实“已探测/总数”；扫描已结束时进度行不再接受迟到更新。
+                                    guardThis->m_aliveScanProgressStrip->setProgress(
+                                        static_cast<qint64>(doneCount),
+                                        static_cast<qint64>(totalCount));
                                     guardThis->m_aliveScanStatusLabel->setText(
                                         QString("状态：扫描中 %1/%2，存活 %3")
                                         .arg(doneCount)
@@ -2481,8 +2594,8 @@ void NetworkDock::startAliveHostScan()
                     const int progressValue = ks::network::CalculateIntegerProgressPercent(
                         finishedCountValue,
                         totalCount);
-                    guardThis->m_aliveScanProgressBar->setValue(progressValue);
-                    guardThis->m_aliveScanProgressBar->setFormat(QString("%1%").arg(progressValue));
+                    // 扫描结束（完成、停止或句柄创建失败）：收起进度行，结果与计数保留在状态文字里。
+                    guardThis->m_aliveScanProgressStrip->finish();
 
                     QString statusText;
                     if (icmpHandleFailCountValue >= workerCount)

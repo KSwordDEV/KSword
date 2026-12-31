@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h" // 用户改筛选条件后整表重算时的页内进度行。
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableRowFilterSupport.h"
 
@@ -123,6 +124,8 @@ namespace ks::monitor
             m_timer.setSingleShot(true); m_timer.setInterval(16);
             connect(&m_timer, &QTimer::timeout, this, [this]() { launch(); });
             m_operation->setStateChangedCallback([this]() {
+                // 筛选任务结束（完成、被取消或被新条件替代）后进度行收起；追加行的增量筛选不再显示。
+                if (!m_operation->isBusy()) finishProgress();
                 if (!m_closed && !m_suspended && !m_operation->isBusy() && !m_operation->isInFlight()
                     && m_filter && !m_filter->spec.matchesAll() && (m_allDirty || !m_pending.isEmpty())) schedule();
                 notify();
@@ -162,6 +165,29 @@ namespace ks::monitor
         {
             if (m_closed) return;
             m_closed = true; ++m_revision; m_timer.stop(); m_operation->close();
+            // 页面关闭：进度行立即收起。
+            finishProgress();
+        }
+
+        // setProgressStrip 作用：登记页内进度行；用户修改关键词、类型、正则等条件后的整表重算显示进度。
+        // 调用方式：页面创建筛选对象后调用一次，例如
+        //   projection->setProgressStrip(ks::ui::InsertInlineProgressStripAfter(page, key, anchor));
+        // 传入：strip 为页面布局里的进度行；nullptr 表示不显示。
+        // 传出：无。采集期间新行的增量筛选和时间窗自动跟随不会打开进度行；重算不提供取消，
+        //       因为取消后未完成的行仍会被重新排队。
+        void setProgressStrip(ks::ui::InlineProgressStrip* strip)
+        {
+            m_progressStrip = strip;
+            // guard：投递回调执行时确认筛选对象仍存活。
+            const QPointer<EventFilterProjection> guard(this);
+            m_operation->setProgressCallback([guard](const ks::ui::AsyncProgress& progress)
+            {
+                // 只接收当前显示进度的那一次重算，增量筛选或旧请求的进度直接丢弃。
+                if (guard && guard->m_progressStrip && progress.generation == guard->m_progressTicket)
+                {
+                    guard->m_progressStrip->setProgress(progress);
+                }
+            });
         }
 
         // GUI-only publication of a pure immutable condition. A null value means
@@ -195,6 +221,8 @@ namespace ks::monitor
                 m_timer.stop();
                 if (m_filter) m_allDirty = true;
                 m_operation->cancel();
+                // 表格隐藏时重算暂停，进度行随之收起。
+                finishProgress();
             }
             else if (m_filter && m_filter->spec.matchesAll())
             {
@@ -210,15 +238,25 @@ namespace ks::monitor
         {
             if (m_closed) return;
             if (m_filter && m_filter->spec == spec) { notify(); return; }
+            // userConditionChanged：关键词、字段、类型、正则、反选或大小写有变化，说明是用户改了条件；
+            // 仅时间窗边界变化（采集中自动跟随）不算，避免周期性重算反复打开进度行。
+            const bool userConditionChanged = !m_filter || userConditionsDiffer(m_filter->spec, spec);
             m_filter = std::make_shared<CompiledEventFilter>(std::move(spec));
             ++m_revision;
             if (m_suspended) { m_allDirty = true; notify(); return; }
             if (m_filter->spec.matchesAll())
             {
                 m_operation->cancel(); m_pending.clear(); m_allDirty = false; m_excluded.clear();
+                m_progressRequested = false;
+                finishProgress();
                 ks::ui::ApplyTableRowFilterIncrementally(m_table, m_excluded);
             }
-            else { m_allDirty = true; schedule(); }
+            else
+            {
+                m_allDirty = true;
+                m_progressRequested = m_progressRequested || userConditionChanged;
+                schedule();
+            }
             notify();
         }
 
@@ -256,7 +294,32 @@ namespace ks::monitor
             quint64 revision = 0;
             std::shared_ptr<const CompiledEventFilter> filter;
             std::vector<std::tuple<quint64, quint64, std::shared_ptr<const EventFilterRow>>> rows;
+            bool reportProgress = false; // reportProgress：本次重算是否向进度行报告“已筛选/总数”。
         };
+
+        // userConditionsDiffer 作用：比较两份条件中由用户直接编辑的部分（不含时间窗边界）。
+        // 传入：left/right 为新旧条件；传出：true 表示用户改了关键词、字段、类型、匹配方式，
+        //       或开关了时间窗选择（开关由用户拖选产生，自动跟随只移动边界）。
+        static bool userConditionsDiffer(const EventFilterSpec& left, const EventFilterSpec& right)
+        {
+            return left.patterns != right.patterns
+                || left.fieldIndexes != right.fieldIndexes
+                || left.type != right.type
+                || left.timeline != right.timeline
+                || left.regex != right.regex
+                || left.invert != right.invert
+                || left.sensitivity != right.sensitivity;
+        }
+
+        // finishProgress 作用：结束进度行并清除本次重算的代次；可以重复调用。
+        void finishProgress()
+        {
+            m_progressTicket = 0;
+            if (m_progressStrip)
+            {
+                m_progressStrip->finish();
+            }
+        }
         struct Matches { quint64 revision = 0; std::vector<std::tuple<quint64, quint64, bool>> rows; };
 
         void schedule() { if (!m_closed && !m_suspended && !m_timer.isActive()) m_timer.start(); }
@@ -281,13 +344,34 @@ namespace ks::monitor
                     if (found != m_records.end()) work.rows.emplace_back(id, m_versions[id], found->second);
                 }
             }
-            if (work.rows.empty()) { notify(); return; }
-            m_operation->submit<Work, Matches>(std::move(work),
+            if (work.rows.empty())
+            {
+                // 没有可核对的行：本次用户请求已完成，不把进度留给之后的增量筛选。
+                m_progressRequested = false;
+                notify();
+                return;
+            }
+            // showProgress：用户改条件后的首轮重算，或进度行仍在显示时接续的重算，才报告进度。
+            const bool showProgress = m_progressStrip
+                && (m_progressRequested || m_progressStrip->isActive());
+            // progressTotal：本轮要核对的行数，作为进度行总量。
+            const qint64 progressTotal = static_cast<qint64>(work.rows.size());
+            work.reportProgress = showProgress;
+            // submittedTicket：本轮请求代次；不与下方应用回调的 ticket 参数同名，避免遮蔽。
+            const std::uint64_t submittedTicket = m_operation->submit<Work, Matches>(std::move(work),
                 [](const Work& request, const ks::ui::AsyncOperationToken& token) {
                     Matches result; result.revision = request.revision; result.rows.reserve(request.rows.size());
+                    // total/checked：进度行的总量与已核对行数，每 1024 行报告一次。
+                    const qint64 total = static_cast<qint64>(request.rows.size());
+                    qint64 checked = 0;
                     for (const auto& [id, version, row] : request.rows)
                     {
                         if (token.isCanceled()) break;
+                        if (request.reportProgress && (checked % 1024) == 0)
+                        {
+                            token.reportProgress(checked, total, QStringLiteral("正在筛选事件"));
+                        }
+                        ++checked;
                         result.rows.emplace_back(id, version, request.filter->matches(*row));
                     }
                     return result;
@@ -304,6 +388,20 @@ namespace ks::monitor
                     apply(result); return true;
                 },
                 [this](std::exception_ptr) { if (!m_closed) { m_allDirty = true; notify(); } });
+            // 受理后才开始或接续进度行：同一显示过程内只更新总量，不重新计时。
+            if (showProgress && submittedTicket != 0)
+            {
+                m_progressRequested = false;
+                m_progressTicket = submittedTicket;
+                if (m_progressStrip->isActive())
+                {
+                    m_progressStrip->setProgress(0, progressTotal);
+                }
+                else
+                {
+                    m_progressStrip->start(QStringLiteral("正在筛选事件"), progressTotal);
+                }
+            }
         }
 
         void apply(const Matches& result)
@@ -343,5 +441,8 @@ namespace ks::monitor
         std::unordered_map<quint64, quint64> m_versions;
         QSet<quint64> m_pending;
         QSet<QPersistentModelIndex> m_excluded;
+        QPointer<ks::ui::InlineProgressStrip> m_progressStrip; // m_progressStrip：页面登记的筛选进度行，可为空。
+        std::uint64_t m_progressTicket = 0; // m_progressTicket：正在显示进度的筛选请求代次，0 表示没有。
+        bool m_progressRequested = false;   // m_progressRequested：用户改了条件，下一次整表重算需要显示进度。
     };
 }

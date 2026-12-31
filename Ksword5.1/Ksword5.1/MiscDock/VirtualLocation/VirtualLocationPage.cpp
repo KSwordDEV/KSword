@@ -1,5 +1,7 @@
 #include "VirtualLocationPage.h"
 #include "../../UI/AsyncOperation.h"
+#include "../../UI/InlineProgressStrip.h"
+#include "../../UI/InlineProgressRun.h"
 #include <tuple>
 #include "../../UI/PrimaryPageStyle.h"
 #include "../../UI/ParameterWorkspace.h"
@@ -346,6 +348,8 @@ namespace ks::misc
             if (m_statusPending && !m_statusOperation->isInFlight())
             {
                 m_statusPending = false;
+                // 状态读取没有回执就结束：收起状态读取的进度行。
+                ks::ui::FinishInlineProgressOwner(m_progressStrip, QStringLiteral("location_status"));
                 setBusy(false);
                 showAsyncFailure();
             }
@@ -354,6 +358,8 @@ namespace ks::misc
             if (m_mutationPending && !m_mutationOperation->isInFlight())
             {
                 m_mutationPending = false;
+                // 修改事务没有回执就结束：收起修改事务的进度行。
+                ks::ui::FinishInlineProgressOwner(m_progressStrip, QStringLiteral("location_change"));
                 setBusy(false);
                 showAsyncFailure();
             }
@@ -371,7 +377,10 @@ namespace ks::misc
     void VirtualLocationPage::showEvent(QShowEvent* event)
     {
         QWidget::showEvent(event);
-        refreshStatus();
+        // 只有首次显示的状态读取显示进度行；之后重新显示时的读取保持安静。
+        const bool firstStatusRead = !m_initialStatusShown;
+        m_initialStatusShown = true;
+        refreshStatus(firstStatusRead);
     }
 
     void VirtualLocationPage::changeEvent(QEvent* event)
@@ -706,6 +715,10 @@ namespace ks::misc
         }
         workspace->actions()->addWidget(m_applyButton);
         workspace->actions()->addWidget(m_clearButton);
+        // 进度行：固定在动作栏里，默认隐藏不占位；状态读取、系统修改与实况定位共用，
+        // 都是不可拆分的单次请求或系统写入，不显示取消按钮。
+        m_progressStrip = new ks::ui::InlineProgressStrip(this);
+        workspace->actions()->addWidget(m_progressStrip, 1);
         workspace->actions()->addStretch(1);
         buttonLayout->addWidget(m_useLiveFixButton);
         buttonLayout->addWidget(m_restartServiceButton);
@@ -732,7 +745,7 @@ namespace ks::misc
             m_refreshButton,
             &QPushButton::clicked,
             this,
-            [this]() { refreshStatus(); });
+            [this]() { refreshStatus(true); });
         connect(
             m_liveFixButton,
             &QPushButton::clicked,
@@ -821,11 +834,19 @@ namespace ks::misc
             QStringLiteral("后台任务未返回有效回执，请刷新状态。")), true);
     }
 
-    void VirtualLocationPage::refreshStatus()
+    void VirtualLocationPage::refreshStatus(const bool showProgress)
     {
         if (m_busy) return;
         m_statusPending = true;
         setBusy(true);
+        // progressRun：本次状态读取在进度行上的轮次号；不显示进度行时为 0（收尾自动忽略）。
+        const quint64 progressRun = showProgress
+            ? ks::ui::BeginInlineProgressRun(
+                m_progressStrip,
+                QStringLiteral("location_status"),
+                QStringLiteral("正在读取位置服务状态"),
+                0)
+            : quint64(0);
         using Snapshot = std::pair<virtual_location::ServiceSnapshot, virtual_location::DefaultLocationSnapshot>;
         m_statusOperation->submit<int, Snapshot>(0,
             [](const int&, const ks::ui::AsyncOperationToken& token) {
@@ -835,14 +856,18 @@ namespace ks::misc
                 if (!token.isCanceled()) snapshot.second = virtual_location::readDefaultLocation();
                 return snapshot;
             },
-            [this](const Snapshot& snapshot, std::uint64_t) {
+            [this, progressRun](const Snapshot& snapshot, std::uint64_t) {
                 m_statusPending = false;
+                // 状态已返回：收起本轮进度行。
+                ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
                 setBusy(false);
                 applyStatusSnapshot(snapshot.first, snapshot.second);
                 return true;
             },
-            [this](std::exception_ptr) {
+            [this, progressRun](std::exception_ptr) {
                 m_statusPending = false;
+                // 后台异常：收起本轮进度行。
+                ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
                 setBusy(false);
                 showAsyncFailure();
             });
@@ -922,7 +947,8 @@ namespace ks::misc
         const GeoCoordinate wgsCoordinate = virtual_location::convertCoordinate(
             inputCoordinate(), currentCoordinateSystem(), CoordinateSystem::Wgs84);
 
-        runMutation([wgsCoordinate]() {
+        runMutation(QStringLiteral("正在写入虚拟定位"),
+            [wgsCoordinate]() {
             const auto result = virtual_location::applyDefaultLocation(wgsCoordinate);
             kLogEvent applyEvent;
             if (!result.ok) err << applyEvent << "[VirtualLocationPage] 写入系统默认位置失败。" << eol;
@@ -960,7 +986,8 @@ namespace ks::misc
         if (m_busy) {
             return;
         }
-        runMutation([]() { return virtual_location::clearDefaultLocation(); },
+        runMutation(QStringLiteral("正在清除虚拟定位"),
+            []() { return virtual_location::clearDefaultLocation(); },
             [this](const virtual_location::OperationResult& clearResult,
                 const virtual_location::DefaultLocationSnapshot&) {
                 setResultText(
@@ -993,7 +1020,8 @@ namespace ks::misc
             return;
         }
 
-        runMutation([disabled]() { return virtual_location::setLocationProviderDisabled(disabled); },
+        runMutation(QStringLiteral("正在修改位置提供程序策略"),
+            [disabled]() { return virtual_location::setLocationProviderDisabled(disabled); },
             [this, disabled](const virtual_location::OperationResult& policyResult,
                 const virtual_location::DefaultLocationSnapshot&) {
                 if (!policyResult.ok) {
@@ -1019,7 +1047,8 @@ namespace ks::misc
         if (m_busy) {
             return;
         }
-        runMutation([]() { return virtual_location::restartLocationService(); },
+        runMutation(QStringLiteral("正在重启位置服务"),
+            []() { return virtual_location::restartLocationService(); },
             [this](const virtual_location::OperationResult& restartResult,
                 const virtual_location::DefaultLocationSnapshot&) {
                 setResultText(
@@ -1031,6 +1060,7 @@ namespace ks::misc
     }
 
     void VirtualLocationPage::runMutation(
+        const QString& stageSource,
         std::function<virtual_location::OperationResult()> operation,
         std::function<void(const virtual_location::OperationResult&,
             const virtual_location::DefaultLocationSnapshot&)> applyReceipt)
@@ -1039,6 +1069,12 @@ namespace ks::misc
         m_statusOperation->cancel();
         m_mutationPending = true;
         setBusy(true);
+        // progressRun：本次系统修改在进度行上的轮次号；写入与服务重启不可中途撤回，不设取消按钮。
+        const quint64 progressRun = ks::ui::BeginInlineProgressRun(
+            m_progressStrip,
+            QStringLiteral("location_change"),
+            stageSource,
+            0);
         using Operation = std::function<virtual_location::OperationResult()>;
         using Receipt = std::tuple<virtual_location::OperationResult,
             virtual_location::ServiceSnapshot, virtual_location::DefaultLocationSnapshot>;
@@ -1049,8 +1085,10 @@ namespace ks::misc
                 const auto location = virtual_location::readDefaultLocation();
                 return Receipt{result, service, location};
             },
-            [this, applyReceipt = std::move(applyReceipt)](const Receipt& receipt, std::uint64_t) {
+            [this, progressRun, applyReceipt = std::move(applyReceipt)](const Receipt& receipt, std::uint64_t) {
                 m_mutationPending = false;
+                // 回执已到：先收起进度行，再写结论与回读结果。
+                ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
                 const QPointer<VirtualLocationPage> alive(this);
                 applyReceipt(std::get<0>(receipt), std::get<2>(receipt));
                 if (alive)
@@ -1060,14 +1098,18 @@ namespace ks::misc
                 }
                 return true;
             },
-            [this](std::exception_ptr) {
+            [this, progressRun](std::exception_ptr) {
                 m_mutationPending = false;
+                // 后台异常：收起本次修改的进度行。
+                ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
                 setBusy(false);
                 showAsyncFailure();
             });
         if (accepted == 0)
         {
             m_mutationPending = false;
+            // 事务未被接受：立即收起刚开始的进度行。
+            ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
             setBusy(false);
             showAsyncFailure();
         }
@@ -1085,16 +1127,25 @@ namespace ks::misc
                 QStringLiteral("misc.virtual_location.livefix.running"),
                 QStringLiteral("实况定位：正在向 Windows 位置服务请求坐标…")));
 
+        // progressRun：本次实况定位在进度行上的轮次号；WinRT 定位请求是单次阻塞调用，
+        // 超时由后台自行结束，不设取消按钮。
+        const quint64 progressRun = ks::ui::BeginInlineProgressRun(
+            m_progressStrip,
+            QStringLiteral("location_livefix"),
+            QStringLiteral("正在请求实况定位"),
+            0);
         const QPointer<VirtualLocationPage> guardThis(this);
-        std::thread([guardThis, fillInputs]() {
+        std::thread([guardThis, fillInputs, progressRun]() {
             const virtual_location::LiveFixResult fixResult =
                 virtual_location::queryLiveFix(kLiveFixTimeoutMilliseconds);
             QMetaObject::invokeMethod(
                 qApp,
-                [guardThis, fillInputs, fixResult]() {
+                [guardThis, fillInputs, fixResult, progressRun]() {
                     if (guardThis == nullptr) {
                         return;
                     }
+                    // 定位结果已回到 UI 线程：按轮次号收起进度行，再应用结果。
+                    ks::ui::FinishInlineProgressRun(guardThis->m_progressStrip, progressRun);
                     guardThis->applyLiveFixResult(fixResult, fillInputs);
                 }, Qt::QueuedConnection);
         }).detach();

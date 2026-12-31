@@ -212,8 +212,8 @@ namespace ks::misc
 
         refreshRuleTable();
         syncRulesToDriver();
-        // 立刻按新规则重新核对一遍受保护进程，不必等下一次自动轮询才生效。
-        refreshProcessListAndSessionsAsync();
+        // 立刻按新规则重新核对一遍受保护进程，不必等下一次自动轮询才生效（显示扫描进度行）。
+        requestUserScan();
     }
 
     void ClipboardGuardPage::openAddProcessRuleDialog()
@@ -477,7 +477,8 @@ namespace ks::misc
 
         refreshRuleTable();
         syncRulesToDriver();
-        refreshProcessListAndSessionsAsync();
+        // 新规则立即生效：用户扫描会显示进度行。
+        requestUserScan();
     }
 
     void ClipboardGuardPage::removeSelectedRule()
@@ -494,7 +495,8 @@ namespace ks::misc
         m_rules.erase(m_rules.begin() + row);
         refreshRuleTable();
         syncRulesToDriver();
-        refreshProcessListAndSessionsAsync();
+        // 删除规则后立即回收不再匹配的会话：用户扫描会显示进度行。
+        requestUserScan();
     }
 
     void ClipboardGuardPage::toggleGlobalMonitor(const bool enabled)
@@ -553,8 +555,8 @@ namespace ks::misc
         refreshRuleTable();
         syncRulesToDriver();
         // 关闭全局监控后立即重新核对一遍：不再匹配任何规则的进程会话会被这次
-        // 扫描回收，不用等到进程真的退出。
-        refreshProcessListAndSessionsAsync();
+        // 扫描回收，不用等到进程真的退出。开启时可能逐个注入上百个进程，用户扫描会显示进度行。
+        requestUserScan();
     }
 
     void ClipboardGuardPage::showClipboardContentsForSelectedRow()

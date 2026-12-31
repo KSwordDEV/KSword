@@ -9,6 +9,7 @@
 #include "RegistryValueEditorWidget.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：离线 Hive 请求期间的共享页内进度行
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/ThemeStatusRole.h"
 #include "../UI/PageTour.h" // ks::ui::InstallPageTourHost：键权限与离线 Hive 窗口的首次引导
@@ -597,6 +598,10 @@ namespace
             split->setStretchFactor(0, 1);
             split->setStretchFactor(1, 3);
             layout->addWidget(split, 1);
+            // 共享页内进度行：打开（复制工作副本并加载）、另存、分页读取与写入期间显示忙碌滑块与用时；
+            // 这些请求涉及会话生命周期，中途停止会留下不一致的工作副本，不提供取消。
+            m_progress = new ks::ui::InlineProgressStrip(this);
+            layout->addWidget(m_progress);
             m_status = new QLabel(this);
             m_status->setTextFormat(Qt::PlainText);
             m_status->setWordWrap(true);
@@ -729,8 +734,20 @@ namespace
                 if (guard) finishIdle();
             });
         }
+        // hiveStageText 作用：按离线 Hive 请求类型给出进度行的阶段中文源文。
+        // 调用方式：submit() 显示进度行前调用。传入：action 为请求类型；传出：阶段源文。
+        static QString hiveStageText(const hive::Action action)
+        {
+            if (action == hive::Action::Open) return QStringLiteral("正在打开 Hive 工作副本");
+            if (action == hive::Action::SaveCopy) return QStringLiteral("正在另存 Hive 副本");
+            if (action == hive::Action::Keys) return QStringLiteral("正在读取子键");
+            if (action == hive::Action::Values || action == hive::Action::ReadValue) return QStringLiteral("正在读取值");
+            return QStringLiteral("正在写入工作副本");
+        }
         void finishWithoutReceipt()
         {
+            // 未取得回执也表示请求已结束：收起进度行。
+            if (m_progress != nullptr) m_progress->finish();
             m_busy = false;
             m_recoveryNeeded = true;
             m_afterIdle.clear();
@@ -742,15 +759,20 @@ namespace
             if (!ready()) return false;
             auto reservation = m_session->reserve();
             if (!reservation) { pollCleanup(); return false; }
+            // stageSource：本次请求的阶段文字，必须在 value 移入 command 之前读取请求类型。
+            const QString stageSource = hiveStageText(value.action);
             const Command command{m_session->native(),std::move(reservation),std::move(value)};
             m_busy = true;
             m_receipt = false;
             updateControls();
             setStatus(m_status, trText(QStringLiteral("正在处理离线 Hive…")), ks::ui::StatusRole::Info);
+            if (m_progress != nullptr) m_progress->start(stageSource, 0);
             auto accepted = [this, apply = std::move(apply)](const hive::Result& result, std::uint64_t) {
                 m_receipt = true;
                 auto receipt = std::make_shared<const hive::Result>(result);
                 QTimer::singleShot(0, this, [this, receipt = std::move(receipt), apply]() {
+                    // 请求已完成：先收起进度行，再应用结果（可能弹出提示或发起下一次请求）。
+                    if (m_progress != nullptr) m_progress->finish();
                     m_snapshot = receipt->snapshot;
                     m_busy = false;
                     const QPointer<OfflineHiveDialog> guard(this);
@@ -768,7 +790,19 @@ namespace
                     [](const Command& frozen) { return hive::execute(*frozen.native,frozen.request); },std::move(accepted),std::move(failed))
                 : m_operation->submit<Command,hive::Result>(command,
                     [](const Command& frozen,const ks::ui::AsyncOperationToken&) { return hive::execute(*frozen.native,frozen.request); },std::move(accepted),std::move(failed));
-            if (!ticket) { m_busy = false; m_receipt = true; setStatus(m_status,winError(ERROR_OPERATION_ABORTED),ks::ui::StatusRole::Warning);pollCleanup();updateControls(); }
+            if (!ticket)
+            {
+                // 提交被拒绝：不会有结果回调，收起进度行。
+                if (m_progress != nullptr)
+                {
+                    m_progress->finish();
+                }
+                m_busy = false;
+                m_receipt = true;
+                setStatus(m_status, winError(ERROR_OPERATION_ABORTED), ks::ui::StatusRole::Warning);
+                pollCleanup();
+                updateControls();
+            }
             return ticket != 0;
         }
         bool nativeOk(const hive::Result& result)
@@ -1058,6 +1092,8 @@ namespace
         QTreeWidget* m_tree=nullptr;
         QTableWidget* m_values=nullptr;
         QLabel* m_source=nullptr;
+        // m_progress：状态文字上方的共享页内进度行；离线 Hive 请求串行执行，同一时刻只服务一个请求。
+        ks::ui::InlineProgressStrip* m_progress = nullptr;
         QLabel* m_status=nullptr;
         QPushButton* m_open=nullptr;
         QPushButton* m_save=nullptr;

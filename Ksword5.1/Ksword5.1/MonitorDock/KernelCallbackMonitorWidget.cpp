@@ -16,6 +16,7 @@
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/ParameterForm.h"
 #include "../UI/FlagMaskEditor.h"
+#include "../UI/InlineProgressStripHost.h" // 导出进度行登记在页面名下，不扩充页面头文件成员。
 #include "../theme.h"
 
 #include <QAbstractTableModel>
@@ -1421,6 +1422,12 @@ void KernelCallbackMonitorWidget::exportVisibleRows()
     {
         m_tableExport = new ks::monitor::MonitorCanonicalExport(this);
         m_tableExport->setStateChangedCallback([guard]() { if (guard) guard->updateExportAction(); });
+        // 导出进度行插在采集状态文字之后；准备阶段可停止，写入阶段只显示进度。
+        if (m_statusLabel)
+        {
+            m_tableExport->setProgressStrip(ks::ui::InsertInlineProgressStripAfter(
+                this, QStringLiteral("kernel_callback_export_progress"), m_statusLabel));
+        }
     }
     applyFilters();
     if (!guard) return;

@@ -10,9 +10,11 @@
 /* 统一入口：这一页不需要知道 GPA、EPT 叶或 ruleId。 */
 #include "../UI/HvmWatchDialog.h"
 
+#include "../UI/InlineProgressStrip.h"     // 内核可执行页扫描的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下，不扩充 MemoryDock.h 成员。
+
 #include <QColor>      // QColor：风险行前景色着色使用。
 #include <QPixmap>
-#include <QProgressBar> // QProgressBar：扫描进行中的不确定态进度条。
 
 #include <memory>
 #include "../UI/TableColumnAutoFit.h"
@@ -451,6 +453,25 @@ namespace
         // 返回：可直接 setStyleSheet 的 CSS 文本。
         return QStringLiteral("color:%1; font-weight:700;").arg(colorText);
     }
+
+    // kernelExecutableProgressKey 作用：返回内核可执行页扫描进度行的登记名。
+    // 说明：登记名沿用原进度条的对象名 kernelExecutableScanProgress，登记对象以此为对象名，
+    //       页面上原有的对象标识得以保留。
+    // 传出：登记名字符串；进度行登记在 m_tabKernelExecutableMemory 名下。
+    QString kernelExecutableProgressKey()
+    {
+        return QStringLiteral("kernelExecutableScanProgress");
+    }
+
+    // finishKernelExecutableStrip 作用：结束内核可执行页的扫描进度行；未安装时什么也不做。
+    // 传入：page 为 m_tabKernelExecutableMemory（可为空）。
+    void finishKernelExecutableStrip(const QWidget* page)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(page, kernelExecutableProgressKey()))
+        {
+            strip->finish();
+        }
+    }
 }
 
 void MemoryDock::initializeKernelExecutableMemoryScanTab()
@@ -465,7 +486,7 @@ void MemoryDock::initializeKernelExecutableMemoryScanTab()
 
     m_tabKernelExecutableMemory = new QWidget(m_tabWidget);
     // 页面自带内部滚动壳：内容放不下时在页内滚动，不把 Dock 撑高。页面指针身份不变，
-    // 下面按 objectName 的 findChild 是递归查找，仍然能找到壳里的进度条。
+    // 扫描进度行登记在页面名下，按登记名取回，不受滚动壳嵌套影响。
     QWidget* const tabContent = ks::ui::EnablePageInnerScroll(m_tabKernelExecutableMemory);
     QVBoxLayout* tabLayout = new QVBoxLayout(tabContent);
     tabLayout->setContentsMargins(6, 6, 6, 6);
@@ -480,16 +501,6 @@ void MemoryDock::initializeKernelExecutableMemoryScanTab()
     m_kernelExecutableRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_kernel_exec_refresh"));
     m_kernelExecutableRefreshButton->setToolTip(QStringLiteral("扫描内核可执行内存"));
     m_kernelExecutableRefreshButton->setStyleSheet(buildBlueButtonStyle());
-
-    // 扫描进度条：R0 扫描一次返回，没有分段进度可报，这里用不确定态进度条表达“正在进行”。
-    // 不新增成员变量，刷新入口通过 objectName + findChild 取回，避免改动 MemoryDock.h。
-    QProgressBar* scanProgressBar = new QProgressBar(m_tabKernelExecutableMemory);
-    scanProgressBar->setObjectName(QStringLiteral("kernelExecutableScanProgress"));
-    scanProgressBar->setRange(0, 0);
-    scanProgressBar->setTextVisible(false);
-    scanProgressBar->setFixedWidth(120);
-    scanProgressBar->setToolTip(QStringLiteral("内核可执行页扫描进行中"));
-    scanProgressBar->setVisible(false);
 
     m_kernelExecutableRiskOnlyCheck = new QCheckBox(QStringLiteral("仅风险项"), m_tabKernelExecutableMemory);
     m_kernelExecutableRiskOnlyCheck->setChecked(true);
@@ -511,12 +522,15 @@ void MemoryDock::initializeKernelExecutableMemoryScanTab()
     m_kernelExecutableStatusLabel->setStyleSheet(kernelExecutableStatusStyle(KswordTheme::TextSecondaryHex()));
 
     toolLayout->addWidget(m_kernelExecutableRefreshButton, 0);
-    toolLayout->addWidget(scanProgressBar, 0);
     toolLayout->addWidget(m_kernelExecutableRiskOnlyCheck, 0);
     toolLayout->addWidget(m_kernelExecutableModuleFilterEdit, 1);
     toolLayout->addWidget(m_kernelExecutableStatusLabel, 0);
     ks::ui::NormalizeToolbarRow(toolLayout);
     tabLayout->addLayout(toolLayout);
+
+    // 扫描进度行：紧跟工具行，替代原工具行里的忙碌进度条。R0 扫描一次返回、没有分段进度，
+    // 进度行显示忙碌滑块与用时；单次驱动请求无法中途停止，不提供取消按钮。
+    ks::ui::InstallInlineProgressStrip(m_tabKernelExecutableMemory, kernelExecutableProgressKey(), tabLayout);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_tabKernelExecutableMemory);
     tabLayout->addWidget(splitter, 1);
@@ -597,14 +611,11 @@ void MemoryDock::refreshKernelExecutableMemoryScanAsync()
         m_kernelExecutableStatusLabel->setText(QStringLiteral("状态：正在扫描内核可执行页…"));
         m_kernelExecutableStatusLabel->setStyleSheet(kernelExecutableStatusStyle(KswordTheme::PrimaryBlueHex));
     }
-    if (m_tabKernelExecutableMemory != nullptr)
+    // 页内进度行：总量未知，显示忙碌滑块；短扫描在 400ms 内结束时不会出现。
+    if (ks::ui::InlineProgressStrip* const strip =
+            ks::ui::FindInlineProgressStrip(m_tabKernelExecutableMemory, kernelExecutableProgressKey()))
     {
-        QProgressBar* busyBar = m_tabKernelExecutableMemory->findChild<QProgressBar*>(
-            QStringLiteral("kernelExecutableScanProgress"));
-        if (busyBar != nullptr)
-        {
-            busyBar->setVisible(true);
-        }
+        strip->start(QStringLiteral("正在扫描内核可执行页"));
     }
 
     const std::uint64_t ticket = m_kernelExecutableRefreshTicket.fetch_add(1U) + 1U;
@@ -641,15 +652,8 @@ void MemoryDock::refreshKernelExecutableMemoryScanAsync()
                     {
                         guardThis->m_kernelExecutableRefreshButton->setEnabled(true);
                     }
-                    if (guardThis->m_tabKernelExecutableMemory != nullptr)
-                    {
-                        QProgressBar* busyBar = guardThis->m_tabKernelExecutableMemory->findChild<QProgressBar*>(
-                            QStringLiteral("kernelExecutableScanProgress"));
-                        if (busyBar != nullptr)
-                        {
-                            busyBar->setVisible(false);
-                        }
-                    }
+                    // 成功与失败两条路径共用：先收起扫描进度行。
+                    finishKernelExecutableStrip(guardThis->m_tabKernelExecutableMemory);
 
                     const ksword::ark::KernelExecutableMemoryScanResult& snapshot = *resultSnapshot;
                     if (!snapshot.io.ok)

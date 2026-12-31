@@ -12,6 +12,8 @@
 #include "../UI/NumericValueEdit.h"
 #include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/InlineProgressStrip.h"     // 进程快照刷新与事件筛选的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下，不扩充页面头文件成员。
 
 // ============================================================
 // ProcessTraceMonitorWidget.Actions.cpp
@@ -74,6 +76,15 @@ namespace
     constexpr int kEventRoleProcessSearchText = Qt::UserRole + 1;
     constexpr int kEventRoleEventSearchText = Qt::UserRole + 2;
     constexpr int kEventRoleTime100nsValue = Qt::UserRole + 3;
+
+    // availableProgressKey：
+    // - 作用：返回“可选进程快照刷新”进度行的登记名；
+    // - 调用：刷新开始时创建/取回进度行，后台回投时按同一登记名查找；
+    // - 返回：小写下划线登记名。
+    QString availableProgressKey()
+    {
+        return QStringLiteral("process_trace_available_progress");
+    }
 
     // tableRowAsTsv：
     // - 作用：把任意只读表格的一行转换成 TSV 文本；
@@ -654,15 +665,53 @@ void ProcessTraceMonitorWidget::refreshAvailableProcessListAsync()
     }
     updateActionState();
 
+    // canceled：本次刷新的停止标记；进度行取消按钮置位，后台在逐个补全进程信息之间检查。
+    const auto canceled = std::make_shared<std::atomic_bool>(false);
+    // 进度行插在可选进程状态文字之后；首次进入页面与手动刷新都会显示，400ms 内完成则不出现。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::InsertInlineProgressStripAfter(
+            this, availableProgressKey(), m_availableStatusLabel))
+    {
+        strip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止刷新进程快照，保留上次列表")));
+        strip->setCancelHandler([canceled]() {
+            canceled->store(true);
+        });
+        strip->start(QStringLiteral("正在枚举系统进程"), 0);
+    }
+
     QPointer<ProcessTraceMonitorWidget> guardThis(this);
     const auto dispatcher = m_uiDispatcher;
-    std::thread([guardThis, dispatcher]() {
+    std::thread([guardThis, dispatcher, canceled]() {
         std::vector<ks::process::ProcessRecord> processList = ks::process::EnumerateProcesses(
             ks::process::ProcessEnumStrategy::Auto);
 
+        // totalCount：需要补全路径与用户的进程总数；doneCount：已补全的进程数。
+        const qint64 totalCount = static_cast<qint64>(processList.size());
+        qint64 doneCount = 0;
         for (ks::process::ProcessRecord& record : processList)
         {
+            // 用户点了停止：不再补全剩余进程，结果整体丢弃，表格保留上次列表。
+            if (canceled->load())
+            {
+                break;
+            }
+            // 每 32 个进程回投一次计数，进度行显示“已补全/总数”。
+            if ((doneCount % 32) == 0)
+            {
+                dispatcher->post([guardThis, doneCount, totalCount]() {
+                    if (guardThis == nullptr)
+                    {
+                        return;
+                    }
+                    if (ks::ui::InlineProgressStrip* const strip =
+                            ks::ui::FindInlineProgressStrip(guardThis.data(), availableProgressKey()))
+                    {
+                        strip->setStage(QStringLiteral("正在读取进程路径与用户"));
+                        strip->setProgress(doneCount, totalCount);
+                    }
+                });
+            }
             fillLightweightMonitorProcessRecord(&record);
+            ++doneCount;
         }
 
         std::sort(
@@ -672,13 +721,31 @@ void ProcessTraceMonitorWidget::refreshAvailableProcessListAsync()
                 return left.pid < right.pid;
             });
 
-        dispatcher->post([guardThis, processList = std::move(processList)]() {
+        // stopped：本次刷新是否被用户停止；停止时不覆盖已有列表。
+        const bool stopped = canceled->load();
+        dispatcher->post([guardThis, processList = std::move(processList), stopped]() {
             if (guardThis == nullptr)
             {
                 return;
             }
 
             guardThis->m_availableRefreshPending.store(false);
+            // 刷新结束（完成或停止）：进度行收起。
+            if (ks::ui::InlineProgressStrip* const strip =
+                    ks::ui::FindInlineProgressStrip(guardThis.data(), availableProgressKey()))
+            {
+                strip->finish();
+            }
+            if (stopped)
+            {
+                if (guardThis->m_availableStatusLabel != nullptr)
+                {
+                    guardThis->m_availableStatusLabel->setText(QStringLiteral("● 已停止刷新，保留上次列表"));
+                    ks::ui::ApplyStatusRole(guardThis->m_availableStatusLabel, ks::ui::StatusRole::Idle);
+                }
+                guardThis->updateActionState();
+                return;
+            }
             guardThis->populateAvailableProcessTable(processList);
             guardThis->updateActionState();
         });
@@ -937,7 +1004,7 @@ void ProcessTraceMonitorWidget::createSuspendedTargetProcess()
         progressTaskId,
         QStringLiteral("目标 PID=%1，%2 已创建并保持挂起").arg(launchResult.processId).arg(processName).toUtf8().toStdString(),
         0,
-        40.0f);
+        kProgress::kIndeterminateProgress); // 等待用户选择没有可计量的进度，卡片显示忙碌状态。
 
     QString choicePrompt = QStringLiteral(
         "对于进程 pid:%1，%2，请明确选择恢复进程并继续追踪，或终止进程并放弃追踪。关闭窗口只会取消本次选择，不会丢失恢复句柄。")
@@ -969,7 +1036,7 @@ void ProcessTraceMonitorWidget::createSuspendedTargetProcess()
                 progressTaskId,
                 QStringLiteral("已取消本次选择；目标仍挂起，可继续选择恢复或终止").toUtf8().toStdString(),
                 0,
-                40.0f);
+                kProgress::kIndeterminateProgress);
             choicePrompt = QStringLiteral(
                 "已取消关闭选项窗口。进程 pid:%1 仍处于挂起状态，恢复句柄已保留；请选择恢复进程或终止进程。")
                 .arg(launchResult.processId);
@@ -992,7 +1059,7 @@ void ProcessTraceMonitorWidget::createSuspendedTargetProcess()
                     progressTaskId,
                     QStringLiteral("恢复失败；句柄已保留，可重试恢复或终止").toUtf8().toStdString(),
                     0,
-                    90.0f);
+                    kProgress::kIndeterminateProgress);
                 choicePrompt = QStringLiteral(
                     "恢复进程 pid:%1 失败：%2\n\n目标仍处于挂起状态，恢复句柄已保留；请选择重试恢复或终止进程。")
                     .arg(launchResult.processId)
@@ -1042,7 +1109,7 @@ void ProcessTraceMonitorWidget::createSuspendedTargetProcess()
                     progressTaskId,
                     QStringLiteral("终止失败；句柄已保留，可重试恢复或终止").toUtf8().toStdString(),
                     0,
-                    90.0f);
+                    kProgress::kIndeterminateProgress);
                 choicePrompt = QStringLiteral(
                     "终止进程 pid:%1 失败：%2\n\n目标仍处于挂起状态，恢复句柄已保留；请选择恢复进程或重试终止。")
                     .arg(launchResult.processId)
@@ -1083,7 +1150,7 @@ void ProcessTraceMonitorWidget::createSuspendedTargetProcess()
             progressTaskId,
             QStringLiteral("选项返回值无效；目标仍挂起，可继续选择恢复或终止").toUtf8().toStdString(),
             0,
-            40.0f);
+            kProgress::kIndeterminateProgress);
     }
 }
 
@@ -1647,6 +1714,8 @@ bool ProcessTraceMonitorWidget::isTimelineFilterActive() const
 void ProcessTraceMonitorWidget::applyEventFilter()
 {
     if (!m_eventTable) return;
+    // createdProjection：本次调用是否首次创建筛选对象，用于只登记一次进度行。
+    const bool createdProjection = m_eventFilterProjection == nullptr;
     if (!m_eventFilterProjection)
         m_eventFilterProjection = new ks::monitor::EventFilterProjection(m_eventTable,
             [this](int row) {
@@ -1665,6 +1734,12 @@ void ProcessTraceMonitorWidget::applyEventFilter()
                 if (pending && m_eventFilterStatusLabel) ks::ui::ApplyStatusRole(m_eventFilterStatusLabel,ks::ui::StatusRole::Info);
                 updateActionState();
             });
+    // 筛选进度行：只在刚创建筛选对象时登记一次；放在时间轴之后、事件表之上，配置折叠收起时仍可见。
+    if (createdProjection && m_eventFilterProjection && m_eventTimelineWidget)
+    {
+        m_eventFilterProjection->setProgressStrip(ks::ui::InsertInlineProgressStripAfter(
+            this, QStringLiteral("process_trace_filter_progress"), m_eventTimelineWidget));
+    }
     ks::monitor::EventFilterSpec spec;
     spec.patterns = {m_eventProviderFilterEdit ? m_eventProviderFilterEdit->text() : QString(),
         m_eventProcessFilterEdit ? m_eventProcessFilterEdit->text() : QString(),m_eventNameFilterEdit ? m_eventNameFilterEdit->text() : QString(),

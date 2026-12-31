@@ -8,6 +8,8 @@
 #include "KernelDockIpcTab.h"
 #include "KernelDock.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/InlineProgressStrip.h" // 页内进度行：ALPC 查询时在工具栏下方按阶段显示。
+#include "KernelScanProgress.h"        // 页内进度代次与工作线程侧阶段投递。
 
 // ============================================================
 // KernelDockIpcTab.cpp
@@ -377,6 +379,11 @@ void KernelDockIpcTab::initializeAlpcPage()
     ks::ui::NormalizeToolbarRow(m_alpcToolbarLayout);
     layout->addLayout(m_alpcToolbarLayout);
 
+    // 查询进度行：紧贴工具栏下方，默认隐藏不占位；先读取 IPC 摘要，填了 PID 与句柄时再查询 ALPC 端口。
+    // 每个阶段都是一次 R0 查询，中途无法停止，因此不提供取消。
+    m_alpcProgressStrip = new ks::ui::InlineProgressStrip(m_alpcPage);
+    layout->addWidget(m_alpcProgressStrip);
+
     m_ipcSummaryTable = new ks::ui::VisibleTableWidget(m_alpcPage);
     // IPC 分类计数小表已有详情，不挤占 ALPC 端口空间。
     ks::ui::SetTableActionBarMode(m_ipcSummaryTable, ks::ui::TableActionBarMode::None);
@@ -535,15 +542,31 @@ void KernelDockIpcTab::refreshAlpcQuery()
         m_alpcStatusLabel->setStyleSheet(statusLabelStyle(KswordTheme::WarningHex()));
     }
 
+    // 页内进度：有 PID 与句柄时分两阶段（IPC 摘要、ALPC 端口），否则只有一次摘要查询，不分阶段。
+    // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_alpcProgressStrip,
+        QStringLiteral("正在读取 IPC 摘要"),
+        0);
+    // progressRelay：工作线程侧节流投递器，按值移入工作线程。
+    ksword::kernel_progress::ThrottledProgressRelay progressRelay(
+        m_alpcProgressStrip,
+        progressGeneration,
+        hasAlpcTarget ? 2 : 0);
+
     QPointer<KernelDockIpcTab> guardThis(this);
-    std::thread([guardThis, pid, handleValue, hasAlpcTarget]() {
+    std::thread([guardThis, pid, handleValue, hasAlpcTarget, progressRelay, progressGeneration]() mutable {
         const ksword::ark::DriverClient client;
         const std::uint32_t summaryPid = hasAlpcTarget ? pid : 0U;
         const std::uint64_t summaryHandle = hasAlpcTarget ? handleValue : 0ULL;
+        // 第 1 阶段：读取 R0 IPC 摘要。
+        progressRelay.report(0, 0, QStringLiteral("正在读取 IPC 摘要"), hasAlpcTarget ? 0 : -1);
         const ksword::ark::IpcSummaryAuditResult summaryResult = client.queryIpcSummary(summaryPid, summaryHandle);
         ksword::ark::AlpcPortQueryResult alpcResult{};
         if (hasAlpcTarget)
         {
+            // 第 2 阶段：按 PID 与句柄查询单个 ALPC 端口关系。
+            progressRelay.report(0, 0, QStringLiteral("正在查询 ALPC 端口"), 1);
             alpcResult = client.queryAlpcPort(pid, handleValue);
         }
         else
@@ -557,11 +580,14 @@ void KernelDockIpcTab::refreshAlpcQuery()
             return;
         }
 
-        QMetaObject::invokeMethod(contextObject, [guardThis, summaryResult, alpcResult, hasAlpcTarget]() mutable {
+        QMetaObject::invokeMethod(contextObject, [guardThis, progressGeneration, summaryResult, alpcResult, hasAlpcTarget]() mutable {
             if (guardThis == nullptr)
             {
                 return;
             }
+
+            // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            ksword::kernel_progress::finishStripRun(guardThis->m_alpcProgressStrip, progressGeneration);
 
             if (ks::ui::DeferTableUiCommitIfContextMenuOpen(
                 guardThis.data(),

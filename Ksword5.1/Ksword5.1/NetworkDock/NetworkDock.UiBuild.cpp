@@ -10,6 +10,7 @@
 #include "../UI/ThemeAccentIcon.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/InlineProgressStrip.h"
 #include "NetworkFirewallPage.h"
 #include "NetworkAuditPage.h"
 #include "NetworkQosPage.h"
@@ -164,6 +165,16 @@ void NetworkDock::initializeTrafficMonitorTab()
     ks::ui::NormalizeToolbarRow(m_monitorControlLayout);
 
     captureToolbarLayout->addLayout(m_monitorControlLayout);
+
+    // 开始监控进度行：紧跟采集控制行；检测内核数据源、回退用户态抓包或读取首批数据超过约 400ms 时显示。
+    // 只在用户点“开始监控”时出现，运行期间的周期读取不显示；默认隐藏不占位。
+    m_trafficStartProgressStrip = new ks::ui::InlineProgressStrip(captureToolbar);
+    m_trafficStartProgressStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止启动并关闭监控")));
+    m_trafficStartProgressStrip->setCancelHandler([this]()
+    {
+        stopTrafficMonitor();
+    });
+    captureToolbarLayout->addWidget(m_trafficStartProgressStrip);
 
     // 新过滤标题栏：漏斗按钮 + 规则组管理 + 导入导出保存。
     m_monitorFilterHeaderLayout = new QHBoxLayout();

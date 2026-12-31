@@ -1,5 +1,7 @@
 #include "SystemTimePage.h"
 #include "../../UI/AsyncOperation.h"
+#include "../../UI/InlineProgressStrip.h"
+#include "../../UI/InlineProgressRun.h"
 #include <QPointer>
 #include "../../UI/PrimaryPageStyle.h"
 #include "../../UI/ParameterWorkspace.h"
@@ -307,6 +309,8 @@ namespace ks::misc
             if (m_statusPending && !m_statusOperation->isInFlight())
             {
                 m_statusPending = false;
+                // 状态读取没有回执就结束：收起状态读取的进度行。
+                ks::ui::FinishInlineProgressOwner(m_progressStrip, QStringLiteral("time_status"));
                 setBusy(false);
                 showAsyncFailure();
             }
@@ -315,6 +319,8 @@ namespace ks::misc
             if (m_controlPending && !m_controlOperation->isInFlight())
             {
                 m_controlPending = false;
+                // 控制事务没有回执就结束：收起控制事务的进度行。
+                ks::ui::FinishInlineProgressOwner(m_progressStrip, QStringLiteral("time_control"));
                 setBusy(false);
                 showAsyncFailure();
             }
@@ -330,7 +336,10 @@ namespace ks::misc
     void SystemTimePage::showEvent(QShowEvent* event)
     {
         QWidget::showEvent(event);
-        refreshStatus();
+        // 只有首次显示的状态读取显示进度行；之后的重新显示与定时轮询保持安静。
+        const bool firstStatusRead = !m_initialStatusShown;
+        m_initialStatusShown = true;
+        refreshStatus(firstStatusRead);
         m_refreshTimer->start();
         updateCalibratedTimeDisplay();
         m_clockTimer->start();
@@ -598,6 +607,10 @@ namespace ks::misc
         buttonLayout->addWidget(m_timeSyncButton);
         workspace->actions()->addWidget(m_applyButton);
         workspace->actions()->addWidget(m_resetButton);
+        // 进度行：固定在动作栏里，默认隐藏不占位；状态读取、变速控制与时间同步共用，
+        // 均为不可拆分的单次请求，不显示取消按钮。
+        m_progressStrip = new ks::ui::InlineProgressStrip(this);
+        workspace->actions()->addWidget(m_progressStrip, 1);
         workspace->actions()->addStretch(1);
         buttonLayout->addStretch(1);
         ks::ui::NormalizeToolbarRow(buttonLayout);
@@ -670,7 +683,7 @@ namespace ks::misc
             m_refreshButton,
             &QPushButton::clicked,
             this,
-            [this]() { refreshStatus(); });
+            [this]() { refreshStatus(true); });
         connect(
             m_applyButton,
             &QPushButton::clicked,
@@ -709,24 +722,36 @@ namespace ks::misc
             QStringLiteral("后台任务未返回有效回执，请刷新状态。")));
     }
 
-    void SystemTimePage::refreshStatus()
+    void SystemTimePage::refreshStatus(const bool showProgress)
     {
         if (m_busy) return;
         m_statusPending = true;
         setBusy(true);
+        // progressRun：本次状态读取在进度行上的轮次号；周期轮询不显示进度行，轮次号为 0（收尾自动忽略）。
+        const quint64 progressRun = showProgress
+            ? ks::ui::BeginInlineProgressRun(
+                m_progressStrip,
+                QStringLiteral("time_status"),
+                QStringLiteral("正在读取变速状态"),
+                0)
+            : quint64(0);
         m_statusOperation->submit<int, ksword::ark::SystemTimeQueryResult>(0,
             [](const int&, const ks::ui::AsyncOperationToken& token) {
                 if (token.isCanceled()) return ksword::ark::SystemTimeQueryResult{};
                 return ksword::ark::DriverClient{}.querySystemTime();
             },
-            [this](const ksword::ark::SystemTimeQueryResult& result, std::uint64_t) {
+            [this, progressRun](const ksword::ark::SystemTimeQueryResult& result, std::uint64_t) {
                 m_statusPending = false;
+                // 状态已返回：收起本轮进度行。
+                ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
                 setBusy(false);
                 applyQueryResult(result);
                 return true;
             },
-            [this](std::exception_ptr) {
+            [this, progressRun](std::exception_ptr) {
                 m_statusPending = false;
+                // 后台异常：收起本轮进度行。
+                ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
                 setBusy(false);
                 showAsyncFailure();
             });
@@ -815,7 +840,8 @@ namespace ks::misc
             return;
         }
 
-        runControl([command, factor, backend, resolutionMode, modeText, backendText, schemeText]() {
+        runControl(QStringLiteral("正在应用系统变速"),
+            [command, factor, backend, resolutionMode, modeText, backendText, schemeText]() {
             ControlReceipt receipt;
             ksword::ark::DriverClient client;
             receipt.before = client.querySystemTime();
@@ -891,7 +917,8 @@ namespace ks::misc
             ? KSWORD_ARK_SYSTEM_TIME_RESOLUTION_ORIGINAL_COMPAT
             : KSWORD_ARK_SYSTEM_TIME_RESOLUTION_GUARDED;
         const auto generation = m_generation;
-        runControl([backend, resolution, generation]() {
+        runControl(QStringLiteral("正在恢复 1x 计时"),
+            [backend, resolution, generation]() {
             ControlReceipt receipt;
             ksword::ark::DriverClient client;
             receipt.result = client.controlSystemTime(KSWORD_ARK_SYSTEM_TIME_COMMAND_RESET,
@@ -935,7 +962,8 @@ namespace ks::misc
         });
     }
 
-    void SystemTimePage::runControl(std::function<ControlReceipt()> operation,
+    void SystemTimePage::runControl(const QString& stageSource,
+        std::function<ControlReceipt()> operation,
         std::function<void(const ControlReceipt&)> applyReceipt)
     {
         if (m_busy) return;
@@ -943,11 +971,19 @@ namespace ks::misc
         m_statusOperation->cancel();
         m_controlPending = true;
         setBusy(true);
+        // progressRun：本次控制事务在进度行上的轮次号；R0 控制请求不可中途停止，不设取消按钮。
+        const quint64 progressRun = ks::ui::BeginInlineProgressRun(
+            m_progressStrip,
+            QStringLiteral("time_control"),
+            stageSource,
+            0);
         using Operation = std::function<ControlReceipt()>;
         const auto accepted = m_controlOperation->submitTransaction<Operation, ControlReceipt>(std::move(operation),
             [](const Operation& execute) { return execute(); },
-            [this, applyReceipt = std::move(applyReceipt)](const ControlReceipt& receipt, std::uint64_t) {
+            [this, progressRun, applyReceipt = std::move(applyReceipt)](const ControlReceipt& receipt, std::uint64_t) {
                 m_controlPending = false;
+                // 回执已到：在可能弹出的结果提示之前收起进度行。
+                ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
                 // Keep status timer and control admission blocked throughout any receipt modal.
                 const QPointer<SystemTimePage> alive(this);
                 applyReceipt(receipt);
@@ -958,14 +994,18 @@ namespace ks::misc
                 }
                 return true;
             },
-            [this](std::exception_ptr) {
+            [this, progressRun](std::exception_ptr) {
                 m_controlPending = false;
+                // 后台异常：收起本次控制事务的进度行。
+                ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
                 setBusy(false);
                 showAsyncFailure();
             });
         if (accepted == 0)
         {
             m_controlPending = false;
+            // 事务未被接受：立即收起刚开始的进度行。
+            ks::ui::FinishInlineProgressRun(m_progressStrip, progressRun);
             setBusy(false);
             showAsyncFailure();
         }
@@ -981,6 +1021,13 @@ namespace ks::misc
         setBusy(true);
         m_operationLabel->setText(ks::i18n::sourceText(
             QStringLiteral("正在请求 Windows 时间服务器同步...")));
+        // 进度行：w32tm 最长等待 15 秒；同步请求一旦发出无法撤回，不设取消按钮。
+        // 收尾统一在 completeTimeSynchronization 里按所有者结束。
+        ks::ui::BeginInlineProgressRun(
+            m_progressStrip,
+            QStringLiteral("time_sync"),
+            QStringLiteral("正在向时间服务器同步"),
+            0);
 
         auto* process = new QProcess(this);
         m_timeSyncProcess = process;
@@ -1066,6 +1113,8 @@ namespace ks::misc
 
         m_timeSyncProcess = nullptr;
         process->deleteLater();
+        // 同步已结束（成功、失败或超时）：在可能弹出的失败提示之前收起进度行。
+        ks::ui::FinishInlineProgressOwner(m_progressStrip, QStringLiteral("time_sync"));
         setBusy(false);
 
         kLogEvent timeSyncEvent;

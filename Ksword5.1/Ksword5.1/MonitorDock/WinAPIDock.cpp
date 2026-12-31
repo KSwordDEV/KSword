@@ -95,12 +95,14 @@ void WinAPIDock::notifyPageActivated()
     const bool shouldRefresh = !m_hasActivatedOnce
         || (m_lastProcessRefreshMs <= 0)
         || ((nowMs - m_lastProcessRefreshMs) >= 5000);
+    // firstActivation：首次进入页签；只有这次自动刷新显示页内进度行，之后的重新激活静默刷新。
+    const bool firstActivation = !m_hasActivatedOnce;
 
     m_hasActivatedOnce = true;
     if (m_coverageDirty) QTimer::singleShot(0, this, [this]() { updateCoverageView(); });
     if (shouldRefresh)
     {
-        refreshProcessListAsync();
+        refreshProcessListAsync(firstActivation);
     }
 }
 

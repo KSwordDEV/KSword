@@ -3,6 +3,9 @@
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableHeaderSortingSupport.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressRun.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 #include "../UI/ResultTableHost.h"
 #include "../Internationalization/LanguageManager.h"
 
@@ -1182,16 +1185,33 @@ void OtherDock::refreshDesktopList()
     request.retained = m_createdDesktopHandles;
     request.language = ks::i18n::LanguageManager::instance().sourceTextSnapshot();
     m_desktopStatusLabel->setText(QStringLiteral("读取中…"));
+    // 桌面页工具行下方的进度行（首次使用时创建）：窗口站/桌面逐个打开读取，总数未知，显示忙碌滑块；
+    // 每次刷新开始新一轮，被替代的旧刷新不会关掉新一轮。
+    ks::ui::InlineProgressStrip* const desktopStrip = ks::ui::InsertInlineProgressStripAfter(
+        this,
+        QStringLiteral("window_desktop_progress"),
+        m_desktopStatusLabel);
+    const quint64 desktopRun = ks::ui::BeginInlineProgressRun(
+        desktopStrip,
+        QStringLiteral("window_desktop_refresh"),
+        QStringLiteral("正在枚举桌面"),
+        0);
+    const QPointer<ks::ui::InlineProgressStrip> desktopStripGuard(desktopStrip);
     m_desktopOperation->submit<ks::desktoplist::Request, std::shared_ptr<const ks::desktoplist::Snapshot>>(
         std::move(request), collectDesktopSnapshot,
-        [this](const std::shared_ptr<const ks::desktoplist::Snapshot>& snapshot, std::uint64_t) {
+        [this, desktopStripGuard, desktopRun](const std::shared_ptr<const ks::desktoplist::Snapshot>& snapshot, std::uint64_t) {
+            // 本轮枚举已返回：结束本轮进度行。
+            ks::ui::FinishInlineProgressRun(desktopStripGuard.data(), desktopRun);
             if (!snapshot) return true;
             m_desktopSnapshot = snapshot;
             m_desktopProjectionDirty = true;
             m_desktopStatusLabel->setText(snapshot->status);
             publishDesktopSnapshot();
             return true;
-        }, [this](std::exception_ptr) { m_desktopStatusLabel->setText(QStringLiteral("刷新失败")); });
+        }, [this, desktopStripGuard, desktopRun](std::exception_ptr) {
+            ks::ui::FinishInlineProgressRun(desktopStripGuard.data(), desktopRun);
+            m_desktopStatusLabel->setText(QStringLiteral("刷新失败"));
+        });
 }
 
 void OtherDock::publishDesktopSnapshot()

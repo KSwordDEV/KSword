@@ -1,5 +1,7 @@
 #include "../UI/AsyncOperation.h"
 #include "../UI/TableRowFilterSupport.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressRun.h"
 #include "ServiceDock.Internal.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
 #include "../UI/MainWindowNavigation.h"
@@ -356,8 +358,16 @@ void ServiceDock::refreshSelectedService()
         << eol;
 
     const int progressPid = kPro.add(this, "服务管理", "刷新单服务详情");
-    kPro.set(progressPid, "读取服务配置", 0, 45.0f);
+    // 单条刷新没有可报告的总量：任务卡片显示忙碌滑块，不写固定百分比。
+    kPro.set(progressPid, "读取服务配置", 0, kProgress::kIndeterminateProgress);
     pendingServiceOperationKeySet().insert(operationKeyText);
+    // refreshStrip / refreshRun：服务动作进度行及本次单条刷新的轮次；结果回投时只结束本轮。
+    const QPointer<ks::ui::InlineProgressStrip> refreshStrip(serviceActionProgressStrip(this));
+    const quint64 refreshRun = ks::ui::BeginInlineProgressRun(
+        refreshStrip.data(),
+        QStringLiteral("service_refresh_one"),
+        QStringLiteral("正在刷新服务详情"),
+        0);
 
     const int selectedIndex = findServiceIndexByName(serviceNameText);
     const bool sourceScmRecordPresent = selectedIndex >= 0
@@ -378,7 +388,9 @@ void ServiceDock::refreshSelectedService()
             progressPid,
             refreshEvent,
             sourceScmRecordPresent,
-            sourceRegistryScanCompleted]()
+            sourceRegistryScanCompleted,
+            refreshStrip,
+            refreshRun]()
         {
             // 后台只做纯数据采集，产出值类型 ServiceEntry / QString。
             ServiceEntry updatedEntry;
@@ -405,10 +417,17 @@ void ServiceDock::refreshSelectedService()
                     refreshEvent,
                     querySucceeded,
                     updatedEntry,
-                    errorText]()
+                    errorText,
+                    refreshStrip,
+                    refreshRun]()
                 {
                     // 无论页面是否仍存活，都要先摘掉在途标记，避免残留导致后续刷新被永久拒绝。
                     pendingServiceOperationKeySet().remove(operationKeyText);
+                    // 先结束本轮进度行；轮次已被其它服务动作取代时该调用不生效。
+                    if (!refreshStrip.isNull())
+                    {
+                        ks::ui::FinishInlineProgressRun(refreshStrip.data(), refreshRun);
+                    }
                     if (guardedSelf == nullptr)
                     {
                         return;
@@ -548,8 +567,16 @@ bool ServiceDock::controlSelectedService(
         << eol;
 
     const int progressPid = kPro.add(this, "服务管理", actionText.toStdString() + std::string(" - ") + serviceNameText.toStdString());
-    kPro.set(progressPid, "下发服务控制指令", 0, 55.0f);
+    // 下发与等待状态稳定都没有可报告的总量：任务卡片显示忙碌滑块，不写固定百分比。
+    kPro.set(progressPid, "下发服务控制指令", 0, kProgress::kIndeterminateProgress);
     pendingServiceOperationKeySet().insert(operationKeyText);
+    // controlStrip / controlRun：服务动作进度行及本次控制的轮次；控制指令已下发后无法撤回，不提供取消。
+    const QPointer<ks::ui::InlineProgressStrip> controlStrip(serviceActionProgressStrip(this));
+    const quint64 controlRun = ks::ui::BeginInlineProgressRun(
+        controlStrip.data(),
+        QStringLiteral("service_control"),
+        QStringLiteral("正在执行服务控制并等待状态稳定"),
+        0);
 
     // 下发期间先把控制按钮置灰，给出“正在执行”的直观反馈；
     // 结果回投时统一用 syncToolbarStateWithSelection() 依据最新状态重算可用性。
@@ -579,7 +606,9 @@ bool ServiceDock::controlSelectedService(
             desiredAccess,
             controlCode,
             useStartService,
-            expectedState]()
+            expectedState,
+            controlStrip,
+            controlRun]()
         {
             // 后台只做 SCM 下发与状态轮询，产出值类型结果。
             ks::service::ServiceStatus finalStatus;
@@ -623,10 +652,17 @@ bool ServiceDock::controlSelectedService(
                     actionOk,
                     finalStateValue,
                     errorText,
-                    errorCode]()
+                    errorCode,
+                    controlStrip,
+                    controlRun]()
                 {
                     // 无论页面是否仍存活，都要先摘掉在途标记，避免残留导致后续动作被永久拒绝。
                     pendingServiceOperationKeySet().remove(operationKeyText);
+                    // 先结束本轮进度行；随后的列表刷新使用自己的刷新进度行。
+                    if (!controlStrip.isNull())
+                    {
+                        ks::ui::FinishInlineProgressRun(controlStrip.data(), controlRun);
+                    }
                     if (guardedSelf == nullptr)
                     {
                         return;
@@ -661,7 +697,7 @@ bool ServiceDock::controlSelectedService(
                         return;
                     }
 
-                    kPro.set(progressPid, "等待状态稳定", 0, 80.0f);
+                    kPro.set(progressPid, "等待状态稳定", 0, kProgress::kIndeterminateProgress);
                     const bool waitOk = (expectedState == 0) || (finalStateValue == expectedState);
                     if (!waitOk)
                     {
@@ -684,7 +720,7 @@ bool ServiceDock::controlSelectedService(
                             << eol;
                     }
 
-                    kPro.set(progressPid, "刷新列表", 0, 92.0f);
+                    kPro.set(progressPid, "刷新列表", 0, kProgress::kIndeterminateProgress);
                     guardedSelf->syncToolbarStateWithSelection();
                     guardedSelf->requestAsyncRefresh(true);
                     kPro.finish(progressPid, kProgressState::Success, "执行完成");
@@ -751,7 +787,8 @@ void ServiceDock::applySelectedStartType()
         << eol;
 
     const int progressPid = kPro.add(this, "服务管理", "修改启动类型");
-    kPro.set(progressPid, "写入启动类型", 0, 60.0f);
+    // 写入与回读没有可报告的总量：任务卡片显示忙碌滑块，不写固定百分比。
+    kPro.set(progressPid, "写入启动类型", 0, kProgress::kIndeterminateProgress);
 
     ConfigWriteRequest request;
     request.entry = selectedEntry;
@@ -966,6 +1003,12 @@ void ServiceDock::exportCurrentListAsTsv()
     }
     struct Result { bool opened = false; bool committed = false; QString error; };
     m_exportPendingReceipt = true;
+    // exportRun：导出服务列表的进度轮次；文件写入事务提交后不可撤回，不提供取消。
+    const quint64 exportRun = ks::ui::BeginInlineProgressRun(
+        serviceActionProgressStrip(this),
+        QStringLiteral("service_export"),
+        QStringLiteral("正在导出服务列表"),
+        0);
     const auto ticket = m_exportOperation->submitTransaction<Request, Result>(std::move(request),
         [](const Request& input) {
             Result result;
@@ -986,21 +1029,27 @@ void ServiceDock::exportCurrentListAsTsv()
             if (!result.committed) result.error = file.errorString();
             return result;
         },
-        [this](const Result& result, std::uint64_t) {
+        [this, exportRun](const Result& result, std::uint64_t) {
             m_exportPendingReceipt = false;
+            // 导出已返回：先结束本轮进度行，再提示结果。
+            ks::ui::FinishInlineProgressRun(serviceActionProgressStrip(this), exportRun);
             if (!result.opened)
                 QMessageBox::warning(this, QStringLiteral("服务管理"), QStringLiteral("打开导出文件失败：\n%1").arg(result.error));
             else if (!result.committed)
                 QMessageBox::warning(this, QStringLiteral("服务管理"), QStringLiteral("写入导出文件失败。"));
             return true;
         },
-        [this](std::exception_ptr) {
+        [this, exportRun](std::exception_ptr) {
             m_exportPendingReceipt = false;
+            // 导出失败：先结束本轮进度行，再提示。
+            ks::ui::FinishInlineProgressRun(serviceActionProgressStrip(this), exportRun);
             QMessageBox::warning(this, QStringLiteral("服务管理"), QStringLiteral("写入导出文件失败。"));
         });
     if (!ticket && guarded && m_exportPendingReceipt)
     {
         m_exportPendingReceipt = false;
+        // 导出未被受理：收起刚开始的进度行。
+        ks::ui::FinishInlineProgressRun(serviceActionProgressStrip(this), exportRun);
         QMessageBox::warning(this, QStringLiteral("服务管理"), QStringLiteral("写入导出文件失败。"));
     }
 }

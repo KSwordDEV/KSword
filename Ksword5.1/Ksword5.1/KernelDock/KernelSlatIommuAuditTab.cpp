@@ -6,6 +6,8 @@
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/InlineProgressStrip.h" // 页内进度行：取证时在采集工具行下方显示忙碌滑块。
+#include "KernelScanProgress.h"        // 页内进度代次：结果回到 UI 线程时只结束属于本轮的进度行。
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -153,6 +155,11 @@ void KernelSlatIommuAuditTab::initializeUi()
     ks::ui::NormalizeToolbarRow(toolbar);
     headerLayout->addLayout(toolbar);
 
+    // 取证进度行：留在采集头内部、紧贴工具行下方，与结果页签仍连成一组；默认隐藏不占位。
+    // 取证是一次只读查询（勾选 MMIO 时更慢），没有可报告的计数，显示忙碌滑块；中途无法停止，因此不提供取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(resultHeader);
+    headerLayout->addWidget(m_progressStrip);
+
     m_summaryLabel = new QLabel(this);
     m_summaryLabel->setWordWrap(true);
     m_summaryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -252,8 +259,16 @@ void KernelSlatIommuAuditTab::refreshAsync()
             "kernel.slat_iommu.status.refreshing",
             QStringLiteral("状态：正在采集只读证据...")));
     const bool includeMmio = m_includeMmioCheck->isChecked();
+
+    // 页内进度：一次只读查询，没有可报告的计数，显示忙碌滑块。
+    // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在采集 SLAT/IOMMU 证据"),
+        0);
+
     QPointer<KernelSlatIommuAuditTab> safeThis(this);
-    std::thread([safeThis, includeMmio]() {
+    std::thread([safeThis, includeMmio, progressGeneration]() {
         ksword::ark::DriverClient client;
         auto result = client.querySlatIommuAudit(includeMmio);
         if (safeThis == nullptr)
@@ -262,9 +277,11 @@ void KernelSlatIommuAuditTab::refreshAsync()
         }
         QMetaObject::invokeMethod(
             safeThis,
-            [safeThis, result = std::move(result)]() mutable {
+            [safeThis, progressGeneration, result = std::move(result)]() mutable {
                 if (safeThis != nullptr)
                 {
+                    // 结果（成功或失败）已回到 UI 线程：结束本轮进度行。
+                    ksword::kernel_progress::finishStripRun(safeThis->m_progressStrip, progressGeneration);
                     safeThis->applyResult(std::move(result));
                 }
             },

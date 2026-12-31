@@ -269,6 +269,13 @@ private:
     // - 无返回值。
     void addFirewallRule();
 
+    // submitNewFirewallRule 作用：
+    // - 把编辑器确认后的新规则放到后台线程写入系统防火墙，期间显示规则动作进度行；
+    // - 调用方式：新增规则及按审计证据预填的三个入口在编辑器确认、补齐展示文本后调用；
+    // - 入参 ruleEntry：已补齐展示文本与指纹的新规则快照（按值复制给后台）；
+    // - 无返回值：结果回到 UI 线程后沿用原有失败提示，成功后刷新规则列表。
+    void submitNewFirewallRule(const FirewallRuleEntry& ruleEntry);
+
     // editSelectedFirewallRule 作用：
     // - 编辑当前选中的一条规则；
     // - 无输入参数；

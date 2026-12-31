@@ -134,7 +134,9 @@ private:
     void updateStatusLabel();
     QString eventLossSummary();
 
-    void refreshProcessListAsync();
+    // refreshProcessListAsync：后台刷新进程候选；showProgress 为 true 时显示页内进度行
+    // （首次进入与手动刷新），页签重新激活触发的自动刷新传 false。
+    void refreshProcessListAsync(bool showProgress = true);
     void populateProcessSelector(const std::vector<ks::process::ProcessRecord>& processList);
     void updateProcessSelectorStatus();
     bool currentSelectedPid(std::uint32_t* pidOut) const;
@@ -146,6 +148,13 @@ private:
     void terminateHooksForSelectedProcess();
     QString freezeSessionOptions() const;
     void pollSessionBackend();
+    // beginSessionProgress：会话启动或停止清理开始时显示页内进度行（插在会话状态文字之后，不可取消）。
+    // 入参 stageSource：阶段中文源文；无返回。实现见 WinAPIDock.Pipe.cpp。
+    void beginSessionProgress(const QString& stageSource);
+    // setSessionProgressStage：进度行仍在显示时切换阶段文字；未显示时忽略。
+    void setSessionProgressStage(const QString& stageSource);
+    // finishSessionProgress：启动完成、失败或清理结束时收起进度行；可重复调用。
+    void finishSessionProgress();
 
     void appendInternalEvent(const QString& categoryText, const QString& apiText, const QString& detailText, bool success = true);
     QString fakeSuccessRulesIniText() const;
@@ -364,9 +373,9 @@ private:
     std::atomic_bool m_pipeConnected{ false };             // m_pipeConnected：是否已成功连上 Agent 管道。
     QTimer* m_uiFlushTimer = nullptr;                      // m_uiFlushTimer：批量刷新事件表的定时器。
     int m_sessionProgressPid = 0;                          // m_sessionProgressPid：kPro 任务卡片 ID。
-    int m_filterProgressPid = 0;
-    QTimer* m_filterProgressTimer = nullptr;
-    bool m_filterProgressActive = false;
+    int m_filterProgressPid = 0;                           // m_filterProgressPid：筛选失败时记录结果的 kPro 卡片 ID；进行中进度改由页内进度行显示。
+    QTimer* m_filterProgressTimer = nullptr;               // m_filterProgressTimer：筛选进行中每 350ms 刷新一次页内进度行计数。
+    bool m_filterProgressActive = false;                   // m_filterProgressActive：页内筛选进度行是否已开始本轮显示。
     std::uint32_t m_currentSessionPid = 0;                 // m_currentSessionPid：当前监控中的目标 PID。
     std::uint32_t m_residentAgentPid = 0;                  // m_residentAgentPid：已成功注入且仍可能常驻 Agent 的 PID。
     std::uint64_t m_residentAgentCreationTime100ns = 0;    // m_residentAgentCreationTime100ns：常驻 Agent 所属进程实例的创建时间，防 PID 复用。

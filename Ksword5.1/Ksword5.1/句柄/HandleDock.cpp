@@ -703,6 +703,9 @@ void HandleDock::initializeObjectHeaderTab()
         QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
     // 直接保存查询结果的规范文档，卡片共享搜索/复制/导出，不再构造隐藏键值树。
     m_objectHeaderLayout->addWidget(m_handleDetailStatusLabel);
+    // 对象头页进度行：紧随状态文字，句柄详情查询超过显示延迟时出现（忙碌滑块与用时）。
+    ks::ui::EnsureInlineProgressSlot(m_objectHeaderPage, m_objectHeaderLayout, m_handleDetailStatusLabel,
+        ks::handle::progress::kDetailSlot);
     m_handleDetailFields = new ks::ui::StructuredFieldView(m_objectHeaderPage);
     // headerProjection：对象头字段的卡片投影（共享搜索/复制/导出），也是逐页引导目标。
     QWidget* const headerProjection =
@@ -763,6 +766,9 @@ void HandleDock::initializeObjectTypeTab()
     installReadOnlyTreeCopyMenu(m_objectTypeTable);
 
     m_objectTypeLayout->addLayout(m_objectTypeToolLayout);
+    // 对象类型页进度行：紧随工具行（此时布局末尾即工具行之后），刷新快照期间显示忙碌滑块与用时。
+    ks::ui::EnsureInlineProgressSlot(m_objectTypePage, m_objectTypeLayout, nullptr,
+        ks::handle::progress::kObjectTypeSlot);
     m_objectTypeLayout->addWidget(m_objectTypeTable, 3);
     m_objectTypeLayout->addWidget(
         ks::ui::CreateDetailFieldProjection(m_objectTypeDetailFields, m_objectTypePage), 2);
@@ -1157,6 +1163,10 @@ void HandleDock::requestObjectTypeRefreshAsync(const bool forceRefresh)
     }
     // 对象类型数量在采集完成前未知：任务卡片显示忙碌滑块，不再停在固定的 20%。
     kPro.set(m_objectTypeRefreshProgressPid, "后台采集对象类型", 0, kProgress::kIndeterminateProgress);
+    // 页内进度行：对象类型页工具行下方显示忙碌滑块；采集为一次系统查询，不提供取消。
+    ks::ui::BeginInlineProgressRun(
+        ks::ui::FindInlineProgressSlot(m_objectTypePage, ks::handle::progress::kObjectTypeSlot),
+        ks::handle::progress::objectTypeOwner(), QStringLiteral("正在读取对象类型"), 0);
 
     QPointer<HandleDock> guardThis(this);
     auto* refreshTask = QRunnable::create([guardThis, currentTicket]()
@@ -1353,6 +1363,11 @@ void HandleDock::applyObjectTypeRefreshResult(
     {
         return;
     }
+
+    // 采集已结束：收起对象类型页进度行（结果可能因右键菜单延期落地，进度行不必等待）。
+    ks::ui::FinishInlineProgressOwner(
+        ks::ui::FindInlineProgressSlot(m_objectTypePage, ks::handle::progress::kObjectTypeSlot),
+        ks::handle::progress::objectTypeOwner());
 
     const QList<QAbstractItemView*> affectedViews{
         m_objectTypeTable,

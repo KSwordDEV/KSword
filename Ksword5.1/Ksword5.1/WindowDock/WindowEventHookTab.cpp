@@ -4,6 +4,8 @@
 #include "WindowImmutableTableSupport.h"
 #include "WindowFailureLog.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 #include "../UI/TableContextMenu.h"
 #include "../UI/FlatButtonTheme.h"
 
@@ -49,6 +51,23 @@
 
 namespace
 {
+    // eventHookProgressKey 作用：返回事件钩子页进度行的登记名（小写下划线，不进入翻译审计）。
+    // 调用方式：创建与查找进度行时调用；传出：固定登记名。
+    QString eventHookProgressKey()
+    {
+        return QStringLiteral("window_event_hook_progress");
+    }
+
+    // finishEventHookProgress 作用：结束事件钩子页的进度行；可以重复调用。
+    // 调用方式：刷新结果落表、失败或投递被丢弃时于 UI 线程调用；传入：page 为事件钩子页；传出：无。
+    void finishEventHookProgress(QWidget* page)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(page, eventHookProgressKey()))
+        {
+            strip->finish();
+        }
+    }
+
     enum EventHookColumn : int
     {
         ColumnHandle = 0,
@@ -517,6 +536,9 @@ void WindowEventHookTab::initializeUi()
     m_statusLabel->setWordWrap(true);
     m_statusLabel->setStyleSheet(QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
     rootLayout->addWidget(m_statusLabel);
+    // 进度行：紧跟状态文字（与 USER 句柄页一致），读取超过约 400ms 才显示忙碌滑块与用时；
+    // 单次 R0 遍历无法中途停止，不提供取消按钮。
+    ks::ui::InstallInlineProgressStrip(this, eventHookProgressKey(), rootLayout);
 
     m_table = new ks::ui::ImmutableValueTable(this, {
         {QStringLiteral("window.event_hook.header.handle"), QStringLiteral("句柄")},
@@ -562,6 +584,8 @@ void WindowEventHookTab::reconcileRefreshState()
     if (!m_refreshing || m_refreshOperation->isBusy() || m_refreshOperation->isInFlight()) return;
     const QPointer<WindowEventHookTab> alive(this);
     m_refreshing = false;
+    // 控制器已空闲但结果未落表（投递被丢弃）：结束进度行。
+    finishEventHookProgress(this);
     m_refreshButton->setEnabled(true);
     if (alive && !m_refreshOperation->isBusy() && !m_refreshOperation->isInFlight())
     {
@@ -590,7 +614,7 @@ void WindowEventHookTab::refreshAsync()
         QStringLiteral("状态：正在通过 R0 读取 gpWinEventHooks...")));
     if (!alive) return;
     const auto trace = std::make_shared<kLogEvent>(); // 本轮采集与异常回调共享事件 GUID。
-    m_refreshOperation->submit<ks::window::SnapshotTexts, std::shared_ptr<const EventHookSnapshot>>(
+    const std::uint64_t refreshTicket = m_refreshOperation->submit<ks::window::SnapshotTexts, std::shared_ptr<const EventHookSnapshot>>(
         freezeSnapshotTexts(),
         [trace](const ks::window::SnapshotTexts& texts, const ks::ui::AsyncOperationToken&) {
             auto snapshot = collectEventHooks(texts, *trace);
@@ -604,6 +628,7 @@ void WindowEventHookTab::refreshAsync()
             const QPointer<WindowEventHookTab> alive(this);
             const auto failedGeneration = m_refreshOperation->generation();
             m_refreshing = false;
+            finishEventHookProgress(this);
             m_refreshButton->setEnabled(true);
             if (alive && m_refreshOperation->isCurrent(failedGeneration))
             {
@@ -611,11 +636,21 @@ void WindowEventHookTab::refreshAsync()
                 m_statusLabel->setText(ks::i18n::sourceText(QStringLiteral("后台任务发生异常。")));
             }
         });
+    // 控制器接受后开始进度行：R0 遍历事件钩子链表，总量未知，显示忙碌滑块与用时。
+    if (refreshTicket != 0)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, eventHookProgressKey()))
+        {
+            strip->start(QStringLiteral("正在读取事件钩子"), 0);
+        }
+    }
 }
 
 bool WindowEventHookTab::applySnapshot(ks::ui::ImmutableTableSource rows, const QString& statusText, std::uint64_t ticket)
 {
     if (!m_refreshOperation->isCurrent(ticket)) return true;
+    // 本轮快照已返回：结束进度行（右键菜单打开时结果延后落表，读取本身已完成）。
+    finishEventHookProgress(this);
     const QPointer<WindowEventHookTab> safeThis(this);
     if (ks::ui::DeferTableUiCommitIfContextMenuOpen(
         this,

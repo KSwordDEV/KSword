@@ -33,8 +33,35 @@ const ks::ui::PageNavigationTabDefinition kPrivilegeNavigation[] = {
 #include "PrivilegeSnapshotPage.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/TableInteractionSupport.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
+
+namespace
+{
+    // kAccountToolsProgressKey：“创建与重置”页进度行的登记名（账户读取与账户写入共用）。
+    const QString kAccountToolsProgressKey = QStringLiteral("privilege_account_tools_progress");
+    // kPermissionProgressKey：“权限”页进度行的登记名（用户/组/权限快照读取）。
+    const QString kPermissionProgressKey = QStringLiteral("privilege_permission_progress");
+
+    // findLegacyProgress 作用：按页面取回旧版账户/权限页的进度行。
+    // 调用方式：findLegacyProgress(m_accountPage, true)；传入页面与是否账户页，返回进度行，未登记时为 nullptr。
+    ks::ui::InlineProgressStrip* findLegacyProgress(const QWidget* page, const bool account)
+    {
+        return ks::ui::FindInlineProgressStrip(page, account ? kAccountToolsProgressKey : kPermissionProgressKey);
+    }
+
+    // finishLegacyProgress 作用：结束指定页面的进度行；未登记或未运行时无副作用。
+    // 调用方式：读取完成、失败、被写操作取代或页面切换时调用；无返回值。
+    void finishLegacyProgress(const QWidget* page, const bool account)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = findLegacyProgress(page, account))
+        {
+            strip->finish();
+        }
+    }
+}
 
 // ============================================================
 // PrivilegeDock.cpp
@@ -362,6 +389,8 @@ void PrivilegeDock::initializeAccountTab()
     m_accountToolbarLayout->addWidget(m_accountStatusLabel, 1);
     ks::ui::NormalizeToolbarRow(m_accountToolbarLayout);
     workspace->results()->addLayout(m_accountToolbarLayout, 0);
+    // 进度行：紧跟刷新工具行；读取账号列表或执行创建/重置超过约 400ms 时显示，默认隐藏不占位。
+    ks::ui::InstallInlineProgressStrip(m_accountPage, kAccountToolsProgressKey, workspace->results());
 
     m_accountTable = new ks::ui::TableActionTableView(m_accountPage);
     // 逐页引导目标：创建与重置页的账号列表
@@ -566,6 +595,8 @@ void PrivilegeDock::initializePermissionTab()
     m_permissionToolbarLayout->addWidget(m_permissionStatusLabel, 1);
     ks::ui::NormalizeToolbarRow(m_permissionToolbarLayout);
     m_permissionLayout->addLayout(m_permissionToolbarLayout, 0);
+    // 进度行：紧跟刷新工具行；读取用户、组与权限快照超过约 400ms 时显示，默认隐藏不占位。
+    ks::ui::InstallInlineProgressStrip(m_permissionPage, kPermissionProgressKey, m_permissionLayout);
 
     m_permissionTable = new ks::ui::TableActionTableView(m_permissionPage);
     // 逐页引导目标：权限列表
@@ -653,6 +684,9 @@ void PrivilegeDock::initializeConnections()
         if (!m_readOperation->isInFlight() && m_readPending)
         {
             m_readPending = false;
+            // 读取未返回有效回执（取消或投递丢失）：收起本轮读取的进度行。
+            finishLegacyProgress(m_readFields == ks::privilege::legacy::Users ? m_accountPage : m_permissionPage,
+                m_readFields == ks::privilege::legacy::Users);
             if (m_readFields == ks::privilege::legacy::Users) m_usersDirty = true;
             else m_permissionsDirty = true;
             if (m_readFields == ks::privilege::legacy::Users) m_accountStatusMode = StatusMode::Missing;
@@ -790,6 +824,13 @@ void PrivilegeDock::requestLegacySnapshot(const unsigned fields)
     if (account) m_accountStatusMode = StatusMode::Loading;
     else m_permissionStatusMode = StatusMode::Loading;
     updateStatusLabels();
+    // 新读取会取代另一页尚未完成的读取：先收起另一页的进度行，再在本页开始新一轮
+    // （本页已在显示时 start 视为重新开始，保持显示不闪烁）。
+    finishLegacyProgress(account ? m_permissionPage : m_accountPage, !account);
+    if (ks::ui::InlineProgressStrip* const readStrip = findLegacyProgress(account ? m_accountPage : m_permissionPage, account))
+    {
+        readStrip->start(account ? QStringLiteral("正在读取本地账号") : QStringLiteral("正在读取用户、组与权限"), 0);
+    }
     const std::string startLog = account
         ? privilegeLogText("privilege.log.refresh_users.start", QStringLiteral("[PrivilegeDock] 开始刷新本地用户列表。"))
         : privilegeLogText("privilege.log.refresh_privileges.start", QStringLiteral("[PrivilegeDock] 开始刷新权限快照。"));
@@ -822,6 +863,8 @@ void PrivilegeDock::requestLegacySnapshot(const unsigned fields)
         [this, epoch, account](const std::shared_ptr<LegacyReadResult>& result, std::uint64_t)
         {
             if (epoch != m_readEpoch) return true;
+            // 本轮读取已返回：收起本页进度行（被更新读取或写操作取代的旧轮次已在上面返回）。
+            finishLegacyProgress(account ? m_accountPage : m_permissionPage, account);
             m_readPending = false;
             if (account)
             {
@@ -835,8 +878,13 @@ void PrivilegeDock::requestLegacySnapshot(const unsigned fields)
             }
             return true;
         },
-        [this, account](std::exception_ptr)
+        [this, epoch, account](std::exception_ptr)
         {
+            // 只有仍是当前轮次时才收起进度行，避免旧轮次的异常隐藏写操作或新读取的进度。
+            if (epoch == m_readEpoch)
+            {
+                finishLegacyProgress(account ? m_accountPage : m_permissionPage, account);
+            }
             m_readPending = false;
             if (account) m_usersDirty = true; else m_permissionsDirty = true;
             if (account) m_accountStatusMode = StatusMode::Missing;
@@ -845,6 +893,8 @@ void PrivilegeDock::requestLegacySnapshot(const unsigned fields)
         });
     if (accepted == 0)
     {
+        // 读取未被受理（宿主正在关闭）：收起刚开始的进度行。
+        finishLegacyProgress(account ? m_accountPage : m_permissionPage, account);
         m_readPending = false;
         if (account) m_usersDirty = true; else m_permissionsDirty = true;
     }
@@ -1100,11 +1150,18 @@ void PrivilegeDock::resetPasswordByInputs()
     const auto secret = std::make_shared<PasswordValue>(password.toStdWString());
     setWriteBusy(true);
     m_preparePending = true;
+    // 核对目标账号身份的进度：结果回来、确认框弹出前结束；查询无法中途停止，不提供取消。
+    if (ks::ui::InlineProgressStrip* const prepareStrip = findLegacyProgress(m_accountPage, true))
+    {
+        prepareStrip->start(QStringLiteral("正在核对目标账号"), 0);
+    }
     const auto accepted = m_prepareOperation->submit<QString, UserIdentity>(userName,
         [](const QString& name, const ks::ui::AsyncOperationToken&) { return queryNativeIdentity(name); },
         [this, userName, secret](const UserIdentity& identity, std::uint64_t)
         {
             m_preparePending = false;
+            // 身份核对已返回：收起进度行，随后的提示或确认框不再计时。
+            finishLegacyProgress(m_accountPage, true);
             const QPointer<PrivilegeDock> guardThis(this);
             if (!identity.valid || identity.code != Success)
             {
@@ -1155,6 +1212,14 @@ void PrivilegeDock::setWriteBusy(const bool busy)
         ++m_readEpoch;
         m_readPending = false;
         m_readOperation->cancel();
+        // 读取被账号写操作取代：收起两页的读取进度行，写操作随后开始自己的进度。
+        finishLegacyProgress(m_accountPage, true);
+        finishLegacyProgress(m_permissionPage, false);
+    }
+    else
+    {
+        // 写操作结束（成功、失败或取消确认）：收起账号页进度行。
+        finishLegacyProgress(m_accountPage, true);
     }
     for (auto* widget : {static_cast<QWidget*>(m_accountRefreshButton), static_cast<QWidget*>(m_permissionRefreshButton),
         static_cast<QWidget*>(m_createUserButton), static_cast<QWidget*>(m_resetPasswordButton),
@@ -1183,6 +1248,11 @@ void PrivilegeDock::beginMutation(ks::privilege::legacy::MutationRequest request
     setWriteBusy(true);
     m_transactionPending = true;
     const bool create = request.kind == MutationKind::CreateUser;
+    // 账号写入与回读的进度：写入已提交后不可中途停止，不提供取消；回执应用或失败时结束。
+    if (ks::ui::InlineProgressStrip* const mutationStrip = findLegacyProgress(m_accountPage, true))
+    {
+        mutationStrip->start(create ? QStringLiteral("正在创建本地用户") : QStringLiteral("正在重置账号密码"), 0);
+    }
     const std::string requestLog = create
         ? privilegeLogText("privilege.log.create_user.request", QStringLiteral("[PrivilegeDock] 创建用户请求, user="))
         : privilegeLogText("privilege.log.reset_password.request", QStringLiteral("[PrivilegeDock] 重置密码请求, user="));
@@ -1249,6 +1319,8 @@ bool PrivilegeDock::applyMutationResult(const std::shared_ptr<LegacyMutationResu
     }
     if (ks::ui::DeferTableUiCommitIfContextMenuOpen(this, QStringLiteral("privilege-account-mutation-receipt"),
         {m_accountTable, m_permissionTable}, resume)) return false;
+    // 写入回执开始应用：先收起进度行，随后的结果提示框不再计时。
+    finishLegacyProgress(m_accountPage, true);
     if (result->after)
     {
         m_pendingUsers = result->after; m_pendingPermissions = result->after;

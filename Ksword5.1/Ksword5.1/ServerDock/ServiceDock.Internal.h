@@ -53,6 +53,11 @@
 #include <string>     // std::string：日志与 Win32 文本桥接。
 #include <utility>    // std::pair：详情页键值构造。
 
+namespace ks::ui
+{
+    class InlineProgressStrip; // 服务动作进度行，完整定义见 UI/InlineProgressStrip.h。
+}
+
 namespace service_dock_detail
 {
     // RegistryServiceSnapshot 作用：
@@ -187,4 +192,9 @@ namespace service_dock_detail
         ServiceDock::ServiceEntry* entryOut,
         QString* errorTextOut,
         ks::service::ServiceRecord* scmRecordOut = nullptr);
+
+    // serviceActionProgressStrip 作用：取回服务页“服务动作”进度行（启停、删除、单条刷新、写配置、导出共用）。
+    // 调用方式：在 UI 线程调用；返回的进度行配合 ks::ui::BeginInlineProgressRun 等轮次函数使用。
+    // 入参：dock 为服务页；返回：进度行，未创建时为 nullptr（调用方必须判空）。
+    ks::ui::InlineProgressStrip* serviceActionProgressStrip(const QWidget* dock);
 }

@@ -363,6 +363,7 @@ private:
         std::atomic<unsigned long> operationError{ 0 };
         std::atomic<unsigned long> startupError{ 0 };
         std::atomic_bool processStarted{ false };
+        std::atomic_int startupStage{ 0 }; // startupStage：启动阶段序号（0 进程树、1 查找 Provider、2 启动会话、3 打开事件流），界面进度行轮询读取。
         std::atomic<unsigned long> processStatus{ 0 };
         std::vector<TargetProcessEntry> targets;
         std::uint64_t targetVersion = 0; // under m_runtimeMutex

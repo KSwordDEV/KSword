@@ -49,6 +49,8 @@ def main() -> None:
         'ArkDriverClient/ArkStorageControllerClient.cpp',
         # 编辑器与字段视图共用的页内进度行（按需创建）及其阶段计数格式化。
         'UI/InlineProgressStrip.cpp', 'UI/ProgressStripSlot.cpp', 'UI/CollectionSummaryLine.cpp',
+        # 账户、用户组、权限分配与令牌页的进度行轮次（迟到结果不隐藏新一轮进度）。
+        'UI/InlineProgressRun.cpp',
         # 身份启动页与存储控制器研究窗共用的字段行表单、表单按类型接线的三种取值控件，
         # 以及位标志编辑器用的流式布局。
         'UI/ParameterForm.cpp', 'UI/EnumValueCombo.cpp', 'UI/FlagMaskEditor.cpp',

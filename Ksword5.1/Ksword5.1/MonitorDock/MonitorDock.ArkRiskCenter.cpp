@@ -9,6 +9,7 @@
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h" // 风险导出进度行登记在风险中心页名下。
 #include "../UI/ResultFilterBar.h"
 #include "../UI/VerdictPresentation.h"
 #include "../Internationalization/LanguageManager.h"
@@ -2614,7 +2615,20 @@ void MonitorDock::startArkRiskCenterExport(const bool asCsv)
     {
         m_arkRiskExportOperation = new ks::ui::CompleteExportOperation(this);
         m_arkRiskExportOperation->setStateChangedCallback([guard]() {
-            if (guard) guard->updateArkRiskExportActions();
+            if (!guard)
+            {
+                return;
+            }
+            guard->updateArkRiskExportActions();
+            // 写入事务结束（含回执丢失后由对账恢复的情况）：导出进度行收起。
+            if (guard->m_arkRiskExportOperation && !guard->m_arkRiskExportOperation->isBusy())
+            {
+                if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(
+                        guard->m_arkRiskCenterPage, QStringLiteral("ark_risk_export_progress")))
+                {
+                    strip->finish();
+                }
+            }
         });
     }
     // O(1) publication root retains the complete canonical cache, including rows
@@ -2629,6 +2643,15 @@ void MonitorDock::startArkRiskCenterExport(const bool asCsv)
     const int progress = kPro.add(this, "监控", "导出");
     const auto accepted = m_arkRiskExportOperation->startFile(filePath, std::move(input),
         [guard, progress](const ks::ui::CompleteExportReceipt& receipt) {
+            // 收到写入回执：页内导出进度行收起，结果由任务卡片与提示框说明。
+            if (guard)
+            {
+                if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(
+                        guard->m_arkRiskCenterPage, QStringLiteral("ark_risk_export_progress")))
+                {
+                    strip->finish();
+                }
+            }
             const bool unavailable = receipt.phase == ks::ui::CompleteExportPhase::OutcomeUnavailable;
             kPro.finish(progress, unavailable ? kProgressState::LegacyCompleted
                     : receipt.succeeded() ? kProgressState::Success : kProgressState::Failure,
@@ -2646,6 +2669,15 @@ void MonitorDock::startArkRiskCenterExport(const bool asCsv)
                     receipt.nativeError.isEmpty() ? QStringLiteral("导出失败") : receipt.nativeError);
         });
     if (!accepted) kPro.finish(progress, kProgressState::Canceled, "导出已取消");
+    // 写入已受理：页内进度行紧跟刷新进度行显示；写入器不报告行数，显示忙碌滑块，写入事务不可取消。
+    if (accepted && m_arkRiskProgressStrip != nullptr)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::InsertInlineProgressStripAfter(
+                m_arkRiskCenterPage, QStringLiteral("ark_risk_export_progress"), m_arkRiskProgressStrip))
+        {
+            strip->start(asCsv ? QStringLiteral("正在导出风险记录 CSV") : QStringLiteral("正在导出风险记录 JSON"), 0);
+        }
+    }
     updateArkRiskExportActions();
 }
 

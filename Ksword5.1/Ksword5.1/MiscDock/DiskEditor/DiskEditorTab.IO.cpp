@@ -82,6 +82,8 @@ namespace ks::misc
         m_readGeneration = captured.generation;
         m_busy = true;
         setControlsEnabledForBusy(true);
+        // 读取（含分区跳转、表格双击跳转）显示进度行；单次读取不可中途停止，不提供取消。
+        beginPageProgress(PageProgressKind::Read);
         m_statusLabel->setText(QStringLiteral("状态：正在读取 %1 @ %2 ...")
             .arg(DiskEditorBackend::formatBytes(length)).arg(diskeditor_detail::HexOffsetText(offset)));
         appendLog(QStringLiteral("%1：%2 access=%3 offset=%4 length=%5")
@@ -130,6 +132,8 @@ namespace ks::misc
         if (m_readGeneration != captured.generation) return;
         m_readGeneration = 0;
         m_busy = false;
+        // 所属读取结束：先收起进度行，再按结果更新界面或弹出失败提示。
+        finishPageProgress(PageProgressKind::Read);
         const auto* selected = currentDisk();
         if (!selected || !CapturedDiskMatches(captured, *selected, currentRawBackend(), m_captureGeneration))
         {
@@ -225,6 +229,8 @@ namespace ks::misc
         m_readOnlyCheck->setEnabled(false);
         m_hexEditor->setEditable(false);
         setControlsEnabledForBusy(true);
+        // 已确认的物理写入事务：显示写入进行中，不提供取消（事务一经接受不可中途停止）。
+        beginPageProgress(PageProgressKind::Write);
         const auto accepted = m_writeOperation->submitTransaction<WriteRequest, DiskWriteReceipt>(
             {captured, replacement, flags},
             [](const WriteRequest& request) {
@@ -256,6 +262,8 @@ namespace ks::misc
                     && m_hexEditor->buffer() == replacement;
                 if (!receipt.success || !stillCurrent)
                 {
+                    // 失败提示弹出前先收起写回进度行。
+                    finishPageProgress(PageProgressKind::Write);
                     // 写入失败/身份冲突/回读不符均不接受编辑缓存为新基线。
                     invalidateCapturedRange();
                     setControlsEnabledForBusy(false);
@@ -273,10 +281,13 @@ namespace ks::misc
                 appendLog(QStringLiteral("写回完成（已回读验证）：访问层=%1，%2 字节 @ %3。")
                     .arg(backendName).arg(receipt.observed.size()).arg(diskeditor_detail::HexOffsetText(captured.offset)));
                 refreshStructureReportAsync(QStringLiteral("写回后刷新结构解析"));
+                // 写回这一轮收尾：结构解析已接手进度行时不做任何事，未接手时收起。
+                finishPageProgress(PageProgressKind::Write);
                 return true;
             },
             [this](std::exception_ptr) {
                 finishWriteTransactionUi();
+                finishPageProgress(PageProgressKind::Write);
                 invalidateCapturedRange();
                 setControlsEnabledForBusy(false);
                 appendLog(QStringLiteral("写回未通过完整验证，请重新读取磁盘。"));
@@ -284,6 +295,8 @@ namespace ks::misc
         if (accepted == 0)
         {
             finishWriteTransactionUi();
+            // 事务未被接受：立即收起刚开始的写回进度行（尚未到显示延迟，不会闪现）。
+            finishPageProgress(PageProgressKind::Write);
             setControlsEnabledForBusy(false);
             appendLog(QStringLiteral("写回已拒绝：请先读取当前磁盘并关闭只读保护。"));
         }

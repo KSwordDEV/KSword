@@ -11,6 +11,8 @@
 #include "../UI/DetailLayoutRegistry.h"
 #include "../UI/TableColumnAutoFit.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/InlineProgressStrip.h"     // PTE / VA 采样的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在 MemoryDock 名下，不扩充 MemoryDock.h 成员。
 
 // 分层工具条用到的 Qt 控件在这里显式补齐：Internal.h 虽然已经聚合了同名头，
 // 但那份聚合头是多人共用的，本页面不依赖它的收录清单，避免它增删条目时被连累。
@@ -333,6 +335,9 @@ void MemoryDock::initializeProcessPteTranslateTab()
     workspace->actions()->addStretch();
     m_processPteTranslateStatusLabel->setWordWrap(true);
     workspace->results()->addWidget(m_processPteTranslateStatusLabel);
+    // 采样进度行：紧跟状态文字，登记在 MemoryDock 名下，分离进程时由 ProcessRegion 一并收起。
+    // 工作线程不报告逐页进度，显示忙碌滑块与用时；采样不检查停止标记，不提供取消按钮。
+    ks::ui::InstallInlineProgressStrip(this, processPteTranslateProgressKey(), workspace->results());
 
     // 翻译参数分区：目标进程只读行、起始虚拟地址与采样页数，只影响下一次刷新。
     QGroupBox* translateParameterGroup = new QGroupBox(pteSearchSource(PteSearchText::Parameters), m_tabProcessPteTranslate);
@@ -601,6 +606,12 @@ void MemoryDock::refreshProcessPteTranslateAsync()
         ? static_cast<std::uint32_t>(m_processPteTranslatePageCountSpin->value())
         : 16U;
 
+    // 页内进度行：参数校验已通过、即将启动采样线程；总量按工作线程实际返回为准，这里显示忙碌滑块。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, processPteTranslateProgressKey()))
+    {
+        strip->start(QStringLiteral("正在解析页表"));
+    }
+
     const std::uint64_t ticket = m_processPteTranslateRefreshTicket.fetch_add(1U) + 1U;
     const std::uint64_t attachmentGeneration = m_processAttachmentGeneration.load();
     const std::uint32_t pid = m_attachedPid;
@@ -699,6 +710,17 @@ void MemoryDock::refreshProcessPteTranslateAsync()
                     if (guardThis->m_processPteTranslateRefreshButton != nullptr)
                     {
                         guardThis->m_processPteTranslateRefreshButton->setEnabled(true);
+                    }
+
+                    // 进度行只由本轮收起：票据已被分离进程或新一轮采样抬高时，进度行归新一轮所有，
+                    // 分离时 ProcessRegion 已经收起过，这里不能把新一轮的进度行提前隐藏。
+                    if (ticket == guardThis->m_processPteTranslateRefreshTicket.load())
+                    {
+                        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(
+                                guardThis.data(), processPteTranslateProgressKey()))
+                        {
+                            strip->finish();
+                        }
                     }
 
                     if (ticket != guardThis->m_processPteTranslateRefreshTicket.load() ||

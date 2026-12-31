@@ -23,6 +23,8 @@
 #include "../UI/TableRowFilterSupport.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/InlineProgressStrip.h"     // 内存搜索页扫描的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在 MemoryDock 名下，不扩充 MemoryDock.h 成员。
 
 #include <QCompleter> // 进程下拉的包含式补全需要完整类型。
 #include <QSignalBlocker>
@@ -1610,15 +1612,23 @@ void MemoryDock::initializeMemorySearchTab()
     ks::ui::SetTableRowFilterBusinessOwnership(m_searchResultTable, ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
     initializeCoreProjection(CoreKind::SearchResults);
 
+    // 扫描进度行：共享细进度行替代原页内进度条，首次扫描按区域计数、再次扫描按条目计数；
+    // 停止按钮与“取消扫描”按钮走同一取消路径，进度行默认隐藏，扫描开始约 400ms 后才出现。
+    if (ks::ui::InlineProgressStrip* const scanStrip =
+            ks::ui::InstallInlineProgressStrip(this, memorySearchScanProgressKey(), workspace->results()))
+    {
+        scanStrip->setCancelHandler([this]() {
+            cancelCurrentScan();
+        });
+    }
+
+    // progressLayout：扫描状态文字所在行，扫描结束后保留本轮结果摘要。
     QHBoxLayout* progressLayout = new QHBoxLayout();
     progressLayout->setContentsMargins(0, 0, 0, 0);
     progressLayout->setSpacing(8);
-    m_scanProgressBar = new QProgressBar(m_tabSearch);
-    m_scanProgressBar->setRange(0, 100);
     m_scanStatusLabel = new QLabel(memorySearchSource(MemorySearchText::Status), m_tabSearch);
     m_scanStatusLabel->setObjectName(memorySearchTarget(MemorySearchText::Status));
-    progressLayout->addWidget(m_scanProgressBar, 1);
-    progressLayout->addWidget(m_scanStatusLabel);
+    progressLayout->addWidget(m_scanStatusLabel, 1);
     workspace->results()->addLayout(progressLayout);
     workspace->finish();
 

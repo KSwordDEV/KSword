@@ -15,6 +15,11 @@ class QTextBrowser;
 class QToolButton;
 class QTreeWidget;
 
+namespace ks::ui
+{
+    class InlineProgressStrip; // 页内进度行（文章工具行下方），定义见 UI/InlineProgressStrip.h。
+}
+
 // KernelKnowledgeTab 作用：
 // - 把《第二规划》的 71 个专题组织成可检索、可筛选的只读知识中心；
 // - 每篇正文都由语言包提供关系图与八项完成字段；
@@ -98,6 +103,8 @@ private:
     QToolButton* m_nextButton = nullptr;            // m_nextButton：下一篇图标按钮。
     QToolButton* m_copyButton = nullptr;            // m_copyButton：复制完整文章图标按钮。
     QToolButton* m_evidenceButton = nullptr;        // m_evidenceButton：采集当前专题 R0 现场证据。
+    ks::ui::InlineProgressStrip* m_evidenceProgressStrip = nullptr; // m_evidenceProgressStrip：文章工具行下方的证据采集进度行（单次查询，忙碌滑块）。
+    std::uint64_t m_evidenceProgressGeneration = 0; // m_evidenceProgressGeneration：当前证据采集的进度代次，切换专题或结果返回时据此结束进度行。
     QToolButton* m_routeButton = nullptr;           // m_routeButton：打开 Ksword 相关观察页。
     QToolButton* m_referenceButton = nullptr;       // m_referenceButton：打开微软官方参考。
     QTextBrowser* m_articleView = nullptr;          // m_articleView：适合 Markdown 标题/关系图/链接的只读富文本视图。

@@ -20,6 +20,9 @@
 #include "../theme.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/TableInteractionSupport.h"
+#include "../UI/InlineProgressRun.h" // ks::ui::BeginInlineProgressRun：导出命中结果借用句柄列表进度行
+#include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：句柄列表页的共享页内进度行
+#include "HandleDockProgress.h" // ks::handle::progress::kListSlot：句柄列表进度行槽位与所有者标签
 
 #include <QApplication>
 #include <QCheckBox>
@@ -1632,6 +1635,11 @@ void HandleDock::exportFilterConfiguration() const
 
 void HandleDock::settleExportReceipt(const QString& message, const bool success)
 {
+    // 导出的每个出口（成功、失败、未取得回执、未提交）都经过这里：先收起导出占用的列表进度行，
+    // 随后的结果提示框弹出时不再显示忙碌状态。
+    ks::ui::FinishInlineProgressOwner(
+        ks::ui::FindInlineProgressSlot(m_handleListPage, ks::handle::progress::kListSlot),
+        ks::handle::progress::exportOwner());
     m_exportPendingReceipt = false;
     m_exportReceiptPath.clear();
     if (m_exportResultsButton) m_exportResultsButton->setEnabled(!m_handleFilterPreparationPending && !m_handleFilterProjectionDirty && !m_exportOperation->isInFlight());
@@ -1702,6 +1710,15 @@ void HandleDock::exportRuleResults(const QString& ruleId)
     struct Result { bool committed = false; bool commitAttempted = false; QString error; std::size_t count = 0; };
     m_exportPendingReceipt = true;
     m_exportReceiptPath = filePath;
+    // 列表进度行：句柄刷新或批量关闭未占用时显示导出忙碌状态；写文件事务一经提交不提供取消，
+    // 收尾统一在 settleExportReceipt 完成。
+    if (ks::ui::InlineProgressStrip* const exportStrip =
+        ks::ui::FindInlineProgressSlot(m_handleListPage, ks::handle::progress::kListSlot);
+        exportStrip != nullptr && !exportStrip->isActive())
+    {
+        ks::ui::BeginInlineProgressRun(exportStrip, ks::handle::progress::exportOwner(),
+            QStringLiteral("正在导出命中结果"), 0);
+    }
     const auto ticket = m_exportOperation->submitTransaction<Request, Result>(std::move(request),
         [](const Request& input) {
             Result result;

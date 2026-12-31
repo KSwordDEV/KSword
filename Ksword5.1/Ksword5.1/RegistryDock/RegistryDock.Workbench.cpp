@@ -14,6 +14,9 @@
 #include "RegistryDocumentApply.h"
 #include "RegistryValueTransactions.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/InlineProgressRun.h" // ks::ui::BeginInlineProgressRun：待应用页提交与恢复的进度行轮次管理
+#include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：待应用页的共享页内进度行
+#include "../UI/ProgressStripSlot.h" // ks::ui::EnsureProgressStripSlot：把进度行插在待应用列表上方
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableRowFilterSupport.h"
@@ -56,6 +59,41 @@
 
 namespace
 {
+    // kPendingProgressSlot：待应用页“应用暂存 / 恢复上次提交”共用进度行的槽位标识。
+    constexpr const char* kPendingProgressSlot = "registry_pending_apply";
+
+    // beginPendingProgressRun 作用：在待应用列表上方的进度行开始一轮提交或恢复（总量未知，显示忙碌滑块）。
+    // 调用方式：applyPendingChanges / restoreLastChanges 提交事务前在 UI 线程调用。
+    // 传入：changesTable 为待应用列表（进度行插在它上方）；owner 为所有者标签；stageSource 为阶段中文源文。
+    // 传出：进度行弱引用写入 stripOut，返回本轮轮次号；列表尚未创建时返回 0。
+    quint64 beginPendingProgressRun(QWidget* changesTable, const QString& owner, const QString& stageSource,
+        QPointer<ks::ui::InlineProgressStrip>* stripOut)
+    {
+        // host / layout：待应用页容器及其纵向布局；进度行插在列表所在位置之前。
+        QWidget* const host = changesTable != nullptr ? changesTable->parentWidget() : nullptr;
+        auto* const layout = host != nullptr ? qobject_cast<QBoxLayout*>(host->layout()) : nullptr;
+        ks::ui::InlineProgressStrip* strip = ks::ui::FindProgressStripSlot(host, kPendingProgressSlot);
+        if (strip == nullptr && layout != nullptr)
+        {
+            strip = ks::ui::EnsureProgressStripSlot(host, layout, layout->indexOf(changesTable), kPendingProgressSlot);
+        }
+        if (stripOut != nullptr)
+        {
+            *stripOut = strip;
+        }
+        return ks::ui::BeginInlineProgressRun(strip, owner, stageSource, 0);
+    }
+
+    // finishPendingProgressRun 作用：结束待应用页进度行的给定轮次；轮次已过期或进度行已销毁时不动。
+    // 传入：strip 为进度行弱引用；run 为该轮轮次号。
+    void finishPendingProgressRun(const QPointer<ks::ui::InlineProgressStrip>& strip, const quint64 run)
+    {
+        if (!strip.isNull())
+        {
+            ks::ui::FinishInlineProgressRun(strip.data(), run);
+        }
+    }
+
     QString locationLabel(const QString& path)
     {
         const qsizetype slash = path.lastIndexOf(QLatin1Char('\\'));
@@ -609,6 +647,12 @@ void RegistryDock::discardEditorValue()
 
 void RegistryDock::updatePendingChanges()
 {
+    // 键/值读取或变更进行期间 m_applyingChanges 保持为 true；复位后（成功、失败、未取得回执或提交被拒绝）
+    // finishLegacyMutation 都会调用本函数，在此统一收起变更进度行（进度行不属于变更时不受影响）。
+    if (!m_applyingChanges)
+    {
+        finishLegacyMutationProgress();
+    }
     if (!m_changesTable) return;
     m_changesTable->setRowCount(static_cast<int>(m_pendingChanges.size()));
     for (qsizetype i = 0; i < m_pendingChanges.size(); ++i)
@@ -639,6 +683,14 @@ ks::ui::AsyncOperation& RegistryDock::applyOperation()
 
 void RegistryDock::finishApplyWithoutReceipt()
 {
+    // 未取得回执（投递丢失、拒绝或异常）也表示本次提交/恢复已结束：收起待应用页进度行。
+    if (m_changesTable != nullptr)
+    {
+        ks::ui::InlineProgressStrip* const pendingStrip =
+            ks::ui::FindProgressStripSlot(m_changesTable->parentWidget(), kPendingProgressSlot);
+        ks::ui::FinishInlineProgressOwner(pendingStrip, QStringLiteral("registry_pending_apply"));
+        ks::ui::FinishInlineProgressOwner(pendingStrip, QStringLiteral("registry_pending_restore"));
+    }
     m_applyingChanges = false;
     m_valueEditor->setEnabled(true);
     m_viewCombo->setEnabled(true);
@@ -692,10 +744,17 @@ void RegistryDock::applyPendingChanges()
     m_valueEditor->setEnabled(false);
     m_viewCombo->setEnabled(false);
     m_applyChangesButton->setEnabled(false);
+    // applyStrip / applyRun：待应用列表上方的进度行；提交按项写入并逐项回读，事务进行中不提供取消，
+    // 未执行的草稿只在窗口关闭时保留为草稿。
+    QPointer<ks::ui::InlineProgressStrip> applyStrip;
+    const quint64 applyRun = beginPendingProgressRun(m_changesTable, QStringLiteral("registry_pending_apply"),
+        QStringLiteral("正在应用暂存修改"), &applyStrip);
     struct Request { QVector<PendingValueChange> changes; std::shared_ptr<std::atomic_bool> closed; };
     const auto ticket = operation.submitTransaction<Request, PendingApplyResult>({m_pendingChanges, m_operationsClosed},
         [](const Request& request) { return applyPendingValueBatch(request.changes, request.closed); },
-        [this](const PendingApplyResult& result, std::uint64_t) {
+        [this, applyStrip, applyRun](const PendingApplyResult& result, std::uint64_t) {
+            // 提交已结束：收起本轮进度行。
+            finishPendingProgressRun(applyStrip, applyRun);
             m_applyReceipt = true;
             m_applyingChanges = false;
             m_valueEditor->setEnabled(true);
@@ -710,8 +769,19 @@ void RegistryDock::applyPendingChanges()
             updateStatusBar(QStringLiteral("提交完成：成功 %1 项，未完成 %2 项。")
                 .arg(result.applied.size()).arg(result.remaining.size()));
             return true;
-        }, [this](std::exception_ptr) { m_applyReceipt = true; finishApplyWithoutReceipt(); });
-    if (!ticket) finishApplyWithoutReceipt();
+        }, [this, applyStrip, applyRun](std::exception_ptr)
+        {
+            // 提交异常：收起本轮进度行后按“未取得回执”收尾。
+            finishPendingProgressRun(applyStrip, applyRun);
+            m_applyReceipt = true;
+            finishApplyWithoutReceipt();
+        });
+    if (!ticket)
+    {
+        // 提交被拒绝：不会有结果回调，收起进度行。
+        finishPendingProgressRun(applyStrip, applyRun);
+        finishApplyWithoutReceipt();
+    }
 }
 
 void RegistryDock::restoreLastChanges()
@@ -732,13 +802,27 @@ void RegistryDock::restoreLastChanges()
         const auto previous = m_lastDocumentResult;
         auto& operation = applyOperation();
         m_applyReceipt = false;
+        // restoreStrip / restoreRun：待应用列表上方的进度行；恢复逐项回写，停止后已恢复的项保留，
+        // 未恢复部分仍记录在本次结果里，可以再次执行“恢复上次提交”。
+        QPointer<ks::ui::InlineProgressStrip> restoreStrip;
+        const quint64 restoreRun = beginPendingProgressRun(m_changesTable, QStringLiteral("registry_pending_restore"),
+            QStringLiteral("正在恢复上次提交"), &restoreStrip);
+        if (!restoreStrip.isNull() && restoreRun != 0)
+        {
+            restoreStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("恢复完当前项后停止，可再次执行恢复")));
+            restoreStrip->setCancelHandler([cancel]() {
+                cancel->store(true);
+            });
+        }
         struct Request { std::shared_ptr<RegistryApplyResult> previous; std::shared_ptr<std::atomic_bool> cancel; };
         const auto ticket = operation.submitTransaction<Request, std::shared_ptr<RegistryApplyResult>>({previous, cancel},
             [](const Request& request) {
                 auto result = std::make_shared<RegistryApplyResult>();
                 RegistryDocumentApplyService::undoAccess(*request.previous, *result, request.cancel.get());
                 return result;
-            }, [this](const std::shared_ptr<RegistryApplyResult>& result, std::uint64_t) {
+            }, [this, restoreStrip, restoreRun](const std::shared_ptr<RegistryApplyResult>& result, std::uint64_t) {
+                // 恢复已结束（完成或停止）：收起本轮进度行。
+                finishPendingProgressRun(restoreStrip, restoreRun);
                 m_applyReceipt = true;
                 m_applyingChanges = false;
                 m_viewCombo->setEnabled(true);

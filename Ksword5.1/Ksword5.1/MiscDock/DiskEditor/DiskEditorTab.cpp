@@ -2,6 +2,8 @@
 #include "DiskEditorTab.h"
 #include "../../UI/TableContextMenu.h"
 #include "../../UI/AsyncOperation.h"
+#include "../../UI/InlineProgressRun.h"
+#include "../../UI/InlineProgressStrip.h"
 #include <QList>
 #include "../../UI/PageControlStyle.h"
 #include "../../UI/PrimaryPageStyle.h"
@@ -259,6 +261,8 @@ namespace ks::misc
             if (m_writeTransactionPending && !m_writeOperation->isInFlight())
             {
                 finishWriteTransactionUi();
+                // 事务未经结果回调就结束：同样收起写回进度。
+                finishPageProgress(PageProgressKind::Write);
                 invalidateCapturedRange();
                 setControlsEnabledForBusy(false);
                 appendLog(QStringLiteral("写回未通过完整验证，请重新读取磁盘。"));
@@ -270,6 +274,63 @@ namespace ks::misc
     DiskEditorTab::~DiskEditorTab()
     {
         m_writeOperation->close();
+        // 页面关闭：结束进度行的计时器，后台迟到的回投由 QPointer 丢弃。
+        if (m_progressStrip != nullptr)
+        {
+            m_progressStrip->finish();
+        }
+    }
+
+    QString DiskEditorTab::pageProgressOwner(const PageProgressKind kind)
+    {
+        // 所有者标签只用于进度行的轮次协商，不显示给用户。
+        switch (kind)
+        {
+        case PageProgressKind::Enumerate:
+            return QStringLiteral("disk_editor_enumerate");
+        case PageProgressKind::Read:
+            return QStringLiteral("disk_editor_read");
+        case PageProgressKind::Write:
+            return QStringLiteral("disk_editor_write");
+        case PageProgressKind::Structure:
+            return QStringLiteral("disk_editor_structure");
+        }
+        return QStringLiteral("disk_editor_structure");
+    }
+
+    void DiskEditorTab::beginPageProgress(const PageProgressKind kind)
+    {
+        if (m_progressStrip == nullptr)
+        {
+            return;
+        }
+
+        // stageSource：本轮阶段文字（中文源文，进度行显示前统一翻译）。
+        QString stageSource;
+        switch (kind)
+        {
+        case PageProgressKind::Enumerate:
+            stageSource = QStringLiteral("正在枚举磁盘");
+            break;
+        case PageProgressKind::Read:
+            stageSource = QStringLiteral("正在读取磁盘数据");
+            break;
+        case PageProgressKind::Write:
+            stageSource = QStringLiteral("正在写入并校验磁盘");
+            break;
+        case PageProgressKind::Structure:
+            stageSource = QStringLiteral("正在解析磁盘结构");
+            break;
+        }
+
+        // 后台接口都不报告总量且不支持中途停止：忙碌滑块 + 用时，不提供取消。
+        (void)ks::ui::BeginInlineProgressRun(m_progressStrip, pageProgressOwner(kind), stageSource, 0);
+    }
+
+    void DiskEditorTab::finishPageProgress(const PageProgressKind kind)
+    {
+        // 只结束本种类自己的轮次：枚举或写回之后接着开始的结构解析不会被提前隐藏。
+        (void)ks::ui::FinishInlineProgressOwner(m_progressStrip, pageProgressOwner(kind));
     }
 
     void DiskEditorTab::initializeUi()
@@ -279,6 +340,12 @@ namespace ks::misc
         ks::ui::StyleWorkspacePage(this);
 
         initializeToolbar();
+
+        // 工具栏下方的共用进度行：默认隐藏不占位，耗时超过约 400ms 才出现，
+        // 说明枚举/读取/写回/结构解析进行中时工具栏为何暂不可用。
+        m_progressStrip = new ks::ui::InlineProgressStrip(this);
+        m_rootLayout->addWidget(m_progressStrip, 0);
+
         initializeLayoutPanels();
 
         m_statusLabel = new QLabel(QStringLiteral("状态：正在枚举磁盘..."), this);
@@ -825,6 +892,8 @@ namespace ks::misc
         {
             m_statusLabel->setText(forceRefresh ? QStringLiteral("状态：正在刷新磁盘列表...") : QStringLiteral("状态：正在枚举磁盘..."));
         }
+        // 打开页面的首次枚举与手动刷新都显示进度行（枚举完成会接着结构解析，进度行连续显示）。
+        beginPageProgress(PageProgressKind::Enumerate);
 
         QPointer<DiskEditorTab> safeThis(this);
         std::thread([safeThis]()
@@ -859,6 +928,7 @@ namespace ks::misc
                         {
                             safeThis->m_busy = false;
                             safeThis->setControlsEnabledForBusy(false);
+                            safeThis->finishPageProgress(PageProgressKind::Enumerate);
                         }
                     },
                     Qt::QueuedConnection);
@@ -927,6 +997,8 @@ namespace ks::misc
             rebuildStructureTable();
             rebuildVolumeTable();
             rebuildHealthTable();
+            // 失败时先收起进度行，再弹出提权/失败提示，避免提示期间仍显示“正在枚举”。
+            finishPageProgress(PageProgressKind::Enumerate);
             (void)ks::ui::promptForPrivilegeFailure(this, QStringLiteral("枚举物理磁盘"), errorText);
             m_statusLabel->setText(QStringLiteral("状态：磁盘枚举失败：%1").arg(errorText));
             appendLog(QStringLiteral("磁盘枚举失败：%1").arg(errorText));
@@ -939,6 +1011,8 @@ namespace ks::misc
         {
             refreshStructureReportAsync(QStringLiteral("枚举完成自动解析"));
         }
+        // 枚举这一轮收尾：结构解析已接手进度行时这里不做任何事，未接手时收起进度行。
+        finishPageProgress(PageProgressKind::Enumerate);
     }
 
     const DiskDeviceInfo* DiskEditorTab::currentDisk() const
@@ -1231,6 +1305,8 @@ namespace ks::misc
 
         m_busy = true;
         setControlsEnabledForBusy(true);
+        // 自动解析（枚举后、切换磁盘、写回后）与手动刷新都显示进度行；只由用户操作触发，没有定时轮询。
+        beginPageProgress(PageProgressKind::Structure);
         m_statusLabel->setText(QStringLiteral("状态：正在解析磁盘结构..."));
         appendLog(QStringLiteral("%1：读取前部 %2 用于结构解析。")
             .arg(reasonText)
@@ -1305,6 +1381,8 @@ namespace ks::misc
             return;
         }
 
+        // 结果真正提交时才收起进度行（右键菜单延后期间保持显示），失败提示弹出前已收起。
+        finishPageProgress(PageProgressKind::Structure);
         if (!errorText.isEmpty())
         {
             (void)ks::ui::promptForPrivilegeFailure(this, QStringLiteral("解析物理磁盘结构"), errorText);

@@ -13,6 +13,8 @@
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
+#include "../UI/InlineProgressStrip.h"     // 启动、筛选与导出的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下，不扩充页面头文件成员。
 
 // ============================================================
 // DirectKernelCallMonitorWidget.cpp
@@ -91,6 +93,50 @@
 
 namespace
 {
+    // directStartProgressKey：
+    // - 作用：返回“直接内核调用监控启动”进度行的登记名；
+    // - 调用：startCapture 创建/取回，采集线程回投与停止入口按同一登记名查找。
+    QString directStartProgressKey()
+    {
+        return QStringLiteral("direct_kernel_call_start_progress");
+    }
+
+    // directStartStageProgress：
+    // - 作用：生成启动阶段进度（0 启动系统调用会话、1 打开实时事件流）；
+    // - 入参 stageIndex：阶段序号；返回：带阶段文字与“第几/共几”的进度，总量未知。
+    ks::ui::AsyncProgress directStartStageProgress(const int stageIndex)
+    {
+        ks::ui::AsyncProgress progress;
+        progress.stageIndex = stageIndex <= 0 ? 0 : 1;
+        progress.stageCount = 2;
+        progress.stageSource = progress.stageIndex == 0
+            ? QStringLiteral("正在启动系统调用会话")
+            : QStringLiteral("正在打开实时事件流");
+        return progress;
+    }
+
+    // updateDirectStartProgress：
+    // - 作用：在界面线程把启动进度行切到指定阶段；进度行已结束时忽略；
+    // - 入参 owner：监控页；stageIndex：阶段序号。
+    void updateDirectStartProgress(QWidget* const owner, const int stageIndex)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(owner, directStartProgressKey()))
+        {
+            strip->setProgress(directStartStageProgress(stageIndex));
+        }
+    }
+
+    // finishDirectStartProgress：
+    // - 作用：启动完成、失败或停止时收起启动进度行；可以重复调用；
+    // - 入参 owner：监控页。
+    void finishDirectStartProgress(QWidget* const owner)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(owner, directStartProgressKey()))
+        {
+            strip->finish();
+        }
+    }
+
     constexpr int kRoleGlobalSearchText = Qt::UserRole;
     constexpr int kRoleProcessSearchText = Qt::UserRole + 1;
     constexpr int kRoleServiceSearchText = Qt::UserRole + 2;
@@ -815,11 +861,23 @@ void DirectKernelCallMonitorWidget::startCapture()
     {
         m_captureProgressPid = kPro.addReusable(this, "监控", "直接内核调用监控");
     }
-    kPro.set(m_captureProgressPid, "准备 System Syscall ETW 会话", 0, 10.0f);
+    kPro.set(m_captureProgressPid, "准备 System Syscall ETW 会话", 0, kProgress::kIndeterminateProgress);
 
     if (m_uiUpdateTimer != nullptr && !m_uiUpdateTimer->isActive())
     {
         m_uiUpdateTimer->start();
+    }
+    // 启动进度行：插在采集控制区之后，只覆盖“启动会话 → 打开事件流”，开始接收事件后收起；
+    // 取消等同于点击停止，采集线程在两个阶段之间检查停止标记。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::InsertInlineProgressStripAfter(
+            this, directStartProgressKey(), m_controlPanel))
+    {
+        strip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止启动直接内核调用监控")));
+        strip->setCancelHandler([this]() {
+            stopCapture();
+        });
+        strip->start(directStartStageProgress(0).stageSource, 0);
+        strip->setProgress(directStartStageProgress(0));
     }
     updateActionState();
     updateStatusLabel();
@@ -838,6 +896,7 @@ void DirectKernelCallMonitorWidget::startCapture()
                 {
                     return;
                 }
+                finishDirectStartProgress(guardThis.data());
                 guardThis->m_captureRunning.store(false);
                 guardThis->m_capturePaused.store(false);
                 if (guardThis->m_uiUpdateTimer != nullptr)
@@ -890,6 +949,7 @@ void DirectKernelCallMonitorWidget::startCapture()
                 {
                     return;
                 }
+                finishDirectStartProgress(guardThis.data());
                 guardThis->m_captureRunning.store(false);
                 guardThis->m_capturePaused.store(false);
                 guardThis->m_statusLabel->setText(QStringLiteral("● StartTrace失败:%1").arg(startStatus));
@@ -913,7 +973,14 @@ void DirectKernelCallMonitorWidget::startCapture()
             reportStopped();
             return;
         }
-        kPro.set(guardThis->m_captureProgressPid, "已启用 syscall kernel flag", 0, 30.0f);
+        kPro.set(guardThis->m_captureProgressPid, "已启用 syscall kernel flag", 0, kProgress::kIndeterminateProgress);
+        // 会话已启动：界面进度行切到第 2 阶段“打开实时事件流”。
+        QMetaObject::invokeMethod(qApp, [guardThis]() {
+            if (guardThis != nullptr)
+            {
+                updateDirectStartProgress(guardThis.data(), 1);
+            }
+        }, Qt::QueuedConnection);
 
         EVENT_TRACE_LOGFILEW traceLogFile{};
         traceLogFile.LoggerName = loggerNamePointer;
@@ -934,6 +1001,7 @@ void DirectKernelCallMonitorWidget::startCapture()
                 {
                     return;
                 }
+                finishDirectStartProgress(guardThis.data());
                 guardThis->m_captureRunning.store(false);
                 guardThis->m_capturePaused.store(false);
                 guardThis->m_statusLabel->setText(QStringLiteral("● OpenTrace失败:%1").arg(lastError));
@@ -957,7 +1025,14 @@ void DirectKernelCallMonitorWidget::startCapture()
             reportStopped();
             return;
         }
-        kPro.set(guardThis->m_captureProgressPid, "接收 syscall 事件", 0, 55.0f);
+        kPro.set(guardThis->m_captureProgressPid, "接收 syscall 事件", 0, kProgress::kIndeterminateProgress);
+        // 启动完成、开始接收事件：界面启动进度行收起，持续采集不再占用进度行。
+        QMetaObject::invokeMethod(qApp, [guardThis]() {
+            if (guardThis != nullptr)
+            {
+                finishDirectStartProgress(guardThis.data());
+            }
+        }, Qt::QueuedConnection);
 
         const ULONG processStatus = ::ProcessTrace(&traceHandle, 1, nullptr, nullptr);
         guardThis->m_processTraceStatus.store(processStatus == ERROR_CANCELLED ? ERROR_SUCCESS : processStatus);
@@ -1001,6 +1076,8 @@ void DirectKernelCallMonitorWidget::startCapture()
 
 void DirectKernelCallMonitorWidget::stopCapture()
 {
+    // 用户停止：启动进度行立即收起，停止过程由状态文字说明。
+    finishDirectStartProgress(this);
     stopCaptureInternal(false);
 }
 
@@ -2125,6 +2202,8 @@ void DirectKernelCallMonitorWidget::scheduleFilterApply()
 void DirectKernelCallMonitorWidget::applyFilter()
 {
     if (!m_eventTable) return;
+    // createdProjection：本次调用是否首次创建筛选对象，用于只登记一次进度行。
+    const bool createdProjection = m_eventFilterProjection == nullptr;
     if (!m_eventFilterProjection)
         m_eventFilterProjection = new ks::monitor::EventFilterProjection(m_eventTable,
             [this](int row) {
@@ -2147,6 +2226,12 @@ void DirectKernelCallMonitorWidget::applyFilter()
                 }
                 updateActionState();
             });
+    // 筛选进度行：只在刚创建筛选对象时登记一次，放在筛选栏之后、事件表之上。
+    if (createdProjection && m_eventFilterProjection && m_filterPanel)
+    {
+        m_eventFilterProjection->setProgressStrip(ks::ui::InsertInlineProgressStripAfter(
+            this, QStringLiteral("direct_kernel_call_filter_progress"), m_filterPanel));
+    }
     ks::monitor::EventFilterSpec spec;
     spec.patterns = {m_processFilterEdit ? m_processFilterEdit->text() : QString(),
         m_serviceFilterEdit ? m_serviceFilterEdit->text() : QString(),
@@ -2228,6 +2313,12 @@ void DirectKernelCallMonitorWidget::exportVisibleRowsToTsv()
     {
         m_tableExport = new ks::monitor::MonitorCanonicalExport(this);
         m_tableExport->setStateChangedCallback([guard]() { if (guard) guard->updateExportAction(); });
+        // 导出进度行放在筛选栏之后、事件表之上；准备阶段可停止，写入阶段只显示进度。
+        if (m_filterPanel)
+        {
+            m_tableExport->setProgressStrip(ks::ui::InsertInlineProgressStripAfter(
+                this, QStringLiteral("direct_kernel_call_export_progress"), m_filterPanel));
+        }
     }
     applyFilter();
     if (!guard) return;

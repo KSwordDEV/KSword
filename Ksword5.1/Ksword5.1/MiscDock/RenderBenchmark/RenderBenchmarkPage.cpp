@@ -3,6 +3,7 @@
 #include "../../UI/ParameterWorkspace.h"
 #include "../../UI/ParameterForm.h"
 #include "../../UI/PrimaryPageStyle.h"
+#include "../../UI/InlineProgressStrip.h"
 
 // ============================================================
 // RenderBenchmarkPage.cpp
@@ -30,7 +31,6 @@
 #include <QPaintEvent>
 #include <QPixmap>
 #include "../../UI/CodeEditorWidget.h"
-#include <QProgressBar>
 #include <QPushButton>
 #include <QRect>
 #include <QScreen>
@@ -545,12 +545,16 @@ namespace ks::misc
         m_statusLabel->setWordWrap(true);
         topActionLayout->addWidget(m_statusLabel, 1);
 
-        m_progressBar = new QProgressBar(this);
-        m_progressBar->setRange(0, 100);
-        m_progressBar->setValue(0);
-        m_progressBar->setFixedWidth(180);
-        m_progressBar->setVisible(false);
-        topActionLayout->addWidget(m_progressBar);
+        // 共享进度行：代替原先的独立进度条，按百分比显示并带用时；状态文字已在左侧标签里，
+        // 进度行不再重复阶段文字。默认隐藏不占位。
+        // 显示延迟设为 0：与原进度条一样在测量开始前出现，避免测量途中才插入进度行引起重新布局、
+        // 把一次性的布局开销算进被测的 UI 线程样本。
+        // 测量在 UI 线程执行、中途停止会留下半份样本，不提供取消按钮。
+        m_progressStrip = new ks::ui::InlineProgressStrip(this);
+        m_progressStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+        m_progressStrip->setShowDelay(0);
+        m_progressStrip->setMinimumWidth(180);
+        topActionLayout->addWidget(m_progressStrip);
 
         ks::ui::NormalizeToolbarRow(topActionLayout);
         workspace->results()->addLayout(topActionLayout);
@@ -896,7 +900,15 @@ namespace ks::misc
         m_refreshTargetsButton->setEnabled(enabled);
         for (auto* input : std::initializer_list<QWidget*>{m_targetWindowCombo, m_responseFrameSpin,
                  m_repaintIterationSpin, m_dragFrameSpin, m_dragRowSpin}) input->setEnabled(enabled);
-        m_progressBar->setVisible(busy);
+        // 每项测试开始时重新开始进度行（0%），结束时立即收起；批次内两项之间同样收起再开始。
+        if (busy)
+        {
+            m_progressStrip->start(QString(), 100);
+        }
+        else
+        {
+            m_progressStrip->finish();
+        }
         if (!statusText.isEmpty())
         {
             m_statusLabel->setText(statusText);
@@ -979,7 +991,7 @@ namespace ks::misc
                 QWidget::RenderFlags(QWidget::DrawWindowBackground));
             backgroundOnlySamples.push_back(static_cast<double>(renderTimer.nsecsElapsed()) / 1e6);
 
-            m_progressBar->setValue((iterationIndex + 1) * 100 / std::max(1, iterationCount));
+            m_progressStrip->setProgress((iterationIndex + 1) * 100 / std::max(1, iterationCount), 100);
             QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
         }
 
@@ -1146,8 +1158,8 @@ namespace ks::misc
                 {
                     ::Sleep(static_cast<DWORD>(kFrameBudgetMs - busyMs));
                 }
-                m_progressBar->setValue(
-                    (scenarioIndex * 50) + (frameIndex + 1) * 50 / std::max(1, frameCount));
+                m_progressStrip->setProgress(
+                    (scenarioIndex * 50) + (frameIndex + 1) * 50 / std::max(1, frameCount), 100);
             }
 
             probeWindow.hide();
@@ -1245,21 +1257,21 @@ namespace ks::misc
         // 着色 alpha 压低，让后方面板颜色在采样里占主导，否则测的就是着色层自己。
         const bool accentApplied = submitAcrylicAccent(probeHandle, 24);
         pumpUserInterface(500);
-        m_progressBar->setValue(30);
+        m_progressStrip->setProgress(30, 100);
 
         const ScreenAreaSample overRedSample = sampleScreenArea(probeHandle, 0.20);
 
         // 移动到蓝区后什么都不做：这一步就是在问“DWM 会不会自己重采样”。
         acrylicProbe.move(overBluePoint);
         pumpUserInterface(600);
-        m_progressBar->setValue(70);
+        m_progressStrip->setProgress(70, 100);
         const ScreenAreaSample overBlueSample = sampleScreenArea(probeHandle, 0.20);
 
         acrylicProbe.hide();
         redPanel.hide();
         bluePanel.hide();
         pumpUserInterface(120);
-        m_progressBar->setValue(100);
+        m_progressStrip->setProgress(100, 100);
 
         appendReportLine(QStringLiteral("  组合特性下发: %1")
             .arg(accentApplied ? QStringLiteral("成功") : QStringLiteral("失败")));
@@ -1373,7 +1385,7 @@ namespace ks::misc
             {
                 ::Sleep(static_cast<DWORD>(kFrameBudgetMs - spentMs));
             }
-            m_progressBar->setValue((frameIndex + 1) * 100 / std::max(1, frameCount));
+            m_progressStrip->setProgress((frameIndex + 1) * 100 / std::max(1, frameCount), 100);
             QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
         }
 

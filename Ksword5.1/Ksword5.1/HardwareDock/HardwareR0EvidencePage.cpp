@@ -8,6 +8,7 @@
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/AsyncUiDispatcher.h"
+#include "HardwareRefreshProgress.h"
 
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../theme.h"
@@ -1172,6 +1173,8 @@ void HardwareR0EvidencePage::initializeUi()
     ks::ui::NormalizeToolbarRow(presetLayout, 0);
     ks::ui::NormalizeToolbarRow(toolLayout);
     m_rootLayout->addLayout(toolLayout, 0);
+    // 工具行下方的页内进度行：默认隐藏，查询超过约 400ms 才显示阶段与用时。
+    hardware_refresh_progress::createPageStrip(this, m_rootLayout, -1);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, this);
     m_rootLayout->addWidget(splitter, 1);
@@ -1298,27 +1301,47 @@ void HardwareR0EvidencePage::refreshEvidenceAsync(const bool forceRefresh)
         forceRefresh ? QStringLiteral("状态：正在刷新 R0 硬件证据...") : QStringLiteral("状态：正在查询 R0 硬件证据..."),
         KswordTheme::PrimaryBlueHex);
 
+    // 页内进度行：三个阶段（驱动能力 → CPU 完整性 → 整理证据），总量未知，按已完成阶段比例显示；
+    // progressRun 为本轮代次，迟到的阶段与收尾按代次丢弃。
+    const std::uint64_t progressRun = hardware_refresh_progress::beginRun(
+        QList<QWidget*>{ this },
+        QStringLiteral("正在读取驱动能力"));
+
     QPointer<HardwareR0EvidencePage> safeThis(this);
     const auto dispatcher = m_dispatcher;
-    QRunnable* task = QRunnable::create([dispatcher, safeThis, ticket, flags, maxRows, idtVectors]() mutable
+    QRunnable* task = QRunnable::create([dispatcher, safeThis, ticket, flags, maxRows, idtVectors, progressRun]() mutable
     {
         R0EvidenceQueryBundle bundle;
         const ksword::ark::DriverClient client;
         bundle.capabilityResult = client.queryDriverCapabilities();
         bundle.dynDataResult = client.queryDynDataCapabilities();
+        // 阶段 2/3：CPU 完整性批量查询（行数多时可能需要数秒），阶段文字排队回 UI 线程更新。
+        dispatcher->post([safeThis, progressRun]()
+        {
+            if (safeThis != nullptr)
+            {
+                hardware_refresh_progress::applyStage(QList<QWidget*>{ safeThis.data() }, progressRun,
+                    QStringLiteral("正在读取 CPU 完整性"), 1, 3);
+            }
+        });
         bundle.integrityResult = client.queryKernelCpuIntegrity(flags, maxRows, idtVectors);
 
-        dispatcher->post([safeThis, dispatcher, ticket, bundle = std::move(bundle)]() mutable
+        dispatcher->post([safeThis, dispatcher, ticket, progressRun, bundle = std::move(bundle)]() mutable
         {
             if (safeThis == nullptr)
             {
                 return;
             }
 
+            // 阶段 3/3：分批整理证据行与显示文字。
+            hardware_refresh_progress::applyStage(QList<QWidget*>{ safeThis.data() }, progressRun,
+                QStringLiteral("正在整理证据"), 2, 3);
             new EvidencePreparation(safeThis.data(), dispatcher, std::move(bundle),
-                [safeThis, ticket](R0EvidenceQueryBundle ready,
+                [safeThis, ticket, progressRun](R0EvidenceQueryBundle ready,
                     std::shared_ptr<const HardwareEvidenceSnapshot> snapshot) mutable {
                     if (safeThis == nullptr) return;
+                    // 证据已整理完成：结束本轮进度行，再按票据回填表格。
+                    hardware_refresh_progress::finishRun(QList<QWidget*>{ safeThis.data() }, progressRun);
                     safeThis->applyEvidenceQueryResults(ticket, std::move(ready.capabilityResult),
                         std::move(ready.dynDataResult), std::move(ready.integrityResult), std::move(snapshot));
                 });

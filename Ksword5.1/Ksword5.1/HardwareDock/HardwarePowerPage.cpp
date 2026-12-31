@@ -11,6 +11,8 @@
 #include "../theme.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 #include "../UI/TableInteractionSupport.h"
 
 #include <QAbstractItemView>
@@ -415,7 +417,28 @@ HardwarePowerPage::HardwarePowerPage(QWidget* parent)
     initializeUi();
     initializeConnections();
     m_queryOperation = new ks::ui::AsyncOperation(this);
-    m_queryOperation->setStateChangedCallback([this]() { updateControlAvailability(); });
+    // 页内进度行插在结果区状态文字下方；默认隐藏，提交后约 400ms 才显示，短操作不闪烁。
+    m_progressStrip = ks::ui::InsertInlineProgressStripAfter(
+        this,
+        QStringLiteral("hardware_power_progress"),
+        m_statusLabel);
+    m_queryOperation->setStateChangedCallback([this]()
+        {
+            // 控制器回到空闲：查询或事务已收尾（含结果被丢弃的情况），结束进度行。
+            if (m_progressStrip != nullptr && !m_queryOperation->isBusy())
+            {
+                m_progressStrip->finish();
+            }
+            updateControlAvailability();
+        });
+    // 后台阶段进度（读取电源方案 → 读取 CPU 电源快照）由控制器合并后在 UI 线程投递。
+    m_queryOperation->setProgressCallback([this](const ks::ui::AsyncProgress& progress)
+        {
+            if (m_progressStrip != nullptr)
+            {
+                m_progressStrip->setProgress(progress);
+            }
+        });
 }
 
 HardwarePowerPage::~HardwarePowerPage()
@@ -802,16 +825,25 @@ void HardwarePowerPage::refreshAll()
         applyPowerSchemesSnapshot(result.schemes);
         applySnapshotToUi(result.cpu);
     };
-    m_queryOperation->submit<int, Result>(0, [](int, const ks::ui::AsyncOperationToken& token) {
+    const std::uint64_t refreshTicket = m_queryOperation->submit<int, Result>(0, [](int, const ks::ui::AsyncOperationToken& token) {
         Result result;
+        // 阶段 1/2：枚举 Windows 电源方案（逐项读取友好名称，可能需要数秒）。
+        token.reportProgress(0, 0, QStringLiteral("正在读取电源方案"), 0, 2);
         result.schemes = collectPowerSchemeSnapshot(&token);
         if (!token.isCanceled())
         {
+            // 阶段 2/2：经驱动读取 CPU 电源快照。
+            token.reportProgress(0, 0, QStringLiteral("正在读取 CPU 电源快照"), 1, 2);
             const ksword::ark::DriverClient client;
             result.cpu = client.queryCpuPowerState();
         }
         return result;
     }, [this, consume](const Result& result, std::uint64_t ticket) {
+        // 结果已返回：先结束进度行（右键菜单打开时结果延后落表，后台工作已完成）。
+        if (m_progressStrip != nullptr)
+        {
+            m_progressStrip->finish();
+        }
         const QPointer<HardwarePowerPage> guard(this);
         if (ks::ui::DeferTableUiCommitIfContextMenuOpen(this, QStringLiteral("hardware-power-query"),
             {m_snapshotTable}, [guard, result, consume, ticket]() {
@@ -822,6 +854,10 @@ void HardwarePowerPage::refreshAll()
         consume(result);
         return true;
     }, [this](std::exception_ptr failure) {
+        if (m_progressStrip != nullptr)
+        {
+            m_progressStrip->finish();
+        }
         m_queryPending = false;
         ksword::ark::CpuPowerResult result;
         try { if (failure) std::rethrow_exception(failure); }
@@ -829,6 +865,11 @@ void HardwarePowerPage::refreshAll()
         catch (...) {}
         applySnapshotToUi(result);
     });
+    // 已被控制器接受才开始进度行；总量未知，阶段信息由后台逐步报告。
+    if (refreshTicket != 0 && m_progressStrip != nullptr)
+    {
+        m_progressStrip->start(QStringLiteral("正在读取电源方案"), 0);
+    }
 }
 
 namespace
@@ -1135,6 +1176,11 @@ void HardwarePowerPage::restoreInitialState()
         [](int, const ks::ui::AsyncOperationToken&) {
             return ksword::ark::DriverClient().queryCpuPowerState();
         }, [this, consume](const ksword::ark::CpuPowerResult& result, std::uint64_t ticket) {
+            // 快照已返回：先结束进度行，随后弹出还原确认框。
+            if (m_progressStrip != nullptr)
+            {
+                m_progressStrip->finish();
+            }
             const QPointer<HardwarePowerPage> guard(this);
             if (ks::ui::DeferTableUiCommitIfContextMenuOpen(this,
                 QStringLiteral("hardware-power-restore-query"), {m_snapshotTable},
@@ -1146,6 +1192,10 @@ void HardwarePowerPage::restoreInitialState()
             consume(result);
             return true;
         }, [this](std::exception_ptr) {
+            if (m_progressStrip != nullptr)
+            {
+                m_progressStrip->finish();
+            }
             m_queryPending = false;
             m_restorePreparing = false;
             m_hasSnapshot = false;
@@ -1157,6 +1207,11 @@ void HardwarePowerPage::restoreInitialState()
         m_queryPending = false;
         m_restorePreparing = false;
         reportPowerTransactionUnavailable(false);
+    }
+    else if (m_progressStrip != nullptr)
+    {
+        // 还原前先读取最新 CPU 电源快照：单次驱动查询，总量未知，显示忙碌滑块。
+        m_progressStrip->start(QStringLiteral("正在读取 CPU 电源快照"), 0);
     }
     updateControlAvailability();
 }
@@ -1958,6 +2013,11 @@ void HardwarePowerPage::submitPowerTransaction(const HardwarePowerTransactionReq
     const auto ticket = m_queryOperation->submitTransaction<HardwarePowerTransactionRequest,
         HardwarePowerTransactionResult>(request, runPowerTransaction,
         [this](const HardwarePowerTransactionResult& result, std::uint64_t ticket) {
+            // 事务回执已返回：先结束进度行，再落表或弹出失败说明。
+            if (m_progressStrip != nullptr)
+            {
+                m_progressStrip->finish();
+            }
             const QPointer<HardwarePowerPage> guard(this);
             if (ks::ui::DeferTableUiCommitIfContextMenuOpen(this,
                 QStringLiteral("hardware-power-transaction"), {m_snapshotTable},
@@ -1969,6 +2029,10 @@ void HardwarePowerPage::submitPowerTransaction(const HardwarePowerTransactionReq
             consumePowerTransaction(result);
             return true;
         }, [this](std::exception_ptr) {
+            if (m_progressStrip != nullptr)
+            {
+                m_progressStrip->finish();
+            }
             m_transactionPending = false;
             reportPowerTransactionUnavailable(true);
         });
@@ -1977,7 +2041,15 @@ void HardwarePowerPage::submitPowerTransaction(const HardwarePowerTransactionReq
         m_transactionPending = false;
         reportPowerTransactionUnavailable(false);
     }
-    else m_transactionPending = true;
+    else
+    {
+        m_transactionPending = true;
+        // 电源事务（切换方案或写入 CPU 调节）已提交、不可取消：只显示忙碌状态与用时。
+        if (m_progressStrip != nullptr)
+        {
+            m_progressStrip->start(QStringLiteral("正在应用电源设置"), 0);
+        }
+    }
     updateControlAvailability();
 }
 

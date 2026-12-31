@@ -50,6 +50,8 @@ def main():
             shutil.copy2(source,target)
             sources.append(target)
     sources += [app/"UI"/"FlowLayout.cpp",fixture/"registry_workbench_mocks.cpp",fixture/"registry_workbench_ui_tests.cpp"]
+    # 编辑页、待应用页与变更操作共用的页内进度行轮次管理；进度行本体与槽位查找来自下方复用的编辑器夹具对象。
+    sources += [app/"UI"/"InlineProgressRun.cpp"]
     qt=args.qt.resolve();compiler=args.compiler.resolve();env=os.environ.copy()
     env["PATH"]=str(compiler.parent)+os.pathsep+str(qt/"bin")+os.pathsep+env.get("PATH","")
     env["QT_QPA_PLATFORM"]="offscreen";env["QT_PLUGIN_PATH"]=str(qt/"plugins")

@@ -29,7 +29,7 @@
 #endif
 #include <Windows.h>
 
-namespace ks::ui { class AsyncOperation; class RetainedCleanupJob; }
+namespace ks::ui { class AsyncOperation; class RetainedCleanupJob; class InlineProgressStrip; }
 class QShowEvent;
 class QLabel;
 class QLineEdit;
@@ -126,6 +126,7 @@ namespace ks::misc
             QTableWidget* table = nullptr;        // table：右键菜单项列表。
             ks::ui::StructuredFieldView* detailEditor = nullptr; // detailEditor：本分类的只读详情编辑器，交由详情布局系统托管。
             QLabel* statusLabel = nullptr;        // statusLabel：当前分类统计与提示。
+            ks::ui::InlineProgressStrip* refreshProgress = nullptr; // refreshProgress：分类工具栏下方的读取进度行，空闲时隐藏。
             QVector<QTableWidgetItem*> entryAnchors; // GUI-only stable row items; invalidated before each budget rebuild.
             QVector<ContextMenuEntry> entries;    // entries：当前分类最近一次完整枚举结果。
             ks::ui::AsyncOperation* queryOperation = nullptr;
@@ -232,7 +233,11 @@ namespace ks::misc
         bool shellBusy() const;
         void suspendShellQueries();
         void settleShellTransaction();
-        void submitShellTransaction(std::function<ShellTransactionResult()> worker,
+        // submitShellTransaction：提交一次注册表事务，并在页面工具栏进度行显示阶段。
+        // - 传入 stageSource：阶段文字中文源文；worker：后台事务；completed：UI 线程收尾回调；
+        // - 返回：无；进度行在 settleShellTransaction 里随事务收尾一起结束。
+        void submitShellTransaction(const QString& stageSource,
+            std::function<ShellTransactionResult()> worker,
             std::function<void(const ShellTransactionResult&)> completed);
 
         // restoreLastUrlBindingBackup：
@@ -466,6 +471,7 @@ namespace ks::misc
         QPushButton* m_latencyButton = nullptr;        // m_latencyButton：开始测量当前分类耗时。
         QPushButton* m_latencyStopButton = nullptr;    // m_latencyStopButton：请求停止测量。
         QLabel* m_latencyStatusLabel = nullptr;        // m_latencyStatusLabel：测量状态与摘要。
+        ks::ui::InlineProgressStrip* m_shellProgressStrip = nullptr; // m_shellProgressStrip：页面工具栏里的事务进度行（备份/恢复/删除/测量），空闲时隐藏。
 
         // ===================== 耗时测量运行状态 =====================
         std::atomic<bool> m_latencyRunning{ false };            // m_latencyRunning：是否有测量任务在跑。

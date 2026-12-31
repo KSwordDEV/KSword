@@ -523,7 +523,7 @@ void StartupDock::requestAsyncRefresh(const bool forceRefresh)
         m_progressPid,
         startupText("startup.progress.prepare_logon", QStringLiteral("准备枚举登录项")).toStdString(),
         0,
-        3.0f);
+        kProgress::kIndeterminateProgress); // 首个阶段开始前进度未知：卡片显示忙碌滑块，不写固定百分比。
     // 摘要行切到“正在采集…”，筛选计数先按现有结果计算，随阶段结果逐步更新。
     refreshVerdictSummary();
 

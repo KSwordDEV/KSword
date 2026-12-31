@@ -137,4 +137,35 @@ namespace ksword::memory_dock_internal
         int row,
         int addressColumn,
         bool kernelAddress);
+
+    // ============================================================
+    // 页内进度行登记名
+    // 说明：下面几条进度行登记在 MemoryDock 名下（ks::ui::InstallInlineProgressStrip）。
+    // 构建页面、发起操作与分离进程分处不同 .cpp，几处共用同一个登记名函数，
+    // 避免同一个字面量各写一份、改名时漏改。
+    // ============================================================
+
+    // memorySearchScanProgressKey 作用：返回内存搜索页首次/再次扫描进度行的登记名。
+    // 调用方式：UiBuild 安装进度行；SearchFlow 开始、更新与结束扫描时按它取回进度行。
+    // 传出：登记名字符串。
+    inline QString memorySearchScanProgressKey()
+    {
+        return QStringLiteral("memory_search_scan_progress");
+    }
+
+    // processPteTranslateProgressKey 作用：返回 PTE / VA 翻译页采样进度行的登记名。
+    // 调用方式：ProcessPteTranslate 安装与使用进度行；ProcessRegion 分离进程时按它收起进度行。
+    // 传出：登记名字符串。
+    inline QString processPteTranslateProgressKey()
+    {
+        return QStringLiteral("memory_process_pte_progress");
+    }
+
+    // processMemoryEvidenceProgressKey 作用：返回进程内存证据页采集进度行的登记名。
+    // 调用方式：ProcessMemoryEvidence 安装与使用进度行；ProcessRegion 分离进程时按它收起进度行。
+    // 传出：登记名字符串。
+    inline QString processMemoryEvidenceProgressKey()
+    {
+        return QStringLiteral("memory_process_evidence_progress");
+    }
 }

@@ -14,6 +14,7 @@
 #include "../OnlineScan/SandboxUploadActions.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/RetainedCleanupJob.h"
+#include "../UI/InlineProgressStrip.h"
 #include "../theme.h"
 
 #include <QCoreApplication>
@@ -1120,6 +1121,12 @@ void NetworkDock::startTrafficMonitor()
     {
         m_monitorStatusLabel->setText(QStringLiteral("状态：正在探测 R0 WFP IPv4/IPv6 逐包数据源..."));
     }
+    // 启动进度：只由用户点“开始监控”开始，进入运行或停止时由 updateMonitorButtonState 收起；
+    // 取消图标走与“停止监控”相同的路径，后台启用结果回来后按代次丢弃。
+    if (m_trafficStartProgressStrip != nullptr)
+    {
+        m_trafficStartProgressStrip->start(QStringLiteral("正在检测内核抓包能力"), 0);
+    }
     updateMonitorButtonState();
 
     const auto dispatcher = m_trafficDispatcher;
@@ -1129,6 +1136,11 @@ void NetworkDock::startTrafficMonitor()
             || m_monitorSource != TrafficMonitorSource::Starting) return;
         if (!r0CaptureEnabled)
         {
+            // 内核数据源不可用：进度行改为用户态抓包启动阶段。
+            if (m_trafficStartProgressStrip != nullptr)
+            {
+                m_trafficStartProgressStrip->setStage(QStringLiteral("正在启动用户态抓包"));
+            }
             startR3TrafficMonitor(message);
             kLogEvent fallbackEvent;
             warn << fallbackEvent << "[NetworkDock] R0 逐包数据面启用失败，已回退 R3: "
@@ -1137,6 +1149,11 @@ void NetworkDock::startTrafficMonitor()
         }
         m_r0LastEventSequence = 0ULL;
         m_r0LastDroppedEventCount = 0ULL;
+        // 内核数据源已启用：进度行改为读取首批数据包阶段，首批结果回来后进入运行状态并收起。
+        if (m_trafficStartProgressStrip != nullptr)
+        {
+            m_trafficStartProgressStrip->setStage(QStringLiteral("正在读取首批数据包"));
+        }
         refreshR0TrafficSnapshotAsync(generation, true);
         updateMonitorButtonState();
     };
@@ -1233,6 +1250,11 @@ void NetworkDock::refreshR0TrafficSnapshotAsync(
             || m_monitorSource == TrafficMonitorSource::Stopped) return;
         if (!r0Usable)
         {
+            // 首批读取失败转入用户态抓包：启动进度行仍在显示时改为对应阶段（未显示时该调用被忽略）。
+            if (m_trafficStartProgressStrip != nullptr)
+            {
+                m_trafficStartProgressStrip->setStage(QStringLiteral("正在启动用户态抓包"));
+            }
             startR3TrafficMonitor(diagnosticText);
             return;
         }
@@ -1377,6 +1399,12 @@ void NetworkDock::startR3TrafficMonitor(const QString& fallbackReason)
 void NetworkDock::updateMonitorButtonState()
 {
     const bool stopping = m_monitorStopInProgress.load();
+    // 启动阶段结束（进入内核/用户态运行、启动失败或用户停止）：收起启动进度行；
+    // 用户态回退要等后台启动结果回来才会再次调用本函数，期间进度行保持显示。
+    if (m_trafficStartProgressStrip != nullptr && m_monitorSource != TrafficMonitorSource::Starting)
+    {
+        m_trafficStartProgressStrip->finish();
+    }
     if (m_startMonitorButton != nullptr)
     {
         m_startMonitorButton->setEnabled(!m_monitorRunning && !stopping);

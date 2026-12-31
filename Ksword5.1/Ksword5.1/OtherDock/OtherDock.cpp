@@ -6,6 +6,9 @@
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/ThemeBinding.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressRun.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 #include "../UI/ResultTableHost.h"
 #include "../UI/PageTour.h" // 窗口详情对话框接入逐页首次引导。
 #include "OtherDock.h"
@@ -3689,6 +3692,15 @@ OtherDock::OtherDock(QWidget* parent, PageScope scope, const QVector<quint32>& p
     m_windowFilterTimer->setInterval(120);
     connect(m_windowFilterTimer, &QTimer::timeout, this, [this] { rebuildWindowTreeFromSnapshot(); });
     initializeUi();
+    // 页内进度行放在结果区与底部状态栏之间（工具带与结果页签保持连成一组）；默认隐藏，约 400ms 后才显示。
+    if (m_rootLayout != nullptr)
+    {
+        ks::ui::InstallInlineProgressStrip(
+            this,
+            otherDockWindowListProgressKey(),
+            m_rootLayout,
+            m_statusBar != nullptr ? m_rootLayout->indexOf(m_statusBar) : -1);
+    }
     initializeConnections();
     m_previewScaleOperation = new ks::ui::AsyncOperation(this);
     m_thumbnailLabel->installEventFilter(this);
@@ -4480,10 +4492,18 @@ void OtherDock::refreshWindowListAsync(const bool reportProgress)
     // merge as latest query; accepted side effects use their separate controller.
     if (!reportProgress && m_windowRefreshOperation->isBusy()) return;
     const int mode = m_enumModeCombo ? m_enumModeCombo->currentIndex() : 0;
+    // progressRun：手动刷新（含首次加载）在页内进度行上的轮次号；自动刷新为 0，不显示进度行。
+    quint64 progressRun = 0;
     if (reportProgress)
     {
         if (!m_refreshProgressPid) m_refreshProgressPid = kPro.addReusable(this, "窗口", "窗口枚举");
-        kPro.set(m_refreshProgressPid, "开始枚举窗口", 0, 5.0f);
+        // 窗口总数事先未知：卡片显示忙碌滑块，不写固定百分比。
+        kPro.set(m_refreshProgressPid, "开始枚举窗口", 0, kProgress::kIndeterminateProgress);
+        progressRun = ks::ui::BeginInlineProgressRun(
+            ks::ui::FindInlineProgressStrip(this, otherDockWindowListProgressKey()),
+            QStringLiteral("window_list_refresh"),
+            QStringLiteral("正在枚举窗口"),
+            0);
     }
     struct Request { int mode; std::shared_ptr<const ks::windowlist::Snapshot> previous; };
     m_windowRefreshOperation->submit<Request, std::shared_ptr<const ks::windowlist::Snapshot>>(
@@ -4494,7 +4514,11 @@ void OtherDock::refreshWindowListAsync(const bool reportProgress)
             if (token.isCanceled()) return std::shared_ptr<const ks::windowlist::Snapshot>();
             return ks::windowlist::mergeSnapshot(std::move(current), value.previous);
         },
-        [this, reportProgress](const std::shared_ptr<const ks::windowlist::Snapshot>& result, std::uint64_t) {
+        [this, reportProgress, progressRun](const std::shared_ptr<const ks::windowlist::Snapshot>& result, std::uint64_t) {
+            // 本轮枚举已返回：结束本轮进度行（被更新的手动刷新替代时轮次不匹配，自动忽略）。
+            ks::ui::FinishInlineProgressRun(
+                ks::ui::FindInlineProgressStrip(this, otherDockWindowListProgressKey()),
+                progressRun);
             if (!result) return true;
             m_windowState = result;
             m_windowProjectionDirty = true;
@@ -4502,7 +4526,12 @@ void OtherDock::refreshWindowListAsync(const bool reportProgress)
             rebuildWindowTreeFromSnapshot();
             if (reportProgress) kPro.set(m_refreshProgressPid, "窗口枚举完成", 0, 100.0f);
             return true;
-        }, [](std::exception_ptr) {});
+        }, [this, progressRun](std::exception_ptr) {
+            // 枚举失败：同样结束本轮进度行，表格保留上次结果。
+            ks::ui::FinishInlineProgressRun(
+                ks::ui::FindInlineProgressStrip(this, otherDockWindowListProgressKey()),
+                progressRun);
+        });
 }
 
 void OtherDock::rebuildWindowTreeFromSnapshot()

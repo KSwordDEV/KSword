@@ -310,6 +310,38 @@ float WinAPIEventTableModel::filterProgress() const
     if (!m_filterMatches) return 40.0f; // Background matching has no determinate progress.
     return m_filterMatches->empty() ? 99.0f : 60.0f + 39.0f * float(m_filterApplyCursor) / float(m_filterMatches->size());
 }
+WinAPIEventTableModel::FilterProgressDetail WinAPIEventTableModel::filterProgressDetail() const
+{
+    // detail：按筛选所处的真实阶段填写计数，不换算成固定百分比。
+    FilterProgressDetail detail;
+    if (!m_filterPending)
+    {
+        return detail;
+    }
+    if (m_filterWork)
+    {
+        // 阶段 0：界面线程分片收集待筛选行，计数为已收集/待收集的序号区间。
+        detail.stage = 0;
+        // begin/cursor/end：序号区间按有符号数换算，任何越界都夹到 0，避免无符号减法回绕。
+        const qint64 begin = static_cast<qint64>(m_filterBegin);
+        const qint64 cursor = static_cast<qint64>(std::min(m_filterCursor, m_filterEnd));
+        const qint64 end = static_cast<qint64>(m_filterEnd);
+        detail.total = std::max<qint64>(0, end - begin);
+        detail.done = std::clamp<qint64>(cursor - begin, 0, detail.total);
+        return detail;
+    }
+    if (!m_filterMatches)
+    {
+        // 阶段 1：后台匹配不报告计数，进度行显示忙碌滑块。
+        detail.stage = 1;
+        return detail;
+    }
+    // 阶段 2：分片把匹配结果写回表格，计数为已写回/匹配结果总数。
+    detail.stage = 2;
+    detail.done = static_cast<qint64>(m_filterApplyCursor);
+    detail.total = static_cast<qint64>(m_filterMatches->size());
+    return detail;
+}
 bool WinAPIEventTableModel::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched == parent() && event->type() == QEvent::Show && m_filterMatches) m_applyTimer.start(0);

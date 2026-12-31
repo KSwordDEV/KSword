@@ -12,6 +12,8 @@
 #include "../ArkDriverClient/ArkLocalDynDataProfile.h"
 #include "../UI/CodeEditorWidget.h"
 #include "../ksword/profile/ProfileJsonLoader.h"
+#include "KernelScanProgress.h"             // 页内进度代次与工作线程侧阶段投递。
+#include "../UI/InlineProgressStripHost.h"  // 进度行登记与按登记名取回（总览页不新增成员）。
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -60,6 +62,15 @@ using ksword::kernel_dock_internal::kernelText;
 
 namespace
 {
+    // dynDataProgressKey 作用：返回动态偏移总览页进度行的登记名。
+    // 调用方式：构建页面时登记、刷新开始与结束时按此名在 m_dynDataOverviewPage 名下取回；
+    //          小写下划线，不进入翻译审计。
+    // 返回：登记名字符串。
+    QString dynDataProgressKey()
+    {
+        return QStringLiteral("kernel_dyndata_progress");
+    }
+
     // DynDataColumn：
     // - 作用：定义动态偏移字段表列索引；
     // - 使用 enum class 避免魔法数字扩散到渲染与读取逻辑。
@@ -1513,6 +1524,10 @@ void KernelDock::initializeDynDataTab()
     ks::ui::NormalizeToolbarRow(m_dynDataToolLayout);
     m_dynDataOverviewLayout->addLayout(m_dynDataToolLayout);
 
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；按“读取动态偏移 → 生成诊断报告”两个阶段显示。
+    // R0 查询中途无法停止，因此不提供取消；刷新时按登记名在总览页名下取回。
+    ks::ui::InstallInlineProgressStrip(m_dynDataOverviewPage, dynDataProgressKey(), m_dynDataOverviewLayout);
+
     QSplitter* verticalSplitter = new QSplitter(Qt::Vertical, m_dynDataOverviewPage);
     m_dynDataOverviewLayout->addWidget(verticalSplitter, 1);
 
@@ -1708,18 +1723,43 @@ void KernelDock::refreshDynDataAsync()
     m_dynDataStatusLabel->setText(kernelText("kernel.dyndata.status.refreshing", QStringLiteral("状态：刷新中...")));
     m_dynDataStatusLabel->setStyleSheet(statusLabelStyle(KswordTheme::PrimaryBlueHex));
 
+    // 页内进度：两个阶段各是一次调用，没有逐项计数，按阶段比例显示。
+    // dynDataProgressStrip：总览页登记的进度行；页面尚未构建时为空，后续调用全部安全忽略。
+    ks::ui::InlineProgressStrip* const dynDataProgressStrip =
+        ks::ui::FindInlineProgressStrip(m_dynDataOverviewPage, dynDataProgressKey());
+    // dynDataProgressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t dynDataProgressGeneration = ksword::kernel_progress::beginStripRun(
+        dynDataProgressStrip,
+        QStringLiteral("正在读取动态偏移"),
+        0);
+    // dynDataProgressRelay：工作线程侧节流投递器，分 2 个阶段，按值移入工作线程。
+    ksword::kernel_progress::ThrottledProgressRelay dynDataProgressRelay(
+        dynDataProgressStrip,
+        dynDataProgressGeneration,
+        2);
+
     QPointer<KernelDock> guardThis(this);
     const auto texts = ks::i18n::LanguageManager::instance().sourceTextSnapshot();
-    std::thread([guardThis, texts]() {
+    std::thread([guardThis, texts, dynDataProgressRelay, dynDataProgressGeneration]() mutable {
         ksword::kernel_dock_internal::ResultTextScope textScope(texts);
         KernelDynDataSummary summary;
         std::vector<KernelDynDataFieldEntry> rows;
         std::vector<KernelDynDataV4ItemEntry> v4ItemRows;
+        // 第 1 阶段：读取 R0 DynData 状态、字段与 v4 条目。
+        dynDataProgressRelay.report(0, 0, QStringLiteral("正在读取动态偏移"), 0);
         const bool success = queryDynDataSnapshot(summary, rows, v4ItemRows);
-        // 完整报告只生成一次；UI 回填共享该值，不在隐藏详情中重新拼装。
+        // 第 2 阶段：完整报告只生成一次；UI 回填共享该值，不在隐藏详情中重新拼装。
+        dynDataProgressRelay.report(0, 0, QStringLiteral("正在生成诊断报告"), 1);
         auto report = buildDynDataReport(summary, rows);
 
-        QMetaObject::invokeMethod(guardThis, [guardThis, success, summary = std::move(summary), rows = std::move(rows), v4ItemRows = std::move(v4ItemRows), report = std::move(report)]() mutable {
+        QMetaObject::invokeMethod(guardThis, [guardThis, success, dynDataProgressGeneration, summary = std::move(summary), rows = std::move(rows), v4ItemRows = std::move(v4ItemRows), report = std::move(report)]() mutable {
+            // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            if (guardThis != nullptr)
+            {
+                ksword::kernel_progress::finishStripRun(
+                    ks::ui::FindInlineProgressStrip(guardThis->m_dynDataOverviewPage, dynDataProgressKey()),
+                    dynDataProgressGeneration);
+            }
             const auto deferredSummary =
                 std::make_shared<KernelDynDataSummary>(std::move(summary));
             const auto deferredRows =

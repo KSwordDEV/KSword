@@ -6,6 +6,8 @@
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableRowFilterSupport.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/InlineProgressStrip.h" // 页内进度行：刷新时在工具栏下方按两个目录阶段显示。
+#include "KernelScanProgress.h"        // 页内进度代次与工作线程侧阶段投递。
 
 // ============================================================
 // KernelCommunicationEndpointTab.cpp
@@ -113,6 +115,11 @@ void KernelCommunicationEndpointTab::initializeUi()
     ks::ui::NormalizeToolbarRow(toolbarLayout);
     rootLayout->addLayout(toolbarLayout);
 
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；按“根目录对象 → RPC Control”两个阶段显示。
+    // 每个目录只枚举一层，单个目录的枚举中途不停，因此不提供取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    rootLayout->addWidget(m_progressStrip);
+
     m_table = new ks::ui::VisibleTableWidget(this);
     ks::ui::SetTableRowFilterBusinessOwnership(m_table, ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
     // 通信端点增删是主要排查内容，保留跨次采集对比。
@@ -165,12 +172,28 @@ void KernelCommunicationEndpointTab::refreshAsync()
     m_statusLabel->setText(kernelText("kernel.communication_endpoint.status.refreshing", QStringLiteral("状态：刷新中...")));
     m_statusLabel->setStyleSheet(statusLabelStyle(KswordTheme::PrimaryBlueHex));
 
+    // 页内进度：两个目录各枚举一次，没有逐项计数，按阶段比例显示。
+    // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在枚举根目录对象"),
+        0);
+    // progressRelay：工作线程侧节流投递器，分 2 个阶段，按值移入工作线程。
+    ksword::kernel_progress::ThrottledProgressRelay progressRelay(
+        m_progressStrip,
+        progressGeneration,
+        2);
+
     QPointer<KernelCommunicationEndpointTab> guardThis(this);
-    std::thread([guardThis]() {
+    std::thread([guardThis, progressRelay, progressGeneration]() mutable {
         QString errorText;
         std::vector<KernelObjectDirectoryDeepEntry> rows;
 
+        // 第 1 阶段：根目录下的端口类对象。
+        progressRelay.report(0, 0, QStringLiteral("正在枚举根目录对象"), 0);
         const KernelObjectDirectoryDeepResult rootResult = queryEndpointRoot(QStringLiteral("\\"));
+        // 第 2 阶段：\RPC Control 目录下的 RPC 端点。
+        progressRelay.report(0, 0, QStringLiteral("正在枚举 RPC Control"), 1);
         const KernelObjectDirectoryDeepResult rpcResult = queryEndpointRoot(QStringLiteral("\\RPC Control"));
         const bool success = rootResult.success || rpcResult.success;
 
@@ -213,11 +236,13 @@ void KernelCommunicationEndpointTab::refreshAsync()
             return;
         }
 
-        QMetaObject::invokeMethod(contextObject, [guardThis, rows = std::move(rows), errorText, success]() mutable {
+        QMetaObject::invokeMethod(contextObject, [guardThis, progressGeneration, rows = std::move(rows), errorText, success]() mutable {
             if (guardThis == nullptr)
             {
                 return;
             }
+            // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+            ksword::kernel_progress::finishStripRun(guardThis->m_progressStrip, progressGeneration);
             guardThis->applyRefreshResult(std::move(rows), errorText.trimmed(), success);
         }, Qt::QueuedConnection);
     }).detach();

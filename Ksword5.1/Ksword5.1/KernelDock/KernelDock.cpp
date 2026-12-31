@@ -12,6 +12,7 @@
 #include "../UI/ThemeBinding.h"
 #include "../UI/ThemeAccentIcon.h"
 #include "../UI/ThemeItemForeground.h"
+#include "../UI/InlineProgressStripHost.h" // 页内进度行登记：对象命名空间、原子表、历史 NtQuery 三页的刷新进度。
 
 // ============================================================
 // KernelDock.cpp
@@ -1159,6 +1160,14 @@ void KernelDock::initializeObjectNamespaceTab()
     ks::ui::NormalizeToolbarRow(m_objectNamespaceToolLayout);
     m_objectNamespaceOverviewLayout->addLayout(m_objectNamespaceToolLayout);
 
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；整次枚举没有可报告的计数，显示忙碌滑块。
+    // 枚举是一次后台调用，中途无法停止，因此不提供取消；刷新时按登记名在总览页名下取回。
+    // 登记名与 KernelDock.Runtime.cpp 的 objectNamespaceProgressKey() 保持一致。
+    ks::ui::InstallInlineProgressStrip(
+        m_objectNamespaceOverviewPage,
+        QStringLiteral("kernel_object_namespace_progress"),
+        m_objectNamespaceOverviewLayout);
+
     QSplitter* verticalSplitter = new QSplitter(Qt::Vertical, m_objectNamespaceOverviewPage);
     m_objectNamespaceOverviewLayout->addWidget(verticalSplitter, 1);
 
@@ -1279,6 +1288,13 @@ void KernelDock::initializeAtomTableTab()
     ks::ui::NormalizeToolbarRow(m_atomToolLayout);
     m_atomLayout->addLayout(m_atomToolLayout);
 
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；原子表读取为单次后台任务，显示忙碌滑块。
+    // 读取过程不检查停止标志，因此不提供取消；登记名与 KernelDock.Runtime.cpp 的 atomProgressKey() 保持一致。
+    ks::ui::InstallInlineProgressStrip(
+        m_atomPage,
+        QStringLiteral("kernel_atom_progress"),
+        m_atomLayout);
+
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_atomPage);
     m_atomLayout->addWidget(splitter, 1);
 
@@ -1374,6 +1390,13 @@ void KernelDock::initializeNtQueryTab()
     m_ntQueryToolLayout->addWidget(m_ntQueryStatusLabel, 1);
     ks::ui::NormalizeToolbarRow(m_ntQueryToolLayout);
     m_ntQueryLayout->addLayout(m_ntQueryToolLayout);
+
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；NtQuery 批量查询为单次后台任务，显示忙碌滑块。
+    // 查询过程不检查停止标志，因此不提供取消；登记名与 KernelDock.Runtime.cpp 的 ntQueryProgressKey() 保持一致。
+    ks::ui::InstallInlineProgressStrip(
+        m_ntQueryPage,
+        QStringLiteral("kernel_nt_query_progress"),
+        m_ntQueryLayout);
 
     QSplitter* splitter = new QSplitter(Qt::Vertical, m_ntQueryPage);
     m_ntQueryLayout->addWidget(splitter, 1);

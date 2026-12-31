@@ -8,6 +8,8 @@
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/ImmutableValueTable.h"
 #include "../UI/ThemeStatusRole.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressRun.h"
 #include "../theme.h"
 
 #include <QApplication>
@@ -832,6 +834,10 @@ namespace account_detail
             navigation->addWidget(viewGroups); navigation->addWidget(viewRights); navigation->addWidget(viewSessions); navigation->addStretch();
             ks::ui::NormalizeToolbarRow(navigation);
             layout->addLayout(navigation);
+            // 进度行：读取账户列表、所属组或更新账户状态超过约 400ms 时显示阶段与用时；
+            // 系统查询开始后无法中途停止，因此不提供取消按钮；默认隐藏不占位。
+            m_progress = new ks::ui::InlineProgressStrip(this);
+            layout->addWidget(m_progress);
             viewGroups->setEnabled(static_cast<bool>(m_navigate));
             viewRights->setEnabled(static_cast<bool>(m_navigate));
             viewSessions->setEnabled(static_cast<bool>(m_navigate));
@@ -886,8 +892,16 @@ namespace account_detail
             ++m_groupGeneration;
             invalidateLatestRows(this, "account_groups");
             if (!clearRows(m_groups)) return;
-            runLatestRows(this, "users", []() { return enumerateUsers(); }, [this, generation](const RowsResult& result)
+            // progressRun：本次账户列表读取的进度轮次；新一轮开始会顶替所属组查询的进度显示。
+            const quint64 progressRun = ks::ui::BeginInlineProgressRun(
+                m_progress,
+                QStringLiteral("account_users"),
+                QStringLiteral("正在读取本机账户"),
+                0);
+            runLatestRows(this, "users", []() { return enumerateUsers(); }, [this, generation, progressRun](const RowsResult& result)
             {
+                // 先结束本轮进度；轮次已被更新的查询取代时该调用不生效。
+                ks::ui::FinishInlineProgressRun(m_progress, progressRun);
                 if (generation != m_userGeneration) return;
                 if (!fillTable(m_table, result.rows, true)) return; if (!filterTable(m_table, m_search->text())) return; showResult(m_status, result);
             });
@@ -898,10 +912,25 @@ namespace account_detail
             const quint64 generation = ++m_groupGeneration;
             const int row = m_table->currentRow();
             if (!clearRows(m_groups)) return;
-            if (row < 0) { invalidateLatestRows(this, "account_groups"); return; }
-            const QString account = m_table->cell(row, 0).toString();
-            runLatestRows(this, "account_groups", [account]() { return accountGroups(account); }, [this, generation](const RowsResult& result)
+            if (row < 0)
             {
+                invalidateLatestRows(this, "account_groups");
+                // 作废的所属组查询不会再回调，在这里结束它的进度行。
+                ks::ui::FinishInlineProgressRun(m_progress, m_groupsRun);
+                return;
+            }
+            const QString account = m_table->cell(row, 0).toString();
+            // m_groupsRun：记录本次所属组查询的进度轮次，供取消选择时结束；progressRun 供回调核对。
+            m_groupsRun = ks::ui::BeginInlineProgressRun(
+                m_progress,
+                QStringLiteral("account_groups"),
+                QStringLiteral("正在读取所属组"),
+                0);
+            const quint64 progressRun = m_groupsRun;
+            runLatestRows(this, "account_groups", [account]() { return accountGroups(account); }, [this, generation, progressRun](const RowsResult& result)
+            {
+                // 先结束本轮进度；轮次已被更新的查询取代时该调用不生效。
+                ks::ui::FinishInlineProgressRun(m_progress, progressRun);
                 if (generation != m_groupGeneration) return;
                 if (!fillTable(m_groups, result.rows, false, true)) return; showResult(m_status, result);
             });
@@ -925,6 +954,12 @@ namespace account_detail
             invalidateLatestRows(this, "users");
             invalidateLatestRows(this, "account_groups");
             setEnabled(false);
+            // writeRun：本次启用/禁用账户的进度轮次；写入已提交后不可中途停止，不提供取消。
+            const quint64 writeRun = ks::ui::BeginInlineProgressRun(
+                m_progress,
+                QStringLiteral("account_write"),
+                QStringLiteral("正在更新账户状态"),
+                0);
             runRows(this, [account, sid, enabled]()
             {
                 RowsResult result;
@@ -938,8 +973,10 @@ namespace account_detail
                 if (!setLocalAccountEnabled(account, enabled, &result.error)) return result;
                 result = enumerateUsers();
                 return result;
-            }, [this](const RowsResult& result)
+            }, [this, writeRun](const RowsResult& result)
             {
+                // 写入与回读结束：先收起本轮进度行，再恢复页面。
+                ks::ui::FinishInlineProgressRun(m_progress, writeRun);
                 const QPointer<QWidget> enabledOwner(this);
                 setEnabled(true);
                 if (!enabledOwner) return;
@@ -951,6 +988,8 @@ namespace account_detail
         ValueTable* m_table = nullptr;
         ValueTable* m_groups = nullptr;
         QLabel* m_status = nullptr;
+        ks::ui::InlineProgressStrip* m_progress = nullptr; // m_progress：账户列表、所属组与账户状态更新共用的进度行。
+        quint64 m_groupsRun = 0; // m_groupsRun：最近一次所属组查询的进度轮次，取消选择时据此结束进度行。
         QString m_lastAccountKey;
         quint64 m_userGeneration = 0, m_groupGeneration = 0;
         bool m_loaded = false;
@@ -1039,6 +1078,9 @@ namespace account_detail
             auto* refresh = button(this, "privilege.workbench.groups.refresh", QStringLiteral("刷新用户组"));
             toolbar->addWidget(m_search, 1); toolbar->addWidget(refresh); layout->addLayout(toolbar);
             ks::ui::NormalizeToolbarRow(toolbar);
+            // 进度行：读取用户组、组成员或加入/移除成员超过约 400ms 时显示；系统调用无法中途停止，不提供取消。
+            m_progress = new ks::ui::InlineProgressStrip(this);
+            layout->addWidget(m_progress);
             m_groups = makeTable(this, {TableHeader(QStringLiteral("privilege.workbench.groups.group"), QStringLiteral("用户组")), QStringLiteral("SID"),
                 TableHeader(QStringLiteral("privilege.workbench.groups.description"), QStringLiteral("说明"))});
             // 逐页引导目标：本地用户组列表
@@ -1087,6 +1129,9 @@ namespace account_detail
             auto* query = button(this, "privilege.workbench.groups.lookup", QStringLiteral("查询所属组"));
             lookup->addWidget(m_account, 1); lookup->addWidget(query); layout->addLayout(lookup);
             ks::ui::NormalizeToolbarRow(lookup);
+            // 查询所属组的独立进度行：紧跟查询行，与上方用户组读取互不覆盖；递归查询无法中途停止。
+            m_lookupProgress = new ks::ui::InlineProgressStrip(this);
+            layout->addWidget(m_lookupProgress);
             m_memberships = makeTable(this, {TableHeader(QStringLiteral("privilege.workbench.groups.group"), QStringLiteral("用户组")), QStringLiteral("SID"),
                 TableHeader(QStringLiteral("privilege.workbench.groups.membership"), QStringLiteral("成员来源"))});
             layout->addWidget(m_memberships, 1);
@@ -1134,8 +1179,16 @@ namespace account_detail
             ++m_membersGeneration;
             invalidateLatestRows(this, "members");
             if (!clearRows(m_members)) return;
-            runLatestRows(this, "groups", []() { return enumerateGroups(); }, [this, generation](const RowsResult& result)
+            // progressRun：本次用户组读取的进度轮次；新一轮开始会顶替组成员查询的进度显示。
+            const quint64 progressRun = ks::ui::BeginInlineProgressRun(
+                m_progress,
+                QStringLiteral("groups_list"),
+                QStringLiteral("正在读取本地用户组"),
+                0);
+            runLatestRows(this, "groups", []() { return enumerateGroups(); }, [this, generation, progressRun](const RowsResult& result)
             {
+                // 先结束本轮进度；轮次已被更新的查询取代时该调用不生效。
+                ks::ui::FinishInlineProgressRun(m_progress, progressRun);
                 if (generation != m_groupsGeneration) return;
                 if (!fillTable(m_groups, result.rows)) return; if (!filterTable(m_groups, m_search->text())) return; showResult(m_status, result);
             });
@@ -1146,10 +1199,25 @@ namespace account_detail
             const quint64 generation = ++m_membersGeneration;
             if (!clearRows(m_members)) return;
             const int row = m_groups->currentRow();
-            if (row < 0) { invalidateLatestRows(this, "members"); return; }
-            const QString group = m_groups->cell(row, 0).toString();
-            runLatestRows(this, "members", [group]() { return enumerateMembers(group); }, [this, generation](const RowsResult& result)
+            if (row < 0)
             {
+                invalidateLatestRows(this, "members");
+                // 作废的组成员查询不会再回调，在这里结束它的进度行。
+                ks::ui::FinishInlineProgressRun(m_progress, m_membersRun);
+                return;
+            }
+            const QString group = m_groups->cell(row, 0).toString();
+            // m_membersRun：记录本次组成员查询的进度轮次，供取消选择时结束；progressRun 供回调核对。
+            m_membersRun = ks::ui::BeginInlineProgressRun(
+                m_progress,
+                QStringLiteral("groups_members"),
+                QStringLiteral("正在读取组成员"),
+                0);
+            const quint64 progressRun = m_membersRun;
+            runLatestRows(this, "members", [group]() { return enumerateMembers(group); }, [this, generation, progressRun](const RowsResult& result)
+            {
+                // 先结束本轮进度；轮次已被更新的查询取代时该调用不生效。
+                ks::ui::FinishInlineProgressRun(m_progress, progressRun);
                 if (generation != m_membersGeneration) return;
                 if (!fillTable(m_members, result.rows)) return; if (!filterTable(m_members, m_search->text())) return; showResult(m_status, result);
             });
@@ -1192,8 +1260,16 @@ namespace account_detail
             const quint64 generation = ++m_lookupGeneration;
             const QString account = m_account->text().trimmed();
             if (!clearRows(m_memberships)) return;
-            runLatestRows(this, "account_groups", [account]() { return accountGroups(account); }, [this, generation](const RowsResult& result)
+            // progressRun：本次“查询所属组”的进度轮次；递归查询域账户可能较慢。
+            const quint64 progressRun = ks::ui::BeginInlineProgressRun(
+                m_lookupProgress,
+                QStringLiteral("groups_lookup"),
+                QStringLiteral("正在查询账户所属组"),
+                0);
+            runLatestRows(this, "account_groups", [account]() { return accountGroups(account); }, [this, generation, progressRun](const RowsResult& result)
             {
+                // 先结束本轮进度；轮次已被更新的查询取代时该调用不生效。
+                ks::ui::FinishInlineProgressRun(m_lookupProgress, progressRun);
                 if (generation != m_lookupGeneration) return;
                 if (!fillTable(m_memberships, result.rows, false, true)) return; showResult(m_status, result);
             });
@@ -1218,6 +1294,12 @@ namespace account_detail
             invalidateLatestRows(this, "members");
             invalidateLatestRows(this, "groups");
             setEnabled(false);
+            // resolveRun：解析成员身份阶段的进度轮次，确认框弹出前结束。
+            const quint64 resolveRun = ks::ui::BeginInlineProgressRun(
+                m_progress,
+                QStringLiteral("groups_resolve"),
+                QStringLiteral("正在解析成员身份"),
+                0);
             runRows(this, [member]()
             {
                 const SidResult sid = resolveSid(member);
@@ -1225,8 +1307,10 @@ namespace account_detail
                 result.error = sid.error;
                 if (result.error.isEmpty()) result.rows.push_back({accountName(sid.sid()), sidText(sid.sid()), {}, {}, false});
                 return result;
-            }, [this, group, groupSid, add](const RowsResult& resolved)
+            }, [this, group, groupSid, add, resolveRun](const RowsResult& resolved)
             {
+                // 解析结束：先收起进度行，避免确认框期间仍在计时。
+                ks::ui::FinishInlineProgressRun(m_progress, resolveRun);
                 const QPointer<QWidget> enabledOwner(this);
                 setEnabled(true);
                 if (!enabledOwner) return;
@@ -1241,6 +1325,12 @@ namespace account_detail
                 if (!pageGuard) return;
                 const QString sidString = memberRow.sid;
                 setEnabled(false);
+                // writeRun：加入/移除成员并回读的进度轮次；写入提交后不可中途停止，不提供取消。
+                const quint64 writeRun = ks::ui::BeginInlineProgressRun(
+                    m_progress,
+                    QStringLiteral("groups_write"),
+                    QStringLiteral("正在更新组成员"),
+                    0);
                 runRows(this, [group, groupSid, sidString, add]()
                 {
                     RowsResult result;
@@ -1264,8 +1354,10 @@ namespace account_detail
                             result.error = privilegeWorkerText("privilege.workbench.groups.readback_mismatch", QStringLiteral("变更已提交，但回读状态与请求不一致，请刷新检查。"));
                     }
                     return result;
-                }, [this, group](const RowsResult& result)
+                }, [this, group, writeRun](const RowsResult& result)
                 {
+                    // 写入与回读结束：先收起本轮进度行，再恢复页面。
+                    ks::ui::FinishInlineProgressRun(m_progress, writeRun);
                     const QPointer<QWidget> enabledOwner(this);
                 setEnabled(true);
                 if (!enabledOwner) return;
@@ -1281,6 +1373,9 @@ namespace account_detail
         QComboBox* m_member = nullptr; // 待加入成员：可选本机用户/常用内置身份，也可手输账户名或 SID。
         ValueTable *m_groups = nullptr, *m_members = nullptr, *m_memberships = nullptr;
         QLabel* m_status = nullptr;
+        ks::ui::InlineProgressStrip* m_progress = nullptr; // m_progress：用户组、组成员与成员变更共用的进度行，位于顶部工具行下方。
+        ks::ui::InlineProgressStrip* m_lookupProgress = nullptr; // m_lookupProgress：“查询所属组”专用进度行，紧跟查询行。
+        quint64 m_membersRun = 0; // m_membersRun：最近一次组成员查询的进度轮次，取消选择时据此结束进度行。
         QString m_lastGroupKey;
         quint64 m_groupsGeneration = 0, m_membersGeneration = 0, m_lookupGeneration = 0;
         bool m_loaded = false;

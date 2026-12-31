@@ -5,6 +5,8 @@
 
 #include "DumpMemoryView.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"     // 读取转储内存时的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在视图名下，不扩充头文件成员。
 #include "../UI/PrimaryPageStyle.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/ToolbarMetrics.h"
@@ -397,6 +399,20 @@ DumpMemoryView::DumpMemoryView(QWidget* parent)
     ks::ui::NormalizeToolbarRow(toolbarLayout);
     rootLayout->addLayout(toolbarLayout);
 
+    // 读取进度行：紧跟地址工具行。内核转储需要逐级换算页表，读取可能较慢；约 400ms 后才出现。
+    // 停止按钮取消本次读取，已显示的内存内容保持不变（与编辑地址时自动取消一致）。
+    if (ks::ui::InlineProgressStrip* const readStrip =
+            ks::ui::InstallInlineProgressStrip(this, QStringLiteral("dump_memory_read_progress"), rootLayout))
+    {
+        readStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止读取，保留当前显示的内存")));
+        readStrip->setCancelHandler([this]() {
+            if (m_readOperation->isInFlight())
+            {
+                m_readOperation->cancel();
+            }
+        });
+    }
+
     // 普通映射说明使用共享值模型；隐藏时保留完整文档，复制/导出不依赖已显示行。
     m_messageView = new ks::ui::StructuredFieldView(this);
     m_messageView->setValueModelProjection();
@@ -643,7 +659,8 @@ void DumpMemoryView::submitRead(const std::uint64_t address, const bool chooseIn
     refreshDiagnostic();
     const DumpMemoryReadRequest request{ m_source, m_sourceGeneration, address,
         selectedReadBytes(), chooseInitialAddress };
-    m_readOperation->submit<DumpMemoryReadRequest, DumpMemoryReadResult>(request,
+    // readTicket：本次读取的请求代次；受理后才显示进度行。
+    const std::uint64_t readTicket = m_readOperation->submit<DumpMemoryReadRequest, DumpMemoryReadResult>(request,
         [](const DumpMemoryReadRequest& value, const ks::ui::AsyncOperationToken& token) {
             return readDumpMemory(value, token);
         },
@@ -657,6 +674,15 @@ void DumpMemoryView::submitRead(const std::uint64_t address, const bool chooseIn
             m_memoryEditor->clear();
             refreshDiagnostic();
         });
+    // 读取进度行：单次读取没有可报告的计数，显示忙碌滑块；读取槽释放后由 updateReadControls 收起。
+    if (readTicket != 0 && m_readOperation->isInFlight())
+    {
+        if (ks::ui::InlineProgressStrip* const strip =
+                ks::ui::FindInlineProgressStrip(this, QStringLiteral("dump_memory_read_progress")))
+        {
+            strip->start(QStringLiteral("正在读取转储内存"), 0);
+        }
+    }
 }
 
 void DumpMemoryView::finishRead(const DumpMemoryReadResult& result)
@@ -698,6 +724,15 @@ void DumpMemoryView::updateReadControls()
     m_previousButton->setEnabled(ready);
     m_nextButton->setEnabled(ready);
     m_readSizeCombo->setEnabled(ready);
+    // 读取槽已释放（完成、失败或取消）：读取进度行收起。
+    if (ready)
+    {
+        if (ks::ui::InlineProgressStrip* const strip =
+                ks::ui::FindInlineProgressStrip(this, QStringLiteral("dump_memory_read_progress")))
+        {
+            strip->finish();
+        }
+    }
     if (ready && m_viewState == ViewState::Reading)
     {
         m_viewState = m_lastRead ? ViewState::ReadResult : ViewState::Idle;

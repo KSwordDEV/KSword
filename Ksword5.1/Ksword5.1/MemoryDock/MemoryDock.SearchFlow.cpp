@@ -1,6 +1,8 @@
 #include "MemoryDock.Internal.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/InlineProgressStrip.h"     // 首次/再次扫描的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 按登记名取回 UiBuild 安装的进度行。
 
 #include <memory>
 
@@ -11,6 +13,29 @@ using namespace ksword::memory_dock_internal;
 // MemoryDock.SearchFlow.cpp
 // 作用：承载首次/再次扫描流程与后台扫描执行逻辑。
 // ============================================================
+
+namespace
+{
+    // searchScanStrip 作用：取回内存搜索页的扫描进度行。
+    // 调用方式：开始、更新或结束扫描时调用，只能在界面线程使用。
+    // 传入：owner 为 MemoryDock（进度行登记在它名下）。
+    // 传出：进度行；页面尚未构建或已销毁时返回 nullptr，调用方必须判空。
+    ks::ui::InlineProgressStrip* searchScanStrip(const QObject* owner)
+    {
+        return ks::ui::FindInlineProgressStrip(owner, memorySearchScanProgressKey());
+    }
+
+    // finishSearchScanStrip 作用：结束扫描进度行；进度行不存在时什么也不做，可以重复调用。
+    // 调用方式：扫描完成、失败、取消或被重置时调用。
+    // 传入：owner 为 MemoryDock。
+    void finishSearchScanStrip(const QObject* owner)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = searchScanStrip(owner))
+        {
+            strip->finish();
+        }
+    }
+}
 
 struct MemoryDock::FirstScanPreparation {
     ParsedSearchPattern pattern;
@@ -33,7 +58,11 @@ void MemoryDock::startFirstScan()
     const QPointer<MemoryDock> owner(this);
     for (auto* button : {m_firstScanButton, m_nextScanButton, m_resetScanButton}) { if (button) { button->setEnabled(false); } if (!owner) { return; } }
     m_cancelScanButton->setEnabled(true); if (!owner) { return; }
-    m_scanProgressBar->setValue(0); if (!owner) { return; }
+    // 页内进度行：区域快照与筛选阶段没有总量，先显示忙碌滑块；进入扫描后改为按区域计数。
+    if (ks::ui::InlineProgressStrip* const strip = searchScanStrip(this))
+    {
+        strip->start(QStringLiteral("正在准备扫描区域"));
+    }
     m_scanStatusLabel->setText(ks::i18n::packedSourceText(QStringLiteral("Preparing scan regions..."))); if (!owner) { return; }
     m_coreProjectionPoll->start(); requestFirstScanRegions();
 }
@@ -55,6 +84,8 @@ void MemoryDock::acceptFirstScanRegionSnapshot(const std::shared_ptr<const std::
 
 void MemoryDock::finishFirstScanPreparation(const QString& error, const bool cancelled)
 {
+    // 准备失败、取消或后台扫描报错都从这里收尾：先收起扫描进度行。
+    finishSearchScanStrip(this);
     m_firstScanPreparation.reset(); m_scanInProgress.store(false); m_scanCancelRequested.store(false);
     const QPointer<MemoryDock> owner(this);
     for (auto* button : {m_firstScanButton, m_resetScanButton}) { if (button) { button->setEnabled(true); } if (!owner) { return; } }
@@ -82,6 +113,12 @@ void MemoryDock::pollFirstScanPreparation()
     rebuildSearchResultTable(); if (!owner) { return; }
     if (preparation->options.generation != m_processAttachmentGeneration.load() || preparation->options.pid != m_attachedPid || m_scanCancelRequested.load()) { finishFirstScanPreparation({}, true); return; }
     m_scanStatusLabel->setText(QString("扫描中：区域=%1，线程=%2").arg(preparation->filtered.size()).arg(preparation->options.threads)); if (!owner) { return; }
+    // 区域筛选完成：进度行切换到扫描阶段，总量为待扫描区域数，已完成数由轮询更新。
+    if (ks::ui::InlineProgressStrip* const strip = searchScanStrip(this))
+    {
+        strip->setStage(QStringLiteral("正在扫描内存区域"));
+        strip->setProgress(0, static_cast<qint64>(preparation->filtered.size()));
+    }
     scanMemoryRegionsInBackground(std::move(preparation->filtered), preparation->pattern, preparation->options);
 }
 
@@ -361,7 +398,11 @@ void MemoryDock::startNextScan()
     m_resetScanButton->setEnabled(false);
     m_cancelScanButton->setEnabled(true);
 
-    m_scanProgressBar->setValue(0);
+    // 页内进度行：再次扫描逐条复查上一轮命中，总量即上一轮结果条数。
+    if (ks::ui::InlineProgressStrip* const strip = searchScanStrip(this))
+    {
+        strip->start(QStringLiteral("正在比对上次结果"), static_cast<qint64>(totalCount));
+    }
     m_scanStatusLabel->setText(QString("再次扫描中：总计 %1 条").arg(totalCount));
 
     // 在线程启动前登记物理任务，关闭/分离只发出取消，资源保持到 worker 完成。
@@ -403,6 +444,8 @@ void MemoryDock::startNextScan()
                 selfGuard->m_firstScanButton->setEnabled(true);
                 selfGuard->m_resetScanButton->setEnabled(true);
                 selfGuard->m_cancelScanButton->setEnabled(false);
+                // 再次扫描结束（完成或取消）：收起扫描进度行。
+                finishSearchScanStrip(selfGuard.data());
 
                 if (!effectiveCancelled)
                 {
@@ -648,8 +691,7 @@ void MemoryDock::resetScanState()
     rebuildSearchResultTable();
 
     if (!m_searchResultTable) { return; }
-    // 恢复按钮状态，并把进度条与状态文本还原到“就绪”。
-    m_scanProgressBar->setValue(0);
+    // 恢复按钮状态，并把状态文本还原到“就绪”；进度行已由 cancelMemoryScanTasks 收起。
     m_scanStatusLabel->setText("已重置，等待首次扫描。");
     m_firstScanButton->setEnabled(true);
     m_nextScanButton->setEnabled(false);
@@ -666,6 +708,11 @@ void MemoryDock::cancelCurrentScan()
         m_scanCancelRequested.store(true);
         if (m_scanTaskState) { m_scanTaskState->cancelRequested.store(true); }
         if (m_scanStatusLabel) { m_scanStatusLabel->setText("正在请求取消扫描..."); }
+        // 进度行保持显示到工作线程真正退出，阶段文字改为“正在停止”。
+        if (ks::ui::InlineProgressStrip* const strip = searchScanStrip(this))
+        {
+            strip->setStage(QStringLiteral("正在停止"));
+        }
         kLogEvent cancelScanEvent;
         warn << cancelScanEvent
             << "[MemoryDock] cancelCurrentScan: 已设置取消标志。"
@@ -679,6 +726,8 @@ void MemoryDock::cancelMemoryScanTasks()
     if (m_scanTaskState) { m_scanTaskState->cancelRequested.store(true); }
     m_scanTaskState = std::make_shared<MemoryScanTaskState>();
     m_scanCompletion = {}; m_scanInProgress.store(false); m_scanCancelRequested.store(true);
+    // 旧任务的收尾回调已被丢弃，进度行在这里直接收起（重置、分离进程与关闭页面都走这里）。
+    finishSearchScanStrip(this);
     if (m_firstScanButton) { m_firstScanButton->setEnabled(true); }
     if (m_nextScanButton) { m_nextScanButton->setEnabled(!m_searchResultCache->empty()); }
     if (m_resetScanButton) { m_resetScanButton->setEnabled(true); }
@@ -696,8 +745,12 @@ void MemoryDock::pollMemoryScanTask()
     const int progress = task->progressPercent.load();
     if (progress >= 0 && progress != m_scanLastProgress) {
         m_scanLastProgress = progress;
-        const QPointer<MemoryDock> owner(this);
-        m_scanProgressBar->setValue(progress); if (!owner) { return; }
+        // 进度行按真实已完成数/总数更新：首次扫描为区域数，再次扫描为条目数。
+        if (ks::ui::InlineProgressStrip* const strip = searchScanStrip(this))
+        {
+            strip->setProgress(static_cast<qint64>(task->progressDone.load()),
+                static_cast<qint64>(task->progressTotal.load()));
+        }
         m_scanStatusLabel->setText((task->next ? QString("再次扫描中：%1 / %2 条") : QString("扫描中：%1 / %2 区域")).arg(task->progressDone.load()).arg(task->progressTotal.load()));
     }
 }
@@ -825,6 +878,8 @@ void MemoryDock::scanMemoryRegionsInBackground(
                 selfGuard->m_firstScanButton->setEnabled(true);
                 selfGuard->m_resetScanButton->setEnabled(true);
                 selfGuard->m_cancelScanButton->setEnabled(false);
+                // 首次扫描结束（完成或取消）：收起扫描进度行。
+                finishSearchScanStrip(selfGuard.data());
 
                 if (effectiveCancelled)
                 {
@@ -843,7 +898,6 @@ void MemoryDock::scanMemoryRegionsInBackground(
                     return;
                 }
 
-                selfGuard->m_scanProgressBar->setValue(100);
                 selfGuard->m_searchResultCache = resultsSnapshot;
                 selfGuard->rebuildSearchResultTable();
                 QString finishText = finishedMessage.arg(scanBackendName)

@@ -4,6 +4,8 @@
 #include "../UI/TableContextMenu.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/InlineProgressRun.h" // ks::ui::EnsureInlineProgressSlot：状态文字下方的反查进度行与轮次管理
+#include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：共享页内进度行
 
 // ============================================================
 // FileMappedProcessWindow.cpp
@@ -406,13 +408,33 @@ void FileMappedProcessWindow::requestRefresh(const bool forceRefresh)
     {
         m_refreshProgressPid = kPro.addReusable(this, "文件映射", "准备 R0 Section 反查");
     }
-    kPro.set(m_refreshProgressPid, "后台查询文件映射进程", 0, 20.0f);
+    // 卡片不再显示固定的假百分比：总量以页内进度行的“已查询/目标数”为准，卡片保持忙碌状态。
+    kPro.set(m_refreshProgressPid, "后台查询文件映射进程", 0, kProgress::kIndeterminateProgress);
 
     const std::vector<QString> targetPathsSnapshot = m_targetPaths;
     const int progressPid = m_refreshProgressPid;
+    // refreshStrip / refreshRun：状态文字下方的共享页内进度行与本轮轮次号，按目标文件数显示进度；
+    // 每个目标是一次驱动查询，不提供取消。
+    const QPointer<ks::ui::InlineProgressStrip> refreshStrip(
+        ks::ui::EnsureInlineProgressSlot(this, m_rootLayout, m_statusLabel, "file_mapped_process_refresh"));
+    const quint64 refreshRun = ks::ui::BeginInlineProgressRun(refreshStrip.data(), QStringLiteral("file_mapped_refresh"),
+        QStringLiteral("正在查询文件映射进程"), static_cast<qint64>(targetPathsSnapshot.size()));
     QPointer<FileMappedProcessWindow> guardThis(this);
-    auto* refreshTask = QRunnable::create([guardThis, currentTicket, targetPathsSnapshot, progressPid]()
+    auto* refreshTask = QRunnable::create([guardThis, currentTicket, targetPathsSnapshot, progressPid, refreshStrip, refreshRun]()
         {
+            // reportTargetDone：每处理完一个目标文件，把已完成数投递回 UI 线程写入本轮进度行。
+            std::size_t finishedTargets = 0;
+            const auto reportTargetDone = [refreshStrip, refreshRun, &finishedTargets, totalTargets = targetPathsSnapshot.size()]()
+            {
+                ++finishedTargets;
+                QMetaObject::invokeMethod(qApp, [refreshStrip, refreshRun, doneCount = finishedTargets, totalTargets]()
+                    {
+                        if (!refreshStrip.isNull() && ks::ui::IsInlineProgressRunCurrent(refreshStrip.data(), refreshRun))
+                        {
+                            refreshStrip->setProgress(static_cast<qint64>(doneCount), static_cast<qint64>(totalTargets));
+                        }
+                    }, Qt::QueuedConnection);
+            };
             const auto beginTime = std::chrono::steady_clock::now();
             RefreshResult refreshResult{};
             QStringList diagnosticLines;
@@ -422,6 +444,16 @@ void FileMappedProcessWindow::requestRefresh(const bool forceRefresh)
 
             for (const QString& targetPath : targetPathsSnapshot)
             {
+                // TargetDoneReporter：离开本次循环（含 continue 跳过的目标）时报告一次已完成数。
+                struct TargetDoneReporter
+                {
+                    const decltype(reportTargetDone)& report; // report：上面的进度投递函数。
+                    ~TargetDoneReporter()
+                    {
+                        report();
+                    }
+                } targetDoneReporter{ reportTargetDone };
+
                 QFileInfo fileInfo(targetPath);
                 if (!fileInfo.exists() || !fileInfo.isFile())
                 {
@@ -486,7 +518,8 @@ void FileMappedProcessWindow::requestRefresh(const bool forceRefresh)
 
                 if (progressPid > 0)
                 {
-                    kPro.set(progressPid, "正在合并文件映射进程结果", 0, 70.0f);
+                    // 不再写固定的假百分比，卡片保持忙碌状态，真实进度见页内进度行。
+                    kPro.set(progressPid, "正在合并文件映射进程结果", 0, kProgress::kIndeterminateProgress);
                 }
             }
 
@@ -532,8 +565,13 @@ void FileMappedProcessWindow::requestRefresh(const bool forceRefresh)
             refreshResult.displayRows = display;
             const auto snapshot = std::shared_ptr<RefreshResult>(new RefreshResult(std::move(refreshResult)), [](RefreshResult* value)
                 { QThreadPool::globalInstance()->start(QRunnable::create([value]() { delete value; })); });
-            QMetaObject::invokeMethod(qApp, [guardThis, currentTicket, snapshot]()
+            QMetaObject::invokeMethod(qApp, [guardThis, currentTicket, snapshot, refreshStrip, refreshRun]()
                 {
+                    // 反查已结束：收起本轮进度行（新一轮已开始时不受影响）。
+                    if (!refreshStrip.isNull())
+                    {
+                        ks::ui::FinishInlineProgressRun(refreshStrip.data(), refreshRun);
+                    }
                     if (guardThis) guardThis->applyRefreshResult(currentTicket, snapshot);
                 }, Qt::QueuedConnection);
         });

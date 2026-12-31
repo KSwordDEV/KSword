@@ -2,6 +2,8 @@
 
 #include <QSignalBlocker>
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressRun.h"
 #include "../UI/EnumValueCombo.h"
 #include "../UI/NumericValueEdit.h"
 #include "../Internationalization/LanguageManager.h"
@@ -512,6 +514,8 @@ void ServiceDock::reconcileConfigReceipt()
     if (m_configPendingReceipt && !m_configOperation->isInFlight())
     {
         m_configPendingReceipt = false;
+        // 配置事务未返回有效回执：按所有者收起写配置进度行（其它服务动作正在显示时不受影响）。
+        ks::ui::FinishInlineProgressOwner(serviceActionProgressStrip(this), QStringLiteral("service_config"));
         if (m_summaryLabel) m_summaryLabel->setText(ks::i18n::sourceText(QStringLiteral("服务配置未返回有效回执，请重载以核实当前配置；不会自动重试写入。")));
     }
     updateConfigUiState();
@@ -528,10 +532,18 @@ bool ServiceDock::submitConfigWrite(ConfigWriteRequest request)
     const int progressPid = request.progressPid;
     const QString finishedText = ks::i18n::sourceText(QStringLiteral("服务配置写入及回读已结束"));
     m_configPendingReceipt = true;
+    // configRun：写入服务配置并回读的进度轮次；事务提交后不可撤回，不提供取消。
+    const quint64 configRun = ks::ui::BeginInlineProgressRun(
+        serviceActionProgressStrip(this),
+        QStringLiteral("service_config"),
+        QStringLiteral("正在写入服务配置"),
+        0);
     const auto ticket = m_configOperation->submitTransaction<ConfigWriteRequest, ConfigWriteResult>(std::move(request),
         [](const ConfigWriteRequest& input) { return executeConfigWrite(input); },
-        [this, kind, revision, serviceName, failureText, progressPid](const ConfigWriteResult& result, std::uint64_t) {
+        [this, kind, revision, serviceName, failureText, progressPid, configRun](const ConfigWriteResult& result, std::uint64_t) {
             m_configPendingReceipt = false;
+            // 写入与回读已返回：先结束本轮进度行，再应用结果与提示。
+            ks::ui::FinishInlineProgressRun(serviceActionProgressStrip(this), configRun);
             const QPointer<ServiceDock> guarded(this);
             const bool sameSelection = serviceName.compare(selectedServiceName(), Qt::CaseInsensitive) == 0;
             const bool applyOwnDetail = sameSelection && revision == m_detailRevision;
@@ -583,8 +595,10 @@ bool ServiceDock::submitConfigWrite(ConfigWriteRequest request)
             }
             return true;
         },
-        [this, progressPid](std::exception_ptr) {
+        [this, progressPid, configRun](std::exception_ptr) {
             m_configPendingReceipt = false;
+            // 事务异常：先结束本轮进度行。
+            ks::ui::FinishInlineProgressRun(serviceActionProgressStrip(this), configRun);
             updateConfigUiState();
             if (progressPid) kPro.finish(progressPid, kProgressState::Failure, "配置结果未知");
             if (m_summaryLabel) m_summaryLabel->setText(ks::i18n::sourceText(QStringLiteral("服务配置未返回有效回执，请重载以核实当前配置；不会自动重试写入。")));
@@ -595,6 +609,8 @@ bool ServiceDock::submitConfigWrite(ConfigWriteRequest request)
     if (!ticket)
     {
         m_configPendingReceipt = false;
+        // 事务未被受理：收起刚开始的进度行。
+        ks::ui::FinishInlineProgressRun(serviceActionProgressStrip(this), configRun);
         updateConfigUiState();
         if (m_summaryLabel) m_summaryLabel->setText(ks::i18n::sourceText(QStringLiteral("宿主正在关闭或已有配置事务，服务配置未提交。")));
         return false;

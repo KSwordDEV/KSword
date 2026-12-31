@@ -15,6 +15,8 @@
 
 #include "ContextMenuCleanerTab.h"
 #include "../../UI/AsyncOperation.h"
+#include "../../UI/InlineProgressStrip.h"
+#include "../../UI/InlineProgressRun.h"
 #include "../../UI/RetainedCleanupJob.h"
 #include <QTimer>
 #include <exception>
@@ -282,7 +284,9 @@ void ContextMenuCleanerTab::startLatencyMeasurement()
     if(!m_latencyPulseTimer)
     {m_latencyPulseTimer=new QTimer(this);m_latencyPulseTimer->setInterval(80);connect(m_latencyPulseTimer,&QTimer::timeout,this,[this]{pollLatencyProgress();});}
     m_latencyPulseTimer->start();
-    submitShellTransaction([area,items,truncatedCount,entryCount,explorerPid,session,cleanup]{
+    // 进度行阶段：先备份并测基准，逐条阶段由 pollLatencyProgress 切换文字并显示百分比；
+    // 停止沿用工具栏上的“停止测量”按钮，进度行不再重复放一个取消按钮。
+    submitShellTransaction(QStringLiteral("正在测量菜单耗时"),[area,items,truncatedCount,entryCount,explorerPid,session,cleanup]{
         return runLatencyMeasurement(area,items,truncatedCount,entryCount,explorerPid,session,cleanup);
     },[this,area](const ShellTransactionResult& result){
         // Rejection never ran the worker guard; release that unused reservation once.
@@ -313,6 +317,17 @@ void ContextMenuCleanerTab::pollLatencyProgress()
     if(m_latencyRunning.load()&&widgetsForArea(m_latencyArea)->refreshGeneration==m_latencySnapshotGeneration)
         for(const auto& value:singles)applySingleLatencyResult(m_latencyArea,value.first,value.second);
     if(m_latencyProgressPid>0&&!text.isEmpty())kPro.set(m_latencyProgressPid,text.toStdString(),0,progress);
+    // 页面进度行：测量事务仍在进行且后台已进入逐条阶段时，切换阶段文字并按千分比显示真实进度。
+    // progress 是“已开始条目 / 计划条目”的比例，基准阶段没有进度文字时保持忙碌滑块。
+    if(m_latencyRunning.load()&&!text.isEmpty()
+        &&ks::ui::InlineProgressRunOwner(m_shellProgressStrip)==QStringLiteral("shell_transaction"))
+    {
+        // progressPermille：逐条测量的千分比进度，限制在 0..1000。
+        const qint64 progressPermille=std::clamp<qint64>(static_cast<qint64>(progress*1000.0f+0.5f),0,1000);
+        m_shellProgressStrip->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+        m_shellProgressStrip->setStage(QStringLiteral("正在逐条测量菜单项"));
+        m_shellProgressStrip->setProgress(progressPermille,1000);
+    }
     if(m_latencyCleanup&&m_latencyCleanup->hasFailed()&&m_latencyStatusLabel&&!text.isEmpty())m_latencyStatusLabel->setText(text);
     setLatencyUiRunning(m_latencyRunning.load());
     if(!m_latencyRunning.load()&&m_latencyCleanup&&m_latencyCleanup->isComplete())

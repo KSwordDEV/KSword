@@ -10,6 +10,8 @@
 #include "../UI/KernelAddressMenuActions.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/InlineProgressStrip.h" // 页内进度行：刷新时在查询头第二行按阶段显示。
+#include "KernelScanProgress.h"        // 页内进度代次与工作线程侧节流投递。
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -365,9 +367,15 @@ void KernelPlatformAuditTab::initializeUi()
     resultLayout->setSpacing(0);
     rootLayout->addWidget(resultGroup, 1);
     auto* queryHeader = new QWidget(resultGroup);
-    auto* toolbar = new QHBoxLayout(queryHeader);
-    toolbar->setContentsMargins(8, 4, 8, 4);
+    // headerLayout：查询头纵向两行——工具行在上，刷新进度行在下；进度行隐藏时不占位，外边距沿用原工具行。
+    auto* headerLayout = new QVBoxLayout(queryHeader);
+    headerLayout->setContentsMargins(8, 4, 8, 4);
+    headerLayout->setSpacing(4);
+    // toolbar：原工具行，改为嵌入查询头的子布局，控件与顺序不变。
+    auto* toolbar = new QHBoxLayout();
+    toolbar->setContentsMargins(0, 0, 0, 0);
     toolbar->setSpacing(0);
+    headerLayout->addLayout(toolbar);
     m_refreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QString(), this);
     // 逐页引导目标：HAL/WDF 刷新按钮（两页同名，引导只取当前可见的那一个）。
     m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_platform_refresh"));
@@ -401,6 +409,12 @@ void KernelPlatformAuditTab::initializeUi()
     toolbar->addWidget(m_filterEdit, 1);
     toolbar->addWidget(m_statusLabel);
     ks::ui::NormalizeToolbarRow(toolbar);
+
+    // 刷新进度行：留在查询头内部、与工具行同底色，结果页签仍与查询头连成一组；默认隐藏不占位。
+    // 按“读取审计快照 →（WDF）比对磁盘基线 → 读取模块厂商信息”推进，最后一段按模块计数。
+    // R0 查询中途无法停止，因此不提供取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(queryHeader);
+    headerLayout->addWidget(m_progressStrip);
     resultLayout->addWidget(queryHeader);
 
     m_innerTabs = new QTabWidget(this);
@@ -663,12 +677,37 @@ void KernelPlatformAuditTab::refreshAsync()
             m_refreshButton->setEnabled(true);
             return;
         }
-        m_refreshThread = std::thread([this, scope]()
+
+        // 页内进度：HAL 页两阶段（审计快照、模块厂商信息），WDF 页多一个“比对磁盘基线”阶段；
+        // 最后一段逐个模块读取版本资源，按已处理条目数 / 条目总数显示。
+        // wdfMode：本页是否为 WDF 模式，决定阶段总数与阶段序号。
+        const bool wdfMode = m_mode == Mode::Wdf;
+        // progressStageCount：本轮阶段总数。
+        const int progressStageCount = wdfMode ? 3 : 2;
+        // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+        const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+            m_progressStrip,
+            QStringLiteral("正在读取平台审计快照"),
+            0);
+        // progressRelay：工作线程侧节流投递器，按值移入工作线程，只携带进度行的弱指针。
+        ksword::kernel_progress::ThrottledProgressRelay progressRelay(
+            m_progressStrip,
+            progressGeneration,
+            progressStageCount);
+
+        m_refreshThread = std::thread([this, scope, wdfMode, progressRelay, progressGeneration]() mutable
         {
+            // 第 1 阶段：一次 R0 查询读取全部审计范围，期间没有可报告的计数。
+            progressRelay.report(0, 0, QStringLiteral("正在读取平台审计快照"), 0);
             ksword::ark::DriverClient client;
             auto result = client.queryPlatformAudit(scope);
             if (result.io.ok)
             {
+                // 第 2 阶段（仅 WDF 页）：按磁盘映像重建函数表基线，涉及磁盘读取。
+                if (wdfMode)
+                {
+                    progressRelay.report(0, 0, QStringLiteral("正在比对磁盘基线"), 1);
+                }
                 enrichWdfFunctionBaselines(result);
             }
 
@@ -682,8 +721,18 @@ void KernelPlatformAuditTab::refreshAsync()
             // 中文说明：CompanyName 解析要真实打开 \SystemRoot\System32\drivers\*.sys
             // 并解析版本资源节，属于同步磁盘 I/O，必须留在 worker 线程；结果写进程级
             // 缓存后，populatePage 跨 Page、跨刷新都只做查表。
+            // 最后阶段：按条目逐个解析模块厂商信息，进度按已处理条目数 / 条目总数显示（命中缓存的条目也计入）。
+            // vendorStageIndex：本阶段序号（HAL 页为 1，WDF 页为 2）。
+            const int vendorStageIndex = wdfMode ? 2 : 1;
+            // vendorTotal：本阶段总量，即返回的审计条目数。
+            const qint64 vendorTotal = static_cast<qint64>(result.entries.size());
+            // vendorDone：本阶段已处理的条目数。
+            qint64 vendorDone = 0;
+            progressRelay.report(0, vendorTotal, QStringLiteral("正在读取模块厂商信息"), vendorStageIndex);
             for (const KSWORD_ARK_PLATFORM_AUDIT_ENTRY& entry : result.entries)
             {
+                ++vendorDone;
+                progressRelay.report(vendorDone, vendorTotal, QStringLiteral("正在读取模块厂商信息"), vendorStageIndex);
                 const QString modulePath =
                     fixedWide(entry.modulePath, KSWORD_ARK_PLATFORM_MODULE_PATH_CHARS);
                 QString cachedCompanyName;
@@ -701,7 +750,7 @@ void KernelPlatformAuditTab::refreshAsync()
                 }
                 const bool posted = QMetaObject::invokeMethod(
                     this,
-                    [this, result = std::move(result)]() mutable
+                    [this, progressGeneration, result = std::move(result)]() mutable
                     {
                         {
                             const std::lock_guard guiLock(m_refreshMutex);
@@ -710,6 +759,8 @@ void KernelPlatformAuditTab::refreshAsync()
                                 return;
                             }
                         }
+                        // 结果（成功或失败）已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+                        ksword::kernel_progress::finishStripRun(m_progressStrip, progressGeneration);
                         applyResult(std::move(result));
                     },
                     Qt::QueuedConnection);

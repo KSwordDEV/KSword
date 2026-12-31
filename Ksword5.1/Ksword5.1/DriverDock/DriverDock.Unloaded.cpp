@@ -8,6 +8,7 @@
 #include "../UI/DetailDialogChrome.h"
 #include "../UI/UI_All.h"
 #include "DriverDock.Internal.h"
+#include "DriverDock.ProgressStrip.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableFreezeSupport.h"
 #include "../UI/VisibleTableWidget.h"
@@ -581,8 +582,17 @@ void DriverDock::refreshUnloadedDriversAsync()
                 .arg(KswordTheme::PrimaryBlueHex));
     }
 
+    // 已卸载驱动页操作进度行：单次 R0 查询，总数未知，只显示忙碌状态与用时；
+    // 切换来源会开始新一轮，旧来源迟到的收尾不会关掉新一轮的进度行。
+    const DriverPageTask queryProgress = beginDriverPageTask(
+        this,
+        kDriverUnloadedTaskProgressKey,
+        m_unloadedPiddbCountLabel,
+        QStringLiteral("driver_unloaded_query"),
+        QStringLiteral("正在读取已卸载驱动"));
+
     QPointer<DriverDock> guardThis(this);
-    QRunnable* task = QRunnable::create([guardThis, ticket, source]() {
+    QRunnable* task = QRunnable::create([guardThis, ticket, source, queryProgress]() {
         const ksword::ark::DriverClient client;
         ksword::ark::UnloadedDriverQueryResult result =
             client.queryUnloadedDrivers(
@@ -599,7 +609,9 @@ void DriverDock::refreshUnloadedDriversAsync()
         }
         QMetaObject::invokeMethod(
             application,
-            [guardThis, ticket, result = std::move(result)]() mutable {
+            [guardThis, ticket, queryProgress, result = std::move(result)]() mutable {
+                // 本轮查询已返回：结束本轮进度行（较新的查询已开始时自动忽略）。
+                finishDriverPageTask(queryProgress);
                 if (guardThis != nullptr)
                 {
                     guardThis->applyUnloadedDriverQueryResult(

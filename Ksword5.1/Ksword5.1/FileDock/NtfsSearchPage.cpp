@@ -4,6 +4,8 @@
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/InlineProgressRun.h" // ks::ui::BeginInlineProgressRun：卷查询、文件列表与搜索共用进度行的轮次管理
+#include "../UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：结果区头部的共享页内进度行
 #include "../UI/PageControlStyle.h"
 #include "../UI/EnumValueCombo.h" // ks::ui::EnumValueCombo：结果类型的命名取值与选项说明
 #include "../UI/ParameterForm.h" // ks::ui::ParameterForm：磁盘与搜索条件的字段行与一行说明
@@ -57,6 +59,24 @@ void bind(QObject* object, const char* source)
 {
     ks::i18n::LanguageManager::instance().bindText(object, sourceKey(source), QString::fromUtf8(source));
 }
+
+// indexProgressOwner / searchProgressOwner / volumeProgressOwner：
+// 头部进度行三种用途的所有者标签；文件列表加载优先占用，搜索与卷查询只在进度行空闲或属于自己时显示。
+QString indexProgressOwner()
+{
+    return QStringLiteral("ntfs_index");
+}
+
+QString searchProgressOwner()
+{
+    return QStringLiteral("ntfs_search");
+}
+
+QString volumeProgressOwner()
+{
+    return QStringLiteral("ntfs_volumes");
+}
+
 struct StatusText {
     QString source;
     QStringList arguments;
@@ -145,7 +165,10 @@ struct NtfsSearchPage::State {
     QCheckBox *fullPath = nullptr, *wildcard = nullptr;
     QLineEdit* query = nullptr;
     QLabel *indexStatus = nullptr, *searchStatus = nullptr, *workflowHint = nullptr, *resultSource = nullptr, *indexDetails = nullptr, *coverageHint = nullptr;
-    QProgressBar* progress = nullptr;
+    // progress：结果区头部的共享页内进度行（替代原先的独立进度条），卷查询、文件列表与搜索按轮次共用。
+    ks::ui::InlineProgressStrip* progress = nullptr;
+    // progressRun：进度行最近一次开始的轮次号，文件列表进度只写入这一轮。
+    quint64 progressRun = 0;
     QTimer* progressTimer = nullptr;
     QTableView* results = nullptr;
     SearchModel* searchModel = nullptr;
@@ -255,7 +278,8 @@ NtfsSearchPage::NtfsSearchPage(QWidget* parent) : QWidget(parent), m_state(std::
     s.indexStatus = new QLabel(text("尚未建立索引"), this); s.indexStatus->setWordWrap(true);
     s.indexStatus->setObjectName(QStringLiteral("ntfs_index_status"));
     s.indexStatus->setTextFormat(Qt::PlainText); s.indexStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    s.progress = new QProgressBar(this); s.progress->setRange(0, 100); s.progress->setValue(0); s.progress->hide();
+    // 共享页内进度行：默认隐藏不占位，开始后约 400ms 才显示；取消图标与“停止”按钮执行同一动作。
+    s.progress = new ks::ui::InlineProgressStrip(this);
 
     auto* resultGroup = new QWidget(this);
     auto* resultGroupLayout = new QVBoxLayout(resultGroup);
@@ -292,8 +316,11 @@ NtfsSearchPage::NtfsSearchPage(QWidget* parent) : QWidget(parent), m_state(std::
         if (state.cancelToken && state.cancelToken->load()) return;
         const quint64 count = state.processed->load(), total = state.total->load();
         state.indexText.set(state.indexStatus, "已读取 %1 / %2 条文件记录", {QString::number(count), QString::number(total)});
-        state.progress->setRange(0, total ? 100 : 0);
-        if (total) state.progress->setValue(int(std::min<long double>(100, 100.0L * count / total)));
+        // 进度行只在本轮文件列表加载仍占用时更新；总数未知时保持忙碌滑块。
+        if (ks::ui::IsInlineProgressRunCurrent(state.progress, state.progressRun))
+        {
+            state.progress->setProgress(static_cast<qint64>(std::min(count, total ? total : count)), static_cast<qint64>(total));
+        }
     });
     connect(s.discover, &QPushButton::clicked, this, &NtfsSearchPage::discoverVolumes);
     connect(s.build, &QPushButton::clicked, this, [this] { startIndex(false); });
@@ -310,6 +337,8 @@ NtfsSearchPage::NtfsSearchPage(QWidget* parent) : QWidget(parent), m_state(std::
         auto& state = *m_state;
         if (!state.discovering && !state.indexing) {
             state.searchOperation->cancel();
+            // 已取消的搜索不会再有结果回调：直接收起它占用的进度行。
+            ks::ui::FinishInlineProgressOwner(state.progress, searchProgressOwner());
         }
         updateButtons();
     });
@@ -334,6 +363,14 @@ void NtfsSearchPage::discoverVolumes()
         ks::ui::ApplyStatusRole(s.indexStatus, ks::ui::StatusRole::Info);
     }
     updateButtons();
+    // 卷查询轮次：空光驱或断线网络盘可能让查询等待数秒；单次系统查询，不提供取消。
+    // volumeRun：本次卷查询的轮次号，0 表示进度行正被其它任务占用。
+    quint64 volumeRun = 0;
+    if (!s.progress->isActive())
+    {
+        s.progress->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+        volumeRun = ks::ui::BeginInlineProgressRun(s.progress, volumeProgressOwner(), QStringLiteral("正在查询 NTFS 卷"), 0);
+    }
     using Volumes = QVector<QPair<QString, QString>>;
     s.volumeOperation->submit<int, Volumes>(0,
         [](int, const ks::ui::AsyncOperationToken& token) {
@@ -362,8 +399,10 @@ void NtfsSearchPage::discoverVolumes()
 #endif
             return volumes;
         },
-        [this](const Volumes& volumes, std::uint64_t) {
+        [this, volumeRun](const Volumes& volumes, std::uint64_t) {
             auto& state = *m_state;
+            // 卷查询已结束：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(state.progress, volumeRun);
             const QString selected = state.volume->currentData().toString();
             state.volume->clear();
             for (const auto& volume : volumes) state.volume->addItem(volume.first, volume.second);
@@ -379,8 +418,10 @@ void NtfsSearchPage::discoverVolumes()
             }
             updateButtons(); return true;
         },
-        [this](std::exception_ptr) {
+        [this, volumeRun](std::exception_ptr) {
             auto& state = *m_state; state.discovering = false;
+            // 卷查询失败：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(state.progress, volumeRun);
             state.volumeMessage = QStringLiteral("卷查询失败，请刷新重试");
             state.volume->clear(); state.volume->addItem(ks::i18n::sourceText(state.volumeMessage), QString());
             state.indexText.set(state.indexStatus, "磁盘查询失败；请点击“刷新磁盘列表”重试。");
@@ -406,6 +447,8 @@ void NtfsSearchPage::cancelOperations()
     if (s.searchOperation->isBusy()) {
         s.searchOperation->cancel();
         s.searchText.set(s.searchStatus, "搜索已停止；可修改条件后重新搜索。");
+        // 已取消的搜索不会再有结果回调：直接收起它占用的进度行。
+        ks::ui::FinishInlineProgressOwner(s.progress, searchProgressOwner());
     }
     updateButtons();
 }
@@ -474,6 +517,8 @@ void NtfsSearchPage::startIndex(bool incremental)
     auto& s = *m_state;
     if (s.indexing || s.discovering || s.volume->currentData().toString().isEmpty()) return;
     s.searchOperation->cancel();
+    // 被取消的搜索不会再回调：先收起它占用的进度行，随后由文件列表加载接管。
+    ks::ui::FinishInlineProgressOwner(s.progress, searchProgressOwner());
     struct Request {
         QString volume;
         Index::Snapshot previous;
@@ -487,7 +532,17 @@ void NtfsSearchPage::startIndex(bool incremental)
     Request request{s.volume->currentData().toString(), incremental && s.snapshot ? s.snapshot : Index::Snapshot(),
         s.cancelToken, s.processed, s.total};
     s.indexing = true; s.incremental = incremental; s.indexFailed = false;
-    s.progress->setRange(0, 0); s.progress->show(); s.progressTimer->start();
+    // 文件列表轮次：先显示忙碌滑块，后台报告记录总数后由计时器换成“已读取/总数”；
+    // 取消图标等同“停止”按钮，停止后保留上一次可用文件列表。
+    s.progress->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+    s.progressRun = ks::ui::BeginInlineProgressRun(s.progress, indexProgressOwner(),
+        incremental ? QStringLiteral("正在更新文件列表") : QStringLiteral("正在读取磁盘文件列表"), 0);
+    s.progress->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止读取，保留上一次可用文件列表")));
+    s.progress->setCancelHandler([this]()
+        {
+            cancelOperations();
+        });
+    s.progressTimer->start();
     s.indexText.set(s.indexStatus, incremental ? "正在更新文件列表…" : "正在读取磁盘文件列表，完成后自动搜索…");
     ks::ui::ApplyStatusRole(s.indexStatus, ks::ui::StatusRole::Info);
     updateUnavailableResults("正在准备文件列表；完成后会自动按当前关键词搜索。"); updateButtons();
@@ -505,7 +560,9 @@ void NtfsSearchPage::startIndex(bool incremental)
         },
         [this](const Result& result, std::uint64_t) {
             auto& state = *m_state;
-            state.indexing = false; state.progressTimer->stop(); state.progress->hide();
+            state.indexing = false; state.progressTimer->stop();
+            // 文件列表加载已结束（完成、失败或停止）：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(state.progress, state.progressRun);
             if ((result.snapshot && result.snapshot->cancelled) || (state.cancelToken && state.cancelToken->load())) {
                 state.indexText.set(state.indexStatus, state.snapshot ? "已停止；保留上一次可用文件列表。" : "扫描已停止；点击“扫描并搜索”可重试。");
                 ks::ui::ApplyStatusRole(state.indexStatus, ks::ui::StatusRole::Idle);
@@ -530,7 +587,9 @@ void NtfsSearchPage::startIndex(bool incremental)
             startSearch(); updateButtons(); return true;
         },
         [this](std::exception_ptr) {
-            auto& state = *m_state; state.indexing = false; state.progressTimer->stop(); state.progress->hide();
+            auto& state = *m_state; state.indexing = false; state.progressTimer->stop();
+            // 后台异常：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(state.progress, state.progressRun);
             state.indexFailed = true;
             state.indexText.set(state.indexStatus, state.snapshot ? "加载任务失败；保留上一次文件列表，可重新扫描磁盘。"
                 : "文件列表加载失败；请检查管理员权限与磁盘状态，再点击“扫描并搜索”重试。");
@@ -547,6 +606,19 @@ void NtfsSearchPage::startSearch()
     struct Request { Index::Snapshot snapshot; QString query; bool fullPath, wildcard; int type; };
     Request request{s.snapshot, s.query->text(), s.fullPath->isChecked(), s.wildcard->isChecked(), s.searchType->currentIndex()};
     s.searchText.set(s.searchStatus, "正在搜索索引…");
+    // 搜索轮次：内存搜索，完整路径或通配符搜索数百万条记录时才会超过显示延迟；
+    // 取消图标等同“停止”按钮，停止后保留上一次结果。searchRun 为 0 表示进度行正被其它任务占用。
+    quint64 searchRun = 0;
+    if (!s.progress->isActive() || ks::ui::InlineProgressRunOwner(s.progress) == searchProgressOwner())
+    {
+        s.progress->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Count);
+        searchRun = ks::ui::BeginInlineProgressRun(s.progress, searchProgressOwner(), QStringLiteral("正在搜索文件列表"), 0);
+        s.progress->setCancelToolTip(ks::i18n::displayText(QStringLiteral("停止搜索，保留上一次结果")));
+        s.progress->setCancelHandler([this]()
+            {
+                cancelOperations();
+            });
+    }
     s.searchOperation->submit<Request, SearchResult>(std::move(request),
         [](const Request& request, const ks::ui::AsyncOperationToken& token) {
             SearchResult result;
@@ -589,7 +661,9 @@ void NtfsSearchPage::startSearch()
             });
             return result;
         },
-        [this](const SearchResult& result, std::uint64_t generation) {
+        [this, searchRun](const SearchResult& result, std::uint64_t generation) {
+            // 搜索已结束（完成或停止）：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(m_state->progress, searchRun);
             if (result.cancelled) return true;
             const auto prepared = std::make_shared<const SearchResult>(result);
             const auto action = [this, prepared, generation] {
@@ -604,7 +678,12 @@ void NtfsSearchPage::startSearch()
                 {ks::ui::ResultTableHost::ensure(m_state->results)}, action);
             return submission != ks::ui::UiCommitSubmission::Deferred;
         },
-        [this](std::exception_ptr) { m_state->searchText.set(m_state->searchStatus, "搜索失败，请重试"); });
+        [this, searchRun](std::exception_ptr)
+        {
+            // 搜索失败：收起本轮进度行。
+            ks::ui::FinishInlineProgressRun(m_state->progress, searchRun);
+            m_state->searchText.set(m_state->searchStatus, "搜索失败，请重试");
+        });
 }
 
 void NtfsSearchPage::locateSelected()

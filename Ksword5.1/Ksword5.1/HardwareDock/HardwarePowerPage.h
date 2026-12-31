@@ -6,6 +6,7 @@
 #include <QWidget>
 
 namespace ks::ui { class AsyncOperation; }
+namespace ks::ui { class InlineProgressStrip; } // 页内进度行，定义见 UI/InlineProgressStrip.h。
 struct HardwarePowerSchemeSnapshot;
 struct HardwarePowerTransactionRequest;
 struct HardwarePowerTransactionResult;
@@ -56,6 +57,8 @@ private:
     void raisePowerLimitsToPlatformMaximum();
 
     ks::ui::AsyncOperation* m_queryOperation = nullptr;
+    // m_progressStrip：状态文字下方的页内进度行；查询与电源事务共用，控制器空闲时结束。
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr;
     bool m_queryPending = false;
     bool m_transactionPending = false;
     bool m_confirming = false;

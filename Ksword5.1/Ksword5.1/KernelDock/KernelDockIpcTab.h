@@ -28,6 +28,8 @@ namespace ks::ui
 {
     // ProcessSelector：共享“选择进程”控件（候选下拉 + 刷新），ALPC 查询的 PID 输入改用它。
     class ProcessSelector;
+    // InlineProgressStrip：ALPC 页工具栏下方的页内进度行，定义见 UI/InlineProgressStrip.h。
+    class InlineProgressStrip;
 }
 
 class KernelDockIpcTab final : public QWidget
@@ -62,6 +64,7 @@ private:
     QLineEdit* m_alpcHandleEdit = nullptr;
     QPushButton* m_alpcRefreshButton = nullptr;
     QLabel* m_alpcStatusLabel = nullptr;
+    ks::ui::InlineProgressStrip* m_alpcProgressStrip = nullptr; // m_alpcProgressStrip：ALPC 工具栏下方的查询进度行（IPC 摘要 →（可选）ALPC 端口），跨多次查询复用。
     QTableWidget* m_ipcSummaryTable = nullptr;
     QTableWidget* m_alpcTable = nullptr;
     ks::ui::StructuredFieldView* m_alpcDetailEditor = nullptr;

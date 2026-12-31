@@ -38,6 +38,16 @@ public:
     bool filterPending() const { return m_filterPending; }
     bool filterFailed() const { return m_filterFailed; }
     float filterProgress() const;
+    // FilterProgressDetail：筛选进行中的真实阶段与计数，供页内进度行显示。
+    // stage：0 收集待筛选行、1 后台匹配、2 应用匹配结果；done/total：该阶段已完成量与总量，total 为 0 表示没有计数。
+    struct FilterProgressDetail
+    {
+        int stage = 0;
+        qint64 done = 0;
+        qint64 total = 0;
+    };
+    // filterProgressDetail：返回当前筛选的阶段与计数；未在筛选时返回阶段 0、计数 0。
+    FilterProgressDetail filterProgressDetail() const;
     void close();
     std::function<void()> filterStateChanged;
 private:

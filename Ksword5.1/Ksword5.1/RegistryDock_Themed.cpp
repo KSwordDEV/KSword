@@ -3,6 +3,8 @@
 #include "RegistryDock/RegistryNavigationSchema.h"
 #include "UI/TableContextMenu.h"
 #include "UI/AsyncOperation.h"
+#include "UI/InlineProgressRun.h" // ks::ui::EnsureInlineProgressSlot：值列表读取与文档操作共用的进度行
+#include "UI/InlineProgressStrip.h" // ks::ui::InlineProgressStrip：共享页内进度行
 #include "RegistryDock/RegistryValueEditorWidget.h"
 #include "RegistryDock/RegistryWorkbenchAccess.h"
 #include "RegistryDock/RegistryDocument.h"
@@ -1298,13 +1300,30 @@ void RegistryDock::refreshValueTable()
     m_valueEditor->hide();
     { QSignalBlocker blocked(m_valueTable); m_valueTable->setRowCount(0); }
     updateStatusBar(QStringLiteral("正在读取值列表…"));
+    // 值列表读取进度行：与文档操作共用编辑页命令行下方的进度行（槽位同 RegistryDock.Documents.cpp），
+    // 只在进度行空闲或属于值列表读取时显示，不打断正在进行的备份、导出或导入；读取为单次枚举，不提供取消。
+    const QString valueListOwner = QStringLiteral("registry_value_list");
+    // 命令行尚未创建时只查找已有进度行，避免把进度行追加到状态栏之后。
+    ks::ui::InlineProgressStrip* const valueStrip = m_importButton != nullptr
+        ? ks::ui::EnsureInlineProgressSlot(m_registryEditorPage, m_registryEditorLayout,
+            m_importButton->parentWidget(), "registry_document")
+        : ks::ui::FindInlineProgressSlot(m_registryEditorPage, "registry_document");
+    // valueRun：本次读取的轮次号；0 表示进度行正被其它操作占用。
+    quint64 valueRun = 0;
+    if (valueStrip != nullptr && (!valueStrip->isActive() || ks::ui::InlineProgressRunOwner(valueStrip) == valueListOwner))
+    {
+        valueRun = ks::ui::BeginInlineProgressRun(valueStrip, valueListOwner, QStringLiteral("正在读取值列表"), 0);
+    }
+    const QPointer<ks::ui::InlineProgressStrip> valueStripGuard(valueStrip);
     const QPointer<RegistryDock> guarded(this);
     const auto dispatcher = m_uiDispatcher;
-    QThreadPool::globalInstance()->start([guarded, dispatcher, path, context, selectedName, generation]() {
+    QThreadPool::globalInstance()->start([guarded, dispatcher, path, context, selectedName, generation, valueStripGuard, valueRun]() {
         auto listing = std::make_shared<RegistryKeyListing>();
         QString error;
         const bool ok = RegistryWorkbenchAccess::enumerate(path, context, listing.get(), &error, false);
-        dispatcher->post([guarded, listing, path, context, selectedName, generation, error, ok]() {
+        dispatcher->post([guarded, listing, path, context, selectedName, generation, error, ok, valueStripGuard, valueRun]() {
+            // 枚举已结束：收起本轮进度行（新的读取或文档操作已接管、进度行已销毁时不受影响）。
+            ks::ui::FinishInlineProgressRun(valueStripGuard.data(), valueRun);
             if (!guarded || guarded->m_valueLoadGeneration != generation || guarded->m_currentPath != path
                 || guarded->m_viewBits != context.viewBits) return;
             if (!ok) { guarded->updateStatusBar(error); return; }
@@ -1471,6 +1490,8 @@ void RegistryDock::createValue()
     if (dialog) delete dialog.data();
     if (outcome != QDialog::Accepted || !guarded) return;
     if (m_currentPath.compare(path, Qt::CaseInsensitive) != 0 || m_viewBits != context.viewBits) return;
+    // 读取原值的进度行：读取结束后由 updatePendingChanges 收起。
+    beginLegacyMutationProgress(QStringLiteral("正在读取完整值"));
     readLegacyValue(path, draft.name, context, [this, path, context, draft](const RegistryValueState& original, const QString& error, const bool ok) {
         if (m_currentPath.compare(path, Qt::CaseInsensitive) != 0 || m_viewBits != context.viewBits
             || accessContextForPath(path).useR0 != context.useR0) return;
@@ -1516,6 +1537,8 @@ void RegistryDock::deleteSearchResultValue(const QString& inputPath, const QStri
     const QString name = inputName;
     const RegistryAccessContext context = capturedContext ? *capturedContext : accessContextForPath(path);
     if (m_applyingChanges || !preserveEditorDraft() || !guarded) return;
+    // 读取原值的进度行：读取结束后由 updatePendingChanges 收起。
+    beginLegacyMutationProgress(QStringLiteral("正在读取完整值"));
     readLegacyValue(path, name, context, [this, path, name, context](const RegistryValueState& original, const QString& error, const bool ok) {
         if (!ok || !original.exists || !original.complete)
         { QMessageBox::warning(this, QStringLiteral("删除值"), error.isEmpty() ? QStringLiteral("原值不存在或数据不完整。") : error); return; }
@@ -1558,6 +1581,8 @@ void RegistryDock::editSelectedValue()
     const QString path = m_currentPath;
     const QString name = nameItem->data(Qt::UserRole).toString();
     const RegistryAccessContext context = accessContext();
+    // 读取原值的进度行：读取结束后由 updatePendingChanges 收起。
+    beginLegacyMutationProgress(QStringLiteral("正在读取完整值"));
     readLegacyValue(path, name, context, [this, path, name, context, guarded](const RegistryValueState& original, const QString& error, const bool ok) {
         if (m_currentPath.compare(path, Qt::CaseInsensitive) != 0 || m_viewBits != context.viewBits
             || accessContextForPath(path).useR0 != context.useR0) return;

@@ -12,6 +12,7 @@
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/ThemeStatusRole.h"
+#include "../UI/InlineProgressStrip.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -226,18 +227,24 @@ namespace
             m_probe->setEnabled(false);
             m_probe->setToolTip(text("privilege.workbench.access.probe_tooltip",
                 "模拟所选主令牌，申请当前权限并立即关闭句柄；不执行写入、删除或服务控制。"));
-            m_cancel = new QPushButton(text("privilege.workbench.access.cancel", "取消"), this);
-            m_cancel->setEnabled(false);
             actions->addWidget(m_assess);
             actions->addWidget(m_probe);
-            actions->addWidget(m_cancel);
             m_status = new QLabel(text("privilege.workbench.access.ready", "等待评估"), this);
             m_status->setWordWrap(true);
             workspace->actions()->addLayout(actions, 1);
             workspace->results()->addWidget(m_status);
+            // 进度行：评估描述符或测试实际打开超过约 400ms 时显示阶段与用时；
+            // 右侧取消图标沿用原“取消”按钮的做法：作废本轮结果，后台系统调用返回后释放资源。
+            m_progress = new ks::ui::InlineProgressStrip(this);
+            m_progress->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("取消本次评估或打开测试，结果作废")));
+            m_progress->setCancelHandler([this]()
+            {
+                invalidate();
+                m_status->setText(text("privilege.workbench.access.cancelled", "已取消；后台系统调用返回后释放资源"));
+            });
+            workspace->results()->addWidget(m_progress);
             ks::ui::NormalizeToolbarControl(m_assess);
             ks::ui::NormalizeToolbarControl(m_probe);
-            ks::ui::NormalizeToolbarControl(m_cancel);
 
             auto* split = new QSplitter(Qt::Vertical, this);
             m_table = new ks::ui::VisibleTableWidget(split);
@@ -309,11 +316,6 @@ namespace
             });
             connect(m_assess, &QPushButton::clicked, this, [this]() { assess(); });
             connect(m_probe, &QPushButton::clicked, this, [this]() { probe(); });
-            connect(m_cancel, &QPushButton::clicked, this, [this]()
-            {
-                invalidate();
-                m_status->setText(text("privilege.workbench.access.cancelled", "已取消；后台系统调用返回后释放资源"));
-            });
             connect(m_table, &QTableWidget::customContextMenuRequested, this, [this](const QPoint& position)
             {
                 const QModelIndex index = m_table->indexAt(position);
@@ -361,7 +363,11 @@ namespace
             m_result.reset();
             m_assess->setEnabled(true);
             m_probe->setEnabled(false);
-            m_cancel->setEnabled(false);
+            // 旧任务的结果已作废，进度行随之收起（未在运行时调用无副作用）。
+            if (m_progress != nullptr)
+            {
+                m_progress->finish();
+            }
             m_table->setEnabled(false);
             m_table->clearContents();
             m_table->setRowCount(0);
@@ -404,11 +410,12 @@ namespace
             const auto cancellation = m_cancellation;
             m_assess->setEnabled(false);
             m_probe->setEnabled(false);
-            m_cancel->setEnabled(true);
             m_table->setEnabled(false);
             m_status->setText(probeJob ? text("privilege.workbench.access.running_probe", "正在核验快照并测试实际打开…")
                 : text("privilege.workbench.access.running", "正在后台读取描述符与令牌…"));
             ks::ui::ApplyStatusRole(m_status, ks::ui::StatusRole::Info);
+            // 进度行：总量未知显示忙碌滑块，超过约 400ms 才出现；取消图标作废本轮结果。
+            m_progress->start(probeJob ? QStringLiteral("正在测试实际打开") : QStringLiteral("正在读取描述符与令牌"), 0);
             auto* watcher = new QFutureWatcher<Result>(this);
             auto promise = std::make_shared<QPromise<Result>>();
             promise->start();
@@ -418,7 +425,8 @@ namespace
                 if (generation != m_generation || watcher->future().resultCount() == 0) return;
                 const Result result = watcher->result();
                 m_assess->setEnabled(true);
-                m_cancel->setEnabled(false);
+                // 本轮结果已返回：收起进度行。
+                m_progress->finish();
                 const bool success = result.stage == Stage::None && result.anchor != nullptr;
                 m_result = success ? std::make_shared<Result>(result) : nullptr;
                 m_probe->setEnabled(success);
@@ -531,7 +539,7 @@ namespace
         ks::ui::FlagMaskEditor* m_mask = nullptr; // 访问掩码编辑器：命名权限位 + 原始值，构造期创建前为空。
         QPushButton* m_assess = nullptr; // 描述符采集入口。
         QPushButton* m_probe = nullptr; // 锚点一致时启用的实际打开入口。
-        QPushButton* m_cancel = nullptr; // 当前后台任务取消入口。
+        ks::ui::InlineProgressStrip* m_progress = nullptr; // m_progress：评估/打开测试的进度行，取消图标承担原取消按钮的作用。
         QLabel* m_status = nullptr; // 本轮查询状态。
         ks::ui::VisibleTableWidget* m_table = nullptr; // 按原始顺序分批展示的 ACE 表。
         ks::ui::StructuredFieldView* m_report = nullptr; // 内置只读原文报告编辑器。

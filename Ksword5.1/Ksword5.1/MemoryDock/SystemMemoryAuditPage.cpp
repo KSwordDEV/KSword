@@ -726,6 +726,12 @@ namespace
         return QStringLiteral("memory_audit_residency_progress");
     }
 
+    // ddmaCrossCheckProgressKey 作用：返回 DDMA 复核进度行的登记名（登记对象挂在页面下，进度行紧跟复核条）。
+    QString ddmaCrossCheckProgressKey()
+    {
+        return QStringLiteral("memory_audit_ddma_progress");
+    }
+
     // kResidencyProgressReportIntervalMs：深度扫描进度的最短刷新间隔，避免每 30ms 轮询都重写进度行。
     constexpr qint64 kResidencyProgressReportIntervalMs = 100;
 
@@ -1235,6 +1241,9 @@ void SystemMemoryAuditPage::initializeUi()
         ddmaLayout->addWidget(m_ddmaCrossCheckResultLabel, 1);
         ks::ui::NormalizeToolbarRow(ddmaLayout);
         rootLayout->addWidget(ddmaRow);
+        // 复核进度行：紧跟复核条。两个通道各读一次同一页，没有分段进度，显示忙碌滑块与用时；
+        // 一旦开始，成对读取连同借用扇区的还原必须完整跑完，不提供取消按钮。
+        ks::ui::InstallInlineProgressStrip(this, ddmaCrossCheckProgressKey(), rootLayout);
     }
 
     m_statusLabel = new QLabel(this);
@@ -1580,6 +1589,11 @@ void SystemMemoryAuditPage::runDdmaCrossCheck()
     m_ddmaCrossCheckBusy = true;
     refreshDdmaCrossCheckState();
     m_ddmaCrossCheckResultLabel->clear();
+    // 页内进度行：复核排入共享事务队列后可能要等前一个事务，显示忙碌滑块与用时。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, ddmaCrossCheckProgressKey()))
+    {
+        strip->start(QStringLiteral("正在双通道读取同一页"));
+    }
     connect(watcher, &QFutureWatcher<CrossCheckResult>::finished, this,
         [this, watcher, ticket, generation, pageBase, transferBytes]() {
         const auto result = watcher->result();
@@ -1587,6 +1601,11 @@ void SystemMemoryAuditPage::runDdmaCrossCheck()
         if (ticket != m_ddmaCrossCheckTicket)
         {
             return;
+        }
+        // 本轮复核结束（无论能否比较）：收起复核进度行。
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, ddmaCrossCheckProgressKey()))
+        {
+            strip->finish();
         }
         m_ddmaCrossCheckBusy = false;
         refreshDdmaCrossCheckState();

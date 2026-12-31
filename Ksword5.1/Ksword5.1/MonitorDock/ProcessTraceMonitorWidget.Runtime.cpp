@@ -1,4 +1,6 @@
 #include "ProcessTraceMonitorWidget.h"
+#include "../UI/InlineProgressStrip.h"     // 监控启动阶段的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下，不扩充页面头文件成员。
 #include <QMessageBox>
 #include <QTableWidget>
 #include <QTimer>
@@ -153,7 +155,42 @@ namespace
         };
     }
 
+    // captureStartProgressKey：
+    // - 作用：返回“监控启动”进度行的登记名；
+    // - 调用：startMonitoring 创建/取回，pollCaptureState 与 stopMonitoring 按同一登记名查找。
+    QString captureStartProgressKey()
+    {
+        return QStringLiteral("process_trace_start_progress");
+    }
 
+    // captureStartStageProgress：
+    // - 作用：把后台记录的启动阶段序号转换成进度行可直接消费的阶段进度；
+    // - 入参 stageIndex：0 准备进程树、1 查找 Provider、2 启动会话、3 打开事件流，越界时夹到有效范围；
+    // - 返回：只带阶段文字与“第几/共几”的进度，总量未知，进度条按已完成阶段比例显示。
+    ks::ui::AsyncProgress captureStartStageProgress(const int stageIndex)
+    {
+        // kStageCount：启动阶段总数。
+        constexpr int kStageCount = 4;
+        ks::ui::AsyncProgress progress;
+        progress.stageIndex = std::clamp(stageIndex, 0, kStageCount - 1);
+        progress.stageCount = kStageCount;
+        switch (progress.stageIndex)
+        {
+        case 0:
+            progress.stageSource = QStringLiteral("正在准备目标进程树");
+            break;
+        case 1:
+            progress.stageSource = QStringLiteral("正在查找 ETW Provider");
+            break;
+        case 2:
+            progress.stageSource = QStringLiteral("正在启动 ETW 会话");
+            break;
+        default:
+            progress.stageSource = QStringLiteral("正在打开实时事件流");
+            break;
+        }
+        return progress;
+    }
 }
 
 void ProcessTraceMonitorWidget::startMonitoring()
@@ -194,7 +231,7 @@ void ProcessTraceMonitorWidget::startMonitoring()
     if (m_eventTimelineWidget) m_eventTimelineWidget->resetTimeline(m_captureStartTime100ns);
     m_lastTimelineRefreshMs = 0;
     if (!m_captureProgressPid) m_captureProgressPid = kPro.addReusable(this, "监控", "进程定向监控");
-    kPro.set(m_captureProgressPid, "准备固定 ETW Provider 与目标进程树", 0, 10.0f);
+    kPro.set(m_captureProgressPid, "准备固定 ETW Provider 与目标进程树", 0, kProgress::kIndeterminateProgress);
     {
         // The job's synchronous stop signal and this gate close the admission/start race.
         std::lock_guard<std::mutex> gate(state->operationGate);
@@ -212,6 +249,21 @@ void ProcessTraceMonitorWidget::startMonitoring()
     }
     if (m_uiUpdateTimer && !m_uiUpdateTimer->isActive()) m_uiUpdateTimer->start();
     if (m_runtimeRefreshTimer && !m_runtimeRefreshTimer->isActive()) m_runtimeRefreshTimer->start();
+    // 启动进度行：只覆盖“准备进程树 → 启动会话 → 打开事件流”这段启动过程，开始接收事件后由
+    // pollCaptureState 收起；放在时间轴之后，配置折叠收起时仍可见。取消即停止本次监控。
+    if (m_eventTimelineWidget)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::InsertInlineProgressStripAfter(
+                this, captureStartProgressKey(), m_eventTimelineWidget))
+        {
+            strip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止启动进程定向监控")));
+            strip->setCancelHandler([this]() {
+                stopMonitoring();
+            });
+            strip->start(captureStartStageProgress(0).stageSource, 0);
+            strip->setProgress(captureStartStageProgress(0));
+        }
+    }
     updateActionState();
     updateStatusLabel();
 }
@@ -229,6 +281,8 @@ void ProcessTraceMonitorWidget::runCapture(const std::shared_ptr<CaptureState>& 
         const auto processes = ks::process::EnumerateProcesses(ks::process::ProcessEnumStrategy::Auto);
         seedTrackedProcessTree(*state, processes);
         if (state->m_captureStopFlag.load()) return;
+        // 阶段 1：查找固定 Provider；界面进度行轮询读取该序号。
+        state->startupStage.store(1);
         std::vector<ProviderSelectionResolved> selectedProviders;
         ULONG bytes = 0;
         ULONG status = ::TdhEnumerateProviders(nullptr, &bytes);
@@ -267,6 +321,8 @@ void ProcessTraceMonitorWidget::runCapture(const std::shared_ptr<CaptureState>& 
         {
             std::lock_guard<std::mutex> gate(state->operationGate);
             if (state->m_captureStopFlag.load()) return;
+            // 阶段 2：启动会话并逐个启用 Provider。
+            state->startupStage.store(2);
             auto buffer = traceProperties(state->m_sessionName);
             auto* properties = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buffer.data());
             auto* name = reinterpret_cast<wchar_t*>(buffer.data() + properties->LoggerNameOffset);
@@ -283,6 +339,8 @@ void ProcessTraceMonitorWidget::runCapture(const std::shared_ptr<CaptureState>& 
                     TRACE_LEVEL_VERBOSE, 0xFFFFFFFFFFFFFFFFULL, 0, 0, nullptr) == ERROR_SUCCESS) ++enabled;
             }
             if (!enabled || state->m_captureStopFlag.load()) { state->startupError.store(enabled ? ERROR_CANCELLED : ERROR_NOT_SUPPORTED); return; }
+            // 阶段 3：打开实时事件流。
+            state->startupStage.store(3);
             EVENT_TRACE_LOGFILEW log{};
             log.LoggerName = name;
             log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
@@ -340,7 +398,15 @@ bool ProcessTraceMonitorWidget::cleanupCapture(const std::shared_ptr<CaptureStat
     }
 }
 
-void ProcessTraceMonitorWidget::stopMonitoring() { stopMonitoringInternal(false); }
+void ProcessTraceMonitorWidget::stopMonitoring()
+{
+    // 用户停止：启动进度行立即收起，后续停止过程由状态文字说明。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, captureStartProgressKey()))
+    {
+        strip->finish();
+    }
+    stopMonitoringInternal(false);
+}
 
 void ProcessTraceMonitorWidget::stopMonitoringInternal(const bool ownerClosing)
 {
@@ -364,6 +430,21 @@ void ProcessTraceMonitorWidget::pollCaptureState()
     {
         m_captureStartupProgressApplied = true;
         kPro.set(m_captureProgressPid, "监控启动完成，正在监听目标进程", 0, 100.0f);
+    }
+    // 启动进度行：按后台阶段刷新；开始接收事件或启动结束（成功、失败或停止）后收起。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, captureStartProgressKey()))
+    {
+        if (strip->isActive())
+        {
+            if (state->processStarted.load() || state->finished.load())
+            {
+                strip->finish();
+            }
+            else
+            {
+                strip->setProgress(captureStartStageProgress(state->startupStage.load()));
+            }
+        }
     }
     if (state->finished.load() && m_captureCleanup && !m_captureCleanup->isCleanupRequested()) m_captureCleanup->requestCleanup();
     std::vector<TargetProcessEntry> targets;

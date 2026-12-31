@@ -8,6 +8,7 @@
 #include "../UI/TableContextMenu.h"
 #include "../UI/FlatButtonTheme.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"
 
 #include "../Framework.h"
 #include "../Internationalization/LanguageManager.h"
@@ -203,6 +204,14 @@ WindowGlobalHotkeyTab::WindowGlobalHotkeyTab(QWidget* parent)
 {
     m_clearOperation = new ks::ui::AsyncOperation(this);
     initializeUi();
+    m_clearOperation->setStateChangedCallback([this]()
+        {
+            // 清除事务已收尾（含回执被丢弃）且没有扫描接手进度行：结束进度行。
+            if (m_progressStrip != nullptr && !m_clearOperation->isBusy() && !m_refreshing)
+            {
+                m_progressStrip->finish();
+            }
+        });
 }
 
 void WindowGlobalHotkeyTab::showEvent(QShowEvent* event)
@@ -245,14 +254,6 @@ void WindowGlobalHotkeyTab::initializeUi()
         "window.global_hotkey.filter.placeholder",
         QStringLiteral("按快捷键、进程、PID/TID、来源、对象或详情筛选")));
     toolbar->addWidget(m_refreshButton);
-    m_cancelButton = new QPushButton(ks::i18n::sourceText(QStringLiteral("取消扫描")), this);
-    m_cancelButton->setEnabled(false);
-    toolbar->addWidget(m_cancelButton);
-    connect(m_cancelButton, &QPushButton::clicked, this, [this]() {
-        if (m_refreshState) m_refreshState->canceled.store(true);
-        m_cancelButton->setEnabled(false);
-        m_statusLabel->setText(ks::i18n::sourceText(QStringLiteral("正在取消，等待在途读取结束；已采集结果会保留。")));
-    });
     toolbar->addWidget(m_clearButton);
     toolbar->addWidget(m_filterEdit, 1);
     toolbar->setSpacing(8);
@@ -274,6 +275,12 @@ void WindowGlobalHotkeyTab::initializeUi()
     m_statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_statusLabel->setStyleSheet(QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
     rootLayout->addWidget(m_statusLabel);
+
+    // 页内进度行：紧跟状态文字，扫描超过约 400ms 才显示阶段、“已扫描 / 进程总数”与用时；
+    // 取消改由进度行右侧的取消图标承担（原工具行“取消扫描”按钮的同一语义：等在途读取结束后保留已采集结果）。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    m_progressStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止扫描，保留已采集的快捷键记录")));
+    rootLayout->addWidget(m_progressStrip);
 
     m_table = new ks::ui::ImmutableValueTable(this, {
         {QStringLiteral("window.global_hotkey.header.hotkey"), QStringLiteral("热键")},
@@ -357,11 +364,22 @@ void WindowGlobalHotkeyTab::refreshAsync()
     m_table->horizontalHeader()->setSortIndicator(-1, Qt::AscendingOrder);
     m_table->setSortingEnabled(false);
     m_refreshButton->setEnabled(false);
-    m_cancelButton->setEnabled(true);
     m_statusLabel->setText(allHotkeyText(
         "window.global_hotkey.summary.refreshing",
         QStringLiteral("状态：正在扫描各进程的程序快捷键...")));
     rebuildTable();
+
+    // 页内进度行：先显示“正在枚举进程”的忙碌滑块，进程总数到达后改为“已扫描 / 总数”；
+    // 取消沿用原语义：后台每个进程之间检查停止标记，在途读取结束后保留已采集结果。
+    if (m_progressStrip != nullptr)
+    {
+        m_progressStrip->setCancelHandler([this]()
+            {
+                if (m_refreshState) m_refreshState->canceled.store(true);
+                m_statusLabel->setText(ks::i18n::sourceText(QStringLiteral("正在取消，等待在途读取结束；已采集结果会保留。")));
+            });
+        m_progressStrip->start(QStringLiteral("正在枚举进程"), 0);
+    }
 
     m_progressTaskId = kPro.add(
         this,
@@ -369,9 +387,10 @@ void WindowGlobalHotkeyTab::refreshAsync()
         allHotkeyText(
             "window.global_hotkey.progress.enumerating",
             QStringLiteral("正在枚举进程")).toStdString());
+    // 进程总数尚未知道：卡片显示忙碌滑块，不写固定 0%。
     kPro.set(m_progressTaskId, allHotkeyText(
         "window.global_hotkey.progress.enumerating",
-        QStringLiteral("正在枚举进程")).toStdString(), 0, 0.0f);
+        QStringLiteral("正在枚举进程")).toStdString(), 0, kProgress::kIndeterminateProgress);
 
     // refreshState：后台只持有独立共享状态，页面销毁后不会再访问 QWidget。
     const std::shared_ptr<PendingRefreshState> refreshState = std::make_shared<PendingRefreshState>();
@@ -529,7 +548,12 @@ void WindowGlobalHotkeyTab::flushPendingSnapshot()
                     "window.global_hotkey.progress.indexing_shortcuts",
                     QStringLiteral("正在读取快捷方式索引")).toStdString(),
                 0,
-                0.0f);
+                kProgress::kIndeterminateProgress);
+        }
+        // 页内进度行：快捷方式索引阶段尚无逐进程计数，保持忙碌滑块。
+        if (m_progressStrip != nullptr)
+        {
+            m_progressStrip->setStage(QStringLiteral("正在读取快捷方式索引"));
         }
     }
 
@@ -612,6 +636,14 @@ void WindowGlobalHotkeyTab::appendSnapshotRows(
         .arg(m_scannedProcessCount)
         .arg(m_totalProcessCount)
         .arg(m_rowCount));
+    // 页内进度行：后台逐进程回调给出的真实“已扫描 / 总数”（总数为 0 时保持忙碌滑块）。
+    if (m_progressStrip != nullptr)
+    {
+        m_progressStrip->setStage(QStringLiteral("正在扫描进程快捷键"));
+        m_progressStrip->setProgress(
+            static_cast<qint64>(m_scannedProcessCount),
+            static_cast<qint64>(m_totalProcessCount));
+    }
     if (m_progressTaskId != 0)
     {
         const float rawProgress = m_totalProcessCount == 0U
@@ -643,7 +675,11 @@ void WindowGlobalHotkeyTab::finishRefresh(const std::uint64_t ticket, const qint
     m_refreshing = false;
     m_flushTimer->stop();
     m_refreshButton->setEnabled(true);
-    m_cancelButton->setEnabled(false);
+    // 扫描完成或已取消：结束进度行（取消按钮随之隐藏）。
+    if (m_progressStrip != nullptr)
+    {
+        m_progressStrip->finish();
+    }
     updateClearActionState();
     // 扫描结束后恢复用户原有排序状态，仅触发这一次全表排序。
     m_table->horizontalHeader()->setSortIndicator(m_sortColumnBeforeRefresh, m_sortOrderBeforeRefresh);
@@ -853,6 +889,11 @@ void WindowGlobalHotkeyTab::clearSelectedHotkeys()
         },
         [self](const ClearBatchResult& result, const std::uint64_t operationTicket)
         {
+            // 清除回执已返回：先结束进度行，再弹出结果框。
+            if (self && self->m_clearBusy && self->m_progressStrip != nullptr)
+            {
+                self->m_progressStrip->finish();
+            }
             if (!self || !self->m_clearBusy || operationTicket != self->m_clearTicket) return true;
             int cleared = 0, skipped = result.skipped, failed = 0;
             QStringList detailLines;
@@ -901,6 +942,10 @@ void WindowGlobalHotkeyTab::clearSelectedHotkeys()
         [self](std::exception_ptr)
         {
             if (!self) return;
+            if (self->m_progressStrip != nullptr)
+            {
+                self->m_progressStrip->finish();
+            }
             self->m_lastClearSummary = allHotkeyText("window.global_hotkey.clear.failed",
                 QStringLiteral("清除任务未能完成，目标状态可能已变化。"));
             self->m_lastClearDetails.clear();
@@ -923,6 +968,12 @@ void WindowGlobalHotkeyTab::clearSelectedHotkeys()
         return;
     }
     m_clearTicket = clearTicket;
+    // 已接受的清除事务不可取消：进度行只显示忙碌滑块与用时，不提供取消按钮。
+    if (m_progressStrip != nullptr)
+    {
+        m_progressStrip->setCancelHandler({});
+        m_progressStrip->start(QStringLiteral("正在清除快捷键"), 0);
+    }
 }
 
 QString WindowGlobalHotkeyTab::rowClipboardText(

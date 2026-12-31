@@ -14,6 +14,8 @@
 #include "../UI/TableColumnAutoFit.h"
 // ks::ui::openHvmWatch / openHvmWatchOnPte：右键“HVM 监视”项复用的统一入口，与“内核可执行页”表同一套。
 #include "../UI/HvmWatchDialog.h"
+#include "../UI/InlineProgressStrip.h"     // 内核内存证据采集的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下，不扩充 MemoryDock.h 成员。
 
 #include <memory>
 #include "../UI/TableColumnAutoFit.h"
@@ -475,6 +477,13 @@ namespace
         // 返回：stylesheet 文本。
         return QStringLiteral("color:%1; font-weight:700;").arg(color);
     }
+
+    // kernelEvidenceProgressKey 作用：返回内核内存证据采集进度行的登记名。
+    // 传出：登记名字符串；进度行登记在 m_tabKernelMemoryEvidence 名下。
+    QString kernelEvidenceProgressKey()
+    {
+        return QStringLiteral("memory_kernel_evidence_progress");
+    }
 }
 
 void MemoryDock::initializeKernelMemoryEvidenceTab()
@@ -513,6 +522,9 @@ void MemoryDock::initializeKernelMemoryEvidenceTab()
     workspace->actions()->addStretch();
     m_kernelMemoryEvidenceStatusLabel->setWordWrap(true);
     workspace->results()->addWidget(m_kernelMemoryEvidenceStatusLabel);
+    // 采集进度行：紧跟状态文字。证据由一次驱动查询返回、没有分段进度，显示忙碌滑块与用时；
+    // 单次驱动请求无法中途停止，不提供取消按钮。
+    ks::ui::InstallInlineProgressStrip(m_tabKernelMemoryEvidence, kernelEvidenceProgressKey(), workspace->results());
 
     // 扫描参数分区：返回行数上限与可选的非模块执行范围，只影响下一次刷新。
     QGroupBox* evidenceScanParamGroup = new QGroupBox(QStringLiteral("扫描参数"), m_tabKernelMemoryEvidence);
@@ -704,6 +716,12 @@ void MemoryDock::refreshKernelMemoryEvidenceAsync()
         m_kernelMemoryEvidenceStatusLabel->setText(QStringLiteral("状态：正在采集内核内存证据…"));
         m_kernelMemoryEvidenceStatusLabel->setStyleSheet(statusStyle(KswordTheme::PrimaryBlueHex));
     }
+    // 页内进度行：总量未知，显示忙碌滑块；结果回到主线程时由 commitSnapshot 收起。
+    if (ks::ui::InlineProgressStrip* const strip =
+            ks::ui::FindInlineProgressStrip(m_tabKernelMemoryEvidence, kernelEvidenceProgressKey()))
+    {
+        strip->start(QStringLiteral("正在采集内核内存证据"));
+    }
 
     const std::uint64_t ticket = m_kernelMemoryEvidenceRefreshTicket.fetch_add(1U) + 1U;
     const QPointer<MemoryDock> guardThis(this);
@@ -733,6 +751,12 @@ void MemoryDock::refreshKernelMemoryEvidenceAsync()
                     }
 
                     guardThis->m_kernelMemoryEvidenceRefreshInProgress.store(false);
+                    // 退出采集态先收起进度行，成功/失败两条路径共用。
+                    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(
+                            guardThis->m_tabKernelMemoryEvidence, kernelEvidenceProgressKey()))
+                    {
+                        strip->finish();
+                    }
                     // 退出采集态：按钮恢复可点并把 tooltip 换回常态文案，成功/失败两条路径共用。
                     if (guardThis->m_kernelMemoryEvidenceRefreshButton != nullptr)
                     {

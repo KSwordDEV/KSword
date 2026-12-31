@@ -40,6 +40,8 @@ namespace ks::ui
     class HexView;
     template<typename RowT> class FlatTableModel;
     class AsyncOperation;
+    // InlineProgressStrip：页面内共用的细进度行，枚举/读取/写回/结构解析共用一条。
+    class InlineProgressStrip;
     // NumericValueEdit：参数页共用的数值输入框，顶部读取偏移使用它（默认十六进制）。
     class NumericValueEdit;
 }
@@ -237,6 +239,35 @@ namespace ks::misc
         void setControlsEnabledForBusy(bool busy);
         void finishWriteTransactionUi();
 
+        // PageProgressKind：页面进度行承载的操作种类；同一时间只有一种在运行（受 m_busy 互斥）。
+        enum class PageProgressKind
+        {
+            Enumerate, // Enumerate：枚举物理磁盘。
+            Read,      // Read：读取当前范围。
+            Write,     // Write：写回当前缓冲。
+            Structure  // Structure：结构解析。
+        };
+
+        // beginPageProgress：
+        // - 作用：在工具栏下方的进度行开始一轮新操作（总量未知，显示忙碌滑块，约 400ms 后才出现）；
+        // - 调用方式：置 m_busy 并提交后台任务时调用；上一轮仍在显示时直接接续，不闪烁；
+        // - 传入：kind 为操作种类，决定阶段文字与本轮所有者标签；
+        // - 传出：无。
+        void beginPageProgress(PageProgressKind kind);
+
+        // finishPageProgress：
+        // - 作用：结束指定种类的进度行；当前轮次已被其它操作接手时不做任何事；
+        // - 调用方式：成功、失败、拒绝与回投失败的收尾处调用，可重复调用；
+        // - 传入：kind 为要结束的操作种类；
+        // - 传出：无。
+        void finishPageProgress(PageProgressKind kind);
+
+        // pageProgressOwner：
+        // - 作用：把操作种类换成进度行的所有者标签（只用于轮次协商，不显示）；
+        // - 传入：kind 为操作种类；
+        // - 传出：小写下划线形式的所有者标签。
+        static QString pageProgressOwner(PageProgressKind kind);
+
     private:
         QVBoxLayout* m_rootLayout = nullptr;        // m_rootLayout：页面根布局。
         QWidget* m_toolbarWidget = nullptr;         // m_toolbarWidget：顶部工具栏容器。
@@ -252,6 +283,7 @@ namespace ks::misc
         QCheckBox* m_readOnlyCheck = nullptr;       // m_readOnlyCheck：只读保护开关。
         QCheckBox* m_requireAlignedCheck = nullptr; // m_requireAlignedCheck：写入扇区对齐保护。
         QLabel* m_statusLabel = nullptr;            // m_statusLabel：页面状态摘要。
+        ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：工具栏下方的进度行，枚举/读取/写回/结构解析共用。
 
         DiskMapWidget* m_diskMapWidget = nullptr;   // m_diskMapWidget：横向柱形分区图。
         QSplitter* m_mainSplitter = nullptr;        // m_mainSplitter：左侧布局和右侧日志详情分割器。

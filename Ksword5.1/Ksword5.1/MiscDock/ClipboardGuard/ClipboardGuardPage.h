@@ -46,6 +46,7 @@ class QTableWidget;
 class QTableWidgetItem;
 class QTimer;
 class QVBoxLayout;
+namespace ks::ui { class InlineProgressStrip; }
 
 namespace ks::misc
 {
@@ -132,12 +133,25 @@ namespace ks::misc
     public:
         explicit ClipboardGuardRuntime(std::shared_ptr<ClipboardGuardInbox> inbox);
         ~ClipboardGuardRuntime() = default;
-        bool requestScan(std::vector<ClipboardGuardRule> rules, QString agentBasePath);
+        // requestScan：排队一次按规则扫描进程并注入/移除保护的请求。
+        // - 传入 rules：规则快照；agentBasePath：注入用 Agent DLL 路径；
+        // - 传出：本次请求的扫描序号（从 1 递增）；运行时已停止或启动失败时返回 0。
+        std::uint64_t requestScan(std::vector<ClipboardGuardRule> rules, QString agentBasePath);
         void requestStop();
         bool hasFinished() const { return m_finished.load(); }
         bool hasStarted() const { return m_started.load(); }
         struct Summary { std::size_t ruleCount = 0, protectedCount = 0; int failureCount = 0; QString lastError; bool stopping = false; };
         Summary summary() const;
+        // ScanProgress：页面轮询的扫描进度快照，只含值，可在 UI 线程安全读取。
+        struct ScanProgress
+        {
+            std::uint64_t runningSerial = 0;   // runningSerial：最近开始执行的扫描序号。
+            std::uint64_t completedSerial = 0; // completedSerial：最近结束（含中途停止）的扫描序号。
+            std::int64_t done = 0;             // done：本轮已开始检查的进程数。
+            std::int64_t total = 0;            // total：本轮进程总数；0 表示进程列表尚未取到。
+        };
+        // scanProgress：读取当前扫描进度；传入无，传出进度快照。
+        ScanProgress scanProgress() const;
     private:
         struct Session
         {
@@ -155,9 +169,12 @@ namespace ks::misc
             std::atomic<std::uintptr_t> pipeHandleValue{ 0 };
         };
 
-        struct ScanRequest { std::vector<ClipboardGuardRule> rules; QString agentBasePath; };
+        struct ScanRequest { std::vector<ClipboardGuardRule> rules; QString agentBasePath; std::uint64_t serial = 0; };
         void run();
+        // scan：登记本轮扫描序号与进度计数，执行 scanTargets，结束后登记完成序号。
         void scan(const ScanRequest& request);
+        // scanTargets：枚举进程、按规则注入保护并清理不再匹配的会话（原扫描主体）。
+        void scanTargets(const ScanRequest& request);
         static const ClipboardGuardRule* findMatchingRuleIn(const std::vector<ClipboardGuardRule>& rules,
             const ks::process::ProcessRecord& processRecord);
         bool ensureProcessProtected(const ks::process::ProcessRecord& processRecord,
@@ -176,6 +193,11 @@ namespace ks::misc
         std::optional<ScanRequest> m_pending;
         Summary m_summary;
         QString m_agentBasePath;
+        std::uint64_t m_requestedScanSerial = 0;                 // m_requestedScanSerial：已分配的最大扫描序号，受 m_queueMutex 保护。
+        std::atomic<std::uint64_t> m_runningScanSerial{ 0 };     // m_runningScanSerial：最近开始执行的扫描序号。
+        std::atomic<std::uint64_t> m_completedScanSerial{ 0 };   // m_completedScanSerial：最近结束的扫描序号。
+        std::atomic<std::int64_t> m_scanDone{ 0 };               // m_scanDone：本轮已开始检查的进程数。
+        std::atomic<std::int64_t> m_scanTotal{ 0 };              // m_scanTotal：本轮进程总数。
         std::atomic_bool m_stopRequested{ false }, m_started{ false }, m_finished{ false };
         std::shared_ptr<ks::ui::AsyncCleanupRegistry::Lease> m_cleanupLease;
     };
@@ -251,7 +273,15 @@ namespace ks::misc
         void refreshRuleTable();
         void syncRulesToDriver();
         void loadRulesFromDriver();
-        void refreshProcessListAndSessionsAsync();
+        // refreshProcessListAndSessionsAsync：排队一次后台扫描（周期轮询直接连接此函数，不显示进度行）；
+        // 传出本次扫描序号，0 表示运行时已停止。
+        std::uint64_t refreshProcessListAndSessionsAsync();
+        // requestUserScan：用户操作（首次进入、刷新、规则变更）触发的扫描，排队后在工具行下方显示进度行；
+        // 传入/传出：无。
+        void requestUserScan();
+        // pollUserScanProgress：由 200ms 界面计时器调用，按扫描序号更新或收起用户扫描的进度行；
+        // 进度行空闲时立即返回。传入/传出：无。
+        void pollUserScanProgress();
         void flushPendingRows();
         void scheduleEventProjection();
         void trimRetainedEventRows();
@@ -270,6 +300,9 @@ namespace ks::misc
         QPushButton* m_columnPresetAButton = nullptr;
         QPushButton* m_columnPresetBButton = nullptr;
         QLabel* m_statusLabel = nullptr;
+        ks::ui::InlineProgressStrip* m_scanProgressStrip = nullptr; // m_scanProgressStrip：工具行下方的用户扫描进度行，周期轮询不显示。
+        std::uint64_t m_userScanSerial = 0;                          // m_userScanSerial：最近一次用户扫描的序号，完成序号追上它时收起进度行。
+        std::weak_ptr<ClipboardGuardRuntime> m_userScanRuntime;      // m_userScanRuntime：发起用户扫描时的运行时；运行时被替换或结束时收起进度行。
         QTableWidget* m_ruleTable = nullptr;
         QTableWidget* m_eventTable = nullptr;
         ClipboardGuardColumnLayout m_columnLayout = ClipboardGuardColumnLayout::PresetA;

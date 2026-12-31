@@ -222,6 +222,8 @@ public:
     int m_handleDetailRefreshProgressPid = 0;
     HandleDock() { m_handleDetailTable->setColumnCount(2); }
     HandleRow* selectedHandleRow() { return hasSelection ? &currentRow : nullptr; }
+    // 生产实现同步任务卡片与对象头页进度行；夹具不含页面进度控件，保留空实现。
+    void syncHandleDetailBusyIndicators() {}
     void requestHandleDetailRefresh(bool);
     bool tryApplyHandleDetailRefreshResult(std::uint64_t, const HandleRow&, const HandleDetailRefreshResult&);
     void applyHandleDetailRefreshResult(std::uint64_t, const HandleDetailRefreshResult&);

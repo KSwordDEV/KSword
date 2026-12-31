@@ -5,6 +5,8 @@
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/InlineProgressStrip.h" // 页内进度行：采集时在工具栏下方按阶段显示。
+#include "KernelScanProgress.h"        // 页内进度代次与工作线程侧阶段投递。
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -107,6 +109,11 @@ void KernelVbsPostureTab::initializeUi()
     ks::ui::NormalizeToolbarRow(toolbar);
     rootLayout->addLayout(toolbar);
 
+    // 采集进度行：紧贴工具栏下方，默认隐藏不占位；按“安全状态 → Hyper-V 状态”两个阶段显示。
+    // 两个阶段各是一次只读查询，中途无法停止，因此不提供取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    rootLayout->addWidget(m_progressStrip);
+
     m_verdictLabel = new QLabel(this);
     // 逐页引导目标：运行结论标签。
     m_verdictLabel->setProperty("ks_tour_target", QStringLiteral("ks_kernel_vbs_verdict"));
@@ -183,11 +190,27 @@ void KernelVbsPostureTab::refreshAsync()
             "kernel.vbs_posture.status.refreshing",
             QStringLiteral("状态：正在采集只读安全姿态...")));
 
+    // 页内进度：两个阶段各是一次只读查询，没有逐项计数，按阶段比例显示。
+    // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在读取安全状态"),
+        0);
+    // progressRelay：工作线程侧节流投递器，分 2 个阶段，按值移入工作线程。
+    ksword::kernel_progress::ThrottledProgressRelay progressRelay(
+        m_progressStrip,
+        progressGeneration,
+        2);
+
     QPointer<KernelVbsPostureTab> safeThis(this);
-    std::thread([safeThis]() {
+    std::thread([safeThis, progressRelay, progressGeneration]() mutable {
         ksword::ark::DriverClient client;
         Snapshot snapshot;
+        // 第 1 阶段：读取 CodeIntegrity 与安全策略状态。
+        progressRelay.report(0, 0, QStringLiteral("正在读取安全状态"), 0);
         snapshot.security = client.querySecurityStatus();
+        // 第 2 阶段：读取 Hyper-V 与安全内核模块状态。
+        progressRelay.report(0, 0, QStringLiteral("正在读取 Hyper-V 状态"), 1);
         snapshot.hyperV = client.queryHyperVSummary();
         if (safeThis == nullptr)
         {
@@ -195,9 +218,11 @@ void KernelVbsPostureTab::refreshAsync()
         }
         QMetaObject::invokeMethod(
             safeThis,
-            [safeThis, snapshot = std::move(snapshot)]() mutable {
+            [safeThis, progressGeneration, snapshot = std::move(snapshot)]() mutable {
                 if (safeThis != nullptr)
                 {
+                    // 结果已回到 UI 线程：结束本轮进度行，后续只剩表格提交。
+                    ksword::kernel_progress::finishStripRun(safeThis->m_progressStrip, progressGeneration);
                     safeThis->applySnapshot(std::move(snapshot));
                 }
             },

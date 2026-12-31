@@ -7,6 +7,8 @@
 #include "../UI/EnumValueCombo.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 #include "../UI/TableInteractionSupport.h"
 
 #include "../ArkDriverClient/ArkDriverClient.h"
@@ -42,6 +44,13 @@
 
 namespace
 {
+    // hwidDispatchProgressKey 作用：返回本页进度行的登记名（小写下划线，不进入翻译审计）。
+    // 调用方式：创建与查找进度行时调用；传出：固定登记名。
+    QString hwidDispatchProgressKey()
+    {
+        return QStringLiteral("hardware_hwid_dispatch_progress");
+    }
+
     // copyQStringToWide：
     // - 输入：Qt 字符串、固定宽字符缓冲区和容量；
     // - 处理：截断复制并强制 NUL 结尾；
@@ -140,6 +149,8 @@ HardwareHwidDispatchPage::HardwareHwidDispatchPage(QWidget* parent)
     initializeConnections();
     updatePlanPreview();
     m_operation = new ks::ui::AsyncOperation(this);
+    // 页内进度行插在结果区状态文字下方；查询与控制请求共用，控制器空闲时由 updateOperationControls 结束。
+    ks::ui::InsertInlineProgressStripAfter(this, hwidDispatchProgressKey(), m_statusLabel);
     m_operation->setStateChangedCallback([this]() { updateOperationControls(); });
 }
 
@@ -429,6 +440,14 @@ void HardwareHwidDispatchPage::showBlueScreenWarningOnce()
 void HardwareHwidDispatchPage::updateOperationControls()
 {
     const bool busy = m_operation->isBusy();
+    // 控制器回到空闲：请求已收尾（含回执被丢弃的情况），结束进度行。
+    if (!busy)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, hwidDispatchProgressKey()))
+        {
+            strip->finish();
+        }
+    }
     if (m_requestPending && !busy)
     {
         m_requestPending = false;
@@ -506,6 +525,11 @@ void HardwareHwidDispatchPage::submitRequest(const bool control,
         m_requestPending = false;
         m_statusLabel->setText(QStringLiteral("状态：当前忙碌或正在退出，未接受新的 HWID Dispatch 请求。"));
         updateOperationControls();
+    }
+    else if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, hwidDispatchProgressKey()))
+    {
+        // 单次驱动请求：查询可被新请求替换，控制请求已提交不可撤回，均只显示忙碌状态与用时。
+        strip->start(control ? QStringLiteral("正在提交 Dispatch 请求") : QStringLiteral("正在查询 Dispatch 状态"), 0);
     }
 }
 

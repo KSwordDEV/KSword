@@ -6,6 +6,8 @@
 #include "KernelDock.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
+#include "../UI/InlineProgressStrip.h" // 页内进度行：刷新时在工具栏下方显示忙碌滑块。
+#include "KernelScanProgress.h"        // 页内进度代次：结果回到 UI 线程时只结束属于本轮的进度行。
 
 // ============================================================
 // KernelBaseNamedObjectsTab.cpp
@@ -228,6 +230,11 @@ void KernelBaseNamedObjectsTab::initializeUi()
     ks::ui::NormalizeToolbarRow(toolbarLayout);
     m_rootLayout->addLayout(toolbarLayout, 0);
 
+    // 刷新进度行：紧贴工具栏下方，默认隐藏不占位；整次枚举没有可报告的计数，显示忙碌滑块。
+    // 枚举过程不检查停止标志，因此不提供取消。
+    m_progressStrip = new ks::ui::InlineProgressStrip(this);
+    m_rootLayout->addWidget(m_progressStrip, 0);
+
     m_table = new ks::ui::VisibleTableWidget(this);
     // Global/Session 命名对象属于动态对象清单，保留完整快照栏。
     ks::ui::SetTableActionBarMode(m_table, ks::ui::TableActionBarMode::Full);
@@ -289,8 +296,15 @@ void KernelBaseNamedObjectsTab::refreshSnapshotAsync(const bool forceRefresh)
         ? kernelText("kernel.base_named_objects.status.refreshing", QStringLiteral("正在刷新..."))
         : kernelText("kernel.base_named_objects.status.loading", QStringLiteral("正在加载...")));
 
+    // 页内进度：Global 与各会话目录在一次后台调用里枚举，没有可报告的计数，显示忙碌滑块。
+    // progressGeneration：本轮代次，结果回到 UI 线程时只结束属于本轮的进度行。
+    const std::uint64_t progressGeneration = ksword::kernel_progress::beginStripRun(
+        m_progressStrip,
+        QStringLiteral("正在枚举命名对象"),
+        0);
+
     QPointer<KernelBaseNamedObjectsTab> safeThis(this);
-    std::thread([safeThis]() {
+    std::thread([safeThis, progressGeneration]() {
         std::vector<KernelBaseNamedObjectEntry> rows;
         QString errorText;
         const bool success = runBaseNamedObjectsSnapshotTask(rows, errorText);
@@ -302,12 +316,14 @@ void KernelBaseNamedObjectsTab::refreshSnapshotAsync(const bool forceRefresh)
 
         QMetaObject::invokeMethod(
             safeThis.data(),
-            [safeThis, success, rows = std::move(rows), errorText]() mutable {
+            [safeThis, success, progressGeneration, rows = std::move(rows), errorText]() mutable {
                 if (safeThis.isNull())
                 {
                     return;
                 }
 
+                // 结果（成功或失败）已回到 UI 线程：结束本轮进度行。
+                ksword::kernel_progress::finishStripRun(safeThis->m_progressStrip, progressGeneration);
                 safeThis->m_refreshing.store(false);
                 if (safeThis->m_refreshButton != nullptr)
                 {

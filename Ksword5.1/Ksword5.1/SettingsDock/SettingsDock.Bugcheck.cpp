@@ -7,6 +7,8 @@
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../Framework/PrivilegeElevationPrompt.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/InlineProgressStrip.h"
+#include "../UI/InlineProgressStripHost.h"
 
 #include <QCoreApplication>
 #include <QComboBox>
@@ -564,5 +566,24 @@ void SettingsDock::setBugcheckDiagnosticsControlsBusy(const bool busy)
             bugcheckDiagnosticsStatusText(
                 m_currentAppearanceSettings.bugcheckDiagnosticsAutoInstallEnabled,
                 true));
+    }
+
+    // 页内进度行（首次忙碌时插在状态文字下方）：单次驱动配置请求已发出就无法撤回，
+    // 只显示忙碌滑块与用时，不提供取消；结果回到界面线程解除忙碌时结束。
+    // progressKey：本分区进度行的登记名（小写下划线，不进入翻译审计）。
+    const QString progressKey = QStringLiteral("settings_bugcheck_progress");
+    ks::ui::InlineProgressStrip* const progressStrip = busy
+        ? ks::ui::InsertInlineProgressStripAfter(this, progressKey, m_bugcheckDiagnosticsStatusLabel)
+        : ks::ui::FindInlineProgressStrip(this, progressKey);
+    if (progressStrip != nullptr)
+    {
+        if (busy)
+        {
+            progressStrip->start(QStringLiteral("正在配置蓝屏诊断"), 0);
+        }
+        else
+        {
+            progressStrip->finish();
+        }
     }
 }

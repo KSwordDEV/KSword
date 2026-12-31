@@ -215,6 +215,12 @@ private:
     void finishLegacyMutation();
     void readLegacyValue(const QString& path, const QString& name, const RegistryAccessContext& context,
         std::function<void(const RegistryValueState&, const QString&, bool)> continuation);
+    // beginLegacyMutationProgress：在编辑页命令行下方的进度行开始一轮键/值读取或变更；
+    // 调用方法：readLegacyValue 之前在 UI 线程调用；传入阶段中文源文，传出无。
+    void beginLegacyMutationProgress(const QString& stageSource);
+    // finishLegacyMutationProgress：进度行仍属于键/值变更时收起它；
+    // 调用方法：updatePendingChanges 在 m_applyingChanges 为 false 时调用；传入传出无。
+    void finishLegacyMutationProgress();
     void createSubKey();
     void createValue();
     void renameSelectedObject();

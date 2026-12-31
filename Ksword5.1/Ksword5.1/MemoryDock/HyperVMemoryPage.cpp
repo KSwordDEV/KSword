@@ -15,6 +15,7 @@
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/MetricAreaWindow.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/InlineProgressStrip.h" // 采集与导出的页内进度行，替代原 5px 进度条。
 #include <QEvent>
 #include <QShowEvent>
 #include <QThreadPool>
@@ -32,7 +33,6 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
-#include <QProgressBar>
 #include <QPointer>
 #include "../UI/AsyncCleanupRegistry.h"
 #include <QPushButton>
@@ -58,6 +58,41 @@ struct HyperTextScope {
     ~HyperTextScope(){hyperText=prior;}
 };
 template<class Value>void retireHyperValue(Value value){if(value)QThreadPool::globalInstance()->start([value=std::move(value)]{});}
+
+// kHyperProgressStageCount：Hyper-V 采集的阶段数，与采集线程报告的 phase 0~4 一一对应。
+constexpr int kHyperProgressStageCount = 5;
+
+// hyperProgressStage 作用：生成 Hyper-V 采集某一阶段的页内进度描述。
+// 调用方式：开始采集与轮询发现阶段变化时在界面线程调用，结果交给 InlineProgressStrip::setProgress。
+// 传入：phase 为采集线程报告的阶段序号（0 起，超出范围按最后一段处理）。
+// 传出：总量未知、只带“第几阶段 / 共几阶段”的进度；阶段文字为中文源文，进度行在界面线程翻译。
+ks::ui::AsyncProgress hyperProgressStage(const unsigned phase)
+{
+    // stageIndex：夹到 0~4 后的阶段序号。
+    const unsigned stageIndex = std::min<unsigned>(phase, static_cast<unsigned>(kHyperProgressStageCount - 1));
+    ks::ui::AsyncProgress progress;
+    switch (stageIndex)
+    {
+    case 0:
+        progress.stageSource = QStringLiteral("正在启动 Hyper-V 采集");
+        break;
+    case 1:
+        progress.stageSource = QStringLiteral("正在读取主机与分区计数器");
+        break;
+    case 2:
+        progress.stageSource = QStringLiteral("正在读取清单与 VBS 状态");
+        break;
+    case 3:
+        progress.stageSource = QStringLiteral("正在读取 HCS 实用虚拟机内存");
+        break;
+    default:
+        progress.stageSource = QStringLiteral("正在读取主机进程内存");
+        break;
+    }
+    progress.stageIndex = static_cast<int>(stageIndex);
+    progress.stageCount = kHyperProgressStageCount;
+    return progress;
+}
 
 QString bytes(Bytes amount)
 {
@@ -381,7 +416,32 @@ HyperVMemoryPage::HyperVMemoryPage(QWidget* parent) : QWidget(parent)
     connect(m_metricAreaButton, &QPushButton::clicked, this, [this] { openMetricAreaView(); });
     m_summary = new QLabel(this); m_summary->setWordWrap(true); m_summary->setTextFormat(Qt::PlainText);
     m_summary->setTextInteractionFlags(Qt::TextSelectableByMouse); headerLayout->addWidget(m_summary);
-    m_progress = new QProgressBar(this); m_progress->setTextVisible(false); m_progress->setMaximumHeight(5); headerLayout->addWidget(m_progress);
+    // 页内进度行：替代原 5px 进度条。采集按五个阶段推进，导出显示忙碌滑块；停止按钮与“取消”按钮同一路径：
+    // 采集置位取消标记（等当前数据源调用返回），导出只在开始写文件之前可以取消。
+    m_progress = new ks::ui::InlineProgressStrip(this);
+    m_progress->setCancelHandler([this] {
+        // stopAccepted：本次点击是否真的让任务进入停止流程；导出已开始写文件时取消不生效。
+        bool stopAccepted = false;
+        if (m_job)
+        {
+            m_job->cancel.store(true);
+            stopAccepted = true;
+        }
+        if (m_exportJob)
+        {
+            int active = 0;
+            if (m_exportJob->phase.compare_exchange_strong(active, 2))
+            {
+                stopAccepted = true;
+            }
+        }
+        // 只有取消生效时才把阶段改为“正在停止”，导出写文件阶段保持原阶段直到轮询收起。
+        if (stopAccepted && m_progress != nullptr)
+        {
+            m_progress->setStage(QStringLiteral("正在停止"));
+        }
+    });
+    headerLayout->addWidget(m_progress);
     m_chart = new MemoryAttributionChart(this); headerLayout->addWidget(m_chart);
     // 逐页引导目标：Hyper-V 页头的分区占用图。
     m_chart->setProperty("ks_tour_target", QStringLiteral("ks_memory_hyperv_chart"));
@@ -467,19 +527,30 @@ void HyperVMemoryPage::startCollection()
         std::thread([job = m_job] { collect(job); }).detach();
     } catch (...) { m_job.reset(); m_summary->setText(L("Unable to start the Hyper-V evidence worker.")); return; }
     m_collect->setEnabled(false); m_cancel->setEnabled(true); m_export->setEnabled(false);
-    m_progress->setRange(0, 0); poll();
+    // 页内进度行：从第一阶段开始，之后由轮询按采集线程报告的阶段推进。
+    const ks::ui::AsyncProgress firstStage = hyperProgressStage(0U);
+    m_progress->start(firstStage.stageSource);
+    m_progress->setProgress(firstStage);
+    m_progressPhase = 0;
+    poll();
 }
 void HyperVMemoryPage::poll()
 {
     if (m_exportJob) {
         if (!m_exportJob->done.load()) {
             m_cancel->setEnabled(m_exportJob->phase.load() == 0);
+            // 导出已被取消（任一取消入口）、线程尚未退出：进度行显示“正在停止”，文字相同时不重复刷新。
+            if (m_exportJob->phase.load() == 2)
+            {
+                m_progress->setStage(QStringLiteral("正在停止"));
+            }
             return;
         }
         const auto job = std::move(m_exportJob);
         m_collect->setEnabled(true); m_cancel->setEnabled(false); m_export->setEnabled(bool(m_snapshot));
         m_cancel->setText(L("Cancel collection"));
-        m_progress->setRange(0, 1); m_progress->setValue(job->saved ? 1 : 0);
+        // 导出结束（保存、失败或取消）：收起进度行，结果写在下方摘要里。
+        m_progress->finish();
         m_summary->setText(job->saved ? L("Hyper-V evidence saved to %1").arg(job->path)
             : job->phase.load() == 2 ? L("Evidence export cancelled")
             : L("Failed to export Hyper-V evidence: %1").arg(job->error));
@@ -488,13 +559,27 @@ void HyperVMemoryPage::poll()
     if (m_job->done.load()) {
         std::shared_ptr<Snapshot> result;
         { std::lock_guard<std::mutex> lock(m_job->mutex); result = m_job->result; }
-        m_job.reset(); m_collect->setEnabled(true); m_cancel->setEnabled(false); m_progress->setRange(0, 1); m_progress->setValue(1);
+        m_job.reset(); m_collect->setEnabled(true); m_cancel->setEnabled(false);
+        // 采集结束（完成、失败或停止）：收起进度行。
+        m_progress->finish();
+        m_progressPhase = -1;
         if (!result) { m_summary->setText(L("Hyper-V collection did not return a snapshot.")); m_export->setEnabled(bool(m_snapshot)); return; }
         retireHyperValue(std::move(m_previous));m_previous = m_snapshot; m_snapshot = std::move(result); m_resultContext = m_jobContext;
         rebuild(); return;
     }
     constexpr const char* phases[]{"Starting Hyper-V evidence collection", "Reading host and partition counters", "Reading Hyper-V inventory and VBS state", "Reading HCS utility VM memory", "Reading host process memory"};
     const auto phase = std::min<unsigned>(m_job->phase.load(), 4);
+    // 阶段推进时同步进度行（停止请求发出后保持“正在停止”，不再改回阶段文字）。
+    if (m_job->cancel.load())
+    {
+        // 停止请求也可能来自工具行“取消”按钮：进度行同步显示“正在停止”，文字相同时进度行内部不重复刷新。
+        m_progress->setStage(QStringLiteral("正在停止"));
+    }
+    else if (static_cast<int>(phase) != m_progressPhase)
+    {
+        m_progressPhase = static_cast<int>(phase);
+        m_progress->setProgress(hyperProgressStage(phase));
+    }
     m_summary->setText(m_job->cancel.load() ? L("Cancelling; waiting for the current provider call to return.")
         : L("%1. Existing results below are from the previous sample.").arg(L(phases[phase])));
 }
@@ -516,7 +601,11 @@ void HyperVMemoryPage::retranslate()
 void HyperVMemoryPage::rebuildPartitions(){requestProjection();}
 void HyperVMemoryPage::rebuild() {
     m_cancel->setEnabled(bool(m_job)||(m_exportJob&&m_exportJob->phase.load()==0));m_collect->setEnabled(!m_job&&!m_exportJob);m_export->setEnabled(bool(m_snapshot)&&!m_job&&!m_exportJob);
-    if(!m_job&&!m_exportJob){m_progress->setRange(0,1);m_progress->setValue(m_snapshot?1:0);}
+    // 没有采集或导出在进行时，进度行应处于收起状态；轮询已经负责收尾，这里只保证重建后状态一致。
+    if (!m_job && !m_exportJob && m_progress->isActive())
+    {
+        m_progress->finish();
+    }
     if(!m_snapshot){m_summary->setText(L("Find VM and utility-VM allocations that a process list cannot fully explain. Collect a sample to link partition counters to WSL, containers and registered VMs."));m_chart->setSegments({},L("Hyper-V partition allocations"));return;}
     requestProjection(true);
 }
@@ -695,7 +784,9 @@ void HyperVMemoryPage::exportEvidence()
     if (!job->shutdownLease) { m_summary->setText(L("Failed to export Hyper-V evidence: %1").arg(workerFailure)); return; }
     m_exportJob = job;
     m_collect->setEnabled(false); m_export->setEnabled(false); m_cancel->setEnabled(true);
-    m_cancel->setText(L("Cancel")); m_summary->setText(L("Export evidence")); m_progress->setRange(0, 0);
+    m_cancel->setText(L("Cancel")); m_summary->setText(L("Export evidence"));
+    // 页内进度行：导出整理与写文件没有分段进度，显示忙碌滑块与用时；结束由轮询收起。
+    m_progress->start(QStringLiteral("正在导出 Hyper-V 证据"));
     try { std::thread([job, snapshot, previous, context, frozenText, workerFailure] {
         try {
             if (job->phase.load() != 2) {

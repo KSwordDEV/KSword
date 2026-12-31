@@ -18,6 +18,8 @@
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/TableColumnAutoFit.h"
+#include "../UI/InlineProgressStrip.h"     // 扫描、映射解析、导出与 PFN 查询的页内进度行。
+#include "../UI/InlineProgressStripHost.h" // PFN 查询进度行登记在页面名下，不扩充头文件成员。
 #include <QDateTime>
 #include <QCheckBox>
 #include <QCryptographicHash>
@@ -33,7 +35,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPointer>
-#include <QProgressBar>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScrollBar>
@@ -85,6 +86,13 @@ bool parsePfnText(const QString& text, std::uint64_t& pfnOut)
     }
     pfnOut = parsed.value;
     return true;
+}
+
+// pfnInspectProgressKey 作用：返回“PFN 与映射”页单页查询进度行的登记名（登记对象挂在页面下）。
+// 传出：登记名字符串；进度行紧跟 PFN 查询工具条。
+QString pfnInspectProgressKey()
+{
+    return QStringLiteral("memory_pfn_inspect_progress");
 }
 
 QString status(long value) { return QStringLiteral("0x%1").arg(static_cast<quint32>(value), 8, 16, QLatin1Char('0')); }
@@ -443,10 +451,29 @@ PhysicalPageAttributionPage::PhysicalPageAttributionPage(QWidget* parent) : QWid
     m_summary->setWordWrap(true);
     m_summary->setTextInteractionFlags(Qt::TextSelectableByMouse);
     headerLayout->addWidget(m_summary);
-    m_progress = new QProgressBar(this);
-    m_progress->setRange(0, 1000);
-    m_progress->setTextVisible(false);
-    m_progress->setMaximumHeight(5);
+    // 页内进度行：替代原 5px 进度条。物理页扫描按已访问/总页数显示，映射解析与证据导出显示忙碌滑块；
+    // 停止按钮与“取消扫描”按钮同一路径，置位当前任务的取消标记，上一份结果作为独立快照保留。
+    m_progress = new ks::ui::InlineProgressStrip(this);
+    m_progress->setValueFormat(ks::ui::InlineProgressStrip::ValueFormat::Percent);
+    m_progress->setCancelHandler([this] {
+        if (m_job)
+        {
+            m_job->cancel.store(true);
+        }
+        if (m_mappingJob)
+        {
+            m_mappingJob->cancel.store(true);
+        }
+        if (m_exportJob)
+        {
+            m_exportJob->cancel.store(true);
+        }
+        // 工作线程在下一检查点退出，轮询发现任务结束后收起进度行；此前阶段文字改为“正在停止”。
+        if (m_progress != nullptr)
+        {
+            m_progress->setStage(QStringLiteral("正在停止"));
+        }
+    });
     headerLayout->addWidget(m_progress);
     m_chart = new MemoryAttributionChart(this);
     // 逐页引导目标：物理页归因页头的归因图。
@@ -482,6 +509,9 @@ PhysicalPageAttributionPage::PhysicalPageAttributionPage(QWidget* parent) : QWid
     ks::ui::NormalizeToolbarRow(lookup);
     ks::ui::ApplyFlatButtonTheme(m_inspectButton, ks::ui::FlatButtonTone::Neutral);
     pageLayout->addWidget(lookupToolbar);
+    // PFN 查询进度行：紧跟查询工具条。单页查询由几次驱动请求组成，没有分段进度，
+    // 显示忙碌滑块与用时；驱动请求无法中途停止，不提供取消按钮。
+    ks::ui::InstallInlineProgressStrip(this, pfnInspectProgressKey(), pageLayout);
     auto* pageSplit = new QSplitter(Qt::Horizontal, pages);
     m_examples = table(pageSplit);
     m_mappings = table(pageSplit);
@@ -669,6 +699,11 @@ void PhysicalPageAttributionPage::startScan()
     const auto job = m_job;
     try { std::thread([job] { collectPhysicalPages(job); }).detach(); }
     catch (...) { m_job.reset(); m_summary->setText(L("Unable to start the scan worker.")); return; }
+    // 页内进度行：总页数由工作线程读出后才知道，先显示忙碌滑块，轮询再按已访问页数更新。
+    if (m_progress != nullptr)
+    {
+        m_progress->start(QStringLiteral("正在扫描物理页"));
+    }
     poll();
 }
 
@@ -681,6 +716,11 @@ void PhysicalPageAttributionPage::startMappings()
     const auto seconds = static_cast<unsigned>(m_budget->value());
     try { std::thread([job, seconds] { collectPhysicalMappings(job, seconds); }).detach(); }
     catch (...) { m_mappingJob.reset(); m_summary->setText(L("Unable to start the scan worker.")); return; }
+    // 页内进度行：映射解析没有可靠总量（时间预算只是上限），显示忙碌滑块与用时，已检查引用数留在摘要文字里。
+    if (m_progress != nullptr)
+    {
+        m_progress->start(QStringLiteral("正在解析 PFN 映射"));
+    }
     poll();
 }
 
@@ -742,11 +782,25 @@ void PhysicalPageAttributionPage::poll()
     m_exportButton->setEnabled(m_scan != nullptr && !busy);
     m_areaButton->setEnabled(hasMetricAreaData());
     m_retainRaw->setEnabled(!busy); m_exportMappings->setEnabled(!busy);
+    // 扫描、映射与导出都已结束（完成、失败或停止）：收起页内进度行。
+    // 轮询每 150ms 执行一次，只在进度行仍处于运行状态时收起，空闲时不重复操作控件。
+    if (!busy && m_progress != nullptr && m_progress->isActive())
+    {
+        m_progress->finish();
+    }
+    // 停止请求也可能来自工具行“取消扫描”按钮：任务仍在退出时进度行显示“正在停止”，文字相同时不重复刷新。
+    const bool stopping = (m_job && m_job->cancel.load()) || (m_mappingJob && m_mappingJob->cancel.load())
+        || (m_exportJob && m_exportJob->cancel.load());
+    if (stopping && m_progress != nullptr)
+    {
+        m_progress->setStage(QStringLiteral("正在停止"));
+    }
     if (m_job) {
         const auto total = m_job->total.load();
         const auto visited = m_job->visited.load();
         m_summary->setText(L("Scanning PFNs: %1 / %2. Previous results remain a separate snapshot.").arg(bytes(visited * pageBytes), bytes(total * pageBytes)));
-        m_progress->setValue(total ? static_cast<int>(visited * 1000 / total) : 0);
+        // 进度行按已访问/总页数显示；总页数尚未读出（为 0）时保持忙碌滑块。
+        m_progress->setProgress(static_cast<qint64>(visited), static_cast<qint64>(total));
     } else if (m_mappingJob) {
         m_summary->setText(L("Resolving mappings: %1 resident references checked. Physical totals are unchanged.").arg(m_mappingJob->tested.load()));
     } else if (m_exportJob) {
@@ -754,6 +808,11 @@ void PhysicalPageAttributionPage::poll()
     }
     if (m_inspection && m_inspection->done.load()) {
         const auto result = std::move(m_inspection);
+        // 单页查询结束（成功或失败）：收起 PFN 查询进度行。
+        if (ks::ui::InlineProgressStrip* const inspectStrip = ks::ui::FindInlineProgressStrip(this, pfnInspectProgressKey()))
+        {
+            inspectStrip->finish();
+        }
         m_inspectButton->setEnabled(true);
         if (result->status < 0 || result->identity.frame == ~0ULL) {
             m_pageEvidence->setDocument(ks::ui::FieldDocument{}.note(L("PFN query unavailable: %1").arg(status(result->status))));
@@ -820,7 +879,7 @@ void PhysicalPageAttributionPage::rebuild()
     if (m_latestAttemptFailed && m_lastAttempt != m_scan) {
         m_summary->setText(L("Latest PFN attempt failed; showing the previous ledger.") + QStringLiteral("\n") + m_summary->text());
     }
-    m_progress->setValue(counts.expected ? static_cast<int>(counts.valid * 1000 / counts.expected) : 0);
+    // 覆盖率已写在摘要文字里；页内进度行只在操作进行中出现，不再常驻显示覆盖率。
     m_categories->setSortingEnabled(false);
     m_categories->setRowCount(static_cast<int>(useCount));
     for (std::size_t i = 0; i < useCount; ++i) {
@@ -1299,6 +1358,14 @@ void PhysicalPageAttributionPage::inspectPfn()
         } catch (...) { job->status = static_cast<long>(0xC000009AUL); }
         job->done.store(true);
     }).detach(); } catch (...) { m_inspection.reset(); m_inspectButton->setEnabled(true); }
+    // 页内进度行：查询线程已启动时显示忙碌滑块；结果由 poll() 取走时收起。
+    if (m_inspection)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, pfnInspectProgressKey()))
+        {
+            strip->start(QStringLiteral("正在查询 PFN"));
+        }
+    }
 }
 
 void PhysicalPageAttributionPage::showMappings(std::uint64_t pfn)
@@ -1676,5 +1743,11 @@ void PhysicalPageAttributionPage::exportEvidence()
     job->saved = true;
         } catch (...) { job->error = QStringLiteral("Evidence export worker failed"); }
     }).detach(); } catch (...) { m_exportJob.reset(); m_summary->setText(L("Unable to start evidence export.")); }
+    // 页内进度行：导出线程已启动时显示忙碌滑块与用时（已写行数留在摘要文字里）；
+    // 线程没能启动时 m_exportJob 已清空，随后的 poll() 会立即收起进度行。
+    if (m_exportJob && m_progress != nullptr)
+    {
+        m_progress->start(QStringLiteral("正在导出 PFN 证据"));
+    }
     poll();
 }

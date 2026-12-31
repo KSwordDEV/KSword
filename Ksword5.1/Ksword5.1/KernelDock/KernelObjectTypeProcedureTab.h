@@ -16,6 +16,11 @@ class QPoint;
 class QPushButton;
 class QTableWidget;
 
+namespace ks::ui
+{
+    class InlineProgressStrip; // 页内进度行（工具栏下方），定义见 UI/InlineProgressStrip.h。
+}
+
 // KernelObjectTypeProcedureTab：
 // - 逐个对象类型读取 OBJECT_TYPE 里嵌着的八个方法指针（Dump/Open/Close/Delete/Parse/Security/QueryName/OkayToClose），
 //   并核对每个指针的归属模块与所在节（本版本不做入口跳板/内联绕行检查——协议里的 DETOUR 字段是预留的，恒为 0）；
@@ -106,6 +111,7 @@ private:
     QLineEdit* m_filterEdit = nullptr;
     QPushButton* m_clearFilterButton = nullptr;
     QLabel* m_statusLabel = nullptr;
+    ks::ui::InlineProgressStrip* m_progressStrip = nullptr; // m_progressStrip：工具栏下方的读取进度行（单次 R0 查询，忙碌滑块），跨多次刷新复用。
     std::vector<ProcedureRow> m_rows;
     bool m_hasResult = false;                  // false 表示还没有收到过任何查询结果。
     bool m_queryFailed = false;

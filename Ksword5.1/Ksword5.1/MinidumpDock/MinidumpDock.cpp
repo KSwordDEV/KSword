@@ -17,6 +17,7 @@
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/InlineProgressStrip.h"     // 解析链的页内阶段进度行。
 #include "../UI/InlineProgressStripHost.h" // 进度行登记在页面名下，不扩充 MinidumpDock.h 成员。
+#include "../UI/InlineProgressRun.h"       // 结果视图进度行被报告生成与表格填充共用，按轮次号区分。
 #include "../UI/ParameterForm.h"           // 来源工具带的“转储文件 / 符号路径”字段行。
 
 #include "../Framework.h"
@@ -93,6 +94,28 @@ namespace
     QString parseProgressKey()
     {
         return QStringLiteral("minidump_parse_progress");
+    }
+
+    // historyProgressKey 作用：返回“读取崩溃历史”进度行的登记名；与解析进度行分开，两者可同时显示。
+    QString historyProgressKey()
+    {
+        return QStringLiteral("minidump_history_progress");
+    }
+
+    // exportProgressKey 作用：返回“导出解析报告”进度行的登记名。
+    QString exportProgressKey()
+    {
+        return QStringLiteral("minidump_export_progress");
+    }
+
+    // finishStripByKey 作用：按登记名取回进度行并结束；未登记或已销毁时忽略，可重复调用。
+    // 传入：owner 为页面；key 为登记名。
+    void finishStripByKey(const QObject* const owner, const QString& key)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(owner, key))
+        {
+            strip->finish();
+        }
     }
 
     // kParseStageCount：解析链的阶段数：解析文件、加载符号、归属池标记、读取崩溃历史。
@@ -386,6 +409,46 @@ void MinidumpDock::buildUi()
             setStatus("minidump.status.parse_cancelled", "已停止解析，可重新解析或选择其它文件。");
         });
     }
+
+    // 崩溃历史读取进度行：与解析进度行分开登记，二者可同时显示；取消置位本次读取的停止标记，
+    // 后台在逐条读取事件日志之间检查，不投递部分结果，当前结果页保持不变。
+    if (ks::ui::InlineProgressStrip* const historyStrip =
+            ks::ui::InstallInlineProgressStrip(this, historyProgressKey(), sourceLayout))
+    {
+        historyStrip->setCancelToolTip(ks::i18n::sourceText(QStringLiteral("停止读取崩溃历史，保留当前结果")));
+        historyStrip->setCancelHandler([this]() {
+            if (!m_historyBusy)
+            {
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(m_asyncState->mutex);
+                if (m_asyncState->historyCancellation)
+                {
+                    m_asyncState->historyCancellation->store(true, std::memory_order_relaxed);
+                }
+            }
+            // 读取已作废：恢复入口按钮与开始读取前的状态文字，结果页保持原样。
+            m_historyBusy = false;
+            m_crashHistoryButton->setEnabled(!m_parseBusy);
+            finishStripByKey(this, historyProgressKey());
+            if (m_statusKey == QStringLiteral("minidump.status.history_loading")
+                && !m_historyPreviousStatusKey.isEmpty())
+            {
+                m_statusKey = m_historyPreviousStatusKey;
+                m_statusFallback = m_historyPreviousStatusFallback;
+                m_statusArguments = m_historyPreviousStatusArguments;
+                refreshStatus();
+            }
+        });
+    }
+
+    // 结果视图进度行：全文报告生成与结果表分批填充共用，按轮次号区分；两者都不提供取消，
+    // 停止后报告页或表格会停在未完成状态。
+    ks::ui::InstallInlineProgressStrip(this, resultViewProgressKey(), sourceLayout);
+
+    // 报告导出进度行：写入事务一旦受理不可撤回，不提供取消。
+    ks::ui::InstallInlineProgressStrip(this, exportProgressKey(), sourceLayout);
 
     // m_resultTabs：解析结果页签；具体页在 renderResult 里按数据动态挂载。
     m_resultTabs = new QTabWidget(this);
@@ -910,7 +973,16 @@ void MinidumpDock::showCrashHistory()
 
     m_historyBusy = true;
     m_crashHistoryButton->setEnabled(false);
+    // 记下读取前的状态文字：用户停止读取时恢复，不留下“正在读取”的过期说明。
+    m_historyPreviousStatusKey = m_statusKey;
+    m_historyPreviousStatusFallback = m_statusFallback;
+    m_historyPreviousStatusArguments = m_statusArguments;
     setStatus("minidump.status.history_loading", "正在读取崩溃历史…");
+    // 页内进度行：查询系统事件日志（最近 30 天）没有可靠总数，显示忙碌滑块与用时。
+    if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, historyProgressKey()))
+    {
+        strip->start(QStringLiteral("正在读取系统事件日志"), 0);
+    }
 
     {
         kLogEvent historyEvent;
@@ -1005,9 +1077,10 @@ void MinidumpDock::finishCrashHistory(
     std::shared_ptr<ks::minidump::DumpParseResult> result,
     QString errorText)
 {
-    // 无论结果是否采用，读取都已结束，按钮恢复到与解析状态一致。
+    // 无论结果是否采用，读取都已结束，按钮恢复到与解析状态一致，进度行收起。
     m_historyBusy = false;
     m_crashHistoryButton->setEnabled(!m_parseBusy);
+    finishStripByKey(this, historyProgressKey());
 
     // superseded：期间开始了新解析，或显示的结果已被替换；作废时不覆盖新状态。
     const std::shared_ptr<const ks::minidump::DumpParseResult> current = m_lastResult;
@@ -1117,6 +1190,11 @@ void MinidumpDock::promptKswordRelatedCrash(const ks::minidump::DumpParseResult&
     }
 }
 
+QString MinidumpDock::resultViewProgressKey()
+{
+    return QStringLiteral("minidump_view_progress");
+}
+
 void MinidumpDock::requestReportDocument()
 {
     if (!m_lastResult) return;
@@ -1132,6 +1210,15 @@ void MinidumpDock::requestReportDocument()
         m_reportBuildOperation = std::make_unique<ks::ui::AsyncOperation>(this);
         m_reportBuildOperation->setStateChangedCallback([this]()
             {
+                // 报告生成结束（完成、失败、被替代或回投丢失）：收起报告生成占用的结果视图进度行。
+                if (!m_reportBuildOperation->isBusy())
+                {
+                    if (ks::ui::InlineProgressStrip* const strip =
+                            ks::ui::FindInlineProgressStrip(this, resultViewProgressKey()))
+                    {
+                        ks::ui::FinishInlineProgressOwner(strip, QStringLiteral("minidump_report"));
+                    }
+                }
                 if (m_reportBuildOperation->isBusy() ||
                     (m_cachedReportSource == m_lastResult && m_cachedReportDocument)) return;
                 // A dropped GUI delivery must not leave the report disabled indefinitely.
@@ -1155,7 +1242,8 @@ void MinidumpDock::requestReportDocument()
     setStatus("minidump.status.projecting", "正在更新结果视图：%1 / %2", {QStringLiteral("0"), QStringLiteral("1")});
     using Source = std::shared_ptr<const ks::minidump::DumpParseResult>;
     using Document = std::shared_ptr<const ks::ui::FieldDocument>;
-    m_reportBuildOperation->submit<Source, Document>(snapshot,
+    // reportTicket：本次报告生成的请求代次；受理后才显示进度行。
+    const std::uint64_t reportTicket = m_reportBuildOperation->submit<Source, Document>(snapshot,
         [](const Source& source, const ks::ui::AsyncOperationToken& token)
         {
             if (token.isCanceled()) return Document{};
@@ -1192,6 +1280,15 @@ void MinidumpDock::requestReportDocument()
             catch (...) {}
             setStatus("minidump.status.report_failed", "报告视图生成失败：%1；重新打开报告页可重试。", {detail});
         });
+    // 结果视图进度行：生成全文报告是一次整体构建，没有可报告的计数，显示忙碌滑块；
+    // 不提供取消，停止后报告页会停在空白不可用状态。结束时由上面的状态回调收起。
+    if (reportTicket != 0)
+    {
+        if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, resultViewProgressKey()))
+        {
+            ks::ui::BeginInlineProgressRun(strip, QStringLiteral("minidump_report"), QStringLiteral("正在生成全文报告"), 0);
+        }
+    }
 }
 
 MinidumpExportResult MinidumpDock::exportReportSnapshot(const MinidumpExportRequest& request)
@@ -1227,6 +1324,11 @@ void MinidumpDock::exportReport()
             {
                 m_exportButton->setEnabled(!m_parseBusy && m_lastResult && m_lastResult->success &&
                     !m_exportOperation->isBusy());
+                // 导出事务结束（成功、失败或回投丢失）：导出进度行收起。
+                if (!m_exportOperation->isBusy())
+                {
+                    finishStripByKey(this, exportProgressKey());
+                }
             });
     }
     const auto translator = ks::i18n::LanguageManager::instance().sourceTextSnapshot();
@@ -1240,6 +1342,8 @@ void MinidumpDock::exportReport()
         [](const MinidumpExportRequest& value) { return exportReportSnapshot(value); },
         [this, snapshot](const MinidumpExportResult& result, std::uint64_t)
         {
+            // 写入已结束：先收起进度行，再弹出结果提示。
+            finishStripByKey(this, exportProgressKey());
             if (!result.ok)
             {
                 QMessageBox::warning(this,
@@ -1264,6 +1368,8 @@ void MinidumpDock::exportReport()
         },
         [this, savePath](std::exception_ptr failure)
         {
+            // 写入失败：先收起进度行，再弹出失败提示。
+            finishStripByKey(this, exportProgressKey());
             QString detail = QString::number(ERROR_UNHANDLED_EXCEPTION);
             try { if (failure) std::rethrow_exception(failure); }
             catch (const std::exception& error) { detail = QString::fromUtf8(error.what()); }
@@ -1280,6 +1386,12 @@ void MinidumpDock::exportReport()
             translated("minidump.dialog.export_failed.body", "无法写入目标文件：%1")
                 .arg(QDir::toNativeSeparators(savePath) + QLatin1Char('\n') +
                     QString::number(ERROR_OPERATION_ABORTED)));
+    }
+    else if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, exportProgressKey()))
+    {
+        // 导出已受理：报告未缓存时先生成全文再写入文件，两步都没有可报告的计数，显示忙碌滑块；
+        // 写入事务不可撤回，不提供取消。
+        strip->start(QStringLiteral("正在写入解析报告"), 0);
     }
 }
 

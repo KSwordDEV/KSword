@@ -5,6 +5,7 @@
 #include "../../UI/VisibleTableWidget.h"
 #include "../../UI/FlatButtonTheme.h"
 #include "../../UI/TableInteractionSupport.h"
+#include "../../UI/InlineProgressStrip.h"
 #include "../../Internationalization/LanguageManager.h"
 #include "../../theme.h"
 
@@ -165,7 +166,8 @@ namespace ks::misc
         }
         m_hasActivatedOnce = true;
         loadRulesFromDriver();
-        refreshProcessListAndSessionsAsync();
+        // 首次进入页面的扫描显示进度行；之后由 1 秒轮询静默接管。
+        requestUserScan();
         if (m_processPollTimer != nullptr)
         {
             m_processPollTimer->start();
@@ -227,6 +229,11 @@ namespace ks::misc
         m_toolbarLayout->addStretch(1);
         ks::ui::NormalizeToolbarRow(m_toolbarLayout);
         ruleLayout->addLayout(m_toolbarLayout);
+
+        // 扫描进度行：工具行下方，默认隐藏不占位；只在首次进入、手动刷新与规则变更后的扫描显示，
+        // 1 秒周期轮询不显示。全局监控需要逐个注入上百个进程时显示“已检查/总数”。
+        m_scanProgressStrip = new ks::ui::InlineProgressStrip(this);
+        ruleLayout->addWidget(m_scanProgressStrip);
 
         // 长监控选项与动作分行，状态在自身一行换行，窄窗口不挤压全部按钮。
         m_statusLabel->setWordWrap(true);
@@ -317,13 +324,15 @@ namespace ks::misc
     {
         connect(m_addRuleButton, &QPushButton::clicked, this, &ClipboardGuardPage::openAddProcessRuleDialog);
         connect(m_removeRuleButton, &QPushButton::clicked, this, &ClipboardGuardPage::removeSelectedRule);
-        connect(m_refreshButton, &QPushButton::clicked, this, &ClipboardGuardPage::refreshProcessListAndSessionsAsync);
+        connect(m_refreshButton, &QPushButton::clicked, this, &ClipboardGuardPage::requestUserScan);
         connect(m_globalMonitorCheck, &QCheckBox::toggled, this, &ClipboardGuardPage::toggleGlobalMonitor);
         connect(m_columnPresetAButton, &QPushButton::clicked, this, [this]() { applyColumnLayout(ClipboardGuardColumnLayout::PresetA); });
         connect(m_columnPresetBButton, &QPushButton::clicked, this, [this]() { applyColumnLayout(ClipboardGuardColumnLayout::PresetB); });
         connect(m_eventTable, &QWidget::customContextMenuRequested, this, &ClipboardGuardPage::showEventTableContextMenu);
         connect(m_eventTable->horizontalHeader(), &QWidget::customContextMenuRequested, this, &ClipboardGuardPage::showHeaderContextMenu);
         connect(m_uiFlushTimer, &QTimer::timeout, this, &ClipboardGuardPage::flushPendingRows);
+        // 同一个 200ms 计时器顺带检查用户扫描是否结束；进度行空闲时立即返回。
+        connect(m_uiFlushTimer, &QTimer::timeout, this, &ClipboardGuardPage::pollUserScanProgress);
         connect(m_processPollTimer, &QTimer::timeout, this, &ClipboardGuardPage::refreshProcessListAndSessionsAsync);
         m_uiFlushTimer->start();
     }

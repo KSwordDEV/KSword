@@ -5,6 +5,7 @@
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/PrimaryPageStyle.h"
 #include "DriverDock.Internal.h"
+#include "DriverDock.ProgressStrip.h"
 #include "../UI/IntegrityRiskPresentation.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
@@ -555,9 +556,25 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly, const bool from
         driverText("driver.integrity.status.querying", QStringLiteral("状态：查询中...")),
         false);
 
+    // 发起页的操作进度行：单次 R0 批量查询（驱动多时需数秒），总数未知，只显示忙碌状态与用时；
+    // 结果提交时结束，表格右键菜单打开导致延期提交时进度行保持到真正提交。
+    const DriverPageTask integrityProgress = fromModuleCrossView
+        ? beginDriverPageTask(
+            this,
+            kDriverCrossViewTaskProgressKey,
+            m_moduleCrossViewRefreshButton,
+            QStringLiteral("driver_cross_view_query"),
+            QStringLiteral("正在比对模块记录"))
+        : beginDriverPageTask(
+            this,
+            kDriverIntegrityTaskProgressKey,
+            m_integrityRefreshButton,
+            QStringLiteral("driver_integrity_query"),
+            cpuOnly ? QStringLiteral("正在读取 CPU 完整性") : QStringLiteral("正在查询驱动完整性"));
+
     QPointer<DriverDock> guardThis(this);
     QRunnable* task = QRunnable::create([guardThis, ticket, driverName, moduleBase, maxRows, cpuOnly,
-                                            fromModuleCrossView, requestTargetText]() {
+                                            fromModuleCrossView, requestTargetText, integrityProgress]() {
         const ksword::ark::DriverClient client;
         ksword::ark::DriverIntegrityResult result = cpuOnly
             ? client.queryKernelCpuIntegrity(
@@ -572,12 +589,15 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly, const bool from
                 KSWORD_ARK_DRIVER_INTEGRITY_DEFAULT_IDT_VECTORS);
 
         QMetaObject::invokeMethod(guardThis.data(), [guardThis, ticket, fromModuleCrossView, requestTargetText,
-                                                        result = std::move(result)]() mutable {
+                                                        integrityProgress, result = std::move(result)]() mutable {
             const auto deferredResult =
                 std::make_shared<ksword::ark::DriverIntegrityResult>(std::move(result));
-            const auto commitIntegrity = [guardThis, ticket, fromModuleCrossView, requestTargetText, deferredResult]()
+            const auto commitIntegrity = [guardThis, ticket, fromModuleCrossView, requestTargetText, deferredResult,
+                                             integrityProgress]()
             {
             const ksword::ark::DriverIntegrityResult& result = *deferredResult;
+            // 本轮结果到达提交点：结束发起页的进度行（票据过期时同样结束，避免进度行残留）。
+            finishDriverPageTask(integrityProgress);
             if (guardThis == nullptr || guardThis->m_integrityQueryTicket != ticket)
             {
                 return;
@@ -673,6 +693,8 @@ void DriverDock::refreshDriverIntegrityAsync(const bool cpuOnly, const bool from
 
             if (guardThis == nullptr || guardThis->m_integrityQueryTicket != ticket)
             {
+                // 过期结果不再提交：同样结束本轮进度行。
+                finishDriverPageTask(integrityProgress);
                 return;
             }
             if (ks::ui::DeferTableUiCommitIfContextMenuOpen(
@@ -924,19 +946,36 @@ void DriverDock::deleteSelectedPiDdbEntry()
     m_piDdbDeletePhase = PiDdbDeletePhase::Preflighting;
     m_unloadedPiddbDeleteButton->setEnabled(false);
     refreshUnloadedDeleteHint();
-    m_piDdbPreflightOperation->submit<ksword::ark::PiDdbEntry, ksword::ark::PiDdbDeleteResult>(
+    // 已卸载驱动页操作进度行：只读预检是单次 R0 请求，只显示忙碌状态与用时；弹出确认框前结束。
+    const DriverPageTask preflightProgress = beginDriverPageTask(
+        this,
+        kDriverUnloadedTaskProgressKey,
+        m_unloadedPiddbCountLabel,
+        QStringLiteral("driver_piddb_preflight"),
+        QStringLiteral("正在预检 PiDDB 表项"));
+    const std::uint64_t preflightTicket = m_piDdbPreflightOperation->submit<ksword::ark::PiDdbEntry, ksword::ark::PiDdbDeleteResult>(
         expected,
         [](const ksword::ark::PiDdbEntry& identity, const ks::ui::AsyncOperationToken& token)
         {
             if (token.isCanceled()) return ksword::ark::PiDdbDeleteResult{};
             return executePiDdbRequest(identity, false);
         },
-        [this, expected](const ksword::ark::PiDdbDeleteResult& preflight, std::uint64_t)
+        [this, expected, preflightProgress](const ksword::ark::PiDdbDeleteResult& preflight, std::uint64_t)
         {
+            finishDriverPageTask(preflightProgress);
             confirmPiDdbDelete(expected, preflight);
             return true;
         },
-        [this, expected](std::exception_ptr failure) { showPiDdbDeleteException(expected, failure); });
+        [this, expected, preflightProgress](std::exception_ptr failure)
+        {
+            finishDriverPageTask(preflightProgress);
+            showPiDdbDeleteException(expected, failure);
+        });
+    if (preflightTicket == 0)
+    {
+        // 控制器拒绝提交（忙或已关闭）：结束进度行，原有阶段状态保持不变。
+        finishDriverPageTask(preflightProgress);
+    }
 }
 
 void DriverDock::confirmPiDdbDelete(const ksword::ark::PiDdbEntry& expected,
@@ -1014,11 +1053,19 @@ void DriverDock::confirmPiDdbDelete(const ksword::ark::PiDdbEntry& expected,
 
     m_piDdbDeletePhase = PiDdbDeletePhase::Committing;
     refreshUnloadedDeleteHint();
+    // 已卸载驱动页操作进度行：删除是已接受的内核写入，不可取消，只显示忙碌状态与用时；结果框弹出前结束。
+    const DriverPageTask commitProgress = beginDriverPageTask(
+        this,
+        kDriverUnloadedTaskProgressKey,
+        m_unloadedPiddbCountLabel,
+        QStringLiteral("driver_piddb_commit"),
+        QStringLiteral("正在删除 PiDDB 表项"));
     const auto ticket = m_piDdbCommitOperation->submitTransaction<ksword::ark::PiDdbEntry, ksword::ark::PiDdbDeleteResult>(
         expected,
         [](const ksword::ark::PiDdbEntry& identity) { return executePiDdbRequest(identity, true); },
-        [this](const ksword::ark::PiDdbDeleteResult& deleted, std::uint64_t)
+        [this, commitProgress](const ksword::ark::PiDdbDeleteResult& deleted, std::uint64_t)
         {
+            finishDriverPageTask(commitProgress);
             const QPointer<DriverDock> commitOwner(this);
             if (!deleted.io.ok ||
                 deleted.status != KSWORD_ARK_PIDDB_DELETE_STATUS_OK)
@@ -1056,10 +1103,18 @@ void DriverDock::confirmPiDdbDelete(const ksword::ark::PiDdbEntry& expected,
             refreshUnloadedDriversAsync();
             return true;
         },
-        [this, expected](std::exception_ptr failure) { showPiDdbDeleteException(expected, failure); });
+        [this, expected, commitProgress](std::exception_ptr failure)
+        {
+            finishDriverPageTask(commitProgress);
+            showPiDdbDeleteException(expected, failure);
+        });
     if (ticket == 0)
+    {
+        // 控制器拒绝提交：结束进度行后按原流程提示未取得回执。
+        finishDriverPageTask(commitProgress);
         showPiDdbDeleteException(expected, std::make_exception_ptr(
             std::system_error(std::error_code(ERROR_OPERATION_ABORTED, std::system_category()))));
+    }
 }
 
 void DriverDock::showSelectedDriverIntegrityDetail()
