@@ -187,8 +187,9 @@ struct KernelSsdtEntry
     QString statusText;                  // statusText：状态文本（索引解析/表项解析等）。
     ks::ui::FieldDocument detailDocument;                  // detailText：详情文本。
     bool indexResolved = false;          // indexResolved：是否成功从桩码提取服务索引。
-    bool cleanBaselineAvailable = false; // cleanBaselineAvailable：是否获得身份匹配的磁盘槽位。
+    bool cleanBaselineAvailable = false; // cleanBaselineAvailable：是否获得身份匹配的磁盘槽位；为假表示无法比对。
     bool cleanBaselineDiffers = false;   // cleanBaselineDiffers：当前槽位是否与基线不同。
+    bool cleanTableValueIsOffset = false; // cleanTableValueIsOffset：磁盘槽值是映像内偏移，与内存编码不同，不能直接写回槽位。
     bool querySucceeded = false;         // querySucceeded：该条目是否有效。
 };
 

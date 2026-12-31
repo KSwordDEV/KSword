@@ -18,6 +18,7 @@
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QGraphicsOpacityEffect>
+#include <QPointer>
 
 // 仓库内 QWidget + QPainter 图表组件。
 #include "../shared/ui/KsPainterChart.h"
@@ -74,6 +75,8 @@ protected:
     bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
     void keyPressEvent(QKeyEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    // 在进程列表以外的区域点右键时显示“退出 HUD”菜单。
+    void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
     struct HudConfig
@@ -106,6 +109,11 @@ private:
 
     // 调试相关
     QElapsedTimer m_debugTimer;
+
+    // 手动启动时短暂提示用哪个键显示 HUD；按键监听失败时改为说明原因和处理方法。
+    void showStartupHint();
+    QPointer<QWidget> m_startupHint;    // 启动提示窗，关闭后自动置空。
+    DWORD m_keyboardHookError = 0;      // 安装右 Ctrl 按键监听失败时的系统错误码。
 
     void toggleVisibility();
     void initializeAnimations();

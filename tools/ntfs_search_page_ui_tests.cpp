@@ -1,4 +1,5 @@
 #include "ntfs_qt_umbrella.h"
+#include <algorithm>
 #include <atomic>
 #include <iostream>
 #include <memory>
@@ -179,6 +180,8 @@ void prepareVolume(NtfsSearchPage& page)
 {
     auto& s = *page.m_state;
     s.volumeOperation->cancel(); s.discovering = false;
+    // 取消后不会再有完成回调，由夹具收起磁盘查询占用的进度行；否则它到显示延迟后会出现并推动下方布局。
+    ks::ui::FinishInlineProgressOwner(s.progress, volumeProgressOwner());
     s.volume->clear(); s.volume->addItem(QStringLiteral("Controlled NTFS"), QStringLiteral("T:\\"));
     s.indexText.set(s.indexStatus, "选择磁盘，输入文件名或关键词，然后点击“扫描并搜索”。");
     page.updateButtons();
@@ -214,7 +217,19 @@ void runPage(bool dark)
     until([&] { return !page->m_state->volumeOperation->isInFlight(); }, "volume discovery settles");
     drain();
     auto& s = *page->m_state;
-    check(first.observed && first.first == first.geometry(), "real MFT first paint has settled result/header/viewport geometry");
+    const QVector<QRect> settled = first.geometry();
+    if (!first.observed || first.first != settled) {
+        // 失败时列出每个区域的首帧与稳定后矩形，直接看出是哪一块在移动。
+        const char* const names[] = {"results", "viewport", "header", "index toolbar", "search toolbar"};
+        std::cerr << "NTFS_FIRST_PAINT observed=" << first.observed << " progressHidden=" << s.progress->isHidden() << '\n';
+        for (qsizetype index = 0; index < std::min(first.first.size(), settled.size()); ++index) {
+            const QRect& before = first.first.at(index);
+            const QRect& after = settled.at(index);
+            std::cerr << "  " << names[index] << ": " << before.x() << ',' << before.y() << ' ' << before.width() << 'x' << before.height()
+                << " -> " << after.x() << ',' << after.y() << ' ' << after.width() << 'x' << after.height() << '\n';
+        }
+    }
+    check(first.observed && first.first == settled, "real MFT first paint has settled result/header/viewport geometry");
     const QString artifactDirectory = qEnvironmentVariable("KSWORD_NTFS_UI_ARTIFACT_DIR");
     if (!artifactDirectory.isEmpty()) {
         QDir().mkpath(artifactDirectory);

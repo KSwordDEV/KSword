@@ -557,7 +557,7 @@ namespace ks::ui
         // 确认框：目标、后果、能否撤销；确认按钮写“删除 N 项”，默认按钮与 Esc 落在取消。
         const qulonglong targetCount = static_cast<qulonglong>(targets.size());
         DestructiveConfirmRequest request;
-        request.windowTitle = ks::i18n::sourceText(QStringLiteral("删除持久化内容"));
+        request.windowTitle = ks::i18n::sourceText(QStringLiteral("删除 KSword 留下的内容"));
         request.headline = ks::i18n::sourceText(QStringLiteral("即将删除 %1 项 KSword 写下的内容。")).arg(targetCount);
         request.actionTitle = ks::i18n::sourceText(QStringLiteral("删除 %1 项")).arg(targetCount);
         request.targetDescription = buildTargetText(targets, skipped, false);

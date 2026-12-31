@@ -1,6 +1,7 @@
 #include "KernelPage.h"
 #include "CallbackEnumeration.h"
 
+#include "KernelCallbackRuleEditorDialog.h"
 #include "KernelCatalog.h"
 #include "KernelColumnVisibility.h"
 #include "KernelPageLayout.h"
@@ -188,6 +189,7 @@ constexpr UINT_PTR kMenuCallbackApplyLocalRules = 51171;
 constexpr UINT_PTR kMenuCallbackReloadRuntime = 51172;
 constexpr UINT_PTR kMenuCallbackRuleCopyText = 51176;
 constexpr UINT_PTR kMenuCallbackRulePasteNew = 51177;
+constexpr UINT_PTR kMenuCallbackRuleEdit = 51198;
 constexpr UINT_PTR kMenuCallbackFileMonitorOpenProcess = 51178;
 constexpr UINT_PTR kMenuCallbackFileMonitorOpenPath = 51179;
 constexpr UINT_PTR kMenuObjectFilterByRoot = 51173;
@@ -711,6 +713,21 @@ void ConfigureReportList(HWND list) {
     ListView_SetExtendedListViewStyleEx(list,
         LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP | LVS_EX_GRIDLINES,
         LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP | LVS_EX_GRIDLINES);
+}
+
+// SelectCallbackRuleRow 选中规则列表中指定编号的规则，并把焦点移到该列表。
+// 输入为规则列表和规则编号；每条规则占两行，编号写在第一行的第 1 列；没有返回值。
+void SelectCallbackRuleRow(HWND list, const std::uint32_t ruleId) {
+    const std::wstring ruleIdText = std::to_wstring(ruleId);
+    const int rowCount = list ? ListView_GetItemCount(list) : 0;
+    for (int row = 0; row < rowCount; row += 2) {
+        if (ListViewText(list, row, 1) == ruleIdText) {
+            ListView_SetItemState(list, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            ListView_EnsureVisible(list, row, FALSE);
+            ::SetFocus(list);
+            return;
+        }
+    }
 }
 
 // EscapeConfigField stores a local callback rule field in a tab-separated
@@ -1754,6 +1771,10 @@ LRESULT KernelPage::HandleMessage(HWND hwnd, const UINT msg, const WPARAM wParam
             OnCallbackAddRule();
             return 0;
         }
+        if (LOWORD(wParam) == kMenuCallbackRuleEdit) {
+            OnCallbackEditRule();
+            return 0;
+        }
         if (LOWORD(wParam) == kMenuCallbackRuleRemove) {
             OnCallbackRemoveRule();
             return 0;
@@ -1968,6 +1989,15 @@ LRESULT KernelPage::HandleMessage(HWND hwnd, const UINT msg, const WPARAM wParam
             }
             if ((header->hwndFrom == callbackRuleTab_ || header->hwndFrom == callbackLogTab_) && header->code == TCN_SELCHANGE) {
                 Layout();
+                return 0;
+            }
+            if (header->code == NM_DBLCLK &&
+                std::find(callbackRuleLists_.begin(), callbackRuleLists_.end(), header->hwndFrom) != callbackRuleLists_.end()) {
+                // 双击规则行打开编辑对话框；投递命令可让列表先处理完本次鼠标消息。
+                const auto* clicked = reinterpret_cast<const NMITEMACTIVATE*>(lParam);
+                if (clicked->iItem >= 0) {
+                    ::PostMessageW(hwnd_, WM_COMMAND, MAKEWPARAM(kMenuCallbackRuleEdit, 0), 0);
+                }
                 return 0;
             }
         }
@@ -7607,16 +7637,24 @@ void KernelPage::OnCallbackToggleGroupEnabled() {
 }
 
 void KernelPage::OnCallbackAddRule() {
-    // OnCallbackAddRule appends a rule to the active callback type tab. Inputs
-    // are active tab and selected/default group; output is a new local rule row.
+    // OnCallbackAddRule 为当前回调页签新增一条规则。输入为当前页签和选中或默认的规则组；
+    // 先用默认值打开编辑对话框，用户保存后才写入本地规则并刷新列表，取消时不产生任何改动。
     EnsureCallbackLocalModel();
     const int typeIndex = CallbackSelectedRuleTabIndex();
     if (typeIndex >= 6) {
         AppendCallbackAppLog(L"PID 放行页不创建规则；请使用 PID 添加/移除按钮。");
         return;
     }
+    if (callbackFileIoTask_ && callbackFileIoTask_->running()) {
+        AppendCallbackAppLog(L"回调配置文件任务正在后台执行，请等待完成。");
+        return;
+    }
+    if (callbackRules_.size() >= KSWORD_ARK_CALLBACK_MAX_RULE_COUNT) {
+        AppendCallbackAppLog(L"规则数量已达上限 " + std::to_wstring(KSWORD_ARK_CALLBACK_MAX_RULE_COUNT) + L" 条，请先删除不用的规则。");
+        return;
+    }
     CallbackRule rule;
-    rule.id = nextCallbackRuleId_++;
+    rule.id = nextCallbackRuleId_;
     rule.groupId = CallbackSelectedGroupId();
     rule.typeIndex = typeIndex;
     rule.name = WindowText(filterEdit_);
@@ -7638,9 +7676,85 @@ void KernelPage::OnCallbackAddRule() {
     rule.targetPattern = L"*";
     rule.priority = (static_cast<int>(callbackRules_.size()) + 1) * 10;
     rule.comment = L"新建规则";
+    if (!EditCallbackRuleFields(L"新增规则", rule)) {
+        return;
+    }
+    ++nextCallbackRuleId_;
     callbackRules_.push_back(rule);
     RenderCallbackLocalModel();
-    AppendCallbackAppLog(L"新增规则: " + rule.name);
+    SelectCallbackRuleRow(callbackRuleLists_[static_cast<std::size_t>(typeIndex)], rule.id);
+    AppendCallbackAppLog(L"新增规则: " + rule.name + L"；点击“应用”后写入驱动。");
+}
+
+bool KernelPage::EditCallbackRuleFields(const std::wstring& title, CallbackRule& rule) const {
+    // EditCallbackRuleFields 把规则副本交给编辑对话框。输入为窗口标题和规则副本；
+    // 保存后只更新对话框提供的字段，其余字段保持不变。
+    const HWND page = hwnd_;
+    std::wstring groupText = std::to_wstring(rule.groupId);
+    for (const CallbackRuleGroup& group : callbackGroups_) {
+        if (group.id == rule.groupId) {
+            groupText = group.name;
+            break;
+        }
+    }
+    const std::wstring summary = L"规则 " + std::to_wstring(rule.id) + L"：" + rule.name + L" | 规则组：" + groupText;
+
+    CallbackRuleEditorValues values;
+    values.typeIndex = rule.typeIndex;
+    values.action = rule.action;
+    values.matchMode = rule.matchMode;
+    values.initiatorPattern = rule.initiatorPattern;
+    values.targetPattern = rule.targetPattern;
+    values.timeoutMs = rule.timeoutMs;
+    values.timeoutDefault = rule.timeoutDefault;
+    if (!ShowCallbackRuleEditor(page, title, summary, values) || !::IsWindow(page)) {
+        return false;
+    }
+    rule.action = values.action;
+    rule.matchMode = values.matchMode;
+    rule.initiatorPattern = values.initiatorPattern;
+    rule.targetPattern = values.targetPattern;
+    rule.timeoutMs = values.timeoutMs;
+    rule.timeoutDefault = values.timeoutDefault;
+    return true;
+}
+
+void KernelPage::OnCallbackEditRule() {
+    // OnCallbackEditRule 编辑当前回调页签中选中的规则。输入为列表选中行；
+    // 用户保存后更新本地规则、刷新列表并重新选中该规则，取消时不产生任何改动。
+    const int tab = CallbackSelectedRuleTabIndex();
+    const int row = CallbackSelectedRuleRow();
+    if (row < 0 || tab >= 6) {
+        AppendCallbackAppLog(L"当前未选中可编辑规则。");
+        return;
+    }
+    if (callbackFileIoTask_ && callbackFileIoTask_->running()) {
+        AppendCallbackAppLog(L"回调配置文件任务正在后台执行，请等待完成。");
+        return;
+    }
+    const HWND ruleList = callbackRuleLists_[static_cast<std::size_t>(tab)];
+    const std::uint32_t ruleId = ParseUnsigned(ListViewText(ruleList, row, 1), 0);
+    const auto matchesRuleId = [ruleId](const CallbackRule& item) {
+        return item.id == ruleId;
+    };
+    const auto source = std::find_if(callbackRules_.cbegin(), callbackRules_.cend(), matchesRuleId);
+    if (source == callbackRules_.cend()) {
+        AppendCallbackAppLog(L"当前未选中可编辑规则。");
+        return;
+    }
+    CallbackRule edited = *source;
+    if (!EditCallbackRuleFields(L"编辑规则", edited)) {
+        return;
+    }
+    const auto target = std::find_if(callbackRules_.begin(), callbackRules_.end(), matchesRuleId);
+    if (target == callbackRules_.end()) {
+        AppendCallbackAppLog(L"规则 " + std::to_wstring(ruleId) + L" 已不存在，修改未保存。");
+        return;
+    }
+    *target = edited;
+    RenderCallbackLocalModel();
+    SelectCallbackRuleRow(ruleList, ruleId);
+    AppendCallbackAppLog(L"已修改规则 " + std::to_wstring(ruleId) + L"：" + edited.name + L"；点击“应用”后写入驱动。");
 }
 
 void KernelPage::OnCallbackRemoveRule() {
@@ -8425,7 +8539,8 @@ void KernelPage::ShowCallbackInterceptContextMenu(HWND source, POINT screenPoint
         ::AppendMenuW(menu, MF_STRING | (hasSelection ? MF_ENABLED : MF_GRAYED), kMenuCallbackGroupMoveDown, L"规则组下移");
         appendCopySelection = true;
     } else if (std::find(callbackRuleLists_.begin(), callbackRuleLists_.end(), source) != callbackRuleLists_.end()) {
-        ::AppendMenuW(menu, MF_STRING, kMenuCallbackRuleAdd, L"新增规则");
+        ::AppendMenuW(menu, MF_STRING, kMenuCallbackRuleAdd, L"新增规则…");
+        ::AppendMenuW(menu, MF_STRING | (hasSelection ? MF_ENABLED : MF_GRAYED), kMenuCallbackRuleEdit, L"编辑规则…");
         ::AppendMenuW(menu, MF_STRING | (hasSelection ? MF_ENABLED : MF_GRAYED), kMenuCallbackRuleToggleEnabled, L"切换规则启用");
         ::AppendMenuW(menu, MF_STRING | (hasSelection ? MF_ENABLED : MF_GRAYED), kMenuCallbackRuleRemove, L"删除规则");
         ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);

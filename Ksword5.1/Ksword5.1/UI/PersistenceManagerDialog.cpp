@@ -28,7 +28,8 @@ namespace ks::ui
         // 宿主样式：管理清单窗口保留列表结构，不被详情框架重排。
         StyleSecondaryManagerWindow(this);
         setObjectName(QStringLiteral("ks_persistence_manager"));
-        setWindowTitle(ks::i18n::sourceText(QStringLiteral("持久化内容管理")));
+        // 窗口标题与工具菜单项同名，写明只涉及 KSword 自己写下的内容。
+        setWindowTitle(ks::i18n::sourceText(QStringLiteral("KSword 留下的内容")));
         // 非模态：用户可以一边看清单一边在主窗口操作。
         setModal(false);
         // 几何：初始与最低尺寸介于后台任务窗和快捷键窗之间，位置列需要较宽空间。

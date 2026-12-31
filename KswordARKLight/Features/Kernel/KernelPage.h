@@ -183,6 +183,12 @@ private:
     void OnCallbackMoveGroup(bool moveUp);
     void OnCallbackToggleGroupEnabled();
     void OnCallbackAddRule();
+    void OnCallbackEditRule();
+    struct CallbackRule;
+    // EditCallbackRuleFields 打开规则编辑对话框并把保存后的字段写入 rule。
+    // rule 必须是调用方持有的副本；返回 false 表示已取消，或页面在对话框打开期间已销毁，
+    // 调用方此时不得再访问页面成员。
+    bool EditCallbackRuleFields(const std::wstring& title, CallbackRule& rule) const;
     void OnCallbackRemoveRule();
     void OnCallbackMoveRule(bool moveUp);
     void OnCallbackToggleRuleEnabled();

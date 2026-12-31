@@ -237,7 +237,7 @@ namespace ks::ui
         m_editor->setFont(font());
         m_editor->setStyleSheet(editorStyleSheet(false));
         m_editor->setText(initialText);
-        m_editor->setToolTip(QStringLiteral("输入新值后按 Enter 暂存，按 Esc 取消"));
+        m_editor->setToolTip(QStringLiteral("输入新值后按 Enter 提交修改，按 Esc 取消"));
         m_editor->installEventFilter(this);
         m_editor->setGeometry(editorRect(row));
 

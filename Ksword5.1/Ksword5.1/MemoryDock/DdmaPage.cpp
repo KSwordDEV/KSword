@@ -371,7 +371,7 @@ QGroupBox* DdmaPage::buildIntroGroup()
     stepLabel->setWordWrap(true);
     stepLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     // 整串写在一行：跨行拼接会被 i18n 审计当成多个独立源串，逐段都要词条。
-    stepLabel->setText("操作顺序：① 探测可用磁盘 ② 选中一块磁盘 ③ 侦测候选扇区，或自己填写暂存扇区 LBA ④ 勾选确认 ⑤ 启用选中磁盘为 DDMA 通道 ⑥ DDMA 读写或同址复核。");
+    stepLabel->setText("操作顺序：① 探测可用磁盘 ② 选中一块磁盘 ③ 准备暂存扇区，或自己填写暂存扇区 LBA ④ 勾选确认 ⑤ 启用选中磁盘为 DDMA 通道 ⑥ DDMA 读写或同址复核。");
     layout->addWidget(stepLabel);
 
     return group;
@@ -412,10 +412,10 @@ QGroupBox* DdmaPage::buildChannelGroup()
         "会对每块盘真的发一次 ATA DMA 读命令来判定通道是否可用（只读，不写盘）。");
 
     m_detectScratchButton = new QPushButton(
-        QIcon(QStringLiteral(":/Icon/file_find.svg")), "侦测候选扇区", group);
+        QIcon(QStringLiteral(":/Icon/codeeditor_new.svg")), "准备暂存扇区", group);
     m_detectScratchButton->setEnabled(false);
     // 整串写在一行：跨行拼接会被 i18n 审计当成多个独立源串，逐段都要词条。
-    m_detectScratchButton->setToolTip("读取选中磁盘的分区表，找出未分配间隙并把建议的 LBA 填进 LBA 输入框。只读不写。磁盘头部的间隙正是引导器寄居处，永远不会被选为建议值。填好之后仍然需要你自己勾选确认。");
+    m_detectScratchButton->setToolTip("在选中磁盘上新建隐藏文件 KSwordDdmaScratch.bin 并填入它的 LBA；建不成时改找未分配空间");
 
     m_scratchDetectLabel = new QLabel(group);
     m_scratchDetectLabel->setWordWrap(true);
@@ -426,7 +426,7 @@ QGroupBox* DdmaPage::buildChannelGroup()
     m_scratchContextView = new ks::ui::StructuredFieldView(group);
     m_scratchContextView->setMinimumHeight(180);
     m_scratchContextView->setDocument(ks::ui::FieldDocument{}.note(
-        QStringLiteral("尚未侦测。选中一块磁盘后点击“侦测候选扇区”。")));
+        QStringLiteral("尚未准备暂存扇区。选中一块磁盘后点击“准备暂存扇区”，会在该磁盘上新建隐藏文件。")));
 
     m_activateButton = new QPushButton(
         QIcon(QStringLiteral(":/Icon/disk_save.svg")), "启用选中磁盘为 DDMA 通道", group);
@@ -444,11 +444,19 @@ QGroupBox* DdmaPage::buildChannelGroup()
     m_scratchLbaEdit->setMaximumWidth(460);
     formLayout->addWidget(m_scratchLbaEdit);
     auto* probeActions = new ks::ui::FlowLayout(nullptr, 0, 8, 8);
-    // 按实际操作顺序排：先“探测可用磁盘”，再“侦测候选扇区”（后者要先选中一块磁盘才可用）。
+    // 按实际操作顺序排：先“探测可用磁盘”，再“准备暂存扇区”（后者要先选中一块磁盘才可用）。
     probeActions->addWidget(m_probeButton);
     probeActions->addWidget(m_detectScratchButton);
     ks::ui::NormalizeToolbarLayout(probeActions);
     formLayout->addLayout(probeActions);
+    // 风险提示紧跟按钮行：“准备暂存扇区”会写磁盘，点击之前就要让用户看到会留下什么文件。
+    // 文件路径只保存在内存里，重启、改用未分配空间或清除过配置之后都不再询问删除。
+    QLabel* scratchFileHint = new QLabel(
+        "“准备暂存扇区”会在选中磁盘的卷根目录新建隐藏文件 KSwordDdmaScratch.bin；清除通道配置时，只询问一次是否删除本次运行中最近一次准备时新建的那个，其它的需要手动删除。",
+        parameterPanel);
+    scratchFileHint->setWordWrap(true);
+    scratchFileHint->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    formLayout->addWidget(scratchFileHint);
     m_scratchBytesView = new CodeTextEdit(group);
     m_scratchBytesView->setReadOnly(true);
     m_scratchBytesView->setToolTip(QStringLiteral("前 128 字节十六进制预览："));
@@ -530,7 +538,7 @@ QGroupBox* DdmaPage::buildChannelGroup()
         {
             m_activateButton->setEnabled(hasRow && !m_operationBusy);
         }
-        // 侦测要读具体某一块盘的分区表，所以同样以选中行为前提。
+        // 暂存文件要建在具体某一块盘上，同样以选中行为前提。
         if (m_detectScratchButton != nullptr)
         {
             m_detectScratchButton->setEnabled(hasRow && !m_operationBusy);
@@ -743,7 +751,7 @@ void DdmaPage::probeChannels()
         m_capabilityLabel->setText(QStringLiteral("正在探测 DDMA 通道..."));
     }
 
-    // 选中的那块盘要在重建表格后还原回去。"侦测候选扇区"填好 LBA 之后会自动
+    // 选中的那块盘要在重建表格后还原回去。"准备暂存扇区"填好 LBA 之后会自动
     // 重探一次，如果这里不记住选择，用户刚选好的盘会被取消选中，紧接着点
     // "启用"只会得到一句"请先选中一块磁盘"。必须在 m_diskCache 被新结果覆盖
     // **之前**读，否则读到的是新表里同一行号上的另一块盘。
@@ -1185,7 +1193,7 @@ DdmaPage::ScratchDetection DdmaPage::detectScratchCandidatesForDisk(
         !physicalDriveIndexFromDeviceName(entry.deviceName, driveIndex))
     {
         detection.summaryText = QStringLiteral(
-            "无法从设备名推出物理磁盘序号，侦测中止。设备名=%1")
+            "无法从设备名得到物理磁盘序号，未能准备暂存扇区。设备名=%1")
             .arg(entry.deviceName.empty()
                 ? QStringLiteral("(不可用)")
                 : QString::fromStdWString(entry.deviceName));
@@ -1232,7 +1240,7 @@ DdmaPage::ScratchDetection DdmaPage::detectScratchCandidatesByGap(
     if (diskHandle == INVALID_HANDLE_VALUE)
     {
         detection.summaryText = QStringLiteral(
-            "打开 %1 失败，Win32 错误 %2。侦测需要管理员权限。")
+            "打开 %1 失败，准备暂存扇区需要管理员权限。Win32 错误 %2")
             .arg(drivePath)
             .arg(::GetLastError());
         return detection;
@@ -1571,7 +1579,7 @@ void DdmaPage::detectScratchFromUi()
     }
     if (m_scratchDetectLabel != nullptr)
     {
-        m_scratchDetectLabel->setText(QStringLiteral("正在侦测候选扇区..."));
+        m_scratchDetectLabel->setText(QStringLiteral("正在准备暂存扇区..."));
     }
 
     const int row = m_diskTable != nullptr ? m_diskTable->currentRow() : -1;
@@ -1634,7 +1642,7 @@ void DdmaPage::detectScratchFromUi()
                 QStringLiteral("color:%1;").arg(KswordTheme::WarningHex()));
             if (m_scratchContextView != nullptr)
             {
-                m_scratchContextView->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("侦测未得出候选。")));
+                m_scratchContextView->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("没有得到可用的暂存扇区。")));
             }
             if (m_scratchBytesView != nullptr) { m_scratchBytesView->clear(); m_scratchBytesView->hide(); }
 #if KSWORD_PERF_TRACE_ENABLED
@@ -1715,7 +1723,7 @@ void DdmaPage::activateSelectedDisk()
         const bool probeSkipped =
             (entry.diskFlags & KSWORD_ARK_DDMA_DISK_FLAG_PROBE_SKIPPED) != 0UL;
         const QString message = probeSkipped
-            ? QStringLiteral("这块磁盘还没有做过 DMA 传输探测。请先填写或侦测暂存扇区 LBA，再点“探测可用磁盘”。")
+            ? QStringLiteral("这块磁盘还没有做过 DMA 传输探测。请先填写暂存扇区 LBA，或点“准备暂存扇区”，再点“探测可用磁盘”。")
             : QStringLiteral("这块磁盘的两条直通都被拒绝，不能作为 DDMA 通道，重复探测也不会改变结果。ATA 直通 NTSTATUS=%1，SCSI 直通 NTSTATUS=%2。SCSI 直通覆盖 NVMe 与 SAS/SATA；两条都不通通常意味着这块盘的驱动栈不接受任何直通命令。")
                   .arg(formatNtStatus(entry.probeStatus))
                   .arg(formatNtStatus(entry.scsiProbeStatus));
@@ -1783,7 +1791,7 @@ void DdmaPage::clearSession()
     if (m_scratchContextView != nullptr)
     {
         m_scratchContextView->setDocument(ks::ui::FieldDocument{}.note(
-            QStringLiteral("尚未侦测。选中一块磁盘后点击“侦测候选扇区”。")));
+            QStringLiteral("尚未准备暂存扇区。选中一块磁盘后点击“准备暂存扇区”，会在该磁盘上新建隐藏文件。")));
     }
 
     m_session = ksword::memory_backend::DdmaSession{};

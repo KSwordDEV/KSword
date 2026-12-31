@@ -192,8 +192,13 @@ namespace
         // 进程内存证据：行数上限、VirtualQueryEx 中途失败、工作集查询失败。
         if (partial.rowCapReached)
         {
-            appendUnique(reasons, ks::i18n::sourceText(QStringLiteral("已达最大行数 %1，之后的地址没有采样"))
-                .arg(partial.maxRows));
+            // capAddressHex：第一个没有采样的地址，用户可把它填进起始地址继续采样。
+            const QString capAddressHex = QStringLiteral("%1")
+                .arg(static_cast<qulonglong>(partial.rowCapAddress), 16, 16, QLatin1Char('0'))
+                .toUpper();
+            appendUnique(reasons, ks::i18n::sourceText(QStringLiteral("已达最大行数 %1，从 0x%2 起的地址没有采样"))
+                .arg(partial.maxRows)
+                .arg(capAddressHex));
         }
         if (partial.walkStoppedEarly)
         {

@@ -811,7 +811,8 @@ namespace ks::ui
             }
             else if (noticeFilter == kNoticeFilterSilent && categoryFilter < 0 && needle.isEmpty())
             {
-                placeholderText = ks::i18n::sourceText(QStringLiteral("没有未告知的持久化内容"));
+                // 写明检查范围，避免被读成整机没有自启动项。
+                placeholderText = ks::i18n::sourceText(QStringLiteral("未发现 KSword 没提示就写下的内容。\n此处只检查 KSword 自己写入的位置，其他软件的自启动项请看“启动项”页。"));
             }
             else
             {

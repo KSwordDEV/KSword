@@ -186,7 +186,9 @@ private:
         std::uint32_t sectorSize,
         bool& allZeroOut);
 
-    // detectScratchFromUi：把侦测结果落到 LBA 输入框并展示证据。
+    // detectScratchFromUi：
+    // - 作用：响应“准备暂存扇区”按钮，把得到的 LBA 填进输入框并展示证据；
+    // - 副作用：优先在选中磁盘的卷根目录新建隐藏文件 KSwordDdmaScratch.bin，建不成才改找未分配间隙。
     // 刻意**不**替用户勾上确认框：自动算出候选是为了省掉手算，不是替他承担责任。
     void detectScratchFromUi();
 
@@ -277,8 +279,8 @@ private:
     QCheckBox* m_scratchAckCheck = nullptr;         // 覆盖确认勾选。
     QLabel* m_scratchImpactLabel = nullptr;         // 实时显示会覆盖哪几个扇区。
     QPushButton* m_probeButton = nullptr;           // 探测按钮。
-    QPushButton* m_detectScratchButton = nullptr;   // 侦测候选暂存扇区按钮。
-    QLabel* m_scratchDetectLabel = nullptr;         // 侦测结论与证据。
+    QPushButton* m_detectScratchButton = nullptr;   // “准备暂存扇区”按钮，会在选中磁盘上新建隐藏文件。
+    QLabel* m_scratchDetectLabel = nullptr;         // 暂存扇区的来源、结论与证据。
     // 扇区上下文：候选定下来之后，把"这块扇区现在是什么"摊开给用户再确认一次。
     ks::ui::StructuredFieldView* m_scratchContextView = nullptr;
     CodeTextEdit* m_scratchBytesView = nullptr;

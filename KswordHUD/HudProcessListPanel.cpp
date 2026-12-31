@@ -858,6 +858,43 @@ void HudProcessListPanel::setEffectiveBackgroundColor(const QColor& colorValue)
     }
 }
 
+void HudProcessListPanel::applyContextMenuStyle(QMenu& menu)
+{
+    menu.setAttribute(Qt::WA_TranslucentBackground, true);
+    menu.setStyleSheet(QStringLiteral(
+        "QMenu{"
+        "background-color: rgba(24,28,34,236);"
+        "border: 1px solid rgba(255,255,255,28);"
+        "border-radius: 12px;"
+        "padding: 6px;"
+        "color: rgba(248,250,255,245);"
+        "}"
+        "QMenu::item{"
+        "padding: 8px 28px 8px 12px;"
+        "border-radius: 8px;"
+        "background: transparent;"
+        "}"
+        "QMenu::item:selected{"
+        "background-color: rgba(59,130,246,140);"
+        "}"
+        "QMenu::separator{"
+        "height: 1px;"
+        "background: rgba(255,255,255,18);"
+        "margin: 4px 8px;"
+        "}"));
+}
+
+void HudProcessListPanel::appendExitAction(QMenu& menu)
+{
+    if (!menu.isEmpty())
+    {
+        menu.addSeparator();
+    }
+    QAction* exitAction = menu.addAction(QStringLiteral("退出 HUD"));
+    // 排队执行：等菜单自己的事件循环结束后再退出程序。
+    QObject::connect(exitAction, &QAction::triggered, qApp, &QCoreApplication::quit, Qt::QueuedConnection);
+}
+
 void HudProcessListPanel::showContextMenu(const QPoint& localPosition)
 {
     if (m_treeWidget == nullptr)
@@ -865,15 +902,12 @@ void HudProcessListPanel::showContextMenu(const QPoint& localPosition)
         return;
     }
 
+    // 空白处没有对应的进程行，菜单里只有“退出 HUD”。
     QTreeWidgetItem* itemPointer = m_treeWidget->itemAt(localPosition);
-    if (itemPointer == nullptr)
-    {
-        return;
-    }
-
     QVector<ProcessIdentity> terminateIdentityList;
-    const QVariant terminateIdentityListVariant =
-        itemPointer->data(NameColumn, kTerminateProcessIdentityListRole);
+    const QVariant terminateIdentityListVariant = itemPointer != nullptr
+        ? itemPointer->data(NameColumn, kTerminateProcessIdentityListRole)
+        : QVariant(QVariantList());
     if (terminateIdentityListVariant.canConvert<QVariantList>())
     {
         const QVariantList variantList = terminateIdentityListVariant.toList();
@@ -902,42 +936,23 @@ void HudProcessListPanel::showContextMenu(const QPoint& localPosition)
             }
         }
     }
-    if (terminateIdentityList.isEmpty())
-    {
-        return;
-    }
 
     QMenu menu(m_treeWidget);
-    menu.setAttribute(Qt::WA_TranslucentBackground, true);
-    menu.setStyleSheet(QStringLiteral(
-        "QMenu{"
-        "background-color: rgba(24,28,34,236);"
-        "border: 1px solid rgba(255,255,255,28);"
-        "border-radius: 12px;"
-        "padding: 6px;"
-        "color: rgba(248,250,255,245);"
-        "}"
-        "QMenu::item{"
-        "padding: 8px 28px 8px 12px;"
-        "border-radius: 8px;"
-        "background: transparent;"
-        "}"
-        "QMenu::item:selected{"
-        "background-color: rgba(59,130,246,140);"
-        "}"
-        "QMenu::separator{"
-        "height: 1px;"
-        "background: rgba(255,255,255,18);"
-        "margin: 4px 8px;"
-        "}"));
+    applyContextMenuStyle(menu);
 
-    QAction* terminateAction = menu.addAction(
-        terminateIdentityList.size() > 1
-        ? QStringLiteral("结束此应用")
-        : QStringLiteral("结束进程"));
+    // 分组行没有可结束的进程，此时不提供结束动作。
+    QAction* terminateAction = nullptr;
+    if (!terminateIdentityList.isEmpty())
+    {
+        terminateAction = menu.addAction(
+            terminateIdentityList.size() > 1
+            ? QStringLiteral("结束此应用")
+            : QStringLiteral("结束进程"));
+    }
+    appendExitAction(menu);
     QAction* selectedAction =
         menu.exec(m_treeWidget->viewport()->mapToGlobal(localPosition));
-    if (selectedAction == terminateAction)
+    if (terminateAction != nullptr && selectedAction == terminateAction)
     {
         terminateProcessesByIdentityList(terminateIdentityList);
         requestRefresh();

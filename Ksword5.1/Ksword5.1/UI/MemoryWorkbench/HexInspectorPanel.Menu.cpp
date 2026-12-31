@@ -207,10 +207,14 @@ namespace ks::ui
 
         // 编辑项：不能编辑时置灰，提示里直接写明原因（只读视图、只读类型、字节不足）。
         const QString blocked = editBlockedReason(row);
+        // editTip：可编辑时的操作说明；宿主会马上写入目标时，直接写明 Enter 的后果。
+        const QString editTip = (!m_canvas.isNull() && m_canvas->writesImmediately())
+            ? QStringLiteral("在行内编辑这个值，按 Enter 立即写入目标，按 Esc 取消")
+            : QStringLiteral("在行内编辑这个值，按 Enter 提交修改，按 Esc 取消");
         addItem(
             MakePencilIcon(),
             QStringLiteral("编辑此值"),
-            blocked.isEmpty() ? QStringLiteral("在行内编辑这个值，Enter 暂存，Esc 取消") : blocked,
+            blocked.isEmpty() ? editTip : blocked,
             blocked.isEmpty(),
             [this, row]() { beginEditRow(row); });
         return menu;

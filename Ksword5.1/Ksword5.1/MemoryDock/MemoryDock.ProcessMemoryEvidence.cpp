@@ -473,7 +473,7 @@ void MemoryDock::initializeProcessMemoryEvidenceTab()
     m_processMemoryEvidenceMaxRowsSpin = new QSpinBox(scopeForm);
     m_processMemoryEvidenceMaxRowsSpin->setRange(32, 8192);
     m_processMemoryEvidenceMaxRowsSpin->setValue(512);
-    m_processMemoryEvidenceMaxRowsSpin->setToolTip(QStringLiteral("单次采样最大页数"));
+    m_processMemoryEvidenceMaxRowsSpin->setToolTip(QStringLiteral("最多检查多少页，每页占一行；到上限就停止，未分配的区域不计入"));
     scopeForm->addField(QStringLiteral("最大行数"), m_processMemoryEvidenceMaxRowsSpin,
         QStringLiteral("单次最多采样的页数，达到后停止"));
 
@@ -672,7 +672,12 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
             currentAddress = (currentAddress / pageSize) * pageSize;
         }
 
-        while (currentAddress < stopAddress && entries.size() < maxRows)
+        // limitReached：行数到达上限时，范围内是否还有没检查的已占用页。
+        bool limitReached = false;
+        // firstUncheckedAddress：因上限停止时，第一个没有检查的地址，供用户续扫。
+        std::uint64_t firstUncheckedAddress = 0ULL;
+
+        while (currentAddress < stopAddress && !limitReached)
         {
             MEMORY_BASIC_INFORMATION mbi{};
             if (::VirtualQueryEx(
@@ -691,7 +696,9 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
             const std::uint64_t regionBase = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
             const std::uint64_t regionSize = static_cast<std::uint64_t>(mbi.RegionSize);
             const bool regionIsImage = mbi.Type == MEM_IMAGE;
-            if (imageOnly && !regionIsImage)
+            // 未分配区域没有可供检查的页，整段跳过，把行数上限留给进程实际占用的地址。
+            const bool regionIsFree = mbi.State == MEM_FREE;
+            if (regionIsFree || (imageOnly && !regionIsImage))
             {
                 const std::uint64_t nextAddress = regionBase + regionSize;
                 if (nextAddress <= currentAddress)
@@ -703,11 +710,18 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
             }
 
             const std::uint64_t pageCount = pageSize == 0ULL ? 1ULL : std::max<std::uint64_t>(1ULL, regionSize / pageSize);
-            for (std::uint64_t pageIndex = 0; pageIndex < pageCount && entries.size() < maxRows; ++pageIndex)
+            for (std::uint64_t pageIndex = 0; pageIndex < pageCount; ++pageIndex)
             {
                 const std::uint64_t va = regionBase + (pageIndex * pageSize);
                 if (va >= stopAddress)
                 {
+                    break;
+                }
+                // 还有页要检查但行数已满：记下停止位置，由页底摘要行告诉用户后面没有检查。
+                if (entries.size() >= maxRows)
+                {
+                    limitReached = true;
+                    firstUncheckedAddress = va;
                     break;
                 }
 
@@ -758,10 +772,9 @@ void MemoryDock::refreshProcessMemoryEvidenceAsync()
             currentAddress = nextAddress;
         }
 
-        // rowCapReached：行数到上限，且最后一页之后仍在采样范围内，说明后面的地址没有采样。
-        partialFacts.rowCapReached = !entries.empty()
-            && entries.size() >= maxRows
-            && entries.back().virtualAddress + pageSize < stopAddress;
+        // rowCapReached：行数到上限时，范围内还有已占用的页没有采样；后面只剩未分配区域时不算。
+        partialFacts.rowCapReached = limitReached;
+        partialFacts.rowCapAddress = firstUncheckedAddress;
         partialFacts.entryCount = entries.size();
         // walkElapsedMs：本次地址空间遍历耗时（毫秒），写进摘要行的用时。
         const qint64 walkElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(

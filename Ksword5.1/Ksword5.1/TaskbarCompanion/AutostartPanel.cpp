@@ -441,7 +441,7 @@ namespace ks::taskbar_companion
             }
         }
 
-        // 提醒：程序缺失 > 重复启用 > 主程序自动请求管理员的影响。
+        // 提醒：程序缺失 > 重复启用 > 主程序自动请求管理员的影响；HUD 另外说明用哪个键显示。
         int enabledCount = 0;
         for (const MethodStatus& methodStatus : status.methods)
         {
@@ -466,6 +466,13 @@ namespace ks::taskbar_companion
         {
             notice = ks::i18n::sourceText(QStringLiteral(
                 "KSword 默认在启动时请求管理员权限：用 Run 键或启动文件夹自启，登录后会弹一次确认；用计划任务不会。"));
+        }
+        if (status.target == Target::Hud && status.executableExists)
+        {
+            // HUD 启动后没有可见窗口，有其它提醒时也要保留按键说明，另起一行。
+            const QString hudKeyHint = ks::i18n::sourceText(QStringLiteral(
+                "HUD 启动后在后台运行，按右 Ctrl 显示或隐藏，在 HUD 上点右键可以退出。"));
+            notice = notice.isEmpty() ? hudKeyHint : notice + QLatin1Char('\n') + hudKeyHint;
         }
         m_noticeLabel->setText(notice);
         m_noticeLabel->setVisible(!notice.isEmpty());
