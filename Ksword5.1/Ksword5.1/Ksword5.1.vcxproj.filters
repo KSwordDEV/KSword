@@ -5505,6 +5505,9 @@
     <ClCompile Include="UI\DetailLayoutHost.Adaptive.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="UI\DetailLayoutHost.Keyboard.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="UI\DetailLayoutHost.Motion.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

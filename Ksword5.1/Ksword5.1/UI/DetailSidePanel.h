@@ -12,7 +12,8 @@
 // - 父对象必须是主窗口而不是页面：主窗口样式表会把页面内的子孙控件改成透明；
 // - 不是 QDialog（全局弹窗主题会给每个 QDialog 安装详情框架，夹具也按 QDialog 计数）；
 // - 不使用 Q_OBJECT；显示时不激活窗口，滑出时不调用 raise / activateWindow；
-//   面板本身仍可获得焦点（镜像里的搜索、复制需要键盘）。
+//   面板本身仍可获得焦点（镜像里的搜索、复制需要键盘）：用户点进面板，或按“在列表与详情之间切换焦点”快捷键时
+//   由宿主激活面板并把焦点放进正文（contentFocusRoot）。
 // 调用方式：DetailLayoutHost 的自适应观察对象（DetailLayoutHost.Adaptive.cpp）创建、驱动并销毁。
 // ============================================================
 
@@ -93,6 +94,13 @@ namespace ks::ui
         // 入参 commandId：快捷键登记表里的动作 ID（为空或尚未登记时不处理）。
         // 调用方式：宿主创建面板后调用一次；提示文字由快捷键登记表在显示提示、语言切换时重新生成。
         void setToggleShortcutHint(const QString& commandId);
+
+        // contentFocusRoot 作用：返回承载镜像的正文容器；宿主把键盘焦点移进面板时在其中找第一个可聚焦控件。
+        // 返回：正文容器（随面板释放，不转移所有权）。调用方式：DetailLayoutHost.Keyboard.cpp 的焦点切换动作。
+        QWidget* contentFocusRoot() const
+        {
+            return m_body;
+        }
 
     protected:
         // paintEvent 作用：绘制不透明底色（主工作区数据面色）与上、右、下三边细边框；颜色在绘制时读取当前主题。

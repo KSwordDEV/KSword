@@ -2387,6 +2387,7 @@
     <ClCompile Include="ProcessDock\ProcessDock.DeepDetectionVerdict.cpp" />
     <ClCompile Include="UI\DetailCardPane.cpp" />
     <ClCompile Include="UI\DetailLayoutHost.Adaptive.cpp" />
+    <ClCompile Include="UI\DetailLayoutHost.Keyboard.cpp" />
     <ClCompile Include="UI\DetailLayoutHost.Motion.cpp" />
     <ClCompile Include="UI\DetailSidePanel.cpp" />
     <ClCompile Include="UI\CollectionSummaryOverlay.cpp" />

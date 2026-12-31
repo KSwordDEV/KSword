@@ -36,6 +36,7 @@ class QWidget;
 
 namespace ks::ui
 {
+    class DetailSidePanel;
     class EmbeddedRowDelegate;
 
     // 页面明确给出三个布局对象，宿主不猜测祖先、不替换业务主面板。
@@ -185,10 +186,11 @@ namespace ks::ui
         void syncSidePresentation();
         // ensureAdaptiveObserver：创建观察对象，并把事件过滤器绑定到当前页面、顶层窗口与屏幕。
         void ensureAdaptiveObserver();
-        // ensureDetailToggleShortcut：在表格与详情所在分隔器上登记“展开或收起当前行详情”快捷键（只建一次，分隔器换了才重建）。
-        void ensureDetailToggleShortcut();
-        // toggleDetailsFromShortcut：快捷键回调；右侧面板在展开与收起为把手之间切换，下方折叠时展开或收起下方详情。
-        void toggleDetailsFromShortcut();
+        // ensureDetailShortcuts：在表格与详情所在分隔器上登记“展开或收起当前行详情”“在列表与详情之间切换焦点”两个快捷键
+        // （只建一次，分隔器换了才重建）。
+        void ensureDetailShortcuts();
+        // adaptiveSidePanel：当前右侧面板窗口；未启用自适应或面板尚未创建时返回空。
+        DetailSidePanel* adaptiveSidePanel() const;
         // handleAdaptiveEvent：页面/顶层窗口事件入口（显隐、移动、缩放、窗口状态）。
         void handleAdaptiveEvent(QObject* watched, QEvent* event);
         // scheduleAdaptiveRefresh：排队重新判断；debounced 为 true 时等移动/缩放停止约 180ms 后再判断。
@@ -205,6 +207,13 @@ namespace ks::ui
         void setSidePanelClosed(bool closed);
         // writeSidePanelSetting：按键模板（含 %1 = 页面键）写入布尔设置；救援实例与未变化时不写。
         void writeSidePanelSetting(const QString& keyPattern, bool value) const;
+
+        // ---- 详情键盘动作（实现：DetailLayoutHost.Keyboard.cpp；快捷键由 Adaptive.cpp 创建） ----
+        // toggleDetailsFromShortcut：右侧面板在展开与收起为把手之间切换，下方折叠时展开或收起下方详情。
+        void toggleDetailsFromShortcut();
+        // switchDetailFocusFromShortcut：在列表与详情之间移动键盘焦点；程序只在这里主动激活右侧面板（收起时先展开），
+        // 焦点已在面板里时交回主窗口表格；下方折叠时在表格与下方详情之间移动（收起时先展开）。
+        void switchDetailFocusFromShortcut();
 
         // ---- 下方详情展开/收起动画（实现：DetailLayoutHost.Motion.cpp） ----
         // startBottomMotion：开始或反向一次动画；动画关闭、不可见或无需移动时返回 false，调用方瞬时落定。

@@ -31,8 +31,8 @@ $detailSources = @(
     "$detailApp/UI/SmoothScrollSupport.cpp", "$detailApp/UI/FlatButtonTheme.cpp", "$detailApp/UI/ThemeBinding.cpp", "$detailApp/UI/ThemeAccentIcon.cpp", "$detailApp/Internationalization/LanguageManager.cpp",
     # 编辑器与字段视图共用的页内进度行（按需创建）及其阶段计数格式化。
     "$detailApp/UI/InlineProgressStrip.cpp", "$detailApp/UI/ProgressStripSlot.cpp", "$detailApp/UI/CollectionSummaryLine.cpp",
-    # 自适应右侧面板与下方展开动画：Binding.cpp 直接调用这两个翻译单元；面板依赖帧节拍、动画开关与主工作区配色。
-    "$detailApp/UI/DetailLayoutHost.Adaptive.cpp", "$detailApp/UI/DetailLayoutHost.Motion.cpp", "$detailApp/UI/DetailSidePanel.cpp",
+    # 自适应右侧面板、详情键盘动作与下方展开动画：Binding.cpp 直接调用面板与动画，面板的快捷键回调进入键盘动作；面板依赖帧节拍、动画开关与主工作区配色。
+    "$detailApp/UI/DetailLayoutHost.Adaptive.cpp", "$detailApp/UI/DetailLayoutHost.Keyboard.cpp", "$detailApp/UI/DetailLayoutHost.Motion.cpp", "$detailApp/UI/DetailSidePanel.cpp",
     "$detailApp/UI/FeatureNavigatorMotion.cpp", "$detailApp/UI/UiAnimationGate.cpp", "$detailApp/UI/MainSurfaceStyle.cpp",
     # 夹具从不启用右侧面板：卡片镜像两个入口用“未安装卡片视图”适配，快捷键登记表用“不登记”适配，不拉入整条卡片投影链与运行时控制目录。
     'tools/detail_pane_side_adapters.cpp'
