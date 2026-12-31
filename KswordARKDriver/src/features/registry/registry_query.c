@@ -975,6 +975,51 @@ KswordARKDriverDeleteRegistryKey(
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS
+KswordARKRegistryRequireValueAbsent(
+    _In_ HANDLE KeyHandle,
+    _In_ PUNICODE_STRING ValueName
+    )
+/*++
+
+Routine Description:
+
+    确认键下不存在指定名称的值。中文说明：重命名会用 ZwSetValueKey 写新名称，
+    该调用会直接覆盖同名的已有值，所以写入前必须先经过这里。
+
+Arguments:
+
+    KeyHandle - 已用 KEY_QUERY_VALUE 打开的键句柄。
+    ValueName - 待检查的值名；空名称表示默认值。
+
+Return Value:
+
+    STATUS_SUCCESS 表示不存在，可以写入；STATUS_OBJECT_NAME_COLLISION 表示已存在；
+    其它状态表示无法确认是否存在，调用者不得写入。
+
+--*/
+{
+    // 接收系统报告的所需字节数；这里只判断是否存在，不使用该数值。
+    ULONG resultLength = 0UL;
+    // 保存查询返回的状态，下面据此区分“不存在”“已存在”和“无法确认”。
+    NTSTATUS status = STATUS_SUCCESS;
+
+    // 只查询是否存在，不读取数据：已有值因缓冲为空返回 BUFFER_TOO_SMALL。
+    status = ZwQueryValueKey(KeyHandle, ValueName, KeyValuePartialInformation, NULL, 0UL, &resultLength);
+    // 系统明确报告没有这个值，这是唯一允许写入的情况。
+    if (status == STATUS_OBJECT_NAME_NOT_FOUND) {
+        // 把“不存在”转换为成功，调用者可以继续写入。
+        return STATUS_SUCCESS;
+    }
+    // 查询成功或只是缓冲不足，都说明这个值已经存在。
+    if (NT_SUCCESS(status) || status == STATUS_BUFFER_TOO_SMALL || status == STATUS_BUFFER_OVERFLOW) {
+        // 返回名称冲突，经状态映射后 R3 收到“已存在”。
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
+    // 其它错误（例如拒绝访问）无法说明是否存在，原样返回，调用者据此停止写入。
+    return status;
+}
+
 NTSTATUS
 KswordARKDriverRenameRegistryValue(
     _Out_writes_bytes_to_(OutputBufferLength, *BytesWrittenOut) PVOID OutputBuffer,
@@ -1017,10 +1062,13 @@ KswordARKDriverRenameRegistryValue(
         // 操作的是同一个值，会把它删掉。这里在打开键之前明确拒绝，不写入也不删除；
         // 只改大小写也按同名拒绝，因为 ZwSetValueKey 覆盖已有值时不会改变名称的大小写。
         if (RtlEqualUnicodeString(&oldValueName, &newValueName, TRUE)) {
+            // 记为名称冲突，后面的打开、写入和删除都会因此跳过。
             status = STATUS_OBJECT_NAME_COLLISION;
         }
     }
+    // 只有路径有效且两个名称不同时才打开键。
     if (NT_SUCCESS(status)) {
+        // 用内核句柄打开目标键，路径不区分大小写。
         InitializeObjectAttributes(&objectAttributes, &keyPath, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
         status = ZwOpenKey(&keyHandle, KEY_QUERY_VALUE | KEY_SET_VALUE, &objectAttributes);
     }
@@ -1042,7 +1090,15 @@ KswordARKDriverRenameRegistryValue(
                 status = ZwQueryValueKey(keyHandle, &oldValueName, KeyValuePartialInformation, valueInformation, resultLength, &resultLength);
             }
         }
+        // 新名称已被另一个值占用时拒绝，不写入也不删除。检查紧挨着写入，但两步不是原子的：
+        // 其它程序在这中间新建同名值时仍会被覆盖。本版本没有使用注册表事务来消除这个窗口。
         if (NT_SUCCESS(status) && valueInformation != NULL) {
+            // 失败状态会让下面的写入和删除一起跳过，并原样返回给 R3。
+            status = KswordARKRegistryRequireValueAbsent(keyHandle, &newValueName);
+        }
+        // 旧值已读出且新名称未被占用，才写入新名称。
+        if (NT_SUCCESS(status) && valueInformation != NULL) {
+            // 类型和数据都取自旧值，保持不变。
             status = ZwSetValueKey(
                 keyHandle,
                 &newValueName,

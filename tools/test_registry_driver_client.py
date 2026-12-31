@@ -15,11 +15,11 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import uuid
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = ROOT / "Ksword5.1/Ksword5.1/ArkDriverClient"
+OUTPUT = ROOT / "artifacts/registry-driver-client-tests"
 
 HARNESS = r"""
 #define NOMINMAX
@@ -153,7 +153,8 @@ int main() {
     { const auto result = client.renameRegistryValue(key, L"Probe", L"Other");
       assert(result.status == KSWORD_ARK_REGISTRY_OPERATION_STATUS_ALREADY_EXISTS);
       assert(result.lastStatus == static_cast<long>(0xC0000035UL));
-      assert(result.io.message.find("c0000035") != std::string::npos); ++cases; }
+      assert(result.io.message.find("c0000035") != std::string::npos);
+      assert(result.io.message.find("already exists") != std::string::npos); ++cases; }
     for (const unsigned length : {4097U, 65536U}) {
         reset(); rejected(client.setRegistryValue(key, L"v", REG_BINARY,
             std::vector<std::uint8_t>(length, 0xA5)), ERROR_INSUFFICIENT_BUFFER);
@@ -292,19 +293,16 @@ def main() -> None:
         raise SystemExit(f"C++ compiler unavailable: {args.cxx}")
     environment = os.environ.copy()
     environment["PATH"] = str(Path(compiler).parent) + os.pathsep + environment.get("PATH", "")
-    temporary_root = ROOT / "work/registry-client-tests"
-    temporary_root.mkdir(parents=True, exist_ok=True)
-    temporary = temporary_root / f"case-{uuid.uuid4().hex}"
-    temporary.mkdir()
+    # 固定输出目录，只供本脚本使用；artifacts/ 已被仓库忽略，结束时整目录清除。
+    OUTPUT.mkdir(parents=True, exist_ok=True)
     try:
-        source = temporary / "regression.cpp"
-        binary = temporary / "regression.exe"
+        source = OUTPUT / "regression.cpp"
+        binary = OUTPUT / "regression.exe"
         source.write_text(production(), encoding="utf-8")
         subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "shared"), str(source), "-o", str(binary)], check=True, env=environment)
         subprocess.run([str(binary)], check=True, env=environment)
     finally:
-        if temporary.resolve().is_relative_to(temporary_root.resolve()):
-            shutil.rmtree(temporary)
+        shutil.rmtree(OUTPUT)
 
 
 if __name__ == "__main__":
