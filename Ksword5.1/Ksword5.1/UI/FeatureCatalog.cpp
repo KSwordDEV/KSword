@@ -140,7 +140,7 @@ namespace ks::ui
             {FeatureGroup::Tools, "", "ksMenuPersistenceManagerAction", "持久化内容管理", "查看 KSword 写在本机的内容，可删除或退出时删除", "清理|残留|痕迹|cleanup|leftover", kNone},
             {FeatureGroup::Tools, "", "ksMenuRescueAction", "救援模式", "在独立桌面启动管理员实例，界面卡住时使用", "SOS", kNone},
             {FeatureGroup::Tools, "", "ksMenuSecureDeskAction", "KSword 安全桌面", "从系统安全桌面打开 KSword", "", kNone},
-            {FeatureGroup::Tools, "", "ksMenuTaskbarAction", "Taskbar", "Taskbar 介绍、形态选择与启动", "任务栏|顶部状态条", kNone},
+            {FeatureGroup::Tools, "", "ksMenuTaskbarAction", "桌面状态条", "在桌面上随时看时间、CPU 占用、网速和通知", "Taskbar|任务栏|顶部状态条", kNone},
             {FeatureGroup::Tools, "", "ksMenuAutostartAction", "开机自启", "为 Taskbar、KSword 或 HUD 选择开机自启方式", "自启动|开机启动|autostart", kNone},
             {FeatureGroup::Tools, "", "ksMenuResetLayoutAction", "重置停靠布局", "下次启动时恢复默认的页签排列", "", kNone}
         };

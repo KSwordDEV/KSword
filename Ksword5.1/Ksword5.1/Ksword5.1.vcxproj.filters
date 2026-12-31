@@ -1441,6 +1441,9 @@
     <ClCompile Include="TaskbarCompanion\AutostartPanel.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TaskbarCompanion\LayoutModeTile.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="TaskbarCompanion\TaskbarCompanionLauncher.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -3753,6 +3756,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="TaskbarCompanion\TaskbarCompanionLauncher.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="TaskbarCompanion\LayoutModeTile.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="TaskbarCompanion\TaskbarIllustrationView.h">
