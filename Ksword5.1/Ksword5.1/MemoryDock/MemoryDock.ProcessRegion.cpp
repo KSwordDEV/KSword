@@ -6,6 +6,7 @@
 #include "../UI/MemoryWorkbench/WorkbenchTarget.h" // AcquireAnchorForPid：与工作台锚点同一取法读进程创建时间。
 #include "../UI/InlineProgressStrip.h"     // 模块刷新与区域枚举的页内进度行。
 #include "../UI/InlineProgressStripHost.h" // 进度行登记在 MemoryDock 名下，不扩充 MemoryDock.h 成员。
+#include "../MinidumpDock/MinidumpNavigation.h" // 导出完成框“在转储分析中打开”的跳转入口。
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -2025,14 +2026,42 @@ void MemoryDock::requestDumpProcessMemoryByPid(const std::uint32_t pid, const QS
                     << outputPath.toStdString()
                     << eol;
 
-                QMessageBox::information(
-                    guardThis,
+                // doneBox：导出完成提示；全局消息框主题自动套用不透明样式，关闭时自动销毁。
+                // 窗口模态但不阻塞事件循环，附带“在转储分析中打开”，导出的文件可以直接在 KSword 里查看。
+                auto* const doneBox = new QMessageBox(
+                    QMessageBox::Information,
                     QStringLiteral("Dump完成"),
                     QStringLiteral("进程 %1 (PID=%2) 内存已通过 %3 保存到：\n%4")
                     .arg(processName)
                     .arg(pid)
                     .arg(backendName)
-                    .arg(outputPath));
+                    .arg(outputPath),
+                    QMessageBox::Close,
+                    guardThis.data());
+                doneBox->setAttribute(Qt::WA_DeleteOnClose);
+                doneBox->setWindowModality(Qt::WindowModal);
+                // openInAnalyzerButton：把导出的 .kmdump 交给“转储分析”页，列出内存区域并可按地址查看字节。
+                QPushButton* const openInAnalyzerButton = doneBox->addButton(
+                    ks::i18n::sourceText(QStringLiteral("在转储分析中打开")),
+                    QMessageBox::ActionRole);
+                openInAnalyzerButton->setToolTip(ks::i18n::sourceText(
+                    QStringLiteral("切到转储分析页载入这个文件，查看内存区域和字节")));
+                // exportedPath：本次实际写入的文件路径，按值交给按钮回调，不再读取任何页面状态。
+                const QString exportedPath = outputPath;
+                QObject::connect(openInAnalyzerButton, &QAbstractButton::clicked, guardThis.data(),
+                    [exportedPath]()
+                    {
+                        // 跳转请求排队执行；找不到主窗口时只记日志，文件仍在原路径。
+                        if (!ks::minidump::RequestOpenDumpInAnalyzer(exportedPath))
+                        {
+                            kLogEvent openAnalyzerEvent;
+                            warn << openAnalyzerEvent
+                                << "[MemoryDock] 没有找到主窗口，无法在转储分析中打开: "
+                                << exportedPath.toStdString()
+                                << eol;
+                        }
+                    });
+                doneBox->open();
             }
             else
             {

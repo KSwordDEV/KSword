@@ -6,7 +6,8 @@
 // 作用：
 // - 提供“转储分析”页：打开并解析 Windows 转储文件；
 // - 支持用户态 MDMP minidump（应用崩溃转储）与内核 PAGEDUMP/PAGEDU64
-//   转储（蓝屏 DMP，含 C:\Windows\Minidump 小型转储）；
+//   转储（蓝屏 DMP，含 C:\Windows\Minidump 小型转储），以及内存页
+//   “Dump内存到文件”导出的 KMDUMP1 进程内存转储（.kmdump，只含区域与字节）；
 // - 展示诊断结论、肇事模块候选、概览、异常/停止码、调用栈、寄存器、
 //   流目录、模块/驱动、线程、内存、原始内存预览、句柄、已卸载模块与全文报告；
 //   解析在线程池执行，不阻塞 UI。
@@ -67,7 +68,8 @@ public:
 
     // openDumpFile 作用：由外部指定转储文件并立即开始解析。
     // 参数 filePath：转储文件完整路径；返回值：无。
-    // 供 MainWindow 的"发现新转储"询问弹窗在用户确认后调用。
+    // 供 MainWindow 的"发现新转储"询问弹窗在用户确认后调用，
+    // 以及 MinidumpNavigation 的“在转储分析中打开”跳转调用；解析进行中时弹窗说明并保持原路径。
     void openDumpFile(const QString& filePath);
 
 protected:
@@ -155,6 +157,10 @@ private:
     // activateCrashHistoryRow 作用：双击（或无鼠标模式回车）崩溃历史行时解析该行的转储。
     // 参数 row：被双击的行号；没有转储的记录保持无动作。
     void activateCrashHistoryRow(int row);
+
+    // activateMemoryRegionRow 作用：双击（或无鼠标模式回车）内存区域行时，切到内存查看器并定位到该区域起始地址。
+    // 参数 row：被双击的行号；表格未填完或区域没有保存字节时保持无动作，原因见右键菜单的悬停说明。
+    void activateMemoryRegionRow(int row);
 
     // openCrashHistoryDump 作用：执行前复核解析状态与文件存在，再走现有 openDumpFile 流程。
     // 参数 dumpPath：弹菜单或双击时冻结的转储路径；返回值：无，失败时弹窗说明原因。

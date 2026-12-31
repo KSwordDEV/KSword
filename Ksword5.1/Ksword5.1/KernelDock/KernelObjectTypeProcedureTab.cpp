@@ -6,6 +6,7 @@
 
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../UI/DriverUnavailableNotice.h" // 驱动设备打不开时的统一用户说明。
 #include "../UI/IntegrityRiskPresentation.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
@@ -195,7 +196,11 @@ void KernelObjectTypeProcedureTab::refreshAsync()
             ksword::ark::DriverClient().enumObjectTypeProcedures();
         snapshot.queryFailed = !result.io.ok;
         snapshot.unsupported = result.unsupported;
-        snapshot.ioMessage = QString::fromStdString(result.io.message);
+        // 打不开驱动设备时摘要行与悬停说明改用统一的用户说明，其它失败保留原诊断串。
+        const QString driverIssueText = ks::ui::DriverAccessIssueText(result.io);
+        snapshot.ioMessage = !driverIssueText.isEmpty()
+            ? driverIssueText
+            : QString::fromStdString(result.io.message);
         if (!snapshot.queryFailed)
         {
             snapshot.layoutState = result.layoutState;

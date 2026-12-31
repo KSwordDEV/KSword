@@ -1495,6 +1495,8 @@
     <ClCompile Include="MinidumpDock\MinidumpParser.Streams.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="MinidumpDock\KswordMemoryDumpParser.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="MinidumpDock\MinidumpNavigation.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="ProcessDock\ProcessDetailWindow.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -3921,6 +3923,8 @@
     <ClInclude Include="MinidumpDock\DumpCancellation.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="MinidumpDock\KswordMemoryDumpParser.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="MinidumpDock\MinidumpNavigation.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="..\..\shared\evidence\memory_workbench\MemoryTargetSession.h">
       <Filter>Header Files\MemoryWorkbench\Shared</Filter>
     </ClInclude>
@@ -5331,6 +5335,8 @@
     <QtMoc Include="UI\VerdictGuidanceStrip.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <QtMoc Include="UI\DriverUnavailableNotice.h"><Filter>Header Files</Filter></QtMoc>
+    <QtMoc Include="UI\ResultViewStateOverlay.h"><Filter>Header Files</Filter></QtMoc>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="UI\MemoryWorkbench\AssemblyPreviewDialog.cpp">
@@ -5357,6 +5363,7 @@
     <ClCompile Include="RegistryDock\RegistryOptimizationTransactions.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="RegistryDock\RegistryValueListState.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="PluginHost.Archive.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -5593,6 +5600,7 @@
     <ClInclude Include="FileDock\FileMetadataEditorForms.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="FileDock\FileAnalysisResultWindow.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="NetworkDock\NetworkArpEntryDialog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -6007,6 +6015,7 @@
     <ClCompile Include="FileDock\FileMetadataEditorForms.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="FileDock\FileAnalysisResultWindow.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="ServerDock\ServiceDock.PropertiesForm.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -6088,6 +6097,8 @@
     <ClCompile Include="UI\CollectionSummaryOverlayLayout.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="UI\DriverUnavailableNotice.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="UI\ResultViewStateOverlay.cpp"><Filter>Source Files</Filter></ClCompile>
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h"><Filter>Header Files</Filter></ClInclude></ItemGroup>

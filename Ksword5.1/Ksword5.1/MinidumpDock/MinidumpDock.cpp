@@ -28,6 +28,7 @@
 #include "DumpPoolTag.h"
 #include "DumpSymbolResolver.h"
 #include "Internationalization/LanguageManager.h"
+#include "MinidumpNavigation.h" // 页面登记表：“在转储分析中打开”跳转据此找到本页。
 #include "MinidumpParser.h"
 #include "UI/CodeEditorWidget.h"
 #include "theme.h"
@@ -266,10 +267,14 @@ MinidumpDock::MinidumpDock(QWidget* parent)
     setStatus(idle.key, idle.fallback);
     // 转储页头与结果共用整页外框，结果Tab本身不制造外圆，原8px留白保持一致。
     ks::ui::StyleWorkspaceContentFrame(this, 8);
+    // 登记本页：其它页面的“在转储分析中打开”跳转据此把文件交给本页解析。
+    ks::minidump::RegisterAnalyzerPage(this);
 }
 
 MinidumpDock::~MinidumpDock()
 {
+    // 先移除登记，之后排队中的跳转不会再访问正在销毁的页面。
+    ks::minidump::UnregisterAnalyzerPage(this);
     // 页面销毁：解析进度行先收起，下面再按原逻辑取消在途解析与历史读取。
     if (ks::ui::InlineProgressStrip* const strip = ks::ui::FindInlineProgressStrip(this, parseProgressKey()))
     {
@@ -645,13 +650,12 @@ void MinidumpDock::chooseFile()
     {
         startDir = defaultDumpDirectory();
     }
+    // 过滤器包含 .kmdump：内存页“Dump内存到文件”导出的进程内存转储同样在本页打开。
     const QString selectedPath = QFileDialog::getOpenFileName(
         this,
         translated("minidump.dialog.choose_file", "选择转储文件"),
         startDir,
-        translated(
-            "minidump.dialog.file_filter",
-            "转储文件 (*.dmp *.mdmp *.hdmp *.kdmp);;所有文件 (*.*)"));
+        ks::i18n::sourceText(QStringLiteral("转储文件 (*.dmp *.mdmp *.hdmp *.kdmp *.kmdump);;所有文件 (*.*)")));
     if (selectedPath.isEmpty())
     {
         return;
@@ -764,7 +768,9 @@ void MinidumpDock::beginParse()
                 ks::minidump::CheckDumpCancellation();
                 // 符号化放在解析之后、回主线程之前：DbgHelp 加载 PDB 可能耗时到
                 // 秒级，绝不能放在 UI 线程上。失败不影响已有结论，因此不改 success。
-                if (result->success)
+                // KSword 进程内存转储没有模块、停止码和崩溃时刻，符号、池标记与崩溃历史三步都跳过。
+                if (result->success
+                    && result->kind != ks::minidump::DumpKind::KswordProcessMemory)
                 {
                     postStage(1);
                     ks::minidump::ApplySymbols(symbolPath, *result, cancellation);
@@ -852,6 +858,17 @@ void MinidumpDock::finishParse(
     setBusy(false);
     m_lastResult = std::move(result);
     renderResult(*m_lastResult);
+    // KSword 进程内存转储的主体是区域列表：解析完成后直接切到“内存区域”页，双击区域即可看字节。
+    if (m_lastResult->success
+        && m_lastResult->kind == ks::minidump::DumpKind::KswordProcessMemory)
+    {
+        // memoryIndex：“内存区域”页签下标；没有任何区域行时该页签不存在，保持默认页。
+        const int memoryIndex = m_resultTabs->indexOf(m_memoryPage);
+        if (memoryIndex >= 0)
+        {
+            m_resultTabs->setCurrentIndex(memoryIndex);
+        }
+    }
     m_exportButton->setEnabled(m_lastResult->success &&
         (m_exportOperation == nullptr || !m_exportOperation->isBusy()));
 
@@ -887,6 +904,9 @@ void MinidumpDock::finishParse(
             break;
         case ks::minidump::DumpKind::KernelDump32:
             kindText = translated("minidump.kind.kernel32", "32 位内核转储");
+            break;
+        case ks::minidump::DumpKind::KswordProcessMemory:
+            kindText = ks::i18n::sourceText(QStringLiteral("KSword 进程内存转储"));
             break;
         default:
             kindText = translated("minidump.kind.unknown", "未知");
@@ -940,6 +960,15 @@ void MinidumpDock::openDumpFile(const QString& filePath)
     const QString normalizedPath = QDir::toNativeSeparators(filePath.trimmed());
     if (normalizedPath.isEmpty() || m_pathEdit == nullptr)
     {
+        return;
+    }
+    // 解析进行中 beginParse 会忽略新请求：先说明原因并保留当前路径，避免跳转过来后看起来没反应。
+    if (m_parseBusy)
+    {
+        QMessageBox::information(
+            this,
+            translated("minidump.dialog.invalid_file.title", "无法解析"),
+            ks::i18n::sourceText(QStringLiteral("正在解析其他转储，完成后再试")));
         return;
     }
     m_pathEdit->setText(normalizedPath);

@@ -249,6 +249,12 @@ public slots:
     // - 返回：无；找不到 Dock 时不做任何事。
     void navigateToPageTarget(const QString& dockKey, const QString& pageId, const QString& filterId);
 
+    // requestR0DriverStartFromPage 作用：
+    // - 页面状态区“加载驱动”按钮的入口，与首页“加载驱动”走同一条驱动启用流程；
+    // - 调用方式：ks::ui::RequestDriverStart 沿页面父链找到主窗口后调用（界面线程）；
+    // - 入参：无；返回：无。启动结论由流程内的提示与 r0DriverServiceStarted 信号给出。
+    void requestR0DriverStartFromPage();
+
 signals:
     // r0DriverServiceStarted：R0 服务确认启动后通知等待中的功能重试其只读查询。
     void r0DriverServiceStarted();

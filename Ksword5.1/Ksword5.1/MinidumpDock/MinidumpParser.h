@@ -6,7 +6,8 @@
 // - 声明转储文件解析总入口 ParseDumpFile；
 // - 入口内部自动判别文件类别：
 //   MDMP（用户态 minidump）在本模块解析，
-//   PAGEDU64/PAGEDUMP（内核转储）转交 KernelDumpParser 解析。
+//   PAGEDU64/PAGEDUMP（内核转储）转交 KernelDumpParser 解析，
+//   KMDUMP1（KSword 内存页导出的 .kmdump 进程内存转储）转交 KswordMemoryDumpParser 解析。
 // 调用方式：
 // - MinidumpDock 在线程池 worker 里调用 ParseDumpFile(filePath)；
 // - 返回值 DumpParseResult 自包含全部展示数据，与文件映射无生命周期关联。

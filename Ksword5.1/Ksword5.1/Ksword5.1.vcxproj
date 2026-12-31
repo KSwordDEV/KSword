@@ -442,6 +442,8 @@
     <ClCompile Include="MinidumpDock\MinidumpDock.ResultMenus.cpp" />
     <ClCompile Include="MinidumpDock\MinidumpParser.cpp" />
     <ClCompile Include="MinidumpDock\MinidumpParser.Streams.cpp" />
+    <ClCompile Include="MinidumpDock\KswordMemoryDumpParser.cpp" />
+    <ClCompile Include="MinidumpDock\MinidumpNavigation.cpp" />
     <ClCompile Include="MonitorDock\EtwArchiveCompression.cpp" />
     <ClCompile Include="MonitorDock\MonitorDock.cpp" />
     <ClCompile Include="BehaviorAnalysis\BehaviorAnalysisWorkspace.cpp" />
@@ -1856,6 +1858,8 @@
     <ClInclude Include="MinidumpDock\MinidumpFormat.h" />
     <ClInclude Include="MinidumpDock\MinidumpParser.h" />
     <ClInclude Include="MinidumpDock\MinidumpParser.Internal.h" />
+    <ClInclude Include="MinidumpDock\KswordMemoryDumpParser.h" />
+    <ClInclude Include="MinidumpDock\MinidumpNavigation.h" />
     <ClInclude Include="MonitorDock\EtwArchiveCompression.h" />
     <QtMoc Include="MonitorDock\MonitorDock.h" />
     <ClInclude Include="MonitorDock\DirectKernelCallMonitorWidget.h" />
@@ -2637,6 +2641,8 @@
     <QtMoc Include="UI\FeatureNavigator.h" />
     <QtMoc Include="UI\FeatureNavigatorContent.h" />
     <QtMoc Include="UI\VerdictGuidanceStrip.h" />
+    <QtMoc Include="UI\DriverUnavailableNotice.h" />
+    <QtMoc Include="UI\ResultViewStateOverlay.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="UI\MemoryWorkbench\AssemblyPreviewDialog.cpp" />
@@ -2647,6 +2653,7 @@
     <ClCompile Include="RegistryDock\RegistryDocumentApply.Access.cpp" />
     <ClCompile Include="RegistryDock\RegistryValueTransactions.cpp" />
     <ClCompile Include="RegistryDock\RegistryOptimizationTransactions.cpp" />
+    <ClCompile Include="RegistryDock\RegistryValueListState.cpp" />
     <ClCompile Include="PluginHost.Archive.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -2727,6 +2734,7 @@
     <ClInclude Include="UI\PageTourListSteps.h" />
     <ClInclude Include="UI\PageTours\PageTourTables.h" />
     <ClInclude Include="FileDock\FileMetadataEditorForms.h" />
+    <ClInclude Include="FileDock\FileAnalysisResultWindow.h" />
     <ClInclude Include="NetworkDock\NetworkArpEntryDialog.h" />
     <ClInclude Include="UI\VerdictTableSupport.h" />
     <ClInclude Include="UI\VerdictAdapters.h" />
@@ -2867,6 +2875,7 @@
     <ClCompile Include="UI\PageTours\PageTourTable.BehaviorAnalysis.cpp" />
     <ClCompile Include="MainWindow.PageTour.cpp" />
     <ClCompile Include="FileDock\FileMetadataEditorForms.cpp" />
+    <ClCompile Include="FileDock\FileAnalysisResultWindow.cpp" />
     <ClCompile Include="ServerDock\ServiceDock.PropertiesForm.cpp" />
     <ClCompile Include="NetworkDock\NetworkArpEntryDialog.cpp" />
     <ClCompile Include="UI\VerdictTableSupport.cpp" />
@@ -2894,6 +2903,8 @@
     <ClCompile Include="UI\DetailSidePanel.cpp" />
     <ClCompile Include="UI\CollectionSummaryOverlay.cpp" />
     <ClCompile Include="UI\CollectionSummaryOverlayLayout.cpp" />
+    <ClCompile Include="UI\DriverUnavailableNotice.cpp" />
+    <ClCompile Include="UI\ResultViewStateOverlay.cpp" />
   </ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIDiskArchive.h" /></ItemGroup>
 <ItemGroup><ClInclude Include="MonitorDock\WinAPIParameterDecode.h" /></ItemGroup>

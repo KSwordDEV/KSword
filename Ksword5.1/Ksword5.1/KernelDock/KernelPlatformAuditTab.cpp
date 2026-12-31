@@ -7,6 +7,7 @@
 #include "KernelCleanImageBaseline.h"
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../UI/DriverUnavailableNotice.h" // 驱动没有运行时的状态说明与“加载驱动”入口。
 #include "../UI/KernelAddressMenuActions.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
@@ -408,6 +409,10 @@ void KernelPlatformAuditTab::initializeUi()
     toolbar->addLayout(presetLayout);
     toolbar->addWidget(m_filterEdit, 1);
     toolbar->addWidget(m_statusLabel);
+    // driverStartButton：驱动没有运行时出现在状态后面的“加载驱动”入口；驱动启动后自动重新读取本页。
+    // 按钮是本页子控件，回调里的 this 与按钮同生命周期。
+    auto* driverStartButton = new ks::ui::DriverStartButton(this, [this]() { refreshAsync(); });
+    toolbar->addWidget(driverStartButton);
     ks::ui::NormalizeToolbarRow(toolbar);
 
     // 刷新进度行：留在查询头内部、与工具行同底色，结果页签仍与查询头连成一组；默认隐藏不占位。
@@ -808,13 +813,22 @@ void KernelPlatformAuditTab::applyResult(ksword::ark::PlatformAuditResult result
     }
     applyColumnGroup();
     applyFilter();
+    // 驱动没有运行时显示“加载驱动”入口，其它结果（含成功）隐藏；语言切换重放旧结果时同样适用。
+    if (ks::ui::DriverStartButton* const driverStartButton = ks::ui::DriverStartButton::findIn(this))
+    {
+        driverStartButton->showForResult(result.io);
+    }
 
     if (!result.io.ok)
     {
-        m_statusLabel->setText(kernelText(
-            "kernel.platform.status.failed",
-            QStringLiteral("状态：查询失败 - %1"))
-            .arg(QString::fromStdString(result.io.message)));
+        // driverIssueText：打不开驱动设备时的用户说明；空串表示失败与打开设备无关，沿用原有失败文字。
+        const QString driverIssueText = ks::ui::DriverAccessIssueStatusText(result.io);
+        m_statusLabel->setText(!driverIssueText.isEmpty()
+            ? driverIssueText
+            : kernelText(
+                "kernel.platform.status.failed",
+                QStringLiteral("状态：查询失败 - %1"))
+                .arg(QString::fromStdString(result.io.message)));
         return;
     }
     m_statusLabel->setText(kernelText(
@@ -1223,6 +1237,8 @@ void KernelPlatformAuditTab::editFunctionSlot(
     if (!result.io.ok ||
         result.response.status != KSWORD_ARK_PLATFORM_CONTROL_STATUS_OK)
     {
+        // driverIssueText：打不开驱动设备时的用户说明（例如编辑前驱动已被停止）；空串时沿用原有失败文字。
+        const QString driverIssueText = ks::ui::DriverAccessIssueText(result.io);
         QMessageBox::critical(
             this,
             kernelText(
@@ -1232,6 +1248,8 @@ void KernelPlatformAuditTab::editFunctionSlot(
                 ? controlStatusText(
                     result.response.status,
                     result.response.lastStatus)
+                : !driverIssueText.isEmpty()
+                ? driverIssueText
                 : kernelText(
                     "kernel.platform.slot.edit.transport_failed",
                     QStringLiteral("R0 控制失败：%1"))

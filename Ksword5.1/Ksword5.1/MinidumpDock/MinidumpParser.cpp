@@ -18,6 +18,7 @@
 #include "DumpAnalyzer.h"
 #include "DumpContextRegisters.h"
 #include "KernelDumpParser.h"
+#include "KswordMemoryDumpParser.h" // KMDUMP1：内存页“Dump内存到文件”导出的进程内存转储。
 #include "MinidumpCodeText.h"
 #include "MinidumpParser.Internal.h"
 
@@ -495,6 +496,10 @@ namespace ks::minidump
         else if (signature == 0x45474150u && validDump == 0x504D5544u) // 'PAGE' + 'DUMP'
         {
             ParseKernelDump32(view, result);
+        }
+        else if (IsKswordMemoryDump(view)) // 'KMDUMP1' + '\0'：KSword 自有进程内存转储。
+        {
+            ParseKswordMemoryDump(view, result);
         }
         else
         {

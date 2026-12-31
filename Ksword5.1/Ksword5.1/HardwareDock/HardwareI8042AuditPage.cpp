@@ -5,6 +5,7 @@
 
 #include "../ArkDriverClient/ArkDriverClient.h"
 #include "../Internationalization/LanguageManager.h"
+#include "../UI/DriverUnavailableNotice.h" // 驱动没有运行时的状态说明与“加载驱动”入口。
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/InlineProgressStrip.h"
@@ -170,6 +171,10 @@ void HardwareI8042AuditPage::initializeUi()
     toolbar->addLayout(presetLayout);
     toolbar->addWidget(m_filterEdit, 1);
     toolbar->addWidget(m_statusLabel);
+    // driverStartButton：驱动没有运行时出现在状态后面的“加载驱动”入口；驱动启动后自动重新读取本页。
+    // 按钮是本页子控件，回调里的 this 与按钮同生命周期。
+    auto* driverStartButton = new ks::ui::DriverStartButton(this, [this]() { refreshAsync(); });
+    toolbar->addWidget(driverStartButton);
     ks::ui::NormalizeToolbarRow(toolbar);
     rootLayout->addLayout(toolbar);
     // 工具行下方的页内进度行：默认隐藏，查询超过约 400ms 才显示。
@@ -395,12 +400,21 @@ void HardwareI8042AuditPage::renderResult(
     const ksword::ark::I8042AuditResult& result)
 {
     m_table->setRowCount(0);
+    // 驱动没有运行时显示“加载驱动”入口，其它结果（含成功）隐藏；语言切换重放旧结果时同样适用。
+    if (ks::ui::DriverStartButton* const driverStartButton = ks::ui::DriverStartButton::findIn(this))
+    {
+        driverStartButton->showForResult(result.io);
+    }
     if (!result.io.ok)
     {
-        m_statusLabel->setText(i8042Text(
-            "hardware.i8042.status.failed",
-            QStringLiteral("状态：协议查询失败 - %1"))
-            .arg(QString::fromStdString(result.io.message)));
+        // driverIssueText：打不开驱动设备时的用户说明；空串表示失败与打开设备无关，沿用原有失败文字。
+        const QString driverIssueText = ks::ui::DriverAccessIssueStatusText(result.io);
+        m_statusLabel->setText(!driverIssueText.isEmpty()
+            ? driverIssueText
+            : i8042Text(
+                "hardware.i8042.status.failed",
+                QStringLiteral("状态：协议查询失败 - %1"))
+                .arg(QString::fromStdString(result.io.message)));
         return;
     }
 

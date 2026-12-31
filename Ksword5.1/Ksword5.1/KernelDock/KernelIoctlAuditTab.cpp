@@ -8,6 +8,7 @@
 #include "KernelDock.h"
 #include "KernelScanProgress.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
+#include "../UI/DriverUnavailableNotice.h" // 驱动设备打不开时的统一用户说明。
 #include "../UI/InlineProgressStrip.h"
 #include "../UI/KernelAddressMenuActions.h"
 #include "../UI/TableInteractionSupport.h"
@@ -610,7 +611,11 @@ void KernelIoctlAuditTab::refreshAsync()
                     {
                         ++snapshot.queryFailureCount;
                         driverRow.lastStatus = static_cast<std::int32_t>(query.lastStatus);
-                        driverRow.status = query.io.message.empty()
+                        // driverIssueText：打不开驱动设备时的统一用户说明；空串时沿用原有诊断串。
+                        const QString driverIssueText = ks::ui::DriverAccessIssueText(query.io);
+                        driverRow.status = !driverIssueText.isEmpty()
+                            ? driverIssueText
+                            : query.io.message.empty()
                             ? QStringLiteral("DriverObject 查询失败")
                             : QString::fromStdString(query.io.message);
                         snapshot.driverRows.push_back(std::move(driverRow));
@@ -707,7 +712,11 @@ void KernelIoctlAuditTab::refreshAsync()
             snapshot.registryRows = registry.entries;
             if (!registry.io.ok && snapshot.errorText.isEmpty())
             {
-                snapshot.errorText = registry.io.message.empty()
+                // registryIssueText：打不开驱动设备时的统一用户说明；空串时沿用原有诊断串。
+                const QString registryIssueText = ks::ui::DriverAccessIssueText(registry.io);
+                snapshot.errorText = !registryIssueText.isEmpty()
+                    ? registryIssueText
+                    : registry.io.message.empty()
                     ? QStringLiteral("KswordARK IOCTL registry 查询失败")
                     : QString::fromStdString(registry.io.message);
             }
