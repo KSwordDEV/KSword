@@ -5755,6 +5755,8 @@ void MonitorDock::initializeWmiTab()
     ks::ui::NormalizeToolbarRow(m_wmiEventClassControlLayout);
 
     m_wmiEventClassTable = new ks::ui::VisibleTableWidget(m_wmiSubscribePanel);
+    // 逐页引导目标：WMI 事件类勾选表
+    m_wmiEventClassTable->setProperty("ks_tour_target", QStringLiteral("ks_wmi_event_classes"));
     ks::ui::SetTableActionBarMode(m_wmiEventClassTable, ks::ui::TableActionBarMode::None);
     m_wmiEventClassTable->setColumnCount(3);
     m_wmiEventClassTable->setHorizontalHeaderLabels(QStringList{
@@ -5814,6 +5816,8 @@ void MonitorDock::initializeWmiTab()
 
     // 订阅控制保留在右侧面板内，形成“配置+控制”一体区，减少纵向重复占位。
     m_wmiStartSubscribeButton = new QPushButton(QIcon(":/Icon/process_start.svg"), QString(), m_wmiSubscribePanel);
+    // 逐页引导目标：开始订阅按钮
+    m_wmiStartSubscribeButton->setProperty("ks_tour_target", QStringLiteral("ks_wmi_start"));
     m_wmiStartSubscribeButton->setToolTip(QStringLiteral("开始订阅"));
     ks::ui::ApplyFlatButtonTheme(m_wmiStartSubscribeButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -5868,6 +5872,8 @@ void MonitorDock::initializeWmiTab()
 
     // 结果表。
     m_wmiEventTable = new ks::ui::VisibleTableWidget(m_wmiPage);
+    // 逐页引导目标：WMI 事件结果表
+    m_wmiEventTable->setProperty("ks_tour_target", QStringLiteral("ks_wmi_event_table"));
     ks::ui::SetTableActionBarMode(m_wmiEventTable, ks::ui::TableActionBarMode::Full);
     m_wmiEventTable->setColumnCount(5);
     m_wmiEventTable->setHorizontalHeaderLabels(QStringList{
@@ -6127,6 +6133,8 @@ void MonitorDock::initializeEtwTab()
     etwPresetLayout->addLayout(etwPresetHeaderLayout);
 
     m_etwPresetProviderList = new QListWidget(etwPresetWidget);
+    // 逐页引导目标：常用事件来源模板列表
+    m_etwPresetProviderList->setProperty("ks_tour_target", QStringLiteral("ks_etw_preset_providers"));
     m_etwPresetProviderList->setAlternatingRowColors(true);
     m_etwPresetProviderList->setMinimumHeight(180);
     etwPresetLayout->addWidget(m_etwPresetProviderList, 1);
@@ -6268,6 +6276,8 @@ void MonitorDock::initializeEtwTab()
 
     // ETW 控制按钮挪到折叠栏外（父控件改为 m_etwPage），避免折叠页过高。
     m_etwStartButton = new QPushButton(QIcon(":/Icon/process_start.svg"), QString(), m_etwPage);
+    // 逐页引导目标：开始监听按钮
+    m_etwStartButton->setProperty("ks_tour_target", QStringLiteral("ks_etw_start"));
     m_etwStartButton->setToolTip(QStringLiteral("开始监听"));
     ks::ui::ApplyFlatButtonTheme(m_etwStartButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -6336,6 +6346,8 @@ void MonitorDock::initializeEtwTab()
 
     // 结果表。
     m_etwEventTable = new ks::ui::TableActionTableView(m_etwPage);
+    // 逐页引导目标：ETW 事件列表
+    m_etwEventTable->setProperty("ks_tour_target", QStringLiteral("ks_etw_event_table"));
     auto* etwEventModel = new EtwEventTableModel(&m_etwCapturedRows, m_etwEventTable);
     m_etwEventTable->setModel(etwEventModel);
     m_etwEventTable->installEventFilter(this);

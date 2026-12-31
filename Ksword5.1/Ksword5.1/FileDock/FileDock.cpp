@@ -29,6 +29,7 @@
 #include "../UI/StructuredFieldView.h"
 #include "../UI/DetailDialogChrome.h"
 #include "../UI/DetailPresentation.h"
+#include "../UI/PageTour.h" // ks::ui::InstallPageTourHost：文件属性窗口的逐页首次引导
 #include "DriverFileSystemParser.h"
 #include "IrpFileSystemParser.h"
 #include "IrpDirectoryComparison.h"
@@ -6102,7 +6103,10 @@ namespace
             rootLayout->addWidget(navigationScroll);
             rootLayout->addWidget(m_tabWidget, 1);
 
-            m_tabWidget->addTab(buildGeneralTab(), QStringLiteral("常规信息"));
+            // 常规信息页直接创建（不经过懒加载占位），在这里登记逐页引导页 id。
+            QWidget* const generalPage = buildGeneralTab();
+            generalPage->setProperty("ks_page_tour_id", QStringLiteral("general"));
+            m_tabWidget->addTab(generalPage, QStringLiteral("常规信息"));
             m_tabWidget->addTab(buildDeferredTab(QStringLiteral("metadata")), QStringLiteral("元数据编辑"));
             m_tabWidget->addTab(buildDeferredTab(QStringLiteral("reparse")), QStringLiteral("重解析点 / 符号链接"));
             m_tabWidget->addTab(buildDeferredTab(QStringLiteral("security")), QStringLiteral("安全与权限"));
@@ -6282,6 +6286,15 @@ namespace
             // 统一框架接管真实页面与后续懒加载子控件，业务仍保留原 Tab 和异步数据源。
             ks::ui::InstallDetailWindowFramework(this);
             applyThemeStyle();
+
+            // 逐页首次引导：外层 Tab 切页触发检查；元数据页的内层 Tab 在 buildMetadataEditorTabs 里通知宿主。
+            // tourGuard：窗口弱引用，宿主随窗口销毁，函数里仍按弱引用判空。
+            const QPointer<FileDetailDialog> tourGuard(this);
+            ks::ui::InstallPageTourHost(this, QStringLiteral("file_detail"), { m_tabWidget },
+                [tourGuard]() -> QString
+                {
+                    return tourGuard.isNull() ? QString() : tourGuard->currentPageTourId();
+                });
         }
 
         ~FileDetailDialog() override
@@ -10243,6 +10256,30 @@ namespace
             QThreadPool::globalInstance()->start(task);
         }
 
+        // currentPageTourId：
+        // - 作用：返回逐页首次引导使用的当前页 id（外层页 id；元数据页返回内层子页 id）；
+        // - 调用：由 InstallPageTourHost 的当前页函数调用，只读控件状态，不创建页面；
+        // - 传入：无；传出：页 id，尚未创建或无法判断时返回空串。
+        QString currentPageTourId() const
+        {
+            if (m_tabWidget == nullptr)
+            {
+                return QString();
+            }
+            // outerId：外层当前页登记的页 id（常规信息、元数据编辑、哈希等）。
+            const QString outerId = ks::ui::PageTourIdOfTabPage(m_tabWidget->currentWidget());
+            if (outerId == QStringLiteral("metadata") && !m_metadataTabs.isNull() && m_metadataTabs->isVisible())
+            {
+                // innerId：元数据页内层当前子页的页 id（基础属性、名称、ADS 等）。
+                const QString innerId = ks::ui::PageTourIdOfTabPage(m_metadataTabs->currentWidget());
+                if (!innerId.isEmpty())
+                {
+                    return innerId;
+                }
+            }
+            return outerId;
+        }
+
         QWidget* buildDeferredTab(const QString& lazyKey)
         {
             // 用途：创建文件属性窗口的轻量占位页。
@@ -10250,6 +10287,8 @@ namespace
             // 返回：首次切换到该页时由 activateDeferredTab 替换为真实页面。
             QWidget* page = new QWidget(this);
             page->setProperty("ks_file_detail_lazy_key", lazyKey);
+            // 逐页引导页 id 与懒加载键相同；真实页面替换占位页时会转交这一属性。
+            page->setProperty("ks_page_tour_id", lazyKey);
             QVBoxLayout* layout = new QVBoxLayout(page);
             QLabel* loadingLabel = new QLabel(page);
             loadingLabel->setWordWrap(true);
@@ -10392,6 +10431,8 @@ namespace
                     }
 
                     ks::ui::ScopedWidgetThemePreparation prepareTheme(tabGuard.data());
+                    // 逐页引导页 id 随占位页转交给真实页面，替换后仍能按 id 找到该页的引导。
+                    realPage->setProperty("ks_page_tour_id", placeholderGuard->property("ks_page_tour_id"));
                     const QString titleText = tabGuard->tabText(tabIndex);
                     // 编辑表单由共享详情框架按页面内部用途适配；禁止在整个 Tab 外再套滚动区。
                     tabGuard->removeTab(tabIndex);
@@ -10420,6 +10461,8 @@ namespace
                 : QFileInfo(m_filePath).fileName();
             QWidget* header = ks::ui::CreateDetailSummaryHeader(this, title,
                 QDir::toNativeSeparators(m_filePath), QIcon(QStringLiteral(":/Icon/process_details.svg")));
+            // 逐页引导目标：窗口顶部的目标文件摘要。
+            header->setProperty("ks_tour_target", QStringLiteral("ks_file_detail_header"));
             const QPointer<QLabel> imageGuard(qobject_cast<QLabel*>(header->layout()->itemAt(0)->widget()));
             const QPointer<FileDetailDialog> guardThis(this);
             const QString path = m_filePath;
@@ -10781,6 +10824,8 @@ namespace
             QVBoxLayout* layout = workspace->parameters();
             QTableView* table = createPropertyTable(page, QStringList{
                 QStringLiteral("目标"), QStringLiteral("数据流"), QStringLiteral("字节数") }, QStringLiteral("file-detail-ads"));
+            // 逐页引导目标：数据流列表。
+            table->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_ads_table"));
             ks::ui::SetTableActionBarMode(table, ks::ui::TableActionBarMode::Compact);
             table->setSelectionBehavior(QAbstractItemView::SelectRows);
             table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -10838,6 +10883,8 @@ namespace
             QPushButton* refreshButton = new QPushButton(QStringLiteral("刷新数据流"), page);
             QPushButton* loadButton = new QPushButton(QStringLiteral("读取选中流"), page);
             QPushButton* stageButton = new QPushButton(QStringLiteral("暂存 ADS 操作"), page);
+            // 逐页引导目标：本页暂存按钮（各元数据子页同名，同一时刻只有当前子页可见）。
+            stageButton->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_stage"));
             workspace->actions()->addWidget(refreshButton);
             workspace->actions()->addWidget(loadButton);
             workspace->actions()->addStretch(1);
@@ -10957,6 +11004,8 @@ namespace
             QTableView* table = createPropertyTable(page, QStringList{
                 QStringLiteral("目标"), QStringLiteral("EA 名称"),
                 QStringLiteral("字节数"), QStringLiteral("值预览") }, QStringLiteral("file-detail-ea"));
+            // 逐页引导目标：EA 扩展属性列表。
+            table->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_ea_table"));
             ks::ui::SetTableActionBarMode(table, ks::ui::TableActionBarMode::Compact);
             table->setSelectionBehavior(QAbstractItemView::SelectRows);
             table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -10984,6 +11033,8 @@ namespace
             QPushButton* refreshButton = new QPushButton(QStringLiteral("刷新 EA"), page);
             QPushButton* loadButton = new QPushButton(QStringLiteral("读取选中 EA"), page);
             QPushButton* stageButton = new QPushButton(QStringLiteral("暂存 EA 操作"), page);
+            // 逐页引导目标：本页暂存按钮（各元数据子页同名，同一时刻只有当前子页可见）。
+            stageButton->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_stage"));
             workspace->actions()->addWidget(refreshButton);
             workspace->actions()->addWidget(loadButton);
             workspace->actions()->addStretch(1);
@@ -11131,6 +11182,8 @@ namespace
             layout->addWidget(hintLabel);
 
             QGroupBox* timeGroup = new QGroupBox(QStringLiteral("文件时间"), page);
+            // 逐页引导目标：文件时间分组。
+            timeGroup->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_times"));
             QGridLayout* timeLayout = new QGridLayout(timeGroup);
             timeLayout->setColumnStretch(2, 1);
             timeLayout->addWidget(new QLabel(QStringLiteral("写入"), timeGroup), 0, 0);
@@ -11174,6 +11227,8 @@ namespace
             layout->addWidget(timeGroup);
 
             QGroupBox* attributeGroup = new QGroupBox(QStringLiteral("可编辑文件属性"), page);
+            // 逐页引导目标：可编辑文件属性分组。
+            attributeGroup->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_attributes"));
             QGridLayout* attributeLayout = new QGridLayout(attributeGroup);
             const std::array<QString, 6> attributeNames{
                 QStringLiteral("只读（READONLY）"),
@@ -11218,8 +11273,11 @@ namespace
             // 子页都已带页内滚动壳；再隔离一次 Tab 自身的最小高度，
             // 防止懒加载页首次构造时把外层详情窗口撑大（issue #176）。
             ks::ui::IsolateMinimumSize(tabs);
+            // basicPage：基础属性子页直接创建（不经过懒加载占位），在这里登记逐页引导页 id。
+            QWidget* const basicPage = buildMetadataBasicPropertiesPage(tabs);
+            basicPage->setProperty("ks_page_tour_id", QStringLiteral("metadata_basic"));
             tabs->addTab(
-                buildMetadataBasicPropertiesPage(tabs),
+                basicPage,
                 ks::i18n::sourceText(QStringLiteral("基础属性")));
             tabs->addTab(buildDeferredTab(QStringLiteral("metadata_name")), QStringLiteral("名称与文件系统"));
             tabs->addTab(buildDeferredTab(QStringLiteral("metadata_shell")), QStringLiteral("Shell 属性"));
@@ -11230,6 +11288,12 @@ namespace
             connect(tabs, &QTabWidget::currentChanged, this, [this, tabs](const int tabIndex)
                 {
                     activateDeferredTab(tabs, tabIndex);
+                });
+            // 内层 Tab 不在逐页引导宿主登记的 Tab 列表里：切换子页时主动通知宿主检查一次。
+            m_metadataTabs = tabs;
+            connect(tabs, &QTabWidget::currentChanged, this, [this](int)
+                {
+                    ks::ui::NotifyPageTourHostPageChanged(this);
                 });
             return tabs;
         }
@@ -11243,6 +11307,8 @@ namespace
             QHBoxLayout* actionLayout = new QHBoxLayout();
             m_metadataRefreshButton = new QPushButton(QStringLiteral("重新读取"), page);
             m_metadataApplyButton = new QPushButton(QStringLiteral("暂存基础修改"), page);
+            // 逐页引导目标：暂存基础修改按钮。
+            m_metadataApplyButton->setProperty("ks_tour_target", QStringLiteral("ks_file_metadata_stage_basic"));
             actionLayout->addStretch(1);
             actionLayout->addWidget(m_metadataRefreshButton);
             actionLayout->addWidget(m_metadataApplyButton);
@@ -11341,6 +11407,8 @@ namespace
             baseContent.note(QStringLiteral("删除选中 ACE 只删除非继承 DACL 中精确匹配的当前 ACE。"));
 
             QGroupBox* operationGroup = new QGroupBox(QStringLiteral("权限编辑"), page);
+            // 逐页引导目标：权限编辑分组。
+            operationGroup->setProperty("ks_tour_target", QStringLiteral("ks_file_security_editor"));
             QGridLayout* operationLayout = new QGridLayout(operationGroup);
 
             QLineEdit* accountEdit = new QLineEdit(operationGroup);
@@ -11384,6 +11452,8 @@ namespace
             QCheckBox* writeOwnerCheck = new QCheckBox(QStringLiteral("改所有者"), operationGroup);
 
             QPushButton* applyAceButton = new QPushButton(QStringLiteral("应用 ACE"), operationGroup);
+            // 逐页引导目标：应用 ACE 按钮。
+            applyAceButton->setProperty("ks_tour_target", QStringLiteral("ks_file_security_apply_ace"));
             QPushButton* deleteAceButton = new QPushButton(QStringLiteral("删除选中 ACE"), operationGroup);
             QPushButton* refreshButton = new QPushButton(QStringLiteral("刷新权限"), operationGroup);
             applyAceButton->setToolTip(
@@ -11429,6 +11499,8 @@ namespace
 
             QSplitter* splitter = new QSplitter(Qt::Vertical, page);
             QTableWidget* aceTable = new ks::ui::VisibleTableWidget(splitter);
+            // 逐页引导目标：访问控制条目表。
+            aceTable->setProperty("ks_tour_target", QStringLiteral("ks_file_security_ace_table"));
             // 单文件 ACL 的编辑表已有专门权限动作，仅保留紧凑复制/导出。
             ks::ui::SetTableActionBarMode(aceTable, ks::ui::TableActionBarMode::Compact);
             aceTable->setColumnCount(9);
@@ -11685,6 +11757,8 @@ namespace
                 QVBoxLayout* layout = new QVBoxLayout(page);
                 QHBoxLayout* toolbar = new QHBoxLayout();
                 QPushButton* startButton = new QPushButton(QStringLiteral("批量计算哈希"), page);
+                // 逐页引导目标：开始计算哈希按钮（批量模式与单文件模式同名，同一时刻只存在一种）。
+                startButton->setProperty("ks_tour_target", QStringLiteral("ks_file_hash_start"));
                 QPushButton* cancelButton = new QPushButton(QStringLiteral("取消"), page);
                 cancelButton->setEnabled(false);
                 QLabel* statusLabel = new QLabel(QStringLiteral("● 等待开始批量哈希"), page);
@@ -11824,6 +11898,8 @@ namespace
 
             QHBoxLayout* toolbarLayout = new QHBoxLayout();
             QPushButton* startButton = new QPushButton(QStringLiteral("计算常用哈希"), page);
+            // 逐页引导目标：开始计算哈希按钮。
+            startButton->setProperty("ks_tour_target", QStringLiteral("ks_file_hash_start"));
             QPushButton* cancelButton = new QPushButton(QStringLiteral("取消"), page);
             cancelButton->setEnabled(false);
             toolbarLayout->addWidget(startButton, 0);
@@ -11900,11 +11976,15 @@ namespace
 
             QHBoxLayout* toolbarLayout = new QHBoxLayout();
             QPushButton* refreshButton = new QPushButton(QStringLiteral("刷新占用"), page);
+            // 逐页引导目标：刷新占用按钮。
+            refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_file_usage_refresh"));
             refreshButton->setIcon(QIcon(QStringLiteral(":/Icon/handle_refresh.svg")));
             refreshButton->setIconSize(QSize(16, 16));
             refreshButton->setToolTip(QStringLiteral("重新扫描当前文件或目录的占用句柄"));
 
             QPushButton* closeHandleButton = new QPushButton(QStringLiteral("关闭句柄（R3）"), page);
+            // 逐页引导目标：关闭句柄按钮（代表同一行的关闭句柄与结束进程动作）。
+            closeHandleButton->setProperty("ks_tour_target", QStringLiteral("ks_file_usage_close_handle"));
             closeHandleButton->setIcon(QIcon(QStringLiteral(":/Icon/handle_close.svg")));
             closeHandleButton->setIconSize(QSize(16, 16));
             closeHandleButton->setToolTip(QStringLiteral("校验选中记录后，从用户态关闭该远程文件句柄"));
@@ -11948,6 +12028,8 @@ namespace
             layout->addWidget(usageProgressBar, 0);
 
             QTableView* table = createPropertyTable(page, {QStringLiteral("PID"), QStringLiteral("进程名"), QStringLiteral("Handle"), QStringLiteral("GrantedAccess"), QStringLiteral("对象/路径"), QStringLiteral("命中目标"), QStringLiteral("枚举来源")}, QStringLiteral("file-detail-usage"));
+            // 逐页引导目标：占用列表。
+            table->setProperty("ks_tour_target", QStringLiteral("ks_file_usage_table"));
             ks::ui::SetTableActionBarMode(table, ks::ui::TableActionBarMode::None);
             table->setSelectionMode(QAbstractItemView::SingleSelection);
             installUsageCopyMenu(table);
@@ -12686,6 +12768,8 @@ namespace
             QWidget* content = new QWidget(scroll);
             QVBoxLayout* contentLayout = new QVBoxLayout(content);
             QGroupBox* summary = new QGroupBox(ks::i18n::sourceText(QStringLiteral("签名概览")), content);
+            // 逐页引导目标：签名概览分组。
+            summary->setProperty("ks_tour_target", QStringLiteral("ks_file_signature_summary"));
             QVBoxLayout* summaryLayout = new QVBoxLayout(summary);
             QLabel* state = new QLabel(ks::i18n::sourceText(QStringLiteral("正在验证签名...")), summary);
             state->setTextFormat(Qt::PlainText);
@@ -12723,6 +12807,8 @@ namespace
             contentLayout->addWidget(summary);
 
             QToolButton* toggle = new QToolButton(content);
+            // 逐页引导目标：展开详细信息与原始证据的按钮。
+            toggle->setProperty("ks_tour_target", QStringLiteral("ks_file_signature_details"));
             toggle->setText(ks::i18n::sourceText(QStringLiteral("详细信息与原始证据")));
             toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
             toggle->setCheckable(true);
@@ -12803,6 +12889,8 @@ namespace
             QVBoxLayout* tableLayout = new QVBoxLayout(tablePane);
             tableLayout->setContentsMargins(0, 0, 0, 0);
             QTableView* table = createPropertyTable(tablePane, {QStringLiteral("DLL 名称"), QStringLiteral("函数名 / Ordinal"), QStringLiteral("Hint"), QStringLiteral("导入方式"), QStringLiteral("Thunk/IAT RVA"), QStringLiteral("诊断")}, QStringLiteral("file-detail-dependency"));
+            // 逐页引导目标：依赖 DLL 列表。
+            table->setProperty("ks_tour_target", QStringLiteral("ks_file_dependency_table"));
             // PE 依赖来自静态文件解析，通用现场快照/对比不适用。
             ks::ui::SetTableActionBarMode(table, ks::ui::TableActionBarMode::Compact);
             table->setMinimumHeight(0);
@@ -12877,6 +12965,8 @@ namespace
             QVBoxLayout* layout = new QVBoxLayout(page);
             QHBoxLayout* searchBar = new QHBoxLayout();
             QLineEdit* query = new QLineEdit(page);
+            // 逐页引导目标：查找字符串输入框。
+            query->setProperty("ks_tour_target", QStringLiteral("ks_file_strings_query"));
             query->setClearButtonEnabled(true);
             query->setPlaceholderText(ks::i18n::sourceText(QStringLiteral("查找字符串；留空扫描全部")));
             ks::ui::StyleSearchField(query);
@@ -12899,6 +12989,8 @@ namespace
             options->addWidget(new QLabel(ks::i18n::sourceText(QStringLiteral("最小长度")), page));
             options->addWidget(minimumLength);
             QPushButton* scan = new QPushButton(ks::i18n::sourceText(QStringLiteral("查找 / 扫描全文件")), page);
+            // 逐页引导目标：查找 / 扫描全文件按钮。
+            scan->setProperty("ks_tour_target", QStringLiteral("ks_file_strings_scan"));
             QPushButton* cancel = new QPushButton(ks::i18n::sourceText(QStringLiteral("取消")), page);
             cancel->setEnabled(false);
             options->addWidget(scan);
@@ -13118,6 +13210,8 @@ namespace
             QVBoxLayout* layout = new QVBoxLayout(page);
             QHBoxLayout* jumpBar = new QHBoxLayout();
             QLineEdit* offsetEdit = new QLineEdit(page);
+            // 逐页引导目标：文件偏移输入框。
+            offsetEdit->setProperty("ks_tour_target", QStringLiteral("ks_file_hex_offset"));
             ks::ui::StyleStandaloneInput(offsetEdit);
             offsetEdit->setPlaceholderText(ks::i18n::sourceText(QStringLiteral("文件偏移：0x 十六进制或十进制")));
             offsetEdit->setClearButtonEnabled(true);
@@ -13147,6 +13241,7 @@ namespace
             status->setTextFormat(Qt::PlainText);
             status->setWordWrap(true);
             layout->addWidget(status);
+            // 逐页引导目标：只读十六进制工作台（沿用共享控件自带的 objectName：memory_snapshot_editor）。
             auto* editor = new ks::ui::SnapshotWorkbenchWidget(page);
             editor->setAddressKind(ks::ui::SnapshotAddressKind::FileOffset);
             editor->setEditable(false);
@@ -13273,6 +13368,7 @@ namespace
         QString m_initialTabKey; // 外部入口指定的初始页；usage 入口会自动扫描。
         QWidget* m_tabNavigation = nullptr; // 文件属性左侧导航容器。
         QTabWidget* m_tabWidget = nullptr; // 继续承载现有的页面与懒加载机制。
+        QPointer<QTabWidget> m_metadataTabs; // 元数据页内层 Tab（懒加载后才存在），逐页引导据此判断当前子页。
         QButtonGroup* m_tabNavigationButtonGroup = nullptr; // 保证左侧导航单选。
         QVector<QToolButton*> m_tabNavigationButtons; // 与 Tab 索引一一对应，供切页时同步选中态。
         ks::ui::StructuredFieldView* m_generalPropertyView = nullptr; // 直接呈现字段快照，不依赖文本编辑器。
@@ -14938,6 +15034,11 @@ void FileDock::initializePanel(FilePanelWidgets& panel, const QString& titleText
     // - 编辑页：点击空白热区后切换，按 Enter 跳转。
     panel.pathStack = new QStackedWidget(panel.navWidget);
     panel.pathStack->setMinimumWidth(260);
+    // 逐页引导目标：地址栏。只给左侧面板命名，左右两栏同时可见时引导定位才唯一。
+    if (&panel == &m_leftPanel)
+    {
+        panel.pathStack->setProperty("ks_tour_target", QStringLiteral("ks_file_left_path"));
+    }
 
     panel.breadcrumbWidget = new QWidget(panel.pathStack);
     panel.breadcrumbWidget->setObjectName(QStringLiteral("EmbeddedBreadcrumbWidget"));
@@ -15003,6 +15104,11 @@ void FileDock::initializePanel(FilePanelWidgets& panel, const QString& titleText
     panel.sortModeCombo->addItems(QStringList{ QStringLiteral("名称"), QStringLiteral("大小"), QStringLiteral("修改时间"), QStringLiteral("类型") });
 
     panel.readModeCombo = new QComboBox(panel.toolWidget);
+    // 逐页引导目标：目录读取方式。只给左侧面板命名，理由同地址栏。
+    if (&panel == &m_leftPanel)
+    {
+        panel.readModeCombo->setProperty("ks_tour_target", QStringLiteral("ks_file_left_read_mode"));
+    }
     panel.readModeCombo->setStyleSheet(buildBlueInputStyle());
     ks::ui::StylePrimaryCombo(panel.readModeCombo);
     panel.readModeCombo->addItems(QStringList{
@@ -15062,6 +15168,11 @@ void FileDock::initializePanel(FilePanelWidgets& panel, const QString& titleText
     panel.manualProxyModel->setFilterKeyColumn(static_cast<int>(ManualModelColumn::Name));
 
     panel.fileViewStack = new QStackedWidget(panel.rootWidget);
+    // 逐页引导目标：文件列表区。只给左侧面板命名，理由同地址栏。
+    if (&panel == &m_leftPanel)
+    {
+        panel.fileViewStack->setProperty("ks_tour_target", QStringLiteral("ks_file_left_list"));
+    }
     panel.fileViewStack->setMinimumWidth(0);
     panel.fileViewStack->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
 
@@ -17408,6 +17519,8 @@ void FileDock::initializeRecoveryPage()
     toolLayout->setSpacing(6);
 
     m_recoveryVolumeCombo = new QComboBox(toolWidget);
+    // 逐页引导目标：要扫描的 NTFS 卷。
+    m_recoveryVolumeCombo->setProperty("ks_tour_target", QStringLiteral("ks_file_recovery_volume"));
     m_recoveryVolumeCombo->setStyleSheet(buildBlueInputStyle());
     ks::ui::StylePrimaryCombo(m_recoveryVolumeCombo);
     m_recoveryVolumeCombo->setToolTip(QStringLiteral("选择要扫描误删文件的 NTFS 卷。"));
@@ -17418,10 +17531,14 @@ void FileDock::initializeRecoveryPage()
     KswordTheme::ApplyCompactIconButtonMetrics(m_recoveryRefreshButton);
 
     m_recoveryScanButton = new QPushButton(QIcon(":/Icon/log_track.svg"), QStringLiteral("扫描误删"), toolWidget);
+    // 逐页引导目标：扫描误删按钮。
+    m_recoveryScanButton->setProperty("ks_tour_target", QStringLiteral("ks_file_recovery_scan"));
     m_recoveryScanButton->setToolTip(QStringLiteral("解析 NTFS MFT，扫描删除项"));
     m_recoveryScanButton->setStyleSheet(buildBlueButtonStyle());
 
     m_recoveryExportButton = new QPushButton(QIcon(":/Icon/log_export.svg"), QStringLiteral("恢复选中"), toolWidget);
+    // 逐页引导目标：恢复选中按钮。
+    m_recoveryExportButton->setProperty("ks_tour_target", QStringLiteral("ks_file_recovery_export"));
     m_recoveryExportButton->setToolTip(QStringLiteral(
         "支持 Resident 与完整非驻留数据；非驻留文件必须导出到其它卷，恢复前后都会复核卷位图。"));
     m_recoveryExportButton->setStyleSheet(buildBlueButtonStyle());

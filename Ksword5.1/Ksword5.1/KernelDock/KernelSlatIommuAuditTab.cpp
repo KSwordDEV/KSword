@@ -119,6 +119,8 @@ void KernelSlatIommuAuditTab::initializeUi()
     m_refreshButton = new QPushButton(
         kernelText("kernel.slat_iommu.refresh", QStringLiteral("刷新取证")),
         this);
+    // 逐页引导目标：SLAT/IOMMU 刷新取证按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_slat_refresh"));
     m_refreshButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
     // 取证边界跟着触发它的按钮走，不再在页首铺一段常驻说明。
     m_refreshButton->setToolTip(
@@ -130,6 +132,8 @@ void KernelSlatIommuAuditTab::initializeUi()
             "kernel.slat_iommu.include_mmio",
             QStringLiteral("读取 IOMMU MMIO 状态（只读，可能被固件/平台拒绝）")),
         this);
+    // 逐页引导目标：读取 IOMMU MMIO 复选框。
+    m_includeMmioCheck->setProperty("ks_tour_target", QStringLiteral("ks_kernel_slat_include_mmio"));
     m_includeMmioCheck->setToolTip(
         kernelText(
             "kernel.slat_iommu.include_mmio.tooltip",

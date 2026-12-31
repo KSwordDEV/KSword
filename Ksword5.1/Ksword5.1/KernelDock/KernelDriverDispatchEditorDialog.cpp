@@ -4,6 +4,7 @@
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/PageTour.h"
 
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
@@ -153,13 +154,19 @@ void KernelDriverDispatchEditorDialog::initializeUi()
             QStringLiteral("目标指针（支持 0、十进制或 0x 十六进制）：")),
         this);
     m_desiredAddressEdit = new QLineEdit(this);
+    // 逐页引导目标：目标指针输入框。
+    m_desiredAddressEdit->setProperty("ks_tour_target", QStringLiteral("ks_driver_dispatch_address"));
     m_desiredAddressEdit->setPlaceholderText(QStringLiteral("0xFFFFF80000000000"));
     m_applyButton = new QPushButton(
         kernelText("kernel.driver_dispatch.apply", QStringLiteral("原子应用")),
         this);
+    // 逐页引导目标：原子应用按钮。
+    m_applyButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_dispatch_apply"));
     m_restoreButton = new QPushButton(
         kernelText("kernel.driver_dispatch.restore", QStringLiteral("按记录恢复")),
         this);
+    // 逐页引导目标：按记录恢复按钮。
+    m_restoreButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_dispatch_restore"));
     m_abandonButton = new QPushButton(
         kernelText("kernel.driver_dispatch.abandon", QStringLiteral("放弃恢复记录")),
         this);
@@ -252,6 +259,8 @@ void KernelDriverDispatchEditorDialog::initializeUi()
     setActionsEnabled(false);
     // 事务表和动作保留原模型，由共享详情框架整理摘要、字段与滚动边界。
     ks::ui::InstallDetailWindowFramework(this);
+    // 逐页首次引导：本对话框没有标签页，整窗作为宿主根页（页 id 为空）；Shift+F1 可重看。
+    ks::ui::InstallPageTourHost(this, QStringLiteral("driver_dispatch_editor"), {});
 }
 
 void KernelDriverDispatchEditorDialog::refreshDriverSnapshot()

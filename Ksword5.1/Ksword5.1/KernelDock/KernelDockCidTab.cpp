@@ -192,6 +192,8 @@ void KernelDockCidTab::initializeUi()
     m_toolbarLayout->setSpacing(6);
 
     m_refreshButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), this);
+    // 逐页引导目标：CID 表刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_cid_refresh"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshButton);
     m_refreshButton->setToolTip(kernelText("kernel.cid.toolbar.refresh.tooltip", QStringLiteral("刷新 CID / cross-view 证据")));
     m_refreshButton->setStyleSheet(blueButtonStyle());
@@ -245,6 +247,8 @@ void KernelDockCidTab::initializeUi()
     rootLayout->addWidget(m_table, 1);
 
     m_detailEditor = new ks::ui::StructuredFieldView(this);
+    // 逐页引导目标：CID 对象详情区。
+    m_detailEditor->setProperty("ks_tour_target", QStringLiteral("ks_kernel_cid_detail"));
 
     m_detailEditor->setDocument(ks::ui::FieldDocument{}.note(kernelText("kernel.cid.detail.initial", QStringLiteral("请选择一条 cross-view 记录查看详情。"))));
     rootLayout->addWidget(m_detailEditor, 1);

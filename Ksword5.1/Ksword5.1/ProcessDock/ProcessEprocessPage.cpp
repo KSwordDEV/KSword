@@ -187,6 +187,8 @@ QWidget* CreateProcessEprocessPage(QWidget* parent, const std::uint32_t pid, con
     layout->setSpacing(8);
     auto* toolbar = new QHBoxLayout(); // 与线程结构页一致的刷新和搜索。
     auto* refresh = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QStringLiteral("R0 刷新"), page); // 图标与来源标签共同标识只读 R0 刷新。
+    // 逐页引导目标：EPROCESS 页“R0 刷新”按钮。
+    refresh->setProperty("ks_tour_target", QStringLiteral("ks_process_eprocess_refresh"));
     refresh->setToolTip(QStringLiteral("重新读取当前进程的只读字段"));
     auto* search = new QLineEdit(page); // 只查询当前结果模型。
     toolbar->addWidget(refresh);

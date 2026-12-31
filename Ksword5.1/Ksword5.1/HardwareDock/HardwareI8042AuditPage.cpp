@@ -145,6 +145,8 @@ void HardwareI8042AuditPage::initializeUi()
         QIcon(QStringLiteral(":/Icon/process_refresh.svg")),
         QString(),
         this);
+    // 逐页引导目标：i8042 审计刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_hardware_i8042_refresh"));
     m_refreshButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
     m_columnGroupAButton = new QPushButton(QStringLiteral("A"), this);
     m_columnGroupBButton = new QPushButton(QStringLiteral("B"), this);
@@ -170,6 +172,8 @@ void HardwareI8042AuditPage::initializeUi()
     rootLayout->addLayout(toolbar);
 
     m_table = new ks::ui::VisibleTableWidget(this);
+    // 逐页引导目标：i8042 审计结果表。
+    m_table->setProperty("ks_tour_target", QStringLiteral("ks_hardware_i8042_table"));
     // 端点完整性属于可重复现场采集，保留快照对比入口。
     ks::ui::SetTableActionBarMode(m_table, ks::ui::TableActionBarMode::Full);
     m_table->setColumnCount(ColumnCount);

@@ -3,6 +3,7 @@
 #include "KernelDumpStackWindow.h"
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/PageTour.h" // 逐页首次引导：调用栈窗口登记引导宿主。
 
 // ============================================================
 // ThreadStackWindow.cpp
@@ -616,6 +617,8 @@ ThreadStackWindow::ThreadStackWindow(const ThreadStackTarget& target, QWidget* p
 {
     initializeUi();
     initializeConnections();
+    // 逐页首次引导：窗口没有标签页，页 id 为空；窗口显示或激活时检查一次。
+    ks::ui::InstallPageTourHost(this, QStringLiteral("thread_stack"), {});
     requestAsyncCapture(CaptureMode::Kernel);
 }
 
@@ -641,11 +644,15 @@ void ThreadStackWindow::initializeUi()
     m_toolbarLayout->setSpacing(6);
 
     m_refreshButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QStringLiteral("R3 刷新"), this);
+    // 逐页引导目标：用户态调用栈刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_thread_stack_user_refresh"));
     m_refreshButton->setToolTip(QStringLiteral("仅重新捕获用户态调用栈"));
     ks::ui::ApplyFlatButtonTheme(m_refreshButton, ks::ui::FlatButtonTone::Neutral,
         ks::ui::FlatButtonAppearance::Solid);
 
     m_kernelRefreshButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QStringLiteral("R0 在线内核栈"), this);
+    // 逐页引导目标：在线内核栈采集按钮。
+    m_kernelRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_thread_stack_kernel_refresh"));
     m_kernelRefreshButton->setToolTip(QStringLiteral("采集目标线程的原始保存内核栈；仅明确不支持时回退为 APC 诊断，不挂起线程"));
     ks::ui::ApplyFlatButtonTheme(m_kernelRefreshButton, ks::ui::FlatButtonTone::Neutral,
         ks::ui::FlatButtonAppearance::Solid);

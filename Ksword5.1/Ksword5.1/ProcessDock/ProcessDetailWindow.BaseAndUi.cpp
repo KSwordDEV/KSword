@@ -27,6 +27,7 @@
 #include "../UI/ParameterForm.h"      // PEB 页字段行（标签 + 字段 + 说明 + 风险标记）。
 #include "../UI/NumericValueEdit.h"   // PEB 页亲和性掩码与映像基址的数值输入。
 #include "../UI/FlowLayout.h"
+#include "../UI/PageTour.h"         // 逐页首次引导：详情窗登记引导宿主。
 #include "../PluginHost.h"
 
 #include <QTimer>
@@ -2810,6 +2811,40 @@ void ProcessDetailWindow::initializeUi()
     m_eprocessTab->setObjectName(QStringLiteral("ksword_process_detail_eprocess_tab"));
     m_fieldWatchTab->setObjectName(QStringLiteral("ksword_process_detail_field_watch_tab"));
 
+    // 逐页首次引导的页 id：每个页壳登记稳定的小写 id，引导表按“process_detail + 页 id”查找步骤。
+    // 页壳对象名可能被样式或跳转逻辑使用，这里不改名，只另加动态属性。
+    const std::pair<QWidget*, const char*> pageTourIds[] = {
+        {m_detailTab, "general"},
+        {m_performanceTab, "performance"},
+        {m_cpuCoreTab, "cpu_core"},
+        {m_threadTab, "thread"},
+        {m_actionTab, "action"},
+        {m_moduleTab, "module"},
+        {m_embeddedHandleTab, "handle"},
+        {m_embeddedMemoryTab, "memory"},
+        {m_embeddedNetworkTab, "network"},
+        {m_soundSourceTab, "sound_source"},
+        {m_embeddedWindowTab, "window"},
+        {m_tokenTab, "token"},
+        {m_tokenSwitchTab, "token_switch"},
+        {m_kernelObjectTab, "kernel_evidence"},
+        {m_hotkeyTab, "hotkey"},
+        {m_keyboardTab, "keyboard"},
+        {m_pluginTab, "plugin"},
+        {m_pebTab, "peb"},
+        {m_kernelCallbackTab, "kernel_callback"},
+        {m_eprocessTab, "eprocess"},
+        {m_fieldWatchTab, "field_watch"}
+    };
+    for (const auto& [pageWidget, pageTourId] : pageTourIds)
+    {
+        // 页壳在开窗阶段全部创建；仍做空指针保护，个别页因条件未创建时直接跳过。
+        if (pageWidget != nullptr)
+        {
+            pageWidget->setProperty("ks_page_tour_id", QString::fromLatin1(pageTourId));
+        }
+    }
+
     // 详细信息是默认页，保留在开窗阶段构建；其余页面均由左侧导航首次访问触发构造。
     initializeDetailTab();
     m_initializedTabs.insert(m_detailTab);
@@ -2889,6 +2924,10 @@ void ProcessDetailWindow::initializeUi()
     applyThemeStyle();
 
     updateWindowTitle();
+
+    // 逐页首次引导：页面切换由左侧导航驱动隐藏页签栏的 QTabWidget，切页、开窗与激活时检查一次。
+    // 惰性页在切页后才构造，宿主延迟检查，构造完成后再查找目标控件。
+    ks::ui::InstallPageTourHost(this, QStringLiteral("process_detail"), {m_tabWidget});
 }
 
 void ProcessDetailWindow::ensureTabContentInitialized(QWidget* const tab)
@@ -3017,6 +3056,8 @@ void ProcessDetailWindow::initializePluginTab()
 
     auto* actionLayout = new QHBoxLayout();
     m_pluginTargetMenuButton = new QToolButton(m_pluginTab);
+    // 逐页引导目标：插件页“插件”菜单按钮。
+    m_pluginTargetMenuButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_plugin_menu"));
     m_pluginTargetMenuButton->setText(QStringLiteral("插件"));
     m_pluginTargetMenuButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_pluginTargetMenuButton->setPopupMode(QToolButton::InstantPopup);
@@ -3027,6 +3068,8 @@ void ProcessDetailWindow::initializePluginTab()
     actionLayout->addWidget(m_pluginTargetMenuButton);
 
     auto* managerButton = new QPushButton(QStringLiteral("插件管理"), m_pluginTab);
+    // 逐页引导目标：插件页“插件管理”按钮。
+    managerButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_plugin_manager"));
     managerButton->setStyleSheet(buildBlueButtonStyle());
     actionLayout->addWidget(managerButton);
     actionLayout->addStretch(1);
@@ -4077,6 +4120,8 @@ void ProcessDetailWindow::initializeDetailTab()
 
     QHBoxLayout* detailActionLayout = new QHBoxLayout();
     m_refreshDetailOverviewButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_detailTab);
+    // 逐页引导目标：详细信息页刷新按钮。
+    m_refreshDetailOverviewButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_overview_refresh"));
     m_refreshDetailOverviewButton->setToolTip(ks::i18n::text(
         QStringLiteral("process.detail.action.refresh"), QStringLiteral("刷新运行时详细数据")));
     m_refreshDetailOverviewButton->setFixedWidth(30);
@@ -4153,6 +4198,8 @@ void ProcessDetailWindow::initializePerformanceTab()
     layout->addWidget(descriptionLabel);
 
     m_performanceHistoryStatusLabel = new QLabel(m_performanceTab);
+    // 逐页引导目标：性能页样本记录状态行。
+    m_performanceHistoryStatusLabel->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_performance_status"));
     m_performanceHistoryStatusLabel->setWordWrap(true);
     m_performanceHistoryStatusLabel->setStyleSheet(buildStateLabelStyle(statusSecondaryColor(), 600));
     configureCopyableLabel(m_performanceHistoryStatusLabel);
@@ -4423,6 +4470,8 @@ void ProcessDetailWindow::initializeCpuCoreTab()
         QStringLiteral("此百分比统计了线程在每个核心的占用时间（线程所在的核心可能发生跳变）（单个线程不可能同时使用多个核心）"));
     threadLayout->addWidget(threadUsageHintLabel);
     m_threadCpuCoreGrid = new CpuThreadUsageCardGridWidget(threadGroup);
+    // 逐页引导目标：CPU 核心页的线程逐核心占用卡片区。
+    m_threadCpuCoreGrid->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_thread_core_grid"));
     threadLayout->addWidget(m_threadCpuCoreGrid);
     layout->addWidget(threadGroup);
     layout->addStretch(1);
@@ -4523,8 +4572,12 @@ void ProcessDetailWindow::initializeThreadTab()
     // - 状态标签放在右侧，持续反馈本轮刷新耗时与诊断信息。
     QHBoxLayout* threadTopBarLayout = new QHBoxLayout();
     m_refreshThreadInspectButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), "刷新线程", threadGroup);
+    // 逐页引导目标：线程页刷新按钮。
+    m_refreshThreadInspectButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_thread_refresh"));
     m_refreshThreadInspectButton->setToolTip("异步刷新线程枚举、TEB、起始地址与寄存器摘要");
     m_sampleThreadRuntimeButton = new QPushButton(QIcon(":/Icon/process_tree.svg"), "采样PDB字段", threadGroup);
+    // 逐页引导目标：线程页“采样PDB字段”按钮。
+    m_sampleThreadRuntimeButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_thread_sample"));
     m_sampleThreadRuntimeButton->setToolTip("只读采样当前选中线程的 PDB deep runtime 字段，不批量扫描全部线程");
     auto* openThreadStackButton = new QPushButton(QIcon(":/Icon/process_threads.svg"), "查看调用栈", threadGroup);
     openThreadStackButton->setToolTip("打开当前选中线程的 Phase-8 调用栈窗口");
@@ -5082,6 +5135,8 @@ void ProcessDetailWindow::initializeActionTab()
     // - “结束方案”改为下拉选择，避免四个宽按钮铺满整行；
     // - 运行控制与关键进程操作改为紧凑图标按钮，保留 tooltip 解释语义。
     QGroupBox* controlGroup = new QGroupBox("结束与控制", actionContent);
+    // 逐页引导目标：操作页“结束与控制”分组。
+    controlGroup->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_control_group"));
     QGridLayout* controlLayout = new QGridLayout(controlGroup);
     controlLayout->setHorizontalSpacing(8);
     controlLayout->setVerticalSpacing(8);
@@ -5154,6 +5209,8 @@ void ProcessDetailWindow::initializeActionTab()
     m_affinityActionGroup = new QGroupBox(
         ks::i18n::text(QStringLiteral("process.detail.affinity.title"), QString()),
         actionContent);
+    // 逐页引导目标：操作页“CPU 亲和性”分组。
+    m_affinityActionGroup->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_affinity_group"));
     QVBoxLayout* affinityGroupLayout = new QVBoxLayout(m_affinityActionGroup);
     affinityGroupLayout->setContentsMargins(10, 10, 10, 10);
     affinityGroupLayout->setSpacing(8);
@@ -5525,6 +5582,8 @@ void ProcessDetailWindow::initializeActionTab()
     // - 把 DLL / Shellcode 两套操作收成统一两行；
     // - 浏览与执行按钮使用文字按钮，保证操作面板不再依赖图标表达含义。
     QGroupBox* injectGroup = new QGroupBox("注入与载入", actionContent);
+    // 逐页引导目标：操作页“注入与载入”分组。
+    injectGroup->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_inject_group"));
     QGridLayout* injectLayout = new QGridLayout(injectGroup);
     injectLayout->setHorizontalSpacing(8);
     injectLayout->setVerticalSpacing(8);
@@ -5633,10 +5692,14 @@ void ProcessDetailWindow::initializeModuleTab()
     m_moduleTopBarLayout->setContentsMargins(0, 0, 0, 0);
     m_moduleTopBarLayout->setSpacing(8);
     m_refreshModuleButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), "刷新模块", m_moduleTab);
+    // 逐页引导目标：模块页刷新按钮。
+    m_refreshModuleButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_module_refresh"));
     m_dllHijackScanButton = new QPushButton(
         QIcon(":/Icon/process_details.svg"),
         ks::i18n::sourceText(QStringLiteral("DLL 劫持检测")),
         m_moduleTab);
+    // 逐页引导目标：模块页“DLL 劫持检测”按钮。
+    m_dllHijackScanButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_dll_hijack"));
     m_dllHijackScanButton->setToolTip(ks::i18n::sourceText(
         QStringLiteral("只读比较程序目录 DLL 与架构匹配、签名可信的系统 DLL；不会加载待检 DLL")));
     // 快速与深度拆成两个按钮：模式差别只有"比对多大范围"，用隐藏的修饰键表达
@@ -5645,6 +5708,8 @@ void ProcessDetailWindow::initializeModuleTab()
         QIcon(":/Icon/process_details.svg"),
         ks::i18n::sourceText(QStringLiteral("快速注入检查")),
         m_moduleTab);
+    // 逐页引导目标：模块页“快速注入检查”按钮。
+    m_injectionTraceButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_injection_trace"));
     // 注意：字面量必须写成一行。i18n 审计把相邻字符串拼接的**每一段**都当成独立
     // 待翻译文本，拆行会凭空多出一堆半句词条。
     m_injectionTraceButton->setToolTip(ks::i18n::sourceText(
@@ -5744,6 +5809,8 @@ void ProcessDetailWindow::initializeTokenTab()
 
     QHBoxLayout* tokenTopBarLayout = new QHBoxLayout();
     m_refreshTokenButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), "刷新令牌", m_tokenTab);
+    // 逐页引导目标：令牌页刷新按钮。
+    m_refreshTokenButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_token_refresh"));
     m_refreshTokenButton->setToolTip("异步刷新用户 SID、组、特权、完整性级别等令牌信息");
     m_tokenStatusLabel = new QLabel("● 尚未刷新", m_tokenTab);
     m_tokenStatusLabel->setStyleSheet(
@@ -5903,6 +5970,8 @@ void ProcessDetailWindow::initializeKernelObjectTab()
     QHBoxLayout* sectionTopBarLayout = new QHBoxLayout(reportTools);
     sectionTopBarLayout->setContentsMargins(0, 0, 0, 0);
     m_refreshSectionInfoButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), reportTools);
+    // 逐页引导目标：内核证据页“结构报告”里的节对象查询按钮。
+    m_refreshSectionInfoButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_section_refresh"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshSectionInfoButton);
     m_refreshSectionInfoButton->setToolTip(QStringLiteral("通过 R0 查询当前进程 SectionObject、ControlArea 和映射摘要"));
     m_sectionInfoStatusLabel = new QLabel(QStringLiteral("● 尚未刷新"), reportTools);
@@ -5993,6 +6062,8 @@ void ProcessDetailWindow::initializeFieldWatchTab()
      */
     QGroupBox* const watchGroup =
         new QGroupBox(QStringLiteral("HVM 内存监视（下一次是谁动的）"), fieldWatchContent);
+    // 逐页引导目标：字段监视页的监视按钮分组。
+    watchGroup->setProperty("ks_tour_target", QStringLiteral("ks_process_field_watch_group"));
     QVBoxLayout* const watchGroupLayout = new QVBoxLayout(watchGroup);
     watchGroupLayout->setContentsMargins(8, 8, 8, 8);
     watchGroupLayout->setSpacing(6);
@@ -6087,9 +6158,13 @@ void ProcessDetailWindow::initializeTokenSwitchTab()
     // - 刷新全部：触发令牌详情页“全信息类枚举”刷新。
     QHBoxLayout* tokenSwitchTopBarLayout = new QHBoxLayout();
     m_refreshTokenSwitchButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), tokenSwitchContent);
+    // 逐页引导目标：令牌开关页“读取开关”按钮。
+    m_refreshTokenSwitchButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_token_switch_refresh"));
     m_refreshTokenSwitchButton->setToolTip(QStringLiteral("刷新当前进程令牌的各项开关状态"));
     KswordTheme::ApplyStandardIconButtonMetrics(m_refreshTokenSwitchButton);
     m_applyTokenSwitchButton = new QPushButton(QIcon(":/Icon/process_start.svg"), QString(), tokenSwitchContent);
+    // 逐页引导目标：令牌开关页“写回令牌”按钮。
+    m_applyTokenSwitchButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_token_switch_apply"));
     m_applyTokenSwitchButton->setToolTip(QStringLiteral("把下方复选框状态写回目标进程令牌"));
     KswordTheme::ApplyStandardIconButtonMetrics(m_applyTokenSwitchButton);
     m_refreshTokenAllInfoButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), tokenSwitchContent);
@@ -6186,6 +6261,8 @@ void ProcessDetailWindow::initializeTokenSwitchTab()
     // - 允许用户选择任意 TokenInformationClass；
     // - 负载支持 UInt32/UInt64/HexBytes，直接进入 NtSetInformationToken。
     QGroupBox* rawSetGroup = new QGroupBox(QStringLiteral("原始 NtSetInformationToken（全部信息类）"), tokenSwitchContent);
+    // 逐页引导目标：令牌开关页“原始设置”分组。
+    rawSetGroup->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_token_raw_group"));
     QGridLayout* rawSetLayout = new QGridLayout(rawSetGroup);
     rawSetLayout->setHorizontalSpacing(10);
     rawSetLayout->setVerticalSpacing(8);
@@ -6324,8 +6401,12 @@ void ProcessDetailWindow::initializePebTab()
     m_pebLayout->addWidget(workspace, 1);
 
     m_refreshPebButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), "刷新PEB", m_pebTab);
+    // 逐页引导目标：PEB 页刷新按钮。
+    m_refreshPebButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_peb_refresh"));
     m_refreshPebButton->setToolTip("异步刷新 PEB、命令行、当前目录、环境块与安全标志");
     m_applyPebEditButton = new QPushButton(QIcon(":/Icon/process_settings.svg"), QStringLiteral("应用修改"), m_pebTab);
+    // 逐页引导目标：PEB 页“应用修改”按钮。
+    m_applyPebEditButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_peb_apply"));
     m_applyPebEditButton->setToolTip(QStringLiteral("把可编辑字段写回目标进程。字符串字段优先写入现有缓冲区；空间不足时会尝试远程分配新缓冲区。"));
     m_pebStatusLabel = new QLabel("● 尚未刷新", m_pebTab);
     m_pebStatusLabel->setStyleSheet(
@@ -6465,6 +6546,8 @@ void ProcessDetailWindow::initializeKernelCallbackTab()
         QIcon(":/Icon/process_refresh.svg"),
         QStringLiteral("刷新内核回调表"),
         m_kernelCallbackTab);
+    // 逐页引导目标：内核回调表页刷新按钮。
+    m_refreshKernelCallbackButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_callback_refresh"));
     m_refreshKernelCallbackButton->setToolTip(QStringLiteral(
         "异步读取 PEB.KernelCallbackTable，并核对回调地址所属模块与内存保护属性。\n"
         "读取来源为 NativePEB 或 Wow64PEB 中的用户态内核回调表。"));

@@ -177,6 +177,8 @@ void KernelObjectTypeMatrixTab::initializeUi()
     toolbarLayout->setSpacing(6);
 
     m_refreshButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), this);
+    // 逐页引导目标：对象类型刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_object_type_refresh"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshButton);
     m_refreshButton->setToolTip(kernelText("kernel.object_type.toolbar.refresh.tooltip", QStringLiteral("刷新对象类型统计")));
     m_refreshButton->setStyleSheet(KswordTheme::ThemedButtonStyle());

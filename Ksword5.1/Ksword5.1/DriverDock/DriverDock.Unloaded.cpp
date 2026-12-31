@@ -348,6 +348,8 @@ void DriverDock::initializeUnloadedPiddbTab()
 
     m_unloadedPiddbTable =
         new ks::ui::VisibleTableWidget(m_unloadedPiddbPage);
+    // 逐页引导目标：已卸载驱动记录表。
+    m_unloadedPiddbTable->setProperty("ks_tour_target", QStringLiteral("ks_driver_unloaded_table"));
     ks::ui::SetTableRowFilterBusinessOwnership(m_unloadedPiddbTable,
         ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
     // 历史卸载记录与签名缓存有覆盖风险，保留完整留存对比。
@@ -398,6 +400,8 @@ void DriverDock::initializeUnloadedPiddbTab()
     m_unloadedPiddbPiDdbSourceRadio->setChecked(true);
 
     m_unloadedPiddbRefreshButton = new QPushButton(m_unloadedPiddbPage);
+    // 逐页引导目标：已卸载驱动刷新按钮。
+    m_unloadedPiddbRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_unloaded_refresh"));
     m_unloadedPiddbRefreshButton->setIcon(
         QIcon(QStringLiteral(":/Icon/process_refresh.svg")));
     m_unloadedPiddbRefreshButton->setToolTip(

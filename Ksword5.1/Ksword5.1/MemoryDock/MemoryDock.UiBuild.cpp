@@ -359,6 +359,8 @@ void MemoryDock::initializeToolbar()
                 flushProcessComboDeferredCommit();
             }
             });
+    // 逐页引导目标：“进程与模块”页的目标进程选择框（引导只在该页指向它）。
+    m_processCombo->setProperty("ks_tour_target", QStringLiteral("ks_memory_target_process"));
     // 最小宽度是整条工具栏乃至整个 Dock 的横向下限：Dock 不再套外层滚动区之后，
     // 窄于这个下限的部分会被右侧直接裁掉。进程名靠可输入的过滤框和 stretch 拿到富余空间，
     // 所以这里只保留够读一个短进程名的宽度；显式最小宽度也会盖过下拉项文本撑出的 sizeHint。
@@ -1090,6 +1092,8 @@ void MemoryDock::initializeProcessModuleTab()
     ks::ui::NormalizeToolbarRow(processTopBarLayout);
 
     m_processTable = new MemoryTableView(processPanel);
+    // 逐页引导目标：“进程与模块”页的进程列表。
+    m_processTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_process_table"));
     // 这里是附加目标选择器，主进程页已有现场功能，不重复放快照栏。
     ks::ui::SetTableActionBarMode(m_processTable, ks::ui::TableActionBarMode::None);
     m_processTable->setHorizontalHeaderLabels(QStringList{ "进程名", "PID", "会话ID", "CPU(可选)", "工作集" });
@@ -1166,6 +1170,8 @@ void MemoryDock::initializeProcessModuleTab()
     ks::ui::NormalizeToolbarRow(moduleTopBarLayout);
 
     m_moduleTable = new MemoryTreeView(modulePanel);
+    // 逐页引导目标：“进程与模块”页的模块列表。
+    m_moduleTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_module_table"));
     // 模块树已有刷新/筛选与业务复制菜单，不安装重复的表格操作条。
     m_moduleTable->setProperty(ks::ui::TableActionBarModeProperty, static_cast<int>(ks::ui::TableActionBarMode::None));
     m_moduleTable->setHeaderLabels(ModuleTreeHeaders);
@@ -1220,6 +1226,8 @@ void MemoryDock::initializeMemoryRegionTab()
     actionLayout->setSpacing(6);
     m_regionRefreshButton = new QPushButton(
         QIcon(QStringLiteral(":/Icon/process_refresh.svg")), "刷新区域", m_tabRegions);
+    // 逐页引导目标：“内存区域”页的刷新区域按钮。
+    m_regionRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_region_refresh"));
     m_regionRefreshButton->setToolTip("重新枚举当前附加进程的内存区域");
     m_regionFilterEdit = new QLineEdit(m_tabRegions);
     // 区域结果过滤与扫描值/范围地址输入分开登记。
@@ -1240,6 +1248,8 @@ void MemoryDock::initializeMemoryRegionTab()
 
     // 过滤开关收进分组框，避免和动作行挤在一起。
     QGroupBox* filterGroup = new QGroupBox("过滤条件", m_tabRegions);
+    // 逐页引导目标：“内存区域”页的过滤条件分组。
+    filterGroup->setProperty("ks_tour_target", QStringLiteral("ks_memory_region_filters"));
     ks::ui::StylePrimaryGroup(filterGroup);
     QHBoxLayout* filterLayout = new QHBoxLayout(filterGroup);
     filterLayout->setSpacing(10);
@@ -1259,6 +1269,8 @@ void MemoryDock::initializeMemoryRegionTab()
     tabLayout->addWidget(filterGroup);
 
     m_regionTable = new MemoryTableView(m_tabRegions);
+    // 逐页引导目标：“内存区域”页的区域表。
+    m_regionTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_region_table"));
     // 区域清单需要前后快照排查映射变化，保留完整操作栏。
     ks::ui::SetTableActionBarMode(m_regionTable, ks::ui::TableActionBarMode::Full);
     m_regionTable->setHorizontalHeaderLabels(QStringList{

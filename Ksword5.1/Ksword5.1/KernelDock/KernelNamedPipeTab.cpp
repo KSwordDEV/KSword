@@ -170,6 +170,8 @@ void KernelNamedPipeTab::initializeUi()
     m_toolbarLayout->setSpacing(6);
 
     m_refreshButton = new QPushButton(this);
+    // 逐页引导目标：命名管道刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_named_pipe_refresh"));
     m_refreshButton->setIcon(QIcon(":/Icon/handle_refresh.svg"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshButton);
     m_refreshButton->setToolTip(kernelText("kernel.named_pipe.toolbar.refresh.tooltip", QStringLiteral("刷新命名管道列表")));

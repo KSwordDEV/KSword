@@ -817,6 +817,8 @@ namespace account_detail
             auto* refresh = button(this, "privilege.workbench.groups.refresh_accounts", QStringLiteral("刷新账户"));
             auto* enable = button(this, "privilege.workbench.groups.enable_account", QStringLiteral("启用账户"));
             auto* disable = button(this, "privilege.workbench.groups.disable_account", QStringLiteral("禁用账户"));
+            // 逐页引导目标：禁用账户按钮
+            disable->setProperty("ks_tour_target", QStringLiteral("ks_privilege_account_disable"));
             toolbar->addWidget(m_search, 1); toolbar->addWidget(refresh); toolbar->addWidget(enable); toolbar->addWidget(disable);
             ks::ui::NormalizeToolbarRow(toolbar);
             layout->addLayout(toolbar);
@@ -1039,6 +1041,8 @@ namespace account_detail
             ks::ui::NormalizeToolbarRow(toolbar);
             m_groups = makeTable(this, {TableHeader(QStringLiteral("privilege.workbench.groups.group"), QStringLiteral("用户组")), QStringLiteral("SID"),
                 TableHeader(QStringLiteral("privilege.workbench.groups.description"), QStringLiteral("说明"))});
+            // 逐页引导目标：本地用户组列表
+            m_groups->setProperty("ks_tour_target", QStringLiteral("ks_privilege_groups_table"));
             m_members = makeTable(this, {TableHeader(QStringLiteral("privilege.workbench.groups.member"), QStringLiteral("成员")), QStringLiteral("SID"),
                 TableHeader(QStringLiteral("privilege.workbench.groups.sid_type"), QStringLiteral("SID 类型值"))});
             // 本地组是主清单；成员及查询所属组是依附当前选择的辅助结果。
@@ -1069,11 +1073,15 @@ namespace account_detail
             }
             ks::ui::StyleStandaloneInput(m_member); // 成员操作参数与搜索框分开登记。
             auto* add = button(this, "privilege.workbench.groups.add", QStringLiteral("加入所选组"));
+            // 逐页引导目标：加入所选组按钮
+            add->setProperty("ks_tour_target", QStringLiteral("ks_privilege_groups_add"));
             auto* remove = button(this, "privilege.workbench.groups.remove", QStringLiteral("移除所选成员"));
             actions->addWidget(m_member, 1); actions->addWidget(add); actions->addWidget(remove); layout->addLayout(actions);
             ks::ui::NormalizeToolbarRow(actions);
             auto* lookup = new QHBoxLayout;
             m_account = new QLineEdit(this);
+            // 逐页引导目标：查询所属组的账户输入框
+            m_account->setProperty("ks_tour_target", QStringLiteral("ks_privilege_groups_lookup"));
             m_account->setPlaceholderText(privilegeText("privilege.workbench.groups.lookup_input", QStringLiteral("查询账户所属的本地组（含间接成员）")));
             ks::ui::StyleStandaloneInput(m_account);
             auto* query = button(this, "privilege.workbench.groups.lookup", QStringLiteral("查询所属组"));

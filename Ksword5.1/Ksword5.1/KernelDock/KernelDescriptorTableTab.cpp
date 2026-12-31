@@ -148,12 +148,16 @@ void KernelDescriptorTableTab::initializeUi()
             idtOnly ? "kernel.descriptor.refresh.idt" : "kernel.descriptor.refresh.gdt",
             idtOnly ? QStringLiteral("刷新 IDT") : QStringLiteral("刷新 GDT")),
         this);
+    // 逐页引导目标：IDT/GDT 刷新按钮（两页同名，引导只取当前可见的那一个）。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_descriptor_refresh"));
     m_refreshButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
     if (idtOnly)
     {
         m_restoreIdtButton = new QPushButton(
             kernelText("kernel.descriptor.restore_idt", QStringLiteral("恢复选中 IDT 基线")),
             this);
+        // 逐页引导目标：恢复选中 IDT 基线按钮。
+        m_restoreIdtButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_idt_restore"));
         m_restoreIdtButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
         m_restoreIdtButton->setEnabled(false);
     }

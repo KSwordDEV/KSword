@@ -1987,6 +1987,8 @@ private:
         m_globalEnabledCheck = new QCheckBox(kernelText("kernel.callback.intercept.toolbar.global_enabled", QStringLiteral("全局启用")), scrollContent);
         m_globalEnabledCheck->setChecked(true);
         m_applyButton = new QPushButton(kernelText("kernel.callback.intercept.toolbar.apply", QStringLiteral("应用")), scrollContent);
+        // 逐页引导目标：应用规则按钮。
+        m_applyButton->setProperty("ks_tour_target", QStringLiteral("ks_callback_intercept_apply"));
         m_reloadStateButton = new QPushButton(kernelText("kernel.callback.intercept.toolbar.reload_state", QStringLiteral("重新加载驱动状态")), scrollContent);
         m_importButton = new QPushButton(kernelText("kernel.callback.intercept.toolbar.import", QStringLiteral("导入配置")), scrollContent);
         m_exportButton = new QPushButton(kernelText("kernel.callback.intercept.toolbar.export", QStringLiteral("导出配置")), scrollContent);
@@ -2051,6 +2053,8 @@ private:
         groupLayout->addLayout(groupButtonLayout, 0);
 
         m_groupTable = new ks::ui::VisibleTableWidget(groupPane);
+        // 逐页引导目标：规则组表。
+        m_groupTable->setProperty("ks_tour_target", QStringLiteral("ks_callback_intercept_groups"));
         // 规则组为可编辑配置，页面已有导入导出，不需要快照栏。
         ks::ui::SetTableActionBarMode(m_groupTable, ks::ui::TableActionBarMode::None);
         m_groupTable->setColumnCount(static_cast<int>(GroupColumn::Count));
@@ -2104,6 +2108,8 @@ private:
         rightLayout->addWidget(ruleHeader, 0);
 
         m_ruleTabWidget = new QTabWidget(rightPane);
+        // 逐页引导目标：按回调类型分页的拦截规则页签。
+        m_ruleTabWidget->setProperty("ks_tour_target", QStringLiteral("ks_callback_intercept_rule_tabs"));
         ks::ui::StyleJoinedResultTabs(m_ruleTabWidget, ruleHeader);
         rightLayout->addWidget(m_ruleTabWidget, 1);
 
@@ -2714,11 +2720,15 @@ private:
         auto* pidLabel = new QLabel(kernelText("kernel.callback.intercept.minifilter.pid_allowlist", QStringLiteral("PID 白名单")), tabPage);
         pidLabel->setStyleSheet(QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextPrimaryHex()));
         m_minifilterBypassPidEdit = new QLineEdit(tabPage);
+        // 逐页引导目标：PID 白名单输入框。
+        m_minifilterBypassPidEdit->setProperty("ks_tour_target", QStringLiteral("ks_callback_intercept_bypass_pid"));
         m_minifilterBypassPidEdit->setPlaceholderText(kernelText("kernel.callback.intercept.minifilter.input_placeholder", QStringLiteral("输入 PID，支持 1234 / 0x4D2；多个 PID 用空格、逗号或换行分隔")));
         applyRuleLineEditStyle(m_minifilterBypassPidEdit);
         m_minifilterBypassAddButton = new QPushButton(kernelText("kernel.callback.intercept.minifilter.add", QStringLiteral("添加")), tabPage);
         m_minifilterBypassRemoveButton = new QPushButton(kernelText("kernel.callback.intercept.minifilter.remove_selected", QStringLiteral("移除选中")), tabPage);
         m_minifilterBypassApplyButton = new QPushButton(kernelText("kernel.callback.intercept.minifilter.apply", QStringLiteral("应用到驱动")), tabPage);
+        // 逐页引导目标：PID 白名单应用到驱动按钮。
+        m_minifilterBypassApplyButton->setProperty("ks_tour_target", QStringLiteral("ks_callback_intercept_bypass_apply"));
         m_minifilterBypassClearButton = new QPushButton(kernelText("kernel.callback.intercept.minifilter.clear_apply", QStringLiteral("清空并应用")), tabPage);
         m_minifilterBypassRefreshButton = new QPushButton(kernelText("kernel.callback.intercept.minifilter.refresh", QStringLiteral("从驱动刷新")), tabPage);
 
@@ -3241,6 +3251,8 @@ private:
 
         // 4) 结果区第一张表：当前草稿中的保护规则（勾选列可直接启停）。
         m_processProtectRuleTable = new ks::ui::VisibleTableWidget(tabPage);
+        // 逐页引导目标：进程保护规则表。
+        m_processProtectRuleTable->setProperty("ks_tour_target", QStringLiteral("ks_callback_intercept_protect_rules"));
         // 保护规则属于编辑配置，保留页面应用/刷新动作。
         ks::ui::SetTableActionBarMode(m_processProtectRuleTable, ks::ui::TableActionBarMode::None);
         m_processProtectRuleTable->setColumnCount(static_cast<int>(ProcessProtectRuleColumn::Count));

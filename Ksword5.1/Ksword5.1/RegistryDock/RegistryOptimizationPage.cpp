@@ -1100,6 +1100,8 @@ void RegistryOptimizationPage::initializeUi()
 
     m_reloadButton = new QPushButton(QStringLiteral("重新加载 JSON"), this);
     m_refreshStateButton = new QPushButton(QStringLiteral("刷新可见状态"), this);
+    // 逐页引导目标：刷新可见状态按钮。
+    m_refreshStateButton->setProperty("ks_tour_target", QStringLiteral("ks_registry_optimization_refresh"));
     m_cancelApplyButton = new QPushButton(QStringLiteral("取消应用"), this);
     m_reloadButton->setToolTip(QStringLiteral("从配置文件重新读取优化项清单"));
     m_refreshStateButton->setToolTip(QStringLiteral("重新读取注册表，刷新列表中各优化项的当前状态"));
@@ -1123,6 +1125,8 @@ void RegistryOptimizationPage::initializeUi()
     rootLayout->addWidget(m_splitter, 1);
 
     m_groupTree = new QTreeWidget(m_splitter);
+    // 逐页引导目标：优化分组树。
+    m_groupTree->setProperty("ks_tour_target", QStringLiteral("ks_registry_optimization_groups"));
     m_groupTree->setColumnCount(1);
     m_groupTree->setHeaderLabel(QStringLiteral("优化分组"));
     m_groupTree->setMinimumWidth(260);
@@ -1135,6 +1139,8 @@ void RegistryOptimizationPage::initializeUi()
     rightLayout->setSpacing(6);
 
     m_itemTable = new ks::ui::VisibleTableWidget(rightWidget);
+    // 逐页引导目标：优化项目表。
+    m_itemTable->setProperty("ks_tour_target", QStringLiteral("ks_registry_optimization_items"));
     // 优化项自带目标和应用动作列，隐藏不适用的通用快照操作栏。
     ks::ui::SetTableActionBarMode(m_itemTable, ks::ui::TableActionBarMode::None);
     m_itemTable->setColumnCount(7);

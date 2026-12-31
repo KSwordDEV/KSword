@@ -221,6 +221,8 @@ void SettingsDock::initializeBugcheckDiagnosticsControls(
     m_installBugcheckDiagnosticsForSessionButton = new QPushButton(
         QStringLiteral("本次安装"),
         bugcheckGroupBox);
+    // 逐页引导目标：本次安装蓝屏诊断按钮。
+    m_installBugcheckDiagnosticsForSessionButton->setProperty("ks_tour_target", QStringLiteral("ks_settings_bugcheck_install"));
     languageManager.bindText(
         m_installBugcheckDiagnosticsForSessionButton,
         QStringLiteral("settings.features.bugcheck.install_session"),

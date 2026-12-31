@@ -161,6 +161,8 @@ void WinAPIDock::initializeUi()
         QStringLiteral("目标进程"),
         QStringLiteral("选择要注入 Agent 并记录 API 调用的进程"));
     m_processPanel = targetSection.group;
+    // 逐页引导目标：目标进程分区
+    m_processPanel->setProperty("ks_tour_target", QStringLiteral("ks_winapi_target_section"));
 
     m_processCombo = new QComboBox(m_processPanel);
     m_processCombo->setEditable(true);
@@ -395,6 +397,8 @@ void WinAPIDock::initializeUi()
     sessionButtonLayout->setSpacing(6);
 
     m_startButton = new QPushButton(m_sessionPanel);
+    // 逐页引导目标：启动监控按钮
+    m_startButton->setProperty("ks_tour_target", QStringLiteral("ks_winapi_start"));
     configureIconButton(
         m_startButton,
         QStringLiteral(":/Icon/process_start.svg"),
@@ -683,6 +687,8 @@ void WinAPIDock::initializeUi()
     workspace->results()->addWidget(eventResults, 1);
 
     m_eventTable = new ks::ui::TableActionTableView(this);
+    // 逐页引导目标：API 事件表
+    m_eventTable->setProperty("ks_tour_target", QStringLiteral("ks_winapi_event_table"));
     m_eventModel = new WinAPIEventTableModel(m_eventTable);
     m_eventProxy = new WinAPIEventFilterModel(m_eventTable);
     m_eventProxy->setSourceModel(m_eventModel);
@@ -844,6 +850,8 @@ void WinAPIDock::initializeUi()
     coverageBoundary->setWordWrap(true);
     coverageLayout->addWidget(coverageBoundary);
     m_coverageTable = new ks::ui::TableActionTableView(coveragePanel);
+    // 逐页引导目标：API 覆盖表
+    m_coverageTable->setProperty("ks_tour_target", QStringLiteral("ks_winapi_coverage_table"));
     // API 覆盖为辅助能力快照，紧凑导出可保留原始状态。
     ks::ui::SetTableActionBarMode(m_coverageTable, ks::ui::TableActionBarMode::Compact);
     initializeCoverageTable();

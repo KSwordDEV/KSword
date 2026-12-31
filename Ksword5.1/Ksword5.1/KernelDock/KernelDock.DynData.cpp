@@ -1485,11 +1485,15 @@ void KernelDock::initializeDynDataTab()
     m_dynDataToolLayout->setSpacing(6);
 
     m_refreshDynDataButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QString(), m_dynDataOverviewPage);
+    // 逐页引导目标：动态偏移刷新按钮（页面显示在驱动 Dock）。
+    m_refreshDynDataButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_dyndata_refresh"));
     m_refreshDynDataButton->setToolTip(kernelText("kernel.dyndata.toolbar.refresh.tooltip", QStringLiteral("刷新 R0 DynData 状态和字段表")));
     m_refreshDynDataButton->setStyleSheet(blueButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshDynDataButton);
 
     m_copyDynDataReportButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_copy_row.svg")), kernelText("kernel.dyndata.toolbar.copy_report", QStringLiteral("复制诊断")), m_dynDataOverviewPage);
+    // 逐页引导目标：复制诊断报告按钮。
+    m_copyDynDataReportButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_dyndata_copy_report"));
     m_copyDynDataReportButton->setToolTip(kernelText("kernel.dyndata.toolbar.copy_report.tooltip", QStringLiteral("复制 DynData 状态、能力和字段列表到剪贴板")));
     m_copyDynDataReportButton->setStyleSheet(blueButtonStyle());
 
@@ -1615,6 +1619,8 @@ void KernelDock::initializeDynDataTab()
     installDynDataCopyMenu(m_dynDataProfileSummaryTable);
 
     m_dynDataV4ItemTable = new ks::ui::VisibleTableWidget(profileSplitter);
+    // 逐页引导目标：已采用的偏移条目表。
+    m_dynDataV4ItemTable->setProperty("ks_tour_target", QStringLiteral("ks_driver_dyndata_profile_items"));
     // 已接受 PDB item 清单为静态配置列表，保留复制导出。
     ks::ui::SetTableActionBarMode(m_dynDataV4ItemTable, ks::ui::TableActionBarMode::Compact);
     m_dynDataV4ItemTable->setColumnCount(9);

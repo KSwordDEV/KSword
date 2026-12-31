@@ -135,6 +135,8 @@ void KernelTextIntegrityTab::initializeUi()
     m_scanButton = new QPushButton(
         kernelText("kernel.text_integrity.scan", QStringLiteral("开始扫描")),
         this);
+    // 逐页引导目标：代码完整性开始比对按钮。
+    m_scanButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_text_integrity_scan"));
     // 判定口径不占版面：挂在触发扫描的按钮上，谁要看谁悬停。
     m_scanButton->setToolTip(
         kernelText(
@@ -147,6 +149,8 @@ void KernelTextIntegrityTab::initializeUi()
     m_cancelButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
     m_cancelButton->setEnabled(false);
     m_moduleFilterEdit = new QLineEdit(this);
+    // 逐页引导目标：代码完整性扫描范围（模块名）输入框。
+    m_moduleFilterEdit->setProperty("ks_tour_target", QStringLiteral("ks_kernel_text_integrity_module"));
     ks::ui::StyleSearchField(m_moduleFilterEdit);
     m_moduleFilterEdit->setClearButtonEnabled(true);
     m_moduleFilterEdit->setPlaceholderText(
@@ -255,6 +259,8 @@ void KernelTextIntegrityTab::initializeUi()
     m_moduleTable->horizontalHeader()->setStretchLastSection(true);
 
     m_rangeTable = new ks::ui::VisibleTableWidget(splitter);
+    // 逐页引导目标：差异区间表。
+    m_rangeTable->setProperty("ks_tour_target", QStringLiteral("ks_kernel_text_integrity_ranges"));
     ks::ui::SetTableRowFilterBusinessOwnership(m_rangeTable, ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
     // 所选模块的差异区间是扫描下钻结果，保留复制导出并收拢重复快照。
     ks::ui::SetTableActionBarMode(m_rangeTable, ks::ui::TableActionBarMode::Compact);

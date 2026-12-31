@@ -729,6 +729,8 @@ namespace ks::window::dwmctl
             QHBoxLayout* layout = new QHBoxLayout(group);
 
             m_presetCombo = new QComboBox(group);
+            // 逐页引导目标：一键预设下拉框。
+            m_presetCombo->setProperty("ks_tour_target", QStringLiteral("ks_window_dwm_preset"));
             m_presetCombo->addItem(uiText("window.dwm.preset.dark_round", "暗色标题栏 + 标准圆角"));
             m_presetCombo->addItem(uiText("window.dwm.preset.square", "强制直角、无边框色"));
             m_presetCombo->addItem(uiText("window.dwm.preset.mica", "云母背景 + 暗色标题栏"));
@@ -1044,6 +1046,8 @@ namespace ks::window::dwmctl
 
             grid->addWidget(makeLabel(group, "window.dwm.accent.state", "合成状态"), 1, 0);
             m_accentStateCombo = new QComboBox(group);
+            // 逐页引导目标：窗口合成状态下拉框（未公开接口）。
+            m_accentStateCombo->setProperty("ks_tour_target", QStringLiteral("ks_window_dwm_accent_state"));
             m_accentStateCombo->addItem(uiText("window.dwm.accent.disabled", "ACCENT_DISABLED (关闭)"), QVariant(0u));
             m_accentStateCombo->addItem(uiText("window.dwm.accent.gradient", "ACCENT_ENABLE_GRADIENT (纯色)"), QVariant(1u));
             m_accentStateCombo->addItem(uiText("window.dwm.accent.transparent_gradient", "ACCENT_ENABLE_TRANSPARENTGRADIENT (半透明)"), QVariant(2u));
@@ -2164,6 +2168,8 @@ namespace ks::window::dwmctl
             return;
         }
         Page* page = new Page(*target, tabs);
+        // 逐页引导页 id：DWM 合成（窗口详情对话框的引导宿主按此读取当前页）。
+        page->setProperty("ks_page_tour_id", QStringLiteral("dwm"));
         tabs->addTab(page, uiText("window.dwm.tab.title", "DWM 合成"));
         ks::i18n::LanguageManager::instance().bindTab(
             tabs, page, QStringLiteral("window.dwm.tab.title"), QStringLiteral("DWM 合成"));

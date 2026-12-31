@@ -525,6 +525,8 @@ namespace ks::misc
         topActionLayout->setSpacing(6);
 
         m_runAllButton = new QPushButton(QStringLiteral("运行全部测试"), this);
+        // 逐页引导目标：固定动作栏里的“运行全部测试”按钮。
+        m_runAllButton->setProperty("ks_tour_target", QStringLiteral("ks_render_benchmark_run_all"));
         // 被测对象就是 UI 线程本身，这条必须让用户在点之前看到，否则会把预期内的卡顿当成崩溃。
         m_runAllButton->setToolTip(
             QStringLiteral("所有测量都在 UI 线程执行，每项测试运行时界面会短暂无响应，属于预期行为。结论随 Windows 版本和当前外观设置变化，此页只报告实测值。"));
@@ -555,6 +557,8 @@ namespace ks::misc
 
         // ===== 测试一：主窗口重绘基准 =====
         QGroupBox* const repaintGroupBox = new QGroupBox(QStringLiteral("主窗口整树重绘"), this);
+        // 逐页引导目标：第一项单项测试分组（带自己的参数与运行按钮）。
+        repaintGroupBox->setProperty("ks_tour_target", QStringLiteral("ks_render_benchmark_repaint"));
         languageManager.bindText(
             repaintGroupBox,
             QStringLiteral("misc.render_benchmark.repaint.group"),

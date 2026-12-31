@@ -192,6 +192,8 @@ ProcessNetworkPage::ProcessNetworkPage(const ks::process::ProcessRecord& target,
     s.fullMonitor = translated(new QPushButton(scope), "打开完整网络监控"); scopeLayout->addWidget(s.fullMonitor);
     ks::ui::StyleParameterSection(scope); workspace->parameters()->addWidget(scope);
     auto* policy = translated(new QGroupBox(this), "主机屏蔽与联网控制"); auto* policyLayout = new QVBoxLayout(policy);
+    // 逐页引导目标：“主机屏蔽与联网控制”分区。
+    policy->setProperty("ks_tour_target", QStringLiteral("ks_process_network_policy"));
     s.backend = new QComboBox(policy); s.backend->addItems({T("防火墙"), T("驱动 WFP")}); policyLayout->addWidget(s.backend);
     ks::i18n::LanguageManager::instance().bindComboBoxItem(s.backend, 0, sourceKey("防火墙"), QStringLiteral("防火墙"));
     ks::i18n::LanguageManager::instance().bindComboBoxItem(s.backend, 1, sourceKey("驱动 WFP"), QStringLiteral("驱动 WFP"));
@@ -210,6 +212,8 @@ ProcessNetworkPage::ProcessNetworkPage(const ks::process::ProcessRecord& target,
     s.applyLimit = translated(new QPushButton(limit), "应用上行限制"); limitLayout->addWidget(s.applyLimit);
     ks::ui::StyleParameterSection(limit); workspace->parameters()->addWidget(limit); workspace->parameters()->addStretch();
     s.start = translated(new QPushButton(this), "开始捕获"); s.stop = translated(new QPushButton(this), "停止捕获");
+    // 逐页引导目标：“开始捕获”按钮。
+    s.start->setProperty("ks_tour_target", QStringLiteral("ks_process_network_start"));
     ks::ui::ApplyFlatButtonTheme(s.start, ks::ui::FlatButtonTone::Accent); workspace->actions()->addWidget(s.start); workspace->actions()->addWidget(s.stop); ks::ui::NormalizeToolbarRow(workspace->actions());
     auto* header = new QWidget(this); auto* headerLayout = new QVBoxLayout(header); headerLayout->setContentsMargins(8, 4, 8, 4);
     s.rateLabel = new QLabel(header); s.rateLabel->setWordWrap(true); headerLayout->addWidget(s.rateLabel);

@@ -364,6 +364,8 @@ void PrivilegeDock::initializeAccountTab()
     workspace->results()->addLayout(m_accountToolbarLayout, 0);
 
     m_accountTable = new ks::ui::TableActionTableView(m_accountPage);
+    // 逐页引导目标：创建与重置页的账号列表
+    m_accountTable->setProperty("ks_tour_target", QStringLiteral("ks_privilege_account_tools_table"));
     ks::ui::SetTableActionBarMode(m_accountTable, ks::ui::TableActionBarMode::Compact);
     using AccountModel = ks::ui::FlatTableModel<ks::privilege::legacy::LocalUser>;
     m_accountModel = new AccountModel({{QStringLiteral("用户名")},{QStringLiteral("全名")},
@@ -410,6 +412,8 @@ void PrivilegeDock::initializeAccountTab()
     // createForm 用途：承载创建用户的字段行；宽栏标签在左，窄栏自动改为标签在上。
     auto* createForm = new ks::ui::ParameterForm(createGroup);
     m_createUserNameEdit = new QLineEdit(m_accountPage);
+    // 逐页引导目标：新用户名输入框
+    m_createUserNameEdit->setProperty("ks_tour_target", QStringLiteral("ks_privilege_create_user_name"));
     m_createPasswordEdit = new QLineEdit(m_accountPage);
     m_createPasswordConfirmEdit = new QLineEdit(m_accountPage);
     m_createPasswordEdit->setEchoMode(QLineEdit::Password);
@@ -510,6 +514,8 @@ void PrivilegeDock::initializeAccountTab()
     ks::ui::ParameterForm::alignLabelColumns({createForm, resetForm});
 
     m_resetPasswordButton = new QPushButton(QIcon(":/Icon/process_priority.svg"), QString(), m_accountPage);
+    // 逐页引导目标：重置密码按钮
+    m_resetPasswordButton->setProperty("ks_tour_target", QStringLiteral("ks_privilege_reset_password"));
     languageManager.bindToolTip(
         m_resetPasswordButton,
         QStringLiteral("privilege.account.reset.tooltip"),
@@ -545,6 +551,8 @@ void PrivilegeDock::initializePermissionTab()
     m_permissionToolbarLayout->setSpacing(6);
 
     m_permissionRefreshButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_permissionPage);
+    // 逐页引导目标：刷新权限快照按钮
+    m_permissionRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_privilege_permission_refresh"));
     languageManager.bindToolTip(
         m_permissionRefreshButton,
         QStringLiteral("privilege.permission.refresh.tooltip"),
@@ -560,6 +568,8 @@ void PrivilegeDock::initializePermissionTab()
     m_permissionLayout->addLayout(m_permissionToolbarLayout, 0);
 
     m_permissionTable = new ks::ui::TableActionTableView(m_permissionPage);
+    // 逐页引导目标：权限列表
+    m_permissionTable->setProperty("ks_tour_target", QStringLiteral("ks_privilege_permission_table"));
     ks::ui::SetTableActionBarMode(m_permissionTable, ks::ui::TableActionBarMode::Full);
     using PermissionModel = ks::ui::FlatTableModel<PermissionSnapshotRow>;
     m_permissionModel = new PermissionModel({{QStringLiteral("类型")},{QStringLiteral("名称")},

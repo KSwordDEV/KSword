@@ -733,6 +733,8 @@ void ProcessDock::initializeCrossViewPage()
     m_crossViewTopLayout->setSpacing(8);
 
     m_crossViewRefreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QString(), m_crossViewPage);
+    // 逐页引导目标：交叉视图查询按钮（进程与线程两个子页共用）。
+    m_crossViewRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_process_cross_view_refresh"));
     KswordTheme::ApplyStandardIconButtonMetrics(m_crossViewRefreshButton);
     // 刷新是独立动作，保留可辨识的中性按钮底面。
     ks::ui::ApplyFlatButtonTheme(m_crossViewRefreshButton,
@@ -746,6 +748,8 @@ void ProcessDock::initializeCrossViewPage()
     ks::ui::StyleSearchField(m_crossViewSearchEdit);
 
     m_crossViewAnomalyOnlyCheck = new QCheckBox(QStringLiteral("仅异常"), m_crossViewPage);
+    // 逐页引导目标：“仅异常”筛选复选框。
+    m_crossViewAnomalyOnlyCheck->setProperty("ks_tour_target", QStringLiteral("ks_process_cross_view_anomaly_only"));
     m_crossViewAnomalyOnlyCheck->setChecked(true);
 
     m_crossViewStatusLabel = new QLabel(QStringLiteral("状态：等待刷新"), m_crossViewPage);

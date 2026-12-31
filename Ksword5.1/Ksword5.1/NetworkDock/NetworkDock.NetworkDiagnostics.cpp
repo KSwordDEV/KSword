@@ -559,12 +559,16 @@ void NetworkDock::initializeRouteTableTab()
     m_routeTableControlLayout->setSpacing(6);
 
     m_refreshRouteButton = new QPushButton(m_routeTablePage);
+    // 逐页引导目标：刷新路由表按钮
+    m_refreshRouteButton->setProperty("ks_tour_target", QStringLiteral("ks_network_route_refresh"));
     m_refreshRouteButton->setIcon(QIcon(":/Icon/process_refresh.svg"));
     m_refreshRouteButton->setToolTip(QStringLiteral("刷新 IPv4/IPv6 路由表"));
     ks::ui::ApplyFlatButtonTheme(m_refreshRouteButton,
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshRouteButton);
     m_addRouteButton = new QPushButton(m_routeTablePage);
+    // 逐页引导目标：新增路由按钮
+    m_addRouteButton->setProperty("ks_tour_target", QStringLiteral("ks_network_route_add"));
     m_addRouteButton->setIcon(QIcon(":/Icon/process_start.svg"));
     m_addRouteButton->setToolTip(QStringLiteral("新增路由，默认仅在本次启动有效"));
     ks::ui::ApplyFlatButtonTheme(m_addRouteButton,
@@ -577,6 +581,8 @@ void NetworkDock::initializeRouteTableTab()
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
     KswordTheme::ApplyCompactIconButtonMetrics(m_editRouteButton);
     m_removeRouteButton = new QPushButton(m_routeTablePage);
+    // 逐页引导目标：删除路由按钮
+    m_removeRouteButton->setProperty("ks_tour_target", QStringLiteral("ks_network_route_remove"));
     m_removeRouteButton->setIcon(QIcon(":/Icon/log_clear.svg"));
     m_removeRouteButton->setToolTip(QStringLiteral("删除选中活动路由及其同名持久副本"));
     ks::ui::ApplyFlatButtonTheme(m_removeRouteButton,
@@ -958,6 +964,8 @@ void NetworkDock::initializeArpCacheTab()
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshArpButton);
 
     m_addArpButton = new QPushButton(m_arpCachePage);
+    // 逐页引导目标：新增静态 ARP 项按钮
+    m_addArpButton->setProperty("ks_tour_target", QStringLiteral("ks_network_arp_add"));
     m_addArpButton->setIcon(QIcon(":/Icon/process_start.svg"));
     m_addArpButton->setToolTip(QStringLiteral("新增静态 ARP 缓存项"));
     ks::ui::ApplyFlatButtonTheme(m_addArpButton,
@@ -972,6 +980,8 @@ void NetworkDock::initializeArpCacheTab()
     KswordTheme::ApplyCompactIconButtonMetrics(m_removeArpButton);
 
     m_flushArpButton = new QPushButton(m_arpCachePage);
+    // 逐页引导目标：清空 ARP 缓存按钮
+    m_flushArpButton->setProperty("ks_tour_target", QStringLiteral("ks_network_arp_flush"));
     m_flushArpButton->setIcon(QIcon(":/Icon/log_clear.svg"));
     m_flushArpButton->setToolTip(QStringLiteral("清空全部 ARP 缓存"));
     ks::ui::ApplyFlatButtonTheme(m_flushArpButton,
@@ -1032,6 +1042,8 @@ void NetworkDock::initializeDnsCacheTab()
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
 
     m_dnsEntryEdit = new QLineEdit(m_dnsCachePage);
+    // 逐页引导目标：待删除域名输入框
+    m_dnsEntryEdit->setProperty("ks_tour_target", QStringLiteral("ks_network_dns_entry"));
     m_dnsEntryEdit->setPlaceholderText(QStringLiteral("输入要删除的 DNS 域名，或先在表格里选择"));
     m_dnsEntryEdit->setToolTip(QStringLiteral("删除指定域名的 DNS 缓存条目"));
     // 指定域名是操作参数，不作为结果过滤搜索处理。
@@ -1044,6 +1056,8 @@ void NetworkDock::initializeDnsCacheTab()
         ks::ui::FlatButtonTone::Danger, ks::ui::FlatButtonAppearance::Solid);
 
     m_flushDnsButton = new QPushButton(QStringLiteral("清空"), m_dnsCachePage);
+    // 逐页引导目标：清空 DNS 缓存按钮
+    m_flushDnsButton->setProperty("ks_tour_target", QStringLiteral("ks_network_dns_flush"));
     m_flushDnsButton->setIcon(QIcon(":/Icon/log_clear.svg"));
     m_flushDnsButton->setToolTip(QStringLiteral("清空 DNS 缓存"));
     ks::ui::ApplyFlatButtonTheme(m_flushDnsButton,
@@ -1301,6 +1315,8 @@ void NetworkDock::initializeAliveHostScanTab()
 
     // ---- 本机网卡行：下拉选网卡 + “填入”按钮，按网卡网段改写下面的起止 IP；先选网卡再看起止 IP ----
     m_aliveScanAdapterCombo = new QComboBox(rangeForm);
+    // 逐页引导目标：扫描网卡下拉框
+    m_aliveScanAdapterCombo->setProperty("ks_tour_target", QStringLiteral("ks_network_alive_adapter"));
     // 网卡名称可能很长：下拉只按较短内容定宽，窄窗时随表单收缩。
     m_aliveScanAdapterCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_aliveScanAdapterCombo->setMinimumContentsLength(10);
@@ -1350,6 +1366,8 @@ void NetworkDock::initializeAliveHostScanTab()
     ks::ui::ParameterForm::alignLabelColumns({ rangeForm, probeForm });
 
     m_startAliveScanButton = new QPushButton(m_aliveScanPage);
+    // 逐页引导目标：开始扫描按钮
+    m_startAliveScanButton->setProperty("ks_tour_target", QStringLiteral("ks_network_alive_start"));
     m_startAliveScanButton->setIcon(QIcon(":/Icon/process_start.svg"));
     m_startAliveScanButton->setToolTip(QStringLiteral("开始扫描指定 IP 段的存活主机"));
 
@@ -1387,6 +1405,8 @@ void NetworkDock::initializeAliveHostScanTab()
     connect(m_aliveScanFillButton, &QPushButton::clicked, this, [this] { fillAliveScanRangeFromAdapter(false); });
 
     m_aliveScanTable = new ks::ui::VisibleTableWidget(m_aliveScanPage);
+    // 逐页引导目标：存活主机扫描结果列表
+    m_aliveScanTable->setProperty("ks_tour_target", QStringLiteral("ks_network_alive_table"));
     // 单次发现结果需要导出，不需要每个结果表的冻结/对比操作。
     ks::ui::SetTableActionBarMode(m_aliveScanTable, ks::ui::TableActionBarMode::Compact);
     m_aliveScanTable->setColumnCount(4);

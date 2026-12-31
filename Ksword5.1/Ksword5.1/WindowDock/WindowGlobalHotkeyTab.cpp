@@ -226,7 +226,11 @@ void WindowGlobalHotkeyTab::initializeUi()
     m_refreshButton = new QPushButton(
         allHotkeyText("window.global_hotkey.refresh", QStringLiteral("刷新程序快捷键")),
         this);
+    // 逐页引导目标：扫描程序快捷键按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_window_program_shortcut_scan"));
     m_clearButton = new QPushButton(this);
+    // 逐页引导目标：清除选中快捷键按钮。
+    m_clearButton->setProperty("ks_tour_target", QStringLiteral("ks_window_program_shortcut_clear"));
     ks::i18n::LanguageManager::instance().bindText(m_clearButton,
         QStringLiteral("window.global_hotkey.clear.selected"), QStringLiteral("清除选中"));
     m_clearButton->setToolTip(allHotkeyText("window.global_hotkey.clear.tooltip",

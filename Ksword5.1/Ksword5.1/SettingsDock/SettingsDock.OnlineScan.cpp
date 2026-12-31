@@ -36,6 +36,8 @@ void SettingsDock::initializeOnlineScanTab()
     ks::ui::StyleSettingsForm(formLayout);
 
     m_virusTotalApiKeyEdit = new QLineEdit(keyGroupBox);
+    // 逐页引导目标：VirusTotal API Key 输入框。
+    m_virusTotalApiKeyEdit->setProperty("ks_tour_target", QStringLiteral("ks_settings_virustotal_key"));
     m_virusTotalApiKeyEdit->setPlaceholderText(QStringLiteral("VirusTotal API Key"));
     m_virusTotalApiKeyEdit->setEchoMode(QLineEdit::PasswordEchoOnEdit);
     m_virusTotalApiKeyEdit->setClearButtonEnabled(true);
@@ -71,6 +73,8 @@ void SettingsDock::initializeOnlineScanTab()
     QHBoxLayout* actionLayout = new QHBoxLayout();
 
     m_saveOnlineScanKeysButton = new QPushButton(QStringLiteral("保存 API Key"), m_onlineScanTab);
+    // 逐页引导目标：保存 API Key 按钮。
+    m_saveOnlineScanKeysButton->setProperty("ks_tour_target", QStringLiteral("ks_settings_online_scan_save"));
     languageManager.bindText(m_saveOnlineScanKeysButton, QStringLiteral("settings.online.save"), QStringLiteral("保存 API Key"));
     m_saveOnlineScanKeysButton->setMinimumWidth(112);
     m_saveOnlineScanKeysButton->setFixedHeight(30);
@@ -84,6 +88,8 @@ void SettingsDock::initializeOnlineScanTab()
 
     rootLayout->addStretch(1);
     m_onlineScanTab = ks::settings::ui::ScrollPage(m_onlineScanTab);
+    // 逐页引导页 id：在线扫描。
+    m_onlineScanTab->setProperty("ks_page_tour_id", QStringLiteral("online_scan"));
     m_tabWidget->addTab(m_onlineScanTab, QStringLiteral("在线扫描"));
     languageManager.bindTab(m_tabWidget, m_onlineScanTab, QStringLiteral("settings.tab.online_scan"), QStringLiteral("在线扫描"));
 

@@ -294,8 +294,14 @@ MemoryConsumerEvidencePage::MemoryConsumerEvidencePage(QWidget* parent) : QWidge
     headerLayout->setSpacing(4);
     auto* controls = new QHBoxLayout;
     m_gpuButton = new QPushButton(this);
+    // 逐页引导目标：“GPU 消费者”页用到的采集显卡证据按钮。
+    m_gpuButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_consumers_gpu_collect"));
     m_traceStart = new QPushButton(this);
+    // 逐页引导目标：“录制输出”页用到的采集池分配历史按钮。
+    m_traceStart->setProperty("ks_tour_target", QStringLiteral("ks_memory_consumers_trace_start"));
     m_traceStop = new QPushButton(this);
+    // 逐页引导目标：“录制输出”页用到的提前保存（或重试清理）按钮。
+    m_traceStop->setProperty("ks_tour_target", QStringLiteral("ks_memory_consumers_trace_stop"));
     m_duration = new QSpinBox(this);
     ks::ui::StyleStandaloneInput(m_duration); // 采样时长使用数值输入角色。
     for (QPushButton* action : {m_gpuButton, m_traceStart, m_traceStop})
@@ -333,6 +339,8 @@ MemoryConsumerEvidencePage::MemoryConsumerEvidencePage(QWidget* parent) : QWidge
     connect(m_gpuAreaButton, &QPushButton::clicked, this, [this] { openGpuArea(); });
     m_gpuStatus = new QLabel(gpuPage); m_gpuStatus->setWordWrap(true); gpuLayout->addWidget(m_gpuStatus);
     m_gpuTable = new ks::ui::VisibleTableWidget(gpuPage);
+    // 逐页引导目标：“GPU 消费者”页的指标表。
+    m_gpuTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_consumers_gpu_table"));
     // GPU 采样是独立证据清单，仍保留前后快照比较。
     ks::ui::SetTableActionBarMode(m_gpuTable, ks::ui::TableActionBarMode::Full);
     m_gpuTable->setEditTriggers(QAbstractItemView::NoEditTriggers);

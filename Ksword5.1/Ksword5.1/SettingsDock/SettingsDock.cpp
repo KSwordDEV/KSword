@@ -11,6 +11,7 @@
 #include "../Framework/PrivilegeElevationPrompt.h"
 #include "../theme.h"
 #include "../UI/ThemePreviewWidget.h"
+#include "../UI/PageTour.h" // 设置窗口接入逐页首次引导。
 
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -31,6 +32,7 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QShowEvent>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStringList>
@@ -263,6 +265,22 @@ void SettingsDock::changeEvent(QEvent* event)
         updateThemeButtonStyle();
         updateMainBackgroundColorPreview();
     }
+}
+
+void SettingsDock::showEvent(QShowEvent* event)
+{
+    // 输入：显示事件；处理：先走基类显示流程，再在所在顶层窗口上启用逐页首次引导；返回：无。
+    QWidget::showEvent(event);
+
+    // settingsWindow：设置页所在的顶层窗口（主窗口弹出的设置对话框）；引导遮罩覆盖整个窗口。
+    QWidget* const settingsWindow = window();
+    if (settingsWindow == nullptr || m_tabWidget == nullptr)
+    {
+        return;
+    }
+
+    // 同一窗口重复安装时只保留第一次，每次显示都调用是安全的；页 id 由各页签的 ks_page_tour_id 属性给出。
+    ks::ui::InstallPageTourHost(settingsWindow, QStringLiteral("settings"), {m_tabWidget});
 }
 
 void SettingsDock::initializeUi()

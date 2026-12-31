@@ -268,6 +268,8 @@ void BootEditorTab::initializeToolbar()
 {
     // 顶部工具栏主要承载“高频全局操作”。
     m_toolbarWidget = new QWidget(this);
+    // 逐页引导目标：顶部引导项操作工具栏（导出、导入、删除、设为默认等）。
+    m_toolbarWidget->setProperty("ks_tour_target", QStringLiteral("ks_boot_toolbar"));
     m_toolbarLayout = new QHBoxLayout(m_toolbarWidget);
     m_toolbarLayout->setContentsMargins(16, 12, 16, 12);
     m_toolbarLayout->setSpacing(6);

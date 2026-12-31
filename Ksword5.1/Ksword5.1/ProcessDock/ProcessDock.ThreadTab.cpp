@@ -738,6 +738,8 @@ void ProcessDock::initializeThreadPage()
     m_threadTopLayout->setSpacing(8);
 
     m_threadRefreshButton = new QPushButton(QIcon(IconThreadRefresh), "", m_threadPage);
+    // 逐页引导目标：线程列表刷新按钮。
+    m_threadRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_process_thread_refresh"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_threadRefreshButton);
     m_threadRefreshButton->setToolTip("刷新系统线程列表（优先 NtQuerySystemInformation）");
     ks::ui::ApplyFlatButtonTheme(m_threadRefreshButton,
@@ -766,6 +768,8 @@ void ProcessDock::initializeThreadPage()
         QStringLiteral("线程列预设 B：地址与 R0 诊断"));
 
     m_threadScopeCombo = new QComboBox(m_threadPage);
+    // 逐页引导目标：线程类别筛选下拉框。
+    m_threadScopeCombo->setProperty("ks_tour_target", QStringLiteral("ks_process_thread_scope"));
     m_threadScopeCombo->addItem(QStringLiteral("全部线程"), static_cast<int>(ThreadScopeFilter::All));
     m_threadScopeCombo->addItem(QStringLiteral("系统线程"), static_cast<int>(ThreadScopeFilter::System));
     m_threadScopeCombo->addItem(QStringLiteral("工作线程"), static_cast<int>(ThreadScopeFilter::Worker));

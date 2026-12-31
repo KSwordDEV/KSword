@@ -471,6 +471,34 @@ void MinidumpDock::buildUi()
     m_threadPage = createStructuredTablePage(m_threadTable, 13);
     m_memoryPage = createStructuredTablePage(m_memoryTable, 6);
     m_handlePage = createStructuredTablePage(m_handleTable, 7);
+    // 逐页引导目标：各结果页的主表格。只在所属页签显示时可见，同一 Dock 内按可见性区分不会混淆。
+    m_blameTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_blame_table"));
+    // 逐页引导目标：调用栈表
+    m_stackTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_stack_table"));
+    // 逐页引导目标：寄存器表
+    m_registerTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_register_table"));
+    // 逐页引导目标：概览表
+    m_overviewTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_overview_table"));
+    // 逐页引导目标：异常信息表
+    m_exceptionTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_exception_table"));
+    // 逐页引导目标：崩溃现场表
+    m_executionContextTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_context_table"));
+    // 逐页引导目标：流目录 / 数据布局表
+    m_streamTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_stream_table"));
+    // 逐页引导目标：模块 / 驱动表
+    m_moduleTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_module_table"));
+    // 逐页引导目标：线程表
+    m_threadTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_thread_table"));
+    // 逐页引导目标：内存区域表
+    m_memoryTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_memory_table"));
+    // 逐页引导目标：句柄表
+    m_handleTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_handle_table"));
+    // 逐页引导目标：已卸载模块表
+    m_unloadedTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_unloaded_table"));
+    // 逐页引导目标：池标记表
+    m_poolTagTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_pool_tag_table"));
+    // 逐页引导目标：崩溃历史表
+    m_crashHistoryTable->setProperty("ks_tour_target", QStringLiteral("ks_minidump_crash_history_table"));
     m_rawMemoryTabs = new QTabWidget(m_resultTabs);
     m_rawMemoryTabs->setDocumentMode(true);
     ks::ui::StylePageTabs(m_rawMemoryTabs);

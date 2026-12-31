@@ -88,6 +88,8 @@ void KernelVbsPostureTab::initializeUi()
     m_refreshButton = new QPushButton(
         kernelText("kernel.vbs_posture.refresh", QStringLiteral("刷新姿态")),
         this);
+    // 逐页引导目标：VBS/HVCI 刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_vbs_refresh"));
     // 判定口径不占版面：挂在触发采集的按钮上，谁要看谁悬停。
     m_refreshButton->setToolTip(
         kernelText(
@@ -106,6 +108,8 @@ void KernelVbsPostureTab::initializeUi()
     rootLayout->addLayout(toolbar);
 
     m_verdictLabel = new QLabel(this);
+    // 逐页引导目标：运行结论标签。
+    m_verdictLabel->setProperty("ks_tour_target", QStringLiteral("ks_kernel_vbs_verdict"));
     m_verdictLabel->setWordWrap(true);
     m_verdictLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_verdictLabel->setStyleSheet(
@@ -123,6 +127,8 @@ void KernelVbsPostureTab::initializeUi()
     auto* splitter = new QSplitter(Qt::Vertical, this);
 
     m_table = new ks::ui::VisibleTableWidget(splitter);
+    // 逐页引导目标：降级项检查表。
+    m_table->setProperty("ks_tour_target", QStringLiteral("ks_kernel_vbs_table"));
     // 少量安全姿态检查项已有详细报告，不需要重复快照/冻结栏。
     ks::ui::SetTableActionBarMode(m_table, ks::ui::TableActionBarMode::None);
     m_table->setColumnCount(PostureColumnCount);

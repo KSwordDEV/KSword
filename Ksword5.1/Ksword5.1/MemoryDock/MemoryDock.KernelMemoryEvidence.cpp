@@ -491,6 +491,8 @@ void MemoryDock::initializeKernelMemoryEvidenceTab()
 
     // 执行动作由工作区固定承载，本地筛选仍只改变当前结果视图。
     m_kernelMemoryEvidenceRefreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QStringLiteral("刷新证据"), m_tabKernelMemoryEvidence);
+    // 逐页引导目标：“内核内存证据”页的刷新证据按钮。
+    m_kernelMemoryEvidenceRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_kernel_evidence_refresh"));
     m_kernelMemoryEvidenceRefreshButton->setToolTip(QStringLiteral("刷新内核内存证据"));
     m_kernelMemoryEvidenceRefreshButton->setStyleSheet(buildBlueButtonStyle());
 
@@ -512,6 +514,8 @@ void MemoryDock::initializeKernelMemoryEvidenceTab()
 
     // 扫描参数按单列分组，开关和非模块扫描范围保留完整的显式配置。
     QGroupBox* evidenceScanParamGroup = new QGroupBox(QStringLiteral("扫描参数"), m_tabKernelMemoryEvidence);
+    // 逐页引导目标：“内核内存证据”页的扫描参数分区。
+    evidenceScanParamGroup->setProperty("ks_tour_target", QStringLiteral("ks_memory_kernel_evidence_params"));
     // 参数标题和分隔线由共享框架管理，查询结果保留原伸缩空间。
     ks::ui::StyleParameterSection(evidenceScanParamGroup);
     QGridLayout* evidenceScanParamLayout = new QGridLayout(evidenceScanParamGroup);
@@ -561,6 +565,8 @@ void MemoryDock::initializeKernelMemoryEvidenceTab()
     workspace->results()->addWidget(splitter, 1);
 
     m_kernelMemoryEvidenceTable = new MemoryTableView(splitter);
+    // 逐页引导目标：“内核内存证据”页的证据表。
+    m_kernelMemoryEvidenceTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_kernel_evidence_table"));
     // Hash/权限与风险变更有前后对比价值，保留完整操作栏。
     ks::ui::SetTableActionBarMode(m_kernelMemoryEvidenceTable, ks::ui::TableActionBarMode::Full);
     m_kernelMemoryEvidenceTable->setHorizontalHeaderLabels(QStringList{

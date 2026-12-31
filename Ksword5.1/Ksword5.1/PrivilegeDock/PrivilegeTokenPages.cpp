@@ -1004,6 +1004,8 @@ namespace
             auto* layout = new QVBoxLayout(this);
             auto* bar = new QHBoxLayout;
             m_refresh = new QPushButton(text("privilege.workbench.sessions.refresh", QStringLiteral("刷新登录会话")), this);
+            // 逐页引导目标：刷新登录会话按钮
+            m_refresh->setProperty("ks_tour_target", QStringLiteral("ks_privilege_sessions_refresh"));
             m_search = new QLineEdit(this);
             m_search->setPlaceholderText(text("privilege.workbench.sessions.search", QStringLiteral("搜索账号、SID 或登录 LUID")));
             m_search->setObjectName(QStringLiteral("privilege_logon_account_search"));
@@ -1320,6 +1322,8 @@ namespace
                 QStringLiteral("程序会立即运行，请只启动可信的程序"),
                 &targetForm);
             m_image = new QLineEdit(this);
+            // 逐页引导目标：要启动的程序路径输入框
+            m_image->setProperty("ks_tour_target", QStringLiteral("ks_privilege_launch_image"));
             // 身份启动字段属于普通参数输入，复用共享尺寸和热主题，不接管启动逻辑。
             ks::ui::StyleStandaloneInput(m_image);
             m_image->setPlaceholderText(text("privilege.workbench.launch.image_hint", QStringLiteral("可执行文件的完整路径（.exe）")));
@@ -1354,6 +1358,8 @@ namespace
                 QStringLiteral("以所选身份的环境在当前桌面启动，实际身份以启动后的令牌为准"),
                 &identityForm);
             m_mode = new QComboBox(this);
+            // 逐页引导目标：请求身份下拉框
+            m_mode->setProperty("ks_tour_target", QStringLiteral("ks_privilege_launch_identity"));
             ks::ui::StylePrimaryCombo(m_mode);
             m_mode->addItem(text("privilege.workbench.launch.standard", QStringLiteral("普通用户（未提升）")), static_cast<int>(ks::process::RunAsIdentity::StandardUser));
             m_mode->addItem(text("privilege.workbench.launch.admin", QStringLiteral("管理员（Windows UAC）")), static_cast<int>(ks::process::RunAsIdentity::Administrator));

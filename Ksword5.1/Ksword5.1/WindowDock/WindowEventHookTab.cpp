@@ -497,6 +497,8 @@ void WindowEventHookTab::initializeUi()
     m_refreshButton = new QPushButton(
         eventHookText("window.event_hook.refresh", QStringLiteral("刷新事件 Hook")),
         this);
+    // 逐页引导目标：事件钩子刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_window_event_hook_refresh"));
     m_filterEdit = new QLineEdit(this);
     ks::ui::StyleSearchField(m_filterEdit);
     m_filterEdit->setClearButtonEnabled(true);
@@ -533,6 +535,8 @@ void WindowEventHookTab::initializeUi()
         {QStringLiteral("window.event_hook.header.thread_info"), QStringLiteral("ThreadInfo")},
         {QStringLiteral("window.event_hook.header.next"), QStringLiteral("下一个 Hook")},
         {QStringLiteral("window.event_hook.header.status"), QStringLiteral("状态")} });
+    // 逐页引导目标：事件钩子列表。
+    m_table->setProperty("ks_tour_target", QStringLiteral("ks_window_event_hook_table"));
     ks::ui::SetTableActionBarMode(m_table, ks::ui::TableActionBarMode::Full);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);

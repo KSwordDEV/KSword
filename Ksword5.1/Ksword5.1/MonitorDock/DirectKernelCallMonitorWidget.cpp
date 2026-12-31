@@ -419,6 +419,8 @@ void DirectKernelCallMonitorWidget::initializeUi()
         m_controlPanel,
         QStringLiteral(":/Icon/process_start.svg"),
         QStringLiteral("开始直接内核调用监控"));
+    // 逐页引导目标：开始监控按钮
+    m_startButton->setProperty("ks_tour_target", QStringLiteral("ks_direct_kernel_call_start"));
     ks::ui::ApplyFlatButtonTheme(m_startButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
     m_stopButton = createIconButton(
@@ -519,6 +521,8 @@ void DirectKernelCallMonitorWidget::initializeUi()
     m_rootLayout->addWidget(m_filterPanel, 0);
 
     m_eventTable = new ks::ui::VisibleTableWidget(this);
+    // 逐页引导目标：调用记录表
+    m_eventTable->setProperty("ks_tour_target", QStringLiteral("ks_direct_kernel_call_event_table"));
     // 系统调用主事件流需要快照取证，保留完整栏。
     ks::ui::SetTableActionBarMode(m_eventTable, ks::ui::TableActionBarMode::Full);
     m_eventTable->setColumnCount(EventColumnCount);

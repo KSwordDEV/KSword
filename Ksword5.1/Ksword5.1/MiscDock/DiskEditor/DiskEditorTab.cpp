@@ -308,6 +308,8 @@ namespace ks::misc
         m_rootLayout->addWidget(m_toolbarWidget, 0);
 
         m_diskCombo = new QComboBox(m_toolbarWidget);
+        // 逐页引导目标：磁盘选择框（“结构解析”页引导的选择磁盘步骤）。
+        m_diskCombo->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_select"));
         m_diskCombo->setMinimumWidth(300);
         // 设备与后端都是当前任务的输入条件，独立底面避免和导航标签混淆。
         ks::ui::StylePrimaryCombo(m_diskCombo);
@@ -322,6 +324,9 @@ namespace ks::misc
         m_readButton = new QPushButton(QStringLiteral("读取"), m_toolbarWidget);
         m_writeButton = new QPushButton(QStringLiteral("写回"), m_toolbarWidget);
         m_partitionStartButton = new QPushButton(QStringLiteral("跳到分区起点"), m_toolbarWidget);
+        // 逐页引导目标：读取按钮（“结构解析”页引导）与写回按钮（“卷映射”页引导的写回风险提示）。
+        m_readButton->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_read"));
+        m_writeButton->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_write"));
         m_readButton->setToolTip(QStringLiteral("读取当前偏移/长度处的磁盘数据到十六进制视图"));
         m_writeButton->setToolTip(QStringLiteral("把十六进制视图中修改过的数据写回磁盘原位置（会覆盖原数据，操作危险）"));
         m_partitionStartButton->setToolTip(QStringLiteral("把读取偏移跳转到所选分区的起始扇区"));
@@ -419,6 +424,8 @@ namespace ks::misc
         leftLayout->addWidget(m_partitionTable, 0);
 
         m_hexEditor = new ks::ui::HexView(leftPanel);
+        // 逐页引导目标：十六进制区（“卷映射”页引导）。
+        m_hexEditor->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_hex"));
         m_hexEditor->setEditable(false);
         m_hexEditor->setBytesPerRow(16);
         leftLayout->addWidget(m_hexEditor, 1);
@@ -435,6 +442,8 @@ namespace ks::misc
         ks::ui::StylePrimaryContentPanel(rightPanel, false);
 
         QGroupBox* diskSummaryGroup = new QGroupBox(QStringLiteral("磁盘摘要"), rightPanel);
+        // 逐页引导目标：磁盘摘要分区（“健康/能力”页引导）。
+        diskSummaryGroup->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_summary"));
         ks::ui::StylePrimaryGroup(diskSummaryGroup);
         QVBoxLayout* diskSummaryLayout = new QVBoxLayout(diskSummaryGroup);
         m_diskSummaryLabel = new QLabel(QStringLiteral("等待磁盘枚举..."), diskSummaryGroup);
@@ -497,6 +506,8 @@ namespace ks::misc
             QStringLiteral("等级"),
             QStringLiteral("说明")
             });
+        // 逐页引导目标：结构字段表（“结构解析”页引导）。
+        m_structureTable->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_structure_table"));
         // 解析出的字段映射是静态磁盘结构，不需要冻结对比栏。
         ks::ui::SetTableActionBarMode(m_structureTable, ks::ui::TableActionBarMode::None);
         structureLayout->addWidget(m_structureTable, 1);
@@ -514,6 +525,8 @@ namespace ks::misc
             QStringLiteral("起始偏移"),
             QStringLiteral("长度")
             });
+        // 逐页引导目标：卷映射表（“卷映射”页引导）。
+        m_volumeTable->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_volume_table"));
         // 所选磁盘的卷映射小表是定位信息，隐藏重复工具条。
         ks::ui::SetTableActionBarMode(m_volumeTable, ks::ui::TableActionBarMode::None);
         volumeLayout->addWidget(m_volumeTable, 1);
@@ -529,6 +542,8 @@ namespace ks::misc
             QStringLiteral("等级"),
             QStringLiteral("说明")
             });
+        // 逐页引导目标：健康与能力表（“健康/能力”页引导）。
+        m_healthTable->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_health_table"));
         // 健康与能力键值摘要不需要快照对比栏。
         ks::ui::SetTableActionBarMode(m_healthTable, ks::ui::TableActionBarMode::None);
         healthLayout->addWidget(m_healthTable, 1);

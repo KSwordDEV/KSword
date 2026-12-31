@@ -295,6 +295,8 @@ namespace ksword::detection
         s.progressDispatcher = std::make_shared<ks::ui::AsyncUiDispatcher>(this);
         s.selector = new ProcessDetectionSelector(true, this);
         s.run = new QPushButton(QStringLiteral("开始扫描"), this);
+        // 逐页引导目标：深度检测“开始扫描”按钮。
+        s.run->setProperty("ks_tour_target", QStringLiteral("ks_process_deep_scan_run"));
         ks::ui::ApplyFlatButtonTheme(s.run, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
         s.cancel = new QPushButton(QStringLiteral("取消"), this);
         s.cancel->setEnabled(false);
@@ -354,6 +356,8 @@ namespace ksword::detection
         s.progressCount->hide();
         auto* splitter = new QSplitter(Qt::Vertical, this);
         s.tabs = new QTabWidget(splitter);
+        // 逐页引导目标：深度检测结果分页。
+        s.tabs->setProperty("ks_tour_target", QStringLiteral("ks_process_deep_scan_tabs"));
         ks::ui::StyleJoinedResultTabs(s.tabs, toolbarWidget);
         s.findings = makeTable(s.tabs, {QStringLiteral("检查结果"), QStringLiteral("数据来源"), QStringLiteral("PID"),
             QStringLiteral("TID"), QStringLiteral("映像"), QStringLiteral("对象地址"), QStringLiteral("创建时间（本地）"),

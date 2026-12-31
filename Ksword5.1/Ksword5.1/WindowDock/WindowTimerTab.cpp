@@ -439,6 +439,8 @@ void WindowTimerTab::initializeUi()
     m_refreshButton = new QPushButton(
         timerText("window.timer.refresh", QStringLiteral("刷新窗口定时器")),
         this);
+    // 逐页引导目标：窗口定时器刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_window_timer_refresh"));
     m_filterEdit = new QLineEdit(this);
     ks::ui::StyleSearchField(m_filterEdit);
     m_filterEdit->setClearButtonEnabled(true);
@@ -474,6 +476,8 @@ void WindowTimerTab::initializeUi()
         {QStringLiteral("window.timer.header.countdown"), QStringLiteral("剩余时间")},
         {QStringLiteral("window.timer.header.tolerance"), QStringLiteral("容差")},
         {QStringLiteral("window.timer.header.status"), QStringLiteral("状态")} });
+    // 逐页引导目标：窗口定时器列表。
+    m_table->setProperty("ks_tour_target", QStringLiteral("ks_window_timer_table"));
     ks::ui::SetTableActionBarMode(m_table, ks::ui::TableActionBarMode::Full);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);

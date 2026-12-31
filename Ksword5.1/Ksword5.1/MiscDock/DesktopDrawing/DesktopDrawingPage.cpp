@@ -161,6 +161,8 @@ namespace ks::misc
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
         m_settings = new QWidget(scroll);
+        // 逐页引导目标：显示器、图案、位置、尺寸、颜色与刷新率组成的绘制设置面板。
+        m_settings->setProperty("ks_tour_target", QStringLiteral("ks_desktop_drawing_settings"));
         auto* form = new QFormLayout(m_settings);
         form->setContentsMargins(16, 16, 16, 16);
         ks::ui::StylePrimaryContentPanel(m_settings, false);

@@ -570,6 +570,8 @@ void HandleDock::initializeHandleListTab()
 
     // 刷新按钮采用“图标+tooltip”模式，符合简短语义按钮图标化规范。
     m_refreshButton = new QPushButton(m_handleListPage);
+    // 逐页引导目标：刷新句柄列表按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_handle_refresh"));
     m_refreshButton->setIcon(QIcon(":/Icon/handle_refresh.svg"));
     m_refreshButton->setIconSize(QSize(16, 16));
     m_refreshButton->setFixedSize(28, 28);
@@ -577,6 +579,8 @@ void HandleDock::initializeHandleListTab()
     m_refreshButton->setStyleSheet(buildBlueButtonStyle(true));
 
     m_manageFilterButton = new QPushButton(QStringLiteral("管理规则"), m_handleListPage);
+    // 逐页引导目标：管理筛选规则按钮。
+    m_manageFilterButton->setProperty("ks_tour_target", QStringLiteral("ks_handle_manage_rules"));
     m_manageFilterButton->setToolTip(QStringLiteral("新建、编辑、复制、启停和排序句柄筛选规则。"));
     m_manageFilterButton->setStyleSheet(buildBlueButtonStyle(false));
 
@@ -598,6 +602,8 @@ void HandleDock::initializeHandleListTab()
     m_returnSavedFilterButton->setVisible(false);
 
     m_enumModeCombo = new QComboBox(m_handleListPage);
+    // 逐页引导目标：句柄枚举来源。
+    m_enumModeCombo->setProperty("ks_tour_target", QStringLiteral("ks_handle_enum_mode"));
     m_enumModeCombo->setToolTip(QStringLiteral("选择句柄枚举来源：用户态快照、DuplicateHandle 增强解析或 R0 HandleTable。"));
     m_enumModeCombo->setStyleSheet(buildComboAndSpinStyle());
     ks::ui::StylePrimaryCombo(m_enumModeCombo);
@@ -698,8 +704,11 @@ void HandleDock::initializeObjectHeaderTab()
     // 直接保存查询结果的规范文档，卡片共享搜索/复制/导出，不再构造隐藏键值树。
     m_objectHeaderLayout->addWidget(m_handleDetailStatusLabel);
     m_handleDetailFields = new ks::ui::StructuredFieldView(m_objectHeaderPage);
-    m_objectHeaderLayout->addWidget(
-        ks::ui::CreateDetailFieldProjection(m_handleDetailFields, m_objectHeaderPage), 1);
+    // headerProjection：对象头字段的卡片投影（共享搜索/复制/导出），也是逐页引导目标。
+    QWidget* const headerProjection =
+        ks::ui::CreateDetailFieldProjection(m_handleDetailFields, m_objectHeaderPage);
+    headerProjection->setProperty("ks_tour_target", QStringLiteral("ks_handle_header_fields"));
+    m_objectHeaderLayout->addWidget(headerProjection, 1);
 
     m_navigationTabs.add(kHandleDockNavigation[1], m_tabWidget, m_objectHeaderPage, QIcon(":/Icon/process_critical.svg"));
     // Object Header 页只做只读证据展示，不承载关闭/修改类动作；页面职责挂到页签提示上，不再占用版面。
@@ -720,6 +729,8 @@ void HandleDock::initializeObjectTypeTab()
     m_objectTypeToolLayout->setSpacing(6);
 
     m_refreshObjectTypeButton = new QPushButton(m_objectTypePage);
+    // 逐页引导目标：刷新对象类型按钮。
+    m_refreshObjectTypeButton->setProperty("ks_tour_target", QStringLiteral("ks_handle_type_refresh"));
     m_refreshObjectTypeButton->setIcon(QIcon(":/Icon/handle_refresh.svg"));
     m_refreshObjectTypeButton->setIconSize(QSize(16, 16));
     m_refreshObjectTypeButton->setFixedSize(28, 28);
@@ -744,6 +755,8 @@ void HandleDock::initializeObjectTypeTab()
     ks::ui::NormalizeToolbarRow(m_objectTypeToolLayout);
 
     m_objectTypeTable = new QTreeWidget(m_objectTypePage);
+    // 逐页引导目标：对象类型表。
+    m_objectTypeTable->setProperty("ks_tour_target", QStringLiteral("ks_handle_type_table"));
     m_objectTypeDetailFields = new ks::ui::StructuredFieldView(m_objectTypePage);
     // 类型清单和字段详情沿用原有树与右键复制，不新增表格操作栏。
     initializeObjectTypeTable();

@@ -6,6 +6,7 @@
 #include "../UI/DetailDialogChrome.h"
 #include "../UI/DetailPresentation.h"
 #include "../UI/FlatButtonTheme.h"
+#include "../UI/PageTour.h" // 逐页首次引导：内核转储调用栈窗口登记引导宿主。
 #include "../UI/ParameterForm.h"
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/TablePresentation.h"
@@ -112,6 +113,8 @@ void ShowKernelDumpStackWindow(QWidget* parent, const ThreadStackTarget& target)
     // 1) 转储分区：要读的转储文件与可选符号路径；输入留在参数区，结果和动作独立。
     ks::ui::ParameterForm* dumpForm = nullptr; // dumpForm：转储文件与符号路径所在表单。
     auto* group = CreateDumpParameterSection(workspace, QStringLiteral("转储目标"), QString(), &dumpForm); // group：转储分区。
+    // 逐页引导目标：“转储目标”分区。
+    group->setProperty("ks_tour_target", QStringLiteral("ks_kernel_dump_stack_target"));
     auto* dump = new QLineEdit(group); // dump：只读路径框，只能经“选择转储…”写入。
     dump->setReadOnly(true);
     auto* browse = new QPushButton(QStringLiteral("选择转储…"), group);
@@ -151,6 +154,8 @@ void ShowKernelDumpStackWindow(QWidget* parent, const ThreadStackTarget& target)
     workspace->parameters()->addWidget(threadGroup);
     workspace->parameters()->addStretch();
     auto* run = new QPushButton(QStringLiteral("展开转储栈"), workspace);
+    // 逐页引导目标：“展开转储栈”按钮。
+    run->setProperty("ks_tour_target", QStringLiteral("ks_kernel_dump_stack_run"));
     run->setToolTip(QStringLiteral("从转储恢复并验证目标线程的内核帧"));
     ks::ui::ApplyFlatButtonTheme(run, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
     workspace->actions()->addWidget(run);
@@ -222,5 +227,7 @@ void ShowKernelDumpStackWindow(QWidget* parent, const ThreadStackTarget& target)
                 run->setEnabled(true);
             });
     });
+    // 逐页首次引导：窗口没有标签页，页 id 为空；窗口显示或激活时检查一次。
+    ks::ui::InstallPageTourHost(dialog, QStringLiteral("kernel_dump_stack"), {});
     dialog->show();
 }

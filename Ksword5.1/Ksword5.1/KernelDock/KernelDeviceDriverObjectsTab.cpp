@@ -177,6 +177,8 @@ void KernelDeviceDriverObjectsTab::initializeUi()
     toolbarLayout->setSpacing(6);
 
     m_refreshButton = new QPushButton(kernelText("kernel.device_driver.toolbar.refresh", QStringLiteral("刷新")), m_toolbarWidget);
+    // 逐页引导目标：设备与驱动刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_device_driver_refresh"));
     m_refreshButton->setStyleSheet(blueButtonStyle());
     m_refreshButton->setToolTip(kernelText("kernel.device_driver.toolbar.refresh.tooltip", QStringLiteral("重新枚举 \\Device、\\Driver、\\FileSystem 等对象目录")));
     m_exportButton = new QPushButton(kernelText("kernel.device_driver.toolbar.export", QStringLiteral("导出 TSV")), m_toolbarWidget);
@@ -199,6 +201,8 @@ void KernelDeviceDriverObjectsTab::initializeUi()
     filterLayout->setSpacing(6);
 
     m_directoryFilterCombo = new QComboBox(m_filterWidget);
+    // 逐页引导目标：设备与驱动按目录筛选下拉框。
+    m_directoryFilterCombo->setProperty("ks_tour_target", QStringLiteral("ks_kernel_device_driver_directory"));
     ks::ui::StylePrimaryCombo(m_directoryFilterCombo);
     m_directoryFilterCombo->setEditable(false);
     m_directoryFilterCombo->setMinimumWidth(190);

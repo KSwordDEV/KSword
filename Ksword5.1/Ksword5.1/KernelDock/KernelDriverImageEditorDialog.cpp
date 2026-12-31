@@ -4,6 +4,7 @@
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/VisibleTableWidget.h"
 #include "../UI/AsyncOperation.h"
+#include "../UI/PageTour.h"
 
 #include "KernelDock.h"
 #include "../ArkDriverClient/ArkDriverClient.h"
@@ -237,12 +238,18 @@ void KernelDriverImageEditorDialog::initializeUi()
     m_applyButton = new QPushButton(
         kernelText("kernel.driver_image.apply", QStringLiteral("原子应用字段")),
         this);
+    // 逐页引导目标：原子应用字段按钮。
+    m_applyButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_image_apply"));
     m_hideButton = new QPushButton(
         kernelText("kernel.driver_image.hide", QStringLiteral("从加载链隐藏")),
         this);
+    // 逐页引导目标：从加载链隐藏按钮。
+    m_hideButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_image_hide"));
     m_restoreButton = new QPushButton(
         kernelText("kernel.driver_image.restore", QStringLiteral("恢复受管状态")),
         this);
+    // 逐页引导目标：恢复受管状态按钮。
+    m_restoreButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_image_restore"));
     m_abandonButton = new QPushButton(
         kernelText("kernel.driver_image.abandon", QStringLiteral("放弃恢复记录")),
         this);
@@ -327,6 +334,8 @@ void KernelDriverImageEditorDialog::initializeUi()
     setActionsEnabled(false, false);
     // 事务表和动作保留原模型，由共享详情框架整理摘要、字段与滚动边界。
     ks::ui::InstallDetailWindowFramework(this);
+    // 逐页首次引导：本对话框没有标签页，整窗作为宿主根页（页 id 为空）；Shift+F1 可重看。
+    ks::ui::InstallPageTourHost(this, QStringLiteral("driver_image_editor"), {});
 }
 
 // 身份首查不要求 DriverStart 非零，因此字段被改坏后仍可按对象名进入事务恢复路径。

@@ -15,6 +15,8 @@ void SettingsDock::initializeStartupSplashSection(QVBoxLayout* layout)
 {
     auto& language = ks::i18n::LanguageManager::instance(); // 显示文本与枚举值分开，热换语言不改变选项身份。
     auto* section = new QGroupBox(m_startupTab);
+    // 逐页引导目标：启动画面分区。
+    section->setProperty("ks_tour_target", QStringLiteral("ks_settings_startup_splash"));
     language.bindText(section, QStringLiteral("settings.startup.splash.group"), QStringLiteral("启动画面"));
     auto* content = new QVBoxLayout(section);
     auto* form = ks::settings::ui::Form(content, 220); // 左侧标签宽度与同页启动行为一致。

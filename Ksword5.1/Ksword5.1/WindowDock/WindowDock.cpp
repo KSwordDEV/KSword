@@ -73,6 +73,7 @@
 #include <QScreen>
 #include <QShowEvent>
 #include <QStringList>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QThread>
 #include <QVBoxLayout>
@@ -3479,6 +3480,8 @@ void WindowDock::initializeUi()
     headerLayout->addWidget(m_statusLabel, 1);
 
     m_refreshButton = new QPushButton(QStringLiteral("刷新数据"), m_toolBarWidget);
+    // 逐页引导目标：审计页共用的刷新数据按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_window_audit_refresh"));
     m_refreshButton->setToolTip(QStringLiteral("重新获取 Win32k、热键、消息钩子及 GPU/显示设备信息"));
     headerLayout->addWidget(m_refreshButton, 0);
     ks::ui::NormalizeToolbarControl(m_refreshButton);
@@ -3683,6 +3686,8 @@ void WindowDock::initializeUi()
         QWidget* pageHeader = makePageHeader(m_sessionPage, pageLayout, QStringLiteral("win32k GUI / Session"));
 
         QTabWidget* innerTabWidget = makeInnerTabWidget(m_sessionPage, pageHeader);
+        // 逐页引导目标：GUI/Session 页的内层分页标签栏。
+        innerTabWidget->tabBar()->setProperty("ks_tour_target", QStringLiteral("ks_window_session_tabs"));
         pageLayout->addWidget(innerTabWidget, 1);
 
         innerTabWidget->addTab(
@@ -3764,6 +3769,8 @@ void WindowDock::initializeUi()
         QWidget* pageHeader = makePageHeader(m_hotkeyHookPage, pageLayout, QStringLiteral("Hotkey / Hook"));
 
         QTabWidget* innerTabWidget = makeInnerTabWidget(m_hotkeyHookPage, pageHeader);
+        // 逐页引导目标：热键/钩子页的内层分页标签栏。
+        innerTabWidget->tabBar()->setProperty("ks_tour_target", QStringLiteral("ks_window_hotkey_tabs"));
         m_hotkeyHookInnerTabs = innerTabWidget;
         pageLayout->addWidget(innerTabWidget, 1);
 
@@ -3895,6 +3902,8 @@ void WindowDock::initializeUi()
             QVector<int>{ 0, 1 },
             QVector<int>{ 0, 1 },
             &m_clipboardTable);
+        // 逐页引导目标：剪贴板信息表。
+        m_clipboardTable->setProperty("ks_tour_target", QStringLiteral("ks_window_clipboard_table"));
         applyTransparentAuditTableBackground(m_clipboardTable);
         // 剪贴板是键值上下文，无须通用快照栏占用属性区。
         ks::ui::SetTableActionBarMode(m_clipboardTable, ks::ui::TableActionBarMode::None);
@@ -3911,6 +3920,8 @@ void WindowDock::initializeUi()
         QWidget* pageHeader = makePageHeader(m_displayPage, pageLayout, QStringLiteral("GPU / Display / Watchdog"));
 
         QTabWidget* innerTabWidget = makeInnerTabWidget(m_displayPage, pageHeader);
+        // 逐页引导目标：显示页的内层分页标签栏。
+        innerTabWidget->tabBar()->setProperty("ks_tour_target", QStringLiteral("ks_window_display_tabs"));
         pageLayout->addWidget(innerTabWidget, 1);
 
         innerTabWidget->addTab(

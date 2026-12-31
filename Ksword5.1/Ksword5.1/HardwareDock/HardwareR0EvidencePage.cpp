@@ -1131,6 +1131,8 @@ void HardwareR0EvidencePage::initializeUi()
     ks::ui::InstallSegmentedButtons(presetLayout, {groupAButton, groupBButton, groupCButton});
 
     m_refreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QStringLiteral("刷新R0证据"), this);
+    // 逐页引导目标：底层硬件检查刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_hardware_r0_refresh"));
     m_refreshButton->setToolTip(QStringLiteral("刷新内核硬件证据（只读）。"));
     m_refreshButton->setStyleSheet(buildBlueButtonStyle());
 
@@ -1148,6 +1150,8 @@ void HardwareR0EvidencePage::initializeUi()
     m_maxRowsSpin->setToolTip(QStringLiteral("限制单次查询返回的最大行数。"));
 
     m_idtVectorsSpin = new QSpinBox(this);
+    // 逐页引导目标：每处理器展开的中断向量数。
+    m_idtVectorsSpin->setProperty("ks_tour_target", QStringLiteral("ks_hardware_r0_idt_vectors"));
     m_idtVectorsSpin->setRange(0, static_cast<int>(KSWORD_ARK_DRIVER_INTEGRITY_DEFAULT_IDT_VECTORS));
     m_idtVectorsSpin->setValue(64);
     m_idtVectorsSpin->setToolTip(QStringLiteral("每 CPU 展开的 IDT 向量数；0 表示不展开 IDT 向量行。"));
@@ -1234,6 +1238,8 @@ void HardwareR0EvidencePage::initializeUi()
     detailLayout->setSpacing(8);
 
     m_detailEditor = new ks::ui::StructuredFieldView(detailPanel);
+    // 逐页引导目标：底层硬件证据详情。
+    m_detailEditor->setProperty("ks_tour_target", QStringLiteral("ks_hardware_r0_detail"));
 
     m_detailEditor->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("请选择一条 R0 CPU/MSR/IDT/GDT 证据查看详情。")));
     detailLayout->addWidget(m_detailEditor, 1);

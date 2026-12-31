@@ -110,6 +110,8 @@ void DriverDock::initializeOperateTab()
 
     // 服务名：挂载、卸载、删除、查询都按它定位服务。
     m_serviceNameEdit = new QLineEdit(identityForm);
+    // 逐页引导目标：服务名输入框。
+    m_serviceNameEdit->setProperty("ks_tour_target", QStringLiteral("ks_driver_operate_service_name"));
     m_serviceNameEdit->setPlaceholderText(
         driverText("driver.form.service_name.placeholder", QStringLiteral("例如 MyDriver")));
     identityForm->addField(
@@ -165,6 +167,8 @@ void DriverDock::initializeOperateTab()
 
     // 启动类型：选项说明随选择显示在字段下方；引导/系统启动为风险项。
     auto* startTypeCombo = new ks::ui::EnumValueCombo(startForm);
+    // 逐页引导目标：启动类型下拉框。
+    startTypeCombo->setProperty("ks_tour_target", QStringLiteral("ks_driver_operate_start_type"));
     startTypeCombo->setRawInputAllowed(false);
     startTypeCombo->setValueDisplayRadix(0);
     addServiceEnumOption(startTypeCombo, SERVICE_BOOT_START,
@@ -232,6 +236,8 @@ void DriverDock::initializeOperateTab()
         QStringLiteral(":/Icon/process_start.svg"),
         driverText("driver.form.load.tooltip", QStringLiteral("挂载（启动）驱动服务")),
         ks::ui::FlatButtonTone::Neutral);
+    // 逐页引导目标：挂载驱动按钮。
+    m_loadDriverButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_operate_load"));
     m_unloadDriverButton = createOperateActionButton(m_operatePage,
         QStringLiteral(":/Icon/process_pause.svg"),
         driverText("driver.form.unload.tooltip", QStringLiteral("卸载（停止）驱动服务")),

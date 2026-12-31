@@ -351,7 +351,11 @@ namespace ks::privilege
                 ks::ui::NormalizeToolbarRow(selectors);
                 layout->addLayout(selectors);
                 auto* toolbar = new QHBoxLayout;
-                addButton(toolbar, snapshotText(QStringLiteral("采集设为基线")), [this] { startCapture(true); });
+                // baselineButton：“采集设为基线”按钮，供逐页引导定位。
+                QPushButton* const baselineButton =
+                    addButton(toolbar, snapshotText(QStringLiteral("采集设为基线")), [this] { startCapture(true); });
+                // 逐页引导目标：采集设为基线按钮
+                baselineButton->setProperty("ks_tour_target", QStringLiteral("ks_privilege_snapshot_baseline"));
                 addButton(toolbar, snapshotText(QStringLiteral("采集当前并对比")), [this] { startCapture(false); });
                 addButton(toolbar, snapshotText(QStringLiteral("加载基线")), [this] { load(true); });
                 addButton(toolbar, snapshotText(QStringLiteral("加载当前")), [this] { load(false); });
@@ -385,6 +389,8 @@ namespace ks::privilege
                     refreshOperationStage();
                 });
                 m_table = new DifferenceTable(this);
+                // 逐页引导目标：基线差异列表
+                m_table->setProperty("ks_tour_target", QStringLiteral("ks_privilege_snapshot_table"));
                 m_model = new DifferenceModel(m_table);
                 m_table->setModel(m_model);
                 ks::i18n::LanguageManager::instance().setRuntimeTranslationManaged(m_table);
@@ -481,14 +487,19 @@ namespace ks::privilege
             }
 
         private:
+            // addButton：
+            // - 作用：创建工具行按钮，登记到 m_buttons（忙碌时统一禁用）并连接点击回调；
+            // - 传入 bar：按钮所在工具行；text：按钮文字；callback：点击时执行的回调；
+            // - 传出：新建的按钮（归本页所有），调用方可按需设置引导目标名，不需要时忽略返回值。
             template<typename Callback>
-            void addButton(QHBoxLayout* bar, const QString& text, Callback callback)
+            QPushButton* addButton(QHBoxLayout* bar, const QString& text, Callback callback)
             {
                 auto* button = new QPushButton(text, this);
                 button->setStyleSheet(KswordTheme::ThemedButtonStyle());
                 bar->addWidget(button);
                 m_buttons.push_back(button);
                 connect(button, &QPushButton::clicked, this, callback);
+                return button;
             }
 
             bool setBusy(bool busy)

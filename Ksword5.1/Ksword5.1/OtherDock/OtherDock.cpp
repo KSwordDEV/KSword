@@ -7,6 +7,7 @@
 #include "../UI/ThemeBinding.h"
 #include "../UI/AsyncOperation.h"
 #include "../UI/ResultTableHost.h"
+#include "../UI/PageTour.h" // 窗口详情对话框接入逐页首次引导。
 #include "OtherDock.h"
 
 namespace {
@@ -1989,6 +1990,8 @@ private:
 
         // ==================== 1. 基础属性 Tab（合并前四个页签） ====================
         QWidget* basicPage = new QWidget(m_tabWidget);
+        // 逐页引导页 id：基础属性。
+        basicPage->setProperty("ks_page_tour_id", QStringLiteral("basic"));
         QWidget* basicContent = ks::ui::EnablePageInnerScroll(basicPage);
         QVBoxLayout* basicLayout = new QVBoxLayout(basicContent);
         basicLayout->setContentsMargins(16, 16, 16, 16);
@@ -2030,6 +2033,8 @@ private:
 
         // 位置/状态两列沿用原成员控件，窄窗自动纵排并让字段标签换行。
         QWidget* layoutStateGroup = ks::ui::CreateDetailCard(QStringLiteral("位置与状态"), basicContent);
+        // 逐页引导目标：位置与状态卡片（置顶、透明度、位置）。
+        layoutStateGroup->setProperty("ks_tour_target", QStringLiteral("ks_window_detail_state"));
         QFormLayout* positionLayout = nullptr;
         QFormLayout* stateLayout = nullptr;
         ks::ui::AddDetailFieldColumns(layoutStateGroup, positionLayout, stateLayout);
@@ -2087,6 +2092,8 @@ private:
         // 复选框与报告各占完整宽度，避免代码编辑器工具栏挤占样式列表。
         // 样式编辑作为独立页，复选框页和结构化报告分别滚动，避免基础页再包一层滚动区。
         QWidget* stylePage = new QWidget(m_tabWidget);
+        // 逐页引导页 id：样式与外观。
+        stylePage->setProperty("ks_page_tour_id", QStringLiteral("style"));
         auto* stylePageLayout = new QVBoxLayout(stylePage);
         stylePageLayout->setContentsMargins(16, 16, 16, 16);
         QWidget* styleGroup = ks::ui::CreateDetailCard(QStringLiteral("样式与外观"), stylePage);
@@ -2100,6 +2107,8 @@ private:
         styleHintLabel->setToolTip(QStringLiteral("通过复选框直接调整 GWL_STYLE / GWL_EXSTYLE。"));
         m_styleRefreshButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), styleGroup);
         m_styleApplyButton = new QPushButton(QIcon(":/Icon/process_start.svg"), QString(), styleGroup);
+        // 逐页引导目标：样式页应用按钮。
+        m_styleApplyButton->setProperty("ks_tour_target", QStringLiteral("ks_window_detail_style_apply"));
         m_styleRefreshButton->setToolTip(QStringLiteral("刷新窗口样式位"));
         // 样式页应用按钮与右上角“应用修改”走同一个 applyChanges，提示写明两者相同。
         m_styleApplyButton->setToolTip(QStringLiteral("应用所有未生效的修改，与“应用修改”相同"));
@@ -2194,6 +2203,8 @@ private:
 
         // ==================== 2. 进程线程 Tab ====================
         QWidget* processPage = new QWidget(m_tabWidget);
+        // 逐页引导页 id：进程与线程（只读字段页，暂无引导步骤）。
+        processPage->setProperty("ks_page_tour_id", QStringLiteral("process_threads"));
         QVBoxLayout* processLayout = new QVBoxLayout(processPage);
         processLayout->setContentsMargins(8, 8, 8, 8);
         processLayout->setSpacing(6);
@@ -2251,6 +2262,8 @@ private:
 
         // ==================== 3. 类信息 Tab ====================
         QWidget* classPage = new QWidget(m_tabWidget);
+        // 逐页引导页 id：类信息（只读字段页，暂无引导步骤）。
+        classPage->setProperty("ks_page_tour_id", QStringLiteral("class"));
         QVBoxLayout* classLayout = new QVBoxLayout(classPage);
         classLayout->setContentsMargins(8, 8, 8, 8);
         classLayout->setSpacing(6);
@@ -2264,12 +2277,16 @@ private:
 
         auto* inspectionPage = ks::control_inspection::CreatePage(toHwnd(m_info.hwndValue),
             m_info.processId, m_info.threadId, m_info.processCreationTime100ns, m_tabWidget);
+        // 逐页引导页 id：控件检查（页内控件已有 ks_control_* 名称）。
+        inspectionPage->setProperty("ks_page_tour_id", QStringLiteral("inspection"));
         m_tabWidget->addTab(inspectionPage, QIcon(QStringLiteral(":/Icon/window_picker_aim.svg")), QStringLiteral("控件检查"));
         ks::i18n::LanguageManager::instance().bindTab(m_tabWidget, inspectionPage,
             QStringLiteral("window.detail.tab.control_inspection"), QStringLiteral("控件检查"));
 
         // ==================== 4. 消息钩子 Tab ====================
         QWidget* hookPage = new QWidget(m_tabWidget);
+        // 逐页引导页 id：消息钩子与消息监控。
+        hookPage->setProperty("ks_page_tour_id", QStringLiteral("message_hooks"));
         QVBoxLayout* hookLayout = new QVBoxLayout(hookPage);
         hookLayout->setContentsMargins(8, 8, 8, 8);
         hookLayout->setSpacing(6);
@@ -2285,6 +2302,8 @@ private:
         // 控制条：开始/停止/清空/自动滚动/最大行数，风格对齐其他按钮。
         QHBoxLayout* monitorControlLayout = new QHBoxLayout();
         m_messageStartButton = new QPushButton(QIcon(":/Icon/process_start.svg"), QString(), hookPage);
+        // 逐页引导目标：开始消息监控按钮。
+        m_messageStartButton->setProperty("ks_tour_target", QStringLiteral("ks_window_detail_message_start"));
         m_messageStopButton = new QPushButton(QIcon(":/Icon/process_pause.svg"), QString(), hookPage);
         m_messageClearButton = new QPushButton(QIcon(":/Icon/log_clear.svg"), QString(), hookPage);
         m_messageStartButton->setToolTip(QStringLiteral("开始消息监控"));
@@ -2432,6 +2451,8 @@ private:
 
         // ==================== 5. 高级属性 Tab ====================
         QWidget* advancedPage = new QWidget(m_tabWidget);
+        // 逐页引导页 id：高级属性（只读字段页，暂无引导步骤）。
+        advancedPage->setProperty("ks_page_tour_id", QStringLiteral("advanced"));
         QVBoxLayout* advancedLayout = new QVBoxLayout(advancedPage);
         advancedLayout->setContentsMargins(8, 8, 8, 8);
         advancedLayout->setSpacing(6);
@@ -2447,6 +2468,8 @@ private:
             m_info.processId, m_info.threadId, m_info.processCreationTime100ns};
         auto* inputPage = ks::window_input::CreateControl(inputIdentity, m_tabWidget);
         inputPage->setObjectName(QStringLiteral("ks_window_input_page"));
+        // 逐页引导页 id：窗口输入与顺序（objectName 另有查找用途，页 id 用动态属性登记）。
+        inputPage->setProperty("ks_page_tour_id", QStringLiteral("input"));
         m_tabWidget->addTab(inputPage, QIcon(QStringLiteral(":/Icon/process_hotkey.svg")), QStringLiteral("窗口输入与顺序"));
         ks::i18n::LanguageManager::instance().bindTab(m_tabWidget, inputPage,
             QStringLiteral("window.input.tab"), QStringLiteral("窗口输入与顺序"));
@@ -2461,6 +2484,8 @@ private:
         qobject_cast<QHBoxLayout*>(summaryHeader->layout())->addWidget(footer);
         m_refreshButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), this);
         m_applyButton = new QPushButton(QIcon(":/Icon/process_start.svg"), QString(), this);
+        // 逐页引导目标：应用修改按钮。
+        m_applyButton->setProperty("ks_tour_target", QStringLiteral("ks_window_detail_apply"));
         m_exportButton = new QPushButton(QIcon(":/Icon/log_export.svg"), QString(), this);
         m_closeButton = new QPushButton(QIcon(":/Icon/process_terminate.svg"), QString(), this);
         auto& language = ks::i18n::LanguageManager::instance();
@@ -2497,6 +2522,9 @@ private:
         connect(m_closeButton, &QPushButton::clicked, this, &QDialog::close);
         // 明确登记同一个共享详情框架，扩展页加入后继续使用统一表单和主题规则。
         ks::ui::InstallDetailWindowFramework(this);
+        // 逐页首次引导：切换标签页或窗口显示时检查当前页（页 id 见各页的 ks_page_tour_id 属性）；
+        // 稍后注入的 DWM 合成、层级诊断页同样在注入处登记页 id。
+        ks::ui::InstallPageTourHost(this, QStringLiteral("window_detail"), {m_tabWidget});
     }
 
     enum : unsigned { RuntimeProcess = 1, RuntimeClass = 2, RuntimeHooks = 4, RuntimeAdvanced = 8, RuntimeAll = 15 };
@@ -3892,6 +3920,8 @@ void OtherDock::initializeUi()
     m_windowListToolLayout->setSpacing(6);
 
     auto* pickerButton = new ks::ui::WindowTargetPickerButton(m_windowListToolWidget);
+    // 逐页引导目标：准星拾取窗口按钮。
+    pickerButton->setProperty("ks_tour_target", QStringLiteral("ks_window_list_picker"));
     m_windowPickerButton = pickerButton;
     m_windowPickerButton->setIcon(QIcon(":/Icon/window_picker_target.svg"));
     m_windowPickerButton->setToolTip(QStringLiteral("拖拽准星定位窗口；按住 Ctrl 松开可预览并选择该位置的窗口"));
@@ -3967,6 +3997,8 @@ void OtherDock::initializeUi()
     m_windowListPageLayout->addWidget(m_mainSplitter, 1);
 
     m_windowTree = new QTreeView(m_mainSplitter);
+    // 逐页引导目标：窗口树。
+    m_windowTree->setProperty("ks_tour_target", QStringLiteral("ks_window_list_tree"));
     m_windowModel = new ks::windowlist::SnapshotModel(m_windowTree);
     m_windowTree->setProperty("ks_i18n_preserve_model_data", true);
     m_windowTree->setModel(m_windowModel);
@@ -3998,6 +4030,8 @@ void OtherDock::initializeUi()
     ks::window::configureWindowListColumnSizing(m_windowTree);
 
     m_previewWidget = new QWidget(m_mainSplitter);
+    // 逐页引导目标：右侧窗口预览区。
+    m_previewWidget->setProperty("ks_tour_target", QStringLiteral("ks_window_list_preview"));
     // 搜索工具栏在窄列内换行；最小列宽不再依赖初始隐藏的缩略图。
     m_previewWidget->setMinimumWidth(280);
     m_previewLayout = new QVBoxLayout(m_previewWidget);
@@ -4051,11 +4085,15 @@ void OtherDock::initializeUi()
         m_desktopRefreshButton->setFixedWidth(32);
 
         m_desktopSwitchButton = new QPushButton(QIcon(":/Icon/desktop_switch.svg"), QString(), m_desktopPage);
+        // 逐页引导目标：切换桌面按钮。
+        m_desktopSwitchButton->setProperty("ks_tour_target", QStringLiteral("ks_window_desktop_switch"));
         m_desktopSwitchButton->setToolTip(QStringLiteral("切换到选中桌面（SwitchDesktop）"));
         m_desktopSwitchButton->setStyleSheet(blueButtonStyle());
         m_desktopSwitchButton->setFixedWidth(32);
 
         m_desktopCreateButton = new QPushButton(QIcon(":/Icon/desktop_create.svg"), QString(), m_desktopPage);
+        // 逐页引导目标：新建桌面按钮。
+        m_desktopCreateButton->setProperty("ks_tour_target", QStringLiteral("ks_window_desktop_create"));
         m_desktopCreateButton->setToolTip(QStringLiteral("新建桌面：在弹出窗口中设置名称、权限、安全描述符和私有访问参数"));
         m_desktopCreateButton->setStyleSheet(blueButtonStyle());
         m_desktopCreateButton->setFixedWidth(32);
@@ -4073,6 +4111,8 @@ void OtherDock::initializeUi()
         m_desktopPageLayout->addLayout(m_desktopToolLayout, 0);
 
         m_desktopTable = new ks::ui::TableActionTableView(m_desktopPage);
+        // 逐页引导目标：桌面列表。
+        m_desktopTable->setProperty("ks_tour_target", QStringLiteral("ks_window_desktop_table"));
         initializeDesktopTableModel();
         m_desktopTable->installEventFilter(this);
         m_desktopStatusLabel->setToolTip(m_desktopStatusLabel->text());

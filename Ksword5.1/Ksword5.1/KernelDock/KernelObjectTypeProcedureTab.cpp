@@ -111,6 +111,8 @@ void KernelObjectTypeProcedureTab::initializeUi()
     m_refreshButton = new QPushButton(
         kernelText("kernel.object_type_proc.refresh", QStringLiteral("刷新方法指针")),
         this);
+    // 逐页引导目标：方法指针刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_object_procedure_refresh"));
     m_refreshButton->setStyleSheet(buttonStyle());
     m_filterEdit = new QLineEdit(this);
     ks::ui::StyleSearchField(m_filterEdit);

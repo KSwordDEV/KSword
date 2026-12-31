@@ -9,6 +9,7 @@
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/UI_All.h"
 #include "../UI/DetailDialogChrome.h"
+#include "../UI/PageTour.h" // 逐页首次引导：消息 Hook 窗口登记引导宿主。
 #include "../theme.h"
 
 #include <QAbstractItemView>
@@ -286,6 +287,8 @@ ProcessMessageHookWindow::ProcessMessageHookWindow(
     setAttribute(Qt::WA_DeleteOnClose, true);
     initializeUi();
     initializeConnections();
+    // 逐页首次引导：窗口没有标签页，页 id 为空；窗口显示或激活时检查一次。
+    ks::ui::InstallPageTourHost(this, QStringLiteral("process_message_hook"), {});
     requestRefresh();
 }
 
@@ -317,10 +320,14 @@ void ProcessMessageHookWindow::initializeUi()
         QIcon(QStringLiteral(":/Icon/process_refresh.svg")),
         hookWindowText(QStringLiteral("刷新")),
         this);
+    // 逐页引导目标：消息 Hook 窗口刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_process_message_hook_refresh"));
     m_refreshButton->setStyleSheet(ks::ui::BuildFlatButtonStyle() + QStringLiteral("QPushButton,QToolButton{border-radius:3px;padding:4px 10px;font-weight:600;}"));
 
     auto* scopeLabel = new QLabel(hookWindowText(QStringLiteral("范围：")), this);
     m_scopeCombo = new QComboBox(this);
+    // 逐页引导目标：消息 Hook 查询范围下拉框。
+    m_scopeCombo->setProperty("ks_tour_target", QStringLiteral("ks_process_message_hook_scope"));
     m_scopeCombo->addItem(
         queryScopeText(QueryScope::TargetThreads),
         static_cast<int>(QueryScope::TargetThreads));

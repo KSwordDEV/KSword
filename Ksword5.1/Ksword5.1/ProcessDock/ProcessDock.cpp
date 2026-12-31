@@ -27,6 +27,7 @@
 #include "../UI/ParameterWorkspace.h"
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/FlowLayout.h"
+#include "../UI/PageTour.h" // 逐页首次引导：进程列表设置窗口登记引导宿主。
 #include <QEvent>
 #include <QDynamicPropertyChangeEvent>
 #include "../UI/TableInteractionSupport.h"
@@ -5490,6 +5491,8 @@ void ProcessDock::initializeTopControls()
     m_refreshLabel = new QLabel("列表刷新:", m_processSettingsDialog);
     languageManager.bindText(m_refreshLabel, QStringLiteral("process.label.refresh_interval"), QStringLiteral("列表刷新:"));
     m_tableRefreshIntervalSpin = new QDoubleSpinBox(m_processSettingsDialog);
+    // 逐页引导目标：进程列表设置窗口里的列表刷新间隔。
+    m_tableRefreshIntervalSpin->setProperty("ks_tour_target", QStringLiteral("ks_process_list_refresh_interval"));
     m_tableRefreshIntervalSpin->setDecimals(1);
     // 范围直接取自定时器实际使用的上下限常量，避免控件和 clamp 逻辑各说一套。
     m_tableRefreshIntervalSpin->setRange(
@@ -5532,6 +5535,8 @@ void ProcessDock::initializeTopControls()
     // - 直接基于当前缓存做本地过滤，不额外触发系统查询；
     // - 切到“进程列表”页后会自动聚焦，支持直接键入搜索词。
     m_processSearchLineEdit = new QLineEdit(this);
+    // 逐页引导目标：进程列表搜索框。
+    m_processSearchLineEdit->setProperty("ks_tour_target", QStringLiteral("ks_process_list_search"));
     m_processSearchLineEdit->setClearButtonEnabled(true);
     m_processSearchLineEdit->setPlaceholderText("搜索 PID / 名称 / 路径 / 命令行 / 用户");
     m_processSearchLineEdit->setToolTip("切到进程列表页后可直接输入搜索词");
@@ -5633,6 +5638,9 @@ void ProcessDock::initializeTopControls()
     m_processSettingsLayout->addWidget(settingsFooter);
     connect(settingsClose, &QPushButton::clicked, m_processSettingsDialog, &QDialog::close);
     m_processSettingsDialog->resize(620, 480);
+
+    // 逐页首次引导：设置窗口没有标签页，页 id 为空；窗口首次显示或激活时检查一次。
+    ks::ui::InstallPageTourHost(m_processSettingsDialog, QStringLiteral("process_list_settings"), {});
 
     // “选择列”入口：
     // - 列集合已经对齐任务管理器“详细信息”页，仅靠表头右键逐列勾选不便于批量增减；

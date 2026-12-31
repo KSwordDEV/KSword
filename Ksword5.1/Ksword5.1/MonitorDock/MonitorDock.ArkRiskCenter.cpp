@@ -2107,6 +2107,8 @@ void MonitorDock::initializeArkRiskCenterTab()
     toolbarLayout->addLayout(filterRow);
 
     m_arkRiskRefreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QStringLiteral("刷新风险"), m_arkRiskCenterPage);
+    // 逐页引导目标：刷新风险按钮
+    m_arkRiskRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_ark_risk_refresh"));
     m_arkRiskRefreshButton->setToolTip(QStringLiteral("只读聚合 Memory / Process / Driver / Callback / Hook / Mutation 发现"));
     m_arkRiskFilterEdit = new QLineEdit(m_arkRiskCenterPage);
     ks::ui::StyleSearchField(m_arkRiskFilterEdit);
@@ -2137,6 +2139,8 @@ void MonitorDock::initializeArkRiskCenterTab()
     pageLayout->addWidget(splitter, 1);
 
     m_arkRiskTable = new ks::ui::TableActionTableView(splitter);
+    // 逐页引导目标：风险列表
+    m_arkRiskTable->setProperty("ks_tour_target", QStringLiteral("ks_ark_risk_table"));
     m_arkRiskDispatcher = std::make_shared<ks::ui::AsyncUiDispatcher>(this);
     m_arkRiskTable->setModel(new ArkRiskSnapshotModel(m_arkRiskTable, [this]() { rebuildArkRiskCenterTable(); }));
     // 判定列：着色文字（高危红、可疑橙），不画胶囊；整行淡底色由模型的 BackgroundRole 提供。

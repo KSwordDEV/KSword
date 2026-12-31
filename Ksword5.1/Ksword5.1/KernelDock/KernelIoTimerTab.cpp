@@ -170,8 +170,12 @@ void KernelIoTimerTab::initializeUi()
     toolbarLayout->setSpacing(6);
 
     m_refreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QString(), this);
+    // 逐页引导目标：IoTimer 刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_io_timer_refresh"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshButton);
     m_startButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_resume.svg")), QString(), this);
+    // 逐页引导目标：IoTimer 启动按钮。
+    m_startButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_io_timer_start"));
     m_startButton->setMinimumHeight(30);
     m_stopButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_suspend.svg")), QString(), this);
     m_stopButton->setMinimumHeight(30);

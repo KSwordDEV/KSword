@@ -909,10 +909,14 @@ void SystemMemoryAuditPage::initializeUi()
     // 刷新按钮：整机内存快照的手动采集入口，沿用全局刷新图标别名。
     m_refreshButton = new QPushButton(
         QIcon(QStringLiteral(":/Icon/process_refresh.svg")), localized("Refresh snapshot"), this);
+    // 逐页引导目标：系统内存审计页头的刷新快照按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_audit_refresh"));
     m_refreshButton->setToolTip(localized("Re-collect the whole-machine physical memory snapshot."));
     // 深度扫描按钮：逐进程遍历工作集属于耗时采集类操作，用 log_track 图标。
     m_userResidencyScanButton = new QPushButton(
         QIcon(QStringLiteral(":/Icon/log_track.svg")), localized("Deep scan user-mode residency"), this);
+    // 逐页引导目标：系统内存审计页头的深度扫描用户态驻留按钮。
+    m_userResidencyScanButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_audit_residency_scan"));
     m_userResidencyScanButton->setToolTip(
         localized("Walk every accessible process working set and attribute resident pages to their backing."));
     m_autoRefreshCheck = new QCheckBox(localized("Auto refresh"), this);
@@ -922,6 +926,8 @@ void SystemMemoryAuditPage::initializeUi()
     m_intervalSpin->setValue(2);
     m_intervalSpin->setSuffix(localized(" s"));
     m_filterEdit = new QLineEdit(this);
+    // 逐页引导目标：系统内存审计页头的过滤框。
+    m_filterEdit->setProperty("ks_tour_target", QStringLiteral("ks_memory_audit_filter"));
     // 内存归属结果树的现有本地过滤，不影响深度扫描或数值输入。
     ks::ui::StyleSearchField(m_filterEdit);
     m_filterEdit->setClearButtonEnabled(true);
@@ -929,6 +935,8 @@ void SystemMemoryAuditPage::initializeUi()
     controls->addWidget(m_refreshButton);
     controls->addWidget(m_userResidencyScanButton);
     m_pfnScanButton = new QPushButton(localized("PFN deep attribution"), this);
+    // 逐页引导目标：系统内存审计页头的 PFN 深度归因按钮。
+    m_pfnScanButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_audit_pfn_scan"));
     controls->addWidget(m_pfnScanButton);
     m_metricAreaButton = new QPushButton(ks::i18n::sourceText(QStringLiteral("矩形面积视图")), this);
     m_metricAreaButton->setObjectName(QStringLiteral("memory_audit_metric_area"));
@@ -1044,6 +1052,8 @@ void SystemMemoryAuditPage::initializeUi()
     ks::ui::NormalizeToolbarRow(overviewControls);
     overviewLayout->addLayout(overviewControls);
     m_snapshotChart = new MemoryAttributionChart(overviewPage);
+    // 逐页引导目标：“物理分布”页的分布图。
+    m_snapshotChart->setProperty("ks_tour_target", QStringLiteral("ks_memory_audit_distribution_chart"));
     m_snapshotChart->selected = [this](int use) {
         const bool pfn = usePfnOverview();
         m_detailTabs->setCurrentWidget(m_pfnPage);
@@ -1052,6 +1062,8 @@ void SystemMemoryAuditPage::initializeUi()
     };
     overviewLayout->addWidget(m_snapshotChart);
     m_overviewTree = new QTreeWidget(overviewPage);
+    // 逐页引导目标：“物理分布”页的来源明细树。
+    m_overviewTree->setProperty("ks_tour_target", QStringLiteral("ks_memory_audit_distribution_tree"));
     m_overviewTree->setColumnCount(6);
     m_overviewTree->setHeaderLabels(QStringList{
         localized("Memory source"), localized("Bytes"), localized("RAM %"),
@@ -1069,6 +1081,8 @@ void SystemMemoryAuditPage::initializeUi()
     userResidencyLayout->setContentsMargins(0, 0, 0, 0);
     // 四张表统一改用 VisibleTableWidget：它在表头上方预留全局操作条，并支持冻结行列。
     m_userResidencyTable = new AuditTableView(userResidencyPage);
+    // 逐页引导目标：“用户态驻留”页的驻留表。
+    m_userResidencyTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_audit_user_residency_table"));
     // 驻留、进程与内核池均为重复采集的主证据，保留可比较的快照栏。
     ks::ui::SetTableActionBarMode(m_userResidencyTable, ks::ui::TableActionBarMode::Full);
     configureTable(m_userResidencyTable, QStringList{
@@ -1088,6 +1102,8 @@ void SystemMemoryAuditPage::initializeUi()
     QVBoxLayout* const processLayout = new QVBoxLayout(processPage);
     processLayout->setContentsMargins(0, 0, 0, 0);
     m_processTable = new AuditTableView(processPage);
+    // 逐页引导目标：“内核进程快照”页的进程表。
+    m_processTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_audit_process_table"));
     ks::ui::SetTableActionBarMode(m_processTable, ks::ui::TableActionBarMode::Full);
     configureTable(m_processTable, QStringList{
         localized("Process"), localized("PID"), localized("Session"),
@@ -1106,6 +1122,8 @@ void SystemMemoryAuditPage::initializeUi()
     QVBoxLayout* const poolLayout = new QVBoxLayout(poolPage);
     poolLayout->setContentsMargins(0, 0, 0, 0);
     m_poolTagTable = new AuditTableView(poolPage);
+    // 逐页引导目标：“Pool 标签”页的标签表。
+    m_poolTagTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_audit_pool_tag_table"));
     ks::ui::SetTableActionBarMode(m_poolTagTable, ks::ui::TableActionBarMode::Full);
     configureTable(m_poolTagTable, QStringList{
         localized("Tag"), localized("Paged bytes"), localized("Nonpaged bytes"),
@@ -1123,6 +1141,8 @@ void SystemMemoryAuditPage::initializeUi()
     QVBoxLayout* const bigPoolLayout = new QVBoxLayout(bigPoolPage);
     bigPoolLayout->setContentsMargins(0, 0, 0, 0);
     m_bigPoolTable = new AuditTableView(bigPoolPage);
+    // 逐页引导目标：“Big Pool 分配”页的分配表。
+    m_bigPoolTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_audit_big_pool_table"));
     ks::ui::SetTableActionBarMode(m_bigPoolTable, ks::ui::TableActionBarMode::Full);
     configureTable(m_bigPoolTable, QStringList{
         localized("Tag"), localized("Virtual address"), localized("Size"),

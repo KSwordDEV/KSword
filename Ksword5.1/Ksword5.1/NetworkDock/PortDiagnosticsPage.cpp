@@ -102,6 +102,8 @@ PortDiagnosticsPage::PortDiagnosticsPage(QWidget* parent) : QWidget(parent)
     auto* targetForm = new ks::ui::ParameterForm(targetGroup); // targetForm：端口与协议的字段行容器。
     targetLayout->addWidget(targetForm);
     m_port = new QSpinBox(targetForm);
+    // 逐页引导目标：本地端口输入框
+    m_port->setProperty("ks_tour_target", QStringLiteral("ks_network_port_number"));
     m_port->setRange(1, 65535);
     m_port->setValue(8080);
     m_port->setMinimumWidth(110);
@@ -113,7 +115,11 @@ PortDiagnosticsPage::PortDiagnosticsPage(QWidget* parent) : QWidget(parent)
     targetForm->addField(portText("协议"), m_protocol, portText("要检查的协议；IPv4 与 IPv6 都会检查"));
     m_diagnose = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), portText("诊断"), this);
     m_diagnose->setToolTip(portText("查询占用进程并检测 IPv4/IPv6 的独占绑定能力"));
+    // 逐页引导目标：诊断按钮
+    m_diagnose->setProperty("ks_tour_target", QStringLiteral("ks_network_port_diagnose"));
     m_release = new QPushButton(portText("解除占用"), this);
+    // 逐页引导目标：解除占用按钮
+    m_release->setProperty("ks_tour_target", QStringLiteral("ks_network_port_release"));
     m_release->setToolTip(portText("结束所选占用进程，影响该进程的全部任务与连接"));
     m_disconnect = new QPushButton(portText("断开 TCP"), this);
     m_disconnect->setToolTip(portText("仅断开所选 IPv4 活动 TCP 连接，不会关闭监听端口"));

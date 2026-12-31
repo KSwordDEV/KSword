@@ -260,6 +260,8 @@ void ScannerDock::buildUi()
     m_pathEdit->setClearButtonEnabled(true);
     m_browseButton = new QPushButton(this);
     m_scanButton = new QPushButton(this);
+    // 逐页引导目标：扫描按钮
+    m_scanButton->setProperty("ks_tour_target", QStringLiteral("ks_scanner_scan"));
     m_browseButton->setIcon(style()->standardIcon(QStyle::SP_DialogOpenButton));
     m_scanButton->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
     pathLayout->addWidget(m_pathLabel);
@@ -346,9 +348,13 @@ void ScannerDock::buildUi()
     editForm->setRowWrapPolicy(QFormLayout::WrapAllRows);
     m_offsetLabel = new QLabel(m_editorPage);
     m_offsetEdit = new QLineEdit(m_editorPage);
+    // 逐页引导目标：文件偏移输入框
+    m_offsetEdit->setProperty("ks_tour_target", QStringLiteral("ks_scanner_offset"));
     m_offsetEdit->setPlaceholderText(QStringLiteral("0x00000000"));
     m_replacementLabel = new QLabel(m_editorPage);
     m_replacementEdit = new QLineEdit(m_editorPage);
+    // 逐页引导目标：替换字节输入框
+    m_replacementEdit->setProperty("ks_tour_target", QStringLiteral("ks_scanner_replacement"));
     m_replacementEdit->setPlaceholderText(QStringLiteral("90 90 90 90"));
 
     // offsetRow：偏移框占满剩余宽度，右侧紧跟“填入分析页当前偏移”图标按钮。
@@ -384,6 +390,8 @@ void ScannerDock::buildUi()
     auto* applyLayout = new QHBoxLayout();
     applyLayout->addStretch(1);
     m_applyPatchButton = new QPushButton(m_editorPage);
+    // 逐页引导目标：核对并应用按钮
+    m_applyPatchButton->setProperty("ks_tour_target", QStringLiteral("ks_scanner_apply"));
     m_applyPatchButton->setIcon(style()->standardIcon(QStyle::SP_DialogApplyButton));
     applyLayout->addWidget(m_applyPatchButton);
     ks::ui::NormalizeToolbarRow(applyLayout);

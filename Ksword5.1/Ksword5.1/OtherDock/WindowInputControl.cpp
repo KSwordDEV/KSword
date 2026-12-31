@@ -260,6 +260,8 @@ namespace ks::window_input
                 auto* input = new QVBoxLayout(group);
                 Label(group, "选择输入模式并应用。恢复只撤销本次 KSword 保存的修改，不会重置目标窗口的其他样式。", input);
                 modes_ = new QComboBox(group);
+                // 逐页引导目标：输入模式下拉框。
+                modes_->setProperty("ks_tour_target", QStringLiteral("ks_window_input_mode"));
                 const char* names[] = {"不可点击（同时禁用键盘输入）", "鼠标穿透（点击落到下层窗口）", "被盖住仍可点击（原 Band 内）",
                     "跨 UIAccess：移到最前", "跨 UIAccess：移到层内最后", "跨 UIAccess：被盖住仍可点击"};
                 for (int i = 0; i < 6; ++i)
@@ -274,6 +276,8 @@ namespace ks::window_input
                 Label(group, "设置在关闭本页后继续保留。退出 KSword 前请恢复；本页也可恢复全部输入设置。", input);
                 auto* actions = new ks::ui::FlowLayout(nullptr, 0, 8, 8);
                 apply_ = new QPushButton(group);
+                // 逐页引导目标：应用输入设置按钮。
+                apply_->setProperty("ks_tour_target", QStringLiteral("ks_window_input_apply"));
                 restore_ = new QPushButton(group);
                 query_ = new QPushButton(group);
                 Bind(apply_, "应用输入设置");

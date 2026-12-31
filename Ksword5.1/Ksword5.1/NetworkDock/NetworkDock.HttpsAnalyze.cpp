@@ -10,6 +10,7 @@
 #include "../UI/DetailPresentation.h"
 #include "../UI/StructuredFieldView.h"
 #include "../UI/CodeTextEdit.h"
+#include "../UI/PageTour.h"
 #include "../UI/UI_All.h"
 #include "../UI/VisibleTableWidget.h"
 #include "HttpsProxyService.h"
@@ -139,9 +140,16 @@ namespace
             QTabWidget* tabWidget = new QTabWidget(this);
             auto* metadataSource = new ks::ui::StructuredFieldView(tabWidget);
             metadataSource->setDocument(metadata);
-            tabWidget->addTab(ks::ui::CreateDetailFieldProjection(metadataSource, tabWidget), QStringLiteral("常规信息"));
+            // generalPage：常规信息页（字段卡片），同时作为逐页引导的页面与目标。
+            QWidget* generalPage = ks::ui::CreateDetailFieldProjection(metadataSource, tabWidget);
+            // 逐页引导目标：常规信息字段区；页 id 为 general。
+            generalPage->setProperty("ks_tour_target", QStringLiteral("ks_https_detail_fields"));
+            generalPage->setProperty("ks_page_tour_id", QStringLiteral("general"));
+            tabWidget->addTab(generalPage, QStringLiteral("常规信息"));
 
             QWidget* hexPage = new QWidget(tabWidget);
+            // 逐页引导页 id：十六进制页。
+            hexPage->setProperty("ks_page_tour_id", QStringLiteral("hex"));
             QVBoxLayout* hexLayout = new QVBoxLayout(hexPage);
             hexLayout->setContentsMargins(16, 16, 16, 16);
             hexLayout->setSpacing(4);
@@ -152,6 +160,8 @@ namespace
             hexLayout->addWidget(hintLabel);
 
             ks::ui::HexView* hexEditorWidget = new ks::ui::HexView(hexPage);
+            // 逐页引导目标：原始字节十六进制视图
+            hexEditorWidget->setProperty("ks_tour_target", QStringLiteral("ks_https_detail_hex"));
             hexEditorWidget->setEditable(false);
             hexEditorWidget->setBytesPerRow(16);
             if (!parsedEntry.rawBytes.isEmpty())
@@ -166,11 +176,15 @@ namespace
             tabWidget->addTab(hexPage, QStringLiteral("十六进制"));
 
             QWidget* textPage = new QWidget(tabWidget);
+            // 逐页引导页 id：文本页。
+            textPage->setProperty("ks_page_tour_id", QStringLiteral("text"));
             QVBoxLayout* textLayout = new QVBoxLayout(textPage);
             textLayout->setContentsMargins(16, 16, 16, 16);
             textLayout->setSpacing(4);
 
             QPlainTextEdit* textEditor = new CodeTextEdit(textPage);
+            // 逐页引导目标：文本内容编辑器
+            textEditor->setProperty("ks_tour_target", QStringLiteral("ks_https_detail_text"));
             static_cast<CodeTextEdit*>(textEditor)->setSyntaxLanguage(CodeTextEdit::SyntaxLanguage::PlainText);
             textEditor->setReadOnly(true);
             textEditor->setLineWrapMode(QPlainTextEdit::WidgetWidth);
@@ -182,6 +196,8 @@ namespace
             rootLayout->addWidget(ks::ui::CreateDetailTabShell(tabWidget, this), 1);
             ks::ui::InstallDetailWindowFramework(this);
             ks::ui::ApplyDetailDialogChrome(this);
+            // 逐页首次引导：宿主键 https_detail，按当前页签的 ks_page_tour_id 选择该页引导。
+            ks::ui::InstallPageTourHost(this, QStringLiteral("https_detail"), {tabWidget});
         }
     };
 
@@ -559,6 +575,8 @@ void NetworkDock::initializeHttpsAnalyzeTab()
     m_httpsListenPortSpin->setToolTip(QStringLiteral("HTTPS代理监听端口。"));
 
     m_httpsStartProxyButton = new QPushButton(QStringLiteral("启动代理"), m_httpsAnalyzePage);
+    // 逐页引导目标：启动代理按钮
+    m_httpsStartProxyButton->setProperty("ks_tour_target", QStringLiteral("ks_network_https_start_proxy"));
     // 页面明确选择动作语义；颜色变化不改变确认或执行路径。
     ks::ui::ApplyFlatButtonTheme(m_httpsStartProxyButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -574,6 +592,8 @@ void NetworkDock::initializeHttpsAnalyzeTab()
     m_httpsStopProxyButton->setToolTip(QStringLiteral("停止本地 HTTPS 解析代理。"));
 
     m_httpsTrustCertButton = new QPushButton(QStringLiteral("信任证书"), m_httpsAnalyzePage);
+    // 逐页引导目标：信任证书按钮
+    m_httpsTrustCertButton->setProperty("ks_tour_target", QStringLiteral("ks_network_https_trust_cert"));
     // 页面明确选择动作语义；颜色变化不改变确认或执行路径。
     ks::ui::ApplyFlatButtonTheme(m_httpsTrustCertButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -581,6 +601,8 @@ void NetworkDock::initializeHttpsAnalyzeTab()
     m_httpsTrustCertButton->setToolTip(QStringLiteral("一键生成并信任 HTTPS 代理根证书。"));
 
     m_httpsApplyProxyButton = new QPushButton(QStringLiteral("应用系统代理"), m_httpsAnalyzePage);
+    // 逐页引导目标：应用系统代理按钮
+    m_httpsApplyProxyButton->setProperty("ks_tour_target", QStringLiteral("ks_network_https_apply_proxy"));
     // 页面明确选择动作语义；颜色变化不改变确认或执行路径。
     ks::ui::ApplyFlatButtonTheme(m_httpsApplyProxyButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);

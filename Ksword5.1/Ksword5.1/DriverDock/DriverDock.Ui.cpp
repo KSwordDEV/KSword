@@ -617,6 +617,8 @@ void DriverDock::initializeServiceTab()
     m_overviewToolLayout->setSpacing(6);
 
     m_refreshServiceButton = new QPushButton(m_servicePage);
+    // 逐页引导目标：驱动服务刷新按钮。
+    m_refreshServiceButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_service_refresh"));
     m_refreshServiceButton->setIcon(QIcon(":/Icon/process_refresh.svg"));
     m_refreshServiceButton->setToolTip(driverText(
         "driver.toolbar.refresh_services.tooltip", QStringLiteral("刷新驱动服务列表")));
@@ -626,6 +628,8 @@ void DriverDock::initializeServiceTab()
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
 
     m_serviceFilterEdit = new QLineEdit(m_servicePage);
+    // 逐页引导目标：驱动服务搜索框。
+    m_serviceFilterEdit->setProperty("ks_tour_target", QStringLiteral("ks_driver_service_filter"));
     ks::ui::StyleSearchField(m_serviceFilterEdit);
     m_serviceFilterEdit->setPlaceholderText(driverText(
         "driver.service.filter.placeholder", QStringLiteral("搜索驱动服务")));
@@ -642,6 +646,8 @@ void DriverDock::initializeServiceTab()
     m_serviceLayout->addLayout(m_overviewToolLayout);
 
     m_serviceTable = new ks::ui::VisibleTableWidget(m_servicePage);
+    // 逐页引导目标：驱动服务列表。
+    m_serviceTable->setProperty("ks_tour_target", QStringLiteral("ks_driver_service_table"));
     ks::ui::SetTableRowFilterBusinessOwnership(m_serviceTable,
         ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
     // 驱动服务清单的安装、卸载和状态变化需要跨次对比。
@@ -682,6 +688,8 @@ void DriverDock::initializeKernelModuleTab()
     ks::ui::ApplyFlatButtonTheme(m_refreshModuleButton,
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
     m_refreshModuleEvidenceButton = new QPushButton(m_kernelModulePage);
+    // 逐页引导目标：内核模块证据校验按钮。
+    m_refreshModuleEvidenceButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_module_evidence"));
     m_refreshModuleEvidenceButton->setIcon(QIcon(":/Icon/process_refresh.svg"));
     m_refreshModuleEvidenceButton->setToolTip(driverText(
         "driver.toolbar.refresh_module_evidence.tooltip", QStringLiteral("刷新内核模块证据")));
@@ -724,6 +732,8 @@ void DriverDock::initializeKernelModuleTab()
     moduleSplitter->addWidget(m_moduleTable);
 
     m_moduleEvidenceDetailEditor = new ks::ui::StructuredFieldView(moduleSplitter);
+    // 逐页引导目标：内核模块证据详情。
+    m_moduleEvidenceDetailEditor->setProperty("ks_tour_target", QStringLiteral("ks_driver_module_detail"));
 
     m_moduleEvidenceDetailEditor->setDocument(ks::ui::FieldDocument{}.note(driverText(
         "driver.overview.evidence.detail.initial", QStringLiteral("请选择一条已加载模块，或点击证据刷新按钮。"))));
@@ -754,6 +764,8 @@ void DriverDock::initializeDebugOutputTab()
     m_debugToolLayout->setSpacing(6);
 
     m_startCaptureButton = new QPushButton(m_debugOutputPage);
+    // 逐页引导目标：开始捕获调试输出按钮。
+    m_startCaptureButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_debug_start"));
     m_startCaptureButton->setIcon(QIcon(":/Icon/process_start.svg"));
     // 捕获来源与筛选口径并入启动按钮，页首不再常驻一行说明。
     m_startCaptureButton->setToolTip(
@@ -839,6 +851,8 @@ void DriverDock::initializeObjectInfoTab()
     queryLayout->setSpacing(6);
 
     m_objectDriverNameEdit = new QLineEdit(m_objectInfoPage);
+    // 逐页引导目标：DriverObject 名称输入框。
+    m_objectDriverNameEdit->setProperty("ks_tour_target", QStringLiteral("ks_driver_object_name"));
     ks::ui::StyleStandaloneInput(m_objectDriverNameEdit);
     m_objectDriverNameEdit->setPlaceholderText(
         driverText("driver.object.driver_name.placeholder", QStringLiteral("\\Driver\\Null 或 Null")));
@@ -860,6 +874,8 @@ void DriverDock::initializeObjectInfoTab()
             QStringLiteral("按最近选中的驱动服务或内核模块填入 DriverObject 名称")));
 
     m_queryObjectInfoButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_objectInfoPage);
+    // 逐页引导目标：对象信息查询按钮。
+    m_queryObjectInfoButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_object_query"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_queryObjectInfoButton);
     ks::ui::ApplyFlatButtonTheme(m_queryObjectInfoButton,
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
@@ -933,6 +949,8 @@ void DriverDock::initializeObjectInfoTab()
     driverObjectLayout->addWidget(m_driverObjectPageSummaryEdit);
 
     m_driverObjectEvidenceTable = new ks::ui::VisibleTableWidget(m_driverObjectPage);
+    // 逐页引导目标：DriverObject 证据表。
+    m_driverObjectEvidenceTable->setProperty("ks_tour_target", QStringLiteral("ks_driver_object_evidence_table"));
     // 当前 DriverObject 的两列属性映射不需要额外快照栏。
     ks::ui::SetTableActionBarMode(m_driverObjectEvidenceTable, ks::ui::TableActionBarMode::None);
     m_driverObjectEvidenceTable->setColumnCount(2);
@@ -954,6 +972,8 @@ void DriverDock::initializeObjectInfoTab()
         m_deviceObjectPage));
 
     m_deviceObjectTable = new ks::ui::VisibleTableWidget(m_deviceObjectPage);
+    // 逐页引导目标：DeviceObject 设备链表。
+    m_deviceObjectTable->setProperty("ks_tour_target", QStringLiteral("ks_driver_device_table"));
     // 单个驱动的设备链子表保留复制导出，收拢重复快照操作。
     ks::ui::SetTableActionBarMode(m_deviceObjectTable, ks::ui::TableActionBarMode::Compact);
     m_deviceObjectTable->setColumnCount(10);
@@ -976,6 +996,8 @@ void DriverDock::initializeObjectInfoTab()
     m_driverExtensionStatusLabel->setWordWrap(true);
     driverExtensionLayout->addWidget(m_driverExtensionStatusLabel);
     m_driverExtensionEvidenceTable = new ks::ui::VisibleTableWidget(m_driverExtensionPage);
+    // 逐页引导目标：DriverExtension 证据表。
+    m_driverExtensionEvidenceTable->setProperty("ks_tour_target", QStringLiteral("ks_driver_extension_table"));
     // 扩展字段是当前对象查询的简要证据，避免小表被工具条挤占。
     ks::ui::SetTableActionBarMode(m_driverExtensionEvidenceTable, ks::ui::TableActionBarMode::None);
     m_driverExtensionEvidenceTable->setColumnCount(6);
@@ -996,6 +1018,8 @@ void DriverDock::initializeObjectInfoTab()
         m_majorFunctionPage));
 
     m_majorFunctionTable = new ks::ui::VisibleTableWidget(m_majorFunctionPage);
+    // 逐页引导目标：MajorFunction 派遣表。
+    m_majorFunctionTable->setProperty("ks_tour_target", QStringLiteral("ks_driver_major_table"));
     // 派遣入口指针变化是核心诊断目标，保留完整对比能力。
     ks::ui::SetTableActionBarMode(m_majorFunctionTable, ks::ui::TableActionBarMode::Full);
     m_majorFunctionTable->setColumnCount(5);
@@ -1157,6 +1181,8 @@ void DriverDock::initializeObjectInfoTab()
     m_fastIoStatusLabel->setWordWrap(true);
     fastIoLayout->addWidget(m_fastIoStatusLabel);
     m_fastIoEvidenceTable = new ks::ui::VisibleTableWidget(m_fastIoPage);
+    // 逐页引导目标：FastIo 回调表。
+    m_fastIoEvidenceTable->setProperty("ks_tour_target", QStringLiteral("ks_driver_fastio_table"));
     // FastIo 回调地址与归属需要跨次快照比较。
     ks::ui::SetTableActionBarMode(m_fastIoEvidenceTable, ks::ui::TableActionBarMode::Full);
     m_fastIoEvidenceTable->setColumnCount(6);
@@ -1300,6 +1326,8 @@ void DriverDock::initializeModuleCrossViewTab()
 
     // 本页自己的对比目标：名称与基址至少填一项，刷新只读这两个输入框，与完整性页输入框互不覆盖。
     m_moduleCrossViewDriverNameEdit = new QLineEdit(m_moduleCrossViewPage);
+    // 逐页引导目标：模块比对的驱动名输入框。
+    m_moduleCrossViewDriverNameEdit->setProperty("ks_tour_target", QStringLiteral("ks_driver_cross_view_target"));
     m_moduleCrossViewDriverNameEdit->setPlaceholderText(
         driverText("driver.cross_view.form.driver_name.placeholder", QStringLiteral("驱动名，如 \\Driver\\Name")));
     m_moduleCrossViewDriverNameEdit->setToolTip(
@@ -1331,6 +1359,8 @@ void DriverDock::initializeModuleCrossViewTab()
             QStringLiteral("按最近选中的驱动服务或内核模块填入名称和基址")));
 
     m_moduleCrossViewRefreshButton = new QPushButton(m_moduleCrossViewPage);
+    // 逐页引导目标：模块比对刷新按钮。
+    m_moduleCrossViewRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_cross_view_refresh"));
     m_moduleCrossViewRefreshButton->setIcon(QIcon(":/Icon/process_refresh.svg"));
     // 刷新读取本页填写的目标；两页共用一份结果，完整性页表格会一起更新。
     m_moduleCrossViewRefreshButton->setToolTip(
@@ -1357,6 +1387,8 @@ void DriverDock::initializeModuleCrossViewTab()
     m_moduleCrossViewLayout->addLayout(m_moduleCrossViewToolLayout);
 
     m_moduleCrossViewTable = new ks::ui::VisibleTableWidget(m_moduleCrossViewPage);
+    // 逐页引导目标：模块比对结果表。
+    m_moduleCrossViewTable->setProperty("ks_tour_target", QStringLiteral("ks_driver_cross_view_table"));
     // 模块多来源视图属于核心现场证据，保留完整操作栏。
     ks::ui::SetTableActionBarMode(m_moduleCrossViewTable, ks::ui::TableActionBarMode::Full);
     m_moduleCrossViewTable->setColumnCount(7);
@@ -1606,6 +1638,8 @@ void DriverDock::initializeConnections()
                 "driver.unloaded.delete_exact",
                 QStringLiteral("删除选中 PiDDB 表项")),
             m_unloadedPiddbPage);
+        // 逐页引导目标：删除选中 PiDDB 表项按钮。
+        m_unloadedPiddbDeleteButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_unloaded_delete"));
         m_unloadedPiddbDeleteButton->setStyleSheet(
             KswordTheme::ThemedButtonStyle());
         m_unloadedPiddbDeleteButton->setEnabled(false);

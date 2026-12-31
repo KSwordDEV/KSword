@@ -237,6 +237,8 @@ NtfsSearchPage::NtfsSearchPage(QWidget* parent) : QWidget(parent), m_state(std::
     s.locate = new QPushButton(searchPage); bind(s.locate, "打开所在文件夹"); searchBar->addWidget(s.locate); ks::ui::NormalizeToolbarRow(searchBar); resultLayout->addWidget(searchToolbar);
     auto* resultHint = new QLabel(searchPage); bind(resultHint, "双击结果可在文件管理中定位；也可选中一行后点击“打开所在文件夹”。"); resultHint->setWordWrap(true); resultLayout->addWidget(resultHint);
     s.results = new ks::ui::TableActionTableView(searchPage); s.searchModel = new SearchModel(s.results);
+    // 逐页引导目标：搜索结果表。
+    s.results->setProperty("ks_tour_target", QStringLiteral("ks_ntfs_results"));
     configureTable(s.results, s.searchModel, {"name", "path", "type", "logical", "allocated"});
     s.results->setColumnWidth(0, 200); s.results->setColumnWidth(1, 400); s.results->setColumnWidth(3, 130); resultLayout->addWidget(s.results, 1);
 

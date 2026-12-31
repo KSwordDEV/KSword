@@ -1934,6 +1934,8 @@ void KernelDock::initializeShadowSsdtTab()
     m_shadowSsdtToolLayout->setSpacing(6);
 
     m_refreshShadowSsdtButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_shadowSsdtPage);
+    // 逐页引导目标：ShadowSSDT 刷新按钮。
+    m_refreshShadowSsdtButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_shadow_ssdt_refresh"));
     m_refreshShadowSsdtButton->setToolTip(kernelText("kernel.hooks.shadow.toolbar.refresh.tooltip", QStringLiteral("刷新 SSSDT/Shadow SSDT 解析结果")));
     m_refreshShadowSsdtButton->setStyleSheet(kernelHookButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshShadowSsdtButton);
@@ -1956,6 +1958,8 @@ void KernelDock::initializeShadowSsdtTab()
     m_shadowSsdtLayout->addWidget(splitter, 1);
 
     m_shadowSsdtTable = new KernelResultTable(splitter);
+    // 逐页引导目标：ShadowSSDT 服务条目表。
+    m_shadowSsdtTable->setProperty("ks_tour_target", QStringLiteral("ks_kernel_shadow_ssdt_table"));
     m_shadowSsdtTable->preparationFailed = [this] {
         const QPointer<KernelDock> owner(this);
         m_shadowSsdtRefreshRunning.store(false);
@@ -2031,15 +2035,21 @@ void KernelDock::initializeInlineHookTab()
     m_inlineHookToolLayout->setSpacing(6);
 
     m_refreshInlineHookButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_inlineHookPage);
+    // 逐页引导目标：Inline Hook 开始扫描按钮。
+    m_refreshInlineHookButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_inline_hook_scan"));
     m_refreshInlineHookButton->setToolTip(kernelText("kernel.hooks.inline.toolbar.scan.tooltip", QStringLiteral("扫描内核模块导出函数 Inline Hook")));
     m_refreshInlineHookButton->setStyleSheet(kernelHookButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshInlineHookButton);
 
     m_patchInlineHookButton = new QPushButton(QIcon(":/Icon/process_terminate.svg"), kernelText("kernel.hooks.inline.toolbar.patch", QStringLiteral("NOP 摘除选中")), m_inlineHookPage);
+    // 逐页引导目标：NOP 摘除按钮。
+    m_patchInlineHookButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_inline_hook_patch"));
     m_patchInlineHookButton->setToolTip(kernelText("kernel.hooks.inline.toolbar.patch.tooltip", QStringLiteral("对当前选中 Hook 先普通请求，再经强制确认后写入 NOP")));
     m_patchInlineHookButton->setStyleSheet(kernelHookButtonStyle());
 
     m_inlineHookModuleEdit = new QLineEdit(m_inlineHookPage);
+    // 逐页引导目标：Inline Hook 扫描范围（模块名）输入框。
+    m_inlineHookModuleEdit->setProperty("ks_tour_target", QStringLiteral("ks_kernel_inline_hook_module"));
     m_inlineHookModuleEdit->setPlaceholderText(kernelText("kernel.hooks.inline.toolbar.module.placeholder", QStringLiteral("模块过滤，如 ntoskrnl.exe / win32k.sys（留空扫描全部）")));
     m_inlineHookModuleEdit->setClearButtonEnabled(true);
     ks::ui::StyleSearchField(m_inlineHookModuleEdit);
@@ -2161,6 +2171,8 @@ void KernelDock::initializeIatEatHookTab()
     m_iatEatHookToolLayout->setSpacing(6);
 
     m_refreshIatEatHookButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_iatEatHookPage);
+    // 逐页引导目标：IAT/EAT 开始扫描按钮。
+    m_refreshIatEatHookButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_iat_eat_scan"));
     m_refreshIatEatHookButton->setToolTip(kernelText("kernel.hooks.iat.toolbar.scan.tooltip", QStringLiteral("扫描内核模块 IAT/EAT Hook")));
     m_refreshIatEatHookButton->setStyleSheet(kernelHookButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshIatEatHookButton);
@@ -2176,6 +2188,8 @@ void KernelDock::initializeIatEatHookTab()
     ks::ui::StyleSearchField(m_iatEatHookFilterEdit);
 
     m_iatEatHookIncludeCombo = new QComboBox(m_iatEatHookPage);
+    // 逐页引导目标：IAT/EAT 检查范围下拉框。
+    m_iatEatHookIncludeCombo->setProperty("ks_tour_target", QStringLiteral("ks_kernel_iat_eat_scope"));
     ks::ui::StylePrimaryCombo(m_iatEatHookIncludeCombo);
     m_iatEatHookIncludeCombo->addItem(kernelText("kernel.hooks.iat.combo.suspicious_both", QStringLiteral("IAT + EAT 可疑项")), QVariant::fromValue<qulonglong>(KSWORD_ARK_KERNEL_SCAN_FLAG_INCLUDE_IMPORTS | KSWORD_ARK_KERNEL_SCAN_FLAG_INCLUDE_EXPORTS));
     m_iatEatHookIncludeCombo->addItem(kernelText("kernel.hooks.iat.combo.suspicious_iat", QStringLiteral("仅 IAT 可疑项")), QVariant::fromValue<qulonglong>(KSWORD_ARK_KERNEL_SCAN_FLAG_INCLUDE_IMPORTS));
@@ -2274,6 +2288,8 @@ void KernelDock::initializeTimerDpcTab()
     m_timerDpcToolLayout->setSpacing(6);
 
     m_refreshTimerDpcButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_timerDpcPage);
+    // 逐页引导目标：定时器/DPC 刷新按钮。
+    m_refreshTimerDpcButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_timer_dpc_refresh"));
     m_refreshTimerDpcButton->setToolTip(kernelText("kernel.timer_dpc.refresh.tooltip", QStringLiteral("刷新每 CPU KTIMER/KDPC 快照")));
     m_refreshTimerDpcButton->setStyleSheet(kernelHookButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshTimerDpcButton);

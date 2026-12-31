@@ -116,6 +116,8 @@ void KernelSymbolicLinkTab::initializeUi()
     toolLayout->setSpacing(6);
 
     m_refreshButton = new QPushButton(this);
+    // 逐页引导目标：符号链接刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_symbolic_link_refresh"));
     m_refreshButton->setText(kernelText("kernel.symbolic_link.toolbar.refresh", QStringLiteral("刷新")));
     // 本页的解析边界并入刷新按钮提示，页面不再为一句说明常驻一行。
     m_refreshButton->setToolTip(kernelText("kernel.symbolic_link.toolbar.refresh.tooltip", QStringLiteral("枚举常见对象目录中的 SymbolicLink。本页只解析目标，不递归展开；目标指向 Directory 时由「目录递归」页处理。")));
@@ -132,6 +134,8 @@ void KernelSymbolicLinkTab::initializeUi()
     ks::ui::StyleSearchField(m_filterEdit);
 
     m_targetFilterEdit = new QLineEdit(this);
+    // 逐页引导目标：符号链接按目标筛选输入框。
+    m_targetFilterEdit->setProperty("ks_tour_target", QStringLiteral("ks_kernel_symbolic_link_target_filter"));
     m_targetFilterEdit->setPlaceholderText(kernelText("kernel.symbolic_link.toolbar.target_filter.placeholder", QStringLiteral("按目标路径 / DOS 候选过滤")));
     m_targetFilterEdit->setClearButtonEnabled(true);
     ks::ui::StyleSearchField(m_targetFilterEdit);

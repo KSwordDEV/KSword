@@ -397,15 +397,23 @@ PhysicalPageAttributionPage::PhysicalPageAttributionPage(QWidget* parent) : QWid
     scanLayout->setSpacing(8);
     auto* actions = new QHBoxLayout;
     m_scanButton = new QPushButton(this);
+    // 逐页引导目标：物理页归因页头的扫描物理页按钮。
+    m_scanButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_pfn_scan"));
     m_cancelButton = new QPushButton(this);
     m_mappingButton = new QPushButton(this);
+    // 逐页引导目标：物理页归因页头的解析 PFN 映射按钮。
+    m_mappingButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_pfn_resolve_mappings"));
     m_exportButton = new QPushButton(this);
+    // 逐页引导目标：物理页归因页头的导出证据按钮。
+    m_exportButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_pfn_export"));
     m_retainRaw = new QCheckBox(this);
     m_exportMappings = new QCheckBox(this); m_exportMappings->setChecked(true);
     m_budget = new QSpinBox(this);
     m_budget->setRange(15, 600);
     m_budget->setValue(90);
     m_filter = new QLineEdit(this);
+    // 逐页引导目标：物理页归因页头的后备对象筛选框。
+    m_filter->setProperty("ks_tour_target", QStringLiteral("ks_memory_pfn_filter"));
     ks::ui::StyleSearchField(m_filter);
     m_filter->setClearButtonEnabled(true);
     actions->addWidget(m_scanButton);
@@ -441,13 +449,19 @@ PhysicalPageAttributionPage::PhysicalPageAttributionPage(QWidget* parent) : QWid
     m_progress->setMaximumHeight(5);
     headerLayout->addWidget(m_progress);
     m_chart = new MemoryAttributionChart(this);
+    // 逐页引导目标：物理页归因页头的归因图。
+    m_chart->setProperty("ks_tour_target", QStringLiteral("ks_memory_pfn_chart"));
     headerLayout->addWidget(m_chart);
     resultLayout->addWidget(resultHeader);
     m_tabs = new QTabWidget(this);
     ks::ui::StyleJoinedResultTabs(m_tabs, resultHeader);
     m_categories = table(m_tabs);
+    // 逐页引导目标：“分类与页面状态”页的分类表。
+    m_categories->setProperty("ks_tour_target", QStringLiteral("ks_memory_pfn_categories_table"));
     m_categories->horizontalHeader()->setSortIndicator(2, Qt::DescendingOrder);
     m_groups = table(m_tabs);
+    // 逐页引导目标：“最大后备对象身份”页的身份表。
+    m_groups->setProperty("ks_tour_target", QStringLiteral("ks_memory_pfn_identities_table"));
     m_tabs->addTab(m_categories, {});
     m_tabs->addTab(m_groups, {});
     auto* pages = new QWidget(m_tabs);
@@ -459,6 +473,8 @@ PhysicalPageAttributionPage::PhysicalPageAttributionPage(QWidget* parent) : QWid
     auto* lookup = new QHBoxLayout(lookupToolbar);
     lookup->setContentsMargins(8, 4, 8, 4);
     m_pfn = new QLineEdit(pages);
+    // 逐页引导目标：“PFN 与映射”页的物理页号输入框。
+    m_pfn->setProperty("ks_tour_target", QStringLiteral("ks_memory_pfn_lookup"));
     ks::ui::StyleStandaloneInput(m_pfn); // PFN地址输入使用独立实底，保留原查询语义。
     m_inspectButton = new QPushButton(pages);
     lookup->addWidget(m_pfn, 1);
@@ -469,11 +485,15 @@ PhysicalPageAttributionPage::PhysicalPageAttributionPage(QWidget* parent) : QWid
     auto* pageSplit = new QSplitter(Qt::Horizontal, pages);
     m_examples = table(pageSplit);
     m_mappings = table(pageSplit);
+    // 逐页引导目标：“PFN 与映射”页的映射表。
+    m_mappings->setProperty("ks_tour_target", QStringLiteral("ks_memory_pfn_mappings_table"));
     pageSplit->addWidget(m_examples);
     pageSplit->addWidget(m_mappings);
     pageSplit->setStretchFactor(1, 2);
     pageLayout->addWidget(pageSplit, 1);
     m_pageEvidence = new ks::ui::StructuredFieldView(pages);
+    // 逐页引导目标：“PFN 与映射”页的单页证据区。
+    m_pageEvidence->setProperty("ks_tour_target", QStringLiteral("ks_memory_pfn_page_evidence"));
 
 
     m_pageEvidence->setMaximumHeight(180);

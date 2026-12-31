@@ -216,6 +216,8 @@ void RegistryDock::initializeWorkbenchControls()
     m_searchEdit->setMinimumWidth(160);
     searchLayout->addWidget(m_searchEdit);
     m_searchScopeCombo = new QComboBox(searchPanel);
+    // 逐页引导目标：注册表搜索范围。
+    m_searchScopeCombo->setProperty("ks_tour_target", QStringLiteral("ks_registry_search_scope"));
     ks::ui::StylePrimaryCombo(m_searchScopeCombo);
     m_searchScopeCombo->addItem(QStringLiteral("当前子树"), 1);
     m_searchScopeCombo->addItem(QStringLiteral("当前键"), 0);
@@ -268,6 +270,8 @@ void RegistryDock::initializeWorkbenchControls()
     ks::ui::NormalizeToolbarRow(m_toolBarLayout);
 
     m_detailScroll = new QScrollArea(m_mainSplitter);
+    // 逐页引导目标：值详情窗格。
+    m_detailScroll->setProperty("ks_tour_target", QStringLiteral("ks_registry_value_detail"));
     m_detailScroll->setWidgetResizable(true);
     m_detailScroll->setMinimumWidth(0);
     QWidget* detail = new QWidget;
@@ -339,6 +343,8 @@ void RegistryDock::initializeWorkbenchControls()
     changesLayout->setContentsMargins(0, 0, 0, 0);
     auto* changesActions = new ks::ui::FlowLayout(nullptr, 0, 8, 8);
     m_applyChangesButton = new QPushButton(QStringLiteral("应用暂存"), changes);
+    // 逐页引导目标：应用暂存按钮。
+    m_applyChangesButton->setProperty("ks_tour_target", QStringLiteral("ks_registry_apply_pending"));
     auto* clearChanges = new QPushButton(QStringLiteral("清空草稿"), changes);
     auto* restoreChanges = new QPushButton(QStringLiteral("恢复上次提交"), changes);
     changesActions->addWidget(m_applyChangesButton);
@@ -349,6 +355,8 @@ void RegistryDock::initializeWorkbenchControls()
     ks::ui::NormalizeToolbarControl(restoreChanges);
     changesLayout->addLayout(changesActions);
     m_changesTable = new ks::ui::VisibleTableWidget(changes);
+    // 逐页引导目标：待应用修改列表。
+    m_changesTable->setProperty("ks_tour_target", QStringLiteral("ks_registry_pending_table"));
     m_changesTable->setColumnCount(6);
     m_changesTable->setHorizontalHeaderLabels({QStringLiteral("路径"), QStringLiteral("名称"),
         QStringLiteral("原值"), QStringLiteral("新值"), QStringLiteral("来源 / 视图"), QStringLiteral("结果")});

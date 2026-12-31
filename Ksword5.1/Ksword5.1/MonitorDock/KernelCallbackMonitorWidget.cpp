@@ -640,6 +640,8 @@ void KernelCallbackMonitorWidget::initializeUi()
     m_rootLayout->setSpacing(6);
 
     QWidget* controlPanel = new QWidget(this);
+    // 逐页引导目标：采集设置区（类别、最大行数与采集按钮）
+    controlPanel->setProperty("ks_tour_target", QStringLiteral("ks_kernel_callback_settings"));
     ks::ui::StylePrimaryToolbar(controlPanel);
     QGridLayout* controlLayout = new QGridLayout(controlPanel);
     controlLayout->setContentsMargins(6, 6, 6, 6);
@@ -677,6 +679,8 @@ void KernelCallbackMonitorWidget::initializeUi()
         controlPanel,
         QStringLiteral(":/Icon/process_start.svg"),
         QStringLiteral("开始内核回调监控"));
+    // 逐页引导目标：开始采集按钮
+    m_startButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_callback_start"));
     m_stopButton = createCallbackIconButton(
         controlPanel,
         QStringLiteral(":/Icon/process_terminate.svg"),
@@ -773,6 +777,8 @@ void KernelCallbackMonitorWidget::initializeUi()
     m_filterModel = new KernelCallbackFilterModel(this);
     m_filterModel->setSourceModel(m_eventModel);
     m_eventTable = new ks::ui::TableActionTableView(this);
+    // 逐页引导目标：事件列表
+    m_eventTable->setProperty("ks_tour_target", QStringLiteral("ks_kernel_callback_event_table"));
     ks::ui::SetTableActionBarMode(m_eventTable, ks::ui::TableActionBarMode::Full);
     m_eventTable->setModel(m_filterModel);
     m_eventTable->setEditTriggers(QAbstractItemView::NoEditTriggers);

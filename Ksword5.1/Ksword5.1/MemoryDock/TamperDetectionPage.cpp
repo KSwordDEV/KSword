@@ -278,7 +278,11 @@ namespace ksword::memory_dock
 
         // 参数分区：先全部加入原布局，再交给共享两列排布。
         QGroupBox* targetGroup = buildTargetSection();
+        // 逐页引导目标：“篡改检测”页的检查范围分区。
+        targetGroup->setProperty("ks_tour_target", QStringLiteral("ks_memory_tamper_target"));
         QGroupBox* livePathGroup = buildLivePathSection();
+        // 逐页引导目标：“篡改检测”页的活体读取路径分区。
+        livePathGroup->setProperty("ks_tour_target", QStringLiteral("ks_memory_tamper_paths"));
         QGroupBox* referenceGroup = buildReferenceSection();
         m_workspace->parameters()->addWidget(targetGroup);
         m_workspace->parameters()->addWidget(livePathGroup);
@@ -288,6 +292,8 @@ namespace ksword::memory_dock
 
         // 动作栏：执行按钮固定在参数栏底部，进度行紧跟其后并占据剩余宽度。
         m_runButton = new QPushButton(QStringLiteral("开始交叉检查"), this);
+        // 逐页引导目标：“篡改检测”页的开始交叉检查按钮。
+        m_runButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_tamper_run"));
         ks::ui::ApplyFlatButtonTheme(m_runButton, ks::ui::FlatButtonTone::Accent,
             ks::ui::FlatButtonAppearance::Solid);
         m_progressStrip = new ks::ui::InlineProgressStrip(this);

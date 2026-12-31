@@ -114,6 +114,8 @@ void HardwareOtherDevicesPage::initializeUi()
     headerLayout->addWidget(m_statusLabel, 1);
 
     m_refreshButton = new QPushButton(QStringLiteral("刷新"), this);
+    // 逐页引导目标：其他设备刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_hardware_other_refresh"));
     m_refreshButton->setToolTip(QStringLiteral("重新枚举主板、存储、外设、PNP、驱动等硬件信息"));
     headerLayout->addWidget(m_refreshButton, 0);
     ks::ui::NormalizeToolbarRow(headerLayout);
@@ -124,6 +126,8 @@ void HardwareOtherDevicesPage::initializeUi()
     hardware_refresh_progress::createPageStrip(this, m_rootLayout, -1);
 
     m_inventoryEditor = new ks::ui::StructuredFieldView(this);
+    // 逐页引导目标：其他设备清单字段视图。
+    m_inventoryEditor->setProperty("ks_tour_target", QStringLiteral("ks_hardware_other_fields"));
     // 普通设备清单无需同步tree()；共享值模型按需呈现并延后隐藏投影。
     m_inventoryEditor->setValueModelProjection();
 

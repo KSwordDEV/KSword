@@ -433,6 +433,8 @@ void ServiceDock::initializeLogonTab()
     actionRowLayout->setSpacing(6);
     m_logonReloadButton = buildPropertyActionButton(actionRowWidget, ":/Icon/process_refresh.svg", QStringLiteral("重载登录页属性"));
     m_logonApplyButton = buildPropertyActionButton(actionRowWidget, ":/Icon/codeeditor_save.svg", QStringLiteral("应用登录页修改"));
+    // 逐页引导目标：登录页应用按钮
+    m_logonApplyButton->setProperty("ks_tour_target", QStringLiteral("ks_service_logon_apply"));
     actionRowLayout->addStretch(1);
     actionRowLayout->addWidget(m_logonReloadButton);
     actionRowLayout->addWidget(m_logonApplyButton);
@@ -504,6 +506,8 @@ void ServiceDock::initializeRecoveryTab()
     actionRowLayout->setSpacing(6);
     m_recoveryReloadButton = buildPropertyActionButton(actionRowWidget, ":/Icon/process_refresh.svg", QStringLiteral("重载恢复页属性"));
     m_recoveryApplyButton = buildPropertyActionButton(actionRowWidget, ":/Icon/codeeditor_save.svg", QStringLiteral("应用恢复页修改"));
+    // 逐页引导目标：恢复页应用按钮
+    m_recoveryApplyButton->setProperty("ks_tour_target", QStringLiteral("ks_service_recovery_apply"));
     actionRowLayout->addStretch(1);
     actionRowLayout->addWidget(m_recoveryReloadButton);
     actionRowLayout->addWidget(m_recoveryApplyButton);
@@ -606,6 +610,8 @@ void ServiceDock::initializeDependencyTab()
 
     // 列表：方向 / 名称 / 状态三列，行高按条目数在 2~6 行之间自适应，不吞掉上方字段区。
     m_dependencyJumpTree = new QTreeWidget(jumpCard);
+    // 逐页引导目标：相关服务列表
+    m_dependencyJumpTree->setProperty("ks_tour_target", QStringLiteral("ks_service_dependency_tree"));
     m_dependencyJumpTree->setColumnCount(3);
     m_dependencyJumpTree->setHeaderLabels({
         QStringLiteral("方向"),
@@ -691,7 +697,11 @@ void ServiceDock::initializeAuditTab()
     m_auditEditor = new ks::ui::StructuredFieldView(m_auditTabPage);
 
     m_auditEditor->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("未选择服务")));
-    rootLayout->addWidget(ks::ui::CreateDetailFieldProjection(m_auditEditor, m_auditTabPage), 1);
+    // auditProjection：审计信息的字段卡片区，用户实际看到的就是这一块。
+    QWidget* auditProjection = ks::ui::CreateDetailFieldProjection(m_auditEditor, m_auditTabPage);
+    // 逐页引导目标：审计信息字段区
+    auditProjection->setProperty("ks_tour_target", QStringLiteral("ks_service_audit_view"));
+    rootLayout->addWidget(auditProjection, 1);
 }
 
 void ServiceDock::refreshGeneralTabUiState()

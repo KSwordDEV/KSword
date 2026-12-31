@@ -134,6 +134,8 @@ void KernelShadowComparisonTab::initializeUi()
 
     // 比较对象选择。
     m_targetCombo = new QComboBox(this);
+    // 逐页引导目标：比较对象下拉框。
+    m_targetCombo->setProperty("ks_tour_target", QStringLiteral("ks_kernel_shadow_compare_target"));
     ks::ui::StylePrimaryCombo(m_targetCombo);
     m_targetCombo->addItem(QStringLiteral("SSDT"));
     m_targetCombo->addItem(QStringLiteral("ShadowSSDT"));
@@ -143,6 +145,8 @@ void KernelShadowComparisonTab::initializeUi()
         QIcon(QStringLiteral(":/Icon/process_start.svg")),
         QString(),
         this);
+    // 逐页引导目标：开始比较按钮。
+    m_scanButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_shadow_compare_scan"));
     m_scanButton->setToolTip(
         kernelText(
             "kernel.shadow_comparison.scan.tooltip",
@@ -165,6 +169,8 @@ void KernelShadowComparisonTab::initializeUi()
     m_suspiciousOnlyCheck = new QCheckBox(
         ks::i18n::sourceText(QStringLiteral("只看可疑或未验证")),
         this);
+    // 逐页引导目标：只看可疑复选框。
+    m_suspiciousOnlyCheck->setProperty("ks_tour_target", QStringLiteral("ks_kernel_shadow_compare_suspicious"));
     m_suspiciousOnlyCheck->setToolTip(
         ks::i18n::sourceText(QStringLiteral("勾选后隐藏已验证正常的服务，保留可疑和未验证条目")));
 

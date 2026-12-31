@@ -11,6 +11,7 @@
 #include "../UI/AsyncOperation.h"
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/ThemeStatusRole.h"
+#include "../UI/PageTour.h" // ks::ui::InstallPageTourHost：键权限与离线 Hive 窗口的首次引导
 #include "../UI/UI_All.h"
 
 #include <QCloseEvent>
@@ -342,6 +343,8 @@ namespace
             auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
             m_refresh = buttons->addButton(trText(QStringLiteral("重新读取")), QDialogButtonBox::ActionRole);
             m_apply = buttons->addButton(trText(QStringLiteral("应用 DACL")), QDialogButtonBox::ActionRole);
+            // 首次引导目标：应用 DACL 按钮。
+            m_apply->setProperty("ks_tour_target", QStringLiteral("ks_registry_permission_apply"));
             ks::ui::NormalizeToolbarControl(m_refresh);
             ks::ui::NormalizeToolbarControl(m_apply);
             ks::ui::NormalizeToolbarControl(buttons->button(QDialogButtonBox::Close));
@@ -361,6 +364,8 @@ namespace
                     setStatus(m_status, trText(QStringLiteral("权限操作未取得完整回执；请重新读取。")), ks::ui::StatusRole::Warning);
                 }
             });
+            // 首次引导：本窗口没有标签页，页 id 为空串。
+            ks::ui::InstallPageTourHost(this, QStringLiteral("registry_key_permissions"), {});
             reload();
         }
         ~PermissionsDialog() override { m_operation->close(); }
@@ -535,7 +540,11 @@ namespace
             layout->addWidget(notice);
             auto* tools = new QHBoxLayout;
             m_open = new QPushButton(trText(QStringLiteral("打开 Hive")), this);
+            // 首次引导目标：打开 Hive 按钮。
+            m_open->setProperty("ks_tour_target", QStringLiteral("ks_registry_hive_open"));
             m_save = new QPushButton(trText(QStringLiteral("另存副本")), this);
+            // 首次引导目标：另存副本按钮。
+            m_save->setProperty("ks_tour_target", QStringLiteral("ks_registry_hive_save"));
             m_newKey = new QPushButton(trText(QStringLiteral("新建子键")), this);
             m_deleteKey = new QPushButton(trText(QStringLiteral("删除空键")), this);
             tools->addWidget(m_open);
@@ -626,6 +635,8 @@ namespace
             updateControls();
             setStatus(m_status, trText(QStringLiteral("尚未加载 Hive；RegLoadAppKey 的 ACL 限制会原样报告，不接管权限。")), ks::ui::StatusRole::Info);
             ks::ui::applyResponsiveWindowGeometry(this, parent, QSize(1080, 740), QSize(560, 420));
+            // 首次引导：本窗口没有标签页，页 id 为空串。
+            ks::ui::InstallPageTourHost(this, QStringLiteral("registry_offline_hive"), {});
         }
         ~OfflineHiveDialog() override
         {
@@ -927,6 +938,8 @@ namespace
             ks::ui::StyleSecondaryWindow(dialog);auto* layout=new QVBoxLayout(dialog);ks::ui::StyleSecondaryContentLayout(layout);
             auto* editor=new RegistryValueEditorWidget(dialog);editor->setValue(trText(QStringLiteral("离线 Hive"))+QLatin1Char('\\')+path,original.name,
                 create?REG_SZ:original.type,create?QByteArray(2,'\0'):original.raw,create);layout->addWidget(editor,1);
+            // 逐页首次引导：离线 Hive 值弹窗与在线值弹窗共用值编辑器的引导（宿主键 registry_value_editor）。
+            editor->installPageTourHost(dialog);
             auto* buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel,dialog);RegistryValueDraft draft;
             connect(buttons,&QDialogButtonBox::accepted,dialog,[&]{QString error;if(editor->value(&draft,&error))dialog->accept();else warning(dialog,trText(QStringLiteral("草稿无效")),error);});
             connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::reject);ks::ui::StyleSecondaryButtonBox(buttons);ks::ui::StyleSecondaryFooter(buttons);layout->addWidget(buttons);

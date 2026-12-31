@@ -5,6 +5,7 @@
 #include "ThreadStackWindow.h"
 #include "../UI/DetailDialogChrome.h"
 #include "../UI/DetailPresentation.h"
+#include "../UI/PageTour.h" // 逐页首次引导：线程详细信息窗口登记引导宿主。
 #include "../Internationalization/LanguageManager.h"
 #include "../UI/PageControlStyle.h"
 #include "../UI/TablePresentation.h"
@@ -246,6 +247,8 @@ void ShowThreadDetailWindow(QWidget* parent, const ThreadStackTarget& target)
     // 工具带承载同一线程上的结果刷新、栈入口与五列搜索。
     auto* tools = new QHBoxLayout(); // 与字段区独立的共享工具带。
     auto* refresh = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QStringLiteral("R0 刷新"), content); // 读取字段。
+    // 逐页引导目标：线程详细信息窗口“R0 刷新”按钮。
+    refresh->setProperty("ks_tour_target", QStringLiteral("ks_thread_detail_refresh"));
     auto* stack = new QPushButton(QStringLiteral("查看调用栈"), content); // 打开同一目标的栈页。
     auto* search = new QLineEdit(content); // 只筛选已采样的值，无额外驱动请求。
     refresh->setToolTip(QStringLiteral("重新读取当前线程的只读字段"));
@@ -442,5 +445,7 @@ void ShowThreadDetailWindow(QWidget* parent, const ThreadStackTarget& target)
         window->show();
     });
     request();
+    // 逐页首次引导：窗口没有标签页，页 id 为空；窗口显示或激活时检查一次。
+    ks::ui::InstallPageTourHost(dialog, QStringLiteral("thread_detail"), {});
     dialog->show();
 }

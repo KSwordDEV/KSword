@@ -481,6 +481,8 @@ void HardwarePowerPage::initializeUi()
         QStringLiteral("hardware.power.scheme.label"),
         QStringLiteral("当前/目标方案"));
     m_powerSchemeCombo = new QComboBox(schemeGroup);
+    // 逐页引导目标：电源方案下拉框。
+    m_powerSchemeCombo->setProperty("ks_tour_target", QStringLiteral("ks_hardware_power_scheme"));
     ks::ui::StylePrimaryCombo(m_powerSchemeCombo);
     m_applyPowerSchemeButton = new QPushButton(QStringLiteral("应用电源方案"), schemeGroup);
     language.bindText(
@@ -495,6 +497,8 @@ void HardwarePowerPage::initializeUi()
     m_restoreInitialStateButton = new QPushButton(
         QStringLiteral("一键还原首次状态"),
         schemeGroup);
+    // 逐页引导目标：一键还原首次状态按钮。
+    m_restoreInitialStateButton->setProperty("ks_tour_target", QStringLiteral("ks_hardware_power_restore"));
     language.bindText(
         m_restoreInitialStateButton,
         QStringLiteral("hardware.power.restore"),
@@ -532,6 +536,8 @@ void HardwarePowerPage::initializeUi()
     workspace->results()->addWidget(snapshotGroup, 1);
 
     auto* raplGroup = new QGroupBox(QStringLiteral("RAPL 功耗墙（PL1 / PL2）"), contentWidget);
+    // 逐页引导目标：功耗墙分区。
+    raplGroup->setProperty("ks_tour_target", QStringLiteral("ks_hardware_power_limits"));
     language.bindText(
         raplGroup,
         QStringLiteral("hardware.power.rapl.group"),

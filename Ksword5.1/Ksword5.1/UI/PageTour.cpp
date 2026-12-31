@@ -45,6 +45,9 @@ namespace
     // kPageTourShortcutId：重看本页引导的快捷键命令 id（主窗口菜单动作登记，独立窗口沿用同一绑定）。
     const char* const kPageTourShortcutId = "app.page_tour";
 
+    // kTourTargetProperty：页面代码给引导目标登记名字用的动态属性（值为引导表里的目标名）。
+    const char* const kTourTargetProperty = "ks_tour_target";
+
     // specKey：把宿主键与页 id 拼成查表键（换行符不会出现在 id 里）。
     QString specKey(const QString& hostKey, const QString& pageId)
     {
@@ -115,11 +118,26 @@ namespace
         return counts;
     }
 
+    // isTourTargetNamed：
+    // - 作用：判断控件是否带有指定的引导目标名；
+    // - 规则：先看动态属性 ks_tour_target（页面为引导专门登记的名字），再看控件原有的 objectName；
+    //   引导目标用属性而不用 objectName：普通按钮设了 objectName 就不再共用主窗口的按钮样式表。
+    // - 传入 widget：候选控件；name：引导表里写的目标名；传出：匹配返回 true。
+    bool isTourTargetNamed(const QWidget* widget, const QString& name)
+    {
+        if (widget == nullptr)
+        {
+            return false;
+        }
+        return widget->property(kTourTargetProperty).toString() == name || widget->objectName() == name;
+    }
+
     // findVisibleTourTarget：
-    // - 作用：在范围内按 objectName 找目标控件；同名控件可能出现在多个页面里，只取可见的那一个；
-    // - 传入 scope：查找范围；name：目标 objectName；
+    // - 作用：在范围内按引导目标名找目标控件；同名控件可能出现在多个页面里，只取可见的那一个；
+    // - 传入 scope：查找范围；name：目标名（ks_tour_target 属性值或 objectName）；
     // - 传出：优先返回可见且可见区域非空的控件，其次返回可见但被滚出视口的控件（引导会滚动到它）；
     //   都没有时返回 nullptr（该步骤被跳过）。
+    // - 开销：只在引导显示期间按步骤调用，遍历一次范围内的控件，不在常态刷新里执行。
     QWidget* findVisibleTourTarget(QWidget* scope, const QString& name)
     {
         if (scope == nullptr || name.isEmpty())
@@ -127,10 +145,17 @@ namespace
             return nullptr;
         }
         QWidget* scrolledOut = nullptr; // 可见但当前不在视口内的候选。
-        QList<QWidget*> candidates = scope->findChildren<QWidget*>(name);
-        if (scope->objectName() == name)
+        QList<QWidget*> candidates;     // 名字匹配的全部候选（含范围自身）。
+        if (isTourTargetNamed(scope, name))
         {
-            candidates.prepend(scope);
+            candidates.append(scope);
+        }
+        for (QWidget* const child : scope->findChildren<QWidget*>())
+        {
+            if (isTourTargetNamed(child, name))
+            {
+                candidates.append(child);
+            }
         }
         for (QWidget* const candidate : candidates)
         {
@@ -471,6 +496,25 @@ namespace ks::ui
             tour->deleteLater();
         });
         return tour;
+    }
+
+    bool PageTourHasVisibleTarget(QWidget* const scope, const PageTourSpec& spec)
+    {
+        if (scope == nullptr)
+        {
+            return false;
+        }
+        for (const PageTourRow& row : spec.rows)
+        {
+            const QString targetName = QString::fromLatin1(row.target != nullptr ? row.target : "");
+            QWidget* const target = targetName.isEmpty() ? nullptr : findVisibleTourTarget(scope, targetName);
+            // 只认可见区域非空的目标：被切走的标签页里的同名控件此时不可见。
+            if (target != nullptr && !target->visibleRegion().isEmpty())
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     QString PageTourIdOfTabPage(const QWidget* const page)

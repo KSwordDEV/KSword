@@ -1257,6 +1257,8 @@ void KernelDock::initializeDriverStatusTab()
     m_driverStatusToolLayout->setSpacing(6);
 
     m_refreshDriverStatusButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QString(), m_driverStatusPage);
+    // 逐页引导目标：驱动状态刷新按钮（页面显示在驱动 Dock）。
+    m_refreshDriverStatusButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_status_refresh"));
     m_refreshDriverStatusButton->setToolTip(kernelText("kernel.driver_status.toolbar.refresh.tooltip", QStringLiteral("刷新 KswordARK 驱动状态、协议、安全策略和能力矩阵")));
     m_refreshDriverStatusButton->setStyleSheet(blueButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshDriverStatusButton);
@@ -1305,6 +1307,8 @@ void KernelDock::initializeDriverStatusTab()
 
     QSplitter* lowerSplitter = new QSplitter(Qt::Horizontal, verticalSplitter);
     m_driverCapabilityTable = new ks::ui::VisibleTableWidget(lowerSplitter);
+    // 逐页引导目标：功能能力表。
+    m_driverCapabilityTable->setProperty("ks_tour_target", QStringLiteral("ks_driver_status_capabilities"));
     // 能力矩阵主要用于阅读依赖与原因，只保留紧凑复制导出。
     ks::ui::SetTableActionBarMode(m_driverCapabilityTable, ks::ui::TableActionBarMode::Compact);
     m_driverCapabilityTable->setColumnCount(static_cast<int>(DriverCapabilityColumn::Count));

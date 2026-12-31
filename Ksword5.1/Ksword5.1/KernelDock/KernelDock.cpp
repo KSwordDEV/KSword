@@ -1136,6 +1136,8 @@ void KernelDock::initializeObjectNamespaceTab()
     m_objectNamespaceToolLayout->setSpacing(6);
 
     m_refreshObjectNamespaceButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_objectNamespaceOverviewPage);
+    // 逐页引导目标：对象命名空间刷新按钮。
+    m_refreshObjectNamespaceButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_object_namespace_refresh"));
     m_refreshObjectNamespaceButton->setToolTip(kernelText("kernel.main.object_namespace.refresh.tooltip", QStringLiteral("刷新对象命名空间枚举结果")));
     m_refreshObjectNamespaceButton->setStyleSheet(blueButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshObjectNamespaceButton);
@@ -1163,6 +1165,8 @@ void KernelDock::initializeObjectNamespaceTab()
     QSplitter* horizontalSplitter = new QSplitter(Qt::Horizontal, verticalSplitter);
 
     m_objectNamespaceTree = new QTreeWidget(horizontalSplitter);
+    // 逐页引导目标：对象命名空间树。
+    m_objectNamespaceTree->setProperty("ks_tour_target", QStringLiteral("ks_kernel_object_namespace_tree"));
     m_objectNamespaceTree->setColumnCount(static_cast<int>(ObjectNamespaceColumn::Count));
     m_objectNamespaceTree->setHeaderLabels(QStringList{
         kernelText("kernel.main.object_namespace.header.name", QStringLiteral("名称")),
@@ -1254,6 +1258,8 @@ void KernelDock::initializeAtomTableTab()
     m_atomToolLayout->setSpacing(6);
 
     m_refreshAtomButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_atomPage);
+    // 逐页引导目标：原子表刷新按钮。
+    m_refreshAtomButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_atom_refresh"));
     m_refreshAtomButton->setToolTip(kernelText("kernel.main.atom.refresh.tooltip", QStringLiteral("刷新原子表遍历结果")));
     m_refreshAtomButton->setStyleSheet(blueButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshAtomButton);
@@ -1277,6 +1283,8 @@ void KernelDock::initializeAtomTableTab()
     m_atomLayout->addWidget(splitter, 1);
 
     m_atomTable = new KernelResultTable(splitter);
+    // 逐页引导目标：原子列表。
+    m_atomTable->setProperty("ks_tour_target", QStringLiteral("ks_kernel_atom_table"));
     m_atomTable->preparationFailed = [this] {
         const QPointer<KernelDock> owner(this);
         m_atomRefreshRunning.store(false);
@@ -1353,6 +1361,8 @@ void KernelDock::initializeNtQueryTab()
     m_ntQueryToolLayout->setSpacing(6);
 
     m_refreshNtQueryButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_ntQueryPage);
+    // 逐页引导目标：历史 NtQuery 刷新按钮。
+    m_refreshNtQueryButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_nt_query_refresh"));
     m_refreshNtQueryButton->setToolTip(kernelText("kernel.main.nt_query.refresh.tooltip", QStringLiteral("刷新历史 NtQuery 信息")));
     m_refreshNtQueryButton->setStyleSheet(blueButtonStyle());
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshNtQueryButton);

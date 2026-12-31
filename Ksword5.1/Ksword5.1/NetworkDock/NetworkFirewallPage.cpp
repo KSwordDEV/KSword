@@ -2841,6 +2841,8 @@ void NetworkFirewallPage::initializeEventMonitorUi()
     eventToolbarStack->addLayout(toolbarLayout);
 
     m_refreshHistoryButton = new QPushButton(QStringLiteral("刷新历史"), m_eventMonitorPage);
+    // 逐页引导目标：刷新历史事件按钮
+    m_refreshHistoryButton->setProperty("ks_tour_target", QStringLiteral("ks_network_firewall_history"));
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_refreshHistoryButton, ks::ui::FlatButtonTone::Neutral,
         ks::ui::FlatButtonAppearance::Solid);
@@ -2848,6 +2850,8 @@ void NetworkFirewallPage::initializeEventMonitorUi()
     toolbarLayout->addWidget(m_refreshHistoryButton, 0);
 
     m_startLiveButton = new QPushButton(QStringLiteral("启动实时"), m_eventMonitorPage);
+    // 逐页引导目标：启动实时监控按钮
+    m_startLiveButton->setProperty("ks_tour_target", QStringLiteral("ks_network_firewall_live"));
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_startLiveButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -2902,6 +2906,8 @@ void NetworkFirewallPage::initializeEventMonitorUi()
     // 证据列表保留完整高度；工具色块与画布明确分层。
     ks::ui::StyleWorkspacePage(m_eventMonitorPage);
     m_eventTable = new ks::ui::TableActionTableView(m_eventMonitorPage);
+    // 逐页引导目标：防火墙事件列表
+    m_eventTable->setProperty("ks_tour_target", QStringLiteral("ks_network_firewall_event_table"));
     // 防火墙事件保留完整取证操作栏。
     ks::ui::SetTableActionBarMode(m_eventTable, ks::ui::TableActionBarMode::Full);
     const QStringList eventHeaders = {
@@ -3041,6 +3047,8 @@ void NetworkFirewallPage::initializeRuleManagerUi()
     toolbarLayout->addWidget(m_refreshRulesButton, 0);
 
     m_addRuleButton = new QPushButton(QStringLiteral("新增"), m_ruleManagerPage);
+    // 逐页引导目标：新增规则按钮
+    m_addRuleButton->setProperty("ks_tour_target", QStringLiteral("ks_network_firewall_rule_add"));
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_addRuleButton, ks::ui::FlatButtonTone::Accent,
         ks::ui::FlatButtonAppearance::Solid);
@@ -3067,6 +3075,8 @@ void NetworkFirewallPage::initializeRuleManagerUi()
     toolbarLayout->addWidget(m_toggleRuleButton, 0);
 
     m_deleteRuleButton = new QPushButton(QStringLiteral("删除"), m_ruleManagerPage);
+    // 逐页引导目标：删除规则按钮
+    m_deleteRuleButton->setProperty("ks_tour_target", QStringLiteral("ks_network_firewall_rule_delete"));
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_deleteRuleButton, ks::ui::FlatButtonTone::Danger,
         ks::ui::FlatButtonAppearance::Solid);
@@ -3095,6 +3105,8 @@ void NetworkFirewallPage::initializeRuleManagerUi()
     // 证据列表保留完整高度；工具色块与画布明确分层。
     ks::ui::StyleWorkspacePage(m_ruleManagerPage);
     m_ruleTable = new ks::ui::TableActionTableView(m_ruleSplitter);
+    // 逐页引导目标：防火墙规则列表
+    m_ruleTable->setProperty("ks_tour_target", QStringLiteral("ks_network_firewall_rule_table"));
     // 规则变更具有对比意义，不能按小结果表直接隐藏。
     ks::ui::SetTableActionBarMode(m_ruleTable, ks::ui::TableActionBarMode::Full);
     const QStringList ruleHeaders = {

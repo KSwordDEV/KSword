@@ -1770,6 +1770,8 @@ namespace ks::window::layerdiag
             auto* compareLabel = new QLabel(uiText("window.layer.compare.hwnd", "对比 HWND:"), this);
             compareRow->addWidget(compareLabel);
             m_compare = new QLineEdit(this);
+            // 逐页引导目标：对比窗口句柄输入框。
+            m_compare->setProperty("ks_tour_target", QStringLiteral("ks_window_layer_compare"));
             m_compare->setPlaceholderText(uiText("window.layer.compare.placeholder", "0x104DE 或十进制"));
             auto* pickButton = new QPushButton(uiText("window.layer.action.pick_top_window", "取鼠标下顶层窗口"), this);
             auto* compareButton = new QPushButton(uiText("window.layer.action.compare", "对比"), this);
@@ -1786,6 +1788,8 @@ namespace ks::window::layerdiag
 
             auto* tabs = new QTabWidget(this);
             m_output = new ks::ui::StructuredFieldView(tabs);
+            // 逐页引导目标：层级诊断结果视图。
+            m_output->setProperty("ks_tour_target", QStringLiteral("ks_window_layer_output"));
             auto* operationPage = new QWidget(tabs);
             auto* operationLayout = new QVBoxLayout(operationPage);
 
@@ -2913,7 +2917,11 @@ namespace ks::window::layerdiag
         const std::optional<HWND> target = targetFromDialog(dialog);
         QTabWidget* tabs = hostTabs(dialog);
         if (!target.has_value() || tabs == nullptr) return;
-        tabs->addTab(new Page(*target, tabs), uiText("window.layer.tab.title", "层级诊断"));
+        // layerPage：注入到窗口详情对话框的层级诊断页。
+        auto* layerPage = new Page(*target, tabs);
+        // 逐页引导页 id：层级诊断（窗口详情对话框的引导宿主按此读取当前页）。
+        layerPage->setProperty("ks_page_tour_id", QStringLiteral("layer"));
+        tabs->addTab(layerPage, uiText("window.layer.tab.title", "层级诊断"));
         dialog->setProperty(kAttachedProperty, true);
     }
 

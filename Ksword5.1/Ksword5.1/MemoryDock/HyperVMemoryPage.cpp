@@ -361,7 +361,13 @@ HyperVMemoryPage::HyperVMemoryPage(QWidget* parent) : QWidget(parent)
     auto* actions = new QHBoxLayout(collectionToolbar);
     actions->setContentsMargins(8, 4, 8, 4);
     m_collect = new QPushButton(this); m_cancel = new QPushButton(this); m_export = new QPushButton(this);
+    // 逐页引导目标：Hyper-V 页头的采集证据按钮。
+    m_collect->setProperty("ks_tour_target", QStringLiteral("ks_memory_hyperv_collect"));
+    // 逐页引导目标：Hyper-V 页头的导出证据按钮。
+    m_export->setProperty("ks_tour_target", QStringLiteral("ks_memory_hyperv_export"));
     m_filter = new QLineEdit(this); m_filter->setClearButtonEnabled(true);
+    // 逐页引导目标：Hyper-V 页头的分区筛选框。
+    m_filter->setProperty("ks_tour_target", QStringLiteral("ks_memory_hyperv_filter"));
     ks::ui::StyleSearchField(m_filter);
     actions->addWidget(m_collect); actions->addWidget(m_cancel); actions->addWidget(m_filter, 1); actions->addWidget(m_export);
     ks::ui::NormalizeToolbarRow(actions);
@@ -377,11 +383,15 @@ HyperVMemoryPage::HyperVMemoryPage(QWidget* parent) : QWidget(parent)
     m_summary->setTextInteractionFlags(Qt::TextSelectableByMouse); headerLayout->addWidget(m_summary);
     m_progress = new QProgressBar(this); m_progress->setTextVisible(false); m_progress->setMaximumHeight(5); headerLayout->addWidget(m_progress);
     m_chart = new MemoryAttributionChart(this); headerLayout->addWidget(m_chart);
+    // 逐页引导目标：Hyper-V 页头的分区占用图。
+    m_chart->setProperty("ks_tour_target", QStringLiteral("ks_memory_hyperv_chart"));
     resultLayout->addWidget(resultHeader);
     m_tabs = new QTabWidget(this);
     ks::ui::StyleJoinedResultTabs(m_tabs, resultHeader);
     auto* split = new QSplitter(Qt::Vertical, m_tabs);
     m_partitions = table(split); m_detail = new ks::ui::StructuredFieldView(split);m_detail->setValueModelProjection();
+    // 逐页引导目标：“分区与实用虚拟机”页的分区列表。
+    m_partitions->setProperty("ks_tour_target", QStringLiteral("ks_memory_hyperv_partitions_table"));
 
     split->addWidget(m_partitions); split->addWidget(m_detail); split->setStretchFactor(0, 3); split->setStretchFactor(1, 1);
     m_tabs->addTab(split, {});

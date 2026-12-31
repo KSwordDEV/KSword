@@ -12,6 +12,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QRadioButton;
+class QShowEvent;
 class QSlider;
 class QSpinBox;
 class QTabWidget;
@@ -63,6 +64,10 @@ public:
 
 protected:
     void changeEvent(QEvent* event) override;
+    // showEvent：
+    // - 作用：首次显示时在所在顶层窗口（设置窗口）上启用逐页首次引导，重复调用只保留第一次；
+    // - 传入 event：显示事件；无返回值。
+    void showEvent(QShowEvent* event) override;
 
 signals:
     // appearanceSettingsChanged 作用：

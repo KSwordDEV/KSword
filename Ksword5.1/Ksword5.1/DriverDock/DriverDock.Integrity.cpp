@@ -344,6 +344,8 @@ void DriverDock::initializeIntegrityTab()
     toolLayout->setSpacing(6);
 
     m_integrityDriverNameEdit = new QLineEdit(m_integrityPage);
+    // 逐页引导目标：完整性检查范围（驱动名）输入框。
+    m_integrityDriverNameEdit->setProperty("ks_tour_target", QStringLiteral("ks_driver_integrity_target"));
     m_integrityDriverNameEdit->setPlaceholderText(
         driverText("driver.integrity.form.driver_name.placeholder", QStringLiteral("\\Driver\\Name（可选）")));
     m_integrityModuleBaseEdit = new QLineEdit(m_integrityPage);
@@ -370,6 +372,8 @@ void DriverDock::initializeIntegrityTab()
             QStringLiteral("按最近选中的驱动服务或内核模块填入名称和基址")));
 
     m_integrityRefreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QString(), m_integrityPage);
+    // 逐页引导目标：开始完整性检查按钮。
+    m_integrityRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_driver_integrity_refresh"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_integrityRefreshButton);
     ks::ui::ApplyFlatButtonTheme(m_integrityRefreshButton,
         ks::ui::FlatButtonTone::Neutral, ks::ui::FlatButtonAppearance::Solid);
@@ -437,6 +441,8 @@ void DriverDock::initializeIntegrityTab()
 
     // 完整性详情区使用项目统一 CodeEditorWidget，方便复制、查找和查看多行 R0 证据。
     m_integrityDetailEdit = new ks::ui::StructuredFieldView(splitter);
+    // 逐页引导目标：完整性证据详情。
+    m_integrityDetailEdit->setProperty("ks_tour_target", QStringLiteral("ks_driver_integrity_detail"));
 
     m_integrityDetailEdit->setDocument(ks::ui::FieldDocument{}.note(driverText(
         "driver.integrity.detail.initial",

@@ -369,6 +369,8 @@ void KernelPlatformAuditTab::initializeUi()
     toolbar->setContentsMargins(8, 4, 8, 4);
     toolbar->setSpacing(0);
     m_refreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QString(), this);
+    // 逐页引导目标：HAL/WDF 刷新按钮（两页同名，引导只取当前可见的那一个）。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_platform_refresh"));
     m_refreshButton->setToolTip(kernelText(
         "kernel.platform.toolbar.refresh.tooltip",
         QStringLiteral("重新读取经过结构与模块边界验证的只读审计快照")));
@@ -402,6 +404,8 @@ void KernelPlatformAuditTab::initializeUi()
     resultLayout->addWidget(queryHeader);
 
     m_innerTabs = new QTabWidget(this);
+    // 逐页引导目标：HAL 函数表 / WDF 函数与回调页签。
+    m_innerTabs->setProperty("ks_tour_target", QStringLiteral("ks_kernel_platform_tables"));
     ks::ui::StyleJoinedResultTabs(m_innerTabs, queryHeader);
     if (m_mode == Mode::Hal)
     {

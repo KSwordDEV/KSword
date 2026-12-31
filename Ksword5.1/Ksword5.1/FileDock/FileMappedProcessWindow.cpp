@@ -17,6 +17,7 @@
 #include "../UI/UI_All.h"
 #include "../UI/TableInteractionSupport.h"
 #include "../UI/DetailDialogChrome.h"
+#include "../UI/PageTour.h" // ks::ui::InstallPageTourHost：本窗口的首次引导
 #include "../ksword/log/log.h"
 #include "../theme.h"
 #include "../Internationalization/LanguageManager.h"
@@ -254,6 +255,8 @@ FileMappedProcessWindow::FileMappedProcessWindow(const std::vector<QString>& tar
     initializeUi();
     ks::ui::ApplyDetailDialogChrome(this);
     initializeConnections();
+    // 首次引导：本窗口没有标签页，页 id 为空串；显示或激活窗口时检查是否需要弹出。
+    ks::ui::InstallPageTourHost(this, QStringLiteral("file_mapped_process"), {});
     requestRefresh(true);
 }
 
@@ -290,6 +293,8 @@ void FileMappedProcessWindow::initializeUi()
     m_toolbarLayout->setSpacing(6);
 
     m_refreshButton = new QPushButton(this);
+    // 首次引导目标：重新扫描按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_file_mapped_refresh"));
     m_refreshButton->setIcon(QIcon(":/Icon/handle_refresh.svg"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshButton);
     m_refreshButton->setToolTip(QStringLiteral("刷新 R0 映射进程扫描"));
@@ -322,6 +327,8 @@ void FileMappedProcessWindow::initializeUi()
     m_statusLabel->setStyleSheet(QStringLiteral("color:%1;font-weight:600;").arg(KswordTheme::TextSecondaryHex()));
 
     m_resultTable = new ks::ui::TableActionTableView(this);
+    // 首次引导目标：映射进程结果表。
+    m_resultTable->setProperty("ks_tour_target", QStringLiteral("ks_file_mapped_table"));
     ks::ui::SetTableActionBarMode(m_resultTable, ks::ui::TableActionBarMode::None);
     auto* model = new ks::fileui::PropertyTableModel(QStringList{
         QStringLiteral("目标文件"),

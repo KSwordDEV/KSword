@@ -341,6 +341,8 @@ void KernelDockIpcTab::initializeAlpcPage()
     m_alpcToolbarLayout->setSpacing(6);
 
     m_alpcRefreshButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QString(), m_alpcPage);
+    // 逐页引导目标：ALPC 查询按钮。
+    m_alpcRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_alpc_query"));
     KswordTheme::ApplyCompactIconButtonMetrics(m_alpcRefreshButton);
     m_alpcRefreshButton->setToolTip(kernelText("kernel.ipc.toolbar.refresh.tooltip", QStringLiteral("刷新 ALPC 端口查询")));
     m_alpcRefreshButton->setStyleSheet(blueButtonStyle());
@@ -400,6 +402,8 @@ void KernelDockIpcTab::initializeAlpcPage()
     layout->addWidget(m_ipcSummaryTable, 0);
 
     m_alpcTable = new ks::ui::VisibleTableWidget(m_alpcPage);
+    // 逐页引导目标：ALPC 端口列表。
+    m_alpcTable->setProperty("ks_tour_target", QStringLiteral("ks_kernel_alpc_table"));
     // 单句柄关系下钻结果较少，保留复制导出并收拢快照条。
     ks::ui::SetTableActionBarMode(m_alpcTable, ks::ui::TableActionBarMode::Compact);
     m_alpcTable->setColumnCount(static_cast<int>(AlpcColumn::Count));

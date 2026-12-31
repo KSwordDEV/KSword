@@ -197,11 +197,15 @@ void KernelBaseNamedObjectsTab::initializeUi()
     toolbarLayout->addWidget(titleLabel, 0);
 
     m_refreshButton = new QPushButton(kernelText("kernel.base_named_objects.toolbar.refresh", QStringLiteral("刷新")), this);
+    // 逐页引导目标：命名对象刷新按钮。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_named_objects_refresh"));
     m_refreshButton->setToolTip(kernelText("kernel.base_named_objects.toolbar.refresh.tooltip", QStringLiteral("重新枚举 Global 与 Session BaseNamedObjects")));
     m_refreshButton->setStyleSheet(buttonStyle());
     toolbarLayout->addWidget(m_refreshButton, 0);
 
     m_sessionFilterCombo = new QComboBox(this);
+    // 逐页引导目标：命名对象会话筛选下拉框。
+    m_sessionFilterCombo->setProperty("ks_tour_target", QStringLiteral("ks_kernel_named_objects_session"));
     m_sessionFilterCombo->setToolTip(kernelText("kernel.base_named_objects.toolbar.session_filter.tooltip", QStringLiteral("按 Global / Session 过滤")));
     // 会话和类型是本页的主筛选器，使用与搜索字段一致的可见输入底面。
     ks::ui::StylePrimaryCombo(m_sessionFilterCombo);

@@ -126,6 +126,8 @@ namespace ks::misc
         // 四个分区按“先选操作 → 范围 → 专用参数 → 文件”的阅读顺序加入参数区。
         QGroupBox* operationGroup = createOperationSection();
         m_rangeGroup = createRangeSection();
+        // 逐页引导目标：目标范围分区（“搜索/镜像/扫描”页引导）。
+        m_rangeGroup->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_tools_range"));
         m_parameterGroup = createParameterSection();
         m_fileGroup = createFileSection();
         m_workspace->parameters()->addWidget(operationGroup);
@@ -152,6 +154,8 @@ namespace ks::misc
 
         // 操作下拉框：选项说明直接显示在字段下方，导入写盘带风险标记。
         m_operationCombo = new ks::ui::EnumValueCombo(form);
+        // 逐页引导目标：操作下拉框（“搜索/镜像/扫描”页引导）。
+        m_operationCombo->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_tools_operation"));
         m_operationCombo->setRawInputAllowed(false);
         m_operationCombo->setValueDisplayRadix(0);
         m_operationCombo->addOption(static_cast<qint64>(DiskRangeOperation::Search),
@@ -308,6 +312,8 @@ namespace ks::misc
         // 只读操作共用一个强调色执行按钮，文字随操作变化。
         m_executeButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_start.svg")),
             QStringLiteral("搜索"), this);
+        // 逐页引导目标：执行按钮（“搜索/镜像/扫描”页引导；导入写盘时它隐藏，该步骤自动跳过）。
+        m_executeButton->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_tools_execute"));
         ks::ui::ApplyFlatButtonTheme(m_executeButton, ks::ui::FlatButtonTone::Accent,
             ks::ui::FlatButtonAppearance::Solid);
 

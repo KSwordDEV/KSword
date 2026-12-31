@@ -85,6 +85,8 @@ QWidget* WinAPIDock::createEventRulesPanel(QWidget* parent)
     for (auto* button : {importButton, exportButton}) row->addWidget(button);
     ks::ui::NormalizeToolbarLayout(row); layout->addLayout(row);
     m_eventRulesTree = new QTreeWidget(panel); m_eventRulesTree->setColumnCount(2);
+    // 逐页引导目标：事件规则树（前置/后置筛选）
+    m_eventRulesTree->setProperty("ks_tour_target", QStringLiteral("ks_winapi_event_rules"));
     m_eventRulesTree->setHeaderLabels({QStringLiteral("前置"), QStringLiteral("后置")});
     m_eventRulesTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_eventRulesTree->header()->setSectionResizeMode(1, QHeaderView::Stretch);

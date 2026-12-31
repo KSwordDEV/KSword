@@ -26,6 +26,7 @@
 #include <QList>
 #include <QPointer>
 #include <QStackedWidget>
+#include <QStringList>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVariant>
@@ -401,13 +402,39 @@ bool MainWindow::resolveCurrentTourPage(ads::CDockWidget** const dockOut, QStrin
         const auto resolved = ks::ui::ResolvePageNavigationCatalog(*catalog, dock->windowTitle());
         if (resolved)
         {
-            int deepest = -1; // 已找到的当前页深度。
+            int deepest = -1;           // 已找到的当前页深度。
+            QStringList deepestIds;     // 处在最深一层的全部当前页（并列的子标签栏各有一个当前页）。
             for (const ks::ui::ResolvedPageNavigationDescriptor& page : *resolved)
             {
-                if (page.page.current && page.page.visible && page.depth > deepest)
+                if (!page.page.current || !page.page.visible)
+                {
+                    continue;
+                }
+                if (page.depth > deepest)
                 {
                     deepest = page.depth;
-                    pageId = page.page.id;
+                    deepestIds.clear();
+                }
+                if (page.depth == deepest)
+                {
+                    deepestIds.append(page.page.id);
+                }
+            }
+            if (!deepestIds.isEmpty())
+            {
+                pageId = deepestIds.first();
+            }
+            // 同一层有多个“当前页”（如并列的两组子标签）：取引导目标此刻可见的那一页。
+            if (deepestIds.size() > 1)
+            {
+                for (const QString& candidateId : deepestIds)
+                {
+                    const ks::ui::PageTourSpec* const candidate = ks::ui::FindPageTour(key, candidateId);
+                    if (candidate != nullptr && ks::ui::PageTourHasVisibleTarget(content, *candidate))
+                    {
+                        pageId = candidateId;
+                        break;
+                    }
                 }
             }
         }

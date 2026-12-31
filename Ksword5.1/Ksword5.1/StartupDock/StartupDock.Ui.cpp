@@ -208,6 +208,8 @@ void StartupDock::initializeToolbar()
     m_toolbarLayout->setSpacing(6);
 
     m_refreshButton = new QPushButton(m_toolbarWidget);
+    // 逐页引导目标：刷新按钮（重新采集全部启动项）。
+    m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_startup_refresh"));
     m_refreshButton->setIcon(createBlueIcon(":/Icon/process_refresh.svg", kToolbarIconSize));
     languageManager.bindToolTip(
         m_refreshButton,
@@ -246,6 +248,8 @@ void StartupDock::initializeToolbar()
     m_hideMicrosoftCheck = new QCheckBox(
         startupText("startup.toolbar.hide_microsoft", QStringLiteral("隐藏微软项")),
         m_toolbarWidget);
+    // 逐页引导目标：隐藏微软项复选框。
+    m_hideMicrosoftCheck->setProperty("ks_tour_target", QStringLiteral("ks_startup_hide_microsoft"));
     languageManager.bindText(
         m_hideMicrosoftCheck,
         QStringLiteral("startup.toolbar.hide_microsoft"),
@@ -258,6 +262,8 @@ void StartupDock::initializeToolbar()
     m_hideEmptyPathCheck = new QCheckBox(
         startupText("startup.toolbar.hide_empty_path", QStringLiteral("隐藏空路径")),
         m_toolbarWidget);
+    // 逐页引导目标：隐藏空路径复选框（只对高级注册表页生效）。
+    m_hideEmptyPathCheck->setProperty("ks_tour_target", QStringLiteral("ks_startup_hide_empty_path"));
     languageManager.bindText(
         m_hideEmptyPathCheck,
         QStringLiteral("startup.toolbar.hide_empty_path"),

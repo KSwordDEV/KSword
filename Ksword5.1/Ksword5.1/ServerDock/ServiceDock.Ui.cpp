@@ -110,6 +110,8 @@ void ServiceDock::initializeToolbar()
     // 基础刷新按钮组：
     // - 全量刷新与当前服务刷新拆分，避免误触全局重扫。
     m_refreshAllButton = new QToolButton(m_toolbarWidget);
+    // 逐页引导目标：刷新全部服务按钮
+    m_refreshAllButton->setProperty("ks_tour_target", QStringLiteral("ks_service_refresh_all"));
     m_refreshAllButton->setIcon(createBlueIcon(":/Icon/process_refresh.svg", KswordTheme::CompactIconSize()));
     KswordTheme::ApplyCompactIconButtonMetrics(m_refreshAllButton);
     m_refreshAllButton->setToolTip(QStringLiteral("刷新全部服务列表"));
@@ -128,6 +130,8 @@ void ServiceDock::initializeToolbar()
     m_startButton->setToolTip(QStringLiteral("启动当前服务"));
 
     m_stopButton = new QToolButton(m_toolbarWidget);
+    // 逐页引导目标：停止服务按钮
+    m_stopButton->setProperty("ks_tour_target", QStringLiteral("ks_service_stop"));
     m_stopButton->setIcon(createBlueIcon(":/Icon/process_terminate.svg", KswordTheme::CompactIconSize()));
     KswordTheme::ApplyCompactIconButtonMetrics(m_stopButton);
     m_stopButton->setToolTip(QStringLiteral("停止当前服务（高风险动作）"));
@@ -251,6 +255,8 @@ void ServiceDock::initializeContent()
     leftPanelLayout->setSpacing(4);
 
     m_serviceTable = createServiceTable(leftPanelWidget);
+    // 逐页引导目标：服务列表
+    m_serviceTable->setProperty("ks_tour_target", QStringLiteral("ks_service_table"));
     leftPanelLayout->addWidget(m_serviceTable, 1);
 
     QWidget* rightPanelWidget = new QWidget(m_contentSplitter);

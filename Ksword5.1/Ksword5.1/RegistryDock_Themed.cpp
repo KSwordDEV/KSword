@@ -519,6 +519,8 @@ void RegistryDock::initializeUi()
     m_importButton = new QPushButton(QIcon(":/Icon/reg_import.svg"), QString(), m_toolBarWidget);
     m_exportButton = new QPushButton(QIcon(":/Icon/log_export.svg"), QString(), m_toolBarWidget);
     m_searchButton = new QPushButton(QIcon(":/Icon/process_start.svg"), QString(), m_toolBarWidget);
+    // 逐页引导目标：开始搜索按钮。
+    m_searchButton->setProperty("ks_tour_target", QStringLiteral("ks_registry_search_start"));
     m_stopSearchButton = new QPushButton(QIcon(":/Icon/process_pause.svg"), QString(), m_toolBarWidget);
 
     m_backButton->setToolTip(QStringLiteral("后退"));
@@ -581,6 +583,8 @@ void RegistryDock::initializeUi()
     m_registryEditorLayout->addWidget(m_mainSplitter, 1);
 
     m_keyTree = new QTreeWidget(m_mainSplitter);
+    // 逐页引导目标：注册表键树。
+    m_keyTree->setProperty("ks_tour_target", QStringLiteral("ks_registry_key_tree"));
     m_keyTree->setColumnCount(1);
     m_keyTree->setHeaderLabel(QStringLiteral("注册表键"));
     m_keyTree->header()->setStyleSheet(blueHeaderStyle());
@@ -590,6 +594,8 @@ void RegistryDock::initializeUi()
     m_rightTabWidget = new QTabWidget(m_mainSplitter);
 
     m_valueTable = new ks::ui::VisibleTableWidget(m_rightTabWidget);
+    // 逐页引导目标：当前键的值列表。
+    m_valueTable->setProperty("ks_tour_target", QStringLiteral("ks_registry_value_table"));
     m_valueTable->setColumnCount(3);
     m_valueTable->setHorizontalHeaderLabels(QStringList{ QStringLiteral("名称"), QStringLiteral("类型"), QStringLiteral("数据") });
     m_valueTable->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -605,6 +611,8 @@ void RegistryDock::initializeUi()
     m_valueTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
 
     m_searchResultTable = new ks::ui::VisibleTableWidget(m_rightTabWidget);
+    // 逐页引导目标：注册表搜索结果表。
+    m_searchResultTable->setProperty("ks_tour_target", QStringLiteral("ks_registry_search_results"));
     m_searchResultTable->setColumnCount(5);
     m_searchResultTable->setHorizontalHeaderLabels(QStringList{
         QStringLiteral("键路径"), QStringLiteral("值名"), QStringLiteral("类型"), QStringLiteral("数据预览"), QStringLiteral("命中来源")
@@ -1443,6 +1451,8 @@ void RegistryDock::createValue()
     editor->setValue(path, QString(), REG_SZ, QByteArray(2, '\0'), true);
     scroll->setWidget(editor);
     layout->addWidget(scroll, 1);
+    // 逐页首次引导：新建值弹窗按编辑器的“数据 / 原始字节 / 修改对照”标签页显示引导。
+    editor->installPageTourHost(dialog.data());
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, dialog.data());
     buttons->button(QDialogButtonBox::Save)->setText(QStringLiteral("暂存新值"));
     ks::ui::StyleSecondaryButtonBox(buttons);
@@ -1570,6 +1580,8 @@ void RegistryDock::editSelectedValue()
         editor->setValue(path, name, shown.type, shown.data);
         scroll->setWidget(editor);
         layout->addWidget(scroll, 1);
+        // 逐页首次引导：编辑值弹窗按编辑器的“数据 / 原始字节 / 修改对照”标签页显示引导。
+        editor->installPageTourHost(dialog.data());
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, dialog.data());
         buttons->button(QDialogButtonBox::Save)->setText(QStringLiteral("暂存修改"));
         ks::ui::StyleSecondaryButtonBox(buttons);

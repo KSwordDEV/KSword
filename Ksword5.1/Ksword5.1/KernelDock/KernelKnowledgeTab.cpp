@@ -154,6 +154,8 @@ void KernelKnowledgeTab::initializeUi()
     directoryLayout->setSpacing(6);
 
     m_searchEdit = new QLineEdit(directoryPanel);
+    // 逐页引导目标：专题搜索框。
+    m_searchEdit->setProperty("ks_tour_target", QStringLiteral("ks_kernel_knowledge_search"));
     // 知识目录树筛选保留后续加载的具体提示和条目过滤。
     ks::ui::StyleSearchField(m_searchEdit);
     m_searchEdit->setClearButtonEnabled(true);
@@ -173,6 +175,8 @@ void KernelKnowledgeTab::initializeUi()
     directoryLayout->addLayout(filterLayout);
 
     m_topicTree = new QTreeWidget(directoryPanel);
+    // 逐页引导目标：专题目录树。
+    m_topicTree->setProperty("ks_tour_target", QStringLiteral("ks_kernel_knowledge_topics"));
     m_topicTree->setColumnCount(2);
     m_topicTree->setRootIsDecorated(true);
     m_topicTree->setUniformRowHeights(true);
@@ -217,6 +221,8 @@ void KernelKnowledgeTab::initializeUi()
     m_evidenceButton = new QToolButton(articlePanel);
     m_evidenceButton->setIcon(QIcon(QStringLiteral(":/Icon/process_refresh.svg")));
     m_routeButton = new QToolButton(articlePanel);
+    // 逐页引导目标：打开相关页按钮。
+    m_routeButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_knowledge_route"));
     m_routeButton->setIcon(QIcon(QStringLiteral(":/Icon/process_details.svg")));
     m_referenceButton = new QToolButton(articlePanel);
     m_referenceButton->setIcon(QIcon(QStringLiteral(":/Icon/codeeditor_open.svg")));

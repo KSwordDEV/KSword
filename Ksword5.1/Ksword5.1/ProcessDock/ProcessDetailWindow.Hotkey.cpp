@@ -1930,6 +1930,8 @@ void ProcessDetailWindow::initializeHotkeyTab()
 
     QHBoxLayout* topBarLayout = new QHBoxLayout();
     m_refreshHotkeyButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QStringLiteral("刷新热键"), hotkeyGroup);
+    // 逐页引导目标：进程热键页刷新按钮。
+    m_refreshHotkeyButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_hotkey_refresh"));
     m_refreshHotkeyButton->setToolTip(QStringLiteral("扫描当前进程的窗口热键、菜单快捷键、Accelerator资源、快捷方式热键和R0热键表"));
     m_editHotkeyButton = new QPushButton(
         hotkeyUiText(QStringLiteral("process.hotkey.edit"), QStringLiteral("编辑热键")),
@@ -1941,6 +1943,8 @@ void ProcessDetailWindow::initializeHotkeyTab()
     m_deleteHotkeyButton = new QPushButton(
         hotkeyUiText(QStringLiteral("process.hotkey.delete"), QStringLiteral("删除热键")),
         hotkeyGroup);
+    // 逐页引导目标：进程热键页“删除热键”按钮。
+    m_deleteHotkeyButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_hotkey_delete"));
     m_deleteHotkeyButton->setToolTip(hotkeyUiText(
         QStringLiteral("process.hotkey.delete.tooltip"),
         QStringLiteral("删除选中的窗口、快捷方式或可安全修改的 R0 RegisterHotKey 热键")));
@@ -2639,6 +2643,8 @@ void ProcessDetailWindow::initializeKeyboardTab()
 
     QHBoxLayout* topBarLayout = new QHBoxLayout();
     m_refreshKeyboardButton = new QPushButton(QIcon(":/Icon/process_refresh.svg"), QStringLiteral("刷新键盘"), keyboardGroup);
+    // 逐页引导目标：键盘页刷新按钮。
+    m_refreshKeyboardButton->setProperty("ks_tour_target", QStringLiteral("ks_process_detail_keyboard_refresh"));
     m_refreshKeyboardButton->setToolTip(QStringLiteral("扫描热键表和 WH_KEYBOARD/WH_KEYBOARD_LL 钩子链"));
     m_keyboardStatusLabel = new QLabel(QStringLiteral("● 尚未刷新"), keyboardGroup);
     m_keyboardStatusLabel->setMinimumWidth(0);

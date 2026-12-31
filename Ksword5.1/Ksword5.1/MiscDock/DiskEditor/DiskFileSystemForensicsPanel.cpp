@@ -372,6 +372,8 @@ namespace ks::misc
         m_probeButton = new QPushButton(
             QStringLiteral("探测当前分区"),
             probeGroup);
+        // 逐页引导目标：探测当前分区按钮（“文件系统取证”页引导）。
+        m_probeButton->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_fs_probe"));
         m_probeButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
         m_probeSummaryLabel = new QLabel(
             QStringLiteral(
@@ -475,6 +477,8 @@ namespace ks::misc
             QStringLiteral("首个物理偏移"),
             QStringLiteral("区段")
             }, rawCell, m_rawModel);
+        // 逐页引导目标：原始目录与文件列表（“文件系统取证”页引导）。
+        m_rawTable->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_fs_raw_table"));
         // 原始目录浏览已有专用预览/导出动作，不添加重复操作栏。
         ks::ui::SetTableActionBarMode(m_rawTable, ks::ui::TableActionBarMode::None);
         rawLayout->addWidget(m_rawTable, 1);
@@ -491,6 +495,8 @@ namespace ks::misc
         m_deletedEraseButton = new QPushButton(
             QStringLiteral("安全擦除选中精确区间"),
             deletedGroup);
+        // 逐页引导目标：区间擦除按钮（“文件系统取证”页引导的写盘风险提示）。
+        m_deletedEraseButton->setProperty("ks_tour_target", QStringLiteral("ks_misc_disk_fs_deleted_erase"));
         m_deletedEraseButton->setEnabled(false);
         m_deletedScanButton->setStyleSheet(KswordTheme::ThemedButtonStyle());
         m_deletedEraseButton->setStyleSheet(KswordTheme::ThemedButtonStyle());

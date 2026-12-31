@@ -205,6 +205,8 @@ void KernelPatchHookAuditTab::initializeUi()
         QIcon(QStringLiteral(":/Icon/process_start.svg")),
         QString(),
         this);
+    // 逐页引导目标：统一审计开始扫描按钮。
+    m_scanButton->setProperty("ks_tour_target", QStringLiteral("ks_kernel_patch_hook_audit_scan"));
     m_scanButton->setToolTip(
         kernelText(
             "kernel.patch_hook_audit.scan.tooltip",
@@ -286,6 +288,8 @@ void KernelPatchHookAuditTab::initializeUi()
 
     // --- 结果表格 ---
     m_resultTable = new ks::ui::VisibleTableWidget(this);
+    // 逐页引导目标：统一审计结果表。
+    m_resultTable->setProperty("ks_tour_target", QStringLiteral("ks_kernel_patch_hook_audit_results"));
     ks::ui::SetTableRowFilterBusinessOwnership(m_resultTable, ks::ui::TableRowFilterBusinessOwnership::ExclusiveSharedIdentity);
     // 统一审计结果需要留存和导出。
     ks::ui::SetTableActionBarMode(

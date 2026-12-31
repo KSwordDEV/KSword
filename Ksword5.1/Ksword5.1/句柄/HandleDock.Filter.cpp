@@ -4,6 +4,7 @@
 #include "../UI/ToolbarMetrics.h"
 #include "../UI/SecondaryPageLayout.h"
 #include "../UI/ProcessSelector.h"
+#include "../UI/PageTour.h" // ks::ui::InstallPageTourHost：规则管理与规则编辑窗口的首次引导
 
 // ============================================================
 // HandleDock.Filter.cpp
@@ -1001,6 +1002,8 @@ bool HandleDock::showRuleEditorDialog(
     // pidRowWidget：“PID 列表”这一表单行的横向容器；左侧仍是可手敲的 PID 列表，
     // 右侧是进程选择器和“加入”按钮。紧跟 pidEdit 创建，保证 Tab 键顺序是 PID 列表 → 选择器 → 加入 → 关键字。
     auto* pidRowWidget = new QWidget(&dialog);
+    // 首次引导目标：PID 列表这一行。
+    pidRowWidget->setProperty("ks_tour_target", QStringLiteral("ks_handle_rule_pid_row"));
     // pidRowLayout：pidRowWidget 的横向布局；四边留白由外层表单负责，这里只排同一行。
     auto* pidRowLayout = new QHBoxLayout(pidRowWidget);
     pidRowLayout->setContentsMargins(0, 0, 0, 0);
@@ -1080,6 +1083,8 @@ bool HandleDock::showRuleEditorDialog(
         typeCombo->setEditText(ruleInOut->typeName);
     }
     auto* diffCombo = new QComboBox(&dialog);
+    // 首次引导目标：差异状态下拉框。
+    diffCombo->setProperty("ks_tour_target", QStringLiteral("ks_handle_rule_diff"));
     diffCombo->addItem(QStringLiteral("全部差异"), static_cast<int>(ks::handle::FilterDiffStatus::Any));
     diffCombo->addItem(QStringLiteral("仅用户态可见"), static_cast<int>(ks::handle::FilterDiffStatus::UserOnly));
     diffCombo->addItem(QStringLiteral("仅内核可见"), static_cast<int>(ks::handle::FilterDiffStatus::KernelOnly));
@@ -1117,6 +1122,8 @@ bool HandleDock::showRuleEditorDialog(
     connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(buttonBox);
     ks::ui::StyleSecondaryButtonBox(buttonBox);
+    // 首次引导：规则编辑窗口没有标签页，页 id 为空串；校验失败重新弹出时沿用同一宿主。
+    ks::ui::InstallPageTourHost(&dialog, QStringLiteral("handle_rule_editor"), {});
 
     while (dialog.exec() == QDialog::Accepted)
     {
@@ -1188,11 +1195,15 @@ void HandleDock::showRuleManagerDialog(const QString& initiallySelectedRuleId)
     ks::ui::StyleSecondaryContentLayout(rootLayout);
     auto* contentLayout = new QVBoxLayout();
     auto* ruleList = new QListWidget(&dialog);
+    // 首次引导目标：规则列表。
+    ruleList->setProperty("ks_tour_target", QStringLiteral("ks_handle_rule_list"));
     ruleList->setContextMenuPolicy(Qt::CustomContextMenu);
 
     // 管理动作收为紧凑顶部工具行，把原先右侧整列空间交还给规则条件。
     auto* actionLayout = new QHBoxLayout();
     auto* newButton = new QPushButton(QStringLiteral("新建"), &dialog);
+    // 首次引导目标：新建规则按钮。
+    newButton->setProperty("ks_tour_target", QStringLiteral("ks_handle_rule_new"));
     auto* editButton = new QPushButton(QStringLiteral("编辑"), &dialog);
     auto* copyButton = new QPushButton(QStringLiteral("复制"), &dialog);
     auto* deleteButton = new QPushButton(QStringLiteral("删除"), &dialog);
@@ -1374,6 +1385,8 @@ void HandleDock::showRuleManagerDialog(const QString& initiallySelectedRuleId)
     connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     rootLayout->addWidget(buttonBox);
     ks::ui::StyleSecondaryButtonBox(buttonBox);
+    // 首次引导：规则管理窗口没有标签页，页 id 为空串。
+    ks::ui::InstallPageTourHost(&dialog, QStringLiteral("handle_rule_manager"), {});
 
     if (dialog.exec() != QDialog::Accepted)
     {

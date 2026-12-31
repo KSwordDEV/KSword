@@ -939,6 +939,8 @@ void HardwareDeviceManagerPage::initializeUi()
     headerLayout->addWidget(m_showAllDevicesCheck, 0);
 
     m_showProblemOnlyCheck = new QCheckBox(QStringLiteral("只显示异常设备"), this);
+    // 逐页引导目标：只显示异常设备复选框。
+    m_showProblemOnlyCheck->setProperty("ks_tour_target", QStringLiteral("ks_hardware_device_problem_only"));
     m_showProblemOnlyCheck->setToolTip(QStringLiteral("仅显示 HasProblem 或 CM_PROB 非 0 的设备节点，并保留其父级路径。"));
     headerLayout->addWidget(m_showProblemOnlyCheck, 0);
 
@@ -960,6 +962,8 @@ void HardwareDeviceManagerPage::initializeUi()
     m_rootLayout->addWidget(m_splitter, 1);
 
     m_deviceTree = new QTreeWidget(m_splitter);
+    // 逐页引导目标：设备树。
+    m_deviceTree->setProperty("ks_tour_target", QStringLiteral("ks_hardware_device_tree"));
     m_deviceTree->setColumnCount(ColumnCount);
     m_deviceTree->setHeaderLabels({
         QStringLiteral("Name"),
@@ -987,6 +991,8 @@ void HardwareDeviceManagerPage::initializeUi()
     m_splitter->addWidget(m_deviceTree);
 
     m_detailEditor = new ks::ui::StructuredFieldView(m_splitter);
+    // 逐页引导目标：设备详情。
+    m_detailEditor->setProperty("ks_tour_target", QStringLiteral("ks_hardware_device_detail"));
 
     m_detailEditor->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("选择一个设备查看详细属性。")));
     m_splitter->addWidget(m_detailEditor);

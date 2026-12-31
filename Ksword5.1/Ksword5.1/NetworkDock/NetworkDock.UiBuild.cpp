@@ -114,6 +114,8 @@ void NetworkDock::initializeTrafficMonitorTab()
     m_monitorControlLayout->setSpacing(6);
 
     m_startMonitorButton = new QPushButton(m_trafficMonitorPage);
+    // 逐页引导目标：开始监控按钮
+    m_startMonitorButton->setProperty("ks_tour_target", QStringLiteral("ks_network_traffic_start"));
     // 此动作使用纯色主题，保留页面原有图标、状态和业务连接。
     ks::ui::ApplyFlatButtonTheme(m_startMonitorButton, ks::ui::FlatButtonTone::Accent, ks::ui::FlatButtonAppearance::Solid);
     ks::ui::SetThemeButtonIcon(m_startMonitorButton, QIcon(":/Icon/process_start.svg"));
@@ -233,6 +235,8 @@ void NetworkDock::initializeTrafficMonitorTab()
 
     // 只有规则列进入同一个横纵滚动视口，管理动作与状态不随列滚走。
     m_monitorFilterPanel = new QWidget(m_trafficMonitorPage);
+    // 逐页引导目标：网络筛选器规则组区域
+    m_monitorFilterPanel->setProperty("ks_tour_target", QStringLiteral("ks_network_traffic_filter"));
     m_monitorFilterPanel->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Maximum);
     m_monitorFilterGroupHostWidget = m_monitorFilterPanel;
     ks::ui::StyleParameterCanvas(m_monitorFilterGroupHostWidget);
@@ -266,6 +270,8 @@ void NetworkDock::initializeTrafficMonitorTab()
 
     // 报文主表：展示“全部发送 UDP/TCP 包”。
     m_packetTable = new PacketMonitorTable(m_trafficMonitorPage);
+    // 逐页引导目标：报文列表
+    m_packetTable->setProperty("ks_tour_target", QStringLiteral("ks_network_traffic_table"));
     // 报文是实时主证据，保留冻结、导出和快照对比。
     ks::ui::SetTableActionBarMode(m_packetTable, ks::ui::TableActionBarMode::Full);
     m_packetTable->setHorizontalHeaderLabels({

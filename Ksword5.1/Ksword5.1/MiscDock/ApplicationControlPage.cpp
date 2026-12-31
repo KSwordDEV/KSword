@@ -958,6 +958,8 @@ namespace ks::misc
         toolbarColumn->addLayout(toolbarLayout);
 
         m_refreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QStringLiteral("刷新"), m_toolbarWidget);
+        // 逐页引导目标：公共工具带上的“刷新”按钮（重新采集全部分类）。
+        m_refreshButton->setProperty("ks_tour_target", QStringLiteral("ks_app_control_refresh"));
         m_refreshButton->setToolTip(QStringLiteral("重新采集 AppLocker / WDAC / Defender / 事件日志"));
         m_exportButton = new QPushButton(QIcon(QStringLiteral(":/Icon/log_export.svg")), QStringLiteral("导出 TSV"), m_toolbarWidget);
         m_exportButton->setToolTip(QStringLiteral("导出当前页主表格为 TSV"));
@@ -1049,6 +1051,8 @@ namespace ks::misc
         m_appLockerSummary->setMaximumHeight(160);
 
         auto* actionRow = new QWidget(page);
+        // 逐页引导目标：AppLocker 策略编辑与规则增删动作行。
+        actionRow->setProperty("ks_tour_target", QStringLiteral("ks_app_control_applocker_actions"));
         auto* actionLayout = new QHBoxLayout(actionRow);
         actionLayout->setContentsMargins(0, 0, 0, 0);
         m_appLockerEditButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_details.svg")), QStringLiteral("编辑策略…"), actionRow);
@@ -1072,6 +1076,8 @@ namespace ks::misc
         ks::ui::NormalizeToolbarRow(actionLayout);
 
         m_appLockerTable = new ks::ui::TableActionTableView(page);
+        // 逐页引导目标：AppLocker 规则表。
+        m_appLockerTable->setProperty("ks_tour_target", QStringLiteral("ks_app_control_applocker_table"));
         attachControlModel(m_appLockerTable, m_appLockerModel);
         // 执行规则增删值得保存前后策略，保留快照对比。
         ks::ui::SetTableActionBarMode(m_appLockerTable, ks::ui::TableActionBarMode::Full);
@@ -1121,6 +1127,8 @@ namespace ks::misc
         m_wdacSummary->setMaximumHeight(160);
 
         auto* actionRow = new QWidget(page);
+        // 逐页引导目标：WDAC 策略编辑、新建与删除动作行。
+        actionRow->setProperty("ks_tour_target", QStringLiteral("ks_app_control_wdac_actions"));
         auto* actionLayout = new QHBoxLayout(actionRow);
         actionLayout->setContentsMargins(0, 0, 0, 0);
         m_wdacEditButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_details.svg")), QStringLiteral("编辑策略 XML…"), actionRow);
@@ -1139,6 +1147,8 @@ namespace ks::misc
         ks::ui::NormalizeToolbarRow(actionLayout);
 
         m_policyFileTable = new ks::ui::TableActionTableView(page);
+        // 逐页引导目标：WDAC 策略文件表。
+        m_policyFileTable->setProperty("ks_tour_target", QStringLiteral("ks_app_control_wdac_table"));
         attachControlModel(m_policyFileTable, m_policyFileModel);
         // 活动 WDAC 策略列表需要对比部署前后状态。
         ks::ui::SetTableActionBarMode(m_policyFileTable, ks::ui::TableActionBarMode::Full);
@@ -1179,6 +1189,8 @@ namespace ks::misc
         m_defenderSummary->setMaximumHeight(160);
 
         auto* actionRow = new QWidget(page);
+        // 逐页引导目标：Defender 配置编辑与 ASR 规则增删动作行。
+        actionRow->setProperty("ks_tour_target", QStringLiteral("ks_app_control_defender_actions"));
         auto* actionLayout = new QHBoxLayout(actionRow);
         actionLayout->setContentsMargins(0, 0, 0, 0);
         m_defenderEditButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_details.svg")), QStringLiteral("编辑选中项…"), actionRow);
@@ -1197,6 +1209,8 @@ namespace ks::misc
         ks::ui::NormalizeToolbarRow(actionLayout);
 
         m_defenderTable = new ks::ui::TableActionTableView(page);
+        // 逐页引导目标：Defender 与 ASR 配置表。
+        m_defenderTable->setProperty("ks_tour_target", QStringLiteral("ks_app_control_defender_table"));
         attachControlModel(m_defenderTable, m_defenderModel);
         // Defender 配置摘要已有编辑入口，收拢快照动作。
         ks::ui::SetTableActionBarMode(m_defenderTable, ks::ui::TableActionBarMode::Compact);
@@ -1238,6 +1252,8 @@ namespace ks::misc
         m_platformSummary->setMaximumHeight(160);
 
         m_platformTable = new ks::ui::TableActionTableView(page);
+        // 逐页引导目标：平台安全字段表。
+        m_platformTable->setProperty("ks_tour_target", QStringLiteral("ks_app_control_platform_table"));
         attachControlModel(m_platformTable, m_platformModel);
         // 平台安全键值摘要已有统一导出，不需要独立快照栏。
         ks::ui::SetTableActionBarMode(m_platformTable, ks::ui::TableActionBarMode::None);
@@ -1300,6 +1316,8 @@ namespace ks::misc
         m_eventSummary->setMaximumHeight(150);
 
         m_eventTable = new ks::ui::TableActionTableView(page);
+        // 逐页引导目标：代码完整性事件表。
+        m_eventTable->setProperty("ks_tour_target", QStringLiteral("ks_app_control_event_table"));
         m_eventProxy = attachControlModel(m_eventTable, m_eventModel, true);
         // 事件本身是时间序列，保留复制导出并收拢重复快照。
         ks::ui::SetTableActionBarMode(m_eventTable, ks::ui::TableActionBarMode::Compact);
@@ -1329,6 +1347,8 @@ namespace ks::misc
         ks::ui::StylePrimaryContentPanel(page, false);
 
         auto* inputRow = new QWidget(page);
+        // 逐页引导目标：待诊断文件路径输入与浏览行。
+        inputRow->setProperty("ks_tour_target", QStringLiteral("ks_app_control_file_input"));
         auto* inputLayout = new QHBoxLayout(inputRow);
         inputLayout->setContentsMargins(0, 0, 0, 0);
         inputLayout->setSpacing(8);
@@ -1337,6 +1357,8 @@ namespace ks::misc
         m_filePathEdit->setPlaceholderText(QStringLiteral("输入 exe / dll / script 文件路径"));
         m_fileBrowseButton = new QPushButton(QStringLiteral("浏览…"), inputRow);
         m_fileDiagnoseButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_details.svg")), QStringLiteral("诊断"), inputRow);
+        // 逐页引导目标：“诊断”按钮。
+        m_fileDiagnoseButton->setProperty("ks_tour_target", QStringLiteral("ks_app_control_file_diagnose"));
         m_fileDiagnoseButton->setToolTip(QStringLiteral("诊断所选文件是否会被 AppLocker / WDAC / Defender 拦截"));
 
         inputLayout->addWidget(m_filePathEdit, 1);
@@ -1351,6 +1373,8 @@ namespace ks::misc
         m_fileDiagnosisSummary->setMaximumHeight(180);
 
         m_fileDiagnosisTable = new ks::ui::VisibleTableWidget(page);
+        // 逐页引导目标：文件诊断检查项结果表。
+        m_fileDiagnosisTable->setProperty("ks_tour_target", QStringLiteral("ks_app_control_file_table"));
         // 单文件诊断的少量检查项不需要冻结或跨表快照。
         ks::ui::SetTableActionBarMode(m_fileDiagnosisTable, ks::ui::TableActionBarMode::None);
         initializeTable(m_fileDiagnosisTable, true);

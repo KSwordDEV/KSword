@@ -360,6 +360,8 @@ DumpMemoryView::DumpMemoryView(QWidget* parent)
     toolbarLayout->setSpacing(6);
     m_addressLabel = new QLabel(this);
     m_addressEdit = new QLineEdit(this);
+    // 逐页引导目标：虚拟地址输入框
+    m_addressEdit->setProperty("ks_tour_target", QStringLiteral("ks_minidump_memory_address"));
     m_addressEdit->setClearButtonEnabled(true);
     m_readSizeLabel = new QLabel(this);
     m_readSizeCombo = new QComboBox(this);
@@ -370,6 +372,8 @@ DumpMemoryView::DumpMemoryView(QWidget* parent)
     m_readSizeCombo->addItem(QStringLiteral("64 KiB"), 64 * 1024);
     m_readSizeCombo->setCurrentIndex(2);
     m_readButton = new QPushButton(this);
+    // 逐页引导目标：读取按钮
+    m_readButton->setProperty("ks_tour_target", QStringLiteral("ks_minidump_memory_read"));
     m_previousButton = new QPushButton(this);
     m_nextButton = new QPushButton(this);
     m_addressEdit->setStyleSheet(inputStyle());

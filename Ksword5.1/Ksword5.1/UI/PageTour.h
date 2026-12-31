@@ -38,7 +38,9 @@ namespace ks::ui
     // - hostKey：宿主键（Dock 布局键或独立窗口键）；
     // - pageId：页 id（页面目录 id；独立窗口为宿主自定的页 id）；
     // - version：该页引导的步骤版本，同一页的所有行必须相同；内容变化时递增，已看过的用户会再看一次；
-    // - target：目标控件的 objectName（小写下划线，如 "ks_driver_integrity_refresh"）；
+    // - target：目标名（小写下划线，如 "ks_driver_integrity_refresh"）；页面代码用
+    //   widget->setProperty("ks_tour_target", QStringLiteral("ks_...")) 登记，已有 objectName 的控件也可直接写它的 objectName；
+    //   不要为引导新设 objectName：普通按钮设了 objectName 就不再共用主窗口的按钮样式表；
     //   为空表示“这一页是做什么的”说明步骤：主窗口里光圈落在整个 Dock 内容上，独立窗口里气泡居中；
     // - title：标题中文源串（不超过 8 字），显示时按当前语言翻译；
     // - body：正文中文源串（不超过 40 字），显示时按当前语言翻译。
@@ -104,6 +106,12 @@ namespace ks::ui
     //   host 为空或引导没有任何步骤时返回 nullptr。
     // - 进度：救援实例版本记为 0（不写进度），其余记为 spec.version。
     SpotlightTour* CreatePageTour(QWidget* host, QWidget* scope, const PageTourSpec& spec, bool replay);
+
+    // PageTourHasVisibleTarget：
+    // - 作用：判断某页引导的目标控件此刻是否有任一可见（用于同一层同时有两个“当前页”时分辨用户真正在看哪一页）；
+    // - 传入 scope：查找范围（Dock 内容）；spec：该页引导；
+    // - 传出：至少一个非空目标在范围内可见时返回 true；全是说明步骤或都不可见时返回 false。
+    bool PageTourHasVisibleTarget(QWidget* scope, const PageTourSpec& spec);
 
     // PageTourIdOfTabPage：
     // - 作用：读取标签页控件上登记的页 id，供独立窗口宿主判断当前页；

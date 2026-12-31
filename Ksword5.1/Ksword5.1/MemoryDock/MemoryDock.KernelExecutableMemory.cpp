@@ -476,6 +476,8 @@ void MemoryDock::initializeKernelExecutableMemoryScanTab()
     toolLayout->setSpacing(8);
 
     m_kernelExecutableRefreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QStringLiteral("刷新"), m_tabKernelExecutableMemory);
+    // 逐页引导目标：“内核可执行页”页的刷新扫描按钮。
+    m_kernelExecutableRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_kernel_exec_refresh"));
     m_kernelExecutableRefreshButton->setToolTip(QStringLiteral("扫描内核可执行内存"));
     m_kernelExecutableRefreshButton->setStyleSheet(buildBlueButtonStyle());
 
@@ -520,6 +522,8 @@ void MemoryDock::initializeKernelExecutableMemoryScanTab()
     tabLayout->addWidget(splitter, 1);
 
     m_kernelExecutableTable = new MemoryTableView(splitter);
+    // 逐页引导目标：“内核可执行页”页的结果表。
+    m_kernelExecutableTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_kernel_exec_table"));
     ks::ui::SetTableActionBarMode(m_kernelExecutableTable, ks::ui::TableActionBarMode::Full);
     m_kernelExecutableTable->setHorizontalHeaderLabels(QStringList{
         QStringLiteral("VA"),
@@ -556,6 +560,8 @@ void MemoryDock::initializeKernelExecutableMemoryScanTab()
     detailLayout->setSpacing(8);
 
     m_kernelExecutableDetailEditor = new ks::ui::StructuredFieldView(detailPanel);
+    // 逐页引导目标：“内核可执行页”页的详情区。
+    m_kernelExecutableDetailEditor->setProperty("ks_tour_target", QStringLiteral("ks_memory_kernel_exec_detail"));
     m_kernelExecutableDetailEditor->setDocument(ks::ui::FieldDocument{}.note(QStringLiteral("请选择一条内核可执行页记录查看详情。")));
     detailLayout->addWidget(m_kernelExecutableDetailEditor, 1);
     splitter->addWidget(detailPanel);

@@ -352,6 +352,8 @@ void MemoryDock::initializeProcessMemoryEvidenceTab()
 
     // 执行动作由工作区固定承载，本地筛选仍只改变当前结果视图。
     m_processMemoryEvidenceRefreshButton = new QPushButton(QIcon(QStringLiteral(":/Icon/process_refresh.svg")), QStringLiteral("刷新"), m_tabProcessMemoryEvidence);
+    // 逐页引导目标：“进程内存证据”页的采集按钮。
+    m_processMemoryEvidenceRefreshButton->setProperty("ks_tour_target", QStringLiteral("ks_memory_process_evidence_refresh"));
     m_processMemoryEvidenceRefreshButton->setToolTip(QStringLiteral("按当前附加进程采集内存证据"));
     m_processMemoryEvidenceRefreshButton->setStyleSheet(buildBlueButtonStyle());
 
@@ -376,6 +378,8 @@ void MemoryDock::initializeProcessMemoryEvidenceTab()
 
     // 扫描范围的标签和值逐行配对，避免多列字段挤占地址输入宽度。
     QGroupBox* scopeGroup = new QGroupBox(QStringLiteral("扫描范围"), m_tabProcessMemoryEvidence);
+    // 逐页引导目标：“进程内存证据”页的扫描范围分区。
+    scopeGroup->setProperty("ks_tour_target", QStringLiteral("ks_memory_process_evidence_scope"));
     // 范围条件和证据表分区，避免输入区与表格背景连成一片。
     ks::ui::StyleParameterSection(scopeGroup);
     QGridLayout* scopeLayout = new QGridLayout(scopeGroup);
@@ -435,6 +439,8 @@ void MemoryDock::initializeProcessMemoryEvidenceTab()
     workspace->results()->addWidget(splitter, 1);
 
     m_processMemoryEvidenceTable = new MemoryTableView(splitter);
+    // 逐页引导目标：“进程内存证据”页的证据表。
+    m_processMemoryEvidenceTable->setProperty("ks_tour_target", QStringLiteral("ks_memory_process_evidence_table"));
     // 进程页级证据可重复采样，保留独立现场对比。
     ks::ui::SetTableActionBarMode(m_processMemoryEvidenceTable, ks::ui::TableActionBarMode::Full);
     m_processMemoryEvidenceTable->setHorizontalHeaderLabels(QStringList{
